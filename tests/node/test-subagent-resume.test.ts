@@ -169,6 +169,8 @@ test("SubagentResumeTest.test_resume_finalizes_registry_by_outcome", async () =>
     ["failed", "failed", "unknown"],
     ["awaiting_approval", "resume_pending", "approval_blocked"],
     ["interrupted", "resume_pending", "crashed"],
+    ["incomplete", "resume_pending", "unknown"],
+    ["verify_failed", "resume_pending", "unknown"],
   ];
   for (const [finalStatus, wantStatus, wantReason] of cases) {
     const run = makeTaskRun(home, "failed");
