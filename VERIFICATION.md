@@ -1,5 +1,14 @@
 # Nyra 验证报告（2026-11-16，v3 0.3.0）
 
+## 未验证：Gateway SSE 连续重连上限（2026-12-01，PR #132 后续）
+
+- 静态核查：`src/gatewayClient.ts` 的 `sessionEvents()` 已在开发分支加入 `maxReconnectAttempts`，默认 10、边界 0–100；每收到一个有效事件重置连续重连计数；超限抛出 `GatewayEventStreamError`；AbortSignal 仍能终止等待与读取。
+- 新增 `tests/node/test-gatewayClient-continuity.test.ts` 两项回归用例：重连耗尽应显式拒绝；收到事件后预算重置。
+- 本轮只做源码与文档静态检查；**未运行测试、类型检查或 CI**。因此行为与跨平台结果均为 NOT VERIFIED，不能视为通过。
+- 开发分支 `fix/security-write-guards-sse-resume` 仍基于 PR #132 的旧 merge-base，尚未与最新 main 同步；本增量未合并、未发布。
+
+
+
 > **过期声明（2026-11-24 补）**：本文件写的是 Python 版 0.3.0 在 2026-11-16 的验证状态。
 > Python 树已在 0.4.0 删除，当前 Nyra 是 TypeScript / Bun 单运行时（`--version` 0.5.12）。
 > **不要再把本文件当成当前验证。**当前验证方法是：`bun x tsc -p tsconfig.json --noEmit`、
