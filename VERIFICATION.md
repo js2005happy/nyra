@@ -4,6 +4,7 @@
 
 - 静态核查：`src/gatewayClient.ts` 的 `sessionEvents()` 已在开发分支加入 `maxReconnectAttempts`，默认 10、边界 0–100；每收到一个有效事件重置连续重连计数；超限抛出 `GatewayEventStreamError`；AbortSignal 仍能终止等待与读取。
 - 新增 `tests/node/test-gatewayClient-continuity.test.ts` 两项回归用例：重连耗尽应显式拒绝；收到事件后预算重置。
+- 新增瞬态 HTTP 重试：仅 408/425/429/500/502/503/504 进入现有连续重连预算；读取 `Retry-After` 秒数或 HTTP 日期，等待上限 30 秒；401 等非瞬态状态不重试。新增 429（Retry-After: 0）成功恢复与 401 单次失败用例。
 - 本轮只做源码与文档静态检查；**未运行测试、类型检查或 CI**。因此行为与跨平台结果均为 NOT VERIFIED，不能视为通过。
 - 开发分支 `fix/security-write-guards-sse-resume` 仍基于 PR #132 的旧 merge-base，尚未与最新 main 同步；本增量未合并、未发布。
 
