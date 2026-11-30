@@ -406,6 +406,11 @@ export async function resumeSubagentRun(
   } else if (final.status === "interrupted") {
     row2.status = "resume_pending";
     row2.stopReason = "crashed";
+  } else if (final.status === "incomplete" || final.status === "verify_failed") {
+    // These outcomes are explicitly resumable by prepareSubagentResume().
+    // Keep the registry actionable instead of leaving a finished worker as running.
+    row2.status = "resume_pending";
+    row2.stopReason = "unknown";
   } else {
     row2.status = "running";
   }
