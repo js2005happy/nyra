@@ -49,6 +49,15 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 
 开发原则：优先解决 AI 回答差一点、静默失败、成本不可预期和长会话遗忘，而不是堆砌工具数量。调研百分比视作需求线索，正式产品宣称须复核原始出处。该队列优先于下方旧增量队列。
 
+## 发布与维护可靠性（2026-12-01）
+
+| 优先级 | 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---|---|---|---|
+| 1 | 将 Android APK 证书输出校验抽成独立脚本并用假输出回归 | 4 / 1 | 低；错误时必须 fail closed | 无新增依赖；已在开发分支实现，未运行测试；对应 [Issue #128](https://github.com/js2005happy/nyra/issues/128) |
+| 2 | Subagent 终止状态与取消传播专项审计：MAX_TURNS、父任务取消、子任务已完成后不得继续轮询 | 5 / 3 | 中；状态误报会掩盖未完成任务 | 依赖现有 resume.ts、任务队列与 completion gate；先核对实现再决定是否补代码 |
+
+**需求证据（事实与推断分开）：** Hermes Agent [#94858](https://github.com/NousResearch/hermes-agent/issues/94858)（2026-08-25）报告父 Agent 在子 Agent 完成后仍循环轮询，重启后继续；Gemini CLI 社区摘要 [#2900](https://github.com/duanyytop/agents-radar/issues/2900)（2026-08-25）记录 MAX_TURNS 被误报为 GOAL 成功及 Agent 挂起。事实是这些项目出现了相应个案；推断是 Nyra 值得复核取消传播和终止状态一致性，不能据此声称这是全行业统计高频率。
+
 ## 第一梯队
 
 | 排序 | 功能 | 状态 | 说明 |
