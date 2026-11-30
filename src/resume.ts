@@ -391,7 +391,28 @@ export async function resumeSubagentRun(
     const [provider] = buildProvider(undefined, o.home);
     return runOne(state, { store: o.store, provider, interactive: false, home: o.home, resume: true });
   });
-  const [final, output] = await runner(nextState, { store, provider: null, home });
+  let final: RunState;
+  let output: string;
+  try {
+    [final, output] = await runner(nextState, { store, provider: null, home });
+  } catch (err: unknown) {
+    // A runner exception is not a completed run. Do not leave a dead worker
+    // marked "running"; make it explicitly recoverable without auto-resuming.
+    const registryAfterError = loadSubagentRegistry(home);
+    const rowAfterError = getRun(registryAfterError, runId);
+    if (rowAfterError.status === "running") {
+      rowAfterError.status = "resume_pending";
+      rowAfterError.stopReason = "unknown";
+      rowAfterError.updatedAt = nowIso();
+      saveSubagentRegistry(home, registryAfterError);
+      try {
+        store.appendEvent(runId, "subagent_resume_pending", {
+          run_id: runId, reason: "runner_error",
+        });
+      } catch { /* registry state is authoritative; preserve original error */ }
+    }
+    throw err;
+  }
   const registry2 = loadSubagentRegistry(home);
   const row2 = getRun(registry2, runId);
   if (final.status === "verified" || final.status === "completed_unverified") {
