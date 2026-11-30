@@ -1,5 +1,9 @@
 # Nyra 变更记录
 
+## 未发布（2026-12-01，PR #132 后续）
+
+- Gateway SSE 连续重连增加硬上限：默认最多连续重连 10 次，可由调用方通过 `maxReconnectAttempts` 配置（0–100）；收到有效事件后清零连续失败计数。耗尽预算时抛出明确错误，不再静默结束或无限重试；取消信号仍优先终止等待与读取。HTTP 非成功响应与无效 SSE JSON 仍按原有错误路径立即失败。新增两项回归用例覆盖重连上限及收到事件后的预算重置。未运行测试或类型检查。
+
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布（2026-11-27）
