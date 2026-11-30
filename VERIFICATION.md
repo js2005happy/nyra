@@ -377,3 +377,11 @@ python3 -m nyra --list-sessions
 3. **memory_append / save_skill 未进单元测试**：这两个工具会写 `~/.nyra/` 下的真实文件，单元测试里未覆盖；其代码路径已随主循环跑通过（工具分发表无问题），但未单独断言。
 4. **模型调用要花钱**：软件免费，推理按 token 计费。本次验证总计只用了几百 token 的 deepseek-flash，成本可忽略；日常使用建议默认 flash 模型。
 5. **auto + 非交互**：cron/管道运行时 auto 模式遇到写操作会明确报错退出，不会悄悄写入；后台任务请用 `--mode full`。
+
+
+## 未验证：Subagent 可恢复终态映射（2026-12-01）
+
+- `resumeSubagentRun` 对运行记录的 `incomplete` 与 `verify_failed` 状态，现在写入注册表 `resume_pending`；`stopReason` 保持 `unknown`。这与 `prepareSubagentResume` 已允许这两种运行状态恢复的规则一致。
+- 回归用例扩展 `test_resume_finalizes_registry_by_outcome`，分别覆盖 `incomplete` 与 `verify_failed`，断言注册表不再错误停留在 `running`。
+- 本次只做远端源码静态核对；未运行测试、类型检查或 CI。结果状态：NOT RUN，不能视为通过。
+- 安全边界：不自动触发续跑、不改变 `autoResume` 默认值、不扩大权限、不修改运行记录或用户数据。
