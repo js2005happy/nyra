@@ -133,3 +133,57 @@ test("GatewayClient reconnect budget resets after receiving an event", async () 
     restore();
   }
 });
+
+
+test("GatewayClient retries transient HTTP responses and honors Retry-After", async () => {
+  const calls: { url: string; status: number }[] = [];
+  const restore = withFetch(async (input) => {
+    const url = String(input);
+    if (calls.length === 0) {
+      calls.push({ url, status: 429 });
+      return new Response(JSON.stringify({ error: "rate limited" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "0" },
+      });
+    }
+    calls.push({ url, status: 200 });
+    return sse(
+      { seq: 0, type: "user", data: {}, ts: 1 },
+      { type: "run_finished", data: { status: "done", error: "" }, ts: 2 },
+    );
+  });
+  try {
+    const client = new GatewayClient({ url: "http://gateway.test", token: "owner-token" });
+    const received: string[] = [];
+    for await (const event of client.sessionEvents("session-1", {
+      reconnectDelayMs: 0,
+      maxReconnectAttempts: 1,
+    })) received.push(event.type);
+    expect(received).toEqual(["user", "run_finished"]);
+    expect(calls.map((call) => call.status)).toEqual([429, 200]);
+    expect(calls.map((call) => new URL(call.url).searchParams.get("since"))).toEqual(["0", "0"]);
+  } finally {
+    restore();
+  }
+});
+
+test("GatewayClient does not retry non-transient HTTP errors", async () => {
+  let calls = 0;
+  const restore = withFetch(async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ error: "unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  try {
+    const client = new GatewayClient({ url: "http://gateway.test", token: "bad-token" });
+    await expect(client.sessionEvents("session-1", {
+      reconnectDelayMs: 0,
+      maxReconnectAttempts: 3,
+    }).next()).rejects.toThrow("unauthorized");
+    expect(calls).toBe(1);
+  } finally {
+    restore();
+  }
+});
