@@ -54,7 +54,7 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 | 优先级 | 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
 |---|---|---|---|---|
 | 1 | 将 Android APK 证书输出校验抽成独立脚本并用假输出回归 | 4 / 1 | 低；错误时必须 fail closed | 无新增依赖；已在开发分支实现，未运行测试；对应 [Issue #128](https://github.com/js2005happy/nyra/issues/128) |
-| 2 | Subagent 终止状态与取消传播专项审计：MAX_TURNS、父任务取消、子任务已完成后不得继续轮询 | 5 / 3 | 中；状态误报会掩盖未完成任务 | 依赖现有 resume.ts、任务队列与 completion gate；先核对实现再决定是否补代码 |
+| 2 | Subagent 终止状态与取消传播专项审计：MAX_TURNS、父任务取消、子任务已完成后不得继续轮询 | 5 / 3 | 中；状态误报会掩盖未完成任务 | 本轮修复其中一个已确认缺口：`incomplete` / `verify_failed` 映射为 `resume_pending`；取消传播与轮询仍待单独审计 |
 
 **需求证据（事实与推断分开）：** Codex [#47802](https://github.com/openai/codex/issues/47802)（2026-09-24）报告子 Agent 未执行任务后，父 Agent 进入反复 sleep/list_agents 轮询，约 35 分钟没有产物；Hermes Agent [#94858](https://github.com/NousResearch/hermes-agent/issues/94858)（2026-08-25）报告子 Agent 已完成后父 Agent 仍持续调用并在重启后继续轮询。事实是不同项目有可复现的个案报告；推断是 Nyra 值得复核取消传播、终态收敛与无进展轮询，不将个案描述成全行业统计高频率。
 
@@ -94,3 +94,13 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 - 不把字符数量、固定模型名称推断当成精确 Token 用量。
 - 多机器人能力优先保证独立性与任务配额，后续才引入并发与更复杂的服务化组件。
 - 不因“一天一个提交”引入无意义修改；失败修复优先于新功能。
+
+
+### 2026-12-01 终态映射补丁与外部证据
+
+| 候选项 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---:|---|---|
+| 将 `incomplete`、`verify_failed` 的子 Agent 注册表状态收敛到 `resume_pending` | 5 / 1 | 低；不自动重跑，只修正可恢复状态展示 | 已在开发分支实现；回归用例已补，未运行 |
+| 父子任务取消传播与迟到结果代际隔离 | 5 / 4 | 中；必须防止旧结果注入新任务上下文 | 待审计，不能与已有 stop-request / subagent resume 重复 |
+
+**需求证据（事实与推断分开）：** protoLabsAI/protoAgent [#3552](https://github.com/protoLabsAI/protoAgent/issues/3552)（2026-09-20）报告子 Agent 在工具循环中途停止却被标为 completed；PrimeIntellect-ai/prime-agent [#758](https://github.com/PrimeIntellect-ai/prime-agent/issues/758)（2026-08-06）报告子任务完成标志不稳定；Codex [#40299](https://github.com/openai/codex/issues/40299)（2026-09-05 起的复现讨论）报告父 Agent 对子任务状态过度轮询。事实是这些项目有具体 issue / 复现；推断是 Nyra 应让运行状态、可恢复性和任务成功语义保持一致，不能将个案当作行业发生率。
