@@ -184,6 +184,24 @@ test("SubagentResumeTest.test_resume_finalizes_registry_by_outcome", async () =>
   }
 });
 
+test("SubagentResumeTest.test_runner_error_returns_registry_to_pending", async () => {
+  const home = tmpHome("nyra-subagent-");
+  const run = makeTaskRun(home, "failed");
+  registerSubagentRun(home, { runId: run.run_id });
+  setRegistryStatus(home, run.run_id, "resume_pending");
+  const failure = new Error("provider initialization failed");
+  await expect(resumeSubagentRun(home, run.run_id, {
+    runner: async () => { throw failure; },
+  })).rejects.toThrow("provider initialization failed");
+  const row = getSubagentRun(home, run.run_id);
+  expect(row.status).toBe("resume_pending");
+  expect(row.stopReason).toBe("unknown");
+  expect(row.autoResume).toBe(false);
+  const events = new RunStore(join(home, "tasks")).readEvents(run.run_id);
+  expect(events.some((event) => event.type === "subagent_resume_pending" &&
+    (event.data as Record<string, unknown>).reason === "runner_error")).toBe(true);
+});
+
 test("SubagentResumeTest.test_suspend_rules", () => {
   const home = tmpHome("nyra-subagent-");
   registerSubagentRun(home, { runId: "run-1" });
