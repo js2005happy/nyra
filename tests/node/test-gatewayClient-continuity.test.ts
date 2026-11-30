@@ -91,3 +91,45 @@ test("GatewayClient session SSE subscription is cancellable", async () => {
     restore();
   }
 });
+
+
+test("GatewayClient stops after the configured consecutive reconnect limit", async () => {
+  let calls = 0;
+  const restore = withFetch(async () => {
+    calls += 1;
+    throw new TypeError("network unavailable");
+  });
+  try {
+    const client = new GatewayClient({ url: "http://gateway.test", token: "owner-token" });
+    const subscription = client.sessionEvents("session-1", {
+      reconnectDelayMs: 0,
+      maxReconnectAttempts: 2,
+    });
+    await expect(subscription.next()).rejects.toThrow("reconnect limit reached (2)");
+    expect(calls).toBe(3);
+  } finally {
+    restore();
+  }
+});
+
+test("GatewayClient reconnect budget resets after receiving an event", async () => {
+  let calls = 0;
+  const restore = withFetch(async () => {
+    calls += 1;
+    if (calls === 1 || calls === 3) throw new TypeError("temporary network error");
+    if (calls === 2) return sse({ seq: 0, type: "user", data: {}, ts: 1 });
+    return sse({ type: "run_finished", data: { status: "done", error: "" }, ts: 2 });
+  });
+  try {
+    const client = new GatewayClient({ url: "http://gateway.test", token: "owner-token" });
+    const received: string[] = [];
+    for await (const event of client.sessionEvents("session-1", {
+      reconnectDelayMs: 0,
+      maxReconnectAttempts: 1,
+    })) received.push(event.type);
+    expect(received).toEqual(["user", "run_finished"]);
+    expect(calls).toBe(4);
+  } finally {
+    restore();
+  }
+});
