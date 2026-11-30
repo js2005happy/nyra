@@ -1,4 +1,4 @@
-# Nyra 变更记录
+## Unreleased\n\n- 子 Agent 续跑执行器抛出异常时，不再把已退出的运行留在 `running`；注册表转为 `resume_pending`，记录 `runner_error` 事件并保留原始异常。该状态不会自动触发续跑。\n\n# Nyra 变更记录
 
 ## 未发布（2026-12-01，Subagent 状态收敛）
 
