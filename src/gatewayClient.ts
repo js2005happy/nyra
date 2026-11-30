@@ -93,6 +93,19 @@ function waitToReconnect(ms: number, signal?: AbortSignal): Promise<boolean> {
   });
 }
 
+/** Parse Retry-After without allowing a remote server to impose an unbounded wait. */
+function retryAfterDelayMs(value: string | null, now = Date.now()): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value.trim());
+  const requested = Number.isFinite(seconds) && seconds >= 0
+    ? seconds * 1_000
+    : Date.parse(value) - now;
+  if (!Number.isFinite(requested)) return undefined;
+  return Math.max(0, Math.min(30_000, requested));
+}
+
+const RETRYABLE_GATEWAY_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+
 export class GatewayClient {
   baseUrl: string;
   token: string;
@@ -143,12 +156,12 @@ export class GatewayClient {
     const requestedMax = options.maxReconnectAttempts ?? 10;
     const maxReconnectAttempts = Number.isSafeInteger(requestedMax) ? Math.max(0, Math.min(100, requestedMax)) : 10;
     let reconnectAttempts = 0;
-    const reconnect = async (): Promise<boolean> => {
+    const reconnect = async (delayMs = reconnectDelayMs): Promise<boolean> => {
       if (reconnectAttempts >= maxReconnectAttempts) {
         throw new GatewayEventStreamError(`Gateway SSE reconnect limit reached (${maxReconnectAttempts})`);
       }
       reconnectAttempts += 1;
-      return waitToReconnect(reconnectDelayMs, signal);
+      return waitToReconnect(Math.max(0, Math.min(30_000, delayMs)), signal);
     };
     const url = () => `${this.baseUrl}/api/sessions/${encodeURIComponent(id)}/events?since=${cursor}`;
 
@@ -165,12 +178,17 @@ export class GatewayClient {
         continue;
       }
       if (!response.ok) {
+        const retryAfter = retryAfterDelayMs(response.headers.get("Retry-After"));
         const text = await response.text();
         let message = `HTTP ${response.status}`;
         try {
           const body = JSON.parse(text) as { error?: unknown };
           if (typeof body.error === "string") message = body.error;
         } catch { /* 非 JSON 响应 */ }
+        if (RETRYABLE_GATEWAY_STATUSES.has(response.status)) {
+          if (!(await reconnect(retryAfter ?? reconnectDelayMs))) return;
+          continue;
+        }
         throw new Error(message);
       }
       if (!response.body) {
