@@ -19,6 +19,8 @@ export interface GatewaySessionEventOptions {
   signal?: AbortSignal;
   /** 服务端连接意外断开或网络错误后的等待时间，默认 250ms。 */
   reconnectDelayMs?: number;
+  /** Maximum consecutive reconnects without receiving an event; defaults to 10. */
+  maxReconnectAttempts?: number;
 }
 
 class GatewayEventStreamError extends Error {}
@@ -138,6 +140,16 @@ export class GatewayClient {
     let cursor = Number.isSafeInteger(initialSince) && initialSince >= 0 ? initialSince : 0;
     const requestedDelay = options.reconnectDelayMs ?? 250;
     const reconnectDelayMs = Number.isFinite(requestedDelay) ? Math.max(0, Math.min(30_000, requestedDelay)) : 250;
+    const requestedMax = options.maxReconnectAttempts ?? 10;
+    const maxReconnectAttempts = Number.isSafeInteger(requestedMax) ? Math.max(0, Math.min(100, requestedMax)) : 10;
+    let reconnectAttempts = 0;
+    const reconnect = async (): Promise<boolean> => {
+      if (reconnectAttempts >= maxReconnectAttempts) {
+        throw new GatewayEventStreamError(`Gateway SSE reconnect limit reached (${maxReconnectAttempts})`);
+      }
+      reconnectAttempts += 1;
+      return waitToReconnect(reconnectDelayMs, signal);
+    };
     const url = () => `${this.baseUrl}/api/sessions/${encodeURIComponent(id)}/events?since=${cursor}`;
 
     while (!signal?.aborted) {
@@ -148,7 +160,8 @@ export class GatewayClient {
           signal,
         });
       } catch {
-        if (signal?.aborted || !(await waitToReconnect(reconnectDelayMs, signal))) return;
+        if (signal?.aborted) return;
+        if (!(await reconnect())) return;
         continue;
       }
       if (!response.ok) {
@@ -161,7 +174,7 @@ export class GatewayClient {
         throw new Error(message);
       }
       if (!response.body) {
-        if (!(await waitToReconnect(reconnectDelayMs, signal))) return;
+        if (!(await reconnect())) return;
         continue;
       }
 
@@ -175,6 +188,7 @@ export class GatewayClient {
             cursor = seq + 1;
           }
           yield event;
+          reconnectAttempts = 0;
           if (event.type === "run_finished") return;
         }
       } catch (err) {
@@ -182,7 +196,7 @@ export class GatewayClient {
         if (err instanceof GatewayEventStreamError) throw err;
         // 传输中断时，cursor 保留在最后接受的 seq + 1，下一次 GET 会补齐后续事件。
       }
-      if (!(await waitToReconnect(reconnectDelayMs, signal))) return;
+      if (!(await reconnect())) return;
     }
   }
   decide(id: string, approve: boolean, always = false): Promise<unknown> {
