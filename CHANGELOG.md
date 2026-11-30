@@ -1,5 +1,9 @@
 # Nyra 变更记录
 
+## 未发布（2026-12-01，Subagent 状态收敛）
+
+- 修复子 Agent 恢复后的终态映射：运行以 `incomplete`（达到轮次上限）或 `verify_failed` 结束时，注册表现在标记为 `resume_pending`，而不是继续显示为 `running`；保留 `unknown` 停止原因，不把未验证结果误报为完成。
+
 ## 未发布（2026-12-01）
 - Android APK 发布验签：将 mobile.yml 内联的证书 DN / SHA-256 检查抽为 mobile/scripts/check-apk-cert.sh，逐个验证签名者并拒绝空输出、缺字段或 DN/SHA 条目数不一致；新增两种 apksigner 输出格式及 debug、错误指纹、额外签名者、空输出的回归用例。未运行测试或 Android workflow。
 
