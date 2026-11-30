@@ -385,3 +385,4 @@ python3 -m nyra --list-sessions
 - 回归用例扩展 `test_resume_finalizes_registry_by_outcome`，分别覆盖 `incomplete` 与 `verify_failed`，断言注册表不再错误停留在 `running`。
 - 本次只做远端源码静态核对；未运行测试、类型检查或 CI。结果状态：NOT RUN，不能视为通过。
 - 安全边界：不自动触发续跑、不改变 `autoResume` 默认值、不扩大权限、不修改运行记录或用户数据。
+\n\n## 未验证：续跑执行器异常状态回收（2026-12-01）\n\n- `resumeSubagentRun` 的 runner 抛错时，仅当注册表仍为 `running` 才回写 `resume_pending` / `stopReason=unknown`，追加 `subagent_resume_pending(reason=runner_error)`，随后原样重新抛出异常。若并发停止流程已改变状态，不覆盖其结果。\n- 新增回归用例覆盖 runner 抛错、待恢复状态、默认不自动续跑及事件记录。\n- 只做远端源码静态检查；未运行测试、类型检查或 CI。状态：NOT RUN。\n
