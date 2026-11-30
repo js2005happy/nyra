@@ -1,5 +1,13 @@
 # Nyra 验证报告（2026-11-16，v3 0.3.0）
 
+## 未验证：APK 签名输出解析脚本（2026-12-01）
+
+- mobile/scripts/check-apk-cert.sh 抽取 Android workflow 中的证书校验，要求所有 DN 均包含 CN=Nyra、所有 SHA-256 均匹配 d3cd8c92 前缀，并拒绝空输出、缺少字段及 DN/SHA 条目数量不一致。
+- 新增 6 项静态回归用例：Signer #1 与 V2 Signer 两种成功格式，以及 debug、错误指纹、额外签名者、空输出四种拒绝场景。
+- workflow 改为调用该脚本；签名密钥仍只存在于原有临时路径，脚本只读取 apksigner 输出，不读取或打印密钥。
+- 未运行 Bun 测试、shell 检查或 Android workflow；本项 NOT VERIFIED。
+
+
 ## 未验证：Gateway SSE 连续重连上限（2026-12-01，PR #132 后续）
 
 - 静态核查：`src/gatewayClient.ts` 的 `sessionEvents()` 已在开发分支加入 `maxReconnectAttempts`，默认 10、边界 0–100；每收到一个有效事件重置连续重连计数；超限抛出 `GatewayEventStreamError`；AbortSignal 仍能终止等待与读取。
