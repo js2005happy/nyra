@@ -19,7 +19,7 @@ import {
   registerSubagentRun, getSubagentRun, listSubagentRuns, heartbeatSubagent,
   sweepSubagents, prepareSubagentResume, resumeSubagentRun, suspendSubagentRun,
   subagentRegistryPath, loadSubagentRegistry, saveSubagentRegistry, ResumeError,
-  STALE_HEARTBEAT_MS,
+  STALE_HEARTBEAT_MS, isStopRequested,
 } from "../../src/resume.ts";
 
 function tmpHome(prefix: string): string {
@@ -54,6 +54,14 @@ function fakeRunner(finalStatus: string) {
     return [{ ...state, status: finalStatus }, `假执行：${finalStatus}`];
   };
 }
+
+test("SubagentResumeTest.test_stop_check_fails_closed_on_missing_or_corrupt_registry", () => {
+  const home = tmpHome("nyra-subagent-stop-check-");
+  expect(() => isStopRequested(home, "missing-run")).toThrow(ResumeError);
+  registerSubagentRun(home, { runId: "run-1" });
+  writeFileSync(subagentRegistryPath(home), "{ broken");
+  expect(() => isStopRequested(home, "run-1")).toThrow(ResumeError);
+});
 
 test("SubagentResumeTest.test_register_list_and_duplicate", () => {
   const home = tmpHome("nyra-subagent-");
