@@ -1,3 +1,9 @@
+## 未验证：Provider 模型列表正文读取超时（2026-12-01）
+
+- `Provider.listModels()` 现在在 fetch 与 `response.text()` 整个生命周期维持 AbortController 超时；正文读取期间中止会归类为 `ProviderError(kind="timeout")`，网络错误仍脱敏，重定向仍明确拒绝。
+- 新增 `test_provider_list_models_body_timeout`，使用受 signal 控制的 ReadableStream 模拟响应头先到、正文停滞。
+- 仅静态检查源码与测试文本；未运行 Bun 测试、TypeScript 检查、CI 或真实 Provider 请求。状态：NOT VERIFIED。
+
 ## 2026-12-01 Provider 正文读取超时修复（未验证）
 
 - 静态检查：`src/providers.ts` 将单次请求超时计时器覆盖 `fetch()` 与 `response.text()`；响应正文读取期间 abort 被分类为 timeout，外部 signal 取消优先转换为原有 CancelError；重定向仍拒绝，HTTP 状态及 JSON 解析路径保持原样。
