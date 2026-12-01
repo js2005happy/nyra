@@ -260,3 +260,28 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 | 3 | MCP 请求级 SSE 的可选事件间空闲超时 | 4 / 3 | 中；elicitation/合法长等待不可误杀 | 依赖逐事件解析与协议语义识别；未实现 |
 
 **本轮实施门禁（事实）：** GitHub compare main...fix/security-write-guards-sse-resume 返回 diverged；共同基线 f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68，开发分支 ahead 95 / behind 48。开发分支 HEAD 8832df2f3ef77c8ba42f2bbcc48fc6181fb1909c；main HEAD e095b49bd7c571ba5c8a9b77dd8274a4d121a38e。PR #132 仍 open/draft。48 个 main 提交尚未进入开发分支，且包含 Agent/Provider/验证相关变更。为避免在过期基线上新增流式架构、重复 main 已有工作或制造难以审查的合并冲突，本轮不修改运行时代码；先完成 main 相对共同基线的 48 个提交差异审阅，再在既有开发分支确定可安全移植的增量。未执行 merge/rebase/cherry-pick，不合并 PR，不运行测试。
+
+
+## 2026-12-02：最新 main 差异审阅与流式可靠性证据更新
+
+**仓库事实（GitHub API，2026-12-02 本轮核对）：** 当前开发 PR #132 的 head 为 `0b5ee3752baf0c9396fe02b763b482eec8224d17`，base 为 `main`，仍 open / draft / mergeable=false。与当前 main 比较：共同基线 `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`，开发分支 ahead 98 / behind 49，状态 diverged；当前 main HEAD 为 `d6de6e1be40b5fafefa6f08f90b8d703c2b65557`。49 个 main-only 提交触及 `src/providers.ts`、`src/agent.ts`、`src/resume.ts`、`src/tools.ts`、`src/mcp.ts`、Gateway、预算/子 Agent 周边及其测试，直接覆盖此前计划的流式和生命周期邻接区域。故不得把旧分支代码直接当成当前 main 的实现基线，也不得在未经逐文件审阅前 cherry-pick 或重写这些核心文件。
+
+**当前 main 的能力核对：** main 的 `src/providers.ts` 仍以非流式 `chat()` / `postJson()` 为主，没有模型 token stream reader；`src/agent.ts` 已有工具输出事件 `streamToolOutput`，但工具输出流不等于模型 token 流。main 的 ROADMAP 仍将模型 token 流式标为未完成。该缺口仍真实存在，但实现必须先解决开发分支 49 个提交的基线分叉。
+
+**外部事实（公开用户反馈/研究）：**
+- Nylas《The State of Agentic AI: H2 2026》，2026-10-20，调查 n=1,030：54% 受访组织报告过去 90 天至少一次 Agent 错误；仅 53% 能完整审计上周 Agent 做过什么以及由哪个 Agent 执行。此为该调查样本自报告，不代表所有个人用户或 Nyra 用户。https://www.nylas.com/agentic-ai-report-h2-2026/
+- Kiro issue #8682，2026-05-20：模型流中途停止后 UI 长时间显示 Working，报告指出缺少 idle timeout。https://github.com/kirodotdev/Kiro/issues/8682
+- Pi issue #8331，2026-08-18：SSE 在连接未关闭时停止发事件，四个长任务冻结 25–109 分钟；讨论中的实现建议对每次等待下一个事件设置 inactivity timeout。https://github.com/earendil-works/pi/issues/8331
+- OpenCode issue #46310，2026-08-30：长任务/工具调用后会话显示 working 但不再推进，用户报告通过手动继续暂时恢复。https://github.com/anomalyco/opencode/issues/46310
+- 研究《Looks Fine to Me: Understanding Oversight in Agentic Interactions》，2026-10-20，形成性研究 N=12、受控研究 N=36：参与者可能对看似可信的 Agent 输出保持高信心，却漏掉静默缺陷。https://arxiv.org/abs/2610.27801
+
+**工程推断（不是上述来源直接证明的 Nyra 缺陷）：** 应优先让模型流明确区分首事件等待、有效内容空闲、heartbeat/空 delta、部分输出后失败、provider stream 结束与 Agent turn 结束；同时保留可审计的动作归属和证据。对慢推理使用保守、可配置的阈值，不能仅因首 token 等待久就取消任务。
+
+| 排序 | 候选增量 | 价值 / 难度 | 风险 | 依赖与状态 |
+|---|---|---:|---|---|
+| 1 | Provider token streaming + 首事件/有效内容空闲 watchdog | 5 / 3 | 中 | 先解决 49 个 main-only 核心提交的逐文件基线审阅；未实现 |
+| 2 | 部分输出失败与 Agent turn 终态显式区分 | 5 / 3 | 中 | 依赖统一 stream event 与取消语义；未实现 |
+| 3 | Agent 动作归属/审计导出完整性核验 | 5 / 3 | 中 | 依赖现有事件账本与隐私过滤；先做只读审计，不扩大遥测 |
+| 4 | MCP 请求级 SSE 空闲超时 | 4 / 3 | 中 | 依赖逐事件解析和 elicitation 语义；未实现 |
+
+**本轮门禁：** main-only 49 个提交已确认触及 Provider/Agent 核心与相邻测试，PR #132 当前 mergeable=false；开发分支 HEAD 的 Combined Status 与关联 workflow runs 均为空。只完成静态审阅和证据整理，不执行 merge/rebase/cherry-pick，不运行测试或类型检查，不访问真实模型/MCP/用户账户。下一步先按文件审阅 main-only 变更及冲突，再决定安全移植策略；未完成前不在旧 Provider/Agent 基线上添加模型流式运行时代码。
