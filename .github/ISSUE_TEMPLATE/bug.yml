@@ -33,7 +33,7 @@ body:
     attributes:
       label: Nyra 版本 / Nyra version
       description: 终端里运行 `nyra --version`，或在 设置 → 关于 里看。 / Run `nyra --version` in a terminal, or check Settings → About.
-      placeholder: 例如 / e.g. nyra 0.5.13
+      placeholder: 运行 nyra --version 查看 / Run nyra --version
     validations:
       required: true
   - type: input
