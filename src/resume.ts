@@ -635,20 +635,6 @@ export function requestSubagentStop(
     const children = loadSubagentRegistry(home).runs.filter((r) => r.parentRunId === id);
     for (const child of children) visit(child.runId, depth + 1);
     return;
-    if (row.stopRequestedAt) {
-      report.alreadyRequested.push(id);
-    } else {
-      row.stopRequestedAt = nowIso();
-      row.stopRequestedBy = by;
-      row.stopNote = reason || null;
-      row.updatedAt = nowIso();
-      saveSubagentRegistry(home, registry);
-      report.requested.push(id);
-      appendStopEvent(home, id, "subagent_stop_requested", { run_id: id, by, step: row.lastStep ?? "" });
-      routeKanbanTaskToReview(home, id, by, row.lastStep);
-    }
-    const children = loadSubagentRegistry(home).runs.filter((r) => r.parentRunId === id);
-    for (const child of children) visit(child.runId, depth + 1);
   };
   visit(runId, 0);
   return report;
