@@ -1,3 +1,9 @@
+## 未验证：MCP HTTP 响应正文读取超时（2026-12-01）
+
+- `MCPHttpClient.postJsonRpc()` 的 AbortController 计时器现在覆盖 `fetch()` 和 `response.text()`；正文读取期间触发 abort 会映射为 `MCPError` 超时，其他网络错误仍按原路径报告。
+- 新增 `test_timeout_covers_response_body_after_headers`：模拟 HTTP 200 响应头先到、正文只发送一个不完整字符后保持连接。
+- 仅静态审阅源码与测试；未运行 Bun 测试、TypeScript 检查、CI 或真实 MCP 服务器请求。本项 NOT VERIFIED。
+
 ## 未验证：Provider 模型列表正文读取超时（2026-12-01）
 
 - `Provider.listModels()` 现在在 fetch 与 `response.text()` 整个生命周期维持 AbortController 超时；正文读取期间中止会归类为 `ProviderError(kind="timeout")`，网络错误仍脱敏，重定向仍明确拒绝。
