@@ -67,3 +67,12 @@ test("Windows 安装文档中的 CLI 版本与 package.json 保持一致", () =>
     expect(version, "docs/windows-install.md 的 CLI 版本必须与 package.json 一致").toBe(pkg.version);
   }
 });
+
+
+test("Issue 模板版本提示不固定补丁号，并指导用户查询实际版本", () => {
+  for (const file of [".github/ISSUE_TEMPLATE/bug.yml", ".github/ISSUE_TEMPLATE/feedback.yml"]) {
+    const template = read(file);
+    expect(template).toContain("nyra --version");
+    expect(template).not.toMatch(/nyra \d+\.\d+\.\d+/);
+  }
+});
