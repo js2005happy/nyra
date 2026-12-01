@@ -221,3 +221,22 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **工程推断：** MCP 的单次 HTTP 正文超时修复不等于长连接恢复可靠。Nyra 应先确认每种 transport 的真实生命周期：stdio 子进程、单次 HTTP、Streamable HTTP/SSE 是否共享连接状态；再分别定义启动 watchdog、读取空闲超时、有限重连预算和人工恢复。不能将空 heartbeat 当作有效任务进展，也不能因一次 keepalive 失败就杀死仍在执行工具的健康服务。上述 issue 是其他项目的个案，不代表 Nyra 故障率或整个行业比例。
 
 **本轮审计结论：** 当前开发分支已包含 Provider 与 MCP HTTP 正文读取超时、Gateway SSE 有界重连，以及子 Agent 停止/异常竞争保护；因此本轮不重复添加这些实现。MCP 长连接/keepalive 候选尚未证明适用于 Nyra 当前 transport，先列为调研与源码审计项，不直接写入运行时代码。仅静态核对，未运行测试、安装、连接真实 MCP 服务或修改用户账户。
+
+
+### 2026-12-01 MCP transport 生命周期复核与模型流式进展监测（调研更新）
+
+| 优先级 | 候选增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---|---:|---|---|
+| 1 | 为未来模型 token streaming 增加首事件等待与有效内容空闲 watchdog；只把有效 token / tool-call delta 计为进展，SSE 注释/heartbeat 不重置空闲计时；取消优先、超时进入现有 ProviderError 恢复路径 | 5 / 3 | 中；误判会中断慢推理，必须独立配置首事件与空闲阈值，默认保守 | 当前 Provider 尚未实现模型 token 流式输出；依赖先建立统一增量解析/取消接口。未实现 |
+| 2 | MCP HTTP 请求级 SSE 响应增加可选的事件间空闲超时（与总请求超时分开） | 4 / 3 | 中；合法服务器可能长时间等待用户 elicitation，不能把任意无数据窗口视为故障 | 依赖请求级 SSE parser 对 JSON-RPC 进度/elicitation 的语义识别；当前客户端先缓冲完整响应再解析，未实现 |
+| 3 | MCP transport 关闭/重连与逻辑会话生命周期分离的兼容性说明及显式状态 | 3 / 2 | 低 | 当前 MCPHttpClient 是无状态、每次 POST 独立请求，不持久化 Mcp-Session-Id，并非长连接会话客户端；不应照搬有状态客户端的 session keepalive/reconnect 机制 |
+
+**本次源码核查（事实）：** src/mcp.ts 的 MCPHttpClient 注释明确声明无状态、不保存或发送 Mcp-Session-Id；start() 是空操作；每个 JSON-RPC 请求独立 POST；postJsonRpc() 在请求总超时内完整读取 JSON/SSE 正文，再统一解析。当前不存在持久 GET SSE 通知流、MCP 会话 keepalive 或客户端级重连状态机。因此“修复 MCP 长连接生命周期/keepalive”不是当前代码的直接缺口，不应为了跟随其他项目 issue 而新增无用状态机。
+
+**外部需求证据（事实与推断分开）：**
+- MCP 规范文档（2026-07-28 transport revision，当前公开规范页面）：Streamable HTTP 采用每个 JSON-RPC 请求独立 POST，响应可为 JSON 或请求范围内 SSE；该版本移除 GET stream endpoint 与协议级 sessions。事实：规范描述了新的请求/响应模型；推断：Nyra 当前无状态实现方向与该版本一致，应避免新增旧式持久 GET stream / session keepalive。
+- MCP Python SDK issue #2393（2026-04-05）：报告成功重连后 stream 无完整响应导致 attempt 计数重置，出现超过 5 小时的重连循环。事实：该 SDK 有此公开 issue；推断：未来若 Nyra 引入流重连，必须按整个请求生命周期累计预算，不能因空流/无最终响应而重置预算。
+- OpenClaw issue #88350（2026-05-30）：最终回复已显示但 run 状态仍为 in-progress，输入持续禁用。事实：存在终态 UI/执行状态不同步的报告；推断：模型流式输出将来必须将“收到 token”“收到终止标记”“Agent turn 完成”区分为不同状态，不能把流有数据等同于任务完成。
+- T3 Code issue #30271（2026-11-03）：ACP agent 进程仍存活但不再发 session/update，界面长期显示 working。事实：存在无进展状态报告；推断：模型流式功能应提供进展时间戳和空闲超时，而非只显示连接存活。
+
+**排序说明：** 模型 token streaming 是 ROADMAP 已标记“未做”的用户可见能力，当前没有实现基础，故先将其拆成可审查的首事件等待与有效内容空闲检测设计；MCP 请求级 SSE 空闲检测排第二，因为必须先理解 elicitation/进度事件，避免误杀合法等待。MCP 长连接 keepalive 不再列为当前待开发功能，因为现有实现并无持久会话/GET stream。以上是调研和静态源码结论，未改变运行时代码，未运行测试。
