@@ -1,3 +1,9 @@
+## 2026-12-01 Provider 正文读取超时修复（未验证）
+
+- 静态检查：`src/providers.ts` 将单次请求超时计时器覆盖 `fetch()` 与 `response.text()`；响应正文读取期间 abort 被分类为 timeout，外部 signal 取消优先转换为原有 CancelError；重定向仍拒绝，HTTP 状态及 JSON 解析路径保持原样。
+- 新增 `test_provider_timeout_covers_response_body` 与 `test_provider_body_abort_preserves_user_cancellation` 回归源码，使用可控 ReadableStream 模拟响应头先到、正文停滞及用户取消。
+- 未运行 Bun 测试、TypeScript 检查、CI 或真实 Provider 请求；本记录不代表运行时验证通过。
+
 ## 未验证：子 Agent generation 注册表字段严格校验（2026-12-01）
 
 - generation 缺失（旧格式）仍兼容为 0；字段存在但不是非负安全整数时，先备份注册表并抛出 ResumeError，不再静默归零。
