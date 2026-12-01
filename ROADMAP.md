@@ -1,3 +1,17 @@
+### 2026-12-02 Android APK 验签自动回归（Issue #128，本轮增量）
+
+| 增量 / 候选项 | 价值 / 难度 | 安全风险 | 依赖与状态 |
+|---|---:|---|---|
+| 对已有 APK 证书检查脚本补齐跨输出格式回归，并规范化 SHA-256 指纹 | 4 / 2 | 高；错误接受非正式签名会破坏发布信任，因此失败必须 fail-closed | 复用现有 shell 脚本与 Bun test；本轮已提交源码/测试，未运行 |
+
+**仓库事实：** 开发分支的 `.github/workflows/mobile.yml` 已调用 `mobile/scripts/check-apk-cert.sh`，但此前没有对应的 `tests/node` 测试文件；Issue [#128](https://github.com/js2005happy/nyra/issues/128) 于 2026-11-24 创建且仍 open。main 的 `mobile.yml` 仍包含内联验签段，说明 main 与该开发分支实现形态不同，不应把开发分支已有脚本误记为 main 已完成的抽取。
+
+**本轮发现：** apksigner 输出中的 SHA-256 digest 通常以冒号分隔字节，而配置前缀为无冒号十六进制；旧脚本未归一化格式。本轮增加去冒号、小写、64 位十六进制检查和多 signer 回归源码。
+
+**近期外部证据（事实）：** NousResearch/hermes-agent Issue [#85492](https://github.com/NousResearch/hermes-agent/issues/85492) 于 2026-08-13 报告子 Agent 超时/异常后 UI 仍显示 running；作者随后说明其与 #73728 重复并于 2026-08-15 关闭。Hermes Issue [#84047](https://github.com/NousResearch/hermes-agent/issues/84047) 于 2026-08-11 汇总其检索到的 77 个 stall/hang 类开放报告，并按机制归类；这是单个项目维护者对其 issue 集的分析，不是全行业发生率。OpenAI Agent observability 文档（当前页面，2026-12-02 检索）强调事件流、session history、turn/tool/subagent traces 与 token usage 的可检查性，见 [Observability and usage](https://developers.openai.com/api/docs/guides/agents-api/observability)。
+
+**工程推断与排序：** Nyra 下一阶段仍应优先把现有 run/event 状态转化为可信的进展、失败原因和可审计证据；不要把 heartbeat 当作有效进展，也不要把 timeout/error 映射成 running 或 success。此方向复用 main 已有的 runs/events、子 Agent generation 与状态检查，不新增长期遥测或第三方依赖。当前 APK 验签任务的代码增量独立且风险边界清楚，因此先完成该小项，再继续核心分支语义审阅。
+
 ### 2026-12-02 Agent 运行治理调研补充
 
 ### 2026-12-02 Agent 运行治理调研补充
