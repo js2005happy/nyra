@@ -382,3 +382,23 @@ test("SubagentResumeTest.test_late_runner_result_cannot_overwrite_newer_generati
   expect(after.generation).toBe(row.generation);
   expect(after.status).toBe("running");
 });
+
+
+test("SubagentResumeTest.test_generation_legacy_missing_is_zero_but_invalid_values_fail_closed", () => {
+  const legacyHome = tmpHome("nyra-subagent-generation-legacy-");
+  registerSubagentRun(legacyHome, { runId: "legacy" });
+  const legacy = JSON.parse(readFileSync(subagentRegistryPath(legacyHome), "utf-8"));
+  delete legacy.runs[0].generation;
+  writeFileSync(subagentRegistryPath(legacyHome), JSON.stringify(legacy));
+  expect(getSubagentRun(legacyHome, "legacy").generation).toBe(0);
+
+  for (const invalid of [-1, 0.5, "1", Number.MAX_SAFE_INTEGER + 1, null]) {
+    const home = tmpHome("nyra-subagent-generation-invalid-");
+    registerSubagentRun(home, { runId: "corrupt" });
+    const registry = JSON.parse(readFileSync(subagentRegistryPath(home), "utf-8"));
+    registry.runs[0].generation = invalid;
+    writeFileSync(subagentRegistryPath(home), JSON.stringify(registry));
+    expect(() => loadSubagentRegistry(home)).toThrow(/generation 无效/);
+    expect(readdirSync(home).some((name) => name.startsWith("subagents.json.corrupt-"))).toBe(true);
+  }
+});
