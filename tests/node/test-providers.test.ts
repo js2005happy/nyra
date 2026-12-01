@@ -148,6 +148,58 @@ test("ProvidersTest.test_provider_timeout_aborts", async () => {
   }
 });
 
+test("ProvidersTest.test_provider_timeout_covers_response_body", async () => {
+  const origFetch = globalThis.fetch;
+  (globalThis as Record<string, unknown>).fetch = async (_url: unknown, init?: Record<string, unknown>) => {
+    const signal = (init as Record<string, unknown>).signal as AbortSignal;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{"));
+        signal.addEventListener("abort", () => {
+          controller.error(new DOMException("aborted", "AbortError"));
+        }, { once: true });
+      },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const p = new Provider(cfg());
+    let caught: unknown = null;
+    try { await p.chat([{ role: "user", content: "hi" }], undefined, 0.01); } catch (e) { caught = e; }
+    expect(caught).toBeInstanceOf(ProviderError);
+    expect((caught as ProviderError).kind).toBe("timeout");
+  } finally {
+    (globalThis as Record<string, unknown>).fetch = origFetch;
+  }
+});
+
+test("ProvidersTest.test_provider_body_abort_preserves_user_cancellation", async () => {
+  const origFetch = globalThis.fetch;
+  const abort = new AbortController();
+  (globalThis as Record<string, unknown>).fetch = async (_url: unknown, init?: Record<string, unknown>) => {
+    const signal = (init as Record<string, unknown>).signal as AbortSignal;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{"));
+        signal.addEventListener("abort", () => {
+          controller.error(new DOMException("aborted", "AbortError"));
+        }, { once: true });
+      },
+    });
+    setTimeout(() => abort.abort(), 10);
+    return new Response(body, { status: 200 });
+  };
+  try {
+    const p = new Provider(cfg());
+    let caught: unknown = null;
+    try { await p.chat([{ role: "user", content: "hi" }], undefined, 1, { signal: abort.signal }); } catch (e) { caught = e; }
+    expect(caught).not.toBeInstanceOf(ProviderError);
+    expect(caught).toBeTruthy();
+  } finally {
+    (globalThis as Record<string, unknown>).fetch = origFetch;
+  }
+});
+
 test("ProvidersTest.test_provider_list_models", async () => {
   const origFetch = globalThis.fetch;
   (globalThis as Record<string, unknown>).fetch = async () =>
