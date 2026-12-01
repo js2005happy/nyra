@@ -1,3 +1,8 @@
+## 未发布（2026-12-02，main 差异与 Agent 流式可靠性调研）
+
+- 更新模型 token streaming 的优先级依据：补充 Nylas 2026-10-20 调查、Kiro #8682、Pi #8331、OpenCode #46310 与 2026-10-20 Agent oversight 研究；明确区分外部事实与 Nyra 工程推断。
+- 记录 PR #132 开发分支相对当前 main 的最新比较（ahead 98 / behind 49、diverged），以及 main-only 提交触及 Provider/Agent/MCP/续跑核心的实施门禁。本轮仅文档与静态核对，未改运行时代码、未运行测试或类型检查、未合并。
+
 ## 未发布（2026-12-01，MCP HTTP 响应正文超时覆盖）
 
 - 修复 `MCPHttpClient.postJsonRpc()` 在取得 HTTP 响应头后提前清除计时器的问题；现在同一超时覆盖 fetch 与完整 JSON/SSE 正文读取，半开响应不会无限等待。保留原有 HTTP 状态与 JSON/SSE 解析路径。
