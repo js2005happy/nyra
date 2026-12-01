@@ -27,6 +27,9 @@ try {
       spentUsd: null,
       interventions: null,
       modelCalls: null,
+      promptTokens: null,
+      completionTokens: null,
+      totalTokens: null,
     }),
   );
 }
