@@ -1,3 +1,11 @@
+### 2026-12-02 Windows 安装文档版本漂移防回归（本轮增量）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---:|---|---|
+| 将 Windows 安装指南中的 CLI 版本示例同步到 package.json，并增加离线一致性回归 | 4 / 1 | 低；只读文档与版本元数据，不触及运行时权限 | 无第三方依赖；代码/文档已提交，测试未运行 |
+
+**需求证据（事实与推断）：** 仓库公开 Issue [#127](https://github.com/js2005happy/nyra/issues/127) 指出 `docs/windows-install.md` 的 `nyra --version` 示例长期手工维护且曾落后于实际版本；本轮分支审计直接确认 package.json 为 0.5.16，而指南仍写 0.5.15 与 0.5.2。事实是当前仓库存在两处不一致和用户已报告的维护问题；推断是把文档版本与 package.json 做离线断言可阻止同类漂移。Mintlify《The 2026 State of Knowledge Report》（2026 年发布）强调过时文档会误导开发者与编码 Agent，并报告受访团队中 83% 使用 Agent 起草文档更新、仅 9% 允许无人工审核发布；该样本来自其 329 名受访者，不代表 Nyra 用户比例。见 [报告](https://www.mintlify.com/state-of-knowledge/2026)。
+
 ### 2026-12-01 MCP HTTP 正文读取超时（本轮增量）
 
 | 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
