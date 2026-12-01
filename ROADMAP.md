@@ -207,3 +207,17 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **近期用户反馈（事实与推断）：** OpenAI Codex issue [#40299](https://github.com/openai/codex/issues/40299)（2026-08-24）报告父 Agent 过早关闭仍在工作的子 Agent，以及短间隔高频轮询；Hermes Agent [#51690](https://github.com/NousResearch/hermes-agent/issues/51690)（约 2026-07，页面标注约 5 个月前）报告委派任务状态不透明、等待无期限、无法识别卡死/失败；Hermes [#85492](https://github.com/NousResearch/hermes-agent/issues/85492)（2026-08-13）报告子 Agent 超时后 UI 仍显示 running。事实是其他项目公开 issue 存在这些具体用户报告；工程推断是状态查询入口应让用户能看到逐节点实际登记状态，并将停止请求与停止确认分开。个案不代表 Nyra 故障率或行业发生率。
 
 **候选排序（按价值/难度、安全风险与依赖）：** ① 迟到结果代际隔离（5/4，中，需 runId/状态版本设计）；② 无进展心跳与人工接管（5/3，低，复用 heartbeat/roster）；③ 外部副作用超时后的回执核验（5/4，中，需幂等键/外部回执）。本轮 CLI 接入完成，避免重复已有 stop-tree API。
+
+
+## 2026-12-01 MCP 长连接生命周期调研（新增候选，未实现）
+
+| 优先级 | 候选增量 | 价值 / 难度 | 安全风险 | 依赖与排序理由 |
+|---|---|---:|---|---|
+| 1 | MCP 长连接 / keepalive 失败后的有限重连与明确 parked 状态；连续探测失败后停止后台自旋，保留显式人工重连入口 | 5 / 3 | 中：过早断开可能中断合法慢服务；必须区分探测失败与工具调用失败 | 依赖当前 MCP transport 生命周期审计；先确认 Nyra 是否有长连接 keepalive，再决定实现，不能复制其他 SDK 的重连策略 |
+| 2 | MCP stdio 子进程启动进度 watchdog 与失效调用 fail-fast | 4 / 3 | 中：启动慢的跨平台服务可能被误杀 | 依赖明确的启动阶段与进程所有权；默认阈值须可配置且只终止 Nyra 自己启动的子进程 |
+
+**外部证据（事实）：** Hermes Agent [#77765](https://github.com/NousResearch/hermes-agent/issues/77765)（2026-08-03，HTTP+OAuth keepalive 失败后长驻 gateway 进入重复连接超时）；[#64073](https://github.com/NousResearch/hermes-agent/issues/64073)（2026-07-14，Streamable HTTP 大约每 10 分钟 keepalive 超时并反复重连）；[#81995](https://github.com/NousResearch/hermes-agent/issues/81995)（2026-08，stdio 冷启动停滞使工具调用耗尽 300 秒超时）；[#91670](https://github.com/NousResearch/hermes-agent/issues/91670)（2026-08-21，HTTP SSE 通知流静默死亡但独立 POST ping 仍成功）。Microsoft Research / Georgia Tech 的 *Babysitting AI Agents*（2026-10-26）基于 163,487 条 Reddit 帖子与 73 名经验用户情景研究，报告终止与资源类失败占其分类失败报告的 29.0%，并发现严重度与可察觉性负相关（ρ=-0.61）。
+
+**工程推断：** MCP 的单次 HTTP 正文超时修复不等于长连接恢复可靠。Nyra 应先确认每种 transport 的真实生命周期：stdio 子进程、单次 HTTP、Streamable HTTP/SSE 是否共享连接状态；再分别定义启动 watchdog、读取空闲超时、有限重连预算和人工恢复。不能将空 heartbeat 当作有效任务进展，也不能因一次 keepalive 失败就杀死仍在执行工具的健康服务。上述 issue 是其他项目的个案，不代表 Nyra 故障率或整个行业比例。
+
+**本轮审计结论：** 当前开发分支已包含 Provider 与 MCP HTTP 正文读取超时、Gateway SSE 有界重连，以及子 Agent 停止/异常竞争保护；因此本轮不重复添加这些实现。MCP 长连接/keepalive 候选尚未证明适用于 Nyra 当前 transport，先列为调研与源码审计项，不直接写入运行时代码。仅静态核对，未运行测试、安装、连接真实 MCP 服务或修改用户账户。
