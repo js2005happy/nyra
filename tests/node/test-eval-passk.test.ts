@@ -388,7 +388,11 @@ async function liveMock(
 }
 
 test('Eval over-budget stop drill: $0.0001 cap makes zero model calls', async () => {
-  const out = await liveMock('code-01', [textReply()], {
+  // 用 research 题而不是 code 题：演练测的是超预算停止（与题型无关），
+  // code 题的验收要跑 node（src/eval/live.ts 里 findExecutable('node')，
+  // cleanEvalEnv 不带 PATH，Windows 上找不到），而 live 评测的 code 题
+  // 本来就是 Linux-only（preflight 有 live-eval-linux-only 一档）。
+  const out = await liveMock('research-01', [textReply()], {
     provider: 'deepseek',
     model: 'deepseek-flash',
     inputPer1M: 0.3,
