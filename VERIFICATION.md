@@ -421,3 +421,10 @@ python3 -m nyra --list-sessions
 - 新增 `test_inspect_stop_tree_reports_actual_states_without_mutation`：覆盖父任务终态、子任务待停止、活跃孙任务、已确认停止，以及注册表内容调用前后完全一致。
 - 仅静态检查代码与测试源码；未运行 Bun 测试、TypeScript 检查或 CI。状态：NOT RUN，不能视为通过。
 - 限制：报告只覆盖注册表中有 parentRunId 关联的后代；它不能证明未登记的外部进程已退出，也不能代替操作系统进程/worker 级确认。
+
+
+## 未验证：停止树只读 CLI 展示（2026-12-01）
+
+- 新增 `nyra roster stop-tree <运行 id> [--json]`，调用既有 `inspectSubagentStopTree()`，输出逐节点状态；文本明确提示 stop request 不等于 confirmed stop，并披露仅覆盖已登记的 parentRunId 后代及 5 层深度限制。
+- 新增 CLI 回归用例覆盖文本、JSON、缺失根任务失败，以及调用前后注册表字节完全一致。
+- 仅静态检查远端源码与测试文本；未运行 Bun 测试、TypeScript 检查或 CI。状态：NOT RUN，不能视为通过。
