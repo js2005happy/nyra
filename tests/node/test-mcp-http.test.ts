@@ -7,7 +7,7 @@ import { test, expect } from "bun:test";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { MCPHttpClient, MCPServerConfig, MCPToolManager, MCPError, MCPRequestError } from "../../src/mcp.ts";
 
-type FakeMode = "modern" | "legacy" | "sse" | "slow" | "sessionful";
+type FakeMode = "modern" | "legacy" | "sse" | "slow" | "body-stall" | "sessionful";
 
 interface FakeHttp {
   url: string;
@@ -80,6 +80,12 @@ function startFakeHttpMcp(mode: FakeMode, opts: { status?: number } = {}): Promi
         let parsed: Record<string, unknown> = {};
         try { parsed = JSON.parse(body) as Record<string, unknown>; } catch { /* 空体按通知处理 */ }
         const reply = rpcReply(parsed, mode);
+        if (mode === "body-stall") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.write("{");
+          // Deliberately leave the response open after headers and a partial body.
+          return;
+        }
         // sessionful 模式：老式有状态服务器每回都给 Mcp-Session-Id，
         // 2026-07-28 客户端必须忽略它（无状态，不存、不发）。
         const headers: Record<string, string> = {};
@@ -99,7 +105,7 @@ function startFakeHttpMcp(mode: FakeMode, opts: { status?: number } = {}): Promi
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address() as { port: number };
-      resolve({ url: `http://127.0.0.1:${addr.port}/mcp`, close: () => server.close(), seenSessionIds, seenProtocolVersions });
+      resolve({ url: `http://127.0.0.1:${addr.port}/mcp`, close: () => { server.closeAllConnections(); server.close(); }, seenSessionIds, seenProtocolVersions });
     });
   });
 }
@@ -199,6 +205,19 @@ test("McpHttpTest.test_http_error_status_surfaces_code", async () => {
 
 test("McpHttpTest.test_timeout_aborts", async () => {
   const fake = await startFakeHttpMcp("slow");
+  try {
+    const client = httpConfig(fake.url, 0.3);
+    let caught: unknown = null;
+    try { await client.listTools(); } catch (err) { caught = err; }
+    expect(caught).toBeInstanceOf(MCPError);
+    expect((caught as Error).message).toContain("超时");
+  } finally {
+    fake.close();
+  }
+});
+
+test("McpHttpTest.test_timeout_covers_response_body_after_headers", async () => {
+  const fake = await startFakeHttpMcp("body-stall");
   try {
     const client = httpConfig(fake.url, 0.3);
     let caught: unknown = null;
