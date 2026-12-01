@@ -233,7 +233,7 @@ export function formatRosterDetailText(detail: RosterDetail): string {
 }
 
 const USAGE =
-  "用法：nyra roster <list|show> [选项]\n" +
+  "用法：nyra roster <list|show|stop-tree> [选项]\n" +
   "  list [--all] [--agent <名字>] [--json]   实时花名册：状态 + 已耗时 + 当前动作（只读快照，不花 token；token/费用默认不显示）\n" +
   "  show <运行 id> [--json]                 看一行详情（含用量详情：token/费用只在详情里出现）\n";
 
