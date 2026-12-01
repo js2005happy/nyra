@@ -233,6 +233,9 @@ export class ScriptedAdapter implements EvalAdapter {
       spentUsd: 0,
       interventions: 0,
       modelCalls: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
     };
   }
 }

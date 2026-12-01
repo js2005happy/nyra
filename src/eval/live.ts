@@ -251,6 +251,9 @@ export function makeLiveEvalAdapter(
             spentUsd: null,
             interventions: null,
             modelCalls: null,
+            promptTokens: null,
+            completionTokens: null,
+            totalTokens: null,
           });
         });
         child.on('close', () => {
@@ -264,6 +267,9 @@ export function makeLiveEvalAdapter(
               spentUsd: null,
               interventions: null,
               modelCalls: null,
+              promptTokens: null,
+              completionTokens: null,
+              totalTokens: null,
             });
             return;
           }
@@ -277,6 +283,9 @@ export function makeLiveEvalAdapter(
               spentUsd: null,
               interventions: null,
               modelCalls: null,
+              promptTokens: null,
+              completionTokens: null,
+              totalTokens: null,
             });
           }
         });
@@ -579,6 +588,9 @@ export async function executeLiveEvalTask(
       status: checks.every((x) => x.passed) ? 'passed' : 'failed',
       spent_usd: agent.lastCost?.spentUsd ?? null,
       interventions: 0,
+      prompt_tokens: agent.usage.snapshot().prompt_tokens,
+      completion_tokens: agent.usage.snapshot().completion_tokens,
+      total_tokens: agent.usage.snapshot().total_tokens,
     });
     return {
       status: checks.every((x) => x.passed) ? 'passed' : 'failed',
@@ -592,6 +604,9 @@ export async function executeLiveEvalTask(
         agent.lastCost?.status === 'priced' ? agent.lastCost.spentUsd : null,
       interventions: 0,
       modelCalls: agent.usage.snapshot().calls,
+      promptTokens: agent.usage.snapshot().prompt_tokens,
+      completionTokens: agent.usage.snapshot().completion_tokens,
+      totalTokens: agent.usage.snapshot().total_tokens,
       runId: recorder.runId,
     };
   } finally {
