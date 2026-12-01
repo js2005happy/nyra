@@ -1,3 +1,10 @@
+## 未验证：Release 正文模板准确性（2026-12-02）
+
+- 修改 `.github/workflows/node-binaries.yml` 的 `release.body`，列出 README 与 `docs/installers.md` 已声明的六个稳定文件名：`Nyra-windows-x64-setup.exe`、`Nyra-windows-x64.msi`、`Nyra-macos-universal.dmg`、`Nyra-linux-x86_64.AppImage`、`Nyra-linux-amd64.deb`、`nyra-android.apk`；所有链接使用 `releases/latest/download/`。
+- 签名文案对照 `docs/SIGNING.md`：Android APK 正式签名；`SHA256SUMS` 为 Sigstore keyless 签名；Windows 桌面安装包未做代码签名；macOS DMG 为 ad-hoc 签名且未公证；Windows/macOS Node CLI 二进制未做代码签名。明确校验和签名不等于二进制 Authenticode/Developer ID 签名。
+- 保留 `generate_release_notes: true`，未更改 workflow 权限、触发器、构建步骤、签名步骤或 secrets。
+- 静态核对了 workflow 原正文替换点、六个文件名与 README / `docs/installers.md` 的稳定名、签名声明与 `docs/SIGNING.md`。未运行 YAML parser、测试、Actions workflow、真实下载或验签；未创建 Release。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
 ## 未验证：Agent 运行治理调研记录（2026-12-02）
 
 ## 未验证：Agent 运行治理调研记录（2026-12-02）
