@@ -358,3 +358,27 @@ test("SubagentResumeTest.test_roster_stop_tree_cli_is_read_only", () => {
   expect(readFileSync(subagentRegistryPath(home), "utf-8")).toBe(before);
   expect(runCli(home, ["roster", "stop-tree", "missing"]).status).toBe(1);
 });
+
+test("SubagentResumeTest.test_late_runner_result_cannot_overwrite_newer_generation", async () => {
+  const home = tmpHome("nyra-subagent-generation-fence-");
+  const task = makeTaskRun(home, "interrupted");
+  registerSubagentRun(home, { runId: task.run_id });
+  setRegistryStatus(home, task.run_id, "resume_pending");
+
+  let releaseOld!: (value: [RunState, string]) => void;
+  const oldRunner = resumeSubagentRun(home, task.run_id, {
+    runner: () => new Promise((resolve) => { releaseOld = resolve; }),
+  });
+  await Promise.resolve();
+  const registry = loadSubagentRegistry(home);
+  const row = registry.runs.find((r) => r.runId === task.run_id)!;
+  row.generation += 1;
+  row.status = "running";
+  saveSubagentRegistry(home, registry);
+
+  releaseOld([{ ...task, status: "verified" }, "late old output"]);
+  await oldRunner;
+  const after = getSubagentRun(home, task.run_id);
+  expect(after.generation).toBe(row.generation);
+  expect(after.status).toBe("running");
+});
