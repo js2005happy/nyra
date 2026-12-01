@@ -141,3 +141,14 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **需求证据（事实与推断）：** OpenAI Codex issue [#36141](https://github.com/openai/codex/issues/36141)（2026-07-30）报告父 turn 已完成时新建子 Agent 仍处于 pendingInit/running，之后继续独立工作；Codex issue [#24389](https://github.com/openai/codex/issues/24389)（2026-06-27 / 2026-07-26 评论）报告关闭无响应子 Agent 可能长时间挂起且继续消耗额度；Hermes Agent issue [#113222](https://github.com/NousResearch/hermes-agent/issues/113222)（2026-09-16）报告子任务完成后注册表仍显示 running。事实是这些公开个案报告；工程推断是父级终态不应被视为子树终态，停止与清理应逐个后代核验。它们不是 Nyra 的发生率统计。
 
 **后续候选排序：** ① 子树停止后残留任务核验（5/3，中，依赖 roster + registry）；② 迟到结果代际隔离（5/4，中，依赖 runId/状态版本）；③ 无进展心跳与人工接管（5/3，低，依赖 heartbeat/roster）；④ 外部副作用超时后的结果核验（5/4，中，依赖幂等键/回执）。
+
+
+### 2026-12-01 子 Agent 停止树只读核验（本轮增量）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---:|---|---|
+| 提供只读 `inspectSubagentStopTree()`，逐节点区分停止请求、活跃、待恢复、确认停止、终态及不一致状态 | 5 / 2 | 低；只读快照，不触发取消、不确认外部进程已退出 | 复用 subagents.json 与 parentRunId；已在开发分支实现并新增测试源码；未运行测试 |
+
+**需求证据（事实与推断分开）：** Nylas《The State of Agentic AI: H2 2026》（2026-10-20，调查 n=1,030）报告 54% 受访组织在过去 90 天遇到 Agent 错误，只有 53% 能完整审计上周 Agent 做过什么；这属于该调查样本的自报告事实，不代表所有个人用户或 Nyra 用户。Gemini CLI 社区汇总（2026-07-31）记录子 Agent 达到 MAX_TURNS 却被标记为 GOAL 成功，以及委派任务长时间挂起的公开 issue；属于社区 issue 汇总而非代表性抽样。来源：[Nylas 报告](https://www.nylas.com/agentic-ai-report-h2-2026/)、[Agents Radar 2026-07-31](https://github.com/duanyytop/agents-radar/issues/2435)。工程推断：停止动作需要可审查的逐节点状态快照，且必须把“已请求”与“已确认”分开；本增量只提供本地登记状态证据，不宣称操作系统进程已经退出。
+
+**下一优先级：** ① 将停止树快照接入现有 CLI/roster 展示并保留只读语义（5/2，低风险，依赖本 API）；② 迟到结果代际隔离（5/4，中风险，需先设计状态版本兼容）；③ 无进展心跳与人工接管（5/3，低风险，依赖 heartbeat/roster）。
