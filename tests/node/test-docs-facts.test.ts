@@ -76,3 +76,44 @@ test("Issue 模板版本提示不固定补丁号，并指导用户查询实际�
     expect(template).not.toMatch(/nyra \d+\.\d+\.\d+/);
   }
 });
+
+
+// Release 正文中的稳定下载链接必须与桌面/移动工作流实际生成的稳定副本一致。
+// 这是一项离线静态事实检查；不解析 YAML、不访问 Release，也不证明附件已实际上传。
+test("Release 正文稳定下载链接与桌面/移动产物命名保持一致", () => {
+  const releaseWorkflow = read(".github/workflows/node-binaries.yml");
+  const desktopWorkflow = read(".github/workflows/desktop.yml");
+  const mobileWorkflow = read(".github/workflows/mobile.yml");
+  const signing = read("docs/SIGNING.md");
+
+  const assets = [
+    "Nyra-windows-x64-setup.exe",
+    "Nyra-windows-x64.msi",
+    "Nyra-macos-universal.dmg",
+    "Nyra-linux-x86_64.AppImage",
+    "Nyra-linux-amd64.deb",
+    "nyra-android.apk",
+  ];
+  const releaseBody = releaseWorkflow.slice(releaseWorkflow.indexOf("          body: |"));
+  expect(releaseBody).toContain("generate_release_notes");
+  for (const asset of assets) {
+    expect(releaseBody, `Release 正文缺少稳定下载链接：${asset}`)
+      .toContain(`releases/latest/download/${asset}`);
+  }
+
+  // 稳定桌面文件名必须由 desktop workflow 明确复制生成，不能只存在于文案中。
+  for (const [pattern, asset] of [
+    ["*_x64-setup.exe", "Nyra-windows-x64-setup.exe"],
+    ["*_x64_en-US.msi", "Nyra-windows-x64.msi"],
+    ["*_universal.dmg", "Nyra-macos-universal.dmg"],
+    ["*_amd64.AppImage", "Nyra-linux-x86_64.AppImage"],
+    ["*_amd64.deb", "Nyra-linux-amd64.deb"],
+  ]) {
+    expect(desktopWorkflow, `desktop workflow 未生成稳定副本：${asset}`)
+      .toContain(`one '${pattern}' ${asset}`);
+  }
+  expect(mobileWorkflow).toContain("dist/nyra-android.apk");
+  expect(signing).toContain("APK");
+  expect(signing).toContain("SHA256SUMS");
+  expect(signing).toContain("未签名");
+});

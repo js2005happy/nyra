@@ -1,3 +1,9 @@
+## 未发布（2026-12-02，Release 稳定附件命名静态回归）
+
+- 扩展既有 `tests/node/test-docs-facts.test.ts`：检查 Release 正文包含六个稳定下载链接，并核对五个桌面稳定副本映射与 Android APK 产物名分别由 desktop/mobile workflow 生成；同时检查签名说明文档仍包含 APK、SHA256SUMS 与未签名边界。
+- 该检查只做源码文本一致性断言，不解析 YAML、不访问 Release，也不证明附件已上传；没有新增依赖。测试未运行。
+- 依据仓库 Issue [#130](https://github.com/js2005happy/nyra/issues/130) 的验收标准补强，避免下载链接只存在于 Release 文案却未由构建流程产出。
+
 ## 未发布（2026-12-02，Android APK 验签脚本指纹规范化与回归覆盖）
 
 - 修复 `mobile/scripts/check-apk-cert.sh` 对 apksigner SHA-256 摘要的解析：先移除十六进制字节之间的冒号并统一小写，再核对固定证书前缀；同时拒绝非十六进制及非 64 位摘要，避免标准的冒号分隔指纹被误判为错误或格式异常被接受。

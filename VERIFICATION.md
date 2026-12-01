@@ -1,3 +1,11 @@
+## 2026-12-02 Release 附件命名静态回归（本轮）
+
+- 基线分支：`fix/security-write-guards-sse-resume`；父提交：`9a17d9316f92bd3d8ccede1f63997f790f00c81d`。
+- 静态检查源码：Release 正文六个稳定文件名、desktop workflow 五条稳定副本映射、mobile workflow 的 APK 输出名，以及 SIGNING.md 的签名边界说明均在新增断言中逐项对应。
+- 检查性质：只读源码字符串断言；没有执行 Bun 测试、YAML parser、工作流、构建或 Release 下载。
+- 限制：静态文本一致不等于 YAML 语法有效，也不证明 glob 匹配到的实际构建产物存在或 Release 附件成功上传；仍需 CI / tag 工作流验证。
+- CI 与运行时状态：本轮未运行，不能标记通过。
+
 ## 未验证：Android APK 验签脚本指纹规范化（2026-12-02）
 
 - 当前开发分支的 `.github/workflows/mobile.yml` 已调用 `mobile/scripts/check-apk-cert.sh`，但原有测试文件 `tests/node/test-apk-cert-script.test.ts` 已覆盖 Signer #1、V2 Signer、debug、错误前缀、额外签名者和空输出；本轮补充其冒号分隔摘要及畸形摘要边界。公开 Issue [#128](https://github.com/js2005happy/nyra/issues/128) 仍为 open。main 的 workflow 仍保留内联验签逻辑，因此本轮是在开发分支已有脚本上补齐测试与解析边界，不宣称 main 已完成相同改动。

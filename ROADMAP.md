@@ -107,6 +107,21 @@
 
 ### 2026-12-01 子 Agent 停止请求与 runner 异常竞争\n\n| 增量 | 价值 / 难度 | 安全风险 / 依赖 | 状态与验收 |\n|---|---:|---|---|\n| runner 抛错时仅在没有待处理 stop request 的情况下将 `running` 收敛到 `resume_pending` | 5 / 2 | 低；复用现有注册表字段，无新依赖 | 已在开发分支实现；新增并发交错回归用例；未运行测试 |\n| 父任务取消传播与迟到结果代际隔离 | 5 / 4 | 中；依赖现有 CancelController、runId/parentRunId | 待单独审计；不得覆盖已停止/新代任务状态 |\n\n**需求证据（事实与推断分开）：** OpenClaw [#101863](https://github.com/openclaw/openclaw/issues/101863)（2026-07-07）报告运行卡死、无用户可见终态及排队消息滞留；Codex [#40299](https://github.com/openai/codex/issues/40299)（2026-08-24）报告父 Agent 过早终止子 Agent或高频轮询。事实是公开 issue 中存在这些具体报告；推断是 Nyra 必须让并发 stop 与异常恢复遵循同一状态机，不能将个案视为全行业统计。\n\n# Nyra 功能迭代队列
 
+### 2026-12-02 Release 附件清单静态防漂移（Issue #130 follow-up）
+
+| 候选增量 | 价值 / 难度 | 安全风险 | 依赖与状态 |
+|---|---:|---|---|
+| 将 Release 正文六个稳定链接与 desktop/mobile workflow 实际稳定副本命名建立离线回归断言 | 4 / 1 | 低；只读仓库源码，不接触签名密钥或发布权限 | 复用既有 Bun test 与 workflow 文本；本轮已提交，未运行 |
+
+**仓库事实：** Release 正文由 `.github/workflows/node-binaries.yml` 维护；桌面稳定副本由 `.github/workflows/desktop.yml` 的 `Add stable-name copies` 生成，Android APK 由 `.github/workflows/mobile.yml` 复制为 `nyra-android.apk`。Release 正文的六个链接分布在三个工作流的职责边界中。Issue [#130](https://github.com/js2005happy/nyra/issues/130) 于 2026-11-24 提出稳定链接与签名状态的验收要求。
+
+**本轮增量：** 扩展既有 `test-docs-facts.test.ts`，逐一断言六个 Release 链接、五个桌面稳定副本映射、Android APK 输出名及签名文档的关键边界。该测试是源码文本一致性保护，不是 YAML 解析器或真实附件检查。
+
+**近期外部证据（事实）：** *Loud Failures, Quiet Failures*（arXiv:2610.10062，2026-10-07）在 1,920 次受控试验中报告，Agent 对明确错误的识别率为 91.3%，对格式正常但值错误的工具响应仅 58.8%；作者指出静默错误更难被发现，见 [论文](https://arxiv.org/abs/2610.10062)。*AgentRx*（2026-02-02）发布 115 条失败轨迹基准，研究工具链任务的失败步骤定位，见 [论文](https://arxiv.org/abs/2602.02475)。
+
+**工程推断与后续排序：** 文档与发布附件之间的静默漂移与 Agent 工具返回“格式正常但事实错误”有相似的检测盲区：仅检查表面存在性不够。后续优先级仍为：① Release workflow YAML 语法与附件 glob 在 CI 中校验（4/2，低风险，依赖 CI 执行）；② 运行状态板以真实事件区分等待/执行/停滞/失败（5/3，中风险，依赖现有 runs/events）；③ 工具结果关键事实的状态核验（5/4，高风险，必须按工具副作用类型设计，不能统一盲重试）。
+
+
 排序依据：预期使用价值 ÷ 实现难度，结合安全风险、依赖关系与现有代码基础调整。所有功能优先选用合适的技术栈，保持核心无强制第三方依赖；实际可按需使用原生 JavaScript 等。
 
 **状态口径（2026-11-22 起）**：每项状态都与代码、测试、发布版本挂钩，不凭印象写。`已实现` = 代码已在 main 上且有测试；`已模拟验证` = 只在假接口/假 transport 与本地确定性检查上验过，真 API、真账号、真机未跑通；`已实测` = 在真实端点、真实账号或真实任务上跑通过（见各行备注）。
