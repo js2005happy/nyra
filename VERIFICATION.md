@@ -468,3 +468,14 @@ python3 -m nyra --list-sessions
 - 开发分支 src/providers.ts 仍无模型 token stream reader；ROADMAP 将模型 token streaming 标记为未实现。当前 main 的 ROADMAP 也仍标记模型 token streaming 未做，但 main 已有 48 个分支未包含的提交，必须先审阅相关差异，不能据旧分支直接推断当前主线实现细节。
 - CI combined status 对开发分支 HEAD 返回空 statuses；本轮未运行测试、类型检查或 CI。
 - 状态：仅完成静态核对；NOT VERIFIED。不得将分支比较或源码读取表述为运行时验证。
+
+
+## 2026-12-02：最新 main 差异与流式实施门禁（NOT RUN）
+
+- PR #132 head：`0b5ee3752baf0c9396fe02b763b482eec8224d17`；base：`main`；状态 open / draft / mergeable=false。
+- GitHub compare：共同基线 `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`；开发分支 ahead 98 / behind 49；当前 main HEAD `d6de6e1be40b5fafefa6f08f90b8d703c2b65557`。
+- 49 个 main-only 提交包含 Provider、Agent、resume、tools、MCP、Gateway 及相邻测试变更；尚未逐文件完成语义审阅，因此不在旧开发分支上修改 Provider/Agent 流式运行时代码。
+- main 的 `src/providers.ts` 未发现模型 token stream reader；main 的 `src/agent.ts` 有工具输出流式事件，但这不是模型 token streaming。main ROADMAP 仍标记模型 token 流式未完成。
+- 开发分支 HEAD Combined Status 返回空 statuses，关联 workflow runs 返回空列表；CI 状态未知，不等于通过。
+- 本轮仅静态读取和文档提交；未运行 Bun 测试、TypeScript 检查、安装依赖或连接真实服务。结果：NOT RUN / NOT VERIFIED。
+- 不执行 merge、rebase、cherry-pick、PR 合并或生产发布。下一步先审阅 49 个 main-only 提交及重叠文件，再制定安全同步/移植方案。
