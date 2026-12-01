@@ -200,6 +200,30 @@ test("ProvidersTest.test_provider_body_abort_preserves_user_cancellation", async
   }
 });
 
+test("ProvidersTest.test_provider_list_models_body_timeout", async () => {
+  const origFetch = globalThis.fetch;
+  (globalThis as Record<string, unknown>).fetch = async (_url: unknown, init?: Record<string, unknown>) => {
+    const signal = (init as Record<string, unknown>).signal as AbortSignal;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{"));
+        signal.addEventListener("abort", () => {
+          controller.error(new DOMException("aborted", "AbortError"));
+        }, { once: true });
+      },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const p = new Provider(cfg());
+    let caught: unknown = null;
+    try { await p.listModels(0.01); } catch (e) { caught = e; }
+    expect(caught).toBeInstanceOf(ProviderError);
+    expect((caught as ProviderError).kind).toBe("timeout");
+  } finally {
+    (globalThis as Record<string, unknown>).fetch = origFetch;
+  }
+});
 test("ProvidersTest.test_provider_list_models", async () => {
   const origFetch = globalThis.fetch;
   (globalThis as Record<string, unknown>).fetch = async () =>
