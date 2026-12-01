@@ -1,3 +1,9 @@
+## 未验证：Windows 安装文档版本一致性（2026-12-02）
+
+- `docs/windows-install.md` 两处 CLI 版本示例已从 0.5.15 / 0.5.2 更新为当前 `package.json` 版本 0.5.16。
+- `tests/node/test-docs-facts.test.ts` 新增离线回归，检查文档中所有 `(node runtime)` 版本字符串均与 package.json 一致。
+- 仅静态检查文本与变更；遵守本轮限制，未运行 Bun 测试、TypeScript 检查或 CI。状态：NOT VERIFIED。
+
 ## 未验证：MCP HTTP 响应正文读取超时（2026-12-01）
 
 - `MCPHttpClient.postJsonRpc()` 的 AbortController 计时器现在覆盖 `fetch()` 和 `response.text()`；正文读取期间触发 abort 会映射为 `MCPError` 超时，其他网络错误仍按原路径报告。
