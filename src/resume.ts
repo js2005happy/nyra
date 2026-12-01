@@ -484,6 +484,84 @@ export interface StopReport {
   skipped: { runId: string; reason: string }[];
 }
 
+export type StopTreeState =
+  | "stop_requested"
+  | "running"
+  | "resume_pending"
+  | "confirmed_stopped"
+  | "terminal"
+  | "suspended"
+  | "inconsistent"
+  | "depth_limited";
+
+export interface StopTreeEntry {
+  runId: string;
+  parentRunId: string | null;
+  depth: number;
+  status: SubagentStatus;
+  state: StopTreeState;
+  stopRequestedAt: string | null;
+  stoppedAt: string | null;
+}
+
+export interface StopTreeReport {
+  rootRunId: string;
+  entries: StopTreeEntry[];
+  truncated: boolean;
+}
+
+/**
+ * Read-only snapshot of a run and its registered descendants after a stop
+ * request. It deliberately does not signal workers or mark rows stopped:
+ * only the worker (or an operator with external confirmation) may confirm
+ * that the underlying execution has actually exited.
+ */
+export function inspectSubagentStopTree(home: string, runId: string): StopTreeReport {
+  const registry = loadSubagentRegistry(home);
+  getRun(registry, runId);
+  const children = new Map<string, SubagentRun[]>();
+  for (const row of registry.runs) {
+    if (!row.parentRunId) continue;
+    const siblings = children.get(row.parentRunId) ?? [];
+    siblings.push(row);
+    children.set(row.parentRunId, siblings);
+  }
+  for (const siblings of children.values()) {
+    siblings.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.runId.localeCompare(b.runId));
+  }
+
+  const entries: StopTreeEntry[] = [];
+  const visited = new Set<string>();
+  let truncated = false;
+  const visit = (id: string, depth: number): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const row = getRun(registry, id);
+    if (depth > 5) {
+      truncated = true;
+      entries.push({
+        runId: id, parentRunId: row.parentRunId, depth, status: row.status,
+        state: "depth_limited", stopRequestedAt: row.stopRequestedAt, stoppedAt: row.stoppedAt,
+      });
+      return;
+    }
+    let state: StopTreeState;
+    if (row.status === "stopped") state = row.stoppedAt ? "confirmed_stopped" : "inconsistent";
+    else if (row.stopRequestedAt) state = "stop_requested";
+    else if (row.status === "running") state = "running";
+    else if (row.status === "resume_pending") state = "resume_pending";
+    else if (row.status === "suspended") state = "suspended";
+    else state = "terminal";
+    entries.push({
+      runId: id, parentRunId: row.parentRunId, depth, status: row.status,
+      state, stopRequestedAt: row.stopRequestedAt, stoppedAt: row.stoppedAt,
+    });
+    for (const child of children.get(id) ?? []) visit(child.runId, depth + 1);
+  };
+  visit(runId, 0);
+  return { rootRunId: runId, entries, truncated };
+}
+
 /** 委派检查点用的钩子：这行有没有待处理的停止请求。 */
 export function isStopRequested(home: string, runId: string): boolean {
   // Fail closed: a missing/corrupt registry is not evidence that no stop was requested.
