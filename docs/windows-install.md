@@ -38,7 +38,7 @@ Release 里的 `.msi` / `-setup.exe`，见 [docs/desktop.md](desktop.md)。
    $env:DEEPSEEK_API_KEY="sk-..."
    ```
 
-4. 验证：`nyra.exe --version` 应打印 `nyra 0.5.15 (node runtime)`，
+4. 验证：`nyra.exe --version` 应打印 `nyra 0.5.16 (node runtime)`，
    再跑 `nyra.exe setup` 走首次启动向导。
 
 Node exe 是 Bun `--compile` 打的单文件控制台程序，自带运行时，不用
@@ -67,7 +67,7 @@ irm https://raw.githubusercontent.com/js2005happy/nyra/main/scripts/install-node
 - 不写注册表、不装服务、不需要管理员权限。
 
 装完先配 Key（同方式一第 3 步），再双击桌面快捷方式开始用；
-验证：`nyra --version` 应打印 `nyra 0.5.2 (node runtime)`。
+验证：`nyra --version` 应打印 `nyra 0.5.16 (node runtime)`。
 
 ## 常见问题
 
