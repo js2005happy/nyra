@@ -1,4 +1,4 @@
-# Nyra 功能迭代队列
+### 2026-12-01 子 Agent 停止请求与 runner 异常竞争\n\n| 增量 | 价值 / 难度 | 安全风险 / 依赖 | 状态与验收 |\n|---|---:|---|---|\n| runner 抛错时仅在没有待处理 stop request 的情况下将 `running` 收敛到 `resume_pending` | 5 / 2 | 低；复用现有注册表字段，无新依赖 | 已在开发分支实现；新增并发交错回归用例；未运行测试 |\n| 父任务取消传播与迟到结果代际隔离 | 5 / 4 | 中；依赖现有 CancelController、runId/parentRunId | 待单独审计；不得覆盖已停止/新代任务状态 |\n\n**需求证据（事实与推断分开）：** OpenClaw [#101863](https://github.com/openclaw/openclaw/issues/101863)（2026-07-07）报告运行卡死、无用户可见终态及排队消息滞留；Codex [#40299](https://github.com/openai/codex/issues/40299)（2026-08-24）报告父 Agent 过早终止子 Agent或高频轮询。事实是公开 issue 中存在这些具体报告；推断是 Nyra 必须让并发 stop 与异常恢复遵循同一状态机，不能将个案视为全行业统计。\n\n# Nyra 功能迭代队列
 
 排序依据：预期使用价值 ÷ 实现难度，结合安全风险、依赖关系与现有代码基础调整。所有功能优先选用合适的技术栈，保持核心无强制第三方依赖；实际可按需使用原生 JavaScript 等。
 
