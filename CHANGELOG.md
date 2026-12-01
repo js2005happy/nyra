@@ -930,3 +930,10 @@ yra-wf-test-...` 里的 `\
 
 - 修复子树停止的早退问题：父运行已 completed/failed/stopped 或 suspended 时，只跳过父运行自身，不再提前终止遍历；仍继续检查并请求停止其非终态后代，避免父任务结束后遗留活跃子 Agent。父行不存在时仍 fail closed，不猜测子树归属。
 - 新增回归用例覆盖 completed 父任务下两层仍运行的子任务；未运行测试或类型检查。
+
+
+## 未发布（2026-12-01，子 Agent 停止树只读核验）
+
+- 新增 `inspectSubagentStopTree()`，只读枚举指定运行及已登记后代，区分 stop_requested、running、resume_pending、confirmed_stopped、terminal、suspended 与状态不一致；超过既有 5 层深度上限时明确标记截断。
+- 该 API 不发送取消信号、不写注册表、不将请求停止误报为已停止；缺失根运行或注册表损坏时明确失败。
+- 新增回归用例覆盖多状态快照、缺失根运行与调用前后注册表字节不变。未运行测试、类型检查或 CI。
