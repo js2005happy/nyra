@@ -60,3 +60,20 @@ test("APK certificate checker rejects empty apksigner output", () => {
   const result = runCheck("");
   expect(result.status).not.toBe(0);
 });
+
+test("APK certificate checker normalizes colon-separated uppercase SHA-256", () => {
+  const digest = ("d3cd8c92" + "a".repeat(56)).match(/../g)!.join(":").toUpperCase();
+  const result = runCheck([
+    "Signer #1 certificate DN: CN=Nyra, OU=Release",
+    `Signer #1 certificate SHA-256 digest: ${digest}`,
+  ].join("\n"));
+  expect(result.status).toBe(0);
+});
+
+test("APK certificate checker rejects malformed or truncated SHA-256", () => {
+  const result = runCheck([
+    "Signer #1 certificate DN: CN=Nyra, OU=Release",
+    "Signer #1 certificate SHA-256 digest: d3cd8c92:not-a-digest",
+  ].join("\n"));
+  expect(result.status).not.toBe(0);
+});
