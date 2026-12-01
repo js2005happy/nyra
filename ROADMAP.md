@@ -4,7 +4,7 @@
 |---|---:|---|---|
 | 对已有 APK 证书检查脚本补齐跨输出格式回归，并规范化 SHA-256 指纹 | 4 / 2 | 高；错误接受非正式签名会破坏发布信任，因此失败必须 fail-closed | 复用现有 shell 脚本与 Bun test；本轮已提交源码/测试，未运行 |
 
-**仓库事实：** 开发分支的 `.github/workflows/mobile.yml` 已调用 `mobile/scripts/check-apk-cert.sh`，但此前没有对应的 `tests/node` 测试文件；Issue [#128](https://github.com/js2005happy/nyra/issues/128) 于 2026-11-24 创建且仍 open。main 的 `mobile.yml` 仍包含内联验签段，说明 main 与该开发分支实现形态不同，不应把开发分支已有脚本误记为 main 已完成的抽取。
+**仓库事实：** 开发分支的 `.github/workflows/mobile.yml` 已调用 `mobile/scripts/check-apk-cert.sh`，且既有 `tests/node/test-apk-cert-script.test.ts` 覆盖了主要 signer 格式和拒绝场景，但未覆盖 apksigner 冒号分隔摘要及畸形摘要；Issue [#128](https://github.com/js2005happy/nyra/issues/128) 于 2026-11-24 创建且仍 open。main 的 `mobile.yml` 仍包含内联验签段，说明 main 与该开发分支实现形态不同，不应把开发分支已有脚本误记为 main 已完成的抽取。
 
 **本轮发现：** apksigner 输出中的 SHA-256 digest 通常以冒号分隔字节，而配置前缀为无冒号十六进制；旧脚本未归一化格式。本轮增加去冒号、小写、64 位十六进制检查和多 signer 回归源码。
 
