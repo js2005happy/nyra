@@ -611,14 +611,30 @@ export function requestSubagentStop(
       report.skipped.push({ runId: id, reason: "注册表里没有这个运行" });
       return;
     }
-    if (row.status === "completed" || row.status === "failed" || row.status === "stopped") {
-      report.skipped.push({ runId: id, reason: `已终态（${row.status}），无须再停` });
-      return;
+    // A terminal parent does not prove its descendants are terminal. Record
+    // the parent as skipped, but keep walking so orphaned live children are
+    // still given a stop request.
+    const parentIsTerminal = row.status === "completed" || row.status === "failed" || row.status === "stopped";
+    const parentIsSuspended = row.status === "suspended";
+    if (parentIsTerminal) {
+      report.skipped.push({ runId: id, reason: `已终态（${row.status}），仅跳过自身并继续检查后代` });
+    } else if (parentIsSuspended) {
+      report.skipped.push({ runId: id, reason: "已挂起，仅跳过自身并继续检查后代" });
+    } else if (row.stopRequestedAt) {
+      report.alreadyRequested.push(id);
+    } else {
+      row.stopRequestedAt = nowIso();
+      row.stopRequestedBy = by;
+      row.stopNote = reason || null;
+      row.updatedAt = nowIso();
+      saveSubagentRegistry(home, registry);
+      report.requested.push(id);
+      appendStopEvent(home, id, "subagent_stop_requested", { run_id: id, by, step: row.lastStep ?? "" });
+      routeKanbanTaskToReview(home, id, by, row.lastStep);
     }
-    if (row.status === "suspended") {
-      report.skipped.push({ runId: id, reason: "已挂起，无须再停" });
-      return;
-    }
+    const children = loadSubagentRegistry(home).runs.filter((r) => r.parentRunId === id);
+    for (const child of children) visit(child.runId, depth + 1);
+    return;
     if (row.stopRequestedAt) {
       report.alreadyRequested.push(id);
     } else {
