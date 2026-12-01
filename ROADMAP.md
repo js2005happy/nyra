@@ -1,3 +1,13 @@
+### 2026-12-01 Provider 模型列表正文读取超时（本轮增量）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---:|---|---|
+| 将 `listModels()` 请求超时延长到响应正文读取结束；保留重定向拒绝、HTTP/JSON 分类及凭据脱敏 | 4 / 1 | 低；只收紧现有超时，不改变模型调用权限 | 复用 AbortController 与 ProviderError；已实现并补回归源码，未运行测试 |
+
+**需求证据（事实与推断）：** Hermes Agent issue [#75463](https://github.com/NousResearch/hermes-agent/issues/75463)（2026-07-31）报告半关闭连接导致流请求长时间无进展并出现 CLOSE-WAIT 资源增长；Pi Agent [#8331](https://github.com/earendil-works/pi/issues/8331)（2026-08-18）报告 SSE 中途停流但连接未关闭；Hermes [#128167](https://github.com/NousResearch/hermes-agent/issues/128167)（2026-09-29）报告死 TCP 流约 610 秒未被及时检测。事实是这些项目的公开 issue 记录了具体停流个案；推断是所有会消费网络响应正文的 provider 入口都应让超时覆盖完整读取生命周期。它们不代表 Nyra 的故障率。
+
+**后续候选排序：** ① 模型流式响应按字节/事件进展设置空闲超时（5/3，中，依赖现有 stream reader）；② 连续流失败上限与用户可见恢复提示（5/2，低，依赖现有 retry/fallback）；③ 旧子 Agent worker 进程退出与资源回收核验（5/4，中，依赖进程身份及平台适配）。
+
 ### 2026-12-01 Provider 响应正文超时覆盖（本轮增量）
 
 | 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
