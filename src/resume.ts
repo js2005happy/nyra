@@ -486,9 +486,9 @@ export interface StopReport {
 
 /** 委派检查点用的钩子：这行有没有待处理的停止请求。 */
 export function isStopRequested(home: string, runId: string): boolean {
-  try {
-    return getSubagentRun(home, runId).stopRequestedAt !== null;
-  } catch { return false; }
+  // Fail closed: a missing/corrupt registry is not evidence that no stop was requested.
+  // Callers must stop further work when this check cannot be completed.
+  return getSubagentRun(home, runId).stopRequestedAt !== null;
 }
 
 // H-2：单点引导（排队式，不打断在跑的调用）。
