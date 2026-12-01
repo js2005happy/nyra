@@ -1,3 +1,10 @@
+## 未验证：Agent 运行治理调研记录（2026-12-02）
+
+## 未验证：Agent 运行治理调研记录（2026-12-02）
+
+- 静态记录 Nylas H2 2026 调查（调查期 2026-08-26 至 2026-09-12，n=1,030）与 Zapier 2026-11-09 调查摘要，并在 ROADMAP 中区分原始调查事实与工程推断。
+- 候选排序只作为产品路线输入，不是 Nyra 运行时验证结果；未运行测试、类型检查或 CI。状态：RESEARCH RECORDED / NOT VERIFIED。
+
 ## 未验证：Issue 模板版本提示防漂移（2026-12-02）
 
 - `.github/ISSUE_TEMPLATE/bug.yml` 与 `feedback.yml` 的版本占位符改为提示运行 `nyra --version`，移除固定补丁版本示例。
