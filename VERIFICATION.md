@@ -479,3 +479,12 @@ python3 -m nyra --list-sessions
 - 开发分支 HEAD Combined Status 返回空 statuses，关联 workflow runs 返回空列表；CI 状态未知，不等于通过。
 - 本轮仅静态读取和文档提交；未运行 Bun 测试、TypeScript 检查、安装依赖或连接真实服务。结果：NOT RUN / NOT VERIFIED。
 - 不执行 merge、rebase、cherry-pick、PR 合并或生产发布。下一步先审阅 49 个 main-only 提交及重叠文件，再制定安全同步/移植方案。
+
+
+## 2026-12-02：main-only 能力与真实评测报告静态核对（NOT RUN）
+
+- 从共同基线 `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68` 到 main HEAD `d6de6e1be40b5fafefa6f08f90b8d703c2b65557` 共 49 个 main-only 提交，提交标题及文件清单已读取；涉及 GitHub/RSS 工具、tool search、strict output、lethal-trifecta、A2A v1.0、Bot/Cue、预算、评测、APK 验签，以及 `src/providers.ts` / `src/agent.ts` 等核心文件。
+- main OpenLux 基线 `ev-e0120b4159fb`，源码版本 `932f216bb72fd52da9520bb2040f5e5fa855d4db`：20 题 14 passed / 1 failed / 5 blocked，执行覆盖 15/20，执行题成功率 14/15；67 次模型调用；费用字段 null、16 次尝试成本未知。不可把它称为 20/20，也不可声称成本为 $0。
+- main 已有 pass^3、Pareto 与 release gate 代码，但上述报告不是当前 HEAD 的 pass^3 全绿报告；真实模型 pass^3 发布门禁仍未由该报告满足。
+- 开发分支更新后 PR #132 head 为后续文档提交；与 main 仍 diverged，ahead 101 / behind 49。PR 仍 open/draft/mergeable=false。
+- 当前开发分支新 HEAD Combined Status 为空、Workflow Runs 为空；CI 未确认。未运行测试、类型检查或真实模型评测。状态：NOT RUN / NOT VERIFIED。
