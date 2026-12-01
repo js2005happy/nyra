@@ -333,3 +333,28 @@ test("SubagentResumeTest.test_cli_end_to_end", async () => {
   expect(getSubagentRun(home, run.run_id).status).toBe("resume_pending");
   expect(runCli(home, ["subagent", "nope"]).status).toBe(2);
 });
+
+
+test("SubagentResumeTest.test_roster_stop_tree_cli_is_read_only", () => {
+  const home = tmpHome("nyra-subagent-roster-stop-tree-");
+  registerSubagentRun(home, { runId: "parent" });
+  registerSubagentRun(home, { runId: "child", parentRunId: "parent" });
+  registerSubagentRun(home, { runId: "grandchild", parentRunId: "child" });
+  setRegistryStatus(home, "parent", "completed");
+  const stopAt = new Date().toISOString();
+  setRegistryStatus(home, "child", "running", { stopRequestedAt: stopAt });
+  const before = readFileSync(subagentRegistryPath(home), "utf-8");
+
+  const result = runCli(home, ["roster", "stop-tree", "parent"]);
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("已请求停止（未确认）");
+  expect(result.stdout).toContain("仍在运行");
+  expect(result.stdout).toContain("只读快照");
+  expect(readFileSync(subagentRegistryPath(home), "utf-8")).toBe(before);
+
+  const json = runCli(home, ["roster", "stop-tree", "parent", "--json"]);
+  expect(json.status).toBe(0);
+  expect(JSON.parse(json.stdout).entries).toHaveLength(3);
+  expect(readFileSync(subagentRegistryPath(home), "utf-8")).toBe(before);
+  expect(runCli(home, ["roster", "stop-tree", "missing"]).status).toBe(1);
+});
