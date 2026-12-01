@@ -429,21 +429,26 @@ export class Provider implements ProviderLike {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout * 1000);
     let response: Response;
+    let rawBody: string;
     try {
       response = await fetch(`${this.baseUrl}/models`, {
         method: "GET", headers, redirect: "manual", signal: controller.signal,
       });
+      if (response.status >= 300 && response.status < 400) {
+        throw new ProviderError("API 请求被重定向，已拒绝", { kind: "redirect" });
+      }
+      // 模型列表正文属于请求生命周期；不能在取得响应头后提前结束超时。
+      rawBody = await response.text();
     } catch (e: unknown) {
+      if (e instanceof ProviderError) throw e;
       const msg = e instanceof Error ? e.message : String(e);
-      if ((e as Error)?.name === "AbortError") throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
+      if (controller.signal.aborted || (e as Error)?.name === "AbortError" || /aborted|timeout/i.test(msg)) {
+        throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
+      }
       throw new ProviderError(this.redact(`网络错误，无法连接到 ${this.baseUrl}：${msg}`, headers.Authorization), { kind: "network" });
     } finally {
       clearTimeout(timer);
     }
-    if (response.status >= 300 && response.status < 400) {
-      throw new ProviderError("API 请求被重定向，已拒绝", { kind: "redirect" });
-    }
-    const rawBody = await response.text();
     if (!response.ok) {
       const body = this.redact(rawBody, headers.Authorization).slice(0, 1000);
       throw httpError(response.status, body, "列出模型");
