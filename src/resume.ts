@@ -57,9 +57,10 @@ export interface SubagentRun {
   mandateId: string | null;
   /** H-3：父运行 id（可空）。子树停用时沿 parentRunId 递归。 */
   parentRunId: string | null;
-  /** H-7：委派层级（可空，老行没有）：delegate 派出的子 agent 是第几层
-   * （根 agent 的直接子任务是第 1 层）；花名册详情里可见。 */
+  /** H-7：委派层级（可空，老行没有）。 */
   delegateDepth: number | null;
+  /** 单调递增的续跑代际，用于拒绝旧 runner 的迟到回写。 */
+  generation: number;
   /** H-3：已请求停止的时间 / 发起人 / 备注（可空）。请求是请求，不是已停。 */
   stopRequestedAt: string | null;
   stopRequestedBy: string | null;
@@ -128,6 +129,8 @@ export function loadSubagentRegistry(home: string): SubagentRegistry {
   for (const row of registry.runs) {
     if (row.parentRunId === undefined) row.parentRunId = null;
     if (row.stopRequestedAt === undefined) row.stopRequestedAt = null;
+    // 兼容旧注册表：未记录代际的历史运行视为初始代 0。
+    if (!Number.isSafeInteger(row.generation) || row.generation < 0) row.generation = 0;
     if (row.stopRequestedBy === undefined) row.stopRequestedBy = null;
     if (row.stopNote === undefined) row.stopNote = null;
     if (row.stoppedAt === undefined) row.stoppedAt = null;
@@ -186,6 +189,7 @@ export function registerSubagentRun(
     parentRunId: opts.parentRunId ?? null,
     // H-7：委派层级（老行没有时为 null，由花名册按 parentRunId 现算兜底）。
     delegateDepth: opts.delegateDepth ?? null,
+    generation: 0,
     stopRequestedAt: null, stopRequestedBy: null, stopNote: null, stoppedAt: null,
     steerQueue: [],
     createdAt: at, updatedAt: at,
@@ -310,6 +314,7 @@ export interface PreparedResume {
   messages: Record<string, unknown>[];
   interruptedToolCalls: number;
   restarts: number;
+  generation: number;
   store: RunStore;
 }
 
@@ -355,13 +360,14 @@ export function prepareSubagentResume(
   const mode = row.unattended ? "readonly" : undefined;
   const [nextState, messages, count] = prepareResume(store, runId, { home, mode });
   row.status = "running";
+  row.generation += 1;
   row.restarts += 1;
   row.updatedAt = nowIso();
   saveSubagentRegistry(home, registry);
   try {
     store.appendEvent(runId, "subagent_resumed", { run_id: runId, mode: nextState.mode });
   } catch { /* 事件写不上不破坏续跑 */ }
-  return { nextState, messages, interruptedToolCalls: count, restarts: row.restarts, store };
+  return { nextState, messages, interruptedToolCalls: count, restarts: row.restarts, generation: row.generation, store };
 }
 
 export interface ResumeResult {
@@ -386,7 +392,7 @@ export async function resumeSubagentRun(
   opts?: { force?: boolean; runner?: ResumeRunner },
 ): Promise<ResumeResult> {
   const prepared = prepareSubagentResume(home, runId, { force: opts?.force });
-  const { nextState, interruptedToolCalls, restarts, store } = prepared;
+  const { nextState, interruptedToolCalls, restarts, generation, store } = prepared;
   const runner: ResumeRunner = opts?.runner ?? (async (state, o) => {
     const [provider] = buildProvider(undefined, o.home);
     return runOne(state, { store: o.store, provider, interactive: false, home: o.home, resume: true });
@@ -400,6 +406,8 @@ export async function resumeSubagentRun(
     // marked "running"; make it explicitly recoverable without auto-resuming.
     const registryAfterError = loadSubagentRegistry(home);
     const rowAfterError = getRun(registryAfterError, runId);
+    // A runner from an older resume generation must not mutate a newer run.
+    if (rowAfterError.generation !== generation) throw err;
     if (rowAfterError.status === "running" && rowAfterError.stopRequestedAt === null) {
       // A concurrent stop request means the worker is still in the documented
       // "stopping" state. Do not turn it into resumable work or overwrite the
@@ -418,6 +426,10 @@ export async function resumeSubagentRun(
   }
   const registry2 = loadSubagentRegistry(home);
   const row2 = getRun(registry2, runId);
+  // Ignore late results from an older resume generation.
+  if (row2.generation !== generation) {
+    return { runId, status: final.status, output, interruptedToolCalls, restarts };
+  }
   // A stop request is not a confirmed stop. If the runner returns an
   // interruptible/non-terminal outcome while that request is pending, keep
   // the row in its existing stopping state. Likewise, never overwrite a
