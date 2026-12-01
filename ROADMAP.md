@@ -1,3 +1,13 @@
+### 2026-12-01 MCP HTTP 正文读取超时（本轮增量）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---:|---|---|
+| 将 MCP Streamable HTTP 请求的超时覆盖完整 JSON/SSE 响应正文，而不在响应头到达时提前清除 | 5 / 2 | 低；仅收紧既有请求生命周期，不改变工具授权或远端副作用 | 复用 AbortController 与 MCPError；已提交源码和回归测试，未运行验证 |
+
+**需求证据（事实与推断）：** Pi Agent [#8331](https://github.com/earendil-works/pi/issues/8331)（2026-08-18）记录 SSE 流停滞但连接不关闭，导致 Agent 25–109 分钟无进展；Hermes Agent [#128167](https://github.com/NousResearch/hermes-agent/issues/128167)（2026-09-29）报告死流约 610 秒后才被 watchdog 发现；MCP Python SDK [#2232](https://github.com/modelcontextprotocol/python-sdk/issues/2232)（2026-03-06）记录客户端在等待不存在/不返回的 SSE 时无限挂起。事实是这些仓库公开了具体停流/挂起个案；推断是 MCP HTTP 客户端的超时应覆盖响应体消费，不仅是取得响应头。个案不代表 Nyra 的故障率。
+
+**后续候选排序：** ① 模型流式响应按有效内容进展设置空闲超时（5/3，中，需核实真实 provider stream reader 与首 token 长推理边界）；② 连续流失败上限与用户可见恢复提示（5/2，低，依赖既有 retry/fallback）；③ 子 Agent worker 进程退出与资源回收核验（5/4，中，依赖跨平台进程身份核验）。
+
 ### 2026-12-01 Provider 模型列表正文读取超时（本轮增量）
 
 | 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
