@@ -1,3 +1,10 @@
+## 2026-12-02 主线/开发分支基线与 Agent 生产治理复核
+
+- PR #132 当前为 open、draft、未合并，head `e41aa30519b3d02652454071e5d49a12a38a5bfb`，base main `d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df`；比较结果 diverged，ahead 137 / behind 50，mergeable=false。
+- 本轮重新读取 README、DESIGN、CHANGELOG、VERIFICATION、ROADMAP 与 `src/providers.ts`、`src/agent.ts`、`src/resume.ts`、`src/mcp.ts`、`src/tools.ts`。main 的 ROADMAP 已列出 runs/events、子 Agent 状态、预算与评测能力；PR #132 已改动 Agent、Provider、resume、MCP、tools 与 SSE gateway client，故不重复新增 watchdog 或执行状态层。
+- main HEAD 的 Combined Status 返回空数组；这不是 CI 通过。PR head 本轮未获得可确认的成功 CI 记录。
+- 仅完成静态读取与 GitHub 元数据审阅；没有运行测试、类型检查、YAML parser、安装软件、访问账户、合并或发布。
+- 本轮只提交文档证据。下一次运行时改动的前置条件：按文件审阅 main-only 核心差异，并明确 cherry-pick/移植边界与测试对应关系。
 ## 2026-12-02 Release 附件命名静态回归（本轮）
 
 - 基线分支：`fix/security-write-guards-sse-resume`；父提交：`9a17d9316f92bd3d8ccede1f63997f790f00c81d`。
