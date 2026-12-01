@@ -1,9 +1,16 @@
 // Deliberately separate from normal CLI execution; no user configuration/account loading.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_EVAL_CONDITIONS, EVAL_TASKS } from '../src/eval/catalog.ts';
+import { paretoFilename, renderEvalPareto } from '../src/eval/pareto.ts';
+import type { EvalReport } from '../src/eval/runner.ts';
 import {
   resolveDeepSeekEvalPricing,
   resolveDeepSeekHelperPath,
@@ -38,12 +45,21 @@ function flag(name: string): string | null {
     throw new Error('选项缺值：' + name);
   return args[i + 1];
 }
+/** 报告 JSON 旁边写一份成本－质量表（固定格式），并把表打到 stderr。 */
+function writePareto(out: string, report: EvalReport): void {
+  const mdPath = paretoFilename(out);
+  mkdirSync(dirname(resolve(mdPath)), { recursive: true, mode: 0o700 });
+  const table = renderEvalPareto(report);
+  writeFileSync(mdPath, table, { mode: 0o600 });
+  process.stderr.write(`成本－质量表已写 ${mdPath}\n${table}`);
+}
 try {
   const knownFlags = new Set([
     '--out',
     '--from',
     '--model',
     '--retries',
+    '--passes',
     '--provider',
     '--scenario',
     '--benchmark',
@@ -64,7 +80,7 @@ try {
   }
   if (!action || action === '--help') {
     console.log(
-      '用法：bun run scripts/eval.ts list [--scenario <code|browser|research|connector>|--benchmark <名>|--probe <名>] | run --out <报告.json> [--scenario <场景>|--benchmark <名>|--probe <名>] | rerun --from <报告.json> --out <新报告.json> | scripted [--mode <record|replay>] [--out <报告.json>] [--task <任务 id>]\n可选：--model <模型名> --retries <0–2> --provider <ollama|deepseek>（默认 ollama；deepseek 走连接器助手通道、模型默认 deepseek-flash、每尝试上限 $1）；退出码 0 全部首次通过，3 有失败或阻塞，2 用法错误。scripted 不带 --out 只列脚本化任务；不调模型、不花钱（详见 docs/eval.md）。',
+      '用法：bun run scripts/eval.ts list [--scenario <code|browser|research|connector>|--benchmark <名>|--probe <名>] | run --out <报告.json> [--scenario <场景>|--benchmark <名>|--probe <名>] [--passes <1|3>] | rerun --from <报告.json> --out <新报告.json> | scripted [--mode <record|replay>] [--out <报告.json>] [--task <任务 id>]\n可选：--model <模型名> --retries <0–2> --provider <ollama|deepseek>（默认 ollama；deepseek 走连接器助手通道、模型默认 deepseek-flash、每尝试上限 $1）；--passes 3 是 pass^3（每题独立跑 3 轮全过才算过，轮内不重试，不能与 --retries 联用）；退出码 0 全部首次通过（pass 模式是 pass^3 全过），3 有失败或阻塞，2 用法错误。每次运行在报告旁边写一份成本－质量表 <报告名>-pareto.md（成功率＋调用＋token＋费用＋人工介入）。scripted 不带 --out 只列脚本化任务；不调模型、不花钱（详见 docs/eval.md）。',
     );
   } else if (action === 'list') {
     // 场景 / 基准集 / 探针的任务清单（不含 testBody，与内置目录同款口径）。
@@ -203,6 +219,7 @@ try {
           process.stderr.write(id + ' ' + status + '\n'),
       });
       writeEvalJson(out, report, process.cwd());
+      writePareto(out, report);
       console.log(JSON.stringify(report.summary, null, 2));
       process.exitCode =
         report.summary.passed === report.summary.total &&
@@ -245,6 +262,19 @@ try {
       harnessFiles.sort().map((p) => [p, readFileSync(join(root, p), 'utf8')]),
     );
     const provider = flag('--provider') ?? DEFAULT_EVAL_CONDITIONS.provider;
+    // pass^3：每题独立跑 3 轮全过才算过；轮内不重试，重跑也不支持。
+    const passesFlag = flag('--passes');
+    const passes = passesFlag === null ? 1 : Number(passesFlag);
+    if (!Number.isInteger(passes) || (passes !== 1 && passes !== 3))
+      throw new Error('--passes 须是 1 或 3');
+    if (action === 'rerun' && passesFlag !== null)
+      throw new Error('重跑不支持 --passes（重跑只补失败的题）');
+    if (
+      passes > 1 &&
+      flag('--retries') !== null &&
+      Number(flag('--retries')) !== 0
+    )
+      throw new Error('pass 模式下重试须为 0');
     let conditions = {
       ...DEFAULT_EVAL_CONDITIONS,
       provider,
@@ -333,20 +363,31 @@ try {
       suite: suiteOverride,
       parentReport,
       requiredConditionsHash,
-      retries: Number(flag('--retries') ?? 1),
+      retries: passes > 1 ? 0 : Number(flag('--retries') ?? 1),
+      passes,
       onProgress: (id, status) =>
         process.stderr.write(id + ' ' + status + '\n'),
     });
     writeEvalJson(out, report, process.cwd());
+    writePareto(out, report);
     console.log(JSON.stringify(report.summary, null, 2));
+    // pass 模式的退出码看 pass^3：3 轮全过才算过。
     process.exitCode =
-      report.summary.passed === report.summary.total && report.summary.total > 0
-        ? 0
-        : 3;
+      passes > 1
+        ? report.summary.passK === report.summary.total &&
+          report.summary.total > 0
+          ? 0
+          : 3
+        : report.summary.passed === report.summary.total &&
+            report.summary.total > 0
+          ? 0
+          : 3;
   } else throw new Error('未知评测子命令');
-} catch {
+} catch (e) {
   process.stderr.write(
-    '评测未启动：参数、报告或版本无效；请运行 --help 并检查输入。\n',
+    '评测未启动：' +
+      (e instanceof Error ? e.message : '参数、报告或版本无效') +
+      '；请运行 --help 并检查输入。\n',
   );
   process.exitCode = 2;
 }
