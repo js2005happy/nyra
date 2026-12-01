@@ -240,3 +240,23 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 - T3 Code issue #30271（2026-11-03）：ACP agent 进程仍存活但不再发 session/update，界面长期显示 working。事实：存在无进展状态报告；推断：模型流式功能应提供进展时间戳和空闲超时，而非只显示连接存活。
 
 **排序说明：** 模型 token streaming 是 ROADMAP 已标记“未做”的用户可见能力，当前没有实现基础，故先将其拆成可审查的首事件等待与有效内容空闲检测设计；MCP 请求级 SSE 空闲检测排第二，因为必须先理解 elicitation/进度事件，避免误杀合法等待。MCP 长连接 keepalive 不再列为当前待开发功能，因为现有实现并无持久会话/GET stream。以上是调研和静态源码结论，未改变运行时代码，未运行测试。
+
+
+### 2026-12-01 模型流式响应：实施前证据更新与分支基线阻塞
+
+**公开用户反馈（事实）：**
+- Kiro #8682（2026-05-20）：模型流消费期间静默停止，没有 idle timeout/circuit breaker，界面可持续显示 Working；Issue 指向相似问题 #8612 等。https://github.com/kirodotdev/Kiro/issues/8682
+- Pi #3020（2026-04-10）：用户报告 Gemini 首 token 等待 385 秒以上，提出按每次 iterator.next() 实施 idle watchdog。https://github.com/earendil-works/pi/issues/3020
+- Pi #8331（2026-08-18）：SSE 中途停流但连接不关闭，多个会话冻结 25–109 分钟。https://github.com/earendil-works/pi/issues/8331
+- Hermes #103571（2026-09-05）：heartbeat/空 delta 也刷新 stale 时间，导致没有 token 的流永远不被判 stale。https://github.com/NousResearch/hermes-agent/issues/103571
+- Hermes #128167（2026-09-29）：死 TCP stream 约 610 秒才被 watchdog 捕获；讨论建议按收到字节/有效内容推进，而非只看状态标签。https://github.com/NousResearch/hermes-agent/issues/128167
+
+**工程推断：** 未来实现必须区分首事件 deadline、有效内容 idle deadline、总请求预算和 Agent turn 完成；heartbeat/空 delta 不应刷新“有效内容”时钟，但可单独更新连接活动。部分文本已展示后发生错误时，不得静默把截断内容标为完整成功。以上为其他项目的个案，不能推断 Nyra 已发生相同故障或行业故障率。
+
+| 优先级 | 候选增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---|---:|---|---|
+| 1 | Provider 模型 token streaming 的首事件与有效内容空闲 watchdog | 5 / 3 | 中；慢推理误杀、部分输出被误判完成 | 需先核对最新 main 的 Provider/Agent 改动，再定义 AbortSignal、首 token 与有效 delta 语义；未实现 |
+| 2 | 流结束标记与 Agent turn 终态分离，部分输出失败必须显式报告 | 5 / 3 | 中；防止截断内容伪装成功 | 依赖统一 stream event / run status 设计；未实现 |
+| 3 | MCP 请求级 SSE 的可选事件间空闲超时 | 4 / 3 | 中；elicitation/合法长等待不可误杀 | 依赖逐事件解析与协议语义识别；未实现 |
+
+**本轮实施门禁（事实）：** GitHub compare main...fix/security-write-guards-sse-resume 返回 diverged；共同基线 f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68，开发分支 ahead 95 / behind 48。开发分支 HEAD 8832df2f3ef77c8ba42f2bbcc48fc6181fb1909c；main HEAD e095b49bd7c571ba5c8a9b77dd8274a4d121a38e。PR #132 仍 open/draft。48 个 main 提交尚未进入开发分支，且包含 Agent/Provider/验证相关变更。为避免在过期基线上新增流式架构、重复 main 已有工作或制造难以审查的合并冲突，本轮不修改运行时代码；先完成 main 相对共同基线的 48 个提交差异审阅，再在既有开发分支确定可安全移植的增量。未执行 merge/rebase/cherry-pick，不合并 PR，不运行测试。
