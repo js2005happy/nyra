@@ -1,3 +1,11 @@
+## 未验证：Android APK 验签脚本指纹规范化（2026-12-02）
+
+- 当前开发分支的 `.github/workflows/mobile.yml` 已调用 `mobile/scripts/check-apk-cert.sh`，但未找到对应的 `tests/node` 回归文件；公开 Issue [#128](https://github.com/js2005happy/nyra/issues/128) 仍为 open。main 的 workflow 仍保留内联验签逻辑，因此本轮是在开发分支已有脚本上补齐测试与解析边界，不宣称 main 已完成相同改动。
+- apksigner 的 SHA-256 摘要使用冒号分隔字节；旧脚本只做大小写转换，直接与无冒号的 `d3cd8c92` 前缀比较会造成格式不匹配。本轮改为去冒号、转小写，并要求摘要是 64 位十六进制；每个 signer 仍需同时匹配 CN=Nyra 与固定证书前缀，且 DN/SHA 条目数量必须相等。
+- 新增测试源码覆盖标准 Signer #1 与 V2 Signer 格式、debug subject、错误前缀、额外不可信 signer、空输出和畸形摘要；未执行这些测试。
+- 静态核对工作流调用参数仍为证书输出文件与公开前缀 `d3cd8c92`；未改动 Android keystore、密码、GitHub Secrets 或发布逻辑。
+- 未运行 Bun、shellcheck、YAML parser、Android 构建或 CI。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
 ## 未验证：Release 正文模板准确性（2026-12-02）
 
 - 修改 `.github/workflows/node-binaries.yml` 的 `release.body`，列出 README 与 `docs/installers.md` 已声明的六个稳定文件名：`Nyra-windows-x64-setup.exe`、`Nyra-windows-x64.msi`、`Nyra-macos-universal.dmg`、`Nyra-linux-x86_64.AppImage`、`Nyra-linux-amd64.deb`、`nyra-android.apk`；所有链接使用 `releases/latest/download/`。
