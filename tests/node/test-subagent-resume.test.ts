@@ -230,6 +230,33 @@ test("SubagentResumeTest.test_runner_error_preserves_concurrent_stop_request", a
     (event.data as Record<string, unknown>).reason === "runner_error")).toBe(false);
 });
 
+test("SubagentResumeTest.test_interrupted_runner_preserves_concurrent_stop_request", async () => {
+  const home = tmpHome("nyra-subagent-");
+  const run = makeTaskRun(home, "failed");
+  registerSubagentRun(home, { runId: run.run_id });
+  setRegistryStatus(home, run.run_id, "resume_pending");
+  const stopAt = new Date().toISOString();
+  const result = await resumeSubagentRun(home, run.run_id, {
+    runner: async (state) => {
+      // The user requests stop while the runner is active, then the runner
+      // returns an interrupted outcome. That is not confirmation of stopped.
+      const registry = loadSubagentRegistry(home);
+      const row = registry.runs.find((item) => item.runId === run.run_id)!;
+      row.stopRequestedAt = stopAt;
+      row.stopRequestedBy = "user";
+      row.stopNote = "stop requested while resuming";
+      saveSubagentRegistry(home, registry);
+      return [{ ...state, status: "interrupted" }, "interrupted"];
+    },
+  });
+  expect(result.status).toBe("interrupted");
+  const row = getSubagentRun(home, run.run_id);
+  expect(row.status).toBe("running");
+  expect(row.stopRequestedAt).toBe(stopAt);
+  expect(row.stopRequestedBy).toBe("user");
+  expect(row.stopNote).toBe("stop requested while resuming");
+});
+
 test("SubagentResumeTest.test_suspend_rules", () => {
   const home = tmpHome("nyra-subagent-");
   registerSubagentRun(home, { runId: "run-1" });
