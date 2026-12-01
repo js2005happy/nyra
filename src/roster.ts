@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { deriveRunStage, formatDurationMs, stageDisplay, type RunStageInfo } from "./timeline.ts";
-import { STALE_HEARTBEAT_MS, listSubagentRuns, type SubagentRun } from "./resume.ts";
+import { STALE_HEARTBEAT_MS, listSubagentRuns, inspectSubagentStopTree, type SubagentRun } from "./resume.ts";
 import { listKanbanTasks, type KanbanTask } from "./kanban.ts";
 
 export interface RosterRow {
@@ -149,6 +149,36 @@ export function formatRosterText(rows: RosterRow[]): string {
   return lines.join("\n");
 }
 
+
+const STOP_TREE_LABELS: Record<string, string> = {
+  stop_requested: "已请求停止（未确认）",
+  running: "仍在运行",
+  resume_pending: "待恢复",
+  confirmed_stopped: "已确认停止",
+  terminal: "其他终态",
+  suspended: "已挂起",
+  inconsistent: "状态不一致（stopped 缺少确认时间）",
+  depth_limited: "超过检查深度，未继续展开",
+};
+
+/** 只读展示停止树快照；不得将登记状态描述成操作系统进程退出证明。 */
+export function formatStopTreeText(report: ReturnType<typeof inspectSubagentStopTree>): string {
+  const lines = [
+    `子 Agent 停止树（只读快照）：${report.rootRunId}`,
+    "说明：已请求停止不等于已确认停止；本报告只覆盖注册表中可关联的后代。",
+  ];
+  for (const entry of report.entries) {
+    const indent = "  ".repeat(entry.depth);
+    lines.push(`${indent}${entry.runId} [${STOP_TREE_LABELS[entry.state] ?? entry.state}] · 注册状态：${entry.status}`);
+  }
+  if (report.truncated) {
+    lines.push("警告：子树超过 5 层检查上限，结果不完整；更深层后代未核验。");
+  } else {
+    lines.push("检查范围：已登记且可通过 parentRunId 关联的节点；未登记的外部 worker 不在范围内。");
+  }
+  return lines.join("\n");
+}
+
 export interface RosterDetail {
   row: RosterRow;
   /** 用量详情只在详情里出现（token/费用默认折叠，点进来才看）。 */
@@ -230,6 +260,21 @@ export function handleRoster(argv: string[], home: string): number {
         return 0;
       }
       process.stdout.write(formatRosterText(rows) + "\n");
+      return 0;
+    }
+    if (action === "stop-tree") {
+      const id = argv[1] ?? "";
+      if (!id || id.startsWith("--")) {
+        process.stderr.write("错误：用法：nyra roster stop-tree <运行 id> [--json]\\n");
+        return 2;
+      }
+      // Read-only inspection: never sends stop signals or mutates registry state.
+      const report = inspectSubagentStopTree(resolvedHome, id);
+      if (argv.includes("--json")) {
+        process.stdout.write(JSON.stringify(report, null, 2) + "\\n");
+      } else {
+        process.stdout.write(formatStopTreeText(report) + "\\n");
+      }
       return 0;
     }
     if (action === "show") {
