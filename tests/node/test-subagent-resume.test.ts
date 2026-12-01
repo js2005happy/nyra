@@ -19,7 +19,7 @@ import {
   registerSubagentRun, getSubagentRun, listSubagentRuns, heartbeatSubagent,
   sweepSubagents, prepareSubagentResume, resumeSubagentRun, suspendSubagentRun,
   subagentRegistryPath, loadSubagentRegistry, saveSubagentRegistry, ResumeError,
-  STALE_HEARTBEAT_MS, isStopRequested,
+  STALE_HEARTBEAT_MS, isStopRequested, requestSubagentStop,
 } from "../../src/resume.ts";
 
 function tmpHome(prefix: string): string {
@@ -54,6 +54,23 @@ function fakeRunner(finalStatus: string) {
     return [{ ...state, status: finalStatus }, `假执行：${finalStatus}`];
   };
 }
+
+test("SubagentResumeTest.test_stop_traverses_live_descendants_of_terminal_parent", () => {
+  const home = tmpHome("nyra-subagent-orphan-stop-");
+  registerSubagentRun(home, { runId: "parent" });
+  registerSubagentRun(home, { runId: "child", parentRunId: "parent" });
+  registerSubagentRun(home, { runId: "grandchild", parentRunId: "child" });
+  setRegistryStatus(home, "parent", "completed");
+  const report = requestSubagentStop(home, "parent", { by: "operator", reason: "orphan cleanup" });
+  expect(report.skipped).toContainEqual({
+    runId: "parent",
+    reason: "已终态（completed），仅跳过自身并继续检查后代",
+  });
+  expect(report.requested).toEqual(["child", "grandchild"]);
+  expect(getSubagentRun(home, "parent").stopRequestedAt).toBeNull();
+  expect(getSubagentRun(home, "child").stopRequestedBy).toBe("operator");
+  expect(getSubagentRun(home, "grandchild").stopRequestedBy).toBe("operator");
+});
 
 test("SubagentResumeTest.test_stop_check_fails_closed_on_missing_or_corrupt_registry", () => {
   const home = tmpHome("nyra-subagent-stop-check-");
