@@ -1,3 +1,8 @@
+## 未发布（2026-12-01，Provider 模型列表正文超时）
+
+- 修复 `listModels()` 在取得 HTTP 响应头后提前清除超时计时器的问题；现在 GET /models 的正文读取也受同一请求超时保护。保留重定向拒绝、HTTP/JSON 错误分类与凭据脱敏。
+- 新增模型列表正文挂起时归类为 timeout 的回归源码。未运行 Bun 测试、TypeScript 检查或 CI。
+
 ## 未发布（2026-12-01，Provider 正文读取纳入请求超时）
 
 - 修复 Provider 在收到 HTTP 响应头后提前清除超时计时器的问题；现在正文读取也受同一请求超时保护。正文流停滞会转为可恢复的 timeout，外部用户取消仍保留 CancelError 语义，重定向与 HTTP/JSON 错误分类不变。
