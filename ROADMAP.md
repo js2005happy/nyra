@@ -1,3 +1,11 @@
+### 2026-12-01 子 Agent 续跑代际隔离（新增）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖 | 状态与验收 |
+|---|---:|---|---|---|
+| 为持久子 Agent 运行增加单调递增 generation；runner 回写前比较，阻止旧代迟到结果覆盖新代状态 | 5 / 4 | 中；只隔离注册表状态，不撤销旧 runner 已发出的外部副作用 | 复用 subagents.json 与 resumeSubagentRun；旧记录缺失代际按 0 兼容 | 已实现并新增回归源码；未运行测试 |
+
+**需求证据（事实与推断）：** Microsoft Research / Georgia Tech《Babysitting AI Agents》（arXiv 2610.34748，2026-10-26；163,487 条 Reddit 帖子、73 名经验用户研究）发现终止/资源失败占分类失败实例 29.0%，并指出无进展执行是常见但研究不足的问题；Hermes Agent [#113222](https://github.com/NousResearch/hermes-agent/issues/113222)（2026-09-16）报告已完成子任务仍登记为 running；[#128705](https://github.com/NousResearch/hermes-agent/issues/128705)（2026-09-30）报告重试被误计为心跳。事实是公开样本与个案报告存在；推断是续跑应有代际栅栏，防止旧执行迟到写入。该样本不代表 Nyra 故障率，代际栅栏也不能撤销已经发出的外部动作。
+
 ### 2026-12-01 子 Agent 停止状态读取 fail-closed（新增）
 
 | 候选项 | 价值 / 难度 | 安全风险 | 依赖 | 状态与验收 |
