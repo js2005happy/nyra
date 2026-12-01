@@ -418,28 +418,38 @@ export async function resumeSubagentRun(
   }
   const registry2 = loadSubagentRegistry(home);
   const row2 = getRun(registry2, runId);
-  if (final.status === "verified" || final.status === "completed_unverified") {
-    row2.status = "completed";
-    row2.stopReason = "completed";
-  } else if (final.status === "failed") {
-    row2.status = "failed";
-    row2.stopReason = "unknown";
-  } else if (final.status === "awaiting_approval") {
-    row2.status = "resume_pending";
-    row2.stopReason = "approval_blocked";
-  } else if (final.status === "interrupted") {
-    row2.status = "resume_pending";
-    row2.stopReason = "crashed";
-  } else if (final.status === "incomplete" || final.status === "verify_failed") {
-    // These outcomes are explicitly resumable by prepareSubagentResume().
-    // Keep the registry actionable instead of leaving a finished worker as running.
-    row2.status = "resume_pending";
-    row2.stopReason = "unknown";
-  } else {
-    row2.status = "running";
+  // A stop request is not a confirmed stop. If the runner returns an
+  // interruptible/non-terminal outcome while that request is pending, keep
+  // the row in its existing stopping state. Likewise, never overwrite a
+  // terminal state confirmed concurrently by the stop handler.
+  if (row2.status === "running") {
+    const terminalOutcome = final.status === "verified" ||
+      final.status === "completed_unverified" || final.status === "failed";
+    if (row2.stopRequestedAt === null || terminalOutcome) {
+      if (final.status === "verified" || final.status === "completed_unverified") {
+        row2.status = "completed";
+        row2.stopReason = "completed";
+      } else if (final.status === "failed") {
+        row2.status = "failed";
+        row2.stopReason = "unknown";
+      } else if (final.status === "awaiting_approval") {
+        row2.status = "resume_pending";
+        row2.stopReason = "approval_blocked";
+      } else if (final.status === "interrupted") {
+        row2.status = "resume_pending";
+        row2.stopReason = "crashed";
+      } else if (final.status === "incomplete" || final.status === "verify_failed") {
+        // These outcomes are explicitly resumable by prepareSubagentResume().
+        // Keep the registry actionable instead of leaving a finished worker as running.
+        row2.status = "resume_pending";
+        row2.stopReason = "unknown";
+      } else {
+        row2.status = "running";
+      }
+      row2.updatedAt = nowIso();
+      saveSubagentRegistry(home, registry2);
+    }
   }
-  row2.updatedAt = nowIso();
-  saveSubagentRegistry(home, registry2);
   return { runId, status: final.status, output, interruptedToolCalls, restarts };
 }
 
