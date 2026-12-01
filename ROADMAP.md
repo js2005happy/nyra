@@ -285,3 +285,22 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 | 4 | MCP 请求级 SSE 空闲超时 | 4 / 3 | 中 | 依赖逐事件解析和 elicitation 语义；未实现 |
 
 **本轮门禁：** main-only 49 个提交已确认触及 Provider/Agent 核心与相邻测试，PR #132 当前 mergeable=false；开发分支 HEAD 的 Combined Status 与关联 workflow runs 均为空。只完成静态审阅和证据整理，不执行 merge/rebase/cherry-pick，不运行测试或类型检查，不访问真实模型/MCP/用户账户。下一步先按文件审阅 main-only 变更及冲突，再决定安全移植策略；未完成前不在旧 Provider/Agent 基线上添加模型流式运行时代码。
+
+
+### 2026-12-02 main-only 49 提交的能力去重清单（静态差异摘要）
+
+从共同基线 `f3ee05d` 到当前 main 的 49 个提交（2026-11-26 至 2026-12-01）已逐条读取提交标题并核对文件清单。当前 main 已新增/推进的能力包括：
+
+- GitHub 只读工具、RSS feed 与 GitHub remote MCP preset；
+- 内置工具 lazy loading、工具描述和 tool search；
+- strict structured output 支持表、二次校验与一次重试；
+- “lethal trifecta” 静态画像、运行时记账、强制审批和不可信内容标记；
+- A2A v1.0 Agent Card、JWS signatures、任务信封与外部消息不可信标记；
+- Bot 群聊/手机 Cue、邀请制和会话体验；
+- 月度限额执行侧移除，改为分层每日/每任务硬顶与并发预算预留；
+- pass^3 固定任务评测、Pareto 成本质量报告、回归记录和本地 release gate；
+- Android APK 证书检查脚本与测试。
+
+上述能力属于 main 已有变更，不应在开发分支重复实现。main 最新评测文件 `docs/eval-results/baseline-openlux-flash-932f216.json` 的事实：报告 id `ev-e0120b4159fb`，源码版本 `932f216bb72fd52da9520bb2040f5e5fa855d4db`，20 题中 14 passed、1 failed、5 blocked；执行覆盖 15/20（75%），已执行题成功率 14/15（93.3%），67 次模型调用。报告中费用字段为 null、16 次尝试成本未知，不能宣称真实成本为 $0。该报告不是当前 HEAD 的 pass^3 全绿报告；main 新增的 release gate 仍需真实、当前源码版本的 pass^3 报告才能放行。
+
+**排序调整建议（依赖与风险）：** ① 先完成分支基线治理，不重复上述 main-only 功能；② 真实模型 pass^3 基线补齐（价值 5/难度 3/风险低，依赖本机模型服务与预算确认）；③ Provider token streaming + 首事件/有效内容 idle watchdog（5/3/中，依赖 main Provider/Agent 49 提交逐文件语义审阅）；④ 长任务结果自证的 UI/CLI 闭环（5/3/中，依赖现有 runs/task/eval 事件模型）；⑤ MCP 请求级 SSE 空闲超时（4/3/中，依赖逐事件解析及 elicitation 语义）。这是基于当前 main 能力的去重与优先级推断，不代表这些项目已完成。
