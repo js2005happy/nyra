@@ -1,3 +1,11 @@
+### 2026-12-01 Provider 响应正文超时覆盖（本轮增量）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---:|---|---|
+| 将 Provider 单次请求超时从仅等待响应头扩展到完整正文读取；区分内部超时与外部用户取消 | 5 / 2 | 低；只收紧既有超时边界，不扩大重试权限或外部副作用 | 复用 AbortController、CancelError 与 ProviderError；代码和回归测试源码已提交到开发分支，未运行测试 |
+
+**需求证据（事实与推断）：** Nyra PR #132（2026-11-26）明确记录 Gateway SSE 持续网络故障曾可能持续重连；Pi Agent issue [#8331](https://github.com/earendil-works/pi/issues/8331)（2026-08-18）报告 SSE 事件流停滞但连接未关闭；T3 Code issue [#30271](https://github.com/pingdotgg/t3code/issues/30271)（2026-11-03）报告 Agent 无进度更新却仍显示 working。事实是项目公开记录中存在流停滞/无进展个案；工程推断是 Provider 超时应覆盖响应体消费，而不只覆盖取得响应头。个案不代表 Nyra 故障率。
+
 ### 2026-12-01 子 Agent generation 元数据损坏 fail-closed（新增）
 
 | 增量 | 价值 / 难度 | 安全风险 | 依赖 | 状态与验收 |
