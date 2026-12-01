@@ -129,8 +129,14 @@ export function loadSubagentRegistry(home: string): SubagentRegistry {
   for (const row of registry.runs) {
     if (row.parentRunId === undefined) row.parentRunId = null;
     if (row.stopRequestedAt === undefined) row.stopRequestedAt = null;
-    // 兼容旧注册表：未记录代际的历史运行视为初始代 0。
-    if (!Number.isSafeInteger(row.generation) || row.generation < 0) row.generation = 0;
+    // 兼容旧注册表：仅缺失字段的历史行视为初始代 0。
+    // 已存在但无效的代际不能静默归零，否则可能让旧 runner 重新获得写入资格。
+    if (row.generation === undefined) {
+      row.generation = 0;
+    } else if (!Number.isSafeInteger(row.generation) || row.generation < 0) {
+      backupCorrupt(path);
+      throw new ResumeError(`子 agent 注册表中的 generation 无效（${row.runId}），已备份并拒绝读取`);
+    }
     if (row.stopRequestedBy === undefined) row.stopRequestedBy = null;
     if (row.stopNote === undefined) row.stopNote = null;
     if (row.stoppedAt === undefined) row.stoppedAt = null;
