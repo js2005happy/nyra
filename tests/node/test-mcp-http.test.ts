@@ -105,7 +105,7 @@ function startFakeHttpMcp(mode: FakeMode, opts: { status?: number } = {}): Promi
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address() as { port: number };
-      resolve({ url: `http://127.0.0.1:${addr.port}/mcp`, close: () => { server.closeAllConnections(); server.close(); }, seenSessionIds, seenProtocolVersions });
+      resolve({ url: `http://127.0.0.1:${addr.port}/mcp`, close: () => server.close(), seenSessionIds, seenProtocolVersions });
     });
   });
 }
