@@ -459,3 +459,12 @@ python3 -m nyra --list-sessions
 - 新增 `nyra roster stop-tree <运行 id> [--json]`，调用既有 `inspectSubagentStopTree()`，输出逐节点状态；文本明确提示 stop request 不等于 confirmed stop，并披露仅覆盖已登记的 parentRunId 后代及 5 层深度限制。
 - 新增 CLI 回归用例覆盖文本、JSON、缺失根任务失败，以及调用前后注册表字节完全一致。
 - 仅静态检查远端源码与测试文本；未运行 Bun 测试、TypeScript 检查或 CI。状态：NOT RUN，不能视为通过。
+
+
+## 未验证：模型流式实现前的分支基线核对（2026-12-01）
+
+- GitHub API 静态核对：开发分支 fix/security-write-guards-sse-resume HEAD 为 8832df2f3ef77c8ba42f2bbcc48fc6181fb1909c；当前 main HEAD 为 e095b49bd7c571ba5c8a9b77dd8274a4d121a38e。
+- compare 结果：共同基线 f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68，开发分支 ahead 95 / behind 48，状态 diverged。PR #132 仍 open、draft、未合并。
+- 开发分支 src/providers.ts 仍无模型 token stream reader；ROADMAP 将模型 token streaming 标记为未实现。当前 main 的 ROADMAP 也仍标记模型 token streaming 未做，但 main 已有 48 个分支未包含的提交，必须先审阅相关差异，不能据旧分支直接推断当前主线实现细节。
+- CI combined status 对开发分支 HEAD 返回空 statuses；本轮未运行测试、类型检查或 CI。
+- 状态：仅完成静态核对；NOT VERIFIED。不得将分支比较或源码读取表述为运行时验证。
