@@ -1,3 +1,10 @@
+## 未验证：子 Agent 停止状态读取 fail-closed（2026-12-01）
+
+- `isStopRequested()` 不再吞掉注册表读取错误并返回 false；缺失运行记录、损坏注册表或读取异常会向调用方显式传播。
+- Agent 取消监视器在停止状态不可读取时 fail closed，发出 stop 信号；委派检查点和交付前检查将不确定状态视为停止后续副作用，并保持未验收。
+- 新增 `test_stop_check_fails_closed_on_missing_or_corrupt_registry`，覆盖缺失运行记录和损坏注册表。
+- 仅静态审阅；**未运行 Bun 测试、TypeScript 检查或 CI，本项 NOT VERIFIED。**
+
 ## 未验证：runner 返回结果与并发 stop request 竞争（2026-12-01）
 
 - resumeSubagentRun() 的终态回写现在先重读注册表：只在状态仍为 running 时映射 runner 结果；已有 stop request 时，interrupted、incomplete、awaiting_approval 等非终态结果不转为可续跑状态；并发 stop handler 已确认的状态不被覆盖。
