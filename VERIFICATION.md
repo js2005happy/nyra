@@ -1,3 +1,9 @@
+## 未验证：Issue 模板版本提示防漂移（2026-12-02）
+
+- `.github/ISSUE_TEMPLATE/bug.yml` 与 `feedback.yml` 的版本占位符改为提示运行 `nyra --version`，移除固定补丁版本示例。
+- `tests/node/test-docs-facts.test.ts` 增加静态回归，要求两个模板包含版本查询提示且不含具体三段式版本号。
+- 仅检查文本与补丁内容；未运行 Bun 测试、TypeScript 检查、YAML parser 或 CI。状态：NOT VERIFIED。
+
 ## 未验证：2026-12-02 流式停滞证据与分支门禁复核
 
 - GitHub compare：base main HEAD `d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df`，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`，开发分支 `fix/security-write-guards-sse-resume` ahead 109 / behind 50，状态 diverged。
