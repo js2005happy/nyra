@@ -152,3 +152,14 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **需求证据（事实与推断分开）：** Nylas《The State of Agentic AI: H2 2026》（2026-10-20，调查 n=1,030）报告 54% 受访组织在过去 90 天遇到 Agent 错误，只有 53% 能完整审计上周 Agent 做过什么；这属于该调查样本的自报告事实，不代表所有个人用户或 Nyra 用户。Gemini CLI 社区汇总（2026-07-31）记录子 Agent 达到 MAX_TURNS 却被标记为 GOAL 成功，以及委派任务长时间挂起的公开 issue；属于社区 issue 汇总而非代表性抽样。来源：[Nylas 报告](https://www.nylas.com/agentic-ai-report-h2-2026/)、[Agents Radar 2026-07-31](https://github.com/duanyytop/agents-radar/issues/2435)。工程推断：停止动作需要可审查的逐节点状态快照，且必须把“已请求”与“已确认”分开；本增量只提供本地登记状态证据，不宣称操作系统进程已经退出。
 
 **下一优先级：** ① 将停止树快照接入现有 CLI/roster 展示并保留只读语义（5/2，低风险，依赖本 API）；② 迟到结果代际隔离（5/4，中风险，需先设计状态版本兼容）；③ 无进展心跳与人工接管（5/3，低风险，依赖 heartbeat/roster）。
+
+
+### 2026-12-01 停止树快照接入 CLI（本轮增量）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---:|---|---|
+| 新增 `nyra roster stop-tree <runId> [--json]`，将已有只读停止树快照交付给用户查看 | 5 / 2 | 低；不发送取消、不改状态；明确披露未登记 worker 与深度截断盲区 | 复用 `inspectSubagentStopTree()`、现有 roster CLI；已实现并补 CLI 回归源码，未运行测试 |
+
+**近期用户反馈（事实与推断）：** OpenAI Codex issue [#40299](https://github.com/openai/codex/issues/40299)（2026-08-24）报告父 Agent 过早关闭仍在工作的子 Agent，以及短间隔高频轮询；Hermes Agent [#51690](https://github.com/NousResearch/hermes-agent/issues/51690)（约 2026-07，页面标注约 5 个月前）报告委派任务状态不透明、等待无期限、无法识别卡死/失败；Hermes [#85492](https://github.com/NousResearch/hermes-agent/issues/85492)（2026-08-13）报告子 Agent 超时后 UI 仍显示 running。事实是其他项目公开 issue 存在这些具体用户报告；工程推断是状态查询入口应让用户能看到逐节点实际登记状态，并将停止请求与停止确认分开。个案不代表 Nyra 故障率或行业发生率。
+
+**候选排序（按价值/难度、安全风险与依赖）：** ① 迟到结果代际隔离（5/4，中，需 runId/状态版本设计）；② 无进展心跳与人工接管（5/3，低，复用 heartbeat/roster）；③ 外部副作用超时后的回执核验（5/4，中，需幂等键/外部回执）。本轮 CLI 接入完成，避免重复已有 stop-tree API。
