@@ -400,7 +400,10 @@ export async function resumeSubagentRun(
     // marked "running"; make it explicitly recoverable without auto-resuming.
     const registryAfterError = loadSubagentRegistry(home);
     const rowAfterError = getRun(registryAfterError, runId);
-    if (rowAfterError.status === "running") {
+    if (rowAfterError.status === "running" && rowAfterError.stopRequestedAt === null) {
+      // A concurrent stop request means the worker is still in the documented
+      // "stopping" state. Do not turn it into resumable work or overwrite the
+      // stop request; only an unrequested runner failure becomes resume_pending.
       rowAfterError.status = "resume_pending";
       rowAfterError.stopReason = "unknown";
       rowAfterError.updatedAt = nowIso();
