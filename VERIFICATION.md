@@ -1,3 +1,9 @@
+## 未验证：子 Agent generation 注册表字段严格校验（2026-12-01）
+
+- generation 缺失（旧格式）仍兼容为 0；字段存在但不是非负安全整数时，先备份注册表并抛出 ResumeError，不再静默归零。
+- 新增回归用例覆盖 legacy 缺字段和负数、小数、字符串、超出 Number.MAX_SAFE_INTEGER、null。
+- 仅静态审阅；未运行 Bun 测试、TypeScript 检查或 CI；NOT VERIFIED。
+
 ## 未验证：子 Agent 续跑代际隔离（2026-12-01）
 
 - 注册表增加 `generation`；旧记录缺失或值无效时按 0 兼容。每次准备续跑时递增并随 PreparedResume 返回。
