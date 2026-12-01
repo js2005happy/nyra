@@ -740,6 +740,7 @@ export class MCPHttpClient implements MCPTransportLike {
     // 解析 body 前路由/拒绝；旧服务器不认这个头，直接忽略）。
     if (protocolVersion) headers["MCP-Protocol-Version"] = protocolVersion;
     let res: Response;
+    let text: string;
     try {
       res = await fetch(this.config.url!, {
         method: "POST",
@@ -747,16 +748,18 @@ export class MCPHttpClient implements MCPTransportLike {
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
+      // Keep the deadline active until the complete JSON/SSE body is consumed.
+      // Fetch resolving only means headers arrived; a half-open body can still stall.
+      text = await res.text();
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        throw new MCPError(`MCP HTTP 请求超时：${this.config.name}（${timeout ?? this.timeout} 秒未回）`);
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw new MCPError(`MCP HTTP 请求超时：${this.config.name}（${timeout ?? this.timeout} 秒未完成响应）`);
       }
       throw new MCPError(`MCP HTTP 请求失败：${this.config.name}（${err instanceof Error ? err.message : String(err)}）`);
     } finally {
       clearTimeout(timer);
     }
     // 2026-07-28：没有会话——服务端回的 Mcp-Session-Id 一律忽略，不存、不发。
-    const text = await res.text();
     if (!res.ok) {
       throw new MCPRequestError(`MCP HTTP 服务器返回 ${res.status}：${text.slice(0, 200)}`, res.status);
     }
