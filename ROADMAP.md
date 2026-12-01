@@ -360,3 +360,18 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 | 4 | 子 Agent watchdog 检测后安全恢复/人工接管 | 5 / 4 | 高；不能把已执行副作用重复执行 | 依赖 run journal、generation 和幂等策略；未实现 |
 
 以上是证据更新和静态审计记录，不代表 Nyra 已出现上述外部项目故障；本轮未运行测试或真实模型请求。
+
+
+### 2026-12-02 Release 正文模板与产物信任信息（Issue #130）
+
+| 候选项 / 增量 | 价值 / 难度 | 安全风险 | 依赖与排序 |
+|---|---:|---|---|
+| Release 自动正文列出稳定下载链接，并准确区分 APK、Sigstore 清单签名与桌面/CLI 代码签名状态 | 4 / 1 | 中；错误签名声明会诱导用户错误信任二进制，因此文案必须以 SIGNING.md 为准 | 复用现有 Release workflow、README、installers 与 SIGNING 文档；已更新 workflow，未发布 |
+
+**需求证据（事实）：** 仓库公开 Issue [#130](https://github.com/js2005happy/nyra/issues/130) 记录最近 Release 正文需在发布后手工补充稳定下载链接和平台签名状态；README 与 `docs/installers.md` 已列出六个稳定安装包名称，`docs/SIGNING.md` 明确 Windows 桌面包未签名、macOS DMG ad-hoc 且未公证、Android APK 正式签名以及 SHA256SUMS 的 Sigstore keyless 流程。事实来自仓库现有文档与 Issue；工程推断是将固定下载入口和签名边界写入自动正文可减少手工遗漏，但不能替代真实 Release 附件核验。
+
+**近期 Agent 治理证据（事实）：** Nylas 于 2026-10-20 发布 H2 2026 调查结果（调查期 2026-08-26 至 2026-09-12，n=1,030）：54% 的受访组织报告过去 90 天至少发生一次 Agent 错误，53% 能完整审计上周 Agent 行为，61% 重视安全控制。见 [Nylas 调查新闻稿](https://www.nylas.com/blog/pr/ai-agent-mistakes-survey-state-of-agentic-ai-h2-2026/) 与 [完整报告](https://www.nylas.com/agentic-ai-report-h2-2026/)。
+
+**研究证据（事实）：** 2026-10-04 的论文 *Reliability of AI Agents: Rater Effects, Drift, and the Return to an Evaluation Program* 分析 2,611 份生产访谈评分，指出评估者差异与部署漂移会影响可靠性趋势判断。见 [arXiv:2610.07003](https://arxiv.org/abs/2610.07003)。
+
+**工程推断：** 除运行轨迹外，用户也需要能核验“拿到的是什么产物、由谁签名、哪些平台尚未代码签名”。Release 说明应提供可核查入口，不应把校验和签名夸大为平台代码签名，也不能声称所有附件已存在，除非发布流程实际核验过附件。
