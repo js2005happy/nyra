@@ -1,3 +1,7 @@
+## 未发布（2026-12-01，子 Agent stop request 与 runner 返回竞争）
+
+- 修复续跑 runner 正常返回时的并发状态覆盖：仅在注册表仍为 running 时应用结果映射；若已有 stop request 且结果不是已完成/失败的终态，保留“正在停止”状态；若 stop handler 已并发确认其他状态，不再覆盖。新增 runner 返回 interrupted 与 stop request 交错的回归用例。未运行测试或类型检查。
+
 ## 未发布（2026-12-01，子 Agent 停止/异常竞争）\n\n- 修复续跑执行器异常与并发停止请求竞争：只有注册表仍为 `running` 且没有待处理停止请求（`stopRequestedAt === null`）时，才把异常运行收敛到 `resume_pending`。若停止请求已到达，保留 `running` + 停止请求字段，继续如实表示“正在停止”，不写入可恢复事件、不触发自动重跑。新增回归用例模拟 /stop 与 runner 异常交错。未运行测试或类型检查。\n\n## Unreleased
 
 - 子 Agent 续跑执行器抛出异常时，不再把已退出的运行留在 `running`；注册表转为 `resume_pending`，记录 `runner_error` 事件并保留原始异常。该状态不会自动触发续跑。
