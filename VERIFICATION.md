@@ -405,3 +405,10 @@ python3 -m nyra --list-sessions
 - `resumeSubagentRun` 的 runner 抛错时，仅当注册表仍为 `running` 才回写 `resume_pending` / `stopReason=unknown`，追加 `subagent_resume_pending(reason=runner_error)`，随后原样重新抛出异常。若并发停止流程已改变状态，不覆盖其结果。
 - 新增回归用例覆盖 runner 抛错、待恢复状态、默认不自动续跑及事件记录。
 - 只做远端源码静态检查；未运行测试、类型检查或 CI。状态：NOT RUN。
+
+
+## 未验证：终态父运行下的活跃后代停止（2026-12-01）
+
+- `requestSubagentStop()` 遇到 completed/failed/stopped 或 suspended 父行时，现在记录父行跳过原因后继续沿 `parentRunId` 遍历后代；非终态子孙仍收到停止请求，不会把父任务终态当成整棵子树已终止的证据。
+- 新增 `test_stop_traverses_live_descendants_of_terminal_parent`：构造 completed 父、running 子与孙，断言父不变、两层后代均收到请求。
+- 仅静态审阅；**未运行 Bun 测试、TypeScript 检查或 CI，本项 NOT VERIFIED。**
