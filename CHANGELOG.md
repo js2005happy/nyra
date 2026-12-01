@@ -1,3 +1,9 @@
+## 未发布（2026-12-02，Windows 安装文档版本一致性）
+
+- 将 Windows 安装指南中两处过时的 CLI 输出示例同步到 `package.json` 当前版本 0.5.16。
+- 在 `test-docs-facts.test.ts` 增加离线一致性回归：读取 package.json 版本并核对 Windows 指南所有 `(node runtime)` 输出示例，防止后续发版遗漏更新。
+- 仅静态审阅；未运行测试、类型检查或 CI。
+
 ## 未发布（2026-12-02，main-only 能力去重与评测基线记录）
 
 - 记录 main 相对共同基线新增的 GitHub/RSS 工具、tool search/lazy loading、strict structured output、lethal-trifecta 防护、A2A v1.0、Bot/Cue、预算调整、pass^3/Pareto/release gate 与 APK 验签，避免在开发分支重复实现。
