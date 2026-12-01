@@ -54,3 +54,16 @@ test("README.md：引用的截图文件都存在", () => {
   expect(refs.length).toBeGreaterThan(0);
   for (const r of refs) expect(existsSync(join(ROOT, r))).toBe(true);
 });
+
+
+test("Windows 安装文档中的 CLI 版本与 package.json 保持一致", () => {
+  const pkg = JSON.parse(read("package.json")) as { version?: string };
+  expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
+  const doc = read("docs/windows-install.md");
+  const documentedVersions = [...doc.matchAll(/nyra (\d+\.\d+\.\d+) \(node runtime\)/g)]
+    .map((match) => match[1]);
+  expect(documentedVersions.length).toBeGreaterThan(0);
+  for (const version of documentedVersions) {
+    expect(version, "docs/windows-install.md 的 CLI 版本必须与 package.json 一致").toBe(pkg.version);
+  }
+});
