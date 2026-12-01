@@ -1,3 +1,10 @@
+## 未发布（2026-12-02，生产 Agent 可归因性与监督证据更新）
+
+- Nylas《The State of Agentic AI: H2 2026》（调查样本 n=1,030；报告页面于 2026-12-02 检索）称 54% 受访组织过去 90 天发生至少一次 Agent 引发错误，53% 能完整审计上一周 Agent 行为；这是该调查样本的自报结果，不代表所有用户或 Nyra 用户。来源：https://www.nylas.com/agentic-ai-report-h2-2026/
+- Kore.ai《Agent Productivity Index 2026》（2026-11-13 更新；n=408）报告 70% 受访组织无法将多 Agent 故障归因到具体 Agent，79.4% 的 consequential actions 需要人工逆转。该数据来自供应商发布的企业调查，需保留样本与口径限制。来源：https://www.kore.ai/blog/ai-agent-governance-gap-research
+- Dissanayake 等《Looks Fine to Me: Understanding Oversight in Agentic Interactions》（2026-10-20；形成性研究 n=12、受控研究 n=36）报告参与者可能对看似合理但含静默缺陷的输出过度自信。来源：https://arxiv.org/abs/2610.27801
+- 工程推断：下一阶段优先提升失败归因、可核验结果证据与人类监督时机；不要仅增加日志数量，也不要将心跳视为进展。复用 main 已有 runs/events、subagent 状态和审计基础，不新增长期遥测或第三方依赖。
+- 本轮未修改运行时代码：PR #132 已包含 49 个文件、137 个分支提交，且与 main 的比较为 ahead 137 / behind 50、diverged、mergeable=false；直接追加 Provider/Agent/resume 运行时改动会扩大尚未解决的基线冲突。先完成逐文件语义审阅与冲突分组，再做独立运行时增量。
 ## 未发布（2026-12-02，Release 稳定附件命名静态回归）
 
 - 扩展既有 `tests/node/test-docs-facts.test.ts`：检查 Release 正文包含六个稳定下载链接，并核对五个桌面稳定副本映射与 Android APK 产物名分别由 desktop/mobile workflow 生成；同时检查签名说明文档仍包含 APK、SHA256SUMS 与未签名边界。
