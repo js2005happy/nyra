@@ -362,6 +362,7 @@ export class Provider implements ProviderLike {
     // 靠它认出“这是取消，不是超时/网络错”。
     const combined = signal ? combineSignals([signal, controller.signal]) : controller.signal;
     let response: Response;
+    let rawBody: string;
     try {
       response = await fetch(url, {
         method: "POST",
@@ -370,20 +371,23 @@ export class Provider implements ProviderLike {
         redirect: "manual",
         signal: combined,
       });
+      if (response.status >= 300 && response.status < 400) {
+        throw new ProviderError("API 请求被重定向，已拒绝", { kind: "redirect" });
+      }
+      // 超时覆盖完整响应生命周期：取得响应头不代表正文已经到达。
+      // 流式正文停滞时 controller 仍可 abort fetch body。
+      rawBody = await response.text();
     } catch (e: unknown) {
+      if (e instanceof ProviderError) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       if (signal?.aborted) throw cancelErrorFromSignal(signal, "stop");
-      if ((e as Error)?.name === "AbortError" || /aborted|timeout/i.test(msg)) {
+      if (controller.signal.aborted || (e as Error)?.name === "AbortError" || /aborted|timeout/i.test(msg)) {
         throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
       }
       throw new ProviderError(this.redact(`网络错误，无法连接到 ${this.baseUrl}：${msg}`, headers.Authorization), { kind: "network" });
     } finally {
       clearTimeout(timer);
     }
-    if (response.status >= 300 && response.status < 400) {
-      throw new ProviderError("API 请求被重定向，已拒绝", { kind: "redirect" });
-    }
-    const rawBody = await response.text();
     if (!response.ok) {
       const body = this.redact(rawBody, headers.Authorization).slice(0, 1000);
       // 缺口 20：429/503 的 Retry-After 读出来交给重试层（没有也不编）。
