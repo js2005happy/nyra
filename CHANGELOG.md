@@ -1,3 +1,9 @@
+## 未发布（2026-12-02，main-only 能力去重与评测基线记录）
+
+- 记录 main 相对共同基线新增的 GitHub/RSS 工具、tool search/lazy loading、strict structured output、lethal-trifecta 防护、A2A v1.0、Bot/Cue、预算调整、pass^3/Pareto/release gate 与 APK 验签，避免在开发分支重复实现。
+- 记录 OpenLux 20 题基线（源码 932f216）：14 passed、1 failed、5 blocked；成本字段未知，不能声称 $0；该报告不是当前 HEAD 的 pass^3 发布门禁。
+- 本轮仅更新开发路线与验证证据，未改运行时代码、未运行测试/类型检查、未合并或发布。
+
 ## 未发布（2026-12-02，main 差异与 Agent 流式可靠性调研）
 
 - 更新模型 token streaming 的优先级依据：补充 Nylas 2026-10-20 调查、Kiro #8682、Pi #8331、OpenCode #46310 与 2026-10-20 Agent oversight 研究；明确区分外部事实与 Nyra 工程推断。
