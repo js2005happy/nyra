@@ -1806,8 +1806,8 @@ export class Agent {
    * 传进来的外部信号 + run/resume 传入的信号，三者合并成当轮信号，
    * 同时填进 ToolContext（工具执行前查它）。监视器每 500ms 查一次：
    * 子 agent 注册表里的停止请求（/stop、subagent stop）与成本上限
-   * 触顶——任一命中就发取消信号。监视器读注册表/算成本出错时绝不
-   * abort（读失败不等于该停），只跳过这一轮。
+   * 触顶——任一命中就发取消信号。停止状态读取失败时 fail closed：
+   * 中止当前子 agent，避免把“无法确认未停止”当成“允许继续执行”。
    */
   private beginRun(signal: AbortSignal | null): void {
     const cancel = new CancelController();
@@ -1823,7 +1823,11 @@ export class Agent {
           c.abort("stop");
           return;
         }
-      } catch { /* 注册表读失败不 abort，只跳过这一轮 */ }
+      } catch {
+        // Fail closed: if stop state cannot be read, do not continue side effects.
+        c.abort("stop");
+        return;
+      }
       try {
         if (this.costCapTripped()) c.abort("budget");
       } catch { /* 成本判定出错不 abort，只跳过这一轮 */ }
@@ -2572,14 +2576,18 @@ export class Agent {
       : `第 ${this.turn} 轮：无工具调用`;
     // 1. 停止优先。
     let stopRequested = false;
-    try { stopRequested = isStopRequested(this.home, runId); } catch { stopRequested = false; }
+    let stopStateUnknown = false;
+    try { stopRequested = isStopRequested(this.home, runId); }
+    catch { stopRequested = true; stopStateUnknown = true; }
     if (stopRequested) {
-      try { heartbeatSubagent(this.home, runId, `按请求停下：${lastStep}`); } catch { /* ignore */ }
+      if (!stopStateUnknown) {
+        try { heartbeatSubagent(this.home, runId, `按请求停下：${lastStep}`); } catch { /* ignore */ }
+      }
       return {
         stopped: true,
-        partialText:
-          `（已请求停止：子 agent 在${lastStep}后停下，未继续做。未完成的部分没有继续做，` +
-          `部分成果见任务板/审阅队列，等人定去向。）`,
+        partialText: stopStateUnknown
+          ? `（停止状态无法确认，已按安全策略在${lastStep}后中止后续动作；结果未验收，部分成果待人工检查。）`
+          : `（已请求停止：子 agent 在${lastStep}后停下，未继续做。未完成的部分没有继续做，部分成果见任务板/审阅队列，等人定去向。）`,
         steerMessage: "",
       };
     }
@@ -3456,9 +3464,14 @@ export class Agent {
         // H-2：检查点里消费掉的引导补进父级证据链。
         emitConsumedSteers();
         // H-3：已请求停止——不验收、不重做，部分成果直接交回。
-        try { stoppedByRequest = registered && isStopRequested(this.home, taskId); } catch { stoppedByRequest = false; }
+        let stopStateUnknown = false;
+        try { stoppedByRequest = registered && isStopRequested(this.home, taskId); }
+        catch { stoppedByRequest = registered; stopStateUnknown = registered; }
         if (stoppedByRequest) {
-          verification = { status: "not-verified", note: "已请求停止，部分成果见摘要" };
+          verification = {
+            status: "not-verified",
+            note: stopStateUnknown ? "停止状态无法确认，按安全策略不继续验收或重做" : "已请求停止，部分成果见摘要",
+          };
           break;
         }
         // H-4：契约校验 + 一次有界纠正轮（只纠格式/缺字段，不重做任务本身）。
