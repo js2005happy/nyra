@@ -924,3 +924,9 @@ yra-wf-test-...` 里的 `\
 - 11 个工具（读写改列文件、shell、web_fetch/web_search、记忆、技能、delegate、plan）+ 审批三档 + shell 黑名单。
 - 技能系统（Markdown + frontmatter）、长期记忆、会话 jsonl 存储与恢复。
 - 21 个 mock 测试通过；真实 DeepSeek API 端到端跑通。
+
+
+## 未发布（2026-12-01，终态父任务的后代停止遍历）
+
+- 修复子树停止的早退问题：父运行已 completed/failed/stopped 或 suspended 时，只跳过父运行自身，不再提前终止遍历；仍继续检查并请求停止其非终态后代，避免父任务结束后遗留活跃子 Agent。父行不存在时仍 fail closed，不猜测子树归属。
+- 新增回归用例覆盖 completed 父任务下两层仍运行的子任务；未运行测试或类型检查。
