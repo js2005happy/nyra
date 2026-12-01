@@ -412,3 +412,12 @@ python3 -m nyra --list-sessions
 - `requestSubagentStop()` 遇到 completed/failed/stopped 或 suspended 父行时，现在记录父行跳过原因后继续沿 `parentRunId` 遍历后代；非终态子孙仍收到停止请求，不会把父任务终态当成整棵子树已终止的证据。
 - 新增 `test_stop_traverses_live_descendants_of_terminal_parent`：构造 completed 父、running 子与孙，断言父不变、两层后代均收到请求。
 - 仅静态审阅；**未运行 Bun 测试、TypeScript 检查或 CI，本项 NOT VERIFIED。**
+
+
+## 未验证：子 Agent 停止树只读核验（2026-12-01）
+
+- 新增 `inspectSubagentStopTree(home, runId)`，从一次注册表快照构建后代索引，返回每个已登记节点的状态分类与深度；不发取消、不写文件、不修改任务状态。
+- 状态区分 `stop_requested`（仅请求）、`confirmed_stopped`（状态为 stopped 且存在 stoppedAt）、`running`、`resume_pending`、`terminal`、`suspended`、`inconsistent`；超过 5 层明确给出 `depth_limited` 并置 `truncated`。
+- 新增 `test_inspect_stop_tree_reports_actual_states_without_mutation`：覆盖父任务终态、子任务待停止、活跃孙任务、已确认停止，以及注册表内容调用前后完全一致。
+- 仅静态检查代码与测试源码；未运行 Bun 测试、TypeScript 检查或 CI。状态：NOT RUN，不能视为通过。
+- 限制：报告只覆盖注册表中有 parentRunId 关联的后代；它不能证明未登记的外部进程已退出，也不能代替操作系统进程/worker 级确认。
