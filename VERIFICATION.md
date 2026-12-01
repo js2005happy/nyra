@@ -1,3 +1,9 @@
+## 未验证：2026-12-02 流式停滞证据与分支门禁复核
+
+- GitHub compare：base main HEAD `d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df`，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`，开发分支 `fix/security-write-guards-sse-resume` ahead 109 / behind 50，状态 diverged。
+- 比较清单确认 Provider、Agent、resume、MCP、tools 及相关测试文件存在分支差异；尚未完成逐文件语义审查，不应将旧分支运行时代码直接作为当前 main 的实现基线。
+- 外部 Issue 仅作为设计线索；未据此断言 Nyra 存在同样故障。未运行 Bun 测试、TypeScript 检查、workflow、真实 Provider/MCP 请求；本项 NOT VERIFIED。
+
 ## 未验证：Windows 安装文档版本一致性（2026-12-02）
 
 - `docs/windows-install.md` 两处 CLI 版本示例已从 0.5.15 / 0.5.2 更新为当前 `package.json` 版本 0.5.16。
