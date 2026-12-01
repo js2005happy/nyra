@@ -202,6 +202,34 @@ test("SubagentResumeTest.test_runner_error_returns_registry_to_pending", async (
     (event.data as Record<string, unknown>).reason === "runner_error")).toBe(true);
 });
 
+test("SubagentResumeTest.test_runner_error_preserves_concurrent_stop_request", async () => {
+  const home = tmpHome("nyra-subagent-");
+  const run = makeTaskRun(home, "failed");
+  registerSubagentRun(home, { runId: run.run_id });
+  setRegistryStatus(home, run.run_id, "resume_pending");
+  const stopAt = new Date().toISOString();
+  await expect(resumeSubagentRun(home, run.run_id, {
+    runner: async () => {
+      // Simulate /stop racing with a runner failure after execution began.
+      const registry = loadSubagentRegistry(home);
+      const row = registry.runs.find((item) => item.runId === run.run_id)!;
+      row.stopRequestedAt = stopAt;
+      row.stopRequestedBy = "user";
+      row.stopNote = "stop requested while resuming";
+      saveSubagentRegistry(home, registry);
+      throw new Error("runner aborted while stop was pending");
+    },
+  })).rejects.toThrow("runner aborted while stop was pending");
+  const row = getSubagentRun(home, run.run_id);
+  expect(row.status).toBe("running");
+  expect(row.stopRequestedAt).toBe(stopAt);
+  expect(row.stopRequestedBy).toBe("user");
+  expect(row.stopNote).toBe("stop requested while resuming");
+  const events = new RunStore(join(home, "tasks")).readEvents(run.run_id);
+  expect(events.some((event) => event.type === "subagent_resume_pending" &&
+    (event.data as Record<string, unknown>).reason === "runner_error")).toBe(false);
+});
+
 test("SubagentResumeTest.test_suspend_rules", () => {
   const home = tmpHome("nyra-subagent-");
   registerSubagentRun(home, { runId: "run-1" });
