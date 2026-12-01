@@ -1,3 +1,11 @@
+### 2026-12-01 子 Agent 停止请求与正常返回竞争（第二增量）
+
+| 增量 | 价值 / 难度 | 安全风险 / 依赖 | 状态与验收 |
+|---|---:|---|---|
+| runner 返回 interrupted / incomplete 等非终态时，若已有 stop request，保留“正在停止”状态；若并发处理器已确认终态，不得覆盖 | 5 / 2 | 低；复用现有注册表与 stop 字段，无新依赖 | 已在现有开发分支实现；新增确定性回归用例；未运行测试 |
+
+**需求证据（事实与推断分开）：** Hermes Agent [#113222](https://github.com/NousResearch/hermes-agent/issues/113222)（2026-09-16）报告异步子任务已完成但登记仍为 running，批次迟迟不向父任务报告；[#128705](https://github.com/NousResearch/hermes-agent/issues/128705)（2026-09-30）报告 stale 重试被误算作心跳活动，父任务看不到子任务连续失败；Microsoft Research / Georgia Tech 的 *Babysitting AI Agents*（2026-10-26，163,487 条 Reddit 帖子与 73 名经验用户情景研究）将终止/资源失败列为 29.0% 的失败报告，并指出失败严重度与可察觉性负相关。事实是这些公开报告与研究观察存在；推断是 Nyra 的 stop request、runner outcome 与终态确认必须在回写时再次核对，避免把请求当确认，也避免把终态覆盖。样本是自选择公开帖子与专家评估，不代表 Nyra 用户故障率。
+
 ### 2026-12-01 子 Agent 停止请求与 runner 异常竞争\n\n| 增量 | 价值 / 难度 | 安全风险 / 依赖 | 状态与验收 |\n|---|---:|---|---|\n| runner 抛错时仅在没有待处理 stop request 的情况下将 `running` 收敛到 `resume_pending` | 5 / 2 | 低；复用现有注册表字段，无新依赖 | 已在开发分支实现；新增并发交错回归用例；未运行测试 |\n| 父任务取消传播与迟到结果代际隔离 | 5 / 4 | 中；依赖现有 CancelController、runId/parentRunId | 待单独审计；不得覆盖已停止/新代任务状态 |\n\n**需求证据（事实与推断分开）：** OpenClaw [#101863](https://github.com/openclaw/openclaw/issues/101863)（2026-07-07）报告运行卡死、无用户可见终态及排队消息滞留；Codex [#40299](https://github.com/openai/codex/issues/40299)（2026-08-24）报告父 Agent 过早终止子 Agent或高频轮询。事实是公开 issue 中存在这些具体报告；推断是 Nyra 必须让并发 stop 与异常恢复遵循同一状态机，不能将个案视为全行业统计。\n\n# Nyra 功能迭代队列
 
 排序依据：预期使用价值 ÷ 实现难度，结合安全风险、依赖关系与现有代码基础调整。所有功能优先选用合适的技术栈，保持核心无强制第三方依赖；实际可按需使用原生 JavaScript 等。
