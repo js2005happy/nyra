@@ -1,3 +1,9 @@
+## 未发布（2026-12-02，Android APK 验签脚本指纹规范化与回归覆盖）
+
+- 修复 `mobile/scripts/check-apk-cert.sh` 对 apksigner SHA-256 摘要的解析：先移除十六进制字节之间的冒号并统一小写，再核对固定证书前缀；同时拒绝非十六进制及非 64 位摘要，避免标准的冒号分隔指纹被误判为错误或格式异常被接受。
+- 新增 `tests/node/test-mobile-apk-cert.test.ts`，覆盖标准 Signer #1、V2 Signer 输出、debug 证书、错误指纹、额外签名者、空输出及畸形摘要。工作流仍调用现有脚本，不改签名密钥、Secrets 或发布触发条件。
+- 对应 Issue [#128](https://github.com/js2005happy/nyra/issues/128)。仅静态审阅；未运行测试、shellcheck、YAML parser 或 Android workflow。
+
 ## 未发布（2026-12-02，Release 正文模板与签名边界）
 
 - 修复 `.github/workflows/node-binaries.yml` 的 Release 正文：提供六个稳定安装包链接（Windows NSIS/MSI、macOS DMG、Linux AppImage/DEB、Android APK），并保留自动生成 Release notes。
