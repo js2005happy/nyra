@@ -19,7 +19,7 @@ import {
   registerSubagentRun, getSubagentRun, listSubagentRuns, heartbeatSubagent,
   sweepSubagents, prepareSubagentResume, resumeSubagentRun, suspendSubagentRun,
   subagentRegistryPath, loadSubagentRegistry, saveSubagentRegistry, ResumeError,
-  STALE_HEARTBEAT_MS, isStopRequested, requestSubagentStop,
+  STALE_HEARTBEAT_MS, isStopRequested, requestSubagentStop, inspectSubagentStopTree,
 } from "../../src/resume.ts";
 
 function tmpHome(prefix: string): string {
@@ -70,6 +70,31 @@ test("SubagentResumeTest.test_stop_traverses_live_descendants_of_terminal_parent
   expect(getSubagentRun(home, "parent").stopRequestedAt).toBeNull();
   expect(getSubagentRun(home, "child").stopRequestedBy).toBe("operator");
   expect(getSubagentRun(home, "grandchild").stopRequestedBy).toBe("operator");
+});
+
+test("SubagentResumeTest.test_inspect_stop_tree_reports_actual_states_without_mutation", () => {
+  const home = tmpHome("nyra-subagent-stop-tree-");
+  registerSubagentRun(home, { runId: "parent" });
+  registerSubagentRun(home, { runId: "child", parentRunId: "parent" });
+  registerSubagentRun(home, { runId: "grandchild", parentRunId: "child" });
+  registerSubagentRun(home, { runId: "already-stopped", parentRunId: "parent" });
+  setRegistryStatus(home, "parent", "completed");
+  const stopAt = new Date().toISOString();
+  setRegistryStatus(home, "child", "running", { stopRequestedAt: stopAt });
+  setRegistryStatus(home, "already-stopped", "stopped", { stoppedAt: stopAt });
+  const before = readFileSync(subagentRegistryPath(home), "utf-8");
+
+  const report = inspectSubagentStopTree(home, "parent");
+
+  expect(report.truncated).toBe(false);
+  expect(report.entries.map((entry) => [entry.runId, entry.state])).toEqual([
+    ["parent", "terminal"],
+    ["already-stopped", "confirmed_stopped"],
+    ["child", "stop_requested"],
+    ["grandchild", "running"],
+  ]);
+  expect(readFileSync(subagentRegistryPath(home), "utf-8")).toBe(before);
+  expect(() => inspectSubagentStopTree(home, "missing-parent")).toThrow(ResumeError);
 });
 
 test("SubagentResumeTest.test_stop_check_fails_closed_on_missing_or_corrupt_registry", () => {
