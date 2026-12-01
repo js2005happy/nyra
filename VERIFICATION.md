@@ -1,3 +1,10 @@
+## 未验证：子 Agent 续跑代际隔离（2026-12-01）
+
+- 注册表增加 `generation`；旧记录缺失或值无效时按 0 兼容。每次准备续跑时递增并随 PreparedResume 返回。
+- runner 成功/异常回写前检查代际；代际已变化则忽略旧执行的迟到状态回写。
+- 新增 `test_late_runner_result_cannot_overwrite_newer_generation`，模拟旧 runner 等待期间代际被推进。
+- 仅静态审阅；**未运行 Bun 测试、TypeScript 检查或 CI；NOT VERIFIED。**
+
 ## 未验证：子 Agent 停止状态读取 fail-closed（2026-12-01）
 
 - `isStopRequested()` 不再吞掉注册表读取错误并返回 false；缺失运行记录、损坏注册表或读取异常会向调用方显式传播。
