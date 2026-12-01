@@ -6,7 +6,7 @@
 
 **仓库事实：** 开发分支的 `.github/workflows/mobile.yml` 已调用 `mobile/scripts/check-apk-cert.sh`，且既有 `tests/node/test-apk-cert-script.test.ts` 覆盖了主要 signer 格式和拒绝场景，但未覆盖 apksigner 冒号分隔摘要及畸形摘要；Issue [#128](https://github.com/js2005happy/nyra/issues/128) 于 2026-11-24 创建且仍 open。main 的 `mobile.yml` 仍包含内联验签段，说明 main 与该开发分支实现形态不同，不应把开发分支已有脚本误记为 main 已完成的抽取。
 
-**本轮发现：** apksigner 输出中的 SHA-256 digest 通常以冒号分隔字节，而配置前缀为无冒号十六进制；旧脚本未归一化格式。本轮增加去冒号、小写、64 位十六进制检查和多 signer 回归源码。
+**本轮发现：** apksigner 输出中的 SHA-256 digest 通常以冒号分隔字节，而配置前缀为无冒号十六进制；旧脚本未归一化格式。本轮增加去冒号、小写、64 位十六进制检查，并扩展既有测试覆盖冒号分隔与畸形摘要。
 
 **近期外部证据（事实）：** NousResearch/hermes-agent Issue [#85492](https://github.com/NousResearch/hermes-agent/issues/85492) 于 2026-08-13 报告子 Agent 超时/异常后 UI 仍显示 running；作者随后说明其与 #73728 重复并于 2026-08-15 关闭。Hermes Issue [#84047](https://github.com/NousResearch/hermes-agent/issues/84047) 于 2026-08-11 汇总其检索到的 77 个 stall/hang 类开放报告，并按机制归类；这是单个项目维护者对其 issue 集的分析，不是全行业发生率。OpenAI Agent observability 文档（当前页面，2026-12-02 检索）强调事件流、session history、turn/tool/subagent traces 与 token usage 的可检查性，见 [Observability and usage](https://developers.openai.com/api/docs/guides/agents-api/observability)。
 
