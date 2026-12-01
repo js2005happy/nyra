@@ -1,3 +1,9 @@
+## 未发布（2026-12-02，Release 正文模板与签名边界）
+
+- 修复 `.github/workflows/node-binaries.yml` 的 Release 正文：提供六个稳定安装包链接（Windows NSIS/MSI、macOS DMG、Linux AppImage/DEB、Android APK），并保留自动生成 Release notes。
+- 将命令行 Node 单文件运行时与桌面/移动安装包区分说明；签名描述按 `docs/SIGNING.md` 明确区分 Android APK 正式签名、`SHA256SUMS` Sigstore keyless 签名，以及 Windows 桌面包未签名、macOS DMG ad-hoc 且未公证、Windows/macOS CLI 二进制未做代码签名。
+- 对应仓库 Issue [#130](https://github.com/js2005happy/nyra/issues/130)。未修改签名流程、密钥、发布触发条件或产物；未创建 Release、未发布。
+
 ## 未发布（2026-12-02，Agent 运行治理调研）
 
 ## 未发布（2026-12-02，Agent 运行治理调研）
