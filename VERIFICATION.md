@@ -1,3 +1,9 @@
+## 未验证：runner 返回结果与并发 stop request 竞争（2026-12-01）
+
+- resumeSubagentRun() 的终态回写现在先重读注册表：只在状态仍为 running 时映射 runner 结果；已有 stop request 时，interrupted、incomplete、awaiting_approval 等非终态结果不转为可续跑状态；并发 stop handler 已确认的状态不被覆盖。
+- 新增回归用例：runner 执行期间写入 stop request，随后返回 interrupted；断言注册表仍保留 running 与完整停止请求字段。
+- 仅静态审阅代码和测试。**未运行 Bun 测试、TypeScript 检查或 CI；本项 NOT VERIFIED。**
+
 ## 未验证：runner 异常与并发停止请求竞争（2026-12-01）\n\n- `resumeSubagentRun()` 的 runner 抛错分支现在仅在注册表仍为 `running` 且 `stopRequestedAt === null` 时写入 `resume_pending`；已有停止请求时保留运行状态及请求字段，避免把“正在停止”误变成可恢复任务。\n- 新增回归用例：在 runner 执行期间模拟并发写入停止请求后抛错，断言原始异常继续抛出、停止请求完整保留、不会追加 `runner_error` 的 `subagent_resume_pending` 事件。\n- 仅静态审阅代码与测试。**未运行 Bun 测试、TypeScript 检查或 CI；本项 NOT VERIFIED。**\n\n# Nyra 验证报告（2026-11-16，v3 0.3.0）
 
 ## 未验证：APK 签名输出解析脚本（2026-12-01）
