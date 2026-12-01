@@ -6,11 +6,13 @@ if [ "$#" -ne 2 ]; then
   exit 2
 fi
 output_file=$1
-expected_prefix=$(printf '%s' "$2" | tr 'A-F' 'a-f')
-[ -n "$expected_prefix" ] || { echo "::error::缺少正式证书 SHA-256 前缀" >&2; exit 1; }
+expected_prefix=$(printf '%s' "$2" | tr 'A-F' 'a-f' | tr -d ':')
+case "$expected_prefix" in
+  ''|*[!0-9a-f]*) echo "::error::正式证书 SHA-256 前缀必须是十六进制" >&2; exit 1 ;;
+esac
 [ -f "$output_file" ] && [ -s "$output_file" ] || { echo "::error::apksigner 输出为空或文件不存在" >&2; exit 1; }
 dns=$(grep "certificate DN:" "$output_file" || true)
-shas=$(grep "certificate SHA-256 digest:" "$output_file" | awk '{print $NF}' | tr 'A-F' 'a-f' || true)
+shas=$(grep "certificate SHA-256 digest:" "$output_file" | awk '{print $NF}' | tr 'A-F' 'a-f' | tr -d ':' || true)
 [ -n "$dns" ] || { echo "::error::apksigner 输出里没有证书 DN" >&2; exit 1; }
 [ -n "$shas" ] || { echo "::error::apksigner 输出里没有证书 SHA-256" >&2; exit 1; }
 dn_count=$(printf '%s\n' "$dns" | awk 'END { print NR }')
@@ -23,8 +25,12 @@ $dns
 EOF
 while IFS= read -r sha; do
   case "$sha" in
+    *[!0-9a-f]*|'') echo "::error::证书 SHA-256 格式无效" >&2; exit 1 ;;
+  esac
+  [ "${#sha}" -eq 64 ] || { echo "::error::证书 SHA-256 长度无效" >&2; exit 1; }
+  case "$sha" in
     "$expected_prefix"*) ;;
-    *) echo "::error::证书 SHA-256 为 '$sha'，不以 $expected_prefix 开头，不是正式证书" >&2; exit 1 ;;
+    *) echo "::error::证书 SHA-256 不以 $expected_prefix 开头，不是正式证书" >&2; exit 1 ;;
   esac
 done <<EOF
 $shas
