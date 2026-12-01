@@ -312,3 +312,26 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 上述能力属于 main 已有变更，不应在开发分支重复实现。main 最新评测文件 `docs/eval-results/baseline-openlux-flash-932f216.json` 的事实：报告 id `ev-e0120b4159fb`，源码版本 `932f216bb72fd52da9520bb2040f5e5fa855d4db`，20 题中 14 passed、1 failed、5 blocked；执行覆盖 15/20（75%），已执行题成功率 14/15（93.3%），67 次模型调用。报告中费用字段为 null、16 次尝试成本未知，不能宣称真实成本为 $0。该报告不是当前 HEAD 的 pass^3 全绿报告；main 新增的 release gate 仍需真实、当前源码版本的 pass^3 报告才能放行。
 
 **排序调整建议（依赖与风险）：** ① 先完成分支基线治理，不重复上述 main-only 功能；② 真实模型 pass^3 基线补齐（价值 5/难度 3/风险低，依赖本机模型服务与预算确认）；③ Provider token streaming + 首事件/有效内容 idle watchdog（5/3/中，依赖 main Provider/Agent 49 提交逐文件语义审阅）；④ 长任务结果自证的 UI/CLI 闭环（5/3/中，依赖现有 runs/task/eval 事件模型）；⑤ MCP 请求级 SSE 空闲超时（4/3/中，依赖逐事件解析及 elicitation 语义）。这是基于当前 main 能力的去重与优先级推断，不代表这些项目已完成。
+
+
+### 2026-12-02 自动开发轮次：流式停滞证据与基线门禁复核
+
+**本轮仓库事实：** GitHub compare `main...fix/security-write-guards-sse-resume` 返回 diverged，开发分支 ahead 109 / behind 50，共同基线 `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`，main HEAD `d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df`。比较清单显示 `src/providers.ts`、`src/agent.ts`、`src/resume.ts`、`src/mcp.ts`、`src/tools.ts` 及对应测试均有分叉改动；因此不能安全地直接在旧分支重做 Provider/Agent 流式主循环，也不执行 merge/rebase/cherry-pick。
+
+**近期公开反馈（事实）：**
+- Kiro #8682（2026-05-20）：流消费期间不再产出 chunk 时，界面可无限显示 Working；报告提出 idle timeout、有限重试与 Stop 可靠性。https://github.com/kirodotdev/Kiro/issues/8682
+- Pi #8331（2026-08-18）：SSE 停止发事件但 socket 不关闭，任务冻结 25–109 分钟；建议对等待下一事件设置 inactivity timeout。https://github.com/earendil-works/pi/issues/8331
+- Hermes #128167（2026-09-29）：stream reader 等待死 TCP 流约 610 秒，讨论建议按字节进展而非状态标签推进 watchdog。https://github.com/NousResearch/hermes-agent/issues/128167
+- Claude Code #75036（2026-07-06）：用户报告 watchdog 能检测多 Agent 停滞，却没有恢复路径，多个并发子任务被终止且工作丢失。https://github.com/anthropics/claude-code/issues/75036
+- Pi #5778（2026-06-15）：讨论明确指出 Provider 超时不覆盖用户态 Tool.execute() 挂起和 stream iterator.next() 卡住这两类等待。https://github.com/earendil-works/pi/issues/5778
+
+**工程推断（非行业发生率）：** 后续可靠性增量应分别覆盖 Provider stream read、工具执行等待和子 Agent 生命周期；首 token 等待、有效内容 idle、heartbeat、工具等待、Agent turn 终态不可混为一个计时器。检测到停滞也不应盲目重放有副作用的工具调用；恢复前必须确认幂等性/执行回执或要求人工接管。
+
+| 优先级 | 候选增量 | 价值 / 难度 | 风险 | 依赖 / 状态 |
+|---|---|---:|---|---|
+| 1 | 分支核心差异逐文件审阅并建立可安全移植清单 | 5 / 4 | 高；错误同步可能覆盖安全修复 | 依赖 main 与开发分支逐文件 diff；进行中 |
+| 2 | Provider stream 有效内容空闲 watchdog | 5 / 3 | 中；慢推理误杀、部分输出误报完成 | 依赖统一取消与流事件语义；未实现 |
+| 3 | 工具执行独立 deadline 与可中断等待 | 5 / 4 | 高；不能粗暴杀进程或重放副作用 | 依赖工具分类、审批和执行回执；未实现 |
+| 4 | 子 Agent watchdog 检测后安全恢复/人工接管 | 5 / 4 | 高；不能把已执行副作用重复执行 | 依赖 run journal、generation 和幂等策略；未实现 |
+
+以上是证据更新和静态审计记录，不代表 Nyra 已出现上述外部项目故障；本轮未运行测试或真实模型请求。
