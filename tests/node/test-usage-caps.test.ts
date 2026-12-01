@@ -33,8 +33,9 @@ function yesterday(): Date {
 
 test("UsageCapsTest.test_day_spend_groups_by_local_date", () => {
   const home = tmpHome("nyra-usage-");
+  const yday = yesterday();
   recordUsage(home, "bot-a", 30, 0.03);
-  recordUsage(home, "bot-a", 100, 0.1, yesterday());
+  recordUsage(home, "bot-a", 100, 0.1, yday);
   recordUsage(home, "bot-b", 10, 0.01);
   const day = localDateString();
   const byDay = new UsageLedger(home).daySpendByAgent(day);
@@ -43,8 +44,10 @@ test("UsageCapsTest.test_day_spend_groups_by_local_date", () => {
   expect(byDay.byAgent.get("bot-b")?.spentUsd).toBeCloseTo(0.01);
   // 昨天的 $0.10 不进今天。
   expect(new UsageLedger(home).dayAgentTotal(day, "bot-a").spentUsd).toBeCloseTo(0.03);
-  // 但本月口径里两天都在。
-  expect(new UsageLedger(home).monthAgentTotal(monthKeyString(), "bot-a").spentUsd).toBeCloseTo(0.13);
+  // 但本月口径里两天都在（每月 1 号除外：昨天是上个月，本月只有今天的 0.03）。
+  const now = new Date();
+  const sameMonth = yday.getFullYear() === now.getFullYear() && yday.getMonth() === now.getMonth();
+  expect(new UsageLedger(home).monthAgentTotal(monthKeyString(), "bot-a").spentUsd).toBeCloseTo(sameMonth ? 0.13 : 0.03);
 });
 
 test("UsageCapsTest.test_day_cap_exceeded_and_month_cap_untouched", () => {
