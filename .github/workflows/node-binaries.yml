@@ -195,6 +195,25 @@ jobs:
           prerelease: false # 0.4.1 起是正式版，不再标预发布
           generate_release_notes: true
           body: |
-            Nyra Node 运行时：单文件可执行（Bun --compile）。
-            下载对应平台的文件，给执行权限，直接运行；首次使用跑 `nyra setup`。
-            代码签名：见 docs/SIGNING.md。证书配置后构建即自动签名（Windows 命令行版与桌面安装包、macOS 桌面安装包）；未配置证书时产物未签名、未公证，Windows SmartScreen 与 macOS Gatekeeper 的首次运行提示仍存在（见安装文档）。
+            ## 下载 Nyra
+
+            | 平台 | 下载 |
+            | --- | --- |
+            | Windows x64 安装程序 | [NSIS 安装程序](https://github.com/js2005happy/nyra/releases/latest/download/Nyra-windows-x64-setup.exe) · [MSI](https://github.com/js2005happy/nyra/releases/latest/download/Nyra-windows-x64.msi) |
+            | macOS 通用版（Apple 芯片与 Intel） | [DMG](https://github.com/js2005happy/nyra/releases/latest/download/Nyra-macos-universal.dmg) |
+            | Linux x64 | [AppImage](https://github.com/js2005happy/nyra/releases/latest/download/Nyra-linux-x86_64.AppImage) · [Debian / Ubuntu DEB](https://github.com/js2005happy/nyra/releases/latest/download/Nyra-linux-amd64.deb) |
+            | Android | [APK](https://github.com/js2005happy/nyra/releases/latest/download/nyra-android.apk) |
+
+            ## 命令行版
+
+            本 Release 也包含 Nyra Node 单文件命令行运行时（Bun `--compile`）。下载与当前系统匹配的 `nyra-*` 可执行文件；Linux/macOS 上按需执行 `chmod +x`，首次使用运行 `nyra setup`。命令行二进制与上方桌面/移动安装包是不同产物。
+
+            ## 签名与完整性
+
+            - Android APK 使用 Nyra 正式发布证书签名（签名者 CN=Nyra）。
+            - `SHA256SUMS` 使用 Sigstore keyless 签名；优先使用 `SHA256SUMS.bundle` 验证，说明见 [签名与验证文档](https://github.com/js2005happy/nyra/blob/main/docs/SIGNING.md)。
+            - Windows 桌面安装程序目前未做 Authenticode 代码签名。
+            - macOS DMG 目前只有 ad-hoc 签名，未经 Apple 公证。
+            - Node 命令行版 Windows/macOS 二进制目前未做代码签名；不要将校验和签名误称为安装包代码签名。
+
+            首次运行时可能出现 Windows SmartScreen 或 macOS Gatekeeper 提示。详细状态与验证步骤见 [docs/SIGNING.md](https://github.com/js2005happy/nyra/blob/main/docs/SIGNING.md) 和 [安装文档](https://github.com/js2005happy/nyra/blob/main/docs/installers.md)。
