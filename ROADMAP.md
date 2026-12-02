@@ -1,3 +1,15 @@
+### 2026-12-02 Release 模板签名边界回归（本轮增量）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖与状态 |
+|---|---:|---|---|
+| 对 Release 正文补充精确签名边界断言，防止校验和签名被误称为桌面代码签名，并保留自动生成 Release Notes | 4 / 1 | 中；发布信任文案错误会误导下载者 | 复用既有文档事实测试，无新依赖；测试源码已提交，未运行 |
+
+**仓库事实：** Issue [#130](https://github.com/js2005happy/nyra/issues/130) 要求固定 Release 下载模板、签名状态准确并保留 `generate_release_notes: true`。开发分支的 `.github/workflows/node-binaries.yml` 已有六个稳定下载链接及签名说明；既有 `test-docs-facts.test.ts` 只检查签名文档关键词和自动生成字段是否出现，未逐项锁定 Release 正文的实际签名声明。本轮仅补齐这组静态断言，不改发布流程。
+
+**近期外部事实（2026-12-02 检索）：** Pi Agent Issue [#8331](https://github.com/earendil-works/pi/issues/8331)（2026-08-18）记录 SSE 在连接未关闭时停止发事件，用户报告四个会话冻结 25–109 分钟；评论还指出本地模型可能需要更长首 token 时间。Hermes Agent Issue [#128167](https://github.com/NousResearch/hermes-agent/issues/128167)（2026-09-29）报告流读取停滞约 610 秒，并讨论应以实际字节进展而非状态标签检测停滞。事实是这些项目存在具体公开故障报告；不代表 Nyra 的故障率。
+
+**重要架构核验与工程推断：** 当前开发分支 `src/providers.ts` 的 `ProviderLike.chat()` 返回完整 JSON 对象，`Provider.postJson()` 通过 `response.text()` 消费普通响应正文；文件中没有 `ReadableStream.getReader()`、`reader.read()` 或 provider streaming API。因此“Provider 流式 idle deadline”不能直接在此接口上实现，必须先定位真实流式适配器（若存在，可能在独立 CLI/provider 适配层）；不能把普通请求总超时重复包装成流式功能。优先级调整为：① Release 模板签名边界回归（4/1，中，当前增量）；② 真实流式 reader 定位及首 token/中途 idle 语义审计（5/2，中，先找到调用路径）；③ 失败原因结构化传播（5/3，中）；④ 不确定外部副作用恢复确认（5/4，高）。所有实现仍复用现有取消信号，不引入强制依赖。
+
 ### 2026-12-02 子 Agent 最大轮数耗尽的失败传播（本轮实现）
 
 | 增量 | 价值 / 难度 | 安全风险 | 依赖与状态 |
