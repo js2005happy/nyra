@@ -1,3 +1,10 @@
+## 未发布（2026-12-03，Android CI actions Node 24 迁移切片）
+
+- 将 `.github/workflows/mobile.yml` 的 checkout v4→v5、setup-java v4→v5、upload-artifact v4→v6、download-artifact v4→v7；保持 Java 21、Gradle、APK 签名/验签、产物名、保留期、触发条件和权限不变。
+- 上传/下载 artifact 成对升级到同一兼容代际；不改签名 secrets、release gate 或发布内容。
+- 对应仓库 Issue [#125](https://github.com/js2005happy/nyra/issues/125) 的 Node 24 迁移；本次仅完成 mobile workflow 切片，其他 workflow 的旧 action 引用仍待逐项审计。
+- 仅静态改动；未运行 YAML parser、测试、Android 构建或 GitHub Actions。不能据此宣称 CI 通过。
+
 ## 未发布（2026-12-03，子 Agent 重复工具序列诊断）
 
 - 子 Agent 注册表新增 `lastToolPattern` 与 `sameToolPatternStreak`；只提取工具名称序列，不记录参数、提示词、输出或密钥。
