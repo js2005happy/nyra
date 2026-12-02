@@ -1,6 +1,6 @@
 // tests/node/test-hermes-h3h4h7.test.ts — Hermes/TalosBrain 借鉴 H3/H4/H7。
 // H3 夜间做梦代谢（默认关，确定性提炼 + 剪枝 + 简报小结）、H4 免疫体检
-// （nyra doctor --deep，7 项自检，不合格隔离不删除）、H7 最小稳定契约
+// （nyra doctor --deep，9 项自检，不合格隔离不删除）、H7 最小稳定契约
 // nyra-contract-v1（10 条命令，走 MCP 与 A2A 复用同一契约）。
 // 只在临时 home 上跑，不碰真记忆、不调真模型（模型润色用注入的假 runner）。
 import { test, expect } from "bun:test";
@@ -325,21 +325,22 @@ test("H4/H3 打错字拦截：doctor --deep 与 dream 的选项都放行", () =>
 
 // ---- H4：免疫体检 -------------------------------------------------------
 
-test("H4 干净 home：7 项全过，报告 0600", () => {
+test("H4 干净 home：9 项全过，报告 0600", () => {
   const home = tmpHome("nyra-immune-clean-");
   try {
     const report = runImmuneChecks(home);
-    expect(report.checks.length).toBe(7);
+    expect(report.checks.length).toBe(9);
     expect(report.checks.map((c) => c.id)).toEqual([
       "memory-evidence", "skills-parseable", "config-valid",
       "secrets-plaintext", "ledgers-parseable", "cost-moat", "permission-moat",
+      "skill-drafts-ledger", "skill-admission-audit",
     ]);
     expect(report.allOk).toBe(true);
     expect(report.quarantined).toEqual([]);
     expect(existsSync(join(home, IMMUNE_REPORT_FILE))).toBe(true);
     expectPerms(join(home, IMMUNE_REPORT_FILE), 0o600);
     expect(report.checks.map((c) => c.moat).sort()).toEqual(
-      ["cost", "evidence", "evidence", "evidence", "permission", "permission", "permission"].sort(),
+      ["cost", "evidence", "evidence", "evidence", "evidence", "evidence", "permission", "permission", "permission"].sort(),
     );
   } finally {
     cleanup(home);
@@ -460,17 +461,17 @@ test("H4 权限位与成本配置：太松报失败，坏上限报失败", () =>
   }
 });
 
-test("H4 doctor --deep 追加 7 项免疫检查，不加 --deep 没有", async () => {
+test("H4 doctor --deep 追加 9 项免疫检查，不加 --deep 没有", async () => {
   const home = tmpHome("nyra-immune-doctor-");
   try {
     const fetchFn = (async () => ({ status: 200 })) as unknown as typeof fetch;
     const deep = await runDoctor({ home, deep: true, fetchFn });
     const immune = deep.checks.filter((c) => c.name.startsWith("免疫体检："));
-    expect(immune.length).toBe(7);
+    expect(immune.length).toBe(9);
     expect(immune.every((c) => c.ok)).toBe(true);
     const plain = await runDoctor({ home, fetchFn });
     expect(plain.checks.some((c) => c.name.startsWith("免疫体检"))).toBe(false);
-    expect(plain.checks.length).toBe(deep.checks.length - 7);
+    expect(plain.checks.length).toBe(deep.checks.length - 9);
   } finally {
     cleanup(home);
   }
