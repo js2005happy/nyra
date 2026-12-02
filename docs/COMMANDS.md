@@ -66,7 +66,7 @@
 | `nyra memory facts <list\|show\|search\|expire>` | 语义事实（十年清单第 2 项）：确认进库的记忆的原子化视图，带时间戳与有效期；同主题新旧并存（旧事实标被取代），到期自动失效；`list` 默认只看生效中的（`--all` 含被取代/过期），`expire` 手动清扫到期事实（详见 `docs/memory.md`） |
 | `nyra soul <show\|status\|list\|init\|add\|remove\|enable\|disable\|edit\|export\|import>` | Soul 身份层：每 agent 的身份与 Tenets，不变量编译进规则层、代码拦截；Charter 角色契约（`soul charter <set\|show\|clear>`，团队接单须有完整 Charter，详见 `docs/soul.md` 与 `docs/team.md`） |
 | `nyra style <learn\|show\|list\|delete…>` | 分应用文风学习 |
-| `nyra skills <status\|enable\|disable\|draft\|drafts\|show\|approve\|reject\|archive\|sweep>` | 技能自沉淀：成功任务自动起草技能草稿，人工批准后才安装，低质自动归档（详见 `docs/skill-sedimentation.md`） |
+| `nyra skills <status\|enable\|disable\|draft\|drafts\|show\|verify\|approve\|reject\|archive\|sweep\|search\|layers>` | 技能自沉淀：成功任务自动起草技能草稿，验证 + 人工批准后才安装，低质自动归档，每天入库有上限（详见 `docs/skill-sedimentation.md`） |
 | `nyra bughunt <install\|status\|scope\|template\|check>` | 授权漏洞挖掘技能包：范围卡 + 证伪验证 + 提交前七问 + 证据卫生，提交前核对（详见 `docs/bughunt.md`） |
 | `nyra market <list\|show\|source\|install\|install-team\|update\|uninstall\|installed\|publish\|template>` | 内置机器人市场：浏览、安装、更新、发布技能包与机器人配置，三道门审查 + Bot Ready 评分 + 安装账本；`install-team` 一个 Markdown 装一整队（详见 `docs/marketplace.md`） |
 

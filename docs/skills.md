@@ -106,6 +106,28 @@ model: deepseek-v4-flash
 
 强制执留在 **S5（权限规则层 `Tool(specifier)`）**：那时 `allowed-tools` 才会变成真正的放行规则，`model` 才会接到 provider 选择上。在那之前，**不要把它当成安全边界**。
 
+## frontmatter 字段 `layer`：三层组织（十年清单第 8 项）
+
+```yaml
+---
+name: release-flow
+layer: composite   # atomic（原子能力）/ composite（组合流程）/ pattern（任务模式）
+---
+```
+
+| 层 | 含义 | 例子 |
+|---|---|---|
+| `atomic` | 细粒度可复用的一小步 | 读文件、调 API |
+| `composite` | 反复出现的流程，由原子技能拼起来 | 发版、评测 |
+| `pattern` | 一整类任务的解法模式 | Bot 上线 |
+
+- 没写 `layer` 的旧技能默认按 `atomic` 计；写错的值当没写，不报错。
+- 新 skill 先找可复用的原子组合，不从零写：起草时自动查已装的原子层技能
+（见 `docs/skill-sedimentation.md`“三层组织”一节）。
+- 检索复用时分数相同时按层 tiebreak：任务模式 > 组合流程 > 原子能力。
+- `save_skill` 工具创建技能时不写 `layer`（与 `paths` 同款口径）；需要分层时
+手动在技能文件里加一行 `layer:` 即可。`nyra skills layers` 按三层列出已装技能。
+
 ## 内联命令 `!cmd ` 与信任模型
 
 技能正文可以写：
