@@ -587,3 +587,13 @@ python3 -m nyra --list-sessions
 - CI：本轮未能取得最新开发分支 HEAD SHA，故未对旧 SHA 的 status 做替代判断；当前 head CI 状态为 **UNKNOWN**，不是 PASS。
 - 未运行测试、类型检查、YAML 检查；未安装依赖；未合并 main、未发布。
 - 未提交运行时代码：父级 verifier/delegate_end 集成断言的注入边界仍需进一步审查，且缺少可验证的当前 branch HEAD SHA，避免基于过期父提交更新 ref。
+
+
+## 2026-12-02 自动审查：父级委派 maxTurns 集成回归
+
+- 当前 PR #132 head：8f5d381ed9132bd31951af625f40ab4efedce6e3；compare 相对 main：diverged，ahead 160 / behind 51；main HEAD f860b254246f7b58ab145f7311556449b2cf1b24；merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。PR 仍 open / draft / mergeable=false。
+- PR head Combined Status 返回空 statuses，PR-triggered Workflow Runs 返回空列表；CI 为 UNKNOWN，不是 PASS。
+- 静态读取 README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md；核心源码包括 agent、resume、runs、providers、tools；检查 test-agent.test.ts 现有 maxTurns 单体测试与委派失败路径。
+- 新增 test_delegate_max_turns_fails_parent_without_verification：断言父级 delegateDetailed() 对 maxTurns 子任务返回 ok=false / not-verified，verifier 不调用、delegate_end ok=false、注册表终态 failed。只做源码静态检查，未运行测试。
+- 外部证据：Hermes #85492（2026-08-13）、OpenCode #32132（2026-06-13）、Claude Code #49150（2026-04-16）、Nylas H2 2026（调查 2026-08-26 至 2026-09-12，n=1,030）；来源及事实/推断区分已写入 ROADMAP。
+- 未运行 Bun 测试、TypeScript、lint、YAML parser 或 CI；未安装依赖、访问/修改用户账户、合并 main 或发布。状态：STATIC REVIEW ONLY / NOT VERIFIED。
