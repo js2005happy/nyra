@@ -555,3 +555,24 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **近期外部事实（2026-12-02 检索）：** Pi Issue [#8331](https://github.com/earendil-works/pi/issues/8331)（2026-08-18）报告 SSE 中途停止发事件导致 25–109 分钟冻结；Hermes Issue [#128167](https://github.com/NousResearch/hermes-agent/issues/128167)（2026-09-29）报告流 reader 因无读超时而等待约 610 秒；Agent Zero Issue [#1882](https://github.com/agent0ai/agent-zero/issues/1882)（2026-09-07）报告流首块或中途停滞时无默认 stream timeout。Nylas H2 2026 调查（n=1,028–1,030；报告页 2026-12-02 检索）称 54% 受访组织过去 90 天遇到 Agent 错误，其中 31% 报告工作流需撤销或纠正。上述为其他项目的公开 issue 和企业样本自报数据，不代表 Nyra 自身发生率。
 
 **工程推断与后续排序：** main ROADMAP 明确标记模型 token streaming 尚未实现；开发分支 `src/providers.ts` 的普通 chat 路径仍以 `response.text()` 消费 JSON，并没有可直接挂 idle watchdog 的 reader。因此先完成实际 streaming API/reader 的架构设计（5/2，中风险，依赖接口决策），再实现首 token 与字节进展 idle deadline（5/3，中高风险，依赖可取消 reader）；同时保持失败归因与副作用恢复确认在后续队列。不得把普通 HTTP 总超时重复包装成流式超时，也不得用短固定超时误杀慢速本地模型。
+
+
+### 2026-12-02：工具等待可观测性与委派取消边界（补充调研）
+
+**外部事实（公开用户报告，按报告日期）：**
+- Hermes Agent #45496（2026-06-13）：批量委派中一个子 Agent 的工具调用挂起，会让父会话无进度输出；报告称 6 个子任务约 7 分钟已完成，但父会话仍阻塞超过 45 分钟。https://github.com/NousResearch/hermes-agent/issues/45496
+- Prime Agent #822（2026-08-07）：agent_observe 只返回子 Agent 正在执行工具，不提供调用开始时间、耗时或并发中的工具数；短工具与挂起 40 分钟的工具状态不可区分。https://github.com/PrimeIntellect-ai/prime-agent/issues/822
+- Hermes Agent #128705（2026-09-30）：子 Agent 的 stale-kill 重试未向父级传播，重试活动还可能让 heartbeat 误判为有效进展。https://github.com/NousResearch/hermes-agent/issues/128705
+- QwenPaw #7981（2026-09-25）：子 Agent 正常慢执行达到前台 timeout 后，父级收到“用户中断”而非“超时”，并出现没有最终答复的情况。https://github.com/agentscope-ai/QwenPaw/issues/7981
+- Microsoft Agent Framework #9677（2026-11-12）：工具审批 middleware 在异常/超时/取消路径未清理 session 中的 tool-loop budget 状态，后续重试继承了旧计数。https://github.com/microsoft/agent-framework/issues/9677
+
+**工程推断（不是 Nyra 故障事实）：** 高频痛点可归为三类：等待没有时间维度、子任务终态/失败原因没有可靠传到父级、取消/超时原因混淆。Nyra 已有 roster、runs/events、子 Agent 注册表、取消信号与 maxTurns 失败传播；不要新造第二套状态账本，也不要把每次 heartbeat 当作工具进展。
+
+**候选项排序（价值/难度 1–5；风险为回归/安全风险）：**
+1. 子 Agent in-flight 工具调用的时间维度（5/2，中）：在现有 roster/run event 上暴露开始时间、elapsed 与 in-flight count；不复制参数、提示词或工具输出。依赖先确认工具调用开始/结束事件是否已可关联到 child run。
+2. 超时与用户取消的终态原因分离（5/3，中高）：超时应是 timeout/stalled，用户主动停止才是 cancelled；不得改变外部副作用的恢复语义。
+3. 父级委派等待期间的增量进展/部分结果（5/3，中）：复用既有事件流，不另建队列；取消后不得把仍在运行的子进程标成已终止。
+4. Provider 流式首 token / idle deadline（5/4，中高）：当前 ProviderLike.chat 仍返回完整响应对象，须先建立真实 reader API；不把 response.text() 的总请求超时包装成流式超时。
+5. 工具循环预算在异常退出后的清理回归（4/2，中）：先审查 Nyra 的 session 状态清理路径，再决定是否存在同类缺口。
+
+**排序依据：** 价值高、改动可局部化且不需要引入新依赖的子 Agent in-flight 时间维度排在前面；超时/取消终态涉及进程与副作用，安全风险更高。以上候选不得被描述为已实现。
