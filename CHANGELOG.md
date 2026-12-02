@@ -1,3 +1,9 @@
+## 未发布（2026-12-02，英文 README 功能、状态与隐私说明）
+
+- 对应 Issue [#129](https://github.com/js2005happy/nyra/issues/129)：在 `README.en.md` 增加 Features、Status、Privacy 三节，按中文版当前已实现能力翻译精简。
+- 明确标注账号跨网络手机访问仍为 coming soon；说明桌面签名状态、Android APK 升级边界、语义记忆默认关闭且需人工审核、MCP 默认关闭及模型请求直接发送给用户配置的提供商。
+- 未新增中文版没有的产品能力；未修改运行时、权限、密钥或遥测行为。
+
 ## 未发布（2026-12-02，生产 Agent 可归因性与监督证据更新）
 
 - Nylas《The State of Agentic AI: H2 2026》（调查样本 n=1,030；报告页面于 2026-12-02 检索）称 54% 受访组织过去 90 天发生至少一次 Agent 引发错误，53% 能完整审计上一周 Agent 行为；这是该调查样本的自报结果，不代表所有用户或 Nyra 用户。来源：https://www.nylas.com/agentic-ai-report-h2-2026/
