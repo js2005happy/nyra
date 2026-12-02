@@ -447,3 +447,25 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 - https://arxiv.org/abs/2610.27801
 
 **本轮决定：** 不在 49 文件、137 提交且落后 main 50 提交的 PR 分支上继续叠加运行时代码。先按文件比较 main 与 PR #132，明确哪些实现已在 main、哪些是分支独有、哪些语义冲突；在此之前仅维护路线和验证证据，避免扩大无法安全审阅的差异。
+
+
+### 2026-12-02 最新分支基线复核与下一项可靠性候选
+
+**仓库身份与基线（GitHub 实时读取）：** 用户提供的 `js2005happy/angel` URL 当前解析到仓库 `js2005happy/nyra`（仓库元数据返回 canonical full name）。开发分支 `fix/security-write-guards-sse-resume` HEAD 为 `c28e129521d72663b17bffd24cd41f04b8654ad3`；main HEAD 为 `d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df`；比较状态 diverged，ahead 149 / behind 50，共同基线 `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。PR #132 仍 open、draft、未合并，head 与开发分支一致。不可将 PR 描述中基于较早基线的测试结果视为当前 head 或当前 main 的 CI 结论。
+
+**本轮源码事实：** 开发分支 `src/agent.ts` 已有 `lastMaxTurnsReached`、`lastCancelledReason`；`delegateDetailed` 在主执行和结构化输出纠正后检查最大轮数，并在取消路径发出 `delegate_end ok=false`；`src/resume.ts` 已有 generation 单调递增及旧 runner 迟到回写保护；`src/runs.ts` 已有丰富的 run/event 审计事件。故不再重复实现 maxTurns 标志、取消控制器、generation 或新的运行账本。现有 `test-agent.test.ts` 仅直接覆盖 Agent 单轮耗尽标志；父级委派路径的 verifier 调用次数、`delegate_end` 与子运行终态的组合断言仍应作为独立回归候选，需先审查可注入边界再动源码。
+
+**CI 事实：** 开发分支 head 的 Combined Status 返回空 statuses；这不是通过。main 最近的 workflow 列表显示 2026-12-01 的 Release facts 定时任务成功，但它不是 Node CI，也不能替代 PR head 验证。PR #132 描述中的 4,599 pass / 1 skip / 0 fail 明确基于 2026-11-26 的旧 main 基线 `f3ee05d`，不能外推至当前分叉后的 50 个 main-only commits。
+
+**外部证据（事实）：**
+- Nylas《The State of Agentic AI: H2 2026》，调查于 2026-08-26 至 2026-09-12，n=1,030；54% 受访组织报告过去 90 天至少一次 Agent 错误，31% 报告触发需撤销/纠正的工作流。来源：https://www.nylas.com/agentic-ai-report-h2-2026/ （检索：2026-12-02）。
+- Inngest《AI in Production: The 2026 Benchmark Report》，报告开放题中 19% 回答将 observability 列为最主要未解决问题。来源：https://www.inngest.com/blog/ai-in-production-report-2026 （检索：2026-12-02）。
+- Caban，《Measurement Without Validity: The Compounding Reliability Problem in Agentic AI Evaluation》，arXiv 2026-08-01，审查 10 个常用 benchmark，报告 7 个存在有效性缺陷、10 个均有报告缺口；这是论文作者的审计结果，不是 Nyra 的评测结果。来源：https://arxiv.org/abs/2608.00794 。
+
+**工程推断与排序（价值/难度 1–5；风险为安全/回归风险）：**
+1. 父级委派终态集成回归：5/2，中；依赖现有 FakeProvider、AgentError 与事件钩子，不改状态机。
+2. 模型流式响应空闲超时：5/3，中高；必须区分“首 token 慢”与“已开始输出后流停滞”，复用 AbortSignal；未审清 provider reader 前不改。
+3. 外部副作用结果不确定时恢复确认：5/4，高；依赖工具回执/幂等证据，不得自动重放。
+4. 运行事件到 CLI/UI 的进展证据闭环：5/3，中；复用 runs/events，不增加遥测正文或第三方依赖。
+
+本轮仅记录基线和证据；没有运行测试、类型检查、安装依赖、访问用户账户、合并或发布。
