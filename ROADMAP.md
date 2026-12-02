@@ -510,3 +510,21 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 4. 不确定外部副作用的恢复确认（5/4，高）：依赖工具回执/幂等证据；无证据时不自动重放非幂等操作。
 
 **本轮决定：** 不修改运行时代码。虽然源码与测试可读，但当前 PR #132 分支仍与 main 分叉且落后 50 个提交，连接器未暴露最新 branch HEAD SHA，无法安全地以已知父提交构造源码提交。继续写入运行时可能基于过时 head。此限制不影响上述研究记录；下一轮先取得可验证 head/ref 与测试注入边界，再实现第 1 项。
+
+
+### 2026-12-02：父级委派最大轮数失败集成回归（本轮）
+
+**本轮代码增量：** 在既有 tests/node/test-agent.test.ts 增加父级调用 delegateDetailed() 的集成回归：子 Agent 只执行一轮只读 read_file 后耗尽 maxTurns；测试替换父 Agent 的 verifier 方法计数，要求 verifier 调用次数为 0、返回 ok=false / not-verified、恰有一个 delegate_end 且 ok=false，并通过既有子 Agent 注册表确认终态为 failed。只增加测试，不改运行时逻辑和依赖。测试源码未运行。
+
+**外部事实（2026-12-02 检索）：**
+- Hermes Agent #85492（2026-08-13）用户报告子 Agent 超时/异常后父对话已收到错误，但桌面 Agents 面板仍永久显示 running：https://github.com/NousResearch/hermes-agent/issues/85492
+- OpenCode #32132（2026-06-13）用户报告子 Agent 提前终止却回报 completed；讨论提供工具 aborted、message.finish unknown 与空输出等迹象：https://github.com/anomalyco/opencode/issues/32132
+- Claude Code #49150（2026-04-16）用户报告 Windows 上 Task 子 Agent 通信故障后父任务无界等待，案例记录超过 30 分钟：https://github.com/anthropics/claude-code/issues/49150
+- Nylas《The State of Agentic AI: H2 2026》（调查期 2026-08-26 至 2026-09-12，n=1,030）报告 54% 受访组织过去 90 天遇到 Agent 错误：https://www.nylas.com/agentic-ai-report-h2-2026/
+
+**工程推断：** 这类反馈反复指向“执行已结束但父级/界面仍显示成功或运行中”。Nyra 已有 maxTurns 失败检查、runs/events 与子 Agent 注册表；本轮只补父级集成断言，不再新增状态机。外部 issue 是个案反馈，不代表 Nyra 故障率。
+
+**下一候选排序（价值/难度 1–5；风险为回归/安全风险）：**
+1. Provider 流式响应 idle deadline（5/3，中高）：现有代码已把普通 Provider 响应正文读取纳入请求 timeout，不能重复增加总请求 timeout；下一步需专门审查 streaming reader 的“首 token 等待”与“首 token 后无字节”两种期限。
+2. 失败归因结构化摘要（5/3，中）：复用 runs/events 与父子 task id，只记录类别和事件引用，不复制提示词、工具参数、正文或凭据。
+3. 不确定外部副作用的恢复确认（5/4，高）：没有工具回执或幂等证据时不自动重放。
