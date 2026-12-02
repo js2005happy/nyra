@@ -1123,3 +1123,11 @@ yra-wf-test-...` 里的 `\
 - 静态复核确认现有 `src/repeatGuard.ts` 已按工具名、规范化参数和成功结果摘要识别相同调用循环，并对重复失败设置拒绝阈值；不重复新增同类守卫。
 - 补充 LangChain #36139、ZeroClaw #2152、Hermes #85125 与 Microsoft Agent Framework #9677 的公开证据，区分外部报告与 Nyra 自身事实。
 - 本轮未修改运行时代码；下一步先静态审查同 session 的 provider error、timeout、cancellation 后预算/工具状态清理，确认缺陷后再实现。未运行测试、类型检查或 CI。
+
+
+## 未发布（2026-12-03，Desktop workflow Node 24 迁移切片）
+
+- 将 `.github/workflows/desktop.yml` 的 checkout v4→v5、setup-node v4→v5、upload-artifact v4→v6、download-artifact v4→v7。
+- 仅替换 Action 主版本；保留 Node 20 项目运行时、npm 缓存键、Rust/Bun 构建、签名 Secrets、安装包命名、Artifact 名称与 Release 附件行为。
+- 对应 Issue [#125](https://github.com/js2005happy/nyra/issues/125)；本轮仅处理 desktop workflow，不代表全仓迁移完成。
+- 静态核对引用和配对版本；未解析 YAML、未运行构建、测试或 Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
