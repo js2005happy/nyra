@@ -757,7 +757,7 @@ test("GroupSession.test_tool_schemas", () => {
   expect(names).toContain("group_session_send");
   expect(names).toContain("group_session_assign");
   expect(names).toContain("group_session_discover");
-  expect(names.length).toBe(60); // 工具检索批：memory_delete 并入 memory_forget；群内发现批：新增 group_session_discover；computer-use 批：新增 6 个 computer 工具。
+  expect(names.length).toBe(64); // 工具检索批：memory_delete 并入 memory_forget；群内发现批：新增 group_session_discover；computer-use 批：新增 6 个 computer 工具；ChatClaw 序列第 3 件：新增 skill_market_install / notes_search / notes_read / notes_write。
 });
 
 // ---- CLI 冒烟：子进程跑真 CLI，建房间 → 建会话 → 列表/展示/发送/指派/完成/presence/结束 ----

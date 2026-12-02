@@ -38,9 +38,9 @@ tracker.noteExternalAttempt("shell");
 return tracker;
 }
 
-test("LethalTrifectaTest.test_assess_full_60_tools", () => {
+test("LethalTrifectaTest.test_assess_full_64_tools", () => {
 const names = TOOL_SCHEMAS.map((s) => (s.function as { name: string}).name);
-expect(names.length).toBe(60);
+expect(names.length).toBe(64);
 const assessment = assessTrifecta(names);
 expect(assessment.complete).toBe(true);
 expect(assessment.verdict).toBe("full");
@@ -76,6 +76,8 @@ const LOCAL_ONLY_TOOLS = new Set([
 "computer_get_status", "computer_emergency_stop",
 "export_office", "memory_append", "usage", "render_component",
 "memory_forget", "save_skill", "plan",
+// ChatClaw 序列第 3 件：写笔记是本地写，不走任何一条腿（与 write_file 同级本地工具）。
+"notes_write",
 ]);
 const names = TOOL_SCHEMAS.map((s) => (s.function as { name: string}).name);
 for (const name of names) {
@@ -86,7 +88,7 @@ const registry = new Set(names);
 for (const name of [...assessTrifecta(names).legs.private_data,...assessTrifecta(names).legs.untrusted_content,...assessTrifecta(names).legs.external_comms]) {
 expect(registry.has(name)).toBe(true);
 }
-expect(LOCAL_ONLY_TOOLS.size).toBe(16);
+expect(LOCAL_ONLY_TOOLS.size).toBe(17);
 });
 
 test("LethalTrifectaTest.test_legs_for_tool_mcp_dynamic", () => {

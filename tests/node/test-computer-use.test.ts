@@ -5,7 +5,7 @@
 //   - 工具层：新工具接线、opt-in 关时拒绝（get_status 除外能查状态）、
 //     紧急停止不走审批不走 opt-in、run_task 循环/上限/连续失败/注入即停；
 //   - CLI：opt-in / stop / stop clear / status；
-//   - 事件注册：4 个新事件；计数：工具总数 60 已在 test-tools 等文件中断言。
+//   - 事件注册：4 个新事件；计数：工具总数 64 已在 test-tools 等文件中断言。
 // 全部用临时 home 与假 runner / 假电脑 / 假视觉模型，不碰真桌面、不联网。
 import { test, expect } from "bun:test";
 import { mkdtempSync } from "node:fs";

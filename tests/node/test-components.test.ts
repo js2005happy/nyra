@@ -36,7 +36,7 @@ expect(BUILTIN_COMPONENTS.every((c) => c.published)).toBe(true);
 expect(getComponentSpec("table")!.props.columns.required).toBe(true);
 expect(getComponentSpec("nope")).toBe(null);
 expect(TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name)).toContain("render_component");
-expect(TOOL_SCHEMAS.length).toBe(60); // 工具检索批：memory_delete 并入 memory_forget；群内发现批：新增 group_session_discover；computer-use 批：新增 6 个 computer 工具。
+expect(TOOL_SCHEMAS.length).toBe(64); // 工具检索批：memory_delete 并入 memory_forget；群内发现批：新增 group_session_discover；computer-use 批：新增 6 个 computer 工具；ChatClaw 序列第 3 件：新增 skill_market_install / notes_search / notes_read / notes_write。
 });
 
 // ---- 校验 ----
