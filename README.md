@@ -143,6 +143,10 @@ Nyra 是一个**开源**、**跑在你自己电脑上**的 AI Agent：**桌面�
 
 ## 更新了什么
 
+**群里加好友：一键发现 + 邀请进群（2026-12-02）**：以前想拉一台陌生的 Bot 进群得走两步——先 `nyra peer discover` 再 `nyra group session invite`，中间还得自己盯着名片。现在 `nyra group session discover <会话> <地址>` 一步到位：拉对方名片、验 A2A v1.0 签名、记进发现账本、再把人邀进群。顺带把一个口子补上了：以前拿 URL 直接邀请是不验签名的，现在跟发现走同一道门——没签名、改过、过期的名片一律拒绝，不进账本。还有信任圈：非默认圈的会话只进该圈里的人，圈外好友和陌生人都进不来，拒绝时会告诉你先跑哪两条命令（加好友、引进圈）再邀。模型里也有同款工具 `group_session_discover`。工具总数 53 → 54。
+
+- 诚实边界：只在临时 home / 假 provider / 假对端上验过；真模型没跑；会话搜索（FTS5）本批没接；Windows/macOS 真机未验证。
+
 **A2A 对齐 v1.0（2026-11-28）**：Nyra 对外暴露成 A2A agent 的那套，照 A2A v1.0（2026-03-12 生产稳定版）对齐了一遍。名片改成 v1.0 的形状：地址放 `supportedInterfaces[0]` 里、能力里多了 `stateTransitionHistory` 与 `extendedAgentCard: false`（扩展卡片没做，调了回 -32601），技能带标签和示例。签名也升了一级：签名前先把名片按 RFC 8785 规范化（键怎么排都不影响验签了），名片上同时带 v1.0 的 `signatures[]` 和老版紧凑 JWS，老对方还能认。发现和加好友现在只收验过签名的名片——没签名、改过、过期的一律拒绝，不进账本；对方得先跑 `nyra peer card keygen` 再开 `nyra peer card sign on` 才会被发现。任务信封线上也走 v1.0 的写法：状态是 `TASK_STATE_*`、角色是 `ROLE_USER`/`ROLE_AGENT`、part 没 `kind`、Task 带创建时间与修改时间、错误 data 是 google.rpc.ErrorInfo、列表支持游标分页、流式事件包在 `taskStatusUpdate` / `taskArtifactUpdate` 里。对方发来的话进模型前打一层不可信标记（`[untrusted-content kind="peer" ...]`），账本里仍存原文。工具总数没变，还是 53。
 
 - 诚实边界：只在临时 home / 假 provider / 假对端上验过；真 A2A 客户端（ADK / LangGraph 等）没接过；注入没解决，扫描 + 标记 + 审批是兜底，不是根治；Windows/macOS 真机未验证；gRPC 与多租户不做。
