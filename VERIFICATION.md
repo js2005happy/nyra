@@ -687,3 +687,13 @@ python3 -m nyra --list-sessions
 - 未做：不合并 main、不发布生产版本、不修改账户或 secrets。
 
 - 提交后复核：分支 compare 更新为 ahead 199 / behind 84（main 仍为 `9ce333a07622868fefbef2b97c091d627c72abc3`，merge base 不变）。最新三笔本轮提交依次为 workflow `d9742a12642abafd8fcb606831b25e4a2b6573a3`、ROADMAP `9ef4811a422978a5c98fc709fde0009a661ae6e8`、CHANGELOG `3570b01debf97f9df1744c1b010da8cc21d526a7`；本文件随后提交。复读确认 node-ci.yml 恰有 2 个 checkout v5、0 个 checkout v4，三份文档记录存在。针对本轮文档最终 HEAD 的 Combined Status、push runs、pull_request runs 均为空；CI 状态 UNKNOWN。
+
+
+## 未验证：Desktop workflow Node 24 action 迁移（2026-12-03）
+
+- 基线：`fix/security-write-guards-sse-resume`，迁移前分支 HEAD 为 `1bb5c13166e3b0085118504e347698c853ef0d80`；desktop.yml blob 为 `f39dc4a055cb86203a0f224d1656ee366e2da493`。
+- 静态读取 desktop.yml，确认 checkout/setup-node/upload-artifact/download-artifact 各有一处 v4。仅将其分别替换为 v5/v5/v6/v7；保留 `node-version: '20'`（项目构建 Node 版本，不是 Action runtime）、npm cache 配置、Bun/Rust 构建、签名 Secrets、Artifact 名称/保留期和 Release 下载逻辑。
+- 官方依据：GitHub 2026-09-23 公告 Node 20 已从 Actions runner 移除，JavaScript Actions 由 Node 24 执行；setup-node 官方文档说明 v5 起使用 Node 24。链接见 ROADMAP.md。
+- workflow 提交：`4f7b11b772c4ec47a06f5f7f6c938d5f78c9914f`。CHANGELOG、ROADMAP 与本文件随后单独提交；提交后需复读并确认最终 HEAD。
+- 未运行 YAML parser、Bun/npm/Rust 测试、桌面构建、签名、artifact 上传下载或 GitHub Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+- 范围限制：release-facts.yml 与 release-sign.yml 仍有 checkout v4；Issue #125 仍不能关闭。未合并 main、未发布。
