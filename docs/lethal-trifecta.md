@@ -27,13 +27,13 @@
 `computer_screenshot`、`computer_windows`（截图读的是屏幕内容，窗口标题
 可能就是一封邮件的主题）。
 - **腿 2（暴露在不可信内容里）**：`web_fetch`、`web_search`、`github_repo_read`、
-`github_search`、`feed_read`、`browser_navigate`、`browser_click`、
+`github_search`、`feed_read`、`browser_navigate`、`browser_click`、`browser_type`、`browser_tabs`、
 `computer_windows`、`gmail_search`、`gmail_read`、`slack_channels`、
 `slack_history`、`describe_image`、`media_ingest`、`delegate`、
 `delegate_parallel`、`multi_model_research`。
 - **腿 3（能对外通信）**：`shell`、`http_post`、`gmail_send`、`slack_send`、
 `web_fetch`、`web_search`、`github_repo_read`、`github_search`、`feed_read`、
-`browser_navigate`、`browser_click`、`group_session_create`、
+`browser_navigate`、`browser_click`、`browser_type`、`browser_tabs`、`group_session_create`、
 `group_session_send`、`group_session_assign`、`multi_model_research`、
 `media_ingest`。
 

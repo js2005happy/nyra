@@ -48,6 +48,8 @@
 | --- | --- | --- |
 | `apply_patch`、`edit_file` | `read_file`、`grep_search` | 补丁的 old_text 要先读文件，凭印象拼必错 |
 | `browser_click` | `browser_navigate` | 点之前要先打开页面 |
+| `browser_type` | `browser_navigate` | 往输入框里打字之前要先打开页面 |
+| `browser_tabs` | `browser_navigate` | 管标签页之前要先打开页面 |
 | `computer_click` | `computer_screenshot` | 点的坐标要先看截屏（打字与按键不依赖截屏） |
 | `group_session_send`、`group_session_assign` | `group_session_create` | session id 来自 create 的返回 |
 
