@@ -718,6 +718,8 @@ export class Agent {
   private deferredNote = "";
   /** 最近一次成本估算；超支时由 checkCost 抛错前写入，供 CLI 汇报。 */
   lastCost: CostEstimate | null = null;
+  /** True only when the most recent runLoop exhausted maxTurns; delegates must not verify it as success. */
+  lastMaxTurnsReached = false;
   /** 缺口 29：已完成子任务的计价花费合计（单次硬顶要含这部分，否则委派就是旁路）。 */
   private delegateSpentUsd = 0;
   /** 缺口 29：最近一次算出的本月已花（含本次运行）；算不出时为 null。 */
@@ -1757,6 +1759,7 @@ export class Agent {
    * 里清监视器与信号）。正常路径的行为不变。
    */
   private async runLoop(task: string, resume: boolean, signal?: AbortSignal | null): Promise<string> {
+    this.lastMaxTurnsReached = false;
     this.beginRun(signal ?? null);
     // G-P1-15：根 span（agent.run），finally 里结束并落盘 metrics。
     const tracer = this.telemetry();
@@ -2547,6 +2550,7 @@ export class Agent {
     }
     this.messages = messages.slice(1);
     saveSession(this.sessionId, this.messages, this.home);
+    this.lastMaxTurnsReached = true;
     this.emit("max_turns", { max_turns: this.maxTurns });
     return repeatGuard.honestFailureText("已达到最大轮数");
   }
@@ -3425,6 +3429,9 @@ export class Agent {
           ? task + schemaNote
           : `${task}\n\n（验收打回重做：上一次验收未通过——${firstFailNote}请只改这些问题，不要重做已通过的部分。）${schemaNote}`;
         summary = await child.run(taskText);
+        if (child.lastMaxTurnsReached) {
+          throw new AgentError(`子任务达到最大轮数（${maxTurns}），未完成；结果不得进入验收或成功状态。`);
+        }
         // 可靠性打磨第 1 项第一批：子任务因取消停下——不验收、不重做、
         // 不标 completed/failed。行已由子任务自己在确认底层停下后标
         // stopped（markSubagentStopped）；这里只记账、发结束事件、清
@@ -3483,6 +3490,9 @@ export class Agent {
             summary = await child.run(
               `（结构化输出契约校验未通过：${check.errors.join("；")}。请只修正这些问题，重新输出符合契约的 JSON，不要重做任务本身。）`,
             );
+            if (child.lastMaxTurnsReached) {
+              throw new AgentError(`子任务结构化输出纠正达到最大轮数（${maxTurns}），未完成；结果不得进入验收或成功状态。`);
+            }
             emitConsumedSteers();
             check = validateOutputSchema(summary, schema);
           }
