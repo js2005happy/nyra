@@ -3,7 +3,7 @@
 //
 // 契约：
 //   - MCP 工具 ≤ 8 个时 MCP 全量发送；内置工具任务非空时总懒加载
-//     （53 个远超上限 18 个），只发核心集 + 召回，search_tools 照常挂
+//     （54 个远超上限 18 个），只发核心集 + 召回，search_tools 照常挂
 //   - MCP 工具 > 8 个时按任务文本挑最相关的前 8 个，其余进 deferredTools，
 //     search_tools 挂进 schemas，describeDeferred 说明拼进 system prompt
 //   - NYRA_LAZY_TOOLS=0 关闭延迟加载（逃生口，内置 + MCP 都全量）
@@ -104,7 +104,7 @@ test("MCP ≤ 8 个时 MCP 全量，但内置工具仍懒加载（核心集 + �
   expect(names).toContain("mcp__browser__screenshot");
   expect(names).not.toContain("apply_patch"); // 内置非核心、未召回，进 deferred
   const deferred = schemaNames((agent as unknown as { deferredTools: Record<string, unknown>[] }).deferredTools);
-  expect(deferred.length).toBe(53 - 14);
+  expect(deferred.length).toBe(54 - 14);
   expect(deferred).toContain("apply_patch");
 });
 
@@ -120,7 +120,7 @@ test("MCP > 8 个时只发最相关的前 8 个 MCP，内置只发核心集 + �
   expect(names).not.toContain("mcp__mail__send");
   expect(names.length).toBe(14 + 2 + 1); // 14 个内置 + 2 个相关 MCP 工具 + search_tools。
   const deferred = schemaNames((agent as unknown as { deferredTools: Record<string, unknown>[] }).deferredTools);
-  expect(deferred.length).toBe((53 - 14) + 8); // 39 个内置 + 8 个 MCP。
+  expect(deferred.length).toBe((54 - 14) + 8); // 40 个内置 + 8 个 MCP。
   expect(deferred).toContain("mcp__memory__search");
   expect(deferred).toContain("apply_patch");
   expect(deferred).not.toContain("mcp__browser__screenshot");
@@ -134,7 +134,7 @@ test("NYRA_LAZY_TOOLS=0 关闭延迟加载（逃生口，内置 + MCP 都全量�
     const { manager } = fakeMcp(MCP_TOOLS_10);
     const agent = new Agent(new FakeProvider([]) as never, { workdir, home, mode: "full", skillsDirs: [], mcpManager: manager as never });
     const names = schemaNames(agent.toolSchemas("控制浏览器截图"));
-    expect(names.length).toBe(53 + 10); // 53 个基础工具 + 10 个 MCP 工具，无 search_tools。
+    expect(names.length).toBe(54 + 10); // 54 个基础工具 + 10 个 MCP 工具，无 search_tools。
     expect(names).not.toContain("search_tools");
   } finally {
     if (prev === undefined) delete process.env.NYRA_LAZY_TOOLS; else process.env.NYRA_LAZY_TOOLS = prev;
@@ -146,13 +146,13 @@ test("首轮选择无命中时：MCP 全量回退，内置只剩核心集 + sear
   const { manager } = fakeMcp(MCP_TOOLS_10);
   const agent = new Agent(new FakeProvider([]) as never, { workdir, home, mode: "full", skillsDirs: [], mcpManager: manager as never });
   const names = schemaNames(agent.toolSchemas("zzz"));
-  // 核心集 10 个 + MCP 全量 10 个 + search_tools（内置 43 个未召回，进 deferred）。
+  // 核心集 10 个 + MCP 全量 10 个 + search_tools（内置 44 个未召回，进 deferred）。
   expect(names.length).toBe(10 + 10 + 1);
   expect(names).toContain("search_tools");
   expect(names).toContain("read_file"); // 核心集在场
   expect(names).toContain("mcp__browser__screenshot"); // MCP 无命中全量回退
   const deferred = schemaNames((agent as unknown as { deferredTools: Record<string, unknown>[] }).deferredTools);
-  expect(deferred.length).toBe(53 - 10);
+  expect(deferred.length).toBe(54 - 10);
   expect(deferred).toContain("apply_patch");
   expect(deferred).not.toContain("read_file");
 });

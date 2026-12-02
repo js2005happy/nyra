@@ -25,6 +25,7 @@ import {
   type GroupSession,
 } from "../../src/groupSession.ts";
 import type { Skill } from "../../src/skills.ts";
+import { generateSigningKeypair, signAgentCard } from "../../src/cardSignature.ts";
 import { recordPresenceHeartbeat } from "../../src/gatewayPresence.ts";
 import { createCircle } from "../../src/circles.ts";
 import { RunStore } from "../../src/runs.ts";
@@ -33,6 +34,13 @@ import { BudgetLedger, type BudgetReservation } from "../../src/budget.ts";
 
 function tmpHome(): string {
   return mkdtempSync(join(tmpdir(), "nyra-group-session-"));
+}
+
+/** 把一张测试名片签好（invite-by-URL 现在走发现验签，无签名拒绝）。 */
+function signedCardText(card: Record<string, unknown>): string {
+  const keypair = generateSigningKeypair();
+  const sig = signAgentCard(card, keypair);
+  return JSON.stringify({ ...card, signature: sig.jws, public_key: sig.publicKey });
 }
 
 function makeStore(home: string, runner: BotRunner): GroupStore {
@@ -172,7 +180,7 @@ test("GroupSession.test_create_member_cap_two_to_six", async () => {
     };
     await expect(inviteToSession(home, session.id, "https://example.com/card.json", {
       fetchDeps: {
-        fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(card) }),
+        fetchFn: async () => ({ ok: true, status: 200, text: async () => signedCardText(card) }),
       },
     })).rejects.toThrow("到上限了");
     // 房间只有 1 个机器人时建会话也拒绝（手写 room.json 绕过房间创建的守卫）。
@@ -517,7 +525,7 @@ test("GroupSession.test_invite_by_card_and_bad_card", async () => {
     };
     const member = await inviteToSession(home, session.id, "https://example.com/.well-known/agent-card.json", {
       fetchDeps: {
-        fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(goodCard) }),
+        fetchFn: async () => ({ ok: true, status: 200, text: async () => signedCardText(goodCard) }),
       },
     });
     expect(member.id).toBe("card-bot");
@@ -557,7 +565,7 @@ test("GroupSession.test_invited_member_can_speak_via_injected_runner", async () 
     };
     await inviteToSession(home, session.id, "https://example.com/.well-known/agent-card.json", {
       fetchDeps: {
-        fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(goodCard) }),
+        fetchFn: async () => ({ ok: true, status: 200, text: async () => signedCardText(goodCard) }),
       },
     });
     const result = await runSessionRound(home, session.id, "@card-bot 你好", {
@@ -586,7 +594,7 @@ test("GroupSession.test_invite_posts_self_intro", async () => {
     };
     const member = await inviteToSession(home, session.id, "https://example.com/.well-known/agent-card.json", {
       fetchDeps: {
-        fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(goodCard) }),
+        fetchFn: async () => ({ ok: true, status: 200, text: async () => signedCardText(goodCard) }),
       },
       store,
     });
@@ -651,7 +659,7 @@ test("GroupSession.test_invited_member_tools_filtered_by_skills", async () => {
     };
     await inviteToSession(home, session.id, "https://example.com/.well-known/agent-card.json", {
       fetchDeps: {
-        fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(goodCard) }),
+        fetchFn: async () => ({ ok: true, status: 200, text: async () => signedCardText(goodCard) }),
       },
       store,
     });
@@ -691,7 +699,7 @@ test("GroupSession.test_local_member_provider_model", async () => {
     };
     const member = await inviteToSession(home, session.id, "https://example.com/card.json", {
       fetchDeps: {
-        fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(card) }),
+        fetchFn: async () => ({ ok: true, status: 200, text: async () => signedCardText(card) }),
       },
       provider: "deepseek",
       model: "deepseek-flash",
@@ -748,7 +756,8 @@ test("GroupSession.test_tool_schemas", () => {
   expect(names).toContain("group_session_create");
   expect(names).toContain("group_session_send");
   expect(names).toContain("group_session_assign");
-  expect(names.length).toBe(53); // 工具检索批：memory_delete 并入 memory_forget。
+  expect(names).toContain("group_session_discover");
+  expect(names.length).toBe(54); // 工具检索批：memory_delete 并入 memory_forget；群内发现批：新增 group_session_discover。
 });
 
 // ---- CLI 冒烟：子进程跑真 CLI，建房间 → 建会话 → 列表/展示/发送/指派/完成/presence/结束 ----
@@ -772,7 +781,7 @@ test("GroupSession.test_cli_smoke", async () => {
   const workdir = tmpHome();
   try {
     let r = await runCli(["group", "session", "--help"], home, workdir);
-    expect(r.out).toContain("create|list|show|send|members|assign|done|presence|invite|end");
+    expect(r.out).toContain("create|list|show|send|members|assign|done|presence|invite|discover|end");
     r = await runCli(["group", "room", "create", "room-1", "测试房间", "--bot", "bot-a", "--bot", "bot-b"], home, workdir);
     expect(r.code).toBe(0);
     r = await runCli(["group", "session", "create", "room-1"], home, workdir);
