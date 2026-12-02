@@ -115,8 +115,10 @@ export interface DiscoverDeps {
  * 记进发现账本。A2A v1.0 起，签名是准入门槛：没签名、签名对不上、
  * 过期签名一律拒绝，不记账，并记 peer_discovery_rejected 事件。
  * TOFU 钉住的钥匙变了同样拒绝。同一地址重复发现只更新 last_seen。
+ * 返回里顺带带上拉回的名片（调用方要拿卡片干活时不用二次抓取；
+ * 账本里只存发现记录，不存整张卡片）。
  */
-export async function discoverPeer(home: string, url: string, deps?: DiscoverDeps): Promise<DiscoveredPeer> {
+export async function discoverPeer(home: string, url: string, deps?: DiscoverDeps): Promise<DiscoveredPeer & { card: AgentCard }> {
   const origin = (() => {
     try {
       return new URL(url.trim()).origin;
@@ -143,7 +145,7 @@ export async function discoverPeer(home: string, url: string, deps?: DiscoverDep
     existing.last_seen_at = now;
     savePeerDiscovery(home, store);
     recordDiscoveryEvent(home, "peer_discovered", { url: origin, name: card.name, signature: verified.status });
-    return existing;
+    return { ...existing, card };
   }
   const peer: DiscoveredPeer = {
     url: origin,
@@ -157,7 +159,7 @@ export async function discoverPeer(home: string, url: string, deps?: DiscoverDep
   store.peers.push(peer);
   savePeerDiscovery(home, store);
   recordDiscoveryEvent(home, "peer_discovered", { url: origin, name: card.name, signature: verified.status });
-  return peer;
+  return { ...peer, card };
 }
 
 export function listDiscoveredPeers(home: string): DiscoveredPeer[] {

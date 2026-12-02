@@ -716,6 +716,9 @@ export const TOOL_SCHEMAS: Record<string, unknown>[] = [
   schema("group_session_assign", "在群聊会话里给某个 Bot 定向指派一个任务：指派创建时记一条该 Bot 专用的、一次性的批准，另一 Bot 不能复用；负责人回复含“完成”或机主调 done 标记完成。何时用：要把一个具体任务定向交给某一个 Bot、且要它回复完成时。何时不用：只是群聊一句时不要用它（用 group_session_send）；负责人不是会话成员时不要指派。典型误用：把同一份批准给另一个 Bot 复用（一次性的，不能复用）。",
     { session: { type: "string", description: "会话 id" }, bot: { type: "string", description: "负责人 Bot id" }, task: { type: "string", description: "任务内容" } },
     ["session", "bot", "task"]),
+  schema("group_session_discover", "在群聊会话里发现一张别人的名片并一键邀请进群：拉对方 well-known 名片、验 A2A v1.0 签名（没签名、改过、过期的拒绝）、记进发现账本，再把对方以只读成员邀进会话（新成员进群先自我介绍）。返回成员 id 与发现记录。何时用：群里想拉一台还没加过好友的机器人进来、且你有对方地址时。何时不用：对方已经是好友时不要用它（用 group_session_assign 指派，或直接 invite 好友名）；会话不是进行中时不要用；对方名片没签名时发现不了，先让对方开签名。典型误用：把它当加好友用——发现进群不等于加好友，对方仍须另行批准好友请求；非默认圈的会话里拉陌生人会被圈准入拦住，先加好友再引进圈。",
+    { session: { type: "string", description: "会话 id" }, url: { type: "string", description: "对方名片地址（http(s):// 开头）" }, provider: { type: "string", description: "邀请时顺带指定该成员的服务商（不给就走默认链）" }, model: { type: "string", description: "邀请时顺带指定该成员的模型（不给就走默认链）" } },
+    ["session", "url"]),
 ];
 
 // ---- 工具依赖链（工具检索批，三-4：依赖链串行化） ----
@@ -735,9 +738,10 @@ export const TOOL_DEPENDENCIES: Record<string, readonly string[]> = {
   browser_click: ["browser_navigate"],
   // 点的坐标要先看截屏（或用户/窗口几何给的）；打字与按键不依赖截屏。
   computer_click: ["computer_screenshot"],
-  // 发消息/指派要先建会话：session id 来自 create 的返回。
+  // 发消息/指派/发现邀请要先建会话：session id 来自 create 的返回。
   group_session_send: ["group_session_create"],
   group_session_assign: ["group_session_create"],
+  group_session_discover: ["group_session_create"],
 };
 
 // ---- 路径解析 ----
@@ -3299,6 +3303,24 @@ async function toolGroupSessionAssign(ctx: ToolContext, args: Record<string, unk
   }
 }
 
+async function toolGroupSessionDiscover(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
+  const { discoverAndInviteToSession } = await import("./groupSession.ts");
+  const home = ctx.home ?? resolveHome();
+  try {
+    const sessionId = typeof args.session === "string" ? args.session : "";
+    const url = typeof args.url === "string" ? args.url : "";
+    if (!sessionId) return "错误：须给 session（会话 id）";
+    if (!url.trim()) return "错误：须给 url（对方名片地址）";
+    const { member, discovered } = await discoverAndInviteToSession(home, sessionId, url, {
+      ...(typeof args.provider === "string" && args.provider ? { provider: args.provider } : {}),
+      ...(typeof args.model === "string" && args.model ? { model: args.model } : {}),
+    });
+    return `已发现 ${discovered.name}（${discovered.url}，签名已验证，公钥指纹 ${discovered.key_fp ?? "无"}）；成员已邀请：${member.id}（${member.name}，名片邀请加入，只读）`;
+  } catch (err: unknown) {
+    return `错误：${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 async function toolMemoryForget(ctx: ToolContext, toolName: string, args: Record<string, unknown>): Promise<string> {
   const ids = Array.isArray(args.ids)
     ? (args.ids as unknown[]).map((v) => String(v)).filter(Boolean)
@@ -4275,6 +4297,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       case "group_session_create": return await toolGroupSessionCreate(ctx, args);
       case "group_session_send": return await toolGroupSessionSend(ctx, args);
       case "group_session_assign": return await toolGroupSessionAssign(ctx, args);
+      case "group_session_discover": return await toolGroupSessionDiscover(ctx, args);
       case "memory_forget": case "memory_delete": return await toolMemoryForget(ctx, name, args);
       case "gmail_search": return await toolGmailSearch(ctx, String(args.query), typeof args.limit === "number" ? args.limit : undefined, typeof args.page_token === "string" ? args.page_token : undefined);
       case "gmail_read": return await toolGmailRead(ctx, String(args.id));

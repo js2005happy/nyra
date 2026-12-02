@@ -57,6 +57,8 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   "describe_image", "media_ingest",
   "delegate", "delegate_parallel",
   "multi_model_research",
+  // 群内发现拉的是外部名片（对方可控内容），进上下文前同样要带不可信标记。
+  "group_session_discover",
 ]);
 
 /**
@@ -71,7 +73,7 @@ export const EXTERNAL_COMMS_TOOLS: ReadonlySet<string> = new Set([
   "github_repo_read", "github_search",
   "feed_read",
   "browser_navigate", "browser_click",
-  "group_session_create", "group_session_send", "group_session_assign",
+  "group_session_create", "group_session_send", "group_session_assign", "group_session_discover",
   "multi_model_research", "media_ingest",
 ]);
 

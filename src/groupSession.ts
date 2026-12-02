@@ -52,6 +52,7 @@ import {
   type AgentCard,
   type CardFetchDeps,
 } from "./peerCard.ts";
+import { discoverPeer, type DiscoveredPeer } from "./peerDiscovery.ts";
 import type { SwitchRecord } from "./providers.ts";
 import { RunStore } from "./runs.ts";
 
@@ -724,9 +725,15 @@ function slugifyCardName(name: string): string {
 }
 
 /**
- * 名片邀请：好友名走好友账本查卡片地址，URL 直接抓名片；抓到的卡片再过
- * parseAgentCard 校验，坏卡片直接拒绝。邀请须机主显式操作；新成员默认
- * readonly（房间创建时只许 readonly Bot 的规矩不变），Key 为空、走默认链。
+ * 名片邀请：好友名走好友账本查卡片地址（好友加好友时已验过签名，这里
+ * 不再重复验），URL 走发现那道门（discoverPeer：拉对方 well-known 名
+ * 片、验 A2A v1.0 签名——没签名、改过、过期的名片一律拒绝——并记进发
+ * 现账本；卡片就用发现时拉回的那张，不二次抓取）；抓到的卡片再过
+ * parseAgentCard 校验，坏卡片直接拒绝。非默认圈的会话只进该圈里的人
+ * （好友名按好友账本的名字查圈；URL 先按地址在好友账本里找名字，找不
+ * 到就是陌生人，陌生人进不了圈会话——先加好友、再引进圈、再邀请进群）。
+ * 邀请须机主显式操作；新成员默认 readonly（房间创建时只许 readonly
+ * Bot 的规矩不变），Key 为空、走默认链。
  */
 export async function inviteToSession(
   home: string,
@@ -734,6 +741,10 @@ export async function inviteToSession(
   cardRef: string,
   opts: {
     fetchDeps?: CardFetchDeps;
+    /** 对方要求 grant 时带的 token（只用于这次拉取，不存）。 */
+    authToken?: string;
+    /** 内部用：调用方已验过卡片时直接递进来，避免二次抓取。 */
+    verifiedCard?: AgentCard;
     now?: () => Date;
     emit?: (type: string, fields: Record<string, unknown>) => void;
     /** 邀请时顺带指定该成员的 provider/model（不给就走默认链）。 */
@@ -751,9 +762,15 @@ export async function inviteToSession(
   }
   const provider = typeof opts.provider === "string" && opts.provider.trim() ? opts.provider.trim().slice(0, 80) : null;
   const model = typeof opts.model === "string" && opts.model.trim() ? opts.model.trim().slice(0, 180) : null;
+  const viaUrl = /^https?:\/\//.test(cardRef);
   let card: AgentCard;
-  if (/^https?:\/\//.test(cardRef)) {
-    ({ card } = await fetchAgentCard(cardRef, opts.fetchDeps));
+  if (viaUrl) {
+    if (opts.verifiedCard) {
+      card = opts.verifiedCard;
+    } else {
+      // URL 直接邀请也走发现那道门：discoverPeer 验签名 + 记进发现账本。
+      ({ card } = await discoverPeer(h, cardRef, { fetchDeps: opts.fetchDeps, authToken: opts.authToken }));
+    }
   } else {
     const book = loadFriendBook(h);
     const entry = findFriend(book, cardRef);
@@ -773,6 +790,10 @@ export async function inviteToSession(
   if (session.members.some((m) => m.id === id)) {
     throw new GroupSessionError(`成员已在会话里：${id}`);
   }
+  // 信任圈准入：非默认圈的会话只进该圈里的人。好友名按好友账本的名字
+  // 查圈；URL 先按地址在好友账本里找名字，找不到就是陌生人。
+  const friendName = viaUrl ? findFriendNameByUrl(h, cardRef) : cardRef;
+  assertCircleAdmission(h, session, friendName ?? id, viaUrl && !friendName);
   const at = (opts.now?.() ?? new Date()).toISOString();
   const role = (parsed.description || parsed.skills[0]?.name || "群聊成员").slice(0, 200);
   const description = (parsed.description || "").trim().slice(0, 200);
@@ -810,6 +831,75 @@ export async function inviteToSession(
     opts.emit,
   );
   return member;
+}
+
+/** 按地址在好友账本里找名字（URL 邀请已是好友时用好友名查圈；账本坏了就当陌生人，圈准入会拦住）。 */
+function findFriendNameByUrl(home: string, url: string): string | null {
+  try {
+    const origin = new URL(url).origin;
+    const book = loadFriendBook(home);
+    const entry = book.friends.find((f) => {
+      try {
+        return new URL(f.url).origin === origin;
+      } catch {
+        return false;
+      }
+    });
+    return entry?.name ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 信任圈准入：默认圈（或没圈）的会话不检查；非默认圈的会话只进该圈里的
+ * 人。陌生人一定不在圈里——拒绝时带上可操作指引（先加好友、再引进圈、
+ * 再邀请进群）。圈账本坏了直接抛，不吞掉。
+ */
+function assertCircleAdmission(home: string, session: GroupSession, identity: string, isStranger: boolean): void {
+  const circle = session.circle;
+  if (!circle || circle === "default") return;
+  if (memberCircles(home, identity).includes(circle)) return;
+  if (isStranger) {
+    throw new GroupSessionError(
+      `${identity} 还不是好友，进不了 ${circle} 圈的会话：先跑 nyra peer discover <地址> --as <好友名> 加好友（对方须批准）、再跑 nyra circle invite ${circle} <好友名> 引进圈，再邀请进群`,
+    );
+  }
+  throw new GroupSessionError(
+    `${identity} 不在 ${circle} 圈里：先跑 nyra circle invite ${circle} ${identity} 把他引进圈，再邀请进群`,
+  );
+}
+
+/**
+ * 群内一键发现 + 邀请：先查会话进行中与成员上限（拒绝时不写发现账本），
+ * 再走发现（验签名 + 记账），最后用发现时拉回的那张已验过的卡片邀请
+ * 进群（不二次抓取）。返回成员与发现记录；发现进群不等于加好友（好友
+ * 账本不动，对方仍须另行批准好友请求），圈准入在邀请那一步检查。
+ */
+export async function discoverAndInviteToSession(
+  home: string,
+  sessionId: string,
+  url: string,
+  opts: {
+    fetchDeps?: CardFetchDeps;
+    authToken?: string;
+    now?: () => Date;
+    emit?: (type: string, fields: Record<string, unknown>) => void;
+    provider?: string | null;
+    model?: string | null;
+    store?: GroupStore;
+  } = {},
+): Promise<{ member: GroupSessionMember; discovered: DiscoveredPeer }> {
+  const h = resolveNyraHome(home);
+  const session = getGroupSession(h, sessionId);
+  if (session.status !== "open") throw new GroupSessionError("会话不是进行中，不能邀请成员");
+  const botCount = session.members.filter((m) => m.kind === "bot").length;
+  if (botCount >= GROUP_SESSION_MAX_BOTS) {
+    throw new GroupSessionError(`会话已有 ${GROUP_SESSION_MAX_BOTS} 个机器人，到上限了（2–${GROUP_SESSION_MAX_BOTS} 个）`);
+  }
+  const { card, ...discovered } = await discoverPeer(h, url, { fetchDeps: opts.fetchDeps, authToken: opts.authToken });
+  const member = await inviteToSession(h, sessionId, url, { ...opts, verifiedCard: card });
+  return { member, discovered };
 }
 
 export interface SessionBotTurn {

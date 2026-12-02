@@ -2840,7 +2840,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
     if (action === "session") {
       const sub = argv[1];
       const sessMod = await import("./groupSession.ts");
-      const sessionUsage = "用法：nyra group session <create|list|show|send|members|assign|done|presence|invite|end> ...（create <房间 id> [--name <名>] [--circle <圈>]；send <会话> <消息> [--rounds <轮数>]；assign <会话> @<bot> <任务>；done <会话> <指派 id>；invite <会话> --card <URL|好友名> [--provider <服务商>] [--model <模型>]；详见 docs/group-chat.md）\n";
+      const sessionUsage = "用法：nyra group session <create|list|show|send|members|assign|done|presence|invite|discover|end> ...（create <房间 id> [--name <名>] [--circle <圈>]；send <会话> <消息> [--rounds <轮数>]；assign <会话> @<bot> <任务>；done <会话> <指派 id>；invite <会话> --card <URL|好友名> [--provider <服务商>] [--model <模型>]；discover <会话> <地址> [--provider <服务商>] [--model <模型>]；详见 docs/group-chat.md）\n";
       if (sub === "--help") {
         process.stdout.write(sessionUsage);
         return 0;
@@ -2990,6 +2990,23 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
           ...(provider ? { provider } : {}),
           ...(model ? { model } : {}),
         });
+        process.stdout.write(`成员已邀请：${member.id}（${member.name}，名片邀请加入，只读）\n`);
+        return 0;
+      }
+      if (sub === "discover") {
+        const sessionId = argv[2];
+        const url = argv[3];
+        const provider = get("--provider");
+        const model = get("--model");
+        if (!sessionId || !url) {
+          process.stderr.write("错误：用法：nyra group session discover <会话> <地址> [--provider <服务商>] [--model <模型>]\n");
+          return 2;
+        }
+        const { member, discovered } = await sessMod.discoverAndInviteToSession(home, sessionId, url, {
+          ...(provider ? { provider } : {}),
+          ...(model ? { model } : {}),
+        });
+        process.stdout.write(`已发现 ${discovered.name}（${discovered.url}，签名已验证，公钥指纹 ${discovered.key_fp ?? "无"}）\n`);
         process.stdout.write(`成员已邀请：${member.id}（${member.name}，名片邀请加入，只读）\n`);
         return 0;
       }
