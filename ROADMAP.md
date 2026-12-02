@@ -648,3 +648,24 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 
 **工程推断：** 多项目用户反馈反复出现“子 Agent 已结束但 UI/父任务仍显示 running”及失败原因丢失；应优先保证终态与错误分类一致，再增加更复杂的自动恢复。外部个案不代表 Nyra 故障率。
 
+
+
+### 2026-12-03：Node CI 工作流 Node 24 迁移切片
+
+**本轮仓库事实：** `.github/workflows/node-ci.yml` 的测试矩阵与 budgets job 各有一处 `actions/checkout@v4`，而同一开发分支的 `mobile.yml` 与 `node-binaries.yml` 已使用 checkout v5。Issue [#125](https://github.com/js2005happy/nyra/issues/125) 仍 open，要求逐 workflow 迁移 Node 24 兼容 Actions；本轮只处理 Node CI 的两个 checkout 引用，不声称整个仓库迁移完成。
+
+**本轮增量：** 两处 `actions/checkout@v4` → `actions/checkout@v5`。没有改 Bun 版本、矩阵、依赖安装、类型检查、测试命令、API probes、预算脚本、权限或并发策略；无新依赖。修改已提交到现有开发分支，未触发 workflow。
+
+**近期公开用户反馈（事实，2026-12-03 检索）：**
+- Hermes Agent #85492（2026-08-13）报告子 Agent 超时/异常后父对话收到错误，但桌面 Agents 面板仍显示 running：https://github.com/NousResearch/hermes-agent/issues/85492
+- OpenClaw #125356（2026-08-17）报告子 Agent 失败原因在父级 pending-error/timeout 传播过程中丢失：https://github.com/openclaw/openclaw/issues/125356
+- Gemini CLI 社区摘要 #2720（2026-08-15）汇总了 MAX_TURNS 被误报成功、普通任务挂起和 shell 完成后仍显示等待输入等高频报告：https://github.com/duanyytop/agents-radar/issues/2720
+
+**工程推断（不是 Nyra 故障统计）：** 用户最影响信任的仍是任务挂起、子 Agent 终态误报和失败原因不透明；Nyra 已有子 Agent 注册表、终态与 delegate 失败回归，不应重复建状态机。下一阶段应先完成可取消 Provider stream reader 的接口设计，再实现首 token 与字节进展 idle deadline，避免将普通 HTTP 总超时误称为流空闲超时。
+
+**候选排序（价值/难度 1–5；风险为回归/安全风险）：**
+1. Provider streaming reader API 设计与兼容边界（5/2，中）：目前主路径消费完整响应对象，先设计取消、错误终态、usage 和 provider fallback 的契约；不引入依赖。
+2. 首 token 与 idle deadline（5/3，中高）：依赖 reader API；对慢速本地模型提供可配置宽限，不误杀合法长推理。
+3. 父级委派失败原因结构化传播（5/3，中）：复用 runs/events 与 task id，只存类别和事件引用，不复制提示词、工具参数或输出。
+4. 不确定外部副作用的恢复确认（5/4，高）：缺少幂等键/回执时不自动重放。
+
