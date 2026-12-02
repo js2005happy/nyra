@@ -469,3 +469,22 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 4. 运行事件到 CLI/UI 的进展证据闭环：5/3，中；复用 runs/events，不增加遥测正文或第三方依赖。
 
 本轮仅记录基线和证据；没有运行测试、类型检查、安装依赖、访问用户账户、合并或发布。
+
+
+### 2026-12-02 生产 Agent 可观测性与失败归因证据（本轮）
+
+**外部事实（公开来源及日期）**
+- Nylas《The State of Agentic AI: H2 2026》，调查于 2026-08-26 至 2026-09-12，n=1,030；54% 受访组织报告过去 90 天至少发生一次 Agent 错误，31% 报告触发需撤销或纠正的工作流。该调查为企业自报样本，不代表个人用户或 Nyra 用户。https://www.nylas.com/agentic-ai-report-h2-2026/ （本轮检索：2026-12-02）。
+- TraceElephant（arXiv:2604.22708，2026-04-24）研究多 Agent 失败归因；作者报告完整执行轨迹相较部分可观察轨迹，归因准确率最高提升 76%。这是其基准设置下的研究结果，不是通用保证。https://arxiv.org/abs/2604.22708
+- REALM 2026 论文《Failing Agents Leave Traces: Telemetry Signatures for Multi-Tier Agent Evaluation》（2026-10，4,671 条轨迹、五个领域）报告简单遥测阈值可检测 52.9%–61.5% 的失败；结果依赖论文定义的遥测特征和数据集。https://aclanthology.org/2026.realm-1.56/
+- Kore.ai《Agent Productivity Index 2026》（2026-11-13，n=408）报告 70% 受访组织无法将多 Agent 故障追溯到责任 Agent。属于企业调查自报结果。https://www.kore.ai/blog/ai-agent-governance-gap-research
+
+**工程推断（非调查事实）**：Nyra 已有 runs/events、子 Agent 注册表和委派事件；优先补足“执行节点—失败事件—父子关系—验收结论”的可追溯链，比新增遥测服务或上传原始内容更合适。默认继续只记录状态与小型事件，不把提示词、模型正文、工具输出或密钥写入遥测。
+
+**候选项排序（价值/难度 1–5；风险为安全/回归风险）**
+1. 父级委派失败集成回归（5/2，中）：依赖 FakeProvider、既有事件钩子；断言 verifier 不调用、delegate_end=false、子运行非 completed。
+2. 失败归因的结构化摘要（5/3，中）：复用 runs/events，记录 agent/run/task 关联、失败类别和证据引用；禁止复制敏感正文。
+3. Provider 已开始流式输出后的 idle deadline（5/3，中高）：依赖逐 Provider reader 审查，必须区分首 token 慢、流中停滞、取消和网络错误。
+4. 外部副作用结果不确定时的人工恢复确认（5/4，高）：依赖工具回执与幂等证据，不自动重放非幂等操作。
+
+**本轮基线事实**：GitHub compare 显示 fix/security-write-guards-sse-resume 相对 main 为 diverged，ahead 152 / behind 50；main HEAD d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df，merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。开发分支 Combined Status 与 PR-triggered Workflow Runs 查询均为空；CI 状态未知，不是通过。PR #132 仍为开放草稿（未合并）。本轮没有运行测试、类型检查或 CI。
