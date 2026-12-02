@@ -596,3 +596,26 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 - 工程推断：单看总耗时无法区分正常长任务与失联 worker；显示最近持久心跳年龄是低风险的第一步，但心跳只证明有检查点写入，不证明工作取得进展。
 - 本轮增量：nyra roster list 文本与 JSON 行增加 heartbeatAgeMs；没有心跳记录时保持 null，不伪造为刚刚活跃。任务板行不具备注册表心跳，明确为 null。
 - 排序：价值 4/5、实现难度 1/5、安全风险低、依赖现有子 Agent 注册表；下一步才考虑连续多个心跳未推进 lastStep 的 stalled-but-alive 检测，需先定义进展语义，避免把重复但有效的检查误判为停滞。
+
+
+### 2026-12-03：结果感知循环检测复核与交替循环缺口
+
+**本轮仓库事实（GitHub 直读）：** 开发分支 HEAD 为 `399a039c1164ca5ac749c456fc16e589ea04e20c`，main HEAD 为 `b80df4e492cf356a50f8d797736b1d9d7bc58c96`；compare 为 diverged，ahead 183 / behind 74，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。PR #132 仍 open/draft、mergeable=false。HEAD Combined Status 为空，push 与 pull_request Workflow Runs 均为空；CI 状态 UNKNOWN，不是 PASS。
+
+**已有能力核实（避免重复）：** `src/repeatGuard.ts` 已用“工具名 + 规范化参数”作为调用 key，并对成功结果做截断后 SHA-256 摘要；同参数失败达到 3 次后拒绝，成功返回相同摘要达到 3 次提醒、10 次停止；截图与明显 base64 图片结果跳过。它在 `src/agent.ts` 的工具调用完成路径通过 `noteAfter()` 接入。因此“结果感知的相同调用循环检测”不是待实现功能。另有 `src/resume.ts` 的持久心跳工具序列计数，但它只比较心跳摘要中的工具名称模式，不能证明无进展。
+
+**近期外部事实：**
+- LangChain #36139（2026-03-21 评论）：讨论在达到 max_iterations 前按工具名、参数与错误/结果检测无进展循环；评论提出相同调用/相同结果签名可减少浪费。https://github.com/langchain-ai/langchain/issues/36139
+- ZeroClaw #2152（2026-02-28）：提出 result-aware loop detection，指出仅靠 max_tool_iterations 会把预算耗在相同输入与相同输出的循环；该 issue 后续关闭并关联 #2153。https://github.com/zeroclaw-labs/zeroclaw/issues/2152
+- Hermes #85125（2026-08-13）：将 timeout/hang 归纳为缺少统一 deadline、状态型后端超时后状态污染、子进程树终止等结构性问题，并提出分阶段 unified deadline layer。https://github.com/NousResearch/hermes-agent/issues/85125
+- Microsoft Agent Framework #9677（2026-10-25 创建，2026-11-12 更新）：工具审批共享的 session budget 在 provider 异常/超时/取消路径未清理，后续同 session retry 继承旧计数。https://github.com/microsoft/agent-framework/issues/9677
+
+**工程推断（不是 Nyra 故障统计）：** Nyra 已解决“同一工具 + 同参数 + 相同结果摘要”的基本循环；尚未证明覆盖 A→B→A 的交替循环、语义等价但参数顺序/动态字段变化的循环，或成功但无实际状态变化的写操作。外部 #9677 提醒应审查异常退出后会话级预算/守卫状态是否泄漏，但其他框架的 bug 不能直接推断 Nyra 存在同一缺陷。
+
+**候选排序（价值/难度 1–5；风险为回归/安全风险）：**
+1. 对 Nyra 同 session 的 provider error / timeout / cancellation 做状态清理路径审计（5/2，中）：先静态核对 repeat guard、tool-loop budget、pending tool call 与 resume 状态的生命周期；仅在找到可复现的状态泄漏路径后加测试/修复。依赖确认会话复用边界。
+2. A→B→A 交替工具循环检测（4/3，中）：需设计有界窗口与参数/结果摘要，不记录原始参数/输出；避免把合法的读-写-读工作流误判。
+3. Provider streaming reader 的首 token 与 idle deadline（5/4，中高）：当前 ProviderLike 主路径仍消费完整响应，必须先形成可取消 reader API；不能把普通请求总超时冒充 idle deadline。
+4. 不确定外部副作用的恢复确认（5/4，高）：没有幂等键或明确回执时不得自动重放。
+
+**本轮决策：** 没有修改运行时代码。已存在的 RepeatGuard 覆盖了最直观的相同调用/相同结果场景；直接再加一套循环守卫会重复实现，贸然改为跨工具序列检测则缺少误报边界与可靠状态模型。下一步先审计同 session 异常清理路径，再决定是否有安全、局部的代码增量。
