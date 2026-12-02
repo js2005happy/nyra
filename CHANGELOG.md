@@ -1,3 +1,9 @@
+## 未发布（2026-12-02，Agent 工具等待与委派故障调研）
+
+- 在 ROADMAP 记录近期公开反馈：Hermes #45496（2026-06-13，父级委派无进度）、Prime Agent #822（2026-08-07，缺少子 Agent 工具调用耗时/并发数）、QwenPaw #7981（2026-09-25，超时被误报为用户取消）、Hermes #128705（2026-09-30，stale 重试未传播）、Microsoft Agent Framework #9677（2026-11-12，异常退出后的循环预算状态残留）。
+- 明确区分外部用户报告与 Nyra 自身事实；候选优先检查现有 roster/runs/events 是否可提供 in-flight 工具开始时间、耗时与数量，再决定最小实现。
+- 本轮只更新调研与路线图，不改运行时代码、权限、依赖或外部副作用行为；未运行测试、类型检查或 CI。
+
 ## 未发布（2026-12-02，Release 模板签名边界静态回归）
 
 - 扩展既有 `tests/node/test-docs-facts.test.ts`，验证 Release 正文保留 `generate_release_notes: true`，并逐项检查 Android APK 正式签名、SHA256SUMS Sigstore keyless 签名、Windows 桌面安装包未做 Authenticode 签名、macOS DMG 未公证，以及 Node CLI 二进制未代码签名的准确说明。
