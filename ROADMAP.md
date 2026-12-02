@@ -686,3 +686,16 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **工程推断：** 按 workflow 分批替换并保留项目 Node 版本与 Action runtime 的区别，可以降低迁移范围；desktop 多平台签名/构建仍需实际 CI 才能确认兼容。
 
 **下一步排序（价值/难度；风险）：** ① release-facts.yml 与 release-sign.yml 的 checkout v4 迁移（4/1，中，需确认权限与 tag/PR 触发语义）；② 全仓 action 引用审计及 Dependabot 更新策略评估（3/2，中，需避免无维护的自动大版本升级）；③ 核心 Agent 失败原因结构化传播（5/3，中，复用 runs/events，不能复制敏感正文）。
+
+
+### 2026-12-03 Release workflow Node 24 迁移切片
+
+**本轮仓库事实：** `.github/workflows/release-facts.yml` 有 3 处 checkout v4，`.github/workflows/release-sign.yml` 有 1 处 checkout v4；前者仅 contents:read，后者需要 contents:write、id-token:write、attestations:write。后者承担 keyless 签名与 SLSA attestations，故本轮严格限定为 checkout 主版本替换，不调整权限、触发或签名步骤。开放 Issue [#125](https://github.com/js2005happy/nyra/issues/125) 要求逐 workflow 迁移。
+
+**本轮增量：** 两个 workflow 共 4 处 `actions/checkout@v4` → `actions/checkout@v5`。保留 Release facts 的三平台矩阵与 schedule/PR/push 触发；保留 release-sign 的 release/workflow_run/workflow_dispatch 触发、tag 校验、50 分钟产物等待、fail-closed、cosign 与 SLSA 步骤。无新增依赖。仅静态替换计数，未解析 YAML 或运行 CI。
+
+**近期用户反馈（事实）：** Codex #47802（2026-09-24）记录子 Agent 派发后未执行、主 Agent 反复轮询并报告虚假进度；这是单个用户提交的外部项目报告，不代表 Nyra 现状：https://github.com/openai/codex/issues/47802 。Gemini CLI 社区日报（2026-11-14）继续汇总子 Agent MAX_TURNS 误报成功、通用 Agent 挂起与 shell 等待状态残留等报告：https://github.com/datnguyenquy94/news-radar/issues/1091 。
+
+**工程推断：** 可靠性候选应聚焦“委派确实执行”和“终态与真实执行一致”，而非只增加轮询/重试。避免将外部案例当作 Nyra 故障统计。
+
+**下一步排序（价值/难度 1–5；风险）：** 1. 对照当前分支与 main 的 Provider/Agent 生命周期差异，先确定可安全基线（5/2，中；依赖明确分支差异）；2. 子 Agent 终态与真实工具活动的一致性集成审计（5/3，中；复用 runs/events，不存敏感正文）；3. Provider 首 token/idle deadline（5/4，中高；依赖真正可取消的 stream reader）；4. Release 正文 Issue #130 已有模板化下载表和签名说明，仍需实际 Release 附件核验后才能关闭（4/2，中）。
