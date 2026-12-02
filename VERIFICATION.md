@@ -1,3 +1,13 @@
+## 未验证：Agent 工具等待与委派调研记录（2026-12-02）
+
+- 静态读取 main 与现有开发分支的 README、DESIGN、CHANGELOG、VERIFICATION、ROADMAP，以及 src/tools.ts、src/agent.ts、src/providers.ts、src/resume.ts。
+- main README 已记录本地笔记库、技能市场入口和桌面操作等新能力；这些不再作为新待办重复加入。
+- 当前开发分支 src/tools.ts 已有 shell 超时、AbortSignal 与 HTTP 请求超时；普通 Provider JSON 路径仍使用 response.text()，不能据此宣称已有模型 token streaming reader。
+- 外部 Issue 仅作为痛点线索，不代表 Nyra 自身故障率；具体来源与日期已记录在 ROADMAP。
+- GitHub compare：开发分支相对 main 为 diverged，ahead 172 / behind 71，共同祖先 f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。分支与 main 的 Combined Status、PR-triggered Workflow Runs 查询均为空；空记录不等于通过。
+- 本轮只做静态读取与文档更新；未运行测试、类型检查、安装软件、账户操作、合并或发布。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+- 限制：本轮未完成 roster 事件与 child tool-call 生命周期的完整调用链审计，因此没有声称已有或缺少具体 in-flight 时间字段，也未修改运行时代码。
+
 ## 未验证：Release 模板签名边界静态回归（2026-12-02）
 
 - 在 `tests/node/test-docs-facts.test.ts` 中补充对 Release 正文的精确文案断言：保留自动生成 release notes；APK、Sigstore 清单、Windows Authenticode、macOS ad-hoc/公证状态和 Node CLI 签名状态必须与模板现有声明一致。
