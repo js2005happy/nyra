@@ -360,7 +360,7 @@ async function openFixtureBrowser(
     const port = Number(
       readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0],
     );
-    browser = await CDPBrowser.connectToChrome(port, {
+    browser = await CDPBrowser.connectToBrowser(port, {
       connectTimeoutMs: 3000,
       timeoutMs: 5000,
     });
@@ -433,7 +433,7 @@ export async function executeLiveEvalTask(
     'list_dir',
   ]);
   if (task.category === 'browser')
-    for (const n of ['browser_navigate', 'browser_click', 'browser_screenshot'])
+    for (const n of ['browser_navigate', 'browser_click', 'browser_screenshot', 'browser_type', 'browser_tabs'])
       allowed.add(n);
   if (task.category === 'connector')
     for (const n of ['gmail_search', 'gmail_read', 'gmail_send'])
@@ -481,6 +481,8 @@ export async function executeLiveEvalTask(
           (tool === 'browser_click' ||
             tool === 'browser_screenshot' ||
             tool === 'browser_navigate' ||
+            tool === 'browser_type' ||
+            tool === 'browser_tabs' ||
             tool === 'gmail_send' ||
             (target !== null &&
               [
