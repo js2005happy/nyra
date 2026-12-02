@@ -672,3 +672,16 @@ python3 -m nyra --list-sessions
 - 未运行 YAML parser、Bun 测试、二进制构建、签名、artifact 上传下载或 GitHub Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
 - 范围限制：Issue #125 涉及多个 workflow；本轮只完成 node-binaries.yml，不宣称整个仓库迁移完毕。未合并 main、未发布。
 
+
+
+## 2026-12-03：Node CI checkout Action 迁移（静态验证）
+
+- 仓库：`js2005happy/nyra`；开发分支：`fix/security-write-guards-sse-resume`。
+- 本轮基线比较：`main...fix/security-write-guards-sse-resume` 为 diverged，ahead 195 / behind 84；merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。main HEAD 当时为 `9ce333a07622868fefbef2b97c091d627c72abc3`。分支没有合并。
+- 先核对 README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md、核心 `src/agent.ts` / `src/cancel.ts` / `src/resume.ts` / `src/repeatGuard.ts` 与相关 workflow。确认 `node-ci.yml` 有且仅有两处 checkout v4（测试矩阵 job、budgets job）；mobile 与 node-binaries 已用 checkout v5。
+- 代码改动：两处 `actions/checkout@v4` → `actions/checkout@v5`。保留 Bun 1.4.4、三平台矩阵、安装/类型检查/测试/probes/预算命令、权限与并发策略。无新增依赖。
+- GitHub 提交：`d9742a12642abafd8fcb606831b25e4a2b6573a3`（workflow）；`9ef4811a422978a5c98fc709fde0009a661ae6e8`（ROADMAP）；`3570b01debf97f9df1744c1b010da8cc21d526a7`（CHANGELOG）。
+- 静态核对：修改前确认恰有 2 个 checkout v4；更新内容仅替换这 2 个 Action 引用。没有解析 YAML、安装依赖、运行测试、类型检查、API probes 或构建。
+- CI：本轮未触发 CI；旧基线 commit 的 push / pull_request runs 查询为空，不能作为本轮提交的通过证据。当前提交的 CI 状态待 GitHub Actions 实际运行。
+- Issues / PR：Issue #125 仍 open；PR #132 仍 open/draft、未合并。不得将 Node 24 迁移描述为全仓完成。
+- 未做：不合并 main、不发布生产版本、不修改账户或 secrets。
