@@ -604,3 +604,10 @@ python3 -m nyra --list-sessions
 - 新增 test_delegate_max_turns_fails_parent_without_verification：断言父级 delegateDetailed() 对 maxTurns 子任务返回 ok=false / not-verified，verifier 不调用、delegate_end ok=false、注册表终态 failed。只做源码静态检查，未运行测试。
 - 外部证据：Hermes #85492（2026-08-13）、OpenCode #32132（2026-06-13）、Claude Code #49150（2026-04-16）、Nylas H2 2026（调查 2026-08-26 至 2026-09-12，n=1,030）；来源及事实/推断区分已写入 ROADMAP。
 - 未运行 Bun 测试、TypeScript、lint、YAML parser 或 CI；未安装依赖、访问/修改用户账户、合并 main 或发布。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
+
+## 未验证：APK 验签脚本输入边界回归（2026-12-02）
+
+- 静态检查新增两项用例：无效的期望指纹前缀必须非零退出并给出十六进制错误；缺失的 apksigner 输出文件必须非零退出。
+- 未运行 Bun 测试、shellcheck、Android 构建或 GitHub Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+- 限制：静态断言不证明不同版本 apksigner 的真实输出格式均兼容；仍需 CI 在受控模拟输出上验证，并由正式 tag 构建验证真实证书。
