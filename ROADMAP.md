@@ -669,3 +669,20 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 3. 父级委派失败原因结构化传播（5/3，中）：复用 runs/events 与 task id，只存类别和事件引用，不复制提示词、工具参数或输出。
 4. 不确定外部副作用的恢复确认（5/4，高）：缺少幂等键/回执时不自动重放。
 
+
+
+### 2026-12-03 Desktop workflow Node 24 迁移切片（本轮增量）
+
+| 候选项 | 价值 / 难度 | 安全风险 | 依赖与状态 |
+|---|---:|---|---|
+| 将 desktop workflow 的 checkout/setup-node/artifact actions 迁移到 Node 24 兼容版本 | 4 / 2 | 中；setup-node/cache 与多平台构建环境需 CI 复核，不改变项目 Node 版本或签名权限 | 复用 GitHub-hosted runners；无新增依赖；配置已提交，未运行 |
+
+**仓库事实：** 开放 Issue [#125](https://github.com/js2005happy/nyra/issues/125) 要求逐 workflow 迁移。当前开发分支 desktop.yml 有 checkout v4、setup-node v4、upload-artifact v4、download-artifact v4；mobile、node-binaries、node-ci 已迁移。release-facts.yml 与 release-sign.yml 仍各有 checkout v4，留待独立审查。
+
+**本轮改动：** desktop.yml 仅替换 checkout v5、setup-node v5、upload-artifact v6、download-artifact v7。保留 setup-node 的 node-version 20（这是构建使用的项目 Node 版本，不是 Action 自身运行时），保留 branch-scoped npm cache、Bun/Rust 构建、签名 secrets、artifact 名称及保留期。上传/下载端同步升级，无新增依赖。
+
+**近期事实：** GitHub 于 2026-09-23 宣布 Node 20 不再可用于 Actions runner，JavaScript Actions 改由 Node 24 运行，见 [GitHub Changelog](https://github.blog/changelog/2026-09-23-node-20-is-no-longer-available-in-github-actions/)。官方 setup-node 文档说明 v5 起 Action 自身迁移 Node 24，并提示高权限工作流可关闭不需要的自动缓存，见 [actions/setup-node](https://github.com/actions/setup-node)。社区 issue [react-ui-org/react-ui #784](https://github.com/react-ui-org/react-ui/issues/784)（2026-11-03）记录 checkout/setup-node/artifact 等旧版本在 CI 中触发弃用警告；属于外部维护者反馈，不是 Nyra 的 CI 故障。
+
+**工程推断：** 按 workflow 分批替换并保留项目 Node 版本与 Action runtime 的区别，可以降低迁移范围；desktop 多平台签名/构建仍需实际 CI 才能确认兼容。
+
+**下一步排序（价值/难度；风险）：** ① release-facts.yml 与 release-sign.yml 的 checkout v4 迁移（4/1，中，需确认权限与 tag/PR 触发语义）；② 全仓 action 引用审计及 Dependabot 更新策略评估（3/2，中，需避免无维护的自动大版本升级）；③ 核心 Agent 失败原因结构化传播（5/3，中，复用 runs/events，不能复制敏感正文）。
