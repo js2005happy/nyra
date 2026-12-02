@@ -92,6 +92,10 @@ skill_draft_created: ["draft_name", "run_id", "quality", "status"],
 skill_draft_approved: ["draft_name", "run_id"],
 skill_draft_rejected: ["draft_name", "run_id"],
 skill_archived: ["draft_name", "reason", "source"],
+// 十年清单第 8 项：验证门（哪个草稿、源运行、用什么方法验、查了几个工具）与
+// 每日入库上限（哪个草稿、上限几条、今天已入库几条）。
+skill_draft_verified: ["draft_name", "run_id", "method", "tools_checked"],
+skill_admit_capped: ["draft_name", "limit", "admitted_today"],
 // 缺口 7：事件触发进证据链——哪个触发器、什么事件、谁发的、进了哪个任务、
 // 什么模式、什么鉴权。event_id 过长时只记指纹（见 eventTriggers.ts 的 shortEventId），
 // 完整 id 在 ~/.nyra/event-deliveries.json。

@@ -302,7 +302,7 @@ nyra bot redlines <status|list|show|tighten|loosen|set>   Bot：业务动作硬�
 nyra reviewer <status|enable|disable|set-model|add-rule|remove-rule|list-rules|check>   独立审查层：敏感工具调用先过独立审查 agent（便宜模型、独立上下文），审查失败即拦截（详见 docs/reviewer.md）
 nyra judge <status|enable|disable|set-model|set-thresholds|check|verdicts>   意向验证 judge：敏感工具调用先打风险分（0-100 + 引用证据），高分拒绝、中段转人工；verdicts 查两层验证结论账本（启发式 + judge，详见 docs/tool-judge.md）
 nyra verifier <status|enable|disable|set-model|rework-on|rework-off|add-rule|remove-rule|list-rules|check>   验收者：并行产出合入前先过验收门（确定性检查 + 便宜模型复核），未通过打回重做（详见 docs/verifier.md）
-nyra skills <status|enable|disable|draft|drafts|show|approve|reject|archive|sweep>   技能自沉淀：成功任务自动起草技能草稿，人工批准后才安装，低质自动归档（详见 docs/skill-sedimentation.md）
+nyra skills <status|enable|disable|draft|drafts|show|verify|approve|reject|archive|sweep|search|layers>   技能自沉淀：成功任务自动起草技能草稿，验证 + 人工批准后才安装，低质自动归档，每天入库有上限（详见 docs/skill-sedimentation.md）
 nyra bughunt <install|status|scope|template|check>   授权漏洞挖掘技能包：范围卡 + 证伪验证 + 提交前七问 + 证据卫生，提交前核对（详见 docs/bughunt.md）
 nyra market <list|show|source|install|install-team|update|uninstall|installed|publish|template>   内置机器人市场：浏览、安装、更新、发布技能包、机器人配置与业务流程模板、一个 Markdown 装一整队（静态策展仓库 + 本地客户端，详见 docs/marketplace.md）
 nyra account <status|login|logout|list|revoke|link|suspend|reactivate>   用户账号登录：Google / GitHub / 邮箱 / SSO，账号身份 + 会话（详见 docs/accounts.md）
@@ -477,7 +477,7 @@ nyra bot redlines <status|list|show|tighten|loosen|set>   bot: business-action h
 nyra reviewer <status|enable|disable|set-model|add-rule|remove-rule|list-rules|check>   independent review layer: sensitive tool calls go through an independent reviewer agent first (cheap model, independent context); review failure blocks (see docs/reviewer.md)
 nyra judge <status|enable|disable|set-model|set-thresholds|check|verdicts>   intent-validation judge: sensitive tool calls get a risk score first (0-100 plus cited evidence); high scores are refused, middle scores go to a human; verdicts lists the two-layer verdict ledger (heuristic + judge, see docs/tool-judge.md)
 nyra verifier <status|enable|disable|set-model|rework-on|rework-off|add-rule|remove-rule|list-rules|check>   verifier: parallel output passes an acceptance gate before merging (deterministic checks + cheap-model review); failures are sent back for rework (see docs/verifier.md)
-nyra skills <status|enable|disable|draft|drafts|show|approve|reject|archive|sweep>   skill sedimentation: successful runs auto-draft skill drafts, installed only after your approval, low-quality ones auto-archived (see docs/skill-sedimentation.md)
+nyra skills <status|enable|disable|draft|drafts|show|verify|approve|reject|archive|sweep|search|layers>   skill sedimentation: successful runs auto-draft skill drafts, installed only after verification + your approval, low-quality ones auto-archived, daily admission cap (see docs/skill-sedimentation.md)
 nyra bughunt <install|status|scope|template|check>   authorized bug-hunting skill pack: scope card + falsification + pre-submit seven questions + evidence hygiene, pre-submit gate (see docs/bughunt.md)
 nyra market <list|show|source|install|install-team|update|uninstall|installed|publish|template>   built-in bot marketplace: browse, install, update and publish skill packs, bot configs and business process templates, install a whole team from one Markdown file (static curated repo + local client, see docs/marketplace.md)
 nyra account <status|login|logout|list|revoke|link|suspend|reactivate>   user account login: Google / GitHub / email / SSO, account identity + sessions (see docs/accounts.md)
@@ -3169,14 +3169,16 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
   }
 }
 
-// ---- 子命令：skills（缺口 11：技能自沉淀闭环） ----
-// 起草是确定性的（只从运行记录提取，不调模型）；安装永远要人批准；
-// 低质草稿出生即归档，已装技能长期没人用由 sweep 归档。手动 draft 不依赖
-// 自动沉淀开关（显式的人工动作）；自动起草只在开关开启时由 RunRecorder 收尾钩子触发。
+// ---- 子命令：skills（缺口 11：技能自沉淀闭环；十年清单第 8 项：验证门 + 每日上限 + 三层 + 检索复用） ----
+// 起草是确定性的（只从运行记录提取，不调模型）；安装要过两道门——先验证
+// （nyra skills verify：解析 + 做法非空 + 工具都在表里 + 源运行验证命令如果配了
+// 须通过），再人工批准，每天入库有上限；低质草稿出生即归档，已装技能长期没人用
+// 由 sweep 归档。手动 draft 不依赖自动沉淀开关（显式的人工动作）；自动起草只在
+// 开关开启时由 RunRecorder 收尾钩子触发。
 async function handleSkills(argv: string[], home: string): Promise<number> {
   const action = argv[0];
   if (!action) {
-    process.stdout.write("用法：nyra skills <status|enable|disable|draft|drafts|show|approve|reject|archive|sweep> [选项]\n");
+    process.stdout.write("用法：nyra skills <status|enable|disable|draft|drafts|show|verify|approve|reject|archive|sweep|search|layers> [选项]\n");
     return 2;
   }
   try {
@@ -3188,12 +3190,17 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
       const cfg = mod.skillSedimentationConfig(config);
       const drafts = mod.listDrafts(home);
       const pending = drafts.filter((d) => d.status === "pending").length;
+      const verifiedPending = drafts.filter((d) => d.status === "pending" && d.verified_at).length;
       const installed = drafts.filter((d) => d.status === "installed").length;
       const archived = drafts.filter((d) => d.status === "archived").length;
       const usage = loadSkillUsage(home);
+      const admittedToday = mod.admittedTodayCount(home);
+      const { loadSkills, canonicalSkillDirs, skillsByLayer } = await import("./skills.ts");
+      const grouped = skillsByLayer(loadSkills(canonicalSkillDirs(process.cwd(), home)));
       process.stdout.write(`技能自沉淀：${cfg.enabled ? "启用" : "禁用（默认关闭）"}\n`);
-      process.stdout.write(`起草门槛：每次运行至少 ${cfg.min_steps} 次工具调用；只让已验证的运行沉淀：${cfg.require_verified ? "是" : "否"}；长期不用归档：${cfg.auto_archive_days} 天\n`);
-      process.stdout.write(`草稿：待批准 ${pending} 个、已安装 ${installed} 个、已归档 ${archived} 个（共 ${drafts.length} 个）\n`);
+      process.stdout.write(`起草门槛：每次运行至少 ${cfg.min_steps} 次工具调用；只让已验证的运行沉淀：${cfg.require_verified ? "是" : "否"}；长期不用归档：${cfg.auto_archive_days} 天；每天入库上限：${cfg.max_admits_per_day} 个（今日已入库 ${admittedToday} 个）\n`);
+      process.stdout.write(`草稿：待批准 ${pending} 个（其中已验证 ${verifiedPending} 个）、已安装 ${installed} 个、已归档 ${archived} 个（共 ${drafts.length} 个）\n`);
+      process.stdout.write(`分层：原子能力 ${grouped.atomic.length} 个、组合流程 ${grouped.composite.length} 个、任务模式 ${grouped.pattern.length} 个\n`);
       process.stdout.write(`用量账本：${Object.keys(usage).length} 个技能有使用记录\n`);
       return 0;
     }
@@ -3237,10 +3244,19 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
       process.stdout.write(readFileSync(path, "utf-8"));
       return 0;
     }
+    if (action === "verify") {
+      const name = argv[1];
+      if (!name) { process.stderr.write("错误：用法：nyra skills verify <草稿名>\n"); return 2; }
+      const { TOOL_SCHEMAS } = await import("./tools.ts");
+      const knownTools = TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string);
+      const result = mod.verifyDraft(home, name, store, { knownTools });
+      process.stdout.write(`草稿 ${name} 验证通过（方法：${result.method}，查了 ${result.toolsChecked} 个工具${result.runVerified === true ? "，源运行验证通过" : "，源运行没配验证命令"}；再跑 nyra skills approve ${name} 批准安装）\n`);
+      return 0;
+    }
     if (action === "approve") {
       const name = argv[1];
       if (!name) { process.stderr.write("错误：用法：nyra skills approve <草稿名>\n"); return 2; }
-      const { installedPath } = mod.approveDraft(home, name, store);
+      const { installedPath } = mod.approveDraft(home, name, store, { config });
       process.stdout.write(`已批准并安装技能 ${name} 到 ${installedPath}（下次同类任务会自动匹配）\n`);
       return 0;
     }
@@ -3270,6 +3286,27 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
         process.stdout.write(`  ${dryRun ? "将归档" : "已归档"} ${a.name}：${a.reason}\n`);
       }
       if (dryRun) process.stdout.write("（演练，未实际归档；去掉 --dry-run 真正执行）\n");
+      return 0;
+    }
+    if (action === "search") {
+      const query = argv.slice(1).join(" ").trim();
+      if (!query) { process.stderr.write("错误：用法：nyra skills search <关键词/任务描述>\n"); return 2; }
+      const { loadSkills, canonicalSkillDirs, retrieveSkillsForTask, layerOf } = await import("./skills.ts");
+      const skills = loadSkills(canonicalSkillDirs(process.cwd(), home));
+      const hits = retrieveSkillsForTask(query, skills, loadSkillUsage(home), 5);
+      if (!hits.length) { process.stdout.write(`没有匹配“${query}”的技能\n`); return 0; }
+      for (const s of hits) process.stdout.write(`  ${s.name} [${layerOf(s)}] — ${s.description}\n`);
+      return 0;
+    }
+    if (action === "layers") {
+      const { loadSkills, canonicalSkillDirs, skillsByLayer } = await import("./skills.ts");
+      const skills = loadSkills(canonicalSkillDirs(process.cwd(), home));
+      const grouped = skillsByLayer(skills);
+      const labels = { atomic: "原子能力", composite: "组合流程", pattern: "任务模式" } as const;
+      for (const layer of ["atomic", "composite", "pattern"] as const) {
+        const names = grouped[layer].map((s) => s.name);
+        process.stdout.write(`${labels[layer]}（${names.length}）：${names.length ? names.join("、") : "无"}\n`);
+      }
       return 0;
     }
     process.stderr.write(`错误：未知子命令 skills ${action}\n`);

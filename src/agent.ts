@@ -26,8 +26,8 @@ import {
 import { TrifectaTracker } from "./lethalTrifecta.ts";
 import { RepeatGuard } from "./repeatGuard.ts";
 import { SessionRules } from "./approvalRules.ts";
-import { loadSkills, canonicalSkillDirs, matchSkills, matchSkillsByPaths, parseSkillText, renderSkill, skillIndex, skillRenderOptionsFor, type Skill } from "./skills.ts";
-import { recordSkillUse } from "./skillUsage.ts";
+import { loadSkills, canonicalSkillDirs, matchSkillsByPaths, parseSkillText, renderSkill, skillIndex, skillRenderOptionsFor, retrieveSkillsForTask, type Skill } from "./skills.ts";
+import { recordSkillUse, loadSkillUsage } from "./skillUsage.ts";
 import { pluginSkillDirs } from "./plugins.ts";
 import { loadMemorySummary, loadAgentsMd, newSessionId, saveSession, buildMemorySection } from "./memory.ts";
 import { buildSemanticFactsSection } from "./semanticFacts.ts";
@@ -1173,9 +1173,10 @@ export class Agent {
     return index;
   }
 
-  /** 调研报告第 2 项：技能渐进披露——全文注入的技能 = 关键词前 2 + 路径触发命中（去重，关键词优先）。 */
+  /** 调研报告第 2 项：技能渐进披露——全文注入的技能 = 检索复用前 2（关键词分 +
+   * 用量加成 + 分层 tiebreak）+ 路径触发命中（去重，检索优先）。 */
   private fullSkills(task: string, touchedPaths: string[]): Skill[] {
-    const full = matchSkills(task, this.skills, 2);
+    const full = retrieveSkillsForTask(task, this.skills, loadSkillUsage(this.home), 2);
     for (const s of matchSkillsByPaths(touchedPaths, this.skills)) {
       if (!full.some((x) => x.name === s.name)) full.push(s);
     }
@@ -2235,8 +2236,8 @@ export class Agent {
     const turnOffset = resume ? this.turn : 0;
     let attemptedAutoCompact = false;
     // 调研报告第 2 项：技能渐进披露——本轮已注入过的路径触发技能（去重用）。
-    // 关键词命中的技能已在 system prompt 全文段里，先记下来，路径触发不再重复注入。
-    const injectedPathSkills = new Set(matchSkills(task, this.skills, 2).map((s) => s.name));
+    // 检索复用命中的技能已在 system prompt 全文段里，先记下来，路径触发不再重复注入。
+    const injectedPathSkills = new Set(retrieveSkillsForTask(task, this.skills, loadSkillUsage(this.home), 2).map((s) => s.name));
     // 缺口 11：关键词命中的技能已注入 system prompt，记一次使用（sweep 靠它判断多久没人用）。
     for (const name of injectedPathSkills) this.noteSkillUsed(name);
     // 缺口 24：Act 阶段用便宜模型（配了 act_model 时）；首轮也是执行的一部分，

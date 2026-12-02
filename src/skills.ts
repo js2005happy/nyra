@@ -8,6 +8,11 @@ export interface Skill {
   description: string;
   when: string;
   keywords: string[];
+  // 十年清单第 8 项：技能分层（SkillPyramid 三层）——原子能力 atomic（读文件、
+  // 调 API）→ 组合流程 composite（发版、评测）→ 任务模式 pattern（Bot 上线）。
+  // frontmatter 的 layer: 行声明；没写的旧技能默认按 atomic 计（最小单位，
+  // 可被组合复用），人工可在文件里改。
+  layer?: SkillLayer;
   // 调研报告第 2 项：技能渐进披露（学 Claude Code + OpenHands）——paths 触发。
   // 可选：逗号分隔的 glob（如 `src/**/*.ts, docs/*.md`，写在 frontmatter 的 paths: 行）。
   // agent 触碰到匹配的文件时，该技能全文才被确定性注入；平时只占索引里约 100 字。
@@ -21,6 +26,17 @@ export interface Skill {
   model?: string;
   instructions: string;
   path: string;
+}
+
+export type SkillLayer = "atomic" | "composite" | "pattern";
+
+export const SKILL_LAYERS: readonly SkillLayer[] = ["atomic", "composite", "pattern"];
+
+const LAYER_RANK: Record<SkillLayer, number> = { atomic: 1, composite: 2, pattern: 3 };
+
+/** 技能所在层：声明了 layer 的按声明，没声明的旧技能默认按 atomic 计。 */
+export function layerOf(skill: Skill): SkillLayer {
+  return skill.layer ?? "atomic";
 }
 
 // 调研报告第 2 项：技能渐进披露（学 Claude Code + OpenHands）——30 行内的小 glob 匹配器，无新依赖。
@@ -73,7 +89,7 @@ export function parseSkillText(text: string, path: string): Skill {
       const key = line.slice(0, idx).trim();
       // 调研报告第 2 项：技能渐进披露——frontmatter 新增可选 paths 字段（逗号分隔的 glob）。
       // S3：新增 allowed-tools / allowed_tools（工具白名单）与 model（建议模型）。
-      if (["name", "description", "when", "keywords", "paths", "allowed-tools", "allowed_tools", "model"].includes(key)) {
+      if (["name", "description", "when", "keywords", "paths", "allowed-tools", "allowed_tools", "model", "layer"].includes(key)) {
         metadata[key] = line.slice(idx + 1).trim();
       }
     }
@@ -98,6 +114,12 @@ export function parseSkillText(text: string, path: string): Skill {
     .map((t) => t.trim().replace(/^\[/, "").replace(/\]$/, "").replace(/^["']|["']$/g, "").trim())
     .filter(Boolean);
   const model = (metadata.model ?? "").trim() || undefined;
+  // 十年清单第 8 项：layer 只认 atomic / composite / pattern 三个值，写错了
+  // 当没写（默认 atomic），不抛错——技能文件坏了才抛错，层写错了只降级。
+  const layerRaw = (metadata.layer ?? "").trim().toLowerCase();
+  const layer: SkillLayer | undefined = (SKILL_LAYERS as readonly string[]).includes(layerRaw)
+    ? (layerRaw as SkillLayer)
+    : undefined;
   const bodyLines = lines.slice(closingIndex + 1);
   let start = 0;
   let end = bodyLines.length;
@@ -112,6 +134,7 @@ export function parseSkillText(text: string, path: string): Skill {
     ...(paths.length ? { paths } : {}),
     ...(allowedTools.length ? { allowedTools } : {}),
     ...(model ? { model } : {}),
+    ...(layer ? { layer } : {}),
     instructions: bodyLines.slice(start, end).join("\n"),
     path,
   };
@@ -195,6 +218,84 @@ export function matchSkills(task: string, skills: Skill[], topN = 2): Skill[] {
   }
   scored.sort((a, b) => (b[0] - a[0]) || a[1].name.localeCompare(b[1].name));
   return scored.slice(0, topN).map(([, s]) => s);
+}
+
+// ---- 十年清单第 8 项：检索复用（Voyager 式技能库）----
+// 新任务开始前先检索技能库，有匹配的先用它。分数与 matchSkills 同款关键词分
+// （名字 +3、关键词 +1、描述词 +1），再加用量加成（用过 +1、用过 ≥10 次再 +1，
+// 上限 +2：越用越强，但不让老技能永远霸榜）；分数相同时按层 tiebreak，
+// 任务模式 pattern > 组合流程 composite > 原子能力 atomic（整任务匹配的优先），
+// 再按技能名排序。返回前 topN 个（默认 2，与提示词注入的上限一致）。
+export function scoreSkillForTask(task: string, skill: Skill, uses = 0): number {
+  if (!task) return 0;
+  const taskText = task.toLowerCase();
+  let score = 0;
+  for (const keyword of skill.keywords) {
+    if (keyword.toLowerCase() && taskText.includes(keyword.toLowerCase())) score += 1;
+  }
+  if (skill.name.toLowerCase() && taskText.includes(skill.name.toLowerCase())) score += 3;
+  if (skill.description.split(/\s+/).some((w) => w.length > 1 && taskText.includes(w.toLowerCase()))) score += 1;
+  // 用量加成只排已命中的技能：没命中关键词/名字/描述的技能不得分，不会因为
+  // 用过就匹配所有任务（否则一个常用技能会污染每一次检索）。
+  if (score === 0) return 0;
+  if (uses > 0) score += 1;
+  if (uses >= 10) score += 1;
+  return score;
+}
+
+export function retrieveSkillsForTask(
+  task: string,
+  skills: Skill[],
+  usage: Record<string, { uses: number }>,
+  topN = 2,
+): Skill[] {
+  if (!task || !skills.length || topN <= 0) return [];
+  const scored = skills
+    .map((s) => ({ skill: s, score: scoreSkillForTask(task, s, usage[s.name]?.uses ?? 0) }))
+    .filter((x) => x.score > 0);
+  scored.sort((a, b) =>
+    (b.score - a.score)
+    || (LAYER_RANK[layerOf(b.skill)] - LAYER_RANK[layerOf(a.skill)])
+    || a.skill.name.localeCompare(b.skill.name));
+  return scored.slice(0, topN).map((x) => x.skill);
+}
+
+/** 组合复用：新 skill 先找可复用的原子组合，不从零写。给定一次运行用过的工具名，
+ * 返回已装的原子层技能里关键词或名字能覆盖到这些工具的（按覆盖工具数排序）。 */
+export function findAtomicCover(toolNames: string[], skills: Skill[]): Skill[] {
+  if (!toolNames.length || !skills.length) return [];
+  const tools = new Set(toolNames.map((t) => t.toLowerCase()));
+  const scored: [number, Skill][] = [];
+  for (const skill of skills) {
+    if (layerOf(skill) !== "atomic") continue;
+    let cover = 0;
+    for (const kw of skill.keywords) if (tools.has(kw.toLowerCase())) cover++;
+    if (tools.has(skill.name.toLowerCase())) cover += 2;
+    if (cover > 0) scored.push([cover, skill]);
+  }
+  scored.sort((a, b) => (b[0] - a[0]) || a[1].name.localeCompare(b[1].name));
+  return scored.map(([, s]) => s);
+}
+
+/** 由原子技能拼组合技能的骨架：步骤就是按顺序调用这些原子技能，不从零写做法。 */
+export function composeSkillSkeleton(atoms: Skill[], name: string, task: string): string {
+  const lines = [
+    `# ${name}（组合技能骨架）`,
+    "",
+    `由以下原子技能组合而成（任务：${task}）：`,
+    "",
+    ...atoms.map((a, i) => `${i + 1}. 先用技能 ${a.name}：${a.description || "（见该技能全文）"}`),
+    "",
+    "组合说明：按上面顺序调用原子技能；某一步失败先看该原子技能的“何时使用”与注意事项，不要跳过步骤。",
+  ];
+  return lines.join("\n");
+}
+
+/** 按三层分组（未声明 layer 的按 atomic 计），供 --list-skills 与 nyra skills layers 展示。 */
+export function skillsByLayer(skills: Skill[]): Record<SkillLayer, Skill[]> {
+  const out: Record<SkillLayer, Skill[]> = { atomic: [], composite: [], pattern: [] };
+  for (const skill of skills) out[layerOf(skill)].push(skill);
+  return out;
 }
 
 // ---- S3：技能内联命令（学 Claude Code 的 !`cmd` 动态上下文注入）----
@@ -381,6 +482,9 @@ export function saveSkillFile(
   when: string,
   keywords: string[],
   instructions: string,
+  // 十年清单第 8 项：分层。save_skill 工具不传（创造模式生成的技能 frontmatter
+  // 不动，与 paths 的口径一致）；起草批准时传草稿文件里声明的层。
+  layer?: SkillLayer,
 ): string {
   const alphanumeric = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
   const allowed = new Set((alphanumeric + "_-").split(""));
@@ -395,6 +499,7 @@ export function saveSkillFile(
     `description: ${description}\n` +
     `when: ${when}\n` +
     `keywords: ${keywords.join(", ")}\n` +
+    (layer ? `layer: ${layer}\n` : "") +
     "---\n" +
     instructions;
   if (!content.endsWith("\n")) content += "\n";

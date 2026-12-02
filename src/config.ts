@@ -248,8 +248,10 @@ export const DEFAULT_CONFIG: Record<string, unknown> = {
   // （`nyra skills approve`），自动起草 ≠ 自动安装。min_steps 是起草门槛
   // （一次运行至少这么多次工具调用）；auto_archive_days 是已装技能多久没人用
   // 就归档（`nyra skills sweep` 用）；require_verified 为 true 时只有 verified
-  // 的运行才能沉淀。
-  skill_sedimentation: { enabled: false, min_steps: 3, auto_archive_days: 30, require_verified: false },
+  // 的运行才能沉淀。十年清单第 8 项：max_admits_per_day 是每天入库上限
+  // （批准安装数达到上限后当天不再批准）；入库另有验证门（`nyra skills verify`
+  // 先跑通一次），与人工批准是两道门。
+  skill_sedimentation: { enabled: false, min_steps: 3, auto_archive_days: 30, require_verified: false, max_admits_per_day: 5 },
 };
 
 export const VALID_MODES = ["readonly", "auto", "full", "creator"] as const;
