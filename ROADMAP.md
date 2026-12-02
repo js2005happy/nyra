@@ -1,3 +1,15 @@
+### 2026-12-03 GitHub Actions Node 24 迁移（mobile workflow 切片）
+
+| 候选项 | 价值 / 难度 | 安全风险 | 依赖与状态 |
+|---|---:|---|---|
+| 将 Android mobile workflow 的 checkout/setup-java/artifact actions 升至 Node 24 兼容版本 | 4 / 2 | 中；CI 工具链主版本变化可能影响 runner/产物处理，但不接触签名秘密 | 复用 GitHub-hosted runner；无新增依赖；mobile.yml 已提交，未运行 |
+
+**仓库事实：** 开放 Issue [#125](https://github.com/js2005happy/nyra/issues/125) 指出工作流仍有 Node 20 action 引用。本次只处理 `.github/workflows/mobile.yml`：checkout v5、setup-java v5、upload-artifact v6、download-artifact v7；上传与下载保持兼容代际配对。Java 21、签名/验签步骤、Secrets、权限、触发器和 APK 文件名未改。其他 workflow 的引用未纳入本次范围，Issue 不应标记完成。
+
+**近期外部事实：** GitHub 官方 `actions/setup-java` 文档说明 v5 将运行时升级到 Node 24，且 v1–v4 已弃用（检索于 2026-12-03）：https://github.com/actions/setup-java 。官方 `actions/setup-node` 文档也说明 v5 起采用 Node 24（检索于 2026-12-03）：https://github.com/actions/setup-node 。第三方迁移汇总记录 checkout v5、upload-artifact v6、download-artifact v7 为 Node 24 兼容下限（2026-11-03）：https://lesstep.com/github-actions/errors/node-20-deprecated/ 。本轮仅采用与当前 mobile workflow 对应的最低 Node 24 兼容主版本，避免顺带升级到更多破坏性变更。
+
+**工程推断：** 先分 workflow 小步迁移并保留产物契约，比一次性全仓升级更容易审查与回滚。后续按价值/风险排序：① 审计并迁移 node-binaries workflow（4/2，中）；② desktop/mobile 以外剩余 workflows（3/2，中）；③ 统一 SHA pin 策略评估（3/3，高，需维护自动更新机制）。CI 运行和验收仍待用户允许执行或由后续正常 CI 触发。
+
 ### 2026-12-03 重复工具序列可观测性（本轮代码增量）
 
 | 候选项 | 价值 / 难度 | 安全风险 | 依赖与状态 |
