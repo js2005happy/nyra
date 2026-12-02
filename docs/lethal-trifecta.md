@@ -105,7 +105,7 @@
 
 ## doctor 检查
 
-`nyra doctor` 第 2c 项“致命三元组”：静态画像 53 个内置工具各腿计数。
+`nyra doctor` 第 2c 项“致命三元组”：静态画像 54 个内置工具各腿计数。
 三项齐全 + 守卫开着 = 通过（写明已强制审批 + 默认只读）；三项齐全 + 守卫
 关了 = 失败，给修复；三项没齐全 = 通过（没有一条能偷数据的完整路径）。
 
@@ -128,7 +128,7 @@
 
 ## 测试
 
-`tests/node/test-lethal-trifecta.test.ts`（20 项）：静态画像（53 工具齐全、
+`tests/node/test-lethal-trifecta.test.ts`（20 项）：静态画像（54 工具齐全、
 受限集合 2/1/0 腿）、分类表与注册表双向同步、Tracker 逐腿记账与只发一次事件、
 结构化标记（标签往返解析、密级、伪造标签被中和）、`checkApproval` 强制
 （齐全 + full 模式 + 无 approveFn + 非交互 → 拒绝并记 `trifecta_blocked`；

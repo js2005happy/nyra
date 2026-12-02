@@ -30,6 +30,11 @@ nyra peer discover https://other.example.com --as pilot [--token <token>]
 对方的 well-known 端点要求出示 grant token 时，用 `--token` 带上
 （只用于这次拉取，不存）。
 
+群里想直接拉一台还没加过好友的机器人进来，不用先发现再邀请两步走：
+`nyra group session discover <会话> <地址>` 一步完成发现 + 邀请
+（验签名 + 记账 + 邀请进群；发现进群不等于加好友，圈准入在邀请那
+一步检查，详见 `docs/group-chat.md`“群聊会话”一节）。
+
 ## 名片签名：准入门槛（A2A v1.0 起）
 
 名片没签名、签名对不上、过期签名一律拒绝，不记入发现账本（伪造

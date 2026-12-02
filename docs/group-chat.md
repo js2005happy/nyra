@@ -104,6 +104,7 @@ nyra group session assign gs-xxxxxxxx @bot-a "写一份复盘"  # 指派
 nyra group session done gs-xxxxxxxx asg-xxxxxxxx       # 指派完成
 nyra group session presence gs-xxxxxxxx                # 机主与各 Bot 在不在线
 nyra group session invite gs-xxxxxxxx --card <URL|好友名> [--provider <服务商>] [--model <模型>]  # 名片邀请成员进会话
+nyra group session discover gs-xxxxxxxx <地址> [--provider <服务商>] [--model <模型>]  # 发现一张名片并一键邀请进群
 nyra group session end gs-xxxxxxxx                     # 结束会话
 ```
 
@@ -129,17 +130,29 @@ nyra group session end gs-xxxxxxxx                     # 结束会话
   `lastActiveAt`，同 5 分钟窗口；`nyra group session presence`
   一次看全。
 - 名片邀请：好友名走好友账本 + `fetchAgentCard` + `parseAgentCard`
-  复验，URL 直接取卡；拉黑的好友拒绝；邀请进来的成员只读、Key
-  为空走默认链，回复必过拦截器；新成员进群先自我介绍一条（描述
-  优先，没有描述就用 role）；名片上的 skills 记到成员身上，轮次
-  里按技能过滤该成员的可用工具（技能在本地技能索引里找到、且声明
-  了 allowed-tools 时才限，没技能或没声明时不限，与以前一致）；
-  邀请时可顺带给 `--provider` / `--model`；房间创建时只许 readonly Bot 的
-  规矩不变，会话不放宽执行型能力。
-- 模型工具（工具总数 48→51）：`group_session_create`（room 必填）、
+  复验（好友加好友时已验过签名，这里不再重复验），URL 走发现那道
+  门：拉对方 well-known 名片、验 A2A v1.0 签名（没签名、改过、过期
+  的名片一律拒绝）并记进发现账本；拉黑的好友拒绝；非默认圈的会话
+  只进该圈里的人（好友名按好友账本的名字查圈，URL 先按地址找名字，
+  找不到就是陌生人，陌生人进不了圈会话——先加好友、再引进圈、再邀
+  请进群）；邀请进来的成员只读、Key 为空走默认链，回复必过拦截器；
+  新成员进群先自我介绍一条（描述优先，没有描述就用 role）；名片上
+  的 skills 记到成员身上，轮次里按技能过滤该成员的可用工具（技能在
+  本地技能索引里找到、且声明了 allowed-tools 时才限，没技能或没声明
+  时不限，与以前一致）；邀请时可顺带给 `--provider` / `--model`；
+  房间创建时只许 readonly Bot 的规矩不变，会话不放宽执行型能力。
+- 群内名片发现与一键加好友：`nyra group session discover <会话>
+  <地址>` 一步完成发现 + 邀请——先查会话进行中与成员上限（拒绝时
+  不写发现账本），再走发现（验签名 + 记账），最后用发现时拉回的那
+  张已验过的卡片邀请进群，不二次抓取；发现进群不等于加好友（好友
+  账本不动，对方仍须另行批准好友请求），圈准入在邀请那一步检查。
+  模型里也有同款工具 `group_session_discover`（session/url 必填，
+  provider/model 可选）。
+- 模型工具（工具总数 53→54）：`group_session_create`（room 必填）、
   `group_session_send`（session/message 必填）、`group_session_assign`
-  （session/bot/task 必填）。模型工具不接 router（落到轮询），
-  CLI send 接了与 `group route` 同款的 Jev + 本地路由链。
+  （session/bot/task 必填）、`group_session_discover`（session/url
+  必填）。模型工具不接 router（落到轮询），CLI send 接了与
+  `group route` 同款的 Jev + 本地路由链。
 - 会话文件在 `~/.nyra/group-sessions/<gs-id>.json`（0600），7 类
   运行事件已注册（`group_session_created` / `group_session_ended` /
   `group_turn` / `group_assignment` / `group_member` / `group_approval` /
