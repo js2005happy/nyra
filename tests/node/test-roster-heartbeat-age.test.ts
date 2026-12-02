@@ -10,7 +10,6 @@ test("roster exposes heartbeat age without inventing a heartbeat", () => {
   try {
     registerSubagentRun(home, { runId: "run-without-beat" });
     registerSubagentRun(home, { runId: "run-with-beat" });
-    const beatAt = new Date();
     heartbeatSubagent(home, "run-with-beat", "正在检查源码");
     const now = new Date(Date.now() + 5_000);
     const rows = buildRoster(home, { now });
@@ -23,7 +22,6 @@ test("roster exposes heartbeat age without inventing a heartbeat", () => {
     expect(active!.heartbeatAgeMs!).toBeLessThanOrEqual(6_000);
     expect(formatRosterText(rows)).toContain("心跳未记录");
     expect(formatRosterText(rows)).toContain("心跳");
-    void beatAt;
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
