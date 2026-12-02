@@ -180,3 +180,13 @@ NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS=1 nyra "<task>"
 - 空数组或只有空白项时不过滤任何东西。
 - CLI 与网关两个入口都读同一份配置（`Agent` 的 `skillsDisabled`），不存在「命令行关了、
   网页没关」这种分叉。
+
+## 相关：市场与笔记库
+
+- 想从别人打磨好的技能里装一个：`nyra market` 是内置机器人市场（本地目录
+  或 git 仓库当市场源，三道门审查后安装，详见 `docs/marketplace.md`）；对话
+  里装技能包用模型工具 `skill_market_install`（只装技能包条目，机器人配置与
+  业务流程模板仍走 CLI）。
+- 想让 Nyra 读写你自己的笔记：`nyra notes` 是本地笔记库（Obsidian 双向兼容，
+  任意文件夹都可指为笔记库，不导入、不复制，详见 `docs/notes.md`）——与这里
+  的 `~/.nyra/skills/` 是两回事：技能是做法，笔记是你写的东西。
