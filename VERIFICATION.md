@@ -707,3 +707,13 @@ python3 -m nyra --list-sessions
 - 提交：release-facts workflow `bda5e01be5f32e5fb45b9dab59e541bc6fb11b16`；release-sign workflow `c06fd7026f4b2d7de42c16ec1b6667527c9a09bd`。文档提交在后续三笔记录。
 - 静态检查：修改前分别确认 3 与 1 处 checkout v4；修改后应为 0 处 v4、3 与 1 处 v5。未解析 YAML、未运行测试/类型检查/签名/构建/Actions。
 - CI 状态：待查询本轮最终 HEAD；空状态或无 workflow run 不代表通过。未合并 main、未发布、未修改账户或 Secrets。
+
+
+## 2026-12-03：最新分支基线与 Agent 可靠性移植阻塞审计
+
+- 开发分支：fix/security-write-guards-sse-resume；本轮最新提交读取为 7c6e8fcca66db887e343863c557dfd5f0ee135a0（browser-use no-autolaunch follow-up 文档提交）。
+- 五份核心文档均从该分支重新读取；核心源码复核包含 src/agent.ts、src/resume.ts、src/roster.ts。已确认分支已有心跳年龄、相同工具序列 streak、停止树快照和 maxTurns 失败传播；本轮不重复实现这些功能。
+- GitHub compare：开发分支相对 main diverged，ahead 209 / behind 92；merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。比较文件列表显示 Agent、Provider、resume、tools、gatewayClient 等均有差异。PR #132（protected writes / SSE continuity）仍开放草稿。
+- 最新 HEAD Combined Status 返回空状态列表；Push Workflow Runs 返回空列表。二者都不代表 CI 通过。
+- 本轮未发现一个已完成逐文件对照、可确认不会覆盖 main 新安全/取消语义的运行时代码切片。因此只提交研究与差异审计记录；运行时代码改动阻塞于 main-only 差异矩阵。
+- 仅静态读取和文本更新；未运行 YAML parser、测试、类型检查、构建、签名或真实模型调用；未安装软件、访问/修改用户账户、合并 main 或发布生产版本。状态：STATIC REVIEW ONLY / NOT VERIFIED。
