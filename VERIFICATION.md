@@ -571,7 +571,7 @@ python3 -m nyra --list-sessions
 ## 2026-12-02：当前 GitHub 基线与生产失败归因研究复核（STATIC REVIEW ONLY）
 
 - 规范仓库：js2005happy/nyra；开发分支：fix/security-write-guards-sse-resume。
-- GitHub compare：diverged，ahead 152 / behind 50；main HEAD d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df；merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。
+- GitHub compare：diverged，ahead 155 / behind 50；main HEAD d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df；merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。
 - PR #132 仍开放为 Draft，未合并。PR 正文中旧基线测试数字不能代表当前 HEAD。
 - 当前开发分支 Combined Status 返回空 statuses，PR-triggered Workflow Runs 返回空列表；CI 未确认，不能标记 PASS。
 - 已复核 README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md，以及 src/agent.ts、src/resume.ts、src/runs.ts、tests/node/test-agent.test.ts。最大轮数失败传播已有实现，但父级委派路径仍缺 verifier 调用次数、delegate_end 与子运行终态的组合断言；尚未安全确认可注入边界，因此本轮不改状态机、不伪造集成测试。
