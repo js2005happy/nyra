@@ -1,3 +1,10 @@
+## 未发布（2026-12-03，Node binaries workflow Node 24 迁移切片）
+
+- 将 `.github/workflows/node-binaries.yml` 的 `actions/checkout` v4→v5、`upload-artifact` v4→v6、`download-artifact` v4→v7；上传与 Windows/macOS 下载端成对升级。
+- 仅替换 action 主版本，不改变 Bun 版本、构建命令、二进制 smoke test、签名条件、Release 条件、权限、产物名称或保留期。
+- 对应 Issue [#125](https://github.com/js2005happy/nyra/issues/125)；本轮完成 Node binaries 工作流切片，不代表所有 workflow 已迁移。
+- 仅静态核对引用数量和旧版本残留；未运行 YAML parser、测试、构建或 Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
 ## 未发布（2026-12-03，Android CI actions Node 24 迁移切片）
 
 - 将 `.github/workflows/mobile.yml` 的 checkout v4→v5、setup-java v4→v5、upload-artifact v4→v6、download-artifact v4→v7；保持 Java 21、Gradle、APK 签名/验签、产物名、保留期、触发条件和权限不变。
