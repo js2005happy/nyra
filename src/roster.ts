@@ -31,6 +31,8 @@ export interface RosterRow {
   elapsedMs: number | null;
   /** Time since the last persisted heartbeat; null means no heartbeat was recorded. */
   heartbeatAgeMs: number | null;
+  /** Repeated tool-name checkpoints; not proof of a stall. */
+  sameToolPatternStreak: number;
   currentAction: string | null;
   stopRequested: boolean;
   parentRunId: string | null;
@@ -72,6 +74,7 @@ function rowFromRegistry(r: SubagentRun, nowMs: number): RosterRow {
   return {
     id: r.runId, runId: r.runId, agent: r.agent, kind: "subagent",
     status: r.status, stage, elapsedMs, heartbeatAgeMs,
+    sameToolPatternStreak: r.sameToolPatternStreak ?? 0,
     currentAction: r.lastStep ? r.lastStep.slice(0, 60) : null,
     stopRequested, parentRunId: r.parentRunId ?? null,
     kanbanTaskId: null, depth: 0,
@@ -91,7 +94,7 @@ function rowFromKanbanTask(t: KanbanTask, nowMs: number): RosterRow {
   });
   return {
     id: t.id, runId: t.runId, agent: t.agent ?? "nyra", kind: "delegate-task",
-    status: t.status, stage, elapsedMs, heartbeatAgeMs: null,
+    status: t.status, stage, elapsedMs, heartbeatAgeMs: null, sameToolPatternStreak: 0,
     currentAction: t.lastError ? t.lastError.slice(0, 60) : t.title.slice(0, 60),
     stopRequested: false, parentRunId: null, kanbanTaskId: t.id, depth: 0,
     delegateDepth: null,
@@ -148,8 +151,9 @@ export function formatRosterText(rows: RosterRow[]): string {
     const action = r.currentAction ? ` · ${r.currentAction}` : "";
     const stop = r.stopRequested ? " · 已请求停止" : "";
     const heartbeat = r.heartbeatAgeMs === null ? " · 心跳未记录" : ` · 心跳 ${formatDurationMs(r.heartbeatAgeMs)}前`;
+    const repeated = r.sameToolPatternStreak >= 2 ? ` · 相同工具序列连续 ${r.sameToolPatternStreak} 轮` : "";
     const task = r.kind === "delegate-task" ? "（任务板任务）" : "";
-    lines.push(`${indent}${r.id} [${stageDisplay(r.stage)}] ${r.agent} ${formatDurationMs(r.elapsedMs)}${heartbeat}${action}${stop}${task}`);
+    lines.push(`${indent}${r.id} [${stageDisplay(r.stage)}] ${r.agent} ${formatDurationMs(r.elapsedMs)}${heartbeat}${repeated}${action}${stop}${task}`);
   }
   return lines.join("\n");
 }

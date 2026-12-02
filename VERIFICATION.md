@@ -629,3 +629,14 @@ python3 -m nyra --list-sessions
 - 静态检查新增两项用例：无效的期望指纹前缀必须非零退出并给出十六进制错误；缺失的 apksigner 输出文件必须非零退出。
 - 未运行 Bun 测试、shellcheck、Android 构建或 GitHub Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
 - 限制：静态断言不证明不同版本 apksigner 的真实输出格式均兼容；仍需 CI 在受控模拟输出上验证，并由正式 tag 构建验证真实证书。
+
+
+## 2026-12-03 自动审查：子 Agent 重复工具序列诊断
+
+- 基线：开发分支 `fix/security-write-guards-sse-resume`，HEAD `a77ebbd461385434fffd9245a19f09c50a70dd7b`；main `b80df4e492cf356a50f8d797736b1d9d7bc58c96`。compare diverged，ahead 181 / behind 74，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。
+- 已复核五份核心文档及 src/resume.ts、src/roster.ts、src/agent.ts；PR #132 仍 open/draft、mergeable=false。HEAD status pending 但 statuses 为空，PR workflow runs 0 条，不能视为通过。
+- 代码增量：持久化连续相同工具名称序列计数；旧注册表缺字段时迁移；异常计数/模式备份并拒绝读取；花名册只读展示。新字段不包含工具参数、提示词、结果或密钥。
+- 新增测试源码覆盖同序列递增、序列变化重置和文本展示。未运行 Bun、TypeScript、lint、YAML 检查或 CI。
+- 外部证据：Agenta #6327（2026-08-27）、Agent Zero #1858（2026-08-28）、Reddit AI_Agents（2026-02-06）、*Babysitting AI Agents*（2026-10-26）。均为外部报告/研究，不代表 Nyra 故障率。
+- 限制：重复工具名称序列不等于没有进展；仅供人工观察，不触发停机、重试或自动恢复。未验证跨进程并发写入和多平台运行。
+- 未安装依赖、未访问/修改账户、未合并 main、未发布。状态：STATIC REVIEW ONLY / NOT VERIFIED。

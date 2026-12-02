@@ -49,6 +49,9 @@ export interface SubagentRun {
   status: SubagentStatus;
   stopReason: StopReason;
   lastStep: string | null;
+  /** Consecutive checkpoints with the same tool-name pattern; diagnostic only. */
+  lastToolPattern: string | null;
+  sameToolPatternStreak: number;
   lastHeartbeatAt: string | null;
   restarts: number;
   autoResume: boolean;
@@ -137,6 +140,16 @@ export function loadSubagentRegistry(home: string): SubagentRegistry {
       backupCorrupt(path);
       throw new ResumeError(`子 agent 注册表中的 generation 无效（${row.runId}），已备份并拒绝读取`);
     }
+    if (row.lastToolPattern === undefined) row.lastToolPattern = null;
+    if (row.sameToolPatternStreak === undefined) row.sameToolPatternStreak = 0;
+    else if (!Number.isSafeInteger(row.sameToolPatternStreak) || row.sameToolPatternStreak < 0 || row.sameToolPatternStreak > 1000) {
+      backupCorrupt(path);
+      throw new ResumeError(`子 agent 注册表中的 sameToolPatternStreak 无效（${row.runId}），已备份并拒绝读取`);
+    }
+    if (row.lastToolPattern !== null && (typeof row.lastToolPattern !== "string" || row.lastToolPattern.length > 300)) {
+      backupCorrupt(path);
+      throw new ResumeError(`子 agent 注册表中的 lastToolPattern 无效（${row.runId}），已备份并拒绝读取`);
+    }
     if (row.stopRequestedBy === undefined) row.stopRequestedBy = null;
     if (row.stopNote === undefined) row.stopNote = null;
     if (row.stoppedAt === undefined) row.stoppedAt = null;
@@ -189,7 +202,7 @@ export function registerSubagentRun(
     runId: opts.runId, agent: opts.agent ?? "nyra",
     sessionId: opts.sessionId ?? "", workdir: opts.workdir ?? process.cwd(),
     mode: opts.mode ?? "auto", status: "running", stopReason: "unknown",
-    lastStep: null, lastHeartbeatAt: null, restarts: 0,
+    lastStep: null, lastToolPattern: null, sameToolPatternStreak: 0, lastHeartbeatAt: null, restarts: 0;
     autoResume: opts.autoResume ?? false, unattended: opts.unattended ?? false,
     mandateId: opts.mandateId ?? null,
     parentRunId: opts.parentRunId ?? null,
@@ -223,7 +236,15 @@ export function heartbeatSubagent(home: string, runId: string, lastStep: string)
   if (row.status === "completed" || row.status === "failed" || row.status === "suspended" || row.status === "stopped") {
     throw new ResumeError(`子 agent 运行 ${runId} 已终态（${row.status}），不再接受心跳`);
   }
-  row.lastStep = String(lastStep).slice(0, 300);
+  const step = String(lastStep).slice(0, 300);
+  const match = step.match(/第\\s+\\d+\\s+轮：(.+)$/u);
+  const pattern = match?.[1]?.trim() ?? "";
+  // Same tool names can still make valid progress; this is diagnostic only.
+  if (pattern && pattern !== "无工具调用") {
+    if (row.lastToolPattern === pattern) row.sameToolPatternStreak = Math.min(1000, row.sameToolPatternStreak + 1);
+    else { row.lastToolPattern = pattern; row.sameToolPatternStreak = 1; }
+  } else { row.lastToolPattern = null; row.sameToolPatternStreak = 0; }
+  row.lastStep = step;
   row.lastHeartbeatAt = nowIso();
   row.updatedAt = nowIso();
   saveSubagentRegistry(home, registry);

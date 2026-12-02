@@ -1,3 +1,15 @@
+### 2026-12-03 重复工具序列可观测性（本轮代码增量）
+
+| 候选项 | 价值 / 难度 | 安全风险 | 依赖与状态 |
+|---|---:|---|---|
+| 统计子 Agent 连续相同的工具名称序列，并在只读花名册显示次数 | 4 / 2 | 中；重复调用可能是合法分页/轮询，禁止自动停机或重试 | 复用 lastStep/heartbeat 与 roster；无第三方依赖；源码和回归测试已提交，未运行 |
+
+**仓库事实：** `consumeSubagentCheckpoint()` 每轮工具调用后写 `lastStep` 与 `lastHeartbeatAt`；原 `lastStep` 带轮次号，无法直接判断连续轮次是否使用同一工具名称序列。本轮增加 `lastToolPattern` 与 `sameToolPatternStreak`，只提取工具名称，不保存参数、提示词、结果或密钥；旧注册表缺字段时迁移为 null/0，异常字段 fail-closed。
+
+**近期外部事实：** Agenta Issue [#6327](https://github.com/Agenta-AI/agenta/issues/6327)（2026-08-27）报告 Provider 重试耗尽后界面仍停在“Retrying”；Agent Zero Issue [#1858](https://github.com/agent0ai/agent-zero/issues/1858)（2026-08-28）报告 subordinate 卡在 Processing/Responding，父级等不到完成信号；Reddit [AI_Agents 长任务反馈](https://www.reddit.com/r/AI_Agents/comments/1qxvhsr/spent_3_days_waiting_for_an_ai_agent_to_build_a/)（2026-02-06）描述长任务没有可验证中间产物。*Babysitting AI Agents*（2026-10-26，163,487 条 Reddit 帖子、73 名用户访谈）归纳 23 类委派失败，并指出“仍运行但没有进展”值得研究，见 [论文](https://arxiv.org/abs/2610.34748)。
+
+**工程推断：** 相同工具名称序列是循环征兆，不是无进展证明；相同工具可处理不同参数/对象。因此只展示连续次数，不标记 stalled、不自动取消、不自动重试。下一步先关联结构化工具结果/失败原因，再评估阈值告警。
+
 ### 2026-12-02 Release 模板签名边界回归（本轮增量）
 
 | 增量 | 价值 / 难度 | 安全风险 | 依赖与状态 |
