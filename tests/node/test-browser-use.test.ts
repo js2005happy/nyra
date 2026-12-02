@@ -211,6 +211,65 @@ test("BrowserUseTest.test_ensure_edge_on_port_falls_through_to_next_port_and_lau
   expect(rec?.port).toBe(9223);
 });
 
+/** 假启动一次 ensureBrowser，返回 spawn 收到的启动参数（DISPLAY 与 headless 可控）。 */
+async function launchArgs(opts: { display?: string; headless?: boolean }): Promise<string[]> {
+  const home = mkdtempSync(join(tmpdir(), "nyra-browser-home-"));
+  const prevDisplay = process.env.DISPLAY;
+  if (opts.display === undefined) delete process.env.DISPLAY;
+  else process.env.DISPLAY = opts.display;
+  try {
+    const spawns: { cmd: string; args: string[] }[] = [];
+    const ensured = await ensureBrowser({
+      home,
+      browser: "chrome",
+      fetchImpl: versionFetch([9223], [9222]),
+      transport: new FakeTransport(),
+      portFreeImpl: async (p) => p === 9223,
+      discoveryDeps: {
+        platform: "linux",
+        pathExists: () => false,
+        which: (name) => (name === "google-chrome-stable" ? "/usr/bin/google-chrome-stable" : null),
+      },
+      spawnImpl: (cmd, args) => {
+        spawns.push({ cmd, args });
+        return { pid: 4242, unref: () => {} };
+      },
+      sleepMs: async () => {},
+      ...(opts.headless !== undefined ? { headless: opts.headless } : {}),
+    });
+    ensured.browser.close();
+    expect(spawns.length).toBe(1);
+    return spawns[0].args;
+  } finally {
+    if (prevDisplay === undefined) delete process.env.DISPLAY;
+    else process.env.DISPLAY = prevDisplay;
+  }
+}
+
+test("BrowserUseTest.test_ensure_headless_by_default_without_display_on_linux", async () => {
+  // 无显示器的 Linux 默认 headless：CI/服务器上带界面的 Chrome 起不来，/json 15 秒等不到。
+  const args = await launchArgs({});
+  expect(args).toContain("--headless=new");
+});
+
+test("BrowserUseTest.test_ensure_visible_when_display_set_on_linux", async () => {
+  // 有显示器时仍可见启动（桌面用户能看到浏览器窗口）。
+  const args = await launchArgs({ display: ":0" });
+  expect(args).not.toContain("--headless=new");
+});
+
+test("BrowserUseTest.test_ensure_explicit_headless_false_respected_without_display", async () => {
+  // 显式 headless=false 优先于默认（调用方明确要可见窗口时不强制 headless）。
+  const args = await launchArgs({ headless: false });
+  expect(args).not.toContain("--headless=new");
+});
+
+test("BrowserUseTest.test_ensure_explicit_headless_true_respected_with_display", async () => {
+  // 显式 headless=true 优先于默认（有显示器也按调用方要求走 headless）。
+  const args = await launchArgs({ display: ":0", headless: true });
+  expect(args).toContain("--headless=new");
+});
+
 test("BrowserUseTest.test_ensure_explicit_port_wrong_browser_errors", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra-browser-home-"));
   await expect(ensureBrowser({
