@@ -1131,3 +1131,11 @@ yra-wf-test-...` 里的 `\
 - 仅替换 Action 主版本；保留 Node 20 项目运行时、npm 缓存键、Rust/Bun 构建、签名 Secrets、安装包命名、Artifact 名称与 Release 附件行为。
 - 对应 Issue [#125](https://github.com/js2005happy/nyra/issues/125)；本轮仅处理 desktop workflow，不代表全仓迁移完成。
 - 静态核对引用和配对版本；未解析 YAML、未运行构建、测试或 Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
+
+## 未发布（2026-12-03，Release 工作流 Node 24 checkout 迁移）
+
+- 将 `.github/workflows/release-facts.yml` 的 3 处 `actions/checkout@v4` 与 `.github/workflows/release-sign.yml` 的 1 处 `actions/checkout@v4` 升级为 `actions/checkout@v5`。
+- 仅替换 checkout Action 主版本；保留 Release facts 的只读权限、定时/PR/push 触发条件与三平台沙箱检查；保留 release-sign 的 contents/id-token/attestations 权限、workflow_run/release/workflow_dispatch 触发条件、tag 校验、签名与 fail-closed 等待逻辑。
+- 对应开放 Issue [#125](https://github.com/js2005happy/nyra/issues/125)。本轮只完成两个剩余 Release workflow 的 checkout 迁移，不代表其他第三方 Action 或全仓运行时兼容性均已验证。
+- 静态检查确认两个文件的 checkout v4 引用均为 0，分别替换为 v5 共 3 处与 1 处；未运行 YAML 解析、测试、签名或 GitHub Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
