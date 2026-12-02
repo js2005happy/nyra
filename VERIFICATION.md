@@ -555,3 +555,14 @@ python3 -m nyra --list-sessions
 - main 已有 pass^3、Pareto 与 release gate 代码，但上述报告不是当前 HEAD 的 pass^3 全绿报告；真实模型 pass^3 发布门禁仍未由该报告满足。
 - 开发分支更新后 PR #132 head 为后续文档提交；与 main 仍 diverged，ahead 101 / behind 49。PR 仍 open/draft/mergeable=false。
 - 当前开发分支新 HEAD Combined Status 为空、Workflow Runs 为空；CI 未确认。未运行测试、类型检查或真实模型评测。状态：NOT RUN / NOT VERIFIED。
+
+
+## 2026-12-02 最新基线复核（本轮）
+
+- 规范仓库名由 GitHub 元数据确认：`js2005happy/nyra`；用户提供的 `js2005happy/angel` URL 解析至该仓库。
+- 开发分支 HEAD：`c28e129521d72663b17bffd24cd41f04b8654ad3`；main HEAD：`d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df`；compare：diverged，ahead 149 / behind 50，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。
+- PR #132 为 open/draft，head 与开发分支相同；未合并。
+- 已静态读取五份核心文档（main）及开发分支 ROADMAP、CHANGELOG、VERIFICATION；审阅开发分支 `src/agent.ts`、`src/resume.ts`、`src/runs.ts`、`tests/node/test-agent.test.ts` 的相关状态路径。
+- 开发分支 HEAD Combined Status 返回空数组；main 最近可见的成功 workflow 是 Release facts 定时任务，不是 Node CI。不得标记 CI 通过。
+- PR 正文提及的 4,599 pass / 1 skip / 0 fail 基于旧基线 `f3ee05d`，不是当前分支 head 的验证。
+- 仅静态读取和文档证据更新；未运行测试、类型检查、lint、安装软件、访问/修改用户账户、合并 main 或发布。状态：STATIC REVIEW ONLY / NOT VERIFIED。
