@@ -29,6 +29,8 @@ export interface RosterRow {
   status: string;
   stage: RunStageInfo;
   elapsedMs: number | null;
+  /** Time since the last persisted heartbeat; null means no heartbeat was recorded. */
+  heartbeatAgeMs: number | null;
   currentAction: string | null;
   stopRequested: boolean;
   parentRunId: string | null;
@@ -43,6 +45,8 @@ const TERMINAL_STATUSES = new Set(["completed", "failed", "stopped"]);
 function rowFromRegistry(r: SubagentRun, nowMs: number): RosterRow {
   const createdMs = Date.parse(r.createdAt);
   const elapsedMs = Number.isFinite(createdMs) ? Math.max(0, nowMs - createdMs) : null;
+  const heartbeatMs = r.lastHeartbeatAt ? Date.parse(r.lastHeartbeatAt) : Number.NaN;
+  const heartbeatAgeMs = Number.isFinite(heartbeatMs) ? Math.max(0, nowMs - heartbeatMs) : null;
   let stage: RunStageInfo;
   if (TERMINAL_STATUSES.has(r.status)) {
     const done = r.status === "completed" ? "跑完了" : r.status === "failed" ? "失败了" : "已停下";
@@ -67,7 +71,7 @@ function rowFromRegistry(r: SubagentRun, nowMs: number): RosterRow {
   }
   return {
     id: r.runId, runId: r.runId, agent: r.agent, kind: "subagent",
-    status: r.status, stage, elapsedMs,
+    status: r.status, stage, elapsedMs, heartbeatAgeMs,
     currentAction: r.lastStep ? r.lastStep.slice(0, 60) : null,
     stopRequested, parentRunId: r.parentRunId ?? null,
     kanbanTaskId: null, depth: 0,
@@ -87,7 +91,7 @@ function rowFromKanbanTask(t: KanbanTask, nowMs: number): RosterRow {
   });
   return {
     id: t.id, runId: t.runId, agent: t.agent ?? "nyra", kind: "delegate-task",
-    status: t.status, stage, elapsedMs,
+    status: t.status, stage, elapsedMs, heartbeatAgeMs: null,
     currentAction: t.lastError ? t.lastError.slice(0, 60) : t.title.slice(0, 60),
     stopRequested: false, parentRunId: null, kanbanTaskId: t.id, depth: 0,
     delegateDepth: null,
@@ -143,8 +147,9 @@ export function formatRosterText(rows: RosterRow[]): string {
     const indent = "  ".repeat(r.depth);
     const action = r.currentAction ? ` · ${r.currentAction}` : "";
     const stop = r.stopRequested ? " · 已请求停止" : "";
+    const heartbeat = r.heartbeatAgeMs === null ? " · 心跳未记录" : ` · 心跳 ${formatDurationMs(r.heartbeatAgeMs)}前`;
     const task = r.kind === "delegate-task" ? "（任务板任务）" : "";
-    lines.push(`${indent}${r.id} [${stageDisplay(r.stage)}] ${r.agent} ${formatDurationMs(r.elapsedMs)}${action}${stop}${task}`);
+    lines.push(`${indent}${r.id} [${stageDisplay(r.stage)}] ${r.agent} ${formatDurationMs(r.elapsedMs)}${heartbeat}${action}${stop}${task}`);
   }
   return lines.join("\n");
 }
