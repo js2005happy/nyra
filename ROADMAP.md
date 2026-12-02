@@ -487,4 +487,4 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 3. Provider 已开始流式输出后的 idle deadline（5/3，中高）：依赖逐 Provider reader 审查，必须区分首 token 慢、流中停滞、取消和网络错误。
 4. 外部副作用结果不确定时的人工恢复确认（5/4，高）：依赖工具回执与幂等证据，不自动重放非幂等操作。
 
-**本轮基线事实**：GitHub compare 显示 fix/security-write-guards-sse-resume 相对 main 为 diverged，ahead 152 / behind 50；main HEAD d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df，merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。开发分支 Combined Status 与 PR-triggered Workflow Runs 查询均为空；CI 状态未知，不是通过。PR #132 仍为开放草稿（未合并）。本轮没有运行测试、类型检查或 CI。
+**本轮基线事实**：GitHub compare 显示 fix/security-write-guards-sse-resume 相对 main 为 diverged，ahead 155 / behind 50；main HEAD d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df，merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。开发分支 Combined Status 与 PR-triggered Workflow Runs 查询均为空；CI 状态未知，不是通过。PR #132 仍为开放草稿（未合并）。本轮没有运行测试、类型检查或 CI。
