@@ -38,9 +38,9 @@ tracker.noteExternalAttempt("shell");
 return tracker;
 }
 
-test("LethalTrifectaTest.test_assess_full_54_tools", () => {
+test("LethalTrifectaTest.test_assess_full_60_tools", () => {
 const names = TOOL_SCHEMAS.map((s) => (s.function as { name: string}).name);
-expect(names.length).toBe(54);
+expect(names.length).toBe(60);
 const assessment = assessTrifecta(names);
 expect(assessment.complete).toBe(true);
 expect(assessment.verdict).toBe("full");
@@ -72,7 +72,8 @@ test("LethalTrifectaTest.test_tool_tables_sync_with_registry", () => {
 // 分类表与注册表必须同步走（加分类或显式列进这张本地白名单）。
 const LOCAL_ONLY_TOOLS = new Set([
 "write_file", "edit_file", "apply_patch",
-"computer_click", "computer_type", "computer_key",
+"computer_click", "computer_type", "computer_key", "computer_scroll",
+"computer_get_status", "computer_emergency_stop",
 "export_office", "memory_append", "usage", "render_component",
 "memory_forget", "save_skill", "plan",
 ]);
@@ -85,7 +86,7 @@ const registry = new Set(names);
 for (const name of [...assessTrifecta(names).legs.private_data,...assessTrifecta(names).legs.untrusted_content,...assessTrifecta(names).legs.external_comms]) {
 expect(registry.has(name)).toBe(true);
 }
-expect(LOCAL_ONLY_TOOLS.size).toBe(13);
+expect(LOCAL_ONLY_TOOLS.size).toBe(16);
 });
 
 test("LethalTrifectaTest.test_legs_for_tool_mcp_dynamic", () => {

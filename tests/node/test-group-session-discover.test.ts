@@ -273,7 +273,7 @@ test("GroupSessionDiscover.test_discover_cap_refuses_before_ledger", async () =>
 test("GroupSessionDiscover.test_tool_registered", () => {
   const names = TOOL_SCHEMAS.map((s) => (s.function as { name: string }).name);
   expect(names).toContain("group_session_discover");
-  expect(names.length).toBe(54);
+  expect(names.length).toBe(60);
 });
 
 // ---- CLI 冒烟：discover 只验用法（真发现要联网，CLI 没有假 fetch 注入） ----
