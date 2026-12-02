@@ -566,3 +566,14 @@ python3 -m nyra --list-sessions
 - 开发分支 HEAD Combined Status 返回空数组；main 最近可见的成功 workflow 是 Release facts 定时任务，不是 Node CI。不得标记 CI 通过。
 - PR 正文提及的 4,599 pass / 1 skip / 0 fail 基于旧基线 `f3ee05d`，不是当前分支 head 的验证。
 - 仅静态读取和文档证据更新；未运行测试、类型检查、lint、安装软件、访问/修改用户账户、合并 main 或发布。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
+
+## 2026-12-02：当前 GitHub 基线与生产失败归因研究复核（STATIC REVIEW ONLY）
+
+- 规范仓库：js2005happy/nyra；开发分支：fix/security-write-guards-sse-resume。
+- GitHub compare：diverged，ahead 152 / behind 50；main HEAD d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df；merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。
+- PR #132 仍开放为 Draft，未合并。PR 正文中旧基线测试数字不能代表当前 HEAD。
+- 当前开发分支 Combined Status 返回空 statuses，PR-triggered Workflow Runs 返回空列表；CI 未确认，不能标记 PASS。
+- 已复核 README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md，以及 src/agent.ts、src/resume.ts、src/runs.ts、tests/node/test-agent.test.ts。最大轮数失败传播已有实现，但父级委派路径仍缺 verifier 调用次数、delegate_end 与子运行终态的组合断言；尚未安全确认可注入边界，因此本轮不改状态机、不伪造集成测试。
+- 研究来源：Nylas H2 2026（调查 2026-08-26 至 2026-09-12，n=1,030，页面于 2026-12-02 检索）；TraceElephant（arXiv 2026-04-24）；REALM 2026 论文（2026-10，4,671 traces）；Kore.ai API 2026（2026-11-13，n=408）。来源链接与事实/推断区分已写入 ROADMAP。
+- 本轮仅做 GitHub 静态读取及文档变更；未运行测试、类型检查、lint、安装依赖、连接真实服务、访问或修改用户账户、合并 main 或发布。状态：NOT RUN / NOT VERIFIED。
