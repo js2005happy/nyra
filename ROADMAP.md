@@ -631,3 +631,20 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 4. 不确定外部副作用的恢复确认（5/4，高）：没有幂等键或明确回执时不得自动重放。
 
 **本轮决策：** 没有修改运行时代码。已存在的 RepeatGuard 覆盖了最直观的相同调用/相同结果场景；直接再加一套循环守卫会重复实现，贸然改为跨工具序列检测则缺少误报边界与可靠状态模型。下一步先审计同 session 异常清理路径，再决定是否有安全、局部的代码增量。
+
+
+### 2026-12-03：Node binaries workflow Node 24 迁移切片
+
+**仓库事实：** Issue [#125](https://github.com/js2005happy/nyra/issues/125) 仍 open，要求逐个迁移 workflow 中的 Node 20 action。开发分支 `mobile.yml` 已使用 checkout v5、setup-java v5、upload-artifact v6、download-artifact v7；但 `node-binaries.yml` 仍有 checkout v4、upload-artifact v4 与三个 download-artifact v4。该 workflow 的上传与两个跨平台验证/Release 下载端必须保持 artifact 名称和版本兼容。
+
+**本轮增量与静态核对：** 只升级 `node-binaries.yml`：checkout v5、upload-artifact v6、download-artifact v7。保留 `nyra-binaries` 名称、path、if-no-files-found、构建/签名/Release 步骤与权限。无新增依赖。官方 checkout v5 发布说明标明 Node 24 runtime 与 runner 最低版本；官方 GitHub Actions 迁移资料将 upload v6 / download v7 列为 Node 24 兼容最低主版本。
+
+**外部用户反馈（事实，2026-08-13）：** Hermes #85492 报告子 Agent 超时或异常后父会话收到错误，但 Agents 面板仍永久显示 running；该案例支持继续关注终态传播，但不证明 Nyra 有同样故障：https://github.com/NousResearch/hermes-agent/issues/85492 。
+
+**候选排序（价值/难度 1–5；风险指回归风险）：**
+1. 继续逐文件盘点 Node 24 action 旧引用并迁移下一条独立 workflow（4/2，中）：依赖逐文件确认 artifact 配对、缓存语义与权限。
+2. 子 Agent 失败原因向父级结构化传播审计（5/3，中）：复用 runs/events，不复制敏感正文；依据 Hermes #85492 与 OpenClaw #125356（2026-08-17）用户报告：https://github.com/openclaw/openclaw/issues/125356 。
+3. Provider streaming 首 token / idle deadline（5/4，中高）：先建立真实可取消 reader，不把总请求 timeout 当 idle timeout。
+
+**工程推断：** 多项目用户反馈反复出现“子 Agent 已结束但 UI/父任务仍显示 running”及失败原因丢失；应优先保证终态与错误分类一致，再增加更复杂的自动恢复。外部个案不代表 Nyra 故障率。
+
