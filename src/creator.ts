@@ -99,6 +99,8 @@ export const HIGH_PRIVILEGE_TOOLS = new Set([
   "computer_screenshot", "computer_click", "computer_type", "computer_key", "computer_windows",
   "computer_scroll", "computer_select_window", "computer_list_apps",
   "computer_get_status", "computer_run_task", "computer_emergency_stop",
+  // ChatClaw 序列第 3 件：市场装技能（第三方内容进本机）是高权限操作。
+  "skill_market_install",
 ]);
 
 export const KNOWN_TOOLS = new Set(

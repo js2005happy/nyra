@@ -32,6 +32,8 @@ export const TRIFECTA_LEG_NAMES: Record<TrifectaLeg, string> = {
 export const PRIVATE_DATA_TOOLS: ReadonlySet<string> = new Set([
   "read_file", "list_dir", "grep_search", "git_status",
   "memory_search", "session_search", "knowledge_search",
+  // 本地笔记库：搜与读读的是用户自己的笔记，同样是接触隐私数据。
+  "notes_search", "notes_read",
   "gmail_search", "gmail_read",
   "slack_channels", "slack_history",
   "shopify_products", "shopify_orders", "shopify_inventory",
@@ -65,6 +67,8 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   "multi_model_research",
   // 群内发现拉的是外部名片（对方可控内容），进上下文前同样要带不可信标记。
   "group_session_discover",
+  // 市场装技能：技能是第三方内容，装进来之后会被当成做法读进上下文。
+  "skill_market_install",
 ]);
 
 /**

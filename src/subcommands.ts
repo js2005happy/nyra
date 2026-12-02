@@ -16,7 +16,7 @@ export const SUBCOMMANDS: readonly string[] = [
   // 配置与开关
   "config", "features", "tools", "models", "reviewer", "judge", "verifier", "account", "cloud",
   // 记忆与复用
-  "recall", "memory", "soul", "style", "skills", "bughunt", "market",
+  "recall", "memory", "soul", "style", "skills", "bughunt", "market", "notes",
   // 后台与协作
   "ui", "gw", "schedule", "events", "task", "review", "hitl", "mail-inbox", "responsibility", "bot", "channels", "kanban", "subagent", "roster", "side-effects", "heartbeat", "fanout", "governance", "policy", "learn", "components", "optimize", "sso", "team", "goal", "trust", "workflow", "template", "script", "handover", "reconciler", "watch", "session", "group", "org", "thread", "automation", "cron", "invite",
   // 扩展与集成

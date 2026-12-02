@@ -12,6 +12,7 @@ import { basename, join, resolve, relative, dirname, sep, posix } from "node:pat
 import { appendMemory, searchMemoryEntries, formatMemorySearchResults, previewMemoryDelete, deleteMemoryEntries, listMemoryEntries, memoryOwnerForPath, MemoryDeleteError } from "./memory.ts";
 import { askApproval } from "./approvalUi.ts";
 import { saveSkillFile, loadSkills, readSkillBody, type Skill } from "./skills.ts";
+import { searchNotes, findNoteFile, writeNoteFile, resolveNoteWriteTarget, type NoteFile } from "./notes.ts";
 import { evaluate, parseRules, matchPathGlob, type RuleSet } from "./permissionRules.ts";
 import { RuleStore, SessionRules, suggestionFor, rejectionMessage, formatPrefix, type ApprovalDecision, type ApprovalRule } from "./approvalRules.ts";
 import { runSeatbelt, SeatbeltUnavailableError } from "./seatbelt.ts";
@@ -137,6 +138,8 @@ export const MUTATING_TOOLS = new Set([
   "computer_list_apps", "computer_get_status", "computer_run_task",
   "mcp", "memory_forget", "memory_delete", "gmail_send", "slack_send",
   "export_office", "media_ingest",
+  // ChatClaw 序列第 3 件：市场装技能（第三方内容进本机）与写笔记都是写操作。
+  "skill_market_install", "notes_write",
 ]);
 
 export const SESSION_FILE_TOOLS = new Set(["write_file", "edit_file", "plan", "memory_forget", "memory_delete", "export_office", "media_ingest"]);
@@ -736,6 +739,23 @@ export const TOOL_SCHEMAS: Record<string, unknown>[] = [
   schema("group_session_discover", "在群聊会话里发现一张别人的名片并一键邀请进群：拉对方 well-known 名片、验 A2A v1.0 签名（没签名、改过、过期的拒绝）、记进发现账本，再把对方以只读成员邀进会话（新成员进群先自我介绍）。返回成员 id 与发现记录。何时用：群里想拉一台还没加过好友的机器人进来、且你有对方地址时。何时不用：对方已经是好友时不要用它（用 group_session_assign 指派，或直接 invite 好友名）；会话不是进行中时不要用；对方名片没签名时发现不了，先让对方开签名。典型误用：把它当加好友用——发现进群不等于加好友，对方仍须另行批准好友请求；非默认圈的会话里拉陌生人会被圈准入拦住，先加好友再引进圈。",
     { session: { type: "string", description: "会话 id" }, url: { type: "string", description: "对方名片地址（http(s):// 开头）" }, provider: { type: "string", description: "邀请时顺带指定该成员的服务商（不给就走默认链）" }, model: { type: "string", description: "邀请时顺带指定该成员的模型（不给就走默认链）" } },
     ["session", "url"]),
+  // ChatClaw 序列第 3 件：技能市场模型工具——市场本身（源登记、浏览、安装、
+  // 更新、卸载、发布）早已在 `nyra market` 里，模型侧只补一个装技能包的入口，
+  // 复用同一套三道门与安装账本；机器人配置与业务流程模板仍走 CLI。
+  schema("skill_market_install", "从已登记的本地技能市场安装一个技能包：按条目 id 或技能名找条目（市场源须先用 nyra market source add 登记本地目录或 git 仓库），安装前过市场的三道门（清单校验 + 确定性规则扫描 + 独立审查，未开审查层时只走前两道并明说），再过一次人工审批才装进 ~/.nyra/skills/，装完进安装账本。只装技能包条目，机器人配置与业务流程模板仍走 nyra market install。何时用：用户说从市场装某个技能、且你知道条目 id 或技能名时。何时不用：市场源还没登记时不要用它（先 nyra market source add）；要装机器人或模板时不要用它；条目 id 与技能名都不知道时不要猜（先 nyra market list 看看）。典型误用：不经审批就装，或拿它装来路不明的远程地址（它只从已登记的市场源里找，不拉任意远程代码）。",
+    { entry: { type: "string", description: "条目 id 或技能名（nyra market list 里看得到）" } },
+    ["entry"]),
+  // ChatClaw 序列第 3 件：本地笔记库（Obsidian 双向兼容）——笔记就在用户
+  // 指定的文件夹里，搜与读都就地做，不复制进 Nyra 自己的库（与 nyra kb 不同）。
+  schema("notes_search", "在已挂接的本地笔记库里就地搜笔记：按关键词计分（标题命中 +3、标签 +2、正文 +1），返回最相关的几篇（库名、路径、标题、分数与命中摘录）。只读，不改任何文件；笔记就在用户指定的文件夹里，不复制进 Nyra 自己的库。何时用：要找用户笔记里写过的东西时。何时不用：要查长期记忆时不要用它（用 memory_search）；要查收进 kb 的外部文档时不要用它（用 knowledge_search）；还没挂任何笔记库时它不可用（先 nyra notes attach <文件夹>）。典型误用：不给关键词就搜，或指望它做向量检索（目前是关键词计分，没有向量通道）。",
+    { query: { type: "string", description: "搜索关键词（多个词用空格隔开）" }, library: { type: "string", description: "只搜某个笔记库（不给则搜全部已挂的库）" }, limit: { type: "integer", default: 10, description: "最多返回几篇（1–20，默认 10）" } },
+    ["query"]),
+  schema("notes_read", "按路径或标题读一篇本地笔记的全文（路径是库内相对路径，如 读书笔记/xxx.md；标题是笔记的一级标题或文件名）。只读，不改文件。何时用：已经知道笔记路径或标题、要读全文时。何时不用：还不知道是哪一篇时不要用它猜（先 notes_search）；要读的不是笔记、是工作区代码文件时不要用它（用 read_file）。典型误用：拿标题去读重名笔记（重名时它会报错列出候选，用路径指明是哪一篇）。",
+    { ref: { type: "string", description: "笔记路径（库内相对路径）或标题" }, library: { type: "string", description: "只在这个笔记库里找（不给则在全部已挂的库里找）" } },
+    ["ref"]),
+  schema("notes_write", "往本地笔记库里写一篇笔记：给标题就写进库根目录（标题转文件名，斜杠、冒号、星号等特殊字符会被换成 -），给路径就写库内指定位置（可带子目录）；append=true 时追加到已有文件末尾，不给则覆盖整篇。写操作，与 write_file 同级审批；只写进已挂接的笔记库，不写库外。何时用：用户明确让把一段内容记进笔记、或新建一篇笔记时。何时不用：用户没说记时不要主动写；目标不是笔记库时不要用它（用 write_file）；只想读时不要用它。典型误用：不经审批就写，或用标题写却指望它进子目录（标题只进库根目录，要进子目录给路径）。",
+    { title: { type: "string", description: "笔记标题（写进库根目录，标题即文件名；与 path 二选一）" }, path: { type: "string", description: "库内相对路径（如 读书笔记/xxx.md，可带子目录；与 title 二选一）" }, content: { type: "string", description: "要写入的笔记内容（Markdown）" }, library: { type: "string", description: "写进哪个笔记库（不给则用默认库，即第一个挂接的库）" }, append: { type: "boolean", default: false, description: "true = 追加到已有文件末尾，不给或 false = 覆盖整篇" } },
+    ["content"]),
 ];
 
 // ---- 工具依赖链（工具检索批，三-4：依赖链串行化） ----
@@ -3498,6 +3518,116 @@ async function toolGroupSessionDiscover(ctx: ToolContext, args: Record<string, u
   }
 }
 
+// ChatClaw 序列第 3 件：从已登记的市场装一个技能包。市场本身（源登记、浏览、
+// 安装、更新、卸载、发布）早已在 `nyra market` 里，这里只补模型侧入口，复用
+// 同一套三道门（prepareMarketplaceInstall）与安装（executeMarketplaceInstall，
+// 技能进 ~/.nyra/skills/ + 安装账本）。只装技能包条目；机器人与模板仍走 CLI。
+// marketplace.ts → creator.ts → tools.ts 成环，须动态 import（与
+// toolGroupSessionDiscover 同款做法，见文件头注释）。
+async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
+  const entry = typeof args.entry === "string" ? args.entry.trim() : "";
+  if (!entry) return "错误：须给 entry（条目 id 或技能名，nyra market list 里看得到）";
+  const home = ctx.home ?? resolveHome();
+  const { resolveMarketEntry, listMarketEntries, prepareMarketplaceInstall, executeMarketplaceInstall } = await import("./marketplace.ts");
+  let id = entry;
+  try {
+    if (!resolveMarketEntry(home, entry)) {
+      const byName = listMarketEntries(home).find((e) => e.entry.name === entry);
+      if (!byName) return `错误：市场里没有条目 ${entry}（先 nyra market list 看看）`;
+      id = byName.entry.id;
+    }
+  } catch (err: unknown) {
+    return `错误：${err instanceof Error ? err.message : String(err)}`;
+  }
+  let prepared;
+  try {
+    prepared = await prepareMarketplaceInstall(home, id, { config: loadConfig(home) });
+  } catch (err: unknown) {
+    return `错误：${err instanceof Error ? err.message : String(err)}`;
+  }
+  if (prepared.entry.kind !== "skill") {
+    const kindName = prepared.entry.kind === "bot" ? "机器人配置" : prepared.entry.kind === "template" ? "业务流程模板" : "连接器包";
+    return `错误：${prepared.entry.name} 是${kindName}，模型工具只装技能包；机器人与模板走 nyra market install`;
+  }
+  // 已装过的不覆盖：先拦在审批之前，批了又装不上等于白批一次。
+  if (existsSync(join(home, "skills", `${prepared.entry.name}.md`))) {
+    return `错误：技能 ${prepared.entry.name} 已安装在 skills/${prepared.entry.name}.md（覆盖请走 nyra market install --force，或先 nyra market uninstall ${prepared.entry.name}）`;
+  }
+  // 审批即确认：与 CLI 里 askConfirm 同级，装的是第三方内容，摘要里写清来源与版本。
+  const reviewNote = prepared.review.source === "skipped"
+    ? "审查层未开，只走了清单校验 + 确定性规则"
+    : `独立审查 ${prepared.review.decision}`;
+  const summary = `从市场安装技能 ${prepared.entry.name} v${prepared.entry.version}（来源 ${prepared.source.name}，Bot Ready ${prepared.botReady.score}/100，${reviewNote}）\n${prepared.plannedChanges.join("\n")}`;
+  await checkApproval(ctx, "skill_market_install", summary);
+  let result;
+  try {
+    result = executeMarketplaceInstall(home, prepared, {});
+  } catch (err: unknown) {
+    return `错误：${err instanceof Error ? err.message : String(err)}`;
+  }
+  return `已安装技能 ${result.installed.item_name} v${result.installed.version}：skills/${result.installed.item_name}.md（来源 ${result.installed.source}，Bot Ready ${result.installed.bot_ready}/100）${result.warnings?.length ? `\n提醒：${result.warnings.join("；")}` : ""}`;
+}
+
+// ChatClaw 序列第 3 件：本地笔记库模型工具——就地读写用户指定的文件夹，
+// 不复制进 Nyra 自己的库。搜与读只读；写先校验目标、再走审批、再写。
+async function toolNotesSearch(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  if (!query) return "错误：notes_search 须给 query（搜索关键词）";
+  const home = ctx.home ?? resolveHome();
+  const limitRaw = typeof args.limit === "number" ? args.limit : undefined;
+  try {
+    const hits = searchNotes(home, query, {
+      ...(typeof args.library === "string" && args.library.trim() ? { library: args.library.trim() } : {}),
+      ...(limitRaw !== undefined ? { limit: limitRaw } : {}),
+    });
+    if (!hits.length) return `没有命中 ${query} 的笔记`;
+    return hits.map((h) => `- [${h.library}] ${h.rel}（${h.title}，${h.score} 分）：${h.excerpt}`).join("\n");
+  } catch (err: unknown) {
+    return `错误：${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+async function toolNotesRead(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
+  const ref = typeof args.ref === "string" ? args.ref.trim() : "";
+  if (!ref) return "错误：notes_read 须给 ref（笔记路径或标题）";
+  const home = ctx.home ?? resolveHome();
+  try {
+    const file = findNoteFile(home, ref, typeof args.library === "string" && args.library.trim() ? args.library.trim() : undefined);
+    if (!file) return `错误：找不到笔记 ${ref}`;
+    return readFileSync(file.abs, "utf-8");
+  } catch (err: unknown) {
+    return `错误：${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+async function toolNotesWrite(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
+  const content = typeof args.content === "string" ? args.content : "";
+  if (!content.trim()) return "错误：notes_write 须给 content（要写入的笔记内容）";
+  const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
+  const path = typeof args.path === "string" && args.path.trim() ? args.path.trim() : undefined;
+  if (!title && !path) return "错误：notes_write 须给 title（标题）或 path（库内相对路径）之一";
+  if (title && path) return "错误：title 与 path 二选一，不要同时给";
+  const home = ctx.home ?? resolveHome();
+  const library = typeof args.library === "string" && args.library.trim() ? args.library.trim() : undefined;
+  const append = args.append === true;
+  // 先校验目标（库在不在、标题转不转得成文件名、路径越不越出库），再审批、再写。
+  let target;
+  try {
+    target = resolveNoteWriteTarget(home, { library, title, path });
+  } catch (err: unknown) {
+    return `错误：${err instanceof Error ? err.message : String(err)}`;
+  }
+  const rel = target.abs.slice(target.library.path.length + 1);
+  const preview = content.length > 120 ? `${content.slice(0, 120)}…` : content;
+  await checkApproval(ctx, "notes_write", `${append ? "追加到" : "写入"}笔记 [${target.library.name}] ${rel}：${preview}`);
+  try {
+    const { file, created } = writeNoteFile(home, { library, title, path, content, append });
+    return `${created ? "已新建" : append ? "已追加到" : "已覆盖"}笔记：[${file.library}] ${file.rel}（${file.title}）`;
+  } catch (err: unknown) {
+    return `错误：${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 async function toolMemoryForget(ctx: ToolContext, toolName: string, args: Record<string, unknown>): Promise<string> {
   const ids = Array.isArray(args.ids)
     ? (args.ids as unknown[]).map((v) => String(v)).filter(Boolean)
@@ -4481,6 +4611,10 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       case "group_session_send": return await toolGroupSessionSend(ctx, args);
       case "group_session_assign": return await toolGroupSessionAssign(ctx, args);
       case "group_session_discover": return await toolGroupSessionDiscover(ctx, args);
+      case "skill_market_install": return await toolSkillMarketInstall(ctx, args);
+      case "notes_search": return await toolNotesSearch(ctx, args);
+      case "notes_read": return await toolNotesRead(ctx, args);
+      case "notes_write": return await toolNotesWrite(ctx, args);
       case "memory_forget": case "memory_delete": return await toolMemoryForget(ctx, name, args);
       case "gmail_search": return await toolGmailSearch(ctx, String(args.query), typeof args.limit === "number" ? args.limit : undefined, typeof args.page_token === "string" ? args.page_token : undefined);
       case "gmail_read": return await toolGmailRead(ctx, String(args.id));
@@ -4585,6 +4719,8 @@ export const READONLY_TOOLS = new Set([
   "web_fetch", "web_search", "github_repo_read", "github_search", "read_skill", "memory_search", "knowledge_search", "session_search", "editor_context", "usage", "render_component",
   "poppy_discover", "poppy_identity_check", "poppy_permission_check",
   "lsp_diagnostics", "lsp_symbols",
+  // ChatClaw 序列第 3 件：搜笔记与读笔记只读（读的是用户自己的笔记，不改状态）。
+  "notes_search", "notes_read",
   // 缺口 16：describe_image 只读（不写文件、不改状态）；每次执行都是一次计费
   // 的视觉调用，失败重试只在报错时发生，成功不重复调用。
   "describe_image",
