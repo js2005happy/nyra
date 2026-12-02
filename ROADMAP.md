@@ -699,3 +699,21 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **工程推断：** 可靠性候选应聚焦“委派确实执行”和“终态与真实执行一致”，而非只增加轮询/重试。避免将外部案例当作 Nyra 故障统计。
 
 **下一步排序（价值/难度 1–5；风险）：** 1. 对照当前分支与 main 的 Provider/Agent 生命周期差异，先确定可安全基线（5/2，中；依赖明确分支差异）；2. 子 Agent 终态与真实工具活动的一致性集成审计（5/3，中；复用 runs/events，不存敏感正文）；3. Provider 首 token/idle deadline（5/4，中高；依赖真正可取消的 stream reader）；4. Release 正文 Issue #130 已有模板化下载表和签名说明，仍需实际 Release 附件核验后才能关闭（4/2，中）。
+
+
+### 2026-12-03 Agent 运行可验证性与监督负担（分支基线复核）
+
+| 候选项 | 价值 / 难度 | 安全风险 | 依赖与排序 |
+|---|---:|---|---|
+| main/开发分支 Agent 生命周期差异审计与最小移植边界 | 5 / 2 | 中高；跨分支移植可能覆盖取消、审批或状态机修复 | 当前最高优先级；先读 diff，不自动合并、不批量 cherry-pick |
+| 对“任务完成”增加可核验产物/事件一致性检查 | 5 / 3 | 中；不能把合法的无文件任务误判失败 | 复用 runs/events、工具调用记录；依赖明确任务验收契约 |
+| 子 Agent 失败原因与最后有效活动统一呈现 | 5 / 3 | 中；仅保留安全元数据，不记录提示词/工具正文/密钥 | 复用 roster、resume、run events；先核对 main 是否已有等价实现 |
+| Provider 首 token / 流式 idle deadline | 4 / 4 | 中高；错误取消可能中断长推理 | 当前分支 Provider 普通 JSON 路径读取完整 response body；先定位真实 stream reader，不在非流式接口上伪造 idle 功能 |
+
+**近期公开事实（检索日期 2026-12-03）：** Nylas《The State of Agentic AI: H2 2026》调查 1,030 名美国 AI 系统建设/采购/影响决策者，报告 54% 的组织在过去 90 天至少遇到一次 Agent 错误；58.8% 采用“读操作自动、写操作需审批”的中间信任模式。样本为企业决策者，不代表个人用户或 Nyra 用户，且调查相关性不证明某种审批策略直接造成更低错误率。来源：https://www.nylas.com/agentic-ai-report-h2-2026/ 。
+
+**近期研究事实：** *Babysitting AI Agents*（2026-10-26）使用 163,487 条 Reddit 帖子构建 23 类委派失败分类，并访谈 73 名 Agent 用户；研究指出“仍在运行但没有进展”是值得进一步研究的失败类型。来源：https://arxiv.org/abs/2610.34748 。*Dependable Long-Horizon LLM Agents*（2026-11-09）分析六个多 Agent 系统的 95 条失败轨迹，报告 72% 的失败运行在最终失败前已包含反证，但其中 88% 没有 Agent 对该证据采取行动。来源：https://arxiv.org/abs/2611.13254 。
+
+**工程推断：** 比新增更多工具更有价值的是将已记录的工具活动、任务验收条件和终态关联起来，让系统能指出“为什么认为完成”及“哪些证据尚缺”。不能只用心跳、重复工具序列或模型自述判定成功；这些信号可能出现在合法轮询、分页或长推理中。
+
+**当前仓库事实与阻塞：** 开发分支已有持久子 Agent 注册表、心跳年龄、相同工具序列计数、停止树快照、maxTurns 失败传播，以及 runs/events；这些能力不得重复实现。2026-12-03 的 compare 返回 diverged、ahead 209 / behind 92，merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。PR #132 仍为开放草稿，涉及 protected writes 与 SSE continuity。main 与开发分支存在 Agent、Provider、resume、tools 等核心差异；在逐文件审阅前，不安全地将新逻辑直接叠加到旧分支。下一轮先完成 main-only 差异矩阵，再选取不覆盖安全/取消语义的单一切片。
