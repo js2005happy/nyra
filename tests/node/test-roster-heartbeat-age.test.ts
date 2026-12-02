@@ -1,0 +1,30 @@
+import { test, expect } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildRoster, formatRosterText } from "../../src/roster.ts";
+import { heartbeatSubagent, registerSubagentRun } from "../../src/resume.ts";
+
+test("roster exposes heartbeat age without inventing a heartbeat", () => {
+  const home = mkdtempSync(join(tmpdir(), "nyra-roster-heartbeat-"));
+  try {
+    registerSubagentRun(home, { runId: "run-without-beat" });
+    registerSubagentRun(home, { runId: "run-with-beat" });
+    const beatAt = new Date();
+    heartbeatSubagent(home, "run-with-beat", "正在检查源码");
+    const now = new Date(Date.now() + 5_000);
+    const rows = buildRoster(home, { now });
+    const missing = rows.find((row) => row.id === "run-without-beat");
+    const active = rows.find((row) => row.id === "run-with-beat");
+
+    expect(missing?.heartbeatAgeMs).toBeNull();
+    expect(active?.heartbeatAgeMs).not.toBeNull();
+    expect(active!.heartbeatAgeMs!).toBeGreaterThanOrEqual(4_000);
+    expect(active!.heartbeatAgeMs!).toBeLessThanOrEqual(6_000);
+    expect(formatRosterText(rows)).toContain("心跳未记录");
+    expect(formatRosterText(rows)).toContain("心跳");
+    void beatAt;
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
