@@ -121,6 +121,11 @@ function isWithin(base: string, target: string): boolean {
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !rel.startsWith("/"));
 }
 
+/** 库内相对路径一律用 /：Windows 的 relative() 会给 \，模型输出、CLI 显示与 [[链接]] 匹配都要用 /。 */
+function toPosixRel(p: string): string {
+  return p.split(sep).join("/");
+}
+
 /** 递归列出库里全部 .md 笔记（跳过隐藏目录如 .obsidian / .git 与 node_modules）；按相对路径排好序。 */
 export function listNoteFiles(lib: NoteLibrary): NoteFile[] {
   const out: NoteFile[] = [];
@@ -137,7 +142,7 @@ export function listNoteFiles(lib: NoteLibrary): NoteFile[] {
         if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
         walk(abs);
       } else if (entry.isFile() && extname(entry.name).toLowerCase() === ".md") {
-        const rel = relative(lib.path, abs);
+        const rel = toPosixRel(relative(lib.path, abs));
         let title = "";
         try {
           title = noteTitle(readFileSync(abs, "utf-8"), basename(entry.name, extname(entry.name)));
@@ -334,7 +339,7 @@ export function findNoteFile(home: string, ref: string, libraryName?: string): N
       if (!isWithin(lib.path, abs)) continue;
       if (existsSync(abs) && statSync(abs).isFile()) {
         const title = noteTitle(readFileSync(abs, "utf-8"), basename(abs, extname(abs)));
-        return { library: lib.name, rel: relative(lib.path, abs), abs, title };
+        return { library: lib.name, rel: toPosixRel(relative(lib.path, abs)), abs, title };
       }
     }
     return null;
@@ -408,7 +413,7 @@ export function writeNoteFile(
     writeFileSync(abs, `${opts.content.trim()}\n`, { encoding: "utf-8", mode: 0o600 });
   }
   const title = noteTitle(readFileSync(abs, "utf-8"), basename(abs, ".md"));
-  return { file: { library: lib.name, rel: relative(lib.path, abs), abs, title }, created: !existed };
+  return { file: { library: lib.name, rel: toPosixRel(relative(lib.path, abs)), abs, title }, created: !existed };
 }
 
 /** 反向链接：全库扫描，找出所有 [[链接]] 指向这篇笔记的笔记。 */

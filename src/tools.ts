@@ -3617,7 +3617,7 @@ async function toolNotesWrite(ctx: ToolContext, args: Record<string, unknown>): 
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
-  const rel = target.abs.slice(target.library.path.length + 1);
+  const rel = target.abs.slice(target.library.path.length + 1).split(sep).join("/");
   const preview = content.length > 120 ? `${content.slice(0, 120)}…` : content;
   await checkApproval(ctx, "notes_write", `${append ? "追加到" : "写入"}笔记 [${target.library.name}] ${rel}：${preview}`);
   try {
