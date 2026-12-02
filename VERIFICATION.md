@@ -1,3 +1,10 @@
+## 未验证：Release 模板签名边界静态回归（2026-12-02）
+
+- 在 `tests/node/test-docs-facts.test.ts` 中补充对 Release 正文的精确文案断言：保留自动生成 release notes；APK、Sigstore 清单、Windows Authenticode、macOS ad-hoc/公证状态和 Node CLI 签名状态必须与模板现有声明一致。
+- 静态对照 `.github/workflows/node-binaries.yml` 与 `docs/SIGNING.md`；本增量不改工作流、不触碰 Secrets 或签名配置。
+- 未运行 Bun 测试、TypeScript 检查、YAML parser、GitHub Actions 或 Release 验签。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+- 限制：文本断言不能证明 YAML 可解析、链接目标在某次 Release 中确实存在，或签名材料实际有效；Issue #130 仍需 CI 与真实 Release 验收。
+
 ## 未验证：子 Agent maxTurns 耗尽状态传播（2026-12-02，本轮）
 
 - 静态核对 `Agent.runLoop`：每次运行重置 `lastMaxTurnsReached`，仅在 for 循环自然耗尽后置 true；正常回答、取消路径不会设置该标志。
