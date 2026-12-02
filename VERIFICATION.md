@@ -685,3 +685,5 @@ python3 -m nyra --list-sessions
 - CI：本轮未触发 CI；旧基线 commit 的 push / pull_request runs 查询为空，不能作为本轮提交的通过证据。当前提交的 CI 状态待 GitHub Actions 实际运行。
 - Issues / PR：Issue #125 仍 open；PR #132 仍 open/draft、未合并。不得将 Node 24 迁移描述为全仓完成。
 - 未做：不合并 main、不发布生产版本、不修改账户或 secrets。
+
+- 提交后复核：分支 compare 更新为 ahead 199 / behind 84（main 仍为 `9ce333a07622868fefbef2b97c091d627c72abc3`，merge base 不变）。最新三笔本轮提交依次为 workflow `d9742a12642abafd8fcb606831b25e4a2b6573a3`、ROADMAP `9ef4811a422978a5c98fc709fde0009a661ae6e8`、CHANGELOG `3570b01debf97f9df1744c1b010da8cc21d526a7`；本文件随后提交。复读确认 node-ci.yml 恰有 2 个 checkout v5、0 个 checkout v4，三份文档记录存在。针对本轮文档最终 HEAD 的 Combined Status、push runs、pull_request runs 均为空；CI 状态 UNKNOWN。
