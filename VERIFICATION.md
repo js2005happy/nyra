@@ -1,3 +1,12 @@
+## 未验证：Android mobile workflow Node 24 action 迁移（2026-12-03）
+
+- 基线：`fix/security-write-guards-sse-resume`；修改前从该分支读取 `.github/workflows/mobile.yml`，确认 checkout/setup-java/upload-artifact/download-artifact 均为 v4。
+- 本次只替换 action 主版本：checkout v5、setup-java v5、upload-artifact v6、download-artifact v7。上传与下载动作成对迁移；Java 21、Gradle 命令、APK 签名与证书校验脚本、产物名称、保留期、workflow_dispatch/tag 触发器及 permissions 未改。
+- 官方依据：actions/setup-java 官方文档说明 v5 使用 Node 24；GitHub action 文档与迁移资料确认 checkout v5、upload-artifact v6、download-artifact v7 为 Node 24 兼容版本。来源链接已记入 ROADMAP。
+- 提交：`510d9e42f7473837a06cddf4583c3798ad0440b6`。
+- 未运行 YAML parser、Bun 测试、Gradle/Android 构建、shellcheck 或 GitHub Actions；没有检查真实 runner 行为。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+- 范围限制：仓库 Issue #125 涉及多个 workflow；本次只完成 mobile.yml 切片，其他 workflow 的旧 action 引用仍未处理，Issue 仍 open。未修改 main、未合并 PR、未发布。
+
 ## 未验证：子 Agent 心跳年龄可观测性（2026-12-02，本轮）
 
 - 静态审阅 `src/resume.ts`：SubagentRun 已持久化 `lastHeartbeatAt`；`heartbeatSubagent()` 在检查点更新该时间。`src/roster.ts` 原先只显示从 createdAt 计算的总耗时与 lastStep，没有显示心跳年龄。
