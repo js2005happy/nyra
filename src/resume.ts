@@ -202,7 +202,7 @@ export function registerSubagentRun(
     runId: opts.runId, agent: opts.agent ?? "nyra",
     sessionId: opts.sessionId ?? "", workdir: opts.workdir ?? process.cwd(),
     mode: opts.mode ?? "auto", status: "running", stopReason: "unknown",
-    lastStep: null, lastToolPattern: null, sameToolPatternStreak: 0, lastHeartbeatAt: null, restarts: 0;
+    lastStep: null, lastToolPattern: null, sameToolPatternStreak: 0, lastHeartbeatAt: null, restarts: 0,
     autoResume: opts.autoResume ?? false, unattended: opts.unattended ?? false,
     mandateId: opts.mandateId ?? null,
     parentRunId: opts.parentRunId ?? null,
@@ -237,7 +237,7 @@ export function heartbeatSubagent(home: string, runId: string, lastStep: string)
     throw new ResumeError(`子 agent 运行 ${runId} 已终态（${row.status}），不再接受心跳`);
   }
   const step = String(lastStep).slice(0, 300);
-  const match = step.match(/第\\s+\\d+\\s+轮：(.+)$/u);
+  const match = step.match(/第\s+\d+\s+轮：(.+)$/u);
   const pattern = match?.[1]?.trim() ?? "";
   // Same tool names can still make valid progress; this is diagnostic only.
   if (pattern && pattern !== "无工具调用") {

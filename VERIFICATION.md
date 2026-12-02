@@ -640,3 +640,5 @@ python3 -m nyra --list-sessions
 - 外部证据：Agenta #6327（2026-08-27）、Agent Zero #1858（2026-08-28）、Reddit AI_Agents（2026-02-06）、*Babysitting AI Agents*（2026-10-26）。均为外部报告/研究，不代表 Nyra 故障率。
 - 限制：重复工具名称序列不等于没有进展；仅供人工观察，不触发停机、重试或自动恢复。未验证跨进程并发写入和多平台运行。
 - 未安装依赖、未访问/修改账户、未合并 main、未发布。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
+- 静态复读发现首个实现提交中的正则转义与对象属性分隔符问题；已在后续修正提交中修复。修正仍未经过 TypeScript/Bun 执行验证。
