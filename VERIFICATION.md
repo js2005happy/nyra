@@ -1,3 +1,9 @@
+## 未验证：子 Agent maxTurns 耗尽状态传播（2026-12-02，本轮）
+
+- 静态核对 `Agent.runLoop`：每次运行重置 `lastMaxTurnsReached`，仅在 for 循环自然耗尽后置 true；正常回答、取消路径不会设置该标志。
+- 静态核对 `delegateDetailed`：主执行与 schema 纠正调用后均检查该标志；命中时抛出 `AgentError`，由既有失败路径清理 worktree/外来分支、写 failed 终态并发出 `delegate_end ok=false`，不会进入 verifier 或 completed。
+- 新增 `tests/node/test-agent.test.ts` 单轮耗尽用例。未运行 Bun 测试、TypeScript 检查或 CI；状态 STATIC REVIEW ONLY / NOT VERIFIED。
+
 ## 未验证：英文 README 功能/状态/隐私同步（2026-12-02）
 
 - 对照开发分支 `README.md` 的功能、平台状态和隐私章节，更新 `README.en.md`。
