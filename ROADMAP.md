@@ -488,3 +488,25 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 4. 外部副作用结果不确定时的人工恢复确认（5/4，高）：依赖工具回执与幂等证据，不自动重放非幂等操作。
 
 **本轮基线事实**：GitHub compare 显示 fix/security-write-guards-sse-resume 相对 main 为 diverged，ahead 155 / behind 50；main HEAD d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df，merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。开发分支 Combined Status 与 PR-triggered Workflow Runs 查询均为空；CI 状态未知，不是通过。PR #132 仍为开放草稿（未合并）。本轮没有运行测试、类型检查或 CI。
+
+
+### 2026-12-02：运行生命周期与失败归因调研（自动审查）
+
+**最新基线（GitHub compare 实时结果）：** `fix/security-write-guards-sse-resume` 相对 `main` 为 diverged，ahead 157 / behind 50；共同基线 `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。本分支文件内容可读取，但本轮连接器未提供分支 HEAD SHA；因此没有把旧提交 SHA 当作当前 head，也没有向分支写入运行时代码。
+
+**外部事实（截至 2026-12-02 检索）：**
+- OpenClaw #101863（2026-07-07）汇总约 160 个 run-lifecycle 报告，集中在无界 hang、进程死亡无用户可见终态、队列消息滞留等问题：https://github.com/openclaw/openclaw/issues/101863
+- Pi #8331（2026-08-18）报告 SSE 连接仍开着但不再发事件，四个会话冻结 25–109 分钟：https://github.com/earendil-works/pi/issues/8331
+- Hermes #128705（2026-09-30）报告子 Agent 连续 stale-kill 重试未向父 Agent 传播，heartbeat 把重试误判为进展：https://github.com/NousResearch/hermes-agent/issues/128705
+- AgentRx（2026-02-02）发布 115 条失败轨迹基准，并研究从执行轨迹定位关键失败步骤：https://arxiv.org/abs/2602.02475
+- SIRCA（2026-11-28）研究利用负面用户反馈作为归因锚点，定位轨迹中的错误来源：https://arxiv.org/abs/2611.38588
+
+**工程推断：** 高频且影响信任的痛点不是“没有更多状态面板”，而是运行无界等待、子任务失败原因丢失，以及用户无法区分慢任务与停滞任务。Nyra 已有 runs/events、子 Agent 生命周期、取消和 generation 防迟到写回；不应再造第二套账本或简单心跳。
+
+**候选排序（价值/难度 1–5；风险为回归/安全风险）：**
+1. 父级委派失败集成回归（5/2，中）：复用 FakeProvider、既有事件回调与 verifier 注入点；必须断言 verifier 不调用、delegate_end=false、子运行非 completed。当前已有 maxTurns 单体测试，但尚未确认集成断言覆盖。
+2. Provider 流式读取 idle deadline（5/3，中高）：先区分首 token 慢、已开始流后停滞、网络错误和用户取消；禁止把 heartbeat/空 chunk 算作字节进展。依赖逐 Provider reader 审阅。
+3. 子 Agent 失败原因结构化传播（5/3，中）：复用 runs/events，向父级传递 failure category 与 evidence reference；不得复制密钥、完整工具参数或敏感正文。
+4. 不确定外部副作用的恢复确认（5/4，高）：依赖工具回执/幂等证据；无证据时不自动重放非幂等操作。
+
+**本轮决定：** 不修改运行时代码。虽然源码与测试可读，但当前 PR #132 分支仍与 main 分叉且落后 50 个提交，连接器未暴露最新 branch HEAD SHA，无法安全地以已知父提交构造源码提交。继续写入运行时可能基于过时 head。此限制不影响上述研究记录；下一轮先取得可验证 head/ref 与测试注入边界，再实现第 1 项。
