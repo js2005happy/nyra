@@ -577,3 +577,13 @@ python3 -m nyra --list-sessions
 - 已复核 README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md，以及 src/agent.ts、src/resume.ts、src/runs.ts、tests/node/test-agent.test.ts。最大轮数失败传播已有实现，但父级委派路径仍缺 verifier 调用次数、delegate_end 与子运行终态的组合断言；尚未安全确认可注入边界，因此本轮不改状态机、不伪造集成测试。
 - 研究来源：Nylas H2 2026（调查 2026-08-26 至 2026-09-12，n=1,030，页面于 2026-12-02 检索）；TraceElephant（arXiv 2026-04-24）；REALM 2026 论文（2026-10，4,671 traces）；Kore.ai API 2026（2026-11-13，n=408）。来源链接与事实/推断区分已写入 ROADMAP。
 - 本轮仅做 GitHub 静态读取及文档变更；未运行测试、类型检查、lint、安装依赖、连接真实服务、访问或修改用户账户、合并 main 或发布。状态：NOT RUN / NOT VERIFIED。
+
+
+## 2026-12-02 自动审查：运行生命周期与失败归因
+
+- 静态读取：README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md、src/agent.ts、src/resume.ts、src/runs.ts、tests/node/test-agent.test.ts。
+- GitHub compare：`fix/security-write-guards-sse-resume` vs `main` = diverged，ahead 157 / behind 50；merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。
+- 已核对开放 PR/Issues；PR #132 仍是需要单独审阅的长分支，不能将旧 PR 描述中的测试数字当作当前 CI。
+- CI：本轮未能取得最新开发分支 HEAD SHA，故未对旧 SHA 的 status 做替代判断；当前 head CI 状态为 **UNKNOWN**，不是 PASS。
+- 未运行测试、类型检查、YAML 检查；未安装依赖；未合并 main、未发布。
+- 未提交运行时代码：父级 verifier/delegate_end 集成断言的注入边界仍需进一步审查，且缺少可验证的当前 branch HEAD SHA，避免基于过期父提交更新 ref。
