@@ -642,3 +642,15 @@ python3 -m nyra --list-sessions
 - 未安装依赖、未访问/修改账户、未合并 main、未发布。状态：STATIC REVIEW ONLY / NOT VERIFIED。
 
 - 静态复读发现首个实现提交中的正则转义与对象属性分隔符问题；已在后续修正提交中修复。修正仍未经过 TypeScript/Bun 执行验证。
+
+
+## 2026-12-03 自动审查：结果感知循环检测复核（STATIC REVIEW ONLY）
+
+- 规范仓库：`js2005happy/nyra`（GitHub 对用户提供的 /angel URL 返回同一仓库 ID 1459058697）；开发分支：`fix/security-write-guards-sse-resume`。
+- 开发分支 HEAD：`399a039c1164ca5ac749c456fc16e589ea04e20c`；main HEAD：`b80df4e492cf356a50f8d797736b1d9d7bc58c96`；compare diverged，ahead 183 / behind 74，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。
+- 已读取 README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md，以及 src/roster.ts、src/resume.ts、src/tools.ts、src/agent.ts、src/repeatGuard.ts 与 roster 回归测试源码。
+- 已核对开放 PR/Issues；PR #132 open/draft，mergeable=false。HEAD Combined Status 为空；push 与 pull_request Workflow Runs 均为空。CI = UNKNOWN，不是 PASS。
+- 已有能力：RepeatGuard 已基于工具名、规范化参数和结果摘要做重复调用诊断；失败重复阈值为 3，成功同答案提醒阈值为 3、停止阈值为 10。未再实现重复功能。
+- 本轮未修改运行时代码：交替工具循环与会话异常清理是否存在可安全修复的具体缺陷，尚未完成调用生命周期审计；避免在缺少误报边界时叠加第二套守卫。
+- 外部证据：LangChain #36139（2026-03-21 评论）、ZeroClaw #2152（2026-02-28）、Hermes #85125（2026-08-13）、Microsoft Agent Framework #9677（2026-10-25 创建、2026-11-12 更新）。这些是外部项目的报告/讨论，不代表 Nyra 故障率。
+- 未运行 Bun 测试、TypeScript、lint、YAML 检查或 CI；未安装软件、未访问/修改用户账户、未合并 main、未发布生产版本。状态：STATIC REVIEW ONLY / NOT VERIFIED。
