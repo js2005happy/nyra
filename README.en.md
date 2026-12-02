@@ -65,6 +65,36 @@ Then run `nyra setup`. The scripts verify each download against the release `SHA
 
 Full guide: [GUIDE.en.md](GUIDE.en.md) (Chinese: [README.md](README.md), [GUIDE.md](GUIDE.md)). Install details: [installers](docs/installers.en.md) · [macOS](docs/macos-install.en.md) · [Windows](docs/windows-install.en.md). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md) · Security: [SECURITY.md](SECURITY.md).
 
+## Features
+
+- **Approval before sensitive actions.** File writes and shell commands show an approval card describing the proposed action and project scope. The default asks before each step; approval modes can be changed deliberately. In non-interactive runs, actions that require approval are refused rather than silently authorized.
+- **Reviewable work.** The side panel separates changes, plans, evidence, terminal output and usage. Checkpoints support undoing the previous round.
+- **Read-only planning.** `nyra --plan` limits planning to reading files and listing directories, then writes a plan. Execution requires approval of that exact plan's SHA-256; approving a plan does not grant broader tool permissions.
+- **Local sessions and memory.** Sessions, project memory and credentials are stored on the local machine. Optional semantic-memory extraction is off by default; extracted facts remain candidates until the user reviews them.
+- **Scheduled tasks.** Tasks can be scheduled from the CLI or UI. Results go to a review queue rather than being silently treated as approved work.
+- **Phone pairing.** An Android app or mobile browser can pair with the computer to view work, send tasks and approve actions. Tools still execute on the paired computer. Account-based access across networks is **coming soon**, not available yet.
+- **Multi-agent teams.** A chief agent can propose a team and delegate work. Creating a team requires confirmation; invited members default to read-only.
+- **CLI, skills and MCP.** The terminal supports interactive work and commands such as `/undo`, `/mode` and `/model`. Skills load on demand; MCP is an optional integration and is disabled by default.
+
+## Status
+
+Nyra is in beta (0.5.x). The README describes implemented behavior, not a production-readiness guarantee. Known limits include:
+
+- Windows desktop installers are not code-signed. The macOS DMG is ad-hoc signed and not notarized.
+- The Android APK is release-signed from 0.5.14; upgrading from an older debug-signed build requires one uninstall.
+- Some memory and MCP features have only been checked with temporary homes and mock runners/servers; real-provider and cross-platform behavior is not fully verified. See the relevant notes in the Chinese README and [VERIFICATION.md](VERIFICATION.md).
+- Phone access through an account when the phone and computer are not on the same local network is coming soon.
+
+## Privacy
+
+- Usage traces and counters are stored locally under `~/.nyra`; usage reporting is not sent to a Nyra telemetry service.
+- Update checks are off by default.
+- API keys are stored in the local vault or `~/.nyra/keys.json`, not in project files or logs. The browser UI does not ask for or save API keys.
+- Model requests go directly from your computer to the provider you configure. Prompts and context are therefore subject to that provider's terms and privacy policy.
+- Pairing a phone connects it to your computer; the phone is a remote control, not a separate execution host.
+
+See the [Privacy Policy](https://js2005happy.github.io/nyra/privacy.html) for details.
+
 ## Contributing
 
 Nyra is in beta. Try it, tell us what works and what doesn't, and help improve it:
