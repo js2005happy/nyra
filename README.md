@@ -18,6 +18,7 @@ Nyra 是一个**开源**、**跑在你自己电脑上**的 AI Agent：**桌面�
 [![release](https://img.shields.io/github/v/release/js2005happy/nyra?label=release&color=7B7BFF)](https://github.com/js2005happy/nyra/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/js2005happy/nyra/node-ci.yml?branch=main&label=CI)](https://github.com/js2005happy/nyra/actions/workflows/node-ci.yml)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-38d591)](CONTRIBUTING.md)
+[![M8ven Score](https://m8ven.ai/badge/mcp/js2005happy/nyra)](https://m8ven.ai/mcp/js2005happy/nyra?s=readme)
 
 <br>
 
