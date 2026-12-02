@@ -1,3 +1,11 @@
+## 未验证：子 Agent 心跳年龄可观测性（2026-12-02，本轮）
+
+- 静态审阅 `src/resume.ts`：SubagentRun 已持久化 `lastHeartbeatAt`；`heartbeatSubagent()` 在检查点更新该时间。`src/roster.ts` 原先只显示从 createdAt 计算的总耗时与 lastStep，没有显示心跳年龄。
+- 本轮 RosterRow 增加 `heartbeatAgeMs`：有效时间戳按快照 now 计算并夹到非负值；缺失/无效时间戳为 null。任务板 delegate 行明确为 null。文本列表区分“心跳未记录”与具体心跳年龄，JSON 行提供同一字段。
+- 新增 `tests/node/test-roster-heartbeat-age.test.ts`，覆盖未心跳与已心跳场景；测试源码未执行。
+- 静态核对分支基线：提交前 GitHub compare 显示 diverged，ahead 175 / behind 74，共同祖先 `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`；本轮提交位于现有开发分支，不改 main。
+- 未运行 Bun 测试、TypeScript 检查、格式化、CI 或真实长任务。状态：STATIC REVIEW ONLY / NOT VERIFIED。心跳年龄仅表示最近一次持久检查点，不证明实际进展或操作系统进程存活。
+
 ## 未验证：Agent 工具等待与委派调研记录（2026-12-02）
 
 - 静态读取 main 与现有开发分支的 README、DESIGN、CHANGELOG、VERIFICATION、ROADMAP，以及 src/tools.ts、src/agent.ts、src/providers.ts、src/resume.ts。
