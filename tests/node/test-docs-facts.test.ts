@@ -116,4 +116,13 @@ test("Release 正文稳定下载链接与桌面/移动产物命名保持一致",
   expect(signing).toContain("APK");
   expect(signing).toContain("SHA256SUMS");
   expect(signing).toContain("未签名");
+
+  // Release 模板的签名说明必须与 SIGNING.md 一致，不能把校验和签名
+  // 误写成桌面代码签名，也不能漏掉 macOS 公证边界。
+  expect(releaseBody).toContain("generate_release_notes: true");
+  expect(releaseBody).toContain("Android APK 使用 Nyra 正式发布证书签名");
+  expect(releaseBody).toContain("SHA256SUMS 使用 Sigstore keyless 签名");
+  expect(releaseBody).toContain("Windows 桌面安装程序目前未做 Authenticode 代码签名");
+  expect(releaseBody).toContain("macOS DMG 目前只有 ad-hoc 签名，未经 Apple 公证");
+  expect(releaseBody).toContain("Node 命令行版 Windows/macOS 二进制目前未做代码签名");
 });
