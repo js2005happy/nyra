@@ -663,3 +663,12 @@ python3 -m nyra --list-sessions
 - 本轮未修改运行时代码：交替工具循环与会话异常清理是否存在可安全修复的具体缺陷，尚未完成调用生命周期审计；避免在缺少误报边界时叠加第二套守卫。
 - 外部证据：LangChain #36139（2026-03-21 评论）、ZeroClaw #2152（2026-02-28）、Hermes #85125（2026-08-13）、Microsoft Agent Framework #9677（2026-10-25 创建、2026-11-12 更新）。这些是外部项目的报告/讨论，不代表 Nyra 故障率。
 - 未运行 Bun 测试、TypeScript、lint、YAML 检查或 CI；未安装软件、未访问/修改用户账户、未合并 main、未发布生产版本。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+## 未验证：Node binaries workflow Node 24 action 迁移（2026-12-03）
+
+- 基线：`fix/security-write-guards-sse-resume`；静态读取 `.github/workflows/node-binaries.yml`，确认 checkout v4 一处、upload-artifact v4 一处、download-artifact v4 三处；mobile.yml 已是 checkout v5 / setup-java v5 / upload v6 / download v7。
+- 本轮仅升级 node-binaries.yml：checkout v5、upload-artifact v6、download-artifact v7。静态计数确认新引用分别为 1/1/3，目标文件不再残留上述三种 action 的 v4 引用。
+- 官方依据：`actions/checkout` 官方发布说明确认 v5 迁移 Node 24；GitHub Actions Node 24 迁移资料列出 upload-artifact v6、download-artifact v7 的 Node 24 兼容最低版本。
+- 提交：待读取 GitHub update_file 返回值及提交后复读确认。
+- 未运行 YAML parser、Bun 测试、二进制构建、签名、artifact 上传下载或 GitHub Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+- 范围限制：Issue #125 涉及多个 workflow；本轮只完成 node-binaries.yml，不宣称整个仓库迁移完毕。未合并 main、未发布。
+
