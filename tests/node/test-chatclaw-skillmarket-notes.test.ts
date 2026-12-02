@@ -68,7 +68,8 @@ test("NotesTest.test_attach_list_detach_registry", () => {
   expect(lib.name).toBe("我的笔记");
   expect(lib.path).toBe(vault);
   // 注册表 0600、原子写（先写临时文件再改名，不留 .tmp 残留）。
-  expect(statSync(notesRegistryPath(home)).mode & 0o777).toBe(0o600);
+  // Windows 没有 Unix 文件权限位，0600 断言只在非 Windows 上验。
+  if (process.platform !== "win32") expect(statSync(notesRegistryPath(home)).mode & 0o777).toBe(0o600);
   expect(loadNoteLibraries(home).length).toBe(1);
   expect(defaultNoteLibrary(home)?.name).toBe("我的笔记");
   // 同名、同文件夹重复挂接都拒绝。
