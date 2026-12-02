@@ -1077,3 +1077,9 @@ yra-wf-test-...` 里的 `\
 - 记录 OpenClaw #101863（2026-07-07，约 160 个生命周期问题的归纳）、Pi #8331（2026-08-18，SSE 停流 25–109 分钟）、Hermes #128705（2026-09-30，子 Agent stale-kill 未传播）以及 AgentRx（2026-02-02）和 SIRCA（2026-11-28）研究；明确这些是外部报告/论文，不是 Nyra 自身统计。
 - 工程方向：优先补父级委派失败集成回归，其次审查 Provider 流式 idle deadline、失败原因结构化传播和不确定副作用恢复确认；复用现有 runs/events、取消与 generation 机制。
 - GitHub compare 实时结果：开发分支相对 main ahead 157 / behind 50，merge base 为 f3ee05da。由于本轮无法取得当前 branch HEAD SHA，未对运行时代码执行写入；测试、类型检查和 CI 均未运行/未确认。
+
+
+## 未发布（2026-12-02，APK 正式证书检查输入边界回归）
+
+- 扩展既有 `tests/node/test-apk-cert-script.test.ts`，覆盖无效的期望 SHA-256 前缀和不存在的 apksigner 输出文件，确保发布证书检查对配置错误与缺失输入均 fail-closed。
+- 复用已有 POSIX shell 检查脚本和 Bun 测试；不改证书、Secrets、签名工作流或发布权限。未运行测试。
