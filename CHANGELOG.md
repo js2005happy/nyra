@@ -1102,3 +1102,10 @@ yra-wf-test-...` 里的 `\
 
 - 扩展既有 `tests/node/test-apk-cert-script.test.ts`，覆盖无效的期望 SHA-256 前缀和不存在的 apksigner 输出文件，确保发布证书检查对配置错误与缺失输入均 fail-closed。
 - 复用已有 POSIX shell 检查脚本和 Bun 测试；不改证书、Secrets、签名工作流或发布权限。未运行测试。
+
+
+## 未发布（2026-12-03，结果感知循环检测复核）
+
+- 静态复核确认现有 `src/repeatGuard.ts` 已按工具名、规范化参数和成功结果摘要识别相同调用循环，并对重复失败设置拒绝阈值；不重复新增同类守卫。
+- 补充 LangChain #36139、ZeroClaw #2152、Hermes #85125 与 Microsoft Agent Framework #9677 的公开证据，区分外部报告与 Nyra 自身事实。
+- 本轮未修改运行时代码；下一步先静态审查同 session 的 provider error、timeout、cancellation 后预算/工具状态清理，确认缺陷后再实现。未运行测试、类型检查或 CI。
