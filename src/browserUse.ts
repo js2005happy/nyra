@@ -5,6 +5,7 @@
 //   - 没有 → 在三平台常规路径 + PATH 里找可执行文件，找不到就明确报错；
 //   - 找到 → 用 Nyra 自己的 profile 目录启动（`~/.nyra/browser-profiles/<chrome|edge>`），
 //     绝不碰用户真实浏览器 profile；无显示器的 Linux 默认 headless 启动；
+//     环境变量 NYRA_BROWSER_NO_AUTOLAUNCH=1 时不启动、只连（CI / 不想自动起浏览器的机器上用），连不上就快速报错；
 //     启动后等 /json 可访问再连，超时报中文错；
 //   - 启动的进程记进 `~/.nyra/browser-launched.json`，`nyra browser stop` 只杀
 //     Nyra 启动的那个进程，用户自己开的浏览器绝不碰。
@@ -278,6 +279,7 @@ const defaultSleep = (ms: number): Promise<void> =>
 /**
  * 拿到一个能用的浏览器连接：端口上有同种浏览器就直接连；没有就自动启动。
  * home 为 null 时只能连（测试 ctx 没 home 时行为与以前一致：没开就报错）。
+ * NYRA_BROWSER_NO_AUTOLAUNCH=1 时同样只连不启动（CI / 不想自动起浏览器的机器上用）。
  */
 export async function ensureBrowser(opts: EnsureBrowserOptions = {}): Promise<EnsuredBrowser> {
   const kind = opts.browser ?? "chrome";
@@ -313,7 +315,9 @@ export async function ensureBrowser(opts: EnsureBrowserOptions = {}): Promise<En
   }
 
   // 2. 没 home 时只能连、不能启动：走一次 connectToBrowser，让它报“未检测到”那句中文错。
-  if (home === null) {
+  // NYRA_BROWSER_NO_AUTOLAUNCH=1 同理：不启动真浏览器（CI 里测试不再依赖真浏览器 +
+  // 真网络；也不想自动起浏览器的机器上用），连不上就快速报错。
+  if (home === null || process.env.NYRA_BROWSER_NO_AUTOLAUNCH === "1") {
     const browser = await CDPBrowser.connectToBrowser(port, { fetchImpl, connectTimeoutMs, transport: opts.transport });
     return { browser, kind, port, launched: false };
   }
