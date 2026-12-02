@@ -10,6 +10,7 @@ Nyra 能直接用本机浏览器干活：打开网页、读页面、点元素、
 - 没有 → 在三平台常规路径 + PATH 里找可执行文件，找不到就明确报中文错；
 - 启动参数：`--remote-debugging-port=<空闲端口>`（默认 9222，被占顺延找空闲端口）+ `--user-data-dir=~/.nyra/browser-profiles/<chrome|edge>` + `--no-first-run` + `--no-default-browser-check`；无显示器的 Linux（`DISPLAY` 未设，如 CI/服务器）默认再加 `--headless=new`，否则带界面的 Chrome 在那种机器上起不来、15 秒等不到 `/json`（显式要可见窗口时调用方可关掉这个默认）。
 - 启动后等 `/json` 可访问再连，15 秒超时报中文错并杀掉刚起的进程。
+- 不想让 Nyra 自动启动浏览器时（CI、无 Chrome 的服务器、只想连已在跑的浏览器）：设环境变量 `NYRA_BROWSER_NO_AUTOLAUNCH=1`，这时只连不启动，连不上就快速报未检测到。
 
 **profile 隔离**：Nyra 用的永远是自己的 profile 目录（`~/.nyra/browser-profiles/chrome` 或 `.../edge`），**绝不碰你真实浏览器的 profile**——你的书签、登录态、扩展都在真实 profile 里，Nyra 启动的浏览器里没有。
 
