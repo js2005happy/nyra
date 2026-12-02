@@ -9,6 +9,7 @@ import {
   MAX_DELEGATE_DEPTH, MAX_DELEGATE_CALLS, MAX_DELEGATE_TURNS, AgentError,
 } from "../../src/agent.ts";
 import { Gateway } from "../../src/gateway.ts";
+import { getSubagentRun } from "../../src/resume.ts";
 
 class FakeProvider {
   name = "fake"; model = "fake-1"; baseUrl = "https://fake.invalid";
@@ -55,6 +56,42 @@ test("AgentTest.test_max_turns_is_exposed_as_incomplete_state", async () => {
   const result = await agent.run("完成一个需要多步的任务");
   expect(result).toContain("最大轮数");
   expect(agent.lastMaxTurnsReached).toBe(true);
+});
+test("AgentTest.test_delegate_max_turns_fails_parent_without_verification", async () => {
+  const { home, workdir } = setup();
+  writeFileSync(join(workdir, "task.txt"), "可读取的子任务输入\n");
+  const provider = new FakeProvider([
+    toolReply("child-read", "read_file", { path: "task.txt" }),
+  ]);
+  const parentEvents: { kind: string; data: Record<string, unknown> }[] = [];
+  const parent = new Agent(provider as never, {
+    workdir, home, mode: "full", skillsDirs: [],
+    onEvent: (kind, data) => { parentEvents.push({ kind, data }); },
+  });
+  let verifierCalls = 0;
+  Object.defineProperty(parent, "verifyDelegateResult", {
+    configurable: true,
+    value: async () => {
+      verifierCalls += 1;
+      return { status: "verified", note: "不应执行到这里" };
+    },
+  });
+
+  const result = await parent.delegateDetailed("读取 task.txt 并总结", 1);
+  expect(result.ok).toBe(false);
+  expect(result.text).toContain("达到最大轮数");
+  expect(result.verification.status).toBe("not-verified");
+  expect(verifierCalls).toBe(0);
+
+  const starts = parentEvents.filter((event) => event.kind === "delegate_start");
+  const ends = parentEvents.filter((event) => event.kind === "delegate_end");
+  expect(starts).toHaveLength(1);
+  expect(ends).toHaveLength(1);
+  expect(ends[0].data.ok).toBe(false);
+  expect(ends.some((event) => event.data.ok === true)).toBe(false);
+  const taskId = String(starts[0].data.task_id ?? "");
+  expect(taskId).not.toBe("");
+  expect(getSubagentRun(home, taskId).status).toBe("failed");
 });
 
 test("AgentTest.test_delegation_constants", () => {
