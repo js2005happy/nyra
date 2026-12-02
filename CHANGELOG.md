@@ -1,3 +1,9 @@
+## 未发布（2026-12-02，子 Agent 最大轮数耗尽不得进入验收）
+
+- `Agent.runLoop` 暴露本次运行是否耗尽 `maxTurns`；每次新运行先重置，只有循环自然耗尽时置位。
+- `delegateDetailed` 在普通执行与结构化输出纠正两处检查该标志；达到上限时走既有失败收敛路径，不调用 verifier、不标记子任务 completed，也不发出成功的 delegate_end。
+- 新增确定性测试源码验证单轮耗尽标志与失败文案。未运行测试、类型检查或 CI。
+
 ## 未发布（2026-12-02，英文 README 功能、状态与隐私说明）
 
 - 对应 Issue [#129](https://github.com/js2005happy/nyra/issues/129)：在 `README.en.md` 增加 Features、Status、Privacy 三节，按中文版当前已实现能力翻译精简。
