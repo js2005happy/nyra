@@ -1,3 +1,9 @@
+## 未验证：英文 README 功能/状态/隐私同步（2026-12-02）
+
+- 对照开发分支 `README.md` 的功能、平台状态和隐私章节，更新 `README.en.md`。
+- 静态核对包含：默认审批与非交互拒绝、只读计划及 SHA-256 批准不提升权限、定时任务审阅队列、手机配对的执行位置、团队成员默认只读、MCP 默认关闭、语义记忆候选需人工确认、桌面签名状态与模型提供商隐私边界。
+- 未运行链接检查、Markdown lint、测试、类型检查或 CI。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
 ## 2026-12-02 主线/开发分支基线与 Agent 生产治理复核
 
 - PR #132 当前为 open、draft、未合并，head `e41aa30519b3d02652454071e5d49a12a38a5bfb`，base main `d4038a55eacc4a90d8d4ecf6ee32c64576cdc5df`；比较结果 diverged，ahead 137 / behind 50，mergeable=false。
