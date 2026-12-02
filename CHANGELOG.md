@@ -1060,3 +1060,9 @@ yra-wf-test-...` 里的 `\
 - 更新可靠性候选排序：优先补父级委派终态集成回归，再评估失败归因结构化摘要、Provider 流中 idle deadline、外部副作用不确定恢复确认。
 - 记录 Nylas H2 2026、TraceElephant（2026-04-24）、REALM 2026（2026-10）及 Kore.ai（2026-11-13）公开证据；调查结果不外推为 Nyra 用户统计，研究基准结果不视为通用保证。
 - 本轮没有运行时代码变更；CI 查询为空，测试/类型检查未运行。详见 ROADMAP.md 与 VERIFICATION.md。
+
+## 未发布（2026-12-02，运行生命周期与失败归因调研）
+
+- 记录 OpenClaw #101863（2026-07-07，约 160 个生命周期问题的归纳）、Pi #8331（2026-08-18，SSE 停流 25–109 分钟）、Hermes #128705（2026-09-30，子 Agent stale-kill 未传播）以及 AgentRx（2026-02-02）和 SIRCA（2026-11-28）研究；明确这些是外部报告/论文，不是 Nyra 自身统计。
+- 工程方向：优先补父级委派失败集成回归，其次审查 Provider 流式 idle deadline、失败原因结构化传播和不确定副作用恢复确认；复用现有 runs/events、取消与 generation 机制。
+- GitHub compare 实时结果：开发分支相对 main ahead 157 / behind 50，merge base 为 f3ee05da。由于本轮无法取得当前 branch HEAD SHA，未对运行时代码执行写入；测试、类型检查和 CI 均未运行/未确认。
