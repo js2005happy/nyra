@@ -40,6 +40,9 @@ export const PRIVATE_DATA_TOOLS: ReadonlySet<string> = new Set([
   // 截图读的是屏幕内容（可能含邮件、密码、聊天记录），窗口列表读的是桌面
   // 状态（窗口标题可能就是一封邮件的主题），都算接触隐私数据。
   "browser_screenshot", "computer_screenshot", "computer_windows",
+  // 应用列表读的是桌面状态（应用名与主窗口标题）；选窗口回显目标标题；
+  // 成套任务每步都看截屏。
+  "computer_list_apps", "computer_select_window", "computer_run_task",
 ]);
 
 /**
@@ -52,6 +55,9 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   "github_repo_read", "github_search",
   "feed_read",
   "browser_navigate", "browser_click", "computer_windows",
+  // 应用列表与选窗口回显的标题来自桌面程序；成套任务的每一步决策都
+  // 来自截屏内容——都是外部数据，进上下文前要带不可信标记。
+  "computer_list_apps", "computer_select_window", "computer_run_task",
   "gmail_search", "gmail_read",
   "slack_channels", "slack_history",
   "describe_image", "media_ingest",

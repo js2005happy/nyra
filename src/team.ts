@@ -641,6 +641,12 @@ export const TEAM_GATED_TOOLS: ReadonlySet<string> = new Set([
 "computer_click",
 "computer_type",
 "computer_key",
+"computer_scroll",
+"computer_select_window",
+"computer_run_task",
+// computer_emergency_stop 刻意不进门控：刹车要随时刹得住，不能等审批。
+// computer_windows / computer_list_apps / computer_get_status 只读，跟
+// computer_windows 前例一样不进门控。
 ]);
 
 export interface TeamGate {

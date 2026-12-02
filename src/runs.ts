@@ -485,6 +485,12 @@ hitl_bot_held: ["session", "handoff"],
 // 前台窗口（截断），被拒的记原因；输入文本只记长度，绝不记内容原文。
 computer_action: ["action", "result", "grant_id", "window"],
 computer_refused: ["action", "reason"],
+// Gemini computer-use M2 成套任务进证据链：任务开始（任务文本截断）、
+// 每步结果、停下原因；不含截屏内容、不含输入文本原文。
+computer_task_started: ["task", "max_steps"],
+computer_task_step: ["step", "action", "result", "reason"],
+computer_task_stopped: ["reason", "steps"],
+computer_emergency_stop: ["reason", "session_id"],
 session_shared: ["session", "from", "kind", "items"],
 session_recording_consented: ["session", "by", "consented"],
 // 缺口 40：通话账本进证据链——通话纪要只含数字与 id（时长、字节、帧数、

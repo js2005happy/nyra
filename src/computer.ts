@@ -69,6 +69,14 @@ export interface WindowInfo {
   height?: number;
 }
 
+/** 一个应用（按进程名归并窗口）：窗口数与主窗口标题。 */
+export interface AppInfo {
+  name: string;
+  pid?: number;
+  windows: number;
+  title: string;
+}
+
 export interface CommandResult {
   stdout: Buffer;
   stderr: string;
@@ -147,6 +155,18 @@ export function validateButton(button: string): string {
     );
   }
   return button;
+}
+
+/** 滚轮量：整数，-30..30；两轴都为 0 不算一次滚动。 */
+export function validateScrollDelta(value: unknown, name: string): number {
+  if (typeof value === "boolean" || typeof value !== "number" || !Number.isInteger(value)) {
+    throw new ComputerError(`${name} 必须是整数，收到 ${pyRepr(value)}`);
+  }
+  const n = value as number;
+  if (n < -30 || n > 30) {
+    throw new ComputerError(`${name} 超出合理范围：${n}（应为 -30-30 的整数）`);
+  }
+  return n;
 }
 
 /** Python _check_png：非 PNG 直接报错（审查修复 F-L1 的口径）。 */
@@ -596,6 +616,47 @@ export class ComputerControl {
     return this.macosActiveWindow();
   }
 
+  /**
+   * 正在运行、有窗口的应用（按进程名归并）：应用名、窗口数、主窗口标题。
+   * 名字来自系统（进程名），不是用户输入——调用方按不可信外部数据处理。
+   */
+  async apps(): Promise<AppInfo[]> {
+    if (this.backend === "x11") return this.x11Apps();
+    if (this.backend === "windows") return this.windowsApps();
+    return this.macosApps();
+  }
+
+  /**
+   * 在 (x, y) 处滚轮：deltaY 正数向下、负数向上（行数）；deltaX 正数
+   * 向右、负数向左。两轴都为 0 直接报错，不发空滚动。
+   */
+  async scroll(x: number, y: number, deltaY: number, deltaX = 0): Promise<void> {
+    x = validateCoord(x, "x");
+    y = validateCoord(y, "y");
+    deltaY = validateScrollDelta(deltaY, "delta_y");
+    deltaX = validateScrollDelta(deltaX, "delta_x");
+    if (deltaY === 0 && deltaX === 0) {
+      throw new ComputerError("滚动量不能两轴都为 0");
+    }
+    if (this.backend === "x11") return this.x11Scroll(x, y, deltaY, deltaX);
+    if (this.backend === "windows") return this.windowsScroll(x, y, deltaY, deltaX);
+    return this.macosScroll(x, y, deltaY, deltaX);
+  }
+
+  /**
+   * 把一个窗口提到前台：id 是 computer_windows() 给的窗口 id。
+   * 找不到该窗口时抛错，调用方先列窗口再选，不猜 id。
+   */
+  async activateWindow(id: string): Promise<void> {
+    if (typeof id !== "string" || !id.trim()) {
+      throw new ComputerError("窗口 id 不能为空");
+    }
+    const wid = id.trim();
+    if (this.backend === "x11") return this.x11ActivateWindow(wid);
+    if (this.backend === "windows") return this.windowsActivateWindow(wid);
+    return this.macosActivateWindow(wid);
+  }
+
   // ---- 内部：带超时的命令执行 ----
 
   private async run(
@@ -731,6 +792,68 @@ export class ComputerControl {
       // 标题读不到也认这个窗口（标题空着，守卫按未知处理）。
     }
     return { id, title };
+  }
+
+  /** 窗口所属进程 pid；读不到返回 null（调用方跳过该窗口）。 */
+  private async x11WindowPid(wid: string): Promise<number | null> {
+    let out: string;
+    try {
+      out = (await this.x11Run(["xdotool", "getwindowpid", wid])).toString("utf-8").trim();
+    } catch {
+      return null;
+    }
+    const pid = Number(out);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  }
+
+  /** /proc/<pid>/comm 里的进程名；读不到返回 null。 */
+  private x11ProcessName(pid: number): string | null {
+    try {
+      const name = this.readFileFn(`/proc/${pid}/comm`).toString("utf-8").trim();
+      return name || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async x11Scroll(x: number, y: number, deltaY: number, deltaX: number): Promise<void> {
+    // xdotool 滚轮就是点虚拟键：4 上、5 下、6 左、7 右；--repeat 连点 N 次。
+    const steps: Array<[string, number]> = [];
+    if (deltaY > 0) steps.push(["5", deltaY]);
+    if (deltaY < 0) steps.push(["4", -deltaY]);
+    if (deltaX > 0) steps.push(["7", deltaX]);
+    if (deltaX < 0) steps.push(["6", -deltaX]);
+    for (const [button, count] of steps) {
+      await this.x11Run([
+        "xdotool", "mousemove", String(x), String(y),
+        "click", "--repeat", String(count), button,
+      ]);
+    }
+  }
+
+  private async x11ActivateWindow(wid: string): Promise<void> {
+    try {
+      await this.x11Run(["xdotool", "windowactivate", "--sync", wid]);
+    } catch {
+      throw new ComputerError(`找不到窗口：${pyRepr(wid)}（先跑 computer_windows 列出窗口再选）`);
+    }
+  }
+
+  private async x11Apps(): Promise<AppInfo[]> {
+    const wins = await this.windows();
+    const grouped = new Map<string, AppInfo>();
+    for (const win of wins) {
+      const pid = await this.x11WindowPid(win.id);
+      const name = pid === null ? null : this.x11ProcessName(pid);
+      if (!name) continue; // 进程名读不到的窗口不计入应用列表。
+      const existing = grouped.get(name);
+      if (existing) {
+        existing.windows += 1;
+      } else {
+        grouped.set(name, { name, pid: pid ?? undefined, windows: 1, title: win.title });
+      }
+    }
+    return [...grouped.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
   private async x11Screenshot(): Promise<Buffer> {
@@ -923,6 +1046,75 @@ export class ComputerControl {
     return { id: app, title: title || app };
   }
 
+  private async macosScroll(x: number, y: number, deltaY: number, deltaX: number): Promise<void> {
+    // wheel1 正数向上、wheel2 正数向右；deltaY 正数是向下所以取反。
+    await this.macosRun([
+      'use framework "CoreGraphics"',
+      "set scrollEvent to current application's "
+        + `CGEventCreateScrollWheelEvent(missing value, 0, 2, ${-deltaY}, ${deltaX})`,
+      "current application's CGEventSetLocation(scrollEvent, "
+        + `{${x}, ${y}})`,
+      "current application's CGEventPost(0, scrollEvent)",
+    ]);
+  }
+
+  private async macosActivateWindow(wid: string): Promise<void> {
+    // 按窗口 id 找所属进程再置前台：id 是 System Events 的窗口 id（数字）。
+    let out: string;
+    try {
+      out = await this.macosRun([
+        'tell application "System Events"',
+        "set foundApp to \"\"",
+        "repeat with p in (every process whose visible is true)",
+        "repeat with w in (every window of p)",
+        `if (id of w as string) = ${JSON.stringify(wid)} then`,
+        "set foundApp to name of p",
+        "exit repeat",
+        "end if",
+        "end repeat",
+        'if foundApp is not "" then exit repeat',
+        "end repeat",
+        "return foundApp",
+        "end tell",
+      ]);
+    } catch {
+      throw new ComputerError(`找不到窗口：${pyRepr(wid)}（先跑 computer_windows 列出窗口再选）`);
+    }
+    const app = out.trim();
+    if (!app) {
+      throw new ComputerError(`找不到窗口：${pyRepr(wid)}（先跑 computer_windows 列出窗口再选）`);
+    }
+    await this.macosRun([
+      'tell application "System Events"',
+      `set frontmost of process ${JSON.stringify(app)} to true`,
+      "end tell",
+    ]);
+  }
+
+  private async macosApps(): Promise<AppInfo[]> {
+    const out = await this.macosRun([
+      'tell application "System Events"',
+      'set out to ""',
+      "repeat with p in (every process whose visible is true)",
+      'set out to out & (name of p) & "|" & (count of windows of p)'
+        + ' & "|" & (name of window 1 of p) & return',
+      "end repeat",
+      "return out",
+      "end tell",
+    ]);
+    const found: AppInfo[] = [];
+    for (const line of out.split("\n")) {
+      if (!line.trim()) continue;
+      const parts = line.split("|");
+      if (parts.length !== 3) continue;
+      const [name, countRaw, title] = parts;
+      const count = Number(countRaw.trim());
+      if (!name.trim() || !Number.isInteger(count)) continue;
+      found.push({ name: name.trim(), windows: count, title: title.trim() });
+    }
+    return found.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
   private async macosScreenshot(): Promise<Buffer> {
     const dir = mkdtempSync(joinPath(tmpdir(), "nyra-screenshot-"));
     const file = joinPath(dir, "screenshot.png");
@@ -1020,6 +1212,9 @@ export class ComputerControl {
       '  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);',
       '  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out NyraRECT lpRect);',
       '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+      '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);',
+      '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
+      '  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);',
       '  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);',
       '  [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, NyraINPUT[] pInputs, int cbSize);',
       "  public static void TypeText(string text) {",
@@ -1158,6 +1353,83 @@ export class ComputerControl {
       return null;
     }
     return { id, title };
+  }
+
+  private async windowsScroll(x: number, y: number, deltaY: number, deltaX: number): Promise<void> {
+    // 一行 120（WHEEL_DELTA）：0x0800 纵向滚轮、0x01000 横向滚轮；
+    // Windows 的 delta 正数是向上/向左，deltaY 正数是向下所以取反。
+    const steps: Array<[number, number]> = [];
+    if (deltaY !== 0) steps.push([0x0800, -deltaY * 120]);
+    if (deltaX !== 0) steps.push([0x01000, deltaX * 120]);
+    for (const [flag, delta] of steps) {
+      await this.windowsRun([
+        ...this.windowsPreamble(),
+        `if (-not [NyraWin32]::SetCursorPos(${x}, ${y})) { throw "Windows 移动鼠标失败" }`,
+        `[NyraWin32]::mouse_event(${flag}, 0, 0, ${delta}, [UIntPtr]::Zero)`,
+      ]);
+    }
+  }
+
+  private async windowsActivateWindow(wid: string): Promise<void> {
+    // id 是窗口句柄的十进制数：先验句柄还在、再恢复并置前台。
+    const handle = Number(wid);
+    if (!Number.isInteger(handle) || handle <= 0) {
+      throw new ComputerError(`找不到窗口：${pyRepr(wid)}（先跑 computer_windows 列出窗口再选）`);
+    }
+    let out: string;
+    try {
+      out = await this.windowsRun([
+        ...this.windowsPreamble(),
+        `$h = [IntPtr]${handle}`,
+        "if (-not [NyraWin32]::IsWindow($h)) { \"MISSING\"; return }",
+        "[NyraWin32]::ShowWindow($h, 9) | Out-Null",
+        "[NyraWin32]::SetForegroundWindow($h) | Out-Null",
+        "\"OK\"",
+      ]);
+    } catch {
+      throw new ComputerError(`找不到窗口：${pyRepr(wid)}（先跑 computer_windows 列出窗口再选）`);
+    }
+    if (out.trim() !== "OK") {
+      throw new ComputerError(`找不到窗口：${pyRepr(wid)}（先跑 computer_windows 列出窗口再选）`);
+    }
+  }
+
+  private async windowsApps(): Promise<AppInfo[]> {
+    // 每个有主窗口的进程算一个应用：按进程名归并，标题取主窗口标题。
+    const out = await this.windowsRun([
+      ...this.windowsPreamble(),
+      "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object {",
+      "  $titleB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.MainWindowTitle))",
+      '  "$($_.ProcessName)|$($_.Id)|$titleB64"',
+      "}",
+    ]);
+    const grouped = new Map<string, AppInfo>();
+    for (const line of out.split("\n")) {
+      if (!line.trim()) continue;
+      const parts = line.trim().split("|");
+      if (parts.length !== 3) continue;
+      const [name, pidRaw, titleB64] = parts;
+      if (!name.trim()) continue;
+      let title = "";
+      try {
+        title = Buffer.from(titleB64, "base64").toString("utf-8");
+      } catch {
+        continue;
+      }
+      const pid = Number(pidRaw.trim());
+      const existing = grouped.get(name.trim());
+      if (existing) {
+        existing.windows += 1;
+      } else {
+        grouped.set(name.trim(), {
+          name: name.trim(),
+          pid: Number.isInteger(pid) && pid > 0 ? pid : undefined,
+          windows: 1,
+          title,
+        });
+      }
+    }
+    return [...grouped.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
   private async windowsScreenshot(): Promise<Buffer> {

@@ -97,6 +97,8 @@ export interface CreatorRunResult {
 export const HIGH_PRIVILEGE_TOOLS = new Set([
   "shell", "browser_navigate", "browser_click", "browser_screenshot",
   "computer_screenshot", "computer_click", "computer_type", "computer_key", "computer_windows",
+  "computer_scroll", "computer_select_window", "computer_list_apps",
+  "computer_get_status", "computer_run_task", "computer_emergency_stop",
 ]);
 
 export const KNOWN_TOOLS = new Set(
