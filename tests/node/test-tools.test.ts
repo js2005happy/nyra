@@ -244,7 +244,17 @@ test("ToolsTest.test_unknown_tool_returns_error_string", async () => {
 test("ToolsTest.test_bridge_tool_without_bridge_errors", async () => {
   const wd = mkdtempSync(join(tmpdir(), "nyra-tools-"));
   const ctx = fullCtx(wd);
-  const out = await executeTool("browser_navigate", { url: "https://example.com" }, ctx);
+  // 不自动启动真浏览器：没浏览器可连就快速报「错误：」；否则 CI 上装了 Chrome 的机器
+  // 会真启动并导航成功，断言就失败。
+  const prevNoAutolaunch = process.env.NYRA_BROWSER_NO_AUTOLAUNCH;
+  process.env.NYRA_BROWSER_NO_AUTOLAUNCH = "1";
+  let out: string;
+  try {
+    out = await executeTool("browser_navigate", { url: "https://example.com" }, ctx);
+  } finally {
+    if (prevNoAutolaunch === undefined) delete process.env.NYRA_BROWSER_NO_AUTOLAUNCH;
+    else process.env.NYRA_BROWSER_NO_AUTOLAUNCH = prevNoAutolaunch;
+  }
   expect(out.startsWith("错误：")).toBe(true);
 });
 

@@ -320,7 +320,17 @@ test("依赖暂缓：同轮里 browser_navigate + browser_click，click 被暂�
     workdir, home, mode: "full", skillsDirs: [],
     approveFn: async () => true,
   });
-  const final = await agent.run("打开 example.com 点提交");
+  // 不自动启动真浏览器：导航连不上就快速报错，暂缓纸条照常产生；否则 CI 上真启动
+  // Chrome + 打开真实网址，负载重时 15 秒超时，跑完占着 9222 端口还会污染后面的桥接测试。
+  const prevNoAutolaunch = process.env.NYRA_BROWSER_NO_AUTOLAUNCH;
+  process.env.NYRA_BROWSER_NO_AUTOLAUNCH = "1";
+  let final: string;
+  try {
+    final = await agent.run("打开 example.com 点提交");
+  } finally {
+    if (prevNoAutolaunch === undefined) delete process.env.NYRA_BROWSER_NO_AUTOLAUNCH;
+    else process.env.NYRA_BROWSER_NO_AUTOLAUNCH = prevNoAutolaunch;
+  }
   expect(final).toBe("查完了");
   const results = provider.calls[1].messages.filter((m) => m.role === "tool").map((m) => m.content as string);
   expect(results.length).toBe(2);

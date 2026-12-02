@@ -323,6 +323,85 @@ test("BrowserUseTest.test_ensure_no_home_only_connects_never_launches", async ()
   expect(spawned).toBe(0);
 });
 
+/** 在指定 NYRA_BROWSER_NO_AUTOLAUNCH 值下跑一段，跑完恢复（与 DISPLAY 的处理同 pattern）。 */
+async function withNoAutolaunch<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const prev = process.env.NYRA_BROWSER_NO_AUTOLAUNCH;
+  if (value === undefined) delete process.env.NYRA_BROWSER_NO_AUTOLAUNCH;
+  else process.env.NYRA_BROWSER_NO_AUTOLAUNCH = value;
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.NYRA_BROWSER_NO_AUTOLAUNCH;
+    else process.env.NYRA_BROWSER_NO_AUTOLAUNCH = prev;
+  }
+}
+
+test("BrowserUseTest.test_ensure_no_autolaunch_env_never_spawns", async () => {
+  // 开关置 1 时不启动：可执行文件找得到也不 spawn，没浏览器就快速报未检测到。
+  // 否则暂缓测试与桥接测试在 CI 上依赖真浏览器 + 真网络（启动真 Chrome + 打开真实网址），
+  // 负载重时 15 秒超时，跑完占着 9222 端口还会污染后面的测试。
+  const home = mkdtempSync(join(tmpdir(), "nyra-browser-home-"));
+  let spawned = 0;
+  await withNoAutolaunch("1", () => expect(ensureBrowser({
+    home,
+    browser: "chrome",
+    fetchImpl: (async () => { throw new Error("fetch failed"); }) as unknown as typeof fetch,
+    portFreeImpl: async () => true,
+    discoveryDeps: {
+      platform: "linux",
+      pathExists: () => false,
+      which: () => "/usr/bin/google-chrome-stable",
+    },
+    spawnImpl: () => { spawned += 1; return { pid: 1, unref: () => {} }; },
+    sleepMs: async () => {},
+  })).rejects.toThrow("未检测到本机浏览器"));
+  expect(spawned).toBe(0);
+});
+
+test("BrowserUseTest.test_ensure_no_autolaunch_env_still_connects_running_browser", async () => {
+  // 开关只禁启动、不禁连接：端口上已有同种浏览器照样直接连，不 spawn。
+  const home = mkdtempSync(join(tmpdir(), "nyra-browser-home-"));
+  let spawned = 0;
+  const ensured = await withNoAutolaunch("1", () => ensureBrowser({
+    home,
+    browser: "chrome",
+    fetchImpl: versionFetch([9222], []),
+    transport: new FakeTransport(),
+    spawnImpl: () => { spawned += 1; return { pid: 1, unref: () => {} }; },
+  }));
+  expect(ensured.launched).toBe(false);
+  expect(ensured.port).toBe(9222);
+  expect(spawned).toBe(0);
+  ensured.browser.close();
+});
+
+test("BrowserUseTest.test_ensure_no_autolaunch_env_other_values_launch", async () => {
+  // 只有严格等于 "1" 才关自动启动，别的值（这里验 "0"）照常启动。
+  const home = mkdtempSync(join(tmpdir(), "nyra-browser-home-"));
+  const spawns: { cmd: string; args: string[] }[] = [];
+  await withNoAutolaunch("0", async () => {
+    const ensured = await ensureBrowser({
+      home,
+      browser: "chrome",
+      fetchImpl: versionFetch([9223], [9222]),
+      transport: new FakeTransport(),
+      portFreeImpl: async (p) => p === 9223,
+      discoveryDeps: {
+        platform: "linux",
+        pathExists: () => false,
+        which: (name) => (name === "google-chrome-stable" ? "/usr/bin/google-chrome-stable" : null),
+      },
+      spawnImpl: (cmd, args) => {
+        spawns.push({ cmd, args });
+        return { pid: 4242, unref: () => {} };
+      },
+      sleepMs: async () => {},
+    });
+    ensured.browser.close();
+  });
+  expect(spawns.length).toBe(1);
+});
+
 // ---- 启动记录与停止 ----
 
 test("BrowserUseTest.test_stop_launched_browser", () => {
