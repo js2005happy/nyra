@@ -59,7 +59,7 @@ jobs:
       WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -127,7 +127,7 @@ jobs:
           ls "$RUNNER_TEMP/pkg-out"/nyra-node_*.deb
 
       - name: Upload binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nyra-binaries
           path: dist/*
@@ -140,7 +140,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Download binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: nyra-binaries
           path: binaries
@@ -160,7 +160,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Download binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: nyra-binaries
           path: binaries
@@ -183,7 +183,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Download binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: nyra-binaries
           path: dist
