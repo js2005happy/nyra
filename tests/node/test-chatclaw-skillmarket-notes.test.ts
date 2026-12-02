@@ -3,7 +3,7 @@
 // 与本地笔记库（Obsidian 双向兼容：注册表、就地搜索、标签、双向链接、CLI 与模型工具）。
 // 全部本地临时 home，不连真实服务、不调模型、不克隆远程仓库。
 import { test, expect } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -56,7 +56,9 @@ function makeVault(root: string): string {
   ].join("\n"), "utf-8");
   writeFileSync(join(vault, ".obsidian", "config"), "ignore me\n", "utf-8");
   writeFileSync(join(vault, "不是笔记.txt"), "txt 不算笔记\n", "utf-8");
-  return vault;
+  // macOS 上 /var 是到 /private/var 的软链：attachNoteLibrary 存的是
+  // realpath 后的规范路径，测试用的 vault 也取规范路径再比。
+  return realpathSync(vault);
 }
 
 test("NotesTest.test_attach_list_detach_registry", () => {
