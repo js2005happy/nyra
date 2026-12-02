@@ -697,3 +697,13 @@ python3 -m nyra --list-sessions
 - workflow 提交：`4f7b11b772c4ec47a06f5f7f6c938d5f78c9914f`。CHANGELOG、ROADMAP 与本文件随后单独提交；提交后需复读并确认最终 HEAD。
 - 未运行 YAML parser、Bun/npm/Rust 测试、桌面构建、签名、artifact 上传下载或 GitHub Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
 - 范围限制：release-facts.yml 与 release-sign.yml 仍有 checkout v4；Issue #125 仍不能关闭。未合并 main、未发布。
+
+
+## 未验证：Release workflow Node 24 checkout 迁移（2026-12-03）
+
+- 开发分支：`fix/security-write-guards-sse-resume`。本轮修改前重新读取两个 workflow 与三份维护文档；主分支与开发分支 compare 为 diverged，ahead 204 / behind 88，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。不得将开发分支视为 main 的最新内容。
+- `.github/workflows/release-facts.yml`：3 处 checkout v4 → v5；保留 contents:read、schedule/PR/push/dispatch 触发、Bun 与三平台 sandbox 检查。
+- `.github/workflows/release-sign.yml`：1 处 checkout v4 → v5；保留 contents:write、id-token:write、attestations:write、release/workflow_run/workflow_dispatch 触发、tag 校验、产物完整性等待、cosign 签名与 SLSA attestation。
+- 提交：release-facts workflow `bda5e01be5f32e5fb45b9dab59e541bc6fb11b16`；release-sign workflow `c06fd7026f4b2d7de42c16ec1b6667527c9a09bd`。文档提交在后续三笔记录。
+- 静态检查：修改前分别确认 3 与 1 处 checkout v4；修改后应为 0 处 v4、3 与 1 处 v5。未解析 YAML、未运行测试/类型检查/签名/构建/Actions。
+- CI 状态：待查询本轮最终 HEAD；空状态或无 workflow run 不代表通过。未合并 main、未发布、未修改账户或 Secrets。
