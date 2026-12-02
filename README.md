@@ -143,6 +143,10 @@ Nyra 是一个**开源**、**跑在你自己电脑上**的 AI Agent：**桌面�
 
 ## 更新了什么
 
+**浏览器 use：Chrome 与 Edge 都能用，不用手敲启动命令（2026-12-02）**：以前浏览器工具只认 Chrome，还得你自己先 `chrome --remote-debugging-port=9222` 启动。现在 Nyra 自己启动：端口上有同种浏览器就直接连，没有就三平台找可执行文件启动（默认 9222，被占顺延），启动用 Nyra 自己的 profile 目录（`~/.nyra/browser-profiles/<chrome|edge>`），绝不碰你真实浏览器的 profile；`nyra browser stop` 只杀 Nyra 启动的那个进程，你自己开的浏览器不碰。Edge 也是 Chromium + CDP，走同一套协议，工具参数 `browser: "chrome" | "edge"` 选，CLI 用 `--chrome` / `--edge`。新工具两个：`browser_type`（往指定 CSS 元素里输文字，默认清空再输，可 `--append` 追加）与 `browser_tabs`（list/new/switch/close 管标签页）；命令行也有 `nyra browser <launch|navigate|tabs|read|click|type|shot|stop>`。浏览器工具不走 `computer_use_opt_in` 门（原来 3 个本来就没走，保持一致）；紧急停止拦全部 browser 写动作，只读的截图与列标签页不拦。工具总数 64 → 66。
+
+- 诚实边界：只在临时 home / 假 CDP 上验过，真机 Chrome/Edge 未验证；自动启动在三平台的真实路径未在真机跑过。
+
 **技能市场对话入口与本地笔记库（2026-12-02）**：对话里能直接从已登记的市场装技能包了（`skill_market_install`：只从已登记的本地目录或 git 市场源里找，走同一套三道门 + 人工审批，机器人与模板仍走 `nyra market install`）；还加了本地笔记库 `nyra notes`（Obsidian 双向兼容：任意文件夹都可指为笔记库，空文件夹即新建库，已有 Obsidian 库直接读，不导入、不复制；搜笔记按标题 +3、标签 +2、正文 +1，支持标签与双向链接）。工具总数 60 → 64。
 
 - 诚实边界：只在临时 home 上验过，真机未验证；笔记搜索是关键词计分，不是向量检索。
