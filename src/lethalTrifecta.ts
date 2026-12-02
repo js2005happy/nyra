@@ -56,7 +56,7 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   "web_fetch", "web_search",
   "github_repo_read", "github_search",
   "feed_read",
-  "browser_navigate", "browser_click", "computer_windows",
+  "browser_navigate", "browser_click", "browser_type", "browser_tabs", "computer_windows",
   // 应用列表与选窗口回显的标题来自桌面程序；成套任务的每一步决策都
   // 来自截屏内容——都是外部数据，进上下文前要带不可信标记。
   "computer_list_apps", "computer_select_window", "computer_run_task",
@@ -82,7 +82,7 @@ export const EXTERNAL_COMMS_TOOLS: ReadonlySet<string> = new Set([
   "web_fetch", "web_search",
   "github_repo_read", "github_search",
   "feed_read",
-  "browser_navigate", "browser_click",
+  "browser_navigate", "browser_click", "browser_type", "browser_tabs",
   "group_session_create", "group_session_send", "group_session_assign", "group_session_discover",
   "multi_model_research", "media_ingest",
 ]);

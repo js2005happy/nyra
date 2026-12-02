@@ -637,6 +637,8 @@ export const TEAM_GATED_TOOLS: ReadonlySet<string> = new Set([
 "browser_navigate",
 "browser_click",
 "browser_screenshot",
+"browser_type",
+"browser_tabs",
 "computer_screenshot",
 "computer_click",
 "computer_type",

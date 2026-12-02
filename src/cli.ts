@@ -267,6 +267,7 @@ nyra usage [--agent <id>] [--json]   每 Bot 用量仪表：当日/当月已花�
 nyra agui <register|list|show|link|connect|disconnect|send|exec|accept-write|revoke-write|a2a|serve>   协议中立接入：接任意 AG-UI endpoint 当 Bot（只读先行，写操作须机主显式接受），A2A 复用名片 + 交接；serve 把 Nyra 对外暴露成 AG-UI endpoint（详见 docs/agui.md）
 nyra screen <watch|activity|status|takeover|handover> <电脑 id>   只读看屏（实时画面 + 活动列表，帧指纹不记帧内容）与接管（take the wheel，须确认；接管期间 Bot 暂停、交还后从挂起点继续，全程记审计）；画面里密码/验证码/卡号自动打码（详见 docs/bot-screen.md）
 nyra computer <status|grant|grants|blocklist|activity|display|require|opt-in|stop>   真机电脑操作守卫——禁碰窗口名单、可撤销授权、虚拟桌面 Xvfb、每一次动作留痕（详见 docs/computer-guard.md）
+nyra browser <launch|navigate|tabs|read|click|type|shot|stop>   本机浏览器操作：Chrome/Edge 自动启动（Nyra 自己的 profile，不碰真实浏览器 profile）、打开网页、管标签页、读页面、点元素、输文字、截图（详见 docs/browser-use.md）
 nyra voice <status|speak <文字>|enable-tts|disable-tts>   语音指挥：看配置与可用性、读一段文字、开关自动回读（详见 docs/voice.md）
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；详见 docs/voice.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
@@ -440,6 +441,7 @@ nyra usage [--agent <id>] [--json]   per-Bot usage dashboard: how much each Bot 
 nyra agui <register|list|show|link|connect|disconnect|send|exec|accept-write|revoke-write|a2a|serve>   protocol-neutral access: attach any AG-UI endpoint as a Bot (read-only first, writes need the owner's explicit acceptance), A2A reuses peer cards + handoff; serve exposes Nyra as an AG-UI endpoint (see docs/agui.md)
 nyra screen <watch|activity|status|takeover|handover> <computer id>   read-only screen watch (live frame + activity list, frame fingerprint without frame content) and takeover (take the wheel, needs confirmation; the Bot pauses during takeover and resumes from where it stopped, fully audited); passwords / verification codes / card numbers are masked automatically (see docs/bot-screen.md)
 nyra computer <status|grant|grants|blocklist|activity|display|require|opt-in|stop>   guard for real-computer operation — blocked-window list, revocable grants, Xvfb virtual display, every action audited (see docs/computer-guard.md)
+nyra browser <launch|navigate|tabs|read|click|type|shot|stop>   local browser operation: auto-launch Chrome/Edge (Nyra's own profile, never your real browser profile), open pages, manage tabs, read pages, click elements, type text, screenshot (see docs/browser-use.md)
 nyra voice <status|speak <text>|enable-tts|disable-tts>   voice commands: show config and availability, speak a text, toggle auto readback (see docs/voice.md)
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   live voice call: start a call, feed audio segments to transcribe, optional readback (local whisper.cpp first, cloud off by default; see docs/voice.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
@@ -7859,6 +7861,10 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "computer") {
     const { handleComputerGuard } = await import("./computerGuardCli.ts");
     return handleComputerGuard(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "browser") {
+    const { browserMain } = await import("./browserCli.ts");
+    return browserMain(args.subArgs ?? [], home);
   }
   if (args.subcommand === "init") return handleInit(args.subArgs ?? [], home);
   if (args.subcommand === "templates") return handleTemplates(args.subArgs ?? [], home);

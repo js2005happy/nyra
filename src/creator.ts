@@ -96,6 +96,7 @@ export interface CreatorRunResult {
 /** 高权限工具：进插件时必须在确认环节单独标出并说明风险。 */
 export const HIGH_PRIVILEGE_TOOLS = new Set([
   "shell", "browser_navigate", "browser_click", "browser_screenshot",
+  "browser_type", "browser_tabs",
   "computer_screenshot", "computer_click", "computer_type", "computer_key", "computer_windows",
   "computer_scroll", "computer_select_window", "computer_list_apps",
   "computer_get_status", "computer_run_task", "computer_emergency_stop",

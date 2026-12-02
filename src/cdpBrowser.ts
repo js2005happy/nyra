@@ -1,10 +1,10 @@
 // src/cdpBrowser.ts — Chrome DevTools Protocol 客户端原生 Node 移植，
 // 对应 nyra/cdp_browser.py + nyra/websocket.py。
 //
-// 只连本机 Chrome（DevTools 的 /json/list 与 WebSocket 都只走 loopback），
-// 从不自动启动 Chrome——Chrome 没开就明确报错，让用户自己用
-// `chrome --remote-debugging-port=9222` 启动。
-// 只用 Node/Bun 内置：HTTP 探测走全局 fetch，WebSocket 走全局
+// 只连本机 Chromium 浏览器（Chrome / Edge，DevTools 的 /json/list 与
+// WebSocket 都只走 loopback）。本文件只负责连接与协议，不自动启动浏览器——
+// 自动启动在 src/browserUse.ts（ensureBrowser），没开又没让自动启动时就
+// 明确报错。只用 Node/Bun 内置：HTTP 探测走全局 fetch，WebSocket 走全局
 // WebSocket（Bun / Node 24 内置），不用任何 npm 依赖。
 // Python 版是 socket 手写 RFC 6455 客户端；Node 版用全局 WebSocket
 // 替代，帧处理/掩码/ping-pong 由运行时负责。
@@ -111,7 +111,7 @@ export class GlobalWebSocketTransport implements CDPTransport {
         } catch {
           // 忽略。
         }
-        reject(new Error("连接 Chrome 超时"));
+        reject(new Error("连接浏览器超时"));
       }, timeoutMs);
       const cleanup = () => clearTimeout(timer);
       ws.addEventListener("open", () => {
@@ -120,7 +120,7 @@ export class GlobalWebSocketTransport implements CDPTransport {
       }, { once: true });
       ws.addEventListener("error", () => {
         cleanup();
-        reject(new Error("连接 Chrome 失败"));
+        reject(new Error("连接浏览器失败"));
       }, { once: true });
     });
   }
@@ -210,6 +210,33 @@ function isStrictBase64(text: string): boolean {
   );
 }
 
+/** 一个 DevTools 目标（标签页）：/json/list 里 type === "page" 的那类。 */
+export interface CDPTarget {
+  id: string;
+  title: string;
+  url: string;
+  type: string;
+  webSocketDebuggerUrl?: string;
+}
+
+async function fetchJsonList(
+  port: number,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(
+      `http://127.0.0.1:${port}/json/list`,
+      { signal: controller.signal },
+    );
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class CDPBrowser {
   readonly wsUrl: string | null;
   private ws: CDPTransport | null;
@@ -241,7 +268,7 @@ export class CDPBrowser {
     options: CDPOptions = {},
   ): Promise<CDPBrowser> {
     if (!isLoopbackWsUrl(wsUrl)) {
-      throw new CDPError("只允许连接本机 Chrome（ws://127.0.0.1/...）");
+      throw new CDPError("只允许连接本机浏览器（ws://127.0.0.1/...）");
     }
     const timeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
     if (options.transport) {
@@ -258,55 +285,155 @@ export class CDPBrowser {
       );
     } catch (err) {
       throw new CDPError(
-        `连接 Chrome 失败：${err instanceof Error ? err.message : String(err)}`,
+        `连接浏览器失败：${err instanceof Error ? err.message : String(err)}`,
       );
     }
     return new CDPBrowser(wsUrl, { ...options, transport });
   }
 
-  static async connectToChrome(
-    port: number = DEFAULT_PORT,
-    options: CDPOptions = {},
-  ): Promise<CDPBrowser> {
-    const timeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
-    const fetchImpl = options.fetchImpl ?? fetch;
+  /** 列出指定端口上全部页面目标（标签页）。端口上没浏览器时报未检测到。 */
+  static async listTargets(
+    port: number,
+    fetchImpl: typeof fetch = fetch,
+    timeoutMs: number = CONNECT_TIMEOUT_MS,
+  ): Promise<CDPTarget[]> {
     let targets: unknown;
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      let response: Response;
-      try {
-        response = await fetchImpl(
-          `http://127.0.0.1:${port}/json/list`,
-          { signal: controller.signal },
-        );
-      } finally {
-        clearTimeout(timer);
-      }
-      targets = await response.json();
-    } catch (err) {
-      // fetch 失败（含超时 abort）一律按“没检测到 Chrome”报，与 Python
+      targets = await fetchJsonList(port, fetchImpl, timeoutMs);
+    } catch {
+      // fetch 失败（含超时 abort）一律按“没检测到浏览器”报，与 Python
       // 的 URLError 分支同口径。注：Node/Bun 的全局 fetch 默认不走
       // HTTP(S)_PROXY，所以 loopback 不会被代理转走（Python 须显式
       // bypass，见 nyra/net.py；这里不需要）。
-      void err;
       throw new CDPError(
-        `未检测到本机 Chrome（http://127.0.0.1:${port}/json 无法访问）。`
-        + `请先用 chrome --remote-debugging-port=${port} 启动 Chrome。`,
+        `未检测到本机浏览器（http://127.0.0.1:${port}/json 无法访问）。`
+        + `请先用 nyra browser launch 启动，或用 Chrome/Edge 以 --remote-debugging-port=${port} 启动。`,
       );
     }
     if (!Array.isArray(targets)) {
-      throw new CDPError("Chrome 目标列表格式异常");
+      throw new CDPError("浏览器目标列表格式异常");
     }
+    const out: CDPTarget[] = [];
     for (const target of targets) {
       if (typeof target !== "object" || target === null) continue;
       const t = target as Record<string, unknown>;
-      const wsUrl = t["webSocketDebuggerUrl"];
-      if (t["type"] === "page" && typeof wsUrl === "string" && wsUrl) {
-        return CDPBrowser.connect(wsUrl, options);
+      if (t["type"] !== "page" || typeof t["id"] !== "string") continue;
+      out.push({
+        id: t["id"],
+        title: typeof t["title"] === "string" ? t["title"] : "",
+        url: typeof t["url"] === "string" ? t["url"] : "",
+        type: "page",
+        webSocketDebuggerUrl:
+          typeof t["webSocketDebuggerUrl"] === "string" ? t["webSocketDebuggerUrl"] : undefined,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * 连指定端口上的浏览器（Chrome / Edge 同一套 CDP，不分浏览器种类）。
+   * 取第一个带调试地址的页面目标；没有页面目标时报错。
+   */
+  static async connectToBrowser(
+    port: number = DEFAULT_PORT,
+    options: CDPOptions = {},
+  ): Promise<CDPBrowser> {
+    const targets = await CDPBrowser.listTargets(
+      port,
+      options.fetchImpl ?? fetch,
+      options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
+    );
+    for (const target of targets) {
+      if (target.webSocketDebuggerUrl) {
+        return CDPBrowser.connect(target.webSocketDebuggerUrl, options);
       }
     }
-    throw new CDPError("Chrome 正在运行，但没有可用的页面目标（请先打开一个标签页）");
+    throw new CDPError("浏览器正在运行，但没有可用的页面目标（请先打开一个标签页）");
+  }
+
+  /** 连指定端口上指定 id 的标签页（browser_tabs switch 用）。 */
+  static async connectToTarget(
+    port: number,
+    targetId: string,
+    options: CDPOptions = {},
+  ): Promise<CDPBrowser> {
+    const targets = await CDPBrowser.listTargets(
+      port,
+      options.fetchImpl ?? fetch,
+      options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
+    );
+    const target = targets.find((t) => t.id === targetId);
+    if (!target) {
+      throw new CDPError(`找不到标签页：${targetId}（先用 browser_tabs list 列出标签页再切）`);
+    }
+    if (!target.webSocketDebuggerUrl) {
+      throw new CDPError(`标签页 ${targetId} 没有可连接的调试地址`);
+    }
+    return CDPBrowser.connect(target.webSocketDebuggerUrl, options);
+  }
+
+  /** 在指定端口的浏览器里新开一个标签页并打开网址（PUT /json/new）。 */
+  static async newTarget(
+    port: number,
+    url: string,
+    fetchImpl: typeof fetch = fetch,
+    timeoutMs: number = CONNECT_TIMEOUT_MS,
+  ): Promise<CDPTarget> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let created: unknown;
+    try {
+      const response = await fetchImpl(
+        `http://127.0.0.1:${port}/json/new?${new URLSearchParams({ url }).toString()}`,
+        { method: "PUT", signal: controller.signal },
+      );
+      created = await response.json();
+    } catch {
+      throw new CDPError(
+        `新建标签页失败：本机浏览器没响应（http://127.0.0.1:${port}/json/new 无法访问）`,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    if (
+      typeof created !== "object" ||
+      created === null ||
+      typeof (created as Record<string, unknown>)["id"] !== "string"
+    ) {
+      throw new CDPError("新建标签页失败：浏览器返回的不是标签页");
+    }
+    const r = created as Record<string, unknown>;
+    return {
+      id: r["id"] as string,
+      title: typeof r["title"] === "string" ? r["title"] : "",
+      url: typeof r["url"] === "string" ? r["url"] : url,
+      type: "page",
+      webSocketDebuggerUrl:
+        typeof r["webSocketDebuggerUrl"] === "string" ? r["webSocketDebuggerUrl"] : undefined,
+    };
+  }
+
+  /** 关掉指定端口浏览器里指定 id 的标签页（GET /json/close/<id>）。 */
+  static async closeTarget(
+    port: number,
+    targetId: string,
+    fetchImpl: typeof fetch = fetch,
+    timeoutMs: number = CONNECT_TIMEOUT_MS,
+  ): Promise<void> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      await fetchImpl(
+        `http://127.0.0.1:${port}/json/close/${encodeURIComponent(targetId)}`,
+        { signal: controller.signal },
+      );
+    } catch {
+      throw new CDPError(
+        `关闭标签页失败：本机浏览器没响应（http://127.0.0.1:${port}/json/close 无法访问）`,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // ---- 低层调用 ----
@@ -333,14 +460,14 @@ export class CDPBrowser {
     for (;;) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        throw new CDPError(`Chrome 未响应（${method} 超时）`);
+        throw new CDPError(`浏览器未响应（${method} 超时）`);
       }
       let raw: string;
       try {
         raw = await this.ws.recvText(remaining);
       } catch (err) {
         throw new CDPError(
-          `等待 Chrome 响应失败：${err instanceof Error ? err.message : String(err)}`,
+          `等待浏览器响应失败：${err instanceof Error ? err.message : String(err)}`,
         );
       }
       let message: unknown;
@@ -399,6 +526,40 @@ export class CDPBrowser {
       ) {
         return true;
       }
+    }
+  }
+
+  /** 列出当前浏览器里的全部页面目标（标签页）。 */
+  async listTargets(): Promise<CDPTarget[]> {
+    return CDPBrowser.listTargets(this.httpPort(), this.fetchImpl);
+  }
+
+  /** 在当前浏览器里新开一个标签页并打开网址。 */
+  async newTarget(url: string): Promise<CDPTarget> {
+    return CDPBrowser.newTarget(this.httpPort(), url, this.fetchImpl);
+  }
+
+  /** 关掉当前浏览器里指定 id 的标签页。 */
+  async closeTarget(targetId: string): Promise<void> {
+    return CDPBrowser.closeTarget(this.httpPort(), targetId, this.fetchImpl);
+  }
+
+  /** 连到当前浏览器里指定 id 的标签页（返回新连接；旧连接调用方自己关）。 */
+  async connectToTarget(targetId: string): Promise<CDPBrowser> {
+    return CDPBrowser.connectToTarget(this.httpPort(), targetId, {
+      fetchImpl: this.fetchImpl,
+      connectTimeoutMs: this.connectTimeoutMs,
+      timeoutMs: this.timeoutMs,
+    });
+  }
+
+  /** 当前连接的调试端口（从 wsUrl 里取；取不到默认 9222）。 */
+  private httpPort(): number {
+    if (!this.wsUrl) return DEFAULT_PORT;
+    try {
+      return Number(new URL(this.wsUrl).port) || DEFAULT_PORT;
+    } catch {
+      return DEFAULT_PORT;
     }
   }
 
@@ -466,20 +627,77 @@ export class CDPBrowser {
     return `已点击：${selector}`;
   }
 
+  /** 定位元素中心坐标（CSS 选择器；getBoundingClientRect 中心点）。找不到抛错。 */
+  async elementCenter(selector: string): Promise<{ x: number; y: number }> {
+    const expression =
+      "(function(){var el=document.querySelector(" +
+      JSON.stringify(selector) +
+      "); if(!el) return 'NOT_FOUND'; var r=el.getBoundingClientRect(); " +
+      "return JSON.stringify({x:r.left+r.width/2, y:r.top+r.height/2});})()";
+    const outcome = await this.evaluate(expression);
+    if (outcome === "NOT_FOUND") {
+      throw new CDPError(`未找到元素：${selector}`);
+    }
+    if (typeof outcome !== "string") {
+      throw new CDPError(`定位元素失败：${selector}`);
+    }
+    try {
+      const pt = JSON.parse(outcome) as { x: number; y: number };
+      if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) throw new Error("bad point");
+      return pt;
+    } catch {
+      throw new CDPError(`定位元素失败：${selector}`);
+    }
+  }
+
+  /** 在坐标点一下（Input.dispatchMouseEvent 按下 + 松开；点完元素获得焦点）。 */
+  async mouseClickAt(x: number, y: number): Promise<void> {
+    await this.call("Input.dispatchMouseEvent", {
+      type: "mousePressed", x, y, button: "left", clickCount: 1,
+    });
+    await this.call("Input.dispatchMouseEvent", {
+      type: "mouseReleased", x, y, button: "left", clickCount: 1,
+    });
+  }
+
+  /**
+   * 往指定元素里输入文字：先按元素中心点一下聚焦，再输。
+   * mode=replace（默认）先全选再输（input/textarea 用 select()，可编辑元素用
+   * 选区全选），append 直接在光标处追加。返回一句中文小结。
+   */
+  async type(
+    selector: string,
+    text: string,
+    mode: "replace" | "append" = "replace",
+  ): Promise<string> {
+    const { x, y } = await this.elementCenter(selector);
+    await this.mouseClickAt(x, y);
+    if (mode === "replace") {
+      await this.evaluate(
+        "(function(){var el=document.querySelector(" +
+          JSON.stringify(selector) +
+          "); if(!el) return; if(typeof el.select==='function'){try{el.select();}catch(e){}} " +
+          "else {var s=window.getSelection(); if(s){try{s.selectAllChildren(el);}catch(e){}}}})()",
+      );
+    }
+    await this.call("Input.insertText", { text });
+    return `已输入：${selector}（${text.length} 个字符）`;
+  }
+
   async screenshot(): Promise<Buffer> {
     const result = await this.call("Page.captureScreenshot", {
       format: "png",
     });
     const data = result["data"];
     if (typeof data !== "string" || !data) {
-      throw new CDPError("截图失败：Chrome 未返回图片数据");
+      throw new CDPError("截图失败：浏览器未返回图片数据");
     }
     if (!isStrictBase64(data)) {
       throw new CDPError("截图数据无法解码：非法的 base64 数据");
     }
     const raw = Buffer.from(data, "base64");
     if (!raw.subarray(0, 8).equals(PNG_MAGIC)) {
-      throw new CDPError("截图失败：Chrome 返回的不是 PNG 数据");
+      throw new CDPError("截图失败：浏览器返回的不是 PNG 数据");
     }
     return raw;
   }

@@ -250,7 +250,7 @@ export function ruleMatches(rule: PermissionRule, ctx: PermissionContext): boole
 const SHELL_TOOLS = new Set(["Bash", "shell", "sh", "zsh", "powershell"]);
 
 /** 目标是一个 URL 的工具：裸主机名按域名规则匹配。 */
-const URL_TOOLS = new Set(["web_fetch", "http_post", "browser_navigate"]);
+const URL_TOOLS = new Set(["web_fetch", "http_post", "browser_navigate", "browser_tabs"]);
 
 /**
  * 拆分复合命令：`a && b`、`a || b`、`a ; b`、`a | b`、换行。
