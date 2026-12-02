@@ -540,3 +540,18 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 1. Provider 流式响应 idle deadline（5/3，中高）：现有代码已把普通 Provider 响应正文读取纳入请求 timeout，不能重复增加总请求 timeout；下一步需专门审查 streaming reader 的“首 token 等待”与“首 token 后无字节”两种期限。
 2. 失败归因结构化摘要（5/3，中）：复用 runs/events 与父子 task id，只记录类别和事件引用，不复制提示词、工具参数、正文或凭据。
 3. 不确定外部副作用的恢复确认（5/4，高）：没有工具回执或幂等证据时不自动重放。
+
+
+### 2026-12-02 APK 验签脚本输入边界补强（本轮增量）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖与状态 |
+|---|---:|---|---|
+| 对 APK 正式证书检查增加无效期望指纹与缺失输出文件的拒绝回归 | 4 / 1 | 高；验签配置错误必须失败关闭 | 复用既有 shell 脚本与 Bun 测试，无新依赖；测试源码已提交，未运行 |
+
+**仓库事实：** 开发分支已包含 `mobile/scripts/check-apk-cert.sh` 和 `tests/node/test-apk-cert-script.test.ts`，已有用例覆盖两种 apksigner 输出格式、debug/错误签名者、错误指纹、空输出、冒号分隔摘要及畸形摘要。Issue [#128](https://github.com/js2005happy/nyra/issues/128) 仍 open；本轮只补充输入边界，不将未运行测试或未完成的真实 Android tag 构建宣称为验收完成。main 的 `.github/workflows/mobile.yml` 仍保留内联检查，因此该脚本抽取目前属于开发分支内容，不能计作 main 已有能力。
+
+**最新基线事实（2026-12-02）：** 开发分支 HEAD 为 `4c76229cb86a43dcb0f5163b53ad39ad699dbc0f`，main HEAD 为 `6c7daccd0899ee536235e49311141fe664ef6cd2`；共同基线 `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`，比较结果 diverged、ahead 168 / behind 55。PR #132 仍 open、未合并；分支 Combined Status 与关联 Workflow Runs 均为空，不能视为 CI 通过。
+
+**近期外部事实（2026-12-02 检索）：** Pi Issue [#8331](https://github.com/earendil-works/pi/issues/8331)（2026-08-18）报告 SSE 中途停止发事件导致 25–109 分钟冻结；Hermes Issue [#128167](https://github.com/NousResearch/hermes-agent/issues/128167)（2026-09-29）报告流 reader 因无读超时而等待约 610 秒；Agent Zero Issue [#1882](https://github.com/agent0ai/agent-zero/issues/1882)（2026-09-07）报告流首块或中途停滞时无默认 stream timeout。Nylas H2 2026 调查（n=1,028–1,030；报告页 2026-12-02 检索）称 54% 受访组织过去 90 天遇到 Agent 错误，其中 31% 报告工作流需撤销或纠正。上述为其他项目的公开 issue 和企业样本自报数据，不代表 Nyra 自身发生率。
+
+**工程推断与后续排序：** main ROADMAP 明确标记模型 token streaming 尚未实现；开发分支 `src/providers.ts` 的普通 chat 路径仍以 `response.text()` 消费 JSON，并没有可直接挂 idle watchdog 的 reader。因此先完成实际 streaming API/reader 的架构设计（5/2，中风险，依赖接口决策），再实现首 token 与字节进展 idle deadline（5/3，中高风险，依赖可取消 reader）；同时保持失败归因与副作用恢复确认在后续队列。不得把普通 HTTP 总超时重复包装成流式超时，也不得用短固定超时误杀慢速本地模型。
