@@ -47,6 +47,16 @@ function setup() {
   return { home, workdir };
 }
 
+test("AgentTest.test_max_turns_is_exposed_as_incomplete_state", async () => {
+  const { home, workdir } = setup();
+  const agent = new Agent(new FakeProvider([textReply("仍在处理中")]) as never, {
+    workdir, home, mode: "readonly", skillsDirs: [], maxTurns: 1,
+  });
+  const result = await agent.run("完成一个需要多步的任务");
+  expect(result).toContain("最大轮数");
+  expect(agent.lastMaxTurnsReached).toBe(true);
+});
+
 test("AgentTest.test_delegation_constants", () => {
   expect(MAX_DELEGATE_DEPTH).toBe(2);
   expect(MAX_DELEGATE_CALLS).toBe(8);
