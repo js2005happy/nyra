@@ -38,9 +38,9 @@ tracker.noteExternalAttempt("shell");
 return tracker;
 }
 
-test("LethalTrifectaTest.test_assess_full_64_tools", () => {
+test("LethalTrifectaTest.test_assess_full_66_tools", () => {
 const names = TOOL_SCHEMAS.map((s) => (s.function as { name: string}).name);
-expect(names.length).toBe(64);
+expect(names.length).toBe(66);
 const assessment = assessTrifecta(names);
 expect(assessment.complete).toBe(true);
 expect(assessment.verdict).toBe("full");

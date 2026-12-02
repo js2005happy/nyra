@@ -1,5 +1,5 @@
 // tests/node/test-cdp-browser.test.ts — 对应 tests/test_cdp_browser.py 的 Node 移植。
-// 全部 mock：假 CDPTransport / 假 fetch / 假 WebSocket，不连真实 Chrome，
+// 全部 mock：假 CDPTransport / 假 fetch / 假 WebSocket，不连真实浏览器，
 // 不联网。只覆盖协议层（消息形态、错误口径、超时）；不覆盖真实页面。
 import { test, expect } from "bun:test";
 import {
@@ -73,10 +73,10 @@ function browserWith(transport: FakeTransport): CDPBrowser {
 test("CDPBrowserTest.test_connect_rejects_non_loopback_host", async () => {
   await expect(
     CDPBrowser.connect("ws://example.com:9222/devtools/page/X"),
-  ).rejects.toThrow("只允许连接本机 Chrome");
+  ).rejects.toThrow("只允许连接本机浏览器");
   await expect(
     CDPBrowser.connect("http://127.0.0.1:9222/devtools/page/X"),
-  ).rejects.toThrow("只允许连接本机 Chrome");
+  ).rejects.toThrow("只允许连接本机浏览器");
   expect(cdpErrorMessage(new CDPError("失败"))).toBe("失败");
   expect(DEFAULT_PORT).toBe(9222);
 });
@@ -89,18 +89,18 @@ test("CDPBrowserTest.test_connect_with_injected_transport", async () => {
   expect(transport.closed).toBe(true);
 });
 
-test("CDPBrowserTest.test_connect_to_chrome_picks_page_target", async () => {
+test("CDPBrowserTest.test_connect_to_browser_picks_page_target", async () => {
   const transport = new FakeTransport();
   const fetchImpl = (async () => {
     const targets = [
-      { type: "background_page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/BG" },
-      { type: "page", webSocketDebuggerUrl: WS_URL },
+      { type: "background_page", id: "BG", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/BG" },
+      { type: "page", id: "ABC", webSocketDebuggerUrl: WS_URL },
     ];
     return new Response(JSON.stringify(targets), {
       headers: { "content-type": "application/json" },
     });
   }) as unknown as typeof fetch;
-  const browser = await CDPBrowser.connectToChrome(9222, {
+  const browser = await CDPBrowser.connectToBrowser(9222, {
     transport,
     fetchImpl,
   });
@@ -108,35 +108,35 @@ test("CDPBrowserTest.test_connect_to_chrome_picks_page_target", async () => {
   browser.close();
 });
 
-test("CDPBrowserTest.test_connect_to_chrome_no_chrome_running", async () => {
+test("CDPBrowserTest.test_connect_to_browser_no_browser_running", async () => {
   const fetchImpl = (async () => {
     throw new Error("fetch failed");
   }) as unknown as typeof fetch;
   await expect(
-    CDPBrowser.connectToChrome(9222, { fetchImpl }),
+    CDPBrowser.connectToBrowser(9222, { fetchImpl }),
   ).rejects.toThrow(
-    "未检测到本机 Chrome（http://127.0.0.1:9222/json 无法访问）",
+    "未检测到本机浏览器（http://127.0.0.1:9222/json 无法访问）",
   );
 });
 
-test("CDPBrowserTest.test_connect_to_chrome_no_page_target", async () => {
+test("CDPBrowserTest.test_connect_to_browser_no_page_target", async () => {
   const fetchImpl = (async () =>
     new Response(JSON.stringify([{ type: "background_page" }]), {
       headers: { "content-type": "application/json" },
     })) as unknown as typeof fetch;
   await expect(
-    CDPBrowser.connectToChrome(9222, { fetchImpl }),
+    CDPBrowser.connectToBrowser(9222, { fetchImpl }),
   ).rejects.toThrow("没有可用的页面目标");
 });
 
-test("CDPBrowserTest.test_connect_to_chrome_bad_target_list", async () => {
+test("CDPBrowserTest.test_connect_to_browser_bad_target_list", async () => {
   const fetchImpl = (async () =>
     new Response(JSON.stringify({ not: "a list" }), {
       headers: { "content-type": "application/json" },
     })) as unknown as typeof fetch;
   await expect(
-    CDPBrowser.connectToChrome(9222, { fetchImpl }),
-  ).rejects.toThrow("Chrome 目标列表格式异常");
+    CDPBrowser.connectToBrowser(9222, { fetchImpl }),
+  ).rejects.toThrow("浏览器目标列表格式异常");
 });
 
 // ---- 低层调用 ----
@@ -188,7 +188,7 @@ test("CDPBrowserTest.test_call_timeout_on_event_stream", async () => {
   const browser = browserWith(transport);
   await expect(
     browser.call("Runtime.evaluate", null, 50),
-  ).rejects.toThrow("Chrome 未响应（Runtime.evaluate 超时）");
+  ).rejects.toThrow("浏览器未响应（Runtime.evaluate 超时）");
   browser.close();
 });
 
@@ -196,7 +196,7 @@ test("CDPBrowserTest.test_call_recv_failure_wrapped", async () => {
   const transport = new FakeTransport([], "reject");
   const browser = browserWith(transport);
   await expect(browser.call("Page.enable", null, 500)).rejects.toThrow(
-    "等待 Chrome 响应失败：等待消息超时",
+    "等待浏览器响应失败：等待消息超时",
   );
   browser.close();
 });
@@ -324,7 +324,7 @@ test("CDPBrowserTest.test_screenshot_rejects_non_png_bytes", async () => {
   ]);
   const browser = browserWith(transport);
   await expect(browser.screenshot()).rejects.toThrow(
-    "截图失败：Chrome 返回的不是 PNG 数据",
+    "截图失败：浏览器返回的不是 PNG 数据",
   );
   browser.close();
 });
@@ -333,7 +333,7 @@ test("CDPBrowserTest.test_screenshot_rejects_missing_and_bad_data", async () => 
   const missing = new FakeTransport([reply(1, {})]);
   const browser = browserWith(missing);
   await expect(browser.screenshot()).rejects.toThrow(
-    "截图失败：Chrome 未返回图片数据",
+    "截图失败：浏览器未返回图片数据",
   );
   browser.close();
 
@@ -448,5 +448,5 @@ test("CDPBrowserTest.test_global_ws_connect_timeout", async () => {
   const factory = () => fake as unknown as WebSocket; // 永远不 open
   await expect(
     GlobalWebSocketTransport.connect(WS_URL, 50, factory),
-  ).rejects.toThrow("连接 Chrome 超时");
+  ).rejects.toThrow("连接浏览器超时");
 });

@@ -191,7 +191,7 @@ test("合并重复：memory_delete 不再发给模型，只留 memory_forget；�
   const names = TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string);
   expect(names).toContain("memory_forget");
   expect(names).not.toContain("memory_delete");
-  expect(TOOL_SCHEMAS.length).toBe(64);
+  expect(TOOL_SCHEMAS.length).toBe(66);
 });
 
 test("依赖元数据：键与值都是真实工具名，不自依赖", () => {
@@ -212,14 +212,14 @@ test("内置懒加载：任务非空时只发核心集 + 召回，其余进 defe
   const { home, workdir } = setup2();
   const agent = new Agent(new FakeProvider2([]) as never, { workdir, home, mode: "full", skillsDirs: [] });
   const names = schemaNames2(agent.toolSchemas("控制浏览器截图"));
-  // 核心集 10 个 + 召回 5 个（browser_navigate/browser_click/browser_screenshot/computer_screenshot/computer_run_task）+ search_tools。
-  expect(names.length).toBe(15 + 1);
+  // 核心集 10 个 + 召回 7 个（browser_navigate/browser_click/browser_screenshot/browser_type/browser_tabs/computer_screenshot/computer_run_task）+ search_tools。
+  expect(names.length).toBe(17 + 1);
   for (const core of CORE_BUILTIN_TOOLS) expect(names).toContain(core);
   expect(names).toContain("browser_screenshot");
   expect(names).toContain("search_tools");
   expect(names).not.toContain("apply_patch");
   const deferred = schemaNames2((agent as unknown as { deferredTools: Record<string, unknown>[] }).deferredTools);
-  expect(deferred.length).toBe(64 - 15);
+  expect(deferred.length).toBe(66 - 17);
   expect(deferred).toContain("apply_patch");
 });
 
@@ -227,7 +227,7 @@ test("内置懒加载：任务为空时全量发送（不猜）", () => {
   const { home, workdir } = setup2();
   const agent = new Agent(new FakeProvider2([]) as never, { workdir, home, mode: "full", skillsDirs: [] });
   const names = schemaNames2(agent.toolSchemas(""));
-  expect(names.length).toBe(64);
+  expect(names.length).toBe(66);
   expect(names).not.toContain("search_tools");
 });
 
@@ -238,7 +238,7 @@ test("内置懒加载：NYRA_LAZY_TOOLS=0 全量发送（逃生口）", () => {
     const { home, workdir } = setup2();
     const agent = new Agent(new FakeProvider2([]) as never, { workdir, home, mode: "full", skillsDirs: [] });
     const names = schemaNames2(agent.toolSchemas("控制浏览器截图"));
-    expect(names.length).toBe(64);
+    expect(names.length).toBe(66);
     expect(names).not.toContain("search_tools");
   } finally {
     if (prev === undefined) delete process.env.NYRA_LAZY_TOOLS; else process.env.NYRA_LAZY_TOOLS = prev;
