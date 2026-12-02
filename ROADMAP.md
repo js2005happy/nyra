@@ -1,3 +1,15 @@
+### 2026-12-02 子 Agent 最大轮数耗尽的失败传播（本轮实现）
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖与状态 |
+|---|---:|---|---|
+| 将 Agent 主循环耗尽 maxTurns 的状态显式传给 delegate，阻止不完整摘要进入验收/成功路径 | 5 / 2 | 中；误报失败会降低可用性，但误报成功会让父 Agent 依赖未完成结果 | 复用 AgentError、既有 delegate failed 清理路径；源码与测试已提交，未运行 |
+
+**仓库事实：** main 与开发分支比较仍为 diverged（ahead 144 / behind 50）；main 的 `src/agent.ts` 与开发分支不同，PR #132 尚未合并。开发分支原有 max-turns 分支只返回诚实失败文本，而 `delegateDetailed` 随后仍可继续 schema/verifier 流程。本轮增加显式运行标志并在两处 child.run 后 fail closed。
+
+**外部事实：** Nylas H2 2026 调查（2026-09 调查，n=1,030；页面 2026-12-02 检索）中 54% 受访者报告过去 90 天至少一次 Agent 错误，31% 报告 Agent 触发需撤销/纠正的工作流；来源 https://www.nylas.com/agentic-ai-report-h2-2026/ 。EY 2026-09-15 调查称 26% 使用 Agent 的受访组织无法检测内部未授权 Agent；来源 https://www.ey.com/en_us/newsroom/2026/09/ey-survey-finds-that-autonomous-ai-implementation-outpaces-oversight-yielding-an-ai-governance-gap 。这些是企业调查，不代表个人用户或 Nyra 使用率。
+
+**工程推断与后续排序：** ① maxTurns / tool failure / cancel 的父子终态一致性（5/2，中，当前增量仅覆盖 maxTurns）；② tool deadline 与错误传播（5/3，中）；③ 外部副作用不确定时人工核验与禁止盲目重试（5/4，高）；④ 事件流与 UI 进展证据一致性（4/3，中）。
+
 ### 2026-12-02 英文 README 功能/状态/隐私同步（Issue #129）
 
 | 候选增量 | 价值 / 难度 | 安全风险 | 依赖与状态 |
