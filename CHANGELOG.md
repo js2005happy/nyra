@@ -1,3 +1,9 @@
+## 未发布（2026-12-02，Release 模板签名边界静态回归）
+
+- 扩展既有 `tests/node/test-docs-facts.test.ts`，验证 Release 正文保留 `generate_release_notes: true`，并逐项检查 Android APK 正式签名、SHA256SUMS Sigstore keyless 签名、Windows 桌面安装包未做 Authenticode 签名、macOS DMG 未公证，以及 Node CLI 二进制未代码签名的准确说明。
+- 本增量只增强离线静态回归，不改发布工作流、签名材料、Secrets、权限或触发条件；未解析 YAML、未运行测试、未创建 Release。
+- 对应 Issue [#130](https://github.com/js2005happy/nyra/issues/130) 的签名文案验收边界。Issue 仍 open，不能仅凭测试源码提交将其标记完成。
+
 ## 未发布（2026-12-02，父级委派 maxTurns 失败集成回归）
 
 - 在既有 tests/node/test-agent.test.ts 增加父级 delegateDetailed() 集成用例：子 Agent 执行一轮只读工具后耗尽 maxTurns，断言父级返回失败、verifier 调用次数为 0、delegate_end 仅以 ok=false 结束，且注册表终态为 failed。
