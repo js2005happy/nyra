@@ -1139,3 +1139,11 @@ yra-wf-test-...` 里的 `\
 - 仅替换 checkout Action 主版本；保留 Release facts 的只读权限、定时/PR/push 触发条件与三平台沙箱检查；保留 release-sign 的 contents/id-token/attestations 权限、workflow_run/release/workflow_dispatch 触发条件、tag 校验、签名与 fail-closed 等待逻辑。
 - 对应开放 Issue [#125](https://github.com/js2005happy/nyra/issues/125)。本轮只完成两个剩余 Release workflow 的 checkout 迁移，不代表其他第三方 Action 或全仓运行时兼容性均已验证。
 - 静态检查确认两个文件的 checkout v4 引用均为 0，分别替换为 v5 共 3 处与 1 处；未运行 YAML 解析、测试、签名或 GitHub Actions。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
+
+## 未发布（2026-12-03，Agent 可靠性证据与分支移植门槛复核）
+
+- 记录 Nylas H2 2026 调查（n=1,030，企业决策者）与两篇 2026 年 10/11 月长任务/委派失败研究；明确样本范围及其不能代表 Nyra 故障率的限制。
+- 路线候选聚焦任务终态与可核验证据一致性、子 Agent 失败原因传播，以及 Provider 真正流式读取路径；不重复已有心跳年龄、重复工具序列、停止树和 maxTurns 失败传播能力。
+- 当前开发分支相对 main 为 diverged（ahead 209 / behind 92，merge base f3ee05da）。PR #132 仍开放草稿。核心文件存在分支差异，因此本轮不移植运行时代码，先完成逐文件差异审计。
+- 本轮只更新研究/开发记录，不运行测试、类型检查、构建或 CI，不合并 main、不发布。
