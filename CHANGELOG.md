@@ -1,3 +1,8 @@
+## 未发布（2026-12-02，父级委派 maxTurns 失败集成回归）
+
+- 在既有 tests/node/test-agent.test.ts 增加父级 delegateDetailed() 集成用例：子 Agent 执行一轮只读工具后耗尽 maxTurns，断言父级返回失败、verifier 调用次数为 0、delegate_end 仅以 ok=false 结束，且注册表终态为 failed。
+- 仅新增回归测试源码；未修改运行时状态机、权限或依赖。按本轮约束未运行测试、类型检查或 CI。
+
 ## 未发布（2026-12-02，子 Agent 最大轮数耗尽不得进入验收）
 
 - `Agent.runLoop` 暴露本次运行是否耗尽 `maxTurns`；每次新运行先重置，只有循环自然耗尽时置位。
