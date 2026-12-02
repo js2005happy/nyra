@@ -4,7 +4,8 @@
 //   - 端口上已有同种浏览器在跑 → 直接连，不重复启动；
 //   - 没有 → 在三平台常规路径 + PATH 里找可执行文件，找不到就明确报错；
 //   - 找到 → 用 Nyra 自己的 profile 目录启动（`~/.nyra/browser-profiles/<chrome|edge>`），
-//     绝不碰用户真实浏览器 profile；启动后等 /json 可访问再连，超时报中文错；
+//     绝不碰用户真实浏览器 profile；无显示器的 Linux 默认 headless 启动；
+//     启动后等 /json 可访问再连，超时报中文错；
 //   - 启动的进程记进 `~/.nyra/browser-launched.json`，`nyra browser stop` 只杀
 //     Nyra 启动的那个进程，用户自己开的浏览器绝不碰。
 //
@@ -247,6 +248,7 @@ export interface EnsureBrowserOptions {
   browser?: BrowserKind;
   /** 指定端口：不填默认 9222；被占时顺延找空闲端口（显式指定又撞上别种浏览器时直接报错）。 */
   port?: number;
+  /** 不填时 Linux 无显示器默认 headless（CI/服务器），其余情况可见启动；显式 true/false 优先。 */
   headless?: boolean;
   fetchImpl?: typeof fetch;
   /** 测试注入：假 WebSocket transport（与 fetchImpl / spawnImpl 同 pattern）。 */
@@ -350,7 +352,11 @@ export async function ensureBrowser(opts: EnsureBrowserOptions = {}): Promise<En
     "--no-first-run",
     "--no-default-browser-check",
   ];
-  if (opts.headless) args.push("--headless=new");
+  // 无显示器的 Linux 默认 headless：CI/服务器上带界面的 Chrome 起不来，
+  // /json 15 秒等不到就报错；显式 headless=false 时尊重调用方。
+  // 平台走发现注入（默认 process.platform），测试可注入 linux 验这条。
+  const headless = opts.headless ?? ((opts.discoveryDeps?.platform ?? process.platform) === "linux" && !process.env.DISPLAY);
+  if (headless) args.push("--headless=new");
   const spawnImpl = opts.spawnImpl ?? defaultSpawn;
   let child: { pid?: number; unref?: () => void };
   try {
