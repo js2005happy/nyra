@@ -1,3 +1,9 @@
+## 2026-12-03 Roster 详情补充重复工具序列诊断
+
+- `nyra roster show <运行 id>` 现在显示连续相同工具名称序列的检查点次数；明确注明这只是诊断信号，不证明 Agent 停滞。
+- 不增加参数、工具结果、提示词或密钥采集；不触发自动停止、重试或告警。
+- 增加既有 roster 心跳测试对详情文本的断言。仅提交静态源码与测试变更，本轮未运行测试。
+
 ## 未发布（2026-12-03，Node binaries workflow Node 24 迁移切片）
 
 - 将 `.github/workflows/node-binaries.yml` 的 `actions/checkout` v4→v5、`upload-artifact` v4→v6、`download-artifact` v4→v7；上传与 Windows/macOS 下载端成对升级。
