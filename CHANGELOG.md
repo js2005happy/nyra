@@ -1205,3 +1205,10 @@ yra-wf-test-...` 里的 `\
 - Hardened `verifyEvidenceChain`: artifact paths are resolved against the real workdir, and artifacts whose real target escapes that directory or is missing/non-file now fail closed for both presence and hash checks.
 - Added a regression case for a symlink inside the workdir targeting a file outside it. No new dependency. Static review only; test not run.
 - This is not an atomic file-handle sandbox and does not eliminate a concurrent symlink-swap TOCTOU race. See ROADMAP.md for the next hardening candidates.
+
+## 2026-12-03 自动审计：委派可靠性研究与跨分支安全边界
+
+- 重新核对 README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md，以及 src/runs.ts、src/verifier.ts、src/tasks.ts；确认已有事件白名单、工具调用记录、产物哈希、确定性/模型 verifier、任务队列、取消与恢复能力，不重复建设。
+- 最新分支比较：`fix/security-write-guards-sse-resume` 对 main 为 diverged，ahead 243 / behind 92，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`；PR #132/#121/#124/#113 仍开放。历史已知 head `87668e916547cb9d98e5e707cc8af29dc875ce28` 的 Combined Status 与 push/PR workflow runs 均为空，不能称 CI 通过。
+- 记录 2026-10 至 2026-11 的委派失败研究与企业 Agent 调查，事实、样本边界和工程推断见 ROADMAP.md。
+- 本轮没有安全的运行时代码增量：main-only 92 个提交涉及取消、审批、resume、符号链接与 SSE；贸然改写会有覆盖安全语义的风险。未修改运行时代码、未新增依赖。
