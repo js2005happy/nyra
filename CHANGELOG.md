@@ -1,3 +1,11 @@
+## 2026-12-03 委派可靠性复核与增量暂缓
+
+- 复核 `README.md`、`DESIGN.md`、`CHANGELOG.md`、`VERIFICATION.md`、`ROADMAP.md`，以及 `src/agent.ts`、`src/resume.ts`、`src/roster.ts`、`src/providers.ts`、`src/tools.ts`。
+- 确认心跳年龄、重复工具序列、停止树、持久子 Agent 状态及取消/失败/完成路径已有实现；本轮不重复添加相同指标。
+- `main...fix/security-write-guards-sse-resume` 仍 diverged（ahead 220 / behind 92，merge base `f3ee05da`）；差异覆盖 Agent、Provider 与 Gateway 核心。因尚未完成语义差异审计，本轮不修改运行时状态机。
+- 归档 *Babysitting AI Agents*（2026-10-26，163,487 条 Reddit 帖子、73 名用户情景评估）及 Nylas H2 2026 企业调查（n≈1,030，报告页面 2026-12-03 检索）。区分外部样本事实与 Nyra 工程推断；详情及排序见 ROADMAP。
+- 本轮仅更新路线图、变更日志与验证记录；未运行测试、类型检查、构建、YAML 解析或 Actions；未合并 main、未发布。
+
 ## 2026-12-03 Roster 详情补充重复工具序列诊断
 
 - `nyra roster show <运行 id>` 现在显示连续相同工具名称序列的检查点次数；明确注明这只是诊断信号，不证明 Agent 停滞。
