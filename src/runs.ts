@@ -4,11 +4,11 @@
 import { createHash, randomBytes} from "node:crypto";
 import { spawnSync} from "node:child_process";
 import {
-chmodSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync,
+chmodSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, realpathSync,
 readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync, fsyncSync,
 } from "node:fs";
 import { hostname} from "node:os";
-import { join, resolve, dirname, sep, basename } from "node:path";
+import { join, resolve, dirname, sep, basename, relative, isAbsolute } from "node:path";
 import { enforcedOnly } from "./enforcedConfig.ts";
 import { ApprovalRequired} from "./tools.ts";
 import { checkApproval, checkShellDenied, defaultShell, wrapShellCommand, workspaceShellCwd, idempotencyKey, RESUME_IDEMPOTENT_TOOLS, type ToolContext} from "./tools.ts";
@@ -1756,6 +1756,23 @@ export interface EvidenceVerifyResult {
   checks: EvidenceCheck[];
 }
 
+/** Resolve an evidence artifact only when its real target stays inside the real workdir. */
+function resolveEvidenceArtifact(workdir: string, rel: string): string | null {
+  try {
+    const root = realpathSync(workdir);
+    const candidate = resolve(root, rel);
+    const lexical = relative(root, candidate);
+    if (!lexical || lexical === ".." || lexical.startsWith(`..${sep}`) || isAbsolute(lexical)) return null;
+    const actual = realpathSync(candidate);
+    const fromRoot = relative(root, actual);
+    if (!fromRoot || fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) return null;
+    if (!statSync(actual).isFile()) return null;
+    return actual;
+  } catch {
+    return null;
+  }
+}
+
 export function verifyEvidenceChain(store: RunStore, runId: string): EvidenceVerifyResult {
   const state = store.load(runId);
   const checks: EvidenceCheck[] = [];
@@ -1791,8 +1808,7 @@ export function verifyEvidenceChain(store: RunStore, runId: string): EvidenceVer
   } else {
     const missing: string[] = [];
     for (const rel of files) {
-      const abs = resolve(state.workdir, rel);
-      if (abs === state.workdir || !abs.startsWith(state.workdir + sep) || !existsSync(abs) || !statSync(abs).isFile()) missing.push(rel);
+      if (!resolveEvidenceArtifact(state.workdir, rel)) missing.push(rel);
     }
     checks.push(missing.length === 0
       ? { name: "artifacts-present", ok: true, detail: `${files.length} 个产物文件均存在` }
@@ -1809,9 +1825,10 @@ export function verifyEvidenceChain(store: RunStore, runId: string): EvidenceVer
       for (const rel of files) {
         const want = hashes[rel];
         if (typeof want !== "string") { bad.push(`${rel}（无哈希）`); continue; }
-        const abs = resolve(state.workdir, rel);
+        const artifact = resolveEvidenceArtifact(state.workdir, rel);
+        if (!artifact) { bad.push(`${rel}（缺失、非文件或真实路径越界）`); continue; }
         try {
-          const now = createHash("sha256").update(readFileSync(abs)).digest("hex");
+          const now = createHash("sha256").update(readFileSync(artifact)).digest("hex");
           if (now !== want) bad.push(rel);
         } catch { bad.push(`${rel}（读不到）`); }
       }
