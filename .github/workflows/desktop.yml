@@ -108,7 +108,7 @@ jobs:
       # restore-keys 只回落到同一分支的前缀，绝不跨分支串味；发版 tag 构建
       # （v*）每次都是新键，从干净缓存起步。
       - name: Cache npm dependencies (branch-scoped)
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ github.ref }}-${{ hashFiles('desktop/package-lock.json') }}
