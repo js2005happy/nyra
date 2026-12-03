@@ -1,3 +1,11 @@
+## 2026-12-03 分支与委派状态语义复核（静态）
+
+- 基线：`fix/security-write-guards-sse-resume`；GitHub compare `main...branch` 返回 diverged，ahead 220 / behind 92，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。
+- 已复读五份核心文档及 `src/agent.ts`、`src/resume.ts`、`src/roster.ts`、`src/providers.ts`、`src/tools.ts`。确认开发分支已有子 Agent 注册表状态、generation、parentRunId、停止请求/确认字段、心跳、steer queue、取消区分、成功/失败终态写入、roster 心跳年龄/重复工具序列/停止树展示。
+- 发现分支差异覆盖 Agent、Provider、Gateway、GroupVideo 等核心文件；PR #132（protected writes / SSE continuity）仍开放。尚未完成 main 对应实现的逐函数对照，因此不对运行时状态机做新改动，避免覆盖 main-only 的安全与恢复语义。
+- CI：查询已知提交 `1a7560e892e91cdef41b720c69338ad70a67fa08` 的 combined status 返回空列表；未取得可确认的最新 HEAD workflow run。状态为 UNKNOWN / NOT VERIFIED，不代表通过或失败。
+- 外部证据：*Babysitting AI Agents*（2026-10-26，arXiv:2610.34748）与 Nylas H2 2026 Agentic AI 报告（2026-12-03 检索）链接及样本限制见 ROADMAP。
+- 本轮未运行测试、类型检查、构建、YAML parser 或 Actions；未安装依赖；未修改账户；未合并 main；未发布生产版本。
 ## 2026-12-03 Roster 重复工具序列详情
 
 - 静态核对：`RosterRow.sameToolPatternStreak` 已由注册表映射；列表文本原已显示连续重复次数；详情文本新增同一诊断字段。
