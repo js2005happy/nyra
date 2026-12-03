@@ -772,3 +772,16 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 - **外部事实（2026-12-03 检索）**：Nylas H2 2026 调查页面称其调查 1,030 名企业 AI 系统建设/采购影响者，54% 报告过去 90 天发生至少一次 Agent 错误，31% 报告触发需撤销/纠正的工作流：[报告](https://www.nylas.com/agentic-ai-report-h2-2026/)。Microsoft Research 等 *Babysitting AI Agents*（2026-10-26）基于 163,487 条 Reddit 帖子及 73 名用户研究归纳 23 类委派失败，指出运行但无进展及难以察觉的严重偏差：[论文](https://arxiv.org/abs/2610.34748)。样本事实不代表 Nyra 自身故障率。
 - **工程推断与排序**：① 完成 main/开发分支函数级生命周期与权限差异矩阵（价值 5/难度 2，风险中高，先审 PR #132）；② 将任务完成声明与可验证产物/验收证据关联（5/3，中，复用 runs/events 与 verifier）；③ 统一父子终态、持久账本和通知（5/3，中高）；④ Provider 首 token/idle deadline（4/4，中，先找到真实流式 reader）。
 - **本轮决定**：没有安全的独立运行时代码切片可在 92 个 main-only 提交未经逐函数审阅前落地；本轮仅把可复核差异和研究证据写入路线图。未新增依赖、未运行测试/构建、未合并/发布。
+
+
+### 2026-12-03 Desktop cache Action Node 24 migration
+
+**仓库事实：** 在开发分支的六个 workflow 文件中逐项读取 Action 引用。checkout/setup-node/artifact/setup-java 已使用 Node 24 兼容主版本；.github/workflows/desktop.yml 仍有一处 actions/cache@v4。同一文件在 main 也使用 v4，因此该单行切片不会覆盖分支特有的 workflow 结构。Issue #125 仍 open；本次仅处理 desktop cache Action，不代表 Issue 全部验收完成。
+
+**本轮增量：** 将 desktop.yml 唯一一处 actions/cache@v4 更新为 actions/cache@v5。缓存路径、key、restore-keys、分支隔离策略及其他构建/签名步骤保持不变；无新增依赖。
+
+**官方事实（2026-12-03 检索）：** GitHub 于 2026-09-23 宣布 Node 20 不再可用于 Actions runners；actions/cache 官方 README 说明 v5 运行 Node 24，要求 runner 2.327.1+，cache v2 后端保持兼容。来源：https://github.blog/changelog/2026-09-23-node-20-is-no-longer-available-in-github-actions/；https://github.com/actions/cache 。
+
+**外部用户反馈事实：** OpenClaw #82306（2026-05-15）报告子 Agent 完成处理中的异常被空 catch 吞掉，导致 ghost run 无诊断痕迹：https://github.com/openclaw/openclaw/issues/82306 。Hermes #94858（2026-08-25）报告父 Agent 对已完成子 Agent 持续轮询：https://github.com/NousResearch/hermes-agent/issues/94858 。这些是其他项目个案，不代表 Nyra 故障率。
+
+**工程推断与后续排序（价值/难度 1–5）：** ① 对剩余 workflow 与第三方 Action 做完整 Node runtime inventory（4/2，中；不能只按主版本号猜 runtime，须核对各 Action 的 action.yml）；② 子 Agent 终态错误传播与空 catch 审计（5/3，中；复用 runs/events，禁止复制敏感输出）；③ Provider 真正流式 reader 的 idle deadline（4/4，中高；依赖可取消 reader）。
