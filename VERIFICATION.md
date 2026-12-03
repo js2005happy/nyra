@@ -783,3 +783,13 @@ python3 -m nyra --list-sessions
 - Workflow source commit: 761efb77db385a4c57d1b76ceed2e229e12388cf.
 - Official docs state cache v5 uses Node 24 and requires Actions runner 2.327.1+. GitHub-hosted runner compatibility was not exercised in this run.
 - No YAML parser, tests, build, cache restore/save, or GitHub Actions run was executed. Status: STATIC REVIEW ONLY / NOT VERIFIED. No merge to main and no release.
+
+
+## 2026-12-03：证据链产物真实路径边界（未运行验证）
+
+- 代码提交：`ae310bcd75414b6c8e1d6c528963fa95b1c81e29`；回归测试提交：`2eca695f35ab4f261eb1a0b85dda7220ea9a74cd`。
+- 静态检查：`verifyEvidenceChain` 现在通过 `realpathSync` 解析工作目录和每个产物的真实路径，以 `relative` 判断真实目标是否仍位于工作目录内；真实路径越界、缺失或非普通文件在产物存在性与哈希检查中均 fail-closed。新增外部符号链接测试夹具。
+- 未运行 Bun 测试、类型检查、lint、构建或 CI；未验证 Windows 创建符号链接权限。测试源码中的 Windows 分支在无法创建符号链接时跳过该用例。
+- **剩余边界：** realpath 检查与后续 readFileSync 不是原子操作，恶意并发换链仍可能形成 TOCTOU；本次不是 OS 沙箱，也不验证产物语义，只核对记录路径与哈希。
+- **CI：** 本轮未能取得当前分支 HEAD SHA 与对应 workflow run 的可靠配对，状态 UNKNOWN；不得标记通过。
+- 未运行测试/构建/Actions；未安装软件、未访问或修改用户账户、未合并 main、未发布生产版本。状态：STATIC REVIEW ONLY / NOT VERIFIED。
