@@ -1153,3 +1153,11 @@ yra-wf-test-...` 里的 `\
 - 路线候选聚焦任务终态与可核验证据一致性、子 Agent 失败原因传播，以及 Provider 真正流式读取路径；不重复已有心跳年龄、重复工具序列、停止树和 maxTurns 失败传播能力。
 - 当前开发分支相对 main 为 diverged（ahead 209 / behind 92，merge base f3ee05da）。PR #132 仍开放草稿。核心文件存在分支差异，因此本轮不移植运行时代码，先完成逐文件差异审计。
 - 本轮只更新研究/开发记录，不运行测试、类型检查、构建或 CI，不合并 main、不发布。
+
+
+## 未发布（2026-12-03，委派终态账本与父级等待行为调研）
+
+- 复核公开用户报告：Codex #40299（2026-08-24，子 Agent 被过早终止/父级激进轮询）、Hermes #113222（2026-09-16，子任务已完成但 delegation ledger 仍 running、父级未收到通知）、Codex #47802（2026-09-24，子 Agent 未执行派发任务后父级空转轮询）；并记录 Babysitting AI Agents（2026-10-26，163,487 条 Reddit 帖子、73 名用户访谈、23 类委派失败）。
+- 区分外部报告与 Nyra 自身事实；候选聚焦子任务终态、持久账本与父级通知一致性，以及事件驱动/有界等待；不重复已有 heartbeat、generation fence、stop tree、RepeatGuard。
+- 当前分支相对 main diverged（ahead 217 / behind 92），PR #132 仍 open/draft；运行时移植等待逐文件差异审计。本轮没有运行时代码增量。
+- 仅静态读取和文档更新；未运行测试、类型检查、构建、YAML 解析或 CI。
