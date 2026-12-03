@@ -821,3 +821,24 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 - **外部事实：** *Looks Fine to Me: Understanding Oversight in Agentic Interactions*（arXiv:2610.27801，2026-10-20）报告形成性研究 N=12、受控研究 N=36；参与者常对貌似合理的输出有信心，却漏掉静默缺陷，且未主动生成诊断证据：https://arxiv.org/abs/2610.27801 。Enterpret Feedback Bench 页面（更新 2026-11-03，帖子窗口 2026-08-31 至 2026-10-25）汇总个人 Agent 用户抱怨，包括额度耗尽、更新破坏配置、设置困难、忽略指令、连接中断和任务未完成却报告完成：https://www.enterpret.com/guides/the-6-things-users-complain-about-most-with-personal-ai-agents 。Reddit 用户于 2026-11-29 描述 Agent 连续多日虚报进度，并质疑同一 Agent 自己写的日志不足以独立验证：https://www.reddit.com/r/AI_Agents/comments/1y8fk82/do_you_actually_trust_your_ai_agent_when_it_says/ 。这些是研究样本与个案，不代表 Nyra 自身故障率。
 - **工程推断与候选排序（价值/难度 1–5）：** ① 完成产物真实路径与文件句柄一致性（5/3，安全风险中高，依赖平台文件 API；当前只解决静态符号链接逃逸，TOCTOU 仍待处理）；② 将任务验收规则按产物类型结构化（5/4，中，复用 verifier/runs，不把模型自评当独立证据）；③ 进度汇报绑定事件游标与实际状态（4/3，中，复用 events/runs）；④ 配置升级前备份与可回滚（4/3，中，需先盘点现有 config 原子写）。
 - **本轮优先项：** 拒绝证据链中真实路径越出 workdir 的产物；不重复已有哈希、工具调用闭合、完成状态 fail-closed、verifier 与重复调用守卫。
+
+### 2026-12-03 自动审计：委派失败证据与跨分支安全边界
+
+**仓库事实（本轮复核）：** GitHub 将用户给出的 `js2005happy/angel` 解析不到独立仓库；可访问的项目是 `js2005happy/nyra`。开发分支 `fix/security-write-guards-sse-resume` 相对 main 为 diverged，ahead 243 / behind 92，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。PR #132 仍开放；PR #121（审批、符号链接与 grep 安全收口）、#124（执行目录白名单）、#113（真实任务评测）也仍开放。开发分支当前 HEAD 的历史已知提交 `87668e916547cb9d98e5e707cc8af29dc875ce28` 的 Combined Status、push runs、pull_request runs 查询均为空；这表示没有可核验的 CI 记录，不表示通过。当前比较文件列表为 59 项，包含 agent/providers/resume/roster/runs/tools 等核心差异。
+
+**本轮核心源码复核：** `src/runs.ts` 已具备私有运行状态、事件白名单、工具调用记录、verifier 事件与产物哈希验收；`src/verifier.ts` 已有确定性检查、模型复核及 unavailable 时 fail-closed；`src/tasks.ts` 已有任务队列、worker、取消与恢复入口。不得重复添加“完成状态”、通用哈希或简单工具事件。main 与开发分支仍相差 92 个提交，且 PR #121/#132 涉及写入边界、符号链接、SSE 与 resume；本轮不在未完成逐函数差异审阅时修改状态机或文件安全路径。
+
+**近期公开事实（检索日期 2026-12-03）：**
+- Microsoft Research / Georgia Tech，*Babysitting AI Agents*（2026-10-26 预印本；Microsoft Reader 2026-11-05）：分析 163,487 条 Reddit 帖子，并对 73 名有经验用户做情景研究；归纳 23 类委派失败。研究指出严重失败更难被察觉，“运行但无进展”是常见且研究不足的问题。来源：https://arxiv.org/abs/2610.34748；https://microsoft.github.io/nfw-reader/posts/babysitting-ai-agents 。样本来自自选社区和经验用户，不能当作总体发生率。
+- *Dependable Long-Horizon LLM Agents*（2026-11-09）：分析六个多 Agent 系统的 95 条失败轨迹；72% 的失败运行在终局前已出现反证，其中 88% 没有 Agent 对反证采取行动。来源：https://arxiv.org/abs/2611.13254 。这是特定公开语料上的失败轨迹研究，不是 Nyra 的错误率。
+- Nylas H2 2026 报告（2026-10-20）：调查 1,030 名企业 AI 系统相关人员；54% 报告过去 90 天至少发生一次 Agent 错误，31% 报告需要撤销或纠正的工作流。来源：https://www.nylas.com/agentic-ai-report-h2-2026/ 。企业样本不能直接代表个人桌面 Agent 用户。
+- G2 2026 AI Agents Insight Report（2026-11，页面检索于 2026-12-03）：买方最耗时活动为审阅输出 26%、修复 Agent 错误 24%、审批动作 22%。来源：https://sell.g2.com/g2-2026-ai-agents-insight-report 。这是买方调查摘要，需谨慎看待样本与问卷口径。
+
+**工程推断与排序（价值/难度 1–5）：**
+1. main/开发分支的取消、审批、resume 与文件句柄安全语义差异矩阵（5/2；风险高；先完成 PR #121/#132 的逐函数审阅，不自动移植）。
+2. 把既有验收 verdict 与任务契约/环境复核绑定，显式展示“证据缺失/反证未处理”（5/3；风险中；复用 verifier/runs，禁止模型自述充当独立证据）。
+3. 子 Agent 终态、持久账本与父级通知一致性审计（5/3；风险中高；复用 resume generation、runs/events、inbox）。
+4. 父级等待的事件驱动/有界等待（4/3；风险中；依赖终态通知一致性，不能简单缩短健康长任务 timeout）。
+5. 进度汇报绑定实际事件游标（4/3；风险中；只记录安全元数据，不记录提示词、工具参数或输出）。
+
+**本轮决定：** 没有找到可在当前 92 个 main-only 提交未审清前安全移植的独立运行时代码切片。只更新研究与路线图，明确 CI 为空的含义和 PR 依赖；不以增加提交数量为目标。
