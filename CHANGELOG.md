@@ -1198,3 +1198,10 @@ yra-wf-test-...` 里的 `\
 - Updated the sole remaining actions/cache@v4 reference in .github/workflows/desktop.yml to actions/cache@v5. The cache key, paths, branch scoping, restore prefix, and build/signing steps are unchanged.
 - This is a one-line compatibility migration only; no project Node runtime change and no new dependency. Static inspection only; YAML parsing, workflow execution, and cache hit/miss behavior were not tested.
 - Official basis: GitHub retired Node 20 for Actions runners on 2026-09-23; actions/cache@v5 declares Node 24 and requires runner 2.327.1 or newer. Sources: https://github.blog/changelog/2026-09-23-node-20-is-no-longer-available-in-github-actions/ and https://github.com/actions/cache .
+
+
+## Unreleased (2026-12-03, evidence artifact path containment)
+
+- Hardened `verifyEvidenceChain`: artifact paths are resolved against the real workdir, and artifacts whose real target escapes that directory or is missing/non-file now fail closed for both presence and hash checks.
+- Added a regression case for a symlink inside the workdir targeting a file outside it. No new dependency. Static review only; test not run.
+- This is not an atomic file-handle sandbox and does not eliminate a concurrent symlink-swap TOCTOU race. See ROADMAP.md for the next hardening candidates.
