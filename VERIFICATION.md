@@ -755,3 +755,13 @@ python3 -m nyra --list-sessions
 - CI：对历史 SHA `1a7560e892e91cdef41b720c69338ad70a67fa08` 的 combined status 为空；当前分支 head workflow run 未取得可核实记录。结论：UNKNOWN，不得标记 PASS。
 - 静态检查范围：读取文件、比较 refs、核对 Issues/PR 与状态元数据。未执行测试、类型检查、构建、YAML 解析或 Actions；未安装软件、未访问/修改用户账户、未合并 main、未发布生产。
 - 阻塞：main-only 92 个提交改变核心 Agent/provider/tool 语义；下一次代码改动前须完成函数级差异审计，尤其是取消、审批、受保护写入、子 Agent 终态及流式恢复。
+
+
+## 2026-12-03 Desktop cache Action Node 24 migration (static only)
+
+- Baseline branch: fix/security-write-guards-sse-resume; pre-edit blob f497c2289618822ef9655275ff3182879a696c58.
+- Static inspection found exactly one actions/cache@v4 reference in .github/workflows/desktop.yml; the same file on main also used v4. Replaced only that reference with actions/cache@v5.
+- Preserved cache path, branch-scoped key, restore prefix, Node 20 project toolchain selection, build steps, signing secrets, and permissions. No dependency or account changes.
+- Workflow source commit: 761efb77db385a4c57d1b76ceed2e229e12388cf.
+- Official docs state cache v5 uses Node 24 and requires Actions runner 2.327.1+. GitHub-hosted runner compatibility was not exercised in this run.
+- No YAML parser, tests, build, cache restore/save, or GitHub Actions run was executed. Status: STATIC REVIEW ONLY / NOT VERIFIED. No merge to main and no release.
