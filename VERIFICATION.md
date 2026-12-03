@@ -1,3 +1,13 @@
+## 2026-12-03 English README factual-contract regression guard
+
+- 修改：`tests/node/test-docs-facts.test.ts` 新增 `README.en.md` 的 Features / Status / Privacy 标题及关键事实边界断言（审批默认、非交互未批准动作拒绝、beta 与 coming-soon、本地凭据、模型提供商隐私边界）。
+- 静态前置核对：`README.en.md` 已包含上述三节及断言目标；`docs/windows-install.md` 当前 0.5.16 与 `package.json` 一致，既有测试已覆盖；APK 验签脚本/测试和 Release 正文模板也已存在。没有重复添加这些能力。
+- 仅新增测试源码，没有运行时行为变化、第三方依赖、联网或账户副作用。
+- 未运行 Bun 测试、类型检查、构建、YAML 解析或 Actions。新增断言状态：STATIC REVIEW ONLY / NOT VERIFIED。
+- 本轮新增测试提交：`5bccb6e7ad1e16b54c26129f4777988412527541`。后续文档提交见 GitHub 分支历史。
+- 外部证据及样本限制见 ROADMAP.md：EMNLP 2026 coding-agent misalignment（2026-08-31 提交）、Babysitting AI Agents（2026-10-26）、Nylas H2 2026（n=1,028–1,030）。
+- 未合并 main、未发布；CI 仅在取得该提交对应 workflow run/status 后才能判定。
+
 ## 2026-12-03 Node 24 Actions 迁移防回退断言
 
 - 新增文件：`tests/node/test-actions-node24.test.ts`。静态检查逻辑枚举 `.github/workflows/` 下的 `.yml/.yaml` 文件，查找五类已弃用引用：checkout@v4、upload-artifact@v4、download-artifact@v4、setup-java@v4、setup-node@v4。
