@@ -793,3 +793,12 @@ python3 -m nyra --list-sessions
 - **剩余边界：** realpath 检查与后续 readFileSync 不是原子操作，恶意并发换链仍可能形成 TOCTOU；本次不是 OS 沙箱，也不验证产物语义，只核对记录路径与哈希。
 - **CI：** 本轮未能取得当前分支 HEAD SHA 与对应 workflow run 的可靠配对，状态 UNKNOWN；不得标记通过。
 - 未运行测试/构建/Actions；未安装软件、未访问或修改用户账户、未合并 main、未发布生产版本。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
+## 2026-12-03 自动审计：委派可靠性与分支/CI 状态（仅静态）
+
+- 核对 README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md；并读取开发分支的 `src/runs.ts`、`src/verifier.ts`、`src/tasks.ts`。确认已有事件白名单、工具调用记录、产物哈希验收、verifier fail-closed、任务队列/取消/恢复路径。
+- GitHub 仓库身份：`js2005happy/angel` 未解析为独立仓库；本轮可访问仓库为 `js2005happy/nyra`。开发分支 `fix/security-write-guards-sse-resume` 相对 main：diverged，ahead 243 / behind 92；merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。
+- 开放 PR 复核：#132 protected writes/SSE continuity、#121 approval/symlink/grep hardening、#124 exec roots、#113 fixed task evaluation 均仍 open。它们与核心权限、恢复和验收路径相邻；在逐函数审查前不新增同区域运行时代码。
+- 历史已知 head `87668e916547cb9d98e5e707cc8af29dc875ce28` 的 Combined Status 返回空，push 与 pull_request workflow runs 均为空。此查询未证明该 SHA 是当前 branch head；因此 CI 状态为 UNKNOWN，不得标 PASS。
+- 静态检查范围：仅读取文件、分支比较、Issue/PR 查询与 CI 元数据；未运行测试、类型检查、构建、YAML 解析或安装软件；未访问/修改外部账户、未合并 main、未发布。
+- 本轮没有安全的运行时代码增量。研究与候选排序见 ROADMAP.md；主要阻塞是 92 个 main-only 提交中包含权限、取消、resume、SSE 与文件安全变化，需先做函数级差异矩阵。
