@@ -1,3 +1,19 @@
+## 2026-12-03 English README factual-contract regression guard
+
+**本轮实际增量：** `tests/node/test-docs-facts.test.ts` 新增英文 README 回归断言，检查 Features / Status / Privacy 三节，以及审批默认值、非交互拒绝未批准动作、beta/coming-soon 边界、本地凭据和模型提供商隐私边界。仅增加离线文本断言，不改运行时、不增加依赖；不声称验证翻译质量或外链可用性。
+
+**先核对现有能力，避免重复：** 开发分支当前 `README.en.md` 已包含 Features、Status、Privacy；`docs/windows-install.md` 的版本号与 `package.json` 当前均为 0.5.16，且 `test-docs-facts.test.ts` 已有一致性断言；`mobile/scripts/check-apk-cert.sh` 和 `test-apk-cert-script.test.ts` 已存在；`node-binaries.yml` 已含稳定下载链接及签名边界说明。因此公开 Issue #127、#128、#129、#130 的描述与该开发分支现状存在重叠。Issue 仍 open 不等于分支没有实现；本轮不擅自关闭 Issue，也不把分支代码当作 main 已合并。
+
+**近期外部事实（2026-12-03 检索）：** *How Coding Agents Fail Their Users*（EMNLP 2026，2026-08-31 提交，20,574 个真实会话、1,639 个仓库）归纳七类错位；论文报告 90.50% 的错位带来时间/信任成本，91.49% 可见问题解决需要用户明确纠正：[ACL Anthology](https://aclanthology.org/2026.emnlp-main.1011/)。*Babysitting AI Agents*（2026-10-26，163,487 条 Reddit 帖子、73 名用户情景评估）指出严重委派失败往往更难被察觉：[论文](https://arxiv.org/abs/2610.34748)。Nylas H2 2026（n=1,028–1,030 企业 AI 决策/从业者）报告 54% 过去 90 天遇到 Agent 错误，31% 经历需要撤销或纠正的工作流：[报告](https://www.nylas.com/agentic-ai-report-h2-2026/)。这些样本与定义不同，不应合并成一个行业故障率。
+
+**工程推断与候选排序（价值/难度，风险，依赖）：**
+1. 任务完成声明绑定独立验收证据（5/3，中；依赖现有 runs/events/verifier，先核查哪些 task type 已有 verifier）。
+2. 外部副作用的幂等键、执行回执与“结果未知”人工确认（5/4，高；依赖工具副作用分类，不能自动重放）。
+3. Agent 自报进度与真实事件/产物差异诊断（5/3，中；依赖事件日志和可见产物，避免采集提示词/密钥）。
+4. README 多语言事实一致性回归（4/1，低；本轮先为英文 README 建立最小事实契约）。
+
+**本轮验证边界：** 新增测试未运行；不推断测试通过。仅静态核对源文件与现有文档。下一步应在 verifier/任务类型层做调用链审计，再决定是否增加完成证据机制，避免泛化“文件存在即完成”规则。
+
 ## 2026-12-03 Node 24 Actions 迁移防回退断言
 
 **本轮实际增量：** 新增 `tests/node/test-actions-node24.test.ts`，对 `.github/workflows/` 中所有 YAML 工作流逐文件扫描，阻止已明确迁移的五类官方 Action 重新退回 Node 20 主版本。此检查只验证文本引用，不是 YAML 解析或 runner 验收。
