@@ -126,3 +126,24 @@ test("Release 正文稳定下载链接与桌面/移动产物命名保持一致",
   expect(releaseBody).toContain("macOS DMG 目前只有 ad-hoc 签名，未经 Apple 公证");
   expect(releaseBody).toContain("Node 命令行版 Windows/macOS 二进制目前未做代码签名");
 });
+
+// English README parity: keep user-facing capability, beta boundary and privacy claims visible.
+test("README.en.md documents implemented features, beta limits and local privacy boundaries", () => {
+  const readme = read("README.en.md");
+  expect(readme).toContain("## Features");
+  expect(readme).toContain("## Status");
+  expect(readme).toContain("## Privacy");
+
+  // Approval is the default safety boundary; non-interactive runs must not silently approve.
+  expect(readme).toContain("Approval before sensitive actions");
+  expect(readme).toContain("refused rather than silently authorized");
+
+  // Do not imply cross-network phone access or production readiness is already available.
+  expect(readme).toContain("in beta (0.5.x)");
+  expect(readme).toContain("coming soon");
+
+  // Privacy claims must preserve the provider boundary and local credential storage.
+  expect(readme).toContain("stored on the local machine");
+  expect(readme).toContain("subject to that provider's terms and privacy policy");
+  expect(readme).toContain("not in project files or logs");
+});
