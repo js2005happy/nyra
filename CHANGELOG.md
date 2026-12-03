@@ -1169,3 +1169,11 @@ yra-wf-test-...` 里的 `\
 - 区分外部报告与 Nyra 自身事实；候选聚焦子任务终态、持久账本与父级通知一致性，以及事件驱动/有界等待；不重复已有 heartbeat、generation fence、stop tree、RepeatGuard。
 - 当前分支相对 main diverged（ahead 217 / behind 92），PR #132 仍 open/draft；运行时移植等待逐文件差异审计。本轮没有运行时代码增量。
 - 仅静态读取和文档更新；未运行测试、类型检查、构建、YAML 解析或 CI。
+
+
+## 2026-12-03 仓库身份核验与 main/开发分支差异审计
+
+- 用户提供的 `js2005happy/angel` 路径无法通过 GitHub 仓库搜索解析；公开维护者资料显示项目现以 `js2005happy/nyra` 维护，Angel 是历史别名。本轮只读取并更新可访问的 Nyra 开发分支。
+- 核对五份核心文档及 Agent、Provider、Resume、Roster、Tools 核心源码；比较 main 与 `fix/security-write-guards-sse-resume`：ahead 223 / behind 92，merge base `f3ee05da`，56 个变更文件。
+- 发现 main 与开发分支在 toolStrict/lazy tools、Telemetry/Usage/Evidence、电脑操作守卫/商业红线/记忆门禁等方面存在方向不同的实现；不做整文件覆盖或未经语义审查的状态机改动。
+- 更新 ROADMAP 与 VERIFICATION 记录分支差异、开放 Issues/PR、CI 状态和近期用户研究。没有修改运行时代码；未运行测试、构建、安装或账户操作；未合并 main、未发布。
