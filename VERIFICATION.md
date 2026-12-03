@@ -1,3 +1,11 @@
+## 2026-12-03 Node 24 Actions 迁移防回退断言
+
+- 新增文件：`tests/node/test-actions-node24.test.ts`。静态检查逻辑枚举 `.github/workflows/` 下的 `.yml/.yaml` 文件，查找五类已弃用引用：checkout@v4、upload-artifact@v4、download-artifact@v4、setup-java@v4、setup-node@v4。
+- 静态复读：开发分支的 node-ci、release-facts、release-sign、node-binaries、mobile、desktop 六个 workflow 的 Action 引用；未发现上述旧主版本。此为人工读取结果，不是运行测试。
+- 未运行 Bun 测试、TypeScript 检查、YAML parser、构建或 GitHub Actions；新增断言本身尚未执行。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+- Issue #125 仍 open；Node CI 三平台和 Android workflow 真实 runner 验收未由本轮确认。未合并 main、未发布。
+- 外部资料：Enterpret 2026-11-03 更新的用户反馈汇总、Nylas 2026-10-20 H2 2026 调查、coding-agent misalignment 研究（2026-08-31 提交）；样本限制与链接见 ROADMAP。
+
 ## 2026-12-03 分支与委派状态语义复核（静态）
 
 - 基线：`fix/security-write-guards-sse-resume`；GitHub compare `main...branch` 返回 diverged，ahead 220 / behind 92，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。
