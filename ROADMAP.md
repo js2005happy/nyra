@@ -756,3 +756,19 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **工程推断：** 最值得解决的不是再加 heartbeat 或短 timeout，而是保证子任务真实终态、持久账本、父级通知三者一致；等待应区分健康运行、无进展、完成、失败、取消，不能用频繁轮询伪造进展。当前开发分支已有 generation fence 和状态记录，是否存在同类竞态尚需对照 main-only 代码和完整调用链。
 
 **当前阻塞：** 分支与 main 相差 92 个提交，PR #132 涉及 protected writes、SSE continuity、resume 与测试结构。未经逐文件差异矩阵，不在旧分支新增运行时状态转移或通知机制。本轮未找到可证明不与 main 新语义冲突的安全运行时代码切片；下一轮首先比较 main 与分支的 src/agent.ts、src/resume.ts、src/tasks.ts、src/runs.ts、src/roster.ts，再选最小实现。
+
+
+## 2026-12-03 本轮自动审计：Angel → Nyra 仓库身份与分支差异
+
+- **仓库身份事实**：用户给出的 `js2005happy/angel` 在 GitHub 仓库搜索中无法解析（422）；维护者主页及公开仓库索引显示项目已更名/合并标识为 `js2005happy/nyra`，公开索引于 2026-11-21 将 angel 别名并入 nyra 页面。以可读取的 `js2005happy/nyra` 为本轮实际目标，不对不存在/无权限的 angel 路径写入。
+- **基线事实**：开发分支 `fix/security-write-guards-sse-resume` 相对 main 为 diverged，ahead 223 / behind 92，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。Compare API 列出 56 个变更文件；核心差异包含 `src/agent.ts`、`src/providers.ts`、`src/resume.ts`、`src/roster.ts`、`src/tools.ts`、`src/gatewayClient.ts`、`src/groupVideo.ts`，并包含 mobile 签名脚本、workflow 与对应测试。
+- **已核对的核心差异样本**：
+  - `src/agent.ts`：main 比开发分支多引入 `toolStrict` 参数校验/修复，以及 lazy tool 核心工具集合；开发分支则包含 `TelemetryTracer`、`UsageTracker`、`EvidenceStore` 等独有路径。不能直接覆盖任一侧。
+  - `src/resume.ts`：文件头与注册表/状态字段在两侧基本一致；但 compare 仍报告 193 additions / 35 deletions，须按函数核对差异，不能只凭头部相同认定语义相同。
+  - `src/tools.ts`：两侧模块均有审批、路径/沙箱、连接器及不可信内容处理；main 增加/调整工具严格校验相关路径，开发分支包含更多电脑操作守卫、商业红线与记忆门禁路径。写入权限语义不能做整文件移植。
+  - `src/providers.ts`：双方均有取消信号、错误分类及 provider 路由；开发分支还含 child 环境白名单、健康链与配额交接等实现。先做函数级比较再动超时/流式代码。
+- **Issues / PR 事实**：本轮可见开放 Issues 包括 #125（Actions Node 24）、#126（Issue 模板版本示例）、#127（Windows 安装文档版本一致性）、#128（APK 验签脚本）、#129（英文 README）、#130（Release 正文模板）、#131（Beta 反馈入口）；开放 PR 包括 #132（受保护写入与 SSE 连续性）、#118、#124、#113、#117、#120、#121。PR #132 尚开放，不能把其内容视为已进入 main。
+- **CI 事实**：对历史已知 SHA `1a7560e892e91cdef41b720c69338ad70a67fa08` 查询 combined status 返回空列表；这不是通过。当前分支 head 的 workflow run 尚未在本轮获得可核实记录，因此状态为 UNKNOWN。
+- **外部事实（2026-12-03 检索）**：Nylas H2 2026 调查页面称其调查 1,030 名企业 AI 系统建设/采购影响者，54% 报告过去 90 天发生至少一次 Agent 错误，31% 报告触发需撤销/纠正的工作流：[报告](https://www.nylas.com/agentic-ai-report-h2-2026/)。Microsoft Research 等 *Babysitting AI Agents*（2026-10-26）基于 163,487 条 Reddit 帖子及 73 名用户研究归纳 23 类委派失败，指出运行但无进展及难以察觉的严重偏差：[论文](https://arxiv.org/abs/2610.34748)。样本事实不代表 Nyra 自身故障率。
+- **工程推断与排序**：① 完成 main/开发分支函数级生命周期与权限差异矩阵（价值 5/难度 2，风险中高，先审 PR #132）；② 将任务完成声明与可验证产物/验收证据关联（5/3，中，复用 runs/events 与 verifier）；③ 统一父子终态、持久账本和通知（5/3，中高）；④ Provider 首 token/idle deadline（4/4，中，先找到真实流式 reader）。
+- **本轮决定**：没有安全的独立运行时代码切片可在 92 个 main-only 提交未经逐函数审阅前落地；本轮仅把可复核差异和研究证据写入路线图。未新增依赖、未运行测试/构建、未合并/发布。
