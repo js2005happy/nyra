@@ -1,3 +1,10 @@
+## 2026-12-03 Node 24 Actions 迁移防回退断言
+
+- 新增 `tests/node/test-actions-node24.test.ts`：枚举 `.github/workflows/` 下的 YAML 工作流文件，阻止 checkout、upload-artifact、download-artifact、setup-java、setup-node 的已弃用 Node 20 主版本重新进入。
+- 该检查仅做文本级引用盘点，不解析 YAML，也不证明 GitHub-hosted runner 的实际兼容性；不改变任何 workflow、权限、签名或发布步骤。
+- 当前开发分支的六个工作流已静态核对为 Node 24 兼容主版本；Issue #125 仍 open，因其验收还要求 Node CI 三平台全绿及一次真实 Android workflow 运行，不能仅凭静态结果关闭。
+- 本轮补充近期用户反馈研究并更新路线图；未运行测试、类型检查、构建、YAML parser 或 GitHub Actions。
+
 ## 2026-12-03 委派可靠性复核与增量暂缓
 
 - 复核 `README.md`、`DESIGN.md`、`CHANGELOG.md`、`VERIFICATION.md`、`ROADMAP.md`，以及 `src/agent.ts`、`src/resume.ts`、`src/roster.ts`、`src/providers.ts`、`src/tools.ts`。
