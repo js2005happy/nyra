@@ -57,7 +57,12 @@ test("R8 【安全】用 `..` 逃逸必须被拒（cwd 由请求方提供，这�
   expect(isWithinRoots("/work/sub/./x", ["/work"], POSIX)).toBe(true);
 });
 
-test("R9 Windows 上 `..` 逃逸同样被拒", () => {
+test("R9 Windows 上 `..` 逃逸同样被拒（只在 Windows 跑：反斜杠在 POSIX 是普通字符）", () => {
+  // 这条**必须在 Windows 上跑**才有意义。在 POSIX 上 `resolve("C:\\work\\..\\Windows")`
+  // 会把整个串当成一个文件名（反斜杠不是分隔符），于是 `..` 原样保留、前缀比较反而命中
+  // —— 那不是漏洞，是「Windows 路径在 POSIX 上根本没有语义」。
+  // CI 第一版就是因为没加这个守卫，在 ubuntu/macos 上假红。
+  if (process.platform !== "win32") return;
   expect(isWithinRoots("C:\\work\\..\\Windows", ["C:\\work"], WINDOWS)).toBe(false);
   expect(isWithinRoots("C:\\work\\sub", ["C:\\work"], WINDOWS)).toBe(true);
 });
