@@ -744,3 +744,14 @@ python3 -m nyra --list-sessions
 - HEAD Combined Status 为空；push 与 pull_request Workflow Runs 均为空。CI 状态 UNKNOWN，不是 PASS。
 - 本轮未发现经 main-only 差异审计后可安全移植的运行时代码切片；不在旧分支叠加任务终态/通知机制，以免覆盖 main 新增的取消、审批、预算或 generation 语义。
 - 本轮只做静态读取与文档记录；未运行测试、类型检查、lint、YAML parser、构建或 Actions；未安装软件、访问/修改用户账户、合并 main 或发布生产版本。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
+
+## 2026-12-03 自动审计：仓库身份与分支差异（静态核对）
+
+- 仓库：`js2005happy/nyra`（用户给出的 angel URL 无法由 GitHub 仓库搜索解析；公开索引记录 angel 别名于 2026-11-21 合并到 nyra 项目页）。
+- 分支：`fix/security-write-guards-sse-resume`；与 main 比较：diverged，ahead 223 / behind 92；merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`；Compare API 返回 56 个变更文件。
+- 核心文件 SHA：main / 开发分支分别为 agent.ts `ee776431` / `d9dda37c`，resume.ts `3c94678a` / `4c34ced6`，tools.ts `ad17e3ea` / `c73cb886`。这些文件存在真实差异，尚未完成逐函数安全语义审查。
+- 开放 PR #132 仍未合并；开放 Issues #125–#131 涵盖 Actions、文档版本、APK 验签、英文 README、Release 模板和 Beta 反馈。开放 PR 另包括 #118、#124、#113、#117、#120、#121。
+- CI：对历史 SHA `1a7560e892e91cdef41b720c69338ad70a67fa08` 的 combined status 为空；当前分支 head workflow run 未取得可核实记录。结论：UNKNOWN，不得标记 PASS。
+- 静态检查范围：读取文件、比较 refs、核对 Issues/PR 与状态元数据。未执行测试、类型检查、构建、YAML 解析或 Actions；未安装软件、未访问/修改用户账户、未合并 main、未发布生产。
+- 阻塞：main-only 92 个提交改变核心 Agent/provider/tool 语义；下一次代码改动前须完成函数级差异审计，尤其是取消、审批、受保护写入、子 Agent 终态及流式恢复。
