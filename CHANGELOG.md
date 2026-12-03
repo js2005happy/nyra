@@ -1,3 +1,10 @@
+## 2026-12-03 English README claim regression coverage
+
+- Extended `tests/node/test-docs-facts.test.ts` with a focused assertion that `README.en.md` retains Features, Status and Privacy sections and preserves key factual boundaries: approval by default, refusal of unapproved non-interactive actions, beta/coming-soon wording, local credential storage, and provider privacy terms.
+- This is documentation-contract coverage only; it does not assert translation quality or validate external links.
+- Static inspection found the English sections already exist, so this adds regression protection rather than duplicating the open documentation task. No runtime behavior or dependencies changed.
+- Research context and ranking update are recorded in ROADMAP.md. Tests were not run.
+
 ## 2026-12-03 Node 24 Actions 迁移防回退断言
 
 - 新增 `tests/node/test-actions-node24.test.ts`：枚举 `.github/workflows/` 下的 YAML 工作流文件，阻止 checkout、upload-artifact、download-artifact、setup-java、setup-node 的已弃用 Node 20 主版本重新进入。
