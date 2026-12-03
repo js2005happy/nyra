@@ -1,3 +1,10 @@
+## 2026-12-03 Roster 重复工具序列详情
+
+- 静态核对：`RosterRow.sameToolPatternStreak` 已由注册表映射；列表文本原已显示连续重复次数；详情文本新增同一诊断字段。
+- 新增断言：既有 `test-roster-heartbeat-age.test.ts` 检查详情输出，并保留“仅工具名称匹配、不代表停滞”的限定。
+- 未运行测试、类型检查、构建或 YAML 解析（遵守本轮静态检查限制）。
+- 未合并 main、未发布。CI 状态需以本次提交后的 GitHub Actions 实际运行记录为准。
+
 ## 未验证：Android mobile workflow Node 24 action 迁移（2026-12-03）
 
 - 基线：`fix/security-write-guards-sse-resume`；修改前从该分支读取 `.github/workflows/mobile.yml`，确认 checkout/setup-java/upload-artifact/download-artifact 均为 v4。
