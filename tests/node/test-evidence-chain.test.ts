@@ -3,7 +3,7 @@
 // 缺证据的完成声明直接失败（与 P1-1 的降级逻辑一致）。
 import { test, expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -170,6 +170,27 @@ test("EvidenceChain.test_verify_failed_status_fails", () => {
   const r = verifyEvidenceChain(store, runId);
   expect(r.passed).toBe(false);
   expect(check(r, "verify-result")?.detail).toContain("验证未通过");
+});
+
+test("EvidenceChain.test_external_symlink_artifact_fails_closed", () => {
+  const { home, workdir } = setup();
+  const { store, runId } = makeVerifiedRun(home, workdir);
+  const outside = join(home, "outside.txt");
+  writeFileSync(outside, "hello\\n");
+  try {
+    symlinkSync(outside, join(workdir, "linked.txt"));
+  } catch (err) {
+    if (process.platform === "win32") return; // Symlink creation may require Developer Mode or elevated privileges.
+    throw err;
+  }
+  store.update(runId, {
+    changed_files: ["linked.txt"],
+    file_hashes: { "linked.txt": sha("hello\\n") },
+  });
+  const r = verifyEvidenceChain(store, runId);
+  expect(r.passed).toBe(false);
+  expect(check(r, "artifacts-present")?.ok).toBe(false);
+  expect(check(r, "artifacts-hash")?.ok).toBe(false);
 });
 
 function runCli(args: string[], home: string): { code: number; out: string } {
