@@ -1177,3 +1177,10 @@ yra-wf-test-...` 里的 `\
 - 核对五份核心文档及 Agent、Provider、Resume、Roster、Tools 核心源码；比较 main 与 `fix/security-write-guards-sse-resume`：ahead 223 / behind 92，merge base `f3ee05da`，56 个变更文件。
 - 发现 main 与开发分支在 toolStrict/lazy tools、Telemetry/Usage/Evidence、电脑操作守卫/商业红线/记忆门禁等方面存在方向不同的实现；不做整文件覆盖或未经语义审查的状态机改动。
 - 更新 ROADMAP 与 VERIFICATION 记录分支差异、开放 Issues/PR、CI 状态和近期用户研究。没有修改运行时代码；未运行测试、构建、安装或账户操作；未合并 main、未发布。
+
+
+## Unreleased (2026-12-03, desktop cache Action Node 24 migration)
+
+- Updated the sole remaining actions/cache@v4 reference in .github/workflows/desktop.yml to actions/cache@v5. The cache key, paths, branch scoping, restore prefix, and build/signing steps are unchanged.
+- This is a one-line compatibility migration only; no project Node runtime change and no new dependency. Static inspection only; YAML parsing, workflow execution, and cache hit/miss behavior were not tested.
+- Official basis: GitHub retired Node 20 for Actions runners on 2026-09-23; actions/cache@v5 declares Node 24 and requires runner 2.327.1 or newer. Sources: https://github.blog/changelog/2026-09-23-node-20-is-no-longer-available-in-github-actions/ and https://github.com/actions/cache .
