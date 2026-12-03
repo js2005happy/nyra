@@ -724,3 +724,15 @@ python3 -m nyra --list-sessions
 - 最新 HEAD Combined Status 返回空状态列表；Push Workflow Runs 返回空列表。二者都不代表 CI 通过。
 - 本轮未发现一个已完成逐文件对照、可确认不会覆盖 main 新安全/取消语义的运行时代码切片。因此只提交研究与差异审计记录；运行时代码改动阻塞于 main-only 差异矩阵。
 - 仅静态读取和文本更新；未运行 YAML parser、测试、类型检查、构建、签名或真实模型调用；未安装软件、访问/修改用户账户、合并 main 或发布生产版本。状态：STATIC REVIEW ONLY / NOT VERIFIED。
+
+
+## 未验证：2026-12-03 委派终态账本与父级等待审计
+
+- 仓库 URL https://github.com/js2005happy/angel 解析到 js2005happy/nyra（Repository ID 1459058697）。本轮没有把它误当作独立 angel 仓库。
+- 开发分支：fix/security-write-guards-sse-resume；PR #132 head 87668e916547cb9d98e5e707cc8af29dc875ce28，base main；PR open/draft，mergeable=false，217 commits，56 changed files。
+- GitHub compare：diverged，ahead 217 / behind 92；merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。比较文件包含 src/agent.ts、src/providers.ts、src/resume.ts、src/tools.ts 等核心文件。
+- 复核 README.md、DESIGN.md、CHANGELOG.md、VERIFICATION.md、ROADMAP.md、核心源码、开放 Issues/PR。现有能力包含子 Agent 注册表、generation fence、stop tree、heartbeat age、重复工具序列、maxTurns 失败传播与 RepeatGuard；未重复添加。
+- 外部证据：Codex #40299（2026-08-24）、Hermes #113222（2026-09-16）、Codex #47802（2026-09-24）、Babysitting AI Agents（2026-10-26）。来源与样本边界记录在 ROADMAP.md；这些材料不代表 Nyra 故障率。
+- HEAD Combined Status 为空；push 与 pull_request Workflow Runs 均为空。CI 状态 UNKNOWN，不是 PASS。
+- 本轮未发现经 main-only 差异审计后可安全移植的运行时代码切片；不在旧分支叠加任务终态/通知机制，以免覆盖 main 新增的取消、审批、预算或 generation 语义。
+- 本轮只做静态读取与文档记录；未运行测试、类型检查、lint、YAML parser、构建或 Actions；未安装软件、访问/修改用户账户、合并 main 或发布生产版本。状态：STATIC REVIEW ONLY / NOT VERIFIED。
