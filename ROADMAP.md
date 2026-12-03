@@ -729,3 +729,21 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **工程推断：** 比新增更多工具更有价值的是将已记录的工具活动、任务验收条件和终态关联起来，让系统能指出“为什么认为完成”及“哪些证据尚缺”。不能只用心跳、重复工具序列或模型自述判定成功；这些信号可能出现在合法轮询、分页或长推理中。
 
 **当前仓库事实与阻塞：** 开发分支已有持久子 Agent 注册表、心跳年龄、相同工具序列计数、停止树快照、maxTurns 失败传播，以及 runs/events；这些能力不得重复实现。2026-12-03 的 compare 返回 diverged、ahead 209 / behind 92，merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。PR #132 仍为开放草稿，涉及 protected writes 与 SSE continuity。main 与开发分支存在 Agent、Provider、resume、tools 等核心差异；在逐文件审阅前，不安全地将新逻辑直接叠加到旧分支。下一轮先完成 main-only 差异矩阵，再选取不覆盖安全/取消语义的单一切片。
+
+
+### 2026-12-03 委派终态账本与父级等待行为：新证据复核
+
+| 候选项 | 价值 / 难度 | 风险 | 依赖 / 排序 |
+|---|---:|---|---|
+| main/开发分支 Agent 生命周期差异矩阵 | 5 / 2 | 中高；不能覆盖 main 新的取消、预算、审批或 generation 语义 | 当前门槛；PR #132 仍 open/draft |
+| 子 Agent 终态写入与父级完成通知的账本一致性审计 | 5 / 3 | 中高；迟到结果可能覆盖新一代状态 | 复用 resume generation、runs/events、inbox；先证明 Nyra 侧缺口 |
+| 父级等待改为事件驱动/有界等待 | 5 / 3 | 中；必须兼容健康长任务与显式取消 | 依赖终态通知可靠性；不得简单缩短 child timeout |
+| 工具活动可观测性（只记录开始/结束/耗时/安全错误类别） | 4 / 3 | 中；禁止记录提示词、参数、输出和密钥 | 复用 run events；先核对现有字段 |
+
+**仓库事实（2026-12-03）：** https://github.com/js2005happy/angel 通过 GitHub 解析到 js2005happy/nyra（Repository ID 1459058697），不是另一个独立仓库。开发分支 fix/security-write-guards-sse-resume 的 PR #132 head 为 87668e916547cb9d98e5e707cc8af29dc875ce28，base main；PR 仍 open、draft、mergeable=false。compare 返回 diverged，ahead 217 / behind 92，merge base f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68。已核对五份核心文档、Agent/Provider/Resume/Roster/Tools 源码与开放 Issues/PR。现有能力包括子 Agent 注册表、generation fence、停止树、心跳年龄、重复工具序列、maxTurns 失败传播和 RepeatGuard；不重复实现。
+
+**近期外部事实（2026-12-03 检索）：** OpenAI Codex #40299（2026-08-24）报告父 Agent 过早终止健康子 Agent，或等待时高频轮询、做无效动作：https://github.com/openai/codex/issues/40299 。Hermes #113222（2026-09-16）报告异步 delegate batch 中子任务已完成，但账本仍显示 running，父级收不到完成消息：https://github.com/NousResearch/hermes-agent/issues/113222 。Codex #47802（2026-09-24）报告子 Agent 未执行派发任务，父级进入 sleep/list_agents 轮询并报告虚假进度：https://github.com/openai/codex/issues/47802 。Babysitting AI Agents（2026-10-26）基于 163,487 条 Reddit 帖子及 73 名用户访谈，整理 23 类委派失败：https://arxiv.org/abs/2610.34748 。这些是外部报告/研究样本，不是 Nyra 故障率。
+
+**工程推断：** 最值得解决的不是再加 heartbeat 或短 timeout，而是保证子任务真实终态、持久账本、父级通知三者一致；等待应区分健康运行、无进展、完成、失败、取消，不能用频繁轮询伪造进展。当前开发分支已有 generation fence 和状态记录，是否存在同类竞态尚需对照 main-only 代码和完整调用链。
+
+**当前阻塞：** 分支与 main 相差 92 个提交，PR #132 涉及 protected writes、SSE continuity、resume 与测试结构。未经逐文件差异矩阵，不在旧分支新增运行时状态转移或通知机制。本轮未找到可证明不与 main 新语义冲突的安全运行时代码切片；下一轮首先比较 main 与分支的 src/agent.ts、src/resume.ts、src/tasks.ts、src/runs.ts、src/roster.ts，再选最小实现。
