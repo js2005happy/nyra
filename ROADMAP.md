@@ -1,3 +1,12 @@
+## 2026-12-03 本轮复核：委派可靠性增量暂缓，记录可验证性优先级
+
+- **仓库事实（开发分支）**：`src/resume.ts` 已持久化 `status`、`stopReason`、`parentRunId`、`generation`、停止请求/确认时间、心跳与 steer queue；`src/agent.ts` 已区分取消、失败、成功，且成功路径会写 `finishSubagentRun(..., "completed")`，失败路径写 `failed`。`src/roster.ts` 已展示心跳年龄、重复工具序列与只读停止树；这些能力不得重复实现。
+- **分支事实**：与 `main` 比较仍为 diverged，ahead 220 / behind 92，merge base `f3ee05da6c49bf4c96810ffbe898fe1d9f8aec68`。差异触及 `src/agent.ts`、`src/providers.ts`、`src/gatewayClient.ts`、`src/groupVideo.ts` 等核心文件；开放 PR #132 仍是保护写入与 SSE 连续性的重要变更。当前不能把旧分支上新增的父子状态转换直接当作 main 的缺口。
+- **CI 事实**：对已知提交 `1a7560e892e91cdef41b720c69338ad70a67fa08` 查询到的 combined status 列表为空；本轮没有取得可确认的最新分支 HEAD 对应 workflow run。空状态不等于通过，也不据此声称没有失败。
+- **外部事实（2026-12-03 检索）**：Microsoft Research / Georgia Tech 的 *Babysitting AI Agents*（2026-10-26）分析 163,487 条 Reddit 帖子，并以 73 名有经验用户进行情景评估；论文指出严重的委派偏差更难被用户察觉，且“仍运行但没有进展”是常见但研究不足的类别：[论文](https://arxiv.org/abs/2610.34748)、[Microsoft Research](https://www.microsoft.com/en-us/research/publication/babysitting-ai-agents-a-user-centered-taxonomy-and-study-of-agentic-delegation-failures/)。Nylas H2 2026 调查页面（2026-12-03 检索，n=1,028–1,030）报告 54% 受访组织过去 90 天遇到至少一次 Agent 错误，31% 报告需要撤销/纠正的工作流：[报告](https://www.nylas.com/agentic-ai-report-h2-2026/)。这些数据是自选/企业样本，不代表 Nyra 故障率或全体用户发生率。
+- **工程推断**：优先解决“完成状态是否有足够证据”而不是再堆心跳字段。候选排序：① 跨 main/开发分支的委派终态语义差异矩阵（价值 5 / 难度 2，风险中高，依赖先审 PR #132）；② 任务完成声明与真实交付物/验收证据的关联（5/3，风险中，依赖现有 runs/events 与 verifier）；③ 父级通知与持久注册表终态一致性（5/3，风险中高，依赖状态机差异审计）；④ Provider idle deadline（4/4，风险中，须先找到真实流式 reader，当前 `Provider.chat()` 完整 JSON 路径不能冒充流式路径）。
+- **本轮决定**：不改 `src/agent.ts` / `src/resume.ts` 状态机。92 个 main-only 提交尚未完成核心语义对照，直接改写会有覆盖新取消/权限/恢复逻辑的风险。继续记录证据，下一轮先读取 PR #132 与 main 对应核心文件，按函数/状态转换建立差异矩阵，再挑选不冲突的最小代码增量。
+
 ### 2026-12-03 子 Agent 重复工具序列详情可见性
 
 | 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
