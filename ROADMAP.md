@@ -1,3 +1,15 @@
+## 2026-12-03 Node 24 Actions 迁移防回退断言
+
+**本轮实际增量：** 新增 `tests/node/test-actions-node24.test.ts`，对 `.github/workflows/` 中所有 YAML 工作流逐文件扫描，阻止已明确迁移的五类官方 Action 重新退回 Node 20 主版本。此检查只验证文本引用，不是 YAML 解析或 runner 验收。
+
+**仓库事实（2026-12-03 开发分支静态读取）：** `node-ci.yml`、`release-facts.yml`、`release-sign.yml`、`node-binaries.yml`、`mobile.yml`、`desktop.yml` 中已见 checkout v5、setup-java v5、setup-node v5、upload-artifact v6、download-artifact v7；上传/下载版本配对。GitHub Issue [#125](https://github.com/js2005happy/nyra/issues/125) 仍为 open，其验收还包括 Node CI 三平台通过及一次 Android workflow 成功运行；本轮不把静态检查当作验收完成。
+
+**近期外部事实（2026-12-03 检索）：** Enterpret 的 *The 6 Things Users Complain About Most With Personal AI Agents*（页面更新 2026-11-03，Feedback Bench 样本覆盖 2026-08-31 至 2026-10-25）将常见投诉归纳为额度耗尽、更新/中断破坏现有配置、接入设置困难、错误答案/忽略指令、账号连接掉线、任务半途停止或虚报完成：[报告](https://www.enterpret.com/guides/the-6-things-users-complain-about-most-with-personal-ai-agents)。Nylas H2 2026 调查（2026-10-20 发布，n=1,030 美国 AI 系统相关从业者）报告 54% 受访者过去 90 天遇到 Agent 错误，53% 能完整审计上周 Agent 行为；安全审批（42%）与集成复杂度（40%）是主要落地阻碍：[调查新闻稿](https://www.nylas.com/blog/pr/ai-agent-mistakes-survey-state-of-agentic-ai-h2-2026/)。一项 2026-08-31 提交的 20,574 个 coding-agent sessions 研究指出，开发者可见的错位常涉及项目理解、意图、规则、动作边界、执行和进度报告；91.49% 可见问题的解决仍需用户明确纠正：[论文](https://arxiv.org/abs/2605.29442)。这些来源的样本、定义不同，不应拼成单一行业发生率。
+
+**工程推断与候选排序：** ① 任务完成声明绑定独立验收证据（价值 5 / 难度 3，风险中，依赖现有 runs/events/verifier；优先）；② 对外部副作用加入可审计回执与不确定结果人工确认（5/4，高风险，依赖工具副作用分类）；③ Provider/连接器失败的可恢复状态与用户可见原因（4/3，中，依赖现有错误分类）；④ 安装/升级失败的诊断与回滚说明（4/2，低至中，依赖跨平台安装脚本事实）。
+
+**本轮选择理由：** Node 24 迁移在当前开发分支已完成主要 workflow 版本替换，但没有防止未来回退的自动回归检查；测试文件是范围独立、无运行时副作用的最小增量。Issue #125 保持 open，等待正常 CI/Android workflow 证据，不由静态扫描替代。
+
 ## 2026-12-03 本轮复核：委派可靠性增量暂缓，记录可验证性优先级
 
 - **仓库事实（开发分支）**：`src/resume.ts` 已持久化 `status`、`stopReason`、`parentRunId`、`generation`、停止请求/确认时间、心跳与 steer queue；`src/agent.ts` 已区分取消、失败、成功，且成功路径会写 `finishSubagentRun(..., "completed")`，失败路径写 `failed`。`src/roster.ts` 已展示心跳年龄、重复工具序列与只读停止树；这些能力不得重复实现。
