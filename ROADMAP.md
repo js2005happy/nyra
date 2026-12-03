@@ -1,3 +1,15 @@
+### 2026-12-03 子 Agent 重复工具序列详情可见性
+
+| 增量 | 价值 / 难度 | 安全风险 | 依赖 / 状态 |
+|---|---:|---|---|
+| 在 `nyra roster show` 展示连续相同工具名称序列次数，并标明非停滞结论 | 4 / 1 | 低；只读诊断，禁止自动停止/重试 | 复用 `sameToolPatternStreak`；无第三方依赖；源码与断言已提交，测试未运行 |
+
+**仓库事实：** `src/roster.ts` 的列表文本已显示重复序列次数，但详情视图此前未展示该字段；`src/resume.ts` 只保存工具名称模式及连续次数，不保存参数、结果或提示词。本轮补齐详情视图，不改变状态机。
+
+**近期外部事实：** Hermes Agent #94858（2026-08-25）记录父 Agent 对已完成子 Agent 反复查询并陷入重试循环；Pi #8331（2026-08-18）记录 SSE 停流但连接不关闭，导致会话冻结 25–109 分钟；Hermes #124072（2026-09-26）报告等待 10 个子 Agent 时 84 分钟内出现 190 次无效调用。来源：[Hermes #94858](https://github.com/NousResearch/hermes-agent/issues/94858)、[Pi #8331](https://github.com/earendil-works/pi/issues/8331)、[Hermes #124072](https://github.com/NousResearch/hermes-agent/issues/124072)。这些是个案，不代表 Nyra 故障率。
+
+**工程推断：** 把重复模式放进详情能减少排障时在注册表与日志间切换；但相同工具可能处理不同对象或分页，因此计数不能当作 stalled 判据。后续排序：① 父子委派终态与重复查询的因果关联（5/3，中）；② Provider 流式读取路径与 idle deadline（5/3，中，当前 `Provider.chat()` 为完整 JSON 响应，不应误加 SSE 包装）；③ 工具调用 deadline 与取消确认（5/4，高，须审查副作用不确定性）。
+
 ### 2026-12-03 GitHub Actions Node 24 迁移（mobile workflow 切片）
 
 | 候选项 | 价值 / 难度 | 安全风险 | 依赖与状态 |
