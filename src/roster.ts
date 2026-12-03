@@ -231,6 +231,7 @@ export function formatRosterDetailText(detail: RosterDetail): string {
     `委派层级：${row.delegateDepth !== null ? `第 ${row.delegateDepth} 层` : "未记（老行）"}`,
     `已耗时：${formatDurationMs(row.elapsedMs)}`,
     `当前动作：${row.currentAction ?? "未记"}`,
+    `重复工具序列：${row.sameToolPatternStreak >= 2 ? `连续 ${row.sameToolPatternStreak} 轮（仅工具名称匹配，不代表停滞）` : "无连续重复"}`,
     `运行记录状态：${runStatus ?? "找不到运行记录"}`,
   ];
   if (usage) {
