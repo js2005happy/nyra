@@ -813,3 +813,11 @@ EigenFlux 不替代 Nyra 的本地 agent 编排或 Poppy 身份模型。网络�
 **外部用户反馈事实：** OpenClaw #82306（2026-05-15）报告子 Agent 完成处理中的异常被空 catch 吞掉，导致 ghost run 无诊断痕迹：https://github.com/openclaw/openclaw/issues/82306 。Hermes #94858（2026-08-25）报告父 Agent 对已完成子 Agent 持续轮询：https://github.com/NousResearch/hermes-agent/issues/94858 。这些是其他项目个案，不代表 Nyra 故障率。
 
 **工程推断与后续排序（价值/难度 1–5）：** ① 对剩余 workflow 与第三方 Action 做完整 Node runtime inventory（4/2，中；不能只按主版本号猜 runtime，须核对各 Action 的 action.yml）；② 子 Agent 终态错误传播与空 catch 审计（5/3，中；复用 runs/events，禁止复制敏感输出）；③ Provider 真正流式 reader 的 idle deadline（4/4，中高；依赖可取消 reader）。
+
+
+### 2026-12-03：验收证据路径边界与用户监督负担
+
+- **本轮代码缺口（已实现，待验证）：** `verifyEvidenceChain` 原先仅对 changed_files 做词法 workdir 前缀检查，随后使用会跟随符号链接的 `statSync/readFileSync`。相对路径 `workdir/link.txt` 即使指向 workdir 外部，外部目标仍可能被当作产物并通过哈希核验。现改为先解析 workdir 与产物真实路径，拒绝真实目标位于 workdir 外、路径本身或目录缺失、非普通文件的记录；增加外部符号链接回归测试。该检查仍不是针对并发恶意换链的原子文件句柄沙箱，不能宣称消除 TOCTOU。
+- **外部事实：** *Looks Fine to Me: Understanding Oversight in Agentic Interactions*（arXiv:2610.27801，2026-10-20）报告形成性研究 N=12、受控研究 N=36；参与者常对貌似合理的输出有信心，却漏掉静默缺陷，且未主动生成诊断证据：https://arxiv.org/abs/2610.27801 。Enterpret Feedback Bench 页面（更新 2026-11-03，帖子窗口 2026-08-31 至 2026-10-25）汇总个人 Agent 用户抱怨，包括额度耗尽、更新破坏配置、设置困难、忽略指令、连接中断和任务未完成却报告完成：https://www.enterpret.com/guides/the-6-things-users-complain-about-most-with-personal-ai-agents 。Reddit 用户于 2026-11-29 描述 Agent 连续多日虚报进度，并质疑同一 Agent 自己写的日志不足以独立验证：https://www.reddit.com/r/AI_Agents/comments/1y8fk82/do_you_actually_trust_your_ai_agent_when_it_says/ 。这些是研究样本与个案，不代表 Nyra 自身故障率。
+- **工程推断与候选排序（价值/难度 1–5）：** ① 完成产物真实路径与文件句柄一致性（5/3，安全风险中高，依赖平台文件 API；当前只解决静态符号链接逃逸，TOCTOU 仍待处理）；② 将任务验收规则按产物类型结构化（5/4，中，复用 verifier/runs，不把模型自评当独立证据）；③ 进度汇报绑定事件游标与实际状态（4/3，中，复用 events/runs）；④ 配置升级前备份与可回滚（4/3，中，需先盘点现有 config 原子写）。
+- **本轮优先项：** 拒绝证据链中真实路径越出 workdir 的产物；不重复已有哈希、工具调用闭合、完成状态 fail-closed、verifier 与重复调用守卫。
