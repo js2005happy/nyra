@@ -9,7 +9,8 @@
 // schema 只构建一次、逐轮不变；可变内容只出现在消息尾部。唯一例外是
 // 延迟加载（P3）：模型调 search_tools 拉回的工具追加进本轮 schemas，
 // 后续轮次直接发给模型。测试覆盖见 tests/node/test-agent.test.ts
-// （缓存不变式专项）与 tests/node/test-lazy-tools.test.ts。
+// （缓存不变式专项）、tests/node/test-lazy-tools.test.ts 与
+// tests/node/test-tool-search.test.ts（内置懒加载 + 依赖暂缓）。
 import { join } from "node:path";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,17 +18,19 @@ import { spawnSync } from "node:child_process";
 import { ProviderError, type ProviderLike } from "./providers.ts";
 import { CREATOR_SKILL_NAME, CREATOR_SKILL_TEXT } from "./creator.ts";
 import {
-  TOOL_SCHEMAS, POPPY_TOOL_SCHEMA, POPPY_PERMISSION_SCHEMA, POPPY_IDENTITY_SCHEMA,
+  TOOL_SCHEMAS, POPPY_TOOL_SCHEMA, POPPY_PERMISSION_SCHEMA, POPPY_IDENTITY_SCHEMA, TOOL_DEPENDENCIES,
   newToolContext, executeTool, executeToolIdempotent, resumeWriteAlreadyDone, ToolError, checkApproval,
   READONLY_TOOLS,
   type ToolContext, type DelegateOptions, type ApproveResult,
 } from "./tools.ts";
+import { TrifectaTracker } from "./lethalTrifecta.ts";
 import { RepeatGuard } from "./repeatGuard.ts";
 import { SessionRules } from "./approvalRules.ts";
-import { loadSkills, canonicalSkillDirs, matchSkills, matchSkillsByPaths, parseSkillText, renderSkill, skillIndex, skillRenderOptionsFor, type Skill } from "./skills.ts";
-import { recordSkillUse } from "./skillUsage.ts";
+import { loadSkills, canonicalSkillDirs, matchSkillsByPaths, parseSkillText, renderSkill, skillIndex, skillRenderOptionsFor, retrieveSkillsForTask, type Skill } from "./skills.ts";
+import { recordSkillUse, loadSkillUsage } from "./skillUsage.ts";
 import { pluginSkillDirs } from "./plugins.ts";
 import { loadMemorySummary, loadAgentsMd, newSessionId, saveSession, buildMemorySection } from "./memory.ts";
+import { buildSemanticFactsSection } from "./semanticFacts.ts";
 import { isActiveMemoryEnabled, recallBeforeReply } from "./activeMemory.ts";
 import { loadStyleProfile, buildStyleSection } from "./style.ts";
 import {
@@ -39,11 +42,11 @@ import { EvidenceStore } from "./evidence.ts";
 import { UsageTracker } from "./usage.ts";
 import { TelemetryTracer, type TelemetrySpan } from "./telemetry.ts";
 import type { WindowSource } from "./modelCatalog.ts";
-import { estimateCost, checkMonthlyCap, estimateRunCost, type CostEstimate, type Pricing } from "./cost.ts";
-import { nextMonthlyResetDate } from "./usageLedger.ts";
+import { estimateCost, estimateRunCost, type CostEstimate, type Pricing } from "./cost.ts";
 import { t } from "./i18n.ts";
 import type { AuxTask } from "./modelRouting.ts";
-import { selectTools, describeDeferred, searchDeferredTools, formatSearchResults, SEARCH_TOOLS_SCHEMA } from "./toolSearch.ts";
+import { selectTools, describeDeferred, searchDeferredTools, formatSearchResults, SEARCH_TOOLS_SCHEMA, CORE_BUILTIN_TOOLS, BUILTIN_LAZY_LOAD_THRESHOLD } from "./toolSearch.ts";
+import { validateToolCalls, buildToolArgRepairMessage } from "./toolStrict.ts";
 
 /**
  * G-P2-4：从 TOOL_SCHEMAS 现场拼某工具的参数 schema（校验中间件用）。
@@ -90,6 +93,7 @@ import {
   defaultMiddlewareConfig,
   resolveApprovalMode,
   runMiddlewareChain,
+  validateToolArgs,
   type FunctionResultCache,
   type MiddlewareSet,
   type ToolArgSchema,
@@ -363,21 +367,10 @@ export interface AgentOptions {
   /** P2-2：该模型的单价；null = 未配置，金额未知（不编造）。 */
   pricing?: Pricing | null;
   /**
-   * 缺口 29：月度支出上限（美元）；null = 未配置（默认，不挡老用户）。
-   * 一旦配了就是硬停（与 --max-cost 同级，无豁免口子）；0 = 锁死一切计价花费。
-   */
-  monthlyCostLimitUsd?: number | null;
-  /**
-   * 缺口 29：本月已花（不含本次运行：已落盘的 LLM + MCP 花费，减去本次运行
-   * 已落盘的部分）；返回 null = 算不出（不假装封顶）。由 CLI 传入，
-   * 子任务继承时父级会把自己进行中的花费也算进去。
-   */
-  monthlySpentBeforeUsd?: (() => { spentUsd: number; incomplete: boolean } | null) | null;
-  /**
    * 缺口 43 第三批：分层成本上限回调（CLI / Bot 传入，网关不传）。
    * 每次用量上报后调用一次：入参是本次运行进行中的美元花费（未计价时
    * 为 null，此时美元层跳过、只判 token）与 token 数；返回超限信息时
-   * checkCost 抛错中止（与月度硬顶同级硬停）。回调本身绝不抛错——判定
+   * checkCost 抛错中止（与单次硬顶同级硬停）。回调本身绝不抛错——判定
    * 出错返回 null（不挡运行），暂停记录写不上也不拦中止。
    */
   tieredCapCheck?: ((runSpentUsd: number | null, runTokens: number) => { exceeded: boolean; message: string } | null) | null;
@@ -475,6 +468,12 @@ export interface AgentOptions {
   modelSwitchAllowlist?: string[] | null;
   /** 父级禁用的工具名；委派时子级工具集 = 父级减禁用。 */
   disabledTools?: string[] | null;
+  /**
+   * 本次运行的工具白名单（只发名单里的工具给模型；null/不给 = 不限）。
+   * 群聊里按成员技能算出来传进来；与 disabledTools 取严（白名单之外
+   * 的工具即使不在 disabledTools 里也不发）。MCP 工具同样按名单过滤。
+   */
+  allowedTools?: string[] | null;
   /** MCP 工具执行器（第 3 阶段前为 null，走 worker 桥）。 */
   mcpManager?: {
     hasTools(): boolean;
@@ -654,9 +653,6 @@ export class Agent {
    */
   private middlewareSet: MiddlewareSet | null = null;
   private middlewareCache: FunctionResultCache | null = null;
-  /** 缺口 29：月度上限与本月已花（不含本次运行）；见 AgentOptions。 */
-  private monthlyCostLimitUsd: number | null;
-  private monthlySpentBeforeUsd: AgentOptions["monthlySpentBeforeUsd"];
   /** 缺口 43 第三批：分层成本上限回调（见 AgentOptions）；子任务继承同一份。 */
   private tieredCapCheck: AgentOptions["tieredCapCheck"];
   /** 可靠性打磨第 2 项第一批：共享预留账本（opts 注入或按 home 懒建）。 */
@@ -719,8 +715,6 @@ export class Agent {
   lastCost: CostEstimate | null = null;
   /** 缺口 29：已完成子任务的计价花费合计（单次硬顶要含这部分，否则委派就是旁路）。 */
   private delegateSpentUsd = 0;
-  /** 缺口 29：最近一次算出的本月已花（含本次运行）；算不出时为 null。 */
-  lastMonthlySpentUsd: number | null = null;
   onEvent: AgentEventHandler | null;
   onFinal: ((text: string, messages: Record<string, unknown>[]) => Promise<Record<string, unknown>[] | null> | Record<string, unknown>[] | null) | null = null;
   workdir: string;
@@ -749,7 +743,7 @@ export class Agent {
   /** 缺口 15：测试注入——语音的外部命令执行器与云端 fetch。 */
   private voiceRunner: import("./voice.ts").CommandRunner | null = null;
   private voiceFetch: typeof fetch | null = null;
-  /** 缺口 15：本次运行已计价的语音花费合计（STT 按分钟、TTS 按字数；单次硬顶与月度硬顶要含这部分，否则语音就是旁路）。 */
+  /** 缺口 15：本次运行已计价的语音花费合计（STT 按分钟、TTS 按字数；单次硬顶要含这部分，否则语音就是旁路）。 */
   voiceSpentUsd = 0;
   /** H-2/H-3：本 Agent 在子 agent 注册表里的运行 id（delegate 派出的子 agent 才有）。 */
   private subagentRunId: string | null = null;
@@ -769,6 +763,8 @@ export class Agent {
   ctx: ToolContext;
   home: string;
   disabledTools: Set<string>;
+  /** 本次运行的工具白名单（null = 不限；给了就只发名单里的工具）。 */
+  allowedTools: Set<string> | null = null;
   /**
    * 第 1 批 G-P0-5：零工具编排者加进 disabledTools 的那部分（参谋长角色
    * 专属）。委派时不继承给子 agent——限制是参谋长这个角色的，成员
@@ -812,8 +808,6 @@ export class Agent {
     // 可靠性打磨第 1 项第一批：父级传进来的外部取消信号（子 Agent 用）。
     this.externalCancelSignal = opts.cancelSignal ?? null;
     this.pricing = opts.pricing ?? null;
-    this.monthlyCostLimitUsd = typeof opts.monthlyCostLimitUsd === "number" ? opts.monthlyCostLimitUsd : null;
-    this.monthlySpentBeforeUsd = opts.monthlySpentBeforeUsd ?? null;
     this.tieredCapCheck = opts.tieredCapCheck ?? null;
     this.budgetLedgerOpt = opts.budgetLedger;
     this.strictUnknownAmountOpt = opts.strictUnknownAmount;
@@ -889,6 +883,7 @@ export class Agent {
     // disabledTools 过滤，拿掉的工具模型根本调不到；显式传的
     // disabledTools 也一并保留（两边取并集，不互相覆盖）。
     this.disabledTools = new Set(opts.disabledTools ?? []);
+    if (opts.allowedTools?.length) this.allowedTools = new Set(opts.allowedTools);
     if (opts.teamRole === "chief") {
       for (const s of TOOL_SCHEMAS) {
         const name = (s.function as Record<string, unknown>).name as string;
@@ -898,6 +893,9 @@ export class Agent {
         }
       }
     }
+    // 十年清单第 5 项：致命三元组——本 Agent 本轮三条腿的行使记录，挂进
+    // ToolContext（tracker 活在 ctx 里，每轮开始前 runLoopInner 里 reset）。
+    const trifectaTracker = new TrifectaTracker((kind, data) => this.emit(kind, data));
     this.ctx = newToolContext({
       workdir: this.workdir,
       mode: this.mode,
@@ -928,6 +926,8 @@ export class Agent {
       contentLabel: this.origin === "peer"
         ? { integrity: "untrusted", confidentiality: "internal", principal: "peer", reason: "对端发来的任务按不可信输入处理" }
         : { integrity: "verified", confidentiality: "internal", principal: "owner", reason: "机主任务" },
+      // 十年清单第 5 项：致命三元组行使记录（见上面 trifectaTracker）。
+      trifectaTracker,
       sessionId: this.sessionId,
       skillsDir: join(this.home, "skills"),
       // 调研报告第 2 项：技能渐进披露——read_skill 按需读全文时用 Agent 当前
@@ -965,7 +965,7 @@ export class Agent {
       visionConfig: this.visionConfig,
       // 候选提案 4：media_ingest 的云端 STT 端点（当前 provider 的 HTTP 端点；
       // 没有时只走本地 whisper）与花费回调（记进同一本硬顶账 voiceSpentUsd，
-      // 月度硬顶在下次模型调用前的 checkCost 强制执行，不在工具内抛错——
+      // 单次硬顶在下次模型调用前的 checkCost 强制执行，不在工具内抛错——
       // 工具内抛错可能触发重试，反而多花一份转写钱）。
       sttEndpoint: httpEndpointOf(this.provider),
       onVoiceCost: (cost) => { this.voiceCalls += 1; this.voiceSpentUsd += cost; },
@@ -1173,9 +1173,10 @@ export class Agent {
     return index;
   }
 
-  /** 调研报告第 2 项：技能渐进披露——全文注入的技能 = 关键词前 2 + 路径触发命中（去重，关键词优先）。 */
+  /** 调研报告第 2 项：技能渐进披露——全文注入的技能 = 检索复用前 2（关键词分 +
+   * 用量加成 + 分层 tiebreak）+ 路径触发命中（去重，检索优先）。 */
   private fullSkills(task: string, touchedPaths: string[]): Skill[] {
-    const full = matchSkills(task, this.skills, 2);
+    const full = retrieveSkillsForTask(task, this.skills, loadSkillUsage(this.home), 2);
     for (const s of matchSkillsByPaths(touchedPaths, this.skills)) {
       if (!full.some((x) => x.name === s.name)) full.push(s);
     }
@@ -1331,11 +1332,18 @@ export class Agent {
   /**
    * 发给 provider 的工具集。
    *
-   * 延迟加载（P3，第二步）：MCP 工具超过 8 个且未用 NYRA_LAZY_TOOLS=0
-   * 关闭时，按任务文本挑最相关的前 8 个 MCP 工具发出去，其余进
-   * deferredTools（模型调 search_tools 拉回来），并把 search_tools
-   * schema 与 describeDeferred 说明拼进本轮 system prompt。
-   * MCP 工具不多时行为与原来完全一致（全量发送、不挂 search_tools）。
+   * 延迟加载（P3，第二步 + 工具检索批）：两池分别懒加载，共用同一套
+   * selectTools / search_tools / deferredTools 机制。
+   *   - 内置工具：53 个，超过上限 18 个（核心集 10 个 + 召回最多 8 个）
+   *     时只发核心集 + 按任务关键词召回的，其余进 deferredTools；任务
+   *     为空时全量发送（调用方没给任务时不猜，兼容旧行为）。
+   *   - MCP 工具：超过 8 个时只发最相关的前 8 个，其余进 deferredTools。
+   * 命中工具的完整定义由 search_tools 拉回后追加进本轮 schemas；
+   * describeDeferred 说明拼进本轮 system prompt。两池都没延迟时行为
+   * 与原来完全一致（全量发送、不挂 search_tools）。
+   * 顺序：allowedTools/disabledTools 过滤先于检索（白名单外的工具
+   * 既不发送也不进 deferred，模型连检索都检索不到）；参谋长与 Poppy
+   * 规则不变（参谋长只剩委派工具，Poppy 工具常驻、不进选择池）。
    *
    * 注意：#52 的旧接线已回退——它用 lastUserText() 读 this.messages
    * 里的上一轮任务当 query（当前任务此时还没进 this.messages），
@@ -1343,37 +1351,62 @@ export class Agent {
    * 这里直接拿 runLoop 传进来的当前任务文本当 query，不读历史。
    */
   toolSchemas(task = ""): Record<string, unknown>[] {
-    const schemas = TOOL_SCHEMAS.filter((s) => {
-      const name = (s.function as Record<string, unknown>).name as string;
+    const toolName = (s: Record<string, unknown>): string => (s.function as Record<string, unknown>).name as string;
+    const builtins = TOOL_SCHEMAS.filter((s) => {
+      const name = toolName(s);
       if (this.disabledTools.has(name)) return false;
+      if (this.allowedTools && !this.allowedTools.has(name)) return false;
       if (this.backend !== null && name === "apply_patch") return false;
       return true;
     });
     // 第 1 批 G-P0-5：参谋长连 Poppy 只读工具也不发——编排者只剩委派工具，
     // 字面意思：除了 delegate / delegate_parallel，什么工具都不给模型看。
-    if (this.poppyEnabled && this.teamRole !== "chief") schemas.push(POPPY_TOOL_SCHEMA, POPPY_PERMISSION_SCHEMA, POPPY_IDENTITY_SCHEMA);
+    // Poppy 工具常驻、不进内置选择池（opt-in 的 3 个，显式开了就要在场）。
+    const poppy = this.poppyEnabled && this.teamRole !== "chief"
+      ? [POPPY_TOOL_SCHEMA, POPPY_PERMISSION_SCHEMA, POPPY_IDENTITY_SCHEMA]
+      : [];
     // 第 1 批 G-P0-5：参谋长连 MCP 工具也不给——编排者只剩委派工具，MCP
     // 不在 TOOL_SCHEMAS 里，构造时的 disabledTools 拦不住它，这里直接不发。
-    const mcpSchemas = this.teamRole === "chief" ? [] : (this.mcpManager?.hasTools() ? [...this.mcpManager.toolSchemas] : []);
+    let mcpSchemas = this.teamRole === "chief" ? [] : (this.mcpManager?.hasTools() ? [...this.mcpManager.toolSchemas] : []);
+    // 工具白名单同样拦 MCP 工具（名单里没有的 MCP 工具不发）。
+    if (this.allowedTools) {
+      mcpSchemas = mcpSchemas.filter((s) => this.allowedTools!.has(toolName(s)));
+    }
     // 延迟加载的开关：默认开，NYRA_LAZY_TOOLS=0 显式关闭（逃生口）。
-    // 三个来源，优先级：NYRA_LAZY_TOOLS=0（显式关）> tool_search 开关/配置（显式开）> MCP 数量阈值。
+    // 三个来源，优先级：NYRA_LAZY_TOOLS=0（显式关）> tool_search 开关/配置（显式开）> 数量阈值。
     const envOff = (process.env.NYRA_LAZY_TOOLS ?? "").trim() === "0";
     const forcedOn = this.toolSearchRequested === true;
     const lazyOn = !envOff;
-    const threshold = forcedOn ? Math.max(1, this.toolSearchTopK) : MCP_LAZY_LOAD_THRESHOLD;
-    if (!lazyOn || mcpSchemas.length <= threshold) {
-      this.deferredTools = [];
-      this.deferredNote = "";
-      return [...schemas, ...mcpSchemas];
+    const hasTask = task.trim().length > 0;
+    const mcpThreshold = forcedOn ? Math.max(1, this.toolSearchTopK) : MCP_LAZY_LOAD_THRESHOLD;
+    // 内置池：任务非空且超过上限时懒加载；无命中时只剩核心集（核心集
+    // 就是安全底线——模型手里总有工具，再用 search_tools 召回其余）。
+    let keptBuiltins = builtins;
+    let deferredBuiltins: Record<string, unknown>[] = [];
+    let builtinNote = "";
+    if (lazyOn && hasTask && builtins.length > BUILTIN_LAZY_LOAD_THRESHOLD) {
+      const selection = selectTools(builtins as never, task, { topK: BUILTIN_LAZY_LOAD_THRESHOLD, always: CORE_BUILTIN_TOOLS });
+      const kept = new Set(selection.kept);
+      keptBuiltins = builtins.filter((s) => kept.has(toolName(s)));
+      deferredBuiltins = builtins.filter((s) => !kept.has(toolName(s)));
+      builtinNote = describeDeferred(selection, builtins.length, "个内置工具");
     }
-    const selection = selectTools(mcpSchemas as never, task, { topK: threshold, always: [] });
-    const kept = new Set(selection.kept);
-    const keptMcp = mcpSchemas.filter((s) => kept.has((s.function as Record<string, unknown>).name as string));
-    this.deferredTools = mcpSchemas.filter((s) => !kept.has((s.function as Record<string, unknown>).name as string));
-    this.deferredNote = describeDeferred(selection, mcpSchemas.length);
-    // 无命中时 selectTools 默认全量回退：deferred 为空就不挂 search_tools。
-    if (!this.deferredTools.length) return [...schemas, ...mcpSchemas];
-    return [...schemas, ...keptMcp, SEARCH_TOOLS_SCHEMA];
+    // MCP 池：原有逻辑不变。
+    let keptMcp = mcpSchemas;
+    let deferredMcp: Record<string, unknown>[] = [];
+    let mcpNote = "";
+    if (lazyOn && mcpSchemas.length > mcpThreshold) {
+      const selection = selectTools(mcpSchemas as never, task, { topK: mcpThreshold, always: [] });
+      const kept = new Set(selection.kept);
+      keptMcp = mcpSchemas.filter((s) => kept.has(toolName(s)));
+      deferredMcp = mcpSchemas.filter((s) => !kept.has(toolName(s)));
+      mcpNote = describeDeferred(selection, mcpSchemas.length, "个 MCP 工具");
+    }
+    this.deferredTools = [...deferredBuiltins, ...deferredMcp];
+    this.deferredNote = [builtinNote, mcpNote].filter(Boolean).join("\n");
+    // 无命中时 selectTools 默认全量回退（MCP 池）：两池都没延迟就不挂 search_tools。
+    if (!this.deferredTools.length) return [...builtins, ...poppy, ...mcpSchemas];
+    return [...keptBuiltins, ...poppy, ...keptMcp, SEARCH_TOOLS_SCHEMA];
   }
 
   /**
@@ -1646,6 +1679,12 @@ export class Agent {
     // 同类任务的结论，两边都留。
     const memory = buildMemorySection(this.memoryPath, this.home, task);
     if (memory) sections.push(memory);
+    // 十年清单第 2 项：语义事实段——已确认的原子事实（带时间戳与有效期，
+    // 附来源与关联记忆条目）。没有事实时返回 ""，零影响；读库失败也不拦运行。
+    try {
+      const facts = buildSemanticFactsSection(this.home, task);
+      if (facts) sections.push(facts);
+    } catch { /* ignore */ }
     // G-P1-31 主动记忆：本轮回复前召回的段落（runLoopInner 里算好；没开
     // 或没命中时是 null，零影响）。与 buildMemorySection 的 MEMORY.md
     // 检索互补：这里还含知识库与会话历史。
@@ -1874,12 +1913,12 @@ export class Agent {
     return this.strictUnknownAmountCached;
   }
 
-  /** 有任一美元上限（单次/月度）才需要预留：一个都没配时，预留没有
+  /** 有单次美元上限才需要预留：没配时，预留没有
    * 意义（也没“算不出金额”的问题——没上限可超）。分层回调不算在内：
    * 它的 token 层不需要单价，USD 层在金额未知时传 null 跳过，由回调
    * 自己判（见 reserveNextCall 的 checkTieredPreCall）。 */
   private usdCapsActive(): boolean {
-    return this.maxCostUsd !== null || this.monthlyCostLimitUsd !== null;
+    return this.maxCostUsd !== null;
   }
 
   /** 本次运行已计价的美元花费合计（主 agent + 已完成子任务 + 语音）；
@@ -1942,7 +1981,7 @@ export class Agent {
    *
    * 分层回调（tieredCapCheck）不走预留：它的 token 层不需要单价，USD
    * 层在金额未知时传 null 跳过——所以单价未知时仍先判一次分层（token
-   * 层可能已经超了），判不过直接抛它的文案；只有美元上限（单次/月度）
+   * 层可能已经超了），判不过直接抛它的文案；只有美元上限（单次）
    * 才触发“金额未知则暂停”。
    */
   private reserveNextCall(messages: Record<string, unknown>[]): BudgetReservation | null {
@@ -1984,28 +2023,12 @@ export class Agent {
     if (!this.usdCapsActive()) return null;
     const limits: ReserveLimit[] = [];
     if (this.maxCostUsd !== null) limits.push({ scope: "run", limitUsd: this.maxCostUsd, spentUsd: spent });
-    if (this.monthlyCostLimitUsd !== null) {
-      // 本月已花算不出（账本读失败）时不能当 0 用——那是“假装封顶”。
-      // 严格模式下暂停（missing-monthly），非严格模式跳过月度层（旧行为）。
-      const before = this.monthlySpentBeforeUsd?.() ?? null;
-      if (before === null) {
-        if (this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount("missing-monthly:本月已花算不出"));
-      } else {
-        const monthSpent = before.spentUsd + spent;
-        limits.push({ scope: "monthly", limitUsd: this.monthlyCostLimitUsd, spentUsd: monthSpent });
-      }
-    }
     const res = ledger.reserve(this.reservationOwner(), requested, { limits, reason: "next-call" });
     if (!res.ok) {
       try {
         this.emit("budget_rejected", { owner: this.reservationOwner(), amount_usd: requested, reason: res.reason });
       } catch { /* ignore */ }
-      // 月度层不够时多给一句：上限精确值、重置日、怎么放宽——与 checkCost
-      // 的月度超限文案同款信息，调用没发出也能说清。
-      const monthlyNote = res.bindingScope === "monthly" && this.monthlyCostLimitUsd !== null
-        ? `\n月度支出上限 $${this.monthlyCostLimitUsd.toFixed(4)}，${nextMonthlyResetDate()} 重置；放宽改 config.monthly_cost_limit_usd。`
-        : "";
-      throw new AgentError(`预算预留不足：${res.reason}。本次调用未发出，运行已停下。${monthlyNote}`);
+      throw new AgentError(`预算预留不足：${res.reason}。本次调用未发出，运行已停下。`);
     }
     try {
       this.emit("budget_reserved", { reservation_id: res.reservation.id, owner: res.reservation.owner, amount_usd: requested });
@@ -2061,7 +2084,7 @@ export class Agent {
 
   /**
    * 成本上限是否已触顶（可靠性打磨第 1 项第一批）：与 checkCost 同口径
-   * 的“只读判定”——单次上限（--max-cost）与月度上限都算，不抛错、
+   * 的“只读判定”——单次上限（--max-cost）算，不抛错、
    * 不记事件，只回答超没超。金额算不出（未配单价 / provider 未报用量）
    * 时返回 false，不假装封顶——金额未知由请求前预留门（reserveNextCall）
    * 与 checkCost 的严格分支暂停（可靠性打磨第 2 项第一批），不进这个
@@ -2070,7 +2093,7 @@ export class Agent {
    * 在途调用还没上报，判不了——仍由 checkCost 在调用返回后硬停。
    */
   private costCapTripped(): boolean {
-    if (this.maxCostUsd === null && this.monthlyCostLimitUsd === null) return false;
+    if (this.maxCostUsd === null) return false;
     const e = estimateCost(this.usage.snapshot(), this.pricing, this.maxCostUsd);
     const voiceUsd = this.voiceSpentUsd;
     if (this.maxCostUsd !== null) {
@@ -2079,11 +2102,6 @@ export class Agent {
       } else if (voiceUsd > 0 && this.delegateSpentUsd + voiceUsd > this.maxCostUsd) {
         return true;
       }
-    }
-    if (this.monthlyCostLimitUsd !== null && ((e.status === "priced" && e.spentUsd !== null) || voiceUsd > 0)) {
-      const before = this.monthlySpentBeforeUsd?.() ?? null;
-      const check = checkMonthlyCap(before?.spentUsd ?? null, (e.spentUsd ?? 0) + voiceUsd, this.monthlyCostLimitUsd);
-      if (check.exceeded && check.monthSpentUsd !== null) return true;
     }
     return false;
   }
@@ -2121,6 +2139,9 @@ export class Agent {
   }
 
   private async runLoopInner(task: string, resume: boolean): Promise<string> {
+    // 十年清单第 5 项：新一轮任务开始，三元组行使记录清零（上一轮的三条腿
+    // 不带到这一轮）。
+    this.ctx.trifectaTracker?.reset();
     if (!resume && this.voiceInputs.length > 0) {
       // 缺口 15：首轮带语音——先转写（本地 whisper 优先、云端兜底；失败直接
       // 报错，不静默降级），转写文本当任务文本；转写只记元数据与文本指纹进证据链。
@@ -2215,8 +2236,8 @@ export class Agent {
     const turnOffset = resume ? this.turn : 0;
     let attemptedAutoCompact = false;
     // 调研报告第 2 项：技能渐进披露——本轮已注入过的路径触发技能（去重用）。
-    // 关键词命中的技能已在 system prompt 全文段里，先记下来，路径触发不再重复注入。
-    const injectedPathSkills = new Set(matchSkills(task, this.skills, 2).map((s) => s.name));
+    // 检索复用命中的技能已在 system prompt 全文段里，先记下来，路径触发不再重复注入。
+    const injectedPathSkills = new Set(retrieveSkillsForTask(task, this.skills, loadSkillUsage(this.home), 2).map((s) => s.name));
     // 缺口 11：关键词命中的技能已注入 system prompt，记一次使用（sweep 靠它判断多久没人用）。
     for (const name of injectedPathSkills) this.noteSkillUsed(name);
     // 缺口 24：Act 阶段用便宜模型（配了 act_model 时）；首轮也是执行的一部分，
@@ -2318,9 +2339,69 @@ export class Agent {
       // unpriced/missing、金额为 null，CLI/JSON 侧显示"未知"，不编造。
       this.emitCostUpdate();
       const choices = (resp.choices as Record<string, unknown>[]) ?? [];
-      const msg = (choices[0]?.message ?? {}) as Record<string, unknown>;
+      let msg = (choices[0]?.message ?? {}) as Record<string, unknown>;
       const assistantMsg: Record<string, unknown> = { role: "assistant", content: (msg.content as string) || "" };
-      const toolCalls = (msg.tool_calls as Record<string, unknown>[]) ?? [];
+      let toolCalls = (msg.tool_calls as Record<string, unknown>[]) ?? [];
+      // 严格模式二次校验（十年清单第 4 项）：不管 provider 有没有开 strict，
+      // 工具参数都按 schema 验一遍——strict provider 上不能 strict 化的工具
+      // （自由格式对象等）与忽略 strict 的服务端仍可能吐出坏参数。校验失败
+      // 只重试一次：把坏的 assistant 消息与修复说明推进上下文再调一次；
+      // 重试仍失败时 invalidArgs 留给执行循环，按原有错误路径当工具结果回填
+      // （不执行、不静默吞）。本轮重试不占新一轮 maxTurns；重试的用量与
+      // 预算走首轮同款预留/结算/记账（重试不单独记一轮 LLM span）。
+      let invalidArgs = validateToolCalls(toolCalls, schemas);
+      const origInvalidArgs = invalidArgs;
+      if (invalidArgs.size > 0) {
+        const badAssistant: Record<string, unknown> = { role: "assistant", content: (msg.content as string) || "" };
+        if (toolCalls.length) badAssistant.tool_calls = toolCalls;
+        if (typeof msg.reasoning_content === "string") badAssistant.reasoning_content = msg.reasoning_content;
+        messages.push(badAssistant);
+        messages.push({ role: "user", content: buildToolArgRepairMessage(invalidArgs) });
+        const retrySpentBefore = this.currentRunSpentUsd();
+        const retryReservation = this.reserveNextCall(current);
+        let retryResp: Record<string, unknown>;
+        try {
+          retryResp = await this.runChatMiddleware(
+            actModel.model,
+            turnOffset + i + 1,
+            () => actModel.chat(current as never, schemas as never, undefined, { signal: this.runSignal ?? undefined }),
+          );
+        } catch (err: unknown) {
+          this.releaseReservation(retryReservation, isCancelError(err) ? "cancelled" : "call-failed");
+          if (err instanceof ProviderError) throw new AgentError(String(err));
+          throw err;
+        }
+        this.usage.record(retryResp as never);
+        this.settleReservation(retryReservation, retrySpentBefore);
+        if (this.runSignal?.aborted) throw cancelErrorFromSignal(this.runSignal, "stop");
+        this.checkCost();
+        if (retryResp && typeof retryResp === "object" && typeof (retryResp as Record<string, unknown>).usage === "object") {
+          this.emit("usage", this.usage.snapshot() as unknown as Record<string, unknown>);
+        }
+        resp = retryResp;
+        const retryChoices = (retryResp.choices as Record<string, unknown>[]) ?? [];
+        msg = (retryChoices[0]?.message ?? {}) as Record<string, unknown>;
+        toolCalls = (msg.tool_calls as Record<string, unknown>[]) ?? [];
+        invalidArgs = validateToolCalls(toolCalls, schemas);
+        assistantMsg.content = (msg.content as string) || "";
+      }
+      // 严格预检拦下的最终失败也得留下观察事件：旧路径里这类调用会走到
+      // executeTool，中间件校验（缺必填/类型错）拦下时记
+      // middleware_validation_failed。重试修好了就不记；重试仍失败、或重
+      // 试只回了文本（原调用被丢弃），对最终仍失败的调用补记一次——只记
+      // 中间件也会拦的那类（缺必填/类型错），多余字段这类只有 strict 才
+      // 拦的不记（中间件本就放行多余字段）。
+      const finalInvalid = toolCalls.length > 0 ? invalidArgs : origInvalidArgs;
+      for (const tc of finalInvalid.keys()) {
+        const fn = (tc.function as Record<string, unknown>) ?? {};
+        const fnName = (fn.name as string) ?? "";
+        const raw = typeof fn.arguments === "string" ? fn.arguments : "{}";
+        let parsed: unknown = null;
+        try { parsed = JSON.parse(raw); } catch { parsed = null; }
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        const checked = validateToolArgs(fnName, parsed as Record<string, unknown>, toolArgSchemaLookup(fnName));
+        if (!checked.ok) this.emit("middleware_validation_failed", { tool: fnName, fields: checked.fields.join(",") });
+      }
       if (toolCalls.length) assistantMsg.tool_calls = toolCalls;
       // DeepSeek 思考模式：上轮返回的 reasoning_content 下轮必须原样带回，
       // 否则 API 报 400（The `reasoning_content` in the thinking mode must
@@ -2381,6 +2462,23 @@ export class Agent {
         }
         return final;
       }
+      // 工具检索批：依赖链串行化（TOOL_DEPENDENCIES）——后一个调用的参数
+      // 依赖前一个调用的结果时，同轮并行必错：模型是在没看到上游结果的
+      // 情况下编出下游参数的。依赖方与被依赖方同时出现在一轮里时，依赖
+      // 方本轮暂缓执行（不执行、不审批、不计循环守卫），结果里写明原因，
+      // 模型下一轮看过上游结果再调。被依赖方不在同轮时不拦（它可能早已
+      // 在前面的轮次跑过，结果已在上下文里）。暂缓的调用仍回一条 tool
+      // 消息（OpenAI 协议要求每个 tool_call 都有对应的 tool 结果），
+      // 所以这里只拦执行、不拦消息。
+      const deferredDepsThisTurn = new Map<string, string[]>();
+      {
+        const namesInTurn = new Set(toolCalls.map((tc) => (((tc.function as Record<string, unknown>) ?? {}).name as string) ?? ""));
+        for (const tc of toolCalls) {
+          const fnName = (((tc.function as Record<string, unknown>) ?? {}).name as string) ?? "";
+          const deps = (TOOL_DEPENDENCIES[fnName] ?? []).filter((d) => namesInTurn.has(d));
+          if (deps.length) deferredDepsThisTurn.set(fnName, deps);
+        }
+      }
       for (const tc of toolCalls) {
         const fn = (tc.function as Record<string, unknown>) ?? {};
         const fnName = (fn.name as string) ?? "";
@@ -2415,6 +2513,16 @@ export class Agent {
           result = `已在中断前成功执行过（幂等键命中），跳过重复执行。工具：${fnName}`;
         } else if (args === null || typeof args !== "object" || Array.isArray(args)) {
           result = "错误：工具参数不是合法的 JSON 对象";
+        } else if (deferredDepsThisTurn.has(fnName)) {
+          // 依赖链串行化：本轮暂缓，模型下一轮看过上游结果再调。
+          // 暂缓先于校验：依赖上游结果的参数在没看到结果前没法修，
+          // 先报校验错会误导模型；暂缓的消息才是能照做的。
+          const deps = deferredDepsThisTurn.get(fnName) ?? [];
+          result = `已暂缓执行：${fnName} 的参数依赖 ${deps.join("、")} 的结果，而 ${deps.join("、")} 正在本轮同时执行；请先看 ${deps.join("、")} 的结果，下一轮再调 ${fnName}（不要凭印象编参数）。`;
+        } else if (invalidArgs.get(tc)?.length) {
+          // 严格模式二次校验未通过（已重试一次仍失败）：不执行工具，把校验
+          // 错误当工具结果回填，模型下一轮自己纠正；不静默吞掉。
+          result = `错误：工具 ${fnName} 的参数不符合 schema：${(invalidArgs.get(tc) ?? []).join("；")}`;
         } else if (refusal !== null) {
           // 被拒的调用不执行，直接把纸条当工具结果回填给模型。
           result = refusal;
@@ -2472,9 +2580,9 @@ export class Agent {
             span_id: toolSpan.spanId,
           });
         }
-        // OpenMausBot B 项：调用后记一笔（被拒的、续跑跳过的不重复记）；成功同答案
+        // OpenMausBot B 项：调用后记一笔（被拒的、续跑跳过的、依赖暂缓的都不重复记）；成功同答案
         // 3 次提醒、10 次停轮，提醒纸条附在工具结果后给模型看。
-        if (refusal === null && !resumeHit) {
+        if (refusal === null && !resumeHit && !deferredDepsThisTurn.has(fnName)) {
           const note = repeatGuard.noteAfter(fnName, args ?? argsRaw, result);
           if (note.warn) result += `\n${note.warn}`;
         }
@@ -2762,14 +2870,9 @@ export class Agent {
    * 不是警告。金额算不出来时（未配单价 / provider 未报 usage），严格模式
    * （默认开，可靠性打磨第 2 项第一批）下暂停运行并建暂停记录等人工处理，
    * 非严格模式下不抛错、不假装封顶，只把状态留在 lastCost 里供 CLI 说明。
-   *
-   * 缺口 29：同一位置再查月度上限（与单次硬顶同一口径、同一诚实边界）。
-   * 月度已花 = 账本里本月已落盘的 LLM 花费 + 本月 MCP 花费（调用方在
-   * monthlySpentBeforeUsd 里算好）+ 本次运行进行中的花费；超限同样抛
-   * AgentError 中止，报错里写清已花多少、上限多少、哪天重置、怎么放宽。
    */
   private checkCost(): void {
-    if (this.maxCostUsd === null && this.pricing === null && this.monthlyCostLimitUsd === null && this.tieredCapCheck == null) return;
+    if (this.maxCostUsd === null && this.pricing === null && this.tieredCapCheck == null) return;
     const e = estimateCost(this.usage.snapshot(), this.pricing, this.maxCostUsd);
     this.lastCost = e;
     if (e.status === "priced") {
@@ -2809,26 +2912,7 @@ export class Agent {
         );
       }
     }
-    if (this.monthlyCostLimitUsd !== null && ((e.status === "priced" && e.spentUsd !== null) || voiceUsd > 0)) {
-      const before = this.monthlySpentBeforeUsd?.() ?? null;
-      // 缺口 15：月度“本次运行进行中的花费”同样含语音部分。
-      const check = checkMonthlyCap(before?.spentUsd ?? null, (e.spentUsd ?? 0) + voiceUsd, this.monthlyCostLimitUsd);
-      this.lastMonthlySpentUsd = check.monthSpentUsd;
-      if (check.exceeded && check.monthSpentUsd !== null) {
-        const reset = nextMonthlyResetDate();
-        this.emit("monthly_cost", {
-          spent_usd: check.monthSpentUsd, limit_usd: this.monthlyCostLimitUsd, reset,
-        });
-        throw new AgentError(
-          t("cost.monthlyExceeded", {
-            spent: check.monthSpentUsd.toFixed(4), limit: this.monthlyCostLimitUsd.toFixed(2), reset,
-          }) +
-          (before?.incomplete ? " " + t("cost.monthlyIncomplete") : "") +
-          "\n" + t("cost.monthlyRelax"),
-        );
-      }
-    }
-    // 缺口 43 第三批：分层成本上限（与月度硬顶同级硬停）。回调收本次运行
+    // 缺口 43 第三批：分层成本上限（与单次硬顶同级硬停）。回调收本次运行
     // 进行中的花费：美元未计价时传 null（美元层跳过、只判 token），token
     // 只计主 agent 快照（子任务的 token 不在父快照里，见 costCaps 文档）。
     // 回调本身绝不抛错；超了才抛错中止（暂停记录由回调里建）。
@@ -3243,16 +3327,11 @@ export class Agent {
       shellReadOnly: preset.shellReadOnly === true,
       // G-P2-5：声明式 agent 的审批模式只对本次子任务生效（不改全局配置）。
       approvalModeOverrides: opts.approvalModes ?? null,
-      // 缺口 29：月度上限子任务同样受限（没有豁免口子）。子任务的“本月已花”
-      // = 父级账本口径 + 父级本次运行进行中的花费；父级花不出来（未计价）
-      // 时子任务同样算不出，不假装封顶。
-      // 缺口 29：子任务继承单价与两个上限——否则子任务花的钱既不进单次硬顶、
-      // 也不进月度硬顶，等于给硬顶留了个旁路。子任务的月度“本月已花”已在
-      // monthlySpentBeforeUsd 里把父级进行中的花费算进去（见下）。
+      // 缺口 29：子任务继承单价与单次上限——否则子任务花的钱不进单次硬顶，
+      // 等于给硬顶留了个旁路。
       maxCostUsd: this.maxCostUsd,
       pricing: this.pricing,
-      monthlyCostLimitUsd: this.monthlyCostLimitUsd,
-      // 缺口 43 第三批：子任务继承分层上限回调（与月度上限同款，无豁免口子）。
+      // 缺口 43 第三批：子任务继承分层上限回调（与单次上限同款，无豁免口子）。
       // 子任务花的钱算进父级的层：回调入参 = 父级进行中 + 已完成子任务 +
       // 本子任务进行中（美元未计价时传 null，只判 token）。
       tieredCapCheck: this.tieredCapCheck ? (childSpentUsd, childTokens) => {
@@ -3268,16 +3347,6 @@ export class Agent {
       // 金额未知暂停约束，否则委派就是旁路。
       budgetLedger: this.budgetLedgerOpt ?? this.budgetLedger(),
       strictUnknownAmount: this.strictUnknownAmount(),
-      monthlySpentBeforeUsd: this.monthlyCostLimitUsd === null ? null : (() => {
-        const before = this.monthlySpentBeforeUsd?.() ?? null;
-        const own = this.lastCost?.status === "priced" && this.lastCost.spentUsd !== null
-          ? this.lastCost.spentUsd : null;
-        // 缺口 15：父级进行中的语音花费同样算进子任务的“本月已花”。
-        const ownVoice = this.voiceSpentUsd;
-        const ownTotal = own === null ? (ownVoice > 0 ? ownVoice : null) : own + ownVoice;
-        if (before === null || ownTotal === null) return null;
-        return { spentUsd: before.spentUsd + ownTotal, incomplete: before.incomplete };
-      }),
     });
     // 缺口 20/29：子任务用量记账（只记一次）：成功时在 child.run 返回后记，
     // 失败时（包括子任务自己撞上成本上限）在 catch 里补记——失败子任务
@@ -3599,7 +3668,7 @@ export class Agent {
    * 硬约束：默认最多 5 个同时跑（多给也夹到 5）、单个子任务默认 10 分钟超时。
    * 失败隔离：任一线程失败/超时只记自己那一项，其余照常跑完，主流程只汇总成功者。
    * 权限边界：每线程照常走 delegateDetailed——工具白名单、worktree 隔离、沙箱、
-   * 成本上限（单次 + 月度）与审批回调全部继承，不另开旁路。
+   * 成本上限（单次）与审批回调全部继承，不另开旁路。
    * 缺口 5 的规则同样守住：队列/定时任务里不自动换模型（tasks.ts 的 buildProvider
    * 只给单个 provider，子任务继承父级 provider，不新增任何自动切换）；并行本身
    * 不自动放行任何审批，approveFn 逐次照常走。
@@ -3702,16 +3771,6 @@ export class Agent {
       const reserved = ledger.activeReservedUsd();
       const limits: ReserveLimit[] = [];
       if (this.maxCostUsd !== null) limits.push({ scope: "run", limitUsd: this.maxCostUsd, spentUsd: spent });
-      if (this.monthlyCostLimitUsd !== null) {
-        const before = this.monthlySpentBeforeUsd?.() ?? null;
-        if (before === null) {
-          // 本月已花算不出：严格模式下线程不启动（父级自己的下一轮调用
-          // 同样会因此暂停），非严格模式跳过月度层。
-          if (this.strictUnknownAmount()) return { ok: false, reason: "金额未知：本月已花算不出，无法判定月度上限，线程未启动。" };
-        } else {
-          limits.push({ scope: "monthly", limitUsd: this.monthlyCostLimitUsd, spentUsd: before.spentUsd + spent });
-        }
-      }
       // 分层上限：把“本次运行 + 在途预留 + 本次线程预估”当在途花费传给
       // 回调；超了回调里已按现有口径建暂停记录，这里直接拿它的文案当拒因。
       if (this.tieredCapCheck) {

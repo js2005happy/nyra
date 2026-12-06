@@ -22,7 +22,8 @@ const RUN_ID_RE = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/;
 const EVENT_FIELDS: Record<string, string[]> = {
 // Opt-in evaluation metadata only; no prompts, absolute paths or fixture contents.
 eval_attempt_started: ["task_id", "attempt", "conditions_hash"],
-eval_attempt_finished: ["task_id", "attempt", "status", "spent_usd", "duration_ms", "interventions", "child_run_id"],
+eval_attempt_finished: ["task_id", "attempt", "status", "spent_usd", "duration_ms", "interventions", "prompt_tokens", "completion_tokens", "total_tokens", "child_run_id"],
+eval_passk_finished: ["task_id", "passes", "rounds_passed"],
 eval_retry_scheduled: ["task_id", "attempt"],
 resumed: ["interrupted_tool_calls", "turn"],
 mode_override: ["from", "to"],
@@ -38,6 +39,10 @@ approval_done: ["tool", "approved"],
 policy_denied: ["tool", "rule", "action"],
 policy_ask: ["tool", "rule"],
 policy_dry_run: ["tool", "rule", "would"],
+// 十年清单第 5 项：致命三元组——三条腿在本轮齐全时记一条（哪几条腿、哪
+// 个工具补齐了第三条）；齐全后被拦下的写操作记一条（哪个工具、为什么拦）。
+trifecta_completed: ["legs", "tool"],
+trifecta_blocked: ["tool", "reason"],
 // O6：例行连续失败满 10 次自动关闭（或间隔低于下限被停用），镜像进那次运行。
 routine_auto_disabled: ["workflow", "trigger_index", "failures"],
 // 缺口 9：影子快照与联合回滚进证据链——snapshot 记哪次批准写操作前拍了
@@ -87,6 +92,10 @@ skill_draft_created: ["draft_name", "run_id", "quality", "status"],
 skill_draft_approved: ["draft_name", "run_id"],
 skill_draft_rejected: ["draft_name", "run_id"],
 skill_archived: ["draft_name", "reason", "source"],
+// 十年清单第 8 项：验证门（哪个草稿、源运行、用什么方法验、查了几个工具）与
+// 每日入库上限（哪个草稿、上限几条、今天已入库几条）。
+skill_draft_verified: ["draft_name", "run_id", "method", "tools_checked"],
+skill_admit_capped: ["draft_name", "limit", "admitted_today"],
 // 缺口 7：事件触发进证据链——哪个触发器、什么事件、谁发的、进了哪个任务、
 // 什么模式、什么鉴权。event_id 过长时只记指纹（见 eventTriggers.ts 的 shortEventId），
 // 完整 id 在 ~/.nyra/event-deliveries.json。
@@ -118,6 +127,15 @@ dream_run: ["sessions_scanned", "proposals_added", "duplicates_pruned", "stale_r
 // H4：免疫体检——查了几项、几项没过、隔离了几个（只记计数与隔离区相对名）。
 immune_check: ["checks", "failed", "quarantined"],
 immune_quarantined: ["kind", "name", "detail"],
+// 群聊会话（Bot 群聊批）：会话创建/结束、轮次发言、指派、成员、批准、预算
+// 预留/结算。只记 id 与计数，不记消息全文、不记绝对路径。
+group_session_created: ["session", "room", "members"],
+group_session_ended: ["session", "room", "turns"],
+group_turn: ["session", "room", "speaker", "mode"],
+group_assignment: ["session", "room", "assignment", "assignee", "status"],
+group_member: ["session", "room", "member", "kind", "action"],
+group_approval: ["session", "room", "bot", "tool", "approved"],
+group_budget: ["session", "room", "bot", "reserved_usd", "settled_usd"],
 // 缺口 33：外部文档知识库检索进证据链——哪个库、问了什么、命中几条、
 // 最高分多少（只记元数据与分数，不记笔记正文、不记绝对路径）。
 knowledge_search: ["base", "query", "hits", "top_score"],
@@ -467,6 +485,12 @@ hitl_bot_held: ["session", "handoff"],
 // 前台窗口（截断），被拒的记原因；输入文本只记长度，绝不记内容原文。
 computer_action: ["action", "result", "grant_id", "window"],
 computer_refused: ["action", "reason"],
+// Gemini computer-use M2 成套任务进证据链：任务开始（任务文本截断）、
+// 每步结果、停下原因；不含截屏内容、不含输入文本原文。
+computer_task_started: ["task", "max_steps"],
+computer_task_step: ["step", "action", "result", "reason"],
+computer_task_stopped: ["reason", "steps"],
+computer_emergency_stop: ["reason", "session_id"],
 session_shared: ["session", "from", "kind", "items"],
 session_recording_consented: ["session", "by", "consented"],
 // 缺口 40：通话账本进证据链——通话纪要只含数字与 id（时长、字节、帧数、
@@ -630,8 +654,10 @@ meeting_joined: ["meeting", "provider"],
 meeting_reconnected: ["meeting", "epoch"],
 meeting_minutes_built: ["meeting", "turns", "decisions", "actions"],
 // 第 3 批 G-P1-4 公开发现进证据链——地址、名字、签名结论。只记
-// 结论，不记名片全文。
+// 结论，不记名片全文。A2A v1.0 起拒收的发现也记一条
+// peer_discovery_rejected（只记地址与原因）。
 peer_discovered: ["url", "name", "signature"],
+peer_discovery_rejected: ["url", "reason"],
 // 第 3 批 per-peer token 进证据链——只记给谁，不记 token 原文。
 peer_token_set: ["peer"],
 peer_token_revoked: ["peer"],

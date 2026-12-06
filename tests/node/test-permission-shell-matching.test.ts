@@ -65,8 +65,8 @@ test("S3 URL 目标不被当路径：域名规则照常命中", () => {
 // 修的另一处静默失效：`web_fetch(example.com)` 以前**永不命中**（只有 `domain:example.com` 才算域名）。
 // 与 shell 规则那次同一个病——写了规则以为挡住了。
 
-test("U1 裸主机名命中（web_fetch / browser_navigate / http_post 三个 URL 工具）", () => {
-  for (const tool of ["web_fetch", "browser_navigate", "http_post"]) {
+test("U1 裸主机名命中（web_fetch / browser_navigate / browser_tabs / http_post 四个 URL 工具）", () => {
+  for (const tool of ["web_fetch", "browser_navigate", "browser_tabs", "http_post"]) {
     const rules = parseRules({ deny: [`${tool}(example.com)`] });
     expect(evaluate(rules, { tool, target: "https://example.com/a", workdir: "/w" })?.action).toBe("deny");
   }

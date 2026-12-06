@@ -56,10 +56,11 @@
 ```bash
 bun run scripts/eval.ts list
 bun run scripts/eval.ts run --out eval-results/baseline.json
+bun run scripts/eval.ts run --out eval-results/baseline.json --passes 3   # pass^3：每题独立跑 3 轮，全过才算过
 bun run scripts/eval.ts rerun --from eval-results/baseline.json --out eval-results/rerun.json
 ```
 
-可选 `--model <已安装本地模型名>`（另立一组基线）、`--retries 0|1|2`、`--provider deepseek`（API 基线，模型默认 deepseek-flash，见上节）。入口拒绝覆盖旧报告。退出码：0 为全部首次通过，3 为有失败/阻塞，2 为参数或版本不符。没有已执行失败的报告不可 rerun；补齐阻塞条件后应当新建基线。
+可选 `--model <已安装本地模型名>`（另立一组基线）、`--retries 0|1|2`、`--provider deepseek`（API 基线，模型默认 deepseek-flash，见上节）。`--passes` 只许 1 或 3，只在 run 时用（rerun 不支持）；pass 模式每轮只跑一次、不重试，`--retries` 非 0 就报错。入口拒绝覆盖旧报告。退出码：0 为全部首次通过（pass 模式是 pass^3 全过），3 为有失败/阻塞，2 为参数或版本不符。没有已执行失败的报告不可 rerun；补齐阻塞条件后应当新建基线。
 
 跑 live 前自行确认本地 Ollama 的模型与服务、`node`、可用的 bwrap（不仅是可执行文件存在——断网时须先建 user ns，否则无特权用户配不了 loopback，见 `docs/sandbox.md`）、Chromium 和它的运行条件（以 root 跑时架子自动加 `--no-sandbox`，否则 Chrome 拒绝启动）。默认服务地址固定为本机 `127.0.0.1:11434`，浏览器只允许本轮临时测试页。不调用外部账号或外网业务接口。
 
@@ -80,8 +81,28 @@ bun run scripts/eval.ts rerun --from eval-results/baseline.json --out eval-resul
 - `successRateExecuted`：首次通过数 / 已执行任务数；无执行时为 null，不能显示 0% 作为模型表现。
 - `executionCoverage`：已执行数 / 全部任务数。`recoveredOnRetry` 单独报告，不回填首次通过率。
 - 花费和调用数包含失败与重跑；指标丢失时保留 null，并报告未知项数及已知成本下界，不补成 0。
+- token 三数（promptTokens / completionTokens / totalTokens）是模型实报的数字，按字段分别汇总；任一尝试未知则该字段为 null，并报告未知项数，不补 0。没调模型的尝试（如脚本化任务）记 0，不是未知。
+- `passes` 是报告的 pass 轮数：1 是单轮首轮口径，3 是 pass^3；旧报告缺省为 1。`passK` 是跑满轮数且全过的题数，`passKRate` 是 passK / 已执行题数，`passKRateAll` 是 passK / 全部题数。首轮通过不等于 pass^3 通过：同一题 3 轮里有一轮失败就不算过。抖动任务（首轮过、某轮失败）仍按题留一条 open 回归项。
 - 人工介入仅指运行中实际人工接管。本入口没有人工救场 UI，所以正常自动执行为 0；固定测试策略的自动审批另存在验收记录中，不算人工。worker 超时等导致指标无法确认时记 null。
 - `durationMs` 累加逐次尝试时间；`wallDurationMs` 另含模型预检与报告落盘等总耗时。预检阻塞也有时间记录，但不算任务执行时间成绩。
+
+### 成本－质量报告与发版前门禁
+
+每次 run / rerun / scripted 写报告时，报告旁边自动写一份 `<报告名>-pareto.md`（固定格式：首轮通过率、pass^3 通过率、执行覆盖、模型调用次数、token 三数、费用、人工介入次数、总耗时、重试挽回；未知项写「未知（N 项未知）」，不写 0），同时打到 stderr；stdout 仍是 JSON summary，机器契约不变。`nyra eval pareto <报告.json>` 随时重打一张表；`nyra eval scorecard <报告.json>` 在 pass 模式多一行 pass^3；`nyra eval changelog <报告.json>` 把结果记进 CHANGELOG 的「未发布」一节（同一报告只记一次，没跑完或没有「未发布」一节时拒绝）。
+
+发版（打 tag）之前跑三步，缺一不可：
+
+```bash
+bun run scripts/eval.ts run --out docs/eval-results/<名>.json --passes 3
+bun scripts/check-release-eval.ts
+nyra eval changelog docs/eval-results/<名>.json
+```
+
+门禁（第二步）要求：套件是内置 20 题、pass 轮数是 3、pass^3 全过、报告已跑完、源码版本等于当前 HEAD（代码一改就失效，须重跑）、同目录有成本－质量表；不通过时退出 1 并说明原因。门禁是发版前本地手动步骤，不进 CI（CI 跑不了真评测）。
+
+真实 pass^3 全量跑法：20 题 × 3 轮，每轮独立工作区，不因通过提前停。模型走 deepseek-flash（OpenLux；DeepSeek 余额已空）。费用按 2026-11-24 单轮基线（88 次调用、$0.0538）估算，3 轮约 3 倍，跑前先核余额够不够。不要用假 provider 跑出来的报告去过门禁——门禁只认源码版本与 pass^3 全过，认不出真假，跑的人自己要诚实。
+
+超预算停止演练是回归项：`tests/node/test-eval-passk.test.ts` 用假 provider + deepseek-flash 峰值价（0.3/1.2）+ 上限 $0.0001，断言 0 次模型调用；2026-11-24 真调用实测同样是 0 次。
 
 ## 本轮基线
 

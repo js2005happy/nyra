@@ -151,6 +151,8 @@ export interface EvalScorecard {
     firstAttemptPassRate: number | null;
     retryRecovery: number;
     maturity: Maturity;
+    /** pass 模式才有：3 轮全过的题数与通过率。 */
+    passK?: { passes: number; passed: number; total: number; rate: number | null };
   };
 }
 
@@ -196,11 +198,34 @@ export function scenarioScorecard(report: EvalReport): EvalScorecard {
   for (const c of extra) {
     scenarios.push({ scenario: c, name: c, ...scoreRows(byCategory.get(c)!) });
   }
+  const overall = scoreRows(report.results);
+  // pass 模式的成绩单多一行 pass^k：3 轮全过的题数与通过率。
+  const passes = report.passes ?? report.summary?.passes ?? 1;
+  const passK =
+    passes > 1
+      ? {
+          passes,
+          passed: report.results.filter(
+            (r) =>
+              r.attempts.length === passes &&
+              r.attempts.every((a) => a.status === "passed"),
+          ).length,
+          total: report.results.length,
+          rate:
+            report.results.length === 0
+              ? null
+              : report.results.filter(
+                  (r) =>
+                    r.attempts.length === passes &&
+                    r.attempts.every((a) => a.status === "passed"),
+                ).length / report.results.length,
+        }
+      : undefined;
   return {
     reportId: report.id,
     suite: report.suite,
     scenarios,
-    overall: scoreRows(report.results),
+    overall: passK ? { ...overall, passK } : overall,
   };
 }
 

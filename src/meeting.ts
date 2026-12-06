@@ -218,7 +218,7 @@ export class CdpMeetingBrowser implements MeetingBrowserDeps {
   }
 
   async open(url: string): Promise<MeetingPage> {
-    const browser = await CDPBrowser.connectToChrome(this.port);
+    const browser = await CDPBrowser.connectToBrowser(this.port);
     const target = await browser.navigate(url);
     void target;
     let closed = false;

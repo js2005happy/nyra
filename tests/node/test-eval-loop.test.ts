@@ -56,7 +56,7 @@ function fakeResult(
   return {
     taskId,
     category,
-    attempts: [{ status, reason, checks, spentUsd: 0, interventions: 0, modelCalls: 0, taskId, attempt: 1, durationMs: 10, conditionsHash: "0123456789ab" }],
+    attempts: [{ status, reason, checks, spentUsd: 0, interventions: 0, modelCalls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, taskId, attempt: 1, durationMs: 10, conditionsHash: "0123456789ab" }],
   };
 }
 
@@ -69,7 +69,11 @@ function fakeReport(id: string, results: EvalResult[], finishedAt: string | null
     summary: {
       total: results.length, passed: 0, failed: 0, blocked: 0, executed: 0,
       successRateAll: null, successRateExecuted: null, executionCoverage: null,
-      recoveredOnRetry: 0, attempts: results.length, modelCalls: 0, unknownModelCallAttempts: 0,
+      recoveredOnRetry: 0, passes: 1, passK: 0, passKRate: null, passKRateAll: null,
+      attempts: results.length, modelCalls: 0, unknownModelCallAttempts: 0,
+      promptTokens: 0, unknownPromptTokenAttempts: 0,
+      completionTokens: 0, unknownCompletionTokenAttempts: 0,
+      totalTokens: 0, unknownTotalTokenAttempts: 0,
       knownSpentUsd: 0, spentUsd: 0, unknownCostAttempts: 0, durationMs: 100,
       interventions: 0, unknownInterventionAttempts: 0,
     },

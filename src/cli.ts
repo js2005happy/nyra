@@ -19,7 +19,7 @@ import { Provider, FallbackProvider, buildProviderChain, makeModelFactory, Provi
 import { Agent, AgentError, resolveMaxDelegateDepth, type ContextUsage, type VoiceReviewResult } from "./agent.ts";
 import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeys, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, downgradeCompletionClaim, formatRunReport, verifyEvidenceChain, formatEvidenceReport, computeRunStats } from "./runs.ts";
 import { buildTimeline, formatTimelineText, formatReplayText, exportTimelineMarkdown } from "./timeline.ts";
-import { resolvePricing, resolveMonthlyLimit } from "./cost.ts";
+import { resolvePricing } from "./cost.ts";
 import { handleCost } from "./costCli.ts";
 import { handleStats, formatMonthLine } from "./statsCli.ts";
 import { handleTelemetry } from "./telemetryCli.ts";
@@ -65,8 +65,7 @@ import {
 } from "./pet.ts";
 import { Spinner } from "./spinner.ts";
 import { formatUsage, windowSourceLabel, type UsageSnapshot } from "./usage.ts";
-import { UsageLedger, formatHeatmap, monthKeyString } from "./usageLedger.ts";
-import { McpCostTracker } from "./mcpCost.ts";
+import { UsageLedger, formatHeatmap } from "./usageLedger.ts";
 import { formatReplStatus, ToolPrinter, useColor, textWidth } from "./consoleUi.ts";
 import { dashboardCostSegment } from "./dashboard.ts";
 import { askApproval, approvalHooks } from "./approvalUi.ts";
@@ -108,6 +107,7 @@ import {
 import { MailInboxError } from "./mailInbox.ts";
 import { ResponsibilityError } from "./responsibilities.ts";
 import { knowledgeMain } from "./knowledge.ts";
+import { notesMain } from "./notes.ts";
 import { handleSearch } from "./searchCli.ts";
 import { handleEditor } from "./editorCli.ts";
 import { PermissionLedger, PermissionConflict } from "./poppy.ts";
@@ -175,7 +175,7 @@ nyra "任务" --speak   任务跑完后把结果读出来（默认关；只读�
 nyra voice <status|speak <文字>|enable-tts|disable-tts>   语音：看配置与可用性、读一段文字、开关自动回读（详见 docs/voice.md）
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；详见 docs/voice.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
---max-cost <美元> --monthly-max-cost <美元>   单次 / 月度支出上限（超限即停；月度默认不设上限）
+--max-cost <美元>   单次运行支出上限（超限即停）
 nyra                                                        进入交互模式（REPL）
 nyra --help                    显示帮助（不用 Key、不联网）
 nyra --version                 显示版本
@@ -209,7 +209,7 @@ nyra heartbeat <add|list|remove|enable|disable|run|wake|check-script|seen-clear|
 nyra fanout <list|show|recover>   后台扇出：顶层委派立即回 handle，跑完单条回填收件箱；跑一半的进程退出后须 recover 回收（详见 docs/merge-fanout.md）
 nyra team <create|list|show|add|remove|dissolve|dispatch|handover|lead|writer>   团队模式：参谋长独占入口，只拆解、分派、汇总；成员须有完整 Charter 才能接单；交接走 inbox/outbox/变更日志；对外动作一律回参谋长/人批；lead 租约 + 纪元防旧参谋长晚到指令（详见 docs/team.md）
 nyra governance <policy|mandate|mode|dry-runs>   企业治理：版本化策略 + 不可变授权 + observe/auto 接单模式 + 干跑记录（详见 docs/governance.md）
-nyra governance caps <set|list|show|check|assign-team|pause|resume|discard|pauses>   分层成本上限：按 Bot/角色/团队/人设设月度上限，触顶进可恢复暂停态
+nyra governance caps <set|list|show|check|assign-team|pause|resume|discard|pauses>   分层成本上限：按 Bot 设每日上限，触顶进可恢复暂停态
 nyra governance audit <export|verify>   审计导出：治理审计日志导出给 SIEM（JSONL + 哈希链，可验证）
 nyra governance audit export [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--source <来源>] [--actor <主体>] [--type <事件类型>] [--scope <deployment|org>] [--initiator <触发方>]   审计导出：按时间/主体/事件类型/范围/触发方过滤导出给 SIEM（详见 docs/governance.md）
 nyra governance audit deployment [--all] [--json]   部署级审计：部署/升级/回滚记录（详见 docs/governance.md）
@@ -259,13 +259,15 @@ nyra sfu <create|rooms|status|join|leave|turn|record|close|reclaim|video>   群�
 nyra meeting <create|list|join|reconnect|transcript|minutes|record|dispatch>   进外部会议：Meet/Zoom 受控浏览器进会、听字幕出纪要；进会、录制、发言都要机主批（详见 docs/meeting.md）
 nyra rendezvous <register|nodes|route|status|remove|epoch>   Rendezvous 多节点路由：HRW 一致性哈希把任务 key 路由到节点（本机/局域网节点，详见 docs/mesh.md）
 nyra queue <enqueue|list|show|claim|complete|fail>   队列驱动底座：幂等键入队、节点认领 + 租约、纪元防旧指令重执行（详见 docs/mesh.md）
-nyra group <room|chat|plan|route>   群聊：房间与机器人、swarm 顺序发言（可组合终止条件）、群组计划引擎（步骤 worktree 隔离 + 独立验收）、Jev 路由干跑（详见 docs/group-chat.md 与 docs/group-plan.md）
+nyra group <room|chat|plan|route|session|bot-mode>   群聊：房间与机器人、swarm 顺序发言（可组合终止条件）、群组计划引擎（步骤 worktree 隔离 + 独立验收）、Jev 路由干跑、群聊会话（机主是正式成员，轮次状态机 + 每 Bot 预算/审批独立 + @ 定向指派，详见 docs/group-chat.md 与 docs/group-plan.md）；bot-mode 开关 Bot Mode（默认开，关了群聊不跑 Bot 轮次，手机设置页有同一个开关）
+nyra invite <create|list|revoke>   邀请制账本：发邀请码 / 列名额与记录 / 吊销（共 5 个名额，云端登录后端未部署、码现在不能兑现注册，详见 docs/mobile-cue.md）
 nyra call <ledger|show <通话 id>|summary>   通话成本与隐私仪表：每通电话三本账（传输 / 媒体 / token），录制默认关、须全体同意，纪要进证据链（详见 docs/call-ledger.md）
 nyra budget <list|show|reserve|settle|release|strict>   并发预算预留：模型调用前先预留额度、超上限不发请求；金额未知默认暂停等人工处理（详见 docs/budget.md）
 nyra usage [--agent <id>] [--json]   每 Bot 用量仪表：当日/当月已花多少、每 Bot 上限是多少、到 80% 了没有（详见 docs/budget.md）
 nyra agui <register|list|show|link|connect|disconnect|send|exec|accept-write|revoke-write|a2a|serve>   协议中立接入：接任意 AG-UI endpoint 当 Bot（只读先行，写操作须机主显式接受），A2A 复用名片 + 交接；serve 把 Nyra 对外暴露成 AG-UI endpoint（详见 docs/agui.md）
 nyra screen <watch|activity|status|takeover|handover> <电脑 id>   只读看屏（实时画面 + 活动列表，帧指纹不记帧内容）与接管（take the wheel，须确认；接管期间 Bot 暂停、交还后从挂起点继续，全程记审计）；画面里密码/验证码/卡号自动打码（详见 docs/bot-screen.md）
-nyra computer <status|grant|grants|blocklist|activity|display|require>   真机电脑操作守卫——禁碰窗口名单、可撤销授权、虚拟桌面 Xvfb、每一次动作留痕（详见 docs/computer-guard.md）
+nyra computer <status|grant|grants|blocklist|activity|display|require|opt-in|stop>   真机电脑操作守卫——禁碰窗口名单、可撤销授权、虚拟桌面 Xvfb、每一次动作留痕（详见 docs/computer-guard.md）
+nyra browser <launch|navigate|tabs|read|click|type|shot|stop>   本机浏览器操作：Chrome/Edge 自动启动（Nyra 自己的 profile，不碰真实浏览器 profile）、打开网页、管标签页、读页面、点元素、输文字、截图（详见 docs/browser-use.md）
 nyra voice <status|speak <文字>|enable-tts|disable-tts>   语音指挥：看配置与可用性、读一段文字、开关自动回读（详见 docs/voice.md）
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；详见 docs/voice.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
@@ -275,7 +277,7 @@ nyra stats [--heatmap] [--json]  本月用量与每日用量热力图（--json �
 nyra telemetry [status|spans|metrics|export|enable|disable|otlp]   可观测性：trace（span 落盘 + OTLP 导出）+ metrics（计数器与直方图）+ 运行事件 trace 关联（详见 docs/telemetry.md）
 nyra acp <serve|status|grant|revoke-grant>   ACP 服务端：编辑器经 stdio 用 JSON-RPC 驱动 Nyra（只读先行，写操作进 peer 提议门，须机主逐条批）（详见 docs/acp.md）
 nyra a2a <serve|card>   A2A 服务端：别的 agent 经 HTTP 用 JSON-RPC 2.0 调用 Nyra（只读先行，写操作进 peer 提议门，须机主逐条批）（详见 docs/a2a.md）
-nyra cost --show [--json]      定价、单次上限与月度上限（本月已花）
+nyra cost --show [--json]      定价、单次上限与本月已花
 nyra --plan "任务"             只读分析，生成工作目录中的 plan.md，不执行
 nyra --execute-plan --approve-plan <SHA256>   执行经校验值批准的 plan.md
 nyra --verify "<命令>"         任务完成后运行验证命令（退出码 0 才算验证通过）
@@ -302,13 +304,14 @@ nyra bot redlines <status|list|show|tighten|loosen|set>   Bot：业务动作硬�
 nyra reviewer <status|enable|disable|set-model|add-rule|remove-rule|list-rules|check>   独立审查层：敏感工具调用先过独立审查 agent（便宜模型、独立上下文），审查失败即拦截（详见 docs/reviewer.md）
 nyra judge <status|enable|disable|set-model|set-thresholds|check|verdicts>   意向验证 judge：敏感工具调用先打风险分（0-100 + 引用证据），高分拒绝、中段转人工；verdicts 查两层验证结论账本（启发式 + judge，详见 docs/tool-judge.md）
 nyra verifier <status|enable|disable|set-model|rework-on|rework-off|add-rule|remove-rule|list-rules|check>   验收者：并行产出合入前先过验收门（确定性检查 + 便宜模型复核），未通过打回重做（详见 docs/verifier.md）
-nyra skills <status|enable|disable|draft|drafts|show|approve|reject|archive|sweep>   技能自沉淀：成功任务自动起草技能草稿，人工批准后才安装，低质自动归档（详见 docs/skill-sedimentation.md）
+nyra skills <status|enable|disable|draft|drafts|show|verify|approve|reject|archive|sweep|search|layers>   技能自沉淀：成功任务自动起草技能草稿，验证 + 人工批准后才安装，低质自动归档，每天入库有上限（详见 docs/skill-sedimentation.md）
 nyra bughunt <install|status|scope|template|check>   授权漏洞挖掘技能包：范围卡 + 证伪验证 + 提交前七问 + 证据卫生，提交前核对（详见 docs/bughunt.md）
 nyra market <list|show|source|install|install-team|update|uninstall|installed|publish|template>   内置机器人市场：浏览、安装、更新、发布技能包、机器人配置与业务流程模板、一个 Markdown 装一整队（静态策展仓库 + 本地客户端，详见 docs/marketplace.md）
 nyra account <status|login|logout|list|revoke|link|suspend|reactivate>   用户账号登录：Google / GitHub / 邮箱 / SSO，账号身份 + 会话（详见 docs/accounts.md）
 nyra cloud <status|connect|disconnect|sync|push|pull|pref|devices|set-url>   手机云端连接：账号登录后直连云端服务、跨端同步，不走局域网（详见 docs/mobile-cloud.md）
 nyra sso <provider|login|route|status|scim>   企业 SSO：OIDC 身份提供方注册与登录、邮箱域名路由、组织强制 SSO、SCIM 账号开通（详见 docs/sso.md）
 nyra kb <create|list|add|search|ask|remove|test>  本地知识库：外部文档（文本/Markdown/PDF/网页）收录、分块、BM25 检索 + 检索测试台（详见 docs/knowledge.md）
+nyra notes <attach|list|detach|search|read|new|write|tags|links>  本地笔记库（Obsidian 双向兼容）：任意文件夹都可指为笔记库，空文件夹即新建库，已有 Obsidian 库直接读，不导入、不复制；笔记就是文件夹里的纯文本 Markdown（详见 docs/notes.md）
 nyra search <关键词> [--scope project|all] [--session <会话 id>] [--after <日期>] [--before <日期>] [--limit <n>] [--export <路径>] [--json]  会话全文搜索：搜自己过去的对话，按会话分组回命中消息与上文下文；不给关键词列出最近会话，--export 把会话全文导出为 Markdown（详见 docs/session-search.md）
 nyra editor <serve|status|snapshot|ask|preview|apply|hosts>  编辑器插件：编辑器桥服务（VS Code / JetBrains / Zed 共用同一协议），快照带光标选区与诊断进模型上下文，diff 预览不动磁盘、应用须显式确认（详见 docs/editor-plugins.md）
 nyra knowledge test <库名> --file <问题文件> [--top-k N] [--min-score X] [--json]  检索测试台：批量典型问题看召回片段与分数，调参对比（详见 docs/knowledge.md）
@@ -316,7 +319,7 @@ nyra plugin <list|search|install|uninstall|enable|disable|verify|audit|pin|unpin
 nyra hooks list                列出已安装的钩子（~/.nyra/hooks/<事件>.d/ 下的脚本，详见 docs/hooks.md）
 nyra status                    诊断清单：损坏的配置、不可用沙箱、被忽略的权限设置、永不匹配的 hook matcher（只读，详见 docs/status.md）
 nyra creator "<一句话需求>" [--yes]   创造模式：一句话搓出插件（先验证、经确认才安装）
-nyra memory <export|export-prompt|import|local|import-zip|search|forget|remember|entries|entry|update|rejections|recall|extract|review>  记忆交换与检索/删除；remember/entries/entry/update/rejections 走记忆证据门（写记忆须附用户原话依据，详见 docs/memory.md）；remember/entries 支持 --org 组织记忆；recall 是主动记忆开关与试跑（默认关，详见 docs/memory.md）；extract/review 是对话里自动提炼候选记忆、进库前人工确认（详见 docs/memory.md）
+nyra memory <export|export-prompt|import|local|import-zip|search|forget|remember|entries|entry|update|rejections|recall|extract|review|facts>  记忆交换与检索/删除；remember/entries/entry/update/rejections 走记忆证据门（写记忆须附用户原话依据，详见 docs/memory.md）；remember/entries 支持 --org 组织记忆；recall 是主动记忆开关与试跑（默认关，详见 docs/memory.md）；extract/review 是对话里自动提炼候选记忆、进库前人工确认（详见 docs/memory.md）；facts 是语义事实的查看与过期清扫（确认进库的记忆的原子化视图，带时间戳与有效期）
 nyra soul <show|status|list|init|add|remove|enable|disable|edit|export|import>  Soul 身份层：每 agent 的身份与 Tenets（不变量进规则层、代码拦截；Charter 角色契约见 nyra soul charter <set|show|clear>，详见 docs/soul.md 与 docs/team.md）
 nyra style <learn|show|list|delete|export|import>  分应用文风学习（详见 docs/style.md）
 nyra doctor [--provider 名字] [--deep]  中文自检：运行时、配置文件、配置目录、Key、网络、磁盘、写权限、密码箱权限；--deep 追加免疫体检（大脑自检，不合格的进隔离区，详见 docs/immune.md）
@@ -345,7 +348,7 @@ nyra "task" --speak   read the result aloud after the run (off by default; only 
 nyra voice <status|speak <text>|enable-tts|disable-tts>   voice: show config and availability, speak a text, toggle auto readback (see docs/voice.md)
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   live voice call: start a call, feed audio segments to transcribe, optional readback (local whisper.cpp first, cloud off by default; see docs/voice.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
---max-cost <USD> --monthly-max-cost <USD>   per-run / monthly spend caps (hard stop when exceeded; monthly cap unset by default)
+--max-cost <USD>   per-run spend cap (hard stop when exceeded)
 nyra                                                        interactive mode (REPL)
 nyra --help                    show help (no key, no network)
 nyra --version                 show version
@@ -380,7 +383,7 @@ nyra heartbeat <add|list|remove|enable|disable|run|wake|check-script|seen-clear|
 nyra fanout <list|show|recover>   background fan-out: top-level delegation returns a handle immediately, results backfill the inbox as one message; half-run fan-outs need recover after the process exits (see docs/merge-fanout.md)
 nyra team <create|list|show|add|remove|dissolve|dispatch|handover|lead|writer>   team mode: the chief is the single entry point — splits, dispatches and summarizes only; members need a complete Charter to take work; handovers go through inbox/outbox/change log; outbound actions always go back to the chief / a human for approval; lead lease + epoch guards against stale chief instructions (see docs/team.md)
 nyra governance <policy|mandate|mode|dry-runs>   enterprise governance: versioned policy + immutable mandates + observe/auto intake modes + dry-run ledger (see docs/governance.md)
-nyra governance caps <set|list|show|check|assign-team|pause|resume|discard|pauses>   tiered cost caps: monthly USD/token limits per Bot/role/team/persona, over-cap tasks pause recoverably
+nyra governance caps <set|list|show|check|assign-team|pause|resume|discard|pauses>   tiered cost caps: daily USD/token limits per Bot, over-cap tasks pause recoverably
 nyra governance audit <export|verify>   audit export: governance audit logs to SIEM (JSONL + hash chain, verifiable)
 nyra governance audit export [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--source <source>] [--actor <actor>] [--type <event type>] [--scope <deployment|org>] [--initiator <initiator>]   audit export: filter by time / actor / event type / scope / initiator and export to SIEM (see docs/governance.md)
 nyra governance audit deployment [--all] [--json]   deployment audit: deploy / upgrade / rollback records (see docs/governance.md)
@@ -430,13 +433,15 @@ nyra sfu <create|rooms|status|join|leave|turn|record|close|reclaim|video>   grou
 nyra meeting <create|list|join|reconnect|transcript|minutes|record|dispatch>   join external meetings: controlled-browser join for Meet/Zoom, listen to captions and build minutes; joining, recording and speaking all need the owner's approval (see docs/meeting.md)
 nyra rendezvous <register|nodes|route|status|remove|epoch>   Rendezvous multi-node routing: HRW consistent hashing routes a task key to a node (local/LAN nodes only, see docs/mesh.md)
 nyra queue <enqueue|list|show|claim|complete|fail>   queue-driven base: idempotent enqueue, node claim + lease, epoch guard against stale re-execution (see docs/mesh.md)
-nyra group <room|chat|plan|route>   group chat: rooms and bots, swarm turn-taking (composable stop conditions), group plan engine (per-step worktree isolation + independent acceptance), Jev route dry-run (see docs/group-chat.md and docs/group-plan.md)
+nyra group <room|chat|plan|route|session|bot-mode>   group chat: rooms and bots, swarm turn-taking (composable stop conditions), group plan engine (per-step worktree isolation + independent acceptance), Jev route dry-run, group sessions (owner is a member, turn state machine + per-bot budget/approval + @ assignment, see docs/group-chat.md and docs/group-plan.md); bot-mode toggles Bot Mode (on by default; off stops bot turns in group chats, same switch lives in the mobile settings page)
+nyra invite <create|list|revoke>   invite ledger: issue invite codes / list quota and records / revoke (5 slots in total; the cloud login backend is not deployed yet, so codes cannot be redeemed, see docs/mobile-cue.md)
 nyra call <ledger|show <call id>|summary>   call cost and privacy dashboard: three books per call (transport / media / tokens), recording off by default and needs everyone's consent, minutes go into the evidence chain (see docs/call-ledger.md)
 nyra budget <list|show|reserve|settle|release|strict>   concurrent budget reservation: reserve budget before a model call, over-limit calls are not sent; unknown amounts pause by default until a human handles them (see docs/budget.md)
 nyra usage [--agent <id>] [--json]   per-Bot usage dashboard: how much each Bot spent today / this month, its caps, and whether it hit the 80% warning (see docs/budget.md)
 nyra agui <register|list|show|link|connect|disconnect|send|exec|accept-write|revoke-write|a2a|serve>   protocol-neutral access: attach any AG-UI endpoint as a Bot (read-only first, writes need the owner's explicit acceptance), A2A reuses peer cards + handoff; serve exposes Nyra as an AG-UI endpoint (see docs/agui.md)
 nyra screen <watch|activity|status|takeover|handover> <computer id>   read-only screen watch (live frame + activity list, frame fingerprint without frame content) and takeover (take the wheel, needs confirmation; the Bot pauses during takeover and resumes from where it stopped, fully audited); passwords / verification codes / card numbers are masked automatically (see docs/bot-screen.md)
-nyra computer <status|grant|grants|blocklist|activity|display|require>   guard for real-computer operation — blocked-window list, revocable grants, Xvfb virtual display, every action audited (see docs/computer-guard.md)
+nyra computer <status|grant|grants|blocklist|activity|display|require|opt-in|stop>   guard for real-computer operation — blocked-window list, revocable grants, Xvfb virtual display, every action audited (see docs/computer-guard.md)
+nyra browser <launch|navigate|tabs|read|click|type|shot|stop>   local browser operation: auto-launch Chrome/Edge (Nyra's own profile, never your real browser profile), open pages, manage tabs, read pages, click elements, type text, screenshot (see docs/browser-use.md)
 nyra voice <status|speak <text>|enable-tts|disable-tts>   voice commands: show config and availability, speak a text, toggle auto readback (see docs/voice.md)
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   live voice call: start a call, feed audio segments to transcribe, optional readback (local whisper.cpp first, cloud off by default; see docs/voice.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
@@ -446,7 +451,7 @@ nyra stats [--heatmap]         this month's usage and the daily usage heatmap (s
 nyra telemetry [status|spans|metrics|export|enable|disable|otlp]   observability: traces (spans on disk + OTLP export) + metrics (counters and histograms) + run-event trace correlation (see docs/telemetry.md)
 nyra acp <serve|status|grant|revoke-grant>   ACP server: editors drive Nyra over stdio JSON-RPC (read-only first, writes go to the peer proposal gate for owner approval) (see docs/acp.md)
 nyra a2a <serve|card>   A2A server: other agents call Nyra over HTTP JSON-RPC 2.0 (read-only first, writes go to the peer proposal gate for owner approval) (see docs/a2a.md)
-nyra cost --show               pricing, per-run cap and monthly cap (spent this month)
+nyra cost --show               pricing, per-run cap and spent this month
 nyra verdict [task]            one conclusion: is this run worth it (redlines + savings + recall + history)
 nyra verdict --run <id>         score one run; --recent N: trend over the last N runs; --json: machine-readable
 nyra guard [--strict]          gate: exit 2 when verdict is red (yellow too with --strict)
@@ -476,13 +481,14 @@ nyra bot redlines <status|list|show|tighten|loosen|set>   bot: business-action h
 nyra reviewer <status|enable|disable|set-model|add-rule|remove-rule|list-rules|check>   independent review layer: sensitive tool calls go through an independent reviewer agent first (cheap model, independent context); review failure blocks (see docs/reviewer.md)
 nyra judge <status|enable|disable|set-model|set-thresholds|check|verdicts>   intent-validation judge: sensitive tool calls get a risk score first (0-100 plus cited evidence); high scores are refused, middle scores go to a human; verdicts lists the two-layer verdict ledger (heuristic + judge, see docs/tool-judge.md)
 nyra verifier <status|enable|disable|set-model|rework-on|rework-off|add-rule|remove-rule|list-rules|check>   verifier: parallel output passes an acceptance gate before merging (deterministic checks + cheap-model review); failures are sent back for rework (see docs/verifier.md)
-nyra skills <status|enable|disable|draft|drafts|show|approve|reject|archive|sweep>   skill sedimentation: successful runs auto-draft skill drafts, installed only after your approval, low-quality ones auto-archived (see docs/skill-sedimentation.md)
+nyra skills <status|enable|disable|draft|drafts|show|verify|approve|reject|archive|sweep|search|layers>   skill sedimentation: successful runs auto-draft skill drafts, installed only after verification + your approval, low-quality ones auto-archived, daily admission cap (see docs/skill-sedimentation.md)
 nyra bughunt <install|status|scope|template|check>   authorized bug-hunting skill pack: scope card + falsification + pre-submit seven questions + evidence hygiene, pre-submit gate (see docs/bughunt.md)
 nyra market <list|show|source|install|install-team|update|uninstall|installed|publish|template>   built-in bot marketplace: browse, install, update and publish skill packs, bot configs and business process templates, install a whole team from one Markdown file (static curated repo + local client, see docs/marketplace.md)
 nyra account <status|login|logout|list|revoke|link|suspend|reactivate>   user account login: Google / GitHub / email / SSO, account identity + sessions (see docs/accounts.md)
 nyra cloud <status|connect|disconnect|sync|push|pull|pref|devices|set-url>   mobile cloud link: after account login, connect straight to the cloud service and sync across devices, no local network needed (see docs/mobile-cloud.md)
 nyra sso <provider|login|route|status|scim>   enterprise SSO: OIDC identity provider registration and login, email domain routing, org-enforced SSO, SCIM provisioning (see docs/sso.md)
 nyra kb <create|list|add|search|ask|remove|test>  local knowledge base: ingest external docs (text/Markdown/PDF/web pages), chunk, BM25 search + retrieval test bench (see docs/knowledge.md)
+nyra notes <attach|list|detach|search|read|new|write|tags|links>  local notes library (Obsidian-compatible both ways): any folder can be a notes library, an empty folder starts a new one, an existing Obsidian vault is read as-is, nothing imported or copied; notes are plain Markdown files in that folder (see docs/notes.md)
 nyra search <keywords> [--scope project|all] [--session <session id>] [--after <date>] [--before <date>] [--limit <n>] [--export <path>] [--json]  session full-text search: search your past conversations, grouped by session with matching messages and context; without keywords lists recent sessions, --export dumps a session to Markdown (see docs/session-search.md)
 nyra editor <serve|status|snapshot|ask|preview|apply|hosts>  editor plugins: editor bridge service (VS Code / JetBrains / Zed share one protocol), snapshots carry cursor, selection and diagnostics into model context, diff previews never touch disk, applying needs explicit confirmation (see docs/editor-plugins.md)
 nyra knowledge test <base> --file <questions file> [--top-k N] [--min-score X] [--json]  retrieval test bench: run a batch of typical questions, see recalled snippets and scores, compare params (see docs/knowledge.md)
@@ -490,7 +496,7 @@ nyra plugin <list|search|install|uninstall|enable|disable|verify|audit|pin|unpin
 nyra hooks list                list installed hooks (~/.nyra/hooks/<event>.d/, see docs/hooks.md)
 nyra status                    diagnose broken configs, unavailable sandbox, ignored permission rules, never-matching hook matchers (read-only, see docs/status.md)
 nyra creator "<one-line idea>" [--yes]   creator mode: build a plugin from one sentence (verified, installed only after you confirm)
-nyra memory <export|export-prompt|import|local|import-zip|search|forget|remember|entries|entry|update|rejections|recall|extract|review>  memory exchange, search and forget; remember/entries/entry/update/rejections go through the memory evidence gate (writes need verbatim user quotes, see docs/memory.md); remember/entries support --org org memory; recall is the active-memory switch and dry run (off by default, see docs/memory.md); extract/review auto-extracts candidate memories from a conversation and confirms them before they enter the store (see docs/memory.md)
+nyra memory <export|export-prompt|import|local|import-zip|search|forget|remember|entries|entry|update|rejections|recall|extract|review|facts>  memory exchange, search and forget; remember/entries/entry/update/rejections go through the memory evidence gate (writes need verbatim user quotes, see docs/memory.md); remember/entries support --org org memory; recall is the active-memory switch and dry run (off by default, see docs/memory.md); extract/review auto-extracts candidate memories from a conversation and confirms them before they enter the store (see docs/memory.md); facts lists and expires semantic facts (the atomized view of confirmed memories, with timestamps and validity periods)
 nyra soul <show|status|list|init|add|remove|enable|disable|edit|export|import>  Soul identity layer: per-agent identity and Tenets (invariants compile into the rule layer and are enforced by code; role Charter via nyra soul charter <set|show|clear>, see docs/soul.md and docs/team.md)
 nyra style <learn|show|list|delete|export|import>  per-channel writing style profiles (see docs/style.md)
 nyra doctor [--provider name] [--deep]  self-check: runtime, config, home dir, key, network, disk, write access, vault permissions; --deep adds the immune check (self-check of the brain, failures go to quarantine, see docs/immune.md)
@@ -535,8 +541,6 @@ export interface CliArgs {
   contract: string | null;
   /** P2-2：本次运行的成本上限（美元）；null = 不设上限。 */
   maxCost: number | null;
-  /** 缺口 29：本次运行的月度支出上限（美元）；null = 按配置（默认不设上限）。 */
-  monthlyMaxCost: number | null;
   /** 本次运行禁用的工具（可重复 --disable-tool）。 */
   disableTools: string[];
   /** 功能开关的 CLI 覆盖（--enable-feature / --disable-feature，可重复）。 */
@@ -579,7 +583,7 @@ export function parseArgs(argv: string[]): CliArgs {
     listSkills: false, listSessions: false, listMcp: false,
     compact: null, resume: null, resumeRun: null,
     planMode: false, executePlan: false, approvePlan: null,
-    verify: null, verifyTimeout: null, verifyRetries: null, contract: null, maxCost: null, monthlyMaxCost: null, disableTools: [], enableFeatures: [], disableFeatures: [], addDirs: [],
+    verify: null, verifyTimeout: null, verifyRetries: null, contract: null, maxCost: null, disableTools: [], enableFeatures: [], disableFeatures: [], addDirs: [],
     trustAgentsVerify: false, jsonMode: false, autoCompact: false,
     autoCompactThreshold: null, poppy: false, fallback: false, noFallback: false,
     discoverPoppy: null, inspectPoppyIdentity: null,
@@ -591,7 +595,7 @@ export function parseArgs(argv: string[]): CliArgs {
   const positional: string[] = [];
   const valueFlags = new Set([
       "--provider", "--model", "--profile", "--mode", "--max-turns", "--context-window",
-      "--compact", "--resume", "--resume-run", "--verify", "--verify-timeout", "--verify-retries", "--monthly-max-cost",
+      "--compact", "--resume", "--resume-run", "--verify", "--verify-timeout", "--verify-retries",
       "--contract",
       "--auto-compact-threshold", "--discover-poppy", "--inspect-poppy-identity",
       "--approve-plan", "--workdir", "--sandbox", "--sandbox-id", "--sandbox-template", "--sandbox-timeout",
@@ -652,7 +656,6 @@ export function parseArgs(argv: string[]): CliArgs {
         case "--verify": args.verify = value; break;
         case "--contract": args.contract = value; break;
         case "--max-cost": args.maxCost = parseFloat(value); break;
-        case "--monthly-max-cost": args.monthlyMaxCost = parseFloat(value); break;
         case "--disable-tool": args.disableTools.push(value); break;
         case "--enable-feature": args.enableFeatures.push(value); break;
         case "--add-dir": args.addDirs.push(value); break;
@@ -796,8 +799,6 @@ interface BuiltAgent {
   agentId: string | null;
   /** 缺口 43 第三批：分层上限回调的上下文 holder（调用方知道 runId 时填进去，触顶暂停记录就带上）。 */
   tieredCtx: TieredCtxHolder;
-  /** 缺口 20/29：用量账本与本次运行已落盘的 LLM 花费 holder（月度口径要扣掉它，避免重复计）。 */
-  monthly: { ledger: UsageLedger; flushed: { flushedUsd: number } };
   /**
   * 缺口 5：兜底切换回调（stderr 提示 + 经 Agent 发 model_switch 事件进
   * 证据链）。REPL `/model` 建新链时复用同一回调，之后自动切换照样留痕。
@@ -887,24 +888,8 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
       cli: args.contextWindow, manual: manualWindow.value, manualKey: manualWindow.key,
       cache: loadModelCache(home),
     });
-  // 缺口 29：月度硬顶的“本月已花（不含本次运行）”——账本里的本月 LLM 花费
-  // + 本月 MCP 花费，减去本次运行已经落盘的部分（账本里有、但本次运行的
-  // 进行中花费还没算进去，扣掉才不重复计）。账本读失败返回 null：算不出
-  // 就不封顶，不假装。月度上限本身：CLI 显式值 > 配置，默认不设上限。
-  const monthlyLedger = new UsageLedger(home);
-  const monthlyFlushed = { flushedUsd: 0 };
-  const monthlyLimit = resolveMonthlyLimit(config, args.monthlyMaxCost ?? null);
-  const monthlySpentBeforeUsd = monthlyLimit === null ? null : (): { spentUsd: number; incomplete: boolean } | null => {
-    try {
-      const llm = monthlyLedger.monthTotal(monthKeyString());
-      const mcp = new McpCostTracker(home).monthTotalUsd(monthKeyString());
-      return { spentUsd: llm.spentUsd + mcp - monthlyFlushed.flushedUsd, incomplete: llm.incomplete };
-    } catch {
-      return null;
-    }
-  };
   // 缺口 43 第三批：分层成本上限回调（定时任务 --agent 等知道 agent id 时才接；
-  // CLI 交互运行没有 agent id，不接——组织级月度硬顶照样管它）。
+  // CLI 交互运行没有 agent id，不接）。
   const tieredCtx: TieredCtxHolder = {};
   const agentId = opts?.agentId ?? null;
   const tieredCapCheck = agentId ? makeTieredCapCheck(home, agentId, tieredCtx) : null;
@@ -941,10 +926,7 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
           return args.maxCost ?? (typeof config.max_cost_usd === "number" ? config.max_cost_usd : null);
         })(),
       pricing: resolvePricing(config.pricing, provider.model),
-      // 缺口 29：月度支出硬顶（与 --max-cost 同级硬停；默认不设上限，见 docs/cost.md）。
-      monthlyCostLimitUsd: monthlyLimit,
-      monthlySpentBeforeUsd,
-      // 缺口 43 第三批：分层成本上限（与月度硬顶同级硬停；只有知道 agent id 时才接）。
+      // 缺口 43 第三批：分层成本上限（与单次硬顶同级硬停；只有知道 agent id 时才接）。
       tieredCapCheck,
       // 辅助任务走便宜模型（对齐 Alma 的 Tool Model）：压缩与子任务默认模型。
       auxModels: (() => { const r = resolveAuxRouting(config, provider.model); return { compact: r.compact, delegate: r.delegate }; })(),
@@ -1031,18 +1013,18 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
       commandBackend,
     });
   switchAgent.current = agent;
-  return { agent, providerName: primaryCfg.name, config, home, agentId, tieredCtx, monthly: { ledger: monthlyLedger, flushed: monthlyFlushed }, onModelSwitch, switchRunId };
+  return { agent, providerName: primaryCfg.name, config, home, agentId, tieredCtx, onModelSwitch, switchRunId };
 }
 
 // ---- 缺口 20：用量账本 flush ----
-// 把一次运行的累计用量增量写进账本（热力图与月度硬顶的事实源）。
+// 把一次运行的累计用量增量写进账本（热力图与本月账本的事实源）。
 // own 事件（usage/cost_update）：按上次 flush 的快照算增量；
 // delegate_usage：子任务独立累计，全量当增量记。账本写失败绝不破坏运行。
 function makeUsageFlusher(built: BuiltAgent): {
   flush: (agent: Agent, kind: string, data: Record<string, unknown>) => void;
   flushNow: (agent: Agent) => void;
 } {
-  const ledger = built.monthly.ledger;
+  const ledger = new UsageLedger(built.home);
   let lastSnap: UsageSnapshot | null = null;
   let lastSpent: number | null = null;
   const recordOwn = (agent: Agent): void => {
@@ -1053,11 +1035,7 @@ function makeUsageFlusher(built: BuiltAgent): {
     const voiceSpent = agent.voiceSpentUsd ?? 0;
     const spent = tokenSpent === null ? (voiceSpent > 0 ? voiceSpent : null) : tokenSpent + voiceSpent;
     // 缺口 43 第三批：知道 agent id 时按 agent 归属记账（分层上限用）；不知道时不记归属。
-    const rec = ledger.recordDelta(snap, lastSnap, spent, lastSpent, agent.provider.model, undefined, built.agentId ?? null);
-    // 只有主 agent 自己的已落盘花费才进 flushedUsd：月度口径 = 账本 - flushedUsd
-    // + 本次运行进行中花费；子任务的花费已在账本里、但不在主 agent 快照里，
-    // 不能扣，扣了就会漏计子任务。
-    if (rec && rec.spent_usd !== null) built.monthly.flushed.flushedUsd += rec.spent_usd;
+    ledger.recordDelta(snap, lastSnap, spent, lastSpent, agent.provider.model, undefined, built.agentId ?? null);
     lastSnap = snap;
     lastSpent = spent;
   };
@@ -2664,6 +2642,57 @@ async function handleQueue(argv: string[], home: string): Promise<number> {
   }
 }
 
+// ---- 子命令：invite（Cue B 批：邀请制账本，与缺口 48 每 Bot 数字身份挂钩） ----
+// 只有账本，没有注册后端：云端登录后端未部署，邀请码现在只能发、列、吊销，
+// 不能兑现注册（兑现等云端上线后启用）。名额一共 5 个，发码占 1 个，吊销释放。
+async function handleInvite(argv: string[], home: string): Promise<number> {
+  const { createInvite, inviteQuota, loadInvites, revokeInvite, InviteError } = await import("./invites.ts");
+  const action = argv[0];
+  try {
+    if (action === "create") {
+      const noteIdx = argv.indexOf("--note");
+      const note = noteIdx >= 0 ? (argv[noteIdx + 1] ?? "") : "";
+      const rec = createInvite(home, note);
+      const quota = inviteQuota(home);
+      process.stdout.write(`邀请码：${rec.code}（名额 ${quota.used}/${quota.total}，剩 ${quota.remaining} 个）\n`);
+      process.stdout.write("注意：云端登录后端未部署，这个码现在不能兑现注册，等云端上线后启用。\n");
+      return 0;
+    }
+    if (action === "list" || !action) {
+      const store = loadInvites(home);
+      const quota = inviteQuota(home);
+      process.stdout.write(`邀请名额：${quota.used}/${quota.total}，剩 ${quota.remaining} 个（云端未上线，码暂不能兑现）\n`);
+      if (!store.invites.length) {
+        process.stdout.write("还没有邀请码：nyra invite create 发一个。\n");
+        return 0;
+      }
+      for (const inv of store.invites) {
+        process.stdout.write(`${inv.code}\t${inv.status === "active" ? "有效" : "已吊销"}${inv.note ? `\t${inv.note}` : ""}\t${inv.createdAt}${inv.status === "revoked" && inv.revokedAt ? `（吊销于 ${inv.revokedAt}）` : ""}\n`);
+      }
+      return 0;
+    }
+    if (action === "revoke") {
+      const code = argv[1];
+      if (!code) {
+        process.stderr.write("错误：用法：nyra invite revoke <邀请码>\n");
+        return 2;
+      }
+      const rec = revokeInvite(home, code);
+      const quota = inviteQuota(home);
+      process.stdout.write(`已吊销 ${rec.code}（名额 ${quota.used}/${quota.total}，剩 ${quota.remaining} 个）\n`);
+      return 0;
+    }
+    process.stderr.write("错误：用法：nyra invite <create|list|revoke> [--note <备注>]\n");
+    return 2;
+  } catch (err) {
+    if (err instanceof InviteError) {
+      process.stderr.write(`错误：${err.message}\n`);
+      return 1;
+    }
+    throw err;
+  }
+}
+
 // ---- 子命令：group（第 2 批 G-P1-1 群组计划 + G-P1-2 swarm 群聊） ----
 // 房间与机器人沿用第 1 批的 GroupStore（网关同一套）；计划步骤的执行者
 // 是真实 agent（在步骤的隔离 worktree 里跑），验收走 completePlanStep
@@ -2671,7 +2700,7 @@ async function handleQueue(argv: string[], home: string): Promise<number> {
 async function handleGroupChat(argv: string[], home: string, args: CliArgs): Promise<number> {
   const action = argv[0];
   if (!action) {
-    process.stdout.write("用法：nyra group <room|chat|plan|route> ...（nyra group room --help / nyra group chat --help / nyra group plan --help 看细分用法；nyra group route --room <房间 id> --message <消息> 干跑 Jev 路由）\n");
+    process.stdout.write("用法：nyra group <room|chat|plan|route|session|bot-mode> ...（nyra group room --help / nyra group chat --help / nyra group plan --help / nyra group session --help 看细分用法；nyra group route --room <房间 id> --message <消息> 干跑 Jev 路由；nyra group bot-mode <on|off|status> 开关 Bot Mode）\n");
     return 2;
   }
   const get = (flag: string): string | undefined => {
@@ -2686,6 +2715,28 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
     return out;
   };
   try {
+    // Bot Mode 开关（Hermes 缺口 7，默认开）：与手机设置页的开关共用同一份
+    // group-bot-mode.json；关了群聊会话与房间都不跑 Bot 轮次。
+    if (action === "bot-mode") {
+      const { isBotModeEnabled, setBotMode } = await import("./groupBotMode.ts");
+      const sub = argv[1];
+      if (sub === "on") {
+        setBotMode(home, true);
+        process.stdout.write("Bot Mode 已打开：群聊恢复跑 Bot 轮次。\n");
+        return 0;
+      }
+      if (sub === "off") {
+        setBotMode(home, false);
+        process.stdout.write("Bot Mode 已关闭：群聊不跑 Bot 轮次（会话与房间保留，手机设置页可再打开）。\n");
+        return 0;
+      }
+      if (sub === "status" || !sub) {
+        process.stdout.write(`Bot Mode：${isBotModeEnabled(home) ? "开" : "关"}（默认开；nyra group bot-mode <on|off> 切换，手机设置页有同一个开关）\n`);
+        return 0;
+      }
+      process.stderr.write("错误：用法：nyra group bot-mode <on|off|status>\n");
+      return 2;
+    }
     const { GroupStore } = await import("./groups.ts");
     const store = new GroupStore(join(home, "groups"), { home });
     if (action === "room") {
@@ -2694,8 +2745,10 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
         const roomId = argv[2];
         const name = argv[3];
         const bots = getAll("--bot");
+        const provider = get("--provider");
+        const model = get("--model");
         if (!roomId || !name || !bots.length) {
-          process.stderr.write("错误：用法：nyra group room create <房间 id> <名字> --bot <机器人 id> [--bot <机器人 id> ...]（每个机器人用默认模型跑，说明走默认提示词）\n");
+          process.stderr.write("错误：用法：nyra group room create <房间 id> <名字> --bot <机器人 id> [--bot <机器人 id> ...] [--provider <服务商>] [--model <模型>]（不给 provider/model 就走默认链；给了则房间里所有机器人都用它）\n");
           return 2;
         }
         const created = store.create(roomId, name, bots.map((id) => ({
@@ -2703,6 +2756,8 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
           name: id,
           role: "群聊成员",
           instructions: `你是群聊里的机器人 ${id}。按群聊里的讨论发言；被 @ 到或被交接时回应；分工任务完成时说一声“完成”并写清你做了什么。`,
+          ...(provider ? { provider } : {}),
+          ...(model ? { model } : {}),
         })));
         process.stdout.write(`群聊已建：${created.id}（${created.name}），机器人：${created.bots.map((b) => b.id).join("、")}\n`);
         return 0;
@@ -2785,6 +2840,189 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
         return 0;
       }
       process.stderr.write("错误：用法：nyra group chat <run|send> ...\n");
+      return 2;
+    }
+    if (action === "session") {
+      const sub = argv[1];
+      const sessMod = await import("./groupSession.ts");
+      const sessionUsage = "用法：nyra group session <create|list|show|send|members|assign|done|presence|invite|discover|end> ...（create <房间 id> [--name <名>] [--circle <圈>]；send <会话> <消息> [--rounds <轮数>]；assign <会话> @<bot> <任务>；done <会话> <指派 id>；invite <会话> --card <URL|好友名> [--provider <服务商>] [--model <模型>]；discover <会话> <地址> [--provider <服务商>] [--model <模型>]；详见 docs/group-chat.md）\n";
+      if (sub === "--help") {
+        process.stdout.write(sessionUsage);
+        return 0;
+      }
+      if (sub === "create") {
+        const roomId = argv[2];
+        const name = get("--name");
+        const circle = get("--circle");
+        if (!roomId) {
+          process.stderr.write("错误：用法：nyra group session create <房间 id> [--name <名>] [--circle <圈>]\n");
+          return 2;
+        }
+        const { session, pausedPrevious } = sessMod.createGroupSession(home, roomId, {
+          ...(name ? { name } : {}),
+          ...(circle ? { circle } : {}),
+        });
+        process.stdout.write(`群聊会话已建：${session.id}（${session.name}，房间 ${session.roomId}，成员 ${session.members.map((m) => m.id).join("、")}）\n`);
+        if (pausedPrevious.length) process.stdout.write(`同一房间的上一个会话 ${pausedPrevious.join("、")} 已暂停。\n`);
+        return 0;
+      }
+      if (sub === "list" || !sub) {
+        const circle = get("--circle");
+        const sessions = sessMod.listGroupSessions(home, circle ? { circle } : {});
+        if (!sessions.length) {
+          process.stdout.write("还没有群聊会话：nyra group session create 建一个。\n");
+          return 0;
+        }
+        for (const s of sessions) {
+          process.stdout.write(`${s.id}\t${s.status}\t${s.name}\t房间 ${s.roomId}\t${s.members.length} 个成员\t${s.turnCount} 轮\n`);
+        }
+        return 0;
+      }
+      if (sub === "show") {
+        const sessionId = argv[2];
+        if (!sessionId) { process.stderr.write("错误：用法：nyra group session show <会话 id>\n"); return 2; }
+        const s = sessMod.getGroupSession(home, sessionId);
+        process.stdout.write(`${s.id} ${s.status} — ${s.name}（房间 ${s.roomId}${s.circle ? `，圈 ${s.circle}` : ""}，${s.turnCount} 轮）\n`);
+        process.stdout.write(`成员：${s.members.map((m) => `${m.id}（${m.kind === "owner" ? "机主" : "Bot"}${m.invited ? "，名片邀请" : ""}）`).join("、")}\n`);
+        const stale = new Set(sessMod.staleAssignments(s).map((a) => a.id));
+        for (const a of s.assignments) {
+          process.stdout.write(` ${a.id} [${a.status}${stale.has(a.id) ? "，stale" : ""}] ${a.assignee}：${a.task}\n`);
+        }
+        return 0;
+      }
+      if (sub === "send") {
+        const sessionId = argv[2];
+        const roundsRaw = get("--rounds");
+        const rounds = roundsRaw === undefined ? undefined : parseInt(roundsRaw, 10);
+        const msgParts: string[] = [];
+        for (let i = 3; i < argv.length; i++) {
+          if (argv[i] === "--rounds") { i++; continue; }
+          msgParts.push(argv[i]);
+        }
+        const message = msgParts.join(" ").trim();
+        if (!sessionId || !message) {
+          process.stderr.write("错误：用法：nyra group session send <会话> <消息> [--rounds <轮数>]\n");
+          return 2;
+        }
+        // 路由接线（与 group route 干跑同一条链：本地小路由先判、再走 Jev 便宜模型）。
+        const { chainDeciders, createJevDecider, jevRouterConfig, routeMessage } = await import("./jevRouter.ts");
+        const cfg = jevRouterConfig(home);
+        const { createLocalRouterDecider, localRouterConfig } = await import("./localRouter.ts");
+        const localCfg = localRouterConfig(home);
+        let decider = createJevDecider(home, { model: cfg.model });
+        if (localCfg.enabled) {
+          decider = chainDeciders(
+            createLocalRouterDecider(home, { threshold: Math.min(localCfg.threshold, cfg.threshold) }),
+            decider,
+          );
+        }
+        const router = async (
+          msg: string,
+          members: { id: string; name: string; role: string; instructions: string }[],
+        ): Promise<string | null> => {
+          const decision = await routeMessage(msg, members, decider, { threshold: cfg.threshold });
+          return decision.member;
+        };
+        const result = await sessMod.runSessionRound(home, sessionId, message, {
+          store,
+          router,
+          ...(rounds !== undefined && Number.isInteger(rounds) ? { rounds } : {}),
+        });
+        for (const t of result.turns) {
+          process.stdout.write(`[${t.speaker}] ${t.content}\n`);
+        }
+        for (const s of result.skipped) {
+          process.stdout.write(`（${s.bot} 跳过：${s.reason}）\n`);
+        }
+        process.stdout.write(`—— ${result.turns.length} 轮，停下原因：${result.stoppedBy}\n`);
+        return 0;
+      }
+      if (sub === "members") {
+        const sessionId = argv[2];
+        if (!sessionId) { process.stderr.write("错误：用法：nyra group session members <会话 id>\n"); return 2; }
+        const s = sessMod.getGroupSession(home, sessionId);
+        for (const m of s.members) {
+          process.stdout.write(`${m.id}\t${m.kind === "owner" ? "机主" : "Bot"}${m.invited ? "\t名片邀请" : ""}${m.role ? `\t${m.role}` : ""}\n`);
+        }
+        return 0;
+      }
+      if (sub === "assign") {
+        const sessionId = argv[2];
+        const at = argv[3];
+        const task = argv.slice(4).join(" ").trim();
+        if (!sessionId || !at || !at.startsWith("@") || !task) {
+          process.stderr.write("错误：用法：nyra group session assign <会话> @<bot> <任务>\n");
+          return 2;
+        }
+        const s = sessMod.getGroupSession(home, sessionId);
+        const assignment = sessMod.createAssignment(home, s, at.slice(1), task, "owner");
+        process.stdout.write(`指派已建：${assignment.id}（负责人 ${assignment.assignee}，任务：${task}）\n`);
+        return 0;
+      }
+      if (sub === "done") {
+        const sessionId = argv[2];
+        const assignmentId = argv[3];
+        if (!sessionId || !assignmentId) {
+          process.stderr.write("错误：用法：nyra group session done <会话> <指派 id>\n");
+          return 2;
+        }
+        const s = sessMod.getGroupSession(home, sessionId);
+        const done = sessMod.completeAssignment(home, s, assignmentId);
+        process.stdout.write(`指派已完成：${done.id}（${done.assignee}：${done.task}）\n`);
+        return 0;
+      }
+      if (sub === "presence") {
+        const sessionId = argv[2];
+        if (!sessionId) { process.stderr.write("错误：用法：nyra group session presence <会话 id>\n"); return 2; }
+        const s = sessMod.getGroupSession(home, sessionId);
+        const p = sessMod.sessionPresence(home, s);
+        process.stdout.write(`机主：${p.owner.active ? "在线（桌面活跃）" : "离线"}\n`);
+        for (const b of p.bots) {
+          process.stdout.write(`${b.id}：${b.active ? "在线" : "离线"}（最后发言 ${b.lastActiveAt || "无"}）\n`);
+        }
+        return 0;
+      }
+      if (sub === "invite") {
+        const sessionId = argv[2];
+        const card = get("--card");
+        const provider = get("--provider");
+        const model = get("--model");
+        if (!sessionId || !card) {
+          process.stderr.write("错误：用法：nyra group session invite <会话> --card <名片 URL|好友名> [--provider <服务商>] [--model <模型>]\n");
+          return 2;
+        }
+        const member = await sessMod.inviteToSession(home, sessionId, card, {
+          ...(provider ? { provider } : {}),
+          ...(model ? { model } : {}),
+        });
+        process.stdout.write(`成员已邀请：${member.id}（${member.name}，名片邀请加入，只读）\n`);
+        return 0;
+      }
+      if (sub === "discover") {
+        const sessionId = argv[2];
+        const url = argv[3];
+        const provider = get("--provider");
+        const model = get("--model");
+        if (!sessionId || !url) {
+          process.stderr.write("错误：用法：nyra group session discover <会话> <地址> [--provider <服务商>] [--model <模型>]\n");
+          return 2;
+        }
+        const { member, discovered } = await sessMod.discoverAndInviteToSession(home, sessionId, url, {
+          ...(provider ? { provider } : {}),
+          ...(model ? { model } : {}),
+        });
+        process.stdout.write(`已发现 ${discovered.name}（${discovered.url}，签名已验证，公钥指纹 ${discovered.key_fp ?? "无"}）\n`);
+        process.stdout.write(`成员已邀请：${member.id}（${member.name}，名片邀请加入，只读）\n`);
+        return 0;
+      }
+      if (sub === "end") {
+        const sessionId = argv[2];
+        if (!sessionId) { process.stderr.write("错误：用法：nyra group session end <会话 id>\n"); return 2; }
+        const ended = sessMod.endGroupSession(home, sessionId);
+        process.stdout.write(`会话已结束：${ended.id}（${ended.name}，共 ${ended.turnCount} 轮）\n`);
+        return 0;
+      }
+      process.stderr.write(`错误：${sessionUsage}`);
       return 2;
     }
     if (action === "route") {
@@ -2953,14 +3191,16 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
   }
 }
 
-// ---- 子命令：skills（缺口 11：技能自沉淀闭环） ----
-// 起草是确定性的（只从运行记录提取，不调模型）；安装永远要人批准；
-// 低质草稿出生即归档，已装技能长期没人用由 sweep 归档。手动 draft 不依赖
-// 自动沉淀开关（显式的人工动作）；自动起草只在开关开启时由 RunRecorder 收尾钩子触发。
+// ---- 子命令：skills（缺口 11：技能自沉淀闭环；十年清单第 8 项：验证门 + 每日上限 + 三层 + 检索复用） ----
+// 起草是确定性的（只从运行记录提取，不调模型）；安装要过两道门——先验证
+// （nyra skills verify：解析 + 做法非空 + 工具都在表里 + 源运行验证命令如果配了
+// 须通过），再人工批准，每天入库有上限；低质草稿出生即归档，已装技能长期没人用
+// 由 sweep 归档。手动 draft 不依赖自动沉淀开关（显式的人工动作）；自动起草只在
+// 开关开启时由 RunRecorder 收尾钩子触发。
 async function handleSkills(argv: string[], home: string): Promise<number> {
   const action = argv[0];
   if (!action) {
-    process.stdout.write("用法：nyra skills <status|enable|disable|draft|drafts|show|approve|reject|archive|sweep> [选项]\n");
+    process.stdout.write("用法：nyra skills <status|enable|disable|draft|drafts|show|verify|approve|reject|archive|sweep|search|layers> [选项]\n");
     return 2;
   }
   try {
@@ -2972,12 +3212,17 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
       const cfg = mod.skillSedimentationConfig(config);
       const drafts = mod.listDrafts(home);
       const pending = drafts.filter((d) => d.status === "pending").length;
+      const verifiedPending = drafts.filter((d) => d.status === "pending" && d.verified_at).length;
       const installed = drafts.filter((d) => d.status === "installed").length;
       const archived = drafts.filter((d) => d.status === "archived").length;
       const usage = loadSkillUsage(home);
+      const admittedToday = mod.admittedTodayCount(home);
+      const { loadSkills, canonicalSkillDirs, skillsByLayer } = await import("./skills.ts");
+      const grouped = skillsByLayer(loadSkills(canonicalSkillDirs(process.cwd(), home)));
       process.stdout.write(`技能自沉淀：${cfg.enabled ? "启用" : "禁用（默认关闭）"}\n`);
-      process.stdout.write(`起草门槛：每次运行至少 ${cfg.min_steps} 次工具调用；只让已验证的运行沉淀：${cfg.require_verified ? "是" : "否"}；长期不用归档：${cfg.auto_archive_days} 天\n`);
-      process.stdout.write(`草稿：待批准 ${pending} 个、已安装 ${installed} 个、已归档 ${archived} 个（共 ${drafts.length} 个）\n`);
+      process.stdout.write(`起草门槛：每次运行至少 ${cfg.min_steps} 次工具调用；只让已验证的运行沉淀：${cfg.require_verified ? "是" : "否"}；长期不用归档：${cfg.auto_archive_days} 天；每天入库上限：${cfg.max_admits_per_day} 个（今日已入库 ${admittedToday} 个）\n`);
+      process.stdout.write(`草稿：待批准 ${pending} 个（其中已验证 ${verifiedPending} 个）、已安装 ${installed} 个、已归档 ${archived} 个（共 ${drafts.length} 个）\n`);
+      process.stdout.write(`分层：原子能力 ${grouped.atomic.length} 个、组合流程 ${grouped.composite.length} 个、任务模式 ${grouped.pattern.length} 个\n`);
       process.stdout.write(`用量账本：${Object.keys(usage).length} 个技能有使用记录\n`);
       return 0;
     }
@@ -3021,10 +3266,19 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
       process.stdout.write(readFileSync(path, "utf-8"));
       return 0;
     }
+    if (action === "verify") {
+      const name = argv[1];
+      if (!name) { process.stderr.write("错误：用法：nyra skills verify <草稿名>\n"); return 2; }
+      const { TOOL_SCHEMAS } = await import("./tools.ts");
+      const knownTools = TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string);
+      const result = mod.verifyDraft(home, name, store, { knownTools });
+      process.stdout.write(`草稿 ${name} 验证通过（方法：${result.method}，查了 ${result.toolsChecked} 个工具${result.runVerified === true ? "，源运行验证通过" : "，源运行没配验证命令"}；再跑 nyra skills approve ${name} 批准安装）\n`);
+      return 0;
+    }
     if (action === "approve") {
       const name = argv[1];
       if (!name) { process.stderr.write("错误：用法：nyra skills approve <草稿名>\n"); return 2; }
-      const { installedPath } = mod.approveDraft(home, name, store);
+      const { installedPath } = mod.approveDraft(home, name, store, { config });
       process.stdout.write(`已批准并安装技能 ${name} 到 ${installedPath}（下次同类任务会自动匹配）\n`);
       return 0;
     }
@@ -3054,6 +3308,27 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
         process.stdout.write(`  ${dryRun ? "将归档" : "已归档"} ${a.name}：${a.reason}\n`);
       }
       if (dryRun) process.stdout.write("（演练，未实际归档；去掉 --dry-run 真正执行）\n");
+      return 0;
+    }
+    if (action === "search") {
+      const query = argv.slice(1).join(" ").trim();
+      if (!query) { process.stderr.write("错误：用法：nyra skills search <关键词/任务描述>\n"); return 2; }
+      const { loadSkills, canonicalSkillDirs, retrieveSkillsForTask, layerOf } = await import("./skills.ts");
+      const skills = loadSkills(canonicalSkillDirs(process.cwd(), home));
+      const hits = retrieveSkillsForTask(query, skills, loadSkillUsage(home), 5);
+      if (!hits.length) { process.stdout.write(`没有匹配“${query}”的技能\n`); return 0; }
+      for (const s of hits) process.stdout.write(`  ${s.name} [${layerOf(s)}] — ${s.description}\n`);
+      return 0;
+    }
+    if (action === "layers") {
+      const { loadSkills, canonicalSkillDirs, skillsByLayer } = await import("./skills.ts");
+      const skills = loadSkills(canonicalSkillDirs(process.cwd(), home));
+      const grouped = skillsByLayer(skills);
+      const labels = { atomic: "原子能力", composite: "组合流程", pattern: "任务模式" } as const;
+      for (const layer of ["atomic", "composite", "pattern"] as const) {
+        const names = grouped[layer].map((s) => s.name);
+        process.stdout.write(`${labels[layer]}（${names.length}）：${names.length ? names.join("、") : "无"}\n`);
+      }
       return 0;
     }
     process.stderr.write(`错误：未知子命令 skills ${action}\n`);
@@ -4080,6 +4355,11 @@ async function handleMemory(argv: string[], home: string): Promise<number> {
   if (cmd === "extract" || cmd === "review") {
     const { handleMemoryProposals } = await import("./memoryProposalCli.ts");
     return handleMemoryProposals(argv, home);
+  }
+  // 十年清单第 2 项：语义事实——确认进库的记忆的原子化视图（facts list/show/search/expire）。
+  if (cmd === "facts") {
+    const { handleSemanticFacts } = await import("./semanticFactsCli.ts");
+    return handleSemanticFacts(argv.slice(1), home);
   }
   // 缺口 1：nyra memory search <关键词> [--limit N] [--session <会话 id>]
   if (cmd === "search") {
@@ -6355,7 +6635,7 @@ async function handleAgentRun(args: CliArgs, home: string): Promise<number> {
  * handover 是纯本地操作（不建 agent、不烧 token）；只有 dispatch 跑模型：
  * 建一个参谋长 Agent（Soul = 参谋长、teamId = 团队、teamRole = chief，工作
  * 目录落在参谋长自己的电脑 workspace 里），跑 buildChiefTask 的任务文本。
- * 分派前 planTeamDispatch 已做过三道门（团队 active、Charter 齐全、月度硬顶）。 */
+ * 分派前 planTeamDispatch 已做过三道门（团队 active、Charter 齐全、分层每日上限）。 */
 async function handleTeamCommand(args: CliArgs, home: string): Promise<number> {
   const subArgs = args.subArgs ?? [];
   // handleTeam 在分派前发的团队事件（team_dispatched）先收下来，等 chief
@@ -7559,6 +7839,7 @@ export async function main(argv: string[]): Promise<number> {
     return handlePeer(sub, home);
   }
   if (args.subcommand === "circle") return handleCircle(args.subArgs ?? [], home);
+  if (args.subcommand === "invite") return handleInvite(args.subArgs ?? [], home);
   if (args.subcommand === "org") return handleOrg(args.subArgs ?? [], home);
   if (args.subcommand === "session") return handleSession(args.subArgs ?? [], home);
   if (args.subcommand === "sfu") return handleSfu(args.subArgs ?? [], home);
@@ -7580,6 +7861,10 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "computer") {
     const { handleComputerGuard } = await import("./computerGuardCli.ts");
     return handleComputerGuard(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "browser") {
+    const { browserMain } = await import("./browserCli.ts");
+    return browserMain(args.subArgs ?? [], home);
   }
   if (args.subcommand === "init") return handleInit(args.subArgs ?? [], home);
   if (args.subcommand === "templates") return handleTemplates(args.subArgs ?? [], home);
@@ -7654,6 +7939,7 @@ export async function main(argv: string[]): Promise<number> {
     return handleAgentDecl(args.subArgs ?? [], home);
   }
   if (args.subcommand === "kb" || args.subcommand === "knowledge") return knowledgeMain(args.subArgs ?? []);
+  if (args.subcommand === "notes") return notesMain(args.subArgs ?? [], home);
   if (args.subcommand === "plugin") return handlePlugin(args.subArgs ?? [], home);
   if (args.subcommand === "creator") return handleCreator(args.subArgs ?? [], home, resolve(args.workdir));
   if (args.subcommand === "memory") return handleMemory(args.subArgs ?? [], home);

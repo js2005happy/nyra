@@ -54,6 +54,9 @@ const pass = (): EvalOutcome => ({
   spentUsd: 0,
   interventions: 0,
   modelCalls: 1,
+  promptTokens: 120,
+  completionTokens: 60,
+  totalTokens: 180,
 });
 const fail = (): EvalOutcome => ({
   ...pass(),

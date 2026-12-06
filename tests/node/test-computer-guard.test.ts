@@ -459,6 +459,8 @@ test("ComputerGuardTest.test_cli_full_flow", async () => {
 test("ComputerGuardTest.test_tools_guard_refusals_and_activity", async () => {
   const home = tmpHome("nyra-cguard-");
   const ctx = toolCtx(home, { computer: fakeComputer() });
+  // computer-use 默认关：工具层测试先 opt-in（本批新前置；关着时全部拒绝）。
+  writeGuardConfig(home, { computer_use_opt_in: true });
   expect(await executeTool("computer_click", { x: 10, y: 20 }, ctx)).toBe("已点击（10, 20，left键）");
   let entries = listComputerActivity(home, 10);
   expect(entries.length).toBe(1);
@@ -491,6 +493,8 @@ test("ComputerGuardTest.test_tools_blocked_foreground_and_key", async () => {
     activeWindow: async () => ({ id: "9", title: "系统设置" }),
   });
   const ctx = toolCtx(home, { computer: blocked });
+  // 同上：先 opt-in，否则 opt-in 门先于禁碰名单拒绝，断言看不到“禁碰名单”。
+  writeGuardConfig(home, { computer_use_opt_in: true });
   expect(await executeTool("computer_click", { x: 1, y: 2 }, ctx)).toContain("禁碰名单");
   const plain = fakeComputer();
   const ctx2 = toolCtx(home, { computer: plain });

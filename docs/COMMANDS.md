@@ -29,7 +29,7 @@
 
 | 命令 | 作用 |
 |---|---|
-| `nyra cost --show` | 定价、单次上限、月度上限与本月已花 |
+| `nyra cost --show` | 定价、单次上限与本月已花（月度上限已移除） |
 | `nyra cost --estimate "<任务>"` | 成本预估（含回忆感知的下调） |
 | `nyra savings [任务]` | 省钱机制汇总 + 辅助模型实测节省 + 逐模型明细 |
 | `nyra stats [--heatmap]` | 本月用量与每日热力图 |
@@ -62,10 +62,11 @@
 | `nyra memory <export\|import\|search\|forget…>` | 记忆交换与检索/删除 |
 | `nyra memory <remember\|entries\|entry\|update\|rejections>` | 结构化记忆条目（证据门：写记忆须附用户原话依据，见本页“记忆证据门”一节）；`remember`/`entries` 支持 `--org` 组织记忆 |
 | `nyra memory recall <status\|on\|off\|cross-on\|cross-off\|test>` | 主动记忆（G-P1-31）：回复前召回，不够升级深挖；默认关，按会话可开关，跨会话须显式开 |
-| `nyra memory <extract\|review>` | 对话里自动提炼记忆（G-P1-34）：对话结束自动提炼候选，`extract` 从指定会话手动提炼一次，`review` 逐条确认进库或拒绝，进库前过记忆证据门 |
+| `nyra memory <extract\|review>` | 对话里自动提炼记忆（G-P1-34）：对话结束自动提炼候选，`extract` 从指定会话手动提炼一次（`--model` 再用小模型提炼一遍语义事实候选），`review` 逐条确认进库或拒绝，进库前过记忆证据门 |
+| `nyra memory facts <list\|show\|search\|expire>` | 语义事实（十年清单第 2 项）：确认进库的记忆的原子化视图，带时间戳与有效期；同主题新旧并存（旧事实标被取代），到期自动失效；`list` 默认只看生效中的（`--all` 含被取代/过期），`expire` 手动清扫到期事实（详见 `docs/memory.md`） |
 | `nyra soul <show\|status\|list\|init\|add\|remove\|enable\|disable\|edit\|export\|import>` | Soul 身份层：每 agent 的身份与 Tenets，不变量编译进规则层、代码拦截；Charter 角色契约（`soul charter <set\|show\|clear>`，团队接单须有完整 Charter，详见 `docs/soul.md` 与 `docs/team.md`） |
 | `nyra style <learn\|show\|list\|delete…>` | 分应用文风学习 |
-| `nyra skills <status\|enable\|disable\|draft\|drafts\|show\|approve\|reject\|archive\|sweep>` | 技能自沉淀：成功任务自动起草技能草稿，人工批准后才安装，低质自动归档（详见 `docs/skill-sedimentation.md`） |
+| `nyra skills <status\|enable\|disable\|draft\|drafts\|show\|verify\|approve\|reject\|archive\|sweep\|search\|layers>` | 技能自沉淀：成功任务自动起草技能草稿，验证 + 人工批准后才安装，低质自动归档，每天入库有上限（详见 `docs/skill-sedimentation.md`） |
 | `nyra bughunt <install\|status\|scope\|template\|check>` | 授权漏洞挖掘技能包：范围卡 + 证伪验证 + 提交前七问 + 证据卫生，提交前核对（详见 `docs/bughunt.md`） |
 | `nyra market <list\|show\|source\|install\|install-team\|update\|uninstall\|installed\|publish\|template>` | 内置机器人市场：浏览、安装、更新、发布技能包与机器人配置，三道门审查 + Bot Ready 评分 + 安装账本；`install-team` 一个 Markdown 装一整队（详见 `docs/marketplace.md`） |
 
@@ -110,7 +111,8 @@
 | `nyra fanout <list\|show\|recover>` | H-5 + H-6：后台扇出——顶层委派默认后台跑，跑完单条 consolidated 消息回填；合并步合成为一份交付物（详见 `docs/merge-fanout.md`） |
 | `nyra team <create\|list\|show\|add\|remove\|dissolve\|dispatch\|handover\|writer\|lead>` | GROK 批（新缺口 52）：团队模式——参谋长独占入口，只拆解、分派、汇总；成员须有完整 Charter 才能接单；交接走 inbox/outbox/变更日志；对外动作一律回参谋长/人批；单写者门（同一文件同一时间只一个 agent 写，名额由参谋长移交）与零工具编排者（参谋长只剩委派工具）见 `docs/write-gate.md`；第 2 批 G-P1-3：lead 租约 + 纪元（`lead <status\|acquire\|release\|transfer>`，换 lead 纪元 +1，旧纪元指令不路由，详见 `docs/team.md`） |
 | `nyra sfu <create\|rooms\|status\|join\|leave\|turn\|record\|close\|reclaim\|video>` | 第 2 批 G-P0-2：群组语音 SFU——选型 mediasoup（Node 原生库，不另起服务），本地实现不走网络；一个 agent + N 个说话者（上限 8，听众 32）、闲置 60 秒回收；TURN 凭据带 TTL（默认 3600 秒）；录制全体同意门（详见 `docs/sfu.md`）；第 3 批：`video` 群组视频——Producer/Consumer、按需看帧、带宽自适应、10 分钟模拟（详见 `docs/group-video.md`） |
-| `nyra group <room\|chat\|plan\|route>` | 第 2 批 G-P1-1/G-P1-2：群聊 swarm + 群组计划——`room` 建群聊房（顺序发言，round-robin/selector/handoff 三种模式）；`chat run/send` 跑群聊（终止条件可 AND/OR 组合：消息数/关键词/token 预算/超时/交接/外部叫停）；`plan` 建分工计划（每步有负责人与验收项，步骤走隔离 worktree、验收独立，详见 `docs/group-chat.md` 与 `docs/group-plan.md`）；M2：`route` 干跑 Jev 路由（便宜模型先判该谁接，判不出来回落全员回答；`chat send` 里的分流默认关闭，config.json 里 `jev_router_enabled: true` 才开） |
+| `nyra group <room\|chat\|plan\|route\|session\|bot-mode>` | 第 2 批 G-P1-1/G-P1-2：群聊 swarm + 群组计划——`room` 建群聊房（顺序发言，round-robin/selector/handoff 三种模式）；`chat run/send` 跑群聊（终止条件可 AND/OR 组合：消息数/关键词/token 预算/超时/交接/外部叫停）；`plan` 建分工计划（每步有负责人与验收项，步骤走隔离 worktree、验收独立，详见 `docs/group-chat.md` 与 `docs/group-plan.md`）；M2：`route` 干跑 Jev 路由（便宜模型先判该谁接，判不出来回落全员回答；`chat send` 里的分流默认关闭，config.json 里 `jev_router_enabled: true` 才开）；Bot 群聊会话：`session <create\|list\|show\|send\|members\|assign\|done\|presence\|invite\|discover\|end>`（机主是正式成员的联合会话，轮次状态机 + 每 Bot 预算/批准独立账 + @ 指派，详见 `docs/group-chat.md`“群聊会话”一节）；`bot-mode <on\|off\|status>` 开关 Bot Mode（默认开，关了群聊不跑 Bot 轮次，手机设置页有同一个开关，详见 `docs/mobile-cue.md`） |
+| `nyra invite <create\|list\|revoke>` | Cue B 批：邀请制账本——发邀请码 / 列名额与记录 / 吊销（机主共 5 个名额；云端登录后端未部署，码现在不能兑现注册，详见 `docs/mobile-cue.md`） |
 | `nyra meeting <create\|list\|join\|reconnect\|transcript\|minutes\|record\|dispatch>` | 第 3 批：进外部会议——Meet/Zoom 受控浏览器进会（只认 meet.google.com 与 zoom.us）、听字幕出纪要；进会、录制、发言都要机主批；断线重连纪元 +1、字幕去重、待办不重复派（详见 `docs/meeting.md`） |
 | `nyra rendezvous <register\|nodes\|route\|status\|remove\|epoch>` | 第 3 批 G-P1-13：Rendezvous 多节点路由——HRW 一致性哈希把任务 key 路由到节点（只认本机/局域网端点，无 active 节点时拒绝路由，不静默本地执行；节点变更纪元 +1，详见 `docs/mesh.md`） |
 | `nyra queue <enqueue\|list\|show\|claim\|complete\|fail>` | 第 3 批 G-P1-13：队列驱动底座——幂等键入队（重复提交回已有任务）、节点认领 + 租约（默认 60 秒）、完成须节点 + 租约令牌对得上、纪元防旧指令重执行（详见 `docs/mesh.md`） |
@@ -121,7 +123,7 @@
 | `nyra side-effects <list\|show\|record\|mark\|recover>` | DSH-4：先存后做的副作用队列——执行前先落库，重启按年龄恢复、带 recovery note（详见 `docs/kanban.md`） |
 | `nyra heartbeat <add\|list\|remove\|enable\|disable\|run\|commitments\|check-script\|wake\|seen-clear>` | 缺口 31：静默巡查——无事安静、有发现先记证据再写收件箱；推断承诺须用户确认一次、过期自动失效；零 Token 值守：巡检脚本预检（只跑本地只读命令，命中才通知/唤醒）、指纹去重（重复异常不重复通知）、唤醒入队只读任务、模型回 NO_REPLY 静默收敛（详见 `docs/heartbeat.md`） |
 | `nyra governance <policy\|mandate\|mode\|dry-runs>` | 缺口 43：企业治理——版本化策略 + 不可变授权 + observe/auto 接单模式 + 干跑记录（详见 `docs/governance.md`） |
-| `nyra governance caps <set\|list\|show\|check\|assign-team\|pause\|resume\|discard\|pauses>` | 缺口 43 第三批：分层成本上限——按 Bot/角色/团队/人设设月度美元与 token 上限，触顶进可恢复暂停态，放宽留痕（详见 `docs/governance.md`） |
+| `nyra governance caps <set\|list\|show\|check\|pause\|resume\|discard\|pauses>` | 缺口 43 第三批：分层成本上限——只 agent 层可设每日美元与 token 上限，触顶进可恢复暂停态，放宽留痕；月度上限与 org/team/role/persona 层已移除（详见 `docs/governance.md`） |
 | `nyra governance audit <export\|verify>` | 缺口 43 第三批：审计导出——治理审计日志导出给 SIEM（JSONL + 哈希链，可验证；详见 `docs/governance.md`） |
 | `nyra governance audit export [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--source <来源>] [--actor <主体>] [--type <事件类型>] [--scope <deployment\|org>] [--initiator <触发方>]` | O2：审计导出——按时间/主体/事件类型/范围/触发方过滤导出给 SIEM（详见 `docs/governance.md`） |
 | `nyra governance audit deployment [--all] [--json]` | O2：部署级审计——部署/升级/回滚记录（详见 `docs/governance.md`） |
@@ -142,6 +144,7 @@
 | `nyra plugin <list\|search\|install\|enable…>` | 插件市场（只装带来源、可审计的技能包；`install` 撞见卸载墓碑时须加 `--force` 显式重装，`list` 末尾列出已卸载的墓碑） |
 | `nyra creator "<一句话需求>"` | 创造模式：一句话搓出插件（先验证、经确认才安装） |
 | `nyra kb <create\|list\|add\|search\|ask\|remove\|test>` | 本地知识库：外部文档（文本/Markdown/PDF/网页）收录、parent-child 分块、BM25 检索 + 确定性 rerank（`--no-rerank` 只按 BM25）+ 检索测试台，中文 PDF（带 ToUnicode）可读（详见 `docs/knowledge.md`） |
+| `nyra notes <attach\|list\|detach\|search\|read\|new\|write\|tags\|links>` | 本地笔记库（Obsidian 双向兼容）：任意文件夹都可指为笔记库，空文件夹即新建库，已有 Obsidian 库直接读，不导入、不复制；笔记就是文件夹里的纯文本 Markdown，支持搜索、标签、双向链接（详见 `docs/notes.md`） |
 | `nyra knowledge test <库名> --file <问题文件>` | 检索测试台：批量典型问题看召回片段与分数，调参对比（`--no-rerank` 对比 BM25 原序，详见 `docs/knowledge.md`） |
 | `nyra search <关键词> [--scope project\|all] [--session <会话 id>] [--after <日期>] [--before <日期>] [--limit <n>] [--export <路径>] [--json]` | 会话全文搜索：搜自己过去的对话，按会话分组回命中消息与上文下文；不给关键词列出最近会话；`--export` 把会话全文导出为 Markdown（详见 `docs/session-search.md`） |
 | `nyra editor <serve\|status\|snapshot\|ask\|preview\|apply\|hosts>` | 编辑器插件：编辑器桥服务（VS Code / JetBrains / Zed 共用同一协议），快照带光标选区与诊断进模型上下文，diff 预览不动磁盘、应用须显式确认（详见 `docs/editor-plugins.md`） |
@@ -166,6 +169,7 @@
 | `nyra a2a <serve\|card>` | A2A 服务端：别的 agent 经 HTTP 用 JSON-RPC 2.0 调用 Nyra（只读先行，写操作进 peer 提议门，须机主逐条批）；agent 卡片里带最小稳定契约 nyra-contract-v1（详见 `docs/a2a.md` 与 `docs/agent-contract.md`） |
 | `nyra screen <watch\|activity\|status\|takeover\|handover> <电脑 id>` | 缺口 50：只读看屏（实时画面 + 活动列表，帧指纹不记帧内容）与接管（take the wheel，须确认；接管期间 Bot 暂停、交还后从挂起点继续，全程记审计）；画面里密码/验证码/卡号自动打码（详见 `docs/bot-screen.md`） |
 | `nyra computer <status\|grant\|grants\|blocklist\|activity\|display\|require>` | G-P1-35：真机电脑操作守卫——禁碰窗口名单、可撤销授权、虚拟桌面 Xvfb、每一次动作留痕；禁碰名单与限流默认开，授权与虚拟桌面检查默认关、机主按需收紧（详见 `docs/computer-guard.md`） |
+| `nyra browser <launch\|navigate\|tabs\|read\|click\|type\|shot\|stop>` | 本机浏览器操作：Chrome/Edge 自动启动（Nyra 自己的 profile，不碰真实浏览器 profile）、打开网页、管标签页、读页面、点元素、输文字、截图；紧急停止拦全部 browser 写动作（详见 `docs/browser-use.md`） |
 | `nyra voice <status\|speak <文字>\|enable-tts\|disable-tts\|transcribe <音频>\|realtime <list\|use\|status>>` | 语音指挥：看配置与可用性、读一段文字、开关自动回读；只转写不跑任务；实时语音服务商切换（默认 local，详见 `docs/realtime-voice.md`；详见 `docs/voice.md`） |
 | `nyra voice call <start\|answer\|decline\|end\|status\|list\|segment\|confirm\|connect\|note\|notes\|hooks>` | 实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；`--transport webrtc` 走真 WebRTC 1:1 语音，`connect` 主动拨通；转写文字先审后发见 `docs/voice.md`） |
 | `nyra video <call\|signal\|ice>` | 视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 `docs/video-call.md`） |
@@ -177,7 +181,7 @@
 | 命令 | 作用 |
 |---|---|
 | `nyra doctor [--provider 名字] [--deep]` | 中文自检：运行时、配置、Key、网络、磁盘、写权限、密码箱；`--deep` 追加免疫体检（大脑自检，不合格的进隔离区，详见 `docs/immune.md`） |
-| `nyra dream <status\|enable\|disable\|set\|run>` | 夜间做梦代谢：每夜提炼记忆候选、剪掉重复与过期、写小结进晨间简报（默认关，详见 `docs/dream.md`） |
+| `nyra dream <status\|enable\|disable\|set\|run>` | 夜间做梦代谢：每夜提炼记忆候选、剪掉重复与过期、写小结进晨间简报（默认关，`set --semantic-facts true` 开语义事实抽取，详见 `docs/dream.md`） |
 | `nyra router <status\|test>` | 本地小路由：零 token 意图分类（不调模型），status 看开关与权重，test 干跑一条消息；开了才在群聊里先走本地分类、判不出回落模型路由（默认关，详见 `docs/local-router.md`） |
 | `nyra status` | 诊断清单：坏配置、不可用沙箱、被忽略的权限、永不匹配的 hook matcher |
 | `nyra setup` | 首次启动向导 |

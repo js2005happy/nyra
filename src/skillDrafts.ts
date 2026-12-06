@@ -19,7 +19,7 @@ import {
   openSync, writeSync, fsyncSync, closeSync, rmSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
-import { parseSkillText, saveSkillFile, loadSkills, canonicalSkillDirs } from "./skills.ts";
+import { parseSkillText, saveSkillFile, loadSkills, canonicalSkillDirs, findAtomicCover, type Skill, type SkillLayer } from "./skills.ts";
 import { loadSkillUsage } from "./skillUsage.ts";
 import { type RunStore } from "./runs.ts";
 
@@ -40,6 +40,8 @@ export interface SkillSedimentationConfig {
   auto_archive_days: number;
   /** 只让已验证（verified）的运行沉淀（默认 false：completed_unverified 也能沉淀，但质量分更低）。 */
   require_verified: boolean;
+  /** 每天入库上限（默认 5）：批准安装数达到上限后当天不再批准，须等明天。 */
+  max_admits_per_day: number;
 }
 
 export const DEFAULT_SKILL_SEDIMENTATION: SkillSedimentationConfig = {
@@ -47,6 +49,7 @@ export const DEFAULT_SKILL_SEDIMENTATION: SkillSedimentationConfig = {
   min_steps: 3,
   auto_archive_days: 30,
   require_verified: false,
+  max_admits_per_day: 5,
 };
 
 /** 质量分低于这个值时，草稿出生即归档（不进待批准，见 draftSkillFromRun）。 */
@@ -57,11 +60,13 @@ export function skillSedimentationConfig(config: Record<string, unknown>): Skill
   const raw = (config?.skill_sedimentation ?? {}) as Record<string, unknown>;
   const minSteps = raw.min_steps;
   const archiveDays = raw.auto_archive_days;
+  const maxAdmits = raw.max_admits_per_day;
   return {
     enabled: raw.enabled === true,
     min_steps: typeof minSteps === "number" && Number.isInteger(minSteps) && minSteps >= 1 ? minSteps : 3,
     auto_archive_days: typeof archiveDays === "number" && Number.isInteger(archiveDays) && archiveDays >= 1 ? archiveDays : 30,
     require_verified: raw.require_verified === true,
+    max_admits_per_day: typeof maxAdmits === "number" && Number.isInteger(maxAdmits) && maxAdmits >= 1 ? maxAdmits : 5,
   };
 }
 
@@ -86,6 +91,18 @@ export interface SkillDraft {
   updated_at: string;
   archive_reason?: string;
   installed_path?: string;
+  /** 十年清单第 8 项：三层。单工具起草为 atomic；复用了原子技能或用了 ≥2 个
+   * 工具的为 composite；pattern 只由人工定（起草不自动升层）。 */
+  layer: SkillLayer;
+  /** 起草时覆盖到的已装原子技能名（组合复用的依据；没有时为空数组）。 */
+  atom_skills: string[];
+  /** 验证门（入库第一道门）：验证通过的时间、方法与查过的工具数；没验证的
+   * 草稿不能批准。run_verified 是源运行当时有没有通过验证命令（null = 没配）。 */
+  verified_at?: string;
+  verified_by?: string;
+  verification_method?: string;
+  tools_checked?: number;
+  run_verified?: boolean | null;
 }
 
 interface DraftLedger {
@@ -276,19 +293,23 @@ export function scoreDraft(status: string, ext: DraftExtraction): SkillDraftQual
 }
 
 /** 草稿 Markdown：frontmatter + 做法骨架。工具参数原文不在运行记录里（只存单向指纹），步骤只列工具顺序，具体参数须批准前补齐——正文里写明了这一点，不假装可复现。 */
-export function renderDraftMarkdown(draft: SkillDraft, ext: DraftExtraction, verifyCommand: string | null): string {
+export function renderDraftMarkdown(draft: SkillDraft, ext: DraftExtraction, verifyCommand: string | null, atoms: Skill[] = []): string {
   const task = cleanField(draft.source_task, 500);
   const keywords = draft.tool_names.slice(0, 8).join(", ");
   const steps = draft.tool_names.map((t, i) => `${i + 1}. 用 ${t} 做对应的那一步。`).join("\n");
   const files = draft.changed_files.length
   ? draft.changed_files.map((f) => `- ${f}`).join("\n")
   : "- （本次运行没有改动文件）";
+  const atomsSection = atoms.length
+    ? atoms.map((a) => `- ${a.name}：${cleanField(a.description, 120) || "（见该技能全文）"}`).join("\n")
+    : "- （本次运行没有覆盖到已装的原子技能）";
   const lines = [
     "---",
     `name: ${draft.name}`,
     `description: ${cleanField(draft.source_task, 120)}`,
     `when: 用户要做与“${cleanField(draft.source_task, 60)}”类似的事`,
     `keywords: ${keywords}`,
+    `layer: ${draft.layer}`,
     "---",
     "",
     `# ${draft.name}（草稿）`,
@@ -300,10 +321,15 @@ export function renderDraftMarkdown(draft: SkillDraft, ext: DraftExtraction, ver
     `- 工具调用：${draft.tool_calls} 次（成功 ${draft.tool_calls - draft.tool_failures} 次，失败 ${draft.tool_failures} 次）`,
     `- 验证：${ext.verifyPassed === null ? "未配置验证命令" : ext.verifyPassed ? "通过" : "未通过"}`,
     `- 质量分：${draft.quality.score}（${draft.quality.reasons.join("；")}）`,
+    `- 分层：${draft.layer === "atomic" ? "原子能力（单工具）" : "组合流程（复用原子技能或多工具）"}`,
     "",
     "## 做法",
     "",
     steps || "（本次运行没有工具调用记录）",
+    "",
+    "## 可复用的原子技能",
+    "",
+    atomsSection,
     "",
     "## 改动过的文件",
     "",
@@ -317,6 +343,7 @@ export function renderDraftMarkdown(draft: SkillDraft, ext: DraftExtraction, ver
     "## 注意（批准前必读）",
     "",
     "- 本草稿由 Nyra 自动起草，是骨架、不是成品：工具参数原文不在运行记录里（只存了单向指纹），步骤只列了工具顺序，具体参数、判断条件与例外情况请对照源运行与会话记录补齐，改掉不对的地方再批准。",
+    "- 入库要过两道门：先验证（`nyra skills verify <草稿名>`：解析 + 做法非空 + 引用的工具都在工具表里 + 源运行的验证命令如果配了须通过），再人工批准；每天入库有上限，超了等明天。",
     "- 批准即安装到 `~/.nyra/skills/`，下次同类任务会自动匹配；不想要就拒绝或归档，不要留着占技能索引。",
     "",
   ];
@@ -363,6 +390,15 @@ export function draftSkillFromRun(
   const quality = scoreDraft(state.status, ext);
   const base = slugFromTask(state.task, runId);
   const name = uniqueDraftName(home, state.workdir, base);
+  // 十年清单第 8 项：起草时先找可复用的原子组合，不从零写。复用了原子技能、
+  // 或用了 ≥2 个工具的起草为组合流程层；单工具的为原子能力层；任务模式层
+  // 只由人工定，起草不自动升层。
+  let installed: Skill[] = [];
+  try {
+    installed = loadSkills(canonicalSkillDirs(state.workdir, home));
+  } catch { installed = []; }
+  const atoms = findAtomicCover(ext.toolNames, installed);
+  const layer: SkillLayer = atoms.length > 0 || ext.toolNames.length >= 2 ? "composite" : "atomic";
   const archived = quality.score < DRAFT_QUALITY_ARCHIVE_BELOW;
   const now = new Date().toISOString();
   const draft: SkillDraft = {
@@ -375,13 +411,15 @@ export function draftSkillFromRun(
     tool_failures: ext.toolFailures,
     changed_files: ext.changedFiles,
     quality,
+    layer,
+    atom_skills: atoms.map((a) => a.name),
     created_at: now,
     updated_at: now,
     ...(archived ? { archive_reason: `质量分 ${quality.score}（< ${DRAFT_QUALITY_ARCHIVE_BELOW}）：${quality.reasons.join("；")}` } : {}),
   };
   const dir = skillDraftsDir(home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, `${name}.md`), renderDraftMarkdown(draft, ext, ext.verifyCommand), "utf-8");
+  writeFileSync(join(dir, `${name}.md`), renderDraftMarkdown(draft, ext, ext.verifyCommand, atoms), "utf-8");
   const ledger = loadDraftLedger(home);
   ledger.drafts.push(draft);
   saveDraftLedger(home, ledger);
@@ -413,18 +451,118 @@ export function maybeAutoDraft(
   }
 }
 
+export interface DraftVerification {
+  draft: SkillDraft;
+  /** 验证方法：tools-resolved（工具都存在）或 tools-resolved+run-verified（源运行的验证命令也通过了）。 */
+  method: string;
+  toolsChecked: number;
+  /** 源运行当时有没有通过验证命令（null = 源运行没配验证命令）。 */
+  runVerified: boolean | null;
+}
+
+/**
+* 验证门（入库第一道门）：候选 skill 实际跑通一次的确定性检查——草稿解析通过、
+* 做法非空、引用的工具都在当前工具表里、源运行的验证命令（如果配了）当时是
+* 通过的。只做静态检查：不调模型、不联网、不重跑原步骤（工具参数原文不在运行
+* 记录里，重跑不了）；检查的是“这份技能文件能不能用”，不是“原任务能不能
+* 重做一遍”。通过后在账本上记 verified_at，批准时认这条记录；没验证的草稿
+* 不能批准。重复验证会刷新 verified_at（重新记一条验证事件）。
+*/
+export function verifyDraft(
+  home: string,
+  name: string,
+  store: RunStore,
+  opts: { knownTools: readonly string[] },
+): DraftVerification {
+  const ledger = loadDraftLedger(home);
+  const found = ledger.drafts.find((d) => d.name === name);
+  if (!found) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
+  if (found.status !== "pending") {
+    throw new SkillDraftError(`草稿 ${name} 当前状态是 ${found.status}，只有 pending 的草稿能验证`);
+  }
+  const draftPath = join(skillDraftsDir(home), `${name}.md`);
+  if (!existsSync(draftPath)) throw new SkillDraftError(`草稿文件丢了：${draftPath}`);
+  let parsed;
+  try {
+    parsed = parseSkillText(readFileSync(draftPath, "utf-8"), draftPath);
+  } catch (err: unknown) {
+    throw new SkillDraftError(`草稿 ${name} 解析失败，验证不通过：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!parsed.instructions.trim()) throw new SkillDraftError(`草稿 ${name} 没有写做法（instructions 为空），验证不通过`);
+  const known = new Set(opts.knownTools.map((t) => String(t).trim()).filter(Boolean));
+  const unknown = found.tool_names.filter((t) => !known.has(t));
+  if (unknown.length) {
+    throw new SkillDraftError(`草稿 ${name} 引用的工具不存在：${unknown.join("、")}（工具表里没有，装了也跑不起来；先把草稿里的工具名改对再验证）`);
+  }
+  // 源运行的验证命令：如果配了且当时没通过，验证不通过（fail-closed）；
+  // 没配验证命令时只认工具解析这一档，方法里写清楚。
+  let runVerified: boolean | null = null;
+  try {
+    const state = store.load(found.source_run_id);
+    const verify = (state.verify_result ?? null) as Record<string, unknown> | null;
+    runVerified = typeof verify?.passed === "boolean" ? (verify.passed as boolean) : null;
+  } catch { runVerified = null; }
+  if (runVerified === false) {
+    throw new SkillDraftError(`草稿 ${name} 的源运行验证命令没通过，验证不通过（先修好源运行的问题再起草）`);
+  }
+  const method = runVerified === true ? "tools-resolved+run-verified" : "tools-resolved";
+  const draft = updateDraft(home, name, {
+    verified_at: new Date().toISOString(),
+    verified_by: "skills-verify",
+    verification_method: method,
+    tools_checked: found.tool_names.length,
+    run_verified: runVerified,
+  });
+  recordDraftEvent(store, found.source_run_id, "skill_draft_verified", {
+      draft_name: name,
+      run_id: found.source_run_id,
+      method,
+      tools_checked: found.tool_names.length,
+    });
+  return { draft, method, toolsChecked: found.tool_names.length, runVerified };
+}
+
+/** 今天已入库几个（按账本 updated_at 的日期算，与安装时刷新的时间同一口径）。 */
+export function admittedTodayCount(home: string, today = new Date().toISOString().slice(0, 10)): number {
+  return loadDraftLedger(home).drafts.filter(
+    (d) => d.status === "installed" && (d.updated_at ?? "").slice(0, 10) === today,
+  ).length;
+}
+
 /**
 * 批准草稿 → 安装到 `~/.nyra/skills/`。
+* 入库第二道门（人工确认）+ 两道硬约束：没验证的草稿不能批准（先
+* `nyra skills verify`）；今天已入库数达到 `max_admits_per_day` 时拒绝，
+* 明天再批（超限记一条 skill_admit_capped 事件再抛错）。
 * 安装前用创造模式同款验证（frontmatter 解析 + 做法非空）；同名技能已存在时
 * 拒绝安装（fail-closed，不覆盖别人的技能）。草稿文件里的 frontmatter 是准——
-* 批准前人可以直接改草稿文件（包括改名），以文件内容为准。
+* 批准前人可以直接改草稿文件（包括改名、改层），以文件内容为准。
 */
-export function approveDraft(home: string, name: string, store: RunStore): { draft: SkillDraft; installedPath: string } {
+export function approveDraft(
+  home: string,
+  name: string,
+  store: RunStore,
+  opts: { config?: Record<string, unknown> } = {},
+): { draft: SkillDraft; installedPath: string } {
   const ledger = loadDraftLedger(home);
   const found = ledger.drafts.find((d) => d.name === name);
   if (!found) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
   if (found.status !== "pending") {
     throw new SkillDraftError(`草稿 ${name} 当前状态是 ${found.status}，只有 pending 的草稿能批准`);
+  }
+  if (!found.verified_at) {
+    throw new SkillDraftError(`草稿 ${name} 还没验证（先 nyra skills verify ${name} 跑通一次再批准）`);
+  }
+  const cfg = skillSedimentationConfig(opts.config ?? {});
+  const today = new Date().toISOString().slice(0, 10);
+  const admittedToday = admittedTodayCount(home, today);
+  if (admittedToday >= cfg.max_admits_per_day) {
+    recordDraftEvent(store, found.source_run_id, "skill_admit_capped", {
+        draft_name: name,
+        limit: cfg.max_admits_per_day,
+        admitted_today: admittedToday,
+      });
+    throw new SkillDraftError(`今天已入库 ${admittedToday} 个技能，达到每天上限 ${cfg.max_admits_per_day} 个，明天再批准`);
   }
   const draftPath = join(skillDraftsDir(home), `${name}.md`);
   if (!existsSync(draftPath)) throw new SkillDraftError(`草稿文件丢了：${draftPath}`);
@@ -439,7 +577,7 @@ export function approveDraft(home: string, name: string, store: RunStore): { dra
   if (existsSync(join(skillsDir, `${parsed.name}.md`))) {
     throw new SkillDraftError(`技能 ${parsed.name} 已安装在 ${skillsDir}，拒绝覆盖（先删掉旧技能，或改草稿里的 name 再批准）`);
   }
-  const installedPath = saveSkillFile(skillsDir, parsed.name, parsed.description, parsed.when, parsed.keywords, parsed.instructions);
+  const installedPath = saveSkillFile(skillsDir, parsed.name, parsed.description, parsed.when, parsed.keywords, parsed.instructions, parsed.layer);
   const draft = updateDraft(home, name, { status: "installed", installed_path: installedPath });
   // 事件里只记名字与源运行，不记 installed_path：绝对路径过 appendEvent 的
   // redact 会被当成 ≥32 字词串掩掉（见测试），安装路径在账本里（installed_path 字段）。

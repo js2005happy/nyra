@@ -3,14 +3,18 @@
 // 两项收紧开关（require_grant / require_virtual_display）。本机 CLI 的
 // 操作者就是机主，不另设身份校验。返回码：0 成功，1 业务错，2 用法错。
 import {
+  clearComputerStop,
   ComputerGuardError,
   countRecentActivity,
   displayStatus,
+  isComputerStopped,
   issueGrant,
   listComputerActivity,
   listGrants,
+  readComputerStop,
   readGuardConfig,
   revokeGrant,
+  setComputerStop,
   startVirtualDisplay,
   stopVirtualDisplay,
   writeGuardConfig,
@@ -29,8 +33,11 @@ const USAGE = [
   "  nyra computer display start | stop | status                      虚拟桌面 Xvfb :99（只支持 Linux）",
   "  nyra computer require grant on|off                                开/关“动手前须有授权”（默认关）",
   "  nyra computer require display on|off                              开/关“只允许在虚拟桌面上操作”（默认关）",
+  "  nyra computer opt-in on|off                                       开/关桌面看屏操作总开关（默认关；Bot 电脑部署时打开）",
+  "  nyra computer stop [--reason <原因>]                              紧急停止：拦住之后所有电脑写动作",
+  "  nyra computer stop clear                                          解除紧急停止",
   "说明：禁碰名单默认开启（系统设置、密码管理器、银行支付等窗口前台时不动手）；",
-  "授权与虚拟桌面两项默认关闭，机主按需收紧；每次电脑动作都记活动账本与运行事件。",
+  "桌面看屏操作默认关闭，须桌面端显式 opt-in 才开；授权与虚拟桌面两项默认关闭，机主按需收紧；每次电脑动作都记活动账本与运行事件。",
 ].join("\n");
 
 function usageError(message: string): number {
@@ -68,8 +75,11 @@ export async function handleComputerGuard(args: string[], home: string): Promise
       const active = grants.filter((g) => !g.revoked && (!g.expires_at || new Date(g.expires_at) > now));
       const display = displayStatus(home);
       const recent = countRecentActivity(home, 3_600_000);
+      const stop = readComputerStop(home);
       const lines = [
         "电脑操作守卫：",
+        `  桌面看屏操作：${config.computer_use_opt_in ? "已开（opt-in）" : "没开（默认关，nyra computer opt-in on 打开）"}`,
+        `  紧急停止：${stop ? `已停（${stop.stopped_at}${stop.reason ? `，${stop.reason}` : ""}，nyra computer stop clear 解除）` : "没停"}`,
         `  授权检查：${config.require_grant ? "开（动手前须有授权）" : "关（只走审批门）"}`,
         `  虚拟桌面检查：${config.require_virtual_display ? "开（只允许在虚拟桌面上操作）" : "关"}`,
         `  每分钟上限：${config.max_actions_per_minute} 次`,
@@ -207,6 +217,41 @@ export async function handleComputerGuard(args: string[], home: string): Promise
       }
       writeGuardConfig(home, { require_virtual_display: on });
       process.stdout.write(`虚拟桌面检查已${on ? "开启（只允许在虚拟桌面上操作）" : "关闭"}\n`);
+      return 0;
+    }
+    if (cmd === "opt-in") {
+      const onOff = rest[0];
+      if (onOff !== "on" && onOff !== "off") {
+        return usageError("nyra computer opt-in <on|off>");
+      }
+      const on = onOff === "on";
+      writeGuardConfig(home, { computer_use_opt_in: on });
+      process.stdout.write(
+        on
+          ? "桌面看屏操作已打开（computer_* 工具可用；先在 Bot 电脑沙盒里跑，用户本机用完记得关）\n"
+          : "桌面看屏操作已关闭（computer_* 工具全部拒绝，只剩 computer_get_status 能看状态）\n",
+      );
+      return 0;
+    }
+    if (cmd === "stop") {
+      if (rest[0] === "clear") {
+        if (!clearComputerStop(home)) {
+          process.stdout.write("本来就没停，不用解除\n");
+          return 0;
+        }
+        process.stdout.write("已解除紧急停止，电脑写动作恢复\n");
+        return 0;
+      }
+      if (rest.length > 0 && rest[0] !== "--reason") {
+        return usageError("nyra computer stop [--reason <原因>]（解除用 nyra computer stop clear）");
+      }
+      const reason = flagValue(rest, "--reason") ?? undefined;
+      if (isComputerStopped(home)) {
+        process.stdout.write("已经停了（重复停止不做事，解除用 nyra computer stop clear）\n");
+        return 0;
+      }
+      setComputerStop(home, { reason });
+      process.stdout.write("已紧急停止：之后所有电脑写动作都会被拦住，直到 nyra computer stop clear 解除\n");
       return 0;
     }
     return usageError(`不认识的子命令：${cmd}`);

@@ -84,6 +84,9 @@ function res(taskId: string, category: string, statuses: Status[]): EvalResult {
       spentUsd: 0,
       interventions: 0,
       modelCalls: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
       taskId,
       attempt: i + 1,
       durationMs: 10,
@@ -376,6 +379,9 @@ const passOutcome = (): EvalOutcome => ({
   spentUsd: 0,
   interventions: 0,
   modelCalls: 1,
+  promptTokens: 100,
+  completionTokens: 50,
+  totalTokens: 150,
 });
 
 function stubAdapter(): EvalAdapter {

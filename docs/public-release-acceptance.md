@@ -2,7 +2,7 @@
 
 本文件是公开发布的验收门。安装、签名、沙箱、预算、取消、续跑和评测的行为说明仍在各自文档里；这里只规定哪一条门必须有哪一种证据，以及对照当时的 `main` 时这些门停在哪里。
 
-这次对照的 `main` 是 [b1e3d7c0fa27744b97fdf0b1876ccfdac4fe9f96](https://github.com/js2005happy/nyra/commit/b1e3d7c0fa27744b97fdf0b1876ccfdac4fe9f96)（2026-11-25 12:02 +0800，`Document one-way compile rule and CHANGELOG`）。核对日期是 2026-11-26。上一版清单写的是 `ab5f432` 和未发布的 `v0.5.12`；那些句子以这一版为准。
+这次对照的 `main` 是 [7c6e8fcca66db887e343863c557dfd5f0ee135a0](https://github.com/js2005happy/nyra/commit/7c6e8fcca66db887e343863c557dfd5f0ee135a0)（2026-12-03 07:29 +0800，`docs(changelog): browser-use no-autolaunch follow-up fix`）。核对日期是 2026-12-06。上一版清单写的是 `b1e3d7c`；版本号和最新 Release 仍是 `0.5.15`，提交距离和评测记录以这一版为准。
 
 本清单没有跑付费模型任务，没有在干净机器上安装，没有下载安装包字节，没有跑 `cosign`（这台机器上也没有这个命令），没有打 tag，也没有合并。空白证据槽保持空白。没有一门是 PASS。
 
@@ -28,7 +28,7 @@
 
 [VERIFICATION.md](../VERIFICATION.md) 记录的是 2026-11-16 的 Python 0.3.0。Python 树已在 0.4.0 删除。文件里的 unittest 次数、GitHub Actions Python 矩阵，以及「真实 DeepSeek + 真实 E2B 沙盒端到端」都属于那棵 Python 树。它们不给当前 TypeScript 二进制任何一门 PASS。
 
-[docs/node-migration-phase1.md](node-migration-phase1.md) 是 2026-11-18、基线 `d2eb6d9` 的第 1 阶段实测笔记。那份笔记里的耗时和通过数属于那个工作树，不转移到 `b1e3d7c`。
+[docs/node-migration-phase1.md](node-migration-phase1.md) 是 2026-11-18、基线 `d2eb6d9` 的第 1 阶段实测笔记。那份笔记里的耗时和通过数属于那个工作树，不转移到 `7c6e8fcc`。
 
 [src/eval/apiProvider.ts](../src/eval/apiProvider.ts) 的 DeepSeek 评测通道会启动仓库外的连接器助手 `deepseek.py`。这是评测记账用的外部助手，不是已删除的 Nyra Python 包。
 
@@ -36,23 +36,24 @@
 
 仓库里有多份 20 题记录。它们测的不是同一个提交，也不能合成一个「当前成功率」。[src/eval/runner.ts](../src/eval/runner.ts) 的 `summarizeEval` 里，`passed` / `failed` / `blocked` / `successRateAll` 只数每次任务的第一次尝试；`recoveredOnRetry` 另计，不回填进首次通过率。`spentUsd` 在任一尝试的花费为 null 时整份报告为 null。连接器题用的是内存测试传输层，[docs/eval.md](eval.md) 写明那不是真实 Gmail。live 执行只声明了 Linux。
 
-| 记录 | 提交是否在 `b1e3d7c` 的历史上 | 范围 | 新鲜度 |
+| 记录 | 提交是否在 `7c6e8fcc` 的历史上 | 范围 | 新鲜度 |
 | --- | --- | --- | --- |
 | [baseline-840a522.json](eval-results/baseline-840a522.json)，叙述在 [docs/eval.md](eval.md)「本轮基线」 | 是 | 2026-11-22T03:59:14Z。Ollama `qwen2.5:7b`，Linux x64，Bun 1.4.5。20 题全部 `blocked`，原因 `local-model-unavailable`。模型调用 0，花费 $0，`unknownCostAttempts` 0。文件写明这是前置条件记录 | 叙述没有收录后来的 DeepSeek JSON |
-| [baseline-deepseek-flash-840a522.json](eval-results/baseline-deepseek-flash-840a522.json) | 文件在 main 上。`sourceRevision` 是 [bb42f7f](https://github.com/js2005happy/nyra/commit/bb42f7f7d32658db746ae6cf74f55605b65b4419)，在 `origin/codex/reliability-eval-batch1`，不是 `b1e3d7c` 的祖先。文件名里的 `840a522` 与 `sourceRevision` 不一致 | 2026-11-22T04:41:43Z。`deepseek-flash`。首次尝试 0 通过、10 失败、10 阻塞。20 次失败尝试的 `spentUsd` 为 null，`modelCalls` 为 0，摘要 `spentUsd` 为 null | 早于后续有模型调用的报告 |
+| [baseline-deepseek-flash-840a522.json](eval-results/baseline-deepseek-flash-840a522.json) | 文件在 main 上。`sourceRevision` 是 [bb42f7f](https://github.com/js2005happy/nyra/commit/bb42f7f7d32658db746ae6cf74f55605b65b4419)，在 `origin/codex/reliability-eval-batch1`，不是 `7c6e8fcc` 的祖先。文件名里的 `840a522` 与 `sourceRevision` 不一致 | 2026-11-22T04:41:43Z。`deepseek-flash`。首次尝试 0 通过、10 失败、10 阻塞。20 次失败尝试的 `spentUsd` 为 null，`modelCalls` 为 0，摘要 `spentUsd` 为 null | 早于后续有模型调用的报告 |
 | [baseline-deepseek-flash-ba0153c.json](eval-results/baseline-deepseek-flash-ba0153c.json) | 是 | 2026-11-22T07:03:31Z。首次尝试 8 通过、2 失败、10 阻塞。`knownSpentUsd` 0.0264654，未知花费次数 0。`research-03` 两次都失败；`connector-04` 重试后通过 | 只覆盖当时能执行的 10 题 |
-| [baseline-deepseek-flash-c964252.json](eval-results/baseline-deepseek-flash-c964252.json) | 是。[c964252](https://github.com/js2005happy/nyra/commit/c96425211be7e132f085b6f1c2bef3ee23289cc9) 比 `b1e3d7c` 早 351 个提交 | 2026-11-22T07:53:38Z。Linux x64，Bun 1.4.4，Chrome 158。首次尝试 18 通过、2 失败（`research-01` 重试通过，`research-03` 两次失败）。模型调用 96，`knownSpentUsd` 0.05848980000000001，未知花费次数 0，人工介入 0 | [ROADMAP.md](../ROADMAP.md) 可靠性第 3 行的「20 题 $0.0585」与这份已知花费的四舍五入相符。那一行没有写这份报告属于 `b1e3d7c` |
-| [baseline-deepseek-flash-91a6132.json](eval-results/baseline-deepseek-flash-91a6132.json) | 是。[91a6132](https://github.com/js2005happy/nyra/commit/91a6132bfecce2554e4500a3b3335be9895c8615) 比 `b1e3d7c` 早 96 个提交 | 2026-11-24T12:04:44Z 至 12:08:24Z。`deepseek-flash`，Linux x64，Bun 1.4.4，Chrome 158，`modelDigest` null。首次尝试 19 通过、1 失败（`research-03`，`acceptance-failed`），重试通过，`recoveredOnRetry` 1。模型调用 88，`knownSpentUsd` 0.05379029999999999，未知花费次数 0，人工介入 0 | 比路线图引用的那份更新，仍然不是 `b1e3d7c` 或 `v0.5.15` 构建提交的报告 |
+| [baseline-deepseek-flash-c964252.json](eval-results/baseline-deepseek-flash-c964252.json) | 是。[c964252](https://github.com/js2005happy/nyra/commit/c96425211be7e132f085b6f1c2bef3ee23289cc9) 比 `7c6e8fcc` 早 462 个提交 | 2026-11-22T07:53:38Z。Linux x64，Bun 1.4.4，Chrome 158。首次尝试 18 通过、2 失败（`research-01` 重试通过，`research-03` 两次失败）。模型调用 96，`knownSpentUsd` 0.05848980000000001，未知花费次数 0，人工介入 0 | [ROADMAP.md](../ROADMAP.md) 可靠性第 3 行的「20 题 $0.0585」与这份已知花费的四舍五入相符。那一行没有写这份报告属于 `7c6e8fcc` |
+| [baseline-deepseek-flash-91a6132.json](eval-results/baseline-deepseek-flash-91a6132.json) | 是。[91a6132](https://github.com/js2005happy/nyra/commit/91a6132bfecce2554e4500a3b3335be9895c8615) 比 `7c6e8fcc` 早 207 个提交 | 2026-11-24T12:04:44Z 至 12:08:24Z。`deepseek-flash`，Linux x64，Bun 1.4.4，Chrome 158，`modelDigest` null。首次尝试 19 通过、1 失败（`research-03`，`acceptance-failed`），重试通过，`recoveredOnRetry` 1。模型调用 88，`knownSpentUsd` 0.05379029999999999，未知花费次数 0，人工介入 0 | 单轮报告。不是 `7c6e8fcc`，也不是 pass^3 |
+| [baseline-openlux-flash-932f216.json](eval-results/baseline-openlux-flash-932f216.json) | 是。[932f216](https://github.com/js2005happy/nyra/commit/932f216bb72fd52da9520bb2040f5e5fa855d4db) 比 `7c6e8fcc` 早 91 个提交 | 2026-11-26T23:51:57Z 至 23:55:45Z。provider `openlux`，模型 `deepseek-v4.1-flash`，Linux x64，Bun 1.4.4，环境里没有 Chromium。条件里 `maxCostUsd`、输入单价、输出单价都记为 0。首次尝试 14 通过、1 失败、5 阻塞。浏览器五题阻塞于 `isolated-browser-unavailable`。`research-03` 两次 `acceptance-failed`。模型调用 67，人工介入 0。`unknownCostAttempts` 16，摘要 `spentUsd` 为 null；`knownSpentUsd` 0 只是未知项没被加进去 | 目前 main 上最新的一份真实模型报告。单价被记成 0，不能把它读成一次已计量的免费跑分 |
 
-[docs/eval-results/verification-840a522.json](eval-results/verification-840a522.json) 把 2026-11-22 的全量记成 3241 通过、13 失败，并写 `readyForUnqualifiedRelease: false`。本清单没有重跑 `bun test`，所以 `b1e3d7c` 的通过条数是 UNKNOWN。
+[docs/eval-results/verification-840a522.json](eval-results/verification-840a522.json) 把 2026-11-22 的全量记成 3241 通过、13 失败，并写 `readyForUnqualifiedRelease: false`。本清单没有重跑 `bun test`，所以 `7c6e8fcc` 的通过条数是 UNKNOWN。
 
-2026-11-26 看到的 Node CI：[run 45544210580](https://github.com/js2005happy/nyra/actions/runs/45544210580) 的结论是 `success`，提交就是 `b1e3d7c`。四个作业（Ubuntu / Windows / macOS 的 Bun 1.4.4，以及 Ubuntu 启动与内存预算）的结论都是 `success`。本清单没有打开作业日志，没有抄测试条数。这次成功是托管 runner 上的源码测试，不是干净机器安装，也不是真实模型任务。
+2026-12-06 看到的最近一次 Node CI 成功是 [run 46994584632](https://github.com/js2005happy/nyra/actions/runs/46994584632)，提交 [b7a532a](https://github.com/js2005happy/nyra/commit/b7a532a42b007bb6c2d8837a506567e0474d98e1)，比 `7c6e8fcc` 早 2 个提交。本清单没有打开作业日志，没有抄测试条数。这次成功是托管 runner 上的源码测试，不是干净机器安装，也不是真实模型任务。
 
 ## 已挂上的发布产物
 
 签名工作流 [.github/workflows/release-sign.yml](../.github/workflows/release-sign.yml)、事实检查 [.github/workflows/release-facts.yml](../.github/workflows/release-facts.yml) 和 [scripts/verify-release.sh](../scripts/verify-release.sh) 是接线。[tests/node/test-release-verify.test.ts](../tests/node/test-release-verify.test.ts) 用本地夹具检查解析。接线、工作流成功和夹具测试都不给签名门 PASS。
 
-2026-11-26 用 Release API 按 tag 看了附件名。下表「有四个校验文件」指列出了 `SHA256SUMS`、`SHA256SUMS.sig`、`SHA256SUMS.pem`、`SHA256SUMS.bundle`。没有下载安装包，没有跑 `cosign verify-blob`，也没有跑 `sha256sum -c`。`v0.5.15` 的 `SHA256SUMS` 对象大小是 1406 字节，`.bundle` 是 8585 字节，`.pem` 是 3320 字节，`.sig` 是 96 字节；大小只说明文件不是空的。GitHub 资产上的 `digest` 字段不是 Nyra 的清单。
+2026-12-06 用 Release API 按 tag 再看了附件名。下表「有四个校验文件」指列出了 `SHA256SUMS`、`SHA256SUMS.sig`、`SHA256SUMS.pem`、`SHA256SUMS.bundle`。没有下载安装包，没有跑 `cosign verify-blob`，也没有跑 `sha256sum -c`。`v0.5.15` 的 `SHA256SUMS` 对象大小仍是 1406 字节，`.bundle` 8585 字节，`.pem` 3320 字节，`.sig` 96 字节；大小只说明文件不是空的。GitHub 资产上的 `digest` 字段不是 Nyra 的清单。最新的非草稿 Release 仍是 v0.5.15。
 
 | Tag | 这次看到的记录 | 校验文件 |
 | --- | --- | --- |
@@ -65,7 +66,7 @@
 | [v0.5.1](https://github.com/js2005happy/nyra/releases/tag/v0.5.1) | 2026-11-19T12:30:15Z。11 个附件 | 有。NOT VERIFIED |
 | v0.5.0、v0.4.0 | 这次重查，分别是 7 个和 5 个附件 | 无 |
 
-[Release facts 的定时运行 45617795954](https://github.com/js2005happy/nyra/actions/runs/45617795954) 在 `b1e3d7c` 上的结论是 `success`（2026-11-25T12:51:29Z）。工作流说明写它会对默认版本的二进制和 `SHA256SUMS` 做 1 字节 GET。本清单没有打开该日志，不把这次成功写成安装、哈希或签名通过。
+[Release facts 的定时运行 47516816496](https://github.com/js2005happy/nyra/actions/runs/47516816496) 在 `7c6e8fcc` 上的结论是 `success`（2026-12-05T11:54:05Z）。工作流说明写它会对默认版本的二进制和 `SHA256SUMS` 做 1 字节 GET。本清单没有打开该日志，不把这次成功写成安装、哈希或签名通过。
 
 三份安装脚本的默认版本现在都是 `v0.5.15`。见 [scripts/install-node.sh](../scripts/install-node.sh)、[scripts/install-node-macos.sh](../scripts/install-node-macos.sh)、[scripts/install-node.ps1](../scripts/install-node.ps1)。`--from-file` 不联网、不校验。
 
@@ -73,7 +74,7 @@
 
 ## 版本身份
 
-[docs/installers.md](installers.md) 要求发版时六处版本一起升。这次在 `b1e3d7c` 上读到的六处，以及 `desktop/src-tauri/Cargo.lock` 里的 `nyra-desktop`，都是 `0.5.15`，没有 `-dev`。没有运行发布出去的二进制，所以 `nyra --version` 的原样输出仍是 NOT VERIFIED。
+[docs/installers.md](installers.md) 要求发版时六处版本一起升。这次在 `7c6e8fcc` 上读到的六处，以及 `desktop/src-tauri/Cargo.lock` 里的 `nyra-desktop`，都是 `0.5.15`，没有 `-dev`。没有运行发布出去的二进制，所以 `nyra --version` 的原样输出仍是 NOT VERIFIED。
 
 [docs/windows-install.md](windows-install.md) 一处写 `nyra 0.5.15 (node runtime)`，另一处仍写 `nyra 0.5.2 (node runtime)`。本清单不改那份文档。
 
@@ -126,11 +127,13 @@
 
 ### C. 真实模型任务基线
 
-现状：NOT VERIFIED（对 `b1e3d7c` 和已发布的 `v0.5.15`）。上表 JSON 只证明它们各自的提交和条件。`91a6132` 是目前 main 上最新的一份 DeepSeek 报告，仍早于这次对照的 main 96 个提交。
+现状：NOT VERIFIED（对 `7c6e8fcc` 和已发布的 `v0.5.15`）。上表 JSON 只证明它们各自的提交和条件。最新一份是 OpenLux 的 `932f216`，早 91 个提交，花费摘要为 null，也不是 pass^3。
+
+[docs/eval.md](eval.md) 现在把打 tag 前的本地步骤写成三步：`--passes 3` 的 20 题报告、`bun scripts/check-release-eval.ts`、`nyra eval changelog`。门禁要求套件是内置 20 题、pass^3 全过、报告跑完、`sourceRevision` 等于当时的 HEAD，并且旁边有成本－质量表。文档写明这个门禁不进 CI，也写明假 provider 的报告不能拿去过门。仓库里现有报告都不是 pass^3，也没有一份的 `sourceRevision` 等于 `7c6e8fcc`。
 
 通过条件：
 
-1. 用 [docs/eval.md](eval.md) 的入口新跑一份报告。`sourceRevision` 等于要发布的提交全长。旧报告因源码或环境变化不能重跑时，新建基线，不要改旧文件的数字。
+1. 用 [docs/eval.md](eval.md) 的入口新跑一份 `--passes 3` 报告。`sourceRevision` 等于要发布的提交全长，并且 `bun scripts/check-release-eval.ts` 对这份报告退出码 0。旧报告因源码或环境变化不能重跑时，新建基线，不要改旧文件的数字。
 2. 报告写明日期、provider、模型名、单价、`maxCostUsd`、轮数、超时、操作系统、架构、Bun 版本、Node 版本、浏览器版本、模型 digest（API 模型按现有通道记 null，并写明 null 的原因）。
 3. 每题保留每次尝试的状态、失败或阻塞原因、验收项、花费、模型调用数、人工介入、`runId`。首次通过率与重试挽回分开，口径用 `summarizeEval`。
 4. `unknownCostAttempts` 与 `unknownInterventionAttempts` 原样保留。有未知花费时，对外句子写「已知花费下界」和未知次数。
@@ -142,7 +145,7 @@
 
 ### D. 预算，含缺用量
 
-行为说明在 [docs/budget.md](budget.md)。严格模式默认开：有美元上限时，未配单价或调用没报用量会暂停，不编一个金额，也不发下一轮。文档仍写这套暂停在假 provider 与本地检查上验过，并写「真 API 未跑通」。`c964252` 与 `91a6132` 说明评测架子在那两个提交上从返回的用量算出了美元数；它们没有记录一次因触顶而拒绝的真实调用，也没有记录一次缺用量暂停。
+行为说明在 [docs/budget.md](budget.md)。严格模式默认开：有美元上限时，未配单价或调用没报用量会暂停，不编一个金额，也不发下一轮。当前文档把补全预估默认写成 2000 token，并把账本写操作放在 `.budget-ledger.lock` 目录锁后面。文档仍写这套暂停在假 provider 与本地检查上验过，并写「真 API 未跑通」。`c964252` 与 `91a6132` 说明评测架子在那两个提交上从返回的用量算出了美元数；`932f216` 的摘要花费是 null。它们都没有记录一次因触顶而拒绝的真实调用，也没有记录一次缺用量暂停。
 
 现状：NOT VERIFIED。不要把预算单元测试、ROADMAP 的 `$0.0585` 或 `91a6132` 的 `$0.0537903` 写成这一门 PASS。
 
@@ -151,7 +154,7 @@
 | D1 预留先于请求 | 设一个低于预估的美元上限。请求没有发出，账本里没有一笔已结算的正花费 | 用发布候选二进制、真实 provider。记录上限、预估、拒绝事件和供应商侧是否出现调用 |
 | D2 缺用量 | 供应商不返回 usage，或返回畸形 usage。严格模式开时运行暂停，账本不把未知写成 $0，恢复前不发下一轮 | 需要一个会缺用量的真实响应。做不到就保持 NOT VERIFIED，并写明为什么没能构造 |
 | D3 未配单价 | 有美元上限、模型没有单价时，第一次调用前暂停 | 选一个故意不在单价表里的模型名，确认没有请求发出 |
-| D4 金额展示 | `nyra cost --show` 与运行记录把未知和在途预留分开 | 对照 [docs/budget.md](budget.md) 的字段。跨进程同时预留的竞态文档有说明；本门不要求把它做成严格串行，证据里照实写 |
+| D4 金额展示 | `nyra cost --show` 与运行记录把未知和在途预留分开 | 对照 [docs/budget.md](budget.md) 的字段。文档写锁能串行化写操作，也写手动删锁期间两笔并发仍可能互相覆盖。本门不把文档描述当成已经实测 |
 
 ### E. 审批、停止、撤销、崩溃续跑、外部副作用
 
@@ -189,7 +192,7 @@ E4 通过不等于 E5 通过。本地文件读回一致，推不出邮件或 HTT
 | G2 v0.5.2–v0.5.10 的清单 | 不作为 v0.5.15 的门 | 这次重查，这些 tag 没有四个校验文件。v0.5.11 已经有文件，但没有验签。补签旧产物的含义见 [docs/SIGNING.md](SIGNING.md) 对 v0.5.11 的说明 |
 | G3 非 Linux 的 live 评测 | NOT VERIFIED | 当前评测文档把 live 限在 Linux |
 | G4 真实业务闭环 | NOT VERIFIED | 内存测试邮箱、未接通的渠道和 Shopify 写操作不在这 20 题里 |
-| G5 Git 提交 SSH 签名 | UNKNOWN | [docs/SIGNING.md](SIGNING.md) 把它写成维护者本机配置。本清单没有统计 `b1e3d7c` 的提交签名 |
+| G5 Git 提交 SSH 签名 | UNKNOWN | [docs/SIGNING.md](SIGNING.md) 把它写成维护者本机配置。本清单没有统计 `7c6e8fcc` 的提交签名 |
 | G6 多进程预算串行化 | NOT VERIFIED | [docs/budget.md](budget.md) 把同机多进程预留的覆盖窗口写成已知边界 |
 | G7 编辑器真机点命令 | NOT VERIFIED | [ROADMAP.md](../ROADMAP.md) 写 JetBrains 未编译、Zed 只验了协议核 |
 

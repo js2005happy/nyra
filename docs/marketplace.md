@@ -371,6 +371,26 @@ nyra market template <bot|index>                  取 bot.json / index.json 模�
 （含发布时许可证缺失）、3 = 门拦截（清单校验 / 确定性规则 /
 独立审查 / 脱敏检查不过）。
 
+## 对话里装技能（模型工具）
+
+市场本身（源登记、浏览、安装、更新、卸载、发布）都在上面这套 CLI 里，
+对话里只补了一个装技能包的入口：模型工具 `skill_market_install`。
+
+- 按条目 id 或技能名找条目，只从**已登记**的市场源里找，不拉任意远程代码；
+  市场源仍须先用 `nyra market source add <本地目录|git 地址>` 登记。
+- 走同一套三道门（`prepareMarketplaceInstall`）：清单校验、确定性规则扫描、
+  独立审查（未开审查层时只走前两道并明说）；再过一次人工审批（审批即确认，
+  与 CLI 里 `askConfirm` 同级），然后走同一套安装（`executeMarketplaceInstall`），
+  技能进 `~/.nyra/skills/` + 安装账本。
+- 只装**技能包**条目：机器人配置与业务流程模板仍走 `nyra market install`
+  （机器人装完还要进花名册、登记常驻会话，模板只装草稿、激活前须试跑，
+  这两步对话里不做）。
+- 已装过的不覆盖：审批之前就拦住（覆盖请走 `nyra market install --force`，
+  或先 `nyra market uninstall`）。
+- 第 8 批 verify 门的静态版已补进清单校验：单技能条目声明的 `allowed-tools`
+  须都在工具表里，否则拒绝安装（机器人清单分支早就有同款检查，单技能分支
+  之前漏了；市场测试里没有任何条目声明过不存在的工具，这条不拦旧条目）。
+
 ## 网关
 
 - `GET /api/marketplace`：市场源、条目（公开元数据：id、名字、版本、

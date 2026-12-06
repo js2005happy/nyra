@@ -21,6 +21,10 @@ export interface ProviderPreset {
   allowedHosts: string[];
   models: string[];
   auth?: "cli";
+  /** 工具级 strict 开关（十年清单第 4 项）：不填时按 src/toolStrict.ts 的
+   * 支持表默认；只对自定义 provider 生效，内置预置不走这条（不要往内置
+   * PROVIDERS 条目里加字段，会动 CONFIG-MAP）。 */
+  strictTools?: boolean;
 }
 
 /** 15 个内置 provider，与 Python 版 nyra/config.py 的 PROVIDERS 一一对应。 */
@@ -113,7 +117,6 @@ export const DEFAULT_CONFIG: Record<string, unknown> = {
       heartbeat_interval_ms: 300000,
       notify_cooldown_ms: 3600000,
       notify_tasks: "failures",
-      monthly_spend_warn_ratio: 0.8,
       queue_depth_warn: 5,
       pending_approval_warn_minutes: 10,
       watches: [],
@@ -132,10 +135,6 @@ export const DEFAULT_CONFIG: Record<string, unknown> = {
   // true（fail-closed）：配了上限却算不出金额时暂停任务等人工处理，
   // 而不是继续跑；显式设 false 回到旧行为（算不出就继续跑、不假装封顶）。
   budget: { strict_unknown_amount: true },
-  // 缺口 29：月度支出上限（美元）。默认 null = 不设上限（不挡老用户）；
-  // 一旦配了就是硬停（与 --max-cost 同级，无豁免口子）；0 = 锁死一切计价花费。
-  // 自然月累计 = 本月 LLM 花费（用量账本）+ 本月 MCP 花费；每月 1 日重置。
-  monthly_cost_limit_usd: null,
   // 辅助任务走便宜模型（对齐 Alma 的 Tool Model）：压缩摘要与子 Agent 默认模型。
   // 与主模型相同时会被忽略（等于没配）。
   compact_model: null,
@@ -249,8 +248,10 @@ export const DEFAULT_CONFIG: Record<string, unknown> = {
   // （`nyra skills approve`），自动起草 ≠ 自动安装。min_steps 是起草门槛
   // （一次运行至少这么多次工具调用）；auto_archive_days 是已装技能多久没人用
   // 就归档（`nyra skills sweep` 用）；require_verified 为 true 时只有 verified
-  // 的运行才能沉淀。
-  skill_sedimentation: { enabled: false, min_steps: 3, auto_archive_days: 30, require_verified: false },
+  // 的运行才能沉淀。十年清单第 8 项：max_admits_per_day 是每天入库上限
+  // （批准安装数达到上限后当天不再批准）；入库另有验证门（`nyra skills verify`
+  // 先跑通一次），与人工批准是两道门。
+  skill_sedimentation: { enabled: false, min_steps: 3, auto_archive_days: 30, require_verified: false, max_admits_per_day: 5 },
 };
 
 export const VALID_MODES = ["readonly", "auto", "full", "creator"] as const;
@@ -389,6 +390,7 @@ export function getProviderPresets(config?: Record<string, unknown> | null): Rec
       connector: (e.connector as string | null) ?? null,
       allowedHosts: [...((e.allowed_hosts as string[]) ?? [])],
       models: [...((e.models as string[]) ?? [])],
+      ...(typeof e.strict_tools === "boolean" ? { strictTools: e.strict_tools } : {}),
     };
   }
   return presets;

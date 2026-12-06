@@ -697,6 +697,10 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
         if (!isValidSkillName(parsed.name)) errors.push(`技能名 ${parsed.name} 无效（只允许字母、数字、- 和 _）`);
         if (PROTECTED_BUILTIN_SKILLS.includes(parsed.name)) errors.push(`技能名 ${parsed.name} 是内置技能，市场条目不得顶替`);
         if (!parsed.instructions.trim()) errors.push(`技能 ${parsed.name} 没有写做法（instructions 为空）`);
+        // 第 8 批 verify 门的静态版：技能声明的 allowed-tools 须都在工具表里，
+        // 否则装了也跑不起来（机器人清单分支早就有同款检查，单技能分支之前漏了）。
+        const unknownTools = (parsed.allowedTools ?? []).filter((t) => !KNOWN_TOOLS.has(t));
+        if (unknownTools.length) errors.push(`技能 ${parsed.name} 声明的工具不存在：${unknownTools.join("、")}（工具表里没有，装了也跑不起来）`);
         skillNames = [parsed.name];
       } catch (err: unknown) {
         errors.push(`技能解析失败：${err instanceof Error ? err.message : String(err)}`);

@@ -18,6 +18,7 @@ Nyra 是一个**开源**、**跑在你自己电脑上**的 AI Agent：**桌面�
 [![release](https://img.shields.io/github/v/release/js2005happy/nyra?label=release&color=7B7BFF)](https://github.com/js2005happy/nyra/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/js2005happy/nyra/node-ci.yml?branch=main&label=CI)](https://github.com/js2005happy/nyra/actions/workflows/node-ci.yml)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-38d591)](CONTRIBUTING.md)
+[![M8ven Score](https://m8ven.ai/badge/mcp/js2005happy/nyra)](https://m8ven.ai/mcp/js2005happy/nyra?s=readme)
 
 <br>
 
@@ -134,11 +135,79 @@ Nyra 是一个**开源**、**跑在你自己电脑上**的 AI Agent：**桌面�
 </tr>
 </table>
 
-**也已经有：** 先计划后执行（`--plan` 只读写出 `plan.md`，按 SHA-256 批准那一版再执行）· 检查点与 `/rewind` · 项目记忆（`AGENTS.md`、`MEMORY.md`，都是普通文件）· 联网查证并存证据 · 月度花费上限 · 本地密码箱存 Key · 十几个模型预设与本地模型。
+**也已经有：** 先计划后执行（`--plan` 只读写出 `plan.md`，按 SHA-256 批准那一版再执行）· 检查点与 `/rewind` · 项目记忆（`AGENTS.md`、`MEMORY.md`，都是普通文件）· 联网查证并存证据 · 每任务成本硬顶与每日上限 · 本地密码箱存 Key · 十几个模型预设与本地模型。
 
 **即将推出：** 手机端用账号登录（不在同一 Wi-Fi 也能连电脑；App 里的按钮已在，目前点了只提示「即将推出」）· Windows / macOS 代码签名与公证。
 
 <sub>截图均为真实运行界面，演示对话为脚本数据（本地假模型按剧本回复）。</sub>
+
+## 更新了什么
+
+**浏览器 use：Chrome 与 Edge 都能用，不用手敲启动命令（2026-12-02）**：以前浏览器工具只认 Chrome，还得你自己先 `chrome --remote-debugging-port=9222` 启动。现在 Nyra 自己启动：端口上有同种浏览器就直接连，没有就三平台找可执行文件启动（默认 9222，被占顺延），启动用 Nyra 自己的 profile 目录（`~/.nyra/browser-profiles/<chrome|edge>`），绝不碰你真实浏览器的 profile；`nyra browser stop` 只杀 Nyra 启动的那个进程，你自己开的浏览器不碰。Edge 也是 Chromium + CDP，走同一套协议，工具参数 `browser: "chrome" | "edge"` 选，CLI 用 `--chrome` / `--edge`。新工具两个：`browser_type`（往指定 CSS 元素里输文字，默认清空再输，可 `--append` 追加）与 `browser_tabs`（list/new/switch/close 管标签页）；命令行也有 `nyra browser <launch|navigate|tabs|read|click|type|shot|stop>`。浏览器工具不走 `computer_use_opt_in` 门（原来 3 个本来就没走，保持一致）；紧急停止拦全部 browser 写动作，只读的截图与列标签页不拦。工具总数 64 → 66。
+
+- 诚实边界：只在临时 home / 假 CDP 上验过，真机 Chrome/Edge 未验证；自动启动在三平台的真实路径未在真机跑过。
+
+**技能市场对话入口与本地笔记库（2026-12-02）**：对话里能直接从已登记的市场装技能包了（`skill_market_install`：只从已登记的本地目录或 git 市场源里找，走同一套三道门 + 人工审批，机器人与模板仍走 `nyra market install`）；还加了本地笔记库 `nyra notes`（Obsidian 双向兼容：任意文件夹都可指为笔记库，空文件夹即新建库，已有 Obsidian 库直接读，不导入、不复制；搜笔记按标题 +3、标签 +2、正文 +1，支持标签与双向链接）。工具总数 60 → 64。
+
+- 诚实边界：只在临时 home 上验过，真机未验证；笔记搜索是关键词计分，不是向量检索。
+
+**桌面看屏操作：只看、单步动作、成套任务（2026-12-02）**：Nyra 现在能看屏幕、动手操作桌面了，分三步开：M0 只看不碰（截屏、列窗口，新加列应用、看状态）；M1 带审批单步动作（点、输入、按键之外，新加滚轮、把窗口提到前台）；M2 成套任务（`computer_run_task`：给一句话，模型自己截屏、看屏、一步步做完，每步都重新审批与守卫，步数默认 10、上限 50，连续 3 次失败即停）。还有一个刹车：`computer_emergency_stop`，一按就拦住之后所有电脑写动作，直到 `nyra computer stop clear` 解除——刹车不走审批，随时刹得住。整个功能默认是关的，用户本机须桌面端显式 opt-in（`nyra computer opt-in on`），Bot 电脑部署时在配置里打开；截图只放内存、不进审计日志，输入文本只记长度。工具总数 54 → 60。
+
+- 诚实边界：只在临时 home / 假屏幕 / 假 provider / 假视觉模型上验过；滚轮、选窗口、应用列表的三平台实现没在真机桌面上跑过；成套任务的视觉循环没在真模型上跑过；Windows/macOS 真机未验证。
+
+**群里加好友：一键发现 + 邀请进群（2026-12-02）**：以前想拉一台陌生的 Bot 进群得走两步——先 `nyra peer discover` 再 `nyra group session invite`，中间还得自己盯着名片。现在 `nyra group session discover <会话> <地址>` 一步到位：拉对方名片、验 A2A v1.0 签名、记进发现账本、再把人邀进群。顺带把一个口子补上了：以前拿 URL 直接邀请是不验签名的，现在跟发现走同一道门——没签名、改过、过期的名片一律拒绝，不进账本。还有信任圈：非默认圈的会话只进该圈里的人，圈外好友和陌生人都进不来，拒绝时会告诉你先跑哪两条命令（加好友、引进圈）再邀。模型里也有同款工具 `group_session_discover`。工具总数 53 → 54。
+
+- 诚实边界：只在临时 home / 假 provider / 假对端上验过；真模型没跑；会话搜索（FTS5）本批没接；Windows/macOS 真机未验证。
+
+**A2A 对齐 v1.0（2026-11-28）**：Nyra 对外暴露成 A2A agent 的那套，照 A2A v1.0（2026-03-12 生产稳定版）对齐了一遍。名片改成 v1.0 的形状：地址放 `supportedInterfaces[0]` 里、能力里多了 `stateTransitionHistory` 与 `extendedAgentCard: false`（扩展卡片没做，调了回 -32601），技能带标签和示例。签名也升了一级：签名前先把名片按 RFC 8785 规范化（键怎么排都不影响验签了），名片上同时带 v1.0 的 `signatures[]` 和老版紧凑 JWS，老对方还能认。发现和加好友现在只收验过签名的名片——没签名、改过、过期的一律拒绝，不进账本；对方得先跑 `nyra peer card keygen` 再开 `nyra peer card sign on` 才会被发现。任务信封线上也走 v1.0 的写法：状态是 `TASK_STATE_*`、角色是 `ROLE_USER`/`ROLE_AGENT`、part 没 `kind`、Task 带创建时间与修改时间、错误 data 是 google.rpc.ErrorInfo、列表支持游标分页、流式事件包在 `taskStatusUpdate` / `taskArtifactUpdate` 里。对方发来的话进模型前打一层不可信标记（`[untrusted-content kind="peer" ...]`），账本里仍存原文。工具总数没变，还是 53。
+
+- 诚实边界：只在临时 home / 假 provider / 假对端上验过；真 A2A 客户端（ADK / LangGraph 等）没接过；注入没解决，扫描 + 标记 + 审批是兜底，不是根治；Windows/macOS 真机未验证；gRPC 与多租户不做。
+
+**致命三元组检查进了 doctor（2026-11-27）**：Nyra 同时有三样东西——能读你的邮箱文件、能看网上的东西、能往外发东西——三样齐了，一段网上的坏内容就能骗它把你的东西发出去。现在每轮任务都记着这三条腿各走了哪一步：三条腿齐了，本轮所有写操作都必须人批，批了才执行，没人可问就直接拒绝；`nyra doctor` 里也多了一项，专门报这三条腿齐没齐、守卫开没开。不可信内容（网页、邮件、第三方返回）进上下文前，除了中文框线，还多了一行机器能读的标签 `[untrusted-content kind="..." source="..." integrity="untrusted"]`，下游不用猜这段是不是外部来的；内容里伪造的同款标签会被中和掉，伪造者改不了自己内容的定级。关掉守卫的口子是 `NYRA_TRIFECTA_GUARD=0`，关了 doctor 会报失败。工具总数没变，还是 53。
+
+- 诚实边界：只在临时 home / 假 provider 上验过；真模型没跑；注入没解决，标记 + 隔离 + 审批是兜底，不是根治；Windows/macOS 真机未验证。
+
+**工具调用开了严格模式（2026-11-27）**：以前工具参数是“模型说是什么就是什么”，schema 只发给模型看，吐错了参数要等执行层撞上才知道。现在两层兜底：支持 strict 的 provider（OpenAI、xAI、通义千问、Together）默认发 `strict: true`，参数 schema 先归一化成 strict 子集（全部对象不许多余键、全部属性必填、可选的可以填 null），服务端在解码期就拦住坏参数；不支持的（DeepSeek、OpenLux、OpenRouter 等）走二次校验——工具调用回来先按 schema 验一遍，不对就只重试一次，重试还不对就不执行、把错处当结果回填给模型自己纠正。不能 strict 化的工具（比如委派任务的自由格式契约）原样发，照样走校验重试。开关在环境变量 `NYRA_STRICT_TOOLS`（`0` 全关），自定义 provider 也能在配置里写 `strict_tools`。工具总数没变，还是 53。
+
+- 诚实边界：只在临时 home / 假 provider 上验过；真模型没跑；Windows/macOS 真机未验证。
+
+**工具检索／懒加载（2026-11-27）**：53 个内置工具不再每轮全量发给模型了——每轮只发常驻核心集 10 个（读文件、列目录、搜代码、跑命令、写文件、改文件、联网搜、搜记忆、看 git 状态、写计划），其余按任务关键词召回、最多 8 个，缺了就用 `search_tools` 现场拉回；`NYRA_LAZY_TOOLS=0` 能一键关掉。每个工具的描述都补齐了“何时用／何时不用／典型误用”，模型选工具时少猜错。工具之间也记上了依赖：改文件前要先读文件、点按钮前要先打开页面、发群聊前要先建会话，依赖的还没跑完就先等着，不凭印象编参数。顺带合掉了一对真重复的工具——`memory_delete` 和 `memory_forget` 其实是同一个，只留 `memory_forget`，工具总数 54 → 53，老名字还能用，只是模型看不到了。
+**月度限额全去了（2026-11-27）**：Nyra 里再也没有月度花费上限——`monthly_cost_limit_usd`、`--monthly-max-cost`、分层 caps 的月度维、首次花钱必选上限的那道门，全拆了。旧配置里写了月度上限也不再生效，设置端点再收到这个键会直接报不支持。本月花了多少照常能看见（记账和展示没动），拦花费的只剩两样：每次任务自己的成本硬顶（`--max-cost` / `max_cost_usd`），和每个 Bot 每天的上限（分层 caps 现在只剩 agent 每日层，`--day-usd` / `--day-tokens`）。`nyra cost --show --json` 和 `nyra stats --json` 不再输出上限字段。工具总数没变，还是 54。
+
+- 诚实边界：只在临时 home / 假 provider 上验过；真模型没跑；Windows/macOS 真机未验证。注意一个行为变化：以前没配单价时、有月度上限兜着会“金额未知，已暂停”，现在没设任何美元上限时不会再因此暂停——只有设了每任务硬顶时才会在金额未知时暂停。
+**手机端往 Cue 靠齐：探索页、个人页、邀请制、Bot Mode 开关（2026-11-27）**：手机页 `/m` 底栏从 4 个加到 6 个。探索页是 6 张任务模板卡片（寄包裹、找房、找显示器、补满冰箱、省钱、预订票），点一下在群聊里开一轮执行——模板只是开场白，Bot 会先问清缺的信息再动手，不编地址、价格和结果。个人页是用量、钱包、应用、邮箱、电话、技能、电脑六个入口加邀请区：用量、应用、电脑接的是现成的账本和状态，邮箱如实显示 Gmail 收发闭环仍在排查，钱包和电话先只放入口、点进去说“即将推出”。邀请制是邀请码加名额账本，一共 5 个名额，发码占一个、吊销就释放，但云端登录后端还没部署，码现在兑现不了注册，界面上明说了。Bot Mode 开关在设置页的“群聊”分区，CLI 里也有同一个开关，默认开，关了群聊就不跑 Bot 轮次。工具总数没变，还是 54。
+
+- 诚实边界：只在临时 home / 假 provider 上验过；真模型没跑；真机未验证；钱包、电话、邀请注册是入口或账本，不是已上线的功能。
+
+**群聊向 Hermes Bot Mode 靠齐（2026-11-27）**：群聊会话补了六件小改动，都是 Hermes Bot Mode 那边有的做法。`@所有人` / `@all` 一喊，房间里所有 Bot 按顺序各说一轮，不建指派；一场会话里 Bot 成员 2–6 个，多了进不来；每条消息最多 10 条发言，以前默认 3 轮 × 20 条能跑到 60 条，现在收紧了；新 Bot 进群先自我介绍一条；每个成员能带自己的技能，轮次里按技能过滤它能用的工具（没技能或技能没声明工具时不限，跟以前一样）；本地建房间和邀请时也能顺带指定 provider/model，不给就走默认链。工具总数没变，还是 54。
+
+- 诚实边界：只在临时 home / 假 provider 上验过；真模型没跑；Windows/macOS 真机未验证。
+
+**别家连接对齐：GitHub 只读、RSS、本地 MCP、Telegram 与 GitHub 远程 MCP（2026-11-27）**：先看别的智能体都接什么，Nyra 一样接上——五个最小连接里三个已真接口跑通，两个的接线与验证步骤写好了，等一个你的一次性步骤。本地 MCP 预置（memory / filesystem / fetch）本来就有，补了文档和测试：fetch 只能走 uvx——官方没有出过这个服务器的 npm 包。两个新的只读工具：`github_repo_read`（读仓库的 README 或指定文件）和 `github_search`（搜仓库和 issue），都不用 token；`feed_read`（读 RSS/Atom，内置 GitHub Blog、Hacker News、Nyra Releases 三个源，也能自己加订阅）。Telegram 那边：适配器早就在了，验证步骤写进了文档——你在 @BotFather 建个测试 bot、把 token 给我，我就按步骤跑通；GitHub 官方远程 MCP（只读）也接好了预置，等你生成一个只读 PAT。工具总数 51 → 54。
+
+- GitHub 两个工具和 RSS 工具都在真实接口上验过：读 Nyra 仓库的 README、搜仓库、读三个源的首条都对；限额耗尽、404、坏输入都按规矩报错，不编造。
+- fetch 的内容抓取是在直接拉起服务器时验过的——经 Nyra 派生的子进程拿不到本机出口代理的凭据，正常机器没有这个问题；`--allow-private-ips` 只用于探针，绝不进预置。
+- CLI-Anything 第一批（LibreOffice + GIMP）没进本批：装 `cli-anything-hub` 时触发了执行风险检查，已停手，等你点头再继续。
+- 诚实边界：Telegram 和 GitHub 远程 MCP 的真接口跑通各等一个你的步骤；Windows/macOS 真机未验证。
+
+**语义事实：记忆提炼成带时间戳的原子事实（2026-11-26）**：以前的记忆只有两种形态——MEMORY.md 里的一段话，或者结构化记忆库里的一条记录。现在确认进库的记忆还会多记一条“语义事实”：一句话、一个主题、一个类别，附上逐字依据、来源会话和关联的记忆条目，带生效时间与有效期。同一件事后来变了怎么办？旧事实不删，标上“被取代”，新旧两条都留着，查的时候默认只看生效中的那条。有效期到了（比如“这个月在用试用套餐”）就自动标过期，做梦代谢每夜扫一遍。
+
+- 抽取默认是关的：开了才在做梦代谢里每会话用小模型（默认就是 flash 级）提炼一遍，`nyra memory extract <会话 id> --model` 也能手动提一次；不管哪条路，抽出来的都只是候选，先进待审队列、你点了确认才进库，绝不静默写记忆。
+- 抽取不再过月度上限（已移除）；一次最多 5 条，依据必须是你的原话，模型编造的引用进不了队列；花了多少记进当月账本。
+- 主循环里会按需把相关的事实附在记忆段后面（最多 5 条），没事实时什么都不加。命令是 `nyra memory facts <list|show|search|expire>`。诚实边界：只在临时 home / 假 runner 上验过，真模型没跑；抽取用默认 provider，默认 provider 换成贵模型时抽取跟随；Windows/macOS 真机未验证。
+
+**MCP 升到 2026-07-28 无状态规范（2026-11-26）**：2026 年 7 月的 MCP 规范把会话整个砍掉了——没有握手、没有会话 id，每个请求自己带上协议版本。以前 Nyra 的 HTTP 客户端还会把服务端给的会话 id 存下来、后续请求再带上，现在不存了也不发了；对外服务那边补上了 `server/discover`，客户端先探版本再干活，带了不支持的版本会明确回 -32022 并告诉你它支持哪个版本。老服务器、老客户端还能用：不会 discover 的那头会回退到旧版 `initialize` 握手，只是这条路不再是默认。
+
+- 每个 HTTP 请求都带 `MCP-Protocol-Version` 头，值跟 `_meta` 里的一致；stdio 传输没变。
+- 对外服务的 `server/discover` 回支持的版本列表、能力、`_meta` 里的 serverInfo，还有缓存提示（`ttlMs` 取 0，工具列表随写开关变，每次现取）。
+- 诚实边界：只在临时 home / 假服务器上验过，真 MCP 服务器（新版与老版）还没实测；对外服务只回 JSON、不做 SSE 流式回包；`resources`/`prompts` 不支持，只有 tools；Windows/macOS 真机未验证。
+
+**Bot 群聊会话（2026-11-26）**：以前的群聊房只是个房间——机主在外面看着，Bot 们按顺序各说各的。现在可以开一个真正的联合会话：机主是正式成员，能直接在会话里说话、@ 某台 Bot 交活、看每台 Bot 在干什么。
+
+- 轮次有规矩：@ 点名优先，其次是交接（上一条里写 `HANDOFF: 某 Bot`），再是指派、路由、轮询；同一台 Bot 连说 2 轮就换人，一轮最多 20 条，机主一提问就只跑 1 轮。
+- 每台 Bot 的账分开记：发言前按成员预留预算，某台触顶只停它自己；批准也是按（Bot，工具）记的，一次性消耗，别台的批准不能复用。
+- @ 点名会自动建一条可跟踪的指派，负责人回一句“完成”就结掉，5 轮没动静的指派会标出来；名片邀请进来的成员只读，回复也要过拦截器。
+- 命令是 `nyra group session <create|list|show|send|members|assign|done|presence|invite|end>`，模型也能用三个新工具（`group_session_create` / `group_session_send` / `group_session_assign`，工具总数 48→51）。诚实边界：会话搜索（FTS5）本批没接，会话靠会话文件 + 运行事件 + `show` 查；预算预留默认是 0（生产上限还没接真数），每 Bot 分开记账与触顶只停该 Bot 的逻辑是假账本验的；只在临时 home / 假 provider 上验过，真模型没跑，Windows/macOS 真机未验证。
 
 ## 工作原理
 

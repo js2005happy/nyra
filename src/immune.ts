@@ -23,7 +23,7 @@ import {
   type MemoryGateSecretKind,
 } from "./memoryGate.ts";
 import { parseSkillFile } from "./skills.ts";
-import { monthlyCapDecided } from "./cost.ts";
+import { loadDraftLedger } from "./skillDrafts.ts";
 
 export const IMMUNE_REPORT_FILE = "immune-report.json";
 export const QUARANTINE_DIR = "quarantine";
@@ -421,8 +421,8 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
     });
   }
 
-  // 6）成本硬顶：上限配置与暂停账本是不是好的（月度上限没选定不算失败，
-  //    首次付费调用前会先问你——P0-3 的运行时门，不是体检的失败项）。
+  // 6）成本硬顶：上限配置与暂停账本是不是好的（月度限额已移除，
+  //    这里只查单次上限 max_cost_usd 与暂停账本）。
   {
     let ok = true;
     let detail = "成本上限配置正常，暂停账本能解析";
@@ -433,18 +433,10 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
         ok = false;
         detail = "config.json 里 max_cost_usd 不是非负数字";
       }
-      const monthly = (config as Record<string, unknown>).monthly_cost_limit_usd;
-      if (monthly !== undefined && monthly !== null && (typeof monthly !== "number" || !Number.isFinite(monthly) || monthly < 0)) {
-        ok = false;
-        detail = "config.json 里 monthly_cost_limit_usd 不是非负数字";
-      }
       const pauses = parseJsonFile(home, "cost-pauses.json");
       if (!pauses.ok) {
         ok = false;
         detail = `暂停账本 cost-pauses.json 解析失败：${pauses.error ?? ""}`;
-      }
-      if (ok && !monthlyCapDecided(config)) {
-        detail = "成本上限配置正常；月度上限还没选定（首次付费调用前会先问你，不会悄悄花钱）";
       }
     } catch (err) {
       ok = false;
@@ -489,6 +481,91 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
         ok,
         detail: ok ? "配置目录 700、密码箱与账本 600，都对" : `权限太松：${loose.slice(0, 5).join("；")}${loose.length > 5 ? "……" : ""}`,
         fix: ok ? undefined : "按上面括号里的数字 chmod 回去，如 chmod 600 ~/.nyra/vault.json；体检不自动改权限，改之前先确认是你自己的文件。",
+      });
+    }
+  }
+
+  // 8）+ 9）共用一次账本读取：账本损坏时加载器已自动备份一次，两项都按
+  //    同一份结果报，不重复读（第二次读会拿到备份后的空账本）。
+  let draftLedger: { drafts: Array<{ name: string; status: string; verified_at?: string }> } | null = null;
+  let draftLedgerError: string | null = null;
+  try {
+    draftLedger = loadDraftLedger(h);
+  } catch (err) {
+    draftLedgerError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 8）十年清单第 8 项：技能草稿账本能不能解析（损坏时加载器已自动备份，
+  //    这里只报、不移动文件——账本是待批准队列，移走了已批准的草稿会丢）。
+  {
+    const ok = draftLedger !== null;
+    const detail = ok
+      ? (() => {
+        const drafts = draftLedger!.drafts;
+        const pending = drafts.filter((d) => d.status === "pending").length;
+        const unverified = drafts.filter((d) => d.status === "pending" && !d.verified_at).length;
+        return `技能草稿账本能解析（${drafts.length} 条草稿，待批准 ${pending} 个，其中未验证 ${unverified} 个）`;
+      })()
+      : `技能草稿账本读失败：${draftLedgerError ?? ""}`;
+    checks.push({
+      id: "skill-drafts-ledger",
+      name: "技能草稿账本",
+      moat: "evidence",
+      ok,
+      detail,
+      fix: ok
+        ? undefined
+        : "账本损坏时加载器已自动备份（skill-drafts.json.corrupt-*），对照备份修好再放回去；修不好就删掉账本重建（待批准的草稿会丢，已安装的技能不受影响）。",
+    });
+  }
+
+  // 9）十年清单第 8 项：技能入库审计——已装技能里几个是经批准入库的、几个是
+  //    其他来源（手动 / save_skill 工具 / 市场安装）。其他来源是合法的，只报数、
+  //    不判失败；这项的意义是让“绕过批准装技能”在体检报告里可见，而不是悄悄发生。
+  {
+    if (draftLedger === null) {
+      checks.push({
+        id: "skill-admission-audit",
+        name: "技能入库审计",
+        moat: "evidence",
+        ok: false,
+        detail: "技能草稿账本读失败，入库审计做不了",
+        fix: "先看“技能草稿账本”那一项，修好账本再重跑。",
+      });
+    } else {
+      const approvedNames = new Set(
+        draftLedger.drafts.filter((d) => d.status === "installed").map((d) => d.name),
+      );
+      const dir = join(h, "skills");
+      let files: string[] = [];
+      if (existsSync(dir)) {
+        try {
+          files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
+        } catch {
+          files = [];
+        }
+      }
+      let viaApproval = 0;
+      const others: string[] = [];
+      for (const f of files) {
+        let skillName: string;
+        try {
+          skillName = parseSkillFile(join(dir, f)).name;
+        } catch {
+          continue;
+        }
+        if (approvedNames.has(skillName)) viaApproval++;
+        else others.push(skillName);
+      }
+      const total = viaApproval + others.length;
+      checks.push({
+        id: "skill-admission-audit",
+        name: "技能入库审计",
+        moat: "evidence",
+        ok: true,
+        detail: total === 0
+          ? "没有已装技能"
+          : `已装 ${total} 个技能：经批准入库 ${viaApproval} 个，其他来源（手动 / save_skill 工具 / 市场安装）${others.length} 个${others.length ? `（${others.slice(0, 5).join("、")}${others.length > 5 ? "……" : ""}）` : ""}`,
       });
     }
   }

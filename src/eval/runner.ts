@@ -41,6 +41,11 @@ export interface EvalOutcome {
   spentUsd: number | null;
   interventions: number | null;
   modelCalls: number | null;
+  // 模型实报的 token 数（与 usage.snapshot() 同源）；没调模型时是 0，
+  // 指标无法确认时是 null——未知不补 0。
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
   runId?: string | null;
 }
 export interface EvalAttempt extends EvalOutcome {
@@ -70,6 +75,8 @@ export interface EvalReport {
   wallDurationMs: number;
   finishedAt: string | null;
   parentReport: string | null;
+  // pass 轮数（1 = 单轮首轮口径，3 = pass^3）；旧报告缺省为 1。
+  passes?: number;
   results: EvalResult[];
   summary: ReturnType<typeof summarizeEval>;
 }
@@ -222,7 +229,7 @@ export function validateEvalConditions(c: EvalConditions): void {
   )
     throw new Error('评测轮数或超时无效');
 }
-export function summarizeEval(results: EvalResult[]) {
+export function summarizeEval(results: EvalResult[], passes = 1) {
   const attempts = results.flatMap((r) => r.attempts);
   const initial = results
     .filter((r) => r.attempts.length)
@@ -238,6 +245,27 @@ export function summarizeEval(results: EvalResult[]) {
     (a) => a.interventions === null,
   ).length;
   const knownSpentUsd = attempts.reduce((n, a) => n + (a.spentUsd ?? 0), 0);
+  // pass^k：同一任务跑 k 轮全过才算过。轮数不足（阻塞只跑 1 轮）的不算。
+  const passK = results.filter(
+    (r) =>
+      r.attempts.length === passes &&
+      r.attempts.every((a) => a.status === 'passed'),
+  ).length;
+  // token 按字段分别汇总：任一尝试未知，该字段就是未知，不补 0。
+  const sumTokens = (
+    pick: (a: EvalAttempt) => number | null | undefined,
+  ): { total: number | null; unknown: number } => {
+    const unknown = attempts.filter((a) => pick(a) == null).length;
+    return {
+      total: unknown
+        ? null
+        : attempts.reduce((n, a) => n + (pick(a) ?? 0), 0),
+      unknown,
+    };
+  };
+  const prompt = sumTokens((a) => a.promptTokens);
+  const completion = sumTokens((a) => a.completionTokens);
+  const total = sumTokens((a) => a.totalTokens);
   return {
     total: results.length,
     passed,
@@ -252,12 +280,22 @@ export function summarizeEval(results: EvalResult[]) {
         r.attempts[0]?.status === 'failed' &&
         r.attempts.slice(1).some((a) => a.status === 'passed'),
     ).length,
+    passes,
+    passK,
+    passKRate: executed ? passK / executed : null,
+    passKRateAll: results.length ? passK / results.length : null,
     attempts: attempts.length,
     modelCalls: attempts.some((a) => a.modelCalls === null)
       ? null
       : attempts.reduce((n, a) => n + (a.modelCalls ?? 0), 0),
     unknownModelCallAttempts: attempts.filter((a) => a.modelCalls === null)
       .length,
+    promptTokens: prompt.total,
+    unknownPromptTokenAttempts: prompt.unknown,
+    completionTokens: completion.total,
+    unknownCompletionTokenAttempts: completion.unknown,
+    totalTokens: total.total,
+    unknownTotalTokenAttempts: total.unknown,
     knownSpentUsd,
     spentUsd: unknownCostAttempts ? null : knownSpentUsd,
     unknownCostAttempts,
@@ -282,6 +320,12 @@ function validateOutcome(o: EvalOutcome): EvalOutcome {
     (o.modelCalls !== null &&
       (!Number.isInteger(o.modelCalls) || o.modelCalls < 0)) ||
     (o.spentUsd !== null && (!Number.isFinite(o.spentUsd) || o.spentUsd < 0)) ||
+    (o.promptTokens !== null &&
+      (!Number.isInteger(o.promptTokens) || o.promptTokens < 0)) ||
+    (o.completionTokens !== null &&
+      (!Number.isInteger(o.completionTokens) || o.completionTokens < 0)) ||
+    (o.totalTokens !== null &&
+      (!Number.isInteger(o.totalTokens) || o.totalTokens < 0)) ||
     (o.interventions !== null &&
       (!Number.isInteger(o.interventions) || o.interventions < 0))
   )
@@ -338,6 +382,9 @@ export async function runEvalSuite(options: {
   adapter: EvalAdapter;
   conditions?: EvalConditions;
   retries?: number;
+  // pass^k 轮数（1 = 单轮首轮口径；3 = pass^3，每题独立跑 3 轮全过才算过）。
+  // pass 模式下每轮只跑一次，不重试——重试会把偶然通过藏起来。
+  passes?: number;
   taskIds?: string[];
   // 默认跑内置 20 题；传 tasks 可跑子集或外部基准集/探针的任务（须是
   // 同一套 EvalTask 形状，catalogHash 按实际跑的任务算）。
@@ -353,9 +400,16 @@ export async function runEvalSuite(options: {
     options.conditions ?? DEFAULT_EVAL_CONDITIONS,
   );
   validateEvalConditions(conditions);
-  const retries = options.retries ?? 1;
+  const passes = options.passes ?? 1;
+  if (passes !== 1 && passes !== 3)
+    throw new Error('pass 轮数须为 1 或 3');
+  // pass 模式每轮只跑一次（重试会把偶然通过藏起来），重试默认 0；
+  // 显式传了非 0 重试就是混用，直接报错。
+  const retries = options.retries ?? (passes > 1 ? 0 : 1);
   if (!Number.isInteger(retries) || retries < 0 || retries > 2)
     throw new Error('失败重跑次数须为 0–2');
+  if (passes > 1 && options.retries !== undefined && options.retries !== 0)
+    throw new Error('pass 模式下重试须为 0（每轮只跑一次，3 轮全过才算过）');
   const tasks = options.tasks ?? EVAL_TASKS;
   const suite = options.suite ?? 'nyra-real-tasks-v1';
   const ids = options.taskIds ?? tasks.map((t) => t.id);
@@ -397,11 +451,12 @@ export async function runEvalSuite(options: {
     wallDurationMs: 0,
     finishedAt: null,
     parentReport: options.parentReport ?? null,
+    passes,
     results: [],
-    summary: summarizeEval([]),
+    summary: summarizeEval([], passes),
   };
   const checkpoint = () => {
-    report.summary = summarizeEval(report.results);
+    report.summary = summarizeEval(report.results, report.passes ?? 1);
     writeEvalJson(join(suiteRoot, 'report.json'), report, suiteRoot);
   };
   checkpoint();
@@ -413,7 +468,10 @@ export async function runEvalSuite(options: {
       attempts: [],
     };
     report.results.push(result);
-    for (let attempt = 1; attempt <= retries + 1; attempt++) {
+    // pass 模式每题跑 passes 轮（每轮 1 次尝试，不重试）；单轮模式跑 retries + 1 次尝试。
+    const passMode = passes > 1;
+    const rounds = passMode ? passes : retries + 1;
+    for (let attempt = 1; attempt <= rounds; attempt++) {
       const started = performance.now();
       store.appendEvent(suiteRun.run_id, 'eval_attempt_started', {
         task_id: taskId,
@@ -444,6 +502,9 @@ export async function runEvalSuite(options: {
               spentUsd: 0,
               interventions: 0,
               modelCalls: 0,
+              promptTokens: 0,
+              completionTokens: 0,
+              totalTokens: 0,
             }
           : validateOutcome(
               await options.adapter.execute(
@@ -461,6 +522,9 @@ export async function runEvalSuite(options: {
           spentUsd: null,
           interventions: null,
           modelCalls: null,
+          promptTokens: null,
+          completionTokens: null,
+          totalTokens: null,
         };
       }
       result.attempts.push({
@@ -477,40 +541,92 @@ export async function runEvalSuite(options: {
         spent_usd: outcome.spentUsd,
         duration_ms: result.attempts.at(-1)!.durationMs,
         interventions: outcome.interventions,
+        prompt_tokens: outcome.promptTokens,
+        completion_tokens: outcome.completionTokens,
+        total_tokens: outcome.totalTokens,
         child_run_id: outcome.runId ?? null,
       });
       // Reuse the existing failure metadata store. Only fixed disposable tasks can be replayed.
+      // 单轮模式按尝试记；pass 模式按题记一次（见循环后的 post-task 处理），
+      // 免得同一题 3 轮各记一条、又在中途被另一轮 verified。
       const caseTitle =
         'eval:' + taskId + ':' + report.conditionsHash.slice(0, 12);
-      if (outcome.status === 'failed')
+      if (!passMode) {
+        if (outcome.status === 'failed')
+          addRegressionCases(suiteRoot, [
+            {
+              id: 'rg_' + randomBytes(6).toString('hex'),
+              sourceRunId: suiteRun.run_id,
+              kind: 'verdict-failed',
+              title: caseTitle,
+              detail: '固定任务产物验收或执行未通过',
+              status: 'open',
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+        if (outcome.status === 'passed')
+          for (const c of loadRegressionStore(suiteRoot).cases) {
+            if (
+              c.sourceRunId === suiteRun.run_id &&
+              c.title === caseTitle &&
+              c.status === 'open'
+            )
+              setRegressionCaseStatus(suiteRoot, c.id, 'verified');
+          }
+      }
+      checkpoint();
+      options.onProgress?.(taskId, outcome.status);
+      if (passMode) {
+        // 每轮独立：失败不重试（重试会把偶然通过藏起来）；阻塞没有下一轮的意义。
+        if (outcome.status === 'blocked') break;
+      } else {
+        if (outcome.status !== 'failed') break;
+        if (attempt <= retries)
+          store.appendEvent(suiteRun.run_id, 'eval_retry_scheduled', {
+            task_id: taskId,
+            attempt: attempt + 1,
+          });
+      }
+    }
+    if (passMode) {
+      // pass^3 的回归项按题记一次：有轮次失败就留一条 open，3 轮全过才 verified。
+      const caseTitle =
+        'eval:' + taskId + ':' + report.conditionsHash.slice(0, 12);
+      const open = loadRegressionStore(suiteRoot).cases.filter(
+        (c) =>
+          c.sourceRunId === suiteRun.run_id &&
+          c.title === caseTitle &&
+          c.status === 'open',
+      );
+      const allPassed =
+        result.attempts.length === passes &&
+        result.attempts.every((a) => a.status === 'passed');
+      if (allPassed) {
+        for (const c of open)
+          setRegressionCaseStatus(suiteRoot, c.id, 'verified');
+      } else if (
+        result.attempts.some((a) => a.status === 'failed') &&
+        open.length === 0
+      ) {
         addRegressionCases(suiteRoot, [
           {
             id: 'rg_' + randomBytes(6).toString('hex'),
             sourceRunId: suiteRun.run_id,
             kind: 'verdict-failed',
             title: caseTitle,
-            detail: '固定任务产物验收或执行未通过',
+            detail: '固定任务 pass^3 未全过',
             status: 'open',
             createdAt: new Date().toISOString(),
           },
         ]);
-      if (outcome.status === 'passed')
-        for (const c of loadRegressionStore(suiteRoot).cases) {
-          if (
-            c.sourceRunId === suiteRun.run_id &&
-            c.title === caseTitle &&
-            c.status === 'open'
-          )
-            setRegressionCaseStatus(suiteRoot, c.id, 'verified');
-        }
+      }
+      store.appendEvent(suiteRun.run_id, 'eval_passk_finished', {
+        task_id: taskId,
+        passes,
+        rounds_passed: result.attempts.filter((a) => a.status === 'passed')
+          .length,
+      });
       checkpoint();
-      options.onProgress?.(taskId, outcome.status);
-      if (outcome.status !== 'failed') break;
-      if (attempt <= retries)
-        store.appendEvent(suiteRun.run_id, 'eval_retry_scheduled', {
-          task_id: taskId,
-          attempt: attempt + 1,
-        });
     }
   }
   report.finishedAt = new Date().toISOString();
@@ -519,9 +635,17 @@ export async function runEvalSuite(options: {
   checkpoint();
   store.setStatus(
     suiteRun.run_id,
-    report.results.every((r) => r.attempts[0].status === 'passed')
-      ? 'verified'
-      : 'incomplete',
+    passes > 1
+      ? report.results.every(
+          (r) =>
+            r.attempts.length === passes &&
+            r.attempts.every((a) => a.status === 'passed'),
+        )
+        ? 'verified'
+        : 'incomplete'
+      : report.results.every((r) => r.attempts[0].status === 'passed')
+        ? 'verified'
+        : 'incomplete',
   );
   return report;
 }

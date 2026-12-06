@@ -27,6 +27,8 @@ export const GUARD_CONFIG_NAME = "computer-guard.json";
 export const GRANTS_NAME = "computer-grants.json";
 export const ACTIVITY_NAME = "computer-activity.jsonl";
 export const DISPLAY_RECORD_NAME = "computer-display.json";
+/** 紧急停止标志：文件在就拦住所有电脑写动作，直到 `nyra computer stop clear` 删掉。 */
+export const COMPUTER_STOP_NAME = "computer-stop.json";
 export const DEFAULT_MAX_ACTIONS_PER_MINUTE = 60;
 export const DEFAULT_GRANT_MINUTES = 120;
 export const VIRTUAL_DISPLAY = ":99";
@@ -89,6 +91,11 @@ export interface ComputerGuardConfig {
   require_virtual_display: boolean;
   /** 每分钟最多几次写动作（click/type/key），超了拒绝。 */
   max_actions_per_minute: number;
+  /**
+   * 桌面看屏操作总开关：默认关。用户本机须桌面端显式 opt-in 才开；
+   * Bot 电脑部署时在配置里打开。没开时工具层直接拒绝，不进审批。
+   */
+  computer_use_opt_in: boolean;
 }
 
 export function defaultGuardConfig(): ComputerGuardConfig {
@@ -98,6 +105,7 @@ export function defaultGuardConfig(): ComputerGuardConfig {
     require_grant: false,
     require_virtual_display: false,
     max_actions_per_minute: DEFAULT_MAX_ACTIONS_PER_MINUTE,
+    computer_use_opt_in: false,
   };
 }
 
@@ -182,6 +190,9 @@ export function readGuardConfig(home: string | null): ComputerGuardConfig {
     max_actions_per_minute: Number.isInteger(raw.max_actions_per_minute) && (raw.max_actions_per_minute as number) > 0
       ? (raw.max_actions_per_minute as number)
       : defaults.max_actions_per_minute,
+    computer_use_opt_in: typeof raw.computer_use_opt_in === "boolean"
+      ? raw.computer_use_opt_in
+      : defaults.computer_use_opt_in,
   };
 }
 
@@ -189,6 +200,51 @@ export function writeGuardConfig(home: string, patch: Partial<ComputerGuardConfi
   const next = { ...readGuardConfig(home), ...patch };
   writeJsonAtomic(home, GUARD_CONFIG_NAME, next);
   return next;
+}
+
+// ---- 紧急停止（computer_emergency_stop 写的停机标志） ----
+
+export interface ComputerStopRecord {
+  stopped_at: string;
+  reason?: string;
+  session_id?: string;
+}
+
+/** 停机标志还在不在（home 为 null 时无处可放，算没停）。 */
+export function isComputerStopped(home: string | null): boolean {
+  if (home === null) return false;
+  const raw = readJsonFile<Partial<ComputerStopRecord> | null>(home, COMPUTER_STOP_NAME, null);
+  return !!raw && typeof raw.stopped_at === "string";
+}
+
+export function readComputerStop(home: string | null): ComputerStopRecord | null {
+  if (home === null) return null;
+  const raw = readJsonFile<Partial<ComputerStopRecord> | null>(home, COMPUTER_STOP_NAME, null);
+  if (!raw || typeof raw.stopped_at !== "string") return null;
+  return { stopped_at: raw.stopped_at, reason: typeof raw.reason === "string" ? raw.reason : undefined, session_id: typeof raw.session_id === "string" ? raw.session_id : undefined };
+}
+
+/** 写停机标志（0600 原子写）：之后所有电脑写动作都会被拦住，直到解除。 */
+export function setComputerStop(home: string, opts: { reason?: string; sessionId?: string } = {}): ComputerStopRecord {
+  const record: ComputerStopRecord = {
+    stopped_at: new Date().toISOString(),
+    reason: opts.reason,
+    session_id: opts.sessionId,
+  };
+  writeJsonAtomic(home, COMPUTER_STOP_NAME, record);
+  return record;
+}
+
+/** 解除停机：删标志文件；本来就没停时返回 false。 */
+export function clearComputerStop(home: string): boolean {
+  const path = join(home, COMPUTER_STOP_NAME);
+  if (!existsSync(path)) return false;
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 // ---- 授权（grants）：按会话发、可撤销、可过期 ----
@@ -277,7 +333,13 @@ export type ComputerActionName =
   | "computer_type"
   | "computer_key"
   | "computer_screenshot"
-  | "computer_windows";
+  | "computer_windows"
+  | "computer_scroll"
+  | "computer_select_window"
+  | "computer_list_apps"
+  | "computer_get_status"
+  | "computer_run_task"
+  | "computer_emergency_stop";
 
 export interface ComputerActivityEntry {
   time: string;
@@ -460,7 +522,7 @@ export function displayStatus(home: string, deps: VirtualDisplayDeps = {}): { re
 // ---- 守卫检查：写动作（click/type/key）执行前必过 ----
 
 export interface ComputerActionRequest {
-  action: "computer_click" | "computer_type" | "computer_key";
+  action: "computer_click" | "computer_type" | "computer_key" | "computer_scroll" | "computer_select_window";
   x?: number;
   y?: number;
   button?: string;
@@ -473,6 +535,11 @@ export interface ComputerActionRequest {
   display?: string;
   /** 读前台窗口标题；后端报不出来时返回 null（检查跳过并记 unknown）。 */
   getForegroundTitle?: () => Promise<string | null>;
+  /**
+   * 要提到前台的目标窗口标题（computer_select_window 传）：禁碰检查
+   * 看目标窗口，不看当前前台（从禁碰窗口切走是应该放行的）。
+   */
+  targetTitle?: string;
 }
 
 export interface ComputerGuardDecision {
@@ -482,9 +549,10 @@ export interface ComputerGuardDecision {
 }
 
 /**
- * 写动作放行检查。顺序：禁按按键 → 前台窗口禁碰名单 → 授权（开了才查）
- * → 虚拟桌面（开了才查）→ 每分钟限流。任一不过都抛 ComputerGuardError，
- * 调用方记 refused 账本与 computer_refused 事件后再转 ToolError。
+ * 写动作放行检查。顺序：紧急停止 → 禁按按键 → 前台窗口禁碰名单（或
+ * select_window 的目标窗口） → 授权（开了才查）→ 虚拟桌面（开了才查）
+ * → 每分钟限流。任一不过都抛 ComputerGuardError，调用方记 refused
+ * 账本与 computer_refused 事件后再转 ToolError。
  * home 为 null 时只有内存里的默认禁碰名单生效（文件账本无处可放）——
  * 测试 ctx 没 home 时行为不变；生产运行 agent 一律带 home。
  */
@@ -493,12 +561,25 @@ export async function checkComputerAction(
   req: ComputerActionRequest,
 ): Promise<ComputerGuardDecision> {
   const config = readGuardConfig(home);
+  if (isComputerStopped(home)) {
+    const stop = readComputerStop(home);
+    throw new ComputerGuardError(
+      `电脑操作已紧急停止${stop?.reason ? `（${stop.reason}）` : ""}，先解除再动手（nyra computer stop clear）`,
+    );
+  }
   if (req.action === "computer_key" && req.key !== undefined && isBlockedKey(req.key, config.blocked_keys)) {
     throw new ComputerGuardError(`禁按的组合键：${req.key}（在禁按名单里，防误锁屏/误触系统键）`);
   }
   let foregroundTitle: string | null = null;
   let foregroundKnown = false;
-  if (req.getForegroundTitle) {
+  if (req.targetTitle !== undefined) {
+    // select_window：禁碰检查看目标窗口，不看当前前台。
+    foregroundTitle = req.targetTitle || null;
+    foregroundKnown = foregroundTitle !== null;
+    if (foregroundTitle && matchesBlocklist(foregroundTitle, config.blocked_titles)) {
+      throw new ComputerGuardError(`目标窗口“${foregroundTitle.slice(0, MAX_TITLE_LEN)}”在禁碰名单里，不动手`);
+    }
+  } else if (req.getForegroundTitle) {
     try {
       foregroundTitle = await req.getForegroundTitle();
     } catch {

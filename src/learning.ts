@@ -20,9 +20,12 @@ import {
 } from "./memoryProposals.ts";
 import {
   approveDraft,
+  verifyDraft,
   findDraft,
   listDrafts,
 } from "./skillDrafts.ts";
+import { loadConfig } from "./config.ts";
+import { TOOL_SCHEMAS } from "./tools.ts";
 import {
   parseAgentDeclText,
   saveAgentDecl,
@@ -384,7 +387,11 @@ export function publishLearning(
       publishedRef = result.entryId;
     } else if (proposal.kind === "skill") {
       const store = new RunStore(join(resolveNyraHome(home), "runs"));
-      const { installedPath } = approveDraft(home, proposal.ref, store);
+      // 十年清单第 8 项：学习队列里的人工批准是第二道门，发布时先走第一道验证门
+      // （技术检查，不调模型）；验证不过发布失败、提案状态不动。
+      const knownTools = TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string);
+      verifyDraft(home, proposal.ref, store, { knownTools });
+      const { installedPath } = approveDraft(home, proposal.ref, store, { config: loadConfig(home) });
       publishedRef = installedPath;
     } else {
       const text = String(proposal.payload.text ?? "");

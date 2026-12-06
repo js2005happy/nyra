@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   skillSedimentationConfig, slugFromTask, uniqueDraftName, scoreDraft,
-  draftSkillFromRun, maybeAutoDraft, approveDraft, rejectDraft, archiveDraft,
+  draftSkillFromRun, maybeAutoDraft, verifyDraft, approveDraft, rejectDraft, archiveDraft,
   listDrafts, findDraft, sweepStaleSkills, skillDraftsDir,
   DRAFT_QUALITY_ARCHIVE_BELOW,
 } from "../../src/skillDrafts.ts";
@@ -50,22 +50,25 @@ test("SkillSedimentationTest.test_config_defaults_and_normalization", () => {
     expect(d.min_steps).toBe(3);
     expect(d.auto_archive_days).toBe(30);
     expect(d.require_verified).toBe(false);
+    expect(d.max_admits_per_day).toBe(5);
     expect(DRAFT_QUALITY_ARCHIVE_BELOW).toBe(2);
     const custom = skillSedimentationConfig({
-        skill_sedimentation: { enabled: true, min_steps: 5, auto_archive_days: 7, require_verified: true },
+        skill_sedimentation: { enabled: true, min_steps: 5, auto_archive_days: 7, require_verified: true, max_admits_per_day: 2 },
       });
     expect(custom.enabled).toBe(true);
     expect(custom.min_steps).toBe(5);
     expect(custom.auto_archive_days).toBe(7);
     expect(custom.require_verified).toBe(true);
+    expect(custom.max_admits_per_day).toBe(2);
     // 类型不对回落默认值，不抛错。
     const bad = skillSedimentationConfig({
-        skill_sedimentation: { enabled: "yes", min_steps: 0, auto_archive_days: -1, require_verified: 1 },
+        skill_sedimentation: { enabled: "yes", min_steps: 0, auto_archive_days: -1, require_verified: 1, max_admits_per_day: 0 },
       });
     expect(bad.enabled).toBe(false);
     expect(bad.min_steps).toBe(3);
     expect(bad.auto_archive_days).toBe(30);
     expect(bad.require_verified).toBe(false);
+    expect(bad.max_admits_per_day).toBe(5);
   });
 
 test("SkillSedimentationTest.test_slug_from_task", () => {
@@ -238,6 +241,10 @@ test("SkillSedimentationTest.test_approve_installs_and_rejects_second_approve", 
         changedFiles: ["src/login.ts"],
       });
     const { draft } = draftSkillFromRun(store, runId, { home, config: {} });
+    // 十年清单第 8 项：批准前必须先验证（验证门）。
+    const verified = verifyDraft(home, draft!.name, store, { knownTools: ["write_file"] });
+    expect(verified.method).toBe("tools-resolved");
+    expect(verified.toolsChecked).toBe(1);
     const { installedPath } = approveDraft(home, draft!.name, store);
     expect(existsSync(installedPath)).toBe(true);
     expect(installedPath).toBe(join(home, "skills", `${draft!.name}.md`));
@@ -264,6 +271,7 @@ test("SkillSedimentationTest.test_approve_refuses_name_collision", () => {
     const { draft } = draftSkillFromRun(store, runId, { home, config: {} });
     mkdirSync(join(home, "skills"), { recursive: true });
     writeFileSync(join(home, "skills", `${draft!.name}.md`), "---\nname: fix-login-bug\ndescription: 旧技能\nwhen: 以前\nkeywords: x\n---\n旧做法。\n", "utf-8");
+    verifyDraft(home, draft!.name, store, { knownTools: ["write_file"] });
     expect(() => approveDraft(home, draft!.name, store)).toThrow("拒绝覆盖");
     expect(findDraft(home, draft!.name)!.status).toBe("pending");
   });
@@ -456,6 +464,13 @@ test("SkillSedimentationTest.test_cli_skills_status_enable_draft_approve", () =>
     const show = run(["skills", "show", name]);
     expect(show.status).toBe(0);
     expect((show.stdout ?? "")).toContain(`name: ${name}`);
+    // 十年清单第 8 项：没验证不能批准，先走验证门。
+    const approveBefore = run(["skills", "approve", name]);
+    expect(approveBefore.status).toBe(1);
+    expect((approveBefore.stderr ?? "")).toContain("还没验证");
+    const verify = run(["skills", "verify", name]);
+    expect(verify.status).toBe(0);
+    expect((verify.stdout ?? "")).toContain("验证通过");
     const approve = run(["skills", "approve", name]);
     expect(approve.status).toBe(0);
     expect((approve.stdout ?? "")).toContain("已批准并安装技能");

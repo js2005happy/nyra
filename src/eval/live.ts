@@ -251,6 +251,9 @@ export function makeLiveEvalAdapter(
             spentUsd: null,
             interventions: null,
             modelCalls: null,
+            promptTokens: null,
+            completionTokens: null,
+            totalTokens: null,
           });
         });
         child.on('close', () => {
@@ -264,6 +267,9 @@ export function makeLiveEvalAdapter(
               spentUsd: null,
               interventions: null,
               modelCalls: null,
+              promptTokens: null,
+              completionTokens: null,
+              totalTokens: null,
             });
             return;
           }
@@ -277,6 +283,9 @@ export function makeLiveEvalAdapter(
               spentUsd: null,
               interventions: null,
               modelCalls: null,
+              promptTokens: null,
+              completionTokens: null,
+              totalTokens: null,
             });
           }
         });
@@ -351,7 +360,7 @@ async function openFixtureBrowser(
     const port = Number(
       readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0],
     );
-    browser = await CDPBrowser.connectToChrome(port, {
+    browser = await CDPBrowser.connectToBrowser(port, {
       connectTimeoutMs: 3000,
       timeoutMs: 5000,
     });
@@ -424,7 +433,7 @@ export async function executeLiveEvalTask(
     'list_dir',
   ]);
   if (task.category === 'browser')
-    for (const n of ['browser_navigate', 'browser_click', 'browser_screenshot'])
+    for (const n of ['browser_navigate', 'browser_click', 'browser_screenshot', 'browser_type', 'browser_tabs'])
       allowed.add(n);
   if (task.category === 'connector')
     for (const n of ['gmail_search', 'gmail_read', 'gmail_send'])
@@ -472,6 +481,8 @@ export async function executeLiveEvalTask(
           (tool === 'browser_click' ||
             tool === 'browser_screenshot' ||
             tool === 'browser_navigate' ||
+            tool === 'browser_type' ||
+            tool === 'browser_tabs' ||
             tool === 'gmail_send' ||
             (target !== null &&
               [
@@ -579,6 +590,9 @@ export async function executeLiveEvalTask(
       status: checks.every((x) => x.passed) ? 'passed' : 'failed',
       spent_usd: agent.lastCost?.spentUsd ?? null,
       interventions: 0,
+      prompt_tokens: agent.usage.snapshot().prompt_tokens,
+      completion_tokens: agent.usage.snapshot().completion_tokens,
+      total_tokens: agent.usage.snapshot().total_tokens,
     });
     return {
       status: checks.every((x) => x.passed) ? 'passed' : 'failed',
@@ -592,6 +606,9 @@ export async function executeLiveEvalTask(
         agent.lastCost?.status === 'priced' ? agent.lastCost.spentUsd : null,
       interventions: 0,
       modelCalls: agent.usage.snapshot().calls,
+      promptTokens: agent.usage.snapshot().prompt_tokens,
+      completionTokens: agent.usage.snapshot().completion_tokens,
+      totalTokens: agent.usage.snapshot().total_tokens,
       runId: recorder.runId,
     };
   } finally {
