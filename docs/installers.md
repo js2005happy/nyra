@@ -10,23 +10,23 @@
 
 | 产物 | 工作流 | 触发 | 怎么挂进 Release |
 | --- | --- | --- | --- |
-| 5 个 Node 二进制 | `node-binaries.yml` | tag / main 推送 / PR / 手动 | `release` 作业：建 Release（写正文、生成 notes）并挂 `dist/*` |
+| 4 个 Node 二进制 | `node-binaries.yml` | tag / main 推送 / PR / 手动 | `release` 作业：建 Release（写正文、生成 notes）并挂 `dist/*` |
 | macOS 通用 `.dmg`、Windows `.msi` / NSIS `-setup.exe` | `desktop.yml` | tag / 手动 | `release` 作业：只挂文件，不写正文（正文归 node-binaries 管） |
 | 安卓 APK（稳定名 `nyra-android.apk`；debug 签名时另有旧名 `nyra-android-debug.apk`） | `mobile.yml` | tag / 手动 | `release` 作业：只挂文件，不写正文 |
 | 桌面安装包的稳定名副本（`Nyra-windows-x64-setup.exe`、`Nyra-windows-x64.msi`、`Nyra-macos-universal.dmg`、`Nyra-linux-x86_64.AppImage`、`Nyra-linux-amd64.deb`） | `desktop.yml` | tag | `release` 作业：内容与带版本号的同一文件相同，供 `releases/latest/download/<稳定名>` 下载链接用 |
-| `SHA256SUMS` + `.sig` + `.pem` + `.bundle`、SLSA 证明 | `release-sign.yml` | Node binaries 跑完自动（`workflow_run`）/ Release 手动建后 / 手动填 tag | 等齐全部 9 项产物再下载、算哈希、签名、回挂；等不到就失败，不签不全的清单 |
+| `SHA256SUMS` + `.sig` + `.pem` + `.bundle`、SLSA 证明 | `release-sign.yml` | Node binaries 跑完自动（`workflow_run`）/ Release 手动建后 / 手动填 tag | 等齐全部 8 项产物再下载、算哈希、签名、回挂；等不到就失败，不签不全的清单 |
 
 时序注意：三个构建工作流是并行的，Release 由最先跑完的那个创建；
 `release-sign.yml` 在 Node binaries 跑完时触发（`workflow_run`——Release
 是 CI 用默认 `GITHUB_TOKEN` 建的，GitHub 不会因此触发 `release` 工作流，
 只靠 `release: published` 时签名根本不会启动，v0.5.2–v0.5.11 就是这么
-丢的），但它会先等齐 9 项产物（最多 50 分钟——桌面 Tauri 构建比 Node
+丢的），但它会先等齐 8 项产物（最多 50 分钟——桌面 Tauri 构建比 Node
 二进制慢得多），等不到就失败（fail-closed，不签不全的清单），之后手动
 `workflow_dispatch` 填 tag 重跑。`SHA256SUMS` 只存在于 v0.5.1，
 v0.5.2–v0.5.11 的 Release 都没有（根因另有 `gh --jq -r` 写法错误，见
 `docs/SIGNING.md`）；从 0.5.12 起恢复，v0.5.2–v0.5.11 不回头补。
 
-最终一个 Release 应有 **13 个附件**：5 个 Node 二进制 + 3 个桌面安装包
+最终一个 Release 应有 **12 个附件**：4 个 Node 二进制 + 3 个桌面安装包
 （`.dmg`、`.msi`、`-setup.exe`）+ 1 个安卓 APK + `SHA256SUMS` + `.sig` +
 `.pem` + `.bundle`（SLSA 的 `*.intoto.jsonl` 只做来源证明，不挂附件）。
 

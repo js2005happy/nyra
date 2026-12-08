@@ -11,7 +11,7 @@
 ## 方式一（推荐）：Node 单文件二进制
 
 `scripts/install-node-macos.sh` 从 GitHub Releases 下载对应架构的二进制
-（arm64 用 `nyra-macos-arm64`，Intel 用 `nyra-macos-x64`），**不需要 root，
+（arm64 用 `nyra-macos-arm64`；Intel Mac 不再提供二进制，见下），**不需要 root，
 不需要 Python，也不需要 Node/Bun**（运行时自带）。
 
 ```bash
@@ -67,7 +67,7 @@ bash scripts/install-node-macos.sh --version v0.5.2 --with-launchd
 bash scripts/install-node-macos.sh
 
 # 方式二：已经 clone 好了，从本地已编好的二进制安装（不用再下一遍）
-bash scripts/build-binaries.sh --only macos-arm64   # 或 macos-x64
+bash scripts/build-binaries.sh --only macos-arm64
 bash scripts/install-node-macos.sh --from-file dist/nyra-macos-arm64
 
 # 方式三：顺手把调度器 plist 装好（只装文件、不加载，见“调度器”一节）

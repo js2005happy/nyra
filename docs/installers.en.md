@@ -12,11 +12,11 @@ signing workflow signs everything once all of it has arrived.
 
 | Artifact | Workflow | Trigger | How it gets into the Release |
 | --- | --- | --- | --- |
-| 5 Node binaries | `node-binaries.yml` | tag / push to main / PR / manual | `release` job: creates the Release (writes the body, generates notes) and attaches `dist/*` |
+| 4 Node binaries | `node-binaries.yml` | tag / push to main / PR / manual | `release` job: creates the Release (writes the body, generates notes) and attaches `dist/*` |
 | macOS universal `.dmg`, Windows `.msi` / NSIS `-setup.exe` | `desktop.yml` | tag / manual | `release` job: attaches files only, does not write the body (the body belongs to node-binaries) |
 | Android APK (stable name `nyra-android.apk`; when debug-signed, also the old name `nyra-android-debug.apk`) | `mobile.yml` | tag / manual | `release` job: attaches files only, does not write the body |
 | Stable-name copies of the desktop installers (`Nyra-windows-x64-setup.exe`, `Nyra-windows-x64.msi`, `Nyra-macos-universal.dmg`, `Nyra-linux-x86_64.AppImage`, `Nyra-linux-amd64.deb`) | `desktop.yml` | tag | `release` job: same content as the versioned file, used by the `releases/latest/download/<stable name>` download links |
-| `SHA256SUMS` + `.sig` + `.pem` + `.bundle`, SLSA provenance | `release-sign.yml` | automatically after Node binaries finishes (`workflow_run`) / after a Release is created manually / manual with a tag | Waits for all 9 artifacts, then downloads them, computes hashes, signs and attaches the results; if they don't all arrive it fails rather than signing an incomplete list |
+| `SHA256SUMS` + `.sig` + `.pem` + `.bundle`, SLSA provenance | `release-sign.yml` | automatically after Node binaries finishes (`workflow_run`) / after a Release is created manually / manual with a tag | Waits for all 8 artifacts, then downloads them, computes hashes, signs and attaches the results; if they don't all arrive it fails rather than signing an incomplete list |
 
 Timing: the three build workflows run in parallel, and whichever finishes
 first creates the Release. `release-sign.yml` is triggered when Node binaries
@@ -24,7 +24,7 @@ finishes (`workflow_run`). The Release is created by CI with the default
 `GITHUB_TOKEN`, and GitHub does not fire `release` workflows for that, so
 relying only on `release: published` means signing never starts; that is how
 v0.5.2–v0.5.11 lost their signatures. The signing workflow first waits for
-all 9 artifacts (up to 50 minutes, since the Tauri desktop build is much
+all 8 artifacts (up to 50 minutes, since the Tauri desktop build is much
 slower than the Node binaries). If they don't arrive it fails (fail-closed:
 it never signs an incomplete list), and you rerun it later with
 `workflow_dispatch` and the tag. `SHA256SUMS` exists only for v0.5.1; none
@@ -32,7 +32,7 @@ of the v0.5.2–v0.5.11 Releases have it (another root cause was a wrong
 `gh --jq -r` invocation, see `docs/SIGNING.md`). It is back from 0.5.12 on,
 and v0.5.2–v0.5.11 will not be backfilled.
 
-A finished Release should have **13 assets**: 5 Node binaries + 3 desktop
+A finished Release should have **12 assets**: 4 Node binaries + 3 desktop
 installers (`.dmg`, `.msi`, `-setup.exe`) + 1 Android APK + `SHA256SUMS` +
 `.sig` + `.pem` + `.bundle` (SLSA's `*.intoto.jsonl` is provenance only and is
 not attached).

@@ -15,9 +15,9 @@ All installers are in the [latest release](https://github.com/js2005happy/nyra/r
 | Platform | Download | Notes |
 | --- | --- | --- |
 | Windows 10/11 | `Nyra-windows-x64-setup.exe` (or `.msi`) | Double-click to install for the current user; no admin rights needed. The installer is **not code-signed**, so SmartScreen will say "Windows protected your PC": click "More info → Run anyway". |
-| macOS (Apple silicon / Intel) | `Nyra-macos-universal.dmg` | Open the dmg and drag Nyra into Applications. The installer is **not notarized**: the first time, right-click Nyra in Applications → Open, then confirm once more. |
+| macOS (Apple silicon) | `Nyra-macos-universal.dmg` | Open the dmg and drag Nyra into Applications. The installer is **not notarized**: the first time, right-click Nyra in Applications → Open, then confirm once more. Intel Macs are no longer supported (the bundled CLI needs Apple silicon). |
 | Linux x64 | `Nyra-linux-x86_64.AppImage` or `Nyra-linux-amd64.deb` | AppImage: `chmod +x`, then run it. deb: `sudo apt install ./Nyra-linux-amd64.deb`. |
-| Command line only | `nyra-windows-x64.exe` / `nyra-macos-arm64` / `nyra-macos-x64` / `nyra-linux-x64` / `nyra-linux-arm64` | A single file; no Node or Python needed. You can also use the one-line install scripts (below). |
+| Command line only | `nyra-windows-x64.exe` / `nyra-macos-arm64` / `nyra-linux-x64` / `nyra-linux-arm64` | A single file; no Node or Python needed. You can also use the one-line install scripts (below). |
 | Android | `nyra-android.apk` | A launcher on your phone that connects to your computer at home (see section 3). Since 0.5.14 the APK is release-signed (signer CN=Nyra). Upgrading from a debug-signed build (0.5.13 or earlier) **needs one uninstall first**; after that, updates install over it. |
 | iPhone | No installer | Open your computer's mobile web page in Safari (see section 3); you can "Add to Home Screen". |
 

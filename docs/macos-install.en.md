@@ -12,7 +12,8 @@
 ## Option 1 (recommended): Node single-file binary
 
 `scripts/install-node-macos.sh` downloads the binary for your architecture from
-GitHub Releases (`nyra-macos-arm64` for arm64, `nyra-macos-x64` for Intel).
+GitHub Releases (`nyra-macos-arm64` for arm64; Intel Macs are no longer provided
+a binary, see below).
 **No root, no Python, and no Node/Bun needed** (the runtime is built in).
 
 ```bash
@@ -76,7 +77,7 @@ The script installs nothing from the network (apart from downloading the binary)
 bash scripts/install-node-macos.sh
 
 # Option 2: already cloned; install from a locally built binary (no second download)
-bash scripts/build-binaries.sh --only macos-arm64   # or macos-x64
+bash scripts/build-binaries.sh --only macos-arm64
 bash scripts/install-node-macos.sh --from-file dist/nyra-macos-arm64
 
 # Option 3: also install the scheduler plist (file only, not loaded; see "Scheduler")

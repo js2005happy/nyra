@@ -15,9 +15,9 @@
 | 平台 | 下载 | 说明 |
 | --- | --- | --- |
 | Windows 10/11 | `Nyra-windows-x64-setup.exe`（或 `.msi`） | 双击安装，装到当前用户，不需要管理员。安装包**没有代码签名**，SmartScreen 会提示「已保护你的电脑」，点「更多信息 → 仍要运行」。 |
-| macOS（Apple 芯片 / Intel） | `Nyra-macos-universal.dmg` | 打开 dmg，把 Nyra 拖进「应用程序」。安装包**没有公证**，第一次打开要在「应用程序」里右键 Nyra → 打开，再确认一次。 |
+| macOS（Apple 芯片） | `Nyra-macos-universal.dmg` | 打开 dmg，把 Nyra 拖进「应用程序」。安装包**没有公证**，第一次打开要在「应用程序」里右键 Nyra → 打开，再确认一次。Intel Mac 不再支持（内置命令行需要 Apple 芯片）。 |
 | Linux x64 | `Nyra-linux-x86_64.AppImage` 或 `Nyra-linux-amd64.deb` | AppImage：`chmod +x` 后直接运行；deb：`sudo apt install ./Nyra-linux-amd64.deb`。 |
-| 只要命令行 | `nyra-windows-x64.exe` / `nyra-macos-arm64` / `nyra-macos-x64` / `nyra-linux-x64` / `nyra-linux-arm64` | 单文件，不用装 Node 或 Python。也可以用一键脚本（见下）。 |
+| 只要命令行 | `nyra-windows-x64.exe` / `nyra-macos-arm64` / `nyra-linux-x64` / `nyra-linux-arm64` | 单文件，不用装 Node 或 Python。也可以用一键脚本（见下）。 |
 | 安卓 | `nyra-android.apk` | 手机上的「启动器」，用来连你家里的电脑（见第 3 节）。从 0.5.14 起 APK 正式签名（签名者 CN=Nyra），从 0.5.13 及更早的临时签名版升级**需要先卸载一次**，之后就能直接覆盖升级。 |
 | iPhone | 没有安装包 | 用 Safari 打开电脑上的手机网页（见第 3 节），可「添加到主屏幕」。 |
 
