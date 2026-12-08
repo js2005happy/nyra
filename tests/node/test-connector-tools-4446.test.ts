@@ -96,8 +96,8 @@ function stubFetch(url: string): Promise<Response> {
   return Promise.resolve(jsonResponse({ ok: false, error: "unknown_method" }, 404));
 }
 
-function ctxFor(home: string, workdir: string): ToolContext {
-  return newToolContext({ workdir, mode: "full", interactive: false, home });
+function ctxFor(home: string, workdir: string, extra: Partial<ToolContext> = {}): ToolContext {
+  return newToolContext({ workdir, mode: "full", interactive: false, home, ...extra });
 }
 
 async function withStubFetch<T>(fn: () => Promise<T>): Promise<T> {
@@ -161,7 +161,9 @@ test("ConnectorTools4446Test.test_slack_send_tool_full_mode", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "nyra-tools4446-wd-"));
   seedVaults(home);
   await withVaultPasswordAsync(async () => {
-    const out = await withStubFetch(() => executeTool("slack_send", { channel_id: CHANNEL_ID, text: "你好" }, ctxFor(home, workdir)));
+    // Mika 第 2 批常问护栏：slack_send 在 full 下仍先问，没人可问就拒绝；
+    // 本测试供一个批准人，验证“批了就发”这条路。
+    const out = await withStubFetch(() => executeTool("slack_send", { channel_id: CHANNEL_ID, text: "你好" }, ctxFor(home, workdir, { approveFn: async () => true })));
     expect(out).toContain("已发送到频道");
     expect(out).toContain("1730000000.000300");
   });

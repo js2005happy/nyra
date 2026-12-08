@@ -348,18 +348,22 @@ test("团队审批门 checkApproval：参谋长自己的对外动作不走门；
   const team = makeTeam(home);
   resetPermissionRulesCache();
   let calls = 0;
+  const seen: string[] = [];
   const ctxChief = newToolContext({
     workdir: tmpHome(), mode: "full", home, soulAgent: "chief1", teamId: team.id,
-    interactive: false, approveFn: async () => { calls++; return true; },
+    interactive: false, approveFn: async (_tool, summary) => { calls++; seen.push(summary); return true; },
   });
   await checkApproval(ctxChief, "gmail_send", "参谋长自己发");
-  expect(calls).toBe(0);
+  // Mika 第 2 批常问护栏：gmail_send 在 full 下仍先问，参谋长也要确认自己的发送，
+  // 所以这次问恰好发生一次；但它不是团队门问的——摘要里没有“替团队申请”的门前缀。
+  expect(calls).toBe(1);
+  expect(seen[0]).not.toContain("替团队");
   const ctxLocal = newToolContext({
     workdir: tmpHome(), mode: "full", home, soulAgent: "member1", teamId: team.id,
     interactive: false, approveFn: async () => { calls++; return true; },
   });
   await checkApproval(ctxLocal, "write_file", "成员本地写文件");
-  expect(calls).toBe(0);
+  expect(calls).toBe(1);
 });
 
 // ---- GROK-1：参谋长分派 ----

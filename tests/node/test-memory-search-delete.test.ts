@@ -205,7 +205,9 @@ test("MemorySearchDelete.test_tool_memory_delete_full_mode_writes_evidence", asy
   const wd = mkdtempSync(join(tmpdir(), "nyra-memsd-wd-"));
   const sessionId = "20261120-000000-evidence";
   const evidence = new EvidenceStore(join(home, "evidence"), sessionId);
-  const ctx = toolCtx(wd, home, { sessionId });
+  // Mika 第 2 批常问护栏：memory_delete 在 full 下仍先问，没人可问就拒绝；
+  // 本测试供一个批准人，验证“批了就删、证据落盘”这条路。
+  const ctx = toolCtx(wd, home, { sessionId, approveFn: async () => true });
   ctx.evidence = evidence;
   const entries = listMemoryEntries(join(home, "MEMORY.md"), home);
   const out = await executeTool("memory_delete", { ids: [entries[2].id], reason: "写错了" }, ctx);

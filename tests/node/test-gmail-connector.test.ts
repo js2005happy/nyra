@@ -400,7 +400,9 @@ test("GmailTest.test_tools_search_read_send_with_fake_transport", async () => {
     const home = tmpHome("nyra-gmail-tools-");
     const workdir = tmpHome("nyra-gmail-tools-wd-");
     const fake = new FakeGmailTransport();
-    const ctx = toolCtx(home, workdir, { gmailTransport: fake});
+    // Mika 第 2 批常问护栏：gmail_send 在 full 下仍先问，没人可问就拒绝；
+    // 本测试供一个批准人，验证“批了就发”这条路（search/read 是只读，不受影响）。
+    const ctx = toolCtx(home, workdir, { gmailTransport: fake, approveFn: async () => true });
     const searchOut = await executeTool("gmail_search", { query: "from:alice" }, ctx);
     expect(searchOut).toContain("第一封");
     expect(searchOut).toContain("");
