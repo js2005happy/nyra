@@ -10,11 +10,11 @@
 
 export const SUBCOMMANDS: readonly string[] = [
   // 运行与结论
-  "verdict", "guard", "redlines", "evidence", "restore", "timeline", "replay", "regression", "contract", "golden", "checkpoint", "interrupt", "intervention", "admission", "middleware", "delegate", "agent",
+  "verdict", "guard", "redlines", "evidence", "restore", "timeline", "replay", "regression", "contract", "golden", "checkpoint", "interrupt", "intervention", "admission", "middleware", "delegate", "agent", "runs",
   // 成本与用量
   "cost", "savings", "stats", "budget", "telemetry", "usage",
   // 配置与开关
-  "config", "features", "tools", "models", "reviewer", "judge", "verifier", "account", "cloud",
+  "config", "features", "tools", "models", "reviewer", "judge", "verifier", "account", "cloud", "mode",
   // 记忆与复用
   "recall", "memory", "soul", "style", "skills", "bughunt", "market", "notes",
   // 后台与协作

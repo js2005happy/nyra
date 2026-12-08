@@ -6,7 +6,7 @@
 // 输出原则：给区间 + 明写假设。不打印"精确预估"这种骗人的数字。
 import { estimateRunCost, resolvePricing, formatCost, estimateCost, adjustEstimateForRecall, type Pricing } from "./cost.ts";
 import { BudgetLedger, resolveStrictUnknownAmount } from "./budget.ts";
-import { UsageLedger, monthKeyString, nextMonthlyResetDate } from "./usageLedger.ts";
+import { UsageLedger, monthKeyString, nextMonthlyResetDate, type LedgerRecord } from "./usageLedger.ts";
 import { McpCostTracker } from "./mcpCost.ts";
 import { modelSwitchSummaryLine, summarizeModelSwitches } from "./modelSwitch.ts";
 import type { UsageSnapshot } from "./usage.ts";
@@ -54,6 +54,32 @@ function printPricingTable(config: Record<string, unknown>, home?: string): void
     const mcp = new McpCostTracker(home).monthTotalUsd(month);
     const spent = llm.spentUsd + mcp;
     process.stdout.write(`本月已花：$${spent.toFixed(4)}（其中 MCP $${mcp.toFixed(4)}），${nextMonthlyResetDate()} 重置（仅记账，无月度上限）\n`);
+    // Mika 想法批第 1 批：花费按天与按模型拆分（只读展示，账本数字不动）。
+    // 按模型是现有字段（记录里只有 model，没有 provider 字段），不冒充 provider。
+    const ledger = new UsageLedger(home);
+    const daily = [...ledger.dailyTotals(7).entries()].sort(([a], [b]) => a.localeCompare(b));
+    process.stdout.write(t("cost.dailyHead") + "\n");
+    for (const [date, d] of daily) {
+      process.stdout.write(t("cost.dailyLine", {
+        date,
+        spent: d.spent === null ? t("cost.dailyUnpriced") : `$${d.spent.toFixed(4)}`,
+        tokens: d.total.toLocaleString(),
+        calls: d.calls,
+        note: d.incomplete ? t("cost.dailyPartial") : "",
+      }) + "\n");
+    }
+    const byModel = summarizeByModel(ledger.readAll(), month);
+    if (byModel.length > 0) {
+      process.stdout.write(t("cost.byModelHead") + "\n");
+      for (const m of byModel) {
+        process.stdout.write(t("cost.byModelLine", {
+          model: m.model,
+          spent: m.spentUsd === null ? t("cost.dailyUnpriced") : `$${m.spentUsd.toFixed(4)}`,
+          tokens: m.totalTokens.toLocaleString(),
+          calls: m.calls,
+        }) + "\n");
+      }
+    }
     // 备用模型切换通知：本月切过模型时，定价汇总里同样加一行切换统计。
     const switchLine = modelSwitchSummaryLine(home);
     if (switchLine) process.stdout.write(switchLine + "\n");
@@ -65,6 +91,32 @@ function printPricingTable(config: Record<string, unknown>, home?: string): void
   }
 }
 
+export interface ModelSpend {
+  model: string;
+  spentUsd: number | null;
+  totalTokens: number;
+  calls: number;
+}
+
+/**
+ * Mika 想法批第 1 批：按模型汇总某月的用量行（纯函数）。账本记录里只有
+ * model，没有 provider 字段——按模型聚合，不冒充 provider。model 为空时
+ * 记“（未知模型）”；一行都没计价时 spentUsd 为 null，不写 0 冒充。
+ */
+export function summarizeByModel(records: LedgerRecord[], month: string): ModelSpend[] {
+  const by = new Map<string, ModelSpend>();
+  for (const r of records) {
+    if (r.month !== month) continue;
+    const model = r.model ?? "(未知模型)";
+    const row = by.get(model) ?? { model, spentUsd: null, totalTokens: 0, calls: 0 };
+    row.totalTokens += r.total_tokens || 0;
+    row.calls += r.calls || 0;
+    if (typeof r.spent_usd === "number") row.spentUsd = (row.spentUsd ?? 0) + r.spent_usd;
+    by.set(model, row);
+  }
+  return [...by.values()].sort((a, b) => (b.spentUsd ?? 0) - (a.spentUsd ?? 0) || b.totalTokens - a.totalTokens);
+}
+
 export function handleCost(argv: string[], config: Record<string, unknown>, model: string | null, opts?: { recalledCount?: number; home?: string }): number {
   const flags = parseFlags(argv);
   if (flags.show || (!flags.estimate && !flags.show)) {
@@ -73,9 +125,14 @@ export function handleCost(argv: string[], config: Record<string, unknown>, mode
       const monthly = opts?.home
         ? (() => {
           const month = monthKeyString();
-          const llm = new UsageLedger(opts.home!).monthTotal(month);
+          const ledger = new UsageLedger(opts.home!);
+          const llm = ledger.monthTotal(month);
           const mcp = new McpCostTracker(opts.home!).monthTotalUsd(month);
-          return { spentUsd: llm.spentUsd + mcp, mcpUsd: mcp, month, resetAt: nextMonthlyResetDate(), modelSwitches: summarizeModelSwitches(opts.home!, month) };
+          const daily = [...ledger.dailyTotals(7).entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, d]) => ({
+            date, prompt_tokens: d.prompt, completion_tokens: d.completion, total_tokens: d.total,
+            calls: d.calls, spent_usd: d.spent, incomplete: d.incomplete,
+          }));
+          return { spentUsd: llm.spentUsd + mcp, mcpUsd: mcp, month, resetAt: nextMonthlyResetDate(), modelSwitches: summarizeModelSwitches(opts.home!, month), daily, byModel: summarizeByModel(ledger.readAll(), month) };
         })()
         : null;
       process.stdout.write(JSON.stringify(buildCostJson({
@@ -173,6 +230,18 @@ export interface CostJson {
       by_trigger: Record<string, number>;
       last: { from: string; to: string; trigger: string; at: string } | null;
     };
+    /** 近 7 天每日（只在调用方传入时出现；不传时字段不存在，旧契约不变）。 */
+    daily?: {
+      date: string;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+      calls: number;
+      spent_usd: number | null;
+      incomplete: boolean;
+    }[];
+    /** 按模型汇总（本月；只在调用方传入时出现）。 */
+    by_model?: { model: string; spent_usd: number | null; total_tokens: number; calls: number }[];
   } | null;
   /** 并发预算预留（可靠性打磨第 2 项第一批）：在途预留 + 金额未知严格模式。 */
   budget: {
@@ -191,6 +260,16 @@ export function buildCostJson(input: {
   monthly: {
     spentUsd: number; mcpUsd: number; month: string; resetAt: string | null;
     modelSwitches?: { count: number; byTrigger: Record<string, number>; last: { from: string; to: string; trigger: string; at: string } | null };
+    daily?: {
+      date: string;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+      calls: number;
+      spent_usd: number | null;
+      incomplete: boolean;
+    }[];
+    byModel?: { model: string; spentUsd: number | null; totalTokens: number; calls: number }[];
   } | null;
 }): CostJson {
   const table = input.config.pricing;
@@ -209,19 +288,29 @@ export function buildCostJson(input: {
     invalid_pricing: invalid,
     max_cost_usd: typeof input.config.max_cost_usd === "number" ? input.config.max_cost_usd : null,
     monthly: input.monthly
-      ? {
-        spent_usd: input.monthly.spentUsd,
-        mcp_usd: input.monthly.mcpUsd,
-        month: input.monthly.month,
-        reset_at: input.monthly.resetAt,
-        model_switches: {
-          count: input.monthly.modelSwitches?.count ?? 0,
-          by_trigger: input.monthly.modelSwitches?.byTrigger ?? {},
-          last: input.monthly.modelSwitches?.last
-            ? { from: input.monthly.modelSwitches.last.from, to: input.monthly.modelSwitches.last.to, trigger: input.monthly.modelSwitches.last.trigger, at: input.monthly.modelSwitches.last.at }
-            : null,
-        },
-      }
+      ? (() => {
+        const m: NonNullable<CostJson["monthly"]> = {
+          spent_usd: input.monthly.spentUsd,
+          mcp_usd: input.monthly.mcpUsd,
+          month: input.monthly.month,
+          reset_at: input.monthly.resetAt,
+          model_switches: {
+            count: input.monthly.modelSwitches?.count ?? 0,
+            by_trigger: input.monthly.modelSwitches?.byTrigger ?? {},
+            last: input.monthly.modelSwitches?.last
+              ? { from: input.monthly.modelSwitches.last.from, to: input.monthly.modelSwitches.last.to, trigger: input.monthly.modelSwitches.last.trigger, at: input.monthly.modelSwitches.last.at }
+              : null,
+          },
+        };
+        // 只加字段：不传时字段不存在，旧契约（C5 的 toEqual）不变。
+        if (input.monthly.daily !== undefined) m.daily = input.monthly.daily;
+        if (input.monthly.byModel !== undefined) {
+          m.by_model = input.monthly.byModel.map((b) => ({
+            model: b.model, spent_usd: b.spentUsd, total_tokens: b.totalTokens, calls: b.calls,
+          }));
+        }
+        return m;
+      })()
       : null,
     budget: input.budget
       ? { active_reserved_usd: input.budget.activeReservedUsd, strict_unknown_amount: input.budget.strictUnknownAmount }

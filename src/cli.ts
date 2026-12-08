@@ -22,6 +22,8 @@ import { buildTimeline, formatTimelineText, formatReplayText, exportTimelineMark
 import { resolvePricing } from "./cost.ts";
 import { handleCost } from "./costCli.ts";
 import { handlePhone } from "./phoneCli.ts";
+import { handleMode } from "./modeCli.ts";
+import { handleRuns } from "./runsCli.ts";
 import { handleStats, formatMonthLine } from "./statsCli.ts";
 import { handleTelemetry } from "./telemetryCli.ts";
 import { handleAcp } from "./acpCli.ts";
@@ -178,6 +180,8 @@ nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 一对一语音通话：VAD→STT→LLM→TTS 级联，默认关（显式 opt-in；凭据只走环境变量；详见 docs/voice-livekit.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
 nyra phone <status|screen|stop|setup>   手机操作：只读读屏（M1）+ 守卫 + 配对清单（操作通道未接通时 screen 报未连接；详见 docs/phone-operation.md）
+nyra mode <status|ask|autonomous>   具名模式开关：ask（默认）/ autonomous（显式 opt-in；花钱/对外发/删改仍先问，详见 docs/mode.md）
+nyra runs <list|show <运行 id>>   运行步骤回放：每步用了什么工具、成败、耗时（只读，详见 docs/mode.md）
 --max-cost <美元>   单次运行支出上限（超限即停）
 nyra                                                        进入交互模式（REPL）
 nyra --help                    显示帮助（不用 Key、不联网）
@@ -355,6 +359,8 @@ nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: VAD→STT→LLM→TTS cascade, off by default (explicit opt-in; credentials via env vars only; see docs/voice-livekit.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
 nyra phone <status|screen|stop|setup>   phone operation: read-only screen read (M1) + guard + pairing checklist (screen reports not connected until the phone channel is set up; see docs/phone-operation.md)
+nyra mode <status|ask|autonomous>   named mode switch: ask (default) / autonomous (explicit opt-in; spending, outbound sends and destructive changes still ask first, see docs/mode.md)
+nyra runs <list|show <run id>>   run step replay: which tool each step used, success/failure, elapsed time (read-only, see docs/mode.md)
 --max-cost <USD>   per-run spend cap (hard stop when exceeded)
 nyra                                                        interactive mode (REPL)
 nyra --help                    show help (no key, no network)
@@ -7801,6 +7807,8 @@ export async function main(argv: string[]): Promise<number> {
 
   // 子命令优先。
   if (args.subcommand === "phone") return handlePhone(args.subArgs ?? [], home);
+  if (args.subcommand === "mode") return handleMode(args.subArgs ?? [], home);
+  if (args.subcommand === "runs") return handleRuns(args.subArgs ?? [], home);
   if (args.subcommand === "cost") {
     const cfgCost = loadConfig(home);
     // 回忆感知：估算前先看有没有可复用的历史（与运行时的注入同源）

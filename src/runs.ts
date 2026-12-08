@@ -1982,3 +1982,81 @@ export function formatRunStatsHeader(stats: RunStats | null): string {
     cost,
   });
 }
+
+// Mika 想法批第 1 批：运行步骤回放（`nyra runs show`）。只读视图，只展示
+// 已有事件：按 tool_start / tool_result 配对成步骤（工具名、成败、耗时按
+// at 相减）；参数原文不在事件里（只存单向指纹），回放里不重建、不猜；
+// 没结果的开始记“未完成”，没开始的结果记“只有结果”。耗时是观测值
+// （事件时间戳相减），不是精确计时。步骤超过上限时只显示前 200 步。
+export interface RunTranscriptStep {
+  index: number;
+  tool: string;
+  ok: boolean | null;
+  ms: number | null;
+  orphan: boolean;
+}
+
+export const RUN_TRANSCRIPT_MAX_STEPS = 200;
+
+export function transcriptSteps(events: Record<string, unknown>[]): RunTranscriptStep[] {
+  const starts = new Map<string, { tool: string; at: number | null }>();
+  const steps: RunTranscriptStep[] = [];
+  let index = 0;
+  const atMs = (v: unknown): number | null => {
+    if (typeof v !== "string") return null;
+    const ms = Date.parse(v);
+    return Number.isFinite(ms) ? ms : null;
+  };
+  for (const ev of events) {
+    if (ev.type === "tool_start" && typeof ev.id === "string" && typeof ev.name === "string") {
+      starts.set(ev.id, { tool: ev.name, at: atMs(ev.at) });
+    } else if (ev.type === "tool_result" && typeof ev.id === "string" && typeof ev.name === "string") {
+      const start = starts.get(ev.id);
+      starts.delete(ev.id);
+      const end = atMs(ev.at);
+      steps.push({
+        index: ++index,
+        tool: ev.name,
+        ok: ev.ok === true ? true : ev.ok === false ? false : null,
+        ms: start && start.at !== null && end !== null ? Math.max(0, end - start.at) : null,
+        orphan: start === undefined,
+      });
+    }
+  }
+  for (const [, start] of starts) {
+    steps.push({ index: ++index, tool: start.tool, ok: null, ms: null, orphan: false });
+  }
+  return steps;
+}
+
+export function formatRunTranscript(events: Record<string, unknown>[]): string {
+  const steps = transcriptSteps(events);
+  if (steps.length === 0) return tr("run.transcriptEmpty");
+  const shown = steps.slice(0, RUN_TRANSCRIPT_MAX_STEPS);
+  const lines = [tr("run.transcriptSteps", { n: steps.length })];
+  for (const s of shown) {
+    const result = s.ok === null
+      ? (s.orphan ? tr("run.transcriptOrphan") : tr("run.transcriptUnfinished"))
+      : s.ok ? tr("run.transcriptOk") : tr("run.transcriptFail");
+    // 有结果但没开始：成败照常写，后面补一句“只有结果”，别让它看起来是正常步骤。
+    const orphanNote = s.orphan && s.ok !== null ? ` ${tr("run.transcriptOrphan")}` : "";
+    const dur = s.ms === null ? "" : ` ${(s.ms / 1000).toFixed(1)}s`;
+    lines.push(`  ${s.index}. ${s.tool} ${result}${orphanNote}${dur}`);
+  }
+  if (steps.length > shown.length) lines.push(tr("run.transcriptTruncated", { n: steps.length, shown: shown.length }));
+  return lines.join("\n");
+}
+
+/** `nyra runs show <runId>` 的整段输出：头 + 步骤回放 + 统计头。 */
+export function runTranscriptText(store: RunStore, runId: string): string {
+  const state = store.load(runId);
+  const events = store.readEvents(runId);
+  const stats = computeRunStats(store, runId, state);
+  const task = typeof state.task === "string" ? state.task : "";
+  const head = tr("run.transcriptHead", {
+    id: runId,
+    status: state.status,
+    task: task.length > 60 ? task.slice(0, 60) + "…" : task,
+  });
+  return [head, formatRunTranscript(events), formatRunStatsHeader(stats)].join("\n");
+}

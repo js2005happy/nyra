@@ -23,6 +23,8 @@ import { createShopifyClient, formatShopifyProducts, formatShopifyOrders, format
 import { createSlackClient, SlackError, formatSlackChannels, formatSlackMessages, type SlackApiClient } from "./connectors/slack.ts";
 import { frameUntrusted, sanitizeUntrustedText, wrapUntrusted } from "./untrusted.ts";
 import { isExternalCommsTool, TrifectaTracker, trifectaGuardEnabled } from "./lethalTrifecta.ts";
+// Mika 想法批第 1 批：具名模式常问集（mode.ts 是叶模块，只引 node 内置，不成环）。
+import { isAlwaysAskTool } from "./mode.ts";
 import { CheckpointStore, CheckpointError } from "./checkpoints.ts";
 import type { ShadowSnapshotNotice } from "./shadowSnapshots.ts";
 import { research as multiModelResearch } from "./multiModel.ts";
@@ -1540,6 +1542,37 @@ export async function checkApproval(
     if (escalated) {
       throw new ToolError(`${escalationLabel}认为 ${toolName} 风险 ${escalated.riskScore} 分须人工确认，full 模式下无人可问，拒绝执行`);
     }
+  }
+  // Mika 想法批第 1 批（具名模式）：full 模式下“花钱 / 对外发 / 删改”三类
+  // 仍先问。与 Mika 的 Autonomous 不同——Nyra 在任何模式下都不自动花钱、
+  // 自动对外发、自动删改（用户 2026-12-08 排除项）。没人可问时拒绝，不静
+  // 默放行（与致命三元组在 full 下无人可问的处理一致）。“始终允许”不提供：
+  // 常问集里的工具每次都要问，单次允许只放这一次。
+  if (isAlwaysAskTool(toolName)) {
+    if (await consultDelegateCallback(ctx, toolName, summary)) return;
+    if (ctx.approveFn) {
+      observeApproval(ctx, toolName, null);
+      const approved = await ctx.approveFn(toolName, summary, {
+        command: opts?.command, cwd: opts?.cwd, fileTarget: opts?.fileTarget, timeout: opts?.timeout,
+      });
+      if (approved && typeof approved === "object") {
+        observeApproval(ctx, toolName, Boolean(approved.approved));
+        if (!approved.approved) throw new ToolError(rejectionMessage(approved.feedback));
+        return;
+      }
+      observeApproval(ctx, toolName, Boolean(approved));
+      if (!approved) throw new ToolError("用户拒绝执行");
+      return;
+    }
+    if (ctx.interactive) {
+      console.log(summary);
+      observeApproval(ctx, toolName, null);
+      const choice = await askApproval(tr("approval.question"));
+      observeApproval(ctx, toolName, choice === "yes");
+      if (choice === "yes") return;
+      throw new ToolError("用户拒绝执行");
+    }
+    throw new ToolError(`full 模式下 ${toolName} 须人工确认，无人可问，拒绝执行`);
   }
   // full 模式：直接放行（denylist 仍在 shell 入口先行检查）。
 }
@@ -3769,6 +3802,14 @@ async function toolMemoryForget(ctx: ToolContext, toolName: string, args: Record
   if (!preview.targets.length) {
     return `没有可删除的记忆。${notes.length ? notes.join("；") : ""}`;
   }
+  // 进行中会话的记忆整批拒绝：这是硬规则，先于审批——没必要为注定拒绝的
+  // 删除问人（与 deleteMemoryEntries 里的同一条检查呼应，审批后还会再算一次）。
+  if (ctx.sessionId) {
+    const running = preview.targets.filter((e) => e.source_session !== null && e.source_session === ctx.sessionId);
+    if (running.length) {
+      return `错误：会话 ${ctx.sessionId} 正在执行任务，其记忆现在不能删除，请等它完成再删`;
+    }
+  }
   const listed = preview.targets
     .map((e) => `- [${e.id}] ${e.text.length > 80 ? e.text.slice(0, 80) + "…" : e.text}`)
     .join("\n");
@@ -4296,6 +4337,14 @@ async function toolGitStatus(ctx: ToolContext, path = "."): Promise<string> {
 }
 
 async function toolHttpPost(ctx: ToolContext, url: string, body = "", contentType = "application/json"): Promise<string> {
+  // SSRF 硬拦截先于审批：内网/保留地址无论如何都不会放行，没必要先问人。
+  // 否则 full 模式下无人可问时，报的会是“须人工确认”，而不是“已拦截内网”。
+  try {
+    await assertPublicUrl(url);
+  } catch (err: unknown) {
+    if (isCancelError(err)) throw err;
+    return `错误：POST 请求失败：${err instanceof Error ? err.message : String(err)}`;
+  }
   await checkApproval(ctx, "http_post", tr("sum.post", { url, contentType, body }));
   try {
     const res = await fetchChecked(url, {
