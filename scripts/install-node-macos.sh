@@ -3,7 +3,9 @@
 #
 # 做什么：
 #   - 从 GitHub Releases 下载对应架构的二进制
-#     （arm64 用 nyra-macos-arm64，Intel 用 nyra-macos-x64），放到 ~/.local/share/nyra/；
+#     （arm64 用 nyra-macos-arm64；Intel Mac 不再提供二进制——
+#      onnxruntime-node 不提供 darwin/x64 原生绑定，带语音栈编不出来），
+#     放到 ~/.local/share/nyra/；
 #   - 在 ~/.local/bin/nyra 放一个指向二进制的符号链接；
 #   - 建 ~/.nyra（0700，Nyra 的配置与数据目录）；
 #   - 装完跑 `nyra --version` 自检；
@@ -117,8 +119,8 @@ fi
 arch_asset() {
     case "$(uname -m)" in
         arm64) echo "nyra-macos-arm64" ;;
-        x86_64) echo "nyra-macos-x64" ;;
-        *) die "不支持的架构：$(uname -m)（目前只提供 arm64 与 x64 二进制）" ;;
+        x86_64) die "Intel Mac 不再提供 Nyra 二进制：onnxruntime-node 不提供 darwin/x64 原生绑定，带语音栈编不出来。请用 Apple 芯片的 Mac。" ;;
+        *) die "不支持的架构：$(uname -m)（目前只提供 arm64 二进制）" ;;
     esac
 }
 

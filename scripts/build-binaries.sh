@@ -6,11 +6,12 @@
 #   nyra-linux-arm64      Linux arm64
 #   nyra-windows-x64.exe  Windows x86-64（PE32+，首次构建会下载约 53MB 的 Windows 运行时）
 #   nyra-macos-arm64      macOS arm64（Mach-O）
-#   nyra-macos-x64        macOS x86-64（Mach-O）
+#   （Intel Mac 不编：onnxruntime-node 1.24.3 不提供 darwin/x64 原生绑定，
+#    带 LiveKit 语音栈编不出来；2026-12-09 起停建 macos-x64。）
 #
 # 用法：
-#   ./scripts/build-binaries.sh [--out-dir DIR] [--only linux-x64|linux-arm64|windows-x64|macos-arm64|macos-x64] [--help]
-#   默认全编 5 个；本机验证用 --only linux-x64。
+#   ./scripts/build-binaries.sh [--out-dir DIR] [--only linux-x64|linux-arm64|windows-x64|macos-arm64] [--help]
+#   默认全编 4 个；本机验证用 --only linux-x64。
 #   要求：bun >= 1.4。Windows/macOS 产物只在本机验证过“能产出、格式正确”，
 #   运行时行为待真机/CI 验证（第 0 阶段结论）；macOS 未签名——Gatekeeper
 #   首次运行会拦，需用户右键“打开”或等后续公证流程，不要编造“已签名”。
@@ -26,7 +27,7 @@ usage() {
 
 选项：
   --out-dir DIR   产出目录（默认 ./dist）
-  --only TARGET   只编一个：linux-x64 | linux-arm64 | windows-x64 | macos-arm64 | macos-x64
+  --only TARGET   只编一个：linux-x64 | linux-arm64 | windows-x64 | macos-arm64
   --help          显示本帮助
 EOF
 }
@@ -50,7 +51,6 @@ target_for() {
         linux-arm64) echo "bun-linux-arm64 nyra-linux-arm64" ;;
         windows-x64) echo "bun-windows-x64 nyra-windows-x64.exe" ;;
         macos-arm64) echo "bun-darwin-arm64 nyra-macos-arm64" ;;
-        macos-x64) echo "bun-darwin-x64 nyra-macos-x64" ;;
         *) return 1 ;;
     esac
 }
@@ -65,10 +65,10 @@ build_one() {
 }
 
 if [ -n "$ONLY" ]; then
-    spec="$(target_for "$ONLY")" || { echo "错误：未知目标 $ONLY，可选：linux-x64 linux-arm64 windows-x64 macos-arm64 macos-x64" >&2; exit 2; }
+    spec="$(target_for "$ONLY")" || { echo "错误：未知目标 $ONLY，可选：linux-x64 linux-arm64 windows-x64 macos-arm64" >&2; exit 2; }
     build_one "$ONLY" ${spec% *} ${spec#* }
 else
-    for name in linux-x64 linux-arm64 windows-x64 macos-arm64 macos-x64; do
+    for name in linux-x64 linux-arm64 windows-x64 macos-arm64; do
         spec="$(target_for "$name")"
         build_one "$name" ${spec% *} ${spec#* }
     done

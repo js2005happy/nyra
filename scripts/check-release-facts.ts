@@ -59,8 +59,8 @@ async function checkInstallers(): Promise<void> {
   const rel = await res.json() as { draft?: boolean; assets: { name: string }[] };
   if (rel.draft) fail(`Release ${tag} 还是草稿`);
   const names = rel.assets.map((a) => a.name);
-  // 安装脚本直接下载的：5 个 Node 二进制 + 哈希清单。
-  const required = ["nyra-linux-x64", "nyra-linux-arm64", "nyra-macos-arm64", "nyra-macos-x64", "nyra-windows-x64.exe", "SHA256SUMS"];
+  // 安装脚本直接下载的：4 个 Node 二进制 + 哈希清单。
+  const required = ["nyra-linux-x64", "nyra-linux-arm64", "nyra-macos-arm64", "nyra-windows-x64.exe", "SHA256SUMS"];
   for (const name of required) {
     if (!names.includes(name)) { fail(`Release ${tag} 缺附件 ${name}`); continue; }
     const code = await probe(`https://github.com/${REPO}/releases/download/${tag}/${name}`);
