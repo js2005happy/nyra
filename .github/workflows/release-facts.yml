@@ -4,7 +4,7 @@
 # seatbelt/jobobject 沙箱在命令行里报“无效后端”，而 Node CI 一直是绿的。
 #
 #   installer-release-check  三份安装脚本的默认版本一致，且对应的 Release 已发布、
-#                            5 个 Node 二进制 + SHA256SUMS 都能下载（1 字节 GET，不用 HEAD），
+#                            4 个 Node 二进制 + SHA256SUMS 都能下载（1 字节 GET，不用 HEAD），
 #                            桌面安装包与 APK 也都在。
 #   site-link-check          官网 docs/*.html：相对链接文件存在，本站/仓库内绝对链接按本地文件核对，
 #                            Release 下载链接联网核对。

@@ -162,11 +162,12 @@ jobs:
           mkdir -p dist-cli
           case "$RUNNER_OS" in
             macOS)
+              # 只编 arm64：Intel Mac 停建（onnxruntime-node 不提供 darwin/x64
+              # 原生绑定，带语音栈编不出来）。universal 名保留为 arm64 的副本，
+              # 供 host 回退用。
               cli bun-darwin-arm64 nyra-macos-arm64
-              cli bun-darwin-x64 nyra-macos-x64
               cp dist-cli/nyra-macos-arm64 "$BIN/nyra-cli-aarch64-apple-darwin"
-              cp dist-cli/nyra-macos-x64 "$BIN/nyra-cli-x86_64-apple-darwin"
-              lipo -create -output "$BIN/nyra-cli-universal-apple-darwin" dist-cli/nyra-macos-arm64 dist-cli/nyra-macos-x64
+              cp dist-cli/nyra-macos-arm64 "$BIN/nyra-cli-universal-apple-darwin"
               host="$BIN/nyra-cli-$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
               [ -f "$host" ] || host="$BIN/nyra-cli-universal-apple-darwin"
               ;;

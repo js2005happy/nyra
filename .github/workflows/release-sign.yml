@@ -5,7 +5,7 @@
 # 任何人都能离线验证"这个产物确实由本仓库的这条 workflow 构建"。
 #
 # 产出（挂到同一个 Release）：
-#   SHA256SUMS              所有产物的哈希清单（5 个 Node 二进制 + 桌面
+#   SHA256SUMS              所有产物的哈希清单（4 个 Node 二进制 + 桌面
 #                           安装包 .dmg/.msi/-setup.exe + 安卓 APK）
 #   SHA256SUMS.sig          对清单的 cosign 签名（keyless）
 #   SHA256SUMS.pem          签名时的短期证书（含 OIDC 身份）
@@ -96,7 +96,7 @@ jobs:
             # 断的。|| true 让偶发的 gh 失败只算“这次没等到”，继续等。
             NAMES=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' || true)
             MISSING=0
-            for b in nyra-linux-arm64 nyra-linux-x64 nyra-macos-arm64 nyra-macos-x64 nyra-windows-x64.exe; do
+            for b in nyra-linux-arm64 nyra-linux-x64 nyra-macos-arm64 nyra-windows-x64.exe; do
               echo "$NAMES" | grep -qx "$b" || MISSING=1
             done
             # 桌面安装包（Tauri 打包的文件名带版本号，用后缀匹配）与手机 APK：
@@ -110,13 +110,13 @@ jobs:
               echo "$NAMES" | grep -qx "$b" || MISSING=1
             done
             [ "$MISSING" = 0 ] && break
-            echo "等待产物挂到 Release（第 $i/150 次）：5 个 Node 二进制 + 桌面安装包（含稳定名副本）+ 安卓 APK ..."
+            echo "等待产物挂到 Release（第 $i/150 次）：4 个 Node 二进制 + 桌面安装包（含稳定名副本）+ 安卓 APK ..."
             sleep 20
           done
           # fail-closed：等满 50 分钟仍缺产物就直接失败，不签不全的清单。
           # （以前这里没有出口，超时后会照常下载、签名一份不全的清单。）
           if [ "$MISSING" != "0" ]; then
-            echo "::error::等了 50 分钟，Release $TAG 上仍缺产物（5 个 Node 二进制 + 桌面安装包（含稳定名副本）+ 安卓 APK），不签不全的清单"
+            echo "::error::等了 50 分钟，Release $TAG 上仍缺产物（4 个 Node 二进制 + 桌面安装包（含稳定名副本）+ 安卓 APK），不签不全的清单"
             exit 1
           fi
           mkdir -p dist

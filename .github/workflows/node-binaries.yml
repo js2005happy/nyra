@@ -46,7 +46,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build 5 binaries (ubuntu-latest / Bun)
+    name: Build 4 binaries (ubuntu-latest / Bun)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # 签名秘密先映射到 job 级 env：GitHub 不允许在 `if:` 里直接引用 secrets
@@ -174,7 +174,8 @@ jobs:
       - name: Smoke test
         run: |
           arch="$(uname -m)"
-          if [ "$arch" = "arm64" ]; then bin="binaries/nyra-macos-arm64"; else bin="binaries/nyra-macos-x64"; fi
+          if [ "$arch" != "arm64" ]; then echo "::error::macOS smoke 只支持 arm64（Intel Mac 二进制已停建）" >&2; exit 1; fi
+          bin="binaries/nyra-macos-arm64"
           chmod +x "$bin"
           export NYRA_HOME="$RUNNER_TEMP/.nyra"
           "$bin" --version
