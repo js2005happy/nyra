@@ -14,6 +14,9 @@
 //   - 没有真 WebRTC 媒体栈：传输层是本机回环（loopback），不拨真实电话、
 //     不走 TURN/SFU；实时流式传输（WebRTC + TURN）是下一批，传输接口
 //     VoiceCallTransport 已留好，到时接真实现；
+//   - LiveKit 传输（十年清单第 9 项，src/livekitVoice.ts）：一对一语音通话
+//     走 LiveKit Agents（VAD→STT→LLM→TTS 级联），账本记录的 transport 是
+//     "livekit"，媒体由那边的 runner 接管，不走本文件的传输接口；
 //   - 转写原文不落盘：账本与审计只记时长、字数、引擎、花费与文本指纹，
 //     原文只在喂段落时打印一次，确认时凭段落 id 与指纹核对；
 //   - VAD 只对 WAV 做真能量检测，其他格式跳过（不假装都测了）；
@@ -315,7 +318,7 @@ export interface VoiceCall {
   id: string;
   agent: string;
   peer: string | null;
-  transport: "loopback" | "webrtc";
+  transport: "loopback" | "webrtc" | "livekit";
   status: VoiceCallStatus;
   startedAt: string;
   endedAt: string | null;
@@ -488,13 +491,15 @@ function recomputeTotals(call: VoiceCall): void {
  * 返回时还没连上，连通与否看 connect 会话里的 waitConnected 与
  * voice_call_transport_connected / failed 事件。回环是回退：信令连不上
  * 时通话本身不崩，只是传输停在 failed，段落仍可用 segment 喂。
+ * 传 "livekit" 时只记账、不启动传输：媒体由 livekitVoice.ts 的 runner
+ * 接管（十年清单第 9 项），start 返回后 runner 再进房间。
  */
 export async function startVoiceCall(home: string, opts: {
   agent?: string;
   peer?: string | null;
   yes?: boolean;
   runId?: string | null;
-  transport?: "loopback" | "webrtc";
+  transport?: "loopback" | "webrtc" | "livekit";
   /** 覆盖配置里的信令地址（CLI --signaling 用）；不给就用配置。 */
   signalingUrl?: string;
   /** 发起方 caller / 应答方 callee（默认 caller）。 */
@@ -512,7 +517,7 @@ export async function startVoiceCall(home: string, opts: {
   if (peer && !opts.yes) {
     throw new VoiceCallError(`呼叫 ${peer} 须加 --yes 确认（对外可见的动作，须显式确认）`);
   }
-  const kind = opts.transport === "webrtc" ? "webrtc" : "loopback";
+  const kind = opts.transport === "webrtc" ? "webrtc" : opts.transport === "livekit" ? "livekit" : "loopback";
   const store = loadVoiceCallStore(home);
   const call: VoiceCall = {
     id: newCallId(), agent, peer, transport: kind, status: "ringing",
@@ -524,6 +529,8 @@ export async function startVoiceCall(home: string, opts: {
   saveVoiceCallStore(home, store);
   if (kind === "loopback") {
     LoopbackTransport.start(call.id);
+  } else if (kind === "livekit") {
+    // LiveKit 只记账：媒体由 livekitVoice.ts 的 runner 接管，这里不启动传输。
   } else {
     const { WebRtcTransport, resolveVideoCallConfig } = await import("./videoCall.ts");
     const videoCfg = opts.videoCfg ?? resolveVideoCallConfig(loadConfig(home));
@@ -868,7 +875,7 @@ export interface VoiceCallSummary {
   id: string;
   agent: string;
   peer: string | null;
-  transport: "loopback" | "webrtc";
+  transport: "loopback" | "webrtc" | "livekit";
   status: VoiceCallStatus;
   durationSeconds: number | null;
   segments: number;
@@ -910,8 +917,12 @@ export function formatCallSummary(call: VoiceCall): string {
     `回读（TTS）：${s.ttsChars} 字`,
     s.transport === "webrtc"
       ? "传输：真 WebRTC（信令 + ICE + STUN/TURN；两台真机打通、断线重连待真机验证，见 docs/voice.md）。"
-      : "传输：本机回环，不走网络、不花 token；要真打通两台机器，用 nyra voice call start --transport webrtc（见 docs/voice.md）。",
-    "模型调用（LLM）：本次通话未调用 LLM，无 token 花费。",
+      : s.transport === "livekit"
+        ? "传输：LiveKit（WebRTC + Agents 流水线；真机通话待真服务器与真模型验证，见 docs/voice-livekit.md）。"
+        : "传输：本机回环，不走网络、不花 token；要真打通两台机器，用 nyra voice call start --transport webrtc（见 docs/voice.md）或 nyra voice livekit call（见 docs/voice-livekit.md）。",
+    s.transport === "livekit"
+      ? "模型调用（LLM）：本次通话走了 LLM（级联流水线的一环），token 花费见通话结束总结与用量账本。"
+      : "模型调用（LLM）：本次通话未调用 LLM，无 token 花费。",
   ];
   return lines.join("\n");
 }

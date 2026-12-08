@@ -624,6 +624,17 @@ voice_call_noted: ["call_id", "note_id", "chars"],
 // 同款字段；transport 字段已在 voice_call_started 里，失败时再记原因）。
 voice_call_transport_connected: ["call_id", "ice_pair", "relayed", "rtt_ms"],
 voice_call_transport_failed: ["call_id", "reason"],
+// 十年清单第 9 项：LiveKit 语音通话进证据链——建会话（哪个通话、哪个房间、
+// STT/TTS 各走哪个服务商、LLM 哪个模型）、挂断（哪个通话、多长、几轮、被打断
+// 几次、花了多少、为什么挂）、打断（哪个通话、打断那句的文本指纹、agent 当时
+// 说了几毫秒）、上限触发（哪个通话、上限多少、已花多少）、重连（哪个通话、
+// 第几次重连）。只记元数据与指纹，不记转写原文、不记回读原文、不记 token
+// 与绝对路径（与缺口 36 同款）。
+voice_livekit_started: ["call_id", "room", "stt_provider", "tts_provider", "llm_model"],
+voice_livekit_ended: ["call_id", "duration_seconds", "turns", "interruptions", "cost_usd", "end_reason"],
+voice_livekit_interrupted: ["call_id", "text_hash", "elapsed_ms"],
+voice_livekit_cost_capped: ["call_id", "cap_usd", "spent_usd"],
+voice_livekit_reconnected: ["call_id", "attempt"],
 // 第 1 批 G-P0-4：单写者门进证据链——谁拿了名额、谁被拦、名额在谁手里
 // 转了一圈、谁还回去。只记团队 id、相对路径与 agent 名，不记绝对路径。
 write_gate_granted: ["team_id", "file", "agent"],

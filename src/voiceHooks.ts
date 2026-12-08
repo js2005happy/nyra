@@ -50,7 +50,7 @@ export interface VoiceHookEvent {
   segmentId?: string;
   agent?: string;
   peer?: string | null;
-  transport?: "loopback" | "webrtc";
+  transport?: "loopback" | "webrtc" | "livekit";
   vad?: "speech" | "silence" | "skipped";
   seconds?: number | null;
   chars?: number;

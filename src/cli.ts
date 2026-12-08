@@ -174,6 +174,7 @@ nyra --voice <音频路径> ["任务"]   语音指挥：先转文字再当任务
 nyra "任务" --speak   任务跑完后把结果读出来（默认关；只读结果前 500 字）
 nyra voice <status|speak <文字>|enable-tts|disable-tts>   语音：看配置与可用性、读一段文字、开关自动回读（详见 docs/voice.md）
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；详见 docs/voice.md）
+nyra voice livekit <status|enable|disable|token|call>   LiveKit 一对一语音通话：VAD→STT→LLM→TTS 级联，默认关（显式 opt-in；凭据只走环境变量；详见 docs/voice-livekit.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
 --max-cost <美元>   单次运行支出上限（超限即停）
 nyra                                                        进入交互模式（REPL）
@@ -270,6 +271,7 @@ nyra computer <status|grant|grants|blocklist|activity|display|require|opt-in|sto
 nyra browser <launch|navigate|tabs|read|click|type|shot|stop>   本机浏览器操作：Chrome/Edge 自动启动（Nyra 自己的 profile，不碰真实浏览器 profile）、打开网页、管标签页、读页面、点元素、输文字、截图（详见 docs/browser-use.md）
 nyra voice <status|speak <文字>|enable-tts|disable-tts>   语音指挥：看配置与可用性、读一段文字、开关自动回读（详见 docs/voice.md）
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；详见 docs/voice.md）
+nyra voice livekit <status|enable|disable|token|call>   LiveKit 一对一语音通话：VAD→STT→LLM→TTS 级联，默认关（显式 opt-in；凭据只走环境变量；详见 docs/voice-livekit.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
 nyra export --format docx|xlsx|pptx --from <内容 JSON> --out <路径>   成品导出：结构化内容写成可编辑的真办公文件（详见 docs/office.md）
 nyra media <status|enable|disable|ingest <链接> [--out <路径>]|setup|scope ...>   媒体抓取：公开视频先取字幕、没有再本地转写（默认关，须先 nyra media enable；详见 docs/media-ingest.md）
@@ -347,6 +349,7 @@ nyra --voice <audio path> ["task"]   voice command: transcribe first, then run i
 nyra "task" --speak   read the result aloud after the run (off by default; only the first 500 chars)
 nyra voice <status|speak <text>|enable-tts|disable-tts>   voice: show config and availability, speak a text, toggle auto readback (see docs/voice.md)
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   live voice call: start a call, feed audio segments to transcribe, optional readback (local whisper.cpp first, cloud off by default; see docs/voice.md)
+nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: VAD→STT→LLM→TTS cascade, off by default (explicit opt-in; credentials via env vars only; see docs/voice-livekit.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
 --max-cost <USD>   per-run spend cap (hard stop when exceeded)
 nyra                                                        interactive mode (REPL)
@@ -444,6 +447,7 @@ nyra computer <status|grant|grants|blocklist|activity|display|require|opt-in|sto
 nyra browser <launch|navigate|tabs|read|click|type|shot|stop>   local browser operation: auto-launch Chrome/Edge (Nyra's own profile, never your real browser profile), open pages, manage tabs, read pages, click elements, type text, screenshot (see docs/browser-use.md)
 nyra voice <status|speak <text>|enable-tts|disable-tts>   voice commands: show config and availability, speak a text, toggle auto readback (see docs/voice.md)
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   live voice call: start a call, feed audio segments to transcribe, optional readback (local whisper.cpp first, cloud off by default; see docs/voice.md)
+nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: VAD→STT→LLM→TTS cascade, off by default (explicit opt-in; credentials via env vars only; see docs/voice-livekit.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
 nyra export --format docx|xlsx|pptx --from <content JSON> --out <path>   export a finished office file from structured content (see docs/office.md)
 nyra media <status|enable|disable|ingest <url> [--out <path>]|setup|scope ...>   media ingest: public videos, subtitles first, local transcription fallback (off by default, run nyra media enable first; see docs/media-ingest.md)
@@ -7872,6 +7876,10 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "voice") {
     const sub = args.subArgs ?? [];
     if (sub[0] === "call") return handleVoiceCall(sub.slice(1), home);
+    if (sub[0] === "livekit") {
+      const { handleLiveKitVoice } = await import("./livekitVoice.ts");
+      return handleLiveKitVoice(sub.slice(1), home);
+    }
     return handleVoice(sub, home);
   }
   if (args.subcommand === "video") return handleVideo(args.subArgs ?? [], home);
