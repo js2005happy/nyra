@@ -21,6 +21,7 @@ import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeys, resolveVe
 import { buildTimeline, formatTimelineText, formatReplayText, exportTimelineMarkdown } from "./timeline.ts";
 import { resolvePricing } from "./cost.ts";
 import { handleCost } from "./costCli.ts";
+import { handlePhone } from "./phoneCli.ts";
 import { handleStats, formatMonthLine } from "./statsCli.ts";
 import { handleTelemetry } from "./telemetryCli.ts";
 import { handleAcp } from "./acpCli.ts";
@@ -176,6 +177,7 @@ nyra voice <status|speak <文字>|enable-tts|disable-tts>   语音：看配置�
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；详见 docs/voice.md）
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 一对一语音通话：VAD→STT→LLM→TTS 级联，默认关（显式 opt-in；凭据只走环境变量；详见 docs/voice-livekit.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
+nyra phone <status|screen|stop|setup>   手机操作：只读读屏（M1）+ 守卫 + 配对清单（操作通道未接通时 screen 报未连接；详见 docs/phone-operation.md）
 --max-cost <美元>   单次运行支出上限（超限即停）
 nyra                                                        进入交互模式（REPL）
 nyra --help                    显示帮助（不用 Key、不联网）
@@ -273,6 +275,7 @@ nyra voice <status|speak <文字>|enable-tts|disable-tts>   语音指挥：看�
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；详见 docs/voice.md）
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 一对一语音通话：VAD→STT→LLM→TTS 级联，默认关（显式 opt-in；凭据只走环境变量；详见 docs/voice-livekit.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
+nyra phone <status|screen|stop|setup>   手机操作：只读读屏（M1）+ 守卫 + 配对清单（操作通道未接通时 screen 报未连接；详见 docs/phone-operation.md）
 nyra export --format docx|xlsx|pptx --from <内容 JSON> --out <路径>   成品导出：结构化内容写成可编辑的真办公文件（详见 docs/office.md）
 nyra media <status|enable|disable|ingest <链接> [--out <路径>]|setup|scope ...>   媒体抓取：公开视频先取字幕、没有再本地转写（默认关，须先 nyra media enable；详见 docs/media-ingest.md）
 nyra stats [--heatmap] [--json]  本月用量与每日用量热力图（--json 给机器）
@@ -351,6 +354,7 @@ nyra voice <status|speak <text>|enable-tts|disable-tts>   voice: show config and
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   live voice call: start a call, feed audio segments to transcribe, optional readback (local whisper.cpp first, cloud off by default; see docs/voice.md)
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: VAD→STT→LLM→TTS cascade, off by default (explicit opt-in; credentials via env vars only; see docs/voice-livekit.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
+nyra phone <status|screen|stop|setup>   phone operation: read-only screen read (M1) + guard + pairing checklist (screen reports not connected until the phone channel is set up; see docs/phone-operation.md)
 --max-cost <USD>   per-run spend cap (hard stop when exceeded)
 nyra                                                        interactive mode (REPL)
 nyra --help                    show help (no key, no network)
@@ -449,6 +453,7 @@ nyra voice <status|speak <text>|enable-tts|disable-tts>   voice commands: show c
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   live voice call: start a call, feed audio segments to transcribe, optional readback (local whisper.cpp first, cloud off by default; see docs/voice.md)
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: VAD→STT→LLM→TTS cascade, off by default (explicit opt-in; credentials via env vars only; see docs/voice-livekit.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
+nyra phone <status|screen|stop|setup>   phone operation: read-only screen read (M1) + guard + pairing checklist (screen reports not connected until the phone channel is set up; see docs/phone-operation.md)
 nyra export --format docx|xlsx|pptx --from <content JSON> --out <path>   export a finished office file from structured content (see docs/office.md)
 nyra media <status|enable|disable|ingest <url> [--out <path>]|setup|scope ...>   media ingest: public videos, subtitles first, local transcription fallback (off by default, run nyra media enable first; see docs/media-ingest.md)
 nyra stats [--heatmap]         this month's usage and the daily usage heatmap (see docs/cost.md)
@@ -7795,6 +7800,7 @@ export async function main(argv: string[]): Promise<number> {
   const home = resolveHome();
 
   // 子命令优先。
+  if (args.subcommand === "phone") return handlePhone(args.subArgs ?? [], home);
   if (args.subcommand === "cost") {
     const cfgCost = loadConfig(home);
     // 回忆感知：估算前先看有没有可复用的历史（与运行时的注入同源）

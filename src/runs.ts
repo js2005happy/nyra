@@ -491,6 +491,11 @@ computer_task_started: ["task", "max_steps"],
 computer_task_step: ["step", "action", "result", "reason"],
 computer_task_stopped: ["reason", "steps"],
 computer_emergency_stop: ["reason", "session_id"],
+// Mika 想法批第 1 批：手机操作进证据链——读屏（App、元素数、打码种类，
+// 不含屏幕文字原文）、交接请求（原因、App）、守卫拒绝（动作、App、原因）。
+phone_screen_read: ["app", "elements", "redacted"],
+phone_handover_requested: ["reason", "app"],
+phone_guard_refused: ["action", "app", "reason"],
 session_shared: ["session", "from", "kind", "items"],
 session_recording_consented: ["session", "by", "consented"],
 // 缺口 40：通话账本进证据链——通话纪要只含数字与 id（时长、字节、帧数、
