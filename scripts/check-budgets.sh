@@ -16,6 +16,9 @@ MAX_HELP_MS=2000
 
 WORK="$(mktemp -d)"
 BIN="$WORK/nyra"
+# 先初始化：编译提前失败时 trap 里 kill "$GW_PID" 在 set -u 下会报
+# unbound variable（Node CI run 48076880250 的 budgets 作业次要报错）。
+GW_PID=""
 trap 'rm -rf "$WORK"; kill "$GW_PID" 2>/dev/null || true' EXIT
 
 echo "== 编译 =="
