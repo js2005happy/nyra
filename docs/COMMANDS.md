@@ -24,12 +24,13 @@
 | `nyra --voice <音频路径> ["任务"] [--yes]` | 语音指挥：先转文字再当任务跑（本地 whisper 优先、云端兜底；转写文字默认先审后发，`--yes` 明确跳过审阅，JSON 模式下没给 `--yes` 直接拒绝；详见 docs/voice.md） |
 | `nyra "任务" --speak` | 任务跑完后把结果读出来（默认关；只读结果前 500 字） |
 | `nyra restore [检查点]` | 从影子快照恢复文件与会话 |
+| `nyra runs <list\|show <运行 id>>` | 运行步骤回放：每步用了什么工具、成败、耗时（只读，详见 `docs/mode.md`） |
 
 ## 成本与用量
 
 | 命令 | 作用 |
 |---|---|
-| `nyra cost --show` | 定价、单次上限与本月已花（月度上限已移除） |
+| `nyra cost --show` | 定价、单次上限与本月已花（月度上限已移除；含近 7 天每日与按模型拆分） |
 | `nyra cost --estimate "<任务>"` | 成本预估（含回忆感知的下调） |
 | `nyra savings [任务]` | 省钱机制汇总 + 辅助模型实测节省 + 逐模型明细 |
 | `nyra stats [--heatmap]` | 本月用量与每日热力图 |
@@ -40,6 +41,7 @@
 | 命令 | 作用 |
 |---|---|
 | `nyra config export / import` | 设置导出与导入（默认剔除密钥；越权字段需 `--allow-dangerous`） |
+| `nyra mode <status\|ask\|autonomous>` | 具名模式开关：ask（默认）/ autonomous（显式 opt-in；花钱/对外发/删改仍先问，详见 `docs/mode.md`） |
 | `nyra config explain [能力]` | 这个能力由哪个键控制、现在生效吗 |
 | `nyra features` | 功能开关列表（CLI > config > 默认） |
 | `nyra tools` | 工具集体检：每轮 schema 成本与裁剪建议 |
