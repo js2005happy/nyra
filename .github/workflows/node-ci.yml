@@ -90,5 +90,11 @@ jobs:
         with:
           bun-version: '1.4.4'
 
+      # 必须先装依赖：编译要解析 livekit 包（src/livekitVoice.ts 的动态
+      # import）；没有这一步 bun build 报 Could not resolve livekit，
+      # 根本没进预算测量（Node CI run 48076880250 的 budgets 作业）。
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
       - name: Check startup and memory budgets
         run: bash scripts/check-budgets.sh
