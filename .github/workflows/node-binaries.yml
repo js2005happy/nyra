@@ -1,9 +1,12 @@
-# Node 单文件可执行：构建 5 个平台产物 + 跨平台冒烟验证。
+# Node 单文件可执行：构建 4 个平台产物 + 跨平台冒烟验证。
 #
 # 触发：v* 标签（发 Release）、改到 Node 源码/构建脚本的 PR、手动。
-# 流程：ubuntu-latest 上用 Bun 一次编出 5 个产物（Bun --compile 交叉编译，
+# 流程：ubuntu-latest 上用 Bun 一次编出 4 个产物（Bun --compile 交叉编译，
 # 第 0 阶段已验证格式）；随后 windows-latest 与 macos-latest 各下一个
 # 对应产物跑 --version / --example 冒烟（真机运行验证，不是只看格式）。
+# 注意：Intel Mac（macos-x64）已停建——onnxruntime-node 不提供
+# darwin/x64 原生绑定，带语音栈编不出来；只剩 linux-x64、linux-arm64、
+# windows-x64、macos-arm64 四个产物。
 # Release 只在打 v* 标签时创建，二进制挂为 Release 附件，不进 git。
 # 代码签名是条件式的（见 docs/SIGNING.md）：WINDOWS_CERTIFICATE 秘密
 # 存在时，构建后用 osslsigncode 给 nyra-windows-x64.exe 做 Authenticode
