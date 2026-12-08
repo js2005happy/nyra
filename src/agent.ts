@@ -20,10 +20,12 @@ import { CREATOR_SKILL_NAME, CREATOR_SKILL_TEXT } from "./creator.ts";
 import {
   TOOL_SCHEMAS, POPPY_TOOL_SCHEMA, POPPY_PERMISSION_SCHEMA, POPPY_IDENTITY_SCHEMA, TOOL_DEPENDENCIES,
   newToolContext, executeTool, executeToolIdempotent, resumeWriteAlreadyDone, ToolError, checkApproval,
+  classifierFromConfig,
   READONLY_TOOLS,
   type ToolContext, type DelegateOptions, type ApproveResult,
 } from "./tools.ts";
 import { TrifectaTracker } from "./lethalTrifecta.ts";
+import { GrantKeyStore, TaintTracker } from "./sentinel.ts";
 import { RepeatGuard } from "./repeatGuard.ts";
 import { SessionRules } from "./approvalRules.ts";
 import { loadSkills, canonicalSkillDirs, matchSkillsByPaths, parseSkillText, renderSkill, skillIndex, skillRenderOptionsFor, retrieveSkillsForTask, type Skill } from "./skills.ts";
@@ -896,6 +898,13 @@ export class Agent {
     // 十年清单第 5 项：致命三元组——本 Agent 本轮三条腿的行使记录，挂进
     // ToolContext（tracker 活在 ctx 里，每轮开始前 runLoopInner 里 reset）。
     const trifectaTracker = new TrifectaTracker((kind, data) => this.emit(kind, data));
+    // 第 3 批 Sentinel：污点追踪（本轮读过隐私数据即染色）与 grant key
+    // （一次审批绑定一个工具 + 一个目标），与三元组同款挂进 ToolContext，
+    // 每轮开始前 runLoopInner 里 reset（grant key 是跨轮的，不 reset）。
+    const taintTracker = new TaintTracker();
+    const sentinelGrantStore = new GrantKeyStore();
+    // 第 3 批：自动分类器——按 config.json 的 classifier_tier 建规则版；
+    // 未配 / off 时为 null，行为与以前一致。
     this.ctx = newToolContext({
       workdir: this.workdir,
       mode: this.mode,
@@ -928,6 +937,10 @@ export class Agent {
         : { integrity: "verified", confidentiality: "internal", principal: "owner", reason: "机主任务" },
       // 十年清单第 5 项：致命三元组行使记录（见上面 trifectaTracker）。
       trifectaTracker,
+      // 第 3 批 Sentinel：污点追踪、grant key、自动分类器（见上面）。
+      taintTracker,
+      sentinelGrantStore,
+      autoClassifier: classifierFromConfig(this.home),
       sessionId: this.sessionId,
       skillsDir: join(this.home, "skills"),
       // 调研报告第 2 项：技能渐进披露——read_skill 按需读全文时用 Agent 当前
@@ -2140,8 +2153,10 @@ export class Agent {
 
   private async runLoopInner(task: string, resume: boolean): Promise<string> {
     // 十年清单第 5 项：新一轮任务开始，三元组行使记录清零（上一轮的三条腿
-    // 不带到这一轮）。
+    // 不带到这一轮）。第 3 批 Sentinel：污点同款清零（上一轮读过的隐私
+    // 数据不带到这一轮）；grant key 不清零（它是跨轮的审批绑定）。
     this.ctx.trifectaTracker?.reset();
+    this.ctx.taintTracker?.reset();
     if (!resume && this.voiceInputs.length > 0) {
       // 缺口 15：首轮带语音——先转写（本地 whisper 优先、云端兜底；失败直接
       // 报错，不静默降级），转写文本当任务文本；转写只记元数据与文本指纹进证据链。

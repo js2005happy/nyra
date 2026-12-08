@@ -1,0 +1,407 @@
+// src/hub.ts — 跨设备 Hub v1（nanoMuse 第 1 件 + Mika P13/P8/P9/P14）。
+//
+// Hub 是一台设备的中继，不是一台服务器：每台设备只跟中继保持一条出站
+// 连接，中继只负责把帧路由到对端，不看任务内容。本批只做核心侧的
+// 数据结构与本地账本——设备注册、task 信封、审批回原设备、@设备名指派、
+// Remote control 开关、设备租约、回起始 App、定时任务回原会话的回执。
+// 真正的跨设备传输（WebSocket 中继）不在本批，任务先记进本地账本，
+// 等传输层接通后再发；CLI 里的 `nyra hub task` 会明说这一点。
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+
+// ---------------------------------------------------------------- 设备注册
+
+export type HubDeviceKind = "phone" | "computer" | "browser" | "other";
+
+export interface HubDevice {
+  id: string;
+  /** 人看的名字，如“家里电脑”“我的 vivo”。@设备名 指派按名字匹配。 */
+  name: string;
+  kind: HubDeviceKind;
+  online: boolean;
+  /** 能力，如 ["screen", "notify", "approve"]；设备自己上报。 */
+  capabilities: string[];
+  /**
+   * Remote control 开关：关了的设备只回 `info`（查状态、读已有的东西），
+   * 不执行任何动作（nanoMuse Remote control）。
+   */
+  remoteControl: boolean;
+  lastSeen: string | null;
+  registeredAt: string;
+}
+
+const HUB_DEVICES_FILE = "hub-devices.json";
+const HUB_TASKS_FILE = "hub-tasks.jsonl";
+const HUB_APPROVALS_FILE = "hub-approvals.jsonl";
+const HUB_LEASES_FILE = "hub-leases.json";
+
+/** Hub 任务上限：15 分钟（nanoMuse task 的 15 分钟上限）。 */
+export const HUB_TASK_TIMEOUT_MS = 15 * 60 * 1000;
+/** 审批卡等待上限：115 秒（Poki 审批卡等待）。 */
+export const APPROVAL_CARD_WAIT_MS = 115 * 1000;
+/** 中继请求超时：180 秒（Poki relay request timeout）。 */
+export const HUB_REQUEST_TIMEOUT_MS = 180 * 1000;
+/** 设备租约上限：15 分钟，与任务上限一致。 */
+export const HUB_LEASE_TTL_MS = 15 * 60 * 1000;
+
+function hubDir(home: string): string {
+  return join(home, ".nyra");
+}
+
+function ensureHubDir(home: string): void {
+  mkdirSync(hubDir(home), { recursive: true, mode: 0o700 });
+}
+
+function readJsonFile<T>(path: string, fallback: T): T {
+  try {
+    if (!existsSync(path)) return fallback;
+    return JSON.parse(readFileSync(path, "utf-8")) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonFile0600(path: string, value: unknown): void {
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+function appendJsonl0600(path: string, value: unknown): void {
+  try {
+    appendFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
+  } catch {
+    writeFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
+  }
+}
+
+export function readHubDevices(home: string): HubDevice[] {
+  return readJsonFile<HubDevice[]>(join(hubDir(home), HUB_DEVICES_FILE), []);
+}
+
+export function writeHubDevices(home: string, devices: HubDevice[]): void {
+  ensureHubDir(home);
+  writeJsonFile0600(join(hubDir(home), HUB_DEVICES_FILE), devices);
+}
+
+/** 注册一台设备；同名设备只更新，不重复建（名字是 @设备名 指派的键）。 */
+export function registerHubDevice(home: string, input: {
+  name: string;
+  kind?: HubDeviceKind;
+  capabilities?: string[];
+  remoteControl?: boolean;
+}): HubDevice {
+  const name = input.name.trim();
+  if (!name) throw new Error("设备名不能为空");
+  const devices = readHubDevices(home);
+  const now = new Date().toISOString();
+  const existing = devices.find((d) => d.name === name);
+  if (existing) {
+    existing.kind = input.kind ?? existing.kind;
+    existing.capabilities = input.capabilities ?? existing.capabilities;
+    if (input.remoteControl !== undefined) existing.remoteControl = input.remoteControl;
+    existing.lastSeen = now;
+    writeHubDevices(home, devices);
+    return existing;
+  }
+  const device: HubDevice = {
+    id: randomUUID(),
+    name,
+    kind: input.kind ?? "other",
+    online: false,
+    capabilities: input.capabilities ?? [],
+    remoteControl: input.remoteControl ?? true,
+    lastSeen: now,
+    registeredAt: now,
+  };
+  devices.push(device);
+  writeHubDevices(home, devices);
+  return device;
+}
+
+export function findHubDeviceByName(home: string, name: string): HubDevice | null {
+  return readHubDevices(home).find((d) => d.name === name.trim()) ?? null;
+}
+
+export function setDeviceRemoteControl(home: string, deviceId: string, on: boolean): HubDevice | null {
+  const devices = readHubDevices(home);
+  const d = devices.find((x) => x.id === deviceId);
+  if (!d) return null;
+  d.remoteControl = on;
+  writeHubDevices(home, devices);
+  return d;
+}
+
+export function markDeviceSeen(home: string, deviceId: string): HubDevice | null {
+  const devices = readHubDevices(home);
+  const d = devices.find((x) => x.id === deviceId);
+  if (!d) return null;
+  d.online = true;
+  d.lastSeen = new Date().toISOString();
+  writeHubDevices(home, devices);
+  return d;
+}
+
+/** Remote control 关了的设备：只回 `info`，不执行动作。 */
+export function deviceInfoOnly(device: HubDevice): boolean {
+  return !device.remoteControl;
+}
+
+// ---------------------------------------------------------------- @设备名 指派
+
+/** 从文本开头或任意位置解析 `@设备名`；返回设备名（不含 @），没有返回 null。 */
+export function parseDeviceMention(text: string): string | null {
+  const m = /@([^\s@]+)/.exec(text || "");
+  return m ? m[1] : null;
+}
+
+/** 按 @设备名 找目标设备；找不到返回 null（不猜、不默认发给别人）。 */
+export function resolveMentionedDevice(home: string, text: string): HubDevice | null {
+  const name = parseDeviceMention(text);
+  if (!name) return null;
+  return findHubDeviceByName(home, name);
+}
+
+// ---------------------------------------------------------------- task 信封
+
+export type HubTaskStatus = "queued" | "running" | "done" | "failed" | "timeout" | "stopped" | "busy";
+
+export interface HubTask {
+  taskId: string;
+  /** 任务属于哪个会话（nanoMuse task 的 conversation）。 */
+  conversationId: string;
+  /** 回合 id；幂等键的一部分。 */
+  turnId: string;
+  /** 目标设备 id。 */
+  targetDevice: string;
+  /** 任务内容（纯文本，不带凭证）。 */
+  text: string;
+  /** 任务开始时设备所在的 App；做完回起始 App 用（P14）。 */
+  startApp: string | null;
+  createdAt: string;
+  /** 创建时间 + 15 分钟；过了就 timeout（nanoMuse task 的 15 分钟上限）。 */
+  deadlineAt: string;
+  status: HubTaskStatus;
+  resultSummary: string | null;
+  /** 做完后设备该回到的 App（= startApp）。 */
+  returnTo: string | null;
+}
+
+export function readHubTasks(home: string): HubTask[] {
+  const path = join(hubDir(home), HUB_TASKS_FILE);
+  if (!existsSync(path)) return [];
+  // 账本是 append-only：同一 taskId 有多条记录时，后一条覆盖前一条，
+  // 读出来的是每条任务的最新状态。
+  const latest = new Map<string, HubTask>();
+  for (const line of readFileSync(path, "utf-8").split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const task = JSON.parse(t) as HubTask;
+      latest.set(task.taskId, task);
+    } catch {
+      continue;
+    }
+  }
+  return [...latest.values()];
+}
+
+function appendHubTask(home: string, task: HubTask): void {
+  ensureHubDir(home);
+  appendJsonl0600(join(hubDir(home), HUB_TASKS_FILE), task);
+}
+
+/**
+ * 建一个 hub 任务。幂等：同一个 turn_id + 同一个目标设备，第二次调用
+ * 返回第一次建的那条，不重复派发（nanoMuse task 的 idempotency）。
+ */
+export function createHubTask(home: string, input: {
+  conversationId: string;
+  turnId: string;
+  targetDevice: string;
+  text: string;
+  startApp?: string | null;
+  now?: number;
+}): HubTask {
+  const now = input.now ?? Date.now();
+  const existing = readHubTasks(home).find(
+    (t) => t.turnId === input.turnId && t.targetDevice === input.targetDevice,
+  );
+  if (existing) return existing;
+  const task: HubTask = {
+    taskId: randomUUID(),
+    conversationId: input.conversationId,
+    turnId: input.turnId,
+    targetDevice: input.targetDevice,
+    text: input.text,
+    startApp: input.startApp ?? null,
+    createdAt: new Date(now).toISOString(),
+    deadlineAt: new Date(now + HUB_TASK_TIMEOUT_MS).toISOString(),
+    status: "queued",
+    resultSummary: null,
+    returnTo: null,
+  };
+  appendHubTask(home, task);
+  return task;
+}
+
+/** 任务是否已过 15 分钟上限。 */
+export function isHubTaskExpired(task: HubTask, now = Date.now()): boolean {
+  return now > new Date(task.deadlineAt).getTime();
+}
+
+/** 目标设备是否正忙（已有一条 queued/running 的任务）：忙就报 busy，不排队抢。 */
+export function isDeviceBusy(home: string, deviceId: string): boolean {
+  return readHubTasks(home).some(
+    (t) => t.targetDevice === deviceId && (t.status === "queued" || t.status === "running"),
+  );
+}
+
+export function updateHubTask(home: string, taskId: string, patch: Partial<HubTask>): HubTask | null {
+  const tasks = readHubTasks(home);
+  const t = tasks.find((x) => x.taskId === taskId);
+  if (!t) return null;
+  Object.assign(t, patch);
+  // 账本是 append-only：更新写一条新记录，读时后一条覆盖前一条。
+  appendHubTask(home, t);
+  return t;
+}
+
+/** 任务做完：状态置 done，return_to = 开始时的 App（设备做完回起始 App）。 */
+export function finishHubTask(home: string, taskId: string, resultSummary: string, now = Date.now()): HubTask | null {
+  const task = readHubTasks(home).find((t) => t.taskId === taskId);
+  if (!task) return null;
+  return updateHubTask(home, taskId, {
+    status: isHubTaskExpired(task, now) ? "timeout" : "done",
+    resultSummary,
+    returnTo: task.startApp,
+  });
+}
+
+export function stopHubTask(home: string, taskId: string, reason?: string): HubTask | null {
+  return updateHubTask(home, taskId, {
+    status: "stopped",
+    resultSummary: reason ?? "用户叫停",
+  });
+}
+
+// ---------------------------------------------------------------- 审批回原设备
+
+export type HubApprovalStatus = "pending" | "approved" | "denied";
+
+export interface HubApproval {
+  approvalId: string;
+  taskId: string;
+  conversationId: string;
+  /** 提问的那台设备——决定要回到这台设备上（nanoMuse 审批回原设备）。 */
+  originDevice: string;
+  tool: string;
+  summary: string;
+  target: string | null;
+  status: HubApprovalStatus;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+export function readHubApprovals(home: string): HubApproval[] {
+  const path = join(hubDir(home), HUB_APPROVALS_FILE);
+  if (!existsSync(path)) return [];
+  // 账本是 append-only：同一 approvalId 有多条记录时，后一条覆盖前一条。
+  const latest = new Map<string, HubApproval>();
+  for (const line of readFileSync(path, "utf-8").split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const approval = JSON.parse(t) as HubApproval;
+      latest.set(approval.approvalId, approval);
+    } catch {
+      continue;
+    }
+  }
+  return [...latest.values()];
+}
+
+/** 在一台设备上发起审批：记录提问设备，决定要回到这台设备。 */
+export function requestHubApproval(home: string, input: {
+  taskId: string;
+  conversationId: string;
+  originDevice: string;
+  tool: string;
+  summary: string;
+  target?: string | null;
+}): HubApproval {
+  const approval: HubApproval = {
+    approvalId: randomUUID(),
+    taskId: input.taskId,
+    conversationId: input.conversationId,
+    originDevice: input.originDevice,
+    tool: input.tool,
+    summary: input.summary,
+    target: input.target ?? null,
+    status: "pending",
+    createdAt: new Date().toISOString(),
+    decidedAt: null,
+  };
+  ensureHubDir(home);
+  appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), approval);
+  return approval;
+}
+
+/** 决定审批；决定后原设备可读到结果（readHubApprovals 按 approvalId 取最新）。 */
+export function decideHubApproval(home: string, approvalId: string, approved: boolean): HubApproval | null {
+  const approvals = readHubApprovals(home);
+  const a = approvals.find((x) => x.approvalId === approvalId);
+  if (!a || a.status !== "pending") return null;
+  const updated: HubApproval = { ...a, status: approved ? "approved" : "denied", decidedAt: new Date().toISOString() };
+  appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), updated);
+  return updated;
+}
+
+export function pendingHubApprovals(home: string): HubApproval[] {
+  return readHubApprovals(home).filter((a) => a.status === "pending");
+}
+
+// ---------------------------------------------------------------- 设备租约
+
+export interface HubLease {
+  deviceId: string;
+  sessionId: string;
+  since: string;
+  expiresAt: string;
+}
+
+export function readHubLeases(home: string): HubLease[] {
+  return readJsonFile<HubLease[]>(join(hubDir(home), HUB_LEASES_FILE), []);
+}
+
+/**
+ * 拿一台设备的租约：一个设备同时只租给一个会话（Poki 设备租约）。
+ * 已有未过期的租约且不是同一个会话 → 拿不到（返回 null）；过期租约自动释放。
+ */
+export function acquireHubLease(home: string, deviceId: string, sessionId: string, now = Date.now()): HubLease | null {
+  const leases = readHubLeases(home).filter((l) => new Date(l.expiresAt).getTime() > now);
+  const existing = leases.find((l) => l.deviceId === deviceId);
+  if (existing) {
+    if (existing.sessionId === sessionId) return existing;
+    return null;
+  }
+  const lease: HubLease = {
+    deviceId,
+    sessionId,
+    since: new Date(now).toISOString(),
+    expiresAt: new Date(now + HUB_LEASE_TTL_MS).toISOString(),
+  };
+  leases.push(lease);
+  ensureHubDir(home);
+  writeJsonFile0600(join(hubDir(home), HUB_LEASES_FILE), leases);
+  return lease;
+}
+
+export function releaseHubLease(home: string, deviceId: string, sessionId: string): boolean {
+  const leases = readHubLeases(home);
+  const kept = leases.filter((l) => !(l.deviceId === deviceId && l.sessionId === sessionId));
+  if (kept.length === leases.length) return false;
+  writeJsonFile0600(join(hubDir(home), HUB_LEASES_FILE), kept);
+  return true;
+}

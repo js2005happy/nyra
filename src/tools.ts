@@ -23,6 +23,8 @@ import { createShopifyClient, formatShopifyProducts, formatShopifyOrders, format
 import { createSlackClient, SlackError, formatSlackChannels, formatSlackMessages, type SlackApiClient } from "./connectors/slack.ts";
 import { frameUntrusted, sanitizeUntrustedText, wrapUntrusted } from "./untrusted.ts";
 import { isExternalCommsTool, TrifectaTracker, trifectaGuardEnabled } from "./lethalTrifecta.ts";
+import { GrantKeyStore, TaintTracker, canUseGrantKey, taintCheck } from "./sentinel.ts";
+import { createRuleClassifier, type AutoClassifier, type ClassifierTier } from "./approval.ts";
 // Mika 想法批第 1 批：具名模式常问集（mode.ts 是叶模块，只引 node 内置，不成环）。
 import { isAlwaysAskTool } from "./mode.ts";
 import { CheckpointStore, CheckpointError } from "./checkpoints.ts";
@@ -172,6 +174,41 @@ export function rememberApprovalRule(ctx: ToolContext, tool: string, command: st
   }
   if (!ctx.sessionRules) ctx.sessionRules = new SessionRules();
   return ctx.sessionRules.add(suggestion);
+}
+
+/**
+ * 第 3 批 Sentinel：给一个工具 + 一个目标记一条 grant key（一次审批绑定
+ * 一个工具 + 一个目标，带作用域）。调用方只在用户明确授权后调用；
+ * 敏感工具（ALWAYS_ASK_TOOLS）永远不记；目标为空不记。
+ * 返回记下的 grant，没有 grant store 时返回 null。
+ */
+export function grantToolTarget(
+  ctx: ToolContext,
+  tool: string,
+  target: string,
+  scope: import("./sentinel.ts").GrantScope,
+): import("./sentinel.ts").GrantKey | null {
+  if (!ctx.sentinelGrantStore) return null;
+  if (!canUseGrantKey(tool)) return null;
+  const t = (target || "").trim();
+  if (!t) return null;
+  return ctx.sentinelGrantStore.grant(tool, t, scope);
+}
+
+/** 第 3 批：按 config.json 的 classifier_tier 建规则版自动分类器；档位 off/未配返回 null。 */
+export function classifierFromConfig(home: string | null): { tier: ClassifierTier; decide: AutoClassifier } | null {
+  if (!home) return null;
+  try {
+    const path = join(home, "config.json");
+    if (!existsSync(path)) return null;
+    const cfg = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
+    const tier = cfg.classifier_tier;
+    if (typeof tier !== "string" || !(["permissive", "balanced", "strict", "ask-all"] as string[]).includes(tier)) return null;
+    const t = tier as ClassifierTier;
+    return { tier: t, decide: createRuleClassifier(t) };
+  } catch {
+    return null;
+  }
 }
 
 /** S4：委派选项——子 Agent 的隔离方式、工具白名单与模型。 */
@@ -467,6 +504,24 @@ export interface ToolContext {
    * 工具、老调用方的行为不变）。checkApproval 按它强制审批＋默认只读。
    */
   trifectaTracker?: TrifectaTracker | null;
+  /**
+   * 第 3 批 Sentinel 加固（nanoMuse 第 8 件）：
+   * - taintTracker：本轮读过隐私数据即染色；染色后对非白名单主机的对外
+   *   发送一律先问（自动模式也不例外），与致命三元组是两条独立的护栏。
+   * - sentinelGrantStore：grant key（一次审批只绑定一个工具 + 一个目标），
+   *   敏感工具不用，警告一出现就失效。
+   * - sentinelAllowlist：污点豁免白名单（默认 DEFAULT_TAINT_ALLOWLIST）。
+   * - sentinelWarned：本次调用已出过警告（judge/启发式升级之外）——
+   *   警告永不豁免，grant key 与分类器当次失效。
+   * - autoClassifier：自动分类器（档位 + 决策函数），默认关；规则版由
+   *   createRuleClassifier 建，模型版由调用方注入 decide。
+   * 都不设时行为与以前一致。
+   */
+  taintTracker?: TaintTracker | null;
+  sentinelGrantStore?: GrantKeyStore | null;
+  sentinelAllowlist?: string[] | null;
+  sentinelWarned?: boolean;
+  autoClassifier?: { tier: ClassifierTier; decide: AutoClassifier } | null;
   /** 第 2 批 G-P1-10：对方的身份名（提议账本里记谁发的；MCP 派发默认
    * mcp-peer，session 委派由调用方传真实好友名）。 */
   peerName?: string;
@@ -1178,6 +1233,21 @@ export async function checkApproval(
   if (isExternalCommsTool(toolName)) ctx.trifectaTracker?.noteExternalAttempt(toolName);
   const trifectaForceAsk =
     trifectaGuardEnabled() && (ctx.trifectaTracker?.isComplete() ?? false);
+  // 第 3 批 Sentinel：污点追踪——本轮读过隐私数据后，对非白名单主机的
+  // 对外发送一律先问，自动模式也不例外。目标取命令 / 文件目标 / 工作目录；
+  // 没挂 taintTracker 时不生效（网关直调工具、老调用方的行为不变）。
+  const taintResult = ctx.taintTracker
+    ? taintCheck({
+        tool: toolName,
+        targetText: opts?.command ?? opts?.fileTarget ?? opts?.cwd ?? "",
+        tracker: ctx.taintTracker,
+        allowlist: ctx.sentinelAllowlist ?? undefined,
+      })
+    : { blocked: false, host: null as string | null, reason: "" };
+  const taintForceAsk = taintResult.blocked;
+  if (taintForceAsk) {
+    try { ctx.onEvent?.("sentinel_taint_blocked", { tool: toolName, host: taintResult.host ?? "" }); } catch { /* 记账失败不破坏审批 */ }
+  }
   // G-P2-4：纵深防御——写工具配了 never_require 也直接拒绝（resolveApprovalMode
   // 本就只对只读工具返回 never_require，这里是第二道门，防配置被绕过）。
   if (ctx.approvalMode?.(toolName) === "never_require") {
@@ -1335,7 +1405,9 @@ export async function checkApproval(
     ? `[致命三元组：本轮既接触了隐私数据、又收到了不可信内容，还能对外通信——本次写操作须人工确认]`
     : escalated
       ? `[${escalationLabel}：风险 ${escalated.riskScore} 分，${escalated.reason}——本次须人工确认]`
-      : null;
+      : taintForceAsk
+        ? `[污点追踪：${taintResult.reason}——本次须人工确认]`
+        : null;
 
   // O1：CEL 风格策略网关——在权限规则之前拦：deny 直接拒绝（命中记事件
   // 与审计），ask 强制走人工审批链（不走 allow 快路与幂等短路），allow 与
@@ -1405,7 +1477,7 @@ export async function checkApproval(
         ? isProtectedWritePath(relative(resolve(ctx.workdir), resolve(String(opts.fileTarget))))
         : isProtectedWriteTarget(ctx.workdir, String(opts.fileTarget))
       : false;
-  if (preApproved && !escalated && !policyForceAsk && !trifectaForceAsk && !protectedFileTarget) {
+  if (preApproved && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) {
     // 规则显式 allow：跳过弹窗，但仍然记录一次审批事件，便于审计。
     observeApproval(ctx, toolName, true);
     return;
@@ -1417,7 +1489,7 @@ export async function checkApproval(
   // 只读拒绝与权限规则 deny 之后：重试仍受这两条硬控制约束，跳过的只是
   // 人工弹窗 / approveFn 这一层。judge 转人工时不走这条短路：首次调用被转
   // 人工还没批过，重试不能当成“已批”直接执行。
-  if (ctx.idempotentRetry === true && !escalated && !policyForceAsk && !trifectaForceAsk) return;
+  if (ctx.idempotentRetry === true && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk) return;
 
   // Pi Bot 借鉴第 1 条：纯脚本 + 摘要预授权快路径——只在例行上下文里
   // 生效（ctx.routineId 已设，工作流步骤）；聊天/单次运行不设 routineId，
@@ -1426,7 +1498,7 @@ export async function checkApproval(
   // 变了则直接拒绝（fail-closed：非交互例行里没人可问，停下比悄悄跑
   // 改过的脚本安全）。判定结果走 ctx.onEvent 进证据链（script_pure /
   // script_preauth_used），预授权的使用与拒绝另记脚本审计。
-  if (toolName === "shell" && opts?.command !== undefined && ctx.routineId && !escalated && !policyForceAsk && !trifectaForceAsk) {
+  if (toolName === "shell" && opts?.command !== undefined && ctx.routineId && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk) {
     const fast = checkScriptFastPath({
       home: ctx.home ?? null,
       routineId: ctx.routineId,
@@ -1442,6 +1514,46 @@ export async function checkApproval(
   }
 
   if (ctx.mode === "auto" || ctx.mode === "creator") {
+    // 第 3 批 Sentinel：grant key 与自动分类器放在分支最前面——它们是
+    // “事先批过”的放行，硬护栏（红线/Soul/信任阶梯/团队/judge/策略/
+    // 三元组/污点）之后、人工弹窗之前；非交互下也能用（事先批过就不用
+    // 再找人）。敏感工具永远不用 grant key；警告一出现两者都失效。
+    const grantTarget = opts?.command ?? opts?.fileTarget ?? opts?.cwd ?? "";
+    if (
+      ctx.sentinelGrantStore && grantTarget && canUseGrantKey(toolName)
+      && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk
+      && !protectedFileTarget && !ctx.sentinelWarned
+    ) {
+      const used = ctx.sentinelGrantStore.consume(toolName, grantTarget);
+      if (used) {
+        observeApproval(ctx, toolName, true);
+        try { ctx.onEvent?.("sentinel_grant_used", { tool: toolName, target: grantTarget.slice(0, 200), scope: used.scope }); } catch { /* ignore */ }
+        return;
+      }
+    }
+    // 第 3 批：自动分类器——档位内可批的放行（默认关；敏感工具与保护路径
+    // 批不了）。"allow" 放行、"deny" 拒绝、"ask" 落回下面的人工审批链。
+    if (
+      ctx.autoClassifier && ctx.autoClassifier.tier !== "off"
+      && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk
+      && !protectedFileTarget && !ctx.sentinelWarned
+    ) {
+      const classifierDecision = await ctx.autoClassifier.decide({
+        tool: toolName,
+        summary,
+        target: grantTarget,
+        protectedTarget: protectedFileTarget,
+      });
+      try { ctx.onEvent?.("classifier_decided", { tool: toolName, tier: ctx.autoClassifier.tier, decision: classifierDecision }); } catch { /* ignore */ }
+      if (classifierDecision === "allow") {
+        observeApproval(ctx, toolName, true);
+        return;
+      }
+      if (classifierDecision === "deny") {
+        observeApproval(ctx, toolName, false);
+        throw new ToolError(`自动分类器（${ctx.autoClassifier.tier}）拒绝了 ${toolName}`);
+      }
+    }
     if (!ctx.interactive) {
       // 第 2 批 G-P1-9：委派审批回调——子 agent 非交互下要审批时先问父级；
       // 父级批了放行（不记“始终允许”——回调每次都要问），拒了按拒绝处理；
@@ -1455,7 +1567,7 @@ export async function checkApproval(
     // 已记下的“允许并不再询问”规则：匹配时会重新做简单命令检查，
     // `; && | $() 反引号 换行` 一律匹配不上（见 approvalRules.prefixMatches）。
     const ruleHit = findApprovalRule(ctx, toolName, opts?.command);
-    if (ruleHit && !escalated && !policyForceAsk && !trifectaForceAsk && !protectedFileTarget) {
+    if (ruleHit && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) {
       observeApproval(ctx, toolName, true);
       try { ctx.onEvent?.("approval_rule_applied", { tool: toolName, rule: ruleHit.label, scope: ruleHit.scope, id: ruleHit.id }); } catch { /* ignore */ }
       return;
@@ -1474,7 +1586,7 @@ export async function checkApproval(
 
     if (ctx.approveFn) {
       const grant = fileScope ?? shellScope;
-      if (grant !== null && ctx.approveFnGrants?.has(grant) && !escalated && !policyForceAsk && !trifectaForceAsk && !protectedFileTarget) return;
+      if (grant !== null && ctx.approveFnGrants?.has(grant) && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) return;
       observeApproval(ctx, toolName, null);
       // 第 3 阶段 smart approvals 需要命令原文做静态规则与评审：
       // 把 opts 原样透传给 approveFn（旧调用方忽略第 3 个参数）。
@@ -1486,15 +1598,24 @@ export async function checkApproval(
         observeApproval(ctx, toolName, Boolean(approved.approved));
         if (!approved.approved) throw new ToolError(rejectionMessage(approved.feedback));
         if (approved.scope && !protectedFileTarget) rememberApprovalRule(ctx, toolName, opts?.command, approved.scope);
+        // 第 3 批 Sentinel：用户批了“始终允许”时，顺手记一条 grant key——
+        // 一次审批绑定一个工具 + 一个目标（敏感工具不记；目标为空不记）。
+        // grant key 是 Sentinel 层的绑定记录，可独立吊销；RuleStore 的
+        // “始终允许”规则仍按原样记，两条记录互不替代。
+        if (approved.scope && !protectedFileTarget && ctx.sentinelGrantStore && grantTarget && canUseGrantKey(toolName)) {
+          try {
+            ctx.sentinelGrantStore.grant(toolName, grantTarget, approved.scope === "project" ? "always" : "session");
+          } catch { /* 记账失败不破坏审批 */ }
+        }
         return;
       }
       observeApproval(ctx, toolName, Boolean(approved));
       if (!approved) throw new ToolError("用户拒绝执行");
-      if (approved === APPROVE_ALWAYS && grant !== null && !trifectaForceAsk && !protectedFileTarget) ctx.approveFnGrants?.add(grant);
+      if (approved === APPROVE_ALWAYS && grant !== null && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) ctx.approveFnGrants?.add(grant);
       return;
     }
-    if (fileScope !== null && ctx.approvedFileTools?.has(fileScope) && !escalated && !policyForceAsk && !trifectaForceAsk && !protectedFileTarget) return;
-    if (shellScope !== null && ctx.approvedShellCommands?.has(shellScope) && !escalated && !policyForceAsk && !trifectaForceAsk) return;
+    if (fileScope !== null && ctx.approvedFileTools?.has(fileScope) && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) return;
+    if (shellScope !== null && ctx.approvedShellCommands?.has(shellScope) && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk) return;
 
     console.log(approvalSummary);
     observeApproval(ctx, toolName, null);
@@ -1519,8 +1640,8 @@ export async function checkApproval(
     if (choice === "yes") return;
     if (choice === "always" && !protectedFileTarget) {
       // 十年清单第 5 项：三项齐全时逼出来的“始终允许”不记账——这次执行，
-      // 下次再问（否则一张卡就把本轮的强制审批全放掉了）。
-      if (!trifectaForceAsk) {
+      // 下次再问（否则一张卡就把本轮的强制审批全放掉了）。污点拦截时同款处理。
+      if (!trifectaForceAsk && !taintForceAsk) {
         if (fileScope !== null) { ctx.approvedFileTools?.add(fileScope); return; }
         if (shellScope !== null && suggestion !== null) { rememberApprovalRule(ctx, toolName, opts?.command, "session"); return; }
         if (shellScope !== null) { ctx.approvedShellCommands?.add(shellScope); return; }
@@ -1542,6 +1663,38 @@ export async function checkApproval(
     if (escalated) {
       throw new ToolError(`${escalationLabel}认为 ${toolName} 风险 ${escalated.riskScore} 分须人工确认，full 模式下无人可问，拒绝执行`);
     }
+  }
+  // 第 3 批 Sentinel：污点追踪——full 模式下非敏感工具本来直接放行，
+  // 但本轮已染色且目标不在白名单时，仍须先问；无人可问就拒绝（与致命
+  // 三元组在 full 下无人可问的处理一致）。先问父级回调，再问 approveFn，
+  // 再问终端，都没有就拒绝。
+  if (taintForceAsk) {
+    const taintSummary = `${summary}\n[污点追踪：${taintResult.reason}]`;
+    if (await consultDelegateCallback(ctx, toolName, taintSummary)) return;
+    if (ctx.approveFn) {
+      observeApproval(ctx, toolName, null);
+      const approved = await ctx.approveFn(toolName, taintSummary, {
+        command: opts?.command, cwd: opts?.cwd, fileTarget: opts?.fileTarget, timeout: opts?.timeout,
+      });
+      if (approved && typeof approved === "object") {
+        observeApproval(ctx, toolName, Boolean(approved.approved));
+        if (!approved.approved) throw new ToolError(rejectionMessage(approved.feedback));
+        return;
+      }
+      observeApproval(ctx, toolName, Boolean(approved));
+      if (!approved) throw new ToolError("用户拒绝执行");
+      return;
+    }
+    if (ctx.interactive) {
+      console.log(taintSummary);
+      observeApproval(ctx, toolName, null);
+      const choice = await askApproval(tr("approval.question"));
+      observeApproval(ctx, toolName, choice === "yes");
+      if (choice === "yes") return;
+      throw new ToolError("用户拒绝执行");
+    }
+    try { ctx.onEvent?.("sentinel_taint_blocked", { tool: toolName, host: taintResult.host ?? "", reason: "no-approver" }); } catch { /* 记账失败不破坏审批 */ }
+    throw new ToolError(`污点追踪：${taintResult.reason}，full 模式下无人可问，拒绝执行`);
   }
   // Mika 想法批第 1 批（具名模式）：full 模式下“花钱 / 对外发 / 删改”三类
   // 仍先问。与 Mika 的 Autonomous 不同——Nyra 在任何模式下都不自动花钱、
@@ -4858,8 +5011,17 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     // 十年清单第 5 项：致命三元组——工具执行成功后记账。只读工具读了隐私
     // 数据记腿 1；结果里带结构化不可信标记记腿 2（来源取标签里的 source）。
     // 失败的结果不记——没拿到的东西不算接触。记账失败绝不破坏工具结果。
+    // 第 3 批 Sentinel：同款染色——隐私数据工具执行成功后，本轮染上污点；
+    // 之后对非白名单主机的对外发送一律先问（见 checkApproval）。
     if (!isToolErrorResult(result)) {
       try { ctx.trifectaTracker?.noteToolExecuted(name, result); } catch { /* 记账失败不破坏结果 */ }
+      try {
+        const wasTainted = ctx.taintTracker?.isTainted() ?? false;
+        ctx.taintTracker?.noteToolExecuted(name);
+        if (!wasTainted && ctx.taintTracker?.isTainted()) {
+          try { ctx.onEvent?.("sentinel_taint_set", { tool: name }); } catch { /* ignore */ }
+        }
+      } catch { /* 记账失败不破坏结果 */ }
     }
     return result;
   } catch (err: unknown) {

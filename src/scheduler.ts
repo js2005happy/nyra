@@ -1,6 +1,6 @@
 // src/scheduler.ts — 定时任务，与 Python 版 nyra/scheduler.py 同语义。
 // schedule.json 原子写；损坏文件先备份成 .corrupt-<时间戳> 再跳过。
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
@@ -23,6 +23,12 @@ export interface ScheduleTask {
   agent?: string | null;
   mode?: string;
   max_turns?: number;
+  /**
+   * Mika P8：任务从哪个会话派出来的（会话 id）。跑完后结果要回到这个
+   * 会话——本批先做记录与回执（schedule-returns.jsonl），不做跨端推送；
+   * 推送是 hub 传输层的事。不指定（null）时行为与以前一致。
+   */
+  conversation_id?: string | null;
   last_run?: string | null;
   last_status?: string | null;
   last_summary?: string | null;
@@ -69,6 +75,12 @@ export function validateTask(task: Record<string, unknown>): ScheduleTask {
   if (agent !== null && (typeof agent !== "string" || !SOUL_AGENT_ID_RE.test(agent))) {
     throw new ScheduleError("--agent 必须是小写字母开头的 agent id（小写字母/数字/_/-，最长 32 字）");
   }
+  // Mika P8：conversation_id 是会话 id（字符串，不超过 200 字符）；旧文件
+  // 里没这个字段时为 null，不指定时行为不变。
+  const conversationId = (task.conversation_id as string | null | undefined) ?? null;
+  if (conversationId !== null && (typeof conversationId !== "string" || !conversationId.trim() || conversationId.length > 200)) {
+    throw new ScheduleError("--conversation-id 必须是不超过 200 字符的会话 id");
+  }
   return {
     name: task.name.trim(), prompt: task.prompt,
     every_seconds: every === null || every === undefined ? null : every,
@@ -76,6 +88,7 @@ export function validateTask(task: Record<string, unknown>): ScheduleTask {
     enabled: task.enabled !== false,
     workdir: (task.workdir as string | null) ?? null,
     agent,
+    conversation_id: conversationId,
     mode, max_turns: maxTurns,
     last_run: (task.last_run as string | null) ?? null,
     last_status: (task.last_status as string | null) ?? null,
@@ -179,7 +192,7 @@ export function dueTasks(data: ScheduleData, now: Date = new Date()): ScheduleTa
   return data.tasks.filter((t) => isDue(t, now));
 }
 
-export interface TaskRunResult { name: string; status: string; summary: string; }
+export interface TaskRunResult { name: string; status: string; summary: string; conversation_id: string | null; }
 
 /** 任务完成回调（Phase 3：Bot notifier 推送用；回调抛错不破坏守护进程）。 */
 export type TaskResultCallback = (result: TaskRunResult) => Promise<void> | void;
@@ -189,8 +202,8 @@ export async function runDueTasks(
   agentFactory: (task: ScheduleTask) => Promise<string>,
   now: Date = new Date(),
   onTaskResult?: TaskResultCallback,
-): Promise<{ name: string; status: string; summary: string }[]> {
-  const results: { name: string; status: string; summary: string }[] = [];
+): Promise<TaskRunResult[]> {
+  const results: TaskRunResult[] = [];
   for (const task of dueTasks(data, now)) {
     let summary: string; let status: string;
     try {
@@ -203,13 +216,71 @@ export async function runDueTasks(
     task.last_run = now.toISOString();
     task.last_status = status;
     task.last_summary = summary;
-    const result = { name: task.name, status, summary };
+    const result: TaskRunResult = { name: task.name, status, summary, conversation_id: task.conversation_id ?? null };
     results.push(result);
     if (onTaskResult) {
       try { await onTaskResult(result); } catch { /* 推送失败不破坏任务结果 */ }
     }
   }
   return results;
+}
+
+export interface ScheduleReturnReceipt {
+  task: string;
+  conversation_id: string;
+  status: string;
+  summary: string;
+  at: string;
+}
+
+const SCHEDULE_RETURNS_FILE = "schedule-returns.jsonl";
+
+/**
+ * Mika P8 回执：定时任务跑完后，把结果记到原会话的回执账本里
+ * （~/.nyra/schedule-returns.jsonl，0600，append-only）。
+ * 只有带 conversation_id 的任务才记；回执只是记录——把结果真正
+ * 推送回原会话是 hub 传输层的事，本批不做跨端推送。
+ */
+export function recordScheduleReturns(home: string, results: TaskRunResult[]): ScheduleReturnReceipt[] {
+  const receipts: ScheduleReturnReceipt[] = [];
+  for (const r of results) {
+    if (!r.conversation_id) continue;
+    receipts.push({
+      task: r.name,
+      conversation_id: r.conversation_id,
+      status: r.status,
+      summary: r.summary,
+      at: new Date().toISOString(),
+    });
+  }
+  if (receipts.length === 0) return receipts;
+  const dir = join(home, ".nyra");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, SCHEDULE_RETURNS_FILE);
+  for (const receipt of receipts) {
+    try {
+      appendFileSync(path, JSON.stringify(receipt) + "\n", { mode: 0o600 });
+    } catch {
+      writeSync(openSync(path, "a", 0o600), JSON.stringify(receipt) + "\n");
+    }
+  }
+  return receipts;
+}
+
+export function readScheduleReturns(home: string): ScheduleReturnReceipt[] {
+  const path = join(home, ".nyra", SCHEDULE_RETURNS_FILE);
+  if (!existsSync(path)) return [];
+  const out: ScheduleReturnReceipt[] = [];
+  for (const line of readFileSync(path, "utf-8").split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      out.push(JSON.parse(t) as ScheduleReturnReceipt);
+    } catch {
+      continue;
+    }
+  }
+  return out;
 }
 
 export async function runDaemon(
@@ -229,6 +300,14 @@ export async function runDaemon(
       }
       const results = await runDueTasks(data, agentFactory, new Date(), opts?.onTaskResult);
       saveSchedule(data, opts?.path);
+      // Mika P8：带 conversation_id 的任务，结果记回原会话的回执账本
+      // （只记账，不跨端推送；推送是 hub 传输层的事）。
+      try {
+        const home = dirname(opts?.path ?? schedulePath());
+        recordScheduleReturns(home, results);
+      } catch (err: unknown) {
+        process.stderr.write(`定时任务回执记账失败：${err instanceof Error ? err.message : String(err)}\n`);
+      }
       // 缺口 3b：跑成功的定时任务结果进审阅队列（Automations → review queue），
       // 人在队列里逐项批；失败的任务没有可审结果，inbox 已记。入队失败不破坏
       // 守护进程（只记 stderr），队列本身 fail-closed：不批就不放行。
