@@ -2,14 +2,16 @@
 # 启动/内存预算检查（Linux only，第 4 阶段）。
 #
 # 预算（2026-11-19 本地实测为基准，留余量，只拦回归）：
-#   二进制体积 <= 130MB（实测约 109.8MB，基本是 Bun 运行时本身）
+#   二进制体积 <= 160MB（2026-12-09 本地实测约 140.9MB：Bun 运行时本身约
+#   110MB，LiveKit 语音依赖占约 31MB——onnxruntime-node、rtc-node、agents
+#   框架及 MCP 客户端；2026-11-19 的 109.8MB 是 LiveKit 之前）
 #   gateway 空闲 RSS <= 60MB（实测中位 33.5MB，Python 空闲 26.0MB）
 #   gateway 首字节 <= 1000ms（实测中位 33ms）
 #   --help 冷启动 <= 2000ms（实测 18-22ms）
 # 用法：bash scripts/check-budgets.sh
 set -euo pipefail
 
-MAX_BIN_BYTES=$((130 * 1024 * 1024))
+MAX_BIN_BYTES=$((160 * 1024 * 1024))
 MAX_RSS_KB=$((60 * 1024))
 MAX_FIRST_BYTE_MS=1000
 MAX_HELP_MS=2000
