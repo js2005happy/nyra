@@ -1,0 +1,155 @@
+# 手机技能学习环、决策器与 Hands
+
+> 第 3 批（Poki 第 5/6 件 + Mika P11 + nanoMuse 第 2 件）。
+> 只做核心侧：技能记录与复用、中途决策器（本地 + Jev）、Hands 硬货。
+> 真机操作通道未接通时，这些都只在本地账本与测试里跑。
+
+## 技能学习环
+
+任务做完后，把“每一步实际碰到的东西”存成一条技能，供下次同类任务
+复用（Poki 技能学习环 + Mika P11 demo 转技能）。
+
+### 记什么
+
+每步记的是碰到的控件——角色、标签、标识、坐标（`recordSkillStep`），
+**不记“第几步”**。步骤号是死的，控件是活的；界面一变，步骤号就错，
+控件还能再找。
+
+- 输入变参数：打字的内容存成参数 `{{text_1}}`（`parameterizeSkillText`），
+  不把用户打的字写死进技能。
+- 安全字段的文本不存：密码框里打了什么，技能里只记“这里有个密码框”
+  （label 留空）。
+- 技能文件 `~/.nyra/phone-skills.json`（0600，原子写）；笔记
+  `~/.nyra/phone-skill-notes.json`（0600）。
+
+### 过期与锁定
+
+- 连续两次卡住，技能过期（`stale`），不再推荐，直到重新存过
+  （`noteSkillStall` / `noteSkillSuccess`：成功一次清零）。
+- 锁定的技能不能改（用户亲手锁的才改不了）。
+- 上限：**200 条技能 / 50 条笔记**（Poki 的 caps）；满了先删旧的再存。
+
+### 老办法
+
+卡住时先用技能里记的老办法（`findSkillFix`）：上次卡在这儿时怎么
+过去的。成功的新办法写回技能（`addSkillFix`），下次卡住先用它。
+见下面的“中途决策器”。
+
+### finish 建议
+
+`finish` 时多步任务（≥2 步）建议存成技能（`suggestSaveSkill`），
+单步的不用。
+
+## 中途决策器
+
+卡住时怎么办，先后顺序是死的（Poki 中途决策器 + Mika P11）：
+
+1. **先用技能里记的老办法**：上次卡在这儿时怎么过去的。
+2. 没有老办法，**再让小模型在屏幕选项里决策**（`Decider` 接口）。
+3. 模型给的选项，**置信度 ≥ 0.6 且边际 ≥ 0.15** 才执行；不够就问用户，
+   绝不猜。
+4. **预算**：每步最多 2 次决策，每轮最多 5 次；超了就停下来问用户。
+
+`decideWithSkillFirst(skill, input, decider, budget)` 把这四步包在一起：
+有老办法直接用（source `skill-fix`，置信度记 1.0）；没有老办法再问
+模型；模型结果不够格、预算用完、没有决策器，都返回 null——调用方问
+用户，不猜。
+
+选项由读屏快照里的控件生成（`optionsFromSnapshot`：id + 可见文字，
+无文字的控件不进选项）。
+
+### LocalDecider（测试与无模型时用）
+
+按规则挑选项——label 含“下一步 / 确认 / 继续 / 确定”的优先，没有就
+选第一个。置信度与边际固定给 0.8 / 0.3，只是为了让流程跑通，
+**不代表它真“看懂”了屏幕**。
+
+### Jev 决策器（TypeSafe skill 的首个落地）
+
+把“小模型在屏幕选项里决策”接到 TypeSafe Jev 上（`src/jevDecider.ts`）：
+
+- 一个 **Choice** 问题：屏幕选项当 criteria，Jev 选一个，带校准概率；
+- 一个 **Noul** 问题陪跑：有没有哪个选项真正合适（Choice 永远会选一个，
+  所以必须配 Noul 问“有没有合适的”——TypeSafe skill 的做法）；
+- 置信度 ≥ 0.6 且边际 ≥ 0.15 才执行；Noul 说没有合适的，直接返回 null。
+
+请求按 2026-12-09 拉到的 `api.typesafe.ai/openapi.json` 写成：
+
+```http
+POST https://api.typesafe.ai/v1/systemone
+Authorization: Bearer <TYPESAFE_API_KEY>
+```
+
+```json
+{
+  "model": "jev-latest",
+  "state": "任务：…\n卡住的步骤：…",
+  "questions": {
+    "pick": { "type": "choice", "instructions": "…", "criteria": { "<选项id>": "<标签>" } },
+    "fits": { "type": "noul", "instructions": "给出的选项里有没有真正能继续完成任务的？" }
+  }
+}
+```
+
+响应解析：Choice 答案含 `choice` / `confidence` / `probabilities`
+（边际 = 最佳概率 − 次佳概率），Noul 答案含 `noul` 概率。
+
+**状态（重要）：live 路径只留接口，不接通。**
+
+- 没有 `TYPESAFE_API_KEY` 时 `createJevDecider` 返回 null，调用方不许
+  在没 key 的情况下假装有个决策器。
+- 本批没有任何生产代码调用 `createJevDecider`；第一次 live 调用须用户
+  给 key 并批测试预算，且先说明发什么数据（发的是：任务目标 + 卡住的
+  步骤 + 屏幕选项的文字，不含密码、不含验证码、不含屏幕截图）。
+- 请求体与响应解析按 OpenAPI 规范写成，但 live 没跑过，第一次接通时
+  须先用小预算实测再启用。
+
+## Hands 硬货
+
+### 四档阶梯
+
+从便宜到贵，从安全到冒险（nanoMuse Hands 的四档阶梯）：
+
+1. **API/CLI/MCP**——有接口就用接口。
+2. **认证抓取**——带登录态抓数据。
+3. **应用内浏览器**——在 App 里开网页。
+4. **屏幕（最后手段）**——实在没别的办法才碰屏幕。
+
+`decideHandsRung` 选最低可用的档。爬阶梯前先说明为什么要爬
+（`ladderClimbNote`：这一档为什么不够、下一档贵在哪 / 险在哪），
+用了哪一档、为什么，记进账本（`hands_rung_used` 事件）。
+
+### 独立 Hands 视觉模型行
+
+Hands 读屏用单独的模型配置，**temperature 0**（nanoMuse Hands 的
+temperature 0）。
+
+- 解析顺序：显式指定的 Hands 模型 → 聊天模型本身（能看图就直接用）
+  → 中继推荐的 gui 模型；都看不见就返回 null——宁可明说读不了，
+  也不让盲模型猜屏幕。
+- **盲模型绝不读屏**：判定复用 `src/vision.ts` 的 `supportsVision`，
+  不硬编码模型名。DeepSeek flash 看不见图，绝不让它读屏。
+- 配置：`HandsModelConfig { model, temperature: 0, auto }`。
+
+### 坐标信任
+
+点按以设备上报的元素为准（`checkTapTarget`）：
+
+- 只有坐标、没有元素支撑的点按——不行，先问。
+- 元素存在，但坐标落在元素框外——不行，先问（坐标与元素对不上）。
+- 目标文字命中敏感词（支付 / 转账 / 提交订单…）——不行，一律先问。
+
+### 输入与提交分开
+
+`type` + `submit` 拆成两步（`splitTypeAndSubmit`）：先打字，再单独提交。
+提交那一步单独再过一遍审批，不把“打字”和“交出去”绑成一个动作。
+
+## 已知限制
+
+- 技能只在本地账本里，真机操作通道未接通，运行时“等目标出现”
+  还没接进真机循环（等 M2 真机联调时接）。
+- Jev 决策器 live 没跑过，第一次接通须用户给 key + 批预算 + 小预算实测。
+- Hands 阶梯的“认证抓取”与“应用内浏览器”两档还没实现（只有判定与
+  记账），真机联调时按阶梯接。
+- 坐标信任只认“元素存在 + 坐标在框里”，不做视觉二次确认（视觉确认
+  是 Hands 视觉模型行的事，接通后补）。
