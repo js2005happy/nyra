@@ -143,6 +143,10 @@ Nyra 是一个**开源**、**跑在你自己电脑上**的 AI Agent：**桌面�
 
 ## 更新了什么
 
+**LiveKit 一对一语音通话（2026-12-08）**：Nyra 能打语音电话了——VAD → STT → LLM → TTS 级联，走 LiveKit Agents 开源栈，不自研媒体栈。默认关，`nyra voice livekit enable` 才开；模型走你自己的 key（BYOK），STT 一行配置就能在 openai 与 Deepgram 之间换，LLM 跟你现在用的 provider 走；每通电话默认上限 $2.00，超了立刻挂断；用户插话立刻停、轮次自然切换；第二个人进房间就挂断（先只做一对一）；接通先说一句“你好，我是 AI 助手 Nyra。”；“帮我付钱”“帮我发消息”这类话先扣下问你，不直接做。命令：`nyra voice livekit <status|enable|disable|token|call>`，对方拿 `token` 进同一房间。工具总数不变，还是 66。
+
+- 诚实边界：只在临时 home / 假房间与假插件上验过（外加真 token 签发与真 Silero VAD 加载）；真 LiveKit 服务器、真 provider key、真客户端还没跑过，验证要等你配好 `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET`。
+
 **浏览器 use：Chrome 与 Edge 都能用，不用手敲启动命令（2026-12-02）**：以前浏览器工具只认 Chrome，还得你自己先 `chrome --remote-debugging-port=9222` 启动。现在 Nyra 自己启动：端口上有同种浏览器就直接连，没有就三平台找可执行文件启动（默认 9222，被占顺延），启动用 Nyra 自己的 profile 目录（`~/.nyra/browser-profiles/<chrome|edge>`），绝不碰你真实浏览器的 profile；`nyra browser stop` 只杀 Nyra 启动的那个进程，你自己开的浏览器不碰。Edge 也是 Chromium + CDP，走同一套协议，工具参数 `browser: "chrome" | "edge"` 选，CLI 用 `--chrome` / `--edge`。新工具两个：`browser_type`（往指定 CSS 元素里输文字，默认清空再输，可 `--append` 追加）与 `browser_tabs`（list/new/switch/close 管标签页）；命令行也有 `nyra browser <launch|navigate|tabs|read|click|type|shot|stop>`。浏览器工具不走 `computer_use_opt_in` 门（原来 3 个本来就没走，保持一致）；紧急停止拦全部 browser 写动作，只读的截图与列标签页不拦。工具总数 64 → 66。
 
 - 诚实边界：只在临时 home / 假 CDP 上验过，真机 Chrome/Edge 未验证；自动启动在三平台的真实路径未在真机跑过。
