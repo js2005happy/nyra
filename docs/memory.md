@@ -136,6 +136,43 @@ Nyra 的三层存储正好对得上，写清分工、不要混用：
 - **命令**：`nyra memory facts <list|show|search|expire>`（list 默认只看生效中的，`--all` 含被取代/过期，`--status` 过滤；show 看一条事实 + 取代链与修订历史；search 按关键词 BM25 检索；expire 手动清扫到期事实）。
 - **诚实边界**：只在临时 home / 假 runner 上验过；抽取用默认 provider（默认 flash），用户把默认 provider 换成贵模型时抽取跟随；真模型未跑；Windows/macOS 真机未验证。
 
+## 记忆整理（nanoMuse 第 10 件：记忆变更可见 + Undo，2026-12-09）
+
+- **只做稳妥的合并**：第 1 版只合并内容完全相同或只差空白/标点的重复条目（留最新的一条，
+  旧的标删除）。不猜语义、不拼新句子：留下的那条正文就是原来某一条的原样，一个字不改；
+  不删单条（单条删除走做梦的旧候选拒绝流程，启发式删用户记忆太激进）。
+- **改了什么能看到**：每一次整理先出一份改动清单，写进改动账本 `~/.nyra/memory-tidy.jsonl`
+  （append-only，0600），每条记：改了哪条、留了哪条、改前改后各是什么、时间、谁改的、
+  状态（proposed / applied / undone）。`nyra memory changes [--limit N]` 随时可看；
+  反复 dry-run 不往账本里堆重复项（同一条 proposed 只记一次）。
+- **Undo**：每条已执行的改动都能撤回。被合并掉的旧条目按账本里的改前原内容恢复成 confirmed
+  （`memoryGate.restoreMemoryEntry`：追加一版 revision+1，删除与恢复都在修订链里可查；
+  注意 `updateMemoryEntry` 把 deleted 当终态、删了的不能再改，所以恢复不走它）。
+  账本里那条改动 applied → undone（同一条记录改状态，不另起记录）。
+- **每轮删除上限**：最多删掉已确认条目的 1/5（向下取整，至少 1 条）；超了的组留到下一轮。
+  组是原子的：要么整组合并、要么整组留到下一轮；第一组即使超上限也整组处理
+  （一组就是同一内容、留一条，合并本身不丢信息）。
+- **命令**：`nyra memory tidy [--dry-run|--apply]`（默认只拟清单、不动记忆；`--apply` 执行已拟好的清单）、
+  `nyra memory changes [--limit N]`、`nyra memory undo <change-id>`（id 可只给前几位；只有 applied 的能撤回）。
+- **事件**：`memory_tidy_proposed` / `memory_tidy_applied` / `memory_tidy_undone` 已注册进
+  `src/runs.ts` 的 `EVENT_FIELDS`（走审计记账）。
+
+## 可选本地向量召回（nanoMuse 第 10 件，2026-12-09）
+
+- **默认关**。开了也只走本机 Ollama（`http://127.0.0.1:11434/api/embeddings`），不调任何外部
+  embedding 服务、不把记忆发出去：地址必须是回环（127.0.0.1 / localhost / ::1），非回环直接拒绝；
+  向量只存本机文件 `memory-embeddings-vectors.json`（0600）。
+- **召回**：已确认的记忆条目每条一条向量；查询向量化后算余弦相似度，高于 0.5 才返回。
+  关了、没索引、Ollama 没起来时返回 null，调用方回落到 BM25，不报错、不拦回复。
+- **接线**：主动记忆的 `recallBeforeReply` 里，deep 档之后追加一档——把按意思召回、BM25 没命中的
+  条目追加在 BM25 结果后面（附加档，不重排）。命中时记一条 `memory_recall_semantic` 审计
+  （只记条数与模型，不记查询与正文）。
+- **命令**：`nyra memory meaning-index [--enable|--disable|--model <模型名>]`（开/关并重建索引；
+  模型默认 `nomic-embed-text`，须先 `ollama pull <模型>`；服务没起来时如实报错）、
+  `nyra memory meaning <一句话> [--limit N]`（没开时提示开或改用关键词搜索）。
+- **诚实边界**：只在临时 home / 注入的 fake fetch 上验过；真 Ollama 未在生产环境跑过；
+  向量质量取决于本机模型，与 BM25 互补，不替代关键词召回。
+
 ## 缺口 2：删除与控制
 
 - 工具 `memory_forget`（删记忆；`memory_delete` 曾与它同义，工具检索批

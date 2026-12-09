@@ -66,6 +66,8 @@
 | `nyra memory recall <status\|on\|off\|cross-on\|cross-off\|test>` | 主动记忆（G-P1-31）：回复前召回，不够升级深挖；默认关，按会话可开关，跨会话须显式开 |
 | `nyra memory <extract\|review>` | 对话里自动提炼记忆（G-P1-34）：对话结束自动提炼候选，`extract` 从指定会话手动提炼一次（`--model` 再用小模型提炼一遍语义事实候选），`review` 逐条确认进库或拒绝，进库前过记忆证据门 |
 | `nyra memory facts <list\|show\|search\|expire>` | 语义事实（十年清单第 2 项）：确认进库的记忆的原子化视图，带时间戳与有效期；同主题新旧并存（旧事实标被取代），到期自动失效；`list` 默认只看生效中的（`--all` 含被取代/过期），`expire` 手动清扫到期事实（详见 `docs/memory.md`） |
+| `nyra memory <tidy\|changes\|undo>` | 记忆整理（第 4 批）：只合并内容相同或只差空白/标点的重复条目，留最新一条；`tidy` 默认只拟清单、`--apply` 执行；`changes` 看改动账本，`undo` 撤回一条已执行的改动（详见 `docs/memory.md`） |
+| `nyra memory <meaning\|meaning-index>` | 可选本地向量召回（第 4 批）：按意思召回已确认记忆；默认关，只走本机 Ollama，不发出去；`meaning-index --enable` 开并建索引（详见 `docs/memory.md`） |
 | `nyra soul <show\|status\|list\|init\|add\|remove\|enable\|disable\|edit\|export\|import>` | Soul 身份层：每 agent 的身份与 Tenets，不变量编译进规则层、代码拦截；Charter 角色契约（`soul charter <set\|show\|clear>`，团队接单须有完整 Charter，详见 `docs/soul.md` 与 `docs/team.md`） |
 | `nyra style <learn\|show\|list\|delete…>` | 分应用文风学习 |
 | `nyra skills <status\|enable\|disable\|draft\|drafts\|show\|verify\|approve\|reject\|archive\|sweep\|search\|layers>` | 技能自沉淀：成功任务自动起草技能草稿，验证 + 人工批准后才安装，低质自动归档，每天入库有上限（详见 `docs/skill-sedimentation.md`） |
@@ -79,7 +81,7 @@
 | `nyra ui` | 启动 gateway 网页界面（含手机 PWA） |
 | `nyra gw <sessions\|send\|view\|approve\|rewind\|info\|clients\|presence\|presence-heartbeat\|schedule\|mode-requests\|mode-confirm>` | 连正在跑的 gateway 当客户端（mode-requests / mode-confirm：在电脑上看/确认手机的完全模式请求；clients：最近用过哪些客户端，只限机主；presence：桌面是否活跃、手机通知推不推，详见 docs/presence.md；presence-heartbeat：报一次心跳） |
 | `nyra schedule <list\|add\|remove\|run\|daemon>` | 定时任务（`add` 可加 `--agent <名字>`，让任务跑在该 Bot 的电脑里） |
-| `nyra events <list\|add\|remove\|enable\|disable\|test\|poll>` | 事件触发任务：webhook 与新邮件触发进任务队列（详见 `docs/event-triggers.md`） |
+| `nyra events <list\|add\|remove\|enable\|disable\|test\|poll>` | 事件触发任务：webhook、新邮件与设备上线触发进任务队列（详见 `docs/event-triggers.md`） |
 | `nyra thread <create\|list\|search\|show\|copy\|prune\|state\|history\|runs\|cron-add\|cron-remove\|crons\|archive\|unarchive\|remove>` | 远端线程操作 API：建线程、搜线程、复制接着跑、剪历史、读写状态、给线程绑 cron（详见 `docs/threads.md`） |
 | `nyra automation <list\|show\|install\|remove\|suggested>` | 自动化 bundle：一次装好整条自动化，自带建议触发器（详见 `docs/automations.md`） |
 | `nyra cron <incidents\|policy\|hold>` | cron 成熟语义：漏跑补跑策略（once/skip）+ 配额 hold + 事故账 + 例行护栏（15 分钟下限、最多 20 个启用、连败 10 次自动关闭，详见 `docs/cron-maturity.md`） |
@@ -186,8 +188,9 @@
 | 命令 | 作用 |
 |---|---|
 | `nyra doctor [--provider 名字] [--deep]` | 中文自检：运行时、配置、Key、网络、磁盘、写权限、密码箱；`--deep` 追加免疫体检（大脑自检，不合格的进隔离区，详见 `docs/immune.md`） |
-| `nyra dream <status\|enable\|disable\|set\|run>` | 夜间做梦代谢：每夜提炼记忆候选、剪掉重复与过期、写小结进晨间简报（默认关，`set --semantic-facts true` 开语义事实抽取，详见 `docs/dream.md`） |
+| `nyra dream <status\|enable\|disable\|set\|run\|todo\|habits>` | 夜间做梦代谢：每夜提炼记忆候选、剪掉重复与过期、写小结进晨间简报（默认关，`set --semantic-facts true` 开语义事实抽取，详见 `docs/dream.md`）；`todo` 是待办（记一条、看、标记办完），`habits` 是习惯识别与建议卡片（只用运行记录与活动账本，不看屏幕） |
 | `nyra router <status\|test>` | 本地小路由：零 token 意图分类（不调模型），status 看开关与权重，test 干跑一条消息；开了才在群聊里先走本地分类、判不出回落模型路由（默认关，详见 `docs/local-router.md`） |
+| `nyra proactivity <status\|set\|check\|expect\|expect-list\|expect-arrived\|expect-drop\|devices>` | 主动提醒（第 4 批）：档位 off/low/default/high（默认 default）+ 静默时段（默认 22:00–08:00）+ 预期回复追踪 + 设备上线触发；静默时段内不打扰，无事只留 `[quiet]` 一行（详见 `docs/proactivity.md`） |
 | `nyra status` | 诊断清单：坏配置、不可用沙箱、被忽略的权限、永不匹配的 hook matcher |
 | `nyra setup` | 首次启动向导 |
 | `nyra vault` | 凭据保险箱（加密存储，权限 0600） |
@@ -206,7 +209,7 @@
 
 | 命令 | 作用 |
 |---|---|
-| `nyra events <list\|add\|remove\|enable\|disable\|test\|poll>` | 事件触发任务：webhook 与新邮件触发进任务队列（详见 [events.md](./events.md)） |
+| `nyra events <list\|add\|remove\|enable\|disable\|test\|poll>` | 事件触发任务：webhook、新邮件与设备上线触发进任务队列（详见 [events.md](./events.md)） |
 | `nyra thread <create\|list\|search\|show\|copy\|prune\|state\|history\|runs\|cron-add\|cron-remove\|crons\|archive\|unarchive\|remove>` | 远端线程操作 API：建线程、搜线程、复制接着跑、剪历史、读写状态、给线程绑 cron（详见 [threads.md](./threads.md)） |
 | `nyra automation <list\|show\|install\|remove\|suggested>` | 自动化 bundle：一次装好整条自动化，自带建议触发器（详见 [automations.md](./automations.md)） |
 | `nyra cron <incidents\|policy\|hold>` | cron 成熟语义：漏跑补跑策略（once/skip）+ 配额 hold + 事故账（详见 [cron-maturity.md](./cron-maturity.md)） |

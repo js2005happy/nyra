@@ -48,7 +48,32 @@ nyra dream enable | disable    开 / 关（默认关）
 nyra dream set --at 03:00 [--summarize-with-model true|false] [--prune-stale-days 90]
     [--semantic-facts true|false] [--semantic-facts-max N]
 nyra dream run [--with-model]  现在手动跑一次（开关关着也能跑，是你亲手点的）
+nyra dream todo add <一句话> --by <到点时间> [--app <来源 App>]  记一条待办
+nyra dream todo list | todo done <id>  看待办 / 标记办完
+nyra dream habits              看识别到的习惯与建议卡片
 ```
+
+## 习惯识别、建议卡片、待办（Poki 第 7 件，2026-12-09）
+
+做梦代谢里顺带做三件确定性的事（不调模型），结果写进小结、进晨间简报：
+
+- **习惯识别**：同一 App + 同一动作，在同一小时段里、在 14 天内出现 ≥3 个不同天 → 一条习惯
+  （如“微信 09:00 发消息，5 次 / 5 天”）。来源只有两样：手机活动账本
+  （`phone-activity.jsonl`：time/action/app/result，只计 `ok` 的动作）与运行记录
+  （`runs/<运行 ID>/events.jsonl` 里的 `tool_start` 事件，App 记成 agent）。
+- **建议卡片**：按规则拼，最多 5 张，标题去重。习惯出现 ≥5 次 → “要不要存成技能？”；
+  待办今天到期 → “今天到期，别忘了”。卡片只建议、不执行——点不点、做不做，用户定。
+- **待办**：一句话 + 截止时间 + 来源 App；到点提醒一次（提醒只记账本与小结，不跨设备推送），
+  提醒过标 `reminded`，不再重复提醒；`todo done <id>` 标记办完。
+- 落盘：`dream-habits.json` / `dream-suggestions.json` / `dream-todos.json`（各 0600）。
+- 事件：`dream_habits_found` / `dream_todo_added` / `dream_todo_due` / `dream_todo_done`
+  已注册进 `src/runs.ts` 的 `EVENT_FIELDS`（走审计记账）。
+
+### 不做屏幕观察
+
+**Dream 里依赖屏幕观察的部分一律不实现。**用户没有明确 opt-in 屏幕观察，所以习惯识别只用
+运行记录与活动账本——不读屏幕、不截图、不记屏幕内容。Poki 的 P8（屏幕观察）须用户明确
+opt-in 后才另排，且须满足：默认关、密码/银行/支付类排除、PIN 保护。
 
 守护进程（`nyra schedule daemon`）里每轮调 `isDreamDue` 判断：开关开着、过了今夜的 `at`、今天还没跑过，才跑一次。
 

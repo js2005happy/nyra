@@ -104,6 +104,28 @@ nyra vault add webhook-secret-slack
 
 每封新邮件派发后，还会顺带触发同名事件的工作流（`docs/workflow.md` 的触发器执行：事件名精确命中、同事件 id 去重、事件 payload 不注进工作流输入；网关 webhook 派发后同样顺带触发）。
 
+## 设备上线触发（第 4 批，2026-12-09）
+
+触发器来源除了 `webhook` / `gmail`，还有 `device`：hub 里一台设备刚上线时派发
+`device.online` 事件。
+
+```
+nyra events add --source device --name "设备上线提醒" --task "设备 {{event.payload.device_name}} 上线了，看看要不要同步点东西"
+```
+
+（`--event` 不给时默认 `device.online`。触发器任务只允许 `readonly` 或 `auto`，
+与 webhook / Gmail 同规则。）
+
+- **谁算“刚上线”**：hub 里 `online` 且 `lastSeen` 在最近 10 分钟内、且上次派发时没见过
+  这个 `lastSeen` 的设备。守护进程每轮顺带查一次（`nyra proactivity devices` 手动查一遍）；
+  档位须是 default/high 才会派发（见 `docs/proactivity.md`）。
+- **防抖动**：同一设备同一个 `lastSeen` 只派发一次；同一分钟内重复上线也只派发一次
+  （事件 id 是 `device-online:<设备 id>:<yyyy-mm-dd-hh-mm>`，按分钟分桶去重，复用
+  `dispatchEvent` 的幂等与限流）；
+- 没配 `device.online` 触发器时静默返回，不报错、不入队；
+- 事件 payload：`device_id` / `device_name` / `kind`；`{{event.actor}}` 是设备名，
+  `{{event.summary}}` 是“设备上线：名字（种类）”。
+
 ## 可审计与幂等
 
 - 每一次触发都在新任务的 `events.jsonl` 里记一条 `event_triggered`（触发器 id/名、
