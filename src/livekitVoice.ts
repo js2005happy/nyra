@@ -219,6 +219,11 @@ export async function mintLiveKitToken(opts: {
   credentials: LiveKitServerCredentials;
   room: string;
   identity: string;
+  /**
+   * 第 5 批：token 有效期（livekit-server-sdk 的时长写法，如 "6h" /
+   * "15m"；不传默认 "6h"，与原来一致）。语音桥兑换时传短有效期。
+   */
+  ttl?: string;
   /** 测试注入：假的 AccessToken 构造（不给就用 livekit-server-sdk 真实现）。 */
   accessTokenFactory?: (apiKey: string, apiSecret: string, options: { identity: string; ttl: string }) => Promise<{
     addGrant(grant: Record<string, unknown>): void;
@@ -234,7 +239,7 @@ export async function mintLiveKitToken(opts: {
     const { AccessToken } = await import("livekit-server-sdk");
     return new AccessToken(apiKey, apiSecret, options);
   });
-  const at = await factory(opts.credentials.apiKey, opts.credentials.apiSecret, { identity, ttl: "6h" });
+  const at = await factory(opts.credentials.apiKey, opts.credentials.apiSecret, { identity, ttl: opts.ttl ?? "6h" });
   at.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true, canPublishData: true });
   const token = await at.toJwt();
   return { token, url: opts.credentials.url, room, identity };

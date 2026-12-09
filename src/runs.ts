@@ -205,6 +205,21 @@ bot_approval_decided: ["approval_id", "decision", "decided_by", "via", "reason",
 // bot_approval_*（审批线）是不同的事件，不要混用。
 bot_notify_sent: ["kind", "target_chat_id", "summary"],
 bot_watch_changed: ["watch_id", "label", "from_hash", "to_hash"],
+// 第 5 批：Telegram 入口——配对码签发（只记有效秒数，不记码本身）、配对
+// 绑定（哪个 chat、什么角色）、解绑（哪个 chat）、Deliver here 设/清
+// （哪个 chat、哪个渠道）。与 bot_approval_*（审批线）是不同的事件。
+telegram_pair_code_issued: ["expires_in_sec"],
+telegram_paired: ["chat_id", "role"],
+telegram_unbound: ["chat_id"],
+bot_deliver_here_set: ["chat_id", "channel"],
+bot_deliver_here_cleared: ["channel"],
+// 第 5 批：每任务模型行——任务开始时记它用的行与模型（task_id、row、model），
+// 成本归属看用量账本的 row 字段；这个事件是任务与行的关联记录。
+task_model_row: ["task_id", "row", "model"],
+// 第 5 批：语音桥短期凭证——签发（哪个凭证、哪台设备、什么范围、有效几
+// 秒）与吊销（哪个凭证）。凭证值本身绝不进事件（账本里也只存哈希）。
+voice_bridge_issued: ["credential_id", "device_id", "scope", "ttl_sec"],
+voice_bridge_revoked: ["credential_id"],
 // 缺口 42 第一批：每 Bot 一台持久电脑——创建（哪个电脑、哪个 agent、什么
 // 隔离）、动作（哪个电脑、哪类动作、做了什么、目标摘要、成没成）、生命
 // 周期（休眠/唤醒/删除、为什么）、凭证（哪个电脑、哪个账号、存/删；

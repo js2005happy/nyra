@@ -60,6 +60,12 @@ export interface LedgerRecord {
    * 旧行没有这个字段，读时按未归属处理，不改写历史。
    */
   agent?: string | null;
+  /**
+   * 第 5 批：模型行归属——这笔增量是哪个模型行花的（chat / operating /
+   * pictures / clips，见 src/modelRows.ts）。只有调用方知道行时才记；
+   * 不知道时不记，算“未归属行”，不事后猜。旧行没有这个字段。
+   */
+  row?: string | null;
 }
 
 export interface DayTotal {
@@ -109,6 +115,9 @@ export class UsageLedger {
     model: string | null,
     now = new Date(),
     agentId?: string | null,
+    // 第 5 批：模型行归属（chat / operating / pictures / clips；不知道
+    // 时不传，记为未归属行，不猜）。只认四行的名字，其他值按未归属处理。
+    modelRow?: string | null,
   ): LedgerRecord | null {
     const delta = (cur: number | null, old: number | null): number => {
       const c = typeof cur === "number" && Number.isFinite(cur) ? cur : 0;
@@ -136,6 +145,11 @@ export class UsageLedger {
       model: model ?? null,
       // agent 归属：只认合法的 agent id 格式，其他值按未归属处理（不抛错）。
       agent: typeof agentId === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(agentId) ? agentId : null,
+      // 第 5 批：模型行归属——只认 chat / operating / pictures / clips
+      // 四个名字，其他值按未归属处理（不抛错、不猜）。
+      row: modelRow === "chat" || modelRow === "operating" || modelRow === "pictures" || modelRow === "clips"
+        ? modelRow
+        : null,
     };
     try {
       mkdirSync(this.home, { recursive: true, mode: 0o700 });

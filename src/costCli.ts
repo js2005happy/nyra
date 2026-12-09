@@ -80,6 +80,19 @@ function printPricingTable(config: Record<string, unknown>, home?: string): void
         }) + "\n");
       }
     }
+    // 第 5 批：花费按模型行拆分（只汇总记了 row 的行，没记行的不归属、不猜）。
+    const byRow = summarizeByRow(ledger.readAll(), month);
+    if (byRow.length > 0) {
+      process.stdout.write(t("cost.byRowHead") + "\n");
+      for (const r of byRow) {
+        process.stdout.write(t("cost.byRowLine", {
+          row: r.row,
+          spent: r.spentUsd === null ? t("cost.dailyUnpriced") : `$${r.spentUsd.toFixed(4)}`,
+          tokens: r.totalTokens.toLocaleString(),
+          calls: r.calls,
+        }) + "\n");
+      }
+    }
     // 备用模型切换通知：本月切过模型时，定价汇总里同样加一行切换统计。
     const switchLine = modelSwitchSummaryLine(home);
     if (switchLine) process.stdout.write(switchLine + "\n");
@@ -117,6 +130,32 @@ export function summarizeByModel(records: LedgerRecord[], month: string): ModelS
   return [...by.values()].sort((a, b) => (b.spentUsd ?? 0) - (a.spentUsd ?? 0) || b.totalTokens - a.totalTokens);
 }
 
+export interface RowSpend {
+  row: string;
+  spentUsd: number | null;
+  totalTokens: number;
+  calls: number;
+}
+
+/**
+ * 第 5 批：按模型行汇总某月的用量行（纯函数）。只汇总记了 row 的行；
+ * 没记行的用量不归属到任何行、不猜。行名按 modelRows.ts 的四行显示，
+ * 未知行名原样显示（不静默丢掉）。
+ */
+export function summarizeByRow(records: LedgerRecord[], month: string): RowSpend[] {
+  const by = new Map<string, RowSpend>();
+  for (const r of records) {
+    if (r.month !== month) continue;
+    if (!r.row) continue;
+    const row = by.get(r.row) ?? { row: r.row, spentUsd: null, totalTokens: 0, calls: 0 };
+    row.totalTokens += r.total_tokens || 0;
+    row.calls += r.calls || 0;
+    if (typeof r.spent_usd === "number") row.spentUsd = (row.spentUsd ?? 0) + r.spent_usd;
+    by.set(r.row, row);
+  }
+  return [...by.values()].sort((a, b) => (b.spentUsd ?? 0) - (a.spentUsd ?? 0) || b.totalTokens - a.totalTokens);
+}
+
 export function handleCost(argv: string[], config: Record<string, unknown>, model: string | null, opts?: { recalledCount?: number; home?: string }): number {
   const flags = parseFlags(argv);
   if (flags.show || (!flags.estimate && !flags.show)) {
@@ -132,7 +171,7 @@ export function handleCost(argv: string[], config: Record<string, unknown>, mode
             date, prompt_tokens: d.prompt, completion_tokens: d.completion, total_tokens: d.total,
             calls: d.calls, spent_usd: d.spent, incomplete: d.incomplete,
           }));
-          return { spentUsd: llm.spentUsd + mcp, mcpUsd: mcp, month, resetAt: nextMonthlyResetDate(), modelSwitches: summarizeModelSwitches(opts.home!, month), daily, byModel: summarizeByModel(ledger.readAll(), month) };
+          return { spentUsd: llm.spentUsd + mcp, mcpUsd: mcp, month, resetAt: nextMonthlyResetDate(), modelSwitches: summarizeModelSwitches(opts.home!, month), daily, byModel: summarizeByModel(ledger.readAll(), month), byRow: summarizeByRow(ledger.readAll(), month) };
         })()
         : null;
       process.stdout.write(JSON.stringify(buildCostJson({
@@ -242,6 +281,8 @@ export interface CostJson {
     }[];
     /** 按模型汇总（本月；只在调用方传入时出现）。 */
     by_model?: { model: string; spent_usd: number | null; total_tokens: number; calls: number }[];
+    /** 按模型行汇总（本月；只在调用方传入时出现，只含记了 row 的行）。 */
+    by_row?: { row: string; spent_usd: number | null; total_tokens: number; calls: number }[];
   } | null;
   /** 并发预算预留（可靠性打磨第 2 项第一批）：在途预留 + 金额未知严格模式。 */
   budget: {
@@ -270,6 +311,7 @@ export function buildCostJson(input: {
       incomplete: boolean;
     }[];
     byModel?: { model: string; spentUsd: number | null; totalTokens: number; calls: number }[];
+    byRow?: { row: string; spentUsd: number | null; totalTokens: number; calls: number }[];
   } | null;
 }): CostJson {
   const table = input.config.pricing;
@@ -307,6 +349,11 @@ export function buildCostJson(input: {
         if (input.monthly.byModel !== undefined) {
           m.by_model = input.monthly.byModel.map((b) => ({
             model: b.model, spent_usd: b.spentUsd, total_tokens: b.totalTokens, calls: b.calls,
+          }));
+        }
+        if (input.monthly.byRow !== undefined) {
+          m.by_row = input.monthly.byRow.map((b) => ({
+            row: b.row, spent_usd: b.spentUsd, total_tokens: b.totalTokens, calls: b.calls,
           }));
         }
         return m;

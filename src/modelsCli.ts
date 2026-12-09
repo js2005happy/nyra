@@ -4,6 +4,7 @@
 //   nyra models show <模型名>             看一个模型的窗口、输出上限、计价与来源
 //   nyra models refresh                  从 OpenRouter 公开列表拉取最新数据进缓存
 //   nyra models fallback                 看备用链开关、顺序与本月切换统计
+//   nyra models rows                     列四条模型行（聊天/操作屏幕/做图/做视频）各自用的模型
 //   nyra models handoff [id]             列最近的限流接力摘要，或看一条的全文
 //   nyra models preset [best|fast|off]   看 / 设降级预设（best 能力优先、fast 便宜优先，只排兜底尾巴）
 //   nyra models health [clear <名字>]    看故障账本（被标 degraded 的模型与恢复时间），或提前恢复某一个
@@ -15,6 +16,7 @@ import { modelSwitchSummaryLine, summarizeModelSwitches, switchTimeShort } from 
 import { getQuotaHandoff, readQuotaHandoffs, summarizeQuotaHandoffs } from "./quotaHandoff.ts";
 import { clearDegraded, listDegraded, DEGRADED_RECOVERY_MINUTES } from "./modelHealth.ts";
 import { getModelPreset, resolvePresetFallbackChain, scorePresetModels, type ModelPreset } from "./modelPresets.ts";
+import { listModelRows, modelRowLabel } from "./modelRows.ts";
 
 function fmtMoney(v: number | null | undefined): string {
   if (typeof v !== "number") return "—";
@@ -39,6 +41,22 @@ export async function handleModels(argv: string[], home: string): Promise<number
       process.stderr.write("已保留旧缓存（或无缓存）；日常运行继续用内置模型表，不受影响。\n");
       return 1;
     }
+  }
+  if (sub === "rows") {
+    // 第 5 批：四条模型行各自用的模型（只读展示）。config 里配
+    // models.rows.<行>="provider:model" 就用配的；没配时 chat 跟主模型，
+    // operating 跟聊天行，pictures/clips 没配就是不可用，不猜模型。
+    const config = loadConfig(home);
+    process.stdout.write("模型行（config.models.rows）：\n");
+    for (const r of listModelRows(config, home)) {
+      const src = r.source === "config" ? "config 指定" : r.source === "auto" ? "自动跟随" : "未配置";
+      const detail = r.model
+        ? `${r.provider}:${r.model}（${src}）`
+        : `不可用（${src}：${r.reason}）`;
+      process.stdout.write(`  ${r.row} ${modelRowLabel(r.row)}：${detail}\n`);
+    }
+    process.stdout.write("说明：没配的行不猜模型；成本按行归属见 nyra cost --show。\n");
+    return 0;
   }
   if (sub === "preset") {
     // G-P1-33：降级预设 best / fast。`nyra models preset` 只看不改；

@@ -179,6 +179,8 @@ nyra "任务" --speak   任务跑完后把结果读出来（默认关；只读�
 nyra voice <status|speak <文字>|enable-tts|disable-tts>   语音：看配置与可用性、读一段文字、开关自动回读（详见 docs/voice.md）
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；详见 docs/voice.md）
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 一对一语音通话：VAD→STT→LLM→TTS 级联，默认关（显式 opt-in；凭据只走环境变量；详见 docs/voice-livekit.md）
+nyra voice bridge <mint|verify|revoke|list>   语音桥短期凭证：给手机签发有时效、最小权限、可吊销的语音凭证（手机不存长期密钥；详见 docs/voice-bridge.md）
+nyra voice bridge <mint|verify|revoke|list>   语音桥短期凭证：给手机签发有时效、最小权限、可吊销的语音凭证（手机不存长期密钥；详见 docs/voice-bridge.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
 nyra phone <status|screen|stop|setup>   手机操作：只读读屏（M1）+ 守卫 + 配对清单（操作通道未接通时 screen 报未连接；详见 docs/phone-operation.md）
 nyra hub <status|devices|register|task|approve|card|remote>   跨设备 Hub v1：设备注册 + task 信封 + 审批回原设备 + @设备名指派 + Remote control 开关（传输层未接通，任务先记本地账本；详见 docs/hub.md）
@@ -337,7 +339,7 @@ nyra doctor [--provider 名字] [--deep]  中文自检：运行时、配置文�
 nyra dream <status|enable|disable|set|run|todo|habits>  夜间做梦代谢：每夜提炼记忆候选、剪掉重复与过期、写小结进晨间简报（默认关，详见 docs/dream.md）；todo 是待办（记一条、看、标记办完），habits 是习惯识别与建议卡片（只用运行记录与活动账本，不看屏幕）
 nyra router <status|test>  本地小路由：零 token 意图分类（不调模型），status 看开关与权重，test 干跑一条消息（默认关，详见 docs/local-router.md）
 nyra proactivity <status|set|check|expect|expect-list|expect-arrived|expect-drop|devices>  主动提醒：档位（off/low/default/high，默认 default）+ 静默时段（默认 22:00–08:00）+ 预期回复追踪 + 设备上线触发；静默时段内不打扰，无事只留 [quiet] 一行（详见 docs/proactivity.md）
-nyra models [list|show <模型名>|refresh|fallback|handoff|preset|health]   查模型上下文窗口、刷新模型数据、看备用链与本月切换统计、查限流接力摘要、设降级预设与看故障账本（见 docs/model-catalog.md）
+nyra models [list|show <模型名>|refresh|fallback|rows|handoff|preset|health]   查模型上下文窗口、刷新模型数据、看备用链与本月切换统计、列四条模型行、查限流接力摘要、设降级预设与看故障账本（见 docs/model-catalog.md）
 nyra setup                     首次启动向导
 nyra init [--name 名字] [--role researcher|assistant|shopkeeper|custom] [--work 干什么活] [--persona 风格] [--redline 红线] [--agent default] [--yes] [--force]   对话式入职：三个问题（叫什么、干什么活、什么风格/红线）→ 生成 Soul + 按角色预装技能包 + 配置清单确认后生效，确认后发就绪简报（详见 docs/onboarding.md）
 nyra templates <list|show <角色>|apply <角色>|export <角色> <文件>|import <文件>>   一键角色模板：研究员 / 助理 / 店小二（Soul + 技能包 + 权限规则的打包文件，可导出成本地文件分享；导入先验后装；与 nyra template 业务流程模板不同，详见 docs/onboarding.md）
@@ -360,6 +362,7 @@ nyra "task" --speak   read the result aloud after the run (off by default; only 
 nyra voice <status|speak <text>|enable-tts|disable-tts>   voice: show config and availability, speak a text, toggle auto readback (see docs/voice.md)
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   live voice call: start a call, feed audio segments to transcribe, optional readback (local whisper.cpp first, cloud off by default; see docs/voice.md)
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: VAD→STT→LLM→TTS cascade, off by default (explicit opt-in; credentials via env vars only; see docs/voice-livekit.md)
+nyra voice bridge <mint|verify|revoke|list>   Voice bridge short-lived credentials: issue expiring, least-privilege, revocable voice credentials for a phone (the phone never stores a long-lived key; see docs/voice-bridge.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
 nyra phone <status|screen|stop|setup>   phone operation: read-only screen read (M1) + guard + pairing checklist (screen reports not connected until the phone channel is set up; see docs/phone-operation.md)
 nyra hub <status|devices|register|task|approve|card|remote>   cross-device hub v1: device registration + task envelope + approval back to the asking device + @device assignment + Remote control switch (transport not connected yet, tasks are queued in the local ledger; see docs/hub.md)
@@ -462,6 +465,7 @@ nyra browser <launch|navigate|tabs|read|click|type|shot|stop>   local browser op
 nyra voice <status|speak <text>|enable-tts|disable-tts>   voice commands: show config and availability, speak a text, toggle auto readback (see docs/voice.md)
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   live voice call: start a call, feed audio segments to transcribe, optional readback (local whisper.cpp first, cloud off by default; see docs/voice.md)
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: VAD→STT→LLM→TTS cascade, off by default (explicit opt-in; credentials via env vars only; see docs/voice-livekit.md)
+nyra voice bridge <mint|verify|revoke|list>   Voice bridge short-lived credentials: issue expiring, least-privilege, revocable voice credentials for a phone (the phone never stores a long-lived key; see docs/voice-bridge.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
 nyra phone <status|screen|stop|setup>   phone operation: read-only screen read (M1) + guard + pairing checklist (screen reports not connected until the phone channel is set up; see docs/phone-operation.md)
 nyra export --format docx|xlsx|pptx --from <content JSON> --out <path>   export a finished office file from structured content (see docs/office.md)
@@ -522,7 +526,7 @@ nyra doctor [--provider name] [--deep]  self-check: runtime, config, home dir, k
 nyra dream <status|enable|disable|set|run|todo|habits>  nightly dream metabolism: extract memory candidates, prune duplicates and stale ones, write a summary into the morning briefing (off by default, see docs/dream.md); todo manages todos (add, list, mark done), habits shows recognized habits and suggestion cards (run records and activity ledger only, no screen observation)
 nyra router <status|test>  local tiny router: zero-token intent classification (no model calls); status shows switch and weights, test dry-runs one message (off by default, see docs/local-router.md)
 nyra proactivity <status|set|check|expect|expect-list|expect-arrived|expect-drop|devices>  proactivity: level (off/low/default/high, default is default) + quiet hours (default 22:00-08:00) + expected-reply tracking + device-online triggers; no disturbance during quiet hours, nothing to report folds into one [quiet] line (see docs/proactivity.md)
-nyra models [list|show <model>|refresh|fallback|handoff|preset|health]   look up model context windows, refresh model data, show fallback chain and this month's switches, view rate-limit handoff summaries, set the degradation preset and view the health ledger (see docs/model-catalog.md)
+nyra models [list|show <model>|refresh|fallback|rows|handoff|preset|health]   look up model context windows, refresh model data, show fallback chain and this month's switches, list the four model rows, view rate-limit handoff summaries, set the degradation preset and view the health ledger (see docs/model-catalog.md)
 nyra setup                     first-run wizard
 nyra init [--name name] [--role researcher|assistant|shopkeeper|custom] [--work job] [--persona style] [--redline redline] [--agent default] [--yes] [--force]   guided onboarding: three questions (name, job, style/redlines) -> Soul + role skill pack + a reviewable checklist, applied only after you confirm; then a ready briefing (see docs/onboarding.md)
 nyra templates <list|show <role>|apply <role>|export <role> <file>|import <file>>   one-click role templates: researcher / assistant / shopkeeper (Soul + skill pack + permission rules in one pack, shareable as local files; imports are validated first; different from nyra template business-process templates, see docs/onboarding.md)
@@ -7932,6 +7936,12 @@ export async function main(argv: string[]): Promise<number> {
     if (sub[0] === "livekit") {
       const { handleLiveKitVoice } = await import("./livekitVoice.ts");
       return handleLiveKitVoice(sub.slice(1), home);
+    }
+    // 第 5 批：语音桥短期凭证——签发/核验/吊销/列表（Poki P10 借鉴）。
+    // 凭证只在电脑侧签发，手机不存长期语音密钥；先于 handleVoice 拦截。
+    if (sub[0] === "bridge") {
+      const { handleVoiceBridge } = await import("./voiceBridge.ts");
+      return handleVoiceBridge(sub.slice(1), home);
     }
     return handleVoice(sub, home);
   }
