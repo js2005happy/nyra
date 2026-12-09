@@ -174,6 +174,9 @@ knowledge_search: ["base", "query", "hits", "top_score"],
 // 只记元数据与计数，不记笔记正文、不记向量、不记绝对路径。
 kb_vector_indexed: ["base", "indexed", "skipped", "pruned", "model"],
 kb_vector_search: ["base", "via", "hits"],
+// 第 9 批：知识库网页抓取进证据链——哪个库、静态/渲染/回落、收录几条、
+// 哪个 host；只记元数据，不记正文、不记完整 URL（host 不含路径与查询串）。
+kb_fetch_done: ["base", "mode", "notes", "host"],
 // G-P1-14：会话全文搜索进证据链——什么范围、问了什么、命中几条、分属
 // 几个会话；导出记会话与消息数（不记导出路径，绝对路径不过事件）。
 session_searched: ["scope", "query", "hits", "sessions"],

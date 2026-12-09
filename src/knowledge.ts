@@ -9,6 +9,10 @@ import { randomBytes } from "node:crypto";
 import { inflateSync } from "node:zlib";
 import { ToolPool, type Bm25Payload } from "./toolPool.ts";
 import { EvidenceStore } from "./evidence.ts";
+import {
+  fetchPageForKnowledge, KNOWLEDGE_BROWSER_UA,
+  type FetchMode, type KnowledgeFetchFn, type RenderFn,
+} from "./knowledgeFetch.ts";
 
 export const MAX_NOTE_CHARS = 1500;
 export const MIN_NOTE_CHARS = 200;
@@ -33,10 +37,7 @@ export const ASK_SYSTEM_PROMPT =
   "回答末尾注明依据了哪几条笔记（写笔记标题）；如果库内笔记没有" +
   "相关内容，就直说不知道，不要编造；不要使用笔记之外的知识。";
 
-const BROWSER_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-  "AppleWebKit/537.36 (KHTML, like Gecko) " +
-  "Chrome/120.0 Safari/537.36";
+const BROWSER_UA = KNOWLEDGE_BROWSER_UA;
 
 export class KnowledgeError extends Error {
   constructor(message: string) { super(message); this.name = "KnowledgeError"; }
@@ -53,6 +54,11 @@ export interface Note {
   kind?: "child";
   /** 检索时填：命中该父块的子块原文（只活在内存里，不落盘）。 */
   matchExcerpt?: string;
+  /** 缺口 32：网页抓取方式（只对 --url 收录的父块）：static=静态抓取、
+   * rendered=JS 渲染成功、render-fallback=渲染失败后回落静态。 */
+  fetchMode?: FetchMode;
+  /** 回落原因（只在 render-fallback 的父块上有）。 */
+  fetchNote?: string;
 }
 
 function today(): string { return new Date().toISOString().slice(0, 10); }
@@ -668,7 +674,7 @@ export class KnowledgeBase {
     try { rmSync(dir, { recursive: false }); } catch { /* ignore */ }
   }
 
-  addText(name: string, text: string, title: string, source: string, date?: string | null): Note[] {
+  addText(name: string, text: string, title: string, source: string, date?: string | null, extra?: { fetchMode?: FetchMode; fetchNote?: string }): Note[] {
     this.require(name);
     if (typeof text !== "string" || !text.trim()) throw new KnowledgeError("内容为空，没有可收录的笔记");
     const noteDate = checkDate(date);
@@ -679,6 +685,8 @@ export class KnowledgeBase {
       const parent: Note = {
         id: randomBytes(6).toString("hex"), title: chunkTitle, source,
         date: noteDate, text: chunkBody, created_at: created,
+        ...(extra?.fetchMode ? { fetchMode: extra.fetchMode } : {}),
+        ...(extra?.fetchNote ? { fetchNote: extra.fetchNote } : {}),
       };
       added.push(parent);
       notes.push(parent);
@@ -741,23 +749,48 @@ export class KnowledgeBase {
     return added;
   }
 
-  async addUrl(name: string, url: string): Promise<Note[]> {
+  /** 缺口 32：网页收录——静态抓取（20 秒超时、超 5MB 不收、只认
+   * text/html）+ 可选的最小本地 JS 渲染（--render）：渲染走本机 headless
+   * Chromium，不调外部渲染服务；渲染失败/渲染出空正文一律回落静态并把
+   * 原因记在笔记上（fetchMode=render-fallback + fetchNote），不冒充。
+   * robots.txt 禁止的直接报错；取回的笔记进现有流程（BM25；向量模式下
+   * 建索引时走第 7 批的向量索引，不另起一套库）。 */
+  async addUrl(name: string, url: string, opts: {
+    render?: boolean;
+    fetchFn?: KnowledgeFetchFn;
+    renderFn?: RenderFn;
+    renderTimeoutMs?: number;
+  } = {}): Promise<Note[]> {
     this.require(name);
-    let response: Response;
+    let result: { title: string; text: string; mode: FetchMode; reason?: string };
     try {
-      response = await fetch(url, { headers: { "User-Agent": BROWSER_UA }, signal: AbortSignal.timeout(20000) });
-    } catch { throw new KnowledgeError(`抓取失败：${url}`); }
-    const contentType = response.headers.get("Content-Type") ?? "";
-    if (contentType && !contentType.toLowerCase().includes("text/html")) throw new KnowledgeError(`不是网页，无法收录：${url}`);
-    const buf = Buffer.from(await response.arrayBuffer());
-    let charset = "utf-8";
-    const m = /charset=([A-Za-z0-9_-]+)/i.exec(contentType);
-    if (m) charset = m[1];
-    let rawHtml: string;
-    try { rawHtml = new TextDecoder(charset).decode(buf); } catch { rawHtml = buf.toString("utf-8"); }
-    const [title, text] = extractPageText(rawHtml);
-    if (!text.trim()) throw new KnowledgeError(`页面没有可收录的正文：${url}`);
-    return this.addText(name, text, title || url, url);
+      result = await fetchPageForKnowledge(url, {
+        extract: extractPageText,
+        userAgent: BROWSER_UA,
+        ...(opts.fetchFn ? { fetchFn: opts.fetchFn } : {}),
+        ...(opts.render ? { render: true } : {}),
+        ...(opts.renderFn ? { renderFn: opts.renderFn } : {}),
+        ...(opts.renderTimeoutMs !== undefined ? { renderTimeoutMs: opts.renderTimeoutMs } : {}),
+      });
+    } catch (e: unknown) {
+      throw new KnowledgeError(e instanceof Error ? e.message : String(e));
+    }
+    const notes = this.addText(name, result.text, result.title || url, url, null, {
+      fetchMode: result.mode,
+      ...(result.reason ? { fetchNote: result.reason } : {}),
+    });
+    // 第 9 批：抓取进证据链（哪个库、静态/渲染/回落、收录几条、哪个 host；
+    // 只记元数据，不记正文、不记完整 URL——host 不含路径与查询串）。
+    // 记账失败不破坏收录。
+    try {
+      const { recordStandaloneEvent } = await import("./runs.ts");
+      let host = "";
+      try { host = new URL(url).hostname; } catch { /* ignore */ }
+      recordStandaloneEvent(dirname(this.base), "kb_fetch_done", {
+        base: name, mode: result.mode, notes: notes.length, host,
+      });
+    } catch { /* ignore */ }
+    return notes;
   }
 
   /** 缺口 33：检索参数面（Dify 已验证的三样）——TopK、最低分阈值、
@@ -963,9 +996,21 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
       if (fileIdx >= 0) added = store.addFile(name, argv[fileIdx + 1]);
       else if (dirIdx >= 0) added = store.addDir(name, argv[dirIdx + 1]);
       else if (textIdx >= 0) added = store.addText(name, argv[textIdx + 1], titleIdx >= 0 ? argv[titleIdx + 1] : "手动输入", "手动输入");
-      else if (urlIdx >= 0) added = await store.addUrl(name, argv[urlIdx + 1]);
+      else if (urlIdx >= 0) {
+        const renderTimeoutIdx = argv.indexOf("--render-timeout");
+        const renderTimeoutMs = renderTimeoutIdx >= 0 ? parseInt(argv[renderTimeoutIdx + 1], 10) : undefined;
+        if (renderTimeoutMs !== undefined && !(renderTimeoutMs > 0)) throw new KnowledgeError("--render-timeout 须是正整数（毫秒）");
+        added = await store.addUrl(name, argv[urlIdx + 1], {
+          ...(argv.includes("--render") ? { render: true } : {}),
+          ...(renderTimeoutMs !== undefined ? { renderTimeoutMs } : {}),
+        });
+      }
       else throw new KnowledgeError("add 须指定 --file / --dir / --text / --url 之一");
-      process.stdout.write(`已收录 ${added.length} 条笔记进 ${name}\n`);
+      const mode = added[0]?.fetchMode;
+      const modeNote = mode === "rendered" ? "（JS 渲染）"
+        : mode === "render-fallback" ? `（静态抓取：渲染失败——${(added[0]?.fetchNote ?? "").slice(0, 120)}）`
+        : "";
+      process.stdout.write(`已收录 ${added.length} 条笔记进 ${name}${modeNote}\n`);
     } else if (cmd === "search") {
       // 第 7 批：search 走异步的 searchDetailed——向量开着时先走向量召回
       // 再接现有 rerank；向量不可用时回落 BM25 并在结果前写明原因；默认
