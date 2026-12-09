@@ -226,3 +226,34 @@ bun run scripts/eval.ts scripted --mode replay --out <报告.json> --task script
   在 Windows 上跑脚本化评测时跳过这一题（测试里已按平台守卫）。
 - 报告的 suite 是 `nyra-scripted-v1`，三项指标都是 0（没调模型、没花钱、
   没人工介入），不是未知。
+
+## 录制答案离线回放 + Tier-1 标准 + 记忆评估 + Few-shot 演示（评估线，2026-12-09）
+
+与脚本化评测（跑工具、比金标）并列的第二条离线线：不调模型、不联网、
+不花钱。入口是 `nyra eval replay`（见 `docs/eval-recorded-replay.md`）：
+
+```bash
+nyra eval replay                                  # 10 条全跑 + 记忆评估 + few-shot 覆盖
+nyra eval replay --task rec-01                    # 只重放一题
+nyra eval replay --out replay-report.json         # 报告落盘（JSON）
+nyra eval replay --json                           # 报告打 stdout（JSON）
+nyra eval replay --no-memory                     # 跳过记忆评估
+```
+
+- **录制答案回放**：10 个中文任务（`src/eval/recordedTasks.ts`），问题 +
+  录好的回答 + 期望，逐条打分，verdict 为 passed / failed / unknown /
+  contradicted；同一任务连续 3 次 unknown 上报升级（账本在
+  `~/.nyra/eval-recorded/unknown-ledger.json`）。
+- **Tier-1 标准**（`docs/eval-tier1.md`）：任务完成率、成本上限（≤$1）、
+  权限边界、证据链完整；任一不过即 contradicted；套件级成熟度复用
+  `maturityForRate`，正式基线要求 ≥3 级。
+- **记忆评估**（`docs/memory.md` 的“记忆评估”一节）：固定 17 条记忆 +
+  6 个查询，Nyra 召回（quick 5 / deep 10）对 BM25 基线（上限 3），
+  指标为召回率、精确率、漏召回条数。
+- **Few-shot 演示**（`docs/eval-fewshot.md`）：4 条演示，能力映射覆盖
+  10 条录制任务；每轮跑覆盖检查，没覆盖的任务、没用上的演示都列出来。
+
+退出码：有失败或 tier-1 违背时 3，否则 0（unknown 不算失败）。审计事件
+4 个已登记进 `src/runs.ts` 的 EVENT_FIELDS（`eval_recorded_replayed` /
+`eval_tier1_contradicted` / `eval_memory_measured` / `eval_unknown_escalated`），
+走审计记账，不走 RunStore。
