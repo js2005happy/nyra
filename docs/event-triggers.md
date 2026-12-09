@@ -126,6 +126,38 @@ nyra events add --source device --name "设备上线提醒" --task "设备 {{eve
 - 事件 payload：`device_id` / `device_name` / `kind`；`{{event.actor}}` 是设备名，
   `{{event.summary}}` 是“设备上线：名字（种类）”。
 
+## 会前提醒触发（第 6 批，nanoMuse N9，2026-12-09）
+
+触发器来源除了 `webhook` / `gmail` / `device`，还有 `calendar`：本地日历事件
+快开始时派发 `calendar.meeting_soon` 事件。事件从哪来见 `docs/calendar.md`——
+只从用户手动加的或导的 `.ics` 来，**Nyra 没有日历连接器，读不到 Google/Outlook
+日程**。
+
+```
+nyra calendar add --title "需求评审" --start "2026-12-10 15:00"
+nyra events add --source calendar --name "会前提醒" --task "会议将开始：{{event.summary}}" --mode readonly
+# 提前半小时提醒：
+nyra events add --source calendar --name "提前半小时提醒" --task "会议将开始：{{event.summary}}" --lead-minutes 30
+```
+
+（`--event` 不给时默认 `calendar.meeting_soon`。触发器任务只允许 `readonly`
+或 `auto`，与 webhook / Gmail 同规则。）
+
+- **提前量**：`--lead-minutes`，1–1440 分钟的整数（1 分钟到 1 天），默认 15；
+  只对 `calendar` 来源有效，别的来源上写了也不留。
+- **谁算“快开始”**：开始时间在（现在，提前量] 内的事件。守护进程每轮顺带扫
+  一次（`nyra calendar check` 手动跑一遍）；提醒档位 `off` 时跳过，**静默时段
+  不拦会前提醒**——会议时间是用户自己定的，到点该说的事就该说。
+- **幂等与重提醒**：事件 id 是 `calendar.meeting_soon:<事件 id>:lead<分钟>`，
+  同一事件 + 同一提前量只派发一次（复用 `dispatchEvent` 的幂等与限流）；改了
+  提前量会换一个 id、重新提醒一次。
+- **已经开始的会议不补提醒**：守护进程每轮都跑，漏掉一轮就错过——这条写明了，
+  不假装“一定不会漏”。
+- 没配 `calendar.meeting_soon` 触发器时静默返回，不报错、不入队；
+- 事件 payload：`event_id` / `title` / `start` / `end` / `location` /
+  `lead_minutes` / `minutes_left`；`{{event.actor}}` 是“日历”，`{{event.summary}}`
+  是“标题（月/日 时:分，还有 N 分钟）”。
+
 ## 可审计与幂等
 
 - 每一次触发都在新任务的 `events.jsonl` 里记一条 `event_triggered`（触发器 id/名、
@@ -140,8 +172,9 @@ nyra events add --source device --name "设备上线提醒" --task "设备 {{eve
 
 - 执行靠任务队列：只配了触发器、没跑 `nyra task worker` 时，任务只会排队不会执行；
   触发器本身不启动 worker（`nyra schedule daemon` 只负责轮询入队）；
-- webhook 只认 `generic` / `github` / `slack` 三种来源，日历、Notion 等事件源
-  后续按同一模式扩展（缺口 22 的邮件即任务入口是下一步）；
+- webhook 只认 `generic` / `github` / `slack` 三种来源；日历是轮询来源（`calendar`，
+  见“会前提醒触发”一节），Notion 等事件源后续按同一模式扩展（缺口 22 的邮件即
+  任务入口是下一步）；
 - 轮询是 5 分钟一轮的拉模式，不是 Gmail push：新邮件最晚 5 分钟后才触发，
   且只看收件箱（`in:inbox`），归档/其他标签的邮件不触发；
 - 事件内容是不可信外部数据：payload 包 `wrapUntrusted` 再进提示词，摘要只取

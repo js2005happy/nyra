@@ -257,3 +257,28 @@ nyra eval replay --no-memory                     # 跳过记忆评估
 4 个已登记进 `src/runs.ts` 的 EVENT_FIELDS（`eval_recorded_replayed` /
 `eval_tier1_contradicted` / `eval_memory_measured` / `eval_unknown_escalated`），
 走审计记账，不走 RunStore。
+
+## 影子运行账本（第 6 批，nanoMuse N13，2026-12-09）
+
+任务按正常流程走决策，但有外部效应的动作不执行，只把“如果真跑会做什么、
+为什么、预计成本”记进影子账本。默认关：只有显式跑 `nyra eval shadow run`
+才记账。详见 `docs/eval-shadow-run.md`：
+
+```bash
+nyra eval shadow run                              # 3 条仓内脚本化任务全跑一遍
+nyra eval shadow run --task scripted-file-ops     # 只跑一题
+nyra eval shadow list                             # 看账本（最近 20 条）
+nyra eval shadow clear --yes                      # 清空账本（不可恢复）
+```
+
+- 只读工具在一次性临时目录里真跑；写文件/shell/发消息/对外调用/`describe_image`
+  （按次计费）只记不执行；未知工具也按“只记”处理。
+- 账本 `~/.nyra/shadow-runs.jsonl`（0600，append-only），与正式运行记录分开；
+  目标只记“动了什么”（路径/命令/收件方），不记文件内容、不记绝对路径、不记
+  长 token 状字符串；原因只认步骤自带的 `reason`，没有就写任务描述 + 步数，
+  不编；成本本地工具记 $0、外部/计费接口记 null（无法估算），模型花费恒为 $0
+  （不调模型）。
+- 依赖影子步骤的后续步骤会按真实结果判（读不到没写的文件就“未过”）——这是
+  影子运行要暴露的依赖关系，不是 bug。
+- 新运行事件 2 个已登记进 `src/runs.ts` 的 EVENT_FIELDS（`shadow_run_finished` /
+  `shadow_ledger_cleared`），走审计记账，不走 RunStore。

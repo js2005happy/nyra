@@ -75,6 +75,24 @@ nyra events add --source device --name "设备上线提醒" --task "设备 {{eve
 - 守护进程（`nyra schedule daemon`）每轮顺带查一次：档位 off 或静默时段内跳过，
   到点的提醒打出来，设备上线按触发器派发。
 
+## 会前提醒（第 6 批，nanoMuse N9）
+
+会议快开始时提醒一次（默认提前 15 分钟，可配 1–1440 分钟）。事件从哪来见
+`docs/calendar.md`——只从用户手动加的或导的 `.ics` 来，**Nyra 没有日历连接器，
+读不到 Google/Outlook 日程**。
+
+```bash
+nyra calendar add --title "需求评审" --start "2026-12-10 15:00"
+nyra events add --source calendar --name "会前提醒" --task "会议将开始：{{event.summary}}" --mode readonly
+nyra calendar check    # 手动跑一次轮询
+```
+
+- 守护进程每轮顺带扫一次本地事件文件；提醒档位 `off` 时跳过；**静默时段不拦
+  会前提醒**——会议时间是用户自己定的，到点该说的事就该说；
+- 同一事件 + 同一提前量只提醒一次；改了提前量会重新提醒一次；
+- 已经开始的会议不补提醒（漏掉一轮就错过，见 `docs/event-triggers.md`）；
+- 提醒只进任务队列，不跨设备推送。
+
 ## 守护进程与晨间简报
 
 - 守护进程每轮跑一次主动检查（见上）；失败只记 stderr，不破坏定时任务。
@@ -110,5 +128,6 @@ nyra proactivity devices                      现在查一遍刚上线的设备�
 - 只在临时 home 上验过；提醒不跨设备推送（传输层没接通），“问一句”目前只记账本与简报；
 - 设备上线只认 hub 里已登记的设备（`nyra hub` 登记），`lastSeen` 靠设备心跳更新，
   心跳停了的设备不会误报上线；
-- 会议前提醒（nanoMuse N9 里的 before-meeting trigger）本次没做：任务范围里没有它，
-  需要时另排。
+- 会议前提醒（nanoMuse N9 里的 before-meeting trigger）第 6 批已做（见上节与
+  `docs/calendar.md`）：事件只从手动加或导的 `.ics` 来，没有日历连接器；已开始
+  的会议不补提醒；全天事件与 `RRULE` 重复场次不参与提醒。

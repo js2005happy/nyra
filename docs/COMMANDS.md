@@ -81,7 +81,7 @@
 | `nyra ui` | 启动 gateway 网页界面（含手机 PWA） |
 | `nyra gw <sessions\|send\|view\|approve\|rewind\|info\|clients\|presence\|presence-heartbeat\|schedule\|mode-requests\|mode-confirm>` | 连正在跑的 gateway 当客户端（mode-requests / mode-confirm：在电脑上看/确认手机的完全模式请求；clients：最近用过哪些客户端，只限机主；presence：桌面是否活跃、手机通知推不推，详见 docs/presence.md；presence-heartbeat：报一次心跳） |
 | `nyra schedule <list\|add\|remove\|run\|daemon>` | 定时任务（`add` 可加 `--agent <名字>`，让任务跑在该 Bot 的电脑里） |
-| `nyra events <list\|add\|remove\|enable\|disable\|test\|poll>` | 事件触发任务：webhook、新邮件与设备上线触发进任务队列（详见 `docs/event-triggers.md`） |
+| `nyra events <list\|add\|remove\|enable\|disable\|test\|poll>` | 事件触发任务：webhook、新邮件、设备上线与会前提醒触发进任务队列（`--source calendar` + `--lead-minutes N`，详见 `docs/event-triggers.md`、`docs/calendar.md`） |
 | `nyra thread <create\|list\|search\|show\|copy\|prune\|state\|history\|runs\|cron-add\|cron-remove\|crons\|archive\|unarchive\|remove>` | 远端线程操作 API：建线程、搜线程、复制接着跑、剪历史、读写状态、给线程绑 cron（详见 `docs/threads.md`） |
 | `nyra automation <list\|show\|install\|remove\|suggested>` | 自动化 bundle：一次装好整条自动化，自带建议触发器（详见 `docs/automations.md`） |
 | `nyra cron <incidents\|policy\|hold>` | cron 成熟语义：漏跑补跑策略（once/skip）+ 配额 hold + 事故账 + 例行护栏（15 分钟下限、最多 20 个启用、连败 10 次自动关闭，详见 `docs/cron-maturity.md`） |
@@ -137,7 +137,7 @@
 | `nyra components <list\|block\|unblock>` | O7：生成式 UI——白名单组件（table/card/list/code/chart-bar）与每 Bot 屏蔽表（详见 `docs/components.md`） |
 | `nyra kanban pause <id> "<原因>"` / `nyra kanban resume <id>` | 缺口 43 第三批：任务板 `paused` 状态——分层上限触顶暂停（可恢复，attempts 不动） |
 | `nyra optimize <propose\|list\|show\|edit\|approve\|reject\|apply\|verify\|revert\|loop\|arms>` | G-4：带人批的自优化环——只起草改指令建议，须人批才生效，三数据集 + holdout 定放行；G-P1-29：`loop` 读评测报告自动起草提议并按 UCB 排队，`arms` 看臂排行（详见 `docs/governance.md`） |
-| `nyra eval <scenarios\|scorecard\|benchmarks\|import\|benchmark\|remove\|probes\|probe\|manifest\|scripted\|replay>` | G-P1-30：评测当一等公民——场景成绩单 + 外部基准集导入 + 仓内探针 + 可复现清单 + 脚本化任务与金标状态（M5）；跑评测走 `bun run scripts/eval.ts run --scenario/--benchmark/--probe`，脚本化走 `bun run scripts/eval.ts scripted --mode <record\|replay> --out <报告.json>`；评估线：`nyra eval replay [--task <id>] [--out <报告.json>] [--no-memory] [--json]`（录制答案离线回放 + tier-1 标准 + 记忆评估 + few-shot 覆盖，不调模型，详见 `docs/eval-recorded-replay.md`、`docs/eval-tier1.md`、`docs/eval-fewshot.md`） |
+| `nyra eval <scenarios\|scorecard\|benchmarks\|import\|benchmark\|remove\|probes\|probe\|manifest\|scripted\|replay\|shadow>` | G-P1-30：评测当一等公民——场景成绩单 + 外部基准集导入 + 仓内探针 + 可复现清单 + 脚本化任务与金标状态（M5）；跑评测走 `bun run scripts/eval.ts run --scenario/--benchmark/--probe`，脚本化走 `bun run scripts/eval.ts scripted --mode <record\|replay> --out <报告.json>`；评估线：`nyra eval replay [--task <id>] [--out <报告.json>] [--no-memory] [--json]`（录制答案离线回放 + tier-1 标准 + 记忆评估 + few-shot 覆盖，不调模型，详见 `docs/eval-recorded-replay.md`、`docs/eval-tier1.md`、`docs/eval-fewshot.md`）；影子账本：`nyra eval shadow <run\|list\|clear>`（只读真跑、有外部效应的只记不执行，默认关，详见 `docs/eval-shadow-run.md`） |
 | `nyra review <list\|show\|approve\|reject\|apply…>` | 审阅队列：逐项批准并行线程与定时任务结果 |
 | `nyra hitl <start\|takeover\|handback\|cancel\|status\|list>` | 对话转人工坐席（G-P1-32）：会话转给真人、真人接手、再接回 bot；转人工期间 bot 不自动回（详见 `docs/hitl.md`） |
 
@@ -192,6 +192,7 @@
 | `nyra dream <status\|enable\|disable\|set\|run\|todo\|habits>` | 夜间做梦代谢：每夜提炼记忆候选、剪掉重复与过期、写小结进晨间简报（默认关，`set --semantic-facts true` 开语义事实抽取，详见 `docs/dream.md`）；`todo` 是待办（记一条、看、标记办完），`habits` 是习惯识别与建议卡片（只用运行记录与活动账本，不看屏幕） |
 | `nyra router <status\|test>` | 本地小路由：零 token 意图分类（不调模型），status 看开关与权重，test 干跑一条消息；开了才在群聊里先走本地分类、判不出回落模型路由（默认关，详见 `docs/local-router.md`） |
 | `nyra proactivity <status\|set\|check\|expect\|expect-list\|expect-arrived\|expect-drop\|devices>` | 主动提醒（第 4 批）：档位 off/low/default/high（默认 default）+ 静默时段（默认 22:00–08:00）+ 预期回复追踪 + 设备上线触发；静默时段内不打扰，无事只留 `[quiet]` 一行（详见 `docs/proactivity.md`） |
+| `nyra calendar <add\|list\|remove\|import\|check>` | 日历事件（第 6 批，会前提醒的输入）：手动加或从 .ics 导入；事件只从这里来，Nyra 读不到 Google/Outlook 日程（详见 `docs/calendar.md`） |
 | `nyra status` | 诊断清单：坏配置、不可用沙箱、被忽略的权限、永不匹配的 hook matcher |
 | `nyra setup` | 首次启动向导 |
 | `nyra vault` | 凭据保险箱（加密存储，权限 0600） |
@@ -210,7 +211,7 @@
 
 | 命令 | 作用 |
 |---|---|
-| `nyra events <list\|add\|remove\|enable\|disable\|test\|poll>` | 事件触发任务：webhook、新邮件与设备上线触发进任务队列（详见 [events.md](./events.md)） |
+| `nyra events <list\|add\|remove\|enable\|disable\|test\|poll>` | 事件触发任务：webhook、新邮件、设备上线与会前提醒触发进任务队列（详见 [events.md](./events.md)） |
 | `nyra thread <create\|list\|search\|show\|copy\|prune\|state\|history\|runs\|cron-add\|cron-remove\|crons\|archive\|unarchive\|remove>` | 远端线程操作 API：建线程、搜线程、复制接着跑、剪历史、读写状态、给线程绑 cron（详见 [threads.md](./threads.md)） |
 | `nyra automation <list\|show\|install\|remove\|suggested>` | 自动化 bundle：一次装好整条自动化，自带建议触发器（详见 [automations.md](./automations.md)） |
 | `nyra cron <incidents\|policy\|hold>` | cron 成熟语义：漏跑补跑策略（once/skip）+ 配额 hold + 事故账（详见 [cron-maturity.md](./cron-maturity.md)） |
