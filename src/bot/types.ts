@@ -168,7 +168,16 @@ export interface BotPolicy {
   /** 单个文本文档提取进上下文的字符上限（默认 20000，夹在 1000 到 100000 之间）。 */
   attachmentTextChars: number;
   /** Telegram 渠道开关与用户名（用户名用于群聊 @ 判定）。 */
-  telegram: { enabled: boolean; username: string | null };
+  telegram: {
+    enabled: boolean;
+    username: string | null;
+    /**
+     * 第 5 批：token 来源。null = 原来的三来源（env/vault/file）；
+     * "connector" = 走 Muse 连接器库 custom.telegram 的 surrogate 交换
+     * （只在有 authd 的环境里能用；用户机器上没有 authd，不要配这个）。
+     */
+    tokenSource: "connector" | null;
+  };
   /** Discord 渠道开关（@ 判定靠 mentions 数组，不需要用户名）。 */
   discord: { enabled: boolean };
   /** Slack 渠道开关（Socket Mode 收事件 + Web API 发消息，需要 app token + bot token）。 */
@@ -196,7 +205,7 @@ export const DEFAULT_BOT_POLICY: BotPolicy = {
   notifier: { ...DEFAULT_NOTIFIER_POLICY },
   attachmentMaxBytes: 10 * 1024 * 1024,
   attachmentTextChars: 20000,
-  telegram: { enabled: false, username: null },
+  telegram: { enabled: false, username: null, tokenSource: null },
   discord: { enabled: false },
   slack: { enabled: false },
   whatsapp: { enabled: false },
@@ -299,6 +308,9 @@ export function botPolicyFromConfig(config: Record<string, unknown>): BotPolicy 
     telegram: {
       enabled: tg.enabled === true,
       username: typeof tg.username === "string" && tg.username.trim() ? tg.username.trim().replace(/^@/, "") : null,
+      // 第 5 批：token 来源——只有字面 "connector" 才认，其他值回 null
+      // （走原来的三来源），不猜。
+      tokenSource: tg.token_source === "connector" ? "connector" : null,
     },
     discord: {
       enabled: b.discord && typeof b.discord === "object" && !Array.isArray(b.discord)

@@ -54,6 +54,11 @@ export interface BotNotifierOptions {
   /** 读当前状态（BotRunner 传活的读数；daemon/worker 不传，tick 只跑 watch）。 */
   state?: () => NotifierState | null;
   now?: () => number;
+  /**
+   * 第 5 批：Deliver here——设了投递目标时推送改推到那个 chat，没设走
+   * config 的 target_chat_id。返回 null 表示不改。
+   */
+  deliveryChatId?: () => string | null;
 }
 
 export interface TaskResultInput {
@@ -95,6 +100,8 @@ export class BotNotifier {
   private readonly runId: string | null;
   private readonly stateFn: BotNotifierOptions["state"];
   private readonly nowFn: () => number;
+  /** 第 5 批：Deliver here 覆盖（见 BotNotifierOptions）。 */
+  private readonly deliveryChatIdFn: BotNotifierOptions["deliveryChatId"];
   private stateFile: NotifyStateFile;
 
   constructor(opts: BotNotifierOptions) {
@@ -106,6 +113,7 @@ export class BotNotifier {
     this.runId = opts.runId ?? null;
     this.stateFn = opts.state;
     this.nowFn = opts.now ?? Date.now;
+    this.deliveryChatIdFn = opts.deliveryChatId;
     this.stateFile = emptyStateFile();
     try {
       const raw = readFileSync(join(resolveNyraHome(this.home), BOT_NOTIFY_STATE_FILE), "utf-8");
@@ -119,9 +127,21 @@ export class BotNotifier {
     } catch { /* 没有或损坏都当空状态：最坏是多推一次，不丢告警 */ }
   }
 
-  /** 开的条件：显式开 + 配了 owner + 配了目标会话；缺一个就不推。 */
+  /** 开的条件：显式开 + 配了 owner + 配了目标会话（config 或 Deliver here）；缺一个就不推。 */
   enabled(): boolean {
-    return this.policy.enabled === true && this.owner !== null && this.policy.targetChatId !== null;
+    return this.policy.enabled === true && this.owner !== null && this.deliveryTarget() !== null;
+  }
+
+  /**
+   * 第 5 批：推送目标——Deliver here 优先（设了就推到那个 chat），没设
+   * 走 config 的 target_chat_id。两者都没设返回 null。
+   */
+  deliveryTarget(): string | null {
+    try {
+      const override = this.deliveryChatIdFn?.() ?? null;
+      if (override !== null) return override;
+    } catch { /* 覆盖判定故障时回落到 config 目标 */ }
+    return this.policy.targetChatId;
   }
 
   private save(): void {
@@ -151,7 +171,7 @@ export class BotNotifier {
 
   /** 发一条推送：记审计 + 运行事件；发送失败返回 false（调用方不重试刷屏）。 */
   private async push(kind: string, text: string): Promise<boolean> {
-    const target = this.policy.targetChatId;
+    const target = this.deliveryTarget();
     if (target === null) return false;
     try {
       await this.sendFn(target, null, text);

@@ -67,6 +67,39 @@ import { configWithSandboxTier, type BindingSandboxTier } from "../channels/bind
 import { checkCircleInbound } from "../circles.ts";
 import { ApprovalBridge, approvalArgsHash } from "./approvalBridge.ts";
 import { resolveBotComputer, type BotComputerBinding } from "./binding.ts";
+import { clearDeliverHere, getDeliverHere, setDeliverHere } from "./delivery.ts";
+import { recordTaskModelRow, resolveModelRow } from "../modelRows.ts";
+import {
+  bindTelegramChat,
+  consumePairingCode,
+  effectiveTelegramOwner,
+  isTelegramChatAllowed,
+  issuePairingCode,
+  loadTelegramAllowlist,
+  revokePairingCode,
+  telegramCanApprove,
+  telegramRoleFor,
+  unbindTelegramChat,
+  PAIRING_CODE_TTL_MS,
+  type AllowlistRole,
+} from "./telegramPairing.ts";
+import {
+  describeTelegramToken,
+  resolveTelegramToken,
+  resolveTelegramTokenAsync,
+  telegramTokenSourceFromConfig,
+  TELEGRAM_TOKEN_ENV,
+  TELEGRAM_TOKEN_KEY,
+} from "./telegramToken.ts";
+/** 对外保持原来的导入口径：channels/cli.ts 与 gateway 从这里拿 Telegram 解析。 */
+export {
+  describeTelegramToken,
+  resolveTelegramToken,
+  resolveTelegramTokenAsync,
+  telegramTokenSourceFromConfig,
+  TELEGRAM_TOKEN_ENV,
+  TELEGRAM_TOKEN_KEY,
+} from "./telegramToken.ts";
 import { processAttachments } from "./attachments.ts";
 import { DedupStore, QuotaStore } from "./dedupAndQuota.ts";
 import { splitMessage } from "./formatter.ts";
@@ -111,7 +144,6 @@ export const BOT_TELEGRAM_PID_FILE = "bot-telegram.pid";
 export const BOT_DISCORD_PID_FILE = "bot-discord.pid";
 export const BOT_SLACK_PID_FILE = "bot-slack.pid";
 export const BOT_WHATSAPP_PID_FILE = "bot-whatsapp.pid";
-export const TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN";
 export const DISCORD_TOKEN_ENV = "DISCORD_BOT_TOKEN";
 export const SLACK_APP_TOKEN_ENV = "SLACK_APP_TOKEN";
 export const SLACK_BOT_TOKEN_ENV = "SLACK_BOT_TOKEN";
@@ -122,7 +154,6 @@ export const WHATSAPP_PHONE_ID_ENV = "WHATSAPP_PHONE_NUMBER_ID";
  * `telegram-bot-token` 这种小写连字符名过不了 validEnvName，进不了
  * keys.json；webhook-secret 这类例外只走密码箱，不走 keys.json）。
  */
-export const TELEGRAM_TOKEN_KEY = "TELEGRAM_BOT_TOKEN";
 export const DISCORD_TOKEN_KEY = "DISCORD_BOT_TOKEN";
 export const SLACK_APP_TOKEN_KEY = "SLACK_APP_TOKEN";
 export const SLACK_BOT_TOKEN_KEY = "SLACK_BOT_TOKEN";
@@ -150,6 +181,13 @@ export interface BotRunnerOptions {
   // 缺口 27：渠道网关（src/channels/gateway.ts）按绑定建 runner 时传。
   /** 这台 runner 归属的绑定 id（进 bot-audit.jsonl 的 binding_id，供路由回放关联）。 */
   bindingId?: string;
+  /**
+   * 第 5 批：Telegram 配对门——只在直接跑 `nyra bot telegram start` 时开
+   * （handleBot 传 true）。网关按绑定建 runner 时不传，测试直接构造时也不传，
+   * 默认不开：不然没配对的老测试与网关绑定都会被这道门拦住。门本身只认
+   * Telegram 消息，其他渠道不受影响。
+   */
+  telegramPairingGate?: boolean;
   /** 绑定级沙箱档位（strict/standard/open；不传用全局 config 的沙箱设置）。 */
   sandboxOverride?: BindingSandboxTier;
   /** 语音消息是否允许走云端转写（默认只走本地 whisper.cpp；云端须绑定显式开）。 */
@@ -253,6 +291,8 @@ export class BotRunner {
   private readonly agentRunFn: AgentRunFn;
   /** 缺口 27：渠道网关按绑定建 runner 时传（见 BotRunnerOptions）。 */
   readonly bindingId: string | null;
+  /** 第 5 批：Telegram 配对门开关（只直接启动时开，见 BotRunnerOptions）。 */
+  private readonly telegramPairingGate: boolean;
   readonly sandboxOverride: BindingSandboxTier | null;
   readonly voiceCloud: boolean;
   private readonly voiceTranscribeFn: VoiceTranscriber | null;
@@ -276,6 +316,17 @@ export class BotRunner {
   private notifyTimer: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private stopController: AbortController | null = null;
+  /** 未绑定私聊的配对提示冷却（chatId → 上次提示时间；每小时最多一次，防刷屏）。 */
+  private pairHintCooldown = new Map<string, number>();
+
+  /** 未绑定私聊该不该回配对提示（每小时最多一次）。 */
+  private shouldHintPairing(chatId: string): boolean {
+    const now = Date.now();
+    const last = this.pairHintCooldown.get(chatId) ?? 0;
+    if (now - last < 3600000) return false;
+    this.pairHintCooldown.set(chatId, now);
+    return true;
+  }
 
   constructor(opts: BotRunnerOptions) {
     this.home = opts.home;
@@ -287,6 +338,7 @@ export class BotRunner {
       ? { ...botPolicyFromConfig(opts.config), mentionOnly: opts.policyOverride.mentionOnly }
       : botPolicyFromConfig(opts.config);
     this.bindingId = opts.bindingId ?? null;
+    this.telegramPairingGate = opts.telegramPairingGate ?? false;
     this.sandboxOverride = opts.sandboxOverride ?? null;
     this.voiceCloud = opts.voiceCloud ?? false;
     this.voiceTranscribeFn = opts.voiceTranscribe ?? null;
@@ -335,6 +387,14 @@ export class BotRunner {
       send: (chatId, threadId, text, buttons) =>
         this.adapter.sendText({ chatId, threadId, text, inlineKeyboard: buttons }),
       edit: (chatId, messageId, text) => this.adapter.editText(chatId, messageId, text),
+      // 第 5 批：配对绑定的 owner/admin 也能批（动态层；policy 的
+      // owner/admins 仍认，回落见 approvalBridge.ts 的 canApprove）。
+      isApprover: (senderId, chatId) => telegramCanApprove(opts.home, senderId, chatId, this.policy),
+      // 第 5 批：Deliver here——设了投递目标时审批卡片改发到那个 chat。
+      approvalChatOverride: () => {
+        const d = getDeliverHere(opts.home);
+        return d && d.channel === this.adapter.channel ? d.chatId : null;
+      },
       audit: (outcome, extra) => {
         appendAudit(this.home, {
           ts: new Date().toISOString(),
@@ -356,8 +416,17 @@ export class BotRunner {
     this.notifier = new BotNotifier({
       home: opts.home,
       policy: this.policy.notifier,
-      owner: this.policy.owner,
+      // 第 5 批：Telegram 时 owner 取生效值（config 没配时取第一个配对
+      // 绑定的 owner chat）；其他渠道仍只认 config 的 owner。
+      owner: this.adapter.channel === "telegram"
+        ? effectiveTelegramOwner(opts.home, this.policy)
+        : this.policy.owner,
       send: (chatId, threadId, text) => this.adapter.sendText({ chatId, threadId, text }),
+      // 第 5 批：Deliver here——设了投递目标时推送改推到那个 chat。
+      deliveryChatId: () => {
+        const d = getDeliverHere(opts.home);
+        return d && d.channel === this.adapter.channel ? d.chatId : null;
+      },
       audit: (outcome, extra) => {
         appendAudit(this.home, {
           ts: new Date().toISOString(),
@@ -501,7 +570,8 @@ export class BotRunner {
     try {
       const snap = agent.usage.snapshot();
       const spent = agent.lastCost?.status === "priced" ? agent.lastCost.spentUsd : null;
-      this.ledger.recordDelta(snap, this.lastSnap.get(sessionKey) ?? null, spent, this.lastSpent.get(sessionKey) ?? null, agent.provider.model, undefined, this.agent);
+      // 第 5 批：Bot 的用量记到 chat 模型行（便于按行归属成本）。
+      this.ledger.recordDelta(snap, this.lastSnap.get(sessionKey) ?? null, spent, this.lastSpent.get(sessionKey) ?? null, agent.provider.model, undefined, this.agent, "chat");
       this.lastSnap.set(sessionKey, snap);
       this.lastSpent.set(sessionKey, spent);
     } catch { /* 账本写失败不破坏回复 */ }
@@ -583,6 +653,18 @@ export class BotRunner {
     const agent = this.getAgent(sessionKey, profile);
     const beforeSnap = agent.usage.snapshot();
     const beforeSpent = agent.lastCost?.status === "priced" ? agent.lastCost.spentUsd : null;
+    // 第 5 批：任务开始记一行 task_model_row（chat 行），成本归属用。
+    // 行解不出来（没配模型）就不记，不编模型；记账失败不挡任务。
+    try {
+      const chatRow = resolveModelRow("chat", this.config, this.home);
+      if (chatRow.model) {
+        recordTaskModelRow(this.home, null, {
+          task_id: `bot-${sessionKey}-${epoch}`,
+          row: "chat",
+          model: `${chatRow.provider}:${chatRow.model}`,
+        });
+      }
+    } catch { /* ignore */ }
     const runPromise = agent.run(text, { signal });
     const aborted = new Promise<never>((_resolve, reject) => {
       if (signal.aborted) reject(new Error("已取消"));
@@ -691,6 +773,7 @@ export class BotRunner {
       "/approve <id> [once|session|always]、/reject <id> — 批准/拒绝一条挂起的审批（只有 owner/admin 能批；也可以点审批提示下的按钮；session 本次会话不再问，always 以后都不再问）",
       "/grants — 列出已记的授权；/revoke-grant <授权 id> — 撤销一条授权（只有 owner/admin）",
       "/computer-shell <电脑 id|own> <命令...> [--cred <账号> ...] — 在一台电脑上跑 shell（只机主/管理员；own 是 Bot 自己那台电脑；跨电脑写操作须审批；--cred 把 Vault 里的凭证代填进环境变量）",
+      "/deliver-here — 把后台结果与审批卡片投递到这个对话（只机主/管理员；/deliver-here off 取消）",
       "群聊里只有 @ 我时才回复；私聊直接发消息就行。",
       "附件：图片只记元信息（本批暂不支持看图），纯文本文档（.txt/.md 等）会提取内容一起处理。",
     ].join("\n");
@@ -789,8 +872,30 @@ export class BotRunner {
         }
         break;
       }
+      case "deliver-here": {
+        // 第 5 批：Deliver here——后台结果与审批卡片投递到这个对话。
+        if (profile.role !== "owner" && profile.role !== "admin") {
+          await reply("只有机主/管理员能设投递目标。");
+          outcome = "command:deliver-here-denied-role";
+          break;
+        }
+        if (args.trim() === "off") {
+          if (clearDeliverHere(this.home)) {
+            await reply("已取消 Deliver here：后台结果与审批卡片恢复走原来的目标。");
+            outcome = "command:deliver-here-cleared";
+          } else {
+            await reply("本来就没设 Deliver here。");
+            outcome = "command:deliver-here-none";
+          }
+          break;
+        }
+        setDeliverHere(this.home, msg.chatId, msg.channel, msg.senderId);
+        await reply("已设 Deliver here：后台结果、待批卡片与提问都会送到这个对话。取消发 /deliver-here off。");
+        outcome = "command:deliver-here-set";
+        break;
+      }
       case "grants": {
-        if (!this.bridge.canApprove(msg.senderId)) {
+        if (!this.bridge.canApprove(msg.senderId, msg.chatId)) {
           await reply("只有管理员（owner/admin）能查看授权。");
           outcome = "approval:denied-not-approver";
           break;
@@ -809,7 +914,7 @@ export class BotRunner {
         break;
       }
       case "revoke-grant": {
-        if (!this.bridge.canApprove(msg.senderId)) {
+        if (!this.bridge.canApprove(msg.senderId, msg.chatId)) {
           await reply("只有管理员（owner/admin）能撤销授权。");
           outcome = "approval:denied-not-approver";
           break;
@@ -972,8 +1077,48 @@ export class BotRunner {
     const audit = (outcome: string, extra?: Partial<AuditRecord>): void => {
       appendAudit(this.home, { ts: new Date().toISOString(), channel: msg.channel, session_key: key, message_id: msg.messageId, outcome, ...(this.bindingId ? { binding_id: this.bindingId } : {}), ...extra });
     };
+    // 第 5 批：Telegram 入口——配对码与 allowlist（只在直接跑
+    // `nyra bot telegram start` 时拦，handleBot 开 telegramPairingGate；
+    // 网关下绑定的准入规则说了算，测试直接构造的 runner 默认不开）。
+    if (msg.channel === "telegram" && this.telegramPairingGate) {
+      // 配对码：私聊里发来的 6 位码（去首尾空白、不分大小写）。对上了就
+      // 绑定这个对话，回一句确认，不进模型、不计配额。
+      if (msg.chatType === "private" && msg.text.trim()) {
+        const pair = consumePairingCode(this.home, msg.text, msg.chatId, msg.senderId, this.policy);
+        if (pair.ok) {
+          audit("telegram:paired");
+          try {
+            await this.adapter.sendText({
+              chatId: msg.chatId,
+              threadId: msg.threadId,
+              text: `已绑定这个对话（角色：${pair.role === "owner" ? "机主" : "成员"}）。直接发消息就能用；发 /help 看能用的命令。`,
+            });
+          } catch { /* 绑定成功的确认发不出去不影响绑定本身 */ }
+          return;
+        }
+      }
+      // allowlist 门：没绑定的 chat 不进模型。config 里已配的
+      // owner/admins/members 本来就认，不用先配对。
+      if (!isTelegramChatAllowed(this.home, msg.chatId, msg.senderId, this.policy)) {
+        audit("telegram:not-allowlisted");
+        if (msg.chatType === "private" && this.shouldHintPairing(msg.chatId)) {
+          try {
+            await this.adapter.sendText({
+              chatId: msg.chatId,
+              threadId: msg.threadId,
+              text: "这个 Bot 只服务已绑定的对话。在电脑上跑 nyra bot telegram pair，拿到 6 位配对码发给我即可绑定。",
+            });
+          } catch { /* 提示发不出去就静默丢弃 */ }
+        }
+        return;
+      }
+    }
     // 角色路由（Phase 2）：画像跟着发信人走，guest 默认只读。
-    const profile = profileForRole(resolveRole(msg, this.policy), this.policy, msg.chatId);
+    // 第 5 批：Telegram 时角色走动态层（config 优先，再看配对账本）。
+    const role = msg.channel === "telegram"
+      ? telegramRoleFor(this.home, msg.chatId, msg.senderId, this.policy)
+      : resolveRole(msg, this.policy);
+    const profile = profileForRole(role, this.policy, msg.chatId);
     // 群聊 @ 过滤（mentionOnly 默认开；私聊不受影响）——缺口 42 第三批：
     // 这道门对确定性指令同样适用（docs/bot.md 一直这么写，之前代码把指令
     // 放在门前是漏的：/new、/stop 没做角色限制，群里任何人不用 @ 就能清会
@@ -1236,23 +1381,17 @@ export function buildNotifierFromConfig(home: string, config: Record<string, unk
     policy: policy.notifier,
     owner: policy.owner,
     send: (chatId, threadId, text) => adapter.sendText({ chatId, threadId, text }),
+    // 第 5 批：Deliver here——设了投递目标时推送改推到那个 chat。
+    deliveryChatId: () => {
+      const d = getDeliverHere(home);
+      return d && d.channel === "telegram" ? d.chatId : null;
+    },
     audit: (outcome) => {
       appendAudit(home, { ts: new Date().toISOString(), channel: "telegram", session_key: "", message_id: "", outcome });
     },
   });
 }
 
-export function resolveTelegramToken(home: string): { token: string | null; source: "env" | "vault" | "file" | "missing" } {
-  const env = process.env[TELEGRAM_TOKEN_ENV];
-  if (env && env.trim()) return { token: env.trim(), source: "env" };
-  const vaultToken = getCredential(TELEGRAM_TOKEN_KEY, home);
-  if (vaultToken) return { token: vaultToken, source: "vault" };
-  const file = getFileKey(TELEGRAM_TOKEN_KEY, home);
-  if (file) return { token: file, source: "file" };
-  return { token: null, source: "missing" };
-}
-
-/** Discord Bot token 解析（与 Telegram 同款三来源：环境变量 → 密码箱 → 文件）。 */
 export function resolveDiscordToken(home: string): { token: string | null; source: "env" | "vault" | "file" | "missing" } {
   const env = process.env[DISCORD_TOKEN_ENV];
   if (env && env.trim()) return { token: env.trim(), source: "env" };
@@ -1374,9 +1513,12 @@ export function handleBotStatus(home: string): number {
       tokenLine = creds.token && creds.phoneNumberId
         ? `已配置（${creds.source}，${maskKey(creds.token)} / 号码 ${creds.phoneNumberId}）`
         : "未配置（需 access token + 号码 id）";
+    } else if (meta.channel === "telegram") {
+      // 第 5 批：连接器来源时只说“已配置（连接器，启动时交换）”，不去拿
+      // surrogate、不回显任何凭证值。
+      tokenLine = describeTelegramToken(resolvedHome, config).detail;
     } else {
-      const resolveToken = meta.channel === "telegram" ? resolveTelegramToken : resolveDiscordToken;
-      const token = resolveToken(resolvedHome);
+      const token = resolveDiscordToken(resolvedHome);
       tokenLine = token.token ? `已配置（${token.source}，${maskKey(token.token)}）` : "未配置";
     }
     process.stdout.write(`${meta.label} Bot：${alive ? `运行中（pid ${pid}）` : "未运行"}，Token：${tokenLine}\n`);
@@ -1449,6 +1591,82 @@ export function handleApprovals(argv: string[], home: string): number {
   return 2;
 }
 
+/**
+ * 第 5 批：`nyra bot telegram pair|allowlist|allow|unbind`——配对码与
+ * allowlist 的本机管理（CLI 跑在本机上，等同机主身份，与
+ * `nyra bot approvals` 同款信任模型）。
+ */
+export function handleTelegramEntry(argv: string[], home: string): number {
+  const resolvedHome = home || resolveHome();
+  const action = argv[0];
+  if (action === "pair") {
+    if (argv[1] === "--revoke") {
+      revokePairingCode(resolvedHome);
+      process.stdout.write("已作废当前配对码。\n");
+      return 0;
+    }
+    const rec = issuePairingCode(resolvedHome);
+    const minutes = Math.round(PAIRING_CODE_TTL_MS / 60000);
+    process.stdout.write(`配对码：${rec.code}（${minutes} 分钟内有效，一次性）。\n`);
+    process.stdout.write("在 Telegram 私聊里把这个码发给 Bot 即可绑定这个对话（第一个绑定的对话成为机主）。\n");
+    process.stdout.write("作废：nyra bot telegram pair --revoke；查看已绑定的对话：nyra bot telegram allowlist。\n");
+    return 0;
+  }
+  if (action === "allowlist") {
+    const store = loadTelegramAllowlist(resolvedHome);
+    if (!store.chats.length) {
+      process.stdout.write("还没有绑定的对话。发 nyra bot telegram pair 拿配对码，在 Telegram 私聊里发给 Bot 即可绑定。\n");
+      return 0;
+    }
+    for (const c of store.chats) {
+      process.stdout.write(`- ${c.chatId}｜${c.role === "owner" ? "机主" : c.role === "admin" ? "管理员" : "成员"}｜${c.source === "pair" ? "配对" : "CLI 放行"}｜${new Date(c.pairedAt).toLocaleString()}\n`);
+    }
+    return 0;
+  }
+  if (action === "allow") {
+    const chatId = argv[1] ?? "";
+    if (!/^-?\d+$/.test(chatId)) {
+      process.stderr.write("用法：nyra bot telegram allow <chat id> [--role member|admin|owner]（chat id 是 Telegram 的数字 id，群 id 是负数）\n");
+      return 2;
+    }
+    let role: AllowlistRole = "member";
+    const roleIdx = argv.indexOf("--role");
+    if (roleIdx >= 0 && argv[roleIdx + 1]) {
+      const r = argv[roleIdx + 1];
+      if (r !== "member" && r !== "admin" && r !== "owner") {
+        process.stderr.write("角色只认 member、admin、owner。\n");
+        return 2;
+      }
+      role = r;
+    }
+    bindTelegramChat(resolvedHome, chatId, role, "cli", "cli");
+    process.stdout.write(`已放行对话 ${chatId}（角色：${role === "owner" ? "机主" : role === "admin" ? "管理员" : "成员"}）。\n`);
+    return 0;
+  }
+  if (action === "unbind") {
+    const chatId = argv[1] ?? "";
+    if (!chatId) {
+      process.stderr.write("用法：nyra bot telegram unbind <chat id>\n");
+      return 2;
+    }
+    if (unbindTelegramChat(resolvedHome, chatId)) {
+      process.stdout.write(`已解绑对话 ${chatId}（之后它的消息不再进模型）。\n`);
+      return 0;
+    }
+    process.stdout.write(`对话 ${chatId} 本来就没绑定。\n`);
+    return 1;
+  }
+  process.stdout.write(
+    "用法：nyra bot telegram <start|stop|status|pair|allowlist|allow|unbind>\n" +
+    "  pair                  生成一个 6 位配对码（10 分钟有效）\n" +
+    "  pair --revoke         作废当前配对码\n" +
+    "  allowlist             列出已绑定的对话\n" +
+    "  allow <chat id> [--role member|admin|owner]   直接放行一个对话\n" +
+    "  unbind <chat id>      解绑一个对话\n",
+  );
+  return 2;
+}
+
 export async function handleBot(argv: string[], home: string): Promise<number> {
   const resolvedHome = home || resolveHome();
   const channel = argv[0];
@@ -1471,12 +1689,16 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
   }
   const action = argv[1];
   if (channel !== "telegram" && channel !== "discord" && channel !== "slack" && channel !== "whatsapp") {
-    process.stdout.write("用法：nyra bot telegram <start|stop|status>\n       nyra bot discord <start|stop|status>\n       nyra bot slack <start|stop|status>\n       nyra bot whatsapp <start|stop|status>\n       nyra bot computer <create|list|status|sleep|wake|remove|credential|shell|sleep-due>\n       nyra bot status\n       nyra bot approvals <list|revoke <授权 id>>\n       nyra bot redlines <status|list|show|tighten|loosen|set>\n");
+    process.stdout.write("用法：nyra bot telegram <start|stop|status|pair|allowlist|allow|unbind>\n       nyra bot discord <start|stop|status>\n       nyra bot slack <start|stop|status>\n       nyra bot whatsapp <start|stop|status>\n       nyra bot computer <create|list|status|sleep|wake|remove|credential|shell|sleep-due>\n       nyra bot status\n       nyra bot approvals <list|revoke <授权 id>>\n       nyra bot redlines <status|list|show|tighten|loosen|set>\n");
     return 2;
   }
   if (!action) {
     process.stdout.write(`用法：nyra bot ${channel} <start|stop|status>\n`);
     return 2;
+  }
+  // 第 5 批：Telegram 入口管理（配对码与 allowlist；不走 start/stop/status）。
+  if (channel === "telegram" && (action === "pair" || action === "allowlist" || action === "allow" || action === "unbind")) {
+    return handleTelegramEntry(argv.slice(1), resolvedHome);
   }
   const label = channel === "telegram" ? "Telegram" : channel === "discord" ? "Discord" : channel === "slack" ? "Slack" : "WhatsApp";
   const cn: BotChannelName = channel;
@@ -1515,11 +1737,14 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
     } else if (cn === "whatsapp") {
       const creds = resolveWhatsAppCredentials(resolvedHome);
       process.stdout.write(`Token：${creds.token && creds.phoneNumberId ? `已配置（${creds.source}，${maskKey(creds.token)} / 号码 ${creds.phoneNumberId}）` : `未配置（需 access token ${WHATSAPP_TOKEN_ENV} + 号码 id ${WHATSAPP_PHONE_ID_ENV}，或 nyra vault add 分别存）`}\n`);
+    } else if (cn === "telegram") {
+      // 第 5 批：连接器来源时启动时才交换 surrogate（describe 只显示状态，
+      // 不做网络请求；见 telegramToken.ts）。
+      const desc = describeTelegramToken(resolvedHome, config);
+      process.stdout.write(`Token：${desc.present ? desc.detail : `未配置（环境变量 ${TELEGRAM_TOKEN_ENV}，或 nyra vault add ${TELEGRAM_TOKEN_ENV}，或连接器 custom.telegram + config bot.telegram.token_source="connector"）`}\n`);
     } else {
-      const resolveToken = cn === "telegram" ? resolveTelegramToken : resolveDiscordToken;
-      const tokenEnv = cn === "telegram" ? TELEGRAM_TOKEN_ENV : DISCORD_TOKEN_ENV;
-      const token = resolveToken(resolvedHome);
-      process.stdout.write(`Token：${token.token ? `已配置（${token.source}，${maskKey(token.token)}）` : `未配置（环境变量 ${tokenEnv}，或 nyra vault add ${tokenEnv}）`}\n`);
+      const token = resolveDiscordToken(resolvedHome);
+      process.stdout.write(`Token：${token.token ? `已配置（${token.source}，${maskKey(token.token)}）` : `未配置（环境变量 ${DISCORD_TOKEN_ENV}，或 nyra vault add ${DISCORD_TOKEN_ENV}）`}\n`);
     }
     process.stdout.write(`今日 token 花费：${quota.dailySpentUsd() > 0 ? `$${quota.dailySpentUsd().toFixed(4)}` : "无"}\n`);
     process.stdout.write(`本月已花：${monthlySpent !== null ? `$${monthlySpent.toFixed(4)}` : "未知（未计价）"}\n`);
@@ -1552,22 +1777,37 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
         return 1;
       }
       adapter = new WhatsAppAdapter({ token: creds.token, phoneNumberId: creds.phoneNumberId });
-    } else {
-      const resolveToken = cn === "telegram" ? resolveTelegramToken : resolveDiscordToken;
-      const tokenEnv = cn === "telegram" ? TELEGRAM_TOKEN_ENV : DISCORD_TOKEN_ENV;
-      const token = resolveToken(resolvedHome);
-      if (!token.token) {
-        const hint = cn === "telegram"
-          ? "先在 @BotFather 建机器人"
-          : "先在 Discord 开发者门户（discord.com/developers）建应用 + Bot，并开启 Message Content Intent";
-        process.stderr.write(`未找到 ${label} Bot token：${hint}，再用环境变量 ${tokenEnv} 或 nyra vault add ${tokenEnv} 存 token（详见 docs/bot.md）。\n`);
+    } else if (cn === "telegram") {
+      // 第 5 批：异步解析——config 配了 token_source="connector" 时启动
+      // 时才走 authd 交换 surrogate（只在内存里，不落盘）。
+      let token: { token: string | null; source: string };
+      try {
+        token = await resolveTelegramTokenAsync(resolvedHome, config);
+      } catch (err) {
+        process.stderr.write(`拿 Telegram token 失败：${err instanceof Error ? err.message : String(err)}\n`);
         return 1;
       }
-      adapter = cn === "telegram"
-        ? new TelegramAdapter({ token: token.token })
-        : new DiscordAdapter({ token: token.token });
+      if (!token.token) {
+        process.stderr.write(`未找到 Telegram Bot token：先在 @BotFather 建机器人，再用环境变量 ${TELEGRAM_TOKEN_ENV} 或 nyra vault add ${TELEGRAM_TOKEN_ENV} 存 token；或把 token 存进连接器 custom.telegram 并在 config 里配 bot.telegram.token_source="connector"（详见 docs/telegram-entry.md）。\n`);
+        return 1;
+      }
+      adapter = new TelegramAdapter({ token: token.token });
+    } else {
+      const token = resolveDiscordToken(resolvedHome);
+      if (!token.token) {
+        process.stderr.write(`未找到 ${label} Bot token：先在 Discord 开发者门户（discord.com/developers）建应用 + Bot，并开启 Message Content Intent，再用环境变量 ${DISCORD_TOKEN_ENV} 或 nyra vault add ${DISCORD_TOKEN_ENV} 存 token（详见 docs/bot.md）。\n`);
+        return 1;
+      }
+      adapter = new DiscordAdapter({ token: token.token });
     }
-    const runner = new BotRunner({ home: resolvedHome, workdir: process.cwd(), config, adapter });
+    const runner = new BotRunner({
+      home: resolvedHome,
+      workdir: process.cwd(),
+      config,
+      adapter,
+      // 第 5 批：直接启动 Telegram 时才开配对门（其他渠道的 cn 不是 telegram，门不生效）。
+      telegramPairingGate: cn === "telegram",
+    });
     writePid(resolvedHome, cn);
     process.stdout.write(`${label} Bot 已启动（pid ${process.pid}，模型：${runner.modelName ?? "未配置"}，电脑：${runner.boundComputer ? `${runner.boundComputer.id}（${runner.boundComputer.name}）` : "未接"}）。Ctrl+C 停止，或 nyra bot ${channel} stop。\n`);
     const shutdown = (): void => {

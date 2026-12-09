@@ -122,6 +122,19 @@ export interface ApprovalBridgeOptions {
   /** 挂起 TTL（毫秒；默认取 policy.approvalTimeoutMs；测试可传很小的值）。 */
   ttlMs?: number;
   now?: () => number;
+  /**
+   * 第 5 批：动态审批人判定（配对绑定的 owner/admin）。不传时只认
+   * policy 的 owner/admins。传了时先问它——它要认配对账本（见
+   * telegramPairing.ts 的 telegramCanApprove）；返回 false 再回落到
+   * policy 判定（不把配对账本当唯一依据）。
+   */
+  isApprover?: (senderId: string, chatId: string) => boolean;
+  /**
+   * 第 5 批：审批卡片改投递目标（Deliver here）。不传时卡片发到
+   * policy.approvalChatId 或发起的会话；传了且返回一个 chatId 时卡片
+   * 发到那里（threadId 置空）。返回 null 表示不改。
+   */
+  approvalChatOverride?: () => string | null;
 }
 
 /**
@@ -180,6 +193,9 @@ export class ApprovalBridge {
   private readonly auditFn: ApprovalBridgeOptions["audit"];
   private readonly runId: string | null;
   private readonly nowFn: () => number;
+  /** 第 5 批：动态审批人判定与卡片改投（见 ApprovalBridgeOptions）。 */
+  private readonly isApproverFn: ApprovalBridgeOptions["isApprover"];
+  private readonly approvalChatOverrideFn: ApprovalBridgeOptions["approvalChatOverride"];
   private items = new Map<string, PendingApproval>();
   private waiters = new Map<string, { resolve: (d: BridgeDecision) => void; timer: ReturnType<typeof setTimeout> }>();
   /** session 档授权：只在内存里，进程重启即失效。 */
@@ -196,6 +212,8 @@ export class ApprovalBridge {
     this.auditFn = opts.audit;
     this.runId = opts.runId ?? null;
     this.nowFn = opts.now ?? Date.now;
+    this.isApproverFn = opts.isApprover;
+    this.approvalChatOverrideFn = opts.approvalChatOverride;
     this.load();
     this.loadGrants();
   }
@@ -323,8 +341,18 @@ export class ApprovalBridge {
     return id;
   }
 
-  /** 审批人白名单：只有 owner / admin 能批（member / guest 点了也无效）。 */
-  canApprove(senderId: string): boolean {
+  /**
+   * 审批人白名单：只有 owner / admin 能批（member / guest 点了也无效）。
+   * 第 5 批：传了 chatId 且配了 isApprover 时先问动态判定（配对绑定的
+   * owner/admin）；动态判定说不是再回落到 policy 的 owner/admins。
+   * 不传 chatId 时（CLI 等无会话上下文的调用）只走 policy。
+   */
+  canApprove(senderId: string, chatId?: string): boolean {
+    if (chatId !== undefined && this.isApproverFn) {
+      try {
+        if (this.isApproverFn(senderId, chatId)) return true;
+      } catch { /* 动态判定故障时回落到 policy，不直接放行也不直接拒绝 */ }
+    }
     if (this.policy.owner !== null && senderId === this.policy.owner) return true;
     return this.policy.admins.includes(senderId);
   }
@@ -405,11 +433,17 @@ export class ApprovalBridge {
     );
     if (existing) return existing;
     const now = this.nowFn();
+    // 第 5 批：Deliver here 优先——设了投递目标时卡片发到那里（thread 置
+    // 空）；没设时走 config 的 approvalChatId；都没设发到发起的会话。
+    let overrideChatId: string | null = null;
+    try {
+      overrideChatId = this.approvalChatOverrideFn?.() ?? null;
+    } catch { /* 覆盖判定故障时不改投递目标 */ }
     const item: PendingApproval = {
       id: this.newId(),
       sessionKey: input.sessionKey,
-      chatId: this.policy.approvalChatId ?? input.chatId,
-      threadId: this.policy.approvalChatId !== null ? null : input.threadId,
+      chatId: overrideChatId ?? this.policy.approvalChatId ?? input.chatId,
+      threadId: overrideChatId !== null ? null : this.policy.approvalChatId !== null ? null : input.threadId,
       tool: input.tool,
       summary: input.summary.slice(0, 500),
       argsHash: input.argsHash,
@@ -517,7 +551,9 @@ export class ApprovalBridge {
     const item = this.items.get(id);
     if (!item) return { ok: false, reason: "not-found" };
     if (item.status !== "pending") return { ok: false, reason: "not-pending" };
-    if (!this.canApprove(decidedBy)) {
+    // 第 5 批：审批人判定带上卡片所在的 chat（配对绑定的 owner/admin 只
+    // 在私聊卡片上认；群聊卡片只认 config 的 owner/admins）。
+    if (!this.canApprove(decidedBy, item.chatId)) {
       this.audit("approval:denied-not-approver", { approval_id: id, session_key: item.sessionKey, tool: item.tool, decided_by: decidedBy });
       return { ok: false, reason: "not-approver" };
     }

@@ -1,0 +1,281 @@
+// src/bot/telegramPairing.ts — Telegram 入口：第 5 批（nanoMuse N11）。
+//
+// 配对码 + allowlist：只有绑定的 chat 才能用这个 Bot。
+//
+//   - 配对码：6 位字母数字（去掉了容易看错的 0/O/1/I/L），10 分钟有效，
+//     一次性；`nyra bot telegram pair` 在电脑上生成，用户在 Telegram
+//     私聊里把码发给 Bot 即完成绑定。同一时间只有一个有效的码，发新码
+//     就作废旧码。
+//   - allowlist：绑定的 chat 列表（`~/.nyra/telegram-allowlist.json`，
+//     0600）。第一个绑定的 chat 在没配 bot.owner 时成为 owner，之后绑定
+//     的是 member；CLI 也能直接放行一个 chat（例如群聊）。
+//   - 门：直接跑 `nyra bot telegram start` 时才拦——没绑定的 chat 发来
+//     的消息不进模型（私聊回一句配对提示、每小时最多一次，群聊静默丢
+//     弃）。config 里已配的 owner/admins/members 本来就认，不用先配对。
+//     网关（nyra channels start）下不拦，绑定的准入规则说了算。
+//   - 角色：配对绑定的角色是动态层，不改 config——每次消息都现查账本，
+//     配对完立刻生效，不用重启；审批白名单（canApprove）同样现查。
+//
+// 账本只记 chat id、角色与时间，不记用户原文与 token。
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { resolveNyraHome } from "../memory.ts";
+import { atomicWriteJson } from "./dedupAndQuota.ts";
+import { recordBotEvent } from "./approvalBridge.ts";
+import type { BotPolicy, BotRole } from "./types.ts";
+
+export const TELEGRAM_PAIRING_FILE = "telegram-pairing.json";
+export const TELEGRAM_ALLOWLIST_FILE = "telegram-allowlist.json";
+/** 配对码有效期（毫秒；nanoMuse 的口径是 10 分钟）。 */
+export const PAIRING_CODE_TTL_MS = 10 * 60 * 1000;
+/** 配对码长度（nanoMuse 的口径是 6 位字母数字）。 */
+export const PAIRING_CODE_LENGTH = 6;
+/** 去掉 0/O/1/I/L 的字母数字表：手打不容易看错。 */
+export const PAIRING_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+export type AllowlistRole = "owner" | "admin" | "member";
+export type AllowlistSource = "pair" | "cli";
+
+export interface AllowlistEntry {
+  chatId: string;
+  role: AllowlistRole;
+  source: AllowlistSource;
+  /** 绑定时间（毫秒时间戳）。 */
+  pairedAt: number;
+  /** 谁绑的：配对时是发码的 sender id，CLI 放行时是 "cli"。 */
+  pairedBy: string;
+}
+
+export interface AllowlistStore {
+  version: number;
+  chats: AllowlistEntry[];
+}
+
+export interface PendingPairingCode {
+  code: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+function emptyStore(): AllowlistStore {
+  return { version: 1, chats: [] };
+}
+
+export function loadTelegramAllowlist(home: string): AllowlistStore {
+  try {
+    const raw = readFileSync(join(resolveNyraHome(home), TELEGRAM_ALLOWLIST_FILE), "utf-8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as AllowlistStore).chats)) {
+      return emptyStore();
+    }
+    const chats = (parsed as AllowlistStore).chats.filter(
+      (c): c is AllowlistEntry =>
+        !!c &&
+        typeof c === "object" &&
+        typeof (c as AllowlistEntry).chatId === "string" &&
+        ((c as AllowlistEntry).role === "owner" ||
+          (c as AllowlistEntry).role === "admin" ||
+          (c as AllowlistEntry).role === "member"),
+    );
+    return { version: 1, chats };
+  } catch {
+    return emptyStore();
+  }
+}
+
+export function saveTelegramAllowlist(home: string, store: AllowlistStore): void {
+  atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store);
+}
+
+/** 生成一个配对码（密码学随机；只含去歧义的字母数字）。 */
+export function generatePairingCode(): string {
+  const bytes = randomBytes(PAIRING_CODE_LENGTH);
+  let out = "";
+  for (const b of bytes) out += PAIRING_CODE_ALPHABET[b % PAIRING_CODE_ALPHABET.length];
+  return out;
+}
+
+/**
+ * 发一个配对码：写进 telegram-pairing.json（旧码作废），记一条
+ * telegram_pair_code_issued 事件（只记有效秒数，不记码本身——码只在
+ * 生成它的终端上显示一次）。
+ */
+export function issuePairingCode(home: string, now: number = Date.now()): PendingPairingCode {
+  const code = generatePairingCode();
+  const rec: PendingPairingCode = { code, createdAt: now, expiresAt: now + PAIRING_CODE_TTL_MS };
+  atomicWriteJson(home, TELEGRAM_PAIRING_FILE, rec);
+  recordBotEvent(home, null, "telegram_pair_code_issued", {
+    expires_in_sec: Math.round(PAIRING_CODE_TTL_MS / 1000),
+  });
+  return rec;
+}
+
+/** 读当前待用的配对码（没有或过期返回 null；过期码不删除，只当不存在）。 */
+export function readPendingPairingCode(home: string, now: number = Date.now()): PendingPairingCode | null {
+  try {
+    const raw = readFileSync(join(resolveNyraHome(home), TELEGRAM_PAIRING_FILE), "utf-8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const rec = parsed as PendingPairingCode;
+    if (typeof rec.code !== "string" || typeof rec.expiresAt !== "number") return null;
+    if (rec.expiresAt <= now) return null;
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+/** 作废当前配对码（发新码时由 issue 覆盖；CLI 显式撤销时调这个）。 */
+export function revokePairingCode(home: string): void {
+  try {
+    atomicWriteJson(home, TELEGRAM_PAIRING_FILE, { code: "", createdAt: 0, expiresAt: 0 });
+  } catch { /* 账本写失败不破坏流程：旧码过期即失效 */ }
+}
+
+/**
+ * 绑定一个 chat（配对成功或 CLI 放行共用这个入口）。同 chat 重复绑定
+ * 只更新角色与来源，不重复记。返回绑定后的条目。
+ */
+export function bindTelegramChat(
+  home: string,
+  chatId: string,
+  role: AllowlistRole,
+  source: AllowlistSource,
+  pairedBy: string,
+  now: number = Date.now(),
+): AllowlistEntry {
+  const store = loadTelegramAllowlist(home);
+  const existing = store.chats.find((c) => c.chatId === chatId);
+  if (existing) {
+    existing.role = role;
+    existing.source = source;
+    existing.pairedAt = now;
+    existing.pairedBy = pairedBy;
+    saveTelegramAllowlist(home, store);
+    return existing;
+  }
+  const entry: AllowlistEntry = { chatId, role, source, pairedAt: now, pairedBy };
+  store.chats.push(entry);
+  saveTelegramAllowlist(home, store);
+  return entry;
+}
+
+/** 解绑一个 chat；原来没绑返回 false。 */
+export function unbindTelegramChat(home: string, chatId: string): boolean {
+  const store = loadTelegramAllowlist(home);
+  const idx = store.chats.findIndex((c) => c.chatId === chatId);
+  if (idx < 0) return false;
+  store.chats.splice(idx, 1);
+  saveTelegramAllowlist(home, store);
+  recordBotEvent(home, null, "telegram_unbound", { chat_id: chatId });
+  return true;
+}
+
+/** 这个 chat 有没有绑定的 owner 角色（第一个配对的 owner 判定用）。 */
+export function hasBoundOwner(home: string): boolean {
+  return loadTelegramAllowlist(home).chats.some((c) => c.role === "owner");
+}
+
+/**
+ * 消费一个配对码：私聊里发来的正文与待用码一致（去首尾空白、不分大小
+ * 写）就绑定。第一个绑定的 chat 在没配 bot.owner 且账本里还没有 owner
+ * 时成为 owner，否则是 member。成功时码作废、记 telegram_paired 事件；
+ * 失败返回原因（no-code / expired / mismatch），不绑定。
+ */
+export function consumePairingCode(
+  home: string,
+  text: string,
+  chatId: string,
+  senderId: string,
+  policy: BotPolicy,
+  now: number = Date.now(),
+): { ok: true; role: AllowlistRole } | { ok: false; reason: "no-code" | "expired" | "mismatch" } {
+  const pending = readPendingPairingCode(home, now);
+  if (!pending) {
+    // 区分“从来没发过码”和“码过期了”：调用方给过期一个更准的提示。
+    try {
+      const raw = readFileSync(join(resolveNyraHome(home), TELEGRAM_PAIRING_FILE), "utf-8");
+      const parsed = JSON.parse(raw) as unknown;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        typeof (parsed as PendingPairingCode).code === "string" &&
+        (parsed as PendingPairingCode).code !== "" &&
+        typeof (parsed as PendingPairingCode).expiresAt === "number" &&
+        (parsed as PendingPairingCode).expiresAt <= now
+      ) {
+        return { ok: false, reason: "expired" };
+      }
+    } catch { /* 读不到就按 no-code 处理 */ }
+    return { ok: false, reason: "no-code" };
+  }
+  const normalized = text.trim().toUpperCase();
+  if (normalized !== pending.code) return { ok: false, reason: "mismatch" };
+  const role: AllowlistRole =
+    policy.owner === null && !hasBoundOwner(home) ? "owner" : "member";
+  bindTelegramChat(home, chatId, role, "pair", senderId, now);
+  revokePairingCode(home);
+  recordBotEvent(home, null, "telegram_paired", { chat_id: chatId, role });
+  return { ok: true, role };
+}
+
+/**
+ * 这个 chat 允不允许用 Bot（Telegram 入口的门）：账本里绑了这个 chat，
+ * 或发信人在 config 的 owner/admins/members 里。非 Telegram 渠道不走
+ * 这道门，调用方只在 telegram 时调。
+ */
+export function isTelegramChatAllowed(
+  home: string,
+  chatId: string,
+  senderId: string,
+  policy: BotPolicy,
+): boolean {
+  if (policy.owner !== null && senderId === policy.owner) return true;
+  if (policy.admins.includes(senderId) || policy.members.includes(senderId)) return true;
+  return loadTelegramAllowlist(home).chats.some((c) => c.chatId === chatId);
+}
+
+/**
+ * 这条消息的角色（动态层）：config 的 owner/admins/members 优先（按
+ * 发信人 id），再看账本里这个 chat 绑的角色，都没有是 guest。群聊里
+ * 按发信人认 config 角色、按群 id 认账本角色——群被放行时群里没配角色
+ * 的人按账本的群角色走。
+ */
+export function telegramRoleFor(
+  home: string,
+  chatId: string,
+  senderId: string,
+  policy: BotPolicy,
+): BotRole {
+  if (policy.owner !== null && senderId === policy.owner) return "owner";
+  if (policy.admins.includes(senderId)) return "admin";
+  if (policy.members.includes(senderId)) return "member";
+  const bound = loadTelegramAllowlist(home).chats.find((c) => c.chatId === chatId);
+  if (bound) return bound.role;
+  return "guest";
+}
+
+/**
+ * 审批白名单（动态层）：config 的 owner/admins，或私聊里绑了 owner/admin
+ * 角色的 chat（私聊里 chatId 即 senderId）。群聊不认账本角色——群被放
+ * 行不等于群里任何人都能批，群里批只能走 config 的 owner/admins。
+ */
+export function telegramCanApprove(
+  home: string,
+  senderId: string,
+  chatId: string,
+  policy: BotPolicy,
+): boolean {
+  if (policy.owner !== null && senderId === policy.owner) return true;
+  if (policy.admins.includes(senderId)) return true;
+  if (chatId !== senderId) return false;
+  const bound = loadTelegramAllowlist(home).chats.find((c) => c.chatId === chatId);
+  return bound?.role === "owner" || bound?.role === "admin";
+}
+
+/** 生效的 owner（notifier 用）：config 的 owner 优先，否则取账本里绑定的 owner chat。 */
+export function effectiveTelegramOwner(home: string, policy: BotPolicy): string | null {
+  if (policy.owner !== null) return policy.owner;
+  return loadTelegramAllowlist(home).chats.find((c) => c.role === "owner")?.chatId ?? null;
+}
