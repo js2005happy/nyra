@@ -23,6 +23,12 @@ export interface ScriptedStep {
   args: Record<string, unknown>;
   /** 默认 ok=true（结果不能以“错误”开头）；contains 是结果里必须出现的子串。 */
   expect?: { ok?: boolean; contains?: string | string[] };
+  /**
+   * 这步“为什么做”（影子账本里用）：不写时影子报告用“任务描述 + 步数”
+   * 兜底，不编模型理由。加了 reason 不影响金标——现有脚本都没写，
+   * scriptHash 与以前一致。
+   */
+  reason?: string;
 }
 
 export interface ScriptedGoldenStep {
