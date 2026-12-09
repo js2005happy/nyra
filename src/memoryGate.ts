@@ -464,6 +464,55 @@ export function updateMemoryEntry(
   return toEntry(rev);
 }
 
+/**
+ * 恢复一条已删除的记忆（Undo 用）。updateMemoryEntry 把 deleted 当终态、
+ * 删了的不能再改，所以恢复走这里：追加一版 revision+1，status 回 confirmed，
+ * 正文用恢复前快照里的原内容（调用方从改动账本的 before 里取），上一版
+ * 正文（被删那版）记进 prevContent——删除与恢复都在修订链里，可查。
+ * 只恢复已删除的条目；未删除的调这里报错（改记忆走 updateMemoryEntry）。
+ */
+export function restoreMemoryEntry(
+  home: string | undefined,
+  id: string,
+  content: string,
+  opts: { actor?: string; now?: Date } = {},
+): MemoryGateEntry {
+  const found = getMemoryGateEntry(home, id);
+  if (!found) throw new MemoryGateError("not-found", `找不到记忆条目 ${id}`);
+  const cur = found.entry;
+  if (cur.status !== "deleted") {
+    throw new MemoryGateError("not-deleted", `记忆条目 ${id} 未删除，无需恢复`);
+  }
+  const nextContent = content.trim();
+  if (!nextContent) throw new MemoryGateError("empty-content", "恢复正文不能为空");
+  if (nextContent.length > MEMORY_ENTRY_CONTENT_MAX_CHARS) {
+    throw new MemoryGateError("content-too-long", `content 最多 ${MEMORY_ENTRY_CONTENT_MAX_CHARS} 字`);
+  }
+  if (detectSecretKind(nextContent)) {
+    throw new MemoryGateError("secret", "恢复正文里含疑似密钥，不能写入记忆");
+  }
+  const now = (opts.now ?? new Date()).toISOString();
+  const rev: MemoryGateRevision = {
+    id: cur.id,
+    scope: cur.scope,
+    projectId: cur.projectId,
+    orgId: cur.orgId ?? null,
+    subject: cur.subject,
+    content: scrubForStore(nextContent, home),
+    sourceRefs: cur.sourceRefs,
+    status: "confirmed",
+    revision: cur.revision + 1,
+    createdAt: cur.createdAt,
+    updatedAt: now,
+    evidenceQuotes: cur.evidenceQuotes,
+    prevContent: cur.content,
+    actor: opts.actor ?? "cli",
+  };
+  const saved = appendRevision(home, rev);
+  if (!saved) throw new MemoryGateError("store-failed", "记忆条目恢复落盘失败（账本写不进去），未恢复");
+  return toEntry(rev);
+}
+
 function toEntry(rev: MemoryGateRevision): MemoryGateEntry {
   return {
     id: rev.id,

@@ -6,6 +6,10 @@
 //   - 两档召回：quick（MEMORY.md BM25 + 知识库 BM25）不够时升级 deep
 //     （放宽上限 + 会话全文搜索 FTS5）；deep 是更宽的确定性搜索，不是
 //     模型 agent，不调模型、不花 token。
+//   - 第 4 批加了可选的第三档：语义召回（本地向量，默认关）。deep 之后，
+//     若开了本地向量召回，把按意思召回、BM25 没命中的条目追加在后面
+//     （附加档，不重排 BM25 的结果；关了或本机服务没起来时静默跳过，
+//     不报错、不拦回复）。
 //   - 开关：全局默认关；每个会话可单独开/关（会话开关优先于全局）；
 //     跨会话（搜别的会话）默认关，须显式开 crossSession 才搜。
 //   - 只读起步：只把召回结果注入提示词，不改记忆、不发消息、不花钱。
@@ -18,6 +22,19 @@ import { randomBytes } from "node:crypto";
 import { resolveNyraHome, searchMemoryEntries } from "./memory.ts";
 import { KnowledgeBase } from "./knowledge.ts";
 import { searchSessions, sanitizeForModel } from "./sessionSearch.ts";
+import { recallByMeaning, loadMemoryEmbeddingsConfig } from "./memoryEmbeddings.ts";
+import { EvidenceStore } from "./evidence.ts";
+
+/** 语义召回命中时记一条审计（只记条数与模型，不记查询与正文）。 */
+function recordSemanticRecallEvent(home: string, hits: number, model: string): void {
+  try {
+    new EvidenceStore(join(resolveNyraHome(home), "evidence"), "memory").save(
+      "memory",
+      `memory://${new Date().toISOString().slice(0, 10)}`,
+      [`事件：memory_recall_semantic`, `时间：${new Date().toISOString()}`, `hits：${hits}`, `model：${model}`].join("\n"),
+    );
+  } catch { /* 审计写盘失败不拦召回 */ }
+}
 
 /** 主动记忆配置（`~/.nyra/active-memory.json`，0600 原子写）。 */
 export interface ActiveMemoryConfig {
@@ -255,6 +272,23 @@ export async function recallBeforeReply(
   const deep = await deepRecall(home, query, memoryPath, { sessionId: opts.sessionId, crossSession: cfg.crossSession });
   // deep 档包含 quick 的结果：按分数合并去重，quick 命中不丢。
   const merged = dedupeHits([...deep, ...quick].sort((a, b) => b.score - a.score));
+  // 第 4 批：可选语义召回（本地向量，默认关）——只追加 BM25 没命中的条目，
+  // 不重排；关了或本机服务没起来时 recallByMeaning 返回 null，静默跳过。
+  try {
+    const semantic = await recallByMeaning(home, query, { limit: 3 });
+    if (semantic && semantic.length > 0) {
+      const seenTexts = new Set(merged.map((h) => clip(h.text, 120)));
+      const extra: ActiveMemoryHit[] = [];
+      for (const s of semantic) {
+        if (seenTexts.has(clip(s.content, 120))) continue;
+        extra.push({ source: "memory", ref: s.entryId.slice(0, 8), text: clip(s.content, ACTIVE_MEMORY_HIT_MAX_CHARS), score: s.score });
+      }
+      if (extra.length > 0) {
+        merged.push(...extra);
+        recordSemanticRecallEvent(home, extra.length, loadMemoryEmbeddingsConfig(home).model);
+      }
+    }
+  } catch { /* 语义召回任何失败都不拦回复 */ }
   const recall: ActiveMemoryRecall = { tier: "deep", escalated: true, hits: merged, text: "" };
   recall.text = formatActiveMemorySection(recall);
   return recall;

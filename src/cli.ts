@@ -297,7 +297,7 @@ nyra schedule <list|add|remove|run|daemon>   管理定时任务
 nyra task <add|list|show|cancel|worker|approve>   管理后台任务队列
 nyra review <list|show|approve|reject|apply|verify|enqueue>   审阅队列：并行线程与定时任务结果逐项批（详见 docs/review-queue.md）
 nyra hitl <start|takeover|handback|cancel|status|list>   对话转人工坐席：会话转给真人、真人接手、再接回 bot；转人工期间 bot 不自动回（详见 docs/hitl.md）
-nyra events <list|add|remove|enable|disable|test|poll>   事件触发任务：webhook 与新邮件触发进任务队列（详见 docs/event-triggers.md）
+nyra events <list|add|remove|enable|disable|test|poll>   事件触发任务：webhook、新邮件与设备上线触发进任务队列（详见 docs/event-triggers.md）
 nyra thread <create|list|search|show|copy|prune|state|history|runs|cron-add|cron-remove|crons|archive|unarchive|remove>   远端线程操作 API：建线程、搜线程、复制接着跑、剪历史、读写状态、给线程绑 cron（详见 docs/threads.md）
 nyra automation <list|show|install|remove|suggested>   自动化 bundle：一次装好整条自动化，自带建议触发器（详见 docs/automations.md）
 nyra cron <incidents|policy|hold>   cron 成熟语义：漏跑补跑策略（once/skip）+ 配额 hold + 事故账 + 例行护栏（15 分钟下限、最多 20 个启用、连败 10 次自动关闭，详见 docs/cron-maturity.md）
@@ -330,12 +330,13 @@ nyra plugin <list|search|install|uninstall|enable|disable|verify|audit|pin|unpin
 nyra hooks list                列出已安装的钩子（~/.nyra/hooks/<事件>.d/ 下的脚本，详见 docs/hooks.md）
 nyra status                    诊断清单：损坏的配置、不可用沙箱、被忽略的权限设置、永不匹配的 hook matcher（只读，详见 docs/status.md）
 nyra creator "<一句话需求>" [--yes]   创造模式：一句话搓出插件（先验证、经确认才安装）
-nyra memory <export|export-prompt|import|local|import-zip|search|forget|remember|entries|entry|update|rejections|recall|extract|review|facts>  记忆交换与检索/删除；remember/entries/entry/update/rejections 走记忆证据门（写记忆须附用户原话依据，详见 docs/memory.md）；remember/entries 支持 --org 组织记忆；recall 是主动记忆开关与试跑（默认关，详见 docs/memory.md）；extract/review 是对话里自动提炼候选记忆、进库前人工确认（详见 docs/memory.md）；facts 是语义事实的查看与过期清扫（确认进库的记忆的原子化视图，带时间戳与有效期）
+nyra memory <export|export-prompt|import|local|import-zip|search|forget|remember|entries|entry|update|rejections|recall|extract|review|facts|tidy|changes|undo|meaning|meaning-index>  记忆交换与检索/删除；remember/entries/entry/update/rejections 走记忆证据门（写记忆须附用户原话依据，详见 docs/memory.md）；remember/entries 支持 --org 组织记忆；recall 是主动记忆开关与试跑（默认关，详见 docs/memory.md）；extract/review 是对话里自动提炼候选记忆、进库前人工确认（详见 docs/memory.md）；facts 是语义事实的查看与过期清扫（确认进库的记忆的原子化视图，带时间戳与有效期）；tidy/changes/undo 是记忆整理与撤回（只合并重复，默认只拟清单，详见 docs/memory.md）；meaning/meaning-index 是可选本地向量召回（默认关，只走本机 Ollama，不发出去，详见 docs/memory.md）
 nyra soul <show|status|list|init|add|remove|enable|disable|edit|export|import>  Soul 身份层：每 agent 的身份与 Tenets（不变量进规则层、代码拦截；Charter 角色契约见 nyra soul charter <set|show|clear>，详见 docs/soul.md 与 docs/team.md）
 nyra style <learn|show|list|delete|export|import>  分应用文风学习（详见 docs/style.md）
 nyra doctor [--provider 名字] [--deep]  中文自检：运行时、配置文件、配置目录、Key、网络、磁盘、写权限、密码箱权限；--deep 追加免疫体检（大脑自检，不合格的进隔离区，详见 docs/immune.md）
-nyra dream <status|enable|disable|set|run>  夜间做梦代谢：每夜提炼记忆候选、剪掉重复与过期、写小结进晨间简报（默认关，详见 docs/dream.md）
+nyra dream <status|enable|disable|set|run|todo|habits>  夜间做梦代谢：每夜提炼记忆候选、剪掉重复与过期、写小结进晨间简报（默认关，详见 docs/dream.md）；todo 是待办（记一条、看、标记办完），habits 是习惯识别与建议卡片（只用运行记录与活动账本，不看屏幕）
 nyra router <status|test>  本地小路由：零 token 意图分类（不调模型），status 看开关与权重，test 干跑一条消息（默认关，详见 docs/local-router.md）
+nyra proactivity <status|set|check|expect|expect-list|expect-arrived|expect-drop|devices>  主动提醒：档位（off/low/default/high，默认 default）+ 静默时段（默认 22:00–08:00）+ 预期回复追踪 + 设备上线触发；静默时段内不打扰，无事只留 [quiet] 一行（详见 docs/proactivity.md）
 nyra models [list|show <模型名>|refresh|fallback|handoff|preset|health]   查模型上下文窗口、刷新模型数据、看备用链与本月切换统计、查限流接力摘要、设降级预设与看故障账本（见 docs/model-catalog.md）
 nyra setup                     首次启动向导
 nyra init [--name 名字] [--role researcher|assistant|shopkeeper|custom] [--work 干什么活] [--persona 风格] [--redline 红线] [--agent default] [--yes] [--force]   对话式入职：三个问题（叫什么、干什么活、什么风格/红线）→ 生成 Soul + 按角色预装技能包 + 配置清单确认后生效，确认后发就绪简报（详见 docs/onboarding.md）
@@ -481,7 +482,7 @@ nyra schedule <list|add|remove|run|daemon>   manage scheduled tasks
 nyra task <add|list|show|cancel|worker|approve>   manage the background task queue
 nyra review <list|show|approve|reject|apply|verify|enqueue>   review queue: approve parallel threads and scheduled-task results one by one (see docs/review-queue.md)
 nyra hitl <start|takeover|handback|cancel|status|list>   human handoff: hand a conversation to a human, take over, hand back to the bot; the bot stays silent while handed off (see docs/hitl.md)
-nyra events <list|add|remove|enable|disable|test|poll>   event-triggered tasks: webhooks and new mail enqueue tasks (see docs/event-triggers.md)
+nyra events <list|add|remove|enable|disable|test|poll>   event-triggered tasks: webhooks, new mail and device-online enqueue tasks (see docs/event-triggers.md)
 nyra thread <create|list|search|show|copy|prune|state|history|runs|cron-add|cron-remove|crons|archive|unarchive|remove>   remote thread operations API: create/search/copy/prune threads, read/write state, bind crons to a thread (see docs/threads.md)
 nyra automation <list|show|install|remove|suggested>   automation bundles: install a whole automation at once, with suggested triggers included (see docs/automations.md)
 nyra cron <incidents|policy|hold>   cron maturity: missed-run catch-up policy (once/skip) + quota hold + incident ledger + routine guardrails (15-minute floor, max 20 enabled, auto-disable after 10 consecutive failures, see docs/cron-maturity.md)
@@ -514,12 +515,13 @@ nyra plugin <list|search|install|uninstall|enable|disable|verify|audit|pin|unpin
 nyra hooks list                list installed hooks (~/.nyra/hooks/<event>.d/, see docs/hooks.md)
 nyra status                    diagnose broken configs, unavailable sandbox, ignored permission rules, never-matching hook matchers (read-only, see docs/status.md)
 nyra creator "<one-line idea>" [--yes]   creator mode: build a plugin from one sentence (verified, installed only after you confirm)
-nyra memory <export|export-prompt|import|local|import-zip|search|forget|remember|entries|entry|update|rejections|recall|extract|review|facts>  memory exchange, search and forget; remember/entries/entry/update/rejections go through the memory evidence gate (writes need verbatim user quotes, see docs/memory.md); remember/entries support --org org memory; recall is the active-memory switch and dry run (off by default, see docs/memory.md); extract/review auto-extracts candidate memories from a conversation and confirms them before they enter the store (see docs/memory.md); facts lists and expires semantic facts (the atomized view of confirmed memories, with timestamps and validity periods)
+nyra memory <export|export-prompt|import|local|import-zip|search|forget|remember|entries|entry|update|rejections|recall|extract|review|facts|tidy|changes|undo|meaning|meaning-index>  memory exchange, search and forget; remember/entries/entry/update/rejections go through the memory evidence gate (writes need verbatim user quotes, see docs/memory.md); remember/entries support --org org memory; recall is the active-memory switch and dry run (off by default, see docs/memory.md); extract/review auto-extracts candidate memories from a conversation and confirms them before they enter the store (see docs/memory.md); facts lists and expires semantic facts (the atomized view of confirmed memories, with timestamps and validity periods); tidy/changes/undo is memory tidying and undo (merges duplicates only, dry-run by default, see docs/memory.md); meaning/meaning-index is optional local vector recall (off by default, local Ollama only, nothing leaves the machine, see docs/memory.md)
 nyra soul <show|status|list|init|add|remove|enable|disable|edit|export|import>  Soul identity layer: per-agent identity and Tenets (invariants compile into the rule layer and are enforced by code; role Charter via nyra soul charter <set|show|clear>, see docs/soul.md and docs/team.md)
 nyra style <learn|show|list|delete|export|import>  per-channel writing style profiles (see docs/style.md)
 nyra doctor [--provider name] [--deep]  self-check: runtime, config, home dir, key, network, disk, write access, vault permissions; --deep adds the immune check (self-check of the brain, failures go to quarantine, see docs/immune.md)
-nyra dream <status|enable|disable|set|run>  nightly dream metabolism: extract memory candidates, prune duplicates and stale ones, write a summary into the morning briefing (off by default, see docs/dream.md)
+nyra dream <status|enable|disable|set|run|todo|habits>  nightly dream metabolism: extract memory candidates, prune duplicates and stale ones, write a summary into the morning briefing (off by default, see docs/dream.md); todo manages todos (add, list, mark done), habits shows recognized habits and suggestion cards (run records and activity ledger only, no screen observation)
 nyra router <status|test>  local tiny router: zero-token intent classification (no model calls); status shows switch and weights, test dry-runs one message (off by default, see docs/local-router.md)
+nyra proactivity <status|set|check|expect|expect-list|expect-arrived|expect-drop|devices>  proactivity: level (off/low/default/high, default is default) + quiet hours (default 22:00-08:00) + expected-reply tracking + device-online triggers; no disturbance during quiet hours, nothing to report folds into one [quiet] line (see docs/proactivity.md)
 nyra models [list|show <model>|refresh|fallback|handoff|preset|health]   look up model context windows, refresh model data, show fallback chain and this month's switches, view rate-limit handoff summaries, set the degradation preset and view the health ledger (see docs/model-catalog.md)
 nyra setup                     first-run wizard
 nyra init [--name name] [--role researcher|assistant|shopkeeper|custom] [--work job] [--persona style] [--redline redline] [--agent default] [--yes] [--force]   guided onboarding: three questions (name, job, style/redlines) -> Soul + role skill pack + a reviewable checklist, applied only after you confirm; then a ready briefing (see docs/onboarding.md)
@@ -1507,6 +1509,26 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
           const result = await runDreamMetabolism(home);
           process.stdout.write(`[做梦] 扫了 ${result.counts.sessions_scanned} 个会话，提炼 ${result.counts.proposals_added} 条候选，剪掉重复 ${result.counts.duplicates_pruned} 条、过期 ${result.counts.stale_rejected} 条，小结已进晨间简报。\n`);
         });
+      // 第 4 批：主动提醒轮询（nanoMuse N9）。每轮跑一次确定性检查：
+      // 档位 off 或静默时段内静默跳过（只记账本，不打扰）；到点的提醒
+      // 打出来（每条预期回复只问一次，问过标 asked）；high 档的建议卡片
+      // 也打出来。设备上线触发只在 default/high 档跑，同设备同一 lastSeen
+      // 只派发一次。失败只记 stderr，不破坏定时任务。
+      pollers.push(async () => {
+          const { runProactivityCheck, checkDeviceOnlineTriggers, loadProactivityConfig, levelAllows } = await import("./proactivity.ts");
+          const cfg = loadProactivityConfig(home);
+          const result = runProactivityCheck(home);
+          if (!result.quiet) {
+            for (const n of result.nudges) process.stdout.write(`[主动提醒] ${n}\n`);
+            for (const s of result.suggestions) process.stdout.write(`[主动提醒] 建议：${s}\n`);
+          }
+          if (levelAllows(cfg.level, "device")) {
+            const devices = checkDeviceOnlineTriggers(home);
+            for (const d of devices.dispatched) {
+              process.stdout.write(`[主动提醒] 设备上线已派发：${d.deviceId.slice(0, 8)} → 任务 ${d.runId.slice(0, 8)}。\n`);
+            }
+          }
+        });
       // 缺口 32：变化监测例程 Watch / Watch-with-action（只读巡查：抓页面、
       // 读文件，变了才汇报；带动作的按声明触发，下载须人批）。全局开关未
       // 开时 runDueWatches 内部跳过；失败只记 stderr，不破坏定时任务。
@@ -1559,10 +1581,10 @@ async function handleEvents(argv: string[], workdir: string): Promise<number> {
     if (action === "add") {
       const name = get("--name");
       const source = get("--source") ?? "webhook";
-      const event = get("--event") ?? (source === "gmail" ? "gmail.new_mail" : undefined);
+      const event = get("--event") ?? (source === "gmail" ? "gmail.new_mail" : source === "device" ? "device.online" : undefined);
       const task = get("--task");
       if (!name || !event || !task) {
-        process.stderr.write("错误：events add 需要 --name、--event 与 --task（--source 默认 webhook；gmail 来源的 --event 默认 gmail.new_mail）\n");
+        process.stderr.write("错误：events add 需要 --name、--event 与 --task（--source 默认 webhook；gmail 来源的 --event 默认 gmail.new_mail；device 来源的 --event 默认 device.online）\n");
         return 2;
       }
       const match: Record<string, string> = {};
@@ -4369,6 +4391,15 @@ async function handleMemory(argv: string[], home: string): Promise<number> {
     const { handleActiveMemory } = await import("./activeMemoryCli.ts");
     return handleActiveMemory(argv.slice(1), home);
   }
+  // 第 4 批：记忆整理（tidy/changes/undo）与可选本地向量召回（meaning/meaning-index）。
+  if (cmd === "tidy" || cmd === "changes" || cmd === "undo") {
+    const { handleMemoryTidy } = await import("./memoryTidyCli.ts");
+    return handleMemoryTidy(argv, home);
+  }
+  if (cmd === "meaning" || cmd === "meaning-index") {
+    const { handleMemoryMeaning } = await import("./memoryTidyCli.ts");
+    return handleMemoryMeaning(argv, home);
+  }
   // G-P1-34 对话里自动提炼记忆：提炼与人工确认（extract / review）。
   if (cmd === "extract" || cmd === "review") {
     const { handleMemoryProposals } = await import("./memoryProposalCli.ts");
@@ -4496,7 +4527,7 @@ async function handleMemory(argv: string[], home: string): Promise<number> {
     process.stdout.write("配对读记忆在 Node 版第 3 阶段，暂走 Python 版：python3 -m nyra.memory_exchange peer <配对码> [主机 端口]\n");
     return 2;
   }
-  process.stdout.write("用法：nyra memory <export|export-prompt|import|local|import-zip|peer|search|forget>\n");
+  process.stdout.write("用法：nyra memory <export|export-prompt|import|local|import-zip|peer|search|forget|remember|entries|entry|update|rejections|recall|extract|review|facts|tidy|changes|undo|meaning|meaning-index>\n");
   return 2;
 }
 
@@ -7848,6 +7879,10 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "dream") {
     const { handleDream } = await import("./dreamCli.ts");
     return handleDream(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "proactivity") {
+    const { handleProactivity } = await import("./proactivityCli.ts");
+    return handleProactivity(args.subArgs ?? [], home);
   }
   if (args.subcommand === "router") {
     const { handleRouter } = await import("./localRouterCli.ts");

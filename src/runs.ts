@@ -127,6 +127,26 @@ dream_run: ["sessions_scanned", "proposals_added", "duplicates_pruned", "stale_r
 // H4：免疫体检——查了几项、几项没过、隔离了几个（只记计数与隔离区相对名）。
 immune_check: ["checks", "failed", "quarantined"],
 immune_quarantined: ["kind", "name", "detail"],
+// 第 4 批：主动提醒（nanoMuse N9）——档位、静默、到点提醒、设备上线。
+// 只记计数与短 id，不记提醒正文、不记设备名、不记绝对路径。
+// 注：这些事件目前走审计（EvidenceStore）记账，见 proactivity.ts 的
+// recordProactivityEvent——CLI/守护进程路径没有运行上下文，不走
+// RunStore.appendEvent（与 dream_run 的先例一致）。
+proactivity_check: ["level", "quiet", "due", "nudged"],
+proactivity_expect_added: ["expect_id", "who", "due_at"],
+proactivity_expect_arrived: ["expect_id"],
+proactivity_expect_asked: ["expect_id", "who"],
+device_online_triggered: ["device_id", "trigger_id", "run_id"],
+// 第 4 批：记忆整理（nanoMuse N10）——拟了几条、执行几条、撤回哪条。
+memory_tidy_proposed: ["changes", "deletions"],
+memory_tidy_applied: ["changes", "deletions"],
+memory_tidy_undone: ["change_id"],
+memory_recall_semantic: ["hits", "model"],
+// 第 4 批：Dream 习惯与待办（Poki P7）——发现几条习惯、几张卡片、待办到点/办完。
+dream_habits_found: ["habits", "cards"],
+dream_todo_added: ["todo_id", "source_app"],
+dream_todo_due: ["todo_id", "source_app"],
+dream_todo_done: ["todo_id"],
 // 群聊会话（Bot 群聊批）：会话创建/结束、轮次发言、指派、成员、批准、预算
 // 预留/结算。只记 id 与计数，不记消息全文、不记绝对路径。
 group_session_created: ["session", "room", "members"],

@@ -1,0 +1,246 @@
+// src/memoryTidy.ts — 记忆整理（nanoMuse 第 10 件：记忆变更可见 + Undo）。
+//
+// 原则：整理只做“看得见、撤得回”的事。
+//   - 改了什么能看到：每一次整理先出一份改动清单（改动账本
+//     `memory-tidy.jsonl`，append-only，0600），列出每条改了什么、
+//     改前改后各是什么，`nyra memory changes` 随时可看。
+//   - Undo：每条改动都能撤回。被合并掉的旧条目按原内容恢复
+//     （memoryGate.restoreMemoryEntry），恢复本身也记进账本。
+//   - 只做稳妥的合并：第 1 版只合并内容完全相同或只差空白/标点的
+//     重复条目（留最新的一条，旧的标删除）。不猜语义、不拼新句子：
+//     留下的那条正文就是原来某一条的原样，一个字不改；不删单条
+//     （单条删除走做梦的旧候选拒绝流程，启发式删用户记忆太激进）。
+//   - 每轮删除上限：最多删掉已确认条目的 1/5；超了的留到下一轮，
+//     不一次清光（组是原子的：第一组即使超上限也整组处理，其余组须在上限内）。
+import { existsSync, mkdirSync, appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { resolveNyraHome } from "./memory.ts";
+import { listMemoryGateEntries, updateMemoryEntry, restoreMemoryEntry, type MemoryGateEntry } from "./memoryGate.ts";
+import { EvidenceStore } from "./evidence.ts";
+
+/** 每轮最多删掉已确认条目的几分之一（1/5）。 */
+export const TIDY_MAX_DELETE_FRACTION = 5;
+
+export type TidyChangeStatus = "proposed" | "applied" | "undone";
+
+export interface TidyChange {
+  id: string;
+  kind: "merged";
+  /** 被合并掉（标删除）的那条。 */
+  entryId: string;
+  /** 留下的那条。 */
+  keptEntryId: string;
+  subject: string;
+  /** 改前：被删那条的原内容。 */
+  before: string;
+  /** 改后：留下那条的原内容（原样，未拼新句子）。 */
+  after: string;
+  at: string;
+  by: string;
+  status: TidyChangeStatus;
+}
+
+export const MEMORY_TIDY_LEDGER = "memory-tidy.jsonl";
+
+function ledgerPath(home: string): string {
+  return join(resolveNyraHome(home), MEMORY_TIDY_LEDGER);
+}
+
+/** 全部改动记录（新在后）。 */
+export function listTidyChanges(home: string, limit = 50): TidyChange[] {
+  const path = ledgerPath(home);
+  if (!existsSync(path)) return [];
+  const out: TidyChange[] = [];
+  try {
+    for (const line of readFileSync(path, "utf-8").split("\n")) {
+      const t = line.trim();
+      if (!t) continue;
+      try {
+        const c = JSON.parse(t) as TidyChange;
+        if (c && c.id && c.kind) out.push(c);
+      } catch { continue; }
+    }
+  } catch { return []; }
+  return out.slice(-Math.max(1, limit));
+}
+
+function appendLedger(home: string, change: TidyChange): void {
+  try {
+    mkdirSync(resolveNyraHome(home), { recursive: true });
+    appendFileSync(ledgerPath(home), JSON.stringify(change) + "\n", { mode: 0o600 });
+  } catch {
+    writeFileSync(ledgerPath(home), JSON.stringify(change) + "\n", { mode: 0o600 });
+  }
+}
+
+/** 账本整行重写（只改 status 用；条数少，直接读改写）。 */
+function rewriteLedger(home: string, changes: TidyChange[]): void {
+  mkdirSync(resolveNyraHome(home), { recursive: true });
+  writeFileSync(ledgerPath(home), changes.map((c) => JSON.stringify(c)).join("\n") + "\n", { mode: 0o600 });
+}
+
+function recordTidyEvent(home: string, type: string, fields: Record<string, unknown>): void {
+  try {
+    const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
+    for (const [k, v] of Object.entries(fields)) {
+      if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
+    }
+    new EvidenceStore(join(resolveNyraHome(home), "evidence"), "memory-tidy").save(
+      "memory-tidy",
+      `memory-tidy://${new Date().toISOString().slice(0, 10)}`,
+      lines.join("\n"),
+    );
+  } catch { /* 审计写盘失败不拦操作 */ }
+}
+
+/** 归一化比较：先统一全角标点，再去掉标点两侧的空白、压连续空白、统一大小写（中文不受影响）。 */
+export function normalizeMemoryContent(content: string): string {
+  return content
+    .trim()
+    .replace(/[，。；：！？、（）【】《》]/g, (ch) => {
+      const map: Record<string, string> = {
+        "，": ",", "。": ".", "；": ";", "：": ":", "！": "!", "？": "?",
+        "、": ",", "（": "(", "）": ")", "【": "[", "】": "]", "《": "<", "》": ">",
+      };
+      return map[ch] ?? ch;
+    })
+    .replace(/\s*([,.;:!?()[\]<>])\s*/g, "$1")
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+/** 找重复组：同一归一化内容 ≥2 条已确认条目。组内按 updatedAt 升序（最新的在最后，留它）。 */
+export function findDuplicateGroups(entries: MemoryGateEntry[]): MemoryGateEntry[][] {
+  const groups = new Map<string, MemoryGateEntry[]>();
+  for (const e of entries) {
+    if (e.status !== "confirmed") continue;
+    const key = normalizeMemoryContent(e.content);
+    if (!key) continue;
+    const g = groups.get(key) ?? [];
+    g.push(e);
+    groups.set(key, g);
+  }
+  const out: MemoryGateEntry[][] = [];
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    out.push([...g].sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0)));
+  }
+  // 改动多的组先排（同一轮上限内先清大组）。
+  out.sort((a, b) => b.length - a.length);
+  return out;
+}
+
+export interface TidyProposal {
+  changes: TidyChange[];
+  /** 本轮上限内没清完的重复组数（留到下一轮）。 */
+  deferredGroups: number;
+  /** 本轮扫到的已确认条目总数。 */
+  scanned: number;
+}
+
+/**
+ * 拟一份整理清单（只拟、不动记忆）：重复组里留最新一条、其余标删除；
+ * 每轮删除数 ≤ 已确认条目的 1/5（向下取整，至少 1 条），超了的组留到下一轮
+ * （组是原子的，第一组即使超上限也整组处理）。
+ * 清单写进账本（status proposed），`nyra memory changes` 可看。
+ * 合并后正文就是留下那条的原样——函数里不拼任何新句子（测试断言）。
+ */
+export function proposeTidy(home: string, opts?: { by?: string }): TidyProposal {
+  const entries = listMemoryGateEntries(home, { status: "confirmed" });
+  const groups = findDuplicateGroups(entries);
+  const cap = Math.max(1, Math.floor(entries.length / TIDY_MAX_DELETE_FRACTION));
+  const now = new Date().toISOString();
+  // 已拟好还没执行的改动不再重复记（反复 dry-run 不往账本里堆重复项）。
+  const existingProposed = listTidyChanges(home, 1000).filter((c) => c.status === "proposed");
+  const changes: TidyChange[] = [];
+  let deferredGroups = 0;
+  for (const g of groups) {
+    const kept = g[g.length - 1];
+    const toDelete = g.slice(0, -1);
+    // 组是原子的：要么整组合并、要么整组留到下一轮。第一组即使超上限也整组
+    // 处理（一组就是同一内容、留一条，合并本身不丢信息；拆半组会留半合并的
+    // 烂摊子）；其余组须在上限内，否则留到下一轮。
+    if (changes.length > 0 && changes.length + toDelete.length > cap) {
+      deferredGroups += 1;
+      continue;
+    }
+    for (const old of toDelete) {
+      const existing = existingProposed.find((c) => c.entryId === old.id && c.keptEntryId === kept.id);
+      if (existing) {
+        changes.push(existing);
+        continue;
+      }
+      const change: TidyChange = {
+        id: randomUUID(),
+        kind: "merged",
+        entryId: old.id,
+        keptEntryId: kept.id,
+        subject: old.subject,
+        before: old.content,
+        after: kept.content,
+        at: now,
+        by: opts?.by ?? "cli",
+        status: "proposed",
+      };
+      changes.push(change);
+      appendLedger(home, change);
+    }
+  }
+  if (changes.length > 0) {
+    recordTidyEvent(home, "memory_tidy_proposed", { changes: changes.length, deletions: changes.length });
+  }
+  return { changes, deferredGroups, scanned: entries.length };
+}
+
+/**
+ * 执行已拟好的清单：把每条 proposed 的旧条目标删除
+ * （updateMemoryEntry 只改 status，不动正文），账本 status 改 applied。
+ * 找不到条目或已被删的跳过（不报错、不停轮）。
+ */
+export function applyTidy(home: string, opts?: { by?: string }): { applied: number; skipped: number } {
+  const all = listTidyChanges(home, 1000);
+  let applied = 0;
+  let skipped = 0;
+  const updated = all.map((c) => {
+    if (c.status !== "proposed") return c;
+    try {
+      updateMemoryEntry(home, c.entryId, { status: "deleted" }, null, { actor: opts?.by ?? "cli", checkVerbatim: false });
+      applied += 1;
+      return { ...c, status: "applied" as TidyChangeStatus };
+    } catch {
+      skipped += 1;
+      return c;
+    }
+  });
+  if (applied > 0) {
+    rewriteLedger(home, updated);
+    recordTidyEvent(home, "memory_tidy_applied", { changes: applied, deletions: applied });
+  }
+  return { applied, skipped };
+}
+
+/** 拟 + 执行一次（`nyra memory tidy --apply` 用）。 */
+export function tidyNow(home: string, opts?: { by?: string }): TidyProposal & { applied: number; skipped: number } {
+  const proposal = proposeTidy(home, opts);
+  const { applied, skipped } = applyTidy(home, opts);
+  return { ...proposal, applied, skipped };
+}
+
+/**
+ * Undo 一条已执行的改动：把被合并掉的旧条目按账本里的 before 原内容
+ * 恢复成 confirmed（revision+1，修订链可查），账本里那条改动
+ * applied → undone（同一条记录改状态，不另起记录，免得账本里一条改动两条账）。
+ * 恢复本身已在记忆修订链与审计事件里可见。
+ */
+export function undoTidyChange(home: string, changeId: string, opts?: { by?: string }): TidyChange | null {
+  const all = listTidyChanges(home, 1000);
+  const change = all.find((c) => c.id === changeId || c.id.startsWith(changeId));
+  if (!change || change.status !== "applied") return null;
+  const restored = restoreMemoryEntry(home, change.entryId, change.before, { actor: opts?.by ?? "cli" });
+  if (!restored) return null;
+  const undone: TidyChange = { ...change, status: "undone" };
+  rewriteLedger(home, all.map((c) => (c.id === change.id ? undone : c)));
+  recordTidyEvent(home, "memory_tidy_undone", { change_id: change.id.slice(0, 8) });
+  return undone;
+}

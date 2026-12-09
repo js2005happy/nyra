@@ -15,15 +15,19 @@ import { listSemanticFacts, semanticFactsConfig } from "./semanticFacts.ts";
 
 function printUsage(): void {
   process.stdout.write(
-    "用法：nyra dream <status|enable|disable|set|run> [选项]\n" +
+    "用法：nyra dream <status|enable|disable|set|run|todo|habits> [选项]\n" +
       "  status   看开关、时间、上次运行与待确认候选数\n" +
       "  enable   打开夜间做梦代谢（默认关）\n" +
       "  disable  关闭夜间做梦代谢\n" +
       "  set --at HH:MM [--summarize-with-model true|false] [--prune-stale-days N]\n" +
       "      [--semantic-facts true|false] [--semantic-facts-max N]\n" +
       "  run [--with-model]  现在手动跑一次（默认不调模型；--with-model 调一次模型润色小结）\n" +
+      "  todo add <一句话> --by <到点时间> [--app <来源 App>]  记一条待办\n" +
+      "  todo list | todo done <id>  看待办 / 标记办完\n" +
+      "  habits   看识别到的习惯与建议卡片\n" +
       "做梦只做确定性的事：提炼候选进待审队列、剪掉重复与过期、写小结进晨间简报。\n" +
-      "候选绝不静默写进记忆，须你用 nyra review 批了才进。详见 docs/dream.md。\n",
+      "候选绝不静默写进记忆，须你用 nyra review 批了才进。习惯与待办只用运行记录\n" +
+      "与活动账本，不看屏幕。详见 docs/dream.md。\n",
   );
 }
 
@@ -159,6 +163,91 @@ export async function handleDream(argv: string[], home: string): Promise<number>
     }
     if (result.factsSpentUsd !== null) {
       process.stdout.write(`（模型抽取事实花了 $${result.factsSpentUsd.toFixed(6)}，已记进当月账本。）\n`);
+    }
+    return 0;
+  }
+
+  // 第 4 批：待办与习惯（只用运行记录与活动账本，不碰屏幕）。
+  if (action === "todo") {
+    const { addDreamTodo, listDreamTodos, completeDreamTodo } = await import("./dreamHabits.ts");
+    const { parseExpectedDue } = await import("./proactivity.ts");
+    const sub = argv[1];
+    if (sub === "add") {
+      const rest = argv.slice(2);
+      const byIdx = rest.indexOf("--by");
+      const appIdx = rest.indexOf("--app");
+      if (byIdx < 0) {
+        process.stderr.write("用法：nyra dream todo add <一句话> --by <到点时间> [--app <来源 App>]，例：todo add 给供应商回电话 --by 明天 15:00\n");
+        return 2;
+      }
+      const textEnd = appIdx >= 0 && appIdx < byIdx ? appIdx : byIdx;
+      const text = rest.slice(0, textEnd).join(" ").trim();
+      const whenEnd = appIdx > byIdx ? appIdx : rest.length;
+      const whenText = rest.slice(byIdx + 1, whenEnd).join(" ");
+      const app = appIdx >= 0 ? rest[appIdx + 1] : null;
+      const dueAt = parseExpectedDue(whenText);
+      if (!text) {
+        process.stderr.write("待办内容不能为空。\n");
+        return 2;
+      }
+      if (dueAt === null) {
+        process.stderr.write(`到点时间认不出来：${JSON.stringify(whenText)}。只认：今天/明天/周X HH:MM、YYYY-MM-DD HH:MM、HH:MM。\n`);
+        return 2;
+      }
+      const todo = addDreamTodo(home, { text, dueAt, sourceApp: app ?? null });
+      process.stdout.write(`已记待办：${todo.text}，到 ${new Date(dueAt).toISOString().slice(0, 16).replace("T", " ")}（id ${todo.id.slice(0, 8)}）。到点会提醒一句。\n`);
+      return 0;
+    }
+    if (sub === "list" || !sub) {
+      const todos = listDreamTodos(home);
+      if (todos.length === 0) {
+        process.stdout.write("没有待办。\n");
+        return 0;
+      }
+      const statusText = (s: string): string => (s === "pending" ? "等着" : s === "done" ? "办完了" : "已提醒过");
+      for (const t of todos) {
+        process.stdout.write(`- ${t.text}（到 ${t.dueAt.slice(0, 16).replace("T", " ")}，${statusText(t.status)}${t.sourceApp ? `，来源 ${t.sourceApp}` : ""}，id ${t.id.slice(0, 8)}）\n`);
+      }
+      return 0;
+    }
+    if (sub === "done") {
+      const id = argv[2];
+      if (!id) {
+        process.stderr.write("用法：nyra dream todo done <id>（id 可只给前几位）。\n");
+        return 2;
+      }
+      const done = completeDreamTodo(home, id);
+      if (!done) {
+        process.stderr.write(`找不到这条待办，或它已经办完了：${id}。\n`);
+        return 2;
+      }
+      process.stdout.write(`办完了：${done.text}。\n`);
+      return 0;
+    }
+    process.stderr.write("用法：nyra dream todo <add|list|done>\n");
+    return 2;
+  }
+
+  if (action === "habits") {
+    const { readHabits, listSuggestionCards } = await import("./dreamHabits.ts");
+    const habits = readHabits(home);
+    const cards = listSuggestionCards(home);
+    if (habits.length === 0 && cards.length === 0) {
+      process.stdout.write("还没识别出习惯（要 14 天内同一 App + 同一动作在同一小时段出现 ≥3 天）。先跑一次：nyra dream run。\n");
+      return 0;
+    }
+    if (habits.length > 0) {
+      process.stdout.write("识别到的习惯：\n");
+      for (const h of habits) {
+        const hh = String(h.hourBucket).padStart(2, "0");
+        process.stdout.write(`- ${h.app} ${hh}:00 的${h.action}：${h.count} 次 / ${h.days} 天（${h.firstSeen.slice(0, 10)} 至 ${h.lastSeen.slice(0, 10)}）\n`);
+      }
+    }
+    if (cards.length > 0) {
+      process.stdout.write("建议卡片（只建议、不执行）：\n");
+      for (const c of cards) {
+        process.stdout.write(`- ${c.title}\n    ${c.why}\n`);
+      }
     }
     return 0;
   }

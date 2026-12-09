@@ -39,7 +39,7 @@ export class WebhookError extends Error {
   }
 }
 
-export type EventSource = "webhook" | "gmail";
+export type EventSource = "webhook" | "gmail" | "device";
 export type WebhookSource = "generic" | "github" | "slack";
 export const WEBHOOK_SOURCES: readonly string[] = ["generic", "github", "slack"];
 
@@ -111,8 +111,8 @@ export function validateEventTrigger(trigger: Record<string, unknown>): EventTri
   if (typeof trigger.name !== "string" || !trigger.name.trim() || trigger.name.trim().length > 100) {
     throw new EventTriggerError("触发器名不能为空且不超过 100 字符");
   }
-  if (trigger.source !== "webhook" && trigger.source !== "gmail") {
-    throw new EventTriggerError("触发器来源只允许 webhook 或 gmail");
+  if (trigger.source !== "webhook" && trigger.source !== "gmail" && trigger.source !== "device") {
+    throw new EventTriggerError("触发器来源只允许 webhook、gmail 或 device");
   }
   if (typeof trigger.event !== "string" || !trigger.event.trim() || trigger.event.trim().length > 100 || !EVENT_RE.test(trigger.event.trim())) {
     throw new EventTriggerError("事件名不能为空且不超过 100 字符（只允许字母、数字、点、下划线、连字符）");

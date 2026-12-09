@@ -37,6 +37,13 @@ import { Provider } from "./providers.ts";
 import { estimateCost, resolvePricing } from "./cost.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { UsageTracker } from "./usage.ts";
+import {
+  analyzeHabits,
+  saveHabits,
+  buildSuggestionCards,
+  saveSuggestionCards,
+  remindDueTodos,
+} from "./dreamHabits.ts";
 
 export const DREAM_STATE_FILE = "dream-state.json";
 export const DREAM_RUNS_FILE = "dream-runs.jsonl";
@@ -435,6 +442,31 @@ export async function runDreamMetabolism(
   }
 
   const summary = buildDeterministicSummary(counts, contradictionSubjects, cfg.pruneStaleDays);
+
+  // 2e. 第 4 批：习惯识别 + 建议卡片 + 待办到点提醒（只用运行记录与
+  // 活动账本，不看屏幕）。失败不破坏小结本身。
+  try {
+    const habits = analyzeHabits(home, { now: now.getTime() });
+    saveHabits(home, habits);
+    const cards = buildSuggestionCards(home, habits);
+    saveSuggestionCards(home, cards);
+    const dueTodos = remindDueTodos(home, now.getTime());
+    if (habits.length > 0 || cards.length > 0) {
+      recordDreamEvent(home, "dream_habits_found", { habits: habits.length, cards: cards.length });
+    }
+    for (const h of habits.slice(0, 3)) {
+      const hh = String(h.hourBucket).padStart(2, "0");
+      summary.push(`习惯：${h.app} ${hh}:00 的${h.action}，最近 ${h.days} 天出现 ${h.count} 次。`);
+    }
+    for (const c of cards.slice(0, 2)) {
+      summary.push(`建议：${c.title}`);
+    }
+    for (const t of dueTodos) {
+      summary.push(`待办到了：${t.text}。`);
+    }
+  } catch {
+    // 习惯/卡片/待办失败不破坏小结。
+  }
 
   // 3. 可选的模型润色：默认不开；开了直接跑（月度限额已移除，不再先过月度上限）。
   let modelSummary: string | null = null;
