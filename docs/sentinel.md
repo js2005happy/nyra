@@ -51,8 +51,10 @@
   judge/启发式升级）时，grant key 当次失效。
 - **吊销**：`revoke` / `revokeAll`，随时可吊销；`once` 用过的、过期的
   自动失效。
-- **事件**：`sentinel_grant_used`（用了哪条 grant）、
-  `sentinel_grant_revoked`（吊销）。
+- **事件**：`sentinel_grant_used`（用了哪条 grant，第 3 批已发）；
+  `sentinel_grant_revoked` 仍未发出（第 8 批）——`GrantKeyStore.revoke`
+  没有运行时调用方（内存存储，进程结束即失效；没有 CLI/界面入口调它），
+  等吊销入口接上后再发，不造假。
 
 grant key 存在 `ToolContext` 里（内存态，进程结束即失效；`always`
 也不跨进程）。它与 RuleStore 的“始终允许”规则是两条记录，互不替代：

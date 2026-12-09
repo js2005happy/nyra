@@ -21,6 +21,12 @@
   （label 留空）。
 - 技能文件 `~/.nyra/phone-skills.json`（0600，原子写）；笔记
   `~/.nyra/phone-skill-notes.json`（0600）。
+- 运行事件（第 8 批）：技能保存成功时发 `phone_skill_saved`
+ （走证据账本 `evidence/phone-skills/`，一次写盘——独立运行每条
+  多次 fsync，200 条上限的测试会因此超时；只记技能 id、App、步数）。
+  `phone_skill_stale` 仍未发出——
+  `noteSkillStall` / `isSkillStale` 是纯函数，调用它的手机操作
+  运行时循环还没建起来，等循环接上后再发，不造假。
 
 ### 过期与锁定
 
@@ -54,6 +60,10 @@
 有老办法直接用（source `skill-fix`，置信度记 1.0）；没有老办法再问
 模型；模型结果不够格、预算用完、没有决策器，都返回 null——调用方问
 用户，不猜。
+
+运行事件（第 8 批）：`decider_used` / `decider_fix_saved` 仍未发出——
+`decideWithSkillFirst` / `addSkillFix` 是纯函数，没有运行时调用方
+（手机操作循环还没建起来），等循环接上后再发，不造假。
 
 选项由读屏快照里的控件生成（`optionsFromSnapshot`：id + 可见文字，
 无文字的控件不进选项）。
@@ -116,8 +126,11 @@ Authorization: Bearer <TYPESAFE_API_KEY>
 4. **屏幕（最后手段）**——实在没别的办法才碰屏幕。
 
 `decideHandsRung` 选最低可用的档。爬阶梯前先说明为什么要爬
-（`ladderClimbNote`：这一档为什么不够、下一档贵在哪 / 险在哪），
-用了哪一档、为什么，记进账本（`hands_rung_used` 事件）。
+（`ladderClimbNote`：这一档为什么不够、下一档贵在哪 / 险在哪）。
+
+运行事件（第 8 批）：`hands_rung_used` / `hands_tap_refused` 仍未发出——
+`logHandsRung` / `checkTapTarget` 是纯函数，没有运行时调用方
+（手机操作循环还没建起来），等循环接上后再发，不造假。
 
 ### 独立 Hands 视觉模型行
 

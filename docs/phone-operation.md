@@ -114,3 +114,8 @@ CLI 绝不拿假桥当真屏。
   进程落地后再做。
 - 视觉定位接线待接（`describe_image` 已有，但模型暂不能直接看图）；
   M2 的点按目前只能靠元素树，游戏和 WebView 页动不了。
+- 运行事件（第 8 批）：锁屏审批卡决定时发 `approval_card_decided`；
+  `approval_bound` / `approval_recheck_failed` / `handover_done` /
+  `handover_timeout` 仍未发出——`bindApproval` / `verifyApprovalBinding` /
+  `markHandoverDone` / `checkHandoverTimeout` 是纯函数，没有运行时调用方
+  （手机操作循环还没建起来），等循环接上后再发，不造假。

@@ -129,6 +129,27 @@ nyra hub card <审批 id> <allow|deny|stop>     决定一张锁屏审批卡
 nyra hub remote <设备名|id> <on|off>          Remote control 开关
 ```
 
+## 运行事件（第 8 批已接线）
+
+以下事件在对应函数里真实发出（独立运行记录，`nyra runs show` 能查到；
+只记声明的字段，不记正文、不记绝对路径、不记秘密）：
+
+| 事件 | 发出点 |
+| --- | --- |
+| `hub_device_registered` | 新设备注册成功时（同名再注册只更新，不重复发） |
+| `hub_task_created` | 任务新建时（幂等重建不重复发） |
+| `hub_task_finished` | 任务做完（done）或叫停（stopped）时 |
+| `hub_approval_requested` | 向原设备发审批请求时 |
+| `hub_approval_decided` | 原设备决定审批时（已决定的再决不发） |
+| `hub_lease_acquired` | 新租约拿到时 |
+| `hub_lease_released` | 租约释放成功时 |
+| `schedule_returned` | 定时任务跑完、每条回执记账时（没会话 id 的任务不记、不发） |
+
+注意：运行记录写入时会对长 token 状字符串脱敏（32 字符以上记成
+`[已隐藏]`），设备 id、任务 id、审批 id 这类 UUID 状字段读回来是
+`[已隐藏]`——这是系统自带的隐私保护，事件本身只证明“这件事发生过”，
+不靠 id 字段做跨记录关联。
+
 ## 已知限制
 
 - 跨设备传输（WebSocket 中继）没写：`nyra hub task` 只记本地账本，
