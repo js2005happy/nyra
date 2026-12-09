@@ -3626,13 +3626,20 @@ async function toolKnowledgeSearch(ctx: ToolContext, args: Record<string, unknow
   if (typeof args.date_from === "string" && args.date_from) opts.dateFrom = args.date_from;
   if (typeof args.date_to === "string" && args.date_to) opts.dateTo = args.date_to;
   let results: [number, Note][];
+  let viaLine = "";
   try {
     const kb = new KnowledgeBase(ctx.home ? join(ctx.home, "knowledge") : undefined);
-    results = kb.searchWithOptions(base, query, opts);
+    // 第 7 批：向量检索开着时先走向量召回再接 rerank；向量不可用时回落
+    // BM25 并在结果里写明；默认（向量关）与原来完全一致。
+    const { searchKnowledgeDetailed } = await import("./knowledgeVectors.ts");
+    const detailed = await searchKnowledgeDetailed(kb, base, query, { ...opts, home: ctx.home ?? undefined });
+    results = detailed.results;
+    if (detailed.via === "vector") viaLine = "\n\n（本次检索：向量召回）";
+    else if (detailed.via === "bm25-fallback") viaLine = `\n\n（向量检索不可用，已回落到 BM25：${detailed.reason}）`;
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
-  if (!results.length) return "知识库里没有找到相关内容。";
+  if (!results.length) return "知识库里没有找到相关内容。" + viaLine;
   const lines = results.map(([score, n], i) => {
     const excerpt = ((n.matchExcerpt ?? n.text ?? "").replace(/\s+/g, " ").slice(0, 200));
     return `[${i + 1}] 分数 ${score.toFixed(2)}｜${n.title ?? ""}｜来源：${n.source ?? ""}｜日期：${n.date ?? ""}\n${excerpt}`;
@@ -3644,10 +3651,10 @@ async function toolKnowledgeSearch(ctx: ToolContext, args: Record<string, unknow
   const citationText = [`知识库：${base}`, `问题：${query}`, `命中：${results.length} 条`, "", ...lines].join("\n");
   try {
     const rec = await recordKnowledgeSearch(ctx.home, null, { base, query, hits: results.length, topScore: Number(results[0][0].toFixed(2)) }, citationText);
-    if (rec.channel === "evidence") return body + "\n\n（检索记录已存入证据链）";
-    if (rec.channel === "events") return body + "\n\n（检索记录已记入本次运行）";
+    if (rec.channel === "evidence") return body + viaLine + "\n\n（检索记录已存入证据链）";
+    if (rec.channel === "events") return body + viaLine + "\n\n（检索记录已记入本次运行）";
   } catch { /* 证据写不上不破坏检索结果本身 */ }
-  return body;
+  return body + viaLine;
 }
 
 // ---- G-P1-14：会话全文搜索做成模型工具 ----

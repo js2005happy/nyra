@@ -169,6 +169,11 @@ group_budget: ["session", "room", "bot", "reserved_usd", "settled_usd"],
 // 缺口 33：外部文档知识库检索进证据链——哪个库、问了什么、命中几条、
 // 最高分多少（只记元数据与分数，不记笔记正文、不记绝对路径）。
 knowledge_search: ["base", "query", "hits", "top_score"],
+// 第 7 批：知识库向量检索进证据链——建索引（哪个库、新编几条、跳过几条、
+// 清掉几条、哪个模型）、检索（哪个库、走了向量还是回落 BM25、命中几条）。
+// 只记元数据与计数，不记笔记正文、不记向量、不记绝对路径。
+kb_vector_indexed: ["base", "indexed", "skipped", "pruned", "model"],
+kb_vector_search: ["base", "via", "hits"],
 // G-P1-14：会话全文搜索进证据链——什么范围、问了什么、命中几条、分属
 // 几个会话；导出记会话与消息数（不记导出路径，绝对路径不过事件）。
 session_searched: ["scope", "query", "hits", "sessions"],

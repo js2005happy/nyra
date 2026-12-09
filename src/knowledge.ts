@@ -4,7 +4,7 @@
 // rerank（覆盖率 + 标题命中）；PDF 抽取支持 ToUnicode CMap 中文；
 // ask 只按库内笔记回答，库内没有就直说不知道，不编造。
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync, fsyncSync } from "node:fs";
-import { join, basename, extname } from "node:path";
+import { join, basename, extname, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { inflateSync } from "node:zlib";
 import { ToolPool, type Bm25Payload } from "./toolPool.ts";
@@ -17,6 +17,10 @@ export const MIN_NOTE_CHARS = 200;
 export const MAX_CHILD_CHARS = 300;
 /** rerank 候选数：先取 topK 的该倍数个 BM25 候选再重排。 */
 export const RERANK_CANDIDATES_MULT = 3;
+/** 第 7 批：知识库向量存在每库目录下的这个文件里（见 src/knowledgeVectors.ts）。
+ * 常量放这里（而不是向量模块），因为 KnowledgeBase.remove() 也要删它，
+ * 而 knowledge.ts 不能静态 import 向量模块（会形成循环导入）。 */
+export const KB_VECTOR_DB_FILE = "vectors.sqlite";
 /** 确定性 rerank 权重（见 rerankCandidates）：覆盖率加成与标题命中加成。 */
 export const COVERAGE_BOOST = 0.3;
 export const TITLE_BOOST = 0.2;
@@ -539,6 +543,37 @@ export interface KnowledgeSearchOptions {
   dateTo?: string;
   /** 缺口 33 第二批：默认开确定性 rerank；false 时只按 BM25 排序（测试台调参对比用）。 */
   rerank?: boolean;
+  /** 第 7 批：true 要求走向量检索（是异步的，searchWithOptions 会直接抛错，
+   * 请用 searchAsync / searchKnowledgeDetailed）；false 明确走 BM25；
+   * 不填时按向量检索的全局开关决定（默认关）。 */
+  vector?: boolean;
+}
+
+/** 第 7 批：检索参数归一化（searchWithOptions 与向量检索共用一份校验，
+ * 非法参数直接抛错，不静默回默认）。 */
+export function normalizeSearchOptions(opts: KnowledgeSearchOptions = {}): {
+  topK: number; minScore: number; dateFrom: string | null; dateTo: string | null; rerank: boolean;
+} {
+  if (opts.topK !== undefined && (!Number.isInteger(opts.topK) || opts.topK < 0)) throw new KnowledgeError("topK 须是不小于 0 的整数");
+  const topK = opts.topK === undefined ? 5 : opts.topK;
+  if (opts.minScore !== undefined && (typeof opts.minScore !== "number" || Number.isNaN(opts.minScore) || opts.minScore < 0)) throw new KnowledgeError("最低分须是不小于 0 的数字");
+  const minScore = opts.minScore === undefined ? 0 : opts.minScore;
+  if (opts.rerank !== undefined && typeof opts.rerank !== "boolean") throw new KnowledgeError("rerank 须是 true 或 false");
+  const dateFrom = opts.dateFrom === undefined ? null : checkDate(opts.dateFrom);
+  const dateTo = opts.dateTo === undefined ? null : checkDate(opts.dateTo);
+  if (dateFrom && dateTo && dateFrom > dateTo) throw new KnowledgeError("开始日期不能晚于结束日期");
+  return { topK, minScore, dateFrom, dateTo, rerank: opts.rerank !== false };
+}
+
+/** 第 7 批：元数据过滤谓词（searchWithOptions 与向量检索共用同一份语义：
+ * 来源子串、日期范围；不合的不进候选）。 */
+export function noteMatchesMeta(
+  n: Note,
+  opts: { source?: string; dateFrom?: string | null; dateTo?: string | null },
+): boolean {
+  return (opts.source === undefined || opts.source === "" || (n.source ?? "").includes(opts.source)) &&
+    (opts.dateFrom === null || opts.dateFrom === undefined || (n.date ?? "") >= opts.dateFrom) &&
+    (opts.dateTo === null || opts.dateTo === undefined || (n.date ?? "") <= opts.dateTo);
 }
 
 /** 缺口 33 第二批：确定性 rerank——BM25 分数 ×（1 + 覆盖率加成 + 标题命中加成）。
@@ -627,7 +662,7 @@ export class KnowledgeBase {
 
   remove(name: string): void {
     const dir = this.require(name);
-    for (const p of [this.notesPath(name), this.metaPath(name)]) {
+    for (const p of [this.notesPath(name), this.metaPath(name), join(dir, KB_VECTOR_DB_FILE)]) {
       try { rmSync(p, { force: true }); } catch { /* ignore */ }
     }
     try { rmSync(dir, { recursive: false }); } catch { /* ignore */ }
@@ -731,37 +766,51 @@ export class KnowledgeBase {
    * 先取 topK×3 个 BM25 候选做确定性 rerank，再按父块归并（同一父块
    * 只留最高分的那块，返回父块全文 + matchExcerpt 命中子块）。 */
   searchWithOptions(name: string, query: string, opts: KnowledgeSearchOptions = {}): [number, Note][] {
+    // 第 7 批：向量检索是异步的（要调本机向量服务出查询向量），同步接口
+    // 遇到 vector: true 直接报错，不静默回落到 BM25、不假装是向量结果。
+    if (opts.vector === true) throw new KnowledgeError("向量检索是异步的，请用 searchAsync 或 nyra kb search（--vector）");
     const notes = this.loadNotes(name);
     const queryTokens = tokenize(query || "");
     if (!notes.length || !queryTokens.length) return [];
-    if (opts.topK !== undefined && (!Number.isInteger(opts.topK) || opts.topK < 0)) throw new KnowledgeError("topK 须是不小于 0 的整数");
-    const topK = opts.topK === undefined ? 5 : opts.topK;
-    if (opts.minScore !== undefined && (typeof opts.minScore !== "number" || Number.isNaN(opts.minScore) || opts.minScore < 0)) throw new KnowledgeError("最低分须是不小于 0 的数字");
-    const minScore = opts.minScore === undefined ? 0 : opts.minScore;
-    if (opts.rerank !== undefined && typeof opts.rerank !== "boolean") throw new KnowledgeError("rerank 须是 true 或 false");
-    const dateFrom = opts.dateFrom === undefined ? null : checkDate(opts.dateFrom);
-    const dateTo = opts.dateTo === undefined ? null : checkDate(opts.dateTo);
-    if (dateFrom && dateTo && dateFrom > dateTo) throw new KnowledgeError("开始日期不能晚于结束日期");
-    const filtered = notes.filter((n) =>
-      (opts.source === undefined || opts.source === "" || (n.source ?? "").includes(opts.source)) &&
-      (dateFrom === null || (n.date ?? "") >= dateFrom) &&
-      (dateTo === null || (n.date ?? "") <= dateTo));
+    const { topK, minScore, dateFrom, dateTo, rerank } = normalizeSearchOptions(opts);
+    const filtered = notes.filter((n) => noteMatchesMeta(n, { source: opts.source, dateFrom, dateTo }));
     if (!filtered.length) return [];
     const units = this.scoringUnits(filtered);
     const docTokens = units.map((n) => tokenize(n.text ?? ""));
     const scored = scoreBm25(queryTokens, docTokens, Math.max(topK * RERANK_CANDIDATES_MULT, topK));
-    return this.rankNotes(filtered, queryTokens, scored, units, { topK, minScore, rerank: opts.rerank !== false });
+    return this.rankNotes(filtered, queryTokens, scored, units, { topK, minScore, rerank });
   }
 
-  /** 评分单元：子块 + 没有子块的父块（短父块本身就是评分单元，不丢内容）。 */
-  private scoringUnits(filtered: Note[]): Note[] {
+  /** 第 7 批：读出该库的全部笔记（向量建索引与向量检索的候选集都从这里来）。 */
+  listNotes(name: string): Note[] {
+    return this.loadNotes(name);
+  }
+
+  /** 第 7 批：该库的评分单元（子块 + 没有子块的父块，与 BM25 同一套分块，
+   * 向量建索引与向量检索都按这批单元出向量/召回）。 */
+  listScoringUnits(name: string): Note[] {
+    return this.scoringUnits(this.loadNotes(name));
+  }
+
+  /** 第 7 批：该库在磁盘上的目录（向量库 vectors.sqlite 就放在这里，
+   * 与 kb.json / notes.jsonl 同生命周期）。 */
+  dirOf(name: string): string {
+    return this.require(name);
+  }
+
+  /** 评分单元：子块 + 没有子块的父块（短父块本身就是评分单元，不丢内容）。
+   * 第 7 批改为公开：向量检索的候选集就是同一批评分单元（BM25 与向量
+   * 检索同一套分块，不另起一套）。 */
+  scoringUnits(filtered: Note[]): Note[] {
     const childParentIds = new Set(filtered.filter((n) => n.kind === "child").map((n) => n.parentId));
     return filtered.filter((n) => n.kind === "child" || !childParentIds.has(n.id));
   }
 
   /** 把 BM25 候选排成最终结果：rerank（默认开）→ 子块按父块归并
-   *（同一父块只留最高分那块，父块上挂 matchExcerpt）→ 取前 topK → 过最低分。 */
-  private rankNotes(
+   *（同一父块只留最高分那块，父块上挂 matchExcerpt）→ 取前 topK → 过最低分。
+   * 第 7 批改为公开：向量检索复用同一条排序管线，只是候选的底分是余弦
+   * 相似度而不是 BM25（见 src/knowledgeVectors.ts）。 */
+  rankNotes(
     filtered: Note[],
     queryTokens: string[],
     scored: [number, number][],
@@ -800,7 +849,23 @@ export class KnowledgeBase {
   /** 笔记数达到阈值时把评分挪到 worker 池，主线程不被 BM25 拖住；
    * 小库直接走同步 search，不付 worker 启动开销。结果与 search() 一致
    *（同一套子块评分 + rerank + 父块归并，只是 BM25 在 worker 里算）。 */
-  async searchAsync(name: string, query: string, topK = 5): Promise<[number, Note][]> {
+  async searchAsync(
+    name: string,
+    query: string,
+    topK = 5,
+    opts?: { vector?: boolean; home?: string; fetchFn?: import("./memoryEmbeddings.ts").FetchFn },
+  ): Promise<[number, Note][]> {
+    // 第 7 批：向量检索开着（或本次明确要求）时走向量管线；其余走原有
+    // BM25 路径（小库同步、大库 worker 池），结果与原来一致。
+    // 动态 import：knowledge.ts 不能静态 import 向量模块（循环导入），
+    // 与 recordKnowledgeSearch 动态 import runs.ts 同款口径。
+    if (opts?.vector !== false) {
+      const { isKnowledgeVectorEnabled, searchKnowledgeDetailed } = await import("./knowledgeVectors.ts");
+      const home = opts?.home ?? dirname(this.base);
+      if (opts?.vector === true || isKnowledgeVectorEnabled(home)) {
+        return (await searchKnowledgeDetailed(this, name, query, { topK, vector: opts?.vector, home, fetchFn: opts?.fetchFn })).results;
+      }
+    }
     const notes = this.loadNotes(name);
     const queryTokens = tokenize(query || "");
     if (!notes.length || !queryTokens.length) return [];
@@ -902,6 +967,9 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
       else throw new KnowledgeError("add 须指定 --file / --dir / --text / --url 之一");
       process.stdout.write(`已收录 ${added.length} 条笔记进 ${name}\n`);
     } else if (cmd === "search") {
+      // 第 7 批：search 走异步的 searchDetailed——向量开着时先走向量召回
+      // 再接现有 rerank；向量不可用时回落 BM25 并在结果前写明原因；默认
+      // （向量关）与原来一样，只走 BM25，输出不变。
       const name = argv[1];
       if (!store.exists(name)) throw new KnowledgeError(`知识库不存在：${name}`);
       const topIdx = argv.indexOf("--top-k");
@@ -916,13 +984,24 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
         ...(fromIdx >= 0 ? { dateFrom: argv[fromIdx + 1] } : {}),
         ...(toIdx >= 0 ? { dateTo: argv[toIdx + 1] } : {}),
         ...(argv.includes("--no-rerank") ? { rerank: false } : {}),
+        ...(argv.includes("--vector") ? { vector: true } : {}),
+        ...(argv.includes("--no-vector") ? { vector: false } : {}),
       };
-      const results = store.searchWithOptions(name, argv[2], opts);
+      const { searchKnowledgeDetailed } = await import("./knowledgeVectors.ts");
+      const detailed = await searchKnowledgeDetailed(store, name, argv[2], { ...opts, home: dirname(store.base) });
+      if (detailed.via === "vector") process.stdout.write("检索方式：向量召回\n");
+      else if (detailed.via === "bm25-fallback") process.stdout.write(`检索方式：BM25（回落：${detailed.reason}）\n`);
+      const results = detailed.results;
       if (!results.length) process.stdout.write("没有找到相关笔记。\n");
       for (const [score, note] of results) {
         process.stdout.write(`${score.toFixed(2)}\t${note.title ?? ""}\t来源：${note.source ?? ""}\t日期：${note.date ?? ""}\n`);
         if (note.matchExcerpt) process.stdout.write(`  命中片段：${note.matchExcerpt}\n`);
       }
+    } else if (cmd === "vectors") {
+      // 第 7 批：向量检索的管理面（开/关/状态/建索引/清索引），动态 import
+      // 避免 knowledge.ts 与向量模块静态循环导入。
+      const { knowledgeVectorsMain } = await import("./knowledgeVectorsCli.ts");
+      return knowledgeVectorsMain(argv.slice(1), store, dirname(store.base));
     } else if (cmd === "test") {
       // 缺口 33：检索测试台——输一批典型问题，看召回片段与分数，调参对比，
       // 调好再接入（Dify 知识库的调试体验，成本只是一个 CLI 命令 + 检索）。
@@ -989,7 +1068,7 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
       store.remove(name);
       process.stdout.write(`已删除知识库：${name}\n`);
     } else {
-      process.stderr.write("用法：nyra kb <create|list|add|search|ask|remove|test> …（nyra knowledge 与 kb 同义）\n");
+      process.stderr.write("用法：nyra kb <create|list|add|search|ask|remove|test|vectors> …（nyra knowledge 与 kb 同义）\n");
       return 2;
     }
   } catch (err: unknown) {
