@@ -40,7 +40,7 @@ test("无 Key 跑任务：打印中文设置说明，退出码 1", () => {
   if (!HAS_BIN) { console.log("跳过：dist/nyra-linux-x64 未编出"); return; }
   const r = run(["--provider", "qwen", "解释一下这个项目"], { DASHSCOPE_API_KEY: "" });
   expect(r.code).toBe(1);
-  expect(r.out).toMatch("未找到可用的 API 凭据");
+  expect(r.out).toMatch("Nyra 还没有配置模型");
 });
 
 test("有 Key 跑模型任务：假 Key 真实调接口，120s 超时后退出码 1（第 3 阶段改写）", () => {
