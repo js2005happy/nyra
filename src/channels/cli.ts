@@ -14,7 +14,7 @@
 // 不合规直接报错、不写账本。路由解释是离线回放，不读网关进程状态。
 import { randomBytes } from "node:crypto";
 import { loadConfig, resolveHome } from "../config.ts";
-import { resolveDiscordToken, resolveSlackTokens, resolveTelegramToken, resolveWhatsAppCredentials } from "../bot/index.ts";
+import { describeTelegramToken, resolveDiscordToken, resolveSlackTokens, resolveWhatsAppCredentials, telegramTokenSourceFromConfig } from "../bot/index.ts";
 import type { BotChannel } from "../bot/types.ts";
 import { channelKindFor, checkKindHealth, listChannelKinds } from "./kind.ts";
 import {
@@ -28,6 +28,7 @@ import {
 } from "./bindings.ts";
 import {
   buildChannelAdapter,
+  buildChannelAdapterAsync,
   ChannelGateway,
   gatewayPidPath,
   readGatewayPid,
@@ -83,8 +84,9 @@ function channelOrNull(value: unknown): BotChannel | null {
   return value === "telegram" || value === "discord" || value === "slack" || value === "whatsapp" ? value : null;
 }
 
-function tokenPresent(channel: BotChannel, home: string): boolean {
-  if (channel === "telegram") return resolveTelegramToken(home).token !== null;
+function tokenPresent(channel: BotChannel, home: string, config?: Record<string, unknown>): boolean {
+  // 第 5 批：Telegram 配了连接器来源时也算“已配”（启动时才交换，不做网络请求）。
+  if (channel === "telegram") return describeTelegramToken(home, config).present;
   if (channel === "discord") return resolveDiscordToken(home).token !== null;
   if (channel === "slack") {
     const t = resolveSlackTokens(home);
@@ -166,7 +168,7 @@ function handleStatus(home: string): number {
     const errors = live?.errors ?? 0;
     const lastPoll = live?.lastPollAt ? `最近轮询 ${live.lastPollAt}` : "还没轮询过";
     process.stdout.write(
-      `${kind.title}：${started ? "运行中" : "未运行"}，token：${tokenPresent(channel, home) ? "已配" : "未配"}，` +
+      `${kind.title}：${started ? "运行中" : "未运行"}，token：${tokenPresent(channel, home, config) ? "已配" : "未配"}，` +
       `显式绑定 ${explicit.length} 条（没命中时落到默认绑定 ${defaultBindingId(channel)}，agent ${policy.agent}），` +
       `已路由 ${routed} 条、已丢弃 ${dropped} 条、出错 ${errors} 条，${lastPoll}\n`,
     );
@@ -174,8 +176,9 @@ function handleStatus(home: string): number {
   return 0;
 }
 
-function handleHealth(home: string): number {
+async function handleHealth(home: string): Promise<number> {
   const statusFile = readGatewayStatusFile(home);
+  const config = loadConfig(home);
   let store;
   try {
     store = loadBindingStore(home);
@@ -187,10 +190,24 @@ function handleHealth(home: string): number {
   for (const kind of listChannelKinds()) {
     const explicit = store.bindings.filter((b) => b.channel === kind.kind && b.enabled);
     const live = statusFile?.channels.find((c) => c.channel === kind.kind);
-    const tokenOk = tokenPresent(kind.kind, home);
+    const tokenOk = tokenPresent(kind.kind, home, config);
     let adapterOk = false;
     if (tokenOk) {
-      try { adapterOk = buildChannelAdapter(kind.kind, home) !== null; } catch { adapterOk = false; }
+      if (kind.kind === "telegram" && telegramTokenSourceFromConfig(config) === "connector") {
+        // 第 5 批：连接器来源时同步建适配器拿不到 surrogate（要异步交换），
+        // 改做一次 live getMe（只读、无害）：通了 token/adapter 两项才算 ok。
+        try {
+          const adapter = await buildChannelAdapterAsync("telegram", home, config);
+          if (adapter) {
+            const me = await adapter.getMe();
+            adapterOk = typeof me.id === "number";
+          }
+        } catch {
+          adapterOk = false;
+        }
+      } else {
+        try { adapterOk = buildChannelAdapter(kind.kind, home) !== null; } catch { adapterOk = false; }
+      }
     }
     const health = checkKindHealth(kind, {
       tokenPresent: tokenOk,

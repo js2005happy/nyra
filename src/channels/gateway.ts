@@ -31,6 +31,7 @@ import {
   resolveDiscordToken,
   resolveSlackTokens,
   resolveTelegramToken,
+  resolveTelegramTokenAsync,
   resolveWhatsAppCredentials,
 } from "../bot/index.ts";
 import { TelegramAdapter } from "../bot/channels/telegram.ts";
@@ -130,6 +131,29 @@ export function buildChannelAdapter(channel: BotChannel, home: string): ChannelA
   }
 }
 
+/**
+ * 第 5 批：异步建适配器——Telegram 配了 token_source="connector" 时
+ * 启动时才走 authd 交换 surrogate；其他渠道与三来源走同步那条。
+ * 网关 start 用这个；health 的适配器检查仍用同步那条（连接器来源时
+ * health 改做一次 live getMe，见 channels/cli.ts）。
+ */
+export async function buildChannelAdapterAsync(
+  channel: BotChannel,
+  home: string,
+  config?: Record<string, unknown>,
+): Promise<ChannelAdapter | null> {
+  try {
+    if (channel === "telegram") {
+      const { token } = await resolveTelegramTokenAsync(home, config);
+      if (!token) return null;
+      return new TelegramAdapter({ token });
+    }
+    return buildChannelAdapter(channel, home);
+  } catch {
+    return null;
+  }
+}
+
 /** 网关要的 runner 能力（BotRunner 全满足；测试注入假 runner 用）。 */
 export interface ChannelRunner {
   readonly agent: string;
@@ -173,7 +197,7 @@ export interface ChannelGatewayOptions {
   workdir: string;
   config: Record<string, unknown>;
   /** 注入的适配器构造（测试用假适配器；不传按 token 解析建真适配器）。 */
-  createAdapter?: (channel: BotChannel) => ChannelAdapter | null;
+  createAdapter?: (channel: BotChannel) => ChannelAdapter | null | Promise<ChannelAdapter | null>;
   /** 注入的 runner 构造（测试用假 runner；不传按绑定建真 BotRunner）。 */
   createRunner?: (binding: ChannelBinding, adapter: ChannelAdapter) => ChannelRunner;
 }
@@ -182,7 +206,7 @@ export class ChannelGateway {
   private readonly home: string;
   private readonly workdir: string;
   private readonly config: Record<string, unknown>;
-  private readonly createAdapterFn: (channel: BotChannel) => ChannelAdapter | null;
+  private readonly createAdapterFn: (channel: BotChannel) => ChannelAdapter | null | Promise<ChannelAdapter | null>;
   private readonly createRunnerFn: (binding: ChannelBinding, adapter: ChannelAdapter) => ChannelRunner;
   private running = false;
   private startedAt: string | null = null;
@@ -201,8 +225,8 @@ export class ChannelGateway {
     this.createRunnerFn = opts.createRunner ?? ((binding, adapter) => this.defaultCreateRunner(binding, adapter));
   }
 
-  private defaultCreateAdapter(channel: BotChannel): ChannelAdapter | null {
-    return buildChannelAdapter(channel, this.home);
+  private defaultCreateAdapter(channel: BotChannel): Promise<ChannelAdapter | null> {
+    return buildChannelAdapterAsync(channel, this.home, this.config);
   }
 
   private defaultCreateRunner(binding: ChannelBinding, adapter: ChannelAdapter): ChannelRunner {
@@ -251,7 +275,7 @@ export class ChannelGateway {
         errors: 0,
       };
       this.channels.set(channel, state);
-      const adapter = this.createAdapterFn(channel);
+      const adapter = await this.createAdapterFn(channel);
       if (!adapter) {
         process.stderr.write(`渠道网关：${channel} 未启动（token 未配，跑 nyra channels health 看缺什么）。\n`);
         continue;
