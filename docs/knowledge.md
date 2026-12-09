@@ -4,7 +4,7 @@
 没有 ingestion→分块→检索→重排的管道，更没有检索测试台。第一批补：
 外部文档收录 + 确定性分块 + BM25 检索 + 检索测试台，检索结果带出处进
 证据链。第二批补：parent-child 分块、确定性 rerank、中文 PDF 抽取。
-向量检索、多知识库合并重排、数据集级 API key 仍未做（见末节）。
+向量检索已做最小可用版（第 7 批，见 `docs/knowledge-vector.md`）；多知识库合并重排、数据集级 API key 仍未做（见末节）。
 
 ## 收录什么
 
@@ -59,6 +59,12 @@ TITLE_BOOST）。每条结果附出处：文档名、章节、分数与命中片
 
 `--no-rerank` 关掉重排、只按 BM25 排序（测试台调参对比用）。
 
+**向量检索（第 7 批）**：`nyra kb vectors on` 开、`nyra kb vectors index <库>`
+建索引后，`search` / `ask` / `knowledge_search` 先走向量召回（本机 Ollama
+出向量、存本机 SQLite、余弦相似度取候选），再接上面这条 rerank 管线；
+向量不可用时回落 BM25 并在结果里写明。默认关，没开时与原来完全一致。
+分数口径与回落规则见 `docs/knowledge-vector.md`。
+
 `knowledge_search` 是只读工具，不需审批。每次检索的记录（问了什么、
 
 `knowledge_search` 是只读工具，不需审批。每次检索的记录（问了什么、
@@ -84,12 +90,10 @@ TITLE_BOOST）。每条结果附出处：文档名、章节、分数与命中片
 
 ## 命令一览
 
-`nyra kb <create|list|add|search|ask|remove|test>`，`nyra knowledge` 与 `kb` 同义。
+`nyra kb <create|list|add|search|ask|remove|test|vectors>`，`nyra knowledge` 与 `kb` 同义。
 `ask` 仍是缺口 1 的问答（只按库内笔记回答，库内没有就直说不知道）。
+`vectors` 是向量检索的管理面（开/关/状态/建索引/清索引，见 `docs/knowledge-vector.md`）。
 
 ## 还没做的
 
-向量检索（`src/providers.ts` 没有 embeddings 通道，要接须新增模型方
-能力 + 成本口径，本批只留了接口位：`scoreBm25` 与 rerank 的管线是
-纯函数，向量分加进来时当第三路信号拼进同一条 rerank）、多知识库
-合并重排、数据集级 Knowledge API key（按知识库授权）。
+多知识库合并重排、数据集级 Knowledge API key（按知识库授权）。

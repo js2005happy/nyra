@@ -147,7 +147,7 @@
 |---|---|
 | `nyra plugin <list\|search\|install\|enable…>` | 插件市场（只装带来源、可审计的技能包；`install` 撞见卸载墓碑时须加 `--force` 显式重装，`list` 末尾列出已卸载的墓碑） |
 | `nyra creator "<一句话需求>"` | 创造模式：一句话搓出插件（先验证、经确认才安装） |
-| `nyra kb <create\|list\|add\|search\|ask\|remove\|test>` | 本地知识库：外部文档（文本/Markdown/PDF/网页）收录、parent-child 分块、BM25 检索 + 确定性 rerank（`--no-rerank` 只按 BM25）+ 检索测试台，中文 PDF（带 ToUnicode）可读（详见 `docs/knowledge.md`） |
+| `nyra kb <create\|list\|add\|search\|ask\|remove\|test\|vectors>` | 本地知识库：外部文档（文本/Markdown/PDF/网页）收录、parent-child 分块、BM25 检索 + 确定性 rerank（`--no-rerank` 只按 BM25）+ 检索测试台，中文 PDF（带 ToUnicode）可读；`vectors` 是可选本地向量检索（默认关，详见 `docs/knowledge-vector.md`） |
 | `nyra notes <attach\|list\|detach\|search\|read\|new\|write\|tags\|links>` | 本地笔记库（Obsidian 双向兼容）：任意文件夹都可指为笔记库，空文件夹即新建库，已有 Obsidian 库直接读，不导入、不复制；笔记就是文件夹里的纯文本 Markdown，支持搜索、标签、双向链接（详见 `docs/notes.md`） |
 | `nyra knowledge test <库名> --file <问题文件>` | 检索测试台：批量典型问题看召回片段与分数，调参对比（`--no-rerank` 对比 BM25 原序，详见 `docs/knowledge.md`） |
 | `nyra search <关键词> [--scope project\|all] [--session <会话 id>] [--after <日期>] [--before <日期>] [--limit <n>] [--export <路径>] [--json]` | 会话全文搜索：搜自己过去的对话，按会话分组回命中消息与上文下文；不给关键词列出最近会话；`--export` 把会话全文导出为 Markdown（详见 `docs/session-search.md`） |
