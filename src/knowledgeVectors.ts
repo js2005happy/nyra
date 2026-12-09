@@ -13,7 +13,7 @@
 // search/ask/knowledge_search 的返回与原来完全一致。
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname, join, basename } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   KB_VECTOR_DB_FILE,
@@ -59,9 +59,25 @@ function configPath(home: string): string {
   return join(resolveNyraHome(home), KB_VECTORS_CONFIG_NAME);
 }
 
+/** 原子写用的同目录 tmp 路径：文件名只取 basename，绝不把目标路径本身拼进去。
+ *  Windows 路径用反斜杠，`path.split("/").pop()` 切不开整串绝对路径，
+ *  会把 `C:\...` 嵌进 tmp 文件名（组件里带冒号），`writeFileSync` 报 ENOENT——
+ *  Node CI #931（67428c8）只有 Windows 任务失败的根因；`basename` 两种
+ *  分隔符都能处理，POSIX 上行为不变。`pathMod` 参数只为测试注入
+ *  `node:path/win32`，生产调用一律用默认的本机 path。 */
+export function kbAtomicTmpPath(
+  targetPath: string,
+  pathMod: Pick<typeof import("node:path"), "join" | "dirname" | "basename"> = { join, dirname, basename },
+): string {
+  return pathMod.join(
+    pathMod.dirname(targetPath),
+    `.${pathMod.basename(targetPath)}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`,
+  );
+}
+
 function atomicWrite0600(path: string, data: string): void {
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.${path.split("/").pop()}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`);
+  const tmp = kbAtomicTmpPath(path);
   writeFileSync(tmp, data, { mode: 0o600 });
   try {
     renameSync(tmp, path);
