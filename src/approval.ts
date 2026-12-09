@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { ALWAYS_ASK_TOOLS } from "./mode.ts";
 import type { PhoneScreenSnapshot } from "./phone.ts";
 import { APPROVAL_CARD_WAIT_MS } from "./hub.ts";
+import { recordStandaloneEvent } from "./runs.ts";
 
 // ---------------------------------------------------------------- 审批绑定
 
@@ -361,6 +362,10 @@ export function decideApprovalCard(
   if (!card || card.status !== "pending") return null;
   const updated: ApprovalCard = { ...card, status: decision, decidedAt: new Date().toISOString(), decidedBy };
   appendApprovalCard(home, updated);
+  recordStandaloneEvent(home, "approval_card_decided", {
+    approval_id: updated.approvalId,
+    decision: updated.status,
+  });
   return updated;
 }
 

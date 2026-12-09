@@ -12,7 +12,7 @@ import { join, resolve, dirname, sep, basename } from "node:path";
 import { enforcedOnly } from "./enforcedConfig.ts";
 import { ApprovalRequired} from "./tools.ts";
 import { checkApproval, checkShellDenied, defaultShell, wrapShellCommand, workspaceShellCwd, idempotencyKey, RESUME_IDEMPOTENT_TOOLS, type ToolContext} from "./tools.ts";
-import { loadSession, saveSession} from "./memory.ts";
+import { loadSession, resolveNyraHome, saveSession} from "./memory.ts";
 import { t as tr } from "./i18n.ts";
 
 export const RUN_STATUSES = new Set(
@@ -1419,6 +1419,28 @@ onEvent: ((kind: string, data: Record<string, unknown>) => void) | null;
 onFinal: ((text: string, messages: Record<string, unknown>[]) => Promise<Record<string, unknown>[] | null> | Record<string, unknown>[] | null) | null;
 run(task: string): Promise<string>;
 resume(task: string): Promise<string>;
+}
+
+/**
+ * 没有运行上下文时，给单个运行事件单独建一条运行（CLI/守护进程路径用；
+ * 与 learning.ts 的 recordLearningEvent 同款做法：事件进 RunStore，
+ * `nyra runs show` 能查到）。只记 EVENT_FIELDS 声明的字段（appendEvent
+ * 会校验类型、只留声明字段）；失败返回 null，不抛错、不破坏主流程。
+ */
+export function recordStandaloneEvent(
+  home: string,
+  type: string,
+  fields: Record<string, unknown>,
+): string | null {
+  try {
+    const store = new RunStore(join(resolveNyraHome(home), "runs"));
+    const state = store.create(`事件：${type}`, "event", process.cwd(), "readonly", 1, "running");
+    store.appendEvent(state.run_id, type, fields);
+    store.setStatus(state.run_id, "completed_unverified");
+    return state.run_id;
+  } catch {
+    return null;
+  }
 }
 
 /** 链接已有观察器的运行记录器（异常由顶层包装捕获，不改变 Agent/审批行为）。 */

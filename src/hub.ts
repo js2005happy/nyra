@@ -9,6 +9,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { recordStandaloneEvent } from "./runs.ts";
 
 // ---------------------------------------------------------------- 设备注册
 
@@ -117,6 +118,7 @@ export function registerHubDevice(home: string, input: {
   };
   devices.push(device);
   writeHubDevices(home, devices);
+  recordStandaloneEvent(home, "hub_device_registered", { device_id: device.id, kind: device.kind });
   return device;
 }
 
@@ -243,6 +245,12 @@ export function createHubTask(home: string, input: {
     returnTo: null,
   };
   appendHubTask(home, task);
+  recordStandaloneEvent(home, "hub_task_created", {
+    task_id: task.taskId,
+    conversation_id: task.conversationId,
+    turn_id: task.turnId,
+    device_id: task.targetDevice,
+  });
   return task;
 }
 
@@ -272,18 +280,34 @@ export function updateHubTask(home: string, taskId: string, patch: Partial<HubTa
 export function finishHubTask(home: string, taskId: string, resultSummary: string, now = Date.now()): HubTask | null {
   const task = readHubTasks(home).find((t) => t.taskId === taskId);
   if (!task) return null;
-  return updateHubTask(home, taskId, {
+  const updated = updateHubTask(home, taskId, {
     status: isHubTaskExpired(task, now) ? "timeout" : "done",
     resultSummary,
     returnTo: task.startApp,
   });
+  if (updated) {
+    recordStandaloneEvent(home, "hub_task_finished", {
+      task_id: updated.taskId,
+      status: updated.status,
+      device_id: updated.targetDevice,
+    });
+  }
+  return updated;
 }
 
 export function stopHubTask(home: string, taskId: string, reason?: string): HubTask | null {
-  return updateHubTask(home, taskId, {
+  const updated = updateHubTask(home, taskId, {
     status: "stopped",
     resultSummary: reason ?? "用户叫停",
   });
+  if (updated) {
+    recordStandaloneEvent(home, "hub_task_finished", {
+      task_id: updated.taskId,
+      status: updated.status,
+      device_id: updated.targetDevice,
+    });
+  }
+  return updated;
 }
 
 // ---------------------------------------------------------------- 审批回原设备
@@ -345,6 +369,11 @@ export function requestHubApproval(home: string, input: {
   };
   ensureHubDir(home);
   appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), approval);
+  recordStandaloneEvent(home, "hub_approval_requested", {
+    approval_id: approval.approvalId,
+    task_id: approval.taskId,
+    device_id: approval.originDevice,
+  });
   return approval;
 }
 
@@ -355,6 +384,11 @@ export function decideHubApproval(home: string, approvalId: string, approved: bo
   if (!a || a.status !== "pending") return null;
   const updated: HubApproval = { ...a, status: approved ? "approved" : "denied", decidedAt: new Date().toISOString() };
   appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), updated);
+  recordStandaloneEvent(home, "hub_approval_decided", {
+    approval_id: updated.approvalId,
+    approved: updated.status === "approved",
+    device_id: updated.originDevice,
+  });
   return updated;
 }
 
@@ -395,6 +429,7 @@ export function acquireHubLease(home: string, deviceId: string, sessionId: strin
   leases.push(lease);
   ensureHubDir(home);
   writeJsonFile0600(join(hubDir(home), HUB_LEASES_FILE), leases);
+  recordStandaloneEvent(home, "hub_lease_acquired", { device_id: deviceId, session_id: sessionId });
   return lease;
 }
 
@@ -403,5 +438,6 @@ export function releaseHubLease(home: string, deviceId: string, sessionId: strin
   const kept = leases.filter((l) => !(l.deviceId === deviceId && l.sessionId === sessionId));
   if (kept.length === leases.length) return false;
   writeJsonFile0600(join(hubDir(home), HUB_LEASES_FILE), kept);
+  recordStandaloneEvent(home, "hub_lease_released", { device_id: deviceId, session_id: sessionId });
   return true;
 }

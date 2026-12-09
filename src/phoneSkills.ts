@@ -15,6 +15,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { EvidenceStore } from "./evidence.ts";
+import { resolveNyraHome } from "./memory.ts";
 import type { PhoneBounds, PhoneScreenSnapshot } from "./phone.ts";
 
 export const MAX_PHONE_SKILLS = 200;
@@ -135,7 +137,24 @@ export function savePhoneSkill(home: string, skill: PhoneSkill): PhoneSkill | nu
     skills.push({ ...toSave, createdAt: toSave.createdAt || now });
   }
   writePhoneSkills(home, skills);
+  recordPhoneSkillSavedEvent(home, toSave);
   return toSave;
+}
+
+/**
+ * 技能保存事件走证据账本（与语音桥事件同款），不走独立运行记录：
+ * 独立运行每记一条要建运行目录 + 多次 fsync，200 条上限的测试
+ * （K7）会因此超时；证据账本一次写盘，保存本身不受影响。
+ * 只记技能 id、App、步数。
+ */
+function recordPhoneSkillSavedEvent(home: string, skill: PhoneSkill): void {
+  try {
+    new EvidenceStore(join(resolveNyraHome(home), "evidence"), "phone-skills").save(
+      "phone_skill_saved",
+      `phone_skill_saved://${skill.id}`,
+      `phone_skill_saved\n技能：${skill.id}\nApp：${skill.app}\n步数：${skill.steps.length}`,
+    );
+  } catch { /* 事件写失败不破坏保存本身 */ }
 }
 
 export function deletePhoneSkill(home: string, id: string): boolean {
