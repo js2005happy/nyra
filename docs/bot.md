@@ -63,12 +63,23 @@ task.run）才进活动账本与运行事件。
 ### Telegram
 
 1. 在 Telegram 里找 @BotFather，发 `/newbot`，按提示起名字，拿到 token。
-2. 把 token 存好（二选一，绝不写进配置文件）：
+2. 把 token 存好（绝不写进配置文件），三选一：
    - 环境变量：`TELEGRAM_BOT_TOKEN=<token>`；
    - 或密码箱：`nyra vault add TELEGRAM_BOT_TOKEN`（交互输入；没解锁密码箱时
-     进 `~/.nyra/keys.json`，0600）。
+     进 `~/.nyra/keys.json`，0600）；
+   - 或连接器：在 Muse 的连接器库（`custom.telegram`）里存好，并在 config 里
+     配 `bot.telegram.token_source` 为 `"connector"`，Nyra 启动时才走 authd
+     交换 surrogate（真 token 不可读出原文，只在内存里用；只在有 authd 的
+     环境里能走，用户自己的机器上走前两种）。
 3. 启动轮询：`nyra bot telegram start`（前台跑；Ctrl+C 或
    `nyra bot telegram stop` 停止）。查看状态：`nyra bot telegram status`。
+4. 配对（直接跑 `nyra bot telegram start` 时才拦；网关下走绑定的准入规则）：
+   电脑上跑 `nyra bot telegram pair` 拿 6 位配对码（10 分钟有效、一次性），
+   在 Telegram 私聊里把码发给 Bot 即绑定；第一个绑定的 chat 在没配
+   `bot.owner` 时成为 owner。CLI 直接放行：`nyra bot telegram allow <chatId>`；
+   列出已绑定：`nyra bot telegram allowlist`；解绑：`nyra bot telegram unbind <chatId>`。
+   细节见 `docs/telegram-entry.md`（allowlist、每 chat 独立会话、chat 内审批卡片、
+   Deliver here）。
 
 ### Discord
 
@@ -171,6 +182,7 @@ A 用户的上下文绝不进 B 用户的 Agent。
 | `/stop` | 停止当前正在处理的任务 |
 | `/model` | 当前用的模型 |
 | `/approve <id>`、`/reject <id>` | 放行/拒绝一条挂起的审批（Phase 2 接真逻辑；只有 owner/admin 能批，非白名单的放行无效并记审计） |
+| `/deliver-here`、`/deliver-here off` | 把后台结果与审批卡片投递到这个对话 / 取消（只机主/管理员；第 5 批，见 `docs/telegram-entry.md`） |
 | `/computer-shell <电脑 id\|own> <命令...> [--cred <账号> ...]` | 在一台电脑上跑 shell（只机主/管理员；own 是 Bot 自己那台电脑；跨电脑写操作须审批；--cred 代填 Vault 凭证，回显脱敏） |
 
 群聊里发指令也要先 @ Bot（mentionOnly 的规矩对指令同样适用）。
@@ -187,7 +199,11 @@ A 用户的上下文绝不进 B 用户的 Agent。
 | guest（默认外部用户） | 只读工具 | 否 | 否 | 最多 6 步、60 秒 |
 
 角色只定默认画像：`profiles` 能覆盖各角色的系统提示词、最大步数与
-超时；能不能发起/批准审批是硬边界，配置改不了。按 chatId 的系统提
+超时；能不能发起/批准审批是硬边界，配置改不了。Telegram 时角色多一层
+动态来源（第 5 批）：config 的 owner/admins/members（按发信人 id）优先，
+再看配对账本里这个 chat 绑的角色，都没有是 guest；配对完立刻生效，不用
+重启。审批白名单同样现查：config 的 owner/admins，或私聊里绑了 owner/admin
+角色的 chat；群聊不认账本角色。细节见 `docs/telegram-entry.md`。按 chatId 的系统提
 示词（`chat_system_prompts`）优先于按角色的——特定群聊可以有自己的
 Bot 人设。画像变了重建 Agent（会话记忆还在，换的是 mode 与工具集）。
 

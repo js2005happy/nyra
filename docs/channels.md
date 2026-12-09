@@ -215,36 +215,52 @@ nyra channels explain --channel ... --chat ... --sender ... [--mention] [--group
 notifier（Phase 3 主动推送）只在默认绑定的 runner 上开——同一渠道多个
 runner 各起一个推送巡查会重复推送。
 
-## 5.4 Telegram 真接口验证（Cue A 批，待 token）
+## 5.4 Telegram 真接口验证（第 5 批，token 已到）
 
 适配器与网关都已实现（`src/bot/channels/telegram.ts`、`src/channels/gateway.ts`），
 假 transport 上的测试都过了（`tests/node/test-bot-telegram.test.ts`：收发归一化、
-@ 判定、审批按钮回调、API 失败不含 token、空 token 拒绝构造）。只差在真实
-Bot 账号上跑通一次。
+@ 判定、审批按钮回调、API 失败不含 token、空 token 拒绝构造）。
 
-**用户只需做一步（免费、一次性）**：在 Telegram 里找 @BotFather，`/newbot`
-建一个测试 bot，拿到 token（形如 `123456:ABC...`），交给 Nyra 三种方式任选
-其一：环境变量 `TELEGRAM_BOT_TOKEN`、密码箱同名条目、或同名文件
-（解析顺序就是这个顺序，见 `src/bot/index.ts` 的 `resolveTelegramToken`）。
-token 只存密码箱/环境变量，不进日志与事件。
+**Token 已到（2026-12-09）**：测试 bot @crazy_nyra_bot（名 crazy，id 9246772896），
+真 token 只存在 Muse 的连接器库（`custom.telegram`）里，不可读出原文。
+Nyra 用它有两种路（`src/bot/telegramToken.ts` 的 `resolveTelegramTokenAsync`）：
 
-**验证步骤（拿到 token 后）**：
+- config 里 `bot.telegram.token_source` 是 `"connector"` 时，运行时向 authd
+  要一个 surrogate（`hsurr:` 占位符）放进 URL 路径，出口代理把它换成真 token；
+  只在内存里用，不写盘、不进日志、不回显。关键坑：surrogate 必须不经
+  percent-encoding 直接放进路径（`:` 不编码），否则代理认不出、Telegram 回 404。
+- 否则走原来的三来源：环境变量 `TELEGRAM_BOT_TOKEN` → 密码箱同名条目 →
+  同名文件（解析顺序就是这个顺序）。连接器这条路只在有 authd 的环境里能走
+  （Muse 运行时）；用户自己的机器上没有 authd，走原来的三来源——token 由用户
+  在 @BotFather 拿到后存进去。
+
+**验证步骤**：
 
 1. `nyra channels health`：Telegram 三项全 ok（token / adapter / poll）。
-2. `nyra channels start` 起网关（长轮询，不需要公网入口）。
+   连接器来源时 health 做一次 live `getMe`（只读）来验 token/adapter 两项。
+2. `nyra channels start` 起网关（长轮询，不需要公网入口），或
+   `nyra bot telegram start` 直接跑（这时配对门生效，见 `docs/telegram-entry.md`）。
 3. 在 Telegram 私聊里给测试 bot 发一条消息 → 网关路由到指定 Bot → 回一条
    消息，全程进运行记录。
 4. 触发一次审批：在 Telegram 里点一次通过、一次拒绝，审批卡闭环。
 
-**当前状态（2026-11-27）**：token 未到。无 token 时 `nyra channels health`
-已实测干净报错（Telegram token/adapter 两项 error、poll 一项 ok、exit 0，
-不崩溃），不是未验证的空白——缺的是第 1–4 步的真接口跑通。
+**当前状态（2026-12-09）**：`getMe` 与 30 秒长轮询 `pollOnce` 已用真 token
+跑通（getMe 回 bot id 9246772896；pollOnce 0 条更新——当时用户还没给 bot
+发消息）。第 1 步（health）在连接器来源时同样走 live `getMe`。第 3–4 步
+还没跑：完整消息循环与 chat 内审批各一次须用户在 Telegram 里给
+@crazy_nyra_bot 发消息时才能跑，虚拟机这边看不到用户的消息。
+
+**已知局限**：daemon/worker 的 notifier 是同步建的，用不了连接器来源的
+token，仍须环境变量/密码箱/文件里的 token；`nyra bot telegram start` 与
+渠道网关走异步解析，不受这个限制。配对、allowlist、Deliver here 的细节
+见 `docs/telegram-entry.md`。
 
 ## 诚实边界
 
-- 真实 Telegram/Discord/Slack/WhatsApp Bot 未接通（token 仍等用户），
-  只在假 transport 上验证过；不要催 token。Telegram 真接口验证步骤见上节，
-  token 一到就按步骤跑。
+- 真实 Telegram Bot 已接通（@crazy_nyra_bot，2026-12-09）：`getMe` 与长轮询
+  已用真 token 跑通；完整消息循环与 chat 内审批各一次还没跑，须用户在
+  Telegram 里发消息时才能跑（见上节）。Discord/Slack/WhatsApp Bot 未接通，
+  只在假 transport 上验证过。
 - WhatsApp 收消息须公网回调 URL 转发进适配器的 `handleWebhook`，
   网关不内置 webhook 服务器；没配好之前 WhatsApp 只发不收。
 - WhatsApp 默认不启用（用户 2026-11-04 已要求关闭），真接通等用户另行点头。

@@ -30,7 +30,7 @@
 
 | 命令 | 作用 |
 |---|---|
-| `nyra cost --show` | 定价、单次上限与本月已花（月度上限已移除；含近 7 天每日与按模型拆分） |
+| `nyra cost --show` | 定价、单次上限与本月已花（月度上限已移除；含近 7 天每日与按模型拆分；第 5 批加按模型行拆分，只汇总记了 row 的行，JSON 里是 `monthly.by_row`） |
 | `nyra cost --estimate "<任务>"` | 成本预估（含回忆感知的下调） |
 | `nyra savings [任务]` | 省钱机制汇总 + 辅助模型实测节省 + 逐模型明细 |
 | `nyra stats [--heatmap]` | 本月用量与每日热力图 |
@@ -45,7 +45,7 @@
 | `nyra config explain [能力]` | 这个能力由哪个键控制、现在生效吗 |
 | `nyra features` | 功能开关列表（CLI > config > 默认） |
 | `nyra tools` | 工具集体检：每轮 schema 成本与裁剪建议 |
-| `nyra models [list\|show\|refresh\|fallback\|handoff\|preset\|health]` | 模型上下文窗口查询与刷新；`fallback` 看备用链开关、顺序与本月切换统计；`handoff` 查限流接力摘要；`preset` 看/设降级预设（best/fast）；`health` 看故障账本与提前恢复 |
+| `nyra models [list\|show\|refresh\|fallback\|rows\|handoff\|preset\|health]` | 模型上下文窗口查询与刷新；`fallback` 看备用链开关、顺序与本月切换统计；`rows` 列四条模型行（聊天/操作屏幕/做图/做视频）各自用的模型（第 5 批，详见 `docs/model-rows.md`）；`handoff` 查限流接力摘要；`preset` 看/设降级预设（best/fast）；`health` 看故障账本与提前恢复 |
 | `nyra reviewer <status\|enable\|disable\|set-model\|add-rule\|remove-rule\|list-rules\|check>` | 独立审查层：敏感工具调用先过独立审查 agent，审查失败即拦截（详见 `docs/reviewer.md`） |
 | `nyra judge <status\|enable\|disable\|set-model\|set-thresholds\|check\|verdicts>` | 意向验证 judge：敏感工具调用先打风险分（0-100 + 引用证据），高分拒绝、中段转人工；第 2 批 G-P1-12：启发式前置（critical 直接拒、high 转人工，零成本规则先扫一遍）+ verdict 落库，`verdicts` 查最近结论（详见 `docs/tool-judge.md`） |
 | `nyra verifier <status\|enable\|disable\|set-model\|rework-on\|rework-off\|add-rule\|remove-rule\|list-rules\|check>` | 验收者：并行产出合入前先验收，不通过打回重做，结论进证据链（详见 `docs/verifier.md`） |
@@ -88,7 +88,7 @@
 | `nyra backend <list\|use\|status\|docker\|ssh\|e2b>` | 命令后端可换：本机 / Docker / SSH / E2B 控制面 / 云端（未接线），默认本机（详见 `docs/command-backends.md`） |
 | `nyra mail-inbox <status\|enable\|disable\|allowlist\|set\|poll>` | 邮件即任务入口：白名单发件人的邮件直接进任务队列，跑完回信（详见 `docs/mail-inbox.md`） |
 | `nyra responsibility <list\|add\|set\|remove\|enable\|disable\|check\|pause\|resume\|complete\|cancel\|brief\|show>` | 持续责任语义：责任对象（归属人 + 验收标准 + 升级条件 + 过期时间）与晨间简报，无事安静（详见 `docs/responsibilities.md`） |
-| `nyra bot telegram <start\|stop\|status>` | Bot 方向 Phase 1+2+3：Telegram 渠道（长轮询收消息、会话串行、去重配额、确定性指令；角色路由与聊天内审批；主动推送 notifier 与附件处理，详见 `docs/bot.md`） |
+| `nyra bot telegram <start\|stop\|status\|pair\|allowlist\|allow\|unbind>` | Bot 方向 Phase 1+2+3 与第 5 批：Telegram 渠道（长轮询收消息、会话串行、去重配额、确定性指令；角色路由与聊天内审批；主动推送 notifier 与附件处理；第 5 批：配对码绑定、allowlist、每 chat 独立会话、chat 内审批卡片、Deliver here，详见 `docs/bot.md` 与 `docs/telegram-entry.md`） |
 | `nyra bot discord <start\|stop\|status>` | Bot 方向：Discord 渠道（Gateway 收 MESSAGE_CREATE 事件、REST 发/编辑消息；需 Message Content Intent，详见 `docs/bot.md`） |
 | `nyra bot slack <start\|stop\|status>` | Bot 方向：Slack 渠道（Socket Mode 收 app_mention/message.im 事件、Web API 发/编辑消息；需 app token + bot token，详见 `docs/bot.md`） |
 | `nyra bot whatsapp <start\|stop\|status>` | Bot 方向：WhatsApp 渠道（Cloud API 发消息 + webhook 收消息；需 access token + 号码 id + 公网入口，详见 `docs/bot.md`） |
@@ -179,6 +179,7 @@
 | `nyra voice <status\|speak <文字>\|enable-tts\|disable-tts\|transcribe <音频>\|realtime <list\|use\|status>>` | 语音指挥：看配置与可用性、读一段文字、开关自动回读；只转写不跑任务；实时语音服务商切换（默认 local，详见 `docs/realtime-voice.md`；详见 `docs/voice.md`） |
 | `nyra voice call <start\|answer\|decline\|end\|status\|list\|segment\|confirm\|connect\|note\|notes\|hooks>` | 实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；`--transport webrtc` 走真 WebRTC 1:1 语音，`connect` 主动拨通；转写文字先审后发见 `docs/voice.md`） |
 | `nyra voice livekit <status\|enable\|disable\|token --room <房间> [--identity <身份>]\|call --room <房间> [--peer <名字>] [--yes]>` | LiveKit 一对一语音通话：VAD→STT→LLM→TTS 级联（默认关、BYOK、可换 provider、每通上限默认 $2.00；接通先播“我是 AI 助手 Nyra”；详见 `docs/voice-livekit.md`） |
+| `nyra voice bridge <mint\|list\|revoke>` | 第 5 批：语音桥短期凭证——给手机签发有时效、最小权限、可吊销的语音凭证（手机不存长期密钥；详见 `docs/voice-bridge.md`） |
 | `nyra video <call\|signal\|ice>` | 视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 `docs/video-call.md`） |
 | `nyra export --format docx\|xlsx\|pptx --from <内容 JSON> --out <路径>` | 成品导出：结构化内容写成可编辑的真办公文件，附事实核查（详见 `docs/office.md`） |
 | `nyra media <status\|enable\|disable\|ingest <链接> [--out <路径>]\|setup\|scope …>` | 媒体抓取：公开视频 → 字幕/转写 → 文本（默认关；yt-dlp 二进制须 `nyra media setup` 按官方 release 下载并验签安装；详见 `docs/media-ingest.md`） |
