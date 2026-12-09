@@ -1,10 +1,13 @@
 // src/evalCli.ts — G-P1-30：nyra eval（场景评测台 + 外部基准集 + 仓内探针）。
 //
 //   只读命令（scenarios / scorecard / benchmarks / benchmark / probes /
-//   manifest）+ 两处写盘：import（写 ~/.nyra/eval-benchmarks/）与
-//   manifest --out（写一份 JSON 清单）。不跑评测、不调模型、不花 token；
-//   跑在 scripts/eval.ts（bun run scripts/eval.ts run --scenario /
-//   --benchmark / --probe），与正常 CLI 执行刻意分开。
+//   manifest）+ 三处写盘：import（写 ~/.nyra/eval-benchmarks/）、
+//   manifest --out（写一份 JSON 清单）、replay（写回放报告 --out 与
+//   unknown 账本 ~/.nyra/eval-recorded/unknown-ledger.json）。不跑 live
+//   评测、不调模型、不花 token；跑 live 评测走 scripts/eval.ts
+//   （bun run scripts/eval.ts run --scenario / --benchmark / --probe），
+//   与正常 CLI 执行刻意分开。replay 是离线回放（录制答案 + 记忆评估 +
+//   few-shot 覆盖），同样不调模型、不联网，见 docs/eval-recorded-replay.md。
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { readEvalJson, writeEvalJson } from "./eval/runner.ts";
 import { renderEvalPareto } from "./eval/pareto.ts";
@@ -31,11 +34,22 @@ import {
   loadRepoProbe,
   removeBenchmark,
 } from "./eval/benchmarks.ts";
+import { RECORDED_TASKS } from "./eval/recordedTasks.ts";
+import {
+  loadUnknownLedger,
+  recordEvalReplayEvent,
+  renderRecordedReplayReport,
+  runRecordedReplay,
+  saveUnknownLedger,
+  unknownLedgerPath,
+} from "./eval/recordedReplay.ts";
+import { checkFewshotCoverage, FEWSHOT_DEMOS, renderFewshotCoverageSection } from "./eval/fewshotDemos.ts";
+import { renderMemoryEvalSection, runMemoryEvalInTempHome } from "./eval/memoryEval.ts";
 
 export class EvalCliError extends Error {}
 
 const USAGE =
-  "用法：nyra eval <scenarios|scorecard <报告.json>|benchmarks|import <文件> [--name <名>]|benchmark <名>|remove <名> --yes|probes|probe <名>|manifest <报告.json> [--out <文件>]|scripted [--task <id>]>|pareto <报告.json>|changelog <报告.json> [--changelog <路径>]> [--json]（详见 docs/eval.md）";
+  "用法：nyra eval <scenarios|scorecard <报告.json>|benchmarks|import <文件> [--name <名>]|benchmark <名>|remove <名> --yes|probes|probe <名>|manifest <报告.json> [--out <文件>]|scripted [--task <id>]|replay [--task <id>] [--out <报告.json>] [--no-memory] [--json]|pareto <报告.json>|changelog <报告.json> [--changelog <路径>]> [--json]（详见 docs/eval.md）";
 
 function getFlag(args: string[], name: string): string | null {
   const i = args.indexOf(name);
@@ -51,7 +65,7 @@ function pct(rate: number | null): string {
   return rate === null ? "—" : `${(rate * 100).toFixed(1)}%`;
 }
 
-export function handleEval(args: string[], home: string, workdir: string): number {
+export async function handleEval(args: string[], home: string, workdir: string): Promise<number> {
   const [sub, ...rest] = args;
   const json = hasFlag(args, "--json");
   if (!sub || sub === "--help") {
@@ -268,6 +282,68 @@ export function handleEval(args: string[], home: string, workdir: string): numbe
       );
     }
     return 0;
+  }
+  if (sub === "replay") {
+    // 评估线：录制答案离线回放 + 记忆评估 + few-shot 覆盖。不调模型、
+    // 不联网、不花钱；只写两处：--out 的报告文件与 unknown 账本。
+    const taskId = getFlag(rest, "--task");
+    const out = getFlag(rest, "--out");
+    const skipMemory = hasFlag(rest, "--no-memory");
+    const records = taskId ? RECORDED_TASKS.filter((t) => t.taskId === taskId) : [...RECORDED_TASKS];
+    if (taskId && records.length === 0) throw new EvalCliError(`没有这个录制任务：${taskId}`);
+    const ledgerPath = unknownLedgerPath(home);
+    const ledger = loadUnknownLedger(ledgerPath);
+    const { report, ledger: nextLedger } = runRecordedReplay(records, { ledger });
+    saveUnknownLedger(ledgerPath, nextLedger);
+    const coverage = checkFewshotCoverage(
+      FEWSHOT_DEMOS,
+      records.map((r) => r.taskId),
+    );
+    let memoryEvalText: string | undefined;
+    let memoryEvalJson: unknown = null;
+    if (!skipMemory) {
+      const memoryEval = await runMemoryEvalInTempHome();
+      memoryEvalText = renderMemoryEvalSection(memoryEval);
+      memoryEvalJson = memoryEval;
+      recordEvalReplayEvent(home, "eval_memory_measured", {
+        queries: memoryEval.queries.length,
+        recall_a: memoryEval.summary.pathA.meanRecall.toFixed(2),
+        recall_b: memoryEval.summary.pathB.meanRecall.toFixed(2),
+      });
+    }
+    const fewshotText = renderFewshotCoverageSection(coverage);
+    recordEvalReplayEvent(home, "eval_recorded_replayed", {
+      suite: report.suite,
+      passed: report.summary.passed,
+      failed: report.summary.failed,
+      unknown: report.summary.unknown,
+      contradicted: report.summary.contradicted,
+    });
+    for (const r of report.results) {
+      if (r.tier1 === "contradicted") {
+        const bad = r.tier1Standards.filter((s) => !s.passed).map((s) => s.id).join(",");
+        recordEvalReplayEvent(home, "eval_tier1_contradicted", { task_id: r.taskId, standard: bad });
+      }
+      if (r.escalate) {
+        recordEvalReplayEvent(home, "eval_unknown_escalated", {
+          task_id: r.taskId,
+          consecutive: 3,
+        });
+      }
+    }
+    const text = renderRecordedReplayReport(report, { memoryEvalText, fewshotText });
+    const exitCode = report.summary.failed + report.summary.contradicted > 0 ? 3 : 0;
+    if (out) {
+      const outPath = isAbsolute(out) ? out : join(workdir, out);
+      writeEvalJson(outPath, { ...report, memoryEval: memoryEvalJson, fewshotCoverage: coverage }, workdir);
+      console.log(`回放报告已写 ${outPath}`);
+    }
+    if (json) {
+      console.log(JSON.stringify({ ...report, memoryEval: memoryEvalJson, fewshotCoverage: coverage }, null, 2));
+      return exitCode;
+    }
+    console.log(text);
+    return exitCode;
   }
   throw new EvalCliError(USAGE);
 }
