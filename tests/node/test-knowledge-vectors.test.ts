@@ -6,11 +6,13 @@
 import { test, expect } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import * as path from "node:path";
 import { join } from "node:path";
 import { KnowledgeBase } from "../../src/knowledge.ts";
 import {
   indexKnowledgeVectors,
   isKnowledgeVectorEnabled,
+  kbAtomicTmpPath,
   KnowledgeVectorStore,
   loadKnowledgeVectorsConfig,
   normalizeVector,
@@ -379,4 +381,28 @@ test("KnowledgeVectorsTest.test_cli_search_prints_retrieval_mode", async () => {
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// Windows 回归：原子写 tmp 路径曾用 `path.split("/").pop()` 取文件名，Windows
+// 反斜杠切不开，tmp 文件名里嵌进整串绝对路径（带冒号），`writeFileSync` 报
+// ENOENT——Node CI #931（67428c8）只有 Windows 任务失败、9 项全是本文件。
+// 修复：`kbAtomicTmpPath` 用 `basename`。测试在 Linux 上跑，通过注入
+// `node:path/win32` 断言 Windows 语义。
+test("KnowledgeVectorsTest.test_win32_tmp_stays_in_same_dir_with_clean_name", () => {
+  const winCfg = "C:\\Users\\x\\Temp\\d\\knowledge-vectors.json";
+  const tmp = kbAtomicTmpPath(winCfg, path.win32);
+  expect(path.win32.dirname(tmp)).toBe("C:\\Users\\x\\Temp\\d");
+  const name = path.win32.basename(tmp);
+  expect(name).toMatch(/^\.knowledge-vectors\.json\.\d+\.[0-9a-z]{6}\.tmp$/);
+  expect(name).not.toContain("/");
+  expect(name).not.toContain("\\");
+  expect(name).not.toContain(":");
+});
+
+test("KnowledgeVectorsTest.test_posix_tmp_unchanged", () => {
+  const tmp = kbAtomicTmpPath("/tmp/d/knowledge-vectors.json", path.posix);
+  expect(path.posix.dirname(tmp)).toBe("/tmp/d");
+  const name = path.posix.basename(tmp);
+  expect(name).toMatch(/^\.knowledge-vectors\.json\.\d+\.[0-9a-z]{6}\.tmp$/);
+  expect(name).not.toContain("/");
 });
