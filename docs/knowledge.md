@@ -15,7 +15,7 @@
 |---|---|---|
 | 文本 / Markdown | `nyra kb add <库> --file <文件>` / `--dir <目录>` | `.txt` / `.md`，目录递归收 |
 | PDF | `nyra kb add <库> --file <文件.pdf>` | 最小文本抽取（见下） |
-| 网页 | `nyra kb add <库> --url <网址>` | 抓正文（20 秒超时，只认 text/html） |
+| 网页 | `nyra kb add <库> --url <网址> [--render]` | 抓正文（20 秒超时，只认 text/html；`--render` 走本机 headless 浏览器渲染，见下） |
 | 手动输入 | `nyra kb add <库> --text <文本> [--title <标题>]` | 直接写一段 |
 
 分块是确定性的：按 Markdown 标题切节、段落拼块、超 1500 字在句末处切断，
@@ -38,6 +38,30 @@ CMap 解码（bfchar / bfrange，含数组式 bfrange；中文 PDF 只要带 ToU
 - 抽不出文本（扫描件、加密 PDF）；
 - 无 ToUnicode 且非 ASCII 的十六进制串（那是字形编号，宁可不返回也不
   返回乱码）、/Differences 自定义编码——复杂 PDF 请先转文本再收录。
+
+## 网页抓取与 JS 渲染（第 9 批，缺口 32）
+
+`nyra kb add <库> --url <网址>` 默认静态抓取：取 HTML、抽正文（20 秒超时、
+只认 text/html、超 5MB 不收）。JS 渲染的页面（静态 HTML 里没有正文）加
+`--render`：
+
+- 渲染只走本机 headless Chromium：环境变量 `NYRA_RENDER_CHROME` 指定的
+  浏览器、Playwright 缓存（`~/.cache/ms-playwright`）里的 chromium，或 PATH
+  上的 chromium / chrome。**不调任何外部渲染服务、不走云端浏览器。**
+  本机没有可用浏览器时直接回落静态，不报错。
+- 渲染用 `--dump-dom` + `--virtual-time-budget`（默认 15 秒，`--render-timeout
+  <毫秒>` 可改，须是正整数）等页面 JS 跑完，取渲染后的 DOM 再抽正文。
+- 三种结果记在笔记上（`fetchMode`，只对 `--url` 收录的父块）：`static`
+  （静态抓取）、`rendered`（JS 渲染成功）、`render-fallback`（渲染失败或
+  渲染出空正文，回落静态；原因记在 `fetchNote` 里）。收录完成时命令行会
+  写明是哪个模式，回落时写明原因。**绝不把空内容冒充成已渲染内容。**
+- 尊重 robots.txt：先取站点的 `/robots.txt`（5 秒超时），被禁的直接报错、
+  不收录；取不到（404/断网/超时）按允许处理。只做单页取回，不爬站。
+- 每次抓取记一条 `kb_fetch_done` 事件进证据链（哪个库、哪个模式、收录几条、
+  哪个 host；不记正文、不记完整 URL）。
+
+还没做的：需要登录才能看的页面、滚动加载更多内容（只取首屏渲染结果）、
+需要点按钮交互的页面——这些现在都收不到，`--render` 也不会假装收到了。
 
 ## 检索
 
