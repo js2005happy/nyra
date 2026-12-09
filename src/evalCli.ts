@@ -9,6 +9,9 @@
 //   与正常 CLI 执行刻意分开。replay 是离线回放（录制答案 + 记忆评估 +
 //   few-shot 覆盖），同样不调模型、不联网，见 docs/eval-recorded-replay.md。
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { executeTool, newToolContext, READONLY_TOOLS } from "./tools.ts";
 import { readEvalJson, writeEvalJson } from "./eval/runner.ts";
 import { renderEvalPareto } from "./eval/pareto.ts";
 import {
@@ -45,11 +48,19 @@ import {
 } from "./eval/recordedReplay.ts";
 import { checkFewshotCoverage, FEWSHOT_DEMOS, renderFewshotCoverageSection } from "./eval/fewshotDemos.ts";
 import { renderMemoryEvalSection, runMemoryEvalInTempHome } from "./eval/memoryEval.ts";
+import {
+  appendShadowEntries,
+  clearShadowLedger,
+  listShadowEntries,
+  recordShadowEvent,
+  renderShadowReport,
+  runShadowRun,
+} from "./eval/shadowRun.ts";
 
 export class EvalCliError extends Error {}
 
 const USAGE =
-  "用法：nyra eval <scenarios|scorecard <报告.json>|benchmarks|import <文件> [--name <名>]|benchmark <名>|remove <名> --yes|probes|probe <名>|manifest <报告.json> [--out <文件>]|scripted [--task <id>]|replay [--task <id>] [--out <报告.json>] [--no-memory] [--json]|pareto <报告.json>|changelog <报告.json> [--changelog <路径>]> [--json]（详见 docs/eval.md）";
+  "用法：nyra eval <scenarios|scorecard <报告.json>|benchmarks|import <文件> [--name <名>]|benchmark <名>|remove <名> --yes|probes|probe <名>|manifest <报告.json> [--out <文件>]|scripted [--task <id>]|replay [--task <id>] [--out <报告.json>] [--no-memory] [--json]|shadow <run [--task <id>] [--out <报告.json>] [--json]|list [--task <id>] [--limit <N>] [--json]|clear --yes>|pareto <报告.json>|changelog <报告.json> [--changelog <路径>]> [--json]（详见 docs/eval.md）";
 
 function getFlag(args: string[], name: string): string | null {
   const i = args.indexOf(name);
@@ -343,6 +354,113 @@ export async function handleEval(args: string[], home: string, workdir: string):
       return exitCode;
     }
     console.log(text);
+    return exitCode;
+  }
+  if (sub === "shadow") {
+    // 第 6 批：影子运行账本（nanoMuse N13，默认关）。run 只在显式触发时
+    // 跑：脚本化任务的决策流走一遍，只读步骤在一次性临时目录里真跑，
+    // 有外部效应的步骤只记进 ~/.nyra/shadow-runs.jsonl、不执行；
+    // 不调模型、不联网。list 查账本，clear 清账本（须 --yes）。
+    const action = rest[0] ?? "run";
+    if (action === "list") {
+      const taskId = getFlag(rest, "--task");
+      const limitRaw = getFlag(rest, "--limit");
+      const limit = limitRaw ? parseInt(limitRaw, 10) : 20;
+      const entries = listShadowEntries(home, {
+        ...(taskId ? { taskId } : {}),
+        limit: Number.isFinite(limit) && limit > 0 ? limit : 20,
+      });
+      if (json) {
+        console.log(JSON.stringify(entries, null, 2));
+        return 0;
+      }
+      if (!entries.length) {
+        console.log("影子账本是空的（还没跑过影子运行）");
+        return 0;
+      }
+      for (const e of entries) {
+        const cost = e.estimatedCostUsd === null ? "无法估算" : `$${e.estimatedCostUsd}`;
+        const mark = e.disposition === "shadowed" ? "影子" : "真跑";
+        console.log(`  ${e.at.slice(0, 19).replace("T", " ")} ${e.taskId} 步骤 ${e.step} [${e.tool}] ${mark}——${e.target}（${e.reason}），预估 ${cost}`);
+      }
+      return 0;
+    }
+    if (action === "clear") {
+      if (!hasFlag(rest, "--yes")) {
+        throw new EvalCliError("用法：nyra eval shadow clear --yes（清空影子账本，不可恢复）");
+      }
+      const count = clearShadowLedger(home);
+      recordShadowEvent(home, "shadow_ledger_cleared", { count });
+      console.log(`影子账本已清空（清掉 ${count} 条）`);
+      return 0;
+    }
+    if (action !== "run") {
+      throw new EvalCliError("用法：nyra eval shadow <run [--task <id>] [--out <报告.json>] [--json]|list [--task <id>] [--limit <N>] [--json]|clear --yes>");
+    }
+    const taskId = getFlag(rest, "--task");
+    const out = getFlag(rest, "--out");
+    const tasks = taskId ? SCRIPTED_TASKS.filter((t) => t.id === taskId) : [...SCRIPTED_TASKS];
+    if (taskId && !tasks.length) throw new EvalCliError(`没有这个脚本化任务：${taskId}`);
+    const reports: string[] = [];
+    const jsonReports: unknown[] = [];
+    let anyFailed = false;
+    for (const task of tasks) {
+      const execHome = mkdtempSync(join(tmpdir(), "nyra-shadow-home-"));
+      const execWorkdir = mkdtempSync(join(tmpdir(), "nyra-shadow-work-"));
+      try {
+        // 夹具写进临时 workdir（只认相对路径、不越界，与评测 runner 同款）。
+        for (const [name, content] of Object.entries(task.fixture ?? {})) {
+          if (isAbsolute(name) || name.split("/").includes("..")) {
+            throw new EvalCliError(`夹具路径无效：${name}`);
+          }
+          const p = join(execWorkdir, name);
+          mkdirSync(join(execWorkdir, name.split("/").slice(0, -1).join("/")), { recursive: true });
+          writeFileSync(p, content, { mode: 0o600 });
+        }
+        // 只读步骤的执行上下文：与脚本化评测同款（full + 非交互 +
+        // 临时 home），但放行函数只放只读工具——影子步骤根本到不了这里，
+        // 这是第二道门。
+        const ctx = newToolContext({
+          workdir: execWorkdir,
+          mode: "full",
+          interactive: false,
+          home: execHome,
+          memoryPath: join(execHome, "memory.md"),
+          skillsDir: join(execHome, "skills"),
+          approveFn: async (tool: string) => READONLY_TOOLS.has(tool),
+        });
+        const { report, entries } = await runShadowRun(task, {
+          workdir: execWorkdir,
+          home: execHome,
+          executeReadOnly: (tool, args) => executeTool(tool, args, ctx),
+        });
+        // 账本写进真正的 home（执行用的是临时 home，与回放的 unknown 账本同款分法）。
+        appendShadowEntries(home, entries);
+        recordShadowEvent(home, "shadow_run_finished", {
+          task_id: report.taskId,
+          executed: report.executed,
+          shadowed: report.shadowed,
+          estimated_cost_usd: report.estimatedCostUsd,
+        });
+        reports.push(renderShadowReport(report));
+        jsonReports.push(report);
+        if (report.steps.some((s) => !s.passed)) anyFailed = true;
+      } finally {
+        rmSync(execHome, { recursive: true, force: true });
+        rmSync(execWorkdir, { recursive: true, force: true });
+      }
+    }
+    const exitCode = anyFailed ? 3 : 0;
+    if (out) {
+      const outPath = isAbsolute(out) ? out : join(workdir, out);
+      writeEvalJson(outPath, { reports: jsonReports }, workdir);
+      console.log(`影子运行报告已写 ${outPath}`);
+    }
+    if (json) {
+      console.log(JSON.stringify({ reports: jsonReports }, null, 2));
+      return exitCode;
+    }
+    console.log(reports.join("\n\n"));
     return exitCode;
   }
   throw new EvalCliError(USAGE);

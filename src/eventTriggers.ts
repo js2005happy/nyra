@@ -2,7 +2,9 @@
 //
 // 两条入口进同一条队列：
 //   1. webhook（网关 POST /api/webhooks/:source）：外部服务推事件 → 验签 → 匹配触发器 → 进任务队列；
-//   2. 应用事件源（本批先做 Gmail 新邮件轮询）：连接器拉到新事件 → 同样匹配 → 进队列。
+//   2. 应用事件源：Gmail 新邮件轮询、日历会前提醒轮询（第 6 批）：连接器或
+//      本地文件拉到新事件 → 同样匹配 → 进队列。日历事件只从用户自己的
+//      文件来（手动加或导 .ics），Nyra 没有日历连接器、读不到外部日程。
 //
 // 权限边界（与定时任务同规则，见 src/tasks.ts）：
 //   - 触发器只允许 readonly / auto，`full` 在校验层就拒绝；队列任务本身也拒绝 full；
@@ -25,6 +27,7 @@ import { addTask, TASKS_DIR, nyraHome } from "./tasks.ts";
 import { RunStore } from "./runs.ts";
 import { wrapUntrusted } from "./untrusted.ts";
 import { getCredential } from "./vault.ts";
+import { loadCalendarEvents } from "./calendarEvents.ts";
 
 export class EventTriggerError extends Error {
   constructor(message: string) { super(message); this.name = "EventTriggerError"; }
@@ -39,7 +42,7 @@ export class WebhookError extends Error {
   }
 }
 
-export type EventSource = "webhook" | "gmail" | "device";
+export type EventSource = "webhook" | "gmail" | "device" | "calendar";
 export type WebhookSource = "generic" | "github" | "slack";
 export const WEBHOOK_SOURCES: readonly string[] = ["generic", "github", "slack"];
 
@@ -87,6 +90,8 @@ export interface EventTrigger {
   enabled: boolean;
   /** 建议触发器（G-P1-37 自动化 bundle 自带）：装好但默认关闭，机主看过再开。 */
   suggested?: boolean;
+  /** 会前提醒提前量（分钟）：只对 calendar 来源有效，默认 15。 */
+  lead_minutes?: number;
   workdir?: string | null;
   max_turns: number;
 }
@@ -111,11 +116,22 @@ export function validateEventTrigger(trigger: Record<string, unknown>): EventTri
   if (typeof trigger.name !== "string" || !trigger.name.trim() || trigger.name.trim().length > 100) {
     throw new EventTriggerError("触发器名不能为空且不超过 100 字符");
   }
-  if (trigger.source !== "webhook" && trigger.source !== "gmail" && trigger.source !== "device") {
-    throw new EventTriggerError("触发器来源只允许 webhook、gmail 或 device");
+  if (trigger.source !== "webhook" && trigger.source !== "gmail" && trigger.source !== "device" && trigger.source !== "calendar") {
+    throw new EventTriggerError("触发器来源只允许 webhook、gmail、device 或 calendar");
   }
   if (typeof trigger.event !== "string" || !trigger.event.trim() || trigger.event.trim().length > 100 || !EVENT_RE.test(trigger.event.trim())) {
     throw new EventTriggerError("事件名不能为空且不超过 100 字符（只允许字母、数字、点、下划线、连字符）");
+  }
+  // 日历来源只发出 calendar.meeting_soon：别的事件名永远不会命中，是死触发器，建的时候就拦住。
+  if (trigger.source === "calendar" && trigger.event.trim() !== "calendar.meeting_soon") {
+    throw new EventTriggerError("日历触发器的事件只能是 calendar.meeting_soon（轮询只会发出这一种事件）");
+  }
+  // 会前提醒提前量：只对 calendar 来源有效；1–1440 分钟（1 分钟到 1 天）。
+  const leadMinutes = trigger.lead_minutes as number | undefined;
+  if (leadMinutes !== undefined) {
+    if (typeof leadMinutes !== "number" || !Number.isInteger(leadMinutes) || leadMinutes < 1 || leadMinutes > 1440) {
+      throw new EventTriggerError("--lead-minutes 必须是 1–1440 的整数（分钟）");
+    }
   }
   if (typeof trigger.task !== "string" || !trigger.task.trim() || trigger.task.length > MAX_TASK_CHARS) {
     throw new EventTriggerError("触发任务内容不能为空且不超过 8000 字符");
@@ -156,6 +172,7 @@ export function validateEventTrigger(trigger: Record<string, unknown>): EventTri
     mode: mode as "readonly" | "auto",
     enabled: trigger.enabled !== false,
     ...(trigger.suggested === true ? { suggested: true as const } : {}),
+    ...(trigger.source === "calendar" && leadMinutes !== undefined ? { lead_minutes: leadMinutes } : {}),
     workdir: (trigger.workdir as string | null) ?? null,
     max_turns: maxTurns,
   };
@@ -222,10 +239,11 @@ export function listEventTriggers(home?: string): EventTrigger[] {
 }
 
 /** 供网关 GET /api/event-triggers 消费：不含任务提示词（提示词只在终端看）。 */
-export function listEventTriggersPublic(home?: string): Array<Pick<EventTrigger, "id" | "name" | "source" | "event" | "mode" | "enabled" | "suggested">> {
+export function listEventTriggersPublic(home?: string): Array<Pick<EventTrigger, "id" | "name" | "source" | "event" | "mode" | "enabled" | "suggested" | "lead_minutes">> {
   return listEventTriggers(home).map((t) => ({
     id: t.id, name: t.name, source: t.source, event: t.event, mode: t.mode, enabled: t.enabled,
     ...(t.suggested === true ? { suggested: true as const } : {}),
+    ...(t.lead_minutes !== undefined ? { lead_minutes: t.lead_minutes } : {}),
   }));
 }
 
@@ -632,4 +650,74 @@ export async function pollGmailTriggers(
     seenIds: [...new Set([...state.seenIds, ...messages.map((m) => m.id)])].slice(-GMAIL_SEEN_KEEP),
   });
   return { checked: messages.length, newMail: unseen.length, dispatched, skipped: null };
+}
+
+export interface CalendarPollResult {
+  /** 本轮扫到的日历事件数。 */
+  checked: number;
+  /** 进队列的触发数。 */
+  dispatched: number;
+  /** 没触发的原因（null 表示正常跑完）。 */
+  skipped: string | null;
+}
+
+/**
+ * 会前提醒轮询（第 6 批，nanoMuse N9）：本地文件，不联网、不调模型。
+ * 对每个启用的 calendar 触发器，找“开始时间在（现在，提前量] 内”的事件，
+ * 按 calendar.meeting_soon 派发一次。事件 id 里带 lead 分钟数：
+ * 同一事件 + 同一提前量只派发一次（重复轮询靠投递记录去重）；
+ * 改了提前量会换一个 id、重新提醒一次。已经开始的会议不补提醒
+ * （守护进程每轮都跑，漏掉一轮就错过——文档里写明了这一条）。
+ */
+export async function pollCalendarTriggers(
+  opts: { home: string; now?: number },
+): Promise<CalendarPollResult> {
+  const home = opts.home;
+  const now = opts.now ?? Date.now();
+  const calendarTriggers = loadEventTriggers(eventTriggersPath(home)).triggers
+    .filter((t) => t.enabled !== false && t.source === "calendar");
+  if (!calendarTriggers.length) return { checked: 0, dispatched: 0, skipped: "no-enabled-calendar-trigger" };
+  const events = loadCalendarEvents(home);
+  let dispatched = 0;
+  for (const trigger of calendarTriggers) {
+    const leadMinutes = trigger.lead_minutes ?? 15;
+    const windowEnd = now + leadMinutes * 60_000;
+    for (const ev of events) {
+      const startMs = Date.parse(ev.start);
+      if (Number.isNaN(startMs)) continue;
+      if (startMs <= now || startMs > windowEnd) continue;
+      const minutesLeft = Math.round((startMs - now) / 60_000);
+      const startLabel = new Date(startMs).toLocaleString("zh-CN", {
+        month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+      });
+      const event: IncomingEvent = {
+        source: "calendar",
+        eventType: "calendar.meeting_soon",
+        eventId: `calendar.meeting_soon:${ev.id}:lead${leadMinutes}`,
+        receivedAt: new Date(now).toISOString(),
+        actor: "日历",
+        summary: `${ev.title}（${startLabel}，还有 ${minutesLeft} 分钟）`.slice(0, MAX_SUMMARY_CHARS),
+        payload: {
+          event_id: ev.id,
+          title: ev.title,
+          start: ev.start,
+          end: ev.end,
+          location: ev.location ?? null,
+          lead_minutes: leadMinutes,
+          minutes_left: minutesLeft,
+        },
+        auth: "none",
+      };
+      const result = dispatchEvent(event, { home });
+      dispatched += result.dispatched.length;
+      // 与 Gmail 轮询同款：同名事件的工作流触发器也跑一遍。
+      try {
+        const { fireWorkflowEventTriggers } = await import("./workflowTriggers.ts");
+        await fireWorkflowEventTriggers(home, event);
+      } catch (err: unknown) {
+        process.stderr.write(`工作流事件触发失败：${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+  }
+  return { checked: events.length, dispatched, skipped: null };
 }

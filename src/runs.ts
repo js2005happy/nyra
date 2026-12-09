@@ -29,6 +29,12 @@ eval_recorded_replayed: ["suite", "passed", "failed", "unknown", "contradicted"]
 eval_tier1_contradicted: ["task_id", "standard"],
 eval_memory_measured: ["queries", "recall_a", "recall_b"],
 eval_unknown_escalated: ["task_id", "consecutive"],
+// 第 6 批：影子运行账本——跑完一轮（哪个任务、真跑几步、影子几步、
+// 预估执行成本）与清空账本（清掉几条）。账本本身在
+// ~/.nyra/shadow-runs.jsonl，与正式运行记录分开；CLI 路径没有运行
+// 上下文时走 EvidenceStore（eval 区），与录制回放同款做法。
+shadow_run_finished: ["task_id", "executed", "shadowed", "estimated_cost_usd"],
+shadow_ledger_cleared: ["count"],
 resumed: ["interrupted_tool_calls", "turn"],
 mode_override: ["from", "to"],
 verify_started: ["command"],

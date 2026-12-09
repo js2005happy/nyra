@@ -339,6 +339,7 @@ nyra doctor [--provider 名字] [--deep]  中文自检：运行时、配置文�
 nyra dream <status|enable|disable|set|run|todo|habits>  夜间做梦代谢：每夜提炼记忆候选、剪掉重复与过期、写小结进晨间简报（默认关，详见 docs/dream.md）；todo 是待办（记一条、看、标记办完），habits 是习惯识别与建议卡片（只用运行记录与活动账本，不看屏幕）
 nyra router <status|test>  本地小路由：零 token 意图分类（不调模型），status 看开关与权重，test 干跑一条消息（默认关，详见 docs/local-router.md）
 nyra proactivity <status|set|check|expect|expect-list|expect-arrived|expect-drop|devices>  主动提醒：档位（off/low/default/high，默认 default）+ 静默时段（默认 22:00–08:00）+ 预期回复追踪 + 设备上线触发；静默时段内不打扰，无事只留 [quiet] 一行（详见 docs/proactivity.md）
+nyra calendar <add|list|remove|import|check>  日历事件（会前提醒的输入）：手动加或从 .ics 导入；事件只从这里来，Nyra 读不到 Google/Outlook 日程（详见 docs/calendar.md）
 nyra models [list|show <模型名>|refresh|fallback|rows|handoff|preset|health]   查模型上下文窗口、刷新模型数据、看备用链与本月切换统计、列四条模型行、查限流接力摘要、设降级预设与看故障账本（见 docs/model-catalog.md）
 nyra setup                     首次启动向导
 nyra init [--name 名字] [--role researcher|assistant|shopkeeper|custom] [--work 干什么活] [--persona 风格] [--redline 红线] [--agent default] [--yes] [--force]   对话式入职：三个问题（叫什么、干什么活、什么风格/红线）→ 生成 Soul + 按角色预装技能包 + 配置清单确认后生效，确认后发就绪简报（详见 docs/onboarding.md）
@@ -526,6 +527,7 @@ nyra doctor [--provider name] [--deep]  self-check: runtime, config, home dir, k
 nyra dream <status|enable|disable|set|run|todo|habits>  nightly dream metabolism: extract memory candidates, prune duplicates and stale ones, write a summary into the morning briefing (off by default, see docs/dream.md); todo manages todos (add, list, mark done), habits shows recognized habits and suggestion cards (run records and activity ledger only, no screen observation)
 nyra router <status|test>  local tiny router: zero-token intent classification (no model calls); status shows switch and weights, test dry-runs one message (off by default, see docs/local-router.md)
 nyra proactivity <status|set|check|expect|expect-list|expect-arrived|expect-drop|devices>  proactivity: level (off/low/default/high, default is default) + quiet hours (default 22:00-08:00) + expected-reply tracking + device-online triggers; no disturbance during quiet hours, nothing to report folds into one [quiet] line (see docs/proactivity.md)
+nyra calendar <add|list|remove|import|check>  calendar events (before-meeting trigger input): add manually or import from .ics; events only come from here, Nyra cannot read Google/Outlook calendars (see docs/calendar.md)
 nyra models [list|show <model>|refresh|fallback|rows|handoff|preset|health]   look up model context windows, refresh model data, show fallback chain and this month's switches, list the four model rows, view rate-limit handoff summaries, set the degradation preset and view the health ledger (see docs/model-catalog.md)
 nyra setup                     first-run wizard
 nyra init [--name name] [--role researcher|assistant|shopkeeper|custom] [--work job] [--persona style] [--redline redline] [--agent default] [--yes] [--force]   guided onboarding: three questions (name, job, style/redlines) -> Soul + role skill pack + a reviewable checklist, applied only after you confirm; then a ready briefing (see docs/onboarding.md)
@@ -1533,6 +1535,25 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
             }
           }
         });
+      // 第 6 批：会前提醒轮询（nanoMuse N9）。每轮跑一次：只在存在启用的
+      // calendar 触发器时扫本地日历事件文件（不联网、不调模型）；提醒档位
+      // off 时跳过（会前提醒也是提醒，用户关提醒时不打扰）；静默时段不拦
+      // 会前提醒——会议时间是用户自己定的，到点该说的事就该说。轮询只入队，
+      // 执行靠 `nyra task worker`。失败只记 stderr，不破坏定时任务。
+      pollers.push(async () => {
+          const { loadProactivityConfig } = await import("./proactivity.ts");
+          const cfg = loadProactivityConfig(home);
+          if (cfg.level === "off") return;
+          const { loadEventTriggers: loadTriggers2, eventTriggersPath: triggersPath2, pollCalendarTriggers } = await import("./eventTriggers.ts");
+          const calendarTriggers = loadTriggers2(triggersPath2(home)).triggers
+            .filter((t) => t.enabled !== false && t.source === "calendar");
+          if (!calendarTriggers.length) return;
+          const r = await pollCalendarTriggers({ home });
+          if (r.dispatched) process.stdout.write(`[会前提醒] 触发 ${r.dispatched} 个任务\n`);
+          else if (r.skipped && r.skipped !== "no-enabled-calendar-trigger") {
+            process.stdout.write(`[会前提醒] 轮询跳过：${r.skipped}\n`);
+          }
+        });
       // 缺口 32：变化监测例程 Watch / Watch-with-action（只读巡查：抓页面、
       // 读文件，变了才汇报；带动作的按声明触发，下载须人批）。全局开关未
       // 开时 runDueWatches 内部跳过；失败只记 stderr，不破坏定时任务。
@@ -1585,10 +1606,10 @@ async function handleEvents(argv: string[], workdir: string): Promise<number> {
     if (action === "add") {
       const name = get("--name");
       const source = get("--source") ?? "webhook";
-      const event = get("--event") ?? (source === "gmail" ? "gmail.new_mail" : source === "device" ? "device.online" : undefined);
+      const event = get("--event") ?? (source === "gmail" ? "gmail.new_mail" : source === "device" ? "device.online" : source === "calendar" ? "calendar.meeting_soon" : undefined);
       const task = get("--task");
       if (!name || !event || !task) {
-        process.stderr.write("错误：events add 需要 --name、--event 与 --task（--source 默认 webhook；gmail 来源的 --event 默认 gmail.new_mail；device 来源的 --event 默认 device.online）\n");
+        process.stderr.write("错误：events add 需要 --name、--event 与 --task（--source 默认 webhook；gmail 来源的 --event 默认 gmail.new_mail；device 来源的 --event 默认 device.online；calendar 来源的 --event 默认 calendar.meeting_soon）\n");
         return 2;
       }
       const match: Record<string, string> = {};
@@ -1597,9 +1618,13 @@ async function handleEvents(argv: string[], workdir: string): Promise<number> {
       if (get("--match-text")) match.text_contains = get("--match-text")!;
       const mode = get("--mode") ?? "auto";
       const maxTurns = get("--max-turns") ? parseInt(get("--max-turns")!, 10) : 20;
+      // 第 6 批：会前提醒提前量（只对 calendar 来源有效，默认 15 分钟）。
+      const leadMinutesRaw = get("--lead-minutes");
+      const leadMinutes = leadMinutesRaw ? parseInt(leadMinutesRaw, 10) : undefined;
       const added = addEventTrigger(data, {
           name, source, event, task,
           ...(Object.keys(match).length ? { match } : {}),
+          ...(leadMinutes !== undefined ? { lead_minutes: leadMinutes } : {}),
           mode, enabled: !argv.includes("--disable"),
           workdir: get("--workdir") ?? workdir, max_turns: maxTurns,
         });
@@ -7887,6 +7912,10 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "proactivity") {
     const { handleProactivity } = await import("./proactivityCli.ts");
     return handleProactivity(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "calendar") {
+    const { handleCalendar } = await import("./calendarCli.ts");
+    return handleCalendar(args.subArgs ?? [], home);
   }
   if (args.subcommand === "router") {
     const { handleRouter } = await import("./localRouterCli.ts");
