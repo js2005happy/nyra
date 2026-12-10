@@ -121,6 +121,23 @@
         <div class="acts"><button class="btn hidden" id="lanAgain">直接连上次的</button><button class="btn q" id="lanBtn">配对新电脑</button></div>
       </div>
     </div>
+    <div class="home" id="phoneCard">
+      <div class="hd"><svg class="i" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg><span class="t"><b>手机操作</b><small>电脑发来的操作在这台手机上执行</small></span></div>
+      <div class="bd">
+        <div class="last" id="phoneStatus">无障碍服务：未知</div>
+        <div class="last" id="phoneRelay">中继：没连上</div>
+        <div style="display:flex;gap:8px;margin-top:4px">
+          <div style="flex:1"><label class="lbl" for="phoneNameInput">本机名字</label><input class="inp" id="phoneNameInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="手机"></div>
+          <div style="flex:1"><label class="lbl" for="computerNameInput">电脑名字</label><input class="inp" id="computerNameInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="电脑"></div>
+        </div>
+        <div style="margin-top:12px"><label class="lbl" for="phonePairCode">操作配对码<em>电脑上跑 nyra phone pair</em></label><input class="inp" id="phonePairCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位数字"></div>
+        <div class="err" id="phonePairMsg"></div>
+        <div class="acts" style="margin-top:10px"><button class="btn" id="phonePairBtn">确认配对码</button><button class="btn q" id="phoneToggle">连接操作通道</button></div>
+        <div class="acts" style="margin-top:8px"><button class="btn q" id="phoneSelfcheckBtn">跑一次自检</button></div>
+        <div class="note" id="phoneSelfcheckMsg"></div>
+        <div class="note">支付、登录、验证码一律你自己做，电脑不会替你点。关掉“连接操作通道”就断开，电脑再发什么也收不到。</div>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -250,5 +267,13 @@
   sync();
 })();
 </script>
+<script>
+{{PHONE_HUB_CLIENT}}
+</script>
+<div class="warn hidden" id="handoverBanner" style="position:fixed;left:12px;right:12px;bottom:calc(12px + var(--safe-b));z-index:20;margin:0">
+  <svg class="i" viewBox="0 0 24 24" style="width:16px;height:16px;margin-top:1px"><path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>
+  <span style="flex:1" id="handoverDetail"></span>
+  <button class="btn pri" id="handoverDoneBtn" style="width:auto;height:44px;padding:0 16px">我做完了</button>
+</div>
 </body>
 </html>
