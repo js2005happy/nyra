@@ -33,6 +33,7 @@ import {
   type PhoneBridge,
 } from "./phoneScreen.ts";
 import { HubPhoneBridge, ownHubDevice, resolvePhoneTargetName, runPhoneAction, waitForPhonePair } from "./phoneHub.ts";
+import { askApproval } from "./approvalUi.ts";
 import { readHubRelayConfig } from "./hubTransport.ts";
 import { checkPhoneKeepalive, confirmKeepaliveItem, formatKeepaliveCheck, VIVO_KEEPALIVE_ITEMS } from "./phoneKeepalive.ts";
 import { formatSelfcheckResult, runPhoneSelfcheck } from "./phoneSelfcheck.ts";
@@ -199,7 +200,16 @@ export async function handlePhone(argv: string[], home: string): Promise<number>
     }
     const bridge = new HubPhoneBridge(home, { targetName: flagValue(argv, "--phone") ?? undefined });
     try {
-      const res = await runPhoneAction(home, validated.intent, { bridge, text: text ?? undefined });
+      // 敏感动作先问用户：复用终端审批选择器（TTY 菜单 / 行输入回退，
+      // EOF 与出错都按拒绝；只认“是”，不认“始终允许”）。
+      const res = await runPhoneAction(home, validated.intent, {
+        bridge,
+        text: text ?? undefined,
+        approvePhoneAction: async (req) => {
+          const choice = await askApproval(`手机操作审批：${req.summary}，批吗？`);
+          return choice === "yes";
+        },
+      });
       if (res.kind === "done") {
         process.stdout.write(`已执行：${res.summary}\n`);
         return 0;

@@ -134,8 +134,10 @@ export interface TapCheckResult {
  * - 只有坐标、没有元素 → 不行，先问（无元素支撑的点按不执行）。
  * - 元素存在，但坐标落在元素框外 → 不行，先问（坐标与元素对不上）。
  * - 目标文字命中敏感词（支付/转账/提交订单…）→ 不行，一律先问。
+ *   先问过的例外：调用方已走过审批绑定（问过用户、绑定还在、屏幕没变）
+ *   时传 `sensitiveApproved: true`，敏感词这一条放行，其余两条照验。
  */
-export function checkTapTarget(snapshot: PhoneScreenSnapshot, target: TapTarget): TapCheckResult {
+export function checkTapTarget(snapshot: PhoneScreenSnapshot, target: TapTarget, opts?: { sensitiveApproved?: boolean }): TapCheckResult {
   const el = target.elementId
     ? snapshot.elements.find((e) => e.id === target.elementId)
     : null;
@@ -153,7 +155,7 @@ export function checkTapTarget(snapshot: PhoneScreenSnapshot, target: TapTarget)
     }
   }
   const sensitive = containsSensitiveWord(el.text);
-  if (sensitive) {
+  if (sensitive && !opts?.sensitiveApproved) {
     return { ok: false, reason: `目标文字含敏感词“${sensitive}”，一律先问` };
   }
   return { ok: true, reason: "" };

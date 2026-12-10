@@ -41,16 +41,22 @@ import {
   PhoneGuardError,
 } from "./phoneGuard.ts";
 import {
+  bindApproval,
   checkHandoverTimeout,
+  controlsFromSnapshot,
   createHandoverSession,
   markHandoverDone,
   readHandoverDoneSignal,
   typeActionNeedsHandover,
+  verifyApprovalBinding,
   waitForHandoverDone,
   writeHandoverDoneSignal,
+  type ApprovalBinding,
+  type BoundControl,
   type HandoverSession,
 } from "./approval.ts";
 import { checkTapTarget } from "./hands.ts";
+import { containsSensitiveWord } from "./sentinel.ts";
 import { recordStandaloneEvent, type RunStore } from "./runs.ts";
 import type { PhoneBridge, PhoneBridgeStatus } from "./phoneScreen.ts";
 
@@ -282,6 +288,78 @@ export class HubPhoneBridge implements PhoneBridge, PhoneActionBridge, PhoneRequ
 export const phoneAppLock = new PhoneAppLock();
 const seenPhoneActionIds = new Set<string>();
 
+/** 审批回调要看到的东西：工具、App、动作、人话摘要、审批时所见的控件。 */
+export interface PhoneApprovalRequest {
+  tool: string;
+  app: string;
+  action: string;
+  summary: string;
+  controls: BoundControl[];
+}
+
+/** 可插拔的审批回调：问用户批不批，批 true、不批 false；抛错按不批处理。 */
+export type PhoneApprovalCallback = (req: PhoneApprovalRequest) => Promise<boolean> | boolean;
+
+/** 审批绑定的 tool 名（绑定表 key 与 approval_bound 事件都用它）。 */
+export const PHONE_ACTION_TOOL = "phone_action";
+
+/** 进程内审批绑定表：key 为 `phone_action::<App>::<动作>`，随进程消失。 */
+const phoneApprovalBindings = new Map<string, ApprovalBinding>();
+
+function approvalBindingKey(tool: string, app: string, action: string): string {
+  return `${tool}::${app}::${action}`;
+}
+
+/**
+ * 敏感动作的审批门（第 13 批）：目标文字含敏感词时，tap / type 在动手前
+ * 先过这一关——有绑定且屏幕没变直接放行；复核失败记
+ * approval_recheck_failed、删旧绑定、重新问；没绑定就调审批回调问用户，
+ * 批了建绑定、记 approval_bound；没接回调、回调拒绝、回调抛错，一律
+ * 拒绝，不自动放行。绑定只记 id/工具/App，不记正文与快照全文。
+ */
+async function ensurePhoneActionApproval(
+  home: string,
+  snapshot: PhoneScreenSnapshot,
+  req: {
+    app: string;
+    action: string;
+    summary: string;
+    approve?: PhoneApprovalCallback;
+    bindings: Map<string, ApprovalBinding>;
+    emit: (type: string, fields: Record<string, unknown>) => void;
+  },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const controls = controlsFromSnapshot(snapshot);
+  const key = approvalBindingKey(PHONE_ACTION_TOOL, req.app, req.action);
+  const existing = req.bindings.get(key);
+  if (existing) {
+    const check = verifyApprovalBinding(existing, { app: req.app, controls });
+    if (check.ok) return { ok: true };
+    req.bindings.delete(key);
+    req.emit("approval_recheck_failed", { approval_id: existing.approvalId, reason: check.reason });
+  }
+  if (!req.approve) {
+    return { ok: false, reason: "目标文字含敏感词，须先问用户：没接审批回调，拒绝执行（不自动放行）" };
+  }
+  let approved: boolean;
+  try {
+    approved = await req.approve({
+      tool: PHONE_ACTION_TOOL, app: req.app, action: req.action,
+      summary: req.summary, controls,
+    });
+  } catch {
+    return { ok: false, reason: "审批回调出错，拒绝执行（不自动放行）" };
+  }
+  if (!approved) return { ok: false, reason: "用户拒绝了这次敏感动作" };
+  const binding = bindApproval({
+    tool: PHONE_ACTION_TOOL, app: req.app, action: req.action,
+    controls, summary: req.summary,
+  });
+  req.bindings.set(key, binding);
+  req.emit("approval_bound", { approval_id: binding.approvalId, tool: PHONE_ACTION_TOOL, app: req.app });
+  return { ok: true };
+}
+
 export type RunPhoneActionResult =
   | { kind: "done"; summary: string }
   | { kind: "refused"; reason: string }
@@ -297,11 +375,16 @@ export interface RunPhoneActionOpts {
   sessionId?: string;
   lock?: PhoneAppLock;
   seenIds?: Set<string>;
+  /** 敏感动作的审批回调（没接时敏感动作一律拒绝，不自动放行）。 */
+  approvePhoneAction?: PhoneApprovalCallback;
+  /** 进程内审批绑定表（测试注入；不传用模块级表）。 */
+  approvalBindings?: Map<string, ApprovalBinding>;
 }
 
 /**
  * 手机操作循环（M2 核心侧）：校验意向 → 守卫（停机/禁碰/禁按/限流）→
- * 同 App 串行锁 → 幂等（同一 action_id 只执行一次）→ 发给手机 → 记
+ * 同 App 串行锁 → 幂等（同一 action_id 只执行一次）→ 敏感动作审批绑定
+ * （第 13 批：目标文字含敏感词先问用户，批了才动手）→ 发给手机 → 记
  * 账本 + 事件。type 动作先读一次屏：目标是密码框就直接变交接，不发。
  */
 export async function runPhoneAction(
@@ -311,6 +394,7 @@ export async function runPhoneAction(
 ): Promise<RunPhoneActionResult> {
   const lock = opts.lock ?? phoneAppLock;
   const seenIds = opts.seenIds ?? seenPhoneActionIds;
+  const approvalBindings = opts.approvalBindings ?? phoneApprovalBindings;
   const emit = (type: string, fields: Record<string, unknown>): void => {
     if (opts.runStore && opts.runId) {
       try { opts.runStore.appendEvent(opts.runId, type, fields); } catch { /* ignore */ }
@@ -362,10 +446,27 @@ export async function runPhoneAction(
         try { await opts.bridge.notifyHandover?.(handover); } catch { /* 通知不到手机不破坏本次交接 */ }
         return { kind: "handover", handover };
       }
+      // type 的目标文字含敏感词也先问（第 13 批）：批了才输，没批不输。
+      // 摘要只写要输的字数与目标文字，不写要输的原文。
+      const elementId = clean.target.element_id;
+      const typeEl = snapshot.elements.find((e) => e.id === elementId);
+      const typeWord = typeEl ? containsSensitiveWord(typeEl.text) : null;
+      if (typeWord && typeEl) {
+        const gate = await ensurePhoneActionApproval(home, snapshot, {
+          app: clean.app, action: "type",
+          summary: `在 ${clean.app} 里往“${typeEl.text.slice(0, 20)}”输入 ${clean.textLength ?? 0} 字（含敏感词“${typeWord}”）`,
+          approve: opts.approvePhoneAction, bindings: approvalBindings, emit,
+        });
+        if (!gate.ok) {
+          recordPhoneActivity(home, { time: new Date().toISOString(), action: "action.type", app: clean.app, result: "refused", reason: gate.reason, session_id: opts.sessionId });
+          return { kind: "refused", reason: gate.reason };
+        }
+      }
     }
     // tap 先读屏验目标：点按必须有设备上报的元素撑着（Hands 坐标信任）。
-    // 只有坐标、找不到对应控件，或目标文字含敏感词，一律先问、不瞎点；
-    // 验不过记 hands_tap_refused（第 8 批留下的事件，第 12 批接上）。
+    // 目标文字含敏感词先过审批绑定（第 13 批）：批过且屏幕没变直接放行，
+    // 没批过（没问到、用户拒绝、没接回调、复核失败）就落回验目标拒绝、
+    // 记 hands_tap_refused，不瞎点。
     if (clean.kind === "tap" && clean.target) {
       const snapshot = await opts.bridge.readScreen();
       if (snapshot.app.package !== clean.app) {
@@ -376,7 +477,24 @@ export async function runPhoneAction(
       const target = "element_id" in clean.target
         ? { elementId: clean.target.element_id }
         : { x: clean.target.x, y: clean.target.y };
-      const check = checkTapTarget(snapshot, target);
+      // 敏感词目标先问（第 13 批）：问过、绑定还在、屏幕没变才放行；
+      // 没批过 / 没接回调 / 回调出错都落回下面的验目标拒绝（目标文字
+      // 含敏感词，验不过、记 hands_tap_refused；第 12 批的口径不变）。
+      let sensitiveApproved = false;
+      const tapElementId = "element_id" in clean.target ? clean.target.element_id : undefined;
+      const tapEl = tapElementId
+        ? snapshot.elements.find((e) => e.id === tapElementId)
+        : undefined;
+      const tapWord = tapEl ? containsSensitiveWord(tapEl.text) : null;
+      if (tapWord && tapEl) {
+        const gate = await ensurePhoneActionApproval(home, snapshot, {
+          app: clean.app, action: "tap",
+          summary: `在 ${clean.app} 里点按“${tapEl.text.slice(0, 20)}”（含敏感词“${tapWord}”）`,
+          approve: opts.approvePhoneAction, bindings: approvalBindings, emit,
+        });
+        if (gate.ok) sensitiveApproved = true;
+      }
+      const check = checkTapTarget(snapshot, target, { sensitiveApproved });
       if (!check.ok) {
         recordPhoneActivity(home, { time: new Date().toISOString(), action: "action.tap", app: clean.app, result: "refused", reason: check.reason, session_id: opts.sessionId });
         emit("hands_tap_refused", { reason: check.reason, app: clean.app });
