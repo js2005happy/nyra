@@ -244,34 +244,34 @@ test("H14 第 3 批 24 个新事件已注册进 EVENT_FIELDS：appendEvent 不�
   }
 });
 
-test("H13 nyra hub CLI：注册、派任务、Remote control 开关、批审批、错用法返回 2", () => {
+test("H13 nyra hub CLI：注册、派任务、Remote control 开关、批审批、错用法返回 2", async () => {
   const home = tmpHome("hub-h13-");
-  expect(handleHub([], home)).toBe(0);
-  expect(handleHub(["status"], home)).toBe(0);
-  expect(handleHub(["devices"], home)).toBe(0);
-  expect(handleHub(["register", "家里电脑", "computer"], home)).toBe(0);
-  expect(handleHub(["register"], home)).toBe(2);
-  expect(handleHub(["register", "x", "bogus-kind"], home)).toBe(2);
-  // 派任务：记进本地账本（传输层未接通，明说还没发过去）。
-  expect(handleHub(["task", "@家里电脑", "帮我看看"], home)).toBe(0);
-  expect(handleHub(["task", "@不存在的设备", "帮我看看"], home)).toBe(2);
-  expect(handleHub(["task", "@家里电脑"], home)).toBe(2);
+  expect(await handleHub([], home)).toBe(0);
+  expect(await handleHub(["status"], home)).toBe(0);
+  expect(await handleHub(["devices"], home)).toBe(0);
+  expect(await handleHub(["register", "家里电脑", "computer"], home)).toBe(0);
+  expect(await handleHub(["register"], home)).toBe(2);
+  expect(await handleHub(["register", "x", "bogus-kind"], home)).toBe(2);
+  // 派任务：记进本地账本（没配中继，明说还没发过去）。
+  expect(await handleHub(["task", "@家里电脑", "帮我看看"], home)).toBe(0);
+  expect(await handleHub(["task", "@不存在的设备", "帮我看看"], home)).toBe(2);
+  expect(await handleHub(["task", "@家里电脑"], home)).toBe(2);
   // Remote control 关了：不接任务。
-  expect(handleHub(["remote", "家里电脑", "off"], home)).toBe(0);
-  expect(handleHub(["task", "@家里电脑", "再帮我看看"], home)).toBe(2);
-  expect(handleHub(["remote", "家里电脑", "on"], home)).toBe(0);
-  expect(handleHub(["remote", "不存在的设备", "on"], home)).toBe(2);
-  expect(handleHub(["remote", "家里电脑"], home)).toBe(2);
+  expect(await handleHub(["remote", "家里电脑", "off"], home)).toBe(0);
+  expect(await handleHub(["task", "@家里电脑", "再帮我看看"], home)).toBe(2);
+  expect(await handleHub(["remote", "家里电脑", "on"], home)).toBe(0);
+  expect(await handleHub(["remote", "不存在的设备", "on"], home)).toBe(2);
+  expect(await handleHub(["remote", "家里电脑"], home)).toBe(2);
   // 批审批：不存在的 id 返回 2。
-  expect(handleHub(["approve", "不存在的 id", "allow"], home)).toBe(2);
-  expect(handleHub(["approve", "x"], home)).toBe(2);
-  expect(handleHub(["card", "不存在的 id", "allow"], home)).toBe(2);
-  expect(handleHub(["bogus"], home)).toBe(2);
+  expect(await handleHub(["approve", "不存在的 id", "allow"], home)).toBe(2);
+  expect(await handleHub(["approve", "x"], home)).toBe(2);
+  expect(await handleHub(["card", "不存在的 id", "allow"], home)).toBe(2);
+  expect(await handleHub(["bogus"], home)).toBe(2);
   // 真批一张：先建一张审批，再批掉。
   const a = requestHubApproval(home, {
     taskId: "task-1", conversationId: "conv-1", originDevice: "device-phone",
     tool: "http_post", summary: "发个请求",
   });
-  expect(handleHub(["approve", a.approvalId, "allow"], home)).toBe(0);
-  expect(handleHub(["approve", a.approvalId, "allow"], home)).toBe(2);
+  expect(await handleHub(["approve", a.approvalId, "allow"], home)).toBe(0);
+  expect(await handleHub(["approve", a.approvalId, "allow"], home)).toBe(2);
 });
