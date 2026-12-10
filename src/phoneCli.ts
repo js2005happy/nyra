@@ -1,16 +1,21 @@
-// src/phoneCli.ts — `nyra phone` 子命令：手机操作（Mika 想法批第 1 批，地基）。
+// src/phoneCli.ts — `nyra phone` 子命令：手机操作（Mika 想法批第 1 批，地基；第 11 批接线）。
 //
 //   nyra phone               当前状态
 //   nyra phone status        当前状态
-//   nyra phone screen        读一次当前屏（M1 只读；未接通时报清原因）
+//   nyra phone screen        读一次当前屏（中继已配 + 手机已注册时走 hub 桥，否则报未连接）
+//   nyra phone pair          出 6 位配对码，等手机在 App 里填码确认（5 分钟）
+//   nyra phone action ...    对手机做一个动作（须 --confirm 才真执行；不加只演练）
+//   nyra phone keepalive     vivo 保活四项核对（服务活没活看心跳，其余三项用户自认）
+//   nyra phone selfcheck     兼容性自检（只动自己的测试页 + 系统设置）
 //   nyra phone stop [原因]   一键全停
 //   nyra phone stop clear    解除停机
 //   nyra phone setup         打印用户侧配对清单
 //
-// 本批 CLI 用的桥永远报“未连接”：手机端操作通道（无障碍服务 + 内置助手）
-// 还没有，真机联调是下一批。假桥只在测试里用，CLI 绝不拿假桥当真屏。
+// screen / action 走 HubPhoneBridge（第 10 批中继 + 第 11 批手机端）；
+// 中继没配或手机没注册时，screen 仍报“未连接”，不编造屏幕。假桥只在
+// 测试里用，CLI 绝不拿假桥当真屏。
 import { join } from "node:path";
-import { readPhoneState, PHONE_PAIR_STATES, type PhonePairState } from "./phone.ts";
+import { issuePhonePairCode, readPhoneState, PHONE_PAIR_STATES, validateActionIntent, type PhonePairState } from "./phone.ts";
 import {
   clearPhoneStop,
   isPhoneStopped,
@@ -25,7 +30,12 @@ import {
   NotConnectedPhoneBridge,
   readPhoneScreen,
   PhoneNotConnectedError,
+  type PhoneBridge,
 } from "./phoneScreen.ts";
+import { HubPhoneBridge, ownHubDevice, resolvePhoneTargetName, runPhoneAction, waitForPhonePair } from "./phoneHub.ts";
+import { readHubRelayConfig } from "./hubTransport.ts";
+import { checkPhoneKeepalive, confirmKeepaliveItem, formatKeepaliveCheck, VIVO_KEEPALIVE_ITEMS } from "./phoneKeepalive.ts";
+import { formatSelfcheckResult, runPhoneSelfcheck } from "./phoneSelfcheck.ts";
 import { RunStore } from "./runs.ts";
 
 const PAIR_STATE_LABEL: Record<PhonePairState, string> = {
@@ -36,6 +46,11 @@ const PAIR_STATE_LABEL: Record<PhonePairState, string> = {
   "accessibility-on": "无障碍已开",
   "ready": "就绪",
 };
+
+function flagValue(argv: string[], name: string): string | null {
+  const i = argv.indexOf(name);
+  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+}
 
 const SETUP_CHECKLIST: string[] = [
   "1. 真机装 Nyra 手机端 0.5.15 并跑通局域网连接（APK 从没在真机上装过；先装上、连上家里电脑，同 Wi-Fi + 8765 + 6 位配对码，走不通就先停下来修这个）——须在手机上做",
@@ -57,8 +72,11 @@ export async function handlePhone(argv: string[], home: string): Promise<number>
     const stopped = isPhoneStopped(home);
     const stop = readPhoneStop(home);
     const guard = readPhoneGuardConfig(home);
+    const relay = readHubRelayConfig(home);
+    const phoneTarget = relay ? resolvePhoneTargetName(home) : null;
     const lines = [
       `手机操作：${state ? `${PAIR_STATE_LABEL[state.pairState]}${state.deviceModel ? `（${state.deviceModel}）` : ""}` : "未设置（操作通道还没配对，见 nyra phone setup）"}`,
+      `操作通道：${relay ? `中继已配（${relay.url}，目标手机 ${phoneTarget ?? "未定：账本里没有唯一一台手机，先 nyra hub register <手机名> phone 注册"}）` : "中继未配（nyra phone screen 还报未连接；先 nyra hub connect 连上中继）"}`,
       `总开关：${stopped ? `已停止${stop?.reason ? `（${stop.reason}）` : ""}，解除：nyra phone stop clear` : "正常"}`,
       `守卫：禁碰 App ${guard.blocked_apps.length} 项、禁碰页 ${guard.blocked_titles.length} 项、禁做动作 ${guard.blocked_actions.length} 项、限流 ${guard.max_actions_per_minute} 次/分钟`,
     ];
@@ -75,7 +93,10 @@ export async function handlePhone(argv: string[], home: string): Promise<number>
     return 0;
   }
   if (sub === "screen") {
-    const bridge = new NotConnectedPhoneBridge();
+    // 中继已配就走 hub 桥读真屏；没配就报未连接，不编造屏幕。
+    const bridge: PhoneBridge = readHubRelayConfig(home)
+      ? new HubPhoneBridge(home, { targetName: flagValue(argv, "--phone") ?? undefined })
+      : new NotConnectedPhoneBridge();
     try {
       const res = await readPhoneScreen({ home, bridge });
       if (res.kind === "handover") {
@@ -94,7 +115,130 @@ export async function handlePhone(argv: string[], home: string): Promise<number>
         process.stderr.write(`${err.message}\n`);
         return 2;
       }
-      throw err;
+      // hub 桥的错（中继连不上、手机不回）：打印人话，不抛堆栈。
+      process.stderr.write(`读屏失败：${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+  }
+  if (sub === "pair") {
+    const cfg = readHubRelayConfig(home);
+    if (!cfg) {
+      process.stderr.write("中继未配：先跑 nyra hub connect <ws://主机:端口> --as <设备名> 连一次（配对码要走中继发给手机）。\n");
+      return 2;
+    }
+    const device = ownHubDevice(home);
+    if (!device) {
+      process.stderr.write(`电脑设备“${cfg.deviceName}”在本地账本里找不到（先 nyra hub register 注册）。\n`);
+      return 2;
+    }
+    const code = issuePhonePairCode(home);
+    process.stdout.write(`配对码：${code}（5 分钟内有效，一次用完；码本身不存盘，只存 hash）\n在手机 Nyra App 里打开“手机操作”，填这 6 位码确认。手机上目标设备名须填“${device.name}”。\n等手机确认中（最长 5 分钟，可按 Ctrl+C 取消）…\n`);
+    try {
+      const res = await waitForPhonePair(home, { url: cfg.url, device });
+      if (res.outcome === "paired") {
+        process.stdout.write(`已配对：${res.device ?? "手机"}${res.model ? `（${res.model}）` : ""}。下一步：在手机上开 Nyra 无障碍服务（配对后服务自己开，或按 nyra phone setup 清单第 6 项手动开）；再跑 nyra phone selfcheck 验一遍。\n`);
+        return 0;
+      }
+      process.stderr.write("5 分钟内没收到手机确认，码已过期。重跑 nyra phone pair 出新码。\n");
+      return 2;
+    } catch (err: unknown) {
+      process.stderr.write(`等手机确认时断了：${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+  }
+  if (sub === "action") {
+    const kind = argv[1];
+    if (!kind || !["tap", "swipe", "type", "key", "open-app", "screenshot"].includes(kind)) {
+      process.stderr.write("用法：nyra phone action <tap|swipe|type|key|open-app|screenshot> --app <包名> [--element <元素id>|--x <n> --y <n>] [--text <文字>] [--key <back|home|recent|volume-up|volume-down>] [--direction <up|down|left|right>] [--phone <名字>] [--confirm]\n");
+      return 2;
+    }
+    const app = flagValue(argv, "--app");
+    if (!app) {
+      process.stderr.write("缺 --app <包名>：动作必须指明目标 App。\n");
+      return 2;
+    }
+    const text = flagValue(argv, "--text");
+    if (kind !== "type" && text !== null) {
+      process.stderr.write("只有 type 动作能带 --text。\n");
+      return 2;
+    }
+    if (kind === "type" && text === null) {
+      process.stderr.write("type 动作须带 --text <文字>（别在这输密码：密码框会自动变交接）。\n");
+      return 2;
+    }
+    const elementId = flagValue(argv, "--element");
+    const xRaw = flagValue(argv, "--x");
+    const yRaw = flagValue(argv, "--y");
+    const target = elementId !== null
+      ? { element_id: elementId }
+      : xRaw !== null && yRaw !== null
+        ? { x: Number(xRaw), y: Number(yRaw) }
+        : undefined;
+    if (kind === "tap" && !target) {
+      process.stderr.write("tap 须给 --element <元素id> 或 --x <n> --y <n>（坐标必须来自快照，不凭空猜）。\n");
+      return 2;
+    }
+    const intent = {
+      action_id: `cli-${Date.now().toString(36)}`,
+      kind: kind as "tap" | "swipe" | "type" | "key" | "open-app" | "screenshot",
+      app,
+      ...(target ? { target } : {}),
+      ...(kind === "type" ? { textLength: [...(text ?? "")].length } : {}),
+      ...(kind === "key" ? { key: flagValue(argv, "--key") ?? "" } : {}),
+      ...(kind === "swipe" ? { direction: flagValue(argv, "--direction") ?? "" } : {}),
+    };
+    const validated = validateActionIntent(intent);
+    if (!validated.ok) {
+      process.stderr.write(`动作意向不合法：${validated.errors.join("；")}\n`);
+      return 2;
+    }
+    const confirm = argv.includes("--confirm");
+    if (!confirm) {
+      process.stdout.write(`只演练，不执行：${kind} → ${app}${elementId ? `（元素 ${elementId}）` : ""}${kind === "type" ? `（输 ${intent.textLength} 字）` : ""}。确认执行加 --confirm。\n`);
+      return 0;
+    }
+    const bridge = new HubPhoneBridge(home, { targetName: flagValue(argv, "--phone") ?? undefined });
+    try {
+      const res = await runPhoneAction(home, validated.intent, { bridge, text: text ?? undefined });
+      if (res.kind === "done") {
+        process.stdout.write(`已执行：${res.summary}\n`);
+        return 0;
+      }
+      if (res.kind === "handover") {
+        process.stdout.write(`须用户接手：${res.handover.detail}\n复核点：${res.handover.resumeCheckpoint}\n`);
+        return 0;
+      }
+      process.stderr.write(`${res.kind === "refused" ? "拒绝执行" : "执行失败"}：${res.reason}\n`);
+      return res.kind === "refused" ? 2 : 1;
+    } catch (err: unknown) {
+      process.stderr.write(`执行失败：${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+  }
+  if (sub === "keepalive") {
+    if (argv[1] === "confirm") {
+      const itemId = argv[2] ?? "";
+      if (!VIVO_KEEPALIVE_ITEMS.some((i) => i.id === itemId)) {
+        process.stderr.write(`未知的保活项：${itemId}（四项：${VIVO_KEEPALIVE_ITEMS.map((i) => i.id).join("、")}）\n`);
+        return 2;
+      }
+      const ok = confirmKeepaliveItem(home, itemId);
+      process.stdout.write(ok ? `已认领：${itemId}（你亲手确认已设置）。\n` : "认领失败：配对状态文件还没建（先跑 nyra phone pair）。\n");
+      return ok ? 0 : 2;
+    }
+    const result = checkPhoneKeepalive(home);
+    process.stdout.write(formatKeepaliveCheck(result) + "\n");
+    return 0;
+  }
+  if (sub === "selfcheck") {
+    const bridge = new HubPhoneBridge(home, { targetName: flagValue(argv, "--phone") ?? undefined });
+    try {
+      const result = await runPhoneSelfcheck(home, bridge);
+      process.stdout.write(formatSelfcheckResult(result) + "\n");
+      return result.passed === result.total ? 0 : 1;
+    } catch (err: unknown) {
+      process.stderr.write(`自检失败：${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
     }
   }
   if (sub === "stop") {
@@ -116,7 +260,7 @@ export async function handlePhone(argv: string[], home: string): Promise<number>
     process.stdout.write("配对状态分六档：" + PHONE_PAIR_STATES.map((s) => PAIR_STATE_LABEL[s]).join(" → ") + "\n");
     return 0;
   }
-  process.stderr.write("用法：nyra phone <status|screen|stop [原因]|stop clear|setup>\n");
+  process.stderr.write("用法：nyra phone <status|screen [--phone <名字>]|pair|action <种类> --app <包名> [--confirm]|keepalive [confirm <项>]|selfcheck|stop [原因]|stop clear|setup>\n");
   return 2;
 }
 

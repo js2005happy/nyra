@@ -182,7 +182,7 @@ nyra voice livekit <status|enable|disable|token|call>   LiveKit 一对一语音�
 nyra voice bridge <mint|verify|revoke|list>   语音桥短期凭证：给手机签发有时效、最小权限、可吊销的语音凭证（手机不存长期密钥；详见 docs/voice-bridge.md）
 nyra voice bridge <mint|verify|revoke|list>   语音桥短期凭证：给手机签发有时效、最小权限、可吊销的语音凭证（手机不存长期密钥；详见 docs/voice-bridge.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
-nyra phone <status|screen|stop|setup>   手机操作：只读读屏（M1）+ 守卫 + 配对清单（操作通道未接通时 screen 报未连接；详见 docs/phone-operation.md）
+nyra phone <status|screen|pair|action|keepalive|selfcheck|stop|setup>   手机操作：读屏 + 配对 + 动作执行 + vivo 保活 + 自检（中继未配时 screen 报未连接；详见 docs/phone-operation.md）
 nyra hub <status|devices|register|task|send|result|approve|card|remote|relay|connect>   跨设备 Hub：设备注册 + task 信封 + 审批回原设备 + @设备名指派 + Remote control 开关 + WebSocket 中继传输（本机回环/局域网；详见 docs/hub.md）
 nyra mode <status|ask|autonomous>   具名模式开关：ask（默认）/ autonomous（显式 opt-in；花钱/对外发/删改仍先问，详见 docs/mode.md）
 nyra runs <list|show <运行 id>>   运行步骤回放：每步用了什么工具、成败、耗时（只读，详见 docs/mode.md）
@@ -283,7 +283,7 @@ nyra voice <status|speak <文字>|enable-tts|disable-tts>   语音指挥：看�
 nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes|hooks>   实时语音通话：建通话、喂音频段落转写、可选回读（本地 whisper 优先，云端默认关；详见 docs/voice.md）
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 一对一语音通话：VAD→STT→LLM→TTS 级联，默认关（显式 opt-in；凭据只走环境变量；详见 docs/voice-livekit.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
-nyra phone <status|screen|stop|setup>   手机操作：只读读屏（M1）+ 守卫 + 配对清单（操作通道未接通时 screen 报未连接；详见 docs/phone-operation.md）
+nyra phone <status|screen|pair|action|keepalive|selfcheck|stop|setup>   手机操作：读屏 + 配对 + 动作执行 + vivo 保活 + 自检（中继未配时 screen 报未连接；详见 docs/phone-operation.md）
 nyra export --format docx|xlsx|pptx --from <内容 JSON> --out <路径>   成品导出：结构化内容写成可编辑的真办公文件（详见 docs/office.md）
 nyra media <status|enable|disable|ingest <链接> [--out <路径>]|setup|scope ...>   媒体抓取：公开视频先取字幕、没有再本地转写（默认关，须先 nyra media enable；详见 docs/media-ingest.md）
 nyra stats [--heatmap] [--json]  本月用量与每日用量热力图（--json 给机器）
@@ -365,7 +365,7 @@ nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: VAD→STT→LLM→TTS cascade, off by default (explicit opt-in; credentials via env vars only; see docs/voice-livekit.md)
 nyra voice bridge <mint|verify|revoke|list>   Voice bridge short-lived credentials: issue expiring, least-privilege, revocable voice credentials for a phone (the phone never stores a long-lived key; see docs/voice-bridge.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
-nyra phone <status|screen|stop|setup>   phone operation: read-only screen read (M1) + guard + pairing checklist (screen reports not connected until the phone channel is set up; see docs/phone-operation.md)
+nyra phone <status|screen|pair|action|keepalive|selfcheck|stop|setup>   phone operation: screen read + pairing + action run + vivo keep-alive + self-check (screen reports not connected until the relay is set up; see docs/phone-operation.md)
 nyra hub <status|devices|register|task|send|result|approve|card|remote|relay|connect>   cross-device hub: device registration + task envelope + approval back to the asking device + @device assignment + Remote control switch + WebSocket relay transport (loopback/LAN; see docs/hub.md)
 nyra mode <status|ask|autonomous>   named mode switch: ask (default) / autonomous (explicit opt-in; spending, outbound sends and destructive changes still ask first, see docs/mode.md)
 nyra runs <list|show <run id>>   run step replay: which tool each step used, success/failure, elapsed time (read-only, see docs/mode.md)
@@ -468,7 +468,7 @@ nyra voice call <start|answer|decline|end|status|list|segment|confirm|note|notes
 nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: VAD→STT→LLM→TTS cascade, off by default (explicit opt-in; credentials via env vars only; see docs/voice-livekit.md)
 nyra voice bridge <mint|verify|revoke|list>   Voice bridge short-lived credentials: issue expiring, least-privilege, revocable voice credentials for a phone (the phone never stores a long-lived key; see docs/voice-bridge.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
-nyra phone <status|screen|stop|setup>   phone operation: read-only screen read (M1) + guard + pairing checklist (screen reports not connected until the phone channel is set up; see docs/phone-operation.md)
+nyra phone <status|screen|pair|action|keepalive|selfcheck|stop|setup>   phone operation: screen read + pairing + action run + vivo keep-alive + self-check (screen reports not connected until the relay is set up; see docs/phone-operation.md)
 nyra export --format docx|xlsx|pptx --from <content JSON> --out <path>   export a finished office file from structured content (see docs/office.md)
 nyra media <status|enable|disable|ingest <url> [--out <path>]|setup|scope ...>   media ingest: public videos, subtitles first, local transcription fallback (off by default, run nyra media enable first; see docs/media-ingest.md)
 nyra stats [--heatmap]         this month's usage and the daily usage heatmap (see docs/cost.md)

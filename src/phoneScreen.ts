@@ -41,6 +41,8 @@ export interface PhoneBridge {
   name: string;
   status(): Promise<PhoneBridgeStatus>;
   readScreen(): Promise<PhoneScreenSnapshot>;
+  /** 可选：告诉手机“这一步须用户接手”（hub 桥实现；假桥/未接通桥没有）。 */
+  notifyHandover?(handover: HandoverRequest): Promise<void>;
 }
 
 export const PHONE_NOT_CONNECTED_REASON =
@@ -183,6 +185,7 @@ export async function readPhoneScreen(opts: ReadPhoneScreenOpts): Promise<ReadPh
       result: "ok", reason: `handover:${reason}`, session_id: opts.sessionId,
     });
     emit("phone_handover_requested", { reason, app: snapshot.app.package });
+    try { await bridge.notifyHandover?.(handover); } catch { /* 通知不到手机不破坏本次交接 */ }
     return { kind: "handover", handover };
   }
   const redacted = redactSnapshot(snapshot);

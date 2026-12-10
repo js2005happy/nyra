@@ -43,6 +43,7 @@ import {
   sendHubTaskOnce,
   writeHubRelayConfig,
 } from "./hubTransport.ts";
+import { handlePhoneSessionFrame } from "./phoneHub.ts";
 import { decideApprovalCard, pendingApprovalCards } from "./approval.ts";
 
 const HUB_KINDS: HubDeviceKind[] = ["phone", "computer", "browser", "other"];
@@ -263,6 +264,9 @@ export async function handleHub(argv: string[], home: string): Promise<number> {
       url,
       device,
       onError: (message) => process.stderr.write(`${message}\n`),
+      // 手机主动发来的帧（配对确认 / 交接 Done / 服务状态）在这里接：
+      // 处理完把回帧发回手机，坏帧只回 ok:false，不拖垮会话。
+      onPhoneRequest: (frame) => handlePhoneSessionFrame(home, frame, device.name),
     });
     try {
       await session.start();

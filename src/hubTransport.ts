@@ -57,12 +57,19 @@ export type HubFrame =
   | { type: "task_result"; from: string; to: string; task_id: string; status: "done" | "failed" | "stopped" | "timeout"; summary: string }
   | { type: "approval_request"; from: string; to: string; approval_id: string; task_id: string; conversation_id: string; origin_device: string; tool: string; summary: string; target: string | null }
   | { type: "approval_decision"; from: string; to: string; approval_id: string; approved: boolean }
+  // 第 11 批：手机操作通道帧——电脑发给手机的操作请求（screen.read /
+  // action.run / selfcheck / keepalive.status），手机回结果；手机也能
+  // 主动发（pair.confirm / handover.done / service.status），电脑在
+  // `nyra hub connect` 会话里接。payload/result 是 JSON 字符串（快照、
+  // 动作意向、核对结果都在里面），同样受 64 KiB 上限管。
+  | { type: "phone_request"; from: string; to: string; request_id: string; kind: string; payload: string }
+  | { type: "phone_response"; from: string; to: string; request_id: string; ok: boolean; result: string }
   | { type: "ping"; from: string }
   | { type: "pong"; from: "relay" };
 
 const FRAME_TYPES = new Set([
   "hello", "hello_ok", "error", "task", "task_received", "task_result",
-  "approval_request", "approval_decision", "ping", "pong",
+  "approval_request", "approval_decision", "phone_request", "phone_response", "ping", "pong",
 ]);
 
 function isId(v: unknown): v is string {
@@ -138,6 +145,14 @@ export function parseHubFrame(raw: string): HubFrame | null {
     case "approval_decision":
       return isId(obj.from) && isId(obj.to) && isId(obj.approval_id) && typeof obj.approved === "boolean"
         ? { type: "approval_decision", from: obj.from, to: obj.to, approval_id: obj.approval_id, approved: obj.approved }
+        : null;
+    case "phone_request":
+      return isId(obj.from) && isId(obj.to) && isId(obj.request_id) && isText(obj.kind, 100) && isText(obj.payload, 20000)
+        ? { type: "phone_request", from: obj.from, to: obj.to, request_id: obj.request_id, kind: obj.kind, payload: obj.payload }
+        : null;
+    case "phone_response":
+      return isId(obj.from) && isId(obj.to) && isId(obj.request_id) && typeof obj.ok === "boolean" && isText(obj.result, 20000)
+        ? { type: "phone_response", from: obj.from, to: obj.to, request_id: obj.request_id, ok: obj.ok, result: obj.result }
         : null;
     case "ping":
       return isId(obj.from) ? { type: "ping", from: obj.from } : null;
@@ -338,7 +353,8 @@ export class HubRelay {
             return;
           }
           if (frame.type === "task" || frame.type === "task_received" || frame.type === "task_result" ||
-            frame.type === "approval_request" || frame.type === "approval_decision") {
+            frame.type === "approval_request" || frame.type === "approval_decision" ||
+            frame.type === "phone_request" || frame.type === "phone_response") {
             const targets = peers.get(frame.to);
             if (!targets || targets.size === 0) {
               send({ type: "error", from: "relay", message: "对方设备不在线" });
@@ -633,6 +649,9 @@ export class HubSession {
       device: HubDevice;
       pollMs?: number;
       onError?: (message: string) => void;
+      // 手机主动发来的帧（pair.confirm / handover.done / service.status）：
+      // 调用方处理后返回要回给手机的 phone_response（不回就返回 null）。
+      onPhoneRequest?: (frame: Extract<HubFrame, { type: "phone_request" }>) => HubFrame | null;
     },
   ) {}
 
@@ -792,6 +811,14 @@ export class HubSession {
         if (frame.to !== me) return;
         const decided = decideHubApproval(this.home, frame.approval_id, frame.approved);
         if (decided) this.approvalStatus.set(decided.approvalId, decided.status);
+        return;
+      }
+      case "phone_request": {
+        // 手机主动发来的帧（配对确认 / 交接 Done / 服务状态）：交给调用方
+        // 处理，处理完把回帧发回手机；不是发给本机的不理。
+        if (frame.to !== me) return;
+        const reply = this.opts.onPhoneRequest?.(frame) ?? null;
+        if (reply) this.client?.send(reply);
         return;
       }
       case "error": {

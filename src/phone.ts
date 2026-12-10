@@ -11,7 +11,8 @@
 //   - type 动作只记文本长度，不记原文；快照截图只记 SHA-256 指纹。
 //   - 一个任务同时只持一把 App 锁，换 App 先放旧锁——互相等不会发生。
 //   - 登录 / 验证码 / 支付一律交回用户（交接请求），Nyra 不读短信验证码。
-import { existsSync, readFileSync } from "node:fs";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type PhoneDisplay = "main" | "background";
@@ -289,6 +290,10 @@ export interface PhoneStateFile {
   pairState: PhonePairState;
   deviceModel?: string;
   lastSeen?: string | null;
+  /** vivo 保活四项里用户已亲手确认过的（phoneKeepalive.ts，机主自认）。 */
+  keepaliveConfirmed?: string[];
+  /** 手机端无障碍服务最近一次上报“还活着”的时间（phoneHub.ts 写）。 */
+  lastServiceSeen?: string | null;
 }
 
 /** 读配对状态；文件不存在或损坏都返回 null（不编造“已配对”）。 */
@@ -304,4 +309,109 @@ export function readPhoneState(home: string | null): PhoneStateFile | null {
   } catch {
     return null;
   }
+}
+
+/** 配对状态合法流转（只许往下走或回退一档，不许跳档、不许倒着走）。 */
+export const PHONE_PAIR_TRANSITIONS: Record<PhonePairState, PhonePairState[]> = {
+  "unpaired": ["code-shown"],
+  "code-shown": ["paired", "unpaired"],
+  "paired": ["helper-connected", "unpaired"],
+  "helper-connected": ["accessibility-on", "paired"],
+  "accessibility-on": ["ready", "helper-connected"],
+  "ready": ["accessibility-on", "unpaired"],
+};
+
+/** 写配对状态（原子写，0600；状态文件里不存配对码、token，只存状态）。 */
+export function writePhoneState(home: string, state: PhoneStateFile): void {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const path = join(home, PHONE_STATE_NAME);
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+/**
+ * 按合法流转推进一档；文件缺失或流转不合法返回 null（不写、不编造）。
+ * 同一档重复推进返回原状态（幂等，手机重复上报不算错）。
+ */
+export function advancePhoneState(home: string, next: PhonePairState): PhoneStateFile | null {
+  const cur = readPhoneState(home);
+  if (!cur) return null;
+  if (cur.pairState === next) return cur;
+  if (!PHONE_PAIR_TRANSITIONS[cur.pairState].includes(next)) return null;
+  const updated: PhoneStateFile = { ...cur, pairState: next, lastSeen: new Date().toISOString() };
+  writePhoneState(home, updated);
+  return updated;
+}
+
+// —— 操作通道配对码（6 位，5 分钟有效，一次用完） ——
+
+const PHONE_PAIR_CODE_NAME = "phone-pair-code.json";
+export const PHONE_PAIR_CODE_TTL_MS = 5 * 60 * 1000;
+
+interface PhonePairCodeFile {
+  schema_version: 1;
+  /** 只存码的 SHA-256，码本身只在终端上显示一次。 */
+  codeSha256: string;
+  expiresAt: string;
+  used: boolean;
+}
+
+function phonePairCodePath(home: string): string {
+  return join(home, PHONE_PAIR_CODE_NAME);
+}
+
+/** 出一个 6 位配对码：码只返回给调用方（终端显示一次），磁盘只存 hash。 */
+export function issuePhonePairCode(home: string): string {
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const file: PhonePairCodeFile = {
+    schema_version: 1,
+    codeSha256: createHash("sha256").update(code, "utf-8").digest("hex"),
+    expiresAt: new Date(Date.now() + PHONE_PAIR_CODE_TTL_MS).toISOString(),
+    used: false,
+  };
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const path = phonePairCodePath(home);
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, path);
+  // 出新码即回到 code-shown（旧的已配对状态不被新码冲掉：只在未配对/
+  // code-shown 时才写；已配对的机器重出码不降级）。
+  const cur = readPhoneState(home);
+  if (!cur) {
+    writePhoneState(home, { schema_version: 1, pairState: "code-shown" });
+  } else if (cur.pairState === "unpaired") {
+    writePhoneState(home, { ...cur, pairState: "code-shown" });
+  }
+  return code;
+}
+
+/**
+ * 核对手机发回的 6 位码：过期、用过、文件损坏、对不上都返回 false。
+ * 核对上立即标记已用（一次用完），再拿同一个码来也对不上。
+ */
+export function verifyPhonePairCode(home: string, code: string): boolean {
+  const path = phonePairCodePath(home);
+  if (!existsSync(path)) return false;
+  let file: PhonePairCodeFile;
+  try {
+    file = JSON.parse(readFileSync(path, "utf-8")) as PhonePairCodeFile;
+  } catch {
+    return false;
+  }
+  if (file.schema_version !== 1 || file.used) return false;
+  if (Date.now() > new Date(file.expiresAt).getTime()) return false;
+  if (!/^\d{6}$/.test(code)) return false;
+  const a = Buffer.from(createHash("sha256").update(code, "utf-8").digest("hex"), "utf-8");
+  const b = Buffer.from(file.codeSha256, "utf-8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+  file.used = true;
+  try {
+    const tmp = `${path}.tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch {
+    return false;
+  }
+  return true;
 }

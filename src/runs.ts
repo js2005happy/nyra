@@ -582,6 +582,14 @@ handover_done: ["handover_id", "app"],
 handover_timeout: ["handover_id", "app"],
 approval_card_decided: ["approval_id", "decision"],
 phone_skill_saved: ["skill_id", "app", "steps"],
+// 第 11 批：手机端 Android 核心——配对完成、无障碍开启、动作执行、
+// 自检、保活核对；只记 id、App、结果与数量，不记屏幕文字原文、
+// 不记输入内容、不记配对码、不记绝对路径。
+phone_pair_completed: ["device", "model"],
+phone_accessibility_on: ["device"],
+phone_action_run: ["action", "app", "result"],
+phone_selfcheck_done: ["model", "passed", "total"],
+phone_keepalive_checked: ["service_alive"],
 phone_skill_stale: ["skill_id", "stalls"],
 decider_used: ["option_id", "confidence", "source"],
 decider_fix_saved: ["skill_id", "option_id"],
