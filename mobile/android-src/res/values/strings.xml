@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- mobile/android-src/res/values/strings.xml
+     无障碍服务在系统设置里显示的说明（第 11 批）：只说它用来读屏操作，
+     不说能读密码、短信之类的话——它本来也不能。 -->
+<resources>
+    <string name="accessibility_service_description">Nyra 用它读屏幕上的按钮、帮你点按和输入。支付、登录、验证码一律交回你自己做，它不碰。</string>
+</resources>
