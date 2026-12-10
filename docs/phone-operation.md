@@ -180,6 +180,16 @@ code-shown → paired → helper-connected → accessibility-on → ready`，
 记活动账本（只记动作/App/结果）+ `phone_action_run` 事件。原文只进
 帧，不进账本、事件与日志。
 
+目标文字含敏感词时，先过审批绑定再动手（第 13 批接上）：有绑定且屏幕
+没变直接放行；没绑定就问用户（CLI 复用终端审批选择器），批了建绑定、
+记 `approval_bound`，复核失败记 `approval_recheck_failed` 并重问；
+没批过（没问到、用户拒绝、没接回调）落回验目标拒绝、记
+`hands_tap_refused`，不自动放行。绑定只在进程内有效（key 为
+`phone_action::<App>::<动作>`），进程结束即失效，不落盘；`type` 的
+目标文字含敏感词同样先问，摘要只写字数、不写要输的原文。提交那一步
+（`splitTypeAndSubmit` 拆出来的 submit）目前还没有循环级调用方，
+多步任务循环落地后走同一道门，本批不 claim 已接上。
+
 交接 Done 环终于接上了运行时调用方：`PhoneHandoverTracker` 等用户点
 Done（`handover.done` 帧写信号文件），点了解记 `handover_done`，10 分钟
 没点记 `handover_timeout`——第 8 批里这两个事件只登记、没 emitter 的
@@ -212,10 +222,10 @@ Done（`handover.done` 帧写信号文件），点了解记 `handover_done`，10
 - 视觉定位接线待接（`describe_image` 已有，但模型暂不能直接看图）；
   M2 的点按目前只能靠元素树，游戏和 WebView 页动不了。
 - 运行事件（第 8 批）：锁屏审批卡决定时发 `approval_card_decided`；
-  `approval_bound` / `approval_recheck_failed` 仍未发出——
-  `bindApproval` / `verifyApprovalBinding` 是纯函数，没有运行时调用方，
-  循环里没有审批步骤、无从绑定、无从复核（第 12 批复查过，仍是这样），
-  不造假。`handover_done` / `handover_timeout` 在第 11 批已接上
+  `approval_bound` / `approval_recheck_failed` 在第 13 批已接上
+  （操作循环：敏感 tap / type 先问用户，批了建绑定、记
+  `approval_bound`，复核失败记 `approval_recheck_failed` 并重问）。
+  `handover_done` / `handover_timeout` 在第 11 批已接上
   （`PhoneHandoverTracker`），第 12 批又修了同一个终态会话等第二次
   不再重发。`hands_tap_refused` 在第 12 批已接上（操作循环 tap 前验
   目标）。其余 5 个仍未发出（`sentinel_grant_revoked` /
