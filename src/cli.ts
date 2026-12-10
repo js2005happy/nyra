@@ -183,7 +183,7 @@ nyra voice bridge <mint|verify|revoke|list>   语音桥短期凭证：给手机�
 nyra voice bridge <mint|verify|revoke|list>   语音桥短期凭证：给手机签发有时效、最小权限、可吊销的语音凭证（手机不存长期密钥；详见 docs/voice-bridge.md）
 nyra video <call|signal|ice>   视频通话 + 按需视觉采样：信令 + TURN + ICE 直连传输，帧按需看（本地优先，云端默认关；详见 docs/video-call.md）
 nyra phone <status|screen|stop|setup>   手机操作：只读读屏（M1）+ 守卫 + 配对清单（操作通道未接通时 screen 报未连接；详见 docs/phone-operation.md）
-nyra hub <status|devices|register|task|approve|card|remote>   跨设备 Hub v1：设备注册 + task 信封 + 审批回原设备 + @设备名指派 + Remote control 开关（传输层未接通，任务先记本地账本；详见 docs/hub.md）
+nyra hub <status|devices|register|task|send|result|approve|card|remote|relay|connect>   跨设备 Hub：设备注册 + task 信封 + 审批回原设备 + @设备名指派 + Remote control 开关 + WebSocket 中继传输（本机回环/局域网；详见 docs/hub.md）
 nyra mode <status|ask|autonomous>   具名模式开关：ask（默认）/ autonomous（显式 opt-in；花钱/对外发/删改仍先问，详见 docs/mode.md）
 nyra runs <list|show <运行 id>>   运行步骤回放：每步用了什么工具、成败、耗时（只读，详见 docs/mode.md）
 --max-cost <美元>   单次运行支出上限（超限即停）
@@ -366,7 +366,7 @@ nyra voice livekit <status|enable|disable|token|call>   LiveKit 1:1 voice call: 
 nyra voice bridge <mint|verify|revoke|list>   Voice bridge short-lived credentials: issue expiring, least-privilege, revocable voice credentials for a phone (the phone never stores a long-lived key; see docs/voice-bridge.md)
 nyra video <call|signal|ice>   video call + on-demand frame sampling: signaling + TURN + ICE direct transport, frames seen on demand (local first, cloud off by default; see docs/video-call.md)
 nyra phone <status|screen|stop|setup>   phone operation: read-only screen read (M1) + guard + pairing checklist (screen reports not connected until the phone channel is set up; see docs/phone-operation.md)
-nyra hub <status|devices|register|task|approve|card|remote>   cross-device hub v1: device registration + task envelope + approval back to the asking device + @device assignment + Remote control switch (transport not connected yet, tasks are queued in the local ledger; see docs/hub.md)
+nyra hub <status|devices|register|task|send|result|approve|card|remote|relay|connect>   cross-device hub: device registration + task envelope + approval back to the asking device + @device assignment + Remote control switch + WebSocket relay transport (loopback/LAN; see docs/hub.md)
 nyra mode <status|ask|autonomous>   named mode switch: ask (default) / autonomous (explicit opt-in; spending, outbound sends and destructive changes still ask first, see docs/mode.md)
 nyra runs <list|show <run id>>   run step replay: which tool each step used, success/failure, elapsed time (read-only, see docs/mode.md)
 --max-cost <USD>   per-run spend cap (hard stop when exceeded)

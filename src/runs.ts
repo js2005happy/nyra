@@ -559,6 +559,17 @@ hub_approval_requested: ["approval_id", "task_id", "device_id"],
 hub_approval_decided: ["approval_id", "approved", "device_id"],
 hub_lease_acquired: ["device_id", "session_id"],
 hub_lease_released: ["device_id", "session_id"],
+// 第 10 批：hub WebSocket 传输层——中继起停、对端上下线、任务与审批
+// 的发出/收到；只记 id、主机名与送达与否，不记任务内容原文、不记
+// 完整 URL、不记密码与验证码。
+hub_relay_started: ["host", "port"],
+hub_peer_connected: ["device_id"],
+hub_peer_disconnected: ["device_id"],
+hub_connected: ["device_id", "host"],
+hub_task_sent: ["task_id", "device_id", "delivered"],
+hub_task_received: ["task_id", "device"],
+hub_approval_sent: ["approval_id", "device_id"],
+hub_approval_received: ["approval_id", "device"],
 schedule_returned: ["task", "conversation_id", "status"],
 sentinel_taint_set: ["tool"],
 sentinel_taint_blocked: ["tool", "host"],

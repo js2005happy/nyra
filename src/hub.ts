@@ -145,6 +145,16 @@ export function markDeviceSeen(home: string, deviceId: string): HubDevice | null
   return d;
 }
 
+/** 第 10 批：对端断开连接时把在线状态翻回离线（lastSeen 保留最后一次心跳）。 */
+export function markDeviceOffline(home: string, deviceId: string): HubDevice | null {
+  const devices = readHubDevices(home);
+  const d = devices.find((x) => x.id === deviceId);
+  if (!d) return null;
+  d.online = false;
+  writeHubDevices(home, devices);
+  return d;
+}
+
 /** Remote control 关了的设备：只回 `info`，不执行动作。 */
 export function deviceInfoOnly(device: HubDevice): boolean {
   return !device.remoteControl;
@@ -181,6 +191,8 @@ export interface HubTask {
   text: string;
   /** 任务开始时设备所在的 App；做完回起始 App 用（P14）。 */
   startApp: string | null;
+  /** 第 10 批：任务从哪台设备发来的（传输层收到后填发送方的名字）；本地建的任务为 null。 */
+  fromDevice: string | null;
   createdAt: string;
   /** 创建时间 + 15 分钟；过了就 timeout（nanoMuse task 的 15 分钟上限）。 */
   deadlineAt: string;
@@ -225,6 +237,10 @@ export function createHubTask(home: string, input: {
   text: string;
   startApp?: string | null;
   now?: number;
+  /** 第 10 批：跨设备透传时沿用发送方的 taskId（两端账本对得上）。 */
+  taskId?: string;
+  /** 第 10 批：任务从哪台设备发来的（传输层收到后填）。 */
+  fromDevice?: string | null;
 }): HubTask {
   const now = input.now ?? Date.now();
   const existing = readHubTasks(home).find(
@@ -232,12 +248,13 @@ export function createHubTask(home: string, input: {
   );
   if (existing) return existing;
   const task: HubTask = {
-    taskId: randomUUID(),
+    taskId: input.taskId ?? randomUUID(),
     conversationId: input.conversationId,
     turnId: input.turnId,
     targetDevice: input.targetDevice,
     text: input.text,
     startApp: input.startApp ?? null,
+    fromDevice: input.fromDevice ?? null,
     createdAt: new Date(now).toISOString(),
     deadlineAt: new Date(now + HUB_TASK_TIMEOUT_MS).toISOString(),
     status: "queued",
@@ -310,6 +327,36 @@ export function stopHubTask(home: string, taskId: string, reason?: string): HubT
   return updated;
 }
 
+/**
+ * 第 10 批：对端回传的结果直接落到本地账本（不重新算 done/timeout；
+ * 发送方只认对端报的状态）。找不到任务返回 null；已终态的任务不重复改。
+ */
+export function applyHubTaskResult(
+  home: string,
+  taskId: string,
+  status: "done" | "failed" | "stopped" | "timeout",
+  resultSummary: string,
+): HubTask | null {
+  const task = readHubTasks(home).find((t) => t.taskId === taskId);
+  if (!task) return null;
+  if (task.status === "done" || task.status === "failed" || task.status === "stopped" || task.status === "timeout") {
+    return task;
+  }
+  const updated = updateHubTask(home, taskId, {
+    status,
+    resultSummary,
+    returnTo: status === "done" ? task.startApp : task.returnTo,
+  });
+  if (updated) {
+    recordStandaloneEvent(home, "hub_task_finished", {
+      task_id: updated.taskId,
+      status: updated.status,
+      device_id: updated.targetDevice,
+    });
+  }
+  return updated;
+}
+
 // ---------------------------------------------------------------- 审批回原设备
 
 export type HubApprovalStatus = "pending" | "approved" | "denied";
@@ -318,7 +365,8 @@ export interface HubApproval {
   approvalId: string;
   taskId: string;
   conversationId: string;
-  /** 提问的那台设备——决定要回到这台设备上（nanoMuse 审批回原设备）。 */
+  /** 提问的那台设备——决定要回到这台设备上（nanoMuse 审批回原设备）。
+   * 本地建的是设备 id；传输层收到的记发送方的名字（路由按名字，见 hubTransport.ts）。 */
   originDevice: string;
   tool: string;
   summary: string;
@@ -326,6 +374,8 @@ export interface HubApproval {
   status: HubApprovalStatus;
   createdAt: string;
   decidedAt: string | null;
+  /** 第 10 批：审批请求要发给哪台设备（传输层用；已送达后记 null，不重复发）。 */
+  notifyDevice: string | null;
 }
 
 export function readHubApprovals(home: string): HubApproval[] {
@@ -354,9 +404,13 @@ export function requestHubApproval(home: string, input: {
   tool: string;
   summary: string;
   target?: string | null;
+  /** 第 10 批：跨设备透传时沿用发送方的 approvalId（两端账本对得上）。 */
+  approvalId?: string;
+  /** 第 10 批：审批请求要发给哪台设备（传输层用）。 */
+  notifyDevice?: string | null;
 }): HubApproval {
   const approval: HubApproval = {
-    approvalId: randomUUID(),
+    approvalId: input.approvalId ?? randomUUID(),
     taskId: input.taskId,
     conversationId: input.conversationId,
     originDevice: input.originDevice,
@@ -366,6 +420,7 @@ export function requestHubApproval(home: string, input: {
     status: "pending",
     createdAt: new Date().toISOString(),
     decidedAt: null,
+    notifyDevice: input.notifyDevice ?? null,
   };
   ensureHubDir(home);
   appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), approval);

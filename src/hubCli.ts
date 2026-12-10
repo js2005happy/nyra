@@ -1,19 +1,26 @@
-// src/hubCli.ts — `nyra hub` 子命令：跨设备 Hub v1（第 3 批）。
+// src/hubCli.ts — `nyra hub` 子命令：跨设备 Hub（第 3 批 v1 + 第 10 批传输层）。
 //
-//   nyra hub                              状态（设备、待批、待办任务）
+//   nyra hub                              状态（设备、待批、待办任务、中继配置）
 //   nyra hub status                       同上
 //   nyra hub devices                      列出已注册设备
 //   nyra hub register <名字> [kind]       注册一台设备
-//   nyra hub task <@设备名|设备id> <内容>  给一台设备派个任务
+//   nyra hub task <@设备名|设备id> <内容>  给一台设备派个任务（配了中继就尝试发过去）
+//   nyra hub send <任务 id>               重发一条留在账本里的任务
+//   nyra hub result <任务 id> <done|failed|stopped> <结果摘要>  标记收到的任务已出结果
 //   nyra hub approve <审批 id> <allow|deny>  决定一张待批卡
+//   nyra hub card <审批 id> <allow|deny|stop>  决定一张锁屏审批卡
 //   nyra hub remote <设备名|id> <on|off>  Remote control 开关
+//   nyra hub relay [--port N] [--host 127.0.0.1|0.0.0.0]  起一个中继（前台，Ctrl+C 停）
+//   nyra hub connect <ws://主机:端口> --as <设备名>  连上中继（前台，收任务、回结果）
 //
-// 诚实边界：跨设备传输（WebSocket 中继）不在本批，`nyra hub task` 只是
-// 把任务记进本地账本（hub-tasks.jsonl），等传输层接通后再发；
-// 命令会明说这一点，不假装任务已经发到对方设备上了。
+// 诚实边界：任务先记本地账本；配了中继才尝试发，对方不在线或中继连不上
+// 就明说、任务留在账本里（queued），不假装已送达。结果回传要靠请求方
+// 那台设备正在跑 `nyra hub connect`——没连中继时结果回不来，账本里
+// 的任务一直是 queued，`nyra hub status` 能看到。
 import { randomUUID } from "node:crypto";
 import {
   acquireHubLease,
+  applyHubTaskResult,
   createHubTask,
   decideHubApproval,
   findHubDeviceByName,
@@ -28,11 +35,30 @@ import {
   deviceInfoOnly,
   type HubDeviceKind,
 } from "./hub.ts";
+import {
+  HUB_DEFAULT_PORT,
+  HubRelay,
+  HubSession,
+  readHubRelayConfig,
+  sendHubTaskOnce,
+  writeHubRelayConfig,
+} from "./hubTransport.ts";
 import { decideApprovalCard, pendingApprovalCards } from "./approval.ts";
 
 const HUB_KINDS: HubDeviceKind[] = ["phone", "computer", "browser", "other"];
 
-export function handleHub(argv: string[], home: string): number {
+function flagValue(argv: string[], name: string): string | null {
+  const i = argv.indexOf(name);
+  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+}
+
+function waitForSigint(): Promise<void> {
+  return new Promise((resolvePromise) => {
+    process.once("SIGINT", () => resolvePromise());
+  });
+}
+
+export async function handleHub(argv: string[], home: string): Promise<number> {
   const sub = argv[0] ?? "status";
   if (sub === "status") {
     const devices = readHubDevices(home);
@@ -52,7 +78,12 @@ export function handleHub(argv: string[], home: string): number {
     for (const t of tasks) {
       lines.push(`  ${t.taskId.slice(0, 8)} → ${t.targetDevice.slice(0, 8)} ${t.status}（截止 ${t.deadlineAt}）`);
     }
-    lines.push("传输层未接通：任务先记进本地账本，等中继接通后再发。");
+    const relayCfg = readHubRelayConfig(home);
+    if (relayCfg) {
+      lines.push(`中继：已配 ${relayCfg.url}（本机设备 ${relayCfg.deviceName}）；任务发给在线设备，对方不在线时留在账本。`);
+    } else {
+      lines.push("中继：未配（nyra hub connect <ws://主机:端口> --as <设备名> 连一次后，任务才会尝试发过去）。");
+    }
     process.stdout.write(lines.join("\n") + "\n");
     return 0;
   }
@@ -117,7 +148,148 @@ export function handleHub(argv: string[], home: string): number {
       text,
     });
     process.stdout.write(`任务已记进本地账本（${task.taskId}，15 分钟内有效）。\n`);
-    process.stdout.write("传输层未接通：任务还没发到对方设备上，等中继接通后再发。\n");
+    const relayCfg = readHubRelayConfig(home);
+    if (!relayCfg) {
+      process.stdout.write("中继未配：任务还没发到对方设备上（先 nyra hub connect <ws://主机:端口> --as <设备名> 连一次）。\n");
+      return 0;
+    }
+    const self = findHubDeviceByName(home, relayCfg.deviceName);
+    if (!self) {
+      process.stdout.write(`本机设备 ${relayCfg.deviceName} 在本地账本里找不到了，任务还没发出去（先 nyra hub register ${relayCfg.deviceName}）。\n`);
+      return 0;
+    }
+    const outcome = await sendHubTaskOnce(home, { url: relayCfg.url, device: self, task });
+    if (outcome.delivered) {
+      process.stdout.write(`任务已发到 ${device.name}，对方已确认收到。对方处理完后，结果会回传到正在跑 nyra hub connect 的本机。\n`);
+    } else {
+      process.stdout.write(`任务没发过去：${outcome.reason}。任务留在本地账本（queued），对方上线后用 nyra hub send ${task.taskId} 重发。\n`);
+    }
+    return 0;
+  }
+  if (sub === "send") {
+    const taskId = argv[1];
+    if (!taskId) {
+      process.stderr.write("用法：nyra hub send <任务 id>\n");
+      return 2;
+    }
+    const task = readHubTasks(home).find((t) => t.taskId === taskId);
+    if (!task) {
+      process.stderr.write(`找不到任务：${taskId}\n`);
+      return 2;
+    }
+    if (task.status !== "queued" && task.status !== "running") {
+      process.stdout.write(`任务已经是 ${task.status}，不用重发。\n`);
+      return 0;
+    }
+    const relayCfg = readHubRelayConfig(home);
+    if (!relayCfg) {
+      process.stderr.write("中继未配：先 nyra hub connect <ws://主机:端口> --as <设备名> 连一次。\n");
+      return 2;
+    }
+    const self = findHubDeviceByName(home, relayCfg.deviceName);
+    if (!self) {
+      process.stderr.write(`本机设备 ${relayCfg.deviceName} 在本地账本里找不到了（先 nyra hub register ${relayCfg.deviceName}）。\n`);
+      return 2;
+    }
+    const outcome = await sendHubTaskOnce(home, { url: relayCfg.url, device: self, task });
+    if (outcome.delivered) {
+      process.stdout.write(`任务已发到对方设备，对方已确认收到。\n`);
+    } else {
+      process.stderr.write(`任务没发过去：${outcome.reason}。\n`);
+      return 1;
+    }
+    return 0;
+  }
+  if (sub === "result") {
+    const taskId = argv[1];
+    const status = argv[2];
+    const summary = argv.slice(3).join(" ").trim();
+    if (!taskId || (status !== "done" && status !== "failed" && status !== "stopped") || !summary) {
+      process.stderr.write("用法：nyra hub result <任务 id> <done|failed|stopped> <结果摘要>\n");
+      return 2;
+    }
+    const updated = applyHubTaskResult(home, taskId, status, summary);
+    if (!updated) {
+      process.stderr.write(`找不到任务，或任务已经终态：${taskId}\n`);
+      return 2;
+    }
+    process.stdout.write(`任务 ${taskId} 已记为 ${status}。正在跑 nyra hub connect 的话，结果会发回对方设备。\n`);
+    return 0;
+  }
+  if (sub === "relay") {
+    const portRaw = flagValue(argv, "--port");
+    const host = flagValue(argv, "--host") ?? "127.0.0.1";
+    const port = portRaw === null ? HUB_DEFAULT_PORT : Number(portRaw);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+      process.stderr.write("端口不合法（1–65535）。\n");
+      return 2;
+    }
+    if (host !== "127.0.0.1" && host !== "0.0.0.0" && host !== "localhost") {
+      process.stderr.write(`主机只支持 127.0.0.1（本机）或 0.0.0.0（局域网）：${host}\n`);
+      return 2;
+    }
+    if (host === "0.0.0.0") {
+      process.stderr.write("注意：中继绑 0.0.0.0 会在局域网内暴露（明文 ws://），请确认只在可信网络里用。\n");
+    }
+    let relay: HubRelay;
+    try {
+      relay = new HubRelay(home, { port, host });
+    } catch (err: unknown) {
+      process.stderr.write(`中继起不来：${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+    process.stdout.write(`中继已起：${relay.url}（按 Ctrl+C 停；设备须先在这台机器上 nyra hub register 注册）\n`);
+    await waitForSigint();
+    relay.stop();
+    process.stdout.write("中继已停。\n");
+    return 0;
+  }
+  if (sub === "connect") {
+    const url = argv[1];
+    const asName = flagValue(argv, "--as") ?? readHubRelayConfig(home)?.deviceName ?? null;
+    if (!url || !asName) {
+      process.stderr.write("用法：nyra hub connect <ws://主机:端口> --as <设备名>\n");
+      return 2;
+    }
+    if (!url.startsWith("ws://") && !url.startsWith("wss://")) {
+      process.stderr.write(`中继地址不对：${url}（应为 ws://主机:端口）\n`);
+      return 2;
+    }
+    let device = findHubDeviceByName(home, asName);
+    if (!device) {
+      device = registerHubDevice(home, { name: asName, kind: "computer" });
+    }
+    const session = new HubSession(home, {
+      url,
+      device,
+      onError: (message) => process.stderr.write(`${message}\n`),
+    });
+    try {
+      await session.start();
+    } catch (err: unknown) {
+      process.stderr.write(`连不上中继：${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+    if (!argv.includes("--no-save")) {
+      writeHubRelayConfig(home, { url, deviceName: asName, savedAt: new Date().toISOString() });
+    }
+    process.stdout.write(`已连上中继 ${url}（本机设备 ${asName}；按 Ctrl+C 断开）。收到的任务会记进本地账本，处理完用 nyra hub result 回结果。\n`);
+    // 断开回调只在连上之后接：掉线或 Ctrl+C 时退出（先到的那条说了算）。
+    await new Promise<void>((resolvePromise) => {
+      let done = false;
+      const finish = (message: string): void => {
+        if (done) return;
+        done = true;
+        process.stdout.write(`${message}\n`);
+        resolvePromise();
+      };
+      session.setOnClose((reason) => finish(`与中继断开：${reason}`));
+      process.once("SIGINT", () => {
+        session.stop();
+        finish("已断开中继。");
+      });
+      if (!session.isConnected) finish("与中继断开：连接已断开");
+    });
     return 0;
   }
   if (sub === "approve") {
@@ -166,6 +338,6 @@ export function handleHub(argv: string[], home: string): number {
     process.stdout.write(`设备 ${device.name} 的 Remote control 已${on === "on" ? "打开" : "关闭（只回 info，不接任务）"}。\n`);
     return updated ? 0 : 2;
   }
-  process.stderr.write("用法：nyra hub <status|devices|register <名字> [kind]|task <@设备名|设备id> <内容>|approve <审批 id> <allow|deny>|card <审批 id> <allow|deny|stop>|remote <设备名|id> <on|off>>\n");
+  process.stderr.write("用法：nyra hub <status|devices|register <名字> [kind]|task <@设备名|设备id> <内容>|send <任务 id>|result <任务 id> <done|failed|stopped> <结果摘要>|approve <审批 id> <allow|deny>|card <审批 id> <allow|deny|stop>|remote <设备名|id> <on|off>|relay [--port N] [--host 127.0.0.1|0.0.0.0]|connect <ws://主机:端口> --as <设备名>>\n");
   return 2;
 }

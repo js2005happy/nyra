@@ -1,0 +1,805 @@
+// src/hubTransport.ts — 跨设备 Hub 传输层（第 10 批）。
+//
+// 复用第 3 批的账本与事件（src/hub.ts），补上真正能把帧送过去的路：
+// 一台中继 + 每台设备一条出站 WebSocket（nanoMuse N1 的拓扑，
+// 只借思路不抄代码）。中继只做路由，不存任务内容、不做决策；
+// 帧是 JSON 文本，64 KiB 上限，校验不过直接回 error 帧。
+//
+// 身份用设备**名字**（`@设备名` 那个键）：设备 id 是每台机器注册时
+// 随机生成的，各机账本里的 id 对不上号，没法跨机器认人；名字是用户
+// 在每台机器上都登记过的同一个，跨机器共享。帧里的 from/to、
+// hello 的名字都是名字；id 只留在各机本地账本与运行事件里。
+// 同名设备不要在两台机器上同时连中继——中继按名字路由，会两边都收到。
+//
+// 实现沿用 src/videoCall.ts 已有的 Bun 原生 WebSocket 写法
+// （Bun.serve 服务端 + 全局 WebSocket 客户端），不引新依赖。
+// 默认只绑 127.0.0.1（本机回环）；--host 0.0.0.0 才绑局域网，
+// 且全程明文 ws://，只在可信网络里用——公网中继、TLS、鉴权都不在本批。
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import {
+  applyHubTaskResult,
+  createHubTask,
+  decideHubApproval,
+  markDeviceOffline,
+  markDeviceSeen,
+  readHubApprovals,
+  readHubDevices,
+  readHubTasks,
+  requestHubApproval,
+  type HubApproval,
+  type HubDevice,
+  type HubTask,
+} from "./hub.ts";
+import { recordStandaloneEvent } from "./runs.ts";
+
+/** 单帧上限：64 KiB（文本计，下同）。 */
+export const HUB_FRAME_MAX_BYTES = 64 * 1024;
+/** 中继默认端口（与视频信令 18789 错开）。 */
+export const HUB_DEFAULT_PORT = 18790;
+/** hello / 发出后等回执的上限。 */
+export const HUB_HELLO_TIMEOUT_MS = 5000;
+export const HUB_SEND_TIMEOUT_MS = 10000;
+/** 客户端心跳：每 30 秒一个 ping；中继 90 秒没收到就当对端掉了。 */
+export const HUB_PING_INTERVAL_MS = 30 * 1000;
+export const HUB_PEER_SILENT_MS = 90 * 1000;
+
+const HUB_RELAY_CONFIG_FILE = "hub-relay.json";
+
+// ---------------------------------------------------------------- 帧协议
+
+export type HubFrame =
+  | { type: "hello"; from: string; name: string; kind: string; capabilities: string[] }
+  | { type: "hello_ok"; from: "relay"; peers: string[] }
+  | { type: "error"; from: string; message: string }
+  | { type: "task"; from: string; to: string; task_id: string; conversation_id: string; turn_id: string; text: string; start_app: string | null; created_at: string }
+  | { type: "task_received"; from: string; to: string; task_id: string }
+  | { type: "task_result"; from: string; to: string; task_id: string; status: "done" | "failed" | "stopped" | "timeout"; summary: string }
+  | { type: "approval_request"; from: string; to: string; approval_id: string; task_id: string; conversation_id: string; origin_device: string; tool: string; summary: string; target: string | null }
+  | { type: "approval_decision"; from: string; to: string; approval_id: string; approved: boolean }
+  | { type: "ping"; from: string }
+  | { type: "pong"; from: "relay" };
+
+const FRAME_TYPES = new Set([
+  "hello", "hello_ok", "error", "task", "task_received", "task_result",
+  "approval_request", "approval_decision", "ping", "pong",
+]);
+
+function isId(v: unknown): v is string {
+  return typeof v === "string" && v.length > 0 && v.length <= 200;
+}
+
+function isText(v: unknown, max = 20000): v is string {
+  return typeof v === "string" && v.length <= max;
+}
+
+function isOptId(v: unknown): v is string | null {
+  return v === null || isId(v);
+}
+
+/**
+ * 校验一帧：必须是 JSON 对象、类型已知、各字段齐全且在长度上限内。
+ * 不过就返回 null（调用方回 error 帧，不抛错、不把坏帧往下传）。
+ * from/to 是设备名字（见文件头），不是各机账本里的 id。
+ */
+export function parseHubFrame(raw: string): HubFrame | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > HUB_FRAME_MAX_BYTES) return null;
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  if (typeof obj.type !== "string" || !FRAME_TYPES.has(obj.type)) return null;
+  switch (obj.type) {
+    case "hello":
+      return isId(obj.from) && isText(obj.name, 200) && isText(obj.kind, 50) &&
+        Array.isArray(obj.capabilities) && obj.capabilities.every((c) => isText(c, 100))
+        ? { type: "hello", from: obj.from, name: obj.name, kind: obj.kind, capabilities: obj.capabilities as string[] }
+        : null;
+    case "hello_ok":
+      return obj.from === "relay" && Array.isArray(obj.peers) && obj.peers.every(isId)
+        ? { type: "hello_ok", from: "relay", peers: obj.peers as string[] }
+        : null;
+    case "error":
+      return isId(obj.from) && isText(obj.message, 500)
+        ? { type: "error", from: obj.from, message: obj.message }
+        : null;
+    case "task":
+      return isId(obj.from) && isId(obj.to) && isId(obj.task_id) && isText(obj.conversation_id, 200) &&
+        isText(obj.turn_id, 200) && isText(obj.text) && isOptId(obj.start_app) && isText(obj.created_at, 100)
+        ? {
+          type: "task", from: obj.from, to: obj.to, task_id: obj.task_id,
+          conversation_id: obj.conversation_id, turn_id: obj.turn_id, text: obj.text,
+          start_app: obj.start_app as string | null, created_at: obj.created_at,
+        }
+        : null;
+    case "task_received":
+      return isId(obj.from) && isId(obj.to) && isId(obj.task_id)
+        ? { type: "task_received", from: obj.from, to: obj.to, task_id: obj.task_id }
+        : null;
+    case "task_result":
+      return isId(obj.from) && isId(obj.to) && isId(obj.task_id) &&
+        (obj.status === "done" || obj.status === "failed" || obj.status === "stopped" || obj.status === "timeout") &&
+        isText(obj.summary, 20000)
+        ? { type: "task_result", from: obj.from, to: obj.to, task_id: obj.task_id, status: obj.status, summary: obj.summary }
+        : null;
+    case "approval_request":
+      return isId(obj.from) && isId(obj.to) && isId(obj.approval_id) && isId(obj.task_id) &&
+        isText(obj.conversation_id, 200) && isId(obj.origin_device) && isText(obj.tool, 200) &&
+        isText(obj.summary, 20000) && isOptId(obj.target)
+        ? {
+          type: "approval_request", from: obj.from, to: obj.to, approval_id: obj.approval_id,
+          task_id: obj.task_id, conversation_id: obj.conversation_id, origin_device: obj.origin_device,
+          tool: obj.tool, summary: obj.summary, target: obj.target as string | null,
+        }
+        : null;
+    case "approval_decision":
+      return isId(obj.from) && isId(obj.to) && isId(obj.approval_id) && typeof obj.approved === "boolean"
+        ? { type: "approval_decision", from: obj.from, to: obj.to, approval_id: obj.approval_id, approved: obj.approved }
+        : null;
+    case "ping":
+      return isId(obj.from) ? { type: "ping", from: obj.from } : null;
+    case "pong":
+      return obj.from === "relay" ? { type: "pong", from: "relay" } : null;
+    default:
+      return null;
+  }
+}
+
+/** 帧转 JSON 文本（超长直接抛错，不静默截断）。 */
+export function encodeHubFrame(frame: HubFrame): string {
+  const raw = JSON.stringify(frame);
+  if (raw.length > HUB_FRAME_MAX_BYTES) throw new Error("帧超过 64 KiB 上限");
+  return raw;
+}
+
+// ---------------------------------------------------------------- 中继配置
+
+export interface HubRelayConfig {
+  url: string;
+  deviceName: string;
+  savedAt: string;
+}
+
+function hubDir(home: string): string {
+  return join(home, ".nyra");
+}
+
+function atomicWrite0600(path: string, content: string): void {
+  // tmp 文件名用 basename（第 7 批教训：split("/").pop() 在 Windows 上会炸）。
+  const tmp = join(dirname(path), `.${basename(path)}.tmp-${process.pid}`);
+  writeFileSync(tmp, content, { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+export function readHubRelayConfig(home: string): HubRelayConfig | null {
+  try {
+    const path = join(hubDir(home), HUB_RELAY_CONFIG_FILE);
+    if (!existsSync(path)) return null;
+    const cfg = JSON.parse(readFileSync(path, "utf-8")) as HubRelayConfig;
+    if (typeof cfg.url !== "string" || typeof cfg.deviceName !== "string") return null;
+    return cfg;
+  } catch {
+    return null;
+  }
+}
+
+export function writeHubRelayConfig(home: string, config: HubRelayConfig): void {
+  mkdirSync(hubDir(home), { recursive: true, mode: 0o700 });
+  atomicWrite0600(join(hubDir(home), HUB_RELAY_CONFIG_FILE), JSON.stringify(config, null, 2) + "\n");
+}
+
+/** 中继地址只认 ws:// 与 wss://；返回主机名（事件里只记主机名，不记完整 URL）。 */
+export function parseHubRelayUrl(url: string): { host: string; port: number } {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`中继地址不对：${url}（应为 ws://主机:端口）`);
+  }
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+    throw new Error(`中继地址不对：${url}（应为 ws:// 或 wss://）`);
+  }
+  return { host: parsed.hostname || "unknown", port: parsed.port ? Number(parsed.port) : 0 };
+}
+
+// ---------------------------------------------------------------- 中继
+
+interface RelayPeer {
+  ws: { send: (data: string) => void; close: () => void };
+  name: string;
+  /** 中继本机注册表里的设备 id（事件与在线状态用它，路由用名字）。 */
+  deviceId: string;
+  lastPingAt: number;
+}
+
+interface RelaySocketData {
+  /** 中继本机注册表里的设备 id（空表示还没 hello）。 */
+  deviceId: string;
+  name: string;
+  lastPingAt: number;
+}
+
+/**
+ * 中继：只做路由，不存任务内容、不做决策。设备必须先在本机注册
+ * （`nyra hub register`），hello 里报的名字对不上注册表就拒绝。
+ * 路由按名字（见文件头）；事件与在线状态记中继本机注册表里的 id。
+ * 默认只绑 127.0.0.1；--host 0.0.0.0 才绑局域网（明文，只在可信网络用）。
+ */
+export class HubRelay {
+  readonly url: string;
+  readonly port: number;
+  readonly host: string;
+  // 同一台设备可能同时有会话长连接 + 一次发送的短连接：每设备一组 socket，
+  // 发的时候逐个发、坏的剔除；组空了才算下线（否则一次发送会把会话顶掉）。
+  private peers = new Map<string, Set<RelayPeer>>();
+  private server: { stop: () => void; port: number } | null = null;
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(
+    private home: string,
+    opts: { port?: number; host?: string },
+  ) {
+    this.host = opts.host ?? "127.0.0.1";
+    const port = opts.port ?? HUB_DEFAULT_PORT;
+    const peers = this.peers;
+    const homeDir = this.home;
+    const dropPeer = (name: string, peer: RelayPeer): void => {
+      const set = peers.get(name);
+      if (!set) return;
+      set.delete(peer);
+      if (set.size > 0) return;
+      peers.delete(name);
+      markDeviceOffline(homeDir, peer.deviceId);
+      recordStandaloneEvent(homeDir, "hub_peer_disconnected", { device_id: peer.deviceId });
+    };
+    const sweep = (): void => {
+      const now = Date.now();
+      for (const [name, set] of [...peers.entries()]) {
+        for (const peer of [...set]) {
+          if (now - peer.lastPingAt > HUB_PEER_SILENT_MS) {
+            try { peer.ws.close(); } catch { /* ignore */ }
+            dropPeer(name, peer);
+          }
+        }
+      }
+    };
+    const server = Bun.serve<RelaySocketData>({
+      port,
+      hostname: this.host,
+      fetch(req, srv) {
+        const upgraded = srv.upgrade(req, { data: { deviceId: "", name: "", lastPingAt: Date.now() } });
+        if (upgraded) return undefined;
+        return new Response("nyra hub relay (websocket only)", { status: 200 });
+      },
+      websocket: {
+        open(ws) {
+          ws.data.deviceId = "";
+          ws.data.name = "";
+          ws.data.lastPingAt = Date.now();
+        },
+        message(ws, message) {
+          const raw = String(message);
+          const frame = parseHubFrame(raw);
+          const send = (f: HubFrame): void => {
+            try { ws.send(encodeHubFrame(f)); } catch { /* ignore */ }
+          };
+          if (!frame) {
+            send({ type: "error", from: "relay", message: "帧不对：不是合法的 JSON 帧，或超过 64 KiB" });
+            return;
+          }
+          const data = ws.data;
+          if (frame.type === "hello") {
+            if (data.deviceId) {
+              send({ type: "error", from: "relay", message: "已经打过招呼了，不用重复 hello" });
+              return;
+            }
+            // 按名字认人（见文件头）：名字是跨机器共享的键，id 不是。
+            const known = readHubDevices(homeDir).find((d) => d.name === frame.name);
+            if (!known) {
+              send({ type: "error", from: "relay", message: `设备未在本机注册：先在这台机器上 nyra hub register ${frame.name}` });
+              try { ws.close(); } catch { /* ignore */ }
+              return;
+            }
+            data.deviceId = known.id;
+            data.name = frame.name;
+            data.lastPingAt = Date.now();
+            let set = peers.get(frame.name);
+            if (!set) {
+              set = new Set();
+              peers.set(frame.name, set);
+            }
+            set.add({
+              ws: ws as unknown as RelayPeer["ws"],
+              name: frame.name,
+              deviceId: known.id,
+              lastPingAt: Date.now(),
+            });
+            markDeviceSeen(homeDir, known.id);
+            recordStandaloneEvent(homeDir, "hub_peer_connected", { device_id: known.id });
+            send({ type: "hello_ok", from: "relay", peers: [...peers.keys()].filter((name) => name !== frame.name) });
+            return;
+          }
+          if (!data.deviceId) {
+            send({ type: "error", from: "relay", message: "先发 hello 打招呼" });
+            return;
+          }
+          if (frame.type === "ping") {
+            data.lastPingAt = Date.now();
+            const set = peers.get(data.name);
+            if (set) {
+              for (const peer of set) {
+                if (peer.ws === (ws as unknown as RelayPeer["ws"])) peer.lastPingAt = Date.now();
+              }
+            }
+            send({ type: "pong", from: "relay" });
+            return;
+          }
+          if (frame.type === "task" || frame.type === "task_received" || frame.type === "task_result" ||
+            frame.type === "approval_request" || frame.type === "approval_decision") {
+            const targets = peers.get(frame.to);
+            if (!targets || targets.size === 0) {
+              send({ type: "error", from: "relay", message: "对方设备不在线" });
+              return;
+            }
+            let sent = false;
+            for (const target of [...targets]) {
+              try {
+                target.ws.send(raw);
+                sent = true;
+              } catch {
+                dropPeer(frame.to, target);
+              }
+            }
+            if (!sent) send({ type: "error", from: "relay", message: "发给对方设备失败" });
+            return;
+          }
+          // hello_ok / pong / error 不由客户端发给中继。
+          send({ type: "error", from: "relay", message: `中继不处理 ${frame.type} 帧` });
+        },
+        close(ws) {
+          const data = ws.data;
+          if (!data.deviceId) return;
+          const set = peers.get(data.name);
+          if (!set) return;
+          for (const peer of [...set]) {
+            if (peer.ws === (ws as unknown as RelayPeer["ws"])) dropPeer(data.name, peer);
+          }
+        },
+      },
+    });
+    this.server = server as unknown as { stop: () => void; port: number };
+    this.port = server.port ?? port;
+    this.url = `ws://${this.host === "0.0.0.0" ? "127.0.0.1" : this.host}:${server.port}`;
+    this.sweepTimer = setInterval(sweep, HUB_PING_INTERVAL_MS);
+    recordStandaloneEvent(homeDir, "hub_relay_started", { host: this.host, port: this.port });
+  }
+
+  /** 当前连着的设备名字（路由键）。 */
+  connectedDeviceNames(): string[] {
+    return [...this.peers.keys()];
+  }
+
+  stop(): void {
+    try { this.server?.stop(); } catch { /* ignore */ }
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
+    this.peers.clear();
+  }
+}
+
+// ---------------------------------------------------------------- 客户端
+
+export class HubClient {
+  private ws: WebSocket | null = null;
+  private handlers = new Set<(frame: HubFrame) => void>();
+  private openPromise: Promise<void> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private lastPingSentAt = 0;
+  private lastPongAt = 0;
+  private closed = false;
+
+  constructor(
+    private home: string,
+    private opts: {
+      url: string;
+      device: HubDevice;
+      pingMs?: number;
+      onClose?: (reason: string) => void;
+    },
+  ) {}
+
+  get isConnected(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN && !this.closed;
+  }
+
+  onFrame(handler: (frame: HubFrame) => void): () => void {
+    this.handlers.add(handler);
+    return () => { this.handlers.delete(handler); };
+  }
+
+  private emit(frame: HubFrame): void {
+    for (const h of [...this.handlers]) {
+      try { h(frame); } catch { /* ignore */ }
+    }
+  }
+
+  connect(): Promise<void> {
+    if (this.openPromise) return this.openPromise;
+    const { url, device } = this.opts;
+    const pingMs = this.opts.pingMs ?? HUB_PING_INTERVAL_MS;
+    this.openPromise = new Promise((resolvePromise, rejectPromise) => {
+      let settled = false;
+      const fail = (err: Error): void => {
+        if (settled) return;
+        settled = true;
+        try { this.ws?.close(); } catch { /* ignore */ }
+        rejectPromise(err);
+      };
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      const timer = setTimeout(() => fail(new Error(`中继连不上：${url}（先确认中继已起，地址没写错）`)), HUB_HELLO_TIMEOUT_MS);
+      ws.onopen = () => {
+        try {
+          // hello 报名字（见文件头）：中继按名字在注册表里认人。
+          ws.send(encodeHubFrame({
+            type: "hello", from: device.name, name: device.name,
+            kind: device.kind, capabilities: device.capabilities,
+          }));
+        } catch {
+          fail(new Error("hello 发不出去"));
+        }
+      };
+      ws.onmessage = (ev) => {
+        const frame = parseHubFrame(String(ev.data));
+        if (!frame) return;
+        if (frame.type === "hello_ok") {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const { host } = parseHubRelayUrl(url);
+          recordStandaloneEvent(this.home, "hub_connected", { device_id: device.id, host });
+          this.lastPongAt = Date.now();
+          this.pingTimer = setInterval(() => {
+            if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+            if (this.lastPingSentAt > 0 && Date.now() - this.lastPingSentAt > 10000 && this.lastPongAt < this.lastPingSentAt) {
+              this.close();
+              this.opts.onClose?.("心跳超时：中继 10 秒没回 pong");
+              return;
+            }
+            this.lastPingSentAt = Date.now();
+            try {
+              this.ws.send(encodeHubFrame({ type: "ping", from: device.name }));
+            } catch { /* ignore */ }
+          }, pingMs);
+          resolvePromise();
+          return;
+        }
+        if (frame.type === "error" && !settled) {
+          fail(new Error(frame.message));
+          return;
+        }
+        if (frame.type === "pong") {
+          this.lastPongAt = Date.now();
+          return;
+        }
+        this.emit(frame);
+      };
+      ws.onerror = () => {
+        if (!settled) fail(new Error(`中继连不上：${url}（先确认中继已起，地址没写错）`));
+      };
+      ws.onclose = () => {
+        if (this.pingTimer) clearInterval(this.pingTimer);
+        this.pingTimer = null;
+        this.ws = null;
+        if (!settled) fail(new Error("连接没建立就断了"));
+        this.opts.onClose?.("连接已断开");
+      };
+    });
+    return this.openPromise;
+  }
+
+  /** 等一帧符合条件的帧（超时返回 null，不抛错）。 */
+  waitForFrame(predicate: (frame: HubFrame) => boolean, timeoutMs: number): Promise<HubFrame | null> {
+    return new Promise((resolvePromise) => {
+      if (!this.isConnected) {
+        resolvePromise(null);
+        return;
+      }
+      const off = this.onFrame((frame) => {
+        if (!predicate(frame)) return;
+        clearTimeout(timer);
+        off();
+        resolvePromise(frame);
+      });
+      const timer = setTimeout(() => {
+        off();
+        resolvePromise(null);
+      }, timeoutMs);
+    });
+  }
+
+  send(frame: HubFrame): boolean {
+    if (!this.isConnected || !this.ws) return false;
+    try {
+      this.ws.send(encodeHubFrame(frame));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    try { this.ws?.close(); } catch { /* ignore */ }
+    this.ws = null;
+  }
+}
+
+// ---------------------------------------------------------------- 一次发送
+
+export interface HubSendOutcome {
+  delivered: boolean;
+  reason: string;
+}
+
+/**
+ * 一次性把任务发给对方设备：连中继、发 task 帧、等对方的 task_received
+ * 回执（10 秒），然后断开。送达与否如实返回，不假装已送达。
+ */
+export async function sendHubTaskOnce(
+  home: string,
+  opts: { url: string; device: HubDevice; task: HubTask },
+): Promise<HubSendOutcome> {
+  const { url, device, task } = opts;
+  // 目标用名字发（见文件头）：对方在本机账本里的 id 只在本地有意义。
+  const target = readHubDevices(home).find((d) => d.id === task.targetDevice);
+  if (!target) {
+    recordStandaloneEvent(home, "hub_task_sent", { task_id: task.taskId, device_id: task.targetDevice, delivered: false });
+    return { delivered: false, reason: "目标设备在本地账本里找不到了" };
+  }
+  const client = new HubClient(home, { url, device });
+  try {
+    await client.connect();
+  } catch (err: unknown) {
+    const reason = err instanceof Error ? err.message : String(err);
+    recordStandaloneEvent(home, "hub_task_sent", { task_id: task.taskId, device_id: task.targetDevice, delivered: false });
+    return { delivered: false, reason };
+  }
+  try {
+    const sent = client.send({
+      type: "task", from: device.name, to: target.name, task_id: task.taskId,
+      conversation_id: task.conversationId, turn_id: task.turnId, text: task.text,
+      start_app: task.startApp, created_at: task.createdAt,
+    });
+    if (!sent) {
+      recordStandaloneEvent(home, "hub_task_sent", { task_id: task.taskId, device_id: task.targetDevice, delivered: false });
+      return { delivered: false, reason: "连接已断开，帧没发出去" };
+    }
+    const reply = await client.waitForFrame(
+      (f) => (f.type === "task_received" && f.task_id === task.taskId) || f.type === "error",
+      HUB_SEND_TIMEOUT_MS,
+    );
+    if (reply?.type === "task_received") {
+      recordStandaloneEvent(home, "hub_task_sent", { task_id: task.taskId, device_id: task.targetDevice, delivered: true });
+      return { delivered: true, reason: "对方设备已确认收到" };
+    }
+    const reason = reply?.type === "error" ? reply.message : "10 秒内没等到对方回执";
+    recordStandaloneEvent(home, "hub_task_sent", { task_id: task.taskId, device_id: task.targetDevice, delivered: false });
+    return { delivered: false, reason };
+  } finally {
+    client.close();
+  }
+}
+
+// ---------------------------------------------------------------- 会话
+
+/**
+ * 把账本里的 id 或名字换成帧里要用的设备名字：本地账本里按 id 找得到就
+ * 用它的名字；已经是名字就直接用；都找不到就原样发（中继会回“不在线”）。
+ */
+export function resolveDeviceName(home: string, idOrName: string): string {
+  const devices = readHubDevices(home);
+  const byId = devices.find((d) => d.id === idOrName);
+  if (byId) return byId.name;
+  if (devices.some((d) => d.name === idOrName)) return idOrName;
+  return idOrName;
+}
+
+/**
+ * `nyra hub connect` 的运行时：保持一条到中继的出站连接，收到的任务与
+ * 审批记进本地账本；本地账本里任务状态变了（做完/失败/叫停）、审批被
+ * 决定了，就把结果/决定发回对方。只转发状态变化，不轮询发重复帧；
+ * 断开不自动重连——掉线就明说，让用户重连（重连不丢账本）。
+ */
+export class HubSession {
+  private client: HubClient | null = null;
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
+  private taskStatus = new Map<string, string>();
+  private approvalStatus = new Map<string, string>();
+  private approvalRequested = new Set<string>();
+  private pendingSends = new Map<string, { frame: HubFrame; tries: number }>();
+  private started = false;
+  private closeHandler: ((reason: string) => void) | null = null;
+
+  constructor(
+    private home: string,
+    private opts: {
+      url: string;
+      device: HubDevice;
+      pollMs?: number;
+      onError?: (message: string) => void;
+    },
+  ) {}
+
+  get device(): HubDevice {
+    return this.opts.device;
+  }
+
+  get isConnected(): boolean {
+    return this.client?.isConnected ?? false;
+  }
+
+  /** 连上之后再接断开回调（连不上时不触发，避免多余输出）。 */
+  setOnClose(cb: (reason: string) => void): void {
+    this.closeHandler = cb;
+  }
+
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    const client = new HubClient(this.home, {
+      url: this.opts.url,
+      device: this.opts.device,
+      onClose: (reason) => this.closeHandler?.(reason),
+    });
+    this.client = client;
+    client.onFrame((frame) => this.handleFrame(frame));
+    await client.connect();
+    // 快照当前账本状态：启动前已终态的任务/审批不再转发，只跟启动后的变化。
+    for (const t of readHubTasks(this.home)) this.taskStatus.set(t.taskId, t.status);
+    for (const a of readHubApprovals(this.home)) this.approvalStatus.set(a.approvalId, a.status);
+    this.watchTimer = setInterval(() => this.tick(), this.opts.pollMs ?? 1000);
+  }
+
+  stop(): void {
+    this.started = false;
+    if (this.watchTimer) clearInterval(this.watchTimer);
+    this.watchTimer = null;
+    try { this.client?.close(); } catch { /* ignore */ }
+    this.client = null;
+  }
+
+  private queueSend(key: string, frame: HubFrame): void {
+    if (this.pendingSends.has(key)) return;
+    this.pendingSends.set(key, { frame, tries: 0 });
+    this.flushPending();
+  }
+
+  private flushPending(): void {
+    if (!this.client?.isConnected) return;
+    for (const [key, pending] of [...this.pendingSends.entries()]) {
+      if (pending.tries >= 30) {
+        this.pendingSends.delete(key);
+        this.opts.onError?.(`发给对方的帧 30 次没发出去，已丢弃（${pending.frame.type}）`);
+        continue;
+      }
+      pending.tries += 1;
+      if (this.client.send(pending.frame)) this.pendingSends.delete(key);
+    }
+  }
+
+  private tick(): void {
+    this.flushPending();
+    // 任务：从别处发来的任务（fromDevice 是发送方的名字）在本机终态了 →
+    // 把结果发回对方。
+    for (const t of readHubTasks(this.home)) {
+      const prev = this.taskStatus.get(t.taskId);
+      if (prev === undefined) {
+        this.taskStatus.set(t.taskId, t.status);
+        continue;
+      }
+      if (prev === t.status) continue;
+      this.taskStatus.set(t.taskId, t.status);
+      if (t.fromDevice &&
+        (t.status === "done" || t.status === "failed" || t.status === "stopped" || t.status === "timeout")) {
+        this.queueSend(`result:${t.taskId}`, {
+          type: "task_result", from: this.opts.device.name, to: resolveDeviceName(this.home, t.fromDevice),
+          task_id: t.taskId, status: t.status, summary: t.resultSummary ?? "",
+        });
+      }
+    }
+    // 审批：本机发起、指了通知对象、还没发 → 发审批请求；从别处来的审批
+    // 在本机被决定了 → 把决定发回提问的设备。
+    for (const a of readHubApprovals(this.home)) {
+      const prev = this.approvalStatus.get(a.approvalId);
+      if (prev === undefined) {
+        this.approvalStatus.set(a.approvalId, a.status);
+      } else if (prev !== a.status) {
+        this.approvalStatus.set(a.approvalId, a.status);
+        if (a.status !== "pending" && a.originDevice !== this.opts.device.id) {
+          this.queueSend(`decision:${a.approvalId}`, {
+            type: "approval_decision", from: this.opts.device.name, to: resolveDeviceName(this.home, a.originDevice),
+            approval_id: a.approvalId, approved: a.status === "approved",
+          });
+        }
+      }
+      if (a.status === "pending" && a.originDevice === this.opts.device.id &&
+        a.notifyDevice && a.notifyDevice !== this.opts.device.id &&
+        !this.approvalRequested.has(a.approvalId)) {
+        this.approvalRequested.add(a.approvalId);
+        this.queueSend(`request:${a.approvalId}`, {
+          type: "approval_request", from: this.opts.device.name, to: resolveDeviceName(this.home, a.notifyDevice),
+          approval_id: a.approvalId, task_id: a.taskId, conversation_id: a.conversationId,
+          origin_device: this.opts.device.name, tool: a.tool, summary: a.summary, target: a.target,
+        });
+        recordStandaloneEvent(this.home, "hub_approval_sent", { approval_id: a.approvalId, device_id: a.notifyDevice });
+      }
+    }
+  }
+
+  private handleFrame(frame: HubFrame): void {
+    // 路由按名字（见文件头）：me 是本机的设备名字。
+    const me = this.opts.device.name;
+    switch (frame.type) {
+      case "task": {
+        if (frame.to !== me) return;
+        const createdAt = Date.parse(frame.created_at);
+        const task = createHubTask(this.home, {
+          conversationId: frame.conversation_id,
+          turnId: frame.turn_id,
+          targetDevice: this.opts.device.id,
+          text: frame.text,
+          startApp: frame.start_app,
+          now: Number.isFinite(createdAt) ? createdAt : Date.now(),
+          taskId: frame.task_id,
+          fromDevice: frame.from,
+        });
+        this.taskStatus.set(task.taskId, task.status);
+        this.client?.send({ type: "task_received", from: me, to: frame.from, task_id: task.taskId });
+        recordStandaloneEvent(this.home, "hub_task_received", { task_id: task.taskId, device: frame.from });
+        return;
+      }
+      case "task_result": {
+        if (frame.to !== me) return;
+        const updated = applyHubTaskResult(this.home, frame.task_id, frame.status, frame.summary);
+        if (updated) this.taskStatus.set(updated.taskId, updated.status);
+        return;
+      }
+      case "approval_request": {
+        if (frame.to !== me) return;
+        const existing = readHubApprovals(this.home).find((a) => a.approvalId === frame.approval_id);
+        if (existing) return;
+        const approval = requestHubApproval(this.home, {
+          approvalId: frame.approval_id,
+          taskId: frame.task_id,
+          conversationId: frame.conversation_id,
+          originDevice: frame.origin_device,
+          tool: frame.tool,
+          summary: frame.summary,
+          target: frame.target,
+          notifyDevice: null,
+        });
+        this.approvalStatus.set(approval.approvalId, approval.status);
+        recordStandaloneEvent(this.home, "hub_approval_received", { approval_id: approval.approvalId, device: frame.from });
+        return;
+      }
+      case "approval_decision": {
+        if (frame.to !== me) return;
+        const decided = decideHubApproval(this.home, frame.approval_id, frame.approved);
+        if (decided) this.approvalStatus.set(decided.approvalId, decided.status);
+        return;
+      }
+      case "error": {
+        this.opts.onError?.(`中继：${frame.message}`);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+}
