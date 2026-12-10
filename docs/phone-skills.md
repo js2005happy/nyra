@@ -26,7 +26,8 @@
   多次 fsync，200 条上限的测试会因此超时；只记技能 id、App、步数）。
   `phone_skill_stale` 仍未发出——
   `noteSkillStall` / `isSkillStale` 是纯函数，调用它的手机操作
-  运行时循环还没建起来，等循环接上后再发，不造假。
+  运行时循环不执行技能（意向里没有技能 id、无从记卡住），第 12 批
+  复查过仍是这样，不造假。
 
 ### 过期与锁定
 
@@ -63,7 +64,8 @@
 
 运行事件（第 8 批）：`decider_used` / `decider_fix_saved` 仍未发出——
 `decideWithSkillFirst` / `addSkillFix` 是纯函数，没有运行时调用方
-（手机操作循环还没建起来），等循环接上后再发，不造假。
+（循环没有卡住处理、不调决策器；模型决策器本身也只留接口、须用户
+给 key，第 12 批复查过仍是这样），不造假。
 
 选项由读屏快照里的控件生成（`optionsFromSnapshot`：id + 可见文字，
 无文字的控件不进选项）。
@@ -128,9 +130,11 @@ Authorization: Bearer <TYPESAFE_API_KEY>
 `decideHandsRung` 选最低可用的档。爬阶梯前先说明为什么要爬
 （`ladderClimbNote`：这一档为什么不够、下一档贵在哪 / 险在哪）。
 
-运行事件（第 8 批）：`hands_rung_used` / `hands_tap_refused` 仍未发出——
-`logHandsRung` / `checkTapTarget` 是纯函数，没有运行时调用方
-（手机操作循环还没建起来），等循环接上后再发，不造假。
+运行事件（第 8 批）：`hands_tap_refused` 在第 12 批已接上（操作循环
+tap 前验目标，验不过拒绝并记事件）；`hands_rung_used` 仍未发出——
+`decideHandsRung` / `logHandsRung` 是纯函数，选档要的 API/抓取/
+浏览器可用性信息循环里没有（手机通道只走屏幕这一档），没法真选，
+第 12 批复查过仍是这样，不造假。
 
 ### 独立 Hands 视觉模型行
 
