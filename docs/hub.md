@@ -1,10 +1,10 @@
-# 跨设备 Hub v1
+# 跨设备 Hub
 
 > 第 3 批（Mika P13 + nanoMuse 第 1 件 + Poki 设备租约/回起始 App + Mika P8）。
 > 只做核心侧：设备注册、task 信封、审批回原设备、`@设备名` 指派、
 > Remote control 开关、设备租约、回起始 App、定时任务回原会话的回执。
-> 跨设备传输（WebSocket 中继）不在本批，任务先记进本地账本，等传输层
-> 接通后再发——`nyra hub task` 会明说这一点，不假装任务已经发过去了。
+> 第 10 批补上跨设备传输（WebSocket 中继，见下）：任务能真正发到对方
+> 设备上，做完结果回传；审批请求能发给对方，决定回传到提问的设备。
 
 ## 设计
 
@@ -124,10 +124,68 @@ nyra hub status                               同上
 nyra hub devices                              列出已注册设备
 nyra hub register <名字> [kind]               注册一台设备
 nyra hub task <@设备名|设备id> <内容>          给一台设备派个任务
+nyra hub send <任务 id>                       重发一条留在账本里的任务
+nyra hub result <任务 id> <done|failed|stopped> <结果摘要>  标记收到的任务已出结果
 nyra hub approve <审批 id> <allow|deny>       决定一张待批卡
 nyra hub card <审批 id> <allow|deny|stop>     决定一张锁屏审批卡
 nyra hub remote <设备名|id> <on|off>          Remote control 开关
+nyra hub relay [--port N] [--host 127.0.0.1|0.0.0.0]  起一个中继（前台，Ctrl+C 停）
+nyra hub connect <ws://主机:端口> --as <设备名>  连上中继（前台，收任务、回结果）
 ```
+
+## WebSocket 传输层（第 10 批）
+
+中继 + 每台设备一条出站 WebSocket（nanoMuse N1 的拓扑，只借思路不抄
+代码）。实现用 Bun 原生 WebSocket（`Bun.serve` 服务端 + 全局
+`WebSocket` 客户端，沿用 `src/videoCall.ts` 信令的写法），不引新依赖。
+
+```bash
+# 家里电脑上起中继（默认只绑 127.0.0.1，端口 18790）
+nyra hub relay
+# 局域网里另一台设备要连：中继改绑 0.0.0.0（明文，只在可信网络用）
+nyra hub relay --port 18790 --host 0.0.0.0
+
+# 每台设备连上中继（--as 的名字须先在这台机器上注册；连上后自动记到
+# ~/.nyra/hub-relay.json（0600），之后 nyra hub task 会用这个地址发）
+nyra hub connect ws://192.168.1.10:18790 --as "我的 vivo"
+
+# 派任务：先记本地账本，再尝试发过去；对方在线就确认收到
+nyra hub task @我的vivo 帮我查一下天气
+# 对方不在线时任务留在账本（queued），上线后重发
+nyra hub send <任务 id>
+# 对方处理完，在对方那台设备上回结果（结果经中继回传到请求方账本）
+nyra hub result <任务 id> done "今天晴，3°C"
+```
+
+规则：
+
+- **hello 只认注册表**：设备必须先在中继那台机器上 `nyra hub register`
+  注册过，hello 里报的名字对不上就拒绝并明说原因。
+- **按名字认人**：设备 id 是每台机器注册时随机生成的，各机账本里的
+  id 对不上号；名字（`@设备名` 那个键）是用户在每台机器上都登记过
+  的同一个，帧里的 from/to、hello 的名字都是名字，id 只留在各机本地
+  账本与运行事件里。不要在两台机器上用同一个名字同时连中继——中继按
+  名字路由，会两边都收到。
+- **中继只做路由**：帧按 `to`（名字）转给目标设备，不存任务内容、不做决策；
+  帧是 JSON 文本，64 KiB 上限，校验不过回 error 帧。
+- **两端账本对得上**：任务与审批跨设备透传时沿用发送方的 id
+  （`task_id` / `approval_id`），接收方记账时 `fromDevice` 记发送方；
+  幂等（turn_id + 目标设备）与 15 分钟上限不变。
+- **结果与决定回传**：`nyra hub connect` 会话盯着本地账本，收到的任务
+  终态了（done/failed/stopped/timeout）就把结果发回发送方；从别处来
+  的审批在本机被决定了，就把决定发回提问的设备。重启会话时，启动前
+  已终态的任务不再重发结果。
+- **审批请求**：发起审批时可指定通知对象（`requestHubApproval` 的
+  `notifyDevice`），会话会把请求发给那台设备；对方决定后决定回传。
+- **送达如实报**：`nyra hub task` / `send` 等对方的 `task_received`
+  回执（10 秒）；对方不在线、中继连不上、回执超时都明说，任务留在
+  账本里，不假装已送达。
+- **心跳**：客户端每 30 秒发 ping，中继 90 秒没收到就当对端掉了，
+  在线状态翻回离线；客户端 10 秒没收到 pong 就断开、不自动重连，
+  掉线明说，让用户重连（重连不丢账本）。
+- **安全边界**：默认只绑回环；局域网模式全程明文 `ws://`，只在可信
+  网络里用；没有公网中继、没有 TLS、没有密码/验证码上网；帧里不带
+  凭证，任务内容只在两端账本里，不在中继落盘。
 
 ## 运行事件（第 8 批已接线）
 
@@ -144,6 +202,14 @@ nyra hub remote <设备名|id> <on|off>          Remote control 开关
 | `hub_lease_acquired` | 新租约拿到时 |
 | `hub_lease_released` | 租约释放成功时 |
 | `schedule_returned` | 定时任务跑完、每条回执记账时（没会话 id 的任务不记、不发） |
+| `hub_relay_started`（第 10 批） | 中继起起来时（主机名、端口） |
+| `hub_peer_connected`（第 10 批） | 一台设备连上中继时 |
+| `hub_peer_disconnected`（第 10 批） | 一台设备从中继断开时（同一设备还有别的连接在时不发） |
+| `hub_connected`（第 10 批） | 本机连上中继时（设备 id、主机名，不记完整 URL） |
+| `hub_task_sent`（第 10 批） | 任务一次发送的结局（送达与否如实记；目标记本机账本里的设备 id） |
+| `hub_task_received`（第 10 批） | 收到任务帧、记进本地账本时（发送方记名字，见上“按名字认人”） |
+| `hub_approval_sent`（第 10 批） | 审批请求发给对方设备时（目标记本机账本里的设备 id） |
+| `hub_approval_received`（第 10 批） | 收到审批请求、记进本地账本时（发送方记名字） |
 
 注意：运行记录写入时会对长 token 状字符串脱敏（32 字符以上记成
 `[已隐藏]`），设备 id、任务 id、审批 id 这类 UUID 状字段读回来是
@@ -152,9 +218,13 @@ nyra hub remote <设备名|id> <on|off>          Remote control 开关
 
 ## 已知限制
 
-- 跨设备传输（WebSocket 中继）没写：`nyra hub task` 只记本地账本，
-  任务还没发到对方设备上。
-- 设备在线状态是本地账本里的记录，不是实时心跳。
+- 设备在线状态是中继连接状态（连着就是在线），不是实时心跳之外的探测；
+  局域网断网后最长 90 秒才翻回离线。
 - 租约只在单机账本里有效，多实例同时跑会冲突——传输层接通后由中继
-  统一管。
+  统一管（本批未做，中继只路由帧、不管租约）。
 - 定时任务回原会话只记回执，不推送。
+- 断开不自动重连：掉线就明说，让用户重连；重连不丢账本。
+- 没有 TLS 与鉴权：中继只认注册表里的设备名字，全程明文，只在回环
+  或可信局域网里用；不要把中继暴露到公网。
+- 手机端（Kotlin）还没接中继：现在能连中继的只有 Nyra CLI 进程；
+  手机端接中继是第 11 批的事，真机联调须用户在真机上做。
