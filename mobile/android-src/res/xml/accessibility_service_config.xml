@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- mobile/android-src/res/xml/accessibility_service_config.xml
+     无障碍服务配置（第 11 批）：只在需要时读窗口内容（canRetrieveWindowContent），
+     不监听通知、不读密码以外的输入内容。事件只取窗口变化/点击/文字变化，
+     且服务自己只记“还活着”的时间，不记事件内容。 -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/accessibility_service_description"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeViewClicked|typeViewTextChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:notificationTimeout="100" />
