@@ -36,11 +36,12 @@ function solidPng(size: number, hex: string): Buffer {
 
 const WWW = join(import.meta.dir, "..", "www");
 
-/** 启动器页：模板里的方块头与丸子占位换成 SVG（id 按出现顺序编号，页面里不重复）。 */
+/** 启动器页：模板里的方块头与丸子占位换成 SVG（id 按出现顺序编号，页面里不重复）。手机操作 hub 客户端（mobile/src/phone-hub-client.ts，纯 JS 兼容）原样内联。 */
 export function buildLauncherHtml(src = readFileSync(join(WWW, "index.src.html"), "utf-8")): string {
   let n = 0;
   return src
     .replace("{{MARK}}", inlineMarkSvg("mark"))
+    .replace("{{PHONE_HUB_CLIENT}}", readFileSync(join(import.meta.dir, "..", "src", "phone-hub-client.ts"), "utf-8"))
     .replace(/\{\{MASCOT:([a-z]+):([a-z]+):(\d+)\}\}/g, (_m, key: string, state: string, size: string) =>
       `<span style="width:${size}px;height:${size}px">${mascotSvg(key, state as MascotState, Number(size), { id: `l${++n}` })}</span>`);
 }
