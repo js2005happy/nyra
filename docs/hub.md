@@ -187,6 +187,26 @@ nyra hub result <任务 id> done "今天晴，3°C"
   网络里用；没有公网中继、没有 TLS、没有密码/验证码上网；帧里不带
   凭证，任务内容只在两端账本里，不在中继落盘。
 
+## 手机帧（第 11 批）
+
+手机端（Kotlin 服务 + Capacitor 桥 + 启动器页里的 hub 客户端）走同一条
+中继收发 `phone_request` / `phone_response` 帧（64 KiB 上限、JSON 文本，
+与任务帧同一套路由：按设备名字转给目标设备）。
+
+- **电脑 → 手机**：`screen.read`（读一次屏）、`action.run`（点按/输入/
+  滑动/按键/开 App/截图）、`selfcheck`（兼容性自检）、`handover.request`
+  （告诉手机“这一步须用户接手”，启动器页弹横条）。`phone_request` 的
+  开关在帧的 `kind` 字段上，`payload` 只装参数；回执是 `phone_response`
+ （`ok` + `result` 字符串，调用方自校验）。
+- **手机 → 电脑**：`pair.confirm`（填 6 位码确认配对）、`handover.done`
+  （用户点“我做完了”）、`service.status`（无障碍服务开没开 + 机型心跳）。
+  `nyra hub connect` 会话里接这些帧：码对上才推进到 `paired`、记
+  `phone_pair_completed` 事件；错码、过期码回绝，不抛错、不拖垮会话。
+- **快照帧上限**：快照最多 150 个元素（`PHONE_SNAPSHOT_MAX_ELEMENTS`），
+  再多手机端先截——超了帧就超 64 KiB，中继直接拒收。
+- **原文只进帧**：`type` 动作的输入文本只进帧，不进账本、事件与日志；
+  快照里的密码框只报“有个密码框”，验证码只报“有验证码”。
+
 ## 运行事件（第 8 批已接线）
 
 以下事件在对应函数里真实发出（独立运行记录，`nyra runs show` 能查到；
@@ -226,5 +246,6 @@ nyra hub result <任务 id> done "今天晴，3°C"
 - 断开不自动重连：掉线就明说，让用户重连；重连不丢账本。
 - 没有 TLS 与鉴权：中继只认注册表里的设备名字，全程明文，只在回环
   或可信局域网里用；不要把中继暴露到公网。
-- 手机端（Kotlin）还没接中继：现在能连中继的只有 Nyra CLI 进程；
-  手机端接中继是第 11 批的事，真机联调须用户在真机上做。
+- 手机端（Kotlin）已接中继（第 11 批）：`phone_request` / `phone_response`
+  帧走同一条中继按名字路由；但 Kotlin 在这台虚拟机上没编过、真机联调
+  没做，首次真机构建与配对须用户在真机上做。

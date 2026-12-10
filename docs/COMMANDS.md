@@ -173,7 +173,7 @@
 | `nyra a2a <serve\|card>` | A2A 服务端：别的 agent 经 HTTP 用 JSON-RPC 2.0 调用 Nyra（只读先行，写操作进 peer 提议门，须机主逐条批）；agent 卡片里带最小稳定契约 nyra-contract-v1（详见 `docs/a2a.md` 与 `docs/agent-contract.md`） |
 | `nyra screen <watch\|activity\|status\|takeover\|handover> <电脑 id>` | 缺口 50：只读看屏（实时画面 + 活动列表，帧指纹不记帧内容）与接管（take the wheel，须确认；接管期间 Bot 暂停、交还后从挂起点继续，全程记审计）；画面里密码/验证码/卡号自动打码（详见 `docs/bot-screen.md`） |
 | `nyra computer <status\|grant\|grants\|blocklist\|activity\|display\|require>` | G-P1-35：真机电脑操作守卫——禁碰窗口名单、可撤销授权、虚拟桌面 Xvfb、每一次动作留痕；禁碰名单与限流默认开，授权与虚拟桌面检查默认关、机主按需收紧（详见 `docs/computer-guard.md`） |
-| `nyra phone <status\|screen\|stop\|setup>` | Mika 想法批第 1 批：手机操作的地基——操作协议 + 只读读屏（M1）+ 手机守卫 + 配对清单（操作通道未接通时 screen 报未连接；详见 `docs/phone-operation.md`） |
+| `nyra phone <status\|screen\|stop\|setup\|pair\|action\|keepalive\|selfcheck>` | Mika 想法批第 1 批地基 + 第 11 批手机端 Android 核心：Kotlin 无障碍服务 + Capacitor 桥 + hub 中继收发 + 电脑出 6 位码配对 + vivo 保活 + 自检（Kotlin 没在真机上编过、真机联调没做；详见 `docs/phone-operation.md`） |
 | `nyra hub <status\|devices\|register\|task\|send\|result\|approve\|card\|remote\|relay\|connect>` | 第 3 批：跨设备 Hub v1——设备注册 + task 信封 + 审批回原设备 + @设备名指派 + Remote control 开关；第 10 批：WebSocket 中继传输（本机回环/局域网，任务发过去、结果回传；详见 `docs/hub.md`） |
 | `nyra browser <launch\|navigate\|tabs\|read\|click\|type\|shot\|stop>` | 本机浏览器操作：Chrome/Edge 自动启动（Nyra 自己的 profile，不碰真实浏览器 profile）、打开网页、管标签页、读页面、点元素、输文字、截图；紧急停止拦全部 browser 写动作（详见 `docs/browser-use.md`） |
 | `nyra voice <status\|speak <文字>\|enable-tts\|disable-tts\|transcribe <音频>\|realtime <list\|use\|status>>` | 语音指挥：看配置与可用性、读一段文字、开关自动回读；只转写不跑任务；实时语音服务商切换（默认 local，详见 `docs/realtime-voice.md`；详见 `docs/voice.md`） |

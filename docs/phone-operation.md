@@ -4,15 +4,25 @@
 CLI 形态。手机端（Kotlin 无障碍服务、Capacitor 插件桥）一个字都没写，
 真机联调没做。完整对照见 `research_notes/nyra-mika-parity-20261208.md`。
 
+第 11 批（见下“第 11 批：手机端 Android 核心”一节）补上了手机端：Kotlin
+无障碍服务 + Capacitor 插件 + 手机端 hub 客户端 + 电脑发 6 位码、手机
+确认的配对流程 + vivo 保活检测 + 兼容性自检。代码写完了、本地测试过了，
+**Kotlin 在这台虚拟机上没编过（没 JDK / Gradle / Android SDK）、真机
+联调没做**——没跑通真机之前，一律不说“已在真机上跑通”。
+
 ## 现在能用什么
 
 ```sh
 nyra phone               # 当前状态
 nyra phone status        # 当前状态
-nyra phone screen        # 读一次当前屏（M1 只读）
+nyra phone screen        # 读一次当前屏（M1 只读；第 11 批起中继配好后走 hub 桥真读）
 nyra phone stop [原因]   # 一键全停
 nyra phone stop clear    # 解除停机
 nyra phone setup         # 打印用户侧配对清单
+nyra phone pair          # 第 11 批：电脑出 6 位码，等手机在 App 里确认（5 分钟）
+nyra phone action <tap|swipe|type|key|open-app|screenshot> --app <包名> [--confirm]  # 第 11 批：不带 --confirm 只演练、不动手
+nyra phone keepalive [confirm <id>]  # 第 11 批：vivo 保活四项核对 / 用户自认
+nyra phone selfcheck     # 第 11 批：兼容性自检（只动自己的测试页 + 系统设置）
 ```
 
 `nyra phone screen` 现在一定会报“手机未连接”——手机端操作通道（无障碍
@@ -105,17 +115,103 @@ CLI 绝不拿假桥当真屏。
    打开 Shizuku 再由 Nyra 重连。
 10. （明确不做）Root：vivo 官方不给解锁，不做。
 
+## 第 11 批：手机端 Android 核心（Kotlin 无障碍服务 + Capacitor 桥 + 配对 + vivo 保活）
+
+只借 Mika 的思路（先配对再开无障碍、支付/登录/验证码页交回用户、同一
+App 串行用、自检不打扰别的 App），不抄 Mika 代码、不装 Mika、不跑 Mika。
+
+### Kotlin 无障碍服务（`mobile/android-src/`）
+
+- `NyraAccessibilityService`（`dev.nyra.mobile`）：把节点树转成快照 JSON
+  （包名、显示名、元素 bounds/文字/能不能点、是不是密码框/输入框；截图
+  只记 SHA-256 指纹、不落盘），`dispatchGesture` 点按/滑动、`ACTION_SET_TEXT`
+  输入、全局动作返回/主页/最近任务；自带守卫镜像（禁碰 App/页与核心侧
+  `phoneGuard.ts` 的默认名单一致）与交接预判（`detectHandover` 同款）；
+  密码框只报 `[密码框]`、不替用户输；自检跑在自己的测试页上。
+- `NyraPhonePlugin`（Capacitor `@Plugin(name = "NyraPhone")`）：
+  `getStatus / readScreen / runAction / runSelfcheck / getKeepaliveStatus /
+  openAccessibilitySettings`，一律不在主线程跑。
+- `NyraPhoneBridge`（进程内单例接线）+ `NyraSelfcheckActivity`（程序写出
+  来的测试页：点按按钮、输入框、可滚动文字）。
+- 生成的 `android/` 平台目录**不进仓库**；`mobile/scripts/sync-android-sources.sh`
+  把源码 + 资源拷进 `cap add android` 生成的工程里、清单片段幂等插入。
+  首次真机构建在有 Android SDK 的机器上跑 `./gradlew assembleDebug`。
+
+### Capacitor 桥与 hub 客户端（`mobile/src/`）
+
+- `nyra-phone-plugin.ts`：插件的 TS 契约（方法与 Kotlin 插件一一对应）。
+- `phone-hub-client.ts`：手机端 hub 客户端（plain-JS 兼容写法，由
+  `make-assets.ts` 原样内联进启动器页）：连 `ws://<网关主机>:18790`、
+  hello 报 `kind: "phone"`；收 `phone_request`（`screen.read / action.run /
+  selfcheck / handover.request`），发 `pair.confirm / handover.done /
+  service.status`。通道默认关，用户在启动器页“手机操作”卡里亲手打开
+  才连（选择记 localStorage，只在之前开过时才自动重连）。
+- 启动器页新增“手机操作”卡（服务状态、中继状态、手机/电脑名、配对码
+  输入、开关、自检按钮）与交接横条（原因 + 人话 + “我做完了”按钮）。
+
+### 配对（第 1 批清单的第 5–6 项改走电脑出码）
+
+新顺序：电脑跑 `nyra phone pair` 出 6 位码（只打印一次；盘上只存
+SHA-256 + 过期时间，5 分钟有效、一次用完，文件 0600）→ 用户在手机
+Nyra App 里填码确认 → 手机发 `pair.confirm` → 电脑核对通过、状态推到
+`paired`、记 `phone_pair_completed` 事件。配对后再开无障碍服务（服务
+自己开，或按清单第 6 项手动开）。配对状态机不变（`unpaired →
+code-shown → paired → helper-connected → accessibility-on → ready`，
+`~/.nyra/phone.json`，重复推同一状态是幂等、非法跳转返回 null）。
+
+### vivo 保活（`src/phoneKeepalive.ts`，只写配置与检测逻辑，不做 root）
+
+针对 vivo V2408A / iQOO 13、Android 15、OriginOS 5，四项：
+`background-power`（后台耗电管理允许后台高耗电）、`autostart`（自启动）、
+`task-lock`（最近任务锁定）、`no-clean`（i管家别清理），每项附 OriginOS 5
+的操作步骤。**只有服务活没活是手机上报的**（`service.status` 心跳，90 秒
+内见过算活）；其余三项是用户亲手确认的自认，存在 `phone.json` 的
+`keepaliveConfirmed` 里，不冒充成系统检测。`nyra phone keepalive` 核对
+一遍并记 `phone_keepalive_checked` 事件。
+
+### 操作循环（`src/phoneHub.ts`，核心侧）
+
+`nyra phone action`（不带 `--confirm` 只演练、打印意向，不动手）：
+校验意向 → 守卫（停机/禁碰 App/禁碰键/限流）→ 同 App 串行锁 → 幂等
+（同一 `action_id` 只执行一次）→ `type` 带元素目标时先读屏、撞上密码框
+就变交接 → 经中继发 `action.run` → 记活动账本（只记动作/App/结果）+
+`phone_action_run` 事件。原文只进帧，不进账本、事件与日志。
+
+交接 Done 环终于接上了运行时调用方：`PhoneHandoverTracker` 等用户点
+Done（`handover.done` 帧写信号文件），点了解记 `handover_done`，10 分钟
+没点记 `handover_timeout`——第 8 批里这两个事件只登记、没 emitter 的
+缺口，本批补上了。
+
+### 自检（`src/phoneSelfcheck.ts`）
+
+六项：读屏、点按、输入、滚动、返回键、设置页；只动自己的测试页
+（`dev.nyra.mobile`）与系统设置（`com.android.settings`）。核心侧只校验
+结果形状：出现这两个包名之外的包就拒收。`nyra phone selfcheck` 跑一遍，
+记 `phone_selfcheck_done` 事件（机型、通过几项、总共几项）。
+
+### 运行事件（第 11 批新增 5 个，已登记进 `src/runs.ts` 的 EVENT_FIELDS）
+
+`phone_pair_completed`（设备、机型）、`phone_accessibility_on`（设备）、
+`phone_action_run`（动作、App、结果）、`phone_selfcheck_done`（机型、通过
+几项、总共几项）、`phone_keepalive_checked`（服务活没活）。只记声明的
+字段，不记正文、不记绝对路径、不记密钥类值。
+
 ## 已知限制
 
-- 本批只有核心侧协议 + 守卫 + 只读读屏的流程 + CLI 形态；手机端没写，
-  真机联调没做；`nyra phone screen` 在真机通道接好之前一律报未连接。
+- 第 11 批写完了手机端（Kotlin 服务 + Capacitor 桥 + hub 客户端 + 配对 +
+  保活 + 自检），但 **Kotlin 在这台虚拟机上没编过**（没 JDK / Gradle /
+  Android SDK）、**真机联调没做**；`nyra phone screen` 在真机通道接好
+  之前一律报未连接。首次真机构建在有 Android SDK 的机器上跑
+  `./gradlew assembleDebug`，再在真机上配对、自检、实测银行类 App 冲突。
 - 快照里的耗时是事件时间戳相减，是观测值不是精确计时；截图只记指纹。
 - 同 App 串行锁本批只有内存版 + 5 分钟过期；跨进程/跨设备的锁等守护
   进程落地后再做。
 - 视觉定位接线待接（`describe_image` 已有，但模型暂不能直接看图）；
   M2 的点按目前只能靠元素树，游戏和 WebView 页动不了。
 - 运行事件（第 8 批）：锁屏审批卡决定时发 `approval_card_decided`；
-  `approval_bound` / `approval_recheck_failed` / `handover_done` /
-  `handover_timeout` 仍未发出——`bindApproval` / `verifyApprovalBinding` /
-  `markHandoverDone` / `checkHandoverTimeout` 是纯函数，没有运行时调用方
-  （手机操作循环还没建起来），等循环接上后再发，不造假。
+  `approval_bound` / `approval_recheck_failed` 仍未发出——
+  `bindApproval` / `verifyApprovalBinding` 是纯函数，没有运行时调用方，
+  等循环接上后再发，不造假。`handover_done` / `handover_timeout` 在第 11
+  批已接上（`PhoneHandoverTracker`）；其余 6 个仍未发出（`sentinel_grant_revoked` /
+  `phone_skill_stale` / `decider_used` / `decider_fix_saved` / `hands_rung_used` /
+  `hands_tap_refused`，原因见第 8 批文档）。
