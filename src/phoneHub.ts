@@ -50,6 +50,7 @@ import {
   writeHandoverDoneSignal,
   type HandoverSession,
 } from "./approval.ts";
+import { checkTapTarget } from "./hands.ts";
 import { recordStandaloneEvent, type RunStore } from "./runs.ts";
 import type { PhoneBridge, PhoneBridgeStatus } from "./phoneScreen.ts";
 
@@ -362,6 +363,26 @@ export async function runPhoneAction(
         return { kind: "handover", handover };
       }
     }
+    // tap 先读屏验目标：点按必须有设备上报的元素撑着（Hands 坐标信任）。
+    // 只有坐标、找不到对应控件，或目标文字含敏感词，一律先问、不瞎点；
+    // 验不过记 hands_tap_refused（第 8 批留下的事件，第 12 批接上）。
+    if (clean.kind === "tap" && clean.target) {
+      const snapshot = await opts.bridge.readScreen();
+      if (snapshot.app.package !== clean.app) {
+        const reason = `目标 App ${clean.app} 不在前台（当前是 ${snapshot.app.package}），不瞎点`;
+        recordPhoneActivity(home, { time: new Date().toISOString(), action: "action.tap", app: clean.app, result: "refused", reason, session_id: opts.sessionId });
+        return { kind: "refused", reason };
+      }
+      const target = "element_id" in clean.target
+        ? { elementId: clean.target.element_id }
+        : { x: clean.target.x, y: clean.target.y };
+      const check = checkTapTarget(snapshot, target);
+      if (!check.ok) {
+        recordPhoneActivity(home, { time: new Date().toISOString(), action: "action.tap", app: clean.app, result: "refused", reason: check.reason, session_id: opts.sessionId });
+        emit("hands_tap_refused", { reason: check.reason, app: clean.app });
+        return { kind: "refused", reason: check.reason };
+      }
+    }
     const res = await opts.bridge.runAction(clean, opts.text);
     if (res.handover) {
       recordPhoneActivity(home, { time: new Date().toISOString(), action: `action.${clean.kind}`, app: clean.app, result: "ok", reason: `handover:${res.handover.reason}`, session_id: opts.sessionId });
@@ -408,6 +429,10 @@ export class PhoneHandoverTracker {
   async waitForDone(home: string, handoverId: string): Promise<"done" | "timeout"> {
     const session = this.sessions.get(handoverId);
     if (!session) return "timeout";
+    // 终态会话不再重发：第二次等同一个已 Done/已超时的交接，直接回
+    // 已有的结果，不重复记事件（第 12 批修的重复发出）。
+    if (session.status === "done") return "done";
+    if (session.status === "timeout") return "timeout";
     const outcome = await waitForHandoverDone(session, () => readHandoverDoneSignal(home, handoverId));
     if (outcome === "done") {
       const done = markHandoverDone(session);
