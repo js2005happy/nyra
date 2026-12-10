@@ -1,0 +1,18 @@
+<!-- mobile/android-src/AndroidManifest-service-snippet.xml
+     清单片段（第 11 批）：mobile/scripts/sync-android-sources.sh 会把它
+     插进 cap 生成的 AndroidManifest.xml 的 <application> 里（已存在就不重复插）。
+     服务 exported=false（只给系统调，别的 App 调不动）；自检 Activity 也不导出。 -->
+<service
+    android:name=".NyraAccessibilityService"
+    android:exported="false"
+    android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+    <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+    </intent-filter>
+    <meta-data
+        android:name="android.accessibilityservice"
+        android:resource="@xml/accessibility_service_config" />
+</service>
+<activity
+    android:name=".NyraSelfcheckActivity"
+    android:exported="false" />
