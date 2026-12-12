@@ -5,6 +5,7 @@
 //   nyra phone screen        读一次当前屏（中继已配 + 手机已注册时走 hub 桥，否则报未连接）
 //   nyra phone pair          出 6 位配对码，等手机在 App 里填码确认（5 分钟）
 //   nyra phone action ...    对手机做一个动作（须 --confirm 才真执行；不加只演练）
+//   nyra phone run-skill ... 跑一条已存技能（多步循环；须 --confirm 才真执行）
 //   nyra phone keepalive     vivo 保活四项核对（服务活没活看心跳，其余三项用户自认）
 //   nyra phone selfcheck     兼容性自检（只动自己的测试页 + 系统设置）
 //   nyra phone stop [原因]   一键全停
@@ -33,6 +34,8 @@ import {
   type PhoneBridge,
 } from "./phoneScreen.ts";
 import { HubPhoneBridge, ownHubDevice, resolvePhoneTargetName, runPhoneAction, waitForPhonePair } from "./phoneHub.ts";
+import { preflightPhoneSkill, runPhoneSkill } from "./phoneTaskLoop.ts";
+import { readPhoneSkills } from "./phoneSkills.ts";
 import { askApproval } from "./approvalUi.ts";
 import { readHubRelayConfig } from "./hubTransport.ts";
 import { checkPhoneKeepalive, confirmKeepaliveItem, formatKeepaliveCheck, VIVO_KEEPALIVE_ITEMS } from "./phoneKeepalive.ts";
@@ -225,6 +228,67 @@ export async function handlePhone(argv: string[], home: string): Promise<number>
       return 1;
     }
   }
+  if (sub === "run-skill") {
+    const ref = argv[1];
+    if (!ref || ref.startsWith("--")) {
+      process.stderr.write("用法：nyra phone run-skill <技能id或名字> [--text-1 <值> ...] [--phone <名字>] [--confirm]\n");
+      return 2;
+    }
+    const skill = readPhoneSkills(home).find((s) => s.id === ref || s.name === ref) ?? null;
+    if (!skill) {
+      process.stderr.write(`找不到技能“${ref}”（按 id 或名字找；技能文件 ~/.nyra/phone-skills.json）。\n`);
+      return 2;
+    }
+    // 参数显式传参：技能参数 text_1 对应 --text-1；值只进帧，不打印。
+    const params: Record<string, string> = {};
+    for (const p of skill.params) {
+      const v = flagValue(argv, `--${p.replace(/_/g, "-")}`);
+      if (v !== null) params[p] = v;
+    }
+    const preflight = preflightPhoneSkill(skill, params);
+    if (!argv.includes("--confirm")) {
+      const lines = [`只演练，不执行：技能“${skill.name}”（${skill.app}，${skill.steps.length} 步）`];
+      skill.steps.forEach((s, i) => {
+        lines.push(`  ${i + 1}. ${s.action}“${s.label || s.identifier}”${s.param ? `（参数 ${s.param}）` : ""}`);
+      });
+      if (skill.params.length > 0) {
+        lines.push(`参数：${skill.params.map((p) => `${p}${params[p] === undefined ? "（未给值）" : "（已给值）"}`).join("、")}`);
+      }
+      if (preflight) lines.push(`现在还跑不了：${preflight}`);
+      lines.push("确认执行加 --confirm（卡住时会调本地决策器，决策不够格就停下来问你，不猜）。");
+      process.stdout.write(lines.join("\n") + "\n");
+      return preflight ? 2 : 0;
+    }
+    if (preflight) {
+      process.stderr.write(`拒绝执行：${preflight}\n`);
+      return 2;
+    }
+    const bridge = new HubPhoneBridge(home, { targetName: flagValue(argv, "--phone") ?? undefined });
+    try {
+      const res = await runPhoneSkill(home, skill, {
+        bridge,
+        params,
+        approvePhoneAction: async (req) => {
+          const choice = await askApproval(`手机操作审批：${req.summary}，批吗？`);
+          return choice === "yes";
+        },
+      });
+      for (const note of res.notes) process.stdout.write(`注：${note}\n`);
+      if (res.kind === "done") {
+        process.stdout.write(`已跑完：${res.summary}\n`);
+        return 0;
+      }
+      process.stderr.write(`${res.kind === "refused" ? "拒绝执行" : "停下了"}：${res.reason}\n`);
+      if (res.kind === "stopped" && res.options.length > 0) {
+        process.stderr.write("当时屏幕上的选项：\n");
+        for (const o of res.options) process.stderr.write(`  - ${o.label}（${o.id}）\n`);
+      }
+      return res.kind === "refused" ? 2 : 1;
+    } catch (err: unknown) {
+      process.stderr.write(`执行失败：${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+  }
   if (sub === "keepalive") {
     if (argv[1] === "confirm") {
       const itemId = argv[2] ?? "";
@@ -270,7 +334,7 @@ export async function handlePhone(argv: string[], home: string): Promise<number>
     process.stdout.write("配对状态分六档：" + PHONE_PAIR_STATES.map((s) => PAIR_STATE_LABEL[s]).join(" → ") + "\n");
     return 0;
   }
-  process.stderr.write("用法：nyra phone <status|screen [--phone <名字>]|pair|action <种类> --app <包名> [--confirm]|keepalive [confirm <项>]|selfcheck|stop [原因]|stop clear|setup>\n");
+  process.stderr.write("用法：nyra phone <status|screen [--phone <名字>]|pair|action <种类> --app <包名> [--confirm]|run-skill <技能id或名字> [--text-1 <值>] [--confirm]|keepalive [confirm <项>]|selfcheck|stop [原因]|stop clear|setup>\n");
   return 2;
 }
 

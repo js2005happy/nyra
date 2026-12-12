@@ -374,6 +374,8 @@ export interface RunPhoneActionOpts {
   runId?: string;
   sessionId?: string;
   lock?: PhoneAppLock;
+  /** 整任务锁持有者（第 14 批多步循环）：锁已由它持有时本步不重复拿放。 */
+  lockHolderId?: string;
   seenIds?: Set<string>;
   /** 敏感动作的审批回调（没接时敏感动作一律拒绝，不自动放行）。 */
   approvePhoneAction?: PhoneApprovalCallback;
@@ -423,11 +425,16 @@ export async function runPhoneAction(
   if (seenIds.has(clean.action_id)) {
     return { kind: "refused", reason: `动作 ${clean.action_id} 已执行过，不重复执行（幂等）` };
   }
-  const acquired = lock.acquire(clean.app, clean.action_id);
-  if (!acquired.ok) {
-    const reason = acquired.reason === "already-holding" ? "一个任务同时只持一把 App 锁，换 App 先放旧锁" : `App ${clean.app} 正被另一任务用着，等它用完再试`;
-    recordPhoneActivity(home, { time: new Date().toISOString(), action: `action.${clean.kind}`, app: clean.app, result: "refused", reason, session_id: opts.sessionId });
-    return { kind: "refused", reason };
+  // 整任务持锁（第 14 批）：循环已拿着这把锁时，本步不重复拿放，
+  // 两步之间别的任务插不进来；没透传持有者时维持每步拿放的旧口径。
+  const holdsTaskLock = opts.lockHolderId !== undefined && lock.holder(clean.app) === opts.lockHolderId;
+  if (!holdsTaskLock) {
+    const acquired = lock.acquire(clean.app, clean.action_id);
+    if (!acquired.ok) {
+      const reason = acquired.reason === "already-holding" ? "一个任务同时只持一把 App 锁，换 App 先放旧锁" : `App ${clean.app} 正被另一任务用着，等它用完再试`;
+      recordPhoneActivity(home, { time: new Date().toISOString(), action: `action.${clean.kind}`, app: clean.app, result: "refused", reason, session_id: opts.sessionId });
+      return { kind: "refused", reason };
+    }
   }
   try {
     // type 先读屏：目标是密码框就变交接（Poki secure-field 规则）。
@@ -481,6 +488,7 @@ export async function runPhoneAction(
       // 没批过 / 没接回调 / 回调出错都落回下面的验目标拒绝（目标文字
       // 含敏感词，验不过、记 hands_tap_refused；第 12 批的口径不变）。
       let sensitiveApproved = false;
+      let gateReason: string | null = null;
       const tapElementId = "element_id" in clean.target ? clean.target.element_id : undefined;
       const tapEl = tapElementId
         ? snapshot.elements.find((e) => e.id === tapElementId)
@@ -493,12 +501,16 @@ export async function runPhoneAction(
           approve: opts.approvePhoneAction, bindings: approvalBindings, emit,
         });
         if (gate.ok) sensitiveApproved = true;
+        else gateReason = gate.reason;
       }
       const check = checkTapTarget(snapshot, target, { sensitiveApproved });
       if (!check.ok) {
-        recordPhoneActivity(home, { time: new Date().toISOString(), action: "action.tap", app: clean.app, result: "refused", reason: check.reason, session_id: opts.sessionId });
+        // 事件仍记验目标的理由（第 12 批口径）；返回给调用方的理由优先用
+        // 审批门的（用户拒绝/没接回调），多步循环靠它分清“在问人”与卡住。
+        const reason = gateReason ?? check.reason;
+        recordPhoneActivity(home, { time: new Date().toISOString(), action: "action.tap", app: clean.app, result: "refused", reason, session_id: opts.sessionId });
         emit("hands_tap_refused", { reason: check.reason, app: clean.app });
-        return { kind: "refused", reason: check.reason };
+        return { kind: "refused", reason };
       }
     }
     const res = await opts.bridge.runAction(clean, opts.text);
@@ -519,7 +531,7 @@ export async function runPhoneAction(
     recordPhoneActivity(home, { time: new Date().toISOString(), action: `action.${clean.kind}`, app: clean.app, result: "error", reason: reason.slice(0, 60), session_id: opts.sessionId });
     return { kind: "error", reason };
   } finally {
-    lock.release(clean.app, clean.action_id);
+    if (!holdsTaskLock) lock.release(clean.app, clean.action_id);
   }
 }
 
