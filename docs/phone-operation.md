@@ -186,14 +186,48 @@ code-shown → paired → helper-connected → accessibility-on → ready`，
 没批过（没问到、用户拒绝、没接回调）落回验目标拒绝、记
 `hands_tap_refused`，不自动放行。绑定只在进程内有效（key 为
 `phone_action::<App>::<动作>`），进程结束即失效，不落盘；`type` 的
-目标文字含敏感词同样先问，摘要只写字数、不写要输的原文。提交那一步
-（`splitTypeAndSubmit` 拆出来的 submit）目前还没有循环级调用方，
-多步任务循环落地后走同一道门，本批不 claim 已接上。
+目标文字含敏感词同样先问，摘要只写字数、不写要输的原文。敏感 tap
+没批过时，事件记验目标的理由、返回给调用方的理由用审批门的
+（用户拒绝 / 没接回调），多步循环靠它分清“在问人”与技能卡住。
 
 交接 Done 环终于接上了运行时调用方：`PhoneHandoverTracker` 等用户点
 Done（`handover.done` 帧写信号文件），点了解记 `handover_done`，10 分钟
 没点记 `handover_timeout`——第 8 批里这两个事件只登记、没 emitter 的
 缺口，本批补上了。
+
+### 多步任务循环（`src/phoneTaskLoop.ts`，第 14 批）
+
+执行一条已存技能：`nyra phone run-skill <技能id或名字> [--text-1 <值> ...] [--confirm]`
+（不带 `--confirm` 只演练：打印步骤清单与参数是否给值，不动手；
+参数值不打印）。循环管线：起跑前预检（过期技能、缺参数、`submit` /
+技能步存不下参数的动作，一律拒绝、不执行任何步骤）→ 整任务持一把
+App 锁（`runPhoneAction` 透传锁持有者，两步之间别的任务插不进来；
+步间同步放锁再拿刷新持有时间）→ 逐条执行：每步先等目标出现
+（按元素 id 精确找，找不到按标签 + 角色找；上限 10 秒、每 500ms
+轮询；匹配到多个取第一个并留记录）→ 调 `runPhoneAction` 过整条
+管线（守卫、幂等、审批绑定、验目标）→ 交接（密码框等）等用户点
+Done 后重读屏、从下一步续跑，10 分钟没点任务作废。
+
+卡住口径：等目标超时算一次卡住、动作被拒/报错算；问用户（决策器
+返回 null、敏感动作没接审批回调）、用户拒绝、交接超时不算。卡住
+计数写回磁盘；连续两次卡住技能过期，发 `phone_skill_stale` 并立即
+停下。卡住时调中途决策器（先老办法、再 `LocalDecider` 规则替身；
+预算每步 2 次、每轮 5 次）：决策成功发 `decider_used`（含老办法
+路径，`source` 区分），选中选项同样过守卫/验目标/审批，执行成功
+且新办法确实写回后发 `decider_fix_saved`；补救步代替卡住的这一步
+继续往下，不追加进技能步骤表。决策器返回 null 就停下、打印卡住的
+样子与屏幕选项、非零退出，不猜、不在循环中途弹交互问答。任务级
+上限：总时长 10 分钟、执行动作数不超过技能步数 + 决策补救步；
+停机开关步间再查一次，停了剩余步骤作废。任务成功清零卡住计数、
+`uses` +1 写回。三个事件记进任务自己的运行（与 `phone_action_run`
+同一条），只记登记字段。
+
+诚实边界：只在假 bridge 上验过，真机联调没做；`LocalDecider` 按
+关键词挑选项，不代表真“看懂”屏幕，Jev live 仍只留接口；
+`submit` 步骤 v1 不支持（动作意向没有 submit 字段，
+`splitTypeAndSubmit` 仍无循环级调用方）；本批只执行已存技能，
+不做“边跑边学”。连续两次卡住就过期可能偏严（手机卡、网慢也会
+中招），阈值是既定常数，不擅自改。
 
 ### 自检（`src/phoneSelfcheck.ts`）
 
@@ -228,6 +262,9 @@ Done（`handover.done` 帧写信号文件），点了解记 `handover_done`，10
   `handover_done` / `handover_timeout` 在第 11 批已接上
   （`PhoneHandoverTracker`），第 12 批又修了同一个终态会话等第二次
   不再重发。`hands_tap_refused` 在第 12 批已接上（操作循环 tap 前验
-  目标）。其余 5 个仍未发出（`sentinel_grant_revoked` /
-  `phone_skill_stale` / `decider_used` / `decider_fix_saved` /
-  `hands_rung_used`，原因见第 8 批文档与第 12 批复查）。
+  目标）。`phone_skill_stale` / `decider_used` / `decider_fix_saved`
+  在第 14 批已接上（多步任务循环：卡住计数跃迁发 stale、决策成功
+  发 used、补救成功且新办法写回发 fix_saved）。其余 2 个仍未发出
+  （`sentinel_grant_revoked` / `hands_rung_used`，原因见第 8 批文档
+  与第 12 批复查：前者须持久化 grant 存储、会改安全语义；后者要的
+  阶梯可用性信息循环里没有，先记屏幕档就是造假）。
