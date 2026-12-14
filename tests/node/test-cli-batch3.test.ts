@@ -2,6 +2,9 @@
 // meeting / rendezvous / queue / peer discover 与 card 签名命令在全新
 // home 上能跑完。用子进程跑真 CLI（`bun src/cli.ts …`），不调模型；
 // 发现用本机 Bun.serve 假 peer，不联网。
+// 每项起 8–12 个 CLI 子进程，慢机器上光启动就数秒，故显式给 30 秒
+// 超时（同类先例：test-cli-typos 30000、test-cli-fresh-home 60000；
+// 第 15 批查 SFU 超时时确认 bunfig 的 timeout 在本机 bun 上不生效）。
 import { test, expect } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,7 +85,7 @@ test("CliBatch3.test_sfu_video_commands", async () => {
     rmSync(home, { recursive: true, force: true });
     rmSync(workdir, { recursive: true, force: true });
   }
-});
+}, 30000);
 
 test("CliBatch3.test_meeting_commands_no_browser", async () => {
   const { home, workdir } = fresh();
@@ -115,7 +118,7 @@ test("CliBatch3.test_meeting_commands_no_browser", async () => {
     rmSync(home, { recursive: true, force: true });
     rmSync(workdir, { recursive: true, force: true });
   }
-});
+}, 30000);
 
 test("CliBatch3.test_rendezvous_and_queue_commands", async () => {
   const { home, workdir } = fresh();
@@ -157,7 +160,7 @@ test("CliBatch3.test_rendezvous_and_queue_commands", async () => {
     rmSync(home, { recursive: true, force: true });
     rmSync(workdir, { recursive: true, force: true });
   }
-});
+}, 30000);
 
 test("CliBatch3.test_peer_discover_fake_peer_and_card_signing", async () => {
   const { home, workdir } = fresh();
@@ -228,4 +231,4 @@ test("CliBatch3.test_peer_discover_fake_peer_and_card_signing", async () => {
     rmSync(home, { recursive: true, force: true });
     rmSync(workdir, { recursive: true, force: true });
   }
-});
+}, 30000);
