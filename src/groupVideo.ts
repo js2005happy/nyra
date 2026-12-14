@@ -390,6 +390,54 @@ export class VideoRegistry {
     return frame;
   }
 
+  /**
+   * 批量发帧（模拟专用）：校验口径与 publishFrame 一致（说话者 +
+   * 已开视频），但账本/帧文件只读一次、整批一次追加、封顶截断只做
+   * 一次。逐帧调 publishFrame 时每帧都要全量读帧文件定序号、超封顶
+   * 后每帧全量重写截断，1800 帧的 10 分钟模拟实测 2 秒多（第 15 批
+   * 查 CliBatch3 超时根因）；批量后帧序号、指纹、封顶口径不变。
+   */
+  publishFrameBatch(
+    roomId: string,
+    batch: Array<{ peer: string; payload: string; atMs: number }>,
+  ): VideoFrame[] {
+    if (!batch.length) return [];
+    const store = loadGroupVideo(this.home);
+    const vr = store.rooms.find((r) => r.room === roomId);
+    for (const peer of new Set(batch.map((b) => b.peer))) {
+      this.requireVoiceMember(roomId, peer, true);
+      if (!vr?.producers.some((p) => p.peer === peer)) {
+        throw new GroupVideoError(`${peer} 在房间 ${roomId} 里没开视频（先开一路再发帧）`);
+      }
+    }
+    const existing = readFrames(this.home, roomId);
+    let seq = existing.length ? existing[existing.length - 1].seq : 0;
+    const frames: VideoFrame[] = batch.map((b) => ({
+      room: roomId, producer: b.peer, seq: ++seq,
+      fingerprint: createHash("sha256").update(b.payload, "utf-8").digest("hex").slice(0, 12),
+      at: new Date(b.atMs).toISOString(),
+    }));
+    const path = framesPath(this.home, roomId);
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, frames.map((f) => JSON.stringify(f)).join("\n") + "\n", "utf-8");
+    const all = [...existing, ...frames];
+    if (all.length > VIDEO_MAX_FRAMES) {
+      const kept = all.slice(-VIDEO_MAX_FRAMES);
+      const tmp = `${path}.tmp-${process.pid}`;
+      const fd = openSync(tmp, "w", 0o600);
+      try {
+        writeSync(fd, kept.map((f) => JSON.stringify(f)).join("\n") + "\n", null, "utf-8");
+      } finally { closeSync(fd); }
+      renameSync(tmp, path);
+    }
+    if (vr?.recording) {
+      try {
+        appendFileSync(recordingsPath(this.home, roomId), frames.map((f) => JSON.stringify(f)).join("\n") + "\n", "utf-8");
+      } catch { /* 录制写失败不破坏转发本身 */ }
+    }
+    return frames;
+  }
+
   /** 取某路序号之后的帧（按订阅者档位下采样：medium 隔一帧、low 隔两帧）。 */
   framesFor(roomId: string, peer: string, producer: string, seq: number): VideoFrame[] {
     const store = loadGroupVideo(this.home);
@@ -500,10 +548,18 @@ export function simulateVideoSession(
   const ticks = Math.floor(seconds * fps);
   // 每路自己的帧序号（下采样按它算，不按房间全局序号——见 framesFor）。
   const perProducerCount = new Map<string, number>();
+  // 帧攒批落盘（每 1000 帧一批）：逐帧 publishFrame 每帧全量读/截断
+  // 帧文件，1800 帧要 2 秒多；批量口径见 publishFrameBatch。
+  let pending: Array<{ peer: string; payload: string; atMs: number }> = [];
+  const flush = () => {
+    if (pending.length) video.publishFrameBatch(roomId, pending);
+    pending = [];
+  };
   for (let t = 0; t < ticks; t++) {
     nowMs += stepMs;
     for (const p of peers) {
-      video.publishFrame(roomId, p, `${roomId}:${p}:${t}`);
+      pending.push({ peer: p, payload: `${roomId}:${p}:${t}`, atMs: nowMs });
+      if (pending.length >= 1000) flush();
       published++;
       const count = (perProducerCount.get(p) ?? 0) + 1;
       perProducerCount.set(p, count);
@@ -514,6 +570,7 @@ export function simulateVideoSession(
       }
     }
   }
+  flush();
   const roomAfter = sfu.getRoom(roomId);
   const producersAlive = video.listProducers(roomId).length;
   const result: VideoSessionSimulation = {
