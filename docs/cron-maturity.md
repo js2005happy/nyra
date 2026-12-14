@@ -52,6 +52,8 @@ nyra cron incidents --workflow <工作流名>                   # 只看某个�
 
 每条只记元数据（时间、种类、来源、触发器、漏掉的分钟 / 条数、策略、暂停 id 与层、运行 id、错误前 200 字），不记任务原文与事件 payload。触发失败除了进这里，也照常进原有的证据链（`evidence/workflow-triggers/` 与 `evidence/thread-crons/`）。
 
+落盘口径（第 16 批）：追加的数据立刻写进页缓存，同机读者马上看得到、进程崩溃不丢；fsync 在 250ms 窗口内合并成一次（逐条 fsync 在慢盘上约 20ms 一次，505 条要 9 秒多）。代价是整机断电 / 内核崩溃时最近一个窗口内追加的行可能丢，读时跳坏行、不破坏整本账；截断到 500 条的重写仍是 tmp + fsync + rename 逐次刷盘。会话文件的增量追加同款口径（`src/fsyncCoalesce.ts`）。
+
 ## 例行护栏（O6，OpenBot Routines 借鉴）
 
 三条硬护栏，防例行把失败放大成灾难（高频轮询烧 token、坏例行每夜重复失败）：
