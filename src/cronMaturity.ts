@@ -14,12 +14,13 @@
 //      `~/.nyra/cron-incidents.jsonl`（append-only，0600，最多留 500 条），
 //      `nyra cron incidents` 可查。
 //
-// 本模块是叶子：只引 node 内置。cron 匹配（5 字段）原来在
+// 本模块是叶子：只引 node 内置与同为叶子的 fsyncCoalesce。cron 匹配（5 字段）原来在
 // workflowTriggers.ts，本批挪到这里，workflowTriggers 反向 import
 // （threads.ts 与测试仍从 workflowTriggers import cronMatches，
 // 那里做 re-export，调用方不用改）。
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class CronMaturityError extends Error {
   constructor(message: string) { super(message); this.name = "CronMaturityError"; }
@@ -226,8 +227,12 @@ export function appendCronIncident(home: string, entry: Omit<CronIncident, "at">
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, line, null, "utf-8");
-      fsyncSync(fd);
     } finally { closeSync(fd); }
+    // 追加路径 fsync 合并（第 16 批）：逐条 fsync 在慢盘上约 20ms/次，
+    // 505 条要 9 秒多（全量读截断只占零头）。数据已进页缓存、进程崩溃
+    // 不丢；250ms 窗口内多次追加共用一次刷盘，整机断电最多丢最近一个
+    // 窗口的尾行，读时跳坏行、不破坏整本账。截断重写仍逐次 fsync。
+    scheduleCoalescedFsync(path);
     pruneCronIncidents(home);
   } catch { /* 事故账落盘失败不破坏触发 */ }
 }

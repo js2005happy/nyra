@@ -7,6 +7,7 @@ import {
   readdirSync, renameSync, rmSync, statSync, writeSync, appendFileSync, writeFileSync,
 } from "node:fs";
 import { join, relative, sep, dirname, basename } from "node:path";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { tokenize, scoreBm25 } from "./knowledge.ts";
 import { listSoulAgents, loadSoul, type SoulTenet, type TenetKind } from "./soul.ts";
 
@@ -77,7 +78,7 @@ export function sessionsDir(home?: string): string {
 
 // 会话写入的增量快路径：记住每个会话文件上次写出的每一行与文件指纹
 // （size + mtime + inode）。下一次保存时，如果旧行原样是新内容的前缀、
-// 且磁盘上的文件没被别人动过（指纹一致），就只把新增的行追加进去并 fsync；
+// 且磁盘上的文件没被别人动过（指纹一致），就只把新增的行追加进去（fsync 合并，见 fsyncCoalesce.ts）；
 // 否则（消息被改写、压缩、回滚、别的进程写过、首次写）走原来的原子整写。
 // 追加时崩溃最多留下半行，loadSession 会跳过损坏行，前面的行不受影响。
 // 序列化用 JSON.stringify：Python 版 0.4.0 已删除，不再需要和它逐字节一致，
@@ -119,7 +120,7 @@ function canAppend(path: string, prev: SessionWriteState | undefined, lines: str
 
 /**
  * 保存会话。首次写、内容被改写时：同目录 tmp（0600）+ fsync + replace 的原子整写，
- * 失败不损坏旧会话。只是在末尾多了消息时：只追加新增行并 fsync（见上面的快路径说明）。
+ * 失败不损坏旧会话。只是在末尾多了消息时：只追加新增行、fsync 合并刷盘（见上面的快路径说明）。
  */
 export function saveSession(sessionId: string, messages: Record<string, unknown>[], home?: string): string {
   const path = sessionPath(sessionId, home);
@@ -131,10 +132,14 @@ export function saveSession(sessionId: string, messages: Record<string, unknown>
       const fd = openSync(path, "a", 0o600);
       try {
         writeSync(fd, lines.slice(prev!.lines.length).join("\n") + "\n", null, "utf-8");
-        fsyncSync(fd);
       } finally {
         closeSync(fd);
       }
+      // 追加路径 fsync 合并（第 16 批）：逐轮 fsync 在慢盘上约 20ms/次，
+      // 400 轮保存要 8 秒多。数据已进页缓存、进程崩溃不丢；250ms 窗口
+      // 内多次追加共用一次刷盘，整机断电最多丢最近一个窗口的尾行，
+      // loadSession 跳坏行、不破坏整份。原子整写仍逐次 fsync。
+      scheduleCoalescedFsync(path);
       rememberSessionWrite(path, lines);
       return path;
     } catch {
