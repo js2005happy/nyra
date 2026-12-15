@@ -32,6 +32,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { cancelErrorFromSignal } from "./cancel.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
+import { killProcessTree } from "./procTree.ts";
 
 export type JobObjectMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -308,17 +309,22 @@ export async function runWindowsSandboxed(
     };
     // 取消：信号 abort 时杀掉 PowerShell 子进程，以 CancelError 拒绝
     //（不是超时结果）。finish 的 done 守卫保证只落定一次。
+    // 第 68 批：整树杀（taskkill /T）——正常路径靠 Job Object 关柄杀
+    // 作业内进程，但降级路径（子进程已在父作业中、Assign 失败、作业
+    // 为空）杀 PowerShell 本身漏掉 cmd.exe 整棵树；taskkill /T 两条
+    // 路径都覆盖。
     const onAbort = (): void => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try { child.kill("SIGKILL"); } catch { /* 已经退出 */ }
+      killProcessTree(child);
       rejectPromise(cancelErrorFromSignal(opts.signal!, "stop"));
     };
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill("SIGKILL"); } catch { /* 已经退出 */ }
+      // 第 68 批：同 onAbort，整树杀覆盖 Job Object 降级路径。
+      killProcessTree(child);
       setTimeout(() => {
         finish({ code: -1, stdout: cappedStdout(), stderr: cappedStderr() + `\n错误：沙箱内命令超时（${opts.timeout ?? 60} 秒）` });
       }, 1000);

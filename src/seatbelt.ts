@@ -24,6 +24,7 @@ import { posix } from "node:path";
 import { cancelErrorFromSignal } from "./cancel.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
+import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export type SeatbeltMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -339,6 +340,11 @@ export async function runSeatbelt(
     // profile 里的路径经 quote 转义、控制字符直接拒绝（见上）。
     const child = spawn(bin, ["-p", profile, "/bin/sh", "-c", command], {
       cwd: opts.workdir,
+      // 第 68 批：detached 自成进程组，超时/取消整组杀（此前单杀
+      // sandbox-exec，沙箱内孙进程成孤儿）。Ctrl+C 不直达子组：
+      // 收尸靠下面的 abort 监听与超时定时器，二者都在本 Promise 内
+      // 必达（signal 由 tools.ts 上游在取消时 abort）。
+      ...treeSpawnOptions(),
       // 第 47 批：子进程环境走白名单，密钥不进沙箱（与 bwrap 同口径）。
       env: buildChildEnv(),
       stdio: ["ignore", "pipe", "pipe"],
@@ -351,7 +357,7 @@ export async function runSeatbelt(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { child.kill("SIGKILL"); } catch { /* 已经退出 */ }
+      killProcessTree(child);
       rejectPromise(cancelErrorFromSignal(opts.signal!, "stop"));
     };
     opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -359,7 +365,7 @@ export async function runSeatbelt(
       if (settled) return;
       settled = true;
       opts.signal?.removeEventListener("abort", onAbort);
-      try { child.kill("SIGKILL"); } catch { /* 已经退出 */ }
+      killProcessTree(child);
       rejectPromise(new SeatbeltUnavailableError(`Seatbelt 执行超时（>${opts.timeout ?? 60} 秒），已终止`));
     }, timeoutMs);
     child.stdout?.on("data", (b: Buffer) => { stdoutCap.push(b.toString("utf-8")); });

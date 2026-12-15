@@ -27,6 +27,7 @@ import { RuleStore, SessionRules, suggestionFor, rejectionMessage, formatPrefix,
 import { runSeatbelt, SeatbeltUnavailableError } from "./seatbelt.ts";
 import { runWindowsSandboxed, WindowsSandboxUnavailableError } from "./windowsSandbox.ts";
 import { EvidenceStore } from "./evidence.ts";
+import { killProcessTree } from "./procTree.ts";
 import type { GmailTransport } from "./connectors/gmail.ts";
 import type { ShopifyApiClient } from "./connectors/shopify.ts";
 import type { SlackApiClient } from "./connectors/slack.ts";
@@ -1364,11 +1365,20 @@ async function recordPeerProposalGate(ctx: ToolContext, toolName: string, args: 
   return `对方写操作已记为提议（${proposal.id}）：${toolName} 须机主批准后才执行（nyra peer proposal accept ${proposal.id} --yes）；本次未执行任何写操作。`;
 }
 
+/** 第 68 批：opts.args 是本次调用的完整（规范化后）参数，只透传给
+ * approveFn 的 details.args 供 Bot 参数指纹（approvalArgsHash）哈希，
+ * 让审批摘要截断之外的尾部差异也产生不同指纹（此前 details 只有
+ * command/cwd/fileTarget/timeout，同路径换内容尾部、同工具换文本
+ * 尾部会命中同一指纹、骑旧 session/always 授权）。args 绝不进
+ * smart reviewer、事件与任何账本：网关 approve 只取 details 的
+ * command/suggestion，PermissionRequest 钩子只取 command/fileTarget。
+ * 不传 args 时 details 不加 args 键，旧指纹逐字不变（shell 的
+ * command/cwd/timeout 本已全量进 details，故不重复传 args）。 */
 export async function checkApproval(
   ctx: ToolContext,
   toolName: string,
   summary: string,
-  opts?: { command?: string; cwd?: string; fileTarget?: string; timeout?: number },
+  opts?: { command?: string; cwd?: string; fileTarget?: string; timeout?: number; args?: unknown },
 ): Promise<void> {
   if (!MUTATING_TOOLS.has(toolName)) return;
   // 第 47 批：审批摘要中央脱敏——摘要会进终端、审批卡、Bot 提示与账本，
@@ -1537,6 +1547,7 @@ export async function checkApproval(
       observeApproval(ctx, toolName, null);
       const approved = await ctx.approveFn(toolName, gatedSummary, {
         command: opts?.command, cwd: opts?.cwd, fileTarget: opts?.fileTarget, timeout: opts?.timeout,
+        ...(opts?.args !== undefined ? { args: opts.args } : {}),
         suggestion: suggestionFor(toolName, opts?.command),
       });
       const ok = approved && typeof approved === "object" ? Boolean(approved.approved) : Boolean(approved);
@@ -1780,6 +1791,7 @@ export async function checkApproval(
       // 把 opts 原样透传给 approveFn（旧调用方忽略第 3 个参数）。
       const approved = await ctx.approveFn(toolName, approvalSummary, {
         command: opts?.command, cwd: opts?.cwd, fileTarget: opts?.fileTarget, timeout: opts?.timeout,
+        ...(opts?.args !== undefined ? { args: opts.args } : {}),
         suggestion,
       });
       if (approved && typeof approved === "object") {
@@ -1864,6 +1876,7 @@ export async function checkApproval(
       observeApproval(ctx, toolName, null);
       const approved = await ctx.approveFn(toolName, taintSummary, {
         command: opts?.command, cwd: opts?.cwd, fileTarget: opts?.fileTarget, timeout: opts?.timeout,
+        ...(opts?.args !== undefined ? { args: opts.args } : {}),
       });
       if (approved && typeof approved === "object") {
         observeApproval(ctx, toolName, Boolean(approved.approved));
@@ -1899,6 +1912,7 @@ export async function checkApproval(
       observeApproval(ctx, toolName, null);
       const approved = await ctx.approveFn(toolName, summary, {
         command: opts?.command, cwd: opts?.cwd, fileTarget: opts?.fileTarget, timeout: opts?.timeout,
+        ...(opts?.args !== undefined ? { args: opts.args } : {}),
       });
       if (approved && typeof approved === "object") {
         observeApproval(ctx, toolName, Boolean(approved.approved));
@@ -2168,7 +2182,7 @@ async function toolWriteFile(ctx: ToolContext, path: string, content: string): P
   const target = workspaceWritePath(ctx, path);
   let summary = tr("sum.write", { path, n: content.length });
   if ((ctx.mode === "auto" || ctx.mode === "creator") && ctx.interactive) summary += "\n" + changePreview(ctx, target, content);
-  await checkApproval(ctx, "write_file", summary, { fileTarget: target });
+  await checkApproval(ctx, "write_file", summary, { fileTarget: target, args: { path, content } });
   const snap = takeShadowSnapshot(ctx, "write_file", target, summary);
   if (ctx.backend?.writeFile) return ctx.backend.writeFile(String(target), content) + shadowFallbackSuffix(snap);
   writeLocalText(ctx, target, content);
@@ -2184,7 +2198,7 @@ async function toolEditFile(ctx: ToolContext, path: string, oldText: string, new
     if (count === 0) return "错误：未找到要替换的文本";
     if (count > 1) return `错误：找到 ${count} 处匹配，请提供更精确的 old_text`;
     const changed = content.replace(oldText, newText);
-    await checkApproval(ctx, "edit_file", tr("sum.editRemote", { path }), { fileTarget: target });
+    await checkApproval(ctx, "edit_file", tr("sum.editRemote", { path }), { fileTarget: target, args: { path, old_text: oldText, new_text: newText } });
     const snapRemote = takeShadowSnapshot(ctx, "edit_file", target, tr("sum.editRemote", { path }));
     return ctx.backend.writeFile!(String(target), changed) + shadowFallbackSuffix(snapRemote);
   }
@@ -2203,7 +2217,7 @@ async function toolEditFile(ctx: ToolContext, path: string, oldText: string, new
   if ((ctx.mode === "auto" || ctx.mode === "creator") && ctx.interactive) {
     summary += "\n" + unifiedPreview(relative(resolve(ctx.workdir), resolve(target)).split(sep).join("/"), Buffer.from(content, "utf-8"), Buffer.from(changed, "utf-8"));
   }
-  await checkApproval(ctx, "edit_file", summary, { fileTarget: target });
+  await checkApproval(ctx, "edit_file", summary, { fileTarget: target, args: { path, old_text: oldText, new_text: newText } });
   if (readFileSync(target, "utf-8") !== content) {
     throw new ToolError("审批期间文件已发生变化，请重新生成补丁");
   }
@@ -2335,7 +2349,7 @@ async function toolApplyPatch(ctx: ToolContext, path: string, patch: string): Pr
   }
   const rel = relative(resolve(ctx.workdir), resolve(target)).split(sep).join("/");
   const preview = unifiedPreview(rel, before, Buffer.from(replacement, "utf-8"));
-  await checkApproval(ctx, "apply_patch", tr("sum.patch", { path: rel }) + "\n" + preview, { fileTarget: target });
+  await checkApproval(ctx, "apply_patch", tr("sum.patch", { path: rel }) + "\n" + preview, { fileTarget: target, args: { path, patch } });
   if (!readFileSync(target).equals(before)) {
     throw new ToolError("审批期间目标文件已发生变化，拒绝应用过期补丁");
   }
@@ -2368,12 +2382,10 @@ async function toolListDir(ctx: ToolContext, path = "."): Promise<string> {
 }
 
 // ---- shell ----
-/** 杀掉整个命令进程组（含孙进程），否则孤儿进程占着管道会让 close 事件迟迟不来。 */
+/** 杀掉整个命令进程组（含孙进程），否则孤儿进程占着管道会让 close 事件迟迟不来。
+ * 第 68 批：走 procTree（Windows 补 taskkill /T，此前只单杀 cmd.exe）。 */
 function killTree(child: ReturnType<typeof spawn>): void {
-  if (child.pid !== undefined && process.platform !== "win32") {
-    try { process.kill(-child.pid, "SIGKILL"); return; } catch { /* 回退到单进程 */ }
-  }
-  try { child.kill("SIGKILL"); } catch { /* ignore */ }
+  killProcessTree(child);
 }
 
 /** 跨平台默认 shell：Windows 用 ComSpec（cmd.exe），POSIX 用 /bin/sh。
@@ -3254,7 +3266,7 @@ async function toolBrowserNavigate(ctx: ToolContext, url: string, kind: BrowserK
     const msg = err instanceof Error ? err.message : String(err);
     throw new ToolError(/只支持 http/.test(msg) ? `只支持打开 http/https 网址：${url}` : msg);
   }
-  await checkApproval(ctx, "browser_navigate", tr("sum.browserOpen", { url }));
+  await checkApproval(ctx, "browser_navigate", tr("sum.browserOpen", { url }), { args: { url, browser: kind } });
   requireBrowserNotStopped(ctx);
   let parsed: URL;
   try { parsed = new URL(url); } catch { throw new ToolError(`只支持打开 http/https 网址：${url}`); }
@@ -3268,7 +3280,7 @@ async function toolBrowserNavigate(ctx: ToolContext, url: string, kind: BrowserK
 }
 
 async function toolBrowserClick(ctx: ToolContext, selector: string, kind: BrowserKind = "chrome"): Promise<string> {
-  await checkApproval(ctx, "browser_click", tr("sum.browserClick", { sel: selector }));
+  await checkApproval(ctx, "browser_click", tr("sum.browserClick", { sel: selector }), { args: { selector, browser: kind } });
   requireBrowserNotStopped(ctx);
   const browser = await getBrowser(ctx, kind);
   try { await browser.click(selector); }
@@ -3277,7 +3289,7 @@ async function toolBrowserClick(ctx: ToolContext, selector: string, kind: Browse
 }
 
 async function toolBrowserScreenshot(ctx: ToolContext, kind: BrowserKind = "chrome"): Promise<string> {
-  await checkApproval(ctx, "browser_screenshot", tr("sum.browserShot"));
+  await checkApproval(ctx, "browser_screenshot", tr("sum.browserShot"), { args: { browser: kind } });
   const browser = await getBrowser(ctx, kind);
   let png: Buffer;
   try { png = await browser.screenshot(); }
@@ -3295,7 +3307,7 @@ async function toolBrowserScreenshot(ctx: ToolContext, kind: BrowserKind = "chro
 
 /** 往指定 CSS 选择器的元素里输入文字（默认先清空再输；append 在光标处追加）。 */
 async function toolBrowserType(ctx: ToolContext, selector: string, text: string, mode: "replace" | "append" = "replace", kind: BrowserKind = "chrome"): Promise<string> {
-  await checkApproval(ctx, "browser_type", tr("sum.browserType", { sel: selector, len: text.length }));
+  await checkApproval(ctx, "browser_type", tr("sum.browserType", { sel: selector, len: text.length }), { args: { selector, text, mode, browser: kind } });
   requireBrowserNotStopped(ctx);
   const browser = await getBrowser(ctx, kind);
   try { await browser.type(selector, text, mode); }
@@ -3317,7 +3329,7 @@ async function toolBrowserTabs(
       throw new ToolError(/只支持 http/.test(msg) ? `只支持打开 http/https 网址：${url}` : msg);
     }
   }
-  await checkApproval(ctx, "browser_tabs", tr("sum.browserTabs", { action, url: url ?? "" }));
+  await checkApproval(ctx, "browser_tabs", tr("sum.browserTabs", { action, url: url ?? "" }), { args: { action, target_id: targetId, url, browser: kind } });
   // list 是只读，不拦紧急停止；其余三个是写动作，拦。
   if (action !== "list") requireBrowserNotStopped(ctx);
   const browser = await getBrowser(ctx, kind);
@@ -3477,7 +3489,7 @@ function logComputerAction(
 }
 
 async function toolComputerScreenshot(ctx: ToolContext): Promise<string> {
-  await checkApproval(ctx, "computer_screenshot", tr("sum.screenShot"));
+  await checkApproval(ctx, "computer_screenshot", tr("sum.screenShot"), { args: {} });
   requireComputerUseOptIn(ctx);
   const computer = await getComputer(ctx);
   let png: Buffer;
@@ -3493,7 +3505,7 @@ async function toolComputerScreenshot(ctx: ToolContext): Promise<string> {
 }
 
 async function toolComputerClick(ctx: ToolContext, x: number, y: number, button = "left"): Promise<string> {
-  await checkApproval(ctx, "computer_click", tr("sum.click", { x, y, button }));
+  await checkApproval(ctx, "computer_click", tr("sum.click", { x, y, button }), { args: { x, y, button } });
   requireComputerUseOptIn(ctx);
   const decision = await guardComputerAction(ctx, "computer_click", { x, y, button });
   const computer = await getComputer(ctx);
@@ -3508,7 +3520,7 @@ async function toolComputerClick(ctx: ToolContext, x: number, y: number, button 
 
 async function toolComputerType(ctx: ToolContext, text: string): Promise<string> {
   // 与 browser_type 对齐：摘要只记长度，不记键入原文（可能含密码）。
-  await checkApproval(ctx, "computer_type", tr("sum.type", { len: text.length }));
+  await checkApproval(ctx, "computer_type", tr("sum.type", { len: text.length }), { args: { text } });
   requireComputerUseOptIn(ctx);
   const decision = await guardComputerAction(ctx, "computer_type", { textLen: text.length });
   const computer = await getComputer(ctx);
@@ -3522,7 +3534,7 @@ async function toolComputerType(ctx: ToolContext, text: string): Promise<string>
 }
 
 async function toolComputerKey(ctx: ToolContext, key: string): Promise<string> {
-  await checkApproval(ctx, "computer_key", tr("sum.key", { key }));
+  await checkApproval(ctx, "computer_key", tr("sum.key", { key }), { args: { key } });
   requireComputerUseOptIn(ctx);
   const decision = await guardComputerAction(ctx, "computer_key", { key });
   const computer = await getComputer(ctx);
@@ -3536,7 +3548,7 @@ async function toolComputerKey(ctx: ToolContext, key: string): Promise<string> {
 }
 
 async function toolComputerWindows(ctx: ToolContext): Promise<string> {
-  await checkApproval(ctx, "computer_windows", tr("sum.windows"));
+  await checkApproval(ctx, "computer_windows", tr("sum.windows"), { args: {} });
   requireComputerUseOptIn(ctx);
   const computer = await getComputer(ctx);
   let found: { id: string; title: string; x?: number; y?: number; width?: number; height?: number }[];
@@ -3558,7 +3570,7 @@ async function toolComputerWindows(ctx: ToolContext): Promise<string> {
 }
 
 async function toolComputerListApps(ctx: ToolContext): Promise<string> {
-  await checkApproval(ctx, "computer_list_apps", tr("sum.listApps"));
+  await checkApproval(ctx, "computer_list_apps", tr("sum.listApps"), { args: {} });
   requireComputerUseOptIn(ctx);
   const computer = await getComputer(ctx);
   let found: AppInfo[];
@@ -3578,7 +3590,7 @@ async function toolComputerListApps(ctx: ToolContext): Promise<string> {
 
 async function toolComputerGetStatus(ctx: ToolContext): Promise<string> {
   // 状态查询本身不走 opt-in 门：它就是用来看开关开没开的（没开也能查）。
-  await checkApproval(ctx, "computer_get_status", tr("sum.getStatus"));
+  await checkApproval(ctx, "computer_get_status", tr("sum.getStatus"), { args: {} });
   const computer = await getComputer(ctx);
   const home = ctx.home ?? null;
   const config = readGuardConfig(home);
@@ -3603,7 +3615,7 @@ async function toolComputerGetStatus(ctx: ToolContext): Promise<string> {
 }
 
 async function toolComputerScroll(ctx: ToolContext, x: number, y: number, deltaY: number, deltaX = 0): Promise<string> {
-  await checkApproval(ctx, "computer_scroll", tr("sum.scroll", { x, y, dy: deltaY, dx: deltaX }));
+  await checkApproval(ctx, "computer_scroll", tr("sum.scroll", { x, y, dy: deltaY, dx: deltaX }), { args: { x, y, delta_y: deltaY, delta_x: deltaX } });
   requireComputerUseOptIn(ctx);
   const decision = await guardComputerAction(ctx, "computer_scroll", { x, y });
   const computer = await getComputer(ctx);
@@ -3617,7 +3629,7 @@ async function toolComputerScroll(ctx: ToolContext, x: number, y: number, deltaY
 }
 
 async function toolComputerSelectWindow(ctx: ToolContext, id: string): Promise<string> {
-  await checkApproval(ctx, "computer_select_window", tr("sum.selectWindow", { id }));
+  await checkApproval(ctx, "computer_select_window", tr("sum.selectWindow", { id }), { args: { id } });
   requireComputerUseOptIn(ctx);
   const computer = await getComputer(ctx);
   let targetTitle = "";
@@ -3644,7 +3656,7 @@ async function toolComputerSelectWindow(ctx: ToolContext, id: string): Promise<s
 async function toolComputerRunTask(ctx: ToolContext, task: string, maxSteps?: number): Promise<string> {
   const trimmed = task.trim();
   if (!trimmed) throw new ToolError("任务不能为空");
-  await checkApproval(ctx, "computer_run_task", tr("sum.runTask", { task: trimmed.slice(0, 60) }));
+  await checkApproval(ctx, "computer_run_task", tr("sum.runTask", { task: trimmed.slice(0, 60) }), { args: { task: trimmed, max_steps: maxSteps } });
   requireComputerUseOptIn(ctx);
   let steps = 10;
   if (maxSteps !== undefined) {
@@ -3743,7 +3755,7 @@ async function toolExportOffice(ctx: ToolContext, args: Record<string, unknown>)
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
   const summary = `导出 ${doc.format} 成品文件：${doc.title} → ${out}`;
-  await checkApproval(ctx, "export_office", summary, { fileTarget: out });
+  await checkApproval(ctx, "export_office", summary, { fileTarget: out, args: { doc, out } });
   const target = workspaceWritePath(ctx, out);
   const notice = takeShadowSnapshot(ctx, "export_office", target, summary);
   const cfg = resolveOfficeConfig(loadConfig(ctx.home));
@@ -3778,7 +3790,7 @@ async function toolMediaIngest(ctx: ToolContext, args: Record<string, unknown>):
     return "错误：媒体抓取未开启（默认关；先跑 nyra media enable 显式开启，详见 docs/media-ingest.md）";
   }
   const summary = `抓取公开视频转写：${url}${out ? ` → ${out}` : ""}`;
-  await checkApproval(ctx, "media_ingest", summary, out ? { fileTarget: out } : undefined);
+  await checkApproval(ctx, "media_ingest", summary, out ? { fileTarget: out, args } : { args });
   let target: string | null = null;
   let notice: ShadowSnapshotNotice | null = null;
   if (out) {
@@ -3900,7 +3912,7 @@ async function toolMemoryAppend(ctx: ToolContext, text: string, evidenceQuotes?:
     return reject(`secret:${secretKind}`, `要记的内容里含疑似密钥（${secretKindText(secretKind)}），不能写入记忆`);
   }
   // 审批摘要露正文全文（此前只露前 60 字，夹带内容藏在 60 字后人看不见）。
-  await checkApproval(ctx, "memory_append", tr("sum.memory", { text }));
+  await checkApproval(ctx, "memory_append", tr("sum.memory", { text }), { args: { text, evidenceQuotes: quotes } });
   // 来源会话记进 sidecar 索引：以后按会话删（memory_forget session_id）就靠它。
   appendMemory(text, ctx.memoryPath, undefined, undefined, ctx.sessionId ?? null);
   return "已写入长期记忆";
@@ -4182,7 +4194,7 @@ async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unk
     ? "审查层未开，只走了清单校验 + 确定性规则"
     : `独立审查 ${prepared.review.decision}`;
   const summary = `从市场安装技能 ${prepared.entry.name} v${prepared.entry.version}（来源 ${prepared.source.name}，Bot Ready ${prepared.botReady.score}/100，${reviewNote}）\n${prepared.plannedChanges.join("\n")}`;
-  await checkApproval(ctx, "skill_market_install", summary);
+  await checkApproval(ctx, "skill_market_install", summary, { args: { name: prepared.entry.name, version: prepared.entry.version, source: prepared.source, plannedChanges: prepared.plannedChanges } });
   let result;
   try {
     result = executeMarketplaceInstall(home, prepared, {});
@@ -4246,7 +4258,7 @@ async function toolNotesWrite(ctx: ToolContext, args: Record<string, unknown>): 
   }
   const rel = target.abs.slice(target.library.path.length + 1).split(sep).join("/");
   const preview = content.length > 120 ? `${content.slice(0, 120)}…` : content;
-  await checkApproval(ctx, "notes_write", `${append ? "追加到" : "写入"}笔记 [${target.library.name}] ${rel}：${preview}`);
+  await checkApproval(ctx, "notes_write", `${append ? "追加到" : "写入"}笔记 [${target.library.name}] ${rel}：${preview}`, { args });
   try {
     const { file, created } = writeNoteFile(home, { library, title, path, content, append });
     return `${created ? "已新建" : append ? "已追加到" : "已覆盖"}笔记：[${file.library}] ${file.rel}（${file.title}）`;
@@ -4293,7 +4305,7 @@ async function toolMemoryForget(ctx: ToolContext, toolName: string, args: Record
     `删除 ${preview.targets.length} 条长期记忆（${owner}，删后剩 ${preview.remaining} 条）${reason ? `，原因：${reason}` : ""}\n${listed}` +
     (notes.length ? `\n${notes.join("；")}` : "");
   // 与 write_file 同级审批：auto 非交互 / readonly / 权限规则 deny 都在这里拦住。
-  await checkApproval(ctx, toolName, summary, { fileTarget: ctx.memoryPath });
+  await checkApproval(ctx, toolName, summary, { fileTarget: ctx.memoryPath, args: { ids, session_id: sessionId, owner: ownerArg, reason } });
   // 审批期间文件可能已变：按 id 重算再删（deleteMemoryEntries 内部按 id 解析）。
   let result;
   try {
@@ -4410,7 +4422,7 @@ async function toolGmailSend(ctx: ToolContext, args: Record<string, unknown>): P
     bcc: bcc.length ? bcc.join(", ") : "（无）",
     body,
   });
-  await checkApproval(ctx, "gmail_send", summary);
+  await checkApproval(ctx, "gmail_send", summary, { args: { to, cc, bcc, subject, body, thread_id: threadId, draft } });
   let result: { id: string; threadId?: string };
   try {
     result = draft
@@ -4582,7 +4594,7 @@ async function toolSlackSend(ctx: ToolContext, args: Record<string, unknown>): P
   // 在这里拦住；send_message 是缺口 51 永远须人批档，收紧到永远禁做时
   // checkApproval 里的红线拦截先拦住（与 gmail_send 同款门）。
   const summary = tr("sum.slackSend", { channel: channelId, text });
-  await checkApproval(ctx, "slack_send", summary);
+  await checkApproval(ctx, "slack_send", summary, { args: { channel_id: channelId, text } });
   try {
     const result = await client.postMessage(channelId, text);
     return `已发送到频道 ${channelId}（消息 ts：${result.ts}）。`;
@@ -4604,10 +4616,10 @@ async function toolSaveSkill(ctx: ToolContext, name: string, description: string
     + (inlineCmds.length
       ? `\n⚠ 含 ${inlineCmds.length} 条内联命令（技能渲染时可能自动执行）：\n${inlineCmds.map((c) => `- !\`${c}\``).join("\n")}`
       : "");
-  await checkApproval(ctx, "save_skill", summary);
   const keywordsList = typeof keywords === "string"
     ? keywords.split(/[,、]/).map((k) => k.trim()).filter(Boolean)
     : keywords;
+  await checkApproval(ctx, "save_skill", summary, { args: { name, description, when, keywords: keywordsList, instructions } });
   saveSkillFile(ctx.skillsDir, name, description, when, keywordsList, instructions);
   return `已保存技能 ${name}`;
 }
@@ -4710,7 +4722,7 @@ async function toolPlan(ctx: ToolContext, title: string, steps: string[], path =
   const content = `# ${title}\n\n` + steps.map((s, i) => `${i + 1}. ${s}`).join("\n") + "\n";
   let summary = tr("sum.plan", { path });
   if ((ctx.mode === "auto" || ctx.mode === "creator") && ctx.interactive) summary += "\n" + changePreview(ctx, target, content);
-  await checkApproval(ctx, "plan", summary, { fileTarget: target });
+  await checkApproval(ctx, "plan", summary, { fileTarget: target, args: { title, steps, path } });
   const snap = takeShadowSnapshot(ctx, "plan", target, summary);
   if (ctx.backend?.writeFile) {
     ctx.backend.writeFile(String(target), content);
@@ -4960,7 +4972,7 @@ async function toolHttpPost(ctx: ToolContext, url: string, body = "", contentTyp
     if (isCancelError(err)) throw err;
     return `错误：POST 请求失败：${err instanceof Error ? err.message : String(err)}`;
   }
-  await checkApproval(ctx, "http_post", tr("sum.post", { url, contentType, body }));
+  await checkApproval(ctx, "http_post", tr("sum.post", { url, contentType, body }), { args: { url, body, content_type: contentType } });
   try {
     const res = await fetchChecked(url, {
       method: "POST",

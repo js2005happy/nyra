@@ -379,6 +379,40 @@ function collectToolsPage(tools: McpTool[], rawTools: unknown): void {
   }
 }
 
+/**
+ * 第 68 批：杀 MCP 服务器整棵进程树（仿 execDaemon killTree）。
+ * POSIX：spawn 时 detached 成进程组组长，kill(-pid, signal) 整组
+ * 送信号，失败回退单杀。Windows：无进程组，用 System32 绝对路径
+ * taskkill /pid /T /F 连带子孙（裸名会被 cwd 里的同名 exe 顶替）；
+ * Windows 没有 TERM 宽限语义，两个阶段都走 /F 强杀整树——父进程
+ * 先死再 taskkill 就找不到树了。taskkill 起不来（error 事件）回退
+ * child.kill(signal) 至少杀掉父进程。
+ */
+function killMcpProcessTree(proc: ChildProcessWithoutNullStreams, signal: "SIGTERM" | "SIGKILL"): void {
+  const pid = proc.pid;
+  if (process.platform === "win32") {
+    if (!pid) {
+      try { proc.kill(signal); } catch { /* ignore */ }
+      return;
+    }
+    const taskkill = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\taskkill.exe`;
+    try {
+      const killer = spawn(taskkill, ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      killer.on("error", () => { try { proc.kill(signal); } catch { /* ignore */ } });
+    } catch {
+      try { proc.kill(signal); } catch { /* ignore */ }
+    }
+    return;
+  }
+  if (pid) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch { /* 组不存在/已空：回退单杀 */ }
+  }
+  try { proc.kill(signal); } catch { /* ignore */ }
+}
+
 export class MCPClient implements MCPTransportLike {
   config: MCPServerConfig;
   timeout: number;
@@ -471,6 +505,10 @@ export class MCPClient implements MCPTransportLike {
     }
     const child = spawn(command, args, {
       stdio: ["pipe", "pipe", "pipe"], env, windowsHide: true, cwd,
+      // 第 68 批：POSIX 上独立进程组，stop() 才能整组杀（服务器
+      // 自己起的孙进程不留孤儿）；Windows 无进程组概念，靠
+      // taskkill /T 杀树（见 killMcpProcessTree）。
+      detached: process.platform !== "win32",
     });
     this.process = child;
     this.stderrTail = Buffer.alloc(0);
@@ -814,16 +852,15 @@ export class MCPClient implements MCPTransportLike {
     this.negotiatePromise = null;
     try {
       if (proc.exitCode === null) {
-        proc.kill("SIGTERM");
-        const deadline = Date.now() + 2000;
-        const iv = setInterval(() => {
-          if (proc.exitCode !== null || Date.now() > deadline) {
-            clearInterval(iv);
-            if (proc.exitCode === null) { try { proc.kill("SIGKILL"); } catch { /* ignore */ } }
-            try { proc.stdin.end(); } catch { /* ignore */ }
-          }
-        }, 50);
-        iv.unref?.();
+        // 第 68 批：整树杀——先组 TERM 给 2 秒宽限，到期组 KILL。
+        // 父进程先退也不提前收工：孙进程可能无视 TERM 还攥着管道，
+        // 到期照样对进程组补 KILL（组已空时 ESRCH 被吞）。
+        killMcpProcessTree(proc, "SIGTERM");
+        const timer = setTimeout(() => {
+          killMcpProcessTree(proc, "SIGKILL");
+          try { proc.stdin.end(); } catch { /* ignore */ }
+        }, 2000);
+        timer.unref?.();
       }
     } catch { /* ignore */ }
   }

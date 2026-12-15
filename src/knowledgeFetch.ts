@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { buildChildEnv } from "./childEnv.ts";
 import { fetchPublic, isMetadataHostOrIp } from "./net.ts";
+import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 /** 静态抓取超时（与旧 addUrl 一致）。 */
 export const KB_FETCH_TIMEOUT_MS = 20000;
@@ -178,7 +179,10 @@ export function renderPageWithChrome(url: string, opts: { chromePath: string; ti
     try {
       // 第 49 批：浏览器子进程环境走白名单——此前整份 process.env 继承，
       // 模型 Key / 密码箱密码会漏进渲染任意网页的 Chromium 进程。
-      child = spawn(opts.chromePath, args, { timeout: opts.timeoutMs + 5000, stdio: ["ignore", "pipe", "ignore"], env: buildChildEnv(), windowsHide: true });
+      // 第 68 批：不用 spawn 的 timeout 选项——Node 超时只杀直接子进程，
+      // Chromium 的 renderer/GPU 孙进程成孤儿；改 detached 自成进程组 +
+      // 下面手动定时器整组杀。
+      child = spawn(opts.chromePath, args, { stdio: ["ignore", "pipe", "ignore"], env: buildChildEnv(), windowsHide: true, ...treeSpawnOptions() });
     } catch (e: unknown) {
       resolve({ ok: false, reason: `启动浏览器失败：${e instanceof Error ? e.message : String(e)}` });
       return;
@@ -186,19 +190,28 @@ export function renderPageWithChrome(url: string, opts: { chromePath: string; ti
     const decoder = new StringDecoder("utf-8");
     let out = "";
     let tooBig = false;
+    let timedOut = false;
+    // 手动超时（原 spawn timeout: timeoutMs+5000 的同款宽限）：整组杀，
+    // close 回来按 timedOut 报「渲染超时」（与原 signal 口径一致）。
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child);
+    }, opts.timeoutMs + 5000);
     child.stdout?.on("data", (chunk: Buffer) => {
       if (tooBig) return;
       out += decoder.write(chunk);
       if (out.length > KB_MAX_FETCH_BYTES) {
         tooBig = true;
         // 第 49 批：超限立刻杀浏览器，不等它把整页 DOM 吐完/超时才停。
-        try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+        // 第 68 批：整组杀，renderer 孙进程一并死。
+        killProcessTree(child);
       }
     });
-    child.on("error", (e: Error) => resolve({ ok: false, reason: `启动浏览器失败：${e.message}` }));
+    child.on("error", (e: Error) => { clearTimeout(timer); resolve({ ok: false, reason: `启动浏览器失败：${e.message}` }); });
     child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
+      clearTimeout(timer);
       if (tooBig) { resolve({ ok: false, reason: "渲染结果超过 5MB" }); return; }
-      if (signal) { resolve({ ok: false, reason: "渲染超时" }); return; }
+      if (timedOut || signal) { resolve({ ok: false, reason: "渲染超时" }); return; }
       if (code !== 0) { resolve({ ok: false, reason: `浏览器退出码 ${code ?? "未知"}` }); return; }
       out += decoder.end();
       if (!out.trim()) { resolve({ ok: false, reason: "浏览器没有输出页面内容" }); return; }

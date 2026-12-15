@@ -56,6 +56,7 @@ import {
 } from "./vision.ts";
 import type { UsageSnapshot } from "./usage.ts";
 import { FixedWindowLimiter, checkDiskWatermark, limitFromEnv, rotateLedgerIfNeeded } from "./resourceLimits.ts";
+import { AgentGateBusyError, withGateSlot } from "./agentGate.ts";
 
 export class VideoCallError extends Error {}
 
@@ -1881,6 +1882,28 @@ function extractVisionUsage(resp: Record<string, unknown>): { promptTokens: numb
  * 不假装封顶、只记未计价）。两条路都没有时直接报错指路。
  */
 export async function describeFrameDefault(opts: {
+  home: string;
+  config: Record<string, unknown>;
+  videoCfg: VideoCallConfig;
+  image: VisionImageInput;
+  prompt: string;
+  agentId?: string | null;
+}): Promise<VisionDescribeResult> {
+  // 第 68 批：帧描述是闸外根路径直调视觉 provider，整体取
+  // background 一格（本地/云端两条路都在格内，闸满不被本地失败
+  // 的 catch 吞成升级云端）；闸满转 VideoCallError 明示，不静默
+  // 跳帧。注入 visionFn 的路径不经这里、不包。
+  try {
+    return await withGateSlot("background", null, () => describeFrameDefaultInner(opts));
+  } catch (err) {
+    if (err instanceof AgentGateBusyError) {
+      throw new VideoCallError(`并发 agent 闸已满，这一帧没描述（稍后再采样）：${err.message}`);
+    }
+    throw err;
+  }
+}
+
+async function describeFrameDefaultInner(opts: {
   home: string;
   config: Record<string, unknown>;
   videoCfg: VideoCallConfig;

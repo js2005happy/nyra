@@ -5,6 +5,7 @@
 // ask 只按库内笔记回答，库内没有就直说不知道，不编造。
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, truncateSync, writeSync, fsyncSync } from "node:fs";
 import { limitFromEnv } from "./resourceLimits.ts";
+import { withGateSlot } from "./agentGate.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { join, basename, extname, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -1083,14 +1084,20 @@ export class KnowledgeBase {
 }
 
 async function defaultChatFn(messages: Record<string, unknown>[]): Promise<string> {
-  const { loadConfig, resolveProvider, resolveHome } = await import("./config.ts");
-  const { Provider } = await import("./providers.ts");
-  const config = loadConfig();
-  const provider = new Provider(resolveProvider({ home: resolveHome(), config, providerName: config.provider as string }));
-  const resp = await provider.chat(messages as never);
-  const content = (resp as Record<string, unknown>).choices;
-  if (!Array.isArray(content) || !content[0]) throw new KnowledgeError("模型返回了无法解析的回答");
-  return ((content[0] as Record<string, unknown>).message as Record<string, unknown>)?.content as string ?? "";
+  // 第 68 批：kb ask 默认路径是闸外根路径直调 provider，整段取
+  // owner 一格；注入 chatFn 的路径（测试/树内借格调用方）不包，
+  // ask() 里 fn = chatFn ?? defaultChatFn 已分开。闸满抛
+  // AgentGateBusyError，knowledgeMain catch 成错误如实报。
+  return withGateSlot("owner", null, async () => {
+    const { loadConfig, resolveProvider, resolveHome } = await import("./config.ts");
+    const { Provider } = await import("./providers.ts");
+    const config = loadConfig();
+    const provider = new Provider(resolveProvider({ home: resolveHome(), config, providerName: config.provider as string }));
+    const resp = await provider.chat(messages as never);
+    const content = (resp as Record<string, unknown>).choices;
+    if (!Array.isArray(content) || !content[0]) throw new KnowledgeError("模型返回了无法解析的回答");
+    return ((content[0] as Record<string, unknown>).message as Record<string, unknown>)?.content as string ?? "";
+  });
 }
 
 /** 缺口 33：检索测试台的核心——对一批典型问题跑同一组检索参数，

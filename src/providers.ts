@@ -18,6 +18,7 @@ import { limitFromEnv } from "./resourceLimits.ts";
 // 子进程环境白名单（第四份审计 P0）：childEnv.ts 是叶模块，只引 node 内置。
 import { buildChildEnv } from "./childEnv.ts";
 import { safeUrlForLog, scrubSecretText } from "./secretScrub.ts";
+import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export const RECOVERABLE_KINDS = ["quota", "rate_limit", "server", "timeout", "network"] as const;
 export type ProviderErrorKind =
@@ -757,7 +758,8 @@ export class CliProvider implements ProviderLike {
     try {
       const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolvePromise) => {
         const child = spawn(bin!, args, {
-          cwd: workdir, env: codexChildEnv(), detached: true,
+          cwd: workdir, env: codexChildEnv(), ...treeSpawnOptions(),
+          windowsHide: true,
           stdio: ["pipe", "pipe", "pipe"],
         });
         // 第 54 批：累积封顶，防 CLI 狂输出吃内存（JSONL 解析只需尾部消息，
@@ -768,7 +770,9 @@ export class CliProvider implements ProviderLike {
         let timedOut = false;
         const timer = setTimeout(() => {
           timedOut = true;
-          try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+          // 第 68 批：整树杀走 procTree（Windows 此前 kill(-pid) 必抛、
+          // 回退单杀漏孙进程；现 taskkill /T。spawn 亦改条件 detached）。
+          killProcessTree(child);
         }, timeout * 1000);
         // 可靠性打磨第 1 项第一批：外部取消信号 abort 时杀掉整个子进程
         // 组（与超时同款 killTree），close 回来后以 CancelError 拒绝，
@@ -776,7 +780,7 @@ export class CliProvider implements ProviderLike {
         let cancelled = false;
         const onAbort = (): void => {
           cancelled = true;
-          try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+          killProcessTree(child);
         };
         if (opts?.signal) {
           if (opts.signal.aborted) onAbort();

@@ -20,6 +20,7 @@ import { cancelErrorFromSignal } from "./cancel.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 import { SANDBOX_BACKENDS as SANDBOX_BACKENDS_LIST } from "./configSecurity.ts";
+import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——三档模式。
 // read-only：只读，任何写/执行/联网都要审批；
@@ -490,7 +491,7 @@ export async function runSandboxed(
     try {
       child = spawn(findBwrap() ?? "bwrap", args.slice(1), {
         cwd: opts.workdir,
-        detached: process.platform !== "win32",
+        ...treeSpawnOptions(),
         env: childEnv,
         ...(seccompFd !== null ? { stdio: ["pipe", "pipe", "pipe", seccompFd] } : {}),
       });
@@ -523,12 +524,8 @@ export async function runSandboxed(
       opts.signal?.removeEventListener("abort", onAbort);
       rejectPromise(cancelErrorFromSignal(opts.signal!, "stop"));
     };
-    const killTree = (): void => {
-      if (child.pid !== undefined && process.platform !== "win32") {
-        try { process.kill(-child.pid, "SIGKILL"); return; } catch { /* 回退到单进程 */ }
-      }
-      try { child.kill("SIGKILL"); } catch { /* ignore */ }
-    };
+    // 第 68 批：整树杀走 procTree（bwrap 本身有 pid ns 兜底，这里杀宿主侧整组）。
+    const killTree = (): void => { killProcessTree(child); };
     const onAbort = (): void => {
       cancelled = true;
       killTree();

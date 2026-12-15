@@ -13,6 +13,7 @@
 // - 路由结论进证据链（jev_routed 事件，见 runs.ts 的 EVENT_FIELDS）。
 import { loadConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
+import { AgentGateBusyError, withGateSlot } from "./agentGate.ts";
 
 /** 默认置信度阈值：低于它回落全员回答。 */
 export const JEV_DEFAULT_THRESHOLD = 0.6;
@@ -193,10 +194,21 @@ export function createJevDecider(home: string, opts: { model?: string } = {}): J
     const resolved = resolveProvider({ home, config, model });
     const provider = new Provider(resolved);
     if (!provider.hasCredentials()) return null;
-    const resp = await provider.chat([{ role: "user", content: jevPrompt(message, members) }], null, 30);
-    const choices = (resp.choices as Record<string, unknown>[]) ?? [];
-    const content = ((choices[0]?.message ?? {}) as Record<string, unknown>).content;
-    if (typeof content !== "string" || !content.trim()) return null;
-    return parseJevReply(content);
+    // 第 68 批：分流直调便宜模型是闸外根路径，取 background 一格；
+    // 闸满是唯一 fail-open——catch 成 null 走 routeMessage 既有
+    // 回落全员回答，不为一次分流排队堵群聊。其他失败照旧抛，
+    // 由 routeMessage 收成回落。
+    try {
+      return await withGateSlot("background", null, async () => {
+        const resp = await provider.chat([{ role: "user", content: jevPrompt(message, members) }], null, 30);
+        const choices = (resp.choices as Record<string, unknown>[]) ?? [];
+        const content = ((choices[0]?.message ?? {}) as Record<string, unknown>).content;
+        if (typeof content !== "string" || !content.trim()) return null;
+        return parseJevReply(content);
+      });
+    } catch (err) {
+      if (err instanceof AgentGateBusyError) return null;
+      throw err;
+    }
   };
 }

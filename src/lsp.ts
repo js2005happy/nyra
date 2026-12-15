@@ -20,6 +20,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { buildChildEnv } from "./childEnv.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
+import { killProcessTree, killProcessTreeEscalating, treeSpawnOptions } from "./procTree.ts";
 
 export class LspError extends Error {
   constructor(message: string) { super(message); this.name = "LspError"; }
@@ -183,6 +184,12 @@ export class LspClient {
     if (this.process) return;
     const child = spawn(this.config.command, this.config.args, {
       stdio: ["pipe", "pipe", "pipe"], env: this.subprocessEnv(), windowsHide: true,
+      // 第 68 批：detached 自成进程组，close/帧超限整组杀（语言服务器
+      // 常再起 tsserver 等子进程，单杀漏孙进程）。Ctrl+C 不直达子组：
+      // 收尸靠 close()——但缓存池（tools.ts lspClientCache）目前只在
+      // 配置变更时 close 旧客户端，进程正常退出时靠 stdin 管道关闭让
+      // 服务器自退；父进程硬退出则成孤儿（procTree 文件头边界）。
+      ...treeSpawnOptions(),
     });
     this.process = child;
     this.stdoutDecoder = new StringDecoder("utf-8");
@@ -229,7 +236,7 @@ export class LspClient {
       this.buffer = "";
       const child = this.process;
       this.failPending(new LspError(`LSP 服务器 ${this.config.command} 帧超过上限 ${cap} 字符，已断开`));
-      try { child?.kill("SIGKILL"); } catch { /* ignore */ }
+      if (child) killProcessTree(child);
       return;
     }
     let idx: number;
@@ -421,11 +428,13 @@ export class LspClient {
     return parseHover(result);
   }
 
-  /** 关闭并销毁（释放子进程）。 */
+  /** 关闭并销毁（释放子进程）。同步签名保持不变（调用方 stale.close()
+   * 不 await）：升级杀 fire-and-forget——SIGTERM 整组、2 秒宽限后
+   * SIGKILL 整组（定时器 unref，父进程先退则 KILL 那步不执行）。 */
   close(): void {
     if (this.process) {
       try { this.process.stdin.end(); } catch { /* ignore */ }
-      try { this.process.kill(); } catch { /* ignore */ }
+      killProcessTreeEscalating(this.process, 2000);
       this.process = null;
       this.initialized = false;
       this.initPromise = null;

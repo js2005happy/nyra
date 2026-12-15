@@ -29,6 +29,7 @@ import { UsageTracker } from "./usage.ts";
 import { Provider } from "./providers.ts";
 import { FileLockError, withFileLock } from "./fileLock.ts";
 import { appendRevisionCas, readLatestRevisionRow, readRevisionHistoryRows } from "./revisionIndex.ts";
+import { AgentGateBusyError, withGateSlot, type GateClass } from "./agentGate.ts";
 
 /** 语义事实账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const SEMANTIC_FACTS_FILE = "semantic-facts.jsonl";
@@ -814,7 +815,7 @@ export interface ModelExtractionResult {
   drafts: SemanticFactDraft[];
   /** 本次抽取花掉的钱（没上报 usage 或没调模型时为 null）。 */
   spentUsd: number | null;
-  /** 没跑的原因：no-credentials / model-failed / no-user-turns / peer-origin。 */
+  /** 没跑的原因：no-credentials / model-failed / no-user-turns / peer-origin / gate-busy。 */
   skippedReason?: string;
 }
 
@@ -849,7 +850,7 @@ function recordFactSpend(
 export async function runModelExtraction(
   home: string,
   sessionId: string,
-  opts: { now?: Date; messages?: readonly Record<string, unknown>[]; modelRunner?: SemanticModelRunner | undefined; origin?: string | undefined } = {},
+  opts: { now?: Date; messages?: readonly Record<string, unknown>[]; modelRunner?: SemanticModelRunner | undefined; origin?: string | undefined; /** 第 68 批：闸格类别——夜间抽取默认 background，终端手动提炼传 owner。 */ gateClass?: GateClass | undefined } = {},
 ): Promise<ModelExtractionResult> {
   // 第 66 批：origin 围栏与规则抽取同口径（第 52 批）——peer 会话
   // 整体不抽取，连模型都不调；调用方传解析出的会话来源。
@@ -903,9 +904,12 @@ export async function runModelExtraction(
   }
   let out: { text: string; usage?: { prompt_tokens?: number | undefined; completion_tokens?: number | undefined; total_tokens?: number | undefined } | null };
   try {
-    out = await runner(buildFactExtractionPrompt(kept));
-  } catch {
-    return { drafts: [], spentUsd: null, skippedReason: "model-failed" };
+    // 第 68 批：抽取是闸外根路径直调 provider，runner 调用全程取
+    // 一格（默认 background，手动入口传 owner）；闸满跳过原因标
+    // gate-busy 可见，不与模型真失败混成一谈。
+    out = await withGateSlot(opts.gateClass ?? "background", null, () => runner(buildFactExtractionPrompt(kept)));
+  } catch (err) {
+    return { drafts: [], spentUsd: null, skippedReason: err instanceof AgentGateBusyError ? "gate-busy" : "model-failed" };
   }
   const drafts = parseFactDrafts(out.text, kept);
   let spentUsd: number | null = null;

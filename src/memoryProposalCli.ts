@@ -128,7 +128,10 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
     if (argv.includes("--model")) {
       const { runModelExtraction, listSemanticFacts, normalizeFactContent } = await import("./semanticFacts.ts");
       const { addProposalDrafts } = await import("./memoryProposals.ts");
-      const fr = await runModelExtraction(home, sessionId, { messages, origin });
+      // 第 68 批：终端手动提炼是机主亲手点的，闸格走 owner（夜间
+      // 抽取默认 background）；闸满时 skippedReason=gate-busy，下面
+      // 照常如实报「模型抽取没跑：gate-busy」。
+      const fr = await runModelExtraction(home, sessionId, { messages, origin, gateClass: "owner" });
       if (fr.skippedReason) {
         process.stdout.write(fr.skippedReason === "peer-origin"
           ? "模型抽取没跑：对端来源会话不提炼。\n"
