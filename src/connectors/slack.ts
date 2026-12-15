@@ -92,7 +92,6 @@ export const SLACK_WRITE_COMMANDS = [
   "delete-message", "update-channel", "create-channel", "archive-channel",
   "invite", "kick", "remove-member", "delete-channel",
 ] as const;
-export const SLACK_FORBIDDEN_OPERATIONS = ["删消息", "改频道", "管理成员", "删 workspace 数据"];
 
 export function slackWriteRefusal(operation: string): string {
   return `Slack 连接器本批不做「${operation}」：删消息、改频道、管理成员、删 workspace 数据一律拒绝——本批唯一的写操作是发消息，且须显式批准。`;
@@ -256,7 +255,6 @@ export class SlackApiClient {
   }
 
   private async callApi(method: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const startedAt = Date.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SLACK_REQUEST_TIMEOUT_MS);
     let res: Response;
