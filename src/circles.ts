@@ -39,7 +39,6 @@ export const CIRCLES_FILE = "circles.json";
 export const OWNER_IDENTITY = "owner";
 export const GROUP_DEFAULT_CIRCLE = "default";
 export const CIRCLE_CHANNELS = ["telegram", "discord", "slack", "whatsapp"] as const;
-export type CircleChannel = (typeof CIRCLE_CHANNELS)[number];
 
 export class CircleError extends Error {
   constructor(message: string) {

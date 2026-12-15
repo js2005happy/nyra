@@ -57,25 +57,6 @@ function textOf(value: unknown): string {
  * 给一次任务打标签：来源决定完整性；内容里出现凭据形态时密级升为 secret。
  * 机主任务默认 verified/internal；对端任务一律 untrusted/internal。
  */
-export function labelTaskContent(task: string, origin: TaskOrigin): ContentLabel {
-  const secret = looksSecret(task);
-  if (origin === "peer") {
-    return {
-      integrity: "untrusted",
-      confidentiality: secret ? "secret" : "internal",
-      principal: "peer",
-      reason: secret
-        ? "对端发来的任务按不可信输入处理；内容疑似含凭据，按秘密处理"
-        : "对端发来的任务按不可信输入处理",
-    };
-  }
-  return {
-    integrity: "verified",
-    confidentiality: secret ? "secret" : "internal",
-    principal: "owner",
-    reason: secret ? "机主任务；内容疑似含凭据，按秘密处理" : "机主本人发起的任务",
-  };
-}
 
 /**
  * 给一次拟执行的工具调用打标签：默认继承任务标签；参数里出现凭据形态

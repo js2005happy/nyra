@@ -22,8 +22,16 @@
 // 自检）是两个东西，不要混用——那个是上线前的配置体检，这个是业务动作
 // 的三档策略表。CLI 入口是 `nyra bot redlines ...`，不是 `nyra redlines`。
 import {
-  appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync,
-  renameSync, rmSync, writeFileSync, writeSync, fsyncSync,
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeSync,
+  fsyncSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";

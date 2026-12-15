@@ -14,9 +14,9 @@ import {
   loadConfig, resolveHome, resolveProvider, resolveProfile, resolveSwitchAllowlist,
   listProfiles, validateMode, resolveSandbox, PROVIDERS, VERSION, envVar, getProviderPresets, saveConfig,
 } from "./config.ts";
-import { Provider, FallbackProvider, buildProviderChain, makeModelFactory, ProviderError, switchTriggerFor, type RetryRecord, type SwitchRecord } from "./providers.ts";
+import { Provider, FallbackProvider, buildProviderChain, makeModelFactory, switchTriggerFor, type RetryRecord, type SwitchRecord } from "./providers.ts";
 import { Agent, AgentError, resolveMaxDelegateDepth, type ContextUsage, type VoiceReviewResult } from "./agent.ts";
-import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeys, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, downgradeCompletionClaim, formatRunReport, verifyEvidenceChain, formatEvidenceReport, computeRunStats } from "./runs.ts";
+import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeys, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, downgradeCompletionClaim, verifyEvidenceChain, formatEvidenceReport, computeRunStats } from "./runs.ts";
 import { buildTimeline, formatTimelineText, formatReplayText, exportTimelineMarkdown } from "./timeline.ts";
 import { resolvePricing } from "./cost.ts";
 import { handleStats, formatMonthLine } from "./statsCli.ts";
@@ -39,11 +39,11 @@ import { measureToolBudget, filterSchemas, summarizeSavings, formatToolBudget } 
 import { resolveFeatures, featureOn, formatFeatures } from "./features.ts";
 import { resolveExtraDirs } from "./extraDirs.ts";
 import { resolveReviewerModel } from "./reviewer.ts";
-import { resolveEnforced, applyEnforced, formatEnforced, effectiveValue, effectiveStringList } from "./enforcedConfig.ts";
+import { resolveEnforced, effectiveValue, effectiveStringList } from "./enforcedConfig.ts";
 import { buildRecallNote, selectRecalledRuns } from "./runRecall.ts";
 import { resolveAuxRouting, resolvePlanActRouting } from "./modelRouting.ts";
 import { resolveReasoningOptions, toRequestBody } from "./reasoning.ts";
-import { loadSession, listSessions, saveSession, newSessionId } from "./memory.ts";
+import { loadSession, listSessions, saveSession } from "./memory.ts";
 import { loadSkills, canonicalSkillDirs } from "./skills.ts";
 import {
   renderHeader, renderTrustPrompt, renderInputFrame, inputRows, supportsBoxDrawing, renderTips, renderEcho,
@@ -60,14 +60,14 @@ import { UsageLedger, formatHeatmap } from "./usageLedger.ts";
 import { formatReplStatus, ToolPrinter, useColor, textWidth } from "./consoleUi.ts";
 import { dashboardCostSegment } from "./dashboard.ts";
 import { askApproval, approvalHooks } from "./approvalUi.ts";
-import { JsonLines, invalidArguments, EXIT_SUCCESS, EXIT_RUNTIME, EXIT_ARGUMENT, EXIT_INCOMPLETE, EXIT_VERIFY, EXIT_INTERRUPTED, EXIT_COST } from "./jsonMode.ts";
-import { buildPlan, renderPlan, savePlan, readApprovedPlan, approvedExecutionTask, PlanError } from "./planMode.ts";
+import { JsonLines, invalidArguments, EXIT_SUCCESS, EXIT_RUNTIME, EXIT_ARGUMENT, EXIT_INCOMPLETE, EXIT_VERIFY, EXIT_COST } from "./jsonMode.ts";
+import { buildPlan, renderPlan, savePlan, readApprovedPlan, approvedExecutionTask } from "./planMode.ts";
 import { handleVerifier, resolveVerifierModel, verifierConfig } from "./verifier.ts";
 import { attachContractToRun, handleContract } from "./contract.ts";
-import { handleGolden, stripRunReport, type GoldenRunner } from "./golden.ts";
+import { handleGolden, stripRunReport } from "./golden.ts";
 import { handleTeam, type TeamDispatchPlan } from "./team.ts";
 import { makeTieredCapCheck, type TieredCtxHolder } from "./costCaps.ts";
-import { loadSchedule, saveSchedule, addScheduleTask, removeScheduleTask, listScheduleTasks, runDaemon, ScheduleError, type ScheduleTask } from "./scheduler.ts";
+import { loadSchedule, saveSchedule, addScheduleTask, removeScheduleTask, listScheduleTasks, runDaemon, type ScheduleTask } from "./scheduler.ts";
 import {
   loadEventTriggers, saveEventTriggers, addEventTrigger, removeEventTrigger, setEventTriggerEnabled,
   listEventTriggers, matchEventTrigger, buildTriggerPrompt, pollGmailTriggers, EventTriggerError,
@@ -77,7 +77,7 @@ import { ResponsibilityError } from "./responsibilities.ts";
 import { PermissionLedger, PermissionConflict } from "./poppy.ts";
 import { doctor as eigenfluxDoctor, onboardingSteps as eigenfluxOnboarding, doctorExitCode as eigenfluxDoctorExitCode } from "./eigenflux.ts";
 import { NetworkPolicy } from "./eigenfluxPolicy.ts";
-import { t, getLang, setLang, normalizeLang, type MsgKey } from "./i18n.ts";
+import { t, getLang, setLang, normalizeLang } from "./i18n.ts";
 import { usageText, initLang, parseArgs, type CliArgs } from "./cliArgs.ts";
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——main 入口做 fail-closed 校验，
 // buildAgent 把解析出的沙箱配置透传给 Agent（再进 ToolContext）。
@@ -5493,7 +5493,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
   + "删消息、改频道、管理成员一律拒绝；按钮回调会回写审批桥（重复回调幂等，已处理过的审批不再解决）。\n"
   + "详见 docs/connectors.md 的 Slack 一节";
   const {
-    createSlackClient, getSlackStatus, isSlackBotToken, isSlackChannelId,
+    createSlackClient, getSlackStatus, isSlackBotToken,
     formatSlackChannels, formatSlackMessages, resolveSlackApprovalCallback,
     SLACK_VAULT_CREDENTIALS_ENTRY, SLACK_READ_SCOPES, SLACK_WRITE_SCOPES, SLACK_WRITE_COMMANDS,
     slackWriteRefusal, SlackAuthError,

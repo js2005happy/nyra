@@ -25,7 +25,7 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   MAX_PROMPT_CHARS,
   WORKFLOW_NAME_RE,

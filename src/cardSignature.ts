@@ -378,6 +378,3 @@ export async function cardKeyStatus(home: string, peer: string, keyFp: string): 
 }
 
 /** 名片哈希（完整 SHA-256，规范化后算）：签名 payload 里用的就是它；事件与审计里只记前 12 位。 */
-export function fullCardHash(card: Record<string, unknown>): string {
-  return canonicalCardHash(card);
-}

@@ -4,12 +4,11 @@
 //   nyra cost --show                    当前定价配置
 //
 // 输出原则：给区间 + 明写假设。不打印"精确预估"这种骗人的数字。
-import { estimateRunCost, resolvePricing, formatCost, estimateCost, adjustEstimateForRecall, type Pricing } from "./cost.ts";
+import { estimateRunCost, resolvePricing, adjustEstimateForRecall, type Pricing } from "./cost.ts";
 import { BudgetLedger, resolveStrictUnknownAmount } from "./budget.ts";
 import { UsageLedger, monthKeyString, nextMonthlyResetDate, type LedgerRecord } from "./usageLedger.ts";
 import { McpCostTracker } from "./mcpCost.ts";
 import { modelSwitchSummaryLine, summarizeModelSwitches } from "./modelSwitch.ts";
-import type { UsageSnapshot } from "./usage.ts";
 import { t } from "./i18n.ts";
 
 function parseFlags(argv: string[]): { estimate?: string; show: boolean; json: boolean; turns: number; systemChars: number; model?: string } {
@@ -239,9 +238,6 @@ export function handleCost(argv: string[], config: Record<string, unknown>, mode
 }
 
 /** 供 doctor/自检复用：把一次已结束运行的成本摘要成一行。 */
-export function summarizeRunCost(snapshot: UsageSnapshot, config: Record<string, unknown>, model: string | null, limit: number | null): string {
-  return formatCost(estimateCost(snapshot, resolvePricing(config.pricing, model), limit));
-}
 
 // ---- 机器可读（nyra cost --show --json）----
 // 与 `savings --json` / `verdict --json` 同一套契约纪律：只加字段、不改名、不删字段。

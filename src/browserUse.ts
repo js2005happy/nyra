@@ -28,7 +28,6 @@ import {
 } from "./cdpBrowser.ts";
 
 export type BrowserKind = "chrome" | "edge";
-export const BROWSER_KINDS: readonly BrowserKind[] = ["chrome", "edge"];
 /** 启动后等 /json 可访问的最长等待（毫秒）。 */
 export const LAUNCH_WAIT_TIMEOUT_MS = 15_000;
 /** 端口被占时顺延找空闲端口，最多试几个。 */

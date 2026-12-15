@@ -20,10 +20,3 @@ export const DANGEROUS_KEYS: readonly string[] = [
   "max_cost_usd",       // 删掉 = 没有成本硬顶
 ];
 
-export function isSecretKey(key: string): boolean {
-  return SECRET_KEY_RE.test(key);
-}
-
-export function isDangerousKey(key: string): boolean {
-  return DANGEROUS_KEYS.includes(key);
-}

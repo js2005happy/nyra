@@ -4,7 +4,7 @@
 // 判定口径：缺必需文件、类型不对、权限位不对 → 失败；未登记的条目只上报、
 // 不判失败——新功能往 ~/.nyra 加文件时，先更新 schema，再让 doctor 通过。
 // 迁移时先验 schema 再动手（见 docs/brain-schema.md）。
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import SCHEMA_JSON from "./assets/brain-schema.json.txt" with { type: "text" };
 

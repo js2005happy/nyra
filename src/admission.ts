@@ -28,7 +28,6 @@
 // peer_token_set / policy_changed）已经进了运行事件链，本账本是
 // 跨模块的统一审计视图，不再另发一套运行事件。
 import {
-  appendFileSync,
   closeSync,
   existsSync,
   fsyncSync,

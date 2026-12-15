@@ -242,7 +242,6 @@ export class CDPBrowser {
   private ws: CDPTransport | null;
   private readonly timeoutMs: number;
   private readonly connectTimeoutMs: number;
-  private readonly createWebSocket: WebSocketFactory;
   private readonly fetchImpl: typeof fetch;
   private nextId = 1;
   private closed = false;
@@ -255,9 +254,6 @@ export class CDPBrowser {
     this.ws = options.transport ?? null;
     this.timeoutMs = options.timeoutMs ?? CALL_TIMEOUT_MS;
     this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
-    this.createWebSocket =
-      options.createWebSocket ??
-      ((url: string) => new WebSocket(url));
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 

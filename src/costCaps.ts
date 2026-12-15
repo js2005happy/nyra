@@ -45,7 +45,6 @@ import { UsageLedger, localDateString, monthKeyString } from "./usageLedger.ts";
 import { resolvePricing } from "./cost.ts";
 import { resolveStrictUnknownAmount } from "./budget.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
-import { ACCOUNTS_FILE } from "./accounts.ts";
 import { pauseKanbanTask, resumeKanbanTask, getKanbanTask } from "./kanban.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
@@ -452,29 +451,7 @@ export function assignTeam(home: string, agent: string, teamId: string | null, b
   return teamId;
 }
 
-export function teamMembers(home: string, teamId: string): string[] {
-  const store = loadCapsStore(home);
-  return Object.entries(store.agentTeams)
-    .filter(([, t]) => t === teamId)
-    .map(([a]) => a)
-    .sort();
-}
-
 /** 同步读账号文件取角色（AccountStore 的方法全是 async，同步判定走文件直读；文件坏了/没有该账号时返回 null，角色层跳过，不拦判定）。 */
-export function findAccountRoleSync(home: string, accountId: string): string | null {
-  try {
-    const path = join(resolveHome(home), ACCOUNTS_FILE);
-    if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return null;
-    const raw = JSON.parse(readFileSync(path, "utf-8")) as { accounts?: unknown };
-    const items = Array.isArray(raw.accounts) ? raw.accounts : [];
-    const hit = items.find((a): a is { id: string; role: string } =>
-      !!a && typeof a === "object" && (a as { id: unknown }).id === accountId && typeof (a as { role: unknown }).role === "string");
-    if (!hit || !ROLE_RE.test(hit.role)) return null;
-    return hit.role;
-  } catch {
-    return null;
-  }
-}
 
 // ---------------------------------------------------------------------------
 // 分层判定（纯判定，不执行；与单次硬顶同一份数、同一诚实边界）
@@ -574,7 +551,6 @@ export function evaluateTieredCaps(home: string, ctx: TieredCtx): TieredEvaluati
 }
 
 export function tieredExceededMessage(ev: TieredEvaluation): string {
-  const binding = ev.layers.find((l) => l.exceeded);
   const lines = [
     `分层成本上限已超：${ev.bindingReason}`,
     "运行已中止，任务进可恢复暂停态（检查点已落盘：运行记录 + 任务板行），不是直接丢弃。",
@@ -589,13 +565,6 @@ export function tieredExceededMessage(ev: TieredEvaluation): string {
 // ---------------------------------------------------------------------------
 // 可恢复暂停态
 // ---------------------------------------------------------------------------
-
-export function getPause(home: string, id: string): CostPause {
-  const store = loadPauseStore(home);
-  const pause = store.pauses.find((p) => p.id === id);
-  if (!pause) throw new CostCapsError(`找不到暂停记录 ${id}`);
-  return pause;
-}
 
 export function listPauses(home: string, filter?: { status?: CostPause["status"]; agent?: string }): CostPause[] {
   const store = loadPauseStore(home);

@@ -11,7 +11,7 @@
 // 与 runs.ts 的 appendEvent 同款写法）。只记元数据：对端名、运行 id、问题
 // 指纹、结论；绝不记问题原文、答复原文、令牌与绝对路径。
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 

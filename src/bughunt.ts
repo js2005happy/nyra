@@ -11,8 +11,16 @@
 // 高于技能包。审计日志只记范围卡名、目标主机名与结论，不记完整 URL 与
 // 报告原文（URL 查询串里可能带 token）。
 import {
-  appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync,
-  renameSync, rmSync, writeFileSync, writeSync, fsyncSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+  fsyncSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
 import { parseSkillText } from "./skills.ts";

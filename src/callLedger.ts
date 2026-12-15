@@ -27,7 +27,7 @@
 // 本模块是叶子模块：只读三家通话账本的 JSON 文件（voice-calls.json /
 //   video-calls.json / sessions.json）与 peer-audit.jsonl，不 import
 //   voiceCall / videoCall / session 模块，避免循环导入。
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync, chmodSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -36,8 +36,6 @@ import { RunStore } from "./runs.ts";
 export const CALL_LEDGER_FILE = "call-ledger.json";
 
 export type CallLedgerKind = "voice" | "video" | "session";
-
-export const CALL_LEDGER_KINDS: readonly CallLedgerKind[] = ["voice", "video", "session"];
 
 export function callKindLabel(kind: CallLedgerKind): string {
   if (kind === "voice") return "语音";

@@ -315,7 +315,6 @@ export async function runChiefGroup(home: string, groups: GroupStore, runId: str
     }
     const done = getChiefRun(home, run.id)!;
     const lines = done.steps.map((s) => {
-      const m = done.members.find((x) => x.id === s.member)!;
       return { member: s.member, ok: s.status === "done", text: s.status === "done" ? (s.excerpt ?? "") : `没交回（${s.excerpt ?? "出错了"}）` };
     });
     const okCount = lines.filter((l) => l.ok).length;

@@ -54,7 +54,6 @@ import { Provider } from "./providers.ts";
 import { Agent } from "./agent.ts";
 import { READONLY_TOOLS, TOOL_SCHEMAS } from "./tools.ts";
 import { resolvePricing } from "./cost.ts";
-import { UsageLedger, monthKeyString } from "./usageLedger.ts";
 import { applyInterventions, newBusMessageId } from "./interventions.ts";
 
 export const AGUI_SERVER_FILE = "agui-server.json";
@@ -62,7 +61,6 @@ export const AGUI_SERVER_DEFAULT_HOST = "127.0.0.1";
 export const AGUI_SERVER_DEFAULT_PORT = 8766;
 export const AGUI_SERVER_MAX_BODY_CHARS = 200_000;
 export const AGUI_SERVER_TOKEN_PREFIX = "nyra-agui-";
-export const AGUI_SERVER_TOKEN_ID_RE = /^tok_[0-9a-f]{8}$/;
 
 export class AguiServerError extends Error {
   constructor(message: string) {

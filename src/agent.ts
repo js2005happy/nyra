@@ -18,11 +18,21 @@ import { spawnSync } from "node:child_process";
 import { ProviderError, type ProviderLike } from "./providers.ts";
 import { CREATOR_SKILL_NAME, CREATOR_SKILL_TEXT } from "./creator.ts";
 import {
-  TOOL_SCHEMAS, POPPY_TOOL_SCHEMA, POPPY_PERMISSION_SCHEMA, POPPY_IDENTITY_SCHEMA, TOOL_DEPENDENCIES,
-  newToolContext, executeTool, executeToolIdempotent, resumeWriteAlreadyDone, ToolError, checkApproval,
+  TOOL_SCHEMAS,
+  POPPY_TOOL_SCHEMA,
+  POPPY_PERMISSION_SCHEMA,
+  POPPY_IDENTITY_SCHEMA,
+  TOOL_DEPENDENCIES,
+  newToolContext,
+  executeTool,
+  executeToolIdempotent,
+  resumeWriteAlreadyDone,
+  checkApproval,
   classifierFromConfig,
   READONLY_TOOLS,
-  type ToolContext, type DelegateOptions, type ApproveResult,
+  type ToolContext,
+  type DelegateOptions,
+  type ApproveResult,
 } from "./tools.ts";
 import { TrifectaTracker } from "./lethalTrifecta.ts";
 import { GrantKeyStore, TaintTracker } from "./sentinel.ts";
@@ -42,10 +52,9 @@ import {
 } from "./compact.ts";
 import { EvidenceStore } from "./evidence.ts";
 import { UsageTracker } from "./usage.ts";
-import { TelemetryTracer, type TelemetrySpan } from "./telemetry.ts";
+import { TelemetryTracer } from "./telemetry.ts";
 import type { WindowSource } from "./modelCatalog.ts";
 import { estimateCost, estimateRunCost, type CostEstimate, type Pricing } from "./cost.ts";
-import { t } from "./i18n.ts";
 import type { AuxTask } from "./modelRouting.ts";
 import { selectTools, describeDeferred, searchDeferredTools, formatSearchResults, SEARCH_TOOLS_SCHEMA, CORE_BUILTIN_TOOLS, BUILTIN_LAZY_LOAD_THRESHOLD } from "./toolSearch.ts";
 import { validateToolCalls, buildToolArgRepairMessage } from "./toolStrict.ts";
@@ -82,7 +91,6 @@ import { loadConfig } from "./config.ts";
 // G-P2-3：子 agent 具名预设 + 工具限制——subagentPresets.ts 是叶模块，
 // 只引 node 内置，这里静态导入不会形成循环导入。
 import {
-  BUILTIN_PRESETS,
   loadPresetLayers,
   resolvePresetName,
   resolveSubagentPreset,
@@ -596,7 +604,6 @@ export class Agent {
   autoCompactCount = 0;
   /** G-P1-15：本次运行的可观测性追踪器（懒建；配置关了就是 null，不记 span）。 */
   private telemetryInstance: TelemetryTracer | null = null;
-  private telemetryRootSpan: TelemetrySpan | null = null;
   turn = 0;
   /**
    * 最近一次运行是否因取消停下（可靠性打磨第 1 项第一批）：cancelledText
@@ -1810,7 +1817,6 @@ export class Agent {
       model: typeof this.provider.model === "string" ? this.provider.model : "unknown",
       resume,
     }) ?? null;
-    this.telemetryRootSpan = root;
     let spanStatus: { code: "ok" | "error"; message?: string } = { code: "ok" };
     let cancelled = false;
     try {
@@ -1842,7 +1848,6 @@ export class Agent {
           tracer.flushMetrics();
         }
       } catch { /* span 收尾失败绝不破坏主流程 */ }
-      this.telemetryRootSpan = null;
     }
   }
 

@@ -173,7 +173,6 @@ export interface HeaderInfo {
 }
 
 /** 默认一句话介绍（中文，兼容旧调用方）；欢迎屏实际按当前界面语言取 t("banner.tagline")。 */
-export const DEFAULT_TAGLINE = "跑在你电脑上的开源 AI Agent";
 
 /** 欢迎屏这次会不会画标志（否则是单行 "✻ Nyra"）。 */
 function headerShowsMark(opts: { width: number; unicode?: boolean; compact?: boolean }): boolean {

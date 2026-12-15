@@ -5,7 +5,7 @@
 // 确认，插件默认最小权限；运行时调用仍走 smart approvals 与工具分档。
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { parseSkillFile, parseSkillText } from "./skills.ts";
+import { parseSkillFile } from "./skills.ts";
 import {
   installPlugin, readManifest, type PluginManifest, type InstallResult,
 } from "./plugins.ts";

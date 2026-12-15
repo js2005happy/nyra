@@ -184,9 +184,6 @@ export function agentContract(): { id: string; version: string; commands: AgentC
 }
 
 /** 按名取一条契约命令，不存在回 undefined。 */
-export function agentContractCommand(name: string): AgentContractCommand | undefined {
-  return AGENT_CONTRACT_COMMANDS.find((c) => c.name === name);
-}
 
 /**
  * 契约自检（测试与 `nyra mcp contract --check` 共用）：

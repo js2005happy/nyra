@@ -121,8 +121,6 @@ export function isCountdownConsistent(
 
 export type ClassifierTier = "off" | "permissive" | "balanced" | "strict" | "ask-all";
 
-export const CLASSIFIER_TIERS: ClassifierTier[] = ["off", "permissive", "balanced", "strict", "ask-all"];
-
 export type ClassifierDecision = "allow" | "ask" | "deny";
 
 export interface ClassifierInput {

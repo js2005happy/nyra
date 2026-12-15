@@ -9,7 +9,6 @@
 //
 // 不做的：配置键、参数、行为描述——那些有歧义，硬查会产出大量误报。
 // 宁可少查，也不要一堆假警报把真问题埋掉。
-import type { Verdict } from "./verdict.ts";
 
 export interface DocFile {
   /** 展示名（通常是文件名）。 */
@@ -112,15 +111,3 @@ export function formatDocCheck(result: DocCheckResult): string {
 }
 
 /** 把检查结果并进 verdict 的 reasons/blockers（便于 `nyra verdict` 一并显示）。 */
-export function docCheckVerdict(result: DocCheckResult): Partial<Verdict> {
-  if (result.ok) return { reasons: [`文档一致性：通过（${result.mentioned.length} 个子命令均有记录）`] };
-  const stale = result.findings.filter((f) => f.code === "stale-command");
-  return {
-    reasons: [
-      `文档一致性：${result.findings.length} 处不一致（过期引用 ${stale.length}、未记录 ${result.findings.length - stale.length}）`,
-    ],
-    nextSteps: stale.length
-      ? [`先修过期引用：文档里的 \`nyra ${stale[0].command}\` 并不存在`]
-      : [`补文档：\`nyra ${result.findings[0].command}\` 没有任何说明`],
-  };
-}

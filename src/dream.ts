@@ -13,7 +13,7 @@
 // 守护进程里跑：cli.ts 的 schedule daemon 加一个 dream poller（自己判断
 // 到没到点、开关开没开，不到就静默跳过），不走跑模型提示词的 schedule 任务。
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, resolveProvider } from "./config.ts";
 import { listSessions, resolveNyraHome } from "./memory.ts";

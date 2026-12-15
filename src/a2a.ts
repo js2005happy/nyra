@@ -62,7 +62,6 @@ import { agentContract } from "./agentContract.ts";
 import { applyInterventions, newBusMessageId } from "./interventions.ts";
 
 export const A2A_PROTOCOL_VERSION = "1.0";
-export const A2A_AGENT_NAME = "nyra";
 export const A2A_CONFIG_FILE = "a2a-server.json";
 export const A2A_TASKS_FILE = "a2a-tasks.json";
 export const A2A_SERVER_DEFAULT_HOST = "127.0.0.1";
@@ -71,7 +70,6 @@ export const A2A_SERVER_MAX_BODY_CHARS = 200_000;
 export const A2A_MAX_TEXT_CHARS = 200_000;
 export const A2A_MAX_TASKS = 200;
 export const A2A_SERVER_TOKEN_PREFIX = "nyra-a2a-";
-export const A2A_SERVER_TOKEN_ID_RE = /^tok_[0-9a-f]{8}$/;
 
 export type A2aTaskState = "submitted" | "working" | "input-required" | "completed" | "failed" | "canceled" | "rejected";
 

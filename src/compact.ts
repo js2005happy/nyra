@@ -1,7 +1,7 @@
 // src/compact.ts — 会话压缩，与 Python 版 nyra/compact.py 同语义，
 // 并按方案 2.6 第 7 条分层：网关阈值 85% / agent 阈值 50%（可按模型覆盖）；
 // 压缩顺序：先剪旧工具结果（不调 LLM）→ 再选边界 → 最后辅助模型结构化摘要。
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { loadSession, saveSession, loadMemorySummary, loadAgentsMd } from "./memory.ts";
 

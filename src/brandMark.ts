@@ -15,14 +15,11 @@ import { deflateSync } from "node:zlib";
 export const MARK_BODY = "#8688ff"; // 方块（团子紫）
 export const MARK_EYE = "#141414"; // 眼睛
 export const MARK_INK = "#0B0B0C"; // 单色标志在浅底上的颜色
-export const MARK_PAPER = "#F5F5F7"; // 单色标志在深底上的颜色；开机动画字标色
 export const MARK_VIEWBOX: [number, number, number, number] = [0, 0, 100, 100];
 /** 方块：视框内的位置、边长与圆角（视框单位）。 */
 export const MARK_TILE = { x: 0, y: 0, size: 100, r: 22 } as const;
 /** 眼睛几何（视框单位，scale = 1）：宽、高、眼心离中线的水平距离、眼心 y。 */
 export const MARK_EYE_GEOM = { w: (12 / 46) * 50, h: (21 / 46) * 50, dx: (14 / 46) * 50, cy: 50 + (3 / 46) * 50 } as const;
-/** 16–32 px 小尺寸用：≤20 px 眼睛放大 18%，≤28 px 放大 8%（与 appIcon.ts 相同）。 */
-export const SMALL_MAX_PX = 32;
 export function markEyeScaleFor(px: number): number {
   return px <= 20 ? 1.18 : px <= 28 ? 1.08 : 1;
 }

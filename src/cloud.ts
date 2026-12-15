@@ -24,7 +24,7 @@
 //   - 未配云端地址时不发起任何连接（设计占位地址解析不到任何真实服务）；
 //   - 未登录账号时拒绝连接（fail-closed：先 nyra account login，再 nyra cloud connect）。
 
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
@@ -490,6 +490,3 @@ export async function cloudClientForSession(home: string, opts?: { fetchFn?: Clo
 }
 
 /** 会话 token 指纹（只记前 12 位进日志/调试，原文绝不落盘、不进事件）。 */
-export function sessionTokenFingerprint(token: string): string {
-  return createHash("sha256").update(token, "utf-8").digest("hex").slice(0, 12);
-}
