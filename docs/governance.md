@@ -973,3 +973,34 @@ containment。统一口径在 `src/pathGuard.ts`，新入口不许再抄一份�
 （写前复验缩小但不消除）；Hub 帧 id 目前不拼路径，若未来
 拼路径必须先过 ID 白名单；`--out` 等用户显式导出路径按
 用户意图写，不做 containment。
+
+## 子进程与命令注入纪律（第 49 批）
+
+子进程默认 argv 数组直传、不用 shell；整段 shell 只留给本职
+（模型 shell 工具、校验命令、受信任技能内联命令、execDaemon），
+这些入口靠审批/信任门/沙箱，不靠转义，理由写在调用点注释。
+
+- **外部片段只当数据**：文件名、分支名、URL、模型参数、账本
+  读回的值进 argv 前先校验（字符集/格式/绝对路径），位置参数
+  前加 `--`；值位参数（`-m`/`-C`/`-o`）以 `-` 开头或带空白/
+  控制字符一律拒绝。账本可被篡改，执行前复验，不信建时校验。
+- **命令名不裸 spawn**：git/docker/ssh/bwrap/PowerShell/sh/Xvfb
+  等按 PATH 绝对目录解析（跳空段/相对段，防 cwd 顶替，尤其
+  Windows CreateProcess 先搜当前目录），找不到报错不回落裸名。
+  用户配置的自定义二进制是有意指定，只挡选项形，不做白名单。
+- **仓库配置是命令面**：只读 git 也过 `-c core.fsmonitor=false`、
+  `--no-ext-diff --no-textconv`、env 白名单；仓 `.git/config`
+  的 filter driver 仍可借 status 哈希执行（`-c` 无法通配关闭），
+  已知边界，彻底修需仓库信任门。
+- **开浏览器不经 cmd 解析**：统一 `src/openUrl.ts`，只认
+  http/https；Windows 用 PowerShell Start-Process 且 URL 只经
+  环境变量传递，查询串 `&` 不再是命令分隔符。
+- **env 白名单**：子进程默认 `buildChildEnv()`；渲染网页的
+  Chromium、桌面工具、只读 git 不再继承整份 process.env。
+  完整 CLI 子进程（editor ask）是本职继承，已登记。
+
+诚实边界：裸命令名走 PATH 的其余工具（ffmpeg/yt-dlp 等）属
+本机信任面；Windows .cmd shim（npx 等）无 shell 时 spawn 可能
+失败，用 shell:true 修会引入注入面，未动；verify/技能命令超时
+只杀 shell、孙进程可能存活；docker extraArgs 是机主配置显式
+flag，按设计原样进 argv。
