@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { Agent, AgentError } from "./agent.ts";
+import { Agent, AgentError, type DelegationBudget } from "./agent.ts";
 import { runWithTimeoutCancel } from "./cancel.ts";
 import { BudgetLedger, estimateCallUsd, type ReserveLimit } from "./budget.ts";
 import type { Pricing } from "./cost.ts";
@@ -29,6 +29,7 @@ import {
   GroupError,
   GroupStore,
   formatTranscriptSections,
+  newGroupDelegateBudget,
   normalizeAllowedTools,
   BOT_TIMEOUT_SECONDS,
   MAX_BOT_TURNS,
@@ -1037,6 +1038,8 @@ async function runInvitedBotTurn(
   opts: RunSessionRoundOptions,
   /** 该成员按技能算出的工具白名单（null = 不限）。 */
   allowedTools?: string[] | null,
+  /** 第 55 批：本条机主消息的共享委派预算（与房间成员同一份）。 */
+  delegateBudget?: DelegationBudget,
 ): Promise<RoomMessage> {
   const h = resolveNyraHome(home);
   const bot: Bot = {
@@ -1073,6 +1076,7 @@ async function runInvitedBotTurn(
         memoryPath,
         sessionId,
         ...(normalizeAllowedTools(allowedTools) ? { allowedTools: normalizeAllowedTools(allowedTools)! } : {}),
+        delegateBudget: delegateBudget ?? newGroupDelegateBudget(),
       };
       const r = await runBotTurnWithTimeout(
         (signal) => injectedRunner(bot, prompt, { ...ctx, signal }),
@@ -1107,6 +1111,11 @@ async function runInvitedBotTurn(
         memoryPath,
         home: h,
         sandbox: null,
+        // 第 55 批：受邀成员与房间成员同口径——depth 1、共享预算、
+        // background 闸门类。
+        delegateDepth: 1,
+        delegateBudget: delegateBudget ?? newGroupDelegateBudget(),
+        gateClass: "background",
       });
       text = await runBotTurnWithTimeout(
         (signal) => agent.run(prompt, { signal }),
@@ -1187,6 +1196,9 @@ export async function runSessionRound(
   // 每条机主消息的总上限（Hermes 是 10 条）：rounds 给再大也只跑这么多。
   if (maxTurns > GROUP_SESSION_MAX_TURNS_PER_MESSAGE) maxTurns = GROUP_SESSION_MAX_TURNS_PER_MESSAGE;
   if (ownerQuestion) maxTurns = 1;
+  // 第 55 批：每条机主消息建一份共享委派预算，本轮全体成员（房间
+  // 成员与名片邀请成员）共用同一对象，委派总数封顶不叠加放大。
+  const delegateBudget = newGroupDelegateBudget();
   await store.appendTranscript(session.roomId, [{ sender: "user", content: text, time: stamp() }]);
   // @ 点名 → 建一条指派（任务就是去掉 @ 点名后的消息）。
   const mentioned = mentionedBot(text);
@@ -1297,9 +1309,9 @@ export async function runSessionRound(
     try {
       const currentRoom = store.get(session.roomId);
       if (member?.invited) {
-        entry = await runInvitedBotTurn(store, currentRoom, member, [...currentRoom.messages], h, opts, allowedTools);
+        entry = await runInvitedBotTurn(store, currentRoom, member, [...currentRoom.messages], h, opts, allowedTools, delegateBudget);
       } else {
-        entry = await store.runOneBot(session.roomId, botId, { ...(normalizeAllowedTools(allowedTools) ? { allowedTools: normalizeAllowedTools(allowedTools)! } : {}) });
+        entry = await store.runOneBot(session.roomId, botId, { ...(normalizeAllowedTools(allowedTools) ? { allowedTools: normalizeAllowedTools(allowedTools)! } : {}), delegateBudget });
       }
     } catch (exc) {
       entry = {

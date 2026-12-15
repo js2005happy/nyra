@@ -17,6 +17,7 @@ import {
 } from "./config.ts";
 import { Provider, FallbackProvider, buildProviderChain, makeModelFactory, switchTriggerFor, type RetryRecord, type SwitchRecord } from "./providers.ts";
 import { Agent, AgentError, resolveMaxDelegateDepth, type ContextUsage, type VoiceReviewResult } from "./agent.ts";
+import type { GateClass } from "./agentGate.ts";
 import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeys, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, downgradeCompletionClaim, verifyEvidenceChain, formatEvidenceReport, computeRunStats } from "./runs.ts";
 import { buildTimeline, formatTimelineText, formatReplayText, exportTimelineMarkdown } from "./timeline.ts";
 import { resolvePricing } from "./cost.ts";
@@ -220,7 +221,7 @@ interface BuiltAgent {
   switchRunId: { current: string | null };
 }
 
-async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDirs?: string[]; onRetry?: (record: RetryRecord) => void; agentId?: string | null; soulAgent?: string | null; teamId?: string | null; teamRole?: "chief" | "member" | null; teamEpoch?: number | null }): Promise<BuiltAgent> {
+async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDirs?: string[]; onRetry?: (record: RetryRecord) => void; agentId?: string | null; soulAgent?: string | null; teamId?: string | null; teamRole?: "chief" | "member" | null; teamEpoch?: number | null; gateClass?: GateClass }): Promise<BuiltAgent> {
   const home = resolveHome();
   const config = loadConfig(home);
   const profile = resolveProfile(args.profile ?? null, config);
@@ -429,6 +430,9 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
       },
       // G-P1-39：命令后端可换——生效后端 id 透传给 Agent（再进 ToolContext）。
       commandBackend,
+      // 第 55 批：全局并发闸类别——CLI 入口缺省 owner（机主交互）；
+      // 后台入口（定时任务工厂、群计划步、golden）显式传 background。
+      gateClass: opts?.gateClass ?? "owner",
     });
   switchAgent.current = agent;
   return { agent, providerName: primaryCfg.name, config, home, agentId, tieredCtx, onModelSwitch, switchRunId };
@@ -812,7 +816,7 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
           }
           taskWorkdir = resolved.workdir;
         }
-        const { agent } = await buildAgent({ ...parseArgs([]), workdir: taskWorkdir, mode: task.mode }, { interactive: false, agentId: task.agent ?? null });
+        const { agent } = await buildAgent({ ...parseArgs([]), workdir: taskWorkdir, mode: task.mode }, { interactive: false, agentId: task.agent ?? null, gateClass: "background" });
         return agent.run(task.prompt);
       };
       // 缺口 7：守护进程每轮顺带跑应用事件源轮询（本批先做 Gmail 新邮件）。
@@ -2672,6 +2676,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
               interactive: false,
               agentId: step.assignee,
               soulAgent: step.assignee,
+              gateClass: "background",
             });
             const acceptanceLines = step.acceptance.map((a, i) => `acc-${i + 1}：${a}`).join("\n");
             const stepTask = `你是群组计划「${plan.title}」里「${step.title}」这一步的负责人（${step.assignee}）。\n在当前工作目录（隔离 worktree）里完成这一步，不要碰目录以外的文件。\n验收项：\n${acceptanceLines}\n收尾时逐项写验收结论，每行一格式：验收 acc-N：通过/未通过——证据（一行一项，没把握的写未通过，不要编证据）。`;
@@ -6256,7 +6261,7 @@ async function handleTeamCommand(args: CliArgs, home: string): Promise<number> {
  */
 async function runGoldenCaseReal(home: string, input: string): Promise<{ output: string; trajectory: string[]; spentUsd: number | null }> {
   const caseArgs = parseArgs(["--json", input]);
-  const built = await buildAgent(caseArgs, { interactive: false });
+  const built = await buildAgent(caseArgs, { interactive: false, gateClass: "background" });
   const { agent } = built;
   const store = new RunStore(join(home, "runs"));
   const recorder = new RunRecorder(store, agent, input, { verifyCmd: null });

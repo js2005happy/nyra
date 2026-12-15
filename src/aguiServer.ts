@@ -56,6 +56,7 @@ import { Agent } from "./agent.ts";
 import { READONLY_TOOLS, TOOL_SCHEMAS } from "./tools.ts";
 import { resolvePricing } from "./cost.ts";
 import { applyInterventions, newBusMessageId } from "./interventions.ts";
+import { KeyedFixedWindowLimiter, limitFromEnv } from "./resourceLimits.ts";
 
 export const AGUI_SERVER_FILE = "agui-server.json";
 export const AGUI_SERVER_DEFAULT_HOST = "127.0.0.1";
@@ -608,10 +609,34 @@ function bearerToken(req: IncomingMessage): string {
   return "";
 }
 
-function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>): void {
+function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>, headers?: Record<string, string>): void {
   const text = JSON.stringify(body);
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text) });
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text), ...headers });
   res.end(text);
+}
+
+/** 第 55 批连接与速率闸（启动时快照 env 上限，整服务共用一份）。 */
+export interface AguiServerGates {
+  connLimit: number;
+  concurrentLimit: number;
+  requestsPerMin: number;
+  activeConnections: number;
+  activeRuns: number;
+  busyThreads: Set<string>;
+  limiter: KeyedFixedWindowLimiter;
+}
+
+export function createAguiServerGates(): AguiServerGates {
+  const requestsPerMin = limitFromEnv("AGUI_REQUESTS_PER_MIN", 120, 1, 100000);
+  return {
+    connLimit: limitFromEnv("AGUI_CONNECTIONS", 32, 1, 10000),
+    concurrentLimit: limitFromEnv("AGUI_CONCURRENT_RUNS", 4, 1, 256),
+    requestsPerMin,
+    activeConnections: 0,
+    activeRuns: 0,
+    busyThreads: new Set(),
+    limiter: new KeyedFixedWindowLimiter(requestsPerMin, 60_000),
+  };
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -644,7 +669,26 @@ export async function handleAguiServerRequest(
   req: IncomingMessage,
   res: ServerResponse,
   deps?: AguiServerDeps,
+  gates: AguiServerGates = createAguiServerGates(),
 ): Promise<void> {
+  // 第 55 批：连接闸 + 每 IP 速率闸在 readBody 之前查（超限 429）。
+  if (gates.activeConnections >= gates.connLimit) {
+    sendJson(res, 429, { ok: false, error: `AG-UI 服务端连接已满（上限 ${gates.connLimit}，NYRA_LIMIT_AGUI_CONNECTIONS）` }, { "retry-after": "60" });
+    return;
+  }
+  if (!gates.limiter.tryAcquire(req.socket?.remoteAddress ?? "unknown", Date.now())) {
+    sendJson(res, 429, { ok: false, error: `请求太密：每 IP 每分钟最多 ${gates.requestsPerMin} 次（NYRA_LIMIT_AGUI_REQUESTS_PER_MIN）` }, { "retry-after": "60" });
+    return;
+  }
+  gates.activeConnections += 1;
+  let connReleased = false;
+  const releaseConn = (): void => {
+    if (connReleased) return;
+    connReleased = true;
+    gates.activeConnections = Math.max(0, gates.activeConnections - 1);
+  };
+  res.on("close", releaseConn);
+  res.on("finish", releaseConn);
   // 第 51 批：每请求复查 enabled——运行中跑 serve disable 后，下一个
   // 请求（含发现握手）立即被拒，不等进程重启；配置损坏时 load 抛错、
   // 由启动层回 500，同样 fail-closed。
@@ -696,6 +740,19 @@ export async function handleAguiServerRequest(
     sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
     return;
   }
+  // 第 55 批：同会话 busy 守卫（仿 ACP record.running）+ 并发 run
+  // 闸，都在写 SSE 头之前查，拒绝是明确的 HTTP 错误不是流内事件。
+  const busyKey = `${token.id}:${input.threadId}`;
+  if (gates.busyThreads.has(busyKey)) {
+    sendJson(res, 409, { ok: false, error: `会话 ${input.threadId} 正忙（上一轮还没跑完），等它结束再发` });
+    return;
+  }
+  if (gates.activeRuns >= gates.concurrentLimit) {
+    sendJson(res, 429, { ok: false, error: `AG-UI 并发运行已满（上限 ${gates.concurrentLimit}，NYRA_LIMIT_AGUI_CONCURRENT_RUNS）` }, { "retry-after": "60" });
+    return;
+  }
+  gates.busyThreads.add(busyKey);
+  gates.activeRuns += 1;
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-cache",
@@ -713,6 +770,8 @@ export async function handleAguiServerRequest(
       res.write(aguiServerSse({ type: "RUN_ERROR", message: err instanceof Error ? err.message : String(err) }));
     } catch { /* ignore */ }
   } finally {
+    gates.busyThreads.delete(busyKey);
+    gates.activeRuns = Math.max(0, gates.activeRuns - 1);
     try { res.end(); } catch { /* ignore */ }
   }
 }
@@ -739,8 +798,9 @@ export async function startAguiServer(
   const host = opts?.host ?? config.host;
   const port = opts?.port ?? config.port;
   if (!Number.isInteger(port) || port < 0 || port >= 65536) throw new AguiServerError(`端口不对：${port}（须是 0–65535 的整数，0 表示系统分配临时端口）`);
+  const gates = createAguiServerGates();
   const server = createServer((req, res) => {
-    void handleAguiServerRequest(home, req, res, opts?.deps).catch((err) => {
+    void handleAguiServerRequest(home, req, res, opts?.deps, gates).catch((err) => {
       try {
         if (!res.headersSent) sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
         else res.end();

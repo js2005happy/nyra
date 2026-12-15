@@ -16,7 +16,8 @@ import { join } from "node:path";
 import { networkInterfaces } from "node:os";
 import { Agent } from "./agent.ts";
 import { trimMapFifo } from "./bounded.ts";
-import { limitFromEnv, pruneCorruptBackups } from "./resourceLimits.ts";
+import { KeyedFixedWindowLimiter, limitFromEnv, pruneCorruptBackups } from "./resourceLimits.ts";
+import type { GateClass } from "./agentGate.ts";
 import {
   loadConfig, resolveProfile, resolveProvider, validateMode,
   getProviderPresets, VERSION, VALID_MODES, resolveSandbox, type ResolvedProvider,
@@ -294,6 +295,16 @@ export class Gateway {
   private schedulerTickInFlight = false;
   private discoverySocket: { close: () => void } | null = null;
   private projectsLock = false;
+  // 第 55 批连接与速率闸（构造时快照 env 上限）：总连接 / SSE /
+  // 每 IP 请求速率 / 未鉴权面每 IP 速率。
+  private readonly connLimit: number;
+  private readonly sseLimit: number;
+  private readonly requestsPerMin: number;
+  private readonly unauthPerMin: number;
+  private activeConnections = 0;
+  private activeSse = 0;
+  private readonly requestLimiter: KeyedFixedWindowLimiter;
+  private readonly unauthLimiter: KeyedFixedWindowLimiter;
   /** 外壳标记（见 GatewayOptions.shell）。 */
   shell: string | null = null;
 
@@ -329,6 +340,12 @@ export class Gateway {
     );
     this.providerFactory = opts.providerFactory;
     this.reviewerFactory = opts.reviewerFactory;
+    this.connLimit = limitFromEnv("GATEWAY_CONNECTIONS", 128, 4, 10000);
+    this.sseLimit = limitFromEnv("GATEWAY_SSE", 32, 1, 1000);
+    this.requestsPerMin = limitFromEnv("GATEWAY_REQUESTS_PER_MIN", 1200, 10, 1000000);
+    this.unauthPerMin = limitFromEnv("GATEWAY_UNAUTH_PER_MIN", 60, 1, 100000);
+    this.requestLimiter = new KeyedFixedWindowLimiter(this.requestsPerMin, 60_000);
+    this.unauthLimiter = new KeyedFixedWindowLimiter(this.unauthPerMin, 60_000);
     this.shell = opts.shell === "desktop" ? "desktop" : null;
     this.devices = new DeviceRegistry(defaultDevicesPath(this.home));
     // 缺口 41 下一批：账号鉴权的存储（文件版，与 CLI 同口径；Postgres 网关接线留待后续）。
@@ -1105,7 +1122,7 @@ export class Gateway {
     trimMapFifo(this.lastClientBySession, 1000);
   }
 
-  send(sessionId: string, text: string, team?: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string }): SessionRun {
+  send(sessionId: string, text: string, team?: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string }, gateClass: GateClass = "owner"): SessionRun {
     const run = this.getRun(sessionId);
     if (run.status === "running") throw new Error("这个会话正在执行任务，请等它完成");
     run.events = [];
@@ -1131,6 +1148,9 @@ export class Gateway {
         run.agent = new Agent(provider, {
           workdir: this.workdir, mode: this.mode, maxTurns: this.maxTurns ?? 20,
           sessionId, interactive: true, initiator: "gateway",
+          // 第 55 批：HTTP 层按 who 传 gateClass（owner/配对设备
+          // → owner，account → background），建 Agent 时透传。
+          gateClass,
           messages: loadSession(sessionId, this.home),
           // 总指挥团队分派（POST /api/teams/:id/dispatch）：Soul = 参谋长、团队模式 chief 角色（工具只剩
           // delegate / delegate_parallel，见 team.ts ORCHESTRATOR_TOOLS）；成员的对外动作照常走下面的审批桥。
@@ -1259,10 +1279,10 @@ export class Gateway {
     return run;
   }
 
-  executePlan(sessionId: string, digest: string): SessionRun {
+  executePlan(sessionId: string, digest: string, gateClass: GateClass = "owner"): SessionRun {
     if (this.mode === "readonly") throw new Error("只读模式不能执行计划，请切换到 auto 或 full 模式");
     const approved = readApprovedPlan(this.workdir, digest);
-    return this.send(sessionId, approvedExecutionTask(approved));
+    return this.send(sessionId, approvedExecutionTask(approved), undefined, gateClass);
   }
 
   // -- gateway 压缩分层（85%） --------------------------------------------
@@ -1424,6 +1444,8 @@ export class Gateway {
           const agent = new Agent(this.primaryProvider(), {
             workdir: this.workdir, mode: this.mode, maxTurns: this.maxTurns ?? 20,
             sessionId: `schedule-${task.name}`, interactive: false, home: this.home, initiator: "cron",
+            // 第 55 批：定时任务是后台活，gateClass background。
+            gateClass: "background",
             // 缺口 30：定时任务是无人值守入口，更要受成本硬顶约束。
             ...this.costOptions(),
             mcpManager: null,
@@ -1887,7 +1909,69 @@ export class Gateway {
     return sid;
   }
 
+  /** 第 55 批：429 统一出口（Retry-After + 文案带上限与 env 名）。 */
+  private sendTooMany(res: ServerResponse, message: string): void {
+    const body = Buffer.from(JSON.stringify({ error: message }), "utf-8");
+    res.writeHead(429, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": body.length,
+      "Cache-Control": "no-store",
+      "Retry-After": "60",
+    });
+    res.end(body);
+  }
+
+  /**
+   * 第 55 批未鉴权面速率闸：health/pair/magic-link/webhook 与鉴权
+   * 失败路径共用每 IP 上限。放行返回 true（占一个名额）；超限已
+   * 回 429 返回 false，调用方直接 return。
+   */
+  private unauthGate(req: IncomingMessage, res: ServerResponse): boolean {
+    const ip = req.socket?.remoteAddress ?? "unknown";
+    if (this.unauthLimiter.tryAcquire(ip, Date.now())) return true;
+    this.sendTooMany(res, `未鉴权请求太密：每 IP 每分钟最多 ${this.unauthPerMin} 次（NYRA_LIMIT_GATEWAY_UNAUTH_PER_MIN）`);
+    return false;
+  }
+
+  /** 第 55 批 SSE 名额：写头前查，超限回 429 返回 false。 */
+  private acquireSse(res: ServerResponse): boolean {
+    if (this.activeSse >= this.sseLimit) {
+      this.sendTooMany(res, `SSE 连接已满（上限 ${this.sseLimit}，NYRA_LIMIT_GATEWAY_SSE）`);
+      return false;
+    }
+    this.activeSse += 1;
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      this.activeSse = Math.max(0, this.activeSse - 1);
+    };
+    res.on("close", release);
+    res.on("finish", release);
+    return true;
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // 第 55 批：连接闸在 handler 入口计数（SSE 长连接也占名额），
+    // 超限 429 + Retry-After；每 IP 请求速率同入口查。
+    if (this.activeConnections >= this.connLimit) {
+      this.sendTooMany(res, `网关连接已满（上限 ${this.connLimit}，NYRA_LIMIT_GATEWAY_CONNECTIONS）`);
+      return;
+    }
+    const ip = req.socket?.remoteAddress ?? "unknown";
+    if (!this.requestLimiter.tryAcquire(ip, Date.now())) {
+      this.sendTooMany(res, `请求太密：每 IP 每分钟最多 ${this.requestsPerMin} 次（NYRA_LIMIT_GATEWAY_REQUESTS_PER_MIN）`);
+      return;
+    }
+    this.activeConnections += 1;
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      this.activeConnections = Math.max(0, this.activeConnections - 1);
+    };
+    res.on("close", release);
+    res.on("finish", release);
     try {
       await this.dispatch(req, res);
     } catch (err) {
@@ -1983,7 +2067,10 @@ export class Gateway {
     }
 
     if (method === "OPTIONS") { this.sendError(res, 403, "不支持跨域请求"); return; }
-    if (method === "GET" && path === "/api/health") { this.sendJson(res, 200, { ok: true, version: VERSION }); return; }
+    if (method === "GET" && path === "/api/health") {
+      if (!this.unauthGate(req, res)) return;
+      this.sendJson(res, 200, { ok: true, version: VERSION }); return;
+    }
 
     // 缺口 38：Agent 名片——GET /.well-known/agent-card.json（公开：名片本身
     // 就是公开信息，不含密钥与内部状态）。默认不发布：关闭时当不存在（404），
@@ -2025,6 +2112,8 @@ export class Gateway {
       if (!mcpServerConfig(this.config).enabled) { this.sendError(res, 404, "未找到"); return; }
       const who = await this.apiAuth(req);
       if (who === null) {
+        // 第 55 批：鉴权失败计入未鉴权面速率（超限改回 429）。
+        if (!this.unauthGate(req, res)) return;
         try { appendMcpServerAudit(this.home, { tool: "(auth)", caller: "unknown", ok: false, error: "token 无效" }); } catch { /* 审计写失败不破坏响应 */ }
         this.sendError(res, 403, "token 无效"); return;
       }
@@ -2065,6 +2154,7 @@ export class Gateway {
 
     // POST /api/pair 是唯一无需鉴权的 API：手机拿一次性配对码换设备 token。
     if (method === "POST" && path === "/api/pair") {
+      if (!this.unauthGate(req, res)) return;
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
       try {
@@ -2082,6 +2172,7 @@ export class Gateway {
     // 明文 /api/pair 保留：已装 APK 与经明文 HTTP 局域网 IP 加载的手机页上
     // WebCrypto 不可用（crypto.subtle 只在安全上下文里有），仍靠它配对。
     if (method === "POST" && path === "/api/pair/encrypted") {
+      if (!this.unauthGate(req, res)) return;
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
       try {
@@ -2102,6 +2193,7 @@ export class Gateway {
     // token 从 query 或 body 里拿（邮件链接用 query，CLI 轮询用 body）；redeem 一次性、
     // 15 分钟有效、重放必失败。成功返回账号 + 会话 token（只此一次返回原文）。
     if (method === "POST" && path === "/api/account/magic-link") {
+      if (!this.unauthGate(req, res)) return;
       let token = query.get("token") ?? "";
       if (!token) {
         try {
@@ -2128,6 +2220,7 @@ export class Gateway {
     // 鉴权失败直接 4xx，不进队列；验签通过才解析 body、归一化、派发进任务队列。
     const webhookMatch = /^\/api\/webhooks\/([A-Za-z]+)$/.exec(path);
     if (method === "POST" && webhookMatch) {
+      if (!this.unauthGate(req, res)) return;
       const source = webhookMatch[1] as WebhookSource;
       if (!WEBHOOK_SOURCES.includes(source)) { this.sendError(res, 400, "webhook 来源只允许 generic|github|slack"); return; }
       let raw: Buffer;
@@ -2176,7 +2269,11 @@ export class Gateway {
     }
 
     const who = await this.apiAuth(req);
-    if (who === null) { this.sendError(res, 403, "token 无效"); return; }
+    if (who === null) {
+      // 第 55 批：鉴权失败计入未鉴权面速率（超限改回 429）。
+      if (!this.unauthGate(req, res)) return;
+      this.sendError(res, 403, "token 无效"); return;
+    }
     const isOwner = who === "owner";
     // 第 51 批：account 只读总闸。user 角色账号（及非回环降级的 owner
     // 账号）非 GET 一律 403，不再逐路由靠 isOwner 漏检（此前 account 能
@@ -2965,7 +3062,7 @@ export class Gateway {
         if (!text) { this.sendError(res, 400, "消息不能为空"); return; }
         if (text.length > MAX_GATEWAY_TEXT_CHARS) { this.sendError(res, 400, `消息最多 ${MAX_GATEWAY_TEXT_CHARS} 字`); return; }
         try {
-          const run = this.send(sid, text);
+          const run = this.send(sid, text, undefined, who === "account" ? "background" : "owner");
           // H1：每条会话回合记是哪个客户端发的（审计 + 最近客户端账本）。
           // send 抛错（409 正在跑）时不记；转人工静默也记——消息确实是这个
           // 客户端发来的，只是 bot 没回。
@@ -3004,7 +3101,7 @@ export class Gateway {
         const digest = String(body.sha256 ?? "");
         if (!SHA256_RE.test(digest)) { this.sendError(res, 400, "需要完整的 64 位 SHA-256 计划校验值"); return; }
         try {
-          const run = this.executePlan(sid, digest);
+          const run = this.executePlan(sid, digest, who === "account" ? "background" : "owner");
           this.sendJson(res, 202, { id: sid, status: run.status, error: run.error });
         } catch (err) {
           if (err instanceof Error && err.message.includes("正在执行")) this.sendError(res, 409, err.message);
@@ -3094,12 +3191,12 @@ export class Gateway {
 
   // -- 总指挥 / 团队 / 群事件（第 1 阶段，docs/chief.md） --------------------
   /** 团队分派：过三道门、拿 lead 租约，起一个 chief 会话（审批照常进手机“待你决定”）。返回会话 id = run_id。 */
-  async dispatchTeam(idOrName: string, task: string): Promise<{ run_id: string; team_id: string; epoch: number | null; status: string; error: string }> {
+  async dispatchTeam(idOrName: string, task: string, gateClass: GateClass = "owner"): Promise<{ run_id: string; team_id: string; epoch: number | null; status: string; error: string }> {
     const { plan, chiefTask } = await prepareTeamDispatch(this.home, idOrName, task);
     const sid = this.newSession();
     this.teamRuns.set(sid, { team_id: plan.team.id, team_name: plan.team.name, chief: plan.chief, epoch: plan.epoch ?? null, task: plan.task, created_at: new Date().toISOString() });
     trimMapFifo(this.teamRuns, 200);
-    const run = this.send(sid, chiefTask, { soulAgent: plan.chief, teamId: plan.team.id, teamEpoch: plan.epoch ?? null, display: plan.task });
+    const run = this.send(sid, chiefTask, { soulAgent: plan.chief, teamId: plan.team.id, teamEpoch: plan.epoch ?? null, display: plan.task }, gateClass);
     this.record(run, "team_dispatched", { team_id: plan.team.id, chief: plan.chief, members: plan.members.length, epoch: plan.epoch ?? null });
     return { run_id: sid, team_id: plan.team.id, epoch: plan.epoch ?? null, status: run.status, error: run.error };
   }
@@ -3200,7 +3297,7 @@ export class Gateway {
           return true;
         }
         try {
-          const out = await this.dispatchTeam(idOrName, body.task);
+          const out = await this.dispatchTeam(idOrName, body.task, who === "account" ? "background" : "owner");
           this.sendJson(res, 202, out);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -3277,6 +3374,7 @@ export class Gateway {
   }
 
   private streamGroupEvents(req: IncomingMessage, res: ServerResponse, roomId: string, since: number): void {
+    if (!this.acquireSse(res)) return;
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-store",
@@ -3304,6 +3402,7 @@ export class Gateway {
   }
 
   private streamEvents(req: IncomingMessage, res: ServerResponse, sid: string, since: number): void {
+    if (!this.acquireSse(res)) return;
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-store",

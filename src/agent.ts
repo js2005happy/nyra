@@ -171,6 +171,8 @@ import {
 } from "./fanout.ts";
 import { createKanbanTask, startKanbanTask, verifyKanbanTask, completeKanbanTask, failKanbanTask } from "./kanban.ts";
 import { appendInbox } from "./tasks.ts";
+import { agentGate, type GateClass, type GateLease } from "./agentGate.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 import { CheckpointStore } from "./checkpoints.ts";
 import { scrubSecretText, scrubSecretValue } from "./secretScrub.ts";
 import { ShadowSnapshotStore, buildRestoreNote, type RestoreMode, type RestoreResult, type ShadowSnapshotNotice } from "./shadowSnapshots.ts";
@@ -226,22 +228,28 @@ export function toTouchedPath(workdir: string, raw: string): string {
  */
 export class DelegationBudget {
   private usedByLayer = new Map<number, number>();
+  /** 每层名额上限（默认 MAX_DELEGATE_CALLS；群批等场景可显式放宽）。 */
+  readonly maxCalls: number;
+  constructor(maxCalls: number = MAX_DELEGATE_CALLS) {
+    // 0 是合法值（第 55 批群口径：成员不可委派），负数/非整数回默认。
+    this.maxCalls = Number.isInteger(maxCalls) && maxCalls >= 0 ? maxCalls : MAX_DELEGATE_CALLS;
+  }
   /** 占第 depth 层一个名额；满了返回 false（不占）。depth 缺省 = 0（顶层）。 */
   consume(depth = 0): boolean {
     const used = this.usedByLayer.get(depth) ?? 0;
-    if (used >= MAX_DELEGATE_CALLS) return false;
+    if (used >= this.maxCalls) return false;
     this.usedByLayer.set(depth, used + 1);
     return true;
   }
   /** 第 depth 层还剩几个名额；缺省 = 0（顶层）。 */
   remaining(depth = 0): number {
-    return MAX_DELEGATE_CALLS - (this.usedByLayer.get(depth) ?? 0);
+    return this.maxCalls - (this.usedByLayer.get(depth) ?? 0);
   }
   /** 各层用量快照（按层升序）：第几层、已用几个、还剩几个。 */
   layerUsage(): { depth: number; used: number; remaining: number }[] {
     return [...this.usedByLayer.entries()]
       .sort((a, b) => a[0] - b[0])
-      .map(([depth, used]) => ({ depth, used, remaining: MAX_DELEGATE_CALLS - used }));
+      .map(([depth, used]) => ({ depth, used, remaining: this.maxCalls - used }));
   }
   reset(): void { this.usedByLayer.clear(); }
 }
@@ -425,6 +433,19 @@ export interface AgentOptions {
   /** 第 2 批 G-P1-10：对方的身份名（提议账本里记谁发的；MCP 派发默认
    * mcp-peer，session 委派由调用方传真实好友名）。 */
   peerName?: string;
+  /**
+   * 第 55 批：全局并发闸类别（owner 机主交互 / background 后台 /
+   * peer 对端）。不传时按 origin 推导：peer 来源 = peer，其余 =
+   * background——绝不缺省 owner，owner 只由机主入口（CLI buildAgent）
+   * 显式传，免得某个后台入口漏传就冒充机主抢保留格。
+   */
+  gateClass?: GateClass;
+  /**
+   * 第 55 批：继承借用的闸格子（delegateDetailed 传父级当轮格子）。
+   * 有它时 runLoop 不再 acquire、也不释放——整棵任务树只占一格；
+   * 没有时 runLoop 自己取格、finally 释放。
+   */
+  gateLease?: GateLease | null;
   /**
    * 第 2 批 G-P1-8 × G-P1-10：当前是不是在外来隔离分支里干活。只由
    * delegateDetailed 在建外来子任务时设（子任务的工作目录就是隔离
@@ -636,6 +657,12 @@ export class Agent {
   origin: import("./contentLabels.ts").TaskOrigin;
   /** 第 2 批 G-P1-10：对方的身份名（提议账本里记谁发的）。 */
   peerName: string;
+  /** 第 55 批：全局并发闸类别（缺省按 origin 推导，绝不缺省 owner）。 */
+  gateClass: GateClass;
+  /** 第 55 批：继承借用的闸格子（父级传；有它不 acquire 不释放）。 */
+  private inheritedGateLease: GateLease | null;
+  /** 第 55 批：当轮生效的闸格子（自有或借用；delegateDetailed 传给子级）。 */
+  private activeGateLease: GateLease | null = null;
   /** 第 2 批 G-P1-8 × G-P1-10：当前是不是在外来隔离分支里干活。 */
   inForeignWorktree: boolean;
   memoryPath: string;
@@ -804,6 +831,9 @@ export class Agent {
     // 子任务由 delegateDetailed 继承父级的来源）。
     this.origin = opts.origin ?? "local";
     this.peerName = opts.peerName ?? "mcp-peer";
+    // 第 55 批：闸类别缺省推导——peer 来源按 peer，其余按 background。
+    this.gateClass = opts.gateClass ?? (this.origin === "peer" ? "peer" : "background");
+    this.inheritedGateLease = opts.gateLease ?? null;
     this.inForeignWorktree = opts.inForeignWorktree ?? false;
     this.home = opts.home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
     this.memoryPath = opts.memoryPath ?? join(this.home, "MEMORY.md");
@@ -1844,6 +1874,13 @@ export class Agent {
    * 里清监视器与信号）。正常路径的行为不变。
    */
   private async runLoop(task: string, resume: boolean, signal?: AbortSignal | null): Promise<string> {
+    // 第 55 批：同实例重入守卫——上一轮还没结束就再 run/resume 会
+    // 覆盖 runCancel/runSignal/监视器句柄，两轮互相踩。正常路径没有
+    // 并发重入（验收打回重做、契约纠正都是上一轮返回后的串行
+    // child.run），并发重入直接抛错，不排队假装能跑。
+    if (this.runCancel) {
+      throw new AgentError("这个 Agent 实例正在运行中，不能并发重入 run/resume；等当前一轮结束，或新建一个 Agent 实例");
+    }
     this.beginRun(signal ?? null);
     // G-P1-15：根 span（agent.run），finally 里结束并落盘 metrics。
     const tracer = this.telemetry();
@@ -1854,7 +1891,19 @@ export class Agent {
     }) ?? null;
     let spanStatus: { code: "ok" | "error"; message?: string } = { code: "ok" };
     let cancelled = false;
+    // 第 55 批：全局并发闸——beginRun 后取格（排队期间 /stop 与外部
+    // 信号都能摘除等待者）；有继承借用的格子（子 agent）则借用，
+    // 不 acquire、不释放，整棵任务树只占一格。闸满的
+    // AgentGateBusyError 不是 CancelError，不被下面的取消收敛吞掉，
+    // 原样往上抛给入口（排队满/peer 触顶要让调用方看见）。
+    let ownGateLease: GateLease | null = null;
     try {
+      if (this.inheritedGateLease) {
+        this.activeGateLease = this.inheritedGateLease;
+      } else {
+        ownGateLease = await agentGate.acquire(this.gateClass, this.runSignal);
+        this.activeGateLease = ownGateLease;
+      }
       // G-P2-4：agent 层链包住整轮（try/catch/finally 不动；层空了直调）。
       const mw = this.getMiddlewareSet();
       return await runMiddlewareChain(mw.agent, { task, resume }, () => this.runLoopInner(task, resume));
@@ -1876,6 +1925,9 @@ export class Agent {
       spanStatus = { code: "error", message: (err instanceof Error ? err.message : String(err)).slice(0, 256) };
       throw err;
     } finally {
+      // 第 55 批：只释放自有格；借用的格子由树根释放。
+      this.activeGateLease = null;
+      ownGateLease?.release();
       this.endRun();
       try {
         if (tracer && root) {
@@ -3120,6 +3172,13 @@ export class Agent {
       emitRejected(reason);
       return delegateFailed(`错误：${reason}`);
     };
+    // 第 55 批：子任务文本长度上限——入口拒绝、不消费预算。超长任务
+    // 文本会整段进子 agent 上下文（还会拼契约/预设说明），无界长度
+    // 是上下文与内存的放大面；上限可调 NYRA_LIMIT_DELEGATE_TASK_CHARS。
+    const taskCharCap = limitFromEnv("DELEGATE_TASK_CHARS", 20000, 256, 200000);
+    if (task.length > taskCharCap) {
+      return reject(`子任务文本太长（${task.length} 字符，上限 ${taskCharCap}）：请拆小任务或精简描述；上限可调 NYRA_LIMIT_DELEGATE_TASK_CHARS`);
+    }
     // H-7：深度上限（默认 2，config.delegate_max_depth 可配 1–5）；内部机械步
     // （H-5 合并子 agent，只读合成、不再委派）不占这道门。
     if (!opts.internal && this.delegateDepth >= this.maxDelegateDepth) {
@@ -3175,7 +3234,7 @@ export class Agent {
     // H-7：每层独立记账——占的是本层的名额（每层最多 MAX_DELEGATE_CALLS 个，
     // 互不挤占）；满了报错写清是哪一层。
     if (!this.delegateBudget.consume(this.delegateDepth)) {
-      return reject(`第 ${this.delegateDepth} 层子 agent 预算已用完（每层最多 ${MAX_DELEGATE_CALLS} 个，独立记账）`);
+      return reject(`第 ${this.delegateDepth} 层子 agent 预算已用完（每层最多 ${this.delegateBudget.maxCalls} 个，独立记账）`);
     }
 
     // H-4：契约本身写坏了要在委派前拒绝，不等跑完才发现。
@@ -3439,6 +3498,11 @@ export class Agent {
       // （peer 任务派出的子任务仍是 peer 任务，提议门不能靠再委派绕过）。
       origin: this.origin,
       peerName: opts.foreignPeer ?? this.peerName,
+      // 第 55 批：子级借用父级当轮闸格子（整棵任务树只占一格）、
+      // 类别继承父级。父级不在运行中时 activeGateLease 为 null，
+      // 子级自己按继承类别取格（它就是这棵树的根）。
+      gateClass: this.gateClass,
+      gateLease: this.activeGateLease,
       // 第 2 批 G-P1-8 × G-P1-10：外来子任务在隔离 worktree 里干活，文件写
       // 操作不进提议门；沿着同一条 contained 工作树再委派时继续豁免。
       inForeignWorktree: isForeign || this.inForeignWorktree,

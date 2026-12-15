@@ -25,6 +25,7 @@ import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { SfuRegistry } from "./sfu.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export const GROUP_VIDEO_FILE = "group-video.json";
 /** 房级视频总带宽上限（kbps）：超了先降档，降无可降再拒新订阅。 */
@@ -203,11 +204,16 @@ export class VideoRegistry {
   private home: string;
   private nowFn: () => number;
   private emitFn: ((type: string, fields: Record<string, unknown>) => void) | null;
+  // 第 55 批（构造时快照 env 上限）：活跃视频房 + 单房消费者上限。
+  private readonly roomLimit: number;
+  private readonly consumerLimit: number;
 
   constructor(home: string, opts: VideoRegistryOptions = {}) {
     this.home = home;
     this.nowFn = opts.now ?? Date.now;
     this.emitFn = opts.emit ?? null;
+    this.roomLimit = limitFromEnv("VIDEO_ROOMS", 64, 1, 10000);
+    this.consumerLimit = limitFromEnv("VIDEO_CONSUMERS", 64, 1, 100000);
   }
 
   private emit(type: string, fields: Record<string, unknown>): void {
@@ -232,6 +238,14 @@ export class VideoRegistry {
   private getVideoRoom(store: GroupVideoStore, roomId: string): VideoRoom {
     let vr = store.rooms.find((r) => r.room === roomId);
     if (!vr) {
+      // 第 55 批：活跃视频房上限（有 producer/consumer/录制中的
+      // 房才占名额，空条目不算）；已有房不受影响。
+      const activeRooms = store.rooms.filter(
+        (r) => r.producers.length > 0 || r.consumers.length > 0 || r.recording,
+      ).length;
+      if (activeRooms >= this.roomLimit) {
+        throw new GroupVideoError(`视频房已满：活跃房上限 ${this.roomLimit} 个（NYRA_LIMIT_VIDEO_ROOMS），先停掉闲置房的视频再开新房`);
+      }
       vr = { room: roomId, producers: [], consumers: [], recording: false };
       store.rooms.push(vr);
     }
@@ -296,6 +310,10 @@ export class VideoRegistry {
     }
     const existing = vr.consumers.find((c) => c.peer === peer && c.producer === producer);
     if (existing) return existing;
+    // 第 55 批：单房消费者上限（带宽自适应之外的人数闸）。
+    if (vr.consumers.length >= this.consumerLimit) {
+      throw new GroupVideoError(`房间 ${roomId} 订阅已满：单房消费者上限 ${this.consumerLimit} 个（NYRA_LIMIT_VIDEO_CONSUMERS）`);
+    }
     const tier = tierForBandwidth(availableKbps);
     const consumer: VideoConsumer = {
       peer, producer, tier, availableKbps,

@@ -9,6 +9,7 @@
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect as netConnect, type Socket } from "node:net";
 import { lookup as dnsLookup } from "node:dns";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export type ResolveFn = (host: string) => Promise<string[]>;
 export type DialFn = (ip: string, port: number) => Promise<Socket>;
@@ -147,8 +148,17 @@ export class EgressGate {
   private readonly resolve: ResolveFn;
   private readonly dial: DialFn;
   private readonly allowedPorts: Set<number>;
+  // 第 55 批连接闸（构造时快照 env 上限）：含 CONNECT 隧道在内
+  // 的并发连接上限 + 闲置超时（双向 destroy）。
+  private readonly connLimit: number;
+  private readonly idleMs: number;
+  private activeConnections = 0;
+  private liveSockets = new Set<Socket>();
+  private idleArmed = new WeakSet<Socket>();
 
   constructor(opts: EgressGateOptions = {}) {
+    this.connLimit = limitFromEnv("EGRESS_CONNECTIONS", 64, 1, 10000);
+    this.idleMs = limitFromEnv("EGRESS_IDLE_MS", 300000, 1000, 86400000);
     this.resolve = opts.resolve ?? (async (host) => {
       const res = await new Promise<import("node:dns").LookupAddress[]>((resolvePromise, reject) => {
         dnsLookup(host, { all: true }, (err, addrs) => (err ? reject(err) : resolvePromise(addrs)));
@@ -178,9 +188,43 @@ export class EgressGate {
   }
 
   async close(): Promise<void> {
+    for (const socket of [...this.liveSockets]) {
+      try { socket.destroy(); } catch { /* ignore */ }
+    }
+    this.liveSockets.clear();
     if (!this.server) return;
     await new Promise<void>((resolvePromise) => { this.server!.close(() => resolvePromise()); });
     this.server = null;
+  }
+
+  /** 第 55 批：占一个连接名额；满了返回 null（调用方回 429）。 */
+  private acquireConnection(): (() => void) | null {
+    if (this.activeConnections >= this.connLimit) return null;
+    this.activeConnections += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.activeConnections = Math.max(0, this.activeConnections - 1);
+    };
+  }
+
+  /** 第 55 批闲置闸：任一端闲置超 idleMs 就双向 destroy。 */
+  private armIdle(client: Socket, upstream?: Socket): void {
+    const kill = (): void => {
+      try { client.destroy(); } catch { /* ignore */ }
+      try { upstream?.destroy(); } catch { /* ignore */ }
+    };
+    // keep-alive 客户端 socket 会被多次 arm：只挂一次 timeout
+    // 监听防累积（上游是每请求新 socket，照常挂、闲置自毁）。
+    if (!this.idleArmed.has(client)) {
+      this.idleArmed.add(client);
+      client.setTimeout(this.idleMs, kill);
+    }
+    if (upstream && !this.idleArmed.has(upstream)) {
+      this.idleArmed.add(upstream);
+      upstream.setTimeout(this.idleMs, kill);
+    }
   }
 
   /** 主机名解析后逐个验 IP：有一个不公开就拒（DNS 重绑定也逃不过去）。 */
@@ -200,6 +244,19 @@ export class EgressGate {
   }
 
   private async handleConnect(req: IncomingMessage, socket: Socket): Promise<void> {
+    const release = this.acquireConnection();
+    if (!release) {
+      this.refused += 1;
+      const body = `egress connection limit reached (${this.connLimit}, NYRA_LIMIT_EGRESS_CONNECTIONS)`;
+      socket.end(`HTTP/1.1 429 Too Many Requests\r\nContent-Length: ${Buffer.byteLength(body)}\r\nRetry-After: 60\r\n\r\n${body}`);
+      return;
+    }
+    this.liveSockets.add(socket);
+    socket.on("close", () => {
+      release();
+      this.liveSockets.delete(socket);
+    });
+    this.armIdle(socket);
     const target = req.url ?? "";
     const m = target.match(/^([^:]+):(\d+)$/);
     if (!m) {
@@ -225,6 +282,9 @@ export class EgressGate {
       socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       return;
     }
+    this.liveSockets.add(upstream);
+    upstream.on("close", () => this.liveSockets.delete(upstream));
+    this.armIdle(socket, upstream);
     socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
     socket.pipe(upstream);
     upstream.pipe(socket);
@@ -237,6 +297,20 @@ export class EgressGate {
   }
 
   private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const release = this.acquireConnection();
+    if (!release) {
+      this.refused += 1;
+      res.writeHead(429, { "Retry-After": "60" });
+      res.end(`出口代理连接已满（上限 ${this.connLimit}，NYRA_LIMIT_EGRESS_CONNECTIONS）`);
+      return;
+    }
+    res.on("close", release);
+    res.on("finish", release);
+    if (req.socket) {
+      this.liveSockets.add(req.socket);
+      req.socket.on("close", () => this.liveSockets.delete(req.socket));
+      this.armIdle(req.socket);
+    }
     // 只接绝对 URI 的 http:// 请求（代理形态）；相对路径不是代理请求。
     let url: URL;
     try {
@@ -279,6 +353,9 @@ export class EgressGate {
       res.end("上游连不上");
       return;
     }
+    this.liveSockets.add(sock);
+    sock.on("close", () => this.liveSockets.delete(sock));
+    if (req.socket) this.armIdle(req.socket, sock);
     const upstream = httpRequest({
       method: req.method,
       headers,

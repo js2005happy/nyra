@@ -488,11 +488,15 @@ export class AcpServer {
   private initialized = false;
   private sessions = new Map<string, AcpSessionRecord>();
   private turns = new Set<Promise<void>>();
+  // 第 55 批：跨会话并发 turn 闸（构造时快照 env 上限）。
+  private readonly concurrentTurnLimit: number;
+  private activeTurns = 0;
 
   constructor(home: string, opts: { emit: (line: string) => void; deps?: AcpServerDeps | undefined }) {
     this.home = home;
     this.emit = opts.emit;
     this.deps = opts.deps ?? {};
+    this.concurrentTurnLimit = limitFromEnv("ACP_CONCURRENT_TURNS", 4, 1, 256);
   }
 
   /** 等所有在跑的一轮结束（测试用；生产上 stdin 关了进程就退，不等）。 */
@@ -674,7 +678,12 @@ export class AcpServer {
             this.emitResponse(id as JsonRpcId, { stopReason: "refusal" });
             return;
           }
+          // 第 55 批：跨会话并发 turn 闸，超限 JSON-RPC error -32000。
+          if (this.activeTurns >= this.concurrentTurnLimit) {
+            throw new AcpError(-32000, `ACP 并发运行已满（上限 ${this.concurrentTurnLimit}，NYRA_LIMIT_ACP_CONCURRENT_TURNS），等一轮跑完再发`);
+          }
           record.running = true;
+          this.activeTurns += 1;
           record.pendingPromptId = id as JsonRpcId;
           record.cancel = new AbortController();
           this.startPromptTurn(id as JsonRpcId, record, text);
@@ -775,6 +784,7 @@ export class AcpServer {
         this.emitError(id, -32603, err instanceof Error ? err.message : String(err));
       } finally {
         record.running = false;
+        this.activeTurns = Math.max(0, this.activeTurns - 1);
         record.pendingPromptId = null;
         record.cancel = null;
       }

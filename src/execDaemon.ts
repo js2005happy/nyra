@@ -20,6 +20,7 @@ import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { buildChildEnv } from "./childEnv.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 import { existsSync } from "node:fs";
 import { canonicalizePath } from "./pathGuard.ts";
 
@@ -144,16 +145,47 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
   const token = opts.token ?? randomBytes(16).toString("hex");
   const maxTimeout = opts.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS;
   const roots = (opts.allowedRoots ?? []).map((r) => r.replace(/[\\/]+$/, ""));
+  // 第 55 批连接与 spawn 闸（启动时快照 env 上限）。
+  const connLimit = limitFromEnv("EXEC_CONNECTIONS", EXEC_MAX_CONNECTIONS, 1, 1000);
+  const spawnsPerConnection = limitFromEnv("EXEC_SPAWNS_PER_CONNECTION", 4, 1, 256);
+  const spawnsTotalLimit = limitFromEnv("EXEC_SPAWNS_TOTAL", 16, 1, 1000);
+  const helloMs = limitFromEnv("EXEC_HELLO_MS", 10000, 500, 120000);
+  let spawnsTotal = 0;
+  const spawnsBySocket = new Map<Socket, number>();
+  const liveChildren = new Set<{ killTree: () => void }>();
 
   const connections = new Set<Socket>();
   const server: Server = createServer((socket: Socket) => {
-    // 第 46 批：连接数上限，超出的直接断开（不排队、不处理）。
-    if (connections.size >= EXEC_MAX_CONNECTIONS) {
-      try { socket.destroy(); } catch { /* ignore */ }
+    // 第 55 批：连接数上限 env 化；超限先写 denied 行再 end，
+    // 不再静默 destroy（对端能知道为什么被拒、上限是多少）。
+    if (connections.size >= connLimit) {
+      try {
+        socket.end(encodeMessage({
+          id: "", type: "denied",
+          reason: `exec daemon 连接已满（上限 ${connLimit}，NYRA_LIMIT_EXEC_CONNECTIONS）`,
+        } satisfies ExecEvent));
+      } catch { try { socket.destroy(); } catch { /* ignore */ } }
       return;
     }
     connections.add(socket);
-    socket.on("close", () => { connections.delete(socket); });
+    // 第 55 批：首请求截止——连上后 helloMs 内没发来第一条请求
+    // 就 denied + 关连接，不让空连接无限占名额。
+    let sawFirstRequest = false;
+    const helloTimer = setTimeout(() => {
+      if (sawFirstRequest) return;
+      try {
+        socket.end(encodeMessage({
+          id: "", type: "denied",
+          reason: `首请求超时：连上后 ${helloMs} 毫秒内须发第一条请求（NYRA_LIMIT_EXEC_HELLO_MS）`,
+        } satisfies ExecEvent));
+      } catch { try { socket.destroy(); } catch { /* ignore */ } }
+    }, helloMs);
+    helloTimer.unref?.();
+    socket.on("close", () => {
+      connections.delete(socket);
+      spawnsBySocket.delete(socket);
+      clearTimeout(helloTimer);
+    });
     let buffer = "";
     socket.on("data", (chunk) => {
       // 第 46 批：入站缓冲上限 256 KiB，超限断连（不把无换行的
@@ -165,6 +197,10 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       buffer += chunk.toString("utf8");
       const { messages, rest } = decodeLines(buffer);
       buffer = rest;
+      if (messages.length > 0 && !sawFirstRequest) {
+        sawFirstRequest = true;
+        clearTimeout(helloTimer);
+      }
       for (const msg of messages) {
         // 第 51 批：denied 达上限已关连接后，同批剩余消息不再处理。
         if (socket.destroyed || socket.writableEnded) break;
@@ -233,6 +269,38 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       return;
     }
     const timeoutMs = Math.min(Math.max(1, req.timeoutMs ?? 30_000), maxTimeout);
+    // 第 55 批：并发 spawn 闸（单连接 + 全 daemon）。超限回 denied
+    // 不关连接、也不计入试 token 的 denied 上限——等在跑的命令
+    // 退出后同一连接可再发。
+    if ((spawnsBySocket.get(socket) ?? 0) >= spawnsPerConnection) {
+      try {
+        socket.write(encodeMessage({
+          id, type: "denied",
+          reason: `单连接并发命令已满（上限 ${spawnsPerConnection}，NYRA_LIMIT_EXEC_SPAWNS_PER_CONNECTION），等一条跑完再发`,
+        } satisfies ExecEvent));
+      } catch { /* 客户端已断 */ }
+      return;
+    }
+    if (spawnsTotal >= spawnsTotalLimit) {
+      try {
+        socket.write(encodeMessage({
+          id, type: "denied",
+          reason: `exec daemon 并发命令已满（上限 ${spawnsTotalLimit}，NYRA_LIMIT_EXEC_SPAWNS_TOTAL），稍后再发`,
+        } satisfies ExecEvent));
+      } catch { /* 客户端已断 */ }
+      return;
+    }
+    spawnsTotal += 1;
+    spawnsBySocket.set(socket, (spawnsBySocket.get(socket) ?? 0) + 1);
+    let spawnReleased = false;
+    const releaseSpawn = (): void => {
+      if (spawnReleased) return;
+      spawnReleased = true;
+      spawnsTotal = Math.max(0, spawnsTotal - 1);
+      const n = (spawnsBySocket.get(socket) ?? 1) - 1;
+      if (n <= 0) spawnsBySocket.delete(socket);
+      else spawnsBySocket.set(socket, n);
+    };
     // 第 49 批登记：shell:true 是 daemon 的本职——它就是 shell 执行器，
     // command 整段来自持 token 的客户端、整段经 shell 解释。token
     // 即 shell 权限：审批/黑名单在调用方（agent 工具层）做，daemon
@@ -282,16 +350,41 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       finishOnce(null, "超时被杀");
     }, timeoutMs);
 
-    const emit = (ev: ExecEvent) => { try { socket.write(encodeMessage(ev)); } catch { /* 客户端已断 */ } };
+    // 第 55 批：登记在跑子进程，close() 时整树杀掉不留孤儿。
+    const liveEntry = { killTree };
+    liveChildren.add(liveEntry);
+    // 第 55 批 emit 背压：socket 写满（write 返回 false）就 pause
+    // 子进程 stdout/stderr，drain 后 resume——慢客户端不再让
+    // daemon 无界攒输出缓冲。
+    let waitingDrain = false;
+    const emit = (ev: ExecEvent) => {
+      try {
+        const ok = socket.write(encodeMessage(ev));
+        if (!ok && !waitingDrain) {
+          waitingDrain = true;
+          child.stdout?.pause();
+          child.stderr?.pause();
+          socket.once("drain", () => {
+            waitingDrain = false;
+            child.stdout?.resume();
+            child.stderr?.resume();
+          });
+        }
+      } catch { /* 客户端已断 */ }
+    };
 
     child.stdout?.on("data", (b: Buffer) => emit({ id, type: "stdout", text: b.toString("utf8") }));
     child.stderr?.on("data", (b: Buffer) => emit({ id, type: "stderr", text: b.toString("utf8") }));
     child.on("error", (err) => {
       clearTimeout(timer);
+      liveChildren.delete(liveEntry);
+      releaseSpawn();
       emit({ id, type: "exit", code: null, timedOut, error: err instanceof Error ? err.message : String(err) });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      liveChildren.delete(liveEntry);
+      releaseSpawn();
       emit({ id, type: "exit", code, timedOut });
     });
   }
@@ -306,7 +399,19 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
   return {
     port,
     token,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    // 第 55 批：close 杀全部在跑子进程（整树）+ destroy 全部连接，
+    // 再关监听——此前只关监听，在跑命令与空连接都留着。
+    close: () => new Promise<void>((resolve) => {
+      for (const entry of [...liveChildren]) {
+        try { entry.killTree(); } catch { /* ignore */ }
+      }
+      liveChildren.clear();
+      for (const socket of [...connections]) {
+        try { socket.destroy(); } catch { /* ignore */ }
+      }
+      connections.clear();
+      server.close(() => resolve());
+    }),
   };
 }
 

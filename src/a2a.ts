@@ -60,6 +60,7 @@ import { buildAgentCard } from "./peerCard.ts";
 import { loadSigningKey, signAgentCard, signAgentCardV1 } from "./cardSignature.ts";
 import { agentContract } from "./agentContract.ts";
 import { applyInterventions, newBusMessageId } from "./interventions.ts";
+import { KeyedFixedWindowLimiter, limitFromEnv } from "./resourceLimits.ts";
 
 export const A2A_PROTOCOL_VERSION = "1.0";
 export const A2A_CONFIG_FILE = "a2a-server.json";
@@ -1046,10 +1047,34 @@ function bearerToken(req: IncomingMessage): string {
   return "";
 }
 
-function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>): void {
+function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>, headers?: Record<string, string>): void {
   const text = JSON.stringify(body);
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text) });
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text), ...headers });
   res.end(text);
+}
+
+/** 第 55 批连接与速率闸（启动时快照 env 上限，整服务共用一份）。 */
+export interface A2aServerGates {
+  connLimit: number;
+  concurrentLimit: number;
+  requestsPerMin: number;
+  activeConnections: number;
+  activeRuns: number;
+  busyContexts: Set<string>;
+  limiter: KeyedFixedWindowLimiter;
+}
+
+export function createA2aServerGates(): A2aServerGates {
+  const requestsPerMin = limitFromEnv("A2A_REQUESTS_PER_MIN", 120, 1, 100000);
+  return {
+    connLimit: limitFromEnv("A2A_CONNECTIONS", 32, 1, 10000),
+    concurrentLimit: limitFromEnv("A2A_CONCURRENT_RUNS", 4, 1, 256),
+    requestsPerMin,
+    activeConnections: 0,
+    activeRuns: 0,
+    busyContexts: new Set(),
+    limiter: new KeyedFixedWindowLimiter(requestsPerMin, 60_000),
+  };
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -1085,7 +1110,26 @@ export async function handleA2aRequest(
   req: IncomingMessage,
   res: ServerResponse,
   deps?: A2aServerDeps,
+  gates: A2aServerGates = createA2aServerGates(),
 ): Promise<void> {
+  // 第 55 批：连接闸 + 每 IP 速率闸在 readBody 之前查（超限 429）。
+  if (gates.activeConnections >= gates.connLimit) {
+    sendJson(res, 429, rpcError(null, -32000, `A2A 服务端连接已满（上限 ${gates.connLimit}，NYRA_LIMIT_A2A_CONNECTIONS）`), { "retry-after": "60" });
+    return;
+  }
+  if (!gates.limiter.tryAcquire(req.socket?.remoteAddress ?? "unknown", Date.now())) {
+    sendJson(res, 429, rpcError(null, -32000, `请求太密：每 IP 每分钟最多 ${gates.requestsPerMin} 次（NYRA_LIMIT_A2A_REQUESTS_PER_MIN）`), { "retry-after": "60" });
+    return;
+  }
+  gates.activeConnections += 1;
+  let connReleased = false;
+  const releaseConn = (): void => {
+    if (connReleased) return;
+    connReleased = true;
+    gates.activeConnections = Math.max(0, gates.activeConnections - 1);
+  };
+  res.on("close", releaseConn);
+  res.on("finish", releaseConn);
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const baseUrl = deps?.baseUrl ?? a2aBaseUrl(home);
   if (req.method === "GET" && (url.pathname === "/.well-known/agent.json" || url.pathname === "/.well-known/agent-card.json")) {
@@ -1128,6 +1172,44 @@ export async function handleA2aRequest(
     sendJson(res, presented ? 403 : 401, rpcError(bodyId, -32000, presented ? "token 无效" : "缺少 Bearer token（先跑 nyra a2a serve token new 建一个）"));
     return;
   }
+  // 第 55 批：message/send 与 message/stream 是 run——同 contextId
+  // busy 守卫（仿 ACP record.running）+ 并发 run 闸，都在写 SSE
+  // 头之前查，拒绝是明确的 HTTP 错误不是流内事件。
+  let busyKey: string | null = null;
+  let runAcquired = false;
+  const releaseRun = (): void => {
+    if (!runAcquired) return;
+    runAcquired = false;
+    if (busyKey) gates.busyContexts.delete(busyKey);
+    gates.activeRuns = Math.max(0, gates.activeRuns - 1);
+  };
+  if ((method === "message/send" || method === "message/stream") && token) {
+    const params = isPlainObject(body) && isPlainObject(body.params) ? body.params : {};
+    const msgObj = isPlainObject(params.message) ? params.message : {};
+    let contextId = typeof msgObj.contextId === "string" && msgObj.contextId.trim()
+      ? msgObj.contextId.trim()
+      : typeof params.contextId === "string" && params.contextId.trim() ? params.contextId.trim() : null;
+    if (!contextId) {
+      const rawTaskId = typeof msgObj.taskId === "string" && msgObj.taskId
+        ? msgObj.taskId
+        : typeof params.taskId === "string" && params.taskId ? params.taskId : null;
+      if (rawTaskId) contextId = getA2aTask(home, rawTaskId)?.contextId ?? null;
+    }
+    if (contextId) {
+      busyKey = `${token.id}:${contextId}`;
+      if (gates.busyContexts.has(busyKey)) {
+        sendJson(res, 409, rpcError(bodyId, -32000, `会话 ${contextId} 正忙（上一轮还没跑完），等它结束再发`));
+        return;
+      }
+    }
+    if (gates.activeRuns >= gates.concurrentLimit) {
+      sendJson(res, 429, rpcError(bodyId, -32000, `A2A 并发运行已满（上限 ${gates.concurrentLimit}，NYRA_LIMIT_A2A_CONCURRENT_RUNS）`), { "retry-after": "60" });
+      return;
+    }
+    if (busyKey) gates.busyContexts.add(busyKey);
+    gates.activeRuns += 1;
+    runAcquired = true;
+  }
   const isStream = method === "message/stream" || method === "tasks/resubscribe";
   if (isStream) {
     res.writeHead(200, {
@@ -1147,6 +1229,7 @@ export async function handleA2aRequest(
         res.write(sseLine(rpcError(null, -32603, err instanceof Error ? err.message : String(err))));
       } catch { /* ignore */ }
     } finally {
+      releaseRun();
       try { res.end(); } catch { /* ignore */ }
     }
     return;
@@ -1156,6 +1239,8 @@ export async function handleA2aRequest(
     sendJson(res, 200, response ?? rpcError(null, -32603, "空响应"));
   } catch (err) {
     sendJson(res, 500, rpcError(bodyId, -32603, err instanceof Error ? err.message : String(err)));
+  } finally {
+    releaseRun();
   }
 }
 
@@ -1184,9 +1269,10 @@ export async function startA2aServer(
   // 真实绑定端口在 listen 之后才知道：请求处理时现算 baseUrl，名片里
   // 的 url 才是调用方真正能连上的地址（port 0 时配置里的 8767 是错的）。
   let boundPort = port;
+  const gates = createA2aServerGates();
   const server = createServer((req, res) => {
     const baseUrl = `http://${host}:${boundPort}`;
-    void handleA2aRequest(home, req, res, { ...opts?.deps, baseUrl }).catch((err) => {
+    void handleA2aRequest(home, req, res, { ...opts?.deps, baseUrl }, gates).catch((err) => {
       try {
         if (!res.headersSent) sendJson(res, 500, rpcError(null, -32603, err instanceof Error ? err.message : String(err)));
         else res.end();
