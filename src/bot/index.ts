@@ -578,22 +578,27 @@ export class BotRunner {
   }
 
   /**
-   * 缺口 27：云端转写用的 provider endpoint（懒建、建一次；建不出来记 null，
-   * 不再重试——没凭据时本地转写仍可走，不因云端建不出来而挡住本地路）。
+   * 缺口 27：云端转写用的 provider endpoint（懒建、建一次）。
+   * 第 39 批：负结果不缓存——用户后来补上凭据，下条语音就该能走云端，
+   * 不必重启 Bot；没凭据时本地转写仍可走，不挡本地路。重试只发生在
+   * 收到语音附件时，频率低。建成的 endpoint 按 Bot 配置快照口径缓存。
    */
   private voiceEndpoint(): { baseUrl: string; apiKey: string } | null {
     if (this.voiceEndpointCache.done) return this.voiceEndpointCache.endpoint;
-    this.voiceEndpointCache.done = true;
     try {
       const primaryCfg = resolveProvider({ home: this.home, config: this.config });
       const provider = buildProviderChain(primaryCfg, [primaryCfg.name], null, {
         resolver: (name: string) => resolveProvider({ home: this.home, config: this.config, providerName: name }),
       });
-      this.voiceEndpointCache.endpoint = httpEndpointOf(provider);
+      const endpoint = httpEndpointOf(provider);
+      if (endpoint) {
+        this.voiceEndpointCache.done = true;
+        this.voiceEndpointCache.endpoint = endpoint;
+      }
+      return endpoint;
     } catch {
-      this.voiceEndpointCache.endpoint = null;
+      return null;
     }
-    return this.voiceEndpointCache.endpoint;
   }
 
   /**
