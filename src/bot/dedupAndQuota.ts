@@ -17,6 +17,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
 import { localDateString } from "../usageLedger.ts";
+import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
 
 export const BOT_DEDUP_FILE = "bot-dedup.json";
 export const BOT_QUOTA_FILE = "bot-quota.json";
@@ -36,6 +37,11 @@ export function atomicWriteJson(home: string, filename: string, data: unknown): 
     if (process.platform !== "win32") { try { chmodSync(tmp, 0o600); } catch { /* ignore */ } }
     renameSync(tmp, target);
     if (process.platform !== "win32") { try { chmodSync(target, 0o600); } catch { /* ignore */ } }
+    // 第 36 批审计：此前完全不 fsync（断电丢尾窗口无界）。去重/配额/
+    // 审批挂起/投递目标等共用此写法的账本统一升 250ms 合并窗口：
+    // 不加同步刷盘成本，断电最多丢一个窗口（去重丢一条最坏重复回一次，
+    // 与 save() 既有失败口径一致；裁决耐久不靠这一层承诺）。
+    scheduleCoalescedFsync(target);
   } finally {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
   }
