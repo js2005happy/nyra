@@ -12,6 +12,7 @@ import {
   removeCalendarEvent,
 } from "./calendarEvents.ts";
 import { pollCalendarTriggers } from "./eventTriggers.ts";
+import { installProcessCancelSignal } from "./cancel.ts";
 
 const USAGE = `用法：nyra calendar <add|list|remove|import|check> [选项]
   add --title <标题> --start "<YYYY-MM-DD HH:MM>" [--end "..."] [--location <地点>]
@@ -116,9 +117,15 @@ export async function handleCalendar(argv: string[], home: string): Promise<numb
     return 0;
   }
   if (action === "check") {
-    const r = await pollCalendarTriggers({ home });
-    process.stdout.write(`检查 ${r.checked} 个日历事件，触发 ${r.dispatched} 个任务${r.skipped ? `（跳过：${r.skipped}）` : ""}\n`);
-    return 0;
+    const cancel = installProcessCancelSignal();
+    try {
+      const r = await pollCalendarTriggers({ home, signal: cancel.signal });
+      process.stdout.write(`检查 ${r.checked} 个日历事件，触发 ${r.dispatched} 个任务${r.skipped ? `（跳过：${r.skipped}）` : ""}\n`);
+      const fired = cancel.firedSignal();
+      return fired ? (fired === "SIGINT" ? 130 : 143) : 0;
+    } finally {
+      cancel.dispose();
+    }
   }
   process.stderr.write(`错误：未知子命令 calendar ${action}\n${USAGE}\n`);
   return 2;

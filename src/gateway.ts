@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync,
 import { join } from "node:path";
 import { networkInterfaces } from "node:os";
 import { Agent } from "./agent.ts";
+import { CancelController } from "./cancel.ts";
 import { trimMapFifo } from "./bounded.ts";
 import { KeyedFixedWindowLimiter, limitFromEnv, pruneCorruptBackups } from "./resourceLimits.ts";
 import { withGateSlot, type GateClass } from "./agentGate.ts";
@@ -289,6 +290,10 @@ export class Gateway {
   private readonly mcpOwnerLimiter: KeyedFixedWindowLimiter;
   private readonly mcpDeviceLimiter: KeyedFixedWindowLimiter;
   private readonly mcpInFlight = new Map<string, number>();
+  /** 第 70 批：webhook 触发的工作流取消控制器（每事件一个，跑完摘除；
+   *  stop() 时全部 abort。请求断开不是取消源——202 已回、正常断开
+   *  会误杀；只有网关关停取消。stop 不等后台 promise 落定（边界）。 */
+  private readonly workflowTriggerCancels = new Set<CancelController>();
   /** 外壳标记（见 GatewayOptions.shell）。 */
   shell: string | null = null;
 
@@ -2187,7 +2192,7 @@ export class Gateway {
       }
       this.mcpInFlight.set(callerKey, (this.mcpInFlight.get(callerKey) ?? 0) + 1);
       try {
-        const result = await this.mcpServer().handle(body, callerKey, { readonlyOnly: grantCaller !== null });
+        const result = await this.mcpServer().handle(body, callerKey, { readonlyOnly: grantCaller !== null, callerClass: grantCaller !== null ? "grant" : isOwner ? "owner" : "device" });
         if (result.body === null) { res.writeHead(202); res.end(); return; }
         this.sendJson(res, 200, result.body);
       } finally {
@@ -2318,13 +2323,17 @@ export class Gateway {
         this.sendJson(res, 202, { accepted: true, ...result });
         // 缺口 25 的尾巴：同名事件的工作流触发器也跑一遍。不等它跑完再回
         // 202（工作流可能跑很久）；失败只记 stderr，不破坏 webhook 响应。
+        const triggerCancel = new CancelController();
+        this.workflowTriggerCancels.add(triggerCancel);
         void import("./workflowTriggers.ts").then(async ({ fireWorkflowEventTriggers }) => {
           try {
-            await fireWorkflowEventTriggers(this.home, { ...normalized.event, auth });
+            await fireWorkflowEventTriggers(this.home, { ...normalized.event, auth }, { signal: triggerCancel.signal });
           } catch (err: unknown) {
             process.stderr.write(`工作流事件触发失败：${err instanceof Error ? err.message : String(err)}\n`);
+          } finally {
+            this.workflowTriggerCancels.delete(triggerCancel);
           }
-        }).catch(() => { /* 触发模块载入失败也不破坏 webhook */ });
+        }).catch(() => { this.workflowTriggerCancels.delete(triggerCancel); /* 触发模块载入失败也不破坏 webhook */ });
       } catch (err) {
         if (err instanceof WebhookError) this.sendError(res, err.status, err.message);
         else if (err instanceof EventTriggerError) this.sendError(res, 400, err.message);
@@ -3519,6 +3528,10 @@ export class Gateway {
   }
 
   async stop(): Promise<void> {
+    // 第 70 批：先取消 webhook 触发的工作流（排队摘除、在途掐断），
+    // 再关服务器；后台 promise 不在此 await（可能在 stop 返回后
+    // 写最后一笔账本，见 governance 边界）。
+    for (const c of this.workflowTriggerCancels) c.abort("stop");
     this.stopScheduler();
     // 调研报告第 1 项：网关关停 = 全部 live 会话结束，为每个已开始的会话
     // 触发一次 SessionEnd（fireSessionEnd 自带去重；无钩子时立即返回）。

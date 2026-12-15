@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { buildChildEnv } from "./childEnv.ts";
 import { fetchPublic, isMetadataHostOrIp } from "./net.ts";
-import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 /** 静态抓取超时（与旧 addUrl 一致）。 */
 export const KB_FETCH_TIMEOUT_MS = 20000;
@@ -183,6 +183,7 @@ export function renderPageWithChrome(url: string, opts: { chromePath: string; ti
       // Chromium 的 renderer/GPU 孙进程成孤儿；改 detached 自成进程组 +
       // 下面手动定时器整组杀。
       child = spawn(opts.chromePath, args, { stdio: ["ignore", "pipe", "ignore"], env: buildChildEnv(), windowsHide: true, ...treeSpawnOptions() });
+      registerTrackedProcessTree(child, "knowledge-chrome");
     } catch (e: unknown) {
       resolve({ ok: false, reason: `启动浏览器失败：${e instanceof Error ? e.message : String(e)}` });
       return;

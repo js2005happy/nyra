@@ -23,7 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter as pathDelimiter, join as joinPath } from "node:path";
 import { CHILD_ENV_ALLOWLIST, PROXY_ENV_VARS, stripProxyCredentials } from "./childEnv.ts";
-import { killProcessTreeEscalating, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export const PNG_MAGIC = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -449,6 +449,7 @@ export function defaultCommandRunner(
           );
         },
       );
+      registerTrackedProcessTree(child, "computer");
     } catch (err) {
       done(() => reject(err as Error));
     }

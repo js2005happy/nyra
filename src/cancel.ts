@@ -213,3 +213,45 @@ export async function runWithTimeoutCancel<T>(
   const settled = await awaitSettled(runner, opts.graceMs ?? DEFAULT_TIMEOUT_CANCEL_GRACE_MS);
   throw opts.makeTimeoutError(settled.settled);
 }
+
+
+export type ProcessCancelSignalName = "SIGINT" | "SIGTERM";
+
+export interface ProcessCancelSignal {
+  signal: AbortSignal;
+  firedSignal: () => ProcessCancelSignalName | null;
+  dispose: () => void;
+}
+
+/**
+ * 第 70 批：一次性 CLI 执行入口的进程信号 → 统一取消信号。
+ * 只在真正执行动作期间安装；dispose 摘除监听，避免吞掉后续交互
+ * （如确认提示）的 Ctrl+C 语义。信号原因固定 CancelError("stop")。
+ * proc 可注入假 emitter 供测试；生产默认 process。
+ */
+export function installProcessCancelSignal(
+  proc: Pick<NodeJS.Process, "once" | "removeListener"> = process,
+): ProcessCancelSignal {
+  const controller = new CancelController();
+  let fired: ProcessCancelSignalName | null = null;
+  const onSigint = (): void => { fired = "SIGINT"; controller.abort("stop"); };
+  const onSigterm = (): void => { fired = "SIGTERM"; controller.abort("stop"); };
+  proc.once("SIGINT", onSigint);
+  proc.once("SIGTERM", onSigterm);
+  let disposed = false;
+  return {
+    signal: controller.signal,
+    firedSignal: () => fired,
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      proc.removeListener("SIGINT", onSigint);
+      proc.removeListener("SIGTERM", onSigterm);
+    },
+  };
+}
+
+/** 信号已取消时抛统一 CancelError；null/未取消无操作。 */
+export function throwIfSignalAborted(signal: AbortSignal | null | undefined): void {
+  if (signal?.aborted) throw cancelErrorFromSignal(signal, "stop");
+}

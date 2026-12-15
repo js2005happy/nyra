@@ -29,6 +29,10 @@ import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine } from "./resourceLimits.ts";
 import { validateToolCallArgs } from "./toolStrict.ts";
 import { isMetadataHostOrIp } from "./net.ts";
+import { registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { McpAnswerBudgetError, answerBudgetLimits, releaseAnswer, tryAdmitAnswer, type McpAnswerTier } from "./mcpAnswerBudget.ts";
+import { AgentGateBusyError } from "./agentGate.ts";
+import { resolvePricing } from "./cost.ts";
 
 export const LATEST_PROTOCOL_VERSION = "2026-07-28";
 export const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"];
@@ -444,6 +448,15 @@ export class MCPClient implements MCPTransportLike {
   // 启动即死时 manager 日志只有一句“已退出”，死因（沙箱拒绝、
   // 模块找不到）全丢。留尾部拼进启动失败错误，脱敏走 scrub。
   private stderrTail: Buffer = Buffer.alloc(0);
+  /** 第 70 批：进程代次。信号转发杀掉长驻服务器后允许懒重启；旧代次
+   * 协商失败收尾不得误杀新代次进程。 */
+  private processGeneration = 0;
+  /** 是否曾成功协商过：懒重启只给「跑起来过又被杀」的长驻服务器；
+   *  首次启动即死必须把死因报给首次调用方，不能吞掉再重启一台同样
+   *  立即退出的进程、最后只剩一句「未启动」。 */
+  private everNegotiated = false;
+  private explicitlyStopped = false;
+  private lastProcessExited = false;
 
   /** 把 stderr 尾部（脱敏后）拼到错误文案后；无尾部或已拼过则原样。 */
   private withStderrTail(message: string): string {
@@ -476,7 +489,8 @@ export class MCPClient implements MCPTransportLike {
   }
 
   start(): void {
-    if (this.process) return;
+    if (this.process && this.process.exitCode === null && this.process.signalCode === null) return;
+    if (this.process) this.resetDeadProcess(this.process);
     // 子进程环境只算一次：经 spawn env 传给子进程/bwrap（白名单；
     // 第 47 批起 bwrap 不再展开 --setenv，spawn env 即收口点）。
     const env = this.subprocessEnv();
@@ -508,9 +522,19 @@ export class MCPClient implements MCPTransportLike {
       // 第 68 批：POSIX 上独立进程组，stop() 才能整组杀（服务器
       // 自己起的孙进程不留孤儿）；Windows 无进程组概念，靠
       // taskkill /T 杀树（见 killMcpProcessTree）。
-      detached: process.platform !== "win32",
+      ...treeSpawnOptions(),
     });
+    registerTrackedProcessTree(child, "mcp");
     this.process = child;
+    this.processGeneration += 1;
+    this.explicitlyStopped = false;
+    this.lastProcessExited = false;
+    this.negotiatePromise = null;
+    this.buffer = "";
+    this.staleIds.clear();
+    this.era = null;
+    this.negotiatedVersion = null;
+    this.serverInfo = null;
     this.stderrTail = Buffer.alloc(0);
     this.stdoutDecoder = new StringDecoder("utf-8");
     child.stdout.on("data", (chunk: Buffer) => this.onStdout(chunk));
@@ -527,9 +551,11 @@ export class MCPClient implements MCPTransportLike {
     child.on("error", (err: Error) => {
       // spawn 失败（如命令不存在）时只触发 error，不一定有 exit；
       // 不挂监听会变成未处理异常，挂起的请求也要立即失败而不是等超时。
+      this.resetDeadProcess(child);
       this.failPending(new MCPError(this.withStderrTail(`MCP 服务器 ${this.config.name} 启动失败：${err.message}`)));
     });
     child.on("exit", () => {
+      this.resetDeadProcess(child);
       // exit 可能先于 stderr 管道排空：等 stderr end / close 或短
       // 宽限（防孙进程攥着管道不放）再失败，尾部才拼得全。
       let fired = false;
@@ -544,6 +570,21 @@ export class MCPClient implements MCPTransportLike {
       child.once("close", () => { clearTimeout(grace); fire(); });
     });
     this.negotiate();
+  }
+
+  /** 第 70 批：长驻服务器被信号转发/自身退出杀掉后复位，首次后续调用
+   * 经 ensureNegotiated 懒重启；不复位会让 manager 缓存的 client 永久失效。
+   * negotiatePromise 保留到 ensureNegotiated 等它落定，避免新旧协商并发。 */
+  private resetDeadProcess(child: ChildProcessWithoutNullStreams): void {
+    if (this.process !== child) return;
+    this.process = null;
+    this.lastProcessExited = true;
+    this.tools = [];
+    this.era = null;
+    this.negotiatedVersion = null;
+    this.serverInfo = null;
+    this.buffer = "";
+    this.staleIds.clear();
   }
 
   /** 传输层已死（stdin 断裂 / 写入失败 / 进程退出）时让挂起的请求
@@ -619,7 +660,12 @@ export class MCPClient implements MCPTransportLike {
   }
 
   private writeMessage(msg: Record<string, unknown>): void {
-    if (!this.process) throw new MCPError("MCP 服务器未启动");
+    if (!this.process) {
+      if (this.lastProcessExited && !this.explicitlyStopped) {
+        throw new MCPError(this.withStderrTail(`MCP 服务器 ${this.config.name} 已退出`));
+      }
+      throw new MCPError("MCP 服务器未启动");
+    }
     if (this.process.exitCode !== null) throw new MCPError(this.withStderrTail(`MCP 服务器 ${this.config.name} 已退出`));
     if (!this.process.stdin.writable) throw new MCPError("MCP 服务器未启动");
     this.process.stdin.write(JSON.stringify(msg) + "\n", (err) => {
@@ -787,9 +833,14 @@ export class MCPClient implements MCPTransportLike {
   private negotiatePromise: Promise<void> | null = null;
 
   private async doNegotiate(): Promise<void> {
+    const generation = this.processGeneration;
+    const markNegotiated = (): void => {
+      if (generation === this.processGeneration) this.everNegotiated = true;
+    };
     try {
       const result = await this.discover(LATEST_PROTOCOL_VERSION);
       this.useModern(result, LATEST_PROTOCOL_VERSION);
+      markNegotiated();
       return;
     } catch (err) {
       if (err instanceof MCPRequestError && err.code === UNSUPPORTED_PROTOCOL_VERSION_CODE) {
@@ -798,6 +849,7 @@ export class MCPClient implements MCPTransportLike {
           try {
             const result = await this.discover(picked);
             this.useModern(result, picked);
+            markNegotiated();
             return;
           } catch { /* 挑版本重试失败，落到旧版握手 */ }
         }
@@ -805,10 +857,11 @@ export class MCPClient implements MCPTransportLike {
       // 其他 discover 失败（方法不存在、超时等）→ 旧版握手。
       try {
         await this.initializeLegacy();
+        markNegotiated();
       } catch (legacyErr) {
         // 协商彻底失败：子进程已无用，按 Python 口径清理（否则静默子进程泄漏）。
         // 第 57 批：最终抛给 manager 的错误带上 stderr 尾部（死因可见）。
-        this.stop();
+        if (generation === this.processGeneration) this.stop();
         if (legacyErr instanceof Error) legacyErr.message = this.withStderrTail(legacyErr.message);
         throw legacyErr;
       }
@@ -816,6 +869,28 @@ export class MCPClient implements MCPTransportLike {
   }
 
   async ensureNegotiated(): Promise<void> {
+    if (!this.process || this.process.exitCode !== null || this.process.signalCode !== null) {
+      if (this.explicitlyStopped) throw new MCPError("MCP 服务器未启动");
+      if (!this.everNegotiated) {
+        // 首次启动还没协商成功就死了：把原始死因抛给首次调用方，
+        // 不吞掉再懒重启（重启只给曾成功跑起来的长驻服务器）。
+        if (this.negotiatePromise) {
+          await this.negotiatePromise;
+        } else {
+          this.start();
+        }
+      } else {
+        // 旧代次协商先落定，再懒重启，避免信号转发杀掉长驻服务器后
+        // manager 缓存 client 永久报已退出。
+        if (this.negotiatePromise) {
+          try { await this.negotiatePromise; } catch { /* 旧代次失败不挡重启 */ }
+        }
+        if (!this.process || this.process.exitCode !== null || this.process.signalCode !== null) {
+          this.negotiatePromise = null;
+          this.start();
+        }
+      }
+    }
     if (this.negotiatePromise) await this.negotiatePromise;
   }
 
@@ -846,7 +921,9 @@ export class MCPClient implements MCPTransportLike {
 
   stop(): void {
     const proc = this.process;
-    if (!proc) return;
+    this.explicitlyStopped = true;
+    this.processGeneration += 1;
+    if (!proc) { this.negotiatePromise = null; return; }
     this.process = null;
     this.tools = [];
     this.negotiatePromise = null;
@@ -1561,6 +1638,8 @@ export interface McpServerContext {
   /** 缺口 12：answer_question 的回答器（测试注入假回答；不传时走默认
    * 的只读 agent 短跑：buildProvider + runOne，最多 4 轮，不记收件箱）。 */
   answerRunner?: (question: string, opts: { home: string; config: Record<string, unknown>; workdir: string }) => Promise<{ text: string; runId: string }>;
+  /** 第 70 批：answer 预算闸时钟注入（测试跨日用）；生产不传。 */
+  answerBudgetNow?: () => Date;
 }
 
 /**
@@ -1589,9 +1668,18 @@ export async function defaultAnswerRunner(question: string, opts: { home: string
   // 来源记失败直接抛错——这条回答不该悄悄按 local 跑（与 dispatch 同口径）。
   markTaskOrigin(opts.home, state.run_id, "peer");
   const [provider] = buildProvider(opts.config, opts.home);
+  // 第 70 批第二层：机主配了 max_cost_usd 时 answer 也守单次硬顶
+  // （此前 runOne 不接、硬顶对 answer 不生效）；没配单价时严格模式
+  // 可能暂停，与 CLI 同口径。分层上限不接（无 soul agent id，
+  // 硬编码 default 会串账）。
+  const maxCostUsd = typeof opts.config.max_cost_usd === "number" &&
+    Number.isFinite(opts.config.max_cost_usd) && opts.config.max_cost_usd > 0
+    ? opts.config.max_cost_usd : null;
   const [, output] = await runOne(state, {
     store, provider, config: opts.config, home: opts.home, quietInbox: true,
     disabledTools: PEER_PRIVATE_READ_TOOLS,
+    maxCostUsd,
+    pricing: resolvePricing(opts.config.pricing, provider.model),
   });
   return { text: output, runId: state.run_id };
 }
@@ -1640,6 +1728,10 @@ export class NyraMcpServer {
     reviewer_decision?: string | undefined;
     run_id?: string | undefined;
     error?: string | undefined;
+    budget_tier?: string | undefined;
+    budget_scope?: string | undefined;
+    budget_used?: number | null | undefined;
+    budget_limit?: number | null | undefined;
   }): void {
     const eventFields: Record<string, unknown> = {
       tool: fields.tool,
@@ -1650,6 +1742,10 @@ export class NyraMcpServer {
     if (fields.reviewer_decision) eventFields.reviewer_decision = fields.reviewer_decision;
     if (fields.run_id) eventFields.run_id = fields.run_id;
     if (fields.error) eventFields.error = fields.error.slice(0, 300);
+    if (fields.budget_tier) eventFields.budget_tier = fields.budget_tier;
+    if (fields.budget_scope) eventFields.budget_scope = fields.budget_scope;
+    if (fields.budget_used !== undefined) eventFields.budget_used = fields.budget_used;
+    if (fields.budget_limit !== undefined) eventFields.budget_limit = fields.budget_limit;
     try { this.appendRunEvent("mcp_server_call", eventFields); } catch { /* 证据写失败不破坏调用 */ }
     try { appendMcpServerAudit(this.ctx.home, eventFields); } catch { /* 审计写失败不破坏调用 */ }
   }
@@ -1812,14 +1908,35 @@ export class NyraMcpServer {
    * 注意：回答花的是本机的 token（对端问、本机付），网关只在服务开启时
    * 才接这类调用；没有可用模型凭证时回 isError，不走 JSON-RPC 错误。
    */
-  private async doAnswerQuestion(args: Record<string, unknown>): Promise<{ text: string; runId: string }> {
+  private async doAnswerQuestion(
+    args: Record<string, unknown>, caller: string, callerClass?: McpAnswerTier,
+  ): Promise<{ text: string; runId: string; budgetError?: McpAnswerBudgetError }> {
     const question = args.question;
     if (typeof question !== "string" || !question.trim()) throw new McpProtocolError(-32602, "answer_question 须给 question（非空字符串）");
     if (question.length > 2000) throw new McpProtocolError(-32602, "answer_question 的 question 最多 2000 字");
+    // 第 70 批预算闸：参数校验后、runner 前准入计数；超限回
+    // isError 文本（非 JSON-RPC 错误，与审查 BLOCK 同口径）。
+    const now = this.ctx.answerBudgetNow ? this.ctx.answerBudgetNow() : undefined;
+    try {
+      tryAdmitAnswer(this.ctx.home, caller, { callerClass, now });
+    } catch (err) {
+      if (err instanceof McpAnswerBudgetError) {
+        return { text: err.message, runId: "", budgetError: err };
+      }
+      throw err;
+    }
     const workdir = this.ctx.workdir ?? process.cwd();
     const runner = this.ctx.answerRunner ?? defaultAnswerRunner;
-    const { text, runId } = await runner(question.trim(), { home: this.ctx.home, config: this.ctx.config, workdir });
-    return { text: text.slice(0, 4000), runId };
+    try {
+      const { text, runId } = await runner(question.trim(), { home: this.ctx.home, config: this.ctx.config, workdir });
+      return { text: text.slice(0, 4000), runId };
+    } catch (err) {
+      // 唯一退款：peer 闸满、模型调用未发出。普通失败不退。
+      if (err instanceof AgentGateBusyError) {
+        releaseAnswer(this.ctx.home, caller, { callerClass, now });
+      }
+      throw err;
+    }
   }
 
   /**
@@ -1827,7 +1944,7 @@ export class NyraMcpServer {
    * 用于通知）。协议层错误（未知方法、参数无效）回 JSON-RPC 错误码；工具执
    * 行层失败（审查拦截、删除冲突等）回 isError 结果，不走 JSON-RPC 错误。
    */
-  async handle(body: unknown, caller: string, opts?: { readonlyOnly?: boolean }): Promise<{ status: number; body: Record<string, unknown> | null }> {
+  async handle(body: unknown, caller: string, opts?: { readonlyOnly?: boolean; callerClass?: McpAnswerTier }): Promise<{ status: number; body: Record<string, unknown> | null }> {
     // 第 69 批：grant 调用方（mcp:read）只见/只能调只读工具集；
     // owner / 设备不传此项，行为与此前一致。
     const readonlyOnly = opts?.readonlyOnly === true;
@@ -1877,6 +1994,7 @@ export class NyraMcpServer {
       let runId: string | undefined;
       let ok = true;
       let errorText: string | undefined;
+      let budgetError: McpAnswerBudgetError | undefined;
       if (method === "server/discover") {
         result = this.doDiscover();
       } else if (method === "initialize") {
@@ -1915,9 +2033,10 @@ export class NyraMcpServer {
           } else if (name === "query_evidence") {
             text = this.doQueryEvidence(argsObj);
           } else if (name === "answer_question") {
-            const out = await this.doAnswerQuestion(argsObj);
+            const out = await this.doAnswerQuestion(argsObj, caller, opts?.callerClass);
             text = out.text;
             if (out.runId) runId = out.runId;
+            if (out.budgetError) { isError = true; budgetError = out.budgetError; }
           } else if (name === "add_memory") {
             const out = await this.doAddMemory(argsObj);
             text = out.text; isError = out.reviewerDecision === "BLOCK"; reviewerDecision = out.reviewerDecision;
@@ -1943,7 +2062,13 @@ export class NyraMcpServer {
       } else {
         return { status: 200, body: this.errorResponse(id, -32601, `Method not found：${method}`) };
       }
-      this.recordCall({ tool: toolName, caller, args: params, ok, reviewer_decision: reviewerDecision, run_id: runId, error: errorText });
+      this.recordCall({
+        tool: toolName, caller, args: params, ok, reviewer_decision: reviewerDecision, run_id: runId, error: errorText,
+        ...(budgetError ? {
+          budget_tier: budgetError.tier, budget_scope: budgetError.scope,
+          budget_used: budgetError.used, budget_limit: budgetError.limit,
+        } : {}),
+      });
       return { status: 200, body: { jsonrpc: "2.0", id, result } };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -2003,7 +2128,9 @@ export async function handleMcpServer(argv: string[], home: string): Promise<num
     process.stdout.write(`对外 MCP 服务：${cfg.enabled ? "启用" : "禁用（默认关闭）"}\n`);
     process.stdout.write(`写操作：${cfg.allow_writes ? "允许（每次写操作仍须过独立审查层）" : "不允许（默认只读）"}\n`);
     process.stdout.write(`独立审查层：${reviewer ? `已开启（${model.provider}:${model.model}）` : "未开启（写操作将直接拒绝）"}\n`);
-    process.stdout.write(`工具：${cfg.enabled ? (cfg.allow_writes ? "search_memory、query_evidence、add_memory、forget_session、dispatch_task" : "search_memory、query_evidence（只读）") : "（服务未开启）"}\n`);
+    process.stdout.write(`工具：${cfg.enabled ? (cfg.allow_writes ? "search_memory、query_evidence、answer_question、add_memory、forget_session、dispatch_task" : "search_memory、query_evidence、answer_question（只读）") : "（服务未开启）"}\n`);
+    const budget = answerBudgetLimits();
+    process.stdout.write(`answer_question 每日预算：owner ${budget.owner === null ? "不限" : `${budget.owner} 次`}、device 每台 ${budget.device} 次、grant 每好友 ${budget.grant} 次、非机主全局 ${budget.global} 次（本地午夜重置，NYRA_LIMIT_MCP_ANSWER_* 可调）\n`);
     process.stdout.write("端点：POST /mcp（网关 token 鉴权，见 docs/mcp.md）\n");
     return 0;
   }

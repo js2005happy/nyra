@@ -675,7 +675,7 @@ function gmailAfterDate(d: Date): string {
  */
 export async function pollGmailTriggers(
   transport: import("./connectors/gmail.ts").GmailTransport,
-  opts: { home: string; now?: Date; force?: boolean },
+  opts: { home: string; now?: Date; force?: boolean; signal?: AbortSignal | null },
 ): Promise<GmailPollResult> {
   const home = opts.home;
   const now = opts.now ?? new Date();
@@ -703,6 +703,7 @@ export async function pollGmailTriggers(
   }
   let dispatched = 0;
   for (const m of unseen) {
+    if (opts.signal?.aborted) break;
     const event: IncomingEvent = {
       source: "gmail",
       eventType: "gmail.new_mail",
@@ -722,7 +723,7 @@ export async function pollGmailTriggers(
     // 触发失败只记 stderr，不破坏轮询）。
     try {
       const { fireWorkflowEventTriggers } = await import("./workflowTriggers.ts");
-      await fireWorkflowEventTriggers(home, event);
+      await fireWorkflowEventTriggers(home, event, { signal: opts.signal ?? null });
     } catch (err: unknown) {
       process.stderr.write(`工作流事件触发失败：${err instanceof Error ? err.message : String(err)}\n`);
     }
@@ -752,7 +753,7 @@ export interface CalendarPollResult {
  * （守护进程每轮都跑，漏掉一轮就错过——文档里写明了这一条）。
  */
 export async function pollCalendarTriggers(
-  opts: { home: string; now?: number },
+  opts: { home: string; now?: number; signal?: AbortSignal | null },
 ): Promise<CalendarPollResult> {
   const home = opts.home;
   const now = opts.now ?? Date.now();
@@ -762,6 +763,7 @@ export async function pollCalendarTriggers(
   const events = loadCalendarEvents(home);
   let dispatched = 0;
   for (const trigger of calendarTriggers) {
+    if (opts.signal?.aborted) break;
     const leadMinutes = trigger.lead_minutes ?? 15;
     const windowEnd = now + leadMinutes * 60_000;
     for (const ev of events) {
@@ -795,7 +797,7 @@ export async function pollCalendarTriggers(
       // 与 Gmail 轮询同款：同名事件的工作流触发器也跑一遍。
       try {
         const { fireWorkflowEventTriggers } = await import("./workflowTriggers.ts");
-        await fireWorkflowEventTriggers(home, event);
+        await fireWorkflowEventTriggers(home, event, { signal: opts.signal ?? null });
       } catch (err: unknown) {
         process.stderr.write(`工作流事件触发失败：${err instanceof Error ? err.message : String(err)}\n`);
       }

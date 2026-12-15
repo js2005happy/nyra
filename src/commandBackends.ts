@@ -27,7 +27,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { buildChildEnv } from "./childEnv.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
-import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export class CommandBackendError extends Error {
   constructor(message: string) { super(message); this.name = "CommandBackendError"; }
@@ -350,6 +350,7 @@ export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): P
         SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
       }),
     });
+    registerTrackedProcessTree(child, "command-backend");
     // 第 54 批：累积封顶（同 shell 口径）；onStream 仍逐块上报原文。
     const stdoutCap = new CappedText(shellOutputCapChars());
     const stderrCap = new CappedText(shellOutputCapChars());

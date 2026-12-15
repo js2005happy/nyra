@@ -12,6 +12,7 @@
 // 本机 CLI 操作者即机主，resolvedBy 记 local（与 hitlCli 同款口径）。
 import { join } from "node:path";
 import { resolveHome } from "./config.ts";
+import { installProcessCancelSignal } from "./cancel.ts";
 import { RunStore } from "./runs.ts";
 import {
   getInterrupt,
@@ -144,6 +145,18 @@ function printRunSummary(run: WorkflowRun): void {
 }
 
 export async function handleInterrupt(argv: string[], home: string, opts?: { providerFactory?: () => Promise<ProviderLike> }): Promise<number> {
+  if (argv[0] !== "resume") return handleInterruptInner(argv, home, opts, null);
+  const cancel = installProcessCancelSignal();
+  try {
+    const code = await handleInterruptInner(argv, home, opts, cancel.signal);
+    const fired = cancel.firedSignal();
+    return fired ? (fired === "SIGINT" ? 130 : 143) : code;
+  } finally {
+    cancel.dispose();
+  }
+}
+
+async function handleInterruptInner(argv: string[], home: string, opts: { providerFactory?: () => Promise<ProviderLike> } | undefined, signal: AbortSignal | null): Promise<number> {
   const action = argv[0];
   const resolvedHome = home || resolveHome();
   if (!action || action === "--help" || action === "-h") {
@@ -248,6 +261,7 @@ export async function handleInterrupt(argv: string[], home: string, opts?: { pro
       const run = await resumeWorkflowFromInterrupt(resolvedHome, it.runId, {
         workdir: process.cwd(), mode: "normal", interactive: false,
         providerFactory: opts?.providerFactory,
+        signal,
       });
       printRunSummary(run);
       return run.status === "completed" || run.status === "awaiting_approval" || run.status === "awaiting_interrupt" ? 0 : 1;

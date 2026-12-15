@@ -92,6 +92,7 @@ import { ApprovalRequired, TOOL_SCHEMAS } from "./tools.ts";
 import { Vault, vaultUsage, VaultError } from "./vault.ts";
 import { listHookEntries, runHooks, HOOK_EVENTS } from "./hooks.ts";
 import { installTrackedProcessTreeSignalForwarding, killTrackedProcessTrees } from "./procTree.ts";
+import { installProcessCancelSignal } from "./cancel.ts";
 import { runStatusChecks, formatStatusReport } from "./status.ts";
 import { ConversationStore } from "./conversations.ts";
 import { rewindTo, rewindEdit, rewindFork, storeHistoryToAgentMessages } from "./rewind.ts";
@@ -802,6 +803,11 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       return 0;
     }
     if (action === "run" || action === "daemon") {
+      // 第 70 批：守护级信号（abort=关停）。pollers 闭包捕获同一
+      // signal 传给工作流触发器/线程 cron/Gmail/日历轮询；runDaemon
+      // 睡眠可中断。定时任务 agent.run 不接信号（既有边界）。
+      const daemonCancel = installProcessCancelSignal();
+      try {
       const intervalIdx = argv.indexOf("--interval");
       const interval = intervalIdx >= 0 ? parseFloat(argv[intervalIdx + 1] ?? "") : 60.0;
       const roundsIdx = argv.indexOf("--rounds");
@@ -837,7 +843,7 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
         if (gmailTriggers.length && st.enabled && st.configured) {
           pollers.push(async () => {
               const transport = createGmailTransport(home, loadConfig(home));
-              const r = await pollGmailTriggers(transport, { home });
+              const r = await pollGmailTriggers(transport, { home, signal: daemonCancel.signal });
               if (r.dispatched) process.stdout.write(`[事件触发] Gmail 新邮件 ${r.newMail} 封，触发 ${r.dispatched} 个任务\n`);
               else if (r.skipped && r.skipped !== "not-due" && r.skipped !== "no-enabled-gmail-trigger") {
                 process.stdout.write(`[事件触发] Gmail 轮询跳过：${r.skipped}\n`);
@@ -936,7 +942,7 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 成本上限继承定义，审批节点照常挂起）；失败只记 stderr，不破坏定时任务。
       pollers.push(async () => {
           const { runDueWorkflowTriggers } = await import("./workflowTriggers.ts");
-          const report = await runDueWorkflowTriggers(home, { workdir });
+          const report = await runDueWorkflowTriggers(home, { workdir, signal: daemonCancel.signal });
           if (report.held) {
             process.stdout.write(`[触发器] 配额 hold 中，挂起至 ${report.held.holdUntil ?? "未知"}，本轮不跑。\n`);
           }
@@ -952,7 +958,7 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 直接跳过；失败只记 stderr，不破坏定时任务。
       pollers.push(async () => {
           const { fireDueThreadCrons } = await import("./threads.ts");
-          const report = await fireDueThreadCrons(home, { workdir });
+          const report = await fireDueThreadCrons(home, { workdir, signal: daemonCancel.signal });
           if (report.held) {
             process.stdout.write(`[线程 cron] 配额 hold 中，挂起至 ${report.held.holdUntil ?? "未知"}，本轮不跑。\n`);
           }
@@ -1017,7 +1023,7 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
           const calendarTriggers = loadTriggers2(triggersPath2(home)).triggers
             .filter((t) => t.enabled !== false && t.source === "calendar");
           if (!calendarTriggers.length) return;
-          const r = await pollCalendarTriggers({ home });
+          const r = await pollCalendarTriggers({ home, signal: daemonCancel.signal });
           if (r.dispatched) process.stdout.write(`[会前提醒] 触发 ${r.dispatched} 个任务\n`);
           else if (r.skipped && r.skipped !== "no-enabled-calendar-trigger") {
             process.stdout.write(`[会前提醒] 轮询跳过：${r.skipped}\n`);
@@ -1042,9 +1048,13 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       } catch { /* notifier 建不起来就不推，不破坏定时任务 */ }
       // 第 44 批：回调 async await 推送——此前 void 丢弃，进程收尾时
       // 推送可能还没发完就被掐掉，且失败无从感知（审计在 notifier 内记）。
-      const done = await runDaemon(factory, { interval, path: undefined, stopAfter: action === "run" ? 1 : rounds, pollers, onTaskResult: taskNotifier ? async (r) => { await taskNotifier!.notifyTaskResult(r); } : undefined });
+      const done = await runDaemon(factory, { interval, path: undefined, stopAfter: action === "run" ? 1 : rounds, pollers, signal: daemonCancel.signal, onTaskResult: taskNotifier ? async (r) => { await taskNotifier!.notifyTaskResult(r); } : undefined });
       void done;
-      return 0;
+      const firedDaemon = daemonCancel.firedSignal();
+      return firedDaemon ? (firedDaemon === "SIGINT" ? 130 : 143) : 0;
+      } finally {
+        daemonCancel.dispose();
+      }
     }
     process.stderr.write(`错误：未知子命令 schedule ${action}\n`);
     return 2;
@@ -1161,9 +1171,15 @@ async function handleEvents(argv: string[], workdir: string): Promise<number> {
         return 1;
       }
       const transport = createGmailTransport(home, cfg);
-      const r = await pollGmailTriggers(transport, { home, force: true });
-      process.stdout.write(`检查 ${r.checked} 封，新邮件 ${r.newMail} 封，触发 ${r.dispatched} 个任务${r.skipped ? `（跳过：${r.skipped}）` : ""}\n`);
-      return 0;
+      const cancel = installProcessCancelSignal();
+      try {
+        const r = await pollGmailTriggers(transport, { home, force: true, signal: cancel.signal });
+        process.stdout.write(`检查 ${r.checked} 封，新邮件 ${r.newMail} 封，触发 ${r.dispatched} 个任务${r.skipped ? `（跳过：${r.skipped}）` : ""}\n`);
+        const fired = cancel.firedSignal();
+        return fired ? (fired === "SIGINT" ? 130 : 143) : 0;
+      } finally {
+        cancel.dispose();
+      }
     }
     process.stderr.write(`错误：未知子命令 events ${action}\n`);
     return 2;
@@ -6165,6 +6181,8 @@ async function handleAgentRun(args: CliArgs, home: string): Promise<number> {
     const { validateOpts } = await import("./agentDeclCli.ts");
     const decl = loadStoredAgentDecl(home, name.trim(), validateOpts(home));
     if (decl.workflow) {
+      const cancel = installProcessCancelSignal();
+      try {
       const { runWorkflowByName, runWorkflowDefinition } = await import("./workflow.ts");
       const config = loadConfig(home);
       const primaryCfg = resolveProvider({ home, config });
@@ -6179,6 +6197,7 @@ async function handleAgentRun(args: CliArgs, home: string): Promise<number> {
             return factory("agent-decl", decl.model!);
           },
         } : {}),
+        signal: cancel.signal,
       };
       const overrides: Record<string, unknown> = task.trim() ? { task: task.trim() } : {};
       const run = "ref" in decl.workflow
@@ -6191,7 +6210,12 @@ async function handleAgentRun(args: CliArgs, home: string): Promise<number> {
         process.stdout.write(`声明 ${decl.name} 的工作流运行 ${run.id}：${run.status}（${run.nodes.length} 个节点，已花 ${spent}）\n`);
         if (run.status === "failed" && run.error) process.stdout.write(`失败原因：${run.error}\n`);
       }
-      return run.status === "completed" || run.status === "awaiting_approval" || run.status === "awaiting_interrupt" ? 0 : 1;
+      const fired = cancel.firedSignal();
+      return fired ? (fired === "SIGINT" ? 130 : 143)
+        : run.status === "completed" || run.status === "awaiting_approval" || run.status === "awaiting_interrupt" ? 0 : 1;
+      } finally {
+        cancel.dispose();
+      }
     }
     if (!task.trim()) {
       process.stderr.write(`错误：声明 ${decl.name} 没有配 workflow，run 须给任务：nyra agent run ${decl.name} "<任务>"\n`);
@@ -7787,7 +7811,7 @@ export async function main(argv: string[]): Promise<number> {
       return handleOptimizeLoop(subArgs, home, resolve(args.workdir));
     }
     const { handleOptimize } = await import("./optimizer.ts");
-    return handleOptimize(subArgs, home, resolve(args.workdir));
+    return await handleOptimize(subArgs, home, resolve(args.workdir));
   }
   if (args.subcommand === "eval") {
     // evalCli 只引 eval/* 的纯函数与账本；动态 import，与 optimize loop 同款。

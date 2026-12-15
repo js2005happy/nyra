@@ -23,7 +23,7 @@ import { buildChildEnv } from "./childEnv.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 import { existsSync } from "node:fs";
 import { canonicalizePath } from "./pathGuard.ts";
-import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 /** 协议版本：客户端与服务端各带一份，不匹配就拒绝（避免半升级错配）。 */
 export const EXEC_PROTOCOL_VERSION = 1;
@@ -318,6 +318,7 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       windowsHide: true,
       ...treeSpawnOptions(),
     });
+    registerTrackedProcessTree(child, "exec-daemon");
 
     let timedOut = false;
     let finished = false;

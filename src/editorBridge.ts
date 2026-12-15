@@ -46,6 +46,7 @@ import {
 } from "./pathGuard.ts";
 import { matchPathGlob } from "./permissionRules.ts";
 import { relative, sep as pathSep } from "node:path";
+import { registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 /** 协议版本：host 的 hello 必须报这个版本，不对直接拒绝。 */
 export const EDITOR_PROTOCOL_VERSION = 1;
@@ -471,7 +472,8 @@ export function defaultRunTask(
       // 可执行文件；prompt 两处调用方都带固定中文前缀，不会被 CLI 当
       // 选项解析；env 整份继承是本职（子进程就是一次完整 Nyra 运行，
       // 要读同一份配置与凭据），与 MCP/LSP 等外部进程口径不同。
-      child = spawn(cmd, [...args, prompt], { cwd: opts.workdir, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      child = spawn(cmd, [...args, prompt], { cwd: opts.workdir, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...treeSpawnOptions() });
+      registerTrackedProcessTree(child, "editor-ask");
     } catch (err) {
       rejectPromise(err instanceof Error ? err : new Error(String(err)));
       return;
