@@ -1,6 +1,7 @@
 // src/skills.ts — Markdown 技能加载/匹配/保存，与 Python 版 nyra/skills.py 同语义。
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
 import { join, posix } from "node:path";
 import { readCached } from "./readCache.ts";
 import { buildChildEnv } from "./childEnv.ts";
@@ -191,6 +192,9 @@ export function loadSkills(dirs: string[], opts: { disabled?: readonly string[] 
       continue;
     }
     for (const path of files) {
+      // 第 48 批：技能目录里的软链不跟随（内容会进模型上下文，
+      // 与 knowledge addDir 同口径跳过）。
+      try { if (lstatSync(path).isSymbolicLink()) continue; } catch { continue; }
       let skill: Skill;
       try {
         // 第 38 批：每个 Agent 构造都 loadSkills，解析结果按文件签名缓存；
@@ -484,6 +488,11 @@ export function readSkillBody(skills: Skill[], name: string): string | null {
   return skill ? renderSkill(skill) : null;
 }
 
+/** 技能名合法性（第 48 批收口）：拼路径前一律先验，../ 与保留名拒绝。 */
+export function isValidSkillName(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name) && !hasReservedSegment(name);
+}
+
 export function saveSkillFile(
   skillsDir: string,
   name: string,
@@ -502,6 +511,7 @@ export function saveSkillFile(
   }
   mkdirSync(skillsDir, { recursive: true });
   const path = join(skillsDir, `${name}.md`);
+  assertNotSymlink(path, path);
   let content =
     "---\n" +
     `name: ${name}\n` +

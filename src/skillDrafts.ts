@@ -19,7 +19,7 @@ import {
   openSync, writeSync, fsyncSync, closeSync, rmSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
-import { parseSkillText, saveSkillFile, loadSkills, canonicalSkillDirs, findAtomicCover, type Skill, type SkillLayer } from "./skills.ts";
+import { parseSkillText, saveSkillFile, loadSkills, canonicalSkillDirs, findAtomicCover, isValidSkillName, type Skill, type SkillLayer } from "./skills.ts";
 import { loadSkillUsage } from "./skillUsage.ts";
 import { type RunStore } from "./runs.ts";
 
@@ -647,6 +647,12 @@ export function sweepStaleSkills(
     try {
       skillName = parseSkillText(readFileSync(from, "utf-8"), from).name;
     } catch {
+      kept++;
+      continue;
+    }
+    // 第 48 批：frontmatter name 未验即拼 rename 目标，../../x 可把
+    // 文件移出归档目录并覆盖目标；非法名保留不归档。
+    if (!isValidSkillName(skillName)) {
       kept++;
       continue;
     }

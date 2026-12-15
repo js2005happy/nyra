@@ -24,6 +24,8 @@ import {
   type MarketSource,
 } from "./marketplace.ts";
 import { PLUGIN_NAME_RE } from "./plugins.ts";
+import { isValidSkillName } from "./skills.ts";
+import { assertNotSymlink } from "./pathGuard.ts";
 import { GroupStore } from "./groups.ts";
 import type { RunStore } from "./runs.ts";
 import type { ReviewerLike } from "./reviewer.ts";
@@ -311,6 +313,8 @@ function parsePackBot(raw: unknown, idx: number): TeamPackBot {
   const role = reqString(o, "role", where);
   const instructions = reqString(o, "instructions", where);
   const skills = strList(o, "skills", where, true)!;
+  // 第 48 批：技能名此前未验即拼路径复制，../MEMORY 可穿越读写 .md。
+  if (skills.some((sk) => !isValidSkillName(sk))) bad(`${where} 的 skills 含无效技能名（只允许字母、数字、- 和 _）`);
   const tools = strList(o, "tools", where, false);
   if (tools && tools.some((t) => !/^[a-z][a-z0-9_]*$/.test(t))) bad(`${where} 的 tools 须是 Nyra 工具名（小写字母开头，只含小写字母、数字、下划线）`);
   const permissions = strList(o, "permissions", where, false);
@@ -545,6 +549,7 @@ export async function installTeamPack(
         if (!existsSync(src)) {
           throw new TeamPackError(`机器人 ${bot.name} 引用的技能 ${skill} 还没装在本地（~/.nyra/skills/${skill}.md 不存在）`);
         }
+        assertNotSymlink(src, src);
         copyFileSync(src, join(dir, "skills", `${skill}.md`));
       }
       const entry: MarketEntryMeta = {

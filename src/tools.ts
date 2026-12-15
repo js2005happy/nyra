@@ -5,10 +5,14 @@
 import { createHash } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
+  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   statSync, writeFileSync, renameSync, unlinkSync, chmodSync,
 } from "node:fs";
-import { basename, join, resolve, relative, dirname, sep, posix } from "node:path";
+import {
+  canonicalizePath, hasReservedSegment, isProtectedRelPath,
+  isWithinCanonical, normalizeRelForMatch,
+} from "./pathGuard.ts";
+import { join, resolve, relative, dirname, sep, posix } from "node:path";
 import { appendMemory, searchMemoryEntries, formatMemorySearchResults, previewMemoryDelete, deleteMemoryEntries, listMemoryEntries, memoryOwnerForPath, MemoryDeleteError } from "./memory.ts";
 import { fileSignature } from "./readCache.ts";
 import { askApproval } from "./approvalUi.ts";
@@ -888,17 +892,10 @@ export function resolveBackendPath(ctx: ToolContext, path: string): string {
 //
 // 确实需要 agent 自己维护规则文件时用该环境变量显式放开；不做静默放行，
 // 也不把拒绝伪装成"文件不存在"。
-const PROTECTED_WRITE_DIRS: readonly string[] = [".git", ".nyra", "commands", "skills"];
-const PROTECTED_WRITE_FILES: readonly string[] = ["AGENTS.md", "CLAUDE.md", "nyra.json", ".nyra.json"];
-
 export function isProtectedWritePath(relPath: string): boolean {
-  const rel = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
-  if (!rel || rel === "." || rel.startsWith("../")) return false;
-  const segments = rel.split("/").filter(Boolean);
-  const head = segments[0]?.toLowerCase() ?? "";
-  if (PROTECTED_WRITE_DIRS.includes(head)) return true;
-  const base = segments[segments.length - 1]?.toLowerCase() ?? "";
-  return segments.length === 1 && PROTECTED_WRITE_FILES.some((f) => f.toLowerCase() === base);
+  // 第 48 批：名单与规范化匹配收口 pathGuard（AGENTS.md. /
+  // AGENTS.md::$DATA / .git./config 在 Windows 上打开同一文件）。
+  return isProtectedRelPath(relPath);
 }
 
 /**
@@ -930,6 +927,11 @@ export function workspaceWritePath(ctx: ToolContext, path: string): string {
   if (typeof path !== "string" || !path || path.includes("\x00")) {
     throw new ToolError("写入文件路径无效");
   }
+  // 第 48 批：Windows 保留设备名（NUL/CON/COM1…）所有平台统一拒绝——
+  // 写 NUL 静默丢弃、读 CON 可能挂起，同一路径不许跨机器行为分叉。
+  if (hasReservedSegment(path)) {
+    throw new ToolError(`拒绝写入保留设备名路径：${path}`);
+  }
   if (ctx.backend) {
     // 后端路径按 POSIX 归一化比较；Windows 工作目录（C:/...）同样是绝对
     // 路径，不能用 startsWith("/") 判定——否则 Windows 上任何带后端的
@@ -951,14 +953,15 @@ export function workspaceWritePath(ctx: ToolContext, path: string): string {
   // 文件根本写不出来（CI #494：macOS 12 败，第一轮修补漏了这层）。
   const canonRoot = canonicalizePath(root);
   const canonTarget = canonicalizePath(target);
-  if (canonTarget === canonRoot || !(canonTarget === canonRoot || canonTarget.startsWith(canonRoot + sep))) {
+  if (canonTarget === canonRoot || !isWithinCanonical(root, target)) {
     // --add-dir：显式加进来的额外可写根同样允许；其余工作目录外的路径一律拒绝。
     const extra = ctx.extraWriteDirs ?? [];
-    const under = extra.find((dir) => {
-      const r = canonicalizePath(dir);
-      return canonTarget === r || canonTarget.startsWith(r + sep);
-    });
+    const under = extra.find((dir) => isWithinCanonical(dir, target) && canonicalizePath(dir) !== canonTarget);
     if (!under) throw new ToolError("禁止写入工作目录之外的路径（如需写入其他目录，用 --add-dir 显式放开）");
+    // 第 48 批：extra 根命中此前直接返回、跳过受保护检查——extra 是同级
+    // 仓库时能写其 AGENTS.md/.git/config。相对 extra 根同样过守卫。
+    assertWritableProtected(relative(resolve(under), target));
+    assertWritableProtected(relative(canonicalizePath(under), canonTarget));
     return target;
   }
   assertWritableProtected(relative(root, target));
@@ -967,27 +970,24 @@ export function workspaceWritePath(ctx: ToolContext, path: string): string {
   return target;
 }
 
-/** 路径规范化到真实路径：存在时 realpath；不存在时 realpath 最近已存在的祖先再拼回剩余部分。
- * 只用于越界比较，不用于改写返回给调用方的路径：只做字符串比较（resolve）会在软链上
- * 误判（macOS 的 /var 是到 /private/var 的软链，workdir 与文件路径可能一个走软链、
- * 一个走真实路径，目录内文件会被误判成越界，CI #491）；但返回值一旦改写成真实路径，
- * 下游按字符串比较路径的部件（CheckpointStore、事件记录、resume recorder）就认不出
- * 同一文件（CI #494）。realpathSync 在不存在的路径上抛错，所以不存在时往上找已存在
- * 的祖先——读侧“文件不存在”仍由调用方按 existsSync 判断，不能在这里抛错。 */
-function canonicalizePath(p: string): string {
-  const abs = resolve(p);
-  let cur = abs;
-  const suffix: string[] = [];
-  for (;;) {
-    try {
-      return suffix.length ? join(realpathSync(cur), ...suffix) : realpathSync(cur);
-    } catch {
-      const parent = dirname(cur);
-      if (parent === cur) return abs;
-      suffix.unshift(basename(cur));
-      cur = parent;
-    }
+/** 落盘前紧邻复验（第 48 批）：校验与落盘之间隔着人工审批等待，
+ * 目标或父目录可能被换成指向区外的软链。写前再验一次 containment
+ * 与受保护名单，换链即拒绝。 */
+export function revalidateWriteTarget(ctx: ToolContext, target: string): void {
+  if (ctx.backend) return;
+  const root = resolve(ctx.workdir);
+  const canonTarget = canonicalizePath(target);
+  if (isWithinCanonical(root, target) && canonicalizePath(root) !== canonTarget) {
+    assertWritableProtected(relative(root, target));
+    assertWritableProtected(relative(canonicalizePath(root), canonTarget));
+    return;
   }
+  const under = (ctx.extraWriteDirs ?? []).find(
+    (dir) => isWithinCanonical(dir, target) && canonicalizePath(dir) !== canonTarget,
+  );
+  if (!under) throw new ToolError("禁止写入工作目录之外的路径（落盘前复验未通过，目标可能已被换成软链）");
+  assertWritableProtected(relative(resolve(under), target));
+  assertWritableProtected(relative(canonicalizePath(under), canonTarget));
 }
 
 // 只读工具的工作目录限制（审查报告第 6 项）：与 workspaceWritePath 同款，
@@ -1035,22 +1035,64 @@ export function isDenyReadPath(ctx: ToolContext, absPath: string): string | null
   // 只比词法名字时，经软链读 .env 仍返回内容（第四份审计 P0）；
   // 只比真实路径时，一个名为 .env 的软链本身会被放过。
   const root = resolve(ctx.workdir);
-  const rel = (absPath.startsWith(root + sep) ? absPath.slice(root.length + 1) : absPath).replace(/\\/g, "/");
-  const canonRel = relative(canonicalizePath(root), canonicalizePath(absPath)).replace(/\\/g, "/");
+  // 第 48 批：匹配前规范化（小写、剥尾点/空格、剥 ADS 后缀）——
+  // .ENV / .env. / .env::$DATA 在大小写不敏感 FS 与 Windows 上
+  // 打开同一文件，此前大小写敏感 glob 全部绕过。glob 同样规范化。
+  const rel = normalizeRelForMatch(
+    absPath.startsWith(root + sep) ? absPath.slice(root.length + 1) : absPath,
+  );
+  const canonRel = normalizeRelForMatch(relative(canonicalizePath(root), canonicalizePath(absPath)));
   for (const glob of globs) {
+    const g = normalizeRelForMatch(glob);
     if (
-      matchPathGlob(glob, rel) || matchPathGlob(glob, rel.split("/").pop() ?? rel) ||
-      matchPathGlob(glob, canonRel) || matchPathGlob(glob, canonRel.split("/").pop() ?? canonRel)
+      matchPathGlob(g, rel) || matchPathGlob(g, rel.split("/").pop() ?? rel) ||
+      matchPathGlob(g, canonRel) || matchPathGlob(g, canonRel.split("/").pop() ?? canonRel)
     ) return glob;
   }
   return null;
 }
+/** 后端读路径（第 48 批）：此前读侧 resolveBackendPath 对绝对路径原样
+ * 返回、无 containment、无禁读——read_file("/etc/passwd") 直达后端；
+ * 写侧一直有 POSIX containment，读侧与写侧同款补齐。 */
+export function backendReadPath(ctx: ToolContext, path: string): string {
+  const base = posix.normalize(ctx.workdir.replace(/\\/g, "/")).replace(/\/$/, "");
+  const target = resolveBackendPath(ctx, path);
+  if (!(target === base || target.startsWith(base + "/"))) {
+    throw new ToolError(`只读工具只能访问工作目录内的路径：${path}`);
+  }
+  const denied = isDenyReadPath(ctx, target);
+  if (denied) {
+    throw new ToolError(
+      `拒绝读取敏感路径：${path}（命中 deny_read_globs 规则 ${denied}）\n` +
+        "这类文件通常含凭据/密钥，读进上下文等于发给了模型。\n" +
+        "确需读取请先由人类确认，并从 config.json 的 deny_read_globs 里移除该条。",
+    );
+  }
+  return target;
+}
+
 export function workspaceReadPath(ctx: ToolContext, path: string): string {
   if (typeof path !== "string" || !path || path.includes("\x00")) {
     throw new ToolError("读取文件路径无效");
   }
-  if (ctx.backend) return resolveBackendPath(ctx, path);
-  if (process.env.NYRA_ALLOW_READ_OUTSIDE_WORKDIR === "1") return resolvePath(ctx, path);
+  if (hasReservedSegment(path)) {
+    throw new ToolError(`拒绝读取保留设备名路径：${path}`);
+  }
+  if (ctx.backend) return backendReadPath(ctx, path);
+  if (process.env.NYRA_ALLOW_READ_OUTSIDE_WORKDIR === "1") {
+    // 第 48 批：「允许读区外」不等于「允许读敏感文件」——此前该开关
+    // 在禁读检查之前返回，.env/私钥一并放行，与 LSP 补查口径不一致。
+    const target = resolvePath(ctx, path);
+    const denied = isDenyReadPath(ctx, target);
+    if (denied) {
+      throw new ToolError(
+        `拒绝读取敏感路径：${path}（命中 deny_read_globs 规则 ${denied}）\n` +
+          "这类文件通常含凭据/密钥，读进上下文等于发给了模型。\n" +
+          "确需读取请先由人类确认，并从 config.json 的 deny_read_globs 里移除该条。",
+      );
+    }
+    return target;
+  }
   const root = resolve(ctx.workdir);
   // 绝对路径按绝对算（resolvePath 同款），相对路径拼到工作目录下；再验是否在目录内。
   // 越界比较时两边都过 realpath 规范化，否则软链两侧的同一目录会被误判成越界
@@ -1058,9 +1100,7 @@ export function workspaceReadPath(ctx: ToolContext, path: string): string {
   const target = path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path)
     ? resolve(path)
     : resolve(join(root, path));
-  const canonRoot = canonicalizePath(root);
-  const canonTarget = canonicalizePath(target);
-  if (!(canonTarget === canonRoot || canonTarget.startsWith(canonRoot + sep))) {
+  if (!isWithinCanonical(root, target)) {
     throw new ToolError(`只读工具只能访问工作目录内的路径：${path}（如需读取工作目录外的内容，请设 NYRA_ALLOW_READ_OUTSIDE_WORKDIR=1）`);
   }
     // 读侧禁读清单：命中即拒，不把敏感内容送进模型上下文。
@@ -1996,6 +2036,7 @@ function shadowFallbackSuffix(notice: ShadowSnapshotNotice | null): string {
 }
 
 function writeLocalText(ctx: ToolContext, target: string, content: string): void {
+  revalidateWriteTarget(ctx, target);
   if (ctx.checkpoint && !ctx.backend) {
     try {
       ctx.checkpoint.writeText(target, content);
@@ -2023,7 +2064,7 @@ export function changePreview(ctx: ToolContext, target: string, newContent: stri
 }
 
 async function toolReadFile(ctx: ToolContext, path: string): Promise<string> {
-  if (ctx.backend?.readFile) return truncate(ctx.backend.readFile(resolveBackendPath(ctx, path)));
+  if (ctx.backend?.readFile) return truncate(ctx.backend.readFile(backendReadPath(ctx, path)));
   const target = workspaceReadPath(ctx, path);
   if (!existsSync(target) || !statSync(target).isFile()) return `错误：文件不存在：${path}`;
   return truncate(readFileSync(target, "utf-8"));
@@ -2205,18 +2246,21 @@ async function toolApplyPatch(ctx: ToolContext, path: string, patch: string): Pr
 }
 
 async function toolListDir(ctx: ToolContext, path = "."): Promise<string> {
-  if (ctx.backend?.listDir) return ctx.backend.listDir(resolveBackendPath(ctx, path));
+  if (ctx.backend?.listDir) return ctx.backend.listDir(backendReadPath(ctx, path));
   const target = workspaceReadPath(ctx, path);
   if (!existsSync(target) || !statSync(target).isDirectory()) return `错误：目录不存在：${path}`;
+  const statOrNull = (p: string) => { try { return statSync(p); } catch { return null; } };
   const entries = readdirSync(target).sort((a, b) => {
-    const aDir = statSync(join(target, a)).isDirectory();
-    const bDir = statSync(join(target, b)).isDirectory();
+    const aDir = statOrNull(join(target, a))?.isDirectory() ?? false;
+    const bDir = statOrNull(join(target, b))?.isDirectory() ?? false;
     if (aDir !== bDir) return aDir ? -1 : 1;
     return a.localeCompare(b);
   });
   const lines = entries.map((e) => {
     const full = join(target, e);
-    return statSync(full).isDirectory() ? `${e}/` : `${e} (${statSync(full).size} 字节)`;
+    const st = statOrNull(full);
+    if (!st) return `${e}（断链）`;
+    return st.isDirectory() ? `${e}/` : `${e} (${st.size} 字节)`;
   });
   return lines.join("\n") || "（空目录）";
 }
@@ -3515,7 +3559,10 @@ async function toolDescribeImage(ctx: ToolContext, path: string, prompt: string 
   const cfg = ctx.visionConfig ?? DEFAULT_VISION_CONFIG;
   let input: VisionImageInput;
   try {
-    input = loadImageFile(path, ctx.workdir, cfg);
+    // 第 48 批：此前 resolve(workdir, path) 直通，绝对路径/../软链
+    // 可读任意图片送视觉模型；与 read_file 同口径过工作区限制+禁读。
+    const target = ctx.backend ? backendReadPath(ctx, path) : workspaceReadPath(ctx, path);
+    input = loadImageFile(target, ctx.workdir, cfg);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
@@ -4481,7 +4528,7 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
     // 第 47 批：后端 grep 同样过禁读清单——按 glob 末段派生
     // --exclude（文件）/ --exclude-dir（目录，如 secrets/**、.aws/**），
     // 敏感文件内容不进结果；根路径本身命中清单直接拒绝。
-    const backendRoot = resolveBackendPath(ctx, path);
+    const backendRoot = backendReadPath(ctx, path);
     const rootDenied = isDenyReadPath(ctx, backendRoot);
     if (rootDenied) {
       throw new ToolError(
@@ -4499,7 +4546,7 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
       else denyExcludes.push(`--exclude=${shellQuote(last)}`);
     }
     const excludes = [...[...SKIP_DIRS, ".*"].sort().map((d) => `--exclude-dir=${d}`), ...denyExcludes].join(" ");
-    const command = `grep ${flags.join(" ")} ${excludes} -- ${shellQuote(pattern)} ${shellQuote(resolveBackendPath(ctx, path))}`;
+    const command = `grep ${flags.join(" ")} ${excludes} -- ${shellQuote(pattern)} ${shellQuote(backendRoot)}`;
     const out = ctx.backend.runCommand(command, resolveBackendPath(ctx, "."), 30);
     if (out.includes("No such file or directory")) return `错误：路径不存在：${path}`;
     const lines = out.split("\n").filter((l) => l.trim());
@@ -4529,15 +4576,27 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir).sort()) {
       const full = join(dir, entry);
-      const st = statSync(full);
+      // 第 48 批：lstat 不跟随软链——此前 statSync 跟随，区内
+      // link -> 区外目录会被递归读出（仅禁读名单挡得住），软链环
+      // 无限递归、断链抛错拖垮整次搜索。软链目录不递归；软链文件
+      // 规范化后仍在工作区内才读。
+      let st;
+      try { st = lstatSync(full); } catch { continue; }
+      if (st.isSymbolicLink()) {
+        if (!isWithinCanonical(ctx.workdir, full)) continue;
+        try {
+          if (statSync(full).isFile()) files.push(full);
+        } catch { /* 断链跳过 */ }
+        continue;
+      }
       if (st.isDirectory()) {
         if (SKIP_DIRS.has(entry) || entry.startsWith(".")) continue;
         // 第 47 批：禁读目录（secrets/ 等）整棵剪掉，不遍历。
         if (isDenyReadPath(ctx, full)) continue;
         walk(full);
-      } else {
+      } else if (st.isFile()) {
         files.push(full);
-    }
+      }
     }
   };
   if (statSync(root).isFile()) files.push(root);
@@ -4579,7 +4638,7 @@ function shellQuote(s: string): string {
 
 async function toolGitStatus(ctx: ToolContext, path = "."): Promise<string> {
   if (ctx.backend?.runCommand) {
-    const target = resolveBackendPath(ctx, path);
+    const target = backendReadPath(ctx, path);
     const out = ctx.backend.runCommand(`git -C ${shellQuote(target)} status --short --branch`, resolveBackendPath(ctx, "."), 15);
     if (out.includes("fatal: not a git repository") || out.includes("不是一个 git 仓库")) {
       return "错误：该目录不是 git 仓库（或 git 报错）";
@@ -4703,6 +4762,9 @@ function lspNotConfigured(absPath: string): string {
  * 此前 resolvePath 直通，工作目录外与 .env 都能让语言服务器打开。
  */
 function lspReadPath(ctx: ToolContext, path: string): string {
+  // 第 48 批：后端分支的路径是远端路径，拿来 openDocument 等于读
+  // 本地同名文件送语言服务器；后端模式下 LSP 直接拒绝。
+  if (ctx.backend) throw new ToolError("后端模式下 LSP 不可用（路径不在本机）");
   const abs = workspaceReadPath(ctx, path);
   const denied = isDenyReadPath(ctx, abs);
   if (denied) {
@@ -5220,7 +5282,7 @@ export const TOOL_RETRY_DELAYS_MS = [200, 500] as const;
 function readRawForVerify(ctx: ToolContext, path: string): string | null {
   try {
     if (ctx.backend?.readFile) {
-      const content = ctx.backend.readFile(resolveBackendPath(ctx, path));
+      const content = ctx.backend.readFile(backendReadPath(ctx, path));
       return content.startsWith("错误：") ? null : content;
     }
     const target = workspaceReadPath(ctx, path);
@@ -5289,6 +5351,8 @@ export async function verifyWriteApplied(
       }
     }
     if (name === "save_skill") {
+      // 第 48 批：name 未净化拼路径形成布尔预言机；与 saveSkillFile 同口径先验名。
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(args.name))) return null;
       const target = join(ctx.skillsDir, `${String(args.name)}.md`);
       try {
         if (!existsSync(target) || !statSync(target).isFile()) return false;

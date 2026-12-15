@@ -246,15 +246,9 @@ export function listTasks(store?: RunStore): RunState[] {
 export function showTask(runId: string, store?: RunStore, eventLimit = 20): [RunState, Record<string, unknown>[]] {
   const s = store ?? taskStore();
   const state = s.markStale(runId);
-  const events: Record<string, unknown>[] = [];
-  const path = join(s.baseDir, runId, "events.jsonl");
-  if (existsSync(path) && !lstatSync(path).isSymbolicLink()) {
-    const lines = readFileSync(path, "utf-8").split("\n");
-    for (const line of lines.slice(-eventLimit)) {
-      if (!line.trim()) continue;
-      try { events.push(JSON.parse(line) as Record<string, unknown>); } catch { continue; }
-    }
-  }
+  // 第 48 批：走 RunStore.readEvents（runId 校验+软链拒绝），
+  // 不再自拼 baseDir/runId/events.jsonl。
+  const events = s.readEvents(runId).slice(-eventLimit);
   return [state, events];
 }
 

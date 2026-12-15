@@ -18,12 +18,13 @@
 // - 失败重试：failed 的任务可重回 queued（重试次数 +1，封顶 3 次），
 //   超了就留在 failed，不无限重试。
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { rendezvousEpoch, routeKey } from "./rendezvous.ts";
 import { withFileLock } from "./fileLock.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export const WORK_QUEUE_FILE = "work-queue.json";
 export const WORK_QUEUE_DEFAULT_LEASE_MS = 60_000;
@@ -93,13 +94,7 @@ export function saveWorkQueue(home: string, store: WorkQueueStore): void {
   const path = workQueuePath(home);
   mkdirSync(dirname(path), { recursive: true });
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new WorkQueueError("任务队列账本不能是符号链接");
-  const tmp = join(dirname(path), `.work-queue-${process.pid}-${Date.now()}`);
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
-  } finally { closeSync(fd); }
-  renameSync(tmp, path);
-  try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
+  atomicWriteFileSync(path, JSON.stringify(store, null, 2), { durability: "coalesced" }); // 第 48 批 wx+随机 tmp
 }
 
 /**

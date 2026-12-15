@@ -52,6 +52,7 @@ import { RunStore } from "./runs.ts";
 import { addTask, appendInbox } from "./tasks.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { assertNotSymlink } from "./pathGuard.ts";
 
 export class WatchError extends Error {
   constructor(message: string) {
@@ -731,6 +732,10 @@ export async function runPendingAction(
   const cwd = opts?.cwd ?? process.cwd();
   const dest = resolveDownloadDest(cwd, pending.action.arg);
   mkdirSync(dirname(dest), { recursive: true });
+  // 第 48 批：末段软链指向区外既有文件时父目录检查查不到，写前拒。
+  try { assertNotSymlink(dest, dest); } catch {
+    throw new WatchError(`download 目的地是符号链接，拒绝写入：${pending.action.arg}`);
+  }
   if (content.text !== null) {
     writeFileSync(dest, content.text, { encoding: "utf-8" });
   } else {

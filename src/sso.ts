@@ -22,6 +22,7 @@ import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { assertNotSymlink } from "./pathGuard.ts";
 import {
   AccountError,
   AccountSessionStore,
@@ -248,6 +249,7 @@ export function appendSsoAudit(home: string, entry: Record<string, unknown>): bo
     const path = join(resolveNyraHome(home), SSO_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const line = JSON.stringify({ ts: nowIso(), ...entry });
+    assertNotSymlink(path, path);
     appendFileSync(path, line + "\n", { encoding: "utf-8", mode: 0o600 });
     scheduleCoalescedFsync(path);
     return true;

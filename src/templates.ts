@@ -28,6 +28,7 @@ import {
   mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
 import { EvidenceStore } from "./evidence.ts";
@@ -382,7 +383,10 @@ export function getTemplateEntry(home: string, id: string): TemplateLedgerEntry 
 export function loadTemplateDefinition(home: string, id: string): { def: TemplateDefinition; text: string; entry: TemplateLedgerEntry } {
   const entry = getTemplateEntry(home, id);
   if (!entry) throw new TemplateError(`没有这个模板：${id}（先 nyra template list 看看）`);
+  // 第 48 批：账本 entry.file 只认 basename，../ 不拼。
+  if (basename(entry.file) !== entry.file || entry.file.includes("..")) throw new TemplateError(`模板账本 file 无效：${entry.file}`);
   const path = join(templatesDir(home), entry.file);
+  assertNotSymlink(path, entry.file);
   if (!existsSync(path)) throw new TemplateError(`模板定义文件丢了：${entry.file}`);
   const text = readFileSync(path, "utf-8");
   const def = validateTemplateDefinition(parseTemplateText(text, entry.file));
@@ -391,7 +395,7 @@ export function loadTemplateDefinition(home: string, id: string): { def: Templat
 
 function writeFile0600(path: string, text: string): void {
   const tmp = `${path}.tmp-${randomBytes(4).toString("hex")}`;
-  const fd = openSync(tmp, "w", 0o600);
+  const fd = openSync(tmp, "wx", 0o600); // 第 48 批
   try {
     writeSync(fd, text, null, "utf-8");
     fsyncSync(fd);
@@ -487,7 +491,11 @@ function materializeTrialFiles(home: string, def: TemplateDefinition, workdir: s
     const dest = join(workdir, f.path);
     if (existsSync(dest)) continue;
     mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, f.content, { encoding: "utf-8", mode: 0o600 });
+    // 第 48 批：悬空软链 existsSync 为假、写入跟随在区外建文件；
+    // 父目录软链同理。写前 lstat + 规范化 containment。
+    try { assertNotSymlink(dest, dest); } catch { continue; }
+    if (!isWithinCanonical(workdir, dest)) continue;
+    writeFileSync(dest, f.content, { encoding: "utf-8", mode: 0o600, flag: "wx" });
     written.push(f.path);
   }
   void home;
@@ -722,6 +730,7 @@ export function removeTemplate(home: string, id: string, confirm: boolean): void
   } catch (err: unknown) {
     if (!(err instanceof Error) || !/没有这个工作流/.test(err.message)) throw err;
   }
+  if (basename(entry.file) !== entry.file) throw new TemplateError(`模板账本 file 无效：${entry.file}`);
   const path = join(templatesDir(home), entry.file);
   try { rmSync(path, { force: true }); } catch { /* 文件已不在不拦删除 */ }
   const ledger = loadTemplateLedger(home);
