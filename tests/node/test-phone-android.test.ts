@@ -41,7 +41,7 @@ import {
   parseHubFrame,
   type HubFrame,
 } from "../../src/hubTransport.ts";
-import { registerHubDevice } from "../../src/hub.ts";
+import { registerHubDevice, writeHubCredentialToken } from "../../src/hub.ts";
 import { writeHubRelayConfig } from "../../src/hubTransport.ts";
 import { readPhoneScreen, type PhoneBridge } from "../../src/phoneScreen.ts";
 import { writeHandoverDoneSignal } from "../../src/approval.ts";
@@ -348,12 +348,18 @@ async function startRelayWithPhoneResponder(): Promise<{
   const relayHome = tmpHome("phone-relay-");
   const homeA = tmpHome("phone-a-");
   const homeB = tmpHome("phone-b-");
-  registerHubDevice(relayHome, { name: "电脑A", kind: "computer" });
-  registerHubDevice(relayHome, { name: "手机B", kind: "phone" });
+  // 第 51 批：中继 hello 验设备 token——把中继注册返回的 token 抄进
+  // 各机凭证文件，各机本地注册的 token 与中继哈希对不上会被拒。
+  const regA = registerHubDevice(relayHome, { name: "电脑A", kind: "computer" });
+  const regB = registerHubDevice(relayHome, { name: "手机B", kind: "phone" });
   const deviceA = registerHubDevice(homeA, { name: "电脑A", kind: "computer" });
   registerHubDevice(homeA, { name: "手机B", kind: "phone" });
   registerHubDevice(homeB, { name: "电脑A", kind: "computer" });
   const deviceB = registerHubDevice(homeB, { name: "手机B", kind: "phone" });
+  writeHubCredentialToken(homeA, "电脑A", regA.token);
+  writeHubCredentialToken(homeA, "手机B", regB.token);
+  writeHubCredentialToken(homeB, "电脑A", regA.token);
+  writeHubCredentialToken(homeB, "手机B", regB.token);
   const relay = new HubRelay(relayHome, { port: 0 });
   const url = relay.url;
   // 手机端：一个 HubClient 扮手机，收到 phone_request 就按 kind 回。
@@ -457,10 +463,13 @@ test("A16 快照帧上限：150 个元素以内才发得出去，超了中继直
 test("A17 配对等码：手机发 pair.confirm，码对上就配对；等不到就超时", async () => {
   const relayHome = tmpHome("phone-relay17-");
   const homeA = tmpHome("phone-a17-");
-  registerHubDevice(relayHome, { name: "电脑A", kind: "computer" });
-  registerHubDevice(relayHome, { name: "手机B", kind: "phone" });
+  // 第 51 批：同 A14，中继注册的 token 抄进各机凭证文件才能过 hello 校验。
+  const regA = registerHubDevice(relayHome, { name: "电脑A", kind: "computer" });
+  const regB = registerHubDevice(relayHome, { name: "手机B", kind: "phone" });
   const deviceA = registerHubDevice(homeA, { name: "电脑A", kind: "computer" });
   registerHubDevice(homeA, { name: "手机B", kind: "phone" });
+  writeHubCredentialToken(homeA, "电脑A", regA.token);
+  writeHubCredentialToken(homeA, "手机B", regB.token);
   const relay = new HubRelay(relayHome, { port: 0 });
   try {
     const code = issuePhonePairCode(homeA);
@@ -469,6 +478,8 @@ test("A17 配对等码：手机发 pair.confirm，码对上就配对；等不到
     const homeB = tmpHome("phone-b17-");
     registerHubDevice(homeB, { name: "电脑A", kind: "computer" });
     const deviceB = registerHubDevice(homeB, { name: "手机B", kind: "phone" });
+    writeHubCredentialToken(homeB, "电脑A", regA.token);
+    writeHubCredentialToken(homeB, "手机B", regB.token);
     const phoneClient = new HubClient(homeB, { url: relay.url, device: deviceB });
     const pairPromise = waitForPhonePair(homeA, { url: relay.url, device: deviceA, timeoutMs: 5000 });
     await new Promise((r) => setTimeout(r, 300));

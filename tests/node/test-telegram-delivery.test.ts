@@ -183,7 +183,7 @@ test("/deliver-here 命令：机主能设，路人不能；off 取消", async ()
     });
     await memberRunner.handleMessage(makeMsg({ messageId: "3", senderId: "9", chatId: "9", text: "/deliver-here" }));
     expect(getDeliverHere(home)).toBe(null);
-    expect(memberAdapter.sent[memberAdapter.sent.length - 1]?.text).toContain("只有机主/管理员能设投递目标");
+    expect(memberAdapter.sent[memberAdapter.sent.length - 1]?.text).toContain("只有机主/管理员能在私聊里设投递目标");
     // 没绑定的路人：配对门先拦住，收到的是配对提示，不是命令回执。
     const guestAdapter = new FakeAdapter();
     const guestRunner = new BotRunner({

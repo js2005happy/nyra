@@ -17,6 +17,7 @@ import {
   readHubTasks,
   registerHubDevice,
   requestHubApproval,
+  writeHubCredentialToken,
 } from "../../src/hub.ts";
 import {
   HUB_DEFAULT_PORT,
@@ -110,13 +111,21 @@ async function startTwoSessions(): Promise<{
   const homeA = tmpHome("hub-a-");
   const homeB = tmpHome("hub-b-");
   // 名字是跨机器共享的键（见 hubTransport.ts 文件头）：三台机器的注册表
-  // 里都要有同名的两台设备，各自的 id 不同；中继 hello 只认注册表里的名字。
+  // 里都要有同名的两台设备，各自的 id 不同。
+  // 第 51 批：中继 hello 要验设备 token——各机本地注册生成的 token 与
+  // 中继注册表里的哈希对不上，须把中继注册返回的 token 抄进各机凭证
+  // 文件（模拟把 token 抄到设备上）。接收方（手机B@homeB）还要显式
+  // 开 Remote control（默认关），否则入站 task 被拒。
   const regA = registerHubDevice(relayHome, { name: "电脑A", kind: "computer" });
   const regB = registerHubDevice(relayHome, { name: "手机B", kind: "phone" });
   const localA = registerHubDevice(homeA, { name: "电脑A", kind: "computer" });
   const localB = registerHubDevice(homeA, { name: "手机B", kind: "phone" });
   registerHubDevice(homeB, { name: "电脑A", kind: "computer" });
-  const localB2 = registerHubDevice(homeB, { name: "手机B", kind: "phone" });
+  const localB2 = registerHubDevice(homeB, { name: "手机B", kind: "phone", remoteControl: true });
+  writeHubCredentialToken(homeA, "电脑A", regA.token);
+  writeHubCredentialToken(homeA, "手机B", regB.token);
+  writeHubCredentialToken(homeB, "电脑A", regA.token);
+  writeHubCredentialToken(homeB, "手机B", regB.token);
   const relay = new HubRelay(relayHome, { port: 0 });
   const url = relay.url;
   const sessionA = new HubSession(homeA, { url, device: localA, pollMs: 50 });
@@ -280,6 +289,11 @@ test("T10 默认端口是 18790（与视频信令 18789 错开）", () => {
 test("T11 CLI：没配中继时 task 只记账本返回 0；send/result/relay/connect 错用法返回 2", async () => {
   const home = tmpHome("hub-t11-");
   registerHubDevice(home, { name: "家里电脑", kind: "computer" });
+  // 第 51 批：Remote control 默认关，先派任务被拒（返回 2、不记账本）；
+  // 打开后没配中继也只记账本返回 0。
+  expect(await handleHub(["task", "@家里电脑", "帮我看看"], home)).toBe(2);
+  expect(readHubTasks(home)).toHaveLength(0);
+  expect(await handleHub(["remote", "家里电脑", "on"], home)).toBe(0);
   expect(await handleHub(["task", "@家里电脑", "帮我看看"], home)).toBe(0);
   expect(readHubTasks(home)).toHaveLength(1);
   expect(readHubTasks(home)[0].status).toBe("queued");

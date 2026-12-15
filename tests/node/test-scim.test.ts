@@ -213,7 +213,8 @@ test("ScimTest.test_groups_lifecycle_and_role_mapping", async () => {
   const list = await call(home, token, "GET", "/scim/v2/Groups");
   expect(list.body.totalResults).toBe(2);
 
-  // PATCH 加成员进 owner 组 → 提权；PATCH 移除成员 → 离组不降级。
+  // PATCH 加成员进 owner 组 → 提权（记 role_source=scim）；
+  // PATCH 移除成员 → 第 51 批离组回收：scim 来源的 owner 降回 user。
   const third = await directory.create({ email: "third@example.com", name: "第三人" });
   expect(third.role).toBe("user");
   const added = await call(home, token, "PATCH", "/scim/v2/Groups/" + adminsId, {
@@ -221,12 +222,14 @@ test("ScimTest.test_groups_lifecycle_and_role_mapping", async () => {
   });
   expect(added.status).toBe(200);
   expect((await directory.findById(third.id))?.role).toBe("owner");
+  expect((await directory.findById(third.id))?.role_source).toBe("scim");
   const removed = await call(home, token, "PATCH", "/scim/v2/Groups/" + adminsId, {
     Operations: [{ op: "remove", path: `members[value eq "${third.id}"]` }],
   });
   expect(removed.status).toBe(200);
   expect((removed.body.members as { value: string }[]).map((m) => m.value)).not.toContain(third.id);
-  expect((await directory.findById(third.id))?.role).toBe("owner"); // 离组不降级
+  // 离组且无其他 owner 组来源、角色来源为 scim → 回收为 user。
+  expect((await directory.findById(third.id))?.role).toBe("user");
 
   // PUT 全量替换成员。
   const put = await call(home, token, "PUT", "/scim/v2/Groups/" + adminsId, {
@@ -234,12 +237,18 @@ test("ScimTest.test_groups_lifecycle_and_role_mapping", async () => {
   });
   expect(put.status).toBe(200);
   expect((put.body.members as { value: string }[]).map((m) => m.value)).toEqual([owner.id]);
+  // PUT 替换把 user 移出 owner 组：其 owner 是 scim 提的，同样回收；
+  // 机主本人的 owner 不是 scim 来源，进组/离组都不动。
+  expect((await directory.findById(user.id))?.role).toBe("user");
+  expect((await directory.findById(owner.id))?.role).toBe("owner");
 
   // DELETE 群组 → 204；再查 → 404。
   const deleted = await call(home, token, "DELETE", "/scim/v2/Groups/" + adminsId);
   expect(deleted.status).toBe(204);
   const gone = await call(home, token, "GET", "/scim/v2/Groups/" + adminsId);
   expect(gone.status).toBe(404);
+  // 删组回收只认 scim 来源：机主 owner 不被删组降权。
+  expect((await directory.findById(owner.id))?.role).toBe("owner");
 });
 
 test("ScimTest.test_delete_user_removes_from_groups", async () => {

@@ -198,7 +198,7 @@ describe("/computer-shell", () => {
     home = tmpHome();
   });
 
-  test("guest 拒绝：只有机主/管理员能用", async () => {
+  test("guest 拒绝：只有机主本人能用", async () => {
     withSoulAndComputer(home, "nyra");
     const adapter = new FakeAdapter();
     const runner = new BotRunner({
@@ -209,7 +209,7 @@ describe("/computer-shell", () => {
       agentRun: async () => ({ text: "ok", promptTokens: 0, completionTokens: 0, spentUsd: 0 }),
     });
     await runner.handleMessage(makeMsg({ senderId: "9", chatId: "9", text: "/computer-shell own echo hi" }));
-    expect(sentText(adapter)).toContain("只有机主/管理员能用");
+    expect(sentText(adapter)).toContain("只有机主本人能用");
     // 拒绝发生在 runComputerShell 之前：账本里只有建电脑的 computer.created，没有 shell.run。
     expect(readComputerActivity(home).some((a) => a.action === "shell.run")).toBe(false);
   });

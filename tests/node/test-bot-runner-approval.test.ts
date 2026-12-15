@@ -107,7 +107,10 @@ test("/approve：非管理员批了无效，挂起项还在", async () => {
     const { runner, adapter } = makeRunner(home, { bot: { owner: "1", admins: ["2"] } });
     const item = await seedApproval(runner);
     await runner.handleMessage(makeMsg({ messageId: "10", senderId: "99", text: `/approve ${item.id}` }));
-    expect(adapter.sent[adapter.sent.length - 1].text).toContain("只有管理员");
+    // 第 51 批 oracle 收口：非管理员批与不存在/已处理同一种回复（没找到），
+    // 不泄露这条存在但批不了；真实原因只进审计（下一行断言）。
+    expect(adapter.sent[adapter.sent.length - 1].text).toContain("没找到审批");
+    expect(adapter.sent[adapter.sent.length - 1].text).not.toContain("只有管理员");
     expect(runner.bridge.pending(item.id)?.status).toBe("pending");
     expect(readAudit(home).map((r) => r.outcome)).toContain("approval:denied-not-approver");
   } finally {

@@ -79,10 +79,11 @@ async function withVaultPasswordAsync<T>(password: string, fn: () => Promise<T>)
   }
 }
 
-// ---- 审批桥（假发送器，owner "1"、admin "2"） ----
+// ---- 审批桥（假发送器，Slack owner "1"、admin "2"） ----
+// 第 51 批：policy 裸 id 只匹配 telegram，Slack 决定人须写 slack:<id> 复合键。
 
 function makeBridge(home: string): ApprovalBridge {
-  const policy = botPolicyFromConfig({ bot: { owner: "1", admins: ["2"], approval_timeout_ms: 60000 } });
+  const policy = botPolicyFromConfig({ bot: { owner: "slack:1", admins: ["slack:2"], approval_timeout_ms: 60000 } });
   return new ApprovalBridge({
     home,
     policy,
@@ -166,7 +167,7 @@ test("Slack 回调：找不到审批 id 报 not-found", async () => {
   }
 });
 
-test("Slack 回调：重放已处理过的回调报 not-pending，不重复解决", async () => {
+test("Slack 回调：重放已处理过的回调报 not-found（统一口径），不重复解决", async () => {
   const home = tmpHome("nyra-flow-slack-");
   try {
     const bridge = makeBridge(home);
@@ -174,20 +175,22 @@ test("Slack 回调：重放已处理过的回调报 not-pending，不重复解�
     const payload = callbackPayload(pending.id, "approve");
     expect((await resolveSlackApprovalCallback(home, { payload, decidedBy: "1", bridge })).status).toBe("resolved");
     const replay = await resolveSlackApprovalCallback(home, { payload, decidedBy: "1", bridge });
-    expect(replay.status).toBe("not-pending");
+    // 第 51 批 oracle 收口：已处理与不存在/无权对外同报 not-found。
+    expect(replay.status).toBe("not-found");
     expect(bridge.pendingCount()).toBe(0);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });
 
-test("Slack 回调：不在白名单的决定人报 not-approver，审批仍挂起", async () => {
+test("Slack 回调：不在白名单的决定人报 not-found（统一口径），审批仍挂起", async () => {
   const home = tmpHome("nyra-flow-slack-");
   try {
     const bridge = makeBridge(home);
     const pending = await requestApproval(bridge);
     const res = await resolveSlackApprovalCallback(home, { payload: callbackPayload(pending.id, "approve"), decidedBy: "stranger", bridge });
-    expect(res.status).toBe("not-approver");
+    // 第 51 批 oracle 收口：非白名单与不存在/已处理对外同报 not-found。
+    expect(res.status).toBe("not-found");
     expect(bridge.pendingCount()).toBe(1);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -208,7 +211,7 @@ test("Slack 回调：不是审批回调的 payload 报 not-found", async () => {
 test("CLI：nyra slack callback 批准一条挂起审批（exit 0）", async () => {
   const home = tmpHome("nyra-flow-slack-cli-");
   try {
-    saveConfig(home, { bot: { owner: "1", admins: ["2"] } });
+    saveConfig(home, { bot: { owner: "slack:1", admins: ["slack:2"] } });
     const bridge = makeBridge(home);
     const pending = await requestApproval(bridge);
     const code = await handleSlack(["callback", "--payload", JSON.stringify(callbackPayload(pending.id, "approve")), "--by", "1"], home);
@@ -222,7 +225,7 @@ test("CLI：nyra slack callback 批准一条挂起审批（exit 0）", async () 
 test("CLI：nyra slack callback 非白名单决定人拒绝（exit 1，审批仍挂起）", async () => {
   const home = tmpHome("nyra-flow-slack-cli-");
   try {
-    saveConfig(home, { bot: { owner: "1", admins: ["2"] } });
+    saveConfig(home, { bot: { owner: "slack:1", admins: ["slack:2"] } });
     const bridge = makeBridge(home);
     const pending = await requestApproval(bridge);
     const code = await handleSlack(["callback", "--payload", JSON.stringify(callbackPayload(pending.id, "approve")), "--by", "stranger"], home);
@@ -653,7 +656,7 @@ test("运行器：列出 3 条业务流程，id 与验收齐全", () => {
 test("运行器：slack-approval-roundtrip 通过，三项验收全过并写证据", async () => {
   const home = tmpHome("nyra-flow-runner-");
   try {
-    saveConfig(home, { bot: { owner: "1", admins: ["2"] } });
+    saveConfig(home, { bot: { owner: "slack:1", admins: ["slack:2"] } });
     const bridge = makeBridge(home);
     const pending = await requestApproval(bridge);
     const result = await runConnectorFlow(home, loadConfig(home), "slack-approval-roundtrip", {
@@ -792,7 +795,7 @@ test("CLI：nyra connector flows 列出 3 条流程", async () => {
 test("CLI：nyra connector flow slack-approval-roundtrip 批准一条挂起审批", async () => {
   const home = tmpHome("nyra-flow-conn-cli-");
   try {
-    saveConfig(home, { bot: { owner: "1", admins: ["2"] } });
+    saveConfig(home, { bot: { owner: "slack:1", admins: ["slack:2"] } });
     const bridge = makeBridge(home);
     const pending = await requestApproval(bridge);
     const code = await handleConnector(

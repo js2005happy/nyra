@@ -39,9 +39,12 @@ test("H1 注册设备：同名只更新不重复建，名字是 @设备名 的�
   const home = tmpHome("hub-h1-");
   const d1 = registerHubDevice(home, { name: "家里电脑", kind: "computer", capabilities: ["screen"] });
   expect(d1.name).toBe("家里电脑");
-  expect(d1.remoteControl).toBe(true);
+  // 第 51 批：新设备 Remote control 默认关，须显式打开才接远程任务。
+  expect(d1.remoteControl).toBe(false);
   const d2 = registerHubDevice(home, { name: "家里电脑", kind: "computer", capabilities: ["screen", "approve"] });
   expect(d2.id).toBe(d1.id);
+  // 同名重新注册不擅自打开 Remote control（旧条目开关保持不变）。
+  expect(d2.remoteControl).toBe(false);
   expect(readHubDevices(home)).toHaveLength(1);
   expect(readHubDevices(home)[0].capabilities).toEqual(["screen", "approve"]);
   expect(findHubDeviceByName(home, "家里电脑")?.id).toBe(d1.id);
@@ -252,6 +255,9 @@ test("H13 nyra hub CLI：注册、派任务、Remote control 开关、批审批�
   expect(await handleHub(["register", "家里电脑", "computer"], home)).toBe(0);
   expect(await handleHub(["register"], home)).toBe(2);
   expect(await handleHub(["register", "x", "bogus-kind"], home)).toBe(2);
+  // 第 51 批：注册后 Remote control 默认关，派任务先被拒；打开后才接。
+  expect(await handleHub(["task", "@家里电脑", "帮我看看"], home)).toBe(2);
+  expect(await handleHub(["remote", "家里电脑", "on"], home)).toBe(0);
   // 派任务：记进本地账本（没配中继，明说还没发过去）。
   expect(await handleHub(["task", "@家里电脑", "帮我看看"], home)).toBe(0);
   expect(await handleHub(["task", "@不存在的设备", "帮我看看"], home)).toBe(2);

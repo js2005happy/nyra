@@ -68,6 +68,7 @@ function accountRow(overrides: Record<string, unknown> = {}): Record<string, unk
     email: "user@example.com",
     name: "User",
     role: "owner",
+    role_source: null,
     status: "active",
     suspended_at: null,
     external_id: null,
@@ -91,14 +92,14 @@ function identityRow(overrides: Record<string, unknown> = {}): Record<string, un
 
 /** 给账号读路径（findById/loadAccount）挂上 canned 行。 */
 function accountReadHandlers(db: FakeDb, account: Record<string, unknown>, identities: Record<string, unknown>[]): void {
-  db.on(starts("SELECT id, email, name, role, status, suspended_at, external_id, created_at, last_seen FROM accounts WHERE id"), () => ({ rows: [account] }));
+  db.on(starts("SELECT id, email, name, role, role_source, status, suspended_at, external_id, created_at, last_seen FROM accounts WHERE id"), () => ({ rows: [account] }));
   db.on(starts("SELECT provider, sub, email, name, issuer, linked_at FROM account_identities"), () => ({ rows: identities }));
 }
 
 // ---- 表结构 ----
 
 test("AccountsDbTest.test_schema_statements", () => {
-  expect(ACCOUNTS_SCHEMA_VERSION).toBe(2);
+  expect(ACCOUNTS_SCHEMA_VERSION).toBe(3);
   const joined = ACCOUNTS_SCHEMA_STATEMENTS.join("\n");
   for (const table of ["accounts", "account_identities", "account_sessions", "magic_links", "account_audit", "schema_migrations"]) {
     expect(joined).toContain("CREATE TABLE IF NOT EXISTS " + table);
@@ -111,6 +112,10 @@ test("AccountsDbTest.test_schema_statements", () => {
   expect(joined).toContain("accounts_single_owner");
   expect(joined).toContain("WHERE role = 'owner'");
   expect(joined).toContain("ON CONFLICT (version) DO NOTHING");
+  // v3（第 51 批）：role_source 列 + 身份键 (provider, issuer, sub) 唯一索引。
+  expect(joined).toContain("ADD COLUMN IF NOT EXISTS role_source text CHECK (role_source IN ('scim', 'manual'))");
+  expect(joined).toContain("account_identities_identity_key_unique ON account_identities (provider, coalesce(issuer, ''), sub)");
+  expect(joined).toContain("INSERT INTO schema_migrations (version) VALUES (3)");
 });
 
 test("AccountsDbTest.test_ensure_schema_runs_all_statements_in_order", async () => {
@@ -183,7 +188,9 @@ test("AccountsDbTest.test_pg_account_find_and_create", async () => {
   expect(first.email).toBe("owner@example.com");
   const insert = db2.inserts().find((q) => q.text.startsWith("INSERT INTO accounts"));
   expect(insert?.params[3]).toBe("owner");
-  expect(insert?.text).toContain("VALUES ($1, $2, $3, $4, 'active', $5, to_timestamp($6), to_timestamp($6))");
+  // 第 51 批：role_source 占 $5（没给来源绑 null），external_id 顺延 $6。
+  expect(insert?.params[4]).toBeNull();
+  expect(insert?.text).toContain("VALUES ($1, $2, $3, $4, $5, 'active', $6, to_timestamp($7), to_timestamp($7))");
 
   // 第二个账号是 user；重复邮箱在 INSERT 之前就拒绝。
   const db3 = new FakeDb();
@@ -261,13 +268,16 @@ test("AccountsDbTest.test_pg_account_link_identity", async () => {
 });
 
 test("AccountsDbTest.test_pg_account_suspend_reactivate_role_external_id", async () => {
-  // v2 迁移语句里有 status / suspended_at / external_id / issuer 四列。
+  // v2 迁移语句里有 status / suspended_at / external_id / issuer 四列，
+  // v3 再加 role_source 列（第 51 批，SCIM 提权可回收）。
   const joined = ACCOUNTS_SCHEMA_STATEMENTS.join("\n");
   expect(joined).toContain("ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active'");
   expect(joined).toContain("ADD COLUMN IF NOT EXISTS suspended_at timestamptz");
   expect(joined).toContain("ADD COLUMN IF NOT EXISTS external_id text");
   expect(joined).toContain("ADD COLUMN IF NOT EXISTS issuer text");
   expect(joined).toContain("INSERT INTO schema_migrations (version) VALUES (2)");
+  expect(joined).toContain("ADD COLUMN IF NOT EXISTS role_source text");
+  expect(joined).toContain("INSERT INTO schema_migrations (version) VALUES (3)");
 
   // 停用：UPDATE 改状态，读回 suspended。
   const db = new FakeDb();
@@ -301,7 +311,9 @@ test("AccountsDbTest.test_pg_account_suspend_reactivate_role_external_id", async
   db4.on(starts("UPDATE accounts SET role"), () => ({ rows: [{ id: "a-1" }] }));
   const store4 = new PostgresAccountStore(db4, { clock: () => 1_700_000_000 });
   await store4.setRole("a-1", "user");
-  expect(db4.updates()[0].params).toEqual(["user", "a-1"]);
+  // 第 51 批：setRole 同写 role_source（默认 manual 档），参数位顺延。
+  expect(db4.updates()[0].text).toContain("SET role = $1, role_source = $2 WHERE id = $3");
+  expect(db4.updates()[0].params).toEqual(["user", "manual", "a-1"]);
   const db5 = new FakeDb();
   accountReadHandlers(db5, accountRow({ external_id: null }), [identityRow()]);
   db5.on(starts("UPDATE accounts SET external_id"), () => ({ rows: [{ id: "a-1" }] }));
@@ -316,7 +328,9 @@ test("AccountsDbTest.test_pg_account_suspend_reactivate_role_external_id", async
   const store6 = new PostgresAccountStore(db6, { clock: () => 1_700_000_000 });
   await store6.create({ email: "scim@example.com", external_id: "ext-7" });
   const insert6 = db6.inserts().find((q) => q.text.startsWith("INSERT INTO accounts"));
-  expect(insert6?.params[4]).toBe("ext-7");
+  // 第 51 批：role_source 占 $5（此处 null），external_id 顺延到参数位 5。
+  expect(insert6?.params[4]).toBeNull();
+  expect(insert6?.params[5]).toBe("ext-7");
   const db7 = new FakeDb();
   accountReadHandlers(db7, accountRow(), [identityRow()]);
   db7.on(starts("SELECT account_id FROM account_identities WHERE provider"), () => ({ rows: [] }));

@@ -155,9 +155,11 @@ test("拒绝：管理员 /reject 拒绝，等待者收到原因；非白名单�
     const { bridge, audit } = makeBridge(home, sender);
     const item = await requestOne(bridge);
     // guest（不在 owner/admins 里）点批准无效，挂起项还在。
+    // 第 51 批 oracle 收口：非白名单与不存在/已处理对外一律 not-found，
+    // 真实原因只进审计（下一行断言）。
     const bad = await bridge.decide(item.id, true, "99", "button");
     expect(bad.ok).toBe(false);
-    expect(bad.reason).toBe("not-approver");
+    expect(bad.reason).toBe("not-found");
     expect(bridge.pending(item.id)?.status).toBe("pending");
     expect(audit.map((a) => a.outcome)).toContain("approval:denied-not-approver");
     // 管理员拒绝。

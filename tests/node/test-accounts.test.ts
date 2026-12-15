@@ -424,13 +424,17 @@ test("AccountsTest.test_github_device_flow_end_to_end", async () => {
     fetchFn: async (url: string) => {
       if (url === GITHUB_DEVICE_CODE_URL) return { ok: true, status: 200, text: async () => JSON.stringify({ device_code: "dc-2", user_code: "WXYZ-9999", verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5 }) };
       if (url === GITHUB_ACCESS_TOKEN_URL) return { ok: true, status: 200, text: async () => JSON.stringify({ access_token: "gh-token-2" }) };
-      if (url === GITHUB_USER_URL) return { ok: true, status: 200, text: async () => JSON.stringify({ id: 12345, login: "octocat", email: "octo@example.com" }) };
+      // 第 51 批：邮箱一律走 /user/emails 的 primary + verified，/user 的
+      // 公开邮箱（此处故意写成另一个）不采信。
+      if (url === GITHUB_USER_URL) return { ok: true, status: 200, text: async () => JSON.stringify({ id: 12345, login: "octocat", email: "public@example.com" }) };
+      if (url === GITHUB_USER_EMAILS_URL) return { ok: true, status: 200, text: async () => JSON.stringify([{ email: "octo@example.com", primary: true, verified: true, visibility: "private" }]) };
       throw new Error("stub fetch 未覆盖的 URL：" + url);
     },
     sleepFn: async () => {},
     onUserCode: () => {},
   });
   expect(again.account.id).toBe(account.id);
+  expect(again.account.email).toBe("octo@example.com");
 });
 
 test("AccountsTest.test_github_device_flow_denied_and_timeout", async () => {

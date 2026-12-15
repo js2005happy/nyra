@@ -10,7 +10,7 @@ import { extractMemoryProposals, readMemoryProposals } from "../../src/memoryPro
 import { listMemoryGateEntries } from "../../src/memoryGate.ts";
 import { draftSkillFromRun, findDraft } from "../../src/skillDrafts.ts";
 import { RunStore } from "../../src/runs.ts";
-import { createOrg } from "../../src/orgs.ts";
+import { createOrg, ORG_OWNER_IDENTITY } from "../../src/orgs.ts";
 import {
   LEARNING_AUDIT_FILE,
   LearningError,
@@ -225,7 +225,7 @@ test("LearningTest.test_agent_approve_and_publish", () => {
 test("LearningTest.test_share_and_remove", () => {
   const home = tmpHome("nyra-learn-");
   try {
-    const org = createOrg(home, "研发组", {});
+    const org = createOrg(home, "研发组", { by: ORG_OWNER_IDENTITY });
     const p = proposeLearning(home, OWNER, {
       kind: "skill", title: "某技能", summary: "摘要", source: "运行 x",
       evidence: [], ref: "some-skill", payload: {},

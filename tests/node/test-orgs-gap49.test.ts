@@ -9,6 +9,7 @@ import { AccountStore, type Account } from "../../src/accounts.ts";
 import {
   ORGS_FILE,
   ORG_AUDIT_FILE,
+  ORG_OWNER_IDENTITY,
   OrgError,
   addMember,
   canOrg,
@@ -70,7 +71,9 @@ test("OrgsGap49Test.test_create_org_creator_is_admin", async () => {
 test("OrgsGap49Test.test_create_org_by_machine_owner_has_no_members", () => {
   const home = tmpHome("nyra-org-");
   try {
-    const org = createOrg(home, "空组织");
+    // 第 51 批：写操作须显式给 by，不默认机主身份（漏传 fail-closed）。
+    expect(() => createOrg(home, "无操作者组")).toThrow(OrgError);
+    const org = createOrg(home, "空组织", { by: ORG_OWNER_IDENTITY });
     expect(org.members).toHaveLength(0);
     expect(org.created_by).toBe("owner");
   } finally { cleanup(home); }
@@ -241,7 +244,7 @@ test("OrgsGap49Test.test_global_owner_is_super_admin", async () => {
     expect(await isSuperAdmin(home, "owner")).toBe(true);
     expect(await isSuperAdmin(home, "no-such-account")).toBe(false);
     // 全局 owner 不是成员，也能在组织里做 manage（超级管理员）。
-    const org = createOrg(home, "研发组");
+    const org = createOrg(home, "研发组", { by: ORG_OWNER_IDENTITY });
     expect(await canOrg(home, org.id, boss.id, "manage")).toBe(true);
     expect(await canOrg(home, org.id, alice.id, "manage")).toBe(false);
   } finally { cleanup(home); }
@@ -299,7 +302,7 @@ test("OrgsGap49Test.test_org_audit_and_events", async () => {
 test("OrgsGap49Test.test_org_ledger_perms_0600", () => {
   const home = tmpHome("nyra-org-");
   try {
-    createOrg(home, "研发组");
+    createOrg(home, "研发组", { by: ORG_OWNER_IDENTITY });
     expectPerms(join(home, ORGS_FILE), 0o600);
   } finally { cleanup(home); }
 });
@@ -307,7 +310,7 @@ test("OrgsGap49Test.test_org_ledger_perms_0600", () => {
 test("OrgsGap49Test.test_org_ledger_corrupt_backup", () => {
   const home = tmpHome("nyra-org-");
   try {
-    createOrg(home, "研发组");
+    createOrg(home, "研发组", { by: ORG_OWNER_IDENTITY });
     writeFileSync(join(home, ORGS_FILE), "{ not json", "utf-8");
     expect(() => loadOrgBook(home)).toThrow(OrgError);
     const backups = readdirSync(home).filter((f) => f.startsWith(ORGS_FILE + ".corrupt-"));
@@ -318,7 +321,7 @@ test("OrgsGap49Test.test_org_ledger_corrupt_backup", () => {
 test("OrgsGap49Test.test_org_extension_slots_roundtrip", () => {
   const home = tmpHome("nyra-org-");
   try {
-    const org = createOrg(home, "研发组");
+    const org = createOrg(home, "研发组", { by: ORG_OWNER_IDENTITY });
     const book = loadOrgBook(home);
     const target = book.orgs.find((o) => o.id === org.id)!;
     target.shared_bots = ["bot_abc"];
