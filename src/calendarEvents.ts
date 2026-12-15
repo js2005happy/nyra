@@ -106,7 +106,7 @@ function newEventId(): string {
  *   "2026-12-10T15:00:00Z" / 带 +08:00 这类偏移的 ISO（按偏移算）
  * 秒可写可不写；日期必须是真实日期（2026-02-30 这种返回 null）。
  */
-export function parseCalendarStart(text: string, now = new Date()): number | null {
+export function parseCalendarStart(text: string): number | null {
   const t = (text || "").trim();
   if (!t) return null;
   const m = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(Z|[+-]\d{2}:?\d{2})?$/.exec(t);

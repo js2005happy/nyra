@@ -1668,7 +1668,7 @@ private forward(kind: string, data: Record<string, unknown>): void {
 try { this.previous?.(kind, data);} catch { /* ignore */}
 }
 
-async onFinal(text: string, messages: Record<string, unknown>[]): Promise<Record<string, unknown>[] | null> {
+async onFinal(_text: string, _messages: Record<string, unknown>[]): Promise<Record<string, unknown>[] | null> {
 this.changed();
 const state = this.store.load(this.runId);
 const cmd = state.verify_cmd;

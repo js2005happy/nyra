@@ -318,7 +318,6 @@ function approvalBindingKey(tool: string, app: string, action: string): string {
  * 拒绝，不自动放行。绑定只记 id/工具/App，不记正文与快照全文。
  */
 async function ensurePhoneActionApproval(
-  home: string,
   snapshot: PhoneScreenSnapshot,
   req: {
     app: string;
@@ -459,7 +458,7 @@ export async function runPhoneAction(
       const typeEl = snapshot.elements.find((e) => e.id === elementId);
       const typeWord = typeEl ? containsSensitiveWord(typeEl.text) : null;
       if (typeWord && typeEl) {
-        const gate = await ensurePhoneActionApproval(home, snapshot, {
+        const gate = await ensurePhoneActionApproval(snapshot, {
           app: clean.app, action: "type",
           summary: `在 ${clean.app} 里往“${typeEl.text.slice(0, 20)}”输入 ${clean.textLength ?? 0} 字（含敏感词“${typeWord}”）`,
           approve: opts.approvePhoneAction, bindings: approvalBindings, emit,
@@ -495,7 +494,7 @@ export async function runPhoneAction(
         : undefined;
       const tapWord = tapEl ? containsSensitiveWord(tapEl.text) : null;
       if (tapWord && tapEl) {
-        const gate = await ensurePhoneActionApproval(home, snapshot, {
+        const gate = await ensurePhoneActionApproval(snapshot, {
           app: clean.app, action: "tap",
           summary: `在 ${clean.app} 里点按“${tapEl.text.slice(0, 20)}”（含敏感词“${tapWord}”）`,
           approve: opts.approvePhoneAction, bindings: approvalBindings, emit,

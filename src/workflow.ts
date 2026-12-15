@@ -451,7 +451,7 @@ function parseYamlScalar(raw: string, where: string): unknown {
   return s;
 }
 
-function splitYamlKeyValue(text: string, where: string): [string, string] | null {
+function splitYamlKeyValue(text: string): [string, string] | null {
   let inSingle = false;
   let inDouble = false;
   for (let i = 0; i < text.length; i++) {
@@ -488,7 +488,7 @@ function parseYamlMap(lines: YamlLine[], start: number, indent: number, depth: n
     if (line.indent < indent) break;
     if (line.indent > indent) throw new WorkflowError(`YAML 解析失败（第 ${line.no} 行）：缩进不一致（期望 ${indent} 格，实际 ${line.indent} 格）`);
     if (line.text.startsWith("- ") || line.text === "-") break;
-    const kv = splitYamlKeyValue(line.text, `第 ${line.no} 行`);
+    const kv = splitYamlKeyValue(line.text);
     if (!kv) throw new WorkflowError(`YAML 解析失败（第 ${line.no} 行）：这一行不是 “键: 值” 的形式：${line.text.slice(0, 60)}`);
     const key = String(parseYamlScalar(kv[0], `第 ${line.no} 行`));
     if (key in out) throw new WorkflowError(`YAML 解析失败（第 ${line.no} 行）：重复的键 ${key}`);
@@ -536,7 +536,7 @@ function parseYamlList(lines: YamlLine[], start: number, indent: number, depth: 
       continue;
     }
     // "- key: value"：行内就是一个映射的开头
-    const kv = splitYamlKeyValue(itemText, `第 ${line.no} 行`);
+    const kv = splitYamlKeyValue(itemText);
     if (kv) {
       const sub: YamlLine[] = [{ indent: indent + 2, text: itemText, no: line.no }];
       while (i < lines.length && lines[i].indent > indent) {

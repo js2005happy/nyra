@@ -353,7 +353,7 @@ export function createRetryMiddleware<C, R>(opts: RetryMiddlewareOptions): Middl
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const random = opts.random ?? Math.random;
   const isRetryable = opts.isRetryable ?? defaultIsRetryable;
-  return async (ctx, next) => {
+  return async (_ctx, next) => {
     let attempt = 0;
     for (;;) {
       try {
@@ -684,7 +684,7 @@ export function createTokenSummaryMiddleware(opts: {
   counter: TokenCounter;
   emit?: MiddlewareEmit;
 }): MiddlewareFn<AgentMiddlewareContext, string> {
-  return async (ctx, next) => {
+  return async (_ctx, next) => {
     const result = await next();
     const snap = opts.counter.snapshot();
     if (snap.calls === 0) return result;

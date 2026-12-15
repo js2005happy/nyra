@@ -1034,7 +1034,7 @@ export class GroupStore {
     };
   }
 
-  private buildPrompt(room: RoomData, transcript: RoomMessage[]): string {
+  private buildPrompt(transcript: RoomMessage[]): string {
     const context = transcript
       .slice(-MAX_CONTEXT_MESSAGES)
       .map((entry) => `[${entry.sender}]: ${entry.content.slice(0, 1200)}`)
@@ -1064,7 +1064,7 @@ export class GroupStore {
     };
     const runner =
       this.botRunner ?? ((b, p, c) => this.defaultBotRunner(b, p, c));
-    const prompt = this.buildPrompt(room, transcript);
+    const prompt = this.buildPrompt(transcript);
     try {
       const timeoutMs = this.botTimeoutSeconds * 1000;
       const result = await new Promise<BotTurnResult>(

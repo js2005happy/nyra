@@ -457,7 +457,7 @@ export interface ThreadCronRoundResult {
 
 export type ThreadCronRunFn = (home: string, workflow: string, threadId: string) => Promise<{ id: string }>;
 
-async function defaultThreadCronRunFn(home: string, workflow: string, threadId: string): Promise<{ id: string }> {
+async function defaultThreadCronRunFn(home: string, workflow: string, _threadId: string): Promise<{ id: string }> {
   const { loadWorkflowDefinitionFile, runWorkflowByName } = await import("./workflow.ts");
   const { def } = loadWorkflowDefinitionFile(home, workflow);
   const run = await runWorkflowByName(home, workflow, {}, {
@@ -533,7 +533,7 @@ export async function fireDueThreadCrons(
           const liveCron = live?.crons.find((x) => x.id === c.id);
           if (liveCron) { liveCron.last_fired = minute; saveThreads(home, data); }
           const latest = missedMinutes[missedMinutes.length - 1];
-          const r = await fireOneThreadCron(home, t, c, now, opts, minute, { catch_up: true, scheduled_minute: minuteKey(latest) });
+          const r = await fireOneThreadCron(home, t, c, opts, { catch_up: true, scheduled_minute: minuteKey(latest) });
           fired.push(r);
           caughtUpThisRound = true;
           appendCronIncident(home, {
@@ -573,7 +573,7 @@ export async function fireDueThreadCrons(
       const live = data.threads.find((x) => x.id === t.id);
       const liveCron = live?.crons.find((x) => x.id === c.id);
       if (liveCron) { liveCron.last_fired = minute; saveThreads(home, data); }
-      fired.push(await fireOneThreadCron(home, t, c, now, opts, minute, {}));
+      fired.push(await fireOneThreadCron(home, t, c, opts, {}));
     }
   }
   return { skipped: null, fired, missed };
@@ -585,7 +585,7 @@ export async function fireDueThreadCrons(
  */
 async function fireOneThreadCron(
   home: string, t: { id: string }, c: { id: string; workflow: string; cron: string },
-  now: Date, opts: { workdir?: string; runFn?: ThreadCronRunFn } | undefined, minute: string,
+  opts: { workdir?: string; runFn?: ThreadCronRunFn } | undefined,
   evidenceExtra: Record<string, unknown>,
 ): Promise<ThreadCronFireResult> {
   const { appendCronIncident } = await import("./cronMaturity.ts");

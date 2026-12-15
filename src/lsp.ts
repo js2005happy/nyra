@@ -383,7 +383,7 @@ export class LspClient {
     const result = await this.request("textDocument/documentSymbol", {
       textDocument: { uri: toLspUri(absPath) },
     });
-    return flattenSymbols(result, absPath);
+    return flattenSymbols(result);
   }
 
   /** 查询某位置符号的悬停详情（类型、文档注释等）。 */
@@ -484,7 +484,7 @@ function parseLocations(result: Record<string, unknown>): LspLocation[] {
   return out;
 }
 
-function flattenSymbols(result: Record<string, unknown>, absPath: string): LspSymbol[] {
+function flattenSymbols(result: Record<string, unknown>): LspSymbol[] {
   const out: LspSymbol[] = [];
   const walk = (items: unknown, container?: string) => {
     if (!Array.isArray(items)) return;

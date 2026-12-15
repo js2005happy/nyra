@@ -90,7 +90,7 @@ export async function handleEditor(args: string[], home: string): Promise<number
       home,
       workdir,
       onEvent: (type: string, fields: Record<string, unknown>) => {
-        void recordEditorEvent(home, type, fields, `editor ${type} ${JSON.stringify(fields)}`);
+        void recordEditorEvent(home, type, fields, `editor ${type}`);
       },
     };
     return serveEditorBridge(process.stdin, process.stdout, bridgeOpts);

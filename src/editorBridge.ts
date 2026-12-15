@@ -423,8 +423,10 @@ export async function recordEditorEvent(
 ): Promise<{ channel: "evidence" | "none"; path?: string }> {
   try {
     const { EvidenceStore } = await import("./evidence.ts");
+    const fieldText = fields && Object.keys(fields).length
+      ? `\n字段：${JSON.stringify(fields)}` : "";
     const path = new EvidenceStore(join(home, "evidence"), "editor").save(
-      type, `editor://${type}`, citationText, null,
+      type, `editor://${type}`, citationText + fieldText, null,
     );
     return { channel: "evidence", path };
   } catch {

@@ -1091,7 +1091,7 @@ async function handleEvents(argv: string[], workdir: string): Promise<number> {
 }
 
 // ---- 子命令：mail-inbox（缺口 22：邮件即任务入口） ----
-async function handleMailInbox(argv: string[], workdir: string): Promise<number> {
+async function handleMailInbox(argv: string[]): Promise<number> {
   const action = argv[0];
   const home = resolveHome();
   if (!action) {
@@ -1332,7 +1332,7 @@ async function handleResponsibility(argv: string[], workdir: string): Promise<nu
 }
 
 // ---- 子命令：reviewer（缺口 10：独立审查层） ----
-async function handleReviewer(argv: string[], workdir: string): Promise<number> {
+async function handleReviewer(argv: string[]): Promise<number> {
   const action = argv[0];
   const home = resolveHome();
   if (!action) {
@@ -1439,7 +1439,7 @@ async function handleReviewer(argv: string[], workdir: string): Promise<number> 
 }
 
 // ---- 子命令：judge（Turnstone 意向验证 judge） ----
-async function handleJudge(argv: string[], workdir: string): Promise<number> {
+async function handleJudge(argv: string[]): Promise<number> {
   const action = argv[0];
   const home = resolveHome();
   if (!action) {
@@ -5957,7 +5957,7 @@ export { attachVoiceInput };
  * general-purpose 解析（delegateDetailed 里做）；解析失败时子任务不启动，
  * 直接报错退出码 1。调模型花真钱，和其他一次性运行同款。
  */
-async function handleDelegateCommand(args: CliArgs, home: string): Promise<number> {
+async function handleDelegateCommand(args: CliArgs): Promise<number> {
   const subArgs = args.subArgs ?? [];
   const get = (flag: string): string | undefined => {
     const i = subArgs.indexOf(flag);
@@ -7319,15 +7319,15 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (args.subcommand === "schedule") return handleSchedule(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "events") return handleEvents(args.subArgs ?? [], resolve(args.workdir));
-  if (args.subcommand === "mail-inbox") return handleMailInbox(args.subArgs ?? [], resolve(args.workdir));
+  if (args.subcommand === "mail-inbox") return handleMailInbox(args.subArgs ?? []);
   if (args.subcommand === "responsibility") return handleResponsibility(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "bot") return handleBot(args.subArgs ?? [], home);
   if (args.subcommand === "channels") {
     const { handleChannels } = await import("./channels/cli.ts");
     return handleChannels(args.subArgs ?? [], home);
   }
-  if (args.subcommand === "reviewer") return handleReviewer(args.subArgs ?? [], resolve(args.workdir));
-  if (args.subcommand === "judge") return handleJudge(args.subArgs ?? [], resolve(args.workdir));
+  if (args.subcommand === "reviewer") return handleReviewer(args.subArgs ?? []);
+  if (args.subcommand === "judge") return handleJudge(args.subArgs ?? []);
   if (args.subcommand === "verifier") return handleVerifier(args.subArgs ?? [], home);
   if (args.subcommand === "mcp") return handleMcpServer(args.subArgs ?? [], home);
   if (args.subcommand === "dream") {
@@ -7518,7 +7518,7 @@ export async function main(argv: string[]): Promise<number> {
     return handleMiddleware(args.subArgs ?? []);
   }
   // G-P2-3：一次性委派（nyra delegate "<任务>" --preset review）。
-  if (args.subcommand === "delegate") return handleDelegateCommand(args, home);
+  if (args.subcommand === "delegate") return handleDelegateCommand(args);
   // G-P2-5：声明式 agent（nyra agent <load|show|list|remove|run>）。
   // run 要建 Agent，在 cli.ts 里做；其余纯本地操作走 agentDeclCli.ts。
   if (args.subcommand === "agent") {

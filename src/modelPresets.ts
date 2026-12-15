@@ -89,7 +89,7 @@ export function getModelPreset(config: Record<string, unknown>): ModelPreset | n
  * 一个 provider 在某预设下的代表名次：取它在内置表里名次最好的模型；
  * 表里没有该 provider 的模型时返回 Infinity（排最后、保持原顺序）。
  */
-function providerPresetRank(preset: ModelPreset, provider: string, scored: ScoredModel[]): number {
+function providerPresetRank(provider: string, scored: ScoredModel[]): number {
   const hit = scored.find((s) => s.provider === provider);
   return hit ? hit.rank : Number.POSITIVE_INFINITY;
 }
@@ -118,7 +118,7 @@ export function resolvePresetFallbackChain(
   const scored = scorePresetModels(preset);
   const tail = allowlist.slice(1);
   const ranked = tail
-    .map((name, i) => ({ name, rank: providerPresetRank(preset, name, scored), order: i }))
+    .map((name, i) => ({ name, rank: providerPresetRank(name, scored), order: i }))
     .sort((a, b) => (a.rank - b.rank) || (a.order - b.order))
     .map((r) => r.name);
   const ordered = [allowlist[0], ...ranked];

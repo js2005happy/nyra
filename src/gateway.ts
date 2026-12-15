@@ -754,7 +754,7 @@ export class Gateway {
   }
 
   /** 缺口 30：把网关运行的用量增量写进账本（热力图与本月账本的事实源）。 */
-  private flushUsageToLedger(run: SessionRun, kind: string, data: Record<string, unknown>): void {
+  private flushUsageToLedger(run: SessionRun, kind: string): void {
     try {
       if (kind === "usage" || kind === "cost_update") {
         const agent = run.agent;
@@ -771,7 +771,7 @@ export class Gateway {
     } catch { /* 账本写失败绝不破坏运行 */ }
   }
   record(run: SessionRun, kind: string, data: Record<string, unknown>): void {
-    this.flushUsageToLedger(run, kind, data);
+    this.flushUsageToLedger(run, kind);
     const clean: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(data)) {
       if (key === "content" || key === "result") clean[key] = clip(value);
