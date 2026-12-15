@@ -531,3 +531,34 @@ nyra governance audit deployment [--all] [--json]
 `noPropertyAccessFromIndexSignature` 6012 处（第 30 批计数），
 开启需逐处改类型口径，单独立项再议。守卫测试
 `test-batch31-exact-optional`（开关 + ping 无 id 时键真不存在）。
+
+## noUncheckedIndexedAccess（第 32 批）
+
+第 30 批留档的 1129 处本批复核为 1140 处（182 个文件），逐处
+处理完，`tsconfig.json` 开 `noUncheckedIndexedAccess`。修法分
+三类（按编辑点约计，一处常覆盖多条报错）：
+
+- **真守卫（约 150 处）**：索引值先绑局部变量再判空、`??` 默认、
+  `?.`、提前 return/continue。原来越界返回 undefined 的路径保持
+  undefined 语义；`parseInt`/`parseFloat` 缺值用 `?? ""`、时间
+  分量缺失用 `?? NaN`，结果与原 undefined 传播逐字等价。
+- **非空断言（约 650 处）**：只用在不变式可证明处——循环下标
+  在界内、长度已验后取首/末、findIndex 已验、正则匹配成功后的
+  必选捕获组、split 首元、同表枚举/字面量表按字面量键取值。
+  断言是纯类型层，运行时与原来逐字一致（真越界时该抛的仍抛、
+  该传 undefined 的仍传，不静默降级）。
+- **类型放宽/其他（约 15 处）**：内部接口字段加 `| undefined`
+  2 处、元组标注（`[number, number]`、`as const`）等；未改任何
+  导出签名。
+
+边缘口径微调（正常输入行为不变）：CLI 缺参原来多为 undefined
+传播抛 TypeError，现传 `""` 走下游既有校验报错（退出码不变、
+文案尾巴不同）；空命令提前 reject「命令为空」（原为 spawn
+TypeError reject）；审批菜单空选项按文件头 fail-closed 注释
+返回「否」（原抛 TypeError）；个别稀疏数组/不可达分支由潜在
+崩溃改跳过或按空处理。
+
+剩余最贵的一个仍未开：`noPropertyAccessFromIndexSignature`
+6012 处（第 30 批计数），开启需逐处改点号访问口径，单独立项
+再议。守卫测试 `test-batch32-unchecked-indexed`（开关 + 索引
+密集路径行为不变），第 30 批守卫清单同步加该开关。
