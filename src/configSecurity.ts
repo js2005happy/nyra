@@ -3,6 +3,11 @@
 // 拆成独立文件是为了让 configTransfer 与将来的 doctor 检查共用同一份规则，
 // 避免"导出时剔除了、导入时又写回去"这类两边不一致的坑。
 
+/** 沙箱后端清单（第 60 批从 sandbox.ts 挪来：config 只为这个常量
+ * import sandbox 会把 seatbelt/windowsSandbox/resourceLimits 拖进
+ * --help 快路径；sandbox.ts 改从这里 import 并 re-export）。 */
+export const SANDBOX_BACKENDS: readonly string[] = ["auto", "local", "bwrap", "seatbelt", "jobobject", "e2b"];
+
 /** 键名命中即视为密钥：导出时剔除，导入时忽略（绝不覆盖本机凭据）。 */
 export const SECRET_KEY_RE = /(api[_-]?key|apikey|secret|token|password|passwd|credential|private[_-]?key|authorization|cookie|(^|[_-])auth([_-]|$)|pwd|passphrase|^key$|access_key|signing_key|session|dsn|webhook)/i;
 

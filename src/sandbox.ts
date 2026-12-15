@@ -19,6 +19,7 @@ import { cancelErrorFromSignal } from "./cancel.ts";
 // 子进程环境白名单（第四份审计 P0）：childEnv.ts 是叶模块，只引 node 内置。
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
+import { SANDBOX_BACKENDS as SANDBOX_BACKENDS_LIST } from "./configSecurity.ts";
 
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——三档模式。
 // read-only：只读，任何写/执行/联网都要审批；
@@ -35,7 +36,7 @@ export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access"
 export type SandboxBackend = "auto" | "local" | "bwrap" | "seatbelt" | "jobobject" | "e2b";
 
 export const SANDBOX_MODES: readonly SandboxMode[] = ["read-only", "workspace-write", "danger-full-access"];
-export const SANDBOX_BACKENDS: readonly SandboxBackend[] = ["auto", "local", "bwrap", "seatbelt", "jobobject", "e2b"];
+export const SANDBOX_BACKENDS: readonly SandboxBackend[] = SANDBOX_BACKENDS_LIST as readonly SandboxBackend[];
 
 export type SandboxLevel = "bwrap" | "seatbelt" | "jobobject" | "tool-level" | "none" | "e2b";
 

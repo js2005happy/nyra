@@ -1,0 +1,239 @@
+// src/revisionIndex.ts — 修订账本 CAS 追加的 record-high 索引缓存（第 60 批）。
+//
+// memory-entries / semantic-facts 两本账的 appendRevision 此前每次
+// 成功追加都在跨进程文件锁内全文件读 + 逐行 JSON.parse（只为证明
+// 「不存在同 id 且 revision >= 本次」的行），账本涨到万行级时锁内
+// 扫描本身成了延迟与 stale 锁回收风险。本模块进程内缓存 per-id
+// record-high 链（revision 严格递增的 {revision, offset, length}，
+// 不存正文），锁内先验文件签名：
+// - 签名（ino/size/mtime/ctime）全等 → 直接查链；
+// - 同 ino 纯增长且尾窗哈希合 → 只解析增量行入链；
+// - 其余一切可疑变化（截断/rename 替换/原地改写/半行尾巴/归档段
+//   存在）→ 弃缓存全量重建或回落现行全扫算法，语义逐字对齐。
+// 查询等价性：现行算法裁决行 = 文件序中同 id 第一条 revision >= q
+// 的行，它之前的同 id 行全 < q，故它必是 record-high；链中首个
+// >= q 者即同一行（含「同号逐字相同行在更高版之前 ⇒ 幂等成功」
+// 的既有顺序语义）。同号时按 offset 回读那一行做逐字等价比较。
+// 残余风险与 readCache 同级：同 size+同 mtime+同 ctime 的原地改写、
+// 尾窗外深处改写后追加，理论漏检；靠 append-only 契约兜底，
+// 手工改账本是机主显式动作。调用方必须已持该账本的写锁。
+import { createHash } from "node:crypto";
+import {
+  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync,
+  readFileSync, readSync, readdirSync, statSync, writeSync,
+} from "node:fs";
+import { basename, dirname } from "node:path";
+
+export type RevisionCasVerdict =
+  | { kind: "appended" }
+  | { kind: "idempotent" }
+  | { kind: "conflict"; existingRevision: number };
+
+interface ChainEntry { revision: number; offset: number; length: number }
+interface LedgerIndex {
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  indexedBytes: number;
+  tail: Buffer; // indexedBytes 前最后 ≤64KiB 原始字节（增量校验窗）
+  byId: Map<string, ChainEntry[]>;
+}
+
+const TAIL_WINDOW = 64 * 1024;
+const MAX_CACHED_PATHS = 64;
+const MAX_INDEX_IDS = 200_000;
+const cache = new Map<string, LedgerIndex>();
+
+let parsedLines = 0;
+/** 测试钩子：本进程索引路径累计 JSON.parse 行数（防优化悄悄退化回全扫）。 */
+export function revisionIndexStatsForTests(): { parsedLines: number; cachedPaths: number } {
+  return { parsedLines, cachedPaths: cache.size };
+}
+export function resetRevisionIndexForTests(): void {
+  cache.clear();
+  parsedLines = 0;
+}
+
+function tailHash(tail: Buffer): string {
+  return createHash("sha256").update(tail).digest("hex");
+}
+
+/** 把 buf（文件 [baseOffset, baseOffset+buf.length) 的完整行区）逐行入链。 */
+function foldLines(index: LedgerIndex, buf: Buffer, baseOffset: number): void {
+  let start = 0;
+  while (start < buf.length) {
+    const nl = buf.indexOf(0x0a, start);
+    if (nl === -1) break; // 调用方保证只喂完整行区
+    const line = buf.subarray(start, nl).toString("utf-8").trim();
+    if (line) {
+      parsedLines += 1;
+      try {
+        const raw = JSON.parse(line) as { id?: unknown; revision?: unknown };
+        if (typeof raw.id === "string" && typeof raw.revision === "number") {
+          const chain = index.byId.get(raw.id);
+          if (!chain) {
+            index.byId.set(raw.id, [{ revision: raw.revision, offset: baseOffset + start, length: nl - start }]);
+          } else if (raw.revision > chain[chain.length - 1]!.revision) {
+            chain.push({ revision: raw.revision, offset: baseOffset + start, length: nl - start });
+          }
+        }
+      } catch { /* 坏行跳过，与现行全扫口径一致 */ }
+    }
+    start = nl + 1;
+  }
+}
+
+function hasArchiveSegments(path: string): boolean {
+  try {
+    const base = basename(path);
+    return readdirSync(dirname(path)).some((n) => new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.\\d{6}$`).test(n));
+  } catch {
+    return false;
+  }
+}
+
+/** 现行全扫算法（回落路径）：只裁决不追加，返回裁决行信息。 */
+function fullScanVerdict(
+  path: string, rev: { id: string; revision: number },
+): { kind: "append" } | { kind: "idempotent" } | { kind: "conflict"; existingRevision: number } {
+  if (!existsSync(path)) return { kind: "append" };
+  for (const line of readFileSync(path, "utf-8").split("\n")) {
+    if (!line.trim()) continue;
+    parsedLines += 1;
+    try {
+      const raw = JSON.parse(line) as { id?: unknown; revision?: unknown };
+      if (raw.id !== rev.id || typeof raw.revision !== "number") continue;
+      if (raw.revision === rev.revision) {
+        return JSON.stringify(raw) === JSON.stringify(rev)
+          ? { kind: "idempotent" }
+          : { kind: "conflict", existingRevision: raw.revision };
+      }
+      if (raw.revision > rev.revision) return { kind: "conflict", existingRevision: raw.revision };
+    } catch { continue; }
+  }
+  return { kind: "append" };
+}
+
+function readRange(path: string, offset: number, length: number): Buffer {
+  const fd = openSync(path, "r");
+  try {
+    const buf = Buffer.alloc(length);
+    let done = 0;
+    while (done < length) {
+      const n = readSync(fd, buf, done, length - done, offset + done);
+      if (n <= 0) break;
+      done += n;
+    }
+    return buf.subarray(0, done);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * CAS 追加一行修订。调用方须已持账本写锁。
+ * 返回 null = IO 失败/符号链接账本（与旧口径一致，调用方显式失败）；
+ * conflict 带已有 revision 号供报错文案。
+ */
+export function appendRevisionCas(
+  path: string, rev: { id: string; revision: number },
+): RevisionCasVerdict | null {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return null;
+
+    let verdict: ReturnType<typeof fullScanVerdict> | null = null;
+    let index: LedgerIndex | null = null;
+
+    if (existsSync(path) && !hasArchiveSegments(path)) {
+      const st = statSync(path);
+      const cached = cache.get(path);
+      if (cached && cached.ino === st.ino && cached.size === st.size
+        && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs) {
+        index = cached;
+      } else if (cached && cached.ino === st.ino && st.size > cached.size
+        && cached.indexedBytes === cached.size) {
+        // 纯增长：验尾窗未变后只解析增量。
+        const windowStart = cached.indexedBytes - cached.tail.length;
+        const windowNow = readRange(path, windowStart, cached.tail.length);
+        if (tailHash(windowNow) === tailHash(cached.tail)) {
+          const delta = readRange(path, cached.indexedBytes, st.size - cached.indexedBytes);
+          if (delta.length === st.size - cached.indexedBytes
+            && (delta.length === 0 || delta[delta.length - 1] === 0x0a)) {
+            foldLines(cached, delta, cached.indexedBytes);
+            cached.indexedBytes = st.size;
+            cached.size = st.size;
+            cached.mtimeMs = st.mtimeMs;
+            cached.ctimeMs = st.ctimeMs;
+            cached.tail = Buffer.concat([cached.tail, delta]).subarray(-TAIL_WINDOW);
+            index = cached;
+          }
+        }
+        if (!index) cache.delete(path);
+      } else if (cached) {
+        cache.delete(path);
+      }
+      if (!index && st.size >= 0) {
+        // 全量重建（冷启动/可疑变化）。半行尾巴不建索引、回落全扫：
+        // 现行行为新行与半行粘连成坏行，索引记账会与文件事实分叉。
+        const buf = readFileSync(path);
+        if (buf.length === st.size && (buf.length === 0 || buf[buf.length - 1] === 0x0a)) {
+          index = {
+            ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs,
+            indexedBytes: buf.length, tail: buf.subarray(-TAIL_WINDOW), byId: new Map(),
+          };
+          foldLines(index, buf, 0);
+          if (index.byId.size > MAX_INDEX_IDS) index = null;
+          else {
+            if (cache.size >= MAX_CACHED_PATHS) cache.delete(cache.keys().next().value!);
+            cache.set(path, index);
+          }
+        }
+      }
+    }
+
+    if (index) {
+      const chain = index.byId.get(rev.id) ?? [];
+      const hit = chain.find((e) => e.revision >= rev.revision);
+      if (!hit) verdict = { kind: "append" };
+      else if (hit.revision > rev.revision) verdict = { kind: "conflict", existingRevision: hit.revision };
+      else {
+        const line = readRange(path, hit.offset, hit.length).toString("utf-8");
+        parsedLines += 1;
+        let same = false;
+        try { same = JSON.stringify(JSON.parse(line)) === JSON.stringify(rev); } catch { same = false; }
+        verdict = same ? { kind: "idempotent" } : { kind: "conflict", existingRevision: hit.revision };
+      }
+    } else {
+      verdict = fullScanVerdict(path, rev);
+    }
+    if (verdict.kind !== "append") return verdict;
+
+    const lineBuf = Buffer.from(JSON.stringify(rev) + "\n", "utf-8");
+    const fd = openSync(path, "a", 0o600);
+    try {
+      let done = 0;
+      while (done < lineBuf.length) done += writeSync(fd, lineBuf, done, lineBuf.length - done);
+      fsyncSync(fd);
+    } catch (err) {
+      cache.delete(path); // 写一半失败：文件事实不明，弃索引
+      throw err;
+    } finally {
+      closeSync(fd);
+    }
+    if (index) {
+      const chain = index.byId.get(rev.id);
+      const entry = { revision: rev.revision, offset: index.indexedBytes, length: lineBuf.length - 1 };
+      if (chain) chain.push(entry); else index.byId.set(rev.id, [entry]);
+      index.indexedBytes += lineBuf.length;
+      index.tail = Buffer.concat([index.tail, lineBuf]).subarray(-TAIL_WINDOW);
+      const st = statSync(path);
+      index.ino = st.ino; index.size = st.size; index.mtimeMs = st.mtimeMs; index.ctimeMs = st.ctimeMs;
+      if (index.size !== index.indexedBytes) cache.delete(path); // 有不走锁的写者抢写
+    }
+    return { kind: "appended" };
+  } catch {
+    return null;
+  }
+}

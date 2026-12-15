@@ -3,17 +3,16 @@
 // resolveSandbox、validateMode、兜底链完整语义（CLI 排除、未知跳过、空列表=无兜底）、
 // 密码箱回退（vault.ts 解密，不再只判存在）。
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, chmodSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { getCredential } from "./vault.ts";
 import { getFileKey } from "./keystore.ts";
 
 import { effectiveValue } from "./enforcedConfig.ts";
-import { PROTO_KEYS } from "./configSecurity.ts";
-import { SANDBOX_BACKENDS } from "./sandbox.ts";
+import { PROTO_KEYS, SANDBOX_BACKENDS } from "./configSecurity.ts";
+import { VERSION, resolveHome } from "./version.ts";
+export { VERSION, resolveHome };
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
-export const VERSION = "0.5.15";
 
 export interface ProviderPreset {
   baseUrl: string | null;
@@ -301,19 +300,6 @@ export function envVar(name: string): string | undefined {
     return legacy;
   }
   return undefined;
-}
-
-/**
- * Nyra 数据目录：NYRA_HOME > ~/.nyra。
- * 旧 ~/.angel 不再原地复用（第四份审计 P0）：ANGEL_HOME 设了也不再绕过，
- * 迁移时旧目录由 migration.ts 显式处理（只迁非批准类文件，旧目录随后删除）。
- */
-export function resolveHome(homeOverride?: string): string {
-  // 只认 NYRA_HOME：ANGEL_HOME 不再绕过（第四份审计 P0）。envVar("HOME")
-  // 的 ANGEL_ 回退只供其他调用方读，数据目录的决定不走它。
-  const fromEnv = homeOverride || process.env.NYRA_HOME;
-  if (fromEnv) return fromEnv;
-  return join(homedir(), ".nyra");
 }
 
 export function configPath(home: string): string {

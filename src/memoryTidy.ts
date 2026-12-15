@@ -12,7 +12,7 @@
 //     （单条删除走做梦的旧候选拒绝流程，启发式删用户记忆太激进）。
 //   - 每轮删除上限：最多删掉已确认条目的 1/5；超了的留到下一轮，
 //     不一次清光（组是原子的：第一组即使超上限也整组处理，其余组须在上限内）。
-import { mkdirSync, appendFileSync, readFileSync } from "node:fs";
+import { mkdirSync, appendFileSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -20,6 +20,7 @@ import { listMemoryGateEntries, updateMemoryEntry, restoreMemoryEntry, type Memo
 import { EvidenceStore } from "./evidence.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { withFileLock } from "./fileLock.ts";
+import { limitFromEnv, optInLimitFromEnv } from "./resourceLimits.ts";
 
 /** 每轮最多删掉已确认条目的几分之一（1/5）。 */
 export const TIDY_MAX_DELETE_FRACTION = 5;
@@ -93,8 +94,9 @@ function appendLedger(home: string, change: TidyChange): void {
  * apply/undo 不互相覆盖），落盘改 atomicWriteFileSync sync 档
  * 0600（旧 writeFileSync 原地截断，崩溃/断电能把整本账写成半截；
  * 账本是符号链接时 rename 换掉链接本身、不跟随写目标）。
- * 不开保留裁剪：改动账是 Undo 依据，删旧账等于删可撤回性，
- * 保留期是机主显式决策（与审计账本只分段不删行同口径）。
+ * 保留裁剪第 60 批落地为机主 opt-in（见 tidyRetentionSweep）：
+ * 默认不删、只警告；机主设 NYRA_LIMIT_MEMORY_TIDY_APPLIED_KEEP
+ * 才裁最旧 applied 行，裁掉即永久失去该条 undo（明示）。
  */
 function rewriteLedger(home: string, changes: TidyChange[]): void {
   withFileLock(resolveNyraHome(home), "memory-tidy",
@@ -205,7 +207,7 @@ export function proposeTidy(home: string, opts?: { by?: string }): TidyProposal 
   const cap = Math.max(1, Math.floor(entries.length / TIDY_MAX_DELETE_FRACTION));
   const now = new Date().toISOString();
   // 已拟好还没执行的改动不再重复记（反复 dry-run 不往账本里堆重复项）。
-  const existingProposed = listTidyChanges(home, 1000).filter((c) => c.status === "proposed");
+  const existingProposed = listTidyChanges(home, Number.POSITIVE_INFINITY).filter((c) => c.status === "proposed");
   const changes: TidyChange[] = [];
   let deferredGroups = 0;
   for (const g of groups) {
@@ -252,7 +254,7 @@ export function proposeTidy(home: string, opts?: { by?: string }): TidyProposal 
  * 找不到条目或已被删的跳过（不报错、不停轮）。
  */
 export function applyTidy(home: string, opts?: { by?: string }): { applied: number; skipped: number } {
-  const all = listTidyChanges(home, 1000);
+  const all = listTidyChanges(home, Number.POSITIVE_INFINITY);
   let applied = 0;
   let skipped = 0;
   const updated = all.map((c) => {
@@ -287,7 +289,7 @@ export function tidyNow(home: string, opts?: { by?: string }): TidyProposal & { 
  * 恢复本身已在记忆修订链与审计事件里可见。
  */
 export function undoTidyChange(home: string, changeId: string, opts?: { by?: string }): TidyChange | null {
-  const all = listTidyChanges(home, 1000);
+  const all = listTidyChanges(home, Number.POSITIVE_INFINITY);
   const change = all.find((c) => c.id === changeId || c.id.startsWith(changeId));
   if (!change || change.status !== "applied") return null;
   const restored = restoreMemoryEntry(home, change.entryId, change.before, { actor: opts?.by ?? "cli" });
@@ -296,4 +298,66 @@ export function undoTidyChange(home: string, changeId: string, opts?: { by?: str
   rewriteLedger(home, all.map((c) => (c.id === change.id ? undone : c)));
   recordTidyEvent(home, "memory_tidy_undone", { change_id: change.id.slice(0, 8) });
   return undone;
+}
+
+/**
+ * tidy 账本保留清扫（第 60 批，机主口径保守默认）：
+ * - 默认不删：账本超 NYRA_LIMIT_MEMORY_TIDY_WARN_BYTES（默认 8MiB，
+ *   0 禁用）只回警告文案，启动清扫 stderr 一行；
+ * - opt-in 裁剪：NYRA_LIMIT_MEMORY_TIDY_APPLIED_KEEP 未设/写坏 =
+ *   no-op；设了只裁最旧 applied 行（proposed/undone/坏行/未知
+ *   status 原样保留），可叠 NYRA_LIMIT_MEMORY_TIDY_DAYS 取交集
+ *   （超 keep 且超龄才删）。带滞后：超出量 ≤ max(10, keep/10)
+ *   不动手，免每次启动全量重写。裁掉的 applied 行永久失去 undo。
+ * 执行在 memory-tidy 锁内整本重写（坏行原样保留），返回删数与警告。
+ */
+export function tidyRetentionSweep(
+  home: string, opts?: { nowMs?: number },
+): { removed: number; warning: string | null } {
+  const path = ledgerPath(home);
+  let bytes = 0;
+  try { bytes = statSync(path).size; } catch { return { removed: 0, warning: null }; }
+  const warnLimit = limitFromEnv("MEMORY_TIDY_WARN_BYTES", 8 * 1024 * 1024, 0, 1024 ** 4);
+  const keep = optInLimitFromEnv("MEMORY_TIDY_APPLIED_KEEP", 10, 10_000_000);
+  let removed = 0;
+  if (keep !== null) {
+    const days = optInLimitFromEnv("MEMORY_TIDY_DAYS", 1, 36_500);
+    const nowMs = opts?.nowMs ?? Date.now();
+    removed = withFileLock(resolveNyraHome(home), "memory-tidy", () => {
+      let raw: string;
+      try { raw = readFileSync(path, "utf-8"); } catch { return 0; }
+      const lines = raw.split("\n");
+      const appliedIdx: number[] = [];
+      lines.forEach((line, i) => {
+        const t = line.trim();
+        if (!t) return;
+        try {
+          const c = JSON.parse(t) as TidyChange;
+          if (c && c.id && c.status === "applied") appliedIdx.push(i);
+        } catch { /* 坏行保留 */ }
+      });
+      const excess = appliedIdx.length - keep;
+      if (excess <= Math.max(10, Math.floor(keep / 10))) return 0;
+      const drop = new Set<number>();
+      for (const i of appliedIdx.slice(0, excess)) {
+        if (days !== null) {
+          try {
+            const c = JSON.parse(lines[i]!.trim()) as TidyChange;
+            const at = Date.parse(c.at);
+            if (!Number.isFinite(at) || nowMs - at < days * 86_400_000) continue;
+          } catch { continue; }
+        }
+        drop.add(i);
+      }
+      if (drop.size === 0) return 0;
+      const kept = lines.filter((_, i) => !drop.has(i));
+      atomicWriteFileSync(path, kept.join("\n").replace(/\n*$/, "\n"), { durability: "sync", mode: 0o600 });
+      return drop.size;
+    }, { label: "记忆整理账本" });
+    try { bytes = statSync(path).size; } catch { /* 忽略 */ }
+  }
+  const warning = warnLimit > 0 && bytes > warnLimit
+    ? `memory-tidy 账本约 ${(bytes / (1024 * 1024)).toFixed(1)} MiB，超过警告线 ${(warnLimit / (1024 * 1024)).toFixed(1)} MiB（NYRA_LIMIT_MEMORY_TIDY_WARN_BYTES，0 为禁用）。默认不删（applied 行是 undo 依据）；机主可设 NYRA_LIMIT_MEMORY_TIDY_APPLIED_KEEP=<保留条数> 裁最旧 applied 行，裁掉即永久失去对应 undo。`
+    : null;
+  return { removed, warning };
 }

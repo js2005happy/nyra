@@ -15,9 +15,9 @@
 // dream.ts 调它跑抽取与过期扫——反向 import 会成环）。队列插入由调用方
 // （dream / memory extract）走 memoryProposals.ts 的 addProposalDrafts。
 
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { loadConfig, resolveHome, resolveProvider } from "./config.ts";
 import { readCached } from "./readCache.ts";
 import { loadSession } from "./memory.ts";
@@ -27,6 +27,7 @@ import { UsageLedger } from "./usageLedger.ts";
 import { UsageTracker } from "./usage.ts";
 import { Provider } from "./providers.ts";
 import { FileLockError, withFileLock } from "./fileLock.ts";
+import { appendRevisionCas } from "./revisionIndex.ts";
 
 /** 语义事实账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const SEMANTIC_FACTS_FILE = "semantic-facts.jsonl";
@@ -168,40 +169,11 @@ function withFactsLock<T>(home: string | undefined, fn: () => T): T | null {
 }
 
 function appendRevision(home: string | undefined, rev: SemanticFactRevision): SemanticFactRevision | null {
-  try {
-    const resolved = resolveHome(home);
-    const path = join(resolved, SEMANTIC_FACTS_FILE);
-    mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return null;
-    if (existsSync(path)) {
-      for (const line of readFileSync(path, "utf-8").split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const raw = JSON.parse(line) as Partial<SemanticFactRevision>;
-          if (raw.id !== rev.id || typeof raw.revision !== "number") continue;
-          if (raw.revision === rev.revision) {
-            // 整行逐字相同 = 同一写重试，幂等不重复追加；内容不同 =
-            // 两写撞了同一 revision 号，返回 null 显式失败（CAS 兜底，
-            // 防不走锁的旧写者），绝不假装写成功丢掉本写。
-            return JSON.stringify(raw) === JSON.stringify(rev) ? rev : null;
-          }
-          // 已有更高 revision：本写基于旧版算号，追加只会沉进历史
-          // 不生效，同样显式失败。
-          if (raw.revision > rev.revision) return null;
-        } catch { continue; /* 坏行跳过 */ }
-      }
-    }
-    const fd = openSync(path, "a", 0o600);
-    try {
-      writeSync(fd, JSON.stringify(rev) + "\n", null, "utf-8");
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    return rev;
-  } catch {
-    return null;
-  }
+  // 第 60 批：CAS 扫描走 revisionIndex 索引缓存（语义与旧全扫对齐）；
+  // 撞号异内容/已有更高版返回 null 显式失败，绝不假装写成功。
+  const path = join(resolveHome(home), SEMANTIC_FACTS_FILE);
+  const verdict = appendRevisionCas(path, rev);
+  return verdict !== null && verdict.kind !== "conflict" ? rev : null;
 }
 
 function toFact(rev: SemanticFactRevision): SemanticFact {

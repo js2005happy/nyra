@@ -1,9 +1,9 @@
 // src/cliArgs.ts — CLI 轻量前奏层（第 28 批）：USAGE 文本、语言初始化、
-// 参数解析。只依赖 config（VERSION）/ i18n / subcommands 三个轻模块，
+// 参数解析。只依赖 version（VERSION）/ i18n / subcommands 三个轻模块，
 // 不拉 cli.ts 本体与 agent/tools 核心——独立入口 shim（src/entry.ts）
 // 靠它在 --help/--version 时走快路径。cli.ts 从这里 import 并 re-export，
 // 既有调用方与测试的导入路径不变。
-import { VERSION } from "./config.ts";
+import { VERSION } from "./version.ts";
 import { subcommandSet } from "./subcommands.ts";
 import { t, getLang, setLang, detectLang, extractLangFlag } from "./i18n.ts";
 

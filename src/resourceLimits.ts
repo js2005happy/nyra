@@ -28,6 +28,19 @@ export function limitFromEnv(name: string, fallback: number, min: number, max: n
 }
 
 /**
+ * opt-in 上限（第 57 批 sessions 口径统一到这里）：NYRA_LIMIT_<name>
+ * 未设/空白/写坏一律 null（不启用、默认不删），设了才钳 [min,max]。
+ * 用户历史类保留（sessions/video/tidy applied/tasks）共用此语义。
+ */
+export function optInLimitFromEnv(name: string, min: number, max: number): number | null {
+  const raw = process.env[`NYRA_LIMIT_${name}`];
+  if (raw === undefined || raw.trim() === "" || !/^-?\d+$/.test(raw.trim())) return null;
+  const value = Number(raw.trim());
+  if (!Number.isSafeInteger(value)) return null;
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
  * 固定窗口速率闸（第 55 批连接与速率闸）：窗口内最多 limit 次，
  * 窗口从第一次取用起算、到期整窗重置（不做滑动窗口——闸的目的是
  * 界定洪泛量级，不是精确配额）。时钟注入：tryAcquire(nowMs)，

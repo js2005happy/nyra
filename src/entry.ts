@@ -14,7 +14,7 @@
 // 不是纯静态输出，硬拆会改语义。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { VERSION, resolveHome } from "./config.ts";
+import { VERSION, resolveHome } from "./version.ts";
 import { ensureNyraHome, isAngelAlias } from "./migration.ts";
 import { t, extractLangFlag } from "./i18n.ts";
 import { usageText, initLang, parseArgs } from "./cliArgs.ts";

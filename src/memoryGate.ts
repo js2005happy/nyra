@@ -22,7 +22,7 @@
 // 脱敏复用 quotaHandoff.ts 的 scrubHandoffText（它只 import config 与
 // providers 的类型，不成环）。
 
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
@@ -31,6 +31,7 @@ import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { detectSecretKind as detectSecretKindShared, type SecretKind } from "./secretScrub.ts";
 import { FileLockError, withFileLock } from "./fileLock.ts";
+import { appendRevisionCas } from "./revisionIndex.ts";
 
 /** 结构化记忆条目账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const MEMORY_GATE_ENTRIES_FILE = "memory-entries.jsonl";
@@ -341,46 +342,19 @@ function readRevisions(home?: string): MemoryGateRevision[] {
 }
 
 function appendRevision(home: string | undefined, rev: MemoryGateRevision): MemoryGateRevision | null {
-  try {
-    const resolved = resolveHome(home);
-    const path = join(resolved, MEMORY_GATE_ENTRIES_FILE);
-    mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return null;
-    if (existsSync(path)) {
-      for (const line of readFileSync(path, "utf-8").split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const raw = JSON.parse(line) as Partial<MemoryGateRevision>;
-          if (raw.id !== rev.id || typeof raw.revision !== "number") continue;
-          if (raw.revision === rev.revision) {
-            // 整行逐字相同 = 同一写重试，幂等不重复追加；内容不同 =
-            // 两写撞了同一 revision 号，显式冲突，绝不假装写成功丢掉本写。
-            if (JSON.stringify(raw) === JSON.stringify(rev)) return rev;
-            throw new MemoryGateError("revision-conflict", `记忆条目 ${rev.id} 第 ${rev.revision} 版已被另一写占用且内容不同，本次未写入；请重新读取后再改`);
-          }
-          if (raw.revision > rev.revision) {
-            // 本写基于旧版算号、账本已有更高版：追加只会沉进历史不生效，
-            // 同样显式冲突，让调用方重读后基于最新版再改。
-            throw new MemoryGateError("revision-conflict", `记忆条目 ${rev.id} 已有第 ${raw.revision} 版（高于本次的第 ${rev.revision} 版），本次未写入；请重新读取后再改`);
-          }
-        } catch (err) {
-          if (err instanceof MemoryGateError) throw err;
-          continue; /* 坏行跳过 */
-        }
-      }
-    }
-    const fd = openSync(path, "a", 0o600);
-    try {
-      writeSync(fd, JSON.stringify(rev) + "\n", null, "utf-8");
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    return rev;
-  } catch (err) {
-    if (err instanceof MemoryGateError) throw err;
-    return null;
+  // 第 60 批：CAS 扫描走 revisionIndex 的 record-high 索引缓存
+  // （锁内签名校验 + 增量解析），裁决语义与旧全扫逐字对齐；
+  // 同号异内容/已有更高版显式抛 revision-conflict，绝不假装成功。
+  const path = join(resolveHome(home), MEMORY_GATE_ENTRIES_FILE);
+  const verdict = appendRevisionCas(path, rev);
+  if (verdict === null) return null;
+  if (verdict.kind === "conflict") {
+    throw new MemoryGateError("revision-conflict",
+      verdict.existingRevision === rev.revision
+        ? `记忆条目 ${rev.id} 第 ${rev.revision} 版已被另一写占用且内容不同，本次未写入；请重新读取后再改`
+        : `记忆条目 ${rev.id} 已有第 ${verdict.existingRevision} 版（高于本次的第 ${rev.revision} 版），本次未写入；请重新读取后再改`);
   }
+  return rev;
 }
 
 function scrubForStore(text: string, home: string | undefined): string {
