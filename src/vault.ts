@@ -97,7 +97,16 @@ export function vaultExists(home: string): boolean {
   return existsSync(vaultPath(home));
 }
 
+// 仅测试用：真走 PBKDF2 派生的累计次数。缓存命中断言用它代替墙钟
+// 阈值（绝对毫秒在慢机/CI 抖动下会误红）；纯计数，不影响生产行为，
+// 生产代码从不读它。
+let vaultDeriveCount = 0;
+export function vaultDeriveCountForTests(): number {
+  return vaultDeriveCount;
+}
+
 export function deriveKeys(password: string, salt: Buffer, iterations: number = PBKDF2_ITERATIONS): { encKey: Buffer; macKey: Buffer } {
+  vaultDeriveCount += 1;
   const key = pbkdf2Sync(password, salt, iterations, DERIVED_KEY_LEN, "sha256");
   return { encKey: key.subarray(0, ENC_KEY_LEN), macKey: key.subarray(ENC_KEY_LEN) };
 }
