@@ -59,6 +59,7 @@ import { checkTapTarget } from "./hands.ts";
 import { containsSensitiveWord } from "./sentinel.ts";
 import { recordStandaloneEvent, type RunStore } from "./runs.ts";
 import type { PhoneBridge, PhoneBridgeStatus } from "./phoneScreen.ts";
+import { trimMapFifo } from "./bounded.ts";
 
 /** 手机操作请求在中继上等回执的上限（读屏/动作/自检都可能慢）。 */
 export const PHONE_REQUEST_TIMEOUT_MS = 30 * 1000;
@@ -368,6 +369,9 @@ async function ensurePhoneActionApproval(
     controls, summary: req.summary,
   });
   req.bindings.set(key, binding);
+  // 第 40 批：绑定表按 tool::app::action 索引、组合数有界，仍给上限——
+  // 被淘汰的绑定下次敏感动作重新问用户（fail-closed，不放宽）。
+  trimMapFifo(req.bindings, 1000);
   req.emit("approval_bound", { approval_id: binding.approvalId, tool: PHONE_ACTION_TOOL, app: req.app });
   return { ok: true };
 }

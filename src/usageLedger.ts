@@ -17,7 +17,7 @@
 // 日期一律按本地时区（用户的日子，不是 UTC）：热力图按本地日分格，
 // 月度累计按本地自然月。MCP 花费另见 src/mcpCost.ts 的 monthTotalUsd，
 // 同样按本地月汇总，两边相加才是“本月全部花费”。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, chmodSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, chmodSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import type { UsageSnapshot } from "./usage.ts";
@@ -94,6 +94,10 @@ function zeroDay(): DayTotal {
 export class UsageLedger {
   home: string;
   file: string;
+  /** 第 40 批：readAll 的签名缓存。账本只追加、查询（每日合计/分层上限）
+   *  每次全量读+解析，文件越大越慢；按 mtime+size+ino 缓存解析结果，
+   *  任何追加都会改 size，下一次读即失效，不读陈旧。 */
+  private readCache: { signature: string; records: LedgerRecord[] } | null = null;
   constructor(home?: string) {
     this.home = resolveNyraHome(home);
     this.file = join(this.home, USAGE_LEDGER_FILE);
@@ -163,9 +167,20 @@ export class UsageLedger {
     return rec;
   }
 
-  /** 读全部记录；损坏行跳过。 */
+  /** 读全部记录；损坏行跳过。签名没变时返回缓存的解析结果（副本）。 */
   readAll(): LedgerRecord[] {
-    if (!existsSync(this.file)) return [];
+    if (!existsSync(this.file)) {
+      this.readCache = null;
+      return [];
+    }
+    let signature: string | null = null;
+    try {
+      const st = statSync(this.file);
+      signature = `${st.mtimeMs}:${st.size}:${st.ino}`;
+    } catch { /* stat 失败就现读，不缓存 */ }
+    if (signature !== null && this.readCache?.signature === signature) {
+      return [...this.readCache.records];
+    }
     const out: LedgerRecord[] = [];
     for (const line of readFileSync(this.file, "utf-8").split("\n")) {
       if (!line.trim()) continue;
@@ -174,7 +189,8 @@ export class UsageLedger {
         if (rec && typeof rec === "object" && typeof rec.date === "string" && typeof rec.month === "string") out.push(rec);
       } catch { /* 坏行跳过 */ }
     }
-    return out;
+    if (signature !== null) this.readCache = { signature, records: out };
+    return [...out];
   }
 
   /** 最近 days 天（到今天为止）的每日合计；没有记录的日子返回全 0。 */

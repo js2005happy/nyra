@@ -20,6 +20,7 @@ import {
 import { join, relative, sep, dirname, basename } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { fileSignature } from "./readCache.ts";
+import { trimMapFifo } from "./bounded.ts";
 import { tokenize, scoreBm25 } from "./knowledge.ts";
 import { listSoulAgents, loadSoul, type SoulTenet, type TenetKind } from "./soul.ts";
 
@@ -442,7 +443,11 @@ export function syncMemoryIndex(
     saveMemoryIndex(memoryPath, owner, indexEntries);
   }
   const signatureAfter = `${fileSignature(memoryPath)}|${fileSignature(memoryIndexPath(memoryPath))}`;
+  memoryEntriesCache.delete(cacheKey);
   memoryEntriesCache.set(cacheKey, { signature: signatureAfter, entries });
+  // 第 40 批：按记忆文件+owner 索引，长驻进程里 home 数有界但仍给上限，
+  // 被淘汰的下次调用重新同步（签名校验保证不读陈旧）。
+  trimMapFifo(memoryEntriesCache, 16);
   return [...entries];
 }
 

@@ -6,7 +6,7 @@
 // Remote control 开关、设备租约、回起始 App、定时任务回原会话的回执。
 // 真正的跨设备传输（WebSocket 中继）不在本批，任务先记进本地账本，
 // 等传输层接通后再发；CLI 里的 `nyra hub task` 会明说这一点。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { recordStandaloneEvent } from "./runs.ts";
@@ -76,6 +76,82 @@ function appendJsonl0600(path: string, value: unknown): void {
   } catch {
     writeFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
   }
+}
+
+/** 第 40 批：Hub 账本压缩阈值与保留量（见 compactHubLedgers）。 */
+export const HUB_LEDGER_COMPACT_BYTES = 4 * 1024 * 1024;
+export const HUB_LEDGER_KEEP_TERMINAL = 1000;
+
+function compactJsonlLedger<T extends { status: string }>(
+  path: string,
+  idOf: (rec: T) => string,
+  isTerminal: (rec: T) => boolean,
+  keepTerminal: number,
+): boolean {
+  let raw: string;
+  try {
+    if (statSync(path).size < HUB_LEDGER_COMPACT_BYTES) return false;
+    raw = readFileSync(path, "utf-8");
+  } catch {
+    return false;
+  }
+  const lines = raw.split("\n").filter((l) => l.trim());
+  const latest = new Map<string, T>();
+  for (const line of lines) {
+    try {
+      const rec = JSON.parse(line) as T;
+      const id = idOf(rec);
+      if (typeof id === "string" && id) {
+        latest.delete(id);
+        latest.set(id, rec);
+      }
+    } catch { /* 坏行压缩时丢弃：读路径本来就跳过它们 */ }
+  }
+  const records = [...latest.values()];
+  const terminal = records.filter(isTerminal);
+  const keep = new Set<string>();
+  for (const rec of records) if (!isTerminal(rec)) keep.add(idOf(rec));
+  for (const rec of terminal.slice(-keepTerminal)) keep.add(idOf(rec));
+  const kept = records.filter((rec) => keep.has(idOf(rec)));
+  if (kept.length >= lines.length) return false;
+  const tmp = `${path}.compact-${process.pid}`;
+  writeFileSync(tmp, kept.map((rec) => JSON.stringify(rec)).join("\n") + "\n", { mode: 0o600 });
+  // 压缩期间别的进程追加的行不能丢：快照之后长出来的尾巴原样接回。
+  // （尾巴读完到 rename 之间的毫秒级窗口仍有竞态，与既有 update 的
+  // 读-改-追加竞态同级；追加方每次都按路径现开文件，rename 后自然进新文件。）
+  try {
+    const now = readFileSync(path, "utf-8");
+    if (now.length > raw.length && now.startsWith(raw)) {
+      appendFileSync(tmp, now.slice(raw.length), { mode: 0o600 });
+    }
+  } catch { /* 原文件被删/换掉就按快照压缩 */ }
+  renameSync(tmp, path);
+  scheduleCoalescedFsync(path);
+  return true;
+}
+
+/**
+ * 第 40 批：Hub 任务/审批账本压缩。账本 append-only、每条状态变化追加
+ * 一整行，传输层每秒全量读+去重——不压缩就是磁盘与每秒 CPU 一起无界
+ * 增长。文件超过 4MB 时重写：非终态全留，终态只留最新 1000 条。
+ * 被丢掉的是旧终态记录的查询能力（hub task 查旧任务查不到），
+ * 事件账本里的 hub_* 事件不受影响。返回是否真的压缩了任一账本。
+ */
+export function compactHubLedgers(home: string, keepTerminal = HUB_LEDGER_KEEP_TERMINAL): boolean {
+  const dir = hubDir(home);
+  const tasks = compactJsonlLedger<HubTask>(
+    join(dir, HUB_TASKS_FILE),
+    (t) => t.taskId,
+    (t) => t.status !== "queued" && t.status !== "running",
+    keepTerminal,
+  );
+  const approvals = compactJsonlLedger<HubApproval>(
+    join(dir, HUB_APPROVALS_FILE),
+    (a) => a.approvalId,
+    (a) => a.status !== "pending",
+    keepTerminal,
+  );
+  return tasks || approvals;
 }
 
 export function readHubDevices(home: string): HubDevice[] {

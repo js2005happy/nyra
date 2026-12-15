@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync,
 import { join } from "node:path";
 import { networkInterfaces } from "node:os";
 import { Agent } from "./agent.ts";
+import { trimMapFifo } from "./bounded.ts";
 import {
   loadConfig, resolveProfile, resolveProvider, validateMode,
   getProviderPresets, VERSION, VALID_MODES, resolveSandbox, type ResolvedProvider,
@@ -259,8 +260,11 @@ export class Gateway {
   groups: GroupStore;
   /** 群事件流（总指挥分派、成员交回、群里异步发消息）：手机群聊页轮询 / SSE 读它。 */
   groupEvents = new GroupEventHub();
-  /** 总指挥团队分派起的 chief 会话：会话 id → 团队与纪元（GET /api/teams/runs/:id 用）。 */  teamRuns: Map<string, { team_id: string; team_name: string; chief: string; epoch: number | null; task: string; created_at: string }> = new Map();
-  /** H1：本网关进程启动以来各会话最后一回合是哪个客户端发的（sessionsView 用；持久记录在 gateway-audit.jsonl 里）。 */
+  /** 总指挥团队分派起的 chief 会话：会话 id → 团队与纪元（GET /api/teams/runs/:id 用）。
+   *  第 40 批：上限 200 条 FIFO——被淘汰的旧分派查询返回 404，会话本身不受影响。 */
+  teamRuns: Map<string, { team_id: string; team_name: string; chief: string; epoch: number | null; task: string; created_at: string }> = new Map();
+  /** H1：本网关进程启动以来各会话最后一回合是哪个客户端发的（sessionsView 用；持久记录在 gateway-audit.jsonl 里）。
+   *  上限 1000 条 FIFO：被淘汰的会话在列表里 last_client 显示为空，审计账本里仍有。 */
   private lastClientBySession = new Map<string, string>();
   mcpManager: MCPToolManager | null = null;
   mcpCost: McpCostTracker;
@@ -1060,7 +1064,9 @@ export class Gateway {
     const ref = describeGatewayClient(who);
     if (!ref) return;
     recordGatewayRound(this.home, { sessionId, client: ref.client, kind: ref.kind, channel });
+    this.lastClientBySession.delete(sessionId);
     this.lastClientBySession.set(sessionId, ref.client);
+    trimMapFifo(this.lastClientBySession, 1000);
   }
 
   send(sessionId: string, text: string, team?: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string }): SessionRun {
@@ -2952,6 +2958,7 @@ export class Gateway {
     const { plan, chiefTask } = await prepareTeamDispatch(this.home, idOrName, task);
     const sid = this.newSession();
     this.teamRuns.set(sid, { team_id: plan.team.id, team_name: plan.team.name, chief: plan.chief, epoch: plan.epoch ?? null, task: plan.task, created_at: new Date().toISOString() });
+    trimMapFifo(this.teamRuns, 200);
     const run = this.send(sid, chiefTask, { soulAgent: plan.chief, teamId: plan.team.id, teamEpoch: plan.epoch ?? null, display: plan.task });
     this.record(run, "team_dispatched", { team_id: plan.team.id, chief: plan.chief, members: plan.members.length, epoch: plan.epoch ?? null });
     return { run_id: sid, team_id: plan.team.id, epoch: plan.epoch ?? null, status: run.status, error: run.error };

@@ -28,6 +28,7 @@ import {
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { trimMapFifo } from "./bounded.ts";
 
 export class StepCheckpointError extends Error {
   constructor(message: string) {
@@ -157,19 +158,26 @@ const memoryStoresByHome = new Map<string, StepCheckpointStore>();
 
 export function createMemoryStepCheckpointStore(): StepCheckpointStore {
   const data = new Map<string, StepCheckpoint[]>();
+  // 第 40 批：内存后端按 runId 索引只进不出，长驻进程里给上限——
+  // 被淘汰的旧 run 检查点不可恢复（内存后端本就只在同进程有效）。
+  const put = (runId: string, checkpoints: StepCheckpoint[]): void => {
+    data.delete(runId);
+    data.set(runId, structuredClone(checkpoints));
+    trimMapFifo(data, 1000);
+  };
   return {
     kind: "memory",
     loadSync(runId: string): StepCheckpoint[] {
       return structuredClone(data.get(runId) ?? []);
     },
     saveSync(runId: string, checkpoints: StepCheckpoint[]): void {
-      data.set(runId, structuredClone(checkpoints));
+      put(runId, checkpoints);
     },
     async load(runId: string): Promise<StepCheckpoint[]> {
       return structuredClone(data.get(runId) ?? []);
     },
     async save(runId: string, checkpoints: StepCheckpoint[]): Promise<void> {
-      data.set(runId, structuredClone(checkpoints));
+      put(runId, checkpoints);
     },
   };
 }
@@ -290,6 +298,7 @@ export function resolveStepCheckpointStore(
     if (!shared) {
       shared = createMemoryStepCheckpointStore();
       memoryStoresByHome.set(home, shared);
+      trimMapFifo(memoryStoresByHome, 16);
     }
     return shared;
   }

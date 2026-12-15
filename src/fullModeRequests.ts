@@ -7,8 +7,11 @@
 // 请求才生效；拒绝、过期（10 分钟，与审批卡同限）都按不通过处理。
 // 请求只放内存：网关重启就清掉，没确认的请求不会隔夜生效。
 import { randomBytes } from "node:crypto";
+import { trimMapFifo } from "./bounded.ts";
 
 export const FULL_MODE_REQUEST_TTL_SECONDS = 600;
+/** 第 40 批：待确认请求上限。超限淘汰最旧的（等同过期，fail-closed）。 */
+export const FULL_MODE_REQUESTS_MAX = 100;
 
 export interface FullModeRequest {
   id: string;
@@ -29,6 +32,7 @@ export class FullModeRequests {
   }
 
   request(device: string): FullModeRequest {
+    this.sweepExpired();
     const now = this.clock();
     const id = randomBytes(8).toString("hex");
     const req: FullModeRequest = {
@@ -38,6 +42,7 @@ export class FullModeRequests {
       expiresAt: now + this.ttlSeconds,
     };
     this.requests.set(id, req);
+    trimMapFifo(this.requests, FULL_MODE_REQUESTS_MAX);
     return req;
   }
 

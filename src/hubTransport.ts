@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { basename, dirname, join } from "node:path";
 import {
   applyHubTaskResult,
+  compactHubLedgers,
   createHubTask,
   decideHubApproval,
   markDeviceOffline,
@@ -31,6 +32,7 @@ import {
   type HubTask,
 } from "./hub.ts";
 import { recordStandaloneEvent } from "./runs.ts";
+import { trimMapFifo, trimSetFifo } from "./bounded.ts";
 
 /** 单帧上限：64 KiB（文本计，下同）。 */
 export const HUB_FRAME_MAX_BYTES = 64 * 1024;
@@ -634,6 +636,10 @@ export function resolveDeviceName(home: string, idOrName: string): string {
 export class HubSession {
   private client: HubClient | null = null;
   private watchTimer: ReturnType<typeof setInterval> | null = null;
+  /** 第 40 批：状态跟踪表上限 5000 条 FIFO。被淘汰的旧任务/审批下一轮
+   *  tick 会被当新条目重新登记（prev 未知只登记不转发），不会重复发结果帧；
+   *  approvalRequested 被淘汰的 pending 审批可能重发一次请求帧，对端按
+   *  approvalId 幂等。 */
   private taskStatus = new Map<string, string>();
   private approvalStatus = new Map<string, string>();
   private approvalRequested = new Set<string>();
@@ -713,6 +719,11 @@ export class HubSession {
 
   private tick(): void {
     this.flushPending();
+    // 账本超 4MB 就压缩（内部 stat 判阈值，没超是两次 stat 的成本）。
+    try { compactHubLedgers(this.home); } catch { /* 压缩失败不挡转发，下轮再试 */ }
+    trimMapFifo(this.taskStatus, 5000);
+    trimMapFifo(this.approvalStatus, 5000);
+    trimSetFifo(this.approvalRequested, 5000);
     // 任务：从别处发来的任务（fromDevice 是发送方的名字）在本机终态了 →
     // 把结果发回对方。
     for (const t of readHubTasks(this.home)) {
