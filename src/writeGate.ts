@@ -22,6 +22,7 @@ import { getTeam } from "./team.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { withFileLock } from "./fileLock.ts";
 
 export class WriteGateError extends Error {}
@@ -111,6 +112,7 @@ export function appendWriteGateAudit(home: string, entry: Record<string, unknown
     const path = join(resolveNyraHome(home), WRITE_GATE_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("write-gate-audit.jsonl"); return false; }
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");

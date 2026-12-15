@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { lookupBuiltin, MODEL_CATALOG } from "./modelCatalog.ts";
 import { formatBytes, sniffImageKind } from "./bot/attachments.ts";
 import { fetchPublic } from "./net.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 const VISION_SUBSTRINGS = [
   "vision", "vl", "gpt-4o", "gpt-4.1", "gpt-5", "claude", "gemini",
   "qwen-vl", "qwen2-vl", "qwen2.5-vl", "glm-4v", "doubao-seed",
@@ -188,6 +189,11 @@ export function prepareImageInput(
 export function loadImageFile(path: string, workdir: string, cfg: VisionConfig): VisionImageInput {
   const abs = resolve(workdir, path);
   if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error(`图片不存在：${path}`);
+  // 第 56 批：stat 先行验上限，超限不整文件进内存。
+  const size = statSync(abs).size;
+  if (size > cfg.maxBytes) {
+    throw new Error(`图片 ${basename(abs)} 太大（${formatBytes(size)}，超过 ${formatBytes(cfg.maxBytes)} 上限）`);
+  }
   return prepareImageInput(readFileSync(abs), basename(abs), cfg);
 }
 
@@ -296,7 +302,13 @@ export function extractVideoFrames(videoPath: string, cfg: VisionConfig, run: Co
     const frames = readdirSync(dir).filter((f) => /^frame-\d+\.png$/.test(f)).sort();
     if (frames.length === 0) throw new Error(`视频 ${basename(videoPath)} 里没抽到任何帧（文件可能损坏或太短）`);
     return frames.map((f, i) => {
-      const bytes = readFileSync(join(dir, f));
+      // 第 56 批：读帧前 stat 验上限，超大帧不整读进内存。
+      const framePath = join(dir, f);
+      const frameSize = statSync(framePath).size;
+      if (frameSize > cfg.maxBytes) {
+        throw new Error(`图片 ${basename(videoPath)}#${i + 1} 太大（${formatBytes(frameSize)}，超过 ${formatBytes(cfg.maxBytes)} 上限）`);
+      }
+      const bytes = readFileSync(framePath);
       return prepareImageInput(bytes, `${basename(videoPath)}#${i + 1}`, cfg, "video-frame", i + 1);
     });
   } finally {
@@ -385,7 +397,19 @@ export async function prepareVisionInputs(opts: {
     throw new Error(`视频太多（${opts.videos.length} 个，一次最多 ${cfg.maxVideos} 个）`);
   }
   const out: VisionImageInput[] = [];
-  for (const p of opts.images) out.push(loadImageFile(p, opts.workdir, cfg));
+  // 第 56 批：全部视觉输入总量封顶，累积超限整体报错明示。
+  const maxTotalBytes = limitFromEnv("VISION_TOTAL_BYTES", 32 * 1024 * 1024, 1024, 1024 * 1024 * 1024);
+  let totalBytes = 0;
+  const addInputs = (inputs: VisionImageInput[]): void => {
+    for (const input of inputs) {
+      totalBytes += input.bytes.length;
+      if (totalBytes > maxTotalBytes) {
+        throw new Error(`视觉输入总量太大（已累积 ${formatBytes(totalBytes)}，超过上限 ${formatBytes(maxTotalBytes)}，NYRA_LIMIT_VISION_TOTAL_BYTES 可调）：请减少图片/视频数量或压缩后再传`);
+      }
+      out.push(input);
+    }
+  };
+  for (const p of opts.images) addInputs([loadImageFile(p, opts.workdir, cfg)]);
   for (const v of opts.videos) {
     if (/^https?:\/\//i.test(v)) {
       const bytes = await downloadVideo(v, cfg, opts.fetchFn);
@@ -394,12 +418,12 @@ export async function prepareVisionInputs(opts: {
         const ext = extname(new URL(v).pathname).slice(1).toLowerCase();
         const tmpPath = join(dir, `video.${VIDEO_EXTENSIONS.includes(ext) ? ext : "mp4"}`);
         writeFileSync(tmpPath, bytes, { mode: 0o600 });
-        out.push(...extractVideoFrames(tmpPath, cfg, opts.runCommand));
+        addInputs(extractVideoFrames(tmpPath, cfg, opts.runCommand));
       } finally {
         try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
       }
     } else {
-      out.push(...extractVideoFrames(resolve(opts.workdir, v), cfg, opts.runCommand));
+      addInputs(extractVideoFrames(resolve(opts.workdir, v), cfg, opts.runCommand));
     }
   }
   return out;

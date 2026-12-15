@@ -26,6 +26,7 @@ import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { appendCronIncident, cronMinIntervalMinutes, MAX_CONSECUTIVE_FAILURES, MIN_CRON_INTERVAL_MINUTES } from "./cronMaturity.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class ThreadError extends Error {
   constructor(message: string) { super(message); this.name = "ThreadError"; }
@@ -414,6 +415,7 @@ function appendCronEvidence(home: string, entry: Record<string, unknown>): void 
     mkdirSync(dir, { recursive: true });
     const path = join(dir, `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.jsonl`);
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) return;
+    rotateLedgerIfNeeded(path); // 第 56 批：按日证据账本 open 前分段轮转
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", null, "utf-8");

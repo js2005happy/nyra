@@ -26,7 +26,7 @@
 // 事件里只记元数据（agent、tenet id、工具、规则原文），不记绝对路径，
 // 不记 Tenet 以外的正文（Tenet 文本本身就是用户写的规则，show 命令可查）。
 import {
-  appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync,
+  chmodSync, closeSync, existsSync, mkdirSync, openSync,
   readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync, fsyncSync,
 } from "node:fs";
 import { join, basename } from "node:path";
@@ -37,6 +37,7 @@ import { EvidenceStore } from "./evidence.ts";
 import type { ReviewVerdict } from "./reviewer.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 export class SoulError extends Error {
   constructor(message: string) {
@@ -620,7 +621,7 @@ export function appendSoulAudit(home: string, entry: Record<string, unknown>): v
   // 第 44 批：审计写失败 stderr 警告、不抛错（与 appendPeerAudit 同款）。
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
-    appendFileSync(join(home, SOUL_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    appendLedgerLine(join(home, SOUL_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(join(home, SOUL_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(SOUL_AUDIT_FILE, err);

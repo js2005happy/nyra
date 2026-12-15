@@ -54,7 +54,8 @@
 // 本模块对 tools.ts / agent.ts / tasks.ts 只做动态 import（函数内 import）：
 // 工具执行与模型调用只在真的跑到模型节点时才加载，避免把重依赖拉进纯 DSL
 // 解析路径；且 tools → creator 的模块求值链不在本模块的静态 import 里。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync, chmodSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync, chmodSync } from "node:fs";
+import { jsonShapeProblem, limitFromEnv } from "./resourceLimits.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, basename } from "node:path";
 import { resolveHome, loadConfig } from "./config.ts";
@@ -108,6 +109,17 @@ export class WorkflowError extends Error {
     super(message);
     this.name = "WorkflowError";
   }
+}
+
+/** 工作流/声明定义文件字节上限（第 56 批，读前 stat 与解析入口同闸）。 */
+export function workflowDefMaxBytes(): number {
+  return limitFromEnv("WORKFLOW_DEF_BYTES", 1024 * 1024, 16 * 1024, 64 * 1024 * 1024);
+}
+function jsonShapeLimits(): { maxDepth: number; maxNodes: number } {
+  return {
+    maxDepth: limitFromEnv("JSON_MAX_DEPTH", 32, 4, 512),
+    maxNodes: limitFromEnv("JSON_MAX_NODES", 20000, 100, 10_000_000),
+  };
 }
 
 export const MAX_STEPS = 50;
@@ -351,13 +363,24 @@ function chmodSync0600(path: string): void {
 function readJsonLedger<T>(path: string): T | null {
   if (!existsSync(path)) return null;
   if (lstatSync(path).isSymbolicLink()) throw new WorkflowError(`账本不安全（符号链接）：${path}`);
+  // 第 56 批：读前字节闸 + 解析后深度预检（账本被塞大/塞深时
+  // 不整份进内存、不让下游递归爆栈；明示不走 corrupt 备份路径）。
+  const maxBytes = limitFromEnv("WORKFLOW_LEDGER_BYTES", 16 * 1024 * 1024, 64 * 1024, 1024 * 1024 * 1024);
+  const size = statSync(path).size;
+  if (size > maxBytes) {
+    throw new WorkflowError(`账本超过上限 ${maxBytes} 字节（NYRA_LIMIT_WORKFLOW_LEDGER_BYTES 可放宽）：${path}（${size} 字节）`);
+  }
+  let parsed: unknown;
   try {
-    return JSON.parse(readFileSync(path, "utf-8")) as T;
+    parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
   } catch {
     const backup = `${path}.corrupt-${Date.now()}`;
     try { copyFileSync(path, backup); } catch { /* 备份失败也不挡抛错 */ }
     throw new WorkflowError(`账本损坏，已备份到 ${backup}：${path}`);
   }
+  const depthProblem = jsonShapeProblem(parsed, jsonShapeLimits().maxDepth, Number.MAX_SAFE_INTEGER);
+  if (depthProblem) throw new WorkflowError(`账本形状无效（${depthProblem}）：${path}`);
+  return parsed as T;
 }
 
 // ---------------------------------------------------------------------------
@@ -583,12 +606,25 @@ function parseYamlBlockScalar(lines: YamlLine[], start: number, parentIndent: nu
 /** 解析 DSL 文本：.json 走 JSON.parse，其余走 YAML 子集；空文档报错。 */
 export function parseWorkflowText(text: string, sourceName: string): unknown {
   if (!text.trim()) throw new WorkflowError(`工作流定义为空：${sourceName}`);
+  // 第 56 批：入口字节闸 YAML/JSON 都过（调用方读前 stat 是第一道，
+  // 这里兜住直接传文本的路径）。
+  const maxBytes = workflowDefMaxBytes();
+  const bytes = Buffer.byteLength(text, "utf-8");
+  if (bytes > maxBytes) {
+    throw new WorkflowError(`工作流定义超过上限 ${maxBytes} 字节（NYRA_LIMIT_WORKFLOW_DEF_BYTES 可放宽）：${sourceName}（${bytes} 字节）`);
+  }
   if (/\.json$/i.test(sourceName)) {
+    let parsed: unknown;
     try {
-      return JSON.parse(text) as unknown;
+      parsed = JSON.parse(text) as unknown;
     } catch (err: unknown) {
       throw new WorkflowError(`JSON 解析失败（${sourceName}）：${err instanceof Error ? err.message : String(err)}`);
     }
+    // JSON.parse 不爆栈、爆的是下游递归校验：形状预检紧跟解析。
+    const { maxDepth, maxNodes } = jsonShapeLimits();
+    const problem = jsonShapeProblem(parsed, maxDepth, maxNodes);
+    if (problem) throw new WorkflowError(`工作流定义形状无效（${sourceName}）：${problem}`);
+    return parsed;
   }
   const rawLines = text.split("\n");
   if (rawLines.length > MAX_YAML_LINES) throw new WorkflowError(`YAML 解析失败：超过 ${MAX_YAML_LINES} 行`);
@@ -740,11 +776,24 @@ function validateStep(raw: unknown, where: string, depth: number, ids: Set<strin
       if (!Array.isArray(branch) || branch.length === 0) {
         throw new WorkflowError(`工作流定义无效（步骤 ${id}）：parallel 第 ${b + 1} 个分支不能为空`);
       }
-      const hasApprove = (list: unknown[]): boolean => list.some((s) => {
-        if (!isObj(s)) return false;
-        if (s.type === "approve") return true;
-        return Array.isArray(s.branches) && s.branches.some((br) => Array.isArray(br) && hasApprove(br));
-      });
+      // 第 56 批：迭代式查 approve——此前递归在深度闸前先跑，
+      // 深嵌套 branches 直接 RangeError；显式栈 + 节点计数封顶。
+      // （validate 入口 shape 预检已界定深度，这里再兜动态步骤直达路径。）
+      const hasApprove = (list: unknown[]): boolean => {
+        const stack: unknown[] = [...list];
+        let seen = 0;
+        while (stack.length > 0) {
+          const s = stack.pop();
+          seen += 1;
+          if (seen > jsonShapeLimits().maxNodes) return true; // 超限按命中拒绝，不放行
+          if (!isObj(s)) continue;
+          if (s.type === "approve") return true;
+          if (Array.isArray(s.branches)) {
+            for (const br of s.branches) if (Array.isArray(br)) stack.push(...br);
+          }
+        }
+        return false;
+      };
       if (hasApprove(branch)) {
         throw new WorkflowError(`工作流定义无效（步骤 ${id}）：审批节点只认顶层步骤，不许放并行分支里`);
       }
@@ -768,6 +817,12 @@ function countSteps(steps: WorkflowStep[]): number {
 
 /** 把解析出的值校验成 WorkflowDefinition；knownTools 传了才校验工具名。 */
 export function validateWorkflowDefinition(value: unknown, knownTools?: Set<string> | null): WorkflowDefinition {
+  // 第 56 批：入口形状预检在任何递归校验之前（直接传对象绕过
+  // parseWorkflowText 的路径也过闸；hasApprove/validateStep 递归
+  // 深度由此界定）。
+  const { maxDepth, maxNodes } = jsonShapeLimits();
+  const shapeProblem = jsonShapeProblem(value, maxDepth, maxNodes);
+  if (shapeProblem) throw new WorkflowError(`工作流定义形状无效：${shapeProblem}`);
   if (!isObj(value)) throw new WorkflowError("工作流定义无效：顶层须是映射");
   const name = value.name;
   if (typeof name !== "string" || !WORKFLOW_NAME_RE.test(name) || name.length > MAX_NAME_CHARS) {
@@ -847,6 +902,27 @@ export function validateWorkflowDefinition(value: unknown, knownTools?: Set<stri
     }
   } else if (def.steps.length === 0) {
     throw new WorkflowError("工作流定义无效：steps 须是非空数组");
+  }
+  // 第 56 批：steps/branches 长度预检前移——此前 MAX_STEPS 是逐个
+  // validate 完才后验，十万步先全量校验一遍。迭代计数（深度已由
+  // shape 预检界定），超限在逐个 validate 前拒绝。
+  {
+    let total = 0;
+    const stack: unknown[][] = [def.steps as unknown[]];
+    while (stack.length > 0) {
+      const list = stack.pop()!;
+      total += list.length;
+      if (total > MAX_STEPS) {
+        throw new WorkflowError(`工作流定义无效：节点总数超过 ${MAX_STEPS} 个（含并行分支内节点）`);
+      }
+      for (const s of list) {
+        if (!isObj(s) || !Array.isArray(s.branches)) continue;
+        if (s.branches.length > MAX_PARALLEL_BRANCHES) {
+          throw new WorkflowError(`工作流定义无效：parallel 分支数超过 ${MAX_PARALLEL_BRANCHES} 个`);
+        }
+        for (const br of s.branches) if (Array.isArray(br)) stack.push(br);
+      }
+    }
   }
   const ids = new Set<string>();
   for (const s of def.steps) validateStep(s, "顶层", 0, ids, knownTools);
@@ -1181,6 +1257,10 @@ export function loadWorkflowDefinitionFile(home: string, name: string): { def: W
   if (!entry) throw new WorkflowError(`没有这个工作流：${name}（先 nyra workflow import <文件> 导入）`);
   const path = join(workflowDir(home), entry.file);
   if (!existsSync(path)) throw new WorkflowError(`工作流定义文件丢了：${entry.file}`);
+  // 第 56 批：读前 stat 同一字节闸，不整份读入再拒。
+  if (statSync(path).size > workflowDefMaxBytes()) {
+    throw new WorkflowError(`工作流定义文件超过上限 ${workflowDefMaxBytes()} 字节（NYRA_LIMIT_WORKFLOW_DEF_BYTES 可放宽）：${entry.file}`);
+  }
   const text = readFileSync(path, "utf-8");
   const def = parseWorkflowDefinition(text, entry.file);
   return { def, file: entry.file, text };
@@ -2314,6 +2394,9 @@ function defaultProviderFactory(home: string): () => Promise<ProviderLike> {
 export async function importWorkflow(home: string, filePath: string): Promise<{ name: string; file: string }> {
   if (!existsSync(filePath) || lstatSync(filePath).isSymbolicLink()) {
     throw new WorkflowError(`导入失败：文件不存在或不安全：${filePath}`);
+  }
+  if (statSync(filePath).size > workflowDefMaxBytes()) {
+    throw new WorkflowError(`导入失败：文件超过上限 ${workflowDefMaxBytes()} 字节（NYRA_LIMIT_WORKFLOW_DEF_BYTES 可放宽）：${filePath}`);
   }
   const text = readFileSync(filePath, "utf-8");
   const { TOOL_SCHEMAS } = await import("./tools.ts");

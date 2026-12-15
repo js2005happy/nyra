@@ -31,6 +31,7 @@ import { loadConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import {
   estimateSttCostUsd, estimateTtsCostUsd, httpEndpointOf, loadAudioFile,
   localSttAvailable, playAudioFile, resolveVoiceConfig, shortTextHash, synthesizeSpeech,
@@ -410,6 +411,7 @@ export function appendVoiceCallAudit(home: string, entry: Record<string, unknown
     const path = join(home, VOICE_CALL_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("voice-call-audit.jsonl"); return false; }
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");

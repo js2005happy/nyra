@@ -8,7 +8,8 @@
 // team-packs.json 账本，不改 InstalledEntry 的形状。
 // routine 到达即暂停：routine 不自动执行（市场语义），须手动启用。
 // 安装中途失败要回滚：已装的 Bot 卸掉、队伍账本不记，失败进证据链。
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { limitFromEnv } from "./resourceLimits.ts";
 import { join } from "node:path";
 import {
   executeMarketplaceInstall,
@@ -86,12 +87,22 @@ export function teamPackLedgerPath(home: string): string {
 export function loadTeamPacks(home: string): TeamPackRecord[] {
   const path = teamPackLedgerPath(home);
   if (!existsSync(path)) return [];
+  // 第 56 批：读前字节闸 + 记录数闸，超限明示抛错（返回空表会让
+  // 下一次 save 把旧记录静默覆盖掉）。
+  const maxBytes = limitFromEnv("TEAM_PACK_LEDGER_BYTES", 1024 * 1024, 16 * 1024, 64 * 1024 * 1024);
+  const size = statSync(path).size;
+  if (size > maxBytes) {
+    throw new TeamPackError(`队伍账本超过上限 ${maxBytes} 字节（NYRA_LIMIT_TEAM_PACK_LEDGER_BYTES 可放宽）：${path}（${size} 字节）`);
+  }
+  let raw: unknown;
   try {
-    const raw = JSON.parse(readFileSync(path, "utf-8")) as unknown;
-    return Array.isArray(raw) ? (raw as TeamPackRecord[]) : [];
+    raw = JSON.parse(readFileSync(path, "utf-8")) as unknown;
   } catch {
     return [];
   }
+  if (!Array.isArray(raw)) return [];
+  if (raw.length > 1000) throw new TeamPackError(`队伍账本记录超过上限 1000 条：${path}（${raw.length} 条）`);
+  return raw as TeamPackRecord[];
 }
 
 export function saveTeamPacks(home: string, records: TeamPackRecord[]): void {
@@ -131,7 +142,35 @@ function stripInlineComment(value: string): string {
   return at === -1 ? t : t.slice(0, at).trim();
 }
 
-function parseScalar(raw: string, no: number): unknown {
+/**
+ * YAML 解析预算（第 56 批）：深度/节点数线程化穿过全部递归入口，
+ * 超限抛 TeamPackError 带行号。此前深缩进/flow 嵌套递归无界、
+ * 节点数只受字节上限间接约束。
+ */
+interface YamlBudget {
+  nodes: number;
+  maxDepth: number;
+  maxNodes: number;
+}
+function yamlBudget(): YamlBudget {
+  return {
+    nodes: 0,
+    maxDepth: limitFromEnv("TEAM_PACK_DEPTH", 32, 4, 512),
+    maxNodes: limitFromEnv("TEAM_PACK_NODES", 10000, 100, 10_000_000),
+  };
+}
+function yamlTick(budget: YamlBudget, depth: number, no: number): void {
+  budget.nodes += 1;
+  if (depth > budget.maxDepth) {
+    throw new TeamPackError(`YAML 第 ${no} 行嵌套深度超过上限 ${budget.maxDepth}（NYRA_LIMIT_TEAM_PACK_DEPTH 可放宽）`);
+  }
+  if (budget.nodes > budget.maxNodes) {
+    throw new TeamPackError(`YAML 第 ${no} 行节点数超过上限 ${budget.maxNodes}（NYRA_LIMIT_TEAM_PACK_NODES 可放宽）`);
+  }
+}
+
+function parseScalar(raw: string, no: number, budget: YamlBudget, depth: number): unknown {
+  yamlTick(budget, depth, no);
   const v = stripInlineComment(raw);
   if (v === "" || v === "~" || v === "null") return null;
   if (v === "true") return true;
@@ -143,7 +182,7 @@ function parseScalar(raw: string, no: number): unknown {
   if (v.startsWith("[") && v.endsWith("]")) {
     const inner = v.slice(1, -1).trim();
     if (!inner) return [];
-    return splitFlow(inner).map((s) => parseScalar(s, no));
+    return splitFlow(inner).map((s) => parseScalar(s, no, budget, depth + 1));
   }
   if (/^-?\d+$/.test(v)) return parseInt(v, 10);
   if (/^-?\d+\.\d+$/.test(v)) return parseFloat(v);
@@ -173,18 +212,18 @@ function splitFlow(inner: string): string[] {
   return out;
 }
 
-function parseBlock(lines: YamlLine[], pos: { i: number }, indent: number): unknown {
+function parseBlock(lines: YamlLine[], pos: { i: number }, indent: number, budget: YamlBudget, depth: number): unknown {
   if (pos.i >= lines.length) return null;
   const first = lines[pos.i]!;
   if (first.indent < indent) return null;
   const text = first.text.slice(first.indent);
-  if (text.startsWith("- ") || text === "-") return parseSequence(lines, pos, first.indent);
-  if (/^[^:\s][^:]*:/.test(text)) return parseMapping(lines, pos, first.indent);
+  if (text.startsWith("- ") || text === "-") return parseSequence(lines, pos, first.indent, budget, depth);
+  if (/^[^:\s][^:]*:/.test(text)) return parseMapping(lines, pos, first.indent, budget, depth);
   // 裸标量（不该出现在队伍包里，报清楚）。
   throw new TeamPackError(`YAML 第 ${first.no} 行无法解析（队伍包只认映射、序列与标量）：${text}`);
 }
 
-function parseMapping(lines: YamlLine[], pos: { i: number }, indent: number): Record<string, unknown> {
+function parseMapping(lines: YamlLine[], pos: { i: number }, indent: number, budget: YamlBudget, depth: number): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   while (pos.i < lines.length) {
     const line = lines[pos.i]!;
@@ -195,6 +234,7 @@ function parseMapping(lines: YamlLine[], pos: { i: number }, indent: number): Re
     if (!m) throw new TeamPackError(`YAML 第 ${line.no} 行无法解析：${text}`);
     const key = m[1]!.trim();
     const rest = m[2] ?? "";
+    yamlTick(budget, depth, line.no);
     pos.i += 1;
     if (rest === "|" || rest === ">" || rest === "|-" || rest === ">-") {
       // 字面块 / 折叠块：收后面更深缩进的行，去掉公共缩进。
@@ -202,6 +242,7 @@ function parseMapping(lines: YamlLine[], pos: { i: number }, indent: number): Re
       let base: number | null = null;
       while (pos.i < lines.length && lines[pos.i]!.indent > indent) {
         const b = lines[pos.i]!;
+        yamlTick(budget, depth + 1, b.no);
         if (base === null) base = b.indent;
         block.push(b.text.slice(Math.min(base, b.text.length - b.text.trimStart().length)));
         pos.i += 1;
@@ -210,12 +251,12 @@ function parseMapping(lines: YamlLine[], pos: { i: number }, indent: number): Re
       continue;
     }
     if (rest !== "") {
-      out[key] = parseScalar(rest, line.no);
+      out[key] = parseScalar(rest, line.no, budget, depth + 1);
       continue;
     }
     // 空值：后面是更深缩进的块就解析它，否则 null。
     if (pos.i < lines.length && lines[pos.i]!.indent > indent) {
-      out[key] = parseBlock(lines, pos, lines[pos.i]!.indent);
+      out[key] = parseBlock(lines, pos, lines[pos.i]!.indent, budget, depth + 1);
     } else {
       out[key] = null;
     }
@@ -223,7 +264,7 @@ function parseMapping(lines: YamlLine[], pos: { i: number }, indent: number): Re
   return out;
 }
 
-function parseSequence(lines: YamlLine[], pos: { i: number }, indent: number): unknown[] {
+function parseSequence(lines: YamlLine[], pos: { i: number }, indent: number, budget: YamlBudget, depth: number): unknown[] {
   const out: unknown[] = [];
   while (pos.i < lines.length) {
     const line = lines[pos.i]!;
@@ -232,11 +273,12 @@ function parseSequence(lines: YamlLine[], pos: { i: number }, indent: number): u
     if (!text.startsWith("- ") && text !== "-") break;
     const after = text === "-" ? "" : text.slice(2);
     const itemNo = line.no;
+    yamlTick(budget, depth, itemNo);
     pos.i += 1;
     if (!after) {
       // "- " 后面空着：后面更深缩进的块就是这一项。
       if (pos.i < lines.length && lines[pos.i]!.indent > indent) {
-        out.push(parseBlock(lines, pos, lines[pos.i]!.indent));
+        out.push(parseBlock(lines, pos, lines[pos.i]!.indent, budget, depth + 1));
       } else {
         out.push(null);
       }
@@ -250,10 +292,10 @@ function parseSequence(lines: YamlLine[], pos: { i: number }, indent: number): u
         pos.i += 1;
       }
       const subPos = { i: 0 };
-      out.push(parseMapping(sub, subPos, indent + 2));
+      out.push(parseMapping(sub, subPos, indent + 2, budget, depth + 1));
       continue;
     }
-    out.push(parseScalar(after, itemNo));
+    out.push(parseScalar(after, itemNo, budget, depth + 1));
   }
   return out;
 }
@@ -263,7 +305,7 @@ export function parseYamlSubset(text: string): Record<string, unknown> {
   const lines = yamlLines(text);
   if (!lines.length) throw new TeamPackError("YAML 为空");
   const pos = { i: 0 };
-  const out = parseBlock(lines, pos, lines[0]!.indent);
+  const out = parseBlock(lines, pos, lines[0]!.indent, yamlBudget(), 1);
   if (pos.i < lines.length) {
     throw new TeamPackError(`YAML 第 ${lines[pos.i]!.no} 行无法解析（缩进不对或多余内容）`);
   }
@@ -279,9 +321,10 @@ function bad(msg: string): never {
   throw new TeamPackError(msg);
 }
 
-function reqString(obj: Record<string, unknown>, key: string, where: string): string {
+function reqString(obj: Record<string, unknown>, key: string, where: string, max = 0): string {
   const v = obj[key];
   if (typeof v !== "string" || !v.trim()) bad(`${where} 缺少 ${key}（须是非空字符串）`);
+  if (max > 0 && (v as string).length > max) bad(`${where} 的 ${key} 超过 ${max} 字`);
   return (v as string).trim();
 }
 
@@ -293,7 +336,7 @@ function optString(obj: Record<string, unknown>, key: string, where: string, max
   return v;
 }
 
-function strList(obj: Record<string, unknown>, key: string, where: string, required: boolean): string[] | undefined {
+function strList(obj: Record<string, unknown>, key: string, where: string, required: boolean, max = 64): string[] | undefined {
   const v = obj[key];
   if (v === undefined || v === null) {
     if (required) bad(`${where} 缺少 ${key}（须是非空字符串数组）`);
@@ -302,6 +345,8 @@ function strList(obj: Record<string, unknown>, key: string, where: string, requi
   if (!Array.isArray(v) || !v.length || v.some((s) => typeof s !== "string" || !s)) {
     bad(`${where} 的 ${key} 须是非空字符串数组`);
   }
+  // 第 56 批：字符串列表封顶（skills/tools/permissions/connectors 默认 64）。
+  if ((v as unknown[]).length > max) bad(`${where} 的 ${key} 超过 ${max} 项`);
   return [...(v as string[])];
 }
 
@@ -311,8 +356,8 @@ function parsePackBot(raw: unknown, idx: number): TeamPackBot {
   const o = raw as Record<string, unknown>;
   const name = reqString(o, "name", where);
   if (!PLUGIN_NAME_RE.test(name)) bad(`${where} 的 name 无效（只允许小写字母、数字、- 和 _，以字母或数字开头）`);
-  const role = reqString(o, "role", where);
-  const instructions = reqString(o, "instructions", where);
+  const role = reqString(o, "role", where, 500);
+  const instructions = reqString(o, "instructions", where, 20000);
   const skills = strList(o, "skills", where, true)!;
   // 第 48 批：技能名此前未验即拼路径复制，../MEMORY 可穿越读写 .md。
   if (skills.some((sk) => !isValidSkillName(sk))) bad(`${where} 的 skills 含无效技能名（只允许字母、数字、- 和 _）`);
@@ -329,6 +374,7 @@ function parsePackBot(raw: unknown, idx: number): TeamPackBot {
   let env_requires: EnvRequirement[] | undefined;
   if (o.env_requires !== undefined && o.env_requires !== null) {
     if (!Array.isArray(o.env_requires) || !o.env_requires.length) bad(`${where} 的 env_requires 写了就不能为空数组`);
+    if (o.env_requires.length > 32) bad(`${where} 的 env_requires 超过 32 项`);
     env_requires = [];
     for (const e of o.env_requires as Record<string, unknown>[]) {
       if (!e || typeof e !== "object") bad(`${where} 的 env_requires 里有非对象条目`);
@@ -346,6 +392,7 @@ function parsePackBot(raw: unknown, idx: number): TeamPackBot {
   let hands_off_to: HandoffTarget[] | undefined;
   if (o.hands_off_to !== undefined && o.hands_off_to !== null) {
     if (!Array.isArray(o.hands_off_to) || !o.hands_off_to.length) bad(`${where} 的 hands_off_to 写了就不能为空数组`);
+    if (o.hands_off_to.length > 32) bad(`${where} 的 hands_off_to 超过 32 项`);
     hands_off_to = [];
     for (const h of o.hands_off_to as Record<string, unknown>[]) {
       if (!h || typeof h !== "object") bad(`${where} 的 hands_off_to 里有非对象条目`);
@@ -361,6 +408,7 @@ function parsePackBot(raw: unknown, idx: number): TeamPackBot {
   let routines: BotRoutine[] | undefined;
   if (o.routines !== undefined && o.routines !== null) {
     if (!Array.isArray(o.routines)) bad(`${where} 的 routines 必须是数组`);
+    if (o.routines.length > 32) bad(`${where} 的 routines 超过 32 项`);
     routines = [];
     for (const r of o.routines as Record<string, unknown>[]) {
       if (!r || typeof r !== "object") bad(`${where} 的 routines 里有非对象条目`);
@@ -405,6 +453,10 @@ function parsePackBot(raw: unknown, idx: number): TeamPackBot {
  * 正文只做展示（安装预览里给人看），不执行、不参与校验。
  */
 export function parseTeamPack(text: string): TeamPack {
+  // 第 56 批：入口自查字节（fetch 侧封顶兜不住直接传文本的路径）。
+  const maxBytes = limitFromEnv("TEAM_PACK_BYTES", TEAM_PACK_MAX_BYTES, 16 * 1024, 64 * 1024 * 1024);
+  const bytes = Buffer.byteLength(text, "utf-8");
+  if (bytes > maxBytes) bad(`队伍包超过 ${maxBytes} 字节上限（NYRA_LIMIT_TEAM_PACK_BYTES 可放宽），不装（${bytes} 字节）`);
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!m) bad("队伍包须以 YAML frontmatter 开头（--- 包住 team/version/bots……，后面是说明正文）");
   const front = parseYamlSubset(m[1]!);
@@ -429,6 +481,7 @@ export function parseTeamPack(text: string): TeamPack {
   let channels: TeamPackChannel[] | undefined;
   if (front.channels !== undefined && front.channels !== null) {
     if (!Array.isArray(front.channels)) bad("队伍包的 channels 必须是数组");
+    if (front.channels.length > 16) bad("队伍包的 channels 超过 16 个");
     channels = [];
     for (let i = 0; i < front.channels.length; i++) {
       const c = front.channels[i] as Record<string, unknown>;
@@ -651,7 +704,7 @@ export async function fetchTeamPackText(input: string): Promise<{ text: string; 
       const parsed = new URL(trimmed);
       if (parsed.username || parsed.password) throw new TeamPackError(`队伍包 URL 不许带凭据：${trimmed}`);
       const res = await fetchPublic(trimmed, { headers: { accept: "text/markdown, text/plain" } }, {
-        timeoutMs: TEAM_PACK_FETCH_TIMEOUT_MS, maxBytes: TEAM_PACK_MAX_BYTES, httpsOnly: true,
+        timeoutMs: TEAM_PACK_FETCH_TIMEOUT_MS, maxBytes: limitFromEnv("TEAM_PACK_BYTES", TEAM_PACK_MAX_BYTES, 16 * 1024, 64 * 1024 * 1024), httpsOnly: true,
       });
       if (!res.ok) throw new TeamPackError(`下载队伍包失败：HTTP ${res.status}（${trimmed}）`);
       const text = await res.text();
@@ -664,13 +717,22 @@ export async function fetchTeamPackText(input: string): Promise<{ text: string; 
   if (/^https?:\/\//.test(trimmed) || /^git@/.test(trimmed)) {
     throw new TeamPackError(`队伍包 URL 只接 https 的 .md 文件，不接 git 仓库（单个 Bot 走 nyra market install <git URL>）`);
   }
+  // 第 56 批：本地分支读前 stat 同一字节闸（此前整份读入后才查
+  // 字符数，大文件先吃内存且多字节字符口径还不对）。
+  const maxBytes = limitFromEnv("TEAM_PACK_BYTES", TEAM_PACK_MAX_BYTES, 16 * 1024, 64 * 1024 * 1024);
+  let size: number;
+  try {
+    size = statSync(trimmed).size;
+  } catch {
+    throw new TeamPackError(`读不到队伍包文件：${trimmed}`);
+  }
+  if (size > maxBytes) throw new TeamPackError(`队伍包超过 ${maxBytes} 字节上限（NYRA_LIMIT_TEAM_PACK_BYTES 可放宽），不装（${size} 字节）`);
   let text: string;
   try {
     text = readFileSync(trimmed, "utf-8");
   } catch {
     throw new TeamPackError(`读不到队伍包文件：${trimmed}`);
   }
-  if (text.length > TEAM_PACK_MAX_BYTES) throw new TeamPackError(`队伍包超过 ${TEAM_PACK_MAX_BYTES} 字节上限，不装`);
   return { text, source: trimmed };
 }
 

@@ -47,6 +47,7 @@ import { join, resolve, sep, basename } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 import {
   loadSoul, soulExists, validateSoulAgentId, charterComplete, validateCharter,
   SOUL_AGENT_ID_RE, type SoulCharter,
@@ -176,7 +177,7 @@ export function appendTeamAudit(home: string, entry: Record<string, unknown>): v
   // 第 44 批：审计写失败 stderr 警告、不抛错（与 appendPeerAudit 同款）。
   try {
     mkdirSync(resolveNyraHome(home), { recursive: true, mode: 0o700 });
-    appendFileSync(join(resolveNyraHome(home), TEAM_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    appendLedgerLine(join(resolveNyraHome(home), TEAM_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(join(resolveNyraHome(home), TEAM_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(TEAM_AUDIT_FILE, err);

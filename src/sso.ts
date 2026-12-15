@@ -14,7 +14,7 @@
 // SCIM 账号开通在 src/scim.ts（用户/群组 CRUD + Bearer 鉴权 + 网关挂载），
 // CLI 入口统一是 `nyra sso`（`nyra sso scim token` 等）。
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { openUrlInBrowser } from "./openUrl.ts";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
@@ -22,6 +22,7 @@ import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 import { isMetadataHostOrIp, isPrivateOrReservedHost } from "./net.ts";
 import {
@@ -251,7 +252,7 @@ export function appendSsoAudit(home: string, entry: Record<string, unknown>): bo
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const line = JSON.stringify({ ts: nowIso(), ...entry });
     assertNotSymlink(path, path);
-    appendFileSync(path, line + "\n", { encoding: "utf-8", mode: 0o600 });
+    appendLedgerLine(path, line); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(path);
     return true;
   } catch (err) {

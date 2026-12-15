@@ -21,6 +21,7 @@ import type { ProviderLike } from "./providers.ts";
 import { formatBytes } from "./bot/attachments.ts";
 import { getRealtimeVoiceProvider, listRealtimeVoiceProviders, resolveRealtimeVoiceProviderName } from "./realtimeVoice.ts";
 import { scrubSecretText } from "./secretScrub.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 /** 缺口 15：语音的配置（config.json 的 voice 一节，未配用默认值）。 */
 export interface VoiceConfig {
@@ -203,6 +204,11 @@ export function prepareAudioInput(
 export function loadAudioFile(path: string, workdir: string, cfg: VoiceConfig, run: CommandRunner = defaultRunner): VoiceAudioInput {
   const abs = resolve(workdir, path);
   if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error(`音频不存在：${path}`);
+  // 第 56 批：stat 先行验上限，超限不整文件进内存。
+  const size = statSync(abs).size;
+  if (size > cfg.maxBytes) {
+    throw new Error(`音频 ${basename(abs)} 太大（${formatBytes(size)}，超过 ${formatBytes(cfg.maxBytes)} 上限）`);
+  }
   const bytes = readFileSync(abs);
   const duration = probeAudioDuration(abs, run);
   return prepareAudioInput(bytes, basename(abs), cfg, duration);
@@ -237,6 +243,17 @@ export interface Transcription {
   seconds: number | null;
   /** 哪个引擎转的：whisper.cpp / cloud:<模型名>。 */
   engine: string;
+}
+
+/**
+ * 第 56 批：转写文本字符上限，超限截断并明示（字幕路径共用）。
+ * 截断说明拼在正文尾部，调用方与模型都看得见不是全文。
+ */
+export function capTranscriptText(text: string): string {
+  const maxChars = limitFromEnv("TRANSCRIPT_CHARS", 1000000, 1000, 100000000);
+  if (text.length <= maxChars) return text;
+  return text.slice(0, maxChars) +
+    `\n…（转写文本已达上限 ${maxChars} 字符（NYRA_LIMIT_TRANSCRIPT_CHARS 可调），后续 ${text.length - maxChars} 字符已截断）`;
 }
 
 /** 本地 whisper.cpp 是否可用：二进制找得到 + 模型文件配了且存在。模型路径配了但文件不存在是配置错，直接抛错（不悄悄走云端花钱）。 */
@@ -292,7 +309,7 @@ export async function transcribeLocal(
     }
     const txtPath = `${outBase}.txt`;
     if (!existsSync(txtPath)) throw new Error("本地 whisper 没有产出转写文本（模型或音频可能有问题）");
-    const text = readFileSync(txtPath, "utf-8").trim();
+    const text = capTranscriptText(readFileSync(txtPath, "utf-8").trim());
     if (!text) throw new Error("转写结果为空（音频里可能没有语音）");
     return { text, seconds: input.durationSeconds, engine: "whisper.cpp" };
   } finally {
@@ -329,7 +346,7 @@ export async function transcribeCloud(
     throw new Error(`云端转写失败（HTTP ${resp.status}）：${body.slice(0, 200) || "当前 provider 可能不支持语音接口，换一个支持语音的 provider 或装本地 whisper.cpp"}`);
   }
   const data = (await resp.json()) as Record<string, unknown>;
-  const text = typeof data.text === "string" ? data.text.trim() : "";
+  const text = capTranscriptText(typeof data.text === "string" ? data.text.trim() : "");
   if (!text) throw new Error("云端转写结果为空（音频里可能没有语音）");
   const usage = data.usage as Record<string, unknown> | undefined;
   const seconds = typeof usage?.seconds === "number" && usage.seconds > 0
@@ -392,7 +409,39 @@ export async function synthesizeSpeech(
     const body = scrubSecretText(await resp.text().catch(() => ""), [endpoint.apiKey]);
     throw new Error(`云端合成失败（HTTP ${resp.status}）：${body.slice(0, 200) || "当前 provider 可能不支持语音接口，换一个支持语音的 provider"}`);
   }
-  const bytes = Buffer.from(await resp.arrayBuffer());
+  // 第 56 批：TTS 响应流式读封顶（默认 32MiB），不 arrayBuffer 整读。
+  const maxTtsBytes = limitFromEnv("TTS_BYTES", 32 * 1024 * 1024, 1024, 1024 * 1024 * 1024);
+  const declared = Number(resp.headers?.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxTtsBytes) {
+    throw new Error(`云端合成音频太大（${formatBytes(declared)}，超过上限 ${formatBytes(maxTtsBytes)}，NYRA_LIMIT_TTS_BYTES 可调）`);
+  }
+  let bytes: Buffer;
+  if (!resp.body) {
+    bytes = Buffer.from(await resp.arrayBuffer());
+    if (bytes.length > maxTtsBytes) {
+      throw new Error(`云端合成音频太大（${formatBytes(bytes.length)}，超过上限 ${formatBytes(maxTtsBytes)}，NYRA_LIMIT_TTS_BYTES 可调）`);
+    }
+  } else {
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.length;
+          if (total > maxTtsBytes) {
+            throw new Error(`云端合成音频太大（已累积 ${formatBytes(total)}，超过上限 ${formatBytes(maxTtsBytes)}，NYRA_LIMIT_TTS_BYTES 可调）`);
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      try { reader.releaseLock(); } catch { /* ignore */ }
+    }
+    bytes = Buffer.concat(chunks);
+  }
   if (bytes.length === 0) throw new Error("云端合成返回了空音频");
   return { bytes, chars: text.length, engine: `cloud:${cfg.ttsModel}` };
 }

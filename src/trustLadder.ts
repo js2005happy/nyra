@@ -43,6 +43,7 @@ import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { businessActionForTool, type BusinessAction } from "./businessRedlines.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { withFileLock } from "./fileLock.ts";
 
 export class TrustLadderError extends Error {}
@@ -204,6 +205,7 @@ export function appendTrustLadderAudit(home: string, entry: Record<string, unkno
     const path = join(resolveHome(home), TRUST_LADDER_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("trust-ladder-audit.jsonl"); return false; }
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");

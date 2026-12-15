@@ -16,10 +16,10 @@ import {
 import { join, resolve, relative, dirname, sep, posix, delimiter, isAbsolute } from "node:path";
 import { appendMemory, searchMemoryEntries, formatMemorySearchResults, previewMemoryDelete, deleteMemoryEntries, listMemoryEntries, memoryOwnerForPath, MemoryDeleteError } from "./memory.ts";
 import { fileSignature } from "./readCache.ts";
-import { CappedText, limitFromEnv, shellOutputCapChars } from "./resourceLimits.ts";
+import { CappedText, limitFromEnv, regexPatternProblem, shellOutputCapChars } from "./resourceLimits.ts";
 import { askApproval } from "./approvalUi.ts";
 import { saveSkillFile, loadSkills, readSkillBody, type Skill } from "./skills.ts";
-import { searchNotes, findNoteFile, writeNoteFile, resolveNoteWriteTarget } from "./notes.ts";
+import { searchNotes, findNoteFile, readNoteText, writeNoteFile, resolveNoteWriteTarget } from "./notes.ts";
 import { evaluate, parseRules, matchPathGlob, type RuleSet } from "./permissionRules.ts";
 import { RuleStore, SessionRules, suggestionFor, rejectionMessage, formatPrefix, type ApprovalDecision, type ApprovalRule } from "./approvalRules.ts";
 import { runSeatbelt, SeatbeltUnavailableError } from "./seatbelt.ts";
@@ -827,7 +827,7 @@ export const TOOL_SCHEMAS: Record<string, unknown>[] = [
     { title: { type: "string" }, steps: { type: "array", maxItems: 100, items: { type: "string" } }, path: { type: "string", default: "plan.md" } },
     ["title", "steps"]),
   schema("grep_search", "在目录里搜索文件内容（子串或正则），返回 文件:行号: 内容。何时用：要找某段代码、某个函数名、某句话在哪些文件里时。何时不用：要读整个文件时不要用它（用 read_file）；要列目录时不要用它（用 list_dir）。典型误用：正则写错搜出一堆无关结果，或 max_results 默认 50 截断了还没翻页。",
-    { pattern: { type: "string", maxLength: 2000 }, path: { type: "string", default: "." }, regex: { type: "boolean", default: false }, case_sensitive: { type: "boolean", default: false }, max_results: { type: "integer", default: 50, minimum: 1, maximum: 500 } },
+    { pattern: { type: "string", maxLength: 500 }, path: { type: "string", default: "." }, regex: { type: "boolean", default: false }, case_sensitive: { type: "boolean", default: false }, max_results: { type: "integer", default: 50, minimum: 1, maximum: 500 } },
     ["pattern"]),
   schema("git_status", "只读查看 git 仓库状态和改动统计（不修改任何内容）。何时用：动手前先看工作区干净不干净、改了哪些文件时。何时不用：要看具体改了什么内容时不要用它（用 git diff 走 shell、或 read_file）；要提交、切换分支时不要用它（它只读）。典型误用：把它当成改动内容的工具。", { path: { type: "string", default: "." } }),
   schema("http_post", "向 URL 发送 HTTP POST 请求（会对外发数据，需审批）。何时用：要往一个已知接口推一段数据时。何时不用：只是读网页时不要用它（用 web_fetch）；目标 URL 是用户没给过的、或要发敏感数据时不要用。典型误用：不经审批就对外发数据，或拿它当 GET 用。",
@@ -4191,7 +4191,7 @@ async function toolNotesRead(ctx: ToolContext, args: Record<string, unknown>): P
   try {
     const file = findNoteFile(home, ref, typeof args.library === "string" && args.library.trim() ? args.library.trim() : undefined);
     if (!file) return `错误：找不到笔记 ${ref}`;
-    return readFileSync(file.abs, "utf-8");
+    return readNoteText(file.abs);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
@@ -4725,15 +4725,32 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
   }
   const root = workspaceReadPath(ctx, path);
   if (!existsSync(root)) return `错误：路径不存在：${path}`;
+  // 第 56 批：函数内自验（不只靠 schema——直达调用绕得过 schema）：
+  // pattern 长度封顶、编译前复杂度启发式拒绝、超长行只匹配前
+  // REGEX_INPUT_CHARS 字并在结果注明（回溯成本随输入长度爆炸）。
+  const maxPatternChars = limitFromEnv("GREP_PATTERN_CHARS", 500, 10, 100_000);
+  if (pattern.length > maxPatternChars) {
+    return `错误：搜索 pattern 超过上限 ${maxPatternChars} 字（NYRA_LIMIT_GREP_PATTERN_CHARS 可放宽）`;
+  }
+  const maxRegexInputChars = limitFromEnv("REGEX_INPUT_CHARS", 65536, 1024, 16 * 1024 * 1024);
+  let longLinesTruncated = 0;
   let match: (line: string) => boolean;
   if (regex) {
+    const problem = regexPatternProblem(pattern);
+    if (problem) return `错误：${problem}`;
     let compiled: RegExp;
     try {
       compiled = new RegExp(pattern, caseSensitive ? "" : "i");
     } catch (err: unknown) {
       return `错误：正则表达式无效：${err instanceof Error ? err.message : String(err)}`;
     }
-    match = (line) => compiled.test(line);
+    match = (line) => {
+      if (line.length > maxRegexInputChars) {
+        longLinesTruncated += 1;
+        return compiled.test(line.slice(0, maxRegexInputChars));
+      }
+      return compiled.test(line);
+    };
   } else {
     const needle = caseSensitive ? pattern : pattern.toLowerCase();
     match = (line) => (caseSensitive ? line : line.toLowerCase()).includes(needle);
@@ -4801,10 +4818,14 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
     }
     }
   }
-  if (!found.length) return walkTruncated ? `未找到匹配内容（遍历已达上限 ${grepFilesCap} 个文件/深度 32，结果可能不完整）` : "未找到匹配内容";
+  const longLineNote = longLinesTruncated > 0
+    ? `\n……（${longLinesTruncated} 行超过 ${maxRegexInputChars} 字，正则只匹配了每行前 ${maxRegexInputChars} 字，结果可能不完整）`
+    : "";
+  if (!found.length) return (walkTruncated ? `未找到匹配内容（遍历已达上限 ${grepFilesCap} 个文件/深度 32，结果可能不完整）` : "未找到匹配内容") + longLineNote;
   let out = found.join("\n");
   if (found.length >= maxResults) out += `\n……（已达上限 ${maxResults} 条）`;
   if (walkTruncated) out += `\n……（遍历已达上限 ${grepFilesCap} 个文件/深度 32，结果可能不完整）`;
+  out += longLineNote;
   return out;
 }
 

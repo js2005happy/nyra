@@ -9,13 +9,14 @@
 //     含剥离后的命令、档位、评审模型与理由，可追溯。
 // 安全红线：评审模型默认关；开关只在 config.json 里由用户改
 // （smart_approvals.reviewer_enabled），网页端切换须显示当前状态。
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkShellDenied, MUTATING_TOOLS } from "./tools.ts";
 import { ALWAYS_ASK_TOOLS } from "./mode.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 export type SmartVerdict = "APPROVE" | "DENY" | "ESCALATE";
 
@@ -115,7 +116,7 @@ export function logAudit(record: AuditRecord, home?: string): void {
   try {
     const h = resolveNyraHome(home);
     mkdirSync(h, { recursive: true, mode: 0o700 });
-    appendFileSync(auditPath(home), JSON.stringify(record) + "\n", "utf-8");
+    appendLedgerLine(auditPath(home), JSON.stringify(record)); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(auditPath(home));
   } catch (err) { /* 审计写失败不阻塞审批本身，但丢账要可见（第 44 批） */ warnAuditWriteFailure("approvals_audit.jsonl", err); }
 }

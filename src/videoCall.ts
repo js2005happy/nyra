@@ -55,7 +55,7 @@ import {
   type CommandRunner, type VisionImageInput,
 } from "./vision.ts";
 import type { UsageSnapshot } from "./usage.ts";
-import { FixedWindowLimiter, limitFromEnv } from "./resourceLimits.ts";
+import { FixedWindowLimiter, limitFromEnv, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class VideoCallError extends Error {}
 
@@ -1800,6 +1800,7 @@ export function appendVideoCallAudit(home: string, entry: Record<string, unknown
     const path = join(home, VIDEO_CALL_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("video-call-audit.jsonl"); return false; }
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");

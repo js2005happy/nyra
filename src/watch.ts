@@ -52,6 +52,7 @@ import { RunStore } from "./runs.ts";
 import { addTask, appendInbox } from "./tasks.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 import { fetchPublic } from "./net.ts";
 
@@ -205,6 +206,7 @@ export function appendWatchAudit(home: string, event: string, fields: Record<str
     const path = watchAuditPath(home);
     mkdirSync(dirname(path), { recursive: true });
     const entry = { at: nowIso(), event, ...fields };
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
