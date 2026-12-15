@@ -16,7 +16,11 @@ const testsDir = join(root, "tests", "node");
 
 // 第 33 批审计后保留的墙钟上界（文件:阈值毫秒），每条阈值都贴在
 // 回归地板之下、正常构造耗时之上留数量级或秒级余量。
+// 第 69 批新增一条：batch69-async-spawn-tree:4500——验证命令
+// 1 秒超时+1 秒宽限整组 SIGKILL 收尾，构造耗时约 2 秒、阈值
+// 4500 留秒级余量，回归地板是杀不掉孙进程拖到测试超时。
 const ALLOWED = [
+  "test-batch69-async-spawn-tree.test.ts:4500",
   "test-exec-daemon.test.ts:4000",
   "test-groups.test.ts:1500",
   "test-hooks.test.ts:5000",
