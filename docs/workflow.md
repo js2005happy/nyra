@@ -186,7 +186,7 @@ nyra workflow activate <名字> --yes                  # 人工确认后激活
 
 - 定义文件：`~/.nyra/workflows/<名字>.yaml|json`（DSL 文本本身，Git 友好；全中文名时文件名用名字哈希前缀）。
 - 注册表：`~/.nyra/workflows.json`（名字 → 状态 `draft` / `trial_passed` / `active` + 试跑记录，原子写 0600，损坏先备份再抛错）。
-- 运行账本：`~/.nyra/workflow-runs.json`（运行记录 + 定义快照，原子写 0600，上限 200 条，超了丢最老的）。每节点输入（渲染后，截断到 4000 字）/输出/耗时/花费都在里面的 `nodes` 数组里，逐节点回看直接读账本；`nyra workflow show <名字>` 只列最近运行的 id 与状态。协调者形态的运行记录里多一个 `coordinator` 对象（轮数、已执行步骤、每步骤执行次数、动态步骤、每轮决定），挂起 `resume` 后从这里续跑；动态步骤也追加进定义快照的 `steps` 里。
+- 运行账本：`~/.nyra/workflow-runs.json`（运行记录 + 定义快照，原子写 0600，上限 200 条，超了丢最老的）。落盘口径（第 17 批）：每节点保存一次，原来每次全量读+整写+fsync、慢盘上连存 205 次要 3.4 秒；现在 250ms 窗口内多次保存合并成一次原子整写（同第 16 批 fsync 合并口径），同进程读立刻看得到待写内容，进程正常退出前刷掉。代价：整机断电 / 进程被强杀时最近一个窗口内的保存可能没落盘，账本停在上一次整写的状态（原子写不留半截文件）；跨进程读者在窗口内看到上一次整写。注册表 `workflows.json` 低频，仍逐次整写。每节点输入（渲染后，截断到 4000 字）/输出/耗时/花费都在里面的 `nodes` 数组里，逐节点回看直接读账本；`nyra workflow show <名字>` 只列最近运行的 id 与状态。协调者形态的运行记录里多一个 `coordinator` 对象（轮数、已执行步骤、每步骤执行次数、动态步骤、每轮决定），挂起 `resume` 后从这里续跑；动态步骤也追加进定义快照的 `steps` 里。
 - 运行事件：`runs/<运行>/events.jsonl` 里有 `workflow_started` / `workflow_node` / `workflow_awaiting_approval` / `workflow_completed` / `workflow_failed` 五种事件（只记元数据与 id，不记节点输入/输出原文、不记绝对路径），协调者形态再加三种（`workflow_coordinator_decision` / `workflow_dynamic_step` / `workflow_coordinator_ask`，同样只记元数据与 id，不记提示词原文与决定全文），`nyra timeline <运行 id>` 能看到。
 
 ## CLI

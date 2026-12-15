@@ -11,7 +11,7 @@
 每次运行的记录都在 `~/.nyra/runs/<运行 ID>/`：
 
 - `state.json`：运行状态、`changed_files`（本轮改过的文件，相对工作目录）、`file_hashes`（运行结束时每个改动文件的 sha256）、`verify_result`（`--verify` 的退出码、是否通过、尝试次数、`tests_modified`）。
-- `events.jsonl`：每行一个事件。`tool_start` / `tool_result` 带 `args_hash`（P1-4 的幂等键）；`verify_started` / `verify_result` 记录验证命令的执行；中断可能截断最后一行，读的时候跳过损坏行。
+- `events.jsonl`：每行一个事件。`tool_start` / `tool_result` 带 `args_hash`（P1-4 的幂等键）；`verify_started` / `verify_result` 记录验证命令的执行；中断可能截断最后一行，读的时候跳过损坏行。落盘口径（第 17 批）：追加立刻写进页缓存、进程崩溃不丢，fsync 在 250ms 窗口内合并成一次（逐条 fsync 在慢盘上约 16–20ms 一次、每工具调用一条）；整机断电时最近一个窗口内的事件行可能丢，读时跳坏行、不破坏整份；`state.json` 原子整写仍逐次 fsync。
 
 复用的是现有 `src/evidence.ts` / `src/artifacts.ts` / `src/runs.ts` / `--verify`，没有另发明存储格式。`file_hashes` 在运行的成功路径与失败路径都会记（读不到的文件跳过，失败不影响运行本身）。
 
