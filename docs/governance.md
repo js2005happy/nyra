@@ -1004,3 +1004,42 @@ containment。统一口径在 `src/pathGuard.ts`，新入口不许再抄一份�
 失败，用 shell:true 修会引入注入面，未动；verify/技能命令超时
 只杀 shell、孙进程可能存活；docker extraArgs 是机主配置显式
 flag，按设计原样进 argv。
+
+## 网络出口与 SSRF 纪律（第 50 批）
+
+统一出口在 `src/net.ts`：`assertPublicUrl` 判起跳，
+`fetchPublic` 逐跳手动重定向。口径分三档：
+
+- **云元数据/链路本地是硬线**：169.254.0.0/16、fe80::/10、
+  metadata.google.internal（含 IPv4 映射形）任何放行开关都开
+  不了——`NYRA_ALLOW_PRIVATE_URLS=1`、机主显式配置、审批通过
+  都不放行。没有任何合法服务住在元数据地址上。
+- **机主点名的私网/环回可放行**：Ollama 等本地 provider、
+  局域网 peer 名片、watch 监测的内网页面、浏览器导航到本地
+  开发站、MCP HTTP 本地服务、git 私有主机——起跳地址是机主
+  配置/登记/审批里写明的，按配置放行（`allowPrivate`）。
+- **远端给的地址不享受放行**：重定向 Location、SSO 发现文档
+  端点、Slack 动态 WS/附件 URL、队伍包下载跳转，一律按公网
+  口径复检；私网/元数据目标直接拒绝。重定向逐跳手动跟随
+  （上限 5），跨 origin 剥 Authorization/Cookie 与名字带
+  token/api-key/secret 的头，带 body 的 307/308 跨 origin
+  直接拒绝（审批与配置只认起跳目标）；凭据型客户端
+  （MCP、AG-UI、GatewayClient、cloud、OAuth token、Jev、
+  Slack 附件）干脆不跟重定向，3xx 按错误报。
+
+其余纪律：协议只认 http/https（队伍包与 SSO 只认 https，
+Slack Socket Mode 只认 wss 且公网、附件只认 Slack 文件
+主机）；响应体流式封顶（先查 content-length、再边读边熔断，
+不整包进内存再查）；超时罩到正文读完，不只罩响应头；
+IP 分类含 NAT64/Teredo/6to4/丢弃前缀/IPv4 兼容形，翻译
+前缀内嵌的内网地址不逐个解包、一律按保留判；TLS 校验
+全仓不关闭（无 rejectUnauthorized 类开关）。
+
+诚实边界：DNS 预检与真正连接之间仍有 TOCTOU（重绑定
+窗口），根治要钉 IP 连接——`egressGate` 已有此能力但只
+服务沙箱子进程，主进程 fetch 未接；https 出口另有证书
+校验兜底，明文 http 公网目标残留此窗口。浏览器页面内
+子资源/页面自身重定向、yt-dlp 内部子 URL 由浏览器/yt-dlp
+自行发出，起跳校验挡不住（媒体范围卡另收紧非默认端口）；
+shell 工具的出网靠审批与沙箱，不靠 URL 校验；Hub 中继
+明文 ws 与无鉴权 hello 是既有设计问题，未在本批改。
