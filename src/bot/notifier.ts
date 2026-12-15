@@ -24,7 +24,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
 import { recordBotEvent } from "./approvalBridge.ts";
-import { atomicWriteJson } from "./dedupAndQuota.ts";
+import { atomicWriteJson, withBotFileLock } from "./dedupAndQuota.ts";
 import type { BotNotifierPolicy } from "./types.ts";
 
 export const BOT_NOTIFY_STATE_FILE = "bot-notify-state.json";
@@ -77,10 +77,15 @@ interface NotifyStateFile {
   lastValue: Record<string, string>;
   /** watch 上次见到的文件哈希（"missing" = 文件不存在）。 */
   watchHash: Record<string, string>;
+  /**
+   * watch 基线推进时间（第 45 批新增，旧账本没有按 0）：多实例合并时
+   * 按它判谁的基线新，没有时间戳就分不清新旧、只能整表覆盖。
+   */
+  watchHashAt: Record<string, number>;
 }
 
 function emptyStateFile(): NotifyStateFile {
-  return { version: 1, lastNotifiedAt: {}, lastValue: {}, watchHash: {} };
+  return { version: 1, lastNotifiedAt: {}, lastValue: {}, watchHash: {}, watchHashAt: {} };
 }
 
 function fileHash(path: string): string | null {
@@ -117,16 +122,52 @@ export class BotNotifier {
     this.nowFn = opts.now ?? Date.now;
     this.deliveryChatIdFn = opts.deliveryChatId;
     this.stateFile = emptyStateFile();
+    this.mergeFromDisk();
+  }
+
+  /**
+   * 重读状态文件并按 key 合并（第 45 批）：冷却按 lastNotifiedAt 取较新
+   * 的那次（值跟着时间走），watch 基线按 watchHashAt 取较新的。别的
+   * 实例/进程刚推过的冷却与刚推进的基线立刻可见，本实例整表 save 不再
+   * 把它们覆盖回旧值（旧写法会让冷却失效重复推、基线回退重复报变化）。
+   * 推送本身不是原子的：两个实例同一 tick 都判 due、都发出，仍可能
+   * 重复推一次——合并保证的是状态不回退、重复至多这一轮，不假装能
+   * 跨进程恰好一次。
+   */
+  private mergeFromDisk(): void {
+    let disk: NotifyStateFile | null = null;
     try {
-      const raw = readFileSync(join(resolveNyraHome(this.home), BOT_NOTIFY_STATE_FILE), "utf-8");
-      const parsed = JSON.parse(raw) as unknown;
+      const parsed = JSON.parse(readFileSync(join(resolveNyraHome(this.home), BOT_NOTIFY_STATE_FILE), "utf-8")) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         const p = parsed as Partial<NotifyStateFile>;
-        if (p.lastNotifiedAt && typeof p.lastNotifiedAt === "object") this.stateFile.lastNotifiedAt = p.lastNotifiedAt as Record<string, number>;
-        if (p.lastValue && typeof p.lastValue === "object") this.stateFile.lastValue = p.lastValue as Record<string, string>;
-        if (p.watchHash && typeof p.watchHash === "object") this.stateFile.watchHash = p.watchHash as Record<string, string>;
+        disk = emptyStateFile();
+        if (p.lastNotifiedAt && typeof p.lastNotifiedAt === "object") disk.lastNotifiedAt = p.lastNotifiedAt;
+        if (p.lastValue && typeof p.lastValue === "object") disk.lastValue = p.lastValue;
+        if (p.watchHash && typeof p.watchHash === "object") disk.watchHash = p.watchHash;
+        if (p.watchHashAt && typeof p.watchHashAt === "object") disk.watchHashAt = p.watchHashAt;
       }
     } catch { /* 没有或损坏都当空状态：最坏是多推一次，不丢告警 */ }
+    if (!disk) return;
+    const local = this.stateFile;
+    for (const [k, at] of Object.entries(disk.lastNotifiedAt)) {
+      if (typeof at !== "number" || !Number.isFinite(at)) continue;
+      if (at > (local.lastNotifiedAt[k] ?? -Infinity)) {
+        local.lastNotifiedAt[k] = at;
+        if (typeof disk.lastValue[k] === "string") local.lastValue[k] = disk.lastValue[k];
+      }
+    }
+    for (const [k, v] of Object.entries(disk.lastValue)) {
+      if (typeof v === "string" && local.lastValue[k] === undefined) local.lastValue[k] = v;
+    }
+    for (const [k, hash] of Object.entries(disk.watchHash)) {
+      if (typeof hash !== "string") continue;
+      const diskAt = typeof disk.watchHashAt[k] === "number" && Number.isFinite(disk.watchHashAt[k]) ? disk.watchHashAt[k] : 0;
+      const localAt = local.watchHashAt[k] ?? 0;
+      if (diskAt > localAt || (diskAt === localAt && local.watchHash[k] === undefined)) {
+        local.watchHash[k] = hash;
+        local.watchHashAt[k] = diskAt;
+      }
+    }
   }
 
   /** 开的条件：显式开 + 配了 owner + 配了目标会话（config 或 Deliver here）；缺一个就不推。 */
@@ -146,10 +187,20 @@ export class BotNotifier {
     return this.policy.targetChatId;
   }
 
+  /** 锁内重读合并后整表写（第 45 批）：本地刚提交的冷却/基线时间戳最新，合并不会被磁盘旧值盖掉。 */
   private save(): void {
-    try {
-      atomicWriteJson(this.home, BOT_NOTIFY_STATE_FILE, this.stateFile);
-    } catch { /* 状态写盘失败不破坏推送：最坏是冷却失效多推一次 */ }
+    withBotFileLock(this.home, "bot-notify-state", "推送状态账本", () => {
+      this.mergeFromDisk();
+      try {
+        atomicWriteJson(this.home, BOT_NOTIFY_STATE_FILE, this.stateFile);
+      } catch { /* 状态写盘失败不破坏推送：最坏是冷却失效多推一次 */ }
+    });
+  }
+
+  /** 推进 watch 基线（带时间戳，合并时判新旧）。 */
+  private setWatchBaseline(id: string, hash: string): void {
+    this.stateFile.watchHash[id] = hash;
+    this.stateFile.watchHashAt[id] = this.nowFn();
   }
 
   private audit(outcome: string, extra: Record<string, unknown>): void {
@@ -163,6 +214,8 @@ export class BotNotifier {
    * 落盘，此前先记冷却再发，发送失败也把冷却消费掉，告警静默丢一轮。
    */
   private notifyDue(key: string, value: string): boolean {
+    // 第 45 批：判定前重读合并，别的实例刚推过的冷却立刻算数。
+    this.mergeFromDisk();
     const lastAt = this.stateFile.lastNotifiedAt[key];
     const lastVal = this.stateFile.lastValue[key];
     return !(lastVal === value && typeof lastAt === "number" && this.nowFn() - lastAt < this.policy.notifyCooldownMs);
@@ -249,10 +302,12 @@ export class BotNotifier {
     // Watch：文件哈希变了才推一次，只报“变了”，不含文件内容。
     for (const w of this.policy.watches) {
       const hash = fileHash(w.file) ?? "missing";
+      // 第 45 批：读基线前重读合并，别的实例已推进的基线不重复报。
+      this.mergeFromDisk();
       const prev = this.stateFile.watchHash[w.id];
       if (prev === undefined) {
         // 第一次见到：只记基线，不推。
-        this.stateFile.watchHash[w.id] = hash;
+        this.setWatchBaseline(w.id, hash);
         this.save();
         continue;
       }
@@ -260,7 +315,7 @@ export class BotNotifier {
       if (!this.notifyDue(`watch:${w.id}`, hash)) {
         // 同一哈希冷却期内已成功推过（值又变回来了）：基线推进即可，
         // 不重推。此分支只在 commitNotify 已落盘时成立，不会吞告警。
-        this.stateFile.watchHash[w.id] = hash;
+        this.setWatchBaseline(w.id, hash);
         this.save();
         continue;
       }
@@ -269,7 +324,7 @@ export class BotNotifier {
       // 下一 tick 哈希仍与基线不同，照样重推（此前先推进再发，失败
       // 就把这次变化静默吞了）。
       if (await this.push("watch", text)) {
-        this.stateFile.watchHash[w.id] = hash;
+        this.setWatchBaseline(w.id, hash);
         this.commitNotify(`watch:${w.id}`, hash);
         pushed.push(text);
         try {

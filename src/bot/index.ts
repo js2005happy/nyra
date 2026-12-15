@@ -45,7 +45,7 @@
 // transcribeVoiceAttachment 转文字当任务（本地优先，云端须绑定显式开）。
 // 路由决定本身由网关写 bot-audit.jsonl（outcome routed/dropped，带
 // binding_id/rule/reason），本文件的 audit 闭包只给每条记录补 binding_id。
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Agent, type ApproveFn } from "../agent.ts";
 import { loadConfig, resolveHome, resolveProvider, resolveSandbox } from "../config.ts";
@@ -101,7 +101,8 @@ export {
   TELEGRAM_TOKEN_KEY,
 } from "./telegramToken.ts";
 import { processAttachments } from "./attachments.ts";
-import { DedupStore, QuotaStore } from "./dedupAndQuota.ts";
+import { DedupStore, QuotaStore, type BudgetReservation } from "./dedupAndQuota.ts";
+import { isPidAlive } from "../fileLock.ts";
 import { trimMapFifo } from "../bounded.ts";
 import { splitMessage } from "./formatter.ts";
 import { BotNotifier } from "./notifier.ts";
@@ -1226,21 +1227,50 @@ export class BotRunner {
       return;
     }
     // 配额三档（用户/天、群聊/分钟、当天 token 预算）。
+    // 第 45 批：入口同步原子消费——用户额度查+记同一临界区、预算查+预留
+    // 同一临界区，不再「入口查、多个 await 后才记」，并发消息穿透不了
+    // 上限。退还口径：消费/预留之后、进模型之前没处理成的（群聊限流、
+    // 预算拦、附件为空、语音转写失败/为空、占位发不出、排队被取消/队列
+    // 满）退还用户额度并释放预留；进了模型之后失败/超时/取消不退（已
+    // 实际处理，与旧 recordUser 在占位后记的口径一致），预算按实际花费
+    // 结算、失败未知花费只释放预留不记（旧口径同样不记）。
     const senderKey = `${msg.channel}:${msg.senderId}`;
-    if (!this.quota.userAllowed(senderKey, this.policy.perUserDailyLimit)) {
+    if (!this.quota.tryConsumeUser(senderKey, this.policy.perUserDailyLimit)) {
       await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: `今天的消息额度已用完（每人每天 ${this.policy.perUserDailyLimit} 条），明天再来。` });
       audit("blocked:quota-user");
       return;
     }
     if (!this.quota.chatMinuteAllowed(key, this.policy.perChatPerMinuteLimit)) {
+      this.quota.refundUser(senderKey);
       audit("blocked:quota-chat");
       return;
     }
-    if (!this.quota.budgetAllowed(this.policy.dailyTokenBudgetUsd)) {
+    // 预留有效期盖住排队+执行（profile.timeoutMs 是入队到出结果的上限，
+    // 再留 5 分钟给附件/占位阶段）；过期只影响挡不挡别人，结算照常记。
+    const budgetReservation: BudgetReservation | null = this.quota.tryReserveBudget(
+      this.policy.dailyTokenBudgetUsd,
+      { ttlMs: profile.timeoutMs + 5 * 60 * 1000 },
+    );
+    if (budgetReservation === null) {
+      this.quota.refundUser(senderKey);
       await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: "今天的 token 预算已用完，明天再来。" });
       audit("blocked:quota-budget");
       return;
     }
+    // 没进模型就退还+释放的一次性收尾（各提前返回路径共用）。
+    let quotaSettled = false;
+    const refundQuota = (): void => {
+      if (quotaSettled) return;
+      quotaSettled = true;
+      this.quota.refundUser(senderKey);
+      this.quota.releaseBudget(budgetReservation);
+    };
+    // 进了模型后的预算结算（只结算一次；用户额度不退）。
+    const settleQuota = (actualUsd: number | null): void => {
+      if (quotaSettled) return;
+      quotaSettled = true;
+      this.quota.settleBudget(budgetReservation, actualUsd);
+    };
     // Phase 3：附件处理（配额之后——附件下载也要受配额约束，
     // 否则光发附件就能绕过限额刷下载）。文本文档提取进上下文，图片只
     // 记元信息；没正文、又没提取出可用内容时只回说明，不进模型。
@@ -1250,10 +1280,16 @@ export class BotRunner {
     const voiceAtts = msg.attachments.filter((a) => a.kind === "voice");
     const otherAtts = msg.attachments.filter((a) => a.kind !== "voice");
     if (otherAtts.length > 0) {
-      const attRes = await processAttachments(this.adapter, otherAtts, {
-        maxBytes: this.policy.attachmentMaxBytes,
-        textChars: this.policy.attachmentTextChars,
-      });
+      let attRes;
+      try {
+        attRes = await processAttachments(this.adapter, otherAtts, {
+          maxBytes: this.policy.attachmentMaxBytes,
+          textChars: this.policy.attachmentTextChars,
+        });
+      } catch (err) {
+        refundQuota();
+        throw err;
+      }
       attachmentNotices = attRes.notices;
       if (attRes.extractedText) {
         effectiveText = effectiveText.trim()
@@ -1269,11 +1305,13 @@ export class BotRunner {
     if (voiceAtts.length > 0) {
       const voice = await this.transcribeVoiceAttachment(voiceAtts[0]!);
       if (!voice.ok) {
+        refundQuota();
         await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: `语音转写失败：${voice.error}` });
         audit("error:voice-transcribe", { error: voice.error });
         return;
       }
       if (!voice.text.trim()) {
+        refundQuota();
         await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: "语音里没识别出文字，请再说一次。" });
         audit("notice:voice-empty");
         return;
@@ -1281,9 +1319,12 @@ export class BotRunner {
       attachmentNotices.unshift(`已把语音转成文字（${voice.engine}）`);
       if (voiceAtts.length > 1) attachmentNotices.unshift("只转写了第一条语音，其余忽略。");
       effectiveText = effectiveText.trim() ? `${effectiveText}\n\n${voice.text}` : voice.text;
+      // 转写花费已实际发生，立刻记账；与在途预留并存期间预算口径偏保守
+      // （预留+转写费双算到结算为止），只会多挡、不会穿透。
       if (voice.costUsd !== null) this.quota.recordSpent(voice.costUsd);
     }
     if (!effectiveText.trim()) {
+      refundQuota();
       await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: attachmentNotices.join("\n") });
       audit("notice:attachment");
       return;
@@ -1293,10 +1334,10 @@ export class BotRunner {
     try {
       placeholderId = await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: "处理中…" });
     } catch (err) {
+      refundQuota();
       audit("error:placeholder", { error: err instanceof Error ? err.message : String(err) });
       return;
     }
-    this.quota.recordUser(senderKey);
     const replied = { done: false };
     // 第 44 批：结论句投递——先编辑占位，编辑失败用 sendText 补发同一
     // 句；补发也失败记审计 error:deliver + stderr，不静默（取消/失败/
@@ -1317,7 +1358,9 @@ export class BotRunner {
     // 请求上下文只在本次任务跑的时候挂在会话上（approveFn 靠它发审批提示）；
     // 同一会话的任务串行，任务开始时挂、结束时摘，不会被后一条消息提前覆盖。
     const ctx = { chatId: msg.chatId, threadId: msg.threadId, senderId: msg.senderId, profile };
+    let taskStarted = false;
     const result = await this.queue.enqueue(key, async (signal) => {
+      taskStarted = true;
       this.sessionCtx.set(key, ctx);
       try {
         // 缺口 42 第二批：消息到了就唤醒 Bot 的电脑（休眠只是状态位，workspace
@@ -1326,7 +1369,7 @@ export class BotRunner {
         const res = await this.agentRunFn(key, effectiveText, signal);
         if (signal.aborted) return;
         this.recordTaskActivity(key, true, res.spentUsd);
-        this.quota.recordSpent(res.spentUsd);
+        settleQuota(res.spentUsd);
         // 附件说明贴在回复前面（“已读取文档 X”“图片暂不支持看图”这类
         // 提示用户要看到；没附件时 notices 为空，回复原样不变）。
         const replyText = attachmentNotices.length
@@ -1384,9 +1427,15 @@ export class BotRunner {
         replied.done = true;
         audit("error:agent", { error: message });
       } finally {
+        // 失败/取消/中途 abort 没结算过的，在这里只释放预留（花费未知不记）。
+        settleQuota(null);
         if (this.sessionCtx.get(key) === ctx) this.sessionCtx.delete(key);
       }
     }, { timeoutMs: profile.timeoutMs });
+    if (result === "cancelled" && !taskStarted) {
+      // 排队被取消/队列满：任务函数没跑过、没进模型，退还额度并释放预留。
+      refundQuota();
+    }
     if (result === "cancelled" && !replied.done) {
       // 排队时被 /stop 取消：任务函数没跑过，占位还挂着，这里收尾
       // （edit 失败 sendText 补发，见 editOrSend）。
@@ -1607,22 +1656,102 @@ function readPid(home: string, channel: BotChannelName): number | null {
 }
 
 function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+  return isPidAlive(pid);
+}
+
+/**
+ * pidfile 原子占位（第 45 批）：启动第一步用 wx 独占创建写自己的 pid，
+ * 创建成功才算占住。旧写法先查存活、隔着 token 解析等一堆 await 才
+ * writeFileSync 覆盖写，两个 start 并发都能通过检查、同 token 双跑。
+ * EEXIST 时读现有 pid 验存活：活着（包括 pid 被无关进程复用——保守
+ * 拒绝，报错里带 pid 供人核对）就报占用；死了/内容损坏走 stale 回收：
+ * rename 抢占后校验内容与刚才读到的一致才删，校验发现换成了新占位
+ * 就 rename 放回去，不误删别人的占位（放回时原位已被第三者占用的
+ * 毫秒级三方竞态与 fileLock 同款边界，被误抢的占位只能删、其持有者
+ * 退出时校验 pid 不是文件现值而不误删）。内容为空/不可解析可能是
+ * 占位者刚 wx 建文件还没写完，文件够新就等一等重读，不当 stale 抢。
+ * 网关（channels/gateway.ts）共用同一套。
+ */
+export function claimPidFile(path: string): { claimed: true } | { claimed: false; pid: number | null } {
+  mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      writeFileSync(path, `${process.pid}\n`, { encoding: "utf-8", mode: 0o600, flag: "wx" });
+      return { claimed: true };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+    }
+    let raw: string;
+    try {
+      raw = readFileSync(path, "utf-8");
+    } catch {
+      continue; // 刚被释放，重试占位
+    }
+    const pid = Number(raw.trim());
+    if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
+      return { claimed: false, pid };
+    }
+    if (!(Number.isInteger(pid) && pid > 0)) {
+      // 内容不可解析：可能是占位者写一半。文件还新就等它写完重读。
+      try {
+        if (Date.now() - statSync(path).mtimeMs < 2000) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+          continue;
+        }
+      } catch { continue; }
+    }
+    // stale 回收：rename 抢占，校验内容没变才删。
+    const grave = `${path}.stale-${process.pid}-${Date.now()}-${attempt}`;
+    try {
+      renameSync(path, grave);
+    } catch {
+      continue; // 别人先回收了，重走循环
+    }
+    let graveRaw: string | null = null;
+    try { graveRaw = readFileSync(grave, "utf-8"); } catch { /* 读不到按已变处理 */ }
+    if (graveRaw === raw) {
+      try { rmSync(grave, { force: true }); } catch { /* ignore */ }
+    } else {
+      // 误抢了新占位：放回去；原位已被占的极端竞态只能删（见上边界）。
+      try { renameSync(grave, path); } catch {
+        try { rmSync(grave, { force: true }); } catch { /* ignore */ }
+      }
+    }
   }
+  // 反复竞态没占上：报当前占用者（读不到就 null），不假装占住。
+  let pid: number | null = null;
+  try {
+    const n = Number(readFileSync(path, "utf-8").trim());
+    if (Number.isInteger(n) && n > 0) pid = n;
+  } catch { /* ignore */ }
+  return { claimed: false, pid };
 }
 
-function writePid(home: string, channel: BotChannelName): void {
-  const dir = resolveNyraHome(home);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(pidPath(home, channel), `${process.pid}\n`, { encoding: "utf-8", mode: 0o600 });
-}
-
-function removePid(home: string, channel: BotChannelName): void {
-  try { rmSync(pidPath(home, channel), { force: true }); } catch { /* ignore */ }
+/**
+ * 删 pidfile 前校验（第 45 批）：文件现值是 expectedPid 才删。rename
+ * 抢占后校验、不是就放回去，校验与删除之间不会被换成别人的占位。
+ * shutdown 传自己的 pid（只删自己的）；stop 传被停进程的 pid（它自己
+ * 退出时也会删，谁先谁删、后到的看到现值已变就放手）。
+ */
+export function releasePidFile(path: string, expectedPid: number = process.pid): void {
+  const grave = `${path}.rel-${process.pid}-${Date.now()}`;
+  try {
+    renameSync(path, grave);
+  } catch {
+    return; // 没有 pidfile，无事可做
+  }
+  let pid: number | null = null;
+  try {
+    const n = Number(readFileSync(grave, "utf-8").trim());
+    if (Number.isInteger(n) && n > 0) pid = n;
+  } catch { /* 内容损坏：不是可校验的占位，放回去不删 */ }
+  if (pid === expectedPid) {
+    try { rmSync(grave, { force: true }); } catch { /* ignore */ }
+  } else {
+    try { renameSync(grave, path); } catch {
+      try { rmSync(grave, { force: true }); } catch { /* ignore */ }
+    }
+  }
 }
 
 // -- CLI：nyra bot telegram <start|stop|status> ----
@@ -1666,9 +1795,7 @@ export function handleBotStatus(home: string): number {
   let gwPid: number | null = null;
   try {
     const raw = Number(readFileSync(join(resolveNyraHome(resolvedHome), "channel-gateway.pid"), "utf-8").trim());
-    if (Number.isInteger(raw) && raw > 0) {
-      try { process.kill(raw, 0); gwPid = raw; } catch { /* 进程已死 */ }
-    }
+    if (Number.isInteger(raw) && raw > 0 && isPidAlive(raw)) gwPid = raw;
   } catch { /* 没有 pidfile */ }
   process.stdout.write(`渠道网关：${gwPid !== null ? `运行中（pid ${gwPid}）` : "未运行"}（nyra channels status 看详情）\n`);
   const summary = computerResourceSummary(resolvedHome);
@@ -1844,7 +1971,8 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
   if (action === "stop") {
     const pid = readPid(resolvedHome, cn);
     if (pid === null || !pidAlive(pid)) {
-      if (pid !== null) removePid(resolvedHome, cn);
+      // stale pidfile 只在现值仍是这个死 pid 时清，不误删刚占位的新进程。
+      if (pid !== null) releasePidFile(pidPath(resolvedHome, cn), pid);
       process.stdout.write(`${label} Bot 未在运行。\n`);
       return 0;
     }
@@ -1854,7 +1982,17 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
       process.stderr.write(`停止失败：${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
     }
-    removePid(resolvedHome, cn);
+    // 第 45 批：等它真退出再删 pidfile——旧写法发完信号立刻删，用户
+    // 马上 start 会与还没退干净的旧进程同 token 双跑。5 秒没退就留着
+    // pidfile 如实报（它自己退出时 shutdown 也会校验删除）。
+    for (let waited = 0; waited < 5000 && pidAlive(pid); waited += 100) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (pidAlive(pid)) {
+      process.stderr.write(`已向 ${label} Bot（pid ${pid}）发停止信号，但 5 秒内还没退出；pidfile 先留着，确认退出后再启动。\n`);
+      return 1;
+    }
+    releasePidFile(pidPath(resolvedHome, cn), pid);
     process.stdout.write(`已停止 ${label} Bot（pid ${pid}）。\n`);
     return 0;
   }
@@ -1891,12 +2029,26 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
     return 0;
   }
   if (action === "start") {
-    const pid = readPid(resolvedHome, cn);
-    if (pid !== null && pidAlive(pid)) {
-      process.stderr.write(`${label} Bot 已在运行（pid ${pid}），先 nyra bot ${channel} stop 再启动。\n`);
+    // 第 45 批：启动第一步原子占位 pidfile，之后任何失败都释放占位；
+    // 占位后再查渠道网关 pidfile——网关也在跑同一渠道 token 会双跑。
+    // 网关侧对称地先占自己的 pidfile 再查各渠道 pidfile：谁后占位谁
+    // 的检查必看到对方并退让，不存在两边都查过、都启动的窗口。
+    const claim = claimPidFile(pidPath(resolvedHome, cn));
+    if (!claim.claimed) {
+      process.stderr.write(`${label} Bot 已在运行（pid ${claim.pid ?? "未知"}），先 nyra bot ${channel} stop 再启动。\n`);
       return 1;
     }
-    if (pid !== null) removePid(resolvedHome, cn);
+    const releaseClaim = (): void => releasePidFile(pidPath(resolvedHome, cn), process.pid);
+    let gwPid: number | null = null;
+    try {
+      const raw = Number(readFileSync(join(resolveNyraHome(resolvedHome), "channel-gateway.pid"), "utf-8").trim());
+      if (Number.isInteger(raw) && raw > 0 && raw !== process.pid && isPidAlive(raw)) gwPid = raw;
+    } catch { /* 没有网关 pidfile */ }
+    if (gwPid !== null) {
+      releaseClaim();
+      process.stderr.write(`渠道网关正在运行（pid ${gwPid}），它可能已在跑 ${label} 渠道；先 nyra channels stop 停掉网关，再单独启动 ${label} Bot，避免同 token 双跑。\n`);
+      return 1;
+    }
     const config = loadConfig(resolvedHome);
     let adapter: ChannelAdapter;
     if (cn === "slack") {
@@ -1904,6 +2056,7 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
       if (!tokens.appToken || !tokens.botToken) {
         const hint = "先在 Slack 后台（api.slack.com/apps）建 app，开 Socket Mode（拿 app-level token xapp-…）+ Bot User（拿 bot token xoxb-…）";
         process.stderr.write(`未找到 ${label} token：${hint}，再用环境变量 ${SLACK_APP_TOKEN_ENV} 与 ${SLACK_BOT_TOKEN_ENV}（或 nyra vault add 分别存）存两个 token（详见 docs/bot.md）。\n`);
+        releaseClaim();
         return 1;
       }
       adapter = new SlackAdapter({ appToken: tokens.appToken, botToken: tokens.botToken });
@@ -1912,6 +2065,7 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
       if (!creds.token || !creds.phoneNumberId) {
         const hint = "先在 Meta 开发者后台（developers.facebook.com）建 WhatsApp 应用，拿 system user access token + 号码 id（Phone Number ID）";
         process.stderr.write(`未找到 ${label} 凭证：${hint}，再用环境变量 ${WHATSAPP_TOKEN_ENV} 与 ${WHATSAPP_PHONE_ID_ENV}（或 nyra vault add 分别存）（详见 docs/bot.md）。\n`);
+        releaseClaim();
         return 1;
       }
       adapter = new WhatsAppAdapter({ token: creds.token, phoneNumberId: creds.phoneNumberId });
@@ -1923,10 +2077,12 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
         token = await resolveTelegramTokenAsync(resolvedHome, config);
       } catch (err) {
         process.stderr.write(`拿 Telegram token 失败：${err instanceof Error ? err.message : String(err)}\n`);
+        releaseClaim();
         return 1;
       }
       if (!token.token) {
         process.stderr.write(`未找到 Telegram Bot token：先在 @BotFather 建机器人，再用环境变量 ${TELEGRAM_TOKEN_ENV} 或 nyra vault add ${TELEGRAM_TOKEN_ENV} 存 token；或把 token 存进连接器 custom.telegram 并在 config 里配 bot.telegram.token_source="connector"（详见 docs/telegram-entry.md）。\n`);
+        releaseClaim();
         return 1;
       }
       adapter = new TelegramAdapter({ token: token.token });
@@ -1934,23 +2090,29 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
       const token = resolveDiscordToken(resolvedHome);
       if (!token.token) {
         process.stderr.write(`未找到 ${label} Bot token：先在 Discord 开发者门户（discord.com/developers）建应用 + Bot，并开启 Message Content Intent，再用环境变量 ${DISCORD_TOKEN_ENV} 或 nyra vault add ${DISCORD_TOKEN_ENV} 存 token（详见 docs/bot.md）。\n`);
+        releaseClaim();
         return 1;
       }
       adapter = new DiscordAdapter({ token: token.token });
     }
-    const runner = new BotRunner({
-      home: resolvedHome,
-      workdir: process.cwd(),
-      config,
-      adapter,
-      // 第 5 批：直接启动 Telegram 时才开配对门（其他渠道的 cn 不是 telegram，门不生效）。
-      telegramPairingGate: cn === "telegram",
-    });
-    writePid(resolvedHome, cn);
+    let runner: BotRunner;
+    try {
+      runner = new BotRunner({
+        home: resolvedHome,
+        workdir: process.cwd(),
+        config,
+        adapter,
+        // 第 5 批：直接启动 Telegram 时才开配对门（其他渠道的 cn 不是 telegram，门不生效）。
+        telegramPairingGate: cn === "telegram",
+      });
+    } catch (err) {
+      releaseClaim();
+      throw err;
+    }
     process.stdout.write(`${label} Bot 已启动（pid ${process.pid}，模型：${runner.modelName ?? "未配置"}，电脑：${runner.boundComputer ? `${runner.boundComputer.id}（${runner.boundComputer.name}）` : "未接"}）。Ctrl+C 停止，或 nyra bot ${channel} stop。\n`);
     const shutdown = (): void => {
       runner.stopPolling();
-      removePid(resolvedHome, cn);
+      releaseClaim();
       process.exit(0);
     };
     process.on("SIGINT", shutdown);
@@ -1962,8 +2124,8 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
       // 且下一次 Ctrl+C 先被旧 runner 的 shutdown 吞掉。
       process.removeListener("SIGINT", shutdown);
       process.removeListener("SIGTERM", shutdown);
+      releaseClaim();
     }
-    removePid(resolvedHome, cn);
     return 0;
   }
   process.stdout.write(`用法：nyra bot ${channel} <start|stop|status>\n`);

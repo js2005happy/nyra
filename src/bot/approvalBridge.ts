@@ -30,7 +30,7 @@ import { join } from "node:path";
 import { EvidenceStore } from "../evidence.ts";
 import { resolveNyraHome } from "../memory.ts";
 import { RunStore } from "../runs.ts";
-import { atomicWriteJson } from "./dedupAndQuota.ts";
+import { atomicWriteJson, withBotFileLock } from "./dedupAndQuota.ts";
 import type { BotRole } from "./router.ts";
 import type { BotPolicy } from "./types.ts";
 
@@ -210,7 +210,12 @@ export class ApprovalBridge {
   private readonly isApproverFn: ApprovalBridgeOptions["isApprover"];
   private readonly approvalChatOverrideFn: ApprovalBridgeOptions["approvalChatOverride"];
   private items = new Map<string, PendingApproval>();
-  private waiters = new Map<string, { resolve: (d: BridgeDecision) => void; timer: ReturnType<typeof setTimeout> }>();
+  private waiters = new Map<string, {
+    resolve: (d: BridgeDecision) => void;
+    timer: ReturnType<typeof setTimeout>;
+    /** 第 45 批：跨实例/进程决定的轮询（决定可能落在别的 runner 上）。 */
+    poll: ReturnType<typeof setInterval>;
+  }>();
   /** session 档授权：只在内存里，进程重启即失效。 */
   private sessionGrants = new Map<string, ApprovalGrant>();
   /** always 档授权：持久化进 bot-approval-grants.json。 */
@@ -227,11 +232,41 @@ export class ApprovalBridge {
     this.nowFn = opts.now ?? Date.now;
     this.isApproverFn = opts.isApprover;
     this.approvalChatOverrideFn = opts.approvalChatOverride;
-    this.load();
-    this.loadGrants();
+    this.mergeApprovalsFromDisk(true);
+    this.refreshGrantsFromDisk();
   }
 
-  private load(): void {
+  /**
+   * 同一条审批的合并规则（第 45 批）：终态永远压过 pending——别处已决定
+   * 的审批不能被本实例的陈旧 pending 视图复活；两边都终态取决定较晚的；
+   * 两边都 pending 以本实例为准、只补它缺的提示投递字段（提示可能由别
+   * 的实例发出）。返回合并后应保留的那条。
+   */
+  private mergeApprovalItem(local: PendingApproval, disk: PendingApproval): PendingApproval {
+    const fillPrompt = (keep: PendingApproval, from: PendingApproval): PendingApproval => {
+      if (!keep.promptMessageId && from.promptMessageId) {
+        keep.promptMessageId = from.promptMessageId;
+        keep.promptChatId = from.promptChatId ?? null;
+        keep.promptThreadId = from.promptThreadId ?? null;
+      }
+      return keep;
+    };
+    if (local.status !== "pending" && disk.status === "pending") return fillPrompt(local, disk);
+    if (disk.status !== "pending" && local.status === "pending") return fillPrompt(disk, local);
+    if (local.status !== "pending" && disk.status !== "pending") {
+      return (disk.decidedAt ?? 0) > (local.decidedAt ?? 0) ? fillPrompt(disk, local) : fillPrompt(local, disk);
+    }
+    return fillPrompt(local, disk);
+  }
+
+  /**
+   * 重读审批账本并按 id 合并（第 45 批）：别的实例/进程新建或决定的审批
+   * 立刻可见，本实例的整表 save 不再把它们覆盖掉。只有构造时
+   * （markExpired）把上个进程留下的过期 pending 标 expired（旧 load
+   * 口径）；运行中合并绝不标——标了 sweep 的 expire 就看不到 pending，
+   * 审计/事件/提示结论全丢。运行中的过期收尾归 expire/sweepExpired。
+   */
+  private mergeApprovalsFromDisk(markExpired = false): void {
     let data: ApprovalsFile | null = null;
     try {
       data = JSON.parse(readFileSync(join(resolveNyraHome(this.home), BOT_APPROVALS_FILE), "utf-8")) as ApprovalsFile;
@@ -240,36 +275,74 @@ export class ApprovalBridge {
     const now = this.nowFn();
     for (const item of Object.values(data.approvals)) {
       if (!item || typeof item !== "object" || typeof item.id !== "string") continue;
-      // 上个进程留下的挂起项：没过期的留着等 sweep，过期的一律标 expired。
-      if (item.status === "pending" && item.expiresAt <= now) item.status = "expired";
-      this.items.set(item.id, item);
+      if (markExpired && item.status === "pending" && item.expiresAt <= now) item.status = "expired";
+      const local = this.items.get(item.id);
+      this.items.set(item.id, local ? this.mergeApprovalItem(local, item) : item);
     }
   }
 
-  private save(): void {
-    try {
-      atomicWriteJson(this.home, BOT_APPROVALS_FILE, { version: 1, approvals: Object.fromEntries(this.items) });
-    } catch { /* 账本写盘失败不破坏审批流程：最坏是重启后挂起项丢失，超时自动拒绝兜底 */ }
+  /**
+   * 锁内重读合并后整表写（第 45 批）。alwaysWrite 为 false 时只在终态
+   * 淘汰真的删了东西才写（sweep 定期调，不为没变化的账本反复写盘）。
+   * 淘汰在每次写前都做：别的实例合并回来的旧终态项当场再淘汰，不会
+   * 在账本里越积越多。
+   */
+  private save(alwaysWrite = true): void {
+    withBotFileLock(this.home, "bot-approvals", "审批账本", () => {
+      this.mergeApprovalsFromDisk();
+      const pruned = this.pruneTerminalInMemory();
+      if (!alwaysWrite && !pruned) return;
+      try {
+        atomicWriteJson(this.home, BOT_APPROVALS_FILE, { version: 1, approvals: Object.fromEntries(this.items) });
+      } catch { /* 账本写盘失败不破坏审批流程：最坏是重启后挂起项丢失，超时自动拒绝兜底 */ }
+    });
   }
 
-  /** 读 always 档授权（损坏或缺失都当空账本；session 档本来就不落盘）。 */
-  private loadGrants(): void {
+  /**
+   * always 档授权以磁盘为准（第 45 批语义）：每次查/列/撤销都重读磁盘
+   * 整表采用，不做并集合并——CLI `nyra bot approvals revoke` 删掉的那条
+   * 对运行中的 Bot 立刻生效，本实例后续任何 save 都不会把它复活（旧写
+   * 法构造时 load 一次，撤销后 Bot 下一次 saveGrants 就把授权写回来，
+   * 且 findGrant 永远查内存、撤销根本不生效）。代价：写盘失败的 always
+   * 授权在下次重读时消失（fail-closed，下次多问一次，不会误放行）。
+   * 损坏或缺失都当空账本；session 档本来就不落盘。
+   */
+  private refreshGrantsFromDisk(): void {
     let data: GrantsFile | null = null;
     try {
       data = JSON.parse(readFileSync(join(resolveNyraHome(this.home), BOT_APPROVAL_GRANTS_FILE), "utf-8")) as GrantsFile;
     } catch { /* 没有账本或损坏都当空账本 */ }
-    if (!data || typeof data !== "object" || !data.grants || typeof data.grants !== "object") return;
-    for (const g of Object.values(data.grants)) {
-      if (!g || typeof g !== "object" || typeof g.id !== "string" || g.scope !== "always") continue;
-      if (typeof g.tool !== "string" || typeof g.argsHash !== "string") continue;
-      this.alwaysGrants.set(g.id, g);
+    const next = new Map<string, ApprovalGrant>();
+    if (data && typeof data === "object" && data.grants && typeof data.grants === "object") {
+      for (const g of Object.values(data.grants)) {
+        if (!g || typeof g !== "object" || typeof g.id !== "string" || g.scope !== "always") continue;
+        if (typeof g.tool !== "string" || typeof g.argsHash !== "string") continue;
+        next.set(g.id, g);
+      }
     }
+    this.alwaysGrants = next;
   }
 
-  private saveGrants(): void {
+  private writeGrantsDisk(): void {
     try {
       atomicWriteJson(this.home, BOT_APPROVAL_GRANTS_FILE, { version: 1, grants: Object.fromEntries(this.alwaysGrants) });
-    } catch { /* 授权写盘失败不破坏审批流程：最坏是重启后 always 授权丢失，下次再问 */ }
+    } catch { /* 授权写盘失败不破坏审批流程：最坏是下次重读时该授权消失、多问一次 */ }
+  }
+
+  /**
+   * 锁内重读磁盘后加一条 always 授权并落盘（id 与磁盘已有撞了就换一个，
+   * 返回最终落盘的那条）。别的实例同时加的授权不会被整表覆盖。
+   */
+  private addAlwaysGrant(grant: ApprovalGrant): ApprovalGrant {
+    return withBotFileLock(this.home, "bot-approval-grants", "审批授权账本", () => {
+      this.refreshGrantsFromDisk();
+      while (this.alwaysGrants.has(grant.id) || this.sessionGrants.has(grant.id)) {
+        grant = { ...grant, id: `grant_${randomBytes(6).toString("hex")}` };
+      }
+      this.alwaysGrants.set(grant.id, grant);
+      this.writeGrantsDisk();
+      return grant;
+    });
   }
 
   private newGrantId(): string {
@@ -284,6 +357,8 @@ export class ApprovalBridge {
    * 白名单——授权查到也不绕过那两道门（见 BotRunner.approveViaBridge）。
    */
   findGrant(tool: string, argsHash: string, sessionKey: string): ApprovalGrant | null {
+    // 第 45 批：always 档每次重读磁盘——CLI 撤销对运行中的 Bot 立刻生效。
+    this.refreshGrantsFromDisk();
     for (const g of this.sessionGrants.values()) {
       if (g.tool === tool && g.argsHash === argsHash && g.sessionKey === sessionKey) return g;
     }
@@ -324,20 +399,27 @@ export class ApprovalBridge {
     return true;
   }
 
-  /** 列出全部授权（session 档在前、always 档在后，各按授权时间排）。 */
+  /** 列出全部授权（session 档在前、always 档在后，各按授权时间排；always 档重读磁盘）。 */
   listGrants(): ApprovalGrant[] {
+    this.refreshGrantsFromDisk();
     const all = [...this.sessionGrants.values(), ...this.alwaysGrants.values()];
     return all.sort((a, b) => a.grantedAt - b.grantedAt);
   }
 
-  /** 撤销一条授权（session 档只清内存，always 档同时落盘）。不存在返回 false。 */
+  /**
+   * 撤销一条授权（session 档只清内存，always 档锁内重读磁盘后删除落盘，
+   * 别的实例同时加的授权不被覆盖）。不存在返回 false。只在本实例内存里
+   * 有、磁盘上没有的（写盘曾失败）也算撤销成功并清掉。
+   */
   revokeGrant(id: string): boolean {
     if (this.sessionGrants.delete(id)) return true;
-    if (this.alwaysGrants.delete(id)) {
-      this.saveGrants();
-      return true;
-    }
-    return false;
+    const inMemory = this.alwaysGrants.has(id);
+    return withBotFileLock(this.home, "bot-approval-grants", "审批授权账本", () => {
+      this.refreshGrantsFromDisk();
+      const onDisk = this.alwaysGrants.delete(id);
+      if (onDisk) this.writeGrantsDisk();
+      return onDisk || inMemory;
+    });
   }
 
   private audit(outcome: string, extra: Record<string, unknown>): void {
@@ -371,14 +453,17 @@ export class ApprovalBridge {
   }
 
   pending(id: string): PendingApproval | undefined {
+    this.mergeApprovalsFromDisk();
     return this.items.get(id);
   }
 
   pendingForSession(sessionKey: string): PendingApproval[] {
+    this.mergeApprovalsFromDisk();
     return [...this.items.values()].filter((i) => i.sessionKey === sessionKey && i.status === "pending");
   }
 
   pendingCount(): number {
+    this.mergeApprovalsFromDisk();
     let n = 0;
     for (const i of this.items.values()) if (i.status === "pending") n++;
     return n;
@@ -386,6 +471,7 @@ export class ApprovalBridge {
 
   /** 最老挂起审批已等多久（毫秒；没有挂起时为 null；Phase 3 的 Heartbeat 提醒用）。 */
   oldestPendingAgeMs(now: number = Date.now()): number | null {
+    this.mergeApprovalsFromDisk();
     let oldest: number | null = null;
     for (const i of this.items.values()) {
       if (i.status !== "pending") continue;
@@ -468,6 +554,9 @@ export class ApprovalBridge {
     requestedBy: string;
     requestedByRole: BotRole;
   }): Promise<PendingApproval> {
+    // 第 45 批：先合并别的实例新建的挂起项，同会话同调用的复用判定
+    // 与 id 生成都以合并后的账本为准，不重复发提示、不撞 id。
+    this.mergeApprovalsFromDisk();
     const existing = [...this.items.values()].find(
       (i) => i.status === "pending" && i.sessionKey === input.sessionKey && i.tool === input.tool && i.argsHash === input.argsHash,
     );
@@ -550,30 +639,46 @@ export class ApprovalBridge {
    * 等一条审批的决定。TTL 到了自动拒绝（fail-closed）；调用方取消等待
    * 时（任务已停止/超时）用 cancelSession 解决，不要直接丢弃 promise。
    */
+  /** 从已终态的账本项还原决定（跨实例决定、重复 decide 时用）。 */
+  private decisionFromItem(item: PendingApproval): BridgeDecision {
+    return {
+      approved: item.status === "approved",
+      decidedBy: item.decidedBy ?? null,
+      via: item.via ?? "cancelled",
+      reason: item.reason ?? "",
+      scope: item.scope ?? "once",
+    };
+  }
+
   waitForDecision(id: string): Promise<BridgeDecision> {
+    this.mergeApprovalsFromDisk();
     const item = this.items.get(id);
     if (!item) {
       return Promise.resolve({ approved: false, decidedBy: null, via: "cancelled", reason: "审批不存在（可能已被清理）。" });
     }
     if (item.status !== "pending") {
-      return Promise.resolve({
-        approved: item.status === "approved",
-        decidedBy: item.decidedBy ?? null,
-        via: item.via ?? "cancelled",
-        reason: item.reason ?? "",
-        scope: item.scope ?? "once",
-      });
+      return Promise.resolve(this.decisionFromItem(item));
     }
     return new Promise<BridgeDecision>((resolve) => {
       const timer = setTimeout(() => {
-        this.waiters.delete(id);
         void this.expire(id, "审批超时（无人审批），已自动拒绝。");
-        resolve({ approved: false, decidedBy: null, via: "timeout", reason: "审批超时（无人审批），已自动拒绝。" });
       }, Math.max(0, item.expiresAt - this.nowFn()));
-      if (typeof (timer as unknown as { unref?: unknown }).unref === "function") {
-        (timer as unknown as { unref: () => void }).unref();
+      // 第 45 批：决定可能落在别的 runner/进程上（/approve 被路由到
+      // 另一个绑定、或另一个 Bot 进程），等待者不在那边，resolveWaiter
+      // 够不着这里。轮询账本合并，看到终态就按账本决定兑现——否则明明
+      // 批了也要等 TTL 超时自动拒绝。500ms 一读小账本，成本可忽略；
+      // 账本里查不到（被终态淘汰）就继续等到 TTL，fail-closed 不变。
+      const poll = setInterval(() => {
+        this.mergeApprovalsFromDisk();
+        const cur = this.items.get(id);
+        if (cur && cur.status !== "pending") this.resolveWaiter(id, this.decisionFromItem(cur));
+      }, 500);
+      for (const t of [timer, poll]) {
+        if (typeof (t as unknown as { unref?: unknown }).unref === "function") {
+          (t as unknown as { unref: () => void }).unref();
+        }
       }
-      this.waiters.set(id, { resolve, timer });
+      this.waiters.set(id, { resolve, timer, poll });
     });
   }
 
@@ -582,12 +687,23 @@ export class ApprovalBridge {
     if (!waiter) return;
     this.waiters.delete(id);
     clearTimeout(waiter.timer);
+    clearInterval(waiter.poll);
     waiter.resolve(decision);
   }
 
   private async expire(id: string, reason: string): Promise<void> {
+    // 第 45 批：先合并——别处刚决定的不能被这里的超时标成 expired 覆盖，
+    // 等待者按账本里的真实决定兑现。
+    this.mergeApprovalsFromDisk();
     const item = this.items.get(id);
-    if (!item || item.status !== "pending") return;
+    if (!item) {
+      this.resolveWaiter(id, { approved: false, decidedBy: null, via: "timeout", reason });
+      return;
+    }
+    if (item.status !== "pending") {
+      this.resolveWaiter(id, this.decisionFromItem(item));
+      return;
+    }
     item.status = "expired";
     item.reason = reason;
     item.via = "timeout";
@@ -597,11 +713,13 @@ export class ApprovalBridge {
       approval_id: item.id, decision: "expired", decided_by: "", via: "timeout", reason,
     });
     this.audit("approval:expired", { approval_id: item.id, session_key: item.sessionKey, tool: item.tool, event_channel: channel });
+    this.resolveWaiter(id, { approved: false, decidedBy: null, via: "timeout", reason });
     await this.editPrompt(item);
   }
 
   /** 过期扫荡（轮询循环定期调）：把到期的挂起项标 expired 并改提示文案。 */
   sweepExpired(now = this.nowFn()): void {
+    this.mergeApprovalsFromDisk();
     for (const item of [...this.items.values()]) {
       if (item.status === "pending" && item.expiresAt <= now && !this.waiters.has(item.id)) {
         void this.expire(item.id, "审批超时（无人审批），已自动拒绝。");
@@ -616,14 +734,19 @@ export class ApprovalBridge {
    * 查不到，但 bot 审计与 bot_approval_decided 事件里仍有记录。
    * decide() 对被淘汰的 id 返回 not-found（与从没存在过同口径）。
    */
-  private pruneTerminal(): void {
+  /** 内存里淘汰超限终态项，返回是否删了东西（落盘由 save 统一做）。 */
+  private pruneTerminalInMemory(): boolean {
     const terminal = [...this.items.values()].filter((i) => i.status !== "pending");
-    if (terminal.length <= BOT_APPROVAL_TERMINAL_KEEP) return;
+    if (terminal.length <= BOT_APPROVAL_TERMINAL_KEEP) return false;
     terminal.sort((a, b) => (a.decidedAt ?? 0) - (b.decidedAt ?? 0));
     for (const item of terminal.slice(0, terminal.length - BOT_APPROVAL_TERMINAL_KEEP)) {
       this.items.delete(item.id);
     }
-    this.save();
+    return true;
+  }
+
+  private pruneTerminal(): void {
+    this.save(false);
   }
 
   /**
@@ -633,9 +756,15 @@ export class ApprovalBridge {
    * 记一条授权（精确匹配工具 + 参数指纹；拒绝不记授权）。
    */
   async decide(id: string, approved: boolean, decidedBy: string, via: "command" | "button", scope: ApprovalScope = "once"): Promise<DecideResult> {
+    // 第 45 批：先合并——别的实例新建的挂起项这里能批，别处已决定的
+    // 这里判 not-pending（等待者若在本实例，按账本决定兑现）。
+    this.mergeApprovalsFromDisk();
     const item = this.items.get(id);
     if (!item) return { ok: false, reason: "not-found" };
-    if (item.status !== "pending") return { ok: false, reason: "not-pending" };
+    if (item.status !== "pending") {
+      this.resolveWaiter(id, this.decisionFromItem(item));
+      return { ok: false, reason: "not-pending" };
+    }
     // 第 5 批：审批人判定带上卡片所在的 chat（配对绑定的 owner/admin 只
     // 在私聊卡片上认；群聊卡片只认 config 的 owner/admins）。
     if (!this.canApprove(decidedBy, item.chatId)) {
@@ -661,10 +790,7 @@ export class ApprovalBridge {
         grantedAt: this.nowFn(),
       };
       if (scopeNorm === "session") this.sessionGrants.set(grant.id, grant);
-      else {
-        this.alwaysGrants.set(grant.id, grant);
-        this.saveGrants();
-      }
+      else grant = this.addAlwaysGrant(grant);
     }
     this.save();
     const decision: BridgeDecision = {
@@ -689,6 +815,7 @@ export class ApprovalBridge {
 
   /** 取消某会话的全部挂起项（/stop、队列超时时调；已解决的等待者收到“已取消”）。 */
   cancelSession(sessionKey: string, reason: string): void {
+    this.mergeApprovalsFromDisk();
     for (const item of [...this.items.values()]) {
       if (item.sessionKey !== sessionKey || item.status !== "pending") continue;
       item.status = "cancelled";

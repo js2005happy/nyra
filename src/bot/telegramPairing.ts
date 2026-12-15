@@ -22,6 +22,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
 import { atomicWriteJson } from "./dedupAndQuota.ts";
+import { withFileLock } from "../fileLock.ts";
 import { recordBotEvent } from "./approvalBridge.ts";
 import type { BotPolicy, BotRole } from "./types.ts";
 
@@ -56,7 +57,16 @@ export interface PendingPairingCode {
   code: string;
   createdAt: number;
   expiresAt: number;
+  /**
+   * 第 45 批：按 chat/sender 记的猜码失败次数（key=`chatId:senderId`）。
+   * 任一 key 满 MAX_PAIRING_FAILURES 次整码作废；只记像码的文本
+   * （6 位去歧义字母数字），普通聊天不计数。
+   */
+  failures?: Record<string, number>;
 }
+
+/** 同一 chat/sender 猜错多少次作废配对码（第 45 批）。 */
+export const MAX_PAIRING_FAILURES = 5;
 
 function emptyStore(): AllowlistStore {
   return { version: 1, chats: [] };
@@ -84,8 +94,18 @@ export function loadTelegramAllowlist(home: string): AllowlistStore {
   }
 }
 
+/**
+ * 第 45 批：配对码 + allowlist 共用一把锁。消费走锁内 CAS（读码 →
+ * 比对 → 绑定 → 作废同临界区），并发双绑/双消费只有一个成功；
+ * 失败计数同临界区落盘，并行猜测不稀释。锁不可重入，内部用
+ * *Locked 版本，事件在锁外记。
+ */
+function withPairingLock<T>(home: string, fn: () => T): T {
+  return withFileLock(resolveNyraHome(home), "telegram-pairing", fn, { label: "Telegram 配对账本" });
+}
+
 export function saveTelegramAllowlist(home: string, store: AllowlistStore): void {
-  atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store);
+  withPairingLock(home, () => atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store));
 }
 
 /** 生成一个配对码（密码学随机；只含去歧义的字母数字）。 */
@@ -103,8 +123,8 @@ export function generatePairingCode(): string {
  */
 export function issuePairingCode(home: string, now: number = Date.now()): PendingPairingCode {
   const code = generatePairingCode();
-  const rec: PendingPairingCode = { code, createdAt: now, expiresAt: now + PAIRING_CODE_TTL_MS };
-  atomicWriteJson(home, TELEGRAM_PAIRING_FILE, rec);
+  const rec: PendingPairingCode = { code, createdAt: now, expiresAt: now + PAIRING_CODE_TTL_MS, failures: {} };
+  withPairingLock(home, () => atomicWriteJson(home, TELEGRAM_PAIRING_FILE, rec));
   recordBotEvent(home, null, "telegram_pair_code_issued", {
     expires_in_sec: Math.round(PAIRING_CODE_TTL_MS / 1000),
   });
@@ -129,8 +149,12 @@ export function readPendingPairingCode(home: string, now: number = Date.now()): 
 /** 作废当前配对码（发新码时由 issue 覆盖；CLI 显式撤销时调这个）。 */
 export function revokePairingCode(home: string): void {
   try {
-    atomicWriteJson(home, TELEGRAM_PAIRING_FILE, { code: "", createdAt: 0, expiresAt: 0 });
+    withPairingLock(home, () => revokePairingCodeLocked(home));
   } catch { /* 账本写失败不破坏流程：旧码过期即失效 */ }
+}
+
+function revokePairingCodeLocked(home: string): void {
+  atomicWriteJson(home, TELEGRAM_PAIRING_FILE, { code: "", createdAt: 0, expiresAt: 0, failures: {} });
 }
 
 /**
@@ -145,6 +169,17 @@ export function bindTelegramChat(
   pairedBy: string,
   now: number = Date.now(),
 ): AllowlistEntry {
+  return withPairingLock(home, () => bindTelegramChatLocked(home, chatId, role, source, pairedBy, now));
+}
+
+function bindTelegramChatLocked(
+  home: string,
+  chatId: string,
+  role: AllowlistRole,
+  source: AllowlistSource,
+  pairedBy: string,
+  now: number,
+): AllowlistEntry {
   const store = loadTelegramAllowlist(home);
   const existing = store.chats.find((c) => c.chatId === chatId);
   if (existing) {
@@ -152,24 +187,27 @@ export function bindTelegramChat(
     existing.source = source;
     existing.pairedAt = now;
     existing.pairedBy = pairedBy;
-    saveTelegramAllowlist(home, store);
+    atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store);
     return existing;
   }
   const entry: AllowlistEntry = { chatId, role, source, pairedAt: now, pairedBy };
   store.chats.push(entry);
-  saveTelegramAllowlist(home, store);
+  atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store);
   return entry;
 }
 
 /** 解绑一个 chat；原来没绑返回 false。 */
 export function unbindTelegramChat(home: string, chatId: string): boolean {
-  const store = loadTelegramAllowlist(home);
-  const idx = store.chats.findIndex((c) => c.chatId === chatId);
-  if (idx < 0) return false;
-  store.chats.splice(idx, 1);
-  saveTelegramAllowlist(home, store);
-  recordBotEvent(home, null, "telegram_unbound", { chat_id: chatId });
-  return true;
+  const removed = withPairingLock(home, () => {
+    const store = loadTelegramAllowlist(home);
+    const idx = store.chats.findIndex((c) => c.chatId === chatId);
+    if (idx < 0) return false;
+    store.chats.splice(idx, 1);
+    atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store);
+    return true;
+  });
+  if (removed) recordBotEvent(home, null, "telegram_unbound", { chat_id: chatId });
+  return removed;
 }
 
 /** 这个 chat 有没有绑定的 owner 角色（第一个配对的 owner 判定用）。 */
@@ -191,33 +229,53 @@ export function consumePairingCode(
   policy: BotPolicy,
   now: number = Date.now(),
 ): { ok: true; role: AllowlistRole } | { ok: false; reason: "no-code" | "expired" | "mismatch" } {
-  const pending = readPendingPairingCode(home, now);
-  if (!pending) {
-    // 区分“从来没发过码”和“码过期了”：调用方给过期一个更准的提示。
-    try {
-      const raw = readFileSync(join(resolveNyraHome(home), TELEGRAM_PAIRING_FILE), "utf-8");
-      const parsed = JSON.parse(raw) as unknown;
-      if (
-        parsed &&
-        typeof parsed === "object" &&
-        typeof (parsed as PendingPairingCode).code === "string" &&
-        (parsed as PendingPairingCode).code !== "" &&
-        typeof (parsed as PendingPairingCode).expiresAt === "number" &&
-        (parsed as PendingPairingCode).expiresAt <= now
-      ) {
-        return { ok: false, reason: "expired" };
+  // 第 45 批：锁内 CAS——读码、比对、失败计数、绑定、作废同临界区，
+  // 并发双消费只有一个绑上，猜码计数不被并行稀释。
+  const outcome = withPairingLock(home, (): { ok: true; role: AllowlistRole } | { ok: false; reason: "no-code" | "expired" | "mismatch" } => {
+    const pending = readPendingPairingCode(home, now);
+    if (!pending) {
+      // 区分“从来没发过码”和“码过期了”：调用方给过期一个更准的提示。
+      try {
+        const raw = readFileSync(join(resolveNyraHome(home), TELEGRAM_PAIRING_FILE), "utf-8");
+        const parsed = JSON.parse(raw) as unknown;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          typeof (parsed as PendingPairingCode).code === "string" &&
+          (parsed as PendingPairingCode).code !== "" &&
+          typeof (parsed as PendingPairingCode).expiresAt === "number" &&
+          (parsed as PendingPairingCode).expiresAt <= now
+        ) {
+          return { ok: false, reason: "expired" };
+        }
+      } catch { /* 读不到就按 no-code 处理 */ }
+      return { ok: false, reason: "no-code" };
+    }
+    const normalized = text.trim().toUpperCase();
+    if (normalized !== pending.code) {
+      // 只记像码的猜测：普通聊天文本不计数、不作废码。
+      const looksLikeCode = normalized.length === PAIRING_CODE_LENGTH &&
+        [...normalized].every((c) => PAIRING_CODE_ALPHABET.includes(c));
+      if (looksLikeCode) {
+        const key = `${chatId}:${senderId}`;
+        const failures = { ...(pending.failures ?? {}) };
+        failures[key] = (failures[key] ?? 0) + 1;
+        if (failures[key] >= MAX_PAIRING_FAILURES) {
+          revokePairingCodeLocked(home); // 猜满 5 次整码作废，须重新发码
+        } else {
+          atomicWriteJson(home, TELEGRAM_PAIRING_FILE, { ...pending, failures });
+        }
       }
-    } catch { /* 读不到就按 no-code 处理 */ }
-    return { ok: false, reason: "no-code" };
-  }
-  const normalized = text.trim().toUpperCase();
-  if (normalized !== pending.code) return { ok: false, reason: "mismatch" };
-  const role: AllowlistRole =
-    policy.owner === null && !hasBoundOwner(home) ? "owner" : "member";
-  bindTelegramChat(home, chatId, role, "pair", senderId, now);
-  revokePairingCode(home);
-  recordBotEvent(home, null, "telegram_paired", { chat_id: chatId, role });
-  return { ok: true, role };
+      return { ok: false, reason: "mismatch" };
+    }
+    const role: AllowlistRole =
+      policy.owner === null && !hasBoundOwner(home) ? "owner" : "member";
+    bindTelegramChatLocked(home, chatId, role, "pair", senderId, now);
+    revokePairingCodeLocked(home);
+    return { ok: true, role };
+  });
+  if (outcome.ok) recordBotEvent(home, null, "telegram_paired", { chat_id: chatId, role: outcome.role });
+  return outcome;
 }
 
 /**
