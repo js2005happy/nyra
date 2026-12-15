@@ -14,12 +14,13 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
-  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
   statSync, writeFileSync, appendFileSync, copyFileSync,
 } from "node:fs";
 import { join, resolve, dirname, basename, sep } from "node:path";
 import { parseSkillFile } from "./skills.ts";
 import { buildChildEnv } from "./childEnv.ts";
+import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 
 export const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** 内置技能硬保护集：插件不得用这些名字顶替随仓库发布的技能。 */
@@ -134,7 +135,13 @@ export function loadLock(home: string): PluginLock {
       // 否则升级/校验/卸载的键名比对会在跨平台后失效。
       for (const rec of Object.values(data.plugins)) {
         const norm: Record<string, string> = {};
-        for (const [k, v] of Object.entries(rec.files ?? {})) norm[k.split(/[\\/]/).join("/")] = v;
+        for (const [k, v] of Object.entries(rec.files ?? {})) {
+          const rel = k.split(/[\\/]/).join("/");
+          // 第 48 批：锁定文件键名白名单——篡改成 ../../x 时升级/卸载
+          // 的 join+rm/copy 会越出插件目录。不合规键丢弃。
+          if (rel === "plugin.json" || /^skills\/[A-Za-z0-9][A-Za-z0-9_.-]*\.md$/.test(rel)
+            || /^panel\/[A-Za-z0-9][A-Za-z0-9_.-]*\.html$/.test(rel)) norm[rel] = v;
+        }
         rec.files = norm;
       }
       // H6：墓碑只认形状对的条目（坏行丢掉，不让它拖垮整个锁定文件）。
@@ -348,8 +355,7 @@ function resolveSource(source: string): { kind: "local" | "git"; dir: string; cl
   if (GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed)) {
     let tmp = "";
     try {
-      tmp = join(process.env.TMPDIR || "/tmp", `nyra-plugin-${process.pid}-${Date.now()}`);
-      mkdirSync(tmp, { recursive: true });
+      tmp = mkdtempSync(join(process.env.TMPDIR || "/tmp", "nyra-plugin-")); // 第 48 批不可预测
       execFileSync("git", ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")], {
         timeout: 60000, stdio: "pipe", encoding: "utf-8",
         // 第 47 批：git 子进程环境走白名单（HOME 在内，~/.ssh 密钥文件照常
@@ -415,6 +421,10 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
       }
     }
     const dest = pluginDir(home, manifest.name);
+    // 第 48 批：目标侧预埋软链（dest/skills -> 区外）此前 copy 跟随写出。
+    assertNotSymlink(dest, manifest.name);
+    assertNotSymlink(join(dest, "skills"), manifest.name);
+    assertNotSymlink(join(dest, "panel"), manifest.name);
     const keptModified: string[] = [];
     const newFiles = hashTree(resolved.dir);
     if (existing) {
@@ -427,6 +437,8 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
           continue;
         }
         mkdirSync(dirname(target), { recursive: true });
+        assertNotSymlink(target, rel);
+        if (!isWithinCanonical(dest, target)) throw new PluginError(`插件目标越出安装目录：${rel}`);
         copyFileSync(join(resolved.dir, rel), target);
       }
       // 旧版有、新版没有的文件：未改过才删，改过则保留。
@@ -445,6 +457,8 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
       for (const rel of Object.keys(newFiles)) {
         const target = join(dest, rel);
         mkdirSync(dirname(target), { recursive: true });
+        assertNotSymlink(target, rel);
+        if (!isWithinCanonical(dest, target)) throw new PluginError(`插件目标越出安装目录：${rel}`);
         copyFileSync(join(resolved.dir, rel), target);
       }
     }
@@ -517,6 +531,8 @@ export function uninstallPlugin(home: string, name: string): UninstallResult {
     // 否则 removed/keptModified/missing 里会出现 "skills\\x.md"。
     const rel = rawRel.split(/[\\/]/).join("/");
     const target = join(dest, ...rel.split("/"));
+    if (!isWithinCanonical(dest, target)) { missing.push(rel); continue; } // 第 48 批
+    try { if (lstatSync(target).isSymbolicLink()) { keptModified.push(rel); continue; } } catch { missing.push(rel); continue; }
     if (!existsSync(target)) { missing.push(rel); continue; }
     if (sha256File(target) === hash) {
       try { rmSync(target, { force: true }); removed.push(rel); } catch { /* ignore */ }

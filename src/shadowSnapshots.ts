@@ -30,6 +30,7 @@ import {
 } from "node:fs";
 import { join, resolve, relative, dirname, sep } from "node:path";
 import { atomicWrite, MAX_FILE_BYTES } from "./checkpoints.ts";
+import { isWithinCanonical } from "./pathGuard.ts";
 import { scrubSecrets } from "./memoryExchange.ts";
 import { rewindToSnapshot } from "./rewind.ts";
 import type { ConversationStore } from "./conversations.ts";
@@ -256,6 +257,10 @@ export class ShadowSnapshotStore {
     if (resolved === this.workdir || !resolved.startsWith(this.workdir + sep)) {
       throw new ShadowSnapshotError("目标路径不在工作目录内");
     }
+    // 第 48 批：父目录软链同样把恢复写/删带出工作区。
+    if (!isWithinCanonical(this.workdir, raw)) {
+      throw new ShadowSnapshotError("目标路径不在工作目录内（父目录软链）");
+    }
     return raw;
   }
 
@@ -268,7 +273,12 @@ export class ShadowSnapshotStore {
       if (!trimmed) continue;
       try {
         const rec = JSON.parse(trimmed) as SnapshotRecord;
-        if (rec && typeof rec === "object" && typeof rec.id === "string" && rec.workdir === this.workdir) {
+        // 第 48 批：index 里的 id/commit 此前未验格式即拼路径/git 参数，
+        // id 含 ../ 可读快照目录外 session.json；不合规行跳过。
+        if (rec && typeof rec === "object" && typeof rec.id === "string"
+          && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(rec.id)
+          && (rec.commit === null || rec.commit === undefined || /^[0-9a-f]{7,64}$/.test(rec.commit))
+          && rec.workdir === this.workdir) {
           out.push(rec);
         }
       } catch { /* 损坏行跳过，不丢其余快照 */ }

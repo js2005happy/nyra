@@ -43,6 +43,7 @@ import { EvidenceStore } from "./evidence.ts";
 import { loadConfig } from "./config.ts";
 import { buildVerifierRunner, verifyOutput, verifierEnabled } from "./verifier.ts";
 import { withFileLock } from "./fileLock.ts";
+import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 import type { ReviewerLike } from "./reviewer.ts";
 import type { ParallelDelegateResult, ParallelThreadResult } from "./parallelDelegate.ts";
 
@@ -666,8 +667,19 @@ export function applyReviewItem(
       for (const f of item.changedFiles) {
         const src = join(item.worktreePath, f);
         if (!existsSync(src)) throw new Error(`worktree 里找不到改动文件：${f}`);
+        // 第 48 批：changedFiles 只做词法校验——worktree 里放软链
+        // link -> ~/.nyra/vault.json，apply 会把机密拷进 workdir；
+        // workdir 内预埋目录软链则覆盖区外文件。src/target 两边
+        // 规范化 containment + 末段软链拒绝。
+        assertNotSymlink(src, f);
+        if (!isWithinCanonical(item.worktreePath, src)) {
+          throw new Error(`改动文件经软链越出 worktree，拒绝应用：${f}`);
+        }
         const target = join(item.workdir, f);
         mkdirSync(dirname(target), { recursive: true });
+        if (!isWithinCanonical(item.workdir, target)) {
+          throw new Error(`应用目标经软链越出工作目录，拒绝应用：${f}`);
+        }
         const tmp = join(dirname(target), `.nyra-apply-${process.pid}-${randomBytes(4).toString("hex")}`);
         copyFileSync(src, tmp);
         renameSync(tmp, target);

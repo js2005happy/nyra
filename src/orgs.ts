@@ -41,6 +41,7 @@ import { AccountStore, getCurrentAccount, normalizeEmail, type Account, type Acc
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { withFileLock } from "./fileLock.ts";
+import { assertNotSymlink } from "./pathGuard.ts";
 
 export const ORGS_FILE = "orgs.json";
 export const ORG_AUDIT_FILE = "org-audit.jsonl";
@@ -352,6 +353,7 @@ export function appendOrgAudit(home: string, entry: Record<string, unknown>): vo
   try {
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    assertNotSymlink(join(dir, ORG_AUDIT_FILE), ORG_AUDIT_FILE);
     appendFileSync(join(dir, ORG_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
     scheduleCoalescedFsync(join(dir, ORG_AUDIT_FILE));
   } catch (err) {

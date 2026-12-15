@@ -27,6 +27,7 @@ import { loadSession, resolveNyraHome, saveSession} from "./memory.ts";
 import { scheduleCoalescedFsync} from "./fsyncCoalesce.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 import { buildChildEnv } from "./childEnv.ts";
+import { isWithinCanonical } from "./pathGuard.ts";
 import { t as tr } from "./i18n.ts";
 
 export const RUN_STATUSES = new Set(
@@ -1428,6 +1429,7 @@ return this.readEventsWithMeta(runId).events;
 readEventsWithMeta(runId: string): { events: Record<string, unknown>[]; missing: boolean; skipped: number } {
 const path = this.filePath(runId, "events.jsonl");
 if (!existsSync(path)) return { events: [], missing: true, skipped: 0 };
+try { if (lstatSync(path).isSymbolicLink()) return { events: [], missing: true, skipped: 0 }; } catch { return { events: [], missing: true, skipped: 0 }; } // 第 48 批
 const out: Record<string, unknown>[] = [];
 let skipped = 0;
 for (const line of readFileSync(path, "utf-8").split("\n")) {
@@ -1583,8 +1585,9 @@ const hashes: Record<string, string> = {};
 for (const rel of state.changed_files ?? []) {
 const abs = resolve(state.workdir, rel);
 if (abs === state.workdir || !abs.startsWith(state.workdir + sep)) continue;
+if (!isWithinCanonical(state.workdir, abs)) continue; // 第 48 批软链产物不哈希区外文件
 try {
-if (!existsSync(abs) || !statSync(abs).isFile()) continue;
+if (!existsSync(abs) || lstatSync(abs).isSymbolicLink() || !statSync(abs).isFile()) continue;
 hashes[rel] = createHash("sha256").update(readFileSync(abs)).digest("hex");
 } catch { /* 读不到的文件跳过，复核时会报产物缺失 */ }
 }
@@ -1990,7 +1993,8 @@ export function verifyEvidenceChain(store: RunStore, runId: string): EvidenceVer
     const missing: string[] = [];
     for (const rel of files) {
       const abs = resolve(state.workdir, rel);
-      if (abs === state.workdir || !abs.startsWith(state.workdir + sep) || !existsSync(abs) || !statSync(abs).isFile()) missing.push(rel);
+      if (abs === state.workdir || !abs.startsWith(state.workdir + sep) || !isWithinCanonical(state.workdir, abs)
+        || !existsSync(abs) || lstatSync(abs).isSymbolicLink() || !statSync(abs).isFile()) missing.push(rel);
     }
     checks.push(missing.length === 0
       ? { name: "artifacts-present", ok: true, detail: `${files.length} 个产物文件均存在` }
@@ -2009,6 +2013,7 @@ export function verifyEvidenceChain(store: RunStore, runId: string): EvidenceVer
         if (typeof want !== "string") { bad.push(`${rel}（无哈希）`); continue; }
         const abs = resolve(state.workdir, rel);
         try {
+          if (!isWithinCanonical(state.workdir, abs) || lstatSync(abs).isSymbolicLink()) { bad.push(`${rel}（软链/越界）`); continue; }
           const now = createHash("sha256").update(readFileSync(abs)).digest("hex");
           if (now !== want) bad.push(rel);
         } catch { bad.push(`${rel}（读不到）`); }

@@ -8,6 +8,7 @@ import { enqueueAutomationResults } from "./reviewQueue.ts";
 import { recordStandaloneEvent } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
+import { assertNotSymlink } from "./pathGuard.ts";
 
 export class ScheduleError extends Error {
   constructor(message: string) { super(message); this.name = "ScheduleError"; }
@@ -374,6 +375,7 @@ export function recordScheduleReturns(home: string, results: TaskRunResult[]): S
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, SCHEDULE_RETURNS_FILE);
   for (const receipt of receipts) {
+    assertNotSymlink(path, path); // 第 48 批
     try {
       appendFileSync(path, JSON.stringify(receipt) + "\n", { mode: 0o600 });
     } catch {

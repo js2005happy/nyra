@@ -81,10 +81,15 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
     "(allow sysctl-read)",
     "(allow signal (target same-sandbox))",
     "",
-    ";; 读：系统库、/usr、/System、/private 等只读区域全放开，否则命令跑不起来",
-    "(allow file-read*)",
+    ";; 读：系统区域 + 工作目录 + 临时目录白名单（第 48 批：此前",
+    ";; file-read* 全盘可读，沙箱内 cat ~/.ssh/id_rsa 不受禁读约束）",
+    '(allow file-read* (subpath "/usr") (subpath "/System") (subpath "/Library")',
+    '  (subpath "/bin") (subpath "/sbin") (subpath "/etc") (subpath "/private/etc")',
+    '  (subpath "/dev") (subpath "/private/tmp") (subpath "/private/var/folders")',
+    `  (subpath ${quote(workdir)}))`,
     "",
   ];
+  for (const p of extraWritable) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
 
   // 写：只有工作目录（workspace-write）与临时目录
   if (mode === "workspace-write") {

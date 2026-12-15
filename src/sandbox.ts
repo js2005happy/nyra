@@ -331,6 +331,12 @@ function bwrapBaseArgs(opts: { workdir: string; allowNet: boolean; mode: Sandbox
     args.push("--unshare-net");
   }
   args.push("--die-with-parent");
+  // 第 48 批：独立 pid ns + /proc 改 tmpfs 空挂——此前 --proc 挂
+  // 宿主 proc，沙箱内可读 /proc/<nyra-pid>/environ 拿到父进程
+  // 环境；新 pid ns 里挂真 proc 在部分容器被拒（Operation not
+  // permitted），空 tmpfs 既堵 environ 又不硬失败（需要
+  // /proc/self 的程序在沙箱里读不到，属可接受收口）。
+  args.push("--unshare-pid");
   // M4：seccomp 拒单（fd 由调用方在 spawn 时传进子进程，见 runSandboxed）。
   if (opts.seccompFd !== undefined) args.push("--seccomp", String(opts.seccompFd));
   // 第 47 批：不再生成 --clearenv/--setenv。bwrap 默认把自身环境原样传给
@@ -344,7 +350,7 @@ function bwrapBaseArgs(opts: { workdir: string; allowNet: boolean; mode: Sandbox
   for (const dir of ["/usr", "/lib", "/lib64", "/bin", "/etc"]) {
     if (existsSync(dir)) args.push("--ro-bind", dir, dir);
   }
-  args.push("--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp");
+  args.push("--tmpfs", "/proc", "--dev", "/dev", "--tmpfs", "/tmp");
   for (const dir of opts.extraRoBinds ?? []) {
     if (existsSync(dir)) args.push("--ro-bind", dir, dir);
   }

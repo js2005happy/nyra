@@ -12,11 +12,12 @@
 //
 // 上限：200 条技能 / 50 条笔记（Poki 的 caps）；技能文件 0600，
 // 与 phone.json 同一目录。
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { EvidenceStore } from "./evidence.ts";
 import { resolveNyraHome } from "./memory.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 import type { PhoneBounds, PhoneScreenSnapshot } from "./phone.ts";
 
 export const MAX_PHONE_SKILLS = 200;
@@ -128,9 +129,7 @@ function writeJsonFile0600(path: string, value: unknown): void {
     }
   }
   mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, path);
+  atomicWriteFileSync(path, JSON.stringify(value, null, 2) + "\n", { durability: "coalesced" }); // 第 48 批 wx+随机 tmp
 }
 
 export function readPhoneSkills(home: string): PhoneSkill[] {
