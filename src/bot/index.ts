@@ -70,6 +70,7 @@ import { resolveBotComputer, type BotComputerBinding } from "./binding.ts";
 import { clearDeliverHere, getDeliverHere, setDeliverHere } from "./delivery.ts";
 import { recordTaskModelRow, resolveModelRow } from "../modelRows.ts";
 import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "../auditWarn.ts";
 import {
   bindTelegramChat,
   consumePairingCode,
@@ -223,7 +224,7 @@ interface AuditRecord {
   outcome: string;
   chars?: number;
   spent_usd?: number | null;
-  error?: string;
+  error?: string | undefined;
   /** 审批审计：审批 id、工具名、决定人、事件落点（events / evidence / none）。 */
   approval_id?: string | undefined;
   tool?: string | undefined;
@@ -233,6 +234,11 @@ interface AuditRecord {
   binding_id?: string;
   rule?: string;
   reason?: string;
+  /** 第 44 批投递失败审计：目标 chat、审批提示是否送达、分片送达数。 */
+  target_chat_id?: string | undefined;
+  prompt_delivered?: boolean | undefined;
+  delivered_chunks?: number | undefined;
+  total_chunks?: number | undefined;
 }
 
 /** 渠道审计写一行（网关写路由决定用；BotRunner 内部走私有的 appendAudit）。 */
@@ -248,7 +254,7 @@ function appendAudit(home: string, rec: AuditRecord): void {
     appendFileSync(path, JSON.stringify(rec) + "\n", { encoding: "utf-8", mode: 0o600 });
     scheduleCoalescedFsync(path);
     if (process.platform !== "win32") { try { chmodSync(path, 0o600); } catch { /* ignore */ } }
-  } catch { /* 审计写失败不破坏消息处理 */ }
+  } catch (err) { /* 审计写失败不破坏消息处理，但丢账要可见（第 44 批） */ warnAuditWriteFailure("bot-audit.jsonl", err); }
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -417,6 +423,10 @@ export class BotRunner {
           tool: typeof extra.tool === "string" ? extra.tool : undefined,
           decided_by: typeof extra.decided_by === "string" ? extra.decided_by : undefined,
           event_channel: typeof extra.event_channel === "string" ? extra.event_channel : undefined,
+          // 第 44 批：提示/结论投递失败的 error 与目标透传进审计，别在映射层丢掉。
+          error: typeof extra.error === "string" ? extra.error : undefined,
+          target_chat_id: typeof extra.target_chat_id === "string" ? extra.target_chat_id : undefined,
+          prompt_delivered: typeof extra.prompt_delivered === "boolean" ? extra.prompt_delivered : undefined,
           ...(this.bindingId ? { binding_id: this.bindingId } : {}),
         });
       },
@@ -445,6 +455,9 @@ export class BotRunner {
           session_key: typeof extra.session_key === "string" ? extra.session_key : "",
           message_id: "",
           outcome,
+          // 第 44 批：notify_failed 的 error 与目标透传进审计。
+          error: typeof extra.error === "string" ? extra.error : undefined,
+          target_chat_id: typeof extra.target_chat_id === "string" ? extra.target_chat_id : undefined,
           ...(this.bindingId ? { binding_id: this.bindingId } : {}),
         });
       },
@@ -597,9 +610,12 @@ export class BotRunner {
       const snap = agent.usage.snapshot();
       const spent = agent.lastCost?.status === "priced" ? agent.lastCost.spentUsd : null;
       // 第 5 批：Bot 的用量记到 chat 模型行（便于按行归属成本）。
-      this.ledger.recordDelta(snap, this.lastSnap.get(sessionKey) ?? null, spent, this.lastSpent.get(sessionKey) ?? null, agent.provider.model, undefined, this.agent, "chat");
-      this.lastSnap.set(sessionKey, snap);
-      this.lastSpent.set(sessionKey, spent);
+      // 第 44 批：写失败（undefined）不推进水位，下次 flush 补记这笔增量。
+      const rec = this.ledger.recordDelta(snap, this.lastSnap.get(sessionKey) ?? null, spent, this.lastSpent.get(sessionKey) ?? null, agent.provider.model, undefined, this.agent, "chat");
+      if (rec !== undefined) {
+        this.lastSnap.set(sessionKey, snap);
+        this.lastSpent.set(sessionKey, spent);
+      }
     } catch { /* 账本写失败不破坏回复 */ }
   }
 
@@ -834,8 +850,20 @@ export class BotRunner {
 
   private async handleCommand(msg: InboundMessage, command: string, args: string, profile: BotProfile): Promise<void> {
     const key = sessionKeyFor(msg);
+    // 第 44 批：指令回复发失败先记审计 error:reply 再抛——此前抛错
+    // 直接穿过末尾的 outcome 审计，指令处理过没有、回没回成都无账。
     const reply = async (text: string): Promise<void> => {
-      await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text });
+      try {
+        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text });
+      } catch (err) {
+        appendAudit(this.home, {
+          ts: new Date().toISOString(), channel: msg.channel, session_key: key,
+          message_id: msg.messageId, outcome: "error:reply",
+          error: err instanceof Error ? err.message : String(err),
+          ...(this.bindingId ? { binding_id: this.bindingId } : {}),
+        });
+        throw err;
+      }
     };
     let outcome = `command:${command}`;
     switch (command) {
@@ -907,7 +935,11 @@ export class BotRunner {
         if (msg.viaCallback && msg.callbackId) {
           try {
             await this.adapter.answerCallback?.(msg.callbackId, res.ok ? (res.decision?.approved ? "已批准" : "已拒绝") : "处理失败");
-          } catch { /* 回 ack 失败不改变审批结论 */ }
+          } catch (err) {
+            // 回 ack 失败不改变审批结论，但要可见（第 44 批：Slack ack
+            // 此前静默吞，客户端一直转圈没人知道为什么）。
+            process.stderr.write(`Bot 回应按钮点击失败：${err instanceof Error ? err.message : String(err)}\n`);
+          }
         }
         break;
       }
@@ -992,8 +1024,19 @@ export class BotRunner {
    * 返回值是这次指令的审计 outcome（handleCommand 记进 bot-audit.jsonl）。
    */
   private async handleComputerShellCommand(msg: InboundMessage, profile: BotProfile, args: string): Promise<string> {
+    // 第 44 批：同 handleCommand——回复发失败记审计 error:reply 再抛。
     const reply = async (text: string): Promise<void> => {
-      await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text });
+      try {
+        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text });
+      } catch (err) {
+        appendAudit(this.home, {
+          ts: new Date().toISOString(), channel: msg.channel, session_key: sessionKeyFor(msg),
+          message_id: msg.messageId, outcome: "error:reply",
+          error: err instanceof Error ? err.message : String(err),
+          ...(this.bindingId ? { binding_id: this.bindingId } : {}),
+        });
+        throw err;
+      }
     };
     if (profile.role !== "owner" && profile.role !== "admin") {
       await reply("只有机主/管理员能用 /computer-shell。");
@@ -1083,7 +1126,7 @@ export class BotRunner {
     const chunks = splitMessage(full);
     await reply(chunks[0] ?? "");
     for (const chunk of chunks.slice(1)) {
-      await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: chunk });
+      await reply(chunk);
     }
     return "command:computer-shell";
   }
@@ -1109,8 +1152,12 @@ export class BotRunner {
 
   async handleMessage(msg: InboundMessage): Promise<void> {
     const key = sessionKeyFor(msg);
-    const dedupKey = `${msg.channel}:${msg.messageId}`;
-    if (this.dedup.checkAndMark(dedupKey)) {
+    // 第 44 批：去重键带 chatId——平台 messageId 只在单个聊天内唯一，
+    // 此前 channel:messageId 会把不同聊天里同 id 的消息误判重复丢掉。
+    // messageId 为空（平台没给 id）跳过去重：空 id 不是同一条消息的
+    // 证据，拿它去重会把后续所有无 id 消息全吞掉。
+    const dedupKey = `${msg.channel}:${msg.chatId}:${msg.messageId}`;
+    if (msg.messageId && this.dedup.checkAndMark(dedupKey)) {
       appendAudit(this.home, { ts: new Date().toISOString(), channel: msg.channel, session_key: key, message_id: msg.messageId, outcome: "duplicate" });
       return;
     }
@@ -1251,6 +1298,22 @@ export class BotRunner {
     }
     this.quota.recordUser(senderKey);
     const replied = { done: false };
+    // 第 44 批：结论句投递——先编辑占位，编辑失败用 sendText 补发同一
+    // 句；补发也失败记审计 error:deliver + stderr，不静默（取消/失败/
+    // 排队取消三处共用，此前三处都是 edit 失败直接吞、占位挂死）。
+    const editOrSend = async (text: string): Promise<void> => {
+      try {
+        await this.adapter.editText(msg.chatId, placeholderId, text);
+      } catch {
+        try {
+          await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text });
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
+          audit("error:deliver", { error, delivered_chunks: 0, total_chunks: 1 });
+          process.stderr.write(`Bot 结论投递失败（${msg.chatId}）：${error}\n`);
+        }
+      }
+    };
     // 请求上下文只在本次任务跑的时候挂在会话上（approveFn 靠它发审批提示）；
     // 同一会话的任务串行，任务开始时挂、结束时摘，不会被后一条消息提前覆盖。
     const ctx = { chatId: msg.chatId, threadId: msg.threadId, senderId: msg.senderId, profile };
@@ -1270,24 +1333,54 @@ export class BotRunner {
           ? `${attachmentNotices.join("\n")}\n\n${res.text || "（没有返回内容）"}`
           : (res.text || "（没有返回内容）");
         const chunks = splitMessage(replyText);
-        await this.adapter.editText(msg.chatId, placeholderId, chunks[0] ?? "");
-        replied.done = true;
-        for (const chunk of chunks.slice(1)) {
-          await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: chunk });
+        // 第 44 批：投递拆独立 try——此前投递失败落进下面的 catch 被
+        // 误报成 agent 失败，还会拿「处理失败」编辑覆盖已送达分片。
+        // edit 失败回落 sendText 发全部 chunks；分片中途失败记审计
+        // error:deliver（带已送达片数）+ stderr，已送达的不覆盖。
+        let delivered = 0;
+        try {
+          let editedOk = false;
+          try {
+            await this.adapter.editText(msg.chatId, placeholderId, chunks[0] ?? "");
+            delivered = 1;
+            editedOk = true;
+          } catch {
+            for (const chunk of chunks) {
+              await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: chunk });
+              delivered += 1;
+            }
+          }
+          if (editedOk) {
+            for (const chunk of chunks.slice(1)) {
+              await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: chunk });
+              delivered += 1;
+            }
+          }
+          replied.done = true;
+          audit("ok", { chars: res.text.length, spent_usd: res.spentUsd });
+        } catch (err) {
+          replied.done = true;
+          const error = err instanceof Error ? err.message : String(err);
+          audit("error:deliver", { error, delivered_chunks: delivered, total_chunks: chunks.length });
+          process.stderr.write(`Bot 回复投递失败（${msg.chatId}，已送达 ${delivered}/${chunks.length} 片）：${error}\n`);
+          if (delivered === 0) {
+            // 一片都没送达：占位还挂着「处理中…」，尽力改成失败说明
+            // （编辑本身可能就是故障源，失败也无妨，审计已记）。
+            try { await this.adapter.editText(msg.chatId, placeholderId, "回复发送失败，请重试。"); } catch { /* 审计已记 */ }
+          }
         }
-        audit("ok", { chars: res.text.length, spent_usd: res.spentUsd });
       } catch (err) {
         const reason = this.queue.abortReason(key);
         if (signal.aborted || reason) {
           const text = reason === "timeout" ? "处理超时，已取消。" : "已停止。";
-          try { await this.adapter.editText(msg.chatId, placeholderId, text); } catch { /* ignore */ }
+          await editOrSend(text);
           replied.done = true;
           audit("cancelled", { error: reason ?? "aborted" });
           return;
         }
         this.recordTaskActivity(key, false, null);
         const message = err instanceof Error ? err.message : String(err);
-        try { await this.adapter.editText(msg.chatId, placeholderId, `处理失败：${message}`); } catch { /* ignore */ }
+        await editOrSend(`处理失败：${message}`);
         replied.done = true;
         audit("error:agent", { error: message });
       } finally {
@@ -1295,8 +1388,9 @@ export class BotRunner {
       }
     }, { timeoutMs: profile.timeoutMs });
     if (result === "cancelled" && !replied.done) {
-      // 排队时被 /stop 取消：任务函数没跑过，占位还挂着，这里收尾。
-      try { await this.adapter.editText(msg.chatId, placeholderId, "已取消。"); } catch { /* ignore */ }
+      // 排队时被 /stop 取消：任务函数没跑过，占位还挂着，这里收尾
+      // （edit 失败 sendText 补发，见 editOrSend）。
+      await editOrSend("已取消。");
       audit("cancelled:queued");
     }
   }
@@ -1426,8 +1520,13 @@ export function buildNotifierFromConfig(home: string, config: Record<string, unk
       const d = getDeliverHere(home);
       return d && d.channel === "telegram" ? d.chatId : null;
     },
-    audit: (outcome) => {
-      appendAudit(home, { ts: new Date().toISOString(), channel: "telegram", session_key: "", message_id: "", outcome });
+    audit: (outcome, extra) => {
+      // 第 44 批：notify_failed 的 error 与目标透传进审计（此前只记 outcome）。
+      appendAudit(home, {
+        ts: new Date().toISOString(), channel: "telegram", session_key: "", message_id: "", outcome,
+        error: typeof extra.error === "string" ? extra.error : undefined,
+        target_chat_id: typeof extra.target_chat_id === "string" ? extra.target_chat_id : undefined,
+      });
     },
   });
 }

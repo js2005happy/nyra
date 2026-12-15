@@ -58,7 +58,7 @@ function readJsonFile<T>(home: string, filename: string): T | null {
   }
 }
 
-/** 消息幂等去重：key 形如 `telegram:<messageId>`。 */
+/** 消息幂等去重：key 形如 `telegram:<chatId>:<messageId>`（messageId 只在单个聊天内唯一，须带 chatId；空 messageId 调用方跳过去重）。 */
 export class DedupStore {
   private entries = new Map<string, number>();
   private readonly home: string;

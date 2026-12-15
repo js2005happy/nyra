@@ -24,6 +24,7 @@
 // evidence/bot/ 下的证据文件（与 recordReviewEvent 同款回落），两路都
 // 失败时返回 "none"，调用方须在审计里写明、不能静默。
 import { createHash, randomBytes } from "node:crypto";
+import { warnAuditWriteFailure } from "../auditWarn.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { EvidenceStore } from "../evidence.ts";
@@ -81,6 +82,15 @@ export interface PendingApproval {
   requestedByRole: BotRole;
   /** 提示消息的平台侧 id（决定后编辑这条消息写结论）。 */
   promptMessageId: string | null;
+  /**
+   * 提示实际送达的 chat（第 44 批）：投递目标发失败、回落发起会话补发
+   * 成功时记发起会话，结论编辑/补发去那里；与 chatId 相同或没送达时
+   * 为 null（按 chatId 处理）。chatId 本身不改——审批人判定仍按投递
+   * 目标那张卡的口径。
+   */
+  promptChatId?: string | null;
+  /** 回落补发时发起会话的 thread（结论补发用；其余情况为 null）。 */
+  promptThreadId?: string | null;
   createdAt: number;
   expiresAt: number;
   status: ApprovalStatus;
@@ -164,7 +174,8 @@ export function recordBotEvent(home: string, runId: string | null, type: string,
       `${type} ${id} ${JSON.stringify(fields)}`,
     );
     return "evidence";
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("Bot 审批证据（events.jsonl 与 evidence/bot 都写不进去）", err);
     return "none";
   }
 }
@@ -411,9 +422,36 @@ export class ApprovalBridge {
     ].filter(Boolean).join("\n");
   }
 
+  /**
+   * 结论落到提示消息上（第 44 批）：编辑失败不再静默——记审计
+   * approval:prompt-edit-failed（带目标 + error），再用 sendFn 补发
+   * 结论一次；补发也失败记 approval:conclusion-failed。提示当初就没
+   * 送达（promptMessageId 为空）时同样补发结论，免得结论也跟着丢。
+   * 没配 editFn 的调用方保持旧行为（不编辑也不补发，结论由调用方
+   * 自己回）。任何失败都不改变审批结论本身（fail-closed 不受影响）。
+   */
   private async editPrompt(item: PendingApproval): Promise<void> {
-    if (!this.editFn || !item.promptMessageId) return;
-    try { await this.editFn(item.chatId, item.promptMessageId, this.outcomeText(item)); } catch { /* 提示消息编辑失败不改变审批结论 */ }
+    if (!this.editFn) return;
+    const chatId = item.promptChatId ?? item.chatId;
+    if (item.promptMessageId) {
+      try {
+        await this.editFn(chatId, item.promptMessageId, this.outcomeText(item));
+        return;
+      } catch (err) {
+        this.audit("approval:prompt-edit-failed", {
+          approval_id: item.id, session_key: item.sessionKey, tool: item.tool,
+          target_chat_id: chatId, error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    try {
+      await this.sendFn(chatId, item.promptChatId ? (item.promptThreadId ?? null) : item.threadId, this.outcomeText(item));
+    } catch (err) {
+      this.audit("approval:conclusion-failed", {
+        approval_id: item.id, session_key: item.sessionKey, tool: item.tool,
+        target_chat_id: chatId, error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   /**
@@ -468,15 +506,43 @@ export class ApprovalBridge {
         { text: "✅ 一直批准", callbackData: `${APPROVAL_CALLBACK_PREFIX}approve-always:${item.id}` },
       ],
     ];
+    // 第 44 批：提示发送失败不再静默——记审计 approval:prompt-failed
+    // （带目标 + error）；投递目标不是发起会话时，回落发起会话补发一
+    // 条纯文本（带 id 与 /approve 用法），免得审批人根本不知道有这条
+    // 挂起项、只能等超时自动拒绝。挂起项本身照常建、照常 fail-closed。
+    let promptDelivered = false;
     try {
       item.promptMessageId = await this.sendFn(item.chatId, item.threadId, this.promptText(item), buttons);
-    } catch { /* 提示发不出去不影响挂起项本身：/approve 指令照常能批 */ }
+      promptDelivered = true;
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      let fallbackDelivered = false;
+      if (item.chatId !== input.chatId) {
+        try {
+          item.promptMessageId = await this.sendFn(
+            input.chatId,
+            input.threadId,
+            `⏳ 需要审批（id：${item.id}），但审批提示没能发到投递目标。工具：${item.tool}。管理员回复 /approve ${item.id} 或 /reject ${item.id} 决定，超时没人批会自动拒绝。`,
+          );
+          item.promptChatId = input.chatId;
+          item.promptThreadId = input.threadId;
+          fallbackDelivered = true;
+          promptDelivered = true;
+        } catch { /* 回落也失败：prompt_delivered 如实记 false，下面审计带明 */ }
+      }
+      this.audit("approval:prompt-failed", {
+        approval_id: item.id, session_key: item.sessionKey, tool: item.tool,
+        target_chat_id: item.chatId, error, prompt_delivered: promptDelivered,
+        fallback_delivered: fallbackDelivered,
+      });
+    }
     this.save();
     const channel = this.record("bot_approval_requested", {
       approval_id: item.id, tool: item.tool, args_hash: item.argsHash,
       session_key: item.sessionKey, requested_by: item.requestedBy, role: item.requestedByRole,
+      prompt_delivered: promptDelivered,
     });
-    this.audit("approval:requested", { approval_id: item.id, session_key: item.sessionKey, tool: item.tool, event_channel: channel });
+    this.audit("approval:requested", { approval_id: item.id, session_key: item.sessionKey, tool: item.tool, event_channel: channel, prompt_delivered: promptDelivered });
     return item;
   }
 

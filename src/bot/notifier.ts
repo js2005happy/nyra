@@ -14,7 +14,9 @@
 //     到文件只记基线、不推。
 //
 // 证据：每次推送记一行 bot-audit.jsonl（outcome `notify:<kind>`）与运行
-// 事件 bot_notify_sent；watch 变化另记 bot_watch_changed（只记哈希）。
+// 事件 bot_notify_sent；发送失败记审计 `notify_failed:<kind>`（带目标
+// 与错误）+ stderr，冷却与 watch 基线都不推进、下一轮重推（第 44 批）；
+// watch 变化另记 bot_watch_changed（只记哈希）。
 // 事件落点复用 approvalBridge.ts 的 recordBotEvent（有运行目录走
 // events.jsonl，没有走 evidence/bot/）。
 import { createHash } from "node:crypto";
@@ -155,27 +157,39 @@ export class BotNotifier {
   }
 
   /**
-   * 同一条件在冷却期内只推一次：值没变且没过冷却就跳过；否则记下这次
-   * 推送的时间与值，返回 true。值变了立刻再推，不用等冷却过。
+   * 同一条件在冷却期内只推一次（第 44 批拆 check/commit）：这里只判
+   * 「该不该推」——值没变且没过冷却就不推；值变了立刻再推，不用等
+   * 冷却过。判定本身不写状态：冷却要等 push 成功后 commitNotify 才
+   * 落盘，此前先记冷却再发，发送失败也把冷却消费掉，告警静默丢一轮。
    */
-  private shouldNotify(key: string, value: string): boolean {
-    const now = this.nowFn();
+  private notifyDue(key: string, value: string): boolean {
     const lastAt = this.stateFile.lastNotifiedAt[key];
     const lastVal = this.stateFile.lastValue[key];
-    if (lastVal === value && typeof lastAt === "number" && now - lastAt < this.policy.notifyCooldownMs) return false;
-    this.stateFile.lastNotifiedAt[key] = now;
-    this.stateFile.lastValue[key] = value;
-    this.save();
-    return true;
+    return !(lastVal === value && typeof lastAt === "number" && this.nowFn() - lastAt < this.policy.notifyCooldownMs);
   }
 
-  /** 发一条推送：记审计 + 运行事件；发送失败返回 false（调用方不重试刷屏）。 */
+  /** push 成功后才记冷却（时间 + 值落盘）；失败不调用，下一轮照样推。 */
+  private commitNotify(key: string, value: string): void {
+    this.stateFile.lastNotifiedAt[key] = this.nowFn();
+    this.stateFile.lastValue[key] = value;
+    this.save();
+  }
+
+  /**
+   * 发一条推送：成功记审计 + 运行事件；发送失败记审计
+   * notify_failed:<kind>（带 target + error）+ stderr 并返回 false
+   * （第 44 批：此前失败静默返回，告警丢了没人知道）。调用方据 false
+   * 不推进冷却/watch 基线，下一轮重推。
+   */
   private async push(kind: string, text: string): Promise<boolean> {
     const target = this.deliveryTarget();
     if (target === null) return false;
     try {
       await this.sendFn(target, null, text);
-    } catch {
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      this.audit(`notify_failed:${kind}`, { target_chat_id: target, error });
+      process.stderr.write(`Bot 主动推送失败（${kind} → ${target}）：${error}\n`);
       return false;
     }
     this.audit(`notify:${kind}`, { target_chat_id: target });
@@ -213,23 +227,23 @@ export class BotNotifier {
     const pushed: string[] = [];
     const st = this.stateFn ? this.stateFn() : null;
     if (st) {
-      // 当天预算用完。
-      if (st.dailyBudgetUsd !== null && st.dailySpentUsd >= st.dailyBudgetUsd && this.shouldNotify("daily-budget", "over")) {
+      // 当天预算用完（冷却 push 成功后才记，失败下一轮重推）。
+      if (st.dailyBudgetUsd !== null && st.dailySpentUsd >= st.dailyBudgetUsd && this.notifyDue("daily-budget", "over")) {
         const text = `今天的 token 预算已用完（已花 $${st.dailySpentUsd.toFixed(4)}），今天不再进模型。`;
-        if (await this.push("heartbeat", text)) pushed.push(text);
+        if (await this.push("heartbeat", text)) { this.commitNotify("daily-budget", "over"); pushed.push(text); }
       }
       // 会话队列积压。
-      if (st.queueDepth > this.policy.queueDepthWarn && this.shouldNotify("queue", "over")) {
+      if (st.queueDepth > this.policy.queueDepthWarn && this.notifyDue("queue", "over")) {
         const text = `会话队列积压：${st.queueDepth} 条消息在排队（超过 ${this.policy.queueDepthWarn} 条的告警线）。`;
-        if (await this.push("heartbeat", text)) pushed.push(text);
+        if (await this.push("heartbeat", text)) { this.commitNotify("queue", "over"); pushed.push(text); }
       }
       // 挂起审批没人批。
       if (st.pendingApprovals > 0 && st.oldestPendingApprovalMs !== null
         && st.oldestPendingApprovalMs >= this.policy.pendingApprovalWarnMinutes * 60000
-        && this.shouldNotify("pending-approval", "waiting")) {
+        && this.notifyDue("pending-approval", "waiting")) {
         const minutes = Math.floor(st.oldestPendingApprovalMs / 60000);
         const text = `有 ${st.pendingApprovals} 条审批等了超过 ${minutes} 分钟没人批（/status 可看列表）。`;
-        if (await this.push("heartbeat", text)) pushed.push(text);
+        if (await this.push("heartbeat", text)) { this.commitNotify("pending-approval", "waiting"); pushed.push(text); }
       }
     }
     // Watch：文件哈希变了才推一次，只报“变了”，不含文件内容。
@@ -243,15 +257,20 @@ export class BotNotifier {
         continue;
       }
       if (prev === hash) continue;
-      if (!this.shouldNotify(`watch:${w.id}`, hash)) {
+      if (!this.notifyDue(`watch:${w.id}`, hash)) {
+        // 同一哈希冷却期内已成功推过（值又变回来了）：基线推进即可，
+        // 不重推。此分支只在 commitNotify 已落盘时成立，不会吞告警。
         this.stateFile.watchHash[w.id] = hash;
         this.save();
         continue;
       }
-      this.stateFile.watchHash[w.id] = hash;
-      this.save();
       const text = `监控目标「${w.label}」发生了变化。`;
+      // 第 44 批：基线与冷却都等 push 成功后才推进；失败时两者都不动，
+      // 下一 tick 哈希仍与基线不同，照样重推（此前先推进再发，失败
+      // 就把这次变化静默吞了）。
       if (await this.push("watch", text)) {
+        this.stateFile.watchHash[w.id] = hash;
+        this.commitNotify(`watch:${w.id}`, hash);
         pushed.push(text);
         try {
           recordBotEvent(this.home, this.runId, "bot_watch_changed", { watch_id: w.id, label: w.label, from_hash: prev, to_hash: hash }, `bot-watch://${w.id}`);
