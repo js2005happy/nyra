@@ -419,6 +419,23 @@ nyra governance audit deployment [--all] [--json]
   （种子满额账本 + 10 次真变更），账本语义未动。第 23 批知识库
   笔记收录（`src/knowledge.ts`）改追加写 + 同款合并 fsync：断电
   最多丢最近一个窗口收录的笔记，残行读时丢弃、中间行损坏仍报错。
+  第 25 批收尾复查：第 17 批清单里逐条 fsync 的追加只剩上面保留
+  清单（admission、beads、干跑记录、memoryGate/semanticFacts 修订、
+  quotaHandoff、tasks 收件箱，及 EigenFlux 裁决账本）；eval shadowRun
+  的条目追加是一批一 fsync（一次运行一次），同属保留。真正没收尾的
+  是约 34 处审计/账本追加此前完全不 fsync（断电丢尾窗口无界），
+  本批统一升到 250ms 合并窗口：各 *-audit.jsonl（writeGate、voice/
+  video 通话、intentVerdict、interventions、computerGuard、phoneGuard、
+  smartApprovals、gatewayClients、handover、learning、mcp、media、
+  orgs、peer、policy、sso、soul、team、components、businessRedlines、
+  accounts、connector registry、bot）与账本/证据类（usageLedger、
+  mcpCost、approval 卡、scheduler 回执、hub、proactivity、memoryTidy
+  账、telemetry span、mode 历史、shadowSnapshots 索引与恢复审计）。
+  纯耐久升级：内容、顺序、失败口径不变，断电最多丢最近一个窗口。
+  仍不走合并窗口的追加：录制帧（sfu/groupVideo 批量追加，帧数据
+  本体、丢尾即丢帧，与第 15 批批量写口径一致）、Markdown 类追加
+  （记忆笔记、team 交接日志、wizard 写 rc 配置）与技能/插件内容追加，
+  这些是内容本体不是账本行。
 - 运行事件（`src/runs.ts` 的 `EVENT_FIELDS`，有运行上下文时镜像）：
   `policy_changed`、`mandate_issued`、`mandate_revalidated`、
   `mandate_superseded`、`mandate_revoked`、`governance_mode_changed`、
