@@ -87,7 +87,7 @@ export class DeepSeekConnectorProvider implements ProviderLike {
     messages: ChatMessage[],
     tools?: Record<string, unknown>[] | null,
     timeout?: number,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal | undefined },
   ): Promise<Record<string, unknown>> {
     if (opts?.signal?.aborted)
       throw cancelErrorFromSignal(opts.signal, "stop");

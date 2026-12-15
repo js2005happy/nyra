@@ -256,7 +256,7 @@ export function recordEvalReplayEvent(
 /** 可读的回放报告：过了几条、哪几条不过、不过的原因。 */
 export function renderRecordedReplayReport(
   report: RecordedReplayReport,
-  opts: { memoryEvalText?: string; fewshotText?: string } = {},
+  opts: { memoryEvalText?: string | undefined; fewshotText?: string } = {},
 ): string {
   const s = report.summary;
   const lines: string[] = [
