@@ -142,6 +142,11 @@ tap 前验目标，验不过拒绝并记事件）；`hands_rung_used` 仍未发�
 是模型分别选的工具，系统没有一处在四档之间真选。发出条件不变：
 先有同一任务的 API/抓取/浏览器可用性探测与真选档调用方，再在
 选定那一刻发事件；在此之前硬记 `rung: "screen"` 是造假。
+第 26 批收尾复查：结论不变（`decideHandsRung` 在 `src/` 仍无
+调用方）；同批给全部已注册事件加了守卫测试
+（`test-event-registry-guard`），`hands_rung_used` 与
+`sentinel_grant_revoked` 是仅有的两个已知未发出例外，原因逐项
+写在测试里；以后新登记事件没接发出点，守卫直接红。
 
 ### 独立 Hands 视觉模型行
 
