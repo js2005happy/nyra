@@ -43,6 +43,44 @@ export const ENC_KEY_LEN = 32;
 export const VERIFIER_MESSAGE = Buffer.from("nyra-vault-verifier-v1", "utf-8");
 export const VAULT_FILENAME = "vault.json";
 const NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
+/**
+ * 第 23 批：同进程派生密钥短缓存的存活毫秒。PBKDF2 600k 本机约
+ * 0.3 秒，而 getCredential / per-peer token 这类静默读每次都新建
+ * Vault 重新解锁——一个操作连读几条就烧几秒。缓存只在同进程内、
+ * 只对「同一文件 + 同一 salt/iterations/verifier + 同一主密码」
+ * 命中（指纹用进程随机钥 HMAC，主密码原文不进缓存键），锁死检查
+ * 仍在缓存之前、错密码永不进缓存、lock() 与改密码立刻失效。
+ * 代价写明：派生密钥在进程内存里最多多留这个窗口；迭代次数与
+ * 落盘格式不变，不降安全参数。
+ */
+export const VAULT_KEY_CACHE_TTL_MS = 10_000;
+const VAULT_KEY_CACHE_MAX = 8;
+const vaultCacheProcessKey = randomBytes(32);
+const vaultKeyCache = new Map<string, { path: string; encKey: Buffer; macKey: Buffer; salt: Buffer; expiresAt: number }>();
+
+function vaultCacheFingerprint(path: string, saltHex: string, iterations: number, verifierHex: string, password: string): string {
+  return createHmac("sha256", vaultCacheProcessKey)
+    .update(JSON.stringify([path, saltHex, iterations, verifierHex, password]))
+    .digest("hex");
+}
+
+function seedVaultKeyCache(fingerprint: string, path: string, encKey: Buffer, macKey: Buffer, salt: Buffer, now: number): void {
+  vaultKeyCache.delete(fingerprint);
+  vaultKeyCache.set(fingerprint, {
+    path, encKey: Buffer.from(encKey), macKey: Buffer.from(macKey), salt: Buffer.from(salt),
+    expiresAt: now + VAULT_KEY_CACHE_TTL_MS,
+  });
+  while (vaultKeyCache.size > VAULT_KEY_CACHE_MAX) {
+    const oldest = vaultKeyCache.keys().next().value as string;
+    vaultKeyCache.delete(oldest);
+  }
+}
+
+function evictVaultKeyCacheForPath(path: string): void {
+  for (const [fp, entry] of [...vaultKeyCache]) {
+    if (entry.path === path) vaultKeyCache.delete(fp);
+  }
+}
 
 export class VaultError extends Error {
   constructor(message: string) {
@@ -146,6 +184,7 @@ export class Vault {
   private salt: Buffer | null = null;
   private clock: () => number;
   private lockoutBaseMs: number;
+  private cacheFingerprint: string | null = null;
 
   constructor(path?: string, opts?: VaultOptions) {
     this.path = path ?? vaultPath(process.env.NYRA_HOME ?? "");
@@ -318,6 +357,8 @@ export class Vault {
     this.encKey = encKey;
     this.macKey = macKey;
     this.salt = salt;
+    this.cacheFingerprint = vaultCacheFingerprint(this.path, doc.salt, PBKDF2_ITERATIONS, doc.verifier, password);
+    seedVaultKeyCache(this.cacheFingerprint, this.path, encKey, macKey, salt, this.clock());
   }
 
   /** 密码错误返回 false（不留密钥）；结构损坏抛 VaultError。 */
@@ -333,6 +374,25 @@ export class Vault {
       throw new VaultError("密码箱文件已损坏：salt 无效");
     }
     const iterations = doc.iterations ?? PBKDF2_ITERATIONS_LEGACY;
+    // 同进程短缓存命中：指纹绑文件/salt/iterations/verifier/主密码，
+    // 任一变了都不命中；命中仍验 verifier，不靠指纹本身放行。
+    const fingerprint = vaultCacheFingerprint(this.path, doc.salt, iterations, doc.verifier, password);
+    const cached = vaultKeyCache.get(fingerprint);
+    if (cached && cached.expiresAt > this.clock()) {
+      const expected = Buffer.from(doc.verifier, "hex");
+      const actual = Buffer.from(verifier(cached.macKey), "hex");
+      if (expected.length === actual.length && timingSafeEqual(expected, actual)) {
+        this.clearFailedAttempts();
+        this.encKey = Buffer.from(cached.encKey);
+        this.macKey = Buffer.from(cached.macKey);
+        this.salt = Buffer.from(cached.salt);
+        this.cacheFingerprint = fingerprint;
+        return true;
+      }
+      vaultKeyCache.delete(fingerprint);
+    } else if (cached) {
+      vaultKeyCache.delete(fingerprint);
+    }
     const { encKey, macKey } = deriveKeys(password, salt, iterations);
     const expected = Buffer.from(doc.verifier, "hex");
     const actual = Buffer.from(verifier(macKey), "hex");
@@ -345,12 +405,18 @@ export class Vault {
     this.encKey = encKey;
     this.macKey = macKey;
     this.salt = salt;
-    // 旧密码箱（200k）后台自动升级到 600k，用户无感（审查报告第 1 项）。
+    this.cacheFingerprint = fingerprint;
+    // 旧密码箱（200k）后台自动升级到 600k，用户无感（审查报告第 1 项）；
+    // 待升级的旧箱不进缓存，升级完下次解锁按 600k 派生再缓存。
     if (iterations < PBKDF2_ITERATIONS) this.upgradeIterations(password, doc);
+    else seedVaultKeyCache(fingerprint, this.path, encKey, macKey, salt, this.clock());
     return true;
   }
 
   lock(): void {
+    // 显式上锁同时失效同进程缓存：下次解锁必须重新派生。
+    if (this.cacheFingerprint) vaultKeyCache.delete(this.cacheFingerprint);
+    this.cacheFingerprint = null;
     this.encKey = this.macKey = this.salt = null;
   }
 
@@ -426,6 +492,9 @@ export class Vault {
     this.encKey = newKeys.encKey;
     this.macKey = newKeys.macKey;
     this.salt = newSalt;
+    evictVaultKeyCacheForPath(this.path);
+    this.cacheFingerprint = vaultCacheFingerprint(this.path, doc.salt, PBKDF2_ITERATIONS, doc.verifier, newPassword);
+    seedVaultKeyCache(this.cacheFingerprint, this.path, newKeys.encKey, newKeys.macKey, newSalt, this.clock());
   }
 }
 

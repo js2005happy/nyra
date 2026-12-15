@@ -940,6 +940,8 @@ export interface VoiceSessionOptions {
   transport?: WebRtcTransport;
   /** 等连通的超时（毫秒），默认 60000。 */
   connectTimeoutMs?: number;
+  /** 守通话时查挂断状态的轮询间隔（毫秒），默认 500；测试可注入更短。 */
+  pollIntervalMs?: number;
 }
 
 /**
@@ -1005,7 +1007,7 @@ export async function runVoiceSession(opts: VoiceSessionOptions): Promise<number
       process.stdout.write(`已连通：${pair.remote.address}:${pair.remote.port}${pair.relayed ? "（经 TURN 中转）" : "（直连）"}，往返 ${pair.rttMs}ms\n`);
     }
     while (!stopped) {
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, opts.pollIntervalMs ?? 500));
       const current = getCall(loadVoiceCallStore(home), callId);
       if (current.status === "ended" || current.status === "declined") {
         process.stdout.write("通话已结束，正在收尾……\n");

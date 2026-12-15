@@ -335,62 +335,66 @@ export async function buildLiveKitPlugins(opts: {
 
   // VAD：Silero（显式加载；失败直接报错，不静默回退到 session 自带的那台，
   // 否则配的 minSilence 对不上、排障时不知道实际跑的是哪台）。
-  const vad = f.createVad
-    ? await f.createVad({ minSilenceMs: opts.livekitCfg.endpointingMinDelayMs })
-    : await realVad({ minSilenceMs: opts.livekitCfg.endpointingMinDelayMs });
-
-  // STT：openai（OpenAI 兼容接口，默认 whisper-1）或 deepgram（nova-3）。
-  let stt: stt.STT;
+  // 第 23 批：四环节并行拼装。旧写法串行等 VAD 模型加载完才 import
+  // STT/LLM/TTS 插件，真插件构造实测约 2.9 秒。先把 provider/key
+  // 校验做完（错误口径与顺序不变），再并发构造；任一环节失败整体抛错，
+  // 不静默换一路。
   const sttModel = opts.livekitCfg.sttModel
     ?? (opts.livekitCfg.sttProvider === "deepgram" ? "nova-3" : "whisper-1");
-  if (opts.livekitCfg.sttProvider === "openai") {
-    if (f.createOpenAiStt) {
-      stt = f.createOpenAiStt({ apiKey: llmApiKey, baseUrl: primary.baseUrl, model: sttModel, language: opts.livekitCfg.sttLanguage });
-    } else {
-      const { STT } = await import("@livekit/agents-plugin-openai");
-      stt = new STT({ model: sttModel, language: opts.livekitCfg.sttLanguage, apiKey: llmApiKey, baseURL: primary.baseUrl });
-    }
-  } else if (opts.livekitCfg.sttProvider === "deepgram") {
-    const dgKey = typeof env.DEEPGRAM_API_KEY === "string" ? env.DEEPGRAM_API_KEY.trim() : "";
+  let dgKey = "";
+  if (opts.livekitCfg.sttProvider === "deepgram") {
+    dgKey = typeof env.DEEPGRAM_API_KEY === "string" ? env.DEEPGRAM_API_KEY.trim() : "";
     if (!dgKey) {
       throw new LiveKitVoiceError(
         "LiveKit 语音的 STT 没法用：stt_provider 配了 deepgram，但环境变量 DEEPGRAM_API_KEY 没配。配好 key 再试，或把 stt_provider 改回 openai",
       );
     }
-    if (f.createDeepgramStt) {
-      stt = f.createDeepgramStt({ apiKey: dgKey, model: sttModel, language: opts.livekitCfg.sttLanguage });
-    } else {
-      const { STT } = await import("@livekit/agents-plugin-deepgram");
-      stt = new STT({ apiKey: dgKey, model: sttModel, language: opts.livekitCfg.sttLanguage });
-    }
-  } else {
+  } else if (opts.livekitCfg.sttProvider !== "openai") {
     throw new LiveKitVoiceError(
       `LiveKit 语音的 STT 服务商 ${String((opts.livekitCfg as unknown as Record<string, unknown>).sttProvider)} 不支持（支持：${SUPPORTED_LIVEKIT_STT_PROVIDERS.join("、")}）；把 config.json 的 voice.livekit.stt_provider 改成支持的名字`,
     );
   }
-
-  // LLM：OpenAI 兼容接口（Nyra 当前 provider 的 baseUrl + key + 模型）。
-  let llm: LLM;
-  if (f.createLlm) {
-    llm = f.createLlm({ apiKey: llmApiKey, baseUrl: primary.baseUrl, model: llmModel });
-  } else {
-    const { LLM } = await import("@livekit/agents-plugin-openai");
-    llm = new LLM({ model: llmModel, apiKey: llmApiKey, baseURL: primary.baseUrl });
-  }
-
-  // TTS：本批只有 openai（OpenAI 兼容接口，默认 tts-1/alloy）。
-  let tts: tts.TTS;
   if (opts.livekitCfg.ttsProvider !== "openai") {
     throw new LiveKitVoiceError(
       `LiveKit 语音的 TTS 服务商 ${String((opts.livekitCfg as unknown as Record<string, unknown>).ttsProvider)} 不支持（支持：${SUPPORTED_LIVEKIT_TTS_PROVIDERS.join("、")}）；Cartesia/ElevenLabs 是下一步的扩展点，本批先只接 openai`,
     );
   }
-  if (f.createOpenAiTts) {
-    tts = f.createOpenAiTts({ apiKey: llmApiKey, baseUrl: primary.baseUrl, model: opts.livekitCfg.ttsModel, voice: opts.livekitCfg.ttsVoice });
-  } else {
+
+  const buildVad = async (): Promise<VAD> => f.createVad
+    ? f.createVad({ minSilenceMs: opts.livekitCfg.endpointingMinDelayMs })
+    : realVad({ minSilenceMs: opts.livekitCfg.endpointingMinDelayMs });
+  // STT：openai（OpenAI 兼容接口，默认 whisper-1）或 deepgram（nova-3）。
+  const buildStt = async (): Promise<stt.STT> => {
+    if (opts.livekitCfg.sttProvider === "deepgram") {
+      if (f.createDeepgramStt) {
+        return f.createDeepgramStt({ apiKey: dgKey, model: sttModel, language: opts.livekitCfg.sttLanguage });
+      }
+      const { STT } = await import("@livekit/agents-plugin-deepgram");
+      return new STT({ apiKey: dgKey, model: sttModel, language: opts.livekitCfg.sttLanguage });
+    }
+    if (f.createOpenAiStt) {
+      return f.createOpenAiStt({ apiKey: llmApiKey, baseUrl: primary.baseUrl, model: sttModel, language: opts.livekitCfg.sttLanguage });
+    }
+    const { STT } = await import("@livekit/agents-plugin-openai");
+    return new STT({ model: sttModel, language: opts.livekitCfg.sttLanguage, apiKey: llmApiKey, baseURL: primary.baseUrl });
+  };
+  // LLM：OpenAI 兼容接口（Nyra 当前 provider 的 baseUrl + key + 模型）。
+  const buildLlm = async (): Promise<LLM> => {
+    if (f.createLlm) {
+      return f.createLlm({ apiKey: llmApiKey, baseUrl: primary.baseUrl, model: llmModel });
+    }
+    const { LLM } = await import("@livekit/agents-plugin-openai");
+    return new LLM({ model: llmModel, apiKey: llmApiKey, baseURL: primary.baseUrl });
+  };
+  // TTS：本批只有 openai（OpenAI 兼容接口，默认 tts-1/alloy）。
+  const buildTts = async (): Promise<tts.TTS> => {
+    if (f.createOpenAiTts) {
+      return f.createOpenAiTts({ apiKey: llmApiKey, baseUrl: primary.baseUrl, model: opts.livekitCfg.ttsModel, voice: opts.livekitCfg.ttsVoice });
+    }
     const { TTS } = await import("@livekit/agents-plugin-openai");
-    tts = new TTS({ model: opts.livekitCfg.ttsModel, voice: opts.livekitCfg.ttsVoice as TTSVoices, apiKey: llmApiKey, baseURL: primary.baseUrl });
-  }
+    return new TTS({ model: opts.livekitCfg.ttsModel, voice: opts.livekitCfg.ttsVoice as TTSVoices, apiKey: llmApiKey, baseURL: primary.baseUrl });
+  };
+  const [vad, stt, llm, tts] = await Promise.all([buildVad(), buildStt(), buildLlm(), buildTts()]);
 
   return {
     vad, stt, llm, tts,

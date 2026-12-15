@@ -3,7 +3,8 @@
 // 精确匹配、命中后返回父块）；BM25（英文词 + 中文单字与二元组）+ 确定性
 // rerank（覆盖率 + 标题命中）；PDF 抽取支持 ToUnicode CMap 中文；
 // ask 只按库内笔记回答，库内没有就直说不知道，不编造。
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync, fsyncSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeSync, fsyncSync } from "node:fs";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { join, basename, extname, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { inflateSync } from "node:zlib";
@@ -625,18 +626,51 @@ export class KnowledgeBase {
     const path = this.notesPath(name);
     if (!existsSync(path)) return [];
     const notes: Note[] = [];
-    for (const line of readFileSync(path, "utf-8").split("\n")) {
+    const lines = readFileSync(path, "utf-8").split("\n");
+    // 最后一行非空行若解析失败，按追加写被断电截断的残行处理：丢弃
+    // 残行、其余笔记照常读（第 23 批追加写口径）；中间行损坏仍报错，
+    // 不静默吞数据。
+    let lastNonEmpty = -1;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].trim()) { lastNonEmpty = i; break; }
+    }
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
       if (!line.trim()) continue;
       try { notes.push(JSON.parse(line) as Note); } catch {
+        if (i === lastNonEmpty) break;
         throw new KnowledgeError(`知识库笔记已损坏：${name}`);
       }
     }
     return notes;
   }
 
-  private saveNotes(name: string, notes: Note[]): void {
-    const data = notes.map((n) => JSON.stringify(n, null, 0) + "\n").join("");
-    atomicWrite(this.notesPath(name), data);
+  /**
+   * 第 23 批：收录只追加新笔记行，不再全量重写 notes.jsonl + 逐次
+   * fsync（150 次 addText 实测 2.8 秒，几乎全是慢盘 fsync 与整写）。
+   * fsync 走 250ms 合并窗口（同会话追加口径）：进程正常退出前
+   * beforeExit 兜底刷盘，整机断电可能丢最近一个窗口内收录的笔记；
+   * 追加被截断的残行由 loadNotes 丢弃、appendNotes 先截掉再追加，
+   * 不污染后续行。
+   */
+  private appendNotes(name: string, newNotes: Note[]): void {
+    if (!newNotes.length) return;
+    const path = this.notesPath(name);
+    let prefix = "";
+    if (existsSync(path)) {
+      const raw = readFileSync(path, "utf-8");
+      if (raw && !raw.endsWith("\n")) {
+        const tail = raw.slice(raw.lastIndexOf("\n") + 1);
+        let tailValid = false;
+        try { JSON.parse(tail); tailValid = true; } catch { /* 残行 */ }
+        if (tailValid) prefix = "\n";
+        else truncateSync(path, Buffer.byteLength(raw.slice(0, raw.lastIndexOf("\n") + 1), "utf-8"));
+      }
+    }
+    const data = prefix + newNotes.map((n) => JSON.stringify(n, null, 0) + "\n").join("");
+    const fd = openSync(path, "a", 0o600);
+    try { writeSync(fd, data, null, "utf-8"); } finally { closeSync(fd); }
+    scheduleCoalescedFsync(path);
   }
 
   create(name: string, description = ""): Record<string, unknown> {
@@ -679,7 +713,10 @@ export class KnowledgeBase {
     if (typeof text !== "string" || !text.trim()) throw new KnowledgeError("内容为空，没有可收录的笔记");
     const noteDate = checkDate(date);
     const created = nowSeconds();
-    const notes = this.loadNotes(name);
+    // 先读一遍校验既有笔记没损坏（中间行损坏仍在此报错，与旧口径一致）；
+    // 写入只追加新行，不再把全库重写一遍。
+    this.loadNotes(name);
+    const notes: Note[] = [];
     const added: Note[] = [];
     for (const [chunkTitle, chunkBody] of chunkText(text, title)) {
       const parent: Note = {
@@ -700,7 +737,7 @@ export class KnowledgeBase {
         });
       }
     }
-    this.saveNotes(name, notes);
+    this.appendNotes(name, notes);
     return added;
   }
 

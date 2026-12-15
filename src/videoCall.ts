@@ -698,7 +698,7 @@ export class IceTransport {
   private socket: Socket;
   private ownedSocket: boolean;
   private opts: IceTransportOptions;
-  private pendingChecks = new Map<string, { resolve: (rttMs: number) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; started: number }>();
+  private pendingChecks = new Map<string, { resolve: (rttMs: number) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; resendTimer?: ReturnType<typeof setInterval>; started: number }>();
   private remoteUfrag = "";
   private remotePassword = "";
   private checkTimer: ReturnType<typeof setInterval> | null = null;
@@ -843,6 +843,7 @@ export class IceTransport {
       if (!entry) return;
       if (!verifyStunMessage(parsed, msg, Buffer.from(this.password, "utf-8"))) return;
       clearTimeout(entry.timer);
+      if (entry.resendTimer) clearInterval(entry.resendTimer);
       this.pendingChecks.delete(key);
       const rttMs = Date.now() - entry.started;
       this.lastRttMs = rttMs;
@@ -853,62 +854,114 @@ export class IceTransport {
 
   /** 发一次连通性检查（Binding 请求，USERNAME 是 "<对方 ufrag>:<我的 ufrag>"，完整性用对方密码签）。 */
   private checkOnce(candidate: IceCandidate): Promise<number> {
+    return this.startCheck(candidate).promise;
+  }
+
+  /** 同 checkOnce，但可取消（并行检查里先通的那对提名后，取消其余在飞检查）。 */
+  private startCheck(candidate: IceCandidate): { promise: Promise<number>; cancel: () => void } {
     const tid = newTransactionId();
     const key = Buffer.from(this.remotePassword, "utf-8");
     const bytes = signStunMessage(STUN_BINDING_REQUEST, tid, [
       { type: STUN_ATTR_USERNAME, value: Buffer.from(`${this.remoteUfrag}:${this.ufrag}`, "utf-8") },
     ], key);
     const timeoutMs = this.opts.checkTimeoutMs ?? 2000;
-    return new Promise((resolvePromise, rejectPromise) => {
+    const tidHex = tid.toString("hex");
+    const promise = new Promise<number>((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
-        this.pendingChecks.delete(tid.toString("hex"));
+        const entry = this.pendingChecks.get(tidHex);
+        if (entry?.resendTimer) clearInterval(entry.resendTimer);
+        this.pendingChecks.delete(tidHex);
         rejectPromise(new VideoCallError("ICE 检查超时"));
       }, timeoutMs);
-      this.pendingChecks.set(tid.toString("hex"), { resolve: resolvePromise, reject: rejectPromise, timer, started: Date.now() });
+      // 第 23 批：检查请求每 500ms 重传到超时为止（ICE 本来就重传）。
+      // 旧写法只发一次：对方还没 prime 好凭据或丢包时，这次检查只能
+      // 烧满 2 秒超时等下一轮——双端协商实测 2.1 秒就是这么来的。
+      const resendTimer = setInterval(() => {
+        this.socket.send(bytes, candidate.port, candidate.address, () => { /* 重传失败等超时统一报 */ });
+      }, 500);
+      resendTimer.unref?.();
+      this.pendingChecks.set(tidHex, { resolve: resolvePromise, reject: rejectPromise, timer, resendTimer, started: Date.now() });
       this.socket.send(bytes, candidate.port, candidate.address, (err) => {
         if (err) {
           clearTimeout(timer);
-          this.pendingChecks.delete(tid.toString("hex"));
+          clearInterval(resendTimer);
+          this.pendingChecks.delete(tidHex);
           rejectPromise(new VideoCallError(`ICE 检查发送失败：${err.message}`));
         }
       });
     });
+    const cancel = () => {
+      const entry = this.pendingChecks.get(tidHex);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      if (entry.resendTimer) clearInterval(entry.resendTimer);
+      this.pendingChecks.delete(tidHex);
+      entry.reject(new VideoCallError("ICE 检查已取消（已有候选对连通）"));
+    };
+    return { promise, cancel };
   }
 
   /**
-   * 对远端候选逐对检查（host 优先、srflx 其次、relay 最后），第一对通的
-   * 就是提名对；全部不通抛错。检查成功后开始保活（每 15 秒重发一次）。
+   * 对远端候选并行检查（第 23 批：旧写法逐对串行、每对最多 3 次，
+   * 排在前面的死候选要烧满 2 秒超时才轮到活的——双端实测 2.6 秒
+   * 几乎全耗在这）。同一轮所有候选同时发检查，先通的那对提名、
+   * 其余在飞检查取消；一轮全败再重试，最多 3 轮（每对仍有 3 次
+   * 机会）。全部不通抛错。检查成功后开始保活（每 15 秒重发一次）。
    */
-  async startChecks(remoteCandidates: IceCandidate[], remoteUfrag: string, remotePassword: string): Promise<IcePair> {
+  /**
+   * 先记下对方凭据（被叫收到 offer 后、回 answer 前调）：主叫一收到
+   * answer 就开始发检查，被叫若还没 startChecks，检查请求会因
+   * USERNAME 对不上被丢掉，只能等重传/下一轮（第 23 批）。
+   */
+  primeRemote(remoteUfrag: string, remotePassword: string): void {
     this.remoteUfrag = remoteUfrag;
     this.remotePassword = remotePassword;
+  }
+
+  async startChecks(remoteCandidates: IceCandidate[], remoteUfrag: string, remotePassword: string): Promise<IcePair> {
+    this.primeRemote(remoteUfrag, remotePassword);
     this.setState("checking");
     await this.bind();
     const order = [...remoteCandidates].sort((a, b) => b.priority - a.priority);
     let lastError: Error | null = null;
-    for (const remote of order) {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          const rttMs = await this.checkOnce(remote);
-          const local = gatherHostCandidates()[0];
-          const pair: IcePair = {
-            local: { ...local, port: this.localPort },
-            remote,
-            relayed: remote.type === "relay",
-            rttMs,
-          };
-          this.nominated = pair;
-          this.setState("connected");
-          this.startKeepalive();
-          return pair;
-        } catch (err: unknown) {
-          lastError = err instanceof Error ? err : new Error(String(err));
-          this.consecutiveFailures++;
+    for (let round = 0; round < 3 && order.length; round++) {
+      const starts = order.map((remote) => ({ remote, ...this.startCheck(remote) }));
+      const winner = await new Promise<{ remote: IceCandidate; rttMs: number } | null>((resolvePromise) => {
+        let remaining = starts.length;
+        let settled = false;
+        for (const s of starts) {
+          s.promise.then(
+            (rttMs) => {
+              if (settled) return;
+              settled = true;
+              resolvePromise({ remote: s.remote, rttMs });
+            },
+            (err: unknown) => {
+              if (settled) return;
+              lastError = err instanceof Error ? err : new Error(String(err));
+              this.consecutiveFailures++;
+              if (--remaining === 0) resolvePromise(null);
+            },
+          );
         }
+      });
+      for (const s of starts) s.cancel();
+      if (winner) {
+        const local = gatherHostCandidates()[0];
+        const pair: IcePair = {
+          local: { ...local, port: this.localPort },
+          remote: winner.remote,
+          relayed: winner.remote.type === "relay",
+          rttMs: winner.rttMs,
+        };
+        this.nominated = pair;
+        this.setState("connected");
+        this.startKeepalive();
+        return pair;
       }
     }
     this.setState("failed");
-    throw new VideoCallError(`ICE 连通性检查全失败（${order.length} 对候选都试过了）：${lastError?.message ?? "未知原因"}`);
+    throw new VideoCallError(`ICE 连通性检查全失败（${order.length} 对候选都试过了）：${(lastError as Error | null)?.message ?? "未知原因"}`);
   }
 
   private startKeepalive(): void {
@@ -955,6 +1008,7 @@ export class IceTransport {
     }
     for (const [, entry] of this.pendingChecks) {
       clearTimeout(entry.timer);
+      if (entry.resendTimer) clearInterval(entry.resendTimer);
       entry.reject(new VideoCallError("ICE 传输已关闭"));
     }
     this.pendingChecks.clear();
@@ -1395,6 +1449,7 @@ export class WebRtcTransport implements VoiceCallTransport {
     } else {
       const offer = await this.waitForSignal("offer");
       const remote = offer.payload as IceBundle;
+      ice.primeRemote(remote.ufrag, remote.password);
       signaling.send("answer", callId, this.identity.ufrag, bundle, offer.from);
       this.setState("checking");
       const pair = await ice.startChecks(remote.candidates, remote.ufrag, remote.password);
