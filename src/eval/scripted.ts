@@ -138,6 +138,8 @@ export class ScriptedAdapter implements EvalAdapter {
       memoryPath: join(home, "memory.md"),
       skillsDir: join(home, "skills"),
       approveFn: async (tool: string) => SCRIPTED_ALLOWED_TOOLS.has(tool),
+      // 第 52 批：黄金比对程序化消费输出，不进模型上下文，出口不围栏。
+      rawToolResults: true,
     });
     const checks: EvalCheck[] = [];
     const traceSteps: ScriptedGoldenStep[] = [];
