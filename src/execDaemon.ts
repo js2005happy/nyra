@@ -94,6 +94,14 @@ export interface ExecDaemon {
 
 const DEFAULT_MAX_TIMEOUT_MS = 10 * 60 * 1000;
 
+/** 第 46 批：单连接入站缓冲上限（服务端与客户端同口径），超限断连。 */
+export const EXEC_MAX_BUFFER_BYTES = 256 * 1024;
+/** 第 46 批：daemon 同时连接数上限，超出的连接直接断开。 */
+export const EXEC_MAX_CONNECTIONS = 16;
+/** 第 46 批：客户端 stdout/stderr 各自的聚合上限，超限截断并标注。 */
+export const EXEC_MAX_OUTPUT_BYTES = 1024 * 1024;
+const EXEC_TRUNCATED_MARK = "\n[输出已截断：超过 1 MiB 上限]";
+
 /**
  * 起一个执行守护进程（仍在**当前进程**里，但边界已经存在：
  * 它只认带 token 的 exec 请求，且可以把限权做在子进程 spawn 上）。
@@ -107,9 +115,23 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
   const maxTimeout = opts.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS;
   const roots = (opts.allowedRoots ?? []).map((r) => r.replace(/[\\/]+$/, ""));
 
+  const connections = new Set<Socket>();
   const server: Server = createServer((socket: Socket) => {
+    // 第 46 批：连接数上限，超出的直接断开（不排队、不处理）。
+    if (connections.size >= EXEC_MAX_CONNECTIONS) {
+      try { socket.destroy(); } catch { /* ignore */ }
+      return;
+    }
+    connections.add(socket);
+    socket.on("close", () => { connections.delete(socket); });
     let buffer = "";
     socket.on("data", (chunk) => {
+      // 第 46 批：入站缓冲上限 256 KiB，超限断连（不把无换行的
+      // 超大行一直攒在内存里）。
+      if (Buffer.byteLength(buffer, "utf8") + chunk.length > EXEC_MAX_BUFFER_BYTES) {
+        try { socket.destroy(); } catch { /* ignore */ }
+        return;
+      }
       buffer += chunk.toString("utf8");
       const { messages, rest } = decodeLines(buffer);
       buffer = rest;
@@ -124,8 +146,14 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
   }
 
   function handle(req: ExecRequest, socket: Socket): void {
-    if (!req || req.type !== "exec") return;
-    const id = String(req.id ?? "");
+    if (!req || typeof req !== "object" || Array.isArray(req) || req.type !== "exec") return;
+    // 第 46 批：id/command/cwd 严格字符串校验，不再 String() 强转
+    // （数字/对象强转出的命令或目录不是请求方真正写的东西）。
+    if (typeof req.id !== "string" || !req.id || req.id.length > 200) {
+      deny(socket, "", "id 须是非空字符串");
+      return;
+    }
+    const id = req.id;
     if (req.v !== EXEC_PROTOCOL_VERSION) {
       deny(socket, id, `协议版本不匹配（客户端 ${String(req.v)}，服务端 ${EXEC_PROTOCOL_VERSION}）`);
       return;
@@ -134,26 +162,37 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       deny(socket, id, "token 无效");
       return;
     }
-    const command = String(req.command ?? "");
-    if (!command.trim()) {
-      deny(socket, id, "命令为空");
+    if (typeof req.command !== "string" || !req.command.trim()) {
+      deny(socket, id, "命令为空或不是字符串");
       return;
     }
+    const command = req.command;
+    if (req.cwd !== undefined && typeof req.cwd !== "string") {
+      deny(socket, id, "cwd 须是字符串");
+      return;
+    }
+    const cwd = req.cwd ? req.cwd : undefined;
     if (roots.length) {
-      const cwd = String(req.cwd ?? "");
-      const ok = isWithinRoots(cwd, roots);
+      const ok = isWithinRoots(cwd ?? "", roots);
       if (!ok) {
         deny(socket, id, `工作目录不在白名单内：${cwd || "(未指定)"}`);
         return;
       }
     }
-
-    const timeoutMs = Math.min(Math.max(1, Number(req.timeoutMs ?? 30_000)), maxTimeout);
+    // 第 46 批：timeoutMs 给了就须是有限整数，再夹既有上限
+    // （Infinity/NaN/字符串不再强转）。
+    if (req.timeoutMs !== undefined &&
+      (typeof req.timeoutMs !== "number" || !Number.isInteger(req.timeoutMs))) {
+      deny(socket, id, "timeoutMs 须是有限整数（毫秒）");
+      return;
+    }
+    const timeoutMs = Math.min(Math.max(1, req.timeoutMs ?? 30_000), maxTimeout);
     // POSIX 上用独立进程组：这样超时能杀掉整棵树（shell + 它起的子进程），
     // 而不是只杀 shell 让 ping/npm 之类的孙进程继续持有 stdout 管道。
     const child = spawn(command, {
       shell: true,
-      cwd: req.cwd || undefined,
+      // spawn 只用上面校验过的 cwd 值，不回头读原始请求字段。
+      cwd,
       windowsHide: true,
       detached: process.platform !== "win32",
     });
@@ -254,6 +293,18 @@ export class ExecDaemonClient {
         finish({ exitCode: null, stdout, stderr, timedOut: true, error: "客户端等待超时" });
       }, timeoutMs + 5_000);
 
+      // 第 46 批：stdout/stderr 各自聚合上限 1 MiB，超限截断并在
+      // 末尾标注一次（口径选截断标注，不整轮报错——已拿到的输出
+      // 仍可用，标注让调用方知道后面还有没收下的）。
+      let stdoutTruncated = false;
+      let stderrTruncated = false;
+      const appendCapped = (current: string, text: string, truncated: boolean): { value: string; truncated: boolean } => {
+        if (truncated) return { value: current, truncated };
+        const room = EXEC_MAX_OUTPUT_BYTES - Buffer.byteLength(current, "utf8");
+        if (Buffer.byteLength(text, "utf8") <= room) return { value: current + text, truncated };
+        const kept = Buffer.from(text, "utf8").subarray(0, Math.max(0, room)).toString("utf8");
+        return { value: current + kept + EXEC_TRUNCATED_MARK, truncated: true };
+      };
       let buffer = "";
       socket.on("connect", () => {
         socket.write(encodeMessage({
@@ -262,16 +313,34 @@ export class ExecDaemonClient {
         } satisfies ExecRequest));
       });
       socket.on("data", (chunk) => {
+        // 第 46 批：客户端入站缓冲同样 256 KiB 上限，超限报错收尾
+        // 并断连（daemon 发无换行超大行时不一直攒内存）。
+        if (Buffer.byteLength(buffer, "utf8") + chunk.length > EXEC_MAX_BUFFER_BYTES) {
+          finish({ exitCode: null, stdout, stderr, timedOut: false, error: "daemon 回包超过 256 KiB 缓冲上限，已断开" });
+          return;
+        }
         buffer += chunk.toString("utf8");
         const { messages, rest } = decodeLines(buffer);
         buffer = rest;
         for (const m of messages) {
           const ev = m as unknown as ExecEvent;
-          if (ev.id !== id) continue;
-          if (ev.type === "stdout") stdout += ev.text;
-          else if (ev.type === "stderr") stderr += ev.text;
-          else if (ev.type === "denied") finish({ exitCode: null, stdout, stderr, timedOut: false, error: ev.reason });
-          else if (ev.type === "exit") finish({ exitCode: ev.code, stdout, stderr, timedOut: ev.timedOut, error: ev.error });
+          if (!ev || typeof ev !== "object" || ev.id !== id) continue;
+          if (ev.type === "stdout" && typeof ev.text === "string") {
+            const next = appendCapped(stdout, ev.text, stdoutTruncated);
+            stdout = next.value; stdoutTruncated = next.truncated;
+          } else if (ev.type === "stderr" && typeof ev.text === "string") {
+            const next = appendCapped(stderr, ev.text, stderrTruncated);
+            stderr = next.value; stderrTruncated = next.truncated;
+          } else if (ev.type === "denied") {
+            finish({ exitCode: null, stdout, stderr, timedOut: false, error: typeof ev.reason === "string" ? ev.reason : "daemon 拒绝了请求" });
+          } else if (ev.type === "exit") {
+            finish({
+              exitCode: typeof ev.code === "number" ? ev.code : null,
+              stdout, stderr,
+              timedOut: ev.timedOut === true,
+              error: typeof ev.error === "string" ? ev.error : undefined,
+            });
+          }
         }
       });
       socket.on("error", (err) => {

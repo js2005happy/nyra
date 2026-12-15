@@ -33,7 +33,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename, relative } from "node:path";
 import { checkPanelSelfContained, verifyStagedPlugin, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
-import { installPlugin, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS } from "./plugins.ts";
+import { installPlugin, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE } from "./plugins.ts";
 import { reviewToolCall, buildReviewerRunner, type ReviewerLike, type ReviewVerdict } from "./reviewer.ts";
 import { parseSkillFile, parseSkillText } from "./skills.ts";
 import { checkEvidenceHygiene } from "./bughunt.ts";
@@ -219,8 +219,12 @@ export function isMarketGitUrl(input: string): boolean {
   if (!trimmed) return false;
   if (/\.zip$/i.test(trimmed)) return false;
   if (trimmed.startsWith("http://")) return false;
-  return trimmed.startsWith("https://") || trimmed.startsWith("file://")
-    || /^git@[^:]+:/.test(trimmed) || trimmed.endsWith(".git");
+  // 第 46 批：与 plugins 同款全正则（拒 - 开头、ext:: 等传输注入）；
+  // file:// 是 B5 有意保留的本地仓库形态，单独放行但不许带空白/反斜杠
+  // 之外的控制字符。裸 .git 结尾不再算 git 地址（本地目录走本地源）。
+  if (trimmed.startsWith("-")) return false;
+  if (/^file:\/\/[^\s]+$/.test(trimmed)) return true;
+  return GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed);
 }
 
 /**
@@ -247,8 +251,13 @@ export function addMarketSource(home: string, input: string): MarketSource {
   const trimmed = input.trim();
   if (!trimmed) throw new MarketplaceError("市场源不能为空");
   const sources = loadMarketSources(home);
-  const isGit = trimmed.startsWith("https://") || /^git@[^:]+:/.test(trimmed) || trimmed.endsWith(".git");
+  // 第 46 批：与 plugins 同款全正则判定；裸 .git 结尾的本地路径走本地源，
+  // ext::/- 开头等传输注入不进 clone。
+  const isGit = GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed);
   if (trimmed.startsWith("http://")) throw new MarketplaceError("只接受 https 或 git@ 来源，不接受明文 http");
+  if (trimmed.startsWith("-") || /^[A-Za-z][A-Za-z0-9+.-]*::/.test(trimmed)) {
+    throw new MarketplaceError(`市场源无效：${trimmed}（git 来源只接受 https://host/path 或 git@host:path）`);
+  }
   const name = sourceNameFromInput(trimmed);
   if (sources.some((s) => s.name === name)) {
     throw new MarketplaceError(`市场源 ${name} 已登记（先 nyra market source remove ${name} 再登记）`);
@@ -259,7 +268,10 @@ export function addMarketSource(home: string, input: string): MarketSource {
     if (existsSync(dest)) throw new MarketplaceError(`市场源目录已存在：${dest}（先删掉再登记）`);
     mkdirSync(marketplaceSourcesDir(home), { recursive: true });
     try {
-      execFileSync("git", ["clone", "--depth", "1", trimmed, dest], { timeout: 60000, stdio: "pipe", encoding: "utf-8" });
+      execFileSync("git", ["clone", "--depth", "1", "--", trimmed, dest], {
+        timeout: 60000, stdio: "pipe", encoding: "utf-8",
+        env: { ...process.env, GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" },
+      });
     } catch (err: unknown) {
       try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
       throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
@@ -1337,7 +1349,12 @@ export async function prepareMarketplaceInstallFromUrl(
   const dir = mkdtempSync(join(tmpBase, "nyra-market-url-"));
   const cleanup = () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } };
   try {
-    execFileSync("git", ["clone", "--depth", "1", trimmed, dir], { timeout: 60000, stdio: "pipe", encoding: "utf-8" });
+    // 第 46 批：-- 分隔 + 协议白名单。file 是 B5 有意保留的本地仓库形态，
+    // 故这里比 plugins 多放行 file，ext 等传输仍被挡。
+    execFileSync("git", ["clone", "--depth", "1", "--", trimmed, dir], {
+      timeout: 60000, stdio: "pipe", encoding: "utf-8",
+      env: { ...process.env, GIT_ALLOW_PROTOCOL: "https:ssh:file", GIT_TERMINAL_PROMPT: "0" },
+    });
   } catch (err: unknown) {
     cleanup();
     throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);

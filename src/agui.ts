@@ -52,6 +52,14 @@ export const AGUI_MAX_URL_CHARS = 500;
 export const AGUI_MAX_MESSAGE_CHARS = 4000;
 export const AGUI_MAX_TOOL_ARGS_CHARS = 4000;
 export const AGUI_FETCH_TIMEOUT_MS = 20000;
+/** 第 46 批：握手响应上限 64 KiB、run SSE 上限 1 MiB（流式熔断）。 */
+export const AGUI_MAX_HANDSHAKE_BYTES = 64 * 1024;
+export const AGUI_MAX_SSE_BYTES = 1024 * 1024;
+/** 第 46 批：单段 text/args、事件总数、capability/version 串长上限。 */
+export const AGUI_MAX_SEGMENT_CHARS = 4000;
+export const AGUI_MAX_EVENTS = 1000;
+export const AGUI_MAX_CAPABILITY_CHARS = 100;
+export const AGUI_MAX_VERSION_CHARS = 100;
 
 /** AG-UI 事件名（CopilotKit AG-UI 协议的事件面；未知类型记 unknown，不致命）。 */
 export const AGUI_EVENT_TYPES: readonly string[] = [
@@ -149,6 +157,41 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * 第 46 批：带上限读响应体——流式逐块累计字节，超上限立即熔断
+ * （cancel 掉流并抛错），不把对方的超大响应整包吞进内存再判。
+ * 无流式 body 的假 Response 回落 text() 后按字节复核。
+ */
+async function readCappedText(res: Response, maxBytes: number, label: string): Promise<string> {
+  const body = res.body as ReadableStream<Uint8Array> | null;
+  if (!body || typeof body.getReader !== "function") {
+    const text = await res.text();
+    if (Buffer.byteLength(text, "utf-8") > maxBytes) {
+      throw new AguiError(`${label}超过上限（${maxBytes} 字节），已停下`);
+    }
+    return text;
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        throw new AguiError(`${label}超过上限（${maxBytes} 字节），已停下`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* ignore */ }
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf-8");
 }
 
 function nowIso(): string {
@@ -336,12 +379,16 @@ function parseHandshake(body: string): AguiHandshake {
   if (!isPlainObject(parsed) || parsed.ok !== true || parsed.protocol !== AGUI_PROTOCOL) {
     throw new AguiError("握手失败：对方没有认领 AG-UI 协议（须返回 ok 为 true、protocol 为 ag-ui）");
   }
-  if (typeof parsed.version !== "string" || !parsed.version.trim()) {
-    throw new AguiError("握手失败：对方没有报协议版本");
+  if (typeof parsed.version !== "string" || !parsed.version.trim() ||
+    parsed.version.trim().length > AGUI_MAX_VERSION_CHARS) {
+    throw new AguiError("握手失败：对方没有报协议版本（或版本串过长）");
   }
   const caps = isPlainObject(parsed.capabilities) ? parsed.capabilities : {};
-  const events = Array.isArray(caps.events) ? caps.events.filter((e): e is string => typeof e === "string").slice(0, 64) : [];
-  const tools = Array.isArray(caps.tools) ? caps.tools.filter((t): t is string => typeof t === "string").slice(0, 64) : [];
+  const capStrings = (v: unknown): string[] => Array.isArray(v)
+    ? v.filter((e): e is string => typeof e === "string" && e.length <= AGUI_MAX_CAPABILITY_CHARS).slice(0, 64)
+    : [];
+  const events = capStrings(caps.events);
+  const tools = capStrings(caps.tools);
   return { protocol_version: parsed.version.trim(), capabilities: { events, tools } };
 }
 
@@ -366,7 +413,7 @@ export async function handshakeAgui(endpoint: AguiEndpoint, deps?: AguiFetchDeps
     throw new AguiError(`握手失败：连不上 ${urlHost(endpoint.url)}（${err instanceof Error ? err.message : String(err)}）`);
   }
   if (!res.ok) throw new AguiError(`握手失败：对方返回 HTTP ${res.status}`);
-  return parseHandshake(await res.text());
+  return parseHandshake(await readCappedText(res, AGUI_MAX_HANDSHAKE_BYTES, "握手响应"));
 }
 
 /**
@@ -503,6 +550,8 @@ export function parseAguiSse(body: string): AguiSseEvent[] {
   const out: AguiSseEvent[] = [];
   let pendingType = "";
   for (const raw of body.split("\n")) {
+    // 第 46 批：事件总数上限，超了后面的不再收。
+    if (out.length >= AGUI_MAX_EVENTS) break;
     const line = raw.trim();
     if (!line) continue;
     if (line.startsWith(":")) continue;
@@ -524,14 +573,17 @@ export function parseAguiSse(body: string): AguiSseEvent[] {
     pendingType = "";
     // 缺口 47 第二批：AG-UI 规范的增量字段是 delta（TEXT_MESSAGE_CONTENT
     // 与 TOOL_CALL_ARGS 都用它）；服务端按规范发 delta，客户端三者都认。
-    const text = typeof parsed.text === "string" ? parsed.text
+    // 第 46 批：单段 text/args 各截到 4000 字、tool 名截到 100 字，
+    // 对方一段塞多长都只收这么多。
+    const text = (typeof parsed.text === "string" ? parsed.text
       : (typeof parsed.content === "string" ? parsed.content
-      : (typeof parsed.delta === "string" ? parsed.delta : ""));
-    const tool = typeof parsed.tool === "string" ? parsed.tool : (typeof parsed.toolName === "string" ? parsed.toolName : "");
-    const args = typeof parsed.args === "string" ? parsed.args
+      : (typeof parsed.delta === "string" ? parsed.delta : ""))).slice(0, AGUI_MAX_SEGMENT_CHARS);
+    const tool = (typeof parsed.tool === "string" ? parsed.tool : (typeof parsed.toolName === "string" ? parsed.toolName : ""))
+      .slice(0, AGUI_MAX_CAPABILITY_CHARS);
+    const args = (typeof parsed.args === "string" ? parsed.args
       : (isPlainObject(parsed.args) ? JSON.stringify(parsed.args)
-      : (typeof parsed.delta === "string" ? parsed.delta : ""));
-    out.push({ type: type || "unknown", text, tool, args });
+      : (typeof parsed.delta === "string" ? parsed.delta : ""))).slice(0, AGUI_MAX_SEGMENT_CHARS);
+    out.push({ type: (type || "unknown").slice(0, AGUI_MAX_CAPABILITY_CHARS), text, tool, args });
   }
   return out;
 }
@@ -550,7 +602,7 @@ async function postAguiRun(endpoint: AguiEndpoint, payload: Record<string, unkno
     throw new AguiError(`发给 ${endpoint.name} 失败：连不上 ${urlHost(endpoint.url)}（${err instanceof Error ? err.message : String(err)}）`);
   }
   if (!res.ok) throw new AguiError(`发给 ${endpoint.name} 失败：对方返回 HTTP ${res.status}`);
-  return parseAguiSse(await res.text());
+  return parseAguiSse(await readCappedText(res, AGUI_MAX_SSE_BYTES, "对方的事件流"));
 }
 
 /**

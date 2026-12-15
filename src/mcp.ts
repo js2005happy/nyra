@@ -23,6 +23,7 @@ import { buildSeatbeltProfile } from "./seatbelt.ts";
 import { addTask, buildProvider, runOne } from "./tasks.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { validateToolCallArgs } from "./toolStrict.ts";
 
 export const LATEST_PROTOCOL_VERSION = "2026-07-28";
 export const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"];
@@ -36,6 +37,22 @@ export const META_SERVER_INFO = "io.modelcontextprotocol/serverInfo";
 export const PROBE_TIMEOUT = 60.0;
 const CLIENT_VERSION = "0.3.0";
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+// 第 46 批：MCP 客户端入站边界（服务器是外部输入，不设防会被巨帧/巨列表打爆）。
+/** stdio 单行 / HTTP 响应体上限（字节）：超限断开/报错。 */
+export const MCP_MESSAGE_MAX_BYTES = 1024 * 1024;
+/** tools/list 页数上限。 */
+export const MCP_TOOLS_MAX_PAGES = 20;
+/** tools/list 工具总数上限。 */
+export const MCP_TOOLS_MAX = 500;
+/** 工具 name 上限（字）。 */
+export const MCP_TOOL_NAME_MAX = 128;
+/** 工具 description 上限（字，超了截断）。 */
+export const MCP_TOOL_DESCRIPTION_MAX = 4000;
+/** 单个工具 inputSchema 序列化上限（字节）。 */
+export const MCP_TOOL_SCHEMA_MAX_BYTES = 64 * 1024;
+/** 工具结果进模型前上限（字，与内置工具 MAX_OUTPUT_CHARS=8000 同口径，超了截断标注）。 */
+export const MCP_TOOL_RESULT_MAX_CHARS = 8000;
 
 export class MCPError extends Error {
   constructor(message: string) { super(message); this.name = "MCPError"; }
@@ -274,7 +291,7 @@ export function extractToolText(result: Record<string, unknown>): string {
   const content = result.content ?? [];
   if (!Array.isArray(content)) throw new MCPError("MCP 工具响应格式无效：content 必须是列表");
   const texts: string[] = [];
-  for (const item of content) {
+  for (const item of content.slice(0, 100)) {
     if (!item || typeof item !== "object") throw new MCPError("MCP 工具响应格式无效：内容项必须是字典");
     const it = item as Record<string, unknown>;
     if (it.type === "text") {
@@ -284,7 +301,38 @@ export function extractToolText(result: Record<string, unknown>): string {
   }
   let output = texts.length ? texts.join("\n") : JSON.stringify(result);
   if (result.isError) output = "错误：MCP 工具返回错误：\n" + output;
+  // 第 46 批：与内置工具统一 8000 字截断标注（选此口径，不另设 256KiB 硬顶）。
+  if (output.length > MCP_TOOL_RESULT_MAX_CHARS) {
+    output = output.slice(0, MCP_TOOL_RESULT_MAX_CHARS) + `\n……（MCP 工具结果过长，已截断，共 ${output.length} 字符）`;
+  }
   return output;
+}
+
+/** 解析一页 tools/list 并入 tools（第 46 批边界：总数/name/description/schema 大小）。 */
+function collectToolsPage(tools: McpTool[], rawTools: unknown): void {
+  if (!Array.isArray(rawTools)) throw new MCPError("MCP 工具列表格式无效：tools 必须是列表");
+  for (const tool of rawTools) {
+    if (tools.length >= MCP_TOOLS_MAX) throw new MCPError(`MCP 工具总数超过上限 ${MCP_TOOLS_MAX}`);
+    if (!tool || typeof tool !== "object" || Array.isArray(tool)) throw new MCPError("MCP 工具格式无效：工具必须是字典");
+    const t = tool as Record<string, unknown>;
+    if (typeof t.name !== "string" || !t.name || t.name.length > MCP_TOOL_NAME_MAX) {
+      throw new MCPError(`MCP 工具格式无效：name 必须是非空字符串且不超过 ${MCP_TOOL_NAME_MAX} 字`);
+    }
+    const inputSchema = (t.inputSchema && typeof t.inputSchema === "object" && !Array.isArray(t.inputSchema)
+      ? t.inputSchema : { type: "object", properties: {} }) as Record<string, unknown>;
+    let schemaBytes = 0;
+    try { schemaBytes = Buffer.byteLength(JSON.stringify(inputSchema), "utf-8"); } catch {
+      throw new MCPError(`MCP 工具 ${t.name} 的 inputSchema 无法序列化`);
+    }
+    if (schemaBytes > MCP_TOOL_SCHEMA_MAX_BYTES) {
+      throw new MCPError(`MCP 工具 ${t.name} 的 inputSchema 超过 ${MCP_TOOL_SCHEMA_MAX_BYTES} 字节上限`);
+    }
+    tools.push({
+      name: t.name,
+      description: typeof t.description === "string" ? t.description.slice(0, MCP_TOOL_DESCRIPTION_MAX) : "",
+      inputSchema,
+    });
+  }
 }
 
 export class MCPClient implements MCPTransportLike {
@@ -383,6 +431,16 @@ export class MCPClient implements MCPTransportLike {
     const text = typeof chunk === "string" ? chunk : this.stdoutDecoder.write(chunk);
     this.bytesReceived += typeof chunk === "string" ? Buffer.byteLength(chunk, "utf-8") : chunk.length;
     this.buffer += text;
+    // 第 46 批：单行 ≤1MiB——无换行且已超限（或整行超限）即断开报错，
+    // 不让服务器用一条永不结束的巨行把内存吃满。
+    if (Buffer.byteLength(this.buffer, "utf-8") > MCP_MESSAGE_MAX_BYTES
+      && (this.buffer.indexOf("\n") < 0 || Buffer.byteLength(this.buffer.slice(0, this.buffer.indexOf("\n")), "utf-8") > MCP_MESSAGE_MAX_BYTES)) {
+      const err = new MCPError(`MCP 服务器 ${this.config.name} 单行消息超过 ${MCP_MESSAGE_MAX_BYTES} 字节上限，已断开`);
+      this.buffer = "";
+      this.failPending(err);
+      this.stop();
+      return;
+    }
     let idx: number;
     while ((idx = this.buffer.indexOf("\n")) >= 0) {
       const line = this.buffer.slice(0, idx);
@@ -636,23 +694,13 @@ export class MCPClient implements MCPTransportLike {
     await this.ensureNegotiated();
     const tools: McpTool[] = [];
     let cursor: string | null = null;
-    for (;;) {
+    // 第 46 批：页数 ≤20（防服务器用 nextCursor 无限翻页）。
+    for (let page = 0; ; page++) {
+      if (page >= MCP_TOOLS_MAX_PAGES) throw new MCPError(`MCP tools/list 页数超过上限 ${MCP_TOOLS_MAX_PAGES}`);
       const params: Record<string, unknown> = {};
       if (cursor !== null) params.cursor = cursor;
       const result = await this.sendRequest("tools/list", params);
-      const rawTools = result.tools;
-      if (!Array.isArray(rawTools)) throw new MCPError("MCP 工具列表格式无效：tools 必须是列表");
-      for (const tool of rawTools) {
-        if (!tool || typeof tool !== "object") throw new MCPError("MCP 工具格式无效：工具必须是字典");
-        const t = tool as Record<string, unknown>;
-        if (typeof t.name !== "string" || !t.name) throw new MCPError("MCP 工具格式无效：name 必须是非空字符串");
-        tools.push({
-          name: t.name,
-          description: typeof t.description === "string" ? t.description : "",
-          inputSchema: (t.inputSchema && typeof t.inputSchema === "object"
-            ? t.inputSchema : { type: "object", properties: {} }) as Record<string, unknown>,
-        });
-      }
+      collectToolsPage(tools, result.tools);
       const next = result.nextCursor;
       if (typeof next !== "string" || !next) break;
       cursor = next;
@@ -757,7 +805,8 @@ export class MCPHttpClient implements MCPTransportLike {
       clearTimeout(timer);
     }
     // 2026-07-28：没有会话——服务端回的 Mcp-Session-Id 一律忽略，不存、不发。
-    const text = await res.text();
+    // 第 46 批：响应体 ≤1MiB 流式累计封顶，超限 abort 报错。
+    const text = await this.readBodyCapped(res, controller);
     if (!res.ok) {
       throw new MCPRequestError(`MCP HTTP 服务器返回 ${res.status}：${text.slice(0, 200)}`, res.status);
     }
@@ -768,6 +817,37 @@ export class MCPHttpClient implements MCPTransportLike {
     } catch {
       throw new MCPError(`MCP HTTP 响应不是合法 JSON：${this.config.name}`);
     }
+  }
+
+  private async readBodyCapped(res: Response, controller: AbortController): Promise<string> {
+    const declared = Number(res.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > MCP_MESSAGE_MAX_BYTES) {
+      controller.abort();
+      throw new MCPError(`MCP HTTP 响应体超过 ${MCP_MESSAGE_MAX_BYTES} 字节上限：${this.config.name}`);
+    }
+    const reader = res.body?.getReader?.();
+    if (!reader) {
+      const text = await res.text();
+      if (Buffer.byteLength(text, "utf-8") > MCP_MESSAGE_MAX_BYTES) {
+        throw new MCPError(`MCP HTTP 响应体超过 ${MCP_MESSAGE_MAX_BYTES} 字节上限：${this.config.name}`);
+      }
+      return text;
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MCP_MESSAGE_MAX_BYTES) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        controller.abort();
+        throw new MCPError(`MCP HTTP 响应体超过 ${MCP_MESSAGE_MAX_BYTES} 字节上限：${this.config.name}`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks, total).toString("utf-8");
   }
 
   /** 解析 SSE 响应：取 data: 行拼成的 JSON-RPC 消息（可能多条）。 */
@@ -907,23 +987,13 @@ export class MCPHttpClient implements MCPTransportLike {
     await this.ensureNegotiated();
     const tools: McpTool[] = [];
     let cursor: string | null = null;
-    for (;;) {
+    // 第 46 批：页数 ≤20（防服务器用 nextCursor 无限翻页）。
+    for (let page = 0; ; page++) {
+      if (page >= MCP_TOOLS_MAX_PAGES) throw new MCPError(`MCP tools/list 页数超过上限 ${MCP_TOOLS_MAX_PAGES}`);
       const params: Record<string, unknown> = {};
       if (cursor !== null) params.cursor = cursor;
       const result = await this.sendRequest("tools/list", params);
-      const rawTools = result.tools;
-      if (!Array.isArray(rawTools)) throw new MCPError("MCP 工具列表格式无效：tools 必须是列表");
-      for (const tool of rawTools) {
-        if (!tool || typeof tool !== "object") throw new MCPError("MCP 工具格式无效：工具必须是字典");
-        const t = tool as Record<string, unknown>;
-        if (typeof t.name !== "string" || !t.name) throw new MCPError("MCP 工具格式无效：name 必须是非空字符串");
-        tools.push({
-          name: t.name,
-          description: typeof t.description === "string" ? t.description : "",
-          inputSchema: (t.inputSchema && typeof t.inputSchema === "object"
-            ? t.inputSchema : { type: "object", properties: {} }) as Record<string, unknown>,
-        });
-      }
+      collectToolsPage(tools, result.tools);
       const next = result.nextCursor;
       if (typeof next !== "string" || !next) break;
       cursor = next;
@@ -1061,6 +1131,16 @@ export class MCPToolManager {
     const [serverName, rawName] = route;
     const client = this.clients[serverName];
     if (!client) return `错误：未知 MCP 工具 ${toolName}`;
+    // 第 46 批：执行前按工具 inputSchema 校验参数（与内置工具同一校验器）；
+    // 非对象 arguments 直接报错，不静默当 {} 发给服务器。
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      return `错误：MCP 工具 ${toolName} 的参数必须是 JSON 对象`;
+    }
+    const schema = this.toolSchemas.find((t) => t.function.name === toolName)?.function.parameters;
+    if (schema) {
+      const errors = validateToolCallArgs(args, schema);
+      if (errors.length) return `错误：MCP 工具 ${toolName} 参数校验失败：${errors.join("；")}`;
+    }
     try { return await client.callTool(rawName, args); }
     catch (err) { return `错误：MCP 调用失败：${err instanceof Error ? err.message : String(err)}`; }
   }
@@ -1176,37 +1256,37 @@ export const MCP_SERVER_TOOLS: McpServerToolDef[] = [
   {
     name: "search_memory",
     description: "BM25 检索 Nyra 的长期记忆（只读）。参数：query（必填），limit（默认 5，最多 20）。",
-    inputSchema: { type: "object", properties: { query: { type: "string" }, limit: { type: "number" } }, required: ["query"] },
+    inputSchema: { type: "object", properties: { query: { type: "string", maxLength: 2000 }, limit: { type: "integer", minimum: 1, maximum: 20 } }, required: ["query"] },
     write: false, action: null,
   },
   {
     name: "query_evidence",
     description: "读某次运行的事件记录（证据链，只读）。参数：run_id（必填，格式如 20261120-120000-abcdef），limit（默认 20，最多 100）。",
-    inputSchema: { type: "object", properties: { run_id: { type: "string" }, limit: { type: "number" } }, required: ["run_id"] },
+    inputSchema: { type: "object", properties: { run_id: { type: "string", maxLength: 128 }, limit: { type: "integer", minimum: 1, maximum: 100 } }, required: ["run_id"] },
     write: false, action: null,
   },
   {
     name: "answer_question",
     description: "问 Nyra 一个问题并等回答（只读：只读模式跑一小段 agent，最多 4 轮；回答截到 4000 字）。参数：question（必填，最多 2000 字）。",
-    inputSchema: { type: "object", properties: { question: { type: "string" } }, required: ["question"] },
+    inputSchema: { type: "object", properties: { question: { type: "string", maxLength: 2000 } }, required: ["question"] },
     write: false, action: null,
   },
   {
     name: "add_memory",
     description: "往 Nyra 的长期记忆追加一条（写操作：须开启 allow_writes 且过独立审查）。参数：text（必填，最多 2000 字）。",
-    inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+    inputSchema: { type: "object", properties: { text: { type: "string", maxLength: 2000 } }, required: ["text"] },
     write: true, action: "mcp_server_add_memory",
   },
   {
     name: "forget_session",
     description: "删除某个会话在长期记忆里的全部条目（写操作：须开启 allow_writes 且过独立审查；进行中的会话拒绝删除）。参数：session_id（必填）。",
-    inputSchema: { type: "object", properties: { session_id: { type: "string" } }, required: ["session_id"] },
+    inputSchema: { type: "object", properties: { session_id: { type: "string", maxLength: 128 } }, required: ["session_id"] },
     write: true, action: "mcp_server_forget_session",
   },
   {
     name: "dispatch_task",
     description: "给 Nyra 派一个任务（写操作：须开启 allow_writes 且过独立审查；任务进队列后按 readonly/auto 模式跑）。参数：task（必填，最多 8000 字），mode（readonly 或 auto，默认 readonly）。",
-    inputSchema: { type: "object", properties: { task: { type: "string" }, mode: { type: "string", enum: ["readonly", "auto"] } }, required: ["task"] },
+    inputSchema: { type: "object", properties: { task: { type: "string", maxLength: 8000 }, mode: { type: "string", enum: ["readonly", "auto"] } }, required: ["task"] },
     write: true, action: "mcp_server_dispatch_task",
   },
 ];
@@ -1272,8 +1352,39 @@ function stableStringify(value: unknown): string {
   return "{" + Object.keys(obj).sort().map((k) => JSON.stringify(k) + ":" + stableStringify(obj[k])).join(",") + "}";
 }
 
+/** params 嵌套深度上限（第 46 批）：执行与 stableStringify 之前查，防栈溢出。 */
+export const MCP_PARAMS_MAX_DEPTH = 32;
+
+/** 迭代算嵌套深度（不递归，深对象本身不能把检查打爆）；超上限提前返回。 */
+export function mcpParamsDepth(value: unknown): number {
+  let max = 0;
+  const stack: [unknown, number][] = [[value, 0]];
+  while (stack.length) {
+    const [v, d] = stack.pop()!;
+    if (d > max) max = d;
+    if (max > MCP_PARAMS_MAX_DEPTH) return max;
+    if (v && typeof v === "object") {
+      const children = Array.isArray(v) ? v : Object.values(v as Record<string, unknown>);
+      for (const c of children) stack.push([c, d + 1]);
+    }
+  }
+  return max;
+}
+
 export function mcpArgsHash(args: unknown): string {
-  return createHash("sha256").update(stableStringify(args ?? {}), "utf-8").digest("hex");
+  // 深度超限时不进 stableStringify 递归，哈希一个固定标记。
+  const text = mcpParamsDepth(args ?? {}) > MCP_PARAMS_MAX_DEPTH ? "params-too-deep" : stableStringify(args ?? {});
+  return createHash("sha256").update(text, "utf-8").digest("hex");
+}
+
+/** limit 参数（第 46 批）：缺省用默认值；给了就必须是 ≥1 整数，
+ * 错型/负数/浮点/0 返回参数错误，不静默回默认；超上限按描述钳到上限。 */
+function parseMcpLimit(raw: unknown, fallback: number, max: number, tool: string): number {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
+    throw new McpProtocolError(-32602, `${tool} 的 limit 必须是 1–${max} 的整数`);
+  }
+  return Math.min(max, raw);
 }
 
 /** 协议层错误（JSON-RPC 错误码直回客户端；执行层失败走 isError 结果）。 */
@@ -1432,8 +1543,8 @@ export class NyraMcpServer {
   private doSearchMemory(args: Record<string, unknown>): string {
     const query = args.query;
     if (typeof query !== "string" || !query.trim()) throw new McpProtocolError(-32602, "search_memory 须给 query（非空字符串）");
-    const limitRaw = args.limit;
-    const limit = typeof limitRaw === "number" && Number.isFinite(limitRaw) ? Math.min(20, Math.max(1, Math.floor(limitRaw))) : 5;
+    if (query.length > 2000) throw new McpProtocolError(-32602, "search_memory 的 query 最多 2000 字");
+    const limit = parseMcpLimit(args.limit, 5, 20, "search_memory");
     const hits = searchMemoryEntries(this.memoryPath(), query.trim(), { limit, home: this.ctx.home });
     if (!hits.length) return "未找到相关记忆。";
     return formatMemorySearchResults(hits);
@@ -1444,8 +1555,7 @@ export class NyraMcpServer {
     if (typeof runId !== "string" || !/^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/.test(runId)) {
       throw new McpProtocolError(-32602, "query_evidence 须给 run_id（格式如 20261120-120000-abcdef）");
     }
-    const limitRaw = args.limit;
-    const limit = typeof limitRaw === "number" && Number.isFinite(limitRaw) ? Math.min(100, Math.max(1, Math.floor(limitRaw))) : 20;
+    const limit = parseMcpLimit(args.limit, 20, 100, "query_evidence");
     let events: Record<string, unknown>[] = [];
     for (const dir of ["runs", "tasks"]) {
       try {
@@ -1483,6 +1593,7 @@ export class NyraMcpServer {
   private async doForgetSession(args: Record<string, unknown>): Promise<{ text: string; reviewerDecision: string }> {
     const sessionId = args.session_id;
     if (typeof sessionId !== "string" || !sessionId.trim()) throw new McpProtocolError(-32602, "forget_session 须给 session_id（非空字符串）");
+    if (sessionId.length > 128) throw new McpProtocolError(-32602, "forget_session 的 session_id 最多 128 字");
     const verdict = await this.reviewWrite("mcp_server_forget_session", args, `删除会话 ${sessionId.trim()} 的记忆`);
     if (verdict.decision === "BLOCK") {
       return { text: `独立审查拦截了本次删除：${verdict.reason}`, reviewerDecision: "BLOCK" };
@@ -1498,6 +1609,7 @@ export class NyraMcpServer {
   private async doDispatchTask(args: Record<string, unknown>): Promise<{ text: string; reviewerDecision: string; runId: string }> {
     const task = args.task;
     if (typeof task !== "string" || !task.trim()) throw new McpProtocolError(-32602, "dispatch_task 须给 task（非空字符串）");
+    if (task.length > 8000) throw new McpProtocolError(-32602, "dispatch_task 的 task 最多 8000 字");
     const modeRaw = args.mode ?? "readonly";
     if (modeRaw !== "readonly" && modeRaw !== "auto") throw new McpProtocolError(-32602, "dispatch_task 的 mode 只能是 readonly 或 auto");
     const verdict = await this.reviewWrite("mcp_server_dispatch_task", args, task.trim().slice(0, 200));
@@ -1554,6 +1666,12 @@ export class NyraMcpServer {
       return { status: 202, body: null };
     }
     const params = msg.params ?? {};
+    // 第 46 批：params 深度 ≤32，执行前查（recordCall 的 stableStringify
+    // 也在执行后，深度超限必须在那之前拦下；审计只记错误不记参数指纹）。
+    if (mcpParamsDepth(params) > MCP_PARAMS_MAX_DEPTH) {
+      try { appendMcpServerAudit(this.ctx.home, { tool: method, caller, ok: false, error: "params 嵌套深度超过 32 层" }); } catch { /* ignore */ }
+      return { status: 200, body: this.errorResponse(id, -32602, `params 嵌套深度超过 ${MCP_PARAMS_MAX_DEPTH} 层`) };
+    }
     // 2026-07-28：请求自带协议版本（params._meta）；带了不支持的版本时回
     // -32022 并列出支持的版本（客户端据此挑版本重试）；没带 _meta 的当旧
     // 客户端兼容（initialize 路径本就无 _meta）；discover/initialize/ping
@@ -1591,8 +1709,12 @@ export class NyraMcpServer {
         const def = this.tools().find((t) => t.name === name);
         if (!def) throw new McpProtocolError(-32602, `未知工具：${name}`);
         const args = (params as Record<string, unknown>).arguments;
-        const argsObj: Record<string, unknown> = args && typeof args === "object" && !Array.isArray(args)
-          ? args as Record<string, unknown> : {};
+        // 第 46 批：arguments 给了就必须是对象，错型报错不静默 {}；
+        // 完全没给按无参处理（必填校验随后会报缺参）。
+        if (args !== undefined && (!args || typeof args !== "object" || Array.isArray(args))) {
+          throw new McpProtocolError(-32602, "tools/call 的 arguments 必须是字典");
+        }
+        const argsObj: Record<string, unknown> = (args ?? {}) as Record<string, unknown>;
         toolName = name;
         let text: string;
         let isError = false;

@@ -8,7 +8,7 @@
 //   1. **默认剔除密钥**：api_key / token / secret / password 一律不导出，
 //      custom_providers 里的 env_key 名字保留（那是变量名，不是密钥本身）
 //   2. **导入不静默覆盖**：逐键报告"将覆盖 / 新增 / 忽略"，支持 --dry-run 先看后写
-import { DANGEROUS_KEYS, SECRET_KEY_RE } from "./configSecurity.ts";
+import { DANGEROUS_KEYS, PROTO_KEYS, SECRET_KEY_RE } from "./configSecurity.ts";
 import { resolveEnforced } from "./enforcedConfig.ts";
 
 export interface ExportResult {
@@ -24,33 +24,40 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
 }
 
-/** 递归剔除密钥字段；返回新对象，不改原对象。 */
+/** 递归深度上限（第 46 批）：超深嵌套整段丢弃并记路径，防栈溢出与畸形配置。 */
+export const MAX_CONFIG_DEPTH = 64;
+
+/**
+ * 递归剔除密钥字段；返回新对象，不改原对象。
+ * 第 46 批：深度上限 64；`__proto__`/`constructor`/`prototype` 任意深度
+ * 过滤（防本地原型劫持，键被滤掉要记进 redacted，不静默丢失）——
+ * includeSecrets 时同样滤原型键（密钥可自担风险，原型污染不行）。
+ */
 export function redactSecrets(config: Record<string, unknown>, includeSecrets = false): { config: Record<string, unknown>; redacted: string[] } {
   const redacted: string[] = [];
-  if (includeSecrets) return { config: structuredCloneSafe(config), redacted };
-  const walk = (value: unknown, path: string): unknown => {
-    if (Array.isArray(value)) return value.map((v, i) => walk(v, `${path}[${i}]`));
+  const walk = (value: unknown, path: string, depth: number): unknown => {
+    if (depth > MAX_CONFIG_DEPTH) {
+      redacted.push(`${path}（嵌套超过 ${MAX_CONFIG_DEPTH} 层，整段丢弃）`);
+      return undefined;
+    }
+    if (Array.isArray(value)) return value.map((v, i) => walk(v, `${path}[${i}]`, depth + 1));
     if (!isPlainObject(value)) return value;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
       const keyPath = path ? `${path}.${k}` : k;
-      if (SECRET_KEY_RE.test(k)) {
+      if (PROTO_KEYS.has(k)) {
         redacted.push(keyPath);
         continue;
       }
-      out[k] = walk(v, keyPath);
+      if (!includeSecrets && SECRET_KEY_RE.test(k)) {
+        redacted.push(keyPath);
+        continue;
+      }
+      out[k] = walk(v, keyPath, depth + 1);
     }
     return out;
   };
-  return { config: walk(config, "") as Record<string, unknown>, redacted };
-}
-
-function structuredCloneSafe(v: Record<string, unknown>): Record<string, unknown> {
-  try {
-    return JSON.parse(JSON.stringify(v)) as Record<string, unknown>;
-  } catch {
-    return { ...v };
-  }
+  return { config: walk(config, "", 0) as Record<string, unknown>, redacted };
 }
 
 /** 组装导出内容。 */
@@ -117,6 +124,17 @@ export function previewImport(raw: unknown, current: Record<string, unknown>, op
   const enforcedKeys = new Set(Object.keys(resolveEnforced(current).values));
   const merged: Record<string, unknown> = { ...current };
   for (const [k, v] of Object.entries(incoming)) {
+    // 第 46 批：原型污染键任意深度拒绝（顶层在这里，嵌套在下面递归剥离时）。
+    if (PROTO_KEYS.has(k)) {
+      warnings.push(`忽略危险字段 ${k}（原型污染键，永不导入）`);
+      continue;
+    }
+    // 第 46 批：enforced 本身永不接受导入覆盖——导入一份配置就能改掉
+    // 管理员锁定段，锁定就成了摆设；--allow-dangerous 也不放行。
+    if (k === "enforced") {
+      warnings.push("忽略字段 enforced（管理员锁定段永不接受导入覆盖，--allow-dangerous 也不放行）");
+      continue;
+    }
     if (SECRET_KEY_RE.test(k)) {
       warnings.push(`忽略密钥字段 ${k}（导入不覆盖本机凭据）`);
       continue;
@@ -129,9 +147,13 @@ export function previewImport(raw: unknown, current: Record<string, unknown>, op
       warnings.push(`忽略会削弱安全的字段 ${k}（确需导入请加 --allow-dangerous）`);
       continue;
     }
+    // 第 46 批：导入递归剥密钥（嵌套 bot.token、custom_providers.*.api_key
+    // 等与导出同口径），原型键与超深嵌套一并滤掉并警告，不静默写入。
+    const { config: cleaned, redacted } = redactSecrets({ [k]: v });
+    for (const p of redacted) warnings.push(`忽略字段 ${p}（密钥/原型键/超深嵌套，导入不覆盖本机凭据）`);
     if (Object.prototype.hasOwnProperty.call(current, k)) willOverwrite.push(k);
     else willAdd.push(k);
-    merged[k] = v;
+    merged[k] = cleaned[k];
   }
   return { ok: true, errors, warnings, willOverwrite, willAdd, merged };
 }

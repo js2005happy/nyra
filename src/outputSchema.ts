@@ -4,7 +4,8 @@
 // 答完父级按契约校验：先从回答里抽 JSON（```json 代码块优先，其次整段，
 // 再其次第一个配对的 {…} / […]），再按 JSON Schema 子集校验。
 // 支持的关键字：type、required、properties、additionalProperties、items、
-// enum、minLength、maxLength、minimum、maximum、pattern；
+// enum、minLength、maxLength、minimum、maximum、pattern、minItems、maxItems；
+// 第 46 批边界：number 拒非有限数、嵌套深度 ≤32、pattern ≤500 字。
 // 不认识的关键字直接忽略，不因不认识而报错。
 // 契约只管格式不管对错；schema 写得太严会逼子代理编造字段凑格式，
 // 那是调用方写契约的责任，校验层不替它兜底。
@@ -37,6 +38,15 @@ export function checkOutputSchema(schema: unknown): string | null {
   }
   if (schema.items !== undefined && !isPlainObject(schema.items)) return "output_schema 的 items 必须是个对象";
   if (schema.enum !== undefined && !Array.isArray(schema.enum)) return "output_schema 的 enum 必须是个数组";
+  if (schema.minItems !== undefined && (typeof schema.minItems !== "number" || !Number.isInteger(schema.minItems) || schema.minItems < 0)) {
+    return "output_schema 的 minItems 必须是非负整数";
+  }
+  if (schema.maxItems !== undefined && (typeof schema.maxItems !== "number" || !Number.isInteger(schema.maxItems) || schema.maxItems < 0)) {
+    return "output_schema 的 maxItems 必须是非负整数";
+  }
+  if (schema.pattern !== undefined && (typeof schema.pattern !== "string" || schema.pattern.length > 500)) {
+    return "output_schema 的 pattern 必须是字符串且不超过 500 字";
+  }
   return null;
 }
 
@@ -99,7 +109,7 @@ function typeName(v: unknown): string {
 function checkSingleType(value: unknown, type: string): boolean {
   switch (type) {
     case "string": return typeof value === "string";
-    case "number": return typeof value === "number" && !Number.isNaN(value);
+    case "number": return typeof value === "number" && Number.isFinite(value);
     case "integer": return typeof value === "number" && Number.isInteger(value);
     case "boolean": return typeof value === "boolean";
     case "object": return isPlainObject(value);
@@ -117,16 +127,25 @@ function checkType(value: unknown, type: string | string[]): boolean {
 }
 
 const MAX_ERRORS = 10;
+/** 嵌套深度上限（第 46 批）：防深层对象把递归校验栈打爆。 */
+export const MAX_SCHEMA_DEPTH = 32;
+/** pattern 长度上限（第 46 批）：超长正则不编译（防 ReDoS 面与编译开销）。 */
+export const MAX_PATTERN_LENGTH = 500;
 
-function validateValue(value: unknown, schema: Record<string, unknown>, path: string, errors: string[]): void {
+function validateValue(value: unknown, schema: Record<string, unknown>, path: string, errors: string[], depth = 0): void {
   if (errors.length >= MAX_ERRORS) return;
+  if (depth > MAX_SCHEMA_DEPTH) {
+    errors.push(`${path || "根"} 嵌套深度超过 ${MAX_SCHEMA_DEPTH} 层`);
+    return;
+  }
   const at = path || "根";
   if ((typeof schema.type === "string" || Array.isArray(schema.type)) && !checkType(value, schema.type as string | string[])) {
     errors.push(`${at} 应为 ${Array.isArray(schema.type) ? schema.type.join("/") : schema.type}，实际为 ${typeName(value)}`);
     return;
   }
   if (Array.isArray(schema.enum)) {
-    const hit = schema.enum.some((e) => JSON.stringify(e) === JSON.stringify(value));
+    let hit = false;
+    try { hit = schema.enum.some((e) => JSON.stringify(e) === JSON.stringify(value)); } catch { hit = false; }
     if (!hit) errors.push(`${at} 不在 enum 允许值里`);
   }
   if (typeof value === "string") {
@@ -136,13 +155,16 @@ function validateValue(value: unknown, schema: Record<string, unknown>, path: st
     if (typeof schema.maxLength === "number" && value.length > schema.maxLength) {
       errors.push(`${at} 长度 ${value.length}，超过 maxLength ${schema.maxLength}`);
     }
-    if (typeof schema.pattern === "string") {
+    if (typeof schema.pattern === "string" && schema.pattern.length > MAX_PATTERN_LENGTH) {
+      errors.push(`${at} 的 pattern 超过 ${MAX_PATTERN_LENGTH} 字，不编译校验`);
+    } else if (typeof schema.pattern === "string") {
       try {
         if (!new RegExp(schema.pattern).test(value)) errors.push(`${at} 不符合 pattern ${schema.pattern}`);
       } catch { /* 坏 pattern 是 schema 的错，调用方校验时已拦，这里不报错 */ }
     }
   }
   if (typeof value === "number") {
+    if (!Number.isFinite(value)) errors.push(`${at} 应为有限数，实际为 ${String(value)}`);
     if (typeof schema.minimum === "number" && value < schema.minimum) {
       errors.push(`${at} 为 ${value}，小于 minimum ${schema.minimum}`);
     }
@@ -153,27 +175,35 @@ function validateValue(value: unknown, schema: Record<string, unknown>, path: st
   if (isPlainObject(value)) {
     if (Array.isArray(schema.required)) {
       for (const key of schema.required) {
-        if (typeof key === "string" && !(key in value)) errors.push(`${at} 缺少必填字段 ${key}`);
+        if (typeof key === "string" && !Object.prototype.hasOwnProperty.call(value, key)) errors.push(`${at} 缺少必填字段 ${key}`);
         if (errors.length >= MAX_ERRORS) return;
       }
     }
     if (isPlainObject(schema.properties)) {
       for (const [key, sub] of Object.entries(schema.properties)) {
-        if (key in value && isPlainObject(sub)) validateValue(value[key], sub, `${at}.${key}`, errors);
+        if (Object.prototype.hasOwnProperty.call(value, key) && isPlainObject(sub)) validateValue(value[key], sub, `${at}.${key}`, errors, depth + 1);
         if (errors.length >= MAX_ERRORS) return;
       }
     }
     if (schema.additionalProperties === false && isPlainObject(schema.properties)) {
       for (const key of Object.keys(value)) {
-        if (!(key in schema.properties)) errors.push(`${at} 有多余字段 ${key}（additionalProperties 为 false）`);
+        if (!Object.prototype.hasOwnProperty.call(schema.properties, key)) errors.push(`${at} 有多余字段 ${key}（additionalProperties 为 false）`);
         if (errors.length >= MAX_ERRORS) return;
       }
     }
   }
-  if (Array.isArray(value) && isPlainObject(schema.items)) {
-    for (let i = 0; i < value.length; i++) {
-      validateValue(value[i], schema.items, `${at}[${i}]`, errors);
-      if (errors.length >= MAX_ERRORS) return;
+  if (Array.isArray(value)) {
+    if (typeof schema.minItems === "number" && value.length < schema.minItems) {
+      errors.push(`${at} 有 ${value.length} 项，少于 minItems ${schema.minItems}`);
+    }
+    if (typeof schema.maxItems === "number" && value.length > schema.maxItems) {
+      errors.push(`${at} 有 ${value.length} 项，超过 maxItems ${schema.maxItems}`);
+    }
+    if (isPlainObject(schema.items)) {
+      for (let i = 0; i < value.length; i++) {
+        validateValue(value[i], schema.items, `${at}[${i}]`, errors, depth + 1);
+        if (errors.length >= MAX_ERRORS) return;
+      }
     }
   }
 }
@@ -189,10 +219,27 @@ export function validateOutputSchema(text: string, schema: Record<string, unknow
   return { valid: errors.length === 0, errors: errors.map((e) => e.slice(0, 200)), parsed: extracted.value };
 }
 
+/** 值本身的嵌套深度（迭代走，不受 schema 是否声明 properties 影响）：
+ * 自由格式对象也要封顶，否则深层结构原样进下游递归处栈溢出。 */
+function valueDepthExceeds(value: unknown, max: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length > 0) {
+    const [v, d] = stack.pop()!;
+    if (d > max) return true;
+    if (Array.isArray(v)) for (const item of v) stack.push([item, d + 1]);
+    else if (isPlainObject(v)) for (const item of Object.values(v)) stack.push([item, d + 1]);
+  }
+  return false;
+}
+
 /** 对已解析的 JSON 值做 schema 校验（不从文本里抽 JSON）。供工具参数
  * 二次校验用：工具参数已经是解析后的对象，直接按 schema 验。 */
 export function validateJsonValue(value: unknown, schema: Record<string, unknown>): string[] {
   const errors: string[] = [];
+  if (valueDepthExceeds(value, MAX_SCHEMA_DEPTH)) {
+    errors.push(`根 嵌套深度超过 ${MAX_SCHEMA_DEPTH} 层`);
+    return errors;
+  }
   validateValue(value, schema, "", errors);
   return errors.map((e) => e.slice(0, 200));
 }

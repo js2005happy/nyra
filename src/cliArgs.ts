@@ -437,6 +437,8 @@ export interface CliArgs {
   /** 界面语言 --lang zh|en（main 入口已先取出并生效；这里只为 parseArgs 单独调用时不报未知选项）。 */
   lang?: string;
   task?: string | undefined; unknown?: string;
+  /** 第 46 批：数值旗标非法（部分解析/越界/非有限）时的说明；main 报错退出 2。 */
+  invalid?: string;
   subcommand?: string; subArgs?: string[];
 }
 
@@ -461,11 +463,78 @@ export function parseArgs(argv: string[]): CliArgs {
       "--provider", "--model", "--profile", "--mode", "--max-turns", "--context-window",
       "--compact", "--resume", "--resume-run", "--verify", "--verify-timeout", "--verify-retries",
       "--contract",
+      // 第 46 批：这五个此前不在白名单里，switch 分支是死代码（旗标不可达）。
+      "--max-cost", "--disable-tool", "--enable-feature", "--disable-feature", "--add-dir",
       "--auto-compact-threshold", "--discover-poppy", "--inspect-poppy-identity",
       "--approve-plan", "--workdir", "--sandbox", "--sandbox-id", "--sandbox-template", "--sandbox-timeout",
       "--backend",
       "--lang", "--channel", "--image", "--video", "--voice",
     ]);
+  // 第 46 批：数值严格解析——全串匹配 + 有限 + 区间，parseInt/parseFloat 的
+  // 部分解析（5abc→5、1e9→1、Infinity）一律判非法。区间与网关口径对齐：
+  // maxTurns ≤200（gateway applySettings）、verifyTimeout ≤3600、
+  // verifyRetries ≤10；contextWindow 按模型目录（最大约 1M）留余量到 10M、
+  // 下限 1024（更小连系统提示都装不下）；--max-cost 须有限且 >0。
+  const strictInt = (flag: string, value: string, min: number, max: number): number | null => {
+    if (!/^-?\d+$/.test(value)) { args.invalid = `${flag} 必须是 ${min}–${max} 的整数（收到 ${value}）`; return null; }
+    const n = Number(value);
+    if (!Number.isSafeInteger(n) || n < min || n > max) {
+      args.invalid = `${flag} 必须是 ${min}–${max} 的整数（收到 ${value}）`;
+      return null;
+    }
+    return n;
+  };
+  const strictFloat = (flag: string, value: string, ok: (n: number) => boolean, want: string): number | null => {
+    if (!/^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(value)) {
+      args.invalid = `${flag} 必须是${want}（收到 ${value}）`;
+      return null;
+    }
+    const n = Number(value);
+    if (!Number.isFinite(n) || !ok(n)) {
+      args.invalid = `${flag} 必须是${want}（收到 ${value}）`;
+      return null;
+    }
+    return n;
+  };
+  // 空格形式与 --flag=value 形式共用同一赋值分支（第 46 批：旧 = 形式走
+  // parseArgs 递归 + Object.assign，会把已解析参数整表抹掉）。
+  const applyValueFlag = (flag: string, value: string): void => {
+    switch (flag) {
+      case "--provider": args.provider = value; break;
+      case "--model": args.model = value; break;
+      case "--profile": args.profile = value; break;
+      case "--mode": args.mode = value; break;
+      case "--max-turns": args.maxTurns = strictInt(flag, value, 1, 200); break;
+      case "--context-window": args.contextWindow = strictInt(flag, value, 1024, 10_000_000); break;
+      case "--compact": args.compact = value; break;
+      case "--resume": args.resume = value; break;
+      case "--resume-run": args.resumeRun = value; break;
+      case "--verify": args.verify = value; break;
+      case "--contract": args.contract = value; break;
+      case "--max-cost": args.maxCost = strictFloat(flag, value, (n) => n > 0, "有限且大于 0 的美元数"); break;
+      case "--disable-tool": args.disableTools.push(value); break;
+      case "--enable-feature": args.enableFeatures.push(value); break;
+      case "--add-dir": args.addDirs.push(value); break;
+      case "--disable-feature": args.disableFeatures.push(value); break;
+      case "--verify-timeout": args.verifyTimeout = strictInt(flag, value, 1, 3600); break;
+      case "--verify-retries": args.verifyRetries = strictInt(flag, value, 0, 10); break;
+      case "--auto-compact-threshold": args.autoCompactThreshold = strictFloat(flag, value, (n) => n > 0 && n < 1, "0 到 1 之间（不含端点）的小数"); break;
+      case "--discover-poppy": args.discoverPoppy = value; break;
+      case "--inspect-poppy-identity": args.inspectPoppyIdentity = value; break;
+      case "--approve-plan": args.approvePlan = value; break;
+      case "--workdir": args.workdir = value; break;
+      case "--sandbox": args.sandbox = value; break;
+      case "--sandbox-id": args.sandboxId = value; break;
+      case "--sandbox-template": args.sandboxTemplate = value; break;
+      case "--sandbox-timeout": args.sandboxTimeout = strictInt(flag, value, 1, 86400); break;
+      case "--backend": args.backend = value; break;
+      case "--lang": args.lang = value; break;
+      case "--channel": args.channel = value; break;
+      case "--image": args.images.push(value); break;
+      case "--video": args.videos.push(value); break;
+      case "--voice": args.voice = value; break;
+    }
+  };
   const subcommands = subcommandSet();
   // 子命令 early-return 之前先扫一遍 --provider/--model：setup/--example/doctor
   // 从 args.provider 取值，否则子命令后的 flag 永远填不进来（setup --provider nope
@@ -508,50 +577,19 @@ export function parseArgs(argv: string[]): CliArgs {
     else if (valueFlags.has(a)) {
       const value = argv[++i];
       if (value === undefined) { args.unknown = a; break; }
-      switch (a) {
-        case "--provider": args.provider = value; break;
-        case "--model": args.model = value; break;
-        case "--profile": args.profile = value; break;
-        case "--mode": args.mode = value; break;
-        case "--max-turns": args.maxTurns = parseInt(value, 10); break;
-        case "--context-window": args.contextWindow = parseInt(value, 10); break;
-        case "--compact": args.compact = value; break;
-        case "--resume": args.resume = value; break;
-        case "--resume-run": args.resumeRun = value; break;
-        case "--verify": args.verify = value; break;
-        case "--contract": args.contract = value; break;
-        case "--max-cost": args.maxCost = parseFloat(value); break;
-        case "--disable-tool": args.disableTools.push(value); break;
-        case "--enable-feature": args.enableFeatures.push(value); break;
-        case "--add-dir": args.addDirs.push(value); break;
-        case "--disable-feature": args.disableFeatures.push(value); break;
-        case "--verify-timeout": args.verifyTimeout = parseInt(value, 10); break;
-        case "--verify-retries": args.verifyRetries = parseInt(value, 10); break;
-        case "--auto-compact-threshold": args.autoCompactThreshold = parseFloat(value); break;
-        case "--discover-poppy": args.discoverPoppy = value; break;
-        case "--inspect-poppy-identity": args.inspectPoppyIdentity = value; break;
-        case "--approve-plan": args.approvePlan = value; break;
-        case "--workdir": args.workdir = value; break;
-        case "--sandbox": args.sandbox = value; break;
-        case "--sandbox-id": args.sandboxId = value; break;
-        case "--sandbox-template": args.sandboxTemplate = value; break;
-        case "--sandbox-timeout": args.sandboxTimeout = parseInt(value, 10); break;
-        case "--backend": args.backend = value; break;
-        case "--lang": args.lang = value; break;
-        case "--channel": args.channel = value; break;
-        case "--image": args.images.push(value); break;
-        case "--video": args.videos.push(value); break;
-        case "--voice": args.voice = value; break;
-      }
+      applyValueFlag(a, value);
+      if (args.invalid) break;
     } else if (a.startsWith("--") && a.includes("=")) {
-      const [flag = "", value = ""] = a.split("=", 2);
-      // 缺口 16：可重复 flag 的 --flag=value 形式直接追加——走 parseArgs 递归 +
-      // Object.assign 会把已攒的数组整个换掉（--image a --image=b 会丢 a）。
-      if (flag === "--image") { args.images.push(value); continue; }
-      if (flag === "--video") { args.videos.push(value); continue; }
+      // 第 46 批：按第一个 = 切分（值里再有 = 不截断，如 --verify=a=b）；
+      // 与空格形式共用 applyValueFlag，不再递归 + Object.assign 抹掉
+      // 已解析参数（--provider x --max-turns=3 曾丢 provider，
+      // --image a --image=b 曾丢 a）。
+      const eq = a.indexOf("=");
+      const flag = a.slice(0, eq);
+      const value = a.slice(eq + 1);
       if (valueFlags.has(flag)) {
-        const fake = parseArgs([flag, value]);
-        Object.assign(args, fake);
+        applyValueFlag(flag, value);
+        if (args.invalid) break;
       } else { args.unknown = a; break; }
     } else if (a.startsWith("-")) { args.unknown = a; break; }
     else positional.push(a);

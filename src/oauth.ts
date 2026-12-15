@@ -11,7 +11,7 @@
 //     URL，不接受调用方传入任意 URL（http 明文直接拒绝）。
 //   - 回环服务器只听 127.0.0.1，state 对不上直接拒绝（防 CSRF）。
 //   - token 端点返回缺字段即报错，不猜、不补默认值。
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 export class OAuthError extends Error {
@@ -154,17 +154,28 @@ export async function startLoopbackCallbackServer(opts: {
       const errParam = url.searchParams.get("error");
       const code = url.searchParams.get("code");
       const state = url.searchParams.get("state");
+      // 第 46 批：先验 state 再处理 error/code——state 对不上的回调
+      // 一律 400 且不结案（不让伪造的 error 回调把等待中的授权打死，
+      // 也不把 error 内容带进错误信息）。state 恒定时间比较：先各
+      // 哈希成定长摘要再 timingSafeEqual，长度不同也不提前返回。
+      const stateDigest = createHash("sha256").update(state ?? "", "utf-8").digest();
+      const expectedDigest = createHash("sha256").update(opts.state, "utf-8").digest();
+      if (!state || !timingSafeEqual(stateDigest, expectedDigest)) {
+        res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("state 不匹配");
+        return;
+      }
       if (errParam) {
         settled = true;
         clearTimeout(timer);
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end("<p>" + (opts.deniedText ?? "授权被拒绝或失败，可以关掉这个页面了。") + "</p>");
-        rejectCode(new OAuthError("授权失败：" + errParam));
+        rejectCode(new OAuthError("授权失败：" + errParam.slice(0, 200)));
         return;
       }
-      if (state !== opts.state || !code) {
+      if (!code || code.length > 2000) {
         res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end("state 不匹配或缺少授权码");
+        res.end("缺少授权码或授权码过长");
         return;
       }
       settled = true;

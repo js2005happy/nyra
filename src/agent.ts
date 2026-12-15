@@ -2427,7 +2427,11 @@ export class Agent {
       // 重试仍失败时 invalidArgs 留给执行循环，按原有错误路径当工具结果回填
       // （不执行、不静默吞）。本轮重试不占新一轮 maxTurns；重试的用量与
       // 预算走首轮同款预留/结算/记账（重试不单独记一轮 LLM span）。
-      let invalidArgs = validateToolCalls(toolCalls, schemas);
+      // 第 46 批：校验表含全部已启用工具（已发送 schemas + 延迟加载的
+      // deferredTools）——模型绕过 search_tools 直接调未揭示工具时也按
+      // schema 验，不再因不在 schemas 里就跳过 strict 校验。选此口径
+      // （不拒绝未揭示工具执行），影响面最小。
+      let invalidArgs = validateToolCalls(toolCalls, [...schemas, ...this.deferredTools]);
       const origInvalidArgs = invalidArgs;
       if (invalidArgs.size > 0) {
         const badAssistant: Record<string, unknown> = { role: "assistant", content: (msg.content as string) || "" };
@@ -2460,7 +2464,7 @@ export class Agent {
         const retryChoices = (retryResp.choices as Record<string, unknown>[]) ?? [];
         msg = (retryChoices[0]?.message ?? {}) as Record<string, unknown>;
         toolCalls = (msg.tool_calls as Record<string, unknown>[]) ?? [];
-        invalidArgs = validateToolCalls(toolCalls, schemas);
+        invalidArgs = validateToolCalls(toolCalls, [...schemas, ...this.deferredTools]);
         assistantMsg.content = (msg.content as string) || "";
       }
       // 严格预检拦下的最终失败也得留下观察事件：旧路径里这类调用会走到

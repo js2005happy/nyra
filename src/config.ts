@@ -2,13 +2,14 @@
 // 第 2 阶段补全：第 1 阶段的骨架 + getProviderPresets 校验、resolveProfile、
 // resolveSandbox、validateMode、兜底链完整语义（CLI 排除、未知跳过、空列表=无兜底）、
 // 密码箱回退（vault.ts 解密，不再只判存在）。
-import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getCredential } from "./vault.ts";
 import { getFileKey } from "./keystore.ts";
 
 import { effectiveValue } from "./enforcedConfig.ts";
+import { PROTO_KEYS } from "./configSecurity.ts";
 import { SANDBOX_BACKENDS } from "./sandbox.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
@@ -318,6 +319,95 @@ export function configPath(home: string): string {
   return join(home, "config.json");
 }
 
+/** config.json 大小上限（第 46 批）：超过按损坏处理（警告 + 默认值，原文件不动）。 */
+export const MAX_CONFIG_BYTES = 1024 * 1024;
+
+/**
+ * 已知顶层键 = DEFAULT_CONFIG 的键 + 代码里实际读取但不在默认表里的键。
+ * 未知键只警告不拒绝（防拼错静默失效，如 max_cost 写成 maxcost）。
+ */
+const EXTRA_KNOWN_CONFIG_KEYS = [
+  "language", "enforced", "verify_command", "verify_timeout", "verify_retries",
+  "context_window", "profile", "skills", "hooks", "smart_approvals", "peer_card",
+  "computer_use_opt_in", "skip_workspace_trust", "mcp_cost_limit_usd",
+  "monthly_cost_limit_usd", "mcp_tool_costs", "local_router",
+  "step_checkpoint_store", "step_checkpoint_remote_url",
+];
+const KNOWN_CONFIG_KEYS = new Set([...Object.keys(DEFAULT_CONFIG), ...EXTRA_KNOWN_CONFIG_KEYS]);
+
+// loadConfig 一次运行会被调很多次：同类警告每进程只印一次，不刷屏。
+const warnedConfigIssues = new Set<string>();
+function warnConfigOnce(key: string, message: string): void {
+  if (warnedConfigIssues.has(key)) return;
+  warnedConfigIssues.add(key);
+  process.stderr.write(message + "\n");
+}
+
+/** 递归滤掉原型污染键（任意深度，深度上限 64）；返回滤掉的路径数。 */
+function stripProtoKeys(value: unknown, depth: number): number {
+  if (depth > 64 || !value || typeof value !== "object") return 0;
+  let stripped = 0;
+  if (Array.isArray(value)) {
+    for (const v of value) stripped += stripProtoKeys(v, depth + 1);
+    return stripped;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const k of Object.keys(obj)) {
+    if (PROTO_KEYS.has(k)) { delete obj[k]; stripped++; continue; }
+    stripped += stripProtoKeys(obj[k], depth + 1);
+  }
+  return stripped;
+}
+
+/**
+ * 第 46 批：数值键校验。口径与 config 损坏一致但只回落该键——警告 +
+ * 该键回默认值，原文件不动（Infinity/负数/越界不得静默生效：
+ * max_cost_usd=1e999 解析成 Infinity 等于没有硬顶，负数等于一开跑就触顶）。
+ */
+function sanitizeNumericKeys(cfg: Record<string, unknown>, saved: Record<string, unknown>): void {
+  const bad = (key: string, want: string, fallback: unknown): void => {
+    warnConfigOnce(`num:${key}:${String(saved[key])}`,
+      `警告：config.json 的 ${key}=${String(saved[key])} 不合法（须为${want}），本次按默认值 ${String(fallback)} 运行；原文件未改`);
+    cfg[key] = fallback;
+  };
+  if ("max_cost_usd" in saved && saved.max_cost_usd !== null) {
+    const v = saved.max_cost_usd;
+    if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) bad("max_cost_usd", "有限且大于 0 的美元数或 null", null);
+  }
+  if ("max_turns" in saved) {
+    const v = saved.max_turns;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 200) bad("max_turns", "1–200 的整数", 20);
+  }
+  if ("context_window_tokens" in saved && saved.context_window_tokens !== null) {
+    const v = saved.context_window_tokens;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 1024 || v > 10_000_000) {
+      bad("context_window_tokens", "1024–10000000 的整数或 null", null);
+    }
+  }
+  if ("verify_timeout" in saved) {
+    const v = saved.verify_timeout;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 3600) {
+      warnConfigOnce(`num:verify_timeout:${String(v)}`,
+        `警告：config.json 的 verify_timeout=${String(v)} 不合法（须为 1–3600 的整数），本次忽略该键；原文件未改`);
+      delete cfg.verify_timeout;
+    }
+  }
+  if ("verify_retries" in saved) {
+    const v = saved.verify_retries;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 10) {
+      warnConfigOnce(`num:verify_retries:${String(v)}`,
+        `警告：config.json 的 verify_retries=${String(v)} 不合法（须为 0–10 的整数），本次忽略该键；原文件未改`);
+      delete cfg.verify_retries;
+    }
+  }
+  if ("fallback_providers" in saved) {
+    const v = saved.fallback_providers;
+    if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
+      bad("fallback_providers", "字符串数组", [...(DEFAULT_CONFIG.fallback_providers as string[])]);
+    }
+  }
+}
+
 /** 读 config.json（不存在则按 Python 版行为建默认文件）；损坏时返回默认值，不抛错。 */
 export function loadConfig(home?: string): Record<string, unknown> {
   const h = home ?? resolveHome();
@@ -345,8 +435,30 @@ export function loadConfig(home?: string): Record<string, unknown> {
     }
   }
   try {
-    const saved = JSON.parse(readFileSync(path, "utf-8"));
-    if (saved && typeof saved === "object") Object.assign(cfg, saved);
+    // 第 46 批：大小上限先于解析（畸形大文件不拖垮启动）。
+    if (statSync(path).size > MAX_CONFIG_BYTES) {
+      process.stderr.write("警告：config.json 超过 1MB 上限，本次按默认配置运行；原文件未改，请检查后修复\n");
+      return cfg;
+    }
+    const saved: unknown = JSON.parse(readFileSync(path, "utf-8"));
+    // 第 46 批：顶层非对象（数组/字符串/数字/null）拒绝——旧代码对数组
+    // 做 Object.assign 会把下标当键合并进来。回默认 + 警告，原文件不动。
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+      process.stderr.write("警告：config.json 顶层不是对象，本次按默认配置运行；原文件未改，请修复或删除后重建\n");
+      return cfg;
+    }
+    const savedObj = saved as Record<string, unknown>;
+    const stripped = stripProtoKeys(savedObj, 0);
+    if (stripped > 0) {
+      warnConfigOnce("proto-keys", `警告：config.json 含 ${stripped} 个原型污染键（__proto__/constructor/prototype），已过滤；原文件未改`);
+    }
+    const unknown = Object.keys(savedObj).filter((k) => !KNOWN_CONFIG_KEYS.has(k));
+    if (unknown.length) {
+      warnConfigOnce(`unknown:${unknown.sort().join(",")}`,
+        `警告：config.json 有未知键 ${unknown.join("、")}（不生效，检查是否拼错；不拒绝加载）`);
+    }
+    Object.assign(cfg, savedObj);
+    sanitizeNumericKeys(cfg, savedObj);
   } catch (err) {
     // 第 42 批：损坏回默认会放宽多项安全设置（mode/permissions/sandbox/
     // 成本顶），不能静默——stderr 明示，且 saveConfig 拒绝覆盖损坏原文件。
@@ -368,6 +480,8 @@ export function saveConfig(home: string, patch: Record<string, unknown>): void {
     }
   }
   const cfg = loadConfig(home);
+  // 第 46 批：patch 里的原型污染键先滤掉，Object.assign 不许改 cfg 原型。
+  stripProtoKeys(patch, 0);
   // 嵌套 patch 不做深合并（第 45 批评估后保留顶层浅合并）：有调用
   // 方靠「整节重写、省略字段」表达删除（如 peerCard 省略
   // public_url/visible_circles 即清除），深合并会把已删字段从旧
@@ -626,8 +740,14 @@ export function resolveFallbackChain(
     chainNames = [...chainOverride];
   } else if (config.fallback_providers === undefined || config.fallback_providers === null) {
     chainNames = ["deepseek", "xai", "ollama"];
+  } else if (!Array.isArray(config.fallback_providers)) {
+    // 第 46 批：非数组不崩（旧代码展开数字/对象直接抛 TypeError）——
+    // 警告 + 回默认链；loadConfig 已先拦一道，这里管直传 config 的调用方。
+    warnConfigOnce(`fallback-shape:${typeof config.fallback_providers}`,
+      "警告：fallback_providers 不是数组，本次按默认兜底链 [deepseek, xai, ollama] 运行");
+    chainNames = ["deepseek", "xai", "ollama"];
   } else {
-    chainNames = [...(config.fallback_providers as string[])];
+    chainNames = config.fallback_providers.filter((x): x is string => typeof x === "string");
   }
   const envChain = envVar("FALLBACK_PROVIDERS");
   if (envChain !== undefined && (chainOverride === undefined || chainOverride === null)) {
@@ -735,15 +855,21 @@ export function resolveSandbox(
     ? ["1", "true", "yes", "on"].includes(allowNetEnv.trim().toLowerCase())
     : (cfg.sandbox_allow_net as boolean | undefined) === true;
   let resolvedTimeout = timeout ?? null;
+  if (resolvedTimeout !== null && (!Number.isInteger(resolvedTimeout) || resolvedTimeout < 1 || resolvedTimeout > 86400)) {
+    resolvedTimeout = null;
+  }
   if (resolvedTimeout === null) {
     const envTimeout = envVar("E2B_TIMEOUT");
-    if (envTimeout !== undefined) {
-      const parsed = parseInt(envTimeout, 10);
-      resolvedTimeout = Number.isNaN(parsed) ? null : parsed;
+    if (envTimeout !== undefined && /^\d+$/.test(envTimeout.trim())) {
+      const parsed = Number(envTimeout.trim());
+      if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 86400) resolvedTimeout = parsed;
     }
   }
   if (resolvedTimeout === null) {
-    resolvedTimeout = (cfg.e2b_timeout as number) || 3600;
+    const cfgTimeout = cfg.e2b_timeout;
+    resolvedTimeout = typeof cfgTimeout === "number" && Number.isInteger(cfgTimeout) && cfgTimeout >= 1 && cfgTimeout <= 86400
+      ? cfgTimeout
+      : 3600;
   }
   return {
     backend: chosen,

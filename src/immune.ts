@@ -12,7 +12,6 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig } from "./config.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { EvidenceStore } from "./evidence.ts";
 import {
@@ -427,11 +426,16 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
     let ok = true;
     let detail = "成本上限配置正常，暂停账本能解析";
     try {
-      const config = loadConfig(home);
-      const maxCost = (config as Record<string, unknown>).max_cost_usd;
-      if (maxCost !== undefined && maxCost !== null && (typeof maxCost !== "number" || !Number.isFinite(maxCost) || maxCost < 0)) {
+      // 读原文不走 loadConfig：第 46 批起 loadConfig 会把坏上限警告后
+      // 回落 null，体检要报的正是文件里写坏了这件事。
+      const configPath = join(h, "config.json");
+      const raw = existsSync(configPath)
+        ? (JSON.parse(readFileSync(configPath, "utf-8")) as Record<string, unknown>)
+        : {};
+      const maxCost = raw.max_cost_usd;
+      if (maxCost !== undefined && maxCost !== null && (typeof maxCost !== "number" || !Number.isFinite(maxCost) || maxCost <= 0)) {
         ok = false;
-        detail = "config.json 里 max_cost_usd 不是非负数字";
+        detail = "config.json 里 max_cost_usd 不是正的有限数字";
       }
       const pauses = parseJsonFile(home, "cost-pauses.json");
       if (!pauses.ok) {

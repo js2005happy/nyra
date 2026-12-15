@@ -140,6 +140,18 @@ export function isLoopbackPeer(addr: string | undefined | null): boolean {
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
 }
 
+/** 第 46 批：since 游标须是有限数（Infinity/NaN/非数字一律无效，调用方回 400，不再静默当 0 或无限游标）。缺省为 0，负数夹到 0。 */
+function parseSinceCursor(query: URLSearchParams): number | null {
+  const raw = query.get("since");
+  if (raw === null || raw === "") return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, n);
+}
+
+/** 第 46 批：会话 send/plan、团队 task 文本上限（与事件任务口径一致）。 */
+const MAX_GATEWAY_TEXT_CHARS = 8000;
+
 function clip(text: unknown, limit = MAX_EVENT_TEXT): string {
   const s = typeof text === "string" ? text : JSON.stringify(text ?? "");
   return s.length > limit ? s.slice(0, limit) + "…" : s;
@@ -2436,7 +2448,13 @@ export class Gateway {
         }
         if (method === "POST" && action === "prune") {
           const body = await this.readBody(req);
-          const keep = body.keep === undefined ? 50 : Number(body.keep);
+          // 第 46 批：keep 须是有限整数（null/字符串/小数不再强转，
+          // 尤其 null→0 会把历史清空）；范围仍由 pruneThread 判。
+          if (body.keep !== undefined && (typeof body.keep !== "number" || !Number.isInteger(body.keep))) {
+            this.sendError(res, 400, "keep 须是整数（保留条数）");
+            return;
+          }
+          const keep = body.keep === undefined ? 50 : body.keep;
           this.sendJson(res, 200, pruneThread(this.home, threadId, keep));
           return;
         }
@@ -2522,8 +2540,8 @@ export class Gateway {
       const sid = this.validSid(eventsMatch[1]!);
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
       if (!this.sessionKnown(sid)) { this.sendError(res, 404, "会话不存在"); return; }
-      let since = 0;
-      try { since = Math.max(0, Number(query.get("since") ?? "0") || 0); } catch { since = 0; }
+      const since = parseSinceCursor(query);
+      if (since === null) { this.sendError(res, 400, "since 须是有限数"); return; }
       this.streamEvents(req, res, sid, since);
       return;
     }
@@ -2531,8 +2549,8 @@ export class Gateway {
     if (method === "GET" && sessionGetMatch) {
       const sid = this.validSid(sessionGetMatch[1]!);
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
-      let since = 0;
-      try { since = Math.max(0, Number(query.get("since") ?? "0") || 0); } catch { since = 0; }
+      const since = parseSinceCursor(query);
+      if (since === null) { this.sendError(res, 400, "since 须是有限数"); return; }
       this.sendJson(res, 200, this.sessionView(sid, since));
       return;
     }
@@ -2631,8 +2649,15 @@ export class Gateway {
       const scope = String(body.scope ?? "global");
       const room = typeof body.room === "string" ? body.room : null;
       const bot = typeof body.bot === "string" ? body.bot : null;
+      // 第 46 批：ids 须是字符串数组且最多 500 条（非字符串元素不再
+      // String() 强转成 id 去删）。
+      if (body.ids !== undefined &&
+        (!Array.isArray(body.ids) || body.ids.length > 500 || body.ids.some((v) => typeof v !== "string"))) {
+        this.sendError(res, 400, "ids 须是字符串数组（最多 500 条）");
+        return;
+      }
       const ids = Array.isArray(body.ids)
-        ? (body.ids as unknown[]).map((v) => String(v)).filter(Boolean)
+        ? (body.ids as string[]).filter(Boolean)
         : undefined;
       const sessionId = typeof body.session_id === "string" && body.session_id ? body.session_id : undefined;
       if ((!ids || !ids.length) && !sessionId) { this.sendError(res, 400, "须指定 ids（记忆 id 列表）或 session_id（来源会话）之一"); return; }
@@ -2831,10 +2856,16 @@ export class Gateway {
         return;
       }
       if (path === "/api/mcp/call") {
-        const tool = String(body.tool ?? "");
-        const args = (body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments))
-          ? body.arguments as Record<string, unknown> : {};
-        if (!tool) { this.sendError(res, 400, "请指定 MCP 工具"); return; }
+        // 第 46 批：tool 须是字符串、arguments 给了就须是对象
+        // （非对象不再静默变 {} 拿空参数去调工具）。
+        if (typeof body.tool !== "string" || !body.tool) { this.sendError(res, 400, "请指定 MCP 工具"); return; }
+        if (body.arguments !== undefined &&
+          (typeof body.arguments !== "object" || body.arguments === null || Array.isArray(body.arguments))) {
+          this.sendError(res, 400, "arguments 须是对象");
+          return;
+        }
+        const tool = body.tool;
+        const args = (body.arguments ?? {}) as Record<string, unknown>;
         try {
           const result = await this.mcpCall(tool, args);
           this.sendJson(res, 200, result);
@@ -2873,8 +2904,10 @@ export class Gateway {
       if (sendMatch) {
         const sid = this.validSid(sendMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
-        const text = String(body.text ?? "").trim();
+        if (typeof body.text !== "string") { this.sendError(res, 400, "消息须是文本"); return; }
+        const text = body.text.trim();
         if (!text) { this.sendError(res, 400, "消息不能为空"); return; }
+        if (text.length > MAX_GATEWAY_TEXT_CHARS) { this.sendError(res, 400, `消息最多 ${MAX_GATEWAY_TEXT_CHARS} 字`); return; }
         try {
           const run = this.send(sid, text);
           // H1：每条会话回合记是哪个客户端发的（审计 + 最近客户端账本）。
@@ -2898,8 +2931,10 @@ export class Gateway {
       if (planMatch) {
         const sid = this.validSid(planMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
-        const text = String(body.text ?? "").trim();
+        if (typeof body.text !== "string") { this.sendError(res, 400, "任务须是文本"); return; }
+        const text = body.text.trim();
         if (!text) { this.sendError(res, 400, "任务不能为空"); return; }
+        if (text.length > MAX_GATEWAY_TEXT_CHARS) { this.sendError(res, 400, `任务最多 ${MAX_GATEWAY_TEXT_CHARS} 字`); return; }
         try {
           const run = this.plan(sid, text);
           this.sendJson(res, 202, { id: sid, status: run.status, error: run.error });
@@ -2939,8 +2974,12 @@ export class Gateway {
       }
       const decideMatch = /^\/api\/approvals\/([0-9a-f]{16})$/.exec(path);
       if (decideMatch) {
+        // 第 46 批：approve/always 严格 boolean（与 review decide
+        // 同口径）；"false" 字符串强转成批准是审计实证的洞。
+        if (typeof body.approve !== "boolean") { this.sendError(res, 400, "decide 需要 approve（true/false）"); return; }
+        if (body.always !== undefined && typeof body.always !== "boolean") { this.sendError(res, 400, "always 须是 true/false"); return; }
         try {
-          const ok = this.decide(decideMatch[1]!, Boolean(body.approve), Boolean(body.always), { scope: body.scope, feedback: body.feedback });
+          const ok = this.decide(decideMatch[1]!, body.approve, body.always ?? false, { scope: body.scope, feedback: body.feedback });
           if (!ok) { this.sendError(res, 404, "审批已失效"); return; }
           this.sendJson(res, 200, { ok: true });
         } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
@@ -3053,8 +3092,8 @@ export class Gateway {
       const sid = this.validSid(teamRunMatch[1]!);
       if (!sid || !this.teamRuns.has(sid)) { this.sendError(res, 404, "没有这个团队分派"); return true; }
       if (teamRunMatch[2]) {
-        let since = 0;
-        try { since = Math.max(0, Number(query.get("since") ?? "0") || 0); } catch { since = 0; }
+        const since = parseSinceCursor(query);
+        if (since === null) { this.sendError(res, 400, "since 须是有限数"); return true; }
         this.streamEvents(req, res, sid, since);
         return true;
       }
@@ -3073,8 +3112,16 @@ export class Gateway {
       if (method === "POST" && teamMatch[2]) {
         let body: Record<string, unknown>;
         try { body = await this.readBody(req); } catch (err) { fail(err); return true; }
+        if (typeof body.task !== "string" || !body.task.trim()) {
+          this.sendError(res, 400, "任务须是文本且不能为空");
+          return true;
+        }
+        if (body.task.length > MAX_GATEWAY_TEXT_CHARS) {
+          this.sendError(res, 400, `任务最多 ${MAX_GATEWAY_TEXT_CHARS} 字`);
+          return true;
+        }
         try {
-          const out = await this.dispatchTeam(idOrName, String(body.task ?? ""));
+          const out = await this.dispatchTeam(idOrName, body.task);
           this.sendJson(res, 202, out);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -3132,8 +3179,8 @@ export class Gateway {
         return true;
       }
       if (gid[2] === "view") { this.sendJson(res, 200, this.groupView(roomId)); return true; }
-      let since = 0;
-      try { since = Math.max(0, Number(query.get("since") ?? "0") || 0); } catch { since = 0; }
+      const since = parseSinceCursor(query);
+      if (since === null) { this.sendError(res, 400, "since 须是有限数"); return true; }
       if (query.get("format") === "json") { this.sendJson(res, 200, this.groupEvents.since(roomId, since)); return true; }
       this.streamGroupEvents(req, res, roomId, since);
       return true;

@@ -15,6 +15,9 @@
 // （Bun.serve 服务端 + 全局 WebSocket 客户端），不引新依赖。
 // 默认只绑 127.0.0.1（本机回环）；--host 0.0.0.0 才绑局域网，
 // 且全程明文 ws://，只在可信网络里用——公网中继、TLS、鉴权都不在本批。
+// 第 46 批登记留档：hello 无凭证是已知设计问题（谁报已注册的名字谁
+// 就能以该身份连入），本批不加凭证，只做连接内 from 与 hello 身份
+// 的绑定（防连上后冒充别的设备发帧）；凭证方案另批再定。
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
@@ -94,7 +97,8 @@ function isOptId(v: unknown): v is string | null {
  * from/to 是设备名字（见文件头），不是各机账本里的 id。
  */
 export function parseHubFrame(raw: string): HubFrame | null {
-  if (typeof raw !== "string" || raw.length === 0 || raw.length > HUB_FRAME_MAX_BYTES) return null;
+  // 第 46 批：帧长按 UTF-8 字节计（多字节字符 length 会低估实际字节）。
+  if (typeof raw !== "string" || raw.length === 0 || Buffer.byteLength(raw, "utf-8") > HUB_FRAME_MAX_BYTES) return null;
   let obj: Record<string, unknown>;
   try {
     obj = JSON.parse(raw) as Record<string, unknown>;
@@ -106,11 +110,11 @@ export function parseHubFrame(raw: string): HubFrame | null {
   switch (obj.type) {
     case "hello":
       return isId(obj.from) && isText(obj.name, 200) && isText(obj.kind, 50) &&
-        Array.isArray(obj.capabilities) && obj.capabilities.every((c) => isText(c, 100))
+        Array.isArray(obj.capabilities) && obj.capabilities.length <= 64 && obj.capabilities.every((c) => isText(c, 100))
         ? { type: "hello", from: obj.from, name: obj.name, kind: obj.kind, capabilities: obj.capabilities as string[] }
         : null;
     case "hello_ok":
-      return obj.from === "relay" && Array.isArray(obj.peers) && obj.peers.every(isId)
+      return obj.from === "relay" && Array.isArray(obj.peers) && obj.peers.length <= 64 && obj.peers.every(isId)
         ? { type: "hello_ok", from: "relay", peers: obj.peers as string[] }
         : null;
     case "error":
@@ -170,7 +174,7 @@ export function parseHubFrame(raw: string): HubFrame | null {
 /** 帧转 JSON 文本（超长直接抛错，不静默截断）。 */
 export function encodeHubFrame(frame: HubFrame): string {
   const raw = JSON.stringify(frame);
-  if (raw.length > HUB_FRAME_MAX_BYTES) throw new Error("帧超过 64 KiB 上限");
+  if (Buffer.byteLength(raw, "utf-8") > HUB_FRAME_MAX_BYTES) throw new Error("帧超过 64 KiB 上限");
   return raw;
 }
 
@@ -304,6 +308,9 @@ export class HubRelay {
         return new Response("nyra hub relay (websocket only)", { status: 200 });
       },
       websocket: {
+        // 第 46 批：单帧上限在传输层就卡住（超限 Bun 以 1009 断连），
+        // 不等整帧进内存再由 parseHubFrame 拒。
+        maxPayloadLength: 64 * 1024,
         open(ws) {
           ws.data.deviceId = "";
           ws.data.name = "";
@@ -321,6 +328,13 @@ export class HubRelay {
           }
           const data = ws.data;
           if (frame.type === "hello") {
+            // 第 46 批：hello 的 from 必须就是它自报的名字（连接身份
+            // 以此绑定，之后每帧 from 都须与之相等）。
+            if (frame.from !== frame.name) {
+              send({ type: "error", from: "relay", message: "hello 的 from 须与设备名一致" });
+              try { ws.close(); } catch { /* ignore */ }
+              return;
+            }
             if (data.deviceId) {
               send({ type: "error", from: "relay", message: "已经打过招呼了，不用重复 hello" });
               return;
@@ -368,6 +382,12 @@ export class HubRelay {
             send({ type: "error", from: "relay", message: "先发 hello 打招呼" });
             return;
           }
+          // 第 46 批：from 绑定连接身份——连上后冒充别的设备发帧
+          // （含 ping/error nack）一律丢弃并回 error，不转发。
+          if (frame.from !== data.name) {
+            send({ type: "error", from: "relay", message: "帧的 from 与连接身份不一致，已丢弃" });
+            return;
+          }
           if (frame.type === "ping") {
             data.lastPingAt = Date.now();
             const set = peers.get(data.name);
@@ -392,10 +412,19 @@ export class HubRelay {
               if (frame.type !== "error") send({ type: "error", from: "relay", message: "对方设备不在线" });
               return;
             }
+            // 第 46 批：转发 parseHubFrame 白名单重建后的帧，不透传
+            // raw（raw 里夹带的未知字段不跟着进对端）。
+            let rebuilt: string;
+            try {
+              rebuilt = encodeHubFrame(frame);
+            } catch {
+              if (frame.type !== "error") send({ type: "error", from: "relay", message: "帧超过 64 KiB 上限" });
+              return;
+            }
             let sent = false;
             for (const target of [...targets]) {
               try {
-                target.ws.send(raw);
+                target.ws.send(rebuilt);
                 sent = true;
               } catch {
                 dropPeer(to, target);

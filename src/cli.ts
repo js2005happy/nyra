@@ -268,7 +268,9 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
   }
   const mode = validateMode(args.mode ?? profile.mode ?? (config.mode as string) ?? "auto");
   const maxTurns = args.maxTurns ?? (typeof config.max_turns === "number" ? config.max_turns : 20);
-  if (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1) {
+  // 第 46 批：上限与网关口径对齐（≤200）；config 侧 loadConfig 已校验，
+  // 这里管直传 config / resume 状态等绕过 loadConfig 的入口。
+  if (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 200) {
     throw new Error(t("err.maxTurns"));
   }
   // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——后端/模式/网络开关
@@ -329,8 +331,16 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
       // 管理员锁定（config.enforced）优先于 CLI 与 config：被锁的键改不动。
       maxCostUsd: (() => {
           const enf = resolveEnforced(config).values;
-          if (typeof enf.max_cost_usd === "number") return enf.max_cost_usd;
-          return args.maxCost ?? (typeof config.max_cost_usd === "number" ? config.max_cost_usd : null);
+          const chosen = typeof enf.max_cost_usd === "number"
+            ? enf.max_cost_usd
+            : args.maxCost ?? (typeof config.max_cost_usd === "number" ? config.max_cost_usd : null);
+          // 第 46 批：成本硬顶必须是有限且 >0——Infinity 等于没顶、
+          // 负数/0 等于一开跑就触顶，都不许静默生效（enforced 段
+          // 绕过 loadConfig 的数值校验，这里是最后一道）。
+          if (chosen !== null && (!Number.isFinite(chosen) || chosen <= 0)) {
+            throw new Error(`max_cost_usd/--max-cost 必须是有限且大于 0 的美元数（收到 ${chosen}）`);
+          }
+          return chosen;
         })(),
       pricing: resolvePricing(config.pricing, provider.model),
       // 缺口 43 第三批：分层成本上限（与单次硬顶同级硬停；只有知道 agent id 时才接）。
@@ -7309,6 +7319,12 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write(`${t("err.unknownOption", { opt: args.unknown })}\n${usageText()}\n`);
     return 2;
   }
+  // 第 46 批：数值旗标严格解析失败（部分解析/越界/非有限）直接报错，
+  // 不静默截断成另一个数继续跑。
+  if (args.invalid) {
+    process.stderr.write(`错误：${args.invalid}\n`);
+    return 2;
+  }
   if (args.help) { process.stdout.write(usageText() + "\n"); return 0; }
   if (args.version) { process.stdout.write(`nyra ${VERSION} (node runtime)\n`); return 0; }
   // 打错字拦截：子命令后的未知选项直接报错；单个词像打错的子命令时提示并退出，
@@ -8218,7 +8234,7 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write(t("err.prefix", { err: err instanceof Error ? err.message : String(err) }) + "\n");
     return 2;
   }
-  if (args.contextWindow !== null && (typeof args.contextWindow !== "number" || !Number.isInteger(args.contextWindow) || args.contextWindow < 1)) {
+  if (args.contextWindow !== null && (typeof args.contextWindow !== "number" || !Number.isInteger(args.contextWindow) || args.contextWindow < 1024 || args.contextWindow > 10_000_000)) {
     process.stderr.write(t("err.contextWindow") + "\n");
     return 1;
   }

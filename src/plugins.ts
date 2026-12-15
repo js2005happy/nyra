@@ -14,10 +14,10 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
-  existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync,
+  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
   statSync, writeFileSync, appendFileSync, copyFileSync,
 } from "node:fs";
-import { join, resolve, dirname, basename } from "node:path";
+import { join, resolve, dirname, basename, sep } from "node:path";
 import { parseSkillFile } from "./skills.ts";
 
 export const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -27,6 +27,11 @@ export const PROTECTED_BUILTIN_SKILLS = [
 ];
 /** 多久没用过算 stale（天）。 */
 export const STALE_AFTER_DAYS = 90;
+/** 技能名拼路径前的字符集（第 46 批）：拒绝 ../、斜杠与前导点。 */
+export const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** 收集文件上限（第 46 批）：单文件 1MB、总文件数 200。 */
+export const MAX_PLUGIN_FILE_BYTES = 1024 * 1024;
+export const MAX_PLUGIN_FILES = 200;
 
 export class PluginError extends Error {
   constructor(message: string) {
@@ -190,6 +195,15 @@ function checkPluginName(name: string): void {
 
 export function readManifest(dir: string): PluginManifest {
   const path = join(dir, "plugin.json");
+  // 第 46 批：plugin.json 本身也不许是符号链接、不过 1MB。
+  try {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink() || !st.isFile()) throw new PluginError(`plugin.json 不是普通文件（符号链接拒绝）：${path}`);
+    if (st.size > MAX_PLUGIN_FILE_BYTES) throw new PluginError(`plugin.json 超过单文件上限 ${MAX_PLUGIN_FILE_BYTES} 字节：${path}`);
+  } catch (err) {
+    if (err instanceof PluginError) throw err;
+    throw new PluginError(`缺少可读的 plugin.json：${path}`);
+  }
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8")) as unknown;
@@ -206,6 +220,12 @@ export function readManifest(dir: string): PluginManifest {
   const skills = m.skills;
   if (!Array.isArray(skills) || !skills.length || skills.some((s) => typeof s !== "string" || !s)) {
     throw new PluginError("plugin.json 的 skills 必须是非空字符串数组");
+  }
+  // 第 46 批：技能名拼进 skills/<name>.md 前先验字符集，../ 之类直接拒。
+  for (const s of skills as string[]) {
+    if (!SKILL_NAME_RE.test(s) || s.includes("..")) {
+      throw new PluginError(`技能名无效：${s}（只允许字母、数字、.、- 和 _，以字母或数字开头）`);
+    }
   }
   const tools = m.tools;
   if (tools !== undefined && (!Array.isArray(tools) || tools.some((t) => typeof t !== "string" || !/^[a-z][a-z0-9_]*$/.test(t)))) {
@@ -228,22 +248,50 @@ export function readManifest(dir: string): PluginManifest {
   };
 }
 
+/**
+ * 第 46 批：收集文件前逐个 lstat——符号链接（文件与目录）一律拒绝，
+ * realpath 必须落在源目录内，单文件 ≤1MB、总数 ≤200。旧代码 readdir
+ * 后直接 copyFileSync，skills/x.md 软链到 ~/.ssh/id_rsa 也会照抄进
+ * 插件目录并记哈希。
+ */
+function checkCollectableFile(baseReal: string, absPath: string, rel: string): void {
+  const st = lstatSync(absPath);
+  if (st.isSymbolicLink()) throw new PluginError(`插件文件是符号链接，拒绝安装：${rel}`);
+  if (!st.isFile()) throw new PluginError(`插件文件不是普通文件，拒绝安装：${rel}`);
+  if (st.size > MAX_PLUGIN_FILE_BYTES) {
+    throw new PluginError(`插件文件超过单文件上限 ${MAX_PLUGIN_FILE_BYTES} 字节：${rel}`);
+  }
+  const real = realpathSync(absPath);
+  if (real !== baseReal && !real.startsWith(baseReal + sep)) {
+    throw new PluginError(`插件文件 realpath 落在源目录之外，拒绝安装：${rel}`);
+  }
+}
+
 function listPluginFiles(dir: string): string[] {
+  const baseReal = realpathSync(dir);
   const out: string[] = ["plugin.json"];
-  const skillsDir = join(dir, "skills");
-  if (existsSync(skillsDir)) {
-    for (const f of readdirSync(skillsDir).sort()) {
+  checkCollectableFile(baseReal, join(dir, "plugin.json"), "plugin.json");
+  const collect = (sub: string, ext: string): void => {
+    const subDir = join(dir, sub);
+    if (!existsSync(subDir)) return;
+    const dirStat = lstatSync(subDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new PluginError(`插件目录 ${sub}/ 是符号链接或不是目录，拒绝安装`);
+    }
+    for (const f of readdirSync(subDir).sort()) {
       // 锁定文件里的键名一律用正斜杠：join() 在 Windows 上会写反斜杠，
       // 跨平台比对（verify/uninstall/upgrade）与测试期望都会失败。
-      if (f.endsWith(".md")) out.push(`skills/${f}`);
+      if (!f.endsWith(ext)) continue;
+      const rel = `${sub}/${f}`;
+      checkCollectableFile(baseReal, join(subDir, f), rel);
+      out.push(rel);
     }
-  }
+  };
+  collect("skills", ".md");
   // 面板资源（创造模式的番茄钟面板等）：仅允许自包含的 .html，随哈希锁定一起安装。
-  const panelDir = join(dir, "panel");
-  if (existsSync(panelDir)) {
-    for (const f of readdirSync(panelDir).sort()) {
-      if (f.endsWith(".html")) out.push(`panel/${f}`);
-    }
+  collect("panel", ".html");
+  if (out.length > MAX_PLUGIN_FILES) {
+    throw new PluginError(`插件文件数 ${out.length} 超过上限 ${MAX_PLUGIN_FILES}，拒绝安装`);
   }
   return out;
 }
@@ -260,6 +308,10 @@ function validateSkillFiles(dir: string, manifest: PluginManifest): void {
   for (const skill of manifest.skills) {
     const path = join(dir, "skills", `${skill}.md`);
     if (!existsSync(path)) throw new PluginError(`清单声明的技能缺文件：skills/${skill}.md`);
+    // 第 46 批：parseSkillFile 会跟随符号链接读，先 lstat 拦下。
+    const st = lstatSync(path);
+    if (st.isSymbolicLink() || !st.isFile()) throw new PluginError(`技能文件是符号链接或不是普通文件，拒绝安装：skills/${skill}.md`);
+    if (st.size > MAX_PLUGIN_FILE_BYTES) throw new PluginError(`技能文件超过单文件上限 ${MAX_PLUGIN_FILE_BYTES} 字节：skills/${skill}.md`);
     const parsed = parseSkillFile(path);
     if (parsed.name !== skill) {
       throw new PluginError(`技能文件 ${skill}.md 的 name 是 ${parsed.name}，与清单不一致`);
@@ -276,16 +328,30 @@ function validateSkillFiles(dir: string, manifest: PluginManifest): void {
   }
 }
 
+/**
+ * 第 46 批：git 来源只认两种全正则形态——https://host/path 与
+ * git@host:path。旧判定 `\.git$` 让 `ext::sh -c ...#.git`、
+ * `-oProxyCommand=...` 之类也能进 clone（ext 传输 = 任意命令执行）。
+ * 以 - 开头、ext::/file: 等一律拒绝；clone 再加 `--` 分隔与
+ * GIT_ALLOW_PROTOCOL=https:ssh 纵深防御。
+ */
+export const GIT_HTTPS_SOURCE_RE = /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[^\s\\]*)?$/;
+export const GIT_SSH_SOURCE_RE = /^git@[A-Za-z0-9.-]+:[A-Za-z0-9~][A-Za-z0-9._~/-]*$/;
+
 function resolveSource(source: string): { kind: "local" | "git"; dir: string; cleanup?: () => void } {
   const trimmed = source.trim();
   if (!trimmed) throw new PluginError("来源不能为空");
-  if (/^https:\/\//.test(trimmed) || /^git@[^:]+:/.test(trimmed) || /\.git$/.test(trimmed)) {
+  if (trimmed.startsWith("-")) {
+    throw new PluginError(`来源无效：${trimmed}（不接受以 - 开头的来源）`);
+  }
+  if (GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed)) {
     let tmp = "";
     try {
       tmp = join(process.env.TMPDIR || "/tmp", `nyra-plugin-${process.pid}-${Date.now()}`);
       mkdirSync(tmp, { recursive: true });
-      execFileSync("git", ["clone", "--depth", "1", trimmed, join(tmp, "repo")], {
+      execFileSync("git", ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")], {
         timeout: 60000, stdio: "pipe", encoding: "utf-8",
+        env: { ...process.env, GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" },
       });
     } catch (err: unknown) {
       try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -297,8 +363,11 @@ function resolveSource(source: string): { kind: "local" | "git"; dir: string; cl
       cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
     };
   }
-  if (/^http:\/\//.test(trimmed)) {
+  if (/^http:\/\//i.test(trimmed)) {
     throw new PluginError("只接受 https 或 git@ 来源，不接受明文 http");
+  }
+  if (/^[A-Za-z][A-Za-z0-9+.-]*::/.test(trimmed) || /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed) || /^git@/.test(trimmed)) {
+    throw new PluginError(`来源无效：${trimmed}（git 来源只接受 https://host/path 或 git@host:path）`);
   }
   const dir = resolve(trimmed);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {

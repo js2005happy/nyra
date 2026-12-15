@@ -38,6 +38,7 @@ import { createSocket, type Socket } from "node:dgram";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { networkInterfaces, tmpdir } from "node:os";
+import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { RunStore } from "./runs.ts";
 import { UsageLedger } from "./usageLedger.ts";
@@ -627,6 +628,38 @@ export interface IceCandidate {
   type: "host" | "srflx" | "relay";
 }
 
+/** 第 46 批：远端 ICE 候选上限（信令里对方给的，按不可信输入处理）。 */
+export const MAX_ICE_CANDIDATES = 32;
+
+/**
+ * 消费处校验远端候选：最多取 32 个，逐个验——address 须是 IP 字面量
+ * （主机名不认，免得检查流量被指去解析任意域名）、port 须是 1–65535
+ * 整数、priority 须是有限数。口径选「丢弃不合格的单个候选」，不整包
+ * 拒绝：一个坏候选不该拖死其余能通的候选；全不合格则返回空数组，
+ * startChecks 随之报连通性检查全失败。
+ */
+export function sanitizeIceCandidates(raw: unknown): IceCandidate[] {
+  if (!Array.isArray(raw)) return [];
+  const out: IceCandidate[] = [];
+  for (const item of raw.slice(0, MAX_ICE_CANDIDATES)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const c = item as Record<string, unknown>;
+    if (typeof c.address !== "string" || isIP(c.address) === 0) continue;
+    if (typeof c.port !== "number" || !Number.isInteger(c.port) || c.port < 1 || c.port > 65535) continue;
+    if (typeof c.priority !== "number" || !Number.isFinite(c.priority)) continue;
+    out.push({
+      foundation: typeof c.foundation === "string" && c.foundation.length <= 200 ? c.foundation : "",
+      component: typeof c.component === "number" && Number.isInteger(c.component) ? c.component : 1,
+      transport: "udp",
+      priority: c.priority,
+      address: c.address,
+      port: c.port,
+      type: c.type === "srflx" || c.type === "relay" ? c.type : "host",
+    });
+  }
+  return out;
+}
+
 export function icePriority(type: IceCandidate["type"], localPref = 65535): number {
   const typePref = type === "host" ? 126 : type === "srflx" ? 100 : 0;
   return (typePref << 24) + (localPref << 8) + (256 - 1);
@@ -923,7 +956,9 @@ export class IceTransport {
     this.primeRemote(remoteUfrag, remotePassword);
     this.setState("checking");
     await this.bind();
-    const order = [...remoteCandidates].sort((a, b) => b.priority - a.priority);
+    // 第 46 批：远端候选先过 sanitizeIceCandidates（上限 32、IP 字面
+    // 量、port/priority 校验，不合格的单个丢弃）。
+    const order = sanitizeIceCandidates(remoteCandidates).sort((a, b) => b.priority - a.priority);
     let lastError: Error | null = null;
     for (let round = 0; round < 3 && order.length; round++) {
       const starts = order.map((remote) => ({ remote, ...this.startCheck(remote) }));
@@ -1053,6 +1088,42 @@ interface SignalPeer {
   peerId: string;
 }
 
+/** 第 46 批：信令单帧上限与房间人数上限。 */
+export const SIGNAL_MAX_PAYLOAD_BYTES = 64 * 1024;
+export const SIGNAL_ROOM_MAX_PEERS = 8;
+/** 客户端可发的信令类型白名单（joined/peer-joined/peer-left/error 是服务器发的，客户端发了不认）。 */
+const SIGNAL_CLIENT_TYPES = new Set(["join", "offer", "answer", "ice-candidate", "bye", "record-consent"]);
+
+function isSignalId(v: unknown): v is string {
+  return typeof v === "string" && v.length > 0 && v.length <= 200;
+}
+
+/**
+ * 第 46 批：校验一帧信令——须是 JSON 对象、type 在客户端白名单内、
+ * room/from 是 ≤200 字的非空字符串、to 给了也须是 ≤200 字字符串。
+ * 不过返回 null（调用方回 error 帧；parsed 为 null/数组/标量不崩）。
+ */
+export function parseSignalMessage(raw: string): SignalMessage | null {
+  let obj: unknown;
+  try {
+    obj = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const m = obj as Record<string, unknown>;
+  if (typeof m.type !== "string" || !SIGNAL_CLIENT_TYPES.has(m.type)) return null;
+  if (!isSignalId(m.room) || !isSignalId(m.from)) return null;
+  if (m.to !== undefined && !isSignalId(m.to)) return null;
+  return {
+    type: m.type as SignalMessageType,
+    room: m.room,
+    from: m.from,
+    ...(m.to !== undefined ? { to: m.to as string } : {}),
+    ...("payload" in m ? { payload: m.payload } : {}),
+  };
+}
+
 /**
  * 信令服务器（Bun.serve WebSocket）：房间按通话 id 分，消息只在同房
  * 间里转发；服务器不解析 offer/answer 的内容，只做中继。
@@ -1077,29 +1148,62 @@ export class VideoSignalingServer {
         return new Response("nyra video signaling (websocket only)", { status: 200 });
       },
       websocket: {
+        // 第 46 批：单帧上限在传输层卡住（超限 Bun 以 1009 断连）。
+        maxPayloadLength: 64 * 1024,
         open(ws) {
           const data = ws.data;
           data.peerId = "";
           data.room = "";
         },
         message(ws, message) {
-          let parsed: SignalMessage;
-          try {
-            parsed = JSON.parse(String(message)) as SignalMessage;
-          } catch {
-            try { ws.send(JSON.stringify({ type: "error", room: "", from: "server", payload: "消息不是 JSON" })); } catch { /* ignore */ }
+          const sendError = (payload: string): void => {
+            try { ws.send(JSON.stringify({ type: "error", room: ws.data.room ?? "", from: "server", payload })); } catch { /* ignore */ }
+          };
+          const parsed = parseSignalMessage(String(message));
+          if (!parsed) {
+            sendError("信令帧不对：须是 JSON 对象，type 在白名单内，room/from 为不超过 200 字的字符串");
             return;
           }
           const data = ws.data;
+          // 把本连接从当前房间摘掉（重复 join 换房、close 共用）：
+          // 只摘自己那条登记，空房随手清理，房里其余人收 peer-left。
+          const leaveCurrentRoom = (): void => {
+            if (!data.room || !data.peerId) return;
+            const old = rooms.get(data.room);
+            if (old && old.get(data.peerId)?.ws === (ws as unknown as SignalPeer["ws"])) {
+              old.delete(data.peerId);
+              if (old.size === 0) rooms.delete(data.room);
+              for (const [, peer] of old) {
+                try { peer.ws.send(JSON.stringify({ type: "peer-left", room: data.room, from: data.peerId })); } catch { /* ignore */ }
+              }
+            }
+            data.peerId = "";
+            data.room = "";
+          };
           if (parsed.type === "join") {
-            data.peerId = parsed.from;
-            data.room = parsed.room;
+            const existing = rooms.get(parsed.room);
+            const occupant = existing?.get(parsed.from);
+            // 同名冲突拒绝，不顶替先来的人（同一连接重复 join 自己
+            // 不算冲突，走下面先清旧房再进）。
+            if (occupant && occupant.ws !== (ws as unknown as SignalPeer["ws"])) {
+              sendError("这个名字已经在房间里了，换个名字再加入");
+              return;
+            }
+            const alreadyCounted = occupant !== undefined;
+            if (existing && !alreadyCounted && existing.size >= SIGNAL_ROOM_MAX_PEERS) {
+              sendError(`房间人数已满（最多 ${SIGNAL_ROOM_MAX_PEERS} 人）`);
+              return;
+            }
+            // 重复 join 先清旧房（同房重进也先摘旧登记再进）。
+            leaveCurrentRoom();
             let room = rooms.get(parsed.room);
             if (!room) {
               room = new Map();
               rooms.set(parsed.room, room);
             }
             const others = [...room.keys()];
+            data.peerId = parsed.from;
+            data.room = parsed.room;
             room.set(parsed.from, { ws: ws as unknown as SignalPeer["ws"], peerId: parsed.from });
             try { ws.send(JSON.stringify({ type: "joined", room: parsed.room, from: "server", payload: { peers: others } })); } catch { /* ignore */ }
             for (const [id, peer] of room) {
@@ -1108,12 +1212,30 @@ export class VideoSignalingServer {
             }
             return;
           }
-          const room = rooms.get(parsed.room);
+          // 非 join 帧：没 join 不许发；只许发给自己所在的房间。
+          if (!data.peerId || !data.room) {
+            sendError("先发 join 加入房间");
+            return;
+          }
+          if (parsed.room !== data.room) {
+            sendError("只能给自己所在的房间发信令");
+            return;
+          }
+          const room = rooms.get(data.room);
           if (!room) return;
+          // 转发重建帧：from 强制为连接身份（join 时登记的名字），
+          // 不采信帧里自报的 from，免得冒充同房其他人。
+          const rebuilt: SignalMessage = {
+            type: parsed.type,
+            room: data.room,
+            from: data.peerId,
+            ...(parsed.to !== undefined ? { to: parsed.to } : {}),
+            ...(parsed.payload !== undefined ? { payload: parsed.payload } : {}),
+          };
           for (const [id, peer] of room) {
-            if (id === parsed.from) continue;
+            if (id === data.peerId) continue;
             if (parsed.to && parsed.to !== id) continue;
-            try { peer.ws.send(JSON.stringify(parsed)); } catch { /* ignore */ }
+            try { peer.ws.send(JSON.stringify(rebuilt)); } catch { /* ignore */ }
           }
         },
         close(ws) {
@@ -1121,6 +1243,8 @@ export class VideoSignalingServer {
           if (!data.room || !data.peerId) return;
           const room = rooms.get(data.room);
           if (!room) return;
+          // 只删自己那条登记（同名冲突已拒绝，正常不会有别人的）。
+          if (room.get(data.peerId)?.ws !== (ws as unknown as SignalPeer["ws"])) return;
           room.delete(data.peerId);
           if (room.size === 0) rooms.delete(data.room);
           for (const [, peer] of room) {
@@ -1165,7 +1289,11 @@ export class VideoSignalingClient {
       ws.onmessage = (ev) => {
         let parsed: SignalMessage;
         try {
-          parsed = JSON.parse(String(ev.data)) as SignalMessage;
+          const obj = JSON.parse(String(ev.data)) as unknown;
+          // 第 46 批：null/数组/标量帧直接丢，不让 parsed.type 崩掉连接回调。
+          if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
+          parsed = obj as SignalMessage;
+          if (typeof parsed.type !== "string" || typeof parsed.room !== "string" || typeof parsed.from !== "string") return;
         } catch {
           return;
         }

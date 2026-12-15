@@ -4,7 +4,7 @@
 //   nyra config import <file> [--dry-run] [--allow-dangerous]
 //
 // 退出码：0 成功；1 导入被拒绝/写入失败；2 用法错误。
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { loadConfig, saveConfig } from "./config.ts";
 import { t } from "./i18n.ts";
 import { exportConfig, previewImport, formatImportPreview } from "./configTransfer.ts";
@@ -66,6 +66,11 @@ export function handleConfig(argv: string[], home: string): number {
     }
     let raw: unknown;
     try {
+      // 第 46 批：与 loadConfig 同口径的 1MB 上限，防畸形大文件拖垮解析。
+      if (statSync(args.file).size > 1024 * 1024) {
+        process.stderr.write("读取/解析失败：导入文件超过 1MB 上限，拒绝导入\n");
+        return 1;
+      }
       raw = JSON.parse(readFileSync(args.file, "utf-8"));
     } catch (err) {
       process.stderr.write(`读取/解析失败：${err instanceof Error ? err.message : String(err)}\n`);
