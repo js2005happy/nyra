@@ -131,7 +131,7 @@ export class DiscordAdapter implements ChannelAdapter {
           "authorization": `Bot ${this.token}`,
           "content-type": "application/json",
         },
-        body: body ? JSON.stringify(body) : undefined,
+        ...(body ? { body: JSON.stringify(body) } : {}),
         signal: controller.signal,
       });
       if (!res.ok) {

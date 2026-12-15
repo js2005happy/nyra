@@ -90,7 +90,7 @@ export class TelegramAdapter implements ChannelAdapter {
       const res = await this.fetchImpl(this.url(method), {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: body ? JSON.stringify(body) : undefined,
+        ...(body ? { body: JSON.stringify(body) } : {}),
         signal: controller.signal,
       });
       if (!res.ok) {

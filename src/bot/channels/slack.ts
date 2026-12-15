@@ -353,7 +353,7 @@ export class SlackAdapter implements ChannelAdapter {
       chatType: channelId.startsWith("D") ? "private" : "group",
       timestamp: Date.now(),
       viaCallback: true,
-      callbackId: payload.trigger_id ?? undefined,
+      ...(payload.trigger_id ? { callbackId: payload.trigger_id } : {}),
     };
   }
 
@@ -438,7 +438,7 @@ export class SlackAdapter implements ChannelAdapter {
    * files:read scope），再从文件服务下载（带 bot token 的 Authorization 头）。
    * 只报方法名与状态码，不把含 token 的 URL 写进错误文案。
    */
-  async downloadFile(fileId: string): Promise<{ bytes: Buffer; fileName?: string; mimeType?: string }> {
+  async downloadFile(fileId: string): Promise<{ bytes: Buffer; fileName?: string | undefined; mimeType?: string | undefined }> {
     const info = await this.callApi<{ file?: { url_private?: string; name?: string; mimetype?: string } }>("files.info", { file: fileId });
     const url = info.file?.url_private;
     if (!url) throw new Error("Slack 未返回附件下载地址");
