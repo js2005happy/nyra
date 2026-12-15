@@ -20,7 +20,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { buildChildEnv } from "./childEnv.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
-import { killProcessTree, killProcessTreeEscalating, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export class LspError extends Error {
   constructor(message: string) { super(message); this.name = "LspError"; }
@@ -187,10 +187,12 @@ export class LspClient {
       // 第 68 批：detached 自成进程组，close/帧超限整组杀（语言服务器
       // 常再起 tsserver 等子进程，单杀漏孙进程）。Ctrl+C 不直达子组：
       // 收尸靠 close()——但缓存池（tools.ts lspClientCache）目前只在
-      // 配置变更时 close 旧客户端，进程正常退出时靠 stdin 管道关闭让
-      // 服务器自退；父进程硬退出则成孤儿（procTree 文件头边界）。
+      // 配置变更时 close 旧客户端；第 69 批登记在跑组，cli 信号转发/
+      // 正常退出统一升级杀（exit/close 自动注销，close() 升级杀后
+      // 登记留到进程真退出），父进程 SIGKILL 硬死仍成孤儿。
       ...treeSpawnOptions(),
     });
+    registerTrackedProcessTree(child, "lsp");
     this.process = child;
     this.stdoutDecoder = new StringDecoder("utf-8");
     child.stdout.on("data", (chunk: Buffer) => this.onStdout(chunk));

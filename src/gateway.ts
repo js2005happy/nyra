@@ -280,8 +280,8 @@ export class Gateway {
   private readonly unauthLimiter: KeyedFixedWindowLimiter;
   // 第 68 批：对外 MCP 调用方分档限流（构造时快照 env）。owner 与设备
   // 各一份按 callerKey 分桶的固定窗口闸（设备按 device:<id> 分开，
-  // 一台设备打满不连累另一台）；并发闸按 callerKey 计数。grant 调用方
-  // 接入登记二期，本批只有 owner / 设备两档。
+  // 一台设备打满不连累另一台）；并发闸按 callerKey 计数。第 69 批
+  // grant 调用方（grant:<peer>:<id>）借 device 档，不另设更高档。
   private readonly mcpOwnerPerMin: number;
   private readonly mcpDevicePerMin: number;
   private readonly mcpOwnerConcurrency: number;
@@ -2115,16 +2115,42 @@ export class Gateway {
     // 缺口 17：对外 MCP 服务（Streamable HTTP，JSON-RPC）——POST /mcp。
     // 默认关闭：关闭时当不存在（404），不泄露端点；开启后走通用 token 鉴权
     //（owner 或设备 token，与 /api/* 同款 apiAuth），鉴权失败记一行审计。
+    // 第 69 批：apiAuth 不认时再认好友 grant（Authorization: Bearer，
+    // scope 须含 mcp:read）——grant 调用方只见/只能调只读工具集，
+    // 限流借 device 档（不高于设备），callerKey 记 grant:<peer>:<id>。
     // 无状态：只回 JSON，不要求 Mcp-Session-Id；GET 只接受 POST（405）。
     if (path === "/mcp") {
       if (method !== "POST") { this.sendError(res, 405, "对外 MCP 服务只接受 POST"); return; }
       if (!mcpServerConfig(this.config).enabled) { this.sendError(res, 404, "未找到"); return; }
       const who = await this.apiAuth(req);
+      let grantCaller: string | null = null;
       if (who === null) {
-        // 第 55 批：鉴权失败计入未鉴权面速率（超限改回 429）。
-        if (!this.unauthGate(req, res)) return;
-        try { appendMcpServerAudit(this.home, { tool: "(auth)", caller: "unknown", ok: false, error: "token 无效" }); } catch { /* 审计写失败不破坏响应 */ }
-        this.sendError(res, 403, "token 无效"); return;
+        const auth = req.headers.authorization ?? "";
+        const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+        let grantTried = false;
+        if (bearer) {
+          try {
+            const { verifyFriendGrant, GRANT_TOKEN_PREFIX } = await import("./friendGrants.ts");
+            if (bearer.startsWith(GRANT_TOKEN_PREFIX)) {
+              grantTried = true;
+              const { loadFriendBook, findFriend, isFriend } = await import("./peerCard.ts");
+              // 过期/吊销/无 mcp:read scope 都在这里落空（verify 精确
+              // 匹配 scope）；好友被拉黑或已不在账本同样拒绝——授权
+              // 跟着好友关系走，拉黑即断。失败原因不回给调用方。
+              const v = verifyFriendGrant(this.home, bearer, "mcp:read");
+              if (v) {
+                const entry = findFriend(loadFriendBook(this.home), v.peer);
+                if (entry && isFriend(entry)) grantCaller = `grant:${v.peer}:${v.grant.id}`;
+              }
+            }
+          } catch { grantCaller = null; }
+        }
+        if (grantCaller === null) {
+          // 第 55 批：鉴权失败计入未鉴权面速率（超限改回 429）。
+          if (!this.unauthGate(req, res)) return;
+          try { appendMcpServerAudit(this.home, { tool: "(auth)", caller: grantTried ? "grant:unknown" : "unknown", ok: false, error: "token 无效" }); } catch { /* 审计写失败不破坏响应 */ }
+          this.sendError(res, 403, "token 无效"); return;
+        }
       }
       // 第 51 批：只读账号不进对外 MCP（此前 account 被映射成 device，
       // 等于只读角色拿到设备级工具调用权）。owner / 设备照常。
@@ -2140,9 +2166,12 @@ export class Gateway {
       // 速率闸只对 tools/call 计数（initialize/tools/list/ping 等
       // 握手与发现不计数），owner / 设备各按自己的每分钟上限分桶。
       const isOwner = who === "owner";
-      const callerKey = isOwner
+      // grant 调用方 who 为 null、grantCaller 有值：isOwner=false，
+      // 自然落 device 档限流（速率与并发都不高于设备）。
+      const whoRec = who && typeof who === "object" ? who : {};
+      const callerKey = grantCaller ?? (isOwner
         ? "owner"
-        : `device:${typeof who.id === "string" && who.id ? who.id : "unknown"}`;
+        : `device:${typeof whoRec.id === "string" && whoRec.id ? whoRec.id : "unknown"}`);
       const concurrencyLimit = isOwner ? this.mcpOwnerConcurrency : this.mcpDeviceConcurrency;
       if ((this.mcpInFlight.get(callerKey) ?? 0) >= concurrencyLimit) {
         this.sendTooMany(res, `MCP 并发调用已满：${callerKey} 最多同时 ${concurrencyLimit} 个（${isOwner ? "NYRA_LIMIT_MCP_OWNER_CONCURRENCY" : "NYRA_LIMIT_MCP_DEVICE_CONCURRENCY"}）`);
@@ -2158,7 +2187,7 @@ export class Gateway {
       }
       this.mcpInFlight.set(callerKey, (this.mcpInFlight.get(callerKey) ?? 0) + 1);
       try {
-        const result = await this.mcpServer().handle(body, callerKey);
+        const result = await this.mcpServer().handle(body, callerKey, { readonlyOnly: grantCaller !== null });
         if (result.body === null) { res.writeHead(202); res.end(); return; }
         this.sendJson(res, 200, result.body);
       } finally {

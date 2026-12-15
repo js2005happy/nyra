@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { loadSession, saveSession, loadMemorySummary, loadAgentsMd, sessionPath } from "./memory.ts";
+import { withGateSlot } from "./agentGate.ts";
 
 export const COMPACT_SYSTEM_INSTRUCTION =
   "你是会话压缩助手。把以下对话压缩成一份要点摘要（中文，不超过 800 字），" +
@@ -235,17 +236,24 @@ export async function compactSessionFile(
   // 本身不追加 reRead，与 REPL 的约定一致。
   opts?: { workdir?: string; memoryPath?: string; reRead?: string | null },
 ): Promise<Record<string, unknown>> {
-  const dir = sessionsDir ?? join(home ?? process.env.NYRA_HOME ?? "", "sessions");
-  // 第 48 批：此前裸拼 sessionId，靠后续 load/save 校验兜底；先验再拼。
-  const path = sessionsDir ? join(dir, basename(sessionPath(sessionId, home))) : sessionPath(sessionId, home);
-  if (!existsSync(path)) throw new Error(`会话不存在：${sessionId}`);
-  const messages = (loadSession(sessionId, home) ?? []) as ChatMessageLike[];
-  const reRead = opts && "reRead" in opts
-    ? (opts.reRead ?? null)
-    : buildSessionReReadNote(home, opts?.workdir, opts?.memoryPath);
-  const [newMessages, info] = await compactMessages(provider, messages, keepLast, { reRead });
-  saveSession(sessionId, newMessages as Record<string, unknown>[], home);
-  return info;
+  // 第 69 批：手动 compact 是闸外根路径（不借任何任务树的格子），
+  // 整段取 owner 一格，与 68 批 plan 同口径——有界排队，排队满抛
+  // AgentGateBusyError 明示失败，不静默、不无限死等。树内
+  // autoCompact 走 compactMessages 直调（已借格），绝不能改走这里，
+  // total=1 时再 acquire 必死锁；本函数也只许根入口调用。
+  return withGateSlot("owner", null, async () => {
+    const dir = sessionsDir ?? join(home ?? process.env.NYRA_HOME ?? "", "sessions");
+    // 第 48 批：此前裸拼 sessionId，靠后续 load/save 校验兜底；先验再拼。
+    const path = sessionsDir ? join(dir, basename(sessionPath(sessionId, home))) : sessionPath(sessionId, home);
+    if (!existsSync(path)) throw new Error(`会话不存在：${sessionId}`);
+    const messages = (loadSession(sessionId, home) ?? []) as ChatMessageLike[];
+    const reRead = opts && "reRead" in opts
+      ? (opts.reRead ?? null)
+      : buildSessionReReadNote(home, opts?.workdir, opts?.memoryPath);
+    const [newMessages, info] = await compactMessages(provider, messages, keepLast, { reRead });
+    saveSession(sessionId, newMessages as Record<string, unknown>[], home);
+    return info;
+  });
 }
 
 export function validateAutoCompactThreshold(value: unknown): number {

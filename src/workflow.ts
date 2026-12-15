@@ -1423,6 +1423,12 @@ export interface WorkflowRunOptions {
   /** G-P1-41：interrupt resume 时带的步骤输入覆盖（只给 edit 决定用），
    *  按步骤 id 索引；续跑前已按步骤类型校验过。 */
   stepInputOverrides?: Map<string, Record<string, unknown>>;
+  /** 第 69 批：运行级取消信号。llm 步与协调者取闸格时传给
+   *  agentGate.acquire，排队等待可被取消摘除；delegate/skill 步
+   *  传给子 Agent 的 cancelSignal（其 runLoop 取格同理）。不传 =
+   *  旧行为（排队等到有格或排队满）。已取格的在途 provider 调用
+   *  不靠它掐断，格子仍由 finally 释放不泄漏。 */
+  signal?: AbortSignal | null;
 }
 
 function truncateOutput(text: string, max = MAX_OUTPUT_CHARS): string {
@@ -1476,6 +1482,8 @@ class WorkflowRunner {
   stepCheckpointStore: StepCheckpointStore;
   /** G-P1-41：interrupt resume 时带的步骤输入覆盖（只给 edit 决定用）。 */
   stepInputOverrides: Map<string, Record<string, unknown>>;
+  /** 第 69 批：运行级取消信号（取闸格排队可中断，见 WorkflowRunOptions.signal）。 */
+  signal: AbortSignal | null;
 
   constructor(def: WorkflowDefinition, inputs: Record<string, unknown>, opts: WorkflowRunOptions, existingRun?: WorkflowRun) {
     this.def = def;
@@ -1491,6 +1499,7 @@ class WorkflowRunner {
     this.config = loadConfig(opts.home);
     this.stepCheckpointStore = opts.stepCheckpointStore ?? resolveStepCheckpointStore(opts.home, { config: this.config });
     this.stepInputOverrides = opts.stepInputOverrides ?? new Map();
+    this.signal = opts.signal ?? null;
     this.scope = { inputs: inputs as ScopeValue, steps: {}, loop: {} };
     if (existingRun) {
       this.run = existingRun;
@@ -1805,7 +1814,9 @@ class WorkflowRunner {
         messages.push({ role: "user", content: prompt });
         // 第 55 批：llm 步的模型调用占一格全局并发闸（background）——
         // 工作流不借任何任务树的格子，按独立后台运行计格。
-        const gateLease = await agentGate.acquire("background");
+        // 第 69 批：传运行级 signal，排队等待可取消（摘除等待者抛
+        // CancelError，落 failed 节点明示）；已取格 finally 释放。
+        const gateLease = await agentGate.acquire("background", this.signal);
         let resp: Awaited<ReturnType<typeof provider.chat>>;
         try {
           resp = await provider.chat(messages);
@@ -1846,6 +1857,10 @@ class WorkflowRunner {
           workdir: this.workdir, mode: this.mode, maxTurns,
           sessionId: `wf-${this.run.id}`, messages: [], interactive: false,
           home: this.home, reviewerModel: undefined,
+          // 第 69 批：运行级取消信号传给子 Agent——它不借工作流的
+          // 格子（工作流本身不占格），runLoop 自取格时排队可取消，
+          // 在途模型调用也可被掐断。
+          ...(this.signal ? { cancelSignal: this.signal } : {}),
         });
         const before = agent.usage.snapshot();
         const d = await agent.delegateDetailed(task, maxTurns);
@@ -2232,7 +2247,8 @@ class WorkflowRunner {
       { role: "user", content: user },
     ];
     // 第 55 批：协调者决策调用同样占一格全局并发闸（background）。
-    const gateLease = await agentGate.acquire("background");
+    // 第 69 批：传运行级 signal，排队等待可取消；已取格 finally 释放。
+    const gateLease = await agentGate.acquire("background", this.signal);
     let resp: Awaited<ReturnType<typeof provider.chat>>;
     try {
       resp = await provider.chat(messages);
@@ -2377,6 +2393,9 @@ export interface WorkflowRunRequest {
   providerFactory?: (() => Promise<ProviderLike>) | undefined;
   /** 步级检查点 store（G-P1-40；测试传内存 store，不传默认按配置解析）。 */
   stepCheckpointStore?: StepCheckpointStore | undefined;
+  /** 第 69 批：运行级取消信号，透传 runner（取闸格排队可中断）。
+   *  调用方（CLI/触发器等）接线传信号前不传 = 旧行为。 */
+  signal?: AbortSignal | null;
 }
 
 /** 模型 provider 懒加载：只有跑到 llm / delegate / skill 节点时才建（buildProvider 在 tasks.ts）。 */
@@ -2457,6 +2476,7 @@ export async function runWorkflowDefinition(home: string, def: WorkflowDefinitio
     maxCostUsd: req.maxCostUsd,
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),
     stepCheckpointStore: req.stepCheckpointStore,
+    signal: req.signal ?? null,
   });
   return runner.runFrom(0);
 }
@@ -2488,6 +2508,7 @@ export async function trialWorkflow(home: string, name: string, inputOverrides: 
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),
     trial: true,
     stepCheckpointStore: req.stepCheckpointStore,
+    signal: req.signal ?? null,
   });
   const run = await runner.runFrom(0);
   if (run.status === "completed") {
@@ -2605,6 +2626,7 @@ export async function resumeWorkflow(home: string, runId: string, req: WorkflowR
     maxCostUsd: req.maxCostUsd,
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),
     stepCheckpointStore: req.stepCheckpointStore,
+    signal: req.signal ?? null,
   }, run);
   const clearPending = (): void => {
     run.pendingNodeId = null;
@@ -2779,6 +2801,7 @@ export async function resumeWorkflowFromInterrupt(home: string, runId: string, r
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),
     stepCheckpointStore: req.stepCheckpointStore,
     stepInputOverrides: overrides,
+    signal: req.signal ?? null,
   }, run);
   const clearPending = (): void => {
     run.pendingNodeId = null;
@@ -2888,6 +2911,7 @@ export async function replayWorkflowFromCheckpoint(
     maxCostUsd: req.maxCostUsd,
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),
     stepCheckpointStore: store,
+    signal: req.signal ?? null,
   }, replayed);
   runner.emit("step_checkpoint_replayed", {
     from_run_id: runId, step_id: plan.fromStepId, steps_replayed: plan.steps.length,

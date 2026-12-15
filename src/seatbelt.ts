@@ -24,7 +24,7 @@ import { posix } from "node:path";
 import { cancelErrorFromSignal } from "./cancel.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
-import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export type SeatbeltMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -349,6 +349,10 @@ export async function runSeatbelt(
       env: buildChildEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
+    // 第 69 批：登记在跑组，cli 收到 SIGINT/SIGTERM 或退出时统一升级杀
+    // （此前只靠 abort/超时收尸，父进程信号退出时沙箱内进程成孤儿）；
+    // exit/close 自动注销。
+    registerTrackedProcessTree(child, "seatbelt");
     // 第 54 批：累积封顶（同 shell 口径），防命令狂输出吃内存。
     const stdoutCap = new CappedText(shellOutputCapChars());
     const stderrCap = new CappedText(shellOutputCapChars());

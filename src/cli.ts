@@ -91,6 +91,7 @@ import { ensureNyraHome, isAngelAlias } from "./migration.ts";
 import { ApprovalRequired, TOOL_SCHEMAS } from "./tools.ts";
 import { Vault, vaultUsage, VaultError } from "./vault.ts";
 import { listHookEntries, runHooks, HOOK_EVENTS } from "./hooks.ts";
+import { installTrackedProcessTreeSignalForwarding, killTrackedProcessTrees } from "./procTree.ts";
 import { runStatusChecks, formatStatusReport } from "./status.ts";
 import { ConversationStore } from "./conversations.ts";
 import { rewindTo, rewindEdit, rewindFork, storeHistoryToAgentMessages } from "./rewind.ts";
@@ -580,7 +581,10 @@ async function handleUi(argv: string[], workdir: string, home: string): Promise<
   const done = new Promise<number>((resolvePromise) => {
       // 任一触发先到，其余监听全摘：不摘的话同进程再起服务会叠监听，
       // 且下一次 Ctrl+C 先被已停服务的 handler 吞掉。
-      const onSignal = (): void => { cleanup(); void stop().then(() => resolvePromise(0)); };
+      // 第 69 批：停服务与杀登记在跑组并发（转发器也在杀，合流不重复
+      // 发 TERM），都收尾完才 resolve 0；宽限未走完进程先退时 'exit'
+      // 同步兜底 SIGKILL。
+      const onSignal = (): void => { cleanup(); void Promise.all([stop(), killTrackedProcessTrees(2000)]).then(() => resolvePromise(0)); };
       const cleanup = (): void => {
         process.removeListener("SIGINT", onSignal);
         process.removeListener("SIGTERM", onSignal);
@@ -6611,6 +6615,10 @@ async function runRepl(args: CliArgs): Promise<number> {
   const onReplSigint = (): void => {
     void (async () => {
         await Promise.race([endSessionHooks(), new Promise((r) => setTimeout(r, 3000))]);
+        // 第 69 批：exit(130) 前把登记在跑组升级杀完（含 SessionEnd 钩子
+        // 本身超时未退的组；信号到达时转发器已在杀信号前的组，这里合流
+        // 并覆盖其后新登记的）。宽限内再按 Ctrl+C 由转发器同步强退。
+        await killTrackedProcessTrees(2000);
         process.exit(130);
       })();
   };
@@ -6881,7 +6889,10 @@ async function runRepl(args: CliArgs): Promise<number> {
           continue;
         }
         try {
-          const info = await agent.compact(4, parsed.focus || undefined);
+          // 第 69 批：手动 /compact 在回合之间跑（上一轮闸格已在
+          // runLoop finally 释放），是闸外根路径，整段取 owner 一格；
+          // 排队满抛 AgentGateBusyError，下面 catch 明示压缩失败。
+          const info = await withGateSlot("owner", null, () => agent.compact(4, parsed.focus || undefined));
           process.stdout.write(t("repl.compacted", { focus: parsed.focus ? t("repl.compactFocus", { focus: parsed.focus }) : "", before: info.before, after: info.after, method: info.method }) + "\n");
         } catch (err: unknown) {
           process.stderr.write(t("repl.compactFailed", { err: err instanceof Error ? err.message : String(err) }) + "\n");
@@ -7142,6 +7153,9 @@ async function runRepl(args: CliArgs): Promise<number> {
     delete approvalHooks.ask;
     rl.close();
     await endSessionHooks();
+    // 第 69 批：正常退出（/exit、EOF）兜底——登记在跑组（长驻 lsp 等）
+    // 升级杀完再返回，不靠 stdin 管道关闭猜服务器自退；空登记零等待。
+    await killTrackedProcessTrees(2000);
     process.removeListener("SIGINT", onReplSigint);
   }
   flusher.flushNow(agent);
@@ -7341,6 +7355,12 @@ function handleReplay(sub: string[], home: string): number {
 
 // ---- 主入口 ----
 export async function main(argv: string[]): Promise<number> {
+  // 第 69 批：cli 信号转发——detached 的 hook/seatbelt/lsp 在跑组登记在
+  // procTree，SIGINT/SIGTERM 时统一升级杀（TERM→宽限→KILL），'exit'
+  // 同步兜底；已有 handler（REPL/gateway/bot）时只杀组不抢退出语义，
+  // 无 handler（一次性任务、REPL 的 SIGTERM）杀完按 130/143 退、信号
+  // 不被吞，宽限内二次信号同步强杀强退。幂等，进程生命周期内常驻。
+  installTrackedProcessTreeSignalForwarding();
   // angel 是旧命令名，已改名 nyra：用旧名进来时只提示一次，不改行为。
   if (isAngelAlias(process.argv[1] ?? "")) {
     process.stderr.write("提示：angel 已改名 nyra，请改用 nyra 命令。\n");
@@ -8259,7 +8279,9 @@ export async function main(argv: string[]): Promise<number> {
       const messages = loadSession(args.compact, home);
       if (messages === null) { process.stderr.write(t("main.sessionMissing", { id: args.compact }) + "\n"); return 1; }
       agent.messages = messages;
-      const info = await agent.compact();
+      // 第 69 批：--compact 独立根路径直调 provider，整段取 owner
+      // 一格；排队满抛 AgentGateBusyError，下面 catch 明示并退 1。
+      const info = await withGateSlot("owner", null, () => agent.compact());
       process.stdout.write(t("main.compacted", { id: args.compact, before: info.before, after: info.after, method: info.method }) + "\n");
       return 0;
     } catch (err: unknown) {

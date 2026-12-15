@@ -236,6 +236,9 @@ export const agentGate = new AgentGate(() => ({
  * 自我排队甚至死锁，绝不能包。排队满时 acquire 抛
  * AgentGateBusyError，由各入口按自己的语义收（规划失败/跳过标记/
  * 回落等），这里不吞。signal 可省略（不传或传 null 都不挂取消）。
+ * 第 69 批：手动 compact（CLI /compact、--compact、compactSessionFile）
+ * 同样整段走本 helper（owner）；workflow 的 llm/协调者 acquire 传
+ * 运行级 signal，排队等待可取消。
  */
 export function withGateSlot<T>(cls: GateClass, fn: () => Promise<T>): Promise<T>;
 export function withGateSlot<T>(

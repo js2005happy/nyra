@@ -15,7 +15,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, delimiter, isAbsolute } from "node:path";
 import { normalizeToolName } from "./permissionRules.ts";
-import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 // 缺口 19：10 个事件。Claude Code 有 20+，Nyra 先补最常用的 6 个：
 // PermissionRequest（审批前）、SubagentStart/Stop（委派前后）、Stop（模型想
@@ -606,9 +606,11 @@ function runOneHook(script: string, payload: string, event: HookEvent, tool: str
       if (!command) throw new Error("找不到 sh（Git Bash 的 sh.exe 不在 PATH 的绝对目录里），.sh 钩子无法启动");
       // 第 68 批：detached 自成进程组，超时整组杀（此前单杀钩子脚本，
       // 脚本起的孙进程成孤儿攥管道）。Ctrl+C 不直达子组：钩子是短命
-      // 同步等待的——runHooks 的调用方 await 到超时定时器触发收尸，
-      // 父进程硬退出时组内进程成孤儿（procTree 文件头边界）。
+      // 同步等待的——runHooks 的调用方 await 到超时定时器触发收尸；
+      // 第 69 批登记在跑组，cli 信号转发/退出兜底统一升级杀（exit/
+      // close 自动注销），父进程 SIGKILL 硬死仍成孤儿（文件头边界）。
       child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...treeSpawnOptions() });
+      registerTrackedProcessTree(child, "hook");
     } catch (err: unknown) {
       resolvePromise({ code: null, stdout: "", stderr: "", timedOut: false, spawnError: err instanceof Error ? err.message : String(err) });
       return;

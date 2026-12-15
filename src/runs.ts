@@ -2,7 +2,7 @@
 // 只记录状态和小型事件，不记录模型或工具内容；state.json 原子写（0600），
 // events.jsonl 追加写（0600）；验证命令在建任务时冻结，之后改 AGENTS.md 也不算。
 import { createHash, randomBytes} from "node:crypto";
-import { spawnSync} from "node:child_process";
+import { spawn} from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -28,6 +28,7 @@ import { scheduleCoalescedFsync} from "./fsyncCoalesce.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 import { buildChildEnv } from "./childEnv.ts";
+import { killProcessTree, killProcessTreeEscalating, treeSpawnOptions } from "./procTree.ts";
 import { isWithinCanonical } from "./pathGuard.ts";
 import { t as tr } from "./i18n.ts";
 
@@ -1113,6 +1114,137 @@ timeout?: boolean;
 // （与 shell 工具同口径），env 走 buildChildEnv 白名单，cwd 收在
 // 工作区。后端分支把命令包进 { ...; } 取退出码：命令以注释结尾时
 // 标记行被注释掉、exitCode 拿不到而判未通过（fail-closed 方向）。
+// 第 69 批：验证命令由 spawnSync 改 async spawn + 进程组杀树。此前
+// spawnSync 超时只杀直接子进程（shell），测试套件起的孙进程（watch
+// 模式、dev server、后台 sleep）成孤儿继续跑、还占着管道；且同步
+// 阻塞整个事件循环、事后无 pid 可杀。本函数保持旧语义逐项对齐：
+//   - 退出码/输出捕获（stdout+stderr 合并取尾 4000）不变；
+//   - 超时标 timeout:true、exit_code:null（shell 已退出但孙进程占着
+//     管道时旧 spawnSync 同样报 ETIMEDOUT，这里定时器跑到 close 为止）；
+//   - 单流输出超 16MB（旧 maxBuffer/ENOBUFS）杀树、标未通过不标超时；
+//   - 启动失败（shell/cwd 不存在）报「验证命令无法启动：…」；
+//   - 被信号杀死 exit_code:null、passed:false；stdin 立即关闭
+//     （旧 spawnSync 无 input 时子进程读 stdin 立得 EOF）。
+// 超时/超限时 killProcessTreeEscalating 传裸 pid 而非 child 对象：
+// child 形态在 shell 退出时取消宽限后的 SIGKILL，忽略 TERM 的孙进程
+// 会活下来；裸 pid 形态宽限到点整组 SIGKILL（见 procTree.ts）。
+// 其余 spawnSync 同步路径（skills 内联 execSync、optimizer、git 类、
+// 探针类等）本批不动、另行登记：多为同步调用链或短命探针，改 async
+// 要连带改整条签名链，价值/改动比不如本处（任意 shell 命令、长超时、
+// 孙进程面最大，且调用方本就 async）。
+const VERIFY_MAX_BUFFER = 16 * 1024 * 1024;
+const VERIFY_KILL_GRACE_MS = 1000;
+
+function runVerifyShell(
+  command: string,
+  cwd: string,
+  timeoutSec: number,
+  combine: (stdout: string, stderr: string) => string,
+): Promise<VerifyResult> {
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(wrapShellCommand(command), {
+        shell: defaultShell(),
+        cwd,
+        env: buildChildEnv(),
+        windowsHide: true,
+        ...treeSpawnOptions(),
+      });
+    } catch (err: unknown) {
+      resolvePromise({
+        exit_code: null,
+        passed: false,
+        output: `验证命令无法启动：${err instanceof Error ? err.message : String(err)}`,
+      });
+      return;
+    }
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let timedOut = false;
+    let overflow = false;
+    let spawnError: Error | null = null;
+    let settled = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const captured = (): string =>
+      combine(Buffer.concat(outChunks).toString("utf-8"), Buffer.concat(errChunks).toString("utf-8"));
+    const resultFor = (status: number | null): VerifyResult => {
+      if (timedOut) return { exit_code: null, passed: false, output: captured(), timeout: true };
+      if (overflow) {
+        return {
+          exit_code: null,
+          passed: false,
+          output: captured() || "验证命令无法启动：输出超过上限（ENOBUFS）",
+        };
+      }
+      if (status === null && spawnError) {
+        return { exit_code: null, passed: false, output: captured() || `验证命令无法启动：${spawnError.message}` };
+      }
+      return { exit_code: status, passed: status === 0, output: captured() };
+    };
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolvePromise(resultFor(status));
+    };
+    const killTree = (): void => {
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, VERIFY_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, VERIFY_KILL_GRACE_MS);
+    };
+    // 杀树后宽限+1 秒仍未 close（孙进程逃逸进程组占着管道、或启动
+    // 失败后 close 不来）：断管道、再整组 SIGKILL 一次，按已定性
+    // 的原因收尾，不无限等下去。
+    const armHardDeadline = (): void => {
+      if (hardTimer || settled) return;
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish(null);
+      }, VERIFY_KILL_GRACE_MS + 1000);
+    };
+    // timeout<=0 与旧 spawnSync 同义：不设超时。
+    const timer: ReturnType<typeof setTimeout> | undefined =
+      timeoutSec > 0
+        ? setTimeout(() => {
+            if (settled || overflow) return;
+            timedOut = true;
+            killTree();
+            armHardDeadline();
+          }, timeoutSec * 1000)
+        : undefined;
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      if (isErr) errBytes += chunk.length;
+      else outBytes += chunk.length;
+      const total = isErr ? errBytes : outBytes;
+      if (total <= VERIFY_MAX_BUFFER) {
+        chunks.push(chunk);
+        return;
+      }
+      const prev = total - chunk.length;
+      if (prev < VERIFY_MAX_BUFFER) chunks.push(chunk.subarray(0, VERIFY_MAX_BUFFER - prev));
+      if (!overflow && !timedOut && !settled) {
+        overflow = true;
+        killTree();
+        armHardDeadline();
+      }
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", (err: Error) => {
+      spawnError = err;
+      armHardDeadline();
+    });
+    child.on("close", (code) => finish(code));
+  });
+}
+
 export async function runVerifyCommand(ctx: ToolContext, command: string, timeout: number): Promise<VerifyResult> {
   const cwd = workspaceShellCwd(ctx, null);
   const denied = checkShellDenied(command, String(cwd));
@@ -1148,20 +1280,7 @@ return { exit_code: null, passed: false, output: raw.slice(-4000), timeout: raw.
 return { exit_code: exitCode, passed: exitCode === 0, output: raw.slice(-4000)};
 }
 try {
-// 第 49 批：maxBuffer 显式给足——默认 1MB 时大输出的测试套件会被
-// ENOBUFS 杀掉且误报成超时；非超时错误也不再一律标 timeout。
-const completed = spawnSync(wrapShellCommand(command), { shell: defaultShell(), cwd: String(cwd), encoding: "utf-8", timeout: timeout * 1000, env: buildChildEnv(), maxBuffer: 16 * 1024 * 1024, windowsHide: true});
-if (completed.error && String((completed.error as Error).message).includes("ETIMEDOUT")) {
-return { exit_code: null, passed: false, output: combine(completed.stdout?? "", completed.stderr?? ""), timeout: true};
-}
-if (completed.status === null && completed.error) {
-return { exit_code: null, passed: false, output: combine(completed.stdout?? "", completed.stderr?? "") || `验证命令无法启动：${(completed.error as Error).message}`};
-}
-return {
-exit_code: completed.status,
-passed: completed.status === 0,
-output: combine(completed.stdout?? "", completed.stderr?? ""),
-};
+return await runVerifyShell(command, String(cwd), timeout, combine);
 } catch (err: unknown) {
 return { exit_code: null, passed: false, output: err instanceof Error? err.message: String(err), timeout: true};
 }

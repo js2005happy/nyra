@@ -6,7 +6,8 @@
 // 握手之后的能力（拉名片、进群、收分享）走 grant：
 // - 一条 grant 只属于一个 peer（每 peer 独立 token，吊销一家不影响别家）；
 // - scope 是能力清单（card:read 拉名片、session:join 进联合会话、
-//   share:receive 收分享、call:video 视频通话），调用时精确匹配；
+//   share:receive 收分享、call:video 视频通话、mcp:read 经对外 MCP
+//   服务调只读工具），调用时精确匹配；
 // - token 只在签发时完整出现一次，账本里只记 SHA-256（不记原文）；
 // - 默认 30 天过期（可配 1–90 天），过期失效；吊销立即失效。
 // 好友码本身不动：新好友仍先走好友码握手，握手通过后再签发 grant。
@@ -26,7 +27,7 @@ export const GRANT_DEFAULT_TTL_DAYS = 30;
 export const GRANT_MAX_TTL_DAYS = 90;
 
 /** grant 能开的能力（精确匹配，不含糊）。 */
-export const GRANT_SCOPES = ["card:read", "session:join", "share:receive", "call:video"] as const;
+export const GRANT_SCOPES = ["card:read", "session:join", "share:receive", "call:video", "mcp:read"] as const;
 export type GrantScope = (typeof GRANT_SCOPES)[number];
 
 export interface FriendGrant {
