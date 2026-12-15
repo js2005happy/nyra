@@ -41,7 +41,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write # 发 Release 时需要；平时只读构建不受影响
+  contents: read # 第 53 批：顶层只读；发 Release 的 job 单独要 write
 
 concurrency:
   group: node-binaries-${{ github.ref }}
@@ -58,11 +58,14 @@ jobs:
     # then referencing the environment variables to conditionally run steps.”），
     #所以步骤的条件判断一律读 env.*。秘密只在这里出现一次，各步骤沿用。
     env:
-      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      # 第 53 批：job 级只放布尔存在性，证书值只进签名步 env——
+      # PR 的 install/test/build 不再全程握着签名秘密。
+      HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false # 第 53 批：token 不留 .git/config 陪跑构建
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -91,7 +94,7 @@ jobs:
       # 绝不悄悄出未签名包。Linux 上用 osslsigncode 做 Authenticode 签名
       # （与 Windows signtool 同一种签名，时间戳用 DigiCert 的 RFC 3161 服务）。
       - name: Sign Windows binary with OV certificate (optional)
-        if: env.WINDOWS_CERTIFICATE != ''
+        if: env.HAS_WINDOWS_CERTIFICATE == 'true'
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
@@ -190,6 +193,8 @@ jobs:
     name: Attach binaries to GitHub Release
     needs: [build, verify-windows, verify-macos]
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

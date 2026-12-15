@@ -56,6 +56,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false # 第 53 批：token 不留 .git/config 陪跑构建
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -87,6 +89,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false # 第 53 批：token 不留 .git/config 陪跑构建
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
