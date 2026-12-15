@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { cancelErrorFromSignal } from "../cancel.ts";
 import { limitFromEnv } from "../resourceLimits.ts";
 import { buildChildEnv } from "../childEnv.ts";
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "../procTree.ts";
 import {
   normalizeMessages,
   type ChatMessage,
@@ -108,8 +109,9 @@ export class DeepSeekConnectorProvider implements ProviderLike {
       const child = spawn(
         "python3",
         ["--", this.helperPath, "chat-tools", "--model", this.model],
-        { stdio: ["pipe", "pipe", "pipe"], env: buildChildEnv(), windowsHide: true },
+        { stdio: ["pipe", "pipe", "pipe"], env: buildChildEnv(), windowsHide: true, ...treeSpawnOptions() },
       );
+      registerTrackedProcessTree(child, "eval-api");
       // 第 56 批：stdout 字节计数封顶（默认 4MiB，NYRA_LIMIT_EVAL_OUTPUT_BYTES
       // 可调），超限杀进程+显式拒绝，不无界累积（仿 live.ts worker 先例）。
       const outCapBytes = limitFromEnv("EVAL_OUTPUT_BYTES", 4 * 1024 * 1024, 64 * 1024, 64 * 1024 * 1024);
@@ -124,7 +126,7 @@ export class DeepSeekConnectorProvider implements ProviderLike {
       };
       const kill = () => {
         try {
-          child.kill("SIGKILL");
+          killProcessTree(child, "SIGKILL");
         } catch {
           /* already gone */
         }

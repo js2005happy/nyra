@@ -13,7 +13,7 @@ import { RunRecorder, RunStore } from '../runs.ts';
 import { CDPBrowser } from '../cdpBrowser.ts';
 import { buildBwrapArgv } from '../sandbox.ts';
 import { PROXY_ENV_VARS, stripProxyCredentials } from '../childEnv.ts';
-import { killProcessTree, treeSpawnOptions } from '../procTree.ts';
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from '../procTree.ts';
 import {
   checkJsonArtifact,
   checkMailbox,
@@ -216,6 +216,7 @@ export function makeLiveEvalAdapter(
             stdio: ['pipe', 'pipe', 'pipe'],
           },
         );
+        registerTrackedProcessTree(child, "eval-worker");
         let output = '',
           overflow = false,
           timedOut = false;
@@ -336,6 +337,7 @@ async function openFixtureBrowser(
     // renderer 孙进程成孤儿）。
     { env: cleanEvalEnv(home), stdio: 'ignore', ...treeSpawnOptions() },
   );
+  registerTrackedProcessTree(child, "eval-browser");
   let browser: CDPBrowser | null = null;
   const close = () => {
     browser?.close();
