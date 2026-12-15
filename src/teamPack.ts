@@ -16,7 +16,6 @@ import {
   scanMarketplaceText,
   uninstallMarketplaceEntry,
   validateBotModel,
-  MarketplaceError,
   type BotMode,
   type BotRoutine,
   type EnvRequirement,

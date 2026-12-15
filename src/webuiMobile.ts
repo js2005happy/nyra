@@ -10,7 +10,7 @@
 // 主屏幕 / 浏览器图标是应用图标（紫色团子方块，几何在 src/appIcon.ts）在本机光栅化的 PNG；
 // 页面里内联的品牌标志是同一枚方块头（src/brandMark.ts）。
 import { icoFromPngs, inlineMarkSvg } from "./brandMark.ts";
-import { appIconPng, appIconSvg, rasterizeAppIcon, type IconShape } from "./appIcon.ts";
+import { appIconPng, appIconSvg, type IconShape } from "./appIcon.ts";
 import { MESSAGES, type Lang } from "./i18n.ts";
 import { MASCOT_COMPOSE_JS, mascotClientData, mascotSvg } from "./mascots.ts";
 import APP_CSS from "./assets/mobile-app.css.txt" with { type: "text" };
@@ -47,9 +47,6 @@ function shapeFor(kind: IconKind): IconShape {
 }
 
 /** 光栅化 Nyra 应用图标（RGBA）。≤28 px 自动放大眼睛。 */
-export function renderMarkRgba(size: number, kind: IconKind): Uint8Array {
-  return rasterizeAppIcon(size, shapeFor(kind));
-}
 
 const iconCache = new Map<string, Buffer>();
 export function mobileIconPng(size: number, kind: IconKind): Buffer {

@@ -11,9 +11,6 @@ import { evaluateTieredCaps, listCaps, listPauses } from "./costCaps.ts";
 import { UsageLedger, localDateString, monthKeyString, nextMonthlyResetDate } from "./usageLedger.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 
-/** 80% 告警线：用到八成就变琥珀条（与判定层 tierWarnings 同一条线）。 */
-export const USAGE_WARN_PCT = 0.8;
-
 export interface UsageWindow {
   period: "day" | "month";
   /** 今日 / 本月。 */

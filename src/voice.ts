@@ -13,9 +13,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { createInterface } from "node:readline";
 import { loadConfig, saveConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
 import type { ProviderLike } from "./providers.ts";
@@ -66,7 +65,6 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfig = {
 };
 
 /** 接受的音频扩展名（小写，不含点）。 */
-export const AUDIO_EXTENSIONS = ["wav", "mp3", "m4a", "ogg", "flac", "webm"];
 
 /** 音频种类（按文件头识别，不看扩展名）。 */
 export type AudioKind = "wav" | "mp3" | "m4a" | "ogg" | "flac" | "webm";
@@ -562,4 +560,3 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
 }
 
 /** 测试用：handleVoice 的同款入口。 */
-export { handleVoice as handleVoiceCommand };

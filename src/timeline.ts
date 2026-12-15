@@ -87,7 +87,6 @@ export interface StageInputs {
   lastFailureTitle: string | null;
 }
 
-const TERMINAL_STATUSES = new Set(["verified", "completed_unverified", "failed", "interrupted", "incomplete", "verify_failed"]);
 
 /** 阶段判定（纯函数）：等审批 > 卡住 > 等人工审阅 > 进行中 > 空闲。
  * 注意状态词用 runs.ts 的真值：完成态只有 verified（已验证）与

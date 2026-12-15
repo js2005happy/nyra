@@ -19,8 +19,14 @@
 // 本模块绝不反向 import workflow.ts / runs.ts（循环导入是红线）。
 import { createHash } from "node:crypto";
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync,
-  rmSync, statSync, writeFileSync,
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";

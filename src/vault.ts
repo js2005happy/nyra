@@ -181,7 +181,6 @@ export class Vault {
   readonly path: string;
   private encKey: Buffer | null = null;
   private macKey: Buffer | null = null;
-  private salt: Buffer | null = null;
   private clock: () => number;
   private lockoutBaseMs: number;
   private cacheFingerprint: string | null = null;
@@ -281,7 +280,6 @@ export class Vault {
       this.save(doc);
       this.encKey = newKeys.encKey;
       this.macKey = newKeys.macKey;
-      this.salt = newSalt;
     } catch (err: unknown) {
       // 升级失败不影响本次解锁：旧密码箱照常用，下次解锁再试一次。
       console.error(`密码箱升级到 ${PBKDF2_ITERATIONS} 次 PBKDF2 失败（下次解锁再试）：${err instanceof Error ? err.message : String(err)}`);
@@ -356,7 +354,6 @@ export class Vault {
     this.save(doc);
     this.encKey = encKey;
     this.macKey = macKey;
-    this.salt = salt;
     this.cacheFingerprint = vaultCacheFingerprint(this.path, doc.salt, PBKDF2_ITERATIONS, doc.verifier, password);
     seedVaultKeyCache(this.cacheFingerprint, this.path, encKey, macKey, salt, this.clock());
   }
@@ -385,7 +382,6 @@ export class Vault {
         this.clearFailedAttempts();
         this.encKey = Buffer.from(cached.encKey);
         this.macKey = Buffer.from(cached.macKey);
-        this.salt = Buffer.from(cached.salt);
         this.cacheFingerprint = fingerprint;
         return true;
       }
@@ -397,14 +393,13 @@ export class Vault {
     const expected = Buffer.from(doc.verifier, "hex");
     const actual = Buffer.from(verifier(macKey), "hex");
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
-      this.encKey = this.macKey = this.salt = null;
+      this.encKey = this.macKey = null;
       this.recordFailedAttempt();
       return false;
     }
     this.clearFailedAttempts();
     this.encKey = encKey;
     this.macKey = macKey;
-    this.salt = salt;
     this.cacheFingerprint = fingerprint;
     // 旧密码箱（200k）后台自动升级到 600k，用户无感（审查报告第 1 项）；
     // 待升级的旧箱不进缓存，升级完下次解锁按 600k 派生再缓存。
@@ -417,7 +412,7 @@ export class Vault {
     // 显式上锁同时失效同进程缓存：下次解锁必须重新派生。
     if (this.cacheFingerprint) vaultKeyCache.delete(this.cacheFingerprint);
     this.cacheFingerprint = null;
-    this.encKey = this.macKey = this.salt = null;
+    this.encKey = this.macKey = null;
   }
 
   add(name: string, secret: string, overwrite = false): void {
@@ -491,7 +486,6 @@ export class Vault {
     this.save(doc);
     this.encKey = newKeys.encKey;
     this.macKey = newKeys.macKey;
-    this.salt = newSalt;
     evictVaultKeyCacheForPath(this.path);
     this.cacheFingerprint = vaultCacheFingerprint(this.path, doc.salt, PBKDF2_ITERATIONS, doc.verifier, newPassword);
     seedVaultKeyCache(this.cacheFingerprint, this.path, newKeys.encKey, newKeys.macKey, newSalt, this.clock());

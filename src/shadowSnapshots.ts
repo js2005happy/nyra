@@ -137,7 +137,6 @@ interface SessionPayload {
 }
 
 const META_DIR = ".nyra-shadow-meta";
-const MAX_GIT_OUTPUT = 2000;
 
 function digest(data: Buffer): string {
   return createHash("sha256").update(data).digest("hex");

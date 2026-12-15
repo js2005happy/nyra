@@ -32,7 +32,6 @@ export class StyleError extends Error {
 export const CHANNEL_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 
 /** 报告里点名的渠道；不在表里的渠道名只要合规也能用（以后加 Telegram 等不用改代码）。 */
-export const KNOWN_CHANNELS = ["gmail", "outlook", "slack", "imessage", "whatsapp"] as const;
 
 export function validateChannel(channel: string): string {
   const c = (channel ?? "").trim().toLowerCase();

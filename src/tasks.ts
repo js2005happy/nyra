@@ -1,15 +1,25 @@
 // src/tasks.ts — 任务队列，与 Python 版 nyra/tasks.py 同语义。
 // 队列只允许 readonly / auto，不允许 full（定时与后台任务不做写入审批旁路）。
 import {
-  chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync,
-  readdirSync, renameSync, rmSync, statSync, writeSync, fsyncSync, unlinkSync,
+  chmodSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+  fsyncSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { loadConfig, resolveProfile, resolveProvider, resolveHome } from "./config.ts";
-import { Provider, buildProviderChain } from "./providers.ts";
+import { Provider } from "./providers.ts";
 import { loadSession } from "./memory.ts";
-import { RunStore, prepareResume, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, RunNotResumable, type RunState } from "./runs.ts";
+import { RunStore, prepareResume, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, type RunState } from "./runs.ts";
 import { ApprovalRequired } from "./tools.ts";
 import { Agent } from "./agent.ts";
 import { resolveReviewerModel } from "./reviewer.ts";

@@ -29,21 +29,6 @@ export const MANIFEST = {
   ],
 };
 
-export const MOBILE_MANIFEST = {
-  name: "Nyra",
-  short_name: "Nyra",
-  description: "Nyra — 本地 AI 助手（手机）",
-  start_url: "/m",
-  scope: "/m",
-  display: "standalone",
-  background_color: "#FFFFFF",
-  theme_color: "#0B0B0C",
-  icons: [
-    { src: "/m/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-    { src: "/m/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
-  ],
-};
-
 const SHARED_CSS = `
 *{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#0B0B0C;background:#FFF}
 a{color:#0B0B0C}button{font:inherit;padding:8px 14px;border:1px solid #0B0B0C;background:#0B0B0C;color:#FFF;border-radius:8px;cursor:pointer}

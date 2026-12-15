@@ -62,7 +62,7 @@ export function handleStats(argv: string[], home: string): number {
   // --json：成本侧第四个机读出口（与 savings / cost / verdict 同一套契约）。
   if (argv.includes("--json")) {
     const now = new Date();
-    const config = loadConfig(home);
+    loadConfig(home);
     const month = monthKeyString(now);
     const ledger = new UsageLedger(home);
     const llm = ledger.monthTotal(month);

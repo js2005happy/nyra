@@ -732,9 +732,6 @@ export function removeTemplate(home: string, id: string, confirm: boolean): void
 }
 
 /** 市场安装时用：把市场下发的模板文件登记进账本（状态 draft，须试跑后才能激活）。 */
-export function registerInstalledTemplate(home: string, text: string, sourceName: string, source: string): TemplateLedgerEntry {
-  return importTemplateText(home, text, sourceName, source);
-}
 
 /** 市场卸载时用：删模板文件与账本条目（已激活的工作流一并移除）。 */
 export function removeTemplateEntry(home: string, name: string): void {

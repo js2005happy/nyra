@@ -68,11 +68,6 @@ export interface SsoProvider {
   created_at: string;
 }
 
-export interface SsoProviderRegistry {
-  version: 1;
-  providers: SsoProvider[];
-}
-
 function shortHash(text: string): string {
   return createHash("sha256").update(text, "utf-8").digest("hex").slice(0, 12);
 }

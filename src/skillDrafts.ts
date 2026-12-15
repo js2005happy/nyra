@@ -44,14 +44,6 @@ export interface SkillSedimentationConfig {
   max_admits_per_day: number;
 }
 
-export const DEFAULT_SKILL_SEDIMENTATION: SkillSedimentationConfig = {
-  enabled: false,
-  min_steps: 3,
-  auto_archive_days: 30,
-  require_verified: false,
-  max_admits_per_day: 5,
-};
-
 /** 质量分低于这个值时，草稿出生即归档（不进待批准，见 draftSkillFromRun）。 */
 export const DRAFT_QUALITY_ARCHIVE_BELOW = 2;
 

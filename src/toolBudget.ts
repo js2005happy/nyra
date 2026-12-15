@@ -7,7 +7,6 @@
 //   1. 算出当前工具集每轮占多少 token、占上下文的比例
 //   2. 支持按名字裁剪（config.disabled_tools / --disable-tool），并显示省了多少
 // 下一步才是延迟加载（工具检索），那一步的前提也是先把账算清楚。
-import type { ChatMessage } from "./providers.ts";
 import { t } from "./i18n.ts";
 
 /** 字符 → token 的粗算口径，与 cost.ts 保持一致（中英混排取 2.5）。 */
@@ -125,12 +124,3 @@ export function formatToolBudget(budget: ToolBudget): string {
 }
 
 /** 供测试/诊断：把消息里的工具相关 token 也纳入视野（当前只统计 schema，不含工具结果）。 */
-export function messagesChars(messages: readonly ChatMessage[]): number {
-  let n = 0;
-  for (const m of messages) {
-    const c = (m as { content?: unknown }).content;
-    if (typeof c === "string") n += [...c].length;
-    else if (c) n += [...schemaJson(c as ToolSchemaLike)].length;
-  }
-  return n;
-}

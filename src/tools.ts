@@ -12,7 +12,7 @@ import { basename, join, resolve, relative, dirname, sep, posix } from "node:pat
 import { appendMemory, searchMemoryEntries, formatMemorySearchResults, previewMemoryDelete, deleteMemoryEntries, listMemoryEntries, memoryOwnerForPath, MemoryDeleteError } from "./memory.ts";
 import { askApproval } from "./approvalUi.ts";
 import { saveSkillFile, loadSkills, readSkillBody, type Skill } from "./skills.ts";
-import { searchNotes, findNoteFile, writeNoteFile, resolveNoteWriteTarget, type NoteFile } from "./notes.ts";
+import { searchNotes, findNoteFile, writeNoteFile, resolveNoteWriteTarget } from "./notes.ts";
 import { evaluate, parseRules, matchPathGlob, type RuleSet } from "./permissionRules.ts";
 import { RuleStore, SessionRules, suggestionFor, rejectionMessage, formatPrefix, type ApprovalDecision, type ApprovalRule } from "./approvalRules.ts";
 import { runSeatbelt, SeatbeltUnavailableError } from "./seatbelt.ts";
@@ -31,7 +31,7 @@ import { CheckpointStore, CheckpointError } from "./checkpoints.ts";
 import type { ShadowSnapshotNotice } from "./shadowSnapshots.ts";
 import { research as multiModelResearch } from "./multiModel.ts";
 import type { ProviderLike } from "./providers.ts";
-import { CDPBrowser, DEFAULT_PORT } from "./cdpBrowser.ts";
+import { CDPBrowser } from "./cdpBrowser.ts";
 // Chrome / Edge 自动启动与发现（browserUse.ts 只引 cdpBrowser 与 node 内置，
 // 是叶模块，静态导入不与 tools.ts 成环）。
 import { ensureBrowser, parseBrowserKind, type BrowserKind } from "./browserUse.ts";
@@ -40,7 +40,6 @@ import { ComputerControl, computerErrorMessage, type AppInfo } from "./computer.
 // computerGuard.ts 是叶模块（只引 node 内置），tools.ts 静态 import 不成环。
 import {
   checkComputerAction,
-  clearComputerStop,
   isComputerStopped,
   readComputerStop,
   readGuardConfig,
@@ -99,7 +98,7 @@ import { assertPublicUrl } from "./net.ts";
 import { isToolErrorResult } from "./repeatGuard.ts";
 import { t as tr } from "./i18n.ts";
 import { loadConfig, resolveHome, DEFAULT_DENY_READ_GLOBS } from "./config.ts";
-import { LspClient, resolveLspServers, formatDiagnostics, formatSymbols, formatLocations, formatHover, type LspDiagnostic, type LspSymbol, type LspLocation } from "./lsp.ts";
+import { LspClient, resolveLspServers, formatDiagnostics, formatSymbols, formatLocations, formatHover, type LspLocation } from "./lsp.ts";
 import { DEFAULT_VISION_CONFIG, loadImageFile, type VisionConfig, type VisionImageInput } from "./vision.ts";
 import type { ContentLabel, TaskOrigin } from "./contentLabels.ts";
 import { exportOfficeDocument, parseOfficeDocument, resolveOfficeConfig, type OfficeDocument, type OfficeExportResult } from "./office.ts";
@@ -4543,11 +4542,6 @@ async function toolPoppy(ctx: ToolContext, tool: string, args: Record<string, un
   }
 }
 
-export function disconnectBrowser(ctx: ToolContext): void {
-  try { ctx.browser?.close(); } catch { /* 关闭失败不破坏调用方 */ }
-  ctx.browser = null;
-}
-
 // ---- 缺口 24：LSP 只读查询（诊断 / 符号） ----
 
 // LSP 客户端按 home 缓存（一个 home 一份客户端池，按扩展名选服务器）。
@@ -4555,10 +4549,6 @@ export function disconnectBrowser(ctx: ToolContext): void {
 const lspClientCache = new Map<string, LspClient[]>();
 
 /** 清空 LSP 客户端缓存（测试用）。 */
-export function resetLspClientCache(): void {
-  for (const clients of lspClientCache.values()) for (const c of clients) c.close();
-  lspClientCache.clear();
-}
 
 /** 取（或懒建）某 home 下负责某扩展名的 LSP 客户端；未配置返回 null。 */
 function lspClientFor(home: string | undefined, absPath: string): LspClient | null {

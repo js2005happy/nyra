@@ -43,7 +43,7 @@ import {
   appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   renameSync, rmSync, writeFileSync,
 } from "node:fs";
-import { join, resolve, relative, sep, basename } from "node:path";
+import { join, resolve, sep, basename } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import {

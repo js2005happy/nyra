@@ -32,7 +32,7 @@
 // 靠类型擦除也走得通，但这里刻意保持单向依赖：judge 只依赖 config、
 // reviewer 的工具集与模型解析、providers）。事件落盘由调用方经
 // ctx.onEvent / RunStore 做。
-import { loadConfig, resolveProvider, resolveHome } from "./config.ts";
+import { resolveProvider, resolveHome } from "./config.ts";
 import { DEFAULT_REVIEWED_TOOLS, resolveReviewerModel, type ReviewerLike } from "./reviewer.ts";
 import { Provider } from "./providers.ts";
 
@@ -115,10 +115,6 @@ export function resolveJudgeModel(config: Record<string, unknown>): { provider: 
 }
 
 /** CLI / 网关透传给 Agent 的 judge 模型名（"provider:model" 一串）。 */
-export function formatJudgeModel(config: Record<string, unknown>): string {
-  const { provider, model } = resolveJudgeModel(config);
-  return `${provider}:${model}`;
-}
 
 /** 被审工具集：显式配了就用显式的，否则默认集。 */
 export function judgedTools(config: Record<string, unknown>): string[] {
@@ -355,6 +351,3 @@ export function judgeStatus(config: Record<string, unknown>, home?: string): {
 }
 
 /** 读 config.json 里的 judge 一节（tools.ts 的 judge 门用；缺文件时默认关闭）。 */
-export function loadJudgeConfig(home?: string): JudgeConfig {
-  return judgeConfig(loadConfig(home));
-}

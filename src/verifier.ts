@@ -132,10 +132,6 @@ export function resolveVerifierModel(config: Record<string, unknown>): { provide
 }
 
 /** CLI / 网关透传给 Agent 的验收模型名（"provider:model" 一串）。 */
-export function formatVerifierModel(config: Record<string, unknown>): string {
-  const { provider, model } = resolveVerifierModel(config);
-  return `${provider}:${model}`;
-}
 
 /** 建验收模型运行实例（无凭证/建不出来返回 null，调用方 fail-closed）。 */
 export function buildVerifierRunner(config: Record<string, unknown>, home?: string): ReviewerLike | null {
@@ -171,9 +167,6 @@ export function verifierStatus(config: Record<string, unknown>, home?: string): 
 }
 
 /** 读 config.json 里的 verifier 一节（缺文件时默认关闭）。 */
-export function loadVerifierConfig(home?: string): VerifierConfig {
-  return verifierConfig(loadConfig(home));
-}
 
 /** 草稿标记（标题/摘要里出现即视为草稿；拉丁词小写比对）。 */
 const DRAFT_MARKERS = ["草稿", "草案", "初稿", "待完善", "wip", "draft"];

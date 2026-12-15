@@ -9,11 +9,16 @@
 //   nyra telemetry otlp on <地址>|off   OTLP POST 开关（on 须给地址；off 只关开关）
 //
 // 只读本地账本与配置；export 默认不联网。POST 失败返回 1 并写明状态码，不静默。
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  TELEMETRY_MAX_EXPORT_SPANS, buildOtlpPayload, loadTelemetryConfig, postOtlp,
-  readRecentSpans, saveTelemetryConfig, telemetryMetricsPath, telemetrySpansPath,
+  TELEMETRY_MAX_EXPORT_SPANS,
+  buildOtlpPayload,
+  loadTelemetryConfig,
+  postOtlp,
+  readRecentSpans,
+  saveTelemetryConfig,
+  telemetrySpansPath,
   TelemetryMetrics,
 } from "./telemetry.ts";
 
@@ -226,13 +231,3 @@ export async function handleTelemetry(argv: string[], home: string): Promise<num
   return 2;
 }
 
-/** metrics 文件有多大（status 摘要用；读不到返回 null）。 */
-export function telemetryMetricsBytes(home: string): number | null {
-  const path = telemetryMetricsPath(home);
-  if (!existsSync(path)) return null;
-  try {
-    return statSync(path).size;
-  } catch {
-    return null;
-  }
-}

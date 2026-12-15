@@ -29,8 +29,8 @@ import {
   appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync,
   readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync, fsyncSync,
 } from "node:fs";
-import { join, dirname, basename } from "node:path";
-import { createHash, randomBytes } from "node:crypto";
+import { join, basename } from "node:path";
+import { randomBytes } from "node:crypto";
 import { compileDenyRules, evaluate, parseRule, type RuleSet } from "./permissionRules.ts";
 import { askApproval } from "./approvalUi.ts";
 import { EvidenceStore } from "./evidence.ts";
@@ -622,9 +622,6 @@ export function appendSoulAudit(home: string, entry: Record<string, unknown>): v
 }
 
 /** Tenet 文本指纹（事件里不用正文时用；show 命令直接看正文）。 */
-export function soulTenetHash(text: string): string {
-  return createHash("sha256").update(text, "utf-8").digest("hex").slice(0, 12);
-}
 
 // ---- CLI：`nyra soul <init|show|status|list|add|remove|enable|disable|edit|export|import>` ----
 

@@ -54,7 +54,7 @@
 // 本模块对 tools.ts / agent.ts / tasks.ts 只做动态 import（函数内 import）：
 // 工具执行与模型调用只在真的跑到模型节点时才加载，避免把重依赖拉进纯 DSL
 // 解析路径；且 tools → creator 的模块求值链不在本模块的静态 import 里。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync, chmodSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync, chmodSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, basename } from "node:path";
 import { resolveHome, loadConfig } from "./config.ts";

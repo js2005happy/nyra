@@ -16,7 +16,7 @@
 //     有效期不超过桥凭证的剩余时间（最多 15 分钟），一房一用；
 //     provider 的 key 只在电脑上，不出电脑。
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { EvidenceStore } from "./evidence.ts";
 import { mintLiveKitToken, resolveLiveKitServerCredentials, resolveLiveKitVoiceConfig, validateLiveKitRoomName, type LiveKitVoiceConfig } from "./livekitVoice.ts";
