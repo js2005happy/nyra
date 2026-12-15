@@ -127,7 +127,6 @@ interface SlackBlockActionsPayload {
 }
 
 /** 审批按钮回调的 value 前缀（与 approvalBridge 的 APPROVAL_CALLBACK_PREFIX 一致）。 */
-export const SLACK_APPROVE_BUTTON_PREFIX = "bot:";
 
 export class SlackAdapter implements ChannelAdapter {
   readonly channel = "slack" as const;

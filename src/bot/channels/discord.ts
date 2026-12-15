@@ -57,7 +57,6 @@ interface DiscordInteractionPayload {
 }
 
 /** 审批按钮回调的 custom_id 前缀（与 approvalBridge 的 APPROVAL_CALLBACK_PREFIX 一致）。 */
-export const DISCORD_APPROVE_BUTTON_PREFIX = "bot:";
 
 /** 可注入的 WebSocket 工厂（测试用 mock；不传用全局 WebSocket）。 */
 export interface DiscordWebSocketLike {
@@ -102,7 +101,6 @@ export class DiscordAdapter implements ChannelAdapter {
   private heartbeatInterval = DISCORD_HEARTBEAT_FALLBACK_MS;
   private seq: number | null = null;
   private sessionId: string | null = null;
-  private connected = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
@@ -175,7 +173,6 @@ export class DiscordAdapter implements ChannelAdapter {
     ws.onclose = (ev) => {
       this.teardownHeartbeat();
       this.ws = null;
-      this.connected = false;
       if (!this.closed && this.autoReconnect) this.scheduleReconnect();
     };
     ws.onerror = () => { /* 出错交给 onclose 处理重连 */ };
@@ -238,7 +235,6 @@ export class DiscordAdapter implements ChannelAdapter {
         this.botUsername = d.user.username;
       }
       if (d.session_id) this.sessionId = d.session_id;
-      this.connected = true;
       return;
     }
     if (type === "MESSAGE_CREATE") {
@@ -397,6 +393,5 @@ export class DiscordAdapter implements ChannelAdapter {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     try { this.ws?.close(1000, "shutdown"); } catch { /* ignore */ }
     this.ws = null;
-    this.connected = false;
   }
 }
