@@ -731,6 +731,10 @@ test("Batch55.test_gateway_connection_limit", async () => {
     const info = await gw.start();
     const base = `http://127.0.0.1:${info.port}`;
     const aborts: AbortController[] = [];
+    // 第 58 批：Response 必须保活——丢弃未读 body 时 Bun GC 会回收并
+    // 关 socket，服务端计数提前释放（macOS CI 偶发 health 得 200 的
+    // 根因；AbortController 保活挡不住 body 回收）。
+    const held: Response[] = [];
     try {
       const sid = gw.newSession();
       const headers = { "X-Nyra-Token": gw.token };
@@ -741,7 +745,12 @@ test("Batch55.test_gateway_connection_limit", async () => {
           headers, signal: abort.signal,
         });
         expect(res.status).toBe(200);
+        held.push(res);
       }
+      // 守卫：强制 GC 后被持有的 SSE 仍占满名额（修复前此序列
+      // 确定性复现 200）。settle 等 finalizer 关 socket 落地。
+      Bun.gc(true);
+      await new Promise((r) => setTimeout(r, 200));
       const limited = await fetch(`${base}/api/health`);
       expect(limited.status).toBe(429);
       expect(limited.headers.get("retry-after")).toBe("60");
