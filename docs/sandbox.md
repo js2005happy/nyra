@@ -95,7 +95,7 @@ bwrap 沙箱默认断网（`--unshare-net`）：沙箱内的命令连不上外�
 
 | 平台 | auto 下的实际隔离 |
 |---|---|
-| Linux + 已装 bwrap | OS 级沙箱：bubblewrap（`--bind` 工作目录可写，`/usr`、`/lib`、`/lib64`、`/bin`、`/etc` 只读挂载，`--proc`、`/dev`、默认断网、`--die-with-parent`）。 |
+| Linux + 已装 bwrap | OS 级沙箱：bubblewrap（`--bind` 工作目录可写，`/usr`、`/lib`、`/lib64`、`/bin`、`/etc` 只读挂载，独立 pid ns、`--tmpfs /proc`（空挂，不暴露宿主进程）、`/dev`、默认断网、`--die-with-parent`）。 |
 | Linux，未装 bwrap | 工具级隔离：工作区 containment + shell 黑名单 + 审批。不是 OS 沙箱，命令在宿主机上跑。 |
 | Windows | auto 下仍是工具级隔离（不是 OS 沙箱）。显式 `--sandbox jobobject` 可用进程级沙箱（Job Object，见下节）。 |
 | macOS | auto 下有 sandbox-exec 就进 Seatbelt（OS 级沙箱，SBPL 最小集 profile）；无 sandbox-exec 时回落工具级。显式 `--sandbox seatbelt` 可强制要求。 |

@@ -932,3 +932,44 @@ Hub 中继仍明文 ws + hello 无凭证、peer 允许 http（传输层
 基本无效，0600 只靠用户目录默认 ACL；脱敏是形态匹配，
 变形编码（base64/拆分）不在覆盖内，防线是 deny-read 与
 env 白名单让密钥不进入可达面。
+
+## 路径穿越与符号链接纪律（第 48 批）
+
+外部可控路径（工具参数、附件/下载名、插件/技能包、ID 拼路径、
+Hub/网关接口、导出名、git 路径）一律先校验再拼、拼完再验
+containment。统一口径在 `src/pathGuard.ts`，新入口不许再抄一份。
+
+- **规范化 containment**：判定在 realpath 后做（不存在的末段按
+  最近存在祖先规范化），词法前缀不算数——父目录软链、junction、
+  大小写折叠（win32/darwin）都按规范化结果判。合法的 workspace
+  外路径走既有授权（--add-dir 等），不误杀；额外根先 realpath
+  再查根/祖先拒绝，根内同样过受保护名单。
+- **名字归一化后再匹配**：受保护/deny 名单匹配前剥 ADS
+  （`.env::$DATA`）、尾点尾空格并小写（`.ENV`、`.env.`、
+  `AGENTS.md.` 都命中）；Windows 保留名（CON/PRN/AUX/NUL/
+  COM1-9/LPT1-9，含 `con.md`）在读写与 ID 拼路径处一律拒绝。
+  deny-read 默认名单 17 条（新增 `.envrc`、`.gnupg/**`、
+  `.kube/config`、`.docker/config.json`、`.pypirc`）。
+- **符号链接不跟随**：写目标、追加账本、复制源/目标、解压/导入
+  条目、市场 staging、审阅 apply 两侧，末段与父链软链一律拒绝
+  或跳过（lstat，悬空链接也算）；遍历（grep、市场文件清单、
+  本地记忆目录）不递归软链目录、软链文件只在规范化仍在区内时
+  才读，断链跳过不崩。原子写 tmp 排他创建（wx+随机名），
+  可预测 tmp 名清零；克隆/存档临时目录 mkdtemp/随机后缀。
+- **ID 先验后拼**：会话/证据/知识库/产物/群/机器人/模板 file/
+  插件锁定键名等拼路径前过字符集白名单（拒 `..`、尾点、保留名、
+  分隔符）；账本/索引里读回的 id、commit、file、files 键同样
+  先验再用，篡改行跳过或拒绝，不拼。
+- **沙箱读面收口**：bwrap 加 `--unshare-pid`（不再挂宿主 /proc，
+  读不到 Nyra 进程 environ）；seatbelt 读改白名单（系统目录+
+  /dev+tmp+workdir+额外可写根），不再全盘可读。
+- **zip 只取所需条目**：聊天导入只解压 conversations.json，
+  条目数/单条解压/偏移全封顶，不逐条 inflate 进内存。
+
+诚实边界：shell 工具本身不受 deny-read 约束（命令可读任意
+文件，靠审批与沙箱，不靠名单）；execDaemon 的 allowedRoots
+只是 cwd 门、不是隔离边界（shell 可 cd 出去）；硬链接别名
+（同 inode 异名）未做检测；校验与使用之间仍有 TOCTOU 窗口
+（写前复验缩小但不消除）；Hub 帧 id 目前不拼路径，若未来
+拼路径必须先过 ID 白名单；`--out` 等用户显式导出路径按
+用户意图写，不做 containment。
