@@ -20,7 +20,7 @@ import { cancelErrorFromSignal } from "./cancel.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 import { SANDBOX_BACKENDS as SANDBOX_BACKENDS_LIST } from "./configSecurity.ts";
-import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——三档模式。
 // read-only：只读，任何写/执行/联网都要审批；
@@ -500,6 +500,7 @@ export async function runSandboxed(
       rejectPromise(err);
       return;
     }
+    registerTrackedProcessTree(child, "bwrap");
     // spawn 已返回：子进程继承了 fd，父进程的这份可以关了。
     if (seccompFd !== null) { try { closeSync(seccompFd); } catch { /* ignore */ } seccompFd = null; }
     // 第 54 批：累积封顶（同 tools shell 口径），省略量拼进 stderr 尾。

@@ -35,6 +35,7 @@ import { EvidenceStore } from "./evidence.ts";
 import { atomicWriteJson } from "./bot/dedupAndQuota.ts";
 import { nyraHome } from "./tasks.ts";
 import { loadConfig, resolveHome } from "./config.ts";
+import { installProcessCancelSignal } from "./cancel.ts";
 import { RunStore } from "./runs.ts";
 import { getDeclaration } from "./connectors/registry.ts";
 import { isKnownChecker, runChecker } from "./checkers.ts";
@@ -1070,6 +1071,19 @@ Usage:
   nyra template run <name>              Run an activated template (sending still needs approval)`;
 
 export async function handleTemplate(argv: string[], home: string): Promise<number> {
+  // 第 70 批：trial/run 真执行才装进程信号→取消信号（与 workflow 同口径）。
+  if (argv[0] !== "trial" && argv[0] !== "run") return handleTemplateInner(argv, home, null);
+  const cancel = installProcessCancelSignal();
+  try {
+    const code = await handleTemplateInner(argv, home, cancel.signal);
+    const fired = cancel.firedSignal();
+    return fired ? (fired === "SIGINT" ? 130 : 143) : code;
+  } finally {
+    cancel.dispose();
+  }
+}
+
+async function handleTemplateInner(argv: string[], home: string, signal: AbortSignal | null): Promise<number> {
   const action = argv[0];
   if (!action) {
     process.stdout.write(`${TEMPLATE_USAGE}\n`);
@@ -1100,6 +1114,7 @@ export async function handleTemplate(argv: string[], home: string): Promise<numb
       mode: "normal",
       interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
       maxCostUsd,
+      signal,
     };
     if (action === "list") {
       if (argv.includes("--builtin")) {

@@ -32,7 +32,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { cancelErrorFromSignal } from "./cancel.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
-import { killProcessTree } from "./procTree.ts";
+import { killProcessTree, registerTrackedProcessTree } from "./procTree.ts";
 
 export type JobObjectMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -293,6 +293,7 @@ export async function runWindowsSandboxed(
         LOCALAPPDATA: process.env.LOCALAPPDATA,
       }),
     });
+    registerTrackedProcessTree(child, "windows-sandbox");
     // 第 54 批：累积封顶（同 tools shell 口径），省略量拼进 stderr 尾。
     const stdoutCap = new CappedText(shellOutputCapChars());
     const stderrCap = new CappedText(shellOutputCapChars());

@@ -14,6 +14,7 @@
 // 花钱或审批的步骤没加 --yes 直接拒绝，不静默跑。
 import { join } from "node:path";
 import { loadConfig, resolveHome, saveConfig } from "./config.ts";
+import { installProcessCancelSignal } from "./cancel.ts";
 import { RunStore } from "./runs.ts";
 import {
   describeStepCheckpointStore,
@@ -108,6 +109,18 @@ function appendUpdatedEvent(home: string, runId: string, stepId: string, invalid
 }
 
 export async function handleCheckpoint(argv: string[], home: string): Promise<number> {
+  if (argv[0] !== "replay" || argv.includes("--dry-run")) return handleCheckpointInner(argv, home, null);
+  const cancel = installProcessCancelSignal();
+  try {
+    const code = await handleCheckpointInner(argv, home, cancel.signal);
+    const fired = cancel.firedSignal();
+    return fired ? (fired === "SIGINT" ? 130 : 143) : code;
+  } finally {
+    cancel.dispose();
+  }
+}
+
+async function handleCheckpointInner(argv: string[], home: string, signal: AbortSignal | null): Promise<number> {
   const action = argv[0];
   const resolvedHome = home || resolveHome();
   if (!action || action === "--help" || action === "-h") {
@@ -225,6 +238,7 @@ export async function handleCheckpoint(argv: string[], home: string): Promise<nu
         workdir: process.cwd(),
         mode: "normal" as const,
         interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+        signal,
       };
       const { run: newRun } = await replayWorkflowFromCheckpoint(resolvedHome, runId, stepId, req, {
         stepCheckpointStore: store,

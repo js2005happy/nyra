@@ -60,6 +60,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, basename } from "node:path";
 import { resolveHome, loadConfig } from "./config.ts";
 import { agentGate } from "./agentGate.ts";
+import { installProcessCancelSignal, throwIfSignalAborted } from "./cancel.ts";
 import { FSYNC_COALESCE_MS } from "./fsyncCoalesce.ts";
 import {
   pinWorkflowScripts,
@@ -1423,11 +1424,10 @@ export interface WorkflowRunOptions {
   /** G-P1-41：interrupt resume 时带的步骤输入覆盖（只给 edit 决定用），
    *  按步骤 id 索引；续跑前已按步骤类型校验过。 */
   stepInputOverrides?: Map<string, Record<string, unknown>>;
-  /** 第 69 批：运行级取消信号。llm 步与协调者取闸格时传给
-   *  agentGate.acquire，排队等待可被取消摘除；delegate/skill 步
-   *  传给子 Agent 的 cancelSignal（其 runLoop 取格同理）。不传 =
-   *  旧行为（排队等到有格或排队满）。已取格的在途 provider 调用
-   *  不靠它掐断，格子仍由 finally 释放不泄漏。 */
+  /** 第 69/70 批：运行级取消信号。llm/协调者取闸格与在途
+   *  provider.chat、delegate/skill 子 Agent、tool 步 ToolContext
+   *  都接同一信号；每步/每轮/每分支开始前先查，已取消不执行新
+   *  副作用。不传 = 旧行为。getProvider 本地构造不可取消（低风险）。 */
   signal?: AbortSignal | null;
 }
 
@@ -1647,6 +1647,7 @@ class WorkflowRunner {
   }
 
   async executeStep(step: WorkflowStep, parallelDepth: number, forEachDepth: number): Promise<WorkflowNodeResult> {
+    throwIfSignalAborted(this.signal);
     if (step.if !== undefined) {
       let cond: boolean;
       try {
@@ -1704,6 +1705,7 @@ class WorkflowRunner {
       let anyFailed = false;
       let failError: string | null = null;
       for (let i = 0; i < itemsRaw.length; i++) {
+        throwIfSignalAborted(this.signal);
         (this.scope.loop as Record<string, unknown>)[step.for_each.as] = itemsRaw[i] as ScopeValue;
         (this.scope.loop as Record<string, unknown>).index = i;
         const inner: WorkflowStep = { ...step };
@@ -1765,6 +1767,7 @@ class WorkflowRunner {
       if (record) this.recordNode(result);
     };
     try {
+      throwIfSignalAborted(this.signal);
       if (step.type === "tool") {
         const args = renderValue(step.args ?? {}, this.scope) as Record<string, unknown>;
         // G-P1-41：edit 决定带的输入覆盖（续跑前已按步骤类型校验过）。
@@ -1787,6 +1790,7 @@ class WorkflowRunner {
           routineId: workflowRoutineId(this.def.name),
           // 第 52 批：步骤输出被引擎程序化消费（for_each 解析 JSON 等），不进模型上下文，出口不围栏。
           rawToolResults: true,
+          ...(this.signal ? { cancelSignal: this.signal } : {}),
           routineStepId: step.id,
           onEvent: (type, fields) => {
             if (type === "script_pure" || type === "script_preauth_used") this.emit(type, fields);
@@ -1819,7 +1823,7 @@ class WorkflowRunner {
         const gateLease = await agentGate.acquire("background", this.signal);
         let resp: Awaited<ReturnType<typeof provider.chat>>;
         try {
-          resp = await provider.chat(messages);
+          resp = await provider.chat(messages, null, undefined, { signal: this.signal ?? undefined });
         } finally {
           gateLease.release();
         }
@@ -1960,6 +1964,7 @@ class WorkflowRunner {
     this.emit("workflow_started", { status: this.run.status, dry_run: this.run.dryRun, trial: this.run.trial });
     try {
       for (let i = startIndex; i < this.def.steps.length; i++) {
+        throwIfSignalAborted(this.signal);
         const step = this.def.steps[i]!;
         try {
           // G-P1-41：配了 interrupt_before 的步骤，跑前先停住等人。
@@ -2251,7 +2256,7 @@ class WorkflowRunner {
     const gateLease = await agentGate.acquire("background", this.signal);
     let resp: Awaited<ReturnType<typeof provider.chat>>;
     try {
-      resp = await provider.chat(messages);
+      resp = await provider.chat(messages, null, undefined, { signal: this.signal ?? undefined });
     } finally {
       gateLease.release();
     }
@@ -2274,6 +2279,7 @@ class WorkflowRunner {
     this.emit("workflow_started", { status: this.run.status, dry_run: this.run.dryRun, trial: this.run.trial });
     try {
       for (;;) {
+        throwIfSignalAborted(this.signal);
         const round = state.round + 1;
         if (state.round >= resolveMaxRounds(this.def)) {
           throw new WorkflowError(`协调者轮数用完（max_rounds=${resolveMaxRounds(this.def)}），目标还没达成`);
@@ -2349,6 +2355,7 @@ class WorkflowRunner {
         const step = decision.action === "run"
           ? eligible.find((s) => s.id === decision.stepId)!
           : (decision.step as WorkflowStep);
+        throwIfSignalAborted(this.signal);
         state.executed.push(step.id);
         state.runCounts[step.id] = (state.runCounts[step.id] ?? 0) + 1;
         this.saveRun();
@@ -2393,8 +2400,8 @@ export interface WorkflowRunRequest {
   providerFactory?: (() => Promise<ProviderLike>) | undefined;
   /** 步级检查点 store（G-P1-40；测试传内存 store，不传默认按配置解析）。 */
   stepCheckpointStore?: StepCheckpointStore | undefined;
-  /** 第 69 批：运行级取消信号，透传 runner（取闸格排队可中断）。
-   *  调用方（CLI/触发器等）接线传信号前不传 = 旧行为。 */
+  /** 第 69/70 批：运行级取消信号，透传 runner；CLI/触发器/
+   *  线程/模板调用方已接线，不传 = 旧行为。 */
   signal?: AbortSignal | null;
 }
 
@@ -3004,6 +3011,23 @@ function printRunSummary(run: WorkflowRun): void {
 }
 
 export async function handleWorkflow(argv: string[], home: string): Promise<number> {
+  // 第 70 批：只给真实执行动作装进程信号→取消信号；list/show/import/
+  // activate 等不装，不吞确认提示的 Ctrl+C。装了之后 procTree 转发器
+  // 只杀登记进程组、不再独占退出，退出码由这里按信号还原 130/143。
+  const executes = argv[0] === "run" || argv[0] === "resume" || argv[0] === "trial"
+    || (argv[0] === "triggers" && argv[1] === "run");
+  if (!executes) return handleWorkflowInner(argv, home, null);
+  const cancel = installProcessCancelSignal();
+  try {
+    const code = await handleWorkflowInner(argv, home, cancel.signal);
+    const fired = cancel.firedSignal();
+    return fired ? (fired === "SIGINT" ? 130 : 143) : code;
+  } finally {
+    cancel.dispose();
+  }
+}
+
+async function handleWorkflowInner(argv: string[], home: string, signal: AbortSignal | null): Promise<number> {
   const action = argv[0];
   if (!action || action === "--help" || action === "-h") {
     process.stdout.write(WORKFLOW_USAGE + "\n");
@@ -3014,6 +3038,7 @@ export async function handleWorkflow(argv: string[], home: string): Promise<numb
     workdir: process.cwd(),
     mode: "normal",
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    signal,
   };
   const maxCostRaw = flagValue(argv, "--max-cost");
   if (maxCostRaw !== undefined) {
@@ -3156,14 +3181,14 @@ export async function handleWorkflow(argv: string[], home: string): Promise<numb
         return 0;
       }
       if (sub === "run") {
-        const report = await runDueWorkflowTriggers(resolvedHome, { workdir: req.workdir, now: new Date() });
+        const report = await runDueWorkflowTriggers(resolvedHome, { workdir: req.workdir, now: new Date(), signal });
         if (report.skipped) {
           process.stdout.write(`触发器执行跳过：${report.skipped}\n`);
           return 0;
         }
         // G-P1-37：顺带跑到点的线程 cron（与工作流触发器共用总开关）。
         const { fireDueThreadCrons } = await import("./threads.ts");
-        const threadReport = await fireDueThreadCrons(resolvedHome, { workdir: req.workdir, now: new Date() });
+        const threadReport = await fireDueThreadCrons(resolvedHome, { workdir: req.workdir, now: new Date(), signal });
         const threadFired = threadReport.fired.filter((f) => f.status !== "skipped");
         for (const m of report.missed ?? []) {
           process.stdout.write(`工作流 ${m.workflow} 漏跑 ${m.count} 次${m.caughtUp ? "（已补跑一次）" : ""}，见事故账 nyra cron incidents。\n`);

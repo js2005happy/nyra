@@ -18,7 +18,7 @@ import { limitFromEnv } from "./resourceLimits.ts";
 // 子进程环境白名单（第四份审计 P0）：childEnv.ts 是叶模块，只引 node 内置。
 import { buildChildEnv } from "./childEnv.ts";
 import { safeUrlForLog, scrubSecretText } from "./secretScrub.ts";
-import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export const RECOVERABLE_KINDS = ["quota", "rate_limit", "server", "timeout", "network"] as const;
 export type ProviderErrorKind =
@@ -762,6 +762,7 @@ export class CliProvider implements ProviderLike {
           windowsHide: true,
           stdio: ["pipe", "pipe", "pipe"],
         });
+        registerTrackedProcessTree(child, "codex");
         // 第 54 批：累积封顶，防 CLI 狂输出吃内存（JSONL 解析只需尾部消息，
         // 头部保留 + 省略说明；超限时 lastMessageFromJsonl 可能拿不到，
         // 输出文件 outputFile 仍是主路径）。

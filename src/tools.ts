@@ -27,7 +27,7 @@ import { RuleStore, SessionRules, suggestionFor, rejectionMessage, formatPrefix,
 import { runSeatbelt, SeatbeltUnavailableError } from "./seatbelt.ts";
 import { runWindowsSandboxed, WindowsSandboxUnavailableError } from "./windowsSandbox.ts";
 import { EvidenceStore } from "./evidence.ts";
-import { killProcessTree } from "./procTree.ts";
+import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import type { GmailTransport } from "./connectors/gmail.ts";
 import type { ShopifyApiClient } from "./connectors/shopify.ts";
 import type { SlackApiClient } from "./connectors/slack.ts";
@@ -2420,7 +2420,8 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
   if (signal?.aborted) throw cancelErrorFromSignal(signal, "stop");
   const started = Date.now();
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(wrapShellCommand(command), { shell: defaultShell(), cwd: resolvedCwd, detached: process.platform !== "win32", env: buildChildEnv() });
+    const child = spawn(wrapShellCommand(command), { shell: defaultShell(), cwd: resolvedCwd, ...treeSpawnOptions(), env: buildChildEnv() });
+    registerTrackedProcessTree(child, "shell");
     const outLines: string[] = [];
     const errLines: string[] = [];
     // 第 54 批：行累积封顶（与非流式同上限）。实时显示本就只发前
@@ -2723,7 +2724,8 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
       rejectPromise(cancelErrorFromSignal(ctx.cancelSignal, "stop"));
       return;
     }
-    const child = spawn(wrapShellCommand(command), { shell: defaultShell(), cwd: resolvedCwd, detached: process.platform !== "win32", env: buildChildEnv() });
+    const child = spawn(wrapShellCommand(command), { shell: defaultShell(), cwd: resolvedCwd, ...treeSpawnOptions(), env: buildChildEnv() });
+    registerTrackedProcessTree(child, "shell");
     // 第 54 批：累积封顶——结果最后截 8000 字救不了累积阶段的内存
     // （yes 跑满 60 秒超时就是 GB 级字符串）。单流上限见 resourceLimits。
     const stdoutCap = new CappedText(shellOutputCapChars());

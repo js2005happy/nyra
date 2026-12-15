@@ -10,6 +10,7 @@ import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 import { limitFromEnv, appendLedgerLine, readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
+import { raceWithSignal } from "./cancel.ts";
 
 export class ScheduleError extends Error {
   constructor(message: string) { super(message); this.name = "ScheduleError"; }
@@ -455,8 +456,18 @@ export function readScheduleReturns(home: string): ScheduleReturnReceipt[] {
 
 export async function runDaemon(
   agentFactory: (task: ScheduleTask) => Promise<string>,
-  opts?: { interval?: number; path?: string | undefined; stopAfter?: number | null; pollers?: Array<() => Promise<void>>; onTaskResult?: TaskResultCallback | undefined },
+  opts?: { interval?: number; path?: string | undefined; stopAfter?: number | null; pollers?: Array<() => Promise<void>>; onTaskResult?: TaskResultCallback | undefined; signal?: AbortSignal | null },
 ): Promise<number> {
+  // 第 70 批：守护级取消信号。abort = 守护进程关停（信号不可恢复，
+  // 绝不每轮复用已 abort 的信号继续跑）；睡眠可中断、每轮/每轮询器
+  // 前先查。在途定时任务 agent.run 本身不接信号（既有边界，关停等
+  // 当前任务落定；工作流触发器经 poller 闭包接同一信号真取消）。
+  const signal = opts?.signal ?? null;
+  const sleep = async (ms: number): Promise<void> => {
+    try {
+      await raceWithSignal(new Promise<void>((r) => setTimeout(r, ms)), signal, "stop");
+    } catch { /* 已取消：立即醒来走关停判定 */ }
+  };
   const interval = opts?.interval ?? 60.0;
   let rounds = 0;
   const stopAfter = opts?.stopAfter ?? null;
@@ -466,8 +477,9 @@ export async function runDaemon(
   let tickInFlight = false;
   try {
     while (stopAfter === null || rounds < stopAfter) {
+      if (signal?.aborted) break;
       if (tickInFlight) {
-        await new Promise((r) => setTimeout(r, interval * 1000));
+        await sleep(interval * 1000);
         continue;
       }
       tickInFlight = true;
@@ -479,7 +491,7 @@ export async function runDaemon(
         process.stderr.write(`加载定时任务失败，本轮跳过且不回写：${err instanceof Error ? err.message : String(err)}\n`);
         rounds += 1;
         if (stopAfter !== null && rounds >= stopAfter) break;
-        await new Promise((r) => setTimeout(r, interval * 1000));
+        await sleep(interval * 1000);
         continue;
       }
       // 第 45 批：先认领落盘再跑，跑完重读合并只并结果字段；无到期
@@ -517,6 +529,7 @@ export async function runDaemon(
       // 间隔跳过（不到 5 分钟直接返回 not-due，不打 API）；轮询失败只记 stderr，
       // 不破坏守护进程。轮询只入队不执行，执行靠 `nyra task worker`。
       for (const poller of pollers) {
+        if (signal?.aborted) break;
         try { await poller(); } catch (err: unknown) {
           process.stderr.write(`事件源轮询失败：${err instanceof Error ? err.message : String(err)}\n`);
         }
@@ -524,7 +537,7 @@ export async function runDaemon(
       tickInFlight = false;
       rounds += 1;
       if (stopAfter !== null && rounds >= stopAfter) break;
-      await new Promise((r) => setTimeout(r, interval * 1000));
+      await sleep(interval * 1000);
     }
   } catch (err: unknown) {
     if (err instanceof Error && err.name === "KeyboardInterrupt") {

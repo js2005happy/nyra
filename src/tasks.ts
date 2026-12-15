@@ -488,7 +488,7 @@ export function buildProvider(config?: Record<string, unknown> | null | undefine
 
 export async function runOne(
   state: RunState,
-  opts: { store: RunStore; provider: Provider; config?: Record<string, unknown> | null | undefined; resume?: boolean; interactive?: boolean; approveFn?: ((tool: string, summary: string, details?: Record<string, unknown>) => Promise<boolean | "always"> | boolean | "always") | null; home?: string | undefined; quietInbox?: boolean; disabledTools?: string[] | undefined },
+  opts: { store: RunStore; provider: Provider; config?: Record<string, unknown> | null | undefined; resume?: boolean; interactive?: boolean; approveFn?: ((tool: string, summary: string, details?: Record<string, unknown>) => Promise<boolean | "always"> | boolean | "always") | null; home?: string | undefined; quietInbox?: boolean; disabledTools?: string[] | undefined; maxCostUsd?: number | null | undefined; pricing?: import("./cost.ts").Pricing | null | undefined },
 ): Promise<[RunState, string]> {
   const [timeout, retries] = resolveVerifySettings(null, null, opts.config ?? null);
   const messages = loadSession(state.session_id, opts.home) ?? [];
@@ -511,6 +511,10 @@ export async function runOne(
     sessionId: state.session_id, messages,
     interactive: defer !== null ? true : (opts.interactive ?? false),
     approveFn: defer ?? undefined, skillsDirs: [], home: opts.home,
+    // 第 70 批：调用方显式传成本硬顶/单价才接（answer_question 用）；
+    // workerOnce 等不传行为不变。队列任务是否该守 max_cost 另行登记。
+    ...(opts.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
+    ...(opts.pricing !== undefined ? { pricing: opts.pricing } : {}),
     // 缺口 10：队列任务同样过独立审查（审查模型从配置解析）。
     reviewerModel: resolveReviewerModel(opts.config ?? {}).model,
   });

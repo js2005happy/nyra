@@ -500,15 +500,16 @@ export interface TriggerRoundResult {
   missed?: MissedTriggerSummary[];
 }
 
-export type WorkflowRunFn = (home: string, name: string) => Promise<{ id: string }>;
+export type WorkflowRunFn = (home: string, name: string, signal?: AbortSignal | null) => Promise<{ id: string }>;
 
-async function defaultRunFn(home: string, name: string, workdir: string): Promise<{ id: string }> {
+async function defaultRunFn(home: string, name: string, workdir: string, signal?: AbortSignal | null): Promise<{ id: string }> {
   const { def } = loadWorkflowDefinitionFile(home, name);
   const run = await runWorkflowByName(home, name, {}, {
     workdir,
     mode: "normal",
     interactive: false,
     ...(def.max_cost_usd ? { maxCostUsd: def.max_cost_usd } : {}),
+    signal: signal ?? null,
   });
   return { id: run.id };
 }
@@ -548,15 +549,15 @@ function listActiveWorkflowTriggers(home: string): ActiveWorkflowTriggers[] {
 async function fireOne(
   home: string, workflow: string, triggerIndex: number,
   triggerType: "schedule" | "event", workdir: string, runFn: WorkflowRunFn | undefined,
-  evidenceExtra: Record<string, unknown>,
+  evidenceExtra: Record<string, unknown>, signal?: AbortSignal | null,
 ): Promise<TriggerFireResult> {
   let runId: string | null = null;
   let status: "ok" | "failed" = "ok";
   let error: string | undefined;
   try {
     const r = runFn
-      ? await runFn(home, workflow)
-      : await defaultRunFn(home, workflow, workdir);
+      ? await runFn(home, workflow, signal ?? null)
+      : await defaultRunFn(home, workflow, workdir, signal ?? null);
     runId = r.id;
   } catch (err: unknown) {
     status = "failed";
@@ -576,7 +577,11 @@ async function fireOne(
   }
   // O6：记一次触发结果——成功清零连败，失败满 10 次自动停用（先记事故 +
   // 运行事件再停，不存在“悄悄关了”的情况）。
-  await recordTriggerResult(home, workflow, triggerIndex, status === "ok", error, runId);
+  // 第 70 批：取消不是触发器失败，也不算成功清零——关机取消若计连败，
+  // 反复关机能把触发器自动停用。证据/事故照记，连败账不动。
+  if (!signal?.aborted) {
+    await recordTriggerResult(home, workflow, triggerIndex, status === "ok", error, runId);
+  }
   return { workflow, triggerIndex, triggerType, runId, status, ...(error ? { error } : {}) };
 }
 
@@ -595,9 +600,10 @@ async function fireOne(
  */
 export async function runDueWorkflowTriggers(
   home: string,
-  opts?: { now?: Date; workdir?: string; runFn?: WorkflowRunFn },
+  opts?: { now?: Date; workdir?: string; runFn?: WorkflowRunFn; signal?: AbortSignal | null },
 ): Promise<TriggerRoundResult> {
   const now = opts?.now ?? new Date();
+  if (opts?.signal?.aborted) return { skipped: "已取消：本轮触发器未执行，lastFired 未推进", fired: [], missed: [] };
   const state = loadWorkflowTriggerState(home);
   if (!state.enabled) return { skipped: "触发器执行未开启（nyra workflow triggers enable --yes 开启）", fired: [] };
   const hold = evaluateQuotaHold(home, state, now);
@@ -616,7 +622,7 @@ export async function runDueWorkflowTriggers(
   for (const wf of listActiveWorkflowTriggers(home)) {
     if (fired.length >= MAX_RUNS_PER_ROUND) break;
     for (let i = 0; i < wf.triggers.length; i++) {
-      if (fired.length >= MAX_RUNS_PER_ROUND) break;
+      if (fired.length >= MAX_RUNS_PER_ROUND || opts?.signal?.aborted) break;
       const t = wf.triggers[i]!;
       if (t.type !== "schedule" || !t.cron) continue;
       // O6：已自动停用的不跑（漏跑也不记）；低于 15 分钟下限的（手改注册表
@@ -646,7 +652,7 @@ export async function runDueWorkflowTriggers(
           const latest = missedMinutes[missedMinutes.length - 1]!;
           const r = await fireOne(home, wf.name, i, "schedule", workdir, opts?.runFn, {
             cron: t.cron, catch_up: true, scheduled_minute: minuteKey(latest),
-          });
+          }, opts?.signal ?? null);
           fired.push(r);
           caughtUpThisRound = true;
           appendCronIncident(home, {
@@ -677,7 +683,7 @@ export async function runDueWorkflowTriggers(
         // 先记已触发（同一分钟不重复跑），再执行；执行失败也只记证据，不重跑这一分钟。
         state.lastFired[key] = minute;
         saveWorkflowTriggerState(home, state);
-        fired.push(await fireOne(home, wf.name, i, "schedule", workdir, opts?.runFn, { cron: t.cron }));
+        fired.push(await fireOne(home, wf.name, i, "schedule", workdir, opts?.runFn, { cron: t.cron }, opts?.signal ?? null));
       }
     }
   }
@@ -693,9 +699,10 @@ export async function runDueWorkflowTriggers(
 export async function fireWorkflowEventTriggers(
   home: string,
   event: IncomingEvent,
-  opts?: { now?: Date; workdir?: string; runFn?: WorkflowRunFn },
+  opts?: { now?: Date; workdir?: string; runFn?: WorkflowRunFn; signal?: AbortSignal | null },
 ): Promise<TriggerRoundResult> {
   const now = opts?.now ?? new Date();
+  if (opts?.signal?.aborted) return { skipped: "已取消：事件触发未执行，firedEvents 未标记", fired: [], missed: [] };
   const state = loadWorkflowTriggerState(home);
   if (!state.enabled) return { skipped: "触发器执行未开启（nyra workflow triggers enable --yes 开启）", fired: [] };
   const hold = evaluateQuotaHold(home, state, now);
@@ -711,7 +718,7 @@ export async function fireWorkflowEventTriggers(
   for (const wf of listActiveWorkflowTriggers(home)) {
     if (fired.length >= MAX_RUNS_PER_ROUND) break;
     for (let i = 0; i < wf.triggers.length; i++) {
-      if (fired.length >= MAX_RUNS_PER_ROUND) break;
+      if (fired.length >= MAX_RUNS_PER_ROUND || opts?.signal?.aborted) break;
       const t = wf.triggers[i]!;
       if (t.type !== "event" || !t.event) continue;
       if (t.event !== event.eventType) continue;
@@ -723,7 +730,7 @@ export async function fireWorkflowEventTriggers(
       stateChanged = true;
       fired.push(await fireOne(home, wf.name, i, "event", workdir, opts?.runFn, {
         event_type: event.eventType, event_id: shortEventId(event.eventId),
-      }));
+      }, opts?.signal ?? null));
     }
   }
   if (stateChanged) saveWorkflowTriggerState(home, state);

@@ -16,13 +16,14 @@
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve, relative, basename, sep } from "node:path";
 import { randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { resolveHome } from "./config.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { RunStore } from "./runs.ts";
 import { loadRegressionStore, type RegressionKind } from "./regression.ts";
 import { appendGovernanceAudit } from "./governance.ts";
 import { recordArmReward } from "./optimizerArms.ts";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export class OptimizerError extends Error {}
 
@@ -79,7 +80,7 @@ export interface ProposalStore {
 
 /** verify 的测试运行器：默认走本机 bun test；测试里可注入假 runner。 */
 export interface VerifyRunner {
-  (files: string[], timeoutMs: number, workdir: string): { ok: boolean; output: string };
+  (files: string[], timeoutMs: number, workdir: string): Promise<{ ok: boolean; output: string }>;
 }
 
 function nowIso(): string {
@@ -434,17 +435,144 @@ function revertChange(workdir: string, proposal: OptimizationProposal): { ok: bo
   return { ok: true, reason: "" };
 }
 
-export function defaultVerifyRunner(files: string[], timeoutMs: number, workdir: string): { ok: boolean; output: string } {
+const VERIFY_MAX_BUFFER = 16 * 1024 * 1024;
+const VERIFY_KILL_GRACE_MS = 1000;
+
+/**
+ * 第 70 批：optimizer 验证由 spawnSync 改 async spawn + 进程组杀树。
+ * 此前超时只杀直接子进程 bun，测试起的孙进程成孤儿，且最长同步阻塞
+ * 事件循环 600 分钟×2。旧语义逐项对齐：空 files 跳过、执行前复验、
+ * stdout/stderr 分开捕获后以单个换行连接取尾 4000 字符、单流 16MB
+ * 超限 ok:false 且无超时前缀、信号死亡/启动失败 ok:false 不透出启动
+ * 文案、stdin 立即 EOF、timeoutMs<=0 不设超时。超时/超限传裸 pid
+ * 升级杀，防 bun 先退取消宽限放走忽略 TERM 的孙进程；杀后硬截止断
+ * 管道，不无限等占管道者。spawn 后登记信号转发；库直调且宿主未装
+ * 转发器时，父进程被信号杀仍可能留组（cli 入口已装，见 governance）。
+ */
+export async function defaultVerifyRunner(
+  files: string[],
+  timeoutMs: number,
+  workdir: string,
+): Promise<{ ok: boolean; output: string }> {
   if (files.length === 0) return { ok: true, output: "（无测试文件，跳过）" };
   // 第 49 批：执行前复验（账本里的 tests 可被改成 --preload=… 之类
   // bun 选项，建提议时的校验挡不住）；-- 再隔一层，文件只当路径。
   validateTestFiles(files);
-  // env 白名单 + 输出上限：验证测试是任意代码执行面，密钥不进测试进程；
-  // maxBuffer 显式给足，免得大输出被默认 1MB 截成假失败。
-  const res = spawnSync("bun", ["test", "--", ...files], { cwd: workdir, timeout: timeoutMs, encoding: "utf-8", env: buildChildEnv(), windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
-  const output = [res.stdout ?? "", res.stderr ?? ""].join("\n").slice(-4000);
-  if (res.error && String(res.error).includes("ETIMEDOUT")) return { ok: false, output: `验证超时（${timeoutMs / 1000} 秒）\n${output}` };
-  return { ok: res.status === 0, output };
+  return await new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      // env 白名单 + 输出上限：验证测试是任意代码执行面，密钥不进
+      // 测试进程；maxBuffer 语义由下面单流字节计数复刻。
+      child = spawn("bun", ["test", "--", ...files], {
+        cwd: workdir,
+        env: buildChildEnv(),
+        windowsHide: true,
+        ...treeSpawnOptions(),
+      });
+    } catch {
+      resolvePromise({ ok: false, output: "\n" });
+      return;
+    }
+    registerTrackedProcessTree(child, "optimizer-verify");
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let timedOut = false;
+    let overflow = false;
+    let spawnFailed = false;
+    let settled = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    let killDeadline = 0;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    const captured = (): string =>
+      [Buffer.concat(outChunks).toString("utf-8"), Buffer.concat(errChunks).toString("utf-8")]
+        .join("\n")
+        .slice(-4000);
+    const groupAlive = (): boolean => {
+      if (process.platform === "win32" || typeof child.pid !== "number") return true;
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "EPERM";
+      }
+    };
+    const finish = (status: number | null, force = false): void => {
+      if (settled) return;
+      // 直接子进程可能在宽限内先退、close 先到，但忽略 TERM 且重定向
+      // stdio 的孙进程仍在组里。此时不能提前返回：等宽限到点补 SIGKILL
+      // 整组后再收尾，否则调用方随即退出会把孙进程留成孤儿。组已空则
+      // 立即收尾，不白等宽限。
+      if (!force && (timedOut || overflow) && killDeadline > Date.now() && groupAlive()) {
+        if (!graceTimer) {
+          graceTimer = setTimeout(() => {
+            if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+            finish(status, true);
+          }, Math.max(0, killDeadline - Date.now()));
+        }
+        return;
+      }
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      if (graceTimer) clearTimeout(graceTimer);
+      const output = captured();
+      if (timedOut) {
+        resolvePromise({ ok: false, output: `验证超时（${timeoutMs / 1000} 秒）\n${output}` });
+      } else {
+        resolvePromise({ ok: !overflow && !spawnFailed && status === 0, output });
+      }
+    };
+    const killTree = (): void => {
+      killDeadline = Date.now() + VERIFY_KILL_GRACE_MS;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, VERIFY_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, VERIFY_KILL_GRACE_MS);
+    };
+    const armHardDeadline = (): void => {
+      if (hardTimer || settled) return;
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish(null);
+      }, VERIFY_KILL_GRACE_MS + 1000);
+    };
+    const timer: ReturnType<typeof setTimeout> | undefined =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            if (settled || overflow) return;
+            timedOut = true;
+            killTree();
+            armHardDeadline();
+          }, timeoutMs)
+        : undefined;
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      if (isErr) errBytes += chunk.length;
+      else outBytes += chunk.length;
+      const total = isErr ? errBytes : outBytes;
+      if (total <= VERIFY_MAX_BUFFER) {
+        chunks.push(chunk);
+        return;
+      }
+      const prev = total - chunk.length;
+      if (prev < VERIFY_MAX_BUFFER) chunks.push(chunk.subarray(0, VERIFY_MAX_BUFFER - prev));
+      if (!overflow && !timedOut && !settled) {
+        overflow = true;
+        killTree();
+        armHardDeadline();
+      }
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", () => {
+      spawnFailed = true;
+      armHardDeadline();
+    });
+    child.on("close", (code) => finish(code));
+  });
 }
 
 export interface VerifyOutcome {
@@ -460,12 +588,32 @@ export interface VerifyOutcome {
  *   - 两者都过 → released（放行）；
  *   - 任一不过 → 自动回滚文件，状态标 failed（回滚失败也标 failed，等人工处理）。
  */
-export function verifyProposal(
+const verifyingProposals = new Set<string>();
+
+export async function verifyProposal(
   home: string,
   id: string,
   workdir: string,
   opts?: { runner?: VerifyRunner; by?: string; runId?: string | null },
-): VerifyOutcome {
+): Promise<VerifyOutcome> {
+  // async 后同进程可交错：同提议重入会双跑测试、双回滚、双回填奖励。
+  // 同步版不可能发生的新面当场关上；不同提议/跨进程竞态仍是既有边界。
+  const key = `${resolveHome(home)}\0${id}`;
+  if (verifyingProposals.has(key)) throw new OptimizerError(`提议 ${id} 正在验证，不能重复验证`);
+  verifyingProposals.add(key);
+  try {
+    return await verifyProposalInner(home, id, workdir, opts);
+  } finally {
+    verifyingProposals.delete(key);
+  }
+}
+
+async function verifyProposalInner(
+  home: string,
+  id: string,
+  workdir: string,
+  opts?: { runner?: VerifyRunner; by?: string; runId?: string | null },
+): Promise<VerifyOutcome> {
   const store = loadProposalStore(home);
   const proposal = store.proposals.find((p) => p.id === id);
   if (!proposal) throw new OptimizerError(`找不到提议 ${id}`);
@@ -474,7 +622,7 @@ export function verifyProposal(
   const timeoutMs = proposal.caps.maxMinutes * 60 * 1000;
   const validation = { ran: proposal.tests.validation.length > 0, ok: true, output: "" };
   if (validation.ran) {
-    const r = runner(proposal.tests.validation, timeoutMs, workdir);
+    const r = await runner(proposal.tests.validation, timeoutMs, workdir);
     validation.ok = r.ok;
     validation.output = r.output;
   }
@@ -482,7 +630,7 @@ export function verifyProposal(
   if (validation.ok) {
     holdout = { ran: proposal.tests.holdout.length > 0, ok: true, output: "" };
     if (holdout.ran) {
-      const r = runner(proposal.tests.holdout, timeoutMs, workdir);
+      const r = await runner(proposal.tests.holdout, timeoutMs, workdir);
       holdout.ok = r.ok;
       holdout.output = r.output;
     }
@@ -583,7 +731,7 @@ function printProposal(p: OptimizationProposal): void {
   for (const h of p.history) console.log(`    ${h.at} ${h.action} ${h.by} ${h.note}`);
 }
 
-export function handleOptimize(args: string[], home: string, workdir: string): number {
+export async function handleOptimize(args: string[], home: string, workdir: string): Promise<number> {
   const [sub, ...rest] = args;
   const json = hasFlag(args, "--json");
   if (!sub) {
@@ -669,7 +817,7 @@ export function handleOptimize(args: string[], home: string, workdir: string): n
   if (sub === "verify") {
     const id = rest[0];
     if (!id) throw new OptimizerError("用法：nyra optimize verify <提议 id>");
-    const outcome = verifyProposal(home, id, workdir);
+    const outcome = await verifyProposal(home, id, workdir);
     const v = outcome.validation;
     const h = outcome.holdout;
     console.log(`validation：${v.ran ? (v.ok ? "通过" : "未通过") : "无测试（跳过）"}`);

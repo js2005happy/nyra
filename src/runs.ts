@@ -28,7 +28,7 @@ import { scheduleCoalescedFsync} from "./fsyncCoalesce.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 import { buildChildEnv } from "./childEnv.ts";
-import { killProcessTree, killProcessTreeEscalating, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import { isWithinCanonical } from "./pathGuard.ts";
 import { t as tr } from "./i18n.ts";
 
@@ -1128,7 +1128,7 @@ timeout?: boolean;
 // 超时/超限时 killProcessTreeEscalating 传裸 pid 而非 child 对象：
 // child 形态在 shell 退出时取消宽限后的 SIGKILL，忽略 TERM 的孙进程
 // 会活下来；裸 pid 形态宽限到点整组 SIGKILL（见 procTree.ts）。
-// 其余 spawnSync 同步路径（skills 内联 execSync、optimizer、git 类、
+// 其余 spawnSync 同步路径（skills 内联 execSync、git 类、
 // 探针类等）本批不动、另行登记：多为同步调用链或短命探针，改 async
 // 要连带改整条签名链，价值/改动比不如本处（任意 shell 命令、长超时、
 // 孙进程面最大，且调用方本就 async）。
@@ -1159,6 +1159,7 @@ function runVerifyShell(
       });
       return;
     }
+    registerTrackedProcessTree(child, "verify");
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
     let outBytes = 0;
@@ -1168,6 +1169,8 @@ function runVerifyShell(
     let spawnError: Error | null = null;
     let settled = false;
     let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    let killDeadline = 0;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
     const captured = (): string =>
       combine(Buffer.concat(outChunks).toString("utf-8"), Buffer.concat(errChunks).toString("utf-8"));
     const resultFor = (status: number | null): VerifyResult => {
@@ -1184,14 +1187,37 @@ function runVerifyShell(
       }
       return { exit_code: status, passed: status === 0, output: captured() };
     };
-    const finish = (status: number | null): void => {
+    const groupAlive = (): boolean => {
+      if (process.platform === "win32" || typeof child.pid !== "number") return true;
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "EPERM";
+      }
+    };
+    const finish = (status: number | null, force = false): void => {
       if (settled) return;
+      // 同 optimizer verify：shell 先退、close 先到时，忽略 TERM 且
+      // 重定向 stdio 的孙进程可能仍在组里；等宽限补 SIGKILL 后再返回，
+      // 防调用方退出后留孤儿。组已空立即收尾。
+      if (!force && (timedOut || overflow) && killDeadline > Date.now() && groupAlive()) {
+        if (!graceTimer) {
+          graceTimer = setTimeout(() => {
+            if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+            finish(status, true);
+          }, Math.max(0, killDeadline - Date.now()));
+        }
+        return;
+      }
       settled = true;
       clearTimeout(timer);
       if (hardTimer) clearTimeout(hardTimer);
+      if (graceTimer) clearTimeout(graceTimer);
       resolvePromise(resultFor(status));
     };
     const killTree = (): void => {
+      killDeadline = Date.now() + VERIFY_KILL_GRACE_MS;
       if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, VERIFY_KILL_GRACE_MS);
       else killProcessTreeEscalating(child, VERIFY_KILL_GRACE_MS);
     };

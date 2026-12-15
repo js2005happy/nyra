@@ -457,7 +457,7 @@ export interface ThreadCronRoundResult {
   missed?: Array<{ threadId: string; cronId: string; workflow: string; count: number; caughtUp: boolean }>;
 }
 
-export type ThreadCronRunFn = (home: string, workflow: string, threadId: string) => Promise<{ id: string }>;
+export type ThreadCronRunFn = (home: string, workflow: string, threadId: string, signal?: AbortSignal | null) => Promise<{ id: string }>;
 
 /**
  * 第 44 批「标记后推进」：同一分钟防重复改进程内登记，last_fired 等
@@ -498,7 +498,7 @@ function persistLastFired(home: string, threadId: string, cronId: string, minute
   }
 }
 
-async function defaultThreadCronRunFn(home: string, workflow: string, _threadId: string): Promise<{ id: string }> {
+async function defaultThreadCronRunFn(home: string, workflow: string, _threadId: string, signal?: AbortSignal | null): Promise<{ id: string }> {
   const { loadWorkflowDefinitionFile, runWorkflowByName } = await import("./workflow.ts");
   const { def } = loadWorkflowDefinitionFile(home, workflow);
   const run = await runWorkflowByName(home, workflow, {}, {
@@ -506,6 +506,7 @@ async function defaultThreadCronRunFn(home: string, workflow: string, _threadId:
     mode: "normal",
     interactive: false,
     ...(def.max_cost_usd ? { maxCostUsd: def.max_cost_usd } : {}),
+    signal: signal ?? null,
   });
   return { id: run.id };
 }
@@ -522,9 +523,10 @@ async function defaultThreadCronRunFn(home: string, workflow: string, _threadId:
  */
 export async function fireDueThreadCrons(
   home: string,
-  opts?: { now?: Date; workdir?: string; runFn?: ThreadCronRunFn },
+  opts?: { now?: Date; workdir?: string; runFn?: ThreadCronRunFn; signal?: AbortSignal | null },
 ): Promise<ThreadCronRoundResult> {
   const now = opts?.now ?? new Date();
+  if (opts?.signal?.aborted) return { skipped: "已取消：线程 cron 未执行，last_fired 未推进", fired: [], missed: [] };
   const { loadWorkflowTriggerState, cronMatches, evaluateQuotaHold, resolveCronPolicy } = await import("./workflowTriggers.ts");
   const { appendCronIncident, missedCronMinutes, minuteKey, parseMinuteKey } = await import("./cronMaturity.ts");
   const state = loadWorkflowTriggerState(home);
@@ -556,7 +558,7 @@ export async function fireDueThreadCrons(
   for (const t of threads) {
     if (fired.length >= MAX_CRONS_PER_ROUND) break;
     for (const c of t.crons) {
-      if (fired.length >= MAX_CRONS_PER_ROUND) break;
+      if (fired.length >= MAX_CRONS_PER_ROUND || opts?.signal?.aborted) break;
       // O6：已自动停用的不跑（漏跑也不记）。
       if (c.disabled) continue;
       const dueNow = cronMatches(c.cron, now);
@@ -628,7 +630,7 @@ export async function fireDueThreadCrons(
  */
 async function fireOneThreadCron(
   home: string, t: { id: string }, c: { id: string; workflow: string; cron: string },
-  opts: { workdir?: string; runFn?: ThreadCronRunFn } | undefined,
+  opts: { workdir?: string; runFn?: ThreadCronRunFn; signal?: AbortSignal | null } | undefined,
   evidenceExtra: Record<string, unknown>,
 ): Promise<ThreadCronFireResult> {
   const { appendCronIncident } = await import("./cronMaturity.ts");
@@ -637,8 +639,8 @@ async function fireOneThreadCron(
   let error: string | undefined;
   try {
     const r = opts?.runFn
-      ? await opts.runFn(home, c.workflow, t.id)
-      : await defaultThreadCronRunFn(home, c.workflow, t.id);
+      ? await opts.runFn(home, c.workflow, t.id, opts.signal ?? null)
+      : await defaultThreadCronRunFn(home, c.workflow, t.id, opts?.signal ?? null);
     runId = r.id;
   } catch (err: unknown) {
     status = "failed";
@@ -665,7 +667,8 @@ async function fireOneThreadCron(
   }
   // O6：记一次触发结果——成功清零连败，失败满 10 次自动停用（先记事故 +
   // 运行事件再停）。状态存在 threads.json 里，重新读一份改。
-  try {
+  // 第 70 批：取消不计连败也不清零（与 workflowTriggers 同口径）。
+  if (!opts?.signal?.aborted) try {
     const data = loadThreads(home);
     const live = data.threads.find((x) => x.id === t.id);
     const liveCron = live?.crons.find((x) => x.id === c.id);
