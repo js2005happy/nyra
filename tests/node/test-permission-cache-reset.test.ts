@@ -44,14 +44,14 @@ test("配置里有路径 deny 规则 → checkApproval 抛「已被权限规则�
   ).rejects.toThrow(ToolError);
 });
 
-test("缓存真的在缓存：改配置但不清缓存 → 仍按旧规则拒绝", async () => {
+test("第 38 批：缓存带 config 签名，改配置不清缓存也立即按新规则", async () => {
   const home = freshHome({ permissions: { deny: ["write_file(**/*.env)"] } });
   const target = envPath(home);
   await expect(checkApproval(CTX(home), "write_file", target, { fileTarget: target } as never)).rejects.toThrow();
 
-  // 改成"没有 deny"，但不刷新缓存
+  // 改成"没有 deny"，不手动刷新：签名变化自动失效，不再按旧规则拒绝
   writeFileSync(join(home, "config.json"), JSON.stringify({ permissions: {} }), "utf-8");
-  await expect(checkApproval(CTX(home), "write_file", target, { fileTarget: target } as never)).rejects.toThrow();
+  await checkApproval(CTX(home), "write_file", target, { fileTarget: target } as never);
 });
 
 test("resetPermissionRulesCache() 之后，新配置里的 deny 立即生效", async () => {
