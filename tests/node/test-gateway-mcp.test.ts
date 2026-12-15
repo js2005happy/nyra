@@ -11,7 +11,7 @@ test("GatewayMcpCostTest.test_estimate_shown_before_call_and_limit_blocks", asyn
   const home = mkdtempSync(join(tmpdir(), "nyra-gmcp-"));
   const server = writeFakeMcpServer();
   const gw = new Gateway({
-    home, workdir: "/tmp", host: "127.0.0.1", port: 0, mode: "full",
+    home, workdir: tmpdir(), host: "127.0.0.1", port: 0, mode: "full",
     config: {
       mcp_enabled: true,
       mcp_servers: { fake: { command: "node", args: [server], cost_per_call_usd: 0.02 } },

@@ -314,7 +314,7 @@ test("McpSandbox.test_manager_start_all_refuses_unavailable_backend", async () =
     const manager = new MCPToolManager(
       { fake: new MCPServerConfig("fake", "node", [server]) },
       10,
-      { sandbox: { backend: "e2b", mode: "workspace-write", allowNet: false }, workdir: "/tmp" },
+      { sandbox: { backend: "e2b", mode: "workspace-write", allowNet: false }, workdir: tmpdir() },
     );
     let caught: unknown = null;
     try { await manager.startAll(); } catch (e) { caught = e; }
@@ -331,7 +331,7 @@ test("McpSandbox.test_manager_start_all_local_runs_fake_server", async () => {
     const manager = new MCPToolManager(
       { fake: new MCPServerConfig("fake", "node", [server]) },
       10,
-      { sandbox: { backend: "local", mode: "workspace-write", allowNet: false }, workdir: "/tmp" },
+      { sandbox: { backend: "local", mode: "workspace-write", allowNet: false }, workdir: tmpdir() },
     );
     try {
       await manager.startAll();
@@ -348,7 +348,7 @@ test("McpSandbox.test_client_start_refuses_jobobject", () => {
   const server = fakeServerPath();
   const client = new MCPClient(
     new MCPServerConfig("fake", "node", [server]), 10,
-    { backend: "jobobject", mode: "workspace-write", allowNet: false, workdir: "/tmp" },
+    { backend: "jobobject", mode: "workspace-write", allowNet: false, workdir: tmpdir() },
   );
   expect(() => client.start()).toThrow(MCPError);
   expect(client.process).toBeNull();
