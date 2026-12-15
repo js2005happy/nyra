@@ -62,5 +62,10 @@ test("EntryShim.test_shim_stays_light", () => {
   expect(entry).toContain("ensureNyraHome()");
   const cliArgs = readFileSync(join(ROOT, "src/cliArgs.ts"), "utf-8");
   const imports = [...cliArgs.matchAll(/^import .* from "(.+)";$/gm)].map((m) => m[1]);
-  expect(imports.sort()).toEqual(["./config.ts", "./i18n.ts", "./subcommands.ts"]);
+  expect(imports.sort()).toEqual(["./i18n.ts", "./subcommands.ts", "./version.ts"]);
+  // 第 60 批：快路径传递依赖守卫——config 不再 import sandbox
+  // （SANDBOX_BACKENDS 挪 configSecurity 叶模块），entry 不 import config。
+  const config = readFileSync(join(ROOT, "src/config.ts"), "utf-8");
+  expect(config).not.toContain('from "./sandbox.ts"');
+  expect(entry).not.toContain('from "./config.ts"');
 });
