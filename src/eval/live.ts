@@ -102,7 +102,7 @@ function findExecutable(name: string): string | null {
     [name],
     { encoding: 'utf8', env: cleanEvalEnv(), timeout: 5000 },
   );
-  return locate.status === 0 ? locate.stdout.trim().split(/\r?\n/)[0] : null;
+  return locate.status === 0 ? locate.stdout.trim().split(/\r?\n/)[0] ?? null : null;
 }
 export function makeLiveEvalAdapter(
   conditions: EvalConditions,
@@ -554,7 +554,7 @@ export async function executeLiveEvalTask(
         allowNet: false,
         extraRoBinds: [dirname(node)],
       });
-      const test = spawnSync(args[0], args.slice(1), {
+      const test = spawnSync(args[0]!, args.slice(1), {
         env: cleanEvalEnv(),
         encoding: 'utf8',
         timeout: 10000,

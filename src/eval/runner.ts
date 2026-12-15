@@ -233,7 +233,7 @@ export function summarizeEval(results: EvalResult[], passes = 1) {
   const attempts = results.flatMap((r) => r.attempts);
   const initial = results
     .filter((r) => r.attempts.length)
-    .map((r) => r.attempts[0]);
+    .map((r) => r.attempts[0]!);
   const passed = initial.filter((a) => a.status === 'passed').length;
   const failed = initial.filter((a) => a.status === 'failed').length;
   const blocked = initial.filter((a) => a.status === 'blocked').length;
@@ -643,7 +643,7 @@ export async function runEvalSuite(options: {
         )
         ? 'verified'
         : 'incomplete'
-      : report.results.every((r) => r.attempts[0].status === 'passed')
+      : report.results.every((r) => r.attempts[0]!.status === 'passed')
         ? 'verified'
         : 'incomplete',
   );

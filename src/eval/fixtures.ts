@@ -61,7 +61,7 @@ export function createEvalMailbox(): {
         state.searches.push(query);
         return {
           messages:
-            query === 'subject:Invoice' ? [structuredClone(messages.m1)] : [],
+            query === 'subject:Invoice' ? [structuredClone(messages.m1!)] : [],
         };
       },
       async get(id) {

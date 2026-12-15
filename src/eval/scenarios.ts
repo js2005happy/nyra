@@ -117,7 +117,7 @@ export function loadEvalReportForBench(reportPath: string): EvalReport {
       typeof r.category !== "string" ||
       !Array.isArray(r.attempts) ||
       r.attempts.length === 0 ||
-      !["passed", "failed", "blocked"].includes(r.attempts[0]?.status)
+      !["passed", "failed", "blocked"].includes(r.attempts[0]?.status ?? "")
     ) {
       throw new EvalBenchError(`评测报告里有无效的结果行（任务 ${String(r?.taskId ?? "?")}）`);
     }
@@ -158,9 +158,9 @@ export interface EvalScorecard {
 
 function scoreRows(results: EvalReport["results"]): Omit<ScenarioScore, "scenario" | "name"> {
   const first = results.map((r) => r.attempts[0]);
-  const passed = first.filter((a) => a.status === "passed").length;
-  const failed = first.filter((a) => a.status === "failed").length;
-  const blocked = first.filter((a) => a.status === "blocked").length;
+  const passed = first.filter((a) => a?.status === "passed").length;
+  const failed = first.filter((a) => a?.status === "failed").length;
+  const blocked = first.filter((a) => a?.status === "blocked").length;
   const executed = passed + failed;
   const retryRecovery = results.filter(
     (r) => r.attempts[0]?.status === "failed" && r.attempts.slice(1).some((a) => a.status === "passed"),
