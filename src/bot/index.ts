@@ -45,7 +45,7 @@
 // transcribeVoiceAttachment 转文字当任务（本地优先，云端须绑定显式开）。
 // 路由决定本身由网关写 bot-audit.jsonl（outcome routed/dropped，带
 // binding_id/rule/reason），本文件的 audit 闭包只给每条记录补 binding_id。
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Agent, type ApproveFn } from "../agent.ts";
 import { loadConfig, resolveHome, resolveProvider, resolveSandbox } from "../config.ts";
@@ -104,6 +104,7 @@ import { processAttachments } from "./attachments.ts";
 import { DedupStore, QuotaStore, type BudgetReservation } from "./dedupAndQuota.ts";
 import { isPidAlive } from "../fileLock.ts";
 import { trimMapFifo } from "../bounded.ts";
+import { appendLedgerLine, pruneCorruptBackups } from "../resourceLimits.ts";
 import { splitMessage } from "./formatter.ts";
 import { scrubSecretText } from "../secretScrub.ts";
 import { BotNotifier } from "./notifier.ts";
@@ -256,7 +257,7 @@ function appendAudit(home: string, rec: AuditRecord): void {
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, BOT_AUDIT_FILE);
-    appendFileSync(path, JSON.stringify(rec) + "\n", { encoding: "utf-8", mode: 0o600 });
+    appendLedgerLine(path, JSON.stringify(rec)); // 第 54 批：达阈值分段轮转，只分段不删行
     scheduleCoalescedFsync(path);
     if (process.platform !== "win32") { try { chmodSync(path, 0o600); } catch { /* ignore */ } }
   } catch (err) { /* 审计写失败不破坏消息处理，但丢账要可见（第 44 批） */ warnAuditWriteFailure("bot-audit.jsonl", err); }
@@ -1587,6 +1588,7 @@ export class BotRunner {
   async startPolling(): Promise<void> {
     if (this.running) return;
     this.running = true;
+    pruneCorruptBackups(this.home); // 第 54 批：corrupt 备份清扫
     this.stopController = new AbortController();
     this.startServices();
     try {
@@ -1597,6 +1599,11 @@ export class BotRunner {
       try {
         const msgs = await this.adapter.pollOnce(this.stopController.signal);
         backoffMs = 1000;
+        // 第 54 批：非 Telegram 渠道 pollOnce 是出队即返，空批不睡
+        // 就是忙等烧 CPU（Discord/Slack/WhatsApp 无消息时每秒空转
+        // 数万次）。空批短睡 250ms；Telegram 长轮询本就等满超时，
+        // 多睡一小段无感。
+        if (msgs.length === 0) await sleep(250);
         for (const m of msgs) {
           // 缺口 34：信任圈预过滤（与网关同款口径）——单渠道 Bot 也要过圈，
           // 否则绕过网关就等于绕过准入。圈外消息直接丢弃，只记审计。
