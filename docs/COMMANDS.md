@@ -3,6 +3,8 @@
 > 由 `tests/node/test-doc-consistency.test.ts` 机械校验：这里与 `src/cli.ts` 的 `subcommands` 集合必须**一一对应**。
 > 加子命令不写进这里 → CI 红；写了不存在的命令 → 也红。
 
+启动口径（第 19 批）：重型子命令的 handler 按需懒加载——`ui`（gateway）、`gw`、`video`、`voice call`、`channels` 只在跑到对应命令时才加载其模块，其余命令（含 `--help`）不付这部分解析成本；本机实测单次 CLI 启动约 260ms→215ms。剩余固定开销是 `src/cli.ts` 本体与 agent/tools 核心模块的解析，未拆。
+
 ## 运行与结论
 
 | 命令 | 作用 |
