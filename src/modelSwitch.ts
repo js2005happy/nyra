@@ -15,13 +15,14 @@
 // 渲染都已覆盖；本模块只在它的 onSwitch 回调里多做审计与通知。
 // 不碰开关本身：fallback_enabled / fallback_providers 的 opt-in 与
 // allowlist 口径不动；队列/定时任务里不切换的红线也不动。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { t, type MsgKey } from "./i18n.ts";
 import { switchTriggerFor, type SwitchRecord, type SwitchTrigger } from "./providers.ts";
 import { recordQuotaHandoff } from "./quotaHandoff.ts";
 import { monthKeyString } from "./usageLedger.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 /** 模型切换审计文件（SIEM 导出第 7 个来源，见 costCaps.ts 的 AUDIT_SOURCES）。 */
 export const MODEL_SWITCH_AUDIT_FILE = "model-switch-audit.jsonl";
@@ -120,10 +121,10 @@ export function recordModelSwitch(
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
-      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     return entry;
   } catch {
     return null;

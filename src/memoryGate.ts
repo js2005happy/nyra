@@ -26,6 +26,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { scrubHandoffText } from "./quotaHandoff.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 /** 结构化记忆条目账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const MEMORY_GATE_ENTRIES_FILE = "memory-entries.jsonl";
@@ -583,10 +584,10 @@ export function recordGateRejection(
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify(row) + "\n", null, "utf-8");
-      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     return true;
   } catch {
     return false;

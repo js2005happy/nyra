@@ -25,6 +25,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, o
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { appendCronIncident, cronMinIntervalMinutes, MAX_CONSECUTIVE_FAILURES, MIN_CRON_INTERVAL_MINUTES } from "./cronMaturity.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class ThreadError extends Error {
   constructor(message: string) { super(message); this.name = "ThreadError"; }
@@ -420,8 +421,8 @@ function appendCronEvidence(home: string, entry: Record<string, unknown>): void 
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", null, "utf-8");
-      fsyncSync(fd);
     } finally { closeSync(fd); }
+    scheduleCoalescedFsync(path);
   } catch { /* 证据落盘失败不破坏触发 */ }
 }
 

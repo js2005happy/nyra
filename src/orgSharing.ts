@@ -55,6 +55,7 @@ import {
 } from "./memoryGate.ts";
 import { listTaskIdsByOrg, markTaskOrg, readTaskOrg } from "./taskOrg.ts";
 import { importTemplateText, parseTemplateText, templateSlug, validateTemplateDefinition, type TemplateLedgerEntry } from "./templates.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export const ORG_SHARING_FILE = "org-sharing.json";
 export const ORG_CATALOG_FILE = "org-catalog.json";
@@ -321,10 +322,10 @@ export function recordIsolationViolation(
       const fd = openSync(path, "a", 0o600);
       try {
         writeSync(fd, JSON.stringify(row) + "\n", null, "utf-8");
-        fsyncSync(fd);
       } finally {
         closeSync(fd);
       }
+      scheduleCoalescedFsync(path);
     }
   } catch { /* 违规账本写失败不改变拒绝结论 */ }
   try {

@@ -30,6 +30,7 @@ import {
   appendCronIncident, cronMatches, cronMinIntervalMinutes, findActiveCostPause, missedCronMinutes, minuteKey, parseMinuteKey,
   MAX_CONSECUTIVE_FAILURES, MAX_ENABLED_ROUTINES, MIN_CRON_INTERVAL_MINUTES,
 } from "./cronMaturity.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 /** cron 匹配仍从这里导出（threads.ts 与旧测试的 import 不用改）。 */
 export { cronMatches } from "./cronMaturity.ts";
@@ -464,8 +465,8 @@ function appendTriggerEvidence(home: string, entry: Record<string, unknown>): vo
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", null, "utf-8");
-      fsyncSync(fd);
     } finally { closeSync(fd); }
+    scheduleCoalescedFsync(path);
   } catch { /* 证据落盘失败不破坏触发 */ }
 }
 

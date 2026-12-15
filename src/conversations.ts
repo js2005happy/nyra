@@ -45,6 +45,27 @@ export class ConversationStore {
   dbPath: string;
   private conn: DatabaseSync;
   private fts5 = false;
+  private txnDepth = 0;
+
+  /** 显式事务（可嵌套计数）：默认 journal 下每条 autocommit 写都要
+   * fsync 一次（慢盘约 85ms），建库 DDL / record 的两条写各包成一个
+   * 事务后只刷一次盘，语义与耐久口径不变（第 18 批实测：ctor 584ms、
+   * 每条 record 约 170ms，导出测试 2.35s 大半耗在这里）。 */
+  private withTxn<T>(fn: () => T): T {
+    if (this.txnDepth > 0) return fn();
+    this.conn.exec("BEGIN");
+    this.txnDepth++;
+    try {
+      const out = fn();
+      this.conn.exec("COMMIT");
+      return out;
+    } catch (err) {
+      try { this.conn.exec("ROLLBACK"); } catch { /* ignore */ }
+      throw err;
+    } finally {
+      this.txnDepth--;
+    }
+  }
 
   constructor(home?: string | null, opts?: { useFts5?: boolean | null }) {
     this.home = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
@@ -60,6 +81,28 @@ export class ConversationStore {
   }
 
   private migrate(useFts5: boolean | null): void {
+    // 快路径：schema 已齐（表/索引/FTS/触发器都在、版本对）时一次写都不做——
+    // 以前每次打开都跑一串 DDL + INSERT OR REPLACE meta，每条 autocommit
+    // 各 fsync 一次，搜索/导出每次开库先付约 0.5s（第 18 批）。
+    const names = new Set(
+      (this.conn.prepare("SELECT name FROM sqlite_master").all() as { name: string }[]).map((r) => r.name),
+    );
+    const wantFts = useFts5 !== false && (useFts5 === true || fts5Supported());
+    const ftsReady = ["messages_fts", "messages_ai", "messages_ad", "messages_au"].every((n) => names.has(n));
+    let version = 0;
+    if (names.has("meta")) {
+      const row = this.conn.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
+      version = row ? parseInt(row.value, 10) : 0;
+    }
+    const schemaReady = ["meta", "messages", "session_meta", "idx_messages_session"].every((n) => names.has(n));
+    if (schemaReady && version === SCHEMA_VERSION && (!wantFts || ftsReady)) {
+      this.fts5 = wantFts && ftsReady;
+      return;
+    }
+    this.withTxn(() => this.migrateWrite(useFts5));
+  }
+
+  private migrateWrite(useFts5: boolean | null): void {
     this.conn.exec("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)");
     this.conn.exec(
       "CREATE TABLE IF NOT EXISTS messages(" +
@@ -136,9 +179,12 @@ export class ConversationStore {
     const stmt = this.conn.prepare(
       "INSERT INTO messages(session_id, role, text, tool_name, created_at) VALUES(?, ?, ?, ?, ?)",
     );
-    const info = stmt.run(sessionId, role, cleaned, toolName, stamp);
-    this.touchSessionMeta(sessionId, role, cleaned, stamp, opts?.workingDir ?? null);
-    return Number(info.lastInsertRowid);
+    // 消息与会话元数据一个事务：以前两条 autocommit 各 fsync 一次。
+    return this.withTxn(() => {
+      const info = stmt.run(sessionId, role, cleaned, toolName, stamp);
+      this.touchSessionMeta(sessionId, role, cleaned, stamp, opts?.workingDir ?? null);
+      return Number(info.lastInsertRowid);
+    });
   }
 
   /** 记一笔会话元数据：工作目录只认调用方给的（不给不覆盖旧值），标题取
@@ -182,14 +228,9 @@ export class ConversationStore {
   /** 批量写库：显式包一个事务（第 0 阶段实测：不包事务 100 行 7130ms，包事务 49ms）。 */
   batchRecord(rows: { sessionId: string; role: string; text: string; toolName?: string | null; createdAt?: number | null; workingDir?: string | null }[]): (number | null)[] {
     const out: (number | null)[] = [];
-    this.conn.exec("BEGIN");
-    try {
+    this.withTxn(() => {
       for (const r of rows) out.push(this.record(r.sessionId, r.role, r.text, r.toolName ?? null, r.createdAt ?? null, { workingDir: r.workingDir ?? null }));
-      this.conn.exec("COMMIT");
-    } catch (err) {
-      try { this.conn.exec("ROLLBACK"); } catch { /* ignore */ }
-      throw err;
-    }
+    });
     return out;
   }
 

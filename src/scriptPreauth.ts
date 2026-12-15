@@ -23,6 +23,7 @@ import {
   parseShellScript,
   type ScriptLanguage,
 } from "./scriptPurity.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class ScriptPreauthError extends Error {
   constructor(message: string) {
@@ -201,10 +202,10 @@ export function appendScriptPreauthAudit(
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify(full) + "\n", null, "utf-8");
-      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     return full;
   } catch {
     return null;

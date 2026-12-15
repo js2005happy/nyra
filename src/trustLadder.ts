@@ -41,6 +41,7 @@ import { resolveHome, loadConfig } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { businessActionForTool, type BusinessAction } from "./businessRedlines.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class TrustLadderError extends Error {}
 
@@ -204,10 +205,10 @@ export function appendTrustLadderAudit(home: string, entry: Record<string, unkno
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
-      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     return true;
   } catch {
     return false;

@@ -50,6 +50,7 @@ import { realpathSync } from "node:fs";
 import { loadConfig, resolveHome, saveConfig } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { addTask, appendInbox } from "./tasks.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class WatchError extends Error {
   constructor(message: string) {
@@ -204,8 +205,8 @@ export function appendWatchAudit(home: string, event: string, fields: Record<str
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
-      fsyncSync(fd);
     } finally { closeSync(fd); }
+    scheduleCoalescedFsync(path);
   } catch { /* 审计写不上不破坏监测 */ }
 }
 

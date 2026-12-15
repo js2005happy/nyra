@@ -33,6 +33,7 @@ import { appendInbox } from "./tasks.ts";
 import { evaluateTieredCaps, handleCaps, handleAudit } from "./costCaps.ts";
 // G-P2-2：准入账本（admission.ts 是叶模块，只引 node 内置，无循环）。
 import { recordAdmission } from "./admission.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class GovernanceError extends Error {}
 
@@ -222,10 +223,10 @@ export function appendGovernanceAudit(home: string, entry: Record<string, unknow
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
-      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     return true;
   } catch {
     return false;
