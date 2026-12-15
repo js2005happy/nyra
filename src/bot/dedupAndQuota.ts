@@ -12,7 +12,7 @@
 //     算不出时不挡人——与单次硬顶同一诚实边界）。
 // 确定性指令（/help、/status、/new、/stop、/model）不走模型、不扣 token，
 // 也不计入这三档配额——拦它们只会让用户连“停下”都喊不出来。
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";

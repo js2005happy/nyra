@@ -88,9 +88,7 @@ import {
   describeTelegramToken,
   resolveTelegramToken,
   resolveTelegramTokenAsync,
-  telegramTokenSourceFromConfig,
   TELEGRAM_TOKEN_ENV,
-  TELEGRAM_TOKEN_KEY,
 } from "./telegramToken.ts";
 /** 对外保持原来的导入口径：channels/cli.ts 与 gateway 从这里拿 Telegram 解析。 */
 export {

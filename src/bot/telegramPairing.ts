@@ -18,7 +18,7 @@
 //
 // 账本只记 chat id、角色与时间，不记用户原文与 token。
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
 import { atomicWriteJson } from "./dedupAndQuota.ts";

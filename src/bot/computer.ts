@@ -789,7 +789,7 @@ export function listComputerCredentials(
  * 找不到时返回 null（不抛错，调用方按“没存”处理）。
  */
 export function getComputerCredential(home: string, computerId: string, account: string): string | null {
-  const computer = getComputer(home, computerId);
+  getComputer(home, computerId);
   validateComputerAccount(account);
   const entry = computerCredentialEntry(computerId, account);
   const vault = openVault(home);

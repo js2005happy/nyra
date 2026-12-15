@@ -7,18 +7,12 @@
 //   - 默认按 4000 切（留 96 字符余量给平台侧的收尾处理）。
 // Phase 1 用纯文本发送（不设 parse_mode），所以不做 MarkdownV2 转义；
 // escapeMarkdownV2 留给以后要发富格式时用。
-export const TELEGRAM_MAX_MESSAGE_LENGTH = 4096;
 /** 默认分片上限（比平台上限留一点余量）。 */
 export const DEFAULT_SPLIT_LIMIT = 4000;
 
 const FENCE = "```";
 
 /** 判断 text 里从头数到 pos 处是否在 ``` 围栏内（奇数个围栏标记 = 在里面）。 */
-export function insideFence(text: string, pos: number): boolean {
-  const head = text.slice(0, pos);
-  const marks = head.split(FENCE).length - 1;
-  return marks % 2 === 1;
-}
 
 function findBreak(text: string, from: number, to: number): number {
   // 空行优先（段落边界），再单换行，再空格；都没有就硬切。
@@ -77,8 +71,3 @@ export function escapeMarkdownV2(text: string): string {
 }
 
 /** 审计/日志里用的文本摘要（不把用户原文写进日志，只留长度与首行）。 */
-export function textSummary(text: string, maxLen = 80): string {
-  const first = (text.split("\n")[0] ?? "").trim();
-  const shown = first.length > maxLen ? first.slice(0, maxLen) + "…" : first;
-  return `${text.length} 字：${shown}`;
-}

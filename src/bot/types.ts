@@ -116,12 +116,6 @@ export interface ChannelAdapter {
   downloadFile?(fileId: string): Promise<{ bytes: Buffer; fileName?: string; mimeType?: string }>;
 }
 
-/** Bot 动作（Phase 2 的 approvalBridge 与 router 共用这一个动作表）。 */
-export type BotAction =
-  | { kind: "reply"; text: string }
-  | { kind: "edit"; messageId: string; text: string }
-  | { kind: "ignore"; reason: string }
-  | { kind: "notice"; text: string };
 
 /** Bot 安全与配额策略（config.json 的 `bot` 一节，见 botPolicyFromConfig）。 */
 export interface BotPolicy {
@@ -331,23 +325,6 @@ export function botPolicyFromConfig(config: Record<string, unknown>): BotPolicy 
 }
 
 /** Bot 总开关：`bot.enabled` 或任一渠道开着才算开（默认全关）。 */
-export function botEnabled(config: Record<string, unknown>): boolean {
-  const raw = (config as Record<string, unknown>).bot;
-  const b = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const tg = b.telegram && typeof b.telegram === "object" && !Array.isArray(b.telegram)
-    ? (b.telegram as Record<string, unknown>)
-    : {};
-  const dc = b.discord && typeof b.discord === "object" && !Array.isArray(b.discord)
-    ? (b.discord as Record<string, unknown>)
-    : {};
-  const sl = b.slack && typeof b.slack === "object" && !Array.isArray(b.slack)
-    ? (b.slack as Record<string, unknown>)
-    : {};
-  const wa = b.whatsapp && typeof b.whatsapp === "object" && !Array.isArray(b.whatsapp)
-    ? (b.whatsapp as Record<string, unknown>)
-    : {};
-  return b.enabled === true || tg.enabled === true || dc.enabled === true || sl.enabled === true || wa.enabled === true;
-}
 
 /** 会话 key：群聊按 channel:chatId:threadId，私聊按 channel:senderId。 */
 export function sessionKeyFor(msg: Pick<InboundMessage, "channel" | "chatId" | "threadId" | "senderId" | "chatType">): string {
