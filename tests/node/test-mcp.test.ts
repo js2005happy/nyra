@@ -253,13 +253,16 @@ test("McpSandbox.test_seatbelt_argv", () => {
     { backend: "seatbelt", mode: "workspace-write", allowNet: false },
     workdir,
   );
-  expect(cmd).toBe("sandbox-exec");
+  // 第 57 批：spawn 用 seatbeltBinary() 绝对路径，不靠 PATH 裸名。
+  expect(cmd).toBe("/usr/bin/sandbox-exec");
   expect(args[0]).toBe("-p");
   // profile 里的路径是 SBPL 转义过的：Windows 上反斜杠会翻倍，断言要按
   // 转义后的形式比，否则 raw workdir 在 profile 里永远找不到（Node CI #113）。
   const expectedInProfile = process.platform === "win32" ? workdir.replace(/\\/g, "\\\\") : workdir;
   expect(args[1]).toContain(expectedInProfile);
-  expect(args.slice(2)).toEqual(["node", "/tmp/fake.mjs"]);
+  // 第 57 批：服务器命令经 findOnPath 解析成绝对路径（找不到才留裸名）。
+  expect(args[2] === "node" || args[2]!.endsWith("/node") || args[2]!.endsWith("\\node.exe")).toBe(true);
+  expect(args[3]).toBe("/tmp/fake.mjs");
 });
 
 test("McpSandbox.test_jobobject_e2b_unknown_refused", () => {

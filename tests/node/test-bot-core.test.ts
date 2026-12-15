@@ -148,18 +148,35 @@ test("去重：同一 key 只认一次，重启后仍有效", () => {
   }
 });
 
-test("去重：过期记录不算重复，超上限丢最旧", () => {
+// 第 57 批：上限与过期拆开测。此前共用 ttlMs=10，上限断言隐含假设
+// 3 次落盘+读盘在 10ms 内完成，Windows 慢文件系统上条目先被 TTL
+// 清掉、size() 只剩 1（50/55 批 CI 红）。断言「还没过期」时 TTL
+// 必须远大于被测路径最坏 IO 耗时；断言「已过期」靠流逝时间保证。
+test("去重：超上限丢最旧", () => {
   const home = tempHome("nyra-bot-dedup2-");
   try {
-    const a = new DedupStore(home, { ttlMs: 10, maxEntries: 2 });
+    const a = new DedupStore(home, { ttlMs: 60_000, maxEntries: 2 });
     expect(a.checkAndMark("telegram:1")).toBe(false);
     expect(a.checkAndMark("telegram:2")).toBe(false);
     expect(a.checkAndMark("telegram:3")).toBe(false);
     expect(a.size()).toBe(2);
     expect(a.has("telegram:1")).toBe(false);
-    // 等 TTL 过期
+    expect(a.has("telegram:2")).toBe(true);
+    expect(a.has("telegram:3")).toBe(true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("去重：过期记录不算重复", async () => {
+  const home = tempHome("nyra-bot-dedup3-");
+  try {
+    const a = new DedupStore(home, { ttlMs: 30 });
+    expect(a.checkAndMark("telegram:2")).toBe(false);
+    expect(a.checkAndMark("telegram:2")).toBe(true);
+    // 等流逝时间越过 TTL（overshoot 只帮过期断言，方向安全）。
     const start = Date.now();
-    while (Date.now() - start < 15) { /* 忙等 15ms */ }
+    while (Date.now() - start < 60) await new Promise((r) => setTimeout(r, 10));
     expect(a.checkAndMark("telegram:2")).toBe(false);
   } finally {
     rmSync(home, { recursive: true, force: true });
