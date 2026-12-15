@@ -1921,3 +1921,76 @@ findFactContradictions 与抽取 known-norms 构建不在去重哈希
 CI 实证（若仍信号死，诊断输出将给出 stderr 死因再修）；
 gateway-desktop/mobile-pwa 两败与 seatbelt 同根与否同样待
 CI；mach 服务清单是最小启动面推演，可能仍缺项。
+
+## 登记清扫与决策清单（第 66 批）
+
+通读全部诚实边界登记后分类：已关闭的旧登记（全局闸 55 批、
+Hub 积压/system 总量 58 批、inbox/审批过期 59 批、tidy/tasks
+保留 60 批、同号取末条 63 批、eval 累积 56 批等）不再列；
+仍开放的分三类——可自主修（大件：MCP 预置钉版、插件签名、
+主进程 fetch 钉 IP、RSS 拆图、跨进程租约）、须机主拍板（见下
+决策清单）、须真机/CI 实证（mac seatbelt、Windows 心跳沉降、
+连接闸 429、预算 CI 败因）。本批挑小而高价值的五件做掉：
+
+- **dream/memoryProposalCli 传 origin**（52 批漏口关闭）：新增
+  taskOrigin 三路判定落盘会话来源（a2a- 前缀、用户回合 peer
+  标注、tasks/runs 来源账本；任一命中 peer 整会话 peer，账本
+  损坏对得上的 run 按 peer 不洗白），dream 与 memory extract
+  逐会话解析后传入；runModelExtraction 与 addProposalDrafts
+  加 origin 门（peer 不调模型、草稿不入队），模型路径逐回合
+  过滤 peer 标注与摘要前缀（此前只看 role，摘要可洗进候选）。
+- **checkAutoAllowed fail-closed**：判定本身出问题此前不拦
+  接单，与 42 批口径不一致——整段判定移入 try，出错返回
+  不允许+原因；账本路径被占成目录/软链时底层静默当空账
+  花费归零的真漏口加形态预检；配了每日上限且用量账本有
+  坏行（当日花费只是下界）不放行，没配上限时坏行只影响
+  展示不拦。
+- **运行事件镜像失败 auditWarn**（44 批最后留档关闭）：区分
+  「不在这个目录」静默换下一个与「在此目录但镜像写失败」
+  警告，不去另一目录补写防重复。
+- **审批 id 8→12 hex**（51 批登记关闭）：APPROVAL_ID_BYTES
+  4→6，三渠道回调正则改 8|12 交替兼容已发出旧卡，与
+  grant/memg/fact 的 12 hex 口径统一。
+- **Hub 明文 ws 警告**：hubPlaintextWarning 纯函数（ws 非
+  回环才警告，含 ::1/127 段判定），connect 建 session 前
+  与 relay 绑非回环时 stderr 明示 token 与任务内容明文、
+  跨公网改 wss；docs/hub.md 过时口径（没有 TLS 与鉴权）
+  修正为 token 现状。
+- **getMemoryGateEntry 历史走索引**（64 批登记关闭）：照抄
+  getSemanticFact 形态走 readRevisionHistoryRows，软链/归档/
+  半行 fallback 旧全扫，取末条口径不变。
+
+### 须机主拍板决策清单（每项选项+推荐）
+
+1. 审计/账本段删除与总保留：永不删（现）/ 定保留期自动删
+   旧段。推荐维持永不删，磁盘靠分段+水位警告。
+2. sessions 保留（份数）与 conversations.db 保留（天数）两套
+   开关统一：统一按天数 / 维持两套。推荐维持，改语义易误清。
+3. 记忆总量只警告、inbox/tidy/tasks 保守默认：调默认自动删 /
+   维持 opt-in。推荐维持 opt-in。
+4. Hub 跨网部署：内建 wss / 维持隧道+明文警告（本批已加）。
+   推荐维持隧道，内建 TLS 证书管理成本高。
+5. 仓库信任门（.git/config filter driver）：首次打开陌生仓库
+   弹窗信任 / 不做。推荐做信任门，是供应链真缺口。
+6. 本地 delegate/multi_model/group_session_send 审批门：加门 /
+   本地直通（现）。推荐维持直通，机主本人操作加门只添堵。
+7. MCP 预置钉版版本选择与依赖精确钉版：逐个钉版验证 /
+   维持未钉+默认关。推荐钉版（最大远程代码面），需联网选版。
+8. 自更新渠道与桌面签名证书买哪张：待机主定预算。推荐先定
+   证书再谈自更新。
+9. 遗留撞号账本迁移合并工具：做 / 不做（读数已统一末条）。
+   推荐不做，无实际损害。
+10. 混跑旧版本二进制：强制最低版本拒绝旧写者 / 不管。
+    推荐加版本握手警告，不硬拒。
+11. 会话 JSONL 原文落盘：加密 / 维持明文+导出脱敏。推荐
+    维持，加密伤可用性与恢复。
+12. 接原生 Anthropic/Google provider：接 / 不接。推荐不接，
+    现 OpenAI 兼容面够用。
+13. 存量 SCIM 提权 owner 名单人工核：须机主核自己账号，
+    代码侧无法代劳。
+
+诚实边界：checkAutoAllowed 坏行口径（没配上限不拦）是本批
+取舍、待机主确认；taskOrigin 无证据按 local（老会话口径），
+来源账本被删的 peer 会话可能判 local；审批 id 手打变长
+（按钮为主路径）；Hub 警告只在 connect/relay 打一次，短连接
+不逐次警告；mac/Windows 真机与 CI 实证项仍待推后 CI。
