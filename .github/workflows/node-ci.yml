@@ -71,8 +71,11 @@ jobs:
       - name: Type check
         run: bun x tsc -p tsconfig.json --noEmit
 
+      # 第 25 批：ubuntu/macos 两 worker 并行跑文件（本地实测全量
+      # 478s 串行 → 321s/2 worker、240s/4 worker，均 5151/0；取 2
+      # 留余量）。windows 有文件锁/沙箱历史，仍串行。
       - name: Run Node tests
-        run: bun test tests/node --timeout ${{ matrix.os == 'windows-latest' && 30000 || 15000 }}
+        run: bun test tests/node --timeout ${{ matrix.os == 'windows-latest' && 30000 || 15000 }} ${{ matrix.os == 'windows-latest' && '' || '--parallel=2' }}
 
       - name: Run Bun API probes
         run: bash scripts/run-probes.sh

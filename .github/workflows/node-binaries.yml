@@ -75,8 +75,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # 第 25 批：两 worker 并行（同 node-ci.yml 口径，本地实测见 CHANGELOG）。
       - name: Run Node tests
-        run: bun test tests/node --timeout 15000
+        run: bun test tests/node --timeout 15000 --parallel=2
 
       - name: Run Bun API probes
         run: bash scripts/run-probes.sh
