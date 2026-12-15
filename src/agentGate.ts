@@ -228,3 +228,32 @@ export const agentGate = new AgentGate(() => ({
   total: limitFromEnv("AGENT_RUNS", 8, 1, 64),
   queueMax: limitFromEnv("AGENT_RUN_QUEUE", 32, 0, 1000),
 }));
+
+/**
+ * 第 68 批：闸外根路径直调 provider 的入口层包法——整段操作取一格，
+ * fn 结束（成功/抛错）都释放。只许在根入口用：已借格的树内路径
+ * （reviewer/judge/hook/multi_model/autoCompact 等）再 acquire 会
+ * 自我排队甚至死锁，绝不能包。排队满时 acquire 抛
+ * AgentGateBusyError，由各入口按自己的语义收（规划失败/跳过标记/
+ * 回落等），这里不吞。signal 可省略（不传或传 null 都不挂取消）。
+ */
+export function withGateSlot<T>(cls: GateClass, fn: () => Promise<T>): Promise<T>;
+export function withGateSlot<T>(
+  cls: GateClass,
+  signal: AbortSignal | null | undefined,
+  fn: () => Promise<T>,
+): Promise<T>;
+export async function withGateSlot<T>(
+  cls: GateClass,
+  signalOrFn: AbortSignal | null | undefined | (() => Promise<T>),
+  maybeFn?: () => Promise<T>,
+): Promise<T> {
+  const fn = (typeof signalOrFn === "function" ? signalOrFn : maybeFn)!;
+  const signal = typeof signalOrFn === "function" ? null : signalOrFn;
+  const lease = await agentGate.acquire(cls, signal);
+  try {
+    return await fn();
+  } finally {
+    lease.release();
+  }
+}

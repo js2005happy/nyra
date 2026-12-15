@@ -23,6 +23,7 @@ import { buildChildEnv } from "./childEnv.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 import { existsSync } from "node:fs";
 import { canonicalizePath } from "./pathGuard.ts";
+import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 /** 协议版本：客户端与服务端各带一份，不匹配就拒绝（避免半升级错配）。 */
 export const EXEC_PROTOCOL_VERSION = 1;
@@ -315,7 +316,7 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       // 第 47 批：daemon 子进程环境走白名单，daemon 进程自身的密钥不下传。
       env: buildChildEnv(),
       windowsHide: true,
-      detached: process.platform !== "win32",
+      ...treeSpawnOptions(),
     });
 
     let timedOut = false;
@@ -325,24 +326,10 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       finished = true;
       emit({ id, type: "exit", code, timedOut, ...(error !== undefined ? { error } : {}) });
     };
-    const killTree = () => {
-      const pid = child.pid;
-      if (!pid) return;
-      if (process.platform === "win32") {
-        // Windows：taskkill /T 才会连带子孙进程；child.kill() 只杀 cmd.exe。
-        // 第 49 批：用 System32 绝对路径，不裸名 spawn（Windows 会先搜
-        // 当前目录，cwd 里放 taskkill.exe 能顶替）；pid 是内部数字、
-        // argv 直传。spawn 的异步 error 也要接住，否则未处理 error
-        // 事件会把 daemon 炸掉（try/catch 只接同步抛错）。
-        const taskkill = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\taskkill.exe`;
-        try {
-          const killer = spawn(taskkill, ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-          killer.on("error", () => { /* 杀不掉也照常按超时收尾 */ });
-        } catch { /* ignore */ }
-      } else {
-        try { process.kill(-pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* ignore */ } }
-      }
-    };
+    // 第 68 批：整树杀走 procTree——原 Windows taskkill /T（System32
+    // 绝对路径、error 监听、失败回退单杀）与 POSIX 组杀的语义都收进
+    // helper，本处行为不变（直发 SIGKILL）。
+    const killTree = () => { killProcessTree(child); };
     const timer = setTimeout(() => {
       timedOut = true;
       killTree();

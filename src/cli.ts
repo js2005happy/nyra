@@ -17,7 +17,7 @@ import {
 } from "./config.ts";
 import { Provider, FallbackProvider, buildProviderChain, makeModelFactory, switchTriggerFor, type RetryRecord, type SwitchRecord } from "./providers.ts";
 import { Agent, AgentError, resolveMaxDelegateDepth, type ContextUsage, type VoiceReviewResult } from "./agent.ts";
-import type { GateClass } from "./agentGate.ts";
+import { withGateSlot, type GateClass } from "./agentGate.ts";
 import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeys, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, downgradeCompletionClaim, verifyEvidenceChain, formatEvidenceReport, computeRunStats } from "./runs.ts";
 import { buildTimeline, formatTimelineText, formatReplayText, exportTimelineMarkdown } from "./timeline.ts";
 import { resolvePricing } from "./cost.ts";
@@ -6357,7 +6357,11 @@ async function runOneShot(args: CliArgs): Promise<number> {
         const { agent } = await buildAgent(args, { interactive: false });
         // 缺口 24：Plan 阶段用强推理模型（配了 plan_model 时）；没配沿用主模型。
         const planModel = agent.planProvider() ?? agent.provider;
-        const details = await buildPlan(planModel, args.task!, workdir, TOOL_SCHEMAS);
+        // 第 68 批：--plan 是闸外根路径直调 provider，buildPlan 全程
+        // 取 owner 一格；闸满抛 AgentGateBusyError，被下面 catch 收
+        // 成「规划失败」。
+        const details = await withGateSlot("owner", null, () =>
+          buildPlan(planModel, args.task!, workdir, TOOL_SCHEMAS));
         const digest = savePlan(workdir, renderPlan(args.task!, details));
         process.stdout.write(`已生成只读计划：${join(workdir, "plan.md")}\n`);
         process.stdout.write(`SHA-256：${digest}\n`);

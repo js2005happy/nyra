@@ -23,6 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter as pathDelimiter, join as joinPath } from "node:path";
 import { CHILD_ENV_ALLOWLIST, PROXY_ENV_VARS, stripProxyCredentials } from "./childEnv.ts";
+import { killProcessTreeEscalating, treeSpawnOptions } from "./procTree.ts";
 
 export const PNG_MAGIC = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -389,11 +390,10 @@ export function defaultCommandRunner(
     let child: ChildProcess;
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // 进程可能已退出，忽略。
-      }
+      // 第 68 批：升级杀整组（SIGTERM→1 秒宽限→SIGKILL）——此前单发
+      // SIGTERM，忽略 TERM 的命令（如卡死的 PowerShell/osascript 及其
+      // 孙进程）永不退出、回调永不到、Promise 悬死。
+      killProcessTreeEscalating(child, 1000);
     }, opts.timeoutMs);
     const done = (fn: () => void) => {
       clearTimeout(timer);
@@ -408,6 +408,8 @@ export function defaultCommandRunner(
           maxBuffer: 64 * 1024 * 1024,
           encoding: "buffer",
           windowsHide: true,
+          // 第 68 批：POSIX detached 自成进程组，超时才能整组升级杀。
+          ...treeSpawnOptions(),
           env: opts.env ?? computerChildEnv(process.env),
         },
         (error, stdout, stderr) => {

@@ -2769,7 +2769,7 @@ export class Agent {
                 // 审批卡要盖住真正发出的参数：只写工具名，人批的时候看不到
                 // 到底发了什么（第四份审计 P0）。参数全文进摘要，超长时由
                 // 审批 UI 折叠显示，但必须能展开看到全文。
-                await checkApproval(this.ctx, "mcp", `调用外部 MCP 工具：${fnName}（可能产生外部副作用）\n参数：\n${JSON.stringify(args, null, 2)}`);
+                await checkApproval(this.ctx, "mcp", `调用外部 MCP 工具：${fnName}（可能产生外部副作用）\n参数：\n${JSON.stringify(args, null, 2)}`, { args: { tool: fnName, args } });
                 return await mcp.execute(fnName, args);
               } catch (err: unknown) {
                 return `错误：${err instanceof Error ? err.message : String(err)}`;

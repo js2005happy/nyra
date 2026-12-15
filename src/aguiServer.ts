@@ -81,6 +81,13 @@ export interface AguiServerToken {
   write_granted_by: string | null;
   write_granted_at: string | null;
   created_at: string;
+  /**
+   * 第 68 批 token 过期：ISO 到期时间；null = 签发时显式不过期。
+   * 旧记录没有这个字段（运行时 undefined）——verify 视为不过期，
+   * 不因升级把存量 token 一刀切失效；字段存在但解析失败或已到
+   * 期则验不过（fail-closed）。
+   */
+  expires_at: string | null;
 }
 
 export interface AguiServerConfig {
@@ -238,15 +245,28 @@ function recordServerEvent(home: string, type: string, fields: Record<string, un
 // Token：明文只在创建时返回一次，盘上只留 SHA-256 指纹
 // ---------------------------------------------------------------------------
 
-export function createAguiServerToken(home: string, name: string): { record: AguiServerToken; plaintext: string } {
+/**
+ * 第 68 批：签发 token。opts.ttlDays 缺省 90 天；null = 显式不过期；
+ * 给了就须是 1–365 的整数，否则抛错（不静默钳、不落盘半成品）。
+ */
+export function createAguiServerToken(
+  home: string,
+  name: string,
+  opts?: { ttlDays?: number | null | undefined },
+): { record: AguiServerToken; plaintext: string } {
   const cleanName = name.trim();
   if (!cleanName) throw new AguiServerError("token 名字不能为空");
   if (cleanName.length > 64) throw new AguiServerError("token 名字最多 64 字");
+  const ttlDays = opts?.ttlDays === undefined ? 90 : opts.ttlDays;
+  if (ttlDays !== null && (!Number.isInteger(ttlDays) || ttlDays < 1 || ttlDays > 365)) {
+    throw new AguiServerError(`token 有效期须是 1–365 的整数天（或显式不过期），收到：${String(opts?.ttlDays)}`);
+  }
   const config = loadAguiServerConfig(home);
   if (config.tokens.some((t) => t.name === cleanName)) {
     throw new AguiServerError(`已有同名 token ${cleanName}（先跑 nyra agui serve token list 看它）`);
   }
   const plaintext = AGUI_SERVER_TOKEN_PREFIX + randomBytes(24).toString("hex");
+  const createdAtMs = Date.now();
   const record: AguiServerToken = {
     id: newTokenId(),
     name: cleanName,
@@ -254,7 +274,8 @@ export function createAguiServerToken(home: string, name: string): { record: Agu
     write_granted: false,
     write_granted_by: null,
     write_granted_at: null,
-    created_at: nowIso(),
+    created_at: new Date(createdAtMs).toISOString(),
+    expires_at: ttlDays === null ? null : new Date(createdAtMs + ttlDays * 24 * 60 * 60 * 1000).toISOString(),
   };
   config.tokens.push(record);
   saveAguiServerConfig(home, config);
@@ -283,10 +304,17 @@ export function verifyAguiServerToken(home: string, presented: string): AguiServ
   const digest = sha256Hex(clean);
   for (const token of loadAguiServerConfig(home).tokens) {
     try {
-      if (timingSafeEqual(Buffer.from(digest, "utf-8"), Buffer.from(token.token_hash, "utf-8"))) return token;
+      if (!timingSafeEqual(Buffer.from(digest, "utf-8"), Buffer.from(token.token_hash, "utf-8"))) continue;
     } catch {
       continue;
     }
+    // 第 68 批过期口径：expires_at 缺失（旧记录）或 null（显式不过期）
+    // 放行；字段存在但解析失败或已 <= 现在，一律 null（与错 token
+    // 同样待遇，不泄露是哪种）。
+    if (token.expires_at === undefined || token.expires_at === null) return token;
+    const expiresMs = typeof token.expires_at === "string" ? Date.parse(token.expires_at) : Number.NaN;
+    if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) return null;
+    return token;
   }
   return null;
 }
@@ -823,12 +851,23 @@ export async function startAguiServer(
 // CLI：nyra agui serve <enable|disable|status|start|token|grant|revoke-grant>
 // ---------------------------------------------------------------------------
 
+/** 第 68 批：token 到期标注（list/status 共用）。旧记录无 expires_at
+ * 字段与显式不过期分开标，过期/坏时间明示已过期。 */
+function aguiTokenExpiryLabel(token: AguiServerToken): string {
+  if (token.expires_at === undefined) return "到期：无过期（旧 token，未设 expires_at）";
+  if (token.expires_at === null) return "到期：无过期（显式不过期）";
+  const expiresMs = typeof token.expires_at === "string" ? Date.parse(token.expires_at) : Number.NaN;
+  if (!Number.isFinite(expiresMs)) return `到期：${String(token.expires_at)}（已过期/到期时间无效）`;
+  return expiresMs <= Date.now() ? `到期：${token.expires_at}（已过期）` : `到期：${token.expires_at}`;
+}
+
 const AGUI_SERVE_USAGE = [
   "用法：nyra agui serve <子命令> [参数]",
   "  enable | disable                      启用 / 禁用 AG-UI 服务端（默认关闭）",
   "  status                                看服务端配置（是否启用、地址、token 数）",
   "  start [--port <端口>] [--host <地址>]   前台启动服务端（默认 127.0.0.1:8766；Ctrl-C 停）",
-  "  token new [--name <名字>]              建一条调用 token（明文只显示一次，请保存好）",
+  "  token new [--name <名字>] [--ttl-days <天数>|--no-expiry]",
+  "                                         建一条调用 token（明文只显示一次；默认 90 天到期，--ttl-days 1–365，--no-expiry 显式不过期）",
   "  token list                            列出 token（只显示 id 与名字，不显示明文）",
   "  token revoke <token-id>               吊销一条 token（立即失效）",
   "  grant <token-id> --yes                 给某 token 写提议权（模型才能提议写操作）",
@@ -868,7 +907,7 @@ export async function aguiServeMain(argv: string[], home: string): Promise<numbe
       process.stdout.write(`AG-UI 服务端：${config.enabled ? "已启用" : "未启用（默认关闭）"}\n地址：http://${config.host}:${config.port}\n`);
       process.stdout.write(`token：${config.tokens.length} 条\n`);
       for (const t of config.tokens) {
-        process.stdout.write(`  ${t.id}\t${t.name}\t写提议${t.write_granted ? "已授权" : "未授权"}\t${t.created_at}\n`);
+        process.stdout.write(`  ${t.id}\t${t.name}\t写提议${t.write_granted ? "已授权" : "未授权"}\t${t.created_at}\t${aguiTokenExpiryLabel(t)}\n`);
       }
       if (!config.enabled) process.stdout.write("启用：nyra agui serve enable；启动：nyra agui serve start。\n");
       return 0;
@@ -895,9 +934,24 @@ export async function aguiServeMain(argv: string[], home: string): Promise<numbe
       const sub = argv[1];
       if (sub === "new") {
         const name = flagValue("--name") ?? `client-${newTokenId()}`;
-        const { record, plaintext } = createAguiServerToken(home, name);
+        // 第 68 批：--ttl-days <1–365 整数> 与 --no-expiry 二选一；
+        // 都不给默认 90 天。写坏回用法错误，不签发。
+        const ttlRaw = flagValue("--ttl-days");
+        if (has("--ttl-days") && has("--no-expiry")) {
+          process.stderr.write("用法：nyra agui serve token new [--name <名字>] [--ttl-days <1–365 的整数天>|--no-expiry]（--ttl-days 与 --no-expiry 不能同给）\n");
+          return 2;
+        }
+        if (has("--ttl-days") && (ttlRaw === undefined || !/^\d+$/.test(ttlRaw))) {
+          process.stderr.write("用法：nyra agui serve token new [--name <名字>] [--ttl-days <1–365 的整数天>|--no-expiry]\n");
+          return 2;
+        }
+        const ttlDays = has("--no-expiry") ? null : ttlRaw !== undefined ? Number(ttlRaw) : undefined;
+        const { record, plaintext } = createAguiServerToken(home, name, { ttlDays });
         process.stdout.write(`token 已建：${record.id}（${record.name}）\n`);
         process.stdout.write(`明文（只显示这一次，请保存好，盘上只存指纹）：${plaintext}\n`);
+        process.stdout.write(record.expires_at === null
+          ? "到期时间（expires_at）：无过期（显式不过期）\n"
+          : `到期时间（expires_at）：${record.expires_at}\n`);
         process.stdout.write("调用：curl -H \"Authorization: Bearer <上面这串>\" http://127.0.0.1:8766/ 。\n");
         return 0;
       }
@@ -908,7 +962,7 @@ export async function aguiServeMain(argv: string[], home: string): Promise<numbe
           return 0;
         }
         for (const t of tokens) {
-          process.stdout.write(`${t.id}\t${t.name}\t写提议${t.write_granted ? "已授权" : "未授权"}\t${t.created_at}\n`);
+          process.stdout.write(`${t.id}\t${t.name}\t写提议${t.write_granted ? "已授权" : "未授权"}\t${t.created_at}\t${aguiTokenExpiryLabel(t)}\n`);
         }
         return 0;
       }

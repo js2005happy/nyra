@@ -25,6 +25,7 @@ import { RunStore } from "./runs.ts";
 import { isKnownChecker, runChecker, type CheckerInput, type CheckerResult } from "./checkers.ts";
 import { buildVerifierRunner } from "./verifier.ts";
 import type { ReviewerLike } from "./reviewer.ts";
+import { withGateSlot } from "./agentGate.ts";
 
 export class ContractError extends Error {
   constructor(message: string) {
@@ -747,7 +748,13 @@ export async function handleContract(argv: string[], home: string): Promise<numb
       }
       const config = loadConfig(resolvedHome);
       const runner = buildVerifierRunner(config, resolvedHome);
-      const { contract: updated, attempt } = await verifyContract(resolvedHome, id, {
+      // 第 68 批：CLI verify 有验收模型 runner 时是闸外根路径直调
+      // provider，verifyContract 全程取 owner 一格；闸满抛
+      // AgentGateBusyError，被外层 catch 成错误如实报（不记
+      // attempt、不把模型项误记 skipped）。无 runner 时不调模型、
+      // 不占格；runs 收尾/session 两条无 runner 路径同样不包
+      // （它们在任务树内借格，包了会自我排队）。
+      const verifyOnce = () => verifyContract(resolvedHome, id, {
         workdir,
         changedFiles,
         diffStat,
@@ -757,6 +764,9 @@ export async function handleContract(argv: string[], home: string): Promise<numb
         trajectory,
         spentUsd,
       }, { runId: runId ?? null, repeat, runner, spentUsd });
+      const { contract: updated, attempt } = runner
+        ? await withGateSlot("owner", null, verifyOnce)
+        : await verifyOnce();
       process.stdout.write(formatContractReport(updated, attempt) + "\n");
       return attempt.verdict === "accepted" ? 0 : 1;
     }

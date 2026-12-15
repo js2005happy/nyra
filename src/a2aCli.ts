@@ -17,13 +17,25 @@ import {
   A2aError,
 } from "./a2a.ts";
 import { loadConfig } from "./config.ts";
+import type { A2aServerToken } from "./a2a.ts";
+
+/** 第 68 批：token 到期标注（list/status 共用）。旧记录无 expires_at
+ * 字段与显式不过期分开标，过期/坏时间明示已过期。 */
+function a2aTokenExpiryLabel(token: A2aServerToken): string {
+  if (token.expires_at === undefined) return "到期：无过期（旧 token，未设 expires_at）";
+  if (token.expires_at === null) return "到期：无过期（显式不过期）";
+  const expiresMs = typeof token.expires_at === "string" ? Date.parse(token.expires_at) : Number.NaN;
+  if (!Number.isFinite(expiresMs)) return `到期：${String(token.expires_at)}（已过期/到期时间无效）`;
+  return expiresMs <= Date.now() ? `到期：${token.expires_at}（已过期）` : `到期：${token.expires_at}`;
+}
 
 const A2A_USAGE = [
   "用法：nyra a2a <serve|card> [参数]",
   "  serve enable | disable                     启用 / 禁用 A2A 服务端（默认关闭）",
   "  serve status                               看服务端配置（是否启用、地址、token 数）",
   "  serve start [--port <端口>] [--host <地址>]  前台启动服务端（默认 127.0.0.1:8767；Ctrl-C 停）",
-  "  serve token new [--name <名字>]             建一条调用 token（明文只显示一次，请保存好）",
+  "  serve token new [--name <名字>] [--ttl-days <天数>|--no-expiry]",
+  "                                             建一条调用 token（明文只显示一次；默认 90 天到期，--ttl-days 1–365，--no-expiry 显式不过期）",
   "  serve token list                           列出 token（只显示 id 与名字，不显示明文）",
   "  serve token revoke <token-id>              吊销一条 token（立即失效）",
   "  serve grant <token-id> --yes                给某 token 写提议权（模型才能提议写操作）",
@@ -84,7 +96,7 @@ export async function handleA2a(args: string[], home: string): Promise<number> {
       process.stdout.write(`A2A 服务端：${config.enabled ? "已启用" : "未启用（默认关闭）"}\n地址：http://${config.host}:${config.port}\n`);
       process.stdout.write(`token：${config.tokens.length} 条\n`);
       for (const t of config.tokens) {
-        process.stdout.write(`  ${t.id}\t${t.name}\t写提议${t.write_granted ? "已授权" : "未授权"}\t${t.created_at}\n`);
+        process.stdout.write(`  ${t.id}\t${t.name}\t写提议${t.write_granted ? "已授权" : "未授权"}\t${t.created_at}\t${a2aTokenExpiryLabel(t)}\n`);
       }
       if (!config.enabled) process.stdout.write("启用：nyra a2a serve enable；启动：nyra a2a serve start。\n");
       return 0;
@@ -111,9 +123,24 @@ export async function handleA2a(args: string[], home: string): Promise<number> {
       const tsub = rest[0];
       if (tsub === "new") {
         const name = flagValue("--name") ?? `client-${Date.now().toString(36)}`;
-        const { record, plaintext } = createA2aServerToken(home, name);
+        // 第 68 批：--ttl-days <1–365 整数> 与 --no-expiry 二选一；
+        // 都不给默认 90 天。写坏回用法错误，不签发。
+        const ttlRaw = flagValue("--ttl-days");
+        if (has("--ttl-days") && has("--no-expiry")) {
+          process.stderr.write("用法：nyra a2a serve token new [--name <名字>] [--ttl-days <1–365 的整数天>|--no-expiry]（--ttl-days 与 --no-expiry 不能同给）\n");
+          return 2;
+        }
+        if (has("--ttl-days") && (ttlRaw === undefined || !/^\d+$/.test(ttlRaw))) {
+          process.stderr.write("用法：nyra a2a serve token new [--name <名字>] [--ttl-days <1–365 的整数天>|--no-expiry]\n");
+          return 2;
+        }
+        const ttlDays = has("--no-expiry") ? null : ttlRaw !== undefined ? Number(ttlRaw) : undefined;
+        const { record, plaintext } = createA2aServerToken(home, name, { ttlDays });
         process.stdout.write(`token 已建：${record.id}（${record.name}）\n`);
         process.stdout.write(`明文（只显示这一次，请保存好，盘上只存指纹）：${plaintext}\n`);
+        process.stdout.write(record.expires_at === null
+          ? "到期时间（expires_at）：无过期（显式不过期）\n"
+          : `到期时间（expires_at）：${record.expires_at}\n`);
         process.stdout.write("调用：curl -H \"Authorization: Bearer <上面这串>\" http://127.0.0.1:8767/ 。\n");
         return 0;
       }
@@ -124,7 +151,7 @@ export async function handleA2a(args: string[], home: string): Promise<number> {
           return 0;
         }
         for (const t of tokens) {
-          process.stdout.write(`${t.id}\t${t.name}\t写提议${t.write_granted ? "已授权" : "未授权"}\t${t.created_at}\n`);
+          process.stdout.write(`${t.id}\t${t.name}\t写提议${t.write_granted ? "已授权" : "未授权"}\t${t.created_at}\t${a2aTokenExpiryLabel(t)}\n`);
         }
         return 0;
       }

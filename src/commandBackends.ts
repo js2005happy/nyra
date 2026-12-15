@@ -27,6 +27,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { buildChildEnv } from "./childEnv.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
+import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export class CommandBackendError extends Error {
   constructor(message: string) { super(message); this.name = "CommandBackendError"; }
@@ -342,7 +343,7 @@ export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): P
     // （agent socket 路径）是非密钥的功能变量，显式补上免得后端连不上。
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
-      detached: process.platform !== "win32",
+      ...treeSpawnOptions(),
       env: buildChildEnv({
         DOCKER_HOST: process.env.DOCKER_HOST,
         DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
@@ -356,12 +357,8 @@ export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): P
     const stderrText = (): string => stderrCap.text() + (stderrCap.note() ? "\n" + stderrCap.note() : "");
     let timedOut = false;
     let done = false;
-    const killTree = (): void => {
-      if (child.pid !== undefined && process.platform !== "win32") {
-        try { process.kill(-child.pid, "SIGKILL"); return; } catch { /* 回退到单进程 */ }
-      }
-      try { child.kill("SIGKILL"); } catch { /* ignore */ }
-    };
+    // 第 68 批：整树杀走 procTree（Windows 补 taskkill /T，此前只单杀）。
+    const killTree = (): void => { killProcessTree(child); };
     const finish = (value: RunProcessResult): void => {
       if (done) return;
       done = true;

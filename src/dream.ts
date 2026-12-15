@@ -35,6 +35,7 @@ import {
 } from "./memoryGate.ts";
 import { EvidenceStore } from "./evidence.ts";
 import { Provider } from "./providers.ts";
+import { AgentGateBusyError, withGateSlot } from "./agentGate.ts";
 import { estimateCost, resolvePricing } from "./cost.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { UsageTracker } from "./usage.ts";
@@ -499,7 +500,9 @@ export async function runDreamMetabolism(
       if (!modelSummarySkipped) {
         const runner = opts.modelRunner ?? defaultDreamModelRunner(provider);
         const prompt = `把以下夜间记忆整理结果改写成一段不超过 200 字的中文小结，只基于所给事实，不添加新事实，不编造数字：\n${summary.join("\n")}`;
-        const out = await runner(prompt);
+        // 第 68 批：夜间润色是闸外根路径直调 provider，取 background
+        // 一格；闸满不静默吞——下面 catch 标 gate-busy 可见跳过。
+        const out = await withGateSlot("background", null, () => runner(prompt));
         const text = out.text.trim();
         if (text) {
           modelSummary = text;
@@ -519,10 +522,11 @@ export async function runDreamMetabolism(
           modelSummarySkipped = "empty-response";
         }
       }
-    } catch {
-      // 模型润色任何失败都回落到确定性小结，不抛错。
+    } catch (err) {
+      // 模型润色任何失败都回落到确定性小结，不抛错；闸满单独标
+      // gate-busy（第 68 批），不与模型真失败混成一谈。
       modelSummary = null;
-      modelSummarySkipped = "model-failed";
+      modelSummarySkipped = err instanceof AgentGateBusyError ? "gate-busy" : "model-failed";
     }
   }
 

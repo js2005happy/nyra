@@ -148,6 +148,13 @@ export interface A2aServerToken {
   write_granted_by: string | null;
   write_granted_at: string | null;
   created_at: string;
+  /**
+   * 第 68 批 token 过期：ISO 到期时间；null = 签发时显式不过期。
+   * 旧记录没有这个字段（运行时 undefined）——verify 视为不过期，
+   * 不因升级把存量 token 一刀切失效；字段存在但解析失败或已到
+   * 期则验不过（fail-closed）。
+   */
+  expires_at: string | null;
 }
 
 export interface A2aServerConfig {
@@ -339,15 +346,28 @@ function recordA2aEvent(home: string, type: string, fields: Record<string, unkno
 // Token：明文只在创建时返回一次，盘上只留 SHA-256 指纹
 // ---------------------------------------------------------------------------
 
-export function createA2aServerToken(home: string, name: string): { record: A2aServerToken; plaintext: string } {
+/**
+ * 第 68 批：签发 token。opts.ttlDays 缺省 90 天；null = 显式不过期；
+ * 给了就须是 1–365 的整数，否则抛错（不静默钳、不落盘半成品）。
+ */
+export function createA2aServerToken(
+  home: string,
+  name: string,
+  opts?: { ttlDays?: number | null | undefined },
+): { record: A2aServerToken; plaintext: string } {
   const cleanName = name.trim();
   if (!cleanName) throw new A2aError(-32602, "token 名字不能为空");
   if (cleanName.length > 64) throw new A2aError(-32602, "token 名字最多 64 字");
+  const ttlDays = opts?.ttlDays === undefined ? 90 : opts.ttlDays;
+  if (ttlDays !== null && (!Number.isInteger(ttlDays) || ttlDays < 1 || ttlDays > 365)) {
+    throw new A2aError(-32602, `token 有效期须是 1–365 的整数天（或显式不过期），收到：${String(opts?.ttlDays)}`);
+  }
   const config = loadA2aServerConfig(home);
   if (config.tokens.some((t) => t.name === cleanName)) {
     throw new A2aError(-32602, `已有同名 token ${cleanName}（先跑 nyra a2a serve token list 看它）`);
   }
   const plaintext = A2A_SERVER_TOKEN_PREFIX + randomBytes(24).toString("hex");
+  const createdAtMs = Date.now();
   const record: A2aServerToken = {
     id: newTokenId(),
     name: cleanName,
@@ -355,7 +375,8 @@ export function createA2aServerToken(home: string, name: string): { record: A2aS
     write_granted: false,
     write_granted_by: null,
     write_granted_at: null,
-    created_at: nowIso(),
+    created_at: new Date(createdAtMs).toISOString(),
+    expires_at: ttlDays === null ? null : new Date(createdAtMs + ttlDays * 24 * 60 * 60 * 1000).toISOString(),
   };
   config.tokens.push(record);
   saveA2aServerConfig(home, config);
@@ -384,10 +405,17 @@ export function verifyA2aServerToken(home: string, presented: string): A2aServer
   const digest = sha256Hex(clean);
   for (const token of loadA2aServerConfig(home).tokens) {
     try {
-      if (timingSafeEqual(Buffer.from(digest, "utf-8"), Buffer.from(token.token_hash, "utf-8"))) return token;
+      if (!timingSafeEqual(Buffer.from(digest, "utf-8"), Buffer.from(token.token_hash, "utf-8"))) continue;
     } catch {
       continue;
     }
+    // 第 68 批过期口径：expires_at 缺失（旧记录）或 null（显式不过期）
+    // 放行；字段存在但解析失败或已 <= 现在，一律 null（与错 token
+    // 同样待遇，不泄露是哪种）。
+    if (token.expires_at === undefined || token.expires_at === null) return token;
+    const expiresMs = typeof token.expires_at === "string" ? Date.parse(token.expires_at) : Number.NaN;
+    if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) return null;
+    return token;
   }
   return null;
 }
@@ -1130,6 +1158,14 @@ export async function handleA2aRequest(
   };
   res.on("close", releaseConn);
   res.on("finish", releaseConn);
+  // 第 68 批：每请求复查 enabled（仿 AG-UI 服务端）——运行中跑
+  // serve disable 后，下一个请求立即被拒，不等进程重启；公开名片
+  // （GET well-known 与 agent/card）同口径一并拒，不再单独放行。
+  // 配置损坏时 load 抛错、由启动层回 500，同样 fail-closed。
+  if (!loadA2aServerConfig(home).enabled) {
+    sendJson(res, 403, rpcError(null, -32000, "A2A 服务端已禁用（nyra a2a serve enable 重新启用）"));
+    return;
+  }
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const baseUrl = deps?.baseUrl ?? a2aBaseUrl(home);
   if (req.method === "GET" && (url.pathname === "/.well-known/agent.json" || url.pathname === "/.well-known/agent-card.json")) {

@@ -15,6 +15,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, delimiter, isAbsolute } from "node:path";
 import { normalizeToolName } from "./permissionRules.ts";
+import { killProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 // 缺口 19：10 个事件。Claude Code 有 20+，Nyra 先补最常用的 6 个：
 // PermissionRequest（审批前）、SubagentStart/Stop（委派前后）、Stop（模型想
@@ -603,7 +604,11 @@ function runOneHook(script: string, payload: string, event: HookEvent, tool: str
     try {
       const { command, args } = hookSpawnCommand(script);
       if (!command) throw new Error("找不到 sh（Git Bash 的 sh.exe 不在 PATH 的绝对目录里），.sh 钩子无法启动");
-      child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      // 第 68 批：detached 自成进程组，超时整组杀（此前单杀钩子脚本，
+      // 脚本起的孙进程成孤儿攥管道）。Ctrl+C 不直达子组：钩子是短命
+      // 同步等待的——runHooks 的调用方 await 到超时定时器触发收尸，
+      // 父进程硬退出时组内进程成孤儿（procTree 文件头边界）。
+      child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...treeSpawnOptions() });
     } catch (err: unknown) {
       resolvePromise({ code: null, stdout: "", stderr: "", timedOut: false, spawnError: err instanceof Error ? err.message : String(err) });
       return;
@@ -620,15 +625,14 @@ function runOneHook(script: string, payload: string, event: HookEvent, tool: str
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // 杀不掉也照常按超时收尾，不阻塞。
-      }
-      // 进程被杀后 close 事件通常立刻到；再宽限 250 毫秒兜底，避免孤儿
-      // 管道拖住（宽限烧满时已输出内容照常带回，口径不变，只是少等）。
+      // 第 68 批：整组杀（detached 进程组 / Windows taskkill /T）——
+      // 钩子脚本起的孙进程（如 `sleep`）一并死，不再成孤儿攥管道。
+      // 杀不掉（EPERM 等）也照常按超时收尾，不阻塞。
+      killProcessTree(child);
+      // 进程被杀后 close 事件通常立刻到；再宽限 250 毫秒兜底，避免管道
+      // 拖住（宽限烧满时已输出内容照常带回，口径不变，只是少等）。
       setTimeout(() => {
-        // 孤儿孙子进程（如钩子里的 `sleep`）可能还攥着管道写端，close 迟迟
+        // 仍可能有逃逸出进程组（setsid）的孙进程攥着管道写端，close 迟迟
         // 不到：直接销毁管道，让主进程事件循环能排空——否则 /exit 或网关关停后
         // 进程要等孙子进程退出才退得出（超时本就只取已输出的内容，不再等新输出）。
         try { child.stdin?.destroy(); } catch { /* ignore */ }

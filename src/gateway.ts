@@ -17,7 +17,7 @@ import { networkInterfaces } from "node:os";
 import { Agent } from "./agent.ts";
 import { trimMapFifo } from "./bounded.ts";
 import { KeyedFixedWindowLimiter, limitFromEnv, pruneCorruptBackups } from "./resourceLimits.ts";
-import type { GateClass } from "./agentGate.ts";
+import { withGateSlot, type GateClass } from "./agentGate.ts";
 import {
   loadConfig, resolveProfile, resolveProvider, validateMode,
   getProviderPresets, VERSION, VALID_MODES, resolveSandbox, type ResolvedProvider,
@@ -278,6 +278,17 @@ export class Gateway {
   private activeSse = 0;
   private readonly requestLimiter: KeyedFixedWindowLimiter;
   private readonly unauthLimiter: KeyedFixedWindowLimiter;
+  // 第 68 批：对外 MCP 调用方分档限流（构造时快照 env）。owner 与设备
+  // 各一份按 callerKey 分桶的固定窗口闸（设备按 device:<id> 分开，
+  // 一台设备打满不连累另一台）；并发闸按 callerKey 计数。grant 调用方
+  // 接入登记二期，本批只有 owner / 设备两档。
+  private readonly mcpOwnerPerMin: number;
+  private readonly mcpDevicePerMin: number;
+  private readonly mcpOwnerConcurrency: number;
+  private readonly mcpDeviceConcurrency: number;
+  private readonly mcpOwnerLimiter: KeyedFixedWindowLimiter;
+  private readonly mcpDeviceLimiter: KeyedFixedWindowLimiter;
+  private readonly mcpInFlight = new Map<string, number>();
   /** 外壳标记（见 GatewayOptions.shell）。 */
   shell: string | null = null;
 
@@ -319,6 +330,12 @@ export class Gateway {
     this.unauthPerMin = limitFromEnv("GATEWAY_UNAUTH_PER_MIN", 60, 1, 100000);
     this.requestLimiter = new KeyedFixedWindowLimiter(this.requestsPerMin, 60_000);
     this.unauthLimiter = new KeyedFixedWindowLimiter(this.unauthPerMin, 60_000);
+    this.mcpOwnerPerMin = limitFromEnv("MCP_OWNER_PER_MIN", 600, 1, 1_000_000);
+    this.mcpDevicePerMin = limitFromEnv("MCP_DEVICE_PER_MIN", 120, 1, 1_000_000);
+    this.mcpOwnerConcurrency = limitFromEnv("MCP_OWNER_CONCURRENCY", 8, 1, 256);
+    this.mcpDeviceConcurrency = limitFromEnv("MCP_DEVICE_CONCURRENCY", 2, 1, 256);
+    this.mcpOwnerLimiter = new KeyedFixedWindowLimiter(this.mcpOwnerPerMin, 60_000);
+    this.mcpDeviceLimiter = new KeyedFixedWindowLimiter(this.mcpDevicePerMin, 60_000);
     this.shell = opts.shell === "desktop" ? "desktop" : null;
     this.devices = new DeviceRegistry(defaultDevicesPath(this.home));
     // 缺口 41 下一批：账号鉴权的存储（文件版，与 CLI 同口径；Postgres 网关接线留待后续）。
@@ -1222,7 +1239,7 @@ export class Gateway {
     }
   }
 
-  plan(sessionId: string, text: string): SessionRun {
+  plan(sessionId: string, text: string, gateClass: GateClass = "owner"): SessionRun {
     const run = this.getRun(sessionId);
     if (run.status === "running") throw new Error("这个会话正在执行任务，请等它完成");
     run.events = [];
@@ -1244,7 +1261,11 @@ export class Gateway {
         if (typeof has === "function" && !has.call(planModel)) {
           throw new PlanError("未找到可用的 API 凭据：请设置对应 provider 的环境变量 Key 后重启 ui");
         }
-        const details = await buildPlan(planModel, text, this.workdir, TOOL_SCHEMAS as Record<string, unknown>[]);
+        // 第 68 批：规划是闸外根路径直调 provider，buildPlan 全程取
+        // 一格（gateClass 与 send 同款按 who 推导）；闸满抛
+        // AgentGateBusyError，被下面 catch 收成「规划失败」。
+        const details = await withGateSlot(gateClass, null, () =>
+          buildPlan(planModel, text, this.workdir, TOOL_SCHEMAS as Record<string, unknown>[]));
         const body = renderPlan(text, details);
         const digest = savePlan(this.workdir, body);
         this.rememberProject(sessionId);
@@ -2113,9 +2134,38 @@ export class Gateway {
       }
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
-      const result = await this.mcpServer().handle(body, who === "owner" ? "owner" : "device");
-      if (result.body === null) { res.writeHead(202); res.end(); return; }
-      this.sendJson(res, 200, result.body);
+      // 第 68 批：调用方身份不再压成 "device"——owner 记 "owner"，设备
+      // 记 device:<id>（审计与限流分桶共用同一 callerKey）。分档闸：
+      // 并发闸包整个 handle（先查并发、被并发拒的不占速率名额）；
+      // 速率闸只对 tools/call 计数（initialize/tools/list/ping 等
+      // 握手与发现不计数），owner / 设备各按自己的每分钟上限分桶。
+      const isOwner = who === "owner";
+      const callerKey = isOwner
+        ? "owner"
+        : `device:${typeof who.id === "string" && who.id ? who.id : "unknown"}`;
+      const concurrencyLimit = isOwner ? this.mcpOwnerConcurrency : this.mcpDeviceConcurrency;
+      if ((this.mcpInFlight.get(callerKey) ?? 0) >= concurrencyLimit) {
+        this.sendTooMany(res, `MCP 并发调用已满：${callerKey} 最多同时 ${concurrencyLimit} 个（${isOwner ? "NYRA_LIMIT_MCP_OWNER_CONCURRENCY" : "NYRA_LIMIT_MCP_DEVICE_CONCURRENCY"}）`);
+        return;
+      }
+      if (body.method === "tools/call") {
+        const limiter = isOwner ? this.mcpOwnerLimiter : this.mcpDeviceLimiter;
+        if (!limiter.tryAcquire(callerKey, Date.now())) {
+          const perMin = isOwner ? this.mcpOwnerPerMin : this.mcpDevicePerMin;
+          this.sendTooMany(res, `MCP 调用太密：${callerKey} 每分钟最多 ${perMin} 次 tools/call（${isOwner ? "NYRA_LIMIT_MCP_OWNER_PER_MIN" : "NYRA_LIMIT_MCP_DEVICE_PER_MIN"}）`);
+          return;
+        }
+      }
+      this.mcpInFlight.set(callerKey, (this.mcpInFlight.get(callerKey) ?? 0) + 1);
+      try {
+        const result = await this.mcpServer().handle(body, callerKey);
+        if (result.body === null) { res.writeHead(202); res.end(); return; }
+        this.sendJson(res, 200, result.body);
+      } finally {
+        const left = (this.mcpInFlight.get(callerKey) ?? 1) - 1;
+        if (left <= 0) this.mcpInFlight.delete(callerKey);
+        else this.mcpInFlight.set(callerKey, left);
+      }
       return;
     }
 
@@ -3089,7 +3139,7 @@ export class Gateway {
         if (!text) { this.sendError(res, 400, "任务不能为空"); return; }
         if (text.length > MAX_GATEWAY_TEXT_CHARS) { this.sendError(res, 400, `任务最多 ${MAX_GATEWAY_TEXT_CHARS} 字`); return; }
         try {
-          const run = this.plan(sid, text);
+          const run = this.plan(sid, text, who === "account" ? "background" : "owner");
           this.sendJson(res, 202, { id: sid, status: run.status, error: run.error });
         } catch (err) { this.sendError(res, 409, err instanceof Error ? err.message : String(err)); }
         return;

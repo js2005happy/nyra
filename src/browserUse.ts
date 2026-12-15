@@ -26,6 +26,7 @@ import {
   type CDPOptions,
   type CDPTransport,
 } from "./cdpBrowser.ts";
+import { killProcessTreeEscalating } from "./procTree.ts";
 
 export type BrowserKind = "chrome" | "edge";
 /** 启动后等 /json 可访问的最长等待（毫秒）。 */
@@ -400,11 +401,9 @@ export async function ensureBrowser(opts: EnsureBrowserOptions = {}): Promise<En
   }
   if (!up) {
     if (pid !== undefined) {
-      try {
-        process.kill(pid);
-      } catch {
-        // 忽略。
-      }
+      // 第 68 批：pid 版升级杀整组（浏览器 detached 自成组；此前单发
+      // SIGTERM 只杀主进程，renderer/GPU 孙进程成孤儿占 profile 锁）。
+      killProcessTreeEscalating(pid, 2000);
     }
     throw new CDPError(
       `浏览器启动超时（${launchTimeoutMs / 1000} 秒内 http://127.0.0.1:${port}/json 没起来）。请检查 ${browserKindName(kind)} 是否能正常启动。`,
@@ -440,18 +439,23 @@ export function isPidAlive(pid: number): boolean {
 export function stopLaunchedBrowser(home: string): string {
   const rec = readBrowserLaunchRecord(home);
   if (!rec) return "没有 Nyra 启动的浏览器在跑（没有启动记录）";
-  clearBrowserLaunchRecord(home);
   if (rec.pid === undefined) {
+    clearBrowserLaunchRecord(home);
     return `端口 ${rec.port} 上的 ${browserKindName(rec.browser)} 不是 Nyra 启动的（是你自己开的），不杀进程；启动记录已清理`;
   }
   if (!isPidAlive(rec.pid)) {
+    clearBrowserLaunchRecord(home);
     return `记录里的 ${browserKindName(rec.browser)}（端口 ${rec.port}、pid ${rec.pid}）已经不在了，已清理启动记录`;
   }
-  try {
-    process.kill(rec.pid);
-  } catch (err) {
-    return `关 ${browserKindName(rec.browser)} 失败：${err instanceof Error ? err.message : String(err)}（启动记录已清理）`;
+  // 第 68 批：先杀后清记录——pid 版升级杀整组（SIGTERM→2 秒宽限→
+  // SIGKILL；此前单发 SIGTERM 漏孙进程，且先清记录导致杀失败无从重试）。
+  // SIGTERM 真失败（EPERM 等）保留记录，修好权限后可再 stop 重试。
+  // 注：宽限定时器 unref，一次性 CLI 进程若在宽限内退出，SIGKILL 那步
+  // 不执行——忽略 TERM 的浏览器需长驻进程（gateway）或再次 stop。
+  if (!killProcessTreeEscalating(rec.pid, 2000)) {
+    return `关 ${browserKindName(rec.browser)} 失败：没有权限杀 pid ${rec.pid}（启动记录已保留，可重试）`;
   }
+  clearBrowserLaunchRecord(home);
   return `已关闭 Nyra 启动的 ${browserKindName(rec.browser)}（端口 ${rec.port}、pid ${rec.pid}）`;
 }
 
