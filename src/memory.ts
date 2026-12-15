@@ -130,14 +130,42 @@ function canAppend(path: string, prev: SessionWriteState | undefined, lines: str
 }
 
 /**
- * 保存会话。首次写、内容被改写时：同目录 tmp（0600）+ fsync + replace 的原子整写，
- * 失败不损坏旧会话。只是在末尾多了消息时：只追加新增行、fsync 合并刷盘（见上面的快路径说明）。
+ * 保存会话。文件还不存在（新会话首写）：排他创建 + 追加写 + fsync 合并
+ * 刷盘（第 35 批）——没有旧会话要保护，原子整写的 tmp+fsync+rename
+ * 在慢盘上白付一次约 15–20ms 的同步 fsync；delegate 子会话每次都是
+ * 新文件，这笔是每子任务固定开销的一份。数据立刻进页缓存、进程崩溃
+ * 不丢、读取端跳半行；整机断电最多丢最近 ≤250ms 的首写（与追加
+ * 快路径同口径）。内容被改写/文件已存在且指纹不符时：同目录 tmp
+ * （0600）+ fsync + replace 的原子整写，失败不损坏旧会话。只是在
+ * 末尾多了消息时：只追加新增行、fsync 合并刷盘（见上面的快路径说明）。
  */
 export function saveSession(sessionId: string, messages: Record<string, unknown>[], home?: string): string {
   const path = sessionPath(sessionId, home);
   const dir = sessionsDir(home);
   const lines = messages.map((m) => JSON.stringify(m));
   const prev = SESSION_WRITE_STATE.get(path);
+  if (!prev && !existsSync(path)) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (process.platform !== "win32") {
+        try { chmodSync(dir, 0o700); } catch { /* ignore */ }
+      }
+      // "ax" 排他创建：与别进程同名创建撞上时抛 EEXIST，落回下面的
+      // 整写路径，不往别人的文件后面追加。
+      const fd = openSync(path, "ax", 0o600);
+      try {
+        if (lines.length) writeSync(fd, lines.join("\n") + "\n", null, "utf-8");
+      } finally {
+        closeSync(fd);
+      }
+      scheduleCoalescedFsync(path);
+      rememberSessionWrite(path, lines);
+      return path;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      // 文件刚被别处建出来：走下面的追加判定/原子整写。
+    }
+  }
   if (canAppend(path, prev, lines)) {
     try {
       const fd = openSync(path, "a", 0o600);

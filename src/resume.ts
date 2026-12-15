@@ -24,6 +24,7 @@ import { RunStore, prepareResume, type RunState } from "./runs.ts";
 import { WorkerLock, TASKS_DIR, WORKER_LOCK, buildProvider, runOne } from "./tasks.ts";
 import { checkAutoAllowed, getAgentMode, recordDryRun, revalidateMandateForResume } from "./governance.ts";
 import { listKanbanTasks, requestKanbanReview } from "./kanban.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class ResumeError extends Error {
   constructor(message: string) {
@@ -136,7 +137,24 @@ export function loadSubagentRegistry(home: string): SubagentRegistry {
   return registry;
 }
 
-export function saveSubagentRegistry(home: string, registry: SubagentRegistry): void {
+/**
+ * 注册表原子整写（tmp + rename，0600）。fsync 口径分两档（第 35 批）：
+ * 默认逐次 fsync——终态（finish/挂起/扫荡）、停止请求与确认、引导入队
+ * 与消费标记都是裁决/状态转移，丢了会改语义（已完成被当崩溃续跑、
+ * 引导被重复消费），不走合并窗口。
+ * `coalesced` 只给注册与心跳：两者是存活信号不是裁决——整机断电丢了
+ * 最近 ≤250ms 的注册行/心跳，重启后那行至多被扫荡当崩溃处理（进程
+ * 本来就随断电死了），不改任何已交付结论；数据照常同步 rename 落进
+ * 页缓存，同机读者（花名册/stop/steer）立刻看得到，进程崩溃不丢，
+ * 正常退出前 beforeExit 兜底刷盘。慢盘上逐次 fsync 约 15–20ms 且
+ * 同步阻塞事件循环：并行 delegate 每线程注册+心跳都付这笔，并行
+ * 也摊不掉（第 35 批剖析，见 docs/parallel-delegate.md）。
+ */
+export function saveSubagentRegistry(
+  home: string,
+  registry: SubagentRegistry,
+  opts?: { fsync?: "sync" | "coalesced" },
+): void {
   const path = subagentRegistryPath(home);
   mkdirSync(dirname(path), { recursive: true });
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new ResumeError("子 agent 注册表不能是符号链接");
@@ -144,10 +162,11 @@ export function saveSubagentRegistry(home: string, registry: SubagentRegistry): 
   const fd = openSync(tmp, "w", 0o600);
   try {
     writeSync(fd, JSON.stringify(registry, null, 2), null, "utf-8");
-    fsyncSync(fd);
+    if (opts?.fsync !== "coalesced") fsyncSync(fd);
   } finally { closeSync(fd); }
   renameSync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
+  if (opts?.fsync === "coalesced") scheduleCoalescedFsync(path);
 }
 
 function getRun(registry: SubagentRegistry, runId: string): SubagentRun {
@@ -191,7 +210,8 @@ export function registerSubagentRun(
     createdAt: at, updatedAt: at,
   };
   registry.runs.push(row);
-  saveSubagentRegistry(home, registry);
+  // 注册是存活信号不是裁决：fsync 合并（第 35 批，口径见 saveSubagentRegistry）。
+  saveSubagentRegistry(home, registry, { fsync: "coalesced" });
   return row;
 }
 
@@ -216,7 +236,8 @@ export function heartbeatSubagent(home: string, runId: string, lastStep: string)
   row.lastStep = String(lastStep).slice(0, 300);
   row.lastHeartbeatAt = nowIso();
   row.updatedAt = nowIso();
-  saveSubagentRegistry(home, registry);
+  // 心跳每轮工具调用一次，是存活信号不是裁决：fsync 合并（第 35 批）。
+  saveSubagentRegistry(home, registry, { fsync: "coalesced" });
   return row;
 }
 
