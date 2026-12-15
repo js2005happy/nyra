@@ -153,6 +153,7 @@ export const SLACK_APP_TOKEN_ENV = "SLACK_APP_TOKEN";
 export const SLACK_BOT_TOKEN_ENV = "SLACK_BOT_TOKEN";
 export const WHATSAPP_TOKEN_ENV = "WHATSAPP_ACCESS_TOKEN";
 export const WHATSAPP_PHONE_ID_ENV = "WHATSAPP_PHONE_NUMBER_ID";
+export const WHATSAPP_APP_SECRET_ENV = "WHATSAPP_APP_SECRET";
 /**
  * 密码箱/keys.json 里的条目名就是环境变量名（与 keystore 的口径一致：
  * `telegram-bot-token` 这种小写连字符名过不了 validEnvName，进不了
@@ -163,6 +164,7 @@ export const SLACK_APP_TOKEN_KEY = "SLACK_APP_TOKEN";
 export const SLACK_BOT_TOKEN_KEY = "SLACK_BOT_TOKEN";
 export const WHATSAPP_TOKEN_KEY = "WHATSAPP_ACCESS_TOKEN";
 export const WHATSAPP_PHONE_ID_KEY = "WHATSAPP_PHONE_NUMBER_ID";
+export const WHATSAPP_APP_SECRET_KEY = "WHATSAPP_APP_SECRET";
 
 export interface AgentRunResult {
   text: string;
@@ -657,7 +659,15 @@ export class BotRunner {
       if (typeof this.adapter.downloadFile !== "function") {
         return { ok: false, error: "这个渠道不支持下载语音文件" };
       }
-      const downloaded = await this.adapter.downloadFile(att.fileId);
+      // 第 46 批：语音同附件口径——平台已报大小超上限先拒，不下载；
+      // 下载本身也把上限下沉给适配器流式封顶。
+      if (typeof att.sizeBytes === "number" && Number.isFinite(att.sizeBytes) && att.sizeBytes > this.policy.attachmentMaxBytes) {
+        return { ok: false, error: `语音文件太大（超过 ${Math.round(this.policy.attachmentMaxBytes / (1024 * 1024))} MB 上限），已跳过` };
+      }
+      const downloaded = await this.adapter.downloadFile(att.fileId, this.policy.attachmentMaxBytes);
+      if (downloaded.bytes.length > this.policy.attachmentMaxBytes) {
+        return { ok: false, error: "语音文件太大，已跳过" };
+      }
       const mimeType = att.mimeType ?? downloaded.mimeType ?? "audio/ogg";
       if (this.voiceTranscribeFn) {
         const res = await this.voiceTranscribeFn(downloaded.bytes, mimeType, att.name ?? downloaded.fileName);
@@ -1614,25 +1624,32 @@ export function resolveSlackTokens(home: string): {
   return { appToken: app, botToken: bot, source: "missing" };
 }
 
-/** WhatsApp 凭证解析：access token + 号码 id 各三来源，同款口径。 */
+/** WhatsApp 凭证解析：access token + 号码 id 各三来源，同款口径。
+ * 第 46 批：app secret（WHATSAPP_APP_SECRET，webhook 验签用）独立按
+ * env > vault > file 解析并随凭证返回，生产构造必须传给适配器——
+ * 没配时适配器 handleWebhook fail-closed，不再跳过验签。 */
 export function resolveWhatsAppCredentials(home: string): {
   token: string | null;
   phoneNumberId: string | null;
+  appSecret: string | null;
   source: "env" | "vault" | "file" | "missing";
 } {
   const tokenEnv = process.env[WHATSAPP_TOKEN_ENV];
   const phoneEnv = process.env[WHATSAPP_PHONE_ID_ENV];
+  const secretEnv = process.env[WHATSAPP_APP_SECRET_ENV]?.trim() || null;
+  const [tokenVault, phoneVault, secretVault] = getCredentials(
+    [WHATSAPP_TOKEN_KEY, WHATSAPP_PHONE_ID_KEY, WHATSAPP_APP_SECRET_KEY], home);
+  const appSecret = secretEnv || secretVault || getFileKey(WHATSAPP_APP_SECRET_KEY, home) || null;
   if (tokenEnv && tokenEnv.trim() && phoneEnv && phoneEnv.trim()) {
-    return { token: tokenEnv.trim(), phoneNumberId: phoneEnv.trim(), source: "env" };
+    return { token: tokenEnv.trim(), phoneNumberId: phoneEnv.trim(), appSecret, source: "env" };
   }
-  const [tokenVault, phoneVault] = getCredentials([WHATSAPP_TOKEN_KEY, WHATSAPP_PHONE_ID_KEY], home);
-  if (tokenVault && phoneVault) return { token: tokenVault, phoneNumberId: phoneVault, source: "vault" };
+  if (tokenVault && phoneVault) return { token: tokenVault, phoneNumberId: phoneVault, appSecret, source: "vault" };
   const tokenFile = getFileKey(WHATSAPP_TOKEN_KEY, home);
   const phoneFile = getFileKey(WHATSAPP_PHONE_ID_KEY, home);
-  if (tokenFile && phoneFile) return { token: tokenFile, phoneNumberId: phoneFile, source: "file" };
+  if (tokenFile && phoneFile) return { token: tokenFile, phoneNumberId: phoneFile, appSecret, source: "file" };
   const token = tokenEnv?.trim() || tokenVault || tokenFile || null;
   const phoneNumberId = phoneEnv?.trim() || phoneVault || phoneFile || null;
-  return { token, phoneNumberId, source: "missing" };
+  return { token, phoneNumberId, appSecret, source: "missing" };
 }
 
 type BotChannelName = "telegram" | "discord" | "slack" | "whatsapp";
@@ -2068,7 +2085,7 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
         releaseClaim();
         return 1;
       }
-      adapter = new WhatsAppAdapter({ token: creds.token, phoneNumberId: creds.phoneNumberId });
+      adapter = new WhatsAppAdapter({ token: creds.token, phoneNumberId: creds.phoneNumberId, ...(creds.appSecret ? { appSecret: creds.appSecret } : {}) });
     } else if (cn === "telegram") {
       // 第 5 批：异步解析——config 配了 token_source="connector" 时启动
       // 时才走 authd 交换 surrogate（只在内存里，不落盘）。

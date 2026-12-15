@@ -51,6 +51,40 @@ export function formatBytes(n: number): string {
   return `约 ${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** 流式读响应体并累计封顶（第 46 批）：累计超 maxBytes 立即 cancel 并抛错，
+ * 不整包进内存后再查大小。无 body 流时退回 arrayBuffer 后查（假 fetch 兼容）。
+ * label 只写渠道名，不带 URL/token。 */
+export async function readResponseCapped(res: Response, maxBytes: number, label: string): Promise<Buffer> {
+  const cap = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : 0;
+  const declared = Number(res.headers?.get?.("content-length"));
+  if (cap > 0 && Number.isFinite(declared) && declared > cap) {
+    try { await res.body?.cancel(); } catch { /* ignore */ }
+    throw new Error(`${label}附件太大（${formatBytes(declared)}，超过 ${formatBytes(cap)} 上限），已停止下载`);
+  }
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (cap > 0 && buf.length > cap) {
+      throw new Error(`${label}附件太大（${formatBytes(buf.length)}，超过 ${formatBytes(cap)} 上限），已停止下载`);
+    }
+    return buf;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (cap > 0 && total > cap) {
+      try { await reader.cancel(); } catch { /* ignore */ }
+      throw new Error(`${label}附件太大（超过 ${formatBytes(cap)} 上限），已停止下载`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks, total);
+}
+
 function extensionOf(name: string | undefined): string {
   if (!name) return "";
   const base = name.split(/[\\/]/).pop() ?? "";
@@ -77,9 +111,13 @@ export async function processAttachment(
   if (typeof adapter.downloadFile !== "function") {
     return { kind: "unsupported", notice: "当前渠道不支持下载附件，请把内容贴成文字再发。", meta };
   }
+  // 第 46 批：下载前预检——平台已报大小且超上限时直接跳过，不下载。
+  if (typeof att.sizeBytes === "number" && Number.isFinite(att.sizeBytes) && att.sizeBytes > opts.maxBytes) {
+    return { kind: "unsupported", notice: `附件太大（${formatBytes(att.sizeBytes)}，超过 ${formatBytes(opts.maxBytes)} 上限），已跳过。`, meta };
+  }
   let downloaded: { bytes: Buffer; fileName?: string | undefined; mimeType?: string | undefined };
   try {
-    downloaded = await adapter.downloadFile(att.fileId);
+    downloaded = await adapter.downloadFile(att.fileId, opts.maxBytes);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     return { kind: "unsupported", notice: `附件下载失败（${reason}），请重试或把内容贴成文字。`, meta };

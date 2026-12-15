@@ -18,6 +18,32 @@ export type BotChannel = "telegram" | "discord" | "slack" | "whatsapp";
 
 export type BotChatType = "private" | "group" | "supergroup" | "channel";
 
+// 第 46 批：渠道入站边界（各适配器共用同一口径，防平台侧洪峰/畸形帧把
+// 内存与模型上下文打爆）。
+/** 适配器 inbox 上限（条）：超了 FIFO 丢最旧。 */
+export const BOT_INBOX_MAX = 1000;
+/** WebSocket 单帧上限（字节）：超了整帧丢弃。 */
+export const BOT_WS_FRAME_MAX_BYTES = 256 * 1024;
+/** 入站正文上限（字）：超了截断并在末尾标注（不整条丢弃）。 */
+export const BOT_TEXT_MAX_CHARS = 20000;
+/** 入站 mentions/attachments/files/entities 等数组上限（项）：只取前 N 项。 */
+export const BOT_ARRAY_MAX = 100;
+/** 附件下载默认上限（字节，与 BotPolicy.attachmentMaxBytes 默认同口径）。 */
+export const BOT_DOWNLOAD_MAX_BYTES = 10 * 1024 * 1024;
+
+/** 正文截断到上限并标注（总长仍 ≤ 上限）；未超限原样返回。 */
+export function capInboundText(text: string): string {
+  if (text.length <= BOT_TEXT_MAX_CHARS) return text;
+  const marker = "…（消息过长，已截断）";
+  return text.slice(0, BOT_TEXT_MAX_CHARS - marker.length) + marker;
+}
+
+/** inbox 入队并 FIFO 封顶（丢最旧，保最新）。 */
+export function pushInbox(inbox: InboundMessage[], msg: InboundMessage): void {
+  inbox.push(msg);
+  if (inbox.length > BOT_INBOX_MAX) inbox.splice(0, inbox.length - BOT_INBOX_MAX);
+}
+
 /** Bot 角色（router.ts 认的权限档位）：owner（机主）/ admin（管理员）/ member（受信任用户）/ guest（默认外部用户）。 */
 export type BotRole = "owner" | "admin" | "member" | "guest";
 
@@ -112,8 +138,10 @@ export interface ChannelAdapter {
   editText(chatId: string, messageId: string, text: string): Promise<void>;
   /** 回应一次按钮点击（消掉客户端的等待转圈；平台不支持时忽略）。 */
   answerCallback?(callbackId: string, text: string): Promise<void>;
-  /** 按平台侧 file_id 下载附件（返回字节；平台不支持或拿不到时抛错；Phase 3）。 */
-  downloadFile?(fileId: string): Promise<{ bytes: Buffer; fileName?: string | undefined; mimeType?: string | undefined }>;
+  /** 按平台侧 file_id 下载附件（返回字节；平台不支持或拿不到时抛错；Phase 3）。
+   * maxBytes 是流式下载的硬上限（累计超限即 abort，不整包进内存后再查）；
+   * 不传按 BOT_DOWNLOAD_MAX_BYTES（附件默认口径）。 */
+  downloadFile?(fileId: string, maxBytes?: number): Promise<{ bytes: Buffer; fileName?: string | undefined; mimeType?: string | undefined }>;
 }
 
 
