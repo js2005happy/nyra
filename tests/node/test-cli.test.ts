@@ -17,6 +17,24 @@ test("CliTest.test_version_string", () => {
   expect(USAGE).toContain("0.5.15");
 });
 
+// 第 24 批启动瘦身守卫：只在单个子命令用到的重 handler 必须动态 import
+// 懒加载，不许退回 cli.ts 顶部静态 import（--help 会白付解析成本）。
+// 判据看源码：这些模块只能出现在 await import(...) 里。
+test("CliTest.test_heavy_subcommand_handlers_stay_lazy", () => {
+  const src = readFileSync(join(import.meta.dir, "../../src/cli.ts"), "utf-8");
+  const lazyModules = [
+    "phoneCli", "hubCli", "telemetryCli", "acpCli", "a2aCli", "modelsCli",
+    "orgCli", "searchCli", "editorCli", "callLedger", "budgetCli", "agui",
+    "sso", "goal", "scriptCli", "handoverCli", "roster", "sideEffects",
+    "heartbeat", "learningCli", "costCli", "memoryGateCli", "optimizer",
+    "doctor", "onboarding", "botTakeover",
+  ];
+  for (const mod of lazyModules) {
+    expect(src).not.toContain(`from "./${mod}.ts"`);
+    expect(src).toContain(`await import("./${mod}.ts")`);
+  }
+});
+
 test("CliTest.test_parse_args_flags", () => {
   const a = parseArgs(["--help"]);
   expect(a.help).toBe(true);

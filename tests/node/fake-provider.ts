@@ -8,7 +8,7 @@ export interface FakeScriptStep {
   promptTokens?: number;
 }
 
-export function fakeProvider(steps: FakeScriptStep[], opts?: { name?: string; model?: string; delayMs?: number }): ProviderLike & { calls: number } {
+export function fakeProvider(steps: FakeScriptStep[], opts?: { name?: string; model?: string; delayMs?: number; delayCalls?: number }): ProviderLike & { calls: number } {
   let calls = 0;
   const provider = {
     name: opts?.name ?? "fake",
@@ -17,7 +17,9 @@ export function fakeProvider(steps: FakeScriptStep[], opts?: { name?: string; mo
     calls: 0,
     hasCredentials: () => true,
     async chat(_messages: unknown[], _tools?: unknown, _timeout?: number): Promise<Record<string, unknown>> {
-      if (opts?.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
+      // delayCalls：只让前 N 次调用睡（默认每次都睡）；停止类用例只需首轮慢、
+      // 恢复轮立刻回，省掉一整轮构造睡眠（第 24 批）。
+      if (opts?.delayMs && calls < (opts.delayCalls ?? Infinity)) await new Promise((r) => setTimeout(r, opts.delayMs));
       calls += 1;
       provider.calls = calls;
       const step = steps[Math.min(calls - 1, steps.length - 1)] ?? { content: "完成。" };

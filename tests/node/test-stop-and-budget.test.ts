@@ -140,11 +140,12 @@ test("StopBudgetTest.test_stop_idle_session_is_noop", async () => {
   } finally { await gw.stop(); }
 });
 
-// 显式 30 秒超时（第 17 批定性）：假 provider 每轮固定睡 2 秒、共两轮，
-// 设计内睡眠就 4 秒，加上网关启停与轮询等待，单跑实测必超默认 5 秒
-// （不是代码变慢，是测试本身按构造超限）。先例：第 15 批 CLI 烟测 30 秒。
+// 显式 30 秒超时（第 17 批定性）：假 provider 首轮固定睡 2 秒（留出
+// 运行中回退 409 与停止的操作窗口），恢复轮不睡（第 24 批 delayCalls: 1，
+// 原两轮各睡 2 秒、设计内睡眠 4 秒）；加上网关启停与轮询等待仍留显式
+// 超时防负载抖动。先例：第 15 批 CLI 烟测 30 秒。
 test("StopBudgetTest.test_stop_running_marks_interrupted_then_resumes", async () => {
-  const provider = fakeProvider([{ content: "第一轮答完了。" }], { delayMs: 2000 });
+  const provider = fakeProvider([{ content: "第一轮答完了。" }], { delayMs: 2000, delayCalls: 1 });
   const { gw, base, h } = await startGw({ provider });
   try {
     const sid = await createSession(base, h);
