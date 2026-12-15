@@ -2,8 +2,8 @@
 // 并按方案 2.6 第 7 条分层：网关阈值 85% / agent 阈值 50%（可按模型覆盖）；
 // 压缩顺序：先剪旧工具结果（不调 LLM）→ 再选边界 → 最后辅助模型结构化摘要。
 import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { loadSession, saveSession, loadMemorySummary, loadAgentsMd } from "./memory.ts";
+import { basename, join } from "node:path";
+import { loadSession, saveSession, loadMemorySummary, loadAgentsMd, sessionPath } from "./memory.ts";
 
 export const COMPACT_SYSTEM_INSTRUCTION =
   "你是会话压缩助手。把以下对话压缩成一份要点摘要（中文，不超过 800 字），" +
@@ -217,7 +217,8 @@ export async function compactSessionFile(
   opts?: { workdir?: string; memoryPath?: string; reRead?: string | null },
 ): Promise<Record<string, unknown>> {
   const dir = sessionsDir ?? join(home ?? process.env.NYRA_HOME ?? "", "sessions");
-  const path = join(dir, `${sessionId}.jsonl`);
+  // 第 48 批：此前裸拼 sessionId，靠后续 load/save 校验兜底；先验再拼。
+  const path = sessionsDir ? join(dir, basename(sessionPath(sessionId, home))) : sessionPath(sessionId, home);
   if (!existsSync(path)) throw new Error(`会话不存在：${sessionId}`);
   const messages = (loadSession(sessionId, home) ?? []) as ChatMessageLike[];
   const reRead = opts && "reRead" in opts

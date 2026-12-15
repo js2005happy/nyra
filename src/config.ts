@@ -53,11 +53,8 @@ export const PROVIDERS: Record<string, ProviderPreset> = {
 
 // 读侧禁读清单的默认值：全新 home 下 .env 与私钥默认拒读（第四份审计 P0）。
 // 放在 config.ts 供 DEFAULT_CONFIG、tools.ts、configExplain.ts 共用。
-export const DEFAULT_DENY_READ_GLOBS = [
-  "**/.env", "**/.env.*", "**/.ssh/id_*", "**/*.pem", "**/*.key",
-  "**/credentials*", "**/secrets/**", "**/.aws/**",
-  "**/.npmrc", "**/.netrc", "**/*.p12", "**/*.pfx",
-];
+export { DEFAULT_DENY_READ_GLOBS } from "./pathGuard.ts";
+import { DEFAULT_DENY_READ_GLOBS } from "./pathGuard.ts";
 
 export const DEFAULT_CONFIG: Record<string, unknown> = {
   provider: "deepseek",

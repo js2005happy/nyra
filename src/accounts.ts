@@ -28,6 +28,7 @@ import { buildAuthUrl, codeChallengeS256, newAuthState, newCodeVerifier, postFor
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { withFileLock } from "./fileLock.ts";
+import { assertNotSymlink } from "./pathGuard.ts";
 
 export class AccountError extends Error {
   constructor(message: string) {
@@ -596,6 +597,7 @@ export function appendAccountAudit(
   const path = join(resolveNyraHome(home), ACCOUNTS_AUDIT_FILE);
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    assertNotSymlink(path, path); // 第 48 批追加不跟随软链
     appendFileSync(path, line + "\n", { encoding: "utf-8", mode: 0o600 });
     scheduleCoalescedFsync(path);
   } catch (err) {

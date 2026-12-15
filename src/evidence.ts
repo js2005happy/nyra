@@ -2,6 +2,7 @@
 // 文件名带序号（001_kind_slug.md），不覆盖；头部含来源/抓取时间/类型；正文最多 20000 字。
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
 import { safeUrlForLog, scrubSecretText } from "./secretScrub.ts";
 
 export const MAX_EVIDENCE_CHARS = 20000;
@@ -20,7 +21,14 @@ export class EvidenceStore {
   private index = 0;
 
   constructor(baseDir: string, sessionId: string) {
+    // 第 48 批：sessionId 此前裸拼且立即 mkdir+chmod——ACP 远端给
+    // "../../x" 可在任意位置建目录改权限。与 artifacts 同款校验。
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(sessionId) || sessionId.includes("..")
+      || sessionId.endsWith(".") || hasReservedSegment(sessionId)) {
+      throw new Error(`证据会话 id 无效：${sessionId}`);
+    }
     this.dir = join(baseDir, sessionId);
+    assertNotSymlink(this.dir, this.dir);
     // 证据含抓取正文与搜索词：目录 0700，既有目录一并收紧。
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     try { chmodSync(this.dir, 0o700); } catch { /* Windows 无 POSIX 权限位 */ }
@@ -63,6 +71,7 @@ export class EvidenceStore {
 
   read(name: string): string | null {
     const path = join(this.dir, name.replace(/[^A-Za-z0-9_.-]/g, "_"));
+    try { assertNotSymlink(path, name); } catch { return null; }
     if (!existsSync(path)) return null;
     return readFileSync(path, "utf-8");
   }

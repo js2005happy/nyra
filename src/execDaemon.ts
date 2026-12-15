@@ -20,6 +20,8 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { buildChildEnv } from "./childEnv.ts";
+import { existsSync } from "node:fs";
+import { canonicalizePath } from "./pathGuard.ts";
 
 /** 协议版本：客户端与服务端各带一份，不匹配就拒绝（避免半升级错配）。 */
 export const EXEC_PROTOCOL_VERSION = 1;
@@ -383,7 +385,12 @@ export function isWithinRoots(
     const unified = p.replace(/\\/g, "/");
     // resolve 之后还要再统一一次：Windows 的 resolve 输出反斜杠（`C:\work`），不换回来，
     // 下面 `root + "/"` 的比较在 Windows 上全错（CI #841 Windows 全红就是这个原因）。
-    const resolved = resolve(unified).replace(/\\/g, "/").replace(/\/+$/, "");
+    let resolved = resolve(unified);
+    // 第 48 批：已存在的 cwd/root 先 realpath——root 内软链指向外部
+    // 此前词法判定放行。命令本身不受根约束（shell 可 cd 出去），
+    // allowedRoots 只是 cwd 门、不是隔离边界，文档已明示。
+    if (existsSync(resolved)) resolved = canonicalizePath(resolved);
+    resolved = resolved.replace(/\\/g, "/").replace(/\/+$/, "");
     return ci ? resolved.toLowerCase() : resolved;
   };
   const target = norm(cwd);

@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { join, resolve, relative, dirname, sep } from "node:path";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { isWithinCanonical } from "./pathGuard.ts";
 
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_TURN_FILES = 20;
@@ -89,6 +90,10 @@ export class CheckpointStore {
     if (resolved === this.workdir || !resolved.startsWith(this.workdir + sep)) {
       throw new CheckpointError("目标路径不在工作目录内");
     }
+    // 第 48 批：只查末段软链不够——父目录软链同样把撤销写/删带出区。
+    if (!isWithinCanonical(this.workdir, raw)) {
+      throw new CheckpointError("目标路径不在工作目录内（父目录软链）");
+    }
     return raw;
   }
 
@@ -99,6 +104,9 @@ export class CheckpointStore {
     const resolved = resolve(path);
     if (resolved === this.workdir || !resolved.startsWith(this.workdir + sep)) {
       throw new CheckpointError("目标路径不在工作目录内");
+    }
+    if (!isWithinCanonical(this.workdir, path)) {
+      throw new CheckpointError("目标路径不在工作目录内（父目录软链）");
     }
     return relative(this.workdir, resolved).split(sep).join("/");
   }

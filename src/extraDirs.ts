@@ -9,8 +9,9 @@
 //   - **拒绝把工作目录的祖先/根目录加进来**（加 `/` 等于关掉 containment）
 //   - 结果去重、排序，便于测试与展示
 //   - 纯函数（存在性检查由调用方传 false 跳过），便于单测
-import { resolve, sep } from "node:path";
-import { statSync } from "node:fs";
+import { resolve } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { canonicalizePath, isWithinCanonical } from "./pathGuard.ts";
 
 export interface ExtraDirResult {
   ok: string[];
@@ -46,13 +47,16 @@ export function resolveExtraDirs(
       rejected.push({ input, reason: "必须是绝对路径（相对路径含义不明确）" });
       continue;
     }
-    const abs = resolve(input);
+    // 第 48 批：先 realpath 再判——/tmp/link-to-parent 这类软链
+    // 此前词法上不是祖先、写时规范化后却放开整棵上级。
+    let abs = resolve(input);
+    try { abs = realpathSync(abs); } catch { /* 不存在时 checkExists 会拒 */ }
     // 拒绝根目录与工作目录的祖先：加进来等于把整个磁盘设为可写
     if (abs === resolve("/") || /^[A-Za-z]:\\?$/.test(abs)) {
       rejected.push({ input, reason: "不能把根目录设为额外可写" });
       continue;
     }
-    if (workdir && (abs === workdir || workdir.startsWith(abs + sep))) {
+    if (workdir && (canonicalizePath(abs) === canonicalizePath(workdir) || isWithinCanonical(abs, workdir))) {
       rejected.push({ input, reason: "这是工作目录本身或其上级，已在可写范围或会放开整棵上级目录" });
       continue;
     }
@@ -77,10 +81,8 @@ export function resolveExtraDirs(
 
 /** 某个绝对路径是否落在额外可写根之下（含根本身）。 */
 export function isUnderExtraDir(absPath: string, extraDirs: readonly string[]): string | null {
-  const target = resolve(absPath);
   for (const dir of extraDirs) {
-    const root = resolve(dir);
-    if (target === root || target.startsWith(root + sep)) return root;
+    if (isWithinCanonical(dir, absPath)) return resolve(dir);
   }
   return null;
 }

@@ -100,6 +100,7 @@ import { listMarketplacePublic } from "./marketplace.ts";
 import { listDrafts } from "./skillDrafts.ts";
 import { listLearning, type LearningKind, type LearningStatus } from "./learning.ts";
 import { exportAudit } from "./costCaps.ts";
+import { hasReservedSegment } from "./pathGuard.ts";
 import {
   AccountStore, AccountSessionStore, MagicLinkStore,
   loginWithMagicLink, AccountError, type Account,
@@ -1849,8 +1850,10 @@ export class Gateway {
   }
 
   private validSid(raw: string): string | null {
-    const sid = decodeURIComponent(raw);
-    return SESSION_ID_RE.test(sid) ? sid : null;
+    let sid: string;
+    try { sid = decodeURIComponent(raw); } catch { return null; } // 第 48 批：坏 % 编码 400 而非 500
+    if (!SESSION_ID_RE.test(sid) || sid.includes("..") || sid.endsWith(".") || hasReservedSegment(sid)) return null;
+    return sid;
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -3102,7 +3105,8 @@ export class Gateway {
     }
     const teamMatch = /^\/api\/teams\/([^/]+)(\/dispatch)?$/.exec(path);
     if (teamMatch && !teamRunMatch) {
-      const idOrName = decodeURIComponent(teamMatch[1]!);
+      let idOrName: string;
+      try { idOrName = decodeURIComponent(teamMatch[1]!); } catch { this.sendError(res, 400, "路径编码无效"); return true; }
       if (method === "GET" && !teamMatch[2]) {
         const team = getTeam(this.home, idOrName);
         if (!team) { this.sendError(res, 404, `找不到团队 ${idOrName}`); return true; }

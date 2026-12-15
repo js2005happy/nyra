@@ -39,6 +39,12 @@ import { createInterface } from "node:readline";
 import { severityLabel, type LspDiagnostic } from "./lsp.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 import { scrubSecretText } from "./secretScrub.ts";
+import {
+  DEFAULT_DENY_READ_GLOBS, canonicalizePath, hasReservedSegment,
+  isProtectedRelPath, isWithinCanonical, normalizeRelForMatch,
+} from "./pathGuard.ts";
+import { matchPathGlob } from "./permissionRules.ts";
+import { relative, sep as pathSep } from "node:path";
 
 /** 协议版本：host 的 hello 必须报这个版本，不对直接拒绝。 */
 export const EDITOR_PROTOCOL_VERSION = 1;
@@ -385,9 +391,11 @@ export function loadEditorPreviews(home: string): EditorPreview[] {
   try {
     const raw = JSON.parse(readFileSync(path, "utf-8")) as unknown;
     if (!Array.isArray(raw)) return [];
+    // 第 48 批：账本里的 file 此前不复验，apply 时只靠 readWorkspaceFile
+    // 兜 ..；非法相对路径在加载时就滤掉。
     return raw.filter((p): p is EditorPreview =>
       !!p && typeof p === "object" && typeof (p as EditorPreview).id === "string"
-      && typeof (p as EditorPreview).file === "string");
+      && isWorkspaceRelPath((p as EditorPreview).file));
   } catch {
     return [];
   }
@@ -624,17 +632,43 @@ export class EditorBridge {
     }
   }
 
+  /** 工作区文件绝对路径 + 守卫（第 48 批）：此前只有词法校验，
+   * 软链出区、AGENTS.md/.git/config、.env 都能 preview/apply，
+   * 绕过 workspaceWritePath 的受保护与禁读口径。现在 canonical
+   * containment + 受保护名单 + 默认禁读清单三样齐。 */
+  private guardedAbs(relPath: string, write: boolean): string {
+    if (!isWorkspaceRelPath(relPath)) throw new EditorBridgeError(`不是工作区相对路径：${relPath}`);
+    if (hasReservedSegment(relPath)) throw new EditorBridgeError(`拒绝保留设备名路径：${relPath}`);
+    const abs = join(this.workdir, relPath);
+    if (!isWithinCanonical(this.workdir, abs)) {
+      throw new EditorBridgeError(`路径越出工作区（软链）：${relPath}`);
+    }
+    const canonRel = relative(canonicalizePath(this.workdir), canonicalizePath(abs)).split(pathSep).join("/");
+    if (isProtectedRelPath(relPath) || isProtectedRelPath(canonRel)) {
+      throw new EditorBridgeError(`拒绝${write ? "写入" : "读取"}受保护路径：${relPath}`);
+    }
+    const norm = normalizeRelForMatch(relPath);
+    const normCanon = normalizeRelForMatch(canonRel);
+    for (const glob of DEFAULT_DENY_READ_GLOBS) {
+      const g = normalizeRelForMatch(glob);
+      if (matchPathGlob(g, norm) || matchPathGlob(g, norm.split("/").pop() ?? norm)
+        || matchPathGlob(g, normCanon) || matchPathGlob(g, normCanon.split("/").pop() ?? normCanon)) {
+        throw new EditorBridgeError(`拒绝读取敏感路径：${relPath}（命中禁读规则 ${glob}）`);
+      }
+    }
+    return abs;
+  }
+
   /** 读工作区文件（preview/apply 的旧内容来源）；不存在报明确错误，不编内容。 */
   readWorkspaceFile(relPath: string): string {
-    if (!isWorkspaceRelPath(relPath)) throw new EditorBridgeError(`不是工作区相对路径：${relPath}`);
-    const abs = join(this.workdir, relPath);
+    const abs = this.guardedAbs(relPath, false);
     if (!existsSync(abs)) throw new EditorBridgeError(`文件不存在：${relPath}`);
     return readFileSync(abs, "utf-8");
   }
 
   /** 把已校验的预览写盘（apply 的最后一步；调用方须先调 handle({apply}) 校验过）。 */
   applyPreviewToDisk(preview: EditorPreview): void {
-    const abs = join(this.workdir, preview.file);
+    const abs = this.guardedAbs(preview.file, true);
     writeFileSync(abs, preview.newText, "utf-8");
   }
 }

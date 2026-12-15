@@ -4,7 +4,9 @@
 // 每会话最多 50 个，超了删最旧的。内容永不执行；markdown_to_html 先转义
 // 再做 Markdown 变换，源码里的 HTML 永远成不了标记。
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 
@@ -41,7 +43,9 @@ function ensureDir(path: string): void {
 }
 
 function checkSessionId(sessionId: string): string {
-  if (!SESSION_ID_RE.test(sessionId)) throw new Error(`会话 ID 无效：${sessionId}`);
+  if (!SESSION_ID_RE.test(sessionId) || sessionId.includes("..") || sessionId.endsWith(".") || hasReservedSegment(sessionId)) {
+    throw new Error(`会话 ID 无效：${sessionId}`);
+  }
   return sessionId;
 }
 
@@ -51,6 +55,7 @@ function sessionDir(sessionId: string, home?: string): string {
 
 function readRecord(path: string): ArtifactRecord | null {
   try {
+    if (lstatSync(path).isSymbolicLink()) return null; // 第 48 批
     const data = JSON.parse(readFileSync(path, "utf-8")) as ArtifactRecord;
     if (!data || typeof data !== "object" || typeof data.id !== "string") return null;
     return data;
@@ -85,15 +90,15 @@ export function createArtifact(
   };
   const directory = sessionDir(sessionId, home);
   ensureDir(directory);
+  assertNotSymlink(directory, directory);
   const path = join(directory, `${record.id}.json`);
-  const tmp = join(directory, `.${record.id}.tmp`);
-  writeFileSync(tmp, JSON.stringify(record, null, 2), "utf-8");
-  renameSync(tmp, path);
+  atomicWriteFileSync(path, JSON.stringify(record, null, 2), { durability: "coalesced" }); // 第 48 批 wx+随机 tmp
   enforceSessionCap(directory);
   return record;
 }
 
 function enforceSessionCap(directory: string): void {
+  try { if (lstatSync(directory).isSymbolicLink()) return; } catch { return; } // 第 48 批：软链目录不删
   let paths: string[] = [];
   try { paths = readdirSync(directory).filter((f) => f.endsWith(".json")).map((f) => join(directory, f)); } catch { return; }
   if (paths.length <= MAX_PER_SESSION) return;
@@ -112,6 +117,7 @@ export function getArtifact(artifactId: string, home?: string): ArtifactRecord |
   const base = join(homeDir(home), "artifacts");
   if (!existsSync(base)) return null;
   for (const dir of readdirSync(base)) {
+    try { if (lstatSync(join(base, dir)).isSymbolicLink()) continue; } catch { continue; }
     const p = join(base, dir, `${artifactId}.json`);
     if (!existsSync(p)) continue;
     const record = readRecord(p);
@@ -122,7 +128,7 @@ export function getArtifact(artifactId: string, home?: string): ArtifactRecord |
 
 export function listArtifacts(sessionId: string, home?: string): ArtifactMeta[] {
   const directory = sessionDir(sessionId, home);
-  if (!existsSync(directory)) return [];
+  if (!existsSync(directory) || lstatSync(directory).isSymbolicLink()) return [];
   const records: ArtifactRecord[] = [];
   for (const f of readdirSync(directory).filter((x) => x.endsWith(".json")).sort()) {
     const r = readRecord(join(directory, f));
