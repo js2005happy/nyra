@@ -227,21 +227,25 @@ export function recordBotEvent(home: string, runId: string | null, type: string,
 /**
  * 稳定序列化（对象键排序、数组保序；undefined 记 null 与缺失区分不开
  * 无妨——指纹只要求“同参数同指纹、异参数异指纹”）。只喂哈希，不落盘。
+ * 第 68 批：深度封顶 32——完整参数入指纹后参数可任意深嵌套（MCP
+ * args、export_office 的 doc），超深对象截断为标记串，不递归到栈
+ * 溢出抛错；32 层以内序列化结果与封顶前逐字一致，旧指纹不变。
  */
-function stableSerialize(value: unknown, seen: Set<object>): string {
+function stableSerialize(value: unknown, seen: Set<object>, depth = 0): string {
   if (value === null || value === undefined) return "null";
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     return JSON.stringify(value);
   }
   if (typeof value === "bigint") return JSON.stringify(`bigint:${value.toString()}`);
   if (typeof value === "object") {
+    if (depth >= 32) return JSON.stringify("[depth-truncated]");
     if (seen.has(value)) return JSON.stringify("[circular]");
     seen.add(value);
     try {
-      if (Array.isArray(value)) return `[${value.map((v) => stableSerialize(v, seen)).join(",")}]`;
+      if (Array.isArray(value)) return `[${value.map((v) => stableSerialize(v, seen, depth + 1)).join(",")}]`;
       const rec = value as Record<string, unknown>;
       const keys = Object.keys(rec).sort();
-      return `{${keys.map((k) => `${JSON.stringify(k)}:${stableSerialize(rec[k], seen)}`).join(",")}}`;
+      return `{${keys.map((k) => `${JSON.stringify(k)}:${stableSerialize(rec[k], seen, depth + 1)}`).join(",")}}`;
     } finally {
       seen.delete(value);
     }
@@ -256,6 +260,9 @@ function stableSerialize(value: unknown, seen: Set<object>): string {
  * 认 command/fileTarget/cwd，write_file 同一路径换内容、memory_append
  * 换文本都命中同一指纹，session/always 授权等于对该工具该目标全放行。
  * 不带 args/summary 时保持旧公式（旧授权与旧调用方的指纹不变）。
+ * 第 68 批：checkApproval 把完整参数放进 details.args（见 tools.ts），
+ * Bot 侧以 details 全量为 args 入哈希，摘要截断外的尾部差异也异指纹；
+ * args 只进哈希，绝不落明文、绝不进审计与事件。
  */
 export function approvalArgsHash(input: {
   tool: string;
