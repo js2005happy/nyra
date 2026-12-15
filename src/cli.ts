@@ -133,8 +133,6 @@ import { Vault, vaultUsage, VaultError } from "./vault.ts";
 import { runCreator, verifyStagedPlugin, installStagedPlugin, describePlannedChanges, CreatorError } from "./creator.ts";
 import { listHookEntries, runHooks, HOOK_EVENTS } from "./hooks.ts";
 import { runStatusChecks, formatStatusReport } from "./status.ts";
-import { Gateway } from "./gateway.ts";
-import { GatewayClient } from "./gatewayClient.ts";
 import { checkForUpdates, isUpdateCheckEnabled } from "./updateCheck.ts";
 import { ConversationStore } from "./conversations.ts";
 import { rewindTo, rewindEdit, rewindFork, storeHistoryToAgentMessages } from "./rewind.ts";
@@ -154,14 +152,11 @@ import { handleScreenTakeover } from "./botTakeover.ts";
 import { handleInit, handleTemplates, handleWake, makeLineAsker } from "./onboarding.ts";
 import { reviewBusinessAction, appendBusinessRedlineAudit } from "./businessRedlines.ts";
 import { handleVoice, loadAudioFile, resolveVoiceConfig } from "./voice.ts";
-import { handleVoiceCall } from "./voiceCall.ts";
-import { handleVideo } from "./videoCall.ts";
 import { handleSoul, resolveSoulAgentId } from "./soul.ts";
 import { handleExport } from "./office.ts";
 import { handleMedia } from "./mediaIngest.ts";
 import { listPresets } from "./mcpPresets.ts";
 import { buildNotifierFromConfig, handleBot, type BotNotifier } from "./bot/index.ts";
-import { handleChannels } from "./channels/cli.ts";
 import { resolveAgentWorkdir } from "./bot/binding.ts";
 import {
   PluginError, installPlugin, uninstallPlugin, listPlugins, listPluginTombstones, verifyPlugin,
@@ -1114,6 +1109,9 @@ async function handleUi(argv: string[], workdir: string, home: string): Promise<
   const exitOnStdinClose = has("--exit-on-stdin-close");
   const pair = has("--pair");
   const config = loadConfig(home);
+  // 懒加载：gateway 是全仓最重的模块之一，只在 ui 命令时才加载，
+  // 免得每个 CLI 子命令（含 --help/thread/search）都付它的解析成本。
+  const { Gateway } = await import("./gateway.ts");
   const gateway = new Gateway({
       home, workdir,
       host: pair && host === "127.0.0.1" ? "0.0.0.0" : host,
@@ -1197,6 +1195,7 @@ async function handleGw(argv: string[]): Promise<number> {
   };
   const rest = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--url" && argv[i - 1] !== "--token");
   const action = rest[0];
+  const { GatewayClient } = await import("./gatewayClient.ts");
   const client = new GatewayClient({ url: flags("--url"), token: flags("--token") });
   if (!client.token) {
     process.stderr.write("错误：gw 需要 gateway token（--token 或 NYRA_GATEWAY_TOKEN；启动 nyra ui 时终端会打印含 token 的链接）\n");
@@ -7900,7 +7899,10 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "mail-inbox") return handleMailInbox(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "responsibility") return handleResponsibility(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "bot") return handleBot(args.subArgs ?? [], home);
-  if (args.subcommand === "channels") return handleChannels(args.subArgs ?? [], home);
+  if (args.subcommand === "channels") {
+    const { handleChannels } = await import("./channels/cli.ts");
+    return handleChannels(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "reviewer") return handleReviewer(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "judge") return handleJudge(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "verifier") return handleVerifier(args.subArgs ?? [], home);
@@ -7961,7 +7963,10 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "wake") return handleWake(args.subArgs ?? [], home);
   if (args.subcommand === "voice") {
     const sub = args.subArgs ?? [];
-    if (sub[0] === "call") return handleVoiceCall(sub.slice(1), home);
+    if (sub[0] === "call") {
+      const { handleVoiceCall } = await import("./voiceCall.ts");
+      return handleVoiceCall(sub.slice(1), home);
+    }
     if (sub[0] === "livekit") {
       const { handleLiveKitVoice } = await import("./livekitVoice.ts");
       return handleLiveKitVoice(sub.slice(1), home);
@@ -7974,7 +7979,10 @@ export async function main(argv: string[]): Promise<number> {
     }
     return handleVoice(sub, home);
   }
-  if (args.subcommand === "video") return handleVideo(args.subArgs ?? [], home);
+  if (args.subcommand === "video") {
+    const { handleVideo } = await import("./videoCall.ts");
+    return handleVideo(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "export") return handleExport(args.subArgs ?? [], home, resolve(args.workdir));
   if (args.subcommand === "media") return handleMedia(args.subArgs ?? [], home, resolve(args.workdir));
   if (args.subcommand === "skills") return handleSkills(args.subArgs ?? [], home);
