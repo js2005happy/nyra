@@ -889,6 +889,14 @@ interrupted: [],
 status: ["from", "to"],
 };
 
+/**
+ * 已注册运行事件类型全表（第 26 批）：供守卫测试核对每个注册事件在
+ * src/ 里都有真实发出点引用，防止再出现只登记不发出的孤儿事件。
+ * 已知未发出仅两个（sentinel_grant_revoked 设计待用户拍板、
+ * hands_rung_used 无选档调用方），守卫测试里逐项写明原因。
+ */
+export const REGISTERED_EVENT_TYPES: readonly string[] = Object.keys(EVENT_FIELDS);
+
 export const DEFAULT_VERIFY_TIMEOUT = 300;
 export const DEFAULT_VERIFY_RETRIES = 2;
 export const AGENTS_VERIFY_SOURCE = "agents";
