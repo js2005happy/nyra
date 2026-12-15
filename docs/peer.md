@@ -116,7 +116,7 @@ nyra peer handoff --to b --run 20261120-120000-abcdef
 ## 已知局限
 
 - 真实对端未接通过，只在假对端（本机 HTTP）上验过。
-- `answer_question` 的回答花对端 token、无单独计费（对端自己的用量账本会记）。
+- `answer_question` 的回答花对端 token、无单独计费；对端有每日预算闸兜底（grant 好友档默认 20 次/日、非 owner 全局 200 次/日，见 `docs/mcp.md`），用量不进对端 UsageLedger。
 - 实时视频会（多人多 agent 视频会）是缺口 39 的事，本批只做异步。
 - 局域网自动发现没做；跨用户互问的“对方是谁”只认对端名，不做身份认证
 （网关 token 是唯一的鉴权手段，见 `docs/mcp.md`）。

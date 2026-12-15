@@ -84,12 +84,13 @@ MCP 成本上限与审批；不新开协议。
 - **鉴权**：走网关已有的 token（`X-Nyra-Token`：owner token 或设备 token，
   与 `/api/*` 同款）。无 token 或错 token 回 403；服务未开启时端点当不存
   在（404），不泄露端点。
-- **工具**（5 个）：
+- **工具**（6 个）：
 
   | 工具 | 读写 | 说明 |
   |---|---|---|
   | `search_memory` | 读 | BM25 检索长期记忆（`query` 必填，`limit` 默认 5、最多 20） |
   | `query_evidence` | 读 | 读某次运行的事件记录（`run_id` 必填，`limit` 默认 20、最多 100） |
+  | `answer_question` | 读 | 问本机 Nyra 一个问题并等回答（`question` 必填、最多 2000 字；只读 agent 短跑最多 4 轮，回答截到 4000 字，花机主 token，见下预算闸） |
   | `add_memory` | 写 | 往长期记忆追加一条（`text` 必填，最多 2000 字） |
   | `forget_session` | 写 | 删除某个会话在长期记忆里的全部条目（`session_id` 必填；进行中的会话拒绝删除，与缺口 2 的删除 API 同口径） |
   | `dispatch_task` | 写 | 给 Nyra 派一个任务（`task` 必填，最多 8000 字；`mode` 只能是 `readonly` 或 `auto`，默认 `readonly`；任务进队列后按模式跑，须跑 `nyra task worker` 才执行） |
@@ -106,6 +107,16 @@ MCP 成本上限与审批；不新开协议。
   运行目录；事件里只记参数指纹 `args_hash`，不记参数原文）；每次调用另写
   一行审计 `~/.nyra/mcp-server-audit.jsonl`（鉴权失败也记）。`ping` 与
   `notifications/*` 是协议噪声，只进审计、不进运行记录。
+- **answer_question 预算闸**（第 70 批）：回答花机主 token，除速率/并发
+  限流外另有每日总量闸，按次/本地自然日分档：owner 默认不限
+  （`NYRA_LIMIT_MCP_ANSWER_OWNER_PER_DAY` opt-in，0=停用）、device 每台
+  100/日（`NYRA_LIMIT_MCP_ANSWER_DEVICE_PER_DAY`）、grant 好友 20/日
+  （`NYRA_LIMIT_MCP_ANSWER_GRANT_PER_DAY`，同好友多 grant 共用）、非
+  owner 全局 200/日（`NYRA_LIMIT_MCP_ANSWER_GLOBAL_PER_DAY`），0=停用
+  该档，本地午夜重置。计数账本 `mcp-answer-budget.json` 持久保存
+  （重启不清零），损坏时非 owner fail-closed 并明示修复；参数校验
+  失败不计数，普通失败不退，peer 闸满未调用模型时退款。超限回
+  `isError` 文本。机主配了 `max_cost_usd` 时单次回答也守硬顶。
 - **协议**：无状态 Streamable HTTP（2026-07-28）——只回 JSON（暂不支持 SSE
   流式回包），没有会话、不要求也不理会 `Mcp-Session-Id`；主路是
   `server/discover`（回支持的版本列表 + capabilities + `_meta` 里的 serverInfo

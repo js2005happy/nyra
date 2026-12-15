@@ -2192,3 +2192,87 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   runner、eigenflux/providers/eval 探针、全部 git 类
   同步调用（短命、性价比最低）；Windows taskkill /T
   路径未在本机验。
+
+## detached 登记、optimizer async、workflow signal 与 answer 预算（第 70 批）
+
+69 批四项登记续修，工具总数仍 66。
+
+- **detached 拉起处批量登记信号转发**（69 批登记关闭）：
+  sandbox bwrap、commandBackends 本地客户端、execDaemon、
+  providers Codex、knowledgeFetch Chrome、computer、tools
+  shell 两处、windowsSandbox 降级路径、eval live worker/
+  browser、runs verify、editorBridge 子 CLI、eval
+  apiProvider、optimizer verify、MCP 客户端长驻服务器均在
+  spawn 后登记；eval 入口与 worker 另装转发器（不经 cli
+  main，worker 是组长、Chromium 另一组）。MCP 服务器被信号
+  转发杀掉后下一次调用懒重启并重新协商，不让 manager 缓存
+  永久失效。明确不登记：browserUse 拉起的浏览器、
+  computerGuard Xvfb、openUrl 系统打开器（设计上活过父
+  进程、跨命令停），editorCli 交互子 CLI（须留前台进程组
+  直接收 Ctrl+C）。诚实边界：commandBackends 只杀本地
+  docker/ssh 客户端，容器内与 ssh 远端进程不在内；setsid/
+  setpgid 逃逸、直接子进程已退而孙进程重定向 stdio 后仍在
+  组内、父进程 SIGKILL（bwrap die-with-parent 与 Windows
+  Job Object 除外）、pid 复用竞态、Windows exit 同步兜底
+  taskkill 异步不保证，均仍是边界；spawnSync 家族另行登记。
+- **optimizer verify 改 async 杀树**（69 批建议优先，关闭）：
+  VerifyRunner/defaultVerifyRunner/verifyProposal/
+  handleOptimize 全链 async，validation→holdout 顺序与短路
+  不变；spawn bun test 进程组、登记信号转发、stdin 立即
+  EOF、stdout/stderr 分开捕获合并尾 4000、单流 16MB 超限
+  ok:false 无超时前缀、超时前缀与旧语义一致、信号死亡/
+  启动失败 ok:false 不透出启动文案、timeout≤0 不设超时。
+  超时/超限传裸 pid 升级杀；直接子进程宽限内先退而忽略
+  TERM 的孙进程仍在组内时，等宽限补 SIGKILL 后才返回
+  （runs verify 同补此漏口），组已空立即收尾。同提议重入
+  验证拒绝，防双跑双记奖励。诚实边界：库直调且宿主未装
+  转发器时父进程被信号杀仍可能留组（cli 入口已装，不在
+  runner 内私装全局转发器）；不同提议同目标与跨进程竞态
+  仍是既有边界；skills 内联、checkScript、mediaIngest、
+  voice/vision 等同步 runner、探针与 git 同步调用仍登记。
+- **workflow 调用方传 signal**（69 批登记关闭）：新增
+  installProcessCancelSignal（SIGINT/SIGTERM→CancelController，
+  dispose 摘监听，firedSignal 供入口映射 130/143）。CLI
+  workflow run/resume/trial/triggers run、templates
+  trial/run、声明式 agent workflow、interrupt resume、
+  checkpoint replay（非 dry-run）、events poll、calendar
+  check 均在真执行段安装并传 signal；只读子命令不装，不抢
+  askConfirm 的 Ctrl+C 语义。触发器/线程 cron/事件轮询
+  透传同一信号：预取消不执行、不推进 lastFired/firedEvents/
+  last_fired，循环每项前复查，取消不计连续失败也不清零；
+  在途取消仍消费该分钟/事件（既有先标记后执行口径）。
+  runner 补在途取消：llm 与协调者 provider.chat 带 signal
+  （HTTP abort、CLI provider 组杀、fallback 不重试），tool
+  步 ctx 带 cancelSignal，每步/for_each/协调者每轮前查
+  aborted。守护进程 runDaemon 接守护级信号：睡眠可中断、
+  每轮/每轮询器前查，pollers 闭包把同一信号传给 gmail/
+  workflow triggers/thread crons/calendar；gateway webhook
+  每事件新建 controller 登记，stop 时全 abort。诚实边界：
+  定时任务 agent.run 本身不接信号，关停等当前任务落定；
+  gateway stop 不 await 后台 promise，abort 后仍可能写
+  最终账本；getProvider 构造段不可取消；gmail 轮询中途
+  取消时未派发邮件可能已被记 seen（既有口径未改）。
+- **answer_question 每日预算闸**（69 批登记关闭）：按次/
+  本地自然日分档计数（每次 maxTurns=4，次×4 即模型调用
+  上界；不按美元/token，美元闸依赖 opt-in 单价）。owner
+  默认不限（NYRA_LIMIT_MCP_ANSWER_OWNER_PER_DAY opt-in，
+  0=停用）；device 每台 100/日、grant 每好友 20/日（同
+  好友多 grant 共用不叠加）、非 owner 全局 200/日，env
+  分别为 NYRA_LIMIT_MCP_ANSWER_DEVICE_PER_DAY /
+  _GRANT_PER_DAY / _GLOBAL_PER_DAY，0=停用该档。账本
+  mcp-answer-budget.json 在 fileLock 内读-判-增-原子写
+  0600、拒符号链接、只留最近 35 天；损坏时非 owner
+  fail-closed 并备份 .corrupt-* 明示修复，owner 无上限
+  不读账本不受影响。参数校验失败不计数；准入即计数，
+  普通失败不退（模型可能已调用），唯一退款是
+  AgentGateBusyError（peer 闸满、模型未调用）。超限回
+  isError 文本（非 JSON-RPC 错误），全局拒绝不报已用数
+  防泄漏他人活动量；审计记 budget_tier/scope/used/limit，
+  不记问题原文。第二层：机主配 max_cost_usd 时 answer
+  也守单次硬顶（runOne 透传 maxCostUsd+pricing），没配
+  单价时严格模式可能暂停，与 CLI 同口径；分层上限未接
+  （无 soul agent id，硬编码 default 会串账）。仍未修
+  登记：add_memory/forget_session 审查模型调用与
+  dispatch_task（审查+入队任务、队列无长度上限）同类
+  花费面未入预算闸，grant 到不了这两类，待机主在加权
+  计数与队列上限之间定；answer 用量不进 UsageLedger。
