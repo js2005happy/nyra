@@ -538,15 +538,11 @@ export async function resolveSlackApprovalCallback(
   if (!parsed) {
     return { status: "not-found", reason: "不是审批卡按钮回调（payload 里没有 slack:approve:/slack:reject: 按钮）。" };
   }
-  const result = await opts.bridge.decide(parsed.approvalId, parsed.decision === "approved", opts.decidedBy, "button", "once");
+  const result = await opts.bridge.decide(parsed.approvalId, parsed.decision === "approved", opts.decidedBy, "button", "once", "slack");
   if (!result.ok) {
-    if (result.reason === "not-found") {
-      return { status: "not-found", approvalId: parsed.approvalId, reason: `找不到审批 ${parsed.approvalId}（可能已被清理）。` };
-    }
-    if (result.reason === "not-pending") {
-      return { status: "not-pending", approvalId: parsed.approvalId, reason: `审批 ${parsed.approvalId} 已处理过，重复回调不再解决（幂等）。` };
-    }
-    return { status: "not-approver", approvalId: parsed.approvalId, reason: `决定人 ${opts.decidedBy} 不在 owner/admin 白名单里，回调无效。` };
+    // 第 51 批：桥 decide 对外统一 not-found（不泄露存在性/审批人状态），
+    // 这里不再区分 not-pending/not-approver，真实原因只进桥审计。
+    return { status: "not-found", approvalId: parsed.approvalId, reason: `审批 ${parsed.approvalId} 未解决（不存在、已处理或决定人无权，统一口径）。` };
   }
   appendConnectorAudit(home, {
     action: "call",

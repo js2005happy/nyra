@@ -116,7 +116,7 @@ async function runSlackApprovalRoundtrip(ctx: FlowContext): Promise<{ checks: Fl
   const parsed = resolution.status !== "not-found" || resolution.approvalId !== undefined;
   const checks: FlowCheck[] = [
     check("callback-parsed", parsed, parsed ? `解析出审批 ${resolution.approvalId ?? "（未知）"}。` : resolution.reason),
-    check("approver-allowed", bridge.canApprove(decidedBy), bridge.canApprove(decidedBy) ? `决定人 ${decidedBy} 在 owner/admin 白名单里。` : `决定人 ${decidedBy} 不在 owner/admin 白名单里。`),
+    check("approver-allowed", bridge.canApprove(decidedBy, undefined, "slack"), bridge.canApprove(decidedBy, undefined, "slack") ? `决定人 ${decidedBy} 在 Slack 渠道 owner/admin 白名单里。` : `决定人 ${decidedBy} 不在 Slack 渠道 owner/admin 白名单里。`),
   ];
   if (resolution.status === "resolved") {
     checks.push(check("approval-resolved", true, resolution.reason));
