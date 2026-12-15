@@ -1206,3 +1206,70 @@ lock）；trustedDependencies 未显式声明，传递依赖 install
 与 Gradle 依赖锁定、字体/权重出处许可不在本批（core 范围外
 或需用户决策）；无自更新机制（updateCheck 只查不下），安装
 脚本取自 main 分支、哈希与二进制同源、升级无回滚备份。
+
+## 资源上限纪律（第 54 批）
+
+- **统一口径**：新 `src/resourceLimits.ts`——上限一律
+  `NYRA_LIMIT_<名>` 环境变量机主可调（全串整数解析、夹区间、
+  无效回默认，远程内容设不了 env）；超限保留头部并明示省略
+  数/上限值，不静默丢、不误伤正常大任务。触发拒绝的文案
+  写清上限与调法。
+- **累积封顶**：shell 三路（流式/非流式/沙箱）、Seatbelt、
+  命令后端、Codex CLI 子进程输出累积默认每流 1Mi 字符
+  （`NYRA_LIMIT_SHELL_OUTPUT_CHARS`），省略说明拼在截断之后
+  保证可见；LSP 帧缓冲 16Mi 字符超限断开重连；Bot 非
+  Telegram 渠道空批短睡 250ms 防忙等烧 CPU；入职行提问器
+  缓冲/积压封顶。工具出口中央上限 256Ki 字符
+  （`NYRA_LIMIT_TOOL_RESULT_CHARS`），围栏前截、尾标不吃。
+- **解析上限**：read_file 超 8MiB 只读头部 64KiB 并明示真实
+  大小（`NYRA_LIMIT_READ_FILE_BYTES`），edit_file 超限明确
+  拒绝；grep 遍历深度 32、文件数 20000
+  （`NYRA_LIMIT_GREP_FILES`）、单文件 2MiB 跳过，结果明示
+  可能不完整。
+  list_dir 条目上限 1000 明示截断。PDF：stat 先行、Flate
+  解压 64MiB 封顶、ToUnicode bfrange 宽度 ≤65536（此前一行
+  可数十亿次循环）。聊天 zip：整包 128MiB stat 先行、只解压
+  第一条 conversations.json、脱敏递归深度 ≤64。Provider
+  响应体流式封顶 16MiB（`NYRA_LIMIT_PROVIDER_BODY_BYTES`）、
+  超时罩到正文读完、模型列表 ≤1000。
+- **账本分段轮转（40 批登记定案）**：高频审计/记账账本
+  （bot/gateway/policy/connector/peer 审计、intent 裁决、
+  用量、MCP 花费）超 8MiB 分段
+  （`NYRA_LIMIT_LEDGER_SEGMENT_BYTES`）：旧段改名
+  `<file>.000001` 等，manifest 记每段 sha256 与上一条
+  manifest 哈希链；**只分段、永不删行删段**，删段是机主
+  显式决定；读取方读全部段，缺段计入 incomplete/skipped
+  （SIEM 导出、MCP 成本 fail-closed 口径不变）。
+- **保留上限**：影子快照每工作目录留 50
+  （`NYRA_LIMIT_SHADOW_SNAPSHOTS`）；证据分区 2000 文件
+  （`NYRA_LIMIT_EVIDENCE_FILES`）超限最旧一半归档子目录、
+  不删；检查点 undone 留 5（`NYRA_LIMIT_CHECKPOINT_UNDONE`）；
+  终态 run 目录留 1000（`NYRA_LIMIT_RUNS_KEEP`，running/
+  queued/awaiting_approval/interrupted 永不删）；corrupt
+  备份每源留最新 3（`NYRA_LIMIT_CORRUPT_BACKUPS`，启动清扫）；
+  conversations.db 保留期机主 opt-in
+  （`NYRA_LIMIT_CONVERSATION_DAYS` 设了才 prune，默认不删历史）。
+- **长驻表封顶**：读缓存 512 条（命中刷新位置）、网关 runs
+  200（保 running/pending）、网关事件 2000/会话（游标单调、
+  旧游标落丢弃区从最旧存活续）、ACP 会话 200/transcript
+  1000 条（全文在会话文件）。
+
+诚实边界（登记未修）：全局并发 agent 无闸（gateway/bot/
+AG-UI/A2A/ACP 只限同会话一轮）、Hub 连接/hello/扇出与账本
+非终态积压、execDaemon 单连接无限并发 spawn、HTTP/SSE
+连接与速率闸、Bot 入队前附件/转写放大、workQueue/scheduler
+容量、video 信令/egress 连接闸、repoMap 软链环与全仓扫描、
+群 Bot 嵌套委派放大、glob/正则回溯（memo 与长度顶）、
+teamPack/workflow 深嵌套预检、notes/skills 全量扫描与注入
+上限、媒体整读与字幕、office 导出总字节、知识/记忆导入
+整读、配置旁路直读与账本整读 helper——均为审计登记、
+下一批优先；低频审计账本约 30 种未接分段轮转
+（框架已备、逐个接入是机械活）；approval-cards 状态账本、
+computer/phone-activity、proactivity、schedule-returns、
+inbox 未轮转；sessions/*.jsonl 与记忆条目无保留上限；
+语音/视频落盘（voice mp3、videoCall 帧、录制账本）未清扫；
+影子快照 git 后端只删 worktree 元数据，对象回收靠 git gc；
+证据归档只界定单目录文件数、总磁盘仍是机主保留决策；
+无磁盘剩余空间水位守卫；tasks/ 目录、run list 全量加载、
+检查点 records 全量解析未界定；eval 工具子进程累积未封顶
+（开发工具面）。
