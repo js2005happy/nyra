@@ -25,6 +25,7 @@ import { atomicWriteJson } from "../bot/dedupAndQuota.ts";
 import { RunStore } from "../runs.ts";
 import { EvidenceStore } from "../evidence.ts";
 import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "../auditWarn.ts";
 
 /** 授权四态：未授权 / 已授权 / 已过期 / 已撤销。 */
 export type ConnectorAuthState = "unauthorized" | "authorized" | "expired" | "revoked";
@@ -296,8 +297,9 @@ export function appendConnectorAudit(
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     appendFileSync(path, line + "\n", { encoding: "utf-8", mode: 0o600 });
     scheduleCoalescedFsync(path);
-  } catch {
-    /* 审计写不进去不拦授权本身（与 accounts-audit 同款） */
+  } catch (err) {
+    /* 审计写不进去不拦授权本身（与 accounts-audit 同款），但丢账要可见 */
+    warnAuditWriteFailure("connector-audit.jsonl", err);
   }
 }
 
@@ -332,7 +334,8 @@ export function recordConnectorEvent(
       `${type} ${id} ${JSON.stringify(fields)}`,
     );
     return "evidence";
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("连接器证据（events.jsonl 与 evidence/connector 都写不进去）", err);
     return "none";
   }
 }
