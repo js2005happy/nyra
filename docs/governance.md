@@ -2108,3 +2108,87 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   （cli 层信号转发登记后续）；spawnSync 同步路径（runs
   验证命令、skills 内联 shell 等）事后无 pid 杀不了树，
   改 async 登记后续；桌面 Rust 单杀另批。
+
+## grant 只读 MCP、信号转发、compact 入闸与验证命令 async（第 69 批）
+
+68 批四项登记续修，工具总数仍 66。
+
+- **grant 接入 /mcp 二期**（68 批登记关闭）：friendGrants
+  新增 scope `mcp:read`（与 card:read 同口径，签发/吊销/
+  CLI 帮助自动跟上）；/mcp 在 apiAuth 不认时再认
+  `Authorization: Bearer <grant token>`（动态 import 不破
+  懒加载图），须 scope 含 mcp:read、好友仍在账本且未拉黑，
+  过期/吊销/无 scope/拉黑/假 token 一律 403「token 无效」
+  不泄露原因并计入未鉴权速率闸。只读集取既有元数据
+  `MCP_SERVER_TOOLS[].write=false`（search_memory/
+  query_evidence/answer_question）：tools/list 过滤、
+  tools/call 点名写工具直接 -32602 拒绝（不看 allow_writes、
+  不进审查门，fail-closed），拒绝经既有 catch 记审计。
+  限流借 device 档（120/分、并发 2，不高于设备、不新增
+  env），callerKey/审计记 `grant:<peer>:<grantId>` 不记
+  token 明文。诚实边界：只读集含长期记忆与运行证据检索，
+  靠机主显式签发 mcp:read opt-in 把关，再收窄（如只给
+  answer_question）需另定 scope 拆分未做；answer_question
+  花机主 token，grant 无单独预算闸、靠 device 档限流兜底；
+  grant 无独立限流 env。
+- **cli 信号转发**（68 批登记关闭）：登记表+转发器放
+  src/procTree.ts——registerTrackedProcessTree（pid 无效
+  静默、同 pid 不叠条、exit/close/error 自动注销、升级杀
+  进行中不注销防忽略 TERM 的孙进程漏杀）、
+  killTrackedProcessTrees（快照全组 TERM、轮询组探活、
+  宽限到点亲自 KILL 整组补 escalating 定时器被直接子进程
+  退出取消的漏口、并发合流、永不抛错）、同步版兜底、
+  installTrackedProcessTreeSignalForwarding（幂等引用计数，
+  SIGINT/SIGTERM + 'exit' 同步兜底；另有 handler 时只杀组
+  不抢退出，无其他 handler 时杀完按 130/143 退出不吞信号，
+  宽限内二次信号同步 SIGKILL+立即强退）。cli main() 入口
+  安装（快路径不装），REPL SIGINT 在 SessionEnd 竞速后、
+  正常退出 finally、gateway 停机均 await 杀组；hooks/
+  seatbelt/lsp 三处 spawn 后登记。诚实边界：其他 detached
+  拉起处（sandbox bwrap/commandBackends/execDaemon/
+  providers codex/knowledgeFetch/computer/tools shell/
+  windowsSandbox 降级/eval live）未登记，信号退出仍可能
+  成孤儿，下批批量补（每处 1 行）；直接子进程已退、孙进程
+  重定向 stdio 仍在组内跑的登记已注销收不到；父进程
+  SIGKILL 硬死与 setsid 逃逸救不了（既有边界）；Windows
+  taskkill /T 与 SIGTERM 监听未在 Windows 实测；REPL
+  SIGINT 总退出延迟最长约 SessionEnd 3 秒+杀组宽限 2 秒，
+  组全空提前返回，二次 Ctrl+C 立即强退。
+- **手动 compact 入闸 + workflow acquire 传 signal**
+  （68 批登记关闭大部）：手动 compact 入口只有 CLI 两处
+  （REPL /compact 与 --compact，gateway/Bot 无手动
+  compact），此前直调 provider 不入闸；核清为闸外根路径
+  （REPL 串行、上一轮闸格已释放；--compact 独立一次性），
+  两处与 compactSessionFile 整段 withGateSlot("owner")，
+  闸满有界排队、排队满 BusyError 收成「压缩失败」明示
+  不静默不死等。autoCompact 是树内借格绝不入闸，守卫
+  断言 agent.ts 无 withGateSlot 防误包。workflow 新增
+  运行级 signal 穿线（WorkflowRunOptions/Request.signal，
+  不传=旧行为）：llm 步与协调者两处 acquire 传 signal
+  （排队取消摘除等待者抛 CancelError、落 failed 明示
+  「已取消」、已取格 finally 释放不漏），delegate/skill
+  步子 Agent 传 cancelSignal，五处 runner 构造透传。
+  诚实边界：workflow 调用方（CLI workflow run、triggers、
+  threads、templates）尚未传 signal，生产路径仍旧行为，
+  取消能力待入口层接线；llm/协调者已取格后在途
+  provider.chat 不带 signal 掐不断（只保证排队可中断）；
+  手动 compact 不挂取消信号（与 plan 同口径）。
+- **runs 验证命令改 async 杀树**（68 批登记挑一处）：
+  spawnSync 全清单 18 文件逐处评估，挑 runs 验证命令
+  （任意 shell、孙进程面最大、默认 300s、同步阻塞事件
+  循环、runVerifyCommand 本就 async、改动只在本文件）。
+  改 async spawn + treeSpawnOptions 进程组，新 helper
+  runVerifyShell；超时/输出超限 killProcessTreeEscalating
+  传裸 pid（防 shell 先退取消宽限放走忽略 TERM 的孙
+  进程），杀后宽限+1s 未 close 断管道+整组 SIGKILL
+  不无限等。旧语义逐项对齐：退出码、stdout/stderr 合并
+  尾 4000、超时标 timeout（含孙进程占管道）、单流超
+  16MB 杀树标未通过不标超时、启动失败文案、信号死亡
+  exit_code null、stdin 立即 EOF、timeout≤0 不设超时。
+  仍未修登记：skills 内联 execSync（渲染链全同步、改动
+  面大）、optimizer defaultVerifyRunner（同步 runner
+  接口、任意测试代码，建议下批优先）、checkScript、
+  mediaIngest/voice/voiceCall/vision/videoCall 同步
+  runner、eigenflux/providers/eval 探针、全部 git 类
+  同步调用（短命、性价比最低）；Windows taskkill /T
+  路径未在本机验。
