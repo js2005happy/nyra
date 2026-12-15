@@ -34,6 +34,8 @@ import type { BotRole } from "./router.ts";
 import type { BotPolicy } from "./types.ts";
 
 export const BOT_APPROVALS_FILE = "bot-approvals.json";
+/** 第 40 批：审批账本终态项保留上限（pending 不淘汰，见 pruneTerminal）。 */
+export const BOT_APPROVAL_TERMINAL_KEEP = 1000;
 /** 审批 id 长度（8 位 hex，聊天里手打也方便）。 */
 export const APPROVAL_ID_BYTES = 4;
 /** 按钮回调数据前缀（Telegram callback_data 上限 64 字节，id 只有 8 位，够用）。 */
@@ -539,6 +541,23 @@ export class ApprovalBridge {
         void this.expire(item.id, "审批超时（无人审批），已自动拒绝。");
       }
     }
+    this.pruneTerminal();
+  }
+
+  /**
+   * 第 40 批：审批账本只进不出会无界增长（每条决定都整文件重写，越写越慢）。
+   * 终态项只留最新 1000 条，pending 永不淘汰。被淘汰的旧决定在账本文件里
+   * 查不到，但 bot 审计与 bot_approval_decided 事件里仍有记录。
+   * decide() 对被淘汰的 id 返回 not-found（与从没存在过同口径）。
+   */
+  private pruneTerminal(): void {
+    const terminal = [...this.items.values()].filter((i) => i.status !== "pending");
+    if (terminal.length <= BOT_APPROVAL_TERMINAL_KEEP) return;
+    terminal.sort((a, b) => (a.decidedAt ?? 0) - (b.decidedAt ?? 0));
+    for (const item of terminal.slice(0, terminal.length - BOT_APPROVAL_TERMINAL_KEEP)) {
+      this.items.delete(item.id);
+    }
+    this.save();
   }
 
   /**

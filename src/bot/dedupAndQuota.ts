@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
 import { localDateString } from "../usageLedger.ts";
 import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
+import { trimMapFifo } from "../bounded.ts";
 
 export const BOT_DEDUP_FILE = "bot-dedup.json";
 export const BOT_QUOTA_FILE = "bot-quota.json";
@@ -186,6 +187,15 @@ export class QuotaStore {
   chatMinuteAllowed(chatKey: string, limit: number): boolean {
     if (!(limit > 0)) return true;
     const now = Date.now();
+    // 第 40 批：窗口表按聊天索引、只进不出会无界增长。超 10000 条时先清
+    // 过期窗口，再 FIFO 淘汰到 9000（滞回，免得每条消息都全表扫）；
+    // 被淘汰的聊天本分钟计数清零，最坏多放行一个窗口的量。
+    if (this.chatMinute.size > 10_000) {
+      for (const [k, w] of this.chatMinute) {
+        if (now - w.windowStart >= 60_000) this.chatMinute.delete(k);
+      }
+      trimMapFifo(this.chatMinute, 9_000);
+    }
     const win = this.chatMinute.get(chatKey);
     if (!win || now - win.windowStart >= 60_000) {
       this.chatMinute.set(chatKey, { windowStart: now, count: 1 });

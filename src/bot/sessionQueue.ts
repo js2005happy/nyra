@@ -12,6 +12,10 @@
 //   - cancel() 之后同一 key 的新任务照常入队（取消只影响当时的任务，不锁会话）。
 export type QueueResult = "done" | "cancelled";
 
+/** 第 40 批：单会话排队上限。超限的新任务不入队、直接以 cancelled 兑现
+ *  （调用方已有「已取消」收尾口径）；防同一会话被刷屏时队列与闭包无界堆积。 */
+export const SESSION_QUEUE_MAX_QUEUED = 50;
+
 interface QueueEntry {
   fn: (signal: AbortSignal) => Promise<void>;
   controller: AbortController;
@@ -61,6 +65,10 @@ export class SessionQueue {
       entry.reject = reject;
     });
     const q = this.queues.get(sessionKey) ?? [];
+    if (q.length >= SESSION_QUEUE_MAX_QUEUED) {
+      if (timer) clearTimeout(timer);
+      return Promise.resolve("cancelled");
+    }
     q.push(entry);
     this.queues.set(sessionKey, q);
     void this.pump(sessionKey);

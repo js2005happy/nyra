@@ -101,6 +101,7 @@ export {
 } from "./telegramToken.ts";
 import { processAttachments } from "./attachments.ts";
 import { DedupStore, QuotaStore } from "./dedupAndQuota.ts";
+import { trimMapFifo } from "../bounded.ts";
 import { splitMessage } from "./formatter.ts";
 import { BotNotifier } from "./notifier.ts";
 import {
@@ -139,6 +140,8 @@ import {
 import { getTeam, requireCharter } from "../team.ts";
 
 export const BOT_AUDIT_FILE = "bot-audit.jsonl";
+/** 第 40 批：Bot 进程内缓存的会话 Agent 上限（超限淘汰最旧空闲会话）。 */
+export const BOT_AGENTS_MAX = 200;
 export const BOT_TELEGRAM_PID_FILE = "bot-telegram.pid";
 export const BOT_DISCORD_PID_FILE = "bot-discord.pid";
 export const BOT_SLACK_PID_FILE = "bot-slack.pid";
@@ -298,14 +301,20 @@ export class BotRunner {
   private readonly voiceTranscribeFn: VoiceTranscriber | null;
   /** 云端转写用的 provider endpoint（懒建、建一次；建不出来记 null，不再重试）。 */
   private voiceEndpointCache: { done: boolean; endpoint: { baseUrl: string; apiKey: string } | null } = { done: false, endpoint: null };
-  /** 每会话一个 Agent 实例；角色变了就重建（画像、mode、白名单都跟着角色走）。 */
+  /** 每会话一个 Agent 实例；角色变了就重建（画像、mode、白名单都跟着角色走）。
+   *  第 40 批：长驻 Bot 按会话索引的表都要有上限——agents 超限淘汰最旧的
+   *  空闲会话（会话文件在盘上，下条消息重建 Agent 续上；用量快照一并删，
+   *  免得新 Agent 的累计值与旧快照做 delta 丢计数）。 */
   private agents = new Map<string, { agent: Agent; role: BotRole }>();
   /** 每会话上次 flush 的用量快照（delta 制记账，与 CLI 的 makeUsageFlusher 同口径）。 */
   private lastSnap = new Map<string, UsageSnapshot>();
   private lastSpent = new Map<string, number | null>();
   private ledger: UsageLedger;
-  /** 取消过的会话（后台调用结束后的恢复守门：epoch 变了说明已有新任务，不恢复）。 */
+  /** 取消过的会话（后台调用结束后的恢复守门：epoch 变了说明已有新任务，不恢复）。
+   *  epoch 取全局递增号（不按会话从 1 数）：表超限淘汰旧会话后，新任务的
+   *  epoch 也不会与淘汰前挂着的旧闭包撞号。 */
   private abortEpochs = new Map<string, number>();
+  private epochCounter = 0;
   /** 本次排队任务的请求上下文（chatId/threadId/发信人/画像；approveFn 靠它找审批提示该发去哪）。 */
   private sessionCtx = new Map<string, { chatId: string; threadId: string | null; senderId: string; profile: BotProfile }>();
   /** 审批过期扫荡的定时器（startPolling 起、stopPolling 停）。 */
@@ -325,6 +334,8 @@ export class BotRunner {
     const last = this.pairHintCooldown.get(chatId) ?? 0;
     if (now - last < 3600000) return false;
     this.pairHintCooldown.set(chatId, now);
+    // 超限淘汰最旧的冷却记录：被淘汰的聊天最多多收一次配对提示，无害。
+    trimMapFifo(this.pairHintCooldown, 1000);
     return true;
   }
 
@@ -560,9 +571,24 @@ export class BotRunner {
 
   private getAgent(sessionKey: string, profile: BotProfile): Agent {
     const cached = this.agents.get(sessionKey);
-    if (cached && cached.role === profile.role) return cached.agent;
+    if (cached && cached.role === profile.role) {
+      // 命中刷新位置：淘汰按最近使用走，活跃会话不被先淘汰。
+      this.agents.delete(sessionKey);
+      this.agents.set(sessionKey, cached);
+      return cached.agent;
+    }
     const agent = this.buildAgent(sessionKey, profile);
     this.agents.set(sessionKey, { agent, role: profile.role });
+    // 超限淘汰最旧的空闲会话（正在跑的不淘汰）；连带删用量快照（见 agents 注释）。
+    if (this.agents.size > BOT_AGENTS_MAX) {
+      for (const key of [...this.agents.keys()]) {
+        if (this.agents.size <= BOT_AGENTS_MAX) break;
+        if (key === sessionKey || this.queue.isActive(key)) continue;
+        this.agents.delete(key);
+        this.lastSnap.delete(key);
+        this.lastSpent.delete(key);
+      }
+    }
     return agent;
   }
 
@@ -652,8 +678,10 @@ export class BotRunner {
   private async runRealAgent(sessionKey: string, text: string, signal: AbortSignal): Promise<AgentRunResult> {
     const sessionId = memorySessionIdFor(sessionKey);
     const snapshotBefore = loadSession(sessionId, this.home);
-    const epoch = (this.abortEpochs.get(sessionKey) ?? 0) + 1;
+    const epoch = ++this.epochCounter;
+    this.abortEpochs.delete(sessionKey);
     this.abortEpochs.set(sessionKey, epoch);
+    trimMapFifo(this.abortEpochs, 1000, (key) => this.queue.isActive(key));
     const profile = this.sessionCtx.get(sessionKey)?.profile ?? profileForRole("guest", this.policy);
     const agent = this.getAgent(sessionKey, profile);
     const beforeSnap = agent.usage.snapshot();
