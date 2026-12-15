@@ -105,7 +105,6 @@ import { DedupStore, QuotaStore, type BudgetReservation } from "./dedupAndQuota.
 import { isPidAlive } from "../fileLock.ts";
 import { trimMapFifo } from "../bounded.ts";
 import { appendLedgerLine, limitFromEnv, pruneCorruptBackups } from "../resourceLimits.ts";
-import { retentionStartupSweep } from "../retention.ts";
 import { splitMessage } from "./formatter.ts";
 import { scrubSecretText } from "../secretScrub.ts";
 import { BotNotifier } from "./notifier.ts";
@@ -1650,7 +1649,9 @@ export class BotRunner {
     if (this.running) return;
     this.running = true;
     pruneCorruptBackups(this.home); // 第 54 批：corrupt 备份清扫
-    retentionStartupSweep(this.home); // 第 57 批：水位警告/sessions/记忆/video 保留
+    void import("../retention.ts")
+      .then((m) => m.retentionStartupSweep(this.home))
+      .catch(() => { /* 清扫失败不拦启动 */ });
     this.stopController = new AbortController();
     this.startServices();
     try {
