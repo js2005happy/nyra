@@ -625,7 +625,9 @@ bun x tsc -p tsconfig.json --noEmit   # 类型检查
 
 ```
 ├── src/               Node 运行时（0.5.1 唯一实现，Bun --compile 打包成单文件二进制）
-│   ├── cli.ts         入口：参数解析 + 交互 REPL + 全部子命令
+│   ├── entry.ts       独立入口 shim：--help/--version 快路径，其余动态 import cli.ts
+│   ├── cliArgs.ts     轻量前奏层：USAGE 文本 + 语言初始化 + 参数解析
+│   ├── cli.ts         命令分派：交互 REPL + 全部子命令
 │   ├── agent.ts       agent 主循环（plan → 工具调用 → 汇报）+ 模式切换（含创造模式技能）
 │   ├── tools.ts       66 个工具 + 审批 + shell 黑名单
 │   ├── providers.ts   OpenAI 兼容客户端 + 模型自动兜底 + 同模型多 Key 轮换 + 14 个预置

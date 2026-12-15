@@ -625,7 +625,9 @@ Records of real-API end-to-end tests are in [VERIFICATION.md](VERIFICATION.md).
 
 ```
 ├── src/               Node runtime (the only implementation since 0.5.1, packed into a single-file binary with Bun --compile)
-│   ├── cli.ts         entry point: argument parsing + interactive REPL + all subcommands
+│   ├── entry.ts       entry shim: --help/--version fast path, rest dynamically imports cli.ts
+│   ├── cliArgs.ts     light prelude: USAGE text + language init + argument parsing
+│   ├── cli.ts         command dispatch: interactive REPL + all subcommands
 │   ├── agent.ts       agent main loop (plan → tool calls → report) + mode switching (incl. creation-mode skill)
 │   ├── tools.ts       54 tools + approvals + shell blocklist
 │   ├── providers.ts   OpenAI-compatible client + automatic model fallback + multi-key rotation per model + 14 presets

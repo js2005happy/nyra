@@ -10,11 +10,11 @@
   "name": "nyra",
   "private": true,
   "scripts": {
-    "build": "bun build --target=bun --outfile dist/nyra src/cli.ts",
+    "build": "bun build --target=bun --outfile dist/nyra src/entry.ts",
     "build:binaries": "bash scripts/build-binaries.sh",
-    "doctor": "bun run src/cli.ts doctor",
+    "doctor": "bun run src/entry.ts doctor",
     "probes": "bash scripts/run-probes.sh",
-    "setup": "bun run src/cli.ts setup",
+    "setup": "bun run src/entry.ts setup",
     "test": "bun test tests/node",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
