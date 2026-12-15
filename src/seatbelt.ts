@@ -150,9 +150,25 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
     ";; 建 posix shm、查同沙箱进程信息；不放行 node/git 在沙箱内",
     ";; 启动即死（mac CI 三红）。只给这几项，不放开 mach-lookup 全面。",
     '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")',
-    '  (global-name "com.apple.system.logger"))',
+    '  (global-name "com.apple.system.logger")',
+    // 第 65 批：57 批后 mac 真执行仍信号死（echo/git 均 code=-1、
+    // kill -SEGV 变 SIGABRT）——dyld/libSystem 启动 abort 的典型面：
+    // cfprefsd（偏好域）、securityd/trustd（证书链校验）、
+    // notification_center（darwin 通知注册）。只给这几个具名服务，
+    // 不放开 mach-lookup 全面。
+    '  (global-name "com.apple.cfprefsd.daemon")',
+    '  (global-name "com.apple.cfprefsd.agent")',
+    '  (global-name "com.apple.securityd")',
+    '  (global-name "com.apple.trustd")',
+    '  (global-name "com.apple.system.notification_center"))',
     "(allow ipc-posix-shm)",
     "(allow process-info* (target same-sandbox))",
+    // 第 65 批：偏好域只读 + 系统 socket（getaddrinfo/通知走）+
+    // 设备 ioctl（tty 探测）——缺任一项 libSystem 都可能 abort 而非
+    // 返回 EPERM，表现为信号死而非干净报错。
+    "(allow user-preference-read)",
+    "(allow system-socket)",
+    '(allow file-ioctl (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty"))',
     "",
     ";; 读：系统区域 + 工作目录 + 临时目录白名单（第 48 批：此前",
     ";; file-read* 全盘可读，沙箱内 cat ~/.ssh/id_rsa 不受禁读约束）；",
@@ -161,6 +177,12 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
     '  (subpath "/bin") (subpath "/sbin") (subpath "/etc") (subpath "/private/etc")',
     '  (subpath "/dev") (subpath "/private/tmp") (subpath "/private/var/folders")',
     '  (subpath "/private/var/db/timezone") (subpath "/var/db/timezone")',
+    // 第 65 批：dyld shared cache 真身不在 /System 词法路径下——
+    // macOS 14+ 在 Preboot/Cryptexes 卷，SBPL 按内核解析路径匹配，
+    // 只给 /System 时 dyld 打不开 cache 直接 abort（SIGABRT，
+    // 与 59 批 CI mac 信号死形态吻合）。只读这几个系统位置。
+    '  (subpath "/System/Volumes/Preboot") (subpath "/private/preboot")',
+    '  (subpath "/System/Cryptexes") (subpath "/private/var/db/dyld") (subpath "/var/db/dyld")',
     `  ${subpaths(workdirVariants)})`,
     "",
   ];
