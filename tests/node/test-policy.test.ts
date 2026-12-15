@@ -189,19 +189,19 @@ test("PolicyTest.test_store_roundtrip_and_cli_add", async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-test("PolicyTest.test_corrupt_store_is_no_policy_with_audit", () => {
+test("PolicyTest.test_corrupt_store_asks_with_audit", () => {
   const home = tmpHome("nyra-policy-corrupt-");
   writeFileSync(join(home, "policy.json"), "{ 不是 json", { mode: 0o600 });
   const loaded = loadPolicy(home);
   expect(loaded.corrupt).toBe(true);
   expect(loaded.store.rules).toHaveLength(0);
   expect(loaded.warnings.length).toBeGreaterThan(0);
-  // 损坏记了审计，但不拦默认流程：无规则 = 不命中。
+  // 第 42 批：损坏记审计且求值一律 ask（fail-closed），不当无策略放行。
   const auditPath = join(home, POLICY_AUDIT_FILE);
   expect(existsSync(auditPath)).toBe(true);
   expect(readFileSync(auditPath, "utf-8")).toContain("load_failed");
   const result = evaluatePolicyCall(home, { tool: "shell" });
-  expect(result.decision).toBe(null);
+  expect(result.decision).toBe("ask");
   expect(result.corrupt).toBe(true);
   rmSync(home, { recursive: true, force: true });
 });
