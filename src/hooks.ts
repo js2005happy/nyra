@@ -532,7 +532,8 @@ function runOneHook(script: string, payload: string, event: HookEvent, tool: str
       } catch {
         // 杀不掉也照常按超时收尾，不阻塞。
       }
-      // 进程被杀后 close 事件会到；再宽限 1 秒兜底，避免孤儿管道拖住。
+      // 进程被杀后 close 事件通常立刻到；再宽限 250 毫秒兜底，避免孤儿
+      // 管道拖住（宽限烧满时已输出内容照常带回，口径不变，只是少等）。
       setTimeout(() => {
         // 孤儿孙子进程（如钩子里的 `sleep`）可能还攥着管道写端，close 迟迟
         // 不到：直接销毁管道，让主进程事件循环能排空——否则 /exit 或网关关停后
@@ -541,7 +542,7 @@ function runOneHook(script: string, payload: string, event: HookEvent, tool: str
         try { child.stdout?.destroy(); } catch { /* ignore */ }
         try { child.stderr?.destroy(); } catch { /* ignore */ }
         finish({ code: null, stdout: stdout.slice(0, MAX_OUTPUT_CHARS), stderr: stderr.slice(0, MAX_OUTPUT_CHARS), timedOut: true });
-      }, 1000);
+      }, 250);
       // 注意：这里不立即 finish，等 close 事件先到可带回已输出的内容。
       // 若 close 迟迟不到，上面的兜底定时器会收尾。
       void 0;

@@ -434,16 +434,32 @@ export class Vault {
  * 条目缺失、文件损坏时一律返回 null，绝不抛错（config 回退用）。
  */
 export function getCredential(name: string, home?: string): string | null {
+  return getCredentials([name], home)[0] ?? null;
+}
+
+/**
+ * 静默批量读凭据：一次解锁读多条（PBKDF2 600k 次派生约 0.3 秒，逐条读
+ * 等于每条重算一遍）。口径与 getCredential 一致：无 vault 文件、无
+ * NYRA_VAULT_PASSWORD、密码错误、条目缺失、文件损坏时对应位置返回
+ * null，绝不抛错（config 回退用）。
+ */
+export function getCredentials(names: string[], home?: string): (string | null)[] {
   const password = process.env.NYRA_VAULT_PASSWORD;
-  if (!password) return null;
+  if (!password) return names.map(() => null);
   const path = vaultPath(home ?? process.env.NYRA_HOME ?? "");
-  if (!existsSync(path)) return null;
+  if (!existsSync(path)) return names.map(() => null);
   try {
     const vault = new Vault(path);
-    if (!vault.unlock(password)) return null;
-    return vault.get(name);
+    if (!vault.unlock(password)) return names.map(() => null);
+    return names.map((name) => {
+      try {
+        return vault.get(name);
+      } catch {
+        return null;
+      }
+    });
   } catch {
-    return null;
+    return names.map(() => null);
   }
 }
 
