@@ -203,15 +203,17 @@ test("SkillsTest.test_skill_index_truncates_about_100_chars", () => {
   const index = skillIndex([{ name: "long", description: longDesc, when: "", keywords: [], instructions: "x", path: "p" }]);
   const line = index.split("\n")[0];
   expect(line.startsWith("long — ")).toBe(true);
-  const shown = line.slice("long — ".length);
+  // 第 52 批：描述后带来源层标签，截断只算描述部分。
+  const shown = line.slice("long — ".length).replace(/（来源：[^）]*）$/, "");
   expect(shown.endsWith("…")).toBe(true);
   expect([...shown].length).toBe(101); // 100 字描述 + `…`
-  // 短描述不截断、不加 `…`；空描述只剩技能名。
+  expect(line).toContain("（来源：未知来源）");
+  // 短描述不截断、不加 `…`；空描述只剩技能名 + 来源标签。
   const short = skillIndex([
     { name: "a", description: "短描述", when: "", keywords: [], instructions: "x", path: "p" },
     { name: "b", description: "", when: "", keywords: [], instructions: "x", path: "p" },
   ]);
-  expect(short).toBe("a — 短描述\nb");
+  expect(short).toBe("a — 短描述（来源：未知来源）\nb（来源：未知来源）");
 });
 
 test("SkillsTest.test_match_skills_ignores_paths_old_behavior", () => {

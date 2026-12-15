@@ -129,9 +129,12 @@ test("串行：同一会话两条消息按序执行", async () => {
   try {
     const order: string[] = [];
     const { runner } = makeRunner(home, async (_key, text, _signal) => {
-      if (text === "slow") await new Promise((r) => setTimeout(r, 40));
-      order.push(text);
-      return { text: `回：${text}`, promptTokens: 0, completionTokens: 0, spentUsd: null };
+      // 第 52 批 C 区：模型收到的是带发言者前缀+围栏的文本，按围栏内
+      // 原文识别是哪条。
+      const label = text.includes("slow") ? "slow" : "fast";
+      if (label === "slow") await new Promise((r) => setTimeout(r, 40));
+      order.push(label);
+      return { text: `回：${label}`, promptTokens: 0, completionTokens: 0, spentUsd: null };
     });
     await Promise.all([
       runner.handleMessage(makeMsg({ messageId: "1", text: "slow" })),
@@ -244,11 +247,12 @@ test("配额：单用户当天超限回提示，不调模型", async () => {
 test("/new 清除会话：之后的消息走同一 key 但可重新开始", async () => {
   const home = tempHome("nyra-bot-run8-");
   try {
+    // 第 52 批 C 区：/new 只许 owner/admin，成功路径用机主发信。
     const { runner, adapter } = makeRunner(home, async () => {
       return { text: "ok", promptTokens: 0, completionTokens: 0, spentUsd: null };
-    });
+    }, { bot: { owner: "7" } });
     await runner.handleMessage(makeMsg({ messageId: "1", text: "/new" }));
-    expect(adapter.sent[0].text).toContain("新会话");
+    expect(adapter.sent[0].text).toContain("已开启新会话");
     await runner.handleMessage(makeMsg({ messageId: "2", text: "继续聊" }));
     expect(adapter.sent.some((s) => s.text === "处理中…")).toBe(true);
   } finally {
@@ -259,11 +263,15 @@ test("/new 清除会话：之后的消息走同一 key 但可重新开始", asyn
 test("/stop：没有在跑的任务时老实说", async () => {
   const home = tempHome("nyra-bot-run9-");
   try {
+    // 第 52 批 C 区：/stop 只许 owner/admin，成功路径用机主发信；
+    // guest 发 /stop 被角色门拦下。
     const { runner, adapter } = makeRunner(home, async () => {
       return { text: "ok", promptTokens: 0, completionTokens: 0, spentUsd: null };
-    });
+    }, { bot: { owner: "7" } });
     await runner.handleMessage(makeMsg({ messageId: "1", text: "/stop" }));
     expect(adapter.sent[0].text).toContain("没有正在处理");
+    await runner.handleMessage(makeMsg({ messageId: "2", senderId: "9", text: "/stop" }));
+    expect(adapter.sent[1].text).toContain("只有机主/管理员能停止");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

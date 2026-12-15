@@ -172,7 +172,10 @@ test("没写授权时写工具从工具表拿掉，有授权时全放行", () =>
   const readonlyDisabled = aguiServerDisabledTools(false);
   expect(readonlyDisabled).toContain("write_file");
   expect(readonlyDisabled).toContain("shell");
-  expect(readonlyDisabled).not.toContain("read_file");
+  // 第 52 批 C 区：未授写时私人读四件一并拿掉。
+  for (const t of ["read_file", "memory_search", "session_search", "notes_read"]) {
+    expect(readonlyDisabled).toContain(t);
+  }
   expect(readonlyDisabled).not.toContain("grep_search");
   expect(aguiServerDisabledTools(true)).toEqual([]);
 });

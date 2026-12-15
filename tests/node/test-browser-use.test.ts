@@ -555,11 +555,11 @@ test("BrowserUseTest.test_browser_type_replace_and_append", async () => {
   const browser = fakeBrowser();
   const ctx = fullCtx(wd, { browser });
   const out = await executeTool("browser_type", { selector: "#q", text: "你好" }, ctx);
-  expect(out.startsWith("已输入：#q（2 个字符）")).toBe(true);
+  expect(out).toContain("已输入：#q（2 个字符）");
   expect(out).toContain("可见文本内容");
   expect(browser._calls).toContainEqual({ method: "type", args: ["#q", "你好", "replace"] });
   const appended = await executeTool("browser_type", { selector: "#q", text: "追加", mode: "append" }, ctx);
-  expect(appended.startsWith("已输入：#q（2 个字符）")).toBe(true);
+  expect(appended).toContain("已输入：#q（2 个字符）");
   expect(browser._calls).toContainEqual({ method: "type", args: ["#q", "追加", "append"] });
 });
 
@@ -590,12 +590,12 @@ test("BrowserUseTest.test_browser_tabs_list_new_switch_close", async () => {
   // switch：切过去并返回快照。
   const ctx2 = fullCtx(wd, { browser: fakeBrowser() });
   const switched = await executeTool("browser_tabs", { action: "switch", target_id: "T2" }, ctx2);
-  expect(switched.startsWith("已切到标签页：T2")).toBe(true);
+  expect(switched).toContain("已切到标签页：T2");
   expect(switched).toContain("可见文本内容");
   // close：关掉后缓存的连接失效。
   const ctx3 = fullCtx(wd, { browser: fakeBrowser() });
   const closed = await executeTool("browser_tabs", { action: "close", target_id: "T2" }, ctx3);
-  expect(closed).toBe("已关闭标签页：T2");
+  expect(closed).toContain("已关闭标签页：T2");
   expect(ctx3.browser).toBeNull();
 });
 

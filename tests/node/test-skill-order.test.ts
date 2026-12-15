@@ -91,7 +91,7 @@ test("SkillOrderTest.test_skill_index_normalizes_to_canonical_order", () => {
     { name: "mmm-mid", description: "重复", when: "", keywords: [], instructions: "x", path: "p3" },
   ];
   const lines = skillIndex(skills).split("\n");
-  expect(lines).toEqual(["mmm-mid — m", "zzz-last — z"]);
+  expect(lines).toEqual(["mmm-mid — m（来源：未知来源；同名覆盖：已覆盖未知来源同名技能）", "zzz-last — z（来源：未知来源）"]);
   expect(canonicalSkillOrder(skills).map((s) => s.name)).toEqual(["mmm-mid", "zzz-last"]);
-  expect(canonicalSkillDirs("/w", "/h", ["/p"])).toEqual(["/w/skills", "/w/.nyra/skills", "/h/skills", "/p"]);
+  expect(canonicalSkillDirs("/w", "/h", ["/p"])).toEqual(["/w/skills", "/w/.nyra/skills", "/h/skills", "/h/skills-untrusted", "/p"]);
 });

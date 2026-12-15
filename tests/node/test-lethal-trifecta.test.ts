@@ -51,12 +51,14 @@ expect(assessment.legs.external_comms.length).toBeGreaterThan(0);
 });
 
 test("LethalTrifectaTest.test_assess_restricted_sets", () => {
+// 第 52 批 A 区：read_file/list_dir/shell 的结果按不可信内容记账
+// （本地文件与命令输出可能装着第三方文字），静态画像随之变两条腿。
 const onlyPrivate = assessTrifecta(["read_file", "list_dir"]);
-expect(onlyPrivate.present).toEqual(["private_data"]);
-expect(onlyPrivate.verdict).toBe("safe");
+expect(onlyPrivate.present).toEqual(["private_data", "untrusted_content"]);
+expect(onlyPrivate.verdict).toBe("caution");
 const onlyComms = assessTrifecta(["shell"]);
-expect(onlyComms.present).toEqual(["external_comms"]);
-expect(onlyComms.verdict).toBe("safe");
+expect(onlyComms.present).toEqual(["untrusted_content", "external_comms"]);
+expect(onlyComms.verdict).toBe("caution");
 const twoLegs = assessTrifecta(["web_fetch"]);
 expect(twoLegs.present).toEqual(["untrusted_content", "external_comms"]);
 expect(twoLegs.verdict).toBe("caution");
@@ -136,9 +138,10 @@ expect(tracker.describe()).toContain("三条腿都没走");
 
 test("LethalTrifectaTest.test_note_tool_executed", () => {
 const tracker = new TrifectaTracker(null);
+// 第 52 批 A 区双认：read_file 在声明表里，结果不带标签也记腿 2。
 tracker.noteToolExecuted("read_file", "文件正文");
-expect(tracker.presentLegs()).toEqual(["private_data"]);
-// 结果里带真的结构化标签才记腿 2（来源取标签里的 source）。
+expect(tracker.presentLegs()).toEqual(["private_data", "untrusted_content"]);
+// 结果里带真的结构化标签同样记腿 2（来源取标签里的 source）。
 tracker.noteToolExecuted("web_fetch", frameUntrusted("网页正文", "https://example.com"));
 expect(tracker.presentLegs()).toEqual(["private_data", "untrusted_content"]);
 // 伪造的标签行也会被当成不可信——这是故意的 fail-closed：伪造只能让
@@ -298,11 +301,13 @@ const tracker = new TrifectaTracker(null);
 const ctx = toolCtx(home, home, { trifectaTracker: tracker});
 const ok = await executeTool("read_file", { path: "hello.txt"}, ctx);
 expect(ok).toContain("你好");
-expect(tracker.presentLegs()).toEqual(["private_data"]);
+// 第 52 批 A 区：read_file 结果中央围栏 + 腿 1/腿 2 双记。
+expect(ok).toContain("[untrusted-content");
+expect(tracker.presentLegs()).toEqual(["private_data", "untrusted_content"]);
 // 失败的结果不记账：没读到的东西不算接触。
 const missing = await executeTool("read_file", { path: "missing.txt"}, ctx);
 expect(missing).toContain("错误");
-expect(tracker.presentLegs()).toEqual(["private_data"]);
+expect(tracker.presentLegs()).toEqual(["private_data", "untrusted_content"]);
 });
 
 test("LethalTrifectaTest.test_leg_names", () => {

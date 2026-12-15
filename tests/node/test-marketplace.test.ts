@@ -346,8 +346,10 @@ test("MarketplaceTest.test_install_skill_ledger_and_event", async () => {
     expect(prepared.review.source).toBe("skipped");
     expect(prepared.botReady.score).toBe(85);
     const result = executeMarketplaceInstall(home, prepared, { store, runId: run.run_id });
-    expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(true);
-    expect(readFileSync(join(home, "skills", "good-skill.md"), "utf-8")).toBe(goodSkillMd("good-skill"));
+    // 第 52 批：市场技能落 skills-untrusted（未信任区），不进 ~/.nyra/skills。
+    expect(existsSync(join(home, "skills-untrusted", "good-skill.md"))).toBe(true);
+    expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(false);
+    expect(readFileSync(join(home, "skills-untrusted", "good-skill.md"), "utf-8")).toBe(goodSkillMd("good-skill"));
     const ledger = listInstalled(home);
     expect(ledger.length).toBe(1);
     expect(ledger[0].item_name).toBe("good-skill");
@@ -411,8 +413,8 @@ test("MarketplaceTest.test_uninstall_skill_keeps_ledger_history", async () => {
     const prepared = await prepareMarketplaceInstall(home, "good-skill", { config: {} });
     executeMarketplaceInstall(home, prepared, { store, runId: run.run_id });
     const out = uninstallMarketplaceEntry(home, "good-skill", { store, runId: run.run_id });
-    expect(out.removed).toContain("skills/good-skill.md");
-    expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(false);
+    expect(out.removed).toContain("skills-untrusted/good-skill.md");
+    expect(existsSync(join(home, "skills-untrusted", "good-skill.md"))).toBe(false);
     const ledger = listInstalled(home);
     expect(ledger.length).toBe(1);
     expect(ledger[0].status).toBe("uninstalled");
@@ -427,11 +429,11 @@ test("MarketplaceTest.test_uninstall_keeps_user_modified_skill", async () => {
     registerSource(home);
     const prepared = await prepareMarketplaceInstall(home, "good-skill", { config: {} });
     executeMarketplaceInstall(home, prepared, {});
-    writeFileSync(join(home, "skills", "good-skill.md"), goodSkillMd("good-skill") + "\n我改过。\n");
+    writeFileSync(join(home, "skills-untrusted", "good-skill.md"), goodSkillMd("good-skill") + "\n我改过。\n");
     const out = uninstallMarketplaceEntry(home, "good-skill");
     expect(out.removed).toEqual([]);
     expect(out.kept.join("\n")).toContain("改过");
-    expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(true);
+    expect(existsSync(join(home, "skills-untrusted", "good-skill.md"))).toBe(true);
   });
 
 test("MarketplaceTest.test_uninstall_bot_removes_plugin_files", async () => {
@@ -543,13 +545,13 @@ test("MarketplaceTest.test_cli_list_show_install_uninstall", () => {
     const install = runCli(home, ["market", "install", "good-skill"], "y\n");
     expect(install.status).toBe(0);
     expect(install.stdout).toContain("已安装 good-skill");
-    expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(true);
+    expect(existsSync(join(home, "skills-untrusted", "good-skill.md"))).toBe(true);
     const installed = runCli(home, ["market", "installed"]);
     expect(installed.status).toBe(0);
     expect(installed.stdout).toContain("good-skill");
     const uninstall = runCli(home, ["market", "uninstall", "good-skill", "--yes"]);
     expect(uninstall.status).toBe(0);
-    expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(false);
+    expect(existsSync(join(home, "skills-untrusted", "good-skill.md"))).toBe(false);
     // 7 次串行 CLI 子进程，慢机全量下构造性超 5 秒（第 23 批全量实测
     // 5019ms 超时、单跑 1962ms），显式 30 秒（第 19 批同款先例）。
   }, 30000);

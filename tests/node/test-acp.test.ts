@@ -332,15 +332,18 @@ test("extractAcpPromptText：text + resource_link + 带 text 的 resource；reso
   expect(() => extractAcpPromptText("not array")).toThrow();
 });
 
-test("acpDisabledTools：默认关写开关时写工具全藏、只读工具留着；开了 + default 才全放", () => {
+test("acpDisabledTools：默认关写开关时写工具与私人读四件全藏、其余只读留着；开了 + default 才全放", () => {
   const off = acpDisabledTools(false, "default");
   expect(off).toContain("write_file");
   expect(off).toContain("shell");
-  expect(off).not.toContain("read_file");
+  // 第 52 批 C 区：未授写时私人读四件一并藏。
+  for (const t of ["read_file", "memory_search", "session_search", "notes_read"]) {
+    expect(off).toContain(t);
+  }
   expect(off).not.toContain("grep_search");
   const ro = acpDisabledTools(true, "readonly");
   expect(ro).toContain("write_file");
-  expect(ro).not.toContain("read_file");
+  expect(ro).toContain("read_file");
   expect(acpDisabledTools(true, "default")).toEqual([]);
 });
 

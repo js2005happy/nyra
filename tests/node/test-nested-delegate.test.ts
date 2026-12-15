@@ -280,10 +280,12 @@ test("H-7：工具层 delegate 的 orchestrator 参数透传到 delegateDetailed
     },
   });
   const out = await executeTool("delegate", { task: "拆下去", orchestrator: true }, ctx);
-  expect(out).toBe("收到。");
+  // 第 52 批 A 区：delegate 结果中央围栏（子 agent 回复按不可信数据）。
+  expect(out).toContain("收到。");
+  expect(out).toContain("[untrusted-content");
   expect(seen[0]?.orchestrator).toBe(true);
   const out2 = await executeTool("delegate", { task: "拆下去" }, ctx);
-  expect(out2).toBe("收到。");
+  expect(out2).toContain("收到。");
   expect(seen[1]?.orchestrator).toBeUndefined();
 });
 
@@ -301,7 +303,8 @@ test("H-7：工具层 delegate_parallel 每条线程的 orchestrator 透传", as
     { tasks: [{ task: "甲", orchestrator: true }, { task: "乙" }], background: false },
     ctx,
   );
-  expect(out).toBe("并行完成。");
+  expect(out).toContain("并行完成。");
+  expect(out).toContain("[untrusted-content");
   expect(captured).toEqual([
     { task: "甲", orchestrator: true },
     { task: "乙", orchestrator: undefined },

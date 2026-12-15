@@ -188,10 +188,11 @@ test("端到端：检索 → 拉回 → 下一轮 schema 里出现该工具 → 
   const system = provider.calls[0].messages[0].content as string;
   expect(system).toContain("未发送");
   expect(system).toContain("search_tools");
-  // 检索结果是命中工具的完整定义 JSON
+  // 检索结果是命中工具的完整定义 JSON（第 52 批：首行是外部自述标注）
   const searchResult = provider.calls[1].messages.find((m) => m.role === "tool")?.content as string;
+  expect(searchResult).toContain("外部自述");
   expect(searchResult).toContain("mcp__browser__navigate");
-  const defs = JSON.parse(searchResult) as Record<string, unknown>[];
+  const defs = JSON.parse(searchResult.slice(searchResult.indexOf("\n") + 1)) as Record<string, unknown>[];
   expect(defs[0]).toHaveProperty("function.parameters");
   // 第二轮：拉回的工具出现在 schemas 里，MCP 真执行了
   expect(schemaNames(provider.calls[1].schemas)).toContain("mcp__browser__navigate");

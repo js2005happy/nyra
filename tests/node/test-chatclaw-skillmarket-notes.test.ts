@@ -325,11 +325,11 @@ test("SkillMarketTest.test_model_tool_install", async () => {
   expect(await executeTool("skill_market_install", { entry: "test-bot" }, ctx)).toContain("只装技能包");
   // 查无此条目。
   expect(await executeTool("skill_market_install", { entry: "no-such-entry" }, ctx)).toContain("市场里没有条目");
-  // 正常安装：进 ~/.nyra/skills/ + 安装账本。
+  // 正常安装：第 52 批起进 ~/.nyra/skills-untrusted/（未信任区）+ 安装账本。
   const installed = await executeTool("skill_market_install", { entry: "good-skill" }, ctx);
   expect(installed).toContain("已安装技能 good-skill v0.1.0");
-  expect(installed).toContain("skills/good-skill.md");
-  expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(true);
+  expect(existsSync(join(home, "skills-untrusted", "good-skill.md"))).toBe(true);
+  expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(false);
   expect(listInstalled(home).some((e) => e.item_name === "good-skill" && e.status === "installed")).toBe(true);
   // 已装过的不覆盖：审批之前就拦住。
   expect(await executeTool("skill_market_install", { entry: "good-skill" }, ctx)).toContain("已安装在");

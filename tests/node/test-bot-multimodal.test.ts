@@ -238,7 +238,7 @@ test("Runner：正文 + 文本文档，提取内容进模型，回复前贴已�
   }
 });
 
-test("Runner：正文 + 不支持的 pdf，模型只收到原文，回复前贴不支持说明", async () => {
+test("Runner：正文 + 不支持的 pdf，模型只收到带发言者前缀与围栏的正文，回复前贴不支持说明", async () => {
   const home = tempHome("nyra-bot-mm3-");
   try {
     const adapter = new FakeAdapter();
@@ -253,7 +253,12 @@ test("Runner：正文 + 不支持的 pdf，模型只收到原文，回复前贴�
       text: "看看这个",
       attachments: [{ kind: "document", fileId: "d1", name: "a.pdf" }],
     }));
-    expect(seenText).toBe("看看这个");
+    // 第 52 批 C 区：guest 正文带确定性发言者前缀并进 chat 围栏；
+    // pdf 内容不进模型。
+    expect(seenText).toContain("[发言者 7 角色 guest]");
+    expect(seenText).toContain('kind="chat"');
+    expect(seenText).toContain("看看这个");
+    expect(seenText).not.toContain("%PDF");
     expect(adapter.edited[0].text).toContain("暂不支持解析");
   } finally {
     rmSync(home, { recursive: true, force: true });

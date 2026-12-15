@@ -269,6 +269,8 @@ test("ToolsTest.test_memory_append_and_save_skill", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra-tools-home-"));
   const ctx = fullCtx(wd);
   ctx.memoryPath = join(home, "MEMORY.md");
+  // 第 52 批 A 区：memory_append 在 full 模式下仍问人，给批准回调。
+  ctx.approveFn = async () => true;
   // Kooyu 记忆证据门：写记忆须附当前用户消息的逐字原话作依据。
   ctx.currentUserText = "请记住，我用的是铜陵职业技术学院的邮箱";
   const out = await executeTool("memory_append", { text: "用户邮箱是铜陵职业技术学院的邮箱", evidenceQuotes: ["铜陵职业技术学院的邮箱"] }, ctx);
@@ -352,7 +354,9 @@ test("ToolsTest.test_browser_click_and_screenshot_native_fake", async () => {
   const wd = mkdtempSync(join(tmpdir(), "nyra-tools-"));
   const ctx = fullCtx(wd, { browser: fakeBrowser() });
   const clicked = await executeTool("browser_click", { selector: "#btn" }, ctx);
-  expect(clicked.startsWith("已点击：#btn")).toBe(true);
+  // 第 52 批 A 区：浏览器快照结果中央围栏，回执在框内。
+  expect(clicked).toContain("[untrusted-content");
+  expect(clicked).toContain("已点击：#btn");
   const shot = await executeTool("browser_screenshot", {}, ctx);
   expect(shot).toContain("已截图并保存：");
   const match = /已截图并保存：(.+?)（PNG，/.exec(shot);

@@ -98,7 +98,10 @@ test("A3 分类器四档：off/ask-all 什么都不批；strict 只批写文件�
   expect(classifierMayApprove("balanced", { tool: "write_file", summary: "写" })).toBe(true);
   expect(classifierMayApprove("balanced", { tool: "web_fetch", summary: "读" })).toBe(true);
   expect(classifierMayApprove("balanced", { tool: "shell", summary: "跑" })).toBe(false);
-  expect(classifierMayApprove("permissive", { tool: "shell", summary: "跑" })).toBe(true);
+  // 第 52 批 A 区：shell 任何档位都批不了（通用逃生口，只能人工）。
+  expect(classifierMayApprove("permissive", { tool: "shell", summary: "跑" })).toBe(false);
+  expect(classifierMayApprove("permissive", { tool: "save_skill", summary: "存" })).toBe(false);
+  expect(classifierMayApprove("permissive", { tool: "skill_market_install", summary: "装" })).toBe(false);
   // 任何档位都批不了敏感工具与保护文件（http_post 是常问集工具，分类器批不了）。
   expect(classifierMayApprove("permissive", { tool: "gmail_send", summary: "发" })).toBe(false);
   expect(classifierMayApprove("permissive", { tool: "http_post", summary: "发", target: "https://api.github.com/x" })).toBe(false);

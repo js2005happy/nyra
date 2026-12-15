@@ -32,13 +32,13 @@ test("batch51: policy 裸 id 只匹配 telegram，复合键只匹配本渠道", 
   expect(policyRoleFor("slack", "555", policy)).not.toBe("member");
 });
 
-test("batch51: guest 工具集不含读文件/记忆/笔记/会话搜索，member 保留", () => {
+test("batch51: guest/member 工具集不含读文件/记忆/笔记/会话搜索（52批 member 同口径）", () => {
   const guest = profileForRole("guest", policy);
   for (const t of ["read_file", "memory_search", "notes_read", "session_search"]) {
     expect(guest.allowedTools).not.toContain(t);
   }
   const member = profileForRole("member", policy);
-  expect(member.allowedTools).toContain("read_file");
+  expect(member.allowedTools).not.toContain("read_file");
 });
 
 test("batch51: 授权指纹区分完整参数，同路径换内容不同指纹", () => {

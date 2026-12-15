@@ -170,7 +170,11 @@ test("写授权：没授权写工具全拿掉，有授权全放行；grant/revok
     const disabled = a2aDisabledTools(false);
     expect(disabled.length).toBeGreaterThan(0);
     expect(disabled).toContain("write_file");
-    expect(disabled).not.toContain("read_file");
+    // 第 52 批 C 区：未授写时私人读四件一并拿掉。
+    for (const t of ["read_file", "memory_search", "session_search", "notes_read"]) {
+      expect(disabled).toContain(t);
+    }
+    expect(disabled).not.toContain("grep_search");
     expect(a2aDisabledTools(true)).toEqual([]);
     grantA2aServerWrite(home, record.id);
     expect(findA2aServerToken(home, record.id)?.write_granted).toBe(true);

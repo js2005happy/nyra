@@ -19,16 +19,16 @@ test("角色：只认配置白名单，owner > admins > members > 默认 guest",
   expect(resolveRole({ senderId: "1" }, policy({}))).toBe("guest");
 });
 
-test("白名单：guest 只读但去掉读私人数据的四件，member 全只读，admin 没有 shell，owner 有 shell 但没有浏览器/桌面工具", () => {
+test("白名单：guest/member 只读但去掉读私人数据的四件，admin 没有 shell，owner 有 shell 但没有浏览器/桌面工具", () => {
   // 第 51 批：guest 不给读本机文件/长期记忆/笔记/历史会话（机主私人数据）；
-  // member 是受信任用户，保留全部只读工具。
+  // 第 52 批 C 区：member 与 guest 同口径（共享会话防洗白）。
   const guestExcluded = ["read_file", "memory_search", "notes_read", "session_search"];
   const guest = toolsForRole("guest");
   expect([...guest].sort()).toEqual([...READONLY_TOOLS].filter((t) => !guestExcluded.includes(t)).sort());
   for (const t of guestExcluded) expect(guest).not.toContain(t);
   const member = toolsForRole("member");
-  expect([...member].sort()).toEqual([...READONLY_TOOLS].sort());
-  for (const t of guestExcluded) expect(member).toContain(t);
+  expect([...member].sort()).toEqual([...READONLY_TOOLS].filter((t) => !guestExcluded.includes(t)).sort());
+  for (const t of guestExcluded) expect(member).not.toContain(t);
   const admin = toolsForRole("admin");
   for (const t of ["write_file", "edit_file", "plan", "memory_append"]) expect(admin).toContain(t);
   for (const t of ["shell", "http_post", "gmail_send", "save_skill", "memory_delete", "apply_patch"]) expect(admin).not.toContain(t);
@@ -84,7 +84,9 @@ test("isToolAllowed：白名单外的直接判否", () => {
   expect(isToolAllowed(guest, "web_search")).toBe(true);
   expect(isToolAllowed(guest, "write_file")).toBe(false);
   const member = profileForRole("member", policy({}));
-  expect(isToolAllowed(member, "read_file")).toBe(true);
+  // 第 52 批 C 区：member 与 guest 同口径，私人读工具判否。
+  expect(isToolAllowed(member, "read_file")).toBe(false);
+  expect(isToolAllowed(member, "web_search")).toBe(true);
 });
 
 test("Agent 落点：guest 只读不交互，owner 自动+交互+白名单外全禁", () => {

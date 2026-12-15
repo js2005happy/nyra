@@ -137,15 +137,21 @@ describe("群聊 @ 门对指令同样适用（缺口 42 第三批）", () => {
     }
   });
 
-  test("群聊 @ 了 /new：清会话并回确认", async () => {
+  test("群聊 @ 了 /new：机主清会话并回确认，guest 被角色门拦下", async () => {
     const home = tmpHome();
     try {
       const { runner, adapter } = makeRunner(home);
       const path = seedSessionFile(home);
-      await runner.handleMessage(groupMsg({ messageId: "m4", text: "/new", isMentioned: true }));
+      // 第 52 批 C 区：/new 只许 owner/admin——guest（sender 3）@ 了
+      // 也清不掉共享会话；机主（sender 1）@ 了正常清。
+      await runner.handleMessage(groupMsg({ messageId: "m4a", text: "/new", isMentioned: true }));
+      expect(existsSync(path)).toBe(true);
+      expect(adapter.sent.map((m) => m.text).join("\n")).toContain("只有机主/管理员能开新会话");
+      await runner.handleMessage(groupMsg({ messageId: "m4", senderId: "1", text: "/new", isMentioned: true }));
       expect(existsSync(path)).toBe(false);
       expect(adapter.sent.map((m) => m.text).join("\n")).toContain("已开启新会话");
       expect(readAudit(home).map((r) => r.outcome)).toContain("command:new");
+      expect(readAudit(home).map((r) => r.outcome)).toContain("command:new-denied-role");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

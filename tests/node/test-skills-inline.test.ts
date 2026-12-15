@@ -62,7 +62,7 @@ test("受信任目录下的技能：显式开启后注入真实命令输出", ()
 test("项目技能默认不执行（克隆带恶意技能的仓库不会被自动跑命令）", () => {
   const projectSkill = sample("/repo/skills/pr-summary.md");
   const out = renderSkill(projectSkill, { execute: true, trustedRoots: TRUSTED });
-  expect(out).toContain("项目/插件技能默认不自动执行");
+  expect(out).toContain("项目/插件/市场技能默认不自动执行");
   expect(out).not.toContain("feature-branch\n");
 });
 

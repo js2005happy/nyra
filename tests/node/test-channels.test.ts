@@ -605,7 +605,9 @@ test("语音入口：注入转写，Agent 收到转写文本，回复带转写�
       voiceTranscribe: async () => ({ text: "帮我查一下今天的任务", engine: "fake-stt" }),
     });
     await runner.handleMessage(voiceMsg({}));
-    expect(agentText).toBe("帮我查一下今天的任务");
+    expect(agentText).toContain("[发言者 7 角色 guest]");
+    expect(agentText).toContain("帮我查一下今天的任务");
+    expect(agentText).toContain("[untrusted-content");
     expect(adapter.edited[0].text).toContain("已把语音转成文字（fake-stt）");
     expect(adapter.edited[0].text).toContain("收到");
     expect(readAudit(home).map((r) => r.outcome)).toContain("ok");

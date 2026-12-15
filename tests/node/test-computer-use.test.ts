@@ -379,7 +379,7 @@ test("ComputerUseTest.test_tools_list_apps_scroll_select_window", async () => {
   expect(apps).toContain("正在运行的应用（共 1 个）");
   expect(apps).toContain("[code]");
   expect(await executeTool("computer_scroll", { x: 10, y: 20, delta_y: -3 }, ctx)).toBe("已滚动（10, 20，纵向 -3，横向 0）");
-  expect(await executeTool("computer_select_window", { id: "1" }, ctx)).toBe("已把窗口提到前台：编辑器");
+  expect(await executeTool("computer_select_window", { id: "1" }, ctx)).toContain("已把窗口提到前台：编辑器");
   expect(await executeTool("computer_select_window", { id: "999" }, ctx)).toContain("找不到窗口");
   expect(await executeTool("computer_scroll", { x: 1, y: 2, delta_y: 0 }, ctx)).toContain("滚动量不能两轴都为 0");
   const calls = (computer as unknown as { calls: string[] }).calls;
@@ -426,7 +426,7 @@ test("ComputerUseTest.test_run_task_click_then_done", async () => {
     ]),
   });
   const out = await executeTool("computer_run_task", { task: "点一下编辑器", max_steps: 5 }, ctx);
-  expect(out).toBe("任务完成（2 步）");
+  expect(out).toContain("任务完成（2 步）");
   const calls = (computer as unknown as { calls: string[] }).calls;
   expect(calls).toContain("click(10,20,left)");
 });
