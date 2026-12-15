@@ -5,9 +5,12 @@
 #   二进制体积 <= 160MB（2026-12-09 本地实测约 140.9MB：Bun 运行时本身约
 #   110MB，LiveKit 语音依赖占约 31MB——onnxruntime-node、rtc-node、agents
 #   框架及 MCP 客户端；2026-11-19 的 109.8MB 是 LiveKit 之前）
-#   gateway 空闲 RSS <= 60MB（实测中位 33.5MB，Python 空闲 26.0MB）
-#   gateway 首字节 <= 1000ms（实测中位 33ms）
-#   --help 冷启动 <= 2000ms（实测 18-22ms）
+#   gateway 空闲 RSS <= 60MB（2026-11-19 实测中位 33.5MB；第 60 批
+#   本地复测 55.5MB，余量只剩约 10%——58 批 CI 本 job 派发即败，
+#   疑 RSS 在 CI 机器上越线；阈值不放宽，靠懒加载与常驻面治理）
+#   gateway 首字节 <= 1000ms（实测中位 33ms；第 60 批本地 56ms）
+#   --help 冷启动 <= 2000ms（第 60 批起跑 5 次取中位，单样本 CI
+#   抖动不再直接定红绿；阈值不变）
 # 用法：bash scripts/check-budgets.sh
 set -euo pipefail
 
@@ -32,11 +35,15 @@ if [ "$BIN_BYTES" -gt "$MAX_BIN_BYTES" ]; then
   exit 1
 fi
 
-echo "== --help 冷启动 =="
-HELP_START="$(date +%s%N)"
-"$BIN" --help >/dev/null
-HELP_MS=$(( ($(date +%s%N) - HELP_START) / 1000000 ))
-echo "--help：${HELP_MS}ms（上限 ${MAX_HELP_MS}ms）"
+echo "== --help 冷启动（5 次取中位） =="
+HELP_SAMPLES=""
+for _ in 1 2 3 4 5; do
+  HELP_START="$(date +%s%N)"
+  "$BIN" --help >/dev/null
+  HELP_SAMPLES="$HELP_SAMPLES $(( ($(date +%s%N) - HELP_START) / 1000000 ))"
+done
+HELP_MS="$(echo $HELP_SAMPLES | tr ' ' '\n' | sort -n | sed -n '3p')"
+echo "--help 中位：${HELP_MS}ms（样本:$HELP_SAMPLES，上限 ${MAX_HELP_MS}ms）"
 if [ "$HELP_MS" -gt "$MAX_HELP_MS" ]; then
   echo "超预算：--help 冷启动 ${HELP_MS}ms > ${MAX_HELP_MS}ms" >&2
   exit 1
