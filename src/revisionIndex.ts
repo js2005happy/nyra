@@ -14,6 +14,15 @@
 // 的行，它之前的同 id 行全 < q，故它必是 record-high；链中首个
 // >= q 者即同一行（含「同号逐字相同行在更高版之前 ⇒ 幂等成功」
 // 的既有顺序语义）。同号时按 offset 回读那一行做逐字等价比较。
+//
+// 第 61 批锁内预读：同一索引再存 per-id 当前版定位 latest（最大
+// revision、同号取文件序最后一条——与两本账 get 的「按 revision
+// 升序稳定排序取末条」逐字同义），仍只存 {revision, offset,
+// length} 不存正文，每 id 至多一条、受 MAX_INDEX_IDS 封顶，内存
+// 界与既有 record-high 链同级。readLatestRevisionRow 按 offset
+// 回读那一行交调用方做各自的形状校验；候选行校验不过（更高版
+// 是坏行、真当前版在更早处）/半行尾巴/归档段/符号链接/索引超
+// 上限等一切不确定情形回 fallback，调用方走旧全扫，语义不变。
 // 残余风险与 readCache 同级：同 size+同 mtime+同 ctime 的原地改写、
 // 尾窗外深处改写后追加，理论漏检；靠 append-only 契约兜底，
 // 手工改账本是机主显式动作。调用方必须已持该账本的写锁。
@@ -38,6 +47,7 @@ interface LedgerIndex {
   indexedBytes: number;
   tail: Buffer; // indexedBytes 前最后 ≤64KiB 原始字节（增量校验窗）
   byId: Map<string, ChainEntry[]>;
+  latest: Map<string, ChainEntry>; // per-id 当前版定位（最大 revision、同号文件序末条）
 }
 
 const TAIL_WINDOW = 64 * 1024;
@@ -71,12 +81,15 @@ function foldLines(index: LedgerIndex, buf: Buffer, baseOffset: number): void {
       try {
         const raw = JSON.parse(line) as { id?: unknown; revision?: unknown };
         if (typeof raw.id === "string" && typeof raw.revision === "number") {
+          const entry = { revision: raw.revision, offset: baseOffset + start, length: nl - start };
           const chain = index.byId.get(raw.id);
           if (!chain) {
-            index.byId.set(raw.id, [{ revision: raw.revision, offset: baseOffset + start, length: nl - start }]);
+            index.byId.set(raw.id, [entry]);
           } else if (raw.revision > chain[chain.length - 1]!.revision) {
-            chain.push({ revision: raw.revision, offset: baseOffset + start, length: nl - start });
+            chain.push(entry);
           }
+          const cur = index.latest.get(raw.id);
+          if (!cur || raw.revision >= cur.revision) index.latest.set(raw.id, entry);
         }
       } catch { /* 坏行跳过，与现行全扫口径一致 */ }
     }
@@ -132,6 +145,108 @@ function readRange(path: string, offset: number, length: number): Buffer {
 }
 
 /**
+ * 取与文件现状对齐的索引：签名全等直用、同 ino 纯增长只解析增量、
+ * 其余全量重建。文件不存在/有归档段/半行尾巴/id 数超上限时回
+ * null（调用方回落全扫）；IO 错误照旧抛出，由调用方按各自口径
+ * 处理（CAS 追加转 null 显式失败、预读回落旧全扫复现错误形态）。
+ * 调用方须已持账本写锁，且已排除符号链接账本。
+ */
+function ensureIndex(path: string): LedgerIndex | null {
+  if (!existsSync(path) || hasArchiveSegments(path)) {
+    cache.delete(path); // 账本消失/出现归档段：旧索引不再代表文件事实
+    return null;
+  }
+  let index: LedgerIndex | null = null;
+  const st = statSync(path);
+  const cached = cache.get(path);
+  if (cached && cached.ino === st.ino && cached.size === st.size
+    && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs) {
+    index = cached;
+  } else if (cached && cached.ino === st.ino && st.size > cached.size
+    && cached.indexedBytes === cached.size) {
+    // 纯增长：验尾窗未变后只解析增量。
+    const windowStart = cached.indexedBytes - cached.tail.length;
+    const windowNow = readRange(path, windowStart, cached.tail.length);
+    if (tailHash(windowNow) === tailHash(cached.tail)) {
+      const delta = readRange(path, cached.indexedBytes, st.size - cached.indexedBytes);
+      if (delta.length === st.size - cached.indexedBytes
+        && (delta.length === 0 || delta[delta.length - 1] === 0x0a)) {
+        foldLines(cached, delta, cached.indexedBytes);
+        cached.indexedBytes = st.size;
+        cached.size = st.size;
+        cached.mtimeMs = st.mtimeMs;
+        cached.ctimeMs = st.ctimeMs;
+        cached.tail = Buffer.concat([cached.tail, delta]).subarray(-TAIL_WINDOW);
+        index = cached;
+      }
+    }
+    if (!index) cache.delete(path);
+  } else if (cached) {
+    cache.delete(path);
+  }
+  if (!index) {
+    // 全量重建（冷启动/可疑变化）。半行尾巴不建索引、回落全扫：
+    // 现行行为新行与半行粘连成坏行，索引记账会与文件事实分叉。
+    const buf = readFileSync(path);
+    if (buf.length === st.size && (buf.length === 0 || buf[buf.length - 1] === 0x0a)) {
+      index = {
+        ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs,
+        indexedBytes: buf.length, tail: buf.subarray(-TAIL_WINDOW),
+        byId: new Map(), latest: new Map(),
+      };
+      foldLines(index, buf, 0);
+      if (index.byId.size > MAX_INDEX_IDS) index = null;
+      else {
+        if (cache.size >= MAX_CACHED_PATHS) cache.delete(cache.keys().next().value!);
+        cache.set(path, index);
+      }
+    }
+  }
+  return index;
+}
+
+export type LatestRevisionRow =
+  | { kind: "row"; revision: number; raw: unknown }
+  | { kind: "none" }
+  | { kind: "fallback" };
+
+/**
+ * 锁内预读某 id 的当前版行（最大 revision、同号文件序末条，与
+ * 两本账 get 取末条同义）。调用方须已持账本写锁。
+ * - row：按定位回读解析出的原始行，形状校验归调用方；校验不过
+ *   说明更高版是坏行、真当前版在更早处，调用方须回落旧全扫。
+ * - none：索引确证账本里没有该 id（或账本不存在）。
+ * - fallback：符号链接/归档段/半行尾巴/超上限/IO 错误等一切
+ *   不确定情形，调用方走旧全扫复现原语义与错误形态。
+ */
+export function readLatestRevisionRow(path: string, id: string): LatestRevisionRow {
+  try {
+    if (!existsSync(path)) {
+      cache.delete(path);
+      return { kind: "none" };
+    }
+    if (lstatSync(path).isSymbolicLink()) {
+      cache.delete(path);
+      return { kind: "fallback" };
+    }
+    const index = ensureIndex(path);
+    if (!index) return { kind: "fallback" };
+    const entry = index.latest.get(id);
+    if (!entry) return { kind: "none" };
+    const buf = readRange(path, entry.offset, entry.length);
+    if (buf.length !== entry.length) return { kind: "fallback" };
+    parsedLines += 1;
+    const raw = JSON.parse(buf.toString("utf-8")) as { id?: unknown; revision?: unknown };
+    if (!raw || typeof raw !== "object" || raw.id !== id || raw.revision !== entry.revision) {
+      return { kind: "fallback" };
+    }
+    return { kind: "row", revision: entry.revision, raw };
+  } catch {
+    return { kind: "fallback" };
+  }
+}
+
+/**
  * CAS 追加一行修订。调用方须已持账本写锁。
  * 返回 null = IO 失败/符号链接账本（与旧口径一致，调用方显式失败）；
  * conflict 带已有 revision 号供报错文案。
@@ -141,57 +256,13 @@ export function appendRevisionCas(
 ): RevisionCasVerdict | null {
   try {
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return null;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
+      cache.delete(path);
+      return null;
+    }
 
     let verdict: ReturnType<typeof fullScanVerdict> | null = null;
-    let index: LedgerIndex | null = null;
-
-    if (existsSync(path) && !hasArchiveSegments(path)) {
-      const st = statSync(path);
-      const cached = cache.get(path);
-      if (cached && cached.ino === st.ino && cached.size === st.size
-        && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs) {
-        index = cached;
-      } else if (cached && cached.ino === st.ino && st.size > cached.size
-        && cached.indexedBytes === cached.size) {
-        // 纯增长：验尾窗未变后只解析增量。
-        const windowStart = cached.indexedBytes - cached.tail.length;
-        const windowNow = readRange(path, windowStart, cached.tail.length);
-        if (tailHash(windowNow) === tailHash(cached.tail)) {
-          const delta = readRange(path, cached.indexedBytes, st.size - cached.indexedBytes);
-          if (delta.length === st.size - cached.indexedBytes
-            && (delta.length === 0 || delta[delta.length - 1] === 0x0a)) {
-            foldLines(cached, delta, cached.indexedBytes);
-            cached.indexedBytes = st.size;
-            cached.size = st.size;
-            cached.mtimeMs = st.mtimeMs;
-            cached.ctimeMs = st.ctimeMs;
-            cached.tail = Buffer.concat([cached.tail, delta]).subarray(-TAIL_WINDOW);
-            index = cached;
-          }
-        }
-        if (!index) cache.delete(path);
-      } else if (cached) {
-        cache.delete(path);
-      }
-      if (!index && st.size >= 0) {
-        // 全量重建（冷启动/可疑变化）。半行尾巴不建索引、回落全扫：
-        // 现行行为新行与半行粘连成坏行，索引记账会与文件事实分叉。
-        const buf = readFileSync(path);
-        if (buf.length === st.size && (buf.length === 0 || buf[buf.length - 1] === 0x0a)) {
-          index = {
-            ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs,
-            indexedBytes: buf.length, tail: buf.subarray(-TAIL_WINDOW), byId: new Map(),
-          };
-          foldLines(index, buf, 0);
-          if (index.byId.size > MAX_INDEX_IDS) index = null;
-          else {
-            if (cache.size >= MAX_CACHED_PATHS) cache.delete(cache.keys().next().value!);
-            cache.set(path, index);
-          }
-        }
-      }
-    }
+    const index = ensureIndex(path);
 
     if (index) {
       const chain = index.byId.get(rev.id) ?? [];
@@ -226,6 +297,8 @@ export function appendRevisionCas(
       const chain = index.byId.get(rev.id);
       const entry = { revision: rev.revision, offset: index.indexedBytes, length: lineBuf.length - 1 };
       if (chain) chain.push(entry); else index.byId.set(rev.id, [entry]);
+      // CAS 已确证无同 id 且 revision >= 本次的行，本行即新当前版。
+      index.latest.set(rev.id, entry);
       index.indexedBytes += lineBuf.length;
       index.tail = Buffer.concat([index.tail, lineBuf]).subarray(-TAIL_WINDOW);
       const st = statSync(path);

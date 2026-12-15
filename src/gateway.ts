@@ -27,21 +27,13 @@ import { Provider, buildProviderChain, makeModelFactory, switchTriggerFor, switc
 import { TOOL_SCHEMAS, SESSION_GRANT_TOOLS, APPROVE_ALWAYS, MUTATING_TOOLS, type ApproveResult } from "./tools.ts";
 import { SessionRules, RuleStore, RULE_SCOPES, MAX_FEEDBACK, normalizeProject, type RuleScope, type RuleSuggestion } from "./approvalRules.ts";
 import { encode as qrEncode, toSvg as qrSvg } from "./qrcode.ts";
-import { MOBILE_V2_HTML, MOBILE_V2_MANIFEST, MOBILE_ICON_ROUTES, MOBILE_FONT_ROUTE, mobileIconPng, mobileFaviconSvg, mobileFaviconIco, mobileFont } from "./webuiMobile.ts";
-import { markSvg } from "./brandMark.ts";
 import { runHooks } from "./hooks.ts";
 import { getGmailStatus } from "./connectors/gmail.ts";
-import {
-  dispatchEvent, listEventTriggersPublic, normalizeWebhookEvent, verifyWebhookSignature,
-  EventTriggerError, WebhookError, WEBHOOK_SOURCES, type WebhookSource,
-} from "./eventTriggers.ts";
-import { listMailInboxPublic } from "./mailInbox.ts";
-import { listResponsibilitiesPublic } from "./responsibilities.ts";
-import {
-  ThreadError, createThread, getThread, listThreads, searchThreads,
-  copyThread, pruneThread, getThreadState, updateThreadState,
-  getThreadHistory, listThreadRuns, setThreadStatus, threadPublic,
-} from "./threads.ts";
+// 第 61 批：路由专属大模块改动态 import 首用才载（marketplace 及其传递、
+// webui 资产/字体、learning、threads 等，见各路由处），不进 gateway
+// 冷启动静态图、降空闲 RSS；同步路径（sessionsView/startPairing/send/
+// info 等）与已被 agent/tools 静态拉入的模块保持静态 import。
+import type { WebhookSource } from "./eventTriggers.ts";
   // 缺口 30：网关入口此前完全不接成本硬顶与用量账本——Web UI 一跑等于绕过 --max-cost。
 import { resolvePricing } from "./cost.ts";
 import { recordModelSwitch, switchTimeShort } from "./modelSwitch.ts";
@@ -54,25 +46,17 @@ import { trimOldToolResults, GATEWAY_COMPACT_THRESHOLD, DEFAULT_AUTO_COMPACT_THR
 import { loadSchedule, saveSchedule, schedulePath, listScheduleTasks, removeScheduleTask, claimDueScheduleTasks, mergeScheduleResults, runClaimedScheduleTasks, withScheduleLock, type ScheduleTask } from "./scheduler.ts";
 import { enqueueAutomationResults, listReviewItems, getReviewItem, decideReviewItem, applyReviewItem, verifyReviewItem, ReviewQueueError, type ReviewStatus } from "./reviewQueue.ts";
 import { appendInbox } from "./tasks.ts";
-import { buildPlan, renderPlan, savePlan, readApprovedPlan, approvedExecutionTask, PlanError } from "./planMode.ts";
 import { loadSkills, canonicalSkillDirs } from "./skills.ts";
 import { pluginSkillDirs } from "./plugins.ts";
-// H1：网关逐回合记客户端——每条 HTTP 发起的回合记审计 + 最近客户端账本。
-import { describeGatewayClient, listGatewayClients, recordGatewayRound } from "./gatewayClients.ts";
-// H2：网关 presence（桌面活跃 → 手机通知静默）。
-import { isDesktopActive, isPresenceSurface, listActivePresence, loadGatewayPresence, recordPresenceHeartbeat, shouldNotifyMobile, PRESENCE_ACTIVE_WINDOW_MS, type PresenceSurface } from "./gatewayPresence.ts";
+// H1/H2：gatewayClients/gatewayPresence 亦为路由/回合首用才动态载入。
+import type { PresenceSurface } from "./gatewayPresence.ts";
 import { loadModelCache, manualWindowFromConfig, resolveContextWindow, type WindowSource } from "./modelCatalog.ts";
 import { resolveAuxRouting, resolvePlanActRouting } from "./modelRouting.ts";
 import { MCPToolManager, NyraMcpServer, appendMcpServerAudit, buildMcpManager, mcpServerConfig } from "./mcp.ts";
 import { McpCostTracker, estimateToolCost, costLimitUsd } from "./mcpCost.ts";
 import { DeviceRegistry, defaultDevicesPath, startDiscoveryResponder, PairingError } from "./pairing.ts";
 import { FullModeRequests } from "./fullModeRequests.ts";
-import { assertValidPairingPublicKey, encryptTokenForPeer, PairingCryptoError } from "./pairingCrypto.ts";
-import { memoryScopes, memoryView, memorySave, deleteMemoryForScope, MemoryBrowserError } from "./memoryBrowser.ts";
-import { listArtifacts, getArtifact } from "./artifacts.ts";
 import { summarizeLastTurn, type TurnSummary } from "./turnSummary.ts";
-import { projectMemoryView, projectMemoryFile } from "./projectMemory.ts";
-import { EvidenceStore } from "./evidence.ts";
 import { activeHandoffForSession, isBotMutedForSession } from "./hitl.ts";
 import { GroupStore, type BotConfig, type RoomMessage } from "./groups.ts";
 import {
@@ -80,27 +64,16 @@ import {
   chiefCandidates, createChiefGroup, getChiefRun, listChiefRuns, proposeChiefGroup, runChiefGroup,
 } from "./chiefGroup.ts";
 import { TeamError, getTeam, listTeams, prepareTeamDispatch, publicTeam } from "./team.ts";
-import { getGroupPlan, listGroupPlans } from "./groupPlan.ts";
 import { isBotModeEnabled, setBotMode } from "./groupBotMode.ts";
-import { createInvite, inviteQuota, loadInvites, revokeInvite, InviteError } from "./invites.ts";
-import { listExploreTemplates } from "./mobileExplore.ts";
 import { assignMascots } from "./mascots.ts";
-// 群聊页嵌进二进制（.txt 后缀：bun-types 只给 *.txt 声明了 string 类型；
-// 内容分别是群聊页 HTML 与 JS，原文件在 nyra/ 已随 Python 删除，改这里要同步改 .txt）。
-import GROUP_UI_HTML from "./assets/group_ui.html.txt" with { type: "text" };
-import GROUP_UI_JS from "./assets/group-ui.js.txt" with { type: "text" };
+// 群聊页 .txt 资产在 /groups、/group-ui.js 路由处动态 import（首访才载）。
 import { decideSmartApproval, reviewerEnabled, smartApprovalConfig, readAudit } from "./smartApprovals.ts";
 import { reviewerStatus, resolveReviewerModel } from "./reviewer.ts";
 import { rewind as doRewind, storeHistoryToAgentMessages, type RewindAction } from "./rewind.ts";
-import { MANIFEST, CSP, solidPng } from "./webuiPage.ts";
-// 桌面端界面（按 docs/design 设计稿重做）；旧页 PAGE_HTML 仍从 webuiPage.ts 导出，不再挂在 / 上。
-import { DESKTOP_HTML } from "./webuiDesktop.ts";
 import { keyStatus, setKey, removeKey, maskKey, validateProviderKey, openVault, vaultState, migrateKeysToVault, keysPath } from "./keystore.ts";
 import { loadMcpServers } from "./mcp.ts";
 import { saveConfig, configPath, effectiveModelFor } from "./config.ts";
-import { listMarketplacePublic } from "./marketplace.ts";
-import { listDrafts } from "./skillDrafts.ts";
-import { listLearning, type LearningKind, type LearningStatus } from "./learning.ts";
+import type { LearningKind, LearningStatus } from "./learning.ts";
 import { exportAudit } from "./costCaps.ts";
 import { hasReservedSegment } from "./pathGuard.ts";
 import {
@@ -1113,7 +1086,12 @@ export class Gateway {
    * + 内存里的会话归属（sessionsView 的 last_client 用）。审计写失败不
    * 抛错、不破坏回合本身（recordGatewayRound 内部已吞掉）。
    */
-  private noteRoundClient(sessionId: string, who: "owner" | "account" | Record<string, unknown> | null, channel: "session" | "group"): void {
+  private async noteRoundClient(sessionId: string, who: "owner" | "account" | Record<string, unknown> | null, channel: "session" | "group"): Promise<void> {
+    let describeGatewayClient: typeof import("./gatewayClients.ts").describeGatewayClient;
+    let recordGatewayRound: typeof import("./gatewayClients.ts").recordGatewayRound;
+    try {
+      ({ describeGatewayClient, recordGatewayRound } = await import("./gatewayClients.ts"));
+    } catch { return; /* 审计模块载入失败不破坏回合本身（与 recordGatewayRound 内部吞错同口径） */ }
     const ref = describeGatewayClient(who);
     if (!ref) return;
     recordGatewayRound(this.home, { sessionId, client: ref.client, kind: ref.kind, channel });
@@ -1256,6 +1234,7 @@ export class Gateway {
     this.record(run, "user", { content: text, plan: true });
     void (async () => {
       try {
+        const { buildPlan, renderPlan, savePlan, PlanError } = await import("./planMode.ts");
         const provider = this.provider();
         // 缺口 24：Plan 阶段用强推理模型（配了 plan_model 时）；没配沿用主模型。
         const planModel = this.planActModels().plan
@@ -1279,8 +1258,9 @@ export class Gateway {
     return run;
   }
 
-  executePlan(sessionId: string, digest: string, gateClass: GateClass = "owner"): SessionRun {
+  async executePlan(sessionId: string, digest: string, gateClass: GateClass = "owner"): Promise<SessionRun> {
     if (this.mode === "readonly") throw new Error("只读模式不能执行计划，请切换到 auto 或 full 模式");
+    const { readApprovedPlan, approvedExecutionTask } = await import("./planMode.ts");
     const approved = readApprovedPlan(this.workdir, digest);
     return this.send(sessionId, approvedExecutionTask(approved), undefined, gateClass);
   }
@@ -1867,9 +1847,9 @@ export class Gateway {
     this.sendJson(res, status, { error: message });
   }
 
-  private sendHtml(res: ServerResponse, status: number, html: string, csp = true): void {
+  private async sendHtml(res: ServerResponse, status: number, html: string, csp = true): Promise<void> {
     const headers: Record<string, string> = { "Content-Type": "text/html; charset=utf-8" };
-    if (csp) headers["Content-Security-Policy"] = CSP;
+    if (csp) headers["Content-Security-Policy"] = (await import("./webuiPage.ts")).CSP;
     res.writeHead(status, headers);
     res.end(html);
   }
@@ -1995,42 +1975,45 @@ export class Gateway {
 
     // 手机公共壳：页面与静态资源不含秘密，不用 token；API 仍要鉴权。
     // 手机 v2（src/webuiMobile.ts）：按 docs/assets/screenshots 设计稿的黑白界面、审批底部弹层、从应用图标（src/appIcon.ts）光栅化的图标。
+    // 第 61 批：手机资产（含字体 base64）只在首个 /m* 或 favicon 请求时载入。
+    const mobile = method === "GET" && (path === "/favicon.ico" || path === "/m" || path.startsWith("/m/"))
+      ? await import("./webuiMobile.ts") : null;
     if (method === "GET" && (path === "/m" || path === "/m/")) {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": CSP, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" });
-      res.end(MOBILE_V2_HTML);
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": (await import("./webuiPage.ts")).CSP, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" });
+      res.end(mobile!.MOBILE_V2_HTML);
       return;
     }
     if (method === "GET" && path === "/m/manifest.json") {
-      const body = Buffer.from(JSON.stringify(MOBILE_V2_MANIFEST), "utf-8");
+      const body = Buffer.from(JSON.stringify(mobile!.MOBILE_V2_MANIFEST), "utf-8");
       res.writeHead(200, { "Content-Type": "application/manifest+json; charset=utf-8", "Content-Length": body.length });
       res.end(body);
       return;
     }
-    const mobileIcon = MOBILE_ICON_ROUTES[path];
+    const mobileIcon = mobile?.MOBILE_ICON_ROUTES[path];
     if (method === "GET" && mobileIcon) {
-      const png = mobileIconPng(mobileIcon.size, mobileIcon.kind);
+      const png = mobile!.mobileIconPng(mobileIcon.size, mobileIcon.kind);
       res.writeHead(200, { "Content-Type": "image/png", "Content-Length": png.length, "Cache-Control": "public, max-age=86400" });
       res.end(png);
       return;
     }
     // 手机字体（Inter / JetBrains Mono，OFL）：公开静态资源，页面用 FontFace 从 ArrayBuffer 加载（CSP 不变）。
-    const fontMatch = MOBILE_FONT_ROUTE.exec(path);
+    const fontMatch = mobile?.MOBILE_FONT_ROUTE.exec(path) ?? null;
     if (method === "GET" && fontMatch) {
-      const font = mobileFont(fontMatch[1]!);
+      const font = mobile!.mobileFont(fontMatch[1]!);
       if (!font) { this.sendError(res, 404, "未找到"); return; }
       res.writeHead(200, { "Content-Type": "font/woff", "Content-Length": font.length, "Cache-Control": "public, max-age=86400" });
       res.end(font);
       return;
     }
     if (method === "GET" && path === "/favicon.ico") {
-      const ico = mobileFaviconIco();
+      const ico = mobile!.mobileFaviconIco();
       res.writeHead(200, { "Content-Type": "image/x-icon", "Content-Length": ico.length, "Cache-Control": "public, max-age=86400" });
       res.end(ico);
       return;
     }
     if (method === "GET" && path === "/m/favicon.svg") {
       res.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" });
-      res.end(mobileFaviconSvg());
+      res.end(mobile!.mobileFaviconSvg());
       return;
     }
     const startupMatch = /^\/m\/startup\/(\d{3,4})x(\d{3,4})\.png$/.exec(path);
@@ -2038,36 +2021,36 @@ export class Gateway {
       const w = Number(startupMatch[1]);
       const h = Number(startupMatch[2]);
       if (!STARTUP_SIZES.some(([a, b]) => a === w && b === h)) { this.sendError(res, 404, "未找到"); return; }
-      const png = solidPng(w, h, MOBILE_V2_MANIFEST.background_color);
+      const png = (await import("./webuiPage.ts")).solidPng(w, h, mobile!.MOBILE_V2_MANIFEST.background_color);
       res.writeHead(200, { "Content-Type": "image/png", "Content-Length": png.length });
       res.end(png);
       return;
     }
     if (method === "GET" && (path === "/" || path === "/index.html")) {
-      if (!this.pageTokenOk(req) && !this.device(req)) { this.sendHtml(res, 403, FORBIDDEN_PAGE); return; }
-      this.sendHtml(res, 200, DESKTOP_HTML);
+      if (!this.pageTokenOk(req) && !this.device(req)) { await this.sendHtml(res, 403, FORBIDDEN_PAGE); return; }
+      await this.sendHtml(res, 200, (await import("./webuiDesktop.ts")).DESKTOP_HTML);
       return;
     }
     if (method === "GET" && path === "/manifest.json") {
       if (!this.pageTokenOk(req)) { this.sendError(res, 403, "token 无效"); return; }
-      this.sendJson(res, 200, MANIFEST);
+      this.sendJson(res, 200, (await import("./webuiPage.ts")).MANIFEST);
       return;
     }
     if (method === "GET" && path === "/nyra-mark.svg") {
       if (!this.pageTokenOk(req)) { this.sendError(res, 403, "token 无效"); return; }
       // 内置品牌标志（方块头，与 docs/assets/nyra-mark.svg 同源生成），不再依赖当前目录下有 docs/。
       res.writeHead(200, { "Content-Type": "image/svg+xml" });
-      res.end(markSvg());
+      res.end((await import("./brandMark.ts")).markSvg());
       return;
     }
     if (method === "GET" && path === "/groups") {
-      if (!this.pageTokenOk(req)) { this.sendHtml(res, 403, FORBIDDEN_PAGE); return; }
-      this.sendHtml(res, 200, GROUP_UI_HTML);
+      if (!this.pageTokenOk(req)) { await this.sendHtml(res, 403, FORBIDDEN_PAGE); return; }
+      await this.sendHtml(res, 200, (await import("./assets/group_ui.html.txt", { with: { type: "text" } })).default);
       return;
     }
     if (method === "GET" && path === "/group-ui.js") {
       res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
-      res.end(GROUP_UI_JS);
+      res.end((await import("./assets/group-ui.js.txt", { with: { type: "text" } })).default);
       return;
     }
 
@@ -2180,6 +2163,7 @@ export class Gateway {
       if (!this.unauthGate(req, res)) return;
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
+      const { assertValidPairingPublicKey, encryptTokenForPeer, PairingCryptoError } = await import("./pairingCrypto.ts");
       try {
         // 先验公钥再兑换：公钥非法不能烧掉一次性配对码。
         assertValidPairingPublicKey(String(body.public_key ?? ""));
@@ -2226,6 +2210,7 @@ export class Gateway {
     const webhookMatch = /^\/api\/webhooks\/([A-Za-z]+)$/.exec(path);
     if (method === "POST" && webhookMatch) {
       if (!this.unauthGate(req, res)) return;
+      const { dispatchEvent, normalizeWebhookEvent, verifyWebhookSignature, EventTriggerError, WebhookError, WEBHOOK_SOURCES } = await import("./eventTriggers.ts");
       const source = webhookMatch[1] as WebhookSource;
       if (!WEBHOOK_SOURCES.includes(source)) { this.sendError(res, 400, "webhook 来源只允许 generic|github|slack"); return; }
       let raw: Buffer;
@@ -2344,7 +2329,7 @@ export class Gateway {
     // 内置机器人市场（第一阶段：静态策展仓库 + 本地客户端；供桌面端/手机 PWA
     // 的市场页消费；只给公开元数据，不含绝对路径与技能正文）。
     if (method === "GET" && path === "/api/marketplace") {
-      try { this.sendJson(res, 200, listMarketplacePublic(this.home)); }
+      try { this.sendJson(res, 200, (await import("./marketplace.ts")).listMarketplacePublic(this.home)); }
       catch (err) { this.sendError(res, 400, `市场读取失败：${err instanceof Error ? err.message : String(err)}`); }
       return;
     }
@@ -2352,7 +2337,7 @@ export class Gateway {
     // 草稿是用户自己的内容，含正文；只读，不含批准操作——批准走 CLI）。
     if (method === "GET" && path === "/api/skill-drafts") {
       try {
-        const drafts = listDrafts(this.home).map((d) => ({
+        const drafts = (await import("./skillDrafts.ts")).listDrafts(this.home).map((d) => ({
           name: d.name,
           status: d.status,
           quality: d.quality,
@@ -2370,7 +2355,7 @@ export class Gateway {
     if (method === "GET" && path === "/api/learning") {
       try {
         const owner = query.get("owner") ?? "default";
-        const items = listLearning(this.home, owner, {
+        const items = (await import("./learning.ts")).listLearning(this.home, owner, {
           ...(query.get("status") ? { status: query.get("status") as LearningStatus } : {}),
           ...(query.get("kind") ? { kind: query.get("kind") as LearningKind } : {}),
           ...(query.get("shared") === "1" ? { shared: true } : {}),
@@ -2463,13 +2448,14 @@ export class Gateway {
     // 客户端清单本身就是审计视角，只有机主能查。
     if (method === "GET" && path === "/api/clients") {
       if (!isOwner) { this.sendError(res, 403, "只能在电脑上查看客户端"); return; }
-      this.sendJson(res, 200, { clients: listGatewayClients(this.home) });
+      this.sendJson(res, 200, { clients: (await import("./gatewayClients.ts")).listGatewayClients(this.home) });
       return;
     }
     // H2：网关 presence（只限机主查）：桌面是否活跃、要不要推手机、
     // 当前活跃的客户端。手机端按 should_notify_mobile 决定推不推通知。
     if (method === "GET" && path === "/api/presence") {
       if (!isOwner) { this.sendError(res, 403, "只能在电脑上查看在线状态"); return; }
+      const { isDesktopActive, listActivePresence, loadGatewayPresence, shouldNotifyMobile, PRESENCE_ACTIVE_WINDOW_MS } = await import("./gatewayPresence.ts");
       const active = listActivePresence(this.home);
       this.sendJson(res, 200, {
         desktop_active: isDesktopActive(this.home),
@@ -2484,6 +2470,8 @@ export class Gateway {
     // body 里的 client）。surface 不报时按 kind 推断（owner→desktop，
     // device→mobile，account→web）。10 秒内重复心跳不写盘，返回 throttled。
     if (method === "POST" && path === "/api/presence/heartbeat") {
+      const { describeGatewayClient } = await import("./gatewayClients.ts");
+      const { isDesktopActive, isPresenceSurface, recordPresenceHeartbeat, shouldNotifyMobile } = await import("./gatewayPresence.ts");
       const ref = describeGatewayClient(who);
       if (!ref) { this.sendError(res, 400, "客户端身份无效"); return; }
       let body: Record<string, unknown> = {};
@@ -2535,19 +2523,19 @@ export class Gateway {
     }
     // 缺口 7：事件触发器清单（供桌面端/手机 PWA 消费；只给元数据，不含任务提示词）。
     if (method === "GET" && path === "/api/event-triggers") {
-      try { this.sendJson(res, 200, { triggers: listEventTriggersPublic(this.home) }); }
+      try { this.sendJson(res, 200, { triggers: (await import("./eventTriggers.ts")).listEventTriggersPublic(this.home) }); }
       catch (err) { this.sendError(res, 400, `事件触发器读取失败：${err instanceof Error ? err.message : String(err)}`); }
       return;
     }
     // 缺口 22：邮件入口状态（供桌面端/手机 PWA 消费；只给设置与待回信数，不含邮件正文）。
     if (method === "GET" && path === "/api/mail-inbox") {
-      try { this.sendJson(res, 200, listMailInboxPublic(this.home)); }
+      try { this.sendJson(res, 200, (await import("./mailInbox.ts")).listMailInboxPublic(this.home)); }
       catch (err) { this.sendError(res, 400, `邮件入口读取失败：${err instanceof Error ? err.message : String(err)}`); }
       return;
     }
     // 缺口 8：常驻责任清单（供桌面端/手机 PWA 消费；只给元数据，不含责任目标）。
     if (method === "GET" && path === "/api/responsibilities") {
-      try { this.sendJson(res, 200, { responsibilities: listResponsibilitiesPublic(this.home) }); }
+      try { this.sendJson(res, 200, { responsibilities: (await import("./responsibilities.ts")).listResponsibilitiesPublic(this.home) }); }
       catch (err) { this.sendError(res, 400, `常驻责任读取失败：${err instanceof Error ? err.message : String(err)}`); }
       return;
     }
@@ -2558,12 +2546,12 @@ export class Gateway {
       return;
     }
     if (method === "GET" && path === "/api/memory/scopes") {
-      this.sendJson(res, 200, { scopes: memoryScopes(this.home) });
+      this.sendJson(res, 200, { scopes: (await import("./memoryBrowser.ts")).memoryScopes(this.home) });
       return;
     }
     if (method === "GET" && path === "/api/memory") {
       try {
-        const result = memoryView(this.home, query.get("scope") ?? "global", query.get("room"), query.get("bot"));
+        const result = (await import("./memoryBrowser.ts")).memoryView(this.home, query.get("scope") ?? "global", query.get("room"), query.get("bot"));
         this.sendJson(res, 200, result);
       } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
       return;
@@ -2579,6 +2567,7 @@ export class Gateway {
       const action = match[2] ?? null;
       const isWrite = method === "POST" || method === "PUT";
       if (isWrite && who === "account") { this.sendError(res, 403, "账号 user 角色只读，写线程须用机主或设备 token"); return; }
+      const { ThreadError, createThread, getThread, listThreads, searchThreads, copyThread, pruneThread, getThreadState, updateThreadState, getThreadHistory, listThreadRuns, setThreadStatus, threadPublic } = await import("./threads.ts");
       try {
         if (method === "GET" && !threadId) {
           const q = query.get("q") ?? "";
@@ -2653,12 +2642,12 @@ export class Gateway {
     }
     // 设计稿 v8 pc-03：项目记忆卡（只读）。三个文件在不在、多大，MEMORY.md 最近 3 条带来源会话与时间。
     if (method === "GET" && path === "/api/project-memory") {
-      try { this.sendJson(res, 200, projectMemoryView(this.home, this.workdir, 3)); }
+      try { this.sendJson(res, 200, (await import("./projectMemory.ts")).projectMemoryView(this.home, this.workdir, 3)); }
       catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
       return;
     }
     if (method === "GET" && path === "/api/project-memory/file") {
-      try { this.sendJson(res, 200, projectMemoryFile(this.home, this.workdir, query.get("kind") ?? "")); }
+      try { this.sendJson(res, 200, (await import("./projectMemory.ts")).projectMemoryFile(this.home, this.workdir, query.get("kind") ?? "")); }
       catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
       return;
     }
@@ -2676,12 +2665,12 @@ export class Gateway {
     if (method === "GET" && artifactsMatch) {
       const sid = this.validSid(artifactsMatch[1]!);
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
-      this.sendJson(res, 200, { artifacts: listArtifacts(sid, this.home) });
+      this.sendJson(res, 200, { artifacts: (await import("./artifacts.ts")).listArtifacts(sid, this.home) });
       return;
     }
     const artifactMatch = /^\/api\/artifacts\/([0-9a-f]{12})$/.exec(path);
     if (method === "GET" && artifactMatch) {
-      const rec = getArtifact(artifactMatch[1]!, this.home);
+      const rec = (await import("./artifacts.ts")).getArtifact(artifactMatch[1]!, this.home);
       if (!rec) { this.sendError(res, 404, "产物不存在"); return; }
       this.sendJson(res, 200, rec);
       return;
@@ -2728,7 +2717,7 @@ export class Gateway {
     // Gmail 连接器状态（收发闭环仍 blocked，见 docs/mobile-cue.md），邀请码
     // 现在不能兑现注册（cloudReady: false），电脑是本地网关状态、云端未部署。
     if (method === "GET" && path === "/api/mobile/explore") {
-      this.sendJson(res, 200, { templates: listExploreTemplates() });
+      this.sendJson(res, 200, { templates: (await import("./mobileExplore.ts")).listExploreTemplates() });
       return;
     }
     if (method === "GET" && path === "/api/mobile/profile") {
@@ -2737,7 +2726,7 @@ export class Gateway {
       const info = this.info();
       let devices = 0;
       try { devices = this.devices.listDevices().length; } catch { devices = 0; }
-      const quota = inviteQuota(this.home);
+      const quota = (await import("./invites.ts")).inviteQuota(this.home);
       this.sendJson(res, 200, {
         usage: this.budgetSummary(),
         wallet: { available: false, note: "coming-soon" },
@@ -2769,6 +2758,7 @@ export class Gateway {
       return;
     }
     if (method === "GET" && path === "/api/mobile/invites") {
+      const { loadInvites, inviteQuota } = await import("./invites.ts");
       const store = loadInvites(this.home);
       const quota = inviteQuota(this.home);
       this.sendJson(res, 200, {
@@ -2823,6 +2813,7 @@ export class Gateway {
         [...this.runs.values()].filter((r) => r.status === "running").map((r) => r.sessionId),
       );
       if (sessionId && running.has(sessionId)) { this.sendError(res, 409, "该会话正在执行任务，请等它完成再删除其记忆"); return; }
+      const { deleteMemoryForScope, MemoryBrowserError } = await import("./memoryBrowser.ts");
       try {
         const result = deleteMemoryForScope(this.home, scope, room, bot, {
           ids,
@@ -2832,6 +2823,7 @@ export class Gateway {
         });
         // 删除本身进证据链：删了什么、删后数量（网关侧无审批卡，批准方记 token 持有人）。
         try {
+          const { EvidenceStore } = await import("./evidence.ts");
           const store = new EvidenceStore(join(this.home, "evidence"), "memory");
           store.save(
             "memory_delete",
@@ -2869,6 +2861,7 @@ export class Gateway {
       // 手机端 Cue 式界面（B 批）写接口：邀请码发放/吊销、Bot Mode 开关。
       // 机主手机（设备 token）也能做，与群聊发消息同级；不管设备。
       if (path === "/api/mobile/invites") {
+        const { createInvite, inviteQuota, InviteError } = await import("./invites.ts");
         try {
           const note = typeof body.note === "string" ? body.note : "";
           const rec = createInvite(this.home, note);
@@ -2881,6 +2874,7 @@ export class Gateway {
       }
       const inviteRevokeMatch = /^\/api\/mobile\/invites\/([A-Za-z0-9]{6})\/revoke$/.exec(path);
       if (inviteRevokeMatch) {
+        const { revokeInvite, inviteQuota, InviteError } = await import("./invites.ts");
         try {
           const rec = revokeInvite(this.home, inviteRevokeMatch[1]!);
           const quota = inviteQuota(this.home);
@@ -2935,6 +2929,7 @@ export class Gateway {
         return;
       }
       if (path === "/api/memory") {
+        const { memorySave, MemoryBrowserError } = await import("./memoryBrowser.ts");
         try {
           const result = memorySave(
             this.home,
@@ -3047,13 +3042,13 @@ export class Gateway {
             this.groups.get(groupMsgMatch[1]!);
             this.sendGroupAsync(groupMsgMatch[1]!, String(body.text ?? ""), rounds);
             // H1：群聊回合也记客户端（202 接受时记，回答是异步跑的）。
-            this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
+            await this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
             this.sendJson(res, 202, { room: groupMsgMatch[1], accepted: true });
             return;
           }
           const result = await this.groups.send(groupMsgMatch[1]!, String(body.text ?? ""), rounds);
           // H1：群聊回合记客户端。
-          this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
+          await this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
           this.sendJson(res, 200, result);
         } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
         return;
@@ -3071,7 +3066,7 @@ export class Gateway {
           // H1：每条会话回合记是哪个客户端发的（审计 + 最近客户端账本）。
           // send 抛错（409 正在跑）时不记；转人工静默也记——消息确实是这个
           // 客户端发来的，只是 bot 没回。
-          this.noteRoundClient(sid, who, "session");
+          await this.noteRoundClient(sid, who, "session");
           this.sendJson(res, 202, { id: sid, status: run.status, error: run.error });
         } catch (err) { this.sendError(res, 409, err instanceof Error ? err.message : String(err)); }
         return;
@@ -3106,7 +3101,7 @@ export class Gateway {
         const digest = String(body.sha256 ?? "");
         if (!SHA256_RE.test(digest)) { this.sendError(res, 400, "需要完整的 64 位 SHA-256 计划校验值"); return; }
         try {
-          const run = this.executePlan(sid, digest, who === "account" ? "background" : "owner");
+          const run = await this.executePlan(sid, digest, who === "account" ? "background" : "owner");
           this.sendJson(res, 202, { id: sid, status: run.status, error: run.error });
         } catch (err) {
           if (err instanceof Error && err.message.includes("正在执行")) this.sendError(res, 409, err.message);
@@ -3355,7 +3350,7 @@ export class Gateway {
       const roomId = gid[1]!;
       try { this.groups.get(roomId); } catch (err) { this.sendError(res, 404, err instanceof Error ? err.message : String(err)); return true; }
       if (gid[2] === "plans") {
-        try { this.sendJson(res, 200, { plans: listGroupPlans(this.home, roomId), chief_runs: listChiefRuns(this.home, roomId) }); }
+        try { this.sendJson(res, 200, { plans: (await import("./groupPlan.ts")).listGroupPlans(this.home, roomId), chief_runs: listChiefRuns(this.home, roomId) }); }
         catch (err) { fail(err); }
         return true;
       }
@@ -3369,7 +3364,7 @@ export class Gateway {
     const planMatch = /^\/api\/plans\/(gplan_[0-9a-f]{12})$/.exec(path);
     if (method === "GET" && planMatch) {
       try {
-        const plan = getGroupPlan(this.home, planMatch[1]!);
+        const plan = (await import("./groupPlan.ts")).getGroupPlan(this.home, planMatch[1]!);
         if (!plan) { this.sendError(res, 404, "没有这个计划"); return true; }
         this.sendJson(res, 200, plan);
       } catch (err) { fail(err); }

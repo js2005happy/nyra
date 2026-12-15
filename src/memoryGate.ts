@@ -31,7 +31,7 @@ import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { detectSecretKind as detectSecretKindShared, type SecretKind } from "./secretScrub.ts";
 import { FileLockError, withFileLock } from "./fileLock.ts";
-import { appendRevisionCas } from "./revisionIndex.ts";
+import { appendRevisionCas, readLatestRevisionRow } from "./revisionIndex.ts";
 
 /** 结构化记忆条目账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const MEMORY_GATE_ENTRIES_FILE = "memory-entries.jsonl";
@@ -357,6 +357,20 @@ function appendRevision(home: string | undefined, rev: MemoryGateRevision): Memo
   return rev;
 }
 
+/**
+ * 锁内预读当前版（第 61 批）：走 revisionIndex 的当前版定位回读
+ * 一行，不再为改一条全文件扫描。取行口径与 getMemoryGateEntry
+ * 逐字同义（最大 revision、同号文件序末条）；候选行形状校验不过
+ * （更高版是坏行）或索引不确定（半行/归档段/符号链接等）时回落
+ * getMemoryGateEntry 全扫，撞号与失败形态不变。调用方须已持锁。
+ */
+function currentEntryLocked(home: string | undefined, id: string): MemoryGateEntry | null {
+  const row = readLatestRevisionRow(entriesPath(home), id);
+  if (row.kind === "none") return null;
+  if (row.kind === "row" && isValidRevision(row.raw) && row.raw.id === id) return toEntry(row.raw);
+  return getMemoryGateEntry(home, id)?.entry ?? null;
+}
+
 function scrubForStore(text: string, home: string | undefined): string {
   // 落盘前再脱敏一次：home 路径替换 + ≥32 字连续词串掩掉（已脱敏过的文本再跑一次是幂等的）。
   return scrubHandoffText(text, resolveHome(home), text.length);
@@ -432,9 +446,8 @@ function updateMemoryEntryLocked(
   userText: string | null | undefined,
   opts: { actor?: string; now?: Date; checkVerbatim?: boolean } = {},
 ): MemoryGateEntry {
-  const found = getMemoryGateEntry(home, id);
-  if (!found) throw new MemoryGateError("not-found", `找不到记忆条目 ${id}`);
-  const cur = found.entry;
+  const cur = currentEntryLocked(home, id);
+  if (!cur) throw new MemoryGateError("not-found", `找不到记忆条目 ${id}`);
   if (cur.status === "deleted") {
     throw new MemoryGateError("already-deleted", `记忆条目 ${id} 已删除（终态），不能再改`);
   }
@@ -531,9 +544,8 @@ function restoreMemoryEntryLocked(
   content: string,
   opts: { actor?: string; now?: Date } = {},
 ): MemoryGateEntry {
-  const found = getMemoryGateEntry(home, id);
-  if (!found) throw new MemoryGateError("not-found", `找不到记忆条目 ${id}`);
-  const cur = found.entry;
+  const cur = currentEntryLocked(home, id);
+  if (!cur) throw new MemoryGateError("not-found", `找不到记忆条目 ${id}`);
   if (cur.status !== "deleted") {
     throw new MemoryGateError("not-deleted", `记忆条目 ${id} 未删除，无需恢复`);
   }

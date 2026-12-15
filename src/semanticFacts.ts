@@ -27,7 +27,7 @@ import { UsageLedger } from "./usageLedger.ts";
 import { UsageTracker } from "./usage.ts";
 import { Provider } from "./providers.ts";
 import { FileLockError, withFileLock } from "./fileLock.ts";
-import { appendRevisionCas } from "./revisionIndex.ts";
+import { appendRevisionCas, readLatestRevisionRow } from "./revisionIndex.ts";
 
 /** 语义事实账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const SEMANTIC_FACTS_FILE = "semantic-facts.jsonl";
@@ -244,6 +244,23 @@ export function getSemanticFact(
   return { fact: toFact(history[history.length - 1]!), history };
 }
 
+/**
+ * 锁内预读当前版（第 61 批）：取代/过期链此前每轮 getSemanticFact，
+ * 而追加刚改过文件、readCached 签名失效，等于每条旧事实全文件
+ * 重解析。改走 revisionIndex 当前版定位回读一行，取行口径与
+ * getSemanticFact 逐字同义（最大 revision、同号文件序末条）；
+ * 候选行校验不过（更高版是坏行）或索引不确定时回落
+ * getSemanticFact 全扫，撞号重试与失败形态不变。调用方须已持锁。
+ */
+function currentFactRevisionLocked(
+  home: string | undefined, id: string,
+): SemanticFactRevision | null {
+  const row = readLatestRevisionRow(factsPath(home), id);
+  if (row.kind === "none") return null;
+  if (row.kind === "row" && isValidRevision(row.raw) && row.raw.id === id) return row.raw;
+  return getSemanticFact(home, id)?.history.at(-1) ?? null;
+}
+
 export interface CreateSemanticFactInput {
   subject: string;
   content: string;
@@ -316,8 +333,7 @@ function createSemanticFactLocked(
     // 取代追加撞号（不走锁的旧写者抢先写了同一 revision）时重读最新版
     // 顺延重试，不静默放弃——放弃会留下两条同主题生效事实互相矛盾。
     for (let attempt = 0; attempt < 3; attempt++) {
-      const oldHistory = getSemanticFact(home, old.id);
-      const oldRev = oldHistory?.history[oldHistory.history.length - 1];
+      const oldRev = currentFactRevisionLocked(home, old.id);
       if (!oldRev || oldRev.status !== "active") break;
       const savedOld = appendRevision(home, {
         ...oldRev,
@@ -350,8 +366,7 @@ function expireStaleFactsLocked(home: string | undefined, now: Date): { expired:
     // 撞号重试同 createSemanticFact：重读最新版顺延 revision 再追加；
     // 最新版已不是生效中（被并发取代/过期）就不再标，也不谎报已过期。
     for (let attempt = 0; attempt < 3; attempt++) {
-      const history = getSemanticFact(home, fact.id);
-      const last = history?.history[history.history.length - 1];
+      const last = currentFactRevisionLocked(home, fact.id);
       if (!last || last.status !== "active") break;
       const saved = appendRevision(home, {
         ...last,
