@@ -18,13 +18,15 @@
 //   - 一次提炼最多 5 条新候选（Pi 同款上限）；单条正文最多 300 字。
 //   - 去重：同一规范化正文在队列里已有（无论 pending / confirmed /
 //     rejected）或已进结构化记忆库的，不再重复提。
-//   - 账本损坏先备份再回空账本，不拦运行；写失败不抛错、调用方自理。
+//   - 账本损坏先复制备份再抛错（第 43 批：第 42 批口径，损坏不当空账
+//     回写——回空后下一次提炼/确认会整表覆盖待确认队列）；提炼入口
+//     addProposalDrafts 捕获后跳过不回写（added 0），不拦对话本身。
 //
 // 本模块不 import tools.ts / agent.ts（agent.ts 的 runLoopInner 在对话
 // 结束时动态 import 它调 extractMemoryProposals，CLI 动态 import 它调
 // review；它调 memoryGate 写库）。
 
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
@@ -118,22 +120,32 @@ function isValidProposal(raw: unknown): raw is MemoryProposal {
   return true;
 }
 
-/** 读待确认队列；账本损坏先备份再回空账本（不拦运行）。 */
+/**
+ * 读待确认队列。账本不存在回空；损坏（含形状不对、读错误）先复制
+ * 备份再抛错（第 43 批）——旧口径回空账本后，下一次提炼/确认/拒绝
+ * 的整表写会覆盖原队列。备份用固定名 .corrupt 覆盖复制（提炼在每轮
+ * 对话结束与做梦扫描时都读，带时间戳会刷出一堆备份）；原文件不动。
+ * 提炼入口 addProposalDrafts 捕获后跳过不回写，不拦对话本身。
+ */
 export function readMemoryProposals(home?: string): MemoryProposal[] {
   const path = proposalsPath(home ?? "");
-  if (!existsSync(path)) return [];
   let raw: string;
   try {
     raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  try {
     const data = JSON.parse(raw) as unknown;
     if (!Array.isArray(data)) throw new Error("not an array");
     return data.filter(isValidProposal);
   } catch {
+    const backup = `${path}.corrupt`;
     try {
-      const bak = `${path}.bak-${Date.now()}`;
-      writeFileSync(bak, raw!, "utf-8");
-    } catch { /* 备份失败也不拦读取 */ }
-    return [];
+      writeFileSync(backup, raw, { encoding: "utf-8", mode: 0o600 });
+    } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw new Error(`候选记忆账本 ${MEMORY_PROPOSALS_FILE} 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
   }
 }
 
@@ -232,8 +244,15 @@ export function addProposalDrafts(
   drafts: readonly MemoryProposalDraft[],
   opts: { now?: Date; isKnown?: (normalizedContent: string) => boolean } = {},
 ): ExtractResult {
-  if (!drafts.length) return { added: 0, skipped: 0, total: readMemoryProposals(home).length };
-  const existing = readMemoryProposals(home);
+  let existing: MemoryProposal[];
+  try {
+    existing = readMemoryProposals(home);
+  } catch {
+    // 第 43 批：账本损坏本轮跳过且不回写（与写失败同口径：added 0、
+    // 提炼失败绝不能破坏对话本身，也不能拿空账整表覆盖原队列）。
+    return { added: 0, skipped: drafts.length, total: 0 };
+  }
+  if (!drafts.length) return { added: 0, skipped: 0, total: existing.length };
   const known = new Set(existing.map((p) => normalizeProposalContent(p.content)));
   // 已进结构化记忆库的同样不再重复提。
   try {

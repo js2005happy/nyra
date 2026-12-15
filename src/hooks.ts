@@ -103,28 +103,59 @@ export function parseHookStdout(stdout: string): {
   reason?: string;
   updatedInput?: Record<string, unknown>;
 } | null {
+  const detailed = parseHookStdoutDetailed(stdout);
+  return detailed.kind === "ok" ? detailed.value : null;
+}
+
+/**
+ * 第 43 批：区分「没有决策」与「决策写坏了」。前者（空输出、纯文本、
+ * 与决策无关的 JSON）照常放行；后者（像 JSON 却解析不了、决策值不
+ * 在 allow/deny/ask 里、updatedInput 不是对象）是钩子想表态却表坏了，
+ * 阻塞型事件上必须 fail-closed，不能当通过——坏掉的 deny 决策尤其
+ * 不能因为拼错一个字母就变成放行。
+ */
+function parseHookStdoutDetailed(stdout: string): {
+  kind: "none" | "ok" | "malformed";
+  value: { decision?: HookDecisionValue; reason?: string; updatedInput?: Record<string, unknown> } | null;
+  malformedReason?: string;
+} {
   const text = (stdout ?? "").trim();
-  if (!text || (text[0] !== "{" && text[0] !== "[")) return null;
+  if (!text || (text[0] !== "{" && text[0] !== "[")) return { kind: "none", value: null };
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch {
-    return null;
+    // 以 { 开头却不是合法 JSON：按写坏的决策处理；[ 开头多半是普通
+    // 数组输出，不当决策。
+    return text[0] === "{"
+      ? { kind: "malformed", value: null, malformedReason: "stdout 像 JSON 决策但解析失败" }
+      : { kind: "none", value: null };
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { kind: "none", value: null };
   const obj = raw as Record<string, unknown>;
+  const hasDecision = "permissionDecision" in obj || "decision" in obj;
   const decisionRaw = obj.permissionDecision ?? obj.decision;
   const decision = typeof decisionRaw === "string" && decisionRaw in DECISION_RANK
     ? (decisionRaw as HookDecisionValue)
     : undefined;
+  if (hasDecision && !decision) {
+    return { kind: "malformed", value: null, malformedReason: `决策值无效（只认 allow/deny/ask）：${JSON.stringify(decisionRaw)}` };
+  }
   const reasonRaw = obj.permissionDecisionReason ?? obj.reason;
   const reason = typeof reasonRaw === "string" ? reasonRaw : undefined;
+  const hasUpdated = "updatedInput" in obj || "updated_input" in obj;
   const updatedRaw = obj.updatedInput ?? obj.updated_input;
   const updatedInput = updatedRaw && typeof updatedRaw === "object" && !Array.isArray(updatedRaw)
     ? (updatedRaw as Record<string, unknown>)
     : undefined;
-  if (!decision && !updatedInput) return null;
-  return { ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...(updatedInput ? { updatedInput } : {}) };
+  if (hasUpdated && !updatedInput) {
+    return { kind: "malformed", value: null, malformedReason: "updatedInput 不是对象" };
+  }
+  if (!decision && !updatedInput) return { kind: "none", value: null };
+  return {
+    kind: "ok",
+    value: { ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...(updatedInput ? { updatedInput } : {}) },
+  };
 }
 
 /** P0-4：多次决策按 deny > ask > allow 取最严；平级保留先到者（先声明者优先）。 */
@@ -276,26 +307,50 @@ interface HooksConfig {
   explicit: Partial<Record<HookEvent, HookEntry[]>>;
   /** hooks 一节里写错的事件名（如 PreTool 拼错），供 /status 报出来。 */
   unknownEvents: string[];
+  /**
+   * 第 43 批：配置损坏清单。event 为 null = 整份 config 读不了（不知道
+   * 配了哪些钩子）；event 有值 = 该事件的条目写坏了。阻塞型事件上
+   * runHooks 按拒绝处理，不能让配置里的钩子静默消失后照常放行。
+   */
+  errors: { event: HookEvent | null; message: string }[];
 }
 
-/** 只读 config.json 里的 hooks 一节；缺文件 / 损坏时按默认值处理，绝不建文件、不抛错。 */
+/**
+ * 只读 config.json 里的 hooks 一节；绝不建文件、不抛错。
+ * 第 43 批：只有文件不存在（ENOENT）才算「没配钩子」；文件在但读不了 /
+ * 解析不了 / 结构不对时记进 errors，阻塞型事件上 fail-closed——此前
+ * 一律回默认值，config 里配的 deny 钩子会无声消失、操作照常放行。
+ */
 function readHooksConfig(home: string): HooksConfig {
-  const defaults: HooksConfig = { enabled: true, timeoutMs: DEFAULT_TIMEOUT_MS, explicit: {}, unknownEvents: [] };
+  const defaults: HooksConfig = { enabled: true, timeoutMs: DEFAULT_TIMEOUT_MS, explicit: {}, unknownEvents: [], errors: [] };
+  let text: string;
+  try {
+    text = readFileSync(join(home, "config.json"), "utf-8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return defaults;
+    return { ...defaults, errors: [{ event: null, message: `config.json 读不了，无法确认钩子配置：${err instanceof Error ? err.message : String(err)}` }] };
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(join(home, "config.json"), "utf-8"));
-  } catch {
-    return defaults;
+    raw = JSON.parse(text);
+  } catch (err: unknown) {
+    return { ...defaults, errors: [{ event: null, message: `config.json 已损坏（${err instanceof Error ? err.message : String(err)}），无法确认钩子配置` }] };
   }
-  if (!raw || typeof raw !== "object") return defaults;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...defaults, errors: [{ event: null, message: "config.json 结构不对（须是 JSON 对象），无法确认钩子配置" }] };
+  }
   const section = (raw as Record<string, unknown>).hooks;
-  if (!section || typeof section !== "object" || Array.isArray(section)) return defaults;
+  if (section === undefined) return defaults;
+  if (!section || typeof section !== "object" || Array.isArray(section)) {
+    return { ...defaults, errors: [{ event: null, message: "config.json 的 hooks 一节结构不对（须是对象），钩子配置无法确认" }] };
+  }
   const cfg = section as Record<string, unknown>;
   const out: HooksConfig = {
     enabled: cfg.enabled !== false,
     timeoutMs: typeof cfg.timeout_ms === "number" ? clampTimeout(cfg.timeout_ms) : DEFAULT_TIMEOUT_MS,
     explicit: {},
     unknownEvents: [],
+    errors: [],
   };
   for (const key of Object.keys(cfg)) {
     if (key === "enabled" || key === "timeout_ms") continue;
@@ -303,12 +358,21 @@ function readHooksConfig(home: string): HooksConfig {
       out.unknownEvents.push(key);
       continue;
     }
+    const event = key as HookEvent;
     const list = cfg[key];
-    if (Array.isArray(list)) {
-      out.explicit[key as HookEvent] = list.filter(
-        (p): p is HookEntry => typeof p === "string" || (typeof p === "object" && p !== null && !Array.isArray(p)),
-      );
+    if (!Array.isArray(list)) {
+      out.errors.push({ event, message: `config:hooks.${event} 不是数组，该事件的钩子无法确认` });
+      continue;
     }
+    const kept: HookEntry[] = [];
+    list.forEach((p, i) => {
+      if (typeof p === "string" || (typeof p === "object" && p !== null && !Array.isArray(p))) {
+        kept.push(p as HookEntry);
+      } else {
+        out.errors.push({ event, message: `config:hooks.${event}[${i}] 不是字符串或对象，该条钩子无法确认` });
+      }
+    });
+    out.explicit[event] = kept;
   }
   return out;
 }
@@ -338,7 +402,7 @@ export function parseHookEntry(event: HookEvent, raw: HookEntry, label: string):
   const tools = toolsOf(raw.tools);
   if (type === "prompt" || (type === "" && typeof raw.prompt === "string" && raw.prompt.trim())) {
     if (typeof raw.prompt !== "string" || !raw.prompt.trim()) {
-      return { event, kind: "invalid", label, invalidReason: "prompt handler 缺少 prompt" };
+      return { event, kind: "invalid", label, invalidReason: "prompt handler 缺少 prompt", ...(tools ? { tools } : {}) };
     }
     return {
       event,
@@ -351,7 +415,7 @@ export function parseHookEntry(event: HookEvent, raw: HookEntry, label: string):
   }
   if (type === "agent") {
     if (typeof raw.prompt !== "string" || !raw.prompt.trim()) {
-      return { event, kind: "invalid", label, invalidReason: "agent handler 缺少 prompt" };
+      return { event, kind: "invalid", label, invalidReason: "agent handler 缺少 prompt", ...(tools ? { tools } : {}) };
     }
     const maxTurns = typeof raw.max_turns === "number" && Number.isInteger(raw.max_turns) && raw.max_turns >= 1
       ? raw.max_turns
@@ -368,16 +432,18 @@ export function parseHookEntry(event: HookEvent, raw: HookEntry, label: string):
   }
   if (type === "command" || type === "") {
     const cmd = typeof raw.command === "string" ? raw.command : typeof raw.path === "string" ? raw.path : "";
-    if (!cmd.trim()) return { event, kind: "invalid", label, invalidReason: "command handler 缺少 command/path" };
+    if (!cmd.trim()) return { event, kind: "invalid", label, invalidReason: "command handler 缺少 command/path", ...(tools ? { tools } : {}) };
     return { event, kind: "command", label: resolveHookPath(cmd.trim()), path: resolveHookPath(cmd.trim()), ...(tools ? { tools } : {}) };
   }
-  return { event, kind: "invalid", label, invalidReason: `未知 handler 类型：${raw.type}` };
+  return { event, kind: "invalid", label, invalidReason: `未知 handler 类型：${raw.type}`, ...(tools ? { tools } : {}) };
 }
 
 /**
  * 缺口 19：列出全部钩子条目（目录 .sh 脚本 + config 显式条目），供 runHooks
- * 与 /status 共用。无效条目也列出（kind 为 invalid），调用方跳过并警告、
- * /status 报出来；无效条目不是"钩子失败"，不触发 fail-closed（它根本没跑）。
+ * 与 /status 共用。无效条目也列出（kind 为 invalid），/status 报出来。
+ * 第 43 批：无效条目在阻塞型事件上 fail-closed（见 runHooks）——它没跑
+ * 起来恰恰是问题，不能当它不存在照常放行。钩子目录存在但读不了同样
+ * 列成无效条目，不再当作没有钩子。
  */
 export function listHookEntries(home: string): HookEntryRef[] {
   const config = readHooksConfig(home);
@@ -398,13 +464,19 @@ export function listHookEntries(home: string): HookEntryRef[] {
           const full = join(dir, name);
           try {
             if (statSync(full).isFile()) push({ event, kind: "command", label: full, path: full });
-          } catch {
-            // 读不到的文件跳过，不破坏列表。
+          } catch (err: unknown) {
+            // 第 43 批：脚本在目录里却读不到状态 = 这条钩子无法确认，
+            // 列成无效条目（阻塞型事件上 fail-closed），不静默跳过。
+            push({ event, kind: "invalid", label: full, invalidReason: `钩子脚本读不了：${err instanceof Error ? err.message : String(err)}` });
           }
         }
       }
-    } catch {
-      // 钩子目录读不到 = 当作没有钩子，不破坏主流程。
+    } catch (err: unknown) {
+      // 第 43 批：钩子目录存在但读不了时不能当作没有钩子——目录里的
+      // deny 脚本会静默消失。列成无效条目，阻塞型事件上拦截。
+      if (existsSync(dir)) {
+        push({ event, kind: "invalid", label: dir, invalidReason: `钩子目录读不了：${err instanceof Error ? err.message : String(err)}` });
+      }
     }
     const explicit = config.explicit[event] ?? [];
     explicit.forEach((raw, i) => {
@@ -587,12 +659,7 @@ export async function runHooks(event: HookEvent, ctx: RunHooksContext): Promise<
   if (process.env.NYRA_HOOKS === "0") return { blocked: false };
   const config = readHooksConfig(ctx.home);
   if (!config.enabled) return { blocked: false };
-  const entries = listHookEntries(ctx.home).filter((h) => h.event === event);
-  // 默认不装任何钩子 = 零打扰、零性能损耗：没有钩子文件时直接返回，不 spawn 任何进程。
-  if (entries.length === 0) return { blocked: false };
   const blocking = isBlockingHookEvent(event);
-  const timeoutMs = clampTimeout(ctx.timeoutMs ?? config.timeoutMs);
-  const payload = JSON.stringify({ event, tool: ctx.tool ?? null, args: ctx.args ?? {}, workdir: ctx.workdir, ...(ctx.extra ?? {}) });
   // fail-closed 时的拦截结果：reason 写清是谁、为什么拦（钩子失败也要写清失败原因）。
   const failClosed = (label: string, reason: string): HookResult => ({
     blocked: true,
@@ -600,14 +667,36 @@ export async function runHooks(event: HookEvent, ctx: RunHooksContext): Promise<
     hook: label,
     decision: { decision: "deny", reason, hook: label },
   });
+  // 第 43 批：钩子配置损坏（config 读不了、该事件条目写坏）时，配置里
+  // 的钩子等于静默消失——阻塞型事件上按拒绝处理并把原因亮出来；只通
+  // 知事件没东西可拦，警告后继续。未知事件名（拼错）无法确定本想挂
+  // 哪个事件，只警告 + /status 报告，不据此拦截全部阻塞型事件。
+  const relevantErrors = config.errors.filter((e) => e.event === null || e.event === event);
+  if (relevantErrors.length > 0) {
+    const reason = `钩子配置损坏，已按拒绝处理（fail-closed）：${relevantErrors.map((e) => e.message).join("；")}；请修复 config.json 后重试`;
+    if (blocking) return failClosed("config:hooks", reason);
+    warn(`${reason}；该事件不拦截，主流程继续`);
+  }
+  if (config.unknownEvents.length > 0) {
+    warn(`hooks 配置里有未知事件名（${config.unknownEvents.join("、")}），这些钩子不会运行；用 /status 查看`);
+  }
+  const entries = listHookEntries(ctx.home).filter((h) => h.event === event);
+  // 默认不装任何钩子 = 零打扰、零性能损耗：没有钩子文件时直接返回，不 spawn 任何进程。
+  if (entries.length === 0) return { blocked: false };
+  const timeoutMs = clampTimeout(ctx.timeoutMs ?? config.timeoutMs);
+  const payload = JSON.stringify({ event, tool: ctx.tool ?? null, args: ctx.args ?? {}, workdir: ctx.workdir, ...(ctx.extra ?? {}) });
   let decision: HookDecision | undefined;
   let updatedInput: Record<string, unknown> | undefined;
   for (const ref of entries) {
+    if (!hookEntryMatches(ref, ctx.tool)) continue;
     if (ref.kind === "invalid") {
-      warn(`钩子配置无效（${ref.label}：${ref.invalidReason ?? "格式错误"}），已跳过；用 /status 查看`);
+      // 第 43 批：无效条目此前只警告跳过——配了却跑不起来的 deny 钩子
+      // 等于没有。阻塞型事件上按拒绝处理；只通知事件警告后继续。
+      const reason = `钩子配置无效（${ref.label}：${ref.invalidReason ?? "格式错误"}），已按拒绝处理（fail-closed）；请修复后重试，用 /status 查看`;
+      if (blocking) return failClosed(ref.label, reason);
+      warn(`${reason}；该事件不拦截，主流程继续`);
       continue;
     }
-    if (!hookEntryMatches(ref, ctx.tool)) continue;
     if (ref.kind === "prompt" || ref.kind === "agent") {
       const runner = ref.kind === "prompt" ? ctx.hookRunners?.prompt : ctx.hookRunners?.agent;
       const runnerInput = {
@@ -632,7 +721,9 @@ export async function runHooks(event: HookEvent, ctx: RunHooksContext): Promise<
         continue;
       }
       const parsed = parseHookDecisionLoose(raw);
-      if (!parsed) {
+      // 第 43 批：只有 updatedInput、没有决策也算没表态——prompt/agent
+      // handler 的职责就是给决策，缺决策不能当通过。
+      if (!parsed || !parsed.decision) {
         const reason = `${ref.kind} handler 输出解析不出决策（须输出 {"permissionDecision":"allow|deny|ask"}）`;
         if (blocking) return failClosed(ref.label, reason);
         warn(`钩子 ${ref.label}：${reason}，主流程继续`);
@@ -695,7 +786,13 @@ export async function runHooks(event: HookEvent, ctx: RunHooksContext): Promise<
     // P0-4：退出码 0 时允许钩子用 stdout JSON 表达决策与参数改写。
     // 只有阻塞型事件的决策有意义（只通知事件没有"入参"可改，也不该放行/拦截）。
     if (!blocking) continue;
-    const parsed = parseHookStdout(outcome.stdout);
+    const detailed = parseHookStdoutDetailed(outcome.stdout);
+    if (detailed.kind === "malformed") {
+      // 第 43 批：坏 JSON 决策（解析不了 / 决策值拼错）此前当无决策
+      // 放行——想 deny 却写坏的钩子就此失效。按钩子自身出错拦截。
+      return failClosed(path, `钩子决策写坏了（${detailed.malformedReason ?? "格式错误"}），已按拒绝处理（fail-closed）`);
+    }
+    const parsed = detailed.value;
     if (!parsed) continue;
     if (parsed.decision) {
       decision = pickStricter(decision, { decision: parsed.decision, reason: parsed.reason, hook: path });

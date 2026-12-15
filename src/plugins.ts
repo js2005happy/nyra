@@ -105,10 +105,25 @@ export function pluginDir(home: string, name: string): string {
   return join(pluginsDir(home), name);
 }
 
+/**
+ * 读锁定文件。不存在回空锁；损坏（含形状不对、读错误）先复制备份再
+ * 抛 PluginError（第 43 批：第 42 批口径，损坏不当空账回写）——旧口径
+ * 回空锁后，下一次安装/卸载/改状态的 saveLock 会整表覆盖，全部插件
+ * 记录与卸载墓碑一起丢。备份用固定名 .corrupt 覆盖复制（pluginSkillDirs
+ * 每次建 agent 都读，带时间戳会刷出一堆备份）；原文件始终不动。
+ */
 export function loadLock(home: string): PluginLock {
+  const path = lockPath(home);
+  let raw: string;
   try {
-    const data = JSON.parse(readFileSync(lockPath(home), "utf-8")) as PluginLock;
-    if (data && data.version === 1 && data.plugins && typeof data.plugins === "object") {
+    raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, plugins: {} };
+    throw err;
+  }
+  try {
+    const data = JSON.parse(raw) as PluginLock;
+    if (data && data.version === 1 && data.plugins && typeof data.plugins === "object" && !Array.isArray(data.plugins)) {
       // 旧锁定文件里的文件键名可能是 Windows 反斜杠：读入时统一成正斜杠，
       // 否则升级/校验/卸载的键名比对会在跨平台后失效。
       for (const rec of Object.values(data.plugins)) {
@@ -132,11 +147,30 @@ export function loadLock(home: string): PluginLock {
       }
       return data;
     }
-  } catch { /* 损坏或不存在都当成空锁，安装时重建 */ }
-  return { version: 1, plugins: {} };
+    throw new Error("plugin lock shape invalid");
+  } catch {
+    const backup = `${path}.corrupt`;
+    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw new PluginError(`插件锁定文件 installed.json 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
+  }
 }
 
 export function saveLock(home: string, lock: PluginLock): void {
+  // 第 43 批：拒绝覆盖损坏原文件（saveConfig 同款守卫）——直写入口
+  // 拿着别处来的锁也不能把损坏的 installed.json 静默抹掉。
+  const path = lockPath(home);
+  if (existsSync(path)) {
+    try {
+      const data = JSON.parse(readFileSync(path, "utf-8")) as PluginLock;
+      if (!data || data.version !== 1 || !data.plugins || typeof data.plugins !== "object" || Array.isArray(data.plugins)) {
+        throw new Error("plugin lock shape invalid");
+      }
+    } catch {
+      const backup = `${path}.corrupt`;
+      try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      throw new PluginError(`插件锁定文件 installed.json 已损坏，拒绝覆盖保存（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
+    }
+  }
   const dir = pluginsDir(home);
   mkdirSync(dir, { recursive: true });
   const tmp = join(dir, `.installed-${process.pid}.tmp`);
@@ -469,9 +503,16 @@ export function listPlugins(home: string): PluginRecord[] {
 
 /** 启用中插件的 skills 目录（供 loadSkills 追加；只含 active）。 */
 export function pluginSkillDirs(home: string): string[] {
-  return listPlugins(home)
-    .filter((p) => p.status === "active")
-    .map((p) => join(pluginDir(home, p.name), "skills"));
+  try {
+    return listPlugins(home)
+      .filter((p) => p.status === "active")
+      .map((p) => join(pluginDir(home, p.name), "skills"));
+  } catch (err) {
+    // 第 43 批：锁定文件损坏时只降级插件技能（不回写、不拖垮 agent
+    // 启动），stderr 明示；安装/卸载/改状态等写路径仍由 loadLock 抛错拦下。
+    process.stderr.write(`警告：${err instanceof Error ? err.message : String(err)}；本次不加载插件技能\n`);
+    return [];
+  }
 }
 
 export interface VerifyFileResult {

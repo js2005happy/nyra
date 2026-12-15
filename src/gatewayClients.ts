@@ -3,7 +3,7 @@
 // （gateway-audit.jsonl，进 SIEM 导出，来源 gateway）+ 更新最近客户端
 // 账本（gateway-clients.json）。客户端只记 id，不记名字/邮箱——设备名
 // 可能是人名，不进审计。写审计失败绝不破坏回合本身（返回 false）。
-import { appendFileSync, chmodSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -111,7 +111,8 @@ export function recordGatewayRound(
     rows.sort((a, b) => String(b.last_seen).localeCompare(String(a.last_seen)) || String(a.client).localeCompare(String(b.client)));
     atomicWriteJson(clientsPath(home), { clients: rows.slice(0, MAX_CLIENTS) });
   } catch {
-    // 账本写失败不影响回合：审计行已落盘，账本下次记回合时重建。
+    // 账本读/写失败不影响回合：审计行已落盘；账本损坏时本轮跳过且
+    // 不回写（第 43 批），修好或删掉损坏文件后下一回合自动恢复。
     return false;
   }
   // H2：owner 回合即桌面活跃（本机回环 token 只能是电脑上的客户端），
@@ -124,11 +125,25 @@ export function recordGatewayRound(
   return true;
 }
 
-/** 最近用过哪些客户端（按 last_seen 倒序；账本损坏或不存在返回空列表）。 */
+/**
+ * 最近用过哪些客户端（按 last_seen 倒序）。账本不存在回空列表；损坏
+ * （含顶层形状不对、读错误）先复制备份再抛错（第 43 批：第 42 批口径，
+ * 损坏不当空账回写）——recordGatewayRound 捕获后本轮跳过且不回写，
+ * 绝不拿空表整表覆盖原账本。备份用固定名 .corrupt 覆盖复制：记回合
+ * 是高频路径，带时间戳会刷出一堆备份；原文件始终不动。
+ */
 export function loadGatewayClients(home: string): GatewayClientRow[] {
+  const path = clientsPath(home);
+  let raw: string;
   try {
-    const data = JSON.parse(readFileSync(clientsPath(home), "utf-8")) as { clients?: unknown };
-    if (!data || !Array.isArray(data.clients)) return [];
+    raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  try {
+    const data = JSON.parse(raw) as { clients?: unknown };
+    if (!data || typeof data !== "object" || !Array.isArray(data.clients)) throw new Error("gateway clients shape invalid");
     const rows: GatewayClientRow[] = [];
     for (const item of data.clients) {
       if (!item || typeof item !== "object") continue;
@@ -146,7 +161,9 @@ export function loadGatewayClients(home: string): GatewayClientRow[] {
     rows.sort((a, b) => String(b.last_seen).localeCompare(String(a.last_seen)) || String(a.client).localeCompare(String(b.client)));
     return rows;
   } catch {
-    return [];
+    const backup = `${path}.corrupt`;
+    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw new Error(`客户端账本 ${GATEWAY_CLIENTS_FILE} 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
   }
 }
 

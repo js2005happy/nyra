@@ -23,7 +23,7 @@
 // - 账本 ~/.nyra/sessions.json 原子写 0600，损坏先备份再抛错；
 // - 会话事件进证据链（session_*，只记会话 id、成员名与结论，不记
 //   任务正文、帧内容与绝对路径）；帧扇出只记指纹与收件人。
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -200,26 +200,50 @@ function newId(prefix: string): string {
   return `${prefix}-${randomBytes(4).toString("hex")}`;
 }
 
-/** 读会话账本：没有返回空账本；损坏先备份再抛错（不静默重建）。 */
+/**
+ * 读会话账本：没有返回空账本；损坏先复制备份再抛错（不静默重建）。
+ * 第 43 批：备份只复制、不移走原文件（第 42 批口径）——旧口径
+ * rename 移走后，下一次 createSession 读到 ENOENT 回空账再 save，
+ * 全部联合会话就被新账本整表覆盖，fail-closed 只生效一轮。
+ */
 export function loadSessionBook(home: string): SessionBook {
   const path = sessionsPath(home);
-  if (!existsSync(path)) return { version: 1, sessions: [] };
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, sessions: [] };
+    throw err;
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf-8"));
+    parsed = JSON.parse(raw);
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.sessions)) {
+      throw new Error("结构不对（须含 sessions 列表）");
+    }
   } catch (err) {
     const backup = `${path}.corrupt-${Date.now()}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
-    throw new SessionError(`${SESSIONS_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (!isPlainObject(parsed) || !Array.isArray(parsed.sessions)) {
-    throw new SessionError(`${SESSIONS_FILE} 结构不对（须含 sessions 列表）`);
+    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw new SessionError(`${SESSIONS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   // 第 2 批 G-P1-5：老会话没有 pending_joins 字段，读时补空数组（不改写账本）。
   return { version: 1, sessions: (parsed.sessions as JointSession[]).map((s) => ({ ...s, pending_joins: s.pending_joins ?? [] })) };
 }
 
 export function saveSessionBook(home: string, book: SessionBook): void {
+  // 第 43 批：拒绝覆盖损坏原文件（saveConfig 同款守卫）——直写入口
+  // 拿着别处来的账本也不能把损坏的 sessions.json 静默抹掉。
+  const path = sessionsPath(home);
+  if (existsSync(path)) {
+    try {
+      const parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
+      if (!isPlainObject(parsed) || !Array.isArray(parsed.sessions)) throw new Error("shape invalid");
+    } catch {
+      const backup = `${path}.corrupt-${Date.now()}`;
+      try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      throw new SessionError(`${SESSIONS_FILE} 已损坏，拒绝覆盖保存（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
+    }
+  }
   writeJsonAtomic(home, SESSIONS_FILE, JSON.stringify(book, null, 2) + "\n");
 }
 

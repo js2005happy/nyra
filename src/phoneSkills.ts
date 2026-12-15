@@ -12,7 +12,7 @@
 //
 // 上限：200 条技能 / 50 条笔记（Poki 的 caps）；技能文件 0600，
 // 与 phone.json 同一目录。
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { EvidenceStore } from "./evidence.ts";
@@ -88,16 +88,45 @@ function notesPath(home: string): string {
   return join(home, ".nyra", PHONE_SKILL_NOTES_FILE);
 }
 
+/**
+ * 读技能/笔记账本。不存在回 fallback；损坏（含形状不对、读错误）先
+ * 复制备份再抛错（第 43 批：第 42 批口径，损坏不当空账回写）——旧口径
+ * 回空数组后，下一次 savePhoneSkill/addPhoneSkillNote 会整表覆盖，
+ * 全部技能/笔记一起丢。备份用固定名 .corrupt 覆盖复制；原文件不动。
+ * 写路径（save/delete/addNote）捕获后跳过不回写，见各函数。
+ */
 function readJsonFile<T>(path: string, fallback: T): T {
+  let raw: string;
   try {
-    if (!existsSync(path)) return fallback;
-    return JSON.parse(readFileSync(path, "utf-8")) as T;
+    raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return fallback;
+    throw err;
+  }
+  try {
+    const data = JSON.parse(raw) as T;
+    if (Array.isArray(fallback) && !Array.isArray(data)) throw new Error("phone skills shape invalid");
+    return data;
   } catch {
-    return fallback;
+    const backup = `${path}.corrupt`;
+    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw new Error(`手机技能账本已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建：${path}`);
   }
 }
 
 function writeJsonFile0600(path: string, value: unknown): void {
+  // 第 43 批：直写入口同样拒绝覆盖损坏原文件（saveConfig 同款守卫）——
+  // 调用方拿着别处来的整表直接写时，也不能把损坏账本静默抹掉。
+  if (existsSync(path)) {
+    try {
+      const existing = JSON.parse(readFileSync(path, "utf-8")) as unknown;
+      if (!Array.isArray(existing)) throw new Error("phone skills shape invalid");
+    } catch {
+      const backup = `${path}.corrupt`;
+      try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      throw new Error(`手机技能账本已损坏，拒绝覆盖保存（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建：${path}`);
+    }
+  }
   mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
   const tmp = `${path}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
@@ -125,7 +154,14 @@ export function findPhoneSkill(home: string, id: string): PhoneSkill | null {
  * （返回 null，先删旧的再存）。
  */
 export function savePhoneSkill(home: string, skill: PhoneSkill): PhoneSkill | null {
-  const skills = readPhoneSkills(home);
+  let skills: PhoneSkill[];
+  try {
+    skills = readPhoneSkills(home);
+  } catch {
+    // 第 43 批：账本损坏本轮跳过且不回写（返回 null 与锁定/达上限同口径，
+    // 手机任务循环记一笔没存下即可，不被损坏账本拖崩）。
+    return null;
+  }
   const existing = skills.find((s) => s.id === skill.id);
   if (existing?.locked) return null;
   if (!existing && skills.length >= MAX_PHONE_SKILLS) return null;
@@ -158,7 +194,12 @@ function recordPhoneSkillSavedEvent(home: string, skill: PhoneSkill): void {
 }
 
 export function deletePhoneSkill(home: string, id: string): boolean {
-  const skills = readPhoneSkills(home);
+  let skills: PhoneSkill[];
+  try {
+    skills = readPhoneSkills(home);
+  } catch {
+    return false; // 第 43 批：账本损坏跳过不回写（同 savePhoneSkill）。
+  }
   const kept = skills.filter((s) => s.id !== id);
   if (kept.length === skills.length) return false;
   writePhoneSkills(home, kept);
@@ -238,7 +279,12 @@ export function suggestSaveSkill(steps: SkillStep[], app: string): string | null
 
 /** 给一条技能加笔记；超过 50 条笔记时不让新加（返回 null）。 */
 export function addPhoneSkillNote(home: string, skillId: string, text: string): PhoneSkillNote | null {
-  const notes = readPhoneSkillNotes(home);
+  let notes: PhoneSkillNote[];
+  try {
+    notes = readPhoneSkillNotes(home);
+  } catch {
+    return null; // 第 43 批：账本损坏跳过不回写（同 savePhoneSkill）。
+  }
   if (notes.length >= MAX_PHONE_SKILL_NOTES) return null;
   const note: PhoneSkillNote = { id: randomUUID(), skillId, text, createdAt: new Date().toISOString() };
   notes.push(note);

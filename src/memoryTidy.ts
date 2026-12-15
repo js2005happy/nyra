@@ -12,7 +12,7 @@
 //     （单条删除走做梦的旧候选拒绝流程，启发式删用户记忆太激进）。
 //   - 每轮删除上限：最多删掉已确认条目的 1/5；超了的留到下一轮，
 //     不一次清光（组是原子的：第一组即使超上限也整组处理，其余组须在上限内）。
-import { existsSync, mkdirSync, appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -48,38 +48,77 @@ function ledgerPath(home: string): string {
   return join(resolveNyraHome(home), MEMORY_TIDY_LEDGER);
 }
 
-/** 全部改动记录（新在后）。 */
+/**
+ * 全部改动记录（新在后）。账本不存在回空；读错误（权限/IO）抛错
+ * （第 43 批：第 42 批口径）——旧口径回空后，apply/undo 拿空账
+ * rewriteLedger 会整本覆盖。JSONL 坏行跳过照旧（无害吞没口径），
+ * 且 rewriteLedger 原样保留坏行，见下。
+ */
 export function listTidyChanges(home: string, limit = 50): TidyChange[] {
   const path = ledgerPath(home);
-  if (!existsSync(path)) return [];
-  const out: TidyChange[] = [];
+  let raw: string;
   try {
-    for (const line of readFileSync(path, "utf-8").split("\n")) {
-      const t = line.trim();
-      if (!t) continue;
-      try {
-        const c = JSON.parse(t) as TidyChange;
-        if (c && c.id && c.kind) out.push(c);
-      } catch { continue; }
-    }
-  } catch { return []; }
+    raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  const out: TidyChange[] = [];
+  for (const line of raw.split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const c = JSON.parse(t) as TidyChange;
+      if (c && c.id && c.kind) out.push(c);
+    } catch { continue; }
+  }
   return out.slice(-Math.max(1, limit));
 }
 
 function appendLedger(home: string, change: TidyChange): void {
-  try {
-    mkdirSync(resolveNyraHome(home), { recursive: true });
-    appendFileSync(ledgerPath(home), JSON.stringify(change) + "\n", { mode: 0o600 });
-    scheduleCoalescedFsync(ledgerPath(home));
-  } catch {
-    writeFileSync(ledgerPath(home), JSON.stringify(change) + "\n", { mode: 0o600 });
-  }
+  // 第 43 批：追加写失败直接抛（第 42 批纪律明文）——旧 fallback 用
+  // writeFileSync 截断整本账只写一行，一次追加失败就抹掉全部改动史。
+  mkdirSync(resolveNyraHome(home), { recursive: true });
+  appendFileSync(ledgerPath(home), JSON.stringify(change) + "\n", { mode: 0o600 });
+  scheduleCoalescedFsync(ledgerPath(home));
 }
 
-/** 账本整行重写（只改 status 用；条数少，直接读改写）。 */
+/**
+ * 账本改 status 重写：只替换 changes 里 id 对应的行，其余行（含坏行、
+ * 超出 listTidyChanges limit 的旧账）原样保留——旧口径拿读到的子集
+ * 整本重写，超过 1000 条时旧账被截掉、坏行被抹掉（第 43 批）。
+ * 账本读不到（非 ENOENT）抛错，绝不拿子集覆盖。
+ */
 function rewriteLedger(home: string, changes: TidyChange[]): void {
+  const path = ledgerPath(home);
+  const byId = new Map(changes.map((c) => [c.id, c]));
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    raw = "";
+  }
+  const seen = new Set<string>();
+  const lines = raw.split("\n").map((line) => {
+    const t = line.trim();
+    if (!t) return line;
+    try {
+      const c = JSON.parse(t) as TidyChange;
+      const updated = c && c.id ? byId.get(c.id) : undefined;
+      if (updated) {
+        seen.add(updated.id);
+        return JSON.stringify(updated);
+      }
+    } catch { /* 坏行原样保留 */ }
+    return line;
+  });
+  // 账本里还没有的改动（正常流程不会发生）补在末尾，不静默丢。
+  for (const c of changes) {
+    if (!seen.has(c.id)) lines.push(JSON.stringify(c));
+  }
   mkdirSync(resolveNyraHome(home), { recursive: true });
-  writeFileSync(ledgerPath(home), changes.map((c) => JSON.stringify(c)).join("\n") + "\n", { mode: 0o600 });
+  writeFileSync(path, lines.join("\n").replace(/\n*$/, "\n"), { mode: 0o600 });
 }
 
 function recordTidyEvent(home: string, type: string, fields: Record<string, unknown>): void {

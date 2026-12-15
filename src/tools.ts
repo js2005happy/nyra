@@ -1131,25 +1131,75 @@ function observeApproval(ctx: ToolContext, tool: string, approved: boolean | nul
  */
 // P0-5：权限规则缓存。规则来自 <home>/config.json 的 permissions 一节；
 // 解析失败的行进 warnings（由 doctor / CLI 展示），不参与求值、不抛错。
-const permissionRulesCache = new Map<string, { signature: string | null; rules: RuleSet }>();
+// 第 43 批：但「解析失败」不能等于「没有规则」——config 损坏、permissions
+// 结构写坏、deny/ask 规则行解析不了时，deny 规则会静默消失、full 模式
+// 直接放行。口径与第 42 批 policy 账本损坏一致：判定类失败 fail-closed，
+// corrupt 非空时 checkApproval 按拒绝处理（allow 行写坏不算：allow 消失
+// 只会更严，不放宽）。只有 config 文件不存在才算没配规则。
+const permissionRulesCache = new Map<string, { signature: string | null; rules: RuleSet; corrupt: string | null }>();
 
-function permissionRulesFor(home: string | undefined): RuleSet {
+function permissionRulesFor(home: string | undefined): { rules: RuleSet; corrupt: string | null } {
   const empty: RuleSet = { allow: [], ask: [], deny: [], warnings: [] };
-  if (!home) return empty;
+  if (!home) return { rules: empty, corrupt: null };
   const signature = fileSignature(join(home, "config.json"));
   const cached = permissionRulesCache.get(home);
-  if (cached && cached.signature === signature) return cached.rules;
+  if (cached && cached.signature === signature) return { rules: cached.rules, corrupt: cached.corrupt };
   let section: unknown = null;
+  let corrupt: string | null = null;
+  let text: string | null = null;
   try {
-    const raw = JSON.parse(readFileSync(join(home, "config.json"), "utf-8")) as Record<string, unknown>;
-    // config.enforced 优先：锁了权限规则就按锁定值解析（否则改 config 就能放开 deny）。
-    section = effectiveValue(raw, "permissions") ?? null;
-  } catch {
+    text = readFileSync(join(home, "config.json"), "utf-8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      corrupt = `config.json 读不了，无法确认权限规则：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+  if (text !== null) {
+    try {
+      const raw = JSON.parse(text) as Record<string, unknown>;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        corrupt = "config.json 结构不对（须是 JSON 对象），无法确认权限规则";
+      } else {
+        // config.enforced 优先：锁了权限规则就按锁定值解析（否则改 config 就能放开 deny）。
+        section = effectiveValue(raw, "permissions") ?? null;
+      }
+    } catch (err: unknown) {
+      corrupt = `config.json 已损坏（${err instanceof Error ? err.message : String(err)}），无法确认权限规则`;
+    }
+  }
+  if (!corrupt && section !== null && (typeof section !== "object" || Array.isArray(section))) {
+    corrupt = "config.json 的 permissions 一节结构不对（须是含 allow/ask/deny 数组的对象）";
     section = null;
   }
+  if (!corrupt && section !== null) {
+    const obj = section as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      if (key === "allow" || key === "ask" || key === "deny") {
+        if (obj[key] !== undefined && !Array.isArray(obj[key])) {
+          corrupt = `config.json 的 permissions.${key} 不是数组，该组规则无法确认`;
+          break;
+        }
+      } else if (Array.isArray(obj[key]) && (obj[key] as unknown[]).length > 0) {
+        // 形如 permissions.denyy: [...]——规则写在未知键下等于没写，
+        // deny 会静默消失；带规则的未知键按损坏处理，空值/标量元数据放过。
+        corrupt = `config.json 的 permissions.${key} 不是已知规则组（只认 allow/ask/deny），其中规则不会生效`;
+        break;
+      }
+    }
+  }
   const rules = parseRules(section as { allow?: unknown; ask?: unknown; deny?: unknown } | null);
-  permissionRulesCache.set(home, { signature, rules });
-  return rules;
+  if (!corrupt) {
+    // deny/ask 行解析失败 = 那条拦截规则被丢弃；空行与注释行不算写坏。
+    const dropped = rules.warnings.filter((w) => {
+      if (!w.startsWith("deny:") && !w.startsWith("ask:")) return false;
+      const m = /无法解析 "([\s\S]*)"$/.exec(w);
+      if (m && (!m[1]!.trim() || m[1]!.trim().startsWith("#"))) return false;
+      return true;
+    });
+    if (dropped.length > 0) corrupt = `权限规则有行解析失败、已被丢弃：${dropped.join("；")}`;
+  }
+  permissionRulesCache.set(home, { signature, rules, corrupt });
+  return { rules, corrupt };
 }
 
 /** 测试与 doctor 用：清空规则缓存（改配置后不必重启进程）。 */
@@ -1463,7 +1513,14 @@ export async function checkApproval(
 
   // P0-5：权限规则语言。deny > ask > allow，空规则集时行为与之前完全一致。
   // 注意 readonly 的拒绝在上面已经发生——规则**不能**放开只读模式，这是刻意的硬约束。
-  const decision = evaluate(permissionRulesFor(ctx.home), {
+  const permissionRules = permissionRulesFor(ctx.home);
+  if (permissionRules.corrupt) {
+    // 第 43 批：权限规则解析失败 fail-closed——deny/ask 规则可能已
+    // 静默消失，不能当无规则继续（full 模式尤其不能直接放行）。
+    observeApproval(ctx, toolName, false);
+    throw new ToolError(`权限规则解析失败，已按拒绝处理（fail-closed）：${permissionRules.corrupt}；请修复 config.json 后重试`);
+  }
+  const decision = evaluate(permissionRules.rules, {
     tool: toolName,
     target: opts?.command ?? opts?.fileTarget ?? opts?.cwd ?? "",
     workdir: ctx.workdir,

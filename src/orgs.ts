@@ -32,7 +32,7 @@
 // 损坏先备份再抛错，不静默重建；审计 ~/.nyra/org-audit.jsonl 只追加，
 // 只记动作、组织 id、账号 id、角色，不记邮箱、不记 token；组织变更另
 // 记一条运行事件（org_created 等，见 src/runs.ts 的 EVENT_FIELDS）。
-import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -158,9 +158,12 @@ export function loadOrgBook(home: string): OrgBook {
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, orgs: [] };
+    // 第 43 批：备份用复制、不移走原文件——移走后下一轮读到空账本，
+    // 组织与强制 SSO 设置等于被清掉，fail-closed 只生效一轮。
     const backup = `${path}.corrupt-${Date.now()}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
-    throw new OrgError(`${ORGS_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+    try { copyFileSync(path, backup); } catch { /* ignore */ }
+    throw new OrgError(`${ORGS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isPlainObject(parsed) || !Array.isArray(parsed.orgs)) {
     throw new OrgError(`${ORGS_FILE} 结构不对（须含 orgs 列表）`);
@@ -553,12 +556,18 @@ export async function requireOrgAccess(
   }
 }
 
-/** 当前操作者：已登录账号的 id，否则机主 "owner"（CLI 默认 by；读失败也按机主处理，不拦本地操作）。 */
+/**
+ * 当前操作者：已登录账号的 id；确实没登录时才是机主 "owner"（CLI 默认 by）。
+ * 第 43 批：读失败（账号/会话账本损坏等）不再回落 owner——owner 是超级
+ * 管理员，把「判定出错」当机主等于判定失败就给最高权限。读失败直接
+ * 抛错，调用方修好账本再试；没登录与读失败是两回事，不混。
+ */
 export async function currentActorId(home: string, opts?: { stores?: AccountsStores }): Promise<string> {
+  let account: Account | null;
   try {
-    const account = await getCurrentAccount(home, { stores: opts?.stores });
-    return account ? account.id : ORG_OWNER_IDENTITY;
-  } catch {
-    return ORG_OWNER_IDENTITY;
+    account = await getCurrentAccount(home, { stores: opts?.stores });
+  } catch (err: unknown) {
+    throw new OrgError(`当前账号读取失败，已按无权限处理（不回落机主身份）：${err instanceof Error ? err.message : String(err)}`);
   }
+  return account ? account.id : ORG_OWNER_IDENTITY;
 }

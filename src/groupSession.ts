@@ -28,6 +28,7 @@ import { BOT_MODE_OFF_MESSAGE, isBotModeEnabled } from "./groupBotMode.ts";
 import {
   GroupError,
   GroupStore,
+  normalizeAllowedTools,
   BOT_TIMEOUT_SECONDS,
   MAX_BOT_TURNS,
   MAX_CONTEXT_MESSAGES,
@@ -912,9 +913,12 @@ export interface SessionBotTurn {
 
 /**
  * 成员技能 → 工具白名单：拿成员 skills 里的名字去本地技能索引里找
- * allowed-tools，拼成并集。成员没技能、名字本地没有、或命中的技能都
- * 没声明工具时返回 null——不限工具，行为与以前一致。名字大小写不
- * 敏感；工具名原样拼（工具名本身是小写下划线）。
+ * allowed-tools，拼成并集。成员没配技能时返回 null——不限工具，行为
+ * 与以前一致。名字大小写不敏感；工具名原样拼（工具名本身是小写下划线）。
+ * 第 43 批：成员配了技能、但名字本地没有或命中的技能都没声明工具时
+ * 返回空数组（无工具），不再回 null 不限——配了技能本意是受限，技能
+ * 读不到/没命中时放开全部工具是 fail-open。空数组下游经
+ * normalizeAllowedTools 归一成哨兵值（Agent 把 [] 当不限）。
  */
 export function memberToolAllowlist(member: GroupSessionMember, skills: Skill[]): string[] | null {
   const names = (member.skills ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -931,16 +935,24 @@ export function memberToolAllowlist(member: GroupSessionMember, skills: Skill[])
       if (name) allowed.add(name);
     }
   }
-  return allowed.size ? [...allowed].sort() : null;
+  return [...allowed].sort();
 }
 
-/** 按该成员的技能从本地技能目录里算白名单（读盘失败不拦轮次，返回 null）。 */
+/**
+ * 按该成员的技能从本地技能目录里算白名单。
+ * 第 43 批：读盘失败时，配了技能的成员按无工具处理（返回空数组，
+ * 下游归一成哨兵），不再回 null 不限；没配技能的成员本就不受限，
+ * 不读盘、直接 null，读失败也不误伤。
+ */
 export function loadMemberToolAllowlist(member: GroupSessionMember, home: string, workdir: string): string[] | null {
+  const names = (member.skills ?? []).map((s) => s.trim()).filter(Boolean);
+  if (!names.length) return null;
   try {
     const skills = loadSkills(canonicalSkillDirs(workdir, home, pluginSkillDirs(home)));
     return memberToolAllowlist(member, skills);
-  } catch {
-    return null;
+  } catch (err: unknown) {
+    console.error(`成员 ${member.id} 的技能白名单读取失败，已按无工具处理（fail-closed）：${err instanceof Error ? err.message : String(err)}`);
+    return [];
   }
 }
 
@@ -1055,7 +1067,7 @@ async function runInvitedBotTurn(
         workdir,
         memoryPath,
         sessionId,
-        ...(allowedTools ? { allowedTools } : {}),
+        ...(normalizeAllowedTools(allowedTools) ? { allowedTools: normalizeAllowedTools(allowedTools)! } : {}),
       };
       const r = await runBotTurnWithTimeout(
         (signal) => injectedRunner(bot, prompt, { ...ctx, signal }),
@@ -1079,7 +1091,7 @@ async function runInvitedBotTurn(
         maxTurns: MAX_BOT_TURNS,
         sessionId,
         interactive: false,
-        ...(allowedTools ? { allowedTools } : {}),
+        ...(normalizeAllowedTools(allowedTools) ? { allowedTools: normalizeAllowedTools(allowedTools)! } : {}),
         messages: recentMessages(previous),
         systemInstructions:
           `你是群聊 ${room.name} 中的独立 AI 机器人（@${bot.id}）。` +
@@ -1124,7 +1136,12 @@ async function runInvitedBotTurn(
     h,
     { id: newBusMessageId(), bus: "group", room: room.id, sender: bot.id, senderKind: "bot", kind: "publish", text: entry.content },
     { emit: opts.emit ?? ((type, fields) => recordSessionEvent(h, type, fields)) },
-  ).catch(() => ({ verdict: "pass" as const, text: entry.content, matched: [], actions: [] }));
+  ).catch((err: unknown) => {
+    // 第 43 批：拦截器抛错按丢弃处理（fail-closed），不再当放行——
+    // 名片邀请成员是不可信来源，拦截坏了更不能让回复直进群记录。
+    console.error(`总线拦截器出错，消息已按丢弃处理（fail-closed）：${err instanceof Error ? err.message : String(err)}`);
+    return { verdict: "drop" as const, text: entry.content, matched: ["拦截器出错"], actions: [] };
+  });
   if (out.verdict === "drop") return { ...entry, content: "", error: true };
   const finalEntry = out.verdict === "rewrite" ? { ...entry, content: out.text } : entry;
   await store.appendTranscript(room.id, [finalEntry]);
@@ -1277,7 +1294,7 @@ export async function runSessionRound(
       if (member?.invited) {
         entry = await runInvitedBotTurn(store, currentRoom, member, [...currentRoom.messages], h, opts, allowedTools);
       } else {
-        entry = await store.runOneBot(session.roomId, botId, { ...(allowedTools ? { allowedTools } : {}) });
+        entry = await store.runOneBot(session.roomId, botId, { ...(normalizeAllowedTools(allowedTools) ? { allowedTools: normalizeAllowedTools(allowedTools)! } : {}) });
       }
     } catch (exc) {
       entry = {

@@ -6,7 +6,7 @@
 // 活跃窗口 5 分钟：桌面 5 分钟内有心跳/回合，手机通知静默；超过 5 分钟
 // 没动静，才推手机。owner 回合（本机回环 token）即桌面活跃，
 // recordGatewayRound 里顺带记一笔，见 src/gatewayClients.ts。
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
@@ -99,11 +99,25 @@ export function recordPresenceHeartbeat(
   }
 }
 
-/** 读 presence 账本（损坏或不存在返回空列表）。 */
+/**
+ * 读 presence 账本。不存在回空列表；损坏（含顶层形状不对、读错误）
+ * 先复制备份再抛错（第 43 批：第 42 批口径，损坏不当空账回写）——
+ * recordPresenceHeartbeat 捕获后返回 ok:false 且不回写，绝不拿空表
+ * 整表覆盖原账本。备份用固定名 .corrupt 覆盖复制：心跳是高频路径，
+ * 带时间戳会刷出一堆备份；原文件始终不动。
+ */
 export function loadGatewayPresence(home: string): PresenceRow[] {
+  const path = presencePath(home);
+  let raw: string;
   try {
-    const data = JSON.parse(readFileSync(presencePath(home), "utf-8")) as { clients?: unknown };
-    if (!data || !Array.isArray(data.clients)) return [];
+    raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  try {
+    const data = JSON.parse(raw) as { clients?: unknown };
+    if (!data || typeof data !== "object" || !Array.isArray(data.clients)) throw new Error("gateway presence shape invalid");
     const rows: PresenceRow[] = [];
     for (const item of data.clients) {
       if (!item || typeof item !== "object") continue;
@@ -123,7 +137,9 @@ export function loadGatewayPresence(home: string): PresenceRow[] {
     rows.sort((a, b) => String(b.last_active).localeCompare(String(a.last_active)) || String(a.client).localeCompare(String(b.client)));
     return rows;
   } catch {
-    return [];
+    const backup = `${path}.corrupt`;
+    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw new Error(`在线状态账本 ${GATEWAY_PRESENCE_FILE} 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
   }
 }
 

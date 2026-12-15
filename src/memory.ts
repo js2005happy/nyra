@@ -5,6 +5,7 @@ import { randomBytes, createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  copyFileSync,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -50,7 +51,9 @@ export function appendMemory(text: string, path?: string, home?: string, now?: D
   const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   appendFileSync(target, `- [${stamp}] ${single}\n`, "utf-8");
   // 新行进 sidecar 索引时记下来源会话（缺口 2 的删除按会话查就靠它）；
-  // 索引写失败绝不能破坏追加本身。
+  // 索引写失败绝不能破坏追加本身。索引损坏时 sync 抛 index_corrupt
+  // 且不回写（第 43 批）：正文照常追加，存量行不会被错记到本次会话
+  // 名下；损坏由下一次检索/删除明示报错，修复索引后新行下次同步补记。
   try {
     syncMemoryIndex(target, memoryOwnerForPath(target, home), { sessionIdForNew: sourceSession ?? undefined });
   } catch { /* ignore */ }
@@ -247,8 +250,12 @@ export interface SessionMeta {
 // MEMORY.md 本身不动（仍是纯文本、一行一条，手工能改）；结构化信息
 // （id + 来源会话 + 时间戳）存在同目录的 sidecar 索引文件
 // `<记忆文件>.index.json` 里。索引是派生的：行内容没变则 id 不变，
-// 新行分配新 id，删掉的行从索引里消失；索引丢了或损坏就按当前文件
-// 重建，不丢记忆正文。向量检索另算，本批只做 BM25。
+// 新行分配新 id，删掉的行从索引里消失。索引文件不存在（ENOENT）
+// 才按当前文件重建；索引损坏/不可信时 fail-closed（第 43 批，口径
+// 见 docs/governance.md 错误处理纪律）：备份后抛错、绝不回空重建——
+// 回空重建会把全部存量行当新行，追加时整批错记到当前会话名下，
+// 之后按会话遗忘就会误删长期记忆；回写还会覆盖损坏原文件，
+// id 与来源会话的映射永久丢失。向量检索另算，本批只做 BM25。
 //
 // owner（作用域）：记忆文件本身定——全局 MEMORY.md 是 "global"，
 // 群机器人 `<home>/groups/<room>/bots/<bot>/MEMORY.md` 是
@@ -258,12 +265,13 @@ export class MemoryError extends Error {
   constructor(message: string) { super(message); this.name = "MemoryError"; }
 }
 
-/** 删除被拦下的原因（整批拒绝、不删任何东西）。 */
+/** 删除被拦下的原因（整批拒绝、不删任何东西）。index_corrupt：sidecar
+ *  索引损坏/不可信，依赖索引判定归属的操作（删除、检索）一律拒绝。 */
 export class MemoryDeleteError extends MemoryError {
-  reason: "session_running" | "revision_conflict";
+  reason: "session_running" | "revision_conflict" | "index_corrupt";
   blockedIds: string[];
   sessionId?: string;
-  constructor(reason: "session_running" | "revision_conflict", message: string, blockedIds: string[] = [], sessionId?: string) {
+  constructor(reason: "session_running" | "revision_conflict" | "index_corrupt", message: string, blockedIds: string[] = [], sessionId?: string) {
     super(message);
     this.name = "MemoryDeleteError";
     this.reason = reason;
@@ -354,31 +362,68 @@ function saveMemoryIndex(memoryPath: string, owner: string, entries: MemoryIndex
   renameSync(tmp, indexPath);
 }
 
+/**
+ * 读 sidecar 索引（第 43 批 fail-closed）：只有文件不存在（ENOENT）
+ * 才回空、由 syncMemoryIndex 按当前文件重建；读不了、解析失败、
+ * 结构/条目字段不合规、owner 与当前记忆文件不符，一律先复制备份
+ * （不移走原文件，否则 fail-closed 只生效一轮）再抛 index_corrupt。
+ * 绝不回空：回空后 sync 会把全部存量行当新行——追加时整批错记到
+ * 当前会话名下、按会话遗忘随即误删长期记忆；且回写覆盖损坏原
+ * 文件，id 与来源会话映射永久丢失。条目逐条严格校验同理：跳过
+ * 坏条目等于把那几行当新行错记归属。
+ */
 function loadMemoryIndex(memoryPath: string, owner: string): MemoryIndexEntry[] {
   const indexPath = memoryIndexPath(memoryPath);
-  if (!existsSync(indexPath)) return [];
+  let raw: string;
   try {
-    const data = JSON.parse(readFileSync(indexPath, "utf-8")) as Record<string, unknown>;
-    if (!data || typeof data !== "object" || !Array.isArray(data.entries)) return [];
-    if (typeof data.owner === "string" && data.owner !== owner) return [];
-    const out: MemoryIndexEntry[] = [];
-    for (const e of data.entries as unknown[]) {
-      if (!e || typeof e !== "object") continue;
-      const rec = e as Record<string, unknown>;
-      if (typeof rec.id !== "string" || !MEMORY_ID_RE.test(rec.id)) continue;
-      if (typeof rec.hash !== "string" || !/^[0-9a-f]{64}$/.test(rec.hash)) continue;
-      out.push({
-        id: rec.id,
-        hash: rec.hash,
-        line: typeof rec.line === "number" ? rec.line : 0,
-        created_at: typeof rec.created_at === "string" ? rec.created_at : "",
-        source_session: typeof rec.source_session === "string" ? rec.source_session : null,
-      });
-    }
-    return out;
-  } catch {
-    return []; // 索引损坏就重建，不丢记忆正文。
+    raw = readFileSync(indexPath, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw new MemoryDeleteError(
+      "index_corrupt",
+      `记忆索引读不了（${indexPath}），为免误删已拒绝按索引操作，请检查后恢复或删除索引重建：${err instanceof Error ? err.message : String(err)}`,
+    );
   }
+  const corrupt = (why: string): MemoryDeleteError => {
+    const backup = `${indexPath}.corrupt-${process.pid}-${randomBytes(4).toString("hex")}`;
+    try { copyFileSync(indexPath, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    return new MemoryDeleteError(
+      "index_corrupt",
+      `记忆索引已损坏（${why}，原文件保留、已备份到 ${backup}），为免误删已拒绝按索引操作，请检查后恢复或删除索引重建`,
+    );
+  };
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw corrupt("JSON 解析失败");
+  }
+  if (!data || typeof data !== "object" || !Array.isArray((data as Record<string, unknown>).entries)) {
+    throw corrupt("结构无效");
+  }
+  const rec = data as Record<string, unknown>;
+  if (typeof rec.owner === "string" && rec.owner !== owner) {
+    throw corrupt(`owner 不符：索引属于 ${rec.owner}，当前记忆文件属于 ${owner}`);
+  }
+  const out: MemoryIndexEntry[] = [];
+  for (const e of rec.entries as unknown[]) {
+    if (!e || typeof e !== "object") throw corrupt("条目无效");
+    const entry = e as Record<string, unknown>;
+    if (typeof entry.id !== "string" || !MEMORY_ID_RE.test(entry.id)) throw corrupt("条目 id 无效");
+    if (typeof entry.hash !== "string" || !/^[0-9a-f]{64}$/.test(entry.hash)) throw corrupt("条目 hash 无效");
+    if (typeof entry.line !== "number" || typeof entry.created_at !== "string" ||
+      (entry.source_session !== null && typeof entry.source_session !== "string")) {
+      throw corrupt("条目字段无效");
+    }
+    out.push({
+      id: entry.id,
+      hash: entry.hash,
+      line: entry.line,
+      created_at: entry.created_at,
+      source_session: entry.source_session as string | null,
+    });
+  }
+  return out;
 }
 
 function readMemoryLines(memoryPath: string): string[] {
@@ -424,6 +469,12 @@ export function syncMemoryIndex(
   const indexEntries: MemoryIndexEntry[] = [];
   const entries: MemoryEntry[] = [];
   const nowIso = new Date().toISOString().slice(0, 19);
+  // sessionIdForNew 只记给最后一行非空行（appendMemory 刚追加的那行）：
+  // 索引缺失重建（ENOENT）或手工往 MEMORY.md 加过行时，其余未索引行
+  // 是存量/手工行，来源未知记 null——整批记到本次会话名下的话，
+  // 之后按会话遗忘会把长期记忆整批误删（第 43 批）。
+  let lastNonEmpty = -1;
+  lines.forEach((raw, i) => { if (raw.trim()) lastNonEmpty = i; });
   lines.forEach((raw, i) => {
     if (!raw.trim()) return; // 空行不是记忆条目。
     const hash = memoryLineHash(raw);
@@ -433,7 +484,7 @@ export function syncMemoryIndex(
     const entryCreated = reused?.created_at || created_at || nowIso;
     // 已有条目保留原来的来源（包括“未记录”的 null）；只有新行才记本次会话。以前用 ?? 会把 null 来源
     // 顶成下一次追加的会话 id，记忆卡上就会把手工写的条目错标成“来自某对话”。
-    const sourceSession = reused ? reused.source_session : (opts.sessionIdForNew ?? null);
+    const sourceSession = reused ? reused.source_session : (i === lastNonEmpty ? (opts.sessionIdForNew ?? null) : null);
     const line = i + 1;
     indexEntries.push({ id, hash, line, created_at: entryCreated, source_session: sourceSession });
     entries.push({ id, text, raw, line, created_at: entryCreated, source_session: sourceSession, owner, source_file: sourceFile });

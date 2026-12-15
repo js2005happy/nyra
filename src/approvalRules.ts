@@ -23,7 +23,7 @@
 //   - 规则只在 auto/creator 模式且有交互前端时生效：readonly 照样拒绝，full 本来不问，
 //     非交互 auto 照样拒绝（调用方 tools.checkApproval 保证）。
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export const RULES_FILENAME = "approval_rules.json";
@@ -287,11 +287,33 @@ export class RuleStore {
   constructor(home: string) { this.path = join(home, RULES_FILENAME); }
 
   private load(): Record<string, unknown[]> {
+    let raw: string;
     try {
-      const data = JSON.parse(readFileSync(this.path, "utf-8")) as { projects?: unknown };
+      raw = readFileSync(this.path, "utf-8");
+    } catch (err) {
+      // 第 43 批：只有文件不存在才回空表；读错误当损坏抛错（第 42 批口径）。
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return {};
+      throw err;
+    }
+    try {
+      const data = JSON.parse(raw) as { projects?: unknown };
       const projects = data && typeof data === "object" ? data.projects : null;
-      return projects && typeof projects === "object" && !Array.isArray(projects) ? projects as Record<string, unknown[]> : {};
-    } catch { return {}; }
+      if (!projects || typeof projects !== "object" || Array.isArray(projects)) throw new Error("approval rules shape invalid");
+      // 每个项目的值必须是规则数组：形状不对也是损坏，不能在 add 时
+      // 把该项目的值整段换掉、save 时整表覆盖其余项目的规则。
+      for (const v of Object.values(projects)) {
+        if (!Array.isArray(v)) throw new Error("approval rules shape invalid");
+      }
+      return projects as Record<string, unknown[]>;
+    } catch {
+      // 损坏先复制备份再抛错（固定名 .corrupt 覆盖复制：find 在每次
+      // 审批判定都读，带时间戳会刷出一堆备份）；原文件不动。find 的
+      // 调用方捕获后按无规则处理（照常询问，fail-closed），add/remove
+      // 在 save 前就被拦下，不会整表覆盖。
+      const backup = `${this.path}.corrupt`;
+      try { copyFileSync(this.path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      throw new RuleError(`审批规则账本 ${RULES_FILENAME} 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
+    }
   }
 
   private save(projects: Record<string, unknown[]>): void {

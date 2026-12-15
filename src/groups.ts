@@ -447,13 +447,27 @@ export function extractChatText(resp: unknown): string {
 
 /** 默认群根目录：<home>/groups（Python webui 传 NYRA_HOME / "groups"）。 */
 
+/**
+ * 第 43 批：「无工具」白名单的哨兵值。Agent 对空数组 allowedTools 按
+ * 不限处理（`opts.allowedTools?.length` 才生效），所以白名单算出来是
+ * 空（读失败 / 技能没命中）时不能传 []，要传一个不存在的工具名，
+ * 让所有真实工具都被过滤掉。null / 不给仍是不限（没配技能的成员）。
+ */
+export const NO_TOOLS_ALLOWLIST: readonly string[] = ["__no_tools__"];
+
+/** 把空白名单归一成哨兵值；null/undefined（不限）与非空名单原样。 */
+export function normalizeAllowedTools(allowedTools: string[] | null | undefined): string[] | null {
+  if (allowedTools === null || allowedTools === undefined) return null;
+  return allowedTools.length > 0 ? allowedTools : [...NO_TOOLS_ALLOWLIST];
+}
+
 export interface BotTurnContext {
   room: RoomData;
   transcript: RoomMessage[];
   workdir: string;
   memoryPath: string;
   sessionId: string;
-  /** 该 Bot 按技能算出的工具白名单（不给 = 不限，与以前一致）。 */
+  /** 该 Bot 按技能算出的工具白名单（不给/null = 不限；空数组 = 无工具，见 NO_TOOLS_ALLOWLIST）。 */
   allowedTools?: string[] | null;
   /**
    * 本轮超时取消信号（第 34 批）：runBot 到点 abort，注入的 runner
@@ -1046,7 +1060,7 @@ export class GroupStore {
       maxTurns: MAX_BOT_TURNS,
       sessionId: ctx.sessionId,
       interactive: false,
-      ...(ctx.allowedTools ? { allowedTools: ctx.allowedTools } : {}),
+      ...(normalizeAllowedTools(ctx.allowedTools) ? { allowedTools: normalizeAllowedTools(ctx.allowedTools)! } : {}),
       messages: recentMessages(previous),
       systemInstructions:
         `你是群聊 ${ctx.room.name} 中的独立 AI 机器人（@${bot.id}）。` +
@@ -1096,7 +1110,7 @@ export class GroupStore {
       workdir: join(botHome, "workspace"),
       memoryPath: join(botHome, "MEMORY.md"),
       sessionId: `group-${room.id}-${bot.id}`,
-      ...(allowedTools ? { allowedTools } : {}),
+      ...(normalizeAllowedTools(allowedTools) ? { allowedTools: normalizeAllowedTools(allowedTools)! } : {}),
     };
     const runner =
       this.botRunner ?? ((b, p, c) => this.defaultBotRunner(b, p, c));
@@ -1155,8 +1169,9 @@ export class GroupStore {
   /**
    * G-P2-1：一条总线消息过拦截器。调用方没传 emit 时，改写 / 丢弃事件
    * 写 RunStore（recordBusInterventionEvent）；log 只记审计、不发事件。
-   * 拦截本身抛错时当放行（fail-open——总线不能因为拦截器坏了就全停；
-   * 规则校验与配置损坏在 interventions.ts 里已先行处理）。
+   * 第 43 批：拦截本身抛错时按丢弃处理（fail-closed）——此前当放行，
+   * 拦截器一坏、所有本该拦的消息全部进群。机主消息在 applyInterventions
+   * 里直接放行、不走规则，所以这里丢弃只影响 peer/bot 消息，不误伤机主。
    */
   private async interceptBusMessage(
     msg: BusMessage,
@@ -1166,8 +1181,9 @@ export class GroupStore {
       return await applyInterventions(this.home, msg, {
         emit: emit ?? ((type, fields) => recordBusInterventionEvent(this.home, type, fields)),
       });
-    } catch {
-      return { verdict: "pass", text: msg.text, matched: [], actions: [] };
+    } catch (err: unknown) {
+      console.error(`总线拦截器出错，消息已按丢弃处理（fail-closed）：${err instanceof Error ? err.message : String(err)}`);
+      return { verdict: "drop", text: msg.text, matched: ["拦截器出错"], actions: [] };
     }
   }
 

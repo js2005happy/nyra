@@ -116,12 +116,17 @@ export class CloudStateStore {
     let raw: string;
     try {
       raw = readFileSync(this.path, "utf-8");
-    } catch {
-      return emptyState();
+    } catch (err) {
+      // 第 43 批：只有文件不存在才回空账；读错误（权限/IO）当损坏抛错，
+      // 不能回空表后被下一次 save 整表覆盖（第 42 批口径）。
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return emptyState();
+      throw err;
     }
     try {
       const data = JSON.parse(raw) as CloudStateFileData;
-      if (!data || typeof data !== "object" || !Array.isArray(data.records)) return emptyState();
+      // 第 43 批：顶层形状不对也是损坏（走下面备份+抛错），不能回空账
+      // 后被下一次 save 覆盖原文件。
+      if (!data || typeof data !== "object" || !Array.isArray(data.records)) throw new Error("cloud state shape invalid");
       const records = data.records.filter((r): r is CloudStateRecord => {
         return !!r && typeof r === "object" &&
           typeof (r as CloudStateRecord).account_id === "string" &&

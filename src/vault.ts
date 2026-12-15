@@ -17,7 +17,9 @@
 // - 主密码（审查报告第 2 项）：新建/改密码时至少 8 位；已有弱口令密码箱照常用，
 //   不把老用户锁在门外。解锁输错 5 次后锁死一段时间（递进延迟，最长 15 分钟），
 //   限流状态记在密码箱旁的 vault.attempts.json 里（0600），跨进程也生效；
-//   锁死期间直接拒绝，不烧 CPU 重算 PBKDF2。
+//   锁死期间直接拒绝，不烧 CPU 重算 PBKDF2。第 43 批：限流账本损坏按
+//   已达上限锁定（不再回零），且状态双写镜像文件 + 进程内记忆，删掉
+//   单个账本文件不能重置计数（边界见 readAttempts 注释）。
 // - 条目名明文存储（list_names 无需解锁）；密钥值绝不进日志/报错。
 import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -57,6 +59,10 @@ export const VAULT_KEY_CACHE_TTL_MS = 10_000;
 const VAULT_KEY_CACHE_MAX = 8;
 const vaultCacheProcessKey = randomBytes(32);
 const vaultKeyCache = new Map<string, { path: string; encKey: Buffer; macKey: Buffer; salt: Buffer; expiresAt: number }>();
+/** 第 43 批：解锁失败计数的进程内记忆（按密码箱路径），删账本文件不能在本进程内清零。 */
+const vaultAttemptsMemory = new Map<string, { failed: number; lockoutUntil: number }>();
+/** 限流账本损坏的 stderr 提醒每路径每进程只发一次，避免静默读凭据时刷屏。 */
+const vaultAttemptsCorruptWarned = new Set<string>();
 
 function vaultCacheFingerprint(path: string, saltHex: string, iterations: number, verifierHex: string, password: string): string {
   return createHmac("sha256", vaultCacheProcessKey)
@@ -213,31 +219,83 @@ export class Vault {
   }
 
   // -- 解锁限流（审查报告第 2 项）：状态落盘，跨进程生效 --
+  // 第 43 批 fail-closed 口径：
+  // - 账本文件不存在 = 没失败过/已清零（ENOENT 才回零）；
+  // - 账本损坏（解析不了、字段类型不对）或读不了 = 按已达上限锁定，
+  //   此前一律回 {failed:0}，把文件改坏就能清零计数；
+  // - 状态双写主账本 + 镜像账本，读时取两者与进程内记忆的最大值：
+  //   删掉其中一个文件、或在本进程内删文件，都不能重置计数；
+  // - 边界（诚实说明）：能同时删掉两个账本文件又重启进程的人仍可
+  //   重置——那已经是本机文件写权限，离线爆破本来就不受限流约束，
+  //   真正的防线是 PBKDF2 次数与主密码强度。限流防的是在线猜测与
+  //   随手删一个文件清零，不宣称防住本机写权限持有者。
   private attemptsPath(): string {
     return `${this.path}.attempts.json`;
   }
 
-  private readAttempts(): { failed: number; lockoutUntil: number } {
+  private attemptsMirrorPath(): string {
+    return `${this.path}.attempts.mirror.json`;
+  }
+
+  private readOneAttempts(path: string): { state: { failed: number; lockoutUntil: number } | null; corrupt: boolean } {
+    let text: string;
     try {
-      const raw = JSON.parse(readFileSync(this.attemptsPath(), "utf-8")) as { failed?: unknown; lockoutUntil?: unknown };
-      return {
-        failed: typeof raw.failed === "number" && raw.failed > 0 ? Math.floor(raw.failed) : 0,
-        lockoutUntil: typeof raw.lockoutUntil === "number" && raw.lockoutUntil > 0 ? raw.lockoutUntil : 0,
-      };
+      text = readFileSync(path, "utf-8");
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { state: null, corrupt: false };
+      return { state: null, corrupt: true };
+    }
+    try {
+      const raw = JSON.parse(text) as { failed?: unknown; lockoutUntil?: unknown };
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { state: null, corrupt: true };
+      const failedOk = typeof raw.failed === "number" && Number.isFinite(raw.failed) && raw.failed >= 0;
+      const lockoutOk = typeof raw.lockoutUntil === "number" && Number.isFinite(raw.lockoutUntil) && raw.lockoutUntil >= 0;
+      if (!failedOk || !lockoutOk) return { state: null, corrupt: true };
+      return { state: { failed: Math.floor(raw.failed as number), lockoutUntil: raw.lockoutUntil as number }, corrupt: false };
     } catch {
-      return { failed: 0, lockoutUntil: 0 };
+      return { state: null, corrupt: true };
     }
   }
 
-  private writeAttempts(state: { failed: number; lockoutUntil: number }): void {
-    try {
-      const tmp = `${this.attemptsPath()}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(state) + "\n", "utf-8");
-      if (process.platform !== "win32") {
-        try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
+  private readAttempts(): { failed: number; lockoutUntil: number } {
+    const memory = vaultAttemptsMemory.get(this.path);
+    let failed = memory?.failed ?? 0;
+    let lockoutUntil = memory?.lockoutUntil ?? 0;
+    let corrupt = false;
+    for (const path of [this.attemptsPath(), this.attemptsMirrorPath()]) {
+      const one = this.readOneAttempts(path);
+      if (one.corrupt) corrupt = true;
+      if (one.state) {
+        failed = Math.max(failed, one.state.failed);
+        lockoutUntil = Math.max(lockoutUntil, one.state.lockoutUntil);
       }
-      renameSync(tmp, this.attemptsPath());
-    } catch { /* 限流状态写不进去也不影响解锁本身 */ }
+    }
+    if (corrupt) {
+      if (!vaultAttemptsCorruptWarned.has(this.path)) {
+        vaultAttemptsCorruptWarned.add(this.path);
+        console.error(`密码箱解锁限流账本已损坏，已按锁定处理（fail-closed）；修复或删除 ${this.attemptsPath()} 与 ${this.attemptsMirrorPath()} 后可恢复`);
+      }
+      return {
+        failed: Math.max(failed, MAX_UNLOCK_ATTEMPTS),
+        lockoutUntil: Math.max(lockoutUntil, this.clock() + UNLOCK_LOCKOUT_MAX_MS),
+      };
+    }
+    return { failed, lockoutUntil };
+  }
+
+  private writeAttempts(state: { failed: number; lockoutUntil: number }): void {
+    // 先记进程内记忆：落盘失败或文件被删，本进程内计数也不回零。
+    vaultAttemptsMemory.set(this.path, { ...state });
+    for (const path of [this.attemptsPath(), this.attemptsMirrorPath()]) {
+      try {
+        const tmp = `${path}.${process.pid}.tmp`;
+        writeFileSync(tmp, JSON.stringify(state) + "\n", "utf-8");
+        if (process.platform !== "win32") {
+          try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
+        }
+        renameSync(tmp, path);
+      } catch { /* 单个账本写不进去还有镜像与进程内记忆；不影响解锁本身 */ }
+    }
   }
 
   /** 锁死剩余毫秒（0 = 没锁死）。锁死期间解锁直接拒绝，不烧 CPU 重算 PBKDF2。 */
@@ -264,7 +322,12 @@ export class Vault {
   }
 
   private clearFailedAttempts(): void {
-    try { rmSync(this.attemptsPath(), { force: true }); } catch { /* ignore */ }
+    // 只在成功解锁/改密码后调用：主账本、镜像、进程内记忆一起清。
+    vaultAttemptsMemory.delete(this.path);
+    vaultAttemptsCorruptWarned.delete(this.path);
+    for (const path of [this.attemptsPath(), this.attemptsMirrorPath()]) {
+      try { rmSync(path, { force: true }); } catch { /* ignore */ }
+    }
   }
 
   /** 旧密码箱（200k）成功解锁后自动升级到 600k：重算全部条目再保存。 */
@@ -361,6 +424,8 @@ export class Vault {
     const { encKey, macKey } = deriveKeys(password, salt, PBKDF2_ITERATIONS);
     const doc: VaultDoc = { version: VAULT_VERSION, salt: salt.toString("hex"), verifier: verifier(macKey), iterations: PBKDF2_ITERATIONS, entries: {} };
     this.save(doc);
+    // 新箱不继承旧箱残留的限流计数（旧 vault.json 已被删时账本可能还在）。
+    this.clearFailedAttempts();
     this.encKey = encKey;
     this.macKey = macKey;
     this.cacheFingerprint = vaultCacheFingerprint(this.path, doc.salt, PBKDF2_ITERATIONS, doc.verifier, password);
@@ -465,6 +530,10 @@ export class Vault {
     if (!newPassword || newPassword.length < MIN_MASTER_PASSWORD_LENGTH) {
       throw new VaultError(`新主密码至少 ${MIN_MASTER_PASSWORD_LENGTH} 位`);
     }
+    // 第 43 批：改密码同样验旧口令，不能绕过解锁限流在线猜旧口令。
+    if (this.lockoutRemainingMs() > 0) {
+      throw new VaultError("密码箱已锁定（解锁失败次数过多或限流账本损坏），请稍后再试");
+    }
     const doc = this.load();
     let oldSalt: Buffer;
     try {
@@ -477,8 +546,10 @@ export class Vault {
     const expected = Buffer.from(doc.verifier, "hex");
     const actual = Buffer.from(verifier(oldKeys.macKey), "hex");
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+      this.recordFailedAttempt();
       throw new VaultError("旧主密码错误");
     }
+    this.clearFailedAttempts();
     const plaintexts: Record<string, Buffer> = {};
     for (const [name, entry] of Object.entries(doc.entries)) {
       plaintexts[name] = decryptEntry(oldKeys.encKey, oldKeys.macKey, entry);
