@@ -53,9 +53,31 @@ function mockProvider(
     calls: 0,
     seenMessages,
     hasCredentials: () => true,
-    async chat(messages: unknown[]): Promise<Record<string, unknown>> {
+    async chat(
+      messages: unknown[],
+      _tools?: unknown,
+      _timeout?: number,
+      chatOpts?: { signal?: AbortSignal },
+    ): Promise<Record<string, unknown>> {
       if (opts?.delayMs) {
-        await new Promise((r) => setTimeout(r, opts.delayMs));
+        // 与真 provider 同口径：延迟可被取消信号打断（第 34 批群聊
+        // 超时真取消后，挂起的模型调用应立刻 abort 而不是睡满）。
+        await new Promise<void>((resolveDelay, rejectDelay) => {
+          const signal = chatOpts?.signal;
+          if (signal?.aborted) {
+            rejectDelay(new Error("已取消"));
+            return;
+          }
+          const timer = setTimeout(resolveDelay, opts.delayMs);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              rejectDelay(new Error("已取消"));
+            },
+            { once: true },
+          );
+        });
       }
       calls += 1;
       provider.calls = calls;
