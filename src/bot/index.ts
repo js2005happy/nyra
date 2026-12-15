@@ -100,11 +100,11 @@ export {
   TELEGRAM_TOKEN_ENV,
   TELEGRAM_TOKEN_KEY,
 } from "./telegramToken.ts";
-import { processAttachments } from "./attachments.ts";
+import { formatBytes, processAttachments } from "./attachments.ts";
 import { DedupStore, QuotaStore, type BudgetReservation } from "./dedupAndQuota.ts";
 import { isPidAlive } from "../fileLock.ts";
 import { trimMapFifo } from "../bounded.ts";
-import { appendLedgerLine, pruneCorruptBackups } from "../resourceLimits.ts";
+import { appendLedgerLine, limitFromEnv, pruneCorruptBackups } from "../resourceLimits.ts";
 import { splitMessage } from "./formatter.ts";
 import { scrubSecretText } from "../secretScrub.ts";
 import { BotNotifier } from "./notifier.ts";
@@ -342,6 +342,8 @@ export class BotRunner {
   private stopController: AbortController | null = null;
   /** 未绑定私聊的配对提示冷却（chatId → 上次提示时间；每小时最多一次，防刷屏）。 */
   private pairHintCooldown = new Map<string, number>();
+  /** 第 55 批：附件下载+语音转写预处理并发计数（入队前；超限明示拒绝不等待）。 */
+  private preprocessActive = 0;
 
   /** 未绑定私聊该不该回配对提示（每小时最多一次）。 */
   private shouldHintPairing(chatId: string): boolean {
@@ -599,6 +601,9 @@ export class BotRunner {
       // admin 保持 local（admin 的写操作本来就逐次走 approvalBridge
       // 审批，改成 peer 会改变既有语义，故注明保留）。
       origin: profile.role === "guest" || profile.role === "member" ? "peer" : "local",
+      // 第 55 批全局闸类别：owner 私聊是机主交互（保留格），admin
+      // 后台，guest/member 对端（不排队、满格直接拒）。
+      gateClass: profile.role === "owner" ? "owner" : profile.role === "admin" ? "background" : "peer",
       systemInstructions: ao.systemInstructions,
       messages: loadSession(sessionId, this.home),
       channel: this.adapter.channel,
@@ -680,6 +685,13 @@ export class BotRunner {
     }
   }
 
+  /** 第 55 批：转写文本进上下文前截断（默认 20000 字），截了明示，不静默丢尾巴。 */
+  private truncateTranscript(text: string): { text: string; notice?: string } {
+    const cap = limitFromEnv("BOT_VOICE_TRANSCRIPT_CHARS", 20000, 1000, 100_000);
+    if (text.length <= cap) return { text };
+    return { text: text.slice(0, cap), notice: `语音转写过长（共 ${text.length} 字），只取前 ${cap} 字。` };
+  }
+
   /**
    * 缺口 27：转写一条语音附件。注入的转写器优先（测试用）；默认实现下载
    * 音频后走 transcribeAudio（本地 whisper.cpp 优先，云端只在绑定显式开
@@ -687,11 +699,16 @@ export class BotRunner {
    */
   private async transcribeVoiceAttachment(
     att: InboundMessage["attachments"][number],
-  ): Promise<{ ok: true; text: string; engine: string; costUsd: number | null } | { ok: false; error: string }> {
+  ): Promise<{ ok: true; text: string; engine: string; costUsd: number | null; notice?: string } | { ok: false; error: string }> {
     try {
       // downloadFile 是可选方法：这个渠道的适配器没实现就直说不支持。
       if (typeof this.adapter.downloadFile !== "function") {
         return { ok: false, error: "这个渠道不支持下载语音文件" };
+      }
+      // 第 55 批：平台报了时长就下载前预检——超长语音不下载、不转写。
+      const maxSeconds = limitFromEnv("BOT_VOICE_MAX_SECONDS", 600, 10, 3600);
+      if (typeof att.durationSeconds === "number" && Number.isFinite(att.durationSeconds) && att.durationSeconds > maxSeconds) {
+        return { ok: false, error: `语音太长（约 ${Math.round(att.durationSeconds)} 秒，超过 ${maxSeconds} 秒上限），已跳过，请分段发` };
       }
       // 第 46 批：语音同附件口径——平台已报大小超上限先拒，不下载；
       // 下载本身也把上限下沉给适配器流式封顶。
@@ -706,7 +723,8 @@ export class BotRunner {
       if (this.voiceTranscribeFn) {
         const res = await this.voiceTranscribeFn(downloaded.bytes, mimeType, att.name ?? downloaded.fileName);
         if (!res) return { ok: false, error: "语音转写不可用（转写器返回空）" };
-        return { ok: true, text: res.text, engine: res.engine, costUsd: null };
+        const cut = this.truncateTranscript(res.text);
+        return { ok: true, text: cut.text, engine: res.engine, costUsd: null, ...(cut.notice ? { notice: cut.notice } : {}) };
       }
       const voiceConfig = resolveVoiceConfig(this.config);
       const sniffed = sniffAudioKind(downloaded.bytes);
@@ -726,7 +744,8 @@ export class BotRunner {
       const costUsd = transcription.engine.startsWith("cloud:")
         ? estimateSttCostUsd(transcription.seconds, voiceConfig)
         : null;
-      return { ok: true, text: transcription.text, engine: transcription.engine, costUsd };
+      const cut = this.truncateTranscript(transcription.text);
+      return { ok: true, text: cut.text, engine: transcription.engine, costUsd, ...(cut.notice ? { notice: cut.notice } : {}) };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -1355,55 +1374,91 @@ export class BotRunner {
     let bodyText = msg.text;
     let attachmentText = "";
     let attachmentNotices: string[] = [];
-    const voiceAtts = msg.attachments.filter((a) => a.kind === "voice");
-    const otherAtts = msg.attachments.filter((a) => a.kind !== "voice");
-    if (otherAtts.length > 0) {
-      let attRes;
-      try {
-        attRes = await processAttachments(this.adapter, otherAtts, {
-          maxBytes: this.policy.attachmentMaxBytes,
-          textChars: this.policy.attachmentTextChars,
-        });
-      } catch (err) {
-        refundQuota();
-        throw err;
-      }
-      attachmentNotices = attRes.notices;
-      // 附件提取文本已在 processAttachments 里逐个进围栏（kind=file）。
-      if (attRes.extractedText) attachmentText = attRes.extractedText;
+    // 第 55 批：每条消息附件总数含语音一起封顶（默认 5），超出的不下载、
+    // 明示跳过——语音排在上限之外同样跳过，不因是语音指挥就绕过总数。
+    const attCountCap = limitFromEnv("BOT_ATTACHMENTS_PER_MESSAGE", 5, 1, 20);
+    const cappedAtts = msg.attachments.slice(0, attCountCap);
+    if (msg.attachments.length > attCountCap) {
+      attachmentNotices.push(`附件太多，只处理了前 ${attCountCap} 个（每条消息上限 ${attCountCap} 个，含语音），其余 ${msg.attachments.length - attCountCap} 个已跳过。`);
     }
-    // 缺口 27：语音入口——“语音指挥”（说一句话、干完回文字汇报）。只转写
-    // 第一条语音（多条时其余忽略并说明）；转写失败直接回说明，不进模型；
-    // 转写出的文字就是任务文本。语音不碰支付与对外发送（缺口 15 的边界，
-    // 沿用至今：那两类动作在 Agent 层同样要过审批门，这里不另开口子）。
-    // 转写原文不进审计（只记引擎与花费），与转写账本同口径。
-    if (voiceAtts.length > 0) {
-      const voice = await this.transcribeVoiceAttachment(voiceAtts[0]!);
-      if (!voice.ok) {
+    const voiceAtts = cappedAtts.filter((a) => a.kind === "voice");
+    const otherAtts = cappedAtts.filter((a) => a.kind !== "voice");
+    // 第 55 批预处理并发封顶：附件下载+语音转写在入队前跑，此前无界
+    // 并发（刷附件消息能同时开任意多下载/转写）。超限不等待、明示拒绝
+    // 并退还配额；信号量只罩预处理段，进队列前释放。
+    const preprocessCap = limitFromEnv("BOT_PREPROCESS_CONCURRENCY", 4, 1, 64);
+    let preprocessHeld = false;
+    if (cappedAtts.length > 0) {
+      if (this.preprocessActive >= preprocessCap) {
         refundQuota();
-        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: scrubSecretText(`语音转写失败：${voice.error}`) });
-        audit("error:voice-transcribe", { error: voice.error });
+        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: `附件处理排队已满（同时最多处理 ${preprocessCap} 条带附件的消息），请稍后再发。` });
+        audit("blocked:preprocess-full");
         return;
       }
-      if (!voice.text.trim()) {
+      this.preprocessActive += 1;
+      preprocessHeld = true;
+    }
+    let attachmentTotalBytes = 0;
+    try {
+      if (otherAtts.length > 0) {
+        let attRes;
+        try {
+          attRes = await processAttachments(this.adapter, otherAtts, {
+            maxBytes: this.policy.attachmentMaxBytes,
+            textChars: this.policy.attachmentTextChars,
+          });
+        } catch (err) {
+          refundQuota();
+          throw err;
+        }
+        attachmentNotices = [...attachmentNotices, ...attRes.notices];
+        attachmentTotalBytes = attRes.totalBytes;
+        // 附件提取文本已在 processAttachments 里逐个进围栏（kind=file）。
+        if (attRes.extractedText) attachmentText = attRes.extractedText;
+      }
+      // 缺口 27：语音入口——“语音指挥”（说一句话、干完回文字汇报）。只转写
+      // 第一条语音（多条时其余忽略并说明）；转写失败直接回说明，不进模型；
+      // 转写出的文字就是任务文本。语音不碰支付与对外发送（缺口 15 的边界，
+      // 沿用至今：那两类动作在 Agent 层同样要过审批门，这里不另开口子）。
+      // 转写原文不进审计（只记引擎与花费），与转写账本同口径。
+      // 第 55 批：语音字节也计入每条消息附件总字节——其他附件已把额度
+      // 用满时语音明示跳过（不下载），正文照常进模型，不整条拒绝。
+      const attTotalCap = limitFromEnv("BOT_ATTACHMENT_TOTAL_BYTES", 20 * 1024 * 1024, 1024 * 1024, 200 * 1024 * 1024);
+      const voiceDeclared = voiceAtts[0]?.sizeBytes;
+      if (voiceAtts.length > 0 && typeof voiceDeclared === "number" && Number.isFinite(voiceDeclared)
+        && attachmentTotalBytes + voiceDeclared > attTotalCap) {
+        attachmentNotices.push(`附件总大小将超过每条消息 ${formatBytes(attTotalCap)} 上限，语音已跳过。`);
+      } else if (voiceAtts.length > 0) {
+        const voice = await this.transcribeVoiceAttachment(voiceAtts[0]!);
+        if (!voice.ok) {
+          refundQuota();
+          await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: scrubSecretText(`语音转写失败：${voice.error}`) });
+          audit("error:voice-transcribe", { error: voice.error });
+          return;
+        }
+        if (!voice.text.trim()) {
+          refundQuota();
+          await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: "语音里没识别出文字，请再说一次。" });
+          audit("notice:voice-empty");
+          return;
+        }
+        if (voice.notice) attachmentNotices.unshift(voice.notice);
+        attachmentNotices.unshift(`已把语音转成文字（${voice.engine}）`);
+        if (voiceAtts.length > 1) attachmentNotices.unshift("只转写了第一条语音，其余忽略。");
+        // 语音转写是发信人本人的话，与正文同口径（非 owner 一起进围栏）。
+        bodyText = bodyText.trim() ? `${bodyText}\n\n${voice.text}` : voice.text;
+        // 转写花费已实际发生，立刻记账；与在途预留并存期间预算口径偏保守
+        // （预留+转写费双算到结算为止），只会多挡、不会穿透。
+        if (voice.costUsd !== null) this.quota.recordSpent(voice.costUsd);
+      }
+      if (!bodyText.trim() && !attachmentText.trim()) {
         refundQuota();
-        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: "语音里没识别出文字，请再说一次。" });
-        audit("notice:voice-empty");
+        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: attachmentNotices.join("\n") });
+        audit("notice:attachment");
         return;
       }
-      attachmentNotices.unshift(`已把语音转成文字（${voice.engine}）`);
-      if (voiceAtts.length > 1) attachmentNotices.unshift("只转写了第一条语音，其余忽略。");
-      // 语音转写是发信人本人的话，与正文同口径（非 owner 一起进围栏）。
-      bodyText = bodyText.trim() ? `${bodyText}\n\n${voice.text}` : voice.text;
-      // 转写花费已实际发生，立刻记账；与在途预留并存期间预算口径偏保守
-      // （预留+转写费双算到结算为止），只会多挡、不会穿透。
-      if (voice.costUsd !== null) this.quota.recordSpent(voice.costUsd);
-    }
-    if (!bodyText.trim() && !attachmentText.trim()) {
-      refundQuota();
-      await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: attachmentNotices.join("\n") });
-      audit("notice:attachment");
-      return;
+    } finally {
+      if (preprocessHeld) this.preprocessActive -= 1;
     }
     // 第 52 批 C 区组装：每条消息先加确定性前缀 [发言者 <id> 角色
     // <role>]（id 里的括号/换行先剥掉，免得前缀被撑破伪造）；非
@@ -1524,9 +1579,14 @@ export class BotRunner {
         if (this.sessionCtx.get(key) === ctx) this.sessionCtx.delete(key);
       }
     }, { timeoutMs: profile.timeoutMs });
-    if (result === "cancelled" && !taskStarted) {
-      // 排队被取消/队列满：任务函数没跑过、没进模型，退还额度并释放预留。
+    if ((result === "cancelled" || result === "full") && !taskStarted) {
+      // 排队被取消/排队已满：任务函数没跑过、没进模型，退还额度并释放预留。
       refundQuota();
+    }
+    if (result === "full" && !replied.done) {
+      // 第 55 批：排队到顶与用户取消分开回话——明示已满、请稍后再发。
+      await editOrSend("排队已满，请稍后再发。");
+      audit("blocked:queue-full");
     }
     if (result === "cancelled" && !replied.done) {
       // 排队时被 /stop 取消：任务函数没跑过，占位还挂着，这里收尾

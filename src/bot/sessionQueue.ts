@@ -10,10 +10,13 @@
 //     尽快收尾（BotRunner 里是 agent.run(text, { signal })，信号一路传
 //     给模型请求、工具执行与子进程，见 docs/cancellation.md）；
 //   - cancel() 之后同一 key 的新任务照常入队（取消只影响当时的任务，不锁会话）。
-export type QueueResult = "done" | "cancelled";
+import { limitFromEnv } from "../resourceLimits.ts";
 
-/** 第 40 批：单会话排队上限。超限的新任务不入队、直接以 cancelled 兑现
- *  （调用方已有「已取消」收尾口径）；防同一会话被刷屏时队列与闭包无界堆积。 */
+/** done=跑完；cancelled=被 /stop 或超时取消；full=排队已满未入队（第 55 批，
+ *  与 cancelled 分开，调用方回「排队已满」并退还配额，不冒充用户取消）。 */
+export type QueueResult = "done" | "cancelled" | "full";
+
+/** 第 40 批单会话排队上限默认值；第 55 批起可由 NYRA_LIMIT_BOT_SESSION_QUEUE 调。 */
 export const SESSION_QUEUE_MAX_QUEUED = 50;
 
 interface QueueEntry {
@@ -33,9 +36,10 @@ export class SessionQueue {
   /**
    * 把任务排进指定会话的队列；同一会话的任务按入队顺序依次执行。
    * timeoutMs > 0 时超时自动 abort（与 /stop 同一条取消路）。
-   * 返回 "done"（跑完）或 "cancelled"（排队时被取消，或跑的时候被 abort——
+   * 返回 "done"（跑完）、"cancelled"（排队时被取消，或跑的时候被 abort——
    * 后一种由任务函数自己在信号触发后兑现；函数若忽略信号继续跑完，仍
-   * 以 "done" 兑现，调用方按信号状态自行决定要不要丢弃结果）。
+   * 以 "done" 兑现，调用方按信号状态自行决定要不要丢弃结果）或
+   * "full"（单会话/全局排队到顶，未入队、任务函数没跑过）。
    */
   enqueue(
     sessionKey: string,
@@ -65,9 +69,14 @@ export class SessionQueue {
       entry.reject = reject;
     });
     const q = this.queues.get(sessionKey) ?? [];
-    if (q.length >= SESSION_QUEUE_MAX_QUEUED) {
+    // 第 55 批入队放大封顶：单会话排队与全局深度（在跑+排队）任一到顶，
+    // 新任务不入队、以 "full" 兑现；上限每次入队现读 env，机主改了不用重启
+    // 构造队列。防刷屏时队列闭包（每条都攥着消息与回复上下文）无界堆积。
+    const perSessionCap = limitFromEnv("BOT_SESSION_QUEUE", SESSION_QUEUE_MAX_QUEUED, 1, 1000);
+    const globalCap = limitFromEnv("BOT_GLOBAL_QUEUE", 500, 10, 100_000);
+    if (q.length >= perSessionCap || this.totalDepth() >= globalCap) {
       if (timer) clearTimeout(timer);
-      return Promise.resolve("cancelled");
+      return Promise.resolve("full");
     }
     q.push(entry);
     this.queues.set(sessionKey, q);

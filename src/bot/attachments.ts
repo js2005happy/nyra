@@ -17,10 +17,11 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { limitFromEnv } from "../resourceLimits.ts";
 import { wrapUntrusted } from "../untrusted.ts";
 import type { ChannelAdapter, InboundMessage } from "./types.ts";
 
-/** 一条消息最多处理几个附件（多了只处理前 N 个，其余回一句说明）。 */
+/** 一条消息最多处理几个附件的默认值（第 55 批起 NYRA_LIMIT_BOT_ATTACHMENTS_PER_MESSAGE 可调，含语音在内由调用方先截）。 */
 export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
 
 /** 可提取文本的文档扩展名（小写）。 */
@@ -172,9 +173,16 @@ export interface AttachmentsResult {
   extractedText: string;
   /** 给用户的说明行（每条附件一句；超过上限时多一句）。 */
   notices: string[];
+  /** 已处理附件累计字节（平台报的大小与实际下载取大者；调用方算语音是否还塞得下）。 */
+  totalBytes: number;
 }
 
-/** 处理一条消息的全部附件（最多前 5 个）。 */
+/**
+ * 处理一条消息的全部附件（第 55 批封顶）：个数上限
+ * NYRA_LIMIT_BOT_ATTACHMENTS_PER_MESSAGE（默认 5），总字节上限
+ * NYRA_LIMIT_BOT_ATTACHMENT_TOTAL_BYTES（默认 20MiB）——累计将超限时
+ * 该附件与其余全部跳过并明示，不下载。单附件上限仍是 opts.maxBytes。
+ */
 export async function processAttachments(
   adapter: ChannelAdapter,
   attachments: InboundMessage["attachments"],
@@ -182,10 +190,23 @@ export async function processAttachments(
 ): Promise<AttachmentsResult> {
   const outcomes: AttachmentOutcome[] = [];
   const parts: string[] = [];
-  const limited = attachments.slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
-  for (const att of limited) {
+  const countCap = limitFromEnv("BOT_ATTACHMENTS_PER_MESSAGE", MAX_ATTACHMENTS_PER_MESSAGE, 1, 20);
+  const totalCap = limitFromEnv("BOT_ATTACHMENT_TOTAL_BYTES", 20 * 1024 * 1024, 1024 * 1024, 200 * 1024 * 1024);
+  const limited = attachments.slice(0, countCap);
+  let totalBytes = 0;
+  let skippedForBytes = 0;
+  for (let i = 0; i < limited.length; i++) {
+    const att = limited[i]!;
+    const declared = typeof att.sizeBytes === "number" && Number.isFinite(att.sizeBytes) && att.sizeBytes > 0
+      ? att.sizeBytes : null;
+    if (totalBytes >= totalCap || (declared !== null && totalBytes + declared > totalCap)) {
+      skippedForBytes = limited.length - i;
+      break;
+    }
     const out = await processAttachment(adapter, att, opts);
     outcomes.push(out);
+    const actual = typeof out.meta.sizeBytes === "number" && Number.isFinite(out.meta.sizeBytes) ? out.meta.sizeBytes : 0;
+    totalBytes += Math.max(declared ?? 0, actual);
     if (out.kind === "text" && out.extractedText) {
       const name = out.meta.name ?? "未命名文档";
       // 第 52 批 C 区：附件提取文本一律进不可信围栏（kind=file），与
@@ -197,8 +218,11 @@ export async function processAttachments(
     }
   }
   const notices = outcomes.map((o) => o.notice);
-  if (attachments.length > MAX_ATTACHMENTS_PER_MESSAGE) {
-    notices.push(`附件太多，只处理了前 ${MAX_ATTACHMENTS_PER_MESSAGE} 个。`);
+  if (skippedForBytes > 0) {
+    notices.push(`附件总大小将超过每条消息 ${formatBytes(totalCap)} 上限，其余 ${skippedForBytes} 个已跳过。`);
   }
-  return { outcomes, extractedText: parts.join("\n\n"), notices };
+  if (attachments.length > countCap) {
+    notices.push(`附件太多，只处理了前 ${countCap} 个（每条消息上限 ${countCap} 个），其余已跳过。`);
+  }
+  return { outcomes, extractedText: parts.join("\n\n"), notices, totalBytes };
 }
