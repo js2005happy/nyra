@@ -51,7 +51,7 @@ import { Agent, type ApproveFn } from "../agent.ts";
 import { loadConfig, resolveHome, resolveProvider, resolveSandbox } from "../config.ts";
 import { resolveEnforced } from "../enforcedConfig.ts";
 import { getFileKey, maskKey } from "../keystore.ts";
-import { getCredential } from "../vault.ts";
+import { getCredential, getCredentials } from "../vault.ts";
 import { resolvePricing } from "../cost.ts";
 import { loadSession, resolveNyraHome, saveSession, sessionPath } from "../memory.ts";
 import { buildProviderChain } from "../providers.ts";
@@ -1414,8 +1414,8 @@ export function resolveSlackTokens(home: string): {
   if (appEnv && appEnv.trim() && botEnv && botEnv.trim()) {
     return { appToken: appEnv.trim(), botToken: botEnv.trim(), source: "env" };
   }
-  const appVault = getCredential(SLACK_APP_TOKEN_KEY, home);
-  const botVault = getCredential(SLACK_BOT_TOKEN_KEY, home);
+  // 两条一次解锁批量读（第 22 批 getCredentials），不逐条重算 PBKDF2。
+  const [appVault, botVault] = getCredentials([SLACK_APP_TOKEN_KEY, SLACK_BOT_TOKEN_KEY], home);
   if (appVault && botVault) return { appToken: appVault, botToken: botVault, source: "vault" };
   const appFile = getFileKey(SLACK_APP_TOKEN_KEY, home);
   const botFile = getFileKey(SLACK_BOT_TOKEN_KEY, home);
@@ -1437,8 +1437,7 @@ export function resolveWhatsAppCredentials(home: string): {
   if (tokenEnv && tokenEnv.trim() && phoneEnv && phoneEnv.trim()) {
     return { token: tokenEnv.trim(), phoneNumberId: phoneEnv.trim(), source: "env" };
   }
-  const tokenVault = getCredential(WHATSAPP_TOKEN_KEY, home);
-  const phoneVault = getCredential(WHATSAPP_PHONE_ID_KEY, home);
+  const [tokenVault, phoneVault] = getCredentials([WHATSAPP_TOKEN_KEY, WHATSAPP_PHONE_ID_KEY], home);
   if (tokenVault && phoneVault) return { token: tokenVault, phoneNumberId: phoneVault, source: "vault" };
   const tokenFile = getFileKey(WHATSAPP_TOKEN_KEY, home);
   const phoneFile = getFileKey(WHATSAPP_PHONE_ID_KEY, home);
