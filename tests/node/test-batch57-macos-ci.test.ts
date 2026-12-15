@@ -5,7 +5,7 @@
 import { test, expect } from "bun:test";
 import { mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { buildSeatbeltProfile, runSeatbelt } from "../../src/seatbelt.ts";
 import {
   MCPClient, MCPServerConfig, mcpServerRoBinds, sandboxedMcpSpawnArgs,
@@ -27,6 +27,13 @@ function ancestorsOf(p: string): string[] {
   return out;
 }
 
+/** SBPL 字符串字面量的独立复算：反斜杠与双引号转义（与 seatbelt.ts
+ * quote 同口径）。Windows 路径的单反斜杠进 profile 必成双反斜杠，
+ * 直接拿原路径拼期望串会在 Windows 上误红——转义本身正是要守的。 */
+function sbpl(p: string): string {
+  return `"${p.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
 test("Batch57.test_seatbelt_symlink_extra_readable_dual_spelling_and_ancestors", () => {
   // 建在 homedir 下：不在 profile 已覆盖根里，软链断言在各平台确定。
   const base = mkdtempSync(join(homedir(), ".nyra-b57-"));
@@ -38,12 +45,15 @@ test("Batch57.test_seatbelt_symlink_extra_readable_dual_spelling_and_ancestors",
     mode: "workspace-write", workdir: "/Users/dev/project", allowNet: false,
     extraReadable: [link],
   });
-  // 原拼写与 canonical 都发 subpath。
-  expect(p).toContain(`(allow file-read* (subpath "${link}"))`);
-  expect(p).toContain(`(allow file-read* (subpath "${canonical}"))`);
-  // 祖先链 metadata 行（两种拼写的祖先都在）。
-  for (const a of [...ancestorsOf(link), ...ancestorsOf(canonical)]) {
-    expect(p).toContain(`(allow file-read-metadata (literal "${a}"))`);
+  // 原拼写与 canonical 都发 subpath（按 SBPL 转义比对，见 sbpl）。
+  expect(p).toContain(`(allow file-read* (subpath ${sbpl(link)}))`);
+  expect(p).toContain(`(allow file-read* (subpath ${sbpl(canonical)}))`);
+  // 祖先链 metadata 行（两种拼写的祖先都在）。并入 workdir 的祖先链：
+  // 它是 posix 拼写、各平台都发，Windows 上 link/canonical 为反斜杠
+  // 路径、祖先口径只认 "/"（profile 只在 darwin 执行），靠它保证
+  // metadata 断言在每个平台都真跑到、不是空转。
+  for (const a of [...ancestorsOf(link), ...ancestorsOf(canonical), ...ancestorsOf("/Users/dev/project")]) {
+    expect(p).toContain(`(allow file-read-metadata (literal ${sbpl(a)}))`);
   }
   // 启动面与时区、设备节点写。
   expect(p).toContain('(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")');
@@ -75,7 +85,9 @@ test("Batch57.test_mcp_seatbelt_spawn_absolute_paths", () => {
   const binDir = mkdtempSync(join(homedir(), ".nyra-b57-bin-"));
   writeFileSync(join(binDir, "fakesrv"), "#!/bin/sh\n", "utf-8");
   const prevPath = process.env.PATH;
-  process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+  // PATH 分隔符按平台（Windows 是 ";"，且盘符自带 ":"，写死 ":"
+  // 会把整段拼成一个不存在的目录，findOnPath 必然找不到）。
+  process.env.PATH = `${binDir}${delimiter}${prevPath ?? ""}`;
   try {
     const [cmd, args] = sandboxedMcpSpawnArgs(
       new MCPServerConfig("fake", "fakesrv", []),

@@ -730,33 +730,61 @@ test("Batch55.test_gateway_connection_limit", async () => {
     });
     const info = await gw.start();
     const base = `http://127.0.0.1:${info.port}`;
-    const aborts: AbortController[] = [];
-    // 第 58 批：Response 必须保活——丢弃未读 body 时 Bun GC 会回收并
-    // 关 socket，服务端计数提前释放（macOS CI 偶发 health 得 200 的
-    // 根因；AbortController 保活挡不住 body 回收）。
-    const held: Response[] = [];
+    // 第 58 批保活 Response 只钉住 JS 对象：未读 body 的 socket
+    // 生命周期仍归 fetch 运行时（GC 回收/放弃 body/连接池），
+    // ubuntu CI 满载下仍偶发提前关一条、计数释放、health 得 200。
+    // 第 63 批改原始 socket 占位：连接生死由测试显式持有（destroy
+    // 前不会被回收），与 fetch body 语义彻底脱钩；请求仍走同一
+    // handle 连接闸 + SSE 路由，断言不变。
+    const sockets: Socket[] = [];
     try {
       const sid = gw.newSession();
-      const headers = { "X-Nyra-Token": gw.token };
-      for (let i = 0; i < 4; i++) {
-        const abort = new AbortController();
-        aborts.push(abort);
-        const res = await fetch(`${base}/api/sessions/${sid}/events?since=0`, {
-          headers, signal: abort.signal,
+      const openSse = (): Promise<Socket> => new Promise((resolve, reject) => {
+        const sock = netConnect(info.port, "127.0.0.1");
+        let text = "";
+        const timer = setTimeout(() => reject(new Error(`SSE 占位超时，已收：${text}`)), 10000);
+        sock.on("data", (c) => {
+          text += c.toString("utf-8");
+          // 收到 ": connected" 即服务端已计数并进入 SSE 长连接。
+          if (text.includes(": connected")) { clearTimeout(timer); resolve(sock); }
         });
-        expect(res.status).toBe(200);
-        held.push(res);
+        sock.on("error", (err) => { clearTimeout(timer); reject(err); });
+        sock.on("connect", () => {
+          sock.write(
+            `GET /api/sessions/${sid}/events?since=0 HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${info.port}\r\n` +
+            `X-Nyra-Token: ${gw.token}\r\n\r\n`,
+          );
+        });
+        sockets.push(sock);
+      });
+      for (let i = 0; i < 4; i++) {
+        const sock = await openSse();
+        expect(sock.destroyed).toBe(false);
       }
-      // 守卫：强制 GC 后被持有的 SSE 仍占满名额（修复前此序列
-      // 确定性复现 200）。settle 等 finalizer 关 socket 落地。
+      // 守卫：强制 GC 后占位连接仍占满名额（第 58 批 GC 守卫保留）。
       Bun.gc(true);
       await new Promise((r) => setTimeout(r, 200));
+      expect(sockets.length).toBe(4);
+      expect(sockets.every((s) => !s.destroyed)).toBe(true);
       const limited = await fetch(`${base}/api/health`);
       expect(limited.status).toBe(429);
       expect(limited.headers.get("retry-after")).toBe("60");
       expect(await limited.text()).toContain("NYRA_LIMIT_GATEWAY_CONNECTIONS");
+      // 释放一条占位后名额回收，health 恢复 200（证明 429 确由
+      // 占满触发、计数释放路径没卡死）。
+      sockets[0]!.destroy();
+      await waitFor("gateway connection slot released", () => sockets[0]!.destroyed);
+      let healthStatus = 0;
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        healthStatus = (await fetch(`${base}/api/health`)).status;
+        if (healthStatus === 200) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(healthStatus).toBe(200);
     } finally {
-      for (const abort of aborts) abort.abort();
+      for (const sock of sockets) sock.destroy();
       await gw.stop();
     }
   });
