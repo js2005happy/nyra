@@ -43,6 +43,7 @@ function parseArgs(argv: string[]): { positional: string[]; opts: Record<string,
   const opts: Record<string, string | boolean> = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === undefined) continue;
     if (arg.startsWith("--")) {
       const key = arg.slice(2);
       const eq = key.indexOf("=");

@@ -307,7 +307,7 @@ export function routeInbound(msg: RouteInput, bindings: ChannelBinding[]): Route
       specificity: 0,
     };
   }
-  const winner = matched[0];
+  const winner = matched[0]!;
   const failure = admissionFailure(winner, msg);
   if (failure) {
     const reason = failure === "not_in_allowlist"
