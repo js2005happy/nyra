@@ -105,6 +105,7 @@ import { DedupStore, QuotaStore, type BudgetReservation } from "./dedupAndQuota.
 import { isPidAlive } from "../fileLock.ts";
 import { trimMapFifo } from "../bounded.ts";
 import { splitMessage } from "./formatter.ts";
+import { scrubSecretText } from "../secretScrub.ts";
 import { BotNotifier } from "./notifier.ts";
 import {
   checkComputerAccess,
@@ -863,9 +864,10 @@ export class BotRunner {
     const key = sessionKeyFor(msg);
     // 第 44 批：指令回复发失败先记审计 error:reply 再抛——此前抛错
     // 直接穿过末尾的 outcome 审计，指令处理过没有、回没回成都无账。
+    // 第 47 批：指令回复（含错误消息）发送前统一脱敏。
     const reply = async (text: string): Promise<void> => {
       try {
-        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text });
+        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: scrubSecretText(text) });
       } catch (err) {
         appendAudit(this.home, {
           ts: new Date().toISOString(), channel: msg.channel, session_key: key,
@@ -1036,9 +1038,10 @@ export class BotRunner {
    */
   private async handleComputerShellCommand(msg: InboundMessage, profile: BotProfile, args: string): Promise<string> {
     // 第 44 批：同 handleCommand——回复发失败记审计 error:reply 再抛。
+    // 第 47 批：同 handleCommand，发送前统一脱敏。
     const reply = async (text: string): Promise<void> => {
       try {
-        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text });
+        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: scrubSecretText(text) });
       } catch (err) {
         appendAudit(this.home, {
           ts: new Date().toISOString(), channel: msg.channel, session_key: sessionKeyFor(msg),
@@ -1125,12 +1128,14 @@ export class BotRunner {
       return "command:computer-shell-error";
     }
     // 回显脱敏：代填进去的凭证明文一律替换成 ***（命令本身 echo 了凭证也一样）。
+    // 第 47 批：精确值替换后再过 scrubSecretText，兜住输出里其他
+    // 密钥形态文本（命令自己打印的 token 等）。
     const redact = (text: string): string => {
       let out = text;
       for (const v of result.filledValues) {
         if (v) out = out.split(v).join("***");
       }
-      return out;
+      return scrubSecretText(out);
     };
     const output = redact(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}`.trim());
     const full = `退出码 ${result.code}${output ? `\n${output}` : ""}`;
@@ -1316,7 +1321,7 @@ export class BotRunner {
       const voice = await this.transcribeVoiceAttachment(voiceAtts[0]!);
       if (!voice.ok) {
         refundQuota();
-        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: `语音转写失败：${voice.error}` });
+        await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: scrubSecretText(`语音转写失败：${voice.error}`) });
         audit("error:voice-transcribe", { error: voice.error });
         return;
       }
@@ -1352,7 +1357,9 @@ export class BotRunner {
     // 第 44 批：结论句投递——先编辑占位，编辑失败用 sendText 补发同一
     // 句；补发也失败记审计 error:deliver + stderr，不静默（取消/失败/
     // 排队取消三处共用，此前三处都是 edit 失败直接吞、占位挂死）。
-    const editOrSend = async (text: string): Promise<void> => {
+    const editOrSend = async (rawText: string): Promise<void> => {
+      // 第 47 批：结论/错误消息发送前脱敏（处理失败原因可能带密钥）。
+      const text = scrubSecretText(rawText);
       try {
         await this.adapter.editText(msg.chatId, placeholderId, text);
       } catch {
@@ -1382,9 +1389,10 @@ export class BotRunner {
         settleQuota(res.spentUsd);
         // 附件说明贴在回复前面（“已读取文档 X”“图片暂不支持看图”这类
         // 提示用户要看到；没附件时 notices 为空，回复原样不变）。
-        const replyText = attachmentNotices.length
+        // 第 47 批：最终回复发送前脱敏（分片前整段过一遍）。
+        const replyText = scrubSecretText(attachmentNotices.length
           ? `${attachmentNotices.join("\n")}\n\n${res.text || "（没有返回内容）"}`
-          : (res.text || "（没有返回内容）");
+          : (res.text || "（没有返回内容）"));
         const chunks = splitMessage(replyText);
         // 第 44 批：投递拆独立 try——此前投递失败落进下面的 catch 被
         // 误报成 agent 失败，还会拿「处理失败」编辑覆盖已送达分片。

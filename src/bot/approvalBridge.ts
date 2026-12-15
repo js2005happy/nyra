@@ -29,6 +29,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { EvidenceStore } from "../evidence.ts";
 import { resolveNyraHome } from "../memory.ts";
+import { scrubSecretText } from "../secretScrub.ts";
 import { RunStore } from "../runs.ts";
 import { atomicWriteJson, withBotFileLock } from "./dedupAndQuota.ts";
 import type { BotRole } from "./router.ts";
@@ -485,7 +486,7 @@ export class ApprovalBridge {
     return [
       `⏳ 需要审批（id：${item.id}）`,
       `工具：${item.tool}`,
-      `说明：${item.summary.slice(0, 500)}`,
+      `说明：${scrubSecretText(item.summary).slice(0, 500)}`,
       `发起：${item.requestedBy}（${item.requestedByRole}）`,
       `${seconds} 秒内有效；管理员回复 /approve ${item.id} 或 /reject ${item.id}，或点下面的按钮。`,
       `“本次会话都批准”：这次会话里同样的操作不再问；“一直批准”：以后都不再问（只认这一次的工具与参数，可用 /grants 查看与撤销）。`,
@@ -504,7 +505,7 @@ export class ApprovalBridge {
       `${mark}${scopeNote}（id：${item.id}）`,
       `工具：${item.tool}`,
       item.decidedBy ? `决定人：${item.decidedBy}${item.via ? `（${item.via === "button" ? "按钮" : item.via === "command" ? "指令" : item.via}）` : ""}` : "",
-      item.reason ? `原因：${item.reason}` : "",
+      item.reason ? `原因：${scrubSecretText(item.reason)}` : "",
     ].filter(Boolean).join("\n");
   }
 
@@ -574,7 +575,9 @@ export class ApprovalBridge {
       chatId: overrideChatId ?? this.policy.approvalChatId ?? input.chatId,
       threadId: overrideChatId !== null ? null : this.policy.approvalChatId !== null ? null : input.threadId,
       tool: input.tool,
-      summary: input.summary.slice(0, 500),
+      // 第 47 批：账本摘要落盘前脱敏（checkApproval 已扫一遍，这里
+      // 兜住直调 requestApproval 的路径，如 /computer-shell）。
+      summary: scrubSecretText(input.summary).slice(0, 500),
       argsHash: input.argsHash,
       requestedBy: input.requestedBy,
       requestedByRole: input.requestedByRole,

@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
+import { scrubSecretText } from "../secretScrub.ts";
 import { recordBotEvent } from "./approvalBridge.ts";
 import { atomicWriteJson, withBotFileLock } from "./dedupAndQuota.ts";
 import type { BotNotifierPolicy } from "./types.ts";
@@ -234,9 +235,12 @@ export class BotNotifier {
    * （第 44 批：此前失败静默返回，告警丢了没人知道）。调用方据 false
    * 不推进冷却/watch 基线，下一轮重推。
    */
-  private async push(kind: string, text: string): Promise<boolean> {
+  private async push(kind: string, rawText: string): Promise<boolean> {
     const target = this.deliveryTarget();
     if (target === null) return false;
+    // 第 47 批：推送出口中央脱敏——任务摘要里可能带密钥形态文本，
+    // 发送与事件摘要都用脱敏版。
+    const text = scrubSecretText(rawText);
     try {
       await this.sendFn(target, null, text);
     } catch (err) {
