@@ -344,7 +344,7 @@ function validateSkillFiles(dir: string, manifest: PluginManifest): void {
  * 以 - 开头、ext::/file: 等一律拒绝；clone 再加 `--` 分隔与
  * GIT_ALLOW_PROTOCOL=https:ssh 纵深防御。
  */
-export const GIT_HTTPS_SOURCE_RE = /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[^\s\\]*)?$/;
+export const GIT_HTTPS_SOURCE_RE = /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[^\s\\?#]*)?$/; // 第 53 批：拒查询串/片段（token 不落盘）
 export const GIT_SSH_SOURCE_RE = /^git@[A-Za-z0-9.-]+:[A-Za-z0-9~][A-Za-z0-9._~/-]*$/;
 
 /** 第 50 批：git 来源的主机（https/git@ 两种形态）；解析不出返回空串。 */
@@ -413,7 +413,50 @@ export interface InstallResult {
   files: string[];
 }
 
-export function installPlugin(home: string, source: string, opts?: { force?: boolean }): InstallResult {
+/** 第 53 批：文件树哈希（相对路径+内容哈希排序后摘要），预览与安装绑定同一内容。 */
+export function pluginTreeHash(files: Record<string, string>): string {
+  const h = createHash("sha256");
+  for (const rel of Object.keys(files).sort()) h.update(`${rel}\0${files[rel]}\n`);
+  return h.digest("hex");
+}
+
+export interface PluginInstallPreview {
+  name: string; version: string; description?: string | undefined;
+  skills: string[]; tools: string[]; permissions: string[];
+  source: string; treeHash: string; fileCount: number;
+}
+
+/** 第 53 批：直装预览——只读解析来源与清单，不写盘。CLI 先展示摘要、
+ * 用户确认后把 treeHash 传回 installPlugin 复核，确认后内容被换即拒绝。 */
+export function previewPluginInstall(source: string): PluginInstallPreview {
+  const resolved = resolveSource(source);
+  try {
+    const manifest = readManifest(resolved.dir);
+    validateSkillFiles(resolved.dir, manifest);
+    const files = hashTree(resolved.dir);
+    return {
+      name: manifest.name, version: manifest.version, description: manifest.description,
+      skills: [...manifest.skills], tools: [...(manifest.tools ?? [])],
+      permissions: [...(manifest.permissions ?? [])],
+      source, treeHash: pluginTreeHash(files), fileCount: Object.keys(files).length,
+    };
+  } finally {
+    resolved.cleanup?.();
+  }
+}
+
+function comparePluginVersions(a: string, b: string): number | null {
+  const pa = a.split(".").map((x) => /^\d+$/.test(x) ? Number(x) : NaN);
+  const pb = b.split(".").map((x) => /^\d+$/.test(x) ? Number(x) : NaN);
+  if (pa.some(Number.isNaN) || pb.some(Number.isNaN)) return null;
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+export function installPlugin(home: string, source: string, opts?: { force?: boolean; expectedTreeHash?: string }): InstallResult {
   const resolved = resolveSource(source);
   try {
     const manifest = readManifest(resolved.dir);
@@ -426,6 +469,20 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
     const tomb = lock.tombstones?.[manifest.name];
     if (tomb && !opts?.force) {
       throw new PluginError(`插件 ${manifest.name} 已于 ${tomb.uninstalled_at} 卸载（墓碑）：重装请加 --force（显式重装会清掉墓碑）`);
+    }
+    // 第 53 批：同名换 git 来源 / 降级不静默覆盖（供应链回滚与换源
+    // 冒充）；本地目录升级路径不同是常态，只拦 git 来源变化。显式
+    // --force 是用户自己的决定，放行。
+    if (existing && !opts?.force) {
+      const wasGit = GIT_HTTPS_SOURCE_RE.test(existing.source.trim()) || GIT_SSH_SOURCE_RE.test(existing.source.trim());
+      const isGit = resolved.kind === "git";
+      if (wasGit && isGit && existing.source.trim() !== source.trim()) {
+        throw new PluginError(`插件 ${manifest.name} 已从 ${existing.source} 安装，新来源 ${source} 不同：换源重装请加 --force`);
+      }
+      const cmp = comparePluginVersions(manifest.version, existing.version);
+      if (cmp !== null && cmp < 0) {
+        throw new PluginError(`插件 ${manifest.name} 已安装 v${existing.version}，新来源是更旧的 v${manifest.version}：降级请加 --force`);
+      }
     }
     // 跨插件技能名冲突：不顶替、不合并。
     for (const [otherName, rec] of Object.entries(lock.plugins)) {
@@ -446,6 +503,9 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
     assertNotSymlink(join(dest, "panel"), manifest.name);
     const keptModified: string[] = [];
     const newFiles = hashTree(resolved.dir);
+    if (opts?.expectedTreeHash && pluginTreeHash(newFiles) !== opts.expectedTreeHash) {
+      throw new PluginError("插件内容与确认预览时不一致（来源在确认后被改动），拒绝安装；请重新预览确认");
+    }
     if (existing) {
       // 升级：只覆盖与锁定文件哈希一致的文件（curator lock）。
       for (const [rel] of Object.entries(newFiles)) {

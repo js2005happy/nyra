@@ -172,7 +172,9 @@ export function findOnPath(command: string, pathEnv?: string, platform: string =
   const delimiter = platform === "win32" ? ";" : ":";
   const candidates = platform === "win32" ? [command, `${command}.exe`, `${command}.cmd`] : [command];
   for (const dir of pathValue.split(delimiter)) {
-    if (!dir) continue;
+    // 第 53 批：跳过空段/相对段（指向 cwd，与第 49 批裸名解析同口径；
+    // 工作区里的假 node 不该被认成服务器命令本体位置）。
+    if (!dir || (!isAbsolute(dir) && !/^[A-Za-z]:[\\/]/.test(dir))) continue;
     for (const name of candidates) {
       const candidate = join(dir, name);
       try {
@@ -243,7 +245,14 @@ export function sandboxedMcpSpawnArgs(
     return [argv[0]!, argv.slice(1)];
   }
   if (resolved.backend === "seatbelt") {
-    const profile = buildSeatbeltProfile({ mode: resolved.mode, workdir, allowNet: resolved.allowNet });
+    // 第 53 批：与 bwrap 同口径——命令本体与绝对路径参数所在目录进
+    // 只读白名单。node/bun 常在 /opt/homebrew、~/.nvm、CI hostedtoolcache，
+    // 第 48 批读面收紧后不在白名单里，沙箱内解释器读不到、服务器起不来
+    // （macOS CI 自第 49 批 head 起 test-gateway-mcp 工具列表为空）。
+    const profile = buildSeatbeltProfile({
+      mode: resolved.mode, workdir, allowNet: resolved.allowNet,
+      extraReadable: mcpServerRoBinds(config, workdir),
+    });
     return ["sandbox-exec", ["-p", profile, config.command, ...config.args]];
   }
   if (resolved.backend === "jobobject") {
@@ -405,9 +414,20 @@ export class MCPClient implements MCPTransportLike {
         throw new MCPError(`MCP 服务器 ${this.config.name} 无法进沙箱，拒绝启动：${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    // 第 53 批：cwd 不存在时 spawn 直接 ENOENT、manager 只记一行 stderr
+    // 就跳过服务器，用户看到的是"工具列表为空"无从排查（Windows 上
+    // workdir 写成 /tmp 即此症，CI 自第 49 批起红）。启动前验明，
+    // 报清是哪个 workdir 不存在，不静默回落 cwd（相对 args 语义会变）。
+    const cwd = this.sandbox?.workdir ?? this.workdir;
+    if (cwd !== undefined) {
+      let isDir = false;
+      try { isDir = statSync(cwd).isDirectory(); } catch { isDir = false; }
+      if (!isDir) {
+        throw new MCPError(`MCP 服务器 ${this.config.name} 的工作目录不存在或不是目录：${cwd}（请检查 workdir 配置，本机路径写法是否适用于当前系统）`);
+      }
+    }
     const child = spawn(command, args, {
-      stdio: ["pipe", "pipe", "pipe"], env, windowsHide: true,
-      cwd: this.sandbox?.workdir ?? this.workdir,
+      stdio: ["pipe", "pipe", "pipe"], env, windowsHide: true, cwd,
     });
     this.process = child;
     this.stdoutDecoder = new StringDecoder("utf-8");

@@ -3699,7 +3699,7 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
 const PLUGIN_USAGE = `用法：
   nyra plugin list                    列出已安装插件
 nyra plugin search [关键词]         在登记表里找插件
-nyra plugin install <本地目录|git URL> [--force]  安装插件（只装显式指定的来源；撞见卸载墓碑时须 --force 显式重装）
+nyra plugin install <本地目录|git URL> [--force] [--yes]  安装插件（先预览摘要并确认，--yes 跳过确认；撞见卸载墓碑/换源/降级时须 --force）
 nyra plugin uninstall <名字>        卸载插件（用户改过的文件保留并报告）
 nyra plugin enable <名字>           启用插件
 nyra plugin disable <名字>          停用插件
@@ -3710,7 +3710,7 @@ nyra plugin unpin <名字>            取消固定`;
 
 async function handlePlugin(argv: string[], home: string): Promise<number> {
 const {
-  PluginError, installPlugin, uninstallPlugin, listPlugins, listPluginTombstones, verifyPlugin,
+  PluginError, installPlugin, previewPluginInstall, uninstallPlugin, listPlugins, listPluginTombstones, verifyPlugin,
   setPluginStatus, setPluginPinned, auditPlugins, searchRegistry, STALE_AFTER_DAYS,
 } = await import("./plugins.ts");
 const [cmd, arg] = argv;
@@ -3738,8 +3738,32 @@ try {
   }
   if (cmd === "install") {
     if (!arg) { process.stderr.write("缺少来源：nyra plugin install <本地目录|git URL>\n"); return 2; }
+    // 第 53 批：直装补门——先预览摘要（技能/工具/权限声明），用户确认
+    // 后按预览树哈希绑定安装；--yes 是脚本场景的显式跳过，摘要照打。
+    const preview = previewPluginInstall(arg);
+    const stripCtl = (t: string) => t.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+    process.stdout.write(stripCtl(
+      `插件：${preview.name} v${preview.version}${preview.description ? ` — ${preview.description}` : ""}\n` +
+      `来源：${preview.source}（${preview.fileCount} 个文件）\n` +
+      `技能：${preview.skills.join("、") || "无"}\n` +
+      `声明的工具：${preview.tools.join("、") || "未声明"}\n` +
+      `声明的权限：${preview.permissions.join("、") || "未声明"}\n`));
+    if (!argv.includes("--yes")) {
+      if (!process.stdin.isTTY) {
+        process.stderr.write("非交互环境无法确认安装：核对上面摘要后加 --yes 重跑\n");
+        return 2;
+      }
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await new Promise<string>((resolvePromise) => {
+        rl.question("确认安装？(y/N) ", (a) => { rl.close(); resolvePromise(a); });
+      });
+      if (!["y", "yes"].includes(answer.trim().toLowerCase())) {
+        process.stdout.write("已取消安装\n");
+        return 0;
+      }
+    }
     // H6：撞见卸载墓碑时 installPlugin 会拒绝；--force 是显式重装（清掉墓碑）。
-    const res = installPlugin(home, arg, { force: argv.includes("--force") });
+    const res = installPlugin(home, arg, { force: argv.includes("--force"), expectedTreeHash: preview.treeHash });
     process.stdout.write(`已安装 ${res.name} ${res.version}${res.upgraded ? "（升级）" : ""}\n`);
     if (res.keptModified.length) {
       process.stdout.write(`以下文件你改过，已保留未覆盖：${res.keptModified.join("、")}\n`);

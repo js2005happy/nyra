@@ -4090,7 +4090,7 @@ async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unk
     return `错误：${prepared.entry.name} 是${kindName}，模型工具只装技能包；机器人与模板走 nyra market install`;
   }
   // 已装过的不覆盖：先拦在审批之前，批了又装不上等于白批一次。
-  if (existsSync(join(home, "skills", `${prepared.entry.name}.md`))) {
+  if (existsSync(join(home, "skills-untrusted", `${prepared.entry.name}.md`))) { // 第 53 批：查未信任区（此前查 skills/ 与报错文案不一致）
     return `错误：技能 ${prepared.entry.name} 已安装在 skills-untrusted/${prepared.entry.name}.md（覆盖请走 nyra market install --force，或先 nyra market uninstall ${prepared.entry.name}）`;
   }
   // 审批即确认：与 CLI 里 askConfirm 同级，装的是第三方内容，摘要里写清来源与版本。

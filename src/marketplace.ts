@@ -183,6 +183,19 @@ function atomicWriteJson(path: string, data: unknown): void {
   }
 }
 
+/** 第 53 批：市场条目文件读取上限（对齐插件侧 1MB）。索引/bot.json/
+ * 技能等第三方文件先 lstat 查大小再读，巨型文件不进内存。 */
+export const MAX_MARKET_FILE_BYTES = 1024 * 1024;
+export function readMarketFileSync(path: string): string {
+  const st = lstatSync(path);
+  if (!st.isFile()) throw new MarketplaceError(`不是普通文件：${path}`);
+  if (st.size > MAX_MARKET_FILE_BYTES) {
+    throw new MarketplaceError(`市场文件超过 ${MAX_MARKET_FILE_BYTES} 字节上限，拒绝读取：${path}（${st.size} 字节）`);
+  }
+  return readFileSync(path, "utf-8");
+}
+
+
 // ---- 市场源（策展仓库的本地登记；绝不自动更新、绝不静默拉取） ----
 
 export function loadMarketSources(home: string): MarketSource[] {
@@ -359,7 +372,7 @@ export function loadMarketIndex(sourceDir: string): MarketIndex {
   const path = join(sourceDir, "index.json");
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, "utf-8"));
+    raw = JSON.parse(readMarketFileSync(path));
   } catch (err: unknown) {
     throw new MarketplaceError(`读不到市场索引：${path}（${err instanceof Error ? err.message : String(err)}）`);
   }
@@ -509,7 +522,7 @@ export function parseBotManifest(dir: string): BotManifest {
   const path = join(dir, "bot.json");
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, "utf-8"));
+    raw = JSON.parse(readMarketFileSync(path));
   } catch {
     throw new MarketplaceError(`缺少可读的 bot.json：${path}`);
   }
@@ -631,7 +644,7 @@ export function parseRoutines(dir: string): BotRoutine[] {
   if (!existsSync(path)) return [];
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, "utf-8"));
+    raw = JSON.parse(readMarketFileSync(path));
   } catch (err: unknown) {
     throw new MarketplaceError(`routines.json 解析失败：${err instanceof Error ? err.message : String(err)}`);
   }
@@ -727,7 +740,7 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
       errors.push(`技能文件不存在：${entry.path}`);
     } else {
       try {
-        const parsed = parseSkillText(readFileSync(dir, "utf-8"), dir);
+        const parsed = parseSkillText(readMarketFileSync(dir), dir);
         if (parsed.name !== entry.name) errors.push(`技能文件 ${entry.name}.md 的 name 是 ${parsed.name}，与索引不一致`);
         if (!isValidSkillName(parsed.name)) errors.push(`技能名 ${parsed.name} 无效（只允许字母、数字、- 和 _）`);
         if (PROTECTED_BUILTIN_SKILLS.includes(parsed.name)) errors.push(`技能名 ${parsed.name} 是内置技能，市场条目不得顶替`);
@@ -749,7 +762,7 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
     } else {
       try {
         const def = validateTemplateDefinition(
-          parseTemplateText(readFileSync(dir, "utf-8"), entry.path), KNOWN_TOOLS, null,
+          parseTemplateText(readMarketFileSync(dir), entry.path), KNOWN_TOOLS, null,
         );
         if (def.name !== entry.name) errors.push(`模板文件里的 name 是 ${def.name}，与索引不一致`);
         if (def.version !== entry.version) errors.push(`模板文件里的 version 是 ${def.version}，与索引不一致`);
@@ -777,7 +790,7 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
       errors.push(`连接器包缺 connector.json：${entry.path}（用 nyra connector bundle <id> 导出四件套）`);
     } else {
       try {
-        const bundle = JSON.parse(readFileSync(bundlePath, "utf-8")) as Record<string, unknown>;
+        const bundle = JSON.parse(readMarketFileSync(bundlePath)) as Record<string, unknown>;
         if (bundle.kind !== "connector") errors.push(`connector.json 的 kind 不是 connector`);
         if (bundle.connector !== entry.name && bundle.displayName !== entry.name) errors.push(`connector.json 的连接器是 ${String(bundle.connector ?? "?")}，与索引的 ${entry.name} 不一致`);
         if (typeof bundle.version === "string" && bundle.version !== entry.version) errors.push(`connector.json 的 version 是 ${bundle.version}，与索引不一致`);
@@ -815,7 +828,7 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
         permissions.push(...permSet);
         permissions.unshift(`connector:${String(bundle.connector ?? entry.name)}`);
         const statementPath = join(dir, "permission-statement.txt");
-        if (!existsSync(statementPath) || !readFileSync(statementPath, "utf-8").trim()) {
+        if (!existsSync(statementPath) || !readMarketFileSync(statementPath).trim()) {
           errors.push("连接器包缺 permission-statement.txt（权限声明文本）");
         }
         for (const f of ["tools.json", "flows.json", "redlines.json"]) {
@@ -833,6 +846,10 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
     errors.push(err instanceof Error ? err.message : String(err));
   }
   if (manifest) {
+    // 第 53 批：bot 分支与 skill/template/connector 同口径——索引与
+    // bot.json 的 name/version 必须一致，防索引冒充（批准摘要低报）。
+    if (manifest.name !== entry.name) errors.push(`bot.json 的 name 是 ${manifest.name}，与索引的 ${entry.name} 不一致`);
+    if (manifest.version !== entry.version) errors.push(`bot.json 的 version 是 ${manifest.version}，与索引的 ${entry.version} 不一致`);
     skillNames = manifest.skills;
     tools = manifest.tools ?? [];
     permissions = manifest.permissions ?? [];
@@ -883,7 +900,7 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
           errors.push(`panel 文件是符号链接，拒绝：${f}`);
           continue;
         }
-        const html = readFileSync(join(panelDir, f), "utf-8");
+        const html = readMarketFileSync(join(panelDir, f));
         for (const p of checkPanelSelfContained(html)) errors.push(`面板 ${f}：${p}`);
       }
     }
@@ -994,7 +1011,7 @@ export function scanMarketplaceEntry(resolved: ResolvedEntry): ScanHit[] {
   const { entry, dir } = resolved;
   const pushFile = (path: string, where: string) => {
     if (!existsSync(path)) return;
-    hits.push(...scanMarketplaceText(readFileSync(path, "utf-8"), where));
+    hits.push(...scanMarketplaceText(readMarketFileSync(path), where));
   };
   if (entry.kind === "skill") {
     pushFile(dir, entry.path);
@@ -1002,7 +1019,7 @@ export function scanMarketplaceEntry(resolved: ResolvedEntry): ScanHit[] {
   }
   if (entry.kind === "template") {
     if (existsSync(dir) && statSync(dir).isFile()) {
-      const text = readFileSync(dir, "utf-8");
+      const text = readMarketFileSync(dir);
       hits.push(...scanMarketplaceText(text, entry.path));
       // 第三方模板禁 shell 与 http_post：业务流程不该跑任意命令或对外发请求。
       try {
@@ -1120,9 +1137,9 @@ export function computeBotReadyForDir(entry: MarketEntryMeta, dir: string): BotR
   try {
     if (entry.kind === "skill") {
       if (existsSync(dir) && statSync(dir).isFile()) {
-        const parsed = parseSkillText(readFileSync(dir, "utf-8"), dir);
+        const parsed = parseSkillText(readMarketFileSync(dir), dir);
         skillsOk = parsed.name === entry.name && Boolean(parsed.instructions.trim());
-        scanHits = scanMarketplaceText(readFileSync(dir, "utf-8"), entry.path).length;
+        scanHits = scanMarketplaceText(readMarketFileSync(dir), entry.path).length;
       }
     } else {
       const verification = verifyMarketplaceEntry({ entry, source: { name: "", kind: "local", path: dirname(dir), added_at: "" }, dir });
@@ -1269,7 +1286,7 @@ export function collectInstallInlineCommands(prepared: InstallPrepared): string[
   const readInto = (path: string): void => {
     try {
       if (lstatSync(path).isSymbolicLink()) return;
-      out.push(...listInlineCommands(readFileSync(path, "utf-8")));
+      out.push(...listInlineCommands(readMarketFileSync(path)));
     } catch { /* 读不到不拦摘要生成 */ }
   };
   if (prepared.entry.kind === "skill") {
@@ -1330,7 +1347,9 @@ export function describeInstallPlan(prepared: InstallPrepared): string {
   for (const w of prepared.verification.warnings) lines.push(`提醒：${w}`);
   lines.push(`Bot Ready：${prepared.botReady.score}/100${prepared.botReady.missing.length ? `（缺：${prepared.botReady.missing.join("、")}）` : "（满分）"}`);
   lines.push(`审查：${prepared.review.source === "skipped" ? "已跳过（审查层未开启；只走了两道确定性门）" : `${prepared.review.decision === "ALLOW" ? "通过" : "拦截"}（${prepared.review.reviewerModel ?? ""}，${prepared.review.reason}）`}`);
-  return lines.join("\n");
+  // 第 53 批：摘要含第三方文本（说明/作者/内联命令），剥 ANSI 与控制
+  // 字符再展示——转义序列能隐藏或伪造审批行，削弱确认有效性。
+  return lines.join("\n").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 }
 
 /** 三道门按顺序过：清单校验 → 确定性规则 → 独立审查；一道不过就抛错、写清哪道门为什么。 */
@@ -1645,13 +1664,13 @@ export function executeMarketplaceInstall(
     mkdirSync(dir, { recursive: true });
     assertNotSymlink(prepared.dir, prepared.dir);
     assertNotSymlink(installedPath, installedPath);
-    writeFileSync(installedPath, readFileSync(prepared.dir, "utf-8"), { encoding: "utf-8", mode: 0o600 });
+    writeFileSync(installedPath, readMarketFileSync(prepared.dir), { encoding: "utf-8", mode: 0o600 });
     overwritten = existed;
     files.push(`skills-untrusted/${entry.name}.md`);
   } else if (entry.kind === "template") {
     // 模板只装草稿（状态 draft）：文件进 ~/.nyra/templates/，账本记 draft，
     // 激活前须试跑 + 人工确认（模板自己的两道门，市场安装不代劳）。
-    const text = readFileSync(prepared.dir, "utf-8");
+    const text = readMarketFileSync(prepared.dir);
     const existing = getTemplateEntry(home, entry.name);
     if (existing && !opts?.force) {
       throw new MarketplaceError(`模板 ${entry.name} 已安装（先删掉旧版或加 --force 覆盖）`);
@@ -1915,9 +1934,12 @@ export async function prepareMarketplaceUpdate(
   if (cmp !== null && cmp < 0) {
     throw new MarketplaceError(`市场里的版本 v${resolved.entry.version} 比已安装的 v${record.version} 旧，不降级（想回旧版请先卸载再装）`);
   }
-  const versionNote = cmp === null
-    ? `版本号 ${record.version} 与 ${resolved.entry.version} 无法比较，按市场索引为准更新。`
-    : "";
+  // 第 53 批：版本不可比时拒绝更新而非放行——索引写个非数字版本
+  // 即可绕过降级检查，是供应链回滚的口子。
+  if (cmp === null) {
+    throw new MarketplaceError(`市场版本 ${resolved.entry.version} 与已安装版本 ${record.version} 无法比较，拒绝更新（防降级绕过；确认要装请卸载后重装）`);
+  }
+  const versionNote = "";
   const prepared = await prepareMarketplaceInstallFromResolved(home, resolved, opts);
   // 更新前算出“你改过、会保留”的文件：锁定文件比哈希，bot.json /
   // routines.json 比安装时记的哈希（老账本没记哈希时当没改过）。
@@ -2011,11 +2033,11 @@ export function executeMarketplaceUpdate(
   let mode: BotMode = newManifest.mode ?? "readonly";
   try {
     const installedBot = existsSync(join(dest, "bot.json"))
-      ? (JSON.parse(readFileSync(join(dest, "bot.json"), "utf-8")) as { mode?: BotMode })
+      ? (JSON.parse(readMarketFileSync(join(dest, "bot.json"))) as { mode?: BotMode })
       : null;
     mode = mergeBotMode(installedBot?.mode, newManifest.mode);
   } catch { /* 旧 bot.json 读坏时按新版来 */ }
-  const mergedBotJson = { ...JSON.parse(readFileSync(join(prepared.dir, "bot.json"), "utf-8")), mode };
+  const mergedBotJson = { ...JSON.parse(readMarketFileSync(join(prepared.dir, "bot.json"))), mode };
   writeFileSync(join(dest, "bot.json"), JSON.stringify(mergedBotJson, null, 2) + "\n", "utf-8");
   // routines.json：按名合并（新版定义刷新、你加的保留、新 routine 进来不自动执行）。
   let routinesMerged = 0;
@@ -2311,7 +2333,7 @@ export function packSkillAsEntry(home: string, skillName: string): string {
   const untrusted = join(home, "skills-untrusted", `${skillName}.md`);
   const path = existsSync(trusted) ? trusted : untrusted;
   if (!existsSync(path)) throw new MarketplaceError(`没有已安装的技能 ${skillName}（先 nyra skills list 看看）`);
-  const parsed = parseSkillText(readFileSync(path, "utf-8"), path);
+  const parsed = parseSkillText(readMarketFileSync(path), path);
   if (parsed.name !== skillName) throw new MarketplaceError(`技能文件里的 name 是 ${parsed.name}，与 ${skillName} 不一致`);
   return path;
 }
@@ -2339,7 +2361,7 @@ export async function publishMarketplaceEntry(
     }
     pkgDir = dirname(templateFile);
     templateDef = validateTemplateDefinition(
-      parseTemplateText(readFileSync(templateFile, "utf-8"), basename(templateFile)), KNOWN_TOOLS, null,
+      parseTemplateText(readMarketFileSync(templateFile), basename(templateFile)), KNOWN_TOOLS, null,
     );
   } else if ("skill" in input) {
     kind = "skill";
@@ -2364,7 +2386,7 @@ export async function publishMarketplaceEntry(
   // 打包脱敏检查：含密钥/绝对路径直接拒绝发布。
   const warnings: string[] = [];
   for (const f of files) {
-    const text = readFileSync(f.abs, "utf-8");
+    const text = readMarketFileSync(f.abs);
     const { blockers, warnings: w } = checkPublishHygiene(text);
     if (blockers.length) {
       throw new MarketplaceError(`脱敏检查不过，拒绝发布：${f.rel} 含 ${blockers.map((b) => `${b.label}（第 ${b.lines.join("、")} 行）`).join("、")}，先删掉再发布`, "hygiene");
@@ -2382,7 +2404,7 @@ export async function publishMarketplaceEntry(
     const name = basename(skillFile!, ".md");
     const fakeEntry: MarketEntryMeta = { id: name, kind: "skill", name, version: "0.1.0", path: basename(skillFile!), license };
     verification = verifyMarketplaceEntry({ entry: fakeEntry, source: { name: "self", kind: "local", path: pkgDir, added_at: "" }, dir: skillFile! });
-    scanHits = scanMarketplaceText(readFileSync(skillFile!, "utf-8"), basename(skillFile!));
+    scanHits = scanMarketplaceText(readMarketFileSync(skillFile!), basename(skillFile!));
     botReady = computeBotReady({
         license, source: null, skillsOk: verification.ok,
         toolsDeclared: false, toolsKnown: true, scanHits: scanHits.length,

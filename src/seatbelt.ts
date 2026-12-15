@@ -33,6 +33,11 @@ export interface SeatbeltOptions {
   allowNet: boolean;
   /** 额外的可写路径（例如 ~/.nyra 需要写会话/记忆时由调用方显式传入）。 */
   extraWritable?: string[];
+  /** 额外的只读路径（第 53 批：命令本体所在目录——node/bun 常在
+   * /opt/homebrew、~/.nvm、CI 的 hostedtoolcache，不在系统白名单里，
+   * 第 48 批收紧读面后沙箱内连解释器都读不到、MCP 服务器起不来。
+   * 调用方按命令/参数实际位置显式传入，不放开整盘）。 */
+  extraReadable?: string[];
 }
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -71,7 +76,7 @@ function quote(p: string): string {
  * | danger-full-access | 全放开 | 全放开 |
  */
 export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
-  const { mode, workdir, allowNet, extraWritable = [] } = opts;
+  const { mode, workdir, allowNet, extraWritable = [], extraReadable = [] } = opts;
   if (mode === "danger-full-access") {
     // 与 bwrap 后端语义保持一致：该模式要求无限制执行，profile 只保留最小声明。
     return "(version 1)\n(allow default)\n";
@@ -96,6 +101,7 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
     "",
   ];
   for (const p of extraWritable) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
+  for (const p of extraReadable) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
 
   // 写：只有工作目录（workspace-write）与临时目录
   if (mode === "workspace-write") {
