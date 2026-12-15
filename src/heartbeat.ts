@@ -173,8 +173,9 @@ export function saveHeartbeatSeen(home: string, store: HeartbeatSeenStore): void
   }
   try {
     saveJsonLedger(heartbeatSeenPath(home), store);
-  } catch {
-    // 去重记不上不破坏巡查（下轮会再通知一次，不静默丢异常）。
+  } catch (err: unknown) {
+    // 去重记不上不破坏巡查（下轮会再通知一次，不静默丢异常），但要明示。
+    process.stderr.write(`Heartbeat 去重指纹写失败（下轮可能重复通知）：${err instanceof Error ? err.message : String(err)}\n`);
   }
 }
 
@@ -368,9 +369,9 @@ export function runHeartbeat(home: string, agent: string, opts?: { force?: boole
     findings.push(finding);
     scriptFindings.push({ finding, def, hit: outcome.outcome === "hit" });
   }
-  monitor.lastRunAt = now.toISOString();
-  monitor.lastFindings = findings.length;
-  saveHeartbeatStore(home, store);
+  // 第 44 批「标记后推进」：lastRunAt 与去重指纹都等通知真落盘后再推进。
+  // 顺序：唤醒入队 → 收件箱落盘 → 记指纹落盘 → 推进 lastRunAt。
+  // 任一步失败都不推进后面的标记：重复通知可接受，通知丢失不可。
   // 指纹去重：同一异常只通知一次。重复发现只记审计，不写收件箱、不唤醒。
   const seen = loadHeartbeatSeen(home);
   const fresh: HeartbeatFinding[] = [];
@@ -381,6 +382,8 @@ export function runHeartbeat(home: string, agent: string, opts?: { force?: boole
     fresh.push(f);
   }
   const woken: string[] = [];
+  // 唤醒入队失败的指纹不记（下轮重试唤醒，收件箱可能重复一条）。
+  const wakeFailed = new Set<string>();
   if (fresh.length) {
     // 唤醒：只有 fresh 的、onHit=wake 的巡检命中，且 monitor 开了 wake，才入队。
     // 唤醒任务以 unattended（只读）入队：主控只能看不能写，写操作照样要人批；
@@ -395,13 +398,24 @@ export function runHeartbeat(home: string, agent: string, opts?: { force?: boole
         woken.push(state.run_id);
         seen.seen[heartbeatFingerprint(sf.finding.kind, sf.finding.summary)] = { at: now.toISOString(), kind: sf.finding.kind };
       } catch (err: unknown) {
-        process.stderr.write(`唤醒入队失败：${err instanceof Error ? err.message : String(err)}\n`);
+        wakeFailed.add(heartbeatFingerprint(sf.finding.kind, sf.finding.summary));
+        process.stderr.write(`唤醒入队失败（指纹不记，下轮重试）：${err instanceof Error ? err.message : String(err)}\n`);
       }
     }
-    // 其余 fresh 发现记指纹（唤醒过的上面已记，这里跳过重复记）。
+    // 有新发现：先汇报落盘（收件箱），成功后才记指纹。落盘失败直接抛：
+    // 指纹与 lastRunAt 都不推进，下轮（间隔门没推进、守护进程下一轮）
+    // 会重新发现并重试。已唤醒入队的指纹先单独落盘，免得重复唤醒。
+    const summary = fresh.map((f) => f.summary).join("；").slice(0, 200);
+    try {
+      appendInbox(`heartbeat-${agent}`, "heartbeat", summary, home);
+    } catch (err: unknown) {
+      if (woken.length) saveHeartbeatSeen(home, seen);
+      process.stderr.write(`Heartbeat 收件箱写失败（指纹与 lastRunAt 不推进，下轮重试）：${err instanceof Error ? err.message : String(err)}\n`);
+      throw err;
+    }
     for (const f of fresh) {
       const fp = heartbeatFingerprint(f.kind, f.summary);
-      if (!seen.seen[fp]) seen.seen[fp] = { at: now.toISOString(), kind: f.kind };
+      if (!seen.seen[fp] && !wakeFailed.has(fp)) seen.seen[fp] = { at: now.toISOString(), kind: f.kind };
     }
     saveHeartbeatSeen(home, seen);
   }
@@ -418,10 +432,16 @@ export function runHeartbeat(home: string, agent: string, opts?: { force?: boole
       } catch { /* 干跑记不上不破坏巡查 */ }
     }
   }
+  // 通知与指纹都落盘了（或本轮无新发现），最后才推进 lastRunAt：
+  // 这一步写失败只意味着下轮早点再跑、被指纹去重，不会重复通知。
+  monitor.lastRunAt = now.toISOString();
+  monitor.lastFindings = findings.length;
+  try {
+    saveHeartbeatStore(home, store);
+  } catch (err: unknown) {
+    process.stderr.write(`Heartbeat lastRunAt 落盘失败（下轮早点再跑、靠指纹去重）：${err instanceof Error ? err.message : String(err)}\n`);
+  }
   if (!fresh.length) return { agent, findings, quiet: true, skipped: null, fresh: 0, deduped, woken };
-  // 有新发现：先记证据（上一步 audit），再汇报（收件箱，不直接发消息打扰）。
-  const summary = fresh.map((f) => f.summary).join("；").slice(0, 200);
-  appendInbox(`heartbeat-${agent}`, "heartbeat", summary, home);
   return { agent, findings, quiet: false, skipped: null, fresh: fresh.length, deduped, woken };
 }
 
@@ -549,14 +569,27 @@ export function remindDueCommitments(home: string, now: Date = new Date()): Comm
   expireCommitments(home, now);
   const store = loadCommitmentStore(home);
   const reminded: Commitment[] = [];
+  // 第 44 批：逐条「发一条、存一次」。收件箱落盘成功才翻 reminded 并
+  // 立刻落盘；任一步失败回滚内存状态并明示，这条下轮重试（重复提醒
+  // 可接受，提醒丢失不可），不挡后面的条目。
   for (const c of store.commitments) {
-    if (c.status === "confirmed" && new Date(c.remindAt).getTime() <= now.getTime()) {
-      c.status = "reminded";
-      reminded.push(c);
+    if (c.status !== "confirmed" || new Date(c.remindAt).getTime() > now.getTime()) continue;
+    try {
       appendInbox(`commitment-${c.id}`, "commitment", c.text.slice(0, 200), home);
+    } catch (err: unknown) {
+      process.stderr.write(`承诺 ${c.id} 提醒写收件箱失败（状态不推进，下轮重试）：${err instanceof Error ? err.message : String(err)}\n`);
+      continue;
     }
+    c.status = "reminded";
+    try {
+      saveCommitmentStore(home, store);
+    } catch (err: unknown) {
+      c.status = "confirmed";
+      process.stderr.write(`承诺 ${c.id} 提醒已发但状态落盘失败（下轮可能重复提醒）：${err instanceof Error ? err.message : String(err)}\n`);
+      continue;
+    }
+    reminded.push(c);
   }
-  if (reminded.length) saveCommitmentStore(home, store);
   return reminded;
 }
 

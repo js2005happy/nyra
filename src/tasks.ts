@@ -469,7 +469,8 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
             const { buildNotifierFromConfig } = await import("./bot/index.ts");
             taskNotifier = buildNotifierFromConfig(resolveHome(), config ?? loadConfig());
           } catch { /* notifier 建不起来就不推，不破坏 worker */ }
-          const processed = await workerOnce({ store, provider, config, onTaskResult: taskNotifier ? (r) => { void taskNotifier!.notifyTaskResult(r); } : undefined });
+          // 第 44 批：回调 async await 推送（同 cli.ts 口径，失败审计在 notifier 内记）。
+          const processed = await workerOnce({ store, provider, config, onTaskResult: taskNotifier ? async (r) => { await taskNotifier!.notifyTaskResult(r); } : undefined });
           for (const [final, output] of processed) {
             process.stdout.write(`${final.run_id}  ${final.status}  ${String(output).split("\n")[0]!.slice(0, 80)}\n`);
           }

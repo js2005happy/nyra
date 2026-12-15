@@ -14,13 +14,14 @@
 // SCIM 账号开通在 src/scim.ts（用户/群组 CRUD + Bearer 鉴权 + 网关挂载），
 // CLI 入口统一是 `nyra sso`（`nyra sso scim token` 等）。
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 import {
   AccountError,
   AccountSessionStore,
@@ -36,7 +37,7 @@ import {
   type OAuthClient,
 } from "./accounts.ts";
 import { buildAuthUrl, codeChallengeS256, newAuthState, newCodeVerifier, postForm, startLoopbackCallbackServer, type FetchFn } from "./oauth.ts";
-import { Vault } from "./vault.ts";
+import { Vault, VaultError } from "./vault.ts";
 import { emailDomain, findOrgForEmailDomain, type Org } from "./orgs.ts";
 
 export class SsoError extends Error {
@@ -173,7 +174,15 @@ export function addSsoProvider(
   return provider;
 }
 
-/** 删一个 SSO 身份提供方（注册表 + 密码箱里的客户端一起清；调用方传 vault 时才清密码箱）。 */
+/**
+ * 删一个 SSO 身份提供方（注册表 + 密码箱里的客户端一起清；调用方传
+ * vault 时才清密码箱）。
+ * 第 44 批顺序：先删 secret 再删注册表——此前反序且吞掉一切删 secret
+ * 错误，密码箱锁着/损坏时注册表照删、secret 成孤儿留在箱里。只吞
+ * “条目不存在”（注册后没登录过就没有 secret，是合法状态）；其余错误
+ * （未解锁、箱损坏等）抛错且注册表不动，修好后可重试。反之 secret
+ * 已删而注册表写失败时，重新登录会再问 client_secret，可恢复。
+ */
 export function removeSsoProvider(
   home: string,
   providerId: string,
@@ -182,14 +191,15 @@ export function removeSsoProvider(
   const providers = loadSsoProviders(home);
   const next = providers.filter((p) => p.id !== providerId);
   if (next.length === providers.length) return false;
-  saveSsoProviders(home, next);
   if (opts?.vault) {
     try {
       opts.vault.remove(ssoClientEntry(providerId));
-    } catch {
-      /* 密码箱里没有该条目也不报错 */
+    } catch (err: unknown) {
+      const entryMissing = err instanceof VaultError && err.message === `没有这条：${ssoClientEntry(providerId)}`;
+      if (!entryMissing) throw err;
     }
   }
+  saveSsoProviders(home, next);
   appendSsoAudit(home, { action: "sso_provider_removed", provider_id: providerId });
   mirrorEvent(home, opts?.runId ?? null, "sso_provider_removed", { provider_id: providerId });
   return true;
@@ -241,7 +251,8 @@ export function appendSsoAudit(home: string, entry: Record<string, unknown>): bo
     appendFileSync(path, line + "\n", { encoding: "utf-8", mode: 0o600 });
     scheduleCoalescedFsync(path);
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("sso-audit.jsonl", err);
     return false;
   }
 }
@@ -456,6 +467,28 @@ export async function loginWithSso(opts: {
   return { account, session };
 }
 
+/**
+ * 解析密码箱里缓存的 SSO 客户端条目：损坏 / 缺字段 / client_id 与注册表
+ * 里该提供方的不一致都按无条目处理（返回 null，调用方重新问并覆盖）。
+ * 第 44 批：此前不核 client_id——提供方删了重注册换了 client_id 时，
+ * 旧 secret 会被串用到新 client_id 上（换码必失败且难排查）。
+ */
+export function parseCachedSsoClient(raw: string | null, provider: SsoProvider): OAuthClient | null {
+  if (!raw) return null;
+  try {
+    const d = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      typeof d.client_id === "string" && d.client_id === provider.client_id &&
+      typeof d.client_secret === "string" && d.client_secret
+    ) {
+      return { client_id: d.client_id, client_secret: d.client_secret };
+    }
+  } catch {
+    /* 损坏的客户端条目按没有处理 */
+  }
+  return null;
+}
+
 // ---- CLI：nyra sso ------------------------------------------------------
 
 function ssoUsage(): string {
@@ -508,7 +541,12 @@ export async function handleSso(argv: string[], home: string): Promise<number> {
         return null;
       }
       try {
-        vault.unlock(input);
+        // unlock 密码不对回 false 不抛错（第 44 批：此前不查返回值，
+        // 错密码也拿到锁着的箱子往下走）。
+        if (!vault.unlock(input)) {
+          process.stderr.write("密码箱密码不对\n");
+          return null;
+        }
       } catch {
         process.stderr.write("密码箱密码不对\n");
         return null;
@@ -516,7 +554,10 @@ export async function handleSso(argv: string[], home: string): Promise<number> {
       return vault;
     }
     try {
-      vault.unlock(password);
+      if (!vault.unlock(password)) {
+        process.stderr.write("密码箱密码不对（NYRA_VAULT_PASSWORD）\n");
+        return null;
+      }
     } catch {
       process.stderr.write("密码箱密码不对（NYRA_VAULT_PASSWORD）\n");
       return null;
@@ -535,17 +576,8 @@ export async function handleSso(argv: string[], home: string): Promise<number> {
     }
   };
   const readSsoClient = async (vault: Vault, provider: SsoProvider): Promise<OAuthClient | null> => {
-    const raw = vault.get(ssoClientEntry(provider.id));
-    if (raw) {
-      try {
-        const d = JSON.parse(raw) as Record<string, unknown>;
-        if (typeof d.client_id === "string" && d.client_id && typeof d.client_secret === "string" && d.client_secret) {
-          return { client_id: d.client_id, client_secret: d.client_secret };
-        }
-      } catch {
-        /* 损坏的客户端条目按没有处理，下面重新输入 */
-      }
-    }
+    const cached = parseCachedSsoClient(vault.get(ssoClientEntry(provider.id)), provider);
+    if (cached) return cached;
     process.stdout.write("第一次用这个身份提供方登录需要它的 OAuth 客户端（机密客户端）：\n");
     process.stdout.write("  在 IdP 的应用管理里建好 OIDC 应用后，把 client_id 与 client_secret 粘贴进来（只存密码箱，不进配置文件）。\n");
     const clientId = (await ask("client_id：")).trim();
@@ -611,8 +643,25 @@ export async function handleSso(argv: string[], home: string): Promise<number> {
           return 0;
         }
       }
-      const vault = await unlockVault();
-      const removed = removeSsoProvider(home, id, { vault });
+      // 第 44 批区分两种无密码箱：注册提供方时不存 secret（首次登录才
+      // 问、且登录要求密码箱存在），所以密码箱文件不存在 = secret 不
+      // 可能存在，只删注册表是安全的；密码箱存在但解锁失败 = secret
+      // 可能还在里面，此时报错退出、注册表不动，不留孤儿 secret。
+      let vault: Vault | null = null;
+      if (existsSync(join(home, "vault.json"))) {
+        vault = await unlockVault();
+        if (!vault) {
+          process.stderr.write("密码箱未能解锁，身份提供方未移除（注册表与密码箱客户端都保留）；解锁后重试。\n");
+          return 1;
+        }
+      }
+      let removed: boolean;
+      try {
+        removed = removeSsoProvider(home, id, { vault });
+      } catch (err: unknown) {
+        process.stderr.write(`移除失败，身份提供方保留：${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
       if (!removed) {
         process.stderr.write("没有这个身份提供方：" + id + "\n");
         return 1;

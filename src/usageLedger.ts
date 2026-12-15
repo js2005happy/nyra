@@ -97,7 +97,7 @@ export class UsageLedger {
   /** 第 40 批：readAll 的签名缓存。账本只追加、查询（每日合计/分层上限）
    *  每次全量读+解析，文件越大越慢；按 mtime+size+ino 缓存解析结果，
    *  任何追加都会改 size，下一次读即失效，不读陈旧。 */
-  private readCache: { signature: string; records: LedgerRecord[] } | null = null;
+  private readCache: { signature: string; records: LedgerRecord[]; skipped: number } | null = null;
   constructor(home?: string) {
     this.home = resolveNyraHome(home);
     this.file = join(this.home, USAGE_LEDGER_FILE);
@@ -107,7 +107,9 @@ export class UsageLedger {
    * 记一笔增量。snapshot 是本次累计，prev 是上次 flush 时的累计（null =
    * 该累计第一次记，全量当增量，例如子任务的独立快照）。
    * spentUsd / prevSpentUsd 与 token 数一一对应（同一次 estimateCost 的结果）。
-   * 增量全为 0 时不写行（返回 null）；写盘失败返回 null，绝不抛错。
+   * 增量全为 0 时不写行（返回 null）；写盘失败返回 undefined 并记
+   * stderr（第 44 批：与零增量可区分，带水位的调用方只在非 undefined
+   * 时推进水位，失败的增量下次 flush 还能补记），绝不抛错。
    * agentId（缺口 43 第三批）：调用方知道 agent id 时传，分层上限按它
    * 归属；不知道时传 null/不传，记为未归属——账本写失败与否都不抛错，
    * 归属字段更不会破坏运行。
@@ -123,7 +125,7 @@ export class UsageLedger {
     // 第 5 批：模型行归属（chat / operating / pictures / clips；不知道
     // 时不传，记为未归属行，不猜）。只认四行的名字，其他值按未归属处理。
     modelRow?: string | null,
-  ): LedgerRecord | null {
+  ): LedgerRecord | null | undefined {
     const delta = (cur: number | null, old: number | null): number => {
       const c = typeof cur === "number" && Number.isFinite(cur) ? cur : 0;
       const o = old === null ? 0 : (typeof old === "number" && Number.isFinite(old) ? old : 0);
@@ -161,17 +163,27 @@ export class UsageLedger {
       appendFileSync(this.file, JSON.stringify(rec) + "\n", "utf-8");
       scheduleCoalescedFsync(this.file);
       try { chmodSync(this.file, 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
-    } catch {
-      return null;
+    } catch (err: unknown) {
+      process.stderr.write(`用量账本写失败（增量未落盘，水位不应推进）：${err instanceof Error ? err.message : String(err)}\n`);
+      return undefined;
     }
     return rec;
   }
 
   /** 读全部记录；损坏行跳过。签名没变时返回缓存的解析结果（副本）。 */
   readAll(): LedgerRecord[] {
+    return this.readAllWithMeta().records;
+  }
+
+  /**
+   * 带坏行数的读回（第 44 批）：skipped = 解析失败 / 形状不对被跳过的
+   * 行数。坏行不知道属于哪个月/哪个 agent，合计只能是下界——
+   * monthTotal / monthSpendByAgent 把它并入 incomplete，不再宣称完整。
+   */
+  readAllWithMeta(): { records: LedgerRecord[]; skipped: number } {
     if (!existsSync(this.file)) {
       this.readCache = null;
-      return [];
+      return { records: [], skipped: 0 };
     }
     let signature: string | null = null;
     try {
@@ -179,18 +191,20 @@ export class UsageLedger {
       signature = `${st.mtimeMs}:${st.size}:${st.ino}`;
     } catch { /* stat 失败就现读，不缓存 */ }
     if (signature !== null && this.readCache?.signature === signature) {
-      return [...this.readCache.records];
+      return { records: [...this.readCache.records], skipped: this.readCache.skipped };
     }
     const out: LedgerRecord[] = [];
+    let skipped = 0;
     for (const line of readFileSync(this.file, "utf-8").split("\n")) {
       if (!line.trim()) continue;
       try {
         const rec = JSON.parse(line) as LedgerRecord;
         if (rec && typeof rec === "object" && typeof rec.date === "string" && typeof rec.month === "string") out.push(rec);
-      } catch { /* 坏行跳过 */ }
+        else skipped += 1;
+      } catch { skipped += 1; }
     }
-    if (signature !== null) this.readCache = { signature, records: out };
-    return [...out];
+    if (signature !== null) this.readCache = { signature, records: out, skipped };
+    return { records: [...out], skipped };
   }
 
   /** 最近 days 天（到今天为止）的每日合计；没有记录的日子返回全 0。 */
@@ -220,19 +234,21 @@ export class UsageLedger {
    * （月度上限已移除：这个下界现在只用于记账展示与分层每日上限的参考，
    * 不再触发任何月度判定。）
    */
-  monthTotal(month: string): { spentUsd: number; incomplete: boolean; totalTokens: number; calls: number } {
+  monthTotal(month: string): { spentUsd: number; incomplete: boolean; totalTokens: number; calls: number; skipped: number } {
     let spent = 0;
     let incomplete = false;
     let totalTokens = 0;
     let calls = 0;
-    for (const rec of this.readAll()) {
+    const { records, skipped } = this.readAllWithMeta();
+    if (skipped > 0) incomplete = true;
+    for (const rec of records) {
       if (rec.month !== month) continue;
       totalTokens += rec.total_tokens || 0;
       calls += rec.calls || 0;
       if (typeof rec.spent_usd === "number") spent += rec.spent_usd;
       else incomplete = true;
     }
-    return { spentUsd: spent, incomplete, totalTokens, calls };
+    return { spentUsd: spent, incomplete, totalTokens, calls, skipped };
   }
 
   // ---- 缺口 43 第三批：分层成本上限的按 agent 花费 ----
@@ -241,10 +257,11 @@ export class UsageLedger {
   // 花费只是下界（未归属的部分分不下去），只会晚触发、不会误触发。
 
   /** 某自然月按 agent 分组的花费 + 未归属部分（一次读盘）。 */
-  monthSpendByAgent(month: string): { byAgent: Map<string, AgentMonthSpend>; unattributed: AgentMonthSpend } {
+  monthSpendByAgent(month: string): { byAgent: Map<string, AgentMonthSpend>; unattributed: AgentMonthSpend; incomplete: boolean; skipped: number } {
     const byAgent = new Map<string, AgentMonthSpend>();
     const unattributed: AgentMonthSpend = { spentUsd: 0, totalTokens: 0, calls: 0 };
-    for (const rec of this.readAll()) {
+    const { records, skipped } = this.readAllWithMeta();
+    for (const rec of records) {
       if (rec.month !== month) continue;
       const target = typeof rec.agent === "string" && rec.agent
         ? (byAgent.get(rec.agent) ?? { spentUsd: 0, totalTokens: 0, calls: 0 })
@@ -254,15 +271,16 @@ export class UsageLedger {
       target.calls += rec.calls || 0;
       if (typeof rec.spent_usd === "number") target.spentUsd += rec.spent_usd;
     }
-    return { byAgent, unattributed };
+    // 坏行归属不明：各 agent 的数字都只是下界（第 44 批）。
+    return { byAgent, unattributed, incomplete: skipped > 0, skipped };
   }
 
   /** 某 agent 某自然月的花费；incomplete=true 表示当月有未归属/未计价的
    * 花费，该 agent 的数字只是下界（与 monthTotal 的 incomplete 同口径）。 */
   monthAgentTotal(month: string, agent: string): { spentUsd: number; incomplete: boolean; totalTokens: number; calls: number } {
-    const { byAgent, unattributed } = this.monthSpendByAgent(month);
+    const { byAgent, unattributed, incomplete: ledgerIncomplete } = this.monthSpendByAgent(month);
     const mine = byAgent.get(agent) ?? { spentUsd: 0, totalTokens: 0, calls: 0 };
-    let incomplete = unattributed.spentUsd > 0 || unattributed.totalTokens > 0;
+    let incomplete = ledgerIncomplete || unattributed.spentUsd > 0 || unattributed.totalTokens > 0;
     if (!incomplete) {
       for (const rec of this.readAll()) {
         if (rec.month !== month) continue;
@@ -277,10 +295,11 @@ export class UsageLedger {
   // YYYY-MM-DD）。日上限的判定与月上限同一份数、同一诚实边界。
 
   /** 某自然日按 agent 分组的花费 + 未归属部分（一次读盘）。 */
-  daySpendByAgent(date: string): { byAgent: Map<string, AgentMonthSpend>; unattributed: AgentMonthSpend } {
+  daySpendByAgent(date: string): { byAgent: Map<string, AgentMonthSpend>; unattributed: AgentMonthSpend; incomplete: boolean; skipped: number } {
     const byAgent = new Map<string, AgentMonthSpend>();
     const unattributed: AgentMonthSpend = { spentUsd: 0, totalTokens: 0, calls: 0 };
-    for (const rec of this.readAll()) {
+    const { records, skipped } = this.readAllWithMeta();
+    for (const rec of records) {
       if (rec.date !== date) continue;
       const target = typeof rec.agent === "string" && rec.agent
         ? (byAgent.get(rec.agent) ?? { spentUsd: 0, totalTokens: 0, calls: 0 })
@@ -290,14 +309,14 @@ export class UsageLedger {
       target.calls += rec.calls || 0;
       if (typeof rec.spent_usd === "number") target.spentUsd += rec.spent_usd;
     }
-    return { byAgent, unattributed };
+    return { byAgent, unattributed, incomplete: skipped > 0, skipped };
   }
 
   /** 某 agent 某自然日的花费；incomplete 的口径与 monthAgentTotal 同款。 */
   dayAgentTotal(date: string, agent: string): { spentUsd: number; incomplete: boolean; totalTokens: number; calls: number } {
-    const { byAgent, unattributed } = this.daySpendByAgent(date);
+    const { byAgent, unattributed, incomplete: ledgerIncomplete } = this.daySpendByAgent(date);
     const mine = byAgent.get(agent) ?? { spentUsd: 0, totalTokens: 0, calls: 0 };
-    let incomplete = unattributed.spentUsd > 0 || unattributed.totalTokens > 0;
+    let incomplete = ledgerIncomplete || unattributed.spentUsd > 0 || unattributed.totalTokens > 0;
     if (!incomplete) {
       for (const rec of this.readAll()) {
         if (rec.date !== date) continue;

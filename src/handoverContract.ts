@@ -28,6 +28,7 @@ import { isKnownChecker, runChecker, type CheckerInput } from "./checkers.ts";
 import { recordEvidence, TrustLadderError } from "./trustLadder.ts";
 import { RunStore } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class HandoverContractError extends Error {
   constructor(message: string) {
@@ -189,7 +190,8 @@ export function appendHandoverContractAudit(home: string, entry: Record<string, 
     appendFileSync(path, JSON.stringify({ at: nowIso(), ...entry }) + "\n", "utf-8");
     scheduleCoalescedFsync(path);
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("handover-contract-audit.jsonl", err);
     return false;
   }
 }

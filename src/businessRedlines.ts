@@ -37,6 +37,7 @@ import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import type { ReviewVerdict } from "./reviewer.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 /** 红线三档：自由做 < 永远须人批 < 永远禁做（数值越大越严）。 */
 export type RedlineTier = "free" | "approve" | "never";
@@ -417,10 +418,15 @@ export function applyRedlineChange(
 
 /** 红线审计行：拦截与变更各写一行（只记结论与指纹，不记业务原文）。 */
 export function appendBusinessRedlineAudit(home: string, entry: Record<string, unknown>): void {
-  const dir = home;
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  appendFileSync(join(dir, BUSINESS_REDLINE_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
-  scheduleCoalescedFsync(join(dir, BUSINESS_REDLINE_AUDIT_FILE));
+  // 第 44 批：审计写失败 stderr 警告、不抛错（与 appendPeerAudit 同款）。
+  try {
+    const dir = home;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    appendFileSync(join(dir, BUSINESS_REDLINE_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    scheduleCoalescedFsync(join(dir, BUSINESS_REDLINE_AUDIT_FILE));
+  } catch (err) {
+    warnAuditWriteFailure(BUSINESS_REDLINE_AUDIT_FILE, err);
+  }
 }
 
 /** 某连接器的有效红线表（全部 13 个动作逐项列出，供 CLI 展示）。 */

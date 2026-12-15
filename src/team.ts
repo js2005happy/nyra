@@ -46,6 +46,7 @@ import {
 import { join, resolve, sep, basename } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 import {
   loadSoul, soulExists, validateSoulAgentId, charterComplete, validateCharter,
   SOUL_AGENT_ID_RE, type SoulCharter,
@@ -172,9 +173,14 @@ export function saveTeamStore(home: string, store: TeamStore): void {
 
 /** 团队审计行（只记元数据与 id，不记任务正文、不记绝对路径）。 */
 export function appendTeamAudit(home: string, entry: Record<string, unknown>): void {
-  mkdirSync(resolveNyraHome(home), { recursive: true, mode: 0o700 });
-  appendFileSync(join(resolveNyraHome(home), TEAM_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
-  scheduleCoalescedFsync(join(resolveNyraHome(home), TEAM_AUDIT_FILE));
+  // 第 44 批：审计写失败 stderr 警告、不抛错（与 appendPeerAudit 同款）。
+  try {
+    mkdirSync(resolveNyraHome(home), { recursive: true, mode: 0o700 });
+    appendFileSync(join(resolveNyraHome(home), TEAM_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    scheduleCoalescedFsync(join(resolveNyraHome(home), TEAM_AUDIT_FILE));
+  } catch (err) {
+    warnAuditWriteFailure(TEAM_AUDIT_FILE, err);
+  }
 }
 
 // ---- GROK-2：Charter 门——接单须有完整 Charter ----

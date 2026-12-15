@@ -36,6 +36,7 @@ import { askApproval } from "./approvalUi.ts";
 import { EvidenceStore } from "./evidence.ts";
 import type { ReviewVerdict } from "./reviewer.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class SoulError extends Error {
   constructor(message: string) {
@@ -616,9 +617,14 @@ export function rebuildSoulMemoryIndex(home: string, agent: string): SoulFile {
 
 /** Soul 审计行：增删改与拦截各写一行（只记元数据与 Tenet id，不记正文以外的敏感内容）。 */
 export function appendSoulAudit(home: string, entry: Record<string, unknown>): void {
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  appendFileSync(join(home, SOUL_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
-  scheduleCoalescedFsync(join(home, SOUL_AUDIT_FILE));
+  // 第 44 批：审计写失败 stderr 警告、不抛错（与 appendPeerAudit 同款）。
+  try {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    appendFileSync(join(home, SOUL_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    scheduleCoalescedFsync(join(home, SOUL_AUDIT_FILE));
+  } catch (err) {
+    warnAuditWriteFailure(SOUL_AUDIT_FILE, err);
+  }
 }
 
 /** Tenet 文本指纹（事件里不用正文时用；show 命令直接看正文）。 */

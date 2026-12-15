@@ -224,7 +224,7 @@ mcp_server_call: ["tool", "caller", "args_hash", "ok", "reviewer_decision", "run
 // 发起的、哪个会话）与结论（批准/拒绝/超时/取消、谁批的、怎么批的、为
 // 什么）。与 reviewer_verdict（工具调用审查）与 review_decision（审阅
 // 队列批复）是三条不同的审批线，不要混用。
-bot_approval_requested: ["approval_id", "tool", "args_hash", "session_key", "requested_by", "role"],
+bot_approval_requested: ["approval_id", "tool", "args_hash", "session_key", "requested_by", "role", "prompt_delivered"],
 bot_approval_decided: ["approval_id", "decision", "decided_by", "via", "reason", "scope", "grant_id"],
 // Bot 方向 Phase 3：主动推送进证据链——推送（哪类、推给谁、摘要）与
 // Watch 变化（哪个监控、标签、前后哈希，只记哈希不记文件内容）。与
@@ -1417,18 +1417,30 @@ scheduleCoalescedFsync(path);
 
 /** 读回事件（供证据链复核与续跑幂等键使用）。中断可能截断最后一行，损坏行直接跳过。 */
 readEvents(runId: string): Record<string, unknown>[] {
+return this.readEventsWithMeta(runId).events;
+}
+
+/**
+ * 带完整性元数据的读回（第 44 批）：missing = events.jsonl 不存在
+ * （与「文件在、只是没事件」区分开）；skipped = 坏行数（解析失败、
+ * 或解析出来不是带 type 的对象）。证据链复核靠它判不完整，普通
+ * 读取仍走 readEvents 不受影响。
+ */
+readEventsWithMeta(runId: string): { events: Record<string, unknown>[]; missing: boolean; skipped: number } {
 const path = this.filePath(runId, "events.jsonl");
-if (!existsSync(path)) return [];
+if (!existsSync(path)) return { events: [], missing: true, skipped: 0 };
 const out: Record<string, unknown>[] = [];
+let skipped = 0;
 for (const line of readFileSync(path, "utf-8").split("\n")) {
 const t = line.trim();
 if (!t) continue;
 try {
 const ev = JSON.parse(t) as Record<string, unknown>;
 if (ev && typeof ev === "object" && typeof ev.type === "string") out.push(ev);
-} catch { /* 损坏行跳过 */ }
+else skipped += 1;
+} catch { skipped += 1; }
 }
-return out;
+return { events: out, missing: false, skipped };
 }
 
 effectiveStatus(state: RunState): string {
@@ -1953,7 +1965,15 @@ export function verifyEvidenceChain(store: RunStore, runId: string): EvidenceVer
   } else {
     checks.push({ name: "verify-result", ok: false, detail: `运行未完成（状态：${status}），无可复核的完成证据` });
   }
-  const events = store.readEvents(runId);
+  const { events, missing: eventsMissing, skipped: eventsSkipped } = store.readEventsWithMeta(runId);
+  // 第 44 批：事件账缺失 / 有坏行 = 证据不完整，不能因为「剩下的行
+  // 恰好闭合」就宣称完整——丢掉的那行可能正是没闭合的 tool_start。
+  // 合法只读运行的 events.jsonl 存在（只有 run_started/status），不受影响。
+  checks.push(eventsMissing
+    ? { name: "events-present", ok: false, detail: "events.jsonl 缺失：事件证据不存在，无法证明工具调用闭合" }
+    : eventsSkipped > 0
+      ? { name: "events-present", ok: false, detail: `events.jsonl 有 ${eventsSkipped} 行损坏被跳过：事件证据不完整` }
+      : { name: "events-present", ok: true, detail: `events.jsonl 完整（${events.length} 条事件，无坏行）` });
   const started = new Set<string>();
   const finished = new Set<string>();
   for (const ev of events) {
@@ -2087,7 +2107,10 @@ export function statsFromState(state: Record<string, unknown>): RunStats {
 /** 从运行记录（state + events.jsonl）算出完整统计。 */
 export function computeRunStats(store: RunStore, runId: string, state: RunState): RunStats {
   const base = statsFromState(state as unknown as Record<string, unknown>);
-  const events = store.readEvents(runId);
+  const { events, missing } = store.readEventsWithMeta(runId);
+  // 第 44 批：events.jsonl 缺失时调用/错误数是未知（null），不是 0——
+  // 写 0 会冒充「没调过工具、没出过错」。
+  if (missing) return base;
   let llmCalls = 0;
   let llmSpanCalls = 0;
   let toolCalls = 0;

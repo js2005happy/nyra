@@ -442,9 +442,12 @@ function makeUsageFlusher(built: BuiltAgent): {
     const voiceSpent = agent.voiceSpentUsd ?? 0;
     const spent = tokenSpent === null ? (voiceSpent > 0 ? voiceSpent : null) : tokenSpent + voiceSpent;
     // 缺口 43 第三批：知道 agent id 时按 agent 归属记账（分层上限用）；不知道时不记归属。
-    ledger.recordDelta(snap, lastSnap, spent, lastSpent, agent.provider.model, undefined, built.agentId ?? null);
-    lastSnap = snap;
-    lastSpent = spent;
+    // 第 44 批：写失败（undefined）不推进水位，下次 flush 把这笔增量补记。
+    const rec = ledger.recordDelta(snap, lastSnap, spent, lastSpent, agent.provider.model, undefined, built.agentId ?? null);
+    if (rec !== undefined) {
+      lastSnap = snap;
+      lastSpent = spent;
+    }
   };
   return {
     flush: (agent, kind, data) => {
@@ -967,7 +970,9 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       try {
         taskNotifier = buildNotifierFromConfig(home, loadConfig(home));
       } catch { /* notifier 建不起来就不推，不破坏定时任务 */ }
-      const done = await runDaemon(factory, { interval, path: undefined, stopAfter: action === "run" ? 1 : rounds, pollers, onTaskResult: taskNotifier ? (r) => { void taskNotifier!.notifyTaskResult(r); } : undefined });
+      // 第 44 批：回调 async await 推送——此前 void 丢弃，进程收尾时
+      // 推送可能还没发完就被掐掉，且失败无从感知（审计在 notifier 内记）。
+      const done = await runDaemon(factory, { interval, path: undefined, stopAfter: action === "run" ? 1 : rounds, pollers, onTaskResult: taskNotifier ? async (r) => { await taskNotifier!.notifyTaskResult(r); } : undefined });
       void done;
       return 0;
     }

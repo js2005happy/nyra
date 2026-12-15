@@ -457,6 +457,45 @@ export interface ThreadCronRoundResult {
 
 export type ThreadCronRunFn = (home: string, workflow: string, threadId: string) => Promise<{ id: string }>;
 
+/**
+ * 第 44 批「标记后推进」：同一分钟防重复改进程内登记，last_fired 等
+ * 执行（或事故账）真落盘后才推进——先落盘后执行时，执行前崩溃/失败
+ * 会把这一分钟永久吞掉。登记键含 home+线程+cron+分钟；只保留当前
+ * 分钟的登记（新一轮进来时清掉旧分钟），并发重入同一分钟也被它挡住。
+ * 进程重启后靠已落盘的 last_fired 去重（执行完已推进）；执行中途
+ * 进程死掉的那一次重启后可能重跑——重复可接受，丢失不可。
+ */
+const firingThisMinute = new Map<string, string>();
+
+function claimCronMinute(home: string, threadId: string, cronId: string, minute: string, purpose: "fire" | "missed"): boolean {
+  for (const [key, m] of [...firingThisMinute.entries()]) {
+    if (m !== minute) firingThisMinute.delete(key);
+  }
+  const key = `${home}\0${threadId}\0${cronId}\0${minute}\0${purpose}`;
+  if (firingThisMinute.has(key)) return false;
+  firingThisMinute.set(key, minute);
+  return true;
+}
+
+/** 事故账写失败时释放 missed 登记，让同分钟下一轮能重试记账。 */
+function releaseCronMinute(home: string, threadId: string, cronId: string, minute: string, purpose: "fire" | "missed"): void {
+  firingThisMinute.delete(`${home}\0${threadId}\0${cronId}\0${minute}\0${purpose}`);
+}
+
+/** 执行/事故账落盘后推进 last_fired 锚点；写失败明示（进程内登记仍挡同分钟重跑）。 */
+function persistLastFired(home: string, threadId: string, cronId: string, minute: string): void {
+  try {
+    const data = loadThreads(home);
+    const live = data.threads.find((x) => x.id === threadId);
+    const liveCron = live?.crons.find((x) => x.id === cronId);
+    if (!liveCron) return;
+    liveCron.last_fired = minute;
+    saveThreads(home, data);
+  } catch (err: unknown) {
+    process.stderr.write(`线程 cron last_fired 落盘失败（下轮可能重记漏跑）：${err instanceof Error ? err.message : String(err)}\n`);
+  }
+}
+
 async function defaultThreadCronRunFn(home: string, workflow: string, _threadId: string): Promise<{ id: string }> {
   const { loadWorkflowDefinitionFile, runWorkflowByName } = await import("./workflow.ts");
   const { def } = loadWorkflowDefinitionFile(home, workflow);
@@ -528,52 +567,54 @@ export async function fireDueThreadCrons(
       if (missedMinutes.length > 0) {
         if (policy.catchUp === "once" && !dueNow && fired.length < MAX_CRONS_PER_ROUND && activeNames.has(c.workflow)) {
           // 补跑一次：最近一次漏掉的分钟（只在工作流是 active 时补跑）。
-          const data = loadThreads(home);
-          const live = data.threads.find((x) => x.id === t.id);
-          const liveCron = live?.crons.find((x) => x.id === c.id);
-          if (liveCron) { liveCron.last_fired = minute; saveThreads(home, data); }
+          // 第 44 批：先进程内登记防同分钟重入，执行完、事故账落盘后
+          // 才推进 last_fired 锚点；事故账写失败不推进，下轮重记。
+          if (!claimCronMinute(home, t.id, c.id, minute, "fire")) {
+            missed.push({ threadId: t.id, cronId: c.id, workflow: c.workflow, count: missedMinutes.length, caughtUp: false });
+            continue;
+          }
           const latest = missedMinutes[missedMinutes.length - 1]!;
           const r = await fireOneThreadCron(home, t, c, opts, { catch_up: true, scheduled_minute: minuteKey(latest) });
           fired.push(r);
           caughtUpThisRound = true;
-          appendCronIncident(home, {
+          let incidentOk = appendCronIncident(home, {
             kind: "caught_up", source: "thread", workflow: c.workflow, thread_id: t.id, cron_id: c.id,
             scheduled_minute: minuteKey(latest), policy: "once", run_id: r.runId,
             ...(r.status === "failed" ? { error: (r.error ?? "").slice(0, 200) } : {}),
           });
           if (missedMinutes.length - 1 > 0) {
-            appendCronIncident(home, {
+            incidentOk = appendCronIncident(home, {
               kind: "missed", source: "thread", workflow: c.workflow, thread_id: t.id, cron_id: c.id,
               count: missedMinutes.length - 1, policy: "once",
-            });
+            }) && incidentOk;
           }
+          if (incidentOk) persistLastFired(home, t.id, c.id, minute);
         } else {
-          if (!dueNow) {
-            const data = loadThreads(home);
-            const live = data.threads.find((x) => x.id === t.id);
-            const liveCron = live?.crons.find((x) => x.id === c.id);
-            if (liveCron) { liveCron.last_fired = minute; saveThreads(home, data); }
+          // skip（或补跑条件不满足）：先登记防同分钟重复记，事故账真
+          // 落盘后才推进锚点；写失败释放登记且不推进，下轮重新记。
+          if (claimCronMinute(home, t.id, c.id, minute, "missed")) {
+            const incidentOk = appendCronIncident(home, {
+              kind: "missed", source: "thread", workflow: c.workflow, thread_id: t.id, cron_id: c.id,
+              count: missedMinutes.length, policy: policy.catchUp,
+            });
+            if (!incidentOk) releaseCronMinute(home, t.id, c.id, minute, "missed");
+            else if (!dueNow) persistLastFired(home, t.id, c.id, minute);
           }
-          appendCronIncident(home, {
-            kind: "missed", source: "thread", workflow: c.workflow, thread_id: t.id, cron_id: c.id,
-            count: missedMinutes.length, policy: policy.catchUp,
-          });
         }
         missed.push({ threadId: t.id, cronId: c.id, workflow: c.workflow, count: missedMinutes.length, caughtUp: caughtUpThisRound });
       }
       if (!dueNow || caughtUpThisRound) continue;
       if (prevLast === minute) continue;
+      // 第 44 批：同分钟防重复靠进程内登记（含并发重入），last_fired
+      // 等执行返回后才落盘——先落盘会让执行前崩溃吞掉这一分钟。
+      if (!claimCronMinute(home, t.id, c.id, minute, "fire")) continue;
       if (!activeNames.has(c.workflow)) {
         fired.push({ threadId: t.id, cronId: c.id, workflow: c.workflow, runId: null, status: "skipped", error: "工作流不是 active，不跑" });
         appendCronEvidence(home, { thread_id: t.id, cron_id: c.id, workflow: c.workflow, status: "skipped", reason: "workflow-not-active" });
         continue;
       }
-      // 先记已触发（同一分钟不重复跑），再执行。
-      const data = loadThreads(home);
-      const live = data.threads.find((x) => x.id === t.id);
-      const liveCron = live?.crons.find((x) => x.id === c.id);
-      if (liveCron) { liveCron.last_fired = minute; saveThreads(home, data); }
       fired.push(await fireOneThreadCron(home, t, c, opts, {}));
+      persistLastFired(home, t.id, c.id, minute);
     }
   }
   return { skipped: null, fired, missed };

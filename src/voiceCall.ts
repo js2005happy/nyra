@@ -30,6 +30,7 @@ import { UsageLedger } from "./usageLedger.ts";
 import { loadConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 import {
   estimateSttCostUsd, estimateTtsCostUsd, httpEndpointOf, loadAudioFile,
   localSttAvailable, playAudioFile, resolveVoiceConfig, shortTextHash, synthesizeSpeech,
@@ -408,7 +409,7 @@ export function appendVoiceCallAudit(home: string, entry: Record<string, unknown
   try {
     const path = join(home, VOICE_CALL_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return false;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("voice-call-audit.jsonl"); return false; }
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
@@ -417,7 +418,8 @@ export function appendVoiceCallAudit(home: string, entry: Record<string, unknown
     }
     scheduleCoalescedFsync(path);
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("voice-call-audit.jsonl", err);
     return false;
   }
 }

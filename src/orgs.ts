@@ -39,6 +39,7 @@ import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { AccountStore, getCurrentAccount, normalizeEmail, type Account, type AccountsStores } from "./accounts.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export const ORGS_FILE = "orgs.json";
 export const ORG_AUDIT_FILE = "org-audit.jsonl";
@@ -301,10 +302,16 @@ export function recordOrgEvent(home: string, type: string, fields: Record<string
 
 /** 组织审计行：只记动作、组织 id、账号 id、角色，不记邮箱。 */
 export function appendOrgAudit(home: string, entry: Record<string, unknown>): void {
-  const dir = resolveNyraHome(home);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  appendFileSync(join(dir, ORG_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
-  scheduleCoalescedFsync(join(dir, ORG_AUDIT_FILE));
+  // 第 44 批：与 appendPeerAudit 同款——组织主账已落盘后审计抛错会让
+  // 调用方误判操作失败；改 stderr 警告，不抛错。
+  try {
+    const dir = resolveNyraHome(home);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    appendFileSync(join(dir, ORG_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    scheduleCoalescedFsync(join(dir, ORG_AUDIT_FILE));
+  } catch (err) {
+    warnAuditWriteFailure(ORG_AUDIT_FILE, err);
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -549,7 +549,9 @@ function recordCallLedgerEvent(home: string, type: string, fields: Record<string
     store.appendEvent(state.run_id, type, fields);
     store.setStatus(state.run_id, "completed_unverified");
     return state.run_id;
-  } catch {
+  } catch (err: unknown) {
+    // 第 44 批：事件写失败明示，且调用方不得推进已记标记（下次同步重试）。
+    process.stderr.write(`通话账本事件 ${type} 写失败（标记不推进，下次同步重试）：${err instanceof Error ? err.message : String(err)}\n`);
     return null;
   }
 }
@@ -592,7 +594,7 @@ export function syncCallLedger(home: string, nowIso?: string): { created: number
   for (const entry of book.calls) {
     if (entry.endedAt && !entry.summaryRecorded) {
       const understandingTokens = (entry.tokens.understandingPromptTokens ?? 0) + (entry.tokens.understandingCompletionTokens ?? 0);
-      recordCallLedgerEvent(home, "call_summary", {
+      const recorded = recordCallLedgerEvent(home, "call_summary", {
         call: entry.id, kind: entry.kind,
         duration_seconds: entry.durationSeconds,
         bytes_in: entry.transport.bytesIn, bytes_out: entry.transport.bytesOut,
@@ -601,7 +603,8 @@ export function syncCallLedger(home: string, nowIso?: string): { created: number
         understanding_cost_usd: entry.tokens.understandingCostUsd,
         recording_seconds: entry.recording.seconds,
       });
-      entry.summaryRecorded = true;
+      // 第 44 批：事件真落盘才推进标记，写失败下次同步重试。
+      if (recorded !== null) entry.summaryRecorded = true;
     }
   }
   // 录制起止事件：只对联合会话，按时间顺序补记未记过的变迁。
@@ -610,16 +613,17 @@ export function syncCallLedger(home: string, nowIso?: string): { created: number
     const session = readSessions(home).find((s) => s.id === entry.id);
     if (!session) continue;
     const timeline = reconstructRecordingTimeline(session, readConsentEvents(home, session.id), now);
+    let allRecorded = true;
     for (let i = entry.recordingTransitionsRecorded; i < timeline.transitions.length; i++) {
       const tr = timeline.transitions[i]!;
-      if (tr.on) {
-        recordCallLedgerEvent(home, "call_recording_started", { call: entry.id, started_at: tr.at });
-      } else {
-        recordCallLedgerEvent(home, "call_recording_stopped", { call: entry.id, stopped_at: tr.at, seconds: timeline.seconds });
-      }
+      const recorded = tr.on
+        ? recordCallLedgerEvent(home, "call_recording_started", { call: entry.id, started_at: tr.at })
+        : recordCallLedgerEvent(home, "call_recording_stopped", { call: entry.id, stopped_at: tr.at, seconds: timeline.seconds });
+      // 第 44 批：事件真落盘才推进计数；失败停在这一条（保顺序），下次重试。
+      if (recorded === null) { allRecorded = false; break; }
       entry.recordingTransitionsRecorded = i + 1;
     }
-    entry.recordingEventState = timeline.allowed ? "on" : "off";
+    if (allRecorded) entry.recordingEventState = timeline.allowed ? "on" : "off";
   }
   saveCallLedgerBook(home, book);
   return { created, updated };

@@ -133,7 +133,12 @@ export function resolveVerifierModel(config: Record<string, unknown>): { provide
 
 /** CLI / 网关透传给 Agent 的验收模型名（"provider:model" 一串）。 */
 
-/** 建验收模型运行实例（无凭证/建不出来返回 null，调用方 fail-closed）。 */
+/**
+ * 建验收模型运行实例（无凭证/建不出来返回 null）。
+ * 第 44 批三态口径：把这里的 null 传给 verifyOutput = 验收模型建不
+ * 出来 → not-verified（unavailable，fail-closed）；只有调用方有意只跑
+ * 确定性验收时才传 undefined（verified，verifier-deterministic）。
+ */
 export function buildVerifierRunner(config: Record<string, unknown>, home?: string): ReviewerLike | null {
   const { provider, model } = resolveVerifierModel(config);
   try {
@@ -314,7 +319,10 @@ export function buildVerifierMessages(input: VerifierInput, checks: VerifierChec
  * 未开启 → not-verified（skipped，不调模型、不记通过）；
  * 确定性检查未通过 → failed（deterministic，不调模型）；
  * 确定性通过 + 有验收模型 → 模型复核定结论；
- * 确定性通过 + 无验收模型 → verified（verifier-deterministic，note 写清没验什么）；
+ * 确定性通过 + runner 为 undefined（调用方有意只跑确定性验收）→
+ *   verified（verifier-deterministic，note 写清没验什么）；
+ * 确定性通过 + runner 为 null（验收模型建不出来，如 buildVerifierRunner
+ *   无凭证返回 null）→ not-verified（unavailable，fail-closed：不得合并）；
  * 模型不可用 / 无有效结论 → not-verified（unavailable，fail-closed：不得合并）。
  */
 export async function verifyOutput(opts: {
@@ -363,7 +371,21 @@ export async function verifyOutput(opts: {
       at,
     };
   }
-  if (!opts.runner) {
+  if (opts.runner === null) {
+    // 第 44 批：null = 验收模型建不出来（buildVerifierRunner 无凭证/抛错），
+    // 不是“有意只跑确定性”——此前与 undefined 同路回 verified，等于
+    // 验收者开着却没模型时自动放行。fail-closed 回 not-verified。
+    return {
+      status: "not-verified",
+      method: null,
+      source: "unavailable",
+      reason: "验收模型建不出来（无凭证或构建失败），只跑了确定性检查，未做模型复核，fail-closed：未验收，不得合并",
+      verifierModel: modelName,
+      checks,
+      at,
+    };
+  }
+  if (opts.runner === undefined) {
     return {
       status: "verified",
       method: "verifier-deterministic",
@@ -441,7 +463,7 @@ export async function handleVerifier(argv: string[], home: string): Promise<numb
     if (action === "status") {
       const st = verifierStatus(config, resolvedHome);
       process.stdout.write(`验收者：${st.enabled ? "启用" : "禁用（默认关闭）"}\n`);
-      process.stdout.write(`验收模型：${st.provider}:${st.model}${st.hasCredentials ? "" : "（无凭证：开启后模型复核不可用，只跑确定性检查）"}\n`);
+      process.stdout.write(`验收模型：${st.provider}:${st.model}${st.hasCredentials ? "" : "（无凭证：开启后验收模型建不出来，结论为未验收 not-verified，不自动放行）"}\n`);
       process.stdout.write(`打回重做：${st.rework ? "开启（验收未通过自动重做 1 次）" : "关闭（默认）"}\n`);
       process.stdout.write(`额外规则（${st.rules.length}）：${st.rules.length ? st.rules.map((r, i) => `${i + 1}. ${r}`).join("；") : "（无）"}\n`);
       process.stdout.write("检查清单：改动存在、文件存在、diff 完整、证据齐全（详见 docs/verifier.md）\n");

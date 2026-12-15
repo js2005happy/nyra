@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export const PHONE_GUARD_CONFIG_NAME = "phone-guard.json";
 export const PHONE_ACTIVITY_NAME = "phone-activity.jsonl";
@@ -224,8 +225,9 @@ export function recordPhoneActivity(home: string | null, entry: PhoneActivityEnt
     const path = join(home, PHONE_ACTIVITY_NAME);
     appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
     scheduleCoalescedFsync(path);
-  } catch {
-    // 账本写失败不破坏本次操作。
+  } catch (err) {
+    // 账本写失败不破坏本次操作，但丢账要可见（第 44 批）。
+    warnAuditWriteFailure(PHONE_ACTIVITY_NAME, err);
   }
 }
 
@@ -250,7 +252,11 @@ export function listPhoneActivity(home: string, limit = 20): PhoneActivityEntry[
   return out.slice(-Math.max(1, limit)).reverse();
 }
 
-/** 最近 windowMs 毫秒内的动作条数（限流用，含被拒的尝试）。 */
+/**
+ * 最近 windowMs 毫秒内的动作条数（限流用，含被拒的尝试）。
+ * 第 44 批 fail-closed：与 computerGuard 同款——坏行计入计数，
+ * 账本存在但读不出来时回远超上限的数，判定处直接拦下。
+ */
 export function countRecentPhoneActivity(home: string, windowMs = 60_000, now = Date.now()): number {
   const path = join(home, PHONE_ACTIVITY_NAME);
   if (!existsSync(path)) return 0;
@@ -260,13 +266,14 @@ export function countRecentPhoneActivity(home: string, windowMs = 60_000, now = 
     for (const line of lines) {
       try {
         const parsed = JSON.parse(line) as { time?: string };
-        if (parsed.time && now - new Date(parsed.time).getTime() <= windowMs) count += 1;
+        const at = typeof parsed.time === "string" ? new Date(parsed.time).getTime() : NaN;
+        if (!Number.isFinite(at) || now - at <= windowMs) count += 1;
       } catch {
-        // 坏行跳过。
+        count += 1;
       }
     }
   } catch {
-    return 0;
+    return Number.MAX_SAFE_INTEGER;
   }
   return count;
 }

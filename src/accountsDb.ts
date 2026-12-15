@@ -18,6 +18,7 @@
 // 网关接线在下一批（见 docs/accounts.md §9）。
 
 import { randomBytes } from "node:crypto";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { getCredential } from "./vault.ts";
 import { loadConfig } from "./config.ts";
 import {
@@ -486,8 +487,9 @@ export async function appendPostgresAccountAudit(
     await client.query("INSERT INTO account_audit (action, provider, account_id) VALUES ($1, $2, $3)",
       [entry.action, entry.provider ?? null, entry.account_id ?? null],
     );
-  } catch {
-    /* 审计写不进去不拦登录本身 */
+  } catch (err) {
+    /* 审计写不进去不拦登录本身，但丢账要可见（第 44 批） */
+    warnAuditWriteFailure("account_audit（Postgres）", err);
   }
 }
 

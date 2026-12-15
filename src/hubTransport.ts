@@ -52,7 +52,10 @@ const HUB_RELAY_CONFIG_FILE = "hub-relay.json";
 export type HubFrame =
   | { type: "hello"; from: string; name: string; kind: string; capabilities: string[] }
   | { type: "hello_ok"; from: "relay"; peers: string[] }
-  | { type: "error"; from: string; message: string }
+  // 第 44 批：error 帧可选带 to（入站落盘失败时回给发送方的 nack）。
+  // 旧对端解析 error 只看 from/message，多出的 to 被忽略；旧中继不
+  // 路由 error 帧（回一句“不处理”），nack 丢失但本地 stderr 已明示。
+  | { type: "error"; from: string; message: string; to?: string }
   | { type: "task"; from: string; to: string; task_id: string; conversation_id: string; turn_id: string; text: string; start_app: string | null; created_at: string }
   | { type: "task_received"; from: string; to: string; task_id: string }
   | { type: "task_result"; from: string; to: string; task_id: string; status: "done" | "failed" | "stopped" | "timeout"; summary: string }
@@ -111,8 +114,8 @@ export function parseHubFrame(raw: string): HubFrame | null {
         ? { type: "hello_ok", from: "relay", peers: obj.peers as string[] }
         : null;
     case "error":
-      return isId(obj.from) && isText(obj.message, 500)
-        ? { type: "error", from: obj.from, message: obj.message }
+      return isId(obj.from) && isText(obj.message, 500) && (obj.to === undefined || isId(obj.to))
+        ? { type: "error", from: obj.from, message: obj.message, ...(isId(obj.to) ? { to: obj.to } : {}) }
         : null;
     case "task":
       return isId(obj.from) && isId(obj.to) && isId(obj.task_id) && isText(obj.conversation_id, 200) &&
@@ -268,8 +271,18 @@ export class HubRelay {
       set.delete(peer);
       if (set.size > 0) return;
       peers.delete(name);
-      markDeviceOffline(homeDir, peer.deviceId);
-      recordStandaloneEvent(homeDir, "hub_peer_disconnected", { device_id: peer.deviceId });
+      // 第 44 批：peers 表已摘除，落盘失败不回滚路由表（对端确实断了），
+      // 但要明示——在线状态可能还显示在线，别静默吞。
+      try {
+        markDeviceOffline(homeDir, peer.deviceId);
+      } catch (err: unknown) {
+        process.stderr.write(`中继：设备 ${name} 下线状态落盘失败（账本可能仍显示在线）：${err instanceof Error ? err.message : String(err)}\n`);
+      }
+      try {
+        recordStandaloneEvent(homeDir, "hub_peer_disconnected", { device_id: peer.deviceId });
+      } catch (err: unknown) {
+        process.stderr.write(`中继：hub_peer_disconnected 事件落盘失败：${err instanceof Error ? err.message : String(err)}\n`);
+      }
     };
     const sweep = (): void => {
       const now = Date.now();
@@ -319,6 +332,16 @@ export class HubRelay {
               try { ws.close(); } catch { /* ignore */ }
               return;
             }
+            // 第 44 批：先落盘（在线状态）成功再登记 peers 并回 hello_ok；
+            // 落盘失败回滚登记、明示并回 error，不让对端以为连上了。
+            try {
+              markDeviceSeen(homeDir, known.id);
+            } catch (err: unknown) {
+              process.stderr.write(`中继：设备 ${frame.name} 在线状态落盘失败，拒绝 hello：${err instanceof Error ? err.message : String(err)}\n`);
+              send({ type: "error", from: "relay", message: "中继账本写失败，稍后重连" });
+              try { ws.close(); } catch { /* ignore */ }
+              return;
+            }
             data.deviceId = known.id;
             data.name = frame.name;
             data.lastPingAt = Date.now();
@@ -333,8 +356,11 @@ export class HubRelay {
               deviceId: known.id,
               lastPingAt: Date.now(),
             });
-            markDeviceSeen(homeDir, known.id);
-            recordStandaloneEvent(homeDir, "hub_peer_connected", { device_id: known.id });
+            try {
+              recordStandaloneEvent(homeDir, "hub_peer_connected", { device_id: known.id });
+            } catch (err: unknown) {
+              process.stderr.write(`中继：hub_peer_connected 事件落盘失败（连接保留）：${err instanceof Error ? err.message : String(err)}\n`);
+            }
             send({ type: "hello_ok", from: "relay", peers: [...peers.keys()].filter((name) => name !== frame.name) });
             return;
           }
@@ -355,10 +381,15 @@ export class HubRelay {
           }
           if (frame.type === "task" || frame.type === "task_received" || frame.type === "task_result" ||
             frame.type === "approval_request" || frame.type === "approval_decision" ||
-            frame.type === "phone_request" || frame.type === "phone_response") {
-            const targets = peers.get(frame.to);
+            frame.type === "phone_request" || frame.type === "phone_response" ||
+            // 第 44 批：带 to 的 error 帧是给发送方的 nack，照样路由；
+            // 不带 to 的 error 仍不处理（见下）。
+            (frame.type === "error" && frame.to !== undefined)) {
+            const to = frame.to!;
+            const targets = peers.get(to);
             if (!targets || targets.size === 0) {
-              send({ type: "error", from: "relay", message: "对方设备不在线" });
+              // nack 本身送不到就不再回 error，免得 error 套 error。
+              if (frame.type !== "error") send({ type: "error", from: "relay", message: "对方设备不在线" });
               return;
             }
             let sent = false;
@@ -367,13 +398,13 @@ export class HubRelay {
                 target.ws.send(raw);
                 sent = true;
               } catch {
-                dropPeer(frame.to, target);
+                dropPeer(to, target);
               }
             }
-            if (!sent) send({ type: "error", from: "relay", message: "发给对方设备失败" });
+            if (!sent && frame.type !== "error") send({ type: "error", from: "relay", message: "发给对方设备失败" });
             return;
           }
-          // hello_ok / pong / error 不由客户端发给中继。
+          // hello_ok / pong / 不带 to 的 error 不由客户端发给中继。
           send({ type: "error", from: "relay", message: `中继不处理 ${frame.type} 帧` });
         },
         close(ws) {
@@ -440,7 +471,11 @@ export class HubClient {
 
   private emit(frame: HubFrame): void {
     for (const h of [...this.handlers]) {
-      try { h(frame); } catch { /* ignore */ }
+      // 第 44 批：入站处理失败不静默吞（HubSession 自己会回 nack，
+      // 这里兜底明示，别让落盘失败无声无息）。
+      try { h(frame); } catch (err: unknown) {
+        process.stderr.write(`Hub 入站帧处理失败（${frame.type}）：${err instanceof Error ? err.message : String(err)}\n`);
+      }
     }
   }
 
@@ -645,7 +680,20 @@ export class HubSession {
   private taskStatus = new Map<string, string>();
   private approvalStatus = new Map<string, string>();
   private approvalRequested = new Set<string>();
-  private pendingSends = new Map<string, { frame: HubFrame; tries: number }>();
+  /**
+   * 第 44 批「标记后推进」：tick 先推进状态标记再排队发送，发送最终
+   * 失败（30 次丢弃 / 中继或对端回 error）时必须回滚标记，下一 tick
+   * 才会重新排队——否则标记已推进、帧没送到，状态变化永久丢失。
+   * pending 带 rollback（丢弃/error 时执行）与 onSent（真发成功后
+   * 执行，如 hub_approval_sent 事件）；已发出的帧留最近 50 条的
+   * rollback 栈，error 帧没有关联 id，按「最近一条发给该对端的帧」
+   * 回滚（误回滚只导致重发一帧，对端按 id 幂等，重复可接受）。
+   */
+  private pendingSends = new Map<string, {
+    frame: HubFrame; tries: number;
+    rollback?: (() => void) | undefined; onSent?: (() => void) | undefined;
+  }>();
+  private sentRollbacks: Array<{ key: string; to: string | null; rollback: () => void }> = [];
   private started = false;
   private closeHandler: ((reason: string) => void) | null = null;
 
@@ -701,9 +749,9 @@ export class HubSession {
     this.client = null;
   }
 
-  private queueSend(key: string, frame: HubFrame): void {
+  private queueSend(key: string, frame: HubFrame, opts?: { rollback?: () => void; onSent?: () => void }): void {
     if (this.pendingSends.has(key)) return;
-    this.pendingSends.set(key, { frame, tries: 0 });
+    this.pendingSends.set(key, { frame, tries: 0, rollback: opts?.rollback, onSent: opts?.onSent });
     this.flushPending();
   }
 
@@ -712,12 +760,36 @@ export class HubSession {
     for (const [key, pending] of [...this.pendingSends.entries()]) {
       if (pending.tries >= 30) {
         this.pendingSends.delete(key);
-        this.opts.onError?.(`发给对方的帧 30 次没发出去，已丢弃（${pending.frame.type}）`);
+        // 丢弃前回滚 tick 推进过的标记，下一 tick 重新排队重试。
+        pending.rollback?.();
+        this.opts.onError?.(`发给对方的帧 30 次没发出去，已丢弃并回滚标记待重试（${pending.frame.type}）`);
         continue;
       }
       pending.tries += 1;
-      if (this.client.send(pending.frame)) this.pendingSends.delete(key);
+      if (this.client.send(pending.frame)) {
+        this.pendingSends.delete(key);
+        if (pending.rollback) {
+          const to = "to" in pending.frame ? pending.frame.to : null;
+          this.sentRollbacks.push({ key, to, rollback: pending.rollback });
+          if (this.sentRollbacks.length > 50) this.sentRollbacks.splice(0, this.sentRollbacks.length - 50);
+        }
+        try { pending.onSent?.(); } catch (err: unknown) {
+          process.stderr.write(`Hub 发送成功回调失败（${pending.frame.type}）：${err instanceof Error ? err.message : String(err)}\n`);
+        }
+      }
     }
+  }
+
+  /** 收到 error 帧：回滚最近一条发给该对端（或任意最近一条）帧的标记。 */
+  private rollbackLastSent(from: string): void {
+    let idx = -1;
+    for (let i = this.sentRollbacks.length - 1; i >= 0; i--) {
+      if (this.sentRollbacks[i]!.to === from) { idx = i; break; }
+    }
+    if (idx < 0 && from === "relay" && this.sentRollbacks.length > 0) idx = this.sentRollbacks.length - 1;
+    if (idx < 0) return;
+    const [entry] = this.sentRollbacks.splice(idx, 1);
+    entry!.rollback();
   }
 
   private tick(): void {
@@ -739,9 +811,16 @@ export class HubSession {
       this.taskStatus.set(t.taskId, t.status);
       if (t.fromDevice &&
         (t.status === "done" || t.status === "failed" || t.status === "stopped" || t.status === "timeout")) {
-        this.queueSend(`result:${t.taskId}`, {
+        const taskId = t.taskId;
+        const advancedTo = t.status;
+        this.queueSend(`result:${taskId}`, {
           type: "task_result", from: this.opts.device.name, to: resolveDeviceName(this.home, t.fromDevice),
-          task_id: t.taskId, status: t.status, summary: t.resultSummary ?? "",
+          task_id: taskId, status: t.status, summary: t.resultSummary ?? "",
+        }, {
+          // 发送最终失败：标记退回推进前，下一 tick 重新排队。
+          rollback: () => {
+            if (this.taskStatus.get(taskId) === advancedTo) this.taskStatus.set(taskId, prev);
+          },
         });
       }
     }
@@ -754,9 +833,15 @@ export class HubSession {
       } else if (prev !== a.status) {
         this.approvalStatus.set(a.approvalId, a.status);
         if (a.status !== "pending" && a.originDevice !== this.opts.device.id) {
-          this.queueSend(`decision:${a.approvalId}`, {
+          const approvalId = a.approvalId;
+          const advancedTo = a.status;
+          this.queueSend(`decision:${approvalId}`, {
             type: "approval_decision", from: this.opts.device.name, to: resolveDeviceName(this.home, a.originDevice),
-            approval_id: a.approvalId, approved: a.status === "approved",
+            approval_id: approvalId, approved: a.status === "approved",
+          }, {
+            rollback: () => {
+              if (this.approvalStatus.get(approvalId) === advancedTo) this.approvalStatus.set(approvalId, prev);
+            },
           });
         }
       }
@@ -764,17 +849,45 @@ export class HubSession {
         a.notifyDevice && a.notifyDevice !== this.opts.device.id &&
         !this.approvalRequested.has(a.approvalId)) {
         this.approvalRequested.add(a.approvalId);
-        this.queueSend(`request:${a.approvalId}`, {
-          type: "approval_request", from: this.opts.device.name, to: resolveDeviceName(this.home, a.notifyDevice),
-          approval_id: a.approvalId, task_id: a.taskId, conversation_id: a.conversationId,
+        const approvalId = a.approvalId;
+        const notifyDevice = a.notifyDevice;
+        this.queueSend(`request:${approvalId}`, {
+          type: "approval_request", from: this.opts.device.name, to: resolveDeviceName(this.home, notifyDevice),
+          approval_id: approvalId, task_id: a.taskId, conversation_id: a.conversationId,
           origin_device: this.opts.device.name, tool: a.tool, summary: a.summary, target: a.target,
+        }, {
+          rollback: () => { this.approvalRequested.delete(approvalId); },
+          // hub_approval_sent 等帧真发出去才记，不在排队时假记。
+          onSent: () => {
+            recordStandaloneEvent(this.home, "hub_approval_sent", { approval_id: approvalId, device_id: notifyDevice });
+          },
         });
-        recordStandaloneEvent(this.home, "hub_approval_sent", { approval_id: a.approvalId, device_id: a.notifyDevice });
       }
     }
   }
 
   private handleFrame(frame: HubFrame): void {
+    // 第 44 批：入站落盘失败不吞——stderr 明示，并回一帧带 to 的
+    // error nack 给发送方（复用现有 error 形状，旧对端忽略多出的
+    // to；旧中继不路由 error，nack 丢失但本地已明示）。发送方收到
+    // error 会回滚对应标记重排，不会以为送达了。
+    try {
+      this.handleFrameInner(frame);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`Hub 入站帧落盘失败（${frame.type}，已回 nack）：${message}\n`);
+      this.opts.onError?.(`入站帧处理失败（${frame.type}）：${message}`);
+      if ((frame.type === "task" || frame.type === "task_result" || frame.type === "approval_request" ||
+        frame.type === "approval_decision" || frame.type === "phone_request") && frame.from !== this.opts.device.name) {
+        this.client?.send({
+          type: "error", from: this.opts.device.name, to: frame.from,
+          message: `对方落盘失败，请重发（${frame.type}）`,
+        });
+      }
+    }
+  }
+
+  private handleFrameInner(frame: HubFrame): void {
     // 路由按名字（见文件头）：me 是本机的设备名字。
     const me = this.opts.device.name;
     switch (frame.type) {
@@ -835,7 +948,10 @@ export class HubSession {
         return;
       }
       case "error": {
-        this.opts.onError?.(`中继：${frame.message}`);
+        // 中继报错（对方不在线等）或对端 nack：回滚最近一条相关帧的
+        // 标记，下一 tick 重新排队，不把没送到的状态变化吞掉。
+        this.rollbackLastSent(frame.from);
+        this.opts.onError?.(`${frame.from === "relay" ? "中继" : frame.from}：${frame.message}`);
         return;
       }
       default:

@@ -47,6 +47,7 @@ import { Provider } from "./providers.ts";
 import { Vault } from "./vault.ts";
 import { detectSensitiveIntent, type VoiceCallTransport } from "./voiceCall.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 import {
   buildVisionUserMessage, loadImageFile, modelSupportsVision,
   resolveVisionConfig, shortImageHash, visionGateMessage,
@@ -1590,7 +1591,7 @@ export function appendVideoCallAudit(home: string, entry: Record<string, unknown
   try {
     const path = join(home, VIDEO_CALL_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return false;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("video-call-audit.jsonl"); return false; }
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
@@ -1599,7 +1600,8 @@ export function appendVideoCallAudit(home: string, entry: Record<string, unknown
     }
     scheduleCoalescedFsync(path);
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("video-call-audit.jsonl", err);
     return false;
   }
 }

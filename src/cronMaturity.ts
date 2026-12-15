@@ -215,14 +215,18 @@ function isIncidentPathSafe(path: string): boolean {
 
 /**
  * 记一笔事故（append-only，0600）。写盘失败不抛错——事故账本身坏了不该
- * 破坏触发流程，调用方也不用管返回值。超过上限时截到最近 MAX 条
- * （重写文件，旧文件先 rename 留底再换新）。
+ * 破坏触发流程。返回是否真落盘（第 44 批：靠事故账推进锚点的调用方
+ * 只在返回 true 时推进，失败下轮重试；不在意的调用方忽略返回值）。
+ * 超过上限时截到最近 MAX 条（重写文件，旧文件先 rename 留底再换新）。
  */
-export function appendCronIncident(home: string, entry: Omit<CronIncident, "at">): void {
+export function appendCronIncident(home: string, entry: Omit<CronIncident, "at">): boolean {
   try {
     const path = cronIncidentsPath(home);
     mkdirSync(dirname(path), { recursive: true });
-    if (!isIncidentPathSafe(path)) return;
+    if (!isIncidentPathSafe(path)) {
+      process.stderr.write("事故账路径不安全（符号链接），未落盘\n");
+      return false;
+    }
     const line = JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n";
     const fd = openSync(path, "a", 0o600);
     try {
@@ -234,7 +238,11 @@ export function appendCronIncident(home: string, entry: Omit<CronIncident, "at">
     // 窗口的尾行，读时跳坏行、不破坏整本账。截断重写仍逐次 fsync。
     scheduleCoalescedFsync(path);
     pruneCronIncidents(home);
-  } catch { /* 事故账落盘失败不破坏触发 */ }
+    return true;
+  } catch (err: unknown) {
+    process.stderr.write(`事故账落盘失败（${entry.kind}）：${err instanceof Error ? err.message : String(err)}\n`);
+    return false;
+  }
 }
 
 function pruneCronIncidents(home: string, maxEntries = MAX_CRON_INCIDENTS): void {

@@ -768,9 +768,11 @@ export class Gateway {
         const rec = new UsageLedger(this.home).recordDelta(
           snap, run.lastLedgerSnapshot ?? null, spent, run.lastLedgerSpent ?? null, agent.provider.model,
         );
-        run.lastLedgerSnapshot = snap;
-        run.lastLedgerSpent = spent;
-        void rec;
+        // 第 44 批：写失败（undefined）不推进水位，下次 flush 补记。
+        if (rec !== undefined) {
+          run.lastLedgerSnapshot = snap;
+          run.lastLedgerSpent = spent;
+        }
       }
     } catch { /* 账本写失败绝不破坏运行 */ }
   }

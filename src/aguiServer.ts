@@ -540,12 +540,23 @@ export async function serveAguiServerRun(
   const runner = deps?.agentRunner ?? runAguiServerAgent;
   // G-P2-1：对端发来的消息是总线上的 send 消息，先过拦截器再跑 agent。
   // 丢弃与注入扫描同款处理（RUN_ERROR + status blocked）；改写用改写后的任务继续。
-  const intercepted = await applyInterventions(home, {
-    id: newBusMessageId(), bus: "agui", room: threadId,
-    sender: `agui:${token.name}`, senderKind: "peer", kind: "send", text: task,
-  }, {
-    emit: (type, fields) => { recordServerEvent(home, type, fields); },
-  });
+  let intercepted: Awaited<ReturnType<typeof applyInterventions>>;
+  try {
+    intercepted = await applyInterventions(home, {
+      id: newBusMessageId(), bus: "agui", room: threadId,
+      sender: `agui:${token.name}`, senderKind: "peer", kind: "send", text: task,
+    }, {
+      emit: (type, fields) => { recordServerEvent(home, type, fields); },
+    });
+  } catch (err: unknown) {
+    // 第 44 批：拦截配置损坏等拦截器抛错按丢弃处理（fail-closed），与
+    // drop 同款 blocked；细节（含本机路径）只进本机日志，不透给对端。
+    console.error(`总线拦截器出错，消息已按丢弃处理（fail-closed）：${err instanceof Error ? err.message : String(err)}`);
+    const error = "对方发来的消息被拦截器拦下（拦截配置损坏或拦截器出错），本轮已停下";
+    recordServerEvent(home, "agui_server_blocked", { thread: threadId, run: runId, labels: "拦截器出错" });
+    sink({ type: "RUN_ERROR", message: error });
+    return { threadId, runId, status: "blocked", text: "", textChars: 0, toolCalls: [], proposals: [], spentUsd: null, error };
+  }
   if (intercepted.verdict === "drop") {
     const error = `对方发来的消息被拦截器丢弃（规则 ${intercepted.matched.join("、")}），本轮已停下`;
     recordServerEvent(home, "agui_server_blocked", { thread: threadId, run: runId, labels: `拦截器丢弃：${intercepted.matched.join("、")}` });

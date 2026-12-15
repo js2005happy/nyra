@@ -12,6 +12,7 @@ import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync,
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class ComponentError extends Error {
   constructor(message: string) {
@@ -335,8 +336,13 @@ default: throw new ComponentError(`没有这个组件：${name}`);
 
 /** 审计行：只记组件名与 Bot id，不记 props 内容（props 可能含用户数据）。 */
 export function appendComponentAudit(home: string, entry: Record<string, unknown>): void {
-const dir = resolveNyraHome(home);
-mkdirSync(dir, { recursive: true, mode: 0o700});
-appendFileSync(join(dir, "components-audit.jsonl"), JSON.stringify({ at: new Date().toISOString(),...entry}) + "\n", "utf-8");
-scheduleCoalescedFsync(join(dir, "components-audit.jsonl"));
+  // 第 44 批：审计写失败 stderr 警告、不抛错（与 appendPeerAudit 同款）。
+  try {
+    const dir = resolveNyraHome(home);
+    mkdirSync(dir, { recursive: true, mode: 0o700});
+    appendFileSync(join(dir, "components-audit.jsonl"), JSON.stringify({ at: new Date().toISOString(),...entry}) + "\n", "utf-8");
+    scheduleCoalescedFsync(join(dir, "components-audit.jsonl"));
+  } catch (err) {
+    warnAuditWriteFailure("components-audit.jsonl", err);
+  }
 }

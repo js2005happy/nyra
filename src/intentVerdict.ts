@@ -219,6 +219,7 @@ import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readF
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 function verdictsPath(home: string): string {
   return join(resolveNyraHome(home), INTENT_VERDICTS_FILE);
@@ -238,7 +239,7 @@ export function appendIntentVerdict(home: string, entry: Omit<IntentVerdictEntry
   try {
     const path = verdictsPath(home);
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return false;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("intent-verdicts.jsonl"); return false; }
     const line = JSON.stringify({ at: nowIso(), ...entry }) + "\n";
     const fd = openSync(path, "a", 0o600);
     try {
@@ -248,7 +249,8 @@ export function appendIntentVerdict(home: string, entry: Omit<IntentVerdictEntry
     }
     scheduleCoalescedFsync(path);
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("intent-verdicts.jsonl", err);
     return false;
   }
 }

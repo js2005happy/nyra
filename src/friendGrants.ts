@@ -11,6 +11,7 @@
 // - 默认 30 天过期（可配 1–90 天），过期失效；吊销立即失效。
 // 好友码本身不动：新好友仍先走好友码握手，握手通过后再签发 grant。
 import { createHash, randomBytes } from "node:crypto";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -106,7 +107,7 @@ function recordGrantEvent(home: string, type: string, fields: Record<string, unk
     const state = store.create(`好友授权：${type}`, "friend-grant", process.cwd(), "readonly", 1, "running");
     store.appendEvent(state.run_id, type, fields);
     store.setStatus(state.run_id, "completed_unverified");
-  } catch { /* 证据写失败不破坏授权本身 */ }
+  } catch (err) { /* 证据写失败不破坏授权本身，但丢账要可见（第 44 批） */ warnAuditWriteFailure("好友授权证据（runs/events.jsonl）", err); }
 }
 
 function parseScopes(raw: unknown): GrantScope[] {

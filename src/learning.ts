@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 import {
   approveMemoryProposal,
   readMemoryProposals,
@@ -168,10 +169,15 @@ export function getLearning(home: string, owner: string, id: string): LearningPr
 // ---- 审计与运行事件（只记 id 与种类，不记标题/正文）-----------------------
 
 export function appendLearningAudit(home: string, entry: Record<string, unknown>): void {
-  const dir = resolveNyraHome(home);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  appendFileSync(join(dir, LEARNING_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
-  scheduleCoalescedFsync(join(dir, LEARNING_AUDIT_FILE));
+  // 第 44 批：审计写失败 stderr 警告、不抛错（与 appendPeerAudit 同款）。
+  try {
+    const dir = resolveNyraHome(home);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    appendFileSync(join(dir, LEARNING_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    scheduleCoalescedFsync(join(dir, LEARNING_AUDIT_FILE));
+  } catch (err) {
+    warnAuditWriteFailure(LEARNING_AUDIT_FILE, err);
+  }
 }
 
 /** 学习变更单独建一条只记 learning_* 事件的运行（与组织同款做法）。 */

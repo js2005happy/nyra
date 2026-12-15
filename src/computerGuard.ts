@@ -23,6 +23,7 @@ import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export const GUARD_CONFIG_NAME = "computer-guard.json";
 export const GRANTS_NAME = "computer-grants.json";
@@ -373,8 +374,9 @@ export function recordComputerActivity(home: string | null, entry: ComputerActiv
     const path = join(home, ACTIVITY_NAME);
     appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
     scheduleCoalescedFsync(path);
-  } catch {
-    // 账本写失败不破坏本次操作。
+  } catch (err) {
+    // 账本写失败不破坏本次操作，但丢账要可见（第 44 批）。
+    warnAuditWriteFailure(ACTIVITY_NAME, err);
   }
 }
 
@@ -399,7 +401,12 @@ export function listComputerActivity(home: string, limit = 20): ComputerActivity
   return out.slice(-Math.max(1, limit)).reverse();
 }
 
-/** 最近 windowMs 毫秒内的动作条数（限流用，含被拒的尝试）。 */
+/**
+ * 最近 windowMs 毫秒内的动作条数（限流用，含被拒的尝试）。
+ * 第 44 批 fail-closed：坏行（解析失败 / 无有效 time）计入计数——
+ * 证明不了它在窗口外，就按窗口内算，不让损坏账本把限流清零；
+ * 账本存在但读不出来时回一个远超上限的数，判定处直接拦下。
+ */
 export function countRecentActivity(home: string, windowMs = 60_000, now = Date.now()): number {
   const path = join(home, ACTIVITY_NAME);
   if (!existsSync(path)) return 0;
@@ -409,13 +416,14 @@ export function countRecentActivity(home: string, windowMs = 60_000, now = Date.
     for (const line of lines) {
       try {
         const parsed = JSON.parse(line) as { time?: string };
-        if (parsed.time && now - new Date(parsed.time).getTime() <= windowMs) count += 1;
+        const at = typeof parsed.time === "string" ? new Date(parsed.time).getTime() : NaN;
+        if (!Number.isFinite(at) || now - at <= windowMs) count += 1;
       } catch {
-        // 坏行跳过。
+        count += 1;
       }
     }
   } catch {
-    return 0;
+    return Number.MAX_SAFE_INTEGER;
   }
   return count;
 }

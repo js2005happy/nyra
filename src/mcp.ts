@@ -22,6 +22,7 @@ import { buildChildEnv } from "./childEnv.ts";
 import { buildSeatbeltProfile } from "./seatbelt.ts";
 import { addTask, buildProvider, runOne } from "./tasks.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export const LATEST_PROTOCOL_VERSION = "2026-07-28";
 export const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"];
@@ -1252,10 +1253,15 @@ export async function reviewMcpServerAction(opts: {
 
 /** 对外 MCP 服务审计行：每次调用（包括鉴权失败）都写一行（时间戳自动加）。 */
 export function appendMcpServerAudit(home: string, entry: Record<string, unknown>): void {
-  const dir = resolveNyraHome(home);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  appendFileSync(join(dir, MCP_SERVER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
-  scheduleCoalescedFsync(join(dir, MCP_SERVER_AUDIT_FILE));
+  // 第 44 批：审计写失败 stderr 警告、不抛错（与 appendPeerAudit 同款）。
+  try {
+    const dir = resolveNyraHome(home);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    appendFileSync(join(dir, MCP_SERVER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    scheduleCoalescedFsync(join(dir, MCP_SERVER_AUDIT_FILE));
+  } catch (err) {
+    warnAuditWriteFailure(MCP_SERVER_AUDIT_FILE, err);
+  }
 }
 
 /** 参数指纹：键排序后 JSON 的 SHA-256（单向，不可还原原文；事件里记它）。 */

@@ -24,6 +24,7 @@ import {
   type ScriptLanguage,
 } from "./scriptPurity.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class ScriptPreauthError extends Error {
   constructor(message: string) {
@@ -189,7 +190,7 @@ export function appendScriptPreauthAudit(
   try {
     const path = preauthAuditPath(home);
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return null;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("script-preauth-audit.jsonl"); return null; }
     const full: ScriptPreauthAuditEntry = {
       at: new Date().toISOString(),
       kind: entry.kind,
@@ -207,7 +208,8 @@ export function appendScriptPreauthAudit(
     }
     scheduleCoalescedFsync(path);
     return full;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("script-preauth-audit.jsonl", err);
     return null;
   }
 }

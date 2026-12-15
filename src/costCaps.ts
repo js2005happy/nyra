@@ -47,6 +47,7 @@ import { resolveStrictUnknownAmount } from "./budget.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { pauseKanbanTask, resumeKanbanTask, getKanbanTask } from "./kanban.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class CostCapsError extends Error {}
 
@@ -291,7 +292,7 @@ export function appendCostCapsAudit(home: string, entry: Record<string, unknown>
   try {
     const path = join(resolveHome(home), "governance-audit.jsonl");
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return false;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("governance-audit.jsonl"); return false; }
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
@@ -300,7 +301,8 @@ export function appendCostCapsAudit(home: string, entry: Record<string, unknown>
     }
     scheduleCoalescedFsync(path);
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("governance-audit.jsonl", err);
     return false;
   }
 }
@@ -1063,9 +1065,15 @@ export function verifyAuditFile(home: string, path: string): VerifyAuditResult {
     prevHash = hash as string;
   }
   // 来源漂移只警告：导出后审计又追加是正常的；行数少了才是问题。
-  const sources = Array.isArray(header.sources) ? header.sources as { file: string; lines: number }[] : [];
+  const sources = Array.isArray(header.sources) ? header.sources as { file: string; lines: number; skippedBad?: number }[] : [];
   for (const s of sources) {
     if (!s || typeof s.file !== "string") continue;
+    // 第 44 批：导出时跳过的坏行要显式警告——链本身完整不等于账本
+    // 完整，坏行没进导出，不能无条件宣称完整。与来源漂移同口径
+    // （warning，不判 ok=false：哈希链没断）。
+    if (typeof s.skippedBad === "number" && s.skippedBad > 0) {
+      warnings.push(`${s.file} 导出时有 ${s.skippedBad} 行损坏被跳过，导出不完整（坏行未进链）`);
+    }
     const p = join(resolveHome(home), s.file);
     if (!existsSync(p)) { warnings.push(`${s.file} 现在找不到了（导出后被删？）`); continue; }
     const now = readFileSync(p, "utf-8").split("\n").filter((l) => l.trim()).length;
@@ -1296,7 +1304,9 @@ export function handleAudit(args: string[], home: string): number {
     if (json) {
       printJson(result);
     } else if (result.ok) {
-      console.log(`验链通过：${result.lines} 条记录，哈希链完整。`);
+      console.log(result.sourceWarnings.length
+        ? `验链通过：${result.lines} 条记录，哈希链完整，但有完整性警告：`
+        : `验链通过：${result.lines} 条记录，哈希链完整。`);
       for (const w of result.sourceWarnings) console.log(`  警告：${w}`);
     } else {
       console.log(`验链失败：${result.firstError}`);

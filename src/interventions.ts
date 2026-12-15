@@ -41,6 +41,7 @@ import {
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class InterventionError extends Error {
   constructor(message: string) {
@@ -152,45 +153,102 @@ export function newBusMessageId(): string {
   return `bus-${randomBytes(6).toString("hex")}`;
 }
 
-function backupCorrupt(path: string): void {
+/**
+ * 第 44 批 fail-closed：配置损坏不再回默认（此前回默认 = 总开关开、零规则，
+ * 机主亲手开的 drop/rewrite 规则被静默抹掉，本该拦的消息全部放行）。
+ * 损坏时复制一份固定名备份（interventions.json.corrupt，覆盖复制——总线
+ * 每条消息都读配置，带时间戳会刷出一堆备份）、原文件保留不动、抛错带
+ * 路径与恢复办法。备份复制失败不掩盖主错，消息里如实写明。
+ */
+function corruptInterventionsError(path: string, detail: string): InterventionError {
+  const backup = `${path}.corrupt`;
+  let backedUp = true;
   try {
-    const d = new Date();
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}`);
-  } catch { /* ignore */ }
+    copyFileSync(path, backup);
+  } catch {
+    backedUp = false;
+  }
+  return new InterventionError(
+    `拦截配置已损坏（${path}：${detail}；${backedUp ? `已复制备份到 ${backup}` : `备份复制也失败（目标 ${backup}）`}，原文件保留未动）。` +
+    "请修好该文件，或删掉它重建（删掉后回默认：总开关开、零规则）",
+  );
 }
 
-/** 读拦截配置：不存在回默认；损坏先备份再回默认（不抛错、不挡总线）。 */
-export function loadInterventions(home: string): InterventionConfig {
-  const path = interventionsPath(home);
-  if (!existsSync(path)) return { ...DEFAULT_INTERVENTION_CONFIG, rules: [] };
+/**
+ * 严格解析一份拦截配置文本：顶层须是普通对象（数组不算）、enabled 存在
+ * 须是 boolean、rules 存在须是数组、每条规则都须校验通过——任一不合
+ * 按损坏抛错（不跳过坏规则：跳过一条 drop 规则就是静默放行）。
+ * 字段缺失维持默认（enabled 缺失 = 开，rules 缺失 = 零规则）。
+ */
+function parseInterventions(path: string, rawText: string): InterventionConfig {
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, "utf-8"));
+    raw = JSON.parse(rawText);
   } catch {
-    backupCorrupt(path);
-    return { ...DEFAULT_INTERVENTION_CONFIG, rules: [] };
+    throw corruptInterventionsError(path, "不是合法 JSON");
   }
-  if (!raw || typeof raw !== "object") return { ...DEFAULT_INTERVENTION_CONFIG, rules: [] };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw corruptInterventionsError(path, "顶层须是对象");
+  }
   const o = raw as Record<string, unknown>;
+  if (o.enabled !== undefined && typeof o.enabled !== "boolean") {
+    throw corruptInterventionsError(path, "enabled 须是 true 或 false");
+  }
+  if (o.rules !== undefined && !Array.isArray(o.rules)) {
+    throw corruptInterventionsError(path, "rules 须是数组");
+  }
   const rules: InterventionRule[] = [];
-  if (Array.isArray(o.rules)) {
-    for (const r of o.rules as unknown[]) {
-      try {
-        rules.push(validateInterventionRule(r));
-      } catch { /* 坏规则跳过，不挡整份配置 */ }
+  for (const r of (o.rules as unknown[] | undefined) ?? []) {
+    try {
+      rules.push(validateInterventionRule(r));
+    } catch (err: unknown) {
+      throw corruptInterventionsError(path, `有规则校验不通过：${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  return { version: 1, enabled: o.enabled === false ? false : true, rules };
+  return { version: 1, enabled: o.enabled === undefined ? true : (o.enabled as boolean), rules };
 }
 
-/** 写拦截配置：0600 原子写（先写临时文件再改名），符号链接拒绝。 */
+/**
+ * 读拦截配置：只有文件不存在（ENOENT）才回默认；读失败 / JSON 损坏 /
+ * 形状不对 / 任一规则校验失败都备份后抛错（fail-closed，调用方按丢弃
+ * 或报错处理，不静默放行）。
+ */
+export function loadInterventions(home: string): InterventionConfig {
+  const path = interventionsPath(home);
+  let rawText: string;
+  try {
+    rawText = readFileSync(path, "utf-8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { ...DEFAULT_INTERVENTION_CONFIG, rules: [] };
+    }
+    throw corruptInterventionsError(path, `读不出来：${err instanceof Error ? err.message : String(err)}`);
+  }
+  return parseInterventions(path, rawText);
+}
+
+/**
+ * 写拦截配置：0600 原子写（先写临时文件再改名），符号链接拒绝。
+ * 第 44 批：原文件存在且损坏时拒绝覆盖（与第 43 批直写入口同口径——
+ * 全量写新内容会把损坏文件里机主的规则整段抹掉且无从恢复；先按报错
+ * 里的办法修好或删掉重建，再写）。
+ */
 export function saveInterventions(home: string, config: InterventionConfig): void {
   const path = interventionsPath(home);
   mkdirSync(dirname(path), { recursive: true });
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
     throw new InterventionError("拦截配置不能是符号链接");
+  }
+  if (existsSync(path)) {
+    let rawText: string | null = null;
+    try {
+      rawText = readFileSync(path, "utf-8");
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw corruptInterventionsError(path, `读不出来：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (rawText !== null) parseInterventions(path, rawText);
   }
   const tmp = join(dirname(path), `.interventions-${process.pid}-${randomBytes(4).toString("hex")}`);
   const fd = openSync(tmp, "w", 0o600);
@@ -389,7 +447,7 @@ export function appendInterventionAudit(home: string, entry: InterventionAuditEn
   try {
     const path = interventionAuditPath(home);
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("intervention-audit.jsonl"); return; }
     const line = JSON.stringify(entry) + "\n";
     const fd = openSync(path, "a", 0o600);
     try {
@@ -411,7 +469,7 @@ export function appendInterventionAudit(home: string, entry: InterventionAuditEn
         renameSync(tmp, path);
       }
     } catch { /* 截断失败不破坏本次审计 */ }
-  } catch { /* 审计写失败不破坏总线本身 */ }
+  } catch (err) { /* 审计写失败不破坏总线本身，但丢账要可见（第 44 批） */ warnAuditWriteFailure("intervention-audit.jsonl", err); }
 }
 
 /** 读审计（新的在前，坏行跳过）。 */

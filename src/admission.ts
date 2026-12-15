@@ -27,6 +27,7 @@
 // 事件（circle_invited / friend_accepted / friend_grant_issued /
 // peer_token_set / policy_changed）已经进了运行事件链，本账本是
 // 跨模块的统一审计视图，不再另发一套运行事件。
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 import {
   closeSync,
   existsSync,
@@ -188,7 +189,8 @@ export function appendAdmission(home: string, input: AdmissionInput): AdmissionE
 export function recordAdmission(home: string, input: AdmissionInput): AdmissionEntry | null {
   try {
     return appendAdmission(home, input);
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("admission-ledger.jsonl", err);
     return null;
   }
 }

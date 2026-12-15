@@ -35,6 +35,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class PolicyError extends Error {
   constructor(message: string) {
@@ -577,7 +578,8 @@ export function appendPolicyAudit(home: string, entry: Record<string, unknown>):
     scheduleCoalescedFsync(path);
     try { chmodSync(path, 0o600); } catch { /* ignore */ }
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("policy-audit.jsonl", err);
     return false;
   }
 }

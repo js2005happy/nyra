@@ -51,6 +51,7 @@ import { loadConfig, resolveHome, saveConfig } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { addTask, appendInbox } from "./tasks.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class WatchError extends Error {
   constructor(message: string) {
@@ -207,7 +208,7 @@ export function appendWatchAudit(home: string, event: string, fields: Record<str
       writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
     } finally { closeSync(fd); }
     scheduleCoalescedFsync(path);
-  } catch { /* 审计写不上不破坏监测 */ }
+  } catch (err) { /* 审计写不上不破坏监测，但丢账要可见（第 44 批） */ warnAuditWriteFailure("watch-audit.jsonl", err); }
 }
 
 /**

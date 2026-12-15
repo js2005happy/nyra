@@ -34,6 +34,7 @@ import { evaluateTieredCaps, handleCaps, handleAudit } from "./costCaps.ts";
 // G-P2-2：准入账本（admission.ts 是叶模块，只引 node 内置，无循环）。
 import { recordAdmission } from "./admission.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class GovernanceError extends Error {}
 
@@ -219,7 +220,7 @@ export function appendGovernanceAudit(home: string, entry: Record<string, unknow
   try {
     const path = join(resolveHome(home), AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return false;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("governance-audit.jsonl"); return false; }
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
@@ -228,7 +229,8 @@ export function appendGovernanceAudit(home: string, entry: Record<string, unknow
     }
     scheduleCoalescedFsync(path);
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("governance-audit.jsonl", err);
     return false;
   }
 }
@@ -709,10 +711,28 @@ export function decideDryRun(home: string, id: string, decision: "promoted" | "d
   row.status = decision === "promoted" ? "promoted" : "discarded";
   row.decidedBy = (by ?? "cli").trim() || "cli";
   row.decidedAt = nowIso();
+  // 第 44 批：重写只替换目标行，其余行（含坏行、无 id 行）原样保留、
+  // 顺序不变（仿 memoryTidy rewriteLedger）——旧口径拿 listDryRuns 的
+  // 子集整本重写，坏行会被静默抹掉。
+  const raw = readFileSync(path, "utf-8");
+  let replaced = false;
+  const lines = raw.split("\n").map((line) => {
+    const t = line.trim();
+    if (!t || replaced) return line;
+    try {
+      const parsed = JSON.parse(t) as DryRun;
+      if (parsed && typeof parsed === "object" && parsed.id === id) {
+        replaced = true;
+        return JSON.stringify(row);
+      }
+    } catch { /* 坏行原样保留 */ }
+    return line;
+  });
+  if (!replaced) lines.push(JSON.stringify(row));
   const tmp = join(dirname(path), `.dry-runs-${process.pid}-${randomBytes(4).toString("hex")}`);
   const fd = openSync(tmp, "w", 0o600);
   try {
-    for (const r of rows) writeSync(fd, JSON.stringify(r) + "\n", null, "utf-8");
+    writeSync(fd, lines.join("\n").replace(/\n*$/, "\n"), null, "utf-8");
     fsyncSync(fd);
   } finally {
     closeSync(fd);

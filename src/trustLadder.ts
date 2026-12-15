@@ -42,6 +42,7 @@ import { RunStore } from "./runs.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { businessActionForTool, type BusinessAction } from "./businessRedlines.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class TrustLadderError extends Error {}
 
@@ -201,7 +202,7 @@ export function appendTrustLadderAudit(home: string, entry: Record<string, unkno
   try {
     const path = join(resolveHome(home), TRUST_LADDER_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return false;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("trust-ladder-audit.jsonl"); return false; }
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
@@ -210,7 +211,8 @@ export function appendTrustLadderAudit(home: string, entry: Record<string, unkno
     }
     scheduleCoalescedFsync(path);
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("trust-ladder-audit.jsonl", err);
     return false;
   }
 }

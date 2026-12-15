@@ -18,7 +18,7 @@
 // abort 信号传到 Agent（模型请求断开、子进程 kill），等宽限期确认停下，
 // 迟到结果丢弃不进群记录（以前只 reject 上层，底层继续跑完）。
 // 只用 Node 标准库，不加依赖。
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -539,8 +539,9 @@ export class GroupStore {
    * 下一次调用重解锁，不拿旧钥写新箱；负结果也只在签名不变时复用。 */
   private vaultCache: Vault | null | undefined = undefined;
   private vaultCacheSignature: string | null | undefined = undefined;
-  /** 本机密钥（groups.key 派生的加解密密钥）缓存，同样按文件签名失效：
-   * groups.key 被外部轮换/重建后，下一次调用用新钥。 */
+  /** 本机密钥（groups.key 派生的加解密密钥）缓存，按文件内容哈希失效：
+   * groups.key 恒 32 字节，外部原地轮换同大小同 ino，Windows mtime 粒度
+   * 粗时 mtime+size+ino 签名不变（第 40 批 CI 实证），必须看内容。 */
   private localKeyCache: { encKey: Buffer; macKey: Buffer } | null = null;
   private localKeyCacheSignature: string | null = null;
 
@@ -589,9 +590,6 @@ export class GroupStore {
   /** 本机密钥：<home>/groups.key（32 随机字节，首次自动生成、0600），HMAC 派生加解密两把钥。 */
   private localKeys(): { encKey: Buffer; macKey: Buffer } {
     const keyPath = join(this.home, "groups.key");
-    if (this.localKeyCache && this.localKeyCacheSignature === fileSignature(keyPath)) {
-      return this.localKeyCache;
-    }
     let raw: Buffer;
     if (existsSync(keyPath)) {
       raw = readFileSync(keyPath);
@@ -602,10 +600,15 @@ export class GroupStore {
       writeFileSync(keyPath, raw);
       try { chmodSync(keyPath, 0o600); } catch { /* ignore */ }
     }
+    // 内容哈希作缓存签名（32 字节读+哈希可忽略）：原地同大小轮换也失效。
+    const signature = createHash("sha256").update(raw).digest("hex");
+    if (this.localKeyCache && this.localKeyCacheSignature === signature) {
+      return this.localKeyCache;
+    }
     const encKey = createHmac("sha256", raw).update("nyra-groups-enc-v1").digest();
     const macKey = createHmac("sha256", raw).update("nyra-groups-mac-v1").digest();
     this.localKeyCache = { encKey, macKey };
-    this.localKeyCacheSignature = fileSignature(keyPath);
+    this.localKeyCacheSignature = signature;
     return this.localKeyCache;
   }
 

@@ -23,6 +23,7 @@ import { switchTriggerFor, type SwitchRecord, type SwitchTrigger } from "./provi
 import { recordQuotaHandoff } from "./quotaHandoff.ts";
 import { monthKeyString } from "./usageLedger.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 /** 模型切换审计文件（SIEM 导出第 7 个来源，见 costCaps.ts 的 AUDIT_SOURCES）。 */
 export const MODEL_SWITCH_AUDIT_FILE = "model-switch-audit.jsonl";
@@ -98,8 +99,9 @@ export function recordModelSwitch(
       handoffId = record.handoff.id;
       try {
         recordQuotaHandoff(home, record.handoff);
-      } catch {
-        // 落盘失败不抛错，审计继续记。
+      } catch (err) {
+        // 落盘失败不抛错，审计继续记；但丢账要可见（第 44 批）。
+        warnAuditWriteFailure("quota-handoffs.jsonl", err);
       }
     }
     const entry: ModelSwitchAuditEntry = {
@@ -117,7 +119,7 @@ export function recordModelSwitch(
     };
     const path = join(resolved, MODEL_SWITCH_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return null;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("model-switch-audit.jsonl"); return null; }
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
@@ -126,7 +128,8 @@ export function recordModelSwitch(
     }
     scheduleCoalescedFsync(path);
     return entry;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("model-switch-audit.jsonl", err);
     return null;
   }
 }

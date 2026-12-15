@@ -21,6 +21,7 @@ import { dirname, join } from "node:path";
 import { getTeam } from "./team.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export class WriteGateError extends Error {}
 
@@ -108,7 +109,7 @@ export function appendWriteGateAudit(home: string, entry: Record<string, unknown
   try {
     const path = join(resolveNyraHome(home), WRITE_GATE_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return false;
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("write-gate-audit.jsonl"); return false; }
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
@@ -117,7 +118,8 @@ export function appendWriteGateAudit(home: string, entry: Record<string, unknown
     }
     scheduleCoalescedFsync(path);
     return true;
-  } catch {
+  } catch (err) {
+    warnAuditWriteFailure("write-gate-audit.jsonl", err);
     return false;
   }
 }

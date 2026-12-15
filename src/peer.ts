@@ -35,6 +35,7 @@ import { redact, RunStore} from "./runs.ts";
 import { wrapUntrusted} from "./untrusted.ts";
 import { getCredential, Vault, vaultPath} from "./vault.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export const PEER_AUDIT_FILE = "peer-audit.jsonl";
 export const PEER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
@@ -160,10 +161,17 @@ export async function reviewPeerAction(opts: {
 
 /** 对端审计行：每次互问 / 交接写一行（时间戳自动加；只记结论与指纹）。 */
 export function appendPeerAudit(home: string, entry: Record<string, unknown>): void {
-  const dir = resolveNyraHome(home);
-  mkdirSync(dir, { recursive: true, mode: 0o700});
-  appendFileSync(join(dir, PEER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(),...entry}) + "\n", "utf-8");
-  scheduleCoalescedFsync(join(dir, PEER_AUDIT_FILE));
+  // 第 44 批：审计写失败不再抛错——调用方（friendGrants 签发/吊销、
+  // circles、peerCard）的主账此时已落盘，抛错会让调用方以为操作失败、
+  // 拿不到已签发的 token。改 stderr 警告，操作结果照常返回。
+  try {
+    const dir = resolveNyraHome(home);
+    mkdirSync(dir, { recursive: true, mode: 0o700});
+    appendFileSync(join(dir, PEER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(),...entry}) + "\n", "utf-8");
+    scheduleCoalescedFsync(join(dir, PEER_AUDIT_FILE));
+  } catch (err) {
+    warnAuditWriteFailure(PEER_AUDIT_FILE, err);
+  }
 }
 
 // ---------------------------------------------------------------------------

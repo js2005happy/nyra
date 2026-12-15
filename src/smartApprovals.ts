@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { checkShellDenied, MUTATING_TOOLS } from "./tools.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 export type SmartVerdict = "APPROVE" | "DENY" | "ESCALATE";
 
@@ -96,7 +97,7 @@ export function logAudit(record: AuditRecord, home?: string): void {
     mkdirSync(h, { recursive: true, mode: 0o700 });
     appendFileSync(auditPath(home), JSON.stringify(record) + "\n", "utf-8");
     scheduleCoalescedFsync(auditPath(home));
-  } catch { /* 审计写失败不阻塞审批本身 */ }
+  } catch (err) { /* 审计写失败不阻塞审批本身，但丢账要可见（第 44 批） */ warnAuditWriteFailure("approvals_audit.jsonl", err); }
 }
 
 export function readAudit(home?: string): AuditRecord[] {
