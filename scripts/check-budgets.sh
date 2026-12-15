@@ -24,7 +24,7 @@ GW_PID=""
 trap 'rm -rf "$WORK"; kill "$GW_PID" 2>/dev/null || true' EXIT
 
 echo "== 编译 =="
-bun build --compile --target=bun-linux-x64 --outfile "$BIN" src/cli.ts >/dev/null
+bun build --compile --target=bun-linux-x64 --outfile "$BIN" src/entry.ts >/dev/null
 BIN_BYTES="$(stat -c%s "$BIN")"
 echo "二进制体积：$BIN_BYTES 字节（上限 $MAX_BIN_BYTES）"
 if [ "$BIN_BYTES" -gt "$MAX_BIN_BYTES" ]; then
