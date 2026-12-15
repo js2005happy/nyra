@@ -17,6 +17,7 @@ import { networkInterfaces } from "node:os";
 import { Agent } from "./agent.ts";
 import { trimMapFifo } from "./bounded.ts";
 import { KeyedFixedWindowLimiter, limitFromEnv, pruneCorruptBackups } from "./resourceLimits.ts";
+import { retentionStartupSweep } from "./retention.ts";
 import type { GateClass } from "./agentGate.ts";
 import {
   loadConfig, resolveProfile, resolveProvider, validateMode,
@@ -1725,6 +1726,7 @@ export class Gateway {
     // 界面保存在 keys.json 里的 Key：密码箱此刻已解锁就搬进密码箱（只搬一次，失败不拦启动）。
     try { migrateKeysToVault(this.home); } catch { /* ignore */ }
     pruneCorruptBackups(this.home); // 第 54 批：corrupt 备份每源只留最新几份
+    retentionStartupSweep(this.home, this.runs.keys()); // 第 57 批：水位警告/sessions/记忆/video 保留
     // 第 54 批：conversations.db 保留期机主 opt-in——设了
     // NYRA_LIMIT_CONVERSATION_DAYS 才在启动时 prune（删历史是机主
     // 决策，默认不删；prune 此前已实现但全仓无调用方）。

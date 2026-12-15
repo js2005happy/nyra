@@ -1391,8 +1391,15 @@ export async function checkApproval(
   // 常问集工具的 allow 命中同理（至少要求本轮无腿 2，这里一并覆盖）。
   // 降级只影响快路：人工当场批了照常执行，但这次的“始终允许”不记账
   // （见下面各记录点），免得污染下一轮的干净上下文。
+  // 第 57 批审批语义 B：窄前缀/编辑规则（prefix/edits ruleHit，用户
+  // 当场批下并记账的“这类命令不再问”）豁免腿 2 降级——shell 输出
+  // 本身就记腿 2，批完第一条第二条就被降级逼问，规则形同虚设；
+  // 且窄规则匹配时重做简单命令检查，复合/注入命令匹配不上。
+  // 豁免只到腿 2：对端来源仍降级，三腿齐全（trifectaForceAsk）
+  // 仍强制人工，其它快路（allow 规则/分类器/grant/缓存）照旧被挡。
   const untrustedThisTurn = ctx.trifectaTracker?.hasLeg("untrusted_content") ?? false;
   const fastPathBlocked = ctx.origin === "peer" || untrustedThisTurn;
+  const narrowRuleExempt = untrustedThisTurn && ctx.origin !== "peer";
   // 持久化指令类：写入长期记忆/技能的工具，任何模式、任何快路都不
   // 自动放行（full 模式下也问人，见函数尾部）；一次误批长期污染。
   const persistentInstructionTool = toolName === "memory_append" || toolName === "save_skill";
@@ -1744,8 +1751,11 @@ export async function checkApproval(
     if (await runPermissionRequestHook(ctx, toolName, summary, opts, !fastPathBlocked && !persistentInstructionTool)) return;
     // 已记下的“允许并不再询问”规则：匹配时会重新做简单命令检查，
     // `; && | $() 反引号 换行` 一律匹配不上（见 approvalRules.prefixMatches）。
+    // 第 57 批语义 B：窄规则（prefix/edits）豁免腿 2 的 fastPathBlocked
+    // 降级（narrowRuleExempt），但 trifectaForceAsk 三腿齐全仍挡；
+    // 对端来源不豁免。其它快路不走这条豁免。
     const ruleHit = findApprovalRule(ctx, toolName, opts?.command);
-    if (ruleHit && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget && !fastPathBlocked && !persistentInstructionTool) {
+    if (ruleHit && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget && (!fastPathBlocked || narrowRuleExempt) && !persistentInstructionTool) {
       observeApproval(ctx, toolName, true);
       try { ctx.onEvent?.("approval_rule_applied", { tool: toolName, rule: ruleHit.label, scope: ruleHit.scope, id: ruleHit.id }); } catch { /* ignore */ }
       return;
@@ -2552,9 +2562,10 @@ function formatSandboxResult(result: { code: number; stdout: string; stderr: str
     if (combined && !combined.endsWith("\n")) combined += "\n";
     combined += "标准错误：\n" + result.stderr;
   }
-  if (result.code !== 0 && result.code !== -1) {
+  if (result.code !== 0) {
     // 第 42 批：非零退出码带「错误：」前缀，模型/repeatGuard/遥测按失败计，
-    // 不能只在末尾附一句退出码冒充成功。
+    // 不能只在末尾附一句退出码冒充成功。第 57 批：code=-1（被信号
+    // 杀死/超时，见 seatbelt/bwrap）同理——此前豁免 -1，信号死被当成功。
     const head = `错误：命令退出码 ${result.code}（沙箱内）`;
     return truncate(combined ? `${head}\n${combined}` : head);
   }

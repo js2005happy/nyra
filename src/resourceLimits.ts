@@ -10,7 +10,7 @@
 //    只分段不删行（第 44 批口径：审计缺行=不完整，删段是
 //    机主显式决策，不由轮转顺手做）。
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -302,6 +302,136 @@ export function pruneCorruptBackups(homeDir: string, keepPerFile = limitFromEnv(
     }
   } catch { /* home 不存在等：清扫不拦启动 */ }
   return removed;
+}
+
+/**
+ * 磁盘剩余空间（第 57 批）：statfs 的 bavail×bsize（普通用户可用量，
+ * 不含 root 保留块）。读不到（路径不存在/平台不支持）返回 null——
+ * 读不到就不拦，绝不因探活失败误伤正常写。60 秒缓存：水位检查挂在
+ * 每次可选大落盘前，不必每次 syscall；缓存按 home 分键、上限防涨。
+ * freeBytes 注入参供测试（传了就原样返回、不查盘不走缓存）。
+ */
+const DISK_FREE_CACHE = new Map<string, { atMs: number; freeBytes: number | null; totalBytes: number | null }>();
+
+function diskStat(home: string): { freeBytes: number | null; totalBytes: number | null } {
+  const nowMs = Date.now();
+  const hit = DISK_FREE_CACHE.get(home);
+  if (hit && nowMs - hit.atMs < 60_000) return hit;
+  let freeBytes: number | null = null;
+  let totalBytes: number | null = null;
+  try {
+    const st = statfsSync(home);
+    const free = Number(st.bavail) * Number(st.bsize);
+    const total = Number(st.blocks) * Number(st.bsize);
+    freeBytes = Number.isFinite(free) && free >= 0 ? free : null;
+    totalBytes = Number.isFinite(total) && total > 0 ? total : null;
+  } catch { /* 读不到双 null */ }
+  if (DISK_FREE_CACHE.size >= 64) DISK_FREE_CACHE.clear();
+  const entry = { atMs: nowMs, freeBytes, totalBytes };
+  DISK_FREE_CACHE.set(home, entry);
+  return entry;
+}
+
+export function diskFreeBytes(home: string, freeBytes?: number | null): number | null {
+  if (freeBytes !== undefined) return freeBytes;
+  return diskStat(home).freeBytes;
+}
+
+/** 仅测试用：清磁盘剩余缓存（env 注入测试间互不串）。 */
+export function clearDiskFreeCacheForTests(): void { DISK_FREE_CACHE.clear(); }
+
+export interface DiskWatermark {
+  ok: boolean;
+  freeBytes: number | null;
+  minBytes: number;
+  /** 不 ok 时的用户可见说明：剩余量 + 调法。ok 时为 null。 */
+  problem: string | null;
+}
+
+/**
+ * 磁盘水位（第 57 批）：剩余低于 NYRA_LIMIT_DISK_FREE_MIN_MB
+ * （默认 512MiB，钳 [0,1000000]，0=禁用）即不 ok。只 gate 可选
+ * 大落盘（voice mp3、video 帧、影子快照），绝不 gate 会话/记忆/
+ * 审计写——那些写不进去是数据丢失，水位拦下只会更糟；启动时
+ * 低于水位只警告。剩余读不到（null）视为 ok，不误拦。
+ * 默认值另钳整盘 10%：512MiB 在小盘/tmpfs 上可能 ≥ 整盘容量，
+ * 不钳就是永远拒绝；机主显式设 env 则按设置值精确执行、不钳。
+ */
+export function checkDiskWatermark(home: string, freeBytes?: number | null): DiskWatermark {
+  const raw = process.env.NYRA_LIMIT_DISK_FREE_MIN_MB;
+  const explicit = raw !== undefined && /^-?\d+$/.test(raw.trim());
+  let minMb = limitFromEnv("DISK_FREE_MIN_MB", 512, 0, 1_000_000);
+  const free = diskFreeBytes(home, freeBytes);
+  if (!explicit && freeBytes === undefined) {
+    const total = diskStat(home).totalBytes;
+    if (total !== null) minMb = Math.min(minMb, Math.floor(total / 10 / (1024 * 1024)));
+  }
+  const minBytes = minMb * 1024 * 1024;
+  if (minMb === 0 || free === null || free >= minBytes) {
+    return { ok: true, freeBytes: free, minBytes, problem: null };
+  }
+  const freeMb = Math.floor(free / (1024 * 1024));
+  return {
+    ok: false, freeBytes: free, minBytes,
+    problem: `磁盘剩余空间不足：只剩约 ${freeMb} MiB，低于水位 ${minMb} MiB，已拒绝这次可选落盘（会话/记忆/审计写不受影响）。清理磁盘，或调低/禁用水位：NYRA_LIMIT_DISK_FREE_MIN_MB=<MiB 数，0 为禁用>`,
+  };
+}
+
+/**
+ * 通用旧文件清扫（第 57 批）：dir 内 match 命中的普通文件按 mtime
+ * 新→旧留最新 keep 个，更旧的删。安全口径：lstat 非软链才碰
+ * （软链目标不在清扫范围）、只删普通文件不递归、protectRecentMs
+ * （默认 1 小时）内的文件永不删（可能正在写/刚写完）、protectNames
+ * 点名保护（如刚写的那份）、单删失败不拦其余。返回删除数；
+ * 目录不存在返回 0。nowMs 注入供测试造龄，不断墙钟。
+ */
+export function pruneOldestFiles(
+  dir: string,
+  opts: {
+    keep: number;
+    match: (name: string) => boolean;
+    protectRecentMs?: number;
+    protectNames?: ReadonlySet<string> | readonly string[];
+    nowMs?: number;
+  },
+): number {
+  const protectRecentMs = opts.protectRecentMs ?? 60 * 60 * 1000;
+  const protectNames = new Set(opts.protectNames ?? []);
+  const nowMs = opts.nowMs ?? Date.now();
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return 0; }
+  const files: { name: string; mtimeMs: number }[] = [];
+  for (const name of names) {
+    if (!opts.match(name)) continue;
+    try {
+      const st = lstatSync(join(dir, name));
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      files.push({ name, mtimeMs: st.mtimeMs });
+    } catch { /* 读不到就跳过，不猜 */ }
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.name < b.name ? 1 : -1));
+  let removed = 0;
+  for (const old of files.slice(Math.max(0, opts.keep))) {
+    if (protectNames.has(old.name)) continue;
+    if (nowMs - old.mtimeMs < protectRecentMs) continue;
+    try { rmSync(join(dir, old.name), { force: true }); removed += 1; } catch { /* 单删失败不拦 */ }
+  }
+  return removed;
+}
+
+/**
+ * voice mp3 清扫（第 57 批）：~/.nyra/voice 下 speak-*.mp3 与
+ * call-*.mp3 合计留最新 NYRA_LIMIT_VOICE_FILES 份（默认 200，
+ * 钳 [10,100000]）。三处写 mp3 后调用，protectName 是刚写的那份
+ * （1 小时保护之外再点名，mtime 造假/时钟回拨也不误删）。
+ * 只匹配这两类命名，目录里别的文件一律不碰。
+ */
+export function pruneVoiceFiles(home: string, protectName?: string): number {
+  return pruneOldestFiles(join(home, "voice"), {
+    keep: limitFromEnv("VOICE_FILES", 200, 10, 100_000),
+    match: (name) => /^(?:speak|call)-.*\.mp3$/.test(name),
+    protectNames: protectName ? [protectName] : [],
+  });
 }
 
 /**

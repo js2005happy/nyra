@@ -15,7 +15,7 @@
 //   - macOS 上 subprocess 继承沙箱，逃逸需要沙箱漏洞；但 fork 出的 daemon 只要
 //     在 profile 允许范围内仍可运行
 //   - Apple 未把 SBPL 当稳定 API，语法可能随系统版本变化；profile 走最小集
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 /**
  * 统一取消信号（可靠性打磨第 1 项第一批）。cancel.ts 是叶子模块，
  * 不 import 任何 src 内模块，这里静态导入不会形成循环导入。
@@ -65,6 +65,36 @@ function quote(p: string): string {
 }
 
 /**
+ * 第 57 批：路径的两种拼写——原拼写 + canonical（realpath，存在时）。
+ * macOS 上 /tmp、/var、/etc 都是软链（→ /private/...），CI 的
+ * workdir/工具目录也常经软链到达；SBPL 按内核解析后的路径匹配，
+ * 只发原拼写会让沙箱内读不到本该可读的目录（mac CI 三红根因之一）。
+ * 两种都发：原拼写覆盖尚未存在的路径，canonical 覆盖软链目标。
+ */
+function pathVariants(p: string): string[] {
+  const out = [p];
+  try {
+    const real = realpathSync(p);
+    if (real !== p) out.push(real);
+  } catch { /* 不存在/读不到：只发原拼写 */ }
+  return out;
+}
+
+/** 路径的祖先链（不含自身，含根 "/"）：/a/b/c → ["/a/b", "/a", "/"]。 */
+function ancestorsOf(p: string): string[] {
+  const out: string[] = [];
+  let cur = p.replace(/\/+$/, "");
+  for (;;) {
+    const idx = cur.lastIndexOf("/");
+    if (idx < 0) break;
+    cur = idx === 0 ? "/" : cur.slice(0, idx);
+    out.push(cur);
+    if (cur === "/") break;
+  }
+  return out;
+}
+
+/**
  * 生成 SBPL profile。
  *
  * 原则：默认拒绝（deny default），再逐项放行——这比"默认允许再禁止"安全得多，
@@ -83,6 +113,14 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
     return "(version 1)\n(allow default)\n";
   }
 
+  // 第 57 批：workdir/extra* 入 profile 前 realpath，原拼写与
+  // canonical 都发 subpath（软链目录两种拼写都认，见 pathVariants）。
+  const workdirVariants = pathVariants(workdir);
+  const writableVariants = extraWritable.flatMap(pathVariants);
+  const readableVariants = extraReadable.flatMap(pathVariants);
+  const subpaths = (paths: string[]): string =>
+    [...new Set(paths)].map((p) => `(subpath ${quote(p)})`).join(" ");
+
   const lines: string[] = [
     "(version 1)",
     "(deny default)",
@@ -93,24 +131,49 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
     "(allow sysctl-read)",
     "(allow signal (target same-sandbox))",
     "",
+    ";; 启动面（第 57 批）：dyld/libSystem 启动要查用户库与日志服务、",
+    ";; 建 posix shm、查同沙箱进程信息；不放行 node/git 在沙箱内",
+    ";; 启动即死（mac CI 三红）。只给这几项，不放开 mach-lookup 全面。",
+    '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")',
+    '  (global-name "com.apple.system.logger"))',
+    "(allow ipc-posix-shm)",
+    "(allow process-info* (target same-sandbox))",
+    "",
     ";; 读：系统区域 + 工作目录 + 临时目录白名单（第 48 批：此前",
-    ";; file-read* 全盘可读，沙箱内 cat ~/.ssh/id_rsa 不受禁读约束）",
+    ";; file-read* 全盘可读，沙箱内 cat ~/.ssh/id_rsa 不受禁读约束）；",
+    ";; 时区库（第 57 批）：本地时间换算要读，两种拼写都给。",
     '(allow file-read* (subpath "/usr") (subpath "/System") (subpath "/Library")',
     '  (subpath "/bin") (subpath "/sbin") (subpath "/etc") (subpath "/private/etc")',
     '  (subpath "/dev") (subpath "/private/tmp") (subpath "/private/var/folders")',
-    `  (subpath ${quote(workdir)}))`,
+    '  (subpath "/private/var/db/timezone") (subpath "/var/db/timezone")',
+    `  ${subpaths(workdirVariants)})`,
     "",
   ];
-  for (const p of extraWritable) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
-  for (const p of extraReadable) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
+  for (const p of [...new Set(writableVariants)]) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
+  for (const p of [...new Set(readableVariants)]) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
+  // 第 57 批：祖先链 metadata——路径穿越（stat/lstat 逐级）要读每级
+  // 祖先的 metadata，只给目标 subpath 时 realpath/getcwd 类调用在
+  // 祖先处被拒，进程看似“目录不存在”。只给 metadata，不给内容读。
+  const ancestorSet = new Set<string>();
+  for (const p of [...workdirVariants, ...writableVariants, ...readableVariants]) {
+    for (const a of ancestorsOf(p)) ancestorSet.add(a);
+  }
+  if (ancestorSet.size > 0) {
+    lines.push(";; 祖先链 metadata（第 57 批）：只给 stat 类穿越，不给内容读");
+    for (const a of ancestorSet) lines.push(`(allow file-read-metadata (literal ${quote(a)}))`);
+  }
+  lines.push("");
 
   // 写：只有工作目录（workspace-write）与临时目录
   if (mode === "workspace-write") {
     lines.push(";; 写：仅工作目录 + 临时目录");
-    lines.push(`(allow file-write* (subpath ${quote(workdir)}))`);
+    lines.push(`(allow file-write* ${subpaths(workdirVariants)})`);
     lines.push('(allow file-write* (subpath "/private/tmp"))');
     lines.push('(allow file-write* (subpath "/private/var/folders"))');
-    for (const p of extraWritable) lines.push(`(allow file-write* (subpath ${quote(p)}))`);
+    for (const p of [...new Set(writableVariants)]) lines.push(`(allow file-write* (subpath ${quote(p)}))`);
+    // 第 57 批：workspace-write 也给设备节点写数据（重定向到
+    // /dev/null、写 stdout/stderr 此前只在 read-only 分支有）。
+    lines.push('(allow file-write-data (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr"))');
     lines.push("");
   } else {
     lines.push(";; 只读模式：不给任何 file-write，只留必须的设备节点");
@@ -209,12 +272,20 @@ export async function runSeatbelt(
       opts.signal?.removeEventListener("abort", onAbort);
       rejectPromise(new SeatbeltUnavailableError(`sandbox-exec 启动失败：${err.message}`));
     });
-    child.on("close", (code: number | null) => {
+    child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
-      resolvePromise({ code: code ?? 0, stdout: stdoutCap.text() + (stdoutCap.note() ? "\n" + stdoutCap.note() : ""), stderr: stderrCap.text() + (stderrCap.note() ? "\n" + stderrCap.note() : "") });
+      // 第 57 批：被信号杀死时 code 为 null——与 bwrap 对齐记 -1
+      // （此前记 0，信号死被当成功），信号名注记进 stderr。
+      const stderrText = stderrCap.text() + (stderrCap.note() ? "\n" + stderrCap.note() : "");
+      const signalNote = signal ? `错误：命令被信号 ${signal} 终止（沙箱内）` : "";
+      resolvePromise({
+        code: code ?? -1,
+        stdout: stdoutCap.text() + (stdoutCap.note() ? "\n" + stdoutCap.note() : ""),
+        stderr: signalNote ? (stderrText ? `${stderrText}\n${signalNote}` : signalNote) : stderrText,
+      });
     });
   });
 }

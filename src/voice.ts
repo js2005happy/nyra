@@ -21,7 +21,7 @@ import type { ProviderLike } from "./providers.ts";
 import { formatBytes } from "./bot/attachments.ts";
 import { getRealtimeVoiceProvider, listRealtimeVoiceProviders, resolveRealtimeVoiceProviderName } from "./realtimeVoice.ts";
 import { scrubSecretText } from "./secretScrub.ts";
-import { limitFromEnv } from "./resourceLimits.ts";
+import { checkDiskWatermark, limitFromEnv, pruneVoiceFiles } from "./resourceLimits.ts";
 
 /** 缺口 15：语音的配置（config.json 的 voice 一节，未配用默认值）。 */
 export interface VoiceConfig {
@@ -544,6 +544,9 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
       const provider = new Provider(primary);
       const endpoint = httpEndpointOf(provider);
       if (!endpoint) throw new Error("当前 provider 没有可用的 HTTP 音频接口");
+      // 第 57 批：磁盘水位 gate 可选大落盘——合成前查，免得花了钱写不下。
+      const watermark = checkDiskWatermark(home);
+      if (!watermark.ok) throw new Error(watermark.problem!);
       const out = await synthesizeSpeech(text, cfg, endpoint, input?.fetchFn);
       const cost = estimateTtsCostUsd(out.chars, cfg);
       const dir = join(home, "voice");
@@ -551,6 +554,7 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
       const name = `speak-${new Date().toISOString().replace(/[:.]/g, "-")}.mp3`;
       const path = join(dir, name);
       writeFileSync(path, out.bytes, { mode: 0o600 });
+      pruneVoiceFiles(home, name); // 第 57 批：voice mp3 只留最新若干份
       process.stdout.write(`语音已保存：${path}（${out.chars} 字${cost !== null ? `，花费 $${cost.toFixed(4)}` : "，未计价"}）\n`);
       playAudioFile(path, cfg, input?.runCommand);
       return 0;

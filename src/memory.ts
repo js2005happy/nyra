@@ -175,6 +175,76 @@ export function sessionsDir(home?: string): string {
   return join(resolveNyraHome(home), "sessions");
 }
 
+/** opt-in env 整数：未设/空白/写坏一律 null（不启用），设了才钳区间。 */
+function optInLimit(name: string, min: number, max: number): number | null {
+  const raw = process.env[`NYRA_LIMIT_${name}`];
+  if (raw === undefined || raw.trim() === "" || !/^-?\d+$/.test(raw.trim())) return null;
+  const value = Number(raw.trim());
+  if (!Number.isSafeInteger(value)) return null;
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * sessions 保留清扫（第 57 批）：机主 opt-in——NYRA_LIMIT_SESSIONS_KEEP
+ * 未设（或写坏）一律 no-op，默认永不删会话史。设了按 mtime 新→旧
+ * 留最新 keep 份（钳 [10,10000000]）；再叠加 NYRA_LIMIT_SESSION_DAYS
+ * 时取交集：超 keep 且超龄才删（只超其一不删）。绝不删：activeIds
+ * 里的活跃会话、1 小时内动过的文件、非 *.jsonl、软链（lstat 判定，
+ * 不跟随）。单删失败不拦。返回删除数。nowMs 注入供测试造龄。
+ * 注意与 conversations.db 的 NYRA_LIMIT_CONVERSATION_DAYS 是两套
+ * 保留期、互不联动（见 docs/governance.md 第 57 批诚实边界）。
+ */
+export function pruneSessions(
+  home?: string,
+  opts?: { activeIds?: Iterable<string>; nowMs?: number },
+): number {
+  const keep = optInLimit("SESSIONS_KEEP", 10, 10_000_000);
+  if (keep === null) return 0;
+  const days = optInLimit("SESSION_DAYS", 1, 36_500);
+  const nowMs = opts?.nowMs ?? Date.now();
+  const active = new Set(opts?.activeIds ?? []);
+  const dir = sessionsDir(home);
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return 0; }
+  const files: { name: string; id: string; mtimeMs: number }[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".jsonl")) continue;
+    try {
+      const st = lstatSync(join(dir, name));
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      files.push({ name, id: name.slice(0, -".jsonl".length), mtimeMs: st.mtimeMs });
+    } catch { /* 读不到就跳过 */ }
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.name < b.name ? 1 : -1));
+  let removed = 0;
+  for (const old of files.slice(keep)) {
+    if (active.has(old.id)) continue;
+    if (nowMs - old.mtimeMs < 60 * 60 * 1000) continue;
+    if (days !== null && nowMs - old.mtimeMs <= days * 24 * 60 * 60 * 1000) continue;
+    try { rmSync(join(dir, old.name), { force: true }); removed += 1; } catch { /* 单删失败不拦 */ }
+  }
+  return removed;
+}
+
+/**
+ * 记忆总量警告（第 57 批）：MEMORY.md + memory-entries.jsonl +
+ * semantic-facts.jsonl 合计超 NYRA_LIMIT_MEMORY_WARN_BYTES
+ * （默认 8MiB，0=禁用）返回一行警告，否则 null。只警告、永不
+ * 自动删记忆——删改记忆是机主经 tidy/review 的显式决策。
+ */
+export function memorySizeWarning(home?: string): string | null {
+  const limit = limitFromEnv("MEMORY_WARN_BYTES", 8 * 1024 * 1024, 0, 1024 ** 4);
+  if (limit === 0) return null;
+  const root = resolveNyraHome(home);
+  let total = 0;
+  for (const name of ["MEMORY.md", "memory-entries.jsonl", "semantic-facts.jsonl"]) {
+    try { total += statSync(join(root, name)).size; } catch { /* 不存在按 0 */ }
+  }
+  if (total <= limit) return null;
+  const mib = (n: number) => (n / (1024 * 1024)).toFixed(1);
+  return `记忆文件合计约 ${mib(total)} MiB，超过警告线 ${mib(limit)} MiB（NYRA_LIMIT_MEMORY_WARN_BYTES，0 为禁用）。记忆不会被自动删除；想瘦身请跑 nyra memory tidy 先看建议、或 nyra memory review 逐条过。`;
+}
+
 // 会话写入的增量快路径：记住每个会话文件上次写出的每一行与文件指纹
 // （size + mtime + inode）。下一次保存时，如果旧行原样是新内容的前缀、
 // 且磁盘上的文件没被别人动过（指纹一致），就只把新增的行追加进去（fsync 合并，见 fsyncCoalesce.ts）；

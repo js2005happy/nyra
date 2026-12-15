@@ -31,7 +31,7 @@ import { loadConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
+import { checkDiskWatermark, pruneVoiceFiles, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import {
   estimateSttCostUsd, estimateTtsCostUsd, httpEndpointOf, loadAudioFile,
   localSttAvailable, playAudioFile, resolveVoiceConfig, shortTextHash, synthesizeSpeech,
@@ -802,6 +802,9 @@ export async function feedCallSegment(opts: {
     if (opts.endpoint === null) {
       throw new VoiceCallError("回读失败：当前 provider 没有 HTTP 音频接口或未配密钥（回读只有云端 TTS，本地没有可靠的 TTS 引擎）");
     }
+    // 第 57 批：磁盘水位 gate 可选大落盘——合成前查，免得花了钱写不下。
+    const watermark = checkDiskWatermark(opts.home);
+    if (!watermark.ok) throw new VoiceCallError(watermark.problem!);
     const out = await synthesizeSpeech(replyText, opts.voiceCfg, opts.endpoint, opts.fetchFn);
     const replyCost = estimateTtsCostUsd(out.chars, opts.voiceCfg);
     recordVoiceSpend(opts.home, replyCost, out.engine, opts.agentId ?? call.agent);
@@ -810,6 +813,7 @@ export async function feedCallSegment(opts: {
     const name = `call-${call.id}-${segId}.mp3`;
     replyPath = join(dir, name);
     writeFileSync(replyPath, out.bytes, { mode: 0o600 });
+    pruneVoiceFiles(opts.home, name); // 第 57 批：voice mp3 只留最新若干份
     segment.replyChars = out.chars;
     segment.replyCostUsd = replyCost;
     recomputeTotals(call);

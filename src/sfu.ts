@@ -122,6 +122,18 @@ function framesPath(home: string, roomId: string): string {
   return join(resolveNyraHome(home), `sfu-frames-${roomId}.jsonl`);
 }
 
+/** 群组视频挂同一间房的帧文件（groupVideo.ts 的 framesPath 同名口径）。 */
+function groupVideoFramesPath(home: string, roomId: string): string {
+  return join(resolveNyraHome(home), `group-video-frames-${roomId}.jsonl`);
+}
+
+/** 关房清帧（第 57 批与 groupVideo 对齐）：sfu 与群组视频两份帧文件
+ *  都删，录制文件保留（录制是证据，不随关房删）。 */
+function removeRoomFrames(home: string, roomId: string): void {
+  try { rmSync(framesPath(home, roomId), { force: true }); } catch { /* ignore */ }
+  try { rmSync(groupVideoFramesPath(home, roomId), { force: true }); } catch { /* ignore */ }
+}
+
 function recordingsPath(home: string, roomId: string): string {
   return join(resolveNyraHome(home), `sfu-recordings-${roomId}.jsonl`);
 }
@@ -463,7 +475,7 @@ export class SfuRegistry implements SfuProvider {
       if (room.closed_at) continue;
       if (Date.parse(room.last_activity_at) + SFU_IDLE_TIMEOUT_MS > now) continue;
       room.closed_at = new Date(now).toISOString();
-      try { rmSync(framesPath(this.home, room.id), { force: true }); } catch { /* ignore */ }
+      removeRoomFrames(this.home, room.id);
       reclaimed.push(room.id);
       this.recordRunEvent("sfu_room_closed", { room: room.id, reason: "idle-timeout" });
     }
@@ -478,7 +490,7 @@ export class SfuRegistry implements SfuProvider {
     if (!room || room.closed_at) return false;
     room.closed_at = new Date(this.nowFn()).toISOString();
     saveRooms(this.home, store);
-    try { rmSync(framesPath(this.home, roomId), { force: true }); } catch { /* ignore */ }
+    removeRoomFrames(this.home, roomId);
     this.recordRunEvent("sfu_room_closed", { room: roomId, reason });
     return true;
   }

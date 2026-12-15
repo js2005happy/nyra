@@ -172,7 +172,7 @@ import {
 import { createKanbanTask, startKanbanTask, verifyKanbanTask, completeKanbanTask, failKanbanTask } from "./kanban.ts";
 import { appendInbox } from "./tasks.ts";
 import { agentGate, type GateClass, type GateLease } from "./agentGate.ts";
-import { limitFromEnv } from "./resourceLimits.ts";
+import { checkDiskWatermark, limitFromEnv, pruneVoiceFiles } from "./resourceLimits.ts";
 import { CheckpointStore } from "./checkpoints.ts";
 import { scrubSecretText, scrubSecretValue } from "./secretScrub.ts";
 import { ShadowSnapshotStore, buildRestoreNote, type RestoreMode, type RestoreResult, type ShadowSnapshotNotice } from "./shadowSnapshots.ts";
@@ -3055,6 +3055,9 @@ export class Agent {
     if (!endpoint) {
       throw new AgentError("回读需要云端 TTS：当前 provider 没有 HTTP 音频接口（Codex CLI 之类），请换一个 HTTP provider 或关闭回读");
     }
+    // 第 57 批：磁盘水位 gate 可选大落盘——合成前查，免得花了钱写不下。
+    const watermark = checkDiskWatermark(this.home);
+    if (!watermark.ok) throw new AgentError(watermark.problem!);
     const out = await synthesizeSpeech(summary, this.voiceConfig, endpoint, this.voiceFetch ?? undefined);
     this.voiceCalls += 1;
     const cost = estimateTtsCostUsd(out.chars, this.voiceConfig);
@@ -3064,6 +3067,7 @@ export class Agent {
     const name = `speak-${new Date().toISOString().replace(/[:.]/g, "-")}.mp3`;
     const path = join(dir, name);
     writeFileSync(path, out.bytes, { mode: 0o600 });
+    pruneVoiceFiles(this.home, name); // 第 57 批：voice mp3 只留最新若干份
     try {
       this.emit("voice_speak", { chars: out.chars, engine: out.engine, cost_usd: cost });
     } catch { /* 记账失败绝不破坏主流程 */ }

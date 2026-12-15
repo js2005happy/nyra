@@ -24,7 +24,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
-import { limitFromEnv, appendLedgerLine } from "./resourceLimits.ts";
+import { appendLedgerLine, checkDiskWatermark, limitFromEnv } from "./resourceLimits.ts";
 import {
   appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync,
   rmSync, statSync, writeFileSync,
@@ -197,6 +197,7 @@ export class ShadowSnapshotStore {
   readonly repoDir: string;
   readonly fileDir: string;
   readonly sessionId: string;
+  private readonly homeDir: string;
   private gitRunner: GitRunner;
   private gitAvailableFn: (() => boolean) | null;
   private gitAvailableCache: boolean | null = null;
@@ -208,6 +209,7 @@ export class ShadowSnapshotStore {
     }
     this.workdir = resolved;
     this.sessionId = sessionId;
+    this.homeDir = home;
     const fingerprint = createHash("sha256").update(resolved, "utf-8").digest("hex").slice(0, 16);
     this.directory = join(home, "shadow", fingerprint);
     this.repoDir = join(this.directory, "repo");
@@ -379,6 +381,10 @@ export class ShadowSnapshotStore {
     opts?: SnapshotOptions,
   ): ShadowSnapshotNotice {
     if (typeof tool !== "string" || !tool.trim()) throw new ShadowSnapshotError("快照需要工具名");
+    // 第 57 批：磁盘水位 gate 可选大落盘——拍前查，低于水位拒绝拍
+    // （调用方钩子吞错只发事件、不拦已批准的写操作，口径不变）。
+    const watermark = checkDiskWatermark(this.homeDir);
+    if (!watermark.ok) throw new ShadowSnapshotError(watermark.problem!);
     const id = newSnapshotId();
     const createdAt = nowIso();
     const rel = targetAbs === null ? null : this.relativePath(targetAbs);

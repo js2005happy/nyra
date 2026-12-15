@@ -7,7 +7,7 @@
 // 超时放弃的旧响应按 id 丢弃。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { loadConfig, resolveHome, saveConfig, VERSION } from "./config.ts";
@@ -20,7 +20,7 @@ import { buildBwrapArgv, resolveSandboxBackend, type SandboxMode } from "./sandb
 // 代理变量的凭据段剥离也从这里共用（mcp.ts 此前自带一份同款实现）。
 import { buildChildEnv } from "./childEnv.ts";
 import { scrubSecretText } from "./secretScrub.ts";
-import { buildSeatbeltProfile } from "./seatbelt.ts";
+import { buildSeatbeltProfile, seatbeltBinary } from "./seatbelt.ts";
 import { addTask, buildProvider, runOne } from "./tasks.ts";
 import { markTaskOrigin } from "./taskOrigin.ts";
 import { wrapUntrusted } from "./untrusted.ts";
@@ -186,29 +186,53 @@ export function findOnPath(command: string, pathEnv?: string, platform: string =
   return null;
 }
 
+/** realpath（存在时），失败回原拼写——第 57 批软链口径，见 seatbelt.ts。 */
+function realpathOrSelf(p: string): string {
+  try { return realpathSync(p); } catch { return p; }
+}
+
 /**
- * bwrap 追加只读绑定目录：服务器命令本身（绝对路径或 PATH 解析后）与绝对
- * 路径参数所在目录。工作区内或已在系统挂载面里的目录不重复加。
+ * bwrap 追加只读绑定 / Seatbelt 追加只读目录：服务器命令本身（绝对
+ * 路径或 PATH 解析后）与绝对路径参数所在目录。工作区内或 profile /
+ * 系统挂载面已覆盖的根下不重复加。
+ *
+ * 第 57 批：命令与绝对路径参数先 realpath 再 dirname——命令常是软链
+ * （homebrew/nvm 的 bin/node → Cellar 真身），只绑软链所在目录时
+ * 沙箱内 exec 跟到真身目录被拒，服务器起不来（mac CI 三红）。
+ * 过滤根换成 Seatbelt profile 已覆盖的系统根（与 seatbelt.ts 读
+ * 白名单同表）；bwrap 侧多绑 /lib 等目录无害，少绑已覆盖根不丢面。
  */
 export function mcpServerRoBinds(config: MCPServerConfig, workdir: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
+  const wdVariants = [resolve(workdir), realpathOrSelf(resolve(workdir))];
+  const coveredRoots = [
+    "/usr", "/System", "/Library", "/bin", "/sbin", "/etc", "/private/etc",
+    "/dev", "/private/tmp", "/private/var/folders",
+  ];
   const addDir = (dir: string): void => {
     const abs = resolve(dir);
     if (seen.has(abs)) return;
     seen.add(abs);
-    const wd = resolve(workdir);
-    if (abs === wd || abs.startsWith(wd + "/")) return;
-    if (["/usr", "/lib", "/lib64", "/bin", "/etc"].some((base) => abs === base || abs.startsWith(base + "/"))) return;
+    if (wdVariants.some((wd) => abs === wd || abs.startsWith(wd + "/"))) return;
+    if (coveredRoots.some((base) => abs === base || abs.startsWith(base + "/"))) return;
     out.push(abs);
   };
   const cmdPath = findOnPath(config.command);
-  if (cmdPath) addDir(dirname(cmdPath));
+  if (cmdPath) {
+    // canonical 为主、原拼写同发（与 seatbelt 双拼写同口径；原拼写
+    // 可能落在已覆盖根的软链拼写下，如 /var/folders，过滤按拼写判）。
+    addDir(dirname(realpathOrSelf(cmdPath)));
+    addDir(dirname(cmdPath));
+  }
   for (const arg of config.args) {
     if (!isAbsolute(arg)) continue;
     try {
       if (!existsSync(arg)) continue;
-      addDir(statSync(arg).isDirectory() ? arg : dirname(arg));
+      const real = realpathOrSelf(arg);
+      const isDir = statSync(real).isDirectory();
+      addDir(isDir ? real : dirname(real));
+      addDir(isDir ? arg : dirname(arg));
     } catch { /* 读不到就跳过，不拦启动 */ }
   }
   return out;
@@ -254,7 +278,13 @@ export function sandboxedMcpSpawnArgs(
       mode: resolved.mode, workdir, allowNet: resolved.allowNet,
       extraReadable: mcpServerRoBinds(config, workdir),
     });
-    return ["sandbox-exec", ["-p", profile, config.command, ...config.args]];
+    // 第 57 批：spawn 用 seatbeltBinary() 绝对路径（裸名靠 PATH 解析，
+    // 子进程环境白名单的 PATH 未必含 /usr/bin）；服务器命令同样先经
+    // findOnPath 解析成绝对路径——沙箱内 PATH 查找与读白名单都认
+    // 绝对路径，裸名在 profile 里没有对应可读目录。非 darwin 上
+    // seatbeltBinary() 为 null（纯函数单测），回落固定绝对路径。
+    const serverCommand = findOnPath(config.command) ?? config.command;
+    return [seatbeltBinary() ?? "/usr/bin/sandbox-exec", ["-p", profile, serverCommand, ...config.args]];
   }
   if (resolved.backend === "jobobject") {
     throw new MCPError(
@@ -376,6 +406,18 @@ export class MCPClient implements MCPTransportLike {
   private linesParsed = 0;
   private badLineCount = 0;
   private lastBadLine: string | null = null;
+  // 第 57 批：子进程 stderr 尾部（≤4KB）——此前直接丢弃，服务器
+  // 启动即死时 manager 日志只有一句“已退出”，死因（沙箱拒绝、
+  // 模块找不到）全丢。留尾部拼进启动失败错误，脱敏走 scrub。
+  private stderrTail: Buffer = Buffer.alloc(0);
+
+  /** 把 stderr 尾部（脱敏后）拼到错误文案后；无尾部或已拼过则原样。 */
+  private withStderrTail(message: string): string {
+    const tail = this.stderrTail.toString("utf-8").trim();
+    if (!tail || message.includes("服务器 stderr（尾部）")) return message;
+    const scrubbed = scrubSecretText(tail, Object.values(this.config.env));
+    return `${message}；服务器 stderr（尾部）：\n${scrubbed}`;
+  }
 
   constructor(config: MCPServerConfig, timeout = 30.0, sandbox: ResolvedMcpSandbox | null = null, workdir?: string) {
     this.config = config;
@@ -431,21 +473,37 @@ export class MCPClient implements MCPTransportLike {
       stdio: ["pipe", "pipe", "pipe"], env, windowsHide: true, cwd,
     });
     this.process = child;
+    this.stderrTail = Buffer.alloc(0);
     this.stdoutDecoder = new StringDecoder("utf-8");
     child.stdout.on("data", (chunk: Buffer) => this.onStdout(chunk));
-    child.stderr.setEncoding("utf-8");
-    child.stderr.on("data", () => { /* MCP 服务端日志不进协议流，丢弃 */ });
+    // 第 57 批：stderr 不进协议流，但留尾部 ≤4KB 供启动失败报错
+    // （见 withStderrTail）；只留尾部，长驻服务器刷日志不吃内存。
+    child.stderr.on("data", (chunk: Buffer) => {
+      const merged = Buffer.concat([this.stderrTail, chunk]);
+      this.stderrTail = merged.length > 4096 ? merged.subarray(merged.length - 4096) : merged;
+    });
     child.stdin.on("error", (err: Error) => {
       // stdin 管道断裂时挂起的请求会等满超时才报；直接失败，给出原因。
-      this.failPending(new MCPError(`MCP 服务器 ${this.config.name} 写入失败：${err.message}`));
+      this.failPending(new MCPError(this.withStderrTail(`MCP 服务器 ${this.config.name} 写入失败：${err.message}`)));
     });
     child.on("error", (err: Error) => {
       // spawn 失败（如命令不存在）时只触发 error，不一定有 exit；
       // 不挂监听会变成未处理异常，挂起的请求也要立即失败而不是等超时。
-      this.failPending(new MCPError(`MCP 服务器 ${this.config.name} 启动失败：${err.message}`));
+      this.failPending(new MCPError(this.withStderrTail(`MCP 服务器 ${this.config.name} 启动失败：${err.message}`)));
     });
     child.on("exit", () => {
-      this.failPending(new MCPError(`MCP 服务器 ${this.config.name} 已退出`));
+      // exit 可能先于 stderr 管道排空：等 stderr end / close 或短
+      // 宽限（防孙进程攥着管道不放）再失败，尾部才拼得全。
+      let fired = false;
+      const fire = (): void => {
+        if (fired) return;
+        fired = true;
+        this.failPending(new MCPError(this.withStderrTail(`MCP 服务器 ${this.config.name} 已退出`)));
+      };
+      const grace = setTimeout(fire, 100);
+      grace.unref?.();
+      child.stderr.once("end", () => { clearTimeout(grace); fire(); });
+      child.once("close", () => { clearTimeout(grace); fire(); });
     });
     this.negotiate();
   }
@@ -524,7 +582,7 @@ export class MCPClient implements MCPTransportLike {
 
   private writeMessage(msg: Record<string, unknown>): void {
     if (!this.process) throw new MCPError("MCP 服务器未启动");
-    if (this.process.exitCode !== null) throw new MCPError(`MCP 服务器 ${this.config.name} 已退出`);
+    if (this.process.exitCode !== null) throw new MCPError(this.withStderrTail(`MCP 服务器 ${this.config.name} 已退出`));
     if (!this.process.stdin.writable) throw new MCPError("MCP 服务器未启动");
     this.process.stdin.write(JSON.stringify(msg) + "\n", (err) => {
       // 写入回调报错且管道已死（如 EPIPE）时，挂起的请求不再等满
@@ -711,7 +769,9 @@ export class MCPClient implements MCPTransportLike {
         await this.initializeLegacy();
       } catch (legacyErr) {
         // 协商彻底失败：子进程已无用，按 Python 口径清理（否则静默子进程泄漏）。
+        // 第 57 批：最终抛给 manager 的错误带上 stderr 尾部（死因可见）。
         this.stop();
+        if (legacyErr instanceof Error) legacyErr.message = this.withStderrTail(legacyErr.message);
         throw legacyErr;
       }
     }

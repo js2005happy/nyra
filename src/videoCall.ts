@@ -55,7 +55,7 @@ import {
   type CommandRunner, type VisionImageInput,
 } from "./vision.ts";
 import type { UsageSnapshot } from "./usage.ts";
-import { FixedWindowLimiter, limitFromEnv, rotateLedgerIfNeeded } from "./resourceLimits.ts";
+import { FixedWindowLimiter, checkDiskWatermark, limitFromEnv, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class VideoCallError extends Error {}
 
@@ -2049,6 +2049,13 @@ export async function sampleVideoFrame(opts: {
     throw new VideoCallError(`通话 ${opts.callId} 已满 ${opts.videoCfg.maxFramesPerCall} 帧，先挂断再开新通话`);
   }
 
+  // 第 57 批：磁盘水位 gate 可选大落盘——这帧要落 frames/ 或 spool/
+  // 时，描述（可能花钱）之前先查；只描述不落盘不受水位影响。
+  if ((call.recordConsentLocal && call.recordConsentRemote) || opts.send) {
+    const watermark = checkDiskWatermark(opts.home);
+    if (!watermark.ok) throw new VideoCallError(watermark.problem!);
+  }
+
   // 视觉描述：本地优先，云端须 opt-in + 硬顶。
   const prompt = opts.prompt ?? "描述这张画面里有什么（只说看到的，不推测画面之外的事）。";
   const visionFn = opts.visionFn ?? ((img: VisionImageInput, p: string) =>
@@ -2295,6 +2302,110 @@ export function formatVideoCallSummary(call: VideoCall): string {
   return lines.join("\n");
 }
 
+/**
+ * 收一帧进 inbox（第 57 批）：写前两道闸——磁盘水位（可选大落盘
+ * 口径）与 inbox 数量闸 NYRA_LIMIT_VIDEO_INBOX_FRAMES（默认 1000，
+ * 钳 [1,1000000]，只数 *.bin 帧文件）。任一闸挡下就丢新帧、记
+ * 审计、返回 stored=false（不抛错：收帧回调里抛错会断会话）。
+ * 旧帧不删——inbox 是对方发来的证据，删不删是机主的事；闸只防
+ * 对方洪泛把盘写满。
+ */
+export function storeInboxFrame(
+  home: string, callId: string, inboxDir: string, frameId: string, bytes: Buffer,
+): { stored: boolean; reason: "disk-watermark" | "inbox-full" | "write-failed" | null } {
+  const watermark = checkDiskWatermark(home);
+  if (!watermark.ok) {
+    appendVideoCallAudit(home, { op: "frame-dropped", call_id: callId, frame_id: frameId, reason: "disk-watermark", bytes: bytes.length });
+    return { stored: false, reason: "disk-watermark" };
+  }
+  const cap = limitFromEnv("VIDEO_INBOX_FRAMES", 1000, 1, 1_000_000);
+  let count = 0;
+  try { count = readdirSync(inboxDir).filter((f) => f.endsWith(".bin")).length; } catch { count = 0; }
+  if (count >= cap) {
+    appendVideoCallAudit(home, { op: "frame-dropped", call_id: callId, frame_id: frameId, reason: "inbox-full", inbox_frames: count, cap, bytes: bytes.length });
+    return { stored: false, reason: "inbox-full" };
+  }
+  try {
+    writeFileSync(join(inboxDir, `${frameId}.bin`), bytes, { mode: 0o600 });
+  } catch {
+    return { stored: false, reason: "write-failed" };
+  }
+  return { stored: true, reason: null };
+}
+
+/**
+ * video 落盘启动清扫（第 57 批）：
+ * ① spool 孤儿：通话已终态（ended/declined），或无 session.lock
+ *    且 spool/*.png 超 24 小时——删帧文件（spool 本是待发队列，
+ *    发完即删；孤儿是会话进程死掉留下的）。有 lock 的非终态通话
+ *    一律不碰（会话可能正要发）。
+ * ② frames/inbox 整目录保留：机主 opt-in——NYRA_LIMIT_VIDEO_CALLS_KEEP
+ *    未设（或写坏）不删；设了只删终态且无 session.lock 的通话整个
+ *    video/<callId> 目录，留最新 keep 通（按 endedAt/startedAt）。
+ *    非终态、有 lock 的永不删，也不占 keep 名额。
+ * 账本读失败时状态一律按未知处理：只走①的无 lock+超龄规则，
+ * ②整段跳过（证不了终态就不删目录）。单删失败不拦。
+ */
+export function sweepVideoRetention(
+  home: string, opts?: { nowMs?: number },
+): { spoolRemoved: number; callsRemoved: number } {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const root = join(home, "video");
+  let callIds: string[];
+  try { callIds = readdirSync(root); } catch { return { spoolRemoved: 0, callsRemoved: 0 }; }
+  let statusById: Map<string, VideoCall> | null = null;
+  try {
+    statusById = new Map(loadVideoCallStore(home).calls.map((c) => [c.id, c]));
+  } catch { statusById = null; }
+  const isTerminal = (id: string): boolean => {
+    const s = statusById?.get(id)?.status;
+    return s === "ended" || s === "declined";
+  };
+  let spoolRemoved = 0;
+  const terminalDirs: { id: string; atMs: number }[] = [];
+  for (const id of callIds) {
+    const dir = join(root, id);
+    try {
+      const st = lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    } catch { continue; }
+    const hasLock = existsSync(join(dir, "session.lock"));
+    const terminal = isTerminal(id);
+    // ① spool 孤儿
+    if (terminal || !hasLock) {
+      const spoolDir = join(dir, "spool");
+      let names: string[] = [];
+      try { names = readdirSync(spoolDir).filter((f) => f.endsWith(".png")); } catch { names = []; }
+      for (const name of names) {
+        const path = join(spoolDir, name);
+        try {
+          const st = lstatSync(path);
+          if (st.isSymbolicLink() || !st.isFile()) continue;
+          if (!terminal && nowMs - st.mtimeMs <= 24 * 60 * 60 * 1000) continue;
+          rmSync(path, { force: true });
+          spoolRemoved += 1;
+        } catch { /* 单删失败不拦 */ }
+      }
+    }
+    if (terminal && !hasLock) {
+      const call = statusById!.get(id)!;
+      const atMs = Date.parse(call.endedAt ?? call.startedAt);
+      terminalDirs.push({ id, atMs: Number.isFinite(atMs) ? atMs : 0 });
+    }
+  }
+  // ② 整目录保留（opt-in）
+  let callsRemoved = 0;
+  const rawKeep = process.env.NYRA_LIMIT_VIDEO_CALLS_KEEP;
+  if (rawKeep !== undefined && /^-?\d+$/.test(rawKeep.trim())) {
+    const keep = Math.min(100_000, Math.max(0, Number(rawKeep.trim())));
+    terminalDirs.sort((a, b) => b.atMs - a.atMs || (a.id < b.id ? 1 : -1));
+    for (const old of terminalDirs.slice(keep)) {
+      try { rmSync(join(root, old.id), { recursive: true, force: true }); callsRemoved += 1; } catch { /* 单删失败不拦 */ }
+    }
+  }
+  return { spoolRemoved, callsRemoved };
+}
+
 // ---- connect 前台会话：协商 → 守住 → 转发 spool → 收帧进 inbox ----
 
 export interface VideoSessionOptions {
@@ -2410,11 +2521,21 @@ export async function runVideoSession(opts: VideoSessionOptions): Promise<number
       }
     }
 
-    // 收到的帧写 inbox（只记哈希与字节数，不自动描述）。
+    // 收到的帧写 inbox（只记哈希与字节数，不自动描述）。第 57 批：
+    // 写前过磁盘水位 + inbox 数量闸，丢帧记审计（storeInboxFrame）。
+    let dropNoted = false;
     plane?.onFrame((bytes) => {
       const frameId = newFrameId();
-      const path = join(inboxDir, `${frameId}.bin`);
-      try { writeFileSync(path, bytes, { mode: 0o600 }); } catch { return; }
+      const stored = storeInboxFrame(home, callId, inboxDir, frameId, bytes);
+      if (!stored.stored) {
+        if (!dropNoted && stored.reason !== "write-failed") {
+          dropNoted = true;
+          process.stderr.write(stored.reason === "inbox-full"
+            ? `inbox 帧数已达上限（NYRA_LIMIT_VIDEO_INBOX_FRAMES），新帧开始丢弃并记审计；清理 video/${callId}/inbox 或调高上限。\n`
+            : `${checkDiskWatermark(home).problem ?? "磁盘水位不足"}（inbox 新帧已丢弃并记审计）\n`);
+        }
+        return;
+      }
       const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 12);
       appendVideoCallAudit(home, { op: "frame-received", call_id: callId, frame_id: frameId, bytes: bytes.length, image_hash: hash });
       mirrorVideoEvent(home, call.runId, "video_frame_received", { call_id: callId, frame_id: frameId, bytes: bytes.length, image_hash: hash });
