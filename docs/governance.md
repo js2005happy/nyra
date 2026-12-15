@@ -1564,9 +1564,96 @@ eval 子进程累积仍为登记项。
 
 诚实边界：agentsMd 是全局+项目合并段无法拆分，整段
 按保护计，项目层也占保护额度；拆分 loadAgentsMd
-返回值后可把项目层降为非保护。保护段超限是抛错
-fail-closed（本轮 run 失败、报错可操作），不是降级
-继续。Hub 审批被拒后对端按既有 nack 语义每 tick
-重试一帧（帧速率闸兜底），未改。账本压缩的滞后
-意味着磁盘占用收敛有延迟；非终态积压靠过期语义
-界定（Hub 已做，approval-cards/inbox 仍登记）。
+返回值后可把项目层降为非保护（59 批已拆，见下节）。
+保护段超限是抛错 fail-closed（本轮 run 失败、报错
+可操作），不是降级继续。Hub 审批被拒后对端按既有
+nack 语义每 tick 重试一帧（帧速率闸兜底），未改。
+账本压缩的滞后意味着磁盘占用收敛有延迟；非终态
+积压靠过期语义界定（Hub 已做，approval-cards/inbox
+59 批已做，见下节）。
+
+## 修订撞号、项目层降级与通知/审批过期（第 59 批）
+
+- **memory-entries/semantic-facts 修订撞号**（58 批
+  审计发现）：两本账写路径此前无锁读-改-写，撞同
+  id+revision 时 appendRevision 原样返回假装成功——
+  两进程同读 revision N 同算 N+1，先写落盘、后写
+  静默丢弃且调用方拿到成功。修：整段套跨进程文件锁
+  （`.memory-entries.lock`/`.semantic-facts.lock`，
+  复用 fileLock），锁内重读最新版顺延 revision，
+  两写都进修订链、revision 连续单调、prevContent
+  链不断；拿不到锁显式失败（memoryGate 抛
+  store-locked、semantic 按既有口径返回 null/空，
+  不谎报成功）。appendRevision 再加 CAS 兜底：同
+  id+revision 整行逐字相同才算幂等重试，内容不同
+  或已有更高 revision 显式失败，防不走锁的旧写者/
+  手工改账本。semantic 取代/过期追加撞号重读顺延
+  重试（≤3 次），最新版已非 active 不再标版。锁序
+  无环：memory-proposals→memory-entries→
+  semantic-facts、memory-tidy→memory-entries。
+  账本行格式与既有语义（deleted 终态、事实幂等
+  去重、过期惰性判断）不变。
+- **54 批 Windows 15 vs 16 核查**：败在
+  test-exec-daemon-tree:63 心跳文件大小断言，与
+  57 批修的 test-bot-core TTL 拆分不同文件不同
+  机制，未被覆盖。根因是固定 800ms 沉降后最后一写
+  落在沉降窗外（孙进程真存活按 200ms 节拍 1.5 秒
+  应涨约 7 字节，实测只涨 1 字节），非杀树失效。
+  修测试沉降改轮询（大小连续 600ms 不变才算停稳，
+  停稳后观察 1.5 秒零增长；真存活永不沉降、后续
+  断言必红），判据方向不变、只去掉写死沉降时长。
+  Windows 真机效果待 CI 验证。
+- **agentsMd 全局/项目拆分**：新增
+  `loadAgentsMdSections` 返回 {global, project}，
+  原加载逻辑原样拆分（全局全文；项目层降级头+
+  8000 字封顶+软链拒载；workdir 与全局目录重合
+  只算全局层）；`loadAgentsMd` 改为两层非空以
+  "\n\n" 连接，旧调用方零改动。system 组装全局层
+  段 agentsMdGlobal 保持保护，项目层段
+  agentsMdProject 非保护、截断序 65（记忆 60 之上、
+  技能索引 70 之下：按 52 批来源层级项目高于记忆，
+  与技能同层但技能是本轮命中步骤、项目自述不可信，
+  故先截项目）。两段相邻、段间连接符与旧合并段
+  内部相同，不超预算输出与旧版逐字一致；超预算
+  先截项目层、全局层逐字完整（旧版大全局+大项目
+  会因保护段合计超限抛错）；全局层 alone 超预算
+  仍显式抛错，不静默截机主规则。
+- **inbox unread 上限**：`NYRA_LIMIT_INBOX_UNREAD_MAX`
+  默认 1000（钳 [10, 1e7]）。锁内先数 unread 再
+  追加；超限不删旧 unread、不静默丢新条目、不抛错
+  （appendInbox 多在任务跑完后调用，抛错会把已完成
+  主流程打成失败）——明示拒绝：返回值
+  InboxAppendResult{appended:false, unread, limit,
+  overflowTotal}、stderr 警告带上限/env/计数、账本
+  追加 read=true 的 inbox_overflow 审计行（保原
+  run_id/status/摘要，不占未读名额，受 58 批 read
+  保留压缩界定）；formatUnreadInbox 尾行明示被拒
+  条数。标记已读后恢复入账。
+- **approval-cards pending 过期**：
+  `NYRA_LIMIT_APPROVAL_CARD_TTL_MS` 默认 15 分钟
+  （钳 [1000ms, 7天]，与 58 批 Hub 审批 TTL 对齐）；
+  新卡落 expiresAt，旧卡按 createdAt+TTL 推导，
+  createdAt 不可解析 fail-closed 按过期。新增终态
+  expired：create/decide/pending 与显式 sweep 均在
+  同一把 approval-cards 锁内先过期收尾（追加 expired
+  行、decidedBy=null 不冒充用户决定）再判；decide
+  查过期，过期返回 null 不得批准/拒绝/停止；
+  pending 不再列假 pending。expired 入终态参与
+  58 批 keep 压缩，pending/未知 status 仍全留。
+
+诚实边界：混跑旧版本二进制（不走锁）仍可竞态，
+CAS 只能让新写者显式冲突，旧写者自身仍可能静默
+丢写，属跨版本窗口。遗留已撞号账本不做迁移合并
+（两行都保留、「最新版」取排序末行有歧义，下一改
+从 max+1 顺延不再恶化）。读侧仍无锁（单行 append，
+读到半行按坏行跳过）。appendRevision 全文件扫描
+O(n) 现位于锁内，账本极大时临界区变长；这两本账
+未接分段轮转。semantic 取代重试 3 次仍失败时新
+事实已落盘、旧事实仍 active，属既有部分失败面。
+压缩后重读备注仍用合并版 loadAgentsMd（含项目层
+封顶版），不走 system 预算，既有行为未改。
+overflowTotal 是账本现存计数（overflow 行受 read
+keep 压缩裁剪），非终身累计。审批卡过期只落账本
+expired 行，未记 standalone 运行事件。appendInbox
+锁内全量扫描计数，上限调到极大时扫描成本随之涨。
+tidy undo 窗口、tasks/ 目录保留仍为机主口径登记。
