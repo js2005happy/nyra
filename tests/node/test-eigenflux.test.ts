@@ -235,7 +235,9 @@ test("EigenFluxDoctorTest.test_timeout_probe_does_not_claim_success", () => {
 // 假 CLI：POSIX 写 .sh，Windows 写 .cmd（Windows 不能直接执行 .sh；
 // .cmd/.bat 由 defaultRunProbe 经 cmd.exe /d /c 调用）。
 // 注意超时用例的 cmd 版用 ping 计时：timeout.exe 在 stdin 重定向时会立即返回，
-// 造不出超时；ping -n 11 约等 10 秒，超过 8 秒探针超时。
+// 造不出超时；ping -n 11 约等 10 秒。第 21 批起超时用例注入 500ms 探针
+// 超时（生产恒为 8 秒），假 CLI 睡眠仍远超注入值，映射语义不变、
+// 不再按构造等满 8 秒。
 function writeFakeEigenflux(root: string, shBody: string, cmdBody: string): string {
   if (process.platform === "win32") {
     const path = join(root, "fake-eigenflux.cmd");
@@ -311,7 +313,7 @@ test("EigenFluxProbeTest.test_default_probe_timeout_maps_to_timeout_expired", ()
   const root = makeRoot();
   const home = homeForAgent({ root });
   const fake = writeFakeEigenflux(root, "sleep 10; echo \"EigenFlux v1.0.0\"", "@echo off\r\nping -n 11 127.0.0.1 >nul\r\necho EigenFlux v1.0.0");
-  const result = defaultRunProbe(fake, home, ["version"]);
+  const result = defaultRunProbe(fake, home, ["version"], 500);
   expect(result.status).toBe("failed");
   expect(result.exitCode).toBeNull();
   expect(result.reason).toBe("TimeoutExpired");
