@@ -476,3 +476,36 @@ nyra governance audit deployment [--all] [--json]
 37 个未用局部/私有字段/私有小函数，`tsconfig.json` 开
 `noUnusedLocals` 防回潮；未用参数 26 个多为接口/回调签名，
 `noUnusedParameters` 未开。守卫测试 `test-batch29-dead-code`。
+
+## 类型严格度收尾（第 30 批）
+
+第 29 批留的 26 个未用参数逐项处理完，`tsconfig.json` 开
+`noUnusedParameters`：
+
+- **删参并改调用方（15 个）**：内部函数多余参数——cli 三个子命令
+  handler 的 `workdir` 与 delegate 的 `home`（handler 自己 resolve）、
+  `parseCalendarStart` 的 `now`（无相对时间解析、无调用方传）、
+  `openFixtureBrowser` 的 `task`、`flushUsageToLedger` 的 `data`、
+  `buildPrompt` 的 `room`、`flattenSymbols` 的 `absPath`、
+  `providerPresetRank` 的 `preset`（`scored` 已是该预设的打分表）、
+  `ensurePhoneActionApproval` 的 `home`、`fireOneThreadCron` 的
+  `now`/`minute`（分钟已由调用方记账、证据走 `evidenceExtra`）、
+  `splitYamlKeyValue` 的 `where`（报错行号调用方已带）、discord
+  `onclose` 的事件参数。
+- **下划线前缀保留位置（10 个）**：接口/回调签名必须占位——三个渠道
+  适配器 `pollOnce(_signal)`（`bot/types.ts` 接口，telegram 真用）、
+  middleware 两处 `(_ctx, next)`、office 两处只用下标的 `(_s, i)`、
+  `onFinal(_text, _messages)`（agent 钩子签名）、
+  `defaultThreadCronRunFn` 的 `_threadId`（`ThreadCronRunFn` 签名）。
+- **真接上（1 个）**：`recordEditorEvent` 的 `fields` 此前被丢弃
+  （调用方传的 workspace/chars/files/diagnostics 没落证据），改拼进
+  证据正文的「字段：」行；serve 调用方原把 JSON 拼进 citation，
+  一并去重复。
+
+其他严格项评估（`tsc` 试开计数，2026-12-15）：零成本三项
+`noImplicitOverride`、`noFallthroughCasesInSwitch`、
+`noUncheckedSideEffectImports` 已一并开启；贵的三个留档未开——
+`exactOptionalPropertyTypes` 462 处、`noUncheckedIndexedAccess`
+1129 处、`noPropertyAccessFromIndexSignature` 6012 处，开启需
+逐处改类型口径，单独立项再议。守卫测试
+`test-batch30-strictness`（开关齐 + fields 落证据）。
