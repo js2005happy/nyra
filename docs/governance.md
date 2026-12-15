@@ -1509,3 +1509,64 @@ readJsonLedger 超限抛错的 CLI 呈现未逐处打磨。
 第 54–56 批登记的「sessions/记忆保留、语音/视频落盘
 清扫、磁盘水位守卫」至此已修；Hub 账本非终态积压、
 eval 子进程累积仍为登记项。
+
+## 状态账本压缩、Hub 积压与 system 总量（第 58 批）
+
+- **mac 连接闸红根因**：56 批 CI macOS
+  test-batch55-connection-gates 期望 429 实得 200，不是
+  产品回归——测试丢弃 4 条 SSE 的未读 Response，Bun GC
+  回收 body 关 socket，服务端在途计数提前释放（本地
+  `Bun.gc(true)` 确定性复现，保留 Response 对照组正常）。
+  修测试保活 Response 并加 GC 守卫，断言未放宽；真实
+  客户端持有 Response，丢弃 body 关连接是正确行为。
+- **状态账本压缩**（56 批登记）：dry-runs、approval-cards、
+  inbox、memory-proposals 四本做终态保留压缩——非终态
+  （recorded/pending/unread/未知 status）与坏行全留，
+  终态留最新 1000（`NYRA_LIMIT_*_KEEP`，下限钳 10）；
+  写入/决定/压缩同走一把 fileLock 再原子 rename，防
+  rename 吞并发追加。自动触发带滞后（文件大小/可删行
+  攒量/节省量），终态可暂时超过 keep，显式 compact 或
+  攒够后收敛——防每次写都全量重写。memory-tidy 只修
+  崩溃安全（原子写+锁），不开保留裁剪（applied 裁剪
+  等于关 undo 窗口，机主决策）。runs 既有终态 prune
+  挂启动清扫。分段读者漏接两处（memoryGate 拒绝记录、
+  scheduler schedule-returns）改读全部段。
+- **明确不自动动**：memory-entries/semantic-facts 修订
+  历史（证据门本体）、knowledge notes（内容本体+向量
+  引用）、runs 单文件 events（证据链）、sessions/
+  MEMORY.md（57 批机主决策）。inbox 从不标已读的
+  unread 无界、approval pending 过期、tidy undo 窗口、
+  tasks/ 目录保留，均为机主口径登记项。
+- **Hub 非终态积压**：准入闸单点在 create/request 内
+  持 hub 锁——任务非终态全局 256/单目标 8/单来源 32，
+  审批 pending 全局 128/单 origin 32/单 task 8
+  （`NYRA_LIMIT_HUB_*`），超限类型化拒绝、绝不淘汰
+  已有条目，幂等命中不占名额，拒绝记
+  hub_task_rejected/hub_approval_rejected 事件（只记
+  计数不记正文）。过期收尾 sweep：过期任务追加 timeout、
+  过期审批追加 expired 终态行（审批 expiresAt 默认
+  15 分钟，旧 pending 按 createdAt+TTL 推导，过期不得
+  批准）；准入与 tick（30 秒节流）都先收尾再计数/转发。
+  入站 deadline 以本机接收时刻起算，发送方 created_at
+  钳制（未来时间不再永不过期占名额）。pendingSends
+  512/单目标 128，满时不推进标记、明示、排空后重试；
+  resultSummary 截 20000 字与帧上限对齐。
+- **system 段总量硬截**：`NYRA_LIMIT_SYSTEM_CHARS`
+  默认 131072（钳 16384–1000000）。段落结构化
+  {id,保护,截断序}；不超预算逐字等于旧 join、无摘要。
+  超预算按序截非保护段（文风<RepoMap<回忆<主动记忆<
+  语义事实<记忆<技能索引<技能全文<延迟工具<后端/Poppy），
+  行边界截、保留段头、截断明示计入预算，末尾预算
+  摘要逐段对账且自身计入总量，结果保证不超预算。
+  保护段（BASE/MODE/机器人身份/Soul/AGENTS.md 合并段）
+  永不静默截，alone 超预算显式抛错列各段字数与 env
+  名，由机主调高预算或精简——不替机主砍指令。
+
+诚实边界：agentsMd 是全局+项目合并段无法拆分，整段
+按保护计，项目层也占保护额度；拆分 loadAgentsMd
+返回值后可把项目层降为非保护。保护段超限是抛错
+fail-closed（本轮 run 失败、报错可操作），不是降级
+继续。Hub 审批被拒后对端按既有 nack 语义每 tick
+重试一帧（帧速率闸兜底），未改。账本压缩的滞后
+意味着磁盘占用收敛有延迟；非终态积压靠过期语义
+界定（Hub 已做，approval-cards/inbox 仍登记）。
