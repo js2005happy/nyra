@@ -106,7 +106,7 @@ export interface TaintCheckInput {
   /** 目标：URL、命令、收件人等，越具体越好。 */
   targetText: string;
   tracker: TaintTracker;
-  allowlist?: string[];
+  allowlist?: string[] | undefined;
 }
 
 export interface TaintCheckResult {

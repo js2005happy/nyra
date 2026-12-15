@@ -501,8 +501,8 @@ export async function installTeamPack(
   opts: {
     config: Record<string, unknown>;
     runner?: ReviewerLike | null;
-    force?: boolean;
-    store?: RunStore;
+    force?: boolean | undefined;
+    store?: RunStore | undefined;
     runId?: string;
     sourceLabel: string;
   },

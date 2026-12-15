@@ -1801,7 +1801,7 @@ this.store.setStatus(this.runId, "failed", { error: `${(err as Error)?.name?? "E
 throw err;
 } finally {
 this.agent.onEvent = this.previous;
-this.agent.ctx.approvalObserver = this.previousApproval?? undefined;
+if (this.previousApproval) this.agent.ctx.approvalObserver = this.previousApproval; else delete this.agent.ctx.approvalObserver;
 this.agent.onFinal = this.previousFinal;
 }
 }
@@ -1829,7 +1829,7 @@ export function loadCompletedWriteKeys(store: RunStore, runId: string): Set<stri
 export function prepareResume(
 store: RunStore,
 runId: string,
-opts?: { workdir?: string; mode?: string; maxTurns?: number; home?: string},
+opts?: { workdir?: string; mode?: string | undefined; maxTurns?: number; home?: string | undefined },
 ): [RunState, Record<string, unknown>[], number] {
 const state = store.markStale(runId);
 if (!["interrupted", "failed", "incomplete", "awaiting_approval", "verify_failed"].includes(state.status)) {

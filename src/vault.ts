@@ -172,7 +172,7 @@ export function verifier(macKey: Buffer): string {
 
 export interface VaultOptions {
   /** 测试注入时钟（默认 Date.now）；生产不要传。 */
-  clock?: () => number;
+  clock?: (() => number) | undefined;
   /** 测试注入锁死基础时长毫秒（默认 UNLOCK_LOCKOUT_BASE_MS）；生产不要传。 */
   lockoutBaseMs?: number;
 }

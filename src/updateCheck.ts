@@ -51,7 +51,7 @@ export interface UpdateCheckResult {
 
 export interface ReleaseInfo {
   tag_name: string;
-  html_url?: string;
+  html_url?: string | undefined;
 }
 
 async function defaultFetchRelease(url: string): Promise<ReleaseInfo> {

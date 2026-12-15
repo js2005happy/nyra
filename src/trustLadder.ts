@@ -265,8 +265,8 @@ function pendingSpotChecks(subject: TrustSubject): TrustEvidence[] {
 }
 
 export interface RecordEvidenceOpts extends TrustOpts {
-  action?: string;
-  note?: string;
+  action?: string | undefined;
+  note?: string | undefined;
   /** 随机数来源（默认 Math.random；测试里传确定性函数）。 */
   random?: () => number;
 }

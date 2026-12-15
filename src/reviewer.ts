@@ -416,7 +416,7 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
       args: Record<string, unknown>;
       task?: string;
       recentMessages?: string[];
-      runner?: ReviewerLike | null;
+      runner?: ReviewerLike | null | undefined;
       /** 读红线账本的 home（不传时只用默认表）；runReviewGate 会传 ctx.home。 */
       home?: string | null;
       /** 缺口 28：当前运行用的 Soul；不传时按 config.soul.agent 解析，默认 "default"。 */

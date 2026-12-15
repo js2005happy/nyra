@@ -496,7 +496,7 @@ export interface PatrolResult {
 */
 export async function runPatrol(
   resp: Responsibility,
-  opts: { home: string; workdir: string; provider?: Provider; config?: Record<string, unknown> | null; reviewerRunner?: ReviewerLike | null },
+  opts: { home: string; workdir: string; provider?: Provider | undefined; config?: Record<string, unknown> | null; reviewerRunner?: ReviewerLike | null },
 ): Promise<PatrolResult> {
   const home = opts.home;
   const workdir = opts.workdir;

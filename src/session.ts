@@ -620,7 +620,7 @@ export interface DelegationVerificationMarks {
   /** 不通过的检查 id。 */
   fail?: string[];
   /** 产物摘要，同时作人工确认的证据。 */
-  note?: string;
+  note?: string | undefined;
 }
 
 export async function completeDelegation(
@@ -745,7 +745,7 @@ export function shareInSession(home: string, opts: {
   from: string;
   to?: string[];
   items: { kind: string; label: string }[];
-  runId?: string;
+  runId?: string | undefined;
 }): SessionShare {
   if (!opts.items.length) throw new SessionError("共享要有至少一项（--kind + --label）");
   for (const item of opts.items) {

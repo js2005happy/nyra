@@ -423,7 +423,7 @@ export function updateTenet(
   home: string,
   agent: string,
   id: string,
-  patch: { text?: string; deny?: string[] },
+  patch: { text?: string | undefined; deny?: string[] | undefined },
 ): SoulTenet {
   const soul = loadSoul(home, agent);
   const tenet = soul.tenets.find((t) => t.id === id);
@@ -530,7 +530,7 @@ export function reviewSoulInvariant(opts: {
   home: string | null;
   agentId: string;
   tool: string;
-  target?: string;
+  target?: string | undefined;
   workdir?: string;
 }): ReviewVerdict {
   const block = soulInvariantBlock(opts.home, opts.agentId, opts.tool, opts.target, opts.workdir);

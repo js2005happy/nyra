@@ -338,7 +338,7 @@ function emptyReport(): ReconcilerScanReport {
 /** 扫一遍在跑的任务板任务（Pi Bot reconciler 的定时扫描通道）。 */
 export function scanReconciler(
   home: string,
-  opts?: { settings?: ReconcilerSettings; providers?: ReconcilerProviders },
+  opts?: { settings?: ReconcilerSettings; providers?: ReconcilerProviders | undefined },
 ): ReconcilerScanReport {
   const settings = opts?.settings ?? resolveReconcilerSettings(loadConfig(home));
   const report = emptyReport();
@@ -392,7 +392,7 @@ export function runDueReconciliations(
 export function settleReconcilerRun(
   home: string,
   runId: string,
-  opts?: { settings?: ReconcilerSettings; providers?: ReconcilerProviders },
+  opts?: { settings?: ReconcilerSettings; providers?: ReconcilerProviders | undefined },
 ): { found: boolean; result: ReconcileOneResult | null } {
   const settings = opts?.settings ?? resolveReconcilerSettings(loadConfig(home));
   const task = listKanbanTasks(home, { status: "working" }).find((t) => t.runId === runId);

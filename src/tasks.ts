@@ -95,7 +95,7 @@ export function addTask(
   opts?: {
     workdir?: string; mode?: string; verifyCmd?: string | null; maxTurns?: number;
     store?: RunStore; config?: Record<string, unknown> | null; trustAgentsVerify?: boolean;
-    home?: string;
+    home?: string | undefined;
     /**
      * 缺口 8：无人值守巡查——为 true 时模式强制 readonly（调用方传 auto 也
      * 按 readonly 落盘），并在运行记录里记 unattended: true。队列任务与
@@ -274,7 +274,7 @@ function deferApproval(tool: string, summary: string): never {
   throw new ApprovalRequired(tool, summary);
 }
 
-export function buildProvider(config?: Record<string, unknown> | null, home?: string): [Provider, Record<string, unknown>] {
+export function buildProvider(config?: Record<string, unknown> | null | undefined, home?: string): [Provider, Record<string, unknown>] {
   const cfg = config ?? loadConfig(home);
   const profile = resolveProfile(null, cfg);
   const resolved = resolveProvider({ home: home ?? resolveHome(), config: cfg, providerName: profile.provider, model: profile.model ?? undefined });
@@ -285,7 +285,7 @@ export function buildProvider(config?: Record<string, unknown> | null, home?: st
 
 export async function runOne(
   state: RunState,
-  opts: { store: RunStore; provider: Provider; config?: Record<string, unknown> | null; resume?: boolean; interactive?: boolean; approveFn?: ((tool: string, summary: string, details?: Record<string, unknown>) => Promise<boolean | "always"> | boolean | "always") | null; home?: string; quietInbox?: boolean },
+  opts: { store: RunStore; provider: Provider; config?: Record<string, unknown> | null | undefined; resume?: boolean; interactive?: boolean; approveFn?: ((tool: string, summary: string, details?: Record<string, unknown>) => Promise<boolean | "always"> | boolean | "always") | null; home?: string | undefined; quietInbox?: boolean },
 ): Promise<[RunState, string]> {
   const [timeout, retries] = resolveVerifySettings(null, null, opts.config ?? null);
   const messages = loadSession(state.session_id, opts.home) ?? [];
@@ -341,7 +341,7 @@ export async function runOne(
   }
 }
 
-export async function workerOnce(opts?: { store?: RunStore; provider?: Provider; config?: Record<string, unknown> | null; home?: string; onTaskResult?: (result: { name: string; status: string; summary: string }) => Promise<void> | void }): Promise<[RunState, string][]> {
+export async function workerOnce(opts?: { store?: RunStore; provider?: Provider; config?: Record<string, unknown> | null; home?: string; onTaskResult?: ((result: { name: string; status: string; summary: string }) => Promise<void> | void) | undefined }): Promise<[RunState, string][]> {
   const store = opts?.store ?? taskStore(opts?.home);
   const provider = opts?.provider ?? buildProvider(opts?.config, opts?.home)[0];
   const processed: [RunState, string][] = [];

@@ -47,9 +47,9 @@ export interface SearchSessionsOptions {
   query?: string | null;
   scope?: "project" | "all";
   projectDir?: string | null;
-  sessionId?: string | null;
-  after?: number | null;
-  before?: number | null;
+  sessionId?: string | null | undefined;
+  after?: number | null | undefined;
+  before?: number | null | undefined;
   limit?: number;
   snippetsPerSession?: number;
 }

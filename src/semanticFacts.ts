@@ -201,7 +201,7 @@ export function isFactExpired(fact: SemanticFact, now = new Date()): boolean {
  */
 export function listSemanticFacts(
   home?: string,
-  opts: { status?: SemanticFactStatus; includeSuperseded?: boolean; includeExpired?: boolean; limit?: number; now?: Date } = {},
+  opts: { status?: SemanticFactStatus | undefined; includeSuperseded?: boolean | undefined; includeExpired?: boolean | undefined; limit?: number; now?: Date } = {},
 ): SemanticFact[] {
   const now = opts.now ?? new Date();
   const latest = new Map<string, SemanticFactRevision>();
@@ -258,7 +258,7 @@ export interface CreateSemanticFactInput {
 export function createSemanticFact(
   home: string | undefined,
   input: CreateSemanticFactInput,
-  opts: { actor?: string; now?: Date } = {},
+  opts: { actor?: string; now?: Date | undefined } = {},
 ): SemanticFact | null {
   const subject = typeof input.subject === "string" ? input.subject.trim() : "";
   const content = typeof input.content === "string" ? input.content.trim() : "";
@@ -486,7 +486,7 @@ export function buildFactExtractionPrompt(userTurns: readonly string[]): string 
 /** 模型抽取注入点：测试传假 runner，真跑走默认的 Provider.chat。 */
 export type SemanticModelRunner = (prompt: string) => Promise<{
   text: string;
-  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null;
+  usage?: { prompt_tokens?: number | undefined; completion_tokens?: number | undefined; total_tokens?: number | undefined } | null;
 }>;
 
 /** 默认的模型抽取：一次 Provider.chat（60 秒超时，不带工具），失败抛错由调用方兜底。 */
@@ -522,7 +522,7 @@ function recordFactSpend(
   home: string,
   config: Record<string, unknown>,
   provider: Provider,
-  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null | undefined,
+  usage: { prompt_tokens?: number | undefined; completion_tokens?: number | undefined; total_tokens?: number | undefined } | null | undefined,
   now: Date,
 ): number | null {
   try {
@@ -548,7 +548,7 @@ function recordFactSpend(
 export async function runModelExtraction(
   home: string,
   sessionId: string,
-  opts: { now?: Date; messages?: readonly Record<string, unknown>[]; modelRunner?: SemanticModelRunner } = {},
+  opts: { now?: Date; messages?: readonly Record<string, unknown>[]; modelRunner?: SemanticModelRunner | undefined } = {},
 ): Promise<ModelExtractionResult> {
   const now = opts.now ?? new Date();
   const config = loadConfig(home);
@@ -590,7 +590,7 @@ export async function runModelExtraction(
     }
     runner = defaultFactModelRunner(provider);
   }
-  let out: { text: string; usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null };
+  let out: { text: string; usage?: { prompt_tokens?: number | undefined; completion_tokens?: number | undefined; total_tokens?: number | undefined } | null };
   try {
     out = await runner(buildFactExtractionPrompt(kept));
   } catch {

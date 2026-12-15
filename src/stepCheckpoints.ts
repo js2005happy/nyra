@@ -220,7 +220,7 @@ export type StepCheckpointFetch = (url: string, init?: Record<string, unknown>) 
  *  NYRA_STEP_CHECKPOINT_TOKEN（Authorization: Bearer，绝不落盘、不进日志）。 */
 export function createRemoteStepCheckpointStore(
   baseUrl: string,
-  opts?: { token?: string; fetchFn?: StepCheckpointFetch },
+  opts?: { token?: string; fetchFn?: StepCheckpointFetch | undefined },
 ): StepCheckpointStore {
   const base = baseUrl.replace(/\/+$/, "");
   if (!/^https?:\/\//.test(base)) throw new StepCheckpointError(`远端检查点地址须是 http(s):// 开头：${baseUrl}`);

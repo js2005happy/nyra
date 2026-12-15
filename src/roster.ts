@@ -96,7 +96,7 @@ function rowFromKanbanTask(t: KanbanTask, nowMs: number): RosterRow {
 
 /** 现算花名册：注册表行 + 没绑注册表行的任务板 delegate 任务。
  * 默认只含未终态的行（在跑的才值得看），--all 才含终态行。 */
-export function buildRoster(home: string, opts?: { now?: Date; includeTerminal?: boolean; agent?: string }): RosterRow[] {
+export function buildRoster(home: string, opts?: { now?: Date; includeTerminal?: boolean; agent?: string | undefined }): RosterRow[] {
   const nowMs = (opts?.now ?? new Date()).getTime();
   const rows: RosterRow[] = [];
   const byRunId = new Map<string, RosterRow>();

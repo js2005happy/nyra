@@ -343,8 +343,8 @@ export async function transcribeAudio(opts: {
   input: VoiceAudioInput;
   config: VoiceConfig;
   endpoint: HttpEndpoint | null;
-  runCommand?: CommandRunner;
-  fetchFn?: typeof fetch;
+  runCommand?: CommandRunner | undefined;
+  fetchFn?: typeof fetch | undefined;
 }): Promise<Transcription> {
   const run = opts.runCommand ?? defaultRunner;
   const local = localSttAvailable(opts.config, run);
@@ -415,7 +415,7 @@ export function playAudioFile(path: string, cfg: VoiceConfig, run: CommandRunner
 /** `nyra voice` 的输入注入（测试用：假 fetch / 假命令执行器）。 */
 export interface VoiceCliInput {
   fetchFn?: typeof fetch;
-  runCommand?: CommandRunner;
+  runCommand?: CommandRunner | undefined;
 }
 
 export async function handleVoice(argv: string[], home: string, input?: VoiceCliInput): Promise<number> {

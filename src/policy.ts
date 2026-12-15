@@ -587,15 +587,15 @@ export function appendPolicyAudit(home: string, entry: Record<string, unknown>):
 
 export interface PolicyCallContext {
   tool: string;
-  target?: string;
-  botId?: string;
-  actorId?: string;
-  actorRole?: string;
-  filePath?: string;
-  initiatorKind?: string;
-  command?: string;
-  pageUrl?: string;
-  pageHost?: string;
+  target?: string | undefined;
+  botId?: string | undefined;
+  actorId?: string | undefined;
+  actorRole?: string | undefined;
+  filePath?: string | undefined;
+  initiatorKind?: string | undefined;
+  command?: string | undefined;
+  pageUrl?: string | undefined;
+  pageHost?: string | undefined;
   mcpServer?: string;
   mcpTool?: string;
   mode?: string;

@@ -78,7 +78,7 @@ const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
 export interface PoppyOptions {
   /** 测试注入：替代全局 fetch；注入时跳过真实 DNS 预检（不触网）。 */
-  fetchFn?: typeof fetch;
+  fetchFn?: typeof fetch | undefined;
   /** 超时毫秒，默认 6000（与 Python TIMEOUT=6 一致）。 */
   timeoutMs?: number;
 }
@@ -363,7 +363,7 @@ interface FetchOutcome {
 
 async function fetchPublicHttps(
   startUrl: string,
-  opts: { allowRedirect: boolean; allowNotFound: boolean; fetchFn?: typeof fetch; timeoutMs: number },
+  opts: { allowRedirect: boolean; allowNotFound: boolean; fetchFn?: typeof fetch | undefined; timeoutMs: number },
 ): Promise<FetchOutcome> {
   const fetchFn = opts.fetchFn ?? globalThis.fetch;
   const checkDns = opts.fetchFn === undefined;

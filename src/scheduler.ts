@@ -293,7 +293,7 @@ export function readScheduleReturns(home: string): ScheduleReturnReceipt[] {
 
 export async function runDaemon(
   agentFactory: (task: ScheduleTask) => Promise<string>,
-  opts?: { interval?: number; path?: string; stopAfter?: number | null; pollers?: Array<() => Promise<void>>; onTaskResult?: TaskResultCallback },
+  opts?: { interval?: number; path?: string | undefined; stopAfter?: number | null; pollers?: Array<() => Promise<void>>; onTaskResult?: TaskResultCallback | undefined },
 ): Promise<number> {
   const interval = opts?.interval ?? 60.0;
   let rounds = 0;

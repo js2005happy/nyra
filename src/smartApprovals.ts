@@ -19,8 +19,8 @@ export type SmartVerdict = "APPROVE" | "DENY" | "ESCALATE";
 
 export interface SmartApprovalConfig {
   reviewer_enabled?: boolean;
-  reviewer_provider?: string;
-  reviewer_model?: string;
+  reviewer_provider?: string | undefined;
+  reviewer_model?: string | undefined;
 }
 
 export function smartApprovalConfig(config: Record<string, unknown>): SmartApprovalConfig {

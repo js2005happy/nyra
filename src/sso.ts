@@ -161,7 +161,7 @@ export function normalizeIssuer(issuer: unknown): string | null {
 export function addSsoProvider(
   home: string,
   input: { id: string; issuer: string; client_id: string; name?: string; scopes?: string[] },
-  opts?: { clock?: () => number; runId?: string | null },
+  opts?: { clock?: (() => number) | undefined; runId?: string | null },
 ): SsoProvider {
   if (!SSO_PROVIDER_ID_RE.test(input.id)) throw new SsoError("身份提供方 id 不合法：小写字母开头、字母数字 _ -、最长 32 字");
   const issuer = normalizeIssuer(input.issuer);
@@ -345,7 +345,7 @@ export interface SsoUserinfo {
 }
 
 /** 取 OIDC userinfo：只要 sub + 已验证邮箱；未验证的邮箱不能建账号（fail-closed）。 */
-export async function fetchSsoUserinfo(opts: { userinfoEndpoint: string; accessToken: string; fetchFn?: FetchFn }): Promise<SsoUserinfo> {
+export async function fetchSsoUserinfo(opts: { userinfoEndpoint: string; accessToken: string; fetchFn?: FetchFn | undefined }): Promise<SsoUserinfo> {
   const fn = opts.fetchFn ?? (fetch as unknown as FetchFn);
   const data = await fetchJson(opts.userinfoEndpoint, async (url: string, init?: Record<string, unknown>) => {
     return fn(url, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), Authorization: "Bearer " + opts.accessToken } });
@@ -375,7 +375,7 @@ async function exchangeSsoCode(opts: {
   code: string;
   redirectUri: string;
   codeVerifier: string;
-  fetchFn?: FetchFn;
+  fetchFn?: FetchFn | undefined;
 }): Promise<string> {
   if (!opts.client.client_secret) throw new SsoError("SSO 客户端缺少 client_secret（机密客户端需要它）");
   const data = await postForm(
@@ -403,8 +403,8 @@ async function exchangeSsoCode(opts: {
 export async function runSsoIdentity(opts: {
   provider: SsoProvider;
   client: OAuthClient;
-  fetchFn?: FetchFn;
-  openUrl?: (url: string) => void | Promise<void>;
+  fetchFn?: FetchFn | undefined;
+  openUrl?: ((url: string) => void | Promise<void>) | undefined;
 }): Promise<SsoUserinfo & { issuer: string }> {
   const discovery = await discoverProvider(opts.provider.issuer, opts.fetchFn);
   const state = newAuthState();
@@ -452,10 +452,10 @@ export async function loginWithSso(opts: {
   home: string;
   provider: SsoProvider;
   client: OAuthClient;
-  fetchFn?: FetchFn;
-  openUrl?: (url: string) => void | Promise<void>;
-  clock?: () => number;
-  stores?: AccountsStores;
+  fetchFn?: FetchFn | undefined;
+  openUrl?: ((url: string) => void | Promise<void>) | undefined;
+  clock?: (() => number) | undefined;
+  stores?: AccountsStores | undefined;
   runId?: string | null;
 }): Promise<{ account: Account; session: { id: string; token: string; expires_at: string } }> {
   const info = await runSsoIdentity({ provider: opts.provider, client: opts.client, fetchFn: opts.fetchFn, openUrl: opts.openUrl });

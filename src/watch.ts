@@ -641,7 +641,7 @@ function emptyReport(): WatchScanReport {
  */
 export async function checkWatches(
   home: string,
-  opts?: { providers?: WatchProviders; onlyId?: string },
+  opts?: { providers?: WatchProviders | undefined; onlyId?: string },
 ): Promise<WatchScanReport> {
   const store = loadWatchStore(home);
   const report = emptyReport();

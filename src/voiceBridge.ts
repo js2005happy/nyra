@@ -139,7 +139,7 @@ export interface MintedVoiceBridgeCredential {
  */
 export function mintVoiceBridgeCredential(
   home: string,
-  input: { deviceId: string; scope: string; ttlSec?: number },
+  input: { deviceId: string; scope: string; ttlSec?: number | undefined },
   now: number = Date.now(),
 ): MintedVoiceBridgeCredential {
   const deviceId = validateVoiceBridgeDeviceId(input.deviceId);

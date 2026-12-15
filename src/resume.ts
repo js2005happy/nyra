@@ -170,7 +170,7 @@ export function findRunStore(home: string, runId: string): { store: RunStore; st
 
 export function registerSubagentRun(
   home: string,
-  opts: { runId: string; agent?: string; sessionId?: string; workdir?: string; mode?: string; autoResume?: boolean; unattended?: boolean; mandateId?: string; parentRunId?: string; delegateDepth?: number },
+  opts: { runId: string; agent?: string | undefined; sessionId?: string; workdir?: string | undefined; mode?: string | undefined; autoResume?: boolean; unattended?: boolean; mandateId?: string | undefined; parentRunId?: string | undefined; delegateDepth?: number },
 ): SubagentRun {
   const registry = loadSubagentRegistry(home);
   const existing = registry.runs.find((r) => r.runId === opts.runId);
@@ -199,7 +199,7 @@ export function getSubagentRun(home: string, runId: string): SubagentRun {
   return getRun(loadSubagentRegistry(home), runId);
 }
 
-export function listSubagentRuns(home: string, filter?: { status?: SubagentStatus; agent?: string }): SubagentRun[] {
+export function listSubagentRuns(home: string, filter?: { status?: SubagentStatus | undefined; agent?: string | undefined }): SubagentRun[] {
   const registry = loadSubagentRegistry(home);
   return registry.runs
     .filter((r) => (!filter?.status || r.status === filter.status) && (!filter?.agent || r.agent === filter.agent))
@@ -321,7 +321,7 @@ export interface PreparedResume {
 export function prepareSubagentResume(
   home: string,
   runId: string,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean | undefined },
 ): PreparedResume {
   const registry = loadSubagentRegistry(home);
   const row = getRun(registry, runId);
@@ -465,7 +465,7 @@ export function queueSteer(
   home: string,
   runId: string,
   text: string,
-  opts?: { by?: string },
+  opts?: { by?: string | undefined },
 ): QueuedSteer {
   const clean = (text ?? "").trim();
   if (!clean) throw new ResumeError("引导文本不能为空");
@@ -556,7 +556,7 @@ function routeKanbanTaskToReview(home: string, runId: string, by: string, step: 
 export function requestSubagentStop(
   home: string,
   runId: string,
-  opts?: { by?: string; reason?: string },
+  opts?: { by?: string | undefined; reason?: string | undefined },
 ): StopReport {
   const by = (opts?.by ?? "operator").slice(0, 60);
   const reason = (opts?.reason ?? "").trim().slice(0, 200);
@@ -610,7 +610,7 @@ export function requestSubagentStop(
 export function acknowledgeSubagentStop(
   home: string,
   runId: string,
-  opts?: { by?: string; step?: string },
+  opts?: { by?: string | undefined; step?: string | undefined },
 ): SubagentRun {
   const by = (opts?.by ?? "operator").slice(0, 60);
   const registry = loadSubagentRegistry(home);
@@ -639,7 +639,7 @@ export function acknowledgeSubagentStop(
 export function markSubagentStopped(
   home: string,
   runId: string,
-  opts?: { by?: string; step?: string },
+  opts?: { by?: string | undefined; step?: string | undefined },
 ): SubagentRun {
   const by = (opts?.by ?? "agent").slice(0, 60);
   const registry = loadSubagentRegistry(home);
@@ -660,7 +660,7 @@ export function markSubagentStopped(
 
 /** 取消停止请求：清掉 stopRequestedAt/By/Note，行回到可续跑状态。
  * 任务板任务若已因这次请求进了 review，不自动搬回来——等人用 kanban decide 定。 */
-export function cancelSubagentStop(home: string, runId: string, opts?: { by?: string }): SubagentRun {
+export function cancelSubagentStop(home: string, runId: string, opts?: { by?: string | undefined }): SubagentRun {
   const by = (opts?.by ?? "operator").slice(0, 60);
   const registry = loadSubagentRegistry(home);
   const row = getRun(registry, runId);

@@ -32,7 +32,7 @@ import { appendSsoAudit, mirrorEvent, type SsoAuditAction } from "./sso.ts";
 
 export class ScimError extends Error {
   readonly status: number;
-  readonly scimType?: string;
+  readonly scimType?: string | undefined;
   constructor(status: number, detail: string, scimType?: string) {
     super(detail);
     this.name = "ScimError";
@@ -222,7 +222,7 @@ export function toScimGroup(group: ScimGroup, accounts: Account[]): Record<strin
 export async function createScimGroup(
   home: string,
   input: { displayName: string; role?: AccountRole; members?: string[] },
-  opts?: { stores?: AccountsStores },
+  opts?: { stores?: AccountsStores | undefined },
 ): Promise<ScimGroup> {
   const name = (input.displayName ?? "").trim();
   if (!name) throw new ScimError(400, "displayName 不能为空", "invalidValue");
@@ -288,7 +288,7 @@ export async function addGroupMember(
   home: string,
   groupId: string,
   accountId: string,
-  opts?: { stores?: AccountsStores },
+  opts?: { stores?: AccountsStores | undefined },
 ): Promise<ScimGroup> {
   const directory = opts?.stores?.directory ?? new AccountStore(home);
   const account = await directory.findById(accountId);
@@ -333,8 +333,8 @@ export interface ScimRequest {
   headers?: Record<string, string | string[] | undefined>;
   bodyText?: string;
   home: string;
-  stores?: AccountsStores;
-  clock?: () => number;
+  stores?: AccountsStores | undefined;
+  clock?: (() => number) | undefined;
 }
 
 export interface ScimResponse {
@@ -410,7 +410,7 @@ async function setUserActive(
   home: string,
   account: Account,
   active: boolean,
-  opts: { stores?: AccountsStores; clock?: () => number },
+  opts: { stores?: AccountsStores | undefined; clock?: (() => number) | undefined },
 ): Promise<Account> {
   const isActive = account.status !== "suspended";
   if (active === isActive) return account;
@@ -427,7 +427,7 @@ async function setUserActive(
 async function deleteUser(
   home: string,
   account: Account,
-  opts: { stores?: AccountsStores; clock?: () => number },
+  opts: { stores?: AccountsStores | undefined; clock?: (() => number) | undefined },
 ): Promise<void> {
   // DELETE = 停用 + 清 externalId + 移出全部群组；账号记录保留备审计，不硬删。
   if (account.status !== "suspended") await suspendAccount(home, account.id, opts);

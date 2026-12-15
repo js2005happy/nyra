@@ -28,7 +28,7 @@ export interface RealtimeVoiceInput {
   endpoint: HttpEndpoint | null;
   /** 测试注入的命令执行器 / fetch（不给就用默认）。 */
   runCommand?: CommandRunner;
-  fetchFn?: typeof fetch;
+  fetchFn?: typeof fetch | undefined;
 }
 
 /** provider 的一次转写结果（与 transcribeAudio 的 Transcription 同款）。 */

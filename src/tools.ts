@@ -213,7 +213,7 @@ export function classifierFromConfig(home: string | null): { tier: ClassifierTie
 /** S4：委派选项——子 Agent 的隔离方式、工具白名单与模型。 */
 export interface DelegateOptions {
   /** worktree = 在独立 git worktree 里跑，主工作区不受影响，结束后给 diff 摘要。 */
-  isolation?: "none" | "worktree";
+  isolation?: "none" | "worktree" | undefined;
   /** 工具白名单；给了就只保留这些工具（其余对子 Agent 禁用）。 */
   tools?: string[];
   /**
@@ -272,7 +272,7 @@ export interface DelegateOptions {
    * 收到后在途调用能被掐断（模型请求 abort、子进程 kill）。父级在
    * delegateDetailed 里把当轮信号传进来；不传时子任务只认自己的信号。
    */
-  signal?: AbortSignal;
+  signal?: AbortSignal | undefined;
   /**
    * 第 2 批 G-P1-8：外来 agent 隔离分支——为 true 时强制 worktree 隔离
    * （isolation 哪怕传了 none 也会被改成 worktree），且 worktree 建在具名
@@ -428,7 +428,7 @@ export interface ToolContext {
   poppyEnabled?: boolean;
   streamToolOutput?: boolean;
   onEvent?: ((kind: string, data: Record<string, unknown>) => void) | null;
-  multiModelFactory?: (name: string, model: string | null) => ProviderLike;
+  multiModelFactory?: ((name: string, model: string | null) => ProviderLike) | undefined;
   browser?: CDPBrowser | null;
   /** 当前 ctx.browser 是哪个浏览器（chrome/edge）；没记就是没指定，沿用已连的那个。 */
   browserKind?: BrowserKind;
@@ -2538,7 +2538,7 @@ async function fetchChecked(url: string, init: RequestInit, timeoutMs?: number, 
     const combined = signal ? combineSignals([signal, controller.signal]) : controller.signal;
     let res: Response;
     try {
-      res = await fetch(current, { ...init, method, body, headers, redirect: "manual", signal: combined });
+      res = await fetch(current, { ...init, method, body: body ?? null, headers, redirect: "manual", signal: combined });
     } catch (err: unknown) {
       if (signal?.aborted) throw cancelErrorFromSignal(signal, "stop");
       throw err;
@@ -3136,7 +3136,7 @@ async function guardComputerAction(
   const getForegroundTitle = typeof maybeActiveWindow === "function"
     ? async (): Promise<string | null> => {
       try {
-        const win = await (computer as unknown as { activeWindow: () => Promise<{ title?: string } | null> }).activeWindow();
+        const win = await (computer as unknown as { activeWindow: () => Promise<{ title?: string | undefined } | null> }).activeWindow();
         return win?.title ?? null;
       } catch {
         return null;
@@ -4200,7 +4200,7 @@ async function toolShopifyInventory(ctx: ToolContext, args: Record<string, unkno
   }
 }
 
-async function toolSlackChannels(ctx: ToolContext, limit?: number, cursor?: string): Promise<string> {
+async function toolSlackChannels(ctx: ToolContext, limit?: number | undefined, cursor?: string): Promise<string> {
   let client: SlackApiClient;
   try {
     client = resolveSlackClient(ctx);
@@ -4218,7 +4218,7 @@ async function toolSlackChannels(ctx: ToolContext, limit?: number, cursor?: stri
   }
 }
 
-async function toolSlackHistory(ctx: ToolContext, channelId: string, limit?: number, cursor?: string): Promise<string> {
+async function toolSlackHistory(ctx: ToolContext, channelId: string, limit?: number | undefined, cursor?: string): Promise<string> {
   let client: SlackApiClient;
   try {
     client = resolveSlackClient(ctx);

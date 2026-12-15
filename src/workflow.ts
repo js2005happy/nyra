@@ -1323,12 +1323,12 @@ export interface WorkflowRunOptions {
   workdir: string;
   mode: "normal" | "readonly";
   interactive: boolean;
-  maxCostUsd?: number;
+  maxCostUsd?: number | undefined;
   providerFactory?: () => Promise<ProviderLike>;
   dryRun?: boolean;
   trial?: boolean;
   /** 步级检查点 store（G-P1-40；测试传内存 store，不传默认按配置解析）。 */
-  stepCheckpointStore?: StepCheckpointStore;
+  stepCheckpointStore?: StepCheckpointStore | undefined;
   /** G-P1-41：interrupt resume 时带的步骤输入覆盖（只给 edit 决定用），
    *  按步骤 id 索引；续跑前已按步骤类型校验过。 */
   stepInputOverrides?: Map<string, Record<string, unknown>>;
@@ -2266,9 +2266,9 @@ export interface WorkflowRunRequest {
   mode: "normal" | "readonly";
   interactive: boolean;
   maxCostUsd?: number;
-  providerFactory?: () => Promise<ProviderLike>;
+  providerFactory?: (() => Promise<ProviderLike>) | undefined;
   /** 步级检查点 store（G-P1-40；测试传内存 store，不传默认按配置解析）。 */
-  stepCheckpointStore?: StepCheckpointStore;
+  stepCheckpointStore?: StepCheckpointStore | undefined;
 }
 
 /** 模型 provider 懒加载：只有跑到 llm / delegate / skill 节点时才建（buildProvider 在 tasks.ts）。 */
@@ -2728,7 +2728,7 @@ export async function replayWorkflowFromCheckpoint(
   runId: string,
   stepId: string,
   req: WorkflowRunRequest,
-  opts?: { stepCheckpointStore?: StepCheckpointStore; confirmCosted?: boolean; dryRun?: boolean },
+  opts?: { stepCheckpointStore?: StepCheckpointStore | undefined; confirmCosted?: boolean; dryRun?: boolean },
 ): Promise<ReplayWorkflowResult> {
   const run = getWorkflowRun(home, runId);
   if (!run) throw new WorkflowError(`没有这个运行：${runId}`);

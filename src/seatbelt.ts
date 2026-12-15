@@ -135,7 +135,7 @@ export class SeatbeltUnavailableError extends Error {
 
 export async function runSeatbelt(
   command: string,
-  opts: { workdir: string; mode: SeatbeltMode; allowNet: boolean; timeout?: number; profileExtra?: string[]; signal?: AbortSignal },
+  opts: { workdir: string; mode: SeatbeltMode; allowNet: boolean; timeout?: number; profileExtra?: string[]; signal?: AbortSignal | undefined },
 ): Promise<SeatbeltRunResult> {
   const bin = seatbeltBinary();
   if (!bin) throw new SeatbeltUnavailableError("sandbox-exec 不可用（仅 macOS 提供）");

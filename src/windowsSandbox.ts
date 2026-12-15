@@ -38,9 +38,9 @@ export interface JobObjectOptions {
   /** 工作目录（绝对路径）。命令以此为 cwd 跑。 */
   workdir: string;
   /** 同时存活进程上限（默认 64；0 表示不设）。 */
-  maxProcesses?: number;
+  maxProcesses?: number | undefined;
   /** 作业总内存上限 MB（默认不设；设了才生效）。 */
-  maxMemoryMB?: number;
+  maxMemoryMB?: number | undefined;
 }
 
 export interface WindowsSandboxRunOptions {
@@ -54,7 +54,7 @@ export interface WindowsSandboxRunOptions {
    * 取消信号（可靠性打磨第 1 项第一批）：abort 时杀掉 PowerShell 子进程，
    * 以 CancelError 拒绝（不是超时结果）。不传时行为与原来一致。
    */
-  signal?: AbortSignal;
+  signal?: AbortSignal | undefined;
 }
 
 export interface WindowsSandboxRunResult {

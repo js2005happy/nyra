@@ -122,7 +122,7 @@ function mirrorEvent(home: string, runId: string | null, type: string, fields: R
 /** 先存后做：执行之前先把副作用记下来，崩了重启后才找得到它。 */
 export function recordSideEffect(
   home: string,
-  opts: { runId?: string | null; kind?: SideEffectKind; description: string; target?: string; mandateId?: string },
+  opts: { runId?: string | null | undefined; kind?: SideEffectKind; description: string; target?: string | undefined; mandateId?: string | undefined },
 ): SideEffect {
   const description = (opts.description ?? "").trim();
   if (!description) throw new SideEffectError("副作用描述不能为空");
@@ -146,7 +146,7 @@ export function getSideEffect(home: string, id: string): SideEffect {
   return getEffect(loadSideEffectStore(home), id);
 }
 
-export function listSideEffects(home: string, filter?: { status?: SideEffectStatus; runId?: string }): SideEffect[] {
+export function listSideEffects(home: string, filter?: { status?: SideEffectStatus | undefined; runId?: string | undefined }): SideEffect[] {
   const store = loadSideEffectStore(home);
   return store.effects
     .filter((e) => (!filter?.status || e.status === filter.status) && (!filter?.runId || e.runId === filter.runId))

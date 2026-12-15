@@ -459,7 +459,7 @@ export interface SendHandoverInput {
   /** 交出方 workspace 内的相对路径列表（可空：只交代一句话也行）。 */
   files?: string[];
   /** 挂一份待验收的交接契约（Pi Bot 借鉴第 2 条；from/to 须与契约一致）。 */
-  contractId?: string;
+  contractId?: string | undefined;
   runId?: string | null;
 }
 
@@ -584,7 +584,7 @@ export function readHandover(home: string, agent: string, id: string): { pkg: Ha
  * 接收方确认接下：inbox 包与 outbox 底的状态都改成 accepted，双方
  * changelog 各记一行。确认只是“接了”，内容对错仍由 verifier + 人批负责。
  */
-export function ackHandover(home: string, agent: string, id: string, opts?: { workdir?: string }): HandoverPackage {
+export function ackHandover(home: string, agent: string, id: string, opts?: { workdir?: string | undefined }): HandoverPackage {
   const { pkg } = readHandover(home, agent, id);
   if (pkg.to !== agent) throw new TeamError(`交接包 ${id} 不是发给 ${agent} 的（接收方是 ${pkg.to}），不能由你确认`);
   if (pkg.status === "accepted") return pkg;

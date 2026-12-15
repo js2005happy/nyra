@@ -257,7 +257,7 @@ export interface ProviderLike {
   hasCredentials(): boolean;
   /** opts.signal：取消信号。abort 时在途请求断开并抛 CancelError（不是
    * 超时、不是网络错）——调用方靠它认出“这是取消”。不传时行为与原来一致。 */
-  chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout?: number, opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
+  chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout?: number, opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>>;
   listModels(timeout?: number): Promise<string[]>;
   redact(text: string): string;
 }
@@ -406,7 +406,7 @@ export class Provider implements ProviderLike {
     return result as Record<string, unknown>;
   }
 
-  async chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>> {
+  async chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>> {
     const payload: Record<string, unknown> = {
       model: this.model,
       messages: normalizeMessages(messages as Record<string, unknown>[]),
@@ -692,7 +692,7 @@ export class CliProvider implements ProviderLike {
     return [this.model];
   }
 
-  async chat(messages: ChatMessage[], _tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>> {
+  async chat(messages: ChatMessage[], _tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>> {
     const binary = findCodexBinary();
     if (!codexAvailable()) {
       const minimum = CODEX_MIN_VERSION.join(".");
@@ -860,7 +860,7 @@ export interface FallbackProviderOptions {
    * 老行为一字不改）。传了 home 时：切换走之前把刚失败的 provider
    * 标 degraded（默认 5 分钟恢复），下次建链过滤掉还没恢复的尾巴。
    */
-  health?: { home: string; minutes?: number };
+  health?: { home: string; minutes?: number } | undefined;
 }
 
 export class FallbackProvider implements ProviderLike {
@@ -874,7 +874,7 @@ export class FallbackProvider implements ProviderLike {
   private retrySleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   onRetry: ((record: RetryRecord) => void) | null;
   /** G-P1-33：故障账本接线（可选，见 FallbackProviderOptions.health）。 */
-  health?: { home: string; minutes?: number };
+  health?: { home: string; minutes?: number } | undefined;
 
   constructor(providers: ProviderLike[], onSwitch?: ((record: SwitchRecord) => void) | null, opts: FallbackProviderOptions = {}) {
     if (!providers.length) throw new Error("FallbackProvider needs at least one provider");
@@ -905,7 +905,7 @@ export class FallbackProvider implements ProviderLike {
     return this.providers[this.activeIndex].listModels(timeout);
   }
 
-  async chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>> {
+  async chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>> {
     const attempted: [string, string][] = [];
     // 可靠性打磨第 1 项第一批：信号进来时已 abort，直接按取消抛，不再
     // 尝试任何 provider（与 executeTool 的入口检查同款）。
@@ -1063,7 +1063,7 @@ export class KeyRotatingProvider implements ProviderLike {
     }
   }
 
-  async chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>> {
+  async chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>> {
     const attempted: [number, string][] = [];
     let lastExc: ProviderError | null = null;
     // 可靠性打磨第 1 项第一批：信号进来时已 abort，直接按取消抛，不再
@@ -1166,7 +1166,7 @@ export function buildProviderChain(
     /** 缺口 20：同一 provider 重试前的回调（CLI 用来显示 429 冷却倒计时）。 */
     onRetry?: ((record: RetryRecord) => void) | null;
     /** G-P1-33：故障账本接线（见 FallbackProviderOptions.health）。 */
-    health?: { home: string; minutes?: number };
+    health?: { home: string; minutes?: number } | undefined;
   },
 ): ProviderLike {
   const providerCls = opts?.providerCls ?? Provider;

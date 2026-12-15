@@ -167,7 +167,7 @@ export function listTasks(home: string, status?: WorkTaskStatus): WorkTask[] {
 export function claimTask(
   home: string,
   id: string,
-  opts: { leaseMs?: number; now?: () => number } = {},
+  opts: { leaseMs?: number | undefined; now?: () => number } = {},
 ): WorkTask {
   const leaseMs = opts.leaseMs ?? WORK_QUEUE_DEFAULT_LEASE_MS;
   if (!Number.isInteger(leaseMs) || leaseMs <= 0 || leaseMs > 3_600_000) {

@@ -256,7 +256,7 @@ export async function judgeToolCall(opts: {
   args: Record<string, unknown>;
   task?: string;
   recentMessages?: string[];
-  runner?: ReviewerLike | null;
+  runner?: ReviewerLike | null | undefined;
   /** 读红线账本的 home（本模块不直接用，留给调用方按审查层同款口径传）。 */
   home?: string | null;
 }): Promise<JudgeResult> {

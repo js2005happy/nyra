@@ -497,13 +497,13 @@ function recomputeTotals(call: VoiceCall): void {
  * 接管（十年清单第 9 项），start 返回后 runner 再进房间。
  */
 export async function startVoiceCall(home: string, opts: {
-  agent?: string;
+  agent?: string | undefined;
   peer?: string | null;
   yes?: boolean;
   runId?: string | null;
   transport?: "loopback" | "webrtc" | "livekit";
   /** 覆盖配置里的信令地址（CLI --signaling 用）；不给就用配置。 */
-  signalingUrl?: string;
+  signalingUrl?: string | undefined;
   /** 发起方 caller / 应答方 callee（默认 caller）。 */
   role?: "caller" | "callee";
   /** 测试注入：信令客户端 / ICE 传输（见 videoCall.ts 的 WebRtcTransportOptions）。 */
@@ -672,8 +672,8 @@ export async function feedCallSegment(opts: {
   voiceCfg: VoiceConfig;
   callCfg: VoiceCallConfig;
   endpoint: HttpEndpoint | null;
-  runCommand?: CommandRunner;
-  fetchFn?: typeof fetch;
+  runCommand?: CommandRunner | undefined;
+  fetchFn?: typeof fetch | undefined;
   /** agent 的回读文字（调用方给）；不给 = 只转写不回读。 */
   speakReply?: string | null;
   agentId?: string | null;
@@ -835,7 +835,7 @@ export function confirmCallSegment(home: string, callId: string, segmentId: stri
   saveVoiceCallStore(home, store);
   appendVoiceCallAudit(home, { op: "confirmed", call_id: call.id, segment_id: segmentId, reason: seg.heldReason });
   mirrorEvent(home, call.runId, "voice_call_confirmed", { call_id: call.id, segment_id: segmentId, reason: seg.heldReason ?? "" });
-  emitVoiceHook(home, call.runId, call.id, { kind: "segment_confirmed", segmentId, reason: seg.heldReason ?? undefined });
+  emitVoiceHook(home, call.runId, call.id, { kind: "segment_confirmed", segmentId, ...(seg.heldReason ? { reason: seg.heldReason } : {}) });
   return seg;
 }
 
@@ -935,7 +935,7 @@ export interface VoiceSessionOptions {
   home: string;
   callId: string;
   role?: "caller" | "callee";
-  signalingUrl?: string;
+  signalingUrl?: string | undefined;
   /** 测试注入：视频通话配置（不给就从 config 的 video 一节解析）。 */
   videoCfg?: VideoCallConfig;
   /** 测试注入已建好的传输（不给就用 startVoiceCall 时注册的那台）。 */

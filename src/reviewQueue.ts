@@ -503,7 +503,7 @@ export function decideReviewItem(
 export async function verifyReviewItem(
   home: string | undefined,
   id: string,
-  opts?: { config?: Record<string, unknown>; runner?: ReviewerLike | null },
+  opts?: { config?: Record<string, unknown>; runner?: ReviewerLike | null | undefined },
 ): Promise<{ item: ReviewItem; evidenceChannel: EvidenceChannel }> {
   const items = loadReviewQueue(home);
   const idx = items.findIndex((i) => i.id === id);

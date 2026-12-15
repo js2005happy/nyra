@@ -1253,7 +1253,7 @@ export interface WebRtcTransportOptions {
   config: VideoCallConfig;
   role: "caller" | "callee";
   /** 覆盖配置里的信令地址（CLI --signaling 用）；不给就用配置。 */
-  signalingUrl?: string;
+  signalingUrl?: string | undefined;
   /** 状态变化回调（进审计与事件）；测试可注入。 */
   onEvent?: (event: string, detail: Record<string, unknown>) => void;
   /** 测试可注入的信令客户端与 ICE 传输。 */
@@ -1765,11 +1765,11 @@ export async function sampleVideoFrame(opts: {
   imagePath: string;
   config: Record<string, unknown>;
   videoCfg: VideoCallConfig;
-  prompt?: string;
-  mode?: VideoSampleMode;
+  prompt?: string | undefined;
+  mode?: VideoSampleMode | undefined;
   send?: boolean;
-  runCommand?: CommandRunner;
-  visionFn?: VisionFn;
+  runCommand?: CommandRunner | undefined;
+  visionFn?: VisionFn | undefined;
   agentId?: string | null;
 }): Promise<SampleFrameResult> {
   const run = opts.runCommand ?? defaultCommandRunner;
@@ -1907,7 +1907,7 @@ export function confirmVideoFrame(home: string, callId: string, frameId: string)
 // ---- 通话生命周期 ----
 
 export function startVideoCall(home: string, opts: {
-  agent?: string;
+  agent?: string | undefined;
   peer?: string | null;
   loopback?: boolean;
   signalingUrl?: string;
@@ -2279,7 +2279,7 @@ export async function runVideoSession(opts: VideoSessionOptions): Promise<number
 
 export interface VideoCallCliInput {
   visionFn?: VisionFn;
-  runCommand?: CommandRunner;
+  runCommand?: CommandRunner | undefined;
   fetchFn?: typeof fetch;
 }
 

@@ -309,7 +309,7 @@ export function checkScriptFastPath(args: {
   workdir: string;
   command: string;
   cwd: string;
-  onEvent?: ((kind: string, data: Record<string, unknown>) => void) | null;
+  onEvent?: ((kind: string, data: Record<string, unknown>) => void) | null | undefined;
 }): ScriptFastPathResult {
   const { home, routineId, routineStepId, workdir, command, cwd, onEvent } = args;
   if (!home) return { decision: "pass", reason: "没有家目录" };

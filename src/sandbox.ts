@@ -318,7 +318,7 @@ export function getSandboxStatus(
  * 系统目录只读挂载、/proc /dev /tmp、工作目录按模式绑定。
  * extraRoBinds：工作区外的目录（只读追加，调用方保证是已存在的目录）。
  */
-function bwrapBaseArgs(opts: { workdir: string; allowNet: boolean; mode: SandboxMode; extraRoBinds?: string[]; env?: Record<string, string>; seccompFd?: number }): string[] {
+function bwrapBaseArgs(opts: { workdir: string; allowNet: boolean; mode: SandboxMode; extraRoBinds?: string[]; env?: Record<string, string> | undefined; seccompFd?: number | undefined }): string[] {
   if (opts.mode === "danger-full-access") {
     throw new Error("danger-full-access 与沙箱互斥：该模式要求无限制执行，不能进 bwrap；如需无限制请用 --sandbox local 并自行承担风险");
   }
@@ -355,7 +355,7 @@ function bwrapBaseArgs(opts: { workdir: string; allowNet: boolean; mode: Sandbox
 
 export function buildBwrapArgs(
   command: string,
-  opts: { workdir: string; allowNet: boolean; mode: SandboxMode; env?: Record<string, string>; seccompFd?: number },
+  opts: { workdir: string; allowNet: boolean; mode: SandboxMode; env?: Record<string, string> | undefined; seccompFd?: number | undefined },
 ): string[] {
   return [...bwrapBaseArgs(opts), "--", "/bin/sh", "-c", command];
 }
@@ -369,7 +369,7 @@ export function buildBwrapArgs(
 export function buildBwrapArgv(
   command: string,
   args: string[],
-  opts: { workdir: string; allowNet: boolean; mode: SandboxMode; extraRoBinds?: string[]; env?: Record<string, string>; seccompFd?: number },
+  opts: { workdir: string; allowNet: boolean; mode: SandboxMode; extraRoBinds?: string[]; env?: Record<string, string> | undefined; seccompFd?: number | undefined },
 ): string[] {
   return [...bwrapBaseArgs(opts), "--", command, ...args];
 }
@@ -381,18 +381,18 @@ export interface RunSandboxedOptions {
   /** 超时秒数，默认 60（与 shell 工具默认一致）。 */
   timeout?: number;
   /** 流式回显：每收到一块输出就回调（stream 为 stdout/stderr）。 */
-  onStream?: (stream: "stdout" | "stderr", text: string) => void;
+  onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
   /**
    * 额外环境变量（缺口 42 第二批：电脑 Vault 代填凭证用）。只做显式声明的
    * 变量——与白名单合并后传进沙箱（bwrap 加 --clearenv，不再透传整份
    * process.env）；不传时只传白名单变量。
    */
-  env?: Record<string, string>;
+  env?: Record<string, string> | undefined;
   /**
    * 取消信号（可靠性打磨第 1 项第一批）：abort 时杀掉整个 bwrap 进程组，
    * 以 CancelError 拒绝（不是超时结果）。不传时行为与原来一致。
    */
-  signal?: AbortSignal;
+  signal?: AbortSignal | undefined;
   /**
    * M4：seccomp 拒单（默认关）。开了就在 bwrap 里加载拒单程序；
    * 本机不支持（非 Linux x86-64）时直接抛错、不进沙箱也不裸奔。

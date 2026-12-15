@@ -103,7 +103,7 @@ function monoCell(top: number, bottom: number): string {
  * 标志的字符画：TERM_MARK_ROWS 行，每行显示宽度恰好 TERM_MARK_COLS 列（去掉 ANSI 后）。
  * mono 不带任何转义序列。
  */
-export function renderTermMark(opts: { level: ColorLevel; light?: boolean }): string[] {
+export function renderTermMark(opts: { level: ColorLevel; light?: boolean | undefined }): string[] {
   const style = termMarkStyle(opts.level, opts.light);
   const lines: string[] = [];
   for (let row = 0; row < TERM_MARK_ROWS; row++) {

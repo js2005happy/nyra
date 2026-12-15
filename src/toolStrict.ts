@@ -161,7 +161,7 @@ export interface NormalizeParametersResult {
   schema: Record<string, unknown>;
   /** 能否发 strict。false 时 schema 只是深拷贝的原样，调用方原样发。 */
   strict: boolean;
-  reason?: string;
+  reason?: string | undefined;
 }
 
 /** 归一化一个工具的 parameters（根必须是对象）。 */
@@ -179,7 +179,7 @@ export interface StrictToolResult {
   /** 归一化后的工具（深拷贝，原对象不动）；能 strict 的带 function.strict = true。 */
   tool: Record<string, unknown>;
   strict: boolean;
-  reason?: string;
+  reason?: string | undefined;
 }
 
 /** 归一化一个工具定义：能 strict 的加 strict: true，不能的原样返回。 */
