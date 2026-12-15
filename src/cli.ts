@@ -20,19 +20,9 @@ import { Agent, AgentError, resolveMaxDelegateDepth, type ContextUsage, type Voi
 import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeys, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, downgradeCompletionClaim, formatRunReport, verifyEvidenceChain, formatEvidenceReport, computeRunStats } from "./runs.ts";
 import { buildTimeline, formatTimelineText, formatReplayText, exportTimelineMarkdown } from "./timeline.ts";
 import { resolvePricing } from "./cost.ts";
-import { handleCost } from "./costCli.ts";
-import { handlePhone } from "./phoneCli.ts";
-import { handleHub } from "./hubCli.ts";
-import { handleMode } from "./modeCli.ts";
-import { handleRuns } from "./runsCli.ts";
 import { handleStats, formatMonthLine } from "./statsCli.ts";
-import { handleTelemetry } from "./telemetryCli.ts";
-import { handleAcp } from "./acpCli.ts";
-import { handleA2a } from "./a2aCli.ts";
 import { formatModelSwitchNotice, modelSwitchSummaryLine, recordModelSwitch, switchTimeShort } from "./modelSwitch.ts";
-import { handleModels } from "./modelsCli.ts";
 import { resolvePresetFallbackChain } from "./modelPresets.ts";
-import { handleMemoryGate } from "./memoryGateCli.ts";
 import { loadModelCache, manualWindowFromConfig, resolveContextWindow } from "./modelCatalog.ts";
 import { modelSupportsVision, prepareVisionInputs, resolveVisionConfig, visionGateMessage } from "./vision.ts";
 import { classifyFailure, formatFailureLine } from "./failures.ts";
@@ -80,11 +70,8 @@ import { handleReview } from "./reviewQueue.ts";
 import { handleVerifier, resolveVerifierModel, verifierConfig } from "./verifier.ts";
 import { handleRegression } from "./regression.ts";
 import { handleKanban } from "./kanban.ts";
-import { handleGoal } from "./goal.ts";
 import { handleWorkflow } from "./workflow.ts";
 import { handleTemplate } from "./templates.ts";
-import { handleScript } from "./scriptCli.ts";
-import { handleHandover } from "./handoverCli.ts";
 import { handleReconciler } from "./reconciler.ts";
 import { handleWatch } from "./watch.ts";
 import { attachContractToRun, handleContract } from "./contract.ts";
@@ -92,17 +79,11 @@ import { handleGolden, stripRunReport, type GoldenRunner } from "./golden.ts";
 import { handleFanout } from "./fanout.ts";
 import { handleTeam, type TeamDispatchPlan } from "./team.ts";
 import { handleSubagent } from "./resume.ts";
-import { handleRoster } from "./roster.ts";
-import { handleSideEffects } from "./sideEffects.ts";
-import { handleHeartbeat } from "./heartbeat.ts";
 import { handleGovernance } from "./governance.ts";
 import { handlePolicy } from "./policy.ts";
-import { handleLearn } from "./learningCli.ts";
 import { handleComponents } from "./componentsCli.ts";
 import { handleTrust } from "./trustLadder.ts";
 import { makeTieredCapCheck, type TieredCtxHolder } from "./costCaps.ts";
-import { handleOptimize } from "./optimizer.ts";
-import { handleSso } from "./sso.ts";
 import { loadSchedule, saveSchedule, addScheduleTask, removeScheduleTask, listScheduleTasks, runDaemon, ScheduleError, type ScheduleTask } from "./scheduler.ts";
 import {
   loadEventTriggers, saveEventTriggers, addEventTrigger, removeEventTrigger, setEventTriggerEnabled,
@@ -112,12 +93,9 @@ import { MailInboxError } from "./mailInbox.ts";
 import { ResponsibilityError } from "./responsibilities.ts";
 import { knowledgeMain } from "./knowledge.ts";
 import { notesMain } from "./notes.ts";
-import { handleSearch } from "./searchCli.ts";
-import { handleEditor } from "./editorCli.ts";
 import { PermissionLedger, PermissionConflict } from "./poppy.ts";
 import { doctor as eigenfluxDoctor, onboardingSteps as eigenfluxOnboarding, doctorExitCode as eigenfluxDoctorExitCode } from "./eigenflux.ts";
 import { NetworkPolicy } from "./eigenfluxPolicy.ts";
-import { printDoctorResult, runDoctor } from "./doctor.ts";
 import { t, getLang, setLang, detectLang, extractLangFlag, normalizeLang, type MsgKey } from "./i18n.ts";
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——main 入口做 fail-closed 校验，
 // buildAgent 把解析出的沙箱配置透传给 Agent（再进 ToolContext）。
@@ -141,15 +119,8 @@ import { loadMcpServers, handleMcpServer } from "./mcp.ts";
 import { handlePeer } from "./peer.ts";
 import { handlePeerFriends, PEER_FRIEND_COMMANDS } from "./peerCard.ts";
 import { handleCircle } from "./circles.ts";
-import { handleOrg } from "./orgCli.ts";
 import { handleSession } from "./session.ts";
-import { callLedgerMain } from "./callLedger.ts";
-import { budgetMain } from "./budgetCli.ts";
-import { usageMain } from "./usageCli.ts";
-import { aguiMain } from "./agui.ts";
 import { handleScreen } from "./botScreen.ts";
-import { handleScreenTakeover } from "./botTakeover.ts";
-import { handleInit, handleTemplates, handleWake, makeLineAsker } from "./onboarding.ts";
 import { reviewBusinessAction, appendBusinessRedlineAudit } from "./businessRedlines.ts";
 import { handleVoice, loadAudioFile, resolveVoiceConfig } from "./voice.ts";
 import { handleSoul, resolveSoulAgentId } from "./soul.ts";
@@ -4412,6 +4383,7 @@ async function handleMemory(argv: string[], home: string): Promise<number> {
   const cmd = argv[0];
   // Kooyu 记忆证据门：结构化条目那几个子命令（remember/entries/entry/update/rejections）。
   if (cmd === "remember" || cmd === "entries" || cmd === "entry" || cmd === "update" || cmd === "rejections") {
+    const { handleMemoryGate } = await import("./memoryGateCli.ts");
     return handleMemoryGate(argv, home);
   }
   // G-P1-31 主动记忆：开关与试跑（recall status|on|off|cross-on|cross-off|test）。
@@ -6539,6 +6511,7 @@ export function mapVoiceReviewAnswer(answer: string): VoiceReviewResult {
 function makeInteractiveVoiceReview(): (text: string) => Promise<VoiceReviewResult> {
   return async (text: string): Promise<VoiceReviewResult> => {
     process.stdout.write(`语音转写（先审后发——看一眼再发）：${text}\n`);
+    const { makeLineAsker } = await import("./onboarding.ts");
     const asker = makeLineAsker();
     try {
       const answer = await asker.ask("直接发按回车，改了再发输入新文字，丢弃输入 drop：");
@@ -7867,11 +7840,25 @@ export async function main(argv: string[]): Promise<number> {
 
   const home = resolveHome();
 
-  // 子命令优先。
-  if (args.subcommand === "phone") return handlePhone(args.subArgs ?? [], home);
-  if (args.subcommand === "hub") return handleHub(args.subArgs ?? [], home);
-  if (args.subcommand === "mode") return handleMode(args.subArgs ?? [], home);
-  if (args.subcommand === "runs") return handleRuns(args.subArgs ?? [], home);
+  // 子命令优先。第 24 批：只在单个子命令用到的 handler 一律动态 import
+  // 懒加载（phone/hub/agui/sso/goal/heartbeat 等约 30 个），--help 与其余
+  // 命令不付这些模块的解析成本；语义与输出不变，命令跑到才加载。
+  if (args.subcommand === "phone") {
+    const { handlePhone } = await import("./phoneCli.ts");
+    return handlePhone(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "hub") {
+    const { handleHub } = await import("./hubCli.ts");
+    return handleHub(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "mode") {
+    const { handleMode } = await import("./modeCli.ts");
+    return handleMode(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "runs") {
+    const { handleRuns } = await import("./runsCli.ts");
+    return handleRuns(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "cost") {
     const cfgCost = loadConfig(home);
     // 回忆感知：估算前先看有没有可复用的历史（与运行时的注入同源）
@@ -7887,13 +7874,26 @@ export async function main(argv: string[]): Promise<number> {
         recalledCount = undefined;
       }
     }
+    const { handleCost } = await import("./costCli.ts");
     return handleCost(sub, cfgCost, (cfgCost.model as string) ?? null, { recalledCount, home });
   }
   if (args.subcommand === "stats") return handleStats(args.subArgs ?? [], home);
-  if (args.subcommand === "telemetry") return handleTelemetry(args.subArgs ?? [], home);
-  if (args.subcommand === "acp") return handleAcp(args.subArgs ?? [], home);
-  if (args.subcommand === "a2a") return handleA2a(args.subArgs ?? [], home);
-  if (args.subcommand === "models") return handleModels(args.subArgs ?? [], home);
+  if (args.subcommand === "telemetry") {
+    const { handleTelemetry } = await import("./telemetryCli.ts");
+    return handleTelemetry(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "acp") {
+    const { handleAcp } = await import("./acpCli.ts");
+    return handleAcp(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "a2a") {
+    const { handleA2a } = await import("./a2aCli.ts");
+    return handleA2a(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "models") {
+    const { handleModels } = await import("./modelsCli.ts");
+    return handleModels(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "schedule") return handleSchedule(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "events") return handleEvents(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "mail-inbox") return handleMailInbox(args.subArgs ?? [], resolve(args.workdir));
@@ -7932,22 +7932,46 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (args.subcommand === "circle") return handleCircle(args.subArgs ?? [], home);
   if (args.subcommand === "invite") return handleInvite(args.subArgs ?? [], home);
-  if (args.subcommand === "org") return handleOrg(args.subArgs ?? [], home);
+  if (args.subcommand === "org") {
+    const { handleOrg } = await import("./orgCli.ts");
+    return handleOrg(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "session") return handleSession(args.subArgs ?? [], home);
   if (args.subcommand === "sfu") return handleSfu(args.subArgs ?? [], home);
   if (args.subcommand === "group") return handleGroupChat(args.subArgs ?? [], home, args);
   if (args.subcommand === "meeting") return handleMeeting(args.subArgs ?? [], home);
   if (args.subcommand === "rendezvous") return handleRendezvous(args.subArgs ?? [], home);
   if (args.subcommand === "queue") return handleQueue(args.subArgs ?? [], home);
-  if (args.subcommand === "search") return handleSearch(args.subArgs ?? [], home);
-  if (args.subcommand === "editor") return handleEditor(args.subArgs ?? [], home);
-  if (args.subcommand === "call") return callLedgerMain(args.subArgs ?? [], home);
-  if (args.subcommand === "budget") return budgetMain(args.subArgs ?? [], home);
-  if (args.subcommand === "usage") return usageMain(args.subArgs ?? [], home);
-  if (args.subcommand === "agui") return aguiMain(args.subArgs ?? [], home);
+  if (args.subcommand === "search") {
+    const { handleSearch } = await import("./searchCli.ts");
+    return handleSearch(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "editor") {
+    const { handleEditor } = await import("./editorCli.ts");
+    return handleEditor(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "call") {
+    const { callLedgerMain } = await import("./callLedger.ts");
+    return callLedgerMain(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "budget") {
+    const { budgetMain } = await import("./budgetCli.ts");
+    return budgetMain(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "usage") {
+    const { usageMain } = await import("./usageCli.ts");
+    return usageMain(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "agui") {
+    const { aguiMain } = await import("./agui.ts");
+    return aguiMain(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "screen") {
     const sub = args.subArgs ?? [];
-    if (sub[0] === "takeover" || sub[0] === "handover") return handleScreenTakeover(sub, home);
+    if (sub[0] === "takeover" || sub[0] === "handover") {
+      const { handleScreenTakeover } = await import("./botTakeover.ts");
+      return handleScreenTakeover(sub, home);
+    }
     return handleScreen(sub, home);
   }
   if (args.subcommand === "computer") {
@@ -7958,9 +7982,18 @@ export async function main(argv: string[]): Promise<number> {
     const { browserMain } = await import("./browserCli.ts");
     return browserMain(args.subArgs ?? [], home);
   }
-  if (args.subcommand === "init") return handleInit(args.subArgs ?? [], home);
-  if (args.subcommand === "templates") return handleTemplates(args.subArgs ?? [], home);
-  if (args.subcommand === "wake") return handleWake(args.subArgs ?? [], home);
+  if (args.subcommand === "init") {
+    const { handleInit } = await import("./onboarding.ts");
+    return handleInit(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "templates") {
+    const { handleTemplates } = await import("./onboarding.ts");
+    return handleTemplates(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "wake") {
+    const { handleWake } = await import("./onboarding.ts");
+    return handleWake(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "voice") {
     const sub = args.subArgs ?? [];
     if (sub[0] === "call") {
@@ -7993,7 +8026,10 @@ export async function main(argv: string[]): Promise<number> {
     const { handleCloud } = await import("./cloudCli.ts");
     return handleCloud(args.subArgs ?? [], home);
   }
-  if (args.subcommand === "sso") return handleSso(args.subArgs ?? [], home);
+  if (args.subcommand === "sso") {
+    const { handleSso } = await import("./sso.ts");
+    return handleSso(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "task") return handleTask(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "review") return handleReview(args.subArgs ?? [], home);
   if (args.subcommand === "hitl") {
@@ -8070,23 +8106,44 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "contract") return handleContract(args.subArgs ?? [], home);
   if (args.subcommand === "golden") return handleGolden(args.subArgs ?? [], home, (input) => runGoldenCaseReal(home, input));
   if (args.subcommand === "kanban") return handleKanban(args.subArgs ?? [], home);
-  if (args.subcommand === "goal") return handleGoal(args.subArgs ?? [], home);
+  if (args.subcommand === "goal") {
+    const { handleGoal } = await import("./goal.ts");
+    return handleGoal(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "workflow") return handleWorkflow(args.subArgs ?? [], home);
   if (args.subcommand === "template") return handleTemplate(args.subArgs ?? [], home);
-  if (args.subcommand === "script") return handleScript(args.subArgs ?? [], home);
-  if (args.subcommand === "handover") return handleHandover(args.subArgs ?? [], home);
+  if (args.subcommand === "script") {
+    const { handleScript } = await import("./scriptCli.ts");
+    return handleScript(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "handover") {
+    const { handleHandover } = await import("./handoverCli.ts");
+    return handleHandover(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "reconciler") return handleReconciler(args.subArgs ?? [], home);
   if (args.subcommand === "watch") return handleWatch(args.subArgs ?? [], home);
   if (args.subcommand === "trust") return handleTrust(args.subArgs ?? [], home);
   if (args.subcommand === "fanout") return handleFanout(args.subArgs ?? [], home);
   if (args.subcommand === "team") return handleTeamCommand(args, home);
   if (args.subcommand === "subagent") return handleSubagent(args.subArgs ?? [], home);
-  if (args.subcommand === "roster") return handleRoster(args.subArgs ?? [], home);
-  if (args.subcommand === "side-effects") return handleSideEffects(args.subArgs ?? [], home);
-  if (args.subcommand === "heartbeat") return handleHeartbeat(args.subArgs ?? [], home);
+  if (args.subcommand === "roster") {
+    const { handleRoster } = await import("./roster.ts");
+    return handleRoster(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "side-effects") {
+    const { handleSideEffects } = await import("./sideEffects.ts");
+    return handleSideEffects(args.subArgs ?? [], home);
+  }
+  if (args.subcommand === "heartbeat") {
+    const { handleHeartbeat } = await import("./heartbeat.ts");
+    return handleHeartbeat(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "governance") return handleGovernance(args.subArgs ?? [], home);
   if (args.subcommand === "policy") return handlePolicy(args.subArgs ?? [], home);
-  if (args.subcommand === "learn") return handleLearn(args.subArgs ?? [], home);
+  if (args.subcommand === "learn") {
+    const { handleLearn } = await import("./learningCli.ts");
+    return handleLearn(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "components") return handleComponents(args.subArgs ?? [], home);
   if (args.subcommand === "optimize") {
     const subArgs = args.subArgs ?? [];
@@ -8095,6 +8152,7 @@ export async function main(argv: string[]): Promise<number> {
       const { handleOptimizeLoop } = await import("./evalLoop.ts");
       return handleOptimizeLoop(subArgs, home, resolve(args.workdir));
     }
+    const { handleOptimize } = await import("./optimizer.ts");
     return handleOptimize(subArgs, home, resolve(args.workdir));
   }
   if (args.subcommand === "eval") {
@@ -8450,6 +8508,7 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "eigenflux") return handleEigenflux(args.subArgs ?? [], home);
   if (args.subcommand === "doctor") {
     const deep = (args.subArgs ?? []).includes("--deep");
+    const { printDoctorResult, runDoctor } = await import("./doctor.ts");
     const { checks, allOk } = await runDoctor({ home, providerName: args.provider, deep });
     printDoctorResult({ checks, allOk });
     return allOk ? 0 : 1;
