@@ -281,17 +281,20 @@ export async function handleHub(argv: string[], home: string): Promise<number> {
     // 断开回调只在连上之后接：掉线或 Ctrl+C 时退出（先到的那条说了算）。
     await new Promise<void>((resolvePromise) => {
       let done = false;
+      const onSigint = (): void => {
+        session.stop();
+        finish("已断开中继。");
+      };
       const finish = (message: string): void => {
         if (done) return;
         done = true;
+        // 断线先到时摘掉信号监听：不摘的话下一次 Ctrl+C 被旧连接吞掉。
+        process.removeListener("SIGINT", onSigint);
         process.stdout.write(`${message}\n`);
         resolvePromise();
       };
       session.setOnClose((reason) => finish(`与中继断开：${reason}`));
-      process.once("SIGINT", () => {
-        session.stop();
-        finish("已断开中继。");
-      });
+      process.once("SIGINT", onSigint);
       if (!session.isConnected) finish("与中继断开：连接已断开");
     });
     return 0;

@@ -1860,6 +1860,8 @@ export class Agent {
     this.lastCancelledReason = null;
     this.runSignal = combineSignals([cancel.signal, this.externalCancelSignal, signal]);
     if (this.ctx) this.ctx.cancelSignal = this.runSignal;
+    // 重入守卫：上一轮监视器没清就覆盖句柄会泄漏一个永不停的 interval。
+    if (this.stopWatch) { clearInterval(this.stopWatch); this.stopWatch = null; }
     this.stopWatch = setInterval(() => {
       const c = this.runCancel;
       if (!c || c.aborted) return;

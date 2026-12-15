@@ -2128,17 +2128,21 @@ export async function runVideoSession(opts: VideoSessionOptions): Promise<number
   let stopped = false;
   let stopResolve: (() => void) | null = null;
   const stopPromise = new Promise<void>((r) => { stopResolve = r; });
+  const onSigint = () => {
+    process.stdout.write("\n收到 Ctrl+C，正在挂断……\n");
+    stop();
+  };
   const stop = () => {
+    // 信号监听随会话摘除：不摘的话长驻进程里每通电话留一个 once 监听，
+    // 下一次 Ctrl+C 先被旧会话吞掉、进程退不出去。
+    process.removeListener("SIGINT", onSigint);
     if (stopped) return;
     stopped = true;
     stopResolve?.();
     try { transport?.stop(callId); } catch { /* ignore */ }
     try { rmSync(lockPath, { force: true }); } catch { /* ignore */ }
   };
-  process.once("SIGINT", () => {
-    process.stdout.write("\n收到 Ctrl+C，正在挂断……\n");
-    stop();
-  });
+  process.once("SIGINT", onSigint);
 
   try {
     if (call.transport === "loopback") {

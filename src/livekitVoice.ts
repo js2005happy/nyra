@@ -536,8 +536,9 @@ export interface LiveKitRunnerDeps {
   createSession?: (plugins: LiveKitPlugins, turnDetection: "auto" | "vad" | "stt", endpointingMinDelayMs: number, endpointingMaxDelayMs: number) => LiveKitSessionLike;
   mintToken?: (opts: { credentials: LiveKitServerCredentials; room: string; identity: string }) => Promise<{ token: string; url: string; room: string; identity: string }>;
   createPlugins?: (opts: { home: string; config: Record<string, unknown>; livekitCfg: LiveKitVoiceConfig; voiceCfg: VoiceConfig; env?: Record<string, string | undefined> }) => Promise<LiveKitPlugins>;
-  /** 信号处理注入（测试传空函数跳过；默认接 SIGINT/SIGTERM 优雅挂断）。 */
-  onSignal?: (cb: () => void) => void;
+  /** 信号处理注入（测试传空函数跳过；默认接 SIGINT/SIGTERM 优雅挂断）。
+   *  返回清理函数则通话结束时调用摘除（默认实现会摘）；不返回则无清理。 */
+  onSignal?: (cb: () => void) => void | (() => void);
   /** 计时注入（测试用假时钟；默认 setTimeout/clearTimeout）。 */
   setTimer?: (cb: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
@@ -691,6 +692,7 @@ export async function runLiveKitCall(opts: {
   let agentState = "idle";
   let endReason: LiveKitCallEndReason | null = null;
   let finished = false;
+  let signalCleanup: (() => void) | null = null;
   let room: LiveKitRoomLike | null = null;
   let session: LiveKitSessionLike | null = null;
   let reconnectAttempts = 0;
@@ -706,6 +708,9 @@ export async function runLiveKitCall(opts: {
     finished = true;
     endReason = reason;
     for (const t of timers) { try { clearTimer(t); } catch { /* ignore */ } }
+    // 信号监听随通话摘除：不摘的话长驻进程里每通电话留一对 once 监听，
+    // 下一次 Ctrl+C 先被旧通话的 finish 吞掉、进程退不出去。
+    if (signalCleanup) { try { signalCleanup(); } catch { /* ignore */ } signalCleanup = null; }
     if (session) { try { await session.close(); } catch { /* ignore */ } }
     if (room) { try { await room.disconnect(); } catch { /* ignore */ } }
   };
@@ -874,8 +879,12 @@ export async function runLiveKitCall(opts: {
     const onSignal = deps.onSignal ?? ((cb: () => void) => {
       process.once("SIGINT", cb);
       process.once("SIGTERM", cb);
+      return () => {
+        process.removeListener("SIGINT", cb);
+        process.removeListener("SIGTERM", cb);
+      };
     });
-    onSignal(() => { void finish("user_initiated"); });
+    signalCleanup = onSignal(() => { void finish("user_initiated"); }) ?? null;
 
     // 等挂断：对方离开 / 上限 / 超时 / 报错 / 信号 / session 自己关。
     await new Promise<void>((resolve) => {

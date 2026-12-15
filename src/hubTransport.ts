@@ -391,6 +391,7 @@ export class HubRelay {
     this.port = server.port ?? port;
     this.url = `ws://${this.host === "0.0.0.0" ? "127.0.0.1" : this.host}:${server.port}`;
     this.sweepTimer = setInterval(sweep, HUB_PING_INTERVAL_MS);
+    this.sweepTimer.unref?.();
     recordStandaloneEvent(homeDir, "hub_relay_started", { host: this.host, port: this.port });
   }
 
@@ -491,6 +492,7 @@ export class HubClient {
               this.ws.send(encodeHubFrame({ type: "ping", from: device.name }));
             } catch { /* ignore */ }
           }, pingMs);
+          this.pingTimer.unref?.();
           resolvePromise();
           return;
         }
@@ -688,6 +690,7 @@ export class HubSession {
     for (const t of readHubTasks(this.home)) this.taskStatus.set(t.taskId, t.status);
     for (const a of readHubApprovals(this.home)) this.approvalStatus.set(a.approvalId, a.status);
     this.watchTimer = setInterval(() => this.tick(), this.opts.pollMs ?? 1000);
+    this.watchTimer.unref?.();
   }
 
   stop(): void {

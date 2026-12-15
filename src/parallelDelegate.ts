@@ -427,12 +427,14 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 const timeout = new Promise<"timeout">((resolve) => {
 timer = setTimeout(() => resolve("timeout"), timeoutMs);
 });
+let onBatchAbort: (() => void) | null = null;
 const batchAbort: Promise<"cancelled"> = !batchSignal
 ? new Promise<"cancelled">(() => undefined)
 : batchSignal.aborted
 ? Promise.resolve("cancelled")
 : new Promise<"cancelled">((resolve) => {
-batchSignal.addEventListener("abort", () => resolve("cancelled"), { once: true });
+onBatchAbort = () => resolve("cancelled");
+batchSignal.addEventListener("abort", onBatchAbort, { once: true });
 });
 const done = runner.then(
 (outcome) => ({ kind: "done" as const, outcome }),
@@ -444,6 +446,8 @@ timeout.then(() => ({ kind: "timeout" as const })),
 batchAbort.then(() => ({ kind: "cancelled" as const })),
 ]);
 if (timer) clearTimeout(timer);
+// 整批信号是长驻的：每子任务留一个 abort 监听会随批次数累积，落定即摘。
+if (batchSignal && onBatchAbort) batchSignal.removeEventListener("abort", onBatchAbort);
 if (first.kind === "done") return { outcome: first.outcome, status: "ok", stopConfirmed: true };
 if (first.kind === "error") {
 // runner 自己抛 CancelError：底层已经因取消停下，确认已停。

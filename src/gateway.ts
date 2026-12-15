@@ -3136,7 +3136,7 @@ export class Gateway {
       if (closed) { clearInterval(timer); return; }
       const { events, next } = this.groupEvents.since(roomId, cursor);
       for (const e of events) {
-        if (!write(`id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`)) return;
+        if (!write(`id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`)) { clearInterval(timer); return; }
         lastWrite = Date.now();
       }
       cursor = Math.max(cursor, next);
@@ -3166,7 +3166,7 @@ export class Gateway {
           events: Record<string, unknown>[]; next: number; status: string; error: string;
         };
         for (const event of view.events) {
-          if (!write("data: " + JSON.stringify(event) + "\n\n")) return;
+          if (!write("data: " + JSON.stringify(event) + "\n\n")) { clearInterval(timer); return; }
           lastWrite = Date.now();
         }
         cursor = view.next;

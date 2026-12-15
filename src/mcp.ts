@@ -683,6 +683,7 @@ export class MCPClient implements MCPTransportLike {
             try { proc.stdin.end(); } catch { /* ignore */ }
           }
         }, 50);
+        iv.unref?.();
       }
     } catch { /* ignore */ }
   }

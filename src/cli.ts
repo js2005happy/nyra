@@ -563,12 +563,21 @@ async function handleUi(argv: string[], workdir: string, home: string): Promise<
     await gateway.stop();
   };
   const done = new Promise<number>((resolvePromise) => {
-      process.once("SIGINT", () => { void stop().then(() => resolvePromise(0)); });
-      process.once("SIGTERM", () => { void stop().then(() => resolvePromise(0)); });
+      // 任一触发先到，其余监听全摘：不摘的话同进程再起服务会叠监听，
+      // 且下一次 Ctrl+C 先被已停服务的 handler 吞掉。
+      const onSignal = (): void => { cleanup(); void stop().then(() => resolvePromise(0)); };
+      const cleanup = (): void => {
+        process.removeListener("SIGINT", onSignal);
+        process.removeListener("SIGTERM", onSignal);
+        process.stdin.removeListener("end", onSignal);
+        process.stdin.removeListener("close", onSignal);
+      };
+      process.once("SIGINT", onSignal);
+      process.once("SIGTERM", onSignal);
       if (exitOnStdinClose) {
         process.stdin.resume();
-        process.stdin.once("end", () => { void stop().then(() => resolvePromise(0)); });
-        process.stdin.once("close", () => { void stop().then(() => resolvePromise(0)); });
+        process.stdin.once("end", onSignal);
+        process.stdin.once("close", onSignal);
       }
     });
   return done;

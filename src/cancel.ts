@@ -86,19 +86,28 @@ export function combineSignals(signals: Array<AbortSignal | undefined | null>): 
   const live = signals.filter((s): s is AbortSignal => !!s);
   if (live.length === 0) return new AbortController().signal;
   if (live.length === 1) return live[0]!;
+  // 原生 AbortSignal.any 对源信号是弱引用：合并信号被丢弃后监听自动回收。
+  // 手动 addEventListener 则在长驻父信号上每轮/每线程累积一个监听、永不摘。
+  const anyFn = (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any;
+  if (typeof anyFn === "function") return anyFn(live);
   const controller = new AbortController();
+  const handlers = new Map<AbortSignal, () => void>();
+  const cleanup = (): void => {
+    for (const [s, h] of handlers) s.removeEventListener("abort", h);
+    handlers.clear();
+  };
   for (const s of live) {
     if (s.aborted) {
       controller.abort(s.reason);
+      cleanup();
       break;
     }
-    s.addEventListener(
-      "abort",
-      () => {
-        if (!controller.signal.aborted) controller.abort(s.reason);
-      },
-      { once: true },
-    );
+    const handler = (): void => {
+      cleanup();
+      if (!controller.signal.aborted) controller.abort(s.reason);
+    };
+    handlers.set(s, handler);
+    s.addEventListener("abort", handler, { once: true });
   }
   return controller.signal;
 }
