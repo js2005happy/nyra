@@ -254,6 +254,7 @@ export class DiscordAdapter implements ChannelAdapter {
     this.heartbeatTimer = setInterval(() => {
       this.sendGateway({ op: 1, d: this.seq });
     }, this.heartbeatInterval);
+    this.heartbeatTimer.unref?.();
   }
 
   private teardownHeartbeat(): void {
@@ -266,6 +267,7 @@ export class DiscordAdapter implements ChannelAdapter {
       this.reconnectTimer = null;
       this.connect();
     }, 1000);
+    this.reconnectTimer.unref?.();
   }
 
   /** 拉一批积压的入站消息（Gateway 收到的消息都堆在 inbox 里）。 */

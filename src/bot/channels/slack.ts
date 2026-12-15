@@ -299,6 +299,7 @@ export class SlackAdapter implements ChannelAdapter {
         if (!this.closed) this.scheduleReconnect();
       });
     }, SLACK_RECONNECT_DELAY_MS);
+    this.reconnectTimer.unref?.();
   }
 
   /** 拉一批积压的入站消息（Socket Mode 收到的都堆在 inbox 里）。 */
