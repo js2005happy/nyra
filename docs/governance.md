@@ -1043,3 +1043,66 @@ IP 分类含 NAT64/Teredo/6to4/丢弃前缀/IPv4 兼容形，翻译
 自行发出，起跳校验挡不住（媒体范围卡另收紧非默认端口）；
 shell 工具的出网靠审批与沙箱，不靠 URL 校验；Hub 中继
 明文 ws 与无鉴权 hello 是既有设计问题，未在本批改。
+
+## 鉴权与授权纪律（第 51 批）
+
+入口分三区审计（网关/AG-UI/Hub/execDaemon、Bot 渠道与
+审批、MCP/peer/账号/密码箱）。已有防护未动：owner token
+回环限定+恒定时间、设备 token 哈希存储+撤销即时、账号
+会话 TTL+撤销、webhook HMAC、配对码一次性+失败作废。
+缺口集中在「角色只在注释里只读」「身份跨渠道/跨群继承」
+「hello 无凭证、决定帧不验发送方」三类，本批口径：
+
+- **只读角色在总闸执行**：网关 account（user 角色，含非
+  回环的 owner 账号会话）非 GET 一律 403，白名单只有
+  presence 心跳；/mcp、generic webhook、chief 团队面同闸。
+  逐路由补丁必然漏，新增写路由默认被总闸覆盖。review
+  apply 限 owner 本机（设备可 decide/verify，代码写入不
+  下放），审计 by 按真实身份记，不再冒名 device:unknown。
+- **身份带渠道命名空间**：Bot policy 用 `channel:id`
+  复合键，裸 id 只匹配 telegram（旧配置兼容，启动提示
+  迁移）；群绑定角色封顶 member，owner/admin 只认 sender
+  本人私聊绑定；/computer-shell 只认 sender 本人 owner
+  （admin 不给，--cred 同）；审批人判定按渠道注入，
+  Telegram 绑定不跨渠道代批。
+- **授权指纹绑全量参数与主体**：argsHash 纳入完整参数
+  哈希（只进哈希不落明文），同路径换内容、同工具换
+  收件人不再同指纹；session/always 授权记 grantedBy
+  角色档+渠道（群 session 另绑 sender），查时请求者
+  角色须不低于授权角色。decide 查过期，对外统一
+  not-found（真实原因只进审计，不给存在性 oracle）。
+- **Hub hello 带设备凭证**：注册生成 32 字节 token，
+  注册表只存哈希，明文只在注册打印一次与本机
+  hub-credentials.json（0600）；设备侧 NYRA_HUB_TOKEN
+  或凭证文件供 token。旧注册无哈希走兼容期：中继绑
+  回环放行+警告、绑非回环拒绝。upgrade 带 Origin
+  一律拒绝（浏览器网页不能连中继冒充）。入站帧绑
+  发送方：approval_request origin 强制 =from、
+  approval_decision 只认 notifyDevice、task_result
+  只认任务目标，决定记真实 decidedBy。入站 task 查
+  本机 remoteControl（新注册默认关）与发送方注册状态。
+- **配对与 token 卫生**：手机配对码 CSPRNG、错 5 次
+  作废、锁内 CAS 防双消费，手机主动帧绑已配对名；
+  execDaemon 空/短 token 构造抛错、恒定时间比对、非
+  回环绑定须显式 allowRemote、denied 计数关连接；
+  friend grant/workQueue lease/SFU HMAC 恒定时间比对，
+  lease token 只存哈希且查过期；SSO 身份键含 issuer
+  （异 IdP 同 sub 不串号）；SCIM owner 组离组/删组
+  回收降权（记 role_source，人工 owner 不误降），
+  SCIM 首账号不自动 owner；block/remove 好友连带
+  吊销 grant；orgs 操作者缺省抛错不默认 owner；
+  vault iterations 钳区间外按损坏、lock 全清缓存；
+  AG-UI 会话 id 带 token 前缀、serve disable 即时生效；
+  guest 工具集不含读文件/记忆/笔记/会话搜索。
+
+诚实边界：Hub 仍是明文 ws（token 防冒充不防嗅探，
+局域网可信假设不变，跨网用隧道）；手机 App hello
+尚不带 token，手机条目重新 register 后须 App 支持
+填 token 才能连非回环中继，在此之前保持旧注册走
+回环兼容；审批 id 仍 8 hex（三渠道回调正则写死，
+放宽后同批改长）；approveFn 未透传完整工具参数，
+超长内容尾部差异仍可能同指纹（摘要全文已入哈希）；
+本批前 SCIM 提权且无 role_source 的存量 owner 离组
+不自动回收，须人工核名单；MCP 调用方分档与限流、
+grant 接入 /mcp、a2a/agui token 过期、群 bot mode
+封顶留档后续批。
