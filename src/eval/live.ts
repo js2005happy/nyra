@@ -110,10 +110,13 @@ export function makeLiveEvalAdapter(
           const p = spawnSync(
             'python3',
             [
+              '--',
               helperPath ?? resolveDeepSeekHelperPath(),
               'models',
             ],
-            { encoding: 'utf8', timeout: 10000 },
+            // 第 49 批：此前这一处漏了 env，整份 process.env（含密钥）
+            // 漏进助手进程，与本文件其余 spawn 的 cleanEvalEnv 口径不一致。
+            { encoding: 'utf8', timeout: 10000, env: cleanEvalEnv(), windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
           );
           if (p.error || p.status !== 0) return 'api-model-unavailable';
           const data = JSON.parse(p.stdout) as {

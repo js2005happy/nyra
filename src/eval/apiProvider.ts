@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { cancelErrorFromSignal } from "../cancel.ts";
+import { buildChildEnv } from "../childEnv.ts";
 import {
   normalizeMessages,
   type ChatMessage,
@@ -65,9 +66,15 @@ export class DeepSeekConnectorProvider implements ProviderLike {
   }
 
   async listModels(timeout = 30): Promise<string[]> {
-    const p = spawnSync("python3", [this.helperPath, "models"], {
+    // 第 49 批：env 白名单（此前整份 process.env 漏进助手进程，与文件头
+    // 「Key 不进 env」的口径矛盾）；-- 隔开，助手路径只当脚本文件不当
+    // python3 选项（-c/-m 形路径不被解释）。
+    const p = spawnSync("python3", ["--", this.helperPath, "models"], {
       encoding: "utf8",
       timeout: timeout * 1000,
+      env: buildChildEnv(),
+      windowsHide: true,
+      maxBuffer: 4 * 1024 * 1024,
     });
     if (p.error || p.status !== 0)
       throw new Error("DeepSeek 助手 models 调用失败");
@@ -99,8 +106,8 @@ export class DeepSeekConnectorProvider implements ProviderLike {
     return await new Promise<Record<string, unknown>>((resolve, reject) => {
       const child = spawn(
         "python3",
-        [this.helperPath, "chat-tools", "--model", this.model],
-        { stdio: ["pipe", "pipe", "pipe"] },
+        ["--", this.helperPath, "chat-tools", "--model", this.model],
+        { stdio: ["pipe", "pipe", "pipe"], env: buildChildEnv(), windowsHide: true },
       );
       let out = "";
       let err = "";
