@@ -26,6 +26,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, o
 import { delimiter, isAbsolute, join } from "node:path";
 import { buildChildEnv } from "./childEnv.ts";
 import { scrubSecretText } from "./secretScrub.ts";
+import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 
 export class CommandBackendError extends Error {
   constructor(message: string) { super(message); this.name = "CommandBackendError"; }
@@ -348,8 +349,11 @@ export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): P
         SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
       }),
     });
-    let stdout = "";
-    let stderr = "";
+    // 第 54 批：累积封顶（同 shell 口径）；onStream 仍逐块上报原文。
+    const stdoutCap = new CappedText(shellOutputCapChars());
+    const stderrCap = new CappedText(shellOutputCapChars());
+    const stdoutText = (): string => stdoutCap.text() + (stdoutCap.note() ? "\n" + stdoutCap.note() : "");
+    const stderrText = (): string => stderrCap.text() + (stderrCap.note() ? "\n" + stderrCap.note() : "");
     let timedOut = false;
     let done = false;
     const killTree = (): void => {
@@ -370,21 +374,21 @@ export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): P
     const timer = setTimeout(() => {
       timedOut = true;
       killTree();
-      setTimeout(() => finish({ code: -1, stdout, stderr: stderr + `\n错误：命令超时（${opts.timeout ?? 60} 秒）` }), 1000);
+      setTimeout(() => finish({ code: -1, stdout: stdoutText(), stderr: stderrText() + `\n错误：命令超时（${opts.timeout ?? 60} 秒）` }), 1000);
     }, timeoutMs);
     child.stdout?.on("data", (d: Buffer) => {
       const text = d.toString("utf-8");
-      stdout += text;
+      stdoutCap.push(text);
       try { opts.onStream?.("stdout", text); } catch { /* ignore */ }
     });
     child.stderr?.on("data", (d: Buffer) => {
       const text = d.toString("utf-8");
-      stderr += text;
+      stderrCap.push(text);
       try { opts.onStream?.("stderr", text); } catch { /* ignore */ }
     });
     child.on("close", (code) => {
-      if (timedOut) { finish({ code: -1, stdout, stderr: stderr + `\n错误：命令超时（${opts.timeout ?? 60} 秒）` }); return; }
-      finish({ code: code ?? -1, stdout, stderr });
+      if (timedOut) { finish({ code: -1, stdout: stdoutText(), stderr: stderrText() + `\n错误：命令超时（${opts.timeout ?? 60} 秒）` }); return; }
+      finish({ code: code ?? -1, stdout: stdoutText(), stderr: stderrText() });
     });
     child.on("error", (err: Error) => {
       clearTimeout(timer);

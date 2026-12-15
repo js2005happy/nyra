@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { networkInterfaces } from "node:os";
 import { Agent } from "./agent.ts";
 import { trimMapFifo } from "./bounded.ts";
+import { limitFromEnv, pruneCorruptBackups } from "./resourceLimits.ts";
 import {
   loadConfig, resolveProfile, resolveProvider, validateMode,
   getProviderPresets, VERSION, VALID_MODES, resolveSandbox, type ResolvedProvider,
@@ -186,6 +187,9 @@ export interface SessionRun {
   sessionId: string;
   agent: Agent | null;
   events: Record<string, unknown>[];
+  /** 第 54 批：events 截头丢弃的条数——seq/next 游标按全局序号走，
+   *  截头不撞号、不回退（旧游标落进已丢区间时从现存最旧条续发）。 */
+  eventsDropped?: number;
   status: "idle" | "running" | "done" | "error";
   error: string;
   pending: PendingApproval | null;
@@ -469,6 +473,12 @@ export class Gateway {
     if (!run && create) {
       run = { sessionId, agent: null, events: [], status: "idle", error: "", pending: null, baseMessages: [], sessionRules: new SessionRules() };
       this.runs.set(sessionId, run);
+      // 第 54 批：live 会话表封顶（仿 Bot agents 200）——淘汰最旧的
+      // 非运行/无待审批会话；会话文件在盘上，被淘汰者下次访问重建。
+      trimMapFifo(this.runs, limitFromEnv("GATEWAY_RUNS", 200, 8, 100_000), (id) => {
+        const r = this.runs.get(id);
+        return id === sessionId || r?.status === "running" || r?.pending != null;
+      });
     }
     return run ?? null;
   }
@@ -542,10 +552,11 @@ export class Gateway {
     let error = "";
     let total = 0;
     if (run) {
-      events = run.events.slice(since);
+      const dropped = run.eventsDropped ?? 0;
+      events = run.events.slice(Math.max(0, since - dropped));
       status = run.status;
       error = run.error;
-      total = run.events.length;
+      total = dropped + run.events.length;
       if (run.pending) {
         const { resolve: _r, decision: _d, ...rest } = run.pending as unknown as Record<string, unknown>;
         void _r; void _d;
@@ -799,7 +810,15 @@ export class Gateway {
       else if (key === "arguments") clean[key] = value && typeof value === "object" ? value : clip(value, 1000);
       else clean[key] = value;
     }
-    run.events.push({ seq: run.events.length, type: kind, data: clean, ts: Date.now() / 1000 });
+    run.events.push({ seq: (run.eventsDropped ?? 0) + run.events.length, type: kind, data: clean, ts: Date.now() / 1000 });
+    // 第 54 批：单会话事件流封顶，截头丢最旧（界面轮询游标按全局
+    // seq 走，见 eventsDropped；完整历史在会话文件与审计账本里）。
+    const eventsCap = limitFromEnv("GATEWAY_EVENTS", 2000, 100, 1_000_000);
+    if (run.events.length > eventsCap) {
+      const excess = run.events.length - eventsCap;
+      run.events.splice(0, excess);
+      run.eventsDropped = (run.eventsDropped ?? 0) + excess;
+    }
   }
 
   info(): Record<string, unknown> {
@@ -1683,6 +1702,14 @@ export class Gateway {
   async start(): Promise<{ host: string; port: number; url: string }> {
     // 界面保存在 keys.json 里的 Key：密码箱此刻已解锁就搬进密码箱（只搬一次，失败不拦启动）。
     try { migrateKeysToVault(this.home); } catch { /* ignore */ }
+    pruneCorruptBackups(this.home); // 第 54 批：corrupt 备份每源只留最新几份
+    // 第 54 批：conversations.db 保留期机主 opt-in——设了
+    // NYRA_LIMIT_CONVERSATION_DAYS 才在启动时 prune（删历史是机主
+    // 决策，默认不删；prune 此前已实现但全仓无调用方）。
+    const convDays = process.env.NYRA_LIMIT_CONVERSATION_DAYS;
+    if (convDays !== undefined && /^\d+$/.test(convDays.trim())) {
+      try { this.store.prune(Number(convDays.trim())); } catch { /* 清理失败不拦启动 */ }
+    }
     await this.ensureMcpManager();
     const server = createServer((req, res) => { void this.handle(req, res); });
     this.server = server;

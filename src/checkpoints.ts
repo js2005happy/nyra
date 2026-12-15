@@ -9,6 +9,7 @@ import {
 import { join, resolve, relative, dirname, sep } from "node:path";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 import { isWithinCanonical } from "./pathGuard.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_TURN_FILES = 20;
@@ -160,6 +161,14 @@ export class CheckpointStore {
     const before = this.content(safePath);
     if (this.active === null) {
       const records = this.records();
+      // 第 54 批：undone 记录此前永不删（每条含改前原文 base64，
+      // 最坏 ~53MB/条）——只留最新 N 条已撤销记录（默认 5，机主可调
+      // NYRA_LIMIT_CHECKPOINT_UNDONE），更旧的删除；未撤销的不动。
+      const undoneKeep = limitFromEnv("CHECKPOINT_UNDONE", 5, 0, 100_000);
+      const undone = records.filter(([, r]) => r.undone);
+      for (const [path] of undone.slice(0, Math.max(0, undone.length - undoneKeep))) {
+        try { rmSync(path, { force: true }); } catch { /* 清理失败不拦写入 */ }
+      }
       if (records.filter(([, r]) => !r.undone).length >= MAX_CHECKPOINTS) {
         throw new CheckpointError("未撤销的检查点已达 20 个，请先备份或整理");
       }

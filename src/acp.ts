@@ -38,6 +38,8 @@ import { frameUntrusted, isSuspiciousSegment, suspiciousLabels } from "./untrust
 import { loadConfig, resolveProvider, VERSION } from "./config.ts";
 import { Provider } from "./providers.ts";
 import { Agent } from "./agent.ts";
+import { trimMapFifo } from "./bounded.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 import { READONLY_TOOLS, TOOL_SCHEMAS } from "./tools.ts";
 import { resolvePricing } from "./cost.ts";
 
@@ -85,6 +87,17 @@ export interface AcpSessionRecord {
   running: boolean;
   cancel: AbortController | null;
   pendingPromptId: JsonRpcId | null;
+}
+
+/** 第 54 批：ACP transcript 内存上限（条）——完整历史在落盘会话里，
+ *  内存只留尾部供 load 回放；机主可调。 */
+export function acpTranscriptCap(): number {
+  return limitFromEnv("ACP_TRANSCRIPT", 1000, 50, 1_000_000);
+}
+
+function trimAcpTranscript(record: AcpSessionRecord): void {
+  const cap = acpTranscriptCap();
+  if (record.transcript.length > cap) record.transcript.splice(0, record.transcript.length - cap);
 }
 
 export interface AcpRunResult {
@@ -503,6 +516,13 @@ export class AcpServer {
     this.emitLine({ jsonrpc: "2.0", method: "session/update", params });
   }
 
+  /** 第 54 批：ACP live 会话表封顶——淘汰最旧的非运行会话（落盘
+   *  会话仍在，session/load 可重建）；机主可调。 */
+  private trimSessions(keepId: string): void {
+    trimMapFifo(this.sessions, limitFromEnv("ACP_SESSIONS", 200, 8, 100_000), (id) =>
+      id === keepId || this.sessions.get(id)?.running === true);
+  }
+
   private abortSession(record: AcpSessionRecord): void {
     record.cancel?.abort();
   }
@@ -586,6 +606,7 @@ export class AcpServer {
             pendingPromptId: null,
           };
           this.sessions.set(record.id, record);
+          this.trimSessions(record.id);
           recordAcpEvent(this.home, "acp_session_created", { session: record.id });
           this.emitResponse(id as JsonRpcId, { sessionId: record.id, modes: acpModesState(record.modeId) });
           return;
@@ -612,12 +633,14 @@ export class AcpServer {
               createdAt: nowIso(),
               transcript: saved
                 .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content)
-                .map((m) => ({ role: m.role as "user" | "assistant", content: m.content as string })),
+                .map((m) => ({ role: m.role as "user" | "assistant", content: m.content as string }))
+                .slice(-acpTranscriptCap()),
               running: false,
               cancel: null,
               pendingPromptId: null,
             };
             this.sessions.set(record.id, record);
+            this.trimSessions(record.id);
           }
           recordAcpEvent(this.home, "acp_session_loaded", { session: record.id });
           for (const entry of record.transcript) {
@@ -645,6 +668,7 @@ export class AcpServer {
             const reason = `这段输入命中注入扫描（${labels}），Nyra 按 peer 来源 fail-closed 拒绝执行。`;
             record.transcript.push({ role: "user", content: text });
             record.transcript.push({ role: "assistant", content: reason });
+            trimAcpTranscript(record);
             recordAcpEvent(this.home, "acp_blocked", { session: record.id, labels });
             this.emitUpdate({ sessionId: record.id, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reason } } });
             this.emitResponse(id as JsonRpcId, { stopReason: "refusal" });
@@ -723,6 +747,7 @@ export class AcpServer {
         });
         record.transcript.push({ role: "user", content: text });
         if (result.text) record.transcript.push({ role: "assistant", content: result.text });
+        trimAcpTranscript(record);
         // 假 runner / 非流式 runner 没发过文本块：补一块全文，避免客户端收不到回答。
         if (result.text && result.textChars === 0) {
           this.emitUpdate({ sessionId: record.id, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: result.text } } });

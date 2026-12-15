@@ -3,13 +3,14 @@
 // （gateway-audit.jsonl，进 SIEM 导出，来源 gateway）+ 更新最近客户端
 // 账本（gateway-clients.json）。客户端只记 id，不记名字/邮箱——设备名
 // 可能是人名，不进审计。写审计失败绝不破坏回合本身（返回 false）。
-import { appendFileSync, chmodSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 // H2：owner 回合（本机回环 token）即桌面活跃，顺带记 presence。
 import { recordPresenceHeartbeat } from "./gatewayPresence.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 export type GatewayClientKind = "owner" | "device" | "account";
 export interface GatewayClientRef { client: string; kind: GatewayClientKind; }
@@ -92,7 +93,7 @@ export function recordGatewayRound(
       hash: createHash("sha256").update(JSON.stringify(entry)).digest("hex").slice(0, 12),
     }) + "\n";
     mkdirSync(dirname(auditPath(home)), { recursive: true, mode: 0o700 });
-    appendFileSync(auditPath(home), line, { mode: 0o600 });
+    appendLedgerLine(auditPath(home), line); // 第 54 批：分段轮转
     scheduleCoalescedFsync(auditPath(home));
     try { chmodSync(auditPath(home), 0o600); } catch { /* ignore */ }
   } catch {

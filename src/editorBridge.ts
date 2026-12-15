@@ -39,6 +39,7 @@ import { createInterface } from "node:readline";
 import { severityLabel, type LspDiagnostic } from "./lsp.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 import { scrubSecretText } from "./secretScrub.ts";
+import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 import {
   DEFAULT_DENY_READ_GLOBS, canonicalizePath, hasReservedSegment,
   isProtectedRelPath, isWithinCanonical, normalizeRelForMatch,
@@ -475,16 +476,18 @@ export function defaultRunTask(
       rejectPromise(err instanceof Error ? err : new Error(String(err)));
       return;
     }
-    let out = "";
-    let errText = "";
+    // 第 54 批：累积封顶（同 shell 口径），流式回调仍逐块上报。
+    const outCap = new CappedText(shellOutputCapChars());
+    const errCap = new CappedText(shellOutputCapChars());
     child.stdout.setEncoding("utf-8");
     child.stderr.setEncoding("utf-8");
-    child.stdout.on("data", (d: string) => { out += d; opts.onChunk?.(d); });
-    child.stderr.on("data", (d: string) => { errText += d; });
+    child.stdout.on("data", (d: string) => { outCap.push(d); opts.onChunk?.(d); });
+    child.stderr.on("data", (d: string) => { errCap.push(d); });
     child.on("error", (err) => rejectPromise(new Error(`启动 Nyra 子进程失败（${cmd}）：${err.message}`)));
     child.on("close", (code) => {
+      const out = outCap.text() + (outCap.note() ? "\n" + outCap.note() : "");
       if (code === 0) resolvePromise({ text: out, exitCode: 0 });
-      else resolvePromise({ text: out || errText, exitCode: code ?? 1 });
+      else resolvePromise({ text: out || errCap.text(), exitCode: code ?? 1 });
     });
   });
 }

@@ -4,13 +4,14 @@
 // `mcp_tool_costs`（{"服务器.工具": 美元}）或服务器级 `cost_per_call_usd`，
 // 未标价的工具预估为 0 并在显示里写明“未标价”。超上限时停手并报信，
 // 绝不先调用再算账。花费记到 NYRA_HOME/mcp_spend.jsonl（只追加，不改写）。
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { withFileLock } from "./fileLock.ts";
+import { appendLedgerLine, readLedgerAllLines } from "./resourceLimits.ts";
 
 export interface McpSpendRecord {
   ts: string;
@@ -77,12 +78,13 @@ export class McpCostTracker {
    * 一次、失败冲正为零），无 id 的旧行按旧口径（called 计、failed 不计）。
    */
   private effectiveRows(): { rows: { amount: number; ts: string }[]; skipped: number } {
-    if (!existsSync(this.file)) return { rows: [], skipped: 0 };
     const rows: { amount: number; ts: string }[] = [];
     const pendingById = new Map<string, { amount: number; ts: string }>();
-    let skipped = 0;
-    for (const line of readFileSync(this.file, "utf-8").split("\n")) {
-      if (!line.trim()) continue;
+    // 第 54 批：账本分段轮转后累计须读全部段；缺段计入 skipped
+    // （累计只是下界，fail-closed 口径不变）。
+    const { lines, missingSegments } = readLedgerAllLines(this.file);
+    let skipped = missingSegments.length;
+    for (const line of lines) {
       try {
         const rec = JSON.parse(line) as McpSpendRecord;
         if (!rec || typeof rec !== "object" || typeof rec.status !== "string") { skipped += 1; continue; }
@@ -178,7 +180,7 @@ export class McpCostTracker {
     };
     try {
       mkdirSync(this.home, { recursive: true, mode: 0o700 });
-      appendFileSync(this.file, JSON.stringify(rec) + "\n", "utf-8");
+      appendLedgerLine(this.file, JSON.stringify(rec)); // 第 54 批：分段轮转
       scheduleCoalescedFsync(this.file);
     } catch (err) { /* 记账失败不阻塞调用本身，但丢账要可见（第 44 批） */ warnAuditWriteFailure("mcp_spend.jsonl", err); }
     rec.total_usd_after = this.totalUsd();

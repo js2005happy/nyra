@@ -19,6 +19,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { buildChildEnv } from "./childEnv.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export class LspError extends Error {
   constructor(message: string) { super(message); this.name = "LspError"; }
@@ -221,6 +222,16 @@ export class LspClient {
   // Content-Length 分帧解析：读满 Header（\r\n\r\n），按 Content-Length 读 body。
   private onStdout(chunk: Buffer): void {
     this.buffer += this.stdoutDecoder.write(chunk);
+    // 第 54 批：帧缓冲封顶——服务器发无头/超大 Content-Length 时
+    // 此前无限攒内存。超限清缓冲、挂起请求报错、杀进程，下次查询重连。
+    const cap = limitFromEnv("LSP_FRAME_CHARS", 16 * 1024 * 1024, 64 * 1024, 1024 * 1024 * 1024);
+    if (this.buffer.length > cap) {
+      this.buffer = "";
+      const child = this.process;
+      this.failPending(new LspError(`LSP 服务器 ${this.config.command} 帧超过上限 ${cap} 字符，已断开`));
+      try { child?.kill("SIGKILL"); } catch { /* ignore */ }
+      return;
+    }
     let idx: number;
     while ((idx = this.buffer.indexOf("\r\n\r\n")) >= 0) {
       const header = this.buffer.slice(0, idx);

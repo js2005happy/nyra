@@ -263,6 +263,9 @@ export function parseToUnicodeCMap(cmapText: string): { map: Map<number, string>
       const hi = parseInt(item[2]!, 16);
       if (item[3] !== undefined) {
         const baseCode = decodeTarget(item[3]).codePointAt(0) ?? 0;
+        // 第 54 批：bfrange 宽度封顶——一行 <00000000> <FFFFFFFF>
+        // 此前数十亿次循环/Map 增长（全仓放大比最高单点）。超宽跳过。
+        if (hi - lo > 65536 || map.size > 262144) continue;
         for (let c = lo; c <= hi; c++) map.set(c, String.fromCodePoint(baseCode + (c - lo)));
       } else if (item[4] !== undefined) {
         const parts = [...item[4].matchAll(/<([0-9A-Fa-f]+)>/g)];
@@ -335,7 +338,7 @@ function unescapePdfBytes(inner: string): number[] {
 
 function inflateStream(raw: Buffer, dict: string): string | null {
   if (dict.includes("/FlateDecode")) {
-    try { return inflateSync(raw).toString("latin1"); }
+    try { return inflateSync(raw, { maxOutputLength: 64 * 1024 * 1024 }).toString("latin1"); } // 第 54 批：Flate 膨胀封顶
     catch { return null; }
   }
   return raw.toString("latin1");
@@ -772,9 +775,10 @@ export class KnowledgeBase {
   addPdf(name: string, path: string): Note[] {
     this.require(name);
     if (!existsSync(path) || !statSync(path).isFile()) throw new KnowledgeError(`文件不存在：${path}`);
+    // 第 54 批：stat 先行，超限不整文件进内存。
+    if (statSync(path).size > MAX_PDF_BYTES) throw new KnowledgeError(`PDF 超过 20MB，不收录：${path}`);
     let buf: Buffer;
     try { buf = readFileSync(path); } catch { throw new KnowledgeError(`读文件失败：${path}`); }
-    if (buf.length > MAX_PDF_BYTES) throw new KnowledgeError(`PDF 超过 20MB，不收录：${path}`);
     if (buf.subarray(0, 5).toString("latin1") !== "%PDF-") throw new KnowledgeError(`不是 PDF 文件：${path}`);
     const text = extractPdfText(buf);
     if (!text.trim()) throw new KnowledgeError(`PDF 没有可提取的文本（可能是扫描件或加密 PDF）：${path}`);

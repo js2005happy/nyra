@@ -39,7 +39,8 @@ export interface IntentVerdictEntry {
 }
 
 export const INTENT_VERDICTS_FILE = "intent-verdicts.jsonl";
-export const INTENT_VERDICTS_MAX_LINES = 2000;
+// 第 54 批：原 INTENT_VERDICTS_MAX_LINES=2000 常量无人引用、截断从未
+// 实现，已删；上限改走账本分段轮转（resourceLimits.ledgerSegmentMaxBytes）。
 
 interface HeuristicRule {
   level: Exclude<HeuristicLevel, "none">;
@@ -220,6 +221,7 @@ import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 function verdictsPath(home: string): string {
   return join(resolveNyraHome(home), INTENT_VERDICTS_FILE);
@@ -232,14 +234,16 @@ function nowIso(): string {
 /**
  * 追加一条 verdict 记录（只记工具名、层、结论、规则与理由，不记参数原文
  * 与文件内容）。文件是追加写 JSONL，0600；符号链接拒绝写入。
- * 超过上限时截断到最新 2000 条（旧结论是审计，不静默丢：截断前不备份，
- * 因为每条结论同时已发运行事件，证据链里另有副本）。
+ * 第 54 批：旧注释声称「超上限截断到最新 2000 条」但代码从未实现，
+ * 且静默截断审计行与第 44 批口径冲突——改走分段轮转（达阈值归档
+ * 成段+清单哈希链，只分段不删行）。
  */
 export function appendIntentVerdict(home: string, entry: Omit<IntentVerdictEntry, "at">): boolean {
   try {
     const path = verdictsPath(home);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("intent-verdicts.jsonl"); return false; }
+    rotateLedgerIfNeeded(path);
     const line = JSON.stringify({ at: nowIso(), ...entry }) + "\n";
     const fd = openSync(path, "a", 0o600);
     try {

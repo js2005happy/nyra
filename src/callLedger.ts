@@ -31,6 +31,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
+import { readLedgerAllLines } from "./resourceLimits.ts";
 import { RunStore } from "./runs.ts";
 
 export const CALL_LEDGER_FILE = "call-ledger.json";
@@ -306,9 +307,9 @@ interface ConsentEvent {
 /** 从 peer-audit.jsonl 读某会话的录制同意事件（按时间排序）。 */
 function readConsentEvents(home: string, sessionId: string): ConsentEvent[] {
   const path = join(resolveNyraHome(home), "peer-audit.jsonl");
-  if (!existsSync(path)) return [];
   const out: ConsentEvent[] = [];
-  for (const line of readFileSync(path, "utf-8").split("\n")) {
+  // 第 54 批：peer-audit 分段轮转，同意事件可能在归档段里。
+  for (const line of readLedgerAllLines(path).lines) {
     const t = line.trim();
     if (!t) continue;
     try {

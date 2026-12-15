@@ -49,6 +49,7 @@ import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { pauseKanbanTask, resumeKanbanTask, getKanbanTask } from "./kanban.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { readLedgerAllLines } from "./resourceLimits.ts";
 
 export class CostCapsError extends Error {}
 
@@ -1005,9 +1006,12 @@ export function exportAudit(home: string, opts: ExportAuditOptions = {}): Export
     const path = join(resolvedHome, src.file);
     let lines = 0;
     let skippedBad = 0;
-    if (existsSync(path) && !lstatSync(path).isSymbolicLink()) {
-      for (const line of readFileSync(path, "utf-8").split("\n")) {
-        if (!line.trim()) continue;
+    if (!existsSync(path) || !lstatSync(path).isSymbolicLink()) {
+      // 第 54 批：分段轮转的归档段一并导出；清单记了却缺失的段
+      // 计入 skippedBad，导出头部可见不完整，不静默当没发生。
+      const { lines: ledgerLines, missingSegments } = readLedgerAllLines(path);
+      skippedBad += missingSegments.length;
+      for (const line of ledgerLines) {
         try {
           const rec = JSON.parse(line) as Record<string, unknown>;
           if (!rec || typeof rec !== "object") { skippedBad += 1; continue; }
