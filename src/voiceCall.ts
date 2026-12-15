@@ -29,6 +29,7 @@ import { RunStore } from "./runs.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { loadConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import {
   estimateSttCostUsd, estimateTtsCostUsd, httpEndpointOf, loadAudioFile,
   localSttAvailable, playAudioFile, resolveVoiceConfig, shortTextHash, synthesizeSpeech,
@@ -414,6 +415,7 @@ export function appendVoiceCallAudit(home: string, entry: Record<string, unknown
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     return true;
   } catch {
     return false;

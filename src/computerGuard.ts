@@ -22,6 +22,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export const GUARD_CONFIG_NAME = "computer-guard.json";
 export const GRANTS_NAME = "computer-grants.json";
@@ -365,6 +366,7 @@ export function recordComputerActivity(home: string | null, entry: ComputerActiv
     ensureHome(home);
     const path = join(home, ACTIVITY_NAME);
     appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    scheduleCoalescedFsync(path);
   } catch {
     // 账本写失败不破坏本次操作。
   }

@@ -41,6 +41,7 @@ import {
 } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class InterventionError extends Error {
   constructor(message: string) {
@@ -397,6 +398,7 @@ export function appendInterventionAudit(home: string, entry: InterventionAuditEn
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     try {
       const lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
       if (lines.length > MAX_AUDIT_LINES) {

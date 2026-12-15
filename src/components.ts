@@ -11,6 +11,7 @@
 import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class ComponentError extends Error {
   constructor(message: string) {
@@ -337,4 +338,5 @@ export function appendComponentAudit(home: string, entry: Record<string, unknown
 const dir = resolveNyraHome(home);
 mkdirSync(dir, { recursive: true, mode: 0o700});
 appendFileSync(join(dir, "components-audit.jsonl"), JSON.stringify({ at: new Date().toISOString(),...entry}) + "\n", "utf-8");
+scheduleCoalescedFsync(join(dir, "components-audit.jsonl"));
 }

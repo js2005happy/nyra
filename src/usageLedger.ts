@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import type { UsageSnapshot } from "./usage.ts";
 import { t } from "./i18n.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export const USAGE_LEDGER_FILE = "usage_daily.jsonl";
 
@@ -154,6 +155,7 @@ export class UsageLedger {
     try {
       mkdirSync(this.home, { recursive: true, mode: 0o700 });
       appendFileSync(this.file, JSON.stringify(rec) + "\n", "utf-8");
+      scheduleCoalescedFsync(this.file);
       try { chmodSync(this.file, 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
     } catch {
       return null;

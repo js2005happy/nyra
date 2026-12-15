@@ -21,6 +21,7 @@ import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { atomicTmpPath } from "./memory.ts";
 import { RunStore } from "./runs.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import {
   AccountError,
   AccountSessionStore,
@@ -257,6 +258,7 @@ export function appendSsoAudit(home: string, entry: Record<string, unknown>): bo
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const line = JSON.stringify({ ts: nowIso(), ...entry });
     appendFileSync(path, line + "\n", { encoding: "utf-8", mode: 0o600 });
+    scheduleCoalescedFsync(path);
     return true;
   } catch {
     return false;

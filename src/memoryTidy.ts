@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { listMemoryGateEntries, updateMemoryEntry, restoreMemoryEntry, type MemoryGateEntry } from "./memoryGate.ts";
 import { EvidenceStore } from "./evidence.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 /** 每轮最多删掉已确认条目的几分之一（1/5）。 */
 export const TIDY_MAX_DELETE_FRACTION = 5;
@@ -69,6 +70,7 @@ function appendLedger(home: string, change: TidyChange): void {
   try {
     mkdirSync(resolveNyraHome(home), { recursive: true });
     appendFileSync(ledgerPath(home), JSON.stringify(change) + "\n", { mode: 0o600 });
+    scheduleCoalescedFsync(ledgerPath(home));
   } catch {
     writeFileSync(ledgerPath(home), JSON.stringify(change) + "\n", { mode: 0o600 });
   }

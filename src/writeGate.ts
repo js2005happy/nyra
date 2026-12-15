@@ -20,6 +20,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, wr
 import { dirname, join } from "node:path";
 import { getTeam } from "./team.ts";
 import { resolveNyraHome } from "./memory.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class WriteGateError extends Error {}
 
@@ -114,6 +115,7 @@ export function appendWriteGateAudit(home: string, entry: Record<string, unknown
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     return true;
   } catch {
     return false;

@@ -9,6 +9,7 @@ import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 // H2：owner 回合（本机回环 token）即桌面活跃，顺带记 presence。
 import { recordPresenceHeartbeat } from "./gatewayPresence.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export type GatewayClientKind = "owner" | "device" | "account";
 export interface GatewayClientRef { client: string; kind: GatewayClientKind; }
@@ -94,6 +95,7 @@ export function recordGatewayRound(
     }) + "\n";
     mkdirSync(dirname(auditPath(home)), { recursive: true, mode: 0o700 });
     appendFileSync(auditPath(home), line, { mode: 0o600 });
+    scheduleCoalescedFsync(auditPath(home));
     try { chmodSync(auditPath(home), 0o600); } catch { /* ignore */ }
   } catch {
     return false;

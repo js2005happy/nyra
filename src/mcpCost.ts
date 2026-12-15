@@ -7,6 +7,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export interface McpSpendRecord {
   ts: string;
@@ -110,6 +111,7 @@ export class McpCostTracker {
     try {
       mkdirSync(this.home, { recursive: true, mode: 0o700 });
       appendFileSync(this.file, JSON.stringify(rec) + "\n", "utf-8");
+      scheduleCoalescedFsync(this.file);
     } catch { /* 记账失败不阻塞调用本身 */ }
     return rec;
   }

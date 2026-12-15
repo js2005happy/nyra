@@ -23,6 +23,7 @@
 //   同口径），不是整文件重写，索引坏一行不丢其余快照。
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import {
   appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync,
   rmSync, statSync, writeFileSync,
@@ -292,6 +293,7 @@ export class ShadowSnapshotStore {
   private appendIndex(record: SnapshotRecord): void {
     mkdirSync(this.directory, { recursive: true });
     appendFileSync(this.indexPath(), JSON.stringify(record) + "\n", "utf-8");
+    scheduleCoalescedFsync(this.indexPath());
   }
 
   private readBefore(target: string): { data: Buffer | null; skipped: string | null } {
@@ -551,6 +553,7 @@ export class ShadowSnapshotStore {
         backend: record.backend, files_restored: filesRestored, files_deleted: filesDeleted,
         messages_kept: result.messages_kept, messages_deleted: result.messages_deleted,
       }) + "\n", "utf-8");
+      scheduleCoalescedFsync(this.restoresPath());
     } catch { /* 审计日志写失败不影响已完成的恢复 */ }
     try {
       const fields: Record<string, unknown> = {

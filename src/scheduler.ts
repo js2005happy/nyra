@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { enqueueAutomationResults } from "./reviewQueue.ts";
 import { recordStandaloneEvent } from "./runs.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class ScheduleError extends Error {
   constructor(message: string) { super(message); this.name = "ScheduleError"; }
@@ -264,6 +265,7 @@ export function recordScheduleReturns(home: string, results: TaskRunResult[]): S
     } catch {
       writeSync(openSync(path, "a", 0o600), JSON.stringify(receipt) + "\n");
     }
+    scheduleCoalescedFsync(path);
     recordStandaloneEvent(home, "schedule_returned", {
       task: receipt.task,
       conversation_id: receipt.conversation_id,

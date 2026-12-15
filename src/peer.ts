@@ -34,6 +34,7 @@ import { buildReviewerRunner, reviewToolCall, reviewerEnabled, type ReviewerLike
 import { redact, RunStore} from "./runs.ts";
 import { wrapUntrusted} from "./untrusted.ts";
 import { getCredential, Vault, vaultPath} from "./vault.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export const PEER_AUDIT_FILE = "peer-audit.jsonl";
 export const PEER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
@@ -162,6 +163,7 @@ export function appendPeerAudit(home: string, entry: Record<string, unknown>): v
   const dir = resolveNyraHome(home);
   mkdirSync(dir, { recursive: true, mode: 0o700});
   appendFileSync(join(dir, PEER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(),...entry}) + "\n", "utf-8");
+  scheduleCoalescedFsync(join(dir, PEER_AUDIT_FILE));
 }
 
 // ---------------------------------------------------------------------------

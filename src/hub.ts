@@ -10,6 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { recordStandaloneEvent } from "./runs.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 // ---------------------------------------------------------------- 设备注册
 
@@ -72,6 +73,7 @@ function writeJsonFile0600(path: string, value: unknown): void {
 function appendJsonl0600(path: string, value: unknown): void {
   try {
     appendFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
+    scheduleCoalescedFsync(path);
   } catch {
     writeFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
   }

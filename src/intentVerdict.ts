@@ -218,6 +218,7 @@ export function heuristicDecision(hit: HeuristicHit): IntentDecision {
 import { appendFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 function verdictsPath(home: string): string {
   return join(resolveNyraHome(home), INTENT_VERDICTS_FILE);
@@ -245,6 +246,7 @@ export function appendIntentVerdict(home: string, entry: Omit<IntentVerdictEntry
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     return true;
   } catch {
     return false;

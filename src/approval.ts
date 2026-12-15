@@ -18,6 +18,7 @@ import { ALWAYS_ASK_TOOLS } from "./mode.ts";
 import type { PhoneScreenSnapshot } from "./phone.ts";
 import { APPROVAL_CARD_WAIT_MS } from "./hub.ts";
 import { recordStandaloneEvent } from "./runs.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 // ---------------------------------------------------------------- 审批绑定
 
@@ -323,6 +324,7 @@ function appendApprovalCard(home: string, card: ApprovalCard): void {
   const path = join(dir, APPROVAL_CARDS_FILE);
   try {
     appendFileSync(path, JSON.stringify(card) + "\n", { mode: 0o600 });
+    scheduleCoalescedFsync(path);
   } catch {
     writeFileSync(path, JSON.stringify(card) + "\n", { mode: 0o600 });
   }

@@ -38,6 +38,7 @@ import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { AccountStore, getCurrentAccount, normalizeEmail, type Account, type AccountsStores } from "./accounts.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export const ORGS_FILE = "orgs.json";
 export const ORG_AUDIT_FILE = "org-audit.jsonl";
@@ -303,6 +304,7 @@ export function appendOrgAudit(home: string, entry: Record<string, unknown>): vo
   const dir = resolveNyraHome(home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   appendFileSync(join(dir, ORG_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+  scheduleCoalescedFsync(join(dir, ORG_AUDIT_FILE));
 }
 
 // ---------------------------------------------------------------------------

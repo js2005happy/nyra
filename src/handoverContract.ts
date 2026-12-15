@@ -27,6 +27,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isKnownChecker, runChecker, type CheckerInput } from "./checkers.ts";
 import { recordEvidence, TrustLadderError } from "./trustLadder.ts";
 import { RunStore } from "./runs.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class HandoverContractError extends Error {
   constructor(message: string) {
@@ -193,6 +194,7 @@ export function appendHandoverContractAudit(home: string, entry: Record<string, 
     const path = join(home, HANDOVER_CONTRACT_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
     appendFileSync(path, JSON.stringify({ at: nowIso(), ...entry }) + "\n", "utf-8");
+    scheduleCoalescedFsync(path);
     return true;
   } catch {
     return false;

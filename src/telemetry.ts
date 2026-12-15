@@ -13,6 +13,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export const TELEMETRY_CONFIG_FILE = "telemetry.json";
 export const TELEMETRY_SPANS_FILE = "telemetry-spans.jsonl";
@@ -368,6 +369,7 @@ export class TelemetryTracer {
         } catch { /* 轮转失败就继续往原文件追加 */ }
       }
       appendFileSync(path, JSON.stringify(span) + "\n", { mode: 0o600 });
+      scheduleCoalescedFsync(path);
       try { chmodSync(path, 0o600); } catch { /* ignore */ }
     } catch { /* 写盘失败绝不破坏主流程 */ }
   }

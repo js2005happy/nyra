@@ -11,6 +11,7 @@ import {
   renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export const PHONE_GUARD_CONFIG_NAME = "phone-guard.json";
 export const PHONE_ACTIVITY_NAME = "phone-activity.jsonl";
@@ -220,6 +221,7 @@ export function recordPhoneActivity(home: string | null, entry: PhoneActivityEnt
     ensureHome(home);
     const path = join(home, PHONE_ACTIVITY_NAME);
     appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    scheduleCoalescedFsync(path);
   } catch {
     // 账本写失败不破坏本次操作。
   }

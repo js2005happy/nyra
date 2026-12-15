@@ -34,6 +34,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class PolicyError extends Error {
   constructor(message: string) {
@@ -577,6 +578,7 @@ export function appendPolicyAudit(home: string, entry: Record<string, unknown>):
       hash: createHash("sha256").update(JSON.stringify(entry)).digest("hex").slice(0, 12),
     }) + "\n";
     appendFileSync(path, line, { mode: 0o600 });
+    scheduleCoalescedFsync(path);
     try { chmodSync(path, 0o600); } catch { /* ignore */ }
     return true;
   } catch {

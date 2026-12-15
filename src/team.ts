@@ -45,6 +45,7 @@ import {
 } from "node:fs";
 import { join, resolve, relative, sep, basename } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import {
   loadSoul, soulExists, validateSoulAgentId, charterComplete, validateCharter,
   SOUL_AGENT_ID_RE, type SoulCharter,
@@ -173,6 +174,7 @@ export function saveTeamStore(home: string, store: TeamStore): void {
 export function appendTeamAudit(home: string, entry: Record<string, unknown>): void {
   mkdirSync(resolveNyraHome(home), { recursive: true, mode: 0o700 });
   appendFileSync(join(resolveNyraHome(home), TEAM_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+  scheduleCoalescedFsync(join(resolveNyraHome(home), TEAM_AUDIT_FILE));
 }
 
 // ---- GROK-2：Charter 门——接单须有完整 Charter ----

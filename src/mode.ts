@@ -19,6 +19,7 @@
 // 不进某个运行的 events.jsonl——模式切换是全局动作，不属于某一次运行。
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export type NamedMode = "ask" | "autonomous";
 
@@ -85,6 +86,7 @@ export function appendModeHistory(home: string, entry: { from: string; to: strin
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
     appendFileSync(modeHistoryPath(home), JSON.stringify(row) + "\n", "utf-8");
+    scheduleCoalescedFsync(modeHistoryPath(home));
     try { chmodSync(modeHistoryPath(home), 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
   } catch {
     return null;

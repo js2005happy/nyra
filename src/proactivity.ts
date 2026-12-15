@@ -24,6 +24,7 @@ import { EvidenceStore } from "./evidence.ts";
 import { readHubDevices } from "./hub.ts";
 import { dispatchEvent, type IncomingEvent } from "./eventTriggers.ts";
 import { dueDreamTodos, listSuggestionCards, type DreamTodo } from "./dreamHabits.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 // ---------------------------------------------------------------- 旋钮与静默时段
 
@@ -283,6 +284,7 @@ export interface ProactivityCheckRecord {
 function appendJsonl0600(path: string, value: unknown): void {
   try {
     appendFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
+    scheduleCoalescedFsync(path);
   } catch {
     writeFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
   }

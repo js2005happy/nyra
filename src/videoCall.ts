@@ -46,6 +46,7 @@ import { loadConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
 import { Vault } from "./vault.ts";
 import { detectSensitiveIntent, type VoiceCallTransport } from "./voiceCall.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import {
   buildVisionUserMessage, loadImageFile, modelSupportsVision,
   resolveVisionConfig, shortImageHash, visionGateMessage,
@@ -1597,6 +1598,7 @@ export function appendVideoCallAudit(home: string, entry: Record<string, unknown
     } finally {
       closeSync(fd);
     }
+    scheduleCoalescedFsync(path);
     return true;
   } catch {
     return false;

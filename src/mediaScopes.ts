@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { join, dirname } from "node:path";
 import { hostMatches, parseTargetEntry } from "./bughunt.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class MediaScopeError extends Error {
   constructor(message: string) {
@@ -268,5 +269,6 @@ export function mediaScopeCardTemplate(): string {
 export function appendMediaScopeAudit(home: string, line: string): void {
   try {
     appendFileSync(join(home, "media-audit.jsonl"), line + "\n", { mode: 0o600 });
+    scheduleCoalescedFsync(join(home, "media-audit.jsonl"));
   } catch { /* 审计落盘失败不破坏抓取结果 */ }
 }

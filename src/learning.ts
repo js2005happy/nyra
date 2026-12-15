@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import {
   approveMemoryProposal,
   readMemoryProposals,
@@ -170,6 +171,7 @@ export function appendLearningAudit(home: string, entry: Record<string, unknown>
   const dir = resolveNyraHome(home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   appendFileSync(join(dir, LEARNING_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+  scheduleCoalescedFsync(join(dir, LEARNING_AUDIT_FILE));
 }
 
 /** 学习变更单独建一条只记 learning_* 事件的运行（与组织同款做法）。 */

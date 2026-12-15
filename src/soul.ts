@@ -35,6 +35,7 @@ import { compileDenyRules, evaluate, parseRule, type RuleSet } from "./permissio
 import { askApproval } from "./approvalUi.ts";
 import { EvidenceStore } from "./evidence.ts";
 import type { ReviewVerdict } from "./reviewer.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class SoulError extends Error {
   constructor(message: string) {
@@ -617,6 +618,7 @@ export function rebuildSoulMemoryIndex(home: string, agent: string): SoulFile {
 export function appendSoulAudit(home: string, entry: Record<string, unknown>): void {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   appendFileSync(join(home, SOUL_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+  scheduleCoalescedFsync(join(home, SOUL_AUDIT_FILE));
 }
 
 /** Tenet 文本指纹（事件里不用正文时用；show 命令直接看正文）。 */
