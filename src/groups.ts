@@ -14,7 +14,9 @@
 // 并行轮内各 bot 只看到轮次开始前的记录，看不到同轮其他 bot 的回复。
 // 2. 每 bot 整轮总超时 120 秒（与 provider 单次 chat 默认超时同数）；
 // Python 只 cap 单次 chat 调用（最多 3 轮 Agent 循环可达约 360 秒）。
-// 超时只记该 bot 一条 error 记录，不拖垮整轮。
+// 超时只记该 bot 一条 error 记录，不拖垮整轮；第 34 批起超时真取消：
+// abort 信号传到 Agent（模型请求断开、子进程 kill），等宽限期确认停下，
+// 迟到结果丢弃不进群记录（以前只 reject 上层，底层继续跑完）。
 // 只用 Node 标准库，不加依赖。
 import { createHmac, randomBytes } from "node:crypto";
 import {
@@ -29,6 +31,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Agent, AgentError } from "./agent.ts";
+import { runWithTimeoutCancel } from "./cancel.ts";
 import {
   loadConfig,
   resolveProvider,
@@ -451,6 +454,13 @@ export interface BotTurnContext {
   sessionId: string;
   /** 该 Bot 按技能算出的工具白名单（不给 = 不限，与以前一致）。 */
   allowedTools?: string[] | null;
+  /**
+   * 本轮超时取消信号（第 34 批）：runBot 到点 abort，注入的 runner
+   * 必须把它传到真正干活的那层（默认 runner 传 Agent.run 的 signal，
+   * 模型请求 abort、子进程 kill）。不理信号的 runner 宽限期后按
+   * 未确认停下上报，迟到结果丢弃、不进群记录。
+   */
+  signal?: AbortSignal;
 }
 
 export interface BotTurnResult {
@@ -1024,7 +1034,7 @@ export class GroupStore {
       // toolShell fail-closed，命令不执行。
       sandbox: this.sandbox ?? null,
     });
-    const text = await agent.run(prompt);
+    const text = await agent.run(prompt, { signal: ctx.signal });
     const switches = (provider as unknown as { switches?: unknown }).switches;
     return {
       text,
@@ -1066,26 +1076,19 @@ export class GroupStore {
       this.botRunner ?? ((b, p, c) => this.defaultBotRunner(b, p, c));
     const prompt = this.buildPrompt(transcript);
     try {
-      const timeoutMs = this.botTimeoutSeconds * 1000;
-      const result = await new Promise<BotTurnResult>(
-        (resolvePromise, reject) => {
-          const timer = setTimeout(() => {
-            reject(
-              new GroupTimeoutError(
-                `机器人 ${bot.id} 调用超时（${this.botTimeoutSeconds} 秒）`,
-              ),
-            );
-          }, timeoutMs);
-          runner(bot, prompt, ctx).then(
-            (value) => {
-              clearTimeout(timer);
-              resolvePromise(value);
-            },
-            (err) => {
-              clearTimeout(timer);
-              reject(err);
-            },
-          );
+      // 第 34 批：超时真取消——到点 abort 信号传到 Agent（模型请求
+      // abort、子进程 kill），等宽限期确认停下；以前只 reject 上层，
+      // 底层 Agent 继续跑完、花钱写会话，结果没人接。
+      const result = await runWithTimeoutCancel(
+        (signal) => runner(bot, prompt, { ...ctx, signal }),
+        {
+          timeoutMs: this.botTimeoutSeconds * 1000,
+          makeTimeoutError: (stopConfirmed) =>
+            new GroupTimeoutError(
+              `机器人 ${bot.id} 调用超时（${this.botTimeoutSeconds} 秒，已发取消信号，${
+                stopConfirmed ? "底层已确认停下" : "宽限期内未确认停下，仍在停止中"
+              }）`,
+            ),
         },
       );
       const body = result.text.slice(0, MAX_RESPONSE_CHARS) || "（无回复）";

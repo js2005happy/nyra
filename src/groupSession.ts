@@ -18,6 +18,7 @@ import {
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { Agent, AgentError } from "./agent.ts";
+import { runWithTimeoutCancel } from "./cancel.ts";
 import { BudgetLedger, estimateCallUsd, type ReserveLimit } from "./budget.ts";
 import type { Pricing } from "./cost.ts";
 import { findCircle, loadCircleBook, memberCircles, OWNER_IDENTITY } from "./circles.ts";
@@ -970,24 +971,30 @@ export interface RunSessionRoundOptions {
   /** 能算出本轮实际花费时返回数字（走 settle），算不出返回 null（走 release，不编数字）。 */
   actualUsdFor?: (botId: string, turn: SessionBotTurn) => number | null;
   rounds?: number;
+  /** 受邀成员单轮超时（秒），默认 BOT_TIMEOUT_SECONDS（120）；测试可注小值。 */
+  botTimeoutSeconds?: number;
   shouldStop?: () => boolean;
   now?: () => Date;
   emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined;
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new GroupSessionError(`${label} 超时（${Math.round(ms / 1000)} 秒）`)), ms);
-    p.then(
-      (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-      (e) => {
-        clearTimeout(timer);
-        reject(e);
-      },
-    );
+/**
+ * 受邀成员单轮超时（第 34 批真取消）：到点 abort 信号传到 runner/Agent，
+ * 等宽限期确认停下；以前 withTimeout 只 reject 上层，底层继续跑完。
+ */
+function runBotTurnWithTimeout<T>(
+  start: (signal: AbortSignal) => Promise<T>,
+  timeoutSeconds: number,
+  label: string,
+): Promise<T> {
+  return runWithTimeoutCancel(start, {
+    timeoutMs: timeoutSeconds * 1000,
+    makeTimeoutError: (stopConfirmed) =>
+      new GroupSessionError(
+        `${label} 超时（${timeoutSeconds} 秒，已发取消信号，${
+          stopConfirmed ? "底层已确认停下" : "宽限期内未确认停下，仍在停止中"
+        }）`,
+      ),
   });
 }
 
@@ -1036,7 +1043,8 @@ async function runInvitedBotTurn(
   let text: string;
   let switches: SwitchRecord[] = [];
   try {
-    if (opts.botRunner) {
+    const injectedRunner = opts.botRunner;
+    if (injectedRunner) {
       const roomData = {
         ...room,
         bots: room.bots.map((pb) => ({ ...pb, api_keys: null, api_keys_enc: null })),
@@ -1049,9 +1057,9 @@ async function runInvitedBotTurn(
         sessionId,
         ...(allowedTools ? { allowedTools } : {}),
       };
-      const r = await withTimeout(
-        opts.botRunner(bot, prompt, ctx),
-        BOT_TIMEOUT_SECONDS * 1000,
+      const r = await runBotTurnWithTimeout(
+        (signal) => injectedRunner(bot, prompt, { ...ctx, signal }),
+        opts.botTimeoutSeconds ?? BOT_TIMEOUT_SECONDS,
         `机器人 ${bot.id} 调用`,
       );
       text = r.text;
@@ -1083,7 +1091,11 @@ async function runInvitedBotTurn(
         home: h,
         sandbox: null,
       });
-      text = await withTimeout(agent.run(prompt), BOT_TIMEOUT_SECONDS * 1000, `机器人 ${bot.id} 调用`);
+      text = await runBotTurnWithTimeout(
+        (signal) => agent.run(prompt, { signal }),
+        opts.botTimeoutSeconds ?? BOT_TIMEOUT_SECONDS,
+        `机器人 ${bot.id} 调用`,
+      );
       const rawSwitches = (provider as unknown as { switches?: unknown }).switches;
       switches = Array.isArray(rawSwitches) ? [...(rawSwitches as SwitchRecord[])] : [];
     }

@@ -156,3 +156,51 @@ export async function awaitSettled<T>(
   if (timer) clearTimeout(timer);
   return result;
 }
+
+/** 超时取消的默认停止确认宽限（与 parallelDelegate 同口径：1 秒）。 */
+export const DEFAULT_TIMEOUT_CANCEL_GRACE_MS = 1_000;
+
+/**
+ * 带真取消的超时执行（第 34 批：群聊 bot 超时泄漏修复）。
+ *
+ * 以前群聊 runBot / 受邀成员发言的超时只是上层先 reject，底层 Agent
+ * 没收到任何信号，继续跑完（模型调用照花钱、工具照执行、会话照写），
+ * 结果没人接。本函数把超时接进统一取消信号：
+ *   - start 收到 signal，调用方必须把它传到真正干活的那层
+ *     （Agent.run(task, { signal }) / 注入 runner 的 ctx.signal）；
+ *   - 到点先 abort("timeout")，再等宽限期确认底层落定；
+ *   - 无论底层落定成什么（取消收敛文本、迟到结果、迟到错误），
+ *     超时路径一律抛 makeTimeoutError(stopConfirmed)，迟到结果丢弃、
+ *     迟到 rejection 有人接，不产生未处理拒绝；
+ *   - 宽限烧满底层还没落定，stopConfirmed=false 如实上报，
+ *     不谎报已停，也不无限等。
+ * 正常完成与正常抛错原样透传，行为不变。
+ */
+export async function runWithTimeoutCancel<T>(
+  start: (signal: AbortSignal) => Promise<T>,
+  opts: {
+    timeoutMs: number;
+    graceMs?: number | undefined;
+    makeTimeoutError: (stopConfirmed: boolean) => Error;
+  },
+): Promise<T> {
+  const cancel = new CancelController();
+  const runner = start(cancel.signal);
+  // 底层落定后结果不要了，但 rejection 不能没人接。
+  void runner.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), Math.max(0, opts.timeoutMs));
+  });
+  const done = runner.then(
+    (value) => ({ kind: "done" as const, value }),
+    (error: unknown) => ({ kind: "error" as const, error }),
+  );
+  const first = await Promise.race([done, timeout.then(() => ({ kind: "timeout" as const }))]);
+  if (timer) clearTimeout(timer);
+  if (first.kind === "done") return first.value;
+  if (first.kind === "error") throw first.error;
+  cancel.abort("timeout");
+  const settled = await awaitSettled(runner, opts.graceMs ?? DEFAULT_TIMEOUT_CANCEL_GRACE_MS);
+  throw opts.makeTimeoutError(settled.settled);
+}
