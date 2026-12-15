@@ -38,6 +38,7 @@ import { RunStore } from "../runs.ts";
 import { runSandboxed, SandboxUnavailableError } from "../sandbox.ts";
 import { getFileKey, keyStatus, openVault, removeKey, setKey } from "../keystore.ts";
 import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
+import { rotateLedgerIfNeeded } from "../resourceLimits.ts";
 
 export class ComputerError extends Error {
   constructor(message: string) {
@@ -638,6 +639,7 @@ export function recordComputerActivity(home: string, input: RecordActivityInput)
   ensureDir0700(dir);
   const path = join(dir, COMPUTER_ACTIVITY_FILE);
   const line = JSON.stringify(activity) + "\n";
+  rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
   const fd = openSync(path, "a", 0o600);
   try {
     writeSync(fd, line, null, "utf-8");
