@@ -254,19 +254,30 @@ test("NetworkPolicyTest.test_legacy_room_without_instance_uses_created_at_stamp"
 // --- 审计：上限 250 条、排序、limit 边界 ---
 
 test("NetworkPolicyTest.test_audit_trail_is_capped_at_250_events", () => {
-  // 260 次 change() 每次都是持锁 + fsync + 原子重命名 的耐久写；Windows
-  // CI 上实测 6.4 秒，超过 bun 默认 5 秒测试超时，故放宽到 15 秒。
-  // 这不是放宽等待：上限断言本身不变，慢的是 Windows 文件 IO。
+  // 第 20 批改构造：原先 260 次 change() 每次都是持锁 fsync + 账本
+  // fsync + 原子重命名的耐久写（权限账本的耐久口径不动），慢盘上
+  // 单跑 9.8 秒。截断断言要的是「超限后只留最新 250 条」，不是
+  // 260 次耐久写本身：先种子一本已满 250 条的合法账本，再真跑
+  // 10 次 change() 把最旧 10 条挤出去，断言一条不少。
   const root = makeRoot();
   const policy = new NetworkPolicy({ root });
-  for (let i = 0; i < 260; i++) {
+  const seeded = Array.from({ length: MAX_AUDIT }, (_, i) => ({
+    at: `2026-11-19T${String(Math.floor(i / 3600)).padStart(2, "0")}:${String(Math.floor(i / 60) % 60).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}+00:00`,
+    actor: "explicit_cli_user",
+    operation: i % 2 === 0 ? "allow" : "deny",
+    identity: "main",
+    capability: "feed_read",
+  }));
+  mkdirSync(join(root, "eigenflux"), { recursive: true });
+  writeFileSync(policy.path, JSON.stringify({ version: 1, agents: {}, events: seeded }) + "\n", "utf-8");
+  for (let i = 0; i < 10; i++) {
     policy.change(i % 2 === 0 ? "allow" : "deny", "feed_read",
       i % 2 === 0 ? { confirmed: true } : {});
   }
   const stored = JSON.parse(readFileSync(policy.path, "utf-8")) as { events: Array<Record<string, unknown>> };
   expect(stored.events.length).toBe(MAX_AUDIT);
-  // 最新 250 条：第 11 次变更（下标 10，allow）起。
-  expect(stored.events[0]).toMatchObject({ operation: "allow", capability: "feed_read" });
+  // 最新 250 条：种子第 11 条（下标 10，allow）起，最旧 10 条已被挤出。
+  expect(stored.events[0]).toMatchObject({ at: seeded[10].at, operation: "allow", capability: "feed_read" });
   expect(stored.events[stored.events.length - 1]).toMatchObject({ operation: "deny", capability: "feed_read" });
   const page = policy.audit({ limit: 100 });
   expect(page.events.length).toBe(100);
@@ -274,7 +285,7 @@ test("NetworkPolicyTest.test_audit_trail_is_capped_at_250_events", () => {
   expect(page.events[0].at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/);
   expect(policy.audit({ limit: 1 }).events.length).toBe(1);
   expect(policy.audit().events.length).toBe(30);
-}, 15000);
+});
 
 test("NetworkPolicyTest.test_audit_query_bounds", () => {
   const root = makeRoot();

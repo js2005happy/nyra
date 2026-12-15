@@ -376,7 +376,10 @@ test("toolShell 接线：jobobject + 断网时联网工具在 PowerShell 启动�
     const out = await executeTool("shell", { command: "curl https://example.com", timeout: 10 }, ctx);
     expect(out).toMatch("禁止联网工具 curl");
     // 回环豁免：不触发拦截，继续走到 PowerShell 启动（有则真跑、无则启动失败）。
-    const local = await executeTool("shell", { command: "curl http://localhost:3000/x", timeout: 10 }, ctx);
+    // 真跑的两条 curl 给 shell 超时封顶 3 秒：断言只看拦截与否、不用等
+    // 它连完；原先 10 秒封顶叠 PowerShell 启动，Windows CI 两轮
+    // （#977/#978）都在本测试撞 10 秒测试超时。
+    const local = await executeTool("shell", { command: "curl http://localhost:3000/x", timeout: 3 }, ctx);
     expect(local).not.toMatch("禁止联网工具");
     if (ps === null) expect(local).toMatch("Job Object 启动失败");
     else expect(local).toMatch("沙箱内命令退出码");
@@ -386,12 +389,15 @@ test("toolShell 接线：jobobject + 断网时联网工具在 PowerShell 启动�
       sandbox: { backend: "jobobject", mode: "workspace-write", allowNet: true },
       sandboxProbe: { platform: "win32", jobObjectAvailable: true },
     });
-    const outNet = await executeTool("shell", { command: "curl https://example.com", timeout: 10 }, ctxNet);
+    const outNet = await executeTool("shell", { command: "curl https://example.com", timeout: 3 }, ctxNet);
     expect(outNet).not.toMatch("禁止联网工具");
     if (ps === null) expect(outNet).toMatch("Job Object 启动失败");
     else expect(outNet).not.toMatch("Job Object 启动失败");
   });
-});
+  // 显式 30 秒（第 19 批串行子进程先例）：Windows 上两次 PowerShell
+  // 启动 + 两条真跑 curl（各封顶 3 秒）构造性耗时，CI #977/#978
+  // 两轮 windows job 都在本测试 10 秒超时、其余平台绿；断言不变。
+}, 30000);
 
 // 隔离补强批：macOS 真机有 sandbox-exec 时 auto 解析为 Seatbelt（新行为，
 // 探测覆盖版已在上面测过；这里断言真实探测链路，只在 macOS 真机上跑）。
