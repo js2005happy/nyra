@@ -148,10 +148,6 @@ export function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-export function sha256Text(text: string): string {
-  return createHash("sha256").update(text, "utf-8").digest("hex");
-}
-
 function checkPluginName(name: string): void {
   if (!PLUGIN_NAME_RE.test(name)) {
     throw new PluginError(`插件名无效：${name}（只允许小写字母、数字、- 和 _，以字母或数字开头）`);
@@ -317,7 +313,7 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
     const newFiles = hashTree(resolved.dir);
     if (existing) {
       // 升级：只覆盖与锁定文件哈希一致的文件（curator lock）。
-      for (const [rel, hash] of Object.entries(newFiles)) {
+      for (const [rel] of Object.entries(newFiles)) {
         const target = join(dest, rel);
         const oldHash = existing.files[rel];
         if (oldHash && existsSync(target) && sha256File(target) !== oldHash) {

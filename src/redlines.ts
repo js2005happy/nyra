@@ -12,7 +12,7 @@
 import type { PermissionRule } from "./permissionRules.ts";
 import { t } from "./i18n.ts";
 import { resolveEnforced } from "./enforcedConfig.ts";
-import { lintRules, type RuleLintFinding } from "./permissionRules.ts";
+import { lintRules } from "./permissionRules.ts";
 
 export type RedlineLevel = "ok" | "warn" | "fail";
 

@@ -418,15 +418,6 @@ export function listProactivityChecks(home: string, limit = 20): ProactivityChec
 }
 
 /** 还没问过的提醒句（晨间简报的待决策里捎带一句）。 */
-export function pendingNudgeLines(home: string, limit = 5): string[] {
-  const lines: string[] = [];
-  for (const r of listProactivityChecks(home, 50).reverse()) {
-    if (r.quiet || !r.line) continue;
-    lines.push(r.line);
-    if (lines.length >= limit) break;
-  }
-  return lines;
-}
 
 // ---------------------------------------------------------------- 设备上线触发
 

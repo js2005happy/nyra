@@ -184,7 +184,7 @@ export function validateReviewItem(it: unknown, where = "审阅项"): ReviewItem
   if (p.sessionId !== null && typeof p.sessionId !== "string") throw new ReviewQueueError(`${where} 的 sessionId 无效`);
   if (p.workdir !== null && typeof p.workdir !== "string") throw new ReviewQueueError(`${where} 的 workdir 无效`);
   if (p.worktreePath !== null && typeof p.worktreePath !== "string") throw new ReviewQueueError(`${where} 的 worktreePath 无效`);
-  const changedFiles = validateChangedFiles(req("changedFiles"));
+  validateChangedFiles(req("changedFiles"));
   if (p.diffStat !== null && typeof p.diffStat !== "string") throw new ReviewQueueError(`${where} 的 diffStat 无效`);
   const v = req("verification") as Record<string, unknown>;
   if (!v || typeof v !== "object" || !["verified", "not-verified", "failed"].includes(v.status as string)) {

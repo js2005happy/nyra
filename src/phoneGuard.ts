@@ -150,12 +150,6 @@ export function readPhoneGuardConfig(home: string | null): PhoneGuardConfig {
   };
 }
 
-export function writePhoneGuardConfig(home: string, patch: Partial<PhoneGuardConfig>): PhoneGuardConfig {
-  const next = { ...readPhoneGuardConfig(home), ...patch };
-  writeJsonAtomic(home, PHONE_GUARD_CONFIG_NAME, next);
-  return next;
-}
-
 // ---- 紧急停止 ----
 
 export interface PhoneStopRecord {

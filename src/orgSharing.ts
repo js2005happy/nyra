@@ -25,8 +25,18 @@
 //   设置与用量——隔离开关只读展示（数据隔离恒开，不可关闭；组织级设置与
 //     用量分账尚未实现，不造假开关）。
 import {
-  appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, lstatSync,
-  mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync,
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
 } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -45,7 +55,7 @@ import {
   type Org,
   type OrgIsolation,
 } from "./orgs.ts";
-import { AccountStore, type Account, type AccountsStores } from "./accounts.ts";
+import { AccountStore, type AccountsStores } from "./accounts.ts";
 import { RunStore, type RunState } from "./runs.ts";
 import { appendInbox } from "./tasks.ts";
 import {
@@ -53,7 +63,7 @@ import {
   rememberMemoryEntry,
   type MemoryGateEntry,
 } from "./memoryGate.ts";
-import { listTaskIdsByOrg, markTaskOrg, readTaskOrg } from "./taskOrg.ts";
+import { listTaskIdsByOrg, readTaskOrg } from "./taskOrg.ts";
 import { importTemplateText, parseTemplateText, templateSlug, validateTemplateDefinition, type TemplateLedgerEntry } from "./templates.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
@@ -73,9 +83,6 @@ export class OrgSharingError extends Error {
 
 /** 共享 Bot 上被显式接受的写动作（默认只读：没有 grant 时这三项全拒绝）。 */
 export type SharedBotWriteAction = "write_memory" | "write_file" | "send_message";
-export const SHARED_BOT_WRITE_ACTIONS: readonly SharedBotWriteAction[] = [
-  "write_memory", "write_file", "send_message",
-];
 
 export interface SharedBot {
   /** `sbot_` + 12 位十六进制（共享记录 id；bot_id 是 Bot 本身的 id，两者区分开）。 */
@@ -853,9 +860,6 @@ export async function listOrgMemoryEntries(
 }
 
 /** 把一次任务记上组织归属（addTask 传 orgId 时调；写失败直接抛错，不静默当全局任务跑）。 */
-export function markTaskOrgId(home: string | null | undefined, runId: string, orgId: string): void {
-  markTaskOrg(home, runId, orgId);
-}
 
 // ---------------------------------------------------------------------------
 // 跨租户读文件：组织工作区 + 显式接受（grant）

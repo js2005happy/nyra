@@ -18,8 +18,16 @@
 // 没发现的巡查同样留一条报告事件（证据不缺席，只是不打扰人）。
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, renameSync, rmSync, writeSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { isKnownChecker, runChecker, type CheckerInput, type CheckerResult } from "./checkers.ts";

@@ -486,11 +486,6 @@ export function endSession(home: string, sessionId: string, by?: string): JointS
 // 会内 A2A 任务委派：走缺口 12 的交接 + 缺口 29 的交付契约
 // ---------------------------------------------------------------------------
 
-export interface SessionDelegateInput {
-  /** 测试注入：假客户端工厂 / 假审查 runner / 假 token（与 peer.ts 同款）。 */
-  deps?: PeerCallDeps;
-}
-
 /** 会内委派：会上交代的事当场变任务、进各方证据链。
 *
 * 流程：委派方与被委派方都须是在会成员；被委派的好友须过准入闸

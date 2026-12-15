@@ -64,7 +64,7 @@ export async function handleModels(argv: string[], home: string): Promise<number
     // 其余配置原样不动）；`preset off` 清掉。预设只排兜底尾巴的顺序，
     // 不换主模型、不碰 fallback_enabled 总开关。
     const arg = rest[0];
-    const config = loadConfig(home);
+    loadConfig(home);
     if (arg !== undefined && arg !== "best" && arg !== "fast" && arg !== "off") {
       process.stderr.write("用法：nyra models preset [best|fast|off]\n");
       return 2;

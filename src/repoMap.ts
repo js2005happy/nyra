@@ -76,8 +76,6 @@ export interface RepoMapResult {
  * 返回形如 `func name(params)` / `class Name` 的签名行；拿不准的跳过。
  */
 export function extractSignatures(source: string, ext: string): string[] {
-  const lines = source.split("\n");
-  const out: string[] = [];
   // 去掉行内注释，避免把注释当成签名的一部分；保留行首缩进以判断层级。
   const stripComment = (l: string): string => {
     // 简单处理：去掉 // 之后的内容（不处理字符串里的 //，签名场景足够）。

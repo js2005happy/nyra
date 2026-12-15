@@ -9,20 +9,8 @@
 //   - 路由目标必须与主模型不同，配置成同一个值等于没配（直接忽略，避免假优化）
 //   - 纯函数，便于单测；真正造 provider 在 agent 侧（multiModelFactory）
 import type { Pricing } from "./cost.ts";
-import { resolvePricing } from "./cost.ts";
 
 export type AuxTask = "compact" | "delegate" | "tool";
-
-export interface AuxRoutingConfig {
-  /** config.compact_model：压缩摘要用的模型。 */
-  compactModel?: string;
-  /** config.delegate_model：子 Agent 默认模型。 */
-  delegateModel?: string;
-  /** config.tool_model：工具续跑轮用的便宜模型（默认不配 = 不启用）。 */
-  toolModel?: string;
-  /** 主模型，用于"配成同一个就忽略"的判定。 */
-  mainModel?: string | null;
-}
 
 export interface AuxRouting {
   compact?: string;
@@ -163,9 +151,6 @@ export function describeRouting(routing: AuxRouting): string {
 }
 
 /** 便捷：给定 pricing 表判断某模型是否有单价（没单价就无法估算节省）。 */
-export function hasPricingFor(pricingTable: unknown, model: string | null | undefined): boolean {
-  return resolvePricing(pricingTable, model) !== null;
-}
 
 /**
  * 工具续跑轮的判定（纯函数）：这一轮该不该用 tool_model。

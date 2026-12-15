@@ -502,13 +502,7 @@ export interface FriendCodeRecord {
   expires_at: string;
 }
 
-function friendsPath(home: string): string {
-  return join(resolveNyraHome(home), FRIENDS_FILE);
-}
 
-function friendCodesPath(home: string): string {
-  return join(resolveNyraHome(home), FRIEND_CODES_FILE);
-}
 
 function ensureHomeDir(home: string): string {
   const dir = resolveNyraHome(home);

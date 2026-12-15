@@ -27,10 +27,6 @@ import { RunStore } from "./runs.ts";
 export type ModelRowId = "chat" | "operating" | "pictures" | "clips";
 export const MODEL_ROW_IDS: ModelRowId[] = ["chat", "operating", "pictures", "clips"];
 
-export function isModelRowId(v: unknown): v is ModelRowId {
-  return v === "chat" || v === "operating" || v === "pictures" || v === "clips";
-}
-
 export function modelRowLabel(row: ModelRowId): string {
   return row === "chat" ? "对话" : row === "operating" ? "操作屏幕" : row === "pictures" ? "作图" : "剪片";
 }

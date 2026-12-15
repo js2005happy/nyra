@@ -16,7 +16,6 @@ export class ReleaseVerifyError extends Error {
   }
 }
 
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 // SHA256SUMS 每行：64 位小写十六进制哈希 + 空白 + 文件名（sha256sum 的
 // 文本模式是两个空格，二进制模式是 " *" 前缀；两种都认）。
 const SUMS_LINE_RE = /^([0-9a-f]{64})[ \t]+\*?(\S+)\s*$/;

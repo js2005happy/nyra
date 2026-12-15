@@ -12,7 +12,7 @@
 // 但再精巧的混淆仍可能漏网）。真正的高危操作靠审批流程 + 摘要预授权
 //（内容一改摘要就失效）+ 用户自己看一眼命令原文，不要以为判了纯就安全。
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { basename, resolve, sep } from "node:path";
 

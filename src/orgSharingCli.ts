@@ -8,7 +8,6 @@
 // revoke / catalog publish-install-remove）须 --yes。
 import { AccountStore } from "./accounts.ts";
 import {
-  ORG_OWNER_IDENTITY,
   OrgError,
   canOrg,
   currentActorId,

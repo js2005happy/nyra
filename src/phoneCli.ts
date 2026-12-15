@@ -15,7 +15,6 @@
 // screen / action 走 HubPhoneBridge（第 10 批中继 + 第 11 批手机端）；
 // 中继没配或手机没注册时，screen 仍报“未连接”，不编造屏幕。假桥只在
 // 测试里用，CLI 绝不拿假桥当真屏。
-import { join } from "node:path";
 import { issuePhonePairCode, readPhoneState, PHONE_PAIR_STATES, validateActionIntent, type PhonePairState } from "./phone.ts";
 import {
   clearPhoneStop,
@@ -40,7 +39,6 @@ import { askApproval } from "./approvalUi.ts";
 import { readHubRelayConfig } from "./hubTransport.ts";
 import { checkPhoneKeepalive, confirmKeepaliveItem, formatKeepaliveCheck, VIVO_KEEPALIVE_ITEMS } from "./phoneKeepalive.ts";
 import { formatSelfcheckResult, runPhoneSelfcheck } from "./phoneSelfcheck.ts";
-import { RunStore } from "./runs.ts";
 
 const PAIR_STATE_LABEL: Record<PhonePairState, string> = {
   "unpaired": "未配对",
@@ -339,14 +337,3 @@ export async function handlePhone(argv: string[], home: string): Promise<number>
 }
 
 // 供测试与后续接线：runId 接上后，读屏进该运行的证据链。
-export async function readPhoneScreenForRun(home: string, runId: string): Promise<number> {
-  const store = new RunStore(join(home, "runs"));
-  const bridge = new NotConnectedPhoneBridge();
-  const res = await readPhoneScreen({ home, bridge, runStore: store, runId });
-  if (res.kind === "handover") {
-    process.stdout.write(`须用户接手：${res.handover.detail}\n`);
-    return 0;
-  }
-  process.stdout.write(formatPhoneScreen(res.snapshot) + "\n");
-  return 0;
-}

@@ -87,9 +87,6 @@ export function seccompProgram(): Buffer {
 }
 
 /** 与 seccompProgram 同款，名字按调用方习惯留着。 */
-export function seccompBytes(): Buffer {
-  return seccompProgram();
-}
 
 /** 本机能不能用 seccomp 拒单：只 Linux x86-64。 */
 export function seccompSupported(): boolean {

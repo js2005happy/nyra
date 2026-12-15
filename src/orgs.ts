@@ -57,9 +57,6 @@ export type OrgRole = "admin" | "member" | "viewer";
 /** 权限动作：read 读、write 写、manage 管成员与设置。 */
 export type OrgAction = "read" | "write" | "manage";
 
-export const ORG_ROLES: readonly OrgRole[] = ["admin", "member", "viewer"];
-export const ORG_ACTIONS: readonly OrgAction[] = ["read", "write", "manage"];
-
 /** 角色能做的动作（viewer 只读；member 读写；admin 全有）。 */
 export const ORG_ROLE_ACTIONS: Record<OrgRole, readonly OrgAction[]> = {
   viewer: ["read"],

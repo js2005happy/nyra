@@ -87,10 +87,6 @@ export function reconcilerPath(home: string): string {
   return join(home, "reconciler.json");
 }
 
-function nowIso(): string {
-  return new Date().toISOString().replace(/\+00:00$/, "Z");
-}
-
 function backupCorrupt(path: string): void {
   try {
     const d = new Date();

@@ -13,7 +13,7 @@
 //   - 账本损坏先备份再回空账本，不拦运行；写失败不抛错、调用方照常走链。
 //   - 只记故障事实（provider、时间、原因、次数），不记报错原文全文——
 //     报错原文在切换审计（model-switch-audit.jsonl）里，这里只留短原因。
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 
@@ -173,23 +173,5 @@ export function filterHealthyChain(home: string, chain: string[], now = new Date
 }
 
 /** 账本文件本身是否以 0600 落盘（测试用；文件不存在返回 false）。 */
-export function modelHealthFileExists(home: string): boolean {
-  try {
-    const path = healthPath(home);
-    return existsSync(path) && !lstatSync(path).isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
 
 /** 删掉账本文件（测试清理用；不存在返回 false）。 */
-export function removeModelHealthFile(home: string): boolean {
-  try {
-    const path = healthPath(home);
-    if (!existsSync(path)) return false;
-    rmSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}

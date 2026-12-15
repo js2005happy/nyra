@@ -22,7 +22,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, wr
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
-import { addFriendRequest, fetchAgentCard, parseAgentCard, type AgentCard, type CardFetchDeps, type FriendEntry } from "./peerCard.ts";
+import { addFriendRequest, fetchAgentCard, type AgentCard, type CardFetchDeps, type FriendEntry } from "./peerCard.ts";
 import { cardKeyStatus, type CardSignatureStatus } from "./cardSignature.ts";
 
 export const PEER_DISCOVERY_FILE = "peer-discovery.json";
@@ -166,16 +166,6 @@ export function listDiscoveredPeers(home: string): DiscoveredPeer[] {
   return loadPeerDiscovery(home).peers;
 }
 
-export function findDiscoveredPeer(home: string, url: string): DiscoveredPeer | null {
-  let origin: string;
-  try {
-    origin = new URL(url.trim()).origin;
-  } catch {
-    return null;
-  }
-  return loadPeerDiscovery(home).peers.find((p) => p.url === origin) ?? null;
-}
-
 /**
  * 从发现列表加好友：先发现（拉名片 + 验签名 + 记账），再复用
  * addFriendRequest 发好友请求——不带好友码（发现路径不靠线下传码），
@@ -209,6 +199,3 @@ export async function addDiscoveredPeer(
 }
 
 /** 严格校验一张原始名片 JSON（发现流程的第二道门：格式不对不进账本）。 */
-export function parseDiscoveredCard(raw: unknown): AgentCard {
-  return parseAgentCard(raw);
-}

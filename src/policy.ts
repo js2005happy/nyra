@@ -48,7 +48,6 @@ export const POLICY_FILE = "policy.json";
 /** 策略审计文件名（append-only，进 SIEM 导出）。 */
 export const POLICY_AUDIT_FILE = "policy-audit.jsonl";
 /** 规则 id：pol_ + 12 位 hex。 */
-export const POLICY_RULE_ID_RE = /^pol_[0-9a-f]{12}$/;
 
 export type PolicyAction = "allow" | "ask" | "deny";
 

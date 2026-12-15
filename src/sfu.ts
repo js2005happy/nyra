@@ -125,9 +125,6 @@ function recordingsPath(home: string, roomId: string): string {
   return join(resolveNyraHome(home), `sfu-recordings-${roomId}.jsonl`);
 }
 
-function nowIso(): string {
-  return new Date().toISOString();
-}
 
 function backupCorrupt(path: string): void {
   try { copyFileSync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }

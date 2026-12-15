@@ -220,7 +220,6 @@ export function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
  * 端点不再等满 120 秒才报错；推理模型一次调用超过 60 秒时用
  * NYRA_PROVIDER_TIMEOUT 调大（10–600 秒）。 */
 export const DEFAULT_CHAT_TIMEOUT = 60;
-export const DEFAULT_LIST_TIMEOUT = 30;
 
 export function resolveChatTimeout(): number {
   const raw = process.env.NYRA_PROVIDER_TIMEOUT;

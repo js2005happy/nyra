@@ -716,7 +716,6 @@ function buildPptx(doc: OfficeDocument, v: VerificationResult, cfg: OfficeConfig
         const dim = imageDimensions(bytes);
         const boxW = 9000000;
         const boxH = Math.min(4800000, Math.floor((boxW * dim.height) / dim.width));
-        const part = mediaNames.get(s.image.name) as string;
         const rid = `rId2`;
         shapes.push(`<p:pic><p:nvPicPr><p:cNvPr id="4" name="${esc(s.image.name)}"/><p:cNvPicPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${Math.floor((12192000 - boxW) / 2)}" y="${y}"/><a:ext cx="${boxW}" cy="${boxH}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`);
         y += boxH + 200000;

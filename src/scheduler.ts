@@ -1,6 +1,6 @@
 // src/scheduler.ts — 定时任务，与 Python 版 nyra/scheduler.py 同语义。
 // schedule.json 原子写；损坏文件先备份成 .corrupt-<时间戳> 再跳过。
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";

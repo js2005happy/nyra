@@ -23,10 +23,6 @@ import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export type NamedMode = "ask" | "autonomous";
 
-export const NAMED_MODES: readonly NamedMode[] = ["ask", "autonomous"];
-
-export const DEFAULT_NAMED_MODE: NamedMode = "ask";
-
 /** 审批模式 → 具名模式。 */
 export function resolveNamedMode(approvalMode: string | null | undefined): NamedMode {
   return approvalMode === "full" ? "autonomous" : "ask";
