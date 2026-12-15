@@ -47,7 +47,6 @@ export interface RecordedReplayReport {
   escalations: string[];
 }
 
-export const UNKNOWN_LEDGER_VERSION = 1;
 /** 同一任务连续 unknown 几次上报升级（nanoMuse N13：第三次连续 unknown 上报升级）。 */
 export const UNKNOWN_ESCALATE_AFTER = 3;
 

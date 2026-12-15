@@ -146,12 +146,10 @@ export class ScriptedAdapter implements EvalAdapter {
       const step = steps[i]!;
       const argsHash = evalHash(step.args);
       let result: string;
-      let ok = true;
       try {
         result = await executeTool(step.tool, structuredClone(step.args), ctx);
       } catch (e) {
         result = `错误：${e instanceof Error ? e.message : String(e)}`;
-        ok = false;
       }
       const normalized = normalizeScriptedResult(result, workdir, home);
       const resultHash = evalHash(normalized);

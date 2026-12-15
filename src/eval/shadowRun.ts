@@ -32,8 +32,6 @@ import { normalizeScriptedResult, type ScriptedStep } from "./scripted.ts";
 import type { EvalTask } from "./catalog.ts";
 
 export const SHADOW_LEDGER_FILE = "shadow-runs.jsonl";
-/** 影子运行默认关：没有开关文件，只有显式 `nyra eval shadow run` 才跑。 */
-export const SHADOW_RUN_DEFAULT_OFF = true;
 
 export function shadowLedgerPath(home: string): string {
   return join(resolveNyraHome(home), SHADOW_LEDGER_FILE);
