@@ -437,6 +437,21 @@ nyra governance audit deployment [--all] [--json]
   （无旧文件可护，排他创建+追加；改写仍原子整写逐次 fsync）——
   delegate 每子任务同步刷盘由三次降到一次（剖析见
   `docs/parallel-delegate.md`「固定开销」）。
+  第 36 批剩余逐次 fsync 全量审计：状态本体原子整写（各模块
+  atomicWriteJson/saveJsonLedger 一类，约 40 处）与裁决/低频写
+  （admission、beads、干跑、quotaHandoff、tasks 收件箱、EigenFlux
+  账本、bughunt 提交门审计、modelHealth 降级标记、heartbeat seen
+  指纹等）逐个核过、保持逐次 fsync——丢了分别是丢状态、丢裁决或
+  重复唤醒，频率又低，不值得换。本批只动三处：技能用量计数
+  （`src/skillUsage.ts`，每次注入一刷）由逐次改合并窗口，断电最多
+  丢一个窗口的计数增量；bot 去重/配额共用写（`src/bot/
+  dedupAndQuota.ts`，审批挂起/授权、投递目标、通知状态、配对名单
+  共用同一写法）与网关 presence（`src/gatewayPresence.ts`）此前
+  完全不 fsync、断电丢尾无界，升合并窗口界定在一个窗口内，不加
+  同步刷盘成本。清单外新发现：约半数整写 helper 本就不 fsync
+  （accounts、policy、sso、scim、hitl、interrupts、checkpoints 等），
+  本批未动——它们多是低频配置/状态写，逐次刷盘与否是耐久承诺
+  口径问题，另行评估，不在本批顺手改。
   仍不走合并窗口的追加：录制帧（sfu/groupVideo 批量追加，帧数据
   本体、丢尾即丢帧，与第 15 批批量写口径一致）、Markdown 类追加
   （记忆笔记、team 交接日志、wizard 写 rc 配置）与技能/插件内容追加，
