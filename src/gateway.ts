@@ -49,7 +49,7 @@ import { loadSession, saveSession, newSessionId, listSessions, resolveNyraHome, 
 import { ConversationStore } from "./conversations.ts";
 import { trimOldToolResults, GATEWAY_COMPACT_THRESHOLD, DEFAULT_AUTO_COMPACT_THRESHOLD, validateAutoCompactThreshold } from "./compact.ts";
 import { loadSchedule, saveSchedule, schedulePath, listScheduleTasks, removeScheduleTask, runDueTasks, type ScheduleTask } from "./scheduler.ts";
-import { enqueueAutomationResults, listReviewItems, getReviewItem, decideReviewItem, applyReviewItem, verifyReviewItem, ReviewQueueError, REVIEW_ID_RE, type ReviewStatus } from "./reviewQueue.ts";
+import { enqueueAutomationResults, listReviewItems, getReviewItem, decideReviewItem, applyReviewItem, verifyReviewItem, ReviewQueueError, type ReviewStatus } from "./reviewQueue.ts";
 import { appendInbox } from "./tasks.ts";
 import { buildPlan, renderPlan, savePlan, readApprovedPlan, approvedExecutionTask, PlanError } from "./planMode.ts";
 import { loadSkills, canonicalSkillDirs } from "./skills.ts";
@@ -92,7 +92,7 @@ import { rewind as doRewind, storeHistoryToAgentMessages, type RewindAction } fr
 import { MANIFEST, CSP, solidPng } from "./webuiPage.ts";
 // 桌面端界面（按 docs/design 设计稿重做）；旧页 PAGE_HTML 仍从 webuiPage.ts 导出，不再挂在 / 上。
 import { DESKTOP_HTML } from "./webuiDesktop.ts";
-import { keyStatus, setKey, removeKey, maskKey, validateKey, validateProviderKey, openVault, vaultState, migrateKeysToVault, keysPath } from "./keystore.ts";
+import { keyStatus, setKey, removeKey, maskKey, validateProviderKey, openVault, vaultState, migrateKeysToVault, keysPath } from "./keystore.ts";
 import { loadMcpServers } from "./mcp.ts";
 import { saveConfig, configPath, effectiveModelFor } from "./config.ts";
 import { listMarketplacePublic } from "./marketplace.ts";
@@ -115,7 +115,6 @@ export const APPROVAL_TIMEOUT = (() => {
 export const MAX_BODY = 256 * 1024;
 export const MAX_EVENT_TEXT = 4000;
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
-export const APPROVAL_ID_RE = /^[0-9a-f]{16}$/;
 export const SHA256_RE = /^[0-9a-f]{64}$/;
 const MAX_PROJECT_ENTRIES = 2000;
 const STARTUP_SIZES: [number, number][] = [
@@ -738,7 +737,6 @@ export class Gateway {
    * 月度限额已移除，这里只有记账展示，没有上限。账本读失败时已花记 null，不当 0 用。
    */
   budgetSummary(): Record<string, unknown> {
-    const cfg = this.config as Record<string, unknown>;
     let spent: number | null = null;
     let incomplete = false;
     try {

@@ -11,7 +11,6 @@
 // 测试与非 CLI 调用方（gateway 等）不受影响；只有 CLI 入口会做语言探测。
 
 export type Lang = "zh" | "en";
-export const LANGS: readonly Lang[] = ["zh", "en"];
 
 type Vars = Record<string, string | number>;
 

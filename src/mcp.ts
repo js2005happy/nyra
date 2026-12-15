@@ -300,7 +300,6 @@ export class MCPClient implements MCPTransportLike {
   private buffer = "";
   private pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private staleIds = new Set<number>();
-  private exitPromise: Promise<number | null> | null = null;
   // stdout 按字节攒行：StringDecoder 会缓存被 chunk 边界切断的多字节字符，
   // 避免逐 chunk 转字符串时出现 U+FFFD 导致整行 JSON 解析失败被静默丢弃。
   private stdoutDecoder = new StringDecoder("utf-8");
@@ -352,7 +351,6 @@ export class MCPClient implements MCPTransportLike {
       stdio: ["pipe", "pipe", "pipe"], env,
     });
     this.process = child;
-    this.exitPromise = new Promise((resolve) => { child.on("exit", (code) => resolve(code)); });
     this.stdoutDecoder = new StringDecoder("utf-8");
     child.stdout.on("data", (chunk: Buffer) => this.onStdout(chunk));
     child.stderr.setEncoding("utf-8");

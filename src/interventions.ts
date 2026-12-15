@@ -28,7 +28,6 @@
 // 叶模块：只引 node 内置。事件落盘由调用方经 opts.emit 做（与 groupChat
 // 的 emit 同款，不在这里 import runs.ts 避环）。
 import {
-  appendFileSync,
   closeSync,
   copyFileSync,
   existsSync,

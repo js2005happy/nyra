@@ -39,10 +39,6 @@ export class HandoverContractError extends Error {
 /** 交接契约状态：pending 待验收 / accepted 已接受 / sent-back 已打回 / stopped 已停下等人 / resolved 人工已定夺 / closed 已放弃。 */
 export type HandoverContractStatus = "pending" | "accepted" | "sent-back" | "stopped" | "resolved" | "closed";
 
-export const HANDOVER_CONTRACT_STATUSES: readonly HandoverContractStatus[] = [
-  "pending", "accepted", "sent-back", "stopped", "resolved", "closed",
-];
-
 export const HANDOVER_CONTRACT_STATUS_LABELS: Record<HandoverContractStatus, string> = {
   pending: "待验收",
   accepted: "已接受",
@@ -142,9 +138,6 @@ function newHandoverContractId(): string {
   return `hc_${randomBytes(6).toString("hex")}`;
 }
 
-function trunc(s: string, n: number): string {
-  return s.length > n ? s.slice(0, n) + "…" : s;
-}
 
 function atomicWriteJson(path: string, data: unknown): void {
   mkdirSync(dirname(path), { recursive: true });

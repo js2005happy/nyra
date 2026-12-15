@@ -442,9 +442,6 @@ export function extractChatText(resp: unknown): string {
 }
 
 /** 默认群根目录：<home>/groups（Python webui 传 NYRA_HOME / "groups"）。 */
-export function resolveGroupsRoot(home: string): string {
-  return join(home, "groups");
-}
 
 export interface BotTurnContext {
   room: RoomData;

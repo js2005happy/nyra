@@ -669,4 +669,3 @@ export async function handleMedia(argv: string[], home: string, workdir: string,
 }
 
 /** 测试用：handleMedia 的同款入口。 */
-export { handleMedia as handleMediaCommand };

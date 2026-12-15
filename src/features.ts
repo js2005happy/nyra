@@ -32,8 +32,6 @@ export const FEATURES: readonly FeatureSpec[] = [
   { name: "resume_idempotent", defaultEnabled: true, description: "续跑幂等：已成功的写操作不重复执行" },
 ];
 
-export type FeatureState = "on" | "off" | "default";
-
 export interface ResolvedFeature extends FeatureSpec {
   enabled: boolean;
   /** 值从哪来：CLI 覆盖 / 配置文件 / 默认值。 */

@@ -19,8 +19,6 @@ import type { PhoneScreenSnapshot } from "./phone.ts";
 
 export type HandsRung = "api" | "fetch" | "in-browser" | "screen";
 
-export const HANDS_RUNGS: HandsRung[] = ["api", "fetch", "in-browser", "screen"];
-
 export const HANDS_RUNG_LABEL: Record<HandsRung, string> = {
   "api": "API/CLI/MCP",
   "fetch": "认证抓取",

@@ -215,7 +215,7 @@ export function heuristicDecision(hit: HeuristicHit): IntentDecision {
   return "allow";
 }
 
-import { appendFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
@@ -280,19 +280,3 @@ export function listIntentVerdicts(home: string, limit = 50): IntentVerdictEntry
 }
 
 /** 截断 verdict 账本到最新 N 条（测试与整理用；生产不主动调）。 */
-export function trimIntentVerdicts(home: string, keep = INTENT_VERDICTS_MAX_LINES): number {
-  const entries = listIntentVerdicts(home, Number.MAX_SAFE_INTEGER);
-  if (entries.length <= keep) return entries.length;
-  const kept = entries.slice(-keep);
-  const path = verdictsPath(home);
-  const tmp = join(dirname(path), `.intent-verdicts-${process.pid}.tmp`);
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    writeSync(fd, kept.map((e) => JSON.stringify(e)).join("\n") + "\n", null, "utf-8");
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(tmp, path);
-  try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
-  return kept.length;
-}

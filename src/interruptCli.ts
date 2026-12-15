@@ -25,7 +25,6 @@ import {
   editableInputTypes,
   getWorkflowRun,
   resumeWorkflowFromInterrupt,
-  WorkflowError,
   type WorkflowRun,
 } from "./workflow.ts";
 import type { ProviderLike } from "./providers.ts";

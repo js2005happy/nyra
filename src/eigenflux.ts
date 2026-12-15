@@ -27,9 +27,20 @@
 //   校验、128 KiB 上限、审计历史）：那是另一个移植单元的工作；策略锁只
 //   保护“同一时刻只有一个写账本者”。
 import {
-  accessSync, chmodSync, closeSync, constants as fsConstants, existsSync,
-  fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync,
-  rmSync, statSync, unlinkSync, writeSync,
+  accessSync,
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { delimiter, join, resolve, sep } from "node:path";
@@ -50,8 +61,6 @@ export const MAX_OUTPUT_CHARS = 600;
 export const DEFAULT_POLICY_LOCK_TTL_MS = 60_000;
 /** 策略锁文件名，放在策略账本 network-policy.json 同目录。 */
 export const POLICY_LOCK_NAME = "network-policy.lock";
-/** 策略账本文件名（本文件只用它定位锁，不读写账本本身）。 */
-export const POLICY_FILE_NAME = "network-policy.json";
 
 const ID_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 const INSTANCE_PATTERN = /^[0-9a-f]{32}$/;
@@ -61,11 +70,6 @@ const ALLOWED_ENV_VARS = [
   "PATH", "PATHEXT", "HOME", "USERPROFILE", "SystemRoot", "WINDIR",
   "APPDATA", "LOCALAPPDATA", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE",
 ] as const;
-
-export interface AgentIdentity {
-  room?: string | null;
-  bot?: string | null;
-}
 
 interface GroupRecord {
   id: string;

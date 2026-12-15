@@ -761,7 +761,7 @@ export async function runLiveKitCall(opts: {
     session = deps.createSession
       ? deps.createSession(plugins, livekitCfg.turnDetection, livekitCfg.endpointingMinDelayMs, livekitCfg.endpointingMaxDelayMs)
       : await (async (): Promise<LiveKitSessionLike> => {
-        const { AgentSession, Agent } = await import("@livekit/agents");
+        const { AgentSession } = await import("@livekit/agents");
         const s = new AgentSession({
           stt: plugins.stt,
           vad: plugins.vad,
@@ -1033,4 +1033,3 @@ export async function handleLiveKitVoice(argv: string[], home: string, input?: L
 }
 
 /** 测试用：handleLiveKitVoice 的同款入口。 */
-export { handleLiveKitVoice as handleLiveKitVoiceCommand };

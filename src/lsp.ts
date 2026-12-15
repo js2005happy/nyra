@@ -18,7 +18,6 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import { isAbsolute, join, resolve } from "node:path";
 
 export class LspError extends Error {
   constructor(message: string) { super(message); this.name = "LspError"; }
@@ -71,14 +70,6 @@ export interface LspHover {
 }
 
 /** 查询结果的统一输出（已格式化、已截断，可直接交回模型）。 */
-export interface LspQueryResult {
-  /** 是否成功（服务器没配/失败时为 false，附 reason）。 */
-  ok: boolean;
-  /** 给模型看的文本。 */
-  text: string;
-  /** 结构化数据（供测试断言）。 */
-  data: LspDiagnostic[] | LspSymbol[] | LspLocation[] | null;
-}
 
 /** 结果文本的字符上限（省 token）。 */
 export const LSP_MAX_RESULT_CHARS = 2000;
@@ -185,7 +176,6 @@ export class LspClient {
     for (const [k, v] of Object.entries(process.env)) {
       if (v === undefined) continue;
       // 代理变量可能带凭据：剥掉凭据段，与 MCP 同规则。
-      const upper = k.toUpperCase();
       if (["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"].includes(k)) {
         env[k] = v.replace(/\/\/[^@/]+@/, "//");
         continue;

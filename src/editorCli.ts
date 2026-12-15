@@ -19,9 +19,14 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  EditorBridge, buildUnifiedDiff, formatEditorSnapshot, loadEditorPreviews,
-  loadEditorState, previewId, recordEditorEvent, resolveNyraCliCommand,
-  serveEditorBridge, type EditorPreview,
+  EditorBridge,
+  formatEditorSnapshot,
+  loadEditorPreviews,
+  loadEditorState,
+  recordEditorEvent,
+  resolveNyraCliCommand,
+  serveEditorBridge,
+  type EditorPreview,
 } from "./editorBridge.ts";
 
 const EDITOR_USAGE = `用法：
@@ -225,16 +230,6 @@ export async function handleEditor(args: string[], home: string): Promise<number
   }
 
   return usageError(`未知编辑器子命令：${cmd}`);
-}
-
-// 供测试复用：preview 的 diff 构建（不经过 bridge 的磁盘读）。
-export function buildPreviewDiff(file: string, oldText: string, newText: string): { diff: string; additions: number; deletions: number } {
-  const d = buildUnifiedDiff(oldText, newText, file);
-  return { diff: d.text, additions: d.additions, deletions: d.deletions };
-}
-
-export function newPreviewId(): string {
-  return previewId();
 }
 
 export type { EditorPreview };

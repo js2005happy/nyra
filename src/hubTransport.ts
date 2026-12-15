@@ -27,7 +27,6 @@ import {
   readHubDevices,
   readHubTasks,
   requestHubApproval,
-  type HubApproval,
   type HubDevice,
   type HubTask,
 } from "./hub.ts";

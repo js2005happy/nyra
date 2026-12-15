@@ -11,12 +11,18 @@
 //     用户显式给也不接受）；工具层永远不传任何 cookies 参数。
 //   - 链接里带账号信息（user:pass@host）直接拒绝——那是凭据，不是公开链接。
 import {
-  appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync,
-  renameSync, rmSync, writeFileSync, writeSync, fsyncSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeSync,
+  fsyncSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
 import { hostMatches, parseTargetEntry } from "./bughunt.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class MediaScopeError extends Error {
   constructor(message: string) {
@@ -266,9 +272,3 @@ export function mediaScopeCardTemplate(): string {
 }
 
 /** 审计只记范围卡名与 host，不记完整 URL（查询串里可能带 token）。 */
-export function appendMediaScopeAudit(home: string, line: string): void {
-  try {
-    appendFileSync(join(home, "media-audit.jsonl"), line + "\n", { mode: 0o600 });
-    scheduleCoalescedFsync(join(home, "media-audit.jsonl"));
-  } catch { /* 审计落盘失败不破坏抓取结果 */ }
-}

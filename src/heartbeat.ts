@@ -502,12 +502,6 @@ export function proposeCommitment(
   return commitment;
 }
 
-export function getCommitment(home: string, id: string): Commitment {
-  const c = loadCommitmentStore(home).commitments.find((x) => x.id === id);
-  if (!c) throw new HeartbeatError(`找不到推断承诺 ${id}`);
-  return c;
-}
-
 export function listCommitments(home: string, filter?: { status?: CommitmentStatus; agent?: string }): Commitment[] {
   return loadCommitmentStore(home).commitments
     .filter((c) => (!filter?.status || c.status === filter.status) && (!filter?.agent || c.agent === filter.agent))

@@ -158,7 +158,6 @@ export class TrifectaTracker {
   private legs = new Set<TrifectaLeg>();
   private completedEmitted = false;
   /** 哪次记账补齐了第三条腿（事件里只记工具名，不记内容）。 */
-  private completedBy: string | null = null;
 
   constructor(private emit?: ((kind: string, data: Record<string, unknown>) => void) | null) {}
 
@@ -209,7 +208,6 @@ export class TrifectaTracker {
   reset(): void {
     this.legs.clear();
     this.completedEmitted = false;
-    this.completedBy = null;
   }
 
   private note(leg: TrifectaLeg, tool: string): void {
@@ -217,7 +215,6 @@ export class TrifectaTracker {
     this.legs.add(leg);
     if (!wasComplete && this.isComplete() && !this.completedEmitted) {
       this.completedEmitted = true;
-      this.completedBy = tool;
       try {
         this.emit?.("trifecta_completed", {
           legs: this.presentLegs().join(","),

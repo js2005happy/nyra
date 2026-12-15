@@ -19,8 +19,16 @@
 // 幂等：同一事件重复投递（webhook 重试、轮询重叠）只派发一次，第二次返回原 run_id。
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
-  closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, renameSync, rmSync, writeSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { addTask, TASKS_DIR, nyraHome } from "./tasks.ts";

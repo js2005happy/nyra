@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import { accessSync, existsSync, readdirSync, constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
-import { join, basename } from "node:path";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 /** 静态抓取超时（与旧 addUrl 一致）。 */

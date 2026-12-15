@@ -3,8 +3,19 @@
 // （~/.nyra 0700、会话/日志 0600）在此落地。
 import { randomBytes, createHash } from "node:crypto";
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync,
-  readdirSync, renameSync, rmSync, statSync, writeSync, appendFileSync, writeFileSync,
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+  appendFileSync,
 } from "node:fs";
 import { join, relative, sep, dirname, basename } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";

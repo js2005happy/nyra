@@ -18,7 +18,7 @@
 //   - 授权冲突 / 撤销 / 不存在时，续跑与恢复一律拒绝（fail-closed），不放行；
 //   - 分层每日上限没配就不挡人，配了就硬停；
 //   - 事件里只记指纹（SHA-256 前 12 位）与 id，不记原文、不记绝对路径。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
@@ -234,7 +234,6 @@ export function appendGovernanceAudit(home: string, entry: Record<string, unknow
 }
 
 /** O2：部署级审计的动作（部署/升级/回滚）。 */
-export type DeploymentAction = "deploy" | "upgrade" | "rollback";
 
 /**
  * O2：记一条部署级审计——部署配置变更、升级、回滚都进同一本治理审计账本，

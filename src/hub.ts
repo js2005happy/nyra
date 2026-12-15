@@ -43,7 +43,6 @@ export const HUB_TASK_TIMEOUT_MS = 15 * 60 * 1000;
 /** 审批卡等待上限：115 秒（Poki 审批卡等待）。 */
 export const APPROVAL_CARD_WAIT_MS = 115 * 1000;
 /** 中继请求超时：180 秒（Poki relay request timeout）。 */
-export const HUB_REQUEST_TIMEOUT_MS = 180 * 1000;
 /** 设备租约上限：15 分钟，与任务上限一致。 */
 export const HUB_LEASE_TTL_MS = 15 * 60 * 1000;
 

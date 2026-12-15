@@ -277,10 +277,6 @@ export function assignMascots(agentIds: string[]): Record<string, string> {
   return out;
 }
 
-export function mascotDef(key: string): MascotDef {
-  return ALL[key] ?? ALL.nyra;
-}
-
 /**
  * 笑眼检测（测试与自检用）：SVG 里有没有“用描边画的弧线眼”——stroke 为眼睛色的 path 里出现二次 / 三次曲线。
  * 问号（wait 态）用的是圆弧 A 命令，不算笑眼。

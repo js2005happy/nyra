@@ -5,7 +5,7 @@
 // --yes）。验收结果记进契约账本（attempt）与审计（~/.nyra/
 // handover-contract-audit.jsonl）；有 --run 时结论还进该运行的事件
 // （handover_contract_accepted / sent_back / stopped）。
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolveHome } from "./config.ts";
 import {
   HandoverContractError,
