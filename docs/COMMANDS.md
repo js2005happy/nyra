@@ -3,7 +3,7 @@
 > 由 `tests/node/test-doc-consistency.test.ts` 机械校验：这里与 `src/cli.ts` 的 `subcommands` 集合必须**一一对应**。
 > 加子命令不写进这里 → CI 红；写了不存在的命令 → 也红。
 
-启动口径（第 19 批）：重型子命令的 handler 按需懒加载——`ui`（gateway）、`gw`、`video`、`voice call`、`channels` 只在跑到对应命令时才加载其模块，其余命令（含 `--help`）不付这部分解析成本；本机实测单次 CLI 启动约 260ms→215ms。剩余固定开销是 `src/cli.ts` 本体与 agent/tools 核心模块的解析，未拆。
+启动口径（第 19、24 批）：子命令 handler 按需懒加载——`ui`（gateway）、`gw`、`video`、`voice call`、`channels`（第 19 批），以及只在单个子命令用到的约 30 个 handler（`phone`、`hub`、`agui`、`sso`、`goal`、`heartbeat`、`doctor`、`init` 等，第 24 批）都只在跑到对应命令时才动态 import，其余命令（含 `--help`）不付这部分解析成本；本机实测单次 CLI 启动中位约 260ms→215ms（第 19 批）→约 190ms（第 24 批，`--help` 219ms→190ms、`--version` 221ms→182ms）。剩余固定开销是 `src/cli.ts` 本体与 agent/tools 核心模块的解析，未拆（拆分属大重构，单独立项）。
 
 ## 运行与结论
 
