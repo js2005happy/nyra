@@ -28,7 +28,7 @@ import { UsageLedger } from "./usageLedger.ts";
 import { UsageTracker } from "./usage.ts";
 import { Provider } from "./providers.ts";
 import { FileLockError, withFileLock } from "./fileLock.ts";
-import { appendRevisionCas, readLatestRevisionRow } from "./revisionIndex.ts";
+import { appendRevisionCas, readLatestRevisionRow, readRevisionHistoryRows } from "./revisionIndex.ts";
 
 /** 语义事实账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const SEMANTIC_FACTS_FILE = "semantic-facts.jsonl";
@@ -236,6 +236,11 @@ interface LatestFactsEntry {
   tail: Buffer;
   partialTail: boolean;
   latest: Map<string, SemanticFact>;
+  /** per-id 最新版规范化正文的 sha256（第 64 批）：create 去重/
+   *  矛盾判定此前每次对全部最新版现算 normalizeFactContent，
+   *  哈希随 fold 维护、判定只比哈希，哈希相等才回读原文复核
+   *  （碰撞不改变语义）。与 latest 同生命周期、同封顶。 */
+  normHashById: Map<string, string>;
   /** 按 updatedAt 降序排好的 latest 视图；undefined=未算，
    *  null=有非字符串 updatedAt（比较器非全序），走旧 filter→sort。 */
   sorted: SemanticFact[] | null | undefined;
@@ -257,8 +262,15 @@ export function resetSemanticLatestCacheForTests(): void {
   latestParsedLines = 0;
 }
 
+/** 规范化正文哈希（第 64 批去重缓存键）：与 normalizeFactContent 同口径。 */
+function normHashOf(content: string): string {
+  return createHash("sha256").update(normalizeFactContent(content)).digest("hex");
+}
+
 /** 把一段账本字节逐行折入 latest（同号末条胜，与 get/索引同口径）；返回 latest 是否变了。 */
-function foldFactLines(latest: Map<string, SemanticFact>, buf: Buffer): boolean {
+function foldFactLines(
+  latest: Map<string, SemanticFact>, normHashById: Map<string, string>, buf: Buffer,
+): boolean {
   let changed = false;
   let start = 0;
   while (start < buf.length) {
@@ -275,6 +287,7 @@ function foldFactLines(latest: Map<string, SemanticFact>, buf: Buffer): boolean 
             const fact = toFact(raw);
             fact.evidenceQuotes = [...raw.evidenceQuotes];
             latest.set(raw.id, fact);
+            normHashById.set(raw.id, normHashOf(raw.content));
             changed = true;
           }
         }
@@ -325,9 +338,9 @@ function latestFactsEntry(home?: string): LatestFactsEntry | null {
       ino: st.ino, size: st.size, mtimeMs: st.mtimeMs,
       tail: buf.subarray(-LATEST_TAIL_WINDOW),
       partialTail: buf.length > 0 && buf[buf.length - 1] !== 0x0a,
-      latest: new Map(), sorted: undefined,
+      latest: new Map(), normHashById: new Map(), sorted: undefined,
     };
-    foldFactLines(entry.latest, buf);
+    foldFactLines(entry.latest, entry.normHashById, buf);
     return entry;
   }
   const cached = latestFactsCache.get(path);
@@ -343,7 +356,7 @@ function latestFactsEntry(home?: string): LatestFactsEntry | null {
       if (windowNow.length === cached.tail.length && tailHashOf(windowNow) === tailHashOf(cached.tail)) {
         const delta = readFactRange(path, cached.size, st.size - cached.size);
         if (delta.length === st.size - cached.size) {
-          if (foldFactLines(cached.latest, delta)) cached.sorted = undefined;
+          if (foldFactLines(cached.latest, cached.normHashById, delta)) cached.sorted = undefined;
           cached.tail = Buffer.concat([cached.tail, delta]).subarray(-LATEST_TAIL_WINDOW);
           cached.partialTail = delta.length > 0 && delta[delta.length - 1] !== 0x0a;
           cached.size = st.size;
@@ -369,9 +382,9 @@ function latestFactsEntry(home?: string): LatestFactsEntry | null {
     ino: st.ino, size: st.size, mtimeMs: st.mtimeMs,
     tail: buf.subarray(-LATEST_TAIL_WINDOW),
     partialTail: buf.length > 0 && buf[buf.length - 1] !== 0x0a,
-    latest: new Map(), sorted: undefined,
+    latest: new Map(), normHashById: new Map(), sorted: undefined,
   };
-  foldFactLines(entry.latest, buf);
+  foldFactLines(entry.latest, entry.normHashById, buf);
   // 读期间文件又变了（长度对不上 stat）就不缓存，下一次重建对齐；
   // 本次结果与旧现读同为竞态下的一致快照近似。
   if (buf.length === st.size && entry.latest.size <= LATEST_CACHE_MAX_IDS) {
@@ -395,6 +408,18 @@ export function listSemanticFacts(
 ): SemanticFact[] {
   const entry = latestFactsEntry(home);
   if (!entry) return [];
+  return listFromLatestEntry(entry, opts);
+}
+
+/**
+ * 从同一最新版条目快照列事实（第 64 批抽出）：create 去重由同一
+ * entry 派生 existing 并读它的 normHashById，快照耦合——两次分开
+ * 取 entry 之间外部追加会让哈希与 existing 拷贝错位假阴性。
+ */
+function listFromLatestEntry(
+  entry: LatestFactsEntry,
+  opts: { status?: SemanticFactStatus | undefined; includeSuperseded?: boolean | undefined; includeExpired?: boolean | undefined; limit?: number; now?: Date } = {},
+): SemanticFact[] {
   const now = opts.now ?? new Date();
   const keep = (f: SemanticFact): boolean => {
     if (opts.status) return f.status === opts.status;
@@ -431,14 +456,23 @@ export function listSemanticFacts(
   return out.map(copyFact);
 }
 
-/** 查一条事实 + 它的全部修订历史（按 revision 升序稳定排序，同号当前版取文件序末条，与 list 同口径；找不到返回 null）。 */
+/**
+ * 查一条事实 + 它的全部修订历史（按 revision 升序稳定排序，同号
+ * 当前版取文件序末条，与 list 同口径；找不到返回 null）。
+ * 第 64 批：历史行走 revisionIndex 定位回读（此前 readRevisions
+ * 全文件重解析、只为筛一个 id）；索引不确定（符号链接/归档段/
+ * 半行尾巴/历史表超封顶）回落旧全扫，坏形状行过滤口径不变。
+ */
 export function getSemanticFact(
   home: string | undefined,
   id: string,
 ): { fact: SemanticFact; history: SemanticFactRevision[] } | null {
-  const history = readRevisions(home)
-    .filter((r) => r.id === id)
-    .sort((a, b) => a.revision - b.revision);
+  const rows = readRevisionHistoryRows(factsPath(home), id);
+  if (rows.kind === "none") return null;
+  const history = (rows.kind === "rows"
+    ? rows.raws.filter(isValidRevision)
+    : readRevisions(home).filter((r) => r.id === id)
+  ).sort((a, b) => a.revision - b.revision);
   if (!history.length) return null;
   return { fact: toFact(history[history.length - 1]!), history };
 }
@@ -500,14 +534,25 @@ function createSemanticFactLocked(
   if (!quotes.length || quotes.length > 8) return null;
   const now = (opts.now ?? new Date()).toISOString();
   const norm = normalizeFactContent(content);
-  // 同一正文已有效：幂等返回，不重复建。
-  const existing = listSemanticFacts(home, { includeExpired: true });
-  const dup = existing.find((f) => f.status === "active" && normalizeFactContent(f.content) === norm);
+  const normHash = normHashOf(content);
+  // 同一正文已有效：幂等返回，不重复建。第 64 批：判定先比最新版
+  // 缓存里的规范化哈希（此前每次 create 对全部最新版现算规范化），
+  // 哈希相等才回读原文复核、碰撞不改变语义；缓存缺该 id（账本
+  // 不存在/非常规路径现算条目已含哈希，此为兜底）回落现算。
+  const entry = latestFactsEntry(home);
+  const existing = entry ? listFromLatestEntry(entry, { includeExpired: true }) : [];
+  const normHashById = entry?.normHashById;
+  const sameNorm = (f: SemanticFact): boolean => {
+    const h = normHashById?.get(f.id);
+    if (h !== undefined && h !== normHash) return false;
+    return normalizeFactContent(f.content) === norm;
+  };
+  const dup = existing.find((f) => f.status === "active" && sameNorm(f));
   if (dup) return dup;
   const id = `fact_${randomBytes(6).toString("hex")}`;
   // 同一主题、不同正文的生效中旧事实：全部标被取代（新旧并存，只改状态）。
   const contradicted = existing.filter(
-    (f) => f.status === "active" && f.subject.trim() === subject && normalizeFactContent(f.content) !== norm,
+    (f) => f.status === "active" && f.subject.trim() === subject && !sameNorm(f),
   );
   const rev: SemanticFactRevision = {
     id,

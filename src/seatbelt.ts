@@ -16,6 +16,7 @@
 //     在 profile 允许范围内仍可运行
 //   - Apple 未把 SBPL 当稳定 API，语法可能随系统版本变化；profile 走最小集
 import { existsSync, realpathSync } from "node:fs";
+import { posix } from "node:path";
 /**
  * 统一取消信号（可靠性打磨第 1 项第一批）。cancel.ts 是叶子模块，
  * 不 import 任何 src 内模块，这里静态导入不会形成循环导入。
@@ -80,10 +81,24 @@ function pathVariants(p: string): string[] {
   return out;
 }
 
-/** 路径的祖先链（不含自身，含根 "/"）：/a/b/c → ["/a/b", "/a", "/"]。 */
-function ancestorsOf(p: string): string[] {
+/**
+ * 路径的祖先链（不含自身，含根 "/"）：/a/b/c → ["/a/b", "/a", "/"]。
+ * 第 64 批纯函数完整性：先 posix.normalize（此前 /a//b///c 的
+ * 祖先全是带重复斜杠的死拼写、干净的 /a/b 反而缺失；/a/./b、
+ * /a/../b 同理发永不命中的 literal，SBPL 按内核解析后路径匹配）。
+ * 词法折叠 ".." 跨软链与内核解析可能不一致，但路径存在时
+ * realpath 变体的祖先链才是内核真链，原拼写链本就是 best-effort，
+ * 折叠不构成回归；最坏少发一条 metadata 使穿越被拒（fail-closed），
+ * 祖先只发 file-read-metadata、不 widen 内容读写。
+ * 相对/Windows 拼写回空：契约是 darwin 绝对路径，相对 literal
+ * 进 SBPL 永不命中，不假装处理（也不抛错——跨平台纯函数测试会
+ * 把 C:\ 路径喂进 profile 生成，profile 只在 darwin 执行）。
+ * 反斜杠在 darwin 是合法文件名字符、不是分隔符，绝不当分隔符拆。
+ */
+export function ancestorsOf(p: string): string[] {
+  if (!p.startsWith("/")) return [];
   const out: string[] = [];
-  let cur = p.replace(/\/+$/, "");
+  let cur = posix.normalize(p).replace(/\/+$/, "");
   for (;;) {
     const idx = cur.lastIndexOf("/");
     if (idx < 0) break;

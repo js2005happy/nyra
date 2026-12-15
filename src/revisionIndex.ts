@@ -26,6 +26,15 @@
 // 残余风险与 readCache 同级：同 size+同 mtime+同 ctime 的原地改写、
 // 尾窗外深处改写后追加，理论漏检；靠 append-only 契约兜底，
 // 手工改账本是机主显式动作。调用方必须已持该账本的写锁。
+//
+// 第 64 批历史回读：同一索引再存 per-id 全部修订行定位 history
+// （文件序，含非 record-high 与同号行——get 的修订历史要全量），
+// 供 getSemanticFact 不再全文件重解析。定位条数封顶
+// MAX_HISTORY_ENTRIES，超限整表弃置并标 historyComplete=false，
+// 历史回读回 fallback 走旧全扫，CAS/latest 不受影响。历史回读
+// 是公开读路径、不持写锁：同进程同步函数不交错，跨进程追加只
+// 增长不挪旧行 offset；截断/rename 替换会在签名校验或逐行
+// id/revision 复核处对不上 → fallback，语义不变。
 import { createHash } from "node:crypto";
 import {
   closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync,
@@ -48,11 +57,15 @@ interface LedgerIndex {
   tail: Buffer; // indexedBytes 前最后 ≤64KiB 原始字节（增量校验窗）
   byId: Map<string, ChainEntry[]>;
   latest: Map<string, ChainEntry>; // per-id 当前版定位（最大 revision、同号文件序末条）
+  history: Map<string, ChainEntry[]>; // per-id 全部修订行定位（文件序，第 64 批）
+  historyEntries: number;
+  historyComplete: boolean; // 超封顶弃表后为 false，历史回读回落全扫
 }
 
 const TAIL_WINDOW = 64 * 1024;
 const MAX_CACHED_PATHS = 64;
 const MAX_INDEX_IDS = 200_000;
+const MAX_HISTORY_ENTRIES = 1_000_000;
 const cache = new Map<string, LedgerIndex>();
 
 let parsedLines = 0;
@@ -90,6 +103,16 @@ function foldLines(index: LedgerIndex, buf: Buffer, baseOffset: number): void {
           }
           const cur = index.latest.get(raw.id);
           if (!cur || raw.revision >= cur.revision) index.latest.set(raw.id, entry);
+          if (index.historyComplete) {
+            if (index.historyEntries >= MAX_HISTORY_ENTRIES) {
+              index.history.clear();
+              index.historyComplete = false;
+            } else {
+              const rows = index.history.get(raw.id);
+              if (rows) rows.push(entry); else index.history.set(raw.id, [entry]);
+              index.historyEntries += 1;
+            }
+          }
         }
       } catch { /* 坏行跳过，与现行全扫口径一致 */ }
     }
@@ -193,6 +216,7 @@ function ensureIndex(path: string): LedgerIndex | null {
         ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs,
         indexedBytes: buf.length, tail: buf.subarray(-TAIL_WINDOW),
         byId: new Map(), latest: new Map(),
+        history: new Map(), historyEntries: 0, historyComplete: true,
       };
       foldLines(index, buf, 0);
       if (index.byId.size > MAX_INDEX_IDS) index = null;
@@ -241,6 +265,51 @@ export function readLatestRevisionRow(path: string, id: string): LatestRevisionR
       return { kind: "fallback" };
     }
     return { kind: "row", revision: entry.revision, raw };
+  } catch {
+    return { kind: "fallback" };
+  }
+}
+
+export type RevisionHistoryRows =
+  | { kind: "rows"; raws: unknown[] }
+  | { kind: "none" }
+  | { kind: "fallback" };
+
+/**
+ * 回读某 id 的全部修订行（文件序，含同号与非 record-high 行，
+ * 第 64 批）。公开读路径、不要求持锁（见文件头口径）。
+ * - rows：按定位逐行回读解析出的原始行，形状校验归调用方
+ *   （坏形状行由调用方与旧全扫同口径过滤）。
+ * - none：索引确证账本里没有该 id（或账本不存在）。
+ * - fallback：符号链接/归档段/半行尾巴/历史表超封顶/逐行复核
+ *   对不上/IO 错误等一切不确定情形，调用方走旧全扫。
+ */
+export function readRevisionHistoryRows(path: string, id: string): RevisionHistoryRows {
+  try {
+    if (!existsSync(path)) {
+      cache.delete(path);
+      return { kind: "none" };
+    }
+    if (lstatSync(path).isSymbolicLink()) {
+      cache.delete(path);
+      return { kind: "fallback" };
+    }
+    const index = ensureIndex(path);
+    if (!index || !index.historyComplete) return { kind: "fallback" };
+    const rows = index.history.get(id);
+    if (!rows || rows.length === 0) return { kind: "none" };
+    const raws: unknown[] = [];
+    for (const entry of rows) {
+      const buf = readRange(path, entry.offset, entry.length);
+      if (buf.length !== entry.length) return { kind: "fallback" };
+      parsedLines += 1;
+      const raw = JSON.parse(buf.toString("utf-8")) as { id?: unknown; revision?: unknown };
+      if (!raw || typeof raw !== "object" || raw.id !== id || raw.revision !== entry.revision) {
+        return { kind: "fallback" };
+      }
+      raws.push(raw);
+    }
+    return { kind: "rows", raws };
   } catch {
     return { kind: "fallback" };
   }
@@ -299,6 +368,16 @@ export function appendRevisionCas(
       if (chain) chain.push(entry); else index.byId.set(rev.id, [entry]);
       // CAS 已确证无同 id 且 revision >= 本次的行，本行即新当前版。
       index.latest.set(rev.id, entry);
+      if (index.historyComplete) {
+        if (index.historyEntries >= MAX_HISTORY_ENTRIES) {
+          index.history.clear();
+          index.historyComplete = false;
+        } else {
+          const rows = index.history.get(rev.id);
+          if (rows) rows.push(entry); else index.history.set(rev.id, [entry]);
+          index.historyEntries += 1;
+        }
+      }
       index.indexedBytes += lineBuf.length;
       index.tail = Buffer.concat([index.tail, lineBuf]).subarray(-TAIL_WINDOW);
       const st = statSync(path);

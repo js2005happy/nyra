@@ -213,7 +213,12 @@ export class UsageLedger {
     return { records: [...out], skipped };
   }
 
-  /** 最近 days 天（到今天为止）的每日合计；没有记录的日子返回全 0。 */
+  /**
+   * 最近 days 天（到今天为止）的每日合计；没有记录的日子返回全 0。
+   * 第 64 批：账本有坏行时每一天都标 incomplete（坏行日期未知、
+   * 可能属于任一天，与 monthTotal 口径一致；此前 dailyTotals
+   * 未并入、会宣称完整，44 批留档）。
+   */
   dailyTotals(days: number, now = new Date()): Map<string, DayTotal> {
     const n = Math.max(1, Math.floor(days));
     const days_ = new Map<string, DayTotal>();
@@ -221,7 +226,9 @@ export class UsageLedger {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
       days_.set(localDateString(d), zeroDay());
     }
-    for (const rec of this.readAll()) {
+    const { records, skipped } = this.readAllWithMeta();
+    if (skipped > 0) for (const day of days_.values()) day.incomplete = true;
+    for (const rec of records) {
       const day = days_.get(rec.date);
       if (!day) continue;
       day.prompt += rec.prompt_tokens || 0;

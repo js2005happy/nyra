@@ -4723,6 +4723,18 @@ async function toolPlan(ctx: ToolContext, title: string, steps: string[], path =
 const SKIP_DIRS = new Set([".git", "__pycache__", "node_modules", ".venv", "venv", ".idea", ".vscode"]);
 
 async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", regex = false, caseSensitive = false, maxResults = 50): Promise<string> {
+  // 第 56 批函数内自验、第 64 批上移入口：pattern 长度封顶与正则
+  // 复杂度启发式两分支共用（此前只在本地分支，后端 grep -E 分支
+  // 未自验——GNU grep 虽是 DFA、回溯风险低，口径仍须一致，直达
+  // 调用绕得过 schema 也绕不过这里）。
+  const maxPatternChars = limitFromEnv("GREP_PATTERN_CHARS", 500, 10, 100_000);
+  if (pattern.length > maxPatternChars) {
+    return `错误：搜索 pattern 超过上限 ${maxPatternChars} 字（NYRA_LIMIT_GREP_PATTERN_CHARS 可放宽）`;
+  }
+  if (regex) {
+    const problem = regexPatternProblem(pattern);
+    if (problem) return `错误：${problem}`;
+  }
   if (ctx.backend?.runCommand) {
     if (regex) {
       try { new RegExp(pattern, caseSensitive ? "" : "i"); } catch (err: unknown) {
@@ -4768,19 +4780,12 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
   }
   const root = workspaceReadPath(ctx, path);
   if (!existsSync(root)) return `错误：路径不存在：${path}`;
-  // 第 56 批：函数内自验（不只靠 schema——直达调用绕得过 schema）：
-  // pattern 长度封顶、编译前复杂度启发式拒绝、超长行只匹配前
-  // REGEX_INPUT_CHARS 字并在结果注明（回溯成本随输入长度爆炸）。
-  const maxPatternChars = limitFromEnv("GREP_PATTERN_CHARS", 500, 10, 100_000);
-  if (pattern.length > maxPatternChars) {
-    return `错误：搜索 pattern 超过上限 ${maxPatternChars} 字（NYRA_LIMIT_GREP_PATTERN_CHARS 可放宽）`;
-  }
+  // 超长行只匹配前 REGEX_INPUT_CHARS 字并在结果注明（回溯成本
+  // 随输入长度爆炸，第 56 批）。
   const maxRegexInputChars = limitFromEnv("REGEX_INPUT_CHARS", 65536, 1024, 16 * 1024 * 1024);
   let longLinesTruncated = 0;
   let match: (line: string) => boolean;
   if (regex) {
-    const problem = regexPatternProblem(pattern);
-    if (problem) return `错误：${problem}`;
     let compiled: RegExp;
     try {
       compiled = new RegExp(pattern, caseSensitive ? "" : "i");
