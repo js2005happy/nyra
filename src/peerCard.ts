@@ -42,6 +42,7 @@ import { loadSoul, resolveSoulAgentId} from "./soul.ts";
 import { loadSigningKey, signAgentCard, signAgentCardV1, generateSigningKeypair, saveSigningKey, jwkThumbprint, pinCardKey, cardKeyStatus, verifySignedCard, type VerifiedCard } from "./cardSignature.ts";
 // G-P2-2：准入账本（admission.ts 是叶模块，只引 node 内置，无循环）。
 import { recordAdmission } from "./admission.ts";
+import { fetchPublic } from "./net.ts";
 
 export const PEER_CARD_PATH = "/.well-known/agent-card.json";
 export const FRIENDS_FILE = "friends.json";
@@ -432,9 +433,14 @@ export async function fetchAgentCard(url: string, deps?: CardFetchDeps, authToke
   }
   const target = `${origin}${PEER_CARD_PATH}`;
   const init: Record<string, unknown> = authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {};
+  // 第 50 批：对方地址是机主/好友账本点名的，私网/环回放行（局域网互联
+  // 是合法场景），但云元数据/链路本地永不放行；重定向每一跳按公网复检，
+  // 跨 origin 剥 Bearer，正文流式封顶。注入 fetchFn 时是测试接缝、不发真网。
   const fn = deps?.fetchFn ?? (async (u: string, _init?: Record<string, unknown>) => {
     const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
-    const res = await fetch(u, { signal: AbortSignal.timeout(10000), ...(headers ? { headers } : {}) });
+    const res = await fetchPublic(u, { ...(headers ? { headers } : {}) }, {
+      timeoutMs: 10000, maxBytes: CARD_MAX_BYTES, allowPrivate: true,
+    });
     return { ok: res.ok, status: res.status, text: () => res.text() };
   });
   let text: string;

@@ -23,6 +23,7 @@ import {
 } from "node:fs";
 import { join, dirname } from "node:path";
 import { hostMatches, parseTargetEntry } from "./bughunt.ts";
+import { isMetadataHostOrIp } from "./net.ts";
 
 export class MediaScopeError extends Error {
   constructor(message: string) {
@@ -260,6 +261,14 @@ export function checkMediaUrl(card: MediaScopeCard, url: string): MediaUrlCheck 
     return { inScope: false, reason: "链接里带账号信息（user:pass@host），不处理带凭据的链接" };
   }
   const host = u.hostname.toLowerCase();
+  // 第 50 批：范围卡白名单写错也不能放行云元数据；非默认端口一律不在
+  // 范围（yt-dlp 内部子 URL 挡不住，起跳这一道先收紧）。
+  if (isMetadataHostOrIp(host)) {
+    return { inScope: false, reason: `host ${host} 是云元数据/链路本地地址，永不在范围内` };
+  }
+  if (u.port && u.port !== "80" && u.port !== "443") {
+    return { inScope: false, reason: `链接带非默认端口 ${u.port}，不在范围内` };
+  }
   if (!card.allowed_hosts.some((p) => hostMatches(host, p))) {
     return { inScope: false, reason: `host ${host} 不在范围卡 ${card.name} 的白名单里（允许：${card.allowed_hosts.join("、")}）` };
   }

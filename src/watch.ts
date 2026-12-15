@@ -53,6 +53,7 @@ import { addTask, appendInbox } from "./tasks.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
+import { fetchPublic } from "./net.ts";
 
 export class WatchError extends Error {
   constructor(message: string) {
@@ -362,10 +363,12 @@ readFile?: (path: string) => WatchContent;
 
 const UA = "Nyra/0.5.15 (watch)";
 
+// 第 50 批：监测目标是机主登记点名的（盯路由器/内网页面是合法场景），
+// 起跳放行私网，但云元数据永不放行、重定向每一跳按公网复检、正文封顶 5MB。
 async function defaultFetchText(url: string): Promise<WatchContent> {
 let res: Response;
 try {
-res = await fetch(url, { headers: { "User-Agent": UA}, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)});
+res = await fetchPublic(url, { headers: { "User-Agent": UA} }, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: 5_000_000, allowPrivate: true });
 } catch (err: unknown) {
 return { ok: false, text: null, hash: "missing", missing: false, reason: `抓取失败：${err instanceof Error? err.message: String(err)}`.slice(0, 120)};
 }
@@ -740,7 +743,7 @@ export async function runPendingAction(
     writeFileSync(dest, content.text, { encoding: "utf-8" });
   } else {
     // 非文本内容：重新抓原始字节写盘（fetchText 只给了哈希，须再抓一次）。
-    const res = await fetch(watch.target, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const res = await fetchPublic(watch.target, { headers: { "User-Agent": UA } }, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: 5_000_000, allowPrivate: true });
     if (!res.ok) throw new WatchError(`下载时目标又取不到了：HTTP ${res.status}，动作仍挂着`);
     writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
   }

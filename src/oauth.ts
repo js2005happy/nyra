@@ -72,8 +72,12 @@ export async function postForm(
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: new URLSearchParams(params).toString(),
       signal: controller.signal,
+      // 第 50 批：token 端点不许重定向——307 会把 client_secret/code
+      // 原样转投远端给的地址。3xx 按 HTTP 错误处理。
+      redirect: "manual",
     });
     const text = await res.text();
+    if (text.length > 1_000_000) throw new OAuthError("OAuth 响应体超过 1MB 上限");
     let data: unknown = null;
     try {
       data = JSON.parse(text);

@@ -26,6 +26,7 @@ import {
 import { PLUGIN_NAME_RE } from "./plugins.ts";
 import { isValidSkillName } from "./skills.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
+import { fetchPublic } from "./net.ts";
 import { GroupStore } from "./groups.ts";
 import type { RunStore } from "./runs.ts";
 import type { ReviewerLike } from "./reviewer.ts";
@@ -644,19 +645,20 @@ export async function fetchTeamPackText(input: string): Promise<{ text: string; 
     if (!/\.md$/.test(path)) {
       throw new TeamPackError(`队伍包 URL 须是 https 的 .md 文件（原始 Markdown，如 GitHub raw 链接）：${trimmed}`);
     }
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), TEAM_PACK_FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch(trimmed, { signal: ctrl.signal, headers: { accept: "text/markdown, text/plain" } });
+      // 第 50 批：https-only 不够——重定向可降级进内网。统一出口逐跳
+      // 复检且每跳只许 https、正文流式封顶；URL 带凭据直接拒。
+      const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) throw new TeamPackError(`队伍包 URL 不许带凭据：${trimmed}`);
+      const res = await fetchPublic(trimmed, { headers: { accept: "text/markdown, text/plain" } }, {
+        timeoutMs: TEAM_PACK_FETCH_TIMEOUT_MS, maxBytes: TEAM_PACK_MAX_BYTES, httpsOnly: true,
+      });
       if (!res.ok) throw new TeamPackError(`下载队伍包失败：HTTP ${res.status}（${trimmed}）`);
       const text = await res.text();
-      if (text.length > TEAM_PACK_MAX_BYTES) throw new TeamPackError(`队伍包超过 ${TEAM_PACK_MAX_BYTES} 字节上限，不装`);
       return { text, source: trimmed };
     } catch (err: unknown) {
       if (err instanceof TeamPackError) throw err;
       throw new TeamPackError(`下载队伍包失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
-    } finally {
-      clearTimeout(timer);
     }
   }
   if (/^https?:\/\//.test(trimmed) || /^git@/.test(trimmed)) {

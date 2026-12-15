@@ -85,6 +85,37 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   if (/^f[cd][0-9a-f]{2}:/.test(h)) return true; // fc00::/7 唯一本地
   if (/^ff[0-9a-f]{2}:/.test(h)) return true; // ff00::/8 组播
   if (/^2001:0?db8:/.test(h)) return true; // 2001:db8::/32 文档地址
+  // 第 50 批：与 egressGate 的 isPublicAddress 对齐——翻译/隧道前缀内嵌的
+  // IPv4 可指向内网，一律按保留处理，不逐个解包。
+  if (/^64:ff9b:/.test(h)) return true; // 64:ff9b::/96 NAT64
+  if (/^2001:0{1,4}:/.test(h) || h.startsWith("2001::")) return true; // 2001::/32 Teredo（次段为 0）
+  if (/^2002:/.test(h)) return true; // 2002::/16 6to4
+  if (/^100:/.test(h)) return true; // 100::/64 丢弃前缀
+  // IPv4 兼容形 ::a.b.c.d / ::xxxx:xxxx（非映射）：低 32 位按 IPv4 判断。
+  const compat = /^::(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(h);
+  if (compat) return isPrivateOrReservedIp(compat[1]!);
+  const compatHex = /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+  if (compatHex) {
+    const v4c = ((parseInt(compatHex[1]!, 16) << 16) | parseInt(compatHex[2]!, 16)) >>> 0;
+    return PRIVATE_IPV4_RANGES.some(([lo, hi]) => v4c >= lo && v4c <= hi);
+  }
+  return false;
+}
+
+/** 云元数据/链路本地：任何显式放行（env、allowPrivate）都不放这一档。 */
+export function isMetadataHostOrIp(host: string): boolean {
+  const h = (host || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (h === "metadata.google.internal") return true;
+  const v4 = parseIpv4(h);
+  if (v4 !== null) return v4 >= 0xa9fe0000 && v4 <= 0xa9feffff; // 169.254.0.0/16
+  if (/^fe[89ab][0-9a-f]:/.test(h)) return true; // fe80::/10
+  const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(h);
+  if (mapped) return isMetadataHostOrIp(mapped[1]!);
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+  if (mappedHex) {
+    const v = ((parseInt(mappedHex[1]!, 16) << 16) | parseInt(mappedHex[2]!, 16)) >>> 0;
+    return v >= 0xa9fe0000 && v <= 0xa9feffff;
+  }
   return false;
 }
 
@@ -97,8 +128,16 @@ export function isPrivateOrReservedHost(host: string): boolean {
   return false;
 }
 
-/** 工具取 URL 前调用：内网/保留地址段直接拦，公网放行。DNS 解析失败时放行，交给 fetch 自己报错。 */
-export async function assertPublicUrl(url: string): Promise<void> {
+export interface AssertPublicUrlOpts {
+  /** 机主显式配置的本地/内网服务（Ollama、局域网 peer 等）：放行私网与环回，
+   *  但云元数据/链路本地段永不放行。远端可控目标（重定向、发现文档）不许传 true。 */
+  allowPrivate?: boolean | undefined;
+  httpsOnly?: boolean | undefined;
+}
+
+/** 工具取 URL 前调用：内网/保留地址段直接拦，公网放行。DNS 解析失败时放行，交给 fetch 自己报错。
+ *  第 50 批：元数据/链路本地段是硬线——NYRA_ALLOW_PRIVATE_URLS 与 allowPrivate 都放不掉。 */
+export async function assertPublicUrl(url: string, opts?: AssertPublicUrlOpts): Promise<void> {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -108,22 +147,137 @@ export async function assertPublicUrl(url: string): Promise<void> {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(`只支持 http(s) URL：${url}`);
   }
-  if (process.env.NYRA_ALLOW_PRIVATE_URLS === "1") return; // 本地开发放行
+  if (opts?.httpsOnly && parsed.protocol !== "https:") {
+    throw new Error(`只支持 https URL：${url}`);
+  }
   const host = parsed.hostname;
-  if (isPrivateOrReservedHost(host)) {
+  if (isMetadataHostOrIp(host)) {
+    throw new Error(`已拦截云元数据/链路本地地址：${url}`);
+  }
+  const allowPrivate = opts?.allowPrivate === true || process.env.NYRA_ALLOW_PRIVATE_URLS === "1";
+  if (!allowPrivate && isPrivateOrReservedHost(host)) {
     throw new Error(`已拦截内网/保留地址：${url}（本地开发可设 NYRA_ALLOW_PRIVATE_URLS=1 放行）`);
   }
   // 域名要看解析结果：域名本身看不出内网，解析出的 IP 在内网段才拦。
+  // IP 字面量不必再解析（上面已判过）。
+  if (parseIpv4(host) !== null || host.includes(":")) return;
   try {
     const addrs = await lookup(host, { all: true, verbatim: true });
     for (const a of addrs) {
-      if (isPrivateOrReservedIp(a.address)) {
+      if (isMetadataHostOrIp(a.address)) {
+        throw new Error(`已拦截云元数据/链路本地地址：${url}（${host} 解析到 ${a.address}）`);
+      }
+      if (!allowPrivate && isPrivateOrReservedIp(a.address)) {
         throw new Error(`已拦截内网/保留地址：${url}（${host} 解析到 ${a.address}；本地开发可设 NYRA_ALLOW_PRIVATE_URLS=1 放行）`);
       }
     }
   } catch (err) {
-    if (err instanceof Error && /已拦截内网/.test(err.message)) throw err;
+    if (err instanceof Error && /已拦截/.test(err.message)) throw err;
     // 解析失败（域名不存在等）不拦，交给 fetch 自己报错。
   }
+}
+
+/** 流式读响应体并封顶：超限取消流并抛错，不把整包先进内存再查。 */
+export async function readBodyCappedBytes(res: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try { await res.body?.cancel(); } catch { /* ignore */ }
+    throw new Error(`响应体超过 ${maxBytes} 字节上限`);
+  }
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error(`响应体超过 ${maxBytes} 字节上限`);
+    return buf;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try { await reader.cancel(); } catch { /* ignore */ }
+      throw new Error(`响应体超过 ${maxBytes} 字节上限`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+  return out;
+}
+
+export interface FetchPublicOpts extends AssertPublicUrlOpts {
+  timeoutMs?: number | undefined;
+  /** 给了就流式封顶读完正文并重组 Response 返回（正文超时同罩）。 */
+  maxBytes?: number | undefined;
+  maxRedirects?: number | undefined;
+  fetchFn?: typeof fetch | undefined;
+}
+
+const SENSITIVE_HEADER_RE = /^(authorization|cookie|proxy-authorization)$|token|api[-_]?key|secret/i;
+
+/**
+ * 第 50 批统一出口：起跳与重定向每一跳过 assertPublicUrl（远端给的
+ * Location 不享受 allowPrivate——放行只给机主点名的起跳地址）；手动
+ * 重定向；跨 origin 剥敏感头；带 body 的 307/308 跨 origin 直接拒绝
+ * （审批/配置只认起跳目标，不许远端把 body 转投别处）；超时罩到正文
+ * 读完（maxBytes 时）或响应头（未给 maxBytes 时信号仍挂在 body 上，
+ * 调用方随即读正文同样受罩）。
+ * 诚实边界：DNS 预检与连接之间仍有 TOCTOU（重绑定），根治要钉 IP
+ * 连接（egressGate 已有此能力、只服务沙箱子进程）；https 出口另有
+ * 证书校验兜底，明文 http 公网目标残留此窗口，文档写明。
+ */
+export async function fetchPublic(url: string, init: RequestInit = {}, opts: FetchPublicOpts = {}): Promise<Response> {
+  const fetchFn = opts.fetchFn ?? fetch;
+  const maxRedirects = opts.maxRedirects ?? 5;
+  const timeoutMs = opts.timeoutMs ?? 30_000;
+  let current = url;
+  let method = (init.method ?? "GET").toUpperCase();
+  let body: RequestInit["body"] = init.body;
+  const headers: Record<string, string> = {};
+  const rawHeaders = init.headers;
+  if (rawHeaders) {
+    if (rawHeaders instanceof Headers) rawHeaders.forEach((v, k) => { headers[k] = v; });
+    else if (Array.isArray(rawHeaders)) for (const [k, v] of rawHeaders) headers[k] = v;
+    else Object.assign(headers, rawHeaders);
+  }
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    // 起跳可享机主显式放行；重定向目标是远端给的，一律按公网口径复检。
+    await assertPublicUrl(current, hop === 0 ? opts : { httpsOnly: opts.httpsOnly });
+    const signals: AbortSignal[] = [AbortSignal.timeout(timeoutMs)];
+    if (init.signal) signals.push(init.signal);
+    const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
+    const res = await fetchFn(current, { ...init, method, body: body ?? null, headers, redirect: "manual", signal });
+    const loc = res.headers.get("location");
+    if ([301, 302, 303, 307, 308].includes(res.status) && loc) {
+      if (hop === maxRedirects) throw new Error(`重定向次数过多（超过 ${maxRedirects} 次）`);
+      const next = new URL(loc, current);
+      const crossOrigin = next.origin !== new URL(current).origin;
+      if ((res.status === 307 || res.status === 308) && body !== undefined && body !== null && crossOrigin) {
+        try { await res.body?.cancel(); } catch { /* ignore */ }
+        throw new Error(`已拦截跨站重定向转投请求体：${current} → ${next.toString()}`);
+      }
+      try { await res.body?.cancel(); } catch { /* ignore */ }
+      if (crossOrigin) {
+        for (const k of Object.keys(headers)) if (SENSITIVE_HEADER_RE.test(k)) delete headers[k];
+      }
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+        method = "GET";
+        body = undefined;
+        for (const k of Object.keys(headers)) if (/^content-(type|length)$/i.test(k)) delete headers[k];
+      }
+      current = next.toString();
+      continue;
+    }
+    if (opts.maxBytes !== undefined) {
+      const bytes = await readBodyCappedBytes(res, opts.maxBytes);
+      return new Response(bytes.byteLength ? (bytes as BodyInit) : null, { status: res.status, statusText: res.statusText, headers: res.headers });
+    }
+    return res;
+  }
+  throw new Error(`重定向次数过多（超过 ${maxRedirects} 次）`);
 }
 

@@ -408,6 +408,9 @@ export async function handshakeAgui(endpoint: AguiEndpoint, deps?: AguiFetchDeps
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ type: "handshake", protocol: AGUI_PROTOCOL, client: "nyra", version: AGUI_CLIENT_VERSION }),
       signal: AbortSignal.timeout(AGUI_FETCH_TIMEOUT_MS),
+      // 第 50 批：endpoint 是机主登记的，但重定向是远端给的——不跟，
+      // 307 不许把握手/run 的 JSON 转投内网。
+      redirect: "manual",
     });
   } catch (err) {
     throw new AguiError(`握手失败：连不上 ${urlHost(endpoint.url)}（${err instanceof Error ? err.message : String(err)}）`);
@@ -597,6 +600,9 @@ async function postAguiRun(endpoint: AguiEndpoint, payload: Record<string, unkno
       headers: { "content-type": "application/json", accept: "text/event-stream" },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(AGUI_FETCH_TIMEOUT_MS),
+      // 第 50 批：endpoint 是机主登记的，但重定向是远端给的——不跟，
+      // 307 不许把握手/run 的 JSON 转投内网。
+      redirect: "manual",
     });
   } catch (err) {
     throw new AguiError(`发给 ${endpoint.name} 失败：连不上 ${urlHost(endpoint.url)}（${err instanceof Error ? err.message : String(err)}）`);

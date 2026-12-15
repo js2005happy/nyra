@@ -25,6 +25,7 @@ import { addTask, buildProvider, runOne } from "./tasks.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { validateToolCallArgs } from "./toolStrict.ts";
+import { isMetadataHostOrIp } from "./net.ts";
 
 export const LATEST_PROTOCOL_VERSION = "2026-07-28";
 export const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"];
@@ -777,6 +778,16 @@ export class MCPHttpClient implements MCPTransportLike {
 
   constructor(config: MCPServerConfig, timeout = 30.0) {
     if (!config.url) throw new MCPError(`MCP 服务器 ${config.name} 用 http 传输却未配 url`);
+    // 第 50 批：机主配置的私网/环回 MCP 是合法本地服务，但云元数据/
+    // 链路本地永不放行（没有任何合法 MCP 服务器在元数据地址上）。
+    try {
+      if (isMetadataHostOrIp(new URL(config.url).hostname)) {
+        throw new MCPError(`MCP 服务器 ${config.name} 的 url 指向云元数据/链路本地地址，拒绝连接`);
+      }
+    } catch (err) {
+      if (err instanceof MCPError) throw err;
+      throw new MCPError(`MCP 服务器 ${config.name} 的 url 不合法：${config.url}`);
+    }
     this.config = config;
     this.timeout = timeout;
   }
@@ -802,18 +813,31 @@ export class MCPHttpClient implements MCPTransportLike {
         headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
+        // 第 50 批：不跟重定向——远端服务器不许用 307 把 JSON-RPC 与
+        // 配置 headers（含 Authorization）转投内网。3xx 按 HTTP 错误报。
+        redirect: "manual",
       });
     } catch (err) {
+      clearTimeout(timer);
       if (err instanceof Error && err.name === "AbortError") {
         throw new MCPError(`MCP HTTP 请求超时：${this.config.name}（${timeout ?? this.timeout} 秒未回）`);
       }
       throw new MCPError(`MCP HTTP 请求失败：${this.config.name}（${err instanceof Error ? err.message : String(err)}）`);
-    } finally {
-      clearTimeout(timer);
     }
     // 2026-07-28：没有会话——服务端回的 Mcp-Session-Id 一律忽略，不存、不发。
     // 第 46 批：响应体 ≤1MiB 流式累计封顶，超限 abort 报错。
-    const text = await this.readBodyCapped(res, controller);
+    // 第 50 批：超时定时器罩到正文读完（慢滴响应不能无限挂）。
+    let text: string;
+    try {
+      text = await this.readBodyCapped(res, controller);
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        throw new MCPError(`MCP HTTP 请求超时：${this.config.name}（${timeout ?? this.timeout} 秒未回）`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
     if (!res.ok) {
       // 第 47 批：上游错误体截断前先脱敏；本客户端配置的 headers 值
       // （常含 Authorization）作 knownValues 一并抹掉。

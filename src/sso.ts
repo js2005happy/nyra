@@ -23,6 +23,7 @@ import { RunStore } from "./runs.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
+import { isMetadataHostOrIp, isPrivateOrReservedHost } from "./net.ts";
 import {
   AccountError,
   AccountSessionStore,
@@ -291,18 +292,24 @@ async function fetchJson(
   if (!url.startsWith("https://")) throw new SsoError("只接受 https:// 的端点（" + url.slice(0, 60) + "）");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let text: string;
   let res: { ok: boolean; status: number; text(): Promise<string> };
   try {
     res = await fetchFn(url, {
       headers: { Accept: "application/json" },
       signal: controller.signal,
+      // 第 50 批：发现/userinfo 端点不许重定向（远端给的地址再跳一层
+      // 就完全脱离校验）；超时罩到正文读完、正文封顶 1MB。
+      redirect: "manual",
     });
+    text = await res.text();
+    if (text.length > 1_000_000) throw new SsoError("端点响应体超过 1MB 上限");
   } catch (err: unknown) {
+    if (err instanceof SsoError) throw err;
     throw new SsoError("请求失败：" + (err instanceof Error ? err.message : String(err)));
   } finally {
     clearTimeout(timer);
   }
-  const text = await res.text();
   let data: unknown = null;
   try {
     data = JSON.parse(text);
@@ -324,9 +331,19 @@ export async function discoverProvider(issuer: string, fetchFn?: FetchFn): Promi
   const fn = fetchFn ?? (fetch as unknown as FetchFn);
   const data = await fetchJson(normalized + "/.well-known/openid-configuration", fn) as Record<string, unknown>;
   if (data.issuer !== normalized) throw new SsoError("发现文档的 issuer 与注册的不一致（可能是冒充的发现端点），拒绝继续");
+  const issuerHost = new URL(normalized).hostname;
   for (const key of ["authorization_endpoint", "token_endpoint", "userinfo_endpoint"] as const) {
     if (typeof data[key] !== "string" || !(data[key] as string).startsWith("https://")) {
       throw new SsoError("发现文档没有返回有效的 " + key);
+    }
+    // 第 50 批：发现文档是远端给的——端点指向云元数据永不放行；指向
+    // 私网/环回且与 issuer 不同主机也拒绝（client_secret/Bearer 不许被
+    // 发现文档带去内网）。issuer 本身在私网（企业内网 IdP）时同主机放行。
+    let epHost = "";
+    try { epHost = new URL(data[key] as string).hostname; } catch { throw new SsoError("发现文档没有返回有效的 " + key); }
+    if (isMetadataHostOrIp(epHost)) throw new SsoError("发现文档的 " + key + " 指向云元数据/链路本地地址，拒绝继续");
+    if (isPrivateOrReservedHost(epHost) && epHost !== issuerHost) {
+      throw new SsoError("发现文档的 " + key + " 指向内网地址且与 issuer 不同主机，拒绝继续");
     }
   }
   return {

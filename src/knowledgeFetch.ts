@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { buildChildEnv } from "./childEnv.ts";
+import { fetchPublic, isMetadataHostOrIp } from "./net.ts";
 
 /** 静态抓取超时（与旧 addUrl 一致）。 */
 export const KB_FETCH_TIMEOUT_MS = 20000;
@@ -162,6 +163,11 @@ export function renderPageWithChrome(url: string, opts: { chromePath: string; ti
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return Promise.resolve({ ok: false, reason: `只渲染 http/https 网页，不渲染：${url}` });
   }
+  // 第 50 批：云元数据/链路本地永不渲染。页面内子资源/重定向仍由浏览器
+  // 自行发出（挡不住，诚实边界写进 governance），起跳这一道先堵死。
+  if (isMetadataHostOrIp(parsed.hostname)) {
+    return Promise.resolve({ ok: false, reason: `已拦截云元数据/链路本地地址，不渲染：${url}` });
+  }
   return new Promise((resolve) => {
     const args = [
       "--headless", "--disable-gpu", "--disable-dev-shm-usage",
@@ -237,10 +243,15 @@ export interface FetchPageResult {
  *    正文非空才算 rendered；4) 渲染失败或渲染出空正文 → 回落静态正文
  *    （mode=render-fallback，原因记进 reason）；静态也没有正文才抛错。 */
 export async function fetchPageForKnowledge(url: string, opts: FetchPageOptions): Promise<FetchPageResult> {
-  const fetchFn = opts.fetchFn ?? fetch;
-  const userAgent = opts.userAgent ?? KNOWLEDGE_BROWSER_UA;
   const maxBytes = opts.maxBytes ?? KB_MAX_FETCH_BYTES;
-  const robots = await checkRobots(url, fetchFn, userAgent);
+  // 第 50 批：默认抓取走统一出口（私网/元数据拦截、重定向逐跳复检、
+  // 正文流式封顶）；注入 fetchFn 是测试接缝、原样使用。
+  const fetchFn: KnowledgeFetchFn = opts.fetchFn ?? ((u, init) =>
+    fetchPublic(u, init ?? {}, { timeoutMs: opts.fetchTimeoutMs ?? KB_FETCH_TIMEOUT_MS, maxBytes }));
+  const robotsFetch: KnowledgeFetchFn = opts.fetchFn ?? ((u, init) =>
+    fetchPublic(u, init ?? {}, { timeoutMs: KB_ROBOTS_TIMEOUT_MS, maxBytes: 256 * 1024 }));
+  const userAgent = opts.userAgent ?? KNOWLEDGE_BROWSER_UA;
+  const robots = await checkRobots(url, robotsFetch, userAgent);
   if (!robots.allowed) throw new Error(robots.reason ?? `robots.txt 禁止抓取：${url}`);
   let response: Response;
   try {

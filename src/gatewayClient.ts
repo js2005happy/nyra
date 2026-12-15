@@ -1,6 +1,8 @@
 // src/gatewayClient.ts — CLI/定时任务/群聊接 gateway 用的 HTTP 客户端。
 // 与 gateway 共用同一份会话：所有写操作都走 gateway 的 API，不在本进程
 // 另起 agent，所以双客户端看到的会话、队列、历史完全一致。
+import { readBodyCappedBytes } from "./net.ts";
+
 export interface GatewayClientOptions {
   url?: string | undefined;
   token?: string | undefined;
@@ -12,16 +14,25 @@ export class GatewayClient {
 
   constructor(opts: GatewayClientOptions = {}) {
     const raw = opts.url ?? process.env.NYRA_GATEWAY_URL ?? "http://127.0.0.1:8765";
+    let parsed: URL;
+    try { parsed = new URL(raw); } catch { throw new Error(`网关地址不合法：${raw}`); }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(`网关地址只支持 http/https：${raw}`);
+    }
     this.baseUrl = raw.replace(/\/$/, "").replace(/\?token=.*$/, "");
     this.token = opts.token ?? process.env.NYRA_GATEWAY_TOKEN ?? "";
   }
 
   private async call(path: string, init?: RequestInit): Promise<unknown> {
+    // 第 50 批：超时罩正文、正文封顶 5MB、不跟重定向（X-Nyra-Token 是
+    // 自定义头，跨源重定向运行时不保证剥，远端网关不许把 token 带走）。
     const res = await fetch(`${this.baseUrl}${path}`, {
       ...init,
       headers: { "X-Nyra-Token": this.token, "Content-Type": "application/json", ...(init?.headers ?? {}) },
+      redirect: "manual",
+      signal: init?.signal ?? AbortSignal.timeout(30_000),
     });
-    const text = await res.text();
+    const text = new TextDecoder().decode(await readBodyCappedBytes(res, 5_000_000));
     let data: unknown = null;
     try { data = JSON.parse(text); } catch { /* 非 JSON 响应 */ }
     if (!res.ok) {

@@ -21,6 +21,7 @@ import { join, resolve, dirname, basename, sep } from "node:path";
 import { parseSkillFile } from "./skills.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
+import { isMetadataHostOrIp } from "./net.ts";
 
 export const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** 内置技能硬保护集：插件不得用这些名字顶替随仓库发布的技能。 */
@@ -346,6 +347,23 @@ function validateSkillFiles(dir: string, manifest: PluginManifest): void {
 export const GIT_HTTPS_SOURCE_RE = /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[^\s\\]*)?$/;
 export const GIT_SSH_SOURCE_RE = /^git@[A-Za-z0-9.-]+:[A-Za-z0-9~][A-Za-z0-9._~/-]*$/;
 
+/** 第 50 批：git 来源的主机（https/git@ 两种形态）；解析不出返回空串。 */
+export function gitSourceHost(source: string): string {
+  const t = source.trim();
+  const https = /^https:\/\/([A-Za-z0-9.-]+)(?::\d+)?(?:\/|$)/.exec(t);
+  if (https) return https[1]!.toLowerCase();
+  const ssh = /^git@([A-Za-z0-9.-]+):/.exec(t);
+  return ssh ? ssh[1]!.toLowerCase() : "";
+}
+
+/** 机主点名的私网 git 主机是合法场景，但云元数据/链路本地永不 clone。 */
+export function assertGitSourceNotMetadata(source: string): void {
+  const host = gitSourceHost(source);
+  if (host && isMetadataHostOrIp(host)) {
+    throw new PluginError(`git 来源指向云元数据/链路本地地址，拒绝拉取：${source.trim()}`);
+  }
+}
+
 function resolveSource(source: string): { kind: "local" | "git"; dir: string; cleanup?: () => void } {
   const trimmed = source.trim();
   if (!trimmed) throw new PluginError("来源不能为空");
@@ -353,6 +371,7 @@ function resolveSource(source: string): { kind: "local" | "git"; dir: string; cl
     throw new PluginError(`来源无效：${trimmed}（不接受以 - 开头的来源）`);
   }
   if (GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed)) {
+    assertGitSourceNotMetadata(trimmed);
     let tmp = "";
     try {
       tmp = mkdtempSync(join(process.env.TMPDIR || "/tmp", "nyra-plugin-")); // 第 48 批不可预测

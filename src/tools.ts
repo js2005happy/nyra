@@ -80,7 +80,7 @@ import { buildChildEnv } from "./childEnv.ts";
  * 统一取消信号（可靠性打磨第 1 项第一批）。cancel.ts 是叶子模块，
  * 不 import 任何 src 内模块，这里静态导入不会形成循环导入。
  */
-import { cancelErrorFromSignal, combineSignals, isCancelError } from "./cancel.ts";
+import { cancelErrorFromSignal, isCancelError } from "./cancel.ts";
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——shell 的两处执行点统一走这里解析后端。
 // 审批仍在 checkApproval，钩子仍在宿主机跑（hooks.ts 不动），沙箱内只跑命令本身。
 import {
@@ -99,7 +99,7 @@ import {
 // 只引 node 内置，这里静态导入不会形成循环导入。
 import { isReadOnlyShellCommand, type SubagentPreset } from "./subagentPresets.ts";
 import { discoverPoppy, inspectPoppyIdentity, PermissionLedger } from "./poppy.ts";
-import { assertPublicUrl } from "./net.ts";
+import { assertPublicUrl, fetchPublic } from "./net.ts";
 import { isToolErrorResult } from "./repeatGuard.ts";
 import { t as tr } from "./i18n.ts";
 import { loadConfig, resolveHome, DEFAULT_DENY_READ_GLOBS } from "./config.ts";
@@ -2658,44 +2658,19 @@ function stripTags(htmlText: string): string {
   return htmlText.replace(/<[^>]+>/g, " ");
 }
 
-/** 带 SSRF 检查的 fetch：起跳 URL 与重定向每一跳都先过 assertPublicUrl（审查报告第 5 项），
-// 最多跟 5 跳；302/303 转 GET 时去掉 body。 */
+/** 带 SSRF 检查的 fetch（第 50 批统一走 net.fetchPublic）：起跳与重定向
+ *  每一跳复检、跨 origin 剥敏感头、带 body 的 307/308 跨 origin 拒绝、
+ *  正文流式封顶 5MB、超时罩到正文读完。 */
 async function fetchChecked(url: string, init: RequestInit, timeoutMs?: number, signal?: AbortSignal): Promise<Response> {
-  let current = url;
-  let method = init.method ?? "GET";
-  let body: RequestInit["body"] = init.body;
-  const headers: Record<string, string> = { ...((init.headers as Record<string, string> | undefined) ?? {}) };
-  for (let hop = 0; hop <= 5; hop++) {
-    await assertPublicUrl(current);
-    const controller = new AbortController();
-    const timer = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs);
-    // 可靠性打磨第 1 项第一批：外部取消信号与内部超时信号合并——任一
-    // abort，请求就断。外部 abort 抛 CancelError（不是超时/网络错）。
-    const combined = signal ? combineSignals([signal, controller.signal]) : controller.signal;
-    let res: Response;
-    try {
-      res = await fetch(current, { ...init, method, body: body ?? null, headers, redirect: "manual", signal: combined });
-    } catch (err: unknown) {
-      if (signal?.aborted) throw cancelErrorFromSignal(signal, "stop");
-      throw err;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-    const loc = res.headers.get("location");
-    if ([301, 302, 303, 307, 308].includes(res.status) && loc) {
-      if (hop === 5) throw new Error("重定向次数过多（超过 5 次）");
-      current = new URL(loc, current).toString();
-      if (res.status === 303 || (res.status === 302 && method !== "GET")) {
-        method = "GET";
-        body = undefined;
-        delete headers["Content-Type"];
-        delete headers["content-type"];
-    }
-      continue;
-    }
-    return res;
+  try {
+    return await fetchPublic(url, { ...init, ...(signal ? { signal } : {}) }, {
+      timeoutMs: timeoutMs ?? 30000,
+      maxBytes: 5_000_000,
+    });
+  } catch (err: unknown) {
+    if (signal?.aborted) throw cancelErrorFromSignal(signal, "stop");
+    throw err;
   }
-  throw new Error("重定向次数过多（超过 5 次）");
 }
 
 async function fetchText(url: string, headers: Record<string, string>, timeoutMs = 30000, signal?: AbortSignal): Promise<string> {
@@ -3129,6 +3104,12 @@ function saveScreenshotPng(ctx: ToolContext, prefix: string, png: Buffer): strin
 }
 
 async function toolBrowserNavigate(ctx: ToolContext, url: string, kind: BrowserKind = "chrome"): Promise<string> {
+  // 第 50 批：云元数据/链路本地永不导航（审批也放不掉）；私网/环回是
+  // 本地开发站的合法场景，靠审批摘要里明示完整 URL 由机主当场确认。
+  try { await assertPublicUrl(url, { allowPrivate: true }); } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new ToolError(/只支持 http/.test(msg) ? `只支持打开 http/https 网址：${url}` : msg);
+  }
   await checkApproval(ctx, "browser_navigate", tr("sum.browserOpen", { url }));
   requireBrowserNotStopped(ctx);
   let parsed: URL;
@@ -3186,7 +3167,13 @@ async function toolBrowserTabs(
   url: string | null,
   kind: BrowserKind = "chrome",
 ): Promise<string> {
-  await checkApproval(ctx, "browser_tabs", tr("sum.browserTabs", { action }));
+  if (action === "new" && url) {
+    try { await assertPublicUrl(url, { allowPrivate: true }); } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new ToolError(/只支持 http/.test(msg) ? `只支持打开 http/https 网址：${url}` : msg);
+    }
+  }
+  await checkApproval(ctx, "browser_tabs", tr("sum.browserTabs", { action, url: url ?? "" }));
   // list 是只读，不拦紧急停止；其余三个是写动作，拦。
   if (action !== "list") requireBrowserNotStopped(ctx);
   const browser = await getBrowser(ctx, kind);
@@ -4731,7 +4718,7 @@ async function toolHttpPost(ctx: ToolContext, url: string, body = "", contentTyp
       method: "POST",
       headers: { "Content-Type": contentType, "User-Agent": "Nyra/0.2" },
       body,
-    }, undefined, ctx.cancelSignal);
+    }, 30000, ctx.cancelSignal);
     const text = await res.text();
     return `HTTP ${res.status}\n${truncate(text)}`;
   } catch (err: unknown) {

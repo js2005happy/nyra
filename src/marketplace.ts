@@ -33,7 +33,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename, relative } from "node:path";
 import { checkPanelSelfContained, verifyStagedPlugin, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
-import { installPlugin, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE } from "./plugins.ts";
+import { installPlugin, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost } from "./plugins.ts";
+import { isMetadataHostOrIp } from "./net.ts";
 import { reviewToolCall, buildReviewerRunner, type ReviewerLike, type ReviewVerdict } from "./reviewer.ts";
 import { parseSkillFile, parseSkillText } from "./skills.ts";
 import { checkEvidenceHygiene } from "./bughunt.ts";
@@ -226,7 +227,9 @@ export function isMarketGitUrl(input: string): boolean {
   // 之外的控制字符。裸 .git 结尾不再算 git 地址（本地目录走本地源）。
   if (trimmed.startsWith("-")) return false;
   if (/^file:\/\/[^\s]+$/.test(trimmed)) return true;
-  return GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed);
+  if (!(GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed))) return false;
+  // 第 50 批：云元数据/链路本地不算合法 git 地址。
+  return !isMetadataHostOrIp(gitSourceHost(trimmed));
 }
 
 /**
@@ -256,6 +259,9 @@ export function addMarketSource(home: string, input: string): MarketSource {
   // 第 46 批：与 plugins 同款全正则判定；裸 .git 结尾的本地路径走本地源，
   // ext::/- 开头等传输注入不进 clone。
   const isGit = GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed);
+  if (isGit && isMetadataHostOrIp(gitSourceHost(trimmed))) {
+    throw new MarketplaceError(`市场源指向云元数据/链路本地地址，拒绝拉取：${trimmed}`);
+  }
   if (trimmed.startsWith("http://")) throw new MarketplaceError("只接受 https 或 git@ 来源，不接受明文 http");
   if (trimmed.startsWith("-") || /^[A-Za-z][A-Za-z0-9+.-]*::/.test(trimmed)) {
     throw new MarketplaceError(`市场源无效：${trimmed}（git 来源只接受 https://host/path 或 git@host:path）`);

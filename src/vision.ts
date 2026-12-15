@@ -7,6 +7,7 @@ import { basename, extname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { lookupBuiltin, MODEL_CATALOG } from "./modelCatalog.ts";
 import { formatBytes, sniffImageKind } from "./bot/attachments.ts";
+import { fetchPublic } from "./net.ts";
 const VISION_SUBSTRINGS = [
   "vision", "vl", "gpt-4o", "gpt-4.1", "gpt-5", "claude", "gemini",
   "qwen-vl", "qwen2-vl", "qwen2.5-vl", "glm-4v", "doubao-seed",
@@ -318,15 +319,15 @@ export async function downloadVideo(url: string, cfg: VisionConfig, fetchFn: typ
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(`视频链接只支持 http/https：${url}`);
   }
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 120_000);
   let resp: Response;
   try {
-    resp = await fetchFn(url, { signal: ctrl.signal, headers: { Accept: "video/*" }, redirect: "follow" });
+    // 第 50 批：直链走统一出口（私网/元数据拦截、重定向逐跳复检、超时
+    // 罩正文）；注入 fetchFn 是测试接缝。大小熔断仍在下方流式读里。
+    resp = fetchFn === fetch
+      ? await fetchPublic(url, { headers: { Accept: "video/*" } }, { timeoutMs: 120_000 })
+      : await fetchFn(url, { signal: AbortSignal.timeout(120_000), headers: { Accept: "video/*" }, redirect: "follow" });
   } catch (err: unknown) {
     throw new Error(`视频链接下载失败：${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    clearTimeout(timer);
   }
   if (!resp.ok) throw new Error(`视频链接返回 HTTP ${resp.status}`);
   const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();

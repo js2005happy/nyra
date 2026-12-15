@@ -112,7 +112,7 @@ export function endpointHost(url: string): string {
 
 export type CloudFetchFn = (
   url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string | undefined; signal?: AbortSignal | undefined },
+  init?: { method?: string; headers?: Record<string, string>; body?: string | undefined; signal?: AbortSignal | undefined; redirect?: string },
 ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
 /** 云端 API 契约（见 docs/mobile-cloud.md §4）：服务端须按这组路径与字段实现。 */
@@ -144,6 +144,10 @@ export class CloudClient {
   private timeoutMs: number;
 
   constructor(opts: { baseUrl: string; sessionToken: string; fetchFn?: CloudFetchFn | undefined; timeoutMs?: number }) {
+    // 第 50 批：构造即校验——会话文件里复用的 endpoint 也过同一道线，
+    // 不许改文件把会话 token 发去明文 http 的任意主机。
+    const urlError = validateCloudUrl(opts.baseUrl);
+    if (urlError) throw new CloudError(urlError);
     this.baseUrl = opts.baseUrl.replace(/\/$/, "");
     this.sessionToken = opts.sessionToken;
     this.fetchFn = opts.fetchFn ?? (fetch as unknown as CloudFetchFn);
@@ -163,14 +167,21 @@ export class CloudClient {
         },
         body: init?.body === undefined ? undefined : JSON.stringify(init.body),
         signal: controller.signal,
+        // 第 50 批：会话 token 不许被重定向带走。
+        redirect: "manual",
       });
     } catch (err: unknown) {
+      clearTimeout(timer);
       const msg = err instanceof Error ? err.message : String(err);
       throw new CloudError(`连不上云端服务（${endpointHost(this.baseUrl)}）：${msg}，检查网络或云端地址（nyra cloud status 看当前地址）`);
+    }
+    let text: string;
+    try {
+      text = await res.text();
+      if (text.length > 5_000_000) throw new CloudError("云端响应体超过 5MB 上限");
     } finally {
       clearTimeout(timer);
     }
-    const text = await res.text();
     let data: unknown = null;
     try {
       data = JSON.parse(text);

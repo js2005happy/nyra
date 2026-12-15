@@ -24,6 +24,7 @@ import {
   type DeciderResult,
 } from "./decider.ts";
 import { scrubSecretText } from "./secretScrub.ts";
+import { isMetadataHostOrIp, isPrivateOrReservedHost } from "./net.ts";
 
 export const JEV_BASE_URL = "https://api.typesafe.ai";
 export const JEV_SYSTEMONE_PATH = "/v1/systemone";
@@ -120,7 +121,19 @@ export class JevDecider implements Decider {
 
   constructor(config: JevDeciderConfig) {
     this.apiKey = config.apiKey;
-    this.baseUrl = (config.baseUrl ?? JEV_BASE_URL).replace(/\/$/, "");
+    // 第 50 批：live 接通前先把出口钉死——只许 https 公网（环回 http
+    // 留给本地 mock），元数据/私网一律拒，key 不许被 baseUrl 带走。
+    const rawBase = (config.baseUrl ?? JEV_BASE_URL).replace(/\/$/, "");
+    let parsed: URL;
+    try { parsed = new URL(rawBase); } catch { throw new Error(`Jev baseUrl 不合法：${rawBase}`); }
+    const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1";
+    if (isMetadataHostOrIp(parsed.hostname)) throw new Error("Jev baseUrl 指向云元数据/链路本地地址，拒绝");
+    if (parsed.protocol === "http:" && !loopback) throw new Error("Jev baseUrl 明文 http 只许环回，公网须 https");
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new Error(`Jev baseUrl 只支持 http/https：${rawBase}`);
+    if (parsed.protocol === "https:" && isPrivateOrReservedHost(parsed.hostname) && !loopback) {
+      throw new Error("Jev baseUrl 指向私网/保留地址，拒绝");
+    }
+    this.baseUrl = rawBase;
     this.model = config.model ?? JEV_MODEL;
     this.fetchFn = config.fetchFn ?? (fetch as unknown as (url: string, init: Record<string, unknown>) => Promise<{
       ok: boolean;
@@ -138,13 +151,26 @@ export class JevDecider implements Decider {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(buildJevRequest(input, this.model)),
+      // 第 50 批：不跟重定向（Bearer 不许被 307 带走）、30 秒超时罩正文。
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
       // 第 47 批：上游错误体截断前先脱敏（本客户端 key 作 knownValues）。
-      const body = scrubSecretText(await res.text(), [this.apiKey]);
+      const body = scrubSecretText((await res.text()).slice(0, 1_000_000), [this.apiKey]);
       throw new Error(`Jev 调用失败（HTTP ${res.status}）：${body}`.slice(0, 500));
     }
-    return parseJevResponse(await res.json(), input);
+    const text = await res.text();
+    if (text.length > 1_000_000) throw new Error("Jev 响应体超过 1MB 上限");
+    // 注入 fetchFn 的测试接缝可能只给 json()、text() 为空；真 fetch 的
+    // text() 就是正文，非空时以它为准并先封顶再解析。
+    let data: unknown;
+    if (text) {
+      try { data = JSON.parse(text); } catch { throw new Error("Jev 响应不是合法 JSON"); }
+    } else {
+      data = await res.json();
+    }
+    return parseJevResponse(data, input);
   }
 }
 
