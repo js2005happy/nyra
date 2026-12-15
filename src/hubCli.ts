@@ -111,7 +111,14 @@ export async function handleHub(argv: string[], home: string): Promise<number> {
       return 2;
     }
     const device = registerHubDevice(home, { name, kind });
-    process.stdout.write(`已注册设备 ${device.name}（${device.kind}，id ${device.id}）。\n`);
+    process.stdout.write(`已注册设备 ${device.name}（${device.kind}，id ${device.id}，Remote control ${device.remoteControl ? "开" : "关"}）。\n`);
+    // 第 51 批：token 明文只在这里打印一次（注册表只存哈希）。
+    // 同名重新注册即轮换，旧 token 立即失效。
+    process.stdout.write(`设备 token（只显示这一次，重新注册会换新的、旧的立即失效）：${device.token}\n`);
+    process.stdout.write(`这台设备在别的机器上时，把 token 抄过去设环境变量 NYRA_HUB_TOKEN 再连中继；在本机连中继会自动读 hub-credentials.json，不用抄。\n`);
+    if (!device.remoteControl) {
+      process.stdout.write(`Remote control 默认关（只回 info 不接远程任务）；要接任务先 nyra hub remote ${device.name} on。\n`);
+    }
     return 0;
   }
   if (sub === "task") {
@@ -230,7 +237,7 @@ export async function handleHub(argv: string[], home: string): Promise<number> {
       return 2;
     }
     if (host === "0.0.0.0") {
-      process.stderr.write("注意：中继绑 0.0.0.0 会在局域网内暴露（明文 ws://），请确认只在可信网络里用。\n");
+      process.stderr.write("注意：中继绑 0.0.0.0 会在局域网内暴露（明文 ws://），请确认只在可信网络里用。旧注册（无 token 哈希）的设备在非回环绑定下会被拒绝，须先在本机重新 nyra hub register 生成 token。\n");
     }
     let relay: HubRelay;
     try {
@@ -258,7 +265,14 @@ export async function handleHub(argv: string[], home: string): Promise<number> {
     }
     let device = findHubDeviceByName(home, asName);
     if (!device) {
-      device = registerHubDevice(home, { name: asName, kind: "computer" });
+      const registered = registerHubDevice(home, { name: asName, kind: "computer" });
+      device = registered;
+      // 自动注册生成的 token 只对本机中继有效；连的是别台机器的中继
+      // 时，须在那台机器上 register 同名设备拿 token 设 NYRA_HUB_TOKEN。
+      process.stdout.write(`本机设备 ${asName} 已自动注册，token（只显示这一次）：${registered.token}\n`);
+    }
+    if (!device.remoteControl) {
+      process.stdout.write(`注意：本机设备 ${asName} 的 Remote control 关着，入站任务会被拒绝（只回 info）；要接任务先 nyra hub remote ${asName} on。\n`);
     }
     const session = new HubSession(home, {
       url,
@@ -306,7 +320,8 @@ export async function handleHub(argv: string[], home: string): Promise<number> {
       process.stderr.write("用法：nyra hub approve <审批 id> <allow|deny>\n");
       return 2;
     }
-    const decided = decideHubApproval(home, approvalId, decision === "allow");
+    // 第 51 批：账本记真实决定者——本机设备名（配过中继时），否则 local。
+    const decided = decideHubApproval(home, approvalId, decision === "allow", readHubRelayConfig(home)?.deviceName ?? "local");
     if (!decided) {
       process.stderr.write(`找不到待批的审批：${approvalId}（可能已决定或不存在）\n`);
       return 2;

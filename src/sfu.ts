@@ -29,7 +29,7 @@
 // sfu-frames-<roomId>.jsonl（追加写，封顶 1000 行），录制进
 // sfu-recordings-<roomId>.jsonl。CLI 每次调用都是新进程，靠这两个
 // 文件接力——房间不是内存对象。
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -389,8 +389,9 @@ export class SfuRegistry implements SfuProvider {
     const room = this.getRoom(roomId);
     if (!room || room.closed_at) return false;
     if (Date.parse(cred.expires_at) <= this.nowFn()) return false;
-    const expected = createHmac("sha256", room.turn_key).update(cred.username).digest("hex");
-    if (expected !== cred.password) return false;
+    const expected = Buffer.from(createHmac("sha256", room.turn_key).update(cred.username).digest("hex"), "utf-8");
+    const given = Buffer.from(typeof cred.password === "string" ? cred.password : "", "utf-8");
+    if (expected.length !== given.length || !timingSafeEqual(expected, given)) return false;
     const m = cred.username.match(/-(\d+)$/);
     // 用户名里存的是秒级过期时间戳：按秒比对（过期时间本身带毫秒，
     // 逐毫秒比对会让刚签发的凭据也验不过）。

@@ -29,8 +29,9 @@
 // - 成本硬顶照常：单次 max_cost_usd 走网关同款口径（resolvePricing），
 //   超支时运行停下、不编 0。服务端不自动换模型（只用主
 //   provider，不接 fallback 链；队列/定时任务里不自动换模型的规矩同样适用）。
-// - 多轮：threadId 对应本地会话（agui-server-<thread>），同 thread 的后续
-//   请求接着上轮上下文跑；state 字段本批只接受、不应用（回 STATE_SNAPSHOT
+// - 多轮：threadId 对应本地会话（agui-server-<tokenId>-<thread>，第 51 批
+//   加 token id 前缀：不同 token 用同一 threadId 不串话），同 token 同
+//   thread 的后续请求接着上轮上下文跑；state 字段本批只接受、不应用（回 STATE_SNAPSHOT
 //   时只含 threadId 与 runId，不编造状态）。
 //
 // 本批不做：ACP 协议（G-P1-20 的另一半，另排）；A2A 服务端；MCP 工具
@@ -122,7 +123,7 @@ export interface AguiServerDeps {
   agentRunner?: (
     home: string,
     task: string,
-    opts: { threadId: string; runId: string; tokenName: string; writeGranted: boolean; sink: AguiServerSink },
+    opts: { threadId: string; runId: string; tokenId: string; tokenName: string; writeGranted: boolean; sink: AguiServerSink },
   ) => Promise<AguiServerRunResult>;
 }
 
@@ -472,14 +473,16 @@ export function createAguiServerEventMapper(
 export async function runAguiServerAgent(
   home: string,
   task: string,
-  opts: { threadId: string; runId: string; tokenName: string; writeGranted: boolean; sink: AguiServerSink },
+  opts: { threadId: string; runId: string; tokenId: string; tokenName: string; writeGranted: boolean; sink: AguiServerSink },
 ): Promise<AguiServerRunResult> {
   const config = loadConfig(home);
   const provider = new Provider(resolveProvider({ home, config }));
   if (!provider.hasCredentials()) {
     throw new AguiServerError("服务端没配模型凭据：先在配置里配好 provider（nyra config 看当前 provider）再启动服务端");
   }
-  const sessionId = `agui-server-${opts.threadId}`;
+  // 第 51 批：会话 id 带 token id 前缀——threadId 由调用方自选，不同
+  // token 撞同一 threadId 时不再共用同一本地会话上下文（跨 token 串话）。
+  const sessionId = `agui-server-${opts.tokenId}-${opts.threadId}`;
   const mapper = createAguiServerEventMapper(home, { threadId: opts.threadId, runId: opts.runId, sink: opts.sink });
   const agent = new Agent(provider, {
     workdir: process.cwd(),
@@ -566,7 +569,7 @@ export async function serveAguiServerRun(
   if (intercepted.verdict === "rewrite") task = intercepted.text;
   let result: AguiServerRunResult;
   try {
-    result = await runner(home, task, { threadId, runId, tokenName: token.name, writeGranted: token.write_granted, sink });
+    result = await runner(home, task, { threadId, runId, tokenId: token.id, tokenName: token.name, writeGranted: token.write_granted, sink });
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     recordServerEvent(home, "agui_server_run_finished", { thread: threadId, run: runId, text_chars: 0, spent_usd: null });
@@ -630,6 +633,13 @@ export async function handleAguiServerRequest(
   res: ServerResponse,
   deps?: AguiServerDeps,
 ): Promise<void> {
+  // 第 51 批：每请求复查 enabled——运行中跑 serve disable 后，下一个
+  // 请求（含发现握手）立即被拒，不等进程重启；配置损坏时 load 抛错、
+  // 由启动层回 500，同样 fail-closed。
+  if (!loadAguiServerConfig(home).enabled) {
+    sendJson(res, 403, { ok: false, error: "AG-UI 服务端已禁用（nyra agui serve enable 重新启用）" });
+    return;
+  }
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   if (url.pathname !== "/") {
     sendJson(res, 404, { ok: false, error: "未找到" });

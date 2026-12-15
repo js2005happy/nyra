@@ -14,10 +14,13 @@
 // 实现沿用 src/videoCall.ts 已有的 Bun 原生 WebSocket 写法
 // （Bun.serve 服务端 + 全局 WebSocket 客户端），不引新依赖。
 // 默认只绑 127.0.0.1（本机回环）；--host 0.0.0.0 才绑局域网，
-// 且全程明文 ws://，只在可信网络里用——公网中继、TLS、鉴权都不在本批。
-// 第 46 批登记留档：hello 无凭证是已知设计问题（谁报已注册的名字谁
-// 就能以该身份连入），本批不加凭证，只做连接内 from 与 hello 身份
-// 的绑定（防连上后冒充别的设备发帧）；凭证方案另批再定。
+// 且全程明文 ws://，只在可信网络里用——公网中继与 TLS 不在本批。
+// 第 46 批做了连接内 from 与 hello 身份的绑定；第 51 批补上 hello
+// 凭证：注册时生成的设备 token（注册表只存 SHA-256 哈希，见 hub.ts
+// 凭证设计），hello 帧带 token，中继恒定时间校验。旧注册无哈希的
+// 兼容期：中继绑回环允许无凭证 hello 并 stderr 警告，绑非回环
+// 一律拒绝（fail-closed），须重新 register 拿 token。带 Origin 头
+// 的浏览器来源在 upgrade 时直接拒绝（本机 CLI 不带 Origin）。
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -28,11 +31,14 @@ import {
   markDeviceOffline,
   markDeviceSeen,
   readHubApprovals,
+  readHubCredentialToken,
   readHubDevices,
   readHubTasks,
   requestHubApproval,
+  verifyHubToken,
   type HubDevice,
   type HubTask,
+  type RegisteredHubDevice,
 } from "./hub.ts";
 import { recordStandaloneEvent } from "./runs.ts";
 import { trimMapFifo, trimSetFifo } from "./bounded.ts";
@@ -54,7 +60,10 @@ const HUB_RELAY_CONFIG_FILE = "hub-relay.json";
 // ---------------------------------------------------------------- 帧协议
 
 export type HubFrame =
-  | { type: "hello"; from: string; name: string; kind: string; capabilities: string[] }
+  // 第 51 批：hello 可选带 token（设备凭证明文）。旧对端不带这个
+  // 字段，中继按注册表有无哈希走校验/兼容期（见文件头）；旧中继
+  // 解析 hello 时忽略多出的 token（白名单重建不透传）。
+  | { type: "hello"; from: string; name: string; kind: string; capabilities: string[]; token?: string }
   | { type: "hello_ok"; from: "relay"; peers: string[] }
   // 第 44 批：error 帧可选带 to（入站落盘失败时回给发送方的 nack）。
   // 旧对端解析 error 只看 from/message，多出的 to 被忽略；旧中继不
@@ -111,8 +120,12 @@ export function parseHubFrame(raw: string): HubFrame | null {
   switch (obj.type) {
     case "hello":
       return isId(obj.from) && isText(obj.name, 200) && isText(obj.kind, 50) &&
-        Array.isArray(obj.capabilities) && obj.capabilities.length <= 64 && obj.capabilities.every((c) => isText(c, 100))
-        ? { type: "hello", from: obj.from, name: obj.name, kind: obj.kind, capabilities: obj.capabilities as string[] }
+        Array.isArray(obj.capabilities) && obj.capabilities.length <= 64 && obj.capabilities.every((c) => isText(c, 100)) &&
+        (obj.token === undefined || (typeof obj.token === "string" && obj.token.length > 0 && obj.token.length <= 200))
+        ? {
+          type: "hello", from: obj.from, name: obj.name, kind: obj.kind, capabilities: obj.capabilities as string[],
+          ...(typeof obj.token === "string" ? { token: obj.token } : {}),
+        }
         : null;
     case "hello_ok":
       return obj.from === "relay" && Array.isArray(obj.peers) && obj.peers.length <= 64 && obj.peers.every(isId)
@@ -298,10 +311,17 @@ export class HubRelay {
         }
       }
     };
+    const relayHost = this.host;
     const server = Bun.serve<RelaySocketData>({
       port,
       hostname: this.host,
       fetch(req, srv) {
+        // 第 51 批：带 Origin 头的是浏览器页面发起的连接（本机 CLI
+        // 不带 Origin）。中继没有给浏览器用的入口，一律拒绝 upgrade，
+        // 防任意网页借用户浏览器连本机中继冒充设备。
+        if (req.headers.get("origin") !== null) {
+          return new Response("forbidden: browser origin not allowed", { status: 403 });
+        }
         const upgraded = srv.upgrade(req, { data: { deviceId: "", name: "", lastPingAt: Date.now() } });
         if (upgraded) return undefined;
         return new Response("nyra hub relay (websocket only)", { status: 200 });
@@ -342,6 +362,22 @@ export class HubRelay {
             const known = readHubDevices(homeDir).find((d) => d.name === frame.name);
             if (!known) {
               send({ type: "error", from: "relay", message: `设备未在本机注册：先在这台机器上 nyra hub register ${frame.name}` });
+              try { ws.close(); } catch { /* ignore */ }
+              return;
+            }
+            // 第 51 批 hello 凭证：注册表有哈希就必须验（恒定时间比对，
+            // 没带/带错同一句拒绝，不泄露是哪种）；旧注册无哈希是兼容
+            // 期——中继绑回环允许并警告，绑非回环拒绝（fail-closed）。
+            if (known.tokenHash) {
+              if (!verifyHubToken(known.tokenHash, frame.token)) {
+                send({ type: "error", from: "relay", message: `设备凭证不对：${frame.name} 的 token 与中继注册表对不上（在中继机器上 nyra hub register ${frame.name} 拿 token，抄到设备上设 NYRA_HUB_TOKEN 或写进 hub-credentials.json）` });
+                try { ws.close(); } catch { /* ignore */ }
+                return;
+              }
+            } else if (relayHost === "127.0.0.1" || relayHost === "localhost" || relayHost === "::1") {
+              process.stderr.write(`中继：设备 ${frame.name} 是旧注册（无 token 哈希），回环兼容放行；请在中继机器上 nyra hub register ${frame.name} 生成 token 后再连。\n`);
+            } else {
+              send({ type: "error", from: "relay", message: `设备 ${frame.name} 是旧注册（无 token 哈希），中继绑非回环时拒绝无凭证连接：先在中继机器上 nyra hub register ${frame.name} 生成 token，抄到设备上再连` });
               try { ws.close(); } catch { /* ignore */ }
               return;
             }
@@ -525,9 +561,19 @@ export class HubClient {
       ws.onopen = () => {
         try {
           // hello 报名字（见文件头）：中继按名字在注册表里认人。
+          // 第 51 批 token 来源（明文不进注册表，见 hub.ts 凭证设计）：
+          // 环境变量 NYRA_HUB_TOKEN 优先（从中继机器抄过来的），其次
+          // 本机 hub-credentials.json 同名条目（注册时写的），最后
+          // 注册返回值自带的 token（同进程刚注册完就连的形态）。
+          // 都没有就不带 token，由中继按兼容期规则决定放不放行。
+          const envToken = process.env.NYRA_HUB_TOKEN?.trim();
+          const token = (envToken ? envToken : null) ??
+            readHubCredentialToken(this.home, device.name) ??
+            (device as Partial<RegisteredHubDevice>).token;
           ws.send(encodeHubFrame({
             type: "hello", from: device.name, name: device.name,
             kind: device.kind, capabilities: device.capabilities,
+            ...(token ? { token } : {}),
           }));
         } catch {
           fail(new Error("hello 发不出去"));
@@ -921,6 +967,25 @@ export class HubSession {
     switch (frame.type) {
       case "task": {
         if (frame.to !== me) return;
+        // 第 51 批入站 task 两道查：发送方须在本机注册表里（没登记
+        // 过的设备不接它的任务）；本机 Remote control 关着只回 info
+        // 不接任务（开关现读注册表，hub remote 切换立即生效）。
+        // 拒绝时回 error nack 让发送方知道，不静默吞。
+        const devices = readHubDevices(this.home);
+        const refuse = (reason: string): void => {
+          process.stderr.write(`Hub 入站 task 已拒绝（from ${frame.from}）：${reason}\n`);
+          this.opts.onError?.(`入站 task 已拒绝（from ${frame.from}）：${reason}`);
+          this.client?.send({ type: "error", from: me, to: frame.from, message: `任务被拒绝：${reason}` });
+        };
+        if (!devices.some((d) => d.name === frame.from)) {
+          refuse("发送方不在本机注册表里（先 nyra hub register 登记这台设备）");
+          return;
+        }
+        const selfEntry = devices.find((d) => d.name === me);
+        if (!selfEntry || !selfEntry.remoteControl) {
+          refuse(`本机设备 ${me} 的 Remote control 关着，只回 info 不接任务（nyra hub remote ${me} on 打开）`);
+          return;
+        }
         const createdAt = Date.parse(frame.created_at);
         const task = createHubTask(this.home, {
           conversationId: frame.conversation_id,
@@ -939,6 +1004,18 @@ export class HubSession {
       }
       case "task_result": {
         if (frame.to !== me) return;
+        // 第 51 批发送方绑定：结果只能由任务的目标设备回传，别的
+        // 设备报的结果一律丢弃（防冒充对端把任务标成 done）。
+        const task = readHubTasks(this.home).find((t) => t.taskId === frame.task_id);
+        if (!task) {
+          process.stderr.write(`Hub 入站 task_result 已丢弃（from ${frame.from}）：本地账本里没有任务 ${frame.task_id}\n`);
+          return;
+        }
+        const expectedFrom = resolveDeviceName(this.home, task.targetDevice);
+        if (frame.from !== expectedFrom) {
+          process.stderr.write(`Hub 入站 task_result 已丢弃：发送方 ${frame.from} 不是任务 ${frame.task_id} 的目标设备 ${expectedFrom}\n`);
+          return;
+        }
         const updated = applyHubTaskResult(this.home, frame.task_id, frame.status, frame.summary);
         if (updated) this.taskStatus.set(updated.taskId, updated.status);
         return;
@@ -951,7 +1028,10 @@ export class HubSession {
           approvalId: frame.approval_id,
           taskId: frame.task_id,
           conversationId: frame.conversation_id,
-          originDevice: frame.origin_device,
+          // 第 51 批：origin 强制为帧的真实发送方，覆盖自报的
+          // origin_device——决定只能回到发问的那台设备，不能被
+          // 自报字段改道到别的设备。
+          originDevice: frame.from,
           tool: frame.tool,
           summary: frame.summary,
           target: frame.target,
@@ -963,7 +1043,21 @@ export class HubSession {
       }
       case "approval_decision": {
         if (frame.to !== me) return;
-        const decided = decideHubApproval(this.home, frame.approval_id, frame.approved);
+        // 第 51 批发送方绑定：决定只能由审批的通知对象（账本
+        // notifyDevice）作出，别的设备替它批/拒一律丢弃。账本里
+        // 没有这张审批、或没指通知对象（本地审批/收到的审批），
+        // 入站决定无从核对，同样丢弃。
+        const approval = readHubApprovals(this.home).find((a) => a.approvalId === frame.approval_id);
+        if (!approval || !approval.notifyDevice) {
+          process.stderr.write(`Hub 入站 approval_decision 已丢弃（from ${frame.from}）：本地账本里没有可核对的审批 ${frame.approval_id}\n`);
+          return;
+        }
+        const expectedFrom = resolveDeviceName(this.home, approval.notifyDevice);
+        if (frame.from !== expectedFrom) {
+          process.stderr.write(`Hub 入站 approval_decision 已丢弃：发送方 ${frame.from} 不是审批 ${frame.approval_id} 的通知对象 ${expectedFrom}\n`);
+          return;
+        }
+        const decided = decideHubApproval(this.home, frame.approval_id, frame.approved, frame.from);
         if (decided) this.approvalStatus.set(decided.approvalId, decided.status);
         return;
       }

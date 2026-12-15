@@ -1770,9 +1770,13 @@ export class Gateway {
     if (d) return d;
     // 缺口 41 下一批：账号会话 token（登录后发的 token，代表"人"）。owner 角色
     // 的账号等同 owner（返回 "owner"）；user 角色只读（返回 "account"）。
+    // 第 51 批：owner 角色账号映射 owner 与 owner token 同口径——只认回环
+    // 对端；非回环来的 owner 账号会话降为只读 "account"，不因账号角色
+    // 绕过 tokenOk 的回环限制（局域网拿到会话 token 也只是只读）。
     const acct = await this.accountFromSession(req);
     if (!acct) return null;
-    return acct.role === "owner" ? "owner" : "account";
+    if (acct.role === "owner" && isLoopbackPeer(req.socket?.remoteAddress)) return "owner";
+    return "account";
   }
 
   /** 用账号会话 token 认身份：验 token → 取账号 → 返回账号；验不过返回 null。 */
@@ -1997,6 +2001,12 @@ export class Gateway {
         try { appendMcpServerAudit(this.home, { tool: "(auth)", caller: "unknown", ok: false, error: "token 无效" }); } catch { /* 审计写失败不破坏响应 */ }
         this.sendError(res, 403, "token 无效"); return;
       }
+      // 第 51 批：只读账号不进对外 MCP（此前 account 被映射成 device，
+      // 等于只读角色拿到设备级工具调用权）。owner / 设备照常。
+      if (who === "account") {
+        try { appendMcpServerAudit(this.home, { tool: "(auth)", caller: "account", ok: false, error: "账号只读，不能调用 MCP" }); } catch { /* 审计写失败不破坏响应 */ }
+        this.sendError(res, 403, "账号只读，不能调用 MCP"); return;
+      }
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
       const result = await this.mcpServer().handle(body, who === "owner" ? "owner" : "device");
@@ -2105,7 +2115,11 @@ export class Gateway {
       let auth = "gateway-token";
       try {
         if (source === "generic") {
-          if (await this.apiAuth(req) === null) { this.sendError(res, 403, "token 无效"); return; }
+          // 第 51 批：webhook 入口在只读总闸之前单独拦 account——只读
+          // 账号会话不能靠 generic webhook 派发任务（owner / 设备照常）。
+          const webhookWho = await this.apiAuth(req);
+          if (webhookWho === null) { this.sendError(res, 403, "token 无效"); return; }
+          if (webhookWho === "account") { this.sendError(res, 403, "账号只读，不能派发 webhook 事件"); return; }
         } else {
           auth = verifyWebhookSignature(source, raw, headers, this.home).auth;
         }
@@ -2137,7 +2151,19 @@ export class Gateway {
     const who = await this.apiAuth(req);
     if (who === null) { this.sendError(res, 403, "token 无效"); return; }
     const isOwner = who === "owner";
-    if (await this.chiefRoutes(method, path, query, req, res)) return;
+    // 第 51 批：account 只读总闸。user 角色账号（及非回环降级的 owner
+    // 账号）非 GET 一律 403，不再逐路由靠 isOwner 漏检（此前 account 能
+    // POST 会话消息、审批 decide、review apply、删会话/记忆等）。
+    // 白名单逐个确认过现有路由：只有心跳是 account 的自服务写端点；
+    // 账号自身端点现只有 GET /api/account（GET 天然放行）与总闸之前的
+    // POST /api/account/magic-link（无鉴权兑换，不经此闸）；没有
+    // account/logout 之类自服务 POST，不预留不存在的路径。
+    if (who === "account" && method !== "GET" &&
+      !(method === "POST" && path === "/api/presence/heartbeat")) {
+      this.sendError(res, 403, "账号只读，写操作须用机主或设备 token");
+      return;
+    }
+    if (await this.chiefRoutes(method, path, query, req, res, who)) return;
 
     if (method === "GET" && path === "/api/approvals") {
       this.sendJson(res, 200, { approvals: this.pendingApprovals() });
@@ -2992,13 +3018,26 @@ export class Gateway {
       // 已配对设备名；每一次批复都进证据链（decideReviewItem 内记
       // review_decision 事件或 evidence/review/ 证据文件）。fail-closed：
       // 非 pending 的项批复会回 400，状态原样不动。
+      // 第 51 批：apply（把改动拷回工作目录）只限 owner，设备 decide
+      // 保留、apply 拒；by 按 who 三分支如实记（此前 account 落进
+      // device 分支记成 device:unknown，证据链失真）。
       const reviewActionMatch = /^\/api\/review\/([0-9a-f]{16})\/(decide|apply|verify)$/.exec(path);
       if (reviewActionMatch) {
         const reviewId = reviewActionMatch[1]!;
         const action = reviewActionMatch[2];
-        const by = isOwner
-          ? "owner（本机）"
-          : `device:${String((who as Record<string, unknown>).name ?? (who as Record<string, unknown>).id ?? "unknown")}`;
+        if (action === "apply" && !isOwner) {
+          this.sendError(res, 403, "审阅应用只能在电脑上执行");
+          return;
+        }
+        let by: string;
+        if (isOwner) {
+          by = "owner（本机）";
+        } else if (who === "account") {
+          const acct = await this.accountFromSession(req);
+          by = `account:${acct?.email ?? acct?.id ?? "unknown"}`;
+        } else {
+          by = `device:${String((who as Record<string, unknown>).name ?? (who as Record<string, unknown>).id ?? "unknown")}`;
+        }
         try {
           if (action === "decide") {
             if (typeof body.approve !== "boolean") { this.sendError(res, 400, "decide 需要 approve（true/false）"); return; }
@@ -3075,7 +3114,16 @@ export class Gateway {
   }
 
   /** 团队 / 总指挥 / 群事件路由（鉴权之后调用）；处理了返回 true。 */
-  private async chiefRoutes(method: string, path: string, query: URLSearchParams, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  private async chiefRoutes(method: string, path: string, query: URLSearchParams, req: IncomingMessage, res: ServerResponse, who: "owner" | "account" | Record<string, unknown>): Promise<boolean> {
+    // 第 51 批：只读 account 的写请求在总闸已被拦，这里再断言一层——
+    // chief 的 POST（团队分派、建群、提案）不因调用顺序变化漏放。
+    // GET 读路由 account 照常（只读角色的读面不变）。
+    if (who === "account" && method !== "GET" &&
+      (path === "/api/chief" || path.startsWith("/api/chief/") ||
+        path === "/api/teams" || path.startsWith("/api/teams/"))) {
+      this.sendError(res, 403, "账号只读，写操作须用机主或设备 token");
+      return true;
+    }
     const fail = (err: unknown, status = 400) => {
       const msg = err instanceof Error ? err.message : String(err);
       this.sendError(res, status, msg);

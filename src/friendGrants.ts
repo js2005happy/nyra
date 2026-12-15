@@ -10,7 +10,7 @@
 // - token 只在签发时完整出现一次，账本里只记 SHA-256（不记原文）；
 // - 默认 30 天过期（可配 1–90 天），过期失效；吊销立即失效。
 // 好友码本身不动：新好友仍先走好友码握手，握手通过后再签发 grant。
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -180,7 +180,15 @@ export function verifyFriendGrant(home: string, token: string, scope?: GrantScop
     return null;
   }
   const hash = tokenHash(token);
-  const grant = store.grants.find((g) => g.token_hash === hash);
+  // 第 51 批：哈希用 timingSafeEqual 比，且遍历全部 grant 不早退
+  // （不泄露命中位置）；账本里哈希长度异常的条目跳过、不抛错。
+  const hashBuf = Buffer.from(hash, "utf-8");
+  let grant: FriendGrant | undefined;
+  for (const g of store.grants) {
+    if (typeof g.token_hash !== "string") continue;
+    const stored = Buffer.from(g.token_hash, "utf-8");
+    if (stored.length === hashBuf.length && timingSafeEqual(stored, hashBuf)) grant = g;
+  }
   if (!grant || grant.revoked) return null;
   if (Date.parse(grant.expires_at) <= Date.now()) return null;
   if (scope && !grant.scope.includes(scope)) return null;

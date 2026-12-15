@@ -17,7 +17,7 @@
 
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { buildChildEnv } from "./childEnv.ts";
 import { existsSync } from "node:fs";
@@ -79,9 +79,14 @@ export function decodeLines(buffer: string): { messages: Record<string, unknown>
 export interface ExecDaemonOptions {
   /** 绑定的地址，默认只回环（**不要**绑 0.0.0.0：那等于把 shell 暴露到局域网）。 */
   host?: string;
+  /**
+   * 第 51 批：host 非回环时必须显式给 true 才启动，否则抛错——把 shell
+   * 暴露到局域网/公网只能是操作者的显式选择，不能靠传错 host 误开。
+   */
+  allowRemote?: boolean;
   /** 端口，0 = 由系统分配。 */
   port?: number;
-  /** 一次性 token；不给则自动生成。 */
+  /** 一次性 token；不给则自动生成。给了就须 ≥16 字符（第 51 批）。 */
   token?: string;
   /** 允许执行的最长时间，超过即杀（防止客户端不传超时把 daemon 拖死）。 */
   maxTimeoutMs?: number;
@@ -101,9 +106,26 @@ const DEFAULT_MAX_TIMEOUT_MS = 10 * 60 * 1000;
 export const EXEC_MAX_BUFFER_BYTES = 256 * 1024;
 /** 第 46 批：daemon 同时连接数上限，超出的连接直接断开。 */
 export const EXEC_MAX_CONNECTIONS = 16;
+/** 第 51 批：token 最短长度（字符）；空/短 token 构造即抛错。 */
+export const EXEC_MIN_TOKEN_LENGTH = 16;
+/** 第 51 批：单连接 denied 上限，达到即关连接（防同一连接无限试 token）。 */
+export const EXEC_MAX_DENIED_PER_CONNECTION = 8;
 /** 第 46 批：客户端 stdout/stderr 各自的聚合上限，超限截断并标注。 */
 export const EXEC_MAX_OUTPUT_BYTES = 1024 * 1024;
 const EXEC_TRUNCATED_MARK = "\n[输出已截断：超过 1 MiB 上限]";
+
+function assertExecToken(token: unknown): asserts token is string {
+  if (typeof token !== "string" || token.length < EXEC_MIN_TOKEN_LENGTH) {
+    throw new Error(`exec daemon token 须至少 ${EXEC_MIN_TOKEN_LENGTH} 字符（空/短 token 不接受）`);
+  }
+}
+
+/** host 是不是回环绑定地址（127.0.0.0/8、localhost、::1）。 */
+function isLoopbackBindHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (h === "localhost" || h === "::1" || h === "[::1]") return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
 
 /**
  * 起一个执行守护进程（仍在**当前进程**里，但边界已经存在：
@@ -114,6 +136,11 @@ const EXEC_TRUNCATED_MARK = "\n[输出已截断：超过 1 MiB 上限]";
  */
 export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<ExecDaemon> {
   const host = opts.host ?? "127.0.0.1";
+  // 第 51 批：非回环绑定须显式 allowRemote，否则构造期抛错、不监听。
+  if (!isLoopbackBindHost(host) && opts.allowRemote !== true) {
+    throw new Error(`exec daemon host ${host} 不是回环地址：绑非回环等于把 shell 暴露出去，确要如此须显式给 allowRemote: true`);
+  }
+  if (opts.token !== undefined) assertExecToken(opts.token);
   const token = opts.token ?? randomBytes(16).toString("hex");
   const maxTimeout = opts.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS;
   const roots = (opts.allowedRoots ?? []).map((r) => r.replace(/[\\/]+$/, ""));
@@ -138,13 +165,26 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       buffer += chunk.toString("utf8");
       const { messages, rest } = decodeLines(buffer);
       buffer = rest;
-      for (const msg of messages) handle(msg as unknown as ExecRequest, socket);
+      for (const msg of messages) {
+        // 第 51 批：denied 达上限已关连接后，同批剩余消息不再处理。
+        if (socket.destroyed || socket.writableEnded) break;
+        handle(msg as unknown as ExecRequest, socket);
+      }
     });
     socket.on("error", () => { /* 客户端断开是常态，不记错误 */ });
   });
 
+  // 第 51 批：每连接 denied 计数，达上限发完这帧 denied 就关连接，
+  // 同一连接不能无限试 token / 刷拒绝请求。
+  const deniedCounts = new WeakMap<Socket, number>();
   function deny(socket: Socket, id: string, reason: string): void {
     const ev: ExecEvent = { id, type: "denied", reason };
+    const count = (deniedCounts.get(socket) ?? 0) + 1;
+    deniedCounts.set(socket, count);
+    if (count >= EXEC_MAX_DENIED_PER_CONNECTION) {
+      try { socket.end(encodeMessage(ev)); } catch { try { socket.destroy(); } catch { /* ignore */ } }
+      return;
+    }
     socket.write(encodeMessage(ev));
   }
 
@@ -161,7 +201,10 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       deny(socket, id, `协议版本不匹配（客户端 ${String(req.v)}，服务端 ${EXEC_PROTOCOL_VERSION}）`);
       return;
     }
-    if (req.token !== token) {
+    // 第 51 批：token 用 timingSafeEqual 比（长度不等直接拒，不抛错）。
+    const supplied = typeof req.token === "string" ? Buffer.from(req.token, "utf8") : null;
+    const expected = Buffer.from(token, "utf8");
+    if (!supplied || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
       deny(socket, id, "token 无效");
       return;
     }
@@ -286,6 +329,8 @@ export class ExecDaemonClient {
   private counter = 0;
 
   constructor(opts: ExecDaemonClientOptions) {
+    // 第 51 批：客户端同样拒空/短 token（构造期抛错，不等连上才被拒）。
+    assertExecToken(opts?.token);
     this.opts = opts;
   }
 

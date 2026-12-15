@@ -5,8 +5,9 @@
 //     SCIM 里建的用户没有 provider 身份（IdP 只给邮箱与外部 id），
 //     登录仍要走 SSO/Google/GitHub/邮箱任一方式链身份——SCIM 只开通，不发凭证；
 //   - Groups 是自有账本 `~/.nyra/scim-groups.json`（0600、原子写），
-//     群组可选 role：进 owner 组提权（user → owner），进 user 组不降级、
-//     也不静默降权；离组不降级（降权必须管理员显式做）；
+//     群组可选 role：进 owner 组提权（user → owner，记 role_source=scim），
+//     进 user 组不降级；离组/删组/PUT 替换后若无其他 owner 组来源、
+//     且角色来源为 scim，回收为 user——人工给的 owner 不回收；
 //   - 鉴权：Bearer token（`nyra sso scim token` 签发，随机 32 字节，
 //     磁盘只存 SHA-256，原文只打印一次；timingSafeEqual 比对，
 //     未配 token 或验不过一律 401）；
@@ -25,6 +26,7 @@ import {
   reactivateAccount,
   suspendAccount,
   type Account,
+  type AccountDirectory,
   type AccountRole,
   type AccountsStores,
 } from "./accounts.ts";
@@ -136,6 +138,33 @@ function mutateScimGroups<T>(
 function audit(home: string, action: SsoAuditAction, fields: Record<string, unknown>): void {
   appendSsoAudit(home, { action, ...fields });
   mirrorEvent(home, null, action, fields);
+}
+
+/**
+ * SCIM owner 组提权：仍在任一 owner 组里、且当前不是 owner 才提，
+ * 并记 role_source=scim（离组回收的依据）。已是 owner 的不碰——
+ * 人工给的 owner 不能被 SCIM 提权改记来源，否则离组会被误回收。
+ */
+async function promoteViaScim(home: string, directory: AccountDirectory, accountId: string): Promise<Account | null> {
+  const inOwnerGroup = loadScimGroups(home).some((g) => g.role === "owner" && g.members.includes(accountId));
+  if (!inOwnerGroup) return directory.findById(accountId);
+  const member = await directory.findById(accountId);
+  if (!member) return null;
+  if (member.role !== "owner") return directory.setRole(accountId, "owner", "scim");
+  return member;
+}
+
+/**
+ * SCIM 角色回收：角色来源为 scim、且已不在任何 owner 组里时降回
+ * user。来源不是 scim（人工/首账号/老账号无来源字段）一律不降。
+ */
+async function reconcileScimRole(home: string, directory: AccountDirectory, accountId: string): Promise<Account | null> {
+  const member = await directory.findById(accountId);
+  if (!member) return null;
+  if (member.role !== "owner" || member.role_source !== "scim") return member;
+  const inOwnerGroup = loadScimGroups(home).some((g) => g.role === "owner" && g.members.includes(accountId));
+  if (inOwnerGroup) return member;
+  return directory.setRole(accountId, "user", "scim");
 }
 
 // ---- SCIM Bearer token --------------------------------------------------
@@ -260,28 +289,37 @@ export async function createScimGroup(
     groups.push(created);
     return { value: created };
   });
-  // 进 owner 组提权（user → owner）；进 user 组不降级、离组不降级。
+  // 进 owner 组提权（user → owner，记来源 scim）；进 user 组不降级。
   // 提权前重读校验仍在组内（建组后被并发移出/删组的不再提权）。
   if (input.role === "owner") {
     for (const memberId of input.members ?? []) {
       const fresh = loadScimGroups(home).find((g) => g.id === group.id);
       if (!fresh || fresh.role !== "owner" || !fresh.members.includes(memberId)) continue;
-      const member = await directory.findById(memberId);
-      if (member && member.role !== "owner") await directory.setRole(memberId, "owner");
+      await promoteViaScim(home, directory, memberId);
     }
   }
   audit(home, "scim_group_created", { group_id: group.id });
   return loadScimGroups(home).find((g) => g.id === group.id) ?? group;
 }
 
-export function deleteScimGroup(home: string, groupId: string): boolean {
+export async function deleteScimGroup(
+  home: string,
+  groupId: string,
+  opts?: { stores?: AccountsStores | undefined },
+): Promise<boolean> {
+  const formerMembers = loadScimGroups(home).find((g) => g.id === groupId)?.members ?? [];
   const deleted = mutateScimGroups(home, (groups) => {
     const idx = groups.findIndex((g) => g.id === groupId);
     if (idx < 0) return { value: false, changed: false };
     groups.splice(idx, 1);
     return { value: true };
   });
-  if (deleted) audit(home, "scim_group_deleted", { group_id: groupId });
+  if (deleted) {
+    audit(home, "scim_group_deleted", { group_id: groupId });
+    // 删组后回收 SCIM 来源的 owner（无其他 owner 组时降 user）。
+    const directory = opts?.stores?.directory ?? new AccountStore(home);
+    for (const memberId of formerMembers) await reconcileScimRole(home, directory, memberId);
+  }
   return deleted;
 }
 
@@ -297,8 +335,8 @@ function addGroupMemberToLedger(home: string, groupId: string, accountId: string
 }
 
 /**
- * 成员进组：账号不存在直接报错；进 owner 组提权（user → owner），
- * 进 user 组不降级、离组不降级——降权必须管理员显式做，不静默降权。
+ * 成员进组：账号不存在直接报错；进 owner 组提权（user → owner，
+ * 记来源 scim），进 user 组不降级。离组回收见 removeGroupMember。
  */
 export async function addGroupMember(
   home: string,
@@ -310,28 +348,42 @@ export async function addGroupMember(
   const account = await directory.findById(accountId);
   if (!account) throw new ScimError(400, "成员账号不存在：" + accountId, "invalidValue");
   const group = addGroupMemberToLedger(home, groupId, accountId);
-  if (group.role === "owner" && account.role !== "owner") {
+  if (group.role === "owner") {
     // 提权前重读校验：加组后又被并发移出的不再提权（第 45 批）。
     const fresh = loadScimGroups(home).find((g) => g.id === groupId);
     if (fresh?.role === "owner" && fresh.members.includes(accountId)) {
-      const member = await directory.findById(accountId);
-      if (member && member.role !== "owner") await directory.setRole(accountId, "owner");
+      await promoteViaScim(home, directory, accountId);
     }
   }
   return loadScimGroups(home).find((g) => g.id === groupId) ?? group;
 }
 
-export function removeGroupMember(home: string, groupId: string, accountId: string): ScimGroup | null {
-  return mutateScimGroups(home, (groups) => {
-    const group = groups.find((g) => g.id === groupId);
-    if (!group) return { value: null, changed: false };
-    group.members = group.members.filter((m) => m !== accountId);
-    group.updated_at = new Date().toISOString();
-    return { value: group };
+/** 成员离组：移出账本后回收 SCIM 来源的 owner（无其他 owner 组时降 user）。 */
+export async function removeGroupMember(
+  home: string,
+  groupId: string,
+  accountId: string,
+  opts?: { stores?: AccountsStores | undefined },
+): Promise<ScimGroup | null> {
+  const group = mutateScimGroups(home, (groups) => {
+    const g = groups.find((x) => x.id === groupId);
+    if (!g) return { value: null, changed: false };
+    g.members = g.members.filter((m) => m !== accountId);
+    g.updated_at = new Date().toISOString();
+    return { value: g };
   });
+  if (group) {
+    const directory = opts?.stores?.directory ?? new AccountStore(home);
+    await reconcileScimRole(home, directory, accountId);
+  }
+  return group;
 }
 
-export function removeAccountFromAllGroups(home: string, accountId: string): void {
+export async function removeAccountFromAllGroups(
+  home: string,
+  accountId: string,
+  opts?: { stores?: AccountsStores | undefined },
+): Promise<void> {
   mutateScimGroups(home, (groups) => {
     let changed = false;
     for (const g of groups) {
@@ -344,6 +396,8 @@ export function removeAccountFromAllGroups(home: string, accountId: string): voi
     }
     return { value: undefined, changed };
   });
+  const directory = opts?.stores?.directory ?? new AccountStore(home);
+  await reconcileScimRole(home, directory, accountId);
 }
 
 // ---- SCIM 协议处理（纯函数：不依赖 server，返回 { status, body }） -------
@@ -462,7 +516,7 @@ async function deleteUser(
   if (current.status !== "suspended") await suspendAccount(home, account.id, opts);
   const afterSuspend = await directory.findById(account.id) ?? current;
   if (afterSuspend.external_id) await directory.updateExternalId(account.id, null);
-  removeAccountFromAllGroups(home, account.id);
+  await removeAccountFromAllGroups(home, account.id, opts);
   audit(home, "scim_user_deleted", { account_id: account.id });
 }
 
@@ -563,8 +617,12 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           const active = body.active === undefined ? true : body.active === true;
           let account: Account;
           try {
+            // SCIM 开通一律显式 user：哪怕是系统里第一个账号，也不
+            // 让 IdP 同步的第一个人自动变机主（提权只走 owner 组）。
             account = await directory.create({
               email,
+              role: "user",
+              role_source: "scim",
               ...(displayName ? { name: displayName } : {}),
               ...(externalId ? { external_id: externalId } : {}),
             });
@@ -629,13 +687,12 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           for (const gid of targetIds) {
             if (!known.some((g) => g.id === gid)) throw new ScimError(400, "群组不存在：" + gid, "invalidValue");
           }
-          removeAccountFromAllGroups(home, account.id);
+          await removeAccountFromAllGroups(home, account.id, opts);
           for (const gid of targetIds) {
-            const joined = await addGroupMember(home, gid, account.id, opts);
-            if (joined.role === "owner" && updated.role !== "owner") {
-              updated = await directory.setRole(account.id, "owner");
-            }
+            await addGroupMember(home, gid, account.id, opts);
           }
+          // PUT 替换后按最终成员关系回收/确认 SCIM 来源角色。
+          updated = await reconcileScimRole(home, directory, account.id) ?? updated;
         }
         audit(home, "scim_user_updated", { account_id: account.id });
         // 响应按最新账号重读，不回复合流中途的旧快照。
@@ -679,17 +736,18 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
               if (!gid) throw new ScimError(400, "groups 成员需要 value（群组 id）", "invalidValue");
               const target = loadScimGroups(home).find((g) => g.id === gid);
               if (!target) throw new ScimError(400, "群组不存在：" + gid, "invalidValue");
-              const joined = await addGroupMember(home, gid, account.id, opts);
-              if (joined.role === "owner" && updated.role !== "owner") updated = await directory.setRole(account.id, "owner");
+              await addGroupMember(home, gid, account.id, opts);
             }
+            updated = await directory.findById(account.id) ?? updated;
             continue;
           }
           if (opName === "remove" && opPath === "groups") {
             const items = Array.isArray(value) ? value : [value];
             for (const item of items) {
               const gid = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>).value) : null;
-              if (gid) removeGroupMember(home, gid, account.id);
+              if (gid) await removeGroupMember(home, gid, account.id, opts);
             }
+            updated = await directory.findById(account.id) ?? updated;
             continue;
           }
           if (opName === "replace" && opPath === "emails") {
@@ -749,7 +807,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
         return { status: 200, body: toScimGroup(group, accounts) };
       }
       if (method === "DELETE") {
-        deleteScimGroup(home, resourceId);
+        await deleteScimGroup(home, resourceId, opts);
         return { status: 204, body: {} };
       }
       if (method === "PUT") {
@@ -769,6 +827,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
             memberIds.push(value);
           }
         }
+        const formerMemberIds = loadScimGroups(home).find((g) => g.id === resourceId)?.members ?? [];
         // 成员校验的 await 已在上面完成；锁内重读只改本组字段（第 45 批）。
         const target = mutateScimGroups(home, (groups) => {
           const t = groups.find((g) => g.id === resourceId);
@@ -785,9 +844,13 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           for (const memberId of memberIds) {
             const fresh = loadScimGroups(home).find((g) => g.id === resourceId);
             if (!fresh || fresh.role !== "owner" || !fresh.members.includes(memberId)) continue;
-            const member = await directory.findById(memberId);
-            if (member && member.role !== "owner") await directory.setRole(memberId, "owner");
+            await promoteViaScim(home, directory, memberId);
           }
+        }
+        // PUT 替换后回收：被移出的成员、或组角色不再是 owner 的
+        // 现成员，若无其他 owner 组来源且来源为 scim，降回 user。
+        for (const memberId of new Set([...formerMemberIds, ...memberIds])) {
+          await reconcileScimRole(home, directory, memberId);
         }
         audit(home, "scim_group_updated", { group_id: resourceId });
         const updatedAccounts = await directory.listAccounts();
@@ -828,8 +891,6 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
               const member = await directory.findById(memberId);
               if (!member) throw new ScimError(400, "成员账号不存在：" + memberId, "invalidValue");
               await addGroupMember(home, resourceId, memberId, opts);
-              const refreshed = loadScimGroups(home).find((g) => g.id === resourceId);
-              if (refreshed?.role === "owner" && member.role !== "owner") await directory.setRole(memberId, "owner");
             }
             target = loadScimGroups(home).find((g) => g.id === resourceId) ?? target;
             continue;
@@ -838,8 +899,9 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
             // 形如 members[value eq "abc"] 或 members：前者只删指定成员，后者清全部。
             const match = opPath.match(/^members\[value eq "([^"]+)"\]$/);
             if (match) {
-              removeGroupMember(home, resourceId, match[1]!);
+              await removeGroupMember(home, resourceId, match[1]!, opts);
             } else if (opPath === "members") {
+              const formerMemberIds = loadScimGroups(home).find((g) => g.id === resourceId)?.members ?? [];
               mutateScimGroups(home, (groups) => {
                 const t = groups.find((g) => g.id === resourceId);
                 if (!t) return { value: undefined, changed: false };
@@ -847,6 +909,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
                 t.updated_at = new Date().toISOString();
                 return { value: undefined };
               });
+              for (const memberId of formerMemberIds) await reconcileScimRole(home, directory, memberId);
             } else {
               throw new ScimError(400, "不支持的 members remove 路径：" + opPath, "invalidValue");
             }

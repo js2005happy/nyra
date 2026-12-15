@@ -31,6 +31,9 @@ export const VAULT_VERSION = 1;
 export const PBKDF2_ITERATIONS = 600_000;
 /** 0.4.0 及之前密码箱的次数：文件里没有 iterations 字段时按此读。 */
 export const PBKDF2_ITERATIONS_LEGACY = 200_000;
+/** iterations 合法区间：低于下限等于降强度、高于上限等于解锁 DoS，区间外按文件损坏抛错（不钳制续用）。 */
+export const PBKDF2_ITERATIONS_MIN = 100_000;
+export const PBKDF2_ITERATIONS_MAX = 2_000_000;
 /** 主密码最小长度（新建与改密码时 enforcing；已有密码箱不受影响，审查报告第 2 项）。 */
 export const MIN_MASTER_PASSWORD_LENGTH = 8;
 /** 解锁连续输错多少次后开始锁死（审查报告第 2 项）。 */
@@ -415,6 +418,10 @@ export class Vault {
     if (!d.entries || typeof d.entries !== "object") {
       throw new VaultError("密码箱文件已损坏：entries 不是对象");
     }
+    if (d.iterations !== undefined &&
+      (!Number.isInteger(d.iterations) || d.iterations < PBKDF2_ITERATIONS_MIN || d.iterations > PBKDF2_ITERATIONS_MAX)) {
+      throw new VaultError("密码箱文件已损坏：iterations 超出合法区间");
+    }
     return d;
   }
 
@@ -537,8 +544,10 @@ export class Vault {
   }
 
   lock(): void {
-    // 显式上锁同时失效同进程缓存：下次解锁必须重新派生。
-    if (this.cacheFingerprint) vaultKeyCache.delete(this.cacheFingerprint);
+    // 显式上锁同时失效同进程缓存：同路径全部缓存条目一起清（不只
+    // 本实例指纹那条——别的实例/旧密码的条目留着等于没锁干净），
+    // 下次解锁必须重新派生。
+    evictVaultKeyCacheForPath(this.path);
     this.cacheFingerprint = null;
     this.encKey = this.macKey = null;
   }

@@ -39,6 +39,8 @@ export class AccountError extends Error {
 
 export type AccountProvider = "google" | "github" | "email" | "sso";
 export type AccountRole = "owner" | "user";
+/** 当前角色的来源：scim = SCIM 群组映射提的权（离组可回收）；manual = 人工/首账号等非 SCIM 来源（SCIM 离组不回收）。老账号无此字段按 manual 口径，不回收。 */
+export type AccountRoleSource = "scim" | "manual";
 
 /** 账号状态：active 正常；suspended 已停用（SCIM 取消开通或管理员手动停用）——停用即失能：会话全撤销、登录拒绝、网关鉴权拒绝。 */
 export type AccountStatus = "active" | "suspended";
@@ -68,6 +70,8 @@ export interface Account {
   suspended_at?: string;
   /** SCIM 外部标识（IdP 方的用户 id，供 SCIM 按 externalId 定位账号；不写进审计原文以外的任何地方，只在 SCIM 资源里回显）。 */
   external_id?: string;
+  /** 当前 role 的来源（见 AccountRoleSource）；缺省 = 非 SCIM 来源。 */
+  role_source?: AccountRoleSource;
 }
 
 export interface AccountSession {
@@ -168,21 +172,36 @@ function hashEquals(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
+/**
+ * 身份键 = (provider, issuer, sub)：不同 IdP（issuer 不同）下同 sub 是
+ * 不同身份，绝不串号。非 SSO 身份没有 issuer，按空 issuer 精确匹配。
+ * 存量兼容：无 issuer 的旧 SSO 身份，首次带 issuer 登录时按
+ * provider+sub 命中（legacy 匹配），随后 linkIdentity 把 issuer 补记
+ * 上，之后只认精确键。精确命中优先于 legacy 命中。
+ */
+export function identityKeyMatches(p: LinkedIdentity, provider: AccountProvider, sub: string, issuer?: string): boolean {
+  return p.provider === provider && p.sub === sub && (p.issuer ?? "") === (issuer ?? "");
+}
+
+export function identityLegacyMatches(p: LinkedIdentity, provider: AccountProvider, sub: string, issuer?: string): boolean {
+  return !!issuer && !p.issuer && p.provider === provider && p.sub === sub;
+}
+
 /** 托管形态的账号目录接口（见 docs/accounts.md §7）：本地文件实现是它的第一个实现，Postgres 实现在 src/accountsDb.ts。 */
 export interface AccountDirectory {
-  findByProvider(provider: AccountProvider, sub: string): Promise<Account | null>;
+  findByProvider(provider: AccountProvider, sub: string, issuer?: string): Promise<Account | null>;
   findByEmail(email: string): Promise<Account | null>;
   findById(id: string): Promise<Account | null>;
   listAccounts(): Promise<Account[]>;
-  create(input: { email: string; name?: string | undefined; external_id?: string }): Promise<Account>;
+  create(input: { email: string; name?: string | undefined; external_id?: string; role?: AccountRole; role_source?: AccountRoleSource }): Promise<Account>;
   linkIdentity(accountId: string, identity: Omit<LinkedIdentity, "linked_at">): Promise<Account>;
   touchLastSeen(accountId: string): Promise<void>;
   /** 停用账号（只改状态，不删记录；调用方负责撤销会话与记审计）。 */
   suspend(accountId: string): Promise<Account>;
   /** 恢复已停用的账号。 */
   reactivate(accountId: string): Promise<Account>;
-  /** 改角色（SCIM 群组映射用；只接受 owner/user，非法值直接报错）。 */
-  setRole(accountId: string, role: AccountRole): Promise<Account>;
+  /** 改角色（只接受 owner/user，非法值直接报错）；source 记角色来源，缺省 manual（SCIM 提权须显式传 "scim" 才可离组回收）。 */
+  setRole(accountId: string, role: AccountRole, source?: AccountRoleSource): Promise<Account>;
   /** 改 SCIM 外部标识（null = 清除；SCIM 删除用户时用）。 */
   updateExternalId(accountId: string, externalId: string | null): Promise<Account>;
 }
@@ -263,17 +282,21 @@ export class AccountStore implements AccountDirectory {
     return this.load().find((a) => a.email === normalized) ?? null;
   }
 
-  async findByProvider(provider: AccountProvider, sub: string): Promise<Account | null> {
-    return this.load().find((a) => a.providers.some((p) => p.provider === provider && p.sub === sub)) ?? null;
+  async findByProvider(provider: AccountProvider, sub: string, issuer?: string): Promise<Account | null> {
+    const accounts = this.load();
+    return accounts.find((a) => a.providers.some((p) => identityKeyMatches(p, provider, sub, issuer)))
+      ?? accounts.find((a) => a.providers.some((p) => identityLegacyMatches(p, provider, sub, issuer)))
+      ?? null;
   }
 
   async findById(id: string): Promise<Account | null> {
     return this.load().find((a) => a.id === id) ?? null;
   }
 
-  async create(input: { email: string; name?: string | undefined; external_id?: string }): Promise<Account> {
+  async create(input: { email: string; name?: string | undefined; external_id?: string; role?: AccountRole; role_source?: AccountRoleSource }): Promise<Account> {
     const email = normalizeEmail(input.email);
     if (!email) throw new AccountError("邮箱格式无效");
+    if (input.role !== undefined && input.role !== "owner" && input.role !== "user") throw new AccountError("角色只允许 owner 或 user");
     return this.mutate((accounts) => {
       if (accounts.some((a) => a.email === email)) throw new AccountError("该邮箱已有账号（请直接登录，不要重复创建）");
       const now = nowIso(this.clock());
@@ -281,14 +304,17 @@ export class AccountStore implements AccountDirectory {
         id: newId(),
         email,
         name: (input.name ?? "").trim() || email.split("@")[0]!,
-        // 第一个账号自动是 owner（单机场景第一个登录的人就是机主）。
-        // 判空在锁内重读后做：并发建首账号只有一个能拿到 owner。
-        role: accounts.length === 0 ? "owner" : "user",
+        // 第一个账号自动是 owner（单机场景第一个登录的人就是机主）；
+        // 调用方显式给 role 时以显式为准（SCIM 开通首账号也只给 user，
+        // 不让 IdP 同步的第一个人自动变机主）。判空在锁内重读后做：
+        // 并发建首账号只有一个能拿到 owner。
+        role: input.role ?? (accounts.length === 0 ? "owner" : "user"),
         providers: [],
         created_at: now,
         last_seen: now,
         status: "active",
         ...(input.external_id ? { external_id: input.external_id } : {}),
+        ...(input.role_source ? { role_source: input.role_source } : {}),
       };
       accounts.push(account);
       return { value: account };
@@ -303,9 +329,19 @@ export class AccountStore implements AccountDirectory {
       const account = accounts.find((a) => a.id === accountId);
       if (!account) throw new AccountError("账号不存在");
       if (account.status === "suspended") throw new AccountError("该账号已停用，不能再绑定登录方式");
-      const other = accounts.find((a) => a.id !== accountId && a.providers.some((p) => p.provider === identity.provider && p.sub === identity.sub));
+      // 身份键 (provider, issuer, sub)：别的账号占了同一键、或占了
+      // 无 issuer 的旧身份（legacy，归属未定）都不能再绑到本账号。
+      const other = accounts.find((a) => a.id !== accountId && a.providers.some((p) =>
+        identityKeyMatches(p, identity.provider, identity.sub, identity.issuer)
+        || identityLegacyMatches(p, identity.provider, identity.sub, identity.issuer)));
       if (other) throw new AccountError("这个 " + identity.provider + " 身份已经绑定到另一个账号了");
-      const existing = account.providers.find((p) => p.provider === identity.provider);
+      // 本账号已有身份：精确键命中优先，其次无 issuer 的旧身份
+      // （补记 issuer 完成迁移）；新身份没带 issuer 时沿用旧口径，
+      // 同 provider 的已有身份视为同一槽位。不同 issuer 的身份是
+      // 另一条，可并存（多 IdP）。
+      const existing = account.providers.find((p) => p.provider === identity.provider && (p.issuer ?? "") === (identity.issuer ?? ""))
+        ?? account.providers.find((p) => p.provider === identity.provider && !p.issuer)
+        ?? (identity.issuer ? undefined : account.providers.find((p) => p.provider === identity.provider));
       if (existing) {
         if (existing.sub !== identity.sub) throw new AccountError("该账号已经绑定了另一个 " + identity.provider + " 身份");
         existing.email = email;
@@ -340,12 +376,13 @@ export class AccountStore implements AccountDirectory {
     });
   }
 
-  async setRole(accountId: string, role: AccountRole): Promise<Account> {
+  async setRole(accountId: string, role: AccountRole, source: AccountRoleSource = "manual"): Promise<Account> {
     if (role !== "owner" && role !== "user") throw new AccountError("角色只允许 owner 或 user");
     return this.mutate((accounts) => {
       const account = accounts.find((a) => a.id === accountId);
       if (!account) throw new AccountError("账号不存在");
       account.role = role;
+      account.role_source = source;
       return { value: account };
     });
   }
@@ -402,11 +439,16 @@ export class AccountSessionStore implements AccountSessionDirectory {
     if (!data) return [];
     const items = Array.isArray(data.sessions) ? data.sessions : [];
     return items.filter((item): item is AccountSession => {
-      return !!item && typeof item === "object" &&
-        typeof (item as AccountSession).id === "string" &&
-        typeof (item as AccountSession).account_id === "string" &&
-        typeof (item as AccountSession).token_sha256 === "string" &&
-        (item as AccountSession).token_sha256.length === 64;
+      if (!item || typeof item !== "object") return false;
+      const s = item as AccountSession;
+      // 日期不可解析的会话直接滤掉：NaN 参与过期比较恒为 false，
+      // 不滤等于永不过期（fail-open），必须 fail-closed。
+      const dateOk = (v: unknown): boolean => typeof v === "string" && !Number.isNaN(Date.parse(v));
+      return typeof s.id === "string" &&
+        typeof s.account_id === "string" &&
+        typeof s.token_sha256 === "string" &&
+        s.token_sha256.length === 64 &&
+        dateOk(s.created_at) && dateOk(s.last_seen) && dateOk(s.expires_at);
     });
   }
 
@@ -819,7 +861,7 @@ export async function upsertAccount(
   // 这不是真失败，重走一遍查找链到对方刚建的账号上即可（只重试
   // 一次；第二次仍撞说明状态异常，错误照抛）。
   for (let attempt = 0; attempt < 2; attempt++) {
-    const byProvider = await store.findByProvider(provider, identity.sub);
+    const byProvider = await store.findByProvider(provider, identity.sub, identity.issuer);
     if (byProvider) {
       if (byProvider.status === "suspended") throw new AccountError("该账号已停用，请联系管理员恢复后再登录");
       await store.touchLastSeen(byProvider.id);
@@ -1045,22 +1087,22 @@ export async function fetchGithubUser(opts: { accessToken: string; fetchFn?: Fet
   const d = data as Record<string, unknown>;
   if (typeof d.id !== "number" && typeof d.id !== "string") throw new AccountError("GitHub 用户信息没有返回 id");
   const sub = String(d.id);
-  let email = normalizeEmail(d.email);
-  if (!email) {
-    // 公开邮箱为空时取 /user/emails：只要 primary 且 verified 的那条。
-    const emails = await githubGetJson(GITHUB_USER_EMAILS_URL, opts.accessToken, fetchFn);
-    if (!Array.isArray(emails)) throw new AccountError("GitHub 没有返回可用的已验证邮箱");
-    for (const item of emails) {
-      if (item && typeof item === "object") {
-        const e = item as Record<string, unknown>;
-        if (e.primary === true && e.verified === true) {
-          email = normalizeEmail(e.email);
-          if (email) break;
-        }
+  // 邮箱一律走 /user/emails 的 primary + verified 那条：/user 的
+  // 公开邮箱未经验证证明（可填任意地址），拿它建/链账号等于让
+  // 别人用你的邮箱抢先绑号，绝不采信。
+  let email: string | null = null;
+  const emails = await githubGetJson(GITHUB_USER_EMAILS_URL, opts.accessToken, fetchFn);
+  if (!Array.isArray(emails)) throw new AccountError("GitHub 没有返回可用的已验证邮箱");
+  for (const item of emails) {
+    if (item && typeof item === "object") {
+      const e = item as Record<string, unknown>;
+      if (e.primary === true && e.verified === true) {
+        email = normalizeEmail(e.email);
+        if (email) break;
       }
     }
   }
-  if (!email) throw new AccountError("该 GitHub 账号没有已验证的公开邮箱，不能用来登录");
+  if (!email) throw new AccountError("该 GitHub 账号没有已验证的主邮箱，不能用来登录");
   return { sub, email, ...(typeof d.name === "string" && d.name ? { name: d.name } : {}), ...(typeof d.login === "string" && d.login && !d.name ? { name: d.login } : {}) };
 }
 

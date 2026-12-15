@@ -34,6 +34,7 @@ import {
   type AccountDirectory,
   type AccountProvider,
   type AccountRole,
+  type AccountRoleSource,
   type AccountSession,
   type AccountSessionDirectory,
   type LinkedIdentity,
@@ -43,7 +44,7 @@ import {
 
 export const DATABASE_URL_ENV = "NYRA_DATABASE_URL";
 export const DATABASE_VAULT_ENTRY = "database-url";
-export const ACCOUNTS_SCHEMA_VERSION = 2;
+export const ACCOUNTS_SCHEMA_VERSION = 3;
 
 /** 最小 SQL 客户端接口：PostgresAccountStore 等只依赖它，测试用替身上。 */
 export interface SqlClient {
@@ -98,6 +99,18 @@ export const ACCOUNTS_SCHEMA_STATEMENTS: string[] = [
   "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS external_id text",
   "ALTER TABLE account_identities ADD COLUMN IF NOT EXISTS issuer text",
   "INSERT INTO schema_migrations (version) VALUES (2) ON CONFLICT (version) DO NOTHING",
+  // v3（第 51 批）：身份键改 (provider, issuer, sub)——不同 IdP 同 sub
+  // 不再串号；账号角色来源 role_source（SCIM 提权可回收）。
+  // 存量身份已有 issuer 的按其进新唯一键；无 issuer 的按空 issuer 进键，
+  // 首次带 issuer 登录命中后由 linkIdentity 补记 issuer（兼容口径见
+  // accounts.ts identityLegacyMatches）。coalesce 让 NULL issuer 也进
+  // 唯一键（Postgres 唯一索引默认 NULL 互不相等，不 coalesce 会漏）。
+  "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS role_source text CHECK (role_source IN ('scim', 'manual'))",
+  "ALTER TABLE account_identities DROP CONSTRAINT IF EXISTS account_identities_pkey",
+  "DROP INDEX IF EXISTS account_identities_account_provider_unique",
+  "CREATE UNIQUE INDEX IF NOT EXISTS account_identities_identity_key_unique ON account_identities (provider, coalesce(issuer, ''), sub)",
+  "CREATE UNIQUE INDEX IF NOT EXISTS account_identities_account_identity_unique ON account_identities (account_id, provider, coalesce(issuer, ''))",
+  "INSERT INTO schema_migrations (version) VALUES (3) ON CONFLICT (version) DO NOTHING",
 ];
 
 /** 建表（幂等；CLI 每次用 Postgres 后端时先跑一遍，空库第一次就建好）。 */
@@ -164,7 +177,7 @@ function isUniqueViolation(err: unknown): boolean {
 
 async function loadAccount(client: SqlClient, id: string): Promise<Account | null> {
   const { rows } = await client.query(
-    "SELECT id, email, name, role, status, suspended_at, external_id, created_at, last_seen FROM accounts WHERE id = $1",
+    "SELECT id, email, name, role, role_source, status, suspended_at, external_id, created_at, last_seen FROM accounts WHERE id = $1",
     [id],
   );
   const row = rows[0];
@@ -181,6 +194,7 @@ async function loadAccount(client: SqlClient, id: string): Promise<Account | nul
     status: row.status === "suspended" ? "suspended" : "active",
     ...(row.suspended_at ? { suspended_at: toIso(row.suspended_at) } : {}),
     ...(typeof row.external_id === "string" && row.external_id ? { external_id: row.external_id } : {}),
+    ...(row.role_source === "scim" || row.role_source === "manual" ? { role_source: row.role_source } : {}),
     providers: identities.rows.map((r): LinkedIdentity => ({
       provider: r.provider as AccountProvider,
       sub: String(r.sub),
@@ -214,12 +228,19 @@ export class PostgresAccountStore implements AccountDirectory {
     return loadAccount(this.client, String(rows[0]!.id));
   }
 
-  async findByProvider(provider: AccountProvider, sub: string): Promise<Account | null> {
-    const { rows } = await this.client.query("SELECT account_id FROM account_identities WHERE provider = $1 AND sub = $2 LIMIT 1",
+  async findByProvider(provider: AccountProvider, sub: string, issuer?: string): Promise<Account | null> {
+    // 身份键 (provider, issuer, sub) 精确命中优先；无 issuer 的存量
+    // 身份首次带 issuer 登录时按 provider+sub 兼容命中（随后补记）。
+    const exact = await this.client.query("SELECT account_id FROM account_identities WHERE provider = $1 AND sub = $2 AND coalesce(issuer, '') = $3 LIMIT 1",
+      [provider, sub, issuer ?? ""],
+    );
+    if (exact.rows.length) return loadAccount(this.client, String(exact.rows[0]!.account_id));
+    if (!issuer) return null;
+    const legacy = await this.client.query("SELECT account_id FROM account_identities WHERE provider = $1 AND sub = $2 AND coalesce(issuer, '') = '' LIMIT 1",
       [provider, sub],
     );
-    if (!rows.length) return null;
-    return loadAccount(this.client, String(rows[0]!.account_id));
+    if (!legacy.rows.length) return null;
+    return loadAccount(this.client, String(legacy.rows[0]!.account_id));
   }
 
   async findById(id: string): Promise<Account | null> {
@@ -237,9 +258,10 @@ export class PostgresAccountStore implements AccountDirectory {
     return accounts;
   }
 
-  async create(input: { email: string; name?: string; external_id?: string }): Promise<Account> {
+  async create(input: { email: string; name?: string; external_id?: string; role?: AccountRole; role_source?: AccountRoleSource }): Promise<Account> {
     const email = normalizeEmail(input.email);
     if (!email) throw new AccountError("邮箱格式无效");
+    if (input.role !== undefined && input.role !== "owner" && input.role !== "user") throw new AccountError("角色只允许 owner 或 user");
     const dup = await this.client.query("SELECT 1 FROM accounts WHERE lower(email) = lower($1) LIMIT 1",
       [email],
     );
@@ -249,25 +271,27 @@ export class PostgresAccountStore implements AccountDirectory {
       id: newId(),
       email,
       name: (input.name ?? "").trim() || email.split("@")[0]!,
-      // 第一个账号自动是 owner（单机场景第一个登录的人就是机主；托管时同理）。
-      role: "user",
+      // 第一个账号自动是 owner（单机场景第一个登录的人就是机主；托管时同理）；
+      // 显式 role 以显式为准（SCIM 开通首账号只给 user）。
+      role: input.role ?? "user",
       status: "active",
       ...(input.external_id ? { external_id: input.external_id } : {}),
+      ...(input.role_source ? { role_source: input.role_source } : {}),
       providers: [],
       created_at: nowIso(now),
       last_seen: nowIso(now),
     };
     const count = await this.client.query("SELECT COUNT(*)::int AS n FROM accounts");
-    if (Number(count.rows[0]?.n ?? 0) === 0) account.role = "owner";
-    const insert = "INSERT INTO accounts (id, email, name, role, status, external_id, created_at, last_seen) VALUES ($1, $2, $3, $4, 'active', $5, to_timestamp($6), to_timestamp($6))";
-    const params = [account.id, account.email, account.name, account.role, input.external_id ?? null, now];
+    if (input.role === undefined && Number(count.rows[0]?.n ?? 0) === 0) account.role = "owner";
+    const insert = "INSERT INTO accounts (id, email, name, role, role_source, status, external_id, created_at, last_seen) VALUES ($1, $2, $3, $4, $5, 'active', $6, to_timestamp($7), to_timestamp($7))";
+    const params = [account.id, account.email, account.name, account.role, input.role_source ?? null, input.external_id ?? null, now];
     try {
       await this.client.query(insert, params);
     } catch (err) {
-      if (isUniqueViolation(err) && account.role === "owner") {
+      if (isUniqueViolation(err) && account.role === "owner" && input.role === undefined) {
         // 并发首登：另一个进程先抢到了 owner 位，重试为普通用户。
         account.role = "user";
-        await this.client.query(insert, [account.id, account.email, account.name, "user", input.external_id ?? null, now]);
+        await this.client.query(insert, [account.id, account.email, account.name, "user", input.role_source ?? null, input.external_id ?? null, now]);
       } else {
         throw err;
       }
@@ -282,16 +306,20 @@ export class PostgresAccountStore implements AccountDirectory {
     const account = await loadAccount(this.client, accountId);
     if (!account) throw new AccountError("账号不存在");
     if (account.status === "suspended") throw new AccountError("该账号已停用，不能再绑定登录方式");
-    const other = await this.client.query("SELECT account_id FROM account_identities WHERE provider = $1 AND sub = $2 AND account_id <> $3 LIMIT 1",
-      [identity.provider, identity.sub, accountId],
+    // 身份键 (provider, issuer, sub)；无 issuer 的存量身份归属未定，
+    // 带 issuer 来绑同一 provider+sub 也算撞别人（与文件实现同口径）。
+    const other = await this.client.query("SELECT account_id FROM account_identities WHERE provider = $1 AND sub = $2 AND account_id <> $3 AND (coalesce(issuer, '') = $4 OR coalesce(issuer, '') = '') LIMIT 1",
+      [identity.provider, identity.sub, accountId, identity.issuer ?? ""],
     );
     if (other.rows.length) throw new AccountError("这个 " + identity.provider + " 身份已经绑定到另一个账号了");
-    const existing = account.providers.find((p) => p.provider === identity.provider);
+    const existing = account.providers.find((p) => p.provider === identity.provider && (p.issuer ?? "") === (identity.issuer ?? ""))
+      ?? account.providers.find((p) => p.provider === identity.provider && !p.issuer)
+      ?? (identity.issuer ? undefined : account.providers.find((p) => p.provider === identity.provider));
     const now = this.clock();
     if (existing) {
       if (existing.sub !== identity.sub) throw new AccountError("该账号已经绑定了另一个 " + identity.provider + " 身份");
-      await this.client.query("UPDATE account_identities SET email = $1, name = $2, issuer = $3, linked_at = to_timestamp($4) WHERE account_id = $5 AND provider = $6",
-        [email, identity.name ?? existing.name ?? null, identity.issuer ?? existing.issuer ?? null, now, accountId, identity.provider],
+      await this.client.query("UPDATE account_identities SET email = $1, name = $2, issuer = $3, linked_at = to_timestamp($4) WHERE account_id = $5 AND provider = $6 AND sub = $7",
+        [email, identity.name ?? existing.name ?? null, identity.issuer ?? existing.issuer ?? null, now, accountId, identity.provider, identity.sub],
       );
     } else {
       await this.client.query("INSERT INTO account_identities (account_id, provider, sub, email, name, issuer, linked_at) VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7))",
@@ -339,11 +367,11 @@ export class PostgresAccountStore implements AccountDirectory {
     return account;
   }
 
-  async setRole(accountId: string, role: AccountRole): Promise<Account> {
+  async setRole(accountId: string, role: AccountRole, source: AccountRoleSource = "manual"): Promise<Account> {
     if (role !== "owner" && role !== "user") throw new AccountError("角色只允许 owner 或 user");
     const { rows } = await this.client.query(
-      "UPDATE accounts SET role = $1 WHERE id = $2 RETURNING id",
-      [role, accountId],
+      "UPDATE accounts SET role = $1, role_source = $2 WHERE id = $3 RETURNING id",
+      [role, source, accountId],
     );
     if (!rows.length) throw new AccountError("账号不存在");
     const account = await loadAccount(this.client, accountId);

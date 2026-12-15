@@ -17,7 +17,7 @@
 //   不重复执行；
 // - 失败重试：failed 的任务可重回 queued（重试次数 +1，封顶 3 次），
 //   超了就留在 failed，不无限重试。
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -48,7 +48,10 @@ export interface WorkTask {
   idempotency_key: string;
   status: WorkTaskStatus;
   node: string | null;
+  /** 租约令牌原文：只在 claimTask 返回值里出现一次，账本里恒为 null（只存 lease_token_hash）。 */
   lease_token: string | null;
+  /** 租约令牌的 SHA-256；账本只存哈希，拿到账本也冒充不了认领者。 */
+  lease_token_hash?: string | null;
   lease_until: string | null;
   /** 派发时记的 Rendezvous 纪元；纪元变了认领作废。 */
   epoch: number;
@@ -87,10 +90,38 @@ export function loadWorkQueue(home: string): WorkQueueStore {
     backupCorrupt(path);
     throw new WorkQueueError("任务队列账本格式无效，已备份");
   }
-  return raw as WorkQueueStore;
+  const store = raw as WorkQueueStore;
+  // 存量兼容：旧账本 lease_token 是明文。读入时立即折成哈希、清掉
+  // 明文（下次落盘即只剩哈希）；旧令牌在租约期内仍可完成/标失败。
+  for (const task of store.tasks) {
+    if (task.lease_token && !task.lease_token_hash) {
+      task.lease_token_hash = leaseTokenHash(task.lease_token);
+    }
+    task.lease_token = null;
+  }
+  return store;
+}
+
+function leaseTokenHash(token: string): string {
+  return createHash("sha256").update(token, "utf-8").digest("hex");
+}
+
+/** 租约令牌恒定时间比对：比的是哈希，双方都定长 64 位十六进制。 */
+function leaseTokenMatches(task: WorkTask, given: string): boolean {
+  if (!task.lease_token_hash || typeof given !== "string" || !given) return false;
+  const a = Buffer.from(leaseTokenHash(given), "utf-8");
+  const b = Buffer.from(task.lease_token_hash, "utf-8");
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export function saveWorkQueue(home: string, store: WorkQueueStore): void {
+  // 落盘前最后一道：明文令牌绝不进账本，只留哈希。
+  for (const task of store.tasks) {
+    if (task.lease_token) {
+      task.lease_token_hash = leaseTokenHash(task.lease_token);
+      task.lease_token = null;
+    }
+  }
   const path = workQueuePath(home);
   mkdirSync(dirname(path), { recursive: true });
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new WorkQueueError("任务队列账本不能是符号链接");
@@ -120,7 +151,7 @@ function newTaskId(): string {
 }
 
 function newLeaseToken(): string {
-  return createHash("sha256").update(`${Date.now()}-${Math.random()}`).digest("hex").slice(0, 16);
+  return randomBytes(24).toString("hex");
 }
 
 /**
@@ -147,6 +178,7 @@ function enqueueTaskLocked(home: string, key: string, payload: string, idempoten
     status: "queued",
     node: null,
     lease_token: null,
+    lease_token_hash: null,
     lease_until: null,
     epoch: rendezvousEpoch(home),
     retries: 0,
@@ -203,50 +235,60 @@ function claimTaskLocked(home: string, id: string, leaseMs: number, now: () => n
   if (task.epoch !== epoch) task.epoch = epoch;
   task.status = "claimed";
   task.node = node.id;
-  task.lease_token = newLeaseToken();
+  const leaseToken = newLeaseToken();
+  task.lease_token = null;
+  task.lease_token_hash = leaseTokenHash(leaseToken);
   task.lease_until = new Date(now() + leaseMs).toISOString();
   task.claimed_at = new Date(now()).toISOString();
   saveWorkQueue(home, store);
-  return task;
+  // 令牌原文只随本次返回值出现一次，账本里只有哈希。
+  return { ...task, lease_token: leaseToken };
 }
 
 /** 完成：只有认领的节点、凭当次租约令牌能完成；完成即终态。 */
-export function completeTask(home: string, id: string, node: string, leaseToken: string): WorkTask {
-  const task = withQueueLock(home, () => completeTaskLocked(home, id, node, leaseToken));
+export function completeTask(home: string, id: string, node: string, leaseToken: string, opts: { now?: () => number } = {}): WorkTask {
+  const task = withQueueLock(home, () => completeTaskLocked(home, id, node, leaseToken, opts.now ?? Date.now));
   recordQueueEvent(home, "work_task_completed", { task: id, node });
   return task;
 }
 
-function completeTaskLocked(home: string, id: string, node: string, leaseToken: string): WorkTask {
+function completeTaskLocked(home: string, id: string, node: string, leaseToken: string, now: () => number): WorkTask {
   const store = loadWorkQueue(home);
   const task = store.tasks.find((t) => t.id === id);
   if (!task) throw new WorkQueueError(`没有这个任务：${id}`);
   if (task.status !== "claimed") throw new WorkQueueError(`任务 ${id} 现在是 ${task.status}，没被认领就不能完成`);
-  if (task.node !== node || task.lease_token !== leaseToken) {
+  if (task.node !== node || !leaseTokenMatches(task, leaseToken)) {
     throw new WorkQueueError(`任务 ${id} 不是你认领的（节点/租约令牌对不上），完成不了——重连后旧令牌作废`);
+  }
+  if (!task.lease_until || !(Date.parse(task.lease_until) > now())) {
+    throw new WorkQueueError(`任务 ${id} 的租约已过期，完成不了——重新认领后再做`);
   }
   task.status = "completed";
   task.completed_at = new Date().toISOString();
   task.lease_token = null;
+  task.lease_token_hash = null;
   task.lease_until = null;
   saveWorkQueue(home, store);
   return task;
 }
 
 /** 失败：认领节点凭租约令牌标失败；重试次数内可重回 queued，超了留在 failed。 */
-export function failTask(home: string, id: string, node: string, leaseToken: string): WorkTask {
-  const task = withQueueLock(home, () => failTaskLocked(home, id, node, leaseToken));
+export function failTask(home: string, id: string, node: string, leaseToken: string, opts: { now?: () => number } = {}): WorkTask {
+  const task = withQueueLock(home, () => failTaskLocked(home, id, node, leaseToken, opts.now ?? Date.now));
   recordQueueEvent(home, "work_task_failed", { task: id, node, retries: task.retries });
   return task;
 }
 
-function failTaskLocked(home: string, id: string, node: string, leaseToken: string): WorkTask {
+function failTaskLocked(home: string, id: string, node: string, leaseToken: string, now: () => number): WorkTask {
   const store = loadWorkQueue(home);
   const task = store.tasks.find((t) => t.id === id);
   if (!task) throw new WorkQueueError(`没有这个任务：${id}`);
   if (task.status !== "claimed") throw new WorkQueueError(`任务 ${id} 现在是 ${task.status}，没被认领就不能标失败`);
-  if (task.node !== node || task.lease_token !== leaseToken) {
+  if (task.node !== node || !leaseTokenMatches(task, leaseToken)) {
     throw new WorkQueueError(`任务 ${id} 不是你认领的（节点/租约令牌对不上），标不了失败`);
+  }
+  if (!task.lease_until || !(Date.parse(task.lease_until) > now())) {
+    throw new WorkQueueError(`任务 ${id} 的租约已过期，标不了失败——重新认领后再做`);
   }
   task.retries += 1;
   if (task.retries > WORK_QUEUE_MAX_RETRIES) {
@@ -256,6 +298,7 @@ function failTaskLocked(home: string, id: string, node: string, leaseToken: stri
   }
   task.node = null;
   task.lease_token = null;
+  task.lease_token_hash = null;
   task.lease_until = null;
   saveWorkQueue(home, store);
   return task;

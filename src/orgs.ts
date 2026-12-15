@@ -55,6 +55,17 @@ export class OrgError extends Error {
   }
 }
 
+/**
+ * 写操作的操作者 by 必填（签名兼容保留可选，缺省抛错）：旧口径缺省
+ * 回落机主 "owner" 等于调用方漏传就拿到超级管理员，fail-open。
+ * 机主操作须显式传 by: ORG_OWNER_IDENTITY（CLI 经 currentActorId 给）。
+ */
+function requireBy(opts?: { by?: string }): string {
+  const by = opts?.by?.trim();
+  if (!by) throw new OrgError("组织写操作须显式给出操作者 by（不默认机主身份）");
+  return by;
+}
+
 /** 组织内角色：admin 管成员与设置，member 可读写，viewer 只读。 */
 export type OrgRole = "admin" | "member" | "viewer";
 /** 权限动作：read 读、write 写、manage 管成员与设置。 */
@@ -273,7 +284,7 @@ export async function setOrgSso(
   ref: string,
   opts: { require_sso?: boolean; sso_provider?: string | null; sso_domains?: string[]; by?: string; stores?: AccountsStores },
 ): Promise<Org> {
-  const by = opts?.by ?? ORG_OWNER_IDENTITY;
+  const by = requireBy(opts);
   // 纯校验前置（第 45 批）：不合法的入参在 await/进锁前就拒。
   let providerPatch: string | null | undefined;
   if (opts.sso_provider !== undefined) {
@@ -368,7 +379,7 @@ export function appendOrgAudit(home: string, entry: Record<string, unknown>): vo
 /** 建组织（创建者若是真实账号 id，进成员表当 admin；机主 "owner" 不占成员位，仍是超级管理员）。 */
 export function createOrg(home: string, name: string, opts?: { description?: string | undefined; by?: string }): Org {
   const cleanName = validateOrgName(name);
-  const by = opts?.by ?? ORG_OWNER_IDENTITY;
+  const by = requireBy(opts);
   const org = mutateOrgBook(home, (book) => {
     if (book.orgs.some((o) => o.name.toLowerCase() === cleanName.toLowerCase())) {
       throw new OrgError(`组织 ${cleanName} 已存在（名字不区分大小写）`);
@@ -395,7 +406,7 @@ export function createOrg(home: string, name: string, opts?: { description?: str
 
 /** 删组织（机主或该组织 admin；成员随组织一起删，历史审计与事件不删；删前须 --yes，CLI 层把关）。 */
 export async function deleteOrg(home: string, ref: string, opts?: { by?: string; stores?: AccountsStores }): Promise<void> {
-  const by = opts?.by ?? ORG_OWNER_IDENTITY;
+  const by = requireBy(opts);
   const snapshot = findOrg(loadOrgBook(home), ref);
   if (!snapshot) throw new OrgError(`没有这个组织：${ref}`);
   const superAdmin = await isSuperAdmin(home, by, opts?.stores);
@@ -472,7 +483,7 @@ export async function addMember(
   opts?: { by?: string; stores?: AccountsStores },
 ): Promise<OrgMember> {
   const cleanRole = validateOrgRole(role);
-  const by = opts?.by ?? ORG_OWNER_IDENTITY;
+  const by = requireBy(opts);
   const snapshot = findOrg(loadOrgBook(home), orgRef);
   if (!snapshot) throw new OrgError(`没有这个组织：${orgRef}`);
   const superAdmin = await isSuperAdmin(home, by, opts?.stores);
@@ -506,7 +517,7 @@ export async function removeMember(
   accountRef: string,
   opts?: { by?: string; stores?: AccountsStores },
 ): Promise<void> {
-  const by = opts?.by ?? ORG_OWNER_IDENTITY;
+  const by = requireBy(opts);
   const snapshot = findOrg(loadOrgBook(home), orgRef);
   if (!snapshot) throw new OrgError(`没有这个组织：${orgRef}`);
   const superAdmin = await isSuperAdmin(home, by, opts?.stores);
@@ -544,7 +555,7 @@ export async function setMemberRole(
   opts?: { by?: string; stores?: AccountsStores },
 ): Promise<OrgMember> {
   const cleanRole = validateOrgRole(role);
-  const by = opts?.by ?? ORG_OWNER_IDENTITY;
+  const by = requireBy(opts);
   const snapshot = findOrg(loadOrgBook(home), orgRef);
   if (!snapshot) throw new OrgError(`没有这个组织：${orgRef}`);
   const superAdmin = await isSuperAdmin(home, by, opts?.stores);

@@ -8,7 +8,7 @@
 // 等传输层接通后再发；CLI 里的 `nyra hub task` 会明说这一点。
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { recordStandaloneEvent } from "./runs.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
@@ -33,9 +33,25 @@ export interface HubDevice {
   remoteControl: boolean;
   lastSeen: string | null;
   registeredAt: string;
+  /**
+   * 第 51 批：hello 凭证的 SHA-256 哈希（hex）。注册表只存哈希，
+   * 明文 token 只在注册时返回一次、并写进本机 hub-credentials.json
+   * （0600，本机以该设备身份连中继时用）。旧注册条目没有这个字段：
+   * 中继绑回环时兼容放行并警告，绑非回环时拒绝（fail-closed），
+   * 须在本机重新 register 拿 token 后再连。
+   */
+  tokenHash?: string;
 }
 
+/**
+ * registerHubDevice 的返回值：设备条目 + 本次生成的明文 token。
+ * token 只活在这次返回里（CLI 打印一次），不进注册表——
+ * writeHubDevices 会剥掉误带进来的 token 字段，防明文落盘。
+ */
+export type RegisteredHubDevice = HubDevice & { token: string };
+
 const HUB_DEVICES_FILE = "hub-devices.json";
+const HUB_CREDENTIALS_FILE = "hub-credentials.json";
 const HUB_TASKS_FILE = "hub-tasks.jsonl";
 const HUB_APPROVALS_FILE = "hub-approvals.jsonl";
 const HUB_LEASES_FILE = "hub-leases.json";
@@ -160,33 +176,113 @@ export function compactHubLedgers(home: string, keepTerminal = HUB_LEDGER_KEEP_T
 }
 
 export function readHubDevices(home: string): HubDevice[] {
-  return readJsonFile<HubDevice[]>(join(hubDir(home), HUB_DEVICES_FILE), []);
+  const devices = readJsonFile<Array<HubDevice & { token?: unknown }>>(join(hubDir(home), HUB_DEVICES_FILE), []);
+  // 注册表只该有哈希：万一旧文件/误写带了明文 token，读出来就剥掉，
+  // 不让明文在进程间继续流传（下一次回写时文件里也不会再有）。
+  for (const d of devices) delete d.token;
+  return devices;
 }
 
 export function writeHubDevices(home: string, devices: HubDevice[]): void {
   ensureHubDir(home);
-  writeJsonFile0600(join(hubDir(home), HUB_DEVICES_FILE), devices);
+  const clean = devices.map((d) => {
+    const copy = { ...d } as HubDevice & { token?: unknown };
+    delete copy.token;
+    return copy;
+  });
+  writeJsonFile0600(join(hubDir(home), HUB_DEVICES_FILE), clean);
 }
 
-/** 注册一台设备；同名设备只更新，不重复建（名字是 @设备名 指派的键）。 */
+// ---------------------------------------------------------------- 设备凭证
+//
+// 凭证设计（第 51 批）：每台设备一个 token（32 字节随机，base64url）。
+// 中继所在机器的注册表只存 token 的 SHA-256 哈希；设备连中继时在
+// hello 帧里带明文，中继哈希后恒定时间比对。明文的落点只有两处：
+//   1. 注册时返回给 CLI 打印一次——用户把这串抄到设备那台机器上；
+//   2. 注册所在 home 的 hub-credentials.json（0600）——本机以该设备
+//      身份连中继时自动读（同机中继+会话的常见形态不用抄）。
+// 设备那台机器上：connect 先读环境变量 NYRA_HUB_TOKEN，没有再读
+// 本机 hub-credentials.json 里同名条目。注意在中继机器上替对端设备
+// register 时，对端 token 明文也会进中继机器的凭证文件（0600）——
+// 抄给对端后可手动删掉该条目，注册表里只剩哈希不影响校验。
+// 重新 register 同名设备 = 轮换 token：旧 token 立即失效，CLI 打印
+// 新的，须重新抄给设备。token 遗失没有找回路径，靠重新 register。
+
+/** token 的 SHA-256 哈希（hex，注册表里存的形态）。 */
+export function hubTokenHash(token: string): string {
+  return createHash("sha256").update(token, "utf-8").digest("hex");
+}
+
+/** 恒定时间校验 hello 带来的 token 与注册表哈希；哈希形态不对直接否。 */
+export function verifyHubToken(tokenHash: string, presented: string | undefined): boolean {
+  if (!presented) return false;
+  const expected = Buffer.from(tokenHash, "hex");
+  const actual = Buffer.from(hubTokenHash(presented), "hex");
+  if (expected.length !== actual.length || expected.length === 0) return false;
+  return timingSafeEqual(expected, actual);
+}
+
+interface HubCredentialsFile {
+  schema_version: 1;
+  tokens: Record<string, string>;
+}
+
+function readHubCredentials(home: string): HubCredentialsFile {
+  try {
+    const path = join(hubDir(home), HUB_CREDENTIALS_FILE);
+    if (!existsSync(path)) return { schema_version: 1, tokens: {} };
+    const parsed = JSON.parse(readFileSync(path, "utf-8")) as Partial<HubCredentialsFile>;
+    if (parsed.schema_version !== 1 || !parsed.tokens || typeof parsed.tokens !== "object") {
+      return { schema_version: 1, tokens: {} };
+    }
+    return { schema_version: 1, tokens: parsed.tokens };
+  } catch {
+    return { schema_version: 1, tokens: {} };
+  }
+}
+
+/** 把一台设备的明文 token 写进本机凭证文件（0600）；同名覆盖（轮换）。 */
+export function writeHubCredentialToken(home: string, deviceName: string, token: string): void {
+  ensureHubDir(home);
+  const creds = readHubCredentials(home);
+  creds.tokens[deviceName] = token;
+  writeJsonFile0600(join(hubDir(home), HUB_CREDENTIALS_FILE), creds);
+}
+
+/** 读本机凭证文件里某台设备的 token；没有/损坏返回 null（不编造）。 */
+export function readHubCredentialToken(home: string, deviceName: string): string | null {
+  const token = readHubCredentials(home).tokens[deviceName];
+  return typeof token === "string" && token.length > 0 ? token : null;
+}
+
+/**
+ * 注册一台设备；同名设备只更新，不重复建（名字是 @设备名 指派的键）。
+ * 第 51 批：每次注册都生成新 token（32 字节随机）——注册表只存哈希，
+ * 明文写进本机凭证文件并随返回值给 CLI 打印一次。同名重新注册即
+ * 轮换：旧 token 立即失效，须把新 token 重新抄给设备（见凭证设计）。
+ * 新设备 Remote control 默认关（旧条目不变，须显式打开才接远程任务）。
+ */
 export function registerHubDevice(home: string, input: {
   name: string;
   kind?: HubDeviceKind;
   capabilities?: string[];
   remoteControl?: boolean;
-}): HubDevice {
+}): RegisteredHubDevice {
   const name = input.name.trim();
   if (!name) throw new Error("设备名不能为空");
   const devices = readHubDevices(home);
   const now = new Date().toISOString();
+  const token = randomBytes(32).toString("base64url");
   const existing = devices.find((d) => d.name === name);
   if (existing) {
     existing.kind = input.kind ?? existing.kind;
     existing.capabilities = input.capabilities ?? existing.capabilities;
     if (input.remoteControl !== undefined) existing.remoteControl = input.remoteControl;
+    existing.tokenHash = hubTokenHash(token);
     existing.lastSeen = now;
     writeHubDevices(home, devices);
-    return existing;
+    writeHubCredentialToken(home, name, token);
+    return { ...existing, token };
   }
   const device: HubDevice = {
     id: randomUUID(),
@@ -194,14 +290,16 @@ export function registerHubDevice(home: string, input: {
     kind: input.kind ?? "other",
     online: false,
     capabilities: input.capabilities ?? [],
-    remoteControl: input.remoteControl ?? true,
+    remoteControl: input.remoteControl ?? false,
     lastSeen: now,
     registeredAt: now,
+    tokenHash: hubTokenHash(token),
   };
   devices.push(device);
   writeHubDevices(home, devices);
+  writeHubCredentialToken(home, name, token);
   recordStandaloneEvent(home, "hub_device_registered", { device_id: device.id, kind: device.kind });
-  return device;
+  return { ...device, token };
 }
 
 export function findHubDeviceByName(home: string, name: string): HubDevice | null {
@@ -475,6 +573,9 @@ export interface HubApproval {
   status: HubApprovalStatus;
   createdAt: string;
   decidedAt: string | null;
+  /** 第 51 批：真实决定者（传输层填决定帧的发送方名字，本地 CLI 填
+   * 本机设备名或 local）；旧账本没有这个字段，读出来是 undefined。 */
+  decidedBy?: string | null;
   /** 第 10 批：审批请求要发给哪台设备（传输层用；已送达后记 null，不重复发）。 */
   notifyDevice: string | null;
 }
@@ -521,6 +622,7 @@ export function requestHubApproval(home: string, input: {
     status: "pending",
     createdAt: new Date().toISOString(),
     decidedAt: null,
+    decidedBy: null,
     notifyDevice: input.notifyDevice ?? null,
   };
   ensureHubDir(home);
@@ -533,15 +635,22 @@ export function requestHubApproval(home: string, input: {
   return approval;
 }
 
-/** 决定审批；决定后原设备可读到结果（readHubApprovals 按 approvalId 取最新）。 */
-export function decideHubApproval(home: string, approvalId: string, approved: boolean): HubApproval | null {
+/**
+ * 决定审批；决定后原设备可读到结果（readHubApprovals 按 approvalId 取最新）。
+ * decidedBy 记真实决定者（第 51 批）：传输层传决定帧的发送方名字，
+ * 本地 CLI 传本机设备名；不传记 null（旧调用方兼容）。
+ */
+export function decideHubApproval(home: string, approvalId: string, approved: boolean, decidedBy?: string): HubApproval | null {
   // 第 45 批：锁内 CAS——并发双决定只有一个落盘，后到者读到终态
   // 返回 null，deny 不会被后到的 approve 盖掉（或反之）。
   const updated = withFileLock(hubDir(home), "hub", () => {
     const approvals = readHubApprovals(home);
     const a = approvals.find((x) => x.approvalId === approvalId);
     if (!a || a.status !== "pending") return null;
-    const next: HubApproval = { ...a, status: approved ? "approved" : "denied", decidedAt: new Date().toISOString() };
+    const next: HubApproval = {
+      ...a, status: approved ? "approved" : "denied",
+      decidedAt: new Date().toISOString(), decidedBy: decidedBy ?? a.decidedBy ?? null,
+    };
     ensureHubDir(home);
     appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), next);
     return next;

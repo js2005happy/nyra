@@ -11,9 +11,10 @@
 //   - type 动作只记文本长度，不记原文；快照截图只记 SHA-256 指纹。
 //   - 一个任务同时只持一把 App 锁，换 App 先放旧锁——互相等不会发生。
 //   - 登录 / 验证码 / 支付一律交回用户（交接请求），Nyra 不读短信验证码。
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { withFileLock } from "./fileLock.ts";
 
 export type PhoneDisplay = "main" | "background";
 
@@ -289,6 +290,9 @@ export interface PhoneStateFile {
   schema_version: 1;
   pairState: PhonePairState;
   deviceModel?: string | undefined;
+  /** 第 51 批：配对完成时手机报的设备名（hello 身份名）。handover.done /
+   * service.status 只认这个发送方；旧状态文件没有这个字段。 */
+  pairedDeviceName?: string | undefined;
   lastSeen?: string | null;
   /** vivo 保活四项里用户已亲手确认过的（phoneKeepalive.ts，机主自认）。 */
   keepaliveConfirmed?: string[];
@@ -344,10 +348,12 @@ export function advancePhoneState(home: string, next: PhonePairState): PhoneStat
   return updated;
 }
 
-// —— 操作通道配对码（6 位，5 分钟有效，一次用完） ——
+// —— 操作通道配对码（6 位，5 分钟有效，一次用完，错 5 次作废） ——
 
 const PHONE_PAIR_CODE_NAME = "phone-pair-code.json";
 export const PHONE_PAIR_CODE_TTL_MS = 5 * 60 * 1000;
+/** 第 51 批：核对失败上限，达到即作废（防 6 位码被在线穷举）。 */
+export const PHONE_PAIR_CODE_MAX_ATTEMPTS = 5;
 
 interface PhonePairCodeFile {
   schema_version: 1;
@@ -355,6 +361,8 @@ interface PhonePairCodeFile {
   codeSha256: string;
   expiresAt: string;
   used: boolean;
+  /** 第 51 批：已失败次数；旧文件没有这个字段，按 0 算。 */
+  attempts?: number;
 }
 
 function phonePairCodePath(home: string): string {
@@ -363,18 +371,24 @@ function phonePairCodePath(home: string): string {
 
 /** 出一个 6 位配对码：码只返回给调用方（终端显示一次），磁盘只存 hash。 */
 export function issuePhonePairCode(home: string): string {
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  // 第 51 批：CSPRNG 出码（randomInt），不用 Math.random。
+  const code = String(randomInt(100000, 1000000));
   const file: PhonePairCodeFile = {
     schema_version: 1,
     codeSha256: createHash("sha256").update(code, "utf-8").digest("hex"),
     expiresAt: new Date(Date.now() + PHONE_PAIR_CODE_TTL_MS).toISOString(),
     used: false,
+    attempts: 0,
   };
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = phonePairCodePath(home);
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, path);
+  // 与 verify 同一把锁：出新码与核对旧码不交叉（防核对刚读完、
+  // 新码已覆盖，核对把新码标成已用）。
+  withFileLock(home, "phone-pair-code", () => {
+    const tmp = `${path}.tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, path);
+  }, { label: "手机配对码" });
   // 出新码即回到 code-shown（旧的已配对状态不被新码冲掉：只在未配对/
   // code-shown 时才写；已配对的机器重出码不降级）。
   const cur = readPhoneState(home);
@@ -387,31 +401,41 @@ export function issuePhonePairCode(home: string): string {
 }
 
 /**
- * 核对手机发回的 6 位码：过期、用过、文件损坏、对不上都返回 false。
+ * 核对手机发回的 6 位码：过期、用过/作废、文件损坏、对不上都返回 false。
  * 核对上立即标记已用（一次用完），再拿同一个码来也对不上。
+ * 第 51 批：整个读-核对-写在文件锁内做 CAS——两个进程同时拿对的码
+ * 来核对，只有一个能消费成功；错码计数也在锁内累加，错满 5 次
+ * 作废（used 置真，之后对的码也不认，须重新出码）。非 6 位数字
+ * 不计数（不是对码空间的猜测）。
  */
 export function verifyPhonePairCode(home: string, code: string): boolean {
   const path = phonePairCodePath(home);
   if (!existsSync(path)) return false;
-  let file: PhonePairCodeFile;
-  try {
-    file = JSON.parse(readFileSync(path, "utf-8")) as PhonePairCodeFile;
-  } catch {
-    return false;
-  }
-  if (file.schema_version !== 1 || file.used) return false;
-  if (Date.now() > new Date(file.expiresAt).getTime()) return false;
   if (!/^\d{6}$/.test(code)) return false;
-  const a = Buffer.from(createHash("sha256").update(code, "utf-8").digest("hex"), "utf-8");
-  const b = Buffer.from(file.codeSha256, "utf-8");
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
-  file.used = true;
-  try {
-    const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", { mode: 0o600 });
-    renameSync(tmp, path);
-  } catch {
-    return false;
-  }
-  return true;
+  return withFileLock(home, "phone-pair-code", () => {
+    let file: PhonePairCodeFile;
+    try {
+      file = JSON.parse(readFileSync(path, "utf-8")) as PhonePairCodeFile;
+    } catch {
+      return false;
+    }
+    if (file.schema_version !== 1 || file.used) return false;
+    if (Date.now() > new Date(file.expiresAt).getTime()) return false;
+    const attempts = typeof file.attempts === "number" && file.attempts > 0 ? Math.floor(file.attempts) : 0;
+    if (attempts >= PHONE_PAIR_CODE_MAX_ATTEMPTS) return false;
+    const a = Buffer.from(createHash("sha256").update(code, "utf-8").digest("hex"), "utf-8");
+    const b = Buffer.from(typeof file.codeSha256 === "string" ? file.codeSha256 : "", "utf-8");
+    const matched = a.length === b.length && timingSafeEqual(a, b);
+    const next: PhonePairCodeFile = matched
+      ? { ...file, used: true, attempts }
+      : { ...file, attempts: attempts + 1, used: attempts + 1 >= PHONE_PAIR_CODE_MAX_ATTEMPTS };
+    try {
+      const tmp = `${path}.tmp-${process.pid}`;
+      writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+      renameSync(tmp, path);
+    } catch {
+      return false;
+    }
+    return matched;
+  }, { label: "手机配对码" });
 }

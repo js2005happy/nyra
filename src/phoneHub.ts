@@ -611,6 +611,26 @@ export function handlePhoneSessionFrame(
     type: "phone_response", from: ownName, to: frame.from,
     request_id: frame.request_id, ok, result,
   });
+  // 第 51 批：handover.done / service.status 只认已配对手机的发送方。
+  // 期望名字来自配对完成时记下的 pairedDeviceName；旧状态没记的，
+  // 回落到注册表里唯一一台 phone 设备的名字；两者都没有（旧安装、
+  // 未登记）时放行并警告——下一次配对完成就会记上名字并开始严格校验。
+  const pairedSenderOk = (): boolean => {
+    const expected = readPhoneState(home)?.pairedDeviceName ??
+      (() => {
+        const phones = readHubDevices(home).filter((d) => d.kind === "phone");
+        return phones.length === 1 ? phones[0]!.name : null;
+      })();
+    if (!expected) {
+      process.stderr.write(`手机主动帧 ${frame.kind}：本机没记已配对手机名，暂放行发送方 ${frame.from}（重新配对一次后将严格校验）\n`);
+      return true;
+    }
+    if (frame.from !== expected) {
+      process.stderr.write(`手机主动帧 ${frame.kind} 已拒绝：发送方 ${frame.from} 不是已配对手机 ${expected}\n`);
+      return false;
+    }
+    return true;
+  };
   let payload: Record<string, unknown>;
   try {
     payload = JSON.parse(frame.payload) as Record<string, unknown>;
@@ -633,16 +653,20 @@ export function handlePhoneSessionFrame(
         if (!advanced) {
           return reply(false, `配对状态不对（当前 ${state?.pairState ?? "未设置"}）：先跑 nyra phone pair`);
         }
+        // 第 51 批：记下已配对手机的设备名，后续主动帧按它校验发送方。
+        writePhoneState(home, { ...advanced, pairedDeviceName: frame.from });
         const model = typeof payload.model === "string" ? payload.model.slice(0, 100) : "";
         recordStandaloneEvent(home, "phone_pair_completed", { device: frame.from, model });
         return reply(true, JSON.stringify({ paired: true }));
       }
       case "handover.done": {
+        if (!pairedSenderOk()) return reply(false, "发送方不是已配对的手机，已拒绝");
         if (typeof payload.handover_id !== "string") return reply(false, "handover.done 里没有 handover_id");
         writeHandoverDoneSignal(home, payload.handover_id);
         return reply(true, JSON.stringify({ done: true }));
       }
       case "service.status": {
+        if (!pairedSenderOk()) return reply(false, "发送方不是已配对的手机，已拒绝");
         const on = payload.accessibility_on === true;
         const model = typeof payload.model === "string" ? payload.model.slice(0, 100) : undefined;
         const cur = readPhoneState(home);
@@ -709,6 +733,8 @@ export async function waitForPhonePair(
     }
     const advanced = advancePhoneState(home, "paired");
     if (!advanced) return { outcome: "timeout" };
+    // 第 51 批：记下已配对手机的设备名（同 handlePhoneSessionFrame）。
+    writePhoneState(home, { ...advanced, pairedDeviceName: frame.from });
     const model = typeof payload.model === "string" ? payload.model.slice(0, 100) : "";
     recordStandaloneEvent(home, "phone_pair_completed", { device: frame.from, model });
     client.send({

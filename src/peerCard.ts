@@ -43,6 +43,9 @@ import { loadSigningKey, signAgentCard, signAgentCardV1, generateSigningKeypair,
 // G-P2-2：准入账本（admission.ts 是叶模块，只引 node 内置，无循环）。
 import { recordAdmission } from "./admission.ts";
 import { fetchPublic } from "./net.ts";
+// friendGrants 反过来引本文件的 findFriend/loadFriendBook：循环引用
+// 只在运行时调用（模块顶层不互调），与 CLI 段动态 import 同一对函数。
+import { listFriendGrants, revokeFriendGrant } from "./friendGrants.ts";
 
 export const PEER_CARD_PATH = "/.well-known/agent-card.json";
 export const FRIENDS_FILE = "friends.json";
@@ -778,6 +781,17 @@ export function acceptFriend(home: string, opts: { name: string; circle?: string
   return entry;
 }
 
+/**
+ * 连带吊销该 peer 全部未吊销的 friend grant：拉黑/删除/拒绝后，
+ * 之前签发的 grant 不能继续当通行证（过期未吊销的也一并吊销，
+ * 账本口径干净）。已吊销的跳过（revokeFriendGrant 对重复吊销抛错）。
+ */
+function revokeAllFriendGrants(home: string, name: string): void {
+  for (const grant of listFriendGrants(home, name)) {
+    if (!grant.revoked) revokeFriendGrant(home, grant.id);
+  }
+}
+
 /** 拒绝对方的好友请求（拒绝须 --yes，CLI 层拦）。 */
 export function declineFriend(home: string, name: string): FriendEntry {
   const book = loadFriendBook(home);
@@ -787,6 +801,7 @@ export function declineFriend(home: string, name: string): FriendEntry {
   entry.inbound = "declined";
   touch(entry);
   saveFriendBook(home, book);
+  revokeAllFriendGrants(home, name);
   appendPeerAudit(home, { action: "friend_declined", peer: name });
   recordFriendEvent(home, "friend_declined", { peer: name });
   // G-P2-2：好友拒绝同样记进统一准入账本（审计缺了拒绝就不完整）。
@@ -802,6 +817,7 @@ export function blockFriend(home: string, name: string): FriendEntry {
   entry.blocked = true;
   touch(entry);
   saveFriendBook(home, book);
+  revokeAllFriendGrants(home, name);
   appendPeerAudit(home, { action: "friend_blocked", peer: name });
   recordFriendEvent(home, "friend_blocked", { peer: name });
   return entry;
@@ -826,6 +842,7 @@ export function removeFriend(home: string, name: string): void {
   if (idx < 0) throw new PeerCardError(`好友账本里没有 ${name}`);
   book.friends.splice(idx, 1);
   saveFriendBook(home, book);
+  revokeAllFriendGrants(home, name);
   appendPeerAudit(home, { action: "friend_removed", peer: name });
   recordFriendEvent(home, "friend_removed", { peer: name });
 }
