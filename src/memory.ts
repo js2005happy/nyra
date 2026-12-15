@@ -12,6 +12,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -26,6 +27,7 @@ import { trimMapFifo } from "./bounded.ts";
 import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
 import { tokenize, scoreBm25 } from "./knowledge.ts";
 import { listSoulAgents, loadSoul, type SoulTenet, type TenetKind } from "./soul.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export function resolveNyraHome(homeOverride?: string): string {
   if (homeOverride) return homeOverride;
@@ -35,7 +37,33 @@ export function resolveNyraHome(homeOverride?: string): string {
 export function loadMemorySummary(maxLines = 40, path?: string, home?: string): string {
   const target = path ?? join(resolveNyraHome(home), "MEMORY.md");
   if (!existsSync(target) || maxLines <= 0) return "";
-  const raw = readFileSync(target, "utf-8").split("\n");
+  // 第 56 批：尾读——从末尾逐块（64KiB）往前读，找够行数就停，
+  // 不整文件进内存；尾读总量另有上限，防单行巨文件。
+  const maxTailBytes = limitFromEnv("MEMORY_SUMMARY_TAIL_BYTES", 4 * 1024 * 1024, 65536, 256 * 1024 * 1024);
+  const size = statSync(target).size;
+  const chunks: Buffer[] = [];
+  let end = size;
+  let newlineCount = 0;
+  const fd = openSync(target, "r");
+  try {
+    while (end > 0 && newlineCount <= maxLines && size - end < maxTailBytes) {
+      const start = Math.max(0, end - 64 * 1024);
+      const buf = Buffer.alloc(end - start);
+      readSync(fd, buf, 0, buf.length, start);
+      for (const b of buf) if (b === 0x0a) newlineCount += 1;
+      chunks.unshift(buf);
+      end = start;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  let text = Buffer.concat(chunks).toString("utf-8");
+  if (end > 0) {
+    // 没读到文件头：第一行是残行，丢掉。
+    const firstNewline = text.indexOf("\n");
+    text = firstNewline >= 0 ? text.slice(firstNewline + 1) : "";
+  }
+  const raw = text.split("\n");
   // 与 Python str.splitlines() 同语义：末尾换行不产生空行。
   if (raw.length && raw[raw.length - 1] === "") raw.pop();
   const lines = raw.slice(-maxLines);
@@ -44,7 +72,14 @@ export function loadMemorySummary(maxLines = 40, path?: string, home?: string): 
   return lines.join("\n");
 }
 
-export function appendMemory(text: string, path?: string, home?: string, now?: Date, sourceSession?: string | null): void {
+export function appendMemory(
+  text: string,
+  path?: string,
+  home?: string,
+  now?: Date,
+  sourceSession?: string | null,
+  opts?: { deferIndex?: boolean },
+): void {
   const single = text.split("\n").join(" ").trim();
   if (!single) return;
   const target = path ?? join(resolveNyraHome(home), "MEMORY.md");
@@ -56,8 +91,19 @@ export function appendMemory(text: string, path?: string, home?: string, now?: D
   // 索引写失败绝不能破坏追加本身。索引损坏时 sync 抛 index_corrupt
   // 且不回写（第 43 批）：正文照常追加，存量行不会被错记到本次会话
   // 名下；损坏由下一次检索/删除明示报错，修复索引后新行下次同步补记。
+  // 第 56 批：批量追加（快照导入）可 deferIndex，全部追加完只 sync
+  // 一次（flushMemoryIndex），不逐条全量同步索引。
+  if (opts?.deferIndex) return;
   try {
     syncMemoryIndex(target, memoryOwnerForPath(target, home), { sessionIdForNew: sourceSession ?? undefined });
+  } catch { /* ignore */ }
+}
+
+/** 批量 deferIndex 追加后补一次索引同步（失败不破坏已追加正文）。 */
+export function flushMemoryIndex(path?: string, home?: string): void {
+  const target = path ?? join(resolveNyraHome(home), "MEMORY.md");
+  try {
+    syncMemoryIndex(target, memoryOwnerForPath(target, home));
   } catch { /* ignore */ }
 }
 

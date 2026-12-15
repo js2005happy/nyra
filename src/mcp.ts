@@ -7,7 +7,7 @@
 // 超时放弃的旧响应按 id 丢弃。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { loadConfig, resolveHome, saveConfig, VERSION } from "./config.ts";
@@ -26,6 +26,7 @@ import { markTaskOrigin } from "./taskOrigin.ts";
 import { wrapUntrusted } from "./untrusted.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 import { validateToolCallArgs } from "./toolStrict.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 
@@ -1393,7 +1394,7 @@ export function appendMcpServerAudit(home: string, entry: Record<string, unknown
   try {
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    appendFileSync(join(dir, MCP_SERVER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    appendLedgerLine(join(dir, MCP_SERVER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(join(dir, MCP_SERVER_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(MCP_SERVER_AUDIT_FILE, err);

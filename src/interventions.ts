@@ -42,6 +42,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { limitFromEnv, regexPatternProblem } from "./resourceLimits.ts";
+import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class InterventionError extends Error {
   constructor(message: string) {
@@ -123,8 +125,6 @@ export interface InterventionConfig {
 export const INTERVENTIONS_FILE = "interventions.json";
 export const INTERVENTION_AUDIT_FILE = "intervention-audit.jsonl";
 export const MAX_INTERVENTION_RULES = 100;
-export const MAX_AUDIT_LINES = 2000;
-export const AUDIT_KEEP_LINES = 1000;
 
 export const DEFAULT_INTERVENTION_CONFIG: InterventionConfig = {
   version: 1,
@@ -315,6 +315,9 @@ export function validateInterventionRule(raw: unknown): InterventionRule {
     if (typeof regex !== "string" || !regex.trim() || regex.length > 500) {
       throw new InterventionError("regex 须是非空文字（≤500 字）");
     }
+    // 第 56 批：编译前复杂度启发式（嵌套量词/反向引用拒绝并明示）。
+    const problem = regexPatternProblem(regex);
+    if (problem) throw new InterventionError(problem);
     try {
       new RegExp(regex);
     } catch {
@@ -442,13 +445,14 @@ export interface InterventionAuditEntry {
   judge_score?: number;
 }
 
-/** 审计追加写（0600，超 2000 行时只留最近 1000 行；只记元数据与指纹，不记原文）。 */
+/** 审计追加写（0600；第 56 批起达段上限分段轮转、只分段不删行，旧「超 2000 行截到 1000」保留语义已废；只记元数据与指纹，不记原文）。 */
 export function appendInterventionAudit(home: string, entry: InterventionAuditEntry): void {
   try {
     const path = interventionAuditPath(home);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("intervention-audit.jsonl"); return; }
     const line = JSON.stringify(entry) + "\n";
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转（替代旧 prune 截断）
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, line, null, "utf-8");
@@ -456,29 +460,16 @@ export function appendInterventionAudit(home: string, entry: InterventionAuditEn
       closeSync(fd);
     }
     scheduleCoalescedFsync(path);
-    try {
-      const lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
-      if (lines.length > MAX_AUDIT_LINES) {
-        const tmp = join(dirname(path), `.intervention-audit-${process.pid}-${randomBytes(4).toString("hex")}`);
-        const fd2 = openSync(tmp, "w", 0o600);
-        try {
-          writeSync(fd2, lines.slice(-AUDIT_KEEP_LINES).join("\n") + "\n", null, "utf-8");
-        } finally {
-          closeSync(fd2);
-        }
-        renameSync(tmp, path);
-      }
-    } catch { /* 截断失败不破坏本次审计 */ }
   } catch (err) { /* 审计写失败不破坏总线本身，但丢账要可见（第 44 批） */ warnAuditWriteFailure("intervention-audit.jsonl", err); }
 }
 
 /** 读审计（新的在前，坏行跳过）。 */
 export function readInterventionAudit(home: string, limit = 50): InterventionAuditEntry[] {
   const path = interventionAuditPath(home);
-  if (!existsSync(path)) return [];
   const out: InterventionAuditEntry[] = [];
   try {
-    const lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
+    // 第 56 批：分段后读全部段再取最近 limit 条（轮转边界不丢近期记录）。
+    const lines = readLedgerAllLines(path).lines;
     for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
       try {
         const e = JSON.parse(lines[i]!) as InterventionAuditEntry;
@@ -500,8 +491,16 @@ export function ruleMatches(rule: InterventionRule, msg: BusMessage): boolean {
   const lower = msg.text.toLowerCase();
   if (hasContains && rule.match.contains!.some((c) => lower.includes(c.toLowerCase()))) return true;
   if (hasRegex) {
+    // 第 56 批：编译前复杂度检查（绕过校验直达的规则也过闸，
+    // 高危 pattern 当不匹配，不编译）；匹配输入封顶
+    // REGEX_INPUT_CHARS——超限部分不参与正则匹配（contains 是
+    // 线性子串扫描，仍看全文；正则只看前 N 字，尾部命中会漏，
+    // 这是回溯封顶的明确取舍）。
+    if (regexPatternProblem(rule.match.regex!)) return false;
+    const maxInput = limitFromEnv("REGEX_INPUT_CHARS", 65536, 1024, 16 * 1024 * 1024);
+    const input = msg.text.length > maxInput ? msg.text.slice(0, maxInput) : msg.text;
     try {
-      if (new RegExp(rule.match.regex!).test(msg.text)) return true;
+      if (new RegExp(rule.match.regex!).test(input)) return true;
     } catch { /* 校验时已拦过非法正则，这里当不匹配 */ }
   }
   return false;

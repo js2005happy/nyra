@@ -12,6 +12,7 @@
 // 与缺口 2（记忆删除）的语义一致。账本 ~/.nyra/commitments.json。
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -228,6 +229,7 @@ function appendHeartbeatAudit(home: string, agent: string, findings: HeartbeatFi
   mkdirSync(dir, { recursive: true });
   const path = join(dir, `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.jsonl`);
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) return;
+  rotateLedgerIfNeeded(path); // 第 56 批：按日证据账本 open 前分段轮转
   const entry = { at: nowIso(), agent, findings: findings.length, items: findings.map((f) => ({ kind: f.kind, summary: f.summary, count: f.count })), ...(extra ?? {}) };
   const fd = openSync(path, "a", 0o600);
   try {

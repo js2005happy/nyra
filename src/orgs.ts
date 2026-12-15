@@ -32,7 +32,7 @@
 // 损坏先备份再抛错，不静默重建；审计 ~/.nyra/org-audit.jsonl 只追加，
 // 只记动作、组织 id、账号 id、角色，不记邮箱、不记 token；组织变更另
 // 记一条运行事件（org_created 等，见 src/runs.ts 的 EVENT_FIELDS）。
-import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -40,6 +40,7 @@ import { RunStore } from "./runs.ts";
 import { AccountStore, getCurrentAccount, normalizeEmail, type Account, type AccountsStores } from "./accounts.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 import { withFileLock } from "./fileLock.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 
@@ -365,7 +366,7 @@ export function appendOrgAudit(home: string, entry: Record<string, unknown>): vo
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     assertNotSymlink(join(dir, ORG_AUDIT_FILE), ORG_AUDIT_FILE);
-    appendFileSync(join(dir, ORG_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    appendLedgerLine(join(dir, ORG_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(join(dir, ORG_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(ORG_AUDIT_FILE, err);

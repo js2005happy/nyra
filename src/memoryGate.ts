@@ -28,6 +28,7 @@ import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { scrubHandoffText } from "./quotaHandoff.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { detectSecretKind as detectSecretKindShared, type SecretKind } from "./secretScrub.ts";
 
 /** 结构化记忆条目账本（append-only 0600，写失败不抛错、调用方自理）。 */
@@ -585,6 +586,7 @@ export function recordGateRejection(
     const path = join(resolved, MEMORY_GATE_REJECTIONS_FILE);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) return false;
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
     const row: MemoryGateRejection = {
       at: rec.at ?? new Date().toISOString(),
       action: rec.action,

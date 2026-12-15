@@ -17,9 +17,10 @@
 // 切换下一任务起生效（进行中的任务从下一步起用新模式，与 Mika 一致）。
 // 切换记录进 ~/.nyra/mode-history.jsonl（mode_override，from/to/at），
 // 不进某个运行的 events.jsonl——模式切换是全局动作，不属于某一次运行。
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 export type NamedMode = "ask" | "autonomous";
 
@@ -81,7 +82,7 @@ export function appendModeHistory(home: string, entry: { from: string; to: strin
   };
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
-    appendFileSync(modeHistoryPath(home), JSON.stringify(row) + "\n", "utf-8");
+    appendLedgerLine(modeHistoryPath(home), JSON.stringify(row)); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(modeHistoryPath(home));
     try { chmodSync(modeHistoryPath(home), 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
   } catch {
@@ -90,7 +91,7 @@ export function appendModeHistory(home: string, entry: { from: string; to: strin
   return row;
 }
 
-/** 读全部切换记录；损坏行跳过。 */
+/** 读当前段切换记录（第 56 批分段后归档段不在此读，近期口径；完整历史在归档段+清单里）；损坏行跳过。 */
 export function readModeHistory(home: string): ModeSwitch[] {
   const file = modeHistoryPath(home);
   if (!existsSync(file)) return [];

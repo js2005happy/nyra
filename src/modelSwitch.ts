@@ -15,7 +15,7 @@
 // 渲染都已覆盖；本模块只在它的 onSwitch 回调里多做审计与通知。
 // 不碰开关本身：fallback_enabled / fallback_providers 的 opt-in 与
 // allowlist 口径不动；队列/定时任务里不切换的红线也不动。
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { t, type MsgKey } from "./i18n.ts";
@@ -24,6 +24,7 @@ import { recordQuotaHandoff } from "./quotaHandoff.ts";
 import { monthKeyString } from "./usageLedger.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 
 /** 模型切换审计文件（SIEM 导出第 7 个来源，见 costCaps.ts 的 AUDIT_SOURCES）。 */
@@ -116,6 +117,7 @@ export function recordModelSwitch(
     const path = join(resolved, MODEL_SWITCH_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("model-switch-audit.jsonl"); return null; }
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
@@ -134,9 +136,10 @@ export function recordModelSwitch(
 export function readModelSwitchAudit(home: string): ModelSwitchAuditEntry[] {
   try {
     const path = join(resolveHome(home), MODEL_SWITCH_AUDIT_FILE);
-    if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return [];
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return [];
     const out: ModelSwitchAuditEntry[] = [];
-    for (const line of readFileSync(path, "utf-8").split("\n")) {
+    // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
+    for (const line of readLedgerAllLines(path).lines) {
       if (!line.trim()) continue;
       try {
         const row = JSON.parse(line) as Partial<ModelSwitchAuditEntry>;

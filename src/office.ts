@@ -14,9 +14,10 @@
 //     写出前先跑事实核查，无来源的数字按配置标“未核实”（默认标，不拒绝）。
 //   - 事件与日志只记元数据与指纹，不记文件全文、绝对路径与图片内容。
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { loadConfig } from "./config.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 /** 缺口 23：办公导出的配置（config.json 的 office 一节，未配用默认值）。 */
 export interface OfficeConfig {
@@ -31,11 +32,19 @@ export const DEFAULT_OFFICE_CONFIG: OfficeConfig = {
   markUnverified: true,
 };
 
-/** 非法值回退默认值（与 vision/voice 同款：不抛错、不静默改写配置）。 */
+/**
+ * 非法值回退默认值（与 vision/voice 同款：不抛错、不静默改写配置）。
+ * 第 56 批：max_bytes 钳 [1MiB, 100MiB]；NYRA_LIMIT_OFFICE_EXPORT_BYTES
+ * 设了则以它为准（同样钳区间），默认 10MiB。
+ */
 export function resolveOfficeConfig(config: Record<string, unknown> | null | undefined): OfficeConfig {
   const raw = (config?.office ?? {}) as Record<string, unknown>;
-  const maxBytes = typeof raw.max_bytes === "number" && Number.isFinite(raw.max_bytes) && raw.max_bytes > 0
-    ? Math.floor(raw.max_bytes) : DEFAULT_OFFICE_CONFIG.maxBytes;
+  const clamp = (v: number): number => Math.min(100 * 1024 * 1024, Math.max(1024 * 1024, Math.floor(v)));
+  let maxBytes = typeof raw.max_bytes === "number" && Number.isFinite(raw.max_bytes) && raw.max_bytes > 0
+    ? clamp(raw.max_bytes) : DEFAULT_OFFICE_CONFIG.maxBytes;
+  if (process.env.NYRA_LIMIT_OFFICE_EXPORT_BYTES !== undefined) {
+    maxBytes = limitFromEnv("OFFICE_EXPORT_BYTES", DEFAULT_OFFICE_CONFIG.maxBytes, 1024 * 1024, 100 * 1024 * 1024);
+  }
   const markUnverified = typeof raw.mark_unverified === "boolean" ? raw.mark_unverified : true;
   return { maxBytes, markUnverified };
 }
@@ -170,7 +179,57 @@ function asBlock(v: unknown, where: string): OfficeBlock {
   throw new Error(`内容结构无效：${where}.kind 只支持 heading/paragraph/bullets/table/image`);
 }
 
-export function parseOfficeDocument(input: unknown): OfficeDocument {
+/**
+ * 第 56 批：构建前预估总量——文本字符 + 图片 base64×3/4 + cells×64
+ * （每格 XML 开销粗估）；cells 数另有 OFFICE_CELLS 顶。超限在构建前
+ * 拒绝，不先把整份 XML/zip 拼出来再发现超限。
+ */
+export function estimateOfficeDocument(doc: OfficeDocument): { estimatedBytes: number; cells: number } {
+  let textChars = doc.title.length;
+  let cells = 0;
+  const countCell = (c: OfficeCell): void => {
+    cells += 1;
+    textChars += String(c.value).length + (c.source?.length ?? 0) + (c.formula?.length ?? 0);
+  };
+  const countTable = (t: OfficeTable): void => {
+    t.headers.forEach(countCell);
+    for (const row of t.rows) row.forEach(countCell);
+  };
+  for (const b of doc.blocks ?? []) {
+    if (b.kind === "heading" || b.kind === "paragraph") textChars += b.text.length + (b.source?.length ?? 0);
+    else if (b.kind === "bullets") for (const it of b.items) textChars += it.text.length + (it.source?.length ?? 0);
+    else if (b.kind === "table") countTable(b.table);
+    else if (b.kind === "image") textChars += b.image.length + (b.caption?.length ?? 0);
+  }
+  for (const s of doc.sheets ?? []) {
+    textChars += s.name.length;
+    countTable(s);
+  }
+  let imageBytes = 0;
+  for (const im of doc.images ?? []) imageBytes += Math.floor(im.data.length * 3 / 4) + im.name.length;
+  return { estimatedBytes: textChars + imageBytes + cells * 64, cells };
+}
+
+function assertOfficeWithinBudget(doc: OfficeDocument, cfg: OfficeConfig): void {
+  const { estimatedBytes, cells } = estimateOfficeDocument(doc);
+  const maxCells = limitFromEnv("OFFICE_CELLS", 200000, 1, 10000000);
+  if (cells > maxCells) {
+    throw new Error(`导出失败：单元格 ${cells} 个，超过上限 ${maxCells} 个（NYRA_LIMIT_OFFICE_CELLS 可调）`);
+  }
+  if (estimatedBytes > cfg.maxBytes) {
+    throw new Error(`导出失败：内容预估 ${estimatedBytes} 字节，超过上限 ${cfg.maxBytes} 字节`);
+  }
+}
+
+export function parseOfficeDocument(
+  input: unknown,
+  // 不传 cfg 时按上限天花板预估（env 设了按 env），实际导出上限由
+  // buildOffice/exportOfficeDocument 带真实 cfg 再断言——免得配置
+  // 放宽到 100MiB 时 parse 先按默认 10MiB 误拒。
+  cfg: OfficeConfig = process.env.NYRA_LIMIT_OFFICE_EXPORT_BYTES !== undefined
+    ? resolveOfficeConfig(null)
+    : { maxBytes: 100 * 1024 * 1024, markUnverified: true },
+): OfficeDocument {
   if (!isRecord(input)) throw new Error("内容结构无效：应为对象（含 format/title）");
   if (input.format !== "docx" && input.format !== "xlsx" && input.format !== "pptx") {
     throw new Error("内容结构无效：format 只支持 docx/xlsx/pptx");
@@ -206,6 +265,10 @@ export function parseOfficeDocument(input: unknown): OfficeDocument {
       if (!isRecord(im) || typeof im.name !== "string" || !im.name.trim() || typeof im.data !== "string") {
         throw new Error(`内容结构无效：images[${i}] 应含 name/data（base64）`);
       }
+      // 第 56 批：base64 预估字节超导出上限时解码前拒绝。
+      if (Math.floor(im.data.length * 3 / 4) > cfg.maxBytes) {
+        throw new Error(`导出失败：images[${i}] 预估 ${Math.floor(im.data.length * 3 / 4)} 字节，超过上限 ${cfg.maxBytes} 字节`);
+      }
       let bytes: Buffer;
       try { bytes = Buffer.from(im.data, "base64"); } catch { throw new Error(`内容结构无效：images[${i}].data 不是合法 base64`); }
       if (bytes.length < 8) throw new Error(`内容结构无效：images[${i}] 图片太小`);
@@ -215,6 +278,7 @@ export function parseOfficeDocument(input: unknown): OfficeDocument {
       return { name: im.name.trim(), data: im.data };
     });
   }
+  assertOfficeWithinBudget(doc, cfg);
   return doc;
 }
 
@@ -411,8 +475,15 @@ function docxParagraph(text: string, style?: string, numId?: number): string {
   return `<w:p>${pr ? `<w:pPr>${pr}</w:pPr>` : ""}${docxRun(text)}</w:p>`;
 }
 
+/** 第 56 批：列数循环求 max，不展开大数组进 Math.max（栈溢出）。 */
+function maxCols(headers: OfficeCell[], rows: OfficeCell[][]): number {
+  let cols = headers.length;
+  for (const r of rows) if (r.length > cols) cols = r.length;
+  return cols;
+}
+
 function docxTable(table: OfficeTable, cfg: OfficeConfig): string {
-  const cols = Math.max(table.headers.length, ...table.rows.map((r) => r.length));
+  const cols = maxCols(table.headers, table.rows);
   const grid = Array.from({ length: cols }, () => `<w:gridCol w:w="2400"/>`).join("");
   const cellXml = (cell: OfficeCell, header: boolean): string => {
     const text = typeof cell.value === "number" ? String(cell.value) : cell.value;
@@ -522,14 +593,17 @@ function xlsxCellXml(cell: OfficeCell, ref: string, header: boolean, cfg: Office
 }
 
 function xlsxSheetXml(sheet: OfficeSheet, cfg: OfficeConfig): string {
-  const cols = Math.max(sheet.headers.length, ...sheet.rows.map((r) => r.length));
-  const widths: number[] = [];
-  for (let i = 0; i < cols; i++) {
-    let w = 10;
-    const cells = [sheet.headers[i], ...sheet.rows.map((r) => r[i])].filter(Boolean) as OfficeCell[];
-    for (const c of cells) w = Math.max(w, Math.min(40, String(c.value).length + 2));
-    widths.push(w);
-  }
+  const cols = maxCols(sheet.headers, sheet.rows);
+  // 第 56 批：列宽单遍扫描（此前每列重扫全部行，O(列×行) 建数组）。
+  const widths: number[] = Array.from({ length: cols }, () => 10);
+  const scanRow = (row: OfficeCell[]): void => {
+    for (let i = 0; i < row.length; i++) {
+      const w = Math.min(40, String(row[i]!.value).length + 2);
+      if (w > widths[i]!) widths[i] = w;
+    }
+  };
+  scanRow(sheet.headers);
+  for (const row of sheet.rows) scanRow(row);
   const colsXml = widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
   const rows: string[] = [];
   const headerCells = sheet.headers.map((c, i) => xlsxCellXml(c, `${colLetter(i)}1`, true, cfg)).join("");
@@ -621,7 +695,7 @@ function pptxTextBox(text: string, x: number, y: number, w: number, h: number, s
 }
 
 function pptxTableXml(table: OfficeTable, cfg: OfficeConfig, x: number, y: number, w: number, h: number): string {
-  const cols = Math.max(table.headers.length, ...table.rows.map((r) => r.length));
+  const cols = maxCols(table.headers, table.rows);
   const colW = Math.floor(w / cols);
   const grid = Array.from({ length: cols }, () => `<a:gridCol w="${colW}"/>`).join("");
   const rowXml = (cells: OfficeCell[], header: boolean): string => {
@@ -751,6 +825,7 @@ export interface OfficeBuildResult {
 }
 
 export function buildOffice(doc: OfficeDocument, cfg: OfficeConfig = DEFAULT_OFFICE_CONFIG): OfficeBuildResult {
+  assertOfficeWithinBudget(doc, cfg);
   const verification = verifyOfficeDocument(doc);
   const buffer = doc.format === "docx" ? buildDocx(doc, verification, cfg)
     : doc.format === "xlsx" ? buildXlsx(doc, verification, cfg)
@@ -813,9 +888,16 @@ export function handleExport(argv: string[], home: string, workdir: string): num
     process.stderr.write(`格式不支持：${format}（只支持 docx/xlsx/pptx）\n`);
     return 2;
   }
+  const cfg = resolveOfficeConfig(loadConfig(home) as Record<string, unknown>);
   const fromAbs = resolve(workdir, from);
   if (!existsSync(fromAbs)) {
     process.stderr.write(`内容文件不存在：${from}\n`);
+    return 1;
+  }
+  // 第 56 批：--from stat 先行，顶为导出上限的 2 倍（JSON 有转义膨胀）。
+  const fromSize = statSync(fromAbs).size;
+  if (fromSize > cfg.maxBytes * 2) {
+    process.stderr.write(`内容文件太大（${fromSize} 字节，超过上限 ${cfg.maxBytes * 2} 字节）：请拆分内容或调大 office.max_bytes / NYRA_LIMIT_OFFICE_EXPORT_BYTES\n`);
     return 1;
   }
   let input: unknown;
@@ -827,7 +909,7 @@ export function handleExport(argv: string[], home: string, workdir: string): num
   }
   let doc: OfficeDocument;
   try {
-    doc = parseOfficeDocument(input);
+    doc = parseOfficeDocument(input, cfg);
   } catch (err) {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
@@ -836,7 +918,6 @@ export function handleExport(argv: string[], home: string, workdir: string): num
     process.stderr.write(`内容 format 是 ${doc.format}，与 --format ${format} 不一致\n`);
     return 1;
   }
-  const cfg = resolveOfficeConfig(loadConfig(home) as Record<string, unknown>);
   const outAbs = resolve(workdir, out);
   try {
     const result = exportOfficeDocument(doc, outAbs, cfg);

@@ -9,7 +9,7 @@
 //
 // 依赖：memoryProposals（候选记忆队列）、skillDrafts（技能草稿）、
 // agentDecl（声明校验与落盘）、memoryGate（证据门）、orgs（分享目标组织）。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -17,6 +17,7 @@ import { RunStore } from "./runs.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { hasReservedSegment } from "./pathGuard.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 import {
   approveMemoryProposal,
   readMemoryProposals,
@@ -164,7 +165,7 @@ export function appendLearningAudit(home: string, entry: Record<string, unknown>
   try {
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    appendFileSync(join(dir, LEARNING_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    appendLedgerLine(join(dir, LEARNING_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(join(dir, LEARNING_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(LEARNING_AUDIT_FILE, err);

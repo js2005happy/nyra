@@ -3,11 +3,13 @@
 // 精确匹配、命中后返回父块）；BM25（英文词 + 中文单字与二元组）+ 确定性
 // rerank（覆盖率 + 标题命中）；PDF 抽取支持 ToUnicode CMap 中文；
 // ask 只按库内笔记回答，库内没有就直说不知道，不编造。
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeSync, fsyncSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, truncateSync, writeSync, fsyncSync } from "node:fs";
+import { limitFromEnv } from "./resourceLimits.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { join, basename, extname, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { inflateSync } from "node:zlib";
+import { StringDecoder } from "node:string_decoder";
 import { ToolPool, type Bm25Payload } from "./toolPool.ts";
 import { EvidenceStore } from "./evidence.ts";
 import {
@@ -336,12 +338,22 @@ function unescapePdfBytes(inner: string): number[] {
   return bytes;
 }
 
-function inflateStream(raw: Buffer, dict: string): string | null {
+/** 第 56 批：PDF 累计膨胀预算（全部流合计），防多流各膨胀 64MiB。 */
+interface InflateBudget { remaining: number }
+
+function inflateStream(raw: Buffer, dict: string, budget?: InflateBudget): string | null {
+  if (budget && budget.remaining <= 0) return null;
   if (dict.includes("/FlateDecode")) {
-    try { return inflateSync(raw, { maxOutputLength: 64 * 1024 * 1024 }).toString("latin1"); } // 第 54 批：Flate 膨胀封顶
-    catch { return null; }
+    const cap = Math.min(64 * 1024 * 1024, budget?.remaining ?? 64 * 1024 * 1024);
+    try {
+      const out = inflateSync(raw, { maxOutputLength: cap }).toString("latin1"); // 第 54 批：Flate 膨胀封顶
+      if (budget) budget.remaining -= out.length;
+      return out;
+    } catch { return null; }
   }
-  return raw.toString("latin1");
+  const out = raw.toString("latin1");
+  if (budget) budget.remaining -= out.length;
+  return out;
 }
 
 /** 缺口 33 第二批：PDF 文本抽取 v2——第一批只取括号字面量字符串，
@@ -351,6 +363,9 @@ function inflateStream(raw: Buffer, dict: string): string | null {
  * 宁可不返回也不返回乱码）、/Differences 自定义编码、加密与扫描件。
  * 图片流（DCT/JPX/CCITT/JBIG2）直接跳过，不把二进制垃圾当正文。 */
 export function extractPdfText(buf: Buffer): string {
+  const budget: InflateBudget = {
+    remaining: limitFromEnv("KB_PDF_INFLATE_BYTES", 64 * 1024 * 1024, 1024 * 1024, 1024 * 1024 * 1024),
+  };
   const latin1 = buf.toString("latin1");
   interface PdfObj { dict: string; stream: Buffer | null }
   const objects = new Map<number, PdfObj>();
@@ -374,7 +389,7 @@ export function extractPdfText(buf: Buffer): string {
     } else dict = latin1.slice(bodyStart, bodyEnd);
     objects.set(num, { dict, stream });
   }
-  if (!objects.size) return extractPdfTextLegacy(latin1);
+  if (!objects.size) return extractPdfTextLegacy(latin1, budget);
   // 字体 → ToUnicode CMap 对象号；CMap 对象号 → 解析后的映射。
   const fontCmapObj = new Map<number, number>();
   for (const [num, obj] of objects) {
@@ -385,7 +400,7 @@ export function extractPdfText(buf: Buffer): string {
   for (const cmapNum of new Set(fontCmapObj.values())) {
     const obj = objects.get(cmapNum);
     if (!obj || !obj.stream) continue;
-    const text = inflateStream(obj.stream, obj.dict);
+    const text = inflateStream(obj.stream, obj.dict, budget);
     if (text !== null) cmapByObj.set(cmapNum, parseToUnicodeCMap(text));
   }
   // 页面 Resources 里的字体名 → CMap。
@@ -410,7 +425,7 @@ export function extractPdfText(buf: Buffer): string {
     if (cmapByObj.has(num)) continue;
     if (IMAGE_RE.test(obj.dict)) continue;
     if (/\/Type\s*\/Metadata\b/.test(obj.dict)) continue;
-    const content = inflateStream(obj.stream, obj.dict);
+    const content = inflateStream(obj.stream, obj.dict, budget);
     if (content === null || content.includes("/CIDInit")) continue;
     let currentFont: string | null = null;
     const tokenRe = /\/([A-Za-z0-9_]+)\s+[+-]?[\d.]+\s+Tf|\((?:\\.|[^\\()])*\)|<([0-9A-Fa-f\s]+)>/g;
@@ -443,12 +458,21 @@ export function extractPdfText(buf: Buffer): string {
       }
     }
   }
-  return texts.join("\n").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n").trim();
+  return finishPdfText(texts);
+}
+
+/** 第 56 批：PDF 总文本上限，超限截断并明示。 */
+function finishPdfText(texts: string[]): string {
+  const maxChars = limitFromEnv("KB_PDF_TEXT_CHARS", 5000000, 1000, 100000000);
+  const joined = texts.join("\n").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n").trim();
+  if (joined.length <= maxChars) return joined;
+  return joined.slice(0, maxChars) +
+    `\n…（PDF 文本已达上限 ${maxChars} 字符（NYRA_LIMIT_KB_PDF_TEXT_CHARS 可调），后续 ${joined.length - maxChars} 字符已截断）`;
 }
 
 /** 结构损坏到解析不出任何对象时的兜底：按第一批的老口径，只扫内容流
  * 里的括号字面量字符串（图片流跳过）。 */
-function extractPdfTextLegacy(latin1: string): string {
+function extractPdfTextLegacy(latin1: string, budget?: InflateBudget): string {
   const texts: string[] = [];
   const streamRe = /stream\r?\n/g;
   let m: RegExpExecArray | null;
@@ -462,7 +486,7 @@ function extractPdfTextLegacy(latin1: string): string {
       continue;
     }
     const raw = Buffer.from(latin1.slice(start, end), "latin1");
-    const content = inflateStream(raw, dict);
+    const content = inflateStream(raw, dict, budget);
     if (content === null) { streamRe.lastIndex = end; continue; }
     for (const lit of content.match(/\((?:\\.|[^\\()])*\)/g) ?? []) {
       const text = Buffer.from(unescapePdfBytes(lit.slice(1, -1))).toString("latin1");
@@ -470,7 +494,7 @@ function extractPdfTextLegacy(latin1: string): string {
     }
     streamRe.lastIndex = end;
   }
-  return texts.join("\n").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n").trim();
+  return finishPdfText(texts);
 }
 
 /** 缺口 33：检索进证据链的双通道记录——有运行上下文时写该运行的
@@ -643,6 +667,12 @@ export class KnowledgeBase {
     this.require(name);
     const path = this.notesPath(name);
     if (!existsSync(path)) return [];
+    // 第 56 批：库文件 stat 闸，超限明示报错不整读。
+    const maxStoreBytes = limitFromEnv("KB_STORE_BYTES", 512 * 1024 * 1024, 1024 * 1024, 16 * 1024 * 1024 * 1024);
+    const storeSize = statSync(path).size;
+    if (storeSize > maxStoreBytes) {
+      throw new KnowledgeError(`知识库 ${name} 的笔记文件太大（${storeSize} 字节，超过上限 ${maxStoreBytes} 字节，NYRA_LIMIT_KB_STORE_BYTES 可调）：请拆分知识库后再用`);
+    }
     const notes: Note[] = [];
     const lines = readFileSync(path, "utf-8").split("\n");
     // 最后一行非空行若解析失败，按追加写被断电截断的残行处理：丢弃
@@ -676,13 +706,40 @@ export class KnowledgeBase {
     const path = this.notesPath(name);
     let prefix = "";
     if (existsSync(path)) {
-      const raw = readFileSync(path, "utf-8");
-      if (raw && !raw.endsWith("\n")) {
-        const tail = raw.slice(raw.lastIndexOf("\n") + 1);
-        let tailValid = false;
-        try { JSON.parse(tail); tailValid = true; } catch { /* 残行 */ }
-        if (tailValid) prefix = "\n";
-        else truncateSync(path, Buffer.byteLength(raw.slice(0, raw.lastIndexOf("\n") + 1), "utf-8"));
+      // 第 56 批：只尾读最后 64KiB 判残行（找不到换行再逐块往前找
+      // 行首），不整文件读入。
+      const size = statSync(path).size;
+      if (size > 0) {
+        const fd = openSync(path, "r");
+        try {
+          const lastByte = Buffer.alloc(1);
+          readSync(fd, lastByte, 0, 1, size - 1);
+          if (lastByte[0] !== 0x0a) {
+            let lineStart = 0;
+            let end = size;
+            let found = false;
+            while (end > 0 && !found) {
+              const start = Math.max(0, end - 64 * 1024);
+              const buf = Buffer.alloc(end - start);
+              readSync(fd, buf, 0, buf.length, start);
+              const idx = buf.lastIndexOf(0x0a);
+              if (idx >= 0) { lineStart = start + idx + 1; found = true; }
+              else if (start === 0) { lineStart = 0; found = true; }
+              else end = start;
+            }
+            const tailLen = size - lineStart;
+            let tailValid = false;
+            if (tailLen <= 4 * 1024 * 1024) {
+              const tailBuf = Buffer.alloc(tailLen);
+              readSync(fd, tailBuf, 0, tailLen, lineStart);
+              try { JSON.parse(tailBuf.toString("utf-8")); tailValid = true; } catch { /* 残行 */ }
+            }
+            if (tailValid) prefix = "\n";
+            else truncateSync(path, lineStart);
+          }
+        } finally {
+          closeSync(fd);
+        }
       }
     }
     const data = prefix + newNotes.map((n) => JSON.stringify(n, null, 0) + "\n").join("");
@@ -700,6 +757,54 @@ export class KnowledgeBase {
     return meta;
   }
 
+  /** 第 56 批：流式数父块行数（64KiB 分块、逐行解析），不整库载入。 */
+  private countParentNotes(name: string): number {
+    const path = this.notesPath(name);
+    if (!existsSync(path)) return 0;
+    const fd = openSync(path, "r");
+    let count = 0;
+    let carry = "";
+    let pending: string | null = null;
+    const handleLine = (line: string, isLast: boolean): boolean => {
+      if (!line.trim()) return true;
+      try {
+        const note = JSON.parse(line) as Note;
+        if (note.kind !== "child") count += 1;
+        return true;
+      } catch {
+        return isLast; // 末行残行容忍，中间行损坏按旧口径计数归零
+      }
+    };
+    try {
+      const buf = Buffer.alloc(64 * 1024);
+      const decoder = new StringDecoder("utf-8");
+      let pos = 0;
+      for (;;) {
+        const n = readSync(fd, buf, 0, buf.length, pos);
+        if (n <= 0) break;
+        pos += n;
+        carry += decoder.write(buf.subarray(0, n));
+        let idx = carry.indexOf("\n");
+        while (idx >= 0) {
+          const line = carry.slice(0, idx);
+          carry = carry.slice(idx + 1);
+          if (pending !== null && !handleLine(pending, false)) return 0;
+          pending = line;
+          idx = carry.indexOf("\n");
+        }
+      }
+      carry += decoder.end();
+      if (carry) {
+        if (pending !== null && !handleLine(pending, false)) return 0;
+        pending = carry;
+      }
+      if (pending !== null) handleLine(pending, true);
+      return count;
+    } finally {
+      closeSync(fd);
+    }
+  }
+
   listBases(): (Record<string, unknown> & { notes: number })[] {
     const out: (Record<string, unknown> & { notes: number })[] = [];
     if (!existsSync(this.base)) return out;
@@ -711,7 +816,7 @@ export class KnowledgeBase {
         const name = (meta.name as string) || entry;
         let count = 0;
         // 缺口 33 第二批：只计父块，子块不占条数。
-        try { count = this.loadNotes(name).filter((n) => n.kind !== "child").length; } catch { count = 0; }
+        try { count = this.countParentNotes(name); } catch { count = 0; }
         out.push({ ...meta, notes: count });
       } catch { continue; }
     }
@@ -729,6 +834,11 @@ export class KnowledgeBase {
   addText(name: string, text: string, title: string, source: string, date?: string | null, extra?: { fetchMode?: FetchMode; fetchNote?: string }): Note[] {
     this.require(name);
     if (typeof text !== "string" || !text.trim()) throw new KnowledgeError("内容为空，没有可收录的笔记");
+    // 第 56 批：单次收录文本字符上限。
+    const maxIngestChars = limitFromEnv("KB_INGEST_CHARS", 5000000, 1000, 100000000);
+    if (text.length > maxIngestChars) {
+      throw new KnowledgeError(`内容太长（${text.length} 字符，超过上限 ${maxIngestChars} 字符，NYRA_LIMIT_KB_INGEST_CHARS 可调）：请拆分后再收录`);
+    }
     const noteDate = checkDate(date);
     const created = nowSeconds();
     // 先读一遍校验既有笔记没损坏（中间行损坏仍在此报错，与旧口径一致）；
@@ -764,6 +874,12 @@ export class KnowledgeBase {
     if (!existsSync(path) || !statSync(path).isFile()) throw new KnowledgeError(`文件不存在：${path}`);
     if (extname(path).toLowerCase() === ".pdf") return this.addPdf(name, path);
     if (![".txt", ".md"].includes(extname(path).toLowerCase())) throw new KnowledgeError("只收录 .txt / .md / .pdf 文件");
+    // 第 56 批：stat 先行，超限不整文件进内存。
+    const maxFileBytes = limitFromEnv("KB_FILE_BYTES", 20 * 1024 * 1024, 1024, 1024 * 1024 * 1024);
+    const fileSize = statSync(path).size;
+    if (fileSize > maxFileBytes) {
+      throw new KnowledgeError(`文件太大（${fileSize} 字节，超过上限 ${maxFileBytes} 字节，NYRA_LIMIT_KB_FILE_BYTES 可调），不收录：${path}`);
+    }
     let text: string;
     try { text = readFileSync(path, "utf-8"); } catch { throw new KnowledgeError(`读文件失败：${path}`); }
     const date = new Date(statSync(path).mtimeMs).toISOString().slice(0, 10);
@@ -789,18 +905,33 @@ export class KnowledgeBase {
   addDir(name: string, path: string): Note[] {
     this.require(name);
     if (!existsSync(path) || !statSync(path).isDirectory()) throw new KnowledgeError(`目录不存在：${path}`);
+    // 第 56 批：目录收录文件数/累计字节封顶，walk 时 stat 累计，
+    // 超限停收并回报跳过数，不静默。
+    const maxFiles = limitFromEnv("KB_DIR_FILES", 1000, 1, 1000000);
+    const maxBytes = limitFromEnv("KB_DIR_BYTES", 100 * 1024 * 1024, 1024, 16 * 1024 * 1024 * 1024);
     const files: string[] = [];
+    let totalBytes = 0;
+    let skipped = 0;
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const p = join(dir, e.name);
         if (e.isDirectory()) walk(p);
-        else if (e.isFile() && [".txt", ".md", ".pdf"].includes(extname(e.name).toLowerCase())) files.push(p);
+        else if (e.isFile() && [".txt", ".md", ".pdf"].includes(extname(e.name).toLowerCase())) {
+          let size = 0;
+          try { size = statSync(p).size; } catch { skipped += 1; continue; }
+          if (files.length >= maxFiles || totalBytes + size > maxBytes) { skipped += 1; continue; }
+          totalBytes += size;
+          files.push(p);
+        }
       }
     };
     walk(path);
     const added: Note[] = [];
     for (const f of files) {
-      try { added.push(...this.addFile(name, f)); } catch { continue; }
+      try { added.push(...this.addFile(name, f)); } catch { skipped += 1; continue; }
+    }
+    if (skipped > 0) {
+      console.error(`目录收录已达上限或有文件收录失败（NYRA_LIMIT_KB_DIR_FILES / NYRA_LIMIT_KB_DIR_BYTES 可调），跳过 ${skipped} 个文件`);
     }
     return added;
   }
@@ -1127,8 +1258,16 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
       };
       let questions: string[];
       try {
+        // 第 56 批：问题文件 stat 先行（1MiB）+ 问题数上限 1000。
+        if (statSync(filePath).size > 1024 * 1024) {
+          throw new KnowledgeError(`问题文件太大（超过 1MiB 上限）：${filePath}`);
+        }
         questions = readFileSync(filePath, "utf-8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-      } catch { throw new KnowledgeError(`读问题文件失败：${filePath}`); }
+      } catch (err) {
+        if (err instanceof KnowledgeError) throw err;
+        throw new KnowledgeError(`读问题文件失败：${filePath}`);
+      }
+      if (questions.length > 1000) throw new KnowledgeError(`问题太多（${questions.length} 个，上限 1000 个）：请拆分问题文件`);
       if (!questions.length) throw new KnowledgeError("问题文件里没有问题");
       const { results, hitCount, avgTopScore } = runKnowledgeTest(store, name, questions, opts);
       if (argv.includes("--json")) {

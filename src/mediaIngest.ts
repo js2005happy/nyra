@@ -27,9 +27,10 @@ import { spawnSync } from "node:child_process";
 import { loadConfig, saveConfig, resolveProvider } from "./config.ts";
 import {
   resolveVoiceConfig, transcribeAudio, estimateSttCostUsd, httpEndpointOf,
-  shortTextHash, prepareAudioInput, type VoiceConfig, type CommandRunner,
+  shortTextHash, prepareAudioInput, capTranscriptText, type VoiceConfig, type CommandRunner,
   type HttpEndpoint,
 } from "./voice.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 import { formatBytes } from "./bot/attachments.ts";
 import {
   resolveMediaScope, checkMediaUrl, addMediaScope, removeMediaScope,
@@ -225,6 +226,11 @@ export function parseVtt(text: string): string {
   return out.join("\n");
 }
 
+/** 第 56 批：字幕文件字节上限。 */
+function subtitleMaxBytes(): number {
+  return limitFromEnv("SUBTITLE_BYTES", 8 * 1024 * 1024, 1024, 256 * 1024 * 1024);
+}
+
 /** 在临时目录里按 sub_langs 顺序挑一份字幕（文件名形如 subs.zh.vtt）。 */
 function readBestSubtitle(tmpDir: string, subLangs: string): string | null {
   const langs = subLangs.split(",").map((s) => s.trim()).filter(Boolean);
@@ -234,15 +240,28 @@ function readBestSubtitle(tmpDir: string, subLangs: string): string | null {
   } catch {
     return null;
   }
+  const maxBytes = subtitleMaxBytes();
+  // 第 56 批：stat 先行跳过超限字幕并明示；返回文本按转写上限截断。
+  const readCapped = (f: string): string | null => {
+    const p = join(tmpDir, f);
+    let size = 0;
+    try { size = statSync(p).size; } catch { return null; }
+    if (size > maxBytes) {
+      console.error(`跳过过大的字幕文件 ${f}：${size} 字节，超过上限 ${maxBytes} 字节（NYRA_LIMIT_SUBTITLE_BYTES 可调）`);
+      return null;
+    }
+    const text = parseVtt(readFileSync(p, "utf-8"));
+    return text ? capTranscriptText(text) : null;
+  };
   for (const lang of langs) {
     const hit = files.find((f) => f === `subs.${lang}.vtt` || f.endsWith(`.${lang}.vtt`));
     if (hit) {
-      const text = parseVtt(readFileSync(join(tmpDir, hit), "utf-8"));
+      const text = readCapped(hit);
       if (text) return text;
     }
   }
   for (const f of files.sort()) {
-    const text = parseVtt(readFileSync(join(tmpDir, f), "utf-8"));
+    const text = readCapped(f);
     if (text) return text;
   }
   return null;
@@ -260,7 +279,7 @@ export function fetchSubtitles(
   assertYtDlpCall(url, binary);
   for (const mode of ["subs", "auto-subs"] as const) {
     const flag = mode === "subs" ? "--write-subs" : "--write-auto-subs";
-    const r = run(binary, [flag, "--sub-langs", cfg.subLangs, "--sub-format", "vtt", "--skip-download", "--no-playlist", "--no-warnings", "--socket-timeout", "30", "-o", join(tmpDir, "subs"), "--", url]);
+    const r = run(binary, [flag, "--sub-langs", cfg.subLangs, "--sub-format", "vtt", "--skip-download", "--no-playlist", "--no-warnings", "--socket-timeout", "30", "--max-filesize", String(subtitleMaxBytes()), "-o", join(tmpDir, "subs"), "--", url]);
     if (r.status === null) throw new Error(`yt-dlp 执行失败：找不到 ${binary}（${mediaBinaryMissingMessage()}）`);
     if (r.status !== 0) continue;
     const text = readBestSubtitle(tmpDir, cfg.subLangs);
@@ -419,8 +438,34 @@ async function downloadBytes(url: string, fetchFn: typeof fetch, maxBytes: numbe
     throw new Error(`下载失败：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!resp.ok) throw new Error(`下载失败（HTTP ${resp.status}）：${url}`);
-  const buf = Buffer.from(await resp.arrayBuffer());
-  if (buf.length > maxBytes) throw new Error(`下载的文件太大（${formatBytes(buf.length)}，超过 ${formatBytes(maxBytes)} 上限）`);
+  // 第 56 批：流式读封顶（同 downloadVideo 写法），不 arrayBuffer 整读。
+  const declared = Number(resp.headers?.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error(`下载的文件太大（${formatBytes(declared)}，超过 ${formatBytes(maxBytes)} 上限）`);
+  }
+  let buf: Buffer;
+  if (!resp.body) {
+    buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error(`下载的文件太大（${formatBytes(buf.length)}，超过 ${formatBytes(maxBytes)} 上限）`);
+  } else {
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.length;
+          if (total > maxBytes) throw new Error(`下载的文件太大（已累积 ${formatBytes(total)}，超过 ${formatBytes(maxBytes)} 上限）`);
+          chunks.push(value);
+        }
+      }
+    } finally {
+      try { reader.releaseLock(); } catch { /* ignore */ }
+    }
+    buf = Buffer.concat(chunks);
+  }
   if (buf.length === 0) throw new Error(`下载的文件是空的：${url}`);
   return buf;
 }
@@ -472,7 +517,7 @@ export async function installYtDlp(
     }
   } catch { /* 取不到最新版就用已核实的 pinned 版，不挡安装 */ }
   const base = `https://github.com/${YT_DLP_REPO}/releases/download/${tag}`;
-  const binBytes = await downloadBytes(`${base}/${asset}`, fetchFn, 100 * 1024 * 1024);
+  const binBytes = await downloadBytes(`${base}/${asset}`, fetchFn, limitFromEnv("MEDIA_SETUP_BYTES", 100 * 1024 * 1024, 1024 * 1024, 1024 * 1024 * 1024));
   const sumsText = await downloadText(`${base}/SHA2-256SUMS`, fetchFn);
   const want = findSha256(sumsText, asset);
   if (!want) {

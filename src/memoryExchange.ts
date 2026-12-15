@@ -2,13 +2,14 @@
 // 快照导入/导出、聊天 .zip 导入、本地 Codex/Claude 记忆只读；
 // 安全硬规则：导出与导入两端都要过 scrubSecrets，含凭据的行直接删掉并计数；
 // 聊天 zip 的存档文件落盘前也要过同一套脱敏；导入只追加不覆盖；不做自动事实提炼。
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { assertNotSymlink } from "./pathGuard.ts";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
-import { loadMemorySummary, appendMemory, resolveNyraHome } from "./memory.ts";
+import { loadMemorySummary, appendMemory, flushMemoryIndex, resolveNyraHome } from "./memory.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 import {
   listStyleProfiles, loadStyleProfile, saveStyleProfile, validateChannel,
   type StyleProfile,
@@ -245,19 +246,56 @@ export function importStylesSnapshot(home: string, text: string): { added: numbe
   return { added, skipped, removed };
 }
 
+/** 第 56 批：快照导入字节上限（CLI 读入处共用同一闸）。 */
+export function memoryImportMaxBytes(): number {
+  return limitFromEnv("MEMORY_IMPORT_BYTES", 8 * 1024 * 1024, 1024, 256 * 1024 * 1024);
+}
+
 /** 导入记忆快照：只追加不覆盖。memoryPath 是记忆文件路径（与 Python 版 memory_path 同语义）。 */
 export function importSnapshot(text: string, memoryPath?: string, home?: string): { added: number; skipped: number; removed: number; stylesAdded: number; stylesSkipped: number } {
+  // 第 56 批：字节与条目数闸，超限整体拒绝明示。
+  const maxBytes = memoryImportMaxBytes();
+  const byteLen = Buffer.byteLength(text, "utf-8");
+  if (byteLen > maxBytes) {
+    throw new SnapshotError(`快照太大（${byteLen} 字节，超过上限 ${maxBytes} 字节，NYRA_LIMIT_MEMORY_IMPORT_BYTES 可调）：请拆分后再导入`);
+  }
   const target = memoryPath ?? join(resolveNyraHome(), "MEMORY.md");
   const [cleaned, removed] = scrubSecrets(text);
   const sections = parseMarkdownSections(cleaned);
+  const maxItems = limitFromEnv("MEMORY_IMPORT_ITEMS", 10000, 1, 1000000);
+  const totalItems = SNAPSHOT_SECTIONS.reduce((n, s) => n + (sections[s]?.length ?? 0), 0);
+  if (totalItems > maxItems) {
+    throw new SnapshotError(`快照条目太多（${totalItems} 条，超过上限 ${maxItems} 条，NYRA_LIMIT_MEMORY_IMPORT_ITEMS 可调）：请拆分后再导入`);
+  }
   const existing = loadMemorySummary(undefined, target);
+  // 第 56 批：去重改 Set（此前每条对全文 includes，O(条目×全文)）。
+  // 既有行剥掉 `- [时间] [分区]` 前缀后入集，新条目按原文小写比对。
+  const seen = new Set<string>();
+  for (const line of existing.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    seen.add(trimmed.toLowerCase());
+    const stripped = trimmed
+      .replace(/^[-*•]\s+/, "")
+      .replace(/^\[[^\]]*\]\s*/, "")
+      .replace(/^\[[^\]]*\]\s*/, "")
+      .trim();
+    if (stripped) seen.add(stripped.toLowerCase());
+  }
   let added = 0; let skipped = 0;
-  for (const section of SNAPSHOT_SECTIONS) {
-    for (const item of sections[section] ?? []) {
-      if (existing.toLowerCase().includes(item.toLowerCase())) { skipped += 1; continue; }
-      appendMemory(`[${section}] ${item}`, target);
-      added += 1;
+  try {
+    for (const section of SNAPSHOT_SECTIONS) {
+      for (const item of sections[section] ?? []) {
+        const key = item.trim().toLowerCase();
+        if (seen.has(key)) { skipped += 1; continue; }
+        seen.add(key);
+        appendMemory(`[${section}] ${item}`, target, undefined, undefined, null, { deferIndex: true });
+        added += 1;
+      }
     }
+  } finally {
+    // 批量追加只 sync 索引一次。
+    if (added > 0) flushMemoryIndex(target);
   }
   // 缺口 4：快照里带文风画像时一并导入（同渠道已有就跳过，不覆盖）。
   const styles = importStylesSnapshot(home ?? join(target, ".."), cleaned);
@@ -318,7 +356,7 @@ function readZipEntries(buf: Buffer): ZipEntry[] {
   return entries;
 }
 
-export function importChatZip(zipPath: string, home?: string): { conversations: number; archived: string; removed: number } {
+export function importChatZip(zipPath: string, home?: string): { conversations: number; archived: string; removed: number; prunedArchives: number } {
   if (!existsSync(zipPath)) throw new ChatZipError(`文件不存在：${zipPath}`);
   // 第 54 批：整包 stat 先行封顶，超限不进内存。
   if (statSync(zipPath).size > 128 * 1024 * 1024) throw new ChatZipError("zip 超过 128 MiB 上限");
@@ -361,12 +399,45 @@ export function importChatZip(zipPath: string, home?: string): { conversations: 
   };
   const cleanedText = JSON.stringify(scrubValue(list), null, 2);
   writeFileSync(archivePath, cleanedText, { encoding: "utf-8", mode: 0o600, flag: "wx" });
+  // 第 56 批：导入存档保留份数封顶，删最旧并明示。
+  const maxArchives = limitFromEnv("MEMORY_IMPORT_ARCHIVES", 20, 1, 10000);
+  let prunedArchives = 0;
+  try {
+    const archives = readdirSync(archiveDir)
+      .filter((f) => f.startsWith("chat-") && f.endsWith(".json"))
+      .map((f) => ({ f, mtimeMs: statSync(join(archiveDir, f)).mtimeMs }))
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const old of archives.slice(maxArchives)) {
+      try { rmSync(join(archiveDir, old.f), { force: true }); prunedArchives += 1; } catch { /* 单个删失败不拦 */ }
+    }
+  } catch { /* 清扫失败不拦导入 */ }
+  if (prunedArchives > 0) {
+    console.error(`导入存档已达保留上限 ${maxArchives} 份（NYRA_LIMIT_MEMORY_IMPORT_ARCHIVES 可调），已删掉最旧的 ${prunedArchives} 份存档`);
+  }
   // MEMORY.md 只记一行导入记录，不自动提炼事实。
   appendMemory(`从聊天导出导入 ${list.length} 条对话（原文存档：${archivePath}${removed ? `，已删掉 ${removed} 行含凭据的内容` : ""}）`, join(h, "MEMORY.md"));
-  return { conversations: list.length, archived: archivePath, removed };
+  return { conversations: list.length, archived: archivePath, removed, prunedArchives };
 }
 
 // -- 本地读记忆（只读） --
+
+/** 第 56 批：本地记忆读入总量上限（字节）。 */
+function localMemoryMaxBytes(): number {
+  return limitFromEnv("LOCAL_MEMORY_BYTES", 8 * 1024 * 1024, 1024, 256 * 1024 * 1024);
+}
+
+/** 只读文件头部 maxBytes 字节（stat 先行由调用方做累计判断）。 */
+function readHeadBytes(path: string, maxBytes: number): string {
+  const fd = openSync(path, "r");
+  try {
+    const len = Math.min(statSync(path).size, maxBytes);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, 0);
+    return buf.toString("utf-8");
+  } finally {
+    closeSync(fd);
+  }
+}
 /** 只读读本地 Codex 记忆。home 是用户家目录（与 Python 版 read_local_agent_memory 的 home 同语义）。 */
 export function readLocalCodex(home?: string): string {
   const base = home ?? process.env.HOME ?? "";
@@ -385,6 +456,23 @@ export function readLocalCodex(home?: string): string {
       (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name),
     );
     const texts: string[] = [];
+    // 第 56 批：行数 LIMIT + 累计字节封顶，超限截断明示。
+    const maxBytes = localMemoryMaxBytes();
+    let totalBytes = 0;
+    let truncated = false;
+    const pushRow = (v: unknown): void => {
+      if (!v || !String(v).trim() || truncated) return;
+      const text = String(v).trim();
+      const bytes = Buffer.byteLength(text, "utf-8");
+      if (totalBytes + bytes > maxBytes) {
+        const room = Math.max(0, maxBytes - totalBytes);
+        if (room > 0) texts.push(text.slice(0, room));
+        truncated = true;
+        return;
+      }
+      totalBytes += bytes;
+      texts.push(text);
+    };
     if (tables.has("memories")) {
       const cols = (db.prepare("PRAGMA table_info(memories)").all() as { name: string }[]).map((r) => r.name);
       const preferred = ["content", "memory", "text", "raw_memory", "summary", "note"];
@@ -393,22 +481,24 @@ export function readLocalCodex(home?: string): string {
         textCol = cols.find((c) => !["id", "created_at", "updated_at", "thread_id"].includes(c.toLowerCase())) ?? null;
       }
       if (textCol !== null) {
-        const rows = db.prepare(`SELECT "${textCol.replace(/"/g, '""')}" AS v FROM memories`).all() as { v: unknown }[];
-        for (const row of rows) if (row.v && String(row.v).trim()) texts.push(String(row.v).trim());
+        const rows = db.prepare(`SELECT "${textCol.replace(/"/g, '""')}" AS v FROM memories LIMIT 1000`).all() as { v: unknown }[];
+        for (const row of rows) pushRow(row.v);
       }
     }
     if (!texts.length && tables.has("stage1_outputs")) {
       const cols = (db.prepare("PRAGMA table_info(stage1_outputs)").all() as { name: string }[]).map((r) => r.name);
       for (const col of ["raw_memory", "rollout_summary"]) {
         if (!cols.includes(col)) continue;
-        const rows = db.prepare(`SELECT "${col}" AS v FROM stage1_outputs WHERE "${col}" IS NOT NULL AND "${col}" != ''`).all() as { v: unknown }[];
-        for (const row of rows) if (row.v && String(row.v).trim()) texts.push(String(row.v).trim());
+        const rows = db.prepare(`SELECT "${col}" AS v FROM stage1_outputs WHERE "${col}" IS NOT NULL AND "${col}" != '' LIMIT 1000`).all() as { v: unknown }[];
+        for (const row of rows) pushRow(row.v);
         if (texts.length) break;
       }
     }
     if (!texts.length) throw new LocalMemoryNotFound(`Codex 记忆库里没有内容：${dbPath}`);
     const [cleaned] = scrubSecrets(texts.join("\n"));
-    return cleaned;
+    return truncated
+      ? cleaned + `\n…（本地记忆已达上限 ${maxBytes} 字节（NYRA_LIMIT_LOCAL_MEMORY_BYTES 可调），后续内容已截断）`
+      : cleaned;
   } catch (err: unknown) {
     if (err instanceof LocalMemoryNotFound) throw err;
     throw new LocalMemoryNotFound(`读 Codex 记忆库失败：${err instanceof Error ? err.message : String(err)}`);
@@ -422,29 +512,57 @@ export function readLocalClaude(home?: string): string {
     join(base, ".claude", "MEMORY.md"),
   ];
   const parts: string[] = [];
+  // 第 56 批：stat 累计 + 只读头部到总量上限，截断明示。
+  const maxBytes = localMemoryMaxBytes();
+  let totalBytes = 0;
+  let truncated = false;
   for (const p of candidates) {
-    if (existsSync(p)) parts.push(readFileSync(p, "utf-8"));
+    if (!existsSync(p)) continue;
+    const size = statSync(p).size;
+    const room = maxBytes - totalBytes;
+    if (room <= 0) { truncated = true; break; }
+    if (size > room) truncated = true;
+    parts.push(readHeadBytes(p, room));
+    totalBytes += Math.min(size, room);
   }
   if (!parts.length) throw new LocalMemoryNotFound("本机没有 Claude 记忆文件（~/.claude/CLAUDE.md 不存在）");
   const [cleaned] = scrubSecrets(parts.join("\n\n"));
-  return cleaned;
+  return truncated
+    ? cleaned + `\n…（本地记忆已达上限 ${maxBytes} 字节（NYRA_LIMIT_LOCAL_MEMORY_BYTES 可调），后续内容已截断）`
+    : cleaned;
 }
 
 export function readLocalDir(dir: string): string {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new LocalMemoryNotFound(`目录不存在：${dir}`);
   const parts: string[] = [];
+  // 第 56 批：文件数 1000 + 累计字节封顶，超限截断明示。
+  const maxBytes = localMemoryMaxBytes();
+  let totalBytes = 0;
+  let fileCount = 0;
+  let truncated = false;
   for (const entry of readdirSync(dir).sort()) {
     const p = join(dir, entry);
     // 第 48 批：软链文件不跟随读入。
+    let size = 0;
     try {
       const st = lstatSync(p);
       if (st.isSymbolicLink() || !st.isFile()) continue;
+      size = st.size;
     } catch { continue; }
-    if (/\.(md|txt)$/i.test(entry)) parts.push(readFileSync(p, "utf-8"));
+    if (!/\.(md|txt)$/i.test(entry)) continue;
+    fileCount += 1;
+    if (fileCount > 1000) { truncated = true; break; }
+    const room = maxBytes - totalBytes;
+    if (room <= 0) { truncated = true; break; }
+    if (size > room) truncated = true;
+    parts.push(readHeadBytes(p, room));
+    totalBytes += Math.min(size, room);
   }
   if (!parts.length) throw new LocalMemoryNotFound(`目录里没有记忆文件：${dir}`);
   const [cleaned] = scrubSecrets(parts.join("\n\n"));
-  return cleaned;
+  return truncated
+    ? cleaned + `\n…（本地记忆已达上限 ${maxBytes} 字节 / 1000 个文件（NYRA_LIMIT_LOCAL_MEMORY_BYTES 可调），后续内容已截断）`
+    : cleaned;
 }
 
 export const EXPORT_PROMPT =

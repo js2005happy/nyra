@@ -66,6 +66,7 @@ import {
 import { listTaskIdsByOrg, readTaskOrg } from "./taskOrg.ts";
 import { importTemplateText, parseTemplateText, templateSlug, validateTemplateDefinition, type TemplateLedgerEntry } from "./templates.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
 
 export const ORG_SHARING_FILE = "org-sharing.json";
 export const ORG_CATALOG_FILE = "org-catalog.json";
@@ -326,6 +327,7 @@ export function recordIsolationViolation(
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, ORG_VIOLATIONS_FILE);
     if (!existsSync(path) || !lstatSync(path).isSymbolicLink()) {
+      rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
       const fd = openSync(path, "a", 0o600);
       try {
         writeSync(fd, JSON.stringify(row) + "\n", null, "utf-8");
@@ -353,9 +355,10 @@ export function recordIsolationViolation(
 /** 读隔离违反账本（坏行跳过；只读，不写；供 listViolations 与测试用）。 */
 export function readViolations(home: string): OrgViolation[] {
   const path = join(resolveNyraHome(home), ORG_VIOLATIONS_FILE);
-  if (!existsSync(path)) return [];
+  if (existsSync(path) && !statSync(path).isFile()) throw new OrgSharingError("组织违规账本不是普通文件");
   const out: OrgViolation[] = [];
-  for (const line of readFileSync(path, "utf-8").split("\n")) {
+  // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
+  for (const line of readLedgerAllLines(path).lines) {
     if (!line.trim()) continue;
     try {
       const raw = JSON.parse(line) as OrgViolation;

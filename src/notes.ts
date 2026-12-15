@@ -11,9 +11,10 @@
  * 标签 = frontmatter tags + 行内 #tag；链接 = [[目标]] / [[目标|别名]]，
  * 反向链接靠全库扫描算出来，不另建索引文件。
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 /** 一个笔记库：名字 + 文件夹绝对路径。 */
 export interface NoteLibrary {
@@ -128,9 +129,59 @@ function toPosixRel(p: string): string {
   return p.split(sep).join("/");
 }
 
-/** 递归列出库里全部 .md 笔记（跳过隐藏目录如 .obsidian / .git 与 node_modules）；按相对路径排好序。 */
-export function listNoteFiles(lib: NoteLibrary): NoteFile[] {
+/** 第 56 批：单篇笔记字节上限（读全文与扫描都用它）。 */
+export function noteFileMaxBytes(): number {
+  return limitFromEnv("NOTE_FILE_BYTES", 2 * 1024 * 1024, 1024, 256 * 1024 * 1024);
+}
+
+/** 只读文件头部（标题判定用，64KiB 足够 frontmatter + 一级标题）。 */
+function readHeadText(abs: string, maxBytes = 64 * 1024): string {
+  const fd = openSync(abs, "r");
+  try {
+    const size = statSync(abs).size;
+    const len = Math.min(size, maxBytes);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, 0);
+    return buf.toString("utf-8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function noteTitleFromFile(abs: string, fallback: string): string {
+  try {
+    return noteTitle(readHeadText(abs), fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * 读一篇笔记全文：stat 先行，超上限报错并指路 read_file 分段读，
+ * 不整文件进内存。notes_read 工具与 CLI read 共用。
+ */
+export function readNoteText(abs: string): string {
+  const maxBytes = noteFileMaxBytes();
+  const size = statSync(abs).size;
+  if (size > maxBytes) {
+    throw new Error(`笔记太大（${size} 字节，超过上限 ${maxBytes} 字节，NYRA_LIMIT_NOTE_FILE_BYTES 可调）：请用 read_file 分段读 ${abs}`);
+  }
+  return readFileSync(abs, "utf-8");
+}
+
+/**
+ * 递归列出库里全部 .md 笔记（跳过隐藏目录如 .obsidian / .git 与
+ * node_modules）；按相对路径排好序。第 56 批：扫描文件数/累计字节/
+ * 单文件字节封顶，walk 时 stat 累计，超限跳过并计数明示（stderr），
+ * 标题只读头部 64KiB。
+ */
+function listNoteFilesCapped(lib: NoteLibrary): { files: NoteFile[]; skipped: number } {
+  const maxFiles = limitFromEnv("NOTES_SCAN_FILES", 5000, 1, 1000000);
+  const maxBytes = limitFromEnv("NOTES_SCAN_BYTES", 32 * 1024 * 1024, 1024, 4 * 1024 * 1024 * 1024);
+  const maxFileBytes = noteFileMaxBytes();
   const out: NoteFile[] = [];
+  let scannedBytes = 0;
+  let skipped = 0;
   const walk = (dir: string): void => {
     let entries;
     try {
@@ -144,19 +195,29 @@ export function listNoteFiles(lib: NoteLibrary): NoteFile[] {
         if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
         walk(abs);
       } else if (entry.isFile() && extname(entry.name).toLowerCase() === ".md") {
-        const rel = toPosixRel(relative(lib.path, abs));
-        let title = "";
-        try {
-          title = noteTitle(readFileSync(abs, "utf-8"), basename(entry.name, extname(entry.name)));
-        } catch {
-          title = basename(entry.name, extname(entry.name));
+        let size = 0;
+        try { size = statSync(abs).size; } catch { skipped += 1; continue; }
+        if (out.length >= maxFiles || size > maxFileBytes || scannedBytes + size > maxBytes) {
+          skipped += 1;
+          continue;
         }
+        scannedBytes += size;
+        const rel = toPosixRel(relative(lib.path, abs));
+        const title = noteTitleFromFile(abs, basename(entry.name, extname(entry.name)));
         out.push({ library: lib.name, rel, abs, title });
       }
     }
   };
   walk(lib.path);
-  return out;
+  return { files: out, skipped };
+}
+
+export function listNoteFiles(lib: NoteLibrary): NoteFile[] {
+  const { files, skipped } = listNoteFilesCapped(lib);
+  if (skipped > 0) {
+    console.error(`笔记库 ${lib.name} 扫描已达上限（文件数/累计字节/单文件大小，NYRA_LIMIT_NOTES_SCAN_FILES / NYRA_LIMIT_NOTES_SCAN_BYTES / NYRA_LIMIT_NOTE_FILE_BYTES 可调），另有 ${skipped} 篇笔记未列入`);
+  }
+  return files;
 }
 
 export interface NoteFrontmatter {
@@ -293,11 +354,14 @@ export function searchNotes(home: string, query: string, opts?: { library?: stri
   if (!libs.length) throw new Error("还没挂任何笔记库（先 nyra notes attach <文件夹> 挂一个）");
   const limit = Math.min(Math.max(opts?.limit ?? 10, 1), 20);
   const hits: NoteHit[] = [];
+  let skippedTotal = 0;
   for (const lib of libs) {
-    for (const file of listNoteFiles(lib)) {
+    const { files, skipped } = listNoteFilesCapped(lib);
+    skippedTotal += skipped;
+    for (const file of files) {
       let text: string;
       try {
-        text = readFileSync(file.abs, "utf-8");
+        text = readNoteText(file.abs);
       } catch {
         continue;
       }
@@ -315,6 +379,9 @@ export function searchNotes(home: string, query: string, opts?: { library?: stri
       }
       if (score > 0) hits.push({ library: lib.name, rel: file.rel, title: file.title, score, excerpt: excerptFor(text, keywords) });
     }
+  }
+  if (skippedTotal > 0) {
+    console.error(`笔记搜索扫描已达上限（NYRA_LIMIT_NOTES_SCAN_FILES / NYRA_LIMIT_NOTES_SCAN_BYTES / NYRA_LIMIT_NOTE_FILE_BYTES 可调），另有 ${skippedTotal} 篇笔记未搜索`);
   }
   hits.sort((a, b) => b.score - a.score || a.library.localeCompare(b.library) || a.rel.localeCompare(b.rel));
   return hits.slice(0, limit);
@@ -341,7 +408,7 @@ export function findNoteFile(home: string, ref: string, libraryName?: string): N
       const abs = resolve(lib.path, rel);
       if (!isWithin(lib.path, abs)) continue;
       if (existsSync(abs) && statSync(abs).isFile()) {
-        const title = noteTitle(readFileSync(abs, "utf-8"), basename(abs, extname(abs)));
+        const title = noteTitleFromFile(abs, basename(abs, extname(abs)));
         return { library: lib.name, rel: toPosixRel(relative(lib.path, abs)), abs, title };
       }
     }
@@ -412,13 +479,26 @@ export function writeNoteFile(
   if (!isWithin(lib.path, abs)) throw new Error(`笔记路径越出笔记库：${abs}`);
   assertNotSymlink(abs, abs);
   if (opts.append && existed) {
-    const prev = readFileSync(abs, "utf-8");
-    const sepText = prev.endsWith("\n") ? "\n" : "\n\n";
-    writeFileSync(abs, `${prev}${sepText}${opts.content.trim()}\n`, "utf-8");
+    // 第 56 批：追加只读尾 1 字节判换行 + appendFileSync，不整文件重写。
+    const size = statSync(abs).size;
+    let sepText = "\n\n";
+    if (size > 0) {
+      const fd = openSync(abs, "r");
+      try {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, size - 1);
+        sepText = last[0] === 0x0a ? "\n" : "\n\n";
+      } finally {
+        closeSync(fd);
+      }
+    } else {
+      sepText = "";
+    }
+    appendFileSync(abs, `${sepText}${opts.content.trim()}\n`, "utf-8");
   } else {
     writeFileSync(abs, `${opts.content.trim()}\n`, { encoding: "utf-8", mode: 0o600 });
   }
-  const title = noteTitle(readFileSync(abs, "utf-8"), basename(abs, ".md"));
+  const title = noteTitleFromFile(abs, basename(abs, ".md"));
   return { file: { library: lib.name, rel: toPosixRel(relative(lib.path, abs)), abs, title }, created: !existed };
 }
 
@@ -434,7 +514,7 @@ export function noteBacklinks(home: string, ref: string, libraryName?: string): 
       if (file.abs === target.abs) continue;
       let text: string;
       try {
-        text = readFileSync(file.abs, "utf-8");
+        text = readNoteText(file.abs);
       } catch {
         continue;
       }
@@ -545,7 +625,7 @@ export async function notesMain(argv: string[], home: string): Promise<number> {
         process.stderr.write(`错误：找不到笔记 ${ref}\n`);
         return 1;
       }
-      process.stdout.write(readFileSync(file.abs, "utf-8"));
+      process.stdout.write(readNoteText(file.abs));
       return 0;
     }
     if (cmd === "new") {
@@ -590,7 +670,7 @@ export async function notesMain(argv: string[], home: string): Promise<number> {
         for (const file of listNoteFiles(lib)) {
           let text: string;
           try {
-            text = readFileSync(file.abs, "utf-8");
+            text = readNoteText(file.abs);
           } catch {
             continue;
           }
@@ -618,7 +698,7 @@ export async function notesMain(argv: string[], home: string): Promise<number> {
         process.stderr.write(`错误：找不到笔记 ${ref}\n`);
         return 1;
       }
-      const text = readFileSync(file.abs, "utf-8");
+      const text = readNoteText(file.abs);
       const outgoing = extractNoteLinks(text);
       const incoming = noteBacklinks(home, ref, libName);
       process.stdout.write(`[${file.library}] ${file.rel}（${file.title}）\n`);
