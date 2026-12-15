@@ -28,7 +28,10 @@
 //   - webhook 验签用常量时间比较，app secret 不进日志；
 //   - 测试不依赖真实 token：fetch 与签名密钥都可注入。
 import { createHmac, timingSafeEqual } from "node:crypto";
-import type { BotChatType, ChannelAdapter, InboundMessage, OutgoingMessage } from "../types.ts";
+import { BOT_ARRAY_MAX, capInboundText, pushInbox, type BotChatType, type ChannelAdapter, type InboundMessage, type OutgoingMessage } from "../types.ts";
+
+/** webhook 原始体上限（字节，第 46 批）：超了整包拒绝。 */
+export const WHATSAPP_WEBHOOK_MAX_BYTES = 256 * 1024;
 
 /** WhatsApp Cloud API（Graph API）根地址。 */
 export const WHATSAPP_API_BASE = "https://graph.facebook.com";
@@ -60,8 +63,11 @@ export interface WhatsAppAdapterOptions {
   token: string;
   /** WhatsApp 号码 id（发消息的 `/{phone_number_id}/messages` 路径段）。 */
   phoneNumberId: string;
-  /** webhook 验签的 app secret（可空；不传则跳过验签，仅测试用）。 */
+  /** webhook 验签的 app secret（WHATSAPP_APP_SECRET）。没配时 handleWebhook
+   * fail-closed 拒绝全部 webhook（第 46 批），不再跳过验签。 */
   appSecret?: string;
+  /** 显式测试开关：true 时无 secret 也接受 webhook。生产构造绝不传。 */
+  allowUnsignedWebhook?: boolean;
   /** 注入的 fetch（测试用假 API；不传用全局 fetch）。 */
   fetchImpl?: typeof fetch;
   apiBase?: string;
@@ -77,6 +83,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
   private readonly token: string;
   private readonly phoneNumberId: string;
   private readonly appSecret: string | null;
+  private readonly allowUnsignedWebhook: boolean;
   private readonly fetchImpl: typeof fetch;
   private readonly apiBase: string;
   private readonly apiVersion: string;
@@ -90,6 +97,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
     this.token = opts.token;
     this.phoneNumberId = opts.phoneNumberId;
     this.appSecret = opts.appSecret && opts.appSecret.trim() ? opts.appSecret.trim() : null;
+    this.allowUnsignedWebhook = opts.allowUnsignedWebhook === true;
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.apiBase = (opts.apiBase ?? WHATSAPP_API_BASE).replace(/\/$/, "");
     this.apiVersion = (opts.apiVersion ?? WHATSAPP_API_VERSION).replace(/^\/+|\/+$/g, "");
@@ -147,13 +155,22 @@ export class WhatsAppAdapter implements ChannelAdapter {
    * 或 null（不匹配）。
    */
   verifyWebhook(query: { mode?: string; token?: string; challenge?: string }, verifyToken: string): string | null {
-    if (query.mode === "subscribe" && query.token === verifyToken && query.challenge) return query.challenge;
-    return null;
+    // 第 46 批：空 verifyToken 一律拒绝（空对空不能算对上）；token 恒定时间
+    // 比较；challenge ≤256 字才回显。
+    if (!verifyToken || typeof query.token !== "string" || !query.token) return null;
+    if (query.mode !== "subscribe") return null;
+    if (typeof query.challenge !== "string" || !query.challenge || query.challenge.length > 256) return null;
+    const a = Buffer.from(query.token, "utf-8");
+    const b = Buffer.from(verifyToken, "utf-8");
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+    return query.challenge;
   }
 
   /** 验签（X-Hub-Signature-256 = sha256=<hmac hex>，key 是 app secret）。 */
   verifySignature(rawBody: string, signature: string | null): boolean {
-    if (!this.appSecret) return true; // 没配 secret 时跳过验签（仅测试）
+    // 第 46 批 fail-closed：没配 secret 就拒绝（显式测试开关除外），
+    // 此前返回 true 等于生产上任何人都能伪造 webhook 注入消息。
+    if (!this.appSecret) return this.allowUnsignedWebhook;
     if (!signature || !signature.startsWith("sha256=")) return false;
     const expected = createHmac("sha256", this.appSecret).update(rawBody, "utf-8").digest("hex");
     const received = signature.slice("sha256=".length);
@@ -169,6 +186,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
    * 应回 401，不回 200 免得 Meta 认为消费成功）。
    */
   handleWebhook(rawBody: string, signature: string | null): boolean {
+    if (typeof rawBody !== "string" || Buffer.byteLength(rawBody, "utf-8") > WHATSAPP_WEBHOOK_MAX_BYTES) return false;
     if (!this.verifySignature(rawBody, signature)) return false;
     let data: unknown;
     try {
@@ -176,15 +194,22 @@ export class WhatsAppAdapter implements ChannelAdapter {
     } catch {
       return true; // 非 JSON 但签名有效：不回 5xx，当消费了
     }
-    const entries = (data as { entry?: unknown[] })?.entry ?? [];
+    // 第 46 批：entry/changes/messages 各 ≤100，字段 typeof 校验，
+    // 畸形项跳过不崩；inbox 封顶 FIFO（pushInbox）。
+    const rawEntries = (data as { entry?: unknown })?.entry;
+    const entries = (Array.isArray(rawEntries) ? rawEntries : []).slice(0, BOT_ARRAY_MAX);
     for (const entry of entries) {
-      const changes = (entry as { changes?: unknown[] })?.changes ?? [];
+      if (!entry || typeof entry !== "object") continue;
+      const rawChanges = (entry as { changes?: unknown }).changes;
+      const changes = (Array.isArray(rawChanges) ? rawChanges : []).slice(0, BOT_ARRAY_MAX);
       for (const change of changes) {
+        if (!change || typeof change !== "object") continue;
         const value = (change as { value?: WhatsAppWebhookValue })?.value;
-        if (!value || value.messaging_product !== "whatsapp") continue;
-        for (const msg of value.messages ?? []) {
+        if (!value || typeof value !== "object" || value.messaging_product !== "whatsapp") continue;
+        const messages = (Array.isArray(value.messages) ? value.messages : []).slice(0, BOT_ARRAY_MAX);
+        for (const msg of messages) {
           const inbound = this.toInbound(msg);
-          if (inbound) this.inbox.push(inbound);
+          if (inbound) pushInbox(this.inbox, inbound);
         }
       }
     }
@@ -192,14 +217,15 @@ export class WhatsAppAdapter implements ChannelAdapter {
   }
 
   private toInbound(msg: WhatsAppInboundMessage | undefined): InboundMessage | null {
-    if (!msg || !msg.from) return null;
-    const type = msg.type ?? "";
+    if (!msg || typeof msg !== "object" || typeof msg.from !== "string" || !msg.from) return null;
+    const type = typeof msg.type === "string" ? msg.type : "";
     let text = "";
     if (type === "text") {
-      text = msg.text?.body ?? "";
+      text = typeof msg.text?.body === "string" ? msg.text.body : "";
     } else if (type === "interactive") {
       // 按钮回发 / 列表选择：取按钮标题当正文（后续可转成确定性指令）。
-      text = msg.interactive?.button_reply?.title ?? msg.interactive?.list_reply?.title ?? "";
+      const title = msg.interactive?.button_reply?.title ?? msg.interactive?.list_reply?.title;
+      text = typeof title === "string" ? title : "";
     } else {
       // 图片/文档/其他类型本批不接（附件下载 Phase 3 未接 WhatsApp）。
       return null;
@@ -208,16 +234,17 @@ export class WhatsAppAdapter implements ChannelAdapter {
     // 文本里含机器人号码（或 null 时保守 true 交给上层 mentionOnly 门）。
     const chatType: BotChatType = msg.from.endsWith("@g.us") ? "group" : "private";
     const isMentioned = chatType === "private";
-    const timestamp = msg.timestamp ? Number(msg.timestamp) * 1000 : Date.now();
+    const tsNum = typeof msg.timestamp === "string" ? Number(msg.timestamp) * 1000 : NaN;
+    const timestamp = Number.isFinite(tsNum) && tsNum > 0 ? tsNum : Date.now();
     return {
       channel: "whatsapp",
       chatId: msg.from,
-      threadId: msg.context?.id ?? null,
+      threadId: typeof msg.context?.id === "string" ? msg.context.id : null,
       senderId: msg.from,
       senderRole: "member",
       isMentioned,
-      messageId: msg.id ?? `wa-${timestamp}`,
-      text,
+      messageId: typeof msg.id === "string" && msg.id ? msg.id : `wa-${timestamp}`,
+      text: capInboundText(text),
       attachments: [],
       chatType,
       timestamp,

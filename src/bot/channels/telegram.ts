@@ -9,7 +9,8 @@
 //     的规矩）；绝不写进日志、错误文案与审计——报错只说方法名与 HTTP 状态；
 //   - 超时用 AbortController 掐断（长轮询 30 秒 + 10 秒余量）；
 //   - 测试不依赖真实 token：fetch 可注入，见 tests/node/test-bot-telegram.test.ts。
-import type { BotChatType, ChannelAdapter, InboundMessage, OutgoingMessage } from "../types.ts";
+import { BOT_ARRAY_MAX, BOT_DOWNLOAD_MAX_BYTES, capInboundText, type BotChatType, type ChannelAdapter, type InboundMessage, type OutgoingMessage } from "../types.ts";
+import { readResponseCapped } from "../attachments.ts";
 
 export const TELEGRAM_API_BASE = "https://api.telegram.org";
 /** getUpdates 长轮询秒数（Telegram 允许 0–50；30 秒是常用值）。 */
@@ -122,8 +123,13 @@ export class TelegramAdapter implements ChannelAdapter {
     if (this.offset !== null) params.offset = this.offset;
     const updates = await this.callApi<TelegramUpdate[]>("getUpdates", params, signal);
     const out: InboundMessage[] = [];
-    for (const u of updates ?? []) {
-      this.offset = Math.max(this.offset ?? 0, u.update_id + 1);
+    for (const u of (Array.isArray(updates) ? updates : []).slice(0, BOT_ARRAY_MAX * 10)) {
+      if (!u || typeof u !== "object") continue;
+      // 第 46 批：update_id 必须有限数才推进 offset，防 NaN 把 offset
+      // 毒化后每轮都带 NaN、轮询永久卡死。
+      if (typeof u.update_id === "number" && Number.isFinite(u.update_id)) {
+        this.offset = Math.max(this.offset ?? 0, u.update_id + 1);
+      }
       const msg = this.toInbound(u.message);
       if (msg) out.push(msg);
       const cb = this.toCallback(u.callback_query);
@@ -173,12 +179,16 @@ export class TelegramAdapter implements ChannelAdapter {
   /** 一条 Telegram 消息 → InboundMessage；edited_message 与机器人自己发的消息直接忽略。 */
   toInbound(message: TelegramMessage | undefined): InboundMessage | null {
     if (!message || !message.from || message.from.is_bot) return null;
-    const text = message.text ?? message.caption ?? "";
-    const entities = message.entities ?? message.caption_entities ?? [];
+    const rawText = typeof message.text === "string" ? message.text : typeof message.caption === "string" ? message.caption : "";
+    const text = capInboundText(rawText);
+    const rawEntities = Array.isArray(message.entities) ? message.entities
+      : Array.isArray(message.caption_entities) ? message.caption_entities : [];
+    const entities = rawEntities.slice(0, BOT_ARRAY_MAX);
     const isMentioned = this.checkMentioned(text, entities);
     const attachments: InboundMessage["attachments"] = [];
-    if (message.photo?.length) {
-      const biggest = message.photo[message.photo.length - 1]!;
+    if (Array.isArray(message.photo) && message.photo.length) {
+      const photos = message.photo.slice(0, BOT_ARRAY_MAX);
+      const biggest = photos[photos.length - 1]!;
       attachments.push({
         kind: "photo",
         fileId: biggest.file_id,
@@ -217,7 +227,7 @@ export class TelegramAdapter implements ChannelAdapter {
       isMentioned,
       messageId: String(message.message_id),
       text,
-      attachments,
+      attachments: attachments.slice(0, BOT_ARRAY_MAX),
       chatType,
       timestamp: message.date * 1000,
     };
@@ -271,7 +281,7 @@ export class TelegramAdapter implements ChannelAdapter {
    * 只报方法名与状态码，不把含 token 的 URL 写进错误文案；下载本身不
    * 经过 callApi（文件服务返回的是二进制，不是 JSON 信封）。
    */
-  async downloadFile(fileId: string): Promise<{ bytes: Buffer; fileName?: string; mimeType?: string }> {
+  async downloadFile(fileId: string, maxBytes: number = BOT_DOWNLOAD_MAX_BYTES): Promise<{ bytes: Buffer; fileName?: string; mimeType?: string }> {
     const info = await this.callApi<{ file_id: string; file_path?: string }>("getFile", { file_id: fileId });
     if (!info.file_path) throw new Error("Telegram 未返回附件下载地址");
     const controller = new AbortController();
@@ -279,7 +289,8 @@ export class TelegramAdapter implements ChannelAdapter {
     try {
       const res = await this.fetchImpl(`${this.apiBase}/file/bot${this.token}/${info.file_path}`, { signal: controller.signal });
       if (!res.ok) throw new Error(`Telegram 文件下载失败（HTTP ${res.status}）`);
-      const buf = Buffer.from(await res.arrayBuffer());
+      // 第 46 批：流式累计封顶，超上限 abort，不整包进内存后再查。
+      const buf = await readResponseCapped(res, maxBytes, "Telegram ");
       return { bytes: buf };
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") throw new Error("Telegram 文件下载超时");

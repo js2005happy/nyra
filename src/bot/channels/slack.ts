@@ -32,7 +32,8 @@
 //     进日志、错误文案与审计——报错只说方法名与 HTTP 状态；
 //   - 忽略机器人（含自己）发的消息（subtype 含 bot_message / 自己 bot_id）；
 //   - 测试不依赖真实 token / 真实 WebSocket：fetch 与 WebSocket 工厂都可注入。
-import type { BotChatType, ChannelAdapter, InboundMessage, OutgoingMessage } from "../types.ts";
+import { BOT_ARRAY_MAX, BOT_DOWNLOAD_MAX_BYTES, BOT_WS_FRAME_MAX_BYTES, capInboundText, pushInbox, type BotChatType, type ChannelAdapter, type InboundMessage, type OutgoingMessage } from "../types.ts";
+import { readResponseCapped } from "../attachments.ts";
 
 /** Slack Web API 根地址（固定，不接受调用方传任意 URL）。 */
 export const SLACK_API_BASE = "https://slack.com/api";
@@ -243,9 +244,12 @@ export class SlackAdapter implements ChannelAdapter {
   }
 
   private onSocketMessage(ev: { data: unknown }): void {
+    // 第 46 批：单帧 ≤256KiB，超限整帧丢弃。
+    const raw = typeof ev.data === "string" ? ev.data : String(ev.data ?? "");
+    if (Buffer.byteLength(raw, "utf-8") > BOT_WS_FRAME_MAX_BYTES) return;
     let envelope: SlackEnvelope;
     try {
-      envelope = JSON.parse(String(ev.data)) as SlackEnvelope;
+      envelope = JSON.parse(raw) as SlackEnvelope;
     } catch {
       return; // 非 JSON 帧丢弃
     }
@@ -266,7 +270,7 @@ export class SlackAdapter implements ChannelAdapter {
     const p = payload as Record<string, unknown>;
     if (p.type === "app_mention") {
       const inbound = this.toInbound(p as unknown as SlackAppMentionPayload, "mention");
-      if (inbound) this.inbox.push(inbound);
+      if (inbound) pushInbox(this.inbox, inbound);
     } else if (p.type === "message") {
       const msg = p as unknown as SlackMessagePayload;
       // 只接私聊（message.im）：channel 以 D 开头即私聊；群聊只有 app_mention
@@ -274,13 +278,13 @@ export class SlackAdapter implements ChannelAdapter {
       const isIm = (msg.channel ?? "").startsWith("D");
       if (isIm) {
         const inbound = this.toInbound(msg, "im");
-        if (inbound) this.inbox.push(inbound);
+        if (inbound) pushInbox(this.inbox, inbound);
       }
     } else if (p.type === "block_actions") {
       // 审批按钮回调：把 block_actions 归一化成 viaCallback 的 InboundMessage，
       // 走与 Telegram 按钮同一条 decide() 链路。
       const inbound = this.toCallback(p as unknown as SlackBlockActionsPayload);
-      if (inbound) this.inbox.push(inbound);
+      if (inbound) pushInbox(this.inbox, inbound);
     }
   }
 
@@ -374,13 +378,13 @@ export class SlackAdapter implements ChannelAdapter {
   private toInbound(message: SlackAppMentionPayload | SlackMessagePayload, kind: "mention" | "im"): InboundMessage | null {
     if (!message || !message.user || message.bot_id) return null; // 忽略机器人（含自己）
     if (this.botId && message.user === this.botId) return null; // 自己的消息
-    const text = message.text ?? "";
+    const text = capInboundText(typeof message.text === "string" ? message.text : "");
     // app_mention 天然是 @；私聊（message.im）本就免 @，isMentioned 置 true 以
     // 免 mentionOnly 群聊门误杀（私聊 chatType 是 private，那道门本就不拦）。
     const isMentioned = kind === "mention" || kind === "im";
     const chatType: BotChatType = kind === "im" ? "private" : "group";
     const channel = message.channel ?? "";
-    const attachments: InboundMessage["attachments"] = (message.files ?? []).map((f) => ({
+    const attachments: InboundMessage["attachments"] = (Array.isArray(message.files) ? message.files : []).slice(0, BOT_ARRAY_MAX).map((f) => ({
       kind: "attachment",
       fileId: f.id ?? f.url_private ?? "",
       name: f.name,
@@ -455,7 +459,7 @@ export class SlackAdapter implements ChannelAdapter {
    * files:read scope），再从文件服务下载（带 bot token 的 Authorization 头）。
    * 只报方法名与状态码，不把含 token 的 URL 写进错误文案。
    */
-  async downloadFile(fileId: string): Promise<{ bytes: Buffer; fileName?: string | undefined; mimeType?: string | undefined }> {
+  async downloadFile(fileId: string, maxBytes: number = BOT_DOWNLOAD_MAX_BYTES): Promise<{ bytes: Buffer; fileName?: string | undefined; mimeType?: string | undefined }> {
     const info = await this.callApi<{ file?: { url_private?: string; name?: string; mimetype?: string } }>("files.info", { file: fileId });
     const url = info.file?.url_private;
     if (!url) throw new Error("Slack 未返回附件下载地址");
@@ -467,7 +471,8 @@ export class SlackAdapter implements ChannelAdapter {
         signal: controller.signal,
       });
       if (!res.ok) throw new Error(`Slack 附件下载失败（HTTP ${res.status}）`);
-      const buf = Buffer.from(await res.arrayBuffer());
+      // 第 46 批：流式累计封顶，超上限 abort。
+      const buf = await readResponseCapped(res, maxBytes, "Slack ");
       return {
         bytes: buf,
         fileName: info.file?.name,

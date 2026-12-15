@@ -14,7 +14,7 @@
 //     是空串，纯内容型响应会失效——本适配器照常归一化，正文为空就走空。
 //   - 群聊 @ 判定用消息自带的 mentions 数组（比 Telegram 的实体解析更直接）；
 //   - 测试不依赖真实 token / 真实 WebSocket：fetch 与 WebSocket 工厂都可注入。
-import type { BotChatType, ChannelAdapter, InboundMessage, OutgoingMessage } from "../types.ts";
+import { BOT_ARRAY_MAX, BOT_WS_FRAME_MAX_BYTES, capInboundText, pushInbox, type BotChatType, type ChannelAdapter, type InboundMessage, type OutgoingMessage } from "../types.ts";
 
 export const DISCORD_API_BASE = "https://discord.com/api/v10";
 export const DISCORD_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
@@ -209,9 +209,12 @@ export class DiscordAdapter implements ChannelAdapter {
   }
 
   private onGatewayMessage(ev: { data: unknown }): void {
+    // 第 46 批：单帧 ≤256KiB，超限整帧丢弃（不 JSON.parse 巨帧）。
+    const raw = typeof ev.data === "string" ? ev.data : String(ev.data ?? "");
+    if (Buffer.byteLength(raw, "utf-8") > BOT_WS_FRAME_MAX_BYTES) return;
     let msg: DiscordGatewayEvent;
     try {
-      msg = JSON.parse(String(ev.data)) as DiscordGatewayEvent;
+      msg = JSON.parse(raw) as DiscordGatewayEvent;
     } catch {
       return; // 非 JSON 帧丢弃
     }
@@ -219,8 +222,9 @@ export class DiscordAdapter implements ChannelAdapter {
     switch (msg.op) {
       case 10: { // HELLO：拿到心跳间隔，开始心跳。
         const d = (msg.d ?? {}) as { heartbeat_interval?: number };
-        if (typeof d.heartbeat_interval === "number" && d.heartbeat_interval > 0) {
-          this.heartbeatInterval = d.heartbeat_interval;
+        if (typeof d.heartbeat_interval === "number" && Number.isFinite(d.heartbeat_interval) && d.heartbeat_interval > 0) {
+          // 第 46 批：夹 1000–120000ms，防服务器给 0/极小值把心跳打成忙循环。
+          this.heartbeatInterval = Math.min(120000, Math.max(1000, Math.floor(d.heartbeat_interval)));
         }
         this.heartbeatAcked = true;
         this.startHeartbeat();
@@ -260,13 +264,13 @@ export class DiscordAdapter implements ChannelAdapter {
     }
     if (type === "MESSAGE_CREATE") {
       const inbound = this.toInbound(data as DiscordMessage | undefined);
-      if (inbound) this.inbox.push(inbound);
+      if (inbound) pushInbox(this.inbox, inbound);
     }
     if (type === "INTERACTION_CREATE") {
       // 审批按钮回调：把 message component 交互归一化成 viaCallback 的
       // InboundMessage，走与 Telegram 按钮同一条 decide() 链路。
       const inbound = this.toCallback(data as DiscordInteractionPayload | undefined);
-      if (inbound) this.inbox.push(inbound);
+      if (inbound) pushInbox(this.inbox, inbound);
     }
   }
 
@@ -361,8 +365,9 @@ export class DiscordAdapter implements ChannelAdapter {
 
   private toInbound(message: DiscordMessage | undefined): InboundMessage | null {
     if (!message || !message.author || message.author.bot) return null; // 忽略机器人（含自己）
-    const isMentioned = (message.mentions ?? []).some((m) => m.id === this.botId) || false;
-    const attachments: InboundMessage["attachments"] = (message.attachments ?? []).map((a) => ({
+    const mentions = (Array.isArray(message.mentions) ? message.mentions : []).slice(0, BOT_ARRAY_MAX);
+    const isMentioned = mentions.some((m) => m && m.id === this.botId) || false;
+    const attachments: InboundMessage["attachments"] = (Array.isArray(message.attachments) ? message.attachments : []).slice(0, BOT_ARRAY_MAX).map((a) => ({
       kind: "attachment",
       fileId: a.id,
       name: a.filename,
@@ -380,7 +385,7 @@ export class DiscordAdapter implements ChannelAdapter {
       senderRole: "member",
       isMentioned,
       messageId: message.id,
-      text: message.content ?? "",
+      text: capInboundText(typeof message.content === "string" ? message.content : ""),
       attachments,
       chatType,
       timestamp: message.timestamp ? Date.parse(message.timestamp) : Date.now(),
