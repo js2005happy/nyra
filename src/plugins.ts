@@ -350,7 +350,7 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
       else files[rel] = hash;
     }
     for (const rel of Object.keys(existing?.files ?? {})) {
-      if (!(rel in files) && keptModified.includes(rel)) files[rel] = (existing as PluginRecord).files[rel];
+      if (!(rel in files) && keptModified.includes(rel)) files[rel] = (existing as PluginRecord).files[rel]!;
     }
     let commit: string | null = null;
     if (resolved.kind === "git") {

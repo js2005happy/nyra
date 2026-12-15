@@ -475,7 +475,7 @@ export async function handoffPeer(opts: {
   }
   const m = text.match(/run_id\s+([0-9]{8}-[0-9]{6}-[0-9a-f]{6})/);
   if (!m) return recordOutcome("failed", null, `对端回包里没有 run_id：${text.slice(0, 200)}`);
-  return recordOutcome("accepted", m[1]);
+  return recordOutcome("accepted", m[1]!);
 }
 
 // ---------------------------------------------------------------------------

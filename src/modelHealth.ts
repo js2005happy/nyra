@@ -168,7 +168,7 @@ export function pruneDegraded(home: string, now = new Date()): number {
 export function filterHealthyChain(home: string, chain: string[], now = new Date()): string[] {
   if (chain.length <= 1) return [...chain];
   const degraded = new Set(listDegraded(home, now).map((e) => e.provider));
-  const kept = [chain[0], ...chain.slice(1).filter((name) => !degraded.has(name))];
+  const kept = [chain[0]!, ...chain.slice(1).filter((name) => !degraded.has(name))];
   return kept;
 }
 

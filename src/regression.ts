@@ -165,7 +165,7 @@ export function removeRegressionCase(home: string, id: string): boolean {
   const idx = store.cases.findIndex((c) => c.id === id);
   if (idx < 0) return false;
   const [removed] = store.cases.splice(idx, 1);
-  store.history.push({ at: nowIso(), action: "removed", caseId: id, note: removed.title });
+  store.history.push({ at: nowIso(), action: "removed", caseId: id, note: removed!.title });
   saveRegressionStore(home, store);
   return true;
 }

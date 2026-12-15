@@ -189,7 +189,7 @@ export function routeKey(home: string, key: string): RendezvousNode {
   if (!active.length) {
     throw new RendezvousError("没有 active 节点，路由不了（不静默本地执行，先登记节点：nyra rendezvous register <id> <endpoint>）");
   }
-  let best = active[0];
+  let best = active[0]!;
   let bestWeight = hrwWeight(key, best.id, best.weight);
   for (const node of active.slice(1)) {
     const w = hrwWeight(key, node.id, node.weight);

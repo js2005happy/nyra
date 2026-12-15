@@ -92,7 +92,7 @@ export function saveProactivityConfig(home: string, cfg: ProactivityConfig): voi
 }
 
 function hhmmToMinutes(s: string): number {
-  const [h, m] = s.split(":").map(Number);
+  const [h = NaN, m = NaN] = s.split(":").map(Number);
   return h * 60 + m;
 }
 
@@ -251,7 +251,7 @@ export function parseExpectedDue(text: string, now = new Date()): number | null 
   const weekMatch = /周([一二三四五六日天])/.exec(t);
   if (weekMatch) {
     const map: Record<string, number> = { "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 0, "天": 0 };
-    const target = map[weekMatch[1]];
+    const target = map[weekMatch[1]!]!;
     const d = new Date(now);
     let delta = (target - d.getDay() + 7) % 7;
     const candidate = at(d);

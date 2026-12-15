@@ -72,7 +72,7 @@ export async function handleMemoryTidy(argv: string[], home: string): Promise<nu
 
   if (cmd === "changes") {
     const limitIdx = argv.indexOf("--limit");
-    const limit = limitIdx >= 0 ? parseInt(argv[limitIdx + 1], 10) : 20;
+    const limit = limitIdx >= 0 ? parseInt(argv[limitIdx + 1] ?? "", 10) : 20;
     const changes = listTidyChanges(home, Number.isFinite(limit) ? limit : 20);
     if (changes.length === 0) {
       process.stdout.write("改动账本是空的（还没整理过）。\n");
@@ -113,7 +113,8 @@ export async function handleMemoryMeaning(argv: string[], home: string): Promise
     if (argv.includes("--enable")) cfg.enabled = true;
     if (argv.includes("--disable")) cfg.enabled = false;
     const modelIdx = argv.indexOf("--model");
-    if (modelIdx >= 0 && argv[modelIdx + 1]) cfg.model = argv[modelIdx + 1];
+    const model = modelIdx >= 0 ? argv[modelIdx + 1] : undefined;
+    if (model) cfg.model = model;
     saveMemoryEmbeddingsConfig(home, cfg);
     if (!cfg.enabled) {
       process.stdout.write("本地向量召回已关（默认）。已建的索引留在本机文件里，不删、不发出去。\n");
@@ -134,7 +135,7 @@ export async function handleMemoryMeaning(argv: string[], home: string): Promise
   if (cmd === "meaning") {
     const rest = argv.slice(1);
     const limitIdx = rest.indexOf("--limit");
-    const limit = limitIdx >= 0 ? parseInt(rest[limitIdx + 1], 10) : 5;
+    const limit = limitIdx >= 0 ? parseInt(rest[limitIdx + 1] ?? "", 10) : 5;
     const query = rest.filter((a, i) => a !== "--limit" && !(limitIdx >= 0 && i === limitIdx + 1)).join(" ").trim();
     if (!query) {
       process.stderr.write("用法：nyra memory meaning <一句话> [--limit N]\n");

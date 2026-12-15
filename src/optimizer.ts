@@ -354,7 +354,7 @@ export function decideProposal(
   proposal.updatedAt = nowIso();
   proposal.history.push({ at: nowIso(), action: decision, by: (by ?? "cli").trim() || "cli", note: (opts?.note ?? "").trim().slice(0, 200) });
   saveProposalStore(home, store);
-  audit(home, "proposal_decided", id, { decision, by: proposal.history[proposal.history.length - 1].by });
+  audit(home, "proposal_decided", id, { decision, by: proposal.history[proposal.history.length - 1]!.by });
   mirrorEvent(home, opts?.runId ?? null, "proposal_decided", { proposal_id: id, decision });
   return proposal;
 }
@@ -546,7 +546,7 @@ export function revertProposal(home: string, id: string, workdir: string, opts?:
 function getFlag(args: string[], name: string): string | null {
   const i = args.indexOf(name);
   if (i === -1 || i + 1 >= args.length) return null;
-  return args[i + 1];
+  return args[i + 1] ?? null;
 }
 
 function hasFlag(args: string[], name: string): boolean {

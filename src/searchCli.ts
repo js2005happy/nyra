@@ -25,7 +25,7 @@ export async function handleSearch(argv: string[], home: string): Promise<number
   let exportPath: string | undefined;
   let json = false;
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = argv[i]!;
     if (a === "--help" || a === "-h") {
       process.stdout.write(USAGE + "\n");
       return 0;

@@ -198,7 +198,7 @@ export function lookupCache(cache: ModelCache | null, model: string): ModelCache
   }
   const lower = model.trim().toLowerCase();
   const key = Object.keys(cache.models).find((k) => k.toLowerCase() === lower);
-  return key ? cache.models[key] : null;
+  return key ? cache.models[key] ?? null : null;
 }
 
 export interface ResolvedWindow {

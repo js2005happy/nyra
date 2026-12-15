@@ -55,7 +55,8 @@ export function parseSha256sums(text: string): Map<string, string> {
     if (!m) {
       throw new ReleaseVerifyError(`SHA256SUMS 里有一行格式不对：${line.slice(0, 80)}`);
     }
-    const [, hash, name] = m;
+    const hash = m[1]!;
+    const name = m[2]!;
     if (name.includes("/") || name.includes("\\") || name === ".." || name.includes("..")) {
       throw new ReleaseVerifyError(`SHA256SUMS 里有带路径的文件名：${name}`);
     }

@@ -159,7 +159,7 @@ export async function readPhoneScreen(opts: ReadPhoneScreenOpts): Promise<ReadPh
   const validated = validateSnapshot(raw);
   if (!validated.ok) throw new Error(`手机回的屏幕数据不合法：${validated.errors.join("；")}`);
   const snapshot = validated.snapshot;
-  const title = snapshot.elements.length > 0 ? snapshot.elements[0].text : undefined;
+  const title = snapshot.elements[0]?.text;
   try {
     checkPhoneRead(home, { appPackage: snapshot.app.package, appName: snapshot.app.name, title, sessionId: opts.sessionId });
   } catch (err) {

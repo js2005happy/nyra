@@ -50,7 +50,7 @@ const TOGGLE_TARGETS: ToggleTarget[] = ["validation", "tokens", "retry", "cache"
 function flagValue(argv: string[], flag: string): string | null {
   const i = argv.indexOf(flag);
   if (i < 0 || i + 1 >= argv.length) return null;
-  return argv[i + 1];
+  return argv[i + 1]!;
 }
 
 function flagInt(argv: string[], flag: string): number | null {
@@ -209,7 +209,7 @@ export async function handleMiddleware(argv: string[], homeOverride?: string): P
     }
     const { rejected } = validateApprovalModes({ [tool]: mode as ApprovalMode }, READONLY_TOOLS);
     if (rejected.length) {
-      process.stderr.write(`${rejected[0].reason}\n`);
+      process.stderr.write(`${rejected[0]!.reason}\n`);
       return 2;
     }
     const next: MiddlewareConfig = { ...config, approvalModes: { ...config.approvalModes } };

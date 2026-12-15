@@ -395,7 +395,7 @@ function applyUserFilter(accounts: Account[], filter: string | null): Account[] 
   if (!quoted) throw new ScimError(400, "只支持 userName eq / emails.value eq / active eq 这三种 filter", "invalidFilter");
   const [, attr, value] = quoted;
   if (attr === "userName" || attr === "emails.value") {
-    return accounts.filter((a) => a.email.toLowerCase() === value.toLowerCase());
+    return accounts.filter((a) => a.email.toLowerCase() === value?.toLowerCase());
   }
   throw new ScimError(400, "不支持的 filter 属性：" + attr, "invalidFilter");
 }
@@ -441,7 +441,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
   const home = req.home;
   const method = req.method.toUpperCase();
   const [rawPath, rawQuery] = req.path.split("?");
-  const path = rawPath.replace(/\/+$/, "") || "/";
+  const path = (rawPath ?? "").replace(/\/+$/, "") || "/";
   const query = new URLSearchParams(rawQuery ?? "");
 
   // SCIM 用自己的 Bearer token，不走 X-Nyra-Token。
@@ -783,7 +783,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
             // 形如 members[value eq "abc"] 或 members：前者只删指定成员，后者清全部。
             const match = opPath.match(/^members\[value eq "([^"]+)"\]$/);
             if (match) {
-              removeGroupMember(home, resourceId, match[1]);
+              removeGroupMember(home, resourceId, match[1]!);
             } else if (opPath === "members") {
               const next = loadScimGroups(home);
               const t = next.find((g) => g.id === resourceId);

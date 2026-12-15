@@ -109,7 +109,7 @@ const SUPPORTED_STEP_ACTIONS = new Set(["tap", "type"]);
 function paramNameOf(step: SkillStep): string | null {
   if (!step.param) return null;
   const m = /^\{\{(.+)\}\}$/.exec(step.param.trim());
-  return m ? m[1] : step.param;
+  return m ? m[1]! : step.param;
 }
 
 /**
@@ -128,7 +128,7 @@ export function preflightPhoneSkill(
     return `技能“${skill.name}”缺参数值：${missing.join("、")}（调用方给值，不许用空串或上次的值瞎填）`;
   }
   for (let i = 0; i < skill.steps.length; i++) {
-    const step = skill.steps[i];
+    const step = skill.steps[i]!;
     if (!SUPPORTED_STEP_ACTIONS.has(step.action)) {
       return step.action === "submit"
         ? `技能“${skill.name}”第 ${i + 1} 步是 submit，v1 不支持（动作意向没有 submit 字段）：停下来问用户，不硬编执行语义`
@@ -150,10 +150,10 @@ function findStepElement(
   step: SkillStep,
 ): { elementId: string; matchedBy: "identifier" | "label"; ambiguous: number } | null {
   const byId = snapshot.elements.filter((e) => e.id === step.identifier);
-  if (byId.length > 0) return { elementId: byId[0].id, matchedBy: "identifier", ambiguous: byId.length };
+  if (byId.length > 0) return { elementId: byId[0]!.id, matchedBy: "identifier", ambiguous: byId.length };
   if (step.label) {
     const byLabel = snapshot.elements.filter((e) => e.kind === step.role && e.text === step.label);
-    if (byLabel.length > 0) return { elementId: byLabel[0].id, matchedBy: "label", ambiguous: byLabel.length };
+    if (byLabel.length > 0) return { elementId: byLabel[0]!.id, matchedBy: "label", ambiguous: byLabel.length };
   }
   return null;
 }
@@ -275,7 +275,7 @@ export async function runPhoneSkill(
 
   try {
     for (let i = 0; i < skill.steps.length; i++) {
-      const step = skill.steps[i];
+      const step = skill.steps[i]!;
       budget.perStepUsed = 0;
       if (isPhoneStopped(home)) {
         return stopped("手机操作已紧急停止，剩余步骤作废（不排队、不续跑）", i);

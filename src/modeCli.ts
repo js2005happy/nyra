@@ -28,7 +28,7 @@ export function handleMode(argv: string[], home: string): number {
     process.stdout.write(formatModeStatus({
       approvalMode,
       namedMode: named,
-      lastSwitch: history.length > 0 ? history[history.length - 1] : null,
+      lastSwitch: history.length > 0 ? (history[history.length - 1] ?? null) : null,
     }) + "\n");
     return 0;
   }

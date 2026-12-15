@@ -1198,7 +1198,7 @@ export async function removeOrgCatalogTemplate(
   const book = loadCatalogBook(home);
   const idx = book.entries.findIndex((e) => e.org_id === org.id && e.name === templateName);
   if (idx < 0) throw new OrgSharingError(`组织 ${org.name} 的私有目录里没有模板 ${templateName}`);
-  const entry = book.entries[idx];
+  const entry = book.entries[idx]!;
   try { rmSync(join(resolveNyraHome(home), ORG_CATALOG_DIR, org.id, entry.file), { force: true }); } catch { /* ignore */ }
   book.entries.splice(idx, 1);
   saveCatalogBook(home, book);

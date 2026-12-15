@@ -56,7 +56,7 @@ function printUsage(): void {
 function parseFlag(argv: string[], name: string): string | null {
   const idx = argv.indexOf(name);
   if (idx < 0 || idx + 1 >= argv.length) return null;
-  return argv[idx + 1];
+  return argv[idx + 1] ?? null;
 }
 
 export async function handleProactivity(argv: string[], home: string): Promise<number> {
@@ -135,7 +135,7 @@ export async function handleProactivity(argv: string[], home: string): Promise<n
       process.stderr.write("用法：nyra proactivity expect <谁> <等什么> by <到点时间>，例：expect 供应商 发报价 by 明天 15:00\n");
       return 2;
     }
-    const who = argv[1];
+    const who = argv[1]!;
     const what = argv.slice(2, byIdx).join(" ");
     const whenText = argv.slice(byIdx + 1).join(" ");
     const dueAt = parseExpectedDue(whenText);

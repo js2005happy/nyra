@@ -87,7 +87,7 @@ const FILE_LINE_RE = /^\s*[-•·*]\s+((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.[A
 export function extractListedFiles(text: string): string[] {
   const stripped = text.replace(/```[\s\S]*?```/g, "");
   const found = new Set<string>();
-  for (const m of stripped.matchAll(FILE_LINE_RE)) found.add(m[1]);
+  for (const m of stripped.matchAll(FILE_LINE_RE)) found.add(m[1]!);
   return [...found];
 }
 

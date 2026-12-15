@@ -445,7 +445,7 @@ export async function removeMember(
   const account = await resolveAccountRef(home, accountRef, opts?.stores);
   const idx = org.members.findIndex((m) => m.account_id === account.id);
   if (idx < 0) throw new OrgError(`${account.email} 不在 ${org.name} 里`);
-  const leaving = org.members[idx];
+  const leaving = org.members[idx]!;
   const rest = org.members.filter((m) => m.account_id !== account.id);
   if (leaving.role === "admin" && rest.length > 0 && !rest.some((m) => m.role === "admin")) {
     throw new OrgError(`${account.email} 是 ${org.name} 最后一名管理员：先把别人升成 admin 再回收`);

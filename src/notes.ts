@@ -104,7 +104,7 @@ export function defaultNoteLibrary(home: string): NoteLibrary | null {
 export function resolveNoteLibrary(home: string, name?: string): NoteLibrary | null {
   const libs = loadNoteLibraries(home);
   if (!libs.length) return null;
-  if (!name) return libs[0];
+  if (!name) return libs[0] ?? null;
   return libs.find((l) => l.name === name) ?? null;
 }
 
@@ -177,7 +177,7 @@ export function parseNoteFrontmatter(text: string): NoteFrontmatter {
     if (inTagList) {
       const item = line.match(/^-\s+(.+)$/);
       if (item) {
-        const tag = item[1].trim().replace(/^["']|["']$/g, "");
+        const tag = item[1]!.trim().replace(/^["']|["']$/g, "");
         if (tag) tags.push(tag);
         continue;
       }
@@ -185,8 +185,8 @@ export function parseNoteFrontmatter(text: string): NoteFrontmatter {
     }
     const kv = line.match(/^([A-Za-z_-]+):\s*(.*)$/);
     if (!kv) continue;
-    const key = kv[1].toLowerCase();
-    const value = kv[2].trim();
+    const key = kv[1]!.toLowerCase();
+    const value = kv[2]!.trim();
     if (key === "title" && value) {
       title = value.replace(/^["']|["']$/g, "").trim();
     } else if (key === "tags") {
@@ -219,7 +219,7 @@ export function noteTitle(text: string, fallback: string): string {
   if (fm.title) return fm.title;
   for (const line of text.split("\n")) {
     const m = line.match(/^#\s+(.+)$/);
-    if (m) return m[1].trim();
+    if (m) return m[1]!.trim();
   }
   return fallback;
 }
@@ -235,7 +235,8 @@ export function extractNoteTags(text: string): string[] {
   const body = stripFencedCode(stripNoteFrontmatter(text));
   // # 前须是行首或非词字符：中文标点（。、，等）后也算，`foo#bar` 与 URL 里的 # 不算。
   for (const m of body.matchAll(/(?:^|[^\p{L}\p{N}_-])#([\p{L}\p{N}_-]+)/gu)) {
-    seen.add(m[1]);
+    const tag = m[1];
+    if (tag) seen.add(tag);
   }
   return [...seen].sort((a, b) => a.localeCompare(b));
 }
@@ -244,7 +245,7 @@ export function extractNoteTags(text: string): string[] {
 export function extractNoteLinks(text: string): string[] {
   const out: string[] = [];
   for (const m of stripFencedCode(text).matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)) {
-    const target = m[1].trim();
+    const target = (m[1] ?? "").trim();
     if (target) out.push(target);
   }
   return [...new Set(out)];

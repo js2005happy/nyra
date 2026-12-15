@@ -181,7 +181,7 @@ export function isDue(task: ScheduleTask, now: Date = new Date()): boolean {
   if (!task.at) return false;
   const [hour, minute] = task.at.split(":").map(Number);
   const scheduled = new Date(now);
-  scheduled.setHours(hour, minute, 0, 0);
+  scheduled.setHours(hour ?? NaN, minute ?? NaN, 0, 0);
   if (now < scheduled) return false;
   if (!task.last_run) return true;
   const last = new Date(task.last_run);

@@ -43,7 +43,7 @@ function numRawDataModules(ver: number): number {
 }
 
 function numDataCodewords(ver: number, ecl: ECL): number {
-  return Math.floor(numRawDataModules(ver) / 8) - ECC_CODEWORDS_PER_BLOCK[ecl][ver] * NUM_ERROR_CORRECTION_BLOCKS[ecl][ver];
+  return Math.floor(numRawDataModules(ver) / 8) - ECC_CODEWORDS_PER_BLOCK[ecl][ver]! * NUM_ERROR_CORRECTION_BLOCKS[ecl][ver]!;
 }
 
 // ---- GF(2^8) 上的 Reed-Solomon ----
@@ -62,8 +62,8 @@ function rsDivisor(degree: number): number[] {
   let root = 1;
   for (let i = 0; i < degree; i++) {
     for (let j = 0; j < degree; j++) {
-      result[j] = gfMul(result[j], root);
-      if (j + 1 < degree) result[j] ^= result[j + 1];
+      result[j] = gfMul(result[j]!, root);
+      if (j + 1 < degree) result[j] = result[j]! ^ result[j + 1]!;
     }
     root = gfMul(root, 0x02);
   }
@@ -75,14 +75,14 @@ function rsRemainder(data: number[], divisor: number[]): number[] {
   for (const b of data) {
     const factor = b ^ (result.shift() as number);
     result.push(0);
-    divisor.forEach((coef, i) => { result[i] ^= gfMul(coef, factor); });
+    divisor.forEach((coef, i) => { result[i] = result[i]! ^ gfMul(coef, factor); });
   }
   return result;
 }
 
 function addEccAndInterleave(data: number[], ver: number, ecl: ECL): number[] {
-  const numBlocks = NUM_ERROR_CORRECTION_BLOCKS[ecl][ver];
-  const blockEccLen = ECC_CODEWORDS_PER_BLOCK[ecl][ver];
+  const numBlocks = NUM_ERROR_CORRECTION_BLOCKS[ecl][ver]!;
+  const blockEccLen = ECC_CODEWORDS_PER_BLOCK[ecl][ver]!;
   const rawCodewords = Math.floor(numRawDataModules(ver) / 8);
   const numShortBlocks = numBlocks - (rawCodewords % numBlocks);
   const shortBlockLen = Math.floor(rawCodewords / numBlocks);
@@ -98,9 +98,9 @@ function addEccAndInterleave(data: number[], ver: number, ecl: ECL): number[] {
     blocks.push(dat.concat(ecc));
   }
   const result: number[] = [];
-  for (let i = 0; i < blocks[0].length; i++) {
+  for (let i = 0; i < blocks[0]!.length; i++) {
     blocks.forEach((blk, j) => {
-      if (i !== shortBlockLen - blockEccLen || j >= numShortBlocks) result.push(blk[i]);
+      if (i !== shortBlockLen - blockEccLen || j >= numShortBlocks) result.push(blk[i]!);
     });
   }
   return result;
@@ -121,8 +121,8 @@ class Matrix {
   }
 
   setFunc(x: number, y: number, dark: boolean): void {
-    this.modules[y][x] = dark;
-    this.isFunc[y][x] = true;
+    this.modules[y]![x] = dark;
+    this.isFunc[y]![x] = true;
   }
 
   alignmentPositions(): number[] {
@@ -141,7 +141,7 @@ class Matrix {
       this.setFunc(6, i, i % 2 === 0);
       this.setFunc(i, 6, i % 2 === 0);
     }
-    for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]]) {
+    for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]] as const) {
       for (let dy = -4; dy <= 4; dy++) {
         for (let dx = -4; dx <= 4; dx++) {
           const x = cx + dx;
@@ -158,7 +158,7 @@ class Matrix {
         if ((i === 0 && j === 0) || (i === 0 && j === n - 1) || (i === n - 1 && j === 0)) continue;
         for (let dy = -2; dy <= 2; dy++) {
           for (let dx = -2; dx <= 2; dx++) {
-            this.setFunc(pos[i] + dx, pos[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+            this.setFunc(pos[i]! + dx, pos[j]! + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
           }
         }
       }
@@ -210,8 +210,8 @@ class Matrix {
           const x = right - j;
           const upward = ((right + 1) & 2) === 0;
           const y = upward ? size - 1 - vert : vert;
-          if (!this.isFunc[y][x] && i < total) {
-            this.modules[y][x] = ((data[i >>> 3] >>> (7 - (i & 7))) & 1) !== 0;
+          if (!this.isFunc[y]![x] && i < total) {
+            this.modules[y]![x] = ((data[i >>> 3]! >>> (7 - (i & 7))) & 1) !== 0;
             i++;
           }
         }
@@ -223,7 +223,7 @@ class Matrix {
   applyMask(mask: number): void {
     for (let y = 0; y < this.size; y++) {
       for (let x = 0; x < this.size; x++) {
-        if (this.isFunc[y][x]) continue;
+        if (this.isFunc[y]![x]) continue;
         let inv: boolean;
         switch (mask) {
           case 0: inv = (x + y) % 2 === 0; break;
@@ -235,7 +235,7 @@ class Matrix {
           case 6: inv = (((x * y) % 2) + ((x * y) % 3)) % 2 === 0; break;
           default: inv = (((x + y) % 2) + ((x * y) % 3)) % 2 === 0; break;
         }
-        if (inv) this.modules[y][x] = !this.modules[y][x];
+        if (inv) this.modules[y]![x] = !this.modules[y]![x];
       }
     }
   }
@@ -245,8 +245,8 @@ class Matrix {
     const m = this.modules;
     let score = 0;
     const lines: boolean[][] = [];
-    for (let y = 0; y < size; y++) lines.push(m[y]);
-    for (let x = 0; x < size; x++) lines.push(m.map((row) => row[x]));
+    for (let y = 0; y < size; y++) lines.push(m[y]!);
+    for (let x = 0; x < size; x++) lines.push(m.map((row) => row[x]!));
     const finderA = [true, false, true, true, true, false, true, false, false, false, false];
     const finderB = [...finderA].reverse();
     const eq = (a: boolean[], b: boolean[], off: number): boolean => b.every((v, i) => a[off + i] === v);
@@ -266,8 +266,8 @@ class Matrix {
     }
     for (let y = 0; y < size - 1; y++) {
       for (let x = 0; x < size - 1; x++) {
-        const c = m[y][x];
-        if (c === m[y][x + 1] && c === m[y + 1][x] && c === m[y + 1][x + 1]) score += 3;
+        const c = m[y]![x];
+        if (c === m[y]![x + 1] && c === m[y + 1]![x] && c === m[y + 1]![x + 1]) score += 3;
       }
     }
     let dark = 0;
@@ -297,7 +297,7 @@ function encodeData(payload: Uint8Array, ver: number, ecl: ECL): number[] {
   const out: number[] = [];
   for (let i = 0; i < bits.length; i += 8) {
     let v = 0;
-    for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j];
+    for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j]!;
     out.push(v);
   }
   return out;
@@ -365,7 +365,7 @@ export function toTerminal(matrix: boolean[][], opts?: { border?: number; ansi?:
   const dark = (x: number, y: number): boolean => {
     const xx = x - border;
     const yy = y - border;
-    return xx >= 0 && xx < size && yy >= 0 && yy < size && matrix[yy][xx];
+    return xx >= 0 && xx < size && yy >= 0 && yy < size && matrix[yy]![xx]!;
   };
   const lines: string[] = [];
   for (let y = 0; y < dim; y += 2) {

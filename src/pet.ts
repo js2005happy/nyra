@@ -26,7 +26,7 @@ interface Face { eyes: [string, string]; mouth: string; spark?: boolean; hand?: 
 function faceFor(state: PetState, tick: number): Face {
   switch (state) {
     case "blink": return { eyes: ["─", "─"], mouth: "‿" };
-    case "thinking": { const e = THINK_EYES[((tick % 4) + 4) % 4]; return { eyes: [e, e], mouth: "·" }; }
+    case "thinking": { const e = THINK_EYES[((tick % 4) + 4) % 4]!; return { eyes: [e, e], mouth: "·" }; }
     case "happy": return { eyes: ["^", "^"], mouth: "◡", spark: true };
     case "worried": return { eyes: ["ó", "ò"], mouth: "~", sweat: true };
     case "approval": return { eyes: ["•", "•"], mouth: "o", hand: true };
@@ -208,7 +208,7 @@ export class PetController {
       if (!this.running) return;
       if (this.state === "idle" && this.clock.random() < 0.5) {
         const quips = idleQuips();
-        this.say(quips[Math.floor(this.clock.random() * quips.length)]);
+        this.say(quips[Math.floor(this.clock.random() * quips.length)]!);
       }
       this.scheduleIdleQuip();
     }, 45_000);
@@ -229,8 +229,8 @@ export class PetController {
   setMood(mood: Exclude<PetState, "blink">): void {
     this.mood = mood;
     this.state = mood;
-    if (mood === "happy" && this.clock.random() < 0.3) { const q = happyQuips(); this.say(q[Math.floor(this.clock.random() * q.length)]); }
-    if (mood === "worried") { const q = worriedQuips(); this.say(q[Math.floor(this.clock.random() * q.length)]); }
+    if (mood === "happy" && this.clock.random() < 0.3) { const q = happyQuips(); this.say(q[Math.floor(this.clock.random() * q.length)]!); }
+    if (mood === "worried") { const q = worriedQuips(); this.say(q[Math.floor(this.clock.random() * q.length)]!); }
     if (mood === "approval") this.say(approvalQuip(), true);
     if (mood === "happy" || mood === "worried") {
       this.later(() => {

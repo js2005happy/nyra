@@ -81,7 +81,7 @@ export async function buildPlan(
     if (!response || typeof response !== "object") throw new PlanError("模型返回内容无效");
     let message: Record<string, unknown>;
     try {
-      message = (response.choices as Record<string, unknown>[])[0].message as Record<string, unknown>;
+      message = (response.choices as Record<string, unknown>[])[0]!.message as Record<string, unknown>;
     } catch {
       throw new PlanError("模型没有返回有效的规划消息");
     }

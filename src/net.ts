@@ -60,7 +60,7 @@ function parseIpv4(host: string): number | null {
   if (!m) return null;
   const parts = m.slice(1).map((p) => Number(p));
   if (parts.some((p) => p > 255)) return null;
-  return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+  return ((parts[0]! << 24) | (parts[1]! << 16) | (parts[2]! << 8) | parts[3]!) >>> 0;
 }
 
 export function isPrivateOrReservedIp(ip: string): boolean {
@@ -68,11 +68,11 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   // IPv4 映射的 IPv6 地址（::ffff:10.0.0.1）：解包后按 IPv4 判断。
   // 注意 URL 解析器会把 ::ffff:10.0.0.1 规范化成 ::ffff:a00:1（十六进制两段），两种写法都要认。
   const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(h);
-  if (mapped) return isPrivateOrReservedIp(mapped[1]);
+  if (mapped) return isPrivateOrReservedIp(mapped[1]!);
   const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
   if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16);
-    const lo = parseInt(mappedHex[2], 16);
+    const hi = parseInt(mappedHex[1]!, 16);
+    const lo = parseInt(mappedHex[2]!, 16);
     const v4 = ((hi << 16) | lo) >>> 0;
     return PRIVATE_IPV4_RANGES.some(([loRange, hiRange]) => v4 >= loRange && v4 <= hiRange);
   }

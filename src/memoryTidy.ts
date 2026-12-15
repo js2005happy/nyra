@@ -158,7 +158,7 @@ export function proposeTidy(home: string, opts?: { by?: string }): TidyProposal 
   const changes: TidyChange[] = [];
   let deferredGroups = 0;
   for (const g of groups) {
-    const kept = g[g.length - 1];
+    const kept = g[g.length - 1]!;
     const toDelete = g.slice(0, -1);
     // 组是原子的：要么整组合并、要么整组留到下一轮。第一组即使超上限也整组
     // 处理（一组就是同一内容、留一条，合并本身不丢信息；拆半组会留半合并的

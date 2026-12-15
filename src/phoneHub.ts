@@ -128,7 +128,7 @@ export function resolvePhoneTargetName(home: string, hint?: string): string | nu
     return null;
   }
   const phones = readHubDevices(home).filter((d) => d.kind === "phone");
-  if (phones.length === 1) return phones[0].name;
+  if (phones.length === 1) return phones[0]!.name;
   return null;
 }
 

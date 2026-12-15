@@ -589,7 +589,7 @@ function newFriendCode(): string {
   const bytes = randomBytes(8);
   const group = (off: number): string => {
     let s = "";
-    for (let i = 0; i < 4; i++) s += CODE_ALPHABET[bytes[off + i] % CODE_ALPHABET.length];
+    for (let i = 0; i < 4; i++) s += CODE_ALPHABET[bytes[off + i]! % CODE_ALPHABET.length]!;
     return s;
   };
   return `NYR-${group(0)}-${group(4)}`;

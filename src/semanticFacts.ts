@@ -234,7 +234,7 @@ export function getSemanticFact(
     .filter((r) => r.id === id)
     .sort((a, b) => a.revision - b.revision);
   if (!history.length) return null;
-  return { fact: toFact(history[history.length - 1]), history };
+  return { fact: toFact(history[history.length - 1]!), history };
 }
 
 export interface CreateSemanticFactInput {
@@ -291,7 +291,7 @@ export function createSemanticFact(
     createdAt: now,
     updatedAt: now,
     validUntil: input.validUntil ?? null,
-    supersedes: contradicted.length ? contradicted.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0].id : null,
+    supersedes: contradicted.length ? contradicted.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0]!.id : null,
     supersededBy: null,
     actor: opts.actor ?? "cli",
   };
@@ -380,7 +380,7 @@ export function searchSemanticFacts(
   const queryTokens = tokenize(query || "");
   if (!facts.length || !queryTokens.length) return [];
   const docTokens = facts.map((f) => tokenize(`${f.subject} ${f.content}`));
-  return scoreBm25(queryTokens, docTokens, limit).map(([score, i]) => ({ score, fact: facts[i] }));
+  return scoreBm25(queryTokens, docTokens, limit).map(([score, i]) => ({ score, fact: facts[i]! }));
 }
 
 /** 每条检索结果附来源（事实 id、关联记忆条目、来源会话、生效与有效期），与记忆检索同口径。 */
@@ -460,7 +460,8 @@ export function parseFactDrafts(text: string, userTurns: readonly string[]): Sem
     const norm = normalizeFactContent(content);
     if (!norm || seen.has(norm)) continue;
     seen.add(norm);
-    const evidenceSource = userTurns.find((t) => t.includes(quotes[0])) ?? quotes[0];
+    const firstQuote = quotes[0]!;
+    const evidenceSource = userTurns.find((t) => t.includes(firstQuote)) ?? firstQuote;
     out.push({ subject, content, category, evidenceQuotes: quotes, evidenceSource, validUntil });
     if (out.length >= SEMANTIC_FACT_MAX_PER_SESSION) break;
   }
@@ -569,7 +570,7 @@ export async function runModelExtraction(
   const kept: string[] = [];
   let chars = 0;
   for (let i = userTurns.length - 1; i >= 0; i--) {
-    const t = userTurns[i];
+    const t = userTurns[i]!;
     if (chars + t.length > SEMANTIC_FACT_INPUT_MAX_CHARS && kept.length > 0) break;
     kept.unshift(t);
     chars += t.length;

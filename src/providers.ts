@@ -523,13 +523,13 @@ export function findCodexBinary(binaryOverride?: string): string {
 export function parseCodexVersion(text: string): [number, number, number] | null {
   const m = /(\d+)\.(\d+)\.(\d+)/.exec(text || "");
   if (!m) return null;
-  return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)];
+  return [parseInt(m[1]!, 10), parseInt(m[2]!, 10), parseInt(m[3]!, 10)];
 }
 
 function versionAtLeast(v: [number, number, number], min: [number, number, number]): boolean {
   for (let i = 0; i < 3; i++) {
-    if (v[i] > min[i]) return true;
-    if (v[i] < min[i]) return false;
+    if (v[i]! > min[i]!) return true;
+    if (v[i]! < min[i]!) return false;
   }
   return true;
 }
@@ -705,7 +705,7 @@ export class CliProvider implements ProviderLike {
     const [bin, ...args] = argv;
     try {
       const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolvePromise) => {
-        const child = spawn(bin, args, {
+        const child = spawn(bin!, args, {
           cwd: workdir, env: codexChildEnv(), detached: true,
           stdio: ["pipe", "pipe", "pipe"],
         });
@@ -886,23 +886,23 @@ export class FallbackProvider implements ProviderLike {
     this.health = opts.health ?? undefined;
   }
 
-  get name(): string { return this.providers[this.activeIndex].name; }
-  get model(): string { return this.providers[this.activeIndex].model; }
-  get baseUrl(): string { return this.providers[this.activeIndex].baseUrl; }
+  get name(): string { return this.providers[this.activeIndex]!.name; }
+  get model(): string { return this.providers[this.activeIndex]!.model; }
+  get baseUrl(): string { return this.providers[this.activeIndex]!.baseUrl; }
 
   redact(text: string): string {
-    return this.providers[this.activeIndex].redact(text);
+    return this.providers[this.activeIndex]!.redact(text);
   }
 
   hasCredentials(): boolean {
-    return this.providers[0].hasCredentials();
+    return this.providers[0]!.hasCredentials();
   }
 
   /** 附加到每次 chat 请求体的字段（推理档位等）。未设置则不加任何键。 */
   extraBody?: Record<string, unknown>;
 
   async listModels(timeout = 30): Promise<string[]> {
-    return this.providers[this.activeIndex].listModels(timeout);
+    return this.providers[this.activeIndex]!.listModels(timeout);
   }
 
   async chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>> {
@@ -916,7 +916,7 @@ export class FallbackProvider implements ProviderLike {
     const started = Date.now();
     const budgetMs = timeout * 2 * 1000;
     providerLoop: for (let index = 0; index < this.providers.length; index++) {
-      const provider = this.providers[index];
+      const provider = this.providers[index]!;
       const remainingMs = budgetMs - (Date.now() - started);
       if (index > 0 && remainingMs < 100) break;
       const attemptTimeout0 = index === 0 ? timeout : Math.min(timeout, remainingMs / 1000);
@@ -973,7 +973,7 @@ export class FallbackProvider implements ProviderLike {
           }
           if (!exc.recoverable) throw exc;
           if (index + 1 >= this.providers.length) break providerLoop;
-          const nxt = this.providers[index + 1];
+          const nxt = this.providers[index + 1]!;
           // Kooyu 429 接力：限流/配额触发时配一份接力摘要（最近任务 + 最近进展 +
           // 已做修改），挂在切换记录上；落盘与通知引用由 recordModelSwitch /
           // formatModelSwitchNotice 做。非限流切换没有摘要。
@@ -1032,27 +1032,27 @@ export class KeyRotatingProvider implements ProviderLike {
     this.onRetry = opts.onRetry ?? null;
   }
 
-  get name(): string { return this.providers[this.activeIndex].name; }
-  get model(): string { return this.providers[this.activeIndex].model; }
-  get baseUrl(): string { return this.providers[this.activeIndex].baseUrl; }
+  get name(): string { return this.providers[this.activeIndex]!.name; }
+  get model(): string { return this.providers[this.activeIndex]!.model; }
+  get baseUrl(): string { return this.providers[this.activeIndex]!.baseUrl; }
 
   redact(text: string): string {
-    return this.providers[this.activeIndex].redact(text);
+    return this.providers[this.activeIndex]!.redact(text);
   }
 
   hasCredentials(): boolean {
-    return this.providers[0].hasCredentials();
+    return this.providers[0]!.hasCredentials();
   }
 
   /** 附加到每次 chat 请求体的字段（推理档位等）。未设置则不加任何键。 */
   extraBody?: Record<string, unknown>;
 
   async listModels(timeout = 30): Promise<string[]> {
-    return this.providers[this.activeIndex].listModels(timeout);
+    return this.providers[this.activeIndex]!.listModels(timeout);
   }
 
   private label(index: number): string {
-    return `${this.providers[index].name} key ${index + 1}`;
+    return `${this.providers[index]!.name} key ${index + 1}`;
   }
 
   private safeError(provider: ProviderLike, exc: ProviderError): string {
@@ -1076,7 +1076,7 @@ export class KeyRotatingProvider implements ProviderLike {
     const started = Date.now();
     const budgetMs = timeout * 2 * 1000;
     keyLoop: for (let index = 0; index < this.providers.length; index++) {
-      const provider = this.providers[index];
+      const provider = this.providers[index]!;
       const remainingMs = budgetMs - (Date.now() - started);
       if (index > 0 && remainingMs < 100) break;
       let attemptTimeout = index === 0 ? timeout : Math.min(timeout, remainingMs / 1000);
@@ -1203,7 +1203,7 @@ export function buildProviderChain(
     }
     providers.push(candidate);
   }
-  if (providers.length === 1) return providers[0];
+  if (providers.length === 1) return providers[0]!;
   return new FallbackProvider(providers, onSwitch ?? null, { onRetry: opts?.onRetry ?? null, health: opts?.health ?? undefined });
 }
 

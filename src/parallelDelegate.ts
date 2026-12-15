@@ -263,7 +263,7 @@ const results: ParallelThreadResult[] = new Array(tasks.length);
 let next = 0;
 
 async function runThread(index: number): Promise<void> {
-const spec = tasks[index];
+const spec = tasks[index]!;
 const threadStartedAt = Date.now();
 // 每个线程一个取消控制器：超时或整批取消时先 abort 它，再等宽限期
 // 确认底层停下（runThreadWithCancel）。槽位只有线程落定或宽限到期

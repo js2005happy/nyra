@@ -52,7 +52,9 @@ export interface ResearchReport {
 export function extractAnswer(resp: Record<string, unknown>): [string, Record<string, unknown> | null] {
   try {
     const choices = resp.choices as Record<string, unknown>[];
-    const content = (choices[0].message as Record<string, unknown>).content as string;
+    const first = choices[0];
+    if (!first) throw new Error("bad content");
+    const content = (first.message as Record<string, unknown>).content as string;
     if (typeof content !== "string" && content !== null && content !== undefined) {
       throw new Error("bad content");
     }

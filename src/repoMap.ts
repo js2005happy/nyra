@@ -110,10 +110,10 @@ function extractTsSignatures(source: string, stripComment: (l: string) => string
     if (m) { out.push(`${m[1] ? "export " : ""}${m[3]}(${m[6]})`); continue; }
     m = re.exec(raw);
     if (m) {
-      const name = m[5];
+      const name = m[5]!;
       // 过滤控制流关键字（if/for/while/switch/catch 的括号误匹配）。
       if (["if", "for", "while", "switch", "catch", "with"].includes(name)) continue;
-      out.push(`${m[1] ? "export " : ""}${m[3] ? "async " : ""}${name}(${m[7].trim()})`);
+      out.push(`${m[1] ? "export " : ""}${m[3] ? "async " : ""}${name}(${m[7]!.trim()})`);
     }
   }
   return out;
@@ -127,7 +127,7 @@ function extractPythonSignatures(source: string): string[] {
     let m = clsRe.exec(raw);
     if (m) { out.push(`class ${m[1]}`); continue; }
     m = fnRe.exec(raw);
-    if (m) out.push(`${m[1] ? "async " : ""}def ${m[2]}(${m[3].trim()})`);
+    if (m) out.push(`${m[1] ? "async " : ""}def ${m[2]}(${m[3]!.trim()})`);
   }
   return out;
 }
@@ -143,9 +143,9 @@ function extractGoRustSignatures(source: string): string[] {
     let m = typeRe.exec(raw);
     if (m) { out.push(`${m[1] ? "pub " : ""}${m[2]} ${m[3]}`); continue; }
     m = rustFnRe.exec(raw);
-    if (m) { out.push(`${m[1] ? "pub " : ""}${m[2] ? "async " : ""}fn ${m[3]}(${m[5].trim()})`); continue; }
+    if (m) { out.push(`${m[1] ? "pub " : ""}${m[2] ? "async " : ""}fn ${m[3]}(${m[5]!.trim()})`); continue; }
     m = goFnRe.exec(raw);
-    if (m) out.push(`func ${m[2]}(${m[3].trim()})`);
+    if (m) out.push(`func ${m[2]}(${m[3]!.trim()})`);
   }
   return out;
 }
@@ -161,7 +161,7 @@ function extractJavaLikeSignatures(source: string): string[] {
     if (fm && fm[2]) {
       const name = fm[2];
       if (["if", "for", "while", "switch", "catch", "return", "new", "synchronized"].includes(name)) continue;
-      out.push(`${name}(${fm[3].trim()})`);
+      out.push(`${name}(${fm[3]!.trim()})`);
     }
   }
   return out;
@@ -177,7 +177,7 @@ function extractGenericSignatures(source: string, stripComment: (l: string) => s
     if (m && m[2]) {
       const name = m[2].replace(/^[*&]/, "");
       if (["if", "for", "while", "switch", "return"].includes(name)) continue;
-      out.push(`${name}(${m[3].trim()})`);
+      out.push(`${name}(${m[3]!.trim()})`);
     }
   }
   return out;
@@ -297,7 +297,7 @@ export function buildRepoMap(opts: RepoMapOptions): RepoMapResult {
 
   // 一个文件都放不下（极窄预算）：至少保留第一个文件的头部签名。
   if (!sections.length && perFile.length) {
-    const f = perFile[0];
+    const f = perFile[0]!;
     const head = `### ${f.rel}\n${f.sigs.slice(0, Math.max(1, Math.floor(budgetChars / 8))).join("\n")}\n`;
     sections.push(head);
     sigCount += f.sigs.length;

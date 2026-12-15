@@ -121,7 +121,7 @@ export function resolvePresetFallbackChain(
     .map((name, i) => ({ name, rank: providerPresetRank(name, scored), order: i }))
     .sort((a, b) => (a.rank - b.rank) || (a.order - b.order))
     .map((r) => r.name);
-  const ordered = [allowlist[0], ...ranked];
+  const ordered = [allowlist[0]!, ...ranked];
   // 开关关着：只留主模型（与 resolveFallbackChain 关着时的口径一致）。
   const base = resolveFallbackChain(config, primary, enabled);
   if (base.length <= 1) return base;

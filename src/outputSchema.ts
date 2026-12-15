@@ -53,7 +53,7 @@ function tryParse(s: string): { ok: boolean; value: unknown } {
 export function extractJsonCandidate(text: string): { found: boolean; value: unknown } {
   const fenced = text.match(/```(?:json)?\s*\n?([\s\S]*?)```/);
   if (fenced) {
-    const parsed = tryParse(fenced[1].trim());
+    const parsed = tryParse(fenced[1]!.trim());
     if (parsed.ok) return { found: true, value: parsed.value };
   }
   const whole = tryParse(text.trim());

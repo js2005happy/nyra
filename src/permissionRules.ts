@@ -85,6 +85,7 @@ export function parseRule(raw: string): PermissionRule | null {
   const m = RULE_RE.exec(text);
   if (!m) return null;
   const tool = m[1];
+  if (!tool) return null;
   const inner = m[2];
   const specifier = inner === undefined ? null : inner.trim();
   return { raw: text, tool, specifier: specifier === "" ? null : specifier };
@@ -169,7 +170,10 @@ export function matchPathGlob(pattern: string, filePath: string): boolean {
       return false;
     }
     if (si >= fSegs.length) return false;
-    return segmentMatch(pSegs[pi], fSegs[si]) && rec(pi + 1, si + 1);
+    const pSeg = pSegs[pi];
+    const fSeg = fSegs[si];
+    if (pSeg === undefined || fSeg === undefined) return false;
+    return segmentMatch(pSeg, fSeg) && rec(pi + 1, si + 1);
   };
   return rec(0, 0);
 }

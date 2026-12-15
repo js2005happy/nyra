@@ -51,7 +51,7 @@ const PAIR_STATE_LABEL: Record<PhonePairState, string> = {
 
 function flagValue(argv: string[], name: string): string | null {
   const i = argv.indexOf(name);
-  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+  return i >= 0 && i + 1 < argv.length ? argv[i + 1]! : null;
 }
 
 const SETUP_CHECKLIST: string[] = [

@@ -463,7 +463,7 @@ export function decideReviewItem(
   const items = loadReviewQueue(home);
   const idx = items.findIndex((i) => i.id === id);
   if (idx < 0) throw new ReviewQueueError(`审阅项不存在：${id}`);
-  const item = items[idx];
+  const item = items[idx]!;
   if (item.status !== "pending") {
     throw new ReviewQueueError(`只能批复 pending 的审阅项，当前状态为 ${item.status}`);
   }
@@ -508,7 +508,7 @@ export async function verifyReviewItem(
   const items = loadReviewQueue(home);
   const idx = items.findIndex((i) => i.id === id);
   if (idx < 0) throw new ReviewQueueError(`审阅项不存在：${id}`);
-  const item = items[idx];
+  const item = items[idx]!;
   if (item.status !== "pending" && item.status !== "approved") {
     throw new ReviewQueueError(`只能验证 pending 或 approved 的审阅项，当前状态为 ${item.status}`);
   }
@@ -606,7 +606,7 @@ export function applyReviewItem(
   const items = loadReviewQueue(home);
   const idx = items.findIndex((i) => i.id === id);
   if (idx < 0) throw new ReviewQueueError(`审阅项不存在：${id}`);
-  const item = items[idx];
+  const item = items[idx]!;
   if (item.status !== "approved") {
     throw new ReviewQueueError(`只能应用 approved 的审阅项，当前状态为 ${item.status}`);
   }
@@ -703,7 +703,7 @@ export async function handleReview(argv: string[], home: string): Promise<number
   const cmd = argv[0];
   const flag = (name: string): string | null => {
     const i = argv.indexOf(name);
-    return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+    return i >= 0 && i + 1 < argv.length ? (argv[i + 1] ?? null) : null;
   };
   const warnEvidence = (channel: EvidenceChannel): void => {
     if (channel === "none") {

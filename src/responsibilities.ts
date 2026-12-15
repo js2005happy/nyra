@@ -471,7 +471,7 @@ const PATROL_CONCLUSION_RE = /^巡查结论：(有发现|无发现)\s*$/;
 export function parsePatrolConclusion(output: string): boolean {
   const lines = output.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
-    const m = PATROL_CONCLUSION_RE.exec(lines[i].trim());
+    const m = PATROL_CONCLUSION_RE.exec(lines[i]!.trim());
     if (m) return m[1] === "有发现";
   }
   return true;

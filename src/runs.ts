@@ -966,7 +966,7 @@ let body = "";
 try { body = readFileSync(path, "utf-8");} catch { body = "";}
 for (const line of body.split("\n")) {
 const m = VERIFY_LINE_RE.exec(line);
-if (m && m[1].trim()) return [m[1].trim(), AGENTS_VERIFY_SOURCE];
+if (m && m[1]!.trim()) return [m[1]!.trim(), AGENTS_VERIFY_SOURCE];
 }
 }
 return [null, null];
@@ -1385,7 +1385,7 @@ return state;
 appendEvent(runId: string, type: string, fields: Record<string, unknown> = {}): void {
 if (!(type in EVENT_FIELDS)) throw new Error("运行事件无效");
 const event: Record<string, unknown> = { at: nowIso(), type};
-for (const key of EVENT_FIELDS[type]) {
+for (const key of EVENT_FIELDS[type]!) {
 if (key in fields) {
 const value = fields[key];
 if (value!== null && typeof value!== "string" && typeof value!== "boolean" && typeof value!== "number") {
@@ -1850,13 +1850,13 @@ let count = 0;
 const repaired: Record<string, unknown>[] = [];
 let index = 0;
 while (index < messages.length) {
-const message = messages[index];
+const message = messages[index]!;
 repaired.push(message);
 const calls = message.role === "assistant"? (message.tool_calls as Record<string, unknown>[] | undefined): undefined;
 if (!calls ||!calls.length) { index += 1; continue;}
 let end = index + 1;
-while (end < messages.length && messages[end].role === "tool") {
-repaired.push(messages[end]);
+while (end < messages.length && messages[end]!.role === "tool") {
+repaired.push(messages[end]!);
 end += 1;
 }
 const results = new Set(

@@ -343,7 +343,7 @@ export function approveMemoryProposal(
   const list = readMemoryProposals(home);
   const idx = list.findIndex((p) => p.id === id);
   if (idx < 0) return { ok: false, proposal: null, entryId: null, reason: "not-found", message: `找不到候选记忆 ${id}` };
-  const proposal = list[idx];
+  const proposal = list[idx]!;
   if (proposal.status !== "pending") {
     return { ok: false, proposal, entryId: proposal.entryId, reason: "already-decided", message: `候选记忆 ${id} 已决定过（${proposal.status}），不能再确认` };
   }
@@ -414,7 +414,7 @@ export function rejectMemoryProposal(
   const list = readMemoryProposals(home);
   const idx = list.findIndex((p) => p.id === id);
   if (idx < 0) return { ok: false, proposal: null, message: `找不到候选记忆 ${id}` };
-  const proposal = list[idx];
+  const proposal = list[idx]!;
   if (proposal.status !== "pending") {
     return { ok: false, proposal, message: `候选记忆 ${id} 已决定过（${proposal.status}），不能再拒绝` };
   }
