@@ -481,5 +481,5 @@ test("SkillSedimentationTest.test_cli_skills_status_enable_draft_approve", () =>
     expect(run(["skills", "draft", "20990101-000000-abcdef"]).status).toBe(1);
     // 配置落盘。
     const saved = JSON.parse(readFileSync(join(nyraHome, "config.json"), "utf-8")) as Record<string, unknown>;
-    expect((saved.skill_sedimentation as Record<string, unknown>).enabled).toBe(true);
-  });
+    expect((saved.skill_sedimentation as Record<string, unknown>).enabled).toBe(true);    // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计）。
+  }, 30000);

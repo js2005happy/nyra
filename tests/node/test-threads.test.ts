@@ -328,4 +328,6 @@ test("ThreadsTest.test_cli_full_flow", () => {
   expect(runCli(home, workdir, ["thread", "remove", id]).status).toBe(2);
   expect(runCli(home, workdir, ["thread", "remove", id, "--yes"]).status).toBe(0);
   expect(runCli(home, workdir, ["thread", "show", id]).status).toBe(1);
-});
+  // 14 个 CLI 子进程串行（单次启动约 215ms，第 19 批懒加载后实测），
+  // 构造性耗时贴 5 秒默认上限，故显式 30 秒（先例 test-cli-batch3）。
+}, 30000);

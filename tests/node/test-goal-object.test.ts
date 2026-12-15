@@ -408,4 +408,5 @@ test("GoalObjectTest.test_cli_end_to_end", () => {
   r = runCli(home, ["goal"]);
   expect(r.status).toBe(2);
   expect(r.stdout).toContain("nyra goal");
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);

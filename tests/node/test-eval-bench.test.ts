@@ -512,4 +512,5 @@ test("nyra eval CLI 全程：场景、成绩单、基准集、探针、清单", 
   expect(unknown.status).toBe(1);
   const missing = runCli(home, workdir, ["eval", "scorecard", join(workdir, "nope.json")]);
   expect(missing.status).toBe(1);
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);

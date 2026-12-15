@@ -355,7 +355,8 @@ test("TrustLadderTest.test_cli_end_to_end", () => {
   const usage = runCli(home, ["trust"]);
   expect(usage.status).toBe(2);
   expect(usage.stdout).toContain("nyra trust");
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);
 
 test("TrustLadderTest.test_cli_spot_check_review_flow", () => {
   const home = tmpHome();

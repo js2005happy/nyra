@@ -431,7 +431,8 @@ test("CLI 全流程：add / list / show / check / enable / disable / config / re
   r = runCli(home, ["watch", "remove", "cli1", "--yes"]);
   expect(r.status).toBe(0);
   expect(listWatches(home).length).toBe(0);
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);
 
 test("CLI：help 行中英文都有 watch，子命令已登记", () => {
   const home = tmpHome("watch-help-");

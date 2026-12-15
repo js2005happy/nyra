@@ -295,4 +295,5 @@ test("OptimizerTest.test_cli_end_to_end_real_bun_test", () => {
   expect(readFileSync(join(wd, "docs", "notes.md"), "utf-8")).not.toContain("会失败的一行。");
   expect(existsSync(join(home, "optimization-proposals.json"))).toBe(true);
   expectPerms(join(home, "optimization-proposals.json"), 0o600);
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);

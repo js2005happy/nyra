@@ -417,4 +417,5 @@ test("SessionSearchBatch4.test_cli_smoke", async () => {
     expect(badDate.code).toBe(1);
     expect(badDate.stderr).toContain("解析不出来");
   } finally { cleanup(home); rmSync(workdir, { recursive: true, force: true }); rmSync(projB, { recursive: true, force: true }); }
-});
+  // 8 个 CLI 子进程串行，构造性耗时，故显式 30 秒（先例 test-cli-batch3）。
+}, 30000);

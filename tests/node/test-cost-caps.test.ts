@@ -401,7 +401,8 @@ test("CostCapsTest.test_cli_caps_and_audit_end_to_end", () => {
   writeFileSync(badPath, lines.join("\n") + "\n");
   const bad = runCli(home, ["governance", "audit", "verify", badPath]);
   expect(bad.status).toBe(2);
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);
 
 test("CostCapsTest.test_kanban_pause_resume_cli", () => {
   const home = tmpHome("nyra-caps-");

@@ -434,7 +434,8 @@ test("ReconcilerTest.test_cli_status_enable_config_scan_settle", () => {
   expect(r.stdout).toContain("自动巡查已关闭");
   const help = runCli(home, ["--help"]);
   expect(help.stdout).toContain("nyra reconciler <scan|status|enable|disable|config|settle>");
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);
 
 test("ReconcilerTest.test_cli_scan_flags_stuck_task_end_to_end", () => {
   const home = tmpHome("nyra-reconciler-");

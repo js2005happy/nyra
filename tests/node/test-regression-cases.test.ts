@@ -145,7 +145,8 @@ test("RegressionCasesTest.test_cli_end_to_end", () => {
   expect(runCli(home, ["regression", "precipitate", "--run", "no-such-run"]).status).toBe(2);
   expect(runCli(home, ["regression", "remove", "rg_000000000000", "--yes"]).status).toBe(1);
   expect(runCli(home, ["regression", "bogus"]).status).toBe(2);
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);
 
 test("RegressionCasesTest.test_cli_precipitate_with_no_failures", () => {
   const home = tmpHome("nyra-regression-nofail-");

@@ -465,7 +465,8 @@ test("SlackTest.test_cli_slack_auth", async () => {
   withVaultPassword("pw123456", () => {
     expect(loadSlackCredentials(home2)?.token).toBe(FAKE_TOKEN);
   });
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);
 
 test("SlackTest.test_cli_slack_card", async () => {
   const home = tmpHome("nyra-slack-card-");

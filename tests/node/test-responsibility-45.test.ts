@@ -315,7 +315,8 @@ test("CLI 全流程：add 带新字段、pause/resume/complete/brief/show", () =
   r = runCli(home, ["responsibility", "resume", "--name", "磁盘空间"]);
   expect(r.status).not.toBe(0);
   expect(r.stderr).toContain("终态");
-});
+  // 多个 CLI 子进程串行，构造性耗时，显式 30 秒（第 19 批审计，先例 test-cli-batch3）。
+}, 30000);
 
 test("CLI：help 中英文都有 responsibility 新子命令", () => {
   const { home } = setup();
