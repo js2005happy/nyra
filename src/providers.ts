@@ -491,29 +491,38 @@ const CODEX_BINARY_CANDIDATES = [
   "/usr/bin/codex",
 ];
 
-let codexBinaryCache: string | null = null;
-let codexBinaryChecked = false;
-let codexAvailableCache: boolean | null = null;
+// 第 39 批缓存失效审计：只缓存「找到的路径」（按 override 分开记），
+// 负结果不缓存——长驻进程里用户后来装上 Codex，下一次调用就该找到，
+// 不必重启。命中时复核文件还在（被删/被换就重找）。override 与默认
+// 候选互不串扰：先无 override 查过，不影响后来传 override 的调用。
+const codexBinaryCache = new Map<string, string>();
+let codexAvailableCache: { ok: boolean; expiresAt: number } | null = null;
+/** codexAvailable 结果的缓存窗口：登录状态是外部可变状态，过期重探。 */
+export const CODEX_AVAILABLE_CACHE_TTL_MS = 60_000;
+let codexClock: () => number = Date.now;
+
+/** 测试注入时钟（生产不调）。 */
+export function setCodexClockForTests(clock: (() => number) | null): void {
+  codexClock = clock ?? Date.now;
+}
 
 export function resetCodexCache(): void {
-  codexBinaryCache = null;
-  codexBinaryChecked = false;
+  codexBinaryCache.clear();
   codexAvailableCache = null;
 }
 
 export function findCodexBinary(binaryOverride?: string): string {
-  if (codexBinaryChecked) {
-    if (codexBinaryCache === null) throw new ProviderError("未找到 Codex CLI，请先安装 Codex 后重试", { kind: "config" });
-    return codexBinaryCache;
-  }
-  codexBinaryChecked = true;
+  const cacheKey = binaryOverride ?? "";
+  const cached = codexBinaryCache.get(cacheKey);
+  if (cached !== undefined && existsSync(cached)) return cached;
+  codexBinaryCache.delete(cacheKey);
   // 只接受显式路径（固定候选路径或调用方传的 override）：不再去 PATH 里
   // which codex——PATH 里的同名程序可能是别人放的（第四份审计 P0）。
   // 没配路径又不在候选位置就报错，而不是静默用一个来路不明的二进制。
   const candidates = binaryOverride ? [binaryOverride] : CODEX_BINARY_CANDIDATES;
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) {
-      codexBinaryCache = candidate;
+      codexBinaryCache.set(cacheKey, candidate);
       return candidate;
     }
   }
@@ -534,11 +543,15 @@ function versionAtLeast(v: [number, number, number], min: [number, number, numbe
   return true;
 }
 
-export function codexAvailable(): boolean {
-  if (codexAvailableCache !== null) return codexAvailableCache;
+export function codexAvailable(binaryOverride?: string): boolean {
+  // 探活要 spawn 两个子进程，值得缓存；但登录/登出是外部状态，
+  // 只缓存一个 TTL 窗口，过期重探（第 39 批）。
+  if (codexAvailableCache !== null && codexAvailableCache.expiresAt > codexClock()) {
+    return codexAvailableCache.ok;
+  }
   let ok = false;
   try {
-    const binary = findCodexBinary();
+    const binary = findCodexBinary(binaryOverride);
     const version = spawnSync(binary, ["--version"], { encoding: "utf-8", timeout: 30000 });
     const parsed = parseCodexVersion(version.stdout || "");
     if (version.status === 0 && parsed && versionAtLeast(parsed, CODEX_MIN_VERSION)) {
@@ -550,7 +563,7 @@ export function codexAvailable(): boolean {
   } catch {
     ok = false;
   }
-  codexAvailableCache = ok;
+  codexAvailableCache = { ok, expiresAt: codexClock() + CODEX_AVAILABLE_CACHE_TTL_MS };
   return ok;
 }
 

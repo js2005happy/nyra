@@ -286,7 +286,20 @@ export class HubPhoneBridge implements PhoneBridge, PhoneActionBridge, PhoneRequ
 // ---------------------------------------------------------------- 操作循环
 
 export const phoneAppLock = new PhoneAppLock();
+/** 幂等去重集（进程内）。第 39 批加 FIFO 上限防长驻进程无界增长：
+ * 超限淘汰最旧的 id——极旧动作的重复执行防护随之失效，窗口足够大
+ * （一万个动作）时实际风险可忽略，换内存有界。 */
+export const SEEN_PHONE_ACTION_IDS_MAX = 10_000;
 const seenPhoneActionIds = new Set<string>();
+
+function rememberSeenPhoneActionId(seenIds: Set<string>, id: string): void {
+  seenIds.add(id);
+  while (seenIds.size > SEEN_PHONE_ACTION_IDS_MAX) {
+    const oldest = seenIds.values().next().value;
+    if (oldest === undefined) break;
+    seenIds.delete(oldest);
+  }
+}
 
 /** 审批回调要看到的东西：工具、App、动作、人话摘要、审批时所见的控件。 */
 export interface PhoneApprovalRequest {
@@ -518,7 +531,7 @@ export async function runPhoneAction(
       try { await opts.bridge.notifyHandover?.(res.handover); } catch { /* 通知不到手机不破坏本次交接 */ }
       return { kind: "handover", handover: res.handover };
     }
-    seenIds.add(clean.action_id);
+    rememberSeenPhoneActionId(seenIds, clean.action_id);
     recordPhoneActivity(home, {
       time: new Date().toISOString(), action: `action.${clean.kind}`, app: clean.app,
       result: res.ok ? "ok" : "error", reason: res.summary.slice(0, 60), session_id: opts.sessionId,

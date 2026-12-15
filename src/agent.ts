@@ -667,9 +667,8 @@ export class Agent {
   /** 可靠性打磨第 2 项第一批：共享预留账本（opts 注入或按 home 懒建）。 */
   private budgetLedgerOpt: BudgetLedger | null | undefined;
   private budgetLedgerInstance: BudgetLedger | null = null;
-  /** 严格模式解析缓存（undefined = 还没解析过）。 */
+  /** 严格模式显式值（opts 注入）；没注入时每轮现读配置（第 39 批）。 */
   private strictUnknownAmountOpt: boolean | null | undefined;
-  private strictUnknownAmountCached: boolean | undefined = undefined;
   /** 辅助任务模型（压缩 / 子任务）；缺省则沿用主模型。 */
   private auxModels: { compact?: string | undefined; delegate?: string | undefined };
   /** 缺口 24：Plan/Act 分模型（规划 / 执行）；缺省则沿用主模型。 */
@@ -694,17 +693,14 @@ export class Agent {
   private reviewerRunnerInstance: ReviewerLike | null | undefined = undefined;
   /**
    * 缺口 13：验收者用的模型名与运行实例（懒建一次后缓存，顺序与 reviewerRunner 同款）。
-   * verifierConfigCache 为 undefined = 还没解析过（显式传入 > home 配置懒读）；
-   * verifierRawConfigCache 是懒读到的整份配置（verifyOutput 解析模型名时用，
-   * 这样 smart_approvals 的便宜模型链不会丢；显式传入配置时没有它，模型名按
-   * verifier 自身配置解析——显示口径，实际用的模型以 runner 为准）。
+   * 验收配置本身不缓存（第 39 批）：显式传入优先，否则每次现读 home 配置，
+   * 长驻 Bot 会话里改 config 下一轮即生效；现读的整份配置同时给
+   * verifyOutput 解析模型名（smart_approvals 的便宜模型链不丢）。
    */
   private verifierModelName: string | null;
   private verifierRunnerOpt: ReviewerLike | null;
   private verifierRunnerInstance: ReviewerLike | null | undefined = undefined;
   private verifierConfigOpt: VerifierConfig | null;
-  private verifierConfigCache: VerifierConfig | undefined = undefined;
-  private verifierRawConfigCache: Record<string, unknown> | undefined = undefined;
   /** 缺口 5：对话中途手动换模型的允许列表（provider 名）；见 AgentOptions。 */
   private modelSwitchAllowlist: string[] | null;
   /** 延迟加载（P3）：本轮没发出去的 MCP 工具（供 search_tools 检索）。 */
@@ -1083,19 +1079,17 @@ export class Agent {
     return this.reviewerRunnerInstance;
   }
 
-  /** 缺口 13：验收者配置（显式传入优先，否则从 home 的 config.json 懒读一次并缓存）。 */
-  private verifierCfg(): VerifierConfig {
-    if (this.verifierConfigOpt) return this.verifierConfigOpt;
-    if (this.verifierConfigCache === undefined) {
-      try {
-        const raw = loadConfig(this.home);
-        this.verifierRawConfigCache = raw;
-        this.verifierConfigCache = verifierConfig(raw);
-      } catch {
-        this.verifierConfigCache = { enabled: false, provider: null, model: null, rework: false, rules: [] };
-      }
+  /** 缺口 13：验收者配置（显式传入优先，否则现读 home 的 config.json）。
+   * 第 39 批去缓存：loadConfig 约 0.01ms、每轮至多几次，现读换
+   * 「改配置下一轮生效」，长驻会话不再吃陈旧验收规则。 */
+  private verifierCfg(): { cfg: VerifierConfig; raw: Record<string, unknown> | null } {
+    if (this.verifierConfigOpt) return { cfg: this.verifierConfigOpt, raw: null };
+    try {
+      const raw = loadConfig(this.home);
+      return { cfg: verifierConfig(raw), raw };
+    } catch {
+      return { cfg: { enabled: false, provider: null, model: null, rework: false, rules: [] }, raw: null };
     }
-    return this.verifierConfigCache;
   }
 
   /**
@@ -1140,9 +1134,9 @@ export class Agent {
     diffStat: string | null,
     worktreePath: string | null,
   ): Promise<DelegateResult["verification"]> {
-    const cfg = this.verifierCfg();
+    const { cfg, raw } = this.verifierCfg();
     const verdict = await verifyOutput({
-      config: this.verifierRawConfigCache ?? { verifier: cfg },
+      config: raw ?? { verifier: cfg },
       input: { title: task, summary, changedFiles, diffStat, worktreePath, workdir: this.workdir, spentUsd: null },
       runner: cfg.enabled ? this.verifierRunner() : null,
     });
@@ -1917,19 +1911,17 @@ export class Agent {
   }
 
   /**
-   * 严格模式（可靠性打磨第 2 项第一批）：opts 显式值优先，否则按 home
-   * 配置懒解析一次并缓存（默认 true，见 budget.ts）。
+   * 严格模式（可靠性打磨第 2 项第一批）：opts 显式值优先，否则现读
+   * home 配置解析（默认 true，见 budget.ts）。第 39 批去缓存：这是
+   * 钱的守卫，长驻会话里用户改严/改松都该下一轮生效，现读成本可忽略。
    */
   private strictUnknownAmount(): boolean {
     if (typeof this.strictUnknownAmountOpt === "boolean") return this.strictUnknownAmountOpt;
-    if (this.strictUnknownAmountCached === undefined) {
-      try {
-        this.strictUnknownAmountCached = resolveStrictUnknownAmount(loadConfig(this.home));
-      } catch {
-        this.strictUnknownAmountCached = true;
-      }
+    try {
+      return resolveStrictUnknownAmount(loadConfig(this.home));
+    } catch {
+      return true;
     }
-    return this.strictUnknownAmountCached;
   }
 
   /** 有单次美元上限才需要预留：没配时，预留没有
@@ -3329,7 +3321,7 @@ export class Agent {
       // 缺口 10：子 agent 继承父级的审查模型（审查层对子级同样生效）。
       reviewerModel: this.reviewerModelName,
       // 缺口 13：子 agent 继承父级的验收者配置与模型（验收门对子级同样生效）。
-      verifier: this.verifierCfg(),
+      verifier: this.verifierCfg().cfg,
       verifierModel: this.verifierModelName,
       home: this.home,
       disabledTools,
@@ -3474,7 +3466,7 @@ export class Agent {
           } catch { /* 观察器故障绝不破坏主流程 */ }
         }
       } catch { /* 观察器故障绝不破坏主流程 */ }
-      const vcfg = this.verifierCfg();
+      const vcfg = this.verifierCfg().cfg;
       const reworkOn = vcfg.enabled && vcfg.rework;
       let summary = "";
       let changedFiles: string[] = [];

@@ -216,12 +216,13 @@ export class ShadowSnapshotStore {
 
   gitAvailable(): boolean {
     if (this.gitAvailableCache !== null) return this.gitAvailableCache;
-    if (this.gitAvailableFn) {
-      this.gitAvailableCache = this.gitAvailableFn();
-      return this.gitAvailableCache;
-    }
-    this.gitAvailableCache = this.gitRunner(["--version"], this.workdir).status === 0;
-    return this.gitAvailableCache;
+    // 第 39 批：只缓存正结果。git 后来被装上，下一次快照就该能用，
+    // 不因一次探活失败在实例生命周期里永久降级。
+    const available = this.gitAvailableFn
+      ? this.gitAvailableFn()
+      : this.gitRunner(["--version"], this.workdir).status === 0;
+    if (available) this.gitAvailableCache = true;
+    return available;
   }
 
   private indexPath(): string {

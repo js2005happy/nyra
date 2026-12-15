@@ -4566,8 +4566,17 @@ function lspClientFor(home: string | undefined, absPath: string): LspClient | nu
   if (!target) return null;
   let clients = lspClientCache.get(home);
   if (!clients) { clients = []; lspClientCache.set(home, clients); }
-  let client = clients.find((c) => c.config.command === target.command);
+  // 第 39 批：按 command+args 匹配——同命令改了参数是另一台服务器，
+  // 不能复用旧客户端；被配置移除的旧客户端关掉不留子进程。
+  const sameServer = (c: LspClient): boolean =>
+    c.config.command === target.command &&
+    JSON.stringify(c.config.args) === JSON.stringify(target.args);
+  let client = clients.find(sameServer);
   if (!client) {
+    for (const stale of clients.filter((c) => c.config.command === target.command)) {
+      stale.close();
+      clients.splice(clients.indexOf(stale), 1);
+    }
     client = new LspClient(target);
     clients.push(client);
   }

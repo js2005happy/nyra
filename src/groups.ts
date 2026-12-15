@@ -38,6 +38,7 @@ import {
   validateMode,
 } from "./config.ts";
 import { resolvePresetFallbackChain } from "./modelPresets.ts";
+import { fileSignature } from "./readCache.ts";
 import { BOT_MODE_OFF_MESSAGE, isBotModeEnabled } from "./groupBotMode.ts";
 import {
   applyInterventions,
@@ -519,10 +520,15 @@ export class GroupStore {
   readonly sandbox: { backend?: string | null; mode?: SandboxMode; allowNet?: boolean } | null;
   readonly jevDecider: JevDecider | null | undefined;
   private sendQueue = new Map<string, Promise<void>>();
-  /** 已解锁的密码箱缓存：600k 次 PBKDF2 只在进程里算一次（审查报告第 1 项的性能点）。 */
+  /** 已解锁的密码箱缓存：600k 次 PBKDF2 只在进程里算一次（审查报告第 1 项的性能点）。
+   * 第 39 批：按 vault.json 签名失效——密码箱后来被建/改密码/换文件，
+   * 下一次调用重解锁，不拿旧钥写新箱；负结果也只在签名不变时复用。 */
   private vaultCache: Vault | null | undefined = undefined;
-  /** 本机密钥（groups.key 派生的加解密密钥）缓存。 */
+  private vaultCacheSignature: string | null | undefined = undefined;
+  /** 本机密钥（groups.key 派生的加解密密钥）缓存，同样按文件签名失效：
+   * groups.key 被外部轮换/重建后，下一次调用用新钥。 */
   private localKeyCache: { encKey: Buffer; macKey: Buffer } | null = null;
+  private localKeyCacheSignature: string | null = null;
 
   constructor(root: string, opts: GroupStoreOptions = {}) {
     this.root = resolve(root);
@@ -537,30 +543,41 @@ export class GroupStore {
   // -- 群 Key 加密存储（审查报告第 7 项） --
   /** 密码箱可用时返回已解锁的 Vault（实例内缓存，免得每次解密都重算 600k 次 PBKDF2）。 */
   private getVault(): Vault | null {
-    if (this.vaultCache !== undefined) return this.vaultCache;
+    const vaultPath = join(this.home, "vault.json");
+    const signature = fileSignature(vaultPath);
+    if (this.vaultCache !== undefined && this.vaultCacheSignature === signature) {
+      return this.vaultCache;
+    }
     try {
       const password = process.env.NYRA_VAULT_PASSWORD;
       if (!password) {
-        this.vaultCache = null;
+        // 没设环境密码是进程级状态，不缓存结论（也不烧 PBKDF2）。
+        this.vaultCache = undefined;
+        this.vaultCacheSignature = undefined;
         return null;
       }
-      const vault = new Vault(join(this.home, "vault.json"));
+      const vault = new Vault(vaultPath);
       if (!vault.exists() || !vault.unlock(password)) {
         this.vaultCache = null;
+        this.vaultCacheSignature = signature;
         return null;
       }
       this.vaultCache = vault;
+      this.vaultCacheSignature = fileSignature(vaultPath);
       return vault;
     } catch {
       this.vaultCache = null;
+      this.vaultCacheSignature = signature;
       return null;
     }
   }
 
   /** 本机密钥：<home>/groups.key（32 随机字节，首次自动生成、0600），HMAC 派生加解密两把钥。 */
   private localKeys(): { encKey: Buffer; macKey: Buffer } {
-    if (this.localKeyCache) return this.localKeyCache;
     const keyPath = join(this.home, "groups.key");
+    if (this.localKeyCache && this.localKeyCacheSignature === fileSignature(keyPath)) {
+      return this.localKeyCache;
+    }
     let raw: Buffer;
     if (existsSync(keyPath)) {
       raw = readFileSync(keyPath);
@@ -574,6 +591,7 @@ export class GroupStore {
     const encKey = createHmac("sha256", raw).update("nyra-groups-enc-v1").digest();
     const macKey = createHmac("sha256", raw).update("nyra-groups-mac-v1").digest();
     this.localKeyCache = { encKey, macKey };
+    this.localKeyCacheSignature = fileSignature(keyPath);
     return this.localKeyCache;
   }
 
@@ -583,6 +601,8 @@ export class GroupStore {
     if (vault) {
       const entryName = `group-${randomBytes(8).toString("hex")}`;
       vault.add(entryName, key);
+      // 自己写完刷新签名，免得下一次 getVault 把自己的写入当外部改动重解锁。
+      this.vaultCacheSignature = fileSignature(join(this.home, "vault.json"));
       return `v1:vault:${entryName}`;
     }
     const { encKey, macKey } = this.localKeys();

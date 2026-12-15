@@ -196,8 +196,28 @@ export class LspClient {
     child.stderr.setEncoding("utf-8");
     child.stderr.on("data", () => { /* 服务器日志不进协议流，丢弃 */ });
     child.stdin.on("error", (err: Error) => this.failPending(new LspError(`LSP 服务器 ${this.config.command} 写入失败：${err.message}`)));
-    child.on("error", (err: Error) => this.failPending(new LspError(`LSP 服务器 ${this.config.command} 启动失败：${err.message}`)));
-    child.on("exit", () => this.failPending(new LspError(`LSP 服务器 ${this.config.command} 已退出`)));
+    child.on("error", (err: Error) => {
+      this.resetProcessState(child);
+      this.failPending(new LspError(`LSP 服务器 ${this.config.command} 启动失败：${err.message}`));
+    });
+    child.on("exit", () => {
+      // 第 39 批：进程死了必须清状态，否则 start() 永远早退、客户端被
+      // 缓存池复用后 LSP 在长驻进程里永久报「未就绪」。清完下一次
+      // 查询重新 spawn + initialize。
+      this.resetProcessState(child);
+      this.failPending(new LspError(`LSP 服务器 ${this.config.command} 已退出`));
+    });
+  }
+
+  /** 子进程退出/启动失败后回到未启动状态（只清自己那一代进程）。 */
+  private resetProcessState(child: ChildProcessWithoutNullStreams): void {
+    if (this.process !== child) return;
+    this.process = null;
+    this.initialized = false;
+    this.initPromise = null;
+    this.openDocs.clear();
+    this.diagnostics.clear();
+    this.buffer = "";
   }
 
   private failPending(err: Error): void {
