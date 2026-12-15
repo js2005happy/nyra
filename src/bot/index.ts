@@ -917,10 +917,12 @@ export class BotRunner {
     // 第 44 批：指令回复发失败先记审计 error:reply 再抛——此前抛错
     // 直接穿过末尾的 outcome 审计，指令处理过没有、回没回成都无账。
     // 第 47 批：指令回复（含错误消息）发送前统一脱敏。
+    let replyAudited = false;
     const reply = async (text: string): Promise<void> => {
       try {
         await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: scrubSecretText(text) });
       } catch (err) {
+        replyAudited = true;
         appendAudit(this.home, {
           ts: new Date().toISOString(), channel: msg.channel, session_key: key,
           message_id: msg.messageId, outcome: "error:reply",
@@ -931,6 +933,11 @@ export class BotRunner {
       }
     };
     let outcome = `command:${command}`;
+    // 第 65 批：非 reply 路径抛错（statusText/restoreSession/
+    // queue.cancel/bridge.decide/setDeliverHere/listGrants 等）
+    // 此前穿过末尾 outcome 审计、无账（44 批留档）。整段 switch
+    // 兜底记 error:command 再抛；reply 已记 error:reply 的不重复记。
+    try {
     switch (command) {
       case "help":
         await reply(this.helpText(profile));
@@ -1085,6 +1092,17 @@ export class BotRunner {
         await reply("未知指令。发 /help 看能用的命令。");
         outcome = "command:unknown";
         break;
+    }
+    } catch (err) {
+      if (!replyAudited) {
+        appendAudit(this.home, {
+          ts: new Date().toISOString(), channel: msg.channel, session_key: key,
+          message_id: msg.messageId, outcome: "error:command",
+          error: err instanceof Error ? err.message : String(err),
+          ...(this.bindingId ? { binding_id: this.bindingId } : {}),
+        });
+      }
+      throw err;
     }
     appendAudit(this.home, { ts: new Date().toISOString(), channel: msg.channel, session_key: key, message_id: msg.messageId, outcome });
   }
