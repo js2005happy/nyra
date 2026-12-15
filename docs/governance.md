@@ -1193,10 +1193,9 @@ memoryProposalCli 两条抽取路径未传 origin（只有摘要前缀
   1.4.4、--production；.gitignore 补 .env*/*.pem/*.key/
   .nyra/.bun 与 node_modules 符号链接形态。
 
-诚实边界（登记未修）：MCP 预置仍是 `npx -y`/`uvx` 未钉版
-远程执行（默认关、一个开关打开即下载最新版执行；钉版须逐个
-选版验证，含已归档的 github/brave/puppeteer/sqlite，是全仓
-最大远程代码面）；插件/市场无签名与条目哈希钉住，只有事后
+诚实边界（登记未修）：MCP 预置未钉版远程执行已于第 67 批
+关闭（10 个 stdio 预置全钉 `pkg@x.y.z`，见文末第 67 批节；
+默认仍关）；插件/市场无签名与条目哈希钉住，只有事后
 TOFU 哈希，clone 拉分支 HEAD 无 ref 钉法，市场源不记 commit
 且永不刷新；prepare→execute 内容未冻结（本地活源确认期间
 可变）；CI actions 35 处未钉 SHA；运行时依赖全 `^` 靠 lock
@@ -1994,3 +1993,58 @@ Hub 积压/system 总量 58 批、inbox/审批过期 59 批、tidy/tasks
 来源账本被删的 peer 会话可能判 local；审批 id 手打变长
 （按钮为主路径）；Hub 警告只在 connect/relay 打一次，短连接
 不逐次警告；mac/Windows 真机与 CI 实证项仍待推后 CI。
+
+## MCP 预置钉版（第 67 批）
+
+66 批登记的最大远程代码面关闭：`src/mcpPresets.ts` 全部 10 个
+stdio 预置由未钉版 `npx -y <pkg>` / `uvx <pkg>` 改为钉死
+`pkg@x.y.z`，不再每次启动拉最新版执行；MCP 默认仍关
+（`mcp_enabled: false` 未动），默认预置名单未动。版本为
+2026-12-16 在 npm registry / PyPI 逐个核实的当时最新稳定版：
+server-memory 2.2.3、server-sequential-thinking 2.2.1、
+server-filesystem 2.4.3、server-github 2025.4.8、
+server-brave-search 0.6.2、server-puppeteer 2025.5.12
+（后三者官方已归档、npm 标 deprecated，钉其最后发布版，
+预置说明原已注明归档）；mcp-server-fetch 2026.12.11、
+mcp-server-time 2026.12.5、mcp-server-git 2026.12.11、
+mcp-server-sqlite 2025.4.25（其 `--with mcp==1.30.0` 原已
+钉死）。守卫测试 `test_mcp_presets_all_pinned` 正则断言每个
+stdio 预置包参数为 `pkg@x.y.z`、`--with` 为 `==` 钉死、无
+`@latest`，新预置未钉版即红。升级预置须改版本号并重新验证，
+不许改回未钉版。
+
+诚实边界：钉的是顶层包版本，npx/uvx 拉的传递依赖仍由
+registry 当时解析（无 lockfile 钉传递依赖）；钉版只保证
+「跑的是选定的那版」，不保证那版本身无漏洞，已归档三件
+（github/brave-search/puppeteer）与 sqlite 不再收上游修复，
+长期应换继任服务器；本批未逐个真机拉起 10 台服务器验证
+（版本存在性经 registry 核实，启动兼容性待真机/CI）。
+
+## mac 启动面补全与供应链钉版（第 67 批）
+
+65 批 CI #1191 macos 仍 4 败，诊断进断言生效：三测 code=-1、
+stderr 只有自家 SIGABRT 注记、子进程 stderr 为空。形态排除
+profile 语法错（编译期失败非信号、stderr 有报错）与嵌套沙箱
+（exit 71 带 sandbox_apply 报错），主嫌疑基础启动面缺口：
+macOS 26 进程启动读根目录 listing（只给 metadata 时 true 都
+abort 空 stderr，外部实证同形）、缺 file-map-executable
+（dyld 映射与 file-read 分开的 operation）、系统根祖先
+metadata 缺失、/private/var/select 未放行、ipc-posix-sem 与
+mach-register 缺失。修：literal "/" 只给顶层名字、系统只读
+根一份清单推导读/映射/祖先（新增 /private/var/select、
+/Applications、/opt 只读——git 垫片经 xcrun 落 Xcode、
+homebrew 工具链，home 密钥目录仍不在内）、具名 mach 清单
+补 libinfo/securityd.xpc/trustd.agent/ocspd/mDNSResponder
+等。deny default 与写面不变。探针：darwin 测试加对照组
+(allow default) 跑 true/echo、语法错签名、真 profile -f/-p、
+DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
+下轮 CI 一眼分层。诚实边界：mac 真机本地无法验证，修复
+真伪待 CI；仍 abort 则下一嫌疑全局 file-read-metadata，
+先看探针证据不预先放宽。
+
+供应链：CI actions 35 处全钉 40 位 commit SHA（git ls-remote
+逐一核实，annotated tag 钉剥离 commit；dtolnay/rust-toolchain
+按上游要求钉 master 历史 SHA 并显式 toolchain: stable），
+守卫断言全仓 uses 须 SHA+版本注释、同 action 单 SHA。MCP
+预置钉版见上节。钉版只防上游悄悄换内容，不保证所钉版本
+无漏洞；升级须改 SHA/版本号并重验。

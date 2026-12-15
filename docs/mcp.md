@@ -43,9 +43,9 @@ Nyra 的 MCP 分两半：**客户端**（Nyra 调别人的 MCP 服务器）与**
 
 | 预置 | 启动 | 说明 |
 |---|---|---|
-| `memory` | `npx -y @modelcontextprotocol/server-memory` | 知识图谱记忆：长期记住对话里的事实、偏好和关系。默认已开（在 `DEFAULT_MCP_PRESETS` 里）。 |
-| `fetch` | `uvx mcp-server-fetch` | 抓网页内容：把网页取回并转成干净的 Markdown。默认已开。**注意：官方没有出过这个服务器的 npm 包**（npm 注册表上查不到 `@modelcontextprotocol/server-fetch`），所以只能走 `uvx`，不能走 `npx`；本机须装好 uv（提供 `uvx` 命令）。另有两处环境特性（只影响本机沙箱验证，预置本身不改）：① 运行时 `NO_PROXY` 里带方括号的 IPv6（如 `[::1]`）会让它用的 httpx 解析代理时报错（`Invalid port: ':1]'`），去掉方括号形式（保留 `::1` 本身）就正常；② 本机 DNS 拦截让公开域名都解析到 198.18.x.x，服务器的 SSRF 守卫会拒绝抓取，验证时才临时加 `--allow-private-ips`，**预置里绝不带这个开关**（守卫要留着，正常机器上 DNS 是真实公网 IP，不需要它）。 |
-| `filesystem` | `npx -y @modelcontextprotocol/server-filesystem <目录…>` | 文件系统：只在用户允许的目录里读写、移动、搜索文件。须在 `mcp_preset_args` 里写要开放的目录，如 `{"filesystem": ["/home/you/docs"]}`；不在允许目录里的文件读不到（服务器自己拒绝越界读）。 |
+| `memory` | `npx -y @modelcontextprotocol/server-memory@2.2.3` | 知识图谱记忆：长期记住对话里的事实、偏好和关系。默认已开（在 `DEFAULT_MCP_PRESETS` 里）。 |
+| `fetch` | `uvx mcp-server-fetch@2026.12.11` | 抓网页内容：把网页取回并转成干净的 Markdown。默认已开。**注意：官方没有出过这个服务器的 npm 包**（npm 注册表上查不到 `@modelcontextprotocol/server-fetch`），所以只能走 `uvx`，不能走 `npx`；本机须装好 uv（提供 `uvx` 命令）。另有两处环境特性（只影响本机沙箱验证，预置本身不改）：① 运行时 `NO_PROXY` 里带方括号的 IPv6（如 `[::1]`）会让它用的 httpx 解析代理时报错（`Invalid port: ':1]'`），去掉方括号形式（保留 `::1` 本身）就正常；② 本机 DNS 拦截让公开域名都解析到 198.18.x.x，服务器的 SSRF 守卫会拒绝抓取，验证时才临时加 `--allow-private-ips`，**预置里绝不带这个开关**（守卫要留着，正常机器上 DNS 是真实公网 IP，不需要它）。 |
+| `filesystem` | `npx -y @modelcontextprotocol/server-filesystem@2.4.3 <目录…>` | 文件系统：只在用户允许的目录里读写、移动、搜索文件。须在 `mcp_preset_args` 里写要开放的目录，如 `{"filesystem": ["/home/you/docs"]}`；不在允许目录里的文件读不到（服务器自己拒绝越界读）。 |
 
 - 工具经 `search_tools` 延迟加载；每次 `tools/call` 都进成本账本与运行记录，
   与普通 MCP 服务器同口径。
