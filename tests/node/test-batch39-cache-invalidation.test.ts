@@ -84,7 +84,7 @@ test("codexAvailable：TTL 内复用、过期重探登录状态（注入时钟�
   }
 });
 
-test("群 Key：密码箱后来建好，下一次加 Key 即走密码箱（负结果不粘住）", () => {
+test("群 Key：密码箱后来建好，下一次加 Key 即走密码箱（负结果不粘住）", async () => {
   const root = tmpHome("nyra-b39-groups-vault-");
   const pass = "master-pass";
   const saved = process.env.NYRA_VAULT_PASSWORD;
@@ -101,7 +101,7 @@ test("群 Key：密码箱后来建好，下一次加 Key 即走密码箱（负�
     // 同一 store 实例生命周期里把密码箱建好：下一次加 Key 应走密码箱。
     const vault = new Vault(join(root, "vault.json"));
     vault.init(pass);
-    store.addApiKey("dev", "bot1", "sk-vault-222");
+    await store.addApiKey("dev", "bot1", "sk-vault-222");
     stored = JSON.parse(readFileSync(roomPath, "utf-8")) as { bots: { api_keys_enc: string[] | null }[] };
     expect(stored.bots[0].api_keys_enc?.some((e) => e.startsWith("v1:vault:"))).toBe(true);
     expect(store.resolveBotKeys(parseBot(stored.bots[0]))).toEqual(["sk-local-111", "sk-vault-222"]);
@@ -112,7 +112,7 @@ test("群 Key：密码箱后来建好，下一次加 Key 即走密码箱（负�
   }
 });
 
-test("群 Key：groups.key 外部轮换后新 Key 用新钥加密（新实例能解）", () => {
+test("群 Key：groups.key 外部轮换后新 Key 用新钥加密（新实例能解）", async () => {
   const root = tmpHome("nyra-b39-groups-key-");
   const saved = process.env.NYRA_VAULT_PASSWORD;
   delete process.env.NYRA_VAULT_PASSWORD;
@@ -124,7 +124,7 @@ test("群 Key：groups.key 外部轮换后新 Key 用新钥加密（新实例能
     ]);
     // 外部轮换本机密钥（另一进程/用户手动换文件）。
     writeFileSync(join(root, "groups.key"), Buffer.alloc(32, 7));
-    store.addApiKey("dev", "bot1", "sk-after");
+    await store.addApiKey("dev", "bot1", "sk-after");
     // 新实例只认新钥：sk-after 能解出来才证明旧实例没拿缓存旧钥加密。
     const fresh = new GroupStore(join(root, "groups"), { home: root });
     const stored = JSON.parse(readFileSync(join(root, "groups", "dev", "room.json"), "utf-8")) as { bots: unknown[] };

@@ -304,7 +304,7 @@ test("Bot.parse：Key 上限 5、空 Key、非列表都拒绝；无 Key 的旧�
   ).toEqual(["k1", "k2", "k3", "k4", "k5"]);
 });
 
-test("增删 Key：满 5 把拒绝增、按值/下标删、删不存在的报错", () => {
+test("增删 Key：满 5 把拒绝增、按值/下标删、删不存在的报错", async () => {
   const root = tmpRoot();
   try {
     const store = new GroupStore(join(root, "groups"), { home: root });
@@ -312,24 +312,24 @@ test("增删 Key：满 5 把拒绝增、按值/下标删、删不存在的报错
       { id: "bot1", name: "One", role: "R", instructions: "Own ideas", api_keys: ["k1"] },
       { id: "bot2", name: "Two", role: "R", instructions: "Own ideas" },
     ]);
-    store.addApiKey("dev", "bot1", "k2");
-    store.addApiKey("dev", "bot1", "k3");
-    store.addApiKey("dev", "bot1", "k4");
-    store.addApiKey("dev", "bot1", "k5");
-    expect(() => store.addApiKey("dev", "bot1", "k6")).toThrow(GroupError);
-    expect(() => store.addApiKey("dev", "bot1", "  ")).toThrow(GroupError);
-    store.removeApiKey("dev", "bot1", "k3");
-    store.removeApiKey("dev", "bot1", 0);
+    await store.addApiKey("dev", "bot1", "k2");
+    await store.addApiKey("dev", "bot1", "k3");
+    await store.addApiKey("dev", "bot1", "k4");
+    await store.addApiKey("dev", "bot1", "k5");
+    await expect(store.addApiKey("dev", "bot1", "k6")).rejects.toThrow(GroupError);
+    await expect(store.addApiKey("dev", "bot1", "  ")).rejects.toThrow(GroupError);
+    await store.removeApiKey("dev", "bot1", "k3");
+    await store.removeApiKey("dev", "bot1", 0);
     const stored = JSON.parse(
       readFileSync(join(root, "groups", "dev", "room.json"), "utf-8"),
     ) as { bots: { id: string; api_keys: string[] | null; api_keys_enc: string[] | null }[] };
     // 磁盘上只剩加密串，明文 Key 已不在 room.json 里；解析后仍是同一组 Key。
     expect(stored.bots[0].api_keys).toBeNull();
     expect(store.resolveBotKeys(parseBot(stored.bots[0]))).toEqual(["k2", "k4", "k5"]);
-    expect(() => store.removeApiKey("dev", "bot1", "nope")).toThrow(GroupError);
-    expect(() => store.removeApiKey("dev", "bot1", 99)).toThrow(GroupError);
-    expect(() => store.removeApiKey("dev", "ghost", "k2")).toThrow(GroupError);
-    store.replaceApiKeys("dev", "bot1", null);
+    await expect(store.removeApiKey("dev", "bot1", "nope")).rejects.toThrow(GroupError);
+    await expect(store.removeApiKey("dev", "bot1", 99)).rejects.toThrow(GroupError);
+    await expect(store.removeApiKey("dev", "ghost", "k2")).rejects.toThrow(GroupError);
+    await store.replaceApiKeys("dev", "bot1", null);
     const cleared = JSON.parse(
       readFileSync(join(root, "groups", "dev", "room.json"), "utf-8"),
     ) as { bots: { api_keys: string[] | null; api_keys_enc: string[] | null }[] };
@@ -653,7 +653,7 @@ test("Groups041Test.test_legacy_plaintext_keys_migrated_on_read", () => {
   }
 });
 
-test("Groups041Test.test_keys_encrypted_via_vault_when_available", () => {
+test("Groups041Test.test_keys_encrypted_via_vault_when_available", async () => {
   const root = tmpRoot();
   try {
     const vault = new Vault(join(root, "vault.json"));
@@ -673,7 +673,7 @@ test("Groups041Test.test_keys_encrypted_via_vault_when_available", () => {
       expect(store.resolveBotKeys(parseBot(stored.bots[0]))).toEqual(["sk-vault-111"]);
       // 密码箱里确实有这条；删 Key 后对应的密码箱条目也被尽力删掉。
       expect(vault.listNames().some((n) => n.startsWith("group-"))).toBe(true);
-      store.removeApiKey("dev", "bot1", "sk-vault-111");
+      await store.removeApiKey("dev", "bot1", "sk-vault-111");
       const reopened = new Vault(join(root, "vault.json"));
       expect(reopened.unlock("master-pass")).toBe(true);
       expect(reopened.listNames().some((n) => n.startsWith("group-"))).toBe(false);
