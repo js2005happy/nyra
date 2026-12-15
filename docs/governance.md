@@ -2048,3 +2048,63 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
 守卫断言全仓 uses 须 SHA+版本注释、同 action 单 SHA。MCP
 预置钉版见上节。钉版只防上游悄悄换内容，不保证所钉版本
 无漏洞；升级须改 SHA/版本号并重验。
+
+## 指纹全参、分档限流、token 过期、直调入闸与杀进程树（第 68 批）
+
+66 批登记大件挑可自主做的四项落地（51/55 批留档一并关闭）：
+
+- **approveFn 完整参数入指纹**（51 批登记关闭）：此前
+  checkApproval 只透传 command/cwd/fileTarget/timeout，Bot
+  指纹绑的是工具+目标+摘要，摘要截断（write 预览 60 行、
+  browser_type 只有长度、export_office 无 blocks 等）使尾部
+  差异同指纹、session grant 误命中。现 opts 加 args，33 处
+  调用点 31 处传规范化后完整参数（shell 的 command 本已全量、
+  不重复加），四处 approveFn details 透传 details.args 进
+  approvalArgsHash；args 只进哈希不落盘，绝不喂 smart
+  reviewer/事件/账本。stableSerialize 加 32 层深度封顶。
+  指纹输入变全 → 存量 grant 不再命中、重新批一次（fail-closed
+  方向，无迁移）。网关「始终允许」的 fileScope/shellScope 是
+  既有 UX 语义、与 Bot 精确指纹两套口径，未混改。
+- **MCP 调用方分档限流**（51 批登记关闭一半）：/mcp 此前把
+  所有设备压成字符串 device 不可区分。现 callerKey 为 owner
+  或 device:<id>（审计同步具体化），速率闸 owner 600/分、
+  device 120/分（env NYRA_LIMIT_MCP_*_PER_MIN，只计
+  tools/call），并发闸 owner 8、device 2（env 同族
+  *_CONCURRENCY），超限 429。grant 接入 /mcp（friendGrants
+  加 mcp scope、Bearer 认 grant）仍登记二期。限流状态进程内，
+  固定窗口边界可 2 倍突发，与既有闸同口径。
+- **a2a/agui token 过期**（51 批登记关闭）：两边 token 加
+  expires_at，签发默认 90 天、--ttl-days 1–365、
+  --no-expiry 显式不过期；旧记录无字段视为不过期不砖存量，
+  list/status 标注建议轮换；字段存在但解析失败或已过期
+  verify 返回 null，与错 token 同待遇不泄露。顺带补 A2A
+  每请求 enabled 复查（此前只在 start 查、运行中 disable
+  不生效，与 AG-UI 口径对齐，公开名片一并拒）。过期只在
+  请求入口查，长 stream 跨过期时刻不中断。
+- **直调 provider 入 agentGate**（55 批登记关闭大部）：
+  withGateSlot helper，闸外根路径入口层整段取一格——plan
+  （gateway 按 who 推导、cli owner）、dream 润色与语义抽取
+  （background，闸满标 gate-busy 可见不静默；手动提炼
+  owner）、knowledge ask（owner，注入 chatFn 不包）、jev
+  路由（background，BusyError 回落全员，唯一 fail-open）、
+  video 帧（background，闸满明示报错）、contract verify
+  （owner）。树内路径（reviewer/judge/hook/multi_model/
+  autoCompact）已借格绝不再 acquire（total=1 必死锁），
+  multi_model 树内 5 并行属 provider 调用层并发、另设信号量
+  登记；手动 compact、树外 reviewer 入口穿线、workflow
+  acquire 传 signal 登记后续。
+- **超时杀进程树补全**：新 src/procTree.ts 收口五份复制的
+  killTree（treeSpawnOptions/killProcessTree/
+  killProcessTreeEscalating；Windows System32 绝对路径
+  taskkill /T，POSIX 进程组杀回退单杀）。已知六处改调
+  helper（providers 顺带条件 detached+windowsHide）；
+  补缺口 seatbelt/hooks/knowledgeFetch（手动定时器整组杀）/
+  lsp（close 升级杀）/computer（TERM 忽略不再悬死）/
+  browserUse（先杀后清记录可重试）/windowsSandbox 降级
+  路径/mcp stop 组升级杀。诚实边界：只杀同进程组，主动
+  setsid 逃逸者不在内（bwrap pid ns 与 Windows Job Object
+  除外）；detached 后 Ctrl+C 不直达，父进程硬死或 REPL
+  SIGINT 退出时在跑的 hook/seatbelt/lsp 子组可能成孤儿
+  （cli 层信号转发登记后续）；spawnSync 同步路径（runs
+  验证命令、skills 内联 shell 等）事后无 pid 杀不了树，
+  改 async 登记后续；桌面 Rust 单杀另批。
