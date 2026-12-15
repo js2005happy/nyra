@@ -1160,3 +1160,49 @@ memoryProposalCli 两条抽取路径未传 origin（只有摘要前缀
 过滤）；群 bot id 恰好叫 user 仍与机主 sender 撞名（未加
 保留字以免砖存量房间）；草稿可疑拦截只拦注入类标签，
 「运行命令」类只记账不拦（技能正文合法含之）。
+
+## 依赖与供应链纪律（第 53 批）
+
+- **MCP 服务器拉起（CI 红修复）**：spawn 的 cwd 启动前验明存在
+  且是目录，不存在报清哪个 workdir 错，不静默回落、不再只剩
+  「工具列表为空」（Windows 上 workdir 写成 /tmp 即此症，自第
+  49 批加 cwd 起红）。Seatbelt profile 新增 extraReadable：
+  MCP 命令本体与绝对路径参数所在目录进只读白名单（与 bwrap
+  roBinds 同口径）——node/bun 常在 /opt/homebrew、~/.nvm、CI
+  hostedtoolcache，第 48 批读面收紧后不在白名单、沙箱内解释器
+  读不到（macOS 自第 49 批 head 起红，48 批 CI 被并发取消未
+  暴露）。findOnPath 跳过 PATH 空段/相对段，与第 49 批裸名
+  解析同口径。
+- **插件直装补门**：`nyra plugin install` 先预览摘要（技能/
+  工具/权限声明，第三方文本剥控制字符）+ 用户确认，安装按
+  预览文件树哈希复核，确认后内容被换即拒绝；`--yes` 是脚本
+  场景显式跳过、摘要照打。同名换 git 来源、版本降级无
+  `--force` 拒绝（本地目录升级路径不同是常态，只拦 git 换源）。
+  git 来源拒查询串/片段（token 不落盘不展示）。
+- **市场一致性**：bot 条目索引与 bot.json 的 name/version
+  必须一致（与 skill/template/connector 同口径，防索引冒充
+  低报）；update 版本不可比时拒绝而非放行（防非数字版本绕过
+  降级检查）；条目文件读取 1MB 上限（索引/bot.json/技能等
+  先 lstat 查大小，对齐插件侧）；安装摘要剥 ANSI/控制字符；
+  skill_market_install 已装检查改查 skills-untrusted。
+- **依赖与 CI**：bun.lock 全条目 sha512、CI frozen-lockfile
+  （核查确认）；node-binaries 顶层权限改 read、Release job
+  单独 write，签名证书值只进签名步 env（job 级只放布尔
+  存在性，PR 构建不再握秘密）；核心 workflow checkout
+  persist-credentials: false；Dockerfile 基础镜像钉 Bun
+  1.4.4、--production；.gitignore 补 .env*/*.pem/*.key/
+  .nyra/.bun 与 node_modules 符号链接形态。
+
+诚实边界（登记未修）：MCP 预置仍是 `npx -y`/`uvx` 未钉版
+远程执行（默认关、一个开关打开即下载最新版执行；钉版须逐个
+选版验证，含已归档的 github/brave/puppeteer/sqlite，是全仓
+最大远程代码面）；插件/市场无签名与条目哈希钉住，只有事后
+TOFU 哈希，clone 拉分支 HEAD 无 ref 钉法，市场源不记 commit
+且永不刷新；prepare→execute 内容未冻结（本地活源确认期间
+可变）；CI actions 35 处未钉 SHA；运行时依赖全 `^` 靠 lock
+钉，`@modelcontextprotocol/client` 无代码引用待删（删须重生
+lock）；trustedDependencies 未显式声明，传递依赖 install
+脚本跑不跑取决于 Bun 默认信任列表；desktop/mobile workflow
+与 Gradle 依赖锁定、字体/权重出处许可不在本批（core 范围外
+或需用户决策）；无自更新机制（updateCheck 只查不下），安装
+脚本取自 main 分支、哈希与二进制同源、升级无回滚备份。
