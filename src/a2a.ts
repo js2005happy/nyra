@@ -201,7 +201,7 @@ export interface A2aServerDeps {
   agentRunner?: (
     home: string,
     task: string,
-    opts: { taskId: string; contextId: string; tokenName: string; writeGranted: boolean; signal: AbortSignal },
+    opts: { taskId: string; contextId: string; tokenId: string; tokenName: string; writeGranted: boolean; signal: AbortSignal },
   ) => Promise<A2aRunResult>;
   /** 覆盖名片里的 url（startA2aServer 用真实绑定端口填；不填时读配置）。 */
   baseUrl?: string;
@@ -421,13 +421,21 @@ export function revokeA2aServerWrite(home: string, id: string): A2aServerToken {
   return token;
 }
 
-/** 写提议权之外的 token：写工具直接从工具表里拿掉，模型连提议都提不出来。 */
+/**
+ * 第 52 批 C 区：对端只读时排除的私人读工具（读本机文件、长期记忆、
+ * 笔记与历史会话都是机主私人数据，只读不等于能读私人数据）。
+ * 同口径清单另见 aguiServer.ts / acp.ts / mcp.ts 与 bot/router.ts，
+ * 改一处须同步其余几处。
+ */
+const PEER_PRIVATE_READ_TOOLS = new Set(["read_file", "memory_search", "session_search", "notes_read"]);
+
+/** 写提议权之外的 token：写工具直接从工具表里拿掉，模型连提议都提不出来；私人读工具一并拿掉。 */
 export function a2aDisabledTools(writeGranted: boolean): string[] {
   if (writeGranted) return [];
   const disabled: string[] = [];
   for (const s of TOOL_SCHEMAS) {
     const name = (s.function as Record<string, unknown>).name as string;
-    if (!READONLY_TOOLS.has(name)) disabled.push(name);
+    if (!READONLY_TOOLS.has(name) || PEER_PRIVATE_READ_TOOLS.has(name)) disabled.push(name);
   }
   return disabled;
 }
@@ -632,7 +640,7 @@ const runningTasks = new Map<string, AbortController>();
 export function runA2aAgent(
   home: string,
   task: string,
-  opts: { taskId: string; contextId: string; tokenName: string; writeGranted: boolean; signal: AbortSignal },
+  opts: { taskId: string; contextId: string; tokenId: string; tokenName: string; writeGranted: boolean; signal: AbortSignal },
 ): Promise<A2aRunResult> {
   return (async (): Promise<A2aRunResult> => {
     const config = loadConfig(home);
@@ -640,7 +648,10 @@ export function runA2aAgent(
     if (!provider.hasCredentials()) {
       throw new A2aError(-32603, "A2A 服务端没配模型凭据：先在 Nyra 里配好模型再连");
     }
-    const sessionId = `a2a-${opts.contextId}`;
+    // 第 52 批 C 区：会话 id 带 token id 前缀（与 aguiServer 同口径）
+    // ——contextId 由对端自选，不同 token 撞同一 contextId 时不再
+    // 共用同一本地会话上下文（跨 token 串话/洗白）。
+    const sessionId = `a2a-${opts.tokenId}-${opts.contextId}`;
     const toolCalls: { name: string; args: string }[] = [];
     const proposals: { proposalId: string; tool: string }[] = [];
     let text = "";
@@ -819,6 +830,7 @@ async function runA2aTask(
     result = await runner(home, framedText, {
       taskId: task.id,
       contextId: task.contextId,
+      tokenId: token.id,
       tokenName: token.name,
       writeGranted: token.write_granted,
       signal: controller.signal,

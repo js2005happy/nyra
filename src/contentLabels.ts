@@ -78,9 +78,41 @@ export function labelToolArgs(
 }
 
 /**
- * 对方写操作默认进提议的工具集（G-P1-10）：写文件、改文件、打补丁、跑
- * 命令、对外发请求、改记忆、写计划——只要是会产生副作用的，都先记成
- * 提议等机主批，不直接执行。只读工具不在内：对端任务里的读操作照常跑。
+ * 对端任务里可直接跑的只读工具（G-P1-10，第 52 批 A 区反转口径）：
+ * 提议门不再维护“哪些写工具进提议”的正向名单（旧名单只有 11 个，
+ * MUTATING_TOOLS 有 32 个，浏览器/电脑/市场装技能/写笔记等全漏在
+ * 门外），改为只维护只读名单——不在名单里的工具（变异工具、动态
+ * MCP 名、将来新增的工具）对端来源一律先记提议等机主批，默认拒绝
+ * 直接执行，新工具不会因为忘了登记就裸奔。
+ *
+ * 一致性要求（改工具注册表时同步这里）：本名单 = TOOL_SCHEMAS 里
+ * 非 MUTATING_TOOLS 的工具，减去下面三类“名义只读、实际有副作用”
+ * 的——group_session_*（建会话/发消息/指派/拉外部成员）、
+ * multi_model_research（把内容发给第三方模型且花钱）；delegate /
+ * delegate_parallel 保留在只读名单里：子 agent 继承对端来源与提议
+ * 门（外来任务还有隔离分支），委派本身不产生门外副作用。
+ * 本文件不 import tools.ts（tools.ts 反过来引用本文件的类型与
+ * requiresProposal，静态互引会成环），名单靠注释约定与测试守同步。
+ */
+export const READONLY_PEER_TOOLS: ReadonlySet<string> = new Set([
+  "read_file", "list_dir", "grep_search", "git_status",
+  "web_fetch", "web_search", "github_repo_read", "github_search", "feed_read",
+  "computer_emergency_stop",
+  "describe_image",
+  "memory_search", "knowledge_search", "session_search",
+  "editor_context", "usage", "render_component",
+  "notes_search", "notes_read",
+  "gmail_search", "gmail_read",
+  "shopify_products", "shopify_orders", "shopify_inventory",
+  "slack_channels", "slack_history",
+  "read_skill",
+  "delegate", "delegate_parallel",
+  "lsp_diagnostics", "lsp_symbols",
+]);
+
+/**
+ * 旧正向名单（保留导出兼容既有引用）：这 11 个仍在提议范围内，
+ * 但判定已改走 READONLY_PEER_TOOLS 反转，新增变异工具不必再来这里登记。
  */
 export const PROPOSAL_TOOLS: ReadonlySet<string> = new Set([
   "write_file",
@@ -110,9 +142,9 @@ export const CONFINED_WRITE_TOOLS: ReadonlySet<string> = new Set([
   "apply_patch",
 ]);
 
-/** 这次调用是不是对端来源的写操作（是就进提议，不直接执行）。 */
+/** 这次调用是不是对端来源的非只读操作（是就进提议，不直接执行）。 */
 export function requiresProposal(origin: TaskOrigin | undefined, tool: string): boolean {
-  return origin === "peer" && PROPOSAL_TOOLS.has(tool);
+  return origin === "peer" && !READONLY_PEER_TOOLS.has(tool);
 }
 
 /** 标签进事件时的精简形态（只记分级与来源，不记原文）。 */

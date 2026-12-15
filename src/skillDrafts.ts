@@ -19,7 +19,9 @@ import {
   openSync, writeSync, fsyncSync, closeSync, rmSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
-import { parseSkillText, saveSkillFile, loadSkills, canonicalSkillDirs, findAtomicCover, isValidSkillName, type Skill, type SkillLayer } from "./skills.ts";
+import { createHash } from "node:crypto";
+import { parseSkillText, saveSkillFile, loadSkills, canonicalSkillDirs, findAtomicCover, isValidSkillName, listInlineCommands, type Skill, type SkillLayer } from "./skills.ts";
+import { suspiciousLabels } from "./untrusted.ts";
 import { loadSkillUsage } from "./skillUsage.ts";
 import { type RunStore } from "./runs.ts";
 
@@ -95,6 +97,39 @@ export interface SkillDraft {
   verification_method?: string;
   tools_checked?: number;
   run_verified?: boolean | null;
+  /** 第 52 批：验证时草稿文件的 sha256。批准时校验一致——验证后改过
+   * 的草稿（哪怕只加一条内联命令）必须重新验证，不能拿旧验证放行。 */
+  verified_sha256?: string;
+  /** 第 52 批：验证时扫出的内联命令清单（批准进受信任区后会
+   * 自动执行，清单记账备查）。 */
+  verified_inline_commands?: string[];
+  /** 第 52 批：验证时 suspiciousLabels 扫出的全部标签（记账备查；
+   * 其中注入类标签会直接拦下验证，见 BLOCKING_SUSPICIOUS_LABELS）。 */
+  verified_suspicious_labels?: string[];
+}
+
+/**
+ * 第 52 批：草稿验证的拦截标签。技能正文合法地会写“运行测试命令 /
+ * 删除临时文件”，run command 类标签只记账不拦截（草稿模板自己的
+ * “源运行的验证命令”就会命中）；注入类（忽略指令、改身份、泄露
+ * 密钥、绕过安全）命中即验证不通过——批准进受信任区前必须改掉。
+ */
+const BLOCKING_SUSPICIOUS_LABELS: ReadonlySet<string> = new Set([
+  "ignore/disregard instructions",
+  "override system prompt",
+  "new instructions / system prompt",
+  "identity rewrite",
+  "reveal secret",
+  "bypass safety",
+  "exfiltrate",
+  "中文：忽略/无视指令",
+  "中文：身份改写",
+  "中文：覆盖指令",
+  "中文：泄露机密",
+]);
+
+function blockingSuspiciousLabels(text: string): string[] {
+  return suspiciousLabels(text).filter((l) => BLOCKING_SUSPICIOUS_LABELS.has(l));
 }
 
 interface DraftLedger {
@@ -450,6 +485,13 @@ export interface DraftVerification {
   toolsChecked: number;
   /** 源运行当时有没有通过验证命令（null = 源运行没配验证命令）。 */
   runVerified: boolean | null;
+  /** 第 52 批：验证时草稿文件的 sha256（批准时校验一致）。 */
+  sha256: string;
+  /** 第 52 批：草稿正文里的内联命令清单（不执行，只列出）。 */
+  inlineCommands: string[];
+  /** 第 52 批：suspiciousLabels 扫出的全部标签（注入类已拦截，
+   * 这里剩下的是记账备查的，如运行命令类）。 */
+  suspiciousLabels: string[];
 }
 
 /**
@@ -474,13 +516,25 @@ export function verifyDraft(
   }
   const draftPath = join(skillDraftsDir(home), `${name}.md`);
   if (!existsSync(draftPath)) throw new SkillDraftError(`草稿文件丢了：${draftPath}`);
+  const rawDraft = readFileSync(draftPath, "utf-8");
   let parsed;
   try {
-    parsed = parseSkillText(readFileSync(draftPath, "utf-8"), draftPath);
+    parsed = parseSkillText(rawDraft, draftPath);
   } catch (err: unknown) {
     throw new SkillDraftError(`草稿 ${name} 解析失败，验证不通过：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!parsed.instructions.trim()) throw new SkillDraftError(`草稿 ${name} 没有写做法（instructions 为空），验证不通过`);
+  // 第 52 批：批准即进受信任区（~/.nyra/skills，内联命令自动执行），
+  // 草稿全文先过注入扫描——源任务文本会被起草进正文，任务里混进的
+  // “忽略指令/泄露密钥”类文字不能靠批准洗成受信任技能。命中即
+  // 验证不通过（fail-closed），人改掉后重新验证。
+  const suspicious = suspiciousLabels(rawDraft);
+  const blocking = suspicious.filter((l) => BLOCKING_SUSPICIOUS_LABELS.has(l));
+  if (blocking.length) {
+    throw new SkillDraftError(`草稿 ${name} 命中可疑指令模式（${blocking.join("、")}），验证不通过：批准后会进受信任技能区，请先通读草稿、改掉这些文字再验证`);
+  }
+  const inlineCommands = listInlineCommands(rawDraft);
+  const sha256 = createHash("sha256").update(rawDraft, "utf-8").digest("hex");
   const known = new Set(opts.knownTools.map((t) => String(t).trim()).filter(Boolean));
   const unknown = found.tool_names.filter((t) => !known.has(t));
   if (unknown.length) {
@@ -504,6 +558,10 @@ export function verifyDraft(
     verification_method: method,
     tools_checked: found.tool_names.length,
     run_verified: runVerified,
+    // 第 52 批：记验证时的文件哈希与内联命令清单，批准时校验一致。
+    verified_sha256: sha256,
+    verified_inline_commands: inlineCommands,
+    verified_suspicious_labels: suspicious,
   });
   recordDraftEvent(store, found.source_run_id, "skill_draft_verified", {
       draft_name: name,
@@ -511,7 +569,7 @@ export function verifyDraft(
       method,
       tools_checked: found.tool_names.length,
     });
-  return { draft, method, toolsChecked: found.tool_names.length, runVerified };
+  return { draft, method, toolsChecked: found.tool_names.length, runVerified, sha256, inlineCommands, suspiciousLabels: suspicious };
 }
 
 /** 今天已入库几个（按账本 updated_at 的日期算，与安装时刷新的时间同一口径）。 */
@@ -528,7 +586,8 @@ export function admittedTodayCount(home: string, today = new Date().toISOString(
 * 明天再批（超限记一条 skill_admit_capped 事件再抛错）。
 * 安装前用创造模式同款验证（frontmatter 解析 + 做法非空）；同名技能已存在时
 * 拒绝安装（fail-closed，不覆盖别人的技能）。草稿文件里的 frontmatter 是准——
-* 批准前人可以直接改草稿文件（包括改名、改层），以文件内容为准。
+* 人可以直接改草稿文件（包括改名、改层），以文件内容为准；第 52 批起
+* 改完须重新 verify（批准校验验证时记的 sha256 一致）。
 */
 export function approveDraft(
   home: string,
@@ -558,9 +617,21 @@ export function approveDraft(
   }
   const draftPath = join(skillDraftsDir(home), `${name}.md`);
   if (!existsSync(draftPath)) throw new SkillDraftError(`草稿文件丢了：${draftPath}`);
+  const rawDraft = readFileSync(draftPath, "utf-8");
+  // 第 52 批：批准校验验证时记的 sha256 一致。验证后改过的草稿
+  // （含第 52 批之前验证、没记哈希的）一律重新验证，不拿旧验证
+  // 放行新内容；同时复扫可疑模式（账本被改也不能绕过）。
+  const sha256 = createHash("sha256").update(rawDraft, "utf-8").digest("hex");
+  if (!found.verified_sha256 || found.verified_sha256 !== sha256) {
+    throw new SkillDraftError(`草稿 ${name} 在验证后被改过（或验证记录没有文件哈希），拒绝安装：先 nyra skills verify ${name} 重新验证再批准`);
+  }
+  const blocking = blockingSuspiciousLabels(rawDraft);
+  if (blocking.length) {
+    throw new SkillDraftError(`草稿 ${name} 命中可疑指令模式（${blocking.join("、")}），拒绝安装进受信任技能区`);
+  }
   let parsed;
   try {
-    parsed = parseSkillText(readFileSync(draftPath, "utf-8"), draftPath);
+    parsed = parseSkillText(rawDraft, draftPath);
   } catch (err: unknown) {
     throw new SkillDraftError(`草稿 ${name} 解析失败，拒绝安装：${err instanceof Error ? err.message : String(err)}`);
   }

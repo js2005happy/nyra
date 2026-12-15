@@ -9,9 +9,13 @@
 //
 // 为什么不用 RunState 加字段：RunState 的字段要在 validate allowed
 // 集、create() 状态字面量、update() mutable 集三处同步加，改动面大；
-// 来源只是执行时的路由标记，单列一本小账本更稳。账本丢了也不致命：
-// 读不到时按 local 处理（本机发起的任务本来就是大多数），但 MCP
-// 派发那一侧在 addTask 时一定会写，写失败直接让派发报错，不静默丢来源。
+// 来源只是执行时的路由标记，单列一本小账本更稳。
+// 第 52 批 C 区 fail-closed：账本文件不存在 / 没记过这个 run_id 时
+// 返回 null（老任务与本机任务的正常口径，调用方按 local）；账本
+// 损坏、格式无效、是符号链接或记的值不认时按 peer 处理——来源读
+// 不出来时宁可把任务降级成对端（写操作进提议门），也不能把一条
+// 本该是 peer 的任务洗白成 local 直接执行。派发那一侧在 addTask
+// 时一定会写，写失败直接让派发报错，不静默丢来源。
 import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -83,12 +87,17 @@ export function markTaskOrigin(home: string | null | undefined, runId: string, o
   saveTaskOrigins(home, store);
 }
 
-/** 读一次任务的来源：没记过返回 null（调用方按 local 处理）。 */
+/**
+ * 读一次任务的来源：没记过返回 null（调用方按 local 处理）；
+ * 账本读失败或值不认时 fail-closed 返回 "peer"（见文件头注释）。
+ */
 export function readTaskOrigin(home: string | null | undefined, runId: string): TaskOrigin | null {
   try {
     const store = loadTaskOrigins(home);
-    return store.origins[runId] ?? null;
+    const origin = store.origins[runId];
+    if (origin === undefined) return null;
+    return origin === "local" || origin === "peer" ? origin : "peer";
   } catch {
-    return null;
+    return "peer";
   }
 }

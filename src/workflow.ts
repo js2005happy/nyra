@@ -1695,6 +1695,8 @@ class WorkflowRunner {
           // 纯脚本快路径与摘要预授权靠 routineId 生效；判定事件只把脚本
           // 相关的两类转进本次运行的证据链，别的审批事件不往工作流事件里塞。
           routineId: workflowRoutineId(this.def.name),
+          // 第 52 批：步骤输出被引擎程序化消费（for_each 解析 JSON 等），不进模型上下文，出口不围栏。
+          rawToolResults: true,
           routineStepId: step.id,
           onEvent: (type, fields) => {
             if (type === "script_pure" || type === "script_preauth_used") this.emit(type, fields);

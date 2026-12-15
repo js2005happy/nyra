@@ -26,7 +26,7 @@ import { EvidenceStore } from "./evidence.ts";
 import { createGmailTransport, GmailError, GMAIL_DEFAULT_SEARCH_RESULTS, formatGmailSearchResults, formatGmailMessage, buildGmailSendEvidence, type GmailTransport } from "./connectors/gmail.ts";
 import { createShopifyClient, formatShopifyProducts, formatShopifyOrders, formatShopifyInventoryLevels, type ShopifyApiClient } from "./connectors/shopify.ts";
 import { createSlackClient, SlackError, formatSlackChannels, formatSlackMessages, type SlackApiClient } from "./connectors/slack.ts";
-import { frameUntrusted, sanitizeUntrustedText, wrapUntrusted } from "./untrusted.ts";
+import { frameUntrusted, isSuspiciousSegment, sanitizeUntrustedText, UNTRUSTED_HEADER, wrapUntrusted } from "./untrusted.ts";
 import { isExternalCommsTool, TrifectaTracker, trifectaGuardEnabled } from "./lethalTrifecta.ts";
 import { GrantKeyStore, TaintTracker, canUseGrantKey, taintCheck } from "./sentinel.ts";
 import { createRuleClassifier, type AutoClassifier, type ClassifierTier } from "./approval.ts";
@@ -157,6 +157,44 @@ export const MUTATING_TOOLS = new Set([
   // ChatClaw 序列第 3 件：市场装技能（第三方内容进本机）与写笔记都是写操作。
   "skill_market_install", "notes_write",
 ]);
+
+/**
+ * 第 52 批 A 区：可信回执白名单——这些工具的成功结果是 Nyra 自己生成
+ * 的回执（已写入/已发送/用量报表/渲染文本/动作确认），不含外部可控
+ * 正文，executeTool 出口不围栏。其余工具的结果默认按不可信外部数据
+ * 围栏（frameUntrusted，只框不删句，代码/日志原文保留）：read_file、
+ * grep、shell、list_dir、git_status、lsp、editor、http_post、
+ * media_ingest、multi_model、delegate、group_session_send、
+ * knowledge/notes/session/memory 搜索、read_skill、shopify、
+ * slack_channels 等此前裸回的结果都在内。错误结果（错误：/执行失败：
+ * 开头）是自生成文本，同样不围栏——审批拒绝文案的机器判定
+ * （isToolErrorResult / APPROVAL_REFUSAL_MARKERS）靠前缀，框了会全线误判。
+ * 新增工具默认不在白名单 = 默认围栏；只有确认结果纯自生成才往这里加。
+ */
+export const TRUSTED_RECEIPT_TOOLS = new Set([
+  "write_file", "edit_file", "apply_patch", "plan",
+  "memory_append", "memory_forget", "memory_delete", "save_skill",
+  "notes_write", "gmail_send", "slack_send", "export_office",
+  "usage", "render_component",
+  "computer_click", "computer_type", "computer_key", "computer_scroll",
+  "computer_emergency_stop", "computer_get_status",
+  "browser_screenshot", "computer_screenshot",
+  "group_session_create", "group_session_assign",
+  "skill_market_install",
+]);
+
+/**
+ * executeTool 出口中央围栏：已带不可信框线（结果以 UNTRUSTED_HEADER
+ * 开头，如 web_fetch/gmail 的 wrapUntrusted）的不重复框；白名单回执
+ * 与错误结果原样返回；其余一律 frameUntrusted(result, 工具名)。
+ * 结果中段自带的伪造标签行由 frameUntrusted 中和，外层真标签为准。
+ */
+export function frameToolResult(name: string, result: string): string {
+  if (isToolErrorResult(result)) return result;
+  if (TRUSTED_RECEIPT_TOOLS.has(name)) return result;
+  if (result.startsWith(UNTRUSTED_HEADER)) return result;
+  return frameUntrusted(result, name);
+}
 
 export const SESSION_FILE_TOOLS = new Set(["write_file", "edit_file", "plan", "memory_forget", "memory_delete", "export_office", "media_ingest"]);
 export const SESSION_GRANT_TOOLS = new Set([...SESSION_FILE_TOOLS, "shell"]);
@@ -319,6 +357,12 @@ export interface ToolContext {
    * 不能靠单次调用绕过。只由 delegateDetailed 注入，根 agent 不设。
    */
   shellReadOnly?: boolean;
+  /**
+   * 第 52 批：机器消费者（工作流引擎、eval 脚本）程序化消费工具
+   * 输出（JSON 解析、黄金比对），结果不进模型上下文——出口不围栏，
+   * 但三元组记账照常。只由这类调用方显式设置，模型路径不设。
+   */
+  rawToolResults?: boolean;
   /**
    * G-P2-4：类型化中间件链——按工具配的审批模式解析（agent.ts 在 ctx
    * 创建处用闭包注入，fallback 为默认 require）。只对只读工具返回
@@ -817,7 +861,7 @@ export const TOOL_SCHEMAS: Record<string, unknown>[] = [
   // ChatClaw 序列第 3 件：技能市场模型工具——市场本身（源登记、浏览、安装、
   // 更新、卸载、发布）早已在 `nyra market` 里，模型侧只补一个装技能包的入口，
   // 复用同一套三道门与安装账本；机器人配置与业务流程模板仍走 CLI。
-  schema("skill_market_install", "从已登记的本地技能市场安装一个技能包：按条目 id 或技能名找条目（市场源须先用 nyra market source add 登记本地目录或 git 仓库），安装前过市场的三道门（清单校验 + 确定性规则扫描 + 独立审查，未开审查层时只走前两道并明说），再过一次人工审批才装进 ~/.nyra/skills/，装完进安装账本。只装技能包条目，机器人配置与业务流程模板仍走 nyra market install。何时用：用户说从市场装某个技能、且你知道条目 id 或技能名时。何时不用：市场源还没登记时不要用它（先 nyra market source add）；要装机器人或模板时不要用它；条目 id 与技能名都不知道时不要猜（先 nyra market list 看看）。典型误用：不经审批就装，或拿它装来路不明的远程地址（它只从已登记的市场源里找，不拉任意远程代码）。",
+  schema("skill_market_install", "从已登记的本地技能市场安装一个技能包：按条目 id 或技能名找条目（市场源须先用 nyra market source add 登记本地目录或 git 仓库），安装前过市场的三道门（清单校验 + 确定性规则扫描 + 独立审查，未开审查层时只走前两道并明说），再过一次人工审批才装进 ~/.nyra/skills-untrusted/（未信任区，内联命令不自动执行），装完进安装账本。只装技能包条目，机器人配置与业务流程模板仍走 nyra market install。何时用：用户说从市场装某个技能、且你知道条目 id 或技能名时。何时不用：市场源还没登记时不要用它（先 nyra market source add）；要装机器人或模板时不要用它；条目 id 与技能名都不知道时不要猜（先 nyra market list 看看）。典型误用：不经审批就装，或拿它装来路不明的远程地址（它只从已登记的市场源里找，不拉任意远程代码）。",
     { entry: { type: "string", description: "条目 id 或技能名（nyra market list 里看得到）" } },
     ["entry"]),
   // ChatClaw 序列第 3 件：本地笔记库（Obsidian 双向兼容）——笔记就在用户
@@ -1337,6 +1381,19 @@ export async function checkApproval(
   if (isExternalCommsTool(toolName)) ctx.trifectaTracker?.noteExternalAttempt(toolName);
   const trifectaForceAsk =
     trifectaGuardEnabled() && (ctx.trifectaTracker?.isComplete() ?? false);
+  // 第 52 批 A 区：快路降级——本轮已接触不可信内容（腿 2 已记账）或
+  // 任务来自对端时，事先批过的放行（权限 allow 规则/策略 allow、
+  // 自动分类器、sentinel grant、PermissionRequest 钩子 allow、记住的
+  // 允许规则与“始终允许”缓存、脚本预授权）一律不走，降级人工确认：
+  // 快路批的是“平时这类操作可以”，不是“被一段外部文字说服后也可以”。
+  // 常问集工具的 allow 命中同理（至少要求本轮无腿 2，这里一并覆盖）。
+  // 降级只影响快路：人工当场批了照常执行，但这次的“始终允许”不记账
+  // （见下面各记录点），免得污染下一轮的干净上下文。
+  const untrustedThisTurn = ctx.trifectaTracker?.hasLeg("untrusted_content") ?? false;
+  const fastPathBlocked = ctx.origin === "peer" || untrustedThisTurn;
+  // 持久化指令类：写入长期记忆/技能的工具，任何模式、任何快路都不
+  // 自动放行（full 模式下也问人，见函数尾部）；一次误批长期污染。
+  const persistentInstructionTool = toolName === "memory_append" || toolName === "save_skill";
   // 第 3 批 Sentinel：污点追踪——本轮读过隐私数据后，对非白名单主机的
   // 对外发送一律先问，自动模式也不例外。目标取命令 / 文件目标 / 工作目录；
   // 没挂 taintTracker 时不生效（网关直调工具、老调用方的行为不变）。
@@ -1511,7 +1568,9 @@ export async function checkApproval(
       ? `[${escalationLabel}：风险 ${escalated.riskScore} 分，${escalated.reason}——本次须人工确认]`
       : taintForceAsk
         ? `[污点追踪：${taintResult.reason}——本次须人工确认]`
-        : null;
+        : fastPathBlocked
+          ? `[${ctx.origin === "peer" ? "对端来源任务" : "本轮已接触不可信内容"}：事先批过的自动放行已降级，本次须人工确认]`
+          : null;
 
   // O1：CEL 风格策略网关——在权限规则之前拦：deny 直接拒绝（命中记事件
   // 与审计），ask 强制走人工审批链（不走 allow 快路与幂等短路），allow 与
@@ -1590,7 +1649,7 @@ export async function checkApproval(
         ? isProtectedWritePath(relative(resolve(ctx.workdir), resolve(String(opts.fileTarget))))
         : isProtectedWriteTarget(ctx.workdir, String(opts.fileTarget))
       : false;
-  if (preApproved && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) {
+  if (preApproved && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget && !fastPathBlocked && !persistentInstructionTool) {
     // 规则显式 allow：跳过弹窗，但仍然记录一次审批事件，便于审计。
     observeApproval(ctx, toolName, true);
     return;
@@ -1611,7 +1670,7 @@ export async function checkApproval(
   // 变了则直接拒绝（fail-closed：非交互例行里没人可问，停下比悄悄跑
   // 改过的脚本安全）。判定结果走 ctx.onEvent 进证据链（script_pure /
   // script_preauth_used），预授权的使用与拒绝另记脚本审计。
-  if (toolName === "shell" && opts?.command !== undefined && ctx.routineId && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk) {
+  if (toolName === "shell" && opts?.command !== undefined && ctx.routineId && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !fastPathBlocked) {
     const fast = checkScriptFastPath({
       home: ctx.home ?? null,
       routineId: ctx.routineId,
@@ -1635,7 +1694,7 @@ export async function checkApproval(
     if (
       ctx.sentinelGrantStore && grantTarget && canUseGrantKey(toolName)
       && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk
-      && !protectedFileTarget && !ctx.sentinelWarned
+      && !protectedFileTarget && !ctx.sentinelWarned && !fastPathBlocked
     ) {
       const used = ctx.sentinelGrantStore.consume(toolName, grantTarget);
       if (used) {
@@ -1649,7 +1708,11 @@ export async function checkApproval(
     if (
       ctx.autoClassifier && ctx.autoClassifier.tier !== "off"
       && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk
-      && !protectedFileTarget && !ctx.sentinelWarned
+      && !protectedFileTarget && !ctx.sentinelWarned && !fastPathBlocked
+      // 注入的模型版分类器同样批不了常问集/shell/持久化指令/市场装技能
+      // （规则版在 classifierMayApprove 里已排除，这里是第二道门）。
+      && !isAlwaysAskTool(toolName) && toolName !== "shell"
+      && !persistentInstructionTool && toolName !== "skill_market_install"
     ) {
       const classifierDecision = await ctx.autoClassifier.decide({
         tool: toolName,
@@ -1676,11 +1739,11 @@ export async function checkApproval(
     }
     // 缺口 19：PermissionRequest 钩子——在"记住的允许规则"与人工弹窗之前跑。
     // 钩子 deny/失败 → 直接拒绝（fail-closed）；allow → 视同已批准；ask → 照常问人。
-    if (await runPermissionRequestHook(ctx, toolName, summary, opts)) return;
+    if (await runPermissionRequestHook(ctx, toolName, summary, opts, !fastPathBlocked && !persistentInstructionTool)) return;
     // 已记下的“允许并不再询问”规则：匹配时会重新做简单命令检查，
     // `; && | $() 反引号 换行` 一律匹配不上（见 approvalRules.prefixMatches）。
     const ruleHit = findApprovalRule(ctx, toolName, opts?.command);
-    if (ruleHit && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) {
+    if (ruleHit && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget && !fastPathBlocked && !persistentInstructionTool) {
       observeApproval(ctx, toolName, true);
       try { ctx.onEvent?.("approval_rule_applied", { tool: toolName, rule: ruleHit.label, scope: ruleHit.scope, id: ruleHit.id }); } catch { /* ignore */ }
       return;
@@ -1699,7 +1762,7 @@ export async function checkApproval(
 
     if (ctx.approveFn) {
       const grant = fileScope ?? shellScope;
-      if (grant !== null && ctx.approveFnGrants?.has(grant) && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) return;
+      if (grant !== null && ctx.approveFnGrants?.has(grant) && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget && !fastPathBlocked) return;
       observeApproval(ctx, toolName, null);
       // 第 3 阶段 smart approvals 需要命令原文做静态规则与评审：
       // 把 opts 原样透传给 approveFn（旧调用方忽略第 3 个参数）。
@@ -1710,12 +1773,12 @@ export async function checkApproval(
       if (approved && typeof approved === "object") {
         observeApproval(ctx, toolName, Boolean(approved.approved));
         if (!approved.approved) throw new ToolError(rejectionMessage(approved.feedback));
-        if (approved.scope && !protectedFileTarget) rememberApprovalRule(ctx, toolName, opts?.command, approved.scope);
+        if (approved.scope && !protectedFileTarget && !fastPathBlocked) rememberApprovalRule(ctx, toolName, opts?.command, approved.scope);
         // 第 3 批 Sentinel：用户批了“始终允许”时，顺手记一条 grant key——
         // 一次审批绑定一个工具 + 一个目标（敏感工具不记；目标为空不记）。
         // grant key 是 Sentinel 层的绑定记录，可独立吊销；RuleStore 的
         // “始终允许”规则仍按原样记，两条记录互不替代。
-        if (approved.scope && !protectedFileTarget && ctx.sentinelGrantStore && grantTarget && canUseGrantKey(toolName)) {
+        if (approved.scope && !protectedFileTarget && !fastPathBlocked && ctx.sentinelGrantStore && grantTarget && canUseGrantKey(toolName)) {
           try {
             ctx.sentinelGrantStore.grant(toolName, grantTarget, approved.scope === "project" ? "always" : "session");
           } catch { /* 记账失败不破坏审批 */ }
@@ -1724,11 +1787,11 @@ export async function checkApproval(
       }
       observeApproval(ctx, toolName, Boolean(approved));
       if (!approved) throw new ToolError("用户拒绝执行");
-      if (approved === APPROVE_ALWAYS && grant !== null && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) ctx.approveFnGrants?.add(grant);
+      if (approved === APPROVE_ALWAYS && grant !== null && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget && !fastPathBlocked) ctx.approveFnGrants?.add(grant);
       return;
     }
-    if (fileScope !== null && ctx.approvedFileTools?.has(fileScope) && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget) return;
-    if (shellScope !== null && ctx.approvedShellCommands?.has(shellScope) && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk) return;
+    if (fileScope !== null && ctx.approvedFileTools?.has(fileScope) && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !protectedFileTarget && !fastPathBlocked) return;
+    if (shellScope !== null && ctx.approvedShellCommands?.has(shellScope) && !escalated && !policyForceAsk && !trifectaForceAsk && !taintForceAsk && !fastPathBlocked) return;
 
     console.log(approvalSummary);
     observeApproval(ctx, toolName, null);
@@ -1753,8 +1816,9 @@ export async function checkApproval(
     if (choice === "yes") return;
     if (choice === "always" && !protectedFileTarget) {
       // 十年清单第 5 项：三项齐全时逼出来的“始终允许”不记账——这次执行，
-      // 下次再问（否则一张卡就把本轮的强制审批全放掉了）。污点拦截时同款处理。
-      if (!trifectaForceAsk && !taintForceAsk) {
+      // 下次再问（否则一张卡就把本轮的强制审批全放掉了）。污点拦截、
+      // 腿 2/对端降级时同款处理（第 52 批 A 区）。
+      if (!trifectaForceAsk && !taintForceAsk && !fastPathBlocked) {
         if (fileScope !== null) { ctx.approvedFileTools?.add(fileScope); return; }
         if (shellScope !== null && suggestion !== null) { rememberApprovalRule(ctx, toolName, opts?.command, "session"); return; }
         if (shellScope !== null) { ctx.approvedShellCommands?.add(shellScope); return; }
@@ -1814,7 +1878,10 @@ export async function checkApproval(
   // 自动对外发、自动删改（用户 2026-12-08 排除项）。没人可问时拒绝，不静
   // 默放行（与致命三元组在 full 下无人可问的处理一致）。“始终允许”不提供：
   // 常问集里的工具每次都要问，单次允许只放这一次。
-  if (isAlwaysAskTool(toolName)) {
+  // 第 52 批 A 区：memory_append / save_skill 一并纳入——把指令写进
+  // 长期记忆/技能等于给未来所有轮次下指令，full 模式也不自动放行，
+  // 摘要露全文（见 toolMemoryAppend / toolSaveSkill），人看全了再批。
+  if (isAlwaysAskTool(toolName) || persistentInstructionTool) {
     if (await consultDelegateCallback(ctx, toolName, summary)) return;
     if (ctx.approveFn) {
       observeApproval(ctx, toolName, null);
@@ -3691,6 +3758,32 @@ async function toolMultiModelResearch(ctx: ToolContext, models: string[], prompt
   return parts.join("\n\n");
 }
 
+/**
+ * 第 52 批 A 区：记忆正文须被 evidenceQuotes 支撑——引用是逐字原话
+ * 只证明“用户说过这句”，不证明正文没夹带私货（引用一句真话、
+ * 正文塞一条未来指令是典型记忆污染）。判定宽松，避免误伤正常改写：
+ * 归一化（去标点空白、小写）后正文与引用互相包含，或字符二元组
+ * Dice 重叠 ≥ 0.3，即算有支撑；明显无关/夹带大段无依据内容拒绝。
+ */
+export function memoryTextSupportedByQuotes(text: string, quotes: string[]): boolean {
+  const norm = (s: string): string => s.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+  const body = norm(text);
+  const evidence = norm(quotes.join(""));
+  if (!body || !evidence) return false;
+  if (body.includes(evidence) || evidence.includes(body)) return true;
+  const bigrams = (s: string): Set<string> => {
+    const out = new Set<string>();
+    for (let i = 0; i + 1 < s.length; i++) out.add(s.slice(i, i + 2));
+    return out;
+  };
+  const a = bigrams(body);
+  const b = bigrams(evidence);
+  if (!a.size || !b.size) return false;
+  let hit = 0;
+  for (const g of a) if (b.has(g)) hit += 1;
+  return (2 * hit) / (a.size + b.size) >= 0.3;
+}
+
 async function toolMemoryAppend(ctx: ToolContext, text: string, evidenceQuotes?: unknown): Promise<string> {
   // Kooyu 记忆证据门（防记忆污染）：门在审批之前——注定写不进去的调用
   // 不打扰用户弹审批卡。每次拒绝都记进拒绝账本，不静默跳过。
@@ -3711,11 +3804,21 @@ async function toolMemoryAppend(ctx: ToolContext, text: string, evidenceQuotes?:
   if (!v.ok) {
     return reject(v.reason, evidenceReasonText(v.reason));
   }
+  // 第 52 批 A 区：正文须被引用支撑，且正文本身过注入扫描——含
+  // “忽略指令/泄露密钥”类指令句的正文不进长期记忆（哪怕引用是真的）。
+  const quotes = (evidenceQuotes as string[]).map((q) => q.trim());
+  if (!memoryTextSupportedByQuotes(text, quotes)) {
+    return reject("text-not-supported", "要记的正文与引用依据对不上（正文须被 evidenceQuotes 支撑，不能借一句真话夹带无依据内容）");
+  }
+  if (isSuspiciousSegment(text)) {
+    return reject("suspicious-text", "要记的正文含可疑指令内容，不能写入长期记忆");
+  }
   const secretKind = detectSecretKind(text);
   if (secretKind) {
     return reject(`secret:${secretKind}`, `要记的内容里含疑似密钥（${secretKindText(secretKind)}），不能写入记忆`);
   }
-  await checkApproval(ctx, "memory_append", tr("sum.memory", { text: text.slice(0, 60) }));
+  // 审批摘要露正文全文（此前只露前 60 字，夹带内容藏在 60 字后人看不见）。
+  await checkApproval(ctx, "memory_append", tr("sum.memory", { text }));
   // 来源会话记进 sidecar 索引：以后按会话删（memory_forget session_id）就靠它。
   appendMemory(text, ctx.memoryPath, undefined, undefined, ctx.sessionId ?? null);
   return "已写入长期记忆";
@@ -3958,7 +4061,7 @@ async function toolGroupSessionDiscover(ctx: ToolContext, args: Record<string, u
 // ChatClaw 序列第 3 件：从已登记的市场装一个技能包。市场本身（源登记、浏览、
 // 安装、更新、卸载、发布）早已在 `nyra market` 里，这里只补模型侧入口，复用
 // 同一套三道门（prepareMarketplaceInstall）与安装（executeMarketplaceInstall，
-// 技能进 ~/.nyra/skills/ + 安装账本）。只装技能包条目；机器人与模板仍走 CLI。
+// 技能进 ~/.nyra/skills-untrusted/ + 安装账本）。只装技能包条目；机器人与模板仍走 CLI。
 // marketplace.ts → creator.ts → tools.ts 成环，须动态 import（与
 // toolGroupSessionDiscover 同款做法，见文件头注释）。
 async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
@@ -3988,7 +4091,7 @@ async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unk
   }
   // 已装过的不覆盖：先拦在审批之前，批了又装不上等于白批一次。
   if (existsSync(join(home, "skills", `${prepared.entry.name}.md`))) {
-    return `错误：技能 ${prepared.entry.name} 已安装在 skills/${prepared.entry.name}.md（覆盖请走 nyra market install --force，或先 nyra market uninstall ${prepared.entry.name}）`;
+    return `错误：技能 ${prepared.entry.name} 已安装在 skills-untrusted/${prepared.entry.name}.md（覆盖请走 nyra market install --force，或先 nyra market uninstall ${prepared.entry.name}）`;
   }
   // 审批即确认：与 CLI 里 askConfirm 同级，装的是第三方内容，摘要里写清来源与版本。
   const reviewNote = prepared.review.source === "skipped"
@@ -4002,7 +4105,7 @@ async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unk
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
-  return `已安装技能 ${result.installed.item_name} v${result.installed.version}：skills/${result.installed.item_name}.md（来源 ${result.installed.source}，Bot Ready ${result.installed.bot_ready}/100）${result.warnings?.length ? `\n提醒：${result.warnings.join("；")}` : ""}`;
+  return `已安装技能 ${result.installed.item_name} v${result.installed.version}：skills-untrusted/${result.installed.item_name}.md（来源 ${result.installed.source}，Bot Ready ${result.installed.bot_ready}/100）${result.warnings?.length ? `\n提醒：${result.warnings.join("；")}` : ""}`;
 }
 
 // ChatClaw 序列第 3 件：本地笔记库模型工具——就地读写用户指定的文件夹，
@@ -4391,7 +4494,17 @@ async function toolSlackSend(ctx: ToolContext, args: Record<string, unknown>): P
 }
 
 async function toolSaveSkill(ctx: ToolContext, name: string, description: string, when: string, keywords: string | string[], instructions: string): Promise<string> {
-  await checkApproval(ctx, "save_skill", tr("sum.skill", { name }));
+  // 第 52 批 A 区：审批摘要露 instructions 全文（此前只露技能名，
+  // 人批的时候看不到要存的到底是什么做法）；正文含内联命令
+  // !`...` 时明示清单——内联命令在受信任技能渲染时会自动执行，
+  // 批之前必须一眼看清会跑什么。
+  const inlineCmds = [...instructions.matchAll(/!`([^`\n]+)`/g)].map((m) => m[1]!.trim()).filter(Boolean);
+  const summary = tr("sum.skill", { name })
+    + `\n说明：${description}\n何时用：${when}\n做法全文：\n${instructions}`
+    + (inlineCmds.length
+      ? `\n⚠ 含 ${inlineCmds.length} 条内联命令（技能渲染时可能自动执行）：\n${inlineCmds.map((c) => `- !\`${c}\``).join("\n")}`
+      : "");
+  await checkApproval(ctx, "save_skill", summary);
   const keywordsList = typeof keywords === "string"
     ? keywords.split(/[,、]/).map((k) => k.trim()).filter(Boolean)
     : keywords;
@@ -5022,6 +5135,8 @@ async function runPermissionRequestHook(
   toolName: string,
   summary: string,
   opts?: { command?: string; cwd?: string; fileTarget?: string; timeout?: number },
+  // 第 52 批 A 区：false 时钩子的 allow 不算批准（降级人工），deny 照常拦截。
+  allowFastPath = true,
 ): Promise<boolean> {
   if (!ctx.home) return false;
   const result = await runHooks("PermissionRequest", {
@@ -5041,7 +5156,7 @@ async function runPermissionRequestHook(
     } catch { /* ignore */ }
     throw new ToolError(`已被权限钩子拒绝：${result.hook ?? "未知钩子"}${result.reason ? `：${result.reason}` : ""}`);
   }
-  if (result.decision?.decision === "allow") {
+  if (result.decision?.decision === "allow" && allowFastPath) {
     observeApproval(ctx, toolName, true);
     return true;
   }
@@ -5260,13 +5375,18 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     // 工具执行成功后跑 PostToolUse：只通知、不拦截，失败只警告（PostToolUse 是只通知事件）。
     // 幂等重试不重跑 PostToolUse（同 PreToolUse 的理由：首次调用已通知过）。
     if (HOOKED_TOOLS.has(name) && ctx.idempotentRetry !== true) await runPostToolHook(ctx, name, args);
+    // 第 52 批 A 区：出口中央围栏——非白名单回执的结果默认框成不可信
+    // 外部数据再进上下文（http_post 响应、shell 输出、文件正文等都在
+    // 这里统一覆盖，各工具不必逐个 wrapUntrusted）。先围栏再记账：
+    // noteToolExecuted 的标签识别认到的是围栏后的真标签。
+    const framed = ctx.rawToolResults ? result : frameToolResult(name, result);
     // 十年清单第 5 项：致命三元组——工具执行成功后记账。只读工具读了隐私
-    // 数据记腿 1；结果里带结构化不可信标记记腿 2（来源取标签里的 source）。
+    // 数据记腿 1；腿 2 按声明表 + 结果标签双认（见 lethalTrifecta）。
     // 失败的结果不记——没拿到的东西不算接触。记账失败绝不破坏工具结果。
     // 第 3 批 Sentinel：同款染色——隐私数据工具执行成功后，本轮染上污点；
     // 之后对非白名单主机的对外发送一律先问（见 checkApproval）。
     if (!isToolErrorResult(result)) {
-      try { ctx.trifectaTracker?.noteToolExecuted(name, result); } catch { /* 记账失败不破坏结果 */ }
+      try { ctx.trifectaTracker?.noteToolExecuted(name, framed); } catch { /* 记账失败不破坏结果 */ }
       try {
         const wasTainted = ctx.taintTracker?.isTainted() ?? false;
         ctx.taintTracker?.noteToolExecuted(name);
@@ -5277,7 +5397,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     }
     // 第 47 批：中央脱敏——工具结果进模型上下文前统一过一遍（结果
     // 类型恒为 string；对象型结果在各工具内已序列化）。
-    return scrubSecretText(result);
+    return scrubSecretText(framed);
   } catch (err: unknown) {
     if (err instanceof ApprovalRequired) throw err;
     // 可靠性打磨第 1 项第一批：取消不是工具失败——原样上抛，调用方

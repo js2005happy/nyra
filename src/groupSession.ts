@@ -28,10 +28,10 @@ import { BOT_MODE_OFF_MESSAGE, isBotModeEnabled } from "./groupBotMode.ts";
 import {
   GroupError,
   GroupStore,
+  formatTranscriptSections,
   normalizeAllowedTools,
   BOT_TIMEOUT_SECONDS,
   MAX_BOT_TURNS,
-  MAX_CONTEXT_MESSAGES,
   MAX_INPUT_CHARS,
   MAX_RESPONSE_CHARS,
   recentMessages,
@@ -1010,11 +1010,16 @@ function runBotTurnWithTimeout<T>(
   });
 }
 
-/** 会话内提示词：最近的群消息按时间顺序（与 groups.ts buildPrompt 同口径，取最近 12 条）。 */
+/**
+ * 会话内提示词（邀请成员用）：与 groups.ts buildPrompt 同口径——
+ * 最近 12 条、每条截断 1200 字、发言行首转义、非机主发言进低信任
+ * 段、机主消息单独成段标注「仅此段为机主指令」（formatTranscriptSections）。
+ * 第 52 批 C 区此前这里是裸拼：无低信任头、无截断、无转义，邀请
+ * 成员能被群里任何一条发言伪造的 [user] 行带偏。
+ */
 function buildSessionPrompt(room: { name: string; messages: RoomMessage[] }, transcript: RoomMessage[]): string {
-  const recent = transcript.slice(-MAX_CONTEXT_MESSAGES);
-  const lines = recent.map((m) => `[${m.sender}] ${m.content}`);
-  return `你是群聊 ${room.name} 的成员。下面是最近的群消息，按时间顺序：\n${lines.join("\n")}\n请结合上下文回一条消息。只回正文，不要复述指令。`;
+  const roomName = room.name.replace(/[\r\n]+/g, " ").trim();
+  return `你是群聊 ${roomName} 的成员。\n${formatTranscriptSections(transcript)}\n请结合上下文回一条消息。只回正文，不要复述指令。`;
 }
 
 /**

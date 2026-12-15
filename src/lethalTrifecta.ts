@@ -31,7 +31,9 @@ export const TRIFECTA_LEG_NAMES: Record<TrifectaLeg, string> = {
  */
 export const PRIVATE_DATA_TOOLS: ReadonlySet<string> = new Set([
   "read_file", "list_dir", "grep_search", "git_status",
-  "memory_search", "session_search", "knowledge_search",
+  "memory_search", "session_search",
+  // 知识库检索读的是机主导入的外部文档，接触与不可信两条腿都占。
+  "knowledge_search",
   // 本地笔记库：搜与读读的是用户自己的笔记，同样是接触隐私数据。
   "notes_search", "notes_read",
   "gmail_search", "gmail_read",
@@ -65,10 +67,24 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   "describe_image", "media_ingest",
   "delegate", "delegate_parallel",
   "multi_model_research",
-  // 群内发现拉的是外部名片（对方可控内容），进上下文前同样要带不可信标记。
-  "group_session_discover",
+  // 群内发现拉的是外部名片（对方可控内容），进上下文前同样要带不可信标记；
+  // 群聊发送的回包是其他 Bot 的回复，同样是对端可控内容。
+  "group_session_discover", "group_session_send",
   // 市场装技能：技能是第三方内容，装进来之后会被当成做法读进上下文。
   "skill_market_install",
+  // 第 52 批 A 区补全：本地文件/目录/搜索/版本状态/命令输出/HTTP 响应
+  // 都可能装着克隆仓库、下载文件或第三方程序写下的文字（README 里的
+  // 注入句与网页里的没有区别）；知识库、笔记、会话、记忆、编辑器快照、
+  // LSP 结果、技能正文、店铺数据同理——来源不由机主当场逐字控制，
+  // 一律按不可信内容记账（结果在 executeTool 出口中央围栏）。
+  "read_file", "list_dir", "grep_search", "git_status",
+  "shell", "http_post",
+  "knowledge_search", "notes_search", "notes_read",
+  "session_search", "memory_search",
+  "editor_context", "lsp_diagnostics", "lsp_symbols", "read_skill",
+  "shopify_products", "shopify_orders", "shopify_inventory",
+  // 截屏文件本身会被当图片送进上下文，画面内容（邮件/聊天/网页）不可信。
+  "browser_screenshot", "computer_screenshot",
 ]);
 
 /**
@@ -88,11 +104,14 @@ export const EXTERNAL_COMMS_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 动态 MCP 工具（运行时名形如 `mcp__<server>__<tool>`）与裸 `mcp` 名：调的
- * 是第三方服务器——回来的东西不可信（腿 2），调用本身就是对外通信（腿 3）。
+ * 动态 MCP 工具与裸 `mcp` 名：调的是第三方服务器——回来的东西不可信
+ * （腿 2），调用本身就是对外通信（腿 3）。
+ * 运行时真名是 `mcp_<server>_<tool>`（mcp.ts 的 toolName 拼法，agent.ts
+ * 按 `mcp_` 前缀分发）；`mcp__<server>__<tool>` 是旧文档/外部生态的
+ * 双下划线拼法，两种都认——只认双下划线时真名工具三条腿一条都不记。
  */
 export function isMcpToolName(name: string): boolean {
-  return name === "mcp" || name.startsWith("mcp__");
+  return name === "mcp" || name.startsWith("mcp_");
 }
 
 /** 一个工具占三条腿里的哪几条（动态名按规则算）。 */
@@ -177,14 +196,24 @@ export class TrifectaTracker {
   }
 
   /**
-   * 工具执行成功后记账：工具本身占腿 1 就记腿 1；结果里带结构化不可信
-   * 标记就记腿 2（来源取标签里的 source）。在 executeTool 里、返回结果
-   * 前调；失败的结果不记——没拿到的东西不算接触。
+   * 工具执行成功后记账：工具本身占腿 1 就记腿 1；腿 2 双认——声明表
+   * （UNTRUSTED_CONTENT_TOOLS / 动态 MCP 名）命中就记，不等结果带标签
+   * （第 52 批 A 区：只认标签时，裸回的 read_file/shell/http_post 等
+   * 结果永远不记腿 2，三元组守卫形同虚设）；结果带结构化不可信标记
+   * 也记（来源取标签里的 source，表外工具带标签同样算）。在
+   * executeTool 里、返回结果前调；失败的结果不记——没拿到的东西不算接触。
    */
   noteToolExecuted(tool: string, result: string): void {
-    if (legsForTool(tool).includes("private_data")) this.notePrivateDataAccess(tool);
+    const legs = legsForTool(tool);
+    if (legs.includes("private_data")) this.notePrivateDataAccess(tool);
+    if (legs.includes("untrusted_content")) this.noteUntrustedContent(tool);
     const tag = parseUntrustedTag(result);
     if (tag) this.noteUntrustedContent(tag.source);
+  }
+
+  /** 本轮某条腿是否已记账（checkApproval 快路降级判定用）。 */
+  hasLeg(leg: TrifectaLeg): boolean {
+    return this.legs.has(leg);
   }
 
   /** 三条腿是否齐全。 */

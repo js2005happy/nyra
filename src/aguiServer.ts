@@ -48,7 +48,7 @@ import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { resolveNyraHome, loadSession } from "./memory.ts";
 import { RunStore } from "./runs.ts";
-import { isSuspiciousSegment, suspiciousLabels } from "./untrusted.ts";
+import { frameUntrusted, isSuspiciousSegment, suspiciousLabels } from "./untrusted.ts";
 import { AGUI_CLIENT_VERSION, AGUI_EVENT_TYPES, AGUI_MAX_MESSAGE_CHARS, AGUI_PROTOCOL, AguiError } from "./agui.ts";
 import { loadConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
@@ -381,13 +381,21 @@ export function aguiServerSse(event: Record<string, unknown>): string {
 // 服务端运行：Agent 以 origin "peer" 跑，写操作进提议门
 // ---------------------------------------------------------------------------
 
-/** 写提议权之外的 token：写工具直接从工具表里拿掉，模型连提议都提不出来。 */
+/**
+ * 第 52 批 C 区：对端只读时排除的私人读工具（读本机文件、长期记忆、
+ * 笔记与历史会话都是机主私人数据，只读不等于能读私人数据）。
+ * 同口径清单另见 a2a.ts / acp.ts / mcp.ts 与 bot/router.ts，
+ * 改一处须同步其余几处。
+ */
+const PEER_PRIVATE_READ_TOOLS = new Set(["read_file", "memory_search", "session_search", "notes_read"]);
+
+/** 写提议权之外的 token：写工具直接从工具表里拿掉，模型连提议都提不出来；私人读工具一并拿掉。 */
 export function aguiServerDisabledTools(writeGranted: boolean): string[] {
   if (writeGranted) return [];
   const disabled: string[] = [];
   for (const s of TOOL_SCHEMAS) {
     const name = (s.function as Record<string, unknown>).name as string;
-    if (!READONLY_TOOLS.has(name)) disabled.push(name);
+    if (!READONLY_TOOLS.has(name) || PEER_PRIVATE_READ_TOOLS.has(name)) disabled.push(name);
   }
   return disabled;
 }
@@ -567,9 +575,13 @@ export async function serveAguiServerRun(
     return { threadId, runId, status: "blocked", text: "", textChars: 0, toolCalls: [], proposals: [], spentUsd: null, error };
   }
   if (intercepted.verdict === "rewrite") task = intercepted.text;
+  // 第 52 批 C 区：入站补 frameUntrusted 与 a2a 对齐——注入扫描只拦
+  // 可疑指令，标记让模型知道这段话来自对端、按不可信输入处理
+  // （kind=peer，来源记 token 名）。
+  const framedTask = frameUntrusted(task, `peer:agui:${token.name}`);
   let result: AguiServerRunResult;
   try {
-    result = await runner(home, task, { threadId, runId, tokenId: token.id, tokenName: token.name, writeGranted: token.write_granted, sink });
+    result = await runner(home, framedTask, { threadId, runId, tokenId: token.id, tokenName: token.name, writeGranted: token.write_granted, sink });
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     recordServerEvent(home, "agui_server_run_finished", { thread: threadId, run: runId, text_chars: 0, spent_usd: null });

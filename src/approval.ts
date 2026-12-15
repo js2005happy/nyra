@@ -144,10 +144,22 @@ export type AutoClassifier = (input: ClassifierInput) => ClassifierDecision | Pr
  * - off：分类器关了，不调用。
  * 敏感工具（ALWAYS_ASK_TOOLS，含 http_post）任何档位都批不了；
  * 被保护的文件任何档位都批不了。
+ * 第 52 批 A 区：shell（通用逃生口，命令语义分类器看不全）、
+ * save_skill / memory_append（把指令写进长期生效的技能/记忆，
+ * 一次误批长期污染）、skill_market_install（第三方内容进本机）
+ * 同样任何档位都批不了，只能人工。
  */
+export const CLASSIFIER_NEVER_APPROVE_TOOLS: ReadonlySet<string> = new Set([
+  "shell",
+  "save_skill",
+  "memory_append",
+  "skill_market_install",
+]);
+
 export function classifierMayApprove(tier: ClassifierTier, input: ClassifierInput): boolean {
   if (tier === "off" || tier === "ask-all") return false;
   if (ALWAYS_ASK_TOOLS.has(input.tool)) return false;
+  if (CLASSIFIER_NEVER_APPROVE_TOOLS.has(input.tool)) return false;
   if (input.protectedTarget) return false;
   if (tier === "strict") {
     return input.tool === "write_file" || input.tool === "edit_file";

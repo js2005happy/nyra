@@ -34,7 +34,7 @@ import { randomBytes } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { loadSession, resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
-import { isSuspiciousSegment, suspiciousLabels } from "./untrusted.ts";
+import { frameUntrusted, isSuspiciousSegment, suspiciousLabels } from "./untrusted.ts";
 import { loadConfig, resolveProvider, VERSION } from "./config.ts";
 import { Provider } from "./providers.ts";
 import { Agent } from "./agent.ts";
@@ -188,13 +188,21 @@ export function setAcpWriteEnabled(home: string, enabled: boolean): AcpServerCon
   return config;
 }
 
-/** 写工具可见性：readonly 模式恒藏；default 模式看写开关。 */
+/**
+ * 第 52 批 C 区：对端只读时排除的私人读工具（读本机文件、长期记忆、
+ * 笔记与历史会话都是机主私人数据，只读不等于能读私人数据）。
+ * 同口径清单另见 a2a.ts / aguiServer.ts / mcp.ts 与 bot/router.ts，
+ * 改一处须同步其余几处。
+ */
+const PEER_PRIVATE_READ_TOOLS = new Set(["read_file", "memory_search", "session_search", "notes_read"]);
+
+/** 写工具可见性：readonly 模式恒藏；default 模式看写开关。未授写时私人读工具一并藏。 */
 export function acpDisabledTools(writeEnabled: boolean, modeId: AcpModeId): string[] {
   if (modeId === "readonly" || !writeEnabled) {
     const disabled: string[] = [];
     for (const s of TOOL_SCHEMAS) {
       const name = (s.function as Record<string, unknown>).name as string;
-      if (!READONLY_TOOLS.has(name)) disabled.push(name);
+      if (!READONLY_TOOLS.has(name) || PEER_PRIVATE_READ_TOOLS.has(name)) disabled.push(name);
     }
     return disabled;
   }
@@ -701,7 +709,11 @@ export class AcpServer {
       try {
         const config = loadAcpServerConfig(this.home);
         const runner = this.deps.agentRunner ?? runAcpAgent;
-        const result = await runner(this.home, text, {
+        // 第 52 批 C 区：入站补 frameUntrusted 与 a2a 对齐——注入扫描
+        // 只拦可疑指令，标记让模型知道这段话来自对端编辑器、按不可
+        // 信输入处理（kind=peer）。transcript 里仍存对方原文。
+        const framedText = frameUntrusted(text, "peer:acp");
+        const result = await runner(this.home, framedText, {
           sessionId: record.id,
           cwd: record.cwd,
           modeId: record.modeId,

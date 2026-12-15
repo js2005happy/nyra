@@ -1,7 +1,9 @@
 // src/marketplace.ts — 内置机器人市场（第一阶段：静态策展仓库 + 本地客户端）。
 //
 // 只卖三样文件（本地优先：分享配置与技能，不分享电脑）：
-//   - 技能包（Skill）：单文件 .md，与缺口 11 沉淀出的技能同格式，可直接进 ~/.nyra/skills/
+//   - 技能包（Skill）：单文件 .md，与缺口 11 沉淀出的技能同格式；第 52 批起
+//     装进 ~/.nyra/skills-untrusted/（技能发现能找到，但不在 trustedRoots
+//     里，内联命令不自动执行；机主审过后手动移进 ~/.nyra/skills/ 才受信任）
 //   - 机器人配置（Bot）：一个目录（bot.json + skills/*.md + 可选 routines.json），
 //     即创造模式的插件形态（plugin.json + skills），安装复用 src/plugins.ts 的路径。
 //   - 业务流程模板（Template，缺口 46）：单文件 .yaml/.json，声明式纯文本，
@@ -36,7 +38,7 @@ import { checkPanelSelfContained, verifyStagedPlugin, HIGH_PRIVILEGE_TOOLS, KNOW
 import { installPlugin, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost } from "./plugins.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 import { reviewToolCall, buildReviewerRunner, type ReviewerLike, type ReviewVerdict } from "./reviewer.ts";
-import { parseSkillFile, parseSkillText } from "./skills.ts";
+import { parseSkillFile, parseSkillText, listInlineCommands } from "./skills.ts";
 import { checkEvidenceHygiene } from "./bughunt.ts";
 import { validateAgentDecl, saveAgentDecl, removeStoredAgentDecl, storedAgentDeclPath, loadStoredAgentDecl, type AgentDecl } from "./agentDecl.ts";
 import { knownModelNames, validateOpts } from "./agentDeclCli.ts";
@@ -1257,13 +1259,36 @@ export function envExampleText(manifest: BotManifest): string {
   return lines.join("\n") + "\n";
 }
 
+/**
+ * 第 52 批：安装审批摘要要列的内联命令清单。技能包读条目文件本身；
+ * 机器人读 manifest 声明的每个技能文件。只读不执行；读不到就回空
+ * （清单校验那道门已经验过文件存在性，这里不重复报错）。
+ */
+export function collectInstallInlineCommands(prepared: InstallPrepared): string[] {
+  const out: string[] = [];
+  const readInto = (path: string): void => {
+    try {
+      if (lstatSync(path).isSymbolicLink()) return;
+      out.push(...listInlineCommands(readFileSync(path, "utf-8")));
+    } catch { /* 读不到不拦摘要生成 */ }
+  };
+  if (prepared.entry.kind === "skill") {
+    readInto(prepared.dir);
+  } else if (prepared.entry.kind === "bot") {
+    for (const skill of prepared.verification.manifest?.skills ?? []) {
+      readInto(join(prepared.dir, "skills", `${skill}.md`));
+    }
+  }
+  return out;
+}
+
 export function describeInstallPlan(prepared: InstallPrepared): string {
   const lines: string[] = [];
   lines.push(MARKET_WARNING);
   const e = prepared.entry;
   lines.push(`条目：${e.name} v${e.version}（${e.kind === "skill" ? "技能包" : e.kind === "template" ? "业务流程模板" : "机器人配置"}，来源 ${prepared.source.name}:${e.id}）`);
   if (e.description) lines.push(`说明：${e.description}`);
-  lines.push(`装到：${e.kind === "skill" ? `~/.nyra/skills/${e.name}.md` : e.kind === "template" ? `~/.nyra/templates/${templateSlug(e.name)}${/\.json$/i.test(e.path) ? ".json" : ".yaml"}` : `~/.nyra/plugins/${e.name}/`}`);
+  lines.push(`装到：${e.kind === "skill" ? `~/.nyra/skills-untrusted/${e.name}.md（市场技能未信任区：能被发现使用，但内联命令不自动执行）` : e.kind === "template" ? `~/.nyra/templates/${templateSlug(e.name)}${/\.json$/i.test(e.path) ? ".json" : ".yaml"}` : `~/.nyra/plugins/${e.name}/`}`);
   lines.push(`声明的工具：${prepared.verification.tools.join("、") || "未声明"}`);
   lines.push(`声明的权限：${prepared.verification.permissions.join("、") || "未声明"}`);
   if (e.kind === "template") {
@@ -1273,6 +1298,17 @@ export function describeInstallPlan(prepared: InstallPrepared): string {
   }
   if (prepared.verification.highPrivilegeTools.length) {
     lines.push(`⚠ 高权限工具：${prepared.verification.highPrivilegeTools.join("、")}——装完后每次调用仍需审批，请确认你真的需要它。`);
+  }
+  // 第 52 批：内联命令清单进审批摘要——批准前人要能看到技能正文里
+  // 藏了哪些 !`cmd`。市场/插件技能不在 trustedRoots 里，装完也不会
+  // 自动执行；列出来是让批准的人判断这技能想跑什么。
+  const inlineCommands = collectInstallInlineCommands(prepared);
+  if (inlineCommands.length) {
+    lines.push(`⚠ 内联命令 ${inlineCommands.length} 条（技能正文里的 !\`cmd\`；市场/插件技能默认不自动执行）：`);
+    for (const cmd of inlineCommands.slice(0, 20)) {
+      lines.push(`  - ${cmd.length > 200 ? cmd.slice(0, 200) + "…" : cmd}`);
+    }
+    if (inlineCommands.length > 20) lines.push(`  - …（还有 ${inlineCommands.length - 20} 条未列出）`);
   }
   // B3：环境变量逐项核对（只报“已设置/未设置”，绝不打印值）。
   const manifest = prepared.verification.manifest;
@@ -1597,7 +1633,10 @@ export function executeMarketplaceInstall(
   let keptModified: string[] = [];
   let installedPath: string;
   if (entry.kind === "skill") {
-    const dir = join(home, "skills");
+    // 第 52 批：市场技能落 skills-untrusted（canonicalSkillDirs 全局层
+    // 之后能发现；trustedRoots 不含它，内联命令不自动执行）。此前落
+    // ~/.nyra/skills 等于一装就进受信任区、内联命令自动跑。
+    const dir = join(home, "skills-untrusted");
     installedPath = join(dir, `${entry.name}.md`);
     const existed = existsSync(installedPath);
     if (existed && !opts?.force) {
@@ -1608,7 +1647,7 @@ export function executeMarketplaceInstall(
     assertNotSymlink(installedPath, installedPath);
     writeFileSync(installedPath, readFileSync(prepared.dir, "utf-8"), { encoding: "utf-8", mode: 0o600 });
     overwritten = existed;
-    files.push(`skills/${entry.name}.md`);
+    files.push(`skills-untrusted/${entry.name}.md`);
   } else if (entry.kind === "template") {
     // 模板只装草稿（状态 draft）：文件进 ~/.nyra/templates/，账本记 draft，
     // 激活前须试跑 + 人工确认（模板自己的两道门，市场安装不代劳）。
@@ -2104,17 +2143,22 @@ export function uninstallMarketplaceEntry(
       kept.push(`templates/${name}（模板已不在）`);
     }
   } else if (record.kind === "skill") {
-    const path = join(home, "skills", `${name}.md`);
-    const expected = record.files[`skills/${name}.md`];
+    // 第 52 批：新装落 skills-untrusted；第 52 批之前装的在 skills。
+    // 按账本里记的相对路径认落点（账本没记时优先新落点），旧安装
+    // 照常能卸载，不因为换目录就删不掉。
+    const candidates = [`skills-untrusted/${name}.md`, `skills/${name}.md`];
+    const rel = candidates.find((c) => record.files[c] !== undefined) ?? candidates[0]!;
+    const path = join(home, rel);
+    const expected = record.files[rel];
     if (!existsSync(path)) {
-      kept.push(`skills/${name}.md（文件已不在）`);
+      kept.push(`${rel}（文件已不在）`);
     } else if (!expected) {
-      kept.push(`skills/${name}.md（账本无哈希，保留未删）`); // 第 48 批：无哈希不删
+      kept.push(`${rel}（账本无哈希，保留未删）`); // 第 48 批：无哈希不删
     } else if (sha256File(path) !== expected) {
-      kept.push(`skills/${name}.md（你改过，保留未删）`);
+      kept.push(`${rel}（你改过，保留未删）`);
     } else {
       rmSync(path, { force: true });
-      removed.push(`skills/${name}.md`);
+      removed.push(rel);
     }
   } else {
     const result = uninstallPlugin(home, name);
@@ -2261,7 +2305,11 @@ function collectPublishFiles(dir: string, kind: MarketKind): { rel: string; abs:
 
 /** 把一个已装技能打包成市场条目用的临时目录（技能文件 + 生成的 bot.json 外壳不适用，技能条目只要 .md）。 */
 export function packSkillAsEntry(home: string, skillName: string): string {
-  const path = join(home, "skills", `${skillName}.md`);
+  // 第 52 批：市场技能在 skills-untrusted，自己写的在 skills；发布时
+  // 两处都找（受信任区优先，同名时以机主自己的版本为准）。
+  const trusted = join(home, "skills", `${skillName}.md`);
+  const untrusted = join(home, "skills-untrusted", `${skillName}.md`);
+  const path = existsSync(trusted) ? trusted : untrusted;
   if (!existsSync(path)) throw new MarketplaceError(`没有已安装的技能 ${skillName}（先 nyra skills list 看看）`);
   const parsed = parseSkillText(readFileSync(path, "utf-8"), path);
   if (parsed.name !== skillName) throw new MarketplaceError(`技能文件里的 name 是 ${parsed.name}，与 ${skillName} 不一致`);

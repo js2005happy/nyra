@@ -365,7 +365,16 @@ export function runHeartbeat(home: string, agent: string, opts?: { force?: boole
       outcome = { outcome: "failed" as const, stdout: "", stderr: "", exitCode: null, durationMs: 0, reason: err instanceof Error ? err.message : String(err) };
     }
     if (outcome.outcome === "quiet") continue;
-    const finding: HeartbeatFinding = { kind: "check_script", summary: describeCheckScriptOutcome(def, outcome), count: 1 };
+    // 第 52 批 C 区：finding summary 不带巡检脚本 stdout 原文——脚本
+    // 输出可能转述外部数据（日志、网页、文件内容），summary 会进唤醒
+    // 任务提示词与收件箱，不能让 stdout 原文以值守结论的口吻进模型
+    // 上下文。只报脚本名与命中/失败；命中另带输出指纹短哈希（不是
+    // 原文），保住「输出变了再通知」的去重语义；失败原因单行截断
+    // （不含 stdout）。
+    const summary = outcome.outcome === "hit"
+      ? `巡检脚本 ${def.name} 命中（输出指纹 ${createHash("sha256").update(outcome.stdout).digest("hex").slice(0, 8)}）`
+      : `巡检脚本 ${def.name} 执行失败：${(outcome.reason ?? `退出码 ${outcome.exitCode}`).replace(/[\r\n]+/g, " ").slice(0, 100)}`;
+    const finding: HeartbeatFinding = { kind: "check_script", summary, count: 1 };
     findings.push(finding);
     scriptFindings.push({ finding, def, hit: outcome.outcome === "hit" });
   }

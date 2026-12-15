@@ -336,24 +336,32 @@ export function matchEventTrigger(trigger: EventTrigger, event: IncomingEvent): 
   return true;
 }
 
+/** 单行转义：剥换行与方括号，值只能待在模板给它的那一行里。 */
+function escapeEventField(value: string): string {
+  return value.replace(/[\[\]\r\n]/g, " ").trim();
+}
+
 /**
  * 把事件填进触发器的任务模板。占位符：{{event.type}} {{event.source}} {{event.id}}
- * {{event.actor}} {{event.summary}} {{event.payload}}。payload 是外部数据，包
- * wrapUntrusted 再交给模型；摘要只取元数据（发件人/主题前 200 字）。
+ * {{event.actor}} {{event.summary}} {{event.payload}}。
+ * 第 52 批 C 区：actor/summary/id 是外部可控字段（发件人、主题、外部
+ * 系统的 id），与 payload 一样进 wrapUntrusted 围栏，不再裸填进机主
+ * 写的模板句子里；type/source 在派发路径上与触发器配置相等（机主
+ * 自己配的），只做单行转义。替换走单趟正则：某个字段值里就算写了
+ * {{event.summary}} 字面量，也不会被二次展开。
  */
 export function buildTriggerPrompt(trigger: EventTrigger, event: IncomingEvent): string {
   const payloadText = JSON.stringify(event.payload, null, 2).slice(0, MAX_PAYLOAD_CHARS);
   const subs: Record<string, string> = {
-    "{{event.type}}": event.eventType,
-    "{{event.source}}": event.source,
-    "{{event.id}}": event.eventId,
-    "{{event.actor}}": event.actor ?? "",
-    "{{event.summary}}": (event.summary ?? "").slice(0, MAX_SUMMARY_CHARS),
-    "{{event.payload}}": wrapUntrusted(payloadText, `event:${event.source}`),
+    type: escapeEventField(event.eventType),
+    source: escapeEventField(event.source),
+    id: wrapUntrusted(event.eventId.slice(0, 200), `event:${event.source}`),
+    actor: wrapUntrusted((event.actor ?? "").slice(0, 200), `event:${event.source}`),
+    summary: wrapUntrusted((event.summary ?? "").slice(0, MAX_SUMMARY_CHARS), `event:${event.source}`),
+    payload: wrapUntrusted(payloadText, `event:${event.source}`),
   };
-  let out = trigger.task;
-  for (const [k, v] of Object.entries(subs)) out = out.split(k).join(v);
-  return out;
+  return trigger.task.replace(/\{\{event\.(type|source|id|actor|summary|payload)\}\}/g,
+    (_m, key: string) => subs[key] ?? "");
 }
 
 // ---- 派发：匹配 → 入队 → 记事件（可审计） ----
@@ -456,11 +464,14 @@ function dispatchEventLocked(event: IncomingEvent, home: string): DispatchResult
       continue;
     }
     const prompt = buildTriggerPrompt(trigger, event);
+    // 第 52 批 C 区：事件派发的任务来源记 peer（触发器是机主配的，
+    // 但事件内容来自外部；写操作进提议门）。
     const state = addTask(prompt, {
       workdir: trigger.workdir ?? process.cwd(),
       mode: trigger.mode,
       maxTurns: trigger.max_turns,
       home,
+      origin: "peer",
     });
     store.appendEvent(state.run_id, "event_triggered", {
       trigger_id: trigger.id,

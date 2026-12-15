@@ -178,12 +178,24 @@ function makeSubject(content: string): string {
  * 我的……是”（身份与偏好）、“以后/今后/下次/每次……”开头的长期指令；
  * 其余一律不提（任务里的临时要求、闲聊、转述都不算记忆）。
  */
-export function extractCandidates(messages: readonly Record<string, unknown>[]): MemoryProposalDraft[] {
+export function extractCandidates(
+  messages: readonly Record<string, unknown>[],
+  opts: { origin?: string | undefined } = {},
+): MemoryProposalDraft[] {
+  // 第 52 批：peer 会话不抽取——对端发来的任务不是机主表态，
+  // 其中的“记住……”不能进机主的候选记忆队列。
+  if (opts.origin === "peer") return [];
   const out: MemoryProposalDraft[] = [];
   const seen = new Set<string>();
   for (const m of messages) {
     if (m.role !== "user" || typeof m.content !== "string") continue;
+    if (m.origin === "peer") continue;
     const turn = m.content;
+    // 第 52 批：压缩产物不是机主原话——摘要/重读备注里转述的
+    // “记住/以后……”不得被当成机主表态抽成候选记忆（注入经压缩
+    // 洗进长期记忆的路径在这里断掉）。
+    const trimmedTurn = turn.trimStart();
+    if (trimmedTurn.startsWith("[此前会话摘要]") || trimmedTurn.startsWith("[压缩后重读")) continue;
     // 按句切（中文句末标点与换行；英文句号不切，免得把 3.5 这类数字切碎）。
     const sentences = turn.split(/(?<=[。！？!?\n；])\s*/u).map((s) => s.trim()).filter(Boolean);
     for (const sentence of sentences) {
@@ -306,8 +318,11 @@ export function extractMemoryProposals(
   home: string | undefined,
   sessionId: string,
   messages?: readonly Record<string, unknown>[],
-  opts: { now?: Date } = {},
+  opts: { now?: Date; origin?: string | undefined } = {},
 ): ExtractResult {
+  // 第 52 批：origin=peer 的会话整体不抽取（调用方 agent 传 this.origin；
+  // 没传 origin 的老调用方仍靠 extractCandidates 的摘要/重读前缀过滤）。
+  if (opts.origin === "peer") return { added: 0, skipped: 0, total: 0 };
   let turns = messages;
   if (!turns) {
     try {
@@ -316,7 +331,7 @@ export function extractMemoryProposals(
       turns = [];
     }
   }
-  const drafts = extractCandidates(turns);
+  const drafts = extractCandidates(turns, { origin: opts.origin });
   return addProposalDrafts(home, sessionId, drafts, opts);
 }
 

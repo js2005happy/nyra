@@ -345,15 +345,16 @@ export function buildProvider(config?: Record<string, unknown> | null | undefine
 
 export async function runOne(
   state: RunState,
-  opts: { store: RunStore; provider: Provider; config?: Record<string, unknown> | null | undefined; resume?: boolean; interactive?: boolean; approveFn?: ((tool: string, summary: string, details?: Record<string, unknown>) => Promise<boolean | "always"> | boolean | "always") | null; home?: string | undefined; quietInbox?: boolean },
+  opts: { store: RunStore; provider: Provider; config?: Record<string, unknown> | null | undefined; resume?: boolean; interactive?: boolean; approveFn?: ((tool: string, summary: string, details?: Record<string, unknown>) => Promise<boolean | "always"> | boolean | "always") | null; home?: string | undefined; quietInbox?: boolean; disabledTools?: string[] | undefined },
 ): Promise<[RunState, string]> {
   const [timeout, retries] = resolveVerifySettings(null, null, opts.config ?? null);
   const messages = loadSession(state.session_id, opts.home) ?? [];
   const defer = opts.approveFn !== undefined && opts.approveFn !== null ? opts.approveFn : (!opts.interactive ? deferApproval : null);
   const { RunRecorder } = await import("./runs.ts");
-  // 第 2 批 G-P1-10：任务来源——起 Agent 前读来源账本传给 Agent；读不到
-  // 按 local 处理（老任务没有来源记录）。对方身份名用默认 mcp-peer
-  // （来源账本只记来源不记人名；MCP 派发的任务本来就来自 mcp-peer）。
+  // 第 2 批 G-P1-10：任务来源——起 Agent 前读来源账本传给 Agent；没记过
+  // 按 local 处理（老任务没有来源记录）。第 52 批 C 区：账本损坏等读
+  // 失败由 readTaskOrigin fail-closed 成 peer，这里不再兜底成 local。
+  // 对方身份名用默认 mcp-peer（来源账本只记来源不记人名）。
   const taskOrigin = readTaskOrigin(opts.home ?? null, state.run_id);
   const agent = new Agent(opts.provider, {
     workdir: state.workdir, mode: state.mode, maxTurns: state.max_turns,
@@ -361,6 +362,9 @@ export async function runOne(
     //（只读锁定 + 写操作工具层直接拒绝）；队列任务与人工运行不设。
     unattended: state.unattended === true,
     origin: taskOrigin ?? "local",
+    // 第 52 批 C 区：调用方额外禁用的工具（MCP answer_question 禁
+    // 私人读工具用）；不传时行为与以前一致。
+    ...(opts.disabledTools ? { disabledTools: opts.disabledTools } : {}),
     sessionId: state.session_id, messages,
     interactive: defer !== null ? true : (opts.interactive ?? false),
     approveFn: defer ?? undefined, skillsDirs: [], home: opts.home,
