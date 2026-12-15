@@ -1836,3 +1836,59 @@ CI macos job 被并发取消、本批未再验证，仍待后续 CI 实证；
 seatbelt ancestorsOf 只认 `/`，Windows 风格路径不发祖先
 metadata 行——Seatbelt 只在 darwin 执行、路径必为 posix，
 非生产 bug，纯函数层完整性另批再议。
+
+## 祖先链完整性、去重哈希与历史索引回读（第 64 批）
+
+- **seatbelt ancestorsOf**（63 批登记关闭）：此前只认 `/` 且只剥
+  尾斜杠，`/a//b///c` 的祖先全是带重复斜杠的死拼写、干净的
+  `/a/b` 反而缺失，`/a/./b`、`/a/../b` 同理发永不命中的
+  metadata literal（SBPL 按内核解析后路径匹配）。改先
+  `posix.normalize` 再剥尾斜杠；相对/Windows 拼写回空（契约是
+  darwin 绝对路径，相对 literal 进 SBPL 永不命中，不假装处理；
+  不抛错——跨平台纯函数测试会把 `C:\` 路径喂进 profile 生成，
+  profile 只在 darwin 执行）；反斜杠在 darwin 是文件名字符、
+  不是分隔符，绝不当分隔符拆。词法折叠 `..` 跨软链与内核解析
+  可能不一致，但路径存在时 realpath 变体的祖先链才是内核真链，
+  原拼写链本就是 best-effort；最坏少发一条 metadata 使穿越被拒
+  （fail-closed），祖先只发 `file-read-metadata`、不 widen
+  内容读写。函数导出供直测（此前测试自带同算法副本、抓不住漂移）。
+- **semantic create 去重哈希**（62 批登记关闭）：此前每次 create
+  对全部最新版现算规范化正文。最新版缓存条目加 per-id 规范化
+  正文 sha256（随 fold 维护、与 latest 同生命周期同封顶），判定
+  先比哈希、哈希相等才回读原文精确复核，碰撞不改变语义；
+  create 由同一 entry 快照派生 existing 并读它的哈希表（分开
+  两次取 entry 之间外部追加会让哈希与拷贝错位假阴性）。
+  `listSemanticFacts` 主体抽 `listFromLatestEntry` 供共用。
+  仍是 O(最新版数) 遍历+拷贝，只消重复规范化；亚线性倒排
+  （hash→ids、subject→ids）要处理 dup 多命中次序语义，登记不做。
+- **getSemanticFact 历史走索引**（62 批登记关闭）：revisionIndex
+  再存 per-id 全部修订行定位（文件序，含同号与非 record-high
+  行，与 byId/latest 共享定位对象、不存正文），条数封顶
+  1000000，超限整表弃置、历史回读回落旧全扫，CAS/latest 不受
+  影响。`readRevisionHistoryRows` 与当前版预读同形
+  （rows/none/fallback）：符号链接/归档段/半行尾巴/超封顶/逐行
+  id+revision 复核对不上/IO 错误一律 fallback，坏形状行由调用方
+  与旧全扫同口径过滤（不因更高版坏行回落）。历史回读是公开读
+  路径不持写锁：同进程同步不交错，跨进程追加只增长不挪旧行
+  offset，截断/rename 替换在签名或逐行复核处对不上回落。
+  索引路径每次新解析行对象，顺带消除旧 readCached 历史对象
+  与缓存共享、调用方改动污染缓存的面。memoryGate 的
+  getMemoryGateEntry 同形，可后续复用同一 API，本批未扩。
+- **登记收尾两件**：后端 grep 正则自验（56 批登记）——pattern
+  长度封顶与 `regexPatternProblem` 复杂度启发式上移
+  `toolGrepSearch` 入口，两分支共用（此前只在本地分支，后端
+  `grep -E` 未自验；GNU grep 虽是 DFA 回溯风险低，口径须一致，
+  直达调用绕 schema 也绕不过）；`dailyTotals` 坏行 incomplete
+  （44 批留档）——账本有坏行时窗口内每一天标 incomplete（坏行
+  日期未知，与 monthTotal 同口径，此前 dailyTotals 会宣称完整），
+  数字不变。
+
+诚实边界：mac 三败（gateway-mcp/desktop/mobile-pwa）仍待后续
+CI 实证（57 批 CI macos 被并发取消、63 批未再验证）；去重哈希
+急算随 fold（正文 ≤300 字、成本低于同行 JSON.parse，list-only
+账本也付这份小成本，换实现简单与快照一致）；历史定位表与
+byId 链同为进程内缓存，残余风险与 revisionIndex/readCache
+同级（同签名原地改写、尾窗外深处改写后追加理论漏检，靠
+append-only 契约兜底）；create 仍 O(最新版数) 遍历拷贝；
+findFactContradictions 与抽取 known-norms 构建不在去重哈希
+覆盖内。
