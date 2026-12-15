@@ -153,7 +153,8 @@ export class TelegramAdapter implements ChannelAdapter {
    */
   toCallback(query: TelegramCallbackQuery | undefined): InboundMessage | null {
     if (!query || !query.data || query.from?.is_bot) return null;
-    const m = /^bot:(approve-once|approve-session|approve-always|approve|reject):([0-9a-f]{8})$/.exec(query.data);
+    // 第 66 批：审批 id 加长到 12 hex；8 位旧卡按钮仍兼容。
+    const m = /^bot:(approve-once|approve-session|approve-always|approve|reject):([0-9a-f]{8}|[0-9a-f]{12})$/.exec(query.data);
     if (!m) return null;
     const scopeText = m[1] === "approve-session" ? " session" : m[1] === "approve-always" ? " always" : "";
     const command = m[1] === "reject" ? "reject" : "approve";

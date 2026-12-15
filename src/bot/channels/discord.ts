@@ -361,7 +361,8 @@ export class DiscordAdapter implements ChannelAdapter {
     if (!payload || payload.type !== 2) return null; // 只认按钮点击（MESSAGE_COMPONENT）
     const customId = payload.data?.custom_id;
     if (typeof customId !== "string") return null;
-    const m = /^bot:(approve-once|approve-session|approve-always|approve|reject):([0-9a-f]{8})$/.exec(customId);
+    // 第 66 批：审批 id 加长到 12 hex；8 位旧卡按钮仍兼容。
+    const m = /^bot:(approve-once|approve-session|approve-always|approve|reject):([0-9a-f]{8}|[0-9a-f]{12})$/.exec(customId);
     if (!m) return null;
     const scopeText = m[1] === "approve-session" ? " session" : m[1] === "approve-always" ? " always" : "";
     const command = m[1] === "reject" ? "reject" : "approve";
