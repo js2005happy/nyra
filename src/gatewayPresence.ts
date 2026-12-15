@@ -9,6 +9,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import type { GatewayClientKind } from "./gatewayClients.ts";
 
 export const GATEWAY_PRESENCE_FILE = "gateway-presence.json";
@@ -54,6 +55,9 @@ function atomicWriteJson(path: string, data: unknown): void {
   writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
   renameSync(tmp, path);
   try { chmodSync(path, 0o600); } catch { /* ignore */ }
+  // presence 是存活信号（第 36 批审计）：此前不 fsync，升 250ms 合并
+  // 窗口把断电丢失界定在一个窗口内，不逐次刷盘。
+  scheduleCoalescedFsync(path);
 }
 
 /** 记一次心跳/活跃：同客户端 10 秒内重复上报直接返回（throttled=true，不写盘）。 */

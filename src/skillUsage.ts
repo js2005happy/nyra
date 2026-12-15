@@ -3,9 +3,11 @@
 // 只记“哪个技能最近一次被注入提示词、累计几次”，供 `nyra skills sweep`
 // 判断“多久没人用”。文件 `~/.nyra/skill-usage.json`（原子写 0600）。
 // 损坏时丢弃重建——这只是用量统计，丢了不影响运行、不影响技能本身。
-// 本模块只依赖 node，不 import 任何 src 模块，避免 agent.ts / runs.ts 的循环引用。
-import { existsSync, mkdirSync, readFileSync, openSync, writeSync, fsyncSync, closeSync, renameSync, rmSync } from "node:fs";
+// 本模块只依赖 node 与 fsyncCoalesce（它也只依赖 node），不 import 其他
+// src 模块，避免 agent.ts / runs.ts 的循环引用。
+import { existsSync, mkdirSync, readFileSync, openSync, writeSync, closeSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export interface SkillUsageEntry {
   uses: number;
@@ -45,12 +47,14 @@ function atomicWriteJson(path: string, data: unknown): void {
   const fd = openSync(tmp, "w", 0o600);
   try {
     writeSync(fd, JSON.stringify(data, null, 2) + "\n", null, "utf-8");
-    fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
   try {
     renameSync(tmp, path);
+    // 用量计数是可重建信号不是裁决（第 36 批审计）：fsync 走 250ms
+    // 合并窗口，整机断电最多丢一个窗口的计数增量，不逐次刷盘。
+    scheduleCoalescedFsync(path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
