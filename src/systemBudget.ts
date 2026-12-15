@@ -14,6 +14,11 @@
 //    本身计入总量（预留后才算截多少）；
 // ⑤ 不超预算时输出与逐段 join("\n\n") 逐字一致、无摘要段——
 //    正常路径零行为变化。
+// 第 59 批：AGENTS.md 拆分——全局层（agentsMdGlobal）保护段、
+// 项目层（agentsMdProject，仓库自述）非保护段 trimOrder 65
+// （高于记忆 60、低于技能索引 70，理由见 agent.ts 组装处），
+// 超预算先截项目层不动全局层，项目层不再占保护额度；保护段
+// alone 超限仍显式抛错。
 import { limitFromEnv } from "./resourceLimits.ts";
 
 export const SYSTEM_BUDGET_ENV_NAME = "NYRA_LIMIT_SYSTEM_CHARS";

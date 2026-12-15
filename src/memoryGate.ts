@@ -30,6 +30,7 @@ import { scrubHandoffText } from "./quotaHandoff.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { detectSecretKind as detectSecretKindShared, type SecretKind } from "./secretScrub.ts";
+import { FileLockError, withFileLock } from "./fileLock.ts";
 
 /** 结构化记忆条目账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const MEMORY_GATE_ENTRIES_FILE = "memory-entries.jsonl";
@@ -282,7 +283,26 @@ export function secretKindText(kind: MemoryGateSecretKind): string {
   }
 }
 
-// ---- 账本读写（append-only jsonl，0600 + fsync；坏行跳过；同 id+revision 不重复追加） ----
+// ---- 账本读写（append-only jsonl，0600 + fsync；坏行跳过） ----
+//
+// 第 59 批并发修订：写路径整段（读当前版 → 算 revision+1 → 追加）套
+// 跨进程文件锁，锁内重读，所以两个进程同时改同一条时后到者在锁内看到
+// 先到者的新版、顺延到再下一版，两写都进修订链、revision 单调递增。
+// 此前无锁且 appendRevision 撞同 id+revision 就原样返回假装写成功——
+// 两写同算出 revision+1 时后写被静默丢掉、调用方还以为成功。锁之外
+// 再加 CAS 兜底（防不走锁的旧写者/手工改账本）：同 id+revision 已有
+// 不同内容、或已有更高 revision 时显式抛 revision-conflict，绝不
+// 假装成功；同 id+revision 且整行逐字相同才是真幂等重试，照旧不重复追加。
+
+/** 记忆条目账本的跨进程写锁；拿不到锁显式报错（store-locked），不静默丢写。 */
+function withEntriesLock<T>(home: string | undefined, fn: () => T): T {
+  try {
+    return withFileLock(resolveHome(home), "memory-entries", fn, { label: "记忆条目账本" });
+  } catch (err) {
+    if (err instanceof FileLockError) throw new MemoryGateError("store-locked", err.message);
+    throw err;
+  }
+}
 
 function entriesPath(home?: string): string {
   return join(resolveHome(home), MEMORY_GATE_ENTRIES_FILE);
@@ -331,8 +351,22 @@ function appendRevision(home: string | undefined, rev: MemoryGateRevision): Memo
         if (!line.trim()) continue;
         try {
           const raw = JSON.parse(line) as Partial<MemoryGateRevision>;
-          if (raw.id === rev.id && raw.revision === rev.revision) return rev;
-        } catch { continue; }
+          if (raw.id !== rev.id || typeof raw.revision !== "number") continue;
+          if (raw.revision === rev.revision) {
+            // 整行逐字相同 = 同一写重试，幂等不重复追加；内容不同 =
+            // 两写撞了同一 revision 号，显式冲突，绝不假装写成功丢掉本写。
+            if (JSON.stringify(raw) === JSON.stringify(rev)) return rev;
+            throw new MemoryGateError("revision-conflict", `记忆条目 ${rev.id} 第 ${rev.revision} 版已被另一写占用且内容不同，本次未写入；请重新读取后再改`);
+          }
+          if (raw.revision > rev.revision) {
+            // 本写基于旧版算号、账本已有更高版：追加只会沉进历史不生效，
+            // 同样显式冲突，让调用方重读后基于最新版再改。
+            throw new MemoryGateError("revision-conflict", `记忆条目 ${rev.id} 已有第 ${raw.revision} 版（高于本次的第 ${rev.revision} 版），本次未写入；请重新读取后再改`);
+          }
+        } catch (err) {
+          if (err instanceof MemoryGateError) throw err;
+          continue; /* 坏行跳过 */
+        }
       }
     }
     const fd = openSync(path, "a", 0o600);
@@ -343,7 +377,8 @@ function appendRevision(home: string | undefined, rev: MemoryGateRevision): Memo
       closeSync(fd);
     }
     return rev;
-  } catch {
+  } catch (err) {
+    if (err instanceof MemoryGateError) throw err;
     return null;
   }
 }
@@ -355,6 +390,15 @@ function scrubForStore(text: string, home: string | undefined): string {
 
 /** 新记一条结构化记忆（首版 revision=1）。userText 是当前用户消息原文，引用逐字对照它校验。 */
 export function rememberMemoryEntry(
+  home: string | undefined,
+  input: MemoryGateEntryInput,
+  userText: string | null | undefined,
+  opts: { actor?: string; now?: Date; checkVerbatim?: boolean } = {},
+): MemoryGateEntry {
+  return withEntriesLock(home, () => rememberMemoryEntryLocked(home, input, userText, opts));
+}
+
+function rememberMemoryEntryLocked(
   home: string | undefined,
   input: MemoryGateEntryInput,
   userText: string | null | undefined,
@@ -392,8 +436,22 @@ export interface MemoryGateUpdatePatch {
   evidenceQuotes?: unknown;
 }
 
-/** 改一条记忆（revision+1，上一版正文记进修订行；deleted 是终态，删了的不能再改）。 */
+/**
+ * 改一条记忆（revision+1，上一版正文记进修订行；deleted 是终态，删了的不能再改）。
+ * 整段读-改-写在跨进程文件锁内：并发改同一条时后到者在锁内重读最新版、
+ * 顺延 revision，两写都进修订链（见账本读写节注释）。
+ */
 export function updateMemoryEntry(
+  home: string | undefined,
+  id: string,
+  patch: MemoryGateUpdatePatch,
+  userText: string | null | undefined,
+  opts: { actor?: string; now?: Date; checkVerbatim?: boolean } = {},
+): MemoryGateEntry {
+  return withEntriesLock(home, () => updateMemoryEntryLocked(home, id, patch, userText, opts));
+}
+
+function updateMemoryEntryLocked(
   home: string | undefined,
   id: string,
   patch: MemoryGateUpdatePatch,
@@ -485,6 +543,15 @@ export function updateMemoryEntry(
  * 只恢复已删除的条目；未删除的调这里报错（改记忆走 updateMemoryEntry）。
  */
 export function restoreMemoryEntry(
+  home: string | undefined,
+  id: string,
+  content: string,
+  opts: { actor?: string; now?: Date } = {},
+): MemoryGateEntry {
+  return withEntriesLock(home, () => restoreMemoryEntryLocked(home, id, content, opts));
+}
+
+function restoreMemoryEntryLocked(
   home: string | undefined,
   id: string,
   content: string,

@@ -21,7 +21,7 @@ import { recordStandaloneEvent } from "./runs.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { withFileLock } from "./fileLock.ts";
-import { limitFromEnv } from "./resourceLimits.ts";
+import { approvalCardTtlMs, limitFromEnv } from "./resourceLimits.ts";
 
 // ---------------------------------------------------------------- 审批绑定
 
@@ -296,7 +296,8 @@ export function typeActionNeedsHandover(snapshot: PhoneScreenSnapshot, elementId
 // ---------------------------------------------------------------- 锁屏审批卡
 
 export type ApprovalCardDecision = "allowed" | "denied" | "stopped";
-export type ApprovalCardStatus = "pending" | ApprovalCardDecision;
+/** expired（第 59 批）：pending 超 TTL 的终态，不得再批准。 */
+export type ApprovalCardStatus = "pending" | ApprovalCardDecision | "expired";
 
 export interface ApprovalCard {
   approvalId: string;
@@ -307,6 +308,11 @@ export interface ApprovalCard {
   originDevice: string;
   status: ApprovalCardStatus;
   createdAt: string;
+  /** 第 59 批：pending 过期时刻（createdAt+TTL，默认 15 分钟，
+   * NYRA_LIMIT_APPROVAL_CARD_TTL_MS，与 Hub 审批 expiresAt 同
+   * 口径）；旧账本没有这个字段，过期判断按 createdAt+TTL 推导
+   * （approvalCardExpiresAtMs）。 */
+  expiresAt?: string | null;
   decidedAt: string | null;
   decidedBy: string | null;
 }
@@ -348,11 +354,45 @@ function appendApprovalCard(home: string, card: ApprovalCard): void {
   }
 }
 
+/** 卡的过期时刻（ms）：新账本读 expiresAt，旧 pending 没有该字段时按 createdAt+TTL 推导（与 Hub hubApprovalExpiresAtMs 同口径）。 */
+export function approvalCardExpiresAtMs(card: ApprovalCard): number {
+  const declared = card.expiresAt ? Date.parse(card.expiresAt) : Number.NaN;
+  if (Number.isFinite(declared)) return declared;
+  const created = Date.parse(card.createdAt);
+  const base = Number.isFinite(created) ? created : 0;
+  return base + approvalCardTtlMs();
+}
+
+/** pending 卡是否已过 TTL（终态不算过期，终态不可迁出）。时钟注入不断墙钟。 */
+export function isApprovalCardExpired(card: ApprovalCard, now = Date.now()): boolean {
+  return card.status === "pending" && now >= approvalCardExpiresAtMs(card);
+}
+
+/**
+ * 锁内过期收尾（第 59 批，调用方须已持 approval-cards 锁）：
+ * 过 TTL 的 pending 追加 expired 终态行（decidedBy 置 null，
+ * 不冒充用户决定），只追加不改旧行。返回收尾后的卡列表与
+ * 本次过期数，create/decide/pending 在同锁内先收尾再判，
+ * 过期卡不得批准、也不再出现在 pending 列表。
+ */
+function sweepExpiredApprovalCardsLocked(home: string, now: number): { cards: ApprovalCard[]; expired: number } {
+  let expired = 0;
+  const cards = readApprovalCards(home).map((card) => {
+    if (!isApprovalCardExpired(card, now)) return card;
+    const next: ApprovalCard = { ...card, status: "expired", decidedAt: new Date(now).toISOString(), decidedBy: null };
+    appendApprovalCard(home, next);
+    expired += 1;
+    return next;
+  });
+  return { cards, expired };
+}
+
 /**
  * 审批卡账本压缩（第 58 批状态账本保留）：按 approvalId 去重
  * （只留每张卡最新一条，旧 pending 行与重复决定行删掉）；
  * pending 与未知 status 全留（非终态永不删），终态
- * （allowed/denied/stopped）按决定时间只留最新 keep 张，默认
+ * （allowed/denied/stopped/expired，第 59 批 expired 入终态）
+ * 按决定时间只留最新 keep 张，默认
  * 1000，机主可调 NYRA_LIMIT_APPROVAL_CARDS_KEEP（下限钳 10）。
  * 坏行/无 id 行原样保留。自动触发（create/decide 写后）须能删
  * 的行数攒够 max(10, keep/10) 才真重写，防每决定一张就全量
@@ -379,7 +419,7 @@ function compactApprovalCardsLocked(home: string, force: boolean): number {
     } catch { /* 坏行原样保留 */ }
   });
   const terminal = [...latest.values()].filter(({ card }) =>
-    card.status === "allowed" || card.status === "denied" || card.status === "stopped");
+    card.status === "allowed" || card.status === "denied" || card.status === "stopped" || card.status === "expired");
   const newestFirst = [...terminal].sort((a, b) => {
     const atA = a.card.decidedAt || a.card.createdAt || "";
     const atB = b.card.decidedAt || b.card.createdAt || "";
@@ -431,13 +471,15 @@ export function compactApprovalCards(home: string): number {
   return withApprovalCardsLock(home, () => compactApprovalCardsLocked(home, true));
 }
 
-/** 建一张锁屏审批卡：不用打开 App 就能批（允许 / 拒绝 / 停止）。 */
+/** 建一张锁屏审批卡：不用打开 App 就能批（允许 / 拒绝 / 停止）。now 为时钟注入（第 59 批，测试不断墙钟）。 */
 export function createApprovalCard(home: string, input: {
   tool: string;
   summary: string;
   target?: string | null;
   originDevice: string;
+  now?: number;
 }): ApprovalCard {
+  const now = input.now ?? Date.now();
   const card: ApprovalCard = {
     approvalId: randomUUID(),
     tool: input.tool,
@@ -445,32 +487,52 @@ export function createApprovalCard(home: string, input: {
     target: input.target ?? null,
     originDevice: input.originDevice,
     status: "pending",
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + approvalCardTtlMs()).toISOString(),
     decidedAt: null,
     decidedBy: null,
   };
   // 第 58 批：追加与压缩同锁，多进程建卡/决定/压缩不互相覆盖。
+  // 第 59 批：同锁先把过期 pending 收尾成 expired 再追加新卡，
+  // 账本里不长期挂着假 pending。
   withApprovalCardsLock(home, () => {
+    sweepExpiredApprovalCardsLocked(home, now);
     appendApprovalCard(home, card);
     autoCompactApprovalCardsLocked(home);
   });
   return card;
 }
 
-/** 决定一张卡；已决定的卡不再改（第二次决定返回 null）。 */
+/** 显式过期收尾（与 create/decide 同一把 approval-cards 锁）。返回本次标 expired 的张数。 */
+export function sweepExpiredApprovalCards(home: string, now = Date.now()): number {
+  if (!existsSync(join(home, ".nyra", APPROVAL_CARDS_FILE))) return 0;
+  return withApprovalCardsLock(home, () => {
+    const { expired } = sweepExpiredApprovalCardsLocked(home, now);
+    if (expired > 0) autoCompactApprovalCardsLocked(home);
+    return expired;
+  });
+}
+
+/**
+ * 决定一张卡；已决定的卡不再改（第二次决定返回 null）。
+ * 第 59 批：过期 pending 不得批准——decide 时同锁先过期收尾
+ * （目标卡过期即追加 expired 终态行），再判，返回 null（与已
+ * 决定同口径，与 Hub decideHubApproval 对齐）。now 为时钟注入。
+ */
 export function decideApprovalCard(
   home: string,
   approvalId: string,
   decision: ApprovalCardDecision,
   decidedBy = "user",
+  now = Date.now(),
 ): ApprovalCard | null {
   // 第 58 批：读-判-追加-压缩同锁（并发双决定只有先到者落盘）；
   // 运行事件镜像在锁外记，不拿锁等它建 run 目录。
   const updated = withApprovalCardsLock(home, () => {
-    const cards = readApprovalCards(home);
+    const { cards } = sweepExpiredApprovalCardsLocked(home, now);
     const card = cards.find((c) => c.approvalId === approvalId);
     if (!card || card.status !== "pending") return null;
-    const next: ApprovalCard = { ...card, status: decision, decidedAt: new Date().toISOString(), decidedBy };
+    const next: ApprovalCard = { ...card, status: decision, decidedAt: new Date(now).toISOString(), decidedBy };
     appendApprovalCard(home, next);
     autoCompactApprovalCardsLocked(home);
     return next;
@@ -483,8 +545,18 @@ export function decideApprovalCard(
   return updated;
 }
 
-export function pendingApprovalCards(home: string): ApprovalCard[] {
-  return readApprovalCards(home).filter((c) => c.status === "pending");
+/**
+ * 待批卡列表（第 59 批）：先同锁过期收尾再列，过期卡标
+ * expired 落盘且不出现在列表里（不再是假 pending）。
+ * readApprovalCards 仍是纯读原始账本，不收尾。now 为时钟注入。
+ */
+export function pendingApprovalCards(home: string, now = Date.now()): ApprovalCard[] {
+  if (!existsSync(join(home, ".nyra", APPROVAL_CARDS_FILE))) return [];
+  return withApprovalCardsLock(home, () => {
+    const { cards, expired } = sweepExpiredApprovalCardsLocked(home, now);
+    if (expired > 0) autoCompactApprovalCardsLocked(home);
+    return cards.filter((c) => c.status === "pending");
+  });
 }
 
 /** 审批卡最长等多久（115 秒，见 hub.ts 的 APPROVAL_CARD_WAIT_MS）。 */

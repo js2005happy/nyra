@@ -127,31 +127,51 @@ export function hasLoadableProjectAgentsMd(workdir: string): boolean {
   }
 }
 
-export function loadAgentsMd(workdir: string, home?: string): string {
+/**
+ * 第 59 批：AGENTS.md 全局层与项目层拆分加载。全局层是机主自己
+ * 的规则（system 预算里保护段、永不截）；项目层是仓库自述（降级
+ * 头 + 8000 字封顶 + 软链拒载，system 预算里非保护段、超预算先
+ * 截它不动全局层）。任一层缺失时对应字段为 ""；workdir 与全局
+ * 目录重合时只算全局层、项目层为空（不重复注入同一文件）。
+ */
+export interface AgentsMdSections {
+  global: string;
+  project: string;
+}
+
+export function loadAgentsMdSections(workdir: string, home?: string): AgentsMdSections {
   const globalPath = join(resolveNyraHome(home), "AGENTS.md");
-  const sections: string[] = [];
+  let global = "";
+  let project = "";
   // 第 52 批：全局层（机主自己的规则）排在项目层之前且全文保留；
   // 项目层降级——固定头标注来源与优先级、长度封顶、软链拒载
   // （克隆仓库里一个指向 ~/.nyra 或系统文件的软链不能把任意文件
   // 内容塞进 system prompt）。
   if (existsSync(globalPath)) {
-    sections.push("# 全局说明（~/.nyra/AGENTS.md）\n" + readFileSync(globalPath, "utf-8"));
+    global = "# 全局说明（~/.nyra/AGENTS.md）\n" + readFileSync(globalPath, "utf-8");
   }
   const projectPath = join(workdir, "AGENTS.md");
-  if (projectPath === globalPath) return sections.join("\n\n");
+  if (projectPath === globalPath) return { global, project };
   try {
     const st = lstatSync(projectPath);
     if (st.isSymbolicLink()) {
-      sections.push("# 项目说明（AGENTS.md）\n（项目 AGENTS.md 是符号链接，已拒绝加载其指向的内容。）");
+      project = "# 项目说明（AGENTS.md）\n（项目 AGENTS.md 是符号链接，已拒绝加载其指向的内容。）";
     } else if (st.isFile()) {
       const raw = readFileSync(projectPath, "utf-8");
       const capped = raw.length > PROJECT_AGENTS_MD_MAX_CHARS
         ? raw.slice(0, PROJECT_AGENTS_MD_MAX_CHARS) + `\n…（项目 AGENTS.md 已截断：全文 ${raw.length} 字符，只注入前 ${PROJECT_AGENTS_MD_MAX_CHARS} 字符）`
         : raw;
-      sections.push(PROJECT_AGENTS_MD_HEADER + capped);
+      project = PROJECT_AGENTS_MD_HEADER + capped;
     }
   } catch { /* 项目 AGENTS.md 不存在：零影响 */ }
-  return sections.join("\n\n");
+  return { global, project };
+}
+
+/** 合并版（压缩后重读备注等旧调用方）：与拆分前逐字一致——
+ * 非空层按全局→项目以 "\n\n" 连接。 */
+export function loadAgentsMd(workdir: string, home?: string): string {
+  const { global, project } = loadAgentsMdSections(workdir, home);
+  return [global, project].filter((s) => s !== "").join("\n\n");
 }
 
 export function newSessionId(now?: Date): string {

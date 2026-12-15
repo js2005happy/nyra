@@ -43,7 +43,7 @@ import { loadSkills, canonicalSkillDirs, matchSkillsByPaths, parseSkillText, ren
 import { wrapUntrusted } from "./untrusted.ts";
 import { recordSkillUse, loadSkillUsage } from "./skillUsage.ts";
 import { pluginSkillDirs } from "./plugins.ts";
-import { loadMemorySummary, loadAgentsMd, hasLoadableProjectAgentsMd, newSessionId, saveSession, buildMemorySection } from "./memory.ts";
+import { loadMemorySummary, loadAgentsMd, loadAgentsMdSections, hasLoadableProjectAgentsMd, newSessionId, saveSession, buildMemorySection } from "./memory.ts";
 import { buildSemanticFactsSection } from "./semanticFacts.ts";
 import { isActiveMemoryEnabled, recallBeforeReply } from "./activeMemory.ts";
 import { loadStyleProfile, buildStyleSection } from "./style.ts";
@@ -1688,11 +1688,17 @@ export class Agent {
 
   buildSystemPrompt(task: string, touchedPaths: string[] = [], deferredNote = ""): string {
     // 第 58 批：段落结构化 + 总量硬截（systemBudget）。保护段
-    // （BASE/MODE/独立身份/Soul/AGENTS.md）永不截，保护段 alone
-    // 超 NYRA_LIMIT_SYSTEM_CHARS 抛错；非保护段 trimOrder 低→高：
-    // style<repoMap<recall<activeMemory<semanticFacts<memory<
-    // skillIndex<skillFull<deferred<backend/poppy（同序按出现序）。
-    // 不超预算时与旧版逐段 join 逐字一致、无摘要段。
+    // （BASE/MODE/独立身份/Soul/全局 AGENTS.md）永不截，保护段
+    // alone 超 NYRA_LIMIT_SYSTEM_CHARS 抛错；非保护段 trimOrder
+    // 低→高：style<repoMap<recall<activeMemory<semanticFacts<
+    // memory<项目 AGENTS.md(65)<skillIndex<skillFull<deferred<
+    // backend/poppy（同序按出现序）。第 59 批项目层拆出保护段：
+    // 按第 52 批来源层级（机主当轮 > Soul/全局 AGENTS > 项目
+    // AGENTS/技能 > 记忆），项目层高于记忆（60）故 65；与技能
+    // 同层但技能段是本轮命中的索引/步骤、截了直接伤本轮执行，
+    // 项目自述又是不可信内容，故排在 skillIndex（70）之前先截。
+    // 不超预算时与旧版逐段 join 逐字一致、无摘要段（全局+项目
+    // 两段相邻、连接符与旧合并段内部的 "\n\n" 相同）。
     const sections: SystemPromptSegment[] = [
       { id: "base", label: "基础指令", protected: true, trimOrder: Number.POSITIVE_INFINITY, text: SYSTEM_PROMPT_BASE },
       { id: "mode", label: "模式说明", protected: true, trimOrder: Number.POSITIVE_INFINITY, text: MODE_NOTES[this.mode] ?? "" },
@@ -1726,11 +1732,12 @@ export class Agent {
         "文件读写与命令都在沙盒里执行，不在本地机器上；" +
         "工作目录是沙盒里的工作目录。" });
     }
-    const agentsMd = loadAgentsMd(this.workdir, this.home);
-    // 第 58 批：loadAgentsMd 返回全局+项目合并段，此处无法拆分，
-    // 整段保护（项目层本已有 8000 字封顶与降级头；代价是项目层
-    // 也占保护额度，保护段超限时抛错提示机主精简/调高预算）。
-    if (agentsMd) sections.push({ id: "agentsMd", label: "AGENTS.md（全局+项目合并）", protected: true, trimOrder: Number.POSITIVE_INFINITY, text: agentsMd });
+    // 第 59 批：全局层（机主规则）保护段永不截；项目层（仓库
+    // 自述，已有 8000 字封顶与降级头）降级非保护段 trimOrder 65，
+    // 超预算先截项目层、不动全局层，项目层不再占保护额度。
+    const agentsMd = loadAgentsMdSections(this.workdir, this.home);
+    if (agentsMd.global) sections.push({ id: "agentsMdGlobal", label: "AGENTS.md（全局）", protected: true, trimOrder: Number.POSITIVE_INFINITY, text: agentsMd.global });
+    if (agentsMd.project) sections.push({ id: "agentsMdProject", label: "AGENTS.md（项目）", protected: false, trimOrder: 65, text: agentsMd.project });
     // 第 52 批：项目 AGENTS.md 是仓库自述进了上下文，记致命三元组
     // 腿 2（不可信内容）；全局层是机主自己的规则，不记。
     if (hasLoadableProjectAgentsMd(this.workdir)) {

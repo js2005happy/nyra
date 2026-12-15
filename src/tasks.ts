@@ -29,7 +29,7 @@ import type { TaskOrigin } from "./contentLabels.ts";
 import { t } from "./i18n.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
-import { limitFromEnv } from "./resourceLimits.ts";
+import { inboxUnreadMax, limitFromEnv } from "./resourceLimits.ts";
 
 export const TASKS_DIR = "tasks";
 export const WORKER_LOCK = "worker.lock";
@@ -352,26 +352,85 @@ export function compactInbox(home?: string): number {
   return withFileLock(h, "inbox", () => compactInboxLocked(h, { force: true }).removed, { label: "inbox 账本" });
 }
 
-export function appendInbox(runId: string, status: string, summary: string, home?: string): void {
+/** appendInbox 的结果（第 59 批）：超限拒绝也明示，不静默。 */
+export interface InboxAppendResult {
+  /** true=新条目已作为 unread 落盘；false=未读达上限被拒（见 overflow 审计行）。 */
+  appended: boolean;
+  /** 本次之后账本里的 unread 条数（拒绝时为拒绝前的条数，不含 overflow 行）。 */
+  unread: number;
+  /** 本次生效的未读上限（NYRA_LIMIT_INBOX_UNREAD_MAX）。 */
+  limit: number;
+  /** 账本内现存 overflow 审计行数（含本次；read 保留压缩可能裁掉更旧的）。 */
+  overflowTotal: number;
+}
+
+/**
+ * 往 inbox 追加一条 unread（第 59 批未读上限）：
+ * - 上限 NYRA_LIMIT_INBOX_UNREAD_MAX（默认 1000，钳 [10,1e7]），
+ *   锁内先数 unread 再追加，多进程不超发；
+ * - 超限不删旧 unread、也不静默丢新条目：新条目不进 unread，
+ *   改在账本内追加一条 read=true 的 inbox_overflow 审计行，保
+ *   原 run_id/原 status/摘要，并 stderr 警告、返回值
+ *   appended=false 明示拒绝。计数可见：返回值 overflowTotal、
+ *   formatUnreadInbox 尾行、账本内 overflow 行本身；
+ * - 为什么不抛错：inbox 是通知账不是主记录（任务结果在 run
+ *   记录里），append 多在任务跑完后调用（runOne/briefing 等
+ *   未包 try），抛错会把已完成的主流程打成失败；明示拒绝 +
+ *   审计行与现有语义最贴合。overflow 行 read=true 不占未读
+ *   名额，其总量受 read 保留压缩（58 批）界定，不无界涨。
+ * unread 计数口径与 loadInbox 一致：可解析的非 null 对象
+ * （含数组行）且 read 为假；坏行不计、原样保留。
+ */
+export function appendInbox(runId: string, status: string, summary: string, home?: string): InboxAppendResult {
   const h = nyraHome(home);
   mkdirSync(h, { recursive: true });
   privateChmod(h, 0o700);
+  const limit = inboxUnreadMax();
   // 第 58 批：追加与压缩同锁，多进程追加/markRead/压缩不互相覆盖。
-  withFileLock(h, "inbox", () => {
+  // 第 59 批：计数与追加/拒绝同锁，超限判定不竞态。
+  return withFileLock(h, "inbox", () => {
     const path = join(h, INBOX_NAME);
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new TaskError("inbox 不能是符号链接");
-    const entry = { run_id: runId, status, summary: String(summary).slice(0, 200), read: false, at: nowIso() };
+    let unread = 0;
+    let overflowTotal = 0;
+    if (existsSync(path)) {
+      for (const line of readFileSync(path, "utf-8").split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const item = JSON.parse(line) as Record<string, unknown>;
+          if (typeof item !== "object" || item === null) continue;
+          if (item.status === "inbox_overflow") overflowTotal += 1;
+          if (!item.read) unread += 1;
+        } catch { continue; }
+      }
+    }
+    const rejected = unread >= limit;
+    const entry = rejected
+      ? {
+          run_id: runId,
+          status: "inbox_overflow",
+          summary: `未读已达上限 ${limit}，新条目被拒（原状态 ${status}）：${String(summary).slice(0, 160)}`,
+          read: true,
+          at: nowIso(),
+          overflow: { limit, unread, rejected_status: status },
+        }
+      : { run_id: runId, status, summary: String(summary).slice(0, 200), read: false, at: nowIso() };
     const fd = openSync(path, "a", 0o600);
     try {
       privateChmod(path, 0o600);
       writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
       fsyncSync(fd);
     } finally { closeSync(fd); }
+    if (rejected) {
+      overflowTotal += 1;
+      process.stderr.write(`警告：inbox 未读已达上限 ${limit}（NYRA_LIMIT_INBOX_UNREAD_MAX 可调），新条目 ${runId}/${status} 被拒，未进未读；原条目信息已记入账本 inbox_overflow 审计行（现存 ${overflowTotal} 条），旧未读不删。请先处理/标记已读再等新通知。\n`);
+    }
     try {
       compactInboxLocked(h, { force: false });
     } catch (err) {
       process.stderr.write(`警告：inbox 压缩失败（${INBOX_NAME}）：${err instanceof Error ? err.message : String(err)}；新条目已落盘，账本暂未压缩。\n`);
     }
+    return { appended: !rejected, unread: rejected ? unread : unread + 1, limit, overflowTotal };
   }, { label: "inbox 账本" });
 }
 
@@ -401,10 +460,16 @@ export function markInboxRead(home?: string): number {
 }
 
 export function formatUnreadInbox(home?: string): string {
-  const items = loadInbox(home, true);
+  const all = loadInbox(home);
+  const items = all.filter((item) => !item.read);
   if (!items.length) return "";
   const lines = [t("inbox.title", { n: items.length })];
   for (const item of items) lines.push(`- ${item.run_id}  ${item.status}  ${item.summary ?? ""}`);
+  // 第 59 批：超限被拒计数在未读列表尾行可见，不只躺在审计行里。
+  const overflow = all.filter((item) => item.status === "inbox_overflow").length;
+  if (overflow > 0) {
+    lines.push(`- （另有 ${overflow} 条通知因未读上限被拒，详情见 inbox 账本 inbox_overflow 行；标记已读后新通知恢复入账）`);
+  }
   return lines.join("\n");
 }
 

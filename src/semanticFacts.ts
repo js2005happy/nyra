@@ -26,6 +26,7 @@ import { estimateCost, resolvePricing } from "./cost.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { UsageTracker } from "./usage.ts";
 import { Provider } from "./providers.ts";
+import { FileLockError, withFileLock } from "./fileLock.ts";
 
 /** 语义事实账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const SEMANTIC_FACTS_FILE = "semantic-facts.jsonl";
@@ -149,6 +150,23 @@ function readRevisions(home?: string): SemanticFactRevision[] {
   return [...cached];
 }
 
+/**
+ * 语义事实账本的跨进程写锁（第 59 批）：建事实（含取代旧事实）与过期扫
+ * 整段读-改-写都在锁内，锁内重读最新版再算 revision+1。此前无锁且
+ * appendRevision 撞同 id+revision 就原样返回假装成功——两写并发取代/
+ * 过期同一条旧事实时后写被静默丢掉（旧事实状态没改、调用方还以为改了）。
+ * 拿不到锁返回 null（与本模块「账本写失败返回 null、不抛错」口径一致，
+ * 调用方据此知道没写成），绝不假装成功。
+ */
+function withFactsLock<T>(home: string | undefined, fn: () => T): T | null {
+  try {
+    return withFileLock(resolveHome(home), "semantic-facts", fn, { label: "语义事实账本" });
+  } catch (err) {
+    if (err instanceof FileLockError) return null;
+    throw err;
+  }
+}
+
 function appendRevision(home: string | undefined, rev: SemanticFactRevision): SemanticFactRevision | null {
   try {
     const resolved = resolveHome(home);
@@ -160,8 +178,17 @@ function appendRevision(home: string | undefined, rev: SemanticFactRevision): Se
         if (!line.trim()) continue;
         try {
           const raw = JSON.parse(line) as Partial<SemanticFactRevision>;
-          if (raw.id === rev.id && raw.revision === rev.revision) return rev;
-        } catch { continue; }
+          if (raw.id !== rev.id || typeof raw.revision !== "number") continue;
+          if (raw.revision === rev.revision) {
+            // 整行逐字相同 = 同一写重试，幂等不重复追加；内容不同 =
+            // 两写撞了同一 revision 号，返回 null 显式失败（CAS 兜底，
+            // 防不走锁的旧写者），绝不假装写成功丢掉本写。
+            return JSON.stringify(raw) === JSON.stringify(rev) ? rev : null;
+          }
+          // 已有更高 revision：本写基于旧版算号，追加只会沉进历史
+          // 不生效，同样显式失败。
+          if (raw.revision > rev.revision) return null;
+        } catch { continue; /* 坏行跳过 */ }
       }
     }
     const fd = openSync(path, "a", 0o600);
@@ -268,6 +295,14 @@ export function createSemanticFact(
   input: CreateSemanticFactInput,
   opts: { actor?: string; now?: Date | undefined } = {},
 ): SemanticFact | null {
+  return withFactsLock(home, () => createSemanticFactLocked(home, input, opts)) ?? null;
+}
+
+function createSemanticFactLocked(
+  home: string | undefined,
+  input: CreateSemanticFactInput,
+  opts: { actor?: string; now?: Date | undefined } = {},
+): SemanticFact | null {
   const subject = typeof input.subject === "string" ? input.subject.trim() : "";
   const content = typeof input.content === "string" ? input.content.trim() : "";
   if (!subject || subject.length > 120) return null;
@@ -306,18 +341,23 @@ export function createSemanticFact(
   const saved = appendRevision(home, rev);
   if (!saved) return null;
   for (const old of contradicted) {
-    const oldHistory = getSemanticFact(home, old.id);
-    const oldRev = oldHistory?.history[oldHistory.history.length - 1];
-    if (!oldRev) continue;
-    appendRevision(home, {
-      ...oldRev,
-      status: "superseded",
-      revision: oldRev.revision + 1,
-      updatedAt: now,
-      validUntil: now,
-      supersededBy: id,
-      actor: opts.actor ?? "cli",
-    });
+    // 取代追加撞号（不走锁的旧写者抢先写了同一 revision）时重读最新版
+    // 顺延重试，不静默放弃——放弃会留下两条同主题生效事实互相矛盾。
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const oldHistory = getSemanticFact(home, old.id);
+      const oldRev = oldHistory?.history[oldHistory.history.length - 1];
+      if (!oldRev || oldRev.status !== "active") break;
+      const savedOld = appendRevision(home, {
+        ...oldRev,
+        status: "superseded",
+        revision: oldRev.revision + 1,
+        updatedAt: now,
+        validUntil: now,
+        supersededBy: id,
+        actor: opts.actor ?? "cli",
+      });
+      if (savedOld) break;
+    }
   }
   return toFact(rev);
 }
@@ -327,21 +367,32 @@ export function createSemanticFact(
  * 修订历史保留，可审计）。返回被标过期的事实 id。
  */
 export function expireStaleFacts(home: string | undefined, now = new Date()): { expired: string[] } {
+  return withFactsLock(home, () => expireStaleFactsLocked(home, now)) ?? { expired: [] };
+}
+
+function expireStaleFactsLocked(home: string | undefined, now: Date): { expired: string[] } {
   const expired: string[] = [];
   const at = now.toISOString();
   for (const fact of listSemanticFacts(home, { includeExpired: true })) {
     if (fact.status !== "active" || !isFactExpired(fact, now)) continue;
-    const history = getSemanticFact(home, fact.id);
-    const last = history?.history[history.history.length - 1];
-    if (!last) continue;
-    const saved = appendRevision(home, {
-      ...last,
-      status: "expired",
-      revision: last.revision + 1,
-      updatedAt: at,
-      actor: "dream",
-    });
-    if (saved) expired.push(fact.id);
+    // 撞号重试同 createSemanticFact：重读最新版顺延 revision 再追加；
+    // 最新版已不是生效中（被并发取代/过期）就不再标，也不谎报已过期。
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const history = getSemanticFact(home, fact.id);
+      const last = history?.history[history.history.length - 1];
+      if (!last || last.status !== "active") break;
+      const saved = appendRevision(home, {
+        ...last,
+        status: "expired",
+        revision: last.revision + 1,
+        updatedAt: at,
+        actor: "dream",
+      });
+      if (saved) {
+        expired.push(fact.id);
+        break;
+      }
+    }
   }
   return { expired };
 }

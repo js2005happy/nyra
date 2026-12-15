@@ -136,6 +136,28 @@ export function shellOutputCapChars(): number {
   return limitFromEnv("SHELL_OUTPUT_CHARS", 1024 * 1024, 16 * 1024, 64 * 1024 * 1024);
 }
 
+/**
+ * inbox 未读上限（条，第 59 批）：默认 1000，与 read 保留量
+ * （NYRA_LIMIT_INBOX_READ_KEEP 默认 1000）同量级；钳 [10, 1e7]，
+ * 下限钳 10 与 read keep 同口径，防误设 0/1 把收件箱堵死。
+ * 超限处置在 tasks.ts appendInbox：不删旧 unread、不静默丢新
+ * 条目——明示拒绝（返回值 + stderr）并在账本内留 overflow
+ * 审计行保原条目信息。
+ */
+export function inboxUnreadMax(): number {
+  return limitFromEnv("INBOX_UNREAD_MAX", 1000, 10, 10_000_000);
+}
+
+/**
+ * 锁屏审批卡 pending 存活上限（ms，第 59 批）：默认 15 分钟，
+ * 与 Hub 审批 TTL（NYRA_LIMIT_HUB_APPROVAL_TTL_MS）同口径；
+ * 钳 [1000, 7 天] 同 Hub。过期标 expired、不得批准，处置在
+ * approval.ts。
+ */
+export function approvalCardTtlMs(): number {
+  return limitFromEnv("APPROVAL_CARD_TTL_MS", 15 * 60 * 1000, 1000, 7 * 24 * 60 * 60 * 1000);
+}
+
 /** 审计账本单段上限（字节）：默认 8MiB，机主可调。 */
 export function ledgerSegmentMaxBytes(): number {
   return limitFromEnv("LEDGER_SEGMENT_BYTES", 8 * 1024 * 1024, 64 * 1024, 1024 * 1024 * 1024);
