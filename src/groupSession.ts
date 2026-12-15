@@ -343,8 +343,8 @@ export function isOwnerQuestion(text: string): boolean {
 export function nextSpeaker(
   session: GroupSession,
   opts: {
-    ownerMessage?: string;
-    lastBotMessage?: string;
+    ownerMessage?: string | undefined;
+    lastBotMessage?: string | undefined;
     routerPick?: string | null;
     broadcast?: boolean;
     excludeBots?: Set<string>;
@@ -417,11 +417,11 @@ export function createGroupSession(
   home: string,
   roomId: string,
   opts: {
-    name?: string;
-    circle?: string | null;
+    name?: string | undefined;
+    circle?: string | null | undefined;
     store?: GroupStore;
     now?: () => Date;
-    emit?: (type: string, fields: Record<string, unknown>) => void;
+    emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined;
   } = {},
 ): { session: GroupSession; pausedPrevious: string[] } {
   const h = resolveNyraHome(home);
@@ -521,7 +521,7 @@ export function listGroupSessions(home: string, opts: { circle?: string } = {}):
 export function endGroupSession(
   home: string,
   sessionId: string,
-  opts: { now?: () => Date; emit?: (type: string, fields: Record<string, unknown>) => void } = {},
+  opts: { now?: () => Date; emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined } = {},
 ): GroupSession {
   const h = resolveNyraHome(home);
   const session = getGroupSession(h, sessionId);
@@ -554,7 +554,7 @@ export function createAssignment(
   assignee: string,
   task: string,
   createdBy: string,
-  opts: { now?: () => Date; emit?: (type: string, fields: Record<string, unknown>) => void } = {},
+  opts: { now?: () => Date; emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined } = {},
 ): GroupAssignment {
   const h = resolveNyraHome(home);
   if (!session.members.some((m) => m.kind === "bot" && m.id === assignee)) {
@@ -588,7 +588,7 @@ export function completeAssignment(
   home: string,
   session: GroupSession,
   assignmentId: string,
-  opts: { now?: () => Date; emit?: (type: string, fields: Record<string, unknown>) => void } = {},
+  opts: { now?: () => Date; emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined } = {},
 ): GroupAssignment {
   const h = resolveNyraHome(home);
   const a = session.assignments.find((x) => x.id === assignmentId);
@@ -746,7 +746,7 @@ export async function inviteToSession(
     /** 内部用：调用方已验过卡片时直接递进来，避免二次抓取。 */
     verifiedCard?: AgentCard;
     now?: () => Date;
-    emit?: (type: string, fields: Record<string, unknown>) => void;
+    emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined;
     /** 邀请时顺带指定该成员的 provider/model（不给就走默认链）。 */
     provider?: string | null;
     model?: string | null;
@@ -884,7 +884,7 @@ export async function discoverAndInviteToSession(
     fetchDeps?: CardFetchDeps;
     authToken?: string;
     now?: () => Date;
-    emit?: (type: string, fields: Record<string, unknown>) => void;
+    emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined;
     provider?: string | null;
     model?: string | null;
     store?: GroupStore;
@@ -905,7 +905,7 @@ export async function discoverAndInviteToSession(
 export interface SessionBotTurn {
   speaker: string;
   content: string;
-  error?: boolean;
+  error?: boolean | undefined;
   mode: TurnMode;
 }
 
@@ -972,7 +972,7 @@ export interface RunSessionRoundOptions {
   rounds?: number;
   shouldStop?: () => boolean;
   now?: () => Date;
-  emit?: (type: string, fields: Record<string, unknown>) => void;
+  emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {

@@ -18,7 +18,7 @@ export interface McpPreset {
    * http 预置的请求头模板：值里的 ${ENV_NAME} 在解析时换成同名环境变量的值。
    * 秘密值只出现在解析后的配置里，绝不写进日志与事件。
    */
-  headers?: Record<string, string>;
+  headers?: Record<string, string> | undefined;
 }
 
 export const MCP_PRESETS: Record<string, McpPreset> = {

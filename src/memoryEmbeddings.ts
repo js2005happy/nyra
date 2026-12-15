@@ -158,7 +158,7 @@ export function cosineSimilarity(a: number[], b: number[]): number {
  */
 export async function indexMemoryEmbeddings(
   home: string,
-  opts?: { fetchFn?: FetchFn },
+  opts?: { fetchFn?: FetchFn | undefined },
 ): Promise<{ indexed: number; skipped: number; total: number }> {
   const cfg = loadMemoryEmbeddingsConfig(home);
   if (!cfg.enabled) return { indexed: 0, skipped: 0, total: 0 };
@@ -206,7 +206,7 @@ export interface SemanticHit {
 export async function recallByMeaning(
   home: string,
   query: string,
-  opts?: { limit?: number; fetchFn?: FetchFn },
+  opts?: { limit?: number; fetchFn?: FetchFn | undefined },
 ): Promise<SemanticHit[] | null> {
   const cfg = loadMemoryEmbeddingsConfig(home);
   if (!cfg.enabled) return null;

@@ -363,7 +363,7 @@ export interface PublishPolicyResult {
 
 export function publishPolicy(
   home: string,
-  opts: { rules?: PolicyRules | null; scope?: string; reason: string; createdBy?: string; runId?: string | null },
+  opts: { rules?: PolicyRules | null; scope?: string | undefined; reason: string; createdBy?: string | undefined; runId?: string | null },
 ): PublishPolicyResult {
   const reason = (opts.reason ?? "").trim();
   if (!reason) throw new GovernanceError("发布策略须写原因（--reason）");
@@ -447,7 +447,7 @@ export function getCurrentPolicy(home: string): PolicyVersion {
 
 export function issueMandate(
   home: string,
-  opts: { scope: string; strength?: MandateStrength; rules?: PolicyRules | null; issuer: string; channel?: MandateChannel; runId?: string | null },
+  opts: { scope: string; strength?: MandateStrength | undefined; rules?: PolicyRules | null; issuer: string; channel?: MandateChannel | undefined; runId?: string | null },
 ): Mandate {
   const scope = (opts.scope ?? "").trim();
   if (!scope) throw new GovernanceError("授权须写范围（--scope，例如 agent:nyra 或 global）");
@@ -682,7 +682,7 @@ export function recordDryRun(
   return entry;
 }
 
-export function listDryRuns(home: string, filter?: { agent?: string; status?: DryRunStatus }): DryRun[] {
+export function listDryRuns(home: string, filter?: { agent?: string | undefined; status?: DryRunStatus | undefined }): DryRun[] {
   const path = join(resolveHome(home), DRY_RUN_FILE);
   if (!existsSync(path)) return [];
   if (lstatSync(path).isSymbolicLink()) throw new GovernanceError(`${DRY_RUN_FILE} 不能是符号链接`);

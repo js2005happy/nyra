@@ -131,7 +131,7 @@ export function saveGoldenStore(home: string, store: GoldenStore): void {
 
 export function addGoldenCase(
   home: string,
-  input: { name: string; input: string; expectedOutputs: string[]; expectedTrajectory: string[]; threshold?: number },
+  input: { name: string; input: string; expectedOutputs: string[]; expectedTrajectory: string[]; threshold?: number | undefined },
 ): GoldenCase {
   if (!input.name.trim()) throw new GoldenError("用例要有名字（--name）");
   if (!input.input.trim()) throw new GoldenError("用例要有固定输入（--input）");

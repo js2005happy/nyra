@@ -212,7 +212,7 @@ export class KnowledgeVectorStore {
   extension: VecExtensionStatus = { enabled: false, reason: "未配置扩展路径" };
   private vecDim: number | null = null;
 
-  constructor(dbPath: string, opts?: { vecExtensionPath?: string | null }) {
+  constructor(dbPath: string, opts?: { vecExtensionPath?: string | null | undefined }) {
     this.dbPath = dbPath;
     this.vecPath = opts?.vecExtensionPath ?? undefined;
   }
@@ -441,7 +441,7 @@ export interface KbVectorIndexResult {
 export async function indexKnowledgeVectors(
   kb: KnowledgeBase,
   name: string,
-  opts?: { home?: string; fetchFn?: FetchFn },
+  opts?: { home?: string | undefined; fetchFn?: FetchFn | undefined },
 ): Promise<KbVectorIndexResult> {
   const home = opts?.home ?? homeOfKb(kb);
   const cfg = loadKnowledgeVectorsConfig(home);
@@ -531,7 +531,7 @@ export async function searchKnowledgeDetailed(
   kb: KnowledgeBase,
   name: string,
   query: string,
-  opts: KnowledgeSearchOptions & { home?: string; fetchFn?: FetchFn } = {},
+  opts: KnowledgeSearchOptions & { home?: string | undefined; fetchFn?: FetchFn | undefined } = {},
 ): Promise<KbVectorSearchResult> {
   const home = opts.home ?? homeOfKb(kb);
   const { vector: _vectorOpt, home: _homeOpt, fetchFn: _fetchOpt, ...bm25Opts } = opts;

@@ -337,9 +337,9 @@ export interface RetryMiddlewareOptions {
   initialIntervalMs: number;
   backoffFactor: number;
   maxIntervalMs: number;
-  sleep?: (ms: number) => Promise<void>;
-  random?: () => number;
-  emit?: MiddlewareEmit;
+  sleep?: ((ms: number) => Promise<void>) | undefined;
+  random?: (() => number) | undefined;
+  emit?: MiddlewareEmit | undefined;
   isRetryable?: (err: unknown) => boolean;
 }
 
@@ -429,7 +429,7 @@ export function validateToolArgs(
  */
 export function createValidationMiddleware(opts: {
   getSchema: (tool: string) => ToolArgSchema | null;
-  emit?: MiddlewareEmit;
+  emit?: MiddlewareEmit | undefined;
 }): MiddlewareFn<FunctionMiddlewareContext, string> {
   return async (ctx, next) => {
     const schema = opts.getSchema(ctx.tool);
@@ -581,7 +581,7 @@ export class FunctionResultCache {
 export function createCacheMiddleware(opts: {
   cache: FunctionResultCache;
   cacheableTools: ReadonlySet<string>;
-  emit?: MiddlewareEmit;
+  emit?: MiddlewareEmit | undefined;
 }): MiddlewareFn<FunctionMiddlewareContext, string> {
   return async (ctx, next) => {
     if (!opts.cacheableTools.has(ctx.tool)) return next();
@@ -660,7 +660,7 @@ export class TokenCounter {
  */
 export function createTokenCounterMiddleware(opts: {
   counter: TokenCounter;
-  emit?: MiddlewareEmit;
+  emit?: MiddlewareEmit | undefined;
 }): MiddlewareFn<ChatMiddlewareContext, Record<string, unknown>> {
   return async (ctx, next) => {
     const result = await next();
@@ -682,7 +682,7 @@ export function createTokenCounterMiddleware(opts: {
  */
 export function createTokenSummaryMiddleware(opts: {
   counter: TokenCounter;
-  emit?: MiddlewareEmit;
+  emit?: MiddlewareEmit | undefined;
 }): MiddlewareFn<AgentMiddlewareContext, string> {
   return async (_ctx, next) => {
     const result = await next();
@@ -704,7 +704,7 @@ export function createTokenSummaryMiddleware(opts: {
  */
 export function createApprovalModeMiddleware(opts: {
   resolve: (tool: string) => ApprovalMode;
-  emit?: MiddlewareEmit;
+  emit?: MiddlewareEmit | undefined;
 }): MiddlewareFn<FunctionMiddlewareContext, string> {
   return async (ctx, next) => {
     const mode = opts.resolve(ctx.tool);
@@ -720,7 +720,7 @@ export function createApprovalModeMiddleware(opts: {
 // ---- 链装配 -----------------------------------------------------------------
 
 export interface MiddlewareSetDeps {
-  emit?: MiddlewareEmit;
+  emit?: MiddlewareEmit | undefined;
   /** 工具 schema 查询（不给 = 校验全部放行）。 */
   getSchema?: (tool: string) => ToolArgSchema | null;
   /** 可缓存的工具（不给 = 一个都不缓存）。 */
@@ -735,7 +735,7 @@ export interface MiddlewareSetDeps {
    */
   resolveApprovalMode?: (tool: string) => ApprovalMode;
   sleep?: (ms: number) => Promise<void>;
-  random?: () => number;
+  random?: (() => number) | undefined;
 }
 
 export interface MiddlewareSet {

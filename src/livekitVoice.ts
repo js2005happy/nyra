@@ -225,10 +225,10 @@ export async function mintLiveKitToken(opts: {
    */
   ttl?: string;
   /** 测试注入：假的 AccessToken 构造（不给就用 livekit-server-sdk 真实现）。 */
-  accessTokenFactory?: (apiKey: string, apiSecret: string, options: { identity: string; ttl: string }) => Promise<{
+  accessTokenFactory?: ((apiKey: string, apiSecret: string, options: { identity: string; ttl: string }) => Promise<{
     addGrant(grant: Record<string, unknown>): void;
     toJwt(): Promise<string>;
-  }>;
+  }>) | undefined;
 }): Promise<{ token: string; url: string; room: string; identity: string }> {
   const room = validateLiveKitRoomName(opts.room);
   const identity = opts.identity.trim();
@@ -650,7 +650,7 @@ export async function runLiveKitCall(opts: {
   yes?: boolean;
   runId?: string | null;
   config?: Record<string, unknown>;
-  env?: Record<string, string | undefined>;
+  env?: Record<string, string | undefined> | undefined;
   deps?: LiveKitRunnerDeps;
 }): Promise<LiveKitCallSummary> {
   const config = opts.config ?? loadConfig(opts.home);
@@ -939,11 +939,11 @@ export function formatLiveKitCallSummary(s: LiveKitCallSummary): string {
 /** `nyra voice livekit` 的输入注入（测试用：假配置/假凭据/假 runner）。 */
 export interface LiveKitCliInput {
   config?: Record<string, unknown>;
-  env?: Record<string, string | undefined>;
+  env?: Record<string, string | undefined> | undefined;
   runCall?: (opts: {
     home: string; room: string; peer?: string | null; yes?: boolean;
     runId?: string | null; config?: Record<string, unknown>;
-    env?: Record<string, string | undefined>; deps?: LiveKitRunnerDeps;
+    env?: Record<string, string | undefined> | undefined; deps?: LiveKitRunnerDeps;
   }) => Promise<LiveKitCallSummary>;
   mintTokenFn?: (opts: {
     credentials: LiveKitServerCredentials; room: string; identity: string;

@@ -288,7 +288,7 @@ export const PHONE_STATE_NAME = "phone.json";
 export interface PhoneStateFile {
   schema_version: 1;
   pairState: PhonePairState;
-  deviceModel?: string;
+  deviceModel?: string | undefined;
   lastSeen?: string | null;
   /** vivo 保活四项里用户已亲手确认过的（phoneKeepalive.ts，机主自认）。 */
   keepaliveConfirmed?: string[];

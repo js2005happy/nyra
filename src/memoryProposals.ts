@@ -338,7 +338,7 @@ export interface ApproveResult {
 export function approveMemoryProposal(
   home: string | undefined,
   id: string,
-  opts: { content?: string; actor?: string; now?: Date } = {},
+  opts: { content?: string | undefined; actor?: string; now?: Date | undefined } = {},
 ): ApproveResult {
   const list = readMemoryProposals(home);
   const idx = list.findIndex((p) => p.id === id);

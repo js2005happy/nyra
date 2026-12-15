@@ -53,7 +53,7 @@ export interface OptimizationProposal {
   id: string;
   source: { kind: ProposalSourceKind; ref: string };
   /** G-P1-29：所属 UCB 臂（评测失败簇键，如 code:artifact-json），无则不填。 */
-  armKey?: string;
+  armKey?: string | undefined;
   target: string;
   oldText: string;
   newText: string;
@@ -223,10 +223,10 @@ export function proposeOptimization(
   home: string,
   opts: {
     target: string;
-    oldText?: string;
-    newText?: string;
-    rationale?: string;
-    fromRegression?: string;
+    oldText?: string | undefined;
+    newText?: string | undefined;
+    rationale?: string | undefined;
+    fromRegression?: string | undefined;
     sourceKind?: "eval-report";
     sourceRef?: string;
     armKey?: string;
@@ -236,8 +236,8 @@ export function proposeOptimization(
     trainTests?: string[];
     validationTests?: string[];
     holdoutTests?: string[];
-    maxIterations?: number;
-    maxMinutes?: number;
+    maxIterations?: number | undefined;
+    maxMinutes?: number | undefined;
     by?: string;
     runId?: string | null;
   },
@@ -317,7 +317,7 @@ export function proposeOptimization(
 export function editProposal(
   home: string,
   id: string,
-  opts: { oldText?: string; newText?: string; rationale?: string; by?: string },
+  opts: { oldText?: string | undefined; newText?: string | undefined; rationale?: string | undefined; by?: string },
 ): OptimizationProposal {
   const store = loadProposalStore(home);
   const proposal = store.proposals.find((p) => p.id === id);
@@ -344,7 +344,7 @@ export function decideProposal(
   id: string,
   decision: "approved" | "rejected",
   by: string,
-  opts?: { note?: string; runId?: string | null },
+  opts?: { note?: string | undefined; runId?: string | null },
 ): OptimizationProposal {
   const store = loadProposalStore(home);
   const proposal = store.proposals.find((p) => p.id === id);

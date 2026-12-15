@@ -161,7 +161,7 @@ export function listHandoffs(home: string, status?: HitlStatus): HitlHandoff[] {
  * 发起转人工：同一会话已有进行中的单时拒绝（先处理旧单）。
  * start 本身不自动判定——只由机主或 bot 显式触发。
  */
-export function startHandoff(home: string, opts: { sessionId: string; by: string; reason?: string; assignee?: string }): HitlHandoff {
+export function startHandoff(home: string, opts: { sessionId: string; by: string; reason?: string | undefined; assignee?: string | undefined }): HitlHandoff {
   const sessionId = opts.sessionId.trim();
   if (!sessionId) throw new HitlError("转人工需要一个会话 id");
   if (!opts.by.trim()) throw new HitlError("转人工需要一个发起人身份");

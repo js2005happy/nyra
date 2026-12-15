@@ -71,23 +71,23 @@ export interface MarketEntryMeta {
   kind: MarketKind;
   name: string;
   version: string;
-  description?: string;
-  author?: string;
-  license?: string;
+  description?: string | undefined;
+  author?: string | undefined;
+  license?: string | undefined;
   /** 来源链接（条目主页或仓库地址）。 */
-  source?: string;
+  source?: string | undefined;
   /** 相对路径（相对市场源根目录）：技能是 .md 文件，机器人是目录。 */
   path: string;
-  tools?: string[];
-  permissions?: string[];
-  mode?: string;
+  tools?: string[] | undefined;
+  permissions?: string[] | undefined;
+  mode?: string | undefined;
   updated_at?: string;
 }
 
 export interface MarketIndex {
   version: 1;
   name?: string;
-  description?: string;
+  description?: string | undefined;
   updated_at?: string;
   entries: MarketEntryMeta[];
 }
@@ -108,8 +108,8 @@ export interface InstalledEntry {
   version: string;
   /** 市场源名（本机发布记 "self"；单 Bot URL 安装记来源 slug，完整 URL 在 source_url）。 */
   source: string;
-  author?: string;
-  license?: string;
+  author?: string | undefined;
+  license?: string | undefined;
   installed_at: string;
   /** 绝对路径：只写账本，绝不进运行事件。 */
   installed_path: string;
@@ -125,11 +125,11 @@ export interface InstalledEntry {
   published_at?: string;
   published_out_dir?: string;
   /** B2：安装时钉住的模型（bot.json 的 model 字段，须是已配置模型）。 */
-  model?: string;
+  model?: string | undefined;
   /** B3：安装时核对过的环境变量声明（只记名字/说明/必填，不记值）。 */
-  env_requires?: EnvRequirement[];
+  env_requires?: EnvRequirement[] | undefined;
   /** B7：安装时声明的交接目标。 */
-  hands_off_to?: HandoffTarget[];
+  hands_off_to?: HandoffTarget[] | undefined;
   /** B5：单 Bot URL 安装时的完整 git 地址（源名记 slug，地址本身记这里）。 */
   source_url?: string;
   /** B6：安装时是否已把机器人登记进声明式 agent 花名册。 */
@@ -399,7 +399,7 @@ export interface ListedEntry {
   botReady: BotReady;
 }
 
-export function listMarketEntries(home: string, opts?: { query?: string; source?: string }): ListedEntry[] {
+export function listMarketEntries(home: string, opts?: { query?: string | undefined; source?: string | undefined }): ListedEntry[] {
   const sources = loadMarketSources(home);
   const out: ListedEntry[] = [];
   const q = (opts?.query ?? "").trim().toLowerCase();
@@ -429,10 +429,10 @@ export type BotMode = "readonly" | "auto";
 export interface BotRoutine {
   name: string;
   kind: "schedule" | "event";
-  schedule?: string;
-  event?: string;
+  schedule?: string | undefined;
+  event?: string | undefined;
   task: string;
-  mode?: BotMode;
+  mode?: BotMode | undefined;
 }
 
 /** B3：机器人要用的环境变量声明（只声明、不带值；安装时逐项核对）。 */
@@ -457,15 +457,15 @@ export interface HandoffTarget {
 export interface BotManifest {
   name: string;
   version: string;
-  description?: string;
-  author?: string;
-  license?: string;
-  homepage?: string;
+  description?: string | undefined;
+  author?: string | undefined;
+  license?: string | undefined;
+  homepage?: string | undefined;
   skills: string[];
-  tools?: string[];
-  permissions?: string[];
+  tools?: string[] | undefined;
+  permissions?: string[] | undefined;
   /** 市场条目不许声明 full：新装机器人默认只读起步，写操作须用户显式放开。 */
-  mode?: BotMode;
+  mode?: BotMode | undefined;
   /** B2：per-Bot 模型钉选（须是已配置的模型；不写则用配置默认模型）。 */
   model?: string;
   /** B3：要用的环境变量声明。 */
@@ -1004,13 +1004,13 @@ export interface BotReady {
 const MAINTENANCE_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 
 export function computeBotReady(input: {
-    license?: string | null;
-    source?: string | null;
+    license?: string | null | undefined;
+    source?: string | null | undefined;
     skillsOk: boolean;
     toolsDeclared: boolean;
     toolsKnown: boolean;
     scanHits: number;
-    updatedAt?: string | null;
+    updatedAt?: string | null | undefined;
     newestMtimeMs?: number | null;
   }): BotReady {
   let score = 0;
@@ -1108,12 +1108,12 @@ export async function reviewMarketplaceAction(opts: {
     action: "marketplace_install" | "marketplace_publish";
     itemName: string;
     kind: MarketKind;
-    author?: string | null;
-    license?: string | null;
+    author?: string | null | undefined;
+    license?: string | null | undefined;
     tools: string[];
     permissions: string[];
     mode: string;
-    runner?: ReviewerLike | null;
+    runner?: ReviewerLike | null | undefined;
   }): Promise<ReviewVerdict> {
   const cfg = opts.config;
   const reviewer = (cfg.reviewer ?? {}) as Record<string, unknown>;
@@ -1251,7 +1251,7 @@ export function describeInstallPlan(prepared: InstallPrepared): string {
 export async function prepareMarketplaceInstall(
   home: string,
   id: string,
-  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null },
+  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null | undefined },
 ): Promise<InstallPrepared> {
   const resolved = resolveMarketEntry(home, id);
   if (!resolved) throw new MarketplaceError(`市场里没有条目 ${id}（先 nyra market list 看看）`);
@@ -1262,7 +1262,7 @@ export async function prepareMarketplaceInstall(
 export async function prepareMarketplaceInstallFromResolved(
   home: string,
   resolved: ResolvedEntry,
-  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null },
+  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null | undefined },
 ): Promise<InstallPrepared> {
   // 缺口 44 深化：连接器条目只验证、不安装——内置连接器已在代码里（nyra
   // connector list），包里的四件套（声明/工具/流程/红线）没有地方可以“装”
@@ -1322,7 +1322,7 @@ export async function prepareMarketplaceInstallFromResolved(
 export async function prepareMarketplaceInstallFromUrl(
   home: string,
   url: string,
-  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null },
+  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null | undefined },
 ): Promise<InstallPrepared> {
   const trimmed = normalizeMarketGitUrl(url);
   if (!isMarketGitUrl(trimmed)) {
@@ -1531,7 +1531,7 @@ export function writeEnvExample(destDir: string, manifest: BotManifest): void {
 export function executeMarketplaceInstall(
   home: string,
   prepared: InstallPrepared,
-  opts?: { force?: boolean; store?: RunStore; runId?: string },
+  opts?: { force?: boolean | undefined; store?: RunStore | undefined; runId?: string | undefined },
 ): InstallResult {
   const entry = prepared.entry;
   const files: string[] = [];
@@ -1782,7 +1782,7 @@ export interface MarketUpdateResult {
 export async function prepareMarketplaceUpdate(
   home: string,
   name: string,
-  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null },
+  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null | undefined },
 ): Promise<MarketUpdatePlan> {
   const record = latestLedgerRecord(home, name);
   if (!record) throw new MarketplaceError(`没有已安装的市场条目 ${name}（先 nyra market installed 看看）`);
@@ -1871,7 +1871,7 @@ export async function prepareMarketplaceUpdate(
 export function executeMarketplaceUpdate(
   home: string,
   plan: MarketUpdatePlan,
-  opts?: { store?: RunStore; runId?: string },
+  opts?: { store?: RunStore | undefined; runId?: string | undefined },
 ): MarketUpdateResult {
   if (!plan.needsUpdate || !plan.prepared) {
     return {
@@ -2024,7 +2024,7 @@ export function executeMarketplaceUpdate(
 export function uninstallMarketplaceEntry(
   home: string,
   name: string,
-  opts?: { store?: RunStore; runId?: string },
+  opts?: { store?: RunStore | undefined; runId?: string | undefined },
 ): { removed: string[]; kept: string[]; kind: MarketKind; warnings?: string[] } {
   const record = findInstalled(home, name);
   if (!record) throw new MarketplaceError(`没有已安装的市场条目 ${name}（先 nyra market installed 看看）`);
@@ -2200,7 +2200,7 @@ export function packSkillAsEntry(home: string, skillName: string): string {
 export async function publishMarketplaceEntry(
   home: string,
   input: { dir: string } | { skill: string } | { template: string },
-  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null; dryRun?: boolean; outDir?: string; license?: string; store?: RunStore; runId?: string },
+  opts: { config: Record<string, unknown>; runner?: ReviewerLike | null; dryRun?: boolean; outDir?: string | undefined; license?: string | undefined; store?: RunStore; runId?: string },
 ): Promise<PublishResult> {
   let kind: MarketKind;
   let pkgDir: string;
@@ -2443,7 +2443,7 @@ export function marketIndexTemplate(): string {
 /** 网关 GET /api/marketplace：只给公开元数据，不含绝对路径与正文。 */
 export function listMarketplacePublic(home: string): {
   sources: { name: string; kind: string; entries: number }[];
-  entries: { id: string; kind: string; name: string; version: string; description?: string; author?: string; license?: string; source?: string; bot_ready: number; bot_ready_missing: string[]; tools: string[]; permissions: string[]; mode?: string }[];
+  entries: { id: string; kind: string; name: string; version: string; description?: string | undefined; author?: string | undefined; license?: string | undefined; source?: string | undefined; bot_ready: number; bot_ready_missing: string[]; tools: string[]; permissions: string[]; mode?: string | undefined }[];
   installed: { item_name: string; kind: string; version: string; source: string; installed_at: string; status: string; bot_ready: number }[];
 } {
   const sources = loadMarketSources(home);

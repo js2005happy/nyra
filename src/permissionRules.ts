@@ -44,9 +44,9 @@ export interface PermissionContext {
   /** 工具名，例如 Bash / Edit / mcp__memory__search。 */
   tool: string;
   /** 判定目标：shell 命令、文件绝对路径、URL、MCP 工具名等。 */
-  target?: string;
+  target?: string | undefined;
   /** 工作目录，用于把绝对路径转成相对路径再匹配 glob。 */
-  workdir?: string;
+  workdir?: string | undefined;
 }
 
 const RULE_RE = /^\s*([A-Za-z][A-Za-z0-9_]*(?:__[A-Za-z0-9_]+)*\*?)\s*(?:\((.*)\))?\s*$/;

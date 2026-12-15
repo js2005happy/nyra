@@ -65,10 +65,10 @@ export function isBlockingHookEvent(event: HookEvent): boolean {
 // 调研报告第 1 项：Hooks 确定性钩子层（学 Claude Code）。
 export interface HookResult {
   blocked: boolean;
-  reason?: string;
-  output?: string;
+  reason?: string | undefined;
+  output?: string | undefined;
   /** 拦截（或最后一次产出）时命中的钩子脚本绝对路径，便于报错时写明是谁拦的。 */
-  hook?: string;
+  hook?: string | undefined;
   /** P0-4：钩子在 stdout 里给出的决策（退出码 0 时的结构化约定）。 */
   decision?: HookDecision;
   /** P0-4：钩子要求改写本次工具入参（已合并后的结果）。 */
@@ -80,7 +80,7 @@ export type HookDecisionValue = "allow" | "deny" | "ask";
 
 export interface HookDecision {
   decision: HookDecisionValue;
-  reason?: string;
+  reason?: string | undefined;
   /** 决策来自哪个钩子脚本（报错时回显）。 */
   hook?: string;
 }

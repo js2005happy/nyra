@@ -102,8 +102,8 @@ export function resolvePlanActRouting(
     act = undefined;
   }
 
-  out.plan = plan;
-  out.act = act;
+  if (plan !== undefined) out.plan = plan;
+  if (act !== undefined) out.act = act;
   return out;
 }
 

@@ -986,7 +986,7 @@ export class MCPToolManager {
   constructor(
     servers: Record<string, MCPServerConfig>,
     timeout = 30.0,
-    opts: { sandbox?: McpSandboxOptions | null; workdir?: string } = {},
+    opts: { sandbox?: McpSandboxOptions | null; workdir?: string | undefined } = {},
   ) {
     this.servers = { ...servers };
     this.timeout = timeout;
@@ -1089,7 +1089,7 @@ export async function buildMcpManager(
     /** 沙箱配置（与 Agent/CLI 同款形状）；未传时服务器原样启动。 */
     sandbox?: McpSandboxOptions | null;
     /** 服务器进程的工作目录（bwrap/Seatbelt 绑定的工作区）；默认 process.cwd()。 */
-    workdir?: string;
+    workdir?: string | undefined;
   },
 ): Promise<MCPToolManager | null> {
   const mode = opts.mode ?? "auto";
@@ -1221,7 +1221,7 @@ export async function reviewMcpServerAction(opts: {
   action: McpServerWriteAction;
   args: Record<string, unknown>;
   task?: string;
-  runner?: ReviewerLike | null;
+  runner?: ReviewerLike | null | undefined;
 }): Promise<ReviewVerdict> {
   if (reviewerEnabled(opts.config) !== true) {
     return {
@@ -1343,9 +1343,9 @@ export class NyraMcpServer {
     caller: string;
     args: unknown;
     ok: boolean;
-    reviewer_decision?: string;
-    run_id?: string;
-    error?: string;
+    reviewer_decision?: string | undefined;
+    run_id?: string | undefined;
+    error?: string | undefined;
   }): void {
     const eventFields: Record<string, unknown> = {
       tool: fields.tool,

@@ -88,7 +88,7 @@ export class DeviceRegistry {
   private mtime: [number, number, number] | null = null;
   private devices: DeviceRecord[] = [];
 
-  constructor(path: string, opts?: { codeTtl?: number; maxAttempts?: number; clock?: () => number }) {
+  constructor(path: string, opts?: { codeTtl?: number; maxAttempts?: number; clock?: (() => number) | undefined }) {
     this.path = path;
     this.codeTtl = opts?.codeTtl ?? CODE_TTL_SECONDS;
     this.maxAttempts = opts?.maxAttempts ?? MAX_FAILED_ATTEMPTS;

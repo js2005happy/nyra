@@ -257,7 +257,7 @@ export interface JoinMeetingOpts {
   /** 测试注入的浏览器；生产不传，走本机 Chrome。 */
   browserDeps?: MeetingBrowserDeps;
   /** 参会人名（缺省为机主本人）。 */
-  as?: string;
+  as?: string | undefined;
 }
 
 /**

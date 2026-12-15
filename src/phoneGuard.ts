@@ -154,8 +154,8 @@ export function readPhoneGuardConfig(home: string | null): PhoneGuardConfig {
 
 export interface PhoneStopRecord {
   stopped_at: string;
-  reason?: string;
-  session_id?: string;
+  reason?: string | undefined;
+  session_id?: string | undefined;
 }
 
 export function isPhoneStopped(home: string | null): boolean {
@@ -176,7 +176,7 @@ export function readPhoneStop(home: string | null): PhoneStopRecord | null {
 }
 
 /** 写停机标志（0600 原子写）：之后所有手机操作都会被拦住，直到解除。 */
-export function setPhoneStop(home: string, opts: { reason?: string; sessionId?: string } = {}): PhoneStopRecord {
+export function setPhoneStop(home: string, opts: { reason?: string | undefined; sessionId?: string } = {}): PhoneStopRecord {
   const record: PhoneStopRecord = {
     stopped_at: new Date().toISOString(),
     reason: opts.reason,
@@ -206,7 +206,7 @@ export interface PhoneActivityEntry {
   app: string;
   result: "ok" | "refused" | "error";
   reason?: string;
-  session_id?: string;
+  session_id?: string | undefined;
 }
 
 export function recordPhoneActivity(home: string | null, entry: PhoneActivityEntry): void {
@@ -269,8 +269,8 @@ export interface PhoneReadRequest {
   appPackage: string;
   appName: string;
   /** 当前页标题（有就传；禁碰页靠它认）。 */
-  title?: string;
-  sessionId?: string;
+  title?: string | undefined;
+  sessionId?: string | undefined;
 }
 
 export interface PhoneGuardDecision {
@@ -303,8 +303,8 @@ export interface PhoneActionRequest {
   appPackage: string;
   appName: string;
   /** key 动作按的键（power 在禁按名单里）。 */
-  key?: string;
-  sessionId?: string;
+  key?: string | undefined;
+  sessionId?: string | undefined;
 }
 
 /**

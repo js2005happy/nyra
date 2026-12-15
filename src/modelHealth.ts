@@ -104,7 +104,7 @@ export function markDegraded(
   home: string,
   provider: string,
   reason: string,
-  opts?: { minutes?: number; model?: string; now?: Date },
+  opts?: { minutes?: number | undefined; model?: string; now?: Date },
 ): ModelHealthEntry {
   const now = opts?.now ?? new Date();
   const minutes = opts?.minutes ?? DEGRADED_RECOVERY_MINUTES;

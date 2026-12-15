@@ -105,9 +105,9 @@ function recordDiscoveryEvent(home: string, type: string, fields: Record<string,
 }
 
 export interface DiscoverDeps {
-  fetchDeps?: CardFetchDeps;
+  fetchDeps?: CardFetchDeps | undefined;
   /** 对方要求 grant 时带的 token（只用于这次拉取，不存）。 */
-  authToken?: string;
+  authToken?: string | undefined;
 }
 
 /**

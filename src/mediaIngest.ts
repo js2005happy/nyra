@@ -315,9 +315,9 @@ export async function ingestMedia(opts: {
   url: string;
   home: string;
   config: Record<string, unknown>;
-  scopeName?: string;
-  runCommand?: CommandRunner;
-  fetchFn?: typeof fetch;
+  scopeName?: string | undefined;
+  runCommand?: CommandRunner | undefined;
+  fetchFn?: typeof fetch | undefined;
   sttEndpoint?: HttpEndpoint | null;
 }): Promise<MediaIngestResult> {
   const cfg = resolveMediaConfig(opts.config);
@@ -437,7 +437,7 @@ export interface MediaSetupResult {
  */
 export async function installYtDlp(
   home: string,
-  input?: { fetchFn?: typeof fetch; runCommand?: CommandRunner; platform?: string },
+  input?: { fetchFn?: typeof fetch | undefined; runCommand?: CommandRunner | undefined; platform?: string },
 ): Promise<MediaSetupResult> {
   const fetchFn = input?.fetchFn ?? fetch;
   const run = input?.runCommand ?? defaultMediaRunner;
@@ -508,8 +508,8 @@ export async function installYtDlp(
 
 /** `nyra media` 的输入注入（测试用：假 fetch / 假命令执行器）。 */
 export interface MediaCliInput {
-  fetchFn?: typeof fetch;
-  runCommand?: CommandRunner;
+  fetchFn?: typeof fetch | undefined;
+  runCommand?: CommandRunner | undefined;
 }
 
 export async function handleMedia(argv: string[], home: string, workdir: string, input?: MediaCliInput): Promise<number> {

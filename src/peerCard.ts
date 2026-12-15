@@ -668,7 +668,7 @@ export async function addFriendRequest(home: string, config: Record<string, unkn
   name: string;
   url: string;
   code?: string | null;
-  fetchDeps?: CardFetchDeps;
+  fetchDeps?: CardFetchDeps | undefined;
 }): Promise<{ entry: FriendEntry; card: AgentCard }> {
   requirePeersEnabled(config);
   if (!PEER_NAME_RE.test(opts.name)) throw new PeerCardError(`好友名字只认字母数字、下划线或连字符（最多 32 字），当前是 ${JSON.stringify(opts.name)}`);
@@ -707,7 +707,7 @@ export async function recordInboundRequest(home: string, config: Record<string, 
   name: string;
   url: string;
   code: string;
-  fetchDeps?: CardFetchDeps;
+  fetchDeps?: CardFetchDeps | undefined;
 }): Promise<{ entry: FriendEntry; card: AgentCard }> {
   requirePeersEnabled(config);
   if (!PEER_NAME_RE.test(opts.name)) throw new PeerCardError(`好友名字只认字母数字、下划线或连字符（最多 32 字），当前是 ${JSON.stringify(opts.name)}`);
@@ -748,7 +748,7 @@ export async function recordInboundRequest(home: string, config: Record<string, 
 }
 
 /** 批准对方的好友请求（好友默认只读；批准须 --yes，CLI 层拦）。 */
-export function acceptFriend(home: string, opts: { name: string; circle?: string; tier?: FriendTier }): FriendEntry {
+export function acceptFriend(home: string, opts: { name: string; circle?: string | undefined; tier?: FriendTier | undefined }): FriendEntry {
   const book = loadFriendBook(home);
   const entry = findFriend(book, opts.name);
   if (!entry) throw new PeerCardError(`没有 ${opts.name} 的好友请求：先让对方把好友码给你，再跑 nyra peer request 登记`);
@@ -891,7 +891,7 @@ export async function shareWithFriend(home: string, config: Record<string, unkno
   to: string;
   runId: string;
   share?: readonly HandoffField[];
-  deps?: PeerCallDeps;
+  deps?: PeerCallDeps | undefined;
 }): Promise<{ name: string; status: string; peerRunId: string | null }[]> {
   requirePeersEnabled(config);
   const book = loadFriendBook(home);
@@ -939,7 +939,7 @@ export function resolveFriendForCall(home: string, name: string): FriendEntry {
 
 export interface PeerCardCliInput {
   deps?: PeerCallDeps;
-  fetchDeps?: CardFetchDeps;
+  fetchDeps?: CardFetchDeps | undefined;
   /** 测试注入的密码箱主密码（生产走环境变量或交互输入）。 */
   passwords?: string[];
   /** 测试注入的待存 token（生产走交互输入，不走 argv）。 */

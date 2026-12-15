@@ -112,7 +112,7 @@ function asCell(v: unknown, where: string): OfficeCell {
   if (v.formula !== undefined && typeof v.formula !== "string") throw new Error(`内容结构无效：${where}.formula 应为字符串`);
   const cell: OfficeCell = { value: v.value };
   if (typeof v.source === "string") cell.source = v.source;
-  if (typeof v.format === "string") cell.format = v.format as OfficeCell["format"];
+  if (typeof v.format === "string") cell.format = v.format as NonNullable<OfficeCell["format"]>;
   if (typeof v.formula === "string") cell.formula = v.formula;
   return cell;
 }
@@ -579,7 +579,7 @@ interface PptxSlide {
   title: string;
   bullets: string[];
   table?: OfficeTable;
-  image?: { name: string; caption?: string };
+  image?: { name: string; caption?: string | undefined };
 }
 
 function pptxSlides(doc: OfficeDocument, cfg: OfficeConfig): PptxSlide[] {

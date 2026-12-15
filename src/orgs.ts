@@ -309,7 +309,7 @@ export function appendOrgAudit(home: string, entry: Record<string, unknown>): vo
 // ---------------------------------------------------------------------------
 
 /** 建组织（创建者若是真实账号 id，进成员表当 admin；机主 "owner" 不占成员位，仍是超级管理员）。 */
-export function createOrg(home: string, name: string, opts?: { description?: string; by?: string }): Org {
+export function createOrg(home: string, name: string, opts?: { description?: string | undefined; by?: string }): Org {
   const cleanName = validateOrgName(name);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
   const book = loadOrgBook(home);

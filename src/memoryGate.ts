@@ -194,7 +194,7 @@ interface NormalizedEntryInput {
 
 function normalizeEntryInput(
   input: MemoryGateEntryInput,
-  opts: { checkVerbatim: boolean; userText?: string | null },
+  opts: { checkVerbatim: boolean; userText?: string | null | undefined },
 ): NormalizedEntryInput {
   const scope = input.scope ?? "user";
   if (scope !== "user" && scope !== "project" && scope !== "org") {
@@ -372,9 +372,9 @@ export function rememberMemoryEntry(
 }
 
 export interface MemoryGateUpdatePatch {
-  content?: string;
-  subject?: string;
-  status?: MemoryGateStatus;
+  content?: string | undefined;
+  subject?: string | undefined;
+  status?: MemoryGateStatus | undefined;
   sourceRefs?: string[];
   /** 改记忆的新依据：模型路径逐字对照当前用户消息；CLI 路径只验格式。 */
   evidenceQuotes?: unknown;
@@ -534,7 +534,7 @@ function toEntry(rev: MemoryGateRevision): MemoryGateEntry {
 /** 列出当前有效的条目（默认不含已删除的；最新 revision 为准）。 */
 export function listMemoryGateEntries(
   home?: string,
-  opts: { scope?: MemoryGateScope; orgId?: string; status?: MemoryGateStatus; includeDeleted?: boolean; limit?: number } = {},
+  opts: { scope?: MemoryGateScope | undefined; orgId?: string; status?: MemoryGateStatus | undefined; includeDeleted?: boolean; limit?: number | undefined } = {},
 ): MemoryGateEntry[] {
   const latest = new Map<string, MemoryGateRevision>();
   for (const rev of readRevisions(home)) {

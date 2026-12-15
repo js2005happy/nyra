@@ -429,7 +429,7 @@ export async function publishSharedBot(
   home: string,
   orgRef: string,
   botId: string,
-  opts: { botName?: string; description?: string; sharedWith?: "org" | string[]; by?: string; stores?: AccountsStores },
+  opts: { botName?: string | undefined; description?: string | undefined; sharedWith?: "org" | string[]; by?: string; stores?: AccountsStores },
 ): Promise<SharedBot> {
   const cleanBotId = validateBotId(botId);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
@@ -598,7 +598,7 @@ export async function grantSharedBotWrite(
   botRef: string,
   accountRef: string,
   actions: unknown,
-  opts: { by?: string; expiresAt?: string | null; stores?: AccountsStores },
+  opts: { by?: string; expiresAt?: string | null | undefined; stores?: AccountsStores },
 ): Promise<SharedBotWriteGrant> {
   const cleanActions = validateWriteActions(actions);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
@@ -848,7 +848,7 @@ export async function listOrgMemoryEntries(
   home: string,
   orgRef: string,
   actor: string,
-  opts: { status?: "confirmed" | "proposed" | "deleted"; limit?: number } = {},
+  opts: { status?: "confirmed" | "proposed" | "deleted"; limit?: number | undefined } = {},
   stores?: AccountsStores,
 ): Promise<MemoryGateEntry[]> {
   const org = getOrg(home, orgRef);
@@ -927,7 +927,7 @@ export async function grantCrossAccess(
   orgRef: string,
   pathPrefix: string,
   granteeRef: string,
-  opts: { by?: string; expiresAt?: string | null; stores?: AccountsStores },
+  opts: { by?: string; expiresAt?: string | null | undefined; stores?: AccountsStores },
 ): Promise<CrossAccessGrant> {
   const prefix = validatePathPrefix(pathPrefix);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;

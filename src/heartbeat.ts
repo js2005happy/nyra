@@ -240,7 +240,7 @@ function appendHeartbeatAudit(home: string, agent: string, findings: HeartbeatFi
 
 export function addHeartbeatMonitor(
   home: string,
-  opts: { agent: string; intervalMinutes?: number; checks?: CheckKind[]; wakeEnabled?: boolean },
+  opts: { agent: string; intervalMinutes?: number | undefined; checks?: CheckKind[] | undefined; wakeEnabled?: boolean },
 ): HeartbeatMonitor {
   const agent = opts.agent.trim();
   if (!agent) throw new HeartbeatError("agent 不能为空");
@@ -480,7 +480,7 @@ export function saveCommitmentStore(home: string, store: CommitmentStore): void 
 /** 模型推断出的跟进只进“提议”态——须用户确认一次才生效，不直接进记忆。 */
 export function proposeCommitment(
   home: string,
-  opts: { text: string; agent?: string; channel?: string; remindAt: string; expiresAt: string },
+  opts: { text: string; agent?: string | undefined; channel?: string | undefined; remindAt: string; expiresAt: string },
 ): Commitment {
   const text = (opts.text ?? "").trim();
   if (!text) throw new HeartbeatError("承诺内容不能为空");
@@ -502,7 +502,7 @@ export function proposeCommitment(
   return commitment;
 }
 
-export function listCommitments(home: string, filter?: { status?: CommitmentStatus; agent?: string }): Commitment[] {
+export function listCommitments(home: string, filter?: { status?: CommitmentStatus | undefined; agent?: string }): Commitment[] {
   return loadCommitmentStore(home).commitments
     .filter((c) => (!filter?.status || c.status === filter.status) && (!filter?.agent || c.agent === filter.agent))
     .sort((a, b) => a.remindAt.localeCompare(b.remindAt));

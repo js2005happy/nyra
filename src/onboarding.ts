@@ -140,17 +140,17 @@ export function listRoleTemplates(): RoleTemplate[] {
 
 export interface InitAnswers {
   /** agent 的名字（身份名，如“阿研”）；空着默认 "Nyra"。 */
-  name?: string;
+  name?: string | undefined;
   /** 角色：三个内置模板 id 之一，或 "custom"（干什么活自由写）。 */
-  role?: string;
+  role?: string | undefined;
   /** 自定义角色时“干什么活”的一句话（role 为 custom 时必填）。 */
-  work?: string;
+  work?: string | undefined;
   /** 风格（一两句话；空着用模板的 persona，custom 时空着就用 work）。 */
-  persona?: string;
+  persona?: string | undefined;
   /** 红线（一两句话；空着不写红线 Tenet）。 */
-  redline?: string;
+  redline?: string | undefined;
   /** 目标 Soul agent（默认 "default"）。 */
-  agent?: string;
+  agent?: string | undefined;
 }
 
 export interface InitPlan {

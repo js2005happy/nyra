@@ -391,7 +391,7 @@ export async function replyMailResultForRun(
   runId: string,
   status: string,
   output: string,
-  opts: { home?: string; transport?: GmailTransport},
+  opts: { home?: string | undefined; transport?: GmailTransport},
 ): Promise<MailReplyResult> {
   const home = opts.home ?? nyraHome();
   const settings = loadMailInboxSettings(home);

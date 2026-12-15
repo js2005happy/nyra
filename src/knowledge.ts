@@ -545,7 +545,7 @@ export function scoreBm25(queryTokens: string[], docTokens: string[][], topK: nu
 export interface KnowledgeSearchOptions {
   topK?: number;
   minScore?: number;
-  source?: string;
+  source?: string | undefined;
   dateFrom?: string;
   dateTo?: string;
   /** 缺口 33 第二批：默认开确定性 rerank；false 时只按 BM25 排序（测试台调参对比用）。 */
@@ -553,7 +553,7 @@ export interface KnowledgeSearchOptions {
   /** 第 7 批：true 要求走向量检索（是异步的，searchWithOptions 会直接抛错，
    * 请用 searchAsync / searchKnowledgeDetailed）；false 明确走 BM25；
    * 不填时按向量检索的全局开关决定（默认关）。 */
-  vector?: boolean;
+  vector?: boolean | undefined;
 }
 
 /** 第 7 批：检索参数归一化（searchWithOptions 与向量检索共用一份校验，
@@ -576,7 +576,7 @@ export function normalizeSearchOptions(opts: KnowledgeSearchOptions = {}): {
  * 来源子串、日期范围；不合的不进候选）。 */
 export function noteMatchesMeta(
   n: Note,
-  opts: { source?: string; dateFrom?: string | null; dateTo?: string | null },
+  opts: { source?: string | undefined; dateFrom?: string | null; dateTo?: string | null },
 ): boolean {
   return (opts.source === undefined || opts.source === "" || (n.source ?? "").includes(opts.source)) &&
     (opts.dateFrom === null || opts.dateFrom === undefined || (n.date ?? "") >= opts.dateFrom) &&
@@ -923,7 +923,7 @@ export class KnowledgeBase {
     name: string,
     query: string,
     topK = 5,
-    opts?: { vector?: boolean; home?: string; fetchFn?: import("./memoryEmbeddings.ts").FetchFn },
+    opts?: { vector?: boolean | undefined; home?: string | undefined; fetchFn?: import("./memoryEmbeddings.ts").FetchFn },
   ): Promise<[number, Note][]> {
     // 第 7 批：向量检索开着（或本次明确要求）时走向量管线；其余走原有
     // BM25 路径（小库同步、大库 worker 池），结果与原来一致。

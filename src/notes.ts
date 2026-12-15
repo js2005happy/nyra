@@ -158,7 +158,7 @@ export function listNoteFiles(lib: NoteLibrary): NoteFile[] {
 }
 
 export interface NoteFrontmatter {
-  title?: string;
+  title?: string | undefined;
   tags: string[];
 }
 
@@ -277,7 +277,7 @@ function excerptFor(text: string, keywords: string[]): string {
  * 就地搜笔记：按关键词计分（标题命中 +3、标签 +2、正文 +1，每关键词每栏
  * 只计一次），分数高的在前，同分按库名与路径排。默认最多 10 条，上限 20。
  */
-export function searchNotes(home: string, query: string, opts?: { library?: string; limit?: number }): NoteHit[] {
+export function searchNotes(home: string, query: string, opts?: { library?: string | undefined; limit?: number | undefined }): NoteHit[] {
   const keywords = query.split(/\s+/).map((k) => k.trim()).filter(Boolean);
   if (!keywords.length) throw new Error("搜索关键词不能为空");
   const libs = opts?.library
@@ -373,7 +373,7 @@ export function sanitizeNoteFilename(title: string): string {
  */
 export function resolveNoteWriteTarget(
   home: string,
-  opts: { library?: string; title?: string; path?: string },
+  opts: { library?: string | undefined; title?: string | undefined; path?: string | undefined },
 ): { library: NoteLibrary; abs: string } {
   const lib = resolveNoteLibrary(home, opts.library);
   if (!lib) throw new Error("还没挂任何笔记库（先 nyra notes attach <文件夹> 挂一个）");
@@ -399,7 +399,7 @@ export function resolveNoteWriteTarget(
  */
 export function writeNoteFile(
   home: string,
-  opts: { library?: string; title?: string; path?: string; content: string; append?: boolean },
+  opts: { library?: string | undefined; title?: string | undefined; path?: string | undefined; content: string; append?: boolean },
 ): { file: NoteFile; created: boolean } {
   if (!opts.content.trim()) throw new Error("笔记内容不能为空");
   const { library: lib, abs } = resolveNoteWriteTarget(home, opts);

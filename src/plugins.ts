@@ -38,18 +38,18 @@ export class PluginError extends Error {
 export interface PluginManifest {
   name: string;
   version: string;
-  description?: string;
-  author?: string;
-  license?: string;
-  homepage?: string;
+  description?: string | undefined;
+  author?: string | undefined;
+  license?: string | undefined;
+  homepage?: string | undefined;
   skills: string[];
   /**
    * 声明的工具白名单（Nyra 工具名，如 grep_search）；运行时调用仍走审批，
    * 白名单是给用户看的权限声明，不是执行时的豁免。创造模式生成的插件必须声明。
    */
-  tools?: string[];
+  tools?: string[] | undefined;
   /** 声明的权限清单，如 network:none、fs:read-workspace、fs:write-workspace。 */
-  permissions?: string[];
+  permissions?: string[] | undefined;
 }
 
 export type PluginStatus = "active" | "disabled" | "stale" | "archived";

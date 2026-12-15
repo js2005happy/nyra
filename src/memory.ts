@@ -366,7 +366,7 @@ function readMemoryLines(memoryPath: string): string[] {
 export function syncMemoryIndex(
   memoryPath: string,
   owner: string,
-  opts: { sessionIdForNew?: string } = {},
+  opts: { sessionIdForNew?: string | undefined } = {},
 ): MemoryEntry[] {
   const lines = readMemoryLines(memoryPath);
   const sourceFile = memoryPath;
@@ -417,7 +417,7 @@ export interface MemorySearchHit {
 export function searchMemoryEntries(
   memoryPath: string,
   query: string,
-  opts: { limit?: number; session_id?: string; owner?: string; home?: string } = {},
+  opts: { limit?: number; session_id?: string | undefined; owner?: string | undefined; home?: string | undefined } = {},
 ): MemorySearchHit[] {
   const owner = memoryOwnerForPath(memoryPath, opts.home);
   if (opts.owner !== undefined && opts.owner !== owner) {
@@ -478,7 +478,7 @@ export interface MemoryDeleteTarget {
 /** 解析删除目标（不改文件）：按 id 或按来源会话圈定，owner 不符的只跳过不删。 */
 export function previewMemoryDelete(
   memoryPath: string,
-  opts: { ids?: string[]; session_id?: string; owner?: string; home?: string } = {},
+  opts: { ids?: string[] | undefined; session_id?: string | undefined; owner?: string | undefined; home?: string | undefined } = {},
 ): MemoryDeleteTarget {
   const entries = listMemoryEntries(memoryPath, opts.home);
   const owner = memoryOwnerForPath(memoryPath, opts.home);
@@ -529,12 +529,12 @@ export interface MemoryDeleteResult {
 export function deleteMemoryEntries(
   memoryPath: string,
   opts: {
-    ids?: string[];
-    session_id?: string;
-    owner?: string;
-    activeSessionIds?: Iterable<string>;
+    ids?: string[] | undefined;
+    session_id?: string | undefined;
+    owner?: string | undefined;
+    activeSessionIds?: Iterable<string> | undefined;
     expectedRevision?: string;
-    home?: string;
+    home?: string | undefined;
   } = {},
 ): MemoryDeleteResult {
   const preview = previewMemoryDelete(memoryPath, opts);

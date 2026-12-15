@@ -133,10 +133,10 @@ export function deleteMemoryForScope(
   room: string | null,
   bot: string | null,
   opts: {
-    ids?: string[];
-    session_id?: string;
+    ids?: string[] | undefined;
+    session_id?: string | undefined;
     activeSessionIds?: Iterable<string>;
-    revision?: string;
+    revision?: string | undefined;
   } = {},
 ): MemoryDeleteResult {
   const { path, root } = memoryTarget(home, scope, room, bot);

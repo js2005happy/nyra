@@ -1926,7 +1926,7 @@ export function detectLang(opts: { flag?: string | null; env?: Env; config?: Rec
  * 从 argv 里取出 --lang X / --lang=X（任何位置，子命令前后都行），返回剩余参数。
  * value 为 undefined = 没给；invalid = 给了但不是 zh/en。
  */
-export function extractLangFlag(argv: string[]): { value?: string; lang: Lang | null; rest: string[] } {
+export function extractLangFlag(argv: string[]): { value?: string | undefined; lang: Lang | null; rest: string[] } {
   const rest: string[] = [];
   let value: string | undefined;
   for (let i = 0; i < argv.length; i++) {

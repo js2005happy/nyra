@@ -85,7 +85,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
  */
 export async function sendPhoneRequest(
   home: string,
-  opts: { url: string; device: HubDevice; targetName: string; kind: PhoneRequestKind; payload: Record<string, unknown>; timeoutMs?: number },
+  opts: { url: string; device: HubDevice; targetName: string; kind: PhoneRequestKind; payload: Record<string, unknown>; timeoutMs?: number | undefined },
 ): Promise<{ ok: true; result: string } | { ok: false; reason: string }> {
   const timeoutMs = opts.timeoutMs ?? PHONE_REQUEST_TIMEOUT_MS;
   const client = new HubClient(home, { url: opts.url, device: opts.device });
@@ -144,7 +144,7 @@ export function ownHubDevice(home: string): HubDevice | null {
 /** 操作循环要用的桥面（HubPhoneBridge 实现它；测试用假桥也照这个面）。 */
 export interface PhoneActionBridge {
   readScreen(): Promise<PhoneScreenSnapshot>;
-  runAction(intent: PhoneActionIntent, text?: string): Promise<{ ok: boolean; summary: string; handover?: HandoverRequest }>;
+  runAction(intent: PhoneActionIntent, text?: string): Promise<{ ok: boolean; summary: string; handover?: HandoverRequest | undefined }>;
   notifyHandover?(handover: HandoverRequest): Promise<void>;
 }
 
@@ -166,7 +166,7 @@ export class HubPhoneBridge implements PhoneBridge, PhoneActionBridge, PhoneRequ
 
   constructor(
     private home: string,
-    private opts: { targetName?: string; timeoutMs?: number } = {},
+    private opts: { targetName?: string | undefined; timeoutMs?: number | undefined } = {},
   ) {}
 
   private setup(): { url: string; device: HubDevice; targetName: string } | { reason: string } {
@@ -222,7 +222,7 @@ export class HubPhoneBridge implements PhoneBridge, PhoneActionBridge, PhoneRequ
   }
 
   /** 发一个动作意向给手机（原文只在帧里走一趟，不落账本、不记事件）。 */
-  async runAction(intent: PhoneActionIntent, text?: string): Promise<{ ok: boolean; summary: string; handover?: HandoverRequest }> {
+  async runAction(intent: PhoneActionIntent, text?: string): Promise<{ ok: boolean; summary: string; handover?: HandoverRequest | undefined }> {
     const s = this.setup();
     if ("reason" in s) throw new Error(s.reason);
     const envelope = buildPhoneEnvelope("action.run", { intent, ...(text !== undefined ? { text } : {}) });
@@ -323,7 +323,7 @@ async function ensurePhoneActionApproval(
     app: string;
     action: string;
     summary: string;
-    approve?: PhoneApprovalCallback;
+    approve?: PhoneApprovalCallback | undefined;
     bindings: Map<string, ApprovalBinding>;
     emit: (type: string, fields: Record<string, unknown>) => void;
   },
@@ -368,18 +368,18 @@ export type RunPhoneActionResult =
 export interface RunPhoneActionOpts {
   bridge: PhoneActionBridge;
   /** type 动作要输的原文（只进帧，不进账本与事件；不传就是只记长度）。 */
-  text?: string;
+  text?: string | undefined;
   runStore?: RunStore;
   runId?: string;
   sessionId?: string;
   lock?: PhoneAppLock;
   /** 整任务锁持有者（第 14 批多步循环）：锁已由它持有时本步不重复拿放。 */
   lockHolderId?: string;
-  seenIds?: Set<string>;
+  seenIds?: Set<string> | undefined;
   /** 敏感动作的审批回调（没接时敏感动作一律拒绝，不自动放行）。 */
-  approvePhoneAction?: PhoneApprovalCallback;
+  approvePhoneAction?: PhoneApprovalCallback | undefined;
   /** 进程内审批绑定表（测试注入；不传用模块级表）。 */
-  approvalBindings?: Map<string, ApprovalBinding>;
+  approvalBindings?: Map<string, ApprovalBinding> | undefined;
 }
 
 /**
@@ -660,7 +660,7 @@ export function handlePhoneSessionFrame(
  */
 export async function waitForPhonePair(
   home: string,
-  opts: { url: string; device: HubDevice; timeoutMs?: number },
+  opts: { url: string; device: HubDevice; timeoutMs?: number | undefined },
 ): Promise<{ outcome: "paired" | "timeout"; device?: string; model?: string }> {
   const timeoutMs = opts.timeoutMs ?? PHONE_PAIR_WAIT_MS;
   const client = new HubClient(home, { url: opts.url, device: opts.device });

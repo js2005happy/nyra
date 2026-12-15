@@ -238,7 +238,7 @@ function validateContractInput(input: {
 /** 立一份交接契约（待验收）。只记元数据进审计，不记任务原文以外的敏感内容。 */
 export function createHandoverContract(
   home: string,
-  input: { from: string; to: string; task: string; deliverables: HandoverDeliverable[]; checks: HandoverCheck[]; maxRounds?: number },
+  input: { from: string; to: string; task: string; deliverables: HandoverDeliverable[]; checks: HandoverCheck[]; maxRounds?: number | undefined },
 ): HandoverContract {
   const full = {
     from: input.from.trim(),
@@ -274,7 +274,7 @@ export function getHandoverContract(home: string, id: string): HandoverContract 
   return loadHandoverContractStore(home).contracts.find((c) => c.id === id) ?? null;
 }
 
-export function listHandoverContracts(home: string, filter?: { status?: HandoverContractStatus; from?: string; to?: string }): HandoverContract[] {
+export function listHandoverContracts(home: string, filter?: { status?: HandoverContractStatus | undefined; from?: string | undefined; to?: string | undefined }): HandoverContract[] {
   return loadHandoverContractStore(home).contracts.filter((c) => {
     if (filter?.status && c.status !== filter.status) return false;
     if (filter?.from && c.from !== filter.from) return false;

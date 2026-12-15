@@ -30,15 +30,15 @@ export const JEV_MODEL = "jev-latest";
 
 export interface JevDeciderConfig {
   apiKey: string;
-  baseUrl?: string;
-  model?: string;
+  baseUrl?: string | undefined;
+  model?: string | undefined;
   /** 测试注入：默认用全局 fetch。 */
-  fetchFn?: (url: string, init: Record<string, unknown>) => Promise<{
+  fetchFn?: ((url: string, init: Record<string, unknown>) => Promise<{
     ok: boolean;
     status: number;
     json: () => Promise<unknown>;
     text: () => Promise<string>;
-  }>;
+  }>) | undefined;
 }
 
 export interface JevSystemOneRequest {

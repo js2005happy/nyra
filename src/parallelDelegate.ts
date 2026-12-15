@@ -138,16 +138,16 @@ merged: MergedDeliverable | null;
 }
 
 export interface ParallelDelegateOptions {
-maxConcurrency?: number;
-timeoutMs?: number;
+maxConcurrency?: number | undefined;
+timeoutMs?: number | undefined;
 /** H-6：每线程结束时回调（per-group 回填用；回调里抛错不影响线程结果）。 */
-onThreadDone?: (result: ParallelThreadResult) => void;
+onThreadDone?: ((result: ParallelThreadResult) => void) | undefined;
 /**
  * 整批取消信号（可靠性打磨第 1 项第一批）：abort 时所有在跑线程收到
  * 取消信号（模型请求 abort、子进程 kill），排队的线程直接标 cancelled
  * 不再启动。不传时只有单线程超时能触发取消。
  */
-signal?: AbortSignal;
+signal?: AbortSignal | undefined;
 /**
  * 线程级预算预留钩子（可靠性打磨第 2 项第一批）：每个线程启动前调一次；
  * 返回 ok:false 时该线程直接标 rejected、不启动、不调 runner。
@@ -195,7 +195,7 @@ export interface ParallelThreadOutcome {
 ok: boolean;
 /** 成功时为子任务摘要；失败时可为空，错误见 error。 */
 summary: string;
-error?: string;
+error?: string | undefined;
 spentUsd: number | null;
 model: string | null;
 worktreePath: string | null;

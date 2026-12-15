@@ -174,7 +174,7 @@ function getTask(store: KanbanStore, id: string): KanbanTask {
 
 export function createKanbanTask(
   home: string,
-  opts: { title: string; kind?: KanbanKind; agent?: string | null; workdir?: string; maxAttempts?: number },
+  opts: { title: string; kind?: KanbanKind; agent?: string | null; workdir?: string | undefined; maxAttempts?: number | undefined },
 ): KanbanTask {
   const title = (opts.title ?? "").trim();
   if (!title) throw new KanbanError("任务标题不能为空");
@@ -205,7 +205,7 @@ export function getKanbanTask(home: string, id: string): KanbanTask {
   return getTask(loadKanbanStore(home), id);
 }
 
-export function listKanbanTasks(home: string, filter?: { status?: KanbanStatus; agent?: string }): KanbanTask[] {
+export function listKanbanTasks(home: string, filter?: { status?: KanbanStatus | undefined; agent?: string | undefined }): KanbanTask[] {
   const store = loadKanbanStore(home);
   return store.tasks
     .filter((t) => (!filter?.status || t.status === filter.status) && (!filter?.agent || t.agent === filter.agent))

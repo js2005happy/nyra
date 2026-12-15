@@ -36,9 +36,9 @@ export interface ImmuneCheck {
   moat: ImmuneMoat;
   ok: boolean;
   detail: string;
-  fix?: string;
+  fix?: string | undefined;
   /** 本项隔离进隔离区的东西（相对名，不记绝对路径）。 */
-  quarantined?: string[];
+  quarantined?: string[] | undefined;
 }
 
 export interface ImmuneQuarantinedItem {

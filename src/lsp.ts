@@ -40,7 +40,7 @@ export interface LspDiagnostic {
   column: number; // 0 基
   severity: number; // 1=Error 2=Warning 3=Info 4=Hint
   message: string;
-  source?: string;
+  source?: string | undefined;
 }
 
 /** 符号（documentSymbol 返回的扁平化项）。 */
@@ -51,7 +51,7 @@ export interface LspSymbol {
   line: number;
   column: number;
   /** 容器（所属类/函数），无则 null。 */
-  container?: string;
+  container?: string | undefined;
 }
 
 /** 定义/引用命中的位置。 */

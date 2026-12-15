@@ -130,7 +130,7 @@ export async function reviewPeerAction(opts: {
     action: PeerWriteAction;
     args: Record<string, unknown>;
     task?: string;
-    runner?: ReviewerLike | null;
+    runner?: ReviewerLike | null | undefined;
   }): Promise<ReviewVerdict> {
   if (reviewerEnabled(opts.config)!== true) {
     return {
@@ -343,8 +343,8 @@ export async function askPeer(opts: {
     peer: PeerEntry;
     question: string;
     workdir?: string;
-    timeoutS?: number;
-    deps?: PeerCallDeps;
+    timeoutS?: number | undefined;
+    deps?: PeerCallDeps | undefined;
   }): Promise<{ answer: string; bead: BeadEntry; runId: string}> {
   const { config, home, peer} = opts;
   const question = opts.question.trim();
@@ -418,8 +418,8 @@ export async function handoffPeer(opts: {
     mode?: "readonly" | "auto";
     share?: readonly HandoffField[];
     workdir?: string;
-    timeoutS?: number;
-    deps?: PeerCallDeps;
+    timeoutS?: number | undefined;
+    deps?: PeerCallDeps | undefined;
   }): Promise<{ peerRunId: string | null; status: BeadStatus; bead: BeadEntry; runId: string}> {
   const { config, home, peer} = opts;
   const mode = opts.mode?? "readonly";
