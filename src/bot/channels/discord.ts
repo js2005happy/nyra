@@ -15,6 +15,7 @@
 //   - 群聊 @ 判定用消息自带的 mentions 数组（比 Telegram 的实体解析更直接）；
 //   - 测试不依赖真实 token / 真实 WebSocket：fetch 与 WebSocket 工厂都可注入。
 import { BOT_ARRAY_MAX, BOT_WS_FRAME_MAX_BYTES, capInboundText, pushInbox, type BotChatType, type ChannelAdapter, type InboundMessage, type OutgoingMessage } from "../types.ts";
+import { scrubSecretText } from "../../secretScrub.ts";
 
 export const DISCORD_API_BASE = "https://discord.com/api/v10";
 export const DISCORD_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
@@ -118,7 +119,24 @@ export class DiscordAdapter implements ChannelAdapter {
 
   // ---- REST（发消息 / 编辑消息 / 拿自己信息）----
 
+  /**
+   * 第 47 批：path 打码后再进错误文案——/interactions/{id}/{token}/callback
+   * 与 /webhooks/{id}/{token} 的第三段是 interaction/webhook token，
+   * 原样进文案等于把 token 写进日志。返回 [打码后 path, 抽出的 token]，
+   * token 再作 knownValues 抹网络错误原文。
+   */
+  private maskPath(path: string): [string, string[]] {
+    const parts = path.split("/");
+    if ((parts[1] === "interactions" || parts[1] === "webhooks") && parts.length > 3 && parts[3]) {
+      const token = parts[3];
+      parts[3] = "[已隐藏]";
+      return [parts.join("/"), [token]];
+    }
+    return [path, []];
+  }
+
   private async callApi<T>(method: string, path: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    const [maskedPath, pathSecrets] = this.maskPath(path);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     const onAbort = () => controller.abort();
@@ -137,14 +155,18 @@ export class DiscordAdapter implements ChannelAdapter {
         signal: controller.signal,
       });
       if (!res.ok) {
-        // 只报方法名与状态码：Authorization 头里含 token，绝不能进错误文案。
-        throw new Error(`Discord API 调用失败：${method} ${path}（HTTP ${res.status}）`);
+        // 只报方法名与打码后 path：Authorization 头与 interaction token
+        // 都绝不能进错误文案。
+        throw new Error(`Discord API 调用失败：${method} ${maskedPath}（HTTP ${res.status}）`);
       }
       if (res.status === 204) return undefined as unknown as T;
       return (await res.json()) as T;
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") throw new Error(`Discord API 调用超时：${method} ${path}`);
-      throw err;
+      if (err instanceof Error && err.name === "AbortError") throw new Error(`Discord API 调用超时：${method} ${maskedPath}`);
+      // 第 47 批：网络错误原文上抛前脱敏（本渠道 token + path 里的
+      // interaction token 作 knownValues；fetch 错误常带完整 URL）。
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(scrubSecretText(msg, [this.token, ...pathSecrets]));
     } finally {
       clearTimeout(timer);
       if (signal) signal.removeEventListener("abort", onAbort);

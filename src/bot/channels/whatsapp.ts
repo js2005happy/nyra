@@ -29,6 +29,7 @@
 //   - 测试不依赖真实 token：fetch 与签名密钥都可注入。
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { BOT_ARRAY_MAX, capInboundText, pushInbox, type BotChatType, type ChannelAdapter, type InboundMessage, type OutgoingMessage } from "../types.ts";
+import { scrubSecretText } from "../../secretScrub.ts";
 
 /** webhook 原始体上限（字节，第 46 批）：超了整包拒绝。 */
 export const WHATSAPP_WEBHOOK_MAX_BYTES = 256 * 1024;
@@ -133,7 +134,10 @@ export class WhatsAppAdapter implements ChannelAdapter {
       return data as T;
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") throw new Error("WhatsApp API 调用超时");
-      throw err;
+      // 第 47 批：网络错误原文上抛前脱敏（access token 与 app secret
+      // 作 knownValues）。
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(scrubSecretText(msg, [this.token, ...(this.appSecret ? [this.appSecret] : [])]));
     } finally {
       clearTimeout(timer);
     }

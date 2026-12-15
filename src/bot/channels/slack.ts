@@ -34,6 +34,7 @@
 //   - 测试不依赖真实 token / 真实 WebSocket：fetch 与 WebSocket 工厂都可注入。
 import { BOT_ARRAY_MAX, BOT_DOWNLOAD_MAX_BYTES, BOT_WS_FRAME_MAX_BYTES, capInboundText, pushInbox, type BotChatType, type ChannelAdapter, type InboundMessage, type OutgoingMessage } from "../types.ts";
 import { readResponseCapped } from "../attachments.ts";
+import { scrubSecretText } from "../../secretScrub.ts";
 
 /** Slack Web API 根地址（固定，不接受调用方传任意 URL）。 */
 export const SLACK_API_BASE = "https://slack.com/api";
@@ -177,13 +178,16 @@ export class SlackAdapter implements ChannelAdapter {
       if (!res.ok) throw new Error(`Slack API 调用失败：${method}（HTTP ${res.status}）`);
       const data = (await res.json()) as { ok?: boolean; error?: string } & T;
       if (data.ok !== true) {
-        // 只报方法名与错误码：Authorization 头里含 token，绝不能进错误文案。
-        throw new Error(`Slack API 返回错误：${method}（${data.error ?? "unknown_error"}）`);
+        // 只报方法名与错误码：Authorization 头里含 token，绝不能进错误文案；
+        // 错误码本身也过脱敏（第 47 批，双 token 作 knownValues）。
+        throw new Error(`Slack API 返回错误：${method}（${scrubSecretText(data.error ?? "unknown_error", [this.appToken, this.botToken])}）`);
       }
       return data;
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") throw new Error(`Slack API 调用超时：${method}`);
-      throw err;
+      // 第 47 批：网络错误原文上抛前脱敏。
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(scrubSecretText(msg, [this.appToken, this.botToken]));
     } finally {
       clearTimeout(timer);
     }
@@ -215,12 +219,14 @@ export class SlackAdapter implements ChannelAdapter {
       if (!res.ok) throw new Error(`Slack Socket Mode 连接失败：apps.connections.open（HTTP ${res.status}）`);
       const data = (await res.json()) as { ok?: boolean; error?: string; url?: string };
       if (data.ok !== true || !data.url) {
-        throw new Error(`Slack Socket Mode 连接失败：apps.connections.open（${data.error ?? "未返回 WebSocket URL"}）`);
+        throw new Error(`Slack Socket Mode 连接失败：apps.connections.open（${scrubSecretText(data.error ?? "未返回 WebSocket URL", [this.appToken, this.botToken])}）`);
       }
       return data.url;
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") throw new Error("Slack Socket Mode 连接超时：apps.connections.open");
-      throw err;
+      // 第 47 批：网络错误原文上抛前脱敏。
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(scrubSecretText(msg, [this.appToken, this.botToken]));
     } finally {
       clearTimeout(timer);
     }
@@ -480,7 +486,9 @@ export class SlackAdapter implements ChannelAdapter {
       };
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") throw new Error("Slack 附件下载超时");
-      throw err;
+      // 第 47 批：网络错误原文上抛前脱敏（url_private 也可能夹带凭据段）。
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(scrubSecretText(msg, [this.appToken, this.botToken]));
     } finally {
       clearTimeout(timer);
     }

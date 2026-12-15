@@ -11,6 +11,7 @@
 //   - 测试不依赖真实 token：fetch 可注入，见 tests/node/test-bot-telegram.test.ts。
 import { BOT_ARRAY_MAX, BOT_DOWNLOAD_MAX_BYTES, capInboundText, type BotChatType, type ChannelAdapter, type InboundMessage, type OutgoingMessage } from "../types.ts";
 import { readResponseCapped } from "../attachments.ts";
+import { scrubSecretText } from "../../secretScrub.ts";
 
 export const TELEGRAM_API_BASE = "https://api.telegram.org";
 /** getUpdates 长轮询秒数（Telegram 允许 0–50；30 秒是常用值）。 */
@@ -99,11 +100,15 @@ export class TelegramAdapter implements ChannelAdapter {
         throw new Error(`Telegram API 调用失败：${method}（HTTP ${res.status}）`);
       }
       const data = (await res.json()) as { ok?: boolean; result?: T; description?: string };
-      if (!data.ok) throw new Error(`Telegram API 返回失败：${method}（${data.description ?? "未知原因"}）`);
+      // 第 47 批：上游 description 进文案前脱敏（本渠道 token 作 knownValues）。
+      if (!data.ok) throw new Error(`Telegram API 返回失败：${method}（${scrubSecretText(data.description ?? "未知原因", [this.token])}）`);
       return data.result as T;
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") throw new Error(`Telegram API 调用超时：${method}`);
-      throw err;
+      // 第 47 批：网络错误原文上抛前脱敏——fetch 错误常带完整 URL，
+      // Telegram 的 URL path 里就有 bot token。
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(scrubSecretText(msg, [this.token]));
     } finally {
       clearTimeout(timer);
       if (signal) signal.removeEventListener("abort", onAbort);
@@ -294,7 +299,9 @@ export class TelegramAdapter implements ChannelAdapter {
       return { bytes: buf };
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") throw new Error("Telegram 文件下载超时");
-      throw err;
+      // 第 47 批：同 callApi，下载 URL 里也有 bot token，原文先脱敏。
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(scrubSecretText(msg, [this.token]));
     } finally {
       clearTimeout(timer);
     }
