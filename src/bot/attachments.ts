@@ -34,7 +34,7 @@ export interface AttachmentOutcome {
   /** 文本文档提取的内容（进 Agent 上下文；图片与不支持的类型没有）。 */
   extractedText?: string;
   /** 审计用的元信息（类型、大小，不含内容）。 */
-  meta: { kind: string; name?: string; sizeBytes?: number; width?: number; height?: number };
+  meta: { kind: string; name?: string | undefined; sizeBytes?: number | undefined; width?: number | undefined; height?: number | undefined };
 }
 
 export interface AttachmentProcessOptions {
@@ -77,7 +77,7 @@ export async function processAttachment(
   if (typeof adapter.downloadFile !== "function") {
     return { kind: "unsupported", notice: "当前渠道不支持下载附件，请把内容贴成文字再发。", meta };
   }
-  let downloaded: { bytes: Buffer; fileName?: string; mimeType?: string };
+  let downloaded: { bytes: Buffer; fileName?: string | undefined; mimeType?: string | undefined };
   try {
     downloaded = await adapter.downloadFile(att.fileId);
   } catch (err) {

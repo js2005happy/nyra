@@ -222,10 +222,10 @@ interface AuditRecord {
   spent_usd?: number | null;
   error?: string;
   /** 审批审计：审批 id、工具名、决定人、事件落点（events / evidence / none）。 */
-  approval_id?: string;
-  tool?: string;
-  decided_by?: string;
-  event_channel?: string;
+  approval_id?: string | undefined;
+  tool?: string | undefined;
+  decided_by?: string | undefined;
+  event_channel?: string | undefined;
   /** 缺口 27：路由审计——命中哪条绑定、哪条规则、为什么（dropped 时是丢弃原因）。 */
   binding_id?: string;
   rule?: string;

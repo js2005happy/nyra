@@ -77,7 +77,7 @@ export interface InboundMessage {
   /** 正文（无正文时为空串；纯附件消息走 attachments）。 */
   text: string;
   /** 附件：类型与平台侧 file_id + 平台给的元信息（大小/类型/图片尺寸）；内容 Phase 3 才下载。 */
-  attachments: { kind: string; fileId: string; name?: string; sizeBytes?: number; mimeType?: string; width?: number; height?: number; durationSeconds?: number }[];
+  attachments: { kind: string; fileId: string; name?: string | undefined; sizeBytes?: number | undefined; mimeType?: string | undefined; width?: number | undefined; height?: number | undefined; durationSeconds?: number | undefined }[];
   chatType: BotChatType;
   /** 平台侧时间戳（毫秒）。 */
   timestamp: number;
@@ -94,7 +94,7 @@ export interface OutgoingMessage {
   text: string;
   replyToMessageId?: string;
   /** 行内按钮（Phase 2 的审批提示用；平台不支持时忽略）。 */
-  inlineKeyboard?: { text: string; callbackData: string }[][];
+  inlineKeyboard?: { text: string; callbackData: string }[][] | undefined;
 }
 
 /** 渠道适配器：收（轮询或回调归一化）与发（文本/编辑）两件事。 */
@@ -113,7 +113,7 @@ export interface ChannelAdapter {
   /** 回应一次按钮点击（消掉客户端的等待转圈；平台不支持时忽略）。 */
   answerCallback?(callbackId: string, text: string): Promise<void>;
   /** 按平台侧 file_id 下载附件（返回字节；平台不支持或拿不到时抛错；Phase 3）。 */
-  downloadFile?(fileId: string): Promise<{ bytes: Buffer; fileName?: string; mimeType?: string }>;
+  downloadFile?(fileId: string): Promise<{ bytes: Buffer; fileName?: string | undefined; mimeType?: string | undefined }>;
 }
 
 

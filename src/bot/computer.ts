@@ -340,15 +340,15 @@ export function computerResourceSummary(home: string, systemMemoryMbOverride?: n
 
 export interface CreateComputerInput {
   agent: string;
-  name?: string;
+  name?: string | undefined;
   isolation?: ComputerIsolation;
   /** 共享时必填：谁显式接受了共享（opt-in 的人，记名字）；独占时忽略。 */
-  sharedAcceptedBy?: string;
-  memoryMb?: number;
-  cpuPercent?: number;
-  idleSleepMinutes?: number;
+  sharedAcceptedBy?: string | undefined;
+  memoryMb?: number | undefined;
+  cpuPercent?: number | undefined;
+  idleSleepMinutes?: number | undefined;
   browser?: ComputerBrowser;
-  notes?: string;
+  notes?: string | undefined;
 }
 
 /**
@@ -878,7 +878,7 @@ export interface RunComputerShellOptions {
   /** 以哪个 agent 的名义跑（须过 checkComputerAccess；CLI 上是电脑主人直接执行）。 */
   agent: string;
   runId?: string | null;
-  timeout?: number;
+  timeout?: number | undefined;
   allowNet?: boolean;
   /**
    * 缺口 42 第二批：要代填的凭证账号（Vault 应用代填，学 Dusk）。每个账号
