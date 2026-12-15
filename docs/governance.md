@@ -452,6 +452,27 @@ nyra governance audit deployment [--all] [--json]
   （accounts、policy、sso、scim、hitl、interrupts、checkpoints 等），
   本批未动——它们多是低频配置/状态写，逐次刷盘与否是耐久承诺
   口径问题，另行评估，不在本批顺手改。
+  第 37 批整写耐久口径统一：共享 helper `atomicWriteFileSync`
+  （`src/fsyncCoalesce.ts`）三档——`sync`（tmp 先 fsync 再 rename）、
+  `coalesced`（rename 后进 250ms 合并窗口）、`none`（不刷盘，只许
+  纯缓存且调用处写明重建路径）；新整写必须选档，不许再各写一份
+  tmp+rename 且不表态。第 36 批留档的 17 个不 fsync 整写逐个选档：
+  sync——accounts（账号/会话/链接）、policy（策略本体）、sso
+  （provider 配置）、scim（组与令牌哈希）、hitl（人工交接账本）、
+  checkpoints（用户文件本体与记录，
+  保留既有权限位）、cloud（云会话）、cloudSync（同步账本），及
+  低频用户配置（activeMemory、knowledgeVectors、memoryEmbeddings
+  配置、middleware 配置、proactivity 配置）——丢一版分别是放宽
+  权限、复活已撤销令牌、丢审批/登录或静默回退开关，频率低
+  一次刷盘成本可忽略；coalesced——interrupts（中断/引导队列每建/
+  决一条整写，逐次刷盘批量构造必拖慢，窗口内断电丢一个窗口队列
+  变更）、stepCheckpoints（每步一写，
+  断电丢一个窗口步数、恢复重跑）、gatewayClients（每回合账本，
+  审计行另走合并追加）、dreamHabits（可再生成）、editorBridge
+  （编辑器快照/预览）、memoryEmbeddings 向量（可由记忆原文重建）、
+  middleware 函数结果缓存（过期可重算）、proactivity 预期回复与
+  上线已见（丢了至多重复提醒一次）。序列化格式、权限位与失败
+  口径不变，纯耐久升级。
   仍不走合并窗口的追加：录制帧（sfu/groupVideo 批量追加，帧数据
   本体、丢尾即丢帧，与第 15 批批量写口径一致）、Markdown 类追加
   （记忆笔记、team 交接日志、wizard 写 rc 配置）与技能/插件内容追加，
