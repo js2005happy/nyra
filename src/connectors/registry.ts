@@ -18,7 +18,7 @@
 // 表授权失效。所以状态机不用 expires_at 驱动“已过期”：只有 refresh 失败
 // （refresh token 坏了/被撤销）才标过期。expiresAt 只作展示。
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
 import { atomicWriteJson } from "../bot/dedupAndQuota.ts";
@@ -26,6 +26,7 @@ import { RunStore } from "../runs.ts";
 import { EvidenceStore } from "../evidence.ts";
 import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "../auditWarn.ts";
+import { appendLedgerLine } from "../resourceLimits.ts";
 
 /** 授权四态：未授权 / 已授权 / 已过期 / 已撤销。 */
 export type ConnectorAuthState = "unauthorized" | "authorized" | "expired" | "revoked";
@@ -295,7 +296,7 @@ export function appendConnectorAudit(
   const path = join(resolveNyraHome(home), CONNECTOR_AUDIT_FILE);
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    appendFileSync(path, line + "\n", { encoding: "utf-8", mode: 0o600 });
+    appendLedgerLine(path, line); // 第 54 批：分段轮转
     scheduleCoalescedFsync(path);
   } catch (err) {
     /* 审计写不进去不拦授权本身（与 accounts-audit 同款），但丢账要可见 */
