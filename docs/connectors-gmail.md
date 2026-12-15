@@ -45,7 +45,9 @@ token、关闭连接器）。
 换一次、重试一次；刷新失败即报“授权失效，请重新运行 `nyra gmail auth`”，
 不静默降级。刷新后新 token 尽量写回密码箱：只有 `NYRA_VAULT_PASSWORD` 在时
 才能解锁写回；写不进去也不破坏本次运行（内存里的新 token 照常用，下次
-运行再刷新一次即可，refresh token 本身不变）。
+运行再刷新一次即可，refresh token 本身不变）。建传输层时 token 与
+OAuth 客户端两条条目一次解锁批量读（`getCredentials`），不逐条重算
+PBKDF2 派生。
 
 ## 终端命令
 
