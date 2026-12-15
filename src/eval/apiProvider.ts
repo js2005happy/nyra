@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { cancelErrorFromSignal } from "../cancel.ts";
+import { limitFromEnv } from "../resourceLimits.ts";
 import { buildChildEnv } from "../childEnv.ts";
 import {
   normalizeMessages,
@@ -109,7 +110,11 @@ export class DeepSeekConnectorProvider implements ProviderLike {
         ["--", this.helperPath, "chat-tools", "--model", this.model],
         { stdio: ["pipe", "pipe", "pipe"], env: buildChildEnv(), windowsHide: true },
       );
-      let out = "";
+      // 第 56 批：stdout 字节计数封顶（默认 4MiB，NYRA_LIMIT_EVAL_OUTPUT_BYTES
+      // 可调），超限杀进程+显式拒绝，不无界累积（仿 live.ts worker 先例）。
+      const outCapBytes = limitFromEnv("EVAL_OUTPUT_BYTES", 4 * 1024 * 1024, 64 * 1024, 64 * 1024 * 1024);
+      const outChunks: Buffer[] = [];
+      let outBytes = 0;
       let err = "";
       let settled = false;
       const finish = (fn: () => void) => {
@@ -146,10 +151,20 @@ export class DeepSeekConnectorProvider implements ProviderLike {
       };
       opts?.signal?.addEventListener("abort", onAbort, { once: true });
       child.stdout.on("data", (d: Buffer) => {
-        out += d.toString("utf8");
+        outBytes += d.length;
+        if (outBytes > outCapBytes) {
+          kill();
+          if (timer) clearTimeout(timer);
+          finish(() =>
+            reject(new Error(`DeepSeek 助手输出超过上限 ${outCapBytes} 字节（NYRA_LIMIT_EVAL_OUTPUT_BYTES 可调），已终止`)),
+          );
+          return;
+        }
+        outChunks.push(d);
       });
       child.stderr.on("data", (d: Buffer) => {
-        if (err.length < 2000) err += d.toString("utf8");
+        // 只取剩余配额，不整块吞入再截（单块可远超 2000）。
+        if (err.length < 2000) err += d.toString("utf8").slice(0, 2000 - err.length);
       });
       child.on("error", (e: Error) => {
         if (timer) clearTimeout(timer);
@@ -168,7 +183,7 @@ export class DeepSeekConnectorProvider implements ProviderLike {
             return;
           }
           try {
-            resolve(JSON.parse(out) as Record<string, unknown>);
+            resolve(JSON.parse(Buffer.concat(outChunks).toString("utf8")) as Record<string, unknown>);
           } catch {
             reject(new Error("DeepSeek 助手返回不是合法 JSON"));
           }

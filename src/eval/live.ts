@@ -86,12 +86,13 @@ function findExecutable(name: string): string | null {
     encoding: 'utf8',
     env: cleanEvalEnv(),
     timeout: 5000,
+    maxBuffer: 64 * 1024, // 第 56 批：显式封顶，不靠默认 1MiB
   });
   if (p.error || p.status !== 0) return null;
   const locate = spawnSync(
     process.platform === 'win32' ? 'where' : 'which',
     [name],
-    { encoding: 'utf8', env: cleanEvalEnv(), timeout: 5000 },
+    { encoding: 'utf8', env: cleanEvalEnv(), timeout: 5000, maxBuffer: 64 * 1024 },
   );
   return locate.status === 0 ? locate.stdout.trim().split(/\r?\n/)[0] ?? null : null;
 }
@@ -164,12 +165,14 @@ export function makeLiveEvalAdapter(
             env: cleanEvalEnv(),
             encoding: 'utf8',
             timeout: 3000,
+            maxBuffer: 64 * 1024,
           }).stdout?.trim() || null,
         node:
           spawnSync('node', ['--version'], {
             env: cleanEvalEnv(),
             encoding: 'utf8',
             timeout: 3000,
+            maxBuffer: 64 * 1024,
           }).stdout?.trim() || null,
       };
     },
@@ -189,7 +192,7 @@ export function makeLiveEvalAdapter(
           // 与 src/sandbox.ts 的 bwrapBaseArgs 同款：断网时先建 user ns，
           // 否则无特权用户配不了 loopback（"loopback: Failed RTM_NEWADDR"）。
           ['--unshare-user-try', '--ro-bind', '/', '/', '--unshare-net', '--', '/bin/true'],
-          { env: cleanEvalEnv(), timeout: 3000 },
+          { env: cleanEvalEnv(), timeout: 3000, maxBuffer: 64 * 1024 },
         );
         if (probe.error || probe.status !== 0)
           return 'isolated-test-runtime-unavailable';
