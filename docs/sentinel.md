@@ -148,7 +148,6 @@ Permissive / Balanced / Strict / Ask All 四档，**默认关**（Poki
 - 三种决定：`allowed`（放行这一次）、`denied`（拒绝这一次）、
   `stopped`（整个任务停下，不只是拒绝这一次）。
 - 卡记进 `~/.nyra/approval-cards.jsonl`（0600，append-only）。
-- 中继请求超时 180 秒（`HUB_REQUEST_TIMEOUT_MS`）。
 - 事件：`approval_card_decided`。
 
 锁屏卡是 hub 审批的呈现层：`nyra hub card <审批 id> <allow|deny|stop>`

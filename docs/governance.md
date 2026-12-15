@@ -463,3 +463,16 @@ nyra governance audit deployment [--all] [--json]
   `gmail_send` 映射到业务动作（approve 档），never 档的业务动作（交易
   证券、转移资金等）没有对应的 Nyra 工具。
 - Windows / macOS 真机未验证。
+
+## 死代码审计（第 29 批）
+
+全仓扫描 `src/` 6513 个导出符号在 src+tests+scripts+desktop 的引用：
+2403 个无外部引用，绝大多数是模块内部在用的类型/常量（export 多余
+但无害，保留不动，避免为删 export 制造大面积 churn）；92 个连本
+文件内都零引用，其中 90 个真死代码已删（未接线的测试别名导出、
+从未被读的常量/类型/小函数），2 个保留：`grantToolTarget`
+（`docs/sentinel.md` 写明的调用方 API）与 `MERGE_CHECKLIST`
+（公开检查清单，文档与测试共用口径）。另清 91 个未用 import、
+37 个未用局部/私有字段/私有小函数，`tsconfig.json` 开
+`noUnusedLocals` 防回潮；未用参数 26 个多为接口/回调签名，
+`noUnusedParameters` 未开。守卫测试 `test-batch29-dead-code`。
