@@ -87,6 +87,43 @@ test("去重：重复 messageId 只处理一次", async () => {
   }
 });
 
+test("去重：同 messageId 不同 chatId 都处理（键带 chatId）", async () => {
+  const home = tempHome("nyra-bot-run-dedup-chat-");
+  try {
+    let calls = 0;
+    const { runner } = makeRunner(home, async () => {
+      calls++;
+      return { text: "ok", promptTokens: 0, completionTokens: 0, spentUsd: null };
+    });
+    await runner.handleMessage(makeMsg({ messageId: "42", chatId: "7", senderId: "7", text: "hi" }));
+    await runner.handleMessage(makeMsg({ messageId: "42", chatId: "8", senderId: "8", text: "hi" }));
+    expect(calls).toBe(2);
+    expect(readAudit(home).map((r) => r.outcome)).not.toContain("duplicate");
+    // 同聊天同 id 仍去重。
+    await runner.handleMessage(makeMsg({ messageId: "42", chatId: "7", senderId: "7", text: "hi" }));
+    expect(calls).toBe(2);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("去重：空 messageId 不去重（无 id 不是同一条的证据）", async () => {
+  const home = tempHome("nyra-bot-run-dedup-empty-");
+  try {
+    let calls = 0;
+    const { runner } = makeRunner(home, async () => {
+      calls++;
+      return { text: "ok", promptTokens: 0, completionTokens: 0, spentUsd: null };
+    });
+    await runner.handleMessage(makeMsg({ messageId: "", text: "一" }));
+    await runner.handleMessage(makeMsg({ messageId: "", text: "二" }));
+    expect(calls).toBe(2);
+    expect(readAudit(home).map((r) => r.outcome)).not.toContain("duplicate");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("串行：同一会话两条消息按序执行", async () => {
   const home = tempHome("nyra-bot-run2-");
   try {

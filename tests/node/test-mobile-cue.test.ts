@@ -125,11 +125,22 @@ test("MobileCue.test_bot_mode_default_on_toggle_persists", () => {
     expect(off.enabled).toBe(false);
     expect(isBotModeEnabled(home)).toBe(false);
     expect(existsSync(join(home, "group-bot-mode.json"))).toBe(true);
-    // 坏文件 fail-open：不把群聊整个关掉。
+    // 坏文件 fail-closed（第 44 批）：回关 + 原文件不变 + .corrupt 备份，
+    // 不抛错；显式 setBotMode(true) 是恢复路径。
     writeFileSync(join(home, "group-bot-mode.json"), "{坏掉");
-    expect(isBotModeEnabled(home)).toBe(true);
+    expect(isBotModeEnabled(home)).toBe(false);
+    expect(loadBotMode(home).corrupt).toBe(true);
+    expect(readFileSync(join(home, "group-bot-mode.json"), "utf-8")).toBe("{坏掉");
+    expect(readFileSync(join(home, "group-bot-mode.json.corrupt"), "utf-8")).toBe("{坏掉");
+    // enabled 非 boolean 同样按损坏回关。
+    writeFileSync(join(home, "group-bot-mode.json"), JSON.stringify({ version: 1, enabled: "false" }));
+    expect(isBotModeEnabled(home)).toBe(false);
+    expect(loadBotMode(home).corrupt).toBe(true);
     setBotMode(home, true);
     expect(isBotModeEnabled(home)).toBe(true);
+    expect(loadBotMode(home).corrupt).toBeUndefined();
+    // 恢复覆盖前已备份损坏内容（setBotMode 覆盖损坏文件先备份）。
+    expect(readFileSync(join(home, "group-bot-mode.json.corrupt"), "utf-8")).toContain("\"false\"");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -154,6 +165,15 @@ test("MobileCue.test_bot_mode_off_blocks_session_round_and_room_send", async () 
     setBotMode(home, true);
     const ok2 = await runSessionRound(home, session.id, "继续", { store, botRunner: runner, ledger: fakeLedger(), rounds: 1 });
     expect(ok2.turns.length).toBeGreaterThan(0);
+    // 配置损坏（第 44 批 fail-closed）：入口以同一句拦下，不静默重新打开。
+    writeFileSync(join(home, "group-bot-mode.json"), "{坏掉");
+    await expect(runSessionRound(home, session.id, "损坏时别跑", { store, botRunner: runner, ledger: fakeLedger() }))
+      .rejects.toThrow(BOT_MODE_OFF_MESSAGE);
+    await expect(store.send("room-1", "大家说说")).rejects.toThrow(BOT_MODE_OFF_MESSAGE);
+    // 显式恢复后能跑。
+    setBotMode(home, true);
+    const ok3 = await runSessionRound(home, session.id, "恢复后继续", { store, botRunner: runner, ledger: fakeLedger(), rounds: 1 });
+    expect(ok3.turns.length).toBeGreaterThan(0);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

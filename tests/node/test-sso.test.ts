@@ -13,9 +13,10 @@ import {
 } from "../../src/accounts.ts";
 import {
   addSsoProvider, removeSsoProvider, loadSsoProviders, getSsoProvider,
-  discoverProvider, fetchSsoUserinfo, loginWithSso,
-  SSO_PROVIDERS_FILE,
+  discoverProvider, fetchSsoUserinfo, loginWithSso, parseCachedSsoClient,
+  ssoClientEntry, SSO_PROVIDERS_FILE,
 } from "../../src/sso.ts";
+import { Vault } from "../../src/vault.ts";
 
 const ISSUER = "https://idp.example.com";
 
@@ -90,6 +91,38 @@ test("SsoTest.test_provider_registry_roundtrip", () => {
   expect(removeSsoProvider(home, "corp")).toBe(true);
   expect(removeSsoProvider(home, "corp")).toBe(false);
   expect(loadSsoProviders(home)).toEqual([]);
+});
+
+test("SsoTest.test_remove_provider_clears_vault_entry_first", () => {
+  const home = tmpHome("nyra-sso-remove-vault-");
+  addSsoProvider(home, { id: "corp", issuer: ISSUER, client_id: "cid-1" });
+  const vault = new Vault(join(home, "vault.json"));
+  vault.init("master-pass-1");
+  vault.add(ssoClientEntry("corp"), JSON.stringify({ client_id: "cid-1", client_secret: "shh" }));
+  // 锁着的箱子删 secret 会抛错：注册表保留（先删 secret 再删注册表，
+  // 不留孤儿 secret），解锁后重试成功且条目消失。
+  const locked = new Vault(join(home, "vault.json"));
+  expect(() => removeSsoProvider(home, "corp", { vault: locked })).toThrow("未解锁");
+  expect(loadSsoProviders(home)).toHaveLength(1);
+  expect(removeSsoProvider(home, "corp", { vault })).toBe(true);
+  expect(loadSsoProviders(home)).toEqual([]);
+  expect(vault.get(ssoClientEntry("corp"))).toBeNull();
+  expect(vault.listNames()).not.toContain(ssoClientEntry("corp"));
+  // 注册后没登录过（箱里没条目）也能删：只吞条目不存在。
+  addSsoProvider(home, { id: "corp2", issuer: "https://idp2.example.com", client_id: "cid-2" });
+  expect(removeSsoProvider(home, "corp2", { vault })).toBe(true);
+  expect(loadSsoProviders(home)).toEqual([]);
+});
+
+test("SsoTest.test_cached_client_id_mismatch_not_reused", () => {
+  const provider = addSsoProvider(tmpHome("nyra-sso-cache-"), { id: "corp", issuer: ISSUER, client_id: "cid-new" });
+  // 一致才复用；不一致（删了重注册换 client_id）按无条目处理，不串用旧 secret。
+  expect(parseCachedSsoClient(JSON.stringify({ client_id: "cid-new", client_secret: "s1" }), provider))
+    .toEqual({ client_id: "cid-new", client_secret: "s1" });
+  expect(parseCachedSsoClient(JSON.stringify({ client_id: "cid-old", client_secret: "s0" }), provider)).toBeNull();
+  expect(parseCachedSsoClient("{坏掉", provider)).toBeNull();
+  expect(parseCachedSsoClient(null, provider)).toBeNull();
+  expect(parseCachedSsoClient(JSON.stringify({ client_id: "cid-new" }), provider)).toBeNull();
 });
 
 test("SsoTest.test_provider_registry_rejects_bad_input", () => {
@@ -228,9 +261,44 @@ test("SsoTest.test_cli_sso_provider_add_list_status", () => {
   const bad = runCli(home, ["sso", "provider", "add", "--id", "x", "--issuer", "http://x.example.com", "--client-id", "cid"]);
   expect(bad.status).not.toBe(0);
   expect(bad.stderr).toContain("https://");
+  // 无密码箱文件时 remove 仍成功（第 44 批区分口径：注册时不存
+  // secret、首次登录才问且要求密码箱存在，无箱 = secret 不可能存在，
+  // 只删注册表安全）。
   const removed = runCli(home, ["sso", "provider", "remove", "corp", "--yes"]);
   expect(removed.status).toBe(0);
   expect(removed.stdout).toContain("已移除身份提供方：corp");
+});
+
+test("SsoTest.test_cli_sso_provider_remove_vault_unlock_failure_keeps_registry", () => {
+  const home = tmpHome("nyra-sso-cli-remove-vault-");
+  const added = runCli(home, ["sso", "provider", "add", "--id", "corp", "--issuer", ISSUER, "--client-id", "cid-1"]);
+  expect(added.status).toBe(0);
+  const vault = new Vault(join(home, "vault.json"));
+  vault.init("master-pass-1");
+  vault.add(ssoClientEntry("corp"), JSON.stringify({ client_id: "cid-1", client_secret: "shh" }));
+  // 密码箱存在但密码不对：非零退出、注册表保留、secret 不成孤儿。
+  process.env.NYRA_VAULT_PASSWORD = "wrong-pass";
+  try {
+    const failed = runCli(home, ["sso", "provider", "remove", "corp", "--yes"]);
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr).toContain("未移除");
+  } finally {
+    delete process.env.NYRA_VAULT_PASSWORD;
+  }
+  expect(loadSsoProviders(home)).toHaveLength(1);
+  // 密码对了：注册表与条目一起清。
+  process.env.NYRA_VAULT_PASSWORD = "master-pass-1";
+  try {
+    const removed = runCli(home, ["sso", "provider", "remove", "corp", "--yes"]);
+    expect(removed.status).toBe(0);
+    expect(removed.stdout).toContain("已移除身份提供方：corp");
+  } finally {
+    delete process.env.NYRA_VAULT_PASSWORD;
+  }
+  expect(loadSsoProviders(home)).toEqual([]);
+  const reopened = new Vault(join(home, "vault.json"));
+  expect(reopened.unlock("master-pass-1")).toBe(true);
+  expect(reopened.get(ssoClientEntry("corp"))).toBeNull();
 });
 
 test("SsoTest.test_cli_account_suspend_reactivate", async () => {

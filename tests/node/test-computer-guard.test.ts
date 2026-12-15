@@ -261,7 +261,9 @@ test("ComputerGuardTest.test_activity_bad_lines_skipped", () => {
   recordComputerActivity(home, { time: new Date().toISOString(), action: "computer_key", key: "Enter", result: "ok" });
   appendFileSync(join(home, ACTIVITY_NAME), "{ broken json\n");
   expect(listComputerActivity(home, 10).length).toBe(1);
-  expect(countRecentActivity(home, 60_000)).toBe(1);
+  // 第 44 批口径变更：限流计数里坏行计入（fail-closed，证明不了在
+  // 窗口外就按窗口内算），不再跳过——1 条好行 + 1 条坏行 = 2。
+  expect(countRecentActivity(home, 60_000)).toBe(2);
 });
 
 test("ComputerGuardTest.test_activity_no_home_is_noop", () => {

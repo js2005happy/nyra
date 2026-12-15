@@ -2,9 +2,10 @@
 //
 // 钉住的事：
 //   - 确定性检查（改动存在、文件存在、diff 完整、证据齐全）纯函数可测；
-//   - verifyOutput 的五条路：未开启（不调模型）、确定性失败（不调模型）、
-//     无改动跳过、确定性通过（无模型时 verified-deterministic）、模型复核
-//     （通过/打回/不可用时 fail-closed 回 not-verified）；
+//   - verifyOutput 的路：未开启（不调模型）、确定性失败（不调模型）、
+//     无改动跳过、确定性通过（runner undefined 有意确定性验收时
+//     verified-deterministic；runner null 模型建不出来时 fail-closed
+//     回 not-verified）、模型复核（通过/打回/不可用时回 not-verified）；
 //   - 群聊默认机器人含验收者（只读）；
 //   - delegate 验收门：结论进 DelegateResult.verification，未通过且开 rework
 //     时打回重做 1 次，结论进证据链（verifier_verdict / verifier_rework）；
@@ -159,13 +160,23 @@ test("verifyOutput 无改动：跳过验收 not-verified（不打回重做）", 
   expect(v.reason).toContain("跳过验收");
 });
 
-test("verifyOutput 确定性通过、无模型：verified（verifier-deterministic），写清没验什么", async () => {
+test("verifyOutput 确定性通过、runner undefined（有意确定性验收）：verified，写清没验什么", async () => {
   const dir = makeWorkdir({ "a.txt": "x\n" });
-  const v = await verifyOutput({ config: ENABLED, input: baseInput(dir), runner: null });
+  const v = await verifyOutput({ config: ENABLED, input: baseInput(dir), runner: undefined });
   expect(v.status).toBe("verified");
   expect(v.method).toBe("verifier-deterministic");
   expect(v.source).toBe("deterministic");
   expect(v.reason).toContain("未跑测试");
+});
+
+test("verifyOutput 确定性通过、runner null（验收模型建不出来）：fail-closed 回 not-verified", async () => {
+  const dir = makeWorkdir({ "a.txt": "x\n" });
+  const v = await verifyOutput({ config: ENABLED, input: baseInput(dir), runner: null });
+  expect(v.status).toBe("not-verified");
+  expect(v.method).toBeNull();
+  expect(v.source).toBe("unavailable");
+  expect(v.reason).toContain("验收模型建不出来");
+  expect(v.checks.every((c) => c.passed)).toBe(true);
 });
 
 test("verifyOutput 模型复核：通过 / 打回", async () => {
@@ -328,9 +339,20 @@ test("review queue verify：验收者开启时方法为 verifier，模型打回�
     source: "parallel", title: "有文件", summary: "改了 a.txt，跑了验证。", worktreePath: wt,
     changedFiles: ["a.txt"], diffStat: " a.txt | 1 +",
   }).item;
-  const verified = await verifyReviewItem(home, item.id, { config: ENABLED, runner: null });
+  // runner null = 验收模型建不出来（buildVerifierRunner 无凭证同路）：
+  // fail-closed 回 not-verified，不再靠确定性检查自动放行（第 44 批）。
+  // 注：这里传 undefined 会触发 buildVerifierRunner，结果同样是 null，
+  // 所以确定性 verified 只在 verifyOutput 直传 undefined 时成立。
+  const unavailable = await verifyReviewItem(home, item.id, { config: ENABLED, runner: null });
+  expect(unavailable.item.verification.status).toBe("not-verified");
+  expect(unavailable.item.verification.method).toBeNull();
+  expect(unavailable.item.verification.note).toContain("验收模型建不出来");
+  const verified = await verifyReviewItem(home, item.id, {
+    config: ENABLED,
+    runner: countingRunner("approve", "复核通过"),
+  });
   expect(verified.item.verification.status).toBe("verified");
-  expect(verified.item.verification.method).toBe("verifier-deterministic");
+  expect(verified.item.verification.method).toBe("verifier");
   const denied = await verifyReviewItem(home, item.id, {
     config: ENABLED,
     runner: countingRunner("deny", "改动与任务不符"),
@@ -393,11 +415,14 @@ test("CLI：verifier status/enable/disable/set-model/rework/check", async () => 
   r = await capture(["set-model", "deepseek:deepseek-flash"]);
   expect(r.code).toBe(0);
   expect(r.out).toContain("deepseek:deepseek-flash");
-  // check 试运行：真实目录 + 真实文件 → 确定性通过（无凭证，不调模型）。
+  // check 试运行：真实目录 + 真实文件、确定性检查通过，但无凭证验收
+  // 模型建不出来 → 未验收（fail-closed，不自动放行；退出码仍为 0，
+  // 只有 failed 才退 3）。
   const dir = makeWorkdir({ "a.txt": "x\n" });
   r = await capture(["check", "--title", "修 a.txt", "--summary", "改了 a.txt。", "--workdir", dir, "--files", "a.txt", "--diff-stat", " a.txt | 1 +"]);
   expect(r.code).toBe(0);
-  expect(r.out).toContain("验收：通过");
+  expect(r.out).toContain("验收：未验收");
+  expect(r.out).toContain("验收模型建不出来");
   // check 缺文件 → 退出 3。
   r = await capture(["check", "--title", "修缺失", "--summary", "改了 missing.txt。", "--workdir", dir, "--files", "missing.txt", "--diff-stat", " missing.txt | 1 +"]);
   expect(r.code).toBe(3);

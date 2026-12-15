@@ -2,7 +2,7 @@
 //
 // 钉住的事：
 // - 规则校验正反例（动作、match、regex、rewrite、judge 门槛）；
-// - 配置往返/0600/损坏备份；规则上限 100；
+// - 配置往返/0600/损坏备份后抛错（fail-closed，不回默认、不跳坏规则）；规则上限 100；
 // - 机主消息永远放行（不记审计）；总开关关了直接放行；
 // - log/rewrite/drop 结论与多规则最严、过滤器（总线/发送者/拦截点）、
 // contains 大小写不敏感、regex；
@@ -131,7 +131,7 @@ rewrite: { replace: ["旧", "新"]},
 
 // ---- 配置往返 -----------------------------------------------------------
 
-test("配置往返：默认开零规则，保存 0600，损坏先备份再回默认", () => {
+test("配置往返：默认开零规则，保存 0600，损坏备份后抛错（fail-closed）", () => {
 const home = tmpHome("nyra-ivr-");
 try {
 const def = loadInterventions(home);
@@ -140,19 +140,53 @@ expect(def.rules).toEqual([]);
 const { rule} = addInterventionRule(home, { name: "记", action: "log", match: { contains: ["x"]}});
 expectPerms(join(home, "interventions.json"), 0o600);
 expect(loadInterventions(home).rules.map((r) => r.id)).toEqual([rule.id]);
-// 损坏：备份 + 回默认
+// 损坏：抛错（不回默认静默抹规则）+ 原文件不变 + .corrupt 固定名备份
 writeFileSync(join(home, "interventions.json"), "{坏掉");
+expect(() => loadInterventions(home)).toThrow("拦截配置已损坏");
+expect(() => loadInterventions(home)).toThrow("删掉它重建");
+expect(readFileSync(join(home, "interventions.json"), "utf-8")).toBe("{坏掉");
+expect(readFileSync(join(home, "interventions.json.corrupt"), "utf-8")).toBe("{坏掉");
+// save 覆盖损坏文件：拒绝，原文件不变
+expect(() => saveInterventions(home, { version: 1, enabled: true, rules: [] })).toThrow("拦截配置已损坏");
+expect(readFileSync(join(home, "interventions.json"), "utf-8")).toBe("{坏掉");
+// 删掉重建是恢复路径：回默认后可正常写
+rmSync(join(home, "interventions.json"));
+expect(loadInterventions(home)).toEqual({ version: 1, enabled: true, rules: [] });
+saveInterventions(home, { version: 1, enabled: true, rules: [] });
 expect(loadInterventions(home).rules).toEqual([]);
-expect(readdirSync(home).some((f) => f.startsWith("interventions.json.corrupt-"))).toBe(true);
-// 坏规则跳过，不挡整份配置
-saveInterventions(home, {
+// 坏规则不跳过：整份配置按损坏抛错（跳过一条 drop 就是静默放行）
+writeFileSync(join(home, "interventions.json"), JSON.stringify({
 version: 1, enabled: true,
 rules: [
 { id: "ivr-aaaaaa", name: "好的", enabled: true, action: "log", match: { contains: ["a"]}},
 { id: "bad", name: "坏的", enabled: true, action: "nope", match: {}},
-] as never,
+],
+}));
+expect(() => loadInterventions(home)).toThrow("拦截配置已损坏");
+} finally {
+cleanup(home);
+}
 });
-expect(loadInterventions(home).rules.map((r) => r.id)).toEqual(["ivr-aaaaaa"]);
+
+test("配置形状：顶层非对象/rules 非数组/enabled 非 boolean 抛错，字段缺失回默认", () => {
+const home = tmpHome("nyra-ivr-shape-");
+try {
+const path = join(home, "interventions.json");
+for (const bad of ["[]", "\"x\"", "42", "null", JSON.stringify({ rules: {} }), JSON.stringify({ rules: "x" }), JSON.stringify({ enabled: "false" }), JSON.stringify({ enabled: 0 })]) {
+writeFileSync(path, bad);
+expect(() => loadInterventions(home)).toThrow("拦截配置已损坏");
+expect(readFileSync(path, "utf-8")).toBe(bad);
+expect(existsSync(join(home, "interventions.json.corrupt"))).toBe(true);
+}
+// 字段缺失维持默认：空对象 = 开 + 零规则；只给 enabled / 只给 rules 各自生效
+writeFileSync(path, "{}");
+expect(loadInterventions(home)).toEqual({ version: 1, enabled: true, rules: [] });
+writeFileSync(path, JSON.stringify({ enabled: false }));
+expect(loadInterventions(home)).toEqual({ version: 1, enabled: false, rules: [] });
+writeFileSync(path, JSON.stringify({ rules: [{ id: "ivr-bbbbbb", name: "记", enabled: true, action: "log", match: { contains: ["a"] } }] }));
+const onlyRules = loadInterventions(home);
+expect(onlyRules.enabled).toBe(true);
+expect(onlyRules.rules.map((r) => r.id)).toEqual(["ivr-bbbbbb"]);
 } finally {
 cleanup(home);
 }
