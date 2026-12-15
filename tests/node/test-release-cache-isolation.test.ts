@@ -20,7 +20,8 @@ test("ReleaseCacheIsolationTest.test_desktop_npm_cache_is_branch_scoped", () => 
   expect(yml).not.toContain("cache: npm");
   expect(yml).not.toContain("cache-dependency-path");
   // 显式 actions/cache 的键必须钉死 github.ref。
-  const cacheStep = yml.match(/uses: actions\/cache@v4[\s\S]*?(?=\n      - name:|\n  [a-z]+:|\Z)/);
+  // actions 已钉完整 SHA（行尾注释保留原 tag v4），正则认 SHA 形态。
+  const cacheStep = yml.match(/uses: actions\/cache@[0-9a-f]{40}[^\n]*[\s\S]*?(?=\n      - name:|\n  [a-z]+:|\Z)/);
   expect(cacheStep).not.toBeNull();
   const block = cacheStep![0];
   expect(block).toContain("key: npm-${{ runner.os }}-${{ github.ref }}-${{ hashFiles('desktop/package-lock.json') }}");
@@ -36,7 +37,7 @@ test("ReleaseCacheIsolationTest.test_desktop_npm_cache_is_branch_scoped", () => 
 
 test("ReleaseCacheIsolationTest.test_desktop_rust_cache_is_branch_scoped", () => {
   const yml = read("desktop.yml");
-  const rustStep = yml.match(/uses: Swatinem\/rust-cache@v2[\s\S]*?(?=\n      - name:|\n  [a-z]+:|\Z)/);
+  const rustStep = yml.match(/uses: Swatinem\/rust-cache@[0-9a-f]{40}[^\n]*[\s\S]*?(?=\n      - name:|\n  [a-z]+:|\Z)/);
   expect(rustStep).not.toBeNull();
   // rust-cache v2 的 key 输入是“加在自动 job 键之外的附加键”——钉死分支。
   expect(rustStep![0]).toContain("key: ${{ github.ref }}");

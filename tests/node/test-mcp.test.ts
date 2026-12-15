@@ -32,21 +32,45 @@ test("McpPresetsTest.test_eleven_presets_and_defaults", () => {
   expect(reason3).toContain("mcp_preset_args");
 });
 
+test("McpPresetsTest.test_mcp_presets_all_pinned", () => {
+  // 第 67 批守卫：stdio 预置不得含未钉版 npx -y / uvx——包参数必须
+  // 是 pkg@x.y.z 形态（--with 的附加依赖必须 == 钉死），不许 @latest
+  // 或裸包名每次启动拉最新版执行。http 预置无本地包，跳过。
+  const pinned = /^(@[\w.-]+\/)?[\w.-]+@\d+(\.\d+)+$/;
+  let stdio = 0;
+  for (const [name, preset] of Object.entries(MCP_PRESETS)) {
+    if (preset.transport === "http") continue;
+    stdio += 1;
+    expect(["npx", "uvx"]).toContain(preset.command);
+    const args = [...preset.args];
+    // uvx --with <spec>：附加依赖逐个验 == 钉死，再从参数里摘掉。
+    for (let i = args.indexOf("--with"); i !== -1; i = args.indexOf("--with")) {
+      expect(args[i + 1], `${name} --with 未钉版`).toMatch(/^[\w.-]+==\d+(\.\d+)+$/);
+      args.splice(i, 2);
+    }
+    const pkg = args.find((a) => !a.startsWith("-"));
+    expect(pkg, `${name} 缺包参数`).toBeDefined();
+    expect(pkg!, `${name} 包未钉版：${pkg}`).toMatch(pinned);
+    expect(preset.args.join(" ")).not.toContain("@latest");
+  }
+  expect(stdio).toBe(10);
+});
+
 test("McpPresetsTest.test_local_stdio_presets_filesystem_fetch_memory", () => {
   // 三个本地 stdio 预置（Cue A 批 5.1）：memory 与 filesystem 走 npx，
   // fetch 只能走 uvx——官方没有出过这个服务器的 npm 包。
   const memory = getPreset("memory")!;
   expect(memory.command).toBe("npx");
-  expect(memory.args).toContain("@modelcontextprotocol/server-memory");
+  expect(memory.args).toContain("@modelcontextprotocol/server-memory@2.2.3");
   expect(memory.requires_env).toEqual([]);
   expect(memory.requires_args).toBe(false);
   const fetch = getPreset("fetch")!;
   expect(fetch.command).toBe("uvx");
-  expect(fetch.args).toContain("mcp-server-fetch");
+  expect(fetch.args).toContain("mcp-server-fetch@2026.12.11");
   expect(fetch.requires_env).toEqual([]);
   const fs = getPreset("filesystem")!;
   expect(fs.command).toBe("npx");
-  expect(fs.args).toContain("@modelcontextprotocol/server-filesystem");
+  expect(fs.args).toContain("@modelcontextprotocol/server-filesystem@2.4.3");
   expect(fs.requires_args).toBe(true);
   // memory 与 fetch 不用额外条件就能解析；filesystem 必须给目录。
   const [mRaw] = resolvePreset("memory", {}, {});
