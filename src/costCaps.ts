@@ -113,7 +113,7 @@ export interface CostPause {
   /** M1：触顶的是每日层（period 缺失的老记录是已移除的月度层）。 */
   period?: "month" | "day";
   /** M1：period 为 day 时触顶的自然日（本地日期 YYYY-MM-DD）。 */
-  day?: string;
+  day?: string | undefined;
   /** 金额未知暂停的原因（只记短码，不记原文）：
    *  `no-pricing:<模型>`（未配单价）或 `missing-usage:<n>次调用未报用量`。
    *  老行没有这个字段，读作 undefined；分层暂停也不填。 */
@@ -167,8 +167,8 @@ export interface TieredEvaluation {
 
 export interface TieredCtx {
   agent: string;
-  role?: string | null;
-  accountId?: string | null;
+  role?: string | null | undefined;
+  accountId?: string | null | undefined;
   month?: string;
   /** 本次运行进行中、还没落盘的美元花费（null = 未计价，美元层跳过）。 */
   inProgressUsd?: number | null;
@@ -366,7 +366,7 @@ export function listRelaxations(home: string): CapRelaxation[] {
 export function setCap(
   home: string,
   scope: string,
-  opts: { monthUsd?: number | null; monthTokens?: number | null; dayUsd?: number | null; dayTokens?: number | null; by?: string; reason: string; runId?: string | null },
+  opts: { monthUsd?: number | null; monthTokens?: number | null; dayUsd?: number | null | undefined; dayTokens?: number | null | undefined; by?: string | undefined; reason: string; runId?: string | null },
 ): CostCap | null {
   const { kind } = parseCapScope(scope);
   if (kind !== "agent") {
@@ -566,7 +566,7 @@ export function tieredExceededMessage(ev: TieredEvaluation): string {
 // 可恢复暂停态
 // ---------------------------------------------------------------------------
 
-export function listPauses(home: string, filter?: { status?: CostPause["status"]; agent?: string }): CostPause[] {
+export function listPauses(home: string, filter?: { status?: CostPause["status"] | undefined; agent?: string | undefined }): CostPause[] {
   const store = loadPauseStore(home);
   return store.pauses
     .filter((p) => (!filter?.status || p.status === filter.status) && (!filter?.agent || p.agent === filter.agent))
@@ -583,7 +583,7 @@ export function listPauses(home: string, filter?: { status?: CostPause["status"]
 export function pauseForCap(
   home: string,
   ev: TieredEvaluation,
-  opts: { by?: string; taskId?: string | null; runId?: string | null },
+  opts: { by?: string; taskId?: string | null | undefined; runId?: string | null | undefined },
 ): CostPause {
   const store = loadPauseStore(home);
   const binding = ev.layers.find((l) => l.exceeded);
@@ -844,19 +844,19 @@ export interface ExportAuditResult {
 }
 
 export interface ExportAuditOptions {
-  from?: string | null;
-  to?: string | null;
-  sources?: string[] | null;
-  out?: string | null;
+  from?: string | null | undefined;
+  to?: string | null | undefined;
+  sources?: string[] | null | undefined;
+  out?: string | null | undefined;
   force?: boolean;
   // O2：按主体/事件类型/范围/触发方过滤导出（各审计源的字段名不统一：
   // actor 认 actor|actor_id|by，type 认 kind|action|type，initiator 认
   // initiator|initiator_kind，任一字段命中即算；某行完全没有该概念的字段时
   // 不命中，不过滤的完整导出里仍有它）。
-  actor?: string | null;
-  type?: string | null;
-  scope?: string | null;
-  initiator?: string | null;
+  actor?: string | null | undefined;
+  type?: string | null | undefined;
+  scope?: string | null | undefined;
+  initiator?: string | null | undefined;
 }
 
 /**

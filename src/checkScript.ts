@@ -89,7 +89,7 @@ export interface SpawnResult {
   status: number | null;
   stdout: string;
   stderr: string;
-  error?: { code?: string; message: string };
+  error?: { code?: string | undefined; message: string };
 }
 
 function defaultSpawn(argv: string[], cwd: string, timeoutMs: number): SpawnResult {

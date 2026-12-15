@@ -697,7 +697,7 @@ export interface AguiServerHandle {
  */
 export async function startAguiServer(
   home: string,
-  opts?: { host?: string; port?: number; deps?: AguiServerDeps },
+  opts?: { host?: string | undefined; port?: number | undefined; deps?: AguiServerDeps },
 ): Promise<AguiServerHandle> {
   const config = loadAguiServerConfig(home);
   if (!config.enabled) {

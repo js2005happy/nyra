@@ -29,7 +29,7 @@ export interface ExecRequest {
   v: number;
   token: string;
   command: string;
-  cwd?: string;
+  cwd?: string | undefined;
   /** 毫秒。 */
   timeoutMs?: number;
 }
@@ -45,7 +45,7 @@ export interface ExecResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
-  error?: string;
+  error?: string | undefined;
 }
 
 /** 单行 JSON 编解码（协议只允许一行一个消息，避免粘包歧义）。 */
@@ -163,7 +163,7 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
     const finishOnce = (code: number | null, error?: string) => {
       if (finished) return;
       finished = true;
-      emit({ id, type: "exit", code, timedOut, error });
+      emit({ id, type: "exit", code, timedOut, ...(error !== undefined ? { error } : {}) });
     };
     const killTree = () => {
       const pid = child.pid;

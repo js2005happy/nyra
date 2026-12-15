@@ -67,7 +67,7 @@ function mirrorToRun(home: string, runId: string | null | undefined, type: strin
 }
 
 export interface TakeoverOptions {
-  reason?: string;
+  reason?: string | undefined;
   /** 须显式确认（CLI 传 --yes；没确认直接拒绝，不接管）。 */
   confirm: boolean;
   runId?: string | null;
@@ -143,9 +143,9 @@ export function takeoverComputer(home: string, computerId: string, by: string, o
 
 export interface HandoverOptions {
   /** 接管期间做了什么（先打码再记，原文不留存）。 */
-  did?: string;
+  did?: string | undefined;
   /** Bot 从哪一步继续（先打码再记）。 */
-  resumeFrom?: string;
+  resumeFrom?: string | undefined;
   runId?: string | null;
   at?: string;
 }

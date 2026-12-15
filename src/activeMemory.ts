@@ -192,7 +192,7 @@ async function deepRecall(
   home: string,
   query: string,
   memoryPath: string,
-  opts: { sessionId?: string | null; crossSession: boolean },
+  opts: { sessionId?: string | null | undefined; crossSession: boolean },
 ): Promise<ActiveMemoryHit[]> {
   const hits: ActiveMemoryHit[] = [];
   try {
@@ -259,7 +259,7 @@ export function formatActiveMemorySection(recall: ActiveMemoryRecall): string {
 export async function recallBeforeReply(
   home: string,
   query: string,
-  opts: { sessionId?: string | null; memoryPath?: string } = {},
+  opts: { sessionId?: string | null | undefined; memoryPath?: string } = {},
 ): Promise<ActiveMemoryRecall> {
   const memoryPath = opts.memoryPath ?? join(resolveNyraHome(home), "MEMORY.md");
   const cfg = loadActiveMemoryConfig(home);

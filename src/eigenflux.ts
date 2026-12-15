@@ -136,7 +136,7 @@ function isWithinRoot(canonicalPath: string, canonicalRoot: string): boolean {
  *（无 instance_id 的旧群用无 instances 段的旧路径，保持兼容）。
  * 末尾固定是 ".eigenflux"，因为 EigenFlux 会在 --homedir 不以该名结尾时自动追加。
  */
-export function homeForAgent(opts: { root?: string; room?: string | null; bot?: string | null } = {}): string {
+export function homeForAgent(opts: { root?: string | undefined; room?: string | null | undefined; bot?: string | null | undefined } = {}): string {
   const root = resolve(opts.root ?? resolveHome());
   const { room = null, bot = null } = opts;
   if ((room === null) !== (bot === null)) {
@@ -315,7 +315,7 @@ export interface DoctorDeps {
  * check=true 时只跑两个白名单诊断：version 与 skills path --host terminal。
  */
 export function doctor(
-  opts: { root?: string; room?: string | null; bot?: string | null; check?: boolean } = {},
+  opts: { root?: string | undefined; room?: string | null; bot?: string | null; check?: boolean } = {},
   deps: DoctorDeps = {},
 ): DoctorReport {
   const home = homeForAgent({ root: opts.root, room: opts.room, bot: opts.bot });
@@ -400,7 +400,7 @@ export interface OnboardingReport {
  * “当前是什么状态、还缺用户哪项前台确认”，不执行任何入网动作。
  */
 export function onboardingSteps(
-  opts: { root?: string; room?: string | null; bot?: string | null; check?: boolean } = {},
+  opts: { root?: string | undefined; room?: string | null; bot?: string | null; check?: boolean } = {},
   deps: DoctorDeps = {},
 ): OnboardingReport {
   const home = homeForAgent({ root: opts.root, room: opts.room, bot: opts.bot });

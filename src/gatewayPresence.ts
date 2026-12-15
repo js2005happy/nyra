@@ -59,7 +59,7 @@ function atomicWriteJson(path: string, data: unknown): void {
 /** 记一次心跳/活跃：同客户端 10 秒内重复上报直接返回（throttled=true，不写盘）。 */
 export function recordPresenceHeartbeat(
   home: string,
-  opts: { client: string; kind: GatewayClientKind; surface?: PresenceSurface; source: "heartbeat" | "round"; now?: Date },
+  opts: { client: string; kind: GatewayClientKind; surface?: PresenceSurface | undefined; source: "heartbeat" | "round"; now?: Date },
 ): { ok: boolean; throttled: boolean } {
   const at = opts.now ?? new Date();
   const atIso = at.toISOString();

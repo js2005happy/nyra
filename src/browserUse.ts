@@ -57,10 +57,10 @@ export interface BrowserLaunchRecord {
   browser: BrowserKind;
   port: number;
   /** 只在 Nyra 自己启动时才有；连上用户自己开的浏览器时没有 pid。 */
-  pid?: number;
+  pid?: number | undefined;
   profile: string;
   /** CLI `browser tabs switch` 记下的当前标签页（下次命令接着用）。 */
-  target_id?: string;
+  target_id?: string | undefined;
   started_at: string;
 }
 
@@ -227,13 +227,13 @@ export type SpawnFn = (
   cmd: string,
   args: string[],
   opts: { detached: boolean; stdio: "ignore" },
-) => { pid?: number; unref?: () => void };
+) => { pid?: number | undefined; unref?: () => void };
 
 function defaultSpawn(
   cmd: string,
   args: string[],
   opts: { detached: boolean; stdio: "ignore" },
-): { pid?: number; unref?: () => void } {
+): { pid?: number | undefined; unref?: () => void } {
   const child: ChildProcess = spawn(cmd, args, {
     detached: opts.detached,
     stdio: opts.stdio,
@@ -269,7 +269,7 @@ export interface EnsuredBrowser {
   port: number;
   /** true = Nyra 刚启动的；false = 连上已在跑的。 */
   launched: boolean;
-  pid?: number;
+  pid?: number | undefined;
 }
 
 const defaultSleep = (ms: number): Promise<void> =>
@@ -361,7 +361,7 @@ export async function ensureBrowser(opts: EnsureBrowserOptions = {}): Promise<En
   const headless = opts.headless ?? ((opts.discoveryDeps?.platform ?? process.platform) === "linux" && !process.env.DISPLAY);
   if (headless) args.push("--headless=new");
   const spawnImpl = opts.spawnImpl ?? defaultSpawn;
-  let child: { pid?: number; unref?: () => void };
+  let child: { pid?: number | undefined; unref?: () => void };
   try {
     child = spawnImpl(exe, args, { detached: true, stdio: "ignore" });
   } catch (err) {

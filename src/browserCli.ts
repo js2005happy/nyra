@@ -43,9 +43,9 @@ const USAGE = `用法：
 
 interface BrowserFlags {
   kind: BrowserKind | null;
-  port?: number;
+  port?: number | undefined;
   append: boolean;
-  out?: string;
+  out?: string | undefined;
   positionals: string[];
 }
 

@@ -224,7 +224,7 @@ export interface DreamRunResult {
   summary: string[];
   /** 模型润色后的小结（没开或失败时为 null，用确定性小结）。 */
   modelSummary: string | null;
-  modelSummarySkipped?: string;
+  modelSummarySkipped?: string | undefined;
   /** 被剪掉的重复条目 id（旧版，已标 deleted）。 */
   prunedIds: string[];
   /** 被清掉的过期候选 id。 */
@@ -238,7 +238,7 @@ export interface DreamRunResult {
 }
 
 /** 模型润色注入点：测试传假 runner，真跑走默认的 Provider.chat。 */
-export type DreamModelRunner = (prompt: string) => Promise<{ text: string; usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null }>;
+export type DreamModelRunner = (prompt: string) => Promise<{ text: string; usage?: { prompt_tokens?: number | undefined; completion_tokens?: number | undefined; total_tokens?: number | undefined } | null | undefined }>;
 
 /** 默认的模型润色：一次 Provider.chat（60 秒超时，不带工具），失败抛错由调用方兜底。 */
 function defaultDreamModelRunner(provider: Provider): DreamModelRunner {

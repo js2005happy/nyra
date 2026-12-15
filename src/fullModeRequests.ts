@@ -23,7 +23,7 @@ export class FullModeRequests {
   private clock: () => number;
   private requests = new Map<string, FullModeRequest>();
 
-  constructor(opts?: { ttlSeconds?: number; clock?: () => number }) {
+  constructor(opts?: { ttlSeconds?: number; clock?: (() => number) | undefined }) {
     this.ttlSeconds = opts?.ttlSeconds ?? FULL_MODE_REQUEST_TTL_SECONDS;
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
   }

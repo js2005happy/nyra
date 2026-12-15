@@ -417,7 +417,7 @@ export interface CliArgs {
   poppy: boolean; fallback: boolean; noFallback: boolean;
   discoverPoppy: string | null; inspectPoppyIdentity: string | null;
   provider?: string; model?: string; profile?: string;
-  mode?: string; maxTurns: number | null; contextWindow: number | null;
+  mode?: string | undefined; maxTurns: number | null; contextWindow: number | null;
   /** 缺口 4：本次运行的代笔渠道（--channel gmail）；null = 不注入文风画像。 */
   channel?: string | null;
   /** 缺口 16：本次运行附带的图片（--image，可重复）与视频（--video，可重复）。 */
@@ -436,7 +436,7 @@ export interface CliArgs {
   doctor: boolean; setup: boolean; example: boolean; exampleFile?: string;
   /** 界面语言 --lang zh|en（main 入口已先取出并生效；这里只为 parseArgs 单独调用时不报未知选项）。 */
   lang?: string;
-  task?: string; unknown?: string;
+  task?: string | undefined; unknown?: string;
   subcommand?: string; subArgs?: string[];
 }
 

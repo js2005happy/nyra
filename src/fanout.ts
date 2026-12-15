@@ -147,7 +147,7 @@ export function getFanout(home: string, id: string): FanoutRecord {
   return record;
 }
 
-export function listFanouts(home: string, filter?: { status?: FanoutStatus }): FanoutRecord[] {
+export function listFanouts(home: string, filter?: { status?: FanoutStatus | undefined }): FanoutRecord[] {
   const store = loadFanoutStore(home);
   return store.fanouts
     .filter((f) => !filter?.status || f.status === filter.status)

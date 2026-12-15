@@ -195,9 +195,9 @@ export interface SessionRun {
 export interface GatewayOptions {
   home?: string;
   workdir?: string;
-  mode?: string;
-  providerName?: string | null;
-  model?: string | null;
+  mode?: string | undefined;
+  providerName?: string | null | undefined;
+  model?: string | null | undefined;
   profile?: string | null;
   maxTurns?: number | null;
   host?: string;
@@ -205,7 +205,7 @@ export interface GatewayOptions {
   token?: string;
   verbose?: boolean;
   config?: Record<string, unknown>;
-  providerFactory?: () => ProviderLike;
+  providerFactory?: (() => ProviderLike) | undefined;
   reviewerFactory?: () => { chat(messages: unknown[], tools?: unknown, timeout?: number): Promise<Record<string, unknown>> } | null;
   /** 跑在哪个外壳里："desktop" = Tauri 桌面端（cli 在 --print-url-json 模式下传入），/api/info 回 shell 字段，页面据此决定是否播入场动画。 */
   shell?: string | null;
@@ -266,7 +266,7 @@ export class Gateway {
   mcpCost: McpCostTracker;
   private providerInstance: ProviderLike | null = null;
   private reviewerInstance: { chat(messages: unknown[], tools?: unknown, timeout?: number): Promise<Record<string, unknown>> } | null | undefined = undefined;
-  private providerFactory?: () => ProviderLike;
+  private providerFactory?: (() => ProviderLike) | undefined;
   private reviewerFactory?: GatewayOptions["reviewerFactory"];
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
   private discoverySocket: { close: () => void } | null = null;
@@ -376,13 +376,13 @@ export class Gateway {
   }
 
   /** 缺口 24：Plan/Act 分模型路由（与 CLI 同口径）。 */
-  private planActModels(): { plan?: string; act?: string } {
+  private planActModels(): { plan?: string | undefined; act?: string | undefined } {
     const r = resolvePlanActRouting(this.config, this.provider().model);
     return { plan: r.plan, act: r.act };
   }
 
   /** 缺口 24：辅助任务路由（压缩/子任务便宜模型，与 CLI 同口径）。 */
-  private auxModels(): { compact?: string; delegate?: string } {
+  private auxModels(): { compact?: string | undefined; delegate?: string | undefined } {
     const r = resolveAuxRouting(this.config, this.provider().model);
     return { compact: r.compact, delegate: r.delegate };
   }

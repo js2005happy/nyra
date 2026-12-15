@@ -296,11 +296,11 @@ export interface AgentOptions {
   maxTurns?: number;
   sessionId?: string | null;
   interactive?: boolean;
-  skillsDirs?: string[] | null;
+  skillsDirs?: string[] | null | undefined;
   messages?: Record<string, unknown>[] | null;
   backend?: ToolContext["backend"];
   onEvent?: AgentEventHandler | null;
-  approveFn?: ApproveFn | null;
+  approveFn?: ApproveFn | null | undefined;
   /** “允许并不再询问”的本会话规则（网关每个会话一份，终端每个 Agent 一份）。 */
   sessionRules?: SessionRules | null;
   delegateDepth?: number;
@@ -345,13 +345,13 @@ export interface AgentOptions {
   /** 用于解析窗口的模型名。 */
   contextWindowModel?: string | null;
   autoCompactEnabled?: boolean;
-  autoCompactThreshold?: number;
+  autoCompactThreshold?: number | undefined;
   checkpointStore?: CheckpointStore | null;
   /** 缺口 9：影子快照存储；不传时本地后端默认新建（与 checkpointStore 同款）。 */
   shadowSnapshotStore?: ShadowSnapshotStore | null;
   poppyEnabled?: boolean;
   streamToolOutput?: boolean;
-  home?: string;
+  home?: string | undefined;
   // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——CLI 从 config.json /
   // 环境变量 / --sandbox 解析出的沙箱配置，透传给 ToolContext（toolShell 解析生效）。
   sandbox?: { backend?: string | null; mode?: import("./sandbox.ts").SandboxMode; allowNet?: boolean } | null;
@@ -430,7 +430,7 @@ export interface AgentOptions {
    *   阈值降到 topK（默认 8），即使 MCP 工具不多也会进入延迟加载
    * - NYRA_LAZY_TOOLS=0 仍然一票否决（排障用）
    */
-  toolSearch?: { enabled?: boolean; topK?: number; always?: string[] } | null;
+  toolSearch?: { enabled?: boolean; topK?: number | undefined; always?: string[] | undefined } | null;
   /** config.skills.disabled：按名字关掉的 skill（大小写不敏感）。 */
   skillsDisabled?: readonly string[] | null;
   /** 跨会话回忆：上次同类任务的结论（由 CLI 从 runs/ 里挑好传入）。 */
@@ -438,11 +438,11 @@ export interface AgentOptions {
   /** --add-dir：额外可写根（写路径校验与沙箱同时放开）。 */
   extraDirs?: string[] | null;
   /** 辅助任务路由（对齐 Alma 的 Tool Model）：压缩/子任务走便宜模型。 */
-  auxModels?: { compact?: string; delegate?: string };
+  auxModels?: { compact?: string | undefined; delegate?: string | undefined } | undefined;
   /** 缺口 24：Plan/Act 分模型路由（规划用强推理模型、执行用便宜模型）。 */
-  planActModels?: { plan?: string; act?: string };
+  planActModels?: { plan?: string | undefined; act?: string | undefined } | undefined;
   /** 缺口 24：轻量 Repo Map（规划阶段注入函数/类签名地图）。enabled 默认关。 */
-  repoMap?: { enabled?: boolean; tokenBudget?: number } | null;
+  repoMap?: { enabled?: boolean; tokenBudget?: number | undefined } | null;
   /** 缺口 24：子 agent（delegate）独立的推理档位；不填沿用主 provider 的档位。 */
   delegateReasoningEffort?: string | null;
   /**
@@ -452,7 +452,7 @@ export interface AgentOptions {
    * CLI / 网关 / 任务队列从 config 的 reviewer.model（或 smart_approvals
    * reviewer_model）解析后传入；直接构造 Agent 的测试可传 reviewerRunner。
    */
-  reviewerModel?: string | null;
+  reviewerModel?: string | null | undefined;
   /** 缺口 10：独立审查层的运行实例（网关/测试注入；不传时 Agent 按上款懒建）。 */
   reviewerRunner?: ReviewerLike | null;
   /**
@@ -489,7 +489,7 @@ export interface AgentOptions {
     hasTools(): boolean;
     toolSchemas: Record<string, unknown>[];
     execute(name: string, args: Record<string, unknown>): Promise<string> | string;
-  } | null;
+  } | null | undefined;
   multiModelFactory?: ToolContext["multiModelFactory"];
   /**
    * 缺口 16：本次运行附带的图片（CLI --image/--video 备好后传入；直接构造
@@ -671,9 +671,9 @@ export class Agent {
   private strictUnknownAmountOpt: boolean | null | undefined;
   private strictUnknownAmountCached: boolean | undefined = undefined;
   /** 辅助任务模型（压缩 / 子任务）；缺省则沿用主模型。 */
-  private auxModels: { compact?: string; delegate?: string };
+  private auxModels: { compact?: string | undefined; delegate?: string | undefined };
   /** 缺口 24：Plan/Act 分模型（规划 / 执行）；缺省则沿用主模型。 */
-  private planActModels: { plan?: string; act?: string };
+  private planActModels: { plan?: string | undefined; act?: string | undefined };
   /** 缺口 24：Repo Map 配置（enabled + token 预算）；默认关。 */
   private repoMap: { enabled: boolean; tokenBudget: number };
   /** 缺口 24 第二批：repo map 缓存（按文件指纹失效）。undefined = 还没算过。 */
@@ -1724,7 +1724,7 @@ export class Agent {
     return sections.join("\n\n");
   }
 
-  async run(task: string, opts?: { signal?: AbortSignal }): Promise<string> {
+  async run(task: string, opts?: { signal?: AbortSignal | undefined }): Promise<string> {
     return this.runLoop(task, false, opts?.signal ?? null);
   }
 
@@ -1741,7 +1741,7 @@ export class Agent {
     return true;
   }
 
-  async resume(task: string, opts?: { signal?: AbortSignal }): Promise<string> {
+  async resume(task: string, opts?: { signal?: AbortSignal | undefined }): Promise<string> {
     return this.runLoop(task, true, opts?.signal ?? null);
   }
 
@@ -1884,7 +1884,7 @@ export class Agent {
     if (this.stopWatch) { clearInterval(this.stopWatch); this.stopWatch = null; }
     this.runCancel = null;
     this.runSignal = null;
-    if (this.ctx) this.ctx.cancelSignal = undefined;
+    if (this.ctx) delete this.ctx.cancelSignal;
   }
 
   /**
@@ -3708,7 +3708,7 @@ export class Agent {
    */
   async delegateParallel(
     tasks: ParallelTaskSpec[],
-    opts: { maxConcurrency?: number; timeoutMs?: number; enqueueReview?: boolean; merge?: boolean; mergeTitle?: string; mergeFormat?: MergeFormat; onThreadDone?: (r: ParallelThreadResult) => void; signal?: AbortSignal } = {},
+    opts: { maxConcurrency?: number | undefined; timeoutMs?: number | undefined; enqueueReview?: boolean | undefined; merge?: boolean | undefined; mergeTitle?: string | undefined; mergeFormat?: MergeFormat | undefined; onThreadDone?: ((r: ParallelThreadResult) => void) | undefined; signal?: AbortSignal | undefined } = {},
   ): Promise<ParallelDelegateResult> {
     const resolved = resolveParallelOptions(opts);
     if (!Array.isArray(tasks) || tasks.length === 0) {
@@ -3955,7 +3955,7 @@ export class Agent {
    */
   async mergeParallelResults(
     result: ParallelDelegateResult,
-    opts: { title?: string; format?: MergeFormat } = {},
+    opts: { title?: string | undefined; format?: MergeFormat | undefined } = {},
   ): Promise<MergedDeliverable> {
     const title = (opts.title ?? "").trim() || "并行委派合并交付物";
     const format = opts.format ?? "report";
@@ -4055,7 +4055,7 @@ export class Agent {
    */
   async delegateParallelBackground(
     tasks: ParallelTaskSpec[],
-    opts: { maxConcurrency?: number; timeoutMs?: number; enqueueReview?: boolean; merge?: boolean; mergeTitle?: string; mergeFormat?: MergeFormat; backfill?: FanoutBackfill; title?: string } = {},
+    opts: { maxConcurrency?: number; timeoutMs?: number; enqueueReview?: boolean; merge?: boolean; mergeTitle?: string; mergeFormat?: MergeFormat | undefined; backfill?: FanoutBackfill; title?: string } = {},
   ): Promise<string> {
     if (!Array.isArray(tasks) || tasks.length === 0) return "错误：delegate_parallel 至少需要一个子任务（tasks 非空数组）";
     const title = (opts.title ?? "").trim() || `并行委派（${tasks.length} 个子任务）`;

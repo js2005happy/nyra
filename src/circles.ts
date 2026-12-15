@@ -187,7 +187,7 @@ function recordCircleEvent(home: string, type: string, fields: Record<string, un
 // ---------------------------------------------------------------------------
 
 /** 建信任圈（机主操作；分组圈 default 不可建为准入圈）。 */
-export function createCircle(home: string, name: string, opts?: { description?: string; by?: string }): TrustCircle {
+export function createCircle(home: string, name: string, opts?: { description?: string | undefined; by?: string }): TrustCircle {
   validateCircleName(name);
   const by = opts?.by ?? OWNER_IDENTITY;
   const book = loadCircleBook(home);
@@ -246,7 +246,7 @@ export function listCircles(home: string): TrustCircle[] {
 // ---------------------------------------------------------------------------
 
 /** 引入一名已批准、未拉黑的好友进圈（成员只记好友名，不另存身份）。 */
-export function inviteToCircle(home: string, opts: { circle: string; identity: string; by?: string; channel?: string }): CircleMember {
+export function inviteToCircle(home: string, opts: { circle: string; identity: string; by?: string | undefined; channel?: string | undefined }): CircleMember {
   const by = opts.by ?? OWNER_IDENTITY;
   const channel = opts.channel ?? "cli";
   const book = loadCircleBook(home);

@@ -72,7 +72,7 @@ export interface WindowInfo {
 /** 一个应用（按进程名归并窗口）：窗口数与主窗口标题。 */
 export interface AppInfo {
   name: string;
-  pid?: number;
+  pid?: number | undefined;
   windows: number;
   title: string;
 }

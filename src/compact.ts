@@ -66,7 +66,7 @@ export function buildCompactMessages(
   messages: ChatMessageLike[],
   summary: string,
   keepLast = 4,
-  opts?: { focus?: string; reRead?: string | null },
+  opts?: { focus?: string | undefined; reRead?: string | null },
 ): ChatMessageLike[] {
   const out: ChatMessageLike[] = [
     { role: "user", content: "[此前会话摘要]\n" + summary },
@@ -155,7 +155,7 @@ export async function compactMessages(
     onResponse?: (response: Record<string, unknown>) => void;
     // 调研报告第 3 项：上下文补齐（学 Claude Code）——focus 只影响摘要指令与
     // 额外保留；reRead 只在压缩成功时追加，失败回退时不追加。
-    focus?: string;
+    focus?: string | undefined;
     reRead?: string | null;
   },
 ): Promise<[ChatMessageLike[], { method: string; summary_chars: number; before: number; after: number }]> {

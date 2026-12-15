@@ -33,11 +33,11 @@ export interface ComputerTaskDeps {
   visionRunner?:
     | ((input: { images: VisionImageInput[]; prompt: string }) => Promise<string>)
     | null;
-  visionConfig?: VisionConfig;
+  visionConfig?: VisionConfig | undefined;
   /** 紧急停止标志从这里读；null = 没 home，停不了（测试 ctx）。 */
   home?: string | null;
   sessionId?: string | null;
-  onEvent?: (type: string, data: Record<string, unknown>) => void;
+  onEvent?: ((type: string, data: Record<string, unknown>) => void) | undefined;
   /**
    * 执行一步：走工具层（executeTool），每步重新过审批、守卫与账本。
    * 工具层抛错时按失败步计数。
@@ -51,7 +51,7 @@ export interface ComputerTaskResult {
   status: ComputerTaskStatus;
   steps: number;
   reason: string;
-  lastAction?: string;
+  lastAction?: string | undefined;
 }
 
 type ProposedAction =

@@ -287,8 +287,8 @@ export async function probeAllBackends(home: string, deps?: ProbeDeps): Promise<
 export interface RunProcessOptions {
   cwd?: string;
   timeout?: number;
-  signal?: AbortSignal;
-  onStream?: (stream: "stdout" | "stderr", text: string) => void;
+  signal?: AbortSignal | undefined;
+  onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
 }
 
 export interface RunProcessResult {
@@ -374,10 +374,10 @@ export interface DockerRunOptions {
   extraArgs?: string[];
   allowNet?: boolean;
   mode?: "read-only" | "workspace-write";
-  timeout?: number;
-  signal?: AbortSignal;
-  onStream?: (stream: "stdout" | "stderr", text: string) => void;
-  runner?: ProcessRunner;
+  timeout?: number | undefined;
+  signal?: AbortSignal | undefined;
+  onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
+  runner?: ProcessRunner | undefined;
 }
 
 /** docker run 的 argv（纯函数，可单测；真跑用 runDockerCommand）。 */
@@ -406,10 +406,10 @@ export interface SshRunOptions {
   port?: number;
   keyFile?: string | null;
   remoteWorkdir?: string | null;
-  timeout?: number;
-  signal?: AbortSignal;
-  onStream?: (stream: "stdout" | "stderr", text: string) => void;
-  runner?: ProcessRunner;
+  timeout?: number | undefined;
+  signal?: AbortSignal | undefined;
+  onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
+  runner?: ProcessRunner | undefined;
 }
 
 export function validateSshHost(host: string): void {
@@ -534,7 +534,7 @@ export function resolveE2bSettings(
 export interface CommandBackendDeps {
   dockerRunner?: ProcessRunner;
   sshRunner?: ProcessRunner;
-  fetchFn?: FetchFn;
+  fetchFn?: FetchFn | undefined;
 }
 
 export interface BackendRunOptions {
@@ -543,9 +543,9 @@ export interface BackendRunOptions {
   allowNet?: boolean;
   mode?: "read-only" | "workspace-write";
   timeout?: number;
-  signal?: AbortSignal;
-  onStream?: (stream: "stdout" | "stderr", text: string) => void;
-  deps?: CommandBackendDeps;
+  signal?: AbortSignal | undefined;
+  onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
+  deps?: CommandBackendDeps | undefined;
 }
 
 /**

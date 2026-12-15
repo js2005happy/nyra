@@ -264,7 +264,7 @@ export function checkBusinessAction(
   home: string | null,
   connector: string,
   action: BusinessAction,
-  opts?: { approved?: boolean },
+  opts?: { approved?: boolean | undefined },
 ): { allowed: boolean; tier: RedlineTier; reason: string } {
   let tier: RedlineTier;
   try {
@@ -298,7 +298,7 @@ export function reviewBusinessAction(opts: {
   home: string | null;
   connector: string;
   action: BusinessAction;
-  approved?: boolean;
+  approved?: boolean | undefined;
 }): ReviewVerdict {
   const check = checkBusinessAction(opts.home, opts.connector, opts.action, { approved: opts.approved });
   if (check.allowed) {
@@ -376,7 +376,7 @@ export function applyRedlineChange(
   connector: string,
   action: string,
   tier: string,
-  opts?: { reason?: string; approved?: boolean },
+  opts?: { reason?: string | undefined; approved?: boolean },
 ): BusinessRedlineChange | null {
   if (!hasRedlineTable(connector)) {
     throw new BusinessRedlineError(`没有 ${connector} 的红线表（未知连接器，业务动作一律禁做；先接连接器再配表）`);

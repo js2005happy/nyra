@@ -185,7 +185,7 @@ export interface AccountDirectory {
   findByEmail(email: string): Promise<Account | null>;
   findById(id: string): Promise<Account | null>;
   listAccounts(): Promise<Account[]>;
-  create(input: { email: string; name?: string; external_id?: string }): Promise<Account>;
+  create(input: { email: string; name?: string | undefined; external_id?: string }): Promise<Account>;
   linkIdentity(accountId: string, identity: Omit<LinkedIdentity, "linked_at">): Promise<Account>;
   touchLastSeen(accountId: string): Promise<void>;
   /** 停用账号（只改状态，不删记录；调用方负责撤销会话与记审计）。 */
@@ -226,7 +226,7 @@ export class AccountStore implements AccountDirectory {
   readonly path: string;
   private clock: () => number;
 
-  constructor(home: string, opts?: { clock?: () => number }) {
+  constructor(home: string, opts?: { clock?: (() => number) | undefined }) {
     this.path = join(resolveNyraHome(home), ACCOUNTS_FILE);
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
   }
@@ -265,7 +265,7 @@ export class AccountStore implements AccountDirectory {
     return this.load().find((a) => a.id === id) ?? null;
   }
 
-  async create(input: { email: string; name?: string; external_id?: string }): Promise<Account> {
+  async create(input: { email: string; name?: string | undefined; external_id?: string }): Promise<Account> {
     const email = normalizeEmail(input.email);
     if (!email) throw new AccountError("邮箱格式无效");
     const accounts = this.load();
@@ -367,7 +367,7 @@ export class AccountSessionStore implements AccountSessionDirectory {
   private clock: () => number;
   private lastSeenWritten: Record<string, number> = {};
 
-  constructor(home: string, opts?: { clock?: () => number }) {
+  constructor(home: string, opts?: { clock?: (() => number) | undefined }) {
     this.path = join(resolveNyraHome(home), ACCOUNT_SESSIONS_FILE);
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
   }
@@ -470,7 +470,7 @@ export class MagicLinkStore implements MagicLinkDirectory {
   readonly path: string;
   private clock: () => number;
 
-  constructor(home: string, opts?: { clock?: () => number }) {
+  constructor(home: string, opts?: { clock?: (() => number) | undefined }) {
     this.path = join(resolveNyraHome(home), MAGIC_LINKS_FILE);
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
   }
@@ -578,7 +578,7 @@ export function clearCurrentSession(home: string): void {
 }
 
 /** 当前登录的账号（本机 token 验过之后才认；验不过按未登录处理；已停用的账号按未登录处理）。 */
-export async function getCurrentAccount(home: string, opts?: { clock?: () => number; stores?: AccountsStores }): Promise<Account | null> {
+export async function getCurrentAccount(home: string, opts?: { clock?: (() => number) | undefined; stores?: AccountsStores | undefined }): Promise<Account | null> {
   const current = readCurrentSession(home);
   if (!current) return null;
   const sessions = opts?.stores?.sessions ?? new AccountSessionStore(home, opts);
@@ -599,7 +599,7 @@ export async function getCurrentAccount(home: string, opts?: { clock?: () => num
 export async function suspendAccount(
   home: string,
   accountId: string,
-  opts?: { clock?: () => number; stores?: AccountsStores; runId?: string | null },
+  opts?: { clock?: (() => number) | undefined; stores?: AccountsStores | undefined; runId?: string | null },
 ): Promise<{ account: Account; revoked_sessions: number }> {
   const directory = opts?.stores?.directory ?? new AccountStore(home, opts);
   const sessions = opts?.stores?.sessions ?? new AccountSessionStore(home, opts);
@@ -615,7 +615,7 @@ export async function suspendAccount(
 export async function reactivateAccount(
   home: string,
   accountId: string,
-  opts?: { clock?: () => number; stores?: AccountsStores; runId?: string | null },
+  opts?: { clock?: (() => number) | undefined; stores?: AccountsStores | undefined; runId?: string | null },
 ): Promise<Account> {
   const directory = opts?.stores?.directory ?? new AccountStore(home, opts);
   const account = await directory.reactivate(accountId);
@@ -684,7 +684,7 @@ export async function exchangeGoogleCode(opts: {
   code: string;
   redirectUri: string;
   codeVerifier: string;
-  fetchFn?: FetchFn;
+  fetchFn?: FetchFn | undefined;
 }): Promise<GoogleTokens> {
   if (!opts.client.client_secret) throw new AccountError("Google OAuth 客户端缺少 client_secret（Desktop app 类型需要它）");
   const data = await postForm(
@@ -708,7 +708,7 @@ export interface GoogleUserinfo {
   name?: string;
 }
 
-export async function fetchGoogleUserinfo(opts: { accessToken: string; fetchFn?: FetchFn }): Promise<GoogleUserinfo> {
+export async function fetchGoogleUserinfo(opts: { accessToken: string; fetchFn?: FetchFn | undefined }): Promise<GoogleUserinfo> {
   const fetchFn = opts.fetchFn ?? (fetch as unknown as FetchFn);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30_000);
@@ -750,7 +750,7 @@ export async function upsertAccount(
   home: string,
   provider: AccountProvider,
   identity: { sub: string; email: string; name?: string; issuer?: string },
-  opts?: { clock?: () => number; stores?: AccountsStores },
+  opts?: { clock?: (() => number) | undefined; stores?: AccountsStores | undefined },
 ): Promise<Account> {
   const store = opts?.stores?.directory ?? new AccountStore(home, opts);
   const byProvider = await store.findByProvider(provider, identity.sub);
@@ -786,8 +786,8 @@ async function checkSsoRequirement(
  */
 export async function runGoogleIdentity(opts: {
   client: OAuthClient;
-  fetchFn?: FetchFn;
-  openUrl?: (url: string) => void | Promise<void>;
+  fetchFn?: FetchFn | undefined;
+  openUrl?: ((url: string) => void | Promise<void>) | undefined;
 }): Promise<GoogleUserinfo> {
   const state = newAuthState();
   const verifier = newCodeVerifier();
@@ -829,10 +829,10 @@ export async function runGoogleIdentity(opts: {
 export async function loginWithGoogle(opts: {
   home: string;
   client: OAuthClient;
-  fetchFn?: FetchFn;
-  openUrl?: (url: string) => void | Promise<void>;
-  clock?: () => number;
-  stores?: AccountsStores;
+  fetchFn?: FetchFn | undefined;
+  openUrl?: ((url: string) => void | Promise<void>) | undefined;
+  clock?: (() => number) | undefined;
+  stores?: AccountsStores | undefined;
 }): Promise<{ account: Account; session: { id: string; token: string; expires_at: string } }> {
   const info = await runGoogleIdentity({ client: opts.client, fetchFn: opts.fetchFn, openUrl: opts.openUrl });
   const account = await upsertAccount(opts.home, "google", info, { clock: opts.clock, stores: opts.stores });
@@ -861,7 +861,7 @@ export interface GithubDeviceCode {
   interval: number;
 }
 
-export async function requestGithubDeviceCode(opts: { clientId: string; fetchFn?: FetchFn }): Promise<GithubDeviceCode> {
+export async function requestGithubDeviceCode(opts: { clientId: string; fetchFn?: FetchFn | undefined }): Promise<GithubDeviceCode> {
   const data = await postForm(
     GITHUB_DEVICE_CODE_URL,
     { client_id: opts.clientId, scope: "read:user user:email" },
@@ -889,9 +889,9 @@ export async function pollGithubAccessToken(opts: {
   deviceCode: string;
   intervalSeconds: number;
   expiresInSeconds: number;
-  fetchFn?: FetchFn;
-  sleepFn?: (ms: number) => Promise<void>;
-  clock?: () => number;
+  fetchFn?: FetchFn | undefined;
+  sleepFn?: ((ms: number) => Promise<void>) | undefined;
+  clock?: (() => number) | undefined;
 }): Promise<string> {
   const fetchFn = opts.fetchFn ?? (fetch as unknown as FetchFn);
   const sleep = opts.sleepFn ?? ((ms: number) => new Promise<void>((resolvePromise) => setTimeout(resolvePromise, ms)));
@@ -965,7 +965,7 @@ async function githubGetJson(url: string, accessToken: string, fetchFn: FetchFn)
   return data;
 }
 
-export async function fetchGithubUser(opts: { accessToken: string; fetchFn?: FetchFn }): Promise<GithubUser> {
+export async function fetchGithubUser(opts: { accessToken: string; fetchFn?: FetchFn | undefined }): Promise<GithubUser> {
   const fetchFn = opts.fetchFn ?? (fetch as unknown as FetchFn);
   const data = await githubGetJson(GITHUB_USER_URL, opts.accessToken, fetchFn);
   if (!data || typeof data !== "object") throw new AccountError("GitHub 用户信息返回了无法识别的内容");
@@ -998,10 +998,10 @@ export async function fetchGithubUser(opts: { accessToken: string; fetchFn?: Fet
  */
 export async function runGithubIdentity(opts: {
   clientId: string;
-  fetchFn?: FetchFn;
-  sleepFn?: (ms: number) => Promise<void>;
-  onUserCode?: (code: GithubDeviceCode) => void | Promise<void>;
-  clock?: () => number;
+  fetchFn?: FetchFn | undefined;
+  sleepFn?: ((ms: number) => Promise<void>) | undefined;
+  onUserCode?: ((code: GithubDeviceCode) => void | Promise<void>) | undefined;
+  clock?: (() => number) | undefined;
 }): Promise<GithubUser> {
   const device = await requestGithubDeviceCode({ clientId: opts.clientId, fetchFn: opts.fetchFn });
   if (opts.onUserCode) await opts.onUserCode(device);
@@ -1023,11 +1023,11 @@ export async function runGithubIdentity(opts: {
 export async function loginWithGithub(opts: {
   home: string;
   clientId: string;
-  fetchFn?: FetchFn;
-  sleepFn?: (ms: number) => Promise<void>;
-  onUserCode?: (code: GithubDeviceCode) => void | Promise<void>;
-  clock?: () => number;
-  stores?: AccountsStores;
+  fetchFn?: FetchFn | undefined;
+  sleepFn?: ((ms: number) => Promise<void>) | undefined;
+  onUserCode?: ((code: GithubDeviceCode) => void | Promise<void>) | undefined;
+  clock?: (() => number) | undefined;
+  stores?: AccountsStores | undefined;
 }): Promise<{ account: Account; session: { id: string; token: string; expires_at: string } }> {
   const info = await runGithubIdentity({
     clientId: opts.clientId,
@@ -1079,8 +1079,8 @@ export async function requestMagicLink(opts: {
   email: string;
   sender: MailSender;
   gatewayUrl: string;
-  clock?: () => number;
-  stores?: AccountsStores;
+  clock?: (() => number) | undefined;
+  stores?: AccountsStores | undefined;
 }): Promise<{ id: string; expires_at: string }> {
   await checkSsoRequirement(opts.home, { email: opts.email });
   const store = opts.stores?.magicLinks ?? new MagicLinkStore(opts.home, { clock: opts.clock });
@@ -1100,8 +1100,8 @@ export async function requestMagicLink(opts: {
 export async function loginWithMagicLink(opts: {
   home: string;
   token: string;
-  clock?: () => number;
-  stores?: AccountsStores;
+  clock?: (() => number) | undefined;
+  stores?: AccountsStores | undefined;
 }): Promise<{ account: Account; session: { id: string; token: string; expires_at: string } }> {
   const store = opts.stores?.magicLinks ?? new MagicLinkStore(opts.home, { clock: opts.clock });
   const email = await store.redeem(opts.token);

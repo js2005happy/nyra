@@ -274,7 +274,7 @@ export function getGoalById(home: string, id: string): Goal {
   return getGoal(loadGoalStore(home), id);
 }
 
-export function listGoals(home: string, filter?: { status?: GoalStatus; agent?: string }): Goal[] {
+export function listGoals(home: string, filter?: { status?: GoalStatus | undefined; agent?: string | undefined }): Goal[] {
   const store = loadGoalStore(home);
   return store.goals
     .filter((g) => (!filter?.status || g.status === filter.status) && (!filter?.agent || g.agent === filter.agent))
@@ -343,7 +343,7 @@ export function verifyChecklistItem(
   home: string,
   goalId: string,
   itemId: string,
-  verification: { method: string; summary: string; passed: boolean; files?: string[]; workdir?: string | null; diffStat?: string | null },
+  verification: { method: string; summary: string; passed: boolean; files?: string[] | undefined; workdir?: string | null | undefined; diffStat?: string | null | undefined },
   opts?: { runId?: string | null },
 ): VerifyItemResult {
   const method = (verification.method ?? "").trim().slice(0, 60);

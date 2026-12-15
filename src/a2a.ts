@@ -708,7 +708,7 @@ export type A2aRpcSink = (line: string) => void;
 export interface A2aRpcContext {
   token: A2aServerToken | null;
   baseUrl: string;
-  deps?: A2aServerDeps;
+  deps?: A2aServerDeps | undefined;
   sink?: A2aRpcSink;
 }
 
@@ -1160,7 +1160,7 @@ export interface A2aServerHandle {
  */
 export async function startA2aServer(
   home: string,
-  opts?: { host?: string; port?: number; deps?: A2aServerDeps },
+  opts?: { host?: string | undefined; port?: number | undefined; deps?: A2aServerDeps },
 ): Promise<A2aServerHandle> {
   const config = loadA2aServerConfig(home);
   if (!config.enabled) {

@@ -159,7 +159,7 @@ export interface WatchScreenOptions {
    * 调用方传进来的画面文字（例如缺口 16 describe_image 的视觉描述）：
    * 先打码再往外给；不传时用活动摘要的确定性文本。原文不留存。
    */
-  screenText?: string;
+  screenText?: string | undefined;
   /** 快照时间（测试注入；不传用当前时间）。 */
   at?: string;
 }
@@ -245,7 +245,7 @@ export interface ScreenActivity {
 
 export interface ScreenActivityOptions {
   runId?: string | null;
-  limit?: number;
+  limit?: number | undefined;
 }
 
 /**

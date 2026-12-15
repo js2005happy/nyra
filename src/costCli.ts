@@ -11,7 +11,7 @@ import { McpCostTracker } from "./mcpCost.ts";
 import { modelSwitchSummaryLine, summarizeModelSwitches } from "./modelSwitch.ts";
 import { t } from "./i18n.ts";
 
-function parseFlags(argv: string[]): { estimate?: string; show: boolean; json: boolean; turns: number; systemChars: number; model?: string } {
+function parseFlags(argv: string[]): { estimate?: string | undefined; show: boolean; json: boolean; turns: number; systemChars: number; model?: string | undefined } {
   const out = { estimate: undefined as string | undefined, show: false, json: false, turns: 20, systemChars: 2000, model: undefined as string | undefined };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -155,7 +155,7 @@ export function summarizeByRow(records: LedgerRecord[], month: string): RowSpend
   return [...by.values()].sort((a, b) => (b.spentUsd ?? 0) - (a.spentUsd ?? 0) || b.totalTokens - a.totalTokens);
 }
 
-export function handleCost(argv: string[], config: Record<string, unknown>, model: string | null, opts?: { recalledCount?: number; home?: string }): number {
+export function handleCost(argv: string[], config: Record<string, unknown>, model: string | null, opts?: { recalledCount?: number | undefined; home?: string }): number {
   const flags = parseFlags(argv);
   if (flags.show || (!flags.estimate && !flags.show)) {
     // --json：给 CI / 看板用（人看表格，机器拿结构）；契约同 savings/verdict。

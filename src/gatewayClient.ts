@@ -2,8 +2,8 @@
 // 与 gateway 共用同一份会话：所有写操作都走 gateway 的 API，不在本进程
 // 另起 agent，所以双客户端看到的会话、队列、历史完全一致。
 export interface GatewayClientOptions {
-  url?: string;
-  token?: string;
+  url?: string | undefined;
+  token?: string | undefined;
 }
 
 export class GatewayClient {

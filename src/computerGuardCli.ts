@@ -51,7 +51,7 @@ function flagValue(args: string[], name: string): string | null {
   return args[idx + 1];
 }
 
-function grantLine(g: { id: string; scope: { session_id?: string }; label?: string; created_at: string; expires_at: string | null; revoked: boolean; revoked_reason?: string }): string {
+function grantLine(g: { id: string; scope: { session_id?: string }; label?: string | undefined; created_at: string; expires_at: string | null; revoked: boolean; revoked_reason?: string }): string {
   const scope = g.scope.session_id ? `会话 ${g.scope.session_id}` : "整机";
   const state = g.revoked
     ? `已撤销${g.revoked_reason ? `（${g.revoked_reason}）` : ""}`

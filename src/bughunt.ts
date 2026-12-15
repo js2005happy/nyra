@@ -328,8 +328,8 @@ export function checkTarget(card: ScopeCard, url: string): TargetCheck {
     export interface FalsificationInput {
       attempts: FalsificationAttempt[];
       /** 决定性事实没解决时的确切描述（没给时取第一个 blocked 尝试的 detail）。 */
-      blocker?: string;
-      validationPlan?: string;
+      blocker?: string | undefined;
+      validationPlan?: string | undefined;
       vulnClass?: string;
     }
 

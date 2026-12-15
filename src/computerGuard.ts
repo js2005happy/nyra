@@ -207,8 +207,8 @@ export function writeGuardConfig(home: string, patch: Partial<ComputerGuardConfi
 
 export interface ComputerStopRecord {
   stopped_at: string;
-  reason?: string;
-  session_id?: string;
+  reason?: string | undefined;
+  session_id?: string | undefined;
 }
 
 /** 停机标志还在不在（home 为 null 时无处可放，算没停）。 */
@@ -226,7 +226,7 @@ export function readComputerStop(home: string | null): ComputerStopRecord | null
 }
 
 /** 写停机标志（0600 原子写）：之后所有电脑写动作都会被拦住，直到解除。 */
-export function setComputerStop(home: string, opts: { reason?: string; sessionId?: string } = {}): ComputerStopRecord {
+export function setComputerStop(home: string, opts: { reason?: string | undefined; sessionId?: string | undefined } = {}): ComputerStopRecord {
   const record: ComputerStopRecord = {
     stopped_at: new Date().toISOString(),
     reason: opts.reason,
@@ -254,7 +254,7 @@ export interface ComputerGrant {
   id: string;
   /** 不填 session_id = 整机授权；填了只认该会话。 */
   scope: { session_id?: string };
-  label?: string;
+  label?: string | undefined;
   created_at: string;
   /** null = 不过期。 */
   expires_at: string | null;
@@ -276,7 +276,7 @@ function writeGrants(home: string, list: ComputerGrant[]): void {
 
 export function issueGrant(
   home: string,
-  opts: { sessionId?: string; minutes?: number; label?: string } = {},
+  opts: { sessionId?: string | undefined; minutes?: number | undefined; label?: string | undefined } = {},
 ): ComputerGrant {
   const now = new Date();
   const minutes = opts.minutes ?? DEFAULT_GRANT_MINUTES;
@@ -345,19 +345,19 @@ export type ComputerActionName =
 export interface ComputerActivityEntry {
   time: string;
   action: ComputerActionName;
-  x?: number;
-  y?: number;
-  button?: string;
-  key?: string;
-  text_len?: number;
+  x?: number | undefined;
+  y?: number | undefined;
+  button?: string | undefined;
+  key?: string | undefined;
+  text_len?: number | undefined;
   /** 前台窗口标题（截断 60 字）；拿不到时不填。 */
-  window?: string;
-  grant_id?: string;
-  session_id?: string;
+  window?: string | undefined;
+  grant_id?: string | undefined;
+  session_id?: string | undefined;
   result: "ok" | "refused" | "error";
-  reason?: string;
+  reason?: string | undefined;
   /** 前台窗口能不能确定：后端报不出来时记 unknown（不静默跳过检查）。 */
-  foreground?: "known" | "unknown";
+  foreground?: "known" | "unknown" | undefined;
 }
 
 export function recordComputerActivity(home: string | null, entry: ComputerActivityEntry): void {
@@ -525,27 +525,27 @@ export function displayStatus(home: string, deps: VirtualDisplayDeps = {}): { re
 
 export interface ComputerActionRequest {
   action: "computer_click" | "computer_type" | "computer_key" | "computer_scroll" | "computer_select_window";
-  x?: number;
-  y?: number;
-  button?: string;
+  x?: number | undefined;
+  y?: number | undefined;
+  button?: string | undefined;
   /** 按键原文（只做禁按名单比对，不记账本）。 */
-  key?: string;
+  key?: string | undefined;
   /** 输入文本长度（只记长度，不记内容）。 */
-  textLen?: number;
+  textLen?: number | undefined;
   sessionId?: string | null;
   /** 当前 DISPLAY（tools.ts 传 process.env.DISPLAY；测试可注入）。 */
-  display?: string;
+  display?: string | undefined;
   /** 读前台窗口标题；后端报不出来时返回 null（检查跳过并记 unknown）。 */
-  getForegroundTitle?: () => Promise<string | null>;
+  getForegroundTitle?: (() => Promise<string | null>) | undefined;
   /**
    * 要提到前台的目标窗口标题（computer_select_window 传）：禁碰检查
    * 看目标窗口，不看当前前台（从禁碰窗口切走是应该放行的）。
    */
-  targetTitle?: string;
+  targetTitle?: string | undefined;
 }
 
 export interface ComputerGuardDecision {
-  grantId?: string;
+  grantId?: string | undefined;
   foregroundTitle?: string | null;
   foregroundKnown: boolean;
 }

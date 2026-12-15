@@ -454,8 +454,8 @@ export interface ResolvedProvider {
 export function resolveProvider(opts: {
   home: string;
   config: Record<string, unknown>;
-  providerName?: string;
-  model?: string;
+  providerName?: string | undefined;
+  model?: string | undefined;
 }): ResolvedProvider {
   const cfg = opts.config;
   const name = opts.providerName || envVar("PROVIDER") || (cfg.provider as string) || "deepseek";

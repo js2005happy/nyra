@@ -7015,9 +7015,9 @@ async function runRepl(args: CliArgs): Promise<number> {
     clearCooldown(false);
     spinner.stop();
     pet.stop();
-    approvalHooks.before = undefined;
-    approvalHooks.after = undefined;
-    approvalHooks.ask = undefined;
+    delete approvalHooks.before;
+    delete approvalHooks.after;
+    delete approvalHooks.ask;
     rl.close();
     await endSessionHooks();
     process.removeListener("SIGINT", onReplSigint);

@@ -135,7 +135,7 @@ export function renderBriefingText(brief: MorningBrief, now: Date = new Date()):
  */
 export function collectMorningBrief(
   home: string,
-  opts: { since?: string; now?: Date } = {},
+  opts: { since?: string | undefined; now?: Date } = {},
 ): Omit<MorningBrief, "text" | "savedPath"> {
   const now = opts.now ?? new Date();
   const ledger = loadBriefingLedger(briefingsPath(home));
@@ -227,7 +227,7 @@ export function latestBriefingPath(home: string): string | null {
  */
 export function buildMorningBrief(
   home: string,
-  opts: { since?: string; now?: Date } = {},
+  opts: { since?: string | undefined; now?: Date } = {},
 ): MorningBrief {
   const now = opts.now ?? new Date();
   const collected = collectMorningBrief(home, opts);

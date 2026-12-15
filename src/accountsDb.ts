@@ -198,7 +198,7 @@ export class PostgresAccountStore implements AccountDirectory {
 
   constructor(
     private client: SqlClient,
-    opts?: { clock?: () => number },
+    opts?: { clock?: (() => number) | undefined },
   ) {
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
   }
@@ -363,7 +363,7 @@ export class PostgresAccountSessionStore implements AccountSessionDirectory {
 
   constructor(
     private client: SqlClient,
-    opts?: { clock?: () => number },
+    opts?: { clock?: (() => number) | undefined },
   ) {
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
   }
@@ -444,7 +444,7 @@ export class PostgresMagicLinkStore implements MagicLinkDirectory {
 
   constructor(
     private client: SqlClient,
-    opts?: { clock?: () => number },
+    opts?: { clock?: (() => number) | undefined },
   ) {
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
   }
@@ -501,7 +501,7 @@ export interface PostgresAccounts {
   close(): Promise<void>;
 }
 
-export function createPostgresAccounts(client: SqlClient, opts?: { clock?: () => number }): PostgresAccounts {
+export function createPostgresAccounts(client: SqlClient, opts?: { clock?: (() => number) | undefined }): PostgresAccounts {
   const directory = new PostgresAccountStore(client, opts);
   const sessions = new PostgresAccountSessionStore(client, opts);
   const magicLinks = new PostgresMagicLinkStore(client, opts);
@@ -516,7 +516,7 @@ export function createPostgresAccounts(client: SqlClient, opts?: { clock?: () =>
 }
 
 /** 打开 Postgres 后端：先建表（幂等），再给存储；建表失败时关掉连接再抛错。 */
-export async function openPostgresAccounts(url: string, opts?: { clock?: () => number }): Promise<PostgresAccounts> {
+export async function openPostgresAccounts(url: string, opts?: { clock?: (() => number) | undefined }): Promise<PostgresAccounts> {
   const client = new BunSqlClient(url);
   try {
     await ensureAccountsSchema(client);

@@ -55,7 +55,7 @@ export interface CDPOptions {
   /** 连接超时（毫秒），默认 10_000。 */
   connectTimeoutMs?: number;
   /** 注入的 transport（测试用）；给了它就不再建 WebSocket。 */
-  transport?: CDPTransport;
+  transport?: CDPTransport | undefined;
   /** 注入的 WebSocket 构造器（测试用）；默认用全局 WebSocket。 */
   createWebSocket?: WebSocketFactory;
   /** 注入的 fetch（测试用）；默认用全局 fetch。 */
@@ -216,7 +216,7 @@ export interface CDPTarget {
   title: string;
   url: string;
   type: string;
-  webSocketDebuggerUrl?: string;
+  webSocketDebuggerUrl?: string | undefined;
 }
 
 async function fetchJsonList(

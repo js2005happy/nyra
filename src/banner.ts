@@ -175,7 +175,7 @@ export interface HeaderInfo {
 /** 默认一句话介绍（中文，兼容旧调用方）；欢迎屏实际按当前界面语言取 t("banner.tagline")。 */
 
 /** 欢迎屏这次会不会画标志（否则是单行 "✻ Nyra"）。 */
-function headerShowsMark(opts: { width: number; unicode?: boolean; compact?: boolean }): boolean {
+function headerShowsMark(opts: { width: number; unicode?: boolean; compact?: boolean | undefined }): boolean {
   return (opts.unicode ?? true) && !opts.compact && Math.max(1, opts.width) >= MARK_MIN_COLS;
 }
 
@@ -183,7 +183,7 @@ function headerShowsMark(opts: { width: number; unicode?: boolean; compact?: boo
  * 欢迎屏：宽屏（≥ MARK_MIN_COLS 列且能画框线）是半块字符标志 + "Nyra 版本" + 介绍 + 信息卡；
  * 窄屏、ASCII 回退或 compact（非 TTY）是单行 "✻ Nyra <版本>" + 信息卡。
  */
-export function renderHeader(info: HeaderInfo, opts: RenderOpts & { home?: string; compact?: boolean; light?: boolean }): string[] {
+export function renderHeader(info: HeaderInfo, opts: RenderOpts & { home?: string; compact?: boolean; light?: boolean | undefined }): string[] {
   const level = levelOf(opts);
   const unicode = opts.unicode ?? true;
   const g = glyphsFor(unicode);

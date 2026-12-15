@@ -5,7 +5,7 @@
 export interface CitationSource {
   id: number;
   url: string;
-  title?: string;
+  title?: string | undefined;
   quote: string;
 }
 

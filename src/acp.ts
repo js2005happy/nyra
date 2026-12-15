@@ -468,7 +468,7 @@ export class AcpServer {
   private sessions = new Map<string, AcpSessionRecord>();
   private turns = new Set<Promise<void>>();
 
-  constructor(home: string, opts: { emit: (line: string) => void; deps?: AcpServerDeps }) {
+  constructor(home: string, opts: { emit: (line: string) => void; deps?: AcpServerDeps | undefined }) {
     this.home = home;
     this.emit = opts.emit;
     this.deps = opts.deps ?? {};
@@ -752,7 +752,7 @@ export class AcpServer {
  * 日志一律走 stderr（stdout 混进一句日志都会把客户端的 JSON 解析炸掉）。
  * stdin 关闭即退出，未完成的一轮随进程结束（编辑器杀进程同理）。
  */
-export async function serveAcpStdio(home: string, deps?: AcpServerDeps): Promise<number> {
+export async function serveAcpStdio(home: string, deps?: AcpServerDeps | undefined): Promise<number> {
   const { createInterface } = await import("node:readline");
   const server = new AcpServer(home, {
     emit: (line) => { process.stdout.write(line + "\n"); },

@@ -203,7 +203,7 @@ export function parseEditorMessage(value: unknown): EditorMessage {
     return { type: "apply", id: m.id, previewId: m.previewId, approved: true };
   }
   if (type === "ping") {
-    return { type: "ping", id: typeof m.id === "string" ? m.id : undefined };
+    return { type: "ping", ...(typeof m.id === "string" ? { id: m.id } : {}) };
   }
   throw new EditorBridgeError(`未知的协议消息类型：${String(type)}`);
 }
@@ -548,7 +548,7 @@ export class EditorBridge {
         return [{ type: "hello", version: EDITOR_PROTOCOL_VERSION, capabilities: ["snapshot", "diagnostics", "ask", "preview", "apply"] }];
       }
       case "ping":
-        return [{ type: "pong", id: msg.id }];
+        return [{ type: "pong", ...(msg.id !== undefined ? { id: msg.id } : {}) }];
       case "snapshot": {
         this.checkWorkspace(msg.snapshot.workspace);
         const snap: EditorSnapshot = { ...msg.snapshot, receivedAt: new Date().toISOString() };
@@ -690,7 +690,7 @@ export async function serveEditorBridge(
       const replies = await bridge.handle(msg);
       for (const r of replies) write(r);
     } catch (err) {
-      write({ type: "error", id: "id" in msg ? (msg as { id?: string }).id : undefined, error: err instanceof Error ? err.message : String(err) });
+      write({ type: "error", ...("id" in msg && (msg as { id?: string }).id !== undefined ? { id: (msg as { id?: string }).id } : {}), error: err instanceof Error ? err.message : String(err) });
     }
   }
   return 0;

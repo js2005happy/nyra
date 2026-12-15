@@ -84,16 +84,16 @@ export interface AdmissionEntry {
 export type AdmissionInput = Omit<AdmissionEntry, "id" | "at">;
 
 export interface AdmissionFilter {
-  kind?: AdmissionKind;
-  actor?: string;
-  subject?: string;
-  circle?: string;
+  kind?: AdmissionKind | undefined;
+  actor?: string | undefined;
+  subject?: string | undefined;
+  circle?: string | undefined;
   /** ISO 时间串（含）下限。 */
-  since?: string;
+  since?: string | undefined;
   /** ISO 时间串（含）上限。 */
-  until?: string;
+  until?: string | undefined;
   /** 最多返回条数（默认 100，上限 1000）。 */
-  limit?: number;
+  limit?: number | undefined;
 }
 
 export class AdmissionError extends Error {

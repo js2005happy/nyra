@@ -51,7 +51,7 @@ async function printList(home: string): Promise<void> {
 export async function handleBackend(
   argv: string[],
   home: string,
-  deps?: { fetchFn?: FetchFn },
+  deps?: { fetchFn?: FetchFn | undefined },
 ): Promise<number> {
   const cmd = argv[0];
   if (!cmd || cmd === "list") {

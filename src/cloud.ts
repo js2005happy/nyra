@@ -111,7 +111,7 @@ export function endpointHost(url: string): string {
 
 export type CloudFetchFn = (
   url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
+  init?: { method?: string; headers?: Record<string, string>; body?: string | undefined; signal?: AbortSignal | undefined },
 ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
 /** 云端 API 契约（见 docs/mobile-cloud.md §4）：服务端须按这组路径与字段实现。 */
@@ -142,7 +142,7 @@ export class CloudClient {
   private fetchFn: CloudFetchFn;
   private timeoutMs: number;
 
-  constructor(opts: { baseUrl: string; sessionToken: string; fetchFn?: CloudFetchFn; timeoutMs?: number }) {
+  constructor(opts: { baseUrl: string; sessionToken: string; fetchFn?: CloudFetchFn | undefined; timeoutMs?: number }) {
     this.baseUrl = opts.baseUrl.replace(/\/$/, "");
     this.sessionToken = opts.sessionToken;
     this.fetchFn = opts.fetchFn ?? (fetch as unknown as CloudFetchFn);
@@ -382,7 +382,7 @@ export function mirrorCloudEvent(home: string, runId: string | null, type: strin
  */
 export async function connectToCloud(
   home: string,
-  opts?: { deviceName?: string; fetchFn?: CloudFetchFn; runId?: string | null },
+  opts?: { deviceName?: string | undefined; fetchFn?: CloudFetchFn; runId?: string | null },
 ): Promise<{ session: CloudSession; accountEmail: string; health: { ok: boolean; version?: string } }> {
   const endpoint = resolveCloudUrl(home);
   if (!isCloudConfigured(home)) {

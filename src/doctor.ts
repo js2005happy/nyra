@@ -28,12 +28,12 @@ export interface DoctorCheck {
   name: string;
   ok: boolean;
   detail: string;
-  fix?: string;
+  fix?: string | undefined;
 }
 
 export interface DoctorOptions {
   home: string;
-  providerName?: string;
+  providerName?: string | undefined;
   /** 测试注入：替代默认的 fetch（验收“网络不通”时注入一个必失败的 fetch）。 */
   fetchFn?: typeof fetch;
   /** 测试注入：替代默认的网络目标（默认用当前 provider 的 base_url 根）。 */

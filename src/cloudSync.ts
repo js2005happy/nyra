@@ -122,7 +122,7 @@ export class CloudStateStore {
   readonly path: string;
   private clock: () => number;
 
-  constructor(home: string, opts?: { clock?: () => number }) {
+  constructor(home: string, opts?: { clock?: (() => number) | undefined }) {
     this.path = join(resolveNyraHome(home), CLOUD_STATE_FILE);
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
   }
@@ -346,7 +346,7 @@ export function setPreference(
   key: string,
   value: string,
   origin: string,
-  opts?: { clock?: () => number },
+  opts?: { clock?: (() => number) | undefined },
 ): CloudStateRecord {
   if (!isPrefKey(key)) {
     throw new CloudSyncError(`偏好只认 ${PREF_KEYS.join("、")}，${key} 不在同步范围里`);
@@ -381,7 +381,7 @@ export async function syncCloudState(
     deviceId: string;
     pushOnly?: boolean;
     pullOnly?: boolean;
-    clock?: () => number;
+    clock?: (() => number) | undefined;
     runId?: string | null;
   },
 ): Promise<SyncResult> {
