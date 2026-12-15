@@ -504,8 +504,30 @@ nyra governance audit deployment [--all] [--json]
 
 其他严格项评估（`tsc` 试开计数，2026-12-15）：零成本三项
 `noImplicitOverride`、`noFallthroughCasesInSwitch`、
-`noUncheckedSideEffectImports` 已一并开启；贵的三个留档未开——
+`noUncheckedSideEffectImports` 已一并开启；贵的三个当时留档未开——
 `exactOptionalPropertyTypes` 462 处、`noUncheckedIndexedAccess`
-1129 处、`noPropertyAccessFromIndexSignature` 6012 处，开启需
-逐处改类型口径，单独立项再议。守卫测试
+1129 处、`noPropertyAccessFromIndexSignature` 6012 处。守卫测试
 `test-batch30-strictness`（开关齐 + fields 落证据）。
+
+## exactOptionalPropertyTypes（第 31 批）
+
+第 30 批留档的 462 处逐处处理完，`tsconfig.json` 开
+`exactOptionalPropertyTypes`。修法分三类：
+
+- **放宽口径（绝大多数）**：输入/注入型可选属性（opts/deps/回调/
+  构造参数）与生产者本就可能给不出值的记录字段，声明改
+  `prop?: T | undefined`——调用方转发可选值是既有口径，undefined
+  与缺省同义，运行时与落盘格式不变（JSON 本就丢 undefined 键）。
+  函数类型注意括号：`prop?: ((a) => b) | undefined`，不写成
+  `(a) => b | undefined`（那是返回联合）。
+- **删键清除（4 处）**：`cancelSignal`、REPL 审批钩子三件的清除
+  改 `delete`，键真不存在，不再显式赋 undefined。
+- **条件展开（7 处）**：协议与外部类型（editor ping/pong/error 的
+  id、exec 退出事件 error、Discord/Telegram 请求 body、Slack
+  callbackId、语音段确认 reason）缺省时不拼键；fetch 重定向去
+  body 改显式 `body: null`（`RequestInit` 允许，语义不变）。
+
+剩余贵的两个仍未开：`noUncheckedIndexedAccess` 1129 处、
+`noPropertyAccessFromIndexSignature` 6012 处（第 30 批计数），
+开启需逐处改类型口径，单独立项再议。守卫测试
+`test-batch31-exact-optional`（开关 + ping 无 id 时键真不存在）。
