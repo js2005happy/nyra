@@ -11,7 +11,8 @@
 // 对外发送永远走 runner 自己的审批门，路由只决定“谁接”，不决定“能不能发”。
 //
 // 常驻形态：前台进程 + pidfile（`~/.nyra/channel-gateway.pid`，与
-// `nyra bot <渠道> start` 同款做法）；状态文件
+// `nyra bot <渠道> start` 同款做法；第 45 批起两边都是启动第一步 wx
+// 原子占位、占位后互查对方 pidfile，防同 token 双跑）；状态文件
 // `~/.nyra/channel-gateway-status.json` 每 5 秒最多写一次，供
 // `nyra channels status` 读。Ctrl+C / SIGTERM 停掉轮询与全部 runner 的
 // 后台服务，再删 pidfile。
@@ -19,21 +20,28 @@
 // WhatsApp 注意：适配器的 pollOnce 只出队 webhook 已转进来的消息——没有
 // 公网回调 URL 把 Meta 的 POST 转发进 handleWebhook，WhatsApp 就收不到
 // 消息（见 kind 的 environment 说明）。网关不内置 webhook 服务器。
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "../memory.ts";
 import { botPolicyFromConfig, type BotChannel } from "../bot/types.ts";
 import {
   appendBotAudit,
+  BOT_DISCORD_PID_FILE,
+  BOT_SLACK_PID_FILE,
+  BOT_TELEGRAM_PID_FILE,
+  BOT_WHATSAPP_PID_FILE,
   BotRunner,
   type BotStatus,
+  claimPidFile,
+  releasePidFile,
   resolveDiscordToken,
   resolveSlackTokens,
   resolveTelegramToken,
   resolveTelegramTokenAsync,
   resolveWhatsAppCredentials,
 } from "../bot/index.ts";
+import { isPidAlive } from "../fileLock.ts";
 import { TelegramAdapter } from "../bot/channels/telegram.ts";
 import { DiscordAdapter } from "../bot/channels/discord.ts";
 import { SlackAdapter } from "../bot/channels/slack.ts";
@@ -57,30 +65,34 @@ export function gatewayPidPath(home: string): string {
   return join(resolveNyraHome(home), CHANNEL_GATEWAY_PID_FILE);
 }
 
-/** 读网关 pidfile：没有、不是数字、进程已死都返回 null。 */
+/** 读网关 pidfile：没有、不是数字、进程已死都返回 null（EPERM 算活着）。 */
 export function readGatewayPid(home: string): number | null {
   try {
     const pid = Number(readFileSync(gatewayPidPath(home), "utf-8").trim());
-    if (!Number.isInteger(pid) || pid <= 0) return null;
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return null;
-    }
+    if (!Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid)) return null;
     return pid;
   } catch {
     return null;
   }
 }
 
-function writeGatewayPid(home: string): void {
-  const dir = resolveNyraHome(home);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(gatewayPidPath(home), `${process.pid}\n`, { encoding: "utf-8", mode: 0o600 });
+/** 单渠道 Bot 的 pidfile 路径（与 bot/index.ts 的 pidPath 同口径）。 */
+function channelBotPidPath(home: string, channel: BotChannel): string {
+  const file = channel === "telegram" ? BOT_TELEGRAM_PID_FILE
+    : channel === "discord" ? BOT_DISCORD_PID_FILE
+    : channel === "slack" ? BOT_SLACK_PID_FILE
+    : BOT_WHATSAPP_PID_FILE;
+  return join(resolveNyraHome(home), file);
 }
 
-function removeGatewayPid(home: string): void {
-  try { rmSync(gatewayPidPath(home), { force: true }); } catch { /* ignore */ }
+/** 读单渠道 Bot pidfile 的存活 pid（没有/已死返回 null）。 */
+function readChannelBotPid(home: string, channel: BotChannel): number | null {
+  try {
+    const pid = Number(readFileSync(channelBotPidPath(home, channel), "utf-8").trim());
+    return Number.isInteger(pid) && pid > 0 && isPidAlive(pid) ? pid : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface GatewayStatusFile {
@@ -247,8 +259,24 @@ export class ChannelGateway {
   /** 启动网关：已在运行直接抛错；绑定账本损坏直接抛错（fail-closed，不带病跑）。 */
   async start(): Promise<void> {
     if (this.running) return;
-    const alive = readGatewayPid(this.home);
-    if (alive !== null) throw new Error(`渠道网关已在运行（pid ${alive}），先跑 nyra channels stop 停掉它`);
+    // 第 45 批：启动第一步 wx 原子占位 pidfile（旧写法全部渠道建完才
+    // 覆盖写，两个网关并发启动都能通过存活检查双跑）。占位后逐渠道
+    // 查单渠道 Bot 的 pidfile（见下），与 bot start 的互查对称：谁后
+    // 占位谁退让。启动中途失败释放占位并停掉已起的 runner。
+    const claim = claimPidFile(gatewayPidPath(this.home));
+    if (!claim.claimed) {
+      throw new Error(`渠道网关已在运行（pid ${claim.pid ?? "未知"}），先跑 nyra channels stop 停掉它`);
+    }
+    try {
+      await this.startClaimed();
+    } catch (err) {
+      this.stop();
+      releasePidFile(gatewayPidPath(this.home), process.pid);
+      throw err;
+    }
+  }
+
+  private async startClaimed(): Promise<void> {
     // 账本损坏先备份再抛错（loadBindingStore 的口径）——网关不带病启动。
     const store = loadBindingStore(this.home);
     const policy = botPolicyFromConfig(this.config);
@@ -281,6 +309,14 @@ export class ChannelGateway {
         continue;
       }
       state.tokenPresent = true;
+      // 第 45 批：单渠道 Bot 已在跑这个渠道就跳过它（同 token 双跑会
+      // 互相抢消息），其余渠道照常启动；先停单渠道 Bot 再重启网关即可
+      // 接管。适配器构造不联网，跳过不产生任何平台侧动作。
+      const singleBotPid = readChannelBotPid(this.home, channel);
+      if (singleBotPid !== null) {
+        process.stderr.write(`渠道网关：${channel} 未启动（单渠道 Bot 正在运行，pid ${singleBotPid}；先 nyra bot ${channel} stop 再重启网关，避免同 token 双跑）。\n`);
+        continue;
+      }
       const runners = new Map<string, ChannelRunner>();
       for (const binding of bindings) {
         try {
@@ -302,7 +338,6 @@ export class ChannelGateway {
       this.runners.set(channel, runners);
       void this.pollLoop(channel, adapter, explicit, runners, this.stopController.signal);
     }
-    writeGatewayPid(this.home);
     this.writeStatusFile(true);
     const handler = () => { this.stop(); };
     this.signalHandler = handler;
@@ -326,7 +361,8 @@ export class ChannelGateway {
       process.removeListener("SIGTERM", this.signalHandler);
       this.signalHandler = null;
     }
-    removeGatewayPid(this.home);
+    // 只删自己占位的 pidfile（现值不是自己的 pid 说明占位已被回收/接管，不误删）。
+    releasePidFile(gatewayPidPath(this.home), process.pid);
     if (this.stoppedResolver) {
       const resolve = this.stoppedResolver;
       this.stoppedResolver = null;
