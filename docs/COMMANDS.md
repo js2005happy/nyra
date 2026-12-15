@@ -3,7 +3,7 @@
 > 由 `tests/node/test-doc-consistency.test.ts` 机械校验：这里与 `src/cli.ts` 的 `subcommands` 集合必须**一一对应**。
 > 加子命令不写进这里 → CI 红；写了不存在的命令 → 也红。
 
-启动口径（第 19、24 批）：子命令 handler 按需懒加载——`ui`（gateway）、`gw`、`video`、`voice call`、`channels`（第 19 批），以及只在单个子命令用到的约 30 个 handler（`phone`、`hub`、`agui`、`sso`、`goal`、`heartbeat`、`doctor`、`init` 等，第 24 批）都只在跑到对应命令时才动态 import，其余命令（含 `--help`）不付这部分解析成本；本机实测单次 CLI 启动中位约 260ms→215ms（第 19 批）→约 190ms（第 24 批，`--help` 219ms→190ms、`--version` 221ms→182ms）。剩余固定开销是 `src/cli.ts` 本体与 agent/tools 核心模块的解析，未拆（拆分属大重构，单独立项）。
+启动口径（第 19、24、27 批）：子命令 handler 按需懒加载——`ui`（gateway）、`gw`、`video`、`voice call`、`channels`（第 19 批），只在单个子命令用到的 handler（`phone`、`hub`、`agui`、`sso`、`goal`、`heartbeat`、`doctor`、`init` 等第 24 批约 30 个；`task`、`kanban`、`workflow`、`kb`、`notes`、`peer`、`plugin`、`creator`、`config` 等第 27 批再 32 个模块）都只在跑到对应命令时才动态 import，其余命令（含 `--help`）不付这部分解析成本；本机实测单次 CLI 启动中位约 260ms→215ms（第 19 批）→约 190ms（第 24 批）→第 27 批 `--help` 中位 191ms→187ms、`--version` 197ms→180ms（9 次取中位，VM 负载抖动大；最小值 186ms→174ms）。剩余固定开销是 `src/cli.ts` 本体（约 8.7 千行）与 agent/tools 核心模块的解析——各 handler 的 import 闭包高度重叠在核心上，单拆 handler 边际收益已小；`--help`/`--version` 真快路径需要独立入口 shim（连带构建脚本与别名/迁移/语言初始化口径），未做，拆分属大重构、单独立项。
 
 ## 运行与结论
 
