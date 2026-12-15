@@ -17,7 +17,7 @@ test("CliTest.test_version_string", () => {
   expect(USAGE).toContain("0.5.15");
 });
 
-// 第 24 批启动瘦身守卫：只在单个子命令用到的重 handler 必须动态 import
+// 第 24、27 批启动瘦身守卫：只在单个子命令用到的重 handler 必须动态 import
 // 懒加载，不许退回 cli.ts 顶部静态 import（--help 会白付解析成本）。
 // 判据看源码：这些模块只能出现在 await import(...) 里。
 test("CliTest.test_heavy_subcommand_handlers_stay_lazy", () => {
@@ -28,6 +28,13 @@ test("CliTest.test_heavy_subcommand_handlers_stay_lazy", () => {
     "sso", "goal", "scriptCli", "handoverCli", "roster", "sideEffects",
     "heartbeat", "learningCli", "costCli", "memoryGateCli", "optimizer",
     "doctor", "onboarding", "botTakeover",
+    // 第 27 批：剩余单子命令 handler + 单点使用模块
+    "configCli", "tasks", "reviewQueue", "regression", "kanban", "workflow",
+    "templates", "reconciler", "watch", "fanout", "resume", "governance",
+    "policy", "componentsCli", "trustLadder", "knowledge", "notes", "peer",
+    "peerCard", "circles", "session", "botScreen", "office", "mediaIngest",
+    "qrcode", "docCheck", "exampleTask", "wizard", "creator", "updateCheck",
+    "mcpPresets", "plugins",
   ];
   for (const mod of lazyModules) {
     expect(src).not.toContain(`from "./${mod}.ts"`);
