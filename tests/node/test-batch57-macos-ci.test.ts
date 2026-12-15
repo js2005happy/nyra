@@ -178,7 +178,8 @@ const onDarwin = process.platform === "darwin";
 test.skipIf(!onDarwin)("Batch57.test_darwin_seatbelt_echo", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "nyra-b57-darwin-"));
   const r = await runSeatbelt("echo hi", { workdir, mode: "workspace-write", allowNet: false });
-  expect(r.code).toBe(0);
+  // 第 65 批诊断：败时把 stderr 尾巴打进断言信息，CI 注解直接见死因。
+  if (r.code !== 0) throw new Error(`seatbelt echo code=${r.code} stderr尾部: ${r.stderr.slice(-500)}`);
   expect(r.stdout).toContain("hi");
 });
 
@@ -187,12 +188,13 @@ test.skipIf(!onDarwin)("Batch57.test_darwin_seatbelt_git_exit_128", async () => 
   const r = await runSeatbelt("git -C /definitely-not-here-xyz status", {
     workdir, mode: "workspace-write", allowNet: false,
   });
-  expect(r.code).toBe(128);
+  if (r.code !== 128) throw new Error(`seatbelt git code=${r.code} stderr尾部: ${r.stderr.slice(-500)}`);
 });
 
 test.skipIf(!onDarwin)("Batch57.test_darwin_seatbelt_signal_death", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "nyra-b57-darwin-"));
   const r = await runSeatbelt("kill -SEGV $$", { workdir, mode: "workspace-write", allowNet: false });
-  expect(r.code).toBe(-1);
-  expect(r.stderr).toContain("SIGSEGV");
+  if (r.code !== -1 || !r.stderr.includes("SIGSEGV")) {
+    throw new Error(`seatbelt signal code=${r.code} stderr尾部: ${r.stderr.slice(-500)}`);
+  }
 });

@@ -20,6 +20,14 @@ test("GatewayMcpCostTest.test_estimate_shown_before_call_and_limit_blocks", asyn
       fallback_enabled: false,
     },
   });
+  // 第 65 批诊断：捕获 manager 启动失败 stderr（mac 工具列表空时
+  // 断言信息直接带死因，不用翻 CI 全日志）。
+  let stderrCapture = "";
+  const origStderrWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
+    stderrCapture += String(chunk);
+    return (origStderrWrite as (...a: unknown[]) => boolean)(chunk, ...rest);
+  }) as typeof process.stderr.write;
   const info = await gw.start();
   try {
     const base = `http://127.0.0.1:${info.port}`;
@@ -28,7 +36,9 @@ test("GatewayMcpCostTest.test_estimate_shown_before_call_and_limit_blocks", asyn
     const toolsRes = await fetch(`${base}/api/mcp/tools`, { headers });
     expect(toolsRes.status).toBe(200);
     const tools = await toolsRes.json() as { tools: { name: string; estimate_usd: number; estimate_line: string }[] };
-    expect(tools.tools.map((t) => t.name)).toEqual(["mcp_fake_echo", "mcp_fake_add"]);
+    if (JSON.stringify(tools.tools.map((t) => t.name)) !== JSON.stringify(["mcp_fake_echo", "mcp_fake_add"])) {
+      throw new Error(`MCP 工具列表不符: ${JSON.stringify(tools)}；启动 stderr 尾部: ${stderrCapture.slice(-800)}`);
+    }
     expect(tools.tools[0].estimate_usd).toBe(0.02);
     expect(tools.tools[0].estimate_line).toContain("预估 $0.0200");
     // 两次调用成功（累计 0.04），第三次超上限停手。
@@ -53,6 +63,7 @@ test("GatewayMcpCostTest.test_estimate_shown_before_call_and_limit_blocks", asyn
     expect(sb.limit_usd).toBe(0.05);
     expect(sb.spent_usd).toBeCloseTo(0.04, 10);
   } finally {
+    process.stderr.write = origStderrWrite;
     await gw.stop();
   }
 });
