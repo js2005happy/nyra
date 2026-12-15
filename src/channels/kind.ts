@@ -104,7 +104,7 @@ const SLACK_FIELDS: ChannelKindField[] = [
 const WHATSAPP_FIELDS: ChannelKindField[] = [
   { key: "WHATSAPP_ACCESS_TOKEN", label: "Access token", type: "secret", required: true, secret: true, hint: "Meta 开发者后台 → WhatsApp → API 设置；也可放密码箱或环境变量" },
   { key: "WHATSAPP_PHONE_NUMBER_ID", label: "号码 id", type: "text", required: true, pattern: "^[0-9]+$", hint: "Meta 开发者后台 → WhatsApp → API 设置里的 Phone number ID（纯数字）" },
-  { key: "WHATSAPP_APP_SECRET", label: "App secret", type: "secret", required: false, secret: true, hint: "可选：配了才验 webhook 签名；不配则跳过验签（只适合测试）" },
+  { key: "WHATSAPP_APP_SECRET", label: "App secret", type: "secret", required: false, secret: true, hint: "webhook 验签用（Meta 开发者后台 → 应用设置 → 基本 → 应用密钥）；不配则拒绝全部 webhook（fail-closed），只发不收可不配" },
 ];
 
 export const CHANNEL_KINDS: Record<BotChannel, ChannelKind> = {

@@ -135,9 +135,11 @@ export function buildChannelAdapter(channel: BotChannel, home: string): ChannelA
       if (!appToken || !botToken) return null;
       return new SlackAdapter({ appToken, botToken });
     }
-    const { token, phoneNumberId } = resolveWhatsAppCredentials(home);
+    const { token, phoneNumberId, appSecret } = resolveWhatsAppCredentials(home);
     if (!token || !phoneNumberId) return null;
-    return new WhatsAppAdapter({ token, phoneNumberId });
+    // 第 46 批：app secret 必须传进去验 webhook 签名；没配时适配器
+    // handleWebhook fail-closed（不跳过验签）。
+    return new WhatsAppAdapter({ token, phoneNumberId, ...(appSecret ? { appSecret } : {}) });
   } catch {
     return null;
   }
