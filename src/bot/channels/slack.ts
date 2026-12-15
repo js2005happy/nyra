@@ -35,6 +35,7 @@
 import { BOT_ARRAY_MAX, BOT_DOWNLOAD_MAX_BYTES, BOT_WS_FRAME_MAX_BYTES, capInboundText, pushInbox, type BotChatType, type ChannelAdapter, type InboundMessage, type OutgoingMessage } from "../types.ts";
 import { readResponseCapped } from "../attachments.ts";
 import { scrubSecretText } from "../../secretScrub.ts";
+import { isMetadataHostOrIp, isPrivateOrReservedHost } from "../../net.ts";
 
 /** Slack Web API 根地址（固定，不接受调用方传任意 URL）。 */
 export const SLACK_API_BASE = "https://slack.com/api";
@@ -220,6 +221,13 @@ export class SlackAdapter implements ChannelAdapter {
       const data = (await res.json()) as { ok?: boolean; error?: string; url?: string };
       if (data.ok !== true || !data.url) {
         throw new Error(`Slack Socket Mode 连接失败：apps.connections.open（${scrubSecretText(data.error ?? "未返回 WebSocket URL", [this.appToken, this.botToken])}）`);
+      }
+      // 第 50 批：动态 WS URL 是远端给的——只许 wss 公网，私网/元数据
+      // 一律拒（不许借 Socket Mode 去连内网服务）。
+      let wsParsed: URL;
+      try { wsParsed = new URL(data.url); } catch { throw new Error("Slack Socket Mode 连接失败：返回的 WebSocket URL 不合法"); }
+      if (wsParsed.protocol !== "wss:" || isMetadataHostOrIp(wsParsed.hostname) || isPrivateOrReservedHost(wsParsed.hostname)) {
+        throw new Error("Slack Socket Mode 连接失败：返回的 WebSocket URL 不是 wss 公网地址");
       }
       return data.url;
     } catch (err) {
@@ -469,12 +477,21 @@ export class SlackAdapter implements ChannelAdapter {
     const info = await this.callApi<{ file?: { url_private?: string; name?: string; mimetype?: string } }>("files.info", { file: fileId });
     const url = info.file?.url_private;
     if (!url) throw new Error("Slack 未返回附件下载地址");
+    // 第 50 批：url_private 是远端给的、下载要带 bot Bearer——只许
+    // https 的 Slack 文件主机，私网/元数据/任意主机一律拒。
+    let fileParsed: URL;
+    try { fileParsed = new URL(url); } catch { throw new Error("Slack 附件下载地址不合法"); }
+    const fh = fileParsed.hostname.toLowerCase();
+    if (fileParsed.protocol !== "https:" || !(fh === "files.slack.com" || fh.endsWith(".slack.com") || fh.endsWith(".slack-edge.com"))) {
+      throw new Error("Slack 附件下载地址不是 Slack 文件主机，拒绝带 token 下载");
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const res = await this.fetchImpl(url, {
         headers: { Authorization: `Bearer ${this.botToken}` },
         signal: controller.signal,
+        redirect: "manual",
       });
       if (!res.ok) throw new Error(`Slack 附件下载失败（HTTP ${res.status}）`);
       // 第 46 批：流式累计封顶，超上限 abort。
