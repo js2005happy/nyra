@@ -699,9 +699,13 @@ export class BotRunner {
       }
     } catch { /* ignore */ }
     const runPromise = agent.run(text, { signal });
+    let onAbort: (() => void) | null = null;
     const aborted = new Promise<never>((_resolve, reject) => {
       if (signal.aborted) reject(new Error("已取消"));
-      else signal.addEventListener("abort", () => reject(new Error("已取消")), { once: true });
+      else {
+        onAbort = () => reject(new Error("已取消"));
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
     });
     // 取消清理：丢弃 Agent 实例；同会话的挂起审批一并取消（免得晚一步点
     // 的“批准”复活已经没了的任务）；恢复取消前快照。
@@ -714,6 +718,7 @@ export class BotRunner {
     try {
       resultText = await Promise.race([runPromise, aborted]);
     } catch (err) {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
       cancelCleanup();
       // 后台调用结束后再恢复一次快照（epoch 没变才恢复）。
       void runPromise.then(
@@ -722,6 +727,7 @@ export class BotRunner {
       );
       throw err;
     }
+    if (onAbort) signal.removeEventListener("abort", onAbort);
     if (signal.aborted) {
       // 可靠性打磨第 1 项第一批：信号已 abort，但 runPromise 先回来了
       // （它已按取消收敛成“已取消”文本）——仍按取消处理，不把“已取消”
@@ -1850,7 +1856,14 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
-    await runner.startPolling();
+    try {
+      await runner.startPolling();
+    } finally {
+      // 轮询自己结束（非信号）时摘监听：不摘的话同进程再起 Bot 会叠一层，
+      // 且下一次 Ctrl+C 先被旧 runner 的 shutdown 吞掉。
+      process.removeListener("SIGINT", shutdown);
+      process.removeListener("SIGTERM", shutdown);
+    }
     removePid(resolvedHome, cn);
     return 0;
   }
