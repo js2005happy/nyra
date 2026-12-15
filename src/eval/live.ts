@@ -12,6 +12,7 @@ import { TOOL_SCHEMAS } from '../tools.ts';
 import { RunRecorder, RunStore } from '../runs.ts';
 import { CDPBrowser } from '../cdpBrowser.ts';
 import { buildBwrapArgv } from '../sandbox.ts';
+import { PROXY_ENV_VARS, stripProxyCredentials } from '../childEnv.ts';
 import {
   checkJsonArtifact,
   checkMailbox,
@@ -67,22 +68,12 @@ export function cleanEvalEnv(home?: string): NodeJS.ProcessEnv {
   // the hsurr: surrogate for the real key). Without them its requests fail
   // with SSL WRONG_VERSION_NUMBER. The surrogate itself is fetched from authd
   // at call time and never enters the environment.
-  for (const k of [
-    'SystemRoot',
-    'WINDIR',
-    'COMSPEC',
-    'TEMP',
-    'TMP',
-    'https_proxy',
-    'HTTPS_PROXY',
-    'http_proxy',
-    'HTTP_PROXY',
-    'all_proxy',
-    'ALL_PROXY',
-    'no_proxy',
-    'NO_PROXY',
-  ])
+  for (const k of ['SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP'])
     if (process.env[k]) env[k] = process.env[k];
+  // 第 47 批：代理变量与 childEnv 一致——传之前剥掉 URL 里的凭据段
+  // （http://user:pass@host），只留 host:port。
+  for (const k of PROXY_ENV_VARS)
+    if (process.env[k]) env[k] = stripProxyCredentials(process.env[k]!);
   if (home) {
     env.NYRA_HOME = home;
     env.HOME = home;

@@ -27,6 +27,7 @@ import { dirname, join, isAbsolute } from "node:path";
 import { EvidenceStore } from "../evidence.ts";
 import { resolveNyraHome } from "../memory.ts";
 import { READONLY_TOOLS } from "../tools.ts";
+import { scrubSecretText } from "../secretScrub.ts";
 import { evalHash } from "./runner.ts";
 import { normalizeScriptedResult, type ScriptedStep } from "./scripted.ts";
 import type { EvalTask } from "./catalog.ts";
@@ -62,9 +63,9 @@ export function classifyShadowStep(tool: string): ShadowDisposition {
   return "shadowed";
 }
 
-/** 长 token 状字符串抹掉（与 runs.ts redact 同款口径：32 字以上类 token 字符串）；再截断。 */
+/** 密钥形态抹掉（统一脱敏 secretScrub：赋值/Bearer/JWT/URL userinfo 等）；再截断。 */
 export function redactShadowText(s: string, maxChars = 200): string {
-  const masked = s.replace(/[A-Za-z0-9_\-]{32,}/g, "[已隐藏]");
+  const masked = scrubSecretText(s);
   return masked.length > maxChars ? masked.slice(0, maxChars) + "…" : masked;
 }
 
