@@ -48,6 +48,7 @@ import type { VoiceConfig } from "./voice.ts";
 import type { AgentSession, Agent, LLM, VAD, stt, tts } from "@livekit/agents";
 import type { TTSVoices } from "@livekit/agents-plugin-openai";
 import type { Room } from "@livekit/rtc-node";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export class LiveKitVoiceError extends Error {}
 
@@ -645,6 +646,33 @@ function patchLiveKitCallTotals(home: string, callId: string, totals: {
  * 缺 key、配错 provider 都在进房间前明确报错（不进房间、不烧钱）。
  */
 export async function runLiveKitCall(opts: {
+  home: string;
+  room: string;
+  peer?: string | null;
+  yes?: boolean;
+  runId?: string | null;
+  config?: Record<string, unknown>;
+  env?: Record<string, string | undefined> | undefined;
+  deps?: LiveKitRunnerDeps;
+}): Promise<LiveKitCallSummary> {
+  // 第 55 批：并发通话模块计数闸（启动时快照 env 上限）。超限
+  // 在建账本/拼流水线之前就抛，不烧房间与模型钱；名额在通话
+  // 结束（成功/失败都算）后归还。
+  const callLimit = limitFromEnv("LIVEKIT_CALLS", 2, 1, 64);
+  if (activeLiveKitCalls >= callLimit) {
+    throw new LiveKitVoiceError(`LiveKit 并发通话已满（上限 ${callLimit}，NYRA_LIMIT_LIVEKIT_CALLS），等一通挂断再打`);
+  }
+  activeLiveKitCalls += 1;
+  try {
+    return await runLiveKitCallInner(opts);
+  } finally {
+    activeLiveKitCalls = Math.max(0, activeLiveKitCalls - 1);
+  }
+}
+
+let activeLiveKitCalls = 0;
+
+async function runLiveKitCallInner(opts: {
   home: string;
   room: string;
   peer?: string | null;

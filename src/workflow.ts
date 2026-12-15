@@ -58,6 +58,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, o
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, basename } from "node:path";
 import { resolveHome, loadConfig } from "./config.ts";
+import { agentGate } from "./agentGate.ts";
 import { FSYNC_COALESCE_MS } from "./fsyncCoalesce.ts";
 import {
   pinWorkflowScripts,
@@ -1722,7 +1723,15 @@ class WorkflowRunner {
         const messages: ChatMessage[] = [];
         if (step.system) messages.push({ role: "system", content: llmOverrides?.system !== undefined ? String(llmOverrides.system) : String(renderTemplate(step.system, this.scope)) });
         messages.push({ role: "user", content: prompt });
-        const resp = await provider.chat(messages);
+        // 第 55 批：llm 步的模型调用占一格全局并发闸（background）——
+        // 工作流不借任何任务树的格子，按独立后台运行计格。
+        const gateLease = await agentGate.acquire("background");
+        let resp: Awaited<ReturnType<typeof provider.chat>>;
+        try {
+          resp = await provider.chat(messages);
+        } finally {
+          gateLease.release();
+        }
         const text = extractChatText(resp);
         const usage = extractChatUsage(resp);
         const pricing = this.pricingFor(provider);
@@ -2142,7 +2151,14 @@ class WorkflowRunner {
       { role: "system", content: system },
       { role: "user", content: user },
     ];
-    const resp = await provider.chat(messages);
+    // 第 55 批：协调者决策调用同样占一格全局并发闸（background）。
+    const gateLease = await agentGate.acquire("background");
+    let resp: Awaited<ReturnType<typeof provider.chat>>;
+    try {
+      resp = await provider.chat(messages);
+    } finally {
+      gateLease.release();
+    }
     const text = extractChatText(resp);
     const usage = extractChatUsage(resp);
     const pricing = this.pricingFor(provider);

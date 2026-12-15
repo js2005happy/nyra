@@ -9,6 +9,7 @@ import { recordStandaloneEvent } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export class ScheduleError extends Error {
   constructor(message: string) { super(message); this.name = "ScheduleError"; }
@@ -56,7 +57,7 @@ export function schedulePath(home?: string): string {
 
 const AT_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export function validateTask(task: Record<string, unknown>): ScheduleTask {
+export function validateTask(task: Record<string, unknown>, opts?: { clampMaxTurns?: boolean }): ScheduleTask {
   if (typeof task.name !== "string" || !task.name.trim() || task.name.trim().length > 100) {
     throw new ScheduleError("定时任务名不能为空且不超过 100 字符");
   }
@@ -77,9 +78,16 @@ export function validateTask(task: Record<string, unknown>): ScheduleTask {
   }
   const mode = (task.mode as string) ?? "auto";
   if (!["readonly", "auto"].includes(mode)) throw new ScheduleError("定时任务只允许 readonly 或 auto");
-  const maxTurns = (task.max_turns as number) ?? 20;
-  if (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1) {
-    throw new ScheduleError("--max-turns 必须为正整数");
+  let maxTurns = (task.max_turns as number) ?? 20;
+  // 第 55 批：max_turns 有上限（默认 100），防一条定时任务无界烧轮次。
+  // 新增严格拒绝；存量文件 load 时钳到上限保留任务，不因新上限丢任务。
+  const maxTurnsCap = limitFromEnv("SCHEDULE_TASK_MAX_TURNS", 100, 1, 1000);
+  if (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > maxTurnsCap) {
+    if (opts?.clampMaxTurns && typeof maxTurns === "number" && Number.isInteger(maxTurns) && maxTurns > maxTurnsCap) {
+      maxTurns = maxTurnsCap;
+    } else {
+      throw new ScheduleError(`--max-turns 必须是 1–${maxTurnsCap} 的整数`);
+    }
   }
   // 缺口 42 第三批：agent 与 BotPolicy 的 agent 同口径（soul.ts 的
   // SOUL_AGENT_ID_RE：小写字母开头，小写字母/数字/_/-，最长 32 字）。
@@ -144,7 +152,7 @@ export function loadSchedule(path?: string): ScheduleData {
   const names = new Set<string>();
   for (const item of (raw as ScheduleData).tasks) {
     try {
-      const task = validateTask(item as unknown as Record<string, unknown>);
+      const task = validateTask(item as unknown as Record<string, unknown>, { clampMaxTurns: true });
       if (names.has(task.name)) throw new ScheduleError(`已存在同名定时任务：${task.name}`);
       tasks.push(task);
       names.add(task.name);
@@ -172,6 +180,12 @@ export function saveSchedule(data: ScheduleData, path?: string): string {
 export function addScheduleTask(data: ScheduleData, task: Record<string, unknown>): ScheduleData {
   const cleaned = validateTask(task);
   if (data.tasks.some((t) => t.name === cleaned.name)) throw new ScheduleError(`已存在同名定时任务：${cleaned.name}`);
+  // 第 55 批任务总数封顶（默认 200）：只挡新增，存量 load 不丢——
+  // 超限的旧任务表照常读、照常跑，删到上限以下才能再加。
+  const cap = limitFromEnv("SCHEDULE_TASKS", 200, 1, 10_000);
+  if (data.tasks.length >= cap) {
+    throw new ScheduleError(`定时任务已达上限（${data.tasks.length} 条，达到 ${cap} 条上限），未添加；先删掉不用的任务再加`);
+  }
   data.tasks.push(cleaned);
   return data;
 }
@@ -245,10 +259,32 @@ function isClaimedByLiveProcess(task: ScheduleTask, now: Date): boolean {
  * 认领进程还活着，不会重复派发同一条。无到期任务不回写文件。
  * 返回的是认领副本（带 claim_token），跑完用 mergeScheduleResults 并回。
  */
+/**
+ * 第 55 批单轮认领封顶（默认 20）：到期任务按 last_run 最旧优先
+ * （没跑过的最优先），只认领前 N 条；其余保持到期、不改 last_run，
+ * 下一轮再认领——积压摊到多轮消化，不一轮全派出去。延后条数
+ * 写 stderr 明示，不静默。
+ */
+function selectDueForTick(due: ScheduleTask[]): ScheduleTask[] {
+  const cap = limitFromEnv("SCHEDULE_DUE_PER_TICK", 20, 1, 1000);
+  if (due.length <= cap) return due;
+  const stampOf = (t: ScheduleTask): number => {
+    const parsed = t.last_run ? Date.parse(t.last_run) : NaN;
+    return Number.isNaN(parsed) ? -Infinity : parsed;
+  };
+  const sorted = [...due].sort((a, b) => {
+    const ta = stampOf(a);
+    const tb = stampOf(b);
+    return ta === tb ? 0 : ta < tb ? -1 : 1;
+  });
+  process.stderr.write(`定时任务本轮只认领 ${cap} 条（上限 ${cap} 条/轮），其余 ${due.length - cap} 条到期任务延后到下一轮。\n`);
+  return sorted.slice(0, cap);
+}
+
 export function claimDueScheduleTasks(path?: string, now: Date = new Date()): ScheduleTask[] {
   return withScheduleLock(path, () => {
     const data = loadSchedule(path);
-    const due = dueTasks(data, now).filter((t) => !isClaimedByLiveProcess(t, now));
+    const due = selectDueForTick(dueTasks(data, now).filter((t) => !isClaimedByLiveProcess(t, now)));
     if (due.length === 0) return [];
     const claimed: ScheduleTask[] = [];
     for (const task of due) {
@@ -339,7 +375,8 @@ export async function runDueTasks(
   now: Date = new Date(),
   onTaskResult?: TaskResultCallback,
 ): Promise<TaskRunResult[]> {
-  return runClaimedScheduleTasks(dueTasks(data, now), agentFactory, now, onTaskResult);
+  // 内存判定到期也走同一单轮封顶：未选中的不改 last_run、保持到期。
+  return runClaimedScheduleTasks(selectDueForTick(dueTasks(data, now)), agentFactory, now, onTaskResult);
 }
 
 export interface ScheduleReturnReceipt {

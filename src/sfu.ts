@@ -34,6 +34,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, wr
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export type SfuEncryption = "none" | "dtls-srtp";
 export type SfuRole = "speaker" | "listener";
@@ -217,11 +218,16 @@ export class SfuRegistry implements SfuProvider {
   private home: string;
   private nowFn: () => number;
   private emitFn: ((type: string, fields: Record<string, unknown>) => void) | null;
+  // 第 55 批（构造时快照 env 上限）：活跃房上限 + publish payload 上限。
+  private readonly roomLimit: number;
+  private readonly frameBytes: number;
 
   constructor(home: string, opts: SfuRegistryOptions = {}) {
     this.home = home;
     this.nowFn = opts.now ?? Date.now;
     this.emitFn = opts.emit ?? null;
+    this.roomLimit = limitFromEnv("SFU_ROOMS", 64, 1, 10000);
+    this.frameBytes = limitFromEnv("SFU_FRAME_BYTES", 262144, 1024, 67108864);
   }
 
   encryptionModes(): SfuEncryption[] {
@@ -267,6 +273,11 @@ export class SfuRegistry implements SfuProvider {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/.test(id)) throw new SfuError("语音房 id 只认字母数字、下划线或连字符（最多 32 字）");
     const store = loadRooms(this.home);
     if (this.findRoom(store, id)) throw new SfuError(`语音房 ${id} 已存在`);
+    // 第 55 批：活跃房（未关闭）上限，关掉的房不占名额。
+    const activeRooms = store.rooms.filter((r) => !r.closed_at).length;
+    if (activeRooms >= this.roomLimit) {
+      throw new SfuError(`语音房已满：活跃房上限 ${this.roomLimit} 个（NYRA_LIMIT_SFU_ROOMS），先关掉闲置房再建`);
+    }
     const at = new Date(this.nowFn()).toISOString();
     const room: SfuRoomMeta = {
       id, encryption, members: [], recording: false,
@@ -294,6 +305,15 @@ export class SfuRegistry implements SfuProvider {
     const existing = room.members.find((m) => m.peer === peer);
     if (existing) {
       if (existing.role !== role) {
+        // 第 55 批：角色切换也查目标角色上限——此前先以听众进房
+        // 再切说话者能绕过说话者上限。
+        const targetCount = room.members.filter((m) => m.role === role).length;
+        if (role === "speaker" && targetCount >= SFU_MAX_SPEAKERS) {
+          throw new SfuError(`语音房 ${roomId} 说话者已满（${SFU_MAX_SPEAKERS} 个）：先等有人离开再进`);
+        }
+        if (role === "listener" && targetCount >= SFU_MAX_LISTENERS) {
+          throw new SfuError(`语音房 ${roomId} 听众已满（${SFU_MAX_LISTENERS} 个）`);
+        }
         existing.role = role;
         saveRooms(this.home, store);
       }
@@ -333,6 +353,10 @@ export class SfuRegistry implements SfuProvider {
    * 录制开着且发言者已 consent 时，帧另记一份进录制文件。
    */
   publish(roomId: string, peer: string, payload: string): SfuFrame {
+    // 第 55 批：payload 字节上限（只记指纹也要先界定入参大小）。
+    if (Buffer.byteLength(payload, "utf-8") > this.frameBytes) {
+      throw new SfuError(`帧太大：payload 上限 ${this.frameBytes} 字节（NYRA_LIMIT_SFU_FRAME_BYTES）`);
+    }
     const { store, room } = this.requireRoom(roomId);
     const member = room.members.find((m) => m.peer === peer);
     if (!member) throw new SfuError(`${peer} 不在语音房 ${roomId} 里，先进房再说话`);

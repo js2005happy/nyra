@@ -55,6 +55,7 @@ import {
   type CommandRunner, type VisionImageInput,
 } from "./vision.ts";
 import type { UsageSnapshot } from "./usage.ts";
+import { FixedWindowLimiter, limitFromEnv } from "./resourceLimits.ts";
 
 export class VideoCallError extends Error {}
 
@@ -1129,22 +1130,56 @@ export function parseSignalMessage(raw: string): SignalMessage | null {
  * 间里转发；服务器不解析 offer/answer 的内容，只做中继。
  * 默认只绑 127.0.0.1（本机信令）；--host 0.0.0.0 才对外，但要自己注意防火墙。
  */
+interface SignalSocketData {
+  peerId: string;
+  room: string;
+  connectedAt: number;
+  frameLimiter: FixedWindowLimiter | null;
+  counted: boolean;
+}
+
 export class VideoSignalingServer {
   readonly url: string;
   readonly port: number;
   private rooms = new Map<string, Map<string, SignalPeer>>();
   private server: { stop: () => void; port: number } | null = null;
+  // 第 55 批连接闸（构造时快照 env 上限）：总连接 / 房间数 /
+  // 未 join 截止 / 单连接帧速率。单房 8 人与 64KiB 帧上限不动。
+  private readonly connLimit: number;
+  private readonly roomLimit: number;
+  private readonly joinMs: number;
+  private readonly framesPerMin: number;
+  private totalConnections = 0;
+  private unjoinedSockets = new Set<{ data: SignalSocketData; close: (code?: number, reason?: string) => void; send: (data: string) => void }>();
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(opts: { port: number; host?: string }) {
     this.port = opts.port;
+    this.connLimit = limitFromEnv("SIGNAL_CONNECTIONS", 128, 4, 10000);
+    this.roomLimit = limitFromEnv("SIGNAL_ROOMS", 32, 1, 10000);
+    this.joinMs = limitFromEnv("SIGNAL_JOIN_MS", 5000, 500, 60000);
+    this.framesPerMin = limitFromEnv("SIGNAL_FRAMES_PER_MIN", 600, 10, 1000000);
     const host = opts.host ?? "127.0.0.1";
     const rooms = this.rooms;
-    const server = Bun.serve<{ peerId: string; room: string }>({
+    const signal = this;
+    const server = Bun.serve<SignalSocketData>({
       port: opts.port,
       hostname: host,
       fetch(req, srv) {
-        const upgraded = srv.upgrade(req, { data: { peerId: "", room: "" } });
-        if (upgraded) return undefined;
+        if (signal.totalConnections >= signal.connLimit) {
+          return new Response(`video signaling connection limit reached (${signal.connLimit}, NYRA_LIMIT_SIGNAL_CONNECTIONS)`, { status: 429, headers: { "retry-after": "5" } });
+        }
+        const upgraded = srv.upgrade(req, {
+          data: {
+            peerId: "", room: "", connectedAt: Date.now(),
+            frameLimiter: new FixedWindowLimiter(signal.framesPerMin, 60_000),
+            counted: true,
+          },
+        });
+        if (upgraded) {
+          signal.totalConnections += 1;
+          return undefined;
+        }
         return new Response("nyra video signaling (websocket only)", { status: 200 });
       },
       websocket: {
@@ -1154,11 +1189,19 @@ export class VideoSignalingServer {
           const data = ws.data;
           data.peerId = "";
           data.room = "";
+          data.connectedAt = Date.now();
+          signal.unjoinedSockets.add(ws as unknown as { data: SignalSocketData; close: (code?: number, reason?: string) => void; send: (data: string) => void });
         },
         message(ws, message) {
           const sendError = (payload: string): void => {
             try { ws.send(JSON.stringify({ type: "error", room: ws.data.room ?? "", from: "server", payload })); } catch { /* ignore */ }
           };
+          // 第 55 批：单连接帧速率闸先于解析。
+          if (ws.data.frameLimiter && !ws.data.frameLimiter.tryAcquire(Date.now())) {
+            sendError(`信令帧太密：单连接每分钟最多 ${signal.framesPerMin} 帧（NYRA_LIMIT_SIGNAL_FRAMES_PER_MIN）`);
+            try { ws.close(1008, "frame rate limit"); } catch { /* ignore */ }
+            return;
+          }
           const parsed = parseSignalMessage(String(message));
           if (!parsed) {
             sendError("信令帧不对：须是 JSON 对象，type 在白名单内，room/from 为不超过 200 字的字符串");
@@ -1194,6 +1237,16 @@ export class VideoSignalingServer {
               sendError(`房间人数已满（最多 ${SIGNAL_ROOM_MAX_PEERS} 人）`);
               return;
             }
+            // 第 55 批：房间总数闸——join 新房超限回 error 帧，
+            // 进已有房不受影响；换房且旧房只剩自己时旧房会随
+            // 离开删除，不重复计数。
+            if (!existing) {
+              const willFreeOld = data.room && data.room !== parsed.room && rooms.get(data.room)?.size === 1 ? 1 : 0;
+              if (rooms.size - willFreeOld >= signal.roomLimit) {
+                sendError(`信令房间已满（上限 ${signal.roomLimit} 个，NYRA_LIMIT_SIGNAL_ROOMS），等有房间空出来再建新房`);
+                return;
+              }
+            }
             // 重复 join 先清旧房（同房重进也先摘旧登记再进）。
             leaveCurrentRoom();
             let room = rooms.get(parsed.room);
@@ -1204,6 +1257,7 @@ export class VideoSignalingServer {
             const others = [...room.keys()];
             data.peerId = parsed.from;
             data.room = parsed.room;
+            signal.unjoinedSockets.delete(ws as unknown as { data: SignalSocketData; close: (code?: number, reason?: string) => void; send: (data: string) => void });
             room.set(parsed.from, { ws: ws as unknown as SignalPeer["ws"], peerId: parsed.from });
             try { ws.send(JSON.stringify({ type: "joined", room: parsed.room, from: "server", payload: { peers: others } })); } catch { /* ignore */ }
             for (const [id, peer] of room) {
@@ -1240,6 +1294,11 @@ export class VideoSignalingServer {
         },
         close(ws) {
           const data = ws.data;
+          if (data.counted) {
+            data.counted = false;
+            signal.totalConnections = Math.max(0, signal.totalConnections - 1);
+          }
+          signal.unjoinedSockets.delete(ws as unknown as { data: SignalSocketData; close: (code?: number, reason?: string) => void; send: (data: string) => void });
           if (!data.room || !data.peerId) return;
           const room = rooms.get(data.room);
           if (!room) return;
@@ -1255,11 +1314,32 @@ export class VideoSignalingServer {
     });
     this.server = server as unknown as { stop: () => void; port: number };
     this.url = `ws://${host === "0.0.0.0" ? "127.0.0.1" : host}:${server.port}`;
+    this.sweepTimer = setInterval(() => this.sweep(Date.now()), 1000);
+    this.sweepTimer.unref?.();
+  }
+
+  /** 第 55 批：未 join 截止清扫（时钟注入供测试），超限 close 1008。 */
+  sweep(nowMs: number): void {
+    for (const ws of [...this.unjoinedSockets]) {
+      if (nowMs - ws.data.connectedAt > this.joinMs) {
+        try {
+          ws.send(JSON.stringify({
+            type: "error", room: "", from: "server",
+            payload: `join 超时：连上后 ${this.joinMs} 毫秒内须发 join（NYRA_LIMIT_SIGNAL_JOIN_MS）`,
+          }));
+        } catch { /* ignore */ }
+        try { ws.close(1008, "join timeout"); } catch { /* ignore */ }
+        this.unjoinedSockets.delete(ws);
+      }
+    }
   }
 
   stop(): void {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
     try { this.server?.stop(); } catch { /* ignore */ }
     this.rooms.clear();
+    this.unjoinedSockets.clear();
   }
 }
 

@@ -41,6 +41,7 @@ import {
   type RegisteredHubDevice,
 } from "./hub.ts";
 import { recordStandaloneEvent } from "./runs.ts";
+import { FixedWindowLimiter, limitFromEnv } from "./resourceLimits.ts";
 import { trimMapFifo, trimSetFifo } from "./bounded.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
@@ -243,7 +244,7 @@ export function parseHubRelayUrl(url: string): { host: string; port: number } {
 // ---------------------------------------------------------------- 中继
 
 interface RelayPeer {
-  ws: { send: (data: string) => void; close: () => void };
+  ws: { send: (data: string) => void; close: (code?: number, reason?: string) => void };
   name: string;
   /** 中继本机注册表里的设备 id（事件与在线状态用它，路由用名字）。 */
   deviceId: string;
@@ -255,6 +256,14 @@ interface RelaySocketData {
   deviceId: string;
   name: string;
   lastPingAt: number;
+  /** 第 55 批连接闸：连上时刻（hello 截止从这里算）。 */
+  connectedAt: number;
+  /** 坏帧/未 hello 帧计数，达 8 次 close 1008。 */
+  badFrames: number;
+  /** 单连接帧速率闸（构造时按快照上限建）。 */
+  frameLimiter: FixedWindowLimiter | null;
+  /** 是否已计入总/未鉴权连接数（close 时据此扣回，防重复扣）。 */
+  counted: boolean;
 }
 
 /**
@@ -272,45 +281,33 @@ export class HubRelay {
   private peers = new Map<string, Set<RelayPeer>>();
   private server: { stop: () => void; port: number } | null = null;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  // 第 55 批连接闸（构造时快照 env 上限，改 env 须重启中继）：
+  // 总连接 / 未鉴权连接 / hello 截止 / 单设备 socket / 单连接帧速率。
+  private readonly connLimit: number;
+  private readonly unauthLimit: number;
+  private readonly helloMs: number;
+  private readonly socketsPerDevice: number;
+  private readonly framesPerMin: number;
+  private totalConnections = 0;
+  private unauthConnections = 0;
+  private unauthSockets = new Set<{ data: RelaySocketData; close: (code?: number, reason?: string) => void; send: (data: string) => void }>();
 
   constructor(
     private home: string,
     opts: { port?: number; host?: string },
   ) {
     this.host = opts.host ?? "127.0.0.1";
+    this.connLimit = limitFromEnv("HUB_CONNECTIONS", 64, 4, 10000);
+    this.unauthLimit = limitFromEnv("HUB_UNAUTH_CONNECTIONS", 16, 1, 1000);
+    this.helloMs = limitFromEnv("HUB_HELLO_MS", 5000, 500, 60000);
+    this.socketsPerDevice = limitFromEnv("HUB_SOCKETS_PER_DEVICE", 8, 1, 256);
+    this.framesPerMin = limitFromEnv("HUB_FRAMES_PER_MIN", 600, 10, 1000000);
     const port = opts.port ?? HUB_DEFAULT_PORT;
     const peers = this.peers;
     const homeDir = this.home;
-    const dropPeer = (name: string, peer: RelayPeer): void => {
-      const set = peers.get(name);
-      if (!set) return;
-      set.delete(peer);
-      if (set.size > 0) return;
-      peers.delete(name);
-      // 第 44 批：peers 表已摘除，落盘失败不回滚路由表（对端确实断了），
-      // 但要明示——在线状态可能还显示在线，别静默吞。
-      try {
-        markDeviceOffline(homeDir, peer.deviceId);
-      } catch (err: unknown) {
-        process.stderr.write(`中继：设备 ${name} 下线状态落盘失败（账本可能仍显示在线）：${err instanceof Error ? err.message : String(err)}\n`);
-      }
-      try {
-        recordStandaloneEvent(homeDir, "hub_peer_disconnected", { device_id: peer.deviceId });
-      } catch (err: unknown) {
-        process.stderr.write(`中继：hub_peer_disconnected 事件落盘失败：${err instanceof Error ? err.message : String(err)}\n`);
-      }
-    };
-    const sweep = (): void => {
-      const now = Date.now();
-      for (const [name, set] of [...peers.entries()]) {
-        for (const peer of [...set]) {
-          if (now - peer.lastPingAt > HUB_PEER_SILENT_MS) {
-            try { peer.ws.close(); } catch { /* ignore */ }
-            dropPeer(name, peer);
-          }
-        }
-      }
-    };
+    const dropPeer = (name: string, peer: RelayPeer): void => this.dropPeer(name, peer);
+    const sweep = (): void => this.sweep(Date.now());
+    const relay = this;
     const relayHost = this.host;
     const server = Bun.serve<RelaySocketData>({
       port,
@@ -322,8 +319,27 @@ export class HubRelay {
         if (req.headers.get("origin") !== null) {
           return new Response("forbidden: browser origin not allowed", { status: 403 });
         }
-        const upgraded = srv.upgrade(req, { data: { deviceId: "", name: "", lastPingAt: Date.now() } });
-        if (upgraded) return undefined;
+        // 第 55 批：总连接 / 未鉴权连接闸在 upgrade 前查，超限 429
+        // （新连接必然未鉴权，两道都查）。文案带上限与 env 名。
+        if (relay.totalConnections >= relay.connLimit) {
+          return new Response(`hub relay connection limit reached (${relay.connLimit}, NYRA_LIMIT_HUB_CONNECTIONS)`, { status: 429, headers: { "retry-after": "5" } });
+        }
+        if (relay.unauthConnections >= relay.unauthLimit) {
+          return new Response(`hub relay unauthenticated connection limit reached (${relay.unauthLimit}, NYRA_LIMIT_HUB_UNAUTH_CONNECTIONS)`, { status: 429, headers: { "retry-after": "5" } });
+        }
+        const upgraded = srv.upgrade(req, {
+          data: {
+            deviceId: "", name: "", lastPingAt: Date.now(),
+            connectedAt: Date.now(), badFrames: 0,
+            frameLimiter: new FixedWindowLimiter(relay.framesPerMin, 60_000),
+            counted: true,
+          },
+        });
+        if (upgraded) {
+          relay.totalConnections += 1;
+          relay.unauthConnections += 1;
+          return undefined;
+        }
         return new Response("nyra hub relay (websocket only)", { status: 200 });
       },
       websocket: {
@@ -334,18 +350,32 @@ export class HubRelay {
           ws.data.deviceId = "";
           ws.data.name = "";
           ws.data.lastPingAt = Date.now();
+          ws.data.connectedAt = Date.now();
+          ws.data.badFrames = 0;
+          relay.unauthSockets.add(ws as unknown as { data: RelaySocketData; close: (code?: number, reason?: string) => void; send: (data: string) => void });
         },
         message(ws, message) {
-          const raw = String(message);
-          const frame = parseHubFrame(raw);
+          const data = ws.data;
           const send = (f: HubFrame): void => {
             try { ws.send(encodeHubFrame(f)); } catch { /* ignore */ }
           };
-          if (!frame) {
-            send({ type: "error", from: "relay", message: "帧不对：不是合法的 JSON 帧，或超过 64 KiB" });
+          // 第 55 批：单连接帧速率闸先于解析（坏帧洪泛也计入速率）。
+          if (data.frameLimiter && !data.frameLimiter.tryAcquire(Date.now())) {
+            send({ type: "error", from: "relay", message: `帧太密：单连接每分钟最多 ${relay.framesPerMin} 帧（NYRA_LIMIT_HUB_FRAMES_PER_MIN）` });
+            try { ws.close(1008, "frame rate limit"); } catch { /* ignore */ }
             return;
           }
-          const data = ws.data;
+          const raw = String(message);
+          const frame = parseHubFrame(raw);
+          if (!frame) {
+            // 第 55 批：坏帧计数，8 次 close 1008（不让坏帧无限刷 error 回包）。
+            data.badFrames += 1;
+            send({ type: "error", from: "relay", message: "帧不对：不是合法的 JSON 帧，或超过 64 KiB" });
+            if (data.badFrames >= 8) {
+              try { ws.close(1008, "too many bad frames"); } catch { /* ignore */ }
+            }
+            return;
+          }
           if (frame.type === "hello") {
             // 第 46 批：hello 的 from 必须就是它自报的名字（连接身份
             // 以此绑定，之后每帧 from 都须与之相等）。
@@ -381,6 +411,13 @@ export class HubRelay {
               try { ws.close(); } catch { /* ignore */ }
               return;
             }
+            // 第 55 批：单设备 socket 上限（会话长连接 + 短连接共用
+            // 名额），超限 error + close 1008，不顶掉先连的。
+            if ((peers.get(frame.name)?.size ?? 0) >= relay.socketsPerDevice) {
+              send({ type: "error", from: "relay", message: `设备 ${frame.name} 连接太多：单设备最多 ${relay.socketsPerDevice} 条连接（NYRA_LIMIT_HUB_SOCKETS_PER_DEVICE）` });
+              try { ws.close(1008, "too many sockets for device"); } catch { /* ignore */ }
+              return;
+            }
             // 第 44 批：先落盘（在线状态）成功再登记 peers 并回 hello_ok；
             // 落盘失败回滚登记、明示并回 error，不让对端以为连上了。
             try {
@@ -394,6 +431,9 @@ export class HubRelay {
             data.deviceId = known.id;
             data.name = frame.name;
             data.lastPingAt = Date.now();
+            // 第 55 批：hello 成功离开未鉴权集合（名额还给新连接）。
+            relay.unauthConnections = Math.max(0, relay.unauthConnections - 1);
+            relay.unauthSockets.delete(ws as unknown as { data: RelaySocketData; close: (code?: number, reason?: string) => void; send: (data: string) => void });
             let set = peers.get(frame.name);
             if (!set) {
               set = new Set();
@@ -414,7 +454,12 @@ export class HubRelay {
             return;
           }
           if (!data.deviceId) {
+            // 第 55 批：未 hello 帧与坏帧同计数，8 次 close 1008。
+            data.badFrames += 1;
             send({ type: "error", from: "relay", message: "先发 hello 打招呼" });
+            if (data.badFrames >= 8) {
+              try { ws.close(1008, "too many pre-hello frames"); } catch { /* ignore */ }
+            }
             return;
           }
           // 第 46 批：from 绑定连接身份——连上后冒充别的设备发帧
@@ -473,6 +518,13 @@ export class HubRelay {
         },
         close(ws) {
           const data = ws.data;
+          // 第 55 批：连接计数扣回（未鉴权断开的也扣未鉴权名额）。
+          if (data.counted) {
+            data.counted = false;
+            relay.totalConnections = Math.max(0, relay.totalConnections - 1);
+            if (!data.deviceId) relay.unauthConnections = Math.max(0, relay.unauthConnections - 1);
+          }
+          relay.unauthSockets.delete(ws as unknown as { data: RelaySocketData; close: (code?: number, reason?: string) => void; send: (data: string) => void });
           if (!data.deviceId) return;
           const set = peers.get(data.name);
           if (!set) return;
@@ -485,9 +537,60 @@ export class HubRelay {
     this.server = server as unknown as { stop: () => void; port: number };
     this.port = server.port ?? port;
     this.url = `ws://${this.host === "0.0.0.0" ? "127.0.0.1" : this.host}:${server.port}`;
-    this.sweepTimer = setInterval(sweep, HUB_PING_INTERVAL_MS);
+    // 第 55 批：sweep 节奏跟 hello 截止走（默认 5 秒），未鉴权
+    // 连接不至于占名额到下一个 30 秒心跳清扫。
+    this.sweepTimer = setInterval(sweep, Math.min(HUB_PING_INTERVAL_MS, this.helloMs));
     this.sweepTimer.unref?.();
     recordStandaloneEvent(homeDir, "hub_relay_started", { host: this.host, port: this.port });
+  }
+
+  private dropPeer(name: string, peer: RelayPeer): void {
+    const set = this.peers.get(name);
+    if (!set) return;
+    set.delete(peer);
+    if (set.size > 0) return;
+    this.peers.delete(name);
+    // 第 44 批：peers 表已摘除，落盘失败不回滚路由表（对端确实断了），
+    // 但要明示——在线状态可能还显示在线，别静默吞。
+    try {
+      markDeviceOffline(this.home, peer.deviceId);
+    } catch (err: unknown) {
+      process.stderr.write(`中继：设备 ${name} 下线状态落盘失败（账本可能仍显示在线）：${err instanceof Error ? err.message : String(err)}\n`);
+    }
+    try {
+      recordStandaloneEvent(this.home, "hub_peer_disconnected", { device_id: peer.deviceId });
+    } catch (err: unknown) {
+      process.stderr.write(`中继：hub_peer_disconnected 事件落盘失败：${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  }
+
+  /**
+   * 清扫（时钟注入供测试）：已鉴权 peer 静默超 HUB_PEER_SILENT_MS
+   * 断开；第 55 批扩到未鉴权集合——连上后 hello 截止
+   * （NYRA_LIMIT_HUB_HELLO_MS）内没打招呼的 close 1008，
+   * 不让未鉴权连接无限占名额。
+   */
+  sweep(nowMs: number): void {
+    for (const [name, set] of [...this.peers.entries()]) {
+      for (const peer of [...set]) {
+        if (nowMs - peer.lastPingAt > HUB_PEER_SILENT_MS) {
+          try { peer.ws.close(); } catch { /* ignore */ }
+          this.dropPeer(name, peer);
+        }
+      }
+    }
+    for (const ws of [...this.unauthSockets]) {
+      if (nowMs - ws.data.connectedAt > this.helloMs) {
+        try {
+          ws.send(encodeHubFrame({
+            type: "error", from: "relay",
+            message: `hello 超时：连上后 ${this.helloMs} 毫秒内须发 hello（NYRA_LIMIT_HUB_HELLO_MS）`,
+          }));
+        } catch { /* ignore */ }
+        try { ws.close(1008, "hello timeout"); } catch { /* ignore */ }
+        this.unauthSockets.delete(ws);
+      }
+    }
   }
 
   /** 当前连着的设备名字（路由键）。 */
@@ -500,6 +603,7 @@ export class HubRelay {
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.sweepTimer = null;
     this.peers.clear();
+    this.unauthSockets.clear();
   }
 }
 

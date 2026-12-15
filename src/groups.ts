@@ -34,7 +34,8 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { Agent, AgentError } from "./agent.ts";
+import { Agent, AgentError, DelegationBudget } from "./agent.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 import { runWithTimeoutCancel } from "./cancel.ts";
 import {
   loadConfig,
@@ -518,6 +519,19 @@ export interface BotTurnContext {
    * 未确认停下上报，迟到结果丢弃、不进群记录。
    */
   signal?: AbortSignal;
+  /**
+   * 第 55 批群委派共享预算：一条机主消息建一份，全体成员 Agent 共用
+   * 同一个对象（delegateDepth=1）——成员各自委派的子 agent 总数被
+   * 这份预算封顶，不再每成员一份默认额度叠加放大。0 = 成员不可委派。
+   */
+  delegateBudget?: DelegationBudget;
+}
+
+/** 每条机主消息一份的群委派共享预算（默认全体成员合计 8 次委派）。 */
+export function newGroupDelegateBudget(): DelegationBudget {
+  return new DelegationBudget(
+    limitFromEnv("GROUP_DELEGATE_CALLS_PER_MESSAGE", 8, 0, 64),
+  );
 }
 
 export interface BotTurnResult {
@@ -576,6 +590,8 @@ export class GroupStore {
   readonly sandbox: { backend?: string | null; mode?: SandboxMode; allowNet?: boolean } | null;
   readonly jevDecider: JevDecider | null | undefined;
   private sendQueue = new Map<string, Promise<void>>();
+  /** 第 55 批：每房间串行队列深度（在跑+排队），超限明示拒绝不堆积。 */
+  private sendQueueDepth = new Map<string, number>();
   /** 已解锁的密码箱缓存：600k 次 PBKDF2 只在进程里算一次（审查报告第 1 项的性能点）。
    * 第 39 批：按 vault.json 签名失效——密码箱后来被建/改密码/换文件，
    * 下一次调用重解锁，不拿旧钥写新箱；负结果也只在签名不变时复用。 */
@@ -874,20 +890,33 @@ export class GroupStore {
     roomId: string,
     fn: () => Promise<T>,
   ): Promise<T> {
+    // 第 55 批每房间排队封顶（默认 20，含在跑的那条）：send 与改 Key
+    // 等串行操作共用这条队列，超限抛 GroupError 明示排队已满，不让
+    // 闭包（每条都攥着整轮上下文）无界堆积。
+    const cap = limitFromEnv("GROUP_SEND_QUEUE_PER_ROOM", 20, 1, 1000);
+    const depth = this.sendQueueDepth.get(roomId) ?? 0;
+    if (depth >= cap) {
+      throw new GroupError(`群 ${roomId} 发送排队已满（每房间上限 ${cap} 条），请稍后再发`);
+    }
+    this.sendQueueDepth.set(roomId, depth + 1);
     const prev = this.sendQueue.get(roomId) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((r) => {
       release = r;
     });
-    this.sendQueue.set(
-      roomId,
-      prev.then(() => current),
-    );
-    await prev;
+    const tail = prev.then(() => current);
+    this.sendQueue.set(roomId, tail);
     try {
+      await prev;
       return await fn();
     } finally {
       release();
+      const left = (this.sendQueueDepth.get(roomId) ?? 1) - 1;
+      if (left <= 0) this.sendQueueDepth.delete(roomId);
+      else this.sendQueueDepth.set(roomId, left);
+      // 队列空了删 Map 条目（长驻进程不按房间数永久留链）；后面还有
+      // 排队者时 tail 已被换掉，不误删别人的链。
+      if (this.sendQueue.get(roomId) === tail) this.sendQueue.delete(roomId);
     }
   }
 
@@ -918,6 +947,18 @@ export class GroupStore {
     }
     const dir = join(this.root, id);
     if (existsSync(dir)) throw new GroupError(`群 ${id} 已存在`);
+    // 第 55 批房间数封顶（默认 100）：只挡新建，存量房间照常读/发。
+    const roomCap = limitFromEnv("GROUP_ROOMS", 100, 1, 10_000);
+    let roomCount = 0;
+    if (existsSync(this.root)) {
+      for (const name of readdirSync(this.root)) {
+        try { if (lstatSync(join(this.root, name)).isSymbolicLink()) continue; } catch { continue; }
+        if (existsSync(join(this.root, name, "room.json"))) roomCount += 1;
+      }
+    }
+    if (roomCount >= roomCap) {
+      throw new GroupError(`群房间已达上限（${roomCount} 个，达到 ${roomCap} 个上限），未创建；先删掉不用的群再建`);
+    }
     const data: RoomData = {
       id,
       name: roomName,
@@ -1191,6 +1232,11 @@ export class GroupStore {
       // 群聊机器人跑 shell 走网关/CLI 同一沙箱配置；显式后端不可用时
       // toolShell fail-closed，命令不执行。
       sandbox: this.sandbox ?? null,
+      // 第 55 批：成员是 depth 1、共用本条机主消息的委派预算、走
+      // background 闸门类（不与机主前台任务抢同一档并发）。
+      delegateDepth: 1,
+      delegateBudget: ctx.delegateBudget ?? newGroupDelegateBudget(),
+      gateClass: "background",
     });
     const text = await agent.run(prompt, { signal: ctx.signal });
     const switches = (provider as unknown as { switches?: unknown }).switches;
@@ -1215,6 +1261,7 @@ export class GroupStore {
     bot: Bot,
     transcript: RoomMessage[],
     allowedTools?: string[] | null,
+    delegateBudget?: DelegationBudget,
   ): Promise<RoomMessage> {
     const botHome = join(this.root, validateIdentifier(room.id, "群 ID"), "bots", validateIdentifier(bot.id, "机器人 ID")); // 第 48 批：磁盘 bot.id 拼路径前验
     const ctx: BotTurnContext = {
@@ -1224,6 +1271,9 @@ export class GroupStore {
       memoryPath: join(botHome, "MEMORY.md"),
       sessionId: `group-${room.id}-${bot.id}`,
       ...(normalizeAllowedTools(allowedTools) ? { allowedTools: normalizeAllowedTools(allowedTools)! } : {}),
+      // 调用方没给共享预算（swarm 单轮等）也现建一份封顶，不回落到
+      // 每成员一份默认额度。
+      delegateBudget: delegateBudget ?? newGroupDelegateBudget(),
     };
     const runner =
       this.botRunner ?? ((b, p, c) => this.defaultBotRunner(b, p, c));
@@ -1316,13 +1366,13 @@ export class GroupStore {
   async runOneBot(
     roomId: string,
     botId: string,
-    opts: { emit?: (type: string, fields: Record<string, unknown>) => void; allowedTools?: string[] | null } = {},
+    opts: { emit?: (type: string, fields: Record<string, unknown>) => void; allowedTools?: string[] | null; delegateBudget?: DelegationBudget } = {},
   ): Promise<RoomMessage> {
     return this.runSerialized(roomId, async () => {
       const room = this.readRoom(roomId);
       const bot = room.bots.map((raw) => parseBot(raw)).find((b) => b.id === botId);
       if (!bot) throw new GroupError(`机器人不存在：${botId}`);
-      const entry = await this.runBot(room, bot, [...room.messages], opts.allowedTools ?? null);
+      const entry = await this.runBot(room, bot, [...room.messages], opts.allowedTools ?? null, opts.delegateBudget);
       // G-P2-1：bot 的回复是总线上的 publish 消息，先过拦截器再进群记录。
       // 丢弃时不进群记录，返回空 error 条目——chiefGroup 按失败计、groupChat
       // 按丢弃计（runBot 的失败条目总有正文，空 error 条目只可能是被丢弃）。
@@ -1450,6 +1500,9 @@ export class GroupStore {
       throw new GroupError(`消息被拦截器丢弃（规则 ${incoming.matched.join("、")}）`);
     }
     const incomingText = incoming.verdict === "rewrite" ? incoming.text : text;
+    // 第 55 批：每条机主消息建一份共享委派预算（全体成员、全部轮次
+    // 共用同一对象）；排队中的下一条消息是另一份，互不挤占。
+    const delegateBudget = newGroupDelegateBudget();
     return this.runSerialized(roomId, async () => {
       const room = this.readRoom(roomId);
       const bots = room.bots.map((raw) => parseBot(raw));
@@ -1480,6 +1533,9 @@ export class GroupStore {
         content: incomingText,
         time: stamp(),
       };
+      // 房间历史不截断（机主决策，第 55 批只登记不改）：room.json 随
+      // 发言无界增长是已知取舍，进模型的是 formatTranscriptSections
+      // 的最近窗口；要改先经机主拍板，不顺手剪历史。
       room.messages.push(userEntry);
       newEntries.push(userEntry);
       // 合并结果回填快照：跨进程并发追加的消息进后续轮次记录，
@@ -1489,7 +1545,7 @@ export class GroupStore {
         // 轮内快照：并行 bot 看到同一份轮次开始前的记录。
         const transcript = [...room.messages];
         const results = await Promise.all(
-          answering.map((bot) => this.runBot(room, bot, transcript)),
+          answering.map((bot) => this.runBot(room, bot, transcript, null, delegateBudget)),
         );
         for (const entry of results) {
           // G-P2-1：bot 的回复是总线上的 publish 消息，先过拦截器再进群记录；

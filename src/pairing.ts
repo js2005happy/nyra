@@ -24,6 +24,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, u
 import { join } from "node:path";
 import { createSocket, type Socket } from "node:dgram";
 import { resolveNyraHome } from "./memory.ts";
+import { FixedWindowLimiter, limitFromEnv } from "./resourceLimits.ts";
 
 export const DISCOVERY_PORT = 47831;
 export const DISCOVERY_MAGIC = "NYRA-PAIR-SEARCH";
@@ -239,10 +240,17 @@ export function buildDiscoveryReply(name: string, httpPort: number): string {
 /** UDP 发现应答：收到 NYRA-PAIR-SEARCH 的广播后回包（JSON：名字 + HTTP 端口）。 */
 export function startDiscoveryResponder(opts: { name?: string; httpPort: number; onError?: (err: Error) => void }): Socket {
   const sock = createSocket("udp4");
+  // 第 55 批：发现应答全局速率闸（启动时快照），超限静默丢弃——
+  // UDP 广播放大面不回任何错误包，免得被借去打别人。
+  const replyLimiter = new FixedWindowLimiter(
+    limitFromEnv("DISCOVERY_REPLIES_PER_MIN", 60, 1, 100000),
+    60_000,
+  );
   sock.on("message", (msg, rinfo) => {
     const text = msg.toString("utf-8").trim();
     const parts = text.split(" ");
     if (parts.length !== 2 || parts[0] !== DISCOVERY_MAGIC) return;
+    if (!replyLimiter.tryAcquire(Date.now())) return;
     const payload = buildDiscoveryReply(opts.name ?? "Nyra", opts.httpPort);
     sock.send(payload, rinfo.port, rinfo.address);
   });

@@ -28,6 +28,73 @@ export function limitFromEnv(name: string, fallback: number, min: number, max: n
 }
 
 /**
+ * 固定窗口速率闸（第 55 批连接与速率闸）：窗口内最多 limit 次，
+ * 窗口从第一次取用起算、到期整窗重置（不做滑动窗口——闸的目的是
+ * 界定洪泛量级，不是精确配额）。时钟注入：tryAcquire(nowMs)，
+ * 生产传 Date.now()，测试传假时钟，不断墙钟。
+ */
+export class FixedWindowLimiter {
+  private windowStartMs: number | null = null;
+  private used = 0;
+  constructor(
+    readonly limit: number,
+    readonly windowMs: number,
+  ) {}
+  /** 窗口内还有名额就占一个返回 true；满了返回 false（不占）。 */
+  tryAcquire(nowMs: number): boolean {
+    if (this.windowStartMs === null || nowMs - this.windowStartMs >= this.windowMs) {
+      this.windowStartMs = nowMs;
+      this.used = 0;
+    }
+    if (this.used >= this.limit) return false;
+    this.used += 1;
+    return true;
+  }
+  /** 本窗口已用次数（窗口已过期时为 0）。 */
+  count(nowMs: number): number {
+    if (this.windowStartMs === null || nowMs - this.windowStartMs >= this.windowMs) return 0;
+    return this.used;
+  }
+  /** 距窗口重置还剩多少毫秒（未开窗/已过期为 0）；给 Retry-After 用。 */
+  retryAfterMs(nowMs: number): number {
+    if (this.windowStartMs === null) return 0;
+    return Math.max(0, this.windowStartMs + this.windowMs - nowMs);
+  }
+}
+
+/**
+ * 按键（IP 等）分桶的固定窗口闸：每键一个 FixedWindowLimiter。
+ * 键表本身封顶——洪泛换 IP 能把表撑爆，超 maxKeys 时先清过期桶，
+ * 还超就按插入序淘汰最旧（被淘汰的键下次来重新开窗，量级仍受闸管）。
+ */
+export class KeyedFixedWindowLimiter {
+  private buckets = new Map<string, FixedWindowLimiter>();
+  constructor(
+    private readonly limit: number,
+    private readonly windowMs: number,
+    private readonly maxKeys = 4096,
+  ) {}
+  tryAcquire(key: string, nowMs: number): boolean {
+    let bucket = this.buckets.get(key);
+    if (!bucket) {
+      if (this.buckets.size >= this.maxKeys) {
+        for (const [k, b] of this.buckets) {
+          if (b.count(nowMs) === 0) this.buckets.delete(k);
+        }
+        while (this.buckets.size >= this.maxKeys) {
+          const oldest = this.buckets.keys().next().value;
+          if (oldest === undefined) break;
+          this.buckets.delete(oldest);
+        }
+      }
+      bucket = new FixedWindowLimiter(this.limit, this.windowMs);
+      this.buckets.set(key, bucket);
+    }
+    return bucket.tryAcquire(nowMs);
+  }
+}
+
+/**
  * 流式文本累积封顶：保留前 maxChars 字符，超限部分丢弃并计数。
  * 工具结果进上下文前本就截到 8000 字（tools.truncate），累积阶段
  * 封顶不改变可见语义，只把内存从「命令跑多久涨多久」界定住。

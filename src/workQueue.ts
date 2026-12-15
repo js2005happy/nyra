@@ -25,6 +25,7 @@ import { RunStore } from "./runs.ts";
 import { rendezvousEpoch, routeKey } from "./rendezvous.ts";
 import { withFileLock } from "./fileLock.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export const WORK_QUEUE_FILE = "work-queue.json";
 export const WORK_QUEUE_DEFAULT_LEASE_MS = 60_000;
@@ -160,16 +161,56 @@ function newLeaseToken(): string {
  */
 export function enqueueTask(home: string, key: string, payload: string, idempotencyKey?: string): WorkTask {
   if (!key.trim()) throw new WorkQueueError("入队须给路由 key（没 key 没法路由到节点）");
+  // 第 55 批入队放大封顶：key/幂等键与 payload 长度先验（账本只存
+  // payload 哈希，但超长输入本身就是放大面，且 key 原样进账本）。
+  const keyCap = limitFromEnv("WORK_QUEUE_KEY_CHARS", 200, 10, 10_000);
+  if (key.length > keyCap) throw new WorkQueueError(`路由 key 太长（${key.length} 字符，超过 ${keyCap} 字符上限），未入队`);
+  if (idempotencyKey !== undefined && idempotencyKey.length > keyCap) {
+    throw new WorkQueueError(`幂等键太长（${idempotencyKey.length} 字符，超过 ${keyCap} 字符上限），未入队`);
+  }
+  const payloadCap = limitFromEnv("WORK_QUEUE_PAYLOAD_CHARS", 65536, 1024, 16 * 1024 * 1024);
+  if (payload.length > payloadCap) {
+    throw new WorkQueueError(`任务 payload 太长（${payload.length} 字符，超过 ${payloadCap} 字符上限），未入队`);
+  }
   const { task, created } = withQueueLock(home, () => enqueueTaskLocked(home, key, payload, idempotencyKey));
   if (created) recordQueueEvent(home, "work_task_enqueued", { task: task.id, key });
   return task;
 }
 
+/**
+ * 第 55 批：终态（completed/failed）保留上限，入队时剪最旧的。
+ * 注意这会缩短幂等窗口：被剪掉的终态任务再用同一幂等键提交会
+ * 当新任务重新入队——保留条数就是幂等记忆的长度，机主可调
+ * NYRA_LIMIT_WORK_QUEUE_TERMINAL_KEEP 放宽。返回剪掉条数。
+ */
+function pruneTerminalTasks(store: WorkQueueStore): number {
+  const keep = limitFromEnv("WORK_QUEUE_TERMINAL_KEEP", 1000, 0, 1_000_000);
+  const terminal = store.tasks
+    .filter((t) => t.status === "completed" || t.status === "failed")
+    .sort((a, b) => String(a.completed_at ?? a.created_at).localeCompare(String(b.completed_at ?? b.created_at)));
+  if (terminal.length <= keep) return 0;
+  const drop = new Set(terminal.slice(0, terminal.length - keep).map((t) => t.id));
+  store.tasks = store.tasks.filter((t) => !drop.has(t.id));
+  return drop.size;
+}
+
 function enqueueTaskLocked(home: string, key: string, payload: string, idempotencyKey?: string): { task: WorkTask; created: boolean } {
   const store = loadWorkQueue(home);
+  const pruned = pruneTerminalTasks(store);
   const idem = idempotencyKey ?? `idem-${createHash("sha256").update(`${key}\0${payload}`, "utf-8").digest("hex").slice(0, 12)}`;
   const existing = store.tasks.find((t) => t.idempotency_key === idem && t.status !== "failed");
-  if (existing) return { task: existing, created: false };
+  // 幂等命中不占积压名额（不新建任务）；只剪了终态也要落盘。
+  if (existing) {
+    if (pruned > 0) saveWorkQueue(home, store);
+    return { task: existing, created: false };
+  }
+  // 第 55 批积压封顶：queued+claimed 到顶新任务明示拒绝，不无界堆账本。
+  const backlogCap = limitFromEnv("WORK_QUEUE_TASKS", 1000, 1, 100_000);
+  const backlog = store.tasks.filter((t) => t.status === "queued" || t.status === "claimed").length;
+  if (backlog >= backlogCap) {
+    if (pruned > 0) saveWorkQueue(home, store);
+    throw new WorkQueueError(`任务队列积压已满（queued+claimed ${backlog} 条，达到 ${backlogCap} 条上限），新任务未入队，请等积压消化后再提交`);
+  }
   const task: WorkTask = {
     id: newTaskId(),
     key,
