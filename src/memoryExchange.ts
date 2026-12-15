@@ -60,13 +60,13 @@ export function scrubSecrets(text: string): [string, number] {
   let removed = 0;
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+    const line = lines[i]!;
     if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/i.test(line)) {
       removed += 1;
       while (i + 1 < lines.length) {
         i += 1;
         removed += 1;
-        if (/-----END [A-Z ]*PRIVATE KEY-----/i.test(lines[i])) break;
+        if (/-----END [A-Z ]*PRIVATE KEY-----/i.test(lines[i]!)) break;
       }
       continue;
     }
@@ -100,11 +100,11 @@ export function parseMarkdownSections(text: string): Record<string, string[]> {
     if (inFence) continue;
     const heading = /^#{1,6}\s+(.+)$/.exec(line);
     if (heading) {
-      current = canonicalSection(heading[1]) ?? "事实";
+      current = canonicalSection(heading[1]!) ?? "事实";
       continue;
     }
     const bullet = /^(?:[-*•]\s+|\d+[.)]\s+)(.+)$/.exec(line);
-    const content = bullet ? bullet[1].trim() : line;
+    const content = bullet ? bullet[1]!.trim() : line;
     if (isPlaceholder(content)) continue;
     (sections[current] ??= []).push(content);
   }
@@ -190,10 +190,10 @@ function parseRawSections(text: string): Record<string, string[]> {
     if (line.startsWith("```")) { inFence = !inFence; continue; }
     if (inFence) continue;
     const heading = /^#{1,6}\s+(.+)$/.exec(line);
-    if (heading) { current = heading[1].trim(); continue; }
+    if (heading) { current = heading[1]!.trim(); continue; }
     if (current === null) continue;
     const bullet = /^(?:[-*•]\s+|\d+[.)]\s+)(.+)$/.exec(line);
-    const content = bullet ? bullet[1].trim() : line;
+    const content = bullet ? bullet[1]!.trim() : line;
     if (isPlaceholder(content)) continue;
     (sections[current] ??= []).push(content);
   }
@@ -210,12 +210,12 @@ export function importStylesSnapshot(home: string, text: string): { added: numbe
     const m = STYLE_SECTION_RE.exec(heading);
     if (!m) continue;
     let channel: string;
-    try { channel = validateChannel(m[1]); } catch { skipped += 1; continue; }
+    try { channel = validateChannel(m[1]!); } catch { skipped += 1; continue; }
     if (loadStyleProfile(home, channel)) { skipped += 1; continue; }
     const fields: Record<string, string> = {};
     for (const item of items) {
       const kv = /^([^：:]+)[：:]\s*(.*)$/.exec(item);
-      if (kv) fields[kv[1].trim()] = kv[2].trim();
+      if (kv) fields[kv[1]!.trim()] = kv[2]!.trim();
     }
     const lengthM = STYLE_LENGTH_RE.exec(fields["长度"] ?? "");
     if (!["正式", "随意", "中性"].includes(fields["语气"] ?? "") || !lengthM) { skipped += 1; continue; }
@@ -226,10 +226,10 @@ export function importStylesSnapshot(home: string, text: string): { added: numbe
       tone: fields["语气"] as StyleProfile["tone"],
       length: lengthM[1] as StyleProfile["length"],
       typical_chars: lengthM[2] ? parseInt(lengthM[2], 10) : 0,
-      greeting: fields["问候"],
-      signoff: fields["落款"],
-      punctuation: fields["标点"],
-      abbreviations: fields["缩写"],
+      greeting: fields["问候"]!,
+      signoff: fields["落款"]!,
+      punctuation: fields["标点"]!,
+      abbreviations: fields["缩写"]!,
       notes: fields["备注"] ?? "",
       sample_count: fields["样本数"] ? parseInt(fields["样本数"], 10) || 0 : 0,
       learned_at: fields["更新时间"] ?? new Date().toISOString(),

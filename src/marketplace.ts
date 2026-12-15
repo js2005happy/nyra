@@ -322,7 +322,8 @@ export function listInstalled(home: string): InstalledEntry[] {
 export function findInstalled(home: string, name: string): InstalledEntry | null {
   const entries = loadInstalledLedger(home);
   for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i].item_name === name && entries[i].status === "installed") return entries[i];
+    const entry = entries[i]!;
+    if (entry.item_name === name && entry.status === "installed") return entry;
   }
   return null;
 }
@@ -865,9 +866,9 @@ function extractCodeLike(text: string): string {
   const parts: string[] = [];
   // 围栏代码块与行内代码用字符串拼正则：反引号写进正则字面量会干扰缩进脚本。
   const fenced = new RegExp("```(?:[a-zA-Z0-9_-]*)?\\n([\\s\\S]*?)```", "g");
-  for (const m of text.matchAll(fenced)) parts.push(m[1]);
+  for (const m of text.matchAll(fenced)) parts.push(m[1]!);
   const inline = new RegExp("`([^`\n]+)`", "g");
-  for (const m of text.matchAll(inline)) parts.push(m[1]);
+  for (const m of text.matchAll(inline)) parts.push(m[1]!);
   for (const line of text.split("\n")) {
     if (/^\s*!/.test(line)) parts.push(line.replace(/^\s*!/, ""));
   }
@@ -1692,7 +1693,8 @@ export function executeMarketplaceInstall(
 export function latestLedgerRecord(home: string, name: string): InstalledEntry | null {
   const ledger = loadInstalledLedger(home);
   for (let i = ledger.length - 1; i >= 0; i--) {
-    if (ledger[i].item_name === name) return ledger[i];
+    const entry = ledger[i]!;
+    if (entry.item_name === name) return entry;
   }
   return null;
 }
@@ -1702,7 +1704,7 @@ export function compareVersions(a: string, b: string): number | null {
   const parse = (v: string): number[] | null => {
     const clean = v.trim().replace(/^v/i, "");
     if (!/^[0-9]+(\.[0-9]+)*([-.+].*)?$/.test(clean)) return null;
-    const core = clean.split(/[-+]/)[0];
+    const core = clean.split(/[-+]/)[0]!;
     return core.split(".").map((x) => Number(x));
   };
   const pa = parse(a);
@@ -1951,10 +1953,11 @@ export function executeMarketplaceUpdate(
   const ledger = loadInstalledLedger(home);
   let idx = -1;
   for (let i = ledger.length - 1; i >= 0; i--) {
-    if (ledger[i].item_name === plan.name && ledger[i].status === "installed") { idx = i; break; }
+    const entry = ledger[i]!;
+    if (entry.item_name === plan.name && entry.status === "installed") { idx = i; break; }
   }
   if (idx === -1) throw new MarketplaceError(`更新中途账本变了：找不到 ${plan.name} 的已安装记录（没改任何文件）`);
-  const old = ledger[idx];
+  const old = ledger[idx]!;
   ledger[idx] = {
     ...old,
     version: plan.newVersion,
@@ -2088,10 +2091,11 @@ export function uninstallMarketplaceEntry(
   // 按名字 + 状态找（record 来自另一次解析，indexOf 比对象恒为 -1）。
   let idx = -1;
   for (let i = ledger.length - 1; i >= 0; i--) {
-    if (ledger[i].item_name === name && ledger[i].status === "installed") { idx = i; break; }
+    const entry = ledger[i]!;
+    if (entry.item_name === name && entry.status === "installed") { idx = i; break; }
   }
   if (idx !== -1) {
-    ledger[idx] = { ...ledger[idx], status: "uninstalled", uninstalled_at: new Date().toISOString(), uninstalled_files: removed };
+    ledger[idx] = { ...ledger[idx]!, status: "uninstalled", uninstalled_at: new Date().toISOString(), uninstalled_files: removed };
     saveInstalledLedger(home, ledger);
   }
   recordMarketEvent(opts?.store, opts?.runId, "marketplace_uninstalled", {

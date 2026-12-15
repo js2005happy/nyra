@@ -336,7 +336,7 @@ export function resetEventDispatchRateLimit(): void {
 }
 
 function checkDispatchRateLimit(now: number): boolean {
-  while (dispatchTimestamps.length && now - dispatchTimestamps[0] > 60_000) dispatchTimestamps.shift();
+  while (dispatchTimestamps.length && now - dispatchTimestamps[0]! > 60_000) dispatchTimestamps.shift();
   return dispatchTimestamps.length < MAX_DISPATCHES_PER_MINUTE;
 }
 

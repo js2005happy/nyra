@@ -46,13 +46,13 @@ const USAGE = [
 function flagValue(argv: string[], flag: string): string | null {
   const i = argv.indexOf(flag);
   if (i < 0 || i + 1 >= argv.length) return null;
-  return argv[i + 1];
+  return argv[i + 1] ?? null;
 }
 
 function flagValues(argv: string[], flag: string): string[] {
   const out: string[] = [];
   for (let i = 0; i + 1 < argv.length; i++) {
-    if (argv[i] === flag) out.push(argv[i + 1]);
+    if (argv[i] === flag) out.push(argv[i + 1]!);
   }
   return out;
 }

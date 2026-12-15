@@ -492,7 +492,7 @@ function hookSpawnCommand(script: string): { command: string; args: string[] } {
 export function toPosixPath(p: string): string {
   const slashed = p.replace(/\\/g, "/");
   const m = /^([A-Za-z]):\/(.*)$/.exec(slashed);
-  if (m) return `/${m[1].toLowerCase()}/${m[2]}`;
+  if (m) return `/${m[1]!.toLowerCase()}/${m[2]}`;
   return slashed;
 }
 

@@ -559,8 +559,9 @@ export function getMemoryGateEntry(
   const history = readRevisions(home)
     .filter((r) => r.id === id)
     .sort((a, b) => a.revision - b.revision);
-  if (!history.length) return null;
-  return { entry: toEntry(history[history.length - 1]), history };
+  const latest = history.at(-1);
+  if (!latest) return null;
+  return { entry: toEntry(latest), history };
 }
 
 /** 记一条拒绝（写失败不抛错；拒绝记录里不放任何密钥原文与完整待写内容）。 */

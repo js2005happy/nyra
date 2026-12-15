@@ -601,7 +601,7 @@ export class GroupStore {
       if (parts.length !== 5) return null;
       try {
         const { encKey, macKey } = this.localKeys();
-        return decryptEntry(encKey, macKey, { nonce: parts[2], data: parts[3], mac: parts[4] }).toString("utf-8");
+        return decryptEntry(encKey, macKey, { nonce: parts[2]!, data: parts[3]!, mac: parts[4]! }).toString("utf-8");
       } catch {
         return null;
       }
@@ -1295,7 +1295,7 @@ export class GroupStore {
     return this.runSerialized(roomId, async () => {
       const room = this.readRoom(roomId);
       const bots = room.bots.map((raw) => parseBot(raw));
-      const mentions = new Set([...incomingText.matchAll(MENTION_RE)].map((m) => m[1]));
+      const mentions = new Set([...incomingText.matchAll(MENTION_RE)].map((m) => m[1]!));
       const known = new Set(bots.map((b) => b.id));
       const unknown = [...mentions].filter((id) => !known.has(id)).sort();
       if (unknown.length > 0) {

@@ -423,7 +423,7 @@ export function readInterventionAudit(home: string, limit = 50): InterventionAud
     const lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
     for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
       try {
-        const e = JSON.parse(lines[i]) as InterventionAuditEntry;
+        const e = JSON.parse(lines[i]!) as InterventionAuditEntry;
         if (e && typeof e === "object" && typeof e.rule_id === "string") out.push(e);
       } catch { /* 坏行跳过 */ }
     }

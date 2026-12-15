@@ -413,7 +413,7 @@ export function publishPolicy(
   for (const m of affected) {
     if (m.scope === "global") { coversAll = true; break; }
     const agentMatch = /^agent:([a-z][a-z0-9_-]{0,31})$/.exec(m.scope);
-    if (agentMatch) coveredAgents.add(agentMatch[1]);
+    if (agentMatch) coveredAgents.add(agentMatch[1]!);
   }
   let affectedTasks: string[] = [];
   let notifyError: string | null = null;
@@ -824,13 +824,13 @@ export function evaluateProactiveAction(
 function getFlag(args: string[], name: string): string | null {
   const i = args.indexOf(name);
   if (i === -1 || i + 1 >= args.length) return null;
-  return args[i + 1];
+  return args[i + 1]!;
 }
 
 function getAllFlags(args: string[], name: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length - 1; i += 1) {
-    if (args[i] === name) out.push(args[i + 1]);
+    if (args[i] === name) out.push(args[i + 1]!);
   }
   return out;
 }

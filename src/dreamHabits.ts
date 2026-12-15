@@ -216,8 +216,8 @@ export function analyzeHabits(home: string, opts?: { days?: number; now?: number
       hourBucket: b.hourBucket,
       count: b.times.length,
       days: daySet.size,
-      firstSeen: new Date(sorted[0]).toISOString(),
-      lastSeen: new Date(sorted[sorted.length - 1]).toISOString(),
+      firstSeen: new Date(sorted[0]!).toISOString(),
+      lastSeen: new Date(sorted[sorted.length - 1]!).toISOString(),
     });
   }
   habits.sort((a, b) => b.count - a.count || b.days - a.days);

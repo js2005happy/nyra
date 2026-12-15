@@ -963,7 +963,7 @@ export async function handleLiveKitVoice(argv: string[], home: string, input?: L
   const rest = argv.slice(1);
   const flag = (name: string): string | null => {
     const i = rest.indexOf(name);
-    return i >= 0 && i + 1 < rest.length ? rest[i + 1] : null;
+    return i >= 0 && i + 1 < rest.length ? (rest[i + 1] ?? null) : null;
   };
   const has = (name: string): boolean => rest.includes(name);
 

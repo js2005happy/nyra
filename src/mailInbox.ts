@@ -73,7 +73,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** 发件人头里抠邮箱地址："张三 <a@b.com>" → a@b.com；裸地址原样返回；一律小写。 */
 export function extractEmailAddress(from: string): string {
   const m = /<([^<>@\s]+@[^<>@\s]+)>/.exec(from);
-  const addr = (m? m[1]: from).trim().toLowerCase();
+  const addr = (m? m[1]!: from).trim().toLowerCase();
   return addr;
 }
 

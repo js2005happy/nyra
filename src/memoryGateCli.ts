@@ -38,7 +38,7 @@ function parseFlags(argv: string[]): { positional: string[]; flags: Map<string, 
   const positional: string[] = [];
   const flags = new Map<string, string[]>();
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = argv[i]!;
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];

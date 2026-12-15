@@ -50,7 +50,7 @@ const HUB_KINDS: HubDeviceKind[] = ["phone", "computer", "browser", "other"];
 
 function flagValue(argv: string[], name: string): string | null {
   const i = argv.indexOf(name);
-  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+  return i >= 0 && i + 1 < argv.length ? (argv[i + 1] ?? null) : null;
 }
 
 function waitForSigint(): Promise<void> {
@@ -314,7 +314,7 @@ export async function handleHub(argv: string[], home: string): Promise<number> {
   if (sub === "card") {
     const approvalId = argv[1];
     const decision = argv[2];
-    if (!approvalId || !["allow", "deny", "stop"].includes(decision)) {
+    if (!approvalId || !decision || !["allow", "deny", "stop"].includes(decision)) {
       process.stderr.write("用法：nyra hub card <审批 id> <allow|deny|stop>\n");
       return 2;
     }

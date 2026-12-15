@@ -218,7 +218,7 @@ export function sandboxedMcpSpawnArgs(
       extraRoBinds: mcpServerRoBinds(config, workdir),
       env,
     });
-    return [argv[0], argv.slice(1)];
+    return [argv[0]!, argv.slice(1)];
   }
   if (resolved.backend === "seatbelt") {
     const profile = buildSeatbeltProfile({ mode: resolved.mode, workdir, allowNet: resolved.allowNet });

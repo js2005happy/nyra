@@ -55,7 +55,7 @@ function roundedPoly(pts: [number, number][], r: number): string {
     return [a[0] + (b[0] - a[0]) * t / L, a[1] + (b[1] - a[1]) * t / L];
   };
   for (let i = 0; i < n; i++) {
-    const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n];
+    const p0 = pts[(i - 1 + n) % n]!, p1 = pts[i]!, p2 = pts[(i + 1) % n]!;
     const a = toward(p1, p0, r), b = toward(p1, p2, r);
     // 多边形圆角用二次曲线：身体轮廓（填充），不是眼睛。
     d += `${i === 0 ? "M" : "L"}${fmt(a[0])} ${fmt(a[1])}Q${fmt(p1[0])} ${fmt(p1[1])} ${fmt(b[0])} ${fmt(b[1])}`;
@@ -65,11 +65,11 @@ function roundedPoly(pts: [number, number][], r: number): string {
 
 function smoothClosed(pts: [number, number][], k = 0.5): string {
   const n = pts.length;
-  let d = `M${fmt(pts[0][0])} ${fmt(pts[0][1])}`;
+  let d = `M${fmt(pts[0]![0])} ${fmt(pts[0]![1])}`;
   for (let i = 0; i < n; i++) {
-    const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
-    const c1 = [p1[0] + (p2[0] - p0[0]) * k / 3, p1[1] + (p2[1] - p0[1]) * k / 3];
-    const c2 = [p2[0] - (p3[0] - p1[0]) * k / 3, p2[1] - (p3[1] - p1[1]) * k / 3];
+    const p0 = pts[(i - 1 + n) % n]!, p1 = pts[i]!, p2 = pts[(i + 1) % n]!, p3 = pts[(i + 2) % n]!;
+    const c1: [number, number] = [p1[0] + (p2[0] - p0[0]) * k / 3, p1[1] + (p2[1] - p0[1]) * k / 3];
+    const c2: [number, number] = [p2[0] - (p3[0] - p1[0]) * k / 3, p2[1] - (p3[1] - p1[1]) * k / 3];
     d += `C${fmt(c1[0])} ${fmt(c1[1])} ${fmt(c2[0])} ${fmt(c2[1])} ${fmt(p2[0])} ${fmt(p2[1])}`;
   }
   return d + "Z";
@@ -187,7 +187,7 @@ export interface MascotPiece {
 }
 
 export function mascotPiece(key: string): MascotPiece {
-  const def = ALL[key] ?? ALL.nyra;
+  const def = ALL[key] ?? ALL.nyra!;
   const g = body(def.shape);
   const [hx, hy, rx, ry, rot] = g.hl;
   const eyesBy = {} as Record<MascotState, Record<MascotSize, string>>;
@@ -225,7 +225,7 @@ const composeMascot = new Function(`${MASCOT_COMPOSE_JS}; return composeMascot;`
 
 /** 一个丸子的 SVG（视框 100，宽高由 CSS 定）。size ≤20 用 s 档。 */
 export function mascotSvg(key: string, state: MascotState = "idle", size = 64, opts: MascotOpts = {}): string {
-  const def = ALL[key] ?? ALL.nyra;
+  const def = ALL[key] ?? ALL.nyra!;
   const label = (opts.label ?? def.name).replace(/[<>&"]/g, "");
   const svg = composeMascot(mascotPiece(def.key), def.key, state, sizeClass(size), opts.id ?? "__ID__", label, !!opts.dim, MASCOT_BADGE);
   return opts.standalone ? svg.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ') : svg;
@@ -235,7 +235,7 @@ export function mascotSvg(key: string, state: MascotState = "idle", size = 64, o
 export function mascotClientData(): { pieces: Record<string, MascotPiece>; badge: Record<MascotSize, string>; names: Record<string, string> } {
   const pieces: Record<string, MascotPiece> = {};
   for (const key of MASCOT_KEYS) pieces[key] = mascotPiece(key);
-  return { pieces, badge: MASCOT_BADGE, names: Object.fromEntries(MASCOT_KEYS.map((k) => [k, ALL[k].name])) };
+  return { pieces, badge: MASCOT_BADGE, names: Object.fromEntries(MASCOT_KEYS.map((k) => [k, ALL[k]!.name])) };
 }
 
 function hashStr(s: string): number {
@@ -254,7 +254,7 @@ export function mascotKeyFor(agentId: string | null | undefined, role?: string |
   if (role === "chief" || id === "chief") return "chief";
   if (!id || id === "nyra" || id === "default") return "nyra";
   if (ALL[id]) return id;
-  return MEMBER_KEYS[hashStr(id) % MEMBER_KEYS.length];
+  return MEMBER_KEYS[hashStr(id) % MEMBER_KEYS.length] ?? "nyra";
 }
 
 /** 一组 agent 各分一只不重复的丸子（群聊成员用：先按 mascotKeyFor，撞了就顺延到下一只没用过的）。 */
@@ -267,7 +267,7 @@ export function assignMascots(agentIds: string[]): Record<string, string> {
       const pool = MEMBER_KEYS.concat("nyra");
       const start = pool.indexOf(key);
       for (let i = 1; i <= pool.length; i++) {
-        const k = pool[(start + i) % pool.length];
+        const k = pool[(start + i) % pool.length]!;
         if (!used.has(k)) { key = k; break; }
       }
     }

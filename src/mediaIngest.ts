@@ -414,7 +414,7 @@ async function downloadText(url: string, fetchFn: typeof fetch): Promise<string>
 export function findSha256(sumsText: string, asset: string): string | null {
   for (const line of sumsText.split(/\r?\n/)) {
     const m = /^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$/.exec(line);
-    if (m && m[2].trim() === asset) return m[1].toLowerCase();
+    if (m && m[2]!.trim() === asset) return m[1]!.toLowerCase();
   }
   return null;
 }

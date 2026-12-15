@@ -300,15 +300,17 @@ const USAGE = "用法：nyra golden <add|list|show|remove|run|rescore> [选项]\
 function flagValues(argv: string[], flag: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === flag && argv[i + 1] !== undefined) out.push(argv[i + 1]);
-    else if (argv[i].startsWith(`${flag}=`)) out.push(argv[i].slice(flag.length + 1));
+    const a = argv[i]!;
+    const next = argv[i + 1];
+    if (a === flag && next !== undefined) out.push(next);
+    else if (a.startsWith(`${flag}=`)) out.push(a.slice(flag.length + 1));
   }
   return out;
 }
 
 function flagValue(argv: string[], flag: string): string | null {
   const values = flagValues(argv, flag);
-  return values.length ? values[values.length - 1] : null;
+  return values.at(-1) ?? null;
 }
 
 export async function handleGolden(argv: string[], home: string, runner?: GoldenRunner): Promise<number> {

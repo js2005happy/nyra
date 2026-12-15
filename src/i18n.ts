@@ -1930,7 +1930,7 @@ export function extractLangFlag(argv: string[]): { value?: string | undefined; l
   const rest: string[] = [];
   let value: string | undefined;
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = argv[i]!;
     if (a === "--") { rest.push(...argv.slice(i)); break; }
     if (a === "--lang") { value = argv[i + 1] ?? ""; i++; continue; }
     if (a.startsWith("--lang=")) { value = a.slice(7); continue; }

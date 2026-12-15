@@ -214,7 +214,7 @@ export interface GatewayOptions {
 /** 路径的最后一段文件夹名：/ 与 \ 都当分隔符（Windows 路径在侧栏不再整串显示）。 */
 export function projectBaseName(path: string): string {
   const parts = String(path || "").split(/[\\/]+/).filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : String(path || "");
+  return parts.length ? parts[parts.length - 1]! : String(path || "");
 }
 
 /** 群聊机器人 / 总指挥团队成员的内部会话 id（groups.ts runBot：group-<房间>-<成员>）。 */
@@ -436,7 +436,7 @@ export class Gateway {
     // 备用模型切换通知：每次真切换记一行审计（SIEM 导出第 7 个来源）；
     // run_id 只在恰好一个会话在跑时才认得出，多会话并发时记 null（事件本身
     // 已按会话分别记进各 running 会话的事件流，网页端照样立刻看到）。
-    recordModelSwitch(this.home, record, { runId: running.length === 1 ? running[0].sessionId : null });
+    recordModelSwitch(this.home, record, { runId: running.length === 1 ? running[0]!.sessionId : null });
     for (const run of running) {
       this.record(run, "model_switch", { from: record.from, to: record.to, error: reason, trigger, kind: record.kind, ...(record.degradedUntil ? { degraded_until: record.degradedUntil } : {}) });
     }
@@ -558,7 +558,7 @@ export class Gateway {
 
   private findPlan(messages: Record<string, unknown>[], events: Record<string, unknown>[]): Record<string, unknown> | null {
     for (let i = events.length - 1; i >= 0; i--) {
-      const e = events[i];
+      const e = events[i]!;
       if (e.type === "plan_ready" && e.data && typeof e.data === "object") {
         const d = e.data as Record<string, unknown>;
         return { plan: d.plan, sha256: d.sha256, path: "plan.md", status: "ready" };
@@ -1843,7 +1843,7 @@ export class Gateway {
     // 手机字体（Inter / JetBrains Mono，OFL）：公开静态资源，页面用 FontFace 从 ArrayBuffer 加载（CSP 不变）。
     const fontMatch = MOBILE_FONT_ROUTE.exec(path);
     if (method === "GET" && fontMatch) {
-      const font = mobileFont(fontMatch[1]);
+      const font = mobileFont(fontMatch[1]!);
       if (!font) { this.sendError(res, 404, "未找到"); return; }
       res.writeHead(200, { "Content-Type": "font/woff", "Content-Length": font.length, "Cache-Control": "public, max-age=86400" });
       res.end(font);
@@ -2230,7 +2230,7 @@ export class Gateway {
     }
     if (method === "GET" && reviewGetMatch) {
       try {
-        this.sendJson(res, 200, getReviewItem(this.home, reviewGetMatch[1]));
+        this.sendJson(res, 200, getReviewItem(this.home, reviewGetMatch[1]!));
       } catch (err) {
         if (err instanceof ReviewQueueError && err.message.includes("不存在")) this.sendError(res, 404, err.message);
         else this.sendError(res, 400, err instanceof Error ? err.message : String(err));
@@ -2460,28 +2460,28 @@ export class Gateway {
     }
     const artifactsMatch = /^\/api\/sessions\/([^/]+)\/artifacts$/.exec(path);
     if (method === "GET" && artifactsMatch) {
-      const sid = this.validSid(artifactsMatch[1]);
+      const sid = this.validSid(artifactsMatch[1]!);
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
       this.sendJson(res, 200, { artifacts: listArtifacts(sid, this.home) });
       return;
     }
     const artifactMatch = /^\/api\/artifacts\/([0-9a-f]{12})$/.exec(path);
     if (method === "GET" && artifactMatch) {
-      const rec = getArtifact(artifactMatch[1], this.home);
+      const rec = getArtifact(artifactMatch[1]!, this.home);
       if (!rec) { this.sendError(res, 404, "产物不存在"); return; }
       this.sendJson(res, 200, rec);
       return;
     }
     const historyMatch = /^\/api\/sessions\/([^/]+)\/history$/.exec(path);
     if (method === "GET" && historyMatch) {
-      const sid = this.validSid(historyMatch[1]);
+      const sid = this.validSid(historyMatch[1]!);
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
       this.sendJson(res, 200, { messages: this.storeHistory(sid) });
       return;
     }
     const eventsMatch = /^\/api\/sessions\/([^/]+)\/events$/.exec(path);
     if (method === "GET" && eventsMatch) {
-      const sid = this.validSid(eventsMatch[1]);
+      const sid = this.validSid(eventsMatch[1]!);
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
       if (!this.sessionKnown(sid)) { this.sendError(res, 404, "会话不存在"); return; }
       let since = 0;
@@ -2491,7 +2491,7 @@ export class Gateway {
     }
     const sessionGetMatch = /^\/api\/sessions\/([^/]+)$/.exec(path);
     if (method === "GET" && sessionGetMatch) {
-      const sid = this.validSid(sessionGetMatch[1]);
+      const sid = this.validSid(sessionGetMatch[1]!);
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
       let since = 0;
       try { since = Math.max(0, Number(query.get("since") ?? "0") || 0); } catch { since = 0; }
@@ -2504,7 +2504,7 @@ export class Gateway {
     }
     const groupMatch = /^\/api\/groups\/([a-z][a-z0-9_-]{0,31})$/.exec(path);
     if (method === "GET" && groupMatch) {
-      try { this.sendJson(res, 200, this.groups.get(groupMatch[1])); }
+      try { this.sendJson(res, 200, this.groups.get(groupMatch[1]!)); }
       catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
       return;
     }
@@ -2572,7 +2572,7 @@ export class Gateway {
 
     // ---- DELETE ----
     if (method === "DELETE" && sessionGetMatch) {
-      const sid = this.validSid(sessionGetMatch[1]);
+      const sid = this.validSid(sessionGetMatch[1]!);
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
       const outcome = await this.closeSession(sid);
       if (outcome === "unknown") { this.sendError(res, 404, "会话不存在"); return; }
@@ -2661,7 +2661,7 @@ export class Gateway {
       const inviteRevokeMatch = /^\/api\/mobile\/invites\/([A-Za-z0-9]{6})\/revoke$/.exec(path);
       if (inviteRevokeMatch) {
         try {
-          const rec = revokeInvite(this.home, inviteRevokeMatch[1]);
+          const rec = revokeInvite(this.home, inviteRevokeMatch[1]!);
           const quota = inviteQuota(this.home);
           this.sendJson(res, 200, { invite: rec, total: quota.total, used: quota.used, remaining: quota.remaining });
         } catch (err) {
@@ -2687,7 +2687,7 @@ export class Gateway {
       // 撤销“不再询问”规则：只会收紧权限，手机也可以做。
       const ruleRevokeMatch = /^\/api\/rules\/([A-Za-z0-9-]{1,40})\/revoke$/.exec(path);
       if (ruleRevokeMatch) {
-        if (!this.revokeRule(ruleRevokeMatch[1])) { this.sendError(res, 404, "规则不存在"); return; }
+        if (!this.revokeRule(ruleRevokeMatch[1]!)) { this.sendError(res, 404, "规则不存在"); return; }
         this.sendJson(res, 200, { ok: true });
         return;
       }
@@ -2708,8 +2708,8 @@ export class Gateway {
       const revokeMatch = /^\/api\/devices\/([^/]+)\/revoke$/.exec(path);
       if (revokeMatch) {
         if (!isOwner) { this.sendError(res, 403, "只能在电脑上管理已配对设备"); return; }
-        if (!/^[0-9a-f]{16}$/.test(revokeMatch[1])) { this.sendError(res, 400, "设备 id 无效"); return; }
-        if (!this.devices.revoke(revokeMatch[1])) { this.sendError(res, 404, "设备不存在"); return; }
+        if (!/^[0-9a-f]{16}$/.test(revokeMatch[1]!)) { this.sendError(res, 400, "设备 id 无效"); return; }
+        if (!this.devices.revoke(revokeMatch[1]!)) { this.sendError(res, 404, "设备不存在"); return; }
         this.sendJson(res, 200, { ok: true });
         return;
       }
@@ -2817,14 +2817,14 @@ export class Gateway {
           const rounds = body.rounds === undefined ? 1 : Number(body.rounds);
           if (body.async === true) {
             // 手机群聊页：不等成员回答完，立刻回 202；回答逐条进群事件流（GET /api/groups/:id/events）。
-            this.groups.get(groupMsgMatch[1]);
-            this.sendGroupAsync(groupMsgMatch[1], String(body.text ?? ""), rounds);
+            this.groups.get(groupMsgMatch[1]!);
+            this.sendGroupAsync(groupMsgMatch[1]!, String(body.text ?? ""), rounds);
             // H1：群聊回合也记客户端（202 接受时记，回答是异步跑的）。
             this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
             this.sendJson(res, 202, { room: groupMsgMatch[1], accepted: true });
             return;
           }
-          const result = await this.groups.send(groupMsgMatch[1], String(body.text ?? ""), rounds);
+          const result = await this.groups.send(groupMsgMatch[1]!, String(body.text ?? ""), rounds);
           // H1：群聊回合记客户端。
           this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
           this.sendJson(res, 200, result);
@@ -2833,7 +2833,7 @@ export class Gateway {
       }
       const sendMatch = /^\/api\/sessions\/([^/]+)\/messages$/.exec(path);
       if (sendMatch) {
-        const sid = this.validSid(sendMatch[1]);
+        const sid = this.validSid(sendMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
         const text = String(body.text ?? "").trim();
         if (!text) { this.sendError(res, 400, "消息不能为空"); return; }
@@ -2849,7 +2849,7 @@ export class Gateway {
       }
       const stopMatch = /^\/api\/sessions\/([^/]+)\/stop$/.exec(path);
       if (stopMatch) {
-        const sid = this.validSid(stopMatch[1]);
+        const sid = this.validSid(stopMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
         // P0-3 窗口停止按钮：不在跑时不抛错（停止是幂等的）；在跑时发取
         // 消信号就返回，界面先显示“正在停止”，底层落定后再变已停止。
@@ -2858,7 +2858,7 @@ export class Gateway {
       }
       const planMatch = /^\/api\/sessions\/([^/]+)\/plan$/.exec(path);
       if (planMatch) {
-        const sid = this.validSid(planMatch[1]);
+        const sid = this.validSid(planMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
         const text = String(body.text ?? "").trim();
         if (!text) { this.sendError(res, 400, "任务不能为空"); return; }
@@ -2870,7 +2870,7 @@ export class Gateway {
       }
       const execMatch = /^\/api\/sessions\/([^/]+)\/plan\/execute$/.exec(path);
       if (execMatch) {
-        const sid = this.validSid(execMatch[1]);
+        const sid = this.validSid(execMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
         const digest = String(body.sha256 ?? "");
         if (!SHA256_RE.test(digest)) { this.sendError(res, 400, "需要完整的 64 位 SHA-256 计划校验值"); return; }
@@ -2885,7 +2885,7 @@ export class Gateway {
       }
       const rewindMatch = /^\/api\/sessions\/([^/]+)\/rewind$/.exec(path);
       if (rewindMatch) {
-        const sid = this.validSid(rewindMatch[1]);
+        const sid = this.validSid(rewindMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
         const run = this.getRun(sid, false);
         if (run && run.status === "running") { this.sendError(res, 409, "会话正在执行，先停下再回退"); return; }
@@ -2902,7 +2902,7 @@ export class Gateway {
       const decideMatch = /^\/api\/approvals\/([0-9a-f]{16})$/.exec(path);
       if (decideMatch) {
         try {
-          const ok = this.decide(decideMatch[1], Boolean(body.approve), Boolean(body.always), { scope: body.scope, feedback: body.feedback });
+          const ok = this.decide(decideMatch[1]!, Boolean(body.approve), Boolean(body.always), { scope: body.scope, feedback: body.feedback });
           if (!ok) { this.sendError(res, 404, "审批已失效"); return; }
           this.sendJson(res, 200, { ok: true });
         } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
@@ -2914,7 +2914,8 @@ export class Gateway {
       // 非 pending 的项批复会回 400，状态原样不动。
       const reviewActionMatch = /^\/api\/review\/([0-9a-f]{16})\/(decide|apply|verify)$/.exec(path);
       if (reviewActionMatch) {
-        const [, reviewId, action] = reviewActionMatch;
+        const reviewId = reviewActionMatch[1]!;
+        const action = reviewActionMatch[2];
         const by = isOwner
           ? "owner（本机）"
           : `device:${String((who as Record<string, unknown>).name ?? (who as Record<string, unknown>).id ?? "unknown")}`;
@@ -3010,7 +3011,7 @@ export class Gateway {
     }
     const teamRunMatch = /^\/api\/teams\/runs\/([^/]+)(\/events)?$/.exec(path);
     if (method === "GET" && teamRunMatch) {
-      const sid = this.validSid(teamRunMatch[1]);
+      const sid = this.validSid(teamRunMatch[1]!);
       if (!sid || !this.teamRuns.has(sid)) { this.sendError(res, 404, "没有这个团队分派"); return true; }
       if (teamRunMatch[2]) {
         let since = 0;
@@ -3023,7 +3024,7 @@ export class Gateway {
     }
     const teamMatch = /^\/api\/teams\/([^/]+)(\/dispatch)?$/.exec(path);
     if (teamMatch && !teamRunMatch) {
-      const idOrName = decodeURIComponent(teamMatch[1]);
+      const idOrName = decodeURIComponent(teamMatch[1]!);
       if (method === "GET" && !teamMatch[2]) {
         const team = getTeam(this.home, idOrName);
         if (!team) { this.sendError(res, 404, `找不到团队 ${idOrName}`); return true; }
@@ -3077,14 +3078,14 @@ export class Gateway {
     }
     const chiefRunMatch = /^\/api\/chief\/runs\/(chief_[0-9a-f]{12})$/.exec(path);
     if (method === "GET" && chiefRunMatch) {
-      const run = getChiefRun(this.home, chiefRunMatch[1]);
+      const run = getChiefRun(this.home, chiefRunMatch[1]!);
       if (!run) { this.sendError(res, 404, "没有这个总指挥任务"); return true; }
       this.sendJson(res, 200, run);
       return true;
     }
     const gid = /^\/api\/groups\/([a-z][a-z0-9_-]{0,31})\/(plans|events|view)$/.exec(path);
     if (method === "GET" && gid) {
-      const roomId = gid[1];
+      const roomId = gid[1]!;
       try { this.groups.get(roomId); } catch (err) { this.sendError(res, 404, err instanceof Error ? err.message : String(err)); return true; }
       if (gid[2] === "plans") {
         try { this.sendJson(res, 200, { plans: listGroupPlans(this.home, roomId), chief_runs: listChiefRuns(this.home, roomId) }); }
@@ -3101,7 +3102,7 @@ export class Gateway {
     const planMatch = /^\/api\/plans\/(gplan_[0-9a-f]{12})$/.exec(path);
     if (method === "GET" && planMatch) {
       try {
-        const plan = getGroupPlan(this.home, planMatch[1]);
+        const plan = getGroupPlan(this.home, planMatch[1]!);
         if (!plan) { this.sendError(res, 404, "没有这个计划"); return true; }
         this.sendJson(res, 200, plan);
       } catch (err) { fail(err); }

@@ -26,7 +26,8 @@ export async function knowledgeVectorsMain(argv: string[], kb: KnowledgeBase, ho
   if (cmd === "on") {
     const cfg = loadKnowledgeVectorsConfig(home);
     const modelIdx = argv.indexOf("--model");
-    if (modelIdx >= 0 && argv[modelIdx + 1]) cfg.model = argv[modelIdx + 1];
+    const model = modelIdx >= 0 ? argv[modelIdx + 1] : undefined;
+    if (model) cfg.model = model;
     cfg.enabled = true;
     saveKnowledgeVectorsConfig(home, cfg);
     process.stdout.write(`知识库向量检索已开（模型 ${cfg.model}，只走本机 ${cfg.baseUrl}）。建索引：nyra kb vectors index <库>。\n`);

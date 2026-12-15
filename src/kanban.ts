@@ -391,7 +391,7 @@ export function kanbanTick(
 ): KanbanTickReport {
   const queued = listKanbanTasks(home, { status: "queued" });
   if (!queued.length) return { claimed: 0, dispatched: 0, runId: null, skipped: "队列为空" };
-  const task = queued[0];
+  const task = queued[0]!;
   // 缺口 50 第二批：接管期间 Bot 已暂停——调度 tick 直接跳过，不 claim
   //（startKanbanTask 的守卫会拒启动；tick 在这里先跳过，不让任务进
   // working 也不进 fail 路径）。

@@ -355,7 +355,7 @@ export class VideoRegistry {
       let downgraded = false;
       for (let i = vr.consumers.length - 1; i >= 0; i--) {
         if (total() <= VIDEO_ROOM_BUDGET_KBPS) break;
-        const c = vr.consumers[i];
+        const c = vr.consumers[i]!;
         if (c.tier === "high") { c.tier = "medium"; downgraded = true; }
         else if (c.tier === "medium") { c.tier = "low"; downgraded = true; }
       }
@@ -372,7 +372,7 @@ export class VideoRegistry {
       throw new GroupVideoError(`${peer} 在房间 ${roomId} 里没开视频（先开一路再发帧）`);
     }
     const frames = readFrames(this.home, roomId);
-    const seq = frames.length ? frames[frames.length - 1].seq + 1 : 1;
+    const seq = frames.length ? frames[frames.length - 1]!.seq + 1 : 1;
     const frame: VideoFrame = {
       room: roomId, producer: peer, seq,
       fingerprint: createHash("sha256").update(payload, "utf-8").digest("hex").slice(0, 12),
@@ -408,7 +408,7 @@ export class VideoRegistry {
       }
     }
     const existing = readFrames(this.home, roomId);
-    let seq = existing.length ? existing[existing.length - 1].seq : 0;
+    let seq = existing.length ? existing[existing.length - 1]!.seq : 0;
     const frames: VideoFrame[] = batch.map((b) => ({
       room: roomId, producer: b.peer, seq: ++seq,
       fingerprint: createHash("sha256").update(b.payload, "utf-8").digest("hex").slice(0, 12),

@@ -84,13 +84,13 @@ const HANDOFF_RE = /HANDOFF:\s*([a-z][a-z0-9_-]{0,31})/i;
 export function mentionedBot(text: string): string | null {
   const m = MENTION_RE.exec(text);
   MENTION_RE.lastIndex = 0;
-  return m ? m[1] : null;
+  return m ? m[1] ?? null : null;
 }
 
 /** 从一条消息里找交接（HANDOFF: <bot-id>，没有返回 null）。 */
 export function handoffTarget(text: string): string | null {
   const m = HANDOFF_RE.exec(text);
-  return m ? m[1] : null;
+  return m ? m[1] ?? null : null;
 }
 
 /** 是不是 @ 了整个房间（@所有人 或 @all，@all-bot 这类具体 id 不算）。 */
@@ -261,7 +261,7 @@ export async function runGroupChat(
   const turns: SwarmTurn[] = [];
   let droppedTurns = 0;
   let nextIndex = 0;
-  let lastMessage = room.messages.length ? room.messages[room.messages.length - 1].content : "";
+  let lastMessage = room.messages.length ? room.messages[room.messages.length - 1]!.content : "";
   // 开场就命中终止条件时一轮都不跑（比如 max-messages 比已有消息还小）。
   let end = evaluateTermination(termination, state, { now: nowFn(), externalStop: opts.shouldStop?.() === true });
   while (!end.terminated) {
@@ -271,7 +271,7 @@ export async function runGroupChat(
       const handoff = mode === "handoff" ? handoffTarget(lastMessage) : null;
       if (handoff && botIds.includes(handoff)) {
         speaker = handoff;
-        const from = turns.length ? turns[turns.length - 1].speaker : "user";
+        const from = turns.length ? turns[turns.length - 1]!.speaker : "user";
         state.handoffs.push({ from, to: handoff });
         emit("group_chat_handoff", { room: roomId, from, to: handoff });
       } else if (mode === "selector") {
@@ -280,7 +280,7 @@ export async function runGroupChat(
       }
     }
     if (!speaker) {
-      speaker = botIds[nextIndex % botIds.length];
+      speaker = botIds[nextIndex % botIds.length]!;
       nextIndex += 1;
     } else {
       // 被点名/被交接的人说完后，轮询从他后面继续（不重复点同一个人）。

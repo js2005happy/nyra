@@ -217,7 +217,7 @@ export class LspClient {
         this.buffer = this.buffer.slice(idx + 4);
         continue;
       }
-      const len = parseInt(lenMatch[1], 10);
+      const len = parseInt(lenMatch[1]!, 10);
       const bodyStart = idx + 4;
       if (this.buffer.length < bodyStart + len) break; // 还没收满
       const body = this.buffer.slice(bodyStart, bodyStart + len);

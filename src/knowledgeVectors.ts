@@ -141,7 +141,7 @@ export function unitTextHash(title: string, text: string): string {
 
 function floatArrayToBlob(vec: number[]): Buffer {
   const buf = Buffer.alloc(vec.length * 4);
-  for (let i = 0; i < vec.length; i++) buf.writeFloatLE(vec[i], i * 4);
+  for (let i = 0; i < vec.length; i++) buf.writeFloatLE(vec[i]!, i * 4);
   return buf;
 }
 
@@ -472,13 +472,13 @@ export async function indexKnowledgeVectors(
       const batch = toEmbed.slice(i, i + KB_VECTORS_BATCH_SIZE);
       const vectors = await embedTexts(cfg.baseUrl, cfg.model, batch.map((u) => embedUnitText(u.title ?? "", u.text ?? "")), opts?.fetchFn);
       if (!vectors.length) break;
-      if (dim === 0) dim = vectors[0].length;
+      if (dim === 0) dim = vectors[0]!.length;
       for (let j = 0; j < batch.length; j++) {
         const v = vectors[j];
         if (!Array.isArray(v) || v.length !== dim) {
           throw new Error(`本地向量服务返回的向量维度不一致（期望 ${dim}，实际 ${Array.isArray(v) ? v.length : "?"})`);
         }
-        const u = batch[j];
+        const u = batch[j]!;
         store.upsert({
           unitId: u.id, parentId: u.parentId ?? null, title: u.title ?? "",
           model: cfg.model, dim, textHash: unitTextHash(u.title ?? "", u.text ?? ""),
@@ -563,7 +563,7 @@ export async function searchKnowledgeDetailed(
     const dim = Number(store.getMeta("dim") ?? 0) || 0;
     let qv: number[];
     try {
-      qv = normalizeVector((await embedTexts(cfg.baseUrl, cfg.model, [query.trim()], opts.fetchFn))[0]);
+      qv = normalizeVector((await embedTexts(cfg.baseUrl, cfg.model, [query.trim()], opts.fetchFn))[0]!);
     } catch (err) {
       return fallback(`向量服务不可用：${err instanceof Error ? err.message : String(err)}`);
     }

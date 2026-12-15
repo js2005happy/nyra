@@ -118,9 +118,9 @@ export function isPublicAddress(ip: string): boolean {
   const isZero = g.every((x) => x === 0);
   if (isZero) return false; // ::（未指定）
   if (g[7] === 1 && g.slice(0, 7).every((x) => x === 0)) return false; // ::1 loopback
-  if ((g[0] & 0xffc0) === 0xfe80) return false; // fe80::/10 链路本地
-  if ((g[0] & 0xfe00) === 0xfc00) return false; // fc00::/7 唯一本地
-  if ((g[0] & 0xff00) === 0xff00) return false; // ff00::/8 组播
+  if ((g[0]! & 0xffc0) === 0xfe80) return false; // fe80::/10 链路本地
+  if ((g[0]! & 0xfe00) === 0xfc00) return false; // fc00::/7 唯一本地
+  if ((g[0]! & 0xff00) === 0xff00) return false; // ff00::/8 组播
   if (g[0] === 0x2001 && g[1] === 0xdb8) return false; // 2001:db8::/32 文档
   if (g[0] === 0x64 && g[1] === 0xff9b) return false; // 64:ff9b::/96 NAT64（嵌的 IPv4 看不见，不放）
   if (g[0] === 0x2001 && g[1] === 0 && g[2] === 0) return false; // 2001::/32 Teredo

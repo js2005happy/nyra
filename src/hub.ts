@@ -166,7 +166,7 @@ export function deviceInfoOnly(device: HubDevice): boolean {
 /** 从文本开头或任意位置解析 `@设备名`；返回设备名（不含 @），没有返回 null。 */
 export function parseDeviceMention(text: string): string | null {
   const m = /@([^\s@]+)/.exec(text || "");
-  return m ? m[1] : null;
+  return m ? m[1] ?? null : null;
 }
 
 /** 按 @设备名 找目标设备；找不到返回 null（不猜、不默认发给别人）。 */

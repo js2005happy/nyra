@@ -231,7 +231,7 @@ export function findEigenfluxCli(env: NodeJS.ProcessEnv = process.env): string |
 export function parseEigenfluxVersion(output: string): string | null {
   const firstLine = (output ?? "").trim().split("\n")[0] ?? "";
   const m = firstLine.match(/(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/);
-  return m ? m[1] : null;
+  return m ? m[1] ?? null : null;
 }
 
 export type ProbeStatus = "ok" | "failed";

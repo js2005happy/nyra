@@ -20,7 +20,7 @@ export class EvidenceStore {
     mkdirSync(this.dir, { recursive: true });
     for (const file of readdirSync(this.dir).filter((f) => f.endsWith(".md"))) {
       const m = /^(\d+)_/.exec(file);
-      if (m) this.index = Math.max(this.index, parseInt(m[1], 10));
+      if (m) this.index = Math.max(this.index, parseInt(m[1]!, 10));
     }
   }
 

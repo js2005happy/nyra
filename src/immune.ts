@@ -156,7 +156,7 @@ function parseJsonlFile(home: string, file: string): { ok: boolean; badLine?: nu
     const text = readFileSync(path, "utf-8");
     const lines = text.split("\n");
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
+      const line = lines[i]!.trim();
       if (!line) continue;
       try {
         JSON.parse(line);

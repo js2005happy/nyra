@@ -638,7 +638,8 @@ export function handleGoal(argv: string[], home: string): number {
   const getAll = (flag: string): string[] => {
     const out: string[] = [];
     for (let i = 0; i < argv.length; i++) {
-      if (argv[i] === flag && argv[i + 1] !== undefined) out.push(argv[i + 1]);
+      const next = argv[i + 1];
+      if (argv[i] === flag && next !== undefined) out.push(next);
     }
     return out;
   };

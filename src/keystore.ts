@@ -182,7 +182,7 @@ export function migrateKeysToVault(home: string): number {
   if (!names.length) return 0;
   const vault = openVault(home);
   if (!vault) return 0;
-  for (const name of names) vault.add(name, keys[name], true);
+  for (const name of names) vault.add(name, keys[name]!, true);
   saveKeys(home, {});
   return names.length;
 }

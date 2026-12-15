@@ -58,7 +58,8 @@ function flagValue(argv: string[], flag: string): string | undefined {
 function flagValues(argv: string[], flag: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === flag && argv[i + 1] !== undefined) out.push(argv[i + 1]);
+    const v = argv[i + 1];
+    if (argv[i] === flag && v !== undefined) out.push(v);
   }
   return out;
 }

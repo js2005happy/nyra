@@ -366,7 +366,7 @@ export function nextSpeaker(
       if (idx >= 0) start = (idx + 1) % order.length;
     }
     for (let i = 0; i < order.length; i++) {
-      const id = order[(start + i) % order.length];
+      const id = order[(start + i) % order.length]!;
       if (excluded.has(id)) continue;
       if (atCap(id)) continue;
       return { speaker: id, mode: "broadcast" };
@@ -401,7 +401,7 @@ export function nextSpeaker(
     if (idx >= 0) start = (idx + 1) % order.length;
   }
   for (let i = 0; i < order.length; i++) {
-    const id = order[(start + i) % order.length];
+    const id = order[(start + i) % order.length]!;
     if (excluded.has(id)) continue;
     if (atCap(id)) continue;
     return { speaker: id, mode: "round-robin" };
@@ -667,7 +667,7 @@ export function findSessionApproval(
   tool: string,
 ): GroupApproval | null {
   for (let i = session.approvals.length - 1; i >= 0; i--) {
-    const row = session.approvals[i];
+    const row = session.approvals[i]!;
     if (row.bot === bot && row.tool === tool && row.decision === "approved" && !row.used) return row;
   }
   return null;

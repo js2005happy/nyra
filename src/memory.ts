@@ -34,8 +34,8 @@ export function loadMemorySummary(maxLines = 40, path?: string, home?: string): 
   // 与 Python str.splitlines() 同语义：末尾换行不产生空行。
   if (raw.length && raw[raw.length - 1] === "") raw.pop();
   const lines = raw.slice(-maxLines);
-  while (lines.length && !lines[0].trim()) lines.shift();
-  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  while (lines.length && !lines[0]?.trim()) lines.shift();
+  while (lines.length && !lines[lines.length - 1]?.trim()) lines.pop();
   return lines.join("\n");
 }
 
@@ -288,7 +288,7 @@ function memoryLineHash(raw: string): string {
 
 function parseMemoryLine(raw: string): { text: string; created_at: string } {
   const m = MEMORY_LINE_RE.exec(raw);
-  if (m) return { text: m[2].trim(), created_at: m[1] };
+  if (m) return { text: m[2]!.trim(), created_at: m[1]! };
   return { text: raw.trim(), created_at: "" };
 }
 
@@ -429,7 +429,10 @@ export function searchMemoryEntries(
   const queryTokens = tokenize(query || "");
   if (!entries.length || !queryTokens.length) return [];
   const docTokens = entries.map((e) => tokenize(e.text));
-  return scoreBm25(queryTokens, docTokens, limit).map(([score, i]) => ({ score, entry: entries[i] }));
+  return scoreBm25(queryTokens, docTokens, limit).flatMap(([score, i]) => {
+    const entry = entries[i];
+    return entry ? [{ score, entry }] : [];
+  });
 }
 
 /** 每条检索结果附来源（记忆 id、来源会话、时间戳、文件行号），与证据链同口径。 */
@@ -541,7 +544,7 @@ export function deleteMemoryEntries(
   const active = new Set(opts.activeSessionIds ?? []);
   const running = preview.targets.filter((e) => e.source_session !== null && active.has(e.source_session));
   if (running.length) {
-    const sessionId = running[0].source_session as string;
+    const sessionId = running[0]!.source_session as string;
     throw new MemoryDeleteError(
       "session_running",
       `会话 ${sessionId} 正在执行任务，其记忆现在不能删除，请等它完成再删`,

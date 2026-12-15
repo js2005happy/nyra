@@ -144,9 +144,11 @@ export function cosineSimilarity(a: number[], b: number[]): number {
   let na = 0;
   let nb = 0;
   for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    na += a[i] * a[i];
-    nb += b[i] * b[i];
+    const ai = a[i]!;
+    const bi = b[i]!;
+    dot += ai * bi;
+    na += ai * ai;
+    nb += bi * bi;
   }
   if (na === 0 || nb === 0) return 0;
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
@@ -176,12 +178,13 @@ export async function indexMemoryEmbeddings(
     const vectors = await embedTexts(cfg.baseUrl, cfg.model, toEmbed.map((e) => e.content), opts?.fetchFn);
     const now = new Date().toISOString();
     for (let i = 0; i < toEmbed.length; i++) {
-      byId.set(toEmbed[i].id, {
-        entryId: toEmbed[i].id,
-        subject: toEmbed[i].subject,
-        content: toEmbed[i].content,
+      const entry = toEmbed[i]!;
+      byId.set(entry.id, {
+        entryId: entry.id,
+        subject: entry.subject,
+        content: entry.content,
         model: cfg.model,
-        vector: vectors[i],
+        vector: vectors[i]!,
         indexedAt: now,
       });
       indexed += 1;
@@ -214,7 +217,7 @@ export async function recallByMeaning(
   if (stored.length === 0) return null;
   let qv: number[];
   try {
-    qv = (await embedTexts(cfg.baseUrl, cfg.model, [query.trim()], opts?.fetchFn))[0];
+    qv = (await embedTexts(cfg.baseUrl, cfg.model, [query.trim()], opts?.fetchFn))[0]!;
   } catch {
     return null;
   }

@@ -193,7 +193,7 @@ export function isDreamDue(cfg: DreamConfig, state: DreamState | null, now = new
   if (!cfg.enabled) return false;
   const [hh, mm] = cfg.at.split(":").map((x) => parseInt(x, 10));
   const due = new Date(now);
-  due.setHours(hh, mm, 0, 0);
+  due.setHours(hh ?? NaN, mm ?? NaN, 0, 0);
   if (now < due) return false;
   if (!state?.last_run_at) return true;
   const last = new Date(state.last_run_at);

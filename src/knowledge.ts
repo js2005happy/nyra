@@ -76,7 +76,7 @@ function checkName(name: string): string {
 function checkDate(date: string | null | undefined): string {
   if (date === null || date === undefined) return today();
   if (typeof date !== "string" || !DATE_RE.test(date)) throw new KnowledgeError("日期须为 YYYY-MM-DD 格式");
-  const [y, m, d] = date.split("-").map(Number);
+  const [y, m, d] = date.split("-").map(Number) as [number, number, number];
   const dt = new Date(Date.UTC(y, m - 1, d));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) throw new KnowledgeError("日期不是真实的日历日期");
   return date;
@@ -119,7 +119,7 @@ export function chunkText(text: string, fallbackTitle: string): [string, string]
   const flush = () => { sections.push([heading, body]); body = []; heading = null; };
   for (const line of text.split("\n")) {
     const m = /^(#{1,3})\s+(.*\S)\s*$/.exec(line);
-    if (m) { flush(); heading = m[2].trim(); continue; }
+    if (m) { flush(); heading = m[2]!.trim(); continue; }
     body.push(line);
   }
   flush();
@@ -149,10 +149,11 @@ export function chunkText(text: string, fallbackTitle: string): [string, string]
   }
   const merged: [string, string][] = [];
   for (const [title, bodyText] of chunks) {
-    if (merged.length && merged[merged.length - 1][0] === title &&
+    const last = merged[merged.length - 1];
+    if (last && last[0] === title &&
       bodyText.length < MIN_NOTE_CHARS &&
-      merged[merged.length - 1][1].length + 1 + bodyText.length <= MAX_NOTE_CHARS) {
-      merged[merged.length - 1] = [title, `${merged[merged.length - 1][1]} ${bodyText}`];
+      last[1].length + 1 + bodyText.length <= MAX_NOTE_CHARS) {
+      merged[merged.length - 1] = [title, `${last[1]} ${bodyText}`];
     } else merged.push([title, bodyText]);
   }
   const seen = new Map<string, number>();
@@ -192,9 +193,9 @@ export function chunkChildren(parentText: string): string[] {
 
 export function extractPageText(rawHtml: string): [string, string] {
   const titleMatch = /<title[^>]*>(.*?)<\/title>/is.exec(rawHtml);
-  const title = titleMatch ? decodeEntities(titleMatch[1].replace(/\s+/g, " ").trim()) : "";
+  const title = titleMatch ? decodeEntities(titleMatch[1]!.replace(/\s+/g, " ").trim()) : "";
   const descMatch = /<meta[^>]+name=["']description["'][^>]+content=["'](.*?)["']/is.exec(rawHtml);
-  const description = descMatch ? decodeEntities(descMatch[1].trim()) : "";
+  const description = descMatch ? decodeEntities(descMatch[1]!.trim()) : "";
   let body = rawHtml.replace(/<(script|style)[^>]*>.*?<\/\1>/gis, " ");
   body = body.replace(/<[^>]+>/g, " ");
   body = decodeEntities(body);
@@ -221,17 +222,17 @@ export function parseToUnicodeCMap(cmapText: string): { map: Map<number, string>
   let codeSize = 2;
   const spacer = /begincodespacerange([\s\S]*?)endcodespacerange/.exec(cmapText);
   if (spacer) {
-    const m = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/.exec(spacer[1]);
-    if (m) codeSize = m[1].length / 2;
+    const m = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/.exec(spacer[1]!);
+    if (m) codeSize = m[1]!.length / 2;
   }
   const decodeTarget = (hex: string): string => {
     const bytes: number[] = [];
     for (let i = 0; i + 1 < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2), 16));
     let out = "";
     for (let i = 0; i + 1 < bytes.length; i += 2) {
-      const unit = (bytes[i] << 8) | bytes[i + 1];
+      const unit = (bytes[i]! << 8) | bytes[i + 1]!;
       if (unit >= 0xd800 && unit <= 0xdbff && i + 3 < bytes.length) {
-        const lo = (bytes[i + 2] << 8) | bytes[i + 3];
+        const lo = (bytes[i + 2]! << 8) | bytes[i + 3]!;
         if (lo >= 0xdc00 && lo <= 0xdfff) {
           out += String.fromCodePoint(0x10000 + ((unit - 0xd800) << 10) + (lo - 0xdc00));
           i += 2;
@@ -247,21 +248,21 @@ export function parseToUnicodeCMap(cmapText: string): { map: Map<number, string>
   while ((block = charRe.exec(cmapText)) !== null) {
     const lineRe = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g;
     let line: RegExpExecArray | null;
-    while ((line = lineRe.exec(block[1])) !== null) map.set(parseInt(line[1], 16), decodeTarget(line[2]));
+    while ((line = lineRe.exec(block[1]!)) !== null) map.set(parseInt(line[1]!, 16), decodeTarget(line[2]!));
   }
   const rangeRe = /beginbfrange([\s\S]*?)endbfrange/g;
   while ((block = rangeRe.exec(cmapText)) !== null) {
     const itemRe = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]*)\])/g;
     let item: RegExpExecArray | null;
-    while ((item = itemRe.exec(block[1])) !== null) {
-      const lo = parseInt(item[1], 16);
-      const hi = parseInt(item[2], 16);
+    while ((item = itemRe.exec(block[1]!)) !== null) {
+      const lo = parseInt(item[1]!, 16);
+      const hi = parseInt(item[2]!, 16);
       if (item[3] !== undefined) {
         const baseCode = decodeTarget(item[3]).codePointAt(0) ?? 0;
         for (let c = lo; c <= hi; c++) map.set(c, String.fromCodePoint(baseCode + (c - lo)));
       } else if (item[4] !== undefined) {
         const parts = [...item[4].matchAll(/<([0-9A-Fa-f]+)>/g)];
-        parts.forEach((p, i) => map.set(lo + i, decodeTarget(p[1])));
+        parts.forEach((p, i) => map.set(lo + i, decodeTarget(p[1]!)));
       }
     }
   }
@@ -279,7 +280,7 @@ function decodeWithCmap(bytes: number[], cmap: { map: Map<number, string>; codeS
     for (let i = 0; i + step <= bytes.length; i += step) {
       total++;
       let code = 0;
-      for (let j = 0; j < step; j++) code = (code << 8) | bytes[i + j];
+      for (let j = 0; j < step; j++) code = (code << 8) | bytes[i + j]!;
       const ch = cmap.map.get(code);
       if (ch !== undefined) { out += ch; mapped++; }
     }
@@ -291,9 +292,9 @@ function decodeWithCmap(bytes: number[], cmap: { map: Map<number, string>; codeS
 function decodeUtf16Be(bytes: number[]): string {
   let out = "";
   for (let i = 0; i + 1 < bytes.length; i += 2) {
-    const unit = (bytes[i] << 8) | bytes[i + 1];
+    const unit = (bytes[i]! << 8) | bytes[i + 1]!;
     if (unit >= 0xd800 && unit <= 0xdbff && i + 3 < bytes.length) {
-      const lo = (bytes[i + 2] << 8) | bytes[i + 3];
+      const lo = (bytes[i + 2]! << 8) | bytes[i + 3]!;
       if (lo >= 0xdc00 && lo <= 0xdfff) {
         out += String.fromCodePoint(0x10000 + ((unit - 0xd800) << 10) + (lo - 0xdc00));
         i += 2;
@@ -309,9 +310,9 @@ function decodeUtf16Be(bytes: number[]): string {
 function unescapePdfBytes(inner: string): number[] {
   const bytes: number[] = [];
   for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i];
+    const ch = inner[i]!;
     if (ch === "\\" && i + 1 < inner.length) {
-      const next = inner[i + 1];
+      const next = inner[i + 1]!;
       if (next === "n") { bytes.push(0x0a); i++; }
       else if (next === "r") { bytes.push(0x0d); i++; }
       else if (next === "t") { bytes.push(0x09); i++; }
@@ -319,7 +320,7 @@ function unescapePdfBytes(inner: string): number[] {
       else if (next >= "0" && next <= "7") {
         let oct = next;
         let j = i + 2;
-        while (j < inner.length && j < i + 4 && inner[j] >= "0" && inner[j] <= "7") { oct += inner[j]; j++; }
+        while (j < inner.length && j < i + 4) { const cj = inner[j]!; if (cj < "0" || cj > "7") break; oct += cj; j++; }
         bytes.push(parseInt(oct, 8) & 0xff);
         i = j - 1;
       } else { bytes.push(next.charCodeAt(0)); i++; }
@@ -349,7 +350,7 @@ export function extractPdfText(buf: Buffer): string {
   const objRe = /(\d+)\s+\d+\s+obj\b/g;
   let om: RegExpExecArray | null;
   while ((om = objRe.exec(latin1)) !== null) {
-    const num = parseInt(om[1], 10);
+    const num = parseInt(om[1]!, 10);
     const bodyStart = om.index + om[0].length;
     const endObj = latin1.indexOf("endobj", bodyStart);
     const bodyEnd = endObj < 0 ? latin1.length : endObj;
@@ -371,7 +372,7 @@ export function extractPdfText(buf: Buffer): string {
   const fontCmapObj = new Map<number, number>();
   for (const [num, obj] of objects) {
     const m = /\/ToUnicode\s+(\d+)\s+\d+\s+R/.exec(obj.dict);
-    if (m) fontCmapObj.set(num, parseInt(m[1], 10));
+    if (m) fontCmapObj.set(num, parseInt(m[1]!, 10));
   }
   const cmapByObj = new Map<number, { map: Map<number, string>; codeSize: number }>();
   for (const cmapNum of new Set(fontCmapObj.values())) {
@@ -387,11 +388,11 @@ export function extractPdfText(buf: Buffer): string {
     if (!fontDict) continue;
     const entryRe = /\/([A-Za-z0-9_]+)\s+(\d+)\s+\d+\s+R/g;
     let e: RegExpExecArray | null;
-    while ((e = entryRe.exec(fontDict[1])) !== null) {
-      const cmapNum = fontCmapObj.get(parseInt(e[2], 10));
+    while ((e = entryRe.exec(fontDict[1]!)) !== null) {
+      const cmapNum = fontCmapObj.get(parseInt(e[2]!, 10));
       if (cmapNum !== undefined) {
         const cmap = cmapByObj.get(cmapNum);
-        if (cmap) fontNameToCmap.set(e[1], cmap);
+        if (cmap) fontNameToCmap.set(e[1]!, cmap);
       }
     }
   }
@@ -525,7 +526,7 @@ export function scoreBm25(queryTokens: string[], docTokens: string[][], topK: nu
   const k1 = 1.5; const b = 0.75;
   const scored: [number, number][] = [];
   for (let i = 0; i < docTokens.length; i++) {
-    const tokens = docTokens[i];
+    const tokens = docTokens[i]!;
     const counts = new Map<string, number>();
     for (const t of tokens) counts.set(t, (counts.get(t) ?? 0) + 1);
     let score = 0;
@@ -534,7 +535,7 @@ export function scoreBm25(queryTokens: string[], docTokens: string[][], topK: nu
       if (!df) continue;
       const idf = Math.log(1 + (docCount - df + 0.5) / (df + 0.5));
       const tf = counts.get(token) ?? 0;
-      score += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * docLen[i] / avgLen));
+      score += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * docLen[i]! / avgLen));
     }
     if (score > 0) scored.push([score, i]);
   }
@@ -632,10 +633,10 @@ export class KnowledgeBase {
     // 不静默吞数据。
     let lastNonEmpty = -1;
     for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].trim()) { lastNonEmpty = i; break; }
+      if (lines[i]!.trim()) { lastNonEmpty = i; break; }
     }
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
+      const line = lines[i]!;
       if (!line.trim()) continue;
       try { notes.push(JSON.parse(line) as Note); } catch {
         if (i === lastNonEmpty) break;
@@ -888,7 +889,7 @@ export class KnowledgeBase {
     opts: { topK: number; minScore: number; rerank: boolean },
   ): [number, Note][] {
     const finalScores = opts.rerank
-      ? rerankCandidates(queryTokens, scored.map(([s, i]) => ({ bm25: s, title: units[i].title ?? "", text: units[i].text ?? "" })))
+      ? rerankCandidates(queryTokens, scored.map(([s, i]) => ({ bm25: s, title: units[i]?.title ?? "", text: units[i]?.text ?? "" })))
       : scored.map(([s]) => s);
     const parents = new Map(filtered.filter((n) => n.kind !== "child").map((n) => [n.id, n] as [string, Note]));
     const byParent = new Map<string, [number, Note]>();
@@ -896,6 +897,7 @@ export class KnowledgeBase {
     scored.forEach(([, i], k) => {
       const note = units[i];
       const score = finalScores[k];
+      if (!note || score === undefined) return;
       if (note.kind === "child" && note.parentId) {
         const parent = parents.get(note.parentId);
         if (parent) {
@@ -1002,7 +1004,7 @@ export function runKnowledgeTest(
 ): { results: { question: string; hits: [number, Note][] }[]; hitCount: number; avgTopScore: number | null } {
   const results = questions.map((q) => ({ question: q, hits: store.searchWithOptions(name, q, opts) }));
   const hitCount = results.filter((r) => r.hits.length).length;
-  const topScores = results.filter((r) => r.hits.length).map((r) => r.hits[0][0]);
+  const topScores = results.filter((r) => r.hits.length).map((r) => r.hits[0]![0]);
   const avgTopScore = topScores.length ? topScores.reduce((a, b) => a + b, 0) / topScores.length : null;
   return { results, hitCount, avgTopScore };
 }
@@ -1013,7 +1015,7 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
   try {
     if (cmd === "create") {
       const descIdx = argv.indexOf("--description");
-      const meta = store.create(argv[1], descIdx >= 0 ? argv[descIdx + 1] : "");
+      const meta = store.create(argv[1] ?? "", descIdx >= 0 ? argv[descIdx + 1] ?? "" : "");
       process.stdout.write(`已创建知识库：${meta.name}\n`);
     } else if (cmd === "list") {
       const bases = store.listBases();
@@ -1022,7 +1024,7 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
         process.stdout.write(`${item.name}\t${item.notes} 条笔记` + (item.description ? `\t${item.description}` : "") + "\n");
       }
     } else if (cmd === "add") {
-      const name = argv[1];
+      const name = argv[1] ?? "";
       if (!store.exists(name)) throw new KnowledgeError(`知识库不存在：${name}`);
       let added: Note[] = [];
       const fileIdx = argv.indexOf("--file");
@@ -1030,14 +1032,14 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
       const textIdx = argv.indexOf("--text");
       const urlIdx = argv.indexOf("--url");
       const titleIdx = argv.indexOf("--title");
-      if (fileIdx >= 0) added = store.addFile(name, argv[fileIdx + 1]);
-      else if (dirIdx >= 0) added = store.addDir(name, argv[dirIdx + 1]);
-      else if (textIdx >= 0) added = store.addText(name, argv[textIdx + 1], titleIdx >= 0 ? argv[titleIdx + 1] : "手动输入", "手动输入");
+      if (fileIdx >= 0) added = store.addFile(name, argv[fileIdx + 1] ?? "");
+      else if (dirIdx >= 0) added = store.addDir(name, argv[dirIdx + 1] ?? "");
+      else if (textIdx >= 0) added = store.addText(name, argv[textIdx + 1] ?? "", titleIdx >= 0 ? argv[titleIdx + 1] ?? "手动输入" : "手动输入", "手动输入");
       else if (urlIdx >= 0) {
         const renderTimeoutIdx = argv.indexOf("--render-timeout");
-        const renderTimeoutMs = renderTimeoutIdx >= 0 ? parseInt(argv[renderTimeoutIdx + 1], 10) : undefined;
+        const renderTimeoutMs = renderTimeoutIdx >= 0 ? parseInt(argv[renderTimeoutIdx + 1] ?? "", 10) : undefined;
         if (renderTimeoutMs !== undefined && !(renderTimeoutMs > 0)) throw new KnowledgeError("--render-timeout 须是正整数（毫秒）");
-        added = await store.addUrl(name, argv[urlIdx + 1], {
+        added = await store.addUrl(name, argv[urlIdx + 1] ?? "", {
           ...(argv.includes("--render") ? { render: true } : {}),
           ...(renderTimeoutMs !== undefined ? { renderTimeoutMs } : {}),
         });
@@ -1052,7 +1054,7 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
       // 第 7 批：search 走异步的 searchDetailed——向量开着时先走向量召回
       // 再接现有 rerank；向量不可用时回落 BM25 并在结果前写明原因；默认
       // （向量关）与原来一样，只走 BM25，输出不变。
-      const name = argv[1];
+      const name = argv[1] ?? "";
       if (!store.exists(name)) throw new KnowledgeError(`知识库不存在：${name}`);
       const topIdx = argv.indexOf("--top-k");
       const minIdx = argv.indexOf("--min-score");
@@ -1060,8 +1062,8 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
       const fromIdx = argv.indexOf("--date-from");
       const toIdx = argv.indexOf("--date-to");
       const opts: KnowledgeSearchOptions = {
-        topK: topIdx >= 0 ? parseInt(argv[topIdx + 1], 10) : 5,
-        ...(minIdx >= 0 ? { minScore: parseFloat(argv[minIdx + 1]) } : {}),
+        topK: topIdx >= 0 ? parseInt(argv[topIdx + 1] ?? "", 10) : 5,
+        ...(minIdx >= 0 ? { minScore: parseFloat(argv[minIdx + 1] ?? "") } : {}),
         ...(srcIdx >= 0 ? { source: argv[srcIdx + 1] } : {}),
         ...(fromIdx >= 0 ? { dateFrom: argv[fromIdx + 1] } : {}),
         ...(toIdx >= 0 ? { dateTo: argv[toIdx + 1] } : {}),
@@ -1070,7 +1072,7 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
         ...(argv.includes("--no-vector") ? { vector: false } : {}),
       };
       const { searchKnowledgeDetailed } = await import("./knowledgeVectors.ts");
-      const detailed = await searchKnowledgeDetailed(store, name, argv[2], { ...opts, home: dirname(store.base) });
+      const detailed = await searchKnowledgeDetailed(store, name, argv[2] ?? "", { ...opts, home: dirname(store.base) });
       if (detailed.via === "vector") process.stdout.write("检索方式：向量召回\n");
       else if (detailed.via === "bm25-fallback") process.stdout.write(`检索方式：BM25（回落：${detailed.reason}）\n`);
       const results = detailed.results;
@@ -1087,18 +1089,19 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
     } else if (cmd === "test") {
       // 缺口 33：检索测试台——输一批典型问题，看召回片段与分数，调参对比，
       // 调好再接入（Dify 知识库的调试体验，成本只是一个 CLI 命令 + 检索）。
-      const name = argv[1];
+      const name = argv[1] ?? "";
       if (!store.exists(name)) throw new KnowledgeError(`知识库不存在：${name}`);
       const fileIdx = argv.indexOf("--file");
-      if (fileIdx < 0 || !argv[fileIdx + 1]) throw new KnowledgeError("test 须指定 --file <问题文件>（每行一个问题，空行与 # 开头的行跳过）");
+      const filePath = argv[fileIdx + 1];
+      if (fileIdx < 0 || !filePath) throw new KnowledgeError("test 须指定 --file <问题文件>（每行一个问题，空行与 # 开头的行跳过）");
       const topIdx = argv.indexOf("--top-k");
       const minIdx = argv.indexOf("--min-score");
       const srcIdx = argv.indexOf("--source");
       const fromIdx = argv.indexOf("--date-from");
       const toIdx = argv.indexOf("--date-to");
       const opts: KnowledgeSearchOptions = {
-        topK: topIdx >= 0 ? parseInt(argv[topIdx + 1], 10) : 5,
-        ...(minIdx >= 0 ? { minScore: parseFloat(argv[minIdx + 1]) } : {}),
+        topK: topIdx >= 0 ? parseInt(argv[topIdx + 1] ?? "", 10) : 5,
+        ...(minIdx >= 0 ? { minScore: parseFloat(argv[minIdx + 1] ?? "") } : {}),
         ...(srcIdx >= 0 ? { source: argv[srcIdx + 1] } : {}),
         ...(fromIdx >= 0 ? { dateFrom: argv[fromIdx + 1] } : {}),
         ...(toIdx >= 0 ? { dateTo: argv[toIdx + 1] } : {}),
@@ -1106,8 +1109,8 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
       };
       let questions: string[];
       try {
-        questions = readFileSync(argv[fileIdx + 1], "utf-8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-      } catch { throw new KnowledgeError(`读问题文件失败：${argv[fileIdx + 1]}`); }
+        questions = readFileSync(filePath, "utf-8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+      } catch { throw new KnowledgeError(`读问题文件失败：${filePath}`); }
       if (!questions.length) throw new KnowledgeError("问题文件里没有问题");
       const { results, hitCount, avgTopScore } = runKnowledgeTest(store, name, questions, opts);
       if (argv.includes("--json")) {
@@ -1132,16 +1135,16 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
         process.stdout.write(`汇总：共 ${questions.length} 个问题，${hitCount} 个有命中，命中问题的平均最高分 ${avgTopScore === null ? "—" : avgTopScore.toFixed(2)}（topK=${opts.topK ?? 5}${opts.minScore !== undefined ? `，最低分 ${opts.minScore}` : ""}）\n`);
       }
     } else if (cmd === "ask") {
-      const name = argv[1];
+      const name = argv[1] ?? "";
       if (!store.exists(name)) throw new KnowledgeError(`知识库不存在：${name}`);
-      const [answer, used] = await store.ask(name, argv[2], chatFn);
+      const [answer, used] = await store.ask(name, argv[2] ?? "", chatFn);
       process.stdout.write(answer + "\n");
       if (used.length) {
         process.stdout.write("\n依据笔记：\n");
         for (const n of used) process.stdout.write(`- ${n.title ?? ""}\n`);
       } else process.stdout.write("\n（库内没有相关笔记）\n");
     } else if (cmd === "remove") {
-      const name = argv[1];
+      const name = argv[1] ?? "";
       if (!store.exists(name)) throw new KnowledgeError(`知识库不存在：${name}`);
       if (!argv.includes("--yes")) {
         process.stderr.write("删除须加 --yes 确认。\n");

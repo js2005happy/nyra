@@ -88,7 +88,7 @@ export function robotsAllows(robotsTxt: string, userAgent: string, urlPath: stri
   let current: Group | null = null;
   let lastWasAgent = false;
   for (const rawLine of robotsTxt.split("\n")) {
-    const line = rawLine.split("#")[0].trim();
+    const line = rawLine.split("#")[0]!.trim();
     if (!line) continue;
     const [keyRaw, ...valueParts] = line.split(":");
     const key = (keyRaw ?? "").trim().toLowerCase();
@@ -236,7 +236,7 @@ export async function fetchPageForKnowledge(url: string, opts: FetchPageOptions)
   if (buf.length > maxBytes) throw new Error(`页面超过 5MB，不收录：${url}`);
   let charset = "utf-8";
   const m = /charset=([A-Za-z0-9_-]+)/i.exec(contentType);
-  if (m) charset = m[1];
+  if (m) charset = m[1]!;
   let staticHtml: string;
   try { staticHtml = new TextDecoder(charset).decode(buf); } catch { staticHtml = buf.toString("utf-8"); }
   const [staticTitle, staticText] = opts.extract(staticHtml);
