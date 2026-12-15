@@ -1747,3 +1747,54 @@ tasks 裁后 task show/resume 查不到被裁任务，均已明示。
 矛盾判定需全部当前事实）仍走 readCached 全量，公开读路径
 get/list/search 未动；索引残余风险与 60 批同（append-only
 契约兜底）。
+
+## agent/tools 核心图降耗与 semantic 最新版缓存（第 62 批）
+
+- **低频工具实现懒加载**（61 批登记收尾）：tools/agent 静态图里
+  的低频实现改动态 import 首用才载，66 个工具名与 TOOL_SCHEMAS
+  逐字不变（JSON 哈希改前改后一致），错误路径与文案不变
+  （instanceof 的错误类在 catch 前动态取同一类引用；早退检查
+  在 import 之前，未启用/未配置不载模块）。退出 gateway 静态
+  传递闭包 24 个模块：office、computer、computerTask、poppy、
+  mediaIngest（连带 mediaScopes、bughunt）、cdpBrowser、
+  browserUse、lsp、vision、sessionSearch、multiModel、notes、
+  activeMemory（连带 memoryEmbeddings；agent 先探
+  active-memory.json 是否存在，不存在开关必关、不载模块）、
+  connectors 三件套（gmail 含 gateway 两处状态路由）与
+  registry/directory、knowledge（连带 toolPool、knowledgeFetch）。
+  tokenize/scoreBm25 逐字抽到新叶模块 `src/bm25.ts`，
+  memory/semanticFacts/toolPool 改引叶模块，knowledge.ts 再
+  导出保旧 API。静态闭包 155 模块/4254KB → 129 模块/3437KiB，
+  编译产物空闲 RSS 本地实测 53.6MB → 53.1–53.2MB（两遍
+  53240/53076KB，预算 60MB，首字节 38–74ms）。守卫测试钉
+  已懒模块不回潮与静态图上限。
+- **没懒的**：computerGuard（电脑操作安全守卫，审批硬约束
+  相邻）、checkApproval 依赖族（permissionRules/approvalRules/
+  sentinel/lethalTrifecta/mode/subagentPresets/scriptPreauth，
+  审批同步硬约束）、semanticFacts（buildSemanticFactsSection
+  在同步公开 API buildSystemPrompt 内，预载会改直调语义）、
+  skills/memory/evidence（同步公共路径多方拉入）保持静态。
+- **semantic 最新版缓存**（61 批登记收尾）：listSemanticFacts
+  此前每次全量遍历全部修订行建最新版 Map，账本追加后
+  readCached 签名失效还要全文件重解析；create 去重/矛盾
+  判定、expire、search 都走它。改进程内按账本路径缓存
+  「每 id 最新版」：签名（ino/size/mtime）全等直接用；
+  同 ino 纯增长验尾窗哈希后只解析增量行折入；截断/rename/
+  原地改写/尾窗对不上全量重建；半行尾巴照旧折入但标记
+  下次必重建（追加粘连成坏行时两条一起消失，与旧语义
+  一致）。路径 ≤64、每账 id ≤200000 封顶，超限现算不缓存。
+  返回逐条拷贝（含 evidenceQuotes 数组），修掉旧 toFact 与
+  readCached 共享数组、调用方 push 污染缓存的缺陷。
+  getSemanticFact 修订历史仍走 readRevisions 全行。
+
+诚实边界：RSS 只再降约 0.4MB、余量约 13%，tools.ts/agent.ts
+本体（361+253KiB）与 runs/i18n/mcp/costCaps/groups/providers/
+team/accounts 等同步公共路径模块仍是常驻大头，再降须拆
+工具面或进程模型，另批评估；CI 机器 RSS 是否越线待推后
+实证。list 同号修订取先条、get 与 revisionIndex 当前版
+定位取末条——既有口径不一致，本批保持各自旧语义未统一，
+待机主拍板。最新版缓存残余风险与 revisionIndex/readCache
+同级（尾窗外深处改写后追加、同 size+同 mtime 原地改写
+理论漏检，靠 append-only 契约兜底）；create 去重仍对每条
+最新版现算规范化正文（O(最新版数)），万级 id 高频建事实
+时可再加规范化索引。
