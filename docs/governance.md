@@ -1892,3 +1892,32 @@ byId 链同为进程内缓存，残余风险与 revisionIndex/readCache
 append-only 契约兜底）；create 仍 O(最新版数) 遍历拷贝；
 findFactContradictions 与抽取 known-norms 构建不在去重哈希
 覆盖内。
+
+## mac 信号死推演与指令审计兜底（第 65 批）
+
+- **mac 真执行信号死**：59 批 CI macos 上 batch57 darwin 三测
+  全信号死（echo/git code=-1、kill -SEGV 变 SIGABRT），62 批
+  gateway-mcp 工具列表仍空。形态是 dyld/libSystem 启动 abort
+  而非干净 EPERM：dyld shared cache 真身在 Preboot/Cryptexes
+  卷（不在 /System 词法路径下，SBPL 按内核解析路径匹配），
+  profile 只给 /System 时 dyld 打不开 cache 直接 abort。
+  修：只读放行 /System/Volumes/Preboot、/private/preboot、
+  /System/Cryptexes、/private/var/db/dyld、/var/db/dyld；
+  具名 mach 服务补 cfprefsd.daemon/agent、securityd、trustd、
+  system.notification_center（不放开 mach-lookup 全面）；
+  user-preference-read、system-socket、设备 file-ioctl。
+  写面不变、仍 deny default。
+- **诊断进断言**：batch57 darwin 三测败时 stderr 尾部进错误
+  信息；gateway-mcp 测试捕获 manager 启动失败 stderr，工具
+  列表不符时断言信息带死因——下轮 CI 注解直接可见，不用翻
+  全日志猜。
+- **handleCommand 非 reply 审计**（44 批留档关闭）：switch
+  整段兜底，非 reply 路径抛错（statusText/restoreSession/
+  queue.cancel/bridge.decide/setDeliverHere/listGrants 等）
+  记 error:command 审计再抛；reply 已记 error:reply 的不
+  重复记；抛错形态不变。
+
+诚实边界：mac 真机本地无法验证，profile 推演修复真伪待
+CI 实证（若仍信号死，诊断输出将给出 stderr 死因再修）；
+gateway-desktop/mobile-pwa 两败与 seatbelt 同根与否同样待
+CI；mach 服务清单是最小启动面推演，可能仍缺项。
