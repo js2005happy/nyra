@@ -68,6 +68,34 @@ Promise.race 决出胜负就当停了，底层模型调用、工具、子进程�
   `acknowledgeSubagentStop` 同一语义、同一 `subagent_stopped` 事件，
   只是调用方是运行本身）。
 
+## 群聊 bot 超时（第 34 批补齐）
+
+群聊并行轮（`src/groups.ts` 的 `runBot`，每 bot 整轮默认 120 秒）与
+群聊会话受邀成员发言（`src/groupSession.ts` 的 `runInvitedBotTurn`）
+以前是最后一处假超时：上层先 reject 记一条 error，底层 Agent 没收到
+信号、继续跑完——模型调用照花钱、工具照执行、会话照写，结果没人接，
+下一轮还可能与上一轮的后台 Agent 同会话重叠。
+
+现在两处都走 `src/cancel.ts` 的 `runWithTimeoutCancel`：到点先
+`abort("timeout")`，信号经 `BotTurnContext.signal` 传到默认 runner 的
+`Agent.run(prompt, { signal })`（注入的 runner 也收到同一信号，须传到
+真正干活的那层），再等 1 秒宽限期确认底层落定。语义：
+
+- 超时轮只记一条 error 记录（与以前一致），不拖垮整轮；
+- 底层无论落定成取消收敛文本、迟到结果还是迟到错误，迟到产出都丢弃，
+  不进群记录、不发消息；迟到 rejection 有人接，不产生未处理拒绝；
+- 宽限烧满底层还没停（不理信号的注入 runner），如实按未确认停下处理：
+  先记 error 返回、不无限等，错误信息写明「宽限期内未确认停下，仍在
+  停止中」；它之后落定的结果同样丢弃。
+- 受邀成员单轮超时可经 `RunSessionRoundOptions.botTimeoutSeconds`
+  调整（默认 120 秒不变）。
+
+同类 `Promise.race` 点本批逐个核过，不另改：`computer.ts` 的桌面命令
+runner 本身收到 `timeoutMs` 并杀子进程；`poppy.ts` 是 DNS 解析等待、
+无副作用；视频/语音 `waitConnected` 与停止信号竞速且 `finally` 里
+`stop()` 收尾；Bot 队列已传信号进 `Agent.run`；CLI 会话钩子竞速是
+退出前不等钩子、进程随即结束。
+
 ## 不改的行为
 
 取消是高风险改动，只改取消路径，正常执行路径的行为不变：没收到取消信号
