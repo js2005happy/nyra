@@ -3,7 +3,7 @@
 // 保留段头、截断说明计入预算）、保护段完整、摘要数字对账、
 // 保护段 alone 超限抛错、不超预算逐字原样。全部确定性断言。
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,9 @@ import {
   SYSTEM_BUDGET_ENV_NAME, type SystemPromptSegment,
 } from "../../src/systemBudget.ts";
 import { Agent, SYSTEM_PROMPT_BASE, MODE_NOTES } from "../../src/agent.ts";
+import {
+  loadAgentsMd, loadAgentsMdSections, PROJECT_AGENTS_MD_HEADER,
+} from "../../src/memory.ts";
 
 function seg(
   id: string, trimOrder: number, text: string, isProtected = false,
@@ -142,7 +145,7 @@ test("Batch58.test_summary_numbers_reconcile", () => {
 test("Batch58.test_protected_alone_over_budget_throws", () => {
   const segments = [
     seg("base", Number.POSITIVE_INFINITY, body("base", 100), true),
-    seg("agentsMd", Number.POSITIVE_INFINITY, body("agentsMd", 100), true),
+    seg("agentsMdGlobal", Number.POSITIVE_INFINITY, body("agentsMdGlobal", 100), true),
     seg("style", 10, body("style", 5)),
   ];
   let err: unknown = null;
@@ -180,13 +183,16 @@ test("Batch58.test_agent_wiring_trim_order_and_protection", () => {
   for (const m of src.matchAll(/id: "(\w+)", label: "[^"]*", protected: (true|false), trimOrder: ([\d.]+|Number\.POSITIVE_INFINITY)/g)) {
     found.set(m[1] as string, { isProtected: m[2] === "true", trimOrder: m[3] as string });
   }
-  const expectedProtected = ["base", "mode", "systemInstructions", "soul", "agentsMd"];
+  // 第 59 批：全局 AGENTS 仍保护，项目 AGENTS 拆为非保护 65
+  // （高于记忆 60、低于技能索引 70）。
+  const expectedProtected = ["base", "mode", "systemInstructions", "soul", "agentsMdGlobal"];
   for (const id of expectedProtected) {
     expect(found.get(id)?.isProtected).toBe(true);
   }
   const expectedOrder: Record<string, string> = {
     style: "10", repoMap: "20", recall: "30", activeMemory: "40",
-    semanticFacts: "50", memory: "60", skillIndex: "70", skillFull: "80",
+    semanticFacts: "50", memory: "60", agentsMdProject: "65",
+    skillIndex: "70", skillFull: "80",
     deferred: "90", backend: "100", poppy: "100",
   };
   for (const [id, order] of Object.entries(expectedOrder)) {
@@ -231,5 +237,129 @@ test("Batch58.test_agent_build_system_prompt_budget_integration", () => {
   withEnv("16384", () => {
     expect(() => guarded.buildSystemPrompt("做点事")).toThrow(SystemBudgetError);
     expect(() => guarded.buildSystemPrompt("做点事")).toThrow(SYSTEM_BUDGET_ENV_NAME);
+  });
+});
+
+// ---- 第 59 批：AGENTS.md 全局/项目拆分 ----
+
+test("Batch59.test_load_agents_md_sections_split_and_merged_verbatim", () => {
+  const home = mkdtempSync(join(tmpdir(), "nyra59-home-"));
+  const workdir = mkdtempSync(join(tmpdir(), "nyra59-wd-"));
+  // 两层都在：拆分字段精确，合并版与拆分前逐字一致。
+  writeFileSync(join(home, "AGENTS.md"), "全局规则行\n");
+  writeFileSync(join(workdir, "AGENTS.md"), "项目规则行\n");
+  const both = loadAgentsMdSections(workdir, home);
+  expect(both.global).toBe("# 全局说明（~/.nyra/AGENTS.md）\n全局规则行\n");
+  expect(both.project).toBe(PROJECT_AGENTS_MD_HEADER + "项目规则行\n");
+  expect(loadAgentsMd(workdir, home)).toBe(`${both.global}\n\n${both.project}`);
+  // 只有全局 / 只有项目 / 都没有。
+  const emptyWd = mkdtempSync(join(tmpdir(), "nyra59-wd2-"));
+  expect(loadAgentsMdSections(emptyWd, home)).toEqual({ global: both.global, project: "" });
+  expect(loadAgentsMd(emptyWd, home)).toBe(both.global);
+  const emptyHome = mkdtempSync(join(tmpdir(), "nyra59-home2-"));
+  expect(loadAgentsMdSections(workdir, emptyHome)).toEqual({ global: "", project: both.project });
+  expect(loadAgentsMd(workdir, emptyHome)).toBe(both.project);
+  expect(loadAgentsMdSections(emptyWd, emptyHome)).toEqual({ global: "", project: "" });
+  expect(loadAgentsMd(emptyWd, emptyHome)).toBe("");
+  // workdir 与全局目录重合：只算全局层，不重复注入同一文件。
+  expect(loadAgentsMdSections(home, home)).toEqual({ global: both.global, project: "" });
+  expect(loadAgentsMd(home, home)).toBe(both.global);
+});
+
+test("Batch59.test_load_agents_md_sections_symlink_and_cap_stay_in_project", () => {
+  const home = mkdtempSync(join(tmpdir(), "nyra59-home-"));
+  const workdir = mkdtempSync(join(tmpdir(), "nyra59-wd-"));
+  writeFileSync(join(home, "AGENTS.md"), "全局规则行\n");
+  // 项目层软链拒载：拒绝说明进 project 字段，指向内容不进任何一层。
+  const secret = join(home, "secret.txt");
+  writeFileSync(secret, "不应注入的内容\n");
+  try {
+    symlinkSync(secret, join(workdir, "AGENTS.md"));
+  } catch {
+    return; // 平台不允许建软链（如 Windows 无权限）：本项跳过
+  }
+  const linked = loadAgentsMdSections(workdir, home);
+  expect(linked.global).toContain("全局规则行");
+  expect(linked.project).toContain("已拒绝加载");
+  expect(linked.project).not.toContain("不应注入的内容");
+  expect(loadAgentsMd(workdir, home)).toBe(`${linked.global}\n\n${linked.project}`);
+});
+
+test("Batch59.test_project_cap_applies_to_project_section_only", () => {
+  const home = mkdtempSync(join(tmpdir(), "nyra59-home-"));
+  const workdir = mkdtempSync(join(tmpdir(), "nyra59-wd-"));
+  writeFileSync(join(home, "AGENTS.md"), "全局规则行\n");
+  writeFileSync(join(workdir, "AGENTS.md"), "项".repeat(9000));
+  const { global, project } = loadAgentsMdSections(workdir, home);
+  expect(global).toBe("# 全局说明（~/.nyra/AGENTS.md）\n全局规则行\n");
+  expect(project.startsWith(PROJECT_AGENTS_MD_HEADER)).toBe(true);
+  expect(project).toContain("项目 AGENTS.md 已截断：全文 9000 字符，只注入前 8000 字符");
+  expect(project.length).toBeLessThan(PROJECT_AGENTS_MD_HEADER.length + 8100);
+});
+
+test("Batch59.test_split_under_budget_verbatim_and_trim_order_65", () => {
+  const base = seg("base", Number.POSITIVE_INFINITY, body("base", 1), true);
+  const global = seg("agentsMdGlobal", Number.POSITIVE_INFINITY, body("agentsMdGlobal", 2), true);
+  const project = seg("agentsMdProject", 65, body("agentsMdProject", 30));
+  const skillIndex = seg("skillIndex", 70, body("skillIndex", 30));
+  const memory = seg("memory", 60, body("memory", 30));
+  const segments = [base, global, project, skillIndex, memory];
+  // 不超预算：与旧合并段（全局+"\n\n"+项目 为一段）逐字一致。
+  const merged = seg("agentsMd", Number.POSITIVE_INFINITY, `${global.text}\n\n${project.text}`, true);
+  const oldJoin = [base, merged, skillIndex, memory].map((s) => s.text).join("\n\n");
+  expect(assembleSystemPrompt(segments, oldJoin.length)).toBe(oldJoin);
+  // 超预算：记忆（60）先截到段头，项目层（65）其次部分截断，
+  // 全局层（保护）与技能索引（70）逐字完整。
+  const out = assembleSystemPrompt(segments, 2800);
+  expect(out.length).toBeLessThanOrEqual(2800);
+  expect(out).toContain(global.text);
+  expect(out).toContain(skillIndex.text);
+  expect(out).toContain("## memory 段头");
+  expect(out).not.toContain("memory-line-0-");
+  expect(out).toContain("## agentsMdProject 段头");
+  expect(out).toContain("agentsMdProject-line-0-");
+  expect(out).not.toContain("agentsMdProject-line-29-");
+  expect(out).toContain("（agentsMdGlobal，保护）：");
+  expect(out).toContain("（agentsMdProject）：");
+});
+
+test("Batch59.test_agent_project_trimmed_global_kept_and_global_alone_throws", () => {
+  const home = mkdtempSync(join(tmpdir(), "nyra59-home-"));
+  const workdir = mkdtempSync(join(tmpdir(), "nyra59-wd-"));
+  const globalLines = Array.from({ length: 250 }, (_, i) => `全局规则-${i}-${"g".repeat(30)}`);
+  writeFileSync(join(home, "AGENTS.md"), globalLines.join("\n") + "\n");
+  const projectLines = Array.from({ length: 400 }, (_, i) => `项目规则-${i}-${"p".repeat(30)}`);
+  writeFileSync(join(workdir, "AGENTS.md"), projectLines.join("\n") + "\n");
+  const provider = { name: "fake", model: "fake-1" };
+  const agent = new Agent(provider as never, {
+    workdir, home, mode: "auto", skillsDirs: [], recallNote: body("recall", 700),
+  });
+  const merged = loadAgentsMd(workdir, home);
+  // 正常预算：全局+项目以旧合并形态连续出现（逐字兼容）、无摘要。
+  withEnv(undefined, () => {
+    const out = agent.buildSystemPrompt("做点事");
+    expect(out).toContain(merged);
+    expect(out).not.toContain("系统提示预算摘要");
+  });
+  // 最小预算：recall（30）先截、项目层（65）再截，全局层逐字
+  // 完整且不抛错——项目层不再占保护额度（旧合并段此时会因保护
+  // 段合计超限抛错）。
+  withEnv("16384", () => {
+    const out = agent.buildSystemPrompt("做点事");
+    expect(out.length).toBeLessThanOrEqual(16384);
+    expect(out).toContain(loadAgentsMdSections(workdir, home).global);
+    expect(out).toContain("# 项目说明（AGENTS.md，仓库/项目文件自述）");
+    expect(out).not.toContain("项目规则-150-");
+    expect(out).toContain("（agentsMdGlobal，保护）：");
+    expect(out).toContain("（agentsMdProject）：");
+    const globalRow = out.match(/（agentsMdGlobal，保护）：(\d+) → (\d+) 字/);
+    expect(globalRow).not.toBeNull();
+    expect(globalRow?.[1]).toBe(globalRow?.[2]); // 全局保留=原始
+  });
+  // 全局层 alone 超最小预算：仍显式抛错，不静默截机主规则。
+  writeFileSync(join(home, "AGENTS.md"), "全".repeat(20000));
+  withEnv("16384", () => {
+    expect(() => agent.buildSystemPrompt("做点事")).toThrow(SystemBudgetError);
+    expect(() => agent.buildSystemPrompt("做点事")).toThrow("agentsMdGlobal");
   });
 });

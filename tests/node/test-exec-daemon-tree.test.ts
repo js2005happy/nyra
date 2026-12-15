@@ -56,8 +56,24 @@ test("T1 超时后孙进程必须停止写入（整棵进程树被杀）", async
     // 关键：`taskkill /T /F`（以及 POSIX 的 kill）都是**异步**的，返回时进程可能还没死透，
     // 会再写最后一行。所以先给一个沉降窗口，再用两个时间点比较——
     // 断言的是"最终会停"，不是"返回瞬间零字节"（后者是竞态，本地实测会假红：3 -> 4）。
-    await new Promise((res) => setTimeout(res, 800));
-    const sizeAtKill = statSync(beat).size;
+    // 第 59 批：固定 800ms 沉降在 Windows 慢机上不够（54 批 CI
+    // Expected 15 / Received 16：沉降后 1.5s 窗口内又落了 1 字节，
+    // 是杀树迟到而非孙进程存活——存活会以 200ms 节拍涨约 7 字节）。
+    // 改轮询沉降：文件大小连续 600ms（3 个心跳节拍）不变才算停，
+    // 10s 内始终在涨才判存活失败；停稳后再观察 1.5s 必须零增长。
+    // 判据方向不变（真存活永不沉降、必红），只是沉降时长不写死。
+    let sizeAtKill = statSync(beat).size;
+    let stableSince = Date.now();
+    const settleDeadline = Date.now() + 10_000;
+    while (Date.now() - stableSince < 600) {
+      if (Date.now() > settleDeadline) break;
+      await new Promise((res) => setTimeout(res, 100));
+      const size = statSync(beat).size;
+      if (size !== sizeAtKill) {
+        sizeAtKill = size;
+        stableSince = Date.now();
+      }
+    }
     await new Promise((res) => setTimeout(res, 1500));
     const sizeAfter = statSync(beat).size;
     expect(sizeAfter).toBe(sizeAtKill);

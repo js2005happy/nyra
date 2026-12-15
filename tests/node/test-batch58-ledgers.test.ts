@@ -432,9 +432,10 @@ test("Batch58.test_ledger_writers_share_one_lock_each", () => {
   expect(governance).toContain("compactDryRunsLocked(home, true)");
   expect(governance).toContain('limitFromEnv("DRY_RUNS_KEEP", 1000, 10,');
 
-  // approval-cards：create/decide/compact 同一把 approval-cards 锁。
+  // approval-cards：create/decide/compact 同一把 approval-cards 锁
+  // （第 59 批 sweep/pending 过期收尾同锁，调用点 3→5）。
   const approval = src("approval.ts");
-  expect(count(approval, "withApprovalCardsLock(home,")).toBe(3);
+  expect(count(approval, "withApprovalCardsLock(home,")).toBe(5);
   expect(approval).toContain('withFileLock(join(home, ".nyra"), "approval-cards"');
   expect(approval).toContain('limitFromEnv("APPROVAL_CARDS_KEEP", 1000, 10,');
 
