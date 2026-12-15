@@ -1707,3 +1707,43 @@ mtime+同 ctime 原地改写、尾窗外深处改写后追加理论漏检，
 口径一致）；锁内预读（update 的当前版、semantic 取代链的
 get）仍全扫，放大倍数只消了追加侧。tidy undone 行不裁、
 tasks 裁后 task show/resume 查不到被裁任务，均已明示。
+
+## gateway 常驻降耗与锁内预读索引（第 61 批）
+
+- **gateway 静态图瘦身**：路由专属大模块改动态 import 首用才载
+  （marketplace 及其传递、webui 资产/字体/群聊页、learning、
+  skillDrafts、threads、responsibilities、mailInbox、eventTriggers、
+  memoryBrowser、artifacts、projectMemory、groupPlan、invites、
+  mobileExplore、pairingCrypto、evidence、gatewayClients、
+  gatewayPresence、planMode；类型引用保留 type import）。
+  静态传递闭包 208 模块/5985KB → 155 模块/4254KB（退出
+  53 模块/1732KB）；编译产物空闲 RSS 本地实测 55.5–55.8MB →
+  53.6MB（两遍 53736/53580KB，预算 60MB，首字节 36–58ms）。
+  错误路径不变：有 try 的路由 import 放 try 内走原 400，
+  catch 里要 instanceof 的放 try 前走 handle 500，
+  noteRoundClient import 失败吞掉与原审计同口径。
+  守卫测试钉静态图模块数/字节上限与已懒模块不回潮。
+- **没懒的**：已被 agent/tools 静态拉入、懒了退不出图的
+  （connectors/gmail、team、chiefGroup、mascots、reviewer、
+  costCaps、smartApprovals、accounts、mcp；evidence 仍被
+  knowledge 拉入）与同步公共路径（qrcode 的 startPairing、
+  turnSummary/chiefGroup 的 sessionsView、hitl、modelRouting、
+  pairing、fullModeRequests、scheduler 立即 tick）保持静态，
+  改它们须先改同步语义，另批评估。
+- **锁内预读走索引**（60 批登记收尾）：revisionIndex 每 id
+  多存一条 latest 当前版定位 {revision, offset, length}
+  （最大 revision、同号取文件序末条，与 get 升序稳定排序取
+  末条逐字同义），不存正文、受 MAX_INDEX_IDS 封顶。
+  memoryGate update/restore 当前版、semantic 取代/过期环的
+  get 改索引定位回读一行；候选行形状校验不过、半行尾巴、
+  归档段、符号链接、超上限、IO 错误一律 fallback 旧全扫，
+  冲突文案与失败形态逐字不变。冷启动首改与 CAS 共用一次
+  建索引（此前预读全扫 + CAS 冷建两遍）。
+
+诚实边界：RSS 只降约 2MB、余量约 12%，agent/tools 核心图
+（tools 359KB + agent 251KB 及传递）仍是常驻大头，真要再降
+须拆 agent 工具面或 gateway 进程模型，另批处理；CI 机器 RSS
+是否越线待推后实证。semantic 初始 listSemanticFacts（去重/
+矛盾判定需全部当前事实）仍走 readCached 全量，公开读路径
+get/list/search 未动；索引残余风险与 60 批同（append-only
+契约兜底）。
