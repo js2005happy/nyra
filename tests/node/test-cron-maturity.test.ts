@@ -183,7 +183,7 @@ test("事故账：往返、新的在前、按 kind/workflow 过滤、limit、060
   }
 });
 
-test("事故账：超过 500 条截到最近 500 条", () => {
+test("事故账：第 56 批起不截断（分段轮转只分段不删行），505 条全留", () => {
   const home = tempHome();
   try {
     for (let i = 0; i < 505; i++) {
@@ -192,8 +192,8 @@ test("事故账：超过 500 条截到最近 500 条", () => {
     const rows = listCronIncidents(home, { limit: 100 });
     expect(rows).toHaveLength(100);
     const raw = readFileSync(join(home, "cron-incidents.jsonl"), "utf-8").split("\n").filter(Boolean);
-    expect(raw.length).toBe(500);
-    expect(JSON.parse(raw[0]).workflow).toBe("w5"); // 最旧的 5 条被截掉
+    expect(raw.length).toBe(505);
+    expect(JSON.parse(raw[0]).workflow).toBe("w0"); // 旧 prune 截断已废，最旧的也留着
     expect(JSON.parse(raw[raw.length - 1]).workflow).toBe("w504");
   } finally {
     cleanup(home);

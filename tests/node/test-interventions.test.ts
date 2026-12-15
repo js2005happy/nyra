@@ -8,7 +8,7 @@
 // contains 大小写不敏感、regex；
 // - drop/rewrite 建出来默认关（须 enable 才生效）；
 // - judge 门槛：达线触发、未达线不触发、没接 judge 不触发、judge 抛错不触发；
-// - 审计只记指纹不记原文、上限截断；事件只发改写与丢弃；
+// - 审计只记指纹不记原文、分段不截断；事件只发改写与丢弃；
 // - 群聊 send 入口丢弃/改写、bot 回复丢弃/改写、swarm 丢弃轮次不计数；
 // - A2A 入口丢弃与改写、AG-UI 入口丢弃；
 // - CLI 全程与 test 干跑。
@@ -360,7 +360,7 @@ cleanup(home);
 }
 });
 
-test("审计上限：超 2000 行只留最近 1000 行，坏行读时跳过", () => {
+test("审计保留：第 56 批起不截断（分段轮转只分段不删行），坏行读时跳过", () => {
 const home = tmpHome("nyra-ivr-");
 try {
 const lines: string[] = [];
@@ -380,7 +380,7 @@ rule_id: "ivr-aaaaaa", rule_name: "记", action: "log",
 text_fingerprint: "fedcba9876543210", text_length: 2,
 });
 const kept = readFileSync(join(home, "intervention-audit.jsonl"), "utf-8").split("\n").filter(Boolean);
-expect(kept).toHaveLength(1000);
+expect(kept).toHaveLength(2006);
 expect(kept.at(-1)).toContain("m-new");
 // 坏行跳过
 appendFileSync(join(home, "intervention-audit.jsonl"), "{坏行\n");

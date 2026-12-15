@@ -158,7 +158,8 @@ test("OfficeExportTest.test_image_dimensions", () => {
 test("OfficeExportTest.test_resolve_office_config_falls_back", () => {
   expect(resolveOfficeConfig(null)).toEqual({ maxBytes: 10 * 1024 * 1024, markUnverified: true });
   expect(resolveOfficeConfig({ office: { max_bytes: -5, mark_unverified: "yes" } })).toEqual({ maxBytes: 10 * 1024 * 1024, markUnverified: true });
-  expect(resolveOfficeConfig({ office: { max_bytes: 100, mark_unverified: false } })).toEqual({ maxBytes: 100, markUnverified: false });
+  // 第 56 批：max_bytes 钳 [1MiB, 100MiB]，100 钳到 1MiB。
+  expect(resolveOfficeConfig({ office: { max_bytes: 100, mark_unverified: false } })).toEqual({ maxBytes: 1024 * 1024, markUnverified: false });
 });
 
 // ---- zip 与三种格式写出读回 ----
@@ -339,7 +340,8 @@ test("OfficeExportTest.test_tool_export_bad_structure", async () => {
 
 test("OfficeExportTest.test_export_max_bytes_refused", () => {
   const { workdir } = setup();
-  const cfg = resolveOfficeConfig({ office: { max_bytes: 10 } });
+  // 第 56 批：配置 max_bytes 钳到 1MiB 起，超限拒绝用直构 cfg 验。
+  const cfg = { maxBytes: 10, markUnverified: true };
   expect(() => exportOfficeDocument(docxDoc(), join(workdir, "a.docx"), cfg)).toThrow(/超过上限/);
 });
 

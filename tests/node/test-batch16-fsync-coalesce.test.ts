@@ -42,14 +42,14 @@ test("长会话 400 轮逐轮保存：只待刷一个文件，内容与整写一
   expect(loadSession("s16", home)).toEqual(live);
 });
 
-test("事故账 505 条：截到最近 500 条、顺序不变，追加合并待刷", () => {
+test("事故账 505 条：第 56 批起不截断（分段轮转只分段不删行）、顺序不变，追加合并待刷", () => {
   const home = mkdtempSync(join(tmpdir(), "nyra-fsync-cron-"));
   for (let i = 0; i < 505; i++) {
     appendCronIncident(home, { kind: "missed", source: "workflow", workflow: `w${i}`, count: 1 });
   }
   const raw = readFileSync(join(home, "cron-incidents.jsonl"), "utf-8").split("\n").filter(Boolean);
-  expect(raw.length).toBe(500);
-  expect(JSON.parse(raw[0]).workflow).toBe("w5");
+  expect(raw.length).toBe(505);
+  expect(JSON.parse(raw[0]).workflow).toBe("w0");
   expect(JSON.parse(raw[raw.length - 1]).workflow).toBe("w504");
   expect(listCronIncidents(home, { limit: 1 })[0].workflow).toBe("w504");
   expect(pendingCoalescedFsyncCount()).toBe(1);
