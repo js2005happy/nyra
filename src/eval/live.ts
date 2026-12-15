@@ -13,6 +13,7 @@ import { RunRecorder, RunStore } from '../runs.ts';
 import { CDPBrowser } from '../cdpBrowser.ts';
 import { buildBwrapArgv } from '../sandbox.ts';
 import { PROXY_ENV_VARS, stripProxyCredentials } from '../childEnv.ts';
+import { killProcessTree, treeSpawnOptions } from '../procTree.ts';
 import {
   checkJsonArtifact,
   checkMailbox,
@@ -211,22 +212,16 @@ export function makeLiveEvalAdapter(
           {
             cwd: ROOT,
             env: cleanEvalEnv(ctx.home),
-            detached: process.platform !== 'win32',
+            ...treeSpawnOptions(),
             stdio: ['pipe', 'pipe', 'pipe'],
           },
         );
         let output = '',
           overflow = false,
           timedOut = false;
-        const kill = () => {
-          try {
-            if (process.platform !== 'win32' && child.pid)
-              process.kill(-child.pid, 'SIGKILL');
-            else child.kill('SIGKILL');
-          } catch {
-            /* process already exited */
-          }
-        };
+        // 第 68 批：整树杀走 procTree；close 后调用仍组杀收尸（helper 无
+        // exitCode 守卫），Windows 补 taskkill /T。
+        const kill = () => { killProcessTree(child); };
         const timer = setTimeout(() => {
           timedOut = true;
           kill();
@@ -337,12 +332,14 @@ async function openFixtureBrowser(
       '--user-data-dir=' + profile,
       'about:blank',
     ],
-    { env: cleanEvalEnv(home), stdio: 'ignore' },
+    // 第 68 批：detached 自成进程组，close 整组杀（此前单杀主进程，
+    // renderer 孙进程成孤儿）。
+    { env: cleanEvalEnv(home), stdio: 'ignore', ...treeSpawnOptions() },
   );
   let browser: CDPBrowser | null = null;
   const close = () => {
     browser?.close();
-    child.kill('SIGKILL');
+    killProcessTree(child);
     server.close();
   };
   child.on('error', () => {});
