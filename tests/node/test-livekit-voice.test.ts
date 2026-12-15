@@ -509,6 +509,30 @@ test("通话会话：接通播身份披露，对方离开即挂断，总结数�
   expect(formatLiveKitCallSummary(summary)).toContain("已挂断（peer_left）");
 });
 
+test("通话会话：信号监听清理函数在挂断时被调用（第 41 批）", async () => {
+  const { home } = setup();
+  const room = new FakeRoom();
+  const session = new FakeSession();
+  const timers: Array<() => void> = [];
+  let cleanups = 0;
+  const deps = {
+    ...runnerDeps(room, session, timers),
+    onSignal: () => () => { cleanups += 1; },
+  };
+  const p = runLiveKitCall({
+    home, room: "nyra-voice-1",
+    config: { ...configWithLivekit(), pricing: {} },
+    env: FAKE_ENV,
+    deps,
+  });
+  await until(() => session.started);
+  room.addParticipant("user-1");
+  room.removeParticipant("user-1");
+  const summary = await p;
+  expect(summary.endReason).toBe("peer_left");
+  expect(cleanups).toBe(1);
+});
+
 test("通话会话：打断只计数与记断点，不替 session 再调一次 interrupt", async () => {
   const { home } = setup();
   const room = new FakeRoom();
