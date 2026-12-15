@@ -123,6 +123,7 @@ import {
   type BotComputer,
 } from "./computer.ts";
 import { botToolRedlineVerdict, handleBusinessRedlines } from "../businessRedlines.ts";
+import { wrapUntrusted } from "../untrusted.ts";
 
 /** 给 schedule daemon / task worker 共用（buildNotifierFromConfig 的返回类型）。 */
 export { BotNotifier } from "./notifier.ts";
@@ -592,6 +593,11 @@ export class BotRunner {
       interactive: ao.interactive,
       approveFn: ao.interactive ? this.approveViaBridge(sessionKey, profile) : null,
       disabledTools: ao.disabledTools,
+      // 第 52 批 C 区：来源按角色定——guest/member 是对端（peer，写
+      // 操作进提议门、私人读工具已在 router 白名单里排除）；owner 与
+      // admin 保持 local（admin 的写操作本来就逐次走 approvalBridge
+      // 审批，改成 peer 会改变既有语义，故注明保留）。
+      origin: profile.role === "guest" || profile.role === "member" ? "peer" : "local",
       systemInstructions: ao.systemInstructions,
       messages: loadSession(sessionId, this.home),
       channel: this.adapter.channel,
@@ -913,11 +919,24 @@ export class BotRunner {
         await reply(this.statusText());
         break;
       case "new": {
+        // 第 52 批 C 区：/new 清的是共享会话历史，/stop 停的是共享
+        // 队列里的任务——群里 member/guest 不能清掉/停掉别人的上下文
+        // 与任务，只许 owner/admin。
+        if (profile.role !== "owner" && profile.role !== "admin") {
+          await reply("只有机主/管理员能开新会话。");
+          outcome = "command:new-denied-role";
+          break;
+        }
         this.restoreSession(key);
         await reply("已开启新会话，之前的内容已清除。");
         break;
       }
       case "stop": {
+        if (profile.role !== "owner" && profile.role !== "admin") {
+          await reply("只有机主/管理员能停止当前任务。");
+          outcome = "command:stop-denied-role";
+          break;
+        }
         const { cancelledActive, cancelledQueued } = this.queue.cancel(key);
         if (!cancelledActive && cancelledQueued === 0) {
           await reply("没有正在处理的任务。");
@@ -1328,7 +1347,12 @@ export class BotRunner {
     // 否则光发附件就能绕过限额刷下载）。文本文档提取进上下文，图片只
     // 记元信息；没正文、又没提取出可用内容时只回说明，不进模型。
     // 语音附件不进 processAttachments（它是“语音指挥”入口，见下）。
-    let effectiveText = msg.text;
+    // 第 52 批 C 区：正文（含语音转写）与附件提取文本分开收集，最后
+    // 统一组装 effectiveText（见下方组装处）——共享会话里每条消息都
+    // 要带确定性发言者前缀，非 owner 的正文还要进不可信围栏，不能再
+    // 把各路文本裸拼成一段分不清谁说的上下文。
+    let bodyText = msg.text;
+    let attachmentText = "";
     let attachmentNotices: string[] = [];
     const voiceAtts = msg.attachments.filter((a) => a.kind === "voice");
     const otherAtts = msg.attachments.filter((a) => a.kind !== "voice");
@@ -1344,11 +1368,8 @@ export class BotRunner {
         throw err;
       }
       attachmentNotices = attRes.notices;
-      if (attRes.extractedText) {
-        effectiveText = effectiveText.trim()
-          ? `${effectiveText}\n\n${attRes.extractedText}`
-          : attRes.extractedText;
-      }
+      // 附件提取文本已在 processAttachments 里逐个进围栏（kind=file）。
+      if (attRes.extractedText) attachmentText = attRes.extractedText;
     }
     // 缺口 27：语音入口——“语音指挥”（说一句话、干完回文字汇报）。只转写
     // 第一条语音（多条时其余忽略并说明）；转写失败直接回说明，不进模型；
@@ -1371,17 +1392,31 @@ export class BotRunner {
       }
       attachmentNotices.unshift(`已把语音转成文字（${voice.engine}）`);
       if (voiceAtts.length > 1) attachmentNotices.unshift("只转写了第一条语音，其余忽略。");
-      effectiveText = effectiveText.trim() ? `${effectiveText}\n\n${voice.text}` : voice.text;
+      // 语音转写是发信人本人的话，与正文同口径（非 owner 一起进围栏）。
+      bodyText = bodyText.trim() ? `${bodyText}\n\n${voice.text}` : voice.text;
       // 转写花费已实际发生，立刻记账；与在途预留并存期间预算口径偏保守
       // （预留+转写费双算到结算为止），只会多挡、不会穿透。
       if (voice.costUsd !== null) this.quota.recordSpent(voice.costUsd);
     }
-    if (!effectiveText.trim()) {
+    if (!bodyText.trim() && !attachmentText.trim()) {
       refundQuota();
       await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: attachmentNotices.join("\n") });
       audit("notice:attachment");
       return;
     }
+    // 第 52 批 C 区组装：每条消息先加确定性前缀 [发言者 <id> 角色
+    // <role>]（id 里的括号/换行先剥掉，免得前缀被撑破伪造）；非
+    // owner 的正文再 wrapUntrusted（kind=chat）——共享会话历史里
+    // guest/member 的话不能洗白成机主指令；owner 正文不围栏（是机主
+    // 本人指令），但同样带前缀标明身份。附件段已自带围栏，原样接在
+    // 后面（与角色无关）。
+    const senderLabel = msg.senderId.replace(/[\[\]\r\n]/g, "").trim() || "未知";
+    const parts: string[] = [`[发言者 ${senderLabel} 角色 ${profile.role}]`];
+    if (bodyText.trim()) {
+      parts.push(profile.role === "owner" ? bodyText : wrapUntrusted(bodyText, "群聊发言"));
+    }
+    if (attachmentText.trim()) parts.push(attachmentText);
+    const effectiveText = parts.join("\n");
     // 先发占位，再排队（排队久的用户也知道 Bot 收到了）。
     let placeholderId: string;
     try {

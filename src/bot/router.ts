@@ -57,10 +57,14 @@ const GUEST_TIMEOUT_MS = 60000;
 
 /**
  * 第 51 批：guest 不给的只读工具——读本机文件、长期记忆、笔记与历史
- * 会话都是机主的私人数据，外部陌生人不该经聊天读到。member（受信任
- * 用户）保留全部只读工具，admin/owner 不受影响。
+ * 会话都是机主的私人数据，外部陌生人不该经聊天读到。
+ * 第 52 批 C 区：member 与 guest 同口径排除——member 只是受信任的聊天
+ * 用户，不是机主本人；群聊共享会话里 member 一旦能读私人数据，读到的
+ * 内容会进共享上下文被全群看到（洗白）。admin/owner 不受影响。
+ * 同口径清单另见 a2a.ts / aguiServer.ts / acp.ts / mcp.ts 的
+ * PEER_PRIVATE_READ_TOOLS，改一处须同步其余几处。
  */
-const GUEST_EXCLUDED_TOOLS = new Set(["read_file", "memory_search", "notes_read", "session_search"]);
+const PRIVATE_READ_EXCLUDED_TOOLS = new Set(["read_file", "memory_search", "notes_read", "session_search"]);
 
 /** policy 里能写复合键的渠道名（channel:id）；其余带冒号的按裸 id 处理。 */
 const KNOWN_CHANNELS = new Set(["telegram", "discord", "slack", "whatsapp"]);
@@ -140,10 +144,10 @@ export function toolsForRole(role: BotRole): string[] {
     case "admin":
       return [...new Set([...readonly, ...ADMIN_WRITE_TOOLS])];
     case "member":
-      return readonly;
     case "guest":
-      // 第 51 批：guest 去掉读私人数据的只读工具（见 GUEST_EXCLUDED_TOOLS）。
-      return readonly.filter((t) => !GUEST_EXCLUDED_TOOLS.has(t));
+      // 第 51 批 guest、第 52 批 C 区 member：都去掉读私人数据的只读
+      // 工具（见 PRIVATE_READ_EXCLUDED_TOOLS）。
+      return readonly.filter((t) => !PRIVATE_READ_EXCLUDED_TOOLS.has(t));
   }
 }
 

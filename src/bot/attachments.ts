@@ -17,6 +17,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { wrapUntrusted } from "../untrusted.ts";
 import type { ChannelAdapter, InboundMessage } from "./types.ts";
 
 /** 一条消息最多处理几个附件（多了只处理前 N 个，其余回一句说明）。 */
@@ -187,7 +188,12 @@ export async function processAttachments(
     outcomes.push(out);
     if (out.kind === "text" && out.extractedText) {
       const name = out.meta.name ?? "未命名文档";
-      parts.push(`[附件 ${name} 的内容]\n${out.extractedText}`);
+      // 第 52 批 C 区：附件提取文本一律进不可信围栏（kind=file），与
+      // 发信人角色无关——owner 转发的文档同样可能带注入文字；文件名
+      // 也是发信人可控的，一并放进围栏内，不留在围栏外冒充结构。
+      // processAttachment 的 outcome.extractedText 保持原文（调用方
+      // 另有用途），围栏只加在进模型上下文的这份拼装上。
+      parts.push(wrapUntrusted(`[附件 ${name} 的内容]\n${out.extractedText}`, "附件文件"));
     }
   }
   const notices = outcomes.map((o) => o.notice);
