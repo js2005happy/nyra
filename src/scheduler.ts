@@ -303,8 +303,13 @@ export async function runDaemon(
     while (stopAfter === null || rounds < stopAfter) {
       let data: ScheduleData;
       try { data = loadSchedule(opts?.path); } catch (err: unknown) {
-        process.stderr.write(`加载定时任务失败：${err instanceof Error ? err.message : String(err)}\n`);
-        data = { tasks: [] };
+        // 第 42 批：任务表损坏本轮跳过、绝不回写空表覆盖（旧口径把全部
+        // 定时任务静默抹掉）。修好文件后下一轮自动恢复。
+        process.stderr.write(`加载定时任务失败，本轮跳过且不回写：${err instanceof Error ? err.message : String(err)}\n`);
+        rounds += 1;
+        if (stopAfter !== null && rounds >= stopAfter) break;
+        await new Promise((r) => setTimeout(r, interval * 1000));
+        continue;
       }
       const results = await runDueTasks(data, agentFactory, new Date(), opts?.onTaskResult);
       saveSchedule(data, opts?.path);

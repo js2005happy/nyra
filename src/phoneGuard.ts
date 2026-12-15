@@ -160,14 +160,22 @@ export interface PhoneStopRecord {
 
 export function isPhoneStopped(home: string | null): boolean {
   if (home === null) return false;
-  const raw = readJsonFile<Partial<PhoneStopRecord> | null>(home, PHONE_STOP_NAME, null);
-  return !!raw && typeof raw.stopped_at === "string";
+  // 第 42 批：停机文件存在即已停机，不解析内容定生死——文件损坏/读不了
+  // 不能静默解除紧急停止（旧口径备份移走后回 fallback=false）。
+  return existsSync(join(home, PHONE_STOP_NAME));
 }
 
 export function readPhoneStop(home: string | null): PhoneStopRecord | null {
   if (home === null) return null;
-  const raw = readJsonFile<Partial<PhoneStopRecord> | null>(home, PHONE_STOP_NAME, null);
-  if (!raw || typeof raw.stopped_at !== "string") return null;
+  // 直读不走 readJsonFile：损坏时它会 rename 移走文件，停机标志不能被读没。
+  let raw: Partial<PhoneStopRecord> | null = null;
+  try { raw = JSON.parse(readFileSync(join(home, PHONE_STOP_NAME), "utf-8")) as Partial<PhoneStopRecord>; } catch { raw = null; }
+  if (!raw || typeof raw.stopped_at !== "string") {
+    // 文件在但读坏：仍是已停机，记录给占位说明，不回 null 冒充没停。
+    return existsSync(join(home, PHONE_STOP_NAME))
+      ? { stopped_at: "未知（停机文件损坏）", reason: "停机文件损坏，仍按已停机处理；解除请删停机文件或重新停机" }
+      : null;
+  }
   return {
     stopped_at: raw.stopped_at,
     reason: typeof raw.reason === "string" ? raw.reason : undefined,

@@ -282,7 +282,7 @@ export function extractToolText(result: Record<string, unknown>): string {
     }
   }
   let output = texts.length ? texts.join("\n") : JSON.stringify(result);
-  if (result.isError) output = "MCP 工具返回错误：\n" + output;
+  if (result.isError) output = "错误：MCP 工具返回错误：\n" + output;
   return output;
 }
 
@@ -1061,7 +1061,7 @@ export class MCPToolManager {
     const client = this.clients[serverName];
     if (!client) return `错误：未知 MCP 工具 ${toolName}`;
     try { return await client.callTool(rawName, args); }
-    catch (err) { return `MCP 调用失败：${err instanceof Error ? err.message : String(err)}`; }
+    catch (err) { return `错误：MCP 调用失败：${err instanceof Error ? err.message : String(err)}`; }
   }
 
   hasTools(): boolean { return this.toolSchemas.length > 0; }

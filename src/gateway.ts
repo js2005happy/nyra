@@ -1362,7 +1362,11 @@ export class Gateway {
     if (this.schedulerTimer) return;
     const tick = async () => {
       let data;
-      try { data = loadSchedule(schedulePath(this.home)); } catch { return; }
+      try { data = loadSchedule(schedulePath(this.home)); } catch (err) {
+        // 第 42 批：任务表损坏不能静默停摆全部定时任务，至少留痕。
+        process.stderr.write(`定时任务表加载失败，本轮跳过：${err instanceof Error ? err.message : String(err)}\n`);
+        return;
+      }
       try {
         const results = await runDueTasks(data, async (task) => {
           const agent = new Agent(this.primaryProvider(), {

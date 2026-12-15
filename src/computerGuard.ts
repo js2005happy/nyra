@@ -214,14 +214,20 @@ export interface ComputerStopRecord {
 /** 停机标志还在不在（home 为 null 时无处可放，算没停）。 */
 export function isComputerStopped(home: string | null): boolean {
   if (home === null) return false;
-  const raw = readJsonFile<Partial<ComputerStopRecord> | null>(home, COMPUTER_STOP_NAME, null);
-  return !!raw && typeof raw.stopped_at === "string";
+  // 第 42 批：停机文件存在即已停机，损坏/读不了不静默解除紧急停止。
+  return existsSync(join(home, COMPUTER_STOP_NAME));
 }
 
 export function readComputerStop(home: string | null): ComputerStopRecord | null {
   if (home === null) return null;
-  const raw = readJsonFile<Partial<ComputerStopRecord> | null>(home, COMPUTER_STOP_NAME, null);
-  if (!raw || typeof raw.stopped_at !== "string") return null;
+  // 直读不走 readJsonFile：损坏时它会 rename 移走文件，停机标志不能被读没。
+  let raw: Partial<ComputerStopRecord> | null = null;
+  try { raw = JSON.parse(readFileSync(join(home, COMPUTER_STOP_NAME), "utf-8")) as Partial<ComputerStopRecord>; } catch { raw = null; }
+  if (!raw || typeof raw.stopped_at !== "string") {
+    return existsSync(join(home, COMPUTER_STOP_NAME))
+      ? { stopped_at: "未知（停机文件损坏）", reason: "停机文件损坏，仍按已停机处理；解除请删停机文件或重新停机" }
+      : null;
+  }
   return { stopped_at: raw.stopped_at, reason: typeof raw.reason === "string" ? raw.reason : undefined, session_id: typeof raw.session_id === "string" ? raw.session_id : undefined };
 }
 

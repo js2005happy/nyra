@@ -520,6 +520,8 @@ export function addPolicyRule(
   const parsed = parsePolicyExpression(when);
   if (typeof parsed === "string") throw new PolicyError(`表达式无效：${parsed}`);
   const loaded = loadPolicy(home);
+  // 第 42 批：账本损坏时拒绝加规则覆盖——否则旧规则全丢只剩新一条。
+  if (loaded.corrupt) throw new PolicyError("策略账本已损坏，拒绝覆盖写入；请先修复或删除 policy.json");
   const rule: PolicyRule = {
     id: newRuleId(),
     action,
@@ -625,6 +627,17 @@ export interface PolicyCallResult extends PolicyDecision {
  */
 export function evaluatePolicyCall(home: string, call: PolicyCallContext): PolicyCallResult {
   const loaded = loadPolicy(home);
+  // 第 42 批：账本损坏时 deny/ask 规则全丢，不能当无策略继续——
+  // 一律 ask（fail-closed 到人工），dry_run 演练模式除外照常只记。
+  if (loaded.corrupt && !loaded.store.dry_run) {
+    return {
+      decision: "ask",
+      rule: null,
+      dryRun: false,
+      corrupt: true,
+      warnings: [...loaded.warnings, "策略账本损坏，本次调用按 ask 处理（fail-closed）"],
+    };
+  }
   const decision = evaluatePolicy(loaded.store, buildPolicyContext(call));
   return { ...decision, dryRun: loaded.store.dry_run, corrupt: loaded.corrupt, warnings: [...loaded.warnings, ...decision.warnings] };
 }

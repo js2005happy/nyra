@@ -749,8 +749,13 @@ export function checkAutoAllowed(home: string, _agent: string): AutoAllowed {
         reason: `分层成本上限已触顶（${tiered.bindingReason}），不接单`,
       };
     }
-  } catch {
-    // 分层判定本身出问题（账本损坏等）不拦接单。
+  } catch (err) {
+    // 第 42 批：判定出错 fail-closed 不接单，不能当「未触顶」放行。
+    return {
+      allowed: false,
+      monthSpentUsd: spent,
+      reason: `分层成本上限判定失败（${err instanceof Error ? err.message : String(err)}），不接单`,
+    };
   }
   return {
     allowed: true,

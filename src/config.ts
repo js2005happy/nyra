@@ -337,12 +337,26 @@ export function loadConfig(home?: string): Record<string, unknown> {
   try {
     const saved = JSON.parse(readFileSync(path, "utf-8"));
     if (saved && typeof saved === "object") Object.assign(cfg, saved);
-  } catch { /* 损坏的 config.json 按默认值处理 */ }
+  } catch (err) {
+    // 第 42 批：损坏回默认会放宽多项安全设置（mode/permissions/sandbox/
+    // 成本顶），不能静默——stderr 明示，且 saveConfig 拒绝覆盖损坏原文件。
+    process.stderr.write(`警告：config.json 损坏（${err instanceof Error ? err.message : String(err)}），本次按默认配置运行；原文件未改，请修复或删除后重建\n`);
+  }
   return cfg;
 }
 
 /** 写回 config.json（只写 provider/model 等设置，绝不写 Key——与 Python 版一致）。 */
 export function saveConfig(home: string, patch: Record<string, unknown>): void {
+  // 第 42 批：原 config 损坏时拒绝覆盖写——否则一次改设置就把默认+patch
+  // 写回，用户原配置不可恢复。先修好或删掉损坏文件再保存。
+  const existing = configPath(home);
+  if (existsSync(existing)) {
+    try {
+      JSON.parse(readFileSync(existing, "utf-8"));
+    } catch {
+      throw new Error("config.json 已损坏，拒绝覆盖保存（原文件保留）；请修复或删除后重试");
+    }
+  }
   const cfg = loadConfig(home);
   Object.assign(cfg, patch);
   mkdirSync(home, { recursive: true, mode: 0o700 });

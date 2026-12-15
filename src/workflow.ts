@@ -1149,7 +1149,16 @@ export function saveWorkflowRun(home: string, run: WorkflowRun): void {
   const timer = setTimeout(() => {
     try {
       flushWorkflowRuns(home);
-    } catch { /* 写失败保留待写，下次保存/退出时再刷，不在定时器里抛 */ }
+    } catch (err) {
+      // 第 42 批：刷盘失败清掉死定时器并重排——旧口径 pending.timer
+      // 是已触发句柄，saveWorkflowRun 见 timer 就 return，本进程永不再刷。
+      const pending = pendingWorkflowRuns.get(path);
+      if (pending) {
+        pending.timer = null;
+        process.stderr.write(`workflow 运行账本刷盘失败，将重试：${err instanceof Error ? err.message : String(err)}\n`);
+        saveWorkflowRun(home, run);
+      }
+    }
   }, FSYNC_COALESCE_MS);
   timer.unref?.();
   pendingWorkflowRuns.set(path, { ledger, timer });

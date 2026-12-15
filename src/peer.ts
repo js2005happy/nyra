@@ -397,8 +397,8 @@ export async function askPeer(opts: {
     const msg = err instanceof Error? err.message: String(err);
     return fail(new PeerError(`问对端失败（${peer.name}）：${msg}`));
   }
-  if (text.startsWith("MCP 工具返回错误：")) {
-    return fail(new PeerError(`对端拒绝回答：${text.slice("MCP 工具返回错误：".length).trim().slice(0, 300)}`));
+  if (text.startsWith("错误：MCP 工具返回错误：")) {
+    return fail(new PeerError(`对端拒绝回答：${text.slice("错误：MCP 工具返回错误：".length).trim().slice(0, 300)}`));
   }
   const answer = wrapUntrusted(text.slice(0, PEER_ANSWER_MAX_CHARS), `对端 ${peer.name}`);
   const bead = appendBead(home, { kind: "ask", to: peer.name, run_id: null, peer_run_id: null, content_hash: questionHash, status: "answered"});
@@ -470,8 +470,8 @@ export async function handoffPeer(opts: {
     const msg = err instanceof Error? err.message: String(err);
     return recordOutcome("failed", null, `交接发送失败（${peer.name}）：${msg}`);
   }
-  if (text.startsWith("MCP 工具返回错误：")) {
-    return recordOutcome("rejected", null, text.slice("MCP 工具返回错误：".length).trim().slice(0, 300));
+  if (text.startsWith("错误：MCP 工具返回错误：")) {
+    return recordOutcome("rejected", null, text.slice("错误：MCP 工具返回错误：".length).trim().slice(0, 300));
   }
   const m = text.match(/run_id\s+([0-9]{8}-[0-9]{6}-[0-9a-f]{6})/);
   if (!m) return recordOutcome("failed", null, `对端回包里没有 run_id：${text.slice(0, 200)}`);

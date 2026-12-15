@@ -1439,6 +1439,8 @@ export async function checkApproval(
       mode: ctx.mode,
     });
     policyDecision = result;
+    // 第 42 批：账本损坏的 ask 没有命中规则，也必须强制人工确认。
+    if (result.decision === "ask" && !result.rule) policyForceAsk = true;
     if (result.decision !== null && result.rule) {
       const ruleLabel = result.rule.description || result.rule.when;
       if (result.dryRun) {
@@ -2247,7 +2249,7 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
         resolvePromise(message);
       }, 1000);
     }, timeout * 1000);
-    child.on("close", () => {
+    child.on("close", (code: number | null) => {
       if (timer) clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       if (cancelled) {
@@ -2274,7 +2276,13 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
       if (errLines.length) {
         if (combined && !combined.endsWith("\n")) combined += "\n";
         combined += "标准错误：\n" + errLines.join("");
-    }
+      }
+      // 第 42 批：非零退出码带「错误：」前缀，不冒充成功。
+      if (code !== null && code !== 0) {
+        const head = `错误：命令退出码 ${code}`;
+        resolvePromise(truncate(combined ? `${head}\n${combined}` : head));
+        return;
+      }
       resolvePromise(truncate(combined) || "（无输出）");
     });
     child.on("error", (err: Error) => {
@@ -2311,10 +2319,10 @@ function formatSandboxResult(result: { code: number; stdout: string; stderr: str
     combined += "标准错误：\n" + result.stderr;
   }
   if (result.code !== 0 && result.code !== -1) {
-    // 退出码非零时写清楚：命令本身在沙箱内失败了（例如出工作区写被 EPERM 挡住），
-    // 不是 Nyra 没跑起来；怎么放开见 docs/sandbox.md。
-    if (combined && !combined.endsWith("\n")) combined += "\n";
-    combined += `（沙箱内命令退出码 ${result.code}）`;
+    // 第 42 批：非零退出码带「错误：」前缀，模型/repeatGuard/遥测按失败计，
+    // 不能只在末尾附一句退出码冒充成功。
+    const head = `错误：命令退出码 ${result.code}（沙箱内）`;
+    return truncate(combined ? `${head}\n${combined}` : head);
   }
   return truncate(combined) || "（无输出）";
 }
@@ -2505,14 +2513,19 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
     }, timeout * 1000);
     child.stdout?.on("data", (d: Buffer) => { stdout += d.toString("utf-8"); });
     child.stderr?.on("data", (d: Buffer) => { stderr += d.toString("utf-8"); });
-    child.on("close", () => {
+    child.on("close", (code: number | null) => {
       if (cancelled) { finishCancelled(); return; }
       if (timedOut) { finish(timeoutMessage()); return; }
       let combined = stdout;
       if (stderr) {
         if (combined && !combined.endsWith("\n")) combined += "\n";
         combined += "标准错误：\n" + stderr;
-    }
+      }
+      if (code !== null && code !== 0) {
+        const head = `错误：命令退出码 ${code}`;
+        finish(truncate(combined ? `${head}\n${combined}` : head));
+        return;
+      }
       finish(truncate(combined) || "（无输出）");
     });
     child.on("error", (err: Error) => {

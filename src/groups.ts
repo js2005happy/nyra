@@ -659,15 +659,21 @@ export class GroupStore {
   private storeBotKeys(bot: Bot, keys: string[] | null): string[] {
     const oldStored = bot.api_keys_enc ?? [];
     const oldByValue = new Map<string, string>();
+    const undecryptable: string[] = [];
     for (const stored of oldStored) {
       const plain = this.decryptKey(stored);
       if (plain !== null && !oldByValue.has(plain)) oldByValue.set(plain, stored);
+      else if (plain === null) undecryptable.push(stored);
     }
     const next: string[] = [];
     if (keys) {
       for (const key of keys) {
         next.push(oldByValue.get(key) ?? this.encryptKey(key));
       }
+      // 第 42 批：解不出的存量条目原样保留——密码箱未解锁/groups.key
+      // 损坏时增删一把 Key，不能把其余加密 Key 引用整写抹掉。
+      // keys=null 是显式清空，照常全清（用户明确意图）。
+      next.push(...undecryptable);
     }
     const removed = oldStored.filter((stored) => !next.includes(stored));
     bot.api_keys = null;
@@ -689,7 +695,7 @@ export class GroupStore {
   /** create() 用：把刚配好的明文 Key 转成加密存储。返回被换掉的旧存储串（新房间一般为空）。 */
   private normalizeBotKeys(bot: Bot): string[] {
     const keys = this.resolveBotKeys(bot);
-    return this.storeBotKeys(bot, keys.length > 0 ? keys : null);
+    return this.storeBotKeys(bot, keys);
   }
 
   roomFile(roomId: string): string {
@@ -726,7 +732,7 @@ export class GroupStore {
       for (const bot of roomData.bots) {
         if (bot.api_keys !== null && bot.api_keys !== undefined) {
           const keys = this.resolveBotKeys(bot);
-          removed.push(...this.storeBotKeys(bot, keys.length > 0 ? keys : null));
+          removed.push(...this.storeBotKeys(bot, keys));
           migrated = true;
         }
       }

@@ -761,6 +761,8 @@ export function listSessions(home?: string): SessionMeta[] {
     if (oldest === undefined) break;
     SESSION_META_CACHE.delete(oldest);
   }
-  out.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  // 第 42 批：mtime 同毫秒（Windows 粒度粗）时按 id 降序兜底——id 带
+  // 时间戳前缀，字典序即新旧序，避免同秒两会话顺序随 readdir 抖动。
+  out.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.meta.id < b.meta.id ? 1 : a.meta.id > b.meta.id ? -1 : 0));
   return out.map((e) => e.meta);
 }

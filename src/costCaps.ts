@@ -771,8 +771,10 @@ export function makeTieredCapCheck(
     let ev: TieredEvaluation;
     try {
       ev = evaluateTieredCaps(home, { agent, inProgressUsd: runSpentUsd, inProgressTokens: runTokens });
-    } catch {
-      return null;
+    } catch (err) {
+      // 第 42 批：评估本身失败（账本损坏等）fail-closed——返回超限中止，
+      // 不能把「判定出错」当「未超限」放行（暂停记录写不上仍可容忍，见下）。
+      return { exceeded: true, message: `成本上限判定失败，已按超限中止：${err instanceof Error ? err.message : String(err)}` };
     }
     if (ev.allowed) return null;
     try {

@@ -140,8 +140,11 @@ function readJsonFile<T>(path: string, label: string): T | null {
   let raw: string;
   try {
     raw = readFileSync(path, "utf-8");
-  } catch {
-    return null;
+  } catch (err) {
+    // 第 42 批：只有文件不存在才回 null；读错误（权限/IO）当损坏抛错，
+    // 不能回空表后被下一次 save 覆盖（accounts 首账号还会变 owner）。
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw err;
   }
   try {
     return JSON.parse(raw) as T;

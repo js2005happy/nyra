@@ -11,7 +11,7 @@
 //     的身份串与 isOwner 标志）；转人工本身不自动判定，只由机主或 bot 显式触发。
 //   - 不接真实时通讯渠道：真人只通过本地 CLI / 收件箱看到转人工单。
 //   - 只借想法不照抄：本模块是 Nyra 自己的账本 + 状态机实现。
-import { existsSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -93,7 +93,9 @@ export function readHitlLedger(home: string): { handoffs: HitlHandoff[]; corrupt
     return { handoffs: list.filter(validHandoff), corrupt: false };
   } catch {
     try {
-      renameSync(path, `${path}.bak-${Date.now()}`);
+      // 第 42 批：复制备份、不移走原文件——移走后第二次读文件不存在、
+      // corrupt 变 false，fail-closed 只静默一轮 bot 就自动恢复回复。
+      writeFileSync(`${path}.bak-${Date.now()}`, readFileSync(path), { mode: 0o600 });
     } catch { /* 备份失败也不拦运行 */ }
     return { handoffs: [], corrupt: true };
   }

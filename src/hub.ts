@@ -55,11 +55,16 @@ function ensureHubDir(home: string): void {
 }
 
 function readJsonFile<T>(path: string, fallback: T): T {
+  if (!existsSync(path)) return fallback;
   try {
-    if (!existsSync(path)) return fallback;
     return JSON.parse(readFileSync(path, "utf-8")) as T;
-  } catch {
-    return fallback;
+  } catch (err) {
+    // 第 42 批：设备/租约账本损坏不能当空账——回空后下一次 register/
+    // acquire 整表回写，注册表与租约全丢。备份副本后抛错（原文件保留）。
+    try {
+      writeFileSync(`${path}.corrupt-${Date.now()}`, readFileSync(path), { mode: 0o600 });
+    } catch { /* 备份失败不掩盖原错 */ }
+    throw new Error(`Hub 账本损坏（${path}）：${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -70,12 +75,10 @@ function writeJsonFile0600(path: string, value: unknown): void {
 }
 
 function appendJsonl0600(path: string, value: unknown): void {
-  try {
-    appendFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
-    scheduleCoalescedFsync(path);
-  } catch {
-    writeFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
-  }
+  // 第 42 批：追加失败直接抛。旧口径 fallback 用 writeFileSync 截断整本
+  // 账只写这一行——磁盘满时 tasks/approvals 整本被抹、调用方还以为成功。
+  appendFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
+  scheduleCoalescedFsync(path);
 }
 
 /** 第 40 批：Hub 账本压缩阈值与保留量（见 compactHubLedgers）。 */
