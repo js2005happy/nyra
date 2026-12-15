@@ -173,7 +173,7 @@ function parseWavPcm(bytes: Buffer): { samples: number[]; sampleRate: number } |
     let v = 0;
     for (let c = 0; c < fmt.channels; c++) {
       const p = i * frameBytes + c * bytesPerSample;
-      v += fmt.bits === 16 ? data.readInt16LE(p) / 32768 : (data[p] - 128) / 128;
+      v += fmt.bits === 16 ? data.readInt16LE(p) / 32768 : (data[p]! - 128) / 128;
     }
     samples[i] = v / fmt.channels;
   }
@@ -195,7 +195,7 @@ export function vadGateWav(bytes: Buffer, minRatio = DEFAULT_VOICE_CALL_CONFIG.v
   for (let f = 0; f < frames; f++) {
     let sum = 0;
     for (let i = 0; i < perFrame; i++) {
-      const s = pcm.samples[f * perFrame + i];
+      const s = pcm.samples[f * perFrame + i]!;
       sum += s * s;
     }
     if (Math.sqrt(sum / perFrame) >= 0.02) speechFrames++;
@@ -1058,7 +1058,7 @@ export async function handleVoiceCall(argv: string[], home: string, input?: Voic
   const rest = argv.slice(1);
   const flag = (name: string): string | null => {
     const i = rest.indexOf(name);
-    return i >= 0 && i + 1 < rest.length ? rest[i + 1] : null;
+    return i >= 0 && i + 1 < rest.length ? rest[i + 1]! : null;
   };
   const has = (name: string): boolean => rest.includes(name);
   try {

@@ -76,7 +76,7 @@ export function detectShellRc(): string | null {
     const p = join(userHome, name);
     if (existsSync(p)) return p;
   }
-  return join(userHome, candidates[0]);
+  return join(userHome, candidates[0]!);
 }
 
 /** Key 只显示后 4 位（审查报告第 10 项）：确认行、日志里都不出现完整 Key。 */
@@ -95,7 +95,7 @@ export function findRcKey(rcPath: string | null, envKey: string): string | null 
     for (const line of lines) {
       const m = /^\s*export\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
       if (!m || m[1] !== envKey) continue;
-      let value = m[2].trim();
+      let value = m[2]!.trim();
       if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
         value = value.slice(1, -1);
       }
@@ -223,7 +223,7 @@ export async function runWizard(opts: {
     let providerName = opts.provider.name;
     if (choice) {
       const n = Number(choice);
-      if (Number.isInteger(n) && n >= 1 && n <= order.length) providerName = order[n - 1];
+      if (Number.isInteger(n) && n >= 1 && n <= order.length) providerName = order[n - 1]!;
       else if (lookupPreset(opts.config, choice)) providerName = choice;
       else console.log(`看不懂“${choice}”，用默认的 ${providerName}。`);
     }

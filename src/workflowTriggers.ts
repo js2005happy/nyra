@@ -615,7 +615,7 @@ export async function runDueWorkflowTriggers(
     if (fired.length >= MAX_RUNS_PER_ROUND) break;
     for (let i = 0; i < wf.triggers.length; i++) {
       if (fired.length >= MAX_RUNS_PER_ROUND) break;
-      const t = wf.triggers[i];
+      const t = wf.triggers[i]!;
       if (t.type !== "schedule" || !t.cron) continue;
       // O6：已自动停用的不跑（漏跑也不记）；低于 15 分钟下限的（手改注册表
       // 绕过激活才可能出现）在这里停用一次并记事故，之后不再跑。
@@ -641,7 +641,7 @@ export async function runDueWorkflowTriggers(
           // 补跑一次：最近一次漏掉的分钟。先记已触发再执行（与正常路径同款）。
           state.lastFired[key] = minute;
           saveWorkflowTriggerState(home, state);
-          const latest = missedMinutes[missedMinutes.length - 1];
+          const latest = missedMinutes[missedMinutes.length - 1]!;
           const r = await fireOne(home, wf.name, i, "schedule", workdir, opts?.runFn, {
             cron: t.cron, catch_up: true, scheduled_minute: minuteKey(latest),
           });
@@ -710,7 +710,7 @@ export async function fireWorkflowEventTriggers(
     if (fired.length >= MAX_RUNS_PER_ROUND) break;
     for (let i = 0; i < wf.triggers.length; i++) {
       if (fired.length >= MAX_RUNS_PER_ROUND) break;
-      const t = wf.triggers[i];
+      const t = wf.triggers[i]!;
       if (t.type !== "event" || !t.event) continue;
       if (t.event !== event.eventType) continue;
       // O6：已自动停用的不跑。

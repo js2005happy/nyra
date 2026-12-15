@@ -69,7 +69,7 @@ function colorAt(c: number): string | null {
 const MONO_THRESHOLD = 8 / 15;
 
 function coverage(x: number, y: number): number {
-  return parseInt(TERM_MARK_COVERAGE[y][x], 16) / 15;
+  return parseInt(TERM_MARK_COVERAGE[y]![x]!, 16) / 15;
 }
 
 /**

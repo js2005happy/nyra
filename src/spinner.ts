@@ -28,7 +28,7 @@ export function spinnerLine(opts: {
   face?: string | null; faceCol?: number | null;
 }): string {
   const frames = opts.unicode ? SPINNER_FRAMES_UNICODE : SPINNER_FRAMES_ASCII;
-  const frame = frames[opts.tick % frames.length];
+  const frame = frames[opts.tick % frames.length]!;
   const secs = `${Math.floor(opts.elapsedMs / 1000)}s`;
   const plain = `${frame} ${opts.label} ${secs}`;
   const room = Math.max(1, opts.width - 1);

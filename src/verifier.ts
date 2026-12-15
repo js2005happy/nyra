@@ -342,7 +342,7 @@ export async function verifyOutput(opts: {
   if (failed.length > 0) {
     // 无改动可验不是“失败”：与 3b 审阅队列的 skip 语义一致（成功但无文件改动，
     // 无可审内容），记 not-verified 跳过，不打回重做（重做也无意义）。
-    if (failed.length === 1 && failed[0].id === "has-changes") {
+    if (failed.length === 1 && failed[0]!.id === "has-changes") {
       return {
         status: "not-verified",
         method: null,

@@ -121,7 +121,7 @@ export function sniffAudioKind(bytes: Buffer): AudioKind | null {
   const head = bytes.subarray(0, 12);
   if (head.subarray(0, 4).toString("ascii") === "RIFF" && head.subarray(8, 12).toString("ascii") === "WAVE") return "wav";
   if (head.subarray(0, 3).toString("ascii") === "ID3") return "mp3";
-  if (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) return "mp3";
+  if (bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0) return "mp3";
   if (head.subarray(0, 4).toString("ascii") === "OggS") return "ogg";
   if (head.subarray(0, 4).toString("ascii") === "fLaC") return "flac";
   if (head.subarray(4, 8).toString("ascii") === "ftyp") return "m4a";

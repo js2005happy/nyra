@@ -73,7 +73,8 @@ export function usageCommands(text: string): string[] {
   const re = /^[ \t]*nyra[ \t]+([a-z][a-z0-9-]*)(?:[ \t]|$)/gm;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
-    if (!seen.includes(m[1])) seen.push(m[1]);
+    const name = m[1];
+    if (name !== undefined && !seen.includes(name)) seen.push(name);
   }
   return seen;
 }

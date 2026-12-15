@@ -888,7 +888,7 @@ export async function handleSession(argv: string[], home: string): Promise<numbe
   const flagValues = (name: string): string[] => {
     const out: string[] = [];
     for (let i = 0; i < argv.length; i++) {
-      if (argv[i] === name && argv[i + 1] !== undefined) out.push(argv[i + 1]);
+      if (argv[i] === name && argv[i + 1] !== undefined) out.push(argv[i + 1]!);
     }
     return out;
   };
@@ -1089,7 +1089,7 @@ export async function handleSession(argv: string[], home: string): Promise<numbe
         sessionId: id,
         from: flagValue("--from") ?? OWNER_IDENTITY,
         to: flagValues("--to"),
-        items: kinds.map((kind, i) => ({ kind, label: labels[i] })),
+        items: kinds.map((kind, i) => ({ kind, label: labels[i]! })),
         runId: flagValue("--run"),
       });
       process.stdout.write(`共享已记进会话：${share.id}（${share.from} -> ${share.to.join("、") || "全体在会成员"}，${share.items.length} 项）\n`);

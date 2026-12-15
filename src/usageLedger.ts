@@ -336,7 +336,7 @@ export function formatHeatmap(daily: Map<string, DayTotal>, opts: { weeks: numbe
   for (const date of dates) {
     const day = daily.get(date) ?? zeroDay();
     const level = day.total === 0 ? 0 : day.total <= max / 4 ? 1 : day.total <= max / 2 ? 2 : day.total <= (max * 3) / 4 ? 3 : 4;
-    cells.push(HEAT_BLOCKS[level]);
+    cells.push(HEAT_BLOCKS[level]!);
   }
   while (cells.length % 7 !== 0) cells.push(" ");
   lines.push(t("stats.heatmapWeekdays"));

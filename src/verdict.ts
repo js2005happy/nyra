@@ -155,8 +155,8 @@ export function buildVerdict(input: VerdictInput): Verdict {
     const stale = input.docs.findings.filter((f) => f.code === "stale-command");
     reasons.push(`文档一致性：${input.docs.findings.length} 处不一致（过期引用 ${stale.length}）`);
     nextSteps.push(stale.length
-      ? `先修过期引用：文档里写了 nyra ${stale[0].command}，但代码里没有`
-      : `补文档：nyra ${input.docs.findings[0].command} 没有任何说明`);
+      ? `先修过期引用：文档里写了 nyra ${stale[0]!.command}，但代码里没有`
+      : `补文档：nyra ${input.docs.findings[0]!.command} 没有任何说明`);
   }
 
   // ---- 汇总 ----

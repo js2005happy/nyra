@@ -100,7 +100,7 @@ export function validateVoiceBridgeScope(scope: string): string {
   if (s === "voice:stt") return s;
   const m = /^voice:(livekit|call):(.+)$/.exec(s);
   if (!m) throw new Error(`范围 ${scope} 不合法：只认 voice:stt、voice:livekit:<房间>、voice:call:<房间>`);
-  validateLiveKitRoomName(m[2]);
+  validateLiveKitRoomName(m[2]!);
   return `voice:${m[1]}:${m[2]}`;
 }
 
@@ -276,7 +276,7 @@ export async function exchangeVoiceBridgeCredential(
   if (cred.deviceId !== deviceId) throw new Error("桥凭证绑的设备不对");
   const m = /^voice:livekit:(.+)$/.exec(cred.scope);
   if (!m) throw new Error(`桥凭证的范围是 ${cred.scope}，换不了 LiveKit token（只有 voice:livekit:<房间> 的凭证能换）`);
-  const room = validateLiveKitRoomName(m[1]);
+  const room = validateLiveKitRoomName(m[1]!);
   const remainingSec = Math.max(0, Math.floor((cred.expiresAt - now) / 1000));
   const ttlSec = Math.min(remainingSec, VOICE_BRIDGE_DEFAULT_TTL_SEC);
   if (ttlSec < 60) throw new Error("桥凭证剩下的有效期不到 1 分钟，换不了（重新签一个）");
@@ -301,8 +301,8 @@ export function handleVoiceBridge(argv: string[], home: string): number {
     let scope = "";
     let ttl: number | undefined;
     for (let i = 1; i < argv.length; i++) {
-      if (argv[i] === "--device" && argv[i + 1]) device = argv[++i];
-      else if (argv[i] === "--scope" && argv[i + 1]) scope = argv[++i];
+      if (argv[i] === "--device" && argv[i + 1]) device = argv[++i]!;
+      else if (argv[i] === "--scope" && argv[i + 1]) scope = argv[++i]!;
       else if (argv[i] === "--ttl" && argv[i + 1]) ttl = Number(argv[++i]);
     }
     if (!device || !scope) {

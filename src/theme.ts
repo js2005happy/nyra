@@ -117,7 +117,7 @@ export function rgbTo256([r, g, b]: Rgb): number {
   const idx = (v: number) => (v < 48 ? 0 : v < 115 ? 1 : Math.min(5, Math.floor((v - 35) / 40)));
   const ri = idx(r), gi = idx(g), bi = idx(b);
   const cube = 16 + 36 * ri + 6 * gi + bi;
-  const cr = steps[ri], cg = steps[gi], cb = steps[bi];
+  const cr = steps[ri]!, cg = steps[gi]!, cb = steps[bi]!;
   const avg = Math.round((r + g + b) / 3);
   const grayIdx = avg > 238 ? 23 : Math.max(0, Math.round((avg - 8) / 10));
   const gv = 8 + 10 * grayIdx;
@@ -126,7 +126,7 @@ export function rgbTo256([r, g, b]: Rgb): number {
 }
 
 function nearestBasic(hex: string): number {
-  if (hex in BASIC_FG) return BASIC_FG[hex];
+  if (hex in BASIC_FG) return BASIC_FG[hex]!;
   const [r, g, b] = hexToRgb(hex);
   const max = Math.max(r, g, b);
   if (max < 60) return 30;
@@ -166,7 +166,7 @@ export function paint(text: string, level: ColorLevel, o: PaintOpts): string {
 
 export function mix(a: string, b: string, t: number): string {
   const ca = hexToRgb(a), cb = hexToRgb(b);
-  const c = ca.map((v, i) => Math.round(v + (cb[i] - v) * t));
+  const c = ca.map((v, i) => Math.round(v + (cb[i]! - v) * t));
   return "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
 }
 

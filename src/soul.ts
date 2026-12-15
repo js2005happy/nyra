@@ -361,7 +361,7 @@ export function listSoulAgents(home: string): string[] {
   const out: string[] = [];
   for (const f of readdirSync(dir)) {
     const m = /^([a-z][a-z0-9_-]{0,31})\.json$/.exec(f);
-    if (m) out.push(m[1]);
+    if (m) out.push(m[1]!);
   }
   return out.sort();
 }
@@ -415,7 +415,7 @@ export function removeTenet(home: string, agent: string, id: string): { removed:
   if (idx < 0) throw new SoulError(`找不到 Tenet ${id}（先用 nyra soul show 看 id）`);
   const [removed] = soul.tenets.splice(idx, 1);
   saveSoul(home, soul);
-  return { removed, remaining: soul.tenets.length };
+  return { removed: removed!, remaining: soul.tenets.length };
 }
 
 /** 改一条 Tenet 的正文与 deny 规则（deny 只对 invariant 有效，改 prior 的 deny 直接拒绝）。 */
@@ -604,7 +604,7 @@ export function rebuildSoulMemoryIndex(home: string, agent: string): SoulFile {
     entries = 0;
   }
   const current = soul.memory_index.files;
-  if (current.length === 1 && current[0].path === "MEMORY.md" && current[0].entries === entries) return soul;
+  if (current.length === 1 && current[0]!.path === "MEMORY.md" && current[0]!.entries === entries) return soul;
   soul.memory_index = {
     files: [{ path: "MEMORY.md", entries, updated_at: new Date().toISOString() }],
   };
@@ -655,7 +655,8 @@ function flagValue(argv: string[], name: string): string | undefined {
 function flagValues(argv: string[], name: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === name && argv[i + 1] !== undefined) out.push(argv[i + 1]);
+    const v = argv[i + 1];
+    if (argv[i] === name && v !== undefined) out.push(v);
   }
   return out;
 }

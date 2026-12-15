@@ -83,7 +83,7 @@ export function summarizeCalls(messages: readonly Record<string, unknown>[]): Tu
 /** 最后一轮（最后一条用户消息之后）的汇总；没有用户消息时返回 null。 */
 export function summarizeLastTurn(messages: readonly Record<string, unknown>[]): TurnSummary | null {
   let last = -1;
-  for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") { last = i; break; }
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "user") { last = i; break; }
   if (last < 0) return null;
   return summarizeCalls(messages.slice(last + 1));
 }

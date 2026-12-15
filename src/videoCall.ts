@@ -269,10 +269,10 @@ export function decodeXorAddress(value: Buffer, transactionId: Buffer): { addres
   if (value[1] !== 0x01) return null; // 只认 IPv4
   const port = value.readUInt16BE(2) ^ (STUN_MAGIC_COOKIE >> 16);
   const ip = Buffer.from([
-    value[4] ^ ((STUN_MAGIC_COOKIE >> 24) & 0xff),
-    value[5] ^ ((STUN_MAGIC_COOKIE >> 16) & 0xff),
-    value[6] ^ ((STUN_MAGIC_COOKIE >> 8) & 0xff),
-    value[7] ^ (STUN_MAGIC_COOKIE & 0xff),
+    value[4]! ^ ((STUN_MAGIC_COOKIE >> 24) & 0xff),
+    value[5]! ^ ((STUN_MAGIC_COOKIE >> 16) & 0xff),
+    value[6]! ^ ((STUN_MAGIC_COOKIE >> 8) & 0xff),
+    value[7]! ^ (STUN_MAGIC_COOKIE & 0xff),
   ]);
   void transactionId;
   return { address: `${ip[0]}.${ip[1]}.${ip[2]}.${ip[3]}`, port };
@@ -288,10 +288,10 @@ export function encodeXorAddress(type: number, address: string, port: number): S
   value[0] = 0;
   value[1] = 0x01;
   value.writeUInt16BE(port ^ (STUN_MAGIC_COOKIE >> 16), 2);
-  value[4] = parts[0] ^ ((STUN_MAGIC_COOKIE >> 24) & 0xff);
-  value[5] = parts[1] ^ ((STUN_MAGIC_COOKIE >> 16) & 0xff);
-  value[6] = parts[2] ^ ((STUN_MAGIC_COOKIE >> 8) & 0xff);
-  value[7] = parts[3] ^ (STUN_MAGIC_COOKIE & 0xff);
+  value[4] = parts[0]! ^ ((STUN_MAGIC_COOKIE >> 24) & 0xff);
+  value[5] = parts[1]! ^ ((STUN_MAGIC_COOKIE >> 16) & 0xff);
+  value[6] = parts[2]! ^ ((STUN_MAGIC_COOKIE >> 8) & 0xff);
+  value[7] = parts[3]! ^ (STUN_MAGIC_COOKIE & 0xff);
   return { type, value };
 }
 
@@ -523,7 +523,7 @@ export class TurnClient {
   private static errorCode(msg: StunMessage): number | null {
     const attr = stunAttr(msg, STUN_ATTR_ERROR_CODE);
     if (!attr || attr.length < 4) return null;
-    return attr[2] * 100 + attr[3];
+    return attr[2]! * 100 + attr[3]!;
   }
 
   /**
@@ -796,7 +796,7 @@ export class IceTransport {
   }
 
   private isStunMessage(msg: Buffer): boolean {
-    return msg.length >= 20 && (msg[0] & 0xc0) === 0 && msg.readUInt32BE(4) === STUN_MAGIC_COOKIE;
+    return msg.length >= 20 && (msg[0]! & 0xc0) === 0 && msg.readUInt32BE(4) === STUN_MAGIC_COOKIE;
   }
 
   private onSocketMessage(msg: Buffer, rinfo: { address: string; port: number }): void {
@@ -947,7 +947,7 @@ export class IceTransport {
       });
       for (const s of starts) s.cancel();
       if (winner) {
-        const local = gatherHostCandidates()[0];
+        const local = gatherHostCandidates()[0]!;
         const pair: IcePair = {
           local: { ...local, port: this.localPort },
           remote: winner.remote,
@@ -1745,7 +1745,7 @@ export function changeScore(prev: Buffer, next: Buffer): number {
   const n = Math.min(prev.length, next.length);
   if (n === 0) return 1;
   let sum = 0;
-  for (let i = 0; i < n; i++) sum += Math.abs(prev[i] - next[i]);
+  for (let i = 0; i < n; i++) sum += Math.abs(prev[i]! - next[i]!);
   return sum / n / 255;
 }
 
@@ -2298,7 +2298,7 @@ export async function handleVideoCall(argv: string[], home: string, input?: Vide
   const rest = argv.slice(1);
   const flag = (name: string): string | null => {
     const i = rest.indexOf(name);
-    return i >= 0 && i + 1 < rest.length ? rest[i + 1] : null;
+    return i >= 0 && i + 1 < rest.length ? rest[i + 1] ?? null : null;
   };
   const has = (name: string): boolean => rest.includes(name);
   try {
@@ -2460,7 +2460,7 @@ export async function handleVideoSignal(argv: string[], home: string): Promise<n
   const rest = argv.slice(1);
   const flag = (name: string): string | null => {
     const i = rest.indexOf(name);
-    return i >= 0 && i + 1 < rest.length ? rest[i + 1] : null;
+    return i >= 0 && i + 1 < rest.length ? rest[i + 1] ?? null : null;
   };
   try {
     if (cmd === "serve") {
@@ -2512,7 +2512,7 @@ export async function handleVideoIce(argv: string[], home: string): Promise<numb
   const rest = argv.slice(1);
   const flag = (name: string): string | null => {
     const i = rest.indexOf(name);
-    return i >= 0 && i + 1 < rest.length ? rest[i + 1] : null;
+    return i >= 0 && i + 1 < rest.length ? rest[i + 1] ?? null : null;
   };
   try {
     if (cmd !== "gather") {

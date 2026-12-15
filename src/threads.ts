@@ -532,7 +532,7 @@ export async function fireDueThreadCrons(
           const live = data.threads.find((x) => x.id === t.id);
           const liveCron = live?.crons.find((x) => x.id === c.id);
           if (liveCron) { liveCron.last_fired = minute; saveThreads(home, data); }
-          const latest = missedMinutes[missedMinutes.length - 1];
+          const latest = missedMinutes[missedMinutes.length - 1]!;
           const r = await fireOneThreadCron(home, t, c, opts, { catch_up: true, scheduled_minute: minuteKey(latest) });
           fired.push(r);
           caughtUpThisRound = true;

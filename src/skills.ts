@@ -64,7 +64,10 @@ export function matchGlob(pattern: string, filePath: string): boolean {
       return false;
     }
     if (si >= fSegs.length) return false;
-    return segMatch(pSegs[pi], fSegs[si]) && rec(pi + 1, si + 1);
+    const pSeg = pSegs[pi];
+    const fSeg = fSegs[si];
+    if (pSeg === undefined || fSeg === undefined) return false;
+    return segMatch(pSeg, fSeg) && rec(pi + 1, si + 1);
   };
   return rec(0, 0);
 }
@@ -123,8 +126,8 @@ export function parseSkillText(text: string, path: string): Skill {
   const bodyLines = lines.slice(closingIndex + 1);
   let start = 0;
   let end = bodyLines.length;
-  while (start < end && !bodyLines[start].trim()) start++;
-  while (end > start && !bodyLines[end - 1].trim()) end--;
+  while (start < end && !bodyLines[start]?.trim()) start++;
+  while (end > start && !bodyLines[end - 1]?.trim()) end--;
   return {
     name,
     description: metadata.description ?? "",
@@ -488,7 +491,7 @@ export function saveSkillFile(
 ): string {
   const alphanumeric = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
   const allowed = new Set((alphanumeric + "_-").split(""));
-  if (!name || !alphanumeric.includes(name[0]) || [...name].some((c) => !allowed.has(c))) {
+  if (!name || !alphanumeric.includes(name.charAt(0)) || [...name].some((c) => !allowed.has(c))) {
     throw new Error("Skill 名称只允许字母、数字、- 和 _");
   }
   mkdirSync(skillsDir, { recursive: true });

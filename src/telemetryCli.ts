@@ -125,13 +125,13 @@ function printMetrics(home: string, argv: string[]): number {
     return 0;
   }
   for (const name of counterNames) {
-    for (const s of snap.counters[name]) {
+    for (const s of snap.counters[name]!) {
       const labels = Object.entries(s.labels).map(([k, v]) => `${k}=${v}`).join(",");
       lines.push(`${name}${labels ? `{${labels}}` : ""} ${s.value}`);
     }
   }
   for (const name of histNames) {
-    for (const s of snap.histograms[name]) {
+    for (const s of snap.histograms[name]!) {
       const labels = Object.entries(s.labels).map(([k, v]) => `${k}=${v}`).join(",");
       const avg = s.count ? (s.sum / s.count).toFixed(1) : "0";
       lines.push(`${name}${labels ? `{${labels}}` : ""} count=${s.count} sum=${s.sum}ms avg=${avg}ms`);

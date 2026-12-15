@@ -63,7 +63,7 @@ export function tokenizeQuery(query: string): string[] {
   const latin = q.split(/[^a-z0-9_]+/).filter((s) => s.length >= 2);
   const cjk = [...q].filter((c) => /[\u4e00-\u9fff]/.test(c));
   const grams: string[] = [];
-  for (let i = 0; i + 1 < cjk.length; i++) grams.push(cjk[i] + cjk[i + 1]);
+  for (let i = 0; i + 1 < cjk.length; i++) grams.push(cjk[i]! + cjk[i + 1]!);
   return [...new Set([...latin, ...grams])];
 }
 

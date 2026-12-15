@@ -386,7 +386,7 @@ export function promoteSubject(home: string, kind: TrustKind, id: string, by: st
   if (!check.eligible) throw new TrustLadderError(`不能升级：${check.reason}`);
   const store = loadTrustStore(home);
   const subject = store.subjects[subjectKey(kind, id)]!;
-  const next = TRUST_LEVELS[TRUST_LEVEL_ORDER[subject.level] + 1];
+  const next = TRUST_LEVELS[TRUST_LEVEL_ORDER[subject.level] + 1]!;
   const from = subject.level;
   subject.level = next;
   subject.level_since = nowIso();

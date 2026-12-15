@@ -403,7 +403,7 @@ export function isReadOnlyShellCommand(command: string): boolean {
     if (s.endsWith("&")) return false;
     const words = s.split(/\s+/).filter(Boolean);
     if (!words.length) return false;
-    const first = words[0];
+    const first = words[0]!;
     if (first.includes("=") || first.startsWith("-") || first === "sudo" || first === "cd") return false;
     if (!READONLY_COMMANDS.has(first)) return false;
     if (first === "git") {

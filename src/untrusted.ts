@@ -51,7 +51,7 @@ return `[untrusted-content kind="${kind}" source="${safe}" integrity="untrusted"
 export function parseUntrustedTag(text: string): { kind: UntrustedSourceKind; source: string } | null {
 const m = /\[untrusted-content kind="([a-z-]+)" source="([^"]*)" integrity="untrusted"\]/.exec(text);
 if (!m) return null;
-return { kind: m[1] as UntrustedSourceKind, source: m[2].replace(/&quot;/g, '"') };
+return { kind: m[1] as UntrustedSourceKind, source: m[2]!.replace(/&quot;/g, '"') };
 }
 
 /** 文本里是否已经带结构化不可信标签。 */

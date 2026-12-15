@@ -22,7 +22,7 @@ export function isUpdateCheckEnabled(
 export function parseVersion(v: string): number[] | null {
   const m = /^\s*v?(\d+(?:\.\d+)*)/.exec(v ?? "");
   if (!m) return null;
-  return m[1].split(".").map((x) => Number(x));
+  return m[1]!.split(".").map((x) => Number(x));
 }
 
 /** 比较两个版本：a 更新返回 >0，一样返回 0，a 更旧返回 <0；解析不出返回 null。 */

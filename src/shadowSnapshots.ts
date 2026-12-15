@@ -282,7 +282,7 @@ export class ShadowSnapshotStore {
     if (byId) return byId;
     if (/^\d+$/.test(ref)) {
       const idx = parseInt(ref, 10);
-      if (idx >= 1 && idx <= records.length) return records[idx - 1];
+      if (idx >= 1 && idx <= records.length) return records[idx - 1]!;
     }
     throw new ShadowSnapshotError(
       records.length ? `没有这个检查点：${ref}（共 ${records.length} 个，用 nyra restore 列出）` : "暂无影子快照",

@@ -1751,7 +1751,7 @@ export function checkShellDenied(command: string, workdir?: string): string | nu
   const segments: string[][] = [[]];
   for (const t of tokens) {
     if (separators.has(t)) segments.push([]);
-    else segments[segments.length - 1].push(t);
+    else segments[segments.length - 1]!.push(t);
   }
   const dangerousTargets = new Set(["/", "~", "$HOME", "${HOME}", "*", ".", ".."]);
   const isDangerousRmTarget = (t: string): boolean =>
@@ -1759,7 +1759,7 @@ export function checkShellDenied(command: string, workdir?: string): string | nu
     t.startsWith("~/") || t.startsWith("$HOME/") || t.startsWith("${HOME}/") || t.startsWith("/*");
   for (const seg of segments) {
     for (let index = 0; index < seg.length; index++) {
-      if (seg[index] !== "rm" && !seg[index].endsWith("/rm")) continue;
+      if (seg[index] !== "rm" && !seg[index]!.endsWith("/rm")) continue;
       let recursive = false;
       let force = false;
       let endOfFlags = false;
@@ -1854,7 +1854,7 @@ function jobobjectNetworkToolName(token: string): string | null {
 
 function isLocalhostTarget(token: string): boolean {
   const t = token.toLowerCase().replace(/^https?:\/\//, "").replace(/^\[/, "").replace(/\]$/, "");
-  const host = t.split(/[/:?]/)[0];
+  const host = t.split(/[/:?]/)[0]!;
   return host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost");
 }
 
@@ -1871,7 +1871,7 @@ export function checkJobObjectNetworkDenied(command: string): string | null {
     if (separators.has(t)) segments.push([]);
     // 引号脱壳后的 token 里可能还带空格（如 powershell -Command "iwr http://..."），
     // 按空白再拆一层，命令位置与 URL 才能逐个认出来。
-    else segments[segments.length - 1].push(...t.split(/\s+/).filter(Boolean));
+    else segments[segments.length - 1]!.push(...t.split(/\s+/).filter(Boolean));
   }
   // 每段的命令位置：段首，以及 powershell/pwsh/cmd 的 -c/-Command//c 后第一词。
   const shellFlags = new Set(["-c", "-command", "/c"]);
@@ -1879,12 +1879,12 @@ export function checkJobObjectNetworkDenied(command: string): string | null {
     const cmdIdx: number[] = [];
     for (let i = 0; i < seg.length; i++) {
       if (i === 0) { cmdIdx.push(0); continue; }
-      const flag = seg[i - 1].toLowerCase();
+      const flag = seg[i - 1]!.toLowerCase();
       const shell = (seg[i - 2] ?? "").toLowerCase().replace(/\.exe$/, "");
       if (shellFlags.has(flag) && (shell === "powershell" || shell === "pwsh" || shell === "cmd")) cmdIdx.push(i);
     }
     for (const idx of cmdIdx) {
-      const tool = jobobjectNetworkToolName(seg[idx]);
+      const tool = jobobjectNetworkToolName(seg[idx]!);
       if (!tool) continue;
       // certutil 只有 -urlcache 才是联网用法，其余用法（hash、store）放行。
       if (tool === "certutil" && !seg.some((t) => t.toLowerCase() === "-urlcache")) continue;
@@ -2017,7 +2017,7 @@ export function applyUnifiedPatch(original: string, patch: string, relPath: stri
   if (originalEndsNewline) result = result.slice(0, -1);
   let hunkCount = 0;
   while (i < lines.length) {
-    const line = lines[i];
+    const line = lines[i]!;
     if (line === "" && i === lines.length - 1) { i++; continue; }
     if (line.startsWith("--- ")) {
       const from = line.slice(4).trim();
@@ -2043,18 +2043,18 @@ export function applyUnifiedPatch(original: string, patch: string, relPath: stri
     if (hunk) {
       if (!seenHeader) throw new PatchError("补丁缺少 --- / +++ 头");
       hunkCount++;
-      const oldStart = parseInt(hunk[1], 10);
+      const oldStart = parseInt(hunk[1]!, 10);
       const oldCount = hunk[2] === undefined ? 1 : parseInt(hunk[2], 10);
       i++;
       const hunkLines: { kind: string; text: string }[] = [];
-      while (i < lines.length && !lines[i].startsWith("@@") && !lines[i].startsWith("--- ")) {
-        const l = lines[i];
+      while (i < lines.length && !lines[i]!.startsWith("@@") && !lines[i]!.startsWith("--- ")) {
+        const l = lines[i]!;
         if (l === "\\ No newline at end of file") { i++; continue; }
         if (l === "" && i === lines.length - 1) break;
         if (!l.startsWith(" ") && !l.startsWith("-") && !l.startsWith("+")) {
           throw new PatchError(`补丁行格式无效：${JSON.stringify(l)}`);
         }
-        hunkLines.push({ kind: l[0], text: l.slice(1) });
+        hunkLines.push({ kind: l[0]!, text: l.slice(1) });
         i++;
     }
       const oldLines = hunkLines.filter((h) => h.kind !== "+").map((h) => h.text);
@@ -2620,7 +2620,7 @@ function frameFetchedResult(ctx: ToolContext, toolName: string, url: string, raw
 
 function parseGithubRepo(repo: string): [string, string] | null {
   const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repo.trim());
-  return m ? [m[1], m[2]] : null;
+  return m ? [m[1]!, m[2]!] : null;
 }
 
 async function toolGithubRepoRead(ctx: ToolContext, repo: string, path?: string | null, ref?: string | null): Promise<string> {
@@ -2742,18 +2742,18 @@ function decodeXmlEntities(text: string): string {
 
 function xmlTagText(block: string, tag: string): string | null {
   const m = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "i").exec(block);
-  return m ? decodeXmlEntities(m[1]).replace(/<[^>]+>/g, "").trim() : null;
+  return m ? decodeXmlEntities(m[1]!).replace(/<[^>]+>/g, "").trim() : null;
 }
 
 function xmlLink(block: string): string | null {
   // Atom：<link href="..." />（优先 rel="alternate" 的）；RSS：<link>文本</link>。
   const links = [...block.matchAll(/<link\s([^>]*?)\/?>/gi)];
   for (const [, attrs] of links) {
-    const href = /href="([^"]+)"/i.exec(attrs)?.[1] ?? /href='([^']+)'/i.exec(attrs)?.[1];
-    if (href && /rel="alternate"/i.test(attrs)) return href.trim();
+    const href = /href="([^"]+)"/i.exec(attrs!)?.[1] ?? /href='([^']+)'/i.exec(attrs!)?.[1];
+    if (href && /rel="alternate"/i.test(attrs!)) return href.trim();
   }
   for (const [, attrs] of links) {
-    const href = /href="([^"]+)"/i.exec(attrs)?.[1] ?? /href='([^']+)'/i.exec(attrs)?.[1];
+    const href = /href="([^"]+)"/i.exec(attrs!)?.[1] ?? /href='([^']+)'/i.exec(attrs!)?.[1];
     if (href) return href.trim();
   }
   return xmlTagText(block, "link");
@@ -2837,8 +2837,8 @@ function parseBaiduHtml(text: string, count: number): string[] {
   const results: string[] = [];
   const unescape = (s: string) => s.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   titles.slice(0, Math.max(0, count)).forEach(([_, href, title], index) => {
-    const h = unescape(href).trim();
-    const t = unescape(title.replace(/<[^>]+>/g, "")).trim();
+    const h = unescape(href!).trim();
+    const t = unescape(title!.replace(/<[^>]+>/g, "")).trim();
     if (!t || !h) return;
     const snippetRaw = abstracts[index]?.[1] ?? "";
     const snippet = unescape(snippetRaw.replace(/<[^>]+>/g, "")).trim();
@@ -2856,9 +2856,9 @@ function parseBingHtml(text: string, count: number): string[] {
   const results: string[] = [];
   const unescape = (s: string) => s.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   blocks.slice(0, Math.max(0, count)).forEach(([_, href, title, snippet], index) => {
-    const h = unescape(href).trim();
-    const t = unescape(title.replace(/<[^>]+>/g, "")).trim();
-    const s = unescape(snippet.replace(/<[^>]+>/g, "")).trim();
+    const h = unescape(href!).trim();
+    const t = unescape(title!.replace(/<[^>]+>/g, "")).trim();
+    const s = unescape(snippet!.replace(/<[^>]+>/g, "")).trim();
     if (!t && !h) return;
     results.push(`${index + 1}. ${t}\n   ${h}\n   ${s}`);
   });
@@ -3649,7 +3649,7 @@ async function toolKnowledgeSearch(ctx: ToolContext, args: Record<string, unknow
   // evidence/knowledge/ 下的证据文件，有时写该运行的 events.jsonl。
   const citationText = [`知识库：${base}`, `问题：${query}`, `命中：${results.length} 条`, "", ...lines].join("\n");
   try {
-    const rec = await recordKnowledgeSearch(ctx.home, null, { base, query, hits: results.length, topScore: Number(results[0][0].toFixed(2)) }, citationText);
+    const rec = await recordKnowledgeSearch(ctx.home, null, { base, query, hits: results.length, topScore: Number(results[0]![0].toFixed(2)) }, citationText);
     if (rec.channel === "evidence") return body + viaLine + "\n\n（检索记录已存入证据链）";
     if (rec.channel === "events") return body + viaLine + "\n\n（检索记录已记入本次运行）";
   } catch { /* 证据写不上不破坏检索结果本身 */ }
@@ -4444,14 +4444,14 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
     } catch { continue; }
     const lines = text.split("\n");
     for (let lineno = 0; lineno < lines.length; lineno++) {
-      if (match(lines[lineno])) {
+      if (match(lines[lineno]!)) {
         const rel = (() => {
           try {
             const r = relative(resolve(ctx.workdir), resolve(entry));
             return r.startsWith("..") ? entry : r;
           } catch { return entry; }
         })();
-        found.push(`${rel.split(sep).join("/")}:${lineno + 1}: ${lines[lineno].trim().slice(0, 200)}`);
+        found.push(`${rel.split(sep).join("/")}:${lineno + 1}: ${lines[lineno]!.trim().slice(0, 200)}`);
         if (found.length >= maxResults) break;
     }
     }

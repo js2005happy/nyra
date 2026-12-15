@@ -13,7 +13,7 @@ const USAGE =
 function getFlag(args: string[], name: string): string | null {
   const i = args.indexOf(name);
   if (i === -1 || i + 1 >= args.length) return null;
-  return args[i + 1];
+  return args[i + 1]!;
 }
 
 export function usageMain(args: string[], home: string): number {

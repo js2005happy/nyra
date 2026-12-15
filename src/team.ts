@@ -337,7 +337,7 @@ export function verifyCharterCompliance(home: string, agent: string, deliverable
   const text = typeof deliverable === "string" ? deliverable : "";
   checks.push({ id: "deliverable_nonempty", label: "交付物非空", passed: text.trim().length > 0, skipped: false });
   // output 里反引号声明的标记（如 `## 结论`）：有声明就查，没声明就跳过。
-  const markers = charter ? [...charter.output.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean) : [];
+  const markers = charter ? [...charter.output.matchAll(/`([^`]+)`/g)].map((m) => m[1]!.trim()).filter(Boolean) : [];
   if (!markers.length) {
     checks.push({ id: "output_marker", label: "输出格式标记（Charter 没声明标记，跳过）", passed: false, skipped: true });
   } else {
@@ -837,7 +837,8 @@ return idx >= 0 && argv[idx + 1]!== undefined? argv[idx + 1]: undefined;
 function flagValues(argv: string[], name: string): string[] {
 const out: string[] = [];
 for (let i = 0; i < argv.length; i++) {
-if (argv[i] === name && argv[i + 1]!== undefined) out.push(argv[i + 1]);
+const v = argv[i + 1];
+if (argv[i] === name && v!== undefined) out.push(v);
 }
 return out;
 }

@@ -1030,7 +1030,8 @@ function parseTemplateInputFlag(argv: string[]): Record<string, unknown> {
 
 function templateFlagValue(argv: string[], flag: string): string | undefined {
   const i = argv.indexOf(flag);
-  if (i >= 0 && argv[i + 1] && !argv[i + 1].startsWith("--")) return argv[i + 1];
+  const next = argv[i + 1];
+  if (i >= 0 && next && !next.startsWith("--")) return next;
   const eq = argv.find((a) => a.startsWith(`${flag}=`));
   return eq ? eq.slice(flag.length + 1) : undefined;
 }

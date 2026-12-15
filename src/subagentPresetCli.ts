@@ -49,7 +49,7 @@ export function knownToolNames(): string[] {
 function flagValue(argv: string[], flag: string): string | null {
   const i = argv.indexOf(flag);
   if (i < 0 || i + 1 >= argv.length) return null;
-  return argv[i + 1];
+  return argv[i + 1]!;
 }
 
 function sourceLabel(source: PresetSource): string {

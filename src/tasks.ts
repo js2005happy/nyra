@@ -348,7 +348,7 @@ export async function workerOnce(opts?: { store?: RunStore; provider?: Provider;
   for (;;) {
     const queued = listTasks(store).filter((s) => s.status === "queued").reverse();
     if (!queued.length) break;
-    const state = store.claim(queued[0].run_id);
+    const state = store.claim(queued[0]!.run_id);
     const [final, output] = await runOne(state, { store, provider, config: opts?.config, interactive: false, home: opts?.home });
     processed.push([final, output]);
     // NO_REPLY：模型明确说无须打扰，Bot 通知也跳过。
@@ -403,10 +403,10 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
     let wd = workdir; let verify: string | null = null; let mode = "auto";
     let maxTurns: number | null = null; let trust = false;
     for (let i = 2; i < argv.length; i++) {
-      if (argv[i] === "--workdir") wd = argv[++i];
-      else if (argv[i] === "--verify") verify = argv[++i];
-      else if (argv[i] === "--mode") mode = argv[++i];
-      else if (argv[i] === "--max-turns") maxTurns = parseInt(argv[++i], 10);
+      if (argv[i] === "--workdir") wd = argv[++i] ?? process.cwd();
+      else if (argv[i] === "--verify") verify = argv[++i] ?? null;
+      else if (argv[i] === "--mode") mode = argv[++i] ?? "auto";
+      else if (argv[i] === "--max-turns") maxTurns = parseInt(argv[++i] ?? "", 10);
       else if (argv[i] === "--trust-agents-verify") trust = true;
     }
     const config = loadConfig();
@@ -433,7 +433,7 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
 
   if (action === "show") {
     try {
-      const [state, events] = showTask(argv[1], store);
+      const [state, events] = showTask(argv[1] ?? "", store);
       process.stdout.write(JSON.stringify({ state, events }, null, 2) + "\n");
       return 0;
     } catch (err: unknown) {
@@ -444,7 +444,7 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
 
   if (action === "cancel") {
     try {
-      cancelTask(argv[1], store);
+      cancelTask(argv[1] ?? "", store);
       process.stdout.write(`已取消 ${argv[1]}\n`);
       return 0;
     } catch (err: unknown) {
@@ -456,7 +456,7 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
   if (action === "worker") {
     const once = argv.includes("--once");
     const intervalIdx = argv.indexOf("--interval");
-    const interval = intervalIdx >= 0 ? parseFloat(argv[intervalIdx + 1]) : 2.0;
+    const interval = intervalIdx >= 0 ? parseFloat(argv[intervalIdx + 1] ?? "") : 2.0;
     const lock = new WorkerLock(join(store.baseDir, WORKER_LOCK));
     if (!lock.acquire()) { process.stderr.write("错误：已有 worker 在运行\n"); return 1; }
     try {
@@ -471,7 +471,7 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
           } catch { /* notifier 建不起来就不推，不破坏 worker */ }
           const processed = await workerOnce({ store, provider, config, onTaskResult: taskNotifier ? (r) => { void taskNotifier!.notifyTaskResult(r); } : undefined });
           for (const [final, output] of processed) {
-            process.stdout.write(`${final.run_id}  ${final.status}  ${String(output).split("\n")[0].slice(0, 80)}\n`);
+            process.stdout.write(`${final.run_id}  ${final.status}  ${String(output).split("\n")[0]!.slice(0, 80)}\n`);
           }
         } catch (err: unknown) {
           process.stderr.write(`错误：${err instanceof Error ? err.message : String(err)}\n`);
@@ -487,7 +487,7 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
 
   if (action === "approve") {
     try {
-      const [final, output] = await approveTask(argv[1], { store });
+      const [final, output] = await approveTask(argv[1] ?? "", { store });
       process.stdout.write(output + "\n");
       return final.status !== "verify_failed" ? 0 : 4;
     } catch (err: unknown) {

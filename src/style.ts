@@ -108,7 +108,7 @@ function median(nums: number[]): number {
   if (!nums.length) return 0;
   const sorted = [...nums].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  return sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
 }
 
 /**
@@ -143,7 +143,7 @@ export function learnStyleProfile(channel: string, samples: readonly string[], n
   const signCounts = new Map<string, number>();
   for (const s of used) {
     const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const tail = lines.length ? lines[lines.length - 1] : "";
+    const tail = lines.length ? lines[lines.length - 1] ?? "" : "";
     for (const sign of SIGNOFFS) {
       if (tail.startsWith(sign)) { signCounts.set(sign, (signCounts.get(sign) ?? 0) + 1); break; }
     }

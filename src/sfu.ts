@@ -338,7 +338,8 @@ export class SfuRegistry implements SfuProvider {
     if (!member) throw new SfuError(`${peer} 不在语音房 ${roomId} 里，先进房再说话`);
     if (member.role !== "speaker") throw new SfuError(`${peer} 是听众，不能在语音房 ${roomId} 里说话（说话者上限 ${SFU_MAX_SPEAKERS} 个）`);
     const frames = readFrames(this.home, roomId);
-    const seq = frames.length ? frames[frames.length - 1].seq + 1 : 1;
+    const lastFrame = frames[frames.length - 1];
+    const seq = lastFrame ? lastFrame.seq + 1 : 1;
     const frame: SfuFrame = {
       room: roomId,
       speaker: peer,

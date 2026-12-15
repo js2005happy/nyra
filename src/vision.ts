@@ -177,7 +177,7 @@ export function prepareImageInput(
     throw new Error(`图片 ${source} 不是支持的格式（只认 PNG/JPEG/WebP/GIF，按文件头识别，不看扩展名）`);
   }
   return {
-    bytes, mime: IMAGE_MIME[kind],
+    bytes, mime: IMAGE_MIME[kind]!,
     sha256: createHash("sha256").update(bytes).digest("hex"),
     source, sourceKind, ...(frameIndex !== undefined ? { frameIndex } : {}),
   };

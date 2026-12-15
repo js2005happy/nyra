@@ -458,7 +458,7 @@ function crc32(buf: Buffer): number {
     (crc32 as unknown as { table?: Int32Array }).table = table;
   }
   let c = 0xffffffff;
-  for (const b of buf) c = table[(c ^ b) & 0xff] ^ (c >>> 8);
+  for (const b of buf) c = table[(c ^ b) & 0xff]! ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 

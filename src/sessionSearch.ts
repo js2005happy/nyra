@@ -253,7 +253,7 @@ export async function exportSessionMarkdown(home: string | null | undefined, ses
       `- 标题：${meta?.title ?? "（无）"}`,
       `- 工作目录：${meta?.working_dir ?? "（未记录）"}`,
       `- 消息数：${rows.length}`,
-      `- 时间范围：${iso(rows[0].created_at)} — ${iso(rows[rows.length - 1].created_at)}`,
+      `- 时间范围：${iso(rows[0]!.created_at)} — ${iso(rows[rows.length - 1]!.created_at)}`,
       `- 导出时间：${new Date().toISOString()}`,
       "",
       "## 消息",

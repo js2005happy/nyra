@@ -118,7 +118,7 @@ function keystream(encKey: Buffer, nonce: Buffer, length: number): Buffer {
 
 function xor(a: Buffer, b: Buffer): Buffer {
   const out = Buffer.alloc(a.length);
-  for (let i = 0; i < a.length; i++) out[i] = a[i] ^ b[i];
+  for (let i = 0; i < a.length; i++) out[i] = a[i]! ^ b[i]!;
   return out;
 }
 
@@ -328,7 +328,7 @@ export class Vault {
       for (const k of Object.keys(doc).sort()) sorted[k] = (doc as unknown as Record<string, unknown>)[k];
       // entries 内部也按 key 排序（与 Python sort_keys 递归一致）。
       const entriesSorted: Record<string, VaultEntry> = {};
-      for (const k of Object.keys(doc.entries).sort()) entriesSorted[k] = doc.entries[k];
+      for (const k of Object.keys(doc.entries).sort()) entriesSorted[k] = doc.entries[k]!;
       sorted.entries = entriesSorted;
       writeFileSync(tmp, JSON.stringify(sorted, null, 2) + "\n", "utf-8");
       if (process.platform !== "win32") {

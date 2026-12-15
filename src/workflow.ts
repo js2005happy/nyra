@@ -472,7 +472,7 @@ function splitYamlKeyValue(text: string): [string, string] | null {
 function parseYamlBlock(lines: YamlLine[], start: number, indent: number, depth: number, where: string): [unknown, number] {
   if (depth > MAX_YAML_DEPTH) throw new WorkflowError(`YAML 解析失败（${where}）：嵌套超过 ${MAX_YAML_DEPTH} 层`);
   if (start >= lines.length) return [null, start];
-  const first = lines[start];
+  const first = lines[start]!;
   if (first.indent < indent) return [null, start];
   if (first.text.startsWith("- ") || first.text === "-") {
     return parseYamlList(lines, start, first.indent, depth, where);
@@ -484,7 +484,7 @@ function parseYamlMap(lines: YamlLine[], start: number, indent: number, depth: n
   const out: Record<string, unknown> = {};
   let i = start;
   while (i < lines.length) {
-    const line = lines[i];
+    const line = lines[i]!;
     if (line.indent < indent) break;
     if (line.indent > indent) throw new WorkflowError(`YAML 解析失败（第 ${line.no} 行）：缩进不一致（期望 ${indent} 格，实际 ${line.indent} 格）`);
     if (line.text.startsWith("- ") || line.text === "-") break;
@@ -496,8 +496,8 @@ function parseYamlMap(lines: YamlLine[], start: number, indent: number, depth: n
     i++;
     if (rest === "" || rest === "|" || rest === ">" || rest === "|-" || rest === "|+" || rest === ">-" || rest === ">+") {
       if (rest === "" ) {
-        if (i < lines.length && lines[i].indent > indent) {
-          const [v, next] = parseYamlBlock(lines, i, lines[i].indent, depth + 1, where);
+        if (i < lines.length && lines[i]!.indent > indent) {
+          const [v, next] = parseYamlBlock(lines, i, lines[i]!.indent, depth + 1, where);
           out[key] = v;
           i = next;
         } else {
@@ -519,15 +519,15 @@ function parseYamlList(lines: YamlLine[], start: number, indent: number, depth: 
   const out: unknown[] = [];
   let i = start;
   while (i < lines.length) {
-    const line = lines[i];
+    const line = lines[i]!;
     if (line.indent < indent) break;
     if (line.indent > indent) throw new WorkflowError(`YAML 解析失败（第 ${line.no} 行）：缩进不一致（期望 ${indent} 格，实际 ${line.indent} 格）`);
     if (!(line.text.startsWith("- ") || line.text === "-")) break;
     const itemText = line.text === "-" ? "" : line.text.slice(2);
     i++;
     if (itemText === "") {
-      if (i < lines.length && lines[i].indent > indent) {
-        const [v, next] = parseYamlBlock(lines, i, lines[i].indent, depth + 1, where);
+      if (i < lines.length && lines[i]!.indent > indent) {
+        const [v, next] = parseYamlBlock(lines, i, lines[i]!.indent, depth + 1, where);
         out.push(v);
         i = next;
       } else {
@@ -539,8 +539,8 @@ function parseYamlList(lines: YamlLine[], start: number, indent: number, depth: 
     const kv = splitYamlKeyValue(itemText);
     if (kv) {
       const sub: YamlLine[] = [{ indent: indent + 2, text: itemText, no: line.no }];
-      while (i < lines.length && lines[i].indent > indent) {
-        sub.push(lines[i]);
+      while (i < lines.length && lines[i]!.indent > indent) {
+        sub.push(lines[i]!);
         i++;
       }
       const [v, consumed] = parseYamlMap(sub, 0, indent + 2, depth + 1, where);
@@ -560,15 +560,15 @@ function parseYamlBlockScalar(lines: YamlLine[], start: number, parentIndent: nu
   const chomp = header.endsWith("-") ? "strip" : header.endsWith("+") ? "keep" : "clip";
   let i = start;
   let minIndent = Number.POSITIVE_INFINITY;
-  while (i < lines.length && lines[i].indent > parentIndent) {
-    minIndent = Math.min(minIndent, lines[i].indent);
+  while (i < lines.length && lines[i]!.indent > parentIndent) {
+    minIndent = Math.min(minIndent, lines[i]!.indent);
     i++;
   }
   if (!Number.isFinite(minIndent)) return ["", start];
   // YamlLine.text 已去前导空白，内容用 indent - minIndent 还原相对缩进。
   const rawParts: string[] = [];
   for (let k = start; k < i; k++) {
-    rawParts.push(" ".repeat(lines[k].indent - minIndent) + lines[k].text);
+    rawParts.push(" ".repeat(lines[k]!.indent - minIndent) + lines[k]!.text);
   }
   // 折叠标量 > 在子集里简化：换行变空格（空行分段不支持，见 docs/workflow.md）。
   const body0 = literal ? rawParts.join("\n") : rawParts.join(" ");
@@ -593,7 +593,7 @@ export function parseWorkflowText(text: string, sourceName: string): unknown {
   if (rawLines.length > MAX_YAML_LINES) throw new WorkflowError(`YAML 解析失败：超过 ${MAX_YAML_LINES} 行`);
   const lines: YamlLine[] = [];
   for (let n = 0; n < rawLines.length; n++) {
-    const raw = rawLines[n];
+    const raw = rawLines[n]!;
     const leading = raw.match(/^[ \t]*/)?.[0] ?? "";
     if (leading.includes("\t")) {
       throw new WorkflowError(`YAML 解析失败（第 ${n + 1} 行）：缩进里不许用 Tab`);
@@ -604,7 +604,7 @@ export function parseWorkflowText(text: string, sourceName: string): unknown {
     lines.push({ indent, text: noComment.trimStart(), no: n + 1 });
   }
   if (!lines.length) throw new WorkflowError(`工作流定义为空：${sourceName}`);
-  if (lines[0].indent !== 0) throw new WorkflowError("YAML 解析失败：首行必须顶格");
+  if (lines[0]!.indent !== 0) throw new WorkflowError("YAML 解析失败：首行必须顶格");
   const [value] = parseYamlBlock(lines, 0, 0, 0, sourceName);
   return value;
 }
@@ -910,7 +910,7 @@ function tokenizeCondition(src: string): string[] {
       continue;
     }
     const m = /^(==|!=|>=|<=|>|<)/.exec(src.slice(i));
-    if (m) { tokens.push(m[1]); i += m[1].length; continue; }
+    if (m) { tokens.push(m[1]!); i += m[1]!.length; continue; }
     const w = /^[A-Za-z0-9_.]+/.exec(src.slice(i));
     if (w) { tokens.push(w[0]); i += w[0].length; continue; }
     const num = /^-?\d+(\.\d+)?/.exec(src.slice(i));
@@ -1040,8 +1040,9 @@ export function renderTemplate(text: string, scope: EvalScope): unknown {
   const re = /\{\{\s*([A-Za-z][A-Za-z0-9_.]*)\s*\}\}/g;
   const matches = [...text.matchAll(re)];
   if (matches.length === 0) return text;
-  if (matches.length === 1 && matches[0][0] === text) {
-    return lookupScope(scope, matches[0][1].split("."));
+  const only = matches[0]!;
+  if (matches.length === 1 && only[0] === text) {
+    return lookupScope(scope, only[1]!.split("."));
   }
   return text.replace(re, (_m, path: string) => {
     const v = lookupScope(scope, path.split("."));
@@ -1844,7 +1845,7 @@ class WorkflowRunner {
     this.emit("workflow_started", { status: this.run.status, dry_run: this.run.dryRun, trial: this.run.trial });
     try {
       for (let i = startIndex; i < this.def.steps.length; i++) {
-        const step = this.def.steps[i];
+        const step = this.def.steps[i]!;
         try {
           // G-P1-41：配了 interrupt_before 的步骤，跑前先停住等人。
           // if 为假会跳过的步骤不打扰人（executeStep 里同样会跳过）。
@@ -2060,7 +2061,7 @@ class WorkflowRunner {
   private parseCoordinatorDecision(text: string, round: number): CoordinatorDecisionParsed {
     let json = text.trim();
     const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(json);
-    if (fenced) json = fenced[1].trim();
+    if (fenced) json = fenced[1]!.trim();
     let parsed: unknown;
     try {
       parsed = JSON.parse(json);
@@ -2466,7 +2467,7 @@ export function removeWorkflow(home: string, name: string, confirm: boolean): vo
   const registry = loadWorkflowRegistry(home);
   const idx = registry.workflows.findIndex((w) => w.name === name);
   if (idx < 0) throw new WorkflowError(`没有这个工作流：${name}`);
-  const entry = registry.workflows[idx];
+  const entry = registry.workflows[idx]!;
   const path = join(workflowDir(home), entry.file);
   if (existsSync(path)) rmSync(path);
   registry.workflows.splice(idx, 1);
@@ -2843,7 +2844,8 @@ function parseInputFlag(argv: string[]): Record<string, unknown> {
 
 function flagValue(argv: string[], flag: string): string | undefined {
   const i = argv.indexOf(flag);
-  if (i >= 0 && argv[i + 1] && !argv[i + 1].startsWith("--")) return argv[i + 1];
+  const v = i >= 0 ? argv[i + 1] : undefined;
+  if (v && !v.startsWith("--")) return v;
   const eq = argv.find((a) => a.startsWith(`${flag}=`));
   return eq ? eq.slice(flag.length + 1) : undefined;
 }

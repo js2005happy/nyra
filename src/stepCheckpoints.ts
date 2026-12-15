@@ -331,7 +331,7 @@ export function snapshotStepsState(
   const ids = Object.keys(scopeSteps).slice(-MAX_STATE_STEPS);
   const state: StepCheckpointState = {};
   for (const id of ids) {
-    const entry = scopeSteps[id];
+    const entry = scopeSteps[id]!;
     const out = typeof entry.output === "string" ? entry.output : "";
     state[`steps.${id}.output`] = out.slice(0, MAX_OUTPUT_SUMMARY_CHARS);
     state[`steps.${id}.ok`] = entry.ok === true;
@@ -388,8 +388,7 @@ export function resolveCheckpointStep(list: StepCheckpoint[], stepId: string): S
   const exact = list.find((c) => c.stepId === stepId);
   if (exact) return exact;
   const prefixed = list.filter((c) => c.stepId === stepId || c.stepId.startsWith(`${stepId}[`));
-  if (!prefixed.length) return null;
-  return prefixed[prefixed.length - 1];
+  return prefixed.at(-1) ?? null;
 }
 
 /** get_state：最新一条未作废检查点的状态。 */
@@ -400,7 +399,7 @@ export async function getStepState(
   const list = await store.load(runId);
   const live = list.filter((c) => !c.invalidated);
   if (!live.length) throw new StepCheckpointError(`运行 ${runId} 没有可用的步级检查点（还没跑过步骤，或全被作废了）`);
-  const latest = live[live.length - 1];
+  const latest = live[live.length - 1]!;
   return { stepId: latest.stepId, stepIndex: latest.stepIndex, state: { ...latest.state } };
 }
 
@@ -554,7 +553,7 @@ export function planReplay(
   if (idx < 0) throw new StepCheckpointError(`步骤 ${baseStepId} 不在当前工作流定义里（定义改过，重放对不上）`);
   const steps: ReplayStepPlan[] = [];
   for (let i = idx + 1; i < def.steps.length; i++) {
-    const s = def.steps[i];
+    const s = def.steps[i]!;
     const kind = s.type === "parallel"
       ? flattenStepKinds(s.branches?.flat() ?? [])
       : classifyStepKind(s.type);

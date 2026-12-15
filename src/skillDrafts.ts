@@ -175,7 +175,7 @@ function updateDraft(home: string, name: string, patch: Partial<SkillDraft>): Sk
   const ledger = loadDraftLedger(home);
   const idx = ledger.drafts.findIndex((d) => d.name === name);
   if (idx === -1) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
-  const next = { ...ledger.drafts[idx], ...patch, updated_at: new Date().toISOString() };
+  const next: SkillDraft = { ...ledger.drafts[idx]!, ...patch, updated_at: new Date().toISOString() };
   ledger.drafts[idx] = next;
   saveDraftLedger(home, ledger);
   return next;
