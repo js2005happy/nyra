@@ -5,8 +5,18 @@ __pycache__/
 assets/
 dist/
 node_modules/
+node_modules
 
 # Android 正式签名密钥绝不入库
 *.p12
 *.jks
 *.keystore
+
+# 第 53 批：密钥与本地状态绝不入库
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.nyra/
+.bun/
