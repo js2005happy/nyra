@@ -413,6 +413,10 @@ nyra governance audit deployment [--all] [--json]
   保留逐条 fsync 的追加（行本身就是状态/裁决记录，丢一行即丢一次状态
   转移，频率低不值得换）：admission 准入、beads 账、治理干跑记录、
   memoryGate / semanticFacts 修订、quotaHandoff、tasks 收件箱。
+  EigenFlux 网络权限账本（`src/eigenfluxPolicy.ts`）同理保留逐次
+  耐久写（策略锁 fsync + 账本 tmp/fsync/rename）：allow/deny 本身
+  就是裁决，不走合并窗口；第 20 批只改其审计截断测试的构造
+  （种子满额账本 + 10 次真变更），账本语义未动。
 - 运行事件（`src/runs.ts` 的 `EVENT_FIELDS`，有运行上下文时镜像）：
   `policy_changed`、`mandate_issued`、`mandate_revalidated`、
   `mandate_superseded`、`mandate_revoked`、`governance_mode_changed`、

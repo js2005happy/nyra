@@ -363,3 +363,9 @@ auto 回落到工具级时同一套；断网时的联网由工具级拦截补（
 - 脚本生成与探测是纯函数，在任何平台都能单测（`tests/node/test-windows-sandbox.test.ts`）
 - **真机执行尚未在 Windows 上跑过**——本机是 Linux，靠 CI 的 Windows 任务验证
   （`run echo` 与 `exit 3` 两例只在 win32 上跑）；首次 Windows 运行时请重点看这节
+- 第 20 批：`test-sandbox` 的 jobobject 接线测试在 Windows CI 两轮
+  （#977/#978）撞 10 秒测试超时——未被拦截的两条 curl 在有真
+  PowerShell 的运行器上真跑，原 shell 超时封顶 10 秒叠两次
+  PowerShell 启动必超。真跑命令封顶改 3 秒（断言只看拦截与否）、
+  测试显式 30 秒超时，断言不变；Linux 上无 PowerShell 走启动
+  失败分支，本地单跑毫秒级。
