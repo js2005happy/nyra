@@ -405,6 +405,14 @@ nyra governance audit deployment [--all] [--json]
 - 审计链 `~/.nyra/governance-audit.jsonl`（append-only，0600）：策略发布、
   授权签发/重验证/替代/撤销、模式切换、干跑记录与定夺、提议创建/定夺/
   应用/放行/失败，都记一笔。写失败不抛错（审计丢了不该拦住正事）。
+- 落盘口径（第 18 批）：审计/证据类追加（治理与成本上限审计、模型切换
+  审计、组织隔离违反、脚本预授权审计、记忆门拒绝、信任阶梯审计、watch
+  审计、thread/workflow 触发证据、电脑活动账）fsync 在 250ms 窗口内
+  合并（同第 16 批口径）：数据立刻进页缓存、进程崩溃不丢、读者跳坏行，
+  整机断电最多丢最近一个窗口的审计行；状态本体仍是原子整写逐次 fsync。
+  保留逐条 fsync 的追加（行本身就是状态/裁决记录，丢一行即丢一次状态
+  转移，频率低不值得换）：admission 准入、beads 账、治理干跑记录、
+  memoryGate / semanticFacts 修订、quotaHandoff、tasks 收件箱。
 - 运行事件（`src/runs.ts` 的 `EVENT_FIELDS`，有运行上下文时镜像）：
   `policy_changed`、`mandate_issued`、`mandate_revalidated`、
   `mandate_superseded`、`mandate_revoked`、`governance_mode_changed`、
