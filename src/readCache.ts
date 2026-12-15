@@ -7,6 +7,8 @@
 // 都是整写 rename（ino 变）或追加（size 变），不走原地改写；安全裁决
 // 类文件（Soul deny 规则、config）不进此缓存，仍每次现读。
 import { statSync } from "node:fs";
+import { trimMapFifo } from "./bounded.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 interface CacheEntry {
   signature: string;
@@ -14,6 +16,12 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>();
+
+/** 条目上限（第 54 批）：技能目录被批量塞文件时解析结果不无限常驻；
+ *  淘汰最旧条目，下次访问重读重解析，语义不变。机主可调。 */
+export function readCacheMaxEntries(): number {
+  return limitFromEnv("READ_CACHE_ENTRIES", 512, 16, 100_000);
+}
 let hits = 0;
 let misses = 0;
 
@@ -41,13 +49,18 @@ export function readCached<T>(path: string, loader: () => T): T {
   const hit = cache.get(path);
   if (hit && hit.signature === signature) {
     hits += 1;
+    // 命中刷新位置：淘汰按最近使用走，热技能不被冷文件挤掉。
+    cache.delete(path);
+    cache.set(path, hit);
     return hit.value as T;
   }
   misses += 1;
   const value = loader();
   // 存读前签名：loader 期间文件被改的话，下一次调用签名对不上自然重读，
   // 不会把新签名配上旧内容。
+  cache.delete(path);
   cache.set(path, { signature, value });
+  trimMapFifo(cache, readCacheMaxEntries());
   return value;
 }
 

@@ -1,0 +1,238 @@
+// src/resourceLimits.ts — 资源上限统一口径（第 54 批资源耗尽审计）。
+//
+// 此前上限散在各模块常量里、机主想放宽只能改代码；无界处则靠
+// 「结果最后会截断」自我安慰——截断发生在累积之后，累积本身
+// （shell 输出、账本文件、缓存表）才是耗尽面。本模块收三件事：
+// ① 上限数值可由机主用 NYRA_LIMIT_<名> 环境变量放宽/收紧
+//    （全串解析、钳区间，写坏回默认——第 46 批数值纪律）；
+// ② CappedText：流式累积封顶，超限丢弃后续并计数，不静默；
+// ③ 审计账本分段轮转：达阈值 rename 成归档段 + 清单哈希链，
+//    只分段不删行（第 44 批口径：审计缺行=不完整，删段是
+//    机主显式决策，不由轮转顺手做）。
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+
+/**
+ * 机主可调上限：NYRA_LIMIT_<name> 全串整数解析，钳 [min,max]；
+ * 未设/写坏/越界回默认（越界钳到边界）。上限是防耗尽的闸，
+ * 不是安全边界——机主放宽是自己的选择，远端内容改不了环境变量。
+ */
+export function limitFromEnv(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[`NYRA_LIMIT_${name}`];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  if (!/^-?\d+$/.test(raw.trim())) return fallback;
+  const value = Number(raw.trim());
+  if (!Number.isSafeInteger(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * 流式文本累积封顶：保留前 maxChars 字符，超限部分丢弃并计数。
+ * 工具结果进上下文前本就截到 8000 字（tools.truncate），累积阶段
+ * 封顶不改变可见语义，只把内存从「命令跑多久涨多久」界定住。
+ * 丢弃必须可见：note() 给出省略量，调用方拼进结果。
+ */
+export class CappedText {
+  private kept = "";
+  omittedChars = 0;
+  totalChars = 0;
+  constructor(private readonly maxChars: number) {}
+  push(text: string): void {
+    if (!text) return;
+    this.totalChars += text.length;
+    const room = this.maxChars - this.kept.length;
+    if (room <= 0) {
+      this.omittedChars += text.length;
+      return;
+    }
+    if (text.length <= room) {
+      this.kept += text;
+    } else {
+      this.kept += text.slice(0, room);
+      this.omittedChars += text.length - room;
+    }
+  }
+  text(): string {
+    return this.kept;
+  }
+  /** 有省略时的一行说明（无省略返回空串）。 */
+  note(): string {
+    return this.omittedChars > 0
+      ? `……（输出累积已达上限 ${this.maxChars} 字符，后续 ${this.omittedChars} 字符已丢弃；需要完整输出请重定向到文件再分段读）`
+      : "";
+  }
+}
+
+/** shell/子进程单流累积上限（字符）：默认 1Mi，机主可调。 */
+export function shellOutputCapChars(): number {
+  return limitFromEnv("SHELL_OUTPUT_CHARS", 1024 * 1024, 16 * 1024, 64 * 1024 * 1024);
+}
+
+/** 审计账本单段上限（字节）：默认 8MiB，机主可调。 */
+export function ledgerSegmentMaxBytes(): number {
+  return limitFromEnv("LEDGER_SEGMENT_BYTES", 8 * 1024 * 1024, 64 * 1024, 1024 * 1024 * 1024);
+}
+
+export interface LedgerSegmentInfo {
+  segment: string;
+  bytes: number;
+  sha256: string;
+  rotatedAt: string;
+  prevManifestSha256: string | null;
+}
+
+function segmentSeq(name: string, base: string): number | null {
+  // 归档段命名：<base>.<seq>（seq 从 1 起、零填充 6 位保字典序）。
+  if (!name.startsWith(`${base}.`)) return null;
+  const rest = name.slice(base.length + 1);
+  if (!/^\d{6}$/.test(rest)) return null;
+  return Number(rest);
+}
+
+/** 列出账本的归档段（按段号升序）与当前段路径。 */
+export function ledgerSegmentPaths(path: string): { archived: string[]; current: string } {
+  const dir = dirname(path);
+  const base = basename(path);
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    names = [];
+  }
+  const archived = names
+    .map((n) => ({ n, seq: segmentSeq(n, base) }))
+    .filter((x): x is { n: string; seq: number } => x.seq !== null)
+    .sort((a, b) => a.seq - b.seq)
+    .map((x) => join(dir, x.n));
+  return { archived, current: path };
+}
+
+function sha256File(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/**
+ * 账本达阈值则分段：当前段 rename 为 <path>.<seq> 归档，
+ * 清单 <path>.manifest.jsonl 追加一行（段名/字节/段哈希/上一行
+ * 清单哈希），形成可校验的哈希链。只分段、永不删段；删段是
+ * 机主显式动作（删后清单仍记着段哈希，缺段可查）。
+ * 返回是否发生了轮转。失败抛错由调用方按审计写失败口径处理
+ * （warnAuditWriteFailure），不静默吞。
+ * 并发：多进程同账本时 rename 竞争由 seq 探测+rename 原子性
+ * 兜底——输家 rename 目标已存在时改用下一 seq 重试一次；
+ * 轮转瞬间另一进程的 append 可能落进归档段尾（行不丢、顺序
+ * 以段内为准，清单哈希在 rename 后计算故仍对得上）。
+ */
+export function rotateLedgerIfNeeded(path: string, maxBytes = ledgerSegmentMaxBytes()): boolean {
+  let size: number;
+  try {
+    size = statSync(path).size;
+  } catch {
+    return false;
+  }
+  if (size < maxBytes) return false;
+  const dir = dirname(path);
+  const base = basename(path);
+  const { archived } = ledgerSegmentPaths(path);
+  let seq = archived.length === 0 ? 1 : (segmentSeq(basename(archived[archived.length - 1]!), base) ?? archived.length) + 1;
+  let segmentPath = join(dir, `${base}.${String(seq).padStart(6, "0")}`);
+  // 目标已被别的进程抢先占用（existsSync 后 rename 会覆盖 POSIX）：
+  // 探测到空位再 rename，窗口内仍可能撞——撞上就顺延一位。
+  for (let attempt = 0; attempt < 8 && existsSync(segmentPath); attempt++) {
+    seq += 1;
+    segmentPath = join(dir, `${base}.${String(seq).padStart(6, "0")}`);
+  }
+  if (existsSync(segmentPath)) return false;
+  renameSync(path, segmentPath);
+  const manifestPath = `${path}.manifest.jsonl`;
+  let prevManifestSha256: string | null = null;
+  try {
+    const prev = readFileSync(manifestPath, "utf-8").trimEnd().split("\n").filter(Boolean);
+    const last = prev[prev.length - 1];
+    if (last) prevManifestSha256 = createHash("sha256").update(last).digest("hex");
+  } catch { /* 首段无清单 */ }
+  const info: LedgerSegmentInfo = {
+    segment: basename(segmentPath),
+    bytes: statSync(segmentPath).size,
+    sha256: sha256File(segmentPath),
+    rotatedAt: new Date().toISOString(),
+    prevManifestSha256,
+  };
+  appendFileSync(manifestPath, JSON.stringify(info) + "\n", { mode: 0o600 });
+  return true;
+}
+
+/**
+ * 审计账本追加一行：追加前查段大小、达阈值先分段再写新段。
+ * 调用方保留自己的 fsync 合并/权限收紧/失败警告口径；本函数
+ * 只管轮转+追加，失败抛错不吞。stat 每次一行是可接受成本
+ * （审计行本就伴随消息/回合级工作）。
+ */
+export function appendLedgerLine(path: string, line: string): void {
+  rotateLedgerIfNeeded(path);
+  appendFileSync(path, line.endsWith("\n") ? line : line + "\n", { encoding: "utf-8", mode: 0o600 });
+}
+
+/**
+ * 读账本全部行（归档段按序 + 当前段）。给必须看全历史的读者
+ * （用量记账、审计导出）用；只看近期的读者继续只读当前段。
+ * 缺段不静默：清单里记了但文件不在的段计入 missingSegments，
+ * 调用方按「不完整」口径上报（第 44 批）。
+ */
+export function readLedgerAllLines(path: string): { lines: string[]; missingSegments: string[] } {
+  const { archived, current } = ledgerSegmentPaths(path);
+  const lines: string[] = [];
+  for (const seg of [...archived, current]) {
+    try {
+      const text = readFileSync(seg, "utf-8");
+      for (const line of text.split("\n")) if (line.trim()) lines.push(line);
+    } catch { /* 当前段不存在=空账；归档段缺失由清单核对报 */ }
+  }
+  const missingSegments: string[] = [];
+  try {
+    const manifest = readFileSync(`${path}.manifest.jsonl`, "utf-8");
+    const present = new Set(archived.map((p) => basename(p)));
+    for (const line of manifest.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const info = JSON.parse(line) as LedgerSegmentInfo;
+        if (info.segment && !present.has(info.segment)) missingSegments.push(info.segment);
+      } catch { /* 清单坏行：完整性核对另行报，这里不猜 */ }
+    }
+  } catch { /* 无清单=从未轮转 */ }
+  return { lines, missingSegments };
+}
+
+/**
+ * corrupt 备份清扫（第 54 批）：损坏账本每次被读就复制一份
+ * `<file>.corrupt-<时间戳>`，长驻进程轮询一个坏文件能快速填盘，
+ * 且备份永不清理。启动时扫 home 顶层：同一源文件只留最新
+ * keepPerFile 份（默认 3，机主可调 NYRA_LIMIT_CORRUPT_BACKUPS），
+ * 更旧的删除。只扫顶层（账本都在 home 根），不递归、不碰子目录。
+ * 返回删除数；失败静默（清扫不拦启动）。
+ */
+export function pruneCorruptBackups(homeDir: string, keepPerFile = limitFromEnv("CORRUPT_BACKUPS", 3, 1, 1000)): number {
+  let removed = 0;
+  try {
+    const groups = new Map<string, { name: string; mtimeMs: number }[]>();
+    for (const name of readdirSync(homeDir)) {
+      const idx = name.indexOf(".corrupt-");
+      if (idx <= 0) continue;
+      const base = name.slice(0, idx);
+      let mtimeMs = 0;
+      try { mtimeMs = statSync(join(homeDir, name)).mtimeMs; } catch { continue; }
+      const list = groups.get(base) ?? [];
+      list.push({ name, mtimeMs });
+      groups.set(base, list);
+    }
+    for (const list of groups.values()) {
+      if (list.length <= keepPerFile) continue;
+      list.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const old of list.slice(keepPerFile)) {
+        try { rmSync(join(homeDir, old.name), { force: true }); removed += 1; } catch { /* 单个删失败不拦 */ }
+      }
+    }
+  } catch { /* home 不存在等：清扫不拦启动 */ }
+  return removed;
+}

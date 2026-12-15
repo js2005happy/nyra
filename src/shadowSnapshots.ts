@@ -23,7 +23,8 @@
 //   同口径），不是整文件重写，索引坏一行不丢其余快照。
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 import {
   appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync,
   rmSync, statSync, writeFileSync,
@@ -429,6 +430,7 @@ export class ShadowSnapshotStore {
       this.fileFallbackSnapshot(record, filePayloads, payload);
     }
     this.appendIndex(record);
+    this.pruneOldSnapshots();
     try {
       opts?.recordEvidence?.({
         snapshot_id: record.id, tool, backend: record.backend,
@@ -436,6 +438,33 @@ export class ShadowSnapshotStore {
       });
     } catch { /* 证据链写失败不影响快照本身 */ }
     return { id: record.id, backend: record.backend, notice: record.notice };
+  }
+
+  /**
+   * 第 54 批保留上限：每 workdir 只留最新 N 张（默认 50，机主可调
+   * NYRA_LIMIT_SHADOW_SNAPSHOTS）。此前每次批准写都拍一张、payload
+   * 含整份 live_messages 全文且永不删，长会话二次增长填盘。
+   * 超限删最旧：文件后端删快照目录；Git 后端删工作区 meta 目录
+   * 并从 index 摘除（历史 commit 里的对象要靠 git gc 才回收，
+   * 属诚实边界——index 与可恢复集先界定住）。清理失败不拦快照。
+   */
+  pruneOldSnapshots(keep = limitFromEnv("SHADOW_SNAPSHOTS", 50, 5, 100_000)): number {
+    try {
+      const records = this.list(); // 新est在前
+      if (records.length <= keep) return 0;
+      const excess = records.slice(keep);
+      for (const rec of excess) {
+        try {
+          if (rec.backend === "git") rmSync(join(this.repoDir, META_DIR, rec.id), { recursive: true, force: true });
+          else rmSync(join(this.fileDir, rec.id), { recursive: true, force: true });
+        } catch { /* 单张清理失败不拦其余 */ }
+      }
+      const kept = records.slice(0, keep).reverse(); // index 按旧→新
+      atomicWriteFileSync(this.indexPath(), kept.map((r) => JSON.stringify(r)).join("\n") + "\n", { durability: "coalesced" });
+      return excess.length;
+    } catch {
+      return 0;
+    }
   }
 
   private readSessionPayload(record: SnapshotRecord): SessionPayload {

@@ -702,6 +702,9 @@ export function makeLineAsker(input?: OnboardingCliInput): { ask: (prompt: strin
   let buffer = "";
   const onData = (chunk: Buffer): void => {
     buffer += chunk.toString("utf-8");
+    // 第 54 批：无换行超大输入/积压行封顶，防管道喂爆内存。
+    if (buffer.length > 1024 * 1024) buffer = buffer.slice(-1024 * 1024);
+    if (lines.length > 1000) lines.splice(0, lines.length - 1000);
     let idx: number;
     while ((idx = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, idx).replace(/\r$/, "");

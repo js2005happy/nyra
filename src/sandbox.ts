@@ -18,6 +18,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { cancelErrorFromSignal } from "./cancel.ts";
 // 子进程环境白名单（第四份审计 P0）：childEnv.ts 是叶模块，只引 node 内置。
 import { buildChildEnv } from "./childEnv.ts";
+import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——三档模式。
 // read-only：只读，任何写/执行/联网都要审批；
@@ -499,8 +500,11 @@ export async function runSandboxed(
     }
     // spawn 已返回：子进程继承了 fd，父进程的这份可以关了。
     if (seccompFd !== null) { try { closeSync(seccompFd); } catch { /* ignore */ } seccompFd = null; }
-    let stdout = "";
-    let stderr = "";
+    // 第 54 批：累积封顶（同 tools shell 口径），省略量拼进 stderr 尾。
+    const stdoutCap = new CappedText(shellOutputCapChars());
+    const stderrCap = new CappedText(shellOutputCapChars());
+    const cappedStdout = (): string => stdoutCap.text() + (stdoutCap.note() ? `\n${stdoutCap.note()}` : "");
+    const cappedStderr = (): string => stderrCap.text() + (stderrCap.note() ? `\n${stderrCap.note()}` : "");
     let timedOut = false;
     let done = false;
     let cancelled = false;
@@ -533,23 +537,23 @@ export async function runSandboxed(
       timedOut = true;
       killTree();
       setTimeout(() => {
-        finish({ code: -1, stdout, stderr: stderr + `\n错误：沙箱内命令超时（${opts.timeout ?? 60} 秒）` });
+        finish({ code: -1, stdout: cappedStdout(), stderr: cappedStderr() + `\n错误：沙箱内命令超时（${opts.timeout ?? 60} 秒）` });
       }, 1000);
     }, timeoutMs);
     child.stdout?.on("data", (d: Buffer) => {
       const text = d.toString("utf-8");
-      stdout += text;
+      stdoutCap.push(text);
       try { opts.onStream?.("stdout", text); } catch { /* 回显失败不影响执行 */ }
     });
     child.stderr?.on("data", (d: Buffer) => {
       const text = d.toString("utf-8");
-      stderr += text;
+      stderrCap.push(text);
       try { opts.onStream?.("stderr", text); } catch { /* 回显失败不影响执行 */ }
     });
     child.on("close", (code) => {
       if (cancelled) { finishCancelled(); return; }
-      if (timedOut) { finish({ code: -1, stdout, stderr: stderr + `\n错误：沙箱内命令超时（${opts.timeout ?? 60} 秒）` }); return; }
-      finish({ code: code ?? -1, stdout, stderr });
+      if (timedOut) { finish({ code: -1, stdout: cappedStdout(), stderr: cappedStderr() + `\n错误：沙箱内命令超时（${opts.timeout ?? 60} 秒）` }); return; }
+      finish({ code: code ?? -1, stdout: cappedStdout(), stderr: cappedStderr() });
     });
     child.on("error", (err: Error) => {
       clearTimeout(timer);

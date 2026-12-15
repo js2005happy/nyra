@@ -7,6 +7,7 @@ import { spawn, execFileSync } from "node:child_process";
 import {
   existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   statSync, writeFileSync, renameSync, unlinkSync, chmodSync,
+  openSync, readSync, closeSync,
 } from "node:fs";
 import {
   canonicalizePath, hasReservedSegment, isProtectedRelPath,
@@ -15,6 +16,7 @@ import {
 import { join, resolve, relative, dirname, sep, posix, delimiter, isAbsolute } from "node:path";
 import { appendMemory, searchMemoryEntries, formatMemorySearchResults, previewMemoryDelete, deleteMemoryEntries, listMemoryEntries, memoryOwnerForPath, MemoryDeleteError } from "./memory.ts";
 import { fileSignature } from "./readCache.ts";
+import { CappedText, limitFromEnv, shellOutputCapChars } from "./resourceLimits.ts";
 import { askApproval } from "./approvalUi.ts";
 import { saveSkillFile, loadSkills, readSkillBody, type Skill } from "./skills.ts";
 import { searchNotes, findNoteFile, writeNoteFile, resolveNoteWriteTarget } from "./notes.ts";
@@ -2134,6 +2136,21 @@ async function toolReadFile(ctx: ToolContext, path: string): Promise<string> {
   if (ctx.backend?.readFile) return truncate(ctx.backend.readFile(backendReadPath(ctx, path)));
   const target = workspaceReadPath(ctx, path);
   if (!existsSync(target) || !statSync(target).isFile()) return `错误：文件不存在：${path}`;
+  // 第 54 批：大文件只读头部——此前整文件读入内存再截 8000 字，
+  // GB 级文件直接吃满内存。超上限读前 64KiB 并明示真实大小。
+  const size = statSync(target).size;
+  const cap = limitFromEnv("READ_FILE_BYTES", 8 * 1024 * 1024, 64 * 1024, 1024 * 1024 * 1024);
+  if (size > cap) {
+    const fd = openSync(target, "r");
+    try {
+      const buf = Buffer.alloc(64 * 1024);
+      const read = readSync(fd, buf, 0, buf.length, 0);
+      return truncate(buf.subarray(0, read).toString("utf-8"))
+        + `\n……（文件共 ${size} 字节，超过 read_file 上限 ${cap} 字节，只读了头部；请用 shell 分段读或调 NYRA_LIMIT_READ_FILE_BYTES）`;
+    } finally {
+      closeSync(fd);
+    }
+  }
   return truncate(readFileSync(target, "utf-8"));
 }
 
@@ -2162,6 +2179,11 @@ async function toolEditFile(ctx: ToolContext, path: string, oldText: string, new
     return ctx.backend.writeFile!(String(target), changed) + shadowFallbackSuffix(snapRemote);
   }
   if (!existsSync(target) || !statSync(target).isFile()) return `错误：文件不存在：${path}`;
+  // 第 54 批：edit_file 整文件读入+整写，超上限明确拒绝不吃内存。
+  const editCap = limitFromEnv("READ_FILE_BYTES", 8 * 1024 * 1024, 64 * 1024, 1024 * 1024 * 1024);
+  if (statSync(target).size > editCap) {
+    return `错误：文件超过 edit_file 上限 ${editCap} 字节，请用 shell 分段处理或调 NYRA_LIMIT_READ_FILE_BYTES`;
+  }
   const content = readFileSync(target, "utf-8");
   const count = content.split(oldText).length - 1;
   if (count === 0) return "错误：未找到要替换的文本";
@@ -2323,12 +2345,15 @@ async function toolListDir(ctx: ToolContext, path = "."): Promise<string> {
     if (aDir !== bDir) return aDir ? -1 : 1;
     return a.localeCompare(b);
   });
-  const lines = entries.map((e) => {
+  // 第 54 批：条目上限 1000，超限截断并明示（此前全条目 stat+全回）。
+  const shown = entries.slice(0, 1000);
+  const lines = shown.map((e) => {
     const full = join(target, e);
     const st = statOrNull(full);
     if (!st) return `${e}（断链）`;
     return st.isDirectory() ? `${e}/` : `${e} (${st.size} 字节)`;
   });
+  if (entries.length > shown.length) lines.push(`……（共 ${entries.length} 项，只显示前 ${shown.length} 项）`);
   return lines.join("\n") || "（空目录）";
 }
 
@@ -2376,6 +2401,28 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
     const child = spawn(wrapShellCommand(command), { shell: defaultShell(), cwd: resolvedCwd, detached: process.platform !== "win32", env: buildChildEnv() });
     const outLines: string[] = [];
     const errLines: string[] = [];
+    // 第 54 批：行累积封顶（与非流式同上限）。实时显示本就只发前
+    // STREAM_LINES_MAX 行，累积无界纯粹是内存面；超限丢行计数，
+    // 结果尾部明示省略量。无换行的超长单行同样受 buf 封顶约束。
+    const capChars = shellOutputCapChars();
+    let outKeptChars = 0;
+    let errKeptChars = 0;
+    let outOmittedChars = 0;
+    let errOmittedChars = 0;
+    const pushLine = (stream: "stdout" | "stderr", line: string): void => {
+      const text = line + "\n";
+      if (stream === "stdout") {
+        if (outKeptChars + text.length <= capChars) { outLines.push(text); outKeptChars += text.length; }
+        else outOmittedChars += text.length;
+      } else {
+        if (errKeptChars + text.length <= capChars) { errLines.push(text); errKeptChars += text.length; }
+        else errOmittedChars += text.length;
+      }
+    };
+    const omittedNote = (): string => {
+      const total = outOmittedChars + errOmittedChars;
+      return total > 0 ? `\n……（输出累积已达上限 ${capChars} 字符，后续 ${total} 字符已丢弃；需要完整输出请重定向到文件再分段读）` : "";
+    };
     let shown = 0;
     let omitted = 0;
     const emit = (text: string, stream: string) => {
@@ -2410,27 +2457,29 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
       const parts = outBuf.split("\n");
       outBuf = parts.pop() ?? "";
       // Windows 输出是 CRLF：行尾 \r 不属于行内容，去掉再逐行上报。
-      for (const rawLine of parts) { const line = rawLine.replace(/\r$/, ""); outLines.push(line + "\n"); emit(line, "stdout"); }
+      for (const rawLine of parts) { const line = rawLine.replace(/\r$/, ""); pushLine("stdout", line); emit(line, "stdout"); }
+      if (outBuf.length > capChars) { pushLine("stdout", outBuf.slice(0, capChars)); outOmittedChars += outBuf.length - capChars; outBuf = ""; }
     });
     child.stderr?.on("data", (d: Buffer) => {
       errBuf += d.toString("utf-8");
       const parts = errBuf.split("\n");
       errBuf = parts.pop() ?? "";
-      for (const rawLine of parts) { const line = rawLine.replace(/\r$/, ""); errLines.push(line + "\n"); emit(line, "stderr"); }
+      for (const rawLine of parts) { const line = rawLine.replace(/\r$/, ""); pushLine("stderr", line); emit(line, "stderr"); }
+      if (errBuf.length > capChars) { pushLine("stderr", errBuf.slice(0, capChars)); errOmittedChars += errBuf.length - capChars; errBuf = ""; }
     });
     timer = setTimeout(() => {
       timedOut = true;
       killTree(child);
       setTimeout(() => {
-        if (outBuf) { outLines.push(outBuf); emit(outBuf, "stdout"); }
-        if (errBuf) { errLines.push(errBuf); emit(errBuf, "stderr"); }
+        if (outBuf) { pushLine("stdout", outBuf); emit(outBuf, "stdout"); }
+        if (errBuf) { pushLine("stderr", errBuf); emit(errBuf, "stderr"); }
         let partial = outLines.join("");
         if (errLines.length) {
           if (partial && !partial.endsWith("\n")) partial += "\n";
           partial += "标准错误：\n" + errLines.join("");
         }
         let message = `错误：命令超时（${timeout} 秒）`;
-        if (partial.trim()) message += "\n已输出：\n" + truncate(partial);
+        if (partial.trim()) message += "\n已输出：\n" + truncate(partial) + omittedNote();
         resolvePromise(message);
       }, 1000);
     }, timeout * 1000);
@@ -2441,8 +2490,8 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
         rejectPromise(cancelErrorFromSignal(signal!, "stop"));
         return;
       }
-      if (outBuf) { outLines.push(outBuf); emit(outBuf, "stdout"); }
-      if (errBuf) { errLines.push(errBuf); emit(errBuf, "stderr"); }
+      if (outBuf) { pushLine("stdout", outBuf); emit(outBuf, "stdout"); }
+      if (errBuf) { pushLine("stderr", errBuf); emit(errBuf, "stderr"); }
       if (timedOut) {
         let partial = outLines.join("");
         if (errLines.length) {
@@ -2450,7 +2499,7 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
           partial += "标准错误：\n" + errLines.join("");
         }
         let message = `错误：命令超时（${timeout} 秒）`;
-        if (partial.trim()) message += "\n已输出：\n" + truncate(partial);
+        if (partial.trim()) message += "\n已输出：\n" + truncate(partial) + omittedNote();
         resolvePromise(message);
         return;
     }
@@ -2465,10 +2514,10 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
       // 第 42 批：非零退出码带「错误：」前缀，不冒充成功。
       if (code !== null && code !== 0) {
         const head = `错误：命令退出码 ${code}`;
-        resolvePromise(truncate(combined ? `${head}\n${combined}` : head));
+        resolvePromise(truncate(combined ? `${head}\n${combined}` : head) + omittedNote());
         return;
       }
-      resolvePromise(truncate(combined) || "（无输出）");
+      resolvePromise((truncate(combined) || "（无输出）") + omittedNote());
     });
     child.on("error", (err: Error) => {
       if (timer) clearTimeout(timer);
@@ -2652,8 +2701,10 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
       return;
     }
     const child = spawn(wrapShellCommand(command), { shell: defaultShell(), cwd: resolvedCwd, detached: process.platform !== "win32", env: buildChildEnv() });
-    let stdout = "";
-    let stderr = "";
+    // 第 54 批：累积封顶——结果最后截 8000 字救不了累积阶段的内存
+    // （yes 跑满 60 秒超时就是 GB 级字符串）。单流上限见 resourceLimits。
+    const stdoutCap = new CappedText(shellOutputCapChars());
+    const stderrCap = new CappedText(shellOutputCapChars());
     let timedOut = false;
     let done = false;
     let cancelled = false;
@@ -2670,14 +2721,24 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
       ctx.cancelSignal?.removeEventListener("abort", onAbort);
       rejectPromise(cancelErrorFromSignal(ctx.cancelSignal!, "stop"));
     };
+    const combinedOutput = (): string => {
+      let combined = stdoutCap.text();
+      const errText = stderrCap.text();
+      if (errText) {
+        if (combined && !combined.endsWith("\n")) combined += "\n";
+        combined += "标准错误：\n" + errText;
+      }
+      return combined;
+    };
+    // 省略说明拼在 truncate 之后，否则会被 8000 字截断吃掉。
+    const capNotes = (): string => {
+      const notes = [stdoutCap.note(), stderrCap.note()].filter(Boolean);
+      return notes.length ? "\n" + notes.join("\n") : "";
+    };
     const timeoutMessage = (): string => {
-      let partial = stdout;
-      if (stderr) {
-        if (partial && !partial.endsWith("\n")) partial += "\n";
-        partial += "标准错误：\n" + stderr;
-    }
+      const partial = combinedOutput();
       let message = `错误：命令超时（${timeout} 秒）`;
-      if (partial.trim()) message += "\n已输出：\n" + truncate(partial);
+      if (partial.trim()) message += "\n已输出：\n" + truncate(partial) + capNotes();
       return message;
     };
     const finish = (value: string): void => {
@@ -2696,22 +2757,18 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
       // 不等 close（Python 版 proc.wait 同理不等管道）。
       grace = setTimeout(() => { if (timedOut) finish(timeoutMessage()); }, 1000);
     }, timeout * 1000);
-    child.stdout?.on("data", (d: Buffer) => { stdout += d.toString("utf-8"); });
-    child.stderr?.on("data", (d: Buffer) => { stderr += d.toString("utf-8"); });
+    child.stdout?.on("data", (d: Buffer) => { stdoutCap.push(d.toString("utf-8")); });
+    child.stderr?.on("data", (d: Buffer) => { stderrCap.push(d.toString("utf-8")); });
     child.on("close", (code: number | null) => {
       if (cancelled) { finishCancelled(); return; }
       if (timedOut) { finish(timeoutMessage()); return; }
-      let combined = stdout;
-      if (stderr) {
-        if (combined && !combined.endsWith("\n")) combined += "\n";
-        combined += "标准错误：\n" + stderr;
-      }
+      const combined = combinedOutput();
       if (code !== null && code !== 0) {
         const head = `错误：命令退出码 ${code}`;
-        finish(truncate(combined ? `${head}\n${combined}` : head));
+        finish(truncate(combined ? `${head}\n${combined}` : head) + capNotes());
         return;
       }
-      finish(truncate(combined) || "（无输出）");
+      finish((truncate(combined) || "（无输出）") + capNotes());
     });
     child.on("error", (err: Error) => {
       if (cancelled) { finishCancelled(); return; }
@@ -4683,8 +4740,14 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
   }
   const found: string[] = [];
   const files: string[] = [];
-  const walk = (dir: string) => {
+  // 第 54 批：遍历深度/文件数封顶——此前先收集全部文件再逐个
+  // 全量读，巨型目录树内存与时间无界。超限停收集并在结果明示。
+  const grepFilesCap = limitFromEnv("GREP_FILES", 20000, 100, 10_000_000);
+  let walkTruncated = false;
+  const walk = (dir: string, depth = 0) => {
+    if (depth > 32) { walkTruncated = true; return; }
     for (const entry of readdirSync(dir).sort()) {
+      if (files.length >= grepFilesCap) { walkTruncated = true; return; }
       const full = join(dir, entry);
       // 第 48 批：lstat 不跟随软链——此前 statSync 跟随，区内
       // link -> 区外目录会被递归读出（仅禁读名单挡得住），软链环
@@ -4703,7 +4766,7 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
         if (SKIP_DIRS.has(entry) || entry.startsWith(".")) continue;
         // 第 47 批：禁读目录（secrets/ 等）整棵剪掉，不遍历。
         if (isDenyReadPath(ctx, full)) continue;
-        walk(full);
+        walk(full, depth + 1);
       } else if (st.isFile()) {
         files.push(full);
       }
@@ -4720,6 +4783,8 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
     if (relParts.slice(0, -1).some((p) => SKIP_DIRS.has(p) || (p.startsWith(".") && p !== "."))) continue;
     let text: string;
     try {
+      // 单文件超 2MiB 跳过（与检查点同口径），不整文件读入。
+      if (statSync(entry).size > 2 * 1024 * 1024) continue;
       text = readFileSync(entry, "utf-8");
     } catch { continue; }
     const lines = text.split("\n");
@@ -4736,9 +4801,10 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
     }
     }
   }
-  if (!found.length) return "未找到匹配内容";
+  if (!found.length) return walkTruncated ? `未找到匹配内容（遍历已达上限 ${grepFilesCap} 个文件/深度 32，结果可能不完整）` : "未找到匹配内容";
   let out = found.join("\n");
   if (found.length >= maxResults) out += `\n……（已达上限 ${maxResults} 条）`;
+  if (walkTruncated) out += `\n……（遍历已达上限 ${grepFilesCap} 个文件/深度 32，结果可能不完整）`;
   return out;
 }
 
@@ -5379,7 +5445,14 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     // 外部数据再进上下文（http_post 响应、shell 输出、文件正文等都在
     // 这里统一覆盖，各工具不必逐个 wrapUntrusted）。先围栏再记账：
     // noteToolExecuted 的标签识别认到的是围栏后的真标签。
-    const framed = ctx.rawToolResults ? result : frameToolResult(name, result);
+    // 第 54 批：工具出口中央体积上限——各工具各自截断，漏一个就把
+    // 巨型结果塞进上下文。超限保留头部并明示省略数（围栏前截，
+    // 围栏尾标不被吃掉）；机主可调 NYRA_LIMIT_TOOL_RESULT_CHARS。
+    const resultCap = limitFromEnv("TOOL_RESULT_CHARS", 256 * 1024, 8000, 64 * 1024 * 1024);
+    const cappedResult = result.length > resultCap
+      ? result.slice(0, resultCap) + `\n……（工具结果超过上限 ${resultCap} 字符，已省略 ${result.length - resultCap} 字符）`
+      : result;
+    const framed = ctx.rawToolResults ? cappedResult : frameToolResult(name, cappedResult);
     // 十年清单第 5 项：致命三元组——工具执行成功后记账。只读工具读了隐私
     // 数据记腿 1；腿 2 按声明表 + 结果标签双认（见 lethalTrifecta）。
     // 失败的结果不记——没拿到的东西不算接触。记账失败绝不破坏工具结果。

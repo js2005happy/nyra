@@ -311,12 +311,17 @@ function readZipEntries(buf: Buffer): ZipEntry[] {
     } else throw new ChatZipError(`不支持的压缩方式：${method}`);
     if (data.length > 64 * 1024 * 1024) throw new ChatZipError("conversations.json 超过 64 MiB 上限");
     entries.push({ name, method, data });
+    // 第 54 批：只取第一条 conversations.json——此前同名多条全解压
+    // 全保留（1000×64MiB 理论约 64GiB），最后只用第一条。
+    break;
   }
   return entries;
 }
 
 export function importChatZip(zipPath: string, home?: string): { conversations: number; archived: string; removed: number } {
   if (!existsSync(zipPath)) throw new ChatZipError(`文件不存在：${zipPath}`);
+  // 第 54 批：整包 stat 先行封顶，超限不进内存。
+  if (statSync(zipPath).size > 128 * 1024 * 1024) throw new ChatZipError("zip 超过 128 MiB 上限");
   const buf = readFileSync(zipPath);
   let entries: ZipEntry[];
   try { entries = readZipEntries(buf); } catch (err: unknown) {
@@ -338,16 +343,18 @@ export function importChatZip(zipPath: string, home?: string): { conversations: 
   // 按 JSON 结构逐值脱敏（不是按行扫整个文件）：PEM 块在 JSON 字符串里
   // 是转义的 \n，整行删会把后面的内容也吞掉；逐值脱敏则结构一定合法。
   let removed = 0;
-  const scrubValue = (value: unknown): unknown => {
+  const scrubValue = (value: unknown, depth = 0): unknown => {
+    // 第 54 批：深嵌套封顶，防爆栈（超深原样返回，结构仍合法）。
+    if (depth > 64) return value;
     if (typeof value === "string") {
       const [cleaned, n] = scrubSecrets(value);
       removed += n;
       return cleaned;
     }
-    if (Array.isArray(value)) return value.map(scrubValue);
+    if (Array.isArray(value)) return value.map((v) => scrubValue(v, depth + 1));
     if (value && typeof value === "object") {
       const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = scrubValue(v);
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = scrubValue(v, depth + 1);
       return out;
     }
     return value;

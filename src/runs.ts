@@ -25,6 +25,7 @@ import { ApprovalRequired} from "./tools.ts";
 import { checkApproval, checkShellDenied, defaultShell, wrapShellCommand, workspaceShellCwd, idempotencyKey, RESUME_IDEMPOTENT_TOOLS, type ToolContext} from "./tools.ts";
 import { loadSession, resolveNyraHome, saveSession} from "./memory.ts";
 import { scheduleCoalescedFsync} from "./fsyncCoalesce.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { isWithinCanonical } from "./pathGuard.ts";
@@ -1356,6 +1357,50 @@ claim(runId: string): RunState {
 return this.setStatus(runId, "running", { pid: process.pid, host: hostname(), error: null});
 }
 
+/**
+* 第 54 批终态 run 保留上限：run 目录此前只建不删，standalone
+* 事件一事件一目录是主要增长源。目录数超 keep+10% 时删最旧的
+* 终态 run（completed_unverified/verified/verify_failed/failed/
+* incomplete），只留最新 keep 个终态（默认 1000，机主可调
+* NYRA_LIMIT_RUNS_KEEP）；running/queued/awaiting_approval/
+* interrupted（可恢复）永不删。删的是整目录证据——保留期是
+* 机主策略，调大或调到极大即 effectively 不删。
+*/
+pruneTerminalRuns(keep = limitFromEnv("RUNS_KEEP", 1000, 10, 10_000_000)): number {
+try {
+if (!existsSync(this.baseDir)) return 0;
+const names = readdirSync(this.baseDir).filter((n) => RUN_ID_RE.test(n));
+if (names.length <= keep + Math.max(10, Math.floor(keep / 10))) return 0;
+const terminal = new Set(["completed_unverified", "verified", "verify_failed", "failed", "incomplete"]);
+// 按 created_at 排序（目录名同秒时哈希序无意义，不能当新旧）；
+// 同刻再看目录 mtime，最后目录名定序，保证确定性。
+const entries = names.map((name) => {
+let created = "";
+let status = "";
+try { const st = this.load(name); created = st.created_at; status = st.status; } catch { /* 读不了的不删 */ }
+let mtime = 0;
+try { mtime = statSync(this.directory(name)).mtimeMs; } catch { /* ignore */ }
+return { name, created, status, mtime };
+}).sort((a, b) => a.created === b.created
+? (a.mtime === b.mtime ? (a.name < b.name ? -1 : 1) : a.mtime - b.mtime)
+: (a.created < b.created ? -1 : 1));
+let removed = 0;
+let terminalSeen = 0;
+// 从新到旧数终态，超出 keep 的旧终态删除；非终态不计数不删。
+for (let i = entries.length - 1; i >= 0; i--) {
+const { name, status } = entries[i]!;
+if (!status) continue;
+if (!terminal.has(status)) continue;
+terminalSeen += 1;
+if (terminalSeen <= keep) continue;
+try { rmSync(this.directory(name), { recursive: true, force: true }); removed += 1; } catch { /* 单个删失败不拦 */ }
+}
+return removed;
+} catch {
+return 0;
+}
+}
+
 list(): RunState[] {
 if (!existsSync(this.baseDir)) return [];
 const states: RunState[] = [];
@@ -1507,6 +1552,7 @@ export function recordStandaloneEvent(
     const state = store.create(`事件：${type}`, "event", process.cwd(), "readonly", 1, "running");
     store.appendEvent(state.run_id, type, fields);
     store.setStatus(state.run_id, "completed_unverified");
+    store.pruneTerminalRuns(); // 第 54 批：一事件一目录的增长在此界定
     return state.run_id;
   } catch {
     return null;

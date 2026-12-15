@@ -22,6 +22,7 @@ import { existsSync } from "node:fs";
  */
 import { cancelErrorFromSignal } from "./cancel.ts";
 import { buildChildEnv } from "./childEnv.ts";
+import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 
 export type SeatbeltMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -180,8 +181,9 @@ export async function runSeatbelt(
       env: buildChildEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let stdout = "";
-    let stderr = "";
+    // 第 54 批：累积封顶（同 shell 口径），防命令狂输出吃内存。
+    const stdoutCap = new CappedText(shellOutputCapChars());
+    const stderrCap = new CappedText(shellOutputCapChars());
     // 取消：信号 abort 时杀掉子进程，以 CancelError 拒绝（不是超时错）。
     const onAbort = (): void => {
       if (settled) return;
@@ -198,8 +200,8 @@ export async function runSeatbelt(
       try { child.kill("SIGKILL"); } catch { /* 已经退出 */ }
       rejectPromise(new SeatbeltUnavailableError(`Seatbelt 执行超时（>${opts.timeout ?? 60} 秒），已终止`));
     }, timeoutMs);
-    child.stdout?.on("data", (b: Buffer) => { stdout += b.toString("utf-8"); });
-    child.stderr?.on("data", (b: Buffer) => { stderr += b.toString("utf-8"); });
+    child.stdout?.on("data", (b: Buffer) => { stdoutCap.push(b.toString("utf-8")); });
+    child.stderr?.on("data", (b: Buffer) => { stderrCap.push(b.toString("utf-8")); });
     child.on("error", (err: Error) => {
       if (settled) return;
       settled = true;
@@ -212,7 +214,7 @@ export async function runSeatbelt(
       settled = true;
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
-      resolvePromise({ code: code ?? 0, stdout, stderr });
+      resolvePromise({ code: code ?? 0, stdout: stdoutCap.text() + (stdoutCap.note() ? "\n" + stdoutCap.note() : ""), stderr: stderrCap.text() + (stderrCap.note() ? "\n" + stderrCap.note() : "") });
     });
   });
 }

@@ -23,7 +23,7 @@
 // - 对端网关 token 只存密码箱（条目 `peer-token-<名字>`，`nyra peer auth`
 // 存）或 `NYRA_PEER_TOKEN_<名字>` 环境变量，绝不写进 config 与日志；
 // - 对端花的 token 记在对端自己的账本里，本机只记“问过 / 交过”这一事实。
-import { appendFileSync, mkdirSync} from "node:fs";
+import { mkdirSync} from "node:fs";
 import { join} from "node:path";
 import { createInterface} from "node:readline";
 import { appendBead, beadHash, type BeadEntry, type BeadStatus} from "./beads.ts";
@@ -36,6 +36,7 @@ import { wrapUntrusted} from "./untrusted.ts";
 import { getCredential, Vault, vaultPath} from "./vault.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 export const PEER_AUDIT_FILE = "peer-audit.jsonl";
 export const PEER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
@@ -167,7 +168,7 @@ export function appendPeerAudit(home: string, entry: Record<string, unknown>): v
   try {
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true, mode: 0o700});
-    appendFileSync(join(dir, PEER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(),...entry}) + "\n", "utf-8");
+    appendLedgerLine(join(dir, PEER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 54 批：分段轮转
     scheduleCoalescedFsync(join(dir, PEER_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(PEER_AUDIT_FILE, err);

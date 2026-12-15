@@ -17,12 +17,13 @@
 // 日期一律按本地时区（用户的日子，不是 UTC）：热力图按本地日分格，
 // 月度累计按本地自然月。MCP 花费另见 src/mcpCost.ts 的 monthTotalUsd，
 // 同样按本地月汇总，两边相加才是“本月全部花费”。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, chmodSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, chmodSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import type { UsageSnapshot } from "./usage.ts";
 import { t } from "./i18n.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { appendLedgerLine, ledgerSegmentPaths, readLedgerAllLines } from "./resourceLimits.ts";
 
 export const USAGE_LEDGER_FILE = "usage_daily.jsonl";
 
@@ -160,7 +161,7 @@ export class UsageLedger {
     };
     try {
       mkdirSync(this.home, { recursive: true, mode: 0o700 });
-      appendFileSync(this.file, JSON.stringify(rec) + "\n", "utf-8");
+      appendLedgerLine(this.file, JSON.stringify(rec)); // 第 54 批：分段轮转
       scheduleCoalescedFsync(this.file);
       try { chmodSync(this.file, 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
     } catch (err: unknown) {
@@ -181,22 +182,27 @@ export class UsageLedger {
    * monthTotal / monthSpendByAgent 把它并入 incomplete，不再宣称完整。
    */
   readAllWithMeta(): { records: LedgerRecord[]; skipped: number } {
-    if (!existsSync(this.file)) {
+    // 第 54 批：分段轮转后当前段可能暂时不存在（刚轮转未追加），
+    // 归档段仍是事实源——不能因当前段缺失就回空账。
+    const { archived } = ledgerSegmentPaths(this.file);
+    if (!existsSync(this.file) && archived.length === 0) {
       this.readCache = null;
       return { records: [], skipped: 0 };
     }
     let signature: string | null = null;
     try {
       const st = statSync(this.file);
-      signature = `${st.mtimeMs}:${st.size}:${st.ino}`;
-    } catch { /* stat 失败就现读，不缓存 */ }
+      signature = `${st.mtimeMs}:${st.size}:${st.ino}:${archived.length}`;
+    } catch {
+      signature = archived.length > 0 ? `archived:${archived.length}` : null;
+    }
     if (signature !== null && this.readCache?.signature === signature) {
       return { records: [...this.readCache.records], skipped: this.readCache.skipped };
     }
     const out: LedgerRecord[] = [];
-    let skipped = 0;
-    for (const line of readFileSync(this.file, "utf-8").split("\n")) {
-      if (!line.trim()) continue;
+    const { lines, missingSegments } = readLedgerAllLines(this.file);
+    let skipped = missingSegments.length;
+    for (const line of lines) {
       try {
         const rec = JSON.parse(line) as LedgerRecord;
         if (rec && typeof rec === "object" && typeof rec.date === "string" && typeof rec.month === "string") out.push(rec);

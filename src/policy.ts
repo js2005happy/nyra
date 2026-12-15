@@ -31,11 +31,12 @@
 // 审计：`~/.nyra/policy-audit.jsonl`（append-only，进 SIEM 导出，见 costCaps.ts
 // 的 AUDIT_SOURCES）。
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 export class PolicyError extends Error {
   constructor(message: string) {
@@ -574,7 +575,7 @@ export function appendPolicyAudit(home: string, entry: Record<string, unknown>):
       ...entry,
       hash: createHash("sha256").update(JSON.stringify(entry)).digest("hex").slice(0, 12),
     }) + "\n";
-    appendFileSync(path, line, { mode: 0o600 });
+    appendLedgerLine(path, line); // 第 54 批：分段轮转
     scheduleCoalescedFsync(path);
     try { chmodSync(path, 0o600); } catch { /* ignore */ }
     return true;

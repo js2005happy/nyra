@@ -12,6 +12,9 @@ import { applyStrictToTools, resolveStrictTools } from "./toolStrict.ts";
 import { cancelErrorFromSignal, combineSignals } from "./cancel.ts";
 import { buildQuotaHandoff, type QuotaHandoff } from "./quotaHandoff.ts";
 import { filterHealthyChain, markDegraded } from "./modelHealth.ts";
+import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
+import { readBodyCappedBytes } from "./net.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 // 子进程环境白名单（第四份审计 P0）：childEnv.ts 是叶模块，只引 node 内置。
 import { buildChildEnv } from "./childEnv.ts";
 import { safeUrlForLog, scrubSecretText } from "./secretScrub.ts";
@@ -20,6 +23,12 @@ export const RECOVERABLE_KINDS = ["quota", "rate_limit", "server", "timeout", "n
 export type ProviderErrorKind =
   | "auth" | "quota" | "rate_limit" | "server" | "client"
   | "timeout" | "network" | "config" | "parse" | "redirect" | "unknown";
+
+/** 第 54 批：provider 响应体流式封顶（默认 16MiB），timer 罩到读完。 */
+async function readProviderBody(response: Response): Promise<string> {
+  const cap = limitFromEnv("PROVIDER_BODY_BYTES", 16 * 1024 * 1024, 64 * 1024, 1024 * 1024 * 1024);
+  return new TextDecoder().decode(await readBodyCappedBytes(response, cap));
+}
 
 export class ProviderError extends Error {
   status: number | null;
@@ -376,6 +385,7 @@ export class Provider implements ProviderLike {
         signal: combined,
       });
     } catch (e: unknown) {
+      clearTimeout(timer); // 第 54 批：fetch 失败即清 timer，否则拖住进程退出
       const msg = e instanceof Error ? e.message : String(e);
       if (signal?.aborted) throw cancelErrorFromSignal(signal, "stop");
       if ((e as Error)?.name === "AbortError" || /aborted|timeout/i.test(msg)) {
@@ -383,13 +393,21 @@ export class Provider implements ProviderLike {
       }
       // 第 47 批：baseUrl 进错误文案前过 safeUrlForLog。
       throw new ProviderError(this.redact(`网络错误，无法连接到 ${safeUrlForLog(this.baseUrl)}：${msg}`, headers.Authorization), { kind: "network" });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      clearTimeout(timer);
+      throw new ProviderError("API 请求被重定向，已拒绝", { kind: "redirect" });
+    }
+    let rawBody: string;
+    try {
+      rawBody = await readProviderBody(response);
+    } catch (e: unknown) {
+      if (signal?.aborted) throw cancelErrorFromSignal(signal, "stop");
+      if ((e as Error)?.name === "AbortError") throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
+      throw new ProviderError(this.redact(e instanceof Error ? e.message : String(e), headers.Authorization), { kind: "parse" });
     } finally {
       clearTimeout(timer);
     }
-    if (response.status >= 300 && response.status < 400) {
-      throw new ProviderError("API 请求被重定向，已拒绝", { kind: "redirect" });
-    }
-    const rawBody = await response.text();
     if (!response.ok) {
       const body = this.redact(rawBody, headers.Authorization).slice(0, 1000);
       // 缺口 20：429/503 的 Retry-After 读出来交给重试层（没有也不编）。
@@ -438,17 +456,25 @@ export class Provider implements ProviderLike {
         method: "GET", headers, redirect: "manual", signal: controller.signal,
       });
     } catch (e: unknown) {
+      clearTimeout(timer); // 第 54 批：fetch 失败即清 timer，否则拖住进程退出
       const msg = e instanceof Error ? e.message : String(e);
       if ((e as Error)?.name === "AbortError") throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
       // 第 47 批：baseUrl 进错误文案前过 safeUrlForLog。
       throw new ProviderError(this.redact(`网络错误，无法连接到 ${safeUrlForLog(this.baseUrl)}：${msg}`, headers.Authorization), { kind: "network" });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      clearTimeout(timer);
+      throw new ProviderError("API 请求被重定向，已拒绝", { kind: "redirect" });
+    }
+    let rawBody: string;
+    try {
+      rawBody = await readProviderBody(response);
+    } catch (e: unknown) {
+      if ((e as Error)?.name === "AbortError") throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
+      throw new ProviderError(this.redact(e instanceof Error ? e.message : String(e), headers.Authorization), { kind: "parse" });
     } finally {
       clearTimeout(timer);
     }
-    if (response.status >= 300 && response.status < 400) {
-      throw new ProviderError("API 请求被重定向，已拒绝", { kind: "redirect" });
-    }
-    const rawBody = await response.text();
     if (!response.ok) {
       const body = this.redact(rawBody, headers.Authorization).slice(0, 1000);
       throw httpError(response.status, body, "列出模型");
@@ -463,7 +489,7 @@ export class Provider implements ProviderLike {
       throw new ProviderError("API 返回了无法解析的模型列表", { kind: "parse" });
     }
     const models: string[] = [];
-    for (const item of (result as Record<string, unknown>).data as unknown[]) {
+    for (const item of ((result as Record<string, unknown>).data as unknown[]).slice(0, 1000)) { // 第 54 批：模型列表封顶
       if (item && typeof item === "object" && typeof (item as Record<string, unknown>).id === "string") {
         models.push((item as Record<string, unknown>).id as string);
       }
@@ -734,8 +760,11 @@ export class CliProvider implements ProviderLike {
           cwd: workdir, env: codexChildEnv(), detached: true,
           stdio: ["pipe", "pipe", "pipe"],
         });
-        let stdout = "";
-        let stderr = "";
+        // 第 54 批：累积封顶，防 CLI 狂输出吃内存（JSONL 解析只需尾部消息，
+        // 头部保留 + 省略说明；超限时 lastMessageFromJsonl 可能拿不到，
+        // 输出文件 outputFile 仍是主路径）。
+        const stdoutCap = new CappedText(shellOutputCapChars());
+        const stderrCap = new CappedText(shellOutputCapChars());
         let timedOut = false;
         const timer = setTimeout(() => {
           timedOut = true;
@@ -753,17 +782,17 @@ export class CliProvider implements ProviderLike {
           if (opts.signal.aborted) onAbort();
           else opts.signal.addEventListener("abort", onAbort, { once: true });
         }
-        child.stdout?.on("data", (d: Buffer) => { stdout += d.toString("utf-8"); });
-        child.stderr?.on("data", (d: Buffer) => { stderr += d.toString("utf-8"); });
+        child.stdout?.on("data", (d: Buffer) => { stdoutCap.push(d.toString("utf-8")); });
+        child.stderr?.on("data", (d: Buffer) => { stderrCap.push(d.toString("utf-8")); });
         child.on("error", () => {
           clearTimeout(timer);
           opts?.signal?.removeEventListener("abort", onAbort);
-          resolvePromise({ code: 1, stdout, stderr: stderr || "无法启动 Codex CLI", timedOut, cancelled } as never);
+          resolvePromise({ code: 1, stdout: stdoutCap.text(), stderr: stderrCap.text() || "无法启动 Codex CLI", timedOut, cancelled } as never);
         });
         child.on("close", (code) => {
           clearTimeout(timer);
           opts?.signal?.removeEventListener("abort", onAbort);
-          resolvePromise({ code, stdout, stderr, timedOut, cancelled } as never);
+          resolvePromise({ code, stdout: stdoutCap.text(), stderr: stderrCap.text(), timedOut, cancelled } as never);
         });
         child.stdin?.end(prompt);
         void timedOut;
