@@ -10,7 +10,7 @@
 |---|---|---|
 | 网关 owner token | `src/gateway.ts` 的 `Gateway.token`（随机 24 字节，`nyra ui` 启动时打印） | 一台电脑一个 token，请求头 `X-Nyra-Token`；谁拿到它就是 owner |
 | 设备 token | `src/pairing.ts` 的 `DeviceRegistry`（6 位配对码 → 32 字节 token，SHA-256 存盘，180 天不用失效） | 一部手机一个 token，同样走 `X-Nyra-Token`；是设备身份，不是人的身份 |
-| 模型方凭证 | 密码箱 `vault.json`（PBKDF2 60 万轮，主密码加密，`src/vault.ts`） | 各家模型 / Gmail 的 key 与 OAuth token；配置文件里绝不放凭证 |
+| 模型方凭证 | 密码箱 `vault.json`（PBKDF2 60 万轮，主密码加密，`src/vault.ts`） | 各家模型 / Gmail 的 key 与 OAuth token；配置文件里绝不放凭证。同进程内同一密码箱 + 同一主密码的派生密钥有 10 秒短缓存（第 23 批，锁死检查在缓存之前、错密码不进缓存、`lock()` 与改密码立刻失效；迭代轮数不降），连读多条凭证不再每条重算约 0.3 秒 |
 
 缺的是：**人**。一台电脑被两个人用、一个网关被几台手机连时，Nyra 分不出谁是谁，也没法让每个人用自己的 Google / GitHub / 邮箱登录。本批补的就是这一层。
 

@@ -7,6 +7,11 @@
 > 外加真 AccessToken 签发与真 Silero VAD 本地加载。真 LiveKit 服务器、
 > 真 provider key、真客户端还没跑过（见文末“还没验证什么”）。
 
+插件拼装（`buildLiveKitPlugins`）四环节并行构造（第 23 批：先校验
+provider/key 保错误口径，再 VAD/STT/LLM/TTS 并发；旧串行写法等 VAD
+模型加载完才 import 其余插件）。真插件包 import 本身在慢机上约
+2.7 秒、构造只要几毫秒，这是包体积的构造性成本，测试给显式 30 秒。
+
 ## 用法
 
 ```bash

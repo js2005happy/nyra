@@ -56,10 +56,13 @@ Ctrl+C 同样收尾。Loopback 传输不协商、直接“连通”。
   TURN 密码绝不放 `config.json`：环境变量 `NYRA_TURN_CREDENTIAL` 优先，
   其次密码箱条目 `video-turn-credential`（须 `NYRA_VAULT_PASSWORD` 解锁，
   解不开返回 null，不抛错、不挡直连）。
-- **ICE**：host（本机网卡）+ srflx + relay 三档候选，按优先级逐对检查
+- **ICE**：host（本机网卡）+ srflx + relay 三档候选，同轮并行检查
   （Binding 请求，USERNAME 是 `<对方 ufrag>:<我的 ufrag>`，完整性用对方
-  密码签），第一对通的就是提名对；通了之后每 15 秒保活一次。STUN/TURN
-  不通就跳过，不挡直连。
+  密码签；每 500ms 重传到超时），先通的那对提名、其余取消，一轮全败
+  最多重试 3 轮；通了之后每 15 秒保活一次。STUN/TURN 不通就跳过，
+  不挡直连。第 23 批前是逐对串行、只发一次：死候选排前面要烧满
+  2 秒超时，被叫还没记下对方凭据时首检被丢也要等下一轮，双端协商
+  实测 2.6 秒；并行 + 重传 + 被叫回 answer 前先记凭据后约 0.64 秒。
 - **协商**（`WebRtcTransport`，实现缺口 36 的 `VoiceCallTransport` 接口，
   kind `"webrtc"`）：`start()` 只踢开异步协商（信令握手 → 候选收集 →
   ICE 检查），连通与否看 `waitConnected()`。主叫等对方进房再发 offer

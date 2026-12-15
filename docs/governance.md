@@ -416,7 +416,9 @@ nyra governance audit deployment [--all] [--json]
   EigenFlux 网络权限账本（`src/eigenfluxPolicy.ts`）同理保留逐次
   耐久写（策略锁 fsync + 账本 tmp/fsync/rename）：allow/deny 本身
   就是裁决，不走合并窗口；第 20 批只改其审计截断测试的构造
-  （种子满额账本 + 10 次真变更），账本语义未动。
+  （种子满额账本 + 10 次真变更），账本语义未动。第 23 批知识库
+  笔记收录（`src/knowledge.ts`）改追加写 + 同款合并 fsync：断电
+  最多丢最近一个窗口收录的笔记，残行读时丢弃、中间行损坏仍报错。
 - 运行事件（`src/runs.ts` 的 `EVENT_FIELDS`，有运行上下文时镜像）：
   `policy_changed`、`mandate_issued`、`mandate_revalidated`、
   `mandate_superseded`、`mandate_revoked`、`governance_mode_changed`、
