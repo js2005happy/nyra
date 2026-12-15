@@ -19,10 +19,13 @@
 //   - 所有后端执行都先过审批与 shell 黑名单（在 src/tools.ts 的 toolShell
 //     里，后端分发在审批之后、执行之前，与沙箱同款两轴分工）。
 //
-// 本模块是叶子：只引 node 内置。执行器用可注入的 runner/fetch，测试 mock-only。
+// 本模块近乎叶子：node 内置 + childEnv/secretScrub 两个叶模块。
+// 执行器用可注入的 runner/fetch，测试 mock-only。
 import { spawn } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { buildChildEnv } from "./childEnv.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 
 export class CommandBackendError extends Error {
   constructor(message: string) { super(message); this.name = "CommandBackendError"; }
@@ -306,7 +309,18 @@ export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): P
   const timeoutMs = (opts.timeout ?? 60) * 1000;
   if (opts.signal?.aborted) return Promise.reject(new Error("已取消"));
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(cmd, args, { cwd: opts.cwd, detached: process.platform !== "win32" });
+    // 第 47 批：子进程环境走白名单，密钥不进 docker/ssh 子进程；
+    // DOCKER_HOST/DOCKER_CONTEXT（端点与上下文名）、SSH_AUTH_SOCK
+    // （agent socket 路径）是非密钥的功能变量，显式补上免得后端连不上。
+    const child = spawn(cmd, args, {
+      cwd: opts.cwd,
+      detached: process.platform !== "win32",
+      env: buildChildEnv({
+        DOCKER_HOST: process.env.DOCKER_HOST,
+        DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
+        SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+      }),
+    });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -480,11 +494,12 @@ async function e2bCall(
     throw new CommandBackendError(`E2B 请求被重定向（${res.status}），已拒绝：请检查 E2B 地址是否正确`);
   }
   if (res.status < 200 || res.status >= 300) {
-    throw new CommandBackendError(`E2B 请求失败（HTTP ${res.status}）：${text.slice(0, 200)}`);
+    // 第 47 批：上游错误体截断前先脱敏（本客户端 key 作 knownValues）。
+    throw new CommandBackendError(`E2B 请求失败（HTTP ${res.status}）：${scrubSecretText(text, [key]).slice(0, 200)}`);
   }
   if (!text.trim()) return { status: res.status };
   try { return JSON.parse(text); } catch {
-    throw new CommandBackendError(`E2B 返回的不是 JSON：${text.slice(0, 200)}`);
+    throw new CommandBackendError(`E2B 返回的不是 JSON：${scrubSecretText(text, [key]).slice(0, 200)}`);
   }
 }
 

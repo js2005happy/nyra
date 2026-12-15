@@ -59,7 +59,7 @@ import { judgeToolCall, buildJudgeRunner, judgeConfig } from "./toolJudge.ts";
 import { redlineNeverBlock, appendBusinessRedlineAudit } from "./businessRedlines.ts";
 import { appendSoulAudit, resolveSoulAgentId, soulInvariantBlock } from "./soul.ts";
 import {
-  detectSecretKind, evidenceReasonText, recordGateRejection, verifyEvidenceQuotes,
+  detectSecretKind, evidenceReasonText, recordGateRejection, secretKindText, verifyEvidenceQuotes,
 } from "./memoryGate.ts";
 import { checkScriptFastPath } from "./scriptPreauth.ts";
 // scriptPreauth 只依赖 scriptPurity 与 node 内置模块，是叶子模块，
@@ -109,6 +109,8 @@ import { ingestMedia, formatMediaTranscript, resolveMediaConfig, type MediaInges
 import { type HttpEndpoint } from "./voice.ts";
 // toolStrict 只引 outputSchema（叶模块），静态导入不成环。
 import { validateToolCallArgs } from "./toolStrict.ts";
+// 第 47 批：中央脱敏——工具结果与审批摘要出口统一过 scrubSecretText。
+import { scrubSecretText } from "./secretScrub.ts";
 
 export class ToolError extends Error {
   constructor(message: string) {
@@ -1283,6 +1285,10 @@ export async function checkApproval(
   opts?: { command?: string; cwd?: string; fileTarget?: string; timeout?: number },
 ): Promise<void> {
   if (!MUTATING_TOOLS.has(toolName)) return;
+  // 第 47 批：审批摘要中央脱敏——摘要会进终端、审批卡、Bot 提示与账本，
+  // http_post/gmail_send/slack_send 的正文与 shell 命令都在这里统一过
+  // 一遍再分发（opts 里的命令原文只供规则匹配与指纹，不进展示）。
+  summary = scrubSecretText(summary);
   // 十年清单第 5 项：致命三元组——先记第三条腿。本次调用本身就是一次对外
   // 通信（只认真的对外工具：shell/http_post/发邮件/拉网页……本地写文件不算）。
   // 三项齐全的任务里，所有写操作强制走人工审批：下面各快路径（allow 快路、
@@ -3319,7 +3325,8 @@ async function toolComputerClick(ctx: ToolContext, x: number, y: number, button 
 }
 
 async function toolComputerType(ctx: ToolContext, text: string): Promise<string> {
-  await checkApproval(ctx, "computer_type", tr("sum.type", { text }));
+  // 与 browser_type 对齐：摘要只记长度，不记键入原文（可能含密码）。
+  await checkApproval(ctx, "computer_type", tr("sum.type", { len: text.length }));
   requireComputerUseOptIn(ctx);
   const decision = await guardComputerAction(ctx, "computer_type", { textLen: text.length });
   const computer = getComputer(ctx);
@@ -3665,7 +3672,7 @@ async function toolMemoryAppend(ctx: ToolContext, text: string, evidenceQuotes?:
   }
   const secretKind = detectSecretKind(text);
   if (secretKind) {
-    return reject(`secret:${secretKind}`, `要记的内容里含疑似密钥（${secretKind === "sk-key" ? "sk- 开头的密钥" : secretKind === "private-key" ? "私钥" : "Bearer token"}），不能写入记忆`);
+    return reject(`secret:${secretKind}`, `要记的内容里含疑似密钥（${secretKindText(secretKind)}），不能写入记忆`);
   }
   await checkApproval(ctx, "memory_append", tr("sum.memory", { text: text.slice(0, 60) }));
   // 来源会话记进 sidecar 索引：以后按会话删（memory_forget session_id）就靠它。
@@ -4471,7 +4478,27 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
     const flags = ["-rn"];
     if (regex) flags.push("-E");
     if (!caseSensitive) flags.push("-i");
-    const excludes = [...SKIP_DIRS, ".*"].sort().map((d) => `--exclude-dir=${d}`).join(" ");
+    // 第 47 批：后端 grep 同样过禁读清单——按 glob 末段派生
+    // --exclude（文件）/ --exclude-dir（目录，如 secrets/**、.aws/**），
+    // 敏感文件内容不进结果；根路径本身命中清单直接拒绝。
+    const backendRoot = resolveBackendPath(ctx, path);
+    const rootDenied = isDenyReadPath(ctx, backendRoot);
+    if (rootDenied) {
+      throw new ToolError(
+        `拒绝读取敏感路径：${path}（命中 deny_read_globs 规则 ${rootDenied}）\n` +
+          "这类文件通常含凭据/密钥，读进上下文等于发给了模型。\n" +
+          "确需读取请先由人类确认，并从 config.json 的 deny_read_globs 里移除该条。",
+      );
+    }
+    const denyExcludes: string[] = [];
+    for (const glob of denyReadGlobsFor(ctx.home)) {
+      const segs = glob.split("/").filter((s) => s.length > 0);
+      const last = segs[segs.length - 1];
+      if (!last) continue;
+      if (last === "**" && segs.length >= 2) denyExcludes.push(`--exclude-dir=${shellQuote(segs[segs.length - 2]!)}`);
+      else denyExcludes.push(`--exclude=${shellQuote(last)}`);
+    }
+    const excludes = [...[...SKIP_DIRS, ".*"].sort().map((d) => `--exclude-dir=${d}`), ...denyExcludes].join(" ");
     const command = `grep ${flags.join(" ")} ${excludes} -- ${shellQuote(pattern)} ${shellQuote(resolveBackendPath(ctx, path))}`;
     const out = ctx.backend.runCommand(command, resolveBackendPath(ctx, "."), 30);
     if (out.includes("No such file or directory")) return `错误：路径不存在：${path}`;
@@ -4505,6 +4532,8 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
       const st = statSync(full);
       if (st.isDirectory()) {
         if (SKIP_DIRS.has(entry) || entry.startsWith(".")) continue;
+        // 第 47 批：禁读目录（secrets/ 等）整棵剪掉，不遍历。
+        if (isDenyReadPath(ctx, full)) continue;
         walk(full);
       } else {
         files.push(full);
@@ -4515,6 +4544,9 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
   else walk(root);
   for (const entry of files) {
     if (found.length >= maxResults) break;
+    // 第 47 批：逐文件过禁读清单——根目录下的 .env / credentials* /
+    // *.pem 等此前会被直接读进结果（只查了根路径，没查子文件）。
+    if (isDenyReadPath(ctx, entry)) continue;
     const relParts = relative(root, entry).split(sep);
     if (relParts.slice(0, -1).some((p) => SKIP_DIRS.has(p) || (p.startsWith(".") && p !== "."))) continue;
     let text: string;
@@ -4664,8 +4696,27 @@ function lspNotConfigured(absPath: string): string {
     `重命名请用 apply_patch，不要依赖 LSP。`;
 }
 
+/**
+ * 第 47 批：LSP 读路径与 read_file 同口径——走 workspaceReadPath
+ *（工作目录限制 + 禁读清单），再显式查一次 deny（后端分支与
+ * NYRA_ALLOW_READ_OUTSIDE_WORKDIR 放行分支不查清单，这里补上）；
+ * 此前 resolvePath 直通，工作目录外与 .env 都能让语言服务器打开。
+ */
+function lspReadPath(ctx: ToolContext, path: string): string {
+  const abs = workspaceReadPath(ctx, path);
+  const denied = isDenyReadPath(ctx, abs);
+  if (denied) {
+    throw new ToolError(
+      `拒绝读取敏感路径：${path}（命中 deny_read_globs 规则 ${denied}）\n` +
+        "这类文件通常含凭据/密钥，读进上下文等于发给了模型。\n" +
+        "确需读取请先由人类确认，并从 config.json 的 deny_read_globs 里移除该条。",
+    );
+  }
+  return abs;
+}
+
 async function toolLspDiagnostics(ctx: ToolContext, path: string): Promise<string> {
-  const abs = resolvePath(ctx, path);
+  const abs = lspReadPath(ctx, path);
   const client = lspClientFor(ctx.home, abs);
   if (!client) return lspNotConfigured(abs);
   try {
@@ -4680,7 +4731,7 @@ async function toolLspDiagnostics(ctx: ToolContext, path: string): Promise<strin
 }
 
 async function toolLspSymbols(ctx: ToolContext, path: string, query: string, line?: number, column?: number): Promise<string> {
-  const abs = resolvePath(ctx, path);
+  const abs = lspReadPath(ctx, path);
   const client = lspClientFor(ctx.home, abs);
   if (!client) return lspNotConfigured(abs);
   try {
@@ -4959,7 +5010,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     if (ctx.idempotentRetry !== true && ctx.home) {
       const { requiresProposal, CONFINED_WRITE_TOOLS } = await import("./contentLabels.ts");
       if (requiresProposal(ctx.origin, name) && !(ctx.inForeignWorktree === true && CONFINED_WRITE_TOOLS.has(name))) {
-        return recordPeerProposalGate(ctx, name, args);
+        return scrubSecretText(await recordPeerProposalGate(ctx, name, args));
       }
     }
     // 第 1 批 G-P0-4：单写者门——团队模式下写文件前先查门。门外路径（绝对路径 /
@@ -4983,7 +5034,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
         const key = normalizeGateFile(gateFile) ?? gateFile;
         ctx.lastWriteGateDenial = { file: key, holder: verdict.holder, reason: verdict.reason };
         appendWriteGateAudit(ctx.home, { op: "denied", team_id: ctx.teamId, file: key, agent: ctx.soulAgent ?? "default", holder: verdict.holder });
-        return `错误：单写者门拦截：${verdict.reason}`;
+        return scrubSecretText(`错误：单写者门拦截：${verdict.reason}`);
       }
       if (verdict.grantOnWrite) {
         const key = normalizeGateFile(gateFile) ?? gateFile;
@@ -5124,15 +5175,17 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
         }
       } catch { /* 记账失败不破坏结果 */ }
     }
-    return result;
+    // 第 47 批：中央脱敏——工具结果进模型上下文前统一过一遍（结果
+    // 类型恒为 string；对象型结果在各工具内已序列化）。
+    return scrubSecretText(result);
   } catch (err: unknown) {
     if (err instanceof ApprovalRequired) throw err;
     // 可靠性打磨第 1 项第一批：取消不是工具失败——原样上抛，调用方
     // （Agent 主循环）才能认出“这是取消”而不是记成一次失败后继续跑。
     if (isCancelError(err)) throw err;
-    if (err instanceof ToolError) return `错误：${err.message}`;
-    if (err instanceof TypeError) return `错误：工具参数不正确：${err.message}`;
-    return `执行失败：${(err as Error)?.name ?? "Error"}: ${err instanceof Error ? err.message : String(err)}`;
+    if (err instanceof ToolError) return scrubSecretText(`错误：${err.message}`);
+    if (err instanceof TypeError) return scrubSecretText(`错误：工具参数不正确：${err.message}`);
+    return scrubSecretText(`执行失败：${(err as Error)?.name ?? "Error"}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

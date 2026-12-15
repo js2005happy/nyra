@@ -1,12 +1,16 @@
 // src/evidence.ts — 证据文件存储，与 Python 版 nyra/evidence.py 同语义。
 // 文件名带序号（001_kind_slug.md），不覆盖；头部含来源/抓取时间/类型；正文最多 20000 字。
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { safeUrlForLog, scrubSecretText } from "./secretScrub.ts";
 
 export const MAX_EVIDENCE_CHARS = 20000;
 
 function slugify(url: string): string {
-  const after = url.split("://", 2)[1] ?? url;
+  // 第 47 批：slug 不带 query/fragment——查询串里常有 token，
+  // 不能进文件名（文件名会出现在目录列表与引用里）。
+  const noQuery = url.split(/[?#]/, 1)[0] ?? url;
+  const after = noQuery.split("://", 2)[1] ?? noQuery;
   const slug = after.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 60).replace(/^-+|-+$/g, "");
   return slug || "page";
 }
@@ -17,7 +21,9 @@ export class EvidenceStore {
 
   constructor(baseDir: string, sessionId: string) {
     this.dir = join(baseDir, sessionId);
-    mkdirSync(this.dir, { recursive: true });
+    // 证据含抓取正文与搜索词：目录 0700，既有目录一并收紧。
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    try { chmodSync(this.dir, 0o700); } catch { /* Windows 无 POSIX 权限位 */ }
     for (const file of readdirSync(this.dir).filter((f) => f.endsWith(".md"))) {
       const m = /^(\d+)_/.exec(file);
       if (m) this.index = Math.max(this.index, parseInt(m[1]!, 10));
@@ -25,7 +31,10 @@ export class EvidenceStore {
   }
 
   save(kind: string, url: string, content: string, query?: string | null): string {
-    const slug = slugify(url);
+    // 第 47 批：落盘前脱敏——url 用 safeUrlForLog（剥凭据/query 密钥），
+    // query 与正文过 scrubSecretText，证据文件不再存明文密钥。
+    const safeUrl = safeUrlForLog(url);
+    const slug = slugify(safeUrl);
     const safeKind = kind.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "unknown";
     let path: string;
     for (;;) {
@@ -38,11 +47,12 @@ export class EvidenceStore {
     const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
     let header =
       `# 证据 ${this.index}\n\n` +
-      `- 来源：${url}\n` +
+      `- 来源：${safeUrl}\n` +
       `- 抓取时间：${stamp}\n` +
       `- 类型：${kind}\n`;
-    if (query) header += `- 搜索词：${query}\n`;
-    writeFileSync(path, header + "\n" + content.slice(0, MAX_EVIDENCE_CHARS), { encoding: "utf-8", flag: "wx" });
+    if (query) header += `- 搜索词：${scrubSecretText(query)}\n`;
+    writeFileSync(path, header + "\n" + scrubSecretText(content).slice(0, MAX_EVIDENCE_CHARS), { encoding: "utf-8", flag: "wx", mode: 0o600 });
+    try { chmodSync(path, 0o600); } catch { /* Windows 无 POSIX 权限位 */ }
     return path;
   }
 

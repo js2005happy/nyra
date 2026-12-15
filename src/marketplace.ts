@@ -49,6 +49,7 @@ import { type RunStore } from "./runs.ts";
 import { hasRedlineTable } from "./businessRedlines.ts";
 import { CONNECTOR_CLI_ONLY_TOOLS } from "./connectors/bundle.ts";
 import { CONNECTOR_FLOWS } from "./connectors/flows.ts";
+import { buildChildEnv } from "./childEnv.ts";
 
 export class MarketplaceError extends Error {
   /** 哪道门拦的（manifest 清单校验 / deterministic 确定性规则 / reviewer 独立审查 / hygiene 脱敏 / license 许可证）；没填就是一般错误。 */
@@ -270,7 +271,8 @@ export function addMarketSource(home: string, input: string): MarketSource {
     try {
       execFileSync("git", ["clone", "--depth", "1", "--", trimmed, dest], {
         timeout: 60000, stdio: "pipe", encoding: "utf-8",
-        env: { ...process.env, GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" },
+        // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
+        env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
       });
     } catch (err: unknown) {
       try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -1353,7 +1355,8 @@ export async function prepareMarketplaceInstallFromUrl(
     // 故这里比 plugins 多放行 file，ext 等传输仍被挡。
     execFileSync("git", ["clone", "--depth", "1", "--", trimmed, dir], {
       timeout: 60000, stdio: "pipe", encoding: "utf-8",
-      env: { ...process.env, GIT_ALLOW_PROTOCOL: "https:ssh:file", GIT_TERMINAL_PROMPT: "0" },
+      // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
+      env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh:file", GIT_TERMINAL_PROMPT: "0" }),
     });
   } catch (err: unknown) {
     cleanup();

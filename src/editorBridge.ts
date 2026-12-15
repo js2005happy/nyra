@@ -15,8 +15,8 @@
 //   - 协议消息全部校验后才认：类型未知、字段缺失、路径越界一律拒绝并回 error，
 //     服务循环不崩（fail-closed，不静默吞掉坏消息）。
 //   - 路径只认工作区相对路径，绝对路径与 `..` 越界一律拒绝；事件里只记相对
-//     路径与计数，不记文件原文；进模型上下文的文本先过脱敏（与 runs.redact
-//     同款口径，见 sanitizeEditorText）。
+//     路径与计数，不记文件原文；进模型上下文的文本先过统一脱敏
+//     （secretScrub，见 sanitizeEditorText）。
 //   - 写操作（apply）只走两条路：CLI `nyra editor apply --preview <id> --yes`
 //    （显式 --yes），或 agent 自己的 apply_patch（走正常审批链）。协议层
 //     的 apply 消息必须带 approved: true——扩展侧须先弹过用户确认才发，
@@ -25,7 +25,8 @@
 //   - 快照与预览账本只存在机主自己的 ~/.nyra 下（0600），不经过网络。
 //
 // 循环导入：本文件静态 import 只限 node 内置 + lsp.ts（纯类型 + severityLabel，
-// lsp.ts 本身只引 node 内置，不成环）。RunStore / EvidenceStore 一律在
+// lsp.ts 本身只引 node 内置，不成环）+ secretScrub.ts（叶模块，无 import）。
+// RunStore / EvidenceStore 一律在
 // recordEditorEvent 里函数内动态 import（与 sessionSearch.ts 同款做法，
 // tools → editorBridge → runs → tools 的环不能出现）。
 
@@ -37,6 +38,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { severityLabel, type LspDiagnostic } from "./lsp.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 
 /** 协议版本：host 的 hello 必须报这个版本，不对直接拒绝。 */
 export const EDITOR_PROTOCOL_VERSION = 1;
@@ -210,20 +212,12 @@ export function parseEditorMessage(value: unknown): EditorMessage {
 }
 
 /**
- * 脱敏：与 src/runs.ts 的 redact() 同款口径（≥32 字连续词串、sk-/xai-、
- * Bearer、key=/token= 当疑似密钥掩掉）。本文件不静态 import runs.ts
- *（避开 tools → editorBridge → runs → tools 的环），规则抄一份、注释写明出处。
+ * 脱敏：走统一脱敏模块 secretScrub（叶模块，不成环；此前抄 runs.redact
+ * 的一份规则已删）。先脱敏再截断——先截断会把边界上的密钥切成半截漏网。
+ * 普通哈希/ID/git SHA 不盖（≥32 字 blanket 只是 runs 账本的旧口径）。
  */
 export function sanitizeEditorText(text: string, maxChars = EDITOR_MAX_SNAPSHOT_CHARS): string {
-  let s = (text || "").slice(0, maxChars);
-  const patterns = [
-    /\b(?:sk|xai)-[\w-]+/g,
-    /\bBearer\s+\S+/gi,
-    /\b(?:api[_-]?key|token|authorization)\s*[:=]\s*[^\s,;]+/gi,
-    /(?<![\w])[A-Za-z0-9+/=_-]{32,}(?![\w])/g,
-  ];
-  for (const p of patterns) s = s.replace(p, "[已隐藏]");
-  return s;
+  return scrubSecretText(text || "").slice(0, maxChars);
 }
 
 /** 把快照格式化成给模型 / 用户看的文本（已脱敏、已截断）。 */

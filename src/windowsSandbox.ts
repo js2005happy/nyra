@@ -30,6 +30,7 @@ import { join } from "node:path";
  * 不 import 任何 src 内模块，这里静态导入不会形成循环导入。
  */
 import { cancelErrorFromSignal } from "./cancel.ts";
+import { buildChildEnv } from "./childEnv.ts";
 
 export type JobObjectMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -261,7 +262,14 @@ export async function runWindowsSandboxed(
   return new Promise<WindowsSandboxRunResult>((resolvePromise, rejectPromise) => {
     const child = spawn(ps, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
       cwd: opts.workdir,
-      env: process.env,
+      // 第 47 批：子进程环境走白名单（SystemRoot/WINDIR/COMSPEC/PATHEXT
+      // 已在白名单里），密钥不进沙箱；USERPROFILE/APPDATA/LOCALAPPDATA
+      // 是 Windows 程序找用户目录的非密钥变量，显式补上免得子命令找不到家。
+      env: buildChildEnv({
+        USERPROFILE: process.env.USERPROFILE,
+        APPDATA: process.env.APPDATA,
+        LOCALAPPDATA: process.env.LOCALAPPDATA,
+      }),
     });
     let stdout = "";
     let stderr = "";

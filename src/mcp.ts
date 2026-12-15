@@ -19,6 +19,7 @@ import { buildBwrapArgv, resolveSandboxBackend, type SandboxMode } from "./sandb
 // 子进程环境白名单（第四份审计 P0）：childEnv.ts 是叶模块，只引 node 内置。
 // 代理变量的凭据段剥离也从这里共用（mcp.ts 此前自带一份同款实现）。
 import { buildChildEnv } from "./childEnv.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 import { buildSeatbeltProfile } from "./seatbelt.ts";
 import { addTask, buildProvider, runOne } from "./tasks.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
@@ -383,7 +384,8 @@ export class MCPClient implements MCPTransportLike {
 
   start(): void {
     if (this.process) return;
-    // 子进程环境只算一次：spawn 与 bwrap --setenv 用同一份（白名单）。
+    // 子进程环境只算一次：经 spawn env 传给子进程/bwrap（白名单；
+    // 第 47 批起 bwrap 不再展开 --setenv，spawn env 即收口点）。
     const env = this.subprocessEnv();
     // 沙箱：按已解析配置算 spawn 参数；算不出来（后端不可用/不支持长驻进程）
     // 直接抛 MCPError，服务器不启动——绝不静默裸奔。
@@ -808,7 +810,10 @@ export class MCPHttpClient implements MCPTransportLike {
     // 第 46 批：响应体 ≤1MiB 流式累计封顶，超限 abort 报错。
     const text = await this.readBodyCapped(res, controller);
     if (!res.ok) {
-      throw new MCPRequestError(`MCP HTTP 服务器返回 ${res.status}：${text.slice(0, 200)}`, res.status);
+      // 第 47 批：上游错误体截断前先脱敏；本客户端配置的 headers 值
+      // （常含 Authorization）作 knownValues 一并抹掉。
+      const body = scrubSecretText(text, Object.values(this.config.headers));
+      throw new MCPRequestError(`MCP HTTP 服务器返回 ${res.status}：${body.slice(0, 200)}`, res.status);
     }
     const contentType = res.headers.get("content-type") ?? "";
     if (contentType.includes("text/event-stream")) return this.parseSse(text);

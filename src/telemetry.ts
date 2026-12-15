@@ -8,12 +8,13 @@
 //
 // span 属性只记元数据（模型名、工具名、耗时、token 数），不记 prompt、回答、
 // 工具参数原文；属性键值过密钥扫描（key/token/secret/password/authorization
-// 一律丢弃，值里带 sk-…/Bearer 的也丢）。写盘失败绝不抛错、不破坏主流程。
+// 一律丢弃，值被统一脱敏 secretScrub 改动过的也丢）。写盘失败绝不抛错、不破坏主流程。
 // 子 agent 各自开新 trace（父子 trace 透传是下一批的活，见 docs/telemetry.md）。
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 
 export const TELEMETRY_CONFIG_FILE = "telemetry.json";
 export const TELEMETRY_SPANS_FILE = "telemetry-spans.jsonl";
@@ -121,19 +122,22 @@ export interface TelemetrySpan {
 }
 
 const SECRET_KEY_RE = /(key|token|secret|password|passwd|auth|credential|cookie|api[_-]?key|authorization)/i;
-const SECRET_VALUE_RE = /^(sk|xai)-[\w-]+|^Bearer\s+\S+/i;
 
 function msToNano(ms: number): string {
   return String(BigInt(Math.floor(ms)) * 1000000n);
 }
 
-/** 属性消毒：密钥类键一律丢；密钥味的值一律丢；字符串截到 256 字；只留 string/number/boolean。 */
+/**
+ * 属性消毒：密钥类键一律丢；值被统一脱敏 secretScrub 改动过的一律丢
+ * （与旧口径一致是丢弃整项，不是替换后保留）；字符串截到 256 字；
+ * 只留 string/number/boolean。
+ */
 export function scrubAttributes(attrs: Record<string, unknown>): SpanAttributes {
   const out: SpanAttributes = {};
   for (const [k, v] of Object.entries(attrs)) {
     if (SECRET_KEY_RE.test(k)) continue;
     if (typeof v === "string") {
-      if (SECRET_VALUE_RE.test(v)) continue;
+      if (scrubSecretText(v) !== v) continue;
       out[k] = v.length > 256 ? v.slice(0, 256) : v;
     } else if (typeof v === "number" && Number.isFinite(v)) {
       out[k] = v;
@@ -343,7 +347,8 @@ export class TelemetryTracer {
     if (!span || span.ended) return;
     span.ended = true;
     span.endTimeUnixNano = msToNano(Date.now());
-    span.status = status;
+    // status.message 可能带报错原文，落盘前过统一脱敏。
+    span.status = status.message ? { ...status, message: scrubSecretText(status.message) } : status;
     Object.assign(span.attributes, scrubAttributes(attrs));
     const idx = this.stack.lastIndexOf(span);
     if (idx >= 0) this.stack.splice(idx, 1);
@@ -414,7 +419,8 @@ export function buildOtlpPayload(
                 name: e.name,
                 attributes: attrs(e.attributes),
               })),
-              status: { code: s.status.code === "error" ? 2 : s.status.code === "ok" ? 1 : 0, ...(s.status.message ? { message: s.status.message } : {}) },
+              // 导出再过一遍脱敏：旧 span 文件里可能存着未脱敏的 message。
+              status: { code: s.status.code === "error" ? 2 : s.status.code === "ok" ? 1 : 0, ...(s.status.message ? { message: scrubSecretText(s.status.message) } : {}) },
             })),
           },
         ],

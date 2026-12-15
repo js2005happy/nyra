@@ -4,7 +4,8 @@
 //   已在环境变量里的 Key 直接认；rc 里已有的 Key 只显示后 4 位，密码箱可用时
 //   问要不要迁入密码箱；新填的 Key 用掩码输入（屏幕上只显示 *），
 //   密码箱可用时默认存密码箱（只问一句），否则才问要不要追加进 shell rc；
-//   追加进 rc 后 chmod 600（POSIX）。Key 确认行只显示后 4 位。
+//   追加进 rc 前先 chmod 600（POSIX），Key 校验字符集后单引号包裹。
+//   Key 确认行只显示后 4 位。
 // 第 3 步：跑一条本地示例任务（不调模型、无 Key 也能跑通）。
 // 有 Key 时向导只保存配置，不强制跑模型任务（agent 核心在第 2 阶段移植）。
 import { createInterface } from "node:readline";
@@ -298,14 +299,22 @@ export async function runWizard(opts: {
             console.log(`已存进密码箱（${maskKey(key)}），下次启动自动生效。`);
             keyConfigured = true;
           } else if (appendRc) {
-            if (rc) {
-              appendFileSync(rc, `\n# Nyra（nyra setup 写入）\nexport ${preset.envKey}=${key}\n`, "utf-8");
-              if (process.platform !== "win32") {
+            // 第 47 批：Key 进 rc 前校验字符集并单引号包裹——含空格/引号/
+            // $/反引号的串裸写进 rc 会在开终端时被 shell 执行或截断；
+            // 校验不过就不写文件，让用户自己设（不把怪字符写进 rc）。
+            if (!/^[A-Za-z0-9._\-+/=:@]+$/.test(key)) {
+              console.log(`Key 含不适合写进 shell rc 的字符，没写进任何文件。请自己跑：export ${preset.envKey}=你的Key（只对当前终端生效）`);
+              keyConfigured = false;
+            } else if (rc) {
+              // 先收紧权限再追加：旧写法追加后才 chmod，Key 落盘瞬间
+              // rc 还是原权限（常 644，同机其他用户可读）。
+              if (process.platform !== "win32" && existsSync(rc)) {
                 try { chmodSync(rc, 0o600); } catch { /* ignore */ }
               }
+              appendFileSync(rc, `\n# Nyra（nyra setup 写入）\nexport ${preset.envKey}='${key}'\n`, { encoding: "utf-8", mode: 0o600 });
+              console.log(`已追加进 ${rc}（${maskKey(key)}）。重新打开终端后生效；本次请先跑：export ${preset.envKey}=你的Key`);
+              keyConfigured = false; // 本进程环境变量还没变，实话实说
             }
-            console.log(`已追加进 ${rc}（${maskKey(key)}）。重新打开终端后生效；本次请先跑：export ${preset.envKey}=你的Key`);
-            keyConfigured = false; // 本进程环境变量还没变，实话实说
           } else {
             console.log(`没写进任何文件。请自己跑：export ${preset.envKey}=你的Key（只对当前终端生效）`);
             keyConfigured = false;

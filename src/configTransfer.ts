@@ -10,6 +10,7 @@
 //   2. **导入不静默覆盖**：逐键报告"将覆盖 / 新增 / 忽略"，支持 --dry-run 先看后写
 import { DANGEROUS_KEYS, PROTO_KEYS, SECRET_KEY_RE } from "./configSecurity.ts";
 import { resolveEnforced } from "./enforcedConfig.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 
 export interface ExportResult {
   payload: { format: string; version: number; exported_at: string; config: Record<string, unknown> };
@@ -33,7 +34,7 @@ export const MAX_CONFIG_DEPTH = 64;
  * 过滤（防本地原型劫持，键被滤掉要记进 redacted，不静默丢失）——
  * includeSecrets 时同样滤原型键（密钥可自担风险，原型污染不行）。
  */
-export function redactSecrets(config: Record<string, unknown>, includeSecrets = false): { config: Record<string, unknown>; redacted: string[] } {
+export function redactSecrets(config: Record<string, unknown>, includeSecrets = false, scrubStrings = false): { config: Record<string, unknown>; redacted: string[] } {
   const redacted: string[] = [];
   const walk = (value: unknown, path: string, depth: number): unknown => {
     if (depth > MAX_CONFIG_DEPTH) {
@@ -41,6 +42,15 @@ export function redactSecrets(config: Record<string, unknown>, includeSecrets = 
       return undefined;
     }
     if (Array.isArray(value)) return value.map((v, i) => walk(v, `${path}[${i}]`, depth + 1));
+    if (typeof value === "string") {
+      // 第 47 批：导出时字符串值过脱敏——密钥不只藏在密钥命名的键下，
+      // base_url 的 query、备注字段里也会带；includeSecrets 时不扫
+      // （用户已显式自担风险，见 configCli 的 stderr 警告）。
+      if (!scrubStrings) return value;
+      const scrubbed = scrubSecretText(value);
+      if (scrubbed !== value) redacted.push(`${path}（字符串值含疑似密钥，已脱敏）`);
+      return scrubbed;
+    }
     if (!isPlainObject(value)) return value;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
@@ -62,7 +72,8 @@ export function redactSecrets(config: Record<string, unknown>, includeSecrets = 
 
 /** 组装导出内容。 */
 export function exportConfig(config: Record<string, unknown>, opts: { includeSecrets?: boolean; now?: string } = {}): ExportResult {
-  const { config: clean, redacted } = redactSecrets(config, opts.includeSecrets ?? false);
+  const includeSecrets = opts.includeSecrets ?? false;
+  const { config: clean, redacted } = redactSecrets(config, includeSecrets, !includeSecrets);
   return {
     payload: {
       format: CONFIG_FORMAT,

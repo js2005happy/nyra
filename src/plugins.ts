@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { join, resolve, dirname, basename, sep } from "node:path";
 import { parseSkillFile } from "./skills.ts";
+import { buildChildEnv } from "./childEnv.ts";
 
 export const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** 内置技能硬保护集：插件不得用这些名字顶替随仓库发布的技能。 */
@@ -351,7 +352,9 @@ function resolveSource(source: string): { kind: "local" | "git"; dir: string; cl
       mkdirSync(tmp, { recursive: true });
       execFileSync("git", ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")], {
         timeout: 60000, stdio: "pipe", encoding: "utf-8",
-        env: { ...process.env, GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" },
+        // 第 47 批：git 子进程环境走白名单（HOME 在内，~/.ssh 密钥文件照常
+        // 可用），只显式补两个非密钥的 git 开关；密钥类 env 不进 clone。
+        env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
       });
     } catch (err: unknown) {
       try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }

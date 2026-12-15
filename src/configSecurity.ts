@@ -4,7 +4,7 @@
 // 避免"导出时剔除了、导入时又写回去"这类两边不一致的坑。
 
 /** 键名命中即视为密钥：导出时剔除，导入时忽略（绝不覆盖本机凭据）。 */
-export const SECRET_KEY_RE = /(api[_-]?key|apikey|secret|token|password|passwd|credential|private[_-]?key|authorization)/i;
+export const SECRET_KEY_RE = /(api[_-]?key|apikey|secret|token|password|passwd|credential|private[_-]?key|authorization|cookie|(^|[_-])auth([_-]|$)|pwd|passphrase|^key$|access_key|signing_key|session|dsn|webhook)/i;
 
 /**
  * 原型污染键：任意深度出现都拒绝/过滤（第 46 批）。

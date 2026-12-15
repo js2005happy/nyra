@@ -26,6 +26,7 @@ import {
   newToolContext,
   executeTool,
   executeToolIdempotent,
+  idempotencyKey,
   resumeWriteAlreadyDone,
   checkApproval,
   classifierFromConfig,
@@ -170,6 +171,7 @@ import {
 import { createKanbanTask, startKanbanTask, verifyKanbanTask, completeKanbanTask, failKanbanTask } from "./kanban.ts";
 import { appendInbox } from "./tasks.ts";
 import { CheckpointStore } from "./checkpoints.ts";
+import { scrubSecretText, scrubSecretValue } from "./secretScrub.ts";
 import { ShadowSnapshotStore, buildRestoreNote, type RestoreMode, type RestoreResult, type ShadowSnapshotNotice } from "./shadowSnapshots.ts";
 import { ConversationStore } from "./conversations.ts";
 import { randomBytes } from "node:crypto";
@@ -2567,10 +2569,16 @@ export class Agent {
         const argsRaw = (fn.arguments as string) || "{}";
         let args: Record<string, unknown> | null = null;
         try { args = JSON.parse(argsRaw) as Record<string, unknown>; } catch { args = null; }
+        // 第 47 批：事件参数发脱敏版——tool_start 会流向 ACP/AG-UI/
+        // 控制台等观察器，参数原文（含密钥形态）不外发；指纹按原文
+        // 参数算（args_hash 只有哈希，下游续跑去重认它）。
         this.emit("tool_start", {
           id: (tc.id as string) ?? "",
           name: fnName,
-          arguments: args !== null && typeof args === "object" ? args : argsRaw,
+          arguments: args !== null && typeof args === "object" ? scrubSecretValue(args) : scrubSecretText(argsRaw),
+          ...(args !== null && typeof args === "object" && !Array.isArray(args)
+            ? { args_hash: idempotencyKey(fnName, args) }
+            : {}),
         });
         // G-P1-15：工具调用子 span（tool.<名字>），挂在根 span 下面。
         const toolTracer = this.telemetry();
@@ -2684,7 +2692,9 @@ export class Agent {
               newly.map((s) => renderSkill(s, skillRenderOptionsFor({ mode: this.mode, workdir: this.workdir, home: this.home }))).join("\n\n");
           }
         }
-        this.emit("tool_result", { id: (tc.id as string) ?? "", name: fnName, result });
+        // 第 47 批：事件结果同样发脱敏版（进模型上下文的 result 不变，
+        // executeTool 出口已脱敏；这里兜住非 executeTool 路径的结果）。
+        this.emit("tool_result", { id: (tc.id as string) ?? "", name: fnName, result: scrubSecretText(result) });
         // 第 1 批 G-P0-4：单写者门刚拦下的写调用，进事件链——拦了谁、
         // 拦了哪个文件、当时谁拿着名额，事后能查（事件里只记相对路径）。
         if (this.ctx.lastWriteGateDenial) {

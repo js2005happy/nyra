@@ -13,12 +13,13 @@
 //   2. daemon 端：每条 exec 一个子进程，流式回传 stdout/stderr，最后回 exit
 //   3. 客户端：`run()` 聚合成 Nyra 现有工具层需要的形状
 //
-// 零运行时依赖（只用 node 内置）——这样它能在没有 bun 的机器上单文件编译自证。
+// 零运行时依赖（node 内置 + 叶模块 childEnv 的环境白名单）。
 
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
+import { buildChildEnv } from "./childEnv.ts";
 
 /** 协议版本：客户端与服务端各带一份，不匹配就拒绝（避免半升级错配）。 */
 export const EXEC_PROTOCOL_VERSION = 1;
@@ -193,6 +194,8 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       shell: true,
       // spawn 只用上面校验过的 cwd 值，不回头读原始请求字段。
       cwd,
+      // 第 47 批：daemon 子进程环境走白名单，daemon 进程自身的密钥不下传。
+      env: buildChildEnv(),
       windowsHide: true,
       detached: process.platform !== "win32",
     });

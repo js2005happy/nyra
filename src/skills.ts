@@ -3,6 +3,7 @@ import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readCached } from "./readCache.ts";
+import { buildChildEnv } from "./childEnv.ts";
 
 export interface Skill {
   name: string;
@@ -405,6 +406,8 @@ export function expandInlineCommands(
       console.error(`[skill:${skillName}] 执行内联命令：${cmd}`);
       const out = execSync(cmd, {
         cwd,
+        // 第 47 批：内联命令子进程环境走白名单，密钥不漏进技能命令。
+        env: buildChildEnv(),
         timeout,
         maxBuffer: 1024 * 1024,
         stdio: ["ignore", "pipe", "pipe"],

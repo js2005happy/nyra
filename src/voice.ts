@@ -20,6 +20,7 @@ import { Provider } from "./providers.ts";
 import type { ProviderLike } from "./providers.ts";
 import { formatBytes } from "./bot/attachments.ts";
 import { getRealtimeVoiceProvider, listRealtimeVoiceProviders, resolveRealtimeVoiceProviderName } from "./realtimeVoice.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 
 /** 缺口 15：语音的配置（config.json 的 voice 一节，未配用默认值）。 */
 export interface VoiceConfig {
@@ -317,7 +318,8 @@ export async function transcribeCloud(
     throw new Error(`云端转写请求失败：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!resp.ok) {
-    const body = await resp.text().catch(() => "");
+    // 第 47 批：上游错误体截断前先脱敏（本客户端 key 作 knownValues）。
+    const body = scrubSecretText(await resp.text().catch(() => ""), [endpoint.apiKey]);
     throw new Error(`云端转写失败（HTTP ${resp.status}）：${body.slice(0, 200) || "当前 provider 可能不支持语音接口，换一个支持语音的 provider 或装本地 whisper.cpp"}`);
   }
   const data = (await resp.json()) as Record<string, unknown>;
@@ -380,7 +382,8 @@ export async function synthesizeSpeech(
     throw new Error(`云端合成请求失败：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!resp.ok) {
-    const body = await resp.text().catch(() => "");
+    // 第 47 批：上游错误体截断前先脱敏（本客户端 key 作 knownValues）。
+    const body = scrubSecretText(await resp.text().catch(() => ""), [endpoint.apiKey]);
     throw new Error(`云端合成失败（HTTP ${resp.status}）：${body.slice(0, 200) || "当前 provider 可能不支持语音接口，换一个支持语音的 provider"}`);
   }
   const bytes = Buffer.from(await resp.arrayBuffer());

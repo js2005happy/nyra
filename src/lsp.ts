@@ -18,6 +18,7 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
+import { buildChildEnv } from "./childEnv.ts";
 
 export class LspError extends Error {
   constructor(message: string) { super(message); this.name = "LspError"; }
@@ -172,17 +173,9 @@ export class LspClient {
   }
 
   private subprocessEnv(): Record<string, string> {
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v === undefined) continue;
-      // 代理变量可能带凭据：剥掉凭据段，与 MCP 同规则。
-      if (["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"].includes(k)) {
-        env[k] = v.replace(/\/\/[^@/]+@/, "//");
-        continue;
-      }
-      env[k] = v;
-    }
-    return env;
+    // 第 47 批：语言服务器子进程环境走白名单（代理凭据段由 buildChildEnv
+    // 统一剥离）；此前整份 process.env 透传，模型 Key 等密钥会漏进去。
+    return buildChildEnv();
   }
 
   private start(): void {

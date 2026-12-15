@@ -21,6 +21,7 @@ import { existsSync } from "node:fs";
  * 不 import 任何 src 内模块，这里静态导入不会形成循环导入。
  */
 import { cancelErrorFromSignal } from "./cancel.ts";
+import { buildChildEnv } from "./childEnv.ts";
 
 export type SeatbeltMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -154,7 +155,8 @@ export async function runSeatbelt(
     let settled = false;
     const child = spawn(bin, ["-p", profile, "/bin/sh", "-c", command], {
       cwd: opts.workdir,
-      env: process.env,
+      // 第 47 批：子进程环境走白名单，密钥不进沙箱（与 bwrap 同口径）。
+      env: buildChildEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

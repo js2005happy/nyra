@@ -333,12 +333,13 @@ function bwrapBaseArgs(opts: { workdir: string; allowNet: boolean; mode: Sandbox
   args.push("--die-with-parent");
   // M4：seccomp 拒单（fd 由调用方在 spawn 时传进子进程，见 runSandboxed）。
   if (opts.seccompFd !== undefined) args.push("--seccomp", String(opts.seccompFd));
-  // 环境白名单（第四份审计 P0）：传了 env 就先清空再逐个放行，不再透传
-  // 整份 process.env；没传 env 的调用方（eval 的 buildBwrapArgv）保持原样。
-  if (opts.env) {
-    args.push("--clearenv");
-    for (const [key, value] of Object.entries(opts.env)) args.push("--setenv", key, value);
-  }
+  // 第 47 批：不再生成 --clearenv/--setenv。bwrap 默认把自身环境原样传给
+  // 沙箱内进程（本机 bwrap 实测：FOO=hello bwrap … sh -c 'echo $FOO' 有值），
+  // 所以环境收口靠 spawn 侧的 env（白名单 + 显式变量，见 runSandboxed /
+  // mcp.ts / eval 的 cleanEvalEnv）。--setenv 把变量值写进 bwrap 的 argv，
+  // 同机其他用户能从 /proc/<pid>/cmdline 读到显式变量（如 Vault 代填凭证），
+  // spawn env 不进 argv。opts.env 保留在签名里兼容调用方，但不再展开成参数；
+  // 调用方必须自己把同一份 env 传给 spawn，否则沙箱会继承整份 process.env。
   // 只读挂载系统目录：只挂真实存在的，不存在的跳过。
   for (const dir of ["/usr", "/lib", "/lib64", "/bin", "/etc"]) {
     if (existsSync(dir)) args.push("--ro-bind", dir, dir);
@@ -384,8 +385,8 @@ export interface RunSandboxedOptions {
   onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
   /**
    * 额外环境变量（缺口 42 第二批：电脑 Vault 代填凭证用）。只做显式声明的
-   * 变量——与白名单合并后传进沙箱（bwrap 加 --clearenv，不再透传整份
-   * process.env）；不传时只传白名单变量。
+   * 变量——与白名单合并后经 spawn env 传进沙箱（不进 bwrap argv，
+   * 不透传整份 process.env）；不传时只传白名单变量。
    */
   env?: Record<string, string> | undefined;
   /**
@@ -442,8 +443,8 @@ export async function runSandboxed(
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
   // 子进程环境走白名单（第四份审计 P0）：PATH/HOME/语言/代理 + 调用方
-  // 显式声明的变量；密钥类一律不传。bwrap 侧同样用这份 env 做
-  // --clearenv + --setenv，spawn 侧也用它（两边一致）。
+  // 显式声明的变量；密钥类一律不传。第 47 批起只经 spawn env 传给 bwrap
+  // （bwrap 默认继承自身环境给沙箱内进程），不再展开成 --setenv 参数。
   // M4：egressProxy 只设四个代理变量（代理本身由调用方起停）。
   const childEnv = buildChildEnv({
     ...opts.env,

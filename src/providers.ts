@@ -14,6 +14,7 @@ import { buildQuotaHandoff, type QuotaHandoff } from "./quotaHandoff.ts";
 import { filterHealthyChain, markDegraded } from "./modelHealth.ts";
 // 子进程环境白名单（第四份审计 P0）：childEnv.ts 是叶模块，只引 node 内置。
 import { buildChildEnv } from "./childEnv.ts";
+import { safeUrlForLog, scrubSecretText } from "./secretScrub.ts";
 
 export const RECOVERABLE_KINDS = ["quota", "rate_limit", "server", "timeout", "network"] as const;
 export type ProviderErrorKind =
@@ -380,7 +381,8 @@ export class Provider implements ProviderLike {
       if ((e as Error)?.name === "AbortError" || /aborted|timeout/i.test(msg)) {
         throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
       }
-      throw new ProviderError(this.redact(`网络错误，无法连接到 ${this.baseUrl}：${msg}`, headers.Authorization), { kind: "network" });
+      // 第 47 批：baseUrl 进错误文案前过 safeUrlForLog。
+      throw new ProviderError(this.redact(`网络错误，无法连接到 ${safeUrlForLog(this.baseUrl)}：${msg}`, headers.Authorization), { kind: "network" });
     } finally {
       clearTimeout(timer);
     }
@@ -438,7 +440,8 @@ export class Provider implements ProviderLike {
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       if ((e as Error)?.name === "AbortError") throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
-      throw new ProviderError(this.redact(`网络错误，无法连接到 ${this.baseUrl}：${msg}`, headers.Authorization), { kind: "network" });
+      // 第 47 批：baseUrl 进错误文案前过 safeUrlForLog。
+      throw new ProviderError(this.redact(`网络错误，无法连接到 ${safeUrlForLog(this.baseUrl)}：${msg}`, headers.Authorization), { kind: "network" });
     } finally {
       clearTimeout(timer);
     }
@@ -698,7 +701,9 @@ export class CliProvider implements ProviderLike {
   }
 
   redact(text: string): string {
-    return text;
+    // 第 47 批：不再恒等——Codex 子进程输出/错误里可能夹带 token 形状
+    // 的串（如它自己回显的登录信息），统一过脱敏。
+    return scrubSecretText(text);
   }
 
   async listModels(_timeout = 30): Promise<string[]> {
@@ -767,8 +772,10 @@ export class CliProvider implements ProviderLike {
         outputText = readFileSync(outputFile, "utf-8").trim();
       } catch { outputText = ""; }
       if (result.code !== 0) {
-        const detail = (result.stderr || result.stdout || "").slice(0, 1000);
-        throw new ProviderError(`Codex CLI 调用失败（退出码 ${result.code}）：${detail}`, { kind: classifyCodexError(detail) });
+        const rawDetail = result.stderr || result.stdout || "";
+        // 第 47 批：失败详情截断前先脱敏（分类仍看原文，文案只出脱敏版）。
+        const detail = this.redact(rawDetail).slice(0, 1000);
+        throw new ProviderError(`Codex CLI 调用失败（退出码 ${result.code}）：${detail}`, { kind: classifyCodexError(rawDetail) });
       }
       if (!outputText) outputText = lastMessageFromJsonl(result.stdout) ?? "";
       if (!outputText) throw new ProviderError("Codex CLI 没有返回可用的回复", { kind: "parse" });
@@ -786,7 +793,9 @@ export class CliProvider implements ProviderLike {
 }
 
 export function describeProvider(provider: ProviderLike): string {
-  return provider.redact(`${provider.name} / ${provider.model} @ ${provider.baseUrl}`).split("\n").join(" ");
+  // 第 47 批：baseUrl 展示先过 safeUrlForLog（用户自填的 baseUrl 可能
+  // 带 user:pass@ 或 query 里的 key）。
+  return provider.redact(`${provider.name} / ${provider.model} @ ${safeUrlForLog(provider.baseUrl)}`).split("\n").join(" ");
 }
 
 export interface SwitchRecord {

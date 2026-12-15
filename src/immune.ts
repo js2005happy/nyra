@@ -89,6 +89,16 @@ const SECRET_KIND_TEXT: Record<MemoryGateSecretKind, string> = {
   "sk-key": "疑似 API Key（sk- 开头）",
   "private-key": "疑似私钥",
   "bearer-token": "疑似 Bearer token",
+  "authorization-header": "疑似 Authorization 头凭据",
+  "password-assignment": "疑似 password 类赋值",
+  "secret-assignment": "疑似 secret/token/key 类赋值",
+  "jwt": "疑似 JWT",
+  "aws-access-key": "疑似 AWS access key",
+  "github-token": "疑似 GitHub token",
+  "slack-token": "疑似 Slack token",
+  "google-api-key": "疑似 Google API key",
+  "url-userinfo": "疑似 URL 里夹带的密码",
+  "verification-code": "疑似验证码",
 };
 
 function quarantineDir(home: string): string {

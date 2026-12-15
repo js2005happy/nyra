@@ -4,7 +4,7 @@
 //   nyra config import <file> [--dry-run] [--allow-dangerous]
 //
 // 退出码：0 成功；1 导入被拒绝/写入失败；2 用法错误。
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { loadConfig, saveConfig } from "./config.ts";
 import { t } from "./i18n.ts";
 import { exportConfig, previewImport, formatImportPreview } from "./configTransfer.ts";
@@ -40,11 +40,17 @@ export function handleConfig(argv: string[], home: string): number {
   const config = loadConfig(home);
 
   if (args.sub === "export") {
+    if (args.includeSecrets) {
+      process.stderr.write("警告：--include-secrets 会把密钥明文写进导出内容，请勿分享或提交到版本库。\n");
+    }
     const { payload, redacted } = exportConfig(config, { includeSecrets: args.includeSecrets });
     const json = JSON.stringify(payload, null, 2) + "\n";
     if (args.out) {
       try {
-        writeFileSync(args.out, json, "utf-8");
+        // 导出文件可能含配置细节（include-secrets 时含明文密钥）：0600，
+        // 既有文件覆盖时一并收紧。
+        writeFileSync(args.out, json, { encoding: "utf-8", mode: 0o600 });
+        try { chmodSync(args.out, 0o600); } catch { /* Windows 无 POSIX 权限位 */ }
       } catch (err) {
         process.stderr.write(`写文件失败：${err instanceof Error ? err.message : String(err)}\n`);
         return 1;

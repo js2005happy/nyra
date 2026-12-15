@@ -13,8 +13,9 @@
 //      转述、编造、拼凑的都拒绝；1–8 条，缺依据直接拒绝。
 //   ② 只认主对话 + 当前用户回合——无人值守巡查（automation）与子 agent
 //      不能写全局记忆；想记的东西交回主对话。
-//   ③ 秘密拦截——sk-…、私钥、Bearer token 一律拒绝写入记忆，拒绝记录里
-//      只记命中的种类名，不记匹配到的原文。
+//   ③ 秘密拦截——与统一脱敏 secretScrub 同形态的密钥（sk-…、私钥、Bearer、
+//      password/secret 赋值、JWT、AKIA、ghp_、URL userinfo、验证码等）
+//      一律拒绝写入记忆，拒绝记录里只记命中的种类名，不记匹配到的原文。
 //   ④ 拒绝留痕——每次拒绝都记进拒绝账本，不静默跳过。
 //
 // 本模块不 import tools.ts / agent.ts（工具层调它，不是它调工具层）；
@@ -27,6 +28,7 @@ import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { scrubHandoffText } from "./quotaHandoff.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { detectSecretKind as detectSecretKindShared, type SecretKind } from "./secretScrub.ts";
 
 /** 结构化记忆条目账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const MEMORY_GATE_ENTRIES_FILE = "memory-entries.jsonl";
@@ -46,7 +48,8 @@ export const MEMORY_ENTRY_SOURCEREFS_MAX = 20;
 
 export type MemoryGateScope = "user" | "project" | "org";
 export type MemoryGateStatus = "confirmed" | "proposed" | "deleted";
-export type MemoryGateSecretKind = "sk-key" | "private-key" | "bearer-token";
+/** 种类表与统一脱敏 secretScrub 的 detectSecretKind 一致（只报种类，不回显原文）。 */
+export type MemoryGateSecretKind = SecretKind;
 
 /** 结构化记忆条目（Kooyu 的 memory_entries 表在 Nyra 的对位）。 */
 export interface MemoryGateEntry {
@@ -97,19 +100,14 @@ export class MemoryGateError extends Error {
   }
 }
 
-const SECRET_PATTERNS: { kind: MemoryGateSecretKind; re: RegExp }[] = [
-  { kind: "sk-key", re: /\bsk-[A-Za-z0-9_-]{8,}\b/ },
-  { kind: "private-key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
-  { kind: "bearer-token", re: /\bBearer\s+[A-Za-z0-9._~+/-]{16,}\b/ },
-];
-
-/** 文本里是否含密钥类内容；返回命中的种类名（不回显匹配到的原文）。 */
+/**
+ * 文本里是否含密钥类内容；返回命中的种类名（不回显匹配到的原文）。
+ * 形态与统一脱敏 secretScrub 一致：sk-/xai-、私钥、Bearer/Authorization 头、
+ * password/secret 等赋值、JWT、AKIA、ghp_/github_pat_、xox、AIza、
+ * URL userinfo、验证码附近的数字都在拦截之列。
+ */
 export function detectSecretKind(text: string): MemoryGateSecretKind | null {
-  if (typeof text !== "string") return null;
-  for (const { kind, re } of SECRET_PATTERNS) {
-    if (re.test(text)) return kind;
-  }
-  return null;
+  return detectSecretKindShared(text);
 }
 
 /**
@@ -264,10 +262,23 @@ export function evidenceReasonText(reason: string): string {
   return `引用依据校验未通过（${reason}）`;
 }
 
-function secretKindText(kind: MemoryGateSecretKind): string {
-  if (kind === "sk-key") return "sk- 开头的密钥";
-  if (kind === "private-key") return "私钥";
-  return "Bearer token";
+/** 种类的人读说法（只说种类，不带原文）；tools.ts 的 memory_append 拒绝文案共用。 */
+export function secretKindText(kind: MemoryGateSecretKind): string {
+  switch (kind) {
+    case "sk-key": return "sk-/xai- 开头的密钥";
+    case "private-key": return "私钥";
+    case "bearer-token": return "Bearer token";
+    case "authorization-header": return "Authorization 头里的凭据";
+    case "password-assignment": return "password 类赋值";
+    case "secret-assignment": return "secret/token/key 类赋值";
+    case "jwt": return "JWT";
+    case "aws-access-key": return "AWS access key";
+    case "github-token": return "GitHub token";
+    case "slack-token": return "Slack token";
+    case "google-api-key": return "Google API key";
+    case "url-userinfo": return "URL 里夹带的密码";
+    case "verification-code": return "验证码";
+  }
 }
 
 // ---- 账本读写（append-only jsonl，0600 + fsync；坏行跳过；同 id+revision 不重复追加） ----

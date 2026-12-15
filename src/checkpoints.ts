@@ -3,7 +3,7 @@
 // 外部改动即中止、元数据篡改即拒绝、2 MiB 上限、每任务最多 20 个文件。
 import { createHash, randomBytes } from "node:crypto";
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   rmSync, statSync,
 } from "node:fs";
 import { join, resolve, relative, dirname, sep } from "node:path";
@@ -67,7 +67,9 @@ export class CheckpointStore {
   }
 
   private newRecord(): [string, CheckpointRecord] {
-    mkdirSync(this.directory, { recursive: true });
+    // 检查点记录含改前原文（base64）：目录 0700，既有目录一并收紧。
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    try { chmodSync(this.directory, 0o700); } catch { /* Windows 无 POSIX 权限位 */ }
     const name = `${String(process.hrtime.bigint()).padStart(20, "0")}-${randomBytes(6).toString("hex")}.json`;
     return [join(this.directory, name), { version: 1, workdir: this.workdir, undone: false, files: {} }];
   }
@@ -113,7 +115,12 @@ export class CheckpointStore {
 
   private save(path: string, record: CheckpointRecord): void {
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new CheckpointError("检查点元数据路径不安全");
-    atomicWrite(path, Buffer.from(JSON.stringify(record, null, 0), "utf-8"));
+    // 记录文件含改前原文：0600（不走 atomicWrite 的保留权限口径，
+    // 那条是给用户文件本体的）；目录同理 0700。
+    atomicWriteFileSync(path, Buffer.from(JSON.stringify(record, null, 0), "utf-8"), {
+      durability: "sync", mode: 0o600, dirMode: 0o700,
+    });
+    try { chmodSync(dirname(path), 0o700); } catch { /* Windows 无 POSIX 权限位 */ }
   }
 
   private records(): [string, CheckpointRecord][] {

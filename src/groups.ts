@@ -21,13 +21,16 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Agent, AgentError } from "./agent.ts";
@@ -595,10 +598,23 @@ export class GroupStore {
       raw = readFileSync(keyPath);
       if (raw.length !== 32) throw new GroupError("群聊本机密钥文件已损坏：groups.key");
     } else {
+      // 第 47 批：目录 0700 + openSync "wx" 0600 原子创建——旧写法先
+      // writeFileSync（默认 0666&~umask）再 chmod，中间有宽权限窗口，
+      // 且两个进程同时首次生成会互相覆盖、已加密条目解不开。
+      // wx 撞 EEXIST 说明另一进程刚建好，改读它那份。
+      mkdirSync(this.home, { recursive: true, mode: 0o700 });
+      if (process.platform !== "win32") {
+        try { chmodSync(this.home, 0o700); } catch { /* ignore */ }
+      }
       raw = randomBytes(32);
-      mkdirSync(this.home, { recursive: true });
-      writeFileSync(keyPath, raw);
-      try { chmodSync(keyPath, 0o600); } catch { /* ignore */ }
+      try {
+        const fd = openSync(keyPath, "wx", 0o600);
+        try { writeSync(fd, raw); } finally { closeSync(fd); }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+        raw = readFileSync(keyPath);
+        if (raw.length !== 32) throw new GroupError("群聊本机密钥文件已损坏：groups.key");
+      }
     }
     // 内容哈希作缓存签名（32 字节读+哈希可忽略）：原地同大小轮换也失效。
     const signature = createHash("sha256").update(raw).digest("hex");

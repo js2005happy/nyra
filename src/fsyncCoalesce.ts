@@ -94,8 +94,20 @@ export function atomicWriteFileSync(
   const mode = opts.mode === undefined ? 0o600 : opts.mode;
   const dir = dirname(path);
   mkdirSync(dir, opts.dirMode === undefined ? { recursive: true } : { recursive: true, mode: opts.dirMode });
-  const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  const fd = openSync(tmp, "w", mode ?? 0o666);
+  // 第 47 批：tmp 用 "wx" 排他创建——"w" 会跟随预置的同名符号链接把
+  // 内容写到链接目标（同机攻击者可预埋链接），wx 撞名直接 EEXIST，
+  // 换个随机名重试（上限 8 次，撞满说明目录里全是预埋文件，抛错）。
+  let tmp = "";
+  let fd = -1;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    tmp = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+    try {
+      fd = openSync(tmp, "wx", mode ?? 0o666);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST" || attempt === 7) throw err;
+    }
+  }
   try {
     if (typeof data === "string") writeSync(fd, data, null, "utf-8");
     else writeSync(fd, data);

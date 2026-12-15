@@ -23,6 +23,7 @@ import {
   type DeciderInput,
   type DeciderResult,
 } from "./decider.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 
 export const JEV_BASE_URL = "https://api.typesafe.ai";
 export const JEV_SYSTEMONE_PATH = "/v1/systemone";
@@ -139,7 +140,9 @@ export class JevDecider implements Decider {
       body: JSON.stringify(buildJevRequest(input, this.model)),
     });
     if (!res.ok) {
-      throw new Error(`Jev 调用失败（HTTP ${res.status}）：${await res.text()}`.slice(0, 500));
+      // 第 47 批：上游错误体截断前先脱敏（本客户端 key 作 knownValues）。
+      const body = scrubSecretText(await res.text(), [this.apiKey]);
+      throw new Error(`Jev 调用失败（HTTP ${res.status}）：${body}`.slice(0, 500));
     }
     return parseJevResponse(await res.json(), input);
   }

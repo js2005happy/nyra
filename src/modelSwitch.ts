@@ -24,17 +24,13 @@ import { recordQuotaHandoff } from "./quotaHandoff.ts";
 import { monthKeyString } from "./usageLedger.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 
 /** 模型切换审计文件（SIEM 导出第 7 个来源，见 costCaps.ts 的 AUDIT_SOURCES）。 */
 export const MODEL_SWITCH_AUDIT_FILE = "model-switch-audit.jsonl";
 
 /** 报错原文最长保留 500 字（与 stderr 的 120 字提示不同：审计要留真实报错，不只留半句）。 */
 export const SWITCH_ERROR_MAX_CHARS = 500;
-
-/** 与 runs.ts redact() 同口径：≥32 字连续词串当疑似密钥掩掉。 */
-const LONG_TOKEN_RE = /[A-Za-z0-9_\-]{32,}/g;
-/** sk- 开头的短 Key 样字符串（LONG_TOKEN_RE 盖不到短的）。 */
-const SK_KEY_RE = /\bsk-[A-Za-z0-9_\-]{8,}\b/g;
 
 export interface ModelSwitchAuditEntry {
   at: string;
@@ -60,13 +56,13 @@ export interface ModelSwitchAuditEntry {
 }
 
 /**
- * 报错原文脱敏：home 目录换 [home]、Key 样字符串与 ≥32 字连续词串换
- * <redacted>、超长截断。只做字符串处理，不改语义、不编新报错。
+ * 报错原文脱敏：home 目录换 [home]、密钥形态走统一脱敏 secretScrub
+ * （占位 [已隐藏]）、超长截断。只做字符串处理，不改语义、不编新报错。
+ * home 为空时不替换（split("") 会把文本切成单字，见 quotaHandoff 同款守卫）。
  */
 export function scrubSwitchError(text: string, home: string): string {
-  let out = text.split(home).join("[home]");
-  out = out.replace(SK_KEY_RE, "<redacted>");
-  out = out.replace(LONG_TOKEN_RE, "<redacted>");
+  let out = home ? text.split(home).join("[home]") : text;
+  out = scrubSecretText(out);
   if (out.length > SWITCH_ERROR_MAX_CHARS) out = out.slice(0, SWITCH_ERROR_MAX_CHARS - 1) + "…";
   return out;
 }

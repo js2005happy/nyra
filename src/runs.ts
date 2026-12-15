@@ -25,6 +25,8 @@ import { ApprovalRequired} from "./tools.ts";
 import { checkApproval, checkShellDenied, defaultShell, wrapShellCommand, workspaceShellCwd, idempotencyKey, RESUME_IDEMPOTENT_TOOLS, type ToolContext} from "./tools.ts";
 import { loadSession, resolveNyraHome, saveSession} from "./memory.ts";
 import { scheduleCoalescedFsync} from "./fsyncCoalesce.ts";
+import { scrubSecretText } from "./secretScrub.ts";
+import { buildChildEnv } from "./childEnv.ts";
 import { t as tr } from "./i18n.ts";
 
 export const RUN_STATUSES = new Set(
@@ -922,14 +924,11 @@ return new Date().toISOString().replace(/\+00:00$/, "Z");
 
 export function redact(text: unknown): string | null {
 if (text === null || text === undefined) return null;
-let s = String(text);
-const patterns = [
-/\b(?:sk|xai)-[\w-]+/g,
-/\bBearer\s+\S+/gi,
-/\b(?:api[_-]?key|token|authorization)\s*[:=]\s*[^\s,;]+/gi,
-/(?<![\w])[A-Za-z0-9+/=_-]{32,}(?![\w])/g,
-];
-for (const p of patterns) s = s.replace(p, "[已隐藏]");
+// 先过统一脱敏（secretScrub：赋值/JWT/URL userinfo/验证码等形态），
+// 再保留事件账本的旧口径 ≥32 字长串 blanket 规则——账本是落盘证据链，
+// 口径只许更严不许更松，所以这一条不随统一脱敏一起去掉。
+let s = scrubSecretText(String(text));
+s = s.replace(/(?<![\w])[A-Za-z0-9+/=_-]{32,}(?![\w])/g, "[已隐藏]");
 return s;
 }
 
@@ -1135,7 +1134,7 @@ return { exit_code: null, passed: false, output: raw.slice(-4000), timeout: raw.
 return { exit_code: exitCode, passed: exitCode === 0, output: raw.slice(-4000)};
 }
 try {
-const completed = spawnSync(wrapShellCommand(command), { shell: defaultShell(), cwd: String(cwd), encoding: "utf-8", timeout: timeout * 1000});
+const completed = spawnSync(wrapShellCommand(command), { shell: defaultShell(), cwd: String(cwd), encoding: "utf-8", timeout: timeout * 1000, env: buildChildEnv()});
 if (completed.error && String((completed.error as Error).message).includes("ETIMEDOUT")) {
 return { exit_code: null, passed: false, output: combine(completed.stdout?? "", completed.stderr?? ""), timeout: true};
 }
@@ -1650,7 +1649,7 @@ if (kind === "voice_input" || kind === "voice_speak") {
 if (["tool_start", "tool_result", "final", "max_turns", "snapshot", "restore", "model_switch", "parallel_delegate", "hook_blocked", "reviewer_verdict", "patrol_write_blocked", "delegate_start", "delegate_end", "llm_span", "tool_span", "vision_input", "voice_input", "voice_speak", "office_exported", "media_ingested", "redline_changed", "redline_blocked", "soul_tenet_added", "soul_tenet_removed", "soul_tenet_changed", "soul_invariant_blocked", "run_cancelled"].includes(kind)) {
 const fields = {...data};
 if (kind === "tool_start" && typeof data.id === "string" && data.arguments !== null && typeof data.arguments === "object" && !Array.isArray(data.arguments)) {
-const key = idempotencyKey(String(data.name ?? ""), data.arguments as Record<string, unknown>);
+const key = typeof data.args_hash === "string" && data.args_hash ? data.args_hash : idempotencyKey(String(data.name ?? ""), data.arguments as Record<string, unknown>);
 this.argsHashes.set(data.id, key);
 fields.args_hash = key;
 }

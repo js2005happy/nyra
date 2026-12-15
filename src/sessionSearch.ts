@@ -8,11 +8,12 @@
 // 不用全量重建；索引文件 ~/.nyra/conversations.db，损坏可删了重建
 // （只丢搜索索引，不丢会话本身——会话原文另在 saveSession 的 JSON 里）。
 // 本文件只做搜索、分组、导出与证据记录，不直接写索引。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ConversationStore, type MessageRow } from "./conversations.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { EvidenceStore } from "./evidence.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 
 const SNIPPET_MAX_CHARS = 300;
 const CONTEXT_MAX_CHARS = 200;
@@ -263,7 +264,10 @@ export async function exportSessionMarkdown(home: string | null | undefined, ses
       lines.push(`### [${row.role}] ${iso(row.created_at)}`, "", row.text, "");
     }
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, lines.join("\n"), "utf-8");
+    // 第 47 批：导出前整段脱敏（会话原文里可能有贴进来的密钥），
+    // 文件 0600，既有文件覆盖时一并收紧。
+    writeFileSync(path, scrubSecretText(lines.join("\n")), { encoding: "utf-8", mode: 0o600 });
+    try { chmodSync(path, 0o600); } catch { /* Windows 无 POSIX 权限位 */ }
     return { path, messages: rows.length };
   } finally {
     store.close();

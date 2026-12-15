@@ -12,8 +12,8 @@
 // “谁批准续跑”的权限问题）。
 //
 // 本模块不 import modelSwitch.ts（它 import providers.ts，providers.ts
-// 又 import 本模块，静态 import 会成环）：脱敏正则与截断口径与
-// modelSwitch.ts 的 scrubSwitchError 同款，本地各抄一份。
+// 又 import 本模块，静态 import 会成环）：脱敏走统一模块 secretScrub
+// （叶模块，不成环），截断口径与 modelSwitch.ts 的 scrubSwitchError 同款。
 // providers.ts 只在切换点调 buildQuotaHandoff（纯函数，不碰磁盘）；
 // 落盘由 recordModelSwitch 里顺带做（见 modelSwitch.ts），各路 onSwitch
 // 回调（CLI / 网关 / 群聊）共用同一条漏斗。
@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import type { ChatMessage } from "./providers.ts";
 import type { SwitchTrigger } from "./providers.ts";
+import { scrubSecretText } from "./secretScrub.ts";
 
 /** 限流接力记录文件（append-only 0600，写失败不抛错）。 */
 export const QUOTA_HANDOFF_FILE = "quota-handoffs.jsonl";
@@ -68,17 +69,13 @@ export function isQuotaErrorText(text: string): boolean {
   return matchesAnyPattern(text, QUOTA_TEXT_PATTERNS);
 }
 
-/** 与 modelSwitch.ts 的 scrubSwitchError 同口径：home 换 [home]、Key 样字符串与 ≥32 字连续词串换 <redacted>、超长截断。 */
-const LONG_TOKEN_RE = /[A-Za-z0-9_\-]{32,}/g;
-const SK_KEY_RE = /\bsk-[A-Za-z0-9_\-]{8,}\b/g;
-
+/** 与 modelSwitch.ts 的 scrubSwitchError 同口径：home 换 [home]、密钥形态走统一脱敏 secretScrub（占位 [已隐藏]）、超长截断。 */
 export function scrubHandoffText(text: string, home: string, maxChars = HANDOFF_TEXT_MAX_CHARS): string {
   // home 为空时不替换：`"".split("")` 会把文本切成单字再用 [home] 拼起来，
   // 直接毁掉原文（providers.ts 的切换点不知道 home，buildQuotaHandoff
   // 常在 home 为空时调；真正的 home 替换由 recordQuotaHandoff 落盘时补做）。
   let out = home ? (text || "").split(home).join("[home]") : (text || "");
-  out = out.replace(SK_KEY_RE, "<redacted>");
-  out = out.replace(LONG_TOKEN_RE, "<redacted>");
+  out = scrubSecretText(out);
   if (out.length > maxChars) out = out.slice(0, maxChars - 1) + "…";
   return out;
 }

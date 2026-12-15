@@ -159,7 +159,21 @@ function migrateLocked(legacy: string, target: string, staging: string): Migrati
 }
 
 /** 确保 ~/.nyra 存在且为 0700；不存在时创建。返回最终 home 路径。 */
-export function ensureNyraHome(homeDir: string = process.env.HOME ?? ""): string {
+export function ensureNyraHome(homeDirArg?: string): string {
+  const homeDir = homeDirArg ?? process.env.HOME ?? "";
+  // 第 47 批：NYRA_HOME 自定义目录此前没人建、没人收紧——各处 mkdir
+  // recursive 默认 0777&~umask，密钥/会话文件落在一个同机可读的目录里。
+  // 启动时（无参调用）建好并 chmod 0700（POSIX）；失败不崩（只读盘/
+  // 权限不足时后续写文件自己会报错，这里不拦启动）。符号链接不跟随
+  // chmod，免得把链接目标目录的权限改掉。
+  if (homeDirArg === undefined && process.env.NYRA_HOME) {
+    try {
+      mkdirSync(process.env.NYRA_HOME, { recursive: true, mode: 0o700 });
+      if (process.platform !== "win32" && !isSymlink(process.env.NYRA_HOME)) {
+        chmodSync(process.env.NYRA_HOME, 0o700);
+      }
+    } catch { /* 失败不崩，见上 */ }
+  }
   const result = migrateLegacyHome(homeDir);
   void result;
   const target = join(homeDir, NYRA_HOME_NAME);
