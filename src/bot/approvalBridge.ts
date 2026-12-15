@@ -39,14 +39,14 @@ export const BOT_APPROVALS_FILE = "bot-approvals.json";
 /** 第 40 批：审批账本终态项保留上限（pending 不淘汰，见 pruneTerminal）。 */
 export const BOT_APPROVAL_TERMINAL_KEEP = 1000;
 /**
- * 审批 id 长度（8 位 hex，聊天里手打也方便）。
- * 第 51 批登记：本想加长到 12 hex，但三渠道回调正则都写死
- * `([0-9a-f]{8})`（src/bot/channels/telegram|discord|slack.ts），
- * 本批不能改 channels——改长按钮就全失效。保持 8，等 channels 放宽
- * 正则（{8,12}）后同批改这里。
+ * 审批 id 长度（12 位 hex）：第 66 批由 8 位加长，猜中概率再降
+ * 16^4 倍；三渠道回调正则同批放宽为 `([0-9a-f]{8}|[0-9a-f]{12})`
+ * （src/bot/channels/telegram|discord|slack.ts），升级前已发出的
+ * 8 位旧卡按钮仍可点。注意交替顺序：8 位在前时正则引擎对 12 位
+ * 输入会回溯改走 12 位分支（$ 锚定），不会截断成前 8 位。
  */
-export const APPROVAL_ID_BYTES = 4;
-/** 按钮回调数据前缀（Telegram callback_data 上限 64 字节，id 只有 8 位，够用）。 */
+export const APPROVAL_ID_BYTES = 6;
+/** 按钮回调数据前缀（Telegram callback_data 上限 64 字节，id 12 位，够用）。 */
 export const APPROVAL_CALLBACK_PREFIX = "bot:";
 
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
@@ -64,7 +64,7 @@ export type ApprovalScope = "once" | "session" | "always";
 export const BOT_APPROVAL_GRANTS_FILE = "bot-approval-grants.json";
 
 export interface ApprovalGrant {
-  /** 授权 id（grant_<12hex>，与 8 位 hex 的审批 id 区分开）。 */
+  /** 授权 id（grant_<12hex>，靠 grant_ 前缀与审批 id 区分开）。 */
   id: string;
   tool: string;
   argsHash: string;
