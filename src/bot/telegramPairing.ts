@@ -24,6 +24,7 @@ import { resolveNyraHome } from "../memory.ts";
 import { atomicWriteJson } from "./dedupAndQuota.ts";
 import { withFileLock } from "../fileLock.ts";
 import { recordBotEvent } from "./approvalBridge.ts";
+import { ownerIdForChannel, policyRoleFor } from "./router.ts";
 import type { BotPolicy, BotRole } from "./types.ts";
 
 export const TELEGRAM_PAIRING_FILE = "telegram-pairing.json";
@@ -210,9 +211,13 @@ export function unbindTelegramChat(home: string, chatId: string): boolean {
   return removed;
 }
 
-/** 这个 chat 有没有绑定的 owner 角色（第一个配对的 owner 判定用）。 */
+/**
+ * 这个 chat 有没有绑定的 owner 角色（第一个配对的 owner 判定用）。
+ * 第 51 批：群绑定封顶 member（见 telegramRoleFor），群 chat（负数 id）
+ * 绑了 owner 也不算数、不挡第一个私聊配对成为 owner。
+ */
 export function hasBoundOwner(home: string): boolean {
-  return loadTelegramAllowlist(home).chats.some((c) => c.role === "owner");
+  return loadTelegramAllowlist(home).chats.some((c) => c.role === "owner" && !c.chatId.startsWith("-"));
 }
 
 /**
@@ -268,8 +273,10 @@ export function consumePairingCode(
       }
       return { ok: false, reason: "mismatch" };
     }
+    // 第 51 批：policy.owner 写了别的渠道（discord:…）不挡 Telegram
+    // 第一个配对成为机主；裸 id / telegram: 前缀才算已配 Telegram 机主。
     const role: AllowlistRole =
-      policy.owner === null && !hasBoundOwner(home) ? "owner" : "member";
+      ownerIdForChannel(policy, "telegram") === null && !hasBoundOwner(home) ? "owner" : "member";
     bindTelegramChatLocked(home, chatId, role, "pair", senderId, now);
     revokePairingCodeLocked(home);
     return { ok: true, role };
@@ -289,16 +296,19 @@ export function isTelegramChatAllowed(
   senderId: string,
   policy: BotPolicy,
 ): boolean {
-  if (policy.owner !== null && senderId === policy.owner) return true;
-  if (policy.admins.includes(senderId) || policy.members.includes(senderId)) return true;
+  // 第 51 批：policy 按 telegram 渠道匹配（裸 id / telegram:id 才算，
+  // 别渠道的复合键不放行 Telegram 消息）。
+  if (policyRoleFor("telegram", senderId, policy) !== "guest") return true;
   return loadTelegramAllowlist(home).chats.some((c) => c.chatId === chatId);
 }
 
 /**
  * 这条消息的角色（动态层）：config 的 owner/admins/members 优先（按
- * 发信人 id），再看账本里这个 chat 绑的角色，都没有是 guest。群聊里
- * 按发信人认 config 角色、按群 id 认账本角色——群被放行时群里没配角色
- * 的人按账本的群角色走。
+ * 发信人 id、telegram 渠道匹配），再看账本里这个 chat 绑的角色，都没
+ * 有是 guest。第 51 批：账本绑定只对私聊（chatId === senderId）给
+ * owner/admin；群聊里账本角色封顶 member——群被放行（哪怕 CLI 给群绑
+ * 了 owner）不等于群里任何人都是机主，群里没配 config 角色的人最多
+ * 是 member。
  */
 export function telegramRoleFor(
   home: string,
@@ -306,34 +316,49 @@ export function telegramRoleFor(
   senderId: string,
   policy: BotPolicy,
 ): BotRole {
-  if (policy.owner !== null && senderId === policy.owner) return "owner";
-  if (policy.admins.includes(senderId)) return "admin";
-  if (policy.members.includes(senderId)) return "member";
+  const configRole = policyRoleFor("telegram", senderId, policy);
+  if (configRole !== "guest") return configRole;
   const bound = loadTelegramAllowlist(home).chats.find((c) => c.chatId === chatId);
-  if (bound) return bound.role;
-  return "guest";
+  if (!bound) return "guest";
+  if (chatId !== senderId) return "member";
+  return bound.role;
 }
 
 /**
- * 审批白名单（动态层）：config 的 owner/admins，或私聊里绑了 owner/admin
+ * 审批人档位（动态层）：config 的 owner/admin，或私聊里绑了 owner/admin
  * 角色的 chat（私聊里 chatId 即 senderId）。群聊不认账本角色——群被放
  * 行不等于群里任何人都能批，群里批只能走 config 的 owner/admins。
+ * 返回档位供授权绑定记 grantedBy 角色（第 51 批）；不能批返回 null。
  */
+export function telegramApproverRole(
+  home: string,
+  senderId: string,
+  chatId: string,
+  policy: BotPolicy,
+): "owner" | "admin" | null {
+  const configRole = policyRoleFor("telegram", senderId, policy);
+  if (configRole === "owner" || configRole === "admin") return configRole;
+  if (chatId !== senderId) return null;
+  const bound = loadTelegramAllowlist(home).chats.find((c) => c.chatId === chatId);
+  return bound?.role === "owner" || bound?.role === "admin" ? bound.role : null;
+}
+
 export function telegramCanApprove(
   home: string,
   senderId: string,
   chatId: string,
   policy: BotPolicy,
 ): boolean {
-  if (policy.owner !== null && senderId === policy.owner) return true;
-  if (policy.admins.includes(senderId)) return true;
-  if (chatId !== senderId) return false;
-  const bound = loadTelegramAllowlist(home).chats.find((c) => c.chatId === chatId);
-  return bound?.role === "owner" || bound?.role === "admin";
+  return telegramApproverRole(home, senderId, chatId, policy) !== null;
 }
 
-/** 生效的 owner（notifier 用）：config 的 owner 优先，否则取账本里绑定的 owner chat。 */
+/**
+ * 生效的 owner（notifier 用）：config 的 Telegram 机主优先（裸 id 或
+ * telegram:id，剥前缀），否则取账本里绑定的 owner 私聊 chat（群绑定
+ * 封顶 member，不算机主）。
+ */
 export function effectiveTelegramOwner(home: string, policy: BotPolicy): string | null {
-  if (policy.owner !== null) return policy.owner;
-  return loadTelegramAllowlist(home).chats.find((c) => c.role === "owner")?.chatId ?? null;
+  const configOwner = ownerIdForChannel(policy, "telegram");
+  if (configOwner !== null) return configOwner;
+  return loadTelegramAllowlist(home).chats.find((c) => c.role === "owner" && !c.chatId.startsWith("-"))?.chatId ?? null;
 }

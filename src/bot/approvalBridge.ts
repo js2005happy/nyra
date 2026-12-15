@@ -32,13 +32,19 @@ import { resolveNyraHome } from "../memory.ts";
 import { scrubSecretText } from "../secretScrub.ts";
 import { RunStore } from "../runs.ts";
 import { atomicWriteJson, withBotFileLock } from "./dedupAndQuota.ts";
-import type { BotRole } from "./router.ts";
+import { policyRoleFor, roleRank, type BotRole } from "./router.ts";
 import type { BotPolicy } from "./types.ts";
 
 export const BOT_APPROVALS_FILE = "bot-approvals.json";
 /** 第 40 批：审批账本终态项保留上限（pending 不淘汰，见 pruneTerminal）。 */
 export const BOT_APPROVAL_TERMINAL_KEEP = 1000;
-/** 审批 id 长度（8 位 hex，聊天里手打也方便）。 */
+/**
+ * 审批 id 长度（8 位 hex，聊天里手打也方便）。
+ * 第 51 批登记：本想加长到 12 hex，但三渠道回调正则都写死
+ * `([0-9a-f]{8})`（src/bot/channels/telegram|discord|slack.ts），
+ * 本批不能改 channels——改长按钮就全失效。保持 8，等 channels 放宽
+ * 正则（{8,12}）后同批改这里。
+ */
 export const APPROVAL_ID_BYTES = 4;
 /** 按钮回调数据前缀（Telegram callback_data 上限 64 字节，id 只有 8 位，够用）。 */
 export const APPROVAL_CALLBACK_PREFIX = "bot:";
@@ -67,6 +73,28 @@ export interface ApprovalGrant {
   sessionKey: string | null;
   grantedBy: string;
   grantedAt: number;
+  /**
+   * 第 51 批：授权绑定的批准人档位与渠道。查授权时请求者角色须
+   * ≥ grantedByRole 且渠道一致——admin 批的授权不能被 member 骑，
+   * Telegram 批的授权不能在 Discord 用。旧账本没有这两项：按
+   * owner 档 + telegram 渠道处理（最严口径，旧授权只剩机主在
+   * Telegram 能骑，其余重新走审批生成新授权）。
+   */
+  grantedByRole?: BotRole;
+  grantedChannel?: string;
+  /**
+   * 第 51 批：群 session 授权绑发起人——群会话 key 是全群共享的，
+   * 不绑 sender 的话群里任何人同参数操作都能骑这条授权。私聊
+   * session key 本来就按 sender 分，不设此项。
+   */
+  boundSenderId?: string;
+}
+
+/** 查授权时请求者的上下文（渠道/发信人/角色档；见 findGrant）。 */
+export interface GrantLookupContext {
+  channel?: string;
+  senderId?: string;
+  role?: BotRole;
 }
 
 export interface PendingApproval {
@@ -81,6 +109,8 @@ export interface PendingApproval {
   argsHash: string;
   requestedBy: string;
   requestedByRole: BotRole;
+  /** 发起渠道（第 51 批；旧账本没有，decide 默认按桥的渠道判定）。 */
+  channel?: string;
   /** 提示消息的平台侧 id（决定后编辑这条消息写结论）。 */
   promptMessageId: string | null;
   /**
@@ -114,7 +144,11 @@ export interface BridgeDecision {
 
 export interface DecideResult {
   ok: boolean;
-  /** not-approver（不在白名单）/ not-found（没有这条或已处理）/ not-pending（已处理过）。 */
+  /**
+   * 失败一律 not-found（第 51 批 oracle 收口）：不存在 / 已处理 /
+   * 已过期 / 决定人不在白名单对外同一种回答，不给探 id 的人区分
+   * “这条存在但你批不了”和“根本没有”。真实原因只进审计。
+   */
   reason?: string;
   decision?: BridgeDecision;
 }
@@ -138,10 +172,19 @@ export interface ApprovalBridgeOptions {
   /**
    * 第 5 批：动态审批人判定（配对绑定的 owner/admin）。不传时只认
    * policy 的 owner/admins。传了时先问它——它要认配对账本（见
-   * telegramPairing.ts 的 telegramCanApprove）；返回 false 再回落到
-   * policy 判定（不把配对账本当唯一依据）。
+   * telegramPairing.ts 的 telegramApproverRole）；返回 false/null 再
+   * 回落到 policy 判定（不把配对账本当唯一依据）。
+   * 第 51 批：只在 telegram 渠道咨询它（配对账本是 Telegram 的，
+   * 其他渠道 runner 不该装、装了也不认）；返回档位字符串时授权
+   * 绑定记该档位，只返回 true 时按 admin 档记（保守下限）。
    */
-  isApprover?: (senderId: string, chatId: string) => boolean;
+  isApprover?: ((senderId: string, chatId: string) => boolean | "owner" | "admin" | null) | undefined;
+  /**
+   * 第 51 批：本桥服务的渠道（BotRunner 按适配器传）。canApprove /
+   * decide / requestApproval 没显式带渠道时按它判定 policy 复合键；
+   * 不传默认 telegram（旧调用方与裸 id 配置的兼容口径）。
+   */
+  channel?: string;
   /**
    * 第 5 批：审批卡片改投递目标（Deliver here）。不传时卡片发到
    * policy.approvalChatId 或发起的会话；传了且返回一个 chatId 时卡片
@@ -181,10 +224,62 @@ export function recordBotEvent(home: string, runId: string | null, type: string,
   }
 }
 
-/** 参数指纹：只记单向哈希，原文（命令、文件路径）绝不进审计与事件。 */
-export function approvalArgsHash(input: { tool: string; command?: unknown; fileTarget?: unknown; cwd?: unknown }): string {
+/**
+ * 稳定序列化（对象键排序、数组保序；undefined 记 null 与缺失区分不开
+ * 无妨——指纹只要求“同参数同指纹、异参数异指纹”）。只喂哈希，不落盘。
+ */
+function stableSerialize(value: unknown, seen: Set<object>): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "bigint") return JSON.stringify(`bigint:${value.toString()}`);
+  if (typeof value === "object") {
+    if (seen.has(value)) return JSON.stringify("[circular]");
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) return `[${value.map((v) => stableSerialize(v, seen)).join(",")}]`;
+      const rec = value as Record<string, unknown>;
+      const keys = Object.keys(rec).sort();
+      return `{${keys.map((k) => `${JSON.stringify(k)}:${stableSerialize(rec[k], seen)}`).join(",")}}`;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return JSON.stringify(String(value));
+}
+
+/**
+ * 参数指纹：只记单向哈希，原文（命令、文件路径、参数内容）绝不进
+ * 审计与事件。
+ * 第 51 批：带 args/summary 时把完整参数稳定序列化进哈希——此前只
+ * 认 command/fileTarget/cwd，write_file 同一路径换内容、memory_append
+ * 换文本都命中同一指纹，session/always 授权等于对该工具该目标全放行。
+ * 不带 args/summary 时保持旧公式（旧授权与旧调用方的指纹不变）。
+ */
+export function approvalArgsHash(input: {
+  tool: string;
+  command?: unknown;
+  fileTarget?: unknown;
+  cwd?: unknown;
+  /** 完整参数（approveFn 的 details 全量等）；只进哈希不落明文。 */
+  args?: unknown;
+  /** 审批摘要全文（常含内容预览）；只进哈希不落明文。 */
+  summary?: unknown;
+}): string {
   const h = createHash("sha256");
-  h.update(JSON.stringify({ tool: input.tool, command: input.command ?? null, fileTarget: input.fileTarget ?? null, cwd: input.cwd ?? null }));
+  if (input.args === undefined && input.summary === undefined) {
+    h.update(JSON.stringify({ tool: input.tool, command: input.command ?? null, fileTarget: input.fileTarget ?? null, cwd: input.cwd ?? null }));
+  } else {
+    h.update(stableSerialize({
+      tool: input.tool,
+      command: input.command ?? null,
+      fileTarget: input.fileTarget ?? null,
+      cwd: input.cwd ?? null,
+      args: input.args ?? null,
+      summary: input.summary ?? null,
+    }, new Set()));
+  }
   return h.digest("hex").slice(0, 12);
 }
 
@@ -209,6 +304,8 @@ export class ApprovalBridge {
   private readonly nowFn: () => number;
   /** 第 5 批：动态审批人判定与卡片改投（见 ApprovalBridgeOptions）。 */
   private readonly isApproverFn: ApprovalBridgeOptions["isApprover"];
+  /** 第 51 批：本桥服务的渠道（默认 telegram，见 ApprovalBridgeOptions.channel）。 */
+  readonly channel: string;
   private readonly approvalChatOverrideFn: ApprovalBridgeOptions["approvalChatOverride"];
   private items = new Map<string, PendingApproval>();
   private waiters = new Map<string, {
@@ -232,6 +329,7 @@ export class ApprovalBridge {
     this.runId = opts.runId ?? null;
     this.nowFn = opts.now ?? Date.now;
     this.isApproverFn = opts.isApprover;
+    this.channel = opts.channel ?? "telegram";
     this.approvalChatOverrideFn = opts.approvalChatOverride;
     this.mergeApprovalsFromDisk(true);
     this.refreshGrantsFromDisk();
@@ -353,18 +451,33 @@ export class ApprovalBridge {
   }
 
   /**
+   * 第 51 批：授权绑定校验——渠道须与批准时一致（旧授权按 telegram），
+   * 请求者角色须 ≥ 批准人档位（旧授权按 owner），群 session 授权须
+   * 同一发起人。ctx 没带渠道时从 sessionKey 前缀推（私聊/群聊 key 都
+   * 以 channel: 开头）；没带角色时不查档位（旧直调兼容，BotRunner
+   * 恒带角色）；群授权没带 senderId 时不命中（查不了就不放行）。
+   */
+  private grantBindingMatches(g: ApprovalGrant, sessionKey: string, ctx?: GrantLookupContext): boolean {
+    const channel = ctx?.channel ?? sessionKey.split(":")[0] ?? this.channel;
+    if ((g.grantedChannel ?? "telegram") !== channel) return false;
+    if (ctx?.role !== undefined && roleRank(ctx.role) < roleRank(g.grantedByRole ?? "owner")) return false;
+    if (g.boundSenderId !== undefined && ctx?.senderId !== g.boundSenderId) return false;
+    return true;
+  }
+
+  /**
    * 查有没有覆盖这次调用的授权：先查本次会话的 session 档，再查 always 档。
    * 只做精确匹配（工具 + 参数指纹全等），不泛化。调用方须先查红线与角色
    * 白名单——授权查到也不绕过那两道门（见 BotRunner.approveViaBridge）。
    */
-  findGrant(tool: string, argsHash: string, sessionKey: string): ApprovalGrant | null {
+  findGrant(tool: string, argsHash: string, sessionKey: string, ctx?: GrantLookupContext): ApprovalGrant | null {
     // 第 45 批：always 档每次重读磁盘——CLI 撤销对运行中的 Bot 立刻生效。
     this.refreshGrantsFromDisk();
     for (const g of this.sessionGrants.values()) {
-      if (g.tool === tool && g.argsHash === argsHash && g.sessionKey === sessionKey) return g;
+      if (g.tool === tool && g.argsHash === argsHash && g.sessionKey === sessionKey && this.grantBindingMatches(g, sessionKey, ctx)) return g;
     }
     for (const g of this.alwaysGrants.values()) {
-      if (g.tool === tool && g.argsHash === argsHash) return g;
+      if (g.tool === tool && g.argsHash === argsHash && this.grantBindingMatches(g, sessionKey, ctx)) return g;
     }
     return null;
   }
@@ -393,8 +506,8 @@ export class ApprovalBridge {
    * true；没有授权返回 false，调用方继续走正常审批链。红线与角色白名单
    * 由调用方在调这里之前查——授权绕不过那两道门。
    */
-  tryGrant(tool: string, argsHash: string, sessionKey: string): boolean {
-    const grant = this.findGrant(tool, argsHash, sessionKey);
+  tryGrant(tool: string, argsHash: string, sessionKey: string, ctx?: GrantLookupContext): boolean {
+    const grant = this.findGrant(tool, argsHash, sessionKey, ctx);
     if (!grant) return false;
     this.recordGrantUse(grant, sessionKey);
     return true;
@@ -438,19 +551,31 @@ export class ApprovalBridge {
   }
 
   /**
-   * 审批人白名单：只有 owner / admin 能批（member / guest 点了也无效）。
-   * 第 5 批：传了 chatId 且配了 isApprover 时先问动态判定（配对绑定的
-   * owner/admin）；动态判定说不是再回落到 policy 的 owner/admins。
-   * 不传 chatId 时（CLI 等无会话上下文的调用）只走 policy。
+   * 审批人档位：只有 owner / admin 能批（member / guest 点了也无效），
+   * 不能批返回 null。第 51 批：判定带渠道——policy 按 channel:id /
+   * 裸 id 只认 telegram 匹配（见 router.policyEntryMatches），动态
+   * 配对判定只在 telegram 渠道咨询（其他渠道的同数字 id 冒认不了
+   * Telegram 配对绑定的机主）。channel 没传按本桥渠道。
+   * 第 5 批：传了 chatId 且配了 isApprover 时先问动态判定；动态判定
+   * 说不是再回落到 policy。不传 chatId 时只走 policy。
    */
-  canApprove(senderId: string, chatId?: string): boolean {
-    if (chatId !== undefined && this.isApproverFn) {
+  approverRole(senderId: string, chatId?: string, channel?: string): "owner" | "admin" | null {
+    const ch = channel ?? this.channel;
+    const policyRole = policyRoleFor(ch, senderId, this.policy);
+    let best: "owner" | "admin" | null =
+      policyRole === "owner" || policyRole === "admin" ? policyRole : null;
+    if (ch === "telegram" && chatId !== undefined && this.isApproverFn) {
       try {
-        if (this.isApproverFn(senderId, chatId)) return true;
+        const dyn = this.isApproverFn(senderId, chatId);
+        const dynRole = dyn === "owner" || dyn === "admin" ? dyn : dyn === true ? "admin" : null;
+        if (dynRole !== null && (best === null || roleRank(dynRole) > roleRank(best))) best = dynRole;
       } catch { /* 动态判定故障时回落到 policy，不直接放行也不直接拒绝 */ }
     }
-    if (this.policy.owner !== null && senderId === this.policy.owner) return true;
-    return this.policy.admins.includes(senderId);
+    return best;
+  }
+
+  canApprove(senderId: string, chatId?: string, channel?: string): boolean {
+    return this.approverRole(senderId, chatId, channel) !== null;
   }
 
   pending(id: string): PendingApproval | undefined {
@@ -554,6 +679,8 @@ export class ApprovalBridge {
     argsHash: string;
     requestedBy: string;
     requestedByRole: BotRole;
+    /** 发起渠道（第 51 批；不传按本桥渠道）。 */
+    channel?: string;
   }): Promise<PendingApproval> {
     // 第 45 批：先合并别的实例新建的挂起项，同会话同调用的复用判定
     // 与 id 生成都以合并后的账本为准，不重复发提示、不撞 id。
@@ -561,7 +688,10 @@ export class ApprovalBridge {
     const existing = [...this.items.values()].find(
       (i) => i.status === "pending" && i.sessionKey === input.sessionKey && i.tool === input.tool && i.argsHash === input.argsHash,
     );
-    if (existing) return existing;
+    // 第 51 批：已过期的挂起项不复用——复用等于把新调用绑到一条
+    // 马上自动拒绝的审批上；先把它过期收尾，再建新的。
+    if (existing && existing.expiresAt > this.nowFn()) return existing;
+    if (existing) await this.expire(existing.id, "审批超时（无人审批），已自动拒绝。");
     const now = this.nowFn();
     // 第 5 批：Deliver here 优先——设了投递目标时卡片发到那里（thread 置
     // 空）；没设时走 config 的 approvalChatId；都没设发到发起的会话。
@@ -581,6 +711,7 @@ export class ApprovalBridge {
       argsHash: input.argsHash,
       requestedBy: input.requestedBy,
       requestedByRole: input.requestedByRole,
+      channel: input.channel ?? this.channel,
       promptMessageId: null,
       createdAt: now,
       expiresAt: now + this.ttlMs,
@@ -754,25 +885,45 @@ export class ApprovalBridge {
 
   /**
    * 解决一条挂起审批（/approve、/reject、按钮回调共用这个入口）。
-   * 非白名单的人一律返回 not-approver（不改状态、不解决等待者，并记审计）；
-   * 已处理过的返回 not-pending。批准时 scope 带 session/always 会顺手
-   * 记一条授权（精确匹配工具 + 参数指纹；拒绝不记授权）。
+   * 第 51 批 oracle 收口：不存在 / 已处理 / 已过期 / 决定人不在白名单
+   * 对外一律 not-found（真实原因只进审计），探 id 区分不出存在性与
+   * 权限。已过期的先过期收尾（等待者收到超时拒绝）再返回。批准时
+   * scope 带 session/always 会顺手记一条授权（精确匹配工具 + 参数
+   * 指纹，绑定批准人档位与渠道，群 session 另绑发起人；拒绝不记）。
+   * decidedChannel 是决定人所在渠道（BotRunner 传 msg.channel）；
+   * 没传按审批项的发起渠道、再没按本桥渠道（旧调用方兼容）。
    */
-  async decide(id: string, approved: boolean, decidedBy: string, via: "command" | "button", scope: ApprovalScope = "once"): Promise<DecideResult> {
+  async decide(
+    id: string,
+    approved: boolean,
+    decidedBy: string,
+    via: "command" | "button",
+    scope: ApprovalScope = "once",
+    decidedChannel?: string,
+  ): Promise<DecideResult> {
     // 第 45 批：先合并——别的实例新建的挂起项这里能批，别处已决定的
-    // 这里判 not-pending（等待者若在本实例，按账本决定兑现）。
+    // 这里按账本决定兑现等待者。
     this.mergeApprovalsFromDisk();
     const item = this.items.get(id);
     if (!item) return { ok: false, reason: "not-found" };
     if (item.status !== "pending") {
       this.resolveWaiter(id, this.decisionFromItem(item));
-      return { ok: false, reason: "not-pending" };
+      return { ok: false, reason: "not-found" };
+    }
+    // 第 51 批：过期查 expiresAt——TTL 到了还没被 sweep 的挂起项，
+    // 晚到的批准不能复活它。
+    if (item.expiresAt <= this.nowFn()) {
+      await this.expire(id, "审批超时（无人审批），已自动拒绝。");
+      return { ok: false, reason: "not-found" };
     }
     // 第 5 批：审批人判定带上卡片所在的 chat（配对绑定的 owner/admin 只
     // 在私聊卡片上认；群聊卡片只认 config 的 owner/admins）。
-    if (!this.canApprove(decidedBy, item.chatId)) {
+    // 第 51 批：判定带决定人渠道（policy 复合键 / 裸 id 只认 telegram）。
+    const effectiveChannel = decidedChannel ?? item.channel ?? this.channel;
+    const approverRole = this.approverRole(decidedBy, item.chatId, effectiveChannel);
+    if (approverRole === null) {
       this.audit("approval:denied-not-approver", { approval_id: id, session_key: item.sessionKey, tool: item.tool, decided_by: decidedBy });
-      return { ok: false, reason: "not-approver" };
+      return { ok: false, reason: "not-found" };
     }
     const scopeNorm: ApprovalScope = scope === "session" || scope === "always" ? scope : "once";
     item.status = approved ? "approved" : "rejected";
@@ -791,6 +942,13 @@ export class ApprovalBridge {
         sessionKey: scopeNorm === "session" ? item.sessionKey : null,
         grantedBy: decidedBy,
         grantedAt: this.nowFn(),
+        // 第 51 批：绑定批准人档位与渠道；群 session（key 三段
+        // channel:chatId:threadId）另绑发起人，群里别人骑不了。
+        grantedByRole: approverRole,
+        grantedChannel: effectiveChannel,
+        ...(scopeNorm === "session" && item.sessionKey.split(":").length >= 3
+          ? { boundSenderId: item.requestedBy }
+          : {}),
       };
       if (scopeNorm === "session") this.sessionGrants.set(grant.id, grant);
       else grant = this.addAlwaysGrant(grant);

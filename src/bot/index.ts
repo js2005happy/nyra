@@ -79,7 +79,7 @@ import {
   issuePairingCode,
   loadTelegramAllowlist,
   revokePairingCode,
-  telegramCanApprove,
+  telegramApproverRole,
   telegramRoleFor,
   unbindTelegramChat,
   PAIRING_CODE_TTL_MS,
@@ -126,7 +126,7 @@ import { botToolRedlineVerdict, handleBusinessRedlines } from "../businessRedlin
 
 /** 给 schedule daemon / task worker 共用（buildNotifierFromConfig 的返回类型）。 */
 export { BotNotifier } from "./notifier.ts";
-import { agentOptionsForProfile, isToolAllowed, profileForRole, resolveRole, type BotProfile, type BotRole } from "./router.ts";
+import { agentOptionsForProfile, isToolAllowed, ownerIdForChannel, policyHasBareIds, profileForRole, resolveRole, type BotProfile, type BotRole } from "./router.ts";
 import { SessionQueue } from "./sessionQueue.ts";
 import { TelegramAdapter } from "./channels/telegram.ts";
 import { DiscordAdapter } from "./channels/discord.ts";
@@ -278,6 +278,9 @@ export function parseBotCommand(text: string): { command: string; args: string }
   return { command, args: trimmed.slice(first.length).trim() };
 }
 
+/** 第 51 批：裸 id 迁移提示每进程只打一次（网关多 runner 不刷屏）。 */
+let barePolicyIdsWarned = false;
+
 export class BotRunner {
   readonly home: string;
   readonly workdir: string;
@@ -359,6 +362,12 @@ export class BotRunner {
       ? { ...botPolicyFromConfig(opts.config), mentionOnly: opts.policyOverride.mentionOnly }
       : botPolicyFromConfig(opts.config);
     this.bindingId = opts.bindingId ?? null;
+    // 第 51 批：policy 裸 id 只在 Telegram 生效（兼容旧配置）；其他
+    // 渠道要写 channel:id。配了裸 id 就提示迁移，每进程一次。
+    if (!barePolicyIdsWarned && policyHasBareIds(this.policy)) {
+      barePolicyIdsWarned = true;
+      process.stderr.write("提示：config 的 bot.owner/admins/members 里有裸 id，现在只在 Telegram 生效；其他渠道请写成 channel:id（例如 discord:123456）。\n");
+    }
     this.telegramPairingGate = opts.telegramPairingGate ?? false;
     this.sandboxOverride = opts.sandboxOverride ?? null;
     this.voiceCloud = opts.voiceCloud ?? false;
@@ -405,12 +414,19 @@ export class BotRunner {
     this.bridge = new ApprovalBridge({
       home: opts.home,
       policy: this.policy,
+      // 第 51 批：桥带本 runner 的渠道，policy 复合键按渠道判定。
+      channel: this.adapter.channel,
       send: (chatId, threadId, text, buttons) =>
         this.adapter.sendText({ chatId, threadId, text, inlineKeyboard: buttons }),
       edit: (chatId, messageId, text) => this.adapter.editText(chatId, messageId, text),
       // 第 5 批：配对绑定的 owner/admin 也能批（动态层；policy 的
       // owner/admins 仍认，回落见 approvalBridge.ts 的 canApprove）。
-      isApprover: (senderId, chatId) => telegramCanApprove(opts.home, senderId, chatId, this.policy),
+      // 第 51 批：只有 Telegram runner 装配对判定——配对账本是
+      // Telegram 的，其他渠道同数字 id 不能冒认配对绑定的机主；
+      // 其他渠道只走各自 policy（channel:id）判定。
+      isApprover: this.adapter.channel === "telegram"
+        ? (senderId, chatId) => telegramApproverRole(opts.home, senderId, chatId, this.policy)
+        : undefined,
       // 第 5 批：Deliver here——设了投递目标时审批卡片改发到那个 chat。
       approvalChatOverride: () => {
         const d = getDeliverHere(opts.home);
@@ -445,7 +461,7 @@ export class BotRunner {
       // 绑定的 owner chat）；其他渠道仍只认 config 的 owner。
       owner: this.adapter.channel === "telegram"
         ? effectiveTelegramOwner(opts.home, this.policy)
-        : this.policy.owner,
+        : ownerIdForChannel(this.policy, this.adapter.channel),
       send: (chatId, threadId, text) => this.adapter.sendText({ chatId, threadId, text }),
       // 第 5 批：Deliver here——设了投递目标时推送改推到那个 chat。
       deliveryChatId: () => {
@@ -510,15 +526,24 @@ export class BotRunner {
       if (!ctx) {
         return { approved: false, feedback: "会话上下文丢失，无法发起审批。" };
       }
+      // 第 51 批：指纹纳入完整参数（details 全量 + 摘要全文，只进
+      // 哈希不落明文）——同路径换内容、同工具换文本不再命中旧授权。
       const argsHash = approvalArgsHash({
         tool,
         command: (details as Record<string, unknown> | undefined)?.command,
         fileTarget: (details as Record<string, unknown> | undefined)?.fileTarget,
         cwd: (details as Record<string, unknown> | undefined)?.cwd,
+        args: details ?? {},
+        summary,
       });
       // 授权覆盖：同一工具 + 同一参数指纹已有 session/always 授权时直接放行，
       // 不建挂起审批；红线与角色白名单已在上面查过——授权绕不过那两道门。
-      if (this.bridge.tryGrant(tool, argsHash, sessionKey)) return true;
+      // 第 51 批：查授权带渠道/发信人/角色，绑定校验见 approvalBridge。
+      if (this.bridge.tryGrant(tool, argsHash, sessionKey, {
+        channel: this.adapter.channel,
+        senderId: ctx.senderId,
+        role: profile.role,
+      })) return true;
       const approval = await this.bridge.requestApproval({
         sessionKey,
         chatId: ctx.chatId,
@@ -528,6 +553,7 @@ export class BotRunner {
         argsHash,
         requestedBy: ctx.senderId,
         requestedByRole: profile.role,
+        channel: this.adapter.channel,
       });
       const decision = await this.bridge.waitForDecision(approval.id);
       if (decision.approved) return true;
@@ -839,8 +865,8 @@ export class BotRunner {
       "/model — 当前用的模型",
       "/approve <id> [once|session|always]、/reject <id> — 批准/拒绝一条挂起的审批（只有 owner/admin 能批；也可以点审批提示下的按钮；session 本次会话不再问，always 以后都不再问）",
       "/grants — 列出已记的授权；/revoke-grant <授权 id> — 撤销一条授权（只有 owner/admin）",
-      "/computer-shell <电脑 id|own> <命令...> [--cred <账号> ...] — 在一台电脑上跑 shell（只机主/管理员；own 是 Bot 自己那台电脑；跨电脑写操作须审批；--cred 把 Vault 里的凭证代填进环境变量）",
-      "/deliver-here — 把后台结果与审批卡片投递到这个对话（只机主/管理员；/deliver-here off 取消）",
+      "/computer-shell <电脑 id|own> <命令...> [--cred <账号> ...] — 在一台电脑上跑 shell（只机主本人；own 是 Bot 自己那台电脑；跨电脑写操作须审批；--cred 把 Vault 里的凭证代填进环境变量）",
+      "/deliver-here — 把后台结果与审批卡片投递到这个对话（只机主/管理员私聊；/deliver-here off 取消）",
       "群聊里只有 @ 我时才回复；私聊直接发消息就行。",
       "附件：图片只记元信息（本批暂不支持看图），纯文本文档（.txt/.md 等）会提取内容一起处理。",
     ].join("\n");
@@ -924,18 +950,12 @@ export class BotRunner {
           break;
         }
         const scope = command === "approve" ? (scopeArg as "once" | "session" | "always") : "once";
-        const res = await this.bridge.decide(id, command === "approve", msg.senderId, msg.viaCallback ? "button" : "command", scope);
+        // 第 51 批：decide 带决定人渠道；失败一律 not-found（oracle
+        // 收口），回复不区分不存在/已处理/没权限，真实原因在审计里。
+        const res = await this.bridge.decide(id, command === "approve", msg.senderId, msg.viaCallback ? "button" : "command", scope, msg.channel);
         if (!res.ok) {
-          if (res.reason === "not-approver") {
-            await reply("只有管理员（owner/admin）能审批这条请求。");
-            outcome = "approval:denied-not-approver";
-          } else if (res.reason === "not-found") {
-            await reply(`没找到审批 ${id}（可能已被清理）。`);
-            outcome = "approval:not-found";
-          } else {
-            await reply(`审批 ${id} 已处理过，不能再批。`);
-            outcome = "approval:not-pending";
-          }
+          await reply(`没找到审批 ${id}（可能已处理、已过期或已被清理）。`);
+          outcome = "approval:not-found";
         } else {
           const scopeNote = res.decision?.approved && res.decision?.scope === "session"
             ? "（本次会话里同样的操作不再问）"
@@ -958,8 +978,11 @@ export class BotRunner {
       }
       case "deliver-here": {
         // 第 5 批：Deliver here——后台结果与审批卡片投递到这个对话。
-        if (profile.role !== "owner" && profile.role !== "admin") {
-          await reply("只有机主/管理员能设投递目标。");
+        // 第 51 批：改走 canApprove（带渠道，认配对绑定与复合键）且
+        // 要求私聊——投递目标决定审批卡片与后台结果去哪，群聊里设
+        // 等于把卡片广播给全群，群继承的角色也不能设。
+        if (msg.chatType !== "private" || !this.bridge.canApprove(msg.senderId, msg.chatId, msg.channel)) {
+          await reply("只有机主/管理员能在私聊里设投递目标。");
           outcome = "command:deliver-here-denied-role";
           break;
         }
@@ -979,7 +1002,7 @@ export class BotRunner {
         break;
       }
       case "grants": {
-        if (!this.bridge.canApprove(msg.senderId, msg.chatId)) {
+        if (!this.bridge.canApprove(msg.senderId, msg.chatId, msg.channel)) {
           await reply("只有管理员（owner/admin）能查看授权。");
           outcome = "approval:denied-not-approver";
           break;
@@ -998,7 +1021,7 @@ export class BotRunner {
         break;
       }
       case "revoke-grant": {
-        if (!this.bridge.canApprove(msg.senderId, msg.chatId)) {
+        if (!this.bridge.canApprove(msg.senderId, msg.chatId, msg.channel)) {
           await reply("只有管理员（owner/admin）能撤销授权。");
           outcome = "approval:denied-not-approver";
           break;
@@ -1029,14 +1052,14 @@ export class BotRunner {
 
   /**
    * /computer-shell <电脑 id|own> <命令...> [--cred <账号> ...]（缺口 42 第二批）：
-   * 机主/管理员在聊天里让 Bot 在一台电脑上跑 shell。own = Bot 自己那台电脑。
+   * 机主本人在聊天里让 Bot 在一台电脑上跑 shell（第 51 批：admin 不给）。own = Bot 自己那台电脑。
    * 跨电脑写操作走 checkComputerAccess：deny 直接拒绝；ask 走 approvalBridge
    * 审批（批了才跑，批的人记进 shell.run 活动的 approvedBy）；allow 直接跑。
    * --cred 把 Vault 里该账号的凭证代填进沙箱环境变量 NYRA_CRED_<账号>；
    * 回显前把代填的明文脱敏成 ***，绝不把明文发回聊天（群聊里其他人也看不到）。
    * 返回值是这次指令的审计 outcome（handleCommand 记进 bot-audit.jsonl）。
    */
-  private async handleComputerShellCommand(msg: InboundMessage, profile: BotProfile, args: string): Promise<string> {
+  private async handleComputerShellCommand(msg: InboundMessage, _profile: BotProfile, args: string): Promise<string> {
     // 第 44 批：同 handleCommand——回复发失败记审计 error:reply 再抛。
     // 第 47 批：同 handleCommand，发送前统一脱敏。
     const reply = async (text: string): Promise<void> => {
@@ -1052,8 +1075,15 @@ export class BotRunner {
         throw err;
       }
     };
-    if (profile.role !== "owner" && profile.role !== "admin") {
-      await reply("只有机主/管理员能用 /computer-shell。");
+    // 第 51 批：只认 sender 本人 owner——角色现查（带渠道；Telegram
+    // 账本绑定只对私聊给 owner，群绑定封顶 member；其他渠道按
+    // channel:id），不认 profile 的群继承档位，admin 也不给。
+    // --cred 代填凭证随之只 owner 能用。
+    const senderRole = msg.channel === "telegram"
+      ? telegramRoleFor(this.home, msg.chatId, msg.senderId, this.policy)
+      : resolveRole(msg, this.policy);
+    if (senderRole !== "owner") {
+      await reply("只有机主本人能用 /computer-shell。");
       return "command:computer-shell-denied-role";
     }
     const parts = args.split(/\s+/).filter(Boolean);
@@ -1107,9 +1137,17 @@ export class BotRunner {
         threadId: msg.threadId,
         tool: "computer-shell",
         summary: `在电脑 ${computerId}（${computer.agent} 的电脑）上跑 shell：${command}`,
-        argsHash: approvalArgsHash({ tool: "computer-shell", command, cwd: computerWorkspacePath(this.home, computer) }),
+        // 第 51 批：指纹带全量参数（目标电脑 + 命令 + 凭证账号名），
+        // 换电脑/换凭证不再命中同一指纹。
+        argsHash: approvalArgsHash({
+          tool: "computer-shell",
+          command,
+          cwd: computerWorkspacePath(this.home, computer),
+          args: { computerId, command, creds },
+        }),
         requestedBy: msg.senderId,
-        requestedByRole: profile.role,
+        requestedByRole: senderRole,
+        channel: msg.channel,
       });
       const decision = await this.bridge.waitForDecision(approval.id);
       if (!decision.approved) {
@@ -1573,14 +1611,17 @@ export class BotRunner {
  */
 export function buildNotifierFromConfig(home: string, config: Record<string, unknown>): BotNotifier | null {
   const policy = botPolicyFromConfig(config);
-  if (!policy.notifier.enabled || policy.owner === null || policy.notifier.targetChatId === null) return null;
+  // 第 51 批：owner 按 Telegram 口径取（裸 id / telegram:id / 配对
+  // 绑定私聊），别渠道的复合键不算 Telegram 机主。
+  const owner = effectiveTelegramOwner(home, policy);
+  if (!policy.notifier.enabled || owner === null || policy.notifier.targetChatId === null) return null;
   const token = resolveTelegramToken(home);
   if (!token.token) return null;
   const adapter = new TelegramAdapter({ token: token.token });
   return new BotNotifier({
     home,
     policy: policy.notifier,
-    owner: policy.owner,
+    owner,
     send: (chatId, threadId, text) => adapter.sendText({ chatId, threadId, text }),
     // 第 5 批：Deliver here——设了投递目标时推送改推到那个 chat。
     deliveryChatId: () => {

@@ -55,6 +55,72 @@ const ADMIN_WRITE_TOOLS = ["write_file", "edit_file", "plan", "memory_append"];
 const GUEST_MAX_TURNS = 6;
 const GUEST_TIMEOUT_MS = 60000;
 
+/**
+ * 第 51 批：guest 不给的只读工具——读本机文件、长期记忆、笔记与历史
+ * 会话都是机主的私人数据，外部陌生人不该经聊天读到。member（受信任
+ * 用户）保留全部只读工具，admin/owner 不受影响。
+ */
+const GUEST_EXCLUDED_TOOLS = new Set(["read_file", "memory_search", "notes_read", "session_search"]);
+
+/** policy 里能写复合键的渠道名（channel:id）；其余带冒号的按裸 id 处理。 */
+const KNOWN_CHANNELS = new Set(["telegram", "discord", "slack", "whatsapp"]);
+
+/**
+ * 第 51 批：policy 条目匹配（owner/admins/members 共用）。
+ *   - 新配置 `channel:id`：只匹配该渠道的该 sender；
+ *   - 旧配置裸 id：只匹配 telegram（兼容口径——旧配置本来就是按
+ *     Telegram id 写的；裸 id 在其他渠道生效等于跨渠道冒认，Discord/
+ *     Slack 的数字 id 与 Telegram id 撞上就能拿到机主档位）。
+ * channel 没传时按 telegram 处理（旧调用方兼容）。
+ */
+export function policyEntryMatches(entry: string, channel: string | undefined, senderId: string): boolean {
+  const e = entry.trim();
+  if (!e) return false;
+  const ch = channel ?? "telegram";
+  const colon = e.indexOf(":");
+  if (colon > 0 && KNOWN_CHANNELS.has(e.slice(0, colon))) {
+    return e.slice(0, colon) === ch && e.slice(colon + 1) === senderId;
+  }
+  return ch === "telegram" && e === senderId;
+}
+
+/** 条目是不是裸 id（没写渠道前缀；启动时提示迁移用）。 */
+export function isBarePolicyEntry(entry: string): boolean {
+  const e = entry.trim();
+  const colon = e.indexOf(":");
+  return !(colon > 0 && KNOWN_CHANNELS.has(e.slice(0, colon)));
+}
+
+/** policy 里有没有裸 id（owner/admins/members 任一）。 */
+export function policyHasBareIds(policy: BotPolicy): boolean {
+  const all = [...(policy.owner !== null ? [policy.owner] : []), ...policy.admins, ...policy.members];
+  return all.some(isBarePolicyEntry);
+}
+
+/** 某渠道下 policy 认的角色（只看 config，不看配对账本）。 */
+export function policyRoleFor(channel: string | undefined, senderId: string, policy: BotPolicy): BotRole {
+  if (policy.owner !== null && policyEntryMatches(policy.owner, channel, senderId)) return "owner";
+  if (policy.admins.some((e) => policyEntryMatches(e, channel, senderId))) return "admin";
+  if (policy.members.some((e) => policyEntryMatches(e, channel, senderId))) return "member";
+  return "guest";
+}
+
+/** 某渠道的机主 id（复合键剥掉前缀；裸 id 只在 telegram 下算；没配返回 null）。 */
+export function ownerIdForChannel(policy: BotPolicy, channel: string): string | null {
+  if (policy.owner === null) return null;
+  const e = policy.owner.trim();
+  const colon = e.indexOf(":");
+  if (colon > 0 && KNOWN_CHANNELS.has(e.slice(0, colon))) {
+    return e.slice(0, colon) === channel ? e.slice(colon + 1) : null;
+  }
+  return channel === "telegram" ? e : null;
+}
+
+/** 角色档位序（授权绑定查“请求者角色须 ≥ 授权角色”用）。 */
+export function roleRank(role: BotRole): number {
+  return role === "owner" ? 3 : role === "admin" ? 2 : role === "member" ? 1 : 0;
+}
+
 /** TOOL_SCHEMAS 里的全部工具名（白名单的宇宙；动态加的 search_tools 等不在内）。 */
 export function allToolNames(): string[] {
   const names: string[] = [];
@@ -74,17 +140,23 @@ export function toolsForRole(role: BotRole): string[] {
     case "admin":
       return [...new Set([...readonly, ...ADMIN_WRITE_TOOLS])];
     case "member":
-    case "guest":
       return readonly;
+    case "guest":
+      // 第 51 批：guest 去掉读私人数据的只读工具（见 GUEST_EXCLUDED_TOOLS）。
+      return readonly.filter((t) => !GUEST_EXCLUDED_TOOLS.has(t));
   }
 }
 
-/** 按 senderId 认角色：owner > admins > members > 默认 guest。 */
-export function resolveRole(msg: Pick<InboundMessage, "senderId">, policy: BotPolicy): BotRole {
-  if (policy.owner !== null && msg.senderId === policy.owner) return "owner";
-  if (policy.admins.includes(msg.senderId)) return "admin";
-  if (policy.members.includes(msg.senderId)) return "member";
-  return "guest";
+/**
+ * 按 channel + senderId 认角色：owner > admins > members > 默认 guest。
+ * 第 51 批：policy 条目支持 channel:id 复合键，裸 id 只在 telegram 生效
+ * （见 policyEntryMatches）；msg 没带 channel 时按 telegram（旧调用方）。
+ */
+export function resolveRole(
+  msg: Pick<InboundMessage, "senderId"> & { channel?: string },
+  policy: BotPolicy,
+): BotRole {
+  return policyRoleFor(msg.channel, msg.senderId, policy);
 }
 
 /** 角色画像：步数/超时/提示词可被配置覆盖；能不能发起/批准审批是硬边界、配置改不了。 */
