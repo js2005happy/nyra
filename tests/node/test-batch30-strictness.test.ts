@@ -22,6 +22,7 @@ test("tsconfig 严格项开关齐（第 29/30 批）", () => {
     "noImplicitOverride",
     "noFallthroughCasesInSwitch",
     "noUncheckedSideEffectImports",
+    "exactOptionalPropertyTypes",
   ]) {
     expect(cfg.compilerOptions[flag]).toBe(true);
   }
