@@ -21,7 +21,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getCredential, Vault, vaultPath } from "../vault.ts";
+import { getCredential, getCredentials, Vault, vaultPath } from "../vault.ts";
 import { appendConnectorAudit } from "./registry.ts";
 import { recordConnectorCall } from "./directory.ts";
 import { formatBytes, sniffImageKind, TEXT_EXTENSIONS } from "../bot/attachments.ts";
@@ -727,7 +727,10 @@ export class GmailApiTransport implements GmailTransport {
 
 /** 密码箱里静默读 token：无箱、无密码、密码错、条目缺失、内容损坏一律返回 null，不抛错。 */
 export function loadGmailTokens(home: string): GmailTokens | null {
-  const raw = getCredential(GMAIL_VAULT_TOKENS_ENTRY, home);
+  return parseGmailTokens(getCredential(GMAIL_VAULT_TOKENS_ENTRY, home));
+}
+
+function parseGmailTokens(raw: string | null): GmailTokens | null {
   if (!raw) return null;
   try {
     const data = JSON.parse(raw) as Record<string, unknown>;
@@ -746,7 +749,10 @@ export function loadGmailTokens(home: string): GmailTokens | null {
 
 /** 密码箱里静默读 OAuth 客户端（client_id + client_secret），读不到返回 null。 */
 export function loadGmailClient(home: string): GmailClient | null {
-  const raw = getCredential(GMAIL_VAULT_CLIENT_ENTRY, home);
+  return parseGmailClient(getCredential(GMAIL_VAULT_CLIENT_ENTRY, home));
+}
+
+function parseGmailClient(raw: string | null): GmailClient | null {
   if (!raw) return null;
   try {
     const data = JSON.parse(raw) as Record<string, unknown>;
@@ -855,9 +861,11 @@ export function createGmailTransport(home: string, config: Record<string, unknow
   if (!resolveGmailEnabled(config)) {
     throw new GmailError("Gmail 连接器未启用：先运行 nyra gmail auth 完成授权（授权成功会自动启用）");
   }
-  const tokens = loadGmailTokens(home);
+  // token 与客户端一次解锁批量读：逐条读等于 PBKDF2 派生算两遍。
+  const [tokensRaw, clientRaw] = getCredentials([GMAIL_VAULT_TOKENS_ENTRY, GMAIL_VAULT_CLIENT_ENTRY], home);
+  const tokens = parseGmailTokens(tokensRaw ?? null);
   if (!tokens) throw new GmailAuthError("Gmail 未授权：密码箱里没有 token，请运行 nyra gmail auth");
-  const client = loadGmailClient(home);
+  const client = parseGmailClient(clientRaw ?? null);
   if (!client) throw new GmailAuthError("Gmail 未授权：密码箱里没有 OAuth 客户端，请重新运行 nyra gmail auth");
   const userId = resolveConnectorUserId(home);
   const usable = ensureConnectorUsable(home, "gmail", userId, {
