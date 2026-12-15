@@ -303,3 +303,67 @@ export function pruneCorruptBackups(homeDir: string, keepPerFile = limitFromEnv(
   } catch { /* home 不存在等：清扫不拦启动 */ }
   return removed;
 }
+
+/**
+ * JSON 形状预检（第 56 批）：迭代式查深度与节点数，计数即 bail。
+ * JSON.parse 本身对深嵌套不爆栈（V8 迭代），爆的是下游递归校验/
+ * 渲染/序列化——预检必须在任何递归之前。显式栈受节点闸约束，
+ * 本身不会无界。返回问题描述，null=通过。
+ */
+export function jsonShapeProblem(value: unknown, maxDepth: number, maxNodes: number): string | null {
+  let nodes = 0;
+  const stack: { v: unknown; depth: number }[] = [{ v: value, depth: 1 }];
+  while (stack.length > 0) {
+    const { v, depth } = stack.pop()!;
+    nodes += 1;
+    if (nodes > maxNodes) return `节点数超过上限 ${maxNodes}`;
+    if (depth > maxDepth) return `嵌套深度超过上限 ${maxDepth}`;
+    if (Array.isArray(v)) {
+      for (const item of v) stack.push({ v: item, depth: depth + 1 });
+    } else if (v !== null && typeof v === "object") {
+      for (const item of Object.values(v)) stack.push({ v: item, depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+/**
+ * 正则复杂度启发式检查（第 56 批）：长度闸挡不住回溯——
+ * `(a+)+$` 只有 7 字、27 字输入就已指数。拒绝三类高危形态：
+ * 反向引用、量词组内含量词（嵌套量词）、量词组内含交替且
+ * 分支可重叠的粗判（组内有 | 又被量词修饰）。启发式会误伤
+ * 个别合法 pattern，报错明示、机主可改写（拆组/去量词）。
+ * 返回问题描述，null=通过。这不是完备的 ReDoS 判定，
+ * 配合匹配输入上限一起用。
+ */
+export function regexPatternProblem(pattern: string): string | null {
+  if (/\\[1-9]/.test(pattern)) return "正则含反向引用（回溯风险），请改写";
+  // 扫描组栈：记录每组内是否出现量词/交替；组关闭后紧跟量词且
+  // 组内有量词或交替 → 嵌套量词高危。
+  const stack: { quantifier: boolean; alternation: boolean }[] = [];
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i]!;
+    if (c === "\\") { i += 1; continue; }
+    if (inClass) { if (c === "]") inClass = false; continue; }
+    if (c === "[") { inClass = true; continue; }
+    if (c === "(") { stack.push({ quantifier: false, alternation: false }); continue; }
+    if (c === ")") {
+      const group = stack.pop();
+      const next = pattern[i + 1];
+      if (group && (next === "+" || next === "*" || next === "{") && (group.quantifier || group.alternation)) {
+        return "正则含嵌套量词组（灾难性回溯风险，如 (a+)+），请改写";
+      }
+      // 组本身被量词修饰时，父组视为含量词。
+      if (stack.length > 0 && (next === "+" || next === "*" || next === "{" || next === "?")) {
+        stack[stack.length - 1]!.quantifier = true;
+      }
+      continue;
+    }
+    if (stack.length > 0) {
+      if (c === "+" || c === "*" || c === "{") stack[stack.length - 1]!.quantifier = true;
+      if (c === "|") stack[stack.length - 1]!.alternation = true;
+    }
+  }
+  return null;
+}

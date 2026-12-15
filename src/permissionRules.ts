@@ -20,6 +20,7 @@
 //   - 不改变 readonly 模式的硬约束（readonly 的拒绝发生在调用方，规则不能放开它）
 //   - 规则集为空时行为与之前完全一致（零规则 = 零影响）
 import { relative, resolve, sep } from "node:path";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export type PermissionAction = "allow" | "ask" | "deny";
 
@@ -88,6 +89,9 @@ export function parseRule(raw: string): PermissionRule | null {
   if (!tool) return null;
   const inner = m[2];
   const specifier = inner === undefined ? null : inner.trim();
+  // 第 56 批：specifier 封顶 1024 字（超长 glob 是匹配耗尽面；
+  // 拒绝进 warnings 明示，不静默截断成另一条规则）。
+  if (specifier !== null && specifier.length > 1024) return null;
   return { raw: text, tool, specifier: specifier === "" ? null : specifier };
 }
 
@@ -95,9 +99,15 @@ export function parseRule(raw: string): PermissionRule | null {
 export function parseRules(input: { allow?: unknown; ask?: unknown; deny?: unknown } | null | undefined): RuleSet {
   const out: RuleSet = { allow: [], ask: [], deny: [], warnings: [] };
   if (!input || typeof input !== "object") return out;
-  for (const key of ["allow", "ask", "deny"] as const) {
+  // 第 56 批：规则总数封顶。按 deny > ask > allow 顺序占名额——
+  // allow 洪泛不能把 deny 挤出上限（deny 被丢 = fail-open）；
+  // 超限丢弃计数进 warnings 明示，绝不静默。
+  const maxRules = limitFromEnv("PERMISSION_RULES", 500, 10, 100_000);
+  let accepted = 0;
+  for (const key of ["deny", "ask", "allow"] as const) {
     const list = (input as Record<string, unknown>)[key];
     if (!Array.isArray(list)) continue;
+    let dropped = 0;
     for (const raw of list) {
       if (typeof raw !== "string") {
         out.warnings.push(`${key}: 非字符串项已忽略`);
@@ -105,10 +115,15 @@ export function parseRules(input: { allow?: unknown; ask?: unknown; deny?: unkno
       }
       const rule = parseRule(raw);
       if (!rule) {
-        out.warnings.push(`${key}: 无法解析 "${raw}"`);
+        out.warnings.push(`${key}: 无法解析 "${raw.slice(0, 120)}"（specifier 上限 1024 字）`);
         continue;
       }
+      if (accepted >= maxRules) { dropped += 1; continue; }
+      accepted += 1;
       out[key].push(rule);
+    }
+    if (dropped > 0) {
+      out.warnings.push(`${key}: 规则总数超过上限 ${maxRules}（NYRA_LIMIT_PERMISSION_RULES），${dropped} 条未加载`);
     }
   }
   return out;
@@ -163,17 +178,29 @@ export function matchPathGlob(pattern: string, filePath: string): boolean {
   const norm = (s: string) => s.replace(/\\/g, "/");
   const pSegs = norm(pattern).replace(/^\.\//, "").split("/").filter((s) => s.length > 0);
   const fSegs = norm(filePath).split("/").filter((s) => s.length > 0);
+  // 第 56 批：(pi,si) memo——多个 ** 段此前指数回溯（实测 20.9s），
+  // memo 后状态数 ≤ 段数乘积，多项式封顶，语义不变。
+  const memo = new Map<string, boolean>();
   const rec = (pi: number, si: number): boolean => {
-    if (pi === pSegs.length) return si === fSegs.length;
-    if (pSegs[pi] === "**") {
-      for (let k = si; k <= fSegs.length; k++) if (rec(pi + 1, k)) return true;
-      return false;
+    const key = `${pi},${si}`;
+    const hit = memo.get(key);
+    if (hit !== undefined) return hit;
+    let result: boolean;
+    if (pi === pSegs.length) {
+      result = si === fSegs.length;
+    } else if (pSegs[pi] === "**") {
+      result = false;
+      for (let k = si; k <= fSegs.length; k++) if (rec(pi + 1, k)) { result = true; break; }
+    } else if (si >= fSegs.length) {
+      result = false;
+    } else {
+      const pSeg = pSegs[pi];
+      const fSeg = fSegs[si];
+      result = pSeg !== undefined && fSeg !== undefined
+        && segmentMatch(pSeg, fSeg) && rec(pi + 1, si + 1);
     }
-    if (si >= fSegs.length) return false;
-    const pSeg = pSegs[pi];
-    const fSeg = fSegs[si];
-    if (pSeg === undefined || fSeg === undefined) return false;
-    return segmentMatch(pSeg, fSeg) && rec(pi + 1, si + 1);
+    memo.set(key, result);
+    return result;
   };
   return rec(0, 0);
 }

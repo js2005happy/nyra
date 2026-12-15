@@ -17,13 +17,14 @@
 // providers.ts 只在切换点调 buildQuotaHandoff（纯函数，不碰磁盘）；
 // 落盘由 recordModelSwitch 里顺带做（见 modelSwitch.ts），各路 onSwitch
 // 回调（CLI / 网关 / 群聊）共用同一条漏斗。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import type { ChatMessage } from "./providers.ts";
 import type { SwitchTrigger } from "./providers.ts";
 import { scrubSecretText } from "./secretScrub.ts";
+import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
 
 /** 限流接力记录文件（append-only 0600，写失败不抛错）。 */
 export const QUOTA_HANDOFF_FILE = "quota-handoffs.jsonl";
@@ -248,8 +249,9 @@ export function recordQuotaHandoff(home: string, handoff: QuotaHandoff): QuotaHa
     const path = join(resolved, QUOTA_HANDOFF_FILE);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) return null;
-    if (existsSync(path)) {
-      for (const line of readFileSync(path, "utf-8").split("\n")) {
+    {
+      // 第 56 批：去重扫描读全部段，归档段里的同 id 也算已存。
+      for (const line of readLedgerAllLines(path).lines) {
         if (!line.trim()) continue;
         try {
           if ((JSON.parse(line) as Partial<QuotaHandoff>).id === clean.id) return clean;
@@ -258,6 +260,7 @@ export function recordQuotaHandoff(home: string, handoff: QuotaHandoff): QuotaHa
         }
       }
     }
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留逐次 fsync
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify(clean) + "\n", null, "utf-8");
@@ -275,9 +278,10 @@ export function recordQuotaHandoff(home: string, handoff: QuotaHandoff): QuotaHa
 export function readQuotaHandoffs(home: string): QuotaHandoff[] {
   try {
     const path = join(resolveHome(home), QUOTA_HANDOFF_FILE);
-    if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return [];
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return [];
     const out: QuotaHandoff[] = [];
-    for (const line of readFileSync(path, "utf-8").split("\n")) {
+    // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
+    for (const line of readLedgerAllLines(path).lines) {
       if (!line.trim()) continue;
       try {
         const row = JSON.parse(line) as Partial<QuotaHandoff>;

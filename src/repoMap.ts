@@ -15,8 +15,10 @@
 //     决定（可传入自定义 readFile，便于测试与后端隔离）。
 //   - **尊重 .gitignore 级跳过**：node_modules/.git/构建产物等恒跳过。
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { isWithinCanonical } from "./pathGuard.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 /** 恒跳过的目录（无论语言）。 */
 export const REPO_MAP_SKIP_DIRS = new Set([
@@ -69,6 +71,16 @@ export interface RepoMapResult {
   sigCount: number;
   /** 是否因预算被截断。 */
   truncated: boolean;
+  /** 扫描是否因深度/条目/候选文件上限被截断（第 56 批，不静默）。 */
+  scanTruncated: boolean;
+  /** 扫描截断说明（scanTruncated 时给调用方拼进可见文本）。 */
+  scanNote?: string;
+}
+
+/** listRepoMapFiles 的截断回传（out 参数，保持 string[] 返回兼容）。 */
+export interface RepoMapScanInfo {
+  truncated: boolean;
+  note?: string;
 }
 
 /**
@@ -195,13 +207,23 @@ export function isRepoMapCandidate(rel: string): boolean {
 
 /**
  * 递归列出 repo 下参与 map 的文件（相对路径）。跳过隐藏目录与跳过目录。
- * 尊重文件数量上限，避免超大仓库把内存/预算撑爆。
+ * 第 56 批：lstat 不跟软链（此前 statSync 跟随，自指软链环扫不完、
+ * 软链还能逃逸 workdir 读区外签名）——软链目录不递归，软链文件仅
+ * canonical 仍在所属 root 内才收（与 tools grep 同口径）；深度/条目/
+ * 候选文件三闸封顶，超限停扫并经 out 明示，不静默。
  */
-export function listRepoMapFiles(workdir: string, extraDirs: string[] = []): string[] {
+export function listRepoMapFiles(workdir: string, extraDirs: string[] = [], scan?: RepoMapScanInfo): string[] {
+  const maxDepth = limitFromEnv("REPO_MAP_DEPTH", 32, 1, 128);
+  const maxEntries = limitFromEnv("REPO_MAP_ENTRIES", 50000, 100, 10_000_000);
+  const maxFiles = limitFromEnv("REPO_MAP_FILES", 5000, 10, 1_000_000);
   const out: string[] = [];
   const roots = [workdir, ...extraDirs.filter((d) => d && d !== workdir)];
   const seen = new Set<string>();
-  const walk = (dir: string, base: string) => {
+  let entriesSeen = 0;
+  let truncated = false;
+  const walk = (dir: string, base: string, root: string, depth: number): void => {
+    if (truncated) return;
+    if (depth > maxDepth) { truncated = true; return; }
     let entries: string[];
     try {
       entries = readdirSync(dir).sort();
@@ -209,29 +231,48 @@ export function listRepoMapFiles(workdir: string, extraDirs: string[] = []): str
       return; // 无权限/不存在：跳过
     }
     for (const entry of entries) {
+      if (truncated) return;
+      entriesSeen += 1;
+      if (entriesSeen > maxEntries) { truncated = true; return; }
       if (entry.startsWith(".")) continue; // 隐藏文件/目录
       const full = join(dir, entry);
       let st;
       try {
-        st = statSync(full);
+        st = lstatSync(full);
       } catch {
         continue;
       }
-      if (st.isDirectory()) {
+      if (st.isSymbolicLink()) {
+        // 软链目录不递归；软链文件 canonical 在 root 内才收。
+        if (!isWithinCanonical(root, full)) continue;
+        try {
+          if (!statSync(full).isFile()) continue;
+        } catch { continue; }
+      } else if (st.isDirectory()) {
         if (REPO_MAP_SKIP_DIRS.has(entry)) continue;
-        walk(full, base);
-      } else {
-        const rel = relative(base, full).split(sep).join("/");
-        if (!isRepoMapCandidate(rel)) continue;
-        if (seen.has(rel)) continue;
-        seen.add(rel);
-        out.push(rel);
+        walk(full, base, root, depth + 1);
+        continue;
+      } else if (!st.isFile()) {
+        continue;
       }
+      const rel = relative(base, full).split(sep).join("/");
+      if (!isRepoMapCandidate(rel)) continue;
+      if (seen.has(rel)) continue;
+      if (out.length >= maxFiles) { truncated = true; return; }
+      seen.add(rel);
+      out.push(rel);
     }
   };
   for (const root of roots) {
+    if (truncated) break;
     if (!existsSync(root)) continue;
-    walk(root, workdir);
+    walk(root, workdir, root, 0);
+  }
+  if (scan) {
+    scan.truncated = truncated;
+    if (truncated) {
+      scan.note = `Repo Map 扫描已达上限（深度 ${maxDepth} / 条目 ${maxEntries} / 候选文件 ${maxFiles}，可用 NYRA_LIMIT_REPO_MAP_* 放宽），地图可能不完整。`;
+    }
   }
   return out.sort();
 }
@@ -248,17 +289,45 @@ export function estimateTokens(text: string): number {
 export function buildRepoMap(opts: RepoMapOptions): RepoMapResult {
   const workdir = opts.workdir;
   const budget = opts.tokenBudget ?? REPO_MAP_DEFAULT_TOKEN_BUDGET;
+  // 第 56 批：默认读只读头部（此前全量 readFile 后才 slice，大文件
+  // 整份进内存）。stat 定读量、fd 分段读满上限即停。
+  const maxFileBytes = limitFromEnv("REPO_MAP_FILE_BYTES", 256 * 1024, 16 * 1024, 16 * 1024 * 1024);
   const read = opts.readFile ?? ((relPath: string) => {
+    let fd: number | null = null;
     try {
-      const fs = require("node:fs") as typeof import("node:fs");
-      return fs.readFileSync(join(workdir, relPath), "utf-8");
+      const full = join(workdir, relPath);
+      const size = statSync(full).size;
+      const want = Math.min(size, maxFileBytes);
+      fd = openSync(full, "r");
+      const buf = Buffer.alloc(want);
+      let got = 0;
+      while (got < want) {
+        const n = readSync(fd, buf, got, want - got, got);
+        if (n <= 0) break;
+        got += n;
+      }
+      return buf.subarray(0, got).toString("utf-8");
     } catch {
       return null;
+    } finally {
+      if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
     }
   });
 
-  const files = (opts.files ?? listRepoMapFiles(workdir, opts.extraDirs ?? []))
-    .map((r) => r.split("\\").join("/"));
+  const scan: RepoMapScanInfo = { truncated: false };
+  let files: string[];
+  if (opts.files) {
+    // 注入文件同样过候选文件数闸，超限截断并明示。
+    const maxFiles = limitFromEnv("REPO_MAP_FILES", 5000, 10, 1_000_000);
+    files = opts.files.map((r) => r.split("\\").join("/"));
+    if (files.length > maxFiles) {
+      files = files.slice(0, maxFiles);
+      scan.truncated = true;
+      scan.note = `Repo Map 候选文件已达上限 ${maxFiles}（可用 NYRA_LIMIT_REPO_MAP_FILES 放宽），地图可能不完整。`;
+    }
+  } else {
+    files = listRepoMapFiles(workdir, opts.extraDirs ?? [], scan);
+  }
   const perFile: { rel: string; sigs: string[] }[] = [];
 
   for (const rel of files) {
@@ -266,7 +335,7 @@ export function buildRepoMap(opts: RepoMapOptions): RepoMapResult {
     const ext = dot >= 0 ? rel.slice(dot).toLowerCase() : "";
     const raw = read(rel);
     if (raw == null) continue;
-    const sigs = extractSignatures(raw.slice(0, REPO_MAP_MAX_FILE_BYTES), ext)
+    const sigs = extractSignatures(raw.slice(0, maxFileBytes), ext)
       .slice(0, REPO_MAP_MAX_SIGS_PER_FILE);
     if (sigs.length) perFile.push({ rel, sigs });
   }
@@ -314,6 +383,8 @@ export function buildRepoMap(opts: RepoMapOptions): RepoMapResult {
     fileCount: included.length,
     sigCount,
     truncated,
+    scanTruncated: scan.truncated,
+    ...(scan.note ? { scanNote: scan.note } : {}),
   };
 }
 

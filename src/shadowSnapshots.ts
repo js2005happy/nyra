@@ -24,7 +24,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
-import { limitFromEnv } from "./resourceLimits.ts";
+import { limitFromEnv, appendLedgerLine } from "./resourceLimits.ts";
 import {
   appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync,
   rmSync, statSync, writeFileSync,
@@ -587,11 +587,11 @@ export class ShadowSnapshotStore {
     // ---- 审计：回滚本身记进证据链 + 本地审计日志 ----
     mkdirSync(this.directory, { recursive: true });
     try {
-      appendFileSync(this.restoresPath(), JSON.stringify({
+      appendLedgerLine(this.restoresPath(), JSON.stringify({
         at: nowIso(), snapshot_id: record.id, triggered_by: opts.triggeredBy, mode,
         backend: record.backend, files_restored: filesRestored, files_deleted: filesDeleted,
         messages_kept: result.messages_kept, messages_deleted: result.messages_deleted,
-      }) + "\n", "utf-8");
+      })); // 第 56 批：分段轮转，只分段不删行
       scheduleCoalescedFsync(this.restoresPath());
     } catch { /* 审计日志写失败不影响已完成的恢复 */ }
     try {

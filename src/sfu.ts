@@ -34,7 +34,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, wr
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
-import { limitFromEnv } from "./resourceLimits.ts";
+import { limitFromEnv, appendLedgerLine } from "./resourceLimits.ts";
 
 export type SfuEncryption = "none" | "dtls-srtp";
 export type SfuRole = "speaker" | "listener";
@@ -374,7 +374,7 @@ export class SfuRegistry implements SfuProvider {
     appendFrame(this.home, frame);
     if (room.recording && member.recording_consented) {
       try {
-        appendFileSync(recordingsPath(this.home, roomId), JSON.stringify(frame) + "\n", "utf-8");
+        appendLedgerLine(recordingsPath(this.home, roomId), JSON.stringify(frame)); // 第 56 批：分段轮转，只分段不删行
       } catch { /* 录制写失败不破坏转发本身 */ }
     }
     member.last_activity_at = frame.at;

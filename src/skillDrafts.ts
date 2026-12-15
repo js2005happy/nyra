@@ -15,7 +15,7 @@
 //      auto_archive_days 天没人用，`nyra skills sweep` 把它移出技能库、进归档。
 import {
   existsSync, mkdirSync, readFileSync, writeFileSync, renameSync,
-  readdirSync, statSync, appendFileSync,
+  readdirSync, statSync,
   openSync, writeSync, fsyncSync, closeSync, rmSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { parseSkillText, saveSkillFile, loadSkills, canonicalSkillDirs, findAtomicCover, isValidSkillName, listInlineCommands, type Skill, type SkillLayer } from "./skills.ts";
 import { suspiciousLabels } from "./untrusted.ts";
 import { loadSkillUsage } from "./skillUsage.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 import { type RunStore } from "./runs.ts";
 
 export class SkillDraftError extends Error {
@@ -741,11 +742,10 @@ export function sweepStaleSkills(
     if (!dryRun) {
       mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
       renameSync(from, to);
-      appendFileSync(
+      appendLedgerLine(
         skillArchiveLogPath(home),
-        JSON.stringify({ at: now.toISOString(), name: skillName, reason, from, to }) + "\n",
-        "utf-8",
-      );
+        JSON.stringify({ at: now.toISOString(), name: skillName, reason, from, to }),
+      ); // 第 56 批：分段轮转，只分段不删行
     }
     archived.push({ name: skillName, from, to, reason });
   }

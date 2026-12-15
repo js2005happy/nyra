@@ -36,7 +36,7 @@ import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { appendLedgerLine } from "./resourceLimits.ts";
+import { appendLedgerLine, limitFromEnv } from "./resourceLimits.ts";
 
 export class PolicyError extends Error {
   constructor(message: string) {
@@ -179,7 +179,15 @@ type AstNode =
 
 class Parser {
   private pos = 0;
+  // 第 56 批：嵌套深度封顶 32（!!!!… / ((((… 此前递归无界）。
+  private depth = 0;
   constructor(private readonly tokens: Token[]) {}
+
+  private enter(): boolean {
+    this.depth += 1;
+    return this.depth <= 32;
+  }
+  private leave(): void { this.depth -= 1; }
 
   private peek(): Token { return this.tokens[this.pos]!; }
   private next(): Token { return this.tokens[this.pos++]!; }
@@ -223,7 +231,9 @@ class Parser {
   private parseNot(): AstNode | string {
     if (this.peek().kind === "op" && this.peek().value === "!") {
       this.next();
+      if (!this.enter()) return "表达式嵌套深度超过上限 32";
       const expr = this.parseNot();
+      this.leave();
       if (typeof expr === "string") return expr;
       return { kind: "not", expr };
     }
@@ -246,29 +256,43 @@ class Parser {
   private parsePrimary(): AstNode | string {
     const t = this.next();
     if (t.kind === "lparen") {
+      if (!this.enter()) return "表达式嵌套深度超过上限 32";
       const inner = this.parseOr();
+      this.leave();
       if (typeof inner === "string") return inner;
       const close = this.expect("rparen", "右括号");
       if (typeof close === "string") return close;
       return inner;
     }
     if (t.kind === "lbracket") {
-      const items: AstNode[] = [];
-      if (this.peek().kind === "rbracket") {
-        this.next();
-        return { kind: "list", items };
-      }
-      for (;;) {
-        const item = this.parsePrimary();
-        if (typeof item === "string") return item;
-        items.push(item);
-        const sep = this.next();
-        if (sep.kind === "comma") continue;
-        if (sep.kind === "rbracket") break;
-        return `列表里期望逗号或右括号，实际是 ${sep.kind === "eof" ? "表达式结束" : JSON.stringify(sep.value)}`;
-      }
+      if (!this.enter()) return "表达式嵌套深度超过上限 32";
+      const list = this.parseListItems();
+      this.leave();
+      return list;
+    }
+    return this.parseAtom(t);
+  }
+
+  private parseListItems(): AstNode | string {
+    // 列表体（深度已在 parsePrimary 的 lbracket 处计入）
+    const items: AstNode[] = [];
+    if (this.peek().kind === "rbracket") {
+      this.next();
       return { kind: "list", items };
     }
+    for (;;) {
+      const item = this.parsePrimary();
+      if (typeof item === "string") return item;
+      items.push(item);
+      const sep = this.next();
+      if (sep.kind === "comma") continue;
+      if (sep.kind === "rbracket") break;
+      return `列表里期望逗号或右括号，实际是 ${sep.kind === "eof" ? "表达式结束" : JSON.stringify(sep.value)}`;
+    }
+    return { kind: "list", items };
+  }
+
+  private parseAtom(t: Token): AstNode | string {
     if (t.kind === "string") return { kind: "literal", value: t.value };
     if (t.kind === "number") {
       const n = Number(t.value);
@@ -289,6 +313,9 @@ class Parser {
 /** 解析一条 when 表达式；失败返回错误文本。 */
 export function parsePolicyExpression(when: string): AstNode | string {
   if (typeof when !== "string" || !when.trim()) return "表达式为空";
+  // 第 56 批：when 长度封顶（解析/求值成本随长度走）。
+  const maxWhen = limitFromEnv("POLICY_WHEN_CHARS", 2000, 100, 100_000);
+  if (when.length > maxWhen) return `表达式超过上限 ${maxWhen} 字（NYRA_LIMIT_POLICY_WHEN_CHARS）`;
   const tokens = tokenize(when);
   if (typeof tokens === "string") return tokens;
   return new Parser(tokens).parse();
@@ -296,20 +323,33 @@ export function parsePolicyExpression(when: string): AstNode | string {
 
 // ---- 求值 ----
 
-/** glob 匹配（* 任意字符、? 单个字符；与 permissionRules 的 segmentMatch 同款语义）。 */
+/**
+ * glob 匹配（* 任意字符含 / 与换行、? 单个字符）。
+ * 第 56 批：删 RegExp 转换（多 * 时 .*.*… 指数回溯，实测 12.8s），
+ * 复用单星贪心回退（与 permissionRules segmentMatch 同款），
+ * 语义不变、线性封顶。
+ */
 export function globMatch(pattern: string, value: string): boolean {
-  let re = "^";
-  for (const ch of pattern) {
-    if (ch === "*") re += ".*";
-    else if (ch === "?") re += ".";
-    else re += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let pi = 0;
+  let si = 0;
+  let star = -1;
+  let mark = 0;
+  while (si < value.length) {
+    if (pi < pattern.length && (pattern[pi] === "?" || pattern[pi] === value[si])) {
+      pi++;
+      si++;
+    } else if (pi < pattern.length && pattern[pi] === "*") {
+      star = pi++;
+      mark = si;
+    } else if (star !== -1) {
+      pi = star + 1;
+      si = ++mark;
+    } else {
+      return false;
+    }
   }
-  re += "$";
-  try {
-    return new RegExp(re, "s").test(value);
-  } catch {
-    return false;
-  }
+  while (pi < pattern.length && pattern[pi] === "*") pi++;
+  return pi === pattern.length;
 }
 
 type EvalValue = string | number | boolean | EvalValue[];
@@ -475,7 +515,20 @@ export function loadPolicy(home: string): LoadedPolicy {
   const rec = raw as Record<string, unknown>;
   const rules: PolicyRule[] = [];
   if (Array.isArray(rec.rules)) {
-    for (const r of rec.rules) {
+    // 第 56 批：规则数封顶。超限时按 deny > ask > allow 占名额
+    // （allow 洪泛不能挤掉 deny），只解析入选行，丢弃进 warnings。
+    const maxRules = limitFromEnv("POLICY_RULES", 200, 10, 100_000);
+    let rows: unknown[] = rec.rules;
+    if (rows.length > maxRules) {
+      const prio = (r: unknown): number => {
+        const a = r && typeof r === "object" ? (r as Record<string, unknown>).action : null;
+        return a === "deny" ? 0 : a === "ask" ? 1 : a === "allow" ? 2 : 3;
+      };
+      const picked = rows.map((r, i) => ({ r, i })).sort((x, y) => prio(x.r) - prio(y.r) || x.i - y.i).slice(0, maxRules);
+      warnings.push(`规则总数超过上限 ${maxRules}（NYRA_LIMIT_POLICY_RULES），${rows.length - maxRules} 条未加载（deny 优先保留）`);
+      rows = picked.sort((x, y) => x.i - y.i).map((x) => x.r);
+    }
+    for (const r of rows) {
       if (!r || typeof r !== "object") { warnings.push("跳过一条格式不对的规则"); continue; }
       const row = r as Record<string, unknown>;
       if (typeof row.id !== "string" || typeof row.when !== "string"
@@ -524,6 +577,11 @@ export function addPolicyRule(
   const loaded = loadPolicy(home);
   // 第 42 批：账本损坏时拒绝加规则覆盖——否则旧规则全丢只剩新一条。
   if (loaded.corrupt) throw new PolicyError("策略账本已损坏，拒绝覆盖写入；请先修复或删除 policy.json");
+  // 第 56 批：规则数封顶，超限明示拒绝（不静默丢旧规则腾位）。
+  const maxRules = limitFromEnv("POLICY_RULES", 200, 10, 100_000);
+  if (loaded.store.rules.length >= maxRules) {
+    throw new PolicyError(`规则数已达上限 ${maxRules}（NYRA_LIMIT_POLICY_RULES 可放宽），先删旧规则再加`);
+  }
   const rule: PolicyRule = {
     id: newRuleId(),
     action,

@@ -1,10 +1,11 @@
 // src/skills.ts — Markdown 技能加载/匹配/保存，与 Python 版 nyra/skills.py 同语义。
 import { execSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
 import { join, posix } from "node:path";
 import { readCached } from "./readCache.ts";
 import { buildChildEnv } from "./childEnv.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export interface Skill {
   name: string;
@@ -106,17 +107,25 @@ export function matchGlob(pattern: string, filePath: string): boolean {
     while (pi < pat.length && pat[pi] === "*") pi++;
     return pi === pat.length;
   };
+  // 第 56 批：memo 化——多个 ** 段对长路径此前指数回溯（实测 21.6s）。
+  const memo = new Map<string, boolean>();
   const rec = (pi: number, si: number): boolean => {
-    if (pi === pSegs.length) return si === fSegs.length;
-    if (pSegs[pi] === "**") {
-      for (let k = si; k <= fSegs.length; k++) if (rec(pi + 1, k)) return true;
-      return false;
+    const key = `${pi},${si}`;
+    const hit = memo.get(key);
+    if (hit !== undefined) return hit;
+    let result: boolean;
+    if (pi === pSegs.length) result = si === fSegs.length;
+    else if (pSegs[pi] === "**") {
+      result = false;
+      for (let k = si; k <= fSegs.length; k++) if (rec(pi + 1, k)) { result = true; break; }
+    } else if (si >= fSegs.length) result = false;
+    else {
+      const pSeg = pSegs[pi];
+      const fSeg = fSegs[si];
+      result = pSeg !== undefined && fSeg !== undefined && segMatch(pSeg, fSeg) && rec(pi + 1, si + 1);
     }
-    if (si >= fSegs.length) return false;
-    const pSeg = pSegs[pi];
-    const fSeg = fSegs[si];
-    if (pSeg === undefined || fSeg === undefined) return false;
-    return segMatch(pSeg, fSeg) && rec(pi + 1, si + 1);
+    memo.set(key, result);
+    return result;
   };
   return rec(0, 0);
 }
@@ -155,10 +164,12 @@ export function parseSkillText(text: string, path: string): Skill {
     .filter(Boolean);
   // 调研报告第 2 项：技能渐进披露——paths 与 keywords 同样是逗号分隔；
   // 也接受 `[a, b]` 的括号写法与每项两侧的引号，写错格式只丢掉该项、不抛错。
+  // 第 56 批：paths 条数与单条长度封顶（超长 glob 只会拖慢匹配）。
   const paths = (metadata.paths ?? "")
     .split(",")
     .map((p) => p.trim().replace(/^\[/, "").replace(/\]$/, "").replace(/^["']|["']$/g, "").trim())
-    .filter(Boolean);
+    .filter((p) => Boolean(p) && p.length <= 1024)
+    .slice(0, 32);
   // 学 Claude Code：allowed-tools 与 paths 同样是逗号分隔，也接受 `[a, b]` 与引号。
   const allowedRaw = metadata["allowed-tools"] ?? metadata["allowed_tools"] ?? "";
   const allowedTools = allowedRaw
@@ -231,6 +242,11 @@ export function loadSkills(dirs: string[], opts: { disabled?: readonly string[] 
   const disabled = new Set((opts.disabled ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean));
   const skills: Skill[] = [];
   const seen = new Set<string>();
+  // 第 56 批：扫描文件数与单文件字节封顶，超限跳过并明示，不静默。
+  const maxFiles = limitFromEnv("SKILLS_FILES", 512, 1, 100_000);
+  const maxFileBytes = limitFromEnv("SKILL_FILE_BYTES", 512 * 1024, 1024, 64 * 1024 * 1024);
+  let scanned = 0;
+  let skippedOverLimit = 0;
   for (const directory of dirs) {
     if (!existsSync(directory)) continue;
     let files: string[] = [];
@@ -240,9 +256,18 @@ export function loadSkills(dirs: string[], opts: { disabled?: readonly string[] 
       continue;
     }
     for (const path of files) {
+      scanned += 1;
+      if (scanned > maxFiles) { skippedOverLimit += 1; continue; }
       // 第 48 批：技能目录里的软链不跟随（内容会进模型上下文，
       // 与 knowledge addDir 同口径跳过）。
       try { if (lstatSync(path).isSymbolicLink()) continue; } catch { continue; }
+      try {
+        const size = statSync(path).size;
+        if (size > maxFileBytes) {
+          console.error(`跳过过大的 skill 文件 ${path}：${size} 字节，超过上限 ${maxFileBytes} 字节（NYRA_LIMIT_SKILL_FILE_BYTES 可调）`);
+          continue;
+        }
+      } catch { continue; }
       let skill: Skill;
       try {
         // 第 38 批：每个 Agent 构造都 loadSkills，解析结果按文件签名缓存；
@@ -267,6 +292,9 @@ export function loadSkills(dirs: string[], opts: { disabled?: readonly string[] 
         }
       }
     }
+  }
+  if (skippedOverLimit > 0) {
+    console.error(`技能扫描已达上限 ${maxFiles} 个文件（NYRA_LIMIT_SKILLS_FILES 可调），另有 ${skippedOverLimit} 个 skill 文件未扫描`);
   }
   return skills;
 }
@@ -475,9 +503,16 @@ export function expandInlineCommands(
   const maxChars = opts.maxOutputChars ?? 4000;
   const cwd = opts.workdir ?? process.cwd();
   const trusted = isTrustedSkillPath(skillPath, opts.trustedRoots ?? []) || untrustedCommandsAllowed();
+  // 第 56 批：单技能内联命令数封顶，超限保留占位不执行。
+  const maxCommands = limitFromEnv("SKILL_INLINE_COMMANDS", 16, 0, 1000);
+  let commandCount = 0;
   return text.replace(INLINE_CMD_RE, (_m, raw: string) => {
     const cmd = String(raw).trim();
     if (!cmd) return "";
+    commandCount += 1;
+    if (commandCount > maxCommands) {
+      return `（未执行：${cmd} —— 内联命令数超过上限 ${maxCommands}（NYRA_LIMIT_SKILL_INLINE_COMMANDS 可调），保留占位）`;
+    }
     if (!opts.execute) return `（未执行：${cmd} —— 计划模式或未开启技能命令执行）`;
     if (!trusted) {
       return `（未执行：${cmd} —— 项目/插件/市场技能默认不自动执行内联命令；机主审过后把它放到 ~/.nyra/skills 下，或设 NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS=1）`;
@@ -570,7 +605,7 @@ export function skillIndex(skills: Skill[], ctx: SkillSourceContext = {}): strin
       seenNames.add(skill.name);
     }
   }
-  return canonicalSkillOrder(skills).map((skill) => {
+  const lines = canonicalSkillOrder(skills).map((skill) => {
     const chars = [...(skill.description ?? "")];
     const shown = chars.length > SKILL_INDEX_DESC_CHARS
       ? chars.slice(0, SKILL_INDEX_DESC_CHARS).join("") + "…"
@@ -583,8 +618,69 @@ export function skillIndex(skills: Skill[], ctx: SkillSourceContext = {}): strin
     const shadowLayers = [...new Set(shadowPaths.map((path) => skillSourceLayer({ ...skill, path }, ctx)))];
     const shadowNote = shadowLayers.length ? `；同名覆盖：已覆盖${shadowLayers.join("、")}同名技能` : "";
     const tag = `（来源：${layer}${shadowNote}）`;
-    return shown ? `${skill.name} — ${shown}${tag}` : `${skill.name}${tag}`;
-  }).join("\n");
+    // 第 56 批：索引里技能名截 100 字，防超长 name 撑爆常驻提示词。
+    const nameChars = [...skill.name];
+    const shownName = nameChars.length > 100 ? nameChars.slice(0, 100).join("") + "…" : skill.name;
+    return shown ? `${shownName} — ${shown}${tag}` : `${shownName}${tag}`;
+  });
+  // 第 56 批：索引总量封顶，累积到顶停加并明示未列入数。
+  const maxChars = limitFromEnv("SKILL_INDEX_CHARS", 20000, 1000, 1000000);
+  const out: string[] = [];
+  let used = 0;
+  let omitted = 0;
+  for (const line of lines) {
+    const cost = line.length + (out.length ? 1 : 0);
+    if (used + cost > maxChars && out.length > 0) { omitted += 1; continue; }
+    out.push(used + cost > maxChars ? line.slice(0, maxChars) : line);
+    used += Math.min(cost, maxChars);
+  }
+  if (omitted > 0) {
+    out.push(`…（技能索引已达上限 ${maxChars} 字符（NYRA_LIMIT_SKILL_INDEX_CHARS 可调），另有 ${omitted} 个技能未列入；需要时用 read_skill 按名读取）`);
+  }
+  return out.join("\n");
+}
+
+/** 第 56 批：技能全文注入预算（字符），agent 系统提示与路径触发共用。 */
+export function skillFullBudgetChars(): number {
+  return limitFromEnv("SKILL_FULL_CHARS", 65536, 1000, 4000000);
+}
+
+/**
+ * 第 56 批：按序渲染技能全文并累积进预算。放得下的整段放入；第一个
+ * 放不下的若剩余预算还够一段可读截断就截断放入，其余只明示省略名，
+ * 不静默丢弃。返回文本与实际占用字符数（供运行级累计）。
+ */
+export function renderSkillsWithinBudget(
+  skills: Skill[],
+  opts: SkillRenderOptions,
+  budgetChars: number,
+): { text: string; usedChars: number; omittedNames: string[] } {
+  const parts: string[] = [];
+  const omittedNames: string[] = [];
+  let used = 0;
+  for (let i = 0; i < skills.length; i++) {
+    const skill = skills[i]!;
+    const rendered = renderSkill(skill, opts);
+    const sep = parts.length ? 2 : 0;
+    if (used + sep + rendered.length <= budgetChars) {
+      parts.push(rendered);
+      used += sep + rendered.length;
+      continue;
+    }
+    const restNames = skills.slice(i).map((s) => s.name);
+    const note = `\n…（技能全文注入已达预算上限 ${budgetChars} 字符（NYRA_LIMIT_SKILL_FULL_CHARS 可调），以下技能全文已省略：${restNames.join("、")}；需要时用 read_skill 按名读取）`;
+    const room = budgetChars - used - sep - note.length;
+    if (room >= 200) {
+      parts.push(rendered.slice(0, room) + note);
+      used = budgetChars;
+    } else if (parts.length || budgetChars >= note.length) {
+      parts.push(note.trimStart());
+      used += sep + note.trimStart().length;
+    }
+    omittedNames.push(...restNames);
+    break;
+  }
+  return { text: parts.join("\n\n"), usedChars: used, omittedNames };
 }
 
 // 调研报告第 2 项：技能渐进披露（学 OpenHands）——路径触发：任一 touched 文件路径

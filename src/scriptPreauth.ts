@@ -25,6 +25,7 @@ import {
 } from "./scriptPurity.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
 
 export class ScriptPreauthError extends Error {
   constructor(message: string) {
@@ -191,6 +192,7 @@ export function appendScriptPreauthAudit(
     const path = preauthAuditPath(home);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("script-preauth-audit.jsonl"); return null; }
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
     const full: ScriptPreauthAuditEntry = {
       at: new Date().toISOString(),
       kind: entry.kind,
@@ -217,9 +219,10 @@ export function appendScriptPreauthAudit(
 export function readScriptPreauthAudit(home: string): ScriptPreauthAuditEntry[] {
   try {
     const path = preauthAuditPath(home);
-    if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return [];
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return [];
     const out: ScriptPreauthAuditEntry[] = [];
-    for (const line of readFileSync(path, "utf-8").split("\n")) {
+    // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
+    for (const line of readLedgerAllLines(path).lines) {
       if (!line.trim()) continue;
       try {
         const e = JSON.parse(line) as ScriptPreauthAuditEntry;

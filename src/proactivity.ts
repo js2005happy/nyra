@@ -16,7 +16,7 @@
 //   low     —— 只报到期的事（预期回复到了、待办到了），其余不报。
 //   default —— 到期的事 + 设备上线触发（须触发器开着）。
 //   high    —— 再加上建议卡片与习惯小结（“顺便告诉你”的那一类）。
-import { existsSync, mkdirSync, readFileSync, renameSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -26,6 +26,7 @@ import { dispatchEvent, type IncomingEvent } from "./eventTriggers.ts";
 import { dueDreamTodos, listSuggestionCards, type DreamTodo } from "./dreamHabits.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync, type WriteDurability } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 // ---------------------------------------------------------------- 旋钮与静默时段
 
@@ -277,7 +278,7 @@ export interface ProactivityCheckRecord {
 
 function appendJsonl0600(path: string, value: unknown): void {
   try {
-    appendFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
+    appendLedgerLine(path, JSON.stringify(value)); // 第 56 批：分段轮转，只分段不删行（本函数唯一调用方是 proactivity-checks）
     scheduleCoalescedFsync(path);
   } catch (err) {
     // 第 45 批：删掉 append 失败时 writeFileSync 整本截断的

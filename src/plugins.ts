@@ -15,13 +15,14 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
-  statSync, writeFileSync, appendFileSync, copyFileSync,
+  statSync, writeFileSync, copyFileSync,
 } from "node:fs";
 import { join, resolve, dirname, basename, sep } from "node:path";
 import { parseSkillFile } from "./skills.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 import { isMetadataHostOrIp } from "./net.ts";
+import { appendLedgerLine, readLedgerAllLines } from "./resourceLimits.ts";
 
 export const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** 内置技能硬保护集：插件不得用这些名字顶替随仓库发布的技能。 */
@@ -712,19 +713,18 @@ export function verifyPlugin(home: string, name: string): VerifyResult {
 export function recordUse(home: string, pluginName: string, skillName: string): void {
   try {
     mkdirSync(pluginsDir(home), { recursive: true });
-    appendFileSync(
+    appendLedgerLine(
       telemetryPath(home),
-      JSON.stringify({ ts: new Date().toISOString(), plugin: pluginName, skill: skillName, action: "use" }) + "\n",
-      "utf-8",
-    );
+      JSON.stringify({ ts: new Date().toISOString(), plugin: pluginName, skill: skillName, action: "use" }),
+    ); // 第 56 批：分段轮转，只分段不删行
   } catch { /* 遥测写失败不影响主流程 */ }
 }
 
 function lastUsedAt(home: string, pluginName: string): number | null {
   try {
-    const raw = readFileSync(telemetryPath(home), "utf-8");
     let last: number | null = null;
-    for (const line of raw.split("\n")) {
+    // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
+    for (const line of readLedgerAllLines(telemetryPath(home)).lines) {
       if (!line.trim()) continue;
       try {
         const e = JSON.parse(line) as { ts?: string; plugin?: string };

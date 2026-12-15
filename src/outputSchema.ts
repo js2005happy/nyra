@@ -10,6 +10,8 @@
 // 契约只管格式不管对错；schema 写得太严会逼子代理编造字段凑格式，
 // 那是调用方写契约的责任，校验层不替它兜底。
 
+import { limitFromEnv, regexPatternProblem } from "./resourceLimits.ts";
+
 export interface SchemaValidation {
   valid: boolean;
   errors: string[];
@@ -46,6 +48,11 @@ export function checkOutputSchema(schema: unknown): string | null {
   }
   if (schema.pattern !== undefined && (typeof schema.pattern !== "string" || schema.pattern.length > 500)) {
     return "output_schema 的 pattern 必须是字符串且不超过 500 字";
+  }
+  // 第 56 批：pattern 复杂度启发式在契约检查期就明示拒绝。
+  if (typeof schema.pattern === "string") {
+    const problem = regexPatternProblem(schema.pattern);
+    if (problem) return `output_schema 的 pattern 无效：${problem}`;
   }
   return null;
 }
@@ -152,15 +159,29 @@ function validateValue(value: unknown, schema: Record<string, unknown>, path: st
     if (typeof schema.minLength === "number" && value.length < schema.minLength) {
       errors.push(`${at} 长度 ${value.length}，短于 minLength ${schema.minLength}`);
     }
-    if (typeof schema.maxLength === "number" && value.length > schema.maxLength) {
+    const overMaxLength = typeof schema.maxLength === "number" && value.length > schema.maxLength;
+    if (overMaxLength) {
       errors.push(`${at} 长度 ${value.length}，超过 maxLength ${schema.maxLength}`);
     }
-    if (typeof schema.pattern === "string" && schema.pattern.length > MAX_PATTERN_LENGTH) {
-      errors.push(`${at} 的 pattern 超过 ${MAX_PATTERN_LENGTH} 字，不编译校验`);
-    } else if (typeof schema.pattern === "string") {
-      try {
-        if (!new RegExp(schema.pattern).test(value)) errors.push(`${at} 不符合 pattern ${schema.pattern}`);
-      } catch { /* 坏 pattern 是 schema 的错，调用方校验时已拦，这里不报错 */ }
+    // 第 56 批：maxLength 已超限不再跑 pattern（已判不合格，
+    // 长输入跑正则纯是回溯面）；value 超 REGEX_INPUT_CHARS 直接
+    // 记校验错误不跑正则；编译前复杂度启发式拒绝。
+    if (typeof schema.pattern === "string" && !overMaxLength) {
+      if (schema.pattern.length > MAX_PATTERN_LENGTH) {
+        errors.push(`${at} 的 pattern 超过 ${MAX_PATTERN_LENGTH} 字，不编译校验`);
+      } else {
+        const problem = regexPatternProblem(schema.pattern);
+        const maxInput = limitFromEnv("REGEX_INPUT_CHARS", 65536, 1024, 16 * 1024 * 1024);
+        if (problem) {
+          errors.push(`${at} 的 pattern 无效：${problem}`);
+        } else if (value.length > maxInput) {
+          errors.push(`${at} 长度 ${value.length}，超过正则匹配上限 ${maxInput} 字（NYRA_LIMIT_REGEX_INPUT_CHARS 可放宽），不跑 pattern 校验`);
+        } else {
+          try {
+            if (!new RegExp(schema.pattern).test(value)) errors.push(`${at} 不符合 pattern ${schema.pattern}`);
+          } catch { /* 坏 pattern 是 schema 的错，调用方校验时已拦，这里不报错 */ }
+        }
+      }
     }
   }
   if (typeof value === "number") {

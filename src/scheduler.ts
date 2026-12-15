@@ -1,6 +1,6 @@
 // src/scheduler.ts — 定时任务，与 Python 版 nyra/scheduler.py 同语义。
 // schedule.json 原子写；损坏文件先备份成 .corrupt-<时间戳> 再跳过。
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
@@ -9,7 +9,7 @@ import { recordStandaloneEvent } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
-import { limitFromEnv } from "./resourceLimits.ts";
+import { limitFromEnv, appendLedgerLine, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class ScheduleError extends Error {
   constructor(message: string) { super(message); this.name = "ScheduleError"; }
@@ -414,9 +414,16 @@ export function recordScheduleReturns(home: string, results: TaskRunResult[]): S
   for (const receipt of receipts) {
     assertNotSymlink(path, path); // 第 48 批
     try {
-      appendFileSync(path, JSON.stringify(receipt) + "\n", { mode: 0o600 });
+      appendLedgerLine(path, JSON.stringify(receipt)); // 第 56 批：分段轮转，只分段不删行
     } catch {
-      writeSync(openSync(path, "a", 0o600), JSON.stringify(receipt) + "\n");
+      // fallback 同样先轮转再追加，不绕过分段（轮转本身失败则抛错可见）。
+      rotateLedgerIfNeeded(path);
+      const fd = openSync(path, "a", 0o600);
+      try {
+        writeSync(fd, JSON.stringify(receipt) + "\n");
+      } finally {
+        closeSync(fd);
+      }
     }
     scheduleCoalescedFsync(path);
     recordStandaloneEvent(home, "schedule_returned", {
