@@ -14,7 +14,7 @@
 | `plan_act_model_routing` | `plan_model`<br>`act_model` | off | 未配置：规划与执行共用主模型 |
 | `reasoning_effort` | `reasoning_effort`<br>`verbosity` | provider 默认 | 未配置：不发这两个字段（payload 与默认一致） |
 | `extra_writable_dirs` | `extra_writable_dirs`<br>`--add-dir` | none | 只有工作目录可写 |
-| `deny_read_globs` | `deny_read_globs` | 4 条规则 | 命中即拒读：**/.env、**/.ssh/id_*、**/*.pem… |
+| `deny_read_globs` | `deny_read_globs` | 12 条规则 | 命中即拒读：**/.env、**/.env.*、**/.ssh/id_*、**/*.pem、credentials*、secrets/**、.aws/**、.npmrc、.netrc、*.p12、*.pfx… |
 | `sandbox` | `sandbox`<br>`sandbox_mode`<br>`--sandbox` | auto | auto：Linux 用 bwrap、macOS 用 seatbelt（需显式 --sandbox seatbelt） |
 | `nested_delegate` | `delegate_max_depth` | 2 层 | 子 agent 默认不能再委派（flat）；委派时传 orchestrator: true 才允许嵌套，最多嵌套这么多层，每层预算独立记账 |
 | `trust_ladder` | `trust_ladder.required_successes`<br>`trust_ladder.spot_check_rate` | 5 次成功/级，抽查 10% | 新 agent / 新技能登记后默认只读；每级要攒够连续成功且零违规才升一级，升级须人点头；每次记成功有概率被随机抽查，抽中须复核才计入；降级随时可做 |

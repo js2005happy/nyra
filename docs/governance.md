@@ -889,3 +889,46 @@ git 探活（只缓存正结果）。另两处同类：LSP 客户端池里服务
 流量本身可信，帧上限防的是劫持/假服务器；模型响应体与单轮
 tool call 数、A2A 历史、SCIM 字段长度、插件清单字段级 schema
 仍留档未修。
+
+## 密钥与敏感信息纪律（第 47 批）
+
+密钥（API Key、token、密码、验证码）只许出现在它该出现的地方：
+请求头、密码箱、0600 的本机状态文件。出口一律先脱敏再分发。
+
+- **统一脱敏模块**：`src/secretScrub.ts` 是唯一口径
+  （`scrubSecretText` 形态正则 + 已知值精确替换、
+  `scrubSecretValue` 递归对象、`safeUrlForLog` 只留
+  scheme+host+path）。新出口不许再抄一份正则。形态覆盖赋值
+  （password/secret/cookie/token/key 等含 JSON 与 query 形态）、
+  `--flag 值`、Authorization/Bearer、URL userinfo、JWT、
+  ghp_/AKIA/xox/sk-/AIza、PEM 私钥块、验证码关键词附近数字；
+  普通哈希、git SHA、UUID 不盖，保留可读性。事件账本的
+  `redact` 在此之上保留旧 ≥32 串规则，不弱化。
+- **中央关口**：工具结果回模型前、审批摘要分发/落盘前、
+  Bot 终答/错误/通知/审批提示发送前、证据落盘前、配置与
+  会话导出写文件前、上游错误响应体进错误文案前，都过脱敏；
+  computer_type 审批摘要只记长度。渠道网络错误上抛前按本渠道
+  token 精确替换，Discord interaction token 不进错误文案。
+- **子进程环境**：一律 `buildChildEnv()` 白名单（shell 两路
+  沙箱、校验命令、技能内联命令、execDaemon、LSP、git clone、
+  docker/ssh runner、MCP、hook）；extra 只放非密钥变量。
+  bwrap 不再 `--setenv`（argv 进 /proc cmdline），env 靠
+  spawn 继承。命令行传密钥改环境/文件；`--token` 类 flag
+  进 ps 与 shell history，文档主推 env。
+- **文件权限**：含密钥文件 0600、目录 0700，创建即排他
+  （wx）不先写后 chmod；原子写 tmp 排他创建防预埋符号链接；
+  `NYRA_HOME` 自定义目录启动时收紧 0700；导出文件一律 0600，
+  `--include-secrets` 必须警告。deny-read 名单扩到
+  `.env.*`/`credentials*`/`secrets/**`/`.aws/**`/`.npmrc`/
+  `.netrc`/`*.p12`/`*.pfx`，grep 逐文件、LSP 同样过名单。
+- **URL 纪律**：密钥不进 URL query（Telegram Bot API path 与
+  gateway/magic-link 的固有形态除外，各有回环/一次性/哈希
+  缓解）；日志与错误里的 URL 走 `safeUrlForLog`。
+
+诚实边界：会话 JSONL 本体仍存用户/助手原文（工具结果与事件
+参数已脱敏，用户自己粘贴的密钥在历史里，导出时脱敏）；
+Hub 中继仍明文 ws + hello 无凭证、peer 允许 http（传输层
+设计另行处理，本批只堵内容出口）；Windows 上 mode/chmod
+基本无效，0600 只靠用户目录默认 ACL；脱敏是形态匹配，
+变形编码（base64/拆分）不在覆盖内，防线是 deny-read 与
+env 白名单让密钥不进入可达面。
