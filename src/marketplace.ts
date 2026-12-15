@@ -26,7 +26,7 @@
 // 绝不静默拉取。star 过 500 或周活过 100 才加服务端与交流群（第二阶段，不做）。
 import { execFileSync } from "node:child_process";
 import {
-  existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
   renameSync, rmSync, statSync, copyFileSync, openSync, writeSync,
   fsyncSync, closeSync, mkdtempSync,
 } from "node:fs";
@@ -50,6 +50,7 @@ import { hasRedlineTable } from "./businessRedlines.ts";
 import { CONNECTOR_CLI_ONLY_TOOLS } from "./connectors/bundle.ts";
 import { CONNECTOR_FLOWS } from "./connectors/flows.ts";
 import { buildChildEnv } from "./childEnv.ts";
+import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 
 export class MarketplaceError extends Error {
   /** 哪道门拦的（manifest 清单校验 / deterministic 确定性规则 / reviewer 独立审查 / hygiene 脱敏 / license 许可证）；没填就是一般错误。 */
@@ -400,7 +401,9 @@ export function resolveMarketEntry(home: string, id: string): ResolvedEntry | nu
     const entry = index.entries.find((e) => e.id === id);
     if (!entry) continue;
     const dir = resolve(source.path, entry.path);
-    if (!isPathWithin(resolve(source.path), dir)) {
+    // 第 48 批：词法 containment 挡不住源内软链目录（bots/evil ->
+    // ~/.ssh）；规范化后仍须在源内。
+    if (!isPathWithin(resolve(source.path), dir) || !isWithinCanonical(source.path, dir)) {
       throw new MarketplaceError(`条目 ${id} 的 path 越出市场源目录，拒绝加载：${entry.path}`);
     }
     return { entry, source, dir };
@@ -429,6 +432,11 @@ export function listMarketEntries(home: string, opts?: { query?: string | undefi
     for (const entry of index.entries) {
       if (q && !(entry.id.includes(q) || entry.name.toLowerCase().includes(q) || (entry.description ?? "").toLowerCase().includes(q))) continue;
       const dir = resolve(source.path, entry.path);
+      // 第 48 批：列表路径此前连词法检查都没有，entry.path=../../..
+      // 即触发源外目录读取与递归遍历；与安装路径同口径拒绝。
+      if (!isPathWithin(resolve(source.path), dir) || !isWithinCanonical(source.path, dir)) {
+        throw new MarketplaceError(`条目 ${entry.id} 的 path 越出市场源目录，拒绝加载：${entry.path}`);
+      }
       const botReady = computeBotReadyForDir(entry, dir);
       out.push({ entry, source: source.name, botReady });
     }
@@ -666,15 +674,19 @@ export interface EntryVerification {
 
 function listEntryFiles(dir: string): string[] {
   const out: string[] = [];
-  const walk = (d: string, prefix: string) => {
-    if (!existsSync(d)) return;
+  // 第 48 批：lstat 不跟随软链（环路爆栈/读源外），深度与数量封顶。
+  const walk = (d: string, prefix: string, depth: number) => {
+    if (depth > 8 || out.length >= 500 || !existsSync(d)) return;
     for (const f of readdirSync(d).sort()) {
       const full = join(d, f);
-      if (statSync(full).isDirectory()) walk(full, `${prefix}${f}/`);
+      let st;
+      try { st = lstatSync(full); } catch { continue; }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) walk(full, `${prefix}${f}/`, depth + 1);
       else out.push(`${prefix}${f}`);
     }
   };
-  walk(dir, "");
+  walk(dir, "", 0);
   return out;
 }
 
@@ -817,7 +829,16 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
     tools = manifest.tools ?? [];
     permissions = manifest.permissions ?? [];
     for (const skill of manifest.skills) {
+      // 第 48 批：技能名未验即拼路径，../ 可穿越读 skills 目录外 .md。
+      if (!isValidSkillName(skill)) {
+        errors.push(`技能名 ${skill} 无效（只允许字母、数字、- 和 _）`);
+        continue;
+      }
       const path = join(dir, "skills", `${skill}.md`);
+      try { assertNotSymlink(path, path); } catch {
+        errors.push(`技能文件是符号链接，拒绝：skills/${skill}.md`);
+        continue;
+      }
       if (!existsSync(path)) {
         errors.push(`清单声明的技能缺文件：skills/${skill}.md`);
         continue;
@@ -848,6 +869,10 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
       for (const f of readdirSync(panelDir).sort()) {
         if (!f.endsWith(".html")) {
           errors.push(`panel 只允许 .html 文件：${f}`);
+          continue;
+        }
+        try { assertNotSymlink(join(panelDir, f), f); } catch {
+          errors.push(`panel 文件是符号链接，拒绝：${f}`);
           continue;
         }
         const html = readFileSync(join(panelDir, f), "utf-8");
@@ -1053,16 +1078,20 @@ function newestMtimeMs(dir: string): number | null {
   if (!existsSync(dir)) return null;
   if (statSync(dir).isFile()) return statSync(dir).mtimeMs;
   let newest: number | null = null;
-  const walk = (d: string) => {
-    if (!existsSync(d)) return;
+  let seen = 0;
+  const walk = (d: string, depth: number) => {
+    if (depth > 8 || seen >= 500 || !existsSync(d)) return;
     for (const f of readdirSync(d)) {
+      seen += 1;
       const full = join(d, f);
-      const st = statSync(full);
-      if (st.isDirectory()) walk(full);
+      let st;
+      try { st = lstatSync(full); } catch { continue; }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) walk(full, depth + 1);
       else if (newest === null || st.mtimeMs > newest) newest = st.mtimeMs;
     }
   };
-  walk(dir);
+  walk(dir, 0);
   return newest;
 }
 
@@ -1414,20 +1443,22 @@ function stageBotEntry(entryDir: string, manifest: BotManifest): { dir: string; 
       permissions: manifest.permissions,
     };
     writeFileSync(join(dir, "plugin.json"), JSON.stringify(pluginJson, null, 2) + "\n", "utf-8");
-    const skillsDir = join(entryDir, "skills");
-    if (existsSync(skillsDir)) {
-      mkdirSync(join(dir, "skills"), { recursive: true });
-      for (const f of readdirSync(skillsDir).sort()) {
-        if (f.endsWith(".md")) copyFileSync(join(skillsDir, f), join(dir, "skills", f));
+    // 第 48 批：staging 复制此前把软链"洗"成普通文件，绕过插件层
+    // 的软链拒绝（panel/x.html -> ~/.ssh/id_rsa 内容进插件目录）。
+    // 复制前逐个 lstat 拒软链，目录本身是软链同样拒绝。
+    const stageSub = (sub: string, ext: string) => {
+      const srcDir = join(entryDir, sub);
+      if (!existsSync(srcDir)) return;
+      assertNotSymlink(srcDir, srcDir);
+      mkdirSync(join(dir, sub), { recursive: true });
+      for (const f of readdirSync(srcDir).sort()) {
+        if (!f.endsWith(ext)) continue;
+        assertNotSymlink(join(srcDir, f), join(srcDir, f));
+        copyFileSync(join(srcDir, f), join(dir, sub, f));
       }
-    }
-    const panelDir = join(entryDir, "panel");
-    if (existsSync(panelDir)) {
-      mkdirSync(join(dir, "panel"), { recursive: true });
-      for (const f of readdirSync(panelDir).sort()) {
-        if (f.endsWith(".html")) copyFileSync(join(panelDir, f), join(dir, "panel", f));
-      }
-    }
+    };
+    stageSub("skills", ".md");
+    stageSub("panel", ".html");
     return { dir, cleanup };
   } catch (err: unknown) {
     cleanup();
@@ -1567,6 +1598,8 @@ export function executeMarketplaceInstall(
       throw new MarketplaceError(`技能 ${entry.name} 已安装在 ${installedPath}（改动会丢，先删掉旧版或加 --force 覆盖）`);
     }
     mkdirSync(dir, { recursive: true });
+    assertNotSymlink(prepared.dir, prepared.dir);
+    assertNotSymlink(installedPath, installedPath);
     writeFileSync(installedPath, readFileSync(prepared.dir, "utf-8"), { encoding: "utf-8", mode: 0o600 });
     overwritten = existed;
     files.push(`skills/${entry.name}.md`);
@@ -1607,8 +1640,10 @@ export function executeMarketplaceInstall(
       // bot.json 与 routines.json 不在插件锁定文件里：随插件目录一起装，
       // 模式与 routine 声明以它们为准（routine 不自动执行）。
       const dest = pluginDir(home, manifest.name);
+      assertNotSymlink(join(prepared.dir, "bot.json"), "bot.json");
       copyFileSync(join(prepared.dir, "bot.json"), join(dest, "bot.json"));
       if (existsSync(join(prepared.dir, "routines.json"))) {
+        assertNotSymlink(join(prepared.dir, "routines.json"), "routines.json");
         copyFileSync(join(prepared.dir, "routines.json"), join(dest, "routines.json"));
       }
       // B3：.env.EXAMPLE 跟着机器人走（只写名字与说明，不写值）。
@@ -2067,7 +2102,9 @@ export function uninstallMarketplaceEntry(
     const expected = record.files[`skills/${name}.md`];
     if (!existsSync(path)) {
       kept.push(`skills/${name}.md（文件已不在）`);
-    } else if (expected && sha256File(path) !== expected) {
+    } else if (!expected) {
+      kept.push(`skills/${name}.md（账本无哈希，保留未删）`); // 第 48 批：无哈希不删
+    } else if (sha256File(path) !== expected) {
       kept.push(`skills/${name}.md（你改过，保留未删）`);
     } else {
       rmSync(path, { force: true });
@@ -2190,22 +2227,26 @@ function collectPublishFiles(dir: string, kind: MarketKind): { rel: string; abs:
     // 只打包条目文件（bot.json、skills、routines.json、panel），不带杂文件。
     const push = (rel: string) => {
       const abs = join(dir, rel);
-      if (existsSync(abs)) out.push({ rel, abs });
+      // 第 48 批：发布收集跟随软链会把源外文件内容打进包里分享。
+      try {
+        if (existsSync(abs) && !lstatSync(abs).isSymbolicLink()) out.push({ rel, abs });
+      } catch { /* 跳过 */ }
     };
     push("bot.json");
     push("routines.json");
-    const skillsDir = join(dir, "skills");
-    if (existsSync(skillsDir)) {
-      for (const f of readdirSync(skillsDir).sort()) {
-        if (f.endsWith(".md")) out.push({ rel: `skills/${f}`, abs: join(skillsDir, f) });
+    const collectSub = (sub: string, ext: string) => {
+      const subDir = join(dir, sub);
+      if (!existsSync(subDir)) return;
+      try { if (lstatSync(subDir).isSymbolicLink()) return; } catch { return; }
+      for (const f of readdirSync(subDir).sort()) {
+        if (!f.endsWith(ext)) continue;
+        const abs = join(subDir, f);
+        try { if (lstatSync(abs).isSymbolicLink()) continue; } catch { continue; }
+        out.push({ rel: `${sub}/${f}`, abs });
       }
-    }
-    const panelDir = join(dir, "panel");
-    if (existsSync(panelDir)) {
-      for (const f of readdirSync(panelDir).sort()) {
-        if (f.endsWith(".html")) out.push({ rel: `panel/${f}`, abs: join(panelDir, f) });
-      }
-    }
+    };
+    collectSub("skills", ".md");
+    collectSub("panel", ".html");
     return out;
   }
   out.push({ rel: basename(dir), abs: dir });

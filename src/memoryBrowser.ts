@@ -4,8 +4,10 @@
 // "missing"），否则报冲突，网页保存不能无声覆盖 Agent 的中途追加。
 // 上限 64 KiB；符号链接一律拒绝；机器人记忆必须落在群根目录内。
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { hasReservedSegment } from "./pathGuard.ts";
 import { resolveNyraHome, deleteMemoryEntries, type MemoryDeleteResult } from "./memory.ts";
 
 export const MAX_MEMORY_BYTES = 64 * 1024;
@@ -30,7 +32,7 @@ function validateTarget(path: string, root?: string | null): string {
     if (rel.startsWith("..") || rel === "..") throw new MemoryBrowserError("记忆文件超出机器人目录");
     // 路径上任一节点是符号链接即拒绝。
     let cur = canonicalRoot;
-    for (const part of rel.split("/").filter(Boolean)) {
+    for (const part of rel.split(sep).filter(Boolean)) { // 第 48 批：Windows rel 用反斜杠，split("/") 查不到 junction
       cur = join(cur, part);
       if (existsSync(cur) && lstatSync(cur).isSymbolicLink()) throw new MemoryBrowserError("拒绝通过符号链接访问机器人记忆");
     }
@@ -81,9 +83,8 @@ export function replaceMemory(path: string, revision: string, content: string, r
   const encoded = Buffer.from(content, "utf-8");
   if (encoded.length > MAX_MEMORY_BYTES) throw new MemoryBrowserError("记忆内容超过 64 KiB");
   mkdirSync(join(safe, ".."), { recursive: true });
-  const tmp = `${safe}.tmp-${process.pid}`;
-  writeFileSync(tmp, encoded);
-  renameSync(tmp, safe);
+  // 第 48 批：可预测 tmp 名 + "w" 跟随预埋软链；改 wx+随机 tmp。
+  atomicWriteFileSync(safe, encoded, { durability: "coalesced" });
   return inspectMemory(safe, root ?? null);
 }
 
@@ -96,6 +97,11 @@ export function memoryTarget(home: string, scope: string, room?: string | null, 
     throw new MemoryBrowserError("记忆范围无效");
   }
   if (!/^[a-z][a-z0-9_-]{0,31}$/.test(room)) throw new MemoryBrowserError("机器人群不存在");
+  // 第 48 批：bot 此前只与 room.json 名单比对后直接拼路径，名单里
+  // 若有 ../ 形态 id 即穿越；先验 id 字符集。
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(bot) || bot.includes("..") || hasReservedSegment(bot)) {
+    throw new MemoryBrowserError("指定机器人不属于该群");
+  }
   const groupsRoot = join(resolveNyraHome(home), "groups");
   const roomFile = join(groupsRoot, room, "room.json");
   if (!existsSync(roomFile)) throw new MemoryBrowserError("机器人群不存在");

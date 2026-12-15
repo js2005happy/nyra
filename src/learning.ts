@@ -9,12 +9,13 @@
 //
 // 依赖：memoryProposals（候选记忆队列）、skillDrafts（技能草稿）、
 // agentDecl（声明校验与落盘）、memoryGate（证据门）、orgs（分享目标组织）。
-import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { hasReservedSegment } from "./pathGuard.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import {
   approveMemoryProposal,
@@ -90,7 +91,7 @@ export function learningDir(home: string): string {
 
 /** owner 只认账号 id 形（字母数字 _ -，最长 64 字），其余一律回 default。 */
 export function normalizeOwner(owner: unknown): string {
-  if (typeof owner === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(owner)) return owner;
+  if (typeof owner === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(owner) && !hasReservedSegment(owner)) return owner;
   return "default";
 }
 
@@ -99,17 +100,7 @@ export function learningPath(home: string, owner: string): string {
 }
 
 function atomicWriteJson(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    writeSync(fd, JSON.stringify(data, null, 2) + "\n", null, "utf-8");
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
+  atomicWriteFileSync(path, JSON.stringify(data, null, 2) + "\n", { durability: "coalesced", dirMode: 0o700 }); // 第 48 批 wx+随机
 }
 
 function newLearningId(): string {

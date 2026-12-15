@@ -23,6 +23,7 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -75,6 +76,7 @@ import {
   type JevMember,
 } from "./jevRouter.ts";
 import { createLocalRouterDecider, localRouterConfig } from "./localRouter.ts";
+import { assertNotSymlink } from "./pathGuard.ts";
 
 /**
  * G-P2-1：拦截事件进证据链（改写 / 丢弃才发，log 只记审计）。
@@ -160,9 +162,11 @@ function writeJsonAtomic(path: string, data: unknown): void {
   } catch {
     /* 忽略 chmod 失败，与 Python 口径一致 */
   }
+  assertNotSymlink(dir, dir); // 第 48 批：群目录软链不跟随写
+  assertNotSymlink(path, path);
   const tempPath = join(dir, `.room-${randomBytes(6).toString("hex")}.tmp`);
   try {
-    writeFileSync(tempPath, JSON.stringify(data, null, 2) + "\n", "utf-8");
+    writeFileSync(tempPath, JSON.stringify(data, null, 2) + "\n", { encoding: "utf-8", mode: 0o600, flag: "wx" });
     // tempfile.mkstemp 默认建 0600 文件；Node 显式 chmod 以保证同口径。
     // （目录 0700：room.json 里只有加密后的 Key，但消息记录仍属隐私。）
     chmodSync(tempPath, 0o600);
@@ -737,6 +741,8 @@ export class GroupStore {
 
   private readRoom(roomId: string): RoomData {
     const file = this.roomFile(roomId);
+    assertNotSymlink(dirname(file), roomId); // 第 48 批
+    assertNotSymlink(file, roomId);
     let text: string;
     try {
       text = readFileSync(file, "utf-8");
@@ -904,6 +910,7 @@ export class GroupStore {
     if (!existsSync(this.root)) return [];
     const result: RoomSummary[] = [];
     for (const name of readdirSync(this.root).sort()) {
+      try { if (lstatSync(join(this.root, name)).isSymbolicLink()) continue; } catch { continue; }
       if (!existsSync(join(this.root, name, "room.json"))) continue;
       try {
         const room = this.get(name);
@@ -1179,7 +1186,7 @@ export class GroupStore {
     transcript: RoomMessage[],
     allowedTools?: string[] | null,
   ): Promise<RoomMessage> {
-    const botHome = join(this.root, room.id, "bots", bot.id);
+    const botHome = join(this.root, validateIdentifier(room.id, "群 ID"), "bots", validateIdentifier(bot.id, "机器人 ID")); // 第 48 批：磁盘 bot.id 拼路径前验
     const ctx: BotTurnContext = {
       room,
       transcript,

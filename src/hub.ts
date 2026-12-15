@@ -10,7 +10,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSy
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { recordStandaloneEvent } from "./runs.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { assertNotSymlink } from "./pathGuard.ts";
 import { withFileLock } from "./fileLock.ts";
 
 // ---------------------------------------------------------------- 设备注册
@@ -70,14 +71,14 @@ function readJsonFile<T>(path: string, fallback: T): T {
 }
 
 function writeJsonFile0600(path: string, value: unknown): void {
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, path);
+  // 第 48 批：可预测 tmp+"w" 跟随预埋软链；改 wx+随机 tmp。
+  atomicWriteFileSync(path, JSON.stringify(value, null, 2) + "\n", { durability: "coalesced" });
 }
 
 function appendJsonl0600(path: string, value: unknown): void {
   // 第 42 批：追加失败直接抛。旧口径 fallback 用 writeFileSync 截断整本
   // 账只写这一行——磁盘满时 tasks/approvals 整本被抹、调用方还以为成功。
+  assertNotSymlink(path, path); // 第 48 批：追加不跟随预埋软链
   appendFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
   scheduleCoalescedFsync(path);
 }
@@ -118,8 +119,8 @@ function compactJsonlLedger<T extends { status: string }>(
   for (const rec of terminal.slice(-keepTerminal)) keep.add(idOf(rec));
   const kept = records.filter((rec) => keep.has(idOf(rec)));
   if (kept.length >= lines.length) return false;
-  const tmp = `${path}.compact-${process.pid}`;
-  writeFileSync(tmp, kept.map((rec) => JSON.stringify(rec)).join("\n") + "\n", { mode: 0o600 });
+  const tmp = `${path}.compact-${process.pid}-${randomUUID().slice(0, 8)}`;
+  writeFileSync(tmp, kept.map((rec) => JSON.stringify(rec)).join("\n") + "\n", { mode: 0o600, flag: "wx" });
   // 压缩期间别的进程追加的行不能丢：快照之后长出来的尾巴原样接回。
   // （尾巴读完到 rename 之间的毫秒级窗口仍有竞态，与既有 update 的
   // 读-改-追加竞态同级；追加方每次都按路径现开文件，rename 后自然进新文件。）

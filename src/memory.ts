@@ -22,6 +22,7 @@ import { join, relative, sep, dirname, basename } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { fileSignature } from "./readCache.ts";
 import { trimMapFifo } from "./bounded.ts";
+import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
 import { tokenize, scoreBm25 } from "./knowledge.ts";
 import { listSoulAgents, loadSoul, type SoulTenet, type TenetKind } from "./soul.ts";
 
@@ -81,6 +82,7 @@ export function newSessionId(now?: Date): string {
 export function sessionPath(sessionId: string, home?: string): string {
   if (
     !sessionId || typeof sessionId !== "string" || sessionId.includes("..") ||
+    sessionId.endsWith(".") || sessionId.endsWith(" ") || hasReservedSegment(sessionId) ||
     [...sessionId].some((c) => "/\\:\x00".includes(c))
   ) {
     throw new Error("会话 ID 无效");
@@ -146,6 +148,7 @@ function canAppend(path: string, prev: SessionWriteState | undefined, lines: str
  */
 export function saveSession(sessionId: string, messages: Record<string, unknown>[], home?: string): string {
   const path = sessionPath(sessionId, home);
+  assertNotSymlink(path, sessionId); // 第 48 批：会话文件软链不跟随追加/整写
   const dir = sessionsDir(home);
   const lines = messages.map((m) => JSON.stringify(m));
   const prev = SESSION_WRITE_STATE.get(path);
@@ -227,6 +230,7 @@ export function loadSession(sessionId: string, home?: string): Record<string, un
     return null;
   }
   if (!existsSync(path)) return null;
+  try { assertNotSymlink(path, sessionId); } catch { return null; }
   const messages: Record<string, unknown>[] = [];
   for (const line of readFileSync(path, "utf-8").split("\n")) {
     if (!line.trim()) continue;

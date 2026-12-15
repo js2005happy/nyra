@@ -13,6 +13,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 
 /** 一个笔记库：名字 + 文件夹绝对路径。 */
 export interface NoteLibrary {
@@ -117,8 +118,9 @@ export interface NoteFile {
 }
 
 function isWithin(base: string, target: string): boolean {
-  const rel = relative(resolve(base), resolve(target));
-  return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !rel.startsWith("/"));
+  // 第 48 批：纯词法判定挡不住库内软链（link -> 库外）与 Windows
+  // 跨盘（relative 给出 D:\x.md 不以 .. 开头）；改规范化后比较。
+  return isWithinCanonical(base, target);
 }
 
 /** 库内相对路径一律用 /：Windows 的 relative() 会给 \，模型输出、CLI 显示与 [[链接]] 匹配都要用 /。 */
@@ -406,6 +408,9 @@ export function writeNoteFile(
   const { library: lib, abs } = resolveNoteWriteTarget(home, opts);
   const existed = existsSync(abs) && statSync(abs).isFile();
   mkdirSync(dirname(abs), { recursive: true });
+  // 落盘前复验：父目录软链/悬空软链目标都可能把写带出库外。
+  if (!isWithin(lib.path, abs)) throw new Error(`笔记路径越出笔记库：${abs}`);
+  assertNotSymlink(abs, abs);
   if (opts.append && existed) {
     const prev = readFileSync(abs, "utf-8");
     const sepText = prev.endsWith("\n") ? "\n" : "\n\n";

@@ -2,7 +2,9 @@
 // 快照导入/导出、聊天 .zip 导入、本地 Codex/Claude 记忆只读；
 // 安全硬规则：导出与导入两端都要过 scrubSecrets，含凭据的行直接删掉并计数；
 // 聊天 zip 的存档文件落盘前也要过同一套脱敏；导入只追加不覆盖；不做自动事实提炼。
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { assertNotSymlink } from "./pathGuard.ts";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
@@ -274,27 +276,41 @@ function readZipEntries(buf: Buffer): ZipEntry[] {
   if (eocd < 0) throw new ChatZipError("不是有效的 zip 文件");
   const count = buf.readUInt16LE(eocd + 10);
   const cdOffset = buf.readUInt32LE(eocd + 16);
+  // 第 48 批：zip bomb 防护——条目数封顶、只解压 conversations.json、
+  // 单条解压上限、偏移边界检查。此前每条无条件 inflate 进内存。
+  if (count > 1000) throw new ChatZipError("zip 条目过多（上限 1000）");
   const entries: ZipEntry[] = [];
   let p = cdOffset;
   for (let i = 0; i < count; i++) {
-    if (buf.readUInt32LE(p) !== 0x02014b50) throw new ChatZipError("zip 中央目录已损坏");
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw new ChatZipError("zip 中央目录已损坏");
     const method = buf.readUInt16LE(p + 10);
     const compSize = buf.readUInt32LE(p + 20);
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
     const localOffset = buf.readUInt32LE(p + 42);
+    if (p + 46 + nameLen > buf.length || localOffset + 30 > buf.length) {
+      throw new ChatZipError("zip 中央目录已损坏");
+    }
     const name = buf.toString("utf-8", p + 46, p + 46 + nameLen);
+    p += 46 + nameLen + extraLen + commentLen;
+    if (!(name === "conversations.json" || name.endsWith("/conversations.json"))) continue;
     const localNameLen = buf.readUInt16LE(localOffset + 26);
     const localExtraLen = buf.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart + compSize > buf.length) throw new ChatZipError("zip 条目数据越界");
     const comp = buf.subarray(dataStart, dataStart + compSize);
     let data: Buffer;
     if (method === 0) data = Buffer.from(comp);
-    else if (method === 8) data = inflateRawSync(comp);
-    else throw new ChatZipError(`不支持的压缩方式：${method}`);
+    else if (method === 8) {
+      try {
+        data = inflateRawSync(comp, { maxOutputLength: 64 * 1024 * 1024 });
+      } catch {
+        throw new ChatZipError("conversations.json 解压失败或超过 64 MiB 上限");
+      }
+    } else throw new ChatZipError(`不支持的压缩方式：${method}`);
+    if (data.length > 64 * 1024 * 1024) throw new ChatZipError("conversations.json 超过 64 MiB 上限");
     entries.push({ name, method, data });
-    p += 46 + nameLen + extraLen + commentLen;
   }
   return entries;
 }
@@ -313,9 +329,10 @@ export function importChatZip(zipPath: string, home?: string): { conversations: 
   if (!Array.isArray(list)) throw new ChatZipError("conversations.json 格式无效");
   const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
   const archiveDir = join(h, "memory-imports");
-  mkdirSync(archiveDir, { recursive: true });
+  mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
+  assertNotSymlink(archiveDir, archiveDir);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const archivePath = join(archiveDir, `chat-${stamp}.json`);
+  const archivePath = join(archiveDir, `chat-${stamp}-${randomBytes(4).toString("hex")}.json`);
   // 存档先脱敏再落盘（审查报告第 8 项）：聊天导出里常带 API Key、私钥，
   // 存档文件不能比记忆导出还松；与记忆导出同一套 scrubSecrets。
   // 按 JSON 结构逐值脱敏（不是按行扫整个文件）：PEM 块在 JSON 字符串里
@@ -336,7 +353,7 @@ export function importChatZip(zipPath: string, home?: string): { conversations: 
     return value;
   };
   const cleanedText = JSON.stringify(scrubValue(list), null, 2);
-  writeFileSync(archivePath, cleanedText, "utf-8");
+  writeFileSync(archivePath, cleanedText, { encoding: "utf-8", mode: 0o600, flag: "wx" });
   // MEMORY.md 只记一行导入记录，不自动提炼事实。
   appendMemory(`从聊天导出导入 ${list.length} 条对话（原文存档：${archivePath}${removed ? `，已删掉 ${removed} 行含凭据的内容` : ""}）`, join(h, "MEMORY.md"));
   return { conversations: list.length, archived: archivePath, removed };
@@ -411,7 +428,12 @@ export function readLocalDir(dir: string): string {
   const parts: string[] = [];
   for (const entry of readdirSync(dir).sort()) {
     const p = join(dir, entry);
-    if (statSync(p).isFile() && /\.(md|txt)$/i.test(entry)) parts.push(readFileSync(p, "utf-8"));
+    // 第 48 批：软链文件不跟随读入。
+    try {
+      const st = lstatSync(p);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+    } catch { continue; }
+    if (/\.(md|txt)$/i.test(entry)) parts.push(readFileSync(p, "utf-8"));
   }
   if (!parts.length) throw new LocalMemoryNotFound(`目录里没有记忆文件：${dir}`);
   const [cleaned] = scrubSecrets(parts.join("\n\n"));

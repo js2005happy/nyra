@@ -44,7 +44,9 @@ export class KnowledgeError extends Error {
   constructor(message: string) { super(message); this.name = "KnowledgeError"; }
 }
 
-const NAME_RE = /^[A-Za-z0-9_.-]+$/;
+// 第 48 批：首字符须字母数字——此前 ".." / "." 合法，kbDir 直接
+// 逃出 knowledge 目录，create/remove 写删 home 根的 notes.jsonl。
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface Note {
@@ -69,7 +71,9 @@ function nowSeconds(): string {
 }
 
 function checkName(name: string): string {
-  if (typeof name !== "string" || !NAME_RE.test(name)) throw new KnowledgeError("知识库名只允许字母、数字、下划线、点、横线");
+  if (typeof name !== "string" || !NAME_RE.test(name) || name.includes("..") || name.endsWith(".")) {
+    throw new KnowledgeError("知识库名只允许字母、数字、下划线、点、横线，且须以字母数字开头");
+  }
   return name;
 }
 

@@ -18,8 +18,8 @@
 // 第 46 批登记留档：hello 无凭证是已知设计问题（谁报已注册的名字谁
 // 就能以该身份连入），本批不加凭证，只做连接内 from 与 hello 身份
 // 的绑定（防连上后冒充别的设备发帧）；凭证方案另批再定。
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   applyHubTaskResult,
   compactHubLedgers,
@@ -36,6 +36,7 @@ import {
 } from "./hub.ts";
 import { recordStandaloneEvent } from "./runs.ts";
 import { trimMapFifo, trimSetFifo } from "./bounded.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 /** 单帧上限：64 KiB（文本计，下同）。 */
 export const HUB_FRAME_MAX_BYTES = 64 * 1024;
@@ -191,10 +192,8 @@ function hubDir(home: string): string {
 }
 
 function atomicWrite0600(path: string, content: string): void {
-  // tmp 文件名用 basename（第 7 批教训：split("/").pop() 在 Windows 上会炸）。
-  const tmp = join(dirname(path), `.${basename(path)}.tmp-${process.pid}`);
-  writeFileSync(tmp, content, { mode: 0o600 });
-  renameSync(tmp, path);
+  // 第 48 批：wx+随机 tmp，不跟随预埋软链。
+  atomicWriteFileSync(path, content, { durability: "coalesced" });
 }
 
 export function readHubRelayConfig(home: string): HubRelayConfig | null {
