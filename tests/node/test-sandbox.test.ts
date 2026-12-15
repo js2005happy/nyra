@@ -232,8 +232,10 @@ test("runSandboxed：假 bwrap shim 端到端跑通一次，参数里含工作�
     expect(recorded).toContain("--bind");
     expect(recorded).toContain(wd);
     expect(recorded).toContain("--unshare-net");
-    // 白名单环境：bwrap 参数里有 --clearenv（第四份审计 P0）。
-    expect(recorded).toContain("--clearenv");
+    // 第 47 批：env 靠 spawn 白名单继承，argv 里不再有 --clearenv/--setenv
+    // （--setenv 会把凭证代填值写进 /proc cmdline）。
+    expect(recorded).not.toContain("--clearenv");
+    expect(recorded).not.toContain("--setenv");
   });
 });
 

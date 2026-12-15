@@ -170,7 +170,7 @@ test("Wizard041Test.test_wizard_append_rc_chmod_600", async () => {
     const result = await run;
     expect(result.exampleOk).toBe(true);
     expect(result.keyConfigured).toBe(false);
-    expect(readFileSync(rc, "utf-8")).toContain("export DEEPSEEK_API_KEY=sk-test-fake-key-999");
+    expect(readFileSync(rc, "utf-8")).toContain("export DEEPSEEK_API_KEY='sk-test-fake-key-999'");
     expect(readFileSync(join(home, "config.json"), "utf-8")).not.toContain("sk-test-fake-key-999");
     if (process.platform !== "win32") {
       expectPerms(rc, 0o600);

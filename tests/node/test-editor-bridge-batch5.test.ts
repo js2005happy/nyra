@@ -111,7 +111,9 @@ describe("sanitizeEditorText / formatEditorSnapshot", () => {
     expect(sanitizeEditorText("key 是 sk-abc123def456")).toContain("[已隐藏]");
     expect(sanitizeEditorText("token=abcdef123456")).toContain("[已隐藏]");
     expect(sanitizeEditorText("Bearer abcdefghij")).toContain("[已隐藏]");
-    expect(sanitizeEditorText("a".repeat(32) + "b".repeat(10))).toContain("[已隐藏]");
+    expect(sanitizeEditorText("token=" + "a".repeat(32))).toContain("[已隐藏]");
+    // 第 47 批口径：裸哈希/ID 不盖（形态型才盖），git SHA 保留可读。
+    expect(sanitizeEditorText("a".repeat(32) + "b".repeat(10))).toContain("a".repeat(32));
     expect(sanitizeEditorText("普通中文文本")).toBe("普通中文文本");
     expect(sanitizeEditorText("x".repeat(100), 10).length).toBeLessThanOrEqual(10);
   });

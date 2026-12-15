@@ -94,7 +94,7 @@ test("SecurityP0.gmail_summary_shows_body_cc_bcc", async () => {
   expect(fake.calls.filter((c) => c.kind === "send")).toHaveLength(1);
 });
 
-test("SecurityP0.http_post_summary_shows_body", async () => {
+test("SecurityP0.http_post_summary_masks_secret_body", async () => {
   const home = tmpHome("nyra-sec0-home-");
   const workdir = tmpHome("nyra-sec0-wd-");
   const seen: string[] = [];
@@ -116,11 +116,12 @@ test("SecurityP0.http_post_summary_shows_body", async () => {
     else process.env.NYRA_ALLOW_PRIVATE_URLS = savedAllow;
   }
   expect(seen.length).toBe(1);
-  expect(seen[0]).toContain("should-be-visible-13579");
+  expect(seen[0]).not.toContain("should-be-visible-13579");
+  expect(seen[0]).toContain("[已隐藏]");
   expect(seen[0]).toContain("http://127.0.0.1:9/hook");
 });
 
-test("SecurityP0.computer_type_summary_shows_full_text", async () => {
+test("SecurityP0.computer_type_summary_shows_length_only", async () => {
   const home = tmpHome("nyra-sec0-home-");
   const workdir = tmpHome("nyra-sec0-wd-");
   const seen: string[] = [];
@@ -132,8 +133,9 @@ test("SecurityP0.computer_type_summary_shows_full_text", async () => {
   // 审批之后电脑守卫/无显示器可能抛错，只关心审批卡上看到的摘要。
   try { await executeTool("computer_type", { text: longText }, ctx); } catch { /* 审批后的执行失败不影响本断言 */ }
   expect(seen.length).toBe(1);
-  expect(seen[0]).toContain("TAILMARKER-98765");
-  expect(seen[0]).toContain(longText);
+  expect(seen[0]).not.toContain("TAILMARKER-98765");
+  expect(seen[0]).not.toContain(longText);
+  expect(seen[0]).toContain(String(longText.length));
 });
 
 test("SecurityP0.mcp_summary_shows_tool_args", async () => {
@@ -331,15 +333,14 @@ test("SecurityP0.codex_child_env_has_no_secrets", () => {
   }
 });
 
-test("SecurityP0.bwrap_clearenv_only_when_env_given", () => {
+test("SecurityP0.bwrap_never_puts_env_in_argv", () => {
   const workdir = tmpHome("nyra-sec0-wd-");
   const withEnv = buildBwrapArgv("echo", ["hi"], {
     workdir, allowNet: false, mode: "workspace-write", env: { PATH: "/usr/bin", FOO: "bar" },
   });
-  expect(withEnv).toContain("--clearenv");
-  expect(withEnv).toContain("--setenv");
-  expect(withEnv).toContain("PATH");
-  expect(withEnv).toContain("FOO");
+  expect(withEnv).not.toContain("--clearenv");
+  expect(withEnv).not.toContain("--setenv");
+  expect(withEnv).not.toContain("bar");
   const withoutEnv = buildBwrapArgv("echo", ["hi"], { workdir, allowNet: false, mode: "workspace-write" });
   expect(withoutEnv).not.toContain("--clearenv");
 });

@@ -193,7 +193,7 @@ test("接力摘要脱敏：密钥样字符串与 home 目录不进摘要", () =>
     expect(h!.error).toContain("[home]");
     expect(h!.error).not.toContain("sk-test1234567890abcdef");
     expect(h!.error).not.toContain("y".repeat(40));
-    expect(h!.error).toContain("<redacted>");
+    expect(h!.error).toContain("[已隐藏]");
     expect(h!.lastRequest).not.toContain("sk-test1234567890abcdef");
     expect(h!.summary).not.toContain("y".repeat(40));
   } finally {

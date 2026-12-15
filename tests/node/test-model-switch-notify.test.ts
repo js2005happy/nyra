@@ -132,7 +132,7 @@ test("报错脱敏：home 目录与密钥样字符串不进审计原文", () => 
     expect(clean).toContain("[home]");
     expect(clean).not.toContain("sk-abcdefghij1234567890");
     expect(clean).not.toContain("x".repeat(40));
-    expect(clean).toContain("<redacted>");
+    expect(clean).toContain("[已隐藏]");
   } finally {
     cleanup(home);
   }
