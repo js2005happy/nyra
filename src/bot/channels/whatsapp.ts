@@ -222,7 +222,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
   }
 
   /** 拉一批积压的入站消息（webhook 收到后堆在 inbox 里）。 */
-  async pollOnce(signal?: AbortSignal): Promise<InboundMessage[]> {
+  async pollOnce(_signal?: AbortSignal): Promise<InboundMessage[]> {
     const out = this.inbox.splice(0, this.inbox.length);
     return out;
   }

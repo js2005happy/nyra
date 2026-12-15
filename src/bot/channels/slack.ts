@@ -302,7 +302,7 @@ export class SlackAdapter implements ChannelAdapter {
   }
 
   /** 拉一批积压的入站消息（Socket Mode 收到的都堆在 inbox 里）。 */
-  async pollOnce(signal?: AbortSignal): Promise<InboundMessage[]> {
+  async pollOnce(_signal?: AbortSignal): Promise<InboundMessage[]> {
     // 首次 pollOnce 才建连接（懒连接：主链路开始轮询才连 Socket Mode）。
     if (!this.ws && !this.closed) {
       try {

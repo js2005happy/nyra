@@ -170,7 +170,7 @@ export class DiscordAdapter implements ChannelAdapter {
       this.sendGateway({ op: 2, d: this.identifyPayload() });
     };
     ws.onmessage = (ev) => this.onGatewayMessage(ev);
-    ws.onclose = (ev) => {
+    ws.onclose = () => {
       this.teardownHeartbeat();
       this.ws = null;
       if (!this.closed && this.autoReconnect) this.scheduleReconnect();
@@ -269,7 +269,7 @@ export class DiscordAdapter implements ChannelAdapter {
   }
 
   /** 拉一批积压的入站消息（Gateway 收到的消息都堆在 inbox 里）。 */
-  async pollOnce(signal?: AbortSignal): Promise<InboundMessage[]> {
+  async pollOnce(_signal?: AbortSignal): Promise<InboundMessage[]> {
     // 首次 pollOnce 才建连接（懒连接：主链路开始轮询才连 Gateway）。
     if (!this.ws && !this.closed) this.connect();
     const out = this.inbox.splice(0, this.inbox.length);
