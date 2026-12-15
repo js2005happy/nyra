@@ -81,7 +81,7 @@ test("Net041Test.test_assert_public_url_blocks_private", async () => {
     "http://[::ffff:10.0.0.1]/",
     "https://metadata.google.internal/",
   ]) {
-    await expect(assertPublicUrl(url)).rejects.toThrow(/已拦截内网/);
+    await expect(assertPublicUrl(url)).rejects.toThrow(/已拦截/);
   }
   // 公网 IP 字面量放行（不依赖 DNS 解析）。
   await assertPublicUrl("http://8.8.8.8/");
@@ -95,7 +95,8 @@ test("Net041Test.test_assert_public_url_env_bypass", async () => {
   process.env.NYRA_ALLOW_PRIVATE_URLS = "1";
   try {
     await assertPublicUrl("http://127.0.0.1/admin");
-    await assertPublicUrl("http://169.254.169.254/latest/meta-data/");
+    // 第 50 批：云元数据是硬线，环境放行开关也开不了。
+    await expect(assertPublicUrl("http://169.254.169.254/latest/meta-data/")).rejects.toThrow(/云元数据/);
   } finally {
     if (saved === undefined) delete process.env.NYRA_ALLOW_PRIVATE_URLS;
     else process.env.NYRA_ALLOW_PRIVATE_URLS = saved;

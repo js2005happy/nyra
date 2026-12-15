@@ -405,7 +405,7 @@ test("Tools041Test.test_web_fetch_and_http_post_block_private_urls", async () =>
   const ctx = fullCtx(wd);
   // 内网/保留地址在发请求前就拦住，不会真的连过去。
   const out = await executeTool("web_fetch", { url: "http://169.254.169.254/latest/meta-data/" }, ctx);
-  expect(out).toContain("已拦截内网");
+  expect(out).toContain("已拦截云元数据");
   const out2 = await executeTool("http_post", { url: "http://10.0.0.5/hook", body: "{}" }, ctx);
   expect(out2).toContain("已拦截内网");
 });
