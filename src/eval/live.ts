@@ -302,7 +302,6 @@ export function makeLiveEvalAdapter(
   };
 }
 async function openFixtureBrowser(
-  task: EvalTask,
   workdir: string,
   home: string,
 ) {
@@ -443,7 +442,7 @@ export async function executeLiveEvalTask(
   const mailbox = createEvalMailbox();
   const fixtureBrowser =
     task.category === 'browser'
-      ? await openFixtureBrowser(task, ctx.workdir, ctx.home)
+      ? await openFixtureBrowser(ctx.workdir, ctx.home)
       : null;
   const store = new RunStore(join(ctx.home, 'runs'));
   const agent = new Agent(
