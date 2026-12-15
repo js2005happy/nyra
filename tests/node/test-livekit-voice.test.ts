@@ -138,7 +138,9 @@ class FakeSession implements LiveKitSessionLike {
   }
 }
 
-async function until(fn: () => boolean, ms = 3000): Promise<void> {
+// 纯等待预算默认 10s（原 3s 在慢机/CI 抖动下误红）；各用例框架超时
+// 15s（bunfig）仍盖得住，条件一成立立刻返回、不拖慢正常路径。
+async function until(fn: () => boolean, ms = 10000): Promise<void> {
   const t0 = Date.now();
   while (!fn()) {
     if (Date.now() - t0 > ms) throw new Error("等待超时");

@@ -347,8 +347,9 @@ test("a2a-v1 lifecycle: runner 抛错变 TASK_STATE_FAILED；取消变 TASK_STAT
       },
     };
     const sending = sendV1(home, record, "慢慢跑", hanging);
+    // 纯等待预算 250×20ms≈5s：慢机/CI 抖动下 1s 不够，框架超时 15s 仍盖得住。
     let taskId = "";
-    for (let i = 0; i < 50 && !taskId; i++) {
+    for (let i = 0; i < 250 && !taskId; i++) {
       await new Promise((r) => setTimeout(r, 20));
       const running = loadA2aTasks(home).find((t) => t.status.state === "working");
       if (running) taskId = running.id;

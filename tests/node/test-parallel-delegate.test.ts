@@ -115,7 +115,12 @@ test("runner：超时线程判 timeout、其他线程照常完成、整体不等
     return okOutcome();
   }, [{ task: "慢" }, { task: "快" }], { timeoutMs: 50, maxConcurrency: 2 });
   const elapsed = Date.now() - started;
-  expect(elapsed).toBeLessThan(2000);
+  // 原意：整体不等 5 秒的超时者。慢线程不响应取消信号，50ms 超时 +
+  // 1 秒宽限后必判“未确认停下”——stopConfirmed/pendingAfterTimeout 是
+  // 确定性证据；墙钟只作粗守卫放宽到 4000ms（仍远小于 5 秒），防慢机器抖动。
+  expect(elapsed).toBeLessThan(4000);
+  expect(r.results[0].stopConfirmed).toBe(false);
+  expect(r.pendingAfterTimeout).toBe(1);
   expect(r.timedOut).toBe(1);
   expect(r.succeeded).toBe(1);
   expect(r.results[0].status).toBe("timeout");
@@ -224,27 +229,48 @@ test("Agent.delegateParallel：慢 provider + 短超时判 timeout，其他线�
   const slow = fakeProvider([{ content: "慢任务完成。" }], { delayMs: 5000 });
   const agent = newAgent(dir, slow as never);
   // 两个线程共用同一个慢 provider：快线程也会慢——改用各自独立的 provider 无法直接测；
-  // 这里只断言：超时线程被判 timeout、整体在 2 秒内返回（不等 5 秒的模型调用）。
+  // 这里只断言：超时线程被判 timeout、整体不等 5 秒的模型调用就返回。
+  // 慢 provider 不响应取消信号，50ms 超时 + 1 秒宽限后必判“未确认停下”
+  // ——stopConfirmed/pendingAfterTimeout 是确定性证据；墙钟只作粗守卫
+  // 放宽到 3500ms（仍远小于 5 秒），防慢机器抖动。
   const started = Date.now();
   const r = await agent.delegateParallel([{ task: "慢任务" }], { timeoutMs: 50 });
-  expect(Date.now() - started).toBeLessThan(2000);
+  expect(Date.now() - started).toBeLessThan(3500);
+  expect(r.results[0].stopConfirmed).toBe(false);
+  expect(r.pendingAfterTimeout).toBe(1);
   expect(r.timedOut).toBe(1);
   expect(r.results[0].status).toBe("timeout");
 });
 
-test("Agent.delegateParallel：并发 2 跑 4 个快任务比串行快", async () => {
+test("Agent.delegateParallel：并发 2 跑 4 个任务时同时在跑的恰好 2 个", async () => {
   const dir = mkdtempSync(join(tmpdir(), "nyra-par-conc-"));
   const provider = fakeProvider([{ content: "完成。" }], { delayMs: 200 });
   const agent = newAgent(dir, provider as never);
-  const started = Date.now();
+  // 原意：2 并发 × 2 轮 × 200ms ≈ 400ms、串行要 800ms，墙钟证明真并行。
+  // 慢机器上墙钟守卫已失效（实测远超 1500ms 上限），改在任务级计数：
+  // 包装 delegateDetailed（每个子任务恰好调一次）统计在途数。串行时
+  // maxInFlight 只能是 1，上限被突破时大于 2——恰好 2 与原意等价，
+  // 且不依赖机器速度。不在 provider.chat 层计数：那层一任务可多次调用，
+  // 数的是模型请求不是任务。
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const original = agent.delegateDetailed.bind(agent);
+  (agent as { delegateDetailed: typeof agent.delegateDetailed }).delegateDetailed =
+    async (...args: Parameters<typeof agent.delegateDetailed>) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        return await original(...args);
+      } finally {
+        inFlight -= 1;
+      }
+    };
   const r = await agent.delegateParallel(
     [{ task: "a" }, { task: "b" }, { task: "c" }, { task: "d" }],
     { maxConcurrency: 2 },
   );
-  const elapsed = Date.now() - started;
   expect(r.succeeded).toBe(4);
-  // 2 并发 × 2 轮 × 200ms ≈ 400ms；串行要 800ms。放宽到 1500ms 防 CI 抖动。
-  expect(elapsed).toBeLessThan(1500);
+  expect(maxInFlight).toBe(2);
 });
 
 test("delegateDetailed 与 delegate 文本一致；无改动 worktree 返回空证据", async () => {

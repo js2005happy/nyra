@@ -520,17 +520,33 @@ test("超时：一个 bot 挂起不拖垮整轮，其他 bot 正常回、挂起�
   }
 });
 
-test("并行：两 bot 各慢 500ms，总耗时远小于串行 1000ms", async () => {
+test("并行：两 bot 同时在跑（在途计数断言，不看墙钟）", async () => {
   const root = tmpRoot();
   try {
-    const factory: ProviderFactory = (bot) =>
-      mockProvider(bot.id, [`${bot.id} 答复`], { delayMs: 500 });
-    const store = new GroupStore(join(root, "groups"), { home: root, providerFactory: factory });
+    // 原意：两 bot 各慢 500ms 时总耗时远小于串行 1000ms，证明轮内并行。
+    // 墙钟断言在慢机器上会抖（实测超 900ms 上限），改用 botRunner 注入点
+    // 做在途计数：每个 bot 睡 500ms，串行时 maxInFlight 只能是 1，
+    // 并行时必为 2——与原断言等价，且不依赖机器速度。注入 runner 绕过
+    // provider/Agent 路径，但被测的轮内并行分发（send 里的 Promise.all）
+    // 不变；回复文案与原 mock 一致，其余断言原样保留。
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const store = new GroupStore(join(root, "groups"), {
+      home: root,
+      botRunner: async (bot) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((r) => setTimeout(r, 500));
+          return { text: `${bot.id} 答复` };
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
     store.create("dev", "开发群", twoBots());
-    const started = Date.now();
     const result = await store.send("dev", "都回答");
-    const elapsed = Date.now() - started;
-    expect(elapsed).toBeLessThan(900);
+    expect(maxInFlight).toBe(2);
     expect(result.messages.map((m) => m.sender)).toEqual(["user", "bot1", "bot2"]);
     expect(result.messages[1].content).toBe("bot1 答复");
     expect(result.messages[2].content).toBe("bot2 答复");

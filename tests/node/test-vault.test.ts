@@ -13,6 +13,7 @@ import {
   encryptEntry,
   getCredential,
   getCredentials,
+  vaultDeriveCountForTests,
   verifier,
   PBKDF2_ITERATIONS,
   PBKDF2_ITERATIONS_LEGACY,
@@ -458,17 +459,20 @@ test("VaultCoreTest.test_unlock_key_cache_same_process", () => {
   const { vault, home } = makeVault();
   vault.add("KEY_A", "value-a");
   const path = join(home, "vault.json");
-  // 同进程第二次解锁走派生缓存：不再重算 PBKDF2（600k 本机约 0.3 秒），
-  // 给足余量仍应远快于一次派生；读到的条目与真解锁一致。
+  // 同进程第二次解锁走派生缓存：不再重算 PBKDF2。用派生计数断言
+  // 代替墙钟阈值（慢机/CI 抖动下绝对毫秒会误红）；读到的条目与真解锁一致。
   const reopened = new Vault(path);
-  const t0 = performance.now();
+  const derivesBefore = vaultDeriveCountForTests();
   expect(reopened.unlock("master-pass")).toBe(true);
-  expect(performance.now() - t0).toBeLessThan(150);
+  expect(vaultDeriveCountForTests()).toBe(derivesBefore);
   expect(reopened.get("KEY_A")).toBe("value-a");
-  // 错密码不命中缓存、照常失败；显式 lock 后缓存失效，正确口令仍能进。
+  // 错密码不命中缓存、照常真派生一次后失败；显式 lock 后缓存失效，
+  // 正确口令重新派生一次仍能进（两次派生各 +1，合计 +2）。
   expect(new Vault(path).unlock("wrong-pass")).toBe(false);
+  expect(vaultDeriveCountForTests()).toBe(derivesBefore + 1);
   reopened.lock();
   const again = new Vault(path);
   expect(again.unlock("master-pass")).toBe(true);
+  expect(vaultDeriveCountForTests()).toBe(derivesBefore + 2);
   expect(again.get("KEY_A")).toBe("value-a");
 });

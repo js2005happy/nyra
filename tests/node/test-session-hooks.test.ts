@@ -112,17 +112,23 @@ test("网关会话钩子：SessionStart 钩子超时不阻塞 send", async () =>
   const home = tmpDir("nyra-gw-hooks-home-");
   const workdir = tmpDir("nyra-gw-hooks-wd-");
   const marker = join(workdir, "hooks.log");
-  // 先记一笔再睡 30 秒：主流程不等它睡完（timeout_ms=1000 时杀掉）。
-  writeHook(home, "SessionStart", "slow.sh", `#!/bin/sh\necho start >> "${marker}"\nsleep 30\nexit 0\n`);
+  // 先记 start 再睡 30 秒、睡完才记 end：主流程不等它睡完（timeout_ms=1000
+  // 时杀掉）。原墙钟断言 <15000 是死守卫——waitRunDone 上限 10 秒、bunfig
+  // 框架超时 15 秒都排在它前面，永远轮不到它判失败。改断言事件事实：
+  // send 已完成时 marker 恰为 ["start"]（start 在 sleep 前写、end 在 30 秒
+  // 后才写，send 完成时不可能已有 end；若主流程真等钩子睡完，end 必出现）。
+  writeHook(home, "SessionStart", "slow.sh", `#!/bin/sh\necho start >> "${marker}"\nsleep 30\necho end >> "${marker}"\nexit 0\n`);
   writeFileSync(join(home, "config.json"), JSON.stringify({ hooks: { timeout_ms: 1000 } }), "utf-8");
   const gw = makeGateway(home, workdir);
-  const started = Date.now();
   const id = gw.newSession();
   const run = gw.send(id, "你好");
   await waitRunDone(run);
   expect(run.status).toBe("done");
+  // 钩子是异步触发的，send 完成时 start 可能还没落盘：先等它出现再断言
+  // 恰为 ["start"]。waitFor 上限 10 秒远小于 sleep 的 30 秒，等的期间 end
+  // 不可能出现，不引入新竞态。
   await waitFor(() => markerLines(marker).includes("start"));
-  expect(Date.now() - started).toBeLessThan(15000);
+  expect(markerLines(marker)).toEqual(["start"]);
   await gw.stop();
 });
 
@@ -253,8 +259,11 @@ test("CLI REPL 会话钩子：无钩子时 /exit 快速退出", () => {
   const started = Date.now();
   const r = runReplCli(home, workdir, "/exit\n");
   expect(r.status).toBe(0);
+  // 墙钟阈值 30 秒不变；用例显式超时放宽到 60 秒，与 runReplCli 的
+  // spawnSync 超时（默认 60 秒）对齐——否则慢机器上框架 30 秒先判超时，
+  // 掩盖子进程到底是慢还是真挂死。
   expect(Date.now() - started).toBeLessThan(30000);
-}, 30000);
+}, 60000);
 
 test("CLI REPL 会话钩子：会话钩子超时不阻塞启动与退出", () => {
   const home = tmpDir("nyra-repl-hooks-home-");

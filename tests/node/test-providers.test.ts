@@ -438,11 +438,13 @@ test("ProvidersTest.test_default_chat_timeout_is_60_and_env_overridable", () => 
   }
 });
 
-function hangingProvider(name: string): ProviderLike {
+function hangingProvider(name: string, seenTimeouts?: number[]): ProviderLike {
   return {
     name, model: "m-" + name, baseUrl: "https://example.invalid",
     hasCredentials: () => true,
     chat: (async (_msgs: unknown, _tools?: unknown, timeout = 60) => {
+      // 记录每次收到的 timeout（单位：秒），供总预算用例做确定性断言。
+      seenTimeouts?.push(timeout);
       await new Promise((r) => setTimeout(r, timeout * 1000));
       throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
     }) as ProviderLike["chat"],
@@ -452,40 +454,46 @@ function hangingProvider(name: string): ProviderLike {
 }
 
 test("ProvidersTest.test_fallback_chain_total_budget_caps_slow_providers", async () => {
+  const seenTimeouts: number[] = [];
   const chain = new FallbackProvider([
-    hangingProvider("p1"), hangingProvider("p2"), hangingProvider("p3"),
+    hangingProvider("p1", seenTimeouts), hangingProvider("p2", seenTimeouts), hangingProvider("p3", seenTimeouts),
   ]);
-  const started = Date.now();
   let err: unknown = null;
   try {
     await chain.chat([{ role: "user", content: "hi" }], null, 1);
   } catch (e: unknown) { err = e; }
-  const elapsed = (Date.now() - started) / 1000;
   expect(err).toBeInstanceOf(ProviderError);
   const msg = String((err as Error).message);
   expect(msg).toContain("p1");
   expect(msg).toContain("p2");
   expect(msg).not.toContain("p3");
-  // 旧行为 3×1s=3s；总预算 2×1s，第三个不应再等。
-  expect(elapsed).toBeLessThan(2.8);
+  // 原意：旧行为 3×1s=3s；总预算 2×1s，第三个不应再等。墙钟断言
+  // （<2.8s）在慢机器上会抖，改看传给底层的 timeout 序列（单位秒）：
+  // 只调用两次证明第三个没被试到，每次 ≤1 秒证明单次超时没被放大——
+  // 两者合起来与“总等待被 2×1s 预算封顶”等价，且不依赖机器速度。
+  expect(seenTimeouts).toHaveLength(2);
+  for (const t of seenTimeouts) expect(t).toBeLessThanOrEqual(1);
 });
 
 test("ProvidersTest.test_key_rotation_total_budget_caps_slow_keys", async () => {
+  const seenTimeouts: number[] = [];
   const rot = new KeyRotatingProvider([
-    hangingProvider("k1"), hangingProvider("k2"), hangingProvider("k3"),
+    hangingProvider("k1", seenTimeouts), hangingProvider("k2", seenTimeouts), hangingProvider("k3", seenTimeouts),
   ]);
-  const started = Date.now();
   let err: unknown = null;
   try {
     await rot.chat([{ role: "user", content: "hi" }], null, 1);
   } catch (e: unknown) { err = e; }
-  const elapsed = (Date.now() - started) / 1000;
   expect(err).toBeInstanceOf(ProviderError);
   const msg = String((err as Error).message);
   expect(msg).toContain("key 1");
   expect(msg).toContain("key 2");
   expect(msg).not.toContain("key 3");
-  expect(elapsed).toBeLessThan(2.8);
+  // 与上一用例同理：原墙钟断言（<2.8s）改看 timeout 序列（单位秒）——
+  // 只调用两次证明第三把 Key 没被试到，每次 ≤1 秒证明单次超时没被
+  // 放大，合起来等价于“总等待被 2×1s 预算封顶”，不依赖机器速度。
+  expect(seenTimeouts).toHaveLength(2);
+  for (const t of seenTimeouts) expect(t).toBeLessThanOrEqual(1);
 });
 
 test("ProvidersTest.test_fast_failures_still_try_every_provider", async () => {

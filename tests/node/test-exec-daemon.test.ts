@@ -42,6 +42,7 @@ test("D2 超时：杀整棵进程树并立即返回（不许被孙进程吊住�
     const r = await c.run(SLOW, { timeoutMs: 600 });
     const elapsed = Date.now() - t0;
     expect(r.timedOut).toBe(true);
+    expect(r.error).toContain("超时被杀");
     // 慢命令本身 5s；超时后必须明显早于它结束就返回
     expect(elapsed).toBeLessThan(4000);
   } finally {

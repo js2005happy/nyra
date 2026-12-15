@@ -43,13 +43,15 @@ function fullCtx(extra: Partial<ToolContext> = {}): ToolContext {
 }
 
 test("HooksTest.test_no_hooks_passes_without_spawn", async () => {
-  // 没有钩子文件时直接返回不通过，且不 spawn：放一个一旦被执行就会留下标记的脚本目录之外的证明——
-  // 这里用“空 home + 一个本会被执行的哨兵”反证：home 里没有任何钩子，runHooks 必须立刻返回。
+  // 空 home 里没有任何钩子文件：runHooks 应直接放行返回，不 spawn、更不等待。
+  // 阈值放宽到 5 秒给慢 CI 留余量，但仍低于钩子默认超时 10 秒——若回归成
+  // “无钩子也误等默认超时”，耗时约 10 秒，仍会被这条断言抓到（bunfig 框架
+  // 超时 15 秒足够让断言先触发，而不是先被框架判超时）。
   const started = Date.now();
   const result = await runHooks("PreToolUse", { tool: "shell", args: { command: "echo hi" }, home, workdir });
   expect(result.blocked).toBe(false);
   expect(result.reason).toBeUndefined();
-  expect(Date.now() - started).toBeLessThan(2000);
+  expect(Date.now() - started).toBeLessThan(5000);
   expect(listHooks(home)).toEqual([]);
 });
 
@@ -71,14 +73,19 @@ test("HooksTest.test_exit_1_blocks_fail_closed", async () => {
 
 test("HooksTest.test_timeout_blocks_fail_closed", async () => {
   // 缺口 19：fail-closed——超时同样拦截。
-  writeHook("PreToolUse", "slow.sh", "#!/bin/sh\nsleep 5\nexit 0\n");
+  // 脚本睡 12 秒、长于默认超时 10 秒：若回归成忽略 timeoutMs、回落默认超时，
+  // 仍会超时拦截（blocked/原因断言照样过），只有耗时能区分——正确路径约
+  // 1 秒超时 + 最多 250 毫秒收尾宽限，回归路径约 10 秒 + spawn 与宽限。
+  // 阈值 10 秒给慢 CI 留足余量，又卡在回归耗时之下。用例显式超时 30 秒：
+  // 回归时脚本最长睡满 12 秒 + spawn，须让断言来判失败，而不是 bunfig 的
+  // 15 秒框架超时在慢机器上先触发、掩盖到底是哪条断言红的。
+  writeHook("PreToolUse", "slow.sh", "#!/bin/sh\nsleep 12\nexit 0\n");
   const started = Date.now();
   const result = await runHooks("PreToolUse", { tool: "shell", args: { command: "echo hi" }, home, workdir, timeoutMs: 1000 });
   expect(result.blocked).toBe(true);
   expect(result.reason).toContain("超时");
-  // 1 秒超时 + 最多 250 毫秒收尾宽限：远小于脚本的 5 秒。
-  expect(Date.now() - started).toBeLessThan(4000);
-});
+  expect(Date.now() - started).toBeLessThan(10000);
+}, 30000);
 
 test("HooksTest.test_post_tool_use_never_blocks", async () => {
   writeHook("PostToolUse", "nope.sh", "#!/bin/sh\necho '事后也不许'\nexit 2\n");

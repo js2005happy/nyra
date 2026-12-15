@@ -260,7 +260,9 @@ test("poppy.discover timeout aborts and reports a chinese timeout error", async 
   const started = Date.now();
   const out = await discover(SITE, { fetchFn: hanging, timeoutMs: 50 });
   expect(out).toBe("错误：无法安全读取 Poppy 元数据（超时）");
-  expect(Date.now() - started).toBeLessThan(3000);
+  // 阈值 5 秒给慢 CI 留余量，但仍低于默认超时 6 秒的地板：若回归成忽略
+  // timeoutMs、回落默认 6 秒，耗时约 6 秒，仍会被这条断言抓到。
+  expect(Date.now() - started).toBeLessThan(5000);
 });
 
 test("poppy.discover network failure reports a chinese fetch error", async () => {

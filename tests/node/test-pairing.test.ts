@@ -82,11 +82,13 @@ test("PairingTest.test_authenticate_and_revoke", () => {
 test("PairingDiscoveryTest.test_udp_discovery_replies", async () => {
   const sock = startDiscoveryResponder({ httpPort: 18765, name: "Nyra-test" });
   try {
-    // 等 socket 真正 bind 上再发包（bind 是异步的）。
+    // 等 socket 真正 bind 上再发包（bind 是异步的）。bind 与回包纯等待
+    // 预算各 10s（慢机/CI 抖动下 3s 不够）；两段串联最坏超框架默认
+    // 15s，故本用例显式超时 30s。
     const start = Date.now();
     for (;;) {
       try { if (sock.address().port === DISCOVERY_PORT) break; } catch { /* 未 bind */ }
-      if (Date.now() - start > 3000) throw new Error("UDP 发现端口未 bind");
+      if (Date.now() - start > 10000) throw new Error("UDP 发现端口未 bind");
       await new Promise((r) => setTimeout(r, 20));
     }
     const client = createSocket("udp4");
@@ -105,7 +107,7 @@ test("PairingDiscoveryTest.test_udp_discovery_replies", async () => {
       client.once("message", (msg) => resolvePromise(msg.toString("utf-8")));
       client.once("error", reject);
       client.send(`${DISCOVERY_MAGIC} v1`, DISCOVERY_PORT, "127.0.0.1");
-      setTimeout(() => reject(new Error("发现超时")), 3000);
+      setTimeout(() => reject(new Error("发现超时")), 10000);
     });
     client.close();
     const data = JSON.parse(reply) as { magic: string; port: number };
@@ -117,7 +119,7 @@ test("PairingDiscoveryTest.test_udp_discovery_replies", async () => {
   } finally {
     sock.close();
   }
-});
+}, 30000);
 
 // -- 0.4.1 审查 12 项：第 3 项（token 180 天不用自动失效）、第 4 项（保留 6 位码） --
 test("Pairing041Test.test_token_expires_after_180_days_idle", () => {

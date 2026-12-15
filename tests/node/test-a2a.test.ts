@@ -393,9 +393,10 @@ test("tasks/cancel：跑中的任务能取消，终态任务报 -32002", async (
     const baseUrl = a2aBaseUrl(home);
     const deps = { agentRunner: hangingRunner() };
     const sending = sendMessage(home, record, "慢慢跑", deps);
-    // 等一轮真正跑起来（任务已落盘且状态为 working）。
+    // 等一轮真正跑起来（任务已落盘且状态为 working）。纯等待预算
+    // 250×20ms≈5s：慢机/CI 抖动下 1s 不够，框架超时 15s 仍盖得住。
     let taskId = "";
-    for (let i = 0; i < 50 && !taskId; i++) {
+    for (let i = 0; i < 250 && !taskId; i++) {
       await new Promise((r) => setTimeout(r, 20));
       const tasks = loadA2aTasks(home);
       const running = tasks.find((t) => t.status.state === "working");
