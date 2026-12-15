@@ -790,3 +790,21 @@ git 探活（只缓存正结果）。另两处同类：LSP 客户端池里服务
   的账本除外）——注释写明理由即可，不为改而改把探活改抛错。
 - 排序类同值兜底：listSessions mtime 同毫秒时按 id 降序
   （id 带时间戳前缀），不随 readdir 顺序抖动（Windows 粒度粗）。
+- **第 43 批补记（损坏回写簇 + fail-open 安全项）**：上条口径
+  推广到 cloudSync、gatewayClients/Presence、plugins 锁文件、
+  phoneSkills、approvalRules、memoryTidy/Proposals、联合会话账本
+  与记忆索引——备份一律复制不移走原文件（移走后下一轮读空账
+  整表覆盖，fail-closed 只生效一轮）；高频读路径的备份用固定名
+  `.corrupt` 覆盖复制，不刷一堆时间戳备份；直写入口（saveLock、
+  saveSessionBook 等）拒绝覆盖损坏原文件。记忆索引损坏时删除类
+  操作整批拒绝（索引重建会把存量行整批错记来源会话，按会话
+  遗忘可能删光长期记忆），新行来源只记给刚追加的那一行。
+  安全判定 fail-closed 补齐：钩子配置损坏/无效条目/决策写坏在
+  阻塞型事件上拦截（通知型只警告）；permissions 段解析失败
+  （deny/ask 行写坏、未知键）拒绝执行，allow 行写坏只会更严、
+  不拦；orgs 当前账号读失败抛错、不回落机主 owner；群成员配了
+  技能但白名单算不出来 = 无工具（空数组经哨兵归一，Agent 把
+  `[]` 当不限），拦截器抛错按 drop 不放行；密码箱解锁限流账本
+  损坏按锁定处理、主账本+镜像双写取最大值（删单个文件不能
+  清零），改密码走同一限流。仍留档：interventions 拦截配置
+  损坏回空规则、groupBotMode 损坏默认开。
