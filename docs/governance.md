@@ -432,6 +432,11 @@ nyra governance audit deployment [--all] [--json]
   mcpCost、approval 卡、scheduler 回执、hub、proactivity、memoryTidy
   账、telemetry span、mode 历史、shadowSnapshots 索引与恢复审计）。
   纯耐久升级：内容、顺序、失败口径不变，断电最多丢最近一个窗口。
+  第 35 批补两处同口径合并：子 agent 注册表的注册与心跳（存活信号
+  不是裁决；finish/停止/引导等裁决类写仍逐次 fsync）与会话首写
+  （无旧文件可护，排他创建+追加；改写仍原子整写逐次 fsync）——
+  delegate 每子任务同步刷盘由三次降到一次（剖析见
+  `docs/parallel-delegate.md`「固定开销」）。
   仍不走合并窗口的追加：录制帧（sfu/groupVideo 批量追加，帧数据
   本体、丢尾即丢帧，与第 15 批批量写口径一致）、Markdown 类追加
   （记忆笔记、team 交接日志、wizard 写 rc 配置）与技能/插件内容追加，
