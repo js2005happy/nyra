@@ -13,6 +13,7 @@ import { enforcedOnly } from "./enforcedConfig.ts";
 import { ApprovalRequired} from "./tools.ts";
 import { checkApproval, checkShellDenied, defaultShell, wrapShellCommand, workspaceShellCwd, idempotencyKey, RESUME_IDEMPOTENT_TOOLS, type ToolContext} from "./tools.ts";
 import { loadSession, resolveNyraHome, saveSession} from "./memory.ts";
+import { scheduleCoalescedFsync} from "./fsyncCoalesce.ts";
 import { t as tr } from "./i18n.ts";
 
 export const RUN_STATUSES = new Set(
@@ -1384,10 +1385,15 @@ const fd = openSync(path, "a", 0o600);
 try {
 privateChmod(path, 0o600);
 writeSync(fd, JSON.stringify(event) + "\n", null, "utf-8");
-fsyncSync(fd);
 } finally {
 closeSync(fd);
 }
+// 追加路径 fsync 合并（第 17 批，同第 16 批口径）：事件账每工具调用
+// 一条、逐条 fsync 在慢盘上约 16–20ms/次，一次运行几十条就是几百
+// 毫秒。数据已进页缓存、进程崩溃不丢；250ms 窗口内多次追加共用
+// 一次刷盘，整机断电最多丢最近一个窗口的事件行，readEvents 本来
+// 就跳过损坏行，不破坏整份。state.json 原子整写仍逐次 fsync。
+scheduleCoalescedFsync(path);
 }
 
 /** 读回事件（供证据链复核与续跑幂等键使用）。中断可能截断最后一行，损坏行直接跳过。 */

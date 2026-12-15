@@ -58,6 +58,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, o
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, basename } from "node:path";
 import { resolveHome, loadConfig } from "./config.ts";
+import { FSYNC_COALESCE_MS } from "./fsyncCoalesce.ts";
 import {
   pinWorkflowScripts,
   listPreauth,
@@ -1090,7 +1091,7 @@ export function saveWorkflowRegistry(home: string, registry: WorkflowRegistry): 
   atomicWriteJson0600(workflowRegistryPath(home), registry);
 }
 
-export function loadWorkflowRuns(home: string): WorkflowRunsLedger {
+function loadWorkflowRunsFromDisk(home: string): WorkflowRunsLedger {
   const parsed = readJsonLedger<WorkflowRunsLedger>(workflowRunsPath(home));
   if (!parsed) return { version: 1, runs: [] };
   if (parsed.version !== 1 || !Array.isArray(parsed.runs)) {
@@ -1099,13 +1100,64 @@ export function loadWorkflowRuns(home: string): WorkflowRunsLedger {
   return parsed;
 }
 
+// 运行账本合并写（第 17 批）：saveWorkflowRun 每节点调一次，原来每次
+// 全量读+解析+整写+fsync（账本上限 200 条、每条带定义快照），慢盘上
+// 一次约 16ms、连存 205 次实测 3.4 秒。改成同第 16 批的 250ms 窗口
+// 合并：窗口内多次保存只在内存里更新账本、到期一次原子整写；同进程
+// loadWorkflowRuns 立刻看得到待写内容（返回副本，外部改动不污染待写
+// 账本）；进程正常退出前 beforeExit 刷掉。代价写明：整机断电/进程被
+// 强杀时，最近一个窗口（≤250ms）内的保存可能没落盘，账本停在上一次
+// 整写的状态（原子写保证不留半截文件）；跨进程读者在窗口内看到的是
+// 上一次整写。注册表（workflows.json）低频，仍逐次整写。
+const pendingWorkflowRuns = new Map<string, { ledger: WorkflowRunsLedger; timer: ReturnType<typeof setTimeout> | null }>();
+let workflowRunsExitHookInstalled = false;
+
+/** 立刻把待写的运行账本整写落盘（给 home 只刷那个，不给刷全部）；返回刷了几份。 */
+export function flushWorkflowRuns(home?: string): number {
+  let flushed = 0;
+  for (const [path, pending] of [...pendingWorkflowRuns]) {
+    if (home !== undefined && path !== workflowRunsPath(home)) continue;
+    if (pending.timer) clearTimeout(pending.timer);
+    atomicWriteJson0600(path, pending.ledger);
+    pendingWorkflowRuns.delete(path);
+    flushed++;
+  }
+  return flushed;
+}
+
+/** 待写运行账本份数（测试/诊断用）。 */
+export function pendingWorkflowRunsCount(): number {
+  return pendingWorkflowRuns.size;
+}
+
+export function loadWorkflowRuns(home: string): WorkflowRunsLedger {
+  const pending = pendingWorkflowRuns.get(workflowRunsPath(home));
+  if (pending) return structuredClone(pending.ledger);
+  return loadWorkflowRunsFromDisk(home);
+}
+
 export function saveWorkflowRun(home: string, run: WorkflowRun): void {
-  const ledger = loadWorkflowRuns(home);
+  const path = workflowRunsPath(home);
+  const existing = pendingWorkflowRuns.get(path);
+  const ledger = existing ? existing.ledger : loadWorkflowRunsFromDisk(home);
   const idx = ledger.runs.findIndex((r) => r.id === run.id);
   if (idx >= 0) ledger.runs[idx] = run;
   else ledger.runs.push(run);
   while (ledger.runs.length > MAX_RUNS_KEPT) ledger.runs.shift();
-  atomicWriteJson0600(workflowRunsPath(home), ledger);
+  if (existing && existing.timer) return; // 窗口内已有待写，账本已原地更新
+  const timer = setTimeout(() => {
+    try {
+      flushWorkflowRuns(home);
+    } catch { /* 写失败保留待写，下次保存/退出时再刷，不在定时器里抛 */ }
+  }, FSYNC_COALESCE_MS);
+  timer.unref?.();
+  pendingWorkflowRuns.set(path, { ledger, timer });
+  if (!workflowRunsExitHookInstalled) {
+    workflowRunsExitHookInstalled = true;
+    process.once("beforeExit", () => {
+      try { flushWorkflowRuns(); } catch { /* 退出刷盘失败不挡退出 */ }
+    });
+  }
 }
 
 export function getWorkflowRun(home: string, runId: string): WorkflowRun | null {

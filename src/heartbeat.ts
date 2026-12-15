@@ -11,6 +11,7 @@
 // 须经用户确认一次才生效；到期提醒一次；过期自动失效——不永久进记忆，
 // 与缺口 2（记忆删除）的语义一致。账本 ~/.nyra/commitments.json。
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -230,8 +231,11 @@ function appendHeartbeatAudit(home: string, agent: string, findings: HeartbeatFi
   const fd = openSync(path, "a", 0o600);
   try {
     writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
-    fsyncSync(fd);
   } finally { closeSync(fd); }
+  // 追加路径 fsync 合并（第 17 批，同第 16 批口径）：数据已进页缓存、
+  // 进程崩溃不丢；250ms 窗口内多次追加共用一次刷盘，整机断电最多
+  // 丢最近一个窗口的审计行，不破坏整份（按行读、坏行跳过）。
+  scheduleCoalescedFsync(path);
 }
 
 export function addHeartbeatMonitor(
