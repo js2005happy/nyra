@@ -1,6 +1,8 @@
 // Private worker; only the parent evaluation entry point launches this process.
 import { EVAL_TASKS, type EvalConditions } from '../../src/eval/catalog.ts';
 import { executeLiveEvalTask } from '../../src/eval/live.ts';
+import { installTrackedProcessTreeSignalForwarding } from '../../src/procTree.ts';
+installTrackedProcessTreeSignalForwarding();
 const raw = await Bun.stdin.text();
 const input = JSON.parse(raw) as {
   taskId: string;
