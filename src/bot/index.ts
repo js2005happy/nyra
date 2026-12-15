@@ -69,6 +69,7 @@ import { ApprovalBridge, approvalArgsHash } from "./approvalBridge.ts";
 import { resolveBotComputer, type BotComputerBinding } from "./binding.ts";
 import { clearDeliverHere, getDeliverHere, setDeliverHere } from "./delivery.ts";
 import { recordTaskModelRow, resolveModelRow } from "../modelRows.ts";
+import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
 import {
   bindTelegramChat,
   consumePairingCode,
@@ -244,6 +245,7 @@ function appendAudit(home: string, rec: AuditRecord): void {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, BOT_AUDIT_FILE);
     appendFileSync(path, JSON.stringify(rec) + "\n", { encoding: "utf-8", mode: 0o600 });
+    scheduleCoalescedFsync(path);
     if (process.platform !== "win32") { try { chmodSync(path, 0o600); } catch { /* ignore */ } }
   } catch { /* 审计写失败不破坏消息处理 */ }
 }
