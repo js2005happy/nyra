@@ -550,7 +550,9 @@ test("MarketplaceTest.test_cli_list_show_install_uninstall", () => {
     const uninstall = runCli(home, ["market", "uninstall", "good-skill", "--yes"]);
     expect(uninstall.status).toBe(0);
     expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(false);
-  });
+    // 7 次串行 CLI 子进程，慢机全量下构造性超 5 秒（第 23 批全量实测
+    // 5019ms 超时、单跑 1962ms），显式 30 秒（第 19 批同款先例）。
+  }, 30000);
 
 test("MarketplaceTest.test_cli_install_yes_does_not_skip_confirm", () => {
     const home = tmpHome("nyra-market-home-");

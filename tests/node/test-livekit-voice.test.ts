@@ -380,15 +380,19 @@ test("流水线拼装：不支持的 STT/TTS 名字立刻报错并列出支持�
 test("真插件构造：OpenAI LLM/STT/TTS 与 Deepgram STT 只构造不联网，不抛错", async () => {
   // Deepgram 插件构造前要先初始化 LiveKit 的 logger（生产代码里
   // buildLiveKitPlugins 已在走真工厂前做这一步；这里是直接构造的测试）。
-  const { initializeLogger } = await import("@livekit/agents");
+  // 三个包并行 import（第 23 批；串行实测约 2.9 秒，构造本身只要几毫秒）。
+  const [{ initializeLogger }, { LLM, STT, TTS }, { STT: DgStt }] = await Promise.all([
+    import("@livekit/agents"),
+    import("@livekit/agents-plugin-openai"),
+    import("@livekit/agents-plugin-deepgram"),
+  ]);
   initializeLogger({ pretty: false });
-  const { LLM, STT, TTS } = await import("@livekit/agents-plugin-openai");
-  const { STT: DgStt } = await import("@livekit/agents-plugin-deepgram");
   expect(() => new LLM({ model: "deepseek-chat", apiKey: "fake", baseURL: "https://api.deepseek.com/v1" })).not.toThrow();
   expect(() => new STT({ model: "whisper-1", language: "zh", apiKey: "fake", baseURL: "https://api.deepseek.com/v1" })).not.toThrow();
   expect(() => new TTS({ model: "tts-1", voice: "alloy", apiKey: "fake", baseURL: "https://api.deepseek.com/v1" })).not.toThrow();
   expect(() => new DgStt({ apiKey: "fake", model: "nova-3", language: "zh" })).not.toThrow();
-});
+  // 真包 import 在慢运行器上构造性慢，显式 30 秒（同真 VAD 用例口径）。
+}, 30000);
 
 test("真 VAD：Silero 模型从包里本地加载，不联网", async () => {
   const { VAD } = await import("@livekit/agents-plugin-silero");

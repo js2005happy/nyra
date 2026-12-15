@@ -1,6 +1,6 @@
 // tests/node/test-knowledge.test.ts — 对应 tests/test_knowledge.py（13 个唯一测试）。
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -174,5 +174,24 @@ test("KnowledgeTest.test_ask_uses_pool_on_large_library", async () => {
     expect(used.length).toBeGreaterThan(0);
   } finally {
     await kb.closePool();
+  }
+});
+
+test("KnowledgeTest.test_append_recovers_truncated_tail_line", () => {
+  const dir = base();
+  const kb = new KnowledgeBase(dir);
+  kb.create("notes");
+  kb.addText("notes", "# 机器人\n工业机器人用于汽车制造。".repeat(5), "机器人", "manual");
+  // 模拟追加写被断电截断：notes.jsonl 末尾留半行残 JSON。
+  const notesPath = join(dir, "notes", "notes.jsonl");
+  appendFileSync(notesPath, '{"id":"partial","title":"残');
+  // 读：残行丢弃、既有笔记照常可查。
+  expect(kb.search("notes", "工业机器人", 5).length).toBeGreaterThan(0);
+  // 再收录：先截掉残行再追加，后续行不被残行污染。
+  kb.addText("notes", "# 运维\n工业机器人日常运维与调试记录。".repeat(5), "运维", "manual");
+  const titles = kb.search("notes", "工业机器人", 10).map(([, n]) => n.title);
+  expect(titles).toContain("运维");
+  for (const line of readFileSync(notesPath, "utf-8").split("\n")) {
+    if (line.trim()) expect(() => JSON.parse(line)).not.toThrow();
   }
 });

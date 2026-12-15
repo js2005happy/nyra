@@ -129,11 +129,11 @@ test("VoiceCallWebrtcTest.test_webrtc_two_ends_connect_and_session_holds", async
     });
     answerVoiceCall(home, call.id);
     callee.start(call.id);
-    const session = runVoiceSession({ home, callId: call.id, role: "caller", videoCfg: cfg, connectTimeoutMs: 15000 });
+    const session = runVoiceSession({ home, callId: call.id, role: "caller", videoCfg: cfg, connectTimeoutMs: 15000, pollIntervalMs: 50 });
     const pairB = await callee.waitConnected(15000);
     expect(pairB.relayed).toBe(false);
     // 会话守住后从另一头挂断，会话应收尾返回 0。
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 50));
     endVoiceCall(home, call.id);
     expect(await session).toBe(0);
     // 连通事件进了运行证据链（只记 ICE 对与往返，不记音频）。
@@ -177,8 +177,8 @@ test("VoiceCallWebrtcTest.test_run_voice_session_loopback_holds_until_end", asyn
   const { home } = setup();
   const call = await startVoiceCall(home, {});
   answerVoiceCall(home, call.id);
-  const session = runVoiceSession({ home, callId: call.id });
-  await new Promise((r) => setTimeout(r, 600));
+  const session = runVoiceSession({ home, callId: call.id, pollIntervalMs: 50 });
+  await new Promise((r) => setTimeout(r, 100));
   endVoiceCall(home, call.id);
   expect(await session).toBe(0);
 });
