@@ -95,10 +95,10 @@ jobs:
         shell: bash
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
@@ -108,7 +108,7 @@ jobs:
       # restore-keys 只回落到同一分支的前缀，绝不跨分支串味；发版 tag 构建
       # （v*）每次都是新键，从干净缓存起步。
       - name: Cache npm dependencies (branch-scoped)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ github.ref }}-${{ hashFiles('desktop/package-lock.json') }}
@@ -142,7 +142,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.4'
 
@@ -193,15 +193,16 @@ jobs:
           esac
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (原 @stable, toolchain 见 with)
         with:
+          toolchain: stable
           targets: ${{ matrix.rust_targets }}
 
       # H9 发版缓存隔离：rust-cache 的默认键只按 job + Rust 环境哈希，
       # 不含分支，跨分支会复用同一个 target/ 缓存。key 里钉死 github.ref，
       # 一个分支/tag 的 Rust 构建缓存绝不被另一个分支复用。
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: desktop/src-tauri -> target
           key: ${{ github.ref }}
@@ -312,7 +313,7 @@ jobs:
         run: find "${{ matrix.bundle_dir }}" -maxdepth 2 -type f -exec ls -l {} \;
 
       - name: Upload installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.files }}
@@ -329,7 +330,7 @@ jobs:
       contents: write
     steps:
       - name: Download installers
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: Nyra-*
           path: dist
@@ -352,7 +353,7 @@ jobs:
       - name: Attach to Release
         # 只挂文件，不写 body / 不生成 notes：Release 正文归 node-binaries
         # 的 release 作业管；这边先挂上也不会被后挂的覆盖。
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.ref_name }}
           # Windows 的 artifact 根目录是 bundle/（msi 与 nsis 的公共上级），
