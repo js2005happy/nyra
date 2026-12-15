@@ -238,6 +238,12 @@ test("Sessions39Test.test_corrupt_book_backups_and_throws", () => {
     expect(() => loadSessionBook(home)).toThrow("已损坏");
     const backups = readdirSync(home).filter((f) => f.startsWith("sessions.json.corrupt-"));
     expect(backups.length).toBe(1);
+    // 第 43 批：备份只复制不移走——原文件保留，二次读仍抛错，
+    // createSession 也不能拿空账整表覆盖损坏原文件。
+    expect(readFileSync(join(home, "sessions.json"), "utf-8")).toBe("{ 不是 json");
+    expect(() => loadSessionBook(home)).toThrow("已损坏");
+    expect(() => createSession(home, "新会")).toThrow("已损坏");
+    expect(readFileSync(join(home, "sessions.json"), "utf-8")).toBe("{ 不是 json");
   } finally {
     cleanup(home);
   }

@@ -626,10 +626,11 @@ test("GroupSession.test_member_tool_allowlist", () => {
   ];
   expect(memberToolAllowlist(member, skills)).toEqual(["grep_search", "read_file"]);
   expect(memberToolAllowlist({ ...member, skills: ["搜索"] }, skills)).toEqual(["web_search"]);
-  // 没技能、或技能本地没有、或命中的技能没声明工具时都不限。
+  // 没配技能才不限；配了技能但本地没有、或命中的技能没声明工具时
+  // 按无工具处理（第 43 批 fail-closed，此前回 null 不限是 fail-open）。
   expect(memberToolAllowlist({ ...member, skills: [] }, skills)).toBeNull();
-  expect(memberToolAllowlist({ ...member, skills: ["不存在的技能"] }, skills)).toBeNull();
-  expect(memberToolAllowlist({ ...member, skills: ["聊天"] }, [{ ...skills[0], allowedTools: undefined }])).toBeNull();
+  expect(memberToolAllowlist({ ...member, skills: ["不存在的技能"] }, skills)).toEqual([]);
+  expect(memberToolAllowlist({ ...member, skills: ["聊天"] }, [{ ...skills[0], allowedTools: undefined }])).toEqual([]);
 });
 
 test("GroupSession.test_invited_member_tools_filtered_by_skills", async () => {

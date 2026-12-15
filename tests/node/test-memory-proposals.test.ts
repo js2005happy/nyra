@@ -2,7 +2,7 @@
 // 确定性规则抽取（不调模型）、待确认队列、进库前人工确认 + 记忆证据门、
 // 拒绝留痕、CLI 全程。只在临时 home 上跑，不碰真记忆。
 import { test, expect } from "bun:test";
-import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expectPerms } from "./fsPerms.ts";
@@ -135,18 +135,23 @@ test("账本：提炼进队列、0600 权限、重复提炼不重复进、已进
   }
 });
 
-test("账本：损坏先备份再回空账本，不拦运行", () => {
+test("账本：损坏先复制备份再抛错，提炼跳过不回写（第 43 批）", () => {
   const home = tmpHome("nyra-mp-home-");
   try {
     writeFileSync(join(home, MEMORY_PROPOSALS_FILE), "{ not json", "utf-8");
-    const out = readMemoryProposals(home);
-    expect(out).toEqual([]);
-    // 备份文件已生成（.bak- 时间戳后缀）。
-    const files = readdirSync(home).filter((f) => f.startsWith(MEMORY_PROPOSALS_FILE + ".bak-"));
+    // 第 43 批口径：损坏不当空账回写——读抛错、备份是复制（原文件保留）。
+    expect(() => readMemoryProposals(home)).toThrow("已损坏");
+    const files = readdirSync(home).filter((f) => f === MEMORY_PROPOSALS_FILE + ".corrupt");
     expect(files.length).toBe(1);
-    // 损坏后仍能正常提炼。
+    // 提炼入口跳过不回写：added 0，损坏原文件一个字不动。
     const r = extractMemoryProposals(home, "sess-1", [user("我是铜陵职业技术学院的学生。")]);
-    expect(r.added).toBe(1);
+    expect(r.added).toBe(0);
+    expect(r.skipped).toBe(1);
+    expect(readFileSync(join(home, MEMORY_PROPOSALS_FILE), "utf-8")).toBe("{ not json");
+    // 删掉损坏文件后恢复正常提炼。
+    rmSync(join(home, MEMORY_PROPOSALS_FILE));
+    const r2 = extractMemoryProposals(home, "sess-1", [user("我是铜陵职业技术学院的学生。")]);
+    expect(r2.added).toBe(1);
   } finally {
     cleanup(home);
   }

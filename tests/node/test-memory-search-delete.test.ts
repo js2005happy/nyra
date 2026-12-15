@@ -1,6 +1,6 @@
 // tests/node/test-memory-search-delete.test.ts — 缺口 1（记忆检索）+ 缺口 2（记忆删除与控制）。
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -178,6 +178,85 @@ test("MemorySearchDelete.test_build_memory_section_hit_vs_fallback", () => {
   // 记忆为空时什么都不加。
   const emptyHome = mkdtempSync(join(tmpdir(), "nyra-memsd-empty-"));
   expect(buildMemorySection(join(emptyHome, "MEMORY.md"), emptyHome, "测试")).toBe("");
+});
+
+// ---- 第 43 批：索引损坏 fail-closed（旧口径回空重建会误删长期记忆）----
+
+test("MemorySearchDelete.test_corrupt_index_forget_refused_no_overwrite", () => {
+  const { home, memoryPath } = setupMemory();
+  const indexPath = memoryIndexPath(memoryPath);
+  const before = readFileSync(memoryPath, "utf-8");
+  writeFileSync(indexPath, "{损坏的索引", "utf-8");
+  // 按会话遗忘、按 id 删、预览、检索：一律拒绝报错，一条都不删。
+  for (const fn of [
+    () => deleteMemoryEntries(memoryPath, { session_id: "20261120-000000-aaaa", home }),
+    () => deleteMemoryEntries(memoryPath, { ids: ["mem_000000000000"], home }),
+    () => previewMemoryDelete(memoryPath, { session_id: "20261120-000000-aaaa", home }),
+    () => searchMemoryEntries(memoryPath, "DeepSeek", { home }),
+    () => listMemoryEntries(memoryPath, home),
+  ]) {
+    try {
+      fn();
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(MemoryDeleteError);
+      expect((err as MemoryDeleteError).reason).toBe("index_corrupt");
+    }
+  }
+  expect(readFileSync(memoryPath, "utf-8")).toBe(before);
+  // 损坏原文件不被回写覆盖，且留了备份副本。
+  expect(readFileSync(indexPath, "utf-8")).toBe("{损坏的索引");
+  expect(readdirSync(home).some((f) => f.includes(".index.json.corrupt-"))).toBe(true);
+  // 追加正文照常成功，但不回写索引、不把存量行错记到新会话名下。
+  appendMemory("损坏期间追加的一条", memoryPath, home, undefined, "20261120-000009-zzzz");
+  expect(readFileSync(memoryPath, "utf-8")).toContain("损坏期间追加的一条");
+  expect(readFileSync(indexPath, "utf-8")).toBe("{损坏的索引");
+  // 提示词记忆段回落到尾部行，不因索引损坏丢记忆。
+  expect(buildMemorySection(memoryPath, home, "用什么模型跑测试")).toContain("DeepSeek");
+  // 人工删除损坏索引后重建：来源未知为 null，不整批归到某会话。
+  rmSync(indexPath);
+  const rebuilt = listMemoryEntries(memoryPath, home);
+  expect(rebuilt.length).toBe(4);
+  expect(rebuilt.every((e) => e.source_session === null)).toBe(true);
+});
+
+test("MemorySearchDelete.test_invalid_index_shape_and_owner_refused", () => {
+  const { home, memoryPath } = setupMemory();
+  const indexPath = memoryIndexPath(memoryPath);
+  const good = readFileSync(indexPath, "utf-8");
+  // 结构无效 / 条目字段无效 / owner 不符：同属索引不可信，拒绝且不覆盖。
+  const variants = [
+    JSON.stringify({ version: 1, owner: "global", entries: "不是数组" }),
+    JSON.stringify({ version: 1, owner: "global", entries: [{ id: "bad", hash: "0".repeat(64), line: 1, created_at: "", source_session: null }] }),
+    JSON.stringify({ version: 1, owner: "bot:room1/bot1", entries: [] }),
+  ];
+  for (const variant of variants) {
+    writeFileSync(indexPath, variant, "utf-8");
+    expect(() => deleteMemoryEntries(memoryPath, { session_id: "20261120-000000-aaaa", home })).toThrow(MemoryDeleteError);
+    expect(readFileSync(indexPath, "utf-8")).toBe(variant);
+    expect(readFileSync(memoryPath, "utf-8")).toContain("DeepSeek");
+  }
+  // 恢复好索引后正常路径不变。
+  writeFileSync(indexPath, good, "utf-8");
+  const result = deleteMemoryEntries(memoryPath, { session_id: "20261120-000000-aaaa", home });
+  expect(result.deleted.length).toBe(2);
+  expect(result.remaining).toBe(1);
+});
+
+test("MemorySearchDelete.test_missing_index_rebuild_tags_only_appended_line", () => {
+  const { home, memoryPath } = setupMemory();
+  // 索引缺失（ENOENT）才重建；追加时只有刚追加的行记本次会话，
+  // 存量行来源未知——按会话遗忘只删新行，不整批误删长期记忆。
+  rmSync(memoryIndexPath(memoryPath));
+  appendMemory("重建后追加的一条", memoryPath, home, undefined, "20261120-000003-dddd");
+  const entries = listMemoryEntries(memoryPath, home);
+  expect(entries.length).toBe(4);
+  expect(entries.slice(0, 3).every((e) => e.source_session === null)).toBe(true);
+  expect(entries[3].source_session).toBe("20261120-000003-dddd");
+  const result = deleteMemoryEntries(memoryPath, { session_id: "20261120-000003-dddd", home });
+  expect(result.deleted.length).toBe(1);
+  expect(result.remaining).toBe(3);
+  expect(readFileSync(memoryPath, "utf-8")).toContain("DeepSeek");
 });
 
 // ---- 工具层 ----
