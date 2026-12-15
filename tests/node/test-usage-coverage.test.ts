@@ -19,12 +19,12 @@ import { SUBCOMMANDS } from "../../src/subcommands.ts";
 
 const ROOT = join(import.meta.dir, "..", "..");
 
-/** 从 cli.ts 源码里抠出模板字符串形式的 USAGE 块。 */
+/** 从 cliArgs.ts 源码里抠出模板字符串形式的 USAGE 块（第 28 批抽出）。 */
 function grab(name: string): string {
-  const src = readFileSync(join(ROOT, "src", "cli.ts"), "utf-8");
+  const src = readFileSync(join(ROOT, "src", "cliArgs.ts"), "utf-8");
   const marker = `export const ${name} = \``;
   const start = src.indexOf(marker);
-  if (start < 0) throw new Error(`cli.ts 里找不到 ${name}`);
+  if (start < 0) throw new Error(`cliArgs.ts 里找不到 ${name}`);
   const from = start + marker.length;
   return src.slice(from, src.indexOf("`;", from));
 }
