@@ -71,13 +71,16 @@ ready。它们是**启发式文本判定**——只核对标题/摘要里的说�
 
 ## 验收结论
 
-- `verified`：确定性六项全过，且模型复核 approve（或无模型时只靠确定性，
-  方法记 `verifier-deterministic`，并在结论里写清“未跑测试、未审语义”，
-  别把它当成“代码是对的”）。
+- `verified`：确定性六项全过，且模型复核 approve（或调用方有意只跑
+  确定性验收、传 `runner: undefined` 时只靠确定性，方法记
+  `verifier-deterministic`，并在结论里写清“未跑测试、未审语义”，别
+  把它当成“代码是对的”）。
 - `failed`：确定性不过（不调模型），或模型 deny（reason 原样写进结论）。
-- `not-verified`：三种情况——验收者未开启（skipped）；产出无改动可验
-  （跳过验收，不打回重做）；模型不可用/解析不出结论（unavailable，
-  fail-closed：不得合并，不得当成通过）。
+- `not-verified`：四种情况——验收者未开启（skipped）；产出无改动可验
+  （跳过验收，不打回重做）；验收模型建不出来（`runner: null`，如
+  `buildVerifierRunner` 无凭证，unavailable）；模型不可用/解析不出
+  结论（unavailable）。后两种都是 fail-closed：不得合并，不得当成
+  通过——验收者开着却没模型时不自动放行。
 
 验收不编花费：`spentUsd` 只用来核对证据完整性，成本以 delegate 的记账为准。
 

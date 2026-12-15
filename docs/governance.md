@@ -808,3 +808,23 @@ git 探活（只缓存正结果）。另两处同类：LSP 客户端池里服务
   损坏按锁定处理、主账本+镜像双写取最大值（删单个文件不能
   清零），改密码走同一限流。仍留档：interventions 拦截配置
   损坏回空规则、groupBotMode 损坏默认开。
+- **第 44 批补记（登记收尾簇）**：上条留档两处收掉——
+  interventions 配置损坏/坏规则抛错（调用方 drop，不回空规则、
+  不覆盖原文件）；groupBotMode 损坏回关不回开（备份+stderr，
+  显式重新打开即恢复）。同批四簇：① 标记顺序——水位/指纹/
+  last_fired/已发标记一律在落盘或真发成功后推进，失败回滚或
+  留待重试（重复可接受、丢失不可）；用量增量写失败与零增量
+  可区分。② 审计可见——审计追加失败统一 stderr 警告
+  （auditWarn），不查返回值也不能静默；证据链 events.jsonl
+  缺失/坏行判不完整，统计缺失回未知不回 0；账本坏行并入
+  incomplete，成本判定有坏行 fail-closed，重写保坏行。
+  ③ 判定三态——verifier runner 建不出来（null）判未验证，
+  只有有意确定性验收（undefined）才 verified；SSO 删 provider
+  先清 secret、解锁失败不删注册表，缓存 client_id 不一致
+  不串用；去重键带 chatId。④ 投递可见——通知/审批提示/主回复
+  发送失败记审计带 error，冷却与 watch 状态成功后才消费，
+  edit 失败 sendText 回落，适配器 2xx 无消息 id 抛错。
+  另：groups.key 缓存按内容哈希失效（恒 32 字节原地轮换
+  mtime+size+ino 签名不变，Windows 实证）。仍留档：运行事件
+  镜像失败静默（主账本已可见）、dailyTotals 坏行未并入
+  incomplete、handleCommand 非 reply 路径抛错无 outcome 审计。

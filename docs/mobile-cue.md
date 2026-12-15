@@ -67,8 +67,9 @@
 ## Bot Mode 开关（Hermes 缺口 7）
 
 群聊会话的启用 / 停用配置，CLI 与手机端共用同一个配置源
-`~/.nyra/group-bot-mode.json`（0600、原子写；缺文件或坏文件时 fail-open，
-默认开，与 Hermes 默认开启一致）。
+`~/.nyra/group-bot-mode.json`（0600、原子写；缺文件默认开，与 Hermes
+默认开启一致；文件损坏 fail-closed 回关并备份 `.corrupt`、stderr 明示，
+第 44 批口径，重新打开即恢复）。
 
 - CLI：`nyra group bot-mode <on|off|status>`。
 - 手机端：设置页“群聊”分区里的开关（接口 `GET|POST /api/mobile/bot-mode`）。
