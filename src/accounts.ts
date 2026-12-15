@@ -20,13 +20,14 @@
 // 回环登录、GitHub 设备流登录、CLI 接线。网关接线与邮箱投递端点下一批
 // （见 docs/accounts.md §10）。
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { buildAuthUrl, codeChallengeS256, newAuthState, newCodeVerifier, postForm, startLoopbackCallbackServer, type FetchFn } from "./oauth.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 import { withFileLock } from "./fileLock.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 
@@ -640,7 +641,7 @@ export function appendAccountAudit(
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     assertNotSymlink(path, path); // 第 48 批追加不跟随软链
-    appendFileSync(path, line + "\n", { encoding: "utf-8", mode: 0o600 });
+    appendLedgerLine(path, line); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(path);
   } catch (err) {
     /* 审计写不进去不拦登录本身，但丢账要可见（第 44 批） */

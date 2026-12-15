@@ -23,6 +23,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -32,6 +33,7 @@ import {
   loadWorkflowRegistry,
   parseWorkflowText,
   validateWorkflowDefinition,
+  workflowDefMaxBytes,
 } from "./workflow.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
 import { suspiciousLabels } from "./untrusted.ts";
@@ -300,6 +302,10 @@ export function parseAgentDeclText(text: string, sourceName: string, opts: Agent
 export function loadAgentDecl(filePath: string, opts: AgentDeclValidateOpts): AgentDecl {
   if (!existsSync(filePath) || lstatSync(filePath).isSymbolicLink()) {
     throw new AgentDeclError(`加载失败：文件不存在或不安全：${filePath}`);
+  }
+  // 第 56 批：读前 stat 与工作流定义同一字节闸。
+  if (statSync(filePath).size > workflowDefMaxBytes()) {
+    throw new AgentDeclError(`加载失败：文件超过上限 ${workflowDefMaxBytes()} 字节（NYRA_LIMIT_WORKFLOW_DEF_BYTES 可放宽）：${filePath}`);
   }
   const text = readFileSync(filePath, "utf-8");
   return parseAgentDeclText(text, basename(filePath), opts);

@@ -11,9 +11,10 @@
 // 与 runs.ts 的 appendEvent 同款写法）。只记元数据：对端名、运行 id、问题
 // 指纹、结论；绝不记问题原文、答复原文、令牌与绝对路径。
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
+import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
 
 export const PEER_HANDOFFS_FILE = "peer-handoffs.jsonl";
 
@@ -66,6 +67,7 @@ export function appendBead(home: string, entry: Omit<BeadEntry, "id" | "at" | "f
     ...entry,
   };
   const path = beadsPath(home);
+  rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留逐次 fsync
   const fd = openSync(path, "a", 0o600);
   try {
     writeSync(fd, JSON.stringify(full) + "\n", null, "utf-8");
@@ -87,9 +89,10 @@ export function getBead(home: string, id: string): BeadEntry | null {
 /** 读整本账（损坏行跳过；文件不存在返回空列表）。 */
 export function listBeads(home: string): BeadEntry[] {
   const path = beadsPath(home);
-  if (!existsSync(path)) return [];
+  if (existsSync(path) && !statSync(path).isFile()) throw new Error("交接账本不是普通文件");
   const out: BeadEntry[] = [];
-  for (const line of readFileSync(path, "utf-8").split("\n")) {
+  // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读；getBead 经此）。
+  for (const line of readLedgerAllLines(path).lines) {
     const t = line.trim();
     if (!t) continue;
     try {

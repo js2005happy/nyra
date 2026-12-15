@@ -37,6 +37,7 @@ import { BudgetLedger } from "./budget.ts";
 import { recordAdmission } from "./admission.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
 
 export class GovernanceError extends Error {}
 
@@ -223,6 +224,7 @@ export function appendGovernanceAudit(home: string, entry: Record<string, unknow
     const path = join(resolveHome(home), AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("governance-audit.jsonl"); return false; }
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留原追加口径
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
@@ -271,9 +273,11 @@ export interface DeploymentAuditEntry {
 /** O2：读回部署级审计（治理审计账本里 scope 为 deployment 的行）。 */
 export function listDeploymentAudit(home: string): DeploymentAuditEntry[] {
   const path = join(resolveHome(home), AUDIT_FILE);
-  if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return [];
+  if (existsSync(path) && lstatSync(path).isSymbolicLink()) return [];
+  if (existsSync(path) && !lstatSync(path).isFile()) throw new GovernanceError("治理审计账本不是普通文件");
   const out: DeploymentAuditEntry[] = [];
-  for (const line of readFileSync(path, "utf-8").split("\n")) {
+  // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
+  for (const line of readLedgerAllLines(path).lines) {
     if (!line.trim()) continue;
     try {
       const rec = JSON.parse(line) as Record<string, unknown>;

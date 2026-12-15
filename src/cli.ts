@@ -4014,11 +4014,24 @@ async function handleMemory(argv: string[], home: string): Promise<number> {
     return 0;
   }
   if (cmd === "import") {
-    const { readFileSync } = await import("node:fs");
-    const text = argv[1] ? readFileSync(argv[1], "utf-8") : await new Promise<string>((res) => {
+    const { readFileSync, statSync } = await import("node:fs");
+    const { memoryImportMaxBytes } = await import("./memoryExchange.ts");
+    const maxImportBytes = memoryImportMaxBytes();
+    // 第 56 批：导入读入字节闸——文件 stat 先行，stdin 累积封顶。
+    if (argv[1] && statSync(argv[1]).size > maxImportBytes) {
+      process.stderr.write(`错误：快照文件太大（${statSync(argv[1]).size} 字节，超过上限 ${maxImportBytes} 字节，NYRA_LIMIT_MEMORY_IMPORT_BYTES 可调）：请拆分后再导入\n`);
+      return 1;
+    }
+    const text = argv[1] ? readFileSync(argv[1], "utf-8") : await new Promise<string>((res, rej) => {
         let data = "";
         process.stdin.setEncoding("utf-8");
-        process.stdin.on("data", (c: string) => { data += c; });
+        process.stdin.on("data", (c: string) => {
+          data += c;
+          if (Buffer.byteLength(data, "utf-8") > maxImportBytes) {
+            process.stdin.destroy();
+            rej(new Error(`快照太大（超过上限 ${maxImportBytes} 字节，NYRA_LIMIT_MEMORY_IMPORT_BYTES 可调）：请拆分后再导入`));
+          }
+        });
         process.stdin.on("end", () => res(data));
       });
     const result = importSnapshot(text, join(home, "MEMORY.md"));

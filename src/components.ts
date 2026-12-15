@@ -8,11 +8,12 @@
 // 推给网页端，网页端按组件名渲染（渲染本身是桌面端的界面工作）。
 //
 // 不另起 A2UI 协议：这里只做“白名单 + 校验 + 文本渲染”的兼容层。
-import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 export class ComponentError extends Error {
   constructor(message: string) {
@@ -340,7 +341,7 @@ export function appendComponentAudit(home: string, entry: Record<string, unknown
   try {
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true, mode: 0o700});
-    appendFileSync(join(dir, "components-audit.jsonl"), JSON.stringify({ at: new Date().toISOString(),...entry}) + "\n", "utf-8");
+    appendLedgerLine(join(dir, "components-audit.jsonl"), JSON.stringify({ at: new Date().toISOString(),...entry})); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(join(dir, "components-audit.jsonl"));
   } catch (err) {
     warnAuditWriteFailure("components-audit.jsonl", err);

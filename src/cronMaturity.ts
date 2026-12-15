@@ -11,16 +11,17 @@
 //      后再查暂停——暂停还在就续戳，暂停已解除就放行并记一笔释放。
 //      hold 只拦自动触发，不拦机主手动跑工作流。
 //   3. 事故账：漏跑 / 补跑 / 配额 hold / 失败统一记进一份事故账本
-//      `~/.nyra/cron-incidents.jsonl`（append-only，0600，最多留 500 条），
+//      `~/.nyra/cron-incidents.jsonl`（append-only，0600；第 56 批起分段轮转、只分段不删行），
 //      `nyra cron incidents` 可查。
 //
 // 本模块是叶子：只引 node 内置与同为叶子的 fsyncCoalesce。cron 匹配（5 字段）原来在
 // workflowTriggers.ts，本批挪到这里，workflowTriggers 反向 import
 // （threads.ts 与测试仍从 workflowTriggers import cronMatches，
 // 那里做 re-export，调用方不用改）。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class CronMaturityError extends Error {
   constructor(message: string) { super(message); this.name = "CronMaturityError"; }
@@ -173,7 +174,6 @@ export function cronMinIntervalMinutes(cron: string, from = new Date()): number 
 // ---- 事故账 ----
 
 export const CRON_INCIDENTS_FILE = "cron-incidents.jsonl";
-export const MAX_CRON_INCIDENTS = 500;
 
 export type CronIncidentKind = "missed" | "caught_up" | "quota_held" | "quota_released" | "failed" | "auto_disabled" | "re_enabled";
 
@@ -217,7 +217,8 @@ function isIncidentPathSafe(path: string): boolean {
  * 记一笔事故（append-only，0600）。写盘失败不抛错——事故账本身坏了不该
  * 破坏触发流程。返回是否真落盘（第 44 批：靠事故账推进锚点的调用方
  * 只在返回 true 时推进，失败下轮重试；不在意的调用方忽略返回值）。
- * 超过上限时截到最近 MAX 条（重写文件，旧文件先 rename 留底再换新）。
+ * 第 56 批：旧「超过 500 条截断」保留语义已废，改分段轮转（只分段
+ * 不删行）；轮转失败与写失败同口径返回 false，锚点不推进。
  */
 export function appendCronIncident(home: string, entry: Omit<CronIncident, "at">): boolean {
   try {
@@ -228,6 +229,7 @@ export function appendCronIncident(home: string, entry: Omit<CronIncident, "at">
       return false;
     }
     const line = JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n";
+    rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转（替代旧 prune 截断）
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, line, null, "utf-8");
@@ -235,32 +237,13 @@ export function appendCronIncident(home: string, entry: Omit<CronIncident, "at">
     // 追加路径 fsync 合并（第 16 批）：逐条 fsync 在慢盘上约 20ms/次，
     // 505 条要 9 秒多（全量读截断只占零头）。数据已进页缓存、进程崩溃
     // 不丢；250ms 窗口内多次追加共用一次刷盘，整机断电最多丢最近一个
-    // 窗口的尾行，读时跳坏行、不破坏整本账。截断重写仍逐次 fsync。
+    // 窗口的尾行，读时跳坏行、不破坏整本账。
     scheduleCoalescedFsync(path);
-    pruneCronIncidents(home);
     return true;
   } catch (err: unknown) {
     process.stderr.write(`事故账落盘失败（${entry.kind}）：${err instanceof Error ? err.message : String(err)}\n`);
     return false;
   }
-}
-
-function pruneCronIncidents(home: string, maxEntries = MAX_CRON_INCIDENTS): void {
-  try {
-    const path = cronIncidentsPath(home);
-    const raw = readFileSync(path, "utf-8");
-    const lines = raw.split("\n").filter((l) => l.trim().length > 0);
-    if (lines.length <= maxEntries) return;
-    const kept = lines.slice(lines.length - maxEntries);
-    const tmp = join(dirname(path), `.cron-incidents-${process.pid}`);
-    const fd = openSync(tmp, "w", 0o600);
-    try {
-      writeSync(fd, kept.join("\n") + "\n", null, "utf-8");
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
-    renameSync(tmp, path);
-    try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
-  } catch { /* 截断失败不破坏触发 */ }
 }
 
 /** 读事故账（新的在前）；文件不存在回 []；坏行跳过（不炸整份）。 */
@@ -269,16 +252,10 @@ export function listCronIncidents(
   filter?: { kind?: CronIncidentKind; workflow?: string; limit?: number },
 ): CronIncident[] {
   const path = cronIncidentsPath(home);
-  if (!existsSync(path)) return [];
-  if (lstatSync(path).isSymbolicLink()) return [];
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf-8");
-  } catch {
-    return [];
-  }
+  if (existsSync(path) && lstatSync(path).isSymbolicLink()) return [];
   const out: CronIncident[] = [];
-  for (const line of raw.split("\n")) {
+  // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读），再按 limit 取最近。
+  for (const line of readLedgerAllLines(path).lines) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line) as Partial<CronIncident>;

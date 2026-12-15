@@ -25,7 +25,7 @@ import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { SfuRegistry } from "./sfu.ts";
-import { limitFromEnv } from "./resourceLimits.ts";
+import { limitFromEnv, appendLedgerLine, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export const GROUP_VIDEO_FILE = "group-video.json";
 /** 房级视频总带宽上限（kbps）：超了先降档，降无可降再拒新订阅。 */
@@ -399,7 +399,7 @@ export class VideoRegistry {
     appendFrame(this.home, frame);
     if (vr.recording) {
       try {
-        appendFileSync(recordingsPath(this.home, roomId), JSON.stringify(frame) + "\n", "utf-8");
+        appendLedgerLine(recordingsPath(this.home, roomId), JSON.stringify(frame)); // 第 56 批：分段轮转，只分段不删行
       } catch { /* 录制写失败不破坏转发本身 */ }
     }
     return frame;
@@ -447,6 +447,7 @@ export class VideoRegistry {
     }
     if (vr?.recording) {
       try {
+        rotateLedgerIfNeeded(recordingsPath(this.home, roomId)); // 第 56 批：整批一次轮转检查
         appendFileSync(recordingsPath(this.home, roomId), frames.map((f) => JSON.stringify(f)).join("\n") + "\n", "utf-8");
       } catch { /* 录制写失败不破坏转发本身 */ }
     }

@@ -21,7 +21,7 @@
 // 打回与停下是默认动作，接受须逐项全过，没有“差不多就过”的口子。
 
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { mkdirSync, openSync, writeSync, closeSync, fsyncSync, renameSync, rmSync, appendFileSync } from "node:fs";
+import { mkdirSync, openSync, writeSync, closeSync, fsyncSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { isKnownChecker, runChecker, type CheckerInput } from "./checkers.ts";
@@ -29,6 +29,7 @@ import { recordEvidence, TrustLadderError } from "./trustLadder.ts";
 import { RunStore } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 export class HandoverContractError extends Error {
   constructor(message: string) {
@@ -187,7 +188,7 @@ export function appendHandoverContractAudit(home: string, entry: Record<string, 
   try {
     const path = join(home, HANDOVER_CONTRACT_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(path, JSON.stringify({ at: nowIso(), ...entry }) + "\n", "utf-8");
+    appendLedgerLine(path, JSON.stringify({ at: nowIso(), ...entry })); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(path);
     return true;
   } catch (err) {

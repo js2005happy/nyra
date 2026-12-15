@@ -22,7 +22,6 @@
 // 自检）是两个东西，不要混用——那个是上线前的配置体检，这个是业务动作
 // 的三档策略表。CLI 入口是 `nyra bot redlines ...`，不是 `nyra redlines`。
 import {
-  appendFileSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -38,6 +37,7 @@ import { createHash } from "node:crypto";
 import type { ReviewVerdict } from "./reviewer.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine } from "./resourceLimits.ts";
 
 /** 红线三档：自由做 < 永远须人批 < 永远禁做（数值越大越严）。 */
 export type RedlineTier = "free" | "approve" | "never";
@@ -422,7 +422,7 @@ export function appendBusinessRedlineAudit(home: string, entry: Record<string, u
   try {
     const dir = home;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    appendFileSync(join(dir, BUSINESS_REDLINE_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf-8");
+    appendLedgerLine(join(dir, BUSINESS_REDLINE_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(join(dir, BUSINESS_REDLINE_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(BUSINESS_REDLINE_AUDIT_FILE, err);

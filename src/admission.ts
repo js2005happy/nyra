@@ -28,6 +28,7 @@
 // peer_token_set / policy_changed）已经进了运行事件链，本账本是
 // 跨模块的统一审计视图，不再另发一套运行事件。
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
 import {
   closeSync,
   existsSync,
@@ -35,7 +36,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   renameSync,
   rmSync,
   writeSync,
@@ -175,6 +175,7 @@ export function appendAdmission(home: string, input: AdmissionInput): AdmissionE
     at: nowIso(),
     ...input,
   };
+  rotateLedgerIfNeeded(path); // 第 56 批：open 前分段轮转，保留逐次 fsync
   const fd = openSync(path, "a", 0o600);
   try {
     writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
@@ -198,12 +199,13 @@ export function recordAdmission(home: string, input: AdmissionInput): AdmissionE
 /** 读整本账本：坏行跳过，skipped 记跳过的行数。 */
 export function readAdmissions(home: string): { entries: AdmissionEntry[]; skipped: number } {
   const path = admissionLedgerPath(home);
-  if (!existsSync(path)) return { entries: [], skipped: 0 };
-  if (lstatSync(path).isSymbolicLink()) throw new AdmissionError("准入账本不能是符号链接");
-  const text = readFileSync(path, "utf-8");
+  if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new AdmissionError("准入账本不能是符号链接");
+  if (existsSync(path) && !lstatSync(path).isFile()) throw new AdmissionError("准入账本不是普通文件");
+  // 第 56 批：分段后读全部段；清单记了却缺失的段计入 skipped（不完整可见）。
+  const { lines, missingSegments } = readLedgerAllLines(path);
   const entries: AdmissionEntry[] = [];
-  let skipped = 0;
-  for (const line of text.split("\n")) {
+  let skipped = missingSegments.length;
+  for (const line of lines) {
     if (!line.trim()) continue;
     try {
       const parsed: unknown = JSON.parse(line);
@@ -279,9 +281,15 @@ export function policyHistory(home: string, limit = 50): AdmissionEntry[] {
 /** 导出整本账本的 JSONL 原文（账本本身只含元数据与指纹，不含密钥与原文）。 */
 export function exportAdmissions(home: string): string {
   const path = admissionLedgerPath(home);
-  if (!existsSync(path)) return "";
-  if (lstatSync(path).isSymbolicLink()) throw new AdmissionError("准入账本不能是符号链接");
-  return readFileSync(path, "utf-8");
+  if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new AdmissionError("准入账本不能是符号链接");
+  if (existsSync(path) && !lstatSync(path).isFile()) throw new AdmissionError("准入账本不是普通文件");
+  // 第 56 批：导出全部段；缺段时拒绝导出不完整的账本（明说缺哪段），
+  // 不静默导出一份看似完整的子集。
+  const { lines, missingSegments } = readLedgerAllLines(path);
+  if (missingSegments.length > 0) {
+    throw new AdmissionError(`准入账本缺失归档段 ${missingSegments.join("、")}，导出不完整，已拒绝`);
+  }
+  return lines.length > 0 ? lines.join("\n") + "\n" : "";
 }
 
 /** 把账本导出到指定文件（0600 原子写；目标是符号链接时拒绝）。 */

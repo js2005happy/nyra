@@ -24,6 +24,7 @@ import {
 } from "node:fs";
 import { join, dirname } from "node:path";
 import { parseSkillText } from "./skills.ts";
+import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import {
   buildReviewerRunner, reviewToolCall,
   type ReviewVerdict, type ReviewerLike,
@@ -617,6 +618,7 @@ export function checkTarget(card: ScopeCard, url: string): TargetCheck {
 
         export function appendBughuntAudit(home: string, entry: BughuntAuditEntry): void {
           mkdirSync(dirname(bughuntAuditPath(home)), { recursive: true });
+          rotateLedgerIfNeeded(bughuntAuditPath(home)); // 第 56 批：open 前分段轮转，保留逐次 fsync
           const fd = openSync(bughuntAuditPath(home), "a", 0o600);
           try {
             writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");

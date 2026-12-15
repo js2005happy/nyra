@@ -9,8 +9,9 @@
 // 账本都在家目录下（~/.nyra/），0600，损坏先备份再回默认值/空账本。
 // 输入文本内容绝不记账本（type 只记长度），窗口标题截断后才记。
 import {
-  appendFileSync,
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -24,6 +25,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { isAbsolute, join } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { appendLedgerLine, ledgerSegmentPaths, readLedgerAllLines } from "./resourceLimits.ts";
 
 export const GUARD_CONFIG_NAME = "computer-guard.json";
 export const GRANTS_NAME = "computer-grants.json";
@@ -372,7 +374,7 @@ export function recordComputerActivity(home: string | null, entry: ComputerActiv
   try {
     ensureHome(home);
     const path = join(home, ACTIVITY_NAME);
-    appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    appendLedgerLine(path, JSON.stringify(entry)); // 第 56 批：分段轮转，只分段不删行
     scheduleCoalescedFsync(path);
   } catch (err) {
     // 账本写失败不破坏本次操作，但丢账要可见（第 44 批）。
@@ -382,13 +384,8 @@ export function recordComputerActivity(home: string | null, entry: ComputerActiv
 
 export function listComputerActivity(home: string, limit = 20): ComputerActivityEntry[] {
   const path = join(home, ACTIVITY_NAME);
-  if (!existsSync(path)) return [];
-  let lines: string[];
-  try {
-    lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
-  } catch {
-    return [];
-  }
+  // 第 56 批：分段后读全部段再取最近 limit 条（轮转瞬间不丢近期记录）。
+  const lines = readLedgerAllLines(path).lines;
   const out: ComputerActivityEntry[] = [];
   for (const line of lines) {
     try {
@@ -409,10 +406,20 @@ export function listComputerActivity(home: string, limit = 20): ComputerActivity
  */
 export function countRecentActivity(home: string, windowMs = 60_000, now = Date.now()): number {
   const path = join(home, ACTIVITY_NAME);
-  if (!existsSync(path)) return 0;
   let count = 0;
   try {
-    const lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
+    // 第 56 批：限流判定必须并入归档段，防轮转瞬间计数清零 fail-open；
+    // 缺段=窗口内条数不可证，按读不出来同款 fail-closed 回上限数。
+    const { lines, missingSegments } = readLedgerAllLines(path);
+    if (missingSegments.length > 0) return Number.MAX_SAFE_INTEGER;
+    // 段文件在却读不出来同样不可证（readLedgerAllLines 会吞单段读错）。
+    for (const seg of [...ledgerSegmentPaths(path).archived, path]) {
+      if (!existsSync(seg)) continue;
+      try {
+        if (!statSync(seg).isFile()) return Number.MAX_SAFE_INTEGER;
+        accessSync(seg, constants.R_OK);
+      } catch { return Number.MAX_SAFE_INTEGER; }
+    }
     for (const line of lines) {
       try {
         const parsed = JSON.parse(line) as { time?: string };

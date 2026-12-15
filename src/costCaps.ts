@@ -49,7 +49,7 @@ import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { pauseKanbanTask, resumeKanbanTask, getKanbanTask } from "./kanban.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { readLedgerAllLines } from "./resourceLimits.ts";
+import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class CostCapsError extends Error {}
 
@@ -295,6 +295,7 @@ export function appendCostCapsAudit(home: string, entry: Record<string, unknown>
     const path = join(resolveHome(home), "governance-audit.jsonl");
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) { warnAuditWriteFailure("governance-audit.jsonl"); return false; }
+    rotateLedgerIfNeeded(path); // 第 56 批：与 governance.ts 同一账本，open 前分段轮转
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, JSON.stringify({ at: nowIso(), ...entry }) + "\n", null, "utf-8");
