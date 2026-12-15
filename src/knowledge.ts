@@ -519,22 +519,32 @@ export function scoreBm25(queryTokens: string[], docTokens: string[][], topK: nu
   const docLen = docTokens.map((t) => t.length);
   const avgLen = docLen.reduce((a, b) => a + b, 0) / docLen.length || 1.0;
   const docCount = docTokens.length;
+  // 第 38 批：只有查询词参与评分——df 与 tf 都只数查询词，
+  // 不再为每篇文档建全词频表（公式与结果逐字不变）。
+  const querySet = new Set(queryTokens);
   const docFreq = new Map<string, number>();
-  for (const tokens of docTokens) {
-    for (const t of new Set(tokens)) docFreq.set(t, (docFreq.get(t) ?? 0) + 1);
+  const termFreq: Map<string, number>[] = new Array(docCount);
+  for (let i = 0; i < docCount; i++) {
+    const counts = new Map<string, number>();
+    for (const t of docTokens[i]!) {
+      if (querySet.has(t)) counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    termFreq[i] = counts;
+    for (const t of counts.keys()) docFreq.set(t, (docFreq.get(t) ?? 0) + 1);
   }
   const k1 = 1.5; const b = 0.75;
+  const idfByToken = new Map<string, number>();
+  for (const token of querySet) {
+    const df = docFreq.get(token) ?? 0;
+    if (df) idfByToken.set(token, Math.log(1 + (docCount - df + 0.5) / (df + 0.5)));
+  }
   const scored: [number, number][] = [];
-  for (let i = 0; i < docTokens.length; i++) {
-    const tokens = docTokens[i]!;
-    const counts = new Map<string, number>();
-    for (const t of tokens) counts.set(t, (counts.get(t) ?? 0) + 1);
+  for (let i = 0; i < docCount; i++) {
+    const counts = termFreq[i]!;
+    if (!counts.size) continue;
     let score = 0;
-    for (const token of new Set(queryTokens)) {
-      const df = docFreq.get(token) ?? 0;
-      if (!df) continue;
-      const idf = Math.log(1 + (docCount - df + 0.5) / (df + 0.5));
-      const tf = counts.get(token) ?? 0;
+    for (const [token, tf] of counts) {
+      const idf = idfByToken.get(token)!;
       score += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * docLen[i]! / avgLen));
     }
     if (score > 0) scored.push([score, i]);

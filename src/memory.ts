@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { join, relative, sep, dirname, basename } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { fileSignature } from "./readCache.ts";
 import { tokenize, scoreBm25 } from "./knowledge.ts";
 import { listSoulAgents, loadSoul, type SoulTenet, type TenetKind } from "./soul.ts";
 
@@ -391,11 +392,24 @@ function readMemoryLines(memoryPath: string): string[] {
  * 内容没变（hash 命中）的行保留旧 id / 时间戳 / 来源会话；新行分配
  * 新 id（`sessionIdForNew` 有值时记为其来源会话）；已删的行出索引。
  */
+// 第 38 批：每回合提示词检索都走 syncMemoryIndex。此前每次全量读
+// MEMORY.md、逐行 sha256、读索引 JSON、再把索引整写+fsync 一遍
+// （1000 行实测 16.6ms/次）。现按记忆文件+索引文件签名缓存条目；
+// 索引内容没变时不重写。文件被外部改动后下一次调用签名变化即重同步。
+const memoryEntriesCache = new Map<string, { signature: string; entries: MemoryEntry[] }>();
+const memoryTokenCache = new Map<string, { text: string; tokens: string[] }>();
+
 export function syncMemoryIndex(
   memoryPath: string,
   owner: string,
   opts: { sessionIdForNew?: string | undefined } = {},
 ): MemoryEntry[] {
+  const cacheKey = `${memoryPath}\n${owner}`;
+  const signatureBefore = `${fileSignature(memoryPath)}|${fileSignature(memoryIndexPath(memoryPath))}`;
+  const cached = memoryEntriesCache.get(cacheKey);
+  if (cached && cached.signature === signatureBefore && existsSync(memoryPath)) {
+    return [...cached.entries];
+  }
   const lines = readMemoryLines(memoryPath);
   const sourceFile = memoryPath;
   if (!existsSync(memoryPath)) return [];
@@ -423,8 +437,13 @@ export function syncMemoryIndex(
     indexEntries.push({ id, hash, line, created_at: entryCreated, source_session: sourceSession });
     entries.push({ id, text, raw, line, created_at: entryCreated, source_session: sourceSession, owner, source_file: sourceFile });
   });
-  saveMemoryIndex(memoryPath, owner, indexEntries);
-  return entries;
+  // 索引与磁盘上的一致就不重写（省一次整写+fsync）；不一致才落盘。
+  if (JSON.stringify(indexEntries) !== JSON.stringify(old) || !existsSync(memoryIndexPath(memoryPath))) {
+    saveMemoryIndex(memoryPath, owner, indexEntries);
+  }
+  const signatureAfter = `${fileSignature(memoryPath)}|${fileSignature(memoryIndexPath(memoryPath))}`;
+  memoryEntriesCache.set(cacheKey, { signature: signatureAfter, entries });
+  return [...entries];
 }
 
 /** 列出当前记忆文件里的全部结构化条目（读不到文件时为空数组）。 */
@@ -456,7 +475,16 @@ export function searchMemoryEntries(
   if (opts.session_id !== undefined) entries = entries.filter((e) => e.source_session === opts.session_id);
   const queryTokens = tokenize(query || "");
   if (!entries.length || !queryTokens.length) return [];
-  const docTokens = entries.map((e) => tokenize(e.text));
+  // 第 38 批：BM25 每轮把全部条目重新分词是记忆段的主要成本
+  // （1000 条实测约 13ms）。按条目 id 缓存分词，text 变了自动重算。
+  const docTokens = entries.map((e) => {
+    const hit = memoryTokenCache.get(e.id);
+    if (hit && hit.text === e.text) return hit.tokens;
+    const tokens = tokenize(e.text);
+    if (memoryTokenCache.size > 10000) memoryTokenCache.clear();
+    memoryTokenCache.set(e.id, { text: e.text, tokens });
+    return tokens;
+  });
   return scoreBm25(queryTokens, docTokens, limit).flatMap(([score, i]) => {
     const entry = entries[i];
     return entry ? [{ score, entry }] : [];

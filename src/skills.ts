@@ -2,6 +2,7 @@
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { readCached } from "./readCache.ts";
 
 export interface Skill {
   name: string;
@@ -191,7 +192,9 @@ export function loadSkills(dirs: string[], opts: { disabled?: readonly string[] 
     for (const path of files) {
       let skill: Skill;
       try {
-        skill = parseSkillFile(path);
+        // 第 38 批：每个 Agent 构造都 loadSkills，解析结果按文件签名缓存；
+        // 技能文件被改后下一次构造即见新内容。坏文件的报错不缓存、每次照报。
+        skill = readCached(path, () => parseSkillFile(path));
       } catch (err: unknown) {
         console.error(`跳过无效 skill 文件 ${path}: ${err instanceof Error ? err.message : String(err)}`);
         continue;

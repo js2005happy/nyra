@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { basename, join, resolve, relative, dirname, sep, posix } from "node:path";
 import { appendMemory, searchMemoryEntries, formatMemorySearchResults, previewMemoryDelete, deleteMemoryEntries, listMemoryEntries, memoryOwnerForPath, MemoryDeleteError } from "./memory.ts";
+import { fileSignature } from "./readCache.ts";
 import { askApproval } from "./approvalUi.ts";
 import { saveSkillFile, loadSkills, readSkillBody, type Skill } from "./skills.ts";
 import { searchNotes, findNoteFile, writeNoteFile, resolveNoteWriteTarget } from "./notes.ts";
@@ -990,12 +991,15 @@ function canonicalizePath(p: string): string {
 // ---- 读侧禁读清单（学 Codex 的 requirements.toml deny_read_globs）----
 // 写侧有受保护路径，读侧原来什么都没有：`.env`、`secrets/`、私钥在"只读"模式下
 // 照样能被读走并发到模型。这里补同一层：命中 glob 直接拒读，并说明怎么放开。
-const denyReadCache = new Map<string, string[]>();
+// 第 38 批：缓存带 config.json 签名——改配置后下一次调用即失效重读，
+// 不再靠手动 reset（reset 保留给测试与 doctor）。
+const denyReadCache = new Map<string, { signature: string | null; globs: string[] }>();
 
 function denyReadGlobsFor(home: string | undefined): string[] {
   if (!home) return [...DEFAULT_DENY_READ_GLOBS];
+  const signature = fileSignature(join(home, "config.json"));
   const cached = denyReadCache.get(home);
-  if (cached) return cached;
+  if (cached && cached.signature === signature) return cached.globs;
   // 未配 = 用默认清单（.env / 私钥默认拒读，第四份审计 P0）；
   // 只有显式配成 [] 才是放宽——effectiveValue 能分清“键缺失”与“显式空数组”。
   let globs: string[] = [...DEFAULT_DENY_READ_GLOBS];
@@ -1008,7 +1012,7 @@ function denyReadGlobsFor(home: string | undefined): string[] {
   } catch {
     globs = [...DEFAULT_DENY_READ_GLOBS];
   }
-  denyReadCache.set(home, globs);
+  denyReadCache.set(home, { signature, globs });
   return globs;
 }
 
@@ -1127,13 +1131,14 @@ function observeApproval(ctx: ToolContext, tool: string, approved: boolean | nul
  */
 // P0-5：权限规则缓存。规则来自 <home>/config.json 的 permissions 一节；
 // 解析失败的行进 warnings（由 doctor / CLI 展示），不参与求值、不抛错。
-const permissionRulesCache = new Map<string, RuleSet>();
+const permissionRulesCache = new Map<string, { signature: string | null; rules: RuleSet }>();
 
 function permissionRulesFor(home: string | undefined): RuleSet {
   const empty: RuleSet = { allow: [], ask: [], deny: [], warnings: [] };
   if (!home) return empty;
+  const signature = fileSignature(join(home, "config.json"));
   const cached = permissionRulesCache.get(home);
-  if (cached) return cached;
+  if (cached && cached.signature === signature) return cached.rules;
   let section: unknown = null;
   try {
     const raw = JSON.parse(readFileSync(join(home, "config.json"), "utf-8")) as Record<string, unknown>;
@@ -1143,7 +1148,7 @@ function permissionRulesFor(home: string | undefined): RuleSet {
     section = null;
   }
   const rules = parseRules(section as { allow?: unknown; ask?: unknown; deny?: unknown } | null);
-  permissionRulesCache.set(home, rules);
+  permissionRulesCache.set(home, { signature, rules });
   return rules;
 }
 

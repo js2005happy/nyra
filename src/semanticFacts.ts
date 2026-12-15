@@ -19,6 +19,7 @@ import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readF
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { loadConfig, resolveHome, resolveProvider } from "./config.ts";
+import { readCached } from "./readCache.ts";
 import { loadSession } from "./memory.ts";
 import { tokenize, scoreBm25 } from "./knowledge.ts";
 import { estimateCost, resolvePricing } from "./cost.ts";
@@ -127,18 +128,25 @@ function isValidRevision(raw: unknown): raw is SemanticFactRevision {
   return true;
 }
 
+const factTokenCache = new Map<string, { text: string; tokens: string[] }>();
+
 function readRevisions(home?: string): SemanticFactRevision[] {
   const path = factsPath(home);
   if (!existsSync(path)) return [];
-  const out: SemanticFactRevision[] = [];
-  for (const line of readFileSync(path, "utf-8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const raw = JSON.parse(line) as unknown;
-      if (isValidRevision(raw)) out.push(raw);
-    } catch { /* 坏行跳过，不拖垮读取 */ }
-  }
-  return out;
+  // 第 38 批：每回合提示词都检索事实，解析结果按文件签名缓存；
+  // 账本追加（size 变）后下一次即见新事实。返回拷贝，调用方改不坏缓存。
+  const cached = readCached(path, () => {
+    const out: SemanticFactRevision[] = [];
+    for (const line of readFileSync(path, "utf-8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const raw = JSON.parse(line) as unknown;
+        if (isValidRevision(raw)) out.push(raw);
+      } catch { /* 坏行跳过，不拖垮读取 */ }
+    }
+    return out;
+  });
+  return [...cached];
 }
 
 function appendRevision(home: string | undefined, rev: SemanticFactRevision): SemanticFactRevision | null {
@@ -379,7 +387,17 @@ export function searchSemanticFacts(
   const limit = Math.max(1, Math.floor(opts.limit ?? 5));
   const queryTokens = tokenize(query || "");
   if (!facts.length || !queryTokens.length) return [];
-  const docTokens = facts.map((f) => tokenize(`${f.subject} ${f.content}`));
+  // 第 38 批：与记忆检索同款——按事实 id+revision 缓存分词，不每轮全量分词。
+  const docTokens = facts.map((f) => {
+    const key = `${f.id}:${f.revision}`;
+    const text = `${f.subject} ${f.content}`;
+    const hit = factTokenCache.get(key);
+    if (hit && hit.text === text) return hit.tokens;
+    const tokens = tokenize(text);
+    if (factTokenCache.size > 10000) factTokenCache.clear();
+    factTokenCache.set(key, { text, tokens });
+    return tokens;
+  });
   return scoreBm25(queryTokens, docTokens, limit).map(([score, i]) => ({ score, fact: facts[i]! }));
 }
 
