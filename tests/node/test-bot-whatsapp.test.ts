@@ -59,7 +59,7 @@ test("WhatsApp：验签失败返回 false，不消费消息", async () => {
 });
 
 test("WhatsApp：群聊消息 chatType=group 且 isMentioned=false，按钮回发取标题", async () => {
-  const adapter = new WhatsAppAdapter({ token: "wa-token", phoneNumberId: "123456" });
+  const adapter = new WhatsAppAdapter({ token: "wa-token", phoneNumberId: "123456", allowUnsignedWebhook: true });
   const body = JSON.stringify({
     entry: [{
       changes: [{
