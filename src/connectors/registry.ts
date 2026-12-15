@@ -24,6 +24,7 @@ import { resolveNyraHome } from "../memory.ts";
 import { atomicWriteJson } from "../bot/dedupAndQuota.ts";
 import { RunStore } from "../runs.ts";
 import { EvidenceStore } from "../evidence.ts";
+import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
 
 /** 授权四态：未授权 / 已授权 / 已过期 / 已撤销。 */
 export type ConnectorAuthState = "unauthorized" | "authorized" | "expired" | "revoked";
@@ -294,6 +295,7 @@ export function appendConnectorAudit(
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     appendFileSync(path, line + "\n", { encoding: "utf-8", mode: 0o600 });
+    scheduleCoalescedFsync(path);
   } catch {
     /* 审计写不进去不拦授权本身（与 accounts-audit 同款） */
   }
