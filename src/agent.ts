@@ -12,7 +12,7 @@
 // （缓存不变式专项）、tests/node/test-lazy-tools.test.ts 与
 // tests/node/test-tool-search.test.ts（内置懒加载 + 依赖暂缓）。
 import { join } from "node:path";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { ProviderError, type ProviderLike } from "./providers.ts";
@@ -43,9 +43,10 @@ import { loadSkills, canonicalSkillDirs, matchSkillsByPaths, parseSkillText, ren
 import { wrapUntrusted } from "./untrusted.ts";
 import { recordSkillUse, loadSkillUsage } from "./skillUsage.ts";
 import { pluginSkillDirs } from "./plugins.ts";
-import { loadMemorySummary, loadAgentsMd, loadAgentsMdSections, hasLoadableProjectAgentsMd, newSessionId, saveSession, buildMemorySection } from "./memory.ts";
+import { loadMemorySummary, loadAgentsMd, loadAgentsMdSections, hasLoadableProjectAgentsMd, newSessionId, saveSession, buildMemorySection, resolveNyraHome } from "./memory.ts";
 import { buildSemanticFactsSection } from "./semanticFacts.ts";
-import { isActiveMemoryEnabled, recallBeforeReply } from "./activeMemory.ts";
+// 第 62 批：activeMemory.ts 改动态 import（runLoopInner 里配置文件存在才载，
+// 见该处注释），退出 gateway 静态图。
 import { loadStyleProfile, buildStyleSection } from "./style.ts";
 import {
   compactMessages, shouldAutoCompact, validateAutoCompactThreshold,
@@ -114,10 +115,10 @@ import { buildSoulSection, loadSoul } from "./soul.ts";
 import { getTeam, requireCharter, verifyCharterCompliance, formatCharterCheckLine, ORCHESTRATOR_TOOLS } from "./team.ts";
 import { normalizeGateFile, transferWriteLease, releaseAllWriterLeases } from "./writeGate.ts";
 import { buildRepoMap, isCodeRelatedTask, listRepoMapFiles, computeFingerprint, type RepoMapCache } from "./repoMap.ts";
-import {
-  buildVisionUserMessage, DEFAULT_VISION_CONFIG, modelSupportsVision, visionGateMessage,
-  type VisionConfig, type VisionImageInput,
-} from "./vision.ts";
+// 第 62 批：vision.ts 改动态 import（带图首轮/describeImages 首用才载），
+// 这里只留类型引用；visionConfig 为 null 表示用 vision.ts 的默认值，
+// 由 describe_image 工具动态载入后解析（与此前传 DEFAULT 对象等价）。
+import type { VisionConfig, VisionImageInput } from "./vision.ts";
 import {
   DEFAULT_VOICE_CONFIG, estimateSttCostUsd, estimateTtsCostUsd, httpEndpointOf,
   playAudioFile, shortTextHash, synthesizeSpeech, transcribeAudio,
@@ -770,8 +771,8 @@ export class Agent {
   messages: Record<string, unknown>[];
   /** 缺口 16：本次运行附带的图片（首轮拼进第一条用户消息，用完即清）。 */
   visionInputs: VisionImageInput[] = [];
-  /** 缺口 16：视觉输入的配置（上限等）。 */
-  private visionConfig: VisionConfig = DEFAULT_VISION_CONFIG;
+  /** 缺口 16：视觉输入的配置（上限等）；null = vision.ts 默认值（工具层解析）。 */
+  private visionConfig: VisionConfig | null = null;
   /** 缺口 15：本次运行附带的语音（首轮先转写再当任务文本，用完即清）。 */
   voiceInputs: VoiceAudioInput[] = [];
   /**
@@ -893,7 +894,7 @@ export class Agent {
     /** 缺口 16：本次运行附带的图片（首轮拼进第一条用户消息，用完即清）。 */
     this.visionInputs = opts.visionInputs ? [...opts.visionInputs] : [];
     /** 缺口 16：视觉输入的配置（上限等）；describe_image 工具共用同一份。 */
-    this.visionConfig = opts.visionConfig ?? DEFAULT_VISION_CONFIG;
+    this.visionConfig = opts.visionConfig ?? null;
     /** 缺口 15：本次运行附带的语音（首轮先转写再当任务文本，用完即清）。 */
     this.voiceInputs = opts.voiceInputs ? [...opts.voiceInputs] : [];
     // 第 1 批 G-P2-17：语音输入先审后发（不设 = 老行为，直接跑）。
@@ -2387,23 +2388,30 @@ export class Agent {
     // 再升级 deep；只读注入提示词，召回失败（库损坏、会话库不存在等）
     // 绝不拦运行，只是不注入。每轮先清掉上一轮的段落，免得复用旧召回。
     this.activeMemoryNote = null;
-    if (isActiveMemoryEnabled(this.home, this.sessionId)) {
-      try {
-        const recall = await recallBeforeReply(this.home, task, {
-          sessionId: this.sessionId,
-          memoryPath: this.memoryPath,
-        });
-        this.activeMemoryNote = recall.text || null;
+    // 第 62 批：activeMemory 动态 import。配置文件不存在时开关必为关
+    // （loadActiveMemoryConfig 回默认值 enabled=false、sessions={}），
+    // 先 existsSync 探文件、不存在就不载模块（默认关的常态零载入）；
+    // 文件存在时走原判定（含损坏备份回默认），语义逐字不变。
+    if (existsSync(join(resolveNyraHome(this.home), "active-memory.json"))) {
+      const { isActiveMemoryEnabled, recallBeforeReply } = await import("./activeMemory.ts");
+      if (isActiveMemoryEnabled(this.home, this.sessionId)) {
         try {
-          this.emit("active_memory_recalled", { tier: recall.tier, hits: recall.hits.length, escalated: recall.escalated });
-        } catch { /* 记账失败绝不破坏主循环 */ }
-        if (recall.escalated) {
+          const recall = await recallBeforeReply(this.home, task, {
+            sessionId: this.sessionId,
+            memoryPath: this.memoryPath,
+          });
+          this.activeMemoryNote = recall.text || null;
           try {
-            this.emit("active_memory_escalated", { tier: recall.tier, hits: recall.hits.length });
-          } catch { /* ignore */ }
+            this.emit("active_memory_recalled", { tier: recall.tier, hits: recall.hits.length, escalated: recall.escalated });
+          } catch { /* 记账失败绝不破坏主循环 */ }
+          if (recall.escalated) {
+            try {
+              this.emit("active_memory_escalated", { tier: recall.tier, hits: recall.hits.length });
+            } catch { /* ignore */ }
+          }
+        } catch {
+          this.activeMemoryNote = null;
         }
-      } catch {
-        this.activeMemoryNote = null;
       }
     }
     const schemas = this.toolSchemas(task);
@@ -2420,6 +2428,7 @@ export class Agent {
         const vModel = typeof (vProvider as { model?: unknown }).model === "string"
           ? (vProvider as { model: string }).model
           : this.provider.model;
+        const { buildVisionUserMessage, modelSupportsVision, visionGateMessage } = await import("./vision.ts");
         const gate = modelSupportsVision(vModel, vProvider.name);
         if (!gate.supported) throw new AgentError(visionGateMessage(vModel, vProvider.name));
         messages.push(buildVisionUserMessage(task, this.visionInputs));
@@ -3103,6 +3112,7 @@ export class Agent {
     const model = typeof (provider as { model?: unknown }).model === "string"
       ? (provider as { model: string }).model
       : this.provider.model;
+    const { buildVisionUserMessage, modelSupportsVision, visionGateMessage } = await import("./vision.ts");
     const gate = modelSupportsVision(model, provider.name);
     if (!gate.supported) throw new AgentError(visionGateMessage(model, provider.name));
     const msg = buildVisionUserMessage(prompt, images);

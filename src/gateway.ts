@@ -28,7 +28,7 @@ import { TOOL_SCHEMAS, SESSION_GRANT_TOOLS, APPROVE_ALWAYS, MUTATING_TOOLS, type
 import { SessionRules, RuleStore, RULE_SCOPES, MAX_FEEDBACK, normalizeProject, type RuleScope, type RuleSuggestion } from "./approvalRules.ts";
 import { encode as qrEncode, toSvg as qrSvg } from "./qrcode.ts";
 import { runHooks } from "./hooks.ts";
-import { getGmailStatus } from "./connectors/gmail.ts";
+// 第 62 批：connectors/gmail.ts 改动态 import（连接器状态路由首用才载）。
 // 第 61 批：路由专属大模块改动态 import 首用才载（marketplace 及其传递、
 // webui 资产/字体、learning、threads 等，见各路由处），不进 gateway
 // 冷启动静态图、降空闲 RSS；同步路径（sessionsView/startPairing/send/
@@ -2313,7 +2313,7 @@ export class Gateway {
     // 缺口 6：连接器状态（供桌面端连接管理页消费；页面本身在 desktop/）。
     // 只返回状态与账号邮箱，不返回任何 token / client_secret。
     if (method === "GET" && path === "/api/connectors") {
-      const gmail = getGmailStatus(this.home, this.config);
+      const gmail = (await import("./connectors/gmail.ts")).getGmailStatus(this.home, this.config);
       this.sendJson(res, 200, {
         connectors: [{
           id: "gmail",
@@ -2722,7 +2722,7 @@ export class Gateway {
     }
     if (method === "GET" && path === "/api/mobile/profile") {
       const settings = this.settingsView();
-      const gmail = getGmailStatus(this.home, this.config);
+      const gmail = (await import("./connectors/gmail.ts")).getGmailStatus(this.home, this.config);
       const info = this.info();
       let devices = 0;
       try { devices = this.devices.listDevices().length; } catch { devices = 0; }

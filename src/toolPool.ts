@@ -230,7 +230,7 @@ if (!isMainThread && parentPort) {
           return;
         }
         if (msg.kind === "bm25") {
-          const { scoreBm25 } = await import("./knowledge.ts");
+          const { scoreBm25 } = await import("./bm25.ts");
           const payload = msg.payload as Bm25Payload;
           const result = scoreBm25(payload.queryTokens, payload.docTokens, payload.topK);
           port.postMessage({ id: msg.id, ok: true, result } satisfies PoolResultMessage);

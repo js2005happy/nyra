@@ -25,7 +25,8 @@ import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { fileSignature } from "./readCache.ts";
 import { trimMapFifo } from "./bounded.ts";
 import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
-import { tokenize, scoreBm25 } from "./knowledge.ts";
+// 第 62 批：只用分词/评分两个纯函数，引 bm25.ts 叶模块，不再拉整个知识库。
+import { tokenize, scoreBm25 } from "./bm25.ts";
 import { listSoulAgents, loadSoul, type SoulTenet, type TenetKind } from "./soul.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 

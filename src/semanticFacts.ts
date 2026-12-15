@@ -15,13 +15,14 @@
 // dream.ts 调它跑抽取与过期扫——反向 import 会成环）。队列插入由调用方
 // （dream / memory extract）走 memoryProposals.ts 的 addProposalDrafts。
 
-import { existsSync, readFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { loadConfig, resolveHome, resolveProvider } from "./config.ts";
 import { readCached } from "./readCache.ts";
+import { trimMapFifo } from "./bounded.ts";
 import { loadSession } from "./memory.ts";
-import { tokenize, scoreBm25 } from "./knowledge.ts";
+import { tokenize, scoreBm25 } from "./bm25.ts";
 import { estimateCost, resolvePricing } from "./cost.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { UsageTracker } from "./usage.ts";
@@ -135,8 +136,9 @@ const factTokenCache = new Map<string, { text: string; tokens: string[] }>();
 function readRevisions(home?: string): SemanticFactRevision[] {
   const path = factsPath(home);
   if (!existsSync(path)) return [];
-  // 第 38 批：每回合提示词都检索事实，解析结果按文件签名缓存；
-  // 账本追加（size 变）后下一次即见新事实。返回拷贝，调用方改不坏缓存。
+  // 第 38 批：解析结果按文件签名缓存；账本追加（size 变）后下一次
+  // 即见新事实。返回拷贝，调用方改不坏缓存。第 62 批起 list 路径
+  // 走下方最新版缓存，本函数只服务 getSemanticFact 的修订历史。
   const cached = readCached(path, () => {
     const out: SemanticFactRevision[] = [];
     for (const line of readFileSync(path, "utf-8").split("\n")) {
@@ -203,6 +205,187 @@ export function isFactExpired(fact: SemanticFact, now = new Date()): boolean {
 }
 
 /**
+ * 最新版缓存（第 62 批）：list 此前每次全量遍历全部修订行建 latest
+ * Map（readCached 只省解析、不省遍历），且账本一追加签名失效、下一次
+ * 全文件重解析——建事实去重/矛盾判定、过期扫、每回合检索都走它。
+ * 本缓存进程内按文件签名（ino+size+mtimeMs，与 readCache 同口径）
+ * 存「每 id 最新版」：
+ * - 签名全等 → 直接用，不重遍历修订行；
+ * - 同 ino 纯增长且尾窗哈希合 → 只解析增量行折入（追加后不全量
+ *   重解析）；尾窗外深处改写后追加理论漏检，与 revisionIndex 同级
+ *   残余，靠 append-only 契约兜底；
+ * - 其余变化（截断/rename 替换/原地改写/半行尾巴后变化）→ 全量
+ *   重建。半行尾巴（文件不以换行结尾）照旧折入当前版，但下一次
+ *   任何变化都重建——追加会与尾行粘连成新行，旧折入无法撤销。
+ * 最新版口径与旧 list 逐字一致：最大 revision、同号取文件序先条
+ * （旧代码 rev.revision > prev.revision）。注意 getSemanticFact 与
+ * revisionIndex 当前版定位是同号取末条，两口径既有不一致，本批
+ * 不顺手改语义，差异登记待机主拍板。Map 插入序 = id 首次出现序，
+ * 与旧 latest Map 同序（排序同键时次序不变）。坏行跳过、文件不
+ * 存在回空、归档段不读、符号链接跟随——均与旧 readRevisions 同
+ * 口径。内部事实对象永不外发，list 返回逐条拷贝（含 evidenceQuotes
+ * 数组拷贝，旧 toFact 与 readCached 共享该数组、调用方 push 会污染
+ * 缓存，本批一并隔离）。路径数与每账 id 数封顶，超限不缓存、
+ * 每次现算，语义不变。
+ */
+interface LatestFactsEntry {
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  /** size 之前最后 ≤64KiB 原始字节（增量增长校验窗）。 */
+  tail: Buffer;
+  partialTail: boolean;
+  latest: Map<string, SemanticFact>;
+  /** 按 updatedAt 降序排好的 latest 视图；undefined=未算，
+   *  null=有非字符串 updatedAt（比较器非全序），走旧 filter→sort。 */
+  sorted: SemanticFact[] | null | undefined;
+}
+
+const LATEST_CACHE_MAX_PATHS = 64;
+const LATEST_CACHE_MAX_IDS = 200_000;
+const LATEST_TAIL_WINDOW = 64 * 1024;
+const latestFactsCache = new Map<string, LatestFactsEntry>();
+
+let latestParsedLines = 0;
+/** 测试钩子：最新版缓存路径累计解析行数（防优化悄悄退化回全扫）。 */
+export function semanticLatestCacheStatsForTests(): { parsedLines: number; cachedPaths: number } {
+  return { parsedLines: latestParsedLines, cachedPaths: latestFactsCache.size };
+}
+/** 测试隔离：清最新版缓存与计数。 */
+export function resetSemanticLatestCacheForTests(): void {
+  latestFactsCache.clear();
+  latestParsedLines = 0;
+}
+
+/** 把一段账本字节逐行折入 latest（同号先条胜）；返回 latest 是否变了。 */
+function foldFactLines(latest: Map<string, SemanticFact>, buf: Buffer): boolean {
+  let changed = false;
+  let start = 0;
+  while (start < buf.length) {
+    const nl = buf.indexOf(0x0a, start);
+    const end = nl === -1 ? buf.length : nl;
+    const line = buf.subarray(start, end).toString("utf-8");
+    if (line.trim()) {
+      latestParsedLines += 1;
+      try {
+        const raw = JSON.parse(line) as unknown;
+        if (isValidRevision(raw)) {
+          const prev = latest.get(raw.id);
+          if (!prev || raw.revision > prev.revision) {
+            const fact = toFact(raw);
+            fact.evidenceQuotes = [...raw.evidenceQuotes];
+            latest.set(raw.id, fact);
+            changed = true;
+          }
+        }
+      } catch { /* 坏行跳过，与旧 readRevisions 同口径 */ }
+    }
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+  return changed;
+}
+
+function readFactRange(path: string, offset: number, length: number): Buffer {
+  const fd = openSync(path, "r");
+  try {
+    const buf = Buffer.alloc(length);
+    let done = 0;
+    while (done < length) {
+      const n = readSync(fd, buf, done, length - done, offset + done);
+      if (n <= 0) break;
+      done += n;
+    }
+    return buf.subarray(0, done);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function tailHashOf(tail: Buffer): string {
+  return createHash("sha256").update(tail).digest("hex");
+}
+
+/** 取与账本现状对齐的最新版条目；账本不存在回 null。IO 错误照旧抛出。 */
+function latestFactsEntry(home?: string): LatestFactsEntry | null {
+  const path = factsPath(home);
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(path);
+  } catch {
+    latestFactsCache.delete(path);
+    return null; // 不存在/父目录不可达：与旧 existsSync 为假回空同口径
+  }
+  if (!st.isFile()) {
+    // 目录/设备等非常规账本：不缓存，现读现算复现旧错误形态
+    // （目录 readFileSync 抛错、设备读到什么算什么）。
+    latestFactsCache.delete(path);
+    const buf = readFileSync(path);
+    const entry: LatestFactsEntry = {
+      ino: st.ino, size: st.size, mtimeMs: st.mtimeMs,
+      tail: buf.subarray(-LATEST_TAIL_WINDOW),
+      partialTail: buf.length > 0 && buf[buf.length - 1] !== 0x0a,
+      latest: new Map(), sorted: undefined,
+    };
+    foldFactLines(entry.latest, buf);
+    return entry;
+  }
+  const cached = latestFactsCache.get(path);
+  if (cached && cached.ino === st.ino && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+    latestFactsCache.delete(path);
+    latestFactsCache.set(path, cached); // 命中刷新位置，淘汰按最近使用走
+    return cached;
+  }
+  if (cached && !cached.partialTail && cached.ino === st.ino && st.size > cached.size) {
+    // 纯增长：验尾窗未变后只解析增量行。
+    try {
+      const windowNow = readFactRange(path, cached.size - cached.tail.length, cached.tail.length);
+      if (windowNow.length === cached.tail.length && tailHashOf(windowNow) === tailHashOf(cached.tail)) {
+        const delta = readFactRange(path, cached.size, st.size - cached.size);
+        if (delta.length === st.size - cached.size) {
+          if (foldFactLines(cached.latest, delta)) cached.sorted = undefined;
+          cached.tail = Buffer.concat([cached.tail, delta]).subarray(-LATEST_TAIL_WINDOW);
+          cached.partialTail = delta.length > 0 && delta[delta.length - 1] !== 0x0a;
+          cached.size = st.size;
+          cached.mtimeMs = st.mtimeMs;
+          latestFactsCache.delete(path);
+          if (cached.latest.size <= LATEST_CACHE_MAX_IDS) {
+            latestFactsCache.set(path, cached);
+            trimMapFifo(latestFactsCache, LATEST_CACHE_MAX_PATHS);
+          }
+          return cached;
+        }
+      }
+    } catch (err) {
+      latestFactsCache.delete(path); // 读增量失败：弃缓存，错误照旧抛给调用方
+      throw err;
+    }
+    latestFactsCache.delete(path); // 尾窗对不上/增量读不全：落到全量重建
+  } else if (cached) {
+    latestFactsCache.delete(path);
+  }
+  const buf = readFileSync(path);
+  const entry: LatestFactsEntry = {
+    ino: st.ino, size: st.size, mtimeMs: st.mtimeMs,
+    tail: buf.subarray(-LATEST_TAIL_WINDOW),
+    partialTail: buf.length > 0 && buf[buf.length - 1] !== 0x0a,
+    latest: new Map(), sorted: undefined,
+  };
+  foldFactLines(entry.latest, buf);
+  // 读期间文件又变了（长度对不上 stat）就不缓存，下一次重建对齐；
+  // 本次结果与旧现读同为竞态下的一致快照近似。
+  if (buf.length === st.size && entry.latest.size <= LATEST_CACHE_MAX_IDS) {
+    latestFactsCache.set(path, entry);
+    trimMapFifo(latestFactsCache, LATEST_CACHE_MAX_PATHS);
+  }
+  return entry;
+}
+
+function copyFact(fact: SemanticFact): SemanticFact {
+  return { ...fact, evidenceQuotes: [...fact.evidenceQuotes] };
+}
+
+/**
  * 列出事实（默认只看生效中的；最新 revision 为准）。
  * includeSuperseded / includeExpired 为 true 时才分别带上被取代的与已过期的。
  */
@@ -210,26 +393,42 @@ export function listSemanticFacts(
   home?: string,
   opts: { status?: SemanticFactStatus | undefined; includeSuperseded?: boolean | undefined; includeExpired?: boolean | undefined; limit?: number; now?: Date } = {},
 ): SemanticFact[] {
+  const entry = latestFactsEntry(home);
+  if (!entry) return [];
   const now = opts.now ?? new Date();
-  const latest = new Map<string, SemanticFactRevision>();
-  for (const rev of readRevisions(home)) {
-    const prev = latest.get(rev.id);
-    if (!prev || rev.revision > prev.revision) latest.set(rev.id, rev);
-  }
-  let out = [...latest.values()].map(toFact);
-  if (opts.status) {
-    out = out.filter((f) => f.status === opts.status);
-  } else {
-    if (!opts.includeSuperseded) out = out.filter((f) => f.status !== "superseded");
+  const keep = (f: SemanticFact): boolean => {
+    if (opts.status) return f.status === opts.status;
+    if (!opts.includeSuperseded && f.status === "superseded") return false;
     // 惰性过期只挡生效中的事实：被取代的事实的 validUntil 是取代时间，
     // 它本身不是“到期”，含被取代时照常列出（不删记录才能审计）。
-    if (!opts.includeExpired) {
-      out = out.filter((f) => f.status !== "expired" && !(f.status === "active" && isFactExpired(f, now)));
-    }
+    if (!opts.includeExpired
+      && (f.status === "expired" || (f.status === "active" && isFactExpired(f, now)))) return false;
+    return true;
+  };
+  const byUpdatedDesc = (a: SemanticFact, b: SemanticFact): number =>
+    (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0);
+  const limit = opts.limit === undefined ? undefined : Math.max(0, Math.floor(opts.limit));
+  if (limit !== undefined && !(limit > 0)) return []; // 含 NaN：旧 slice(0, NaN) 同样回空
+  if (entry.sorted === undefined) {
+    // updatedAt 全是字符串时比较器是全序，sort→filter 与旧
+    // filter→sort 逐字等价（稳定排序同键保插入序），排序结果
+    // 可缓存复用；有非字符串 updatedAt 的畸形行时不走这条。
+    entry.sorted = [...entry.latest.values()].every((f) => typeof f.updatedAt === "string")
+      ? [...entry.latest.values()].sort(byUpdatedDesc)
+      : null;
   }
-  out.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
-  if (opts.limit !== undefined) out = out.slice(0, Math.max(0, Math.floor(opts.limit)));
-  return out;
+  if (entry.sorted) {
+    const out: SemanticFact[] = [];
+    for (const fact of entry.sorted) {
+      if (!keep(fact)) continue;
+      out.push(copyFact(fact));
+      if (limit !== undefined && out.length >= limit) break;
+    }
+    return out;
+  }
+  let out = [...entry.latest.values()].filter(keep).sort(byUpdatedDesc);
+  if (limit !== undefined) out = out.slice(0, limit);
+  return out.map(copyFact);
 }
 
 /** 查一条事实 + 它的全部修订历史（按 revision 升序；找不到返回 null）。 */

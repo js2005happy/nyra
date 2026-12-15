@@ -19,15 +19,17 @@ import { fileSignature } from "./readCache.ts";
 import { CappedText, limitFromEnv, regexPatternProblem, shellOutputCapChars } from "./resourceLimits.ts";
 import { askApproval } from "./approvalUi.ts";
 import { saveSkillFile, loadSkills, readSkillBody, type Skill } from "./skills.ts";
-import { searchNotes, findNoteFile, readNoteText, writeNoteFile, resolveNoteWriteTarget } from "./notes.ts";
+// 第 62 批：低频工具实现（notes/office/media/lsp/电脑/浏览器/连接器/
+// knowledge/sessionSearch/multiModel/poppy/vision）改动态 import，首用才载，
+// 退出 gateway 静态图；这里只留类型引用，schema/工具名/审批判定常驻不变。
 import { evaluate, parseRules, matchPathGlob, type RuleSet } from "./permissionRules.ts";
 import { RuleStore, SessionRules, suggestionFor, rejectionMessage, formatPrefix, type ApprovalDecision, type ApprovalRule } from "./approvalRules.ts";
 import { runSeatbelt, SeatbeltUnavailableError } from "./seatbelt.ts";
 import { runWindowsSandboxed, WindowsSandboxUnavailableError } from "./windowsSandbox.ts";
 import { EvidenceStore } from "./evidence.ts";
-import { createGmailTransport, GmailError, GMAIL_DEFAULT_SEARCH_RESULTS, formatGmailSearchResults, formatGmailMessage, buildGmailSendEvidence, type GmailTransport } from "./connectors/gmail.ts";
-import { createShopifyClient, formatShopifyProducts, formatShopifyOrders, formatShopifyInventoryLevels, type ShopifyApiClient } from "./connectors/shopify.ts";
-import { createSlackClient, SlackError, formatSlackChannels, formatSlackMessages, type SlackApiClient } from "./connectors/slack.ts";
+import type { GmailTransport } from "./connectors/gmail.ts";
+import type { ShopifyApiClient } from "./connectors/shopify.ts";
+import type { SlackApiClient } from "./connectors/slack.ts";
 import { frameUntrusted, isSuspiciousSegment, sanitizeUntrustedText, UNTRUSTED_HEADER, wrapUntrusted } from "./untrusted.ts";
 import { isExternalCommsTool, TrifectaTracker, trifectaGuardEnabled } from "./lethalTrifecta.ts";
 import { GrantKeyStore, TaintTracker, canUseGrantKey, taintCheck } from "./sentinel.ts";
@@ -36,13 +38,12 @@ import { createRuleClassifier, type AutoClassifier, type ClassifierTier } from "
 import { isAlwaysAskTool } from "./mode.ts";
 import { CheckpointStore, CheckpointError } from "./checkpoints.ts";
 import type { ShadowSnapshotNotice } from "./shadowSnapshots.ts";
-import { research as multiModelResearch } from "./multiModel.ts";
 import type { ProviderLike } from "./providers.ts";
-import { CDPBrowser } from "./cdpBrowser.ts";
-// Chrome / Edge 自动启动与发现（browserUse.ts 只引 cdpBrowser 与 node 内置，
-// 是叶模块，静态导入不与 tools.ts 成环）。
-import { ensureBrowser, parseBrowserKind, type BrowserKind } from "./browserUse.ts";
-import { ComputerControl, computerErrorMessage, type AppInfo } from "./computer.ts";
+import type { CDPBrowser } from "./cdpBrowser.ts";
+// Chrome / Edge 自动启动与发现（browserUse.ts）与桌面控制（computer.ts）
+// 第 62 批改动态 import（getBrowser/browserKindArg/getComputer 首用才载）。
+import type { BrowserKind } from "./browserUse.ts";
+import type { ComputerControl, AppInfo } from "./computer.ts";
 // G-P1-35：电脑操作守卫层（blocklist / 可撤销授权 / 前台检查 / 活动账本）。
 // computerGuard.ts 是叶模块（只引 node 内置），tools.ts 静态 import 不成环。
 import {
@@ -55,10 +56,10 @@ import {
   MAX_TITLE_LEN,
   type ComputerGuardDecision,
 } from "./computerGuard.ts";
-// Gemini computer-use M2：成套任务引擎（截屏→视觉提议→工具层执行循环）。
-// computerTask.ts 只引 computer / computerGuard / untrusted / vision，不引
-// tools.ts，不成环；工具层把 ctx 的 executeTool 包成 executeStep 传进去。
-import { runComputerTask, type ComputerTaskResult } from "./computerTask.ts";
+// Gemini computer-use M2：成套任务引擎（computerTask.ts）第 62 批改动态
+// import（toolComputerRunTask 首用才载）；工具层把 ctx 的 executeTool
+// 包成 executeStep 传进去。
+import type { ComputerTaskResult } from "./computerTask.ts";
 import { runHooks } from "./hooks.ts";
 import { reviewToolCall, reviewerConfig, type ReviewerLike } from "./reviewer.ts";
 import { judgeToolCall, buildJudgeRunner, judgeConfig } from "./toolJudge.ts";
@@ -100,18 +101,17 @@ import {
 // 当硬约束用（与 readonly/unattended 同级）。subagentPresets.ts 是叶模块，
 // 只引 node 内置，这里静态导入不会形成循环导入。
 import { isReadOnlyShellCommand, type SubagentPreset } from "./subagentPresets.ts";
-import { discoverPoppy, inspectPoppyIdentity, PermissionLedger } from "./poppy.ts";
 import { assertPublicUrl, fetchPublic } from "./net.ts";
 import { isToolErrorResult } from "./repeatGuard.ts";
 import { t as tr } from "./i18n.ts";
 import { loadConfig, resolveHome, DEFAULT_DENY_READ_GLOBS } from "./config.ts";
-import { LspClient, resolveLspServers, formatDiagnostics, formatSymbols, formatLocations, formatHover, type LspLocation } from "./lsp.ts";
-import { DEFAULT_VISION_CONFIG, loadImageFile, type VisionConfig, type VisionImageInput } from "./vision.ts";
+import type { LspClient, LspLocation } from "./lsp.ts";
+import type { VisionConfig, VisionImageInput } from "./vision.ts";
 import type { ContentLabel, TaskOrigin } from "./contentLabels.ts";
-import { exportOfficeDocument, parseOfficeDocument, resolveOfficeConfig, type OfficeDocument, type OfficeExportResult } from "./office.ts";
-import { KnowledgeBase, recordKnowledgeSearch, type KnowledgeSearchOptions, type Note } from "./knowledge.ts";
-import { searchSessions, formatSessionSearchResults, recordSessionSearch, type SessionSearchOutput } from "./sessionSearch.ts";
-import { ingestMedia, formatMediaTranscript, resolveMediaConfig, type MediaIngestResult } from "./mediaIngest.ts";
+import type { OfficeDocument, OfficeExportResult } from "./office.ts";
+import type { KnowledgeSearchOptions, Note } from "./knowledge.ts";
+import type { SessionSearchOutput } from "./sessionSearch.ts";
+import type { MediaIngestResult } from "./mediaIngest.ts";
 import { type HttpEndpoint } from "./voice.ts";
 // toolStrict 只引 outputSchema（叶模块），静态导入不成环。
 import { validateToolCallArgs } from "./toolStrict.ts";
@@ -3154,6 +3154,7 @@ async function getBrowser(ctx: ToolContext, kind: BrowserKind = "chrome"): Promi
     ctx.browser = null;
   }
   try {
+    const { ensureBrowser } = await import("./browserUse.ts");
     const ensured = await ensureBrowser({ home: ctx.home ?? null, browser: kind });
     ctx.browser = ensured.browser;
     ctx.browserKind = ensured.kind;
@@ -3182,17 +3183,19 @@ function requireBrowserNotStopped(ctx: ToolContext): void {
 }
 
 /** 工具入参里的 browser 字段（"chrome"|"edge"），填错报中文错。 */
-function browserKindArg(value: unknown): BrowserKind {
+async function browserKindArg(value: unknown): Promise<BrowserKind> {
   try {
+    const { parseBrowserKind } = await import("./browserUse.ts");
     return parseBrowserKind(value);
   } catch (err: unknown) {
     throw new ToolError(err instanceof Error ? err.message : String(err));
   }
 }
 
-/** 懒创建桌面控制；无后端时按 Python 口径报 ToolError。 */
-function getComputer(ctx: ToolContext): ComputerControl {
+/** 懒创建桌面控制（第 62 批：computer.ts 首用才载）；无后端时按 Python 口径报 ToolError。 */
+async function getComputer(ctx: ToolContext): Promise<ComputerControl> {
   if (ctx.computer) return ctx.computer;
+  const { ComputerControl, computerErrorMessage } = await import("./computer.ts");
   try {
     const computer = new ComputerControl();
     ctx.computer = computer;
@@ -3200,6 +3203,12 @@ function getComputer(ctx: ToolContext): ComputerControl {
   } catch (err: unknown) {
     throw new ToolError(computerErrorMessage(err));
   }
+}
+
+/** computer.ts 错误文案（第 62 批动态 import，模块已载时走缓存，文案逐字不变）。 */
+async function computerToolError(err: unknown): Promise<ToolError> {
+  const { computerErrorMessage } = await import("./computer.ts");
+  return new ToolError(computerErrorMessage(err));
 }
 
 /** 与 Python _browser_snapshot 同语义：标题 + URL + 可见文本（untrusted 标记，证据留存）。 */
@@ -3389,7 +3398,7 @@ async function guardComputerAction(
   action: "computer_click" | "computer_type" | "computer_key" | "computer_scroll" | "computer_select_window",
   opts: { x?: number; y?: number; button?: string; key?: string; textLen?: number; targetTitle?: string },
 ): Promise<ComputerGuardDecision> {
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   const maybeActiveWindow = (computer as unknown as { activeWindow?: unknown }).activeWindow;
   const getForegroundTitle = typeof maybeActiveWindow === "function"
     ? async (): Promise<string | null> => {
@@ -3470,10 +3479,10 @@ function logComputerAction(
 async function toolComputerScreenshot(ctx: ToolContext): Promise<string> {
   await checkApproval(ctx, "computer_screenshot", tr("sum.screenShot"));
   requireComputerUseOptIn(ctx);
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   let png: Buffer;
   try { png = await computer.screenshot(); }
-  catch (err: unknown) { throw new ToolError(computerErrorMessage(err)); }
+  catch (err: unknown) { throw await computerToolError(err); }
   const path = saveScreenshotPng(ctx, "computer_screenshot", png);
   logComputerAction(ctx, "computer_screenshot", "ok", null);
   return (
@@ -3487,11 +3496,11 @@ async function toolComputerClick(ctx: ToolContext, x: number, y: number, button 
   await checkApproval(ctx, "computer_click", tr("sum.click", { x, y, button }));
   requireComputerUseOptIn(ctx);
   const decision = await guardComputerAction(ctx, "computer_click", { x, y, button });
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   try { await computer.click(x, y, button); }
   catch (err: unknown) {
     logComputerAction(ctx, "computer_click", "error", decision, { x, y, button });
-    throw new ToolError(computerErrorMessage(err));
+    throw await computerToolError(err);
   }
   logComputerAction(ctx, "computer_click", "ok", decision, { x, y, button });
   return `已点击（${x}, ${y}，${button}键）`;
@@ -3502,11 +3511,11 @@ async function toolComputerType(ctx: ToolContext, text: string): Promise<string>
   await checkApproval(ctx, "computer_type", tr("sum.type", { len: text.length }));
   requireComputerUseOptIn(ctx);
   const decision = await guardComputerAction(ctx, "computer_type", { textLen: text.length });
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   try { await computer.typeText(text); }
   catch (err: unknown) {
     logComputerAction(ctx, "computer_type", "error", decision, { textLen: text.length });
-    throw new ToolError(computerErrorMessage(err));
+    throw await computerToolError(err);
   }
   logComputerAction(ctx, "computer_type", "ok", decision, { textLen: text.length });
   return `已输入 ${text.length} 个字符`;
@@ -3516,11 +3525,11 @@ async function toolComputerKey(ctx: ToolContext, key: string): Promise<string> {
   await checkApproval(ctx, "computer_key", tr("sum.key", { key }));
   requireComputerUseOptIn(ctx);
   const decision = await guardComputerAction(ctx, "computer_key", { key });
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   try { await computer.press(key); }
   catch (err: unknown) {
     logComputerAction(ctx, "computer_key", "error", decision, { key });
-    throw new ToolError(computerErrorMessage(err));
+    throw await computerToolError(err);
   }
   logComputerAction(ctx, "computer_key", "ok", decision, { key });
   return `已按键：${key}`;
@@ -3529,10 +3538,10 @@ async function toolComputerKey(ctx: ToolContext, key: string): Promise<string> {
 async function toolComputerWindows(ctx: ToolContext): Promise<string> {
   await checkApproval(ctx, "computer_windows", tr("sum.windows"));
   requireComputerUseOptIn(ctx);
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   let found: { id: string; title: string; x?: number; y?: number; width?: number; height?: number }[];
   try { found = await computer.windows(); }
-  catch (err: unknown) { throw new ToolError(computerErrorMessage(err)); }
+  catch (err: unknown) { throw await computerToolError(err); }
   logComputerAction(ctx, "computer_windows", "ok", null);
   if (!found.length) return "当前没有可见窗口";
   const lines = found.map((item) => {
@@ -3551,10 +3560,10 @@ async function toolComputerWindows(ctx: ToolContext): Promise<string> {
 async function toolComputerListApps(ctx: ToolContext): Promise<string> {
   await checkApproval(ctx, "computer_list_apps", tr("sum.listApps"));
   requireComputerUseOptIn(ctx);
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   let found: AppInfo[];
   try { found = await computer.apps(); }
-  catch (err: unknown) { throw new ToolError(computerErrorMessage(err)); }
+  catch (err: unknown) { throw await computerToolError(err); }
   logComputerAction(ctx, "computer_list_apps", "ok", null);
   if (!found.length) return "当前没有正在运行的应用";
   const lines = found.map((item) => {
@@ -3570,7 +3579,7 @@ async function toolComputerListApps(ctx: ToolContext): Promise<string> {
 async function toolComputerGetStatus(ctx: ToolContext): Promise<string> {
   // 状态查询本身不走 opt-in 门：它就是用来看开关开没开的（没开也能查）。
   await checkApproval(ctx, "computer_get_status", tr("sum.getStatus"));
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   const home = ctx.home ?? null;
   const config = readGuardConfig(home);
   const stop = readComputerStop(home);
@@ -3597,11 +3606,11 @@ async function toolComputerScroll(ctx: ToolContext, x: number, y: number, deltaY
   await checkApproval(ctx, "computer_scroll", tr("sum.scroll", { x, y, dy: deltaY, dx: deltaX }));
   requireComputerUseOptIn(ctx);
   const decision = await guardComputerAction(ctx, "computer_scroll", { x, y });
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   try { await computer.scroll(x, y, deltaY, deltaX); }
   catch (err: unknown) {
     logComputerAction(ctx, "computer_scroll", "error", decision, { x, y });
-    throw new ToolError(computerErrorMessage(err));
+    throw await computerToolError(err);
   }
   logComputerAction(ctx, "computer_scroll", "ok", decision, { x, y });
   return `已滚动（${x}, ${y}，纵向 ${deltaY}，横向 ${deltaX}）`;
@@ -3610,7 +3619,7 @@ async function toolComputerScroll(ctx: ToolContext, x: number, y: number, deltaY
 async function toolComputerSelectWindow(ctx: ToolContext, id: string): Promise<string> {
   await checkApproval(ctx, "computer_select_window", tr("sum.selectWindow", { id }));
   requireComputerUseOptIn(ctx);
-  const computer = getComputer(ctx);
+  const computer = await getComputer(ctx);
   let targetTitle = "";
   try {
     const wins = await computer.windows();
@@ -3619,14 +3628,14 @@ async function toolComputerSelectWindow(ctx: ToolContext, id: string): Promise<s
     targetTitle = found.title;
   } catch (err) {
     if (err instanceof ToolError) throw err;
-    throw new ToolError(computerErrorMessage(err));
+    throw await computerToolError(err);
   }
   // 禁碰检查看目标窗口（不是当前前台）：从禁碰窗口切走是应该放行的。
   const decision = await guardComputerAction(ctx, "computer_select_window", { targetTitle });
   try { await computer.activateWindow(id); }
   catch (err: unknown) {
     logComputerAction(ctx, "computer_select_window", "error", decision);
-    throw new ToolError(computerErrorMessage(err));
+    throw await computerToolError(err);
   }
   logComputerAction(ctx, "computer_select_window", "ok", decision);
   return `已把窗口提到前台：${targetTitle || id}`;
@@ -3644,9 +3653,10 @@ async function toolComputerRunTask(ctx: ToolContext, task: string, maxSteps?: nu
   }
   let result: ComputerTaskResult;
   try {
+    const { runComputerTask } = await import("./computerTask.ts");
     result = await runComputerTask(
       {
-        computer: getComputer(ctx),
+        computer: await getComputer(ctx),
         visionRunner: ctx.visionRunner ?? null,
         visionConfig: ctx.visionConfig ?? undefined,
         home: ctx.home ?? null,
@@ -3685,6 +3695,7 @@ async function toolComputerEmergencyStop(ctx: ToolContext, reason?: string): Pro
 
 // ---- 缺口 16：图像输入工具（只读）----
 async function toolDescribeImage(ctx: ToolContext, path: string, prompt: string | null): Promise<string> {
+  const { DEFAULT_VISION_CONFIG, loadImageFile } = await import("./vision.ts");
   const cfg = ctx.visionConfig ?? DEFAULT_VISION_CONFIG;
   let input: VisionImageInput;
   try {
@@ -3718,6 +3729,7 @@ async function toolExportOffice(ctx: ToolContext, args: Record<string, unknown>)
   }
   const out = typeof args.out === "string" && args.out.trim() ? args.out.trim() : "";
   if (!out) return "错误：export_office 需要 out（输出路径，相对工作目录）";
+  const { exportOfficeDocument, parseOfficeDocument, resolveOfficeConfig } = await import("./office.ts");
   let doc: OfficeDocument;
   try {
     doc = parseOfficeDocument({
@@ -3760,6 +3772,7 @@ async function toolMediaIngest(ctx: ToolContext, args: Record<string, unknown>):
   const url = typeof args.url === "string" ? args.url.trim() : "";
   if (!url) return "错误：media_ingest 需要 url（用户给的公开视频链接）";
   const out = typeof args.out === "string" && args.out.trim() ? args.out.trim() : "";
+  const { ingestMedia, formatMediaTranscript, resolveMediaConfig } = await import("./mediaIngest.ts");
   const config = loadConfig(ctx.home) as Record<string, unknown>;
   if (!resolveMediaConfig(config).enabled) {
     return "错误：媒体抓取未开启（默认关；先跑 nyra media enable 显式开启，详见 docs/media-ingest.md）";
@@ -3806,6 +3819,7 @@ async function toolMultiModelResearch(ctx: ToolContext, models: string[], prompt
   if (!ctx.multiModelFactory) {
     return "错误：多模型调研未配置 provider 工厂（需要 providerFactory）";
   }
+  const { research: multiModelResearch } = await import("./multiModel.ts");
   let outcome;
   try {
     outcome = await multiModelResearch(models, prompt, {
@@ -3922,6 +3936,7 @@ async function toolKnowledgeSearch(ctx: ToolContext, args: Record<string, unknow
   if (typeof args.source === "string" && args.source) opts.source = args.source;
   if (typeof args.date_from === "string" && args.date_from) opts.dateFrom = args.date_from;
   if (typeof args.date_to === "string" && args.date_to) opts.dateTo = args.date_to;
+  const { KnowledgeBase, recordKnowledgeSearch } = await import("./knowledge.ts");
   let results: [number, Note][];
   let viaLine = "";
   try {
@@ -3971,6 +3986,7 @@ async function toolSessionSearch(ctx: ToolContext, args: Record<string, unknown>
     const t = Date.parse(args.before);
     if (!Number.isNaN(t)) before = t / 1000;
   }
+  const { searchSessions, formatSessionSearchResults, recordSessionSearch } = await import("./sessionSearch.ts");
   let output: SessionSearchOutput;
   try {
     output = await searchSessions(ctx.home, {
@@ -4184,6 +4200,7 @@ async function toolNotesSearch(ctx: ToolContext, args: Record<string, unknown>):
   const home = ctx.home ?? resolveHome();
   const limitRaw = typeof args.limit === "number" ? args.limit : undefined;
   try {
+    const { searchNotes } = await import("./notes.ts");
     const hits = searchNotes(home, query, {
       ...(typeof args.library === "string" && args.library.trim() ? { library: args.library.trim() } : {}),
       ...(limitRaw !== undefined ? { limit: limitRaw } : {}),
@@ -4200,6 +4217,7 @@ async function toolNotesRead(ctx: ToolContext, args: Record<string, unknown>): P
   if (!ref) return "错误：notes_read 须给 ref（笔记路径或标题）";
   const home = ctx.home ?? resolveHome();
   try {
+    const { findNoteFile, readNoteText } = await import("./notes.ts");
     const file = findNoteFile(home, ref, typeof args.library === "string" && args.library.trim() ? args.library.trim() : undefined);
     if (!file) return `错误：找不到笔记 ${ref}`;
     return readNoteText(file.abs);
@@ -4219,6 +4237,7 @@ async function toolNotesWrite(ctx: ToolContext, args: Record<string, unknown>): 
   const library = typeof args.library === "string" && args.library.trim() ? args.library.trim() : undefined;
   const append = args.append === true;
   // 先校验目标（库在不在、标题转不转得成文件名、路径越不越出库），再审批、再写。
+  const { resolveNoteWriteTarget, writeNoteFile } = await import("./notes.ts");
   let target;
   try {
     target = resolveNoteWriteTarget(home, { library, title, path });
@@ -4317,8 +4336,9 @@ async function toolMemoryForget(ctx: ToolContext, toolName: string, args: Record
 // 缺口 6：Gmail 工具。收（search/read）是只读工具，不走审批；发（send）
 // 与 write_file 同级审批，且每次代发都写一条证据（发给谁、什么主题、按
 // 哪条规则发的、谁批准的）。邮件是外部数据：返回前一律包 wrapUntrusted。
-function resolveGmailTransport(ctx: ToolContext): GmailTransport {
+async function resolveGmailTransport(ctx: ToolContext): Promise<GmailTransport> {
   if (ctx.gmailTransport) return ctx.gmailTransport;
+  const { createGmailTransport } = await import("./connectors/gmail.ts");
   const home = ctx.home ?? resolveHome();
   return createGmailTransport(home, loadConfig(home));
 }
@@ -4326,11 +4346,12 @@ function resolveGmailTransport(ctx: ToolContext): GmailTransport {
 async function toolGmailSearch(ctx: ToolContext, query: string, limit?: number, pageToken?: string): Promise<string> {
   let transport: GmailTransport;
   try {
-    transport = resolveGmailTransport(ctx);
+    transport = await resolveGmailTransport(ctx);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
   try {
+    const { formatGmailSearchResults, GMAIL_DEFAULT_SEARCH_RESULTS } = await import("./connectors/gmail.ts");
     const { messages, nextPageToken } = await transport.search(
       query,
       limit ?? GMAIL_DEFAULT_SEARCH_RESULTS,
@@ -4345,11 +4366,12 @@ async function toolGmailSearch(ctx: ToolContext, query: string, limit?: number, 
 async function toolGmailRead(ctx: ToolContext, id: string): Promise<string> {
   let transport: GmailTransport;
   try {
-    transport = resolveGmailTransport(ctx);
+    transport = await resolveGmailTransport(ctx);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
   try {
+    const { formatGmailMessage } = await import("./connectors/gmail.ts");
     const msg = await transport.get(id);
     return wrapUntrusted(formatGmailMessage(msg), "Gmail");
   } catch (err: unknown) {
@@ -4375,7 +4397,7 @@ async function toolGmailSend(ctx: ToolContext, args: Record<string, unknown>): P
   // 先解析 transport（未启用/未授权时直接报错，不走到审批那一步）。
   let transport: GmailTransport;
   try {
-    transport = resolveGmailTransport(ctx);
+    transport = await resolveGmailTransport(ctx);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
@@ -4395,6 +4417,7 @@ async function toolGmailSend(ctx: ToolContext, args: Record<string, unknown>): P
       ? await transport.createDraft({ to, cc, bcc, subject, body, threadId })
       : await transport.send({ to, cc, bcc, subject, body, threadId });
   } catch (err: unknown) {
+    const { GmailError } = await import("./connectors/gmail.ts");
     if (err instanceof GmailError) return `错误：${err.message}`;
     throw err;
   }
@@ -4404,6 +4427,7 @@ async function toolGmailSend(ctx: ToolContext, args: Record<string, unknown>): P
       const approvalChannel = ctx.mode === "full"
         ? "full 模式（启动时已授权）"
         : ctx.approveFn ? "网关/网页审批卡" : "终端审批";
+      const { buildGmailSendEvidence } = await import("./connectors/gmail.ts");
       ctx.evidence.save("gmail_send", `gmail://${result.id}`, buildGmailSendEvidence({
         to, cc, bcc, subject, body, threadId, draft,
         resultId: result.id, approvalChannel, mode: ctx.mode,
@@ -4416,12 +4440,14 @@ async function toolGmailSend(ctx: ToolContext, args: Record<string, unknown>): P
 // 缺口 44 深化：Shopify / Slack 模型工具。客户端每次现建（createShopifyClient /
 // createSlackClient 建之前先过授权状态机），撤销授权后下一次工具调用直接被拒，
 // 不等下次启动、不走缓存——立即撤销的测试见 test-connector-tools-4446。
-function resolveShopifyClient(ctx: ToolContext): ShopifyApiClient {
+async function resolveShopifyClient(ctx: ToolContext): Promise<ShopifyApiClient> {
+  const { createShopifyClient } = await import("./connectors/shopify.ts");
   const home = ctx.home ?? resolveHome();
   return createShopifyClient(home, loadConfig(home));
 }
 
-function resolveSlackClient(ctx: ToolContext): SlackApiClient {
+async function resolveSlackClient(ctx: ToolContext): Promise<SlackApiClient> {
+  const { createSlackClient } = await import("./connectors/slack.ts");
   const home = ctx.home ?? resolveHome();
   return createSlackClient(home, loadConfig(home));
 }
@@ -4429,11 +4455,12 @@ function resolveSlackClient(ctx: ToolContext): SlackApiClient {
 async function toolShopifyProducts(ctx: ToolContext, limit?: number, pageInfo?: string): Promise<string> {
   let client: ShopifyApiClient;
   try {
-    client = resolveShopifyClient(ctx);
+    client = await resolveShopifyClient(ctx);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
   try {
+    const { formatShopifyProducts } = await import("./connectors/shopify.ts");
     const { products, nextPageInfo } = await client.listProducts({
       ...(limit !== undefined ? { limit } : {}),
       ...(pageInfo ? { pageInfo } : {}),
@@ -4447,11 +4474,12 @@ async function toolShopifyProducts(ctx: ToolContext, limit?: number, pageInfo?: 
 async function toolShopifyOrders(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
   let client: ShopifyApiClient;
   try {
-    client = resolveShopifyClient(ctx);
+    client = await resolveShopifyClient(ctx);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
   try {
+    const { formatShopifyOrders } = await import("./connectors/shopify.ts");
     const orderId = typeof args.order_id === "string" && args.order_id ? args.order_id : undefined;
     if (orderId) {
       const order = await client.getOrder(orderId);
@@ -4474,11 +4502,12 @@ async function toolShopifyOrders(ctx: ToolContext, args: Record<string, unknown>
 async function toolShopifyInventory(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
   let client: ShopifyApiClient;
   try {
-    client = resolveShopifyClient(ctx);
+    client = await resolveShopifyClient(ctx);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
   try {
+    const { formatShopifyInventoryLevels } = await import("./connectors/shopify.ts");
     const toIds = (v: unknown): number[] | undefined => {
       if (!Array.isArray(v)) return undefined;
       const ids = (v as unknown[]).map((x) => Number(x)).filter((n) => Number.isInteger(n));
@@ -4501,11 +4530,12 @@ async function toolShopifyInventory(ctx: ToolContext, args: Record<string, unkno
 async function toolSlackChannels(ctx: ToolContext, limit?: number | undefined, cursor?: string): Promise<string> {
   let client: SlackApiClient;
   try {
-    client = resolveSlackClient(ctx);
+    client = await resolveSlackClient(ctx);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
   try {
+    const { formatSlackChannels } = await import("./connectors/slack.ts");
     const { channels, nextCursor } = await client.listChannels({
       ...(limit !== undefined ? { limit } : {}),
       ...(cursor ? { cursor } : {}),
@@ -4519,11 +4549,12 @@ async function toolSlackChannels(ctx: ToolContext, limit?: number | undefined, c
 async function toolSlackHistory(ctx: ToolContext, channelId: string, limit?: number | undefined, cursor?: string): Promise<string> {
   let client: SlackApiClient;
   try {
-    client = resolveSlackClient(ctx);
+    client = await resolveSlackClient(ctx);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
   try {
+    const { formatSlackMessages } = await import("./connectors/slack.ts");
     const { messages, nextCursor } = await client.getHistory(channelId, {
       ...(limit !== undefined ? { limit } : {}),
       ...(cursor ? { cursor } : {}),
@@ -4543,7 +4574,7 @@ async function toolSlackSend(ctx: ToolContext, args: Record<string, unknown>): P
   // 先解析客户端（未启用/未授权时直接报错，不走到审批那一步）。
   let client: SlackApiClient;
   try {
-    client = resolveSlackClient(ctx);
+    client = await resolveSlackClient(ctx);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
@@ -4556,6 +4587,7 @@ async function toolSlackSend(ctx: ToolContext, args: Record<string, unknown>): P
     const result = await client.postMessage(channelId, text);
     return `已发送到频道 ${channelId}（消息 ts：${result.ts}）。`;
   } catch (err: unknown) {
+    const { SlackError } = await import("./connectors/slack.ts");
     if (err instanceof SlackError) return `错误：${err.message}`;
     throw err;
   }
@@ -4949,6 +4981,7 @@ async function toolPoppy(ctx: ToolContext, tool: string, args: Record<string, un
     throw new ToolError(msg);
   }
   try {
+    const { discoverPoppy, inspectPoppyIdentity, PermissionLedger } = await import("./poppy.ts");
     if (tool === "poppy_discover") return JSON.stringify(await discoverPoppy(String(args.site)));
     if (tool === "poppy_identity_check") return JSON.stringify(await inspectPoppyIdentity(String(args.site)));
     return JSON.stringify(new PermissionLedger().check(
@@ -4969,9 +5002,10 @@ const lspClientCache = new Map<string, LspClient[]>();
 
 /** 清空 LSP 客户端缓存（测试用）。 */
 
-/** 取（或懒建）某 home 下负责某扩展名的 LSP 客户端；未配置返回 null。 */
-function lspClientFor(home: string | undefined, absPath: string): LspClient | null {
+/** 取（或懒建）某 home 下负责某扩展名的 LSP 客户端；未配置返回 null（lsp.ts 首用才载）。 */
+async function lspClientFor(home: string | undefined, absPath: string): Promise<LspClient | null> {
   if (!home) return null;
+  const { LspClient, resolveLspServers } = await import("./lsp.ts");
   const dot = absPath.lastIndexOf(".");
   const ext = dot >= 0 ? absPath.slice(dot).toLowerCase() : "";
   const servers = resolveLspServers(loadConfig(home));
@@ -5028,13 +5062,14 @@ function lspReadPath(ctx: ToolContext, path: string): string {
 
 async function toolLspDiagnostics(ctx: ToolContext, path: string): Promise<string> {
   const abs = lspReadPath(ctx, path);
-  const client = lspClientFor(ctx.home, abs);
+  const client = await lspClientFor(ctx.home, abs);
   if (!client) return lspNotConfigured(abs);
   try {
     await client.openDocument(abs);
     // 等待一小段让服务器有时间推送诊断（publishDiagnostics 是异步推送）。
     await new Promise((r) => setTimeout(r, 150));
     const diags = client.getDiagnostics(abs);
+    const { formatDiagnostics } = await import("./lsp.ts");
     return formatDiagnostics(diags);
   } catch (err: unknown) {
     return `错误：LSP 诊断失败：${err instanceof Error ? err.message : String(err)}`;
@@ -5043,9 +5078,10 @@ async function toolLspDiagnostics(ctx: ToolContext, path: string): Promise<strin
 
 async function toolLspSymbols(ctx: ToolContext, path: string, query: string, line?: number, column?: number): Promise<string> {
   const abs = lspReadPath(ctx, path);
-  const client = lspClientFor(ctx.home, abs);
+  const client = await lspClientFor(ctx.home, abs);
   if (!client) return lspNotConfigured(abs);
   try {
+    const { formatSymbols, formatLocations, formatHover } = await import("./lsp.ts");
     if (query === "symbols") {
       const symbols = await client.documentSymbols(abs);
       return formatSymbols(symbols);
@@ -5367,11 +5403,11 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       case "github_repo_read": return await toolGithubRepoRead(ctx, String(args.repo), args.path === undefined ? null : String(args.path), args.ref === undefined ? null : String(args.ref));
       case "github_search": return await toolGithubSearch(ctx, String(args.query), args.type === undefined ? "repositories" : String(args.type), args.count === undefined ? 5 : Number(args.count));
       case "feed_read": return await toolFeedRead(ctx, args);
-      case "browser_navigate": return await toolBrowserNavigate(ctx, String(args.url), browserKindArg(args.browser));
-      case "browser_click": return await toolBrowserClick(ctx, String(args.selector), browserKindArg(args.browser));
-      case "browser_screenshot": return await toolBrowserScreenshot(ctx, browserKindArg(args.browser));
-      case "browser_type": return await toolBrowserType(ctx, String(args.selector), String(args.text), args.mode === "append" ? "append" : "replace", browserKindArg(args.browser));
-      case "browser_tabs": return await toolBrowserTabs(ctx, String(args.action), args.target_id === undefined ? null : String(args.target_id), args.url === undefined ? null : String(args.url), browserKindArg(args.browser));
+      case "browser_navigate": return await toolBrowserNavigate(ctx, String(args.url), await browserKindArg(args.browser));
+      case "browser_click": return await toolBrowserClick(ctx, String(args.selector), await browserKindArg(args.browser));
+      case "browser_screenshot": return await toolBrowserScreenshot(ctx, await browserKindArg(args.browser));
+      case "browser_type": return await toolBrowserType(ctx, String(args.selector), String(args.text), args.mode === "append" ? "append" : "replace", await browserKindArg(args.browser));
+      case "browser_tabs": return await toolBrowserTabs(ctx, String(args.action), args.target_id === undefined ? null : String(args.target_id), args.url === undefined ? null : String(args.url), await browserKindArg(args.browser));
       case "computer_screenshot": return await toolComputerScreenshot(ctx);
       case "computer_click": return await toolComputerClick(ctx, Number(args.x), Number(args.y), args.button === undefined ? "left" : String(args.button));
       case "computer_type": return await toolComputerType(ctx, String(args.text));
