@@ -1273,3 +1273,85 @@ inbox 未轮转；sessions/*.jsonl 与记忆条目无保留上限；
 无磁盘剩余空间水位守卫；tasks/ 目录、run list 全量加载、
 检查点 records 全量解析未界定；eval 工具子进程累积未封顶
 （开发工具面）。
+
+## 并发与连接闸纪律（第 55 批）
+
+- **全局并发 agent 闸**：新 `src/agentGate.ts` 挂在
+  `Agent.runLoop` 入口，一处覆盖全部入口（网关/Bot/AG-UI/
+  A2A/ACP/CLI/任务/workflow delegate 步）。按**根任务树**
+  计格：根回合占 1 格，整棵委派树借用根格不再排队（按实例
+  计格会父等子、子等格死锁）；单棵树宽度仍由并行 ≤5、每层
+  预算 ≤8、深度上限界定。上限 `NYRA_LIMIT_AGENT_RUNS`
+  默认 8（每次 acquire 现读、改 env 不用重启），排队上限
+  `NYRA_LIMIT_AGENT_RUN_QUEUE` 默认 32。
+- **类别与公平**：owner/background 有界排队（满抛
+  AgentGateBusyError，文案含上限与 env 名），peer 不排队
+  直接拒（排队会把连接与闭包钉在内存，协议客户端可重试）。
+  机主保留格：非 owner 活跃 < 上限−1（上限=1 时不保留，
+  否则后台永不跑）；peer 子顶为上限一半。调度 owner 优先，
+  background 被越队满 4 次强制先行（计数判定，不断墙钟），
+  后台不饿死、peer 不享防饿死。类别接线：CLI 缺省 owner
+  （scheduler/群计划/golden 为 background）、网关按 who
+  （owner/配对设备 owner、account background）、Bot 按角色
+  （owner/admin/guest-member → owner/background/peer）、
+  群成员 background；未接线入口缺省按 origin 推导
+  background/peer，**绝不缺省 owner**。排队等待可取消
+  （/stop 摘除等待者），BusyError 不被取消收敛吞。
+  workflow llm/coordinator 步同闸 background 计格。
+  delegate 任务文本上限 `NYRA_LIMIT_DELEGATE_TASK_CHARS`
+  默认 20000，超限入口拒绝不消费预算。
+- **连接与速率闸**：`FixedWindowLimiter`（时钟注入）+
+  计数闸，构造/启动时 `limitFromEnv` 快照（改 env 须重启
+  对应服务），拒绝文案含上限与 env 名，形态为 HTTP
+  429+Retry-After、WS close 1008 或 upgrade 前 429、exec
+  denied 行、ACP -32000、同会话 busy 409。Hub：总连接 64、
+  未鉴权 16、hello 截止 5000ms、单设备 socket 8（扇出随之
+  封顶）、单连接帧 600/分、坏帧 8 次关连接。execDaemon：
+  连接 16、单连接并发 spawn 4、全 daemon 16、首请求截止
+  10000ms、输出背压、close 杀全部子进程。Gateway：连接
+  128、SSE 32、1200/分/IP、未鉴权面 60/分/IP。AG-UI/A2A：
+  各连接 32、并发 run 4、120/分/IP 在读 body 前查、同会话
+  busy 守卫。ACP 跨会话并发 turn 4。egress 代理连接 64
+  含隧道、闲置 300000ms 双向关。UDP 发现应答 60/分超限
+  静默丢弃。视频信令连接 128、房间 32、未 join 截止
+  5000ms、帧 600/分（单房 8 人/64KiB 不变）。SFU 活跃房
+  64、角色切换查目标角色上限（修绕过）、单帧 payload
+  262144 字节。GroupVideo 活跃房 64、单房消费者 64。
+  LiveKit 并发通话 2。OAuth 回环不加闸（短命+5 分钟总
+  时限+state 恒定时间校验，登记在案）。
+- **入队放大与队列容量**：Bot 单会话排队
+  `NYRA_LIMIT_BOT_SESSION_QUEUE` 默认 50、全局
+  `BOT_GLOBAL_QUEUE` 默认 500，超限回 full 与取消分开、
+  明示「排队已满」并退还配额；附件下载+语音转写预处理
+  并发 `BOT_PREPROCESS_CONCURRENCY` 默认 4（每 BotRunner
+  一份），超限明示拒绝退配额；每消息附件总数含语音 5、
+  总字节 20MiB，超出跳过明示；语音时长预检 600 秒、
+  转写文本截断 20000 字明示。workQueue 积压
+  `WORK_QUEUE_TASKS` 默认 1000（幂等命中不占名额）、终态
+  保留 1000 入队时剪最旧（缩短幂等窗口，注释写明）、
+  key 200 字、payload 65536 字。scheduler 任务总数 200
+  只挡新增（存量 load 不丢）、单轮认领
+  `SCHEDULE_DUE_PER_TICK` 默认 20 按 last_run 最旧优先、
+  其余保持到期下一轮（不改 last_run、stderr 明示延后数）、
+  max_turns 上限 100（新增严格拒绝、存量 load 钳到上限
+  保留任务）。群委派共享预算：每条群消息一份
+  `GROUP_DELEGATE_CALLS_PER_MESSAGE` 默认 8 全体成员共享
+  （0=成员不可委派；预算按层记账，成员层与子层各一份
+  上限，总量可达 2 倍，是既有语义）、成员深度 1；
+  每房间发送队列 20、房间数 100；房间历史不截断
+  （机主决策，登记在案）。
+
+诚实边界（登记未修）：全局闸是**进程内**信号量，多进程
+（网关+CLI+守护）各一份、机器总并发是各进程上限之和，
+跨进程文件租约未做；审批等待占格（长审批占格排队后面
+任务，保留格兜机主）；plan/dream/knowledge 等不经
+runLoop 的直调 provider 路径不在闸内；workflow 步被
+agent 任务同步等待且上限=1 时可能互等到取消（acquire
+未传信号）；排队无新运行事件，可见性靠 BusyError 文案
+与 agentGate.stats()；Bot 预处理信号量与 SessionQueue
+每 runner 一份、网关多 runner 各自计数；Hub 账本非终态
+积压、repoMap 软链环、glob/正则回溯、teamPack/workflow
+深嵌套预检、notes/skills 全量扫描、媒体整读、office
+导出总字节、知识/记忆导入整读、低频账本约 30 种未接
+分段、sessions/*.jsonl 与记忆条目保留、语音/视频落盘
+清扫、磁盘水位守卫、eval 子进程累积仍为登记项。
