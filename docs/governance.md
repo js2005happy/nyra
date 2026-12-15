@@ -1414,3 +1414,98 @@ grep 分支未加复杂度自验（GNU grep -E+超时，schema 长度
 Hub 账本非终态积压、sessions/记忆条目保留、语音/视频
 落盘清扫、磁盘水位守卫仍为登记项；loadTeamPacks/
 readJsonLedger 超限抛错的 CLI 呈现未逐处打磨。
+
+## mac 平台修复与审批语义 B（第 57 批）
+
+- **Seatbelt 软链双拼写**：workdir/extraReadable/extraWritable
+  入 profile 前 realpath（存在时），原拼写与 canonical 都发
+  subpath；每个路径再发祖先链
+  `(allow file-read-metadata (literal "<祖先>"))`（只给 stat
+  类穿越，不给内容读）。macOS 的 /tmp、/var、/etc 本就是软链，
+  CI 的 workdir/工具目录也常经软链到达，SBPL 按解析后路径匹配，
+  只发原拼写时沙箱内读不到本该可读的目录、祖先处 stat 被拒
+  看似“目录不存在”。
+- **启动面最小放行**：mach-lookup 只给
+  `com.apple.system.opendirectoryd.libinfo` 与
+  `com.apple.system.logger`，加 ipc-posix-shm、
+  process-info*（same-sandbox）、时区库
+  /private/var/db/timezone 与 /var/db/timezone 只读；
+  workspace-write 也给 /dev/null、/dev/stdout、/dev/stderr
+  file-write-data。不放开 mach-lookup 全面，deny default 不变。
+- **信号死记 -1**：runSeatbelt close 改 `(code, signal)`，
+  被信号杀死记 code=-1（与 bwrap 对齐，此前记 0 当成功），
+  信号名注记进 stderr；formatSandboxResult 的 code=-1 同带
+  「错误：」前缀。
+- **MCP 沙箱路径与死因**：mcpServerRoBinds 的命令与绝对路径
+  参数先 realpath 再 dirname（软链命令的真身目录进只读面），
+  过滤根换 profile 已覆盖的系统根；seatbelt 分支 spawn 用
+  seatbeltBinary() 绝对路径、服务器命令经 findOnPath 解析成
+  绝对路径。子进程 stderr 留尾部 ≤4KB，脱敏后拼进启动失败
+  错误，manager 日志能看到死因（此前直接丢弃，只剩“已退出”）。
+- **审批语义 B**：窄前缀/编辑规则（prefix/edits ruleHit，
+  用户当场批下记账的“这类操作不再问”）豁免腿 2 的快路降级
+  （fastPathBlocked）——shell 输出本身记腿 2，批完第一条第二
+  条就逼问则规则形同虚设，且窄规则匹配时重做简单命令检查、
+  复合命令匹配不上。豁免只到腿 2：对端来源仍降级，三腿齐全
+  （trifectaForceAsk）仍强制人工，其它快路（allow 规则、
+  分类器、grant、始终允许缓存、脚本预授权）照旧被挡；
+  降级期间新批的“始终允许”仍不记账。
+
+诚实边界：本批在本地 Linux 上实现与验证——profile 生成、
+软链双拼写、MCP stderr 尾部、审批语义 B 都有确定性单测，
+但 sandbox-exec 真执行（echo/git 退出码/信号死）本地无法
+实证，darwin 用例在非 darwin 跳过；mac 上 profile 是否真能
+让 node/git/MCP 服务器起得来，真伪待 mac CI 验证，三红未
+转绿前不算修好。
+
+## 磁盘水位与保留清扫纪律（第 57 批）
+
+- **磁盘水位只 gate 可选大落盘**：`diskFreeBytes`（statfs
+  bavail×bsize、读不到 null 不拦、60 秒缓存）+
+  `checkDiskWatermark`（`NYRA_LIMIT_DISK_FREE_MIN_MB` 默认
+  512、钳 [0,1000000]、0 禁用；默认值另钳整盘 10%，免得
+  小盘/tmpfs 上水位 ≥ 整盘永远拒绝，机主显式设置则精确
+  执行）。低于水位拒绝：voice 三处
+  mp3（agent 回读、voice speak、voiceCall 回写，合成前查、
+  免白花钱）、videoCall frames/spool 落盘与 inbox 收帧、
+  影子快照拍前；拒绝文案明示剩余量与调法。**绝不 gate
+  会话/记忆/审计写**——那些写不进去是数据丢失；gateway 与
+  bot 启动时低于水位只 stderr 警告一行（与 corrupt 备份
+  清扫同位置，`src/retention.ts` 编排）。
+- **通用旧文件清扫**：`pruneOldestFiles` 按 mtime 留最新
+  keep、lstat 非软链才碰、只删普通文件、1 小时内与点名
+  文件永不删、单删失败不拦。voice mp3（speak-*/call-*）
+  三处写后清扫，留 `NYRA_LIMIT_VOICE_FILES` 默认 200
+  （钳 [10,100000]），刚写的那份点名保护。
+- **sessions 保留机主 opt-in**：`NYRA_LIMIT_SESSIONS_KEEP`
+  未设/写坏一律不删（默认永不删会话史）；设了按 mtime 留
+  最新 keep（钳 [10,10000000]），叠加
+  `NYRA_LIMIT_SESSION_DAYS` 取交集（超 keep 且超龄才删）。
+  活跃会话（gateway 传 runs 键）、1 小时内、非 *.jsonl、
+  软链永不删；启动扫、删了 stderr 报数。
+- **记忆只警告不删**：启动查 MEMORY.md +
+  memory-entries.jsonl + semantic-facts.jsonl 总量，超
+  `NYRA_LIMIT_MEMORY_WARN_BYTES`（默认 8MiB、0 禁用）
+  stderr 警告并指引 `nyra memory tidy` / `review`；
+  **记忆永不自动删**，删改是机主显式决策。
+- **video 落盘清扫**：spool 孤儿启动清（通话终态，或无
+  session.lock 且 spool/*.png 超 24 小时）；inbox 数量闸
+  `NYRA_LIMIT_VIDEO_INBOX_FRAMES` 默认 1000，超限丢新帧
+  记审计、旧帧不删；frames/inbox 整目录机主 opt-in
+  `NYRA_LIMIT_VIDEO_CALLS_KEEP` 未设不删，只删终态且无
+  session.lock 的整个 video/<callId>，非终态/有 lock
+  永不删。sfu 关房（含闲置回收）连带删 groupVideo 帧
+  文件与 sfu 自身对齐，录制文件保留。
+
+诚实边界：sessions 保留与 conversations.db 保留期
+（`NYRA_LIMIT_CONVERSATION_DAYS`，第 54 批）是两套独立
+开关、口径不一致——前者按份数（可叠加天数交集）、后者
+按天数，各自 opt-in、互不联动，机主须分别设置，设一个
+不等于另一个也清；统一口径未做。水位是 60 秒缓存的
+启动/落盘前检查，不是配额：并发大写仍可瞬间写满，剩余
+读不到时不拦。voice/video 清扫只认自家命名与目录，
+机主手工放进 voice/、video/ 的异名文件不碰、也不计数。
+记忆总量只警告，涨到影响加载性能仍靠机主 tidy/review。
+第 54–56 批登记的「sessions/记忆保留、语音/视频落盘
+清扫、磁盘水位守卫」至此已修；Hub 账本非终态积压、
+eval 子进程累积仍为登记项。
