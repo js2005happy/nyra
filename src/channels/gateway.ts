@@ -19,7 +19,7 @@
 // WhatsApp 注意：适配器的 pollOnce 只出队 webhook 已转进来的消息——没有
 // 公网回调 URL 把 Meta 的 POST 转发进 handleWebhook，WhatsApp 就收不到
 // 消息（见 kind 的 environment 说明）。网关不内置 webhook 服务器。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "../memory.ts";
