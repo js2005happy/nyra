@@ -22,6 +22,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter as pathDelimiter, join as joinPath } from "node:path";
+import { CHILD_ENV_ALLOWLIST, PROXY_ENV_VARS, stripProxyCredentials } from "./childEnv.ts";
 
 export const PNG_MAGIC = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -86,6 +87,36 @@ export interface CommandResult {
 
 export interface CommandRunnerOptions {
   timeoutMs: number;
+  /** 第 49 批：已过滤的子进程环境（白名单 + 图形会话变量）。 */
+  env?: Record<string, string>;
+}
+
+/** 图形会话变量：xdotool / 截屏工具找桌面会话要用，不是凭据。 */
+const GUI_ENV_VARS = [
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "XAUTHORITY",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "XDG_RUNTIME_DIR",
+  "XDG_CURRENT_DESKTOP",
+] as const;
+
+/**
+ * 从给定环境里挑桌面命令能拿的变量（第 49 批）：此前 defaultCommandRunner
+ * 不传 env，xdotool/osascript/powershell 整份继承 process.env（含模型
+ * Key）；且 ComputerOptions.env 注入的 DISPLAY 只用于 requireDisplay /
+ * which，根本没传给子进程——注入的虚拟桌面与实际执行不一致。
+ */
+export function computerChildEnv(source: NodeJS.ProcessEnv): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of [...CHILD_ENV_ALLOWLIST, ...GUI_ENV_VARS]) {
+    const value = source[key];
+    if (value === undefined) continue;
+    env[key] = (PROXY_ENV_VARS as readonly string[]).includes(key)
+      ? stripProxyCredentials(value)
+      : value;
+  }
+  return env;
 }
 
 export type CommandRunner = (
@@ -377,6 +408,7 @@ export function defaultCommandRunner(
           maxBuffer: 64 * 1024 * 1024,
           encoding: "buffer",
           windowsHide: true,
+          env: opts.env ?? computerChildEnv(process.env),
         },
         (error, stdout, stderr) => {
           if (timedOut) {
@@ -495,11 +527,23 @@ function parseBracedNumbers(text: string): number[] {
 }
 
 function applescriptQuote(text: string): string {
-  return (
-    '"' +
-    text.replace(/\\/g, "\\\\").replace(/"/g, '\\"') +
-    '"'
-  );
+  // 第 49 批：换行/制表等控制符不能裸进 AppleScript 字符串字面量
+  // （语法错误或截断后被当脚本解析）；拆成 "…" & return & "…" 拼接，
+  // 其余控制符直接去掉（keystroke 本来也打不出来）。
+  const parts: string[] = [];
+  let buf = "";
+  const flush = (): void => {
+    parts.push('"' + buf.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"');
+    buf = "";
+  };
+  for (const ch of text) {
+    if (ch === "\n" || ch === "\r") { flush(); parts.push("return"); }
+    else if (ch === "\t") { flush(); parts.push("tab"); }
+    else if (ch < " " || ch === "\x7f") { /* 其余控制符丢弃 */ }
+    else buf += ch;
+  }
+  flush();
+  return parts.join(" & ");
 }
 
 export class ComputerControl {
@@ -666,7 +710,7 @@ export class ComputerControl {
     let result: CommandResult;
     try {
       result = await withTimeout(
-        this.runner(argv, { timeoutMs }),
+        this.runner(argv, { timeoutMs, env: computerChildEnv(this.env) }),
         timeoutMs,
       );
     } catch (err) {
@@ -832,6 +876,11 @@ export class ComputerControl {
   }
 
   private async x11ActivateWindow(wid: string): Promise<void> {
+    // 第 49 批：X11 窗口 id 是十进制数；非数字串（如选项形或 xdotool
+    // 子命令名）不进 argv，防 xdotool 把它当下一条命令解析。
+    if (!/^\d+$/.test(wid)) {
+      throw new ComputerError(`找不到窗口：${pyRepr(wid)}（先跑 computer_windows 列出窗口再选）`);
+    }
     try {
       await this.x11Run(["xdotool", "windowactivate", "--sync", wid]);
     } catch {
@@ -1067,7 +1116,7 @@ export class ComputerControl {
         "set foundApp to \"\"",
         "repeat with p in (every process whose visible is true)",
         "repeat with w in (every window of p)",
-        `if (id of w as string) = ${JSON.stringify(wid)} then`,
+        `if (id of w as string) = ${applescriptQuote(wid)} then`,
         "set foundApp to name of p",
         "exit repeat",
         "end if",
@@ -1086,7 +1135,7 @@ export class ComputerControl {
     }
     await this.macosRun([
       'tell application "System Events"',
-      `set frontmost of process ${JSON.stringify(app)} to true`,
+      `set frontmost of process ${applescriptQuote(app)} to true`,
       "end tell",
     ]);
   }

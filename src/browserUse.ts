@@ -118,7 +118,14 @@ export interface BrowserDiscoveryDeps {
   which?: (name: string) => string | null;
 }
 
+const WHICH_NAME_ALLOWLIST = new Set([
+  "chrome", "msedge", "google-chrome-stable", "google-chrome",
+  "chromium", "chromium-browser", "microsoft-edge-stable", "microsoft-edge",
+]);
+
 function defaultWhich(name: string, platform: string): string | null {
+  // 第 49 批：which/where 的参数只认固定浏览器名，不接受外部传入的名字。
+  if (!WHICH_NAME_ALLOWLIST.has(name)) return null;
   const cmd = platform === "win32" ? "where" : "which";
   try {
     const out = execFileSync(cmd, [name], { encoding: "utf-8", timeout: 5000 }).trim();
@@ -281,7 +288,12 @@ const defaultSleep = (ms: number): Promise<void> =>
  * NYRA_BROWSER_NO_AUTOLAUNCH=1 时同样只连不启动（CI / 不想自动起浏览器的机器上用）。
  */
 export async function ensureBrowser(opts: EnsureBrowserOptions = {}): Promise<EnsuredBrowser> {
-  const kind = opts.browser ?? "chrome";
+  const kind = parseBrowserKind(opts.browser);
+  // 第 49 批：port 拼进 --remote-debugging-port=<port>，先按整数端口校验，
+  // 不让字符串形 port 借 = 值位夹带别的启动参数。
+  if (opts.port !== undefined && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535)) {
+    throw new CDPError(`浏览器端口不合规：${String(opts.port)}（应为 1-65535 的整数）`);
+  }
   const home = opts.home ?? null;
   const fetchImpl = opts.fetchImpl ?? fetch;
   const connectTimeoutMs = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;

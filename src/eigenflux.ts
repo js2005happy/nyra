@@ -252,10 +252,24 @@ export type RunProbeFn = (binary: string, home: string, args: string[]) => Probe
 /** 默认探针：spawnSync 直调官方 CLI（shell=false、8 秒超时、最小环境）。
  * timeoutMs 仅供测试注入更短超时验证超时映射，生产调用不传、恒为
  * DIAGNOSTIC_TIMEOUT_MS。 */
+const PROBE_ARG_ALLOWLIST: readonly (readonly string[])[] = [
+  ["version"],
+  ["skills", "path", "--host", "terminal"],
+];
+
 export function defaultRunProbe(binary: string, home: string, args: string[], timeoutMs: number = DIAGNOSTIC_TIMEOUT_MS): ProbeResult {
+  // 第 49 批：探针只跑两个白名单诊断，args 不接受任意子命令/选项。
+  if (!PROBE_ARG_ALLOWLIST.some((allowed) => allowed.length === args.length && allowed.every((a, i) => a === args[i]))) {
+    return { status: "failed", exitCode: null, output: "", reason: "ProbeNotAllowed" };
+  }
   // Windows 上 .cmd/.bat shim 不能直接 CreateProcess，须经 cmd.exe /d /c 调用；
   // 原生 .exe 不受影响。EigenFlux 若以 npm/pip shim 形式安装，同样走这条路。
   const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(binary);
+  // 第 49 批：经 cmd.exe /c 时，binary/home 里的 cmd 元字符会改写命令，
+  // 含这类字符直接拒绝（原生 .exe 与非 Windows 不受影响）。
+  if (isWinCmd && /["&^%<>|\r\n]/.test(binary + home)) {
+    return { status: "failed", exitCode: null, output: "", reason: "InvalidPath" };
+  }
   const file = isWinCmd ? "cmd.exe" : binary;
   const argv = isWinCmd ? ["/d", "/c", binary, "--homedir", home, ...args] : ["--homedir", home, ...args];
   let result;

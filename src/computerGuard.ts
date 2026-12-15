@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 
@@ -470,11 +470,13 @@ export interface VirtualDisplayDeps {
 function defaultWhichXvfb(): string | null {
   const pathEnv = process.env.PATH ?? "";
   for (const dir of pathEnv.split(":")) {
-    if (!dir) continue;
+    // 第 49 批：跳过空段/相对段（指向 cwd，工作区里的假 Xvfb
+    // 不该被当虚拟桌面本体启动），且须有可执行位。
+    if (!dir || !isAbsolute(dir)) continue;
     const candidate = join(dir, "Xvfb");
     try {
       const st = statSync(candidate);
-      if (st.isFile()) return candidate;
+      if (st.isFile() && (st.mode & 0o111) !== 0) return candidate;
     } catch {
       // 继续找。
     }
@@ -492,6 +494,12 @@ export function startVirtualDisplay(home: string, deps: VirtualDisplayDeps = {})
     throw new ComputerGuardError("虚拟桌面只支持 Linux（Xvfb）");
   }
   const display = deps.display ?? VIRTUAL_DISPLAY;
+  // 第 49 批：display 是 Xvfb 的唯一 argv，此前不校验——传 `-ac`
+  // 这类 flag 会被 Xvfb 当选项解析（-ac 关访问控制，虚拟桌面变
+  // 裸奔），属于选项注入。只认 :<数字>[.<数字>] 形态。
+  if (!/^:\d{1,4}(\.\d+)?$/.test(display)) {
+    throw new ComputerGuardError(`虚拟桌面 display 不合法：${display}（应为 :99 这类形态）`);
+  }
   const xvfb = (deps.whichXvfb ?? defaultWhichXvfb)();
   if (!xvfb) {
     throw new ComputerGuardError("找不到 Xvfb（Debian/Ubuntu 用 sudo apt-get install xvfb）");
@@ -502,7 +510,16 @@ export function startVirtualDisplay(home: string, deps: VirtualDisplayDeps = {})
     if (alive) throw new ComputerGuardError(`虚拟桌面 ${display} 已经在跑（pid ${existing.pid}），先停掉再起`);
   }
   const child = (deps.spawnXvfb ?? ((d: string) => {
-    const c = spawn("Xvfb", [d], { detached: true, stdio: "ignore" });
+    // 第 49 批：spawn which 到的 Xvfb 全路径（此前裸名 "Xvfb" 又走
+    // 一遍 PATH 搜索，which 的结果只用来判存在）；env 只给
+    // PATH/HOME/TMPDIR——Xvfb 是长驻进程，此前继承整份 process.env，
+    // 密钥会留在它的 /proc/<pid>/environ 里。
+    const env: Record<string, string> = {};
+    for (const k of ["PATH", "HOME", "TMPDIR", "LANG"]) {
+      const v = process.env[k];
+      if (typeof v === "string" && v) env[k] = v;
+    }
+    const c = spawn(xvfb, [d], { detached: true, stdio: "ignore", env });
     c.unref();
     return c;
   }))(display);

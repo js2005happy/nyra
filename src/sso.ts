@@ -15,7 +15,7 @@
 // CLI 入口统一是 `nyra sso`（`nyra sso scim token` 等）。
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { openUrlInBrowser } from "./openUrl.ts";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -568,14 +568,9 @@ export async function handleSso(argv: string[], home: string): Promise<number> {
   };
   const openAuthUrl = async (url: string): Promise<void> => {
     process.stdout.write("请在浏览器里打开下面的链接完成授权：\n" + url + "\n");
-    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-    const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-    try {
-      const child = spawn(opener, args, { detached: true, stdio: "ignore" });
-      child.unref();
-    } catch {
-      /* 打不开浏览器不阻塞：链接已经打印出来了 */
-    }
+    // 第 49 批：统一走 openUrl——授权端点来自 IdP 发现文档，Windows 下
+    // 旧的 cmd /c start 会把查询串里的 & 当命令分隔符；打不开不阻塞。
+    openUrlInBrowser(url);
   };
   const readSsoClient = async (vault: Vault, provider: SsoProvider): Promise<OAuthClient | null> => {
     const cached = parseCachedSsoClient(vault.get(ssoClientEntry(provider.id)), provider);

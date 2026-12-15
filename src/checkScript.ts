@@ -14,6 +14,8 @@
 //   - 超时（默认 30 秒，5–120 秒可配）与输出截断（4000 字），结果三态
 //     quiet / hit / failed，命中才唤醒/通知，无事 0 Token。
 import { spawnSync } from "node:child_process";
+import { statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import { isUnattendedSafeCommand, splitCommand } from "./approvalRules.ts";
 
 export class CheckScriptError extends Error {
@@ -92,8 +94,36 @@ export interface SpawnResult {
   error?: { code?: string | undefined; message: string };
 }
 
+/** 第 49 批：argv[0] 是用户批准过的裸名程序（isUnattendedSafeCommand
+ * 已拒带路径分隔符的程序名），解析成 PATH 绝对目录里的全路径再
+ * spawn。裸名 spawn 在 Windows 上先搜当前目录、无人值守巡检的 cwd
+ * 里放 git.exe 就能顶替批准的 git 在无人时执行；PATH 空段/相对段
+ * 指向 cwd，一并跳过。找不到返回 null，调用方报启动失败、不裸名
+ * 回落。参数 argv 直传、无 shell，选项面由批准原文 + 安全门禁限定。 */
+function resolveCheckBinary(name: string): string | null {
+  if (name.includes("/") || name.includes("\\")) return null;
+  const exts = process.platform === "win32"
+    ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean).map((e) => e.toLowerCase())]
+    : [""];
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const candidate = join(dir, name + ext);
+      try {
+        const st = statSync(candidate);
+        if (st.isFile() && (process.platform === "win32" || (st.mode & 0o111) !== 0)) return candidate;
+      } catch { /* 继续找下一个 PATH 目录 */ }
+    }
+  }
+  return null;
+}
+
 function defaultSpawn(argv: string[], cwd: string, timeoutMs: number): SpawnResult {
-  const r = spawnSync(argv[0]!, argv.slice(1), {
+  const bin = resolveCheckBinary(argv[0]!);
+  if (bin === null) {
+    return { status: null, stdout: "", stderr: "", error: { code: "ENOENT", message: `找不到可执行文件：${argv[0]}（不在 PATH 的绝对目录里）` } };
+  }
+  const r = spawnSync(bin, argv.slice(1), {
     cwd, timeout: timeoutMs, encoding: "utf-8", maxBuffer: 1024 * 1024,
     env: minimalEnv(), windowsHide: true,
   });
@@ -137,11 +167,14 @@ export function runCheckScript(
   }
   const stdout = truncate(r.stdout);
   const stderr = truncate(r.stderr);
-  if (r.error?.code === "ETIMEDOUT" || r.status === null) {
+  if (r.error?.code === "ETIMEDOUT") {
     return finish({ outcome: "failed", stdout, stderr, exitCode: r.status, reason: `超时（超过 ${def.timeoutSec} 秒）` });
   }
   if (r.error) {
     return finish({ outcome: "failed", stdout, stderr, exitCode: r.status, reason: `启动失败：${r.error.message}` });
+  }
+  if (r.status === null) {
+    return finish({ outcome: "failed", stdout, stderr, exitCode: r.status, reason: `超时（超过 ${def.timeoutSec} 秒）` });
   }
   if (def.mode === "exit-zero-is-hit") {
     if (r.status === 0) return finish({ outcome: "hit", stdout, stderr, exitCode: 0 });

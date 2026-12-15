@@ -1100,6 +1100,14 @@ denied?: boolean;
 timeout?: boolean;
 }
 
+// 第 49 批登记：验证命令整段经 shell 解释是本职（跑测试套件）。
+// 来源三档：--verify（用户）、config verify_command（用户配置）、
+// 工作目录 AGENTS.md 的 verify: 行（外部内容）——第三档在冻结前须
+// 过 acceptVerifyCommand 的信任门（--trust-agents-verify/交互确认，
+// 非交互默认跳过）；执行前再过 checkShellDenied + checkApproval
+// （与 shell 工具同口径），env 走 buildChildEnv 白名单，cwd 收在
+// 工作区。后端分支把命令包进 { ...; } 取退出码：命令以注释结尾时
+// 标记行被注释掉、exitCode 拿不到而判未通过（fail-closed 方向）。
 export async function runVerifyCommand(ctx: ToolContext, command: string, timeout: number): Promise<VerifyResult> {
   const cwd = workspaceShellCwd(ctx, null);
   const denied = checkShellDenied(command, String(cwd));
@@ -1135,12 +1143,14 @@ return { exit_code: null, passed: false, output: raw.slice(-4000), timeout: raw.
 return { exit_code: exitCode, passed: exitCode === 0, output: raw.slice(-4000)};
 }
 try {
-const completed = spawnSync(wrapShellCommand(command), { shell: defaultShell(), cwd: String(cwd), encoding: "utf-8", timeout: timeout * 1000, env: buildChildEnv()});
+// 第 49 批：maxBuffer 显式给足——默认 1MB 时大输出的测试套件会被
+// ENOBUFS 杀掉且误报成超时；非超时错误也不再一律标 timeout。
+const completed = spawnSync(wrapShellCommand(command), { shell: defaultShell(), cwd: String(cwd), encoding: "utf-8", timeout: timeout * 1000, env: buildChildEnv(), maxBuffer: 16 * 1024 * 1024, windowsHide: true});
 if (completed.error && String((completed.error as Error).message).includes("ETIMEDOUT")) {
 return { exit_code: null, passed: false, output: combine(completed.stdout?? "", completed.stderr?? ""), timeout: true};
 }
 if (completed.status === null && completed.error) {
-return { exit_code: null, passed: false, output: combine(completed.stdout?? "", completed.stderr?? ""), timeout: true};
+return { exit_code: null, passed: false, output: combine(completed.stdout?? "", completed.stderr?? "") || `验证命令无法启动：${(completed.error as Error).message}`};
 }
 return {
 exit_code: completed.status,

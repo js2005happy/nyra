@@ -105,7 +105,10 @@ export function resolveVoiceConfig(config: Record<string, unknown>): VoiceConfig
     ttsEnabled: o.tts_enabled === true,
     sttLocalBinary: nullableStr("stt_local_binary"),
     sttLocalModel: nullableStr("stt_local_model"),
-    sttLanguage: str("stt_language", DEFAULT_VOICE_CONFIG.sttLanguage),
+    // 第 49 批：语言进 whisper -l 的值位，只认 auto / BCP47 形，不合规回退 auto。
+    sttLanguage: /^(auto|[a-z]{2,3}(-[A-Za-z]{2,8})*)$/.test(str("stt_language", DEFAULT_VOICE_CONFIG.sttLanguage))
+      ? str("stt_language", DEFAULT_VOICE_CONFIG.sttLanguage)
+      : DEFAULT_VOICE_CONFIG.sttLanguage,
     ttsPlayer: nullableStr("tts_player"),
     sttPricePerMinUsd: price("stt_price_per_min_usd"),
     ttsPricePer1kCharsUsd: price("tts_price_per_1k_chars_usd"),
@@ -162,7 +165,7 @@ function defaultRunner(cmd: string, args: string[]): { status: number | null; st
 
 /** ffprobe 读音频时长（秒）；读不到返回 null（调用方不因此报错）。 */
 export function probeAudioDuration(audioPath: string, run: CommandRunner = defaultRunner): number | null {
-  const r = run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", audioPath]);
+  const r = run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "--", resolve(audioPath)]);
   if (r.status !== 0) return null;
   const n = parseFloat((r.stdout ?? "").trim());
   return Number.isFinite(n) && n > 0 ? n : null;
@@ -238,7 +241,10 @@ export interface Transcription {
 
 /** 本地 whisper.cpp 是否可用：二进制找得到 + 模型文件配了且存在。模型路径配了但文件不存在是配置错，直接抛错（不悄悄走云端花钱）。 */
 export function localSttAvailable(cfg: VoiceConfig, run: CommandRunner = defaultRunner): { binary: string } | null {
-  const candidates = cfg.sttLocalBinary ? [cfg.sttLocalBinary] : ["whisper-cli", "whisper"];
+  // 第 49 批：配置的二进制名以 - 开头/带控制字符时不执行（命令名不可控化）。
+  const candidates = cfg.sttLocalBinary
+    ? (cfg.sttLocalBinary.startsWith("-") || /[\u0000-\u001f]/.test(cfg.sttLocalBinary) ? [] : [cfg.sttLocalBinary])
+    : ["whisper-cli", "whisper"];
   let binary: string | null = null;
   for (const c of candidates) {
     if (run(c, ["--help"]).status !== null) { binary = c; break; }
@@ -278,7 +284,7 @@ export async function transcribeLocal(
       audioPath = wavPath;
     }
     const outBase = join(dir, "out");
-    const args = ["-m", cfg.sttLocalModel!, "-f", audioPath, "-l", cfg.sttLanguage, "--output-txt", "--output-file", outBase, "-np", "-nt"];
+    const args = ["-m", resolve(cfg.sttLocalModel!), "-f", audioPath, "-l", cfg.sttLanguage, "--output-txt", "--output-file", outBase, "-np", "-nt"];
     const r = run(binary, args);
     if (r.status === null) throw new Error(`本地 whisper 执行失败：找不到 ${binary}`);
     if (r.status !== 0) {
@@ -406,8 +412,11 @@ export function estimateTtsCostUsd(chars: number, cfg: VoiceConfig): number | nu
 /** 回读用的播放器（config.voice.tts_player）：配了且找得到才播，播失败只警告、不破坏运行。 */
 export function playAudioFile(path: string, cfg: VoiceConfig, run: CommandRunner = defaultRunner): void {
   if (!cfg.ttsPlayer) return;
+  // 第 49 批：播放器命令名以 - 开头/带控制字符不执行；路径 resolve 成
+  // 绝对路径再传，不让相对名被播放器当选项。
+  if (cfg.ttsPlayer.startsWith("-") || /[\u0000-\u001f]/.test(cfg.ttsPlayer)) return;
   try {
-    const r = run(cfg.ttsPlayer, [path]);
+    const r = run(cfg.ttsPlayer, [resolve(path)]);
     if (r.status === null) process.stderr.write(`语音回读：找不到播放器 ${cfg.ttsPlayer}，音频已保存：${path}\n`);
     else if (r.status !== 0) process.stderr.write(`语音回读：播放器 ${cfg.ttsPlayer} 退出码 ${r.status}，音频已保存：${path}\n`);
   } catch { /* 播放失败绝不破坏运行 */ }

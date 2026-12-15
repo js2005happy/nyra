@@ -341,6 +341,9 @@ export class MCPClient implements MCPTransportLike {
   timeout: number;
   /** 已解析的沙箱配置；为 null 时原样 spawn（0.5.1 前行为）。 */
   sandbox: ResolvedMcpSandbox | null;
+  /** 服务器进程工作目录（第 49 批：此前不设 cwd，相对 command/args
+   * 按 Nyra 进程 cwd 解析，与 manager 声明的 workdir 可能不一致）。 */
+  workdir: string | undefined;
   process: ChildProcessWithoutNullStreams | null = null;
   nextId = 1;
   tools: McpTool[] = [];
@@ -361,10 +364,11 @@ export class MCPClient implements MCPTransportLike {
   private badLineCount = 0;
   private lastBadLine: string | null = null;
 
-  constructor(config: MCPServerConfig, timeout = 30.0, sandbox: ResolvedMcpSandbox | null = null) {
+  constructor(config: MCPServerConfig, timeout = 30.0, sandbox: ResolvedMcpSandbox | null = null, workdir?: string) {
     this.config = config;
     this.timeout = timeout;
     this.sandbox = sandbox;
+    this.workdir = workdir;
   }
 
   private subprocessEnv(): Record<string, string> {
@@ -399,7 +403,8 @@ export class MCPClient implements MCPTransportLike {
       }
     }
     const child = spawn(command, args, {
-      stdio: ["pipe", "pipe", "pipe"], env,
+      stdio: ["pipe", "pipe", "pipe"], env, windowsHide: true,
+      cwd: this.sandbox?.workdir ?? this.workdir,
     });
     this.process = child;
     this.stdoutDecoder = new StringDecoder("utf-8");
@@ -1096,7 +1101,7 @@ export class MCPToolManager {
       // stdio 走子进程；两者的 listTools/callTool 公共面一致。
       const client: MCPTransportLike = config.transport === "http"
         ? new MCPHttpClient(config, this.timeout)
-        : new MCPClient(config, this.timeout, resolved);
+        : new MCPClient(config, this.timeout, resolved, this.workdir);
       try {
         client.start();
         const tools = await client.listTools();

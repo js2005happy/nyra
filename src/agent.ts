@@ -3280,7 +3280,7 @@ export class Agent {
           notes.push(`外来任务隔离分支：${fb.branch}（改动留在分支上，须机主合入）`);
         } else {
           const dir = mkdtempSync(join(tmpdir(), "nyra-subagent-"));
-          const add = spawnSync("git", ["worktree", "add", "--detach", dir, "HEAD"], {
+          const add = spawnSync("git", ["worktree", "add", "--detach", "--", dir, "HEAD"], {
             cwd: this.workdir, encoding: "utf-8", windowsHide: true,
           });
           if (add.status !== 0) {
@@ -3505,7 +3505,7 @@ export class Agent {
         if (!res.granted) {
           // 移交失败 = 这次委派不跑；已建的隔离 worktree 不能留着（与
           // 成功路径的清理同款，失败路径没有 finally 兜底）。
-          if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", worktreePath], { cwd: this.workdir, windowsHide: true });
+          if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
           await cleanupForeignBranch("写者名额移交失败");
           return delegateFailed(`错误：${res.reason}`);
         }
@@ -3574,7 +3574,7 @@ export class Agent {
             this.emit("delegate_end", { task_id: taskId, ok: false, turns: child.turn, spent_usd: childSpentUsd, verification: "not-verified" });
           } catch { /* 观察器故障绝不破坏主流程 */ }
           await this.runSubagentStopHook(taskId, task, false);
-          if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", worktreePath], { cwd: this.workdir, windowsHide: true });
+          if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
           await cleanupForeignBranch("子任务已取消");
           const reasonText = child.lastCancelledReason === "budget" ? "成本上限已触顶" : child.lastCancelledReason === "timeout" ? "超时" : "收到停止请求";
           return { ...delegateFailed(`子任务已取消（${reasonText}）：在途调用已 abort、子进程已退出，运行在第 ${child.turn} 轮后停下。已做的部分成果保留，未做的步骤不再继续。\n${summary}`), spentUsd: childSpentUsd, model: child.provider.model ?? null };
@@ -3592,7 +3592,7 @@ export class Agent {
           changedFiles = parsePorcelainChangedFiles(changedRaw);
           diffStat = statText || null;
           if (!changed) {
-            spawnSync("git", ["worktree", "remove", "--force", worktreePath], { cwd: this.workdir, windowsHide: true });
+            spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
             await cleanupForeignBranch("无改动");
             worktreePath = null;
             changedFiles = [];
@@ -3711,7 +3711,7 @@ export class Agent {
           this.emit("delegate_end", { task_id: taskId, ok: false, turns: child.turn, spent_usd: childSpentUsd, verification: "not-verified" });
         } catch { /* 观察器故障绝不破坏主流程 */ }
         await this.runSubagentStopHook(taskId, task, false);
-        if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", worktreePath], { cwd: this.workdir, windowsHide: true });
+        if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
         await cleanupForeignBranch("子任务已取消");
         const reasonText = (err as CancelError).reason === "budget" ? "成本上限已触顶" : (err as CancelError).reason === "timeout" ? "超时" : "收到停止请求";
         return { ...delegateFailed(`子任务已取消（${reasonText}）：在途调用已 abort、子进程已退出，运行在第 ${child.turn} 轮后停下。已做的部分成果保留，未做的步骤不再继续。`), spentUsd: childSpentUsd, model: child.provider.model ?? null };
@@ -3723,7 +3723,7 @@ export class Agent {
       } catch { /* 观察器故障绝不破坏主流程 */ }
       // 缺口 19：子任务失败时 SubagentStop 同样触发（只通知）。
       await this.runSubagentStopHook(taskId, task, false);
-      if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", worktreePath], { cwd: this.workdir, windowsHide: true });
+      if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
       await cleanupForeignBranch("子任务失败");
       const text = err instanceof AgentError
         ? `子任务失败：${err.message}`

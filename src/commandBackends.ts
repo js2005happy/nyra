@@ -23,7 +23,7 @@
 // 执行器用可注入的 runner/fetch，测试 mock-only。
 import { spawn } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { buildChildEnv } from "./childEnv.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 
@@ -234,7 +234,9 @@ export interface ProbeDeps {
 export function detectDockerBinary(pathEnv?: string): boolean {
   const pathValue = pathEnv ?? process.env.PATH ?? "";
   for (const dir of pathValue.split(delimiter)) {
-    if (!dir) continue;
+    // 第 49 批：跳过空段/相对段（指向 cwd，工作区里的假 docker
+    // 不算装了 docker，也不该被后面的 spawn 解析命中）。
+    if (!dir || !isAbsolute(dir)) continue;
     const candidate = join(dir, "docker");
     try {
       const st = statSync(candidate);
@@ -302,10 +304,35 @@ export interface RunProcessResult {
 
 export type ProcessRunner = (argv: string[], opts: RunProcessOptions) => Promise<RunProcessResult>;
 
+/** 第 49 批：裸名二进制（docker/ssh）解析成 PATH 绝对目录里的
+ * 绝对路径再 spawn。裸名 spawn 在 Windows 上先搜当前目录，工作区
+ * 放 docker.exe/ssh.exe 能顶替真二进制（ssh 顶替还能截获目标与
+ * 远端命令）；PATH 空段/相对段指向 cwd，一并跳过。带路径分隔符
+ * 的 argv[0] 原样用；找不到返回 null，runner 报错不裸名回落。 */
+function resolveBackendBinary(cmd: string): string | null {
+  if (cmd.includes("/") || cmd.includes("\\")) return cmd;
+  const exts = process.platform === "win32"
+    ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean).map((e) => e.toLowerCase())]
+    : [""];
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const candidate = join(dir, cmd + ext);
+      try {
+        const st = statSync(candidate);
+        if (st.isFile() && (process.platform === "win32" || (st.mode & 0o111) !== 0)) return candidate;
+      } catch { /* 继续找下一个 PATH 目录 */ }
+    }
+  }
+  return null;
+}
+
 /** 默认 runner：spawn + 整进程组杀 + 超时（与 sandbox.ts 的 runSandboxed 同款语义）。 */
 export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): Promise<RunProcessResult> {
-  const [cmd, ...args] = argv;
-  if (cmd === undefined) return Promise.reject(new Error("命令为空"));
+  const [rawCmd, ...args] = argv;
+  if (rawCmd === undefined) return Promise.reject(new Error("命令为空"));
+  const cmd = resolveBackendBinary(rawCmd);
+  if (cmd === null) return Promise.reject(new Error(`找不到可执行文件：${rawCmd}（不在 PATH 的绝对目录里）`));
   const timeoutMs = (opts.timeout ?? 60) * 1000;
   if (opts.signal?.aborted) return Promise.reject(new Error("已取消"));
   return new Promise((resolvePromise, rejectPromise) => {
@@ -398,7 +425,24 @@ export interface DockerRunOptions {
 /** docker run 的 argv（纯函数，可单测；真跑用 runDockerCommand）。 */
 export function buildDockerArgv(command: string, opts: DockerRunOptions): string[] {
   const image = opts.image?.trim() ? opts.image : "debian:bookworm-slim";
+  // 第 49 批：image 在 argv 里紧跟 extraArgs、没有 -- 分隔（docker
+  // run 不认 -- 分隔镜像），以 - 开头的 image 会被 docker 当 flag
+  // 解析（--privileged、-v /:/host 这类提权/挂载注入）。image 来自
+  // 用户配置，但配置写坏/被别处改写时不该静默变成提权参数。
+  if (image.startsWith("-") || /[\s\x00-\x1f\x7f]/.test(image)) {
+    throw new CommandBackendError(`docker 镜像名不合法：${image}`);
+  }
+  // bind 串是 src:dst[:ro] 冒号分隔：workdir 里再带冒号（Windows
+  // 盘符除外）会把挂载源/目标切错位，命令批准的是容器隔离、实际
+  // 可能挂上别的宿主目录。换行同理直接拒绝。
+  const workdirNoDrive = opts.workdir.replace(/^[A-Za-z]:/, "");
+  if (workdirNoDrive.includes(":") || /[\x00-\x1f\x7f]/.test(opts.workdir)) {
+    throw new CommandBackendError(`docker 工作目录含冒号或控制字符，无法安全拼 bind 挂载：${opts.workdir}`);
+  }
   const bind = opts.mode === "read-only" ? `${opts.workdir}:${opts.workdir}:ro` : `${opts.workdir}:${opts.workdir}`;
+  // extraArgs 是用户配置里显式写的 docker flag（如 --cpus），按设计
+  // 原样进 argv——配置作者即机主，这里不做白名单；command 整段经
+  // 容器内 /bin/sh -c 解释（shell 工具本职，审批在 tools.ts 上游）。
   return [
     "docker", "run", "--rm", "-i",
     ...(opts.allowNet ? [] : ["--network", "none"]),
@@ -436,6 +480,14 @@ export function validateSshHost(host: string): void {
 /** ssh 的 argv（纯函数，可单测）：远端命令整段当一个参数传，BatchMode 防挂起。 */
 export function buildSshArgv(command: string, opts: SshRunOptions): string[] {
   validateSshHost(opts.host);
+  // 第 49 批：port 在配置层已夹整数，这里再验一次（公开纯函数，
+  // 未类型化调用方塞字符串时 -p 的值虽只当端口消费，也直接拒绝）。
+  if (opts.port !== undefined && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535)) {
+    throw new CommandBackendError(`ssh 端口不合法：${String(opts.port)}`);
+  }
+  // remoteWorkdir 与 command 都经 shellQuote 单引号转义后进远端
+  // shell（command 整段经远端 sh 解释是 shell 工具本职，审批在
+  // tools.ts 上游）；keyFile 是 -i 的值、只当路径消费。
   const remote = opts.remoteWorkdir
     ? `cd ${shellQuote(opts.remoteWorkdir)} && sh -c ${shellQuote(command)}`
     : `sh -c ${shellQuote(command)}`;
@@ -446,7 +498,8 @@ export function buildSshArgv(command: string, opts: SshRunOptions): string[] {
     "-o", "ConnectTimeout=10",
     ...(opts.port && opts.port !== 22 ? ["-p", String(opts.port)] : []),
     ...(opts.keyFile ? ["-i", opts.keyFile] : []),
-    opts.host, remote,
+    // -- 分隔：host 即使以 - 开头（validateSshHost 已拒）也只当目标。
+    "--", opts.host, remote,
   ];
 }
 

@@ -12,7 +12,7 @@ import {
   canonicalizePath, hasReservedSegment, isProtectedRelPath,
   isWithinCanonical, normalizeRelForMatch,
 } from "./pathGuard.ts";
-import { join, resolve, relative, dirname, sep, posix } from "node:path";
+import { join, resolve, relative, dirname, sep, posix, delimiter, isAbsolute } from "node:path";
 import { appendMemory, searchMemoryEntries, formatMemorySearchResults, previewMemoryDelete, deleteMemoryEntries, listMemoryEntries, memoryOwnerForPath, MemoryDeleteError } from "./memory.ts";
 import { fileSignature } from "./readCache.ts";
 import { askApproval } from "./approvalUi.ts";
@@ -2282,7 +2282,14 @@ export function defaultShell(): string {
   return "/bin/sh";
 }
 
-/** 发给 shell 的最终命令：Windows 下 cmd 默认回显每条命令（提示符 +
+/** 第 49 批登记：shell 工具的命令整段来自模型、整段经 shell 解释——
+ * 这是该工具的本职（跑测试/构建/git），不是注入面；防线在执行前：
+ * checkShellDenied 黑名单 + checkApproval 审批 + 可选 OS 沙箱/命令
+ * 后端分发（见 toolShell），子进程 env 走 buildChildEnv 白名单。
+ * cwd 经 workspaceShellCwd 收在工作区内。defaultShell 的 ComSpec
+ * 来自父进程环境（机主环境可信；被改写等于机主自己换了 shell）。
+ *
+ * 发给 shell 的最终命令：Windows 下 cmd 默认回显每条命令（提示符 +
  * 命令本身），回显行会撑满输出、还会先占满流式行数上限（for 循环
  * 输出 250 行数字时回显先把结果截断）。命令前加 `@echo off &`
  * 关闭回显，只留命令本身的输出；POSIX shell 没有回显，原样执行。
@@ -4546,6 +4553,9 @@ async function toolGrepSearch(ctx: ToolContext, pattern: string, path = ".", reg
       else denyExcludes.push(`--exclude=${shellQuote(last)}`);
     }
     const excludes = [...[...SKIP_DIRS, ".*"].sort().map((d) => `--exclude-dir=${d}`), ...denyExcludes].join(" ");
+    // 第 49 批登记：后端 grep 是拼 shell 串，但模型给的 pattern/路径
+    // 都经 shellQuote 单引号转义，pattern 前还有 -- 防选项注入；
+    // flags/excludes 只由固定名单与禁读 glob 末段（同样转义）组成。
     const command = `grep ${flags.join(" ")} ${excludes} -- ${shellQuote(pattern)} ${shellQuote(backendRoot)}`;
     const out = ctx.backend.runCommand(command, resolveBackendPath(ctx, "."), 30);
     if (out.includes("No such file or directory")) return `错误：路径不存在：${path}`;
@@ -4636,25 +4646,66 @@ function shellQuote(s: string): string {
   return "'" + s.replace(/'/g, "'\\''") + "'";
 }
 
+/** 第 49 批：在 PATH 的绝对目录里解析裸名二进制，返回绝对路径。
+ * 裸名 spawn 在 Windows 上会先搜当前目录（CreateProcess 搜索序），
+ * 工作区里放一个 git.exe 就能顶替真 git 被只读工具执行；POSIX 上
+ * PATH 里的空段/相对段同样指向 cwd。一律跳过空段与相对段，找不到
+ * 返回 null，调用方报错而不是裸名 spawn 回落到 cwd 搜索。 */
+function resolveOnPath(name: string): string | null {
+  const exts = process.platform === "win32"
+    ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean)]
+    : [""];
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const candidate = join(dir, name + ext.toLowerCase());
+      try {
+        const st = statSync(candidate);
+        if (st.isFile() && (process.platform === "win32" || (st.mode & 0o111) !== 0)) return candidate;
+      } catch { /* 继续找下一个 PATH 目录 */ }
+      if (ext && ext !== ext.toLowerCase()) {
+        const upper = join(dir, name + ext.toUpperCase());
+        try {
+          if (statSync(upper).isFile()) return upper;
+        } catch { /* 继续 */ }
+      }
+    }
+  }
+  return null;
+}
+
 async function toolGitStatus(ctx: ToolContext, path = "."): Promise<string> {
+  // 第 49 批：git_status 是只读、无审批工具，但目标仓库的 .git/config
+  // 能让 git 自己执行命令（core.fsmonitor 钩子、diff 外部驱动/
+  // textconv；clean filter 在 status 哈希同尺寸文件时也会跑，见
+  // 登记表残余项）。-c 覆盖仓内配置关掉可枚举的执行面，diff 再加
+  // --no-ext-diff/--no-textconv；本地分支另走 env 白名单（此前继承
+  // 整份 process.env，仓内钩子能读到模型 Key）。target 是模型给的
+  // 路径：本地 argv 直传、后端 shellQuote 单引号转义，均不经 shell
+  // 解释；-C 的值即使以 - 开头也只当路径消费。
+  const gitHardening = "-c core.fsmonitor=false -c core.pager=cat -c diff.external=";
   if (ctx.backend?.runCommand) {
     const target = backendReadPath(ctx, path);
-    const out = ctx.backend.runCommand(`git -C ${shellQuote(target)} status --short --branch`, resolveBackendPath(ctx, "."), 15);
+    const out = ctx.backend.runCommand(`git ${gitHardening} -C ${shellQuote(target)} status --short --branch`, resolveBackendPath(ctx, "."), 15);
     if (out.includes("fatal: not a git repository") || out.includes("不是一个 git 仓库")) {
       return "错误：该目录不是 git 仓库（或 git 报错）";
     }
-    const diff = ctx.backend.runCommand(`git -C ${shellQuote(target)} diff --stat`, resolveBackendPath(ctx, "."), 15);
+    const diff = ctx.backend.runCommand(`git ${gitHardening} -C ${shellQuote(target)} diff --stat --no-ext-diff --no-textconv`, resolveBackendPath(ctx, "."), 15);
     let combined = out.trim() || "（工作区干净）";
     if (diff.trim() && !diff.includes("fatal")) combined += "\n\n改动统计：\n" + diff.trim();
     return truncate(combined);
   }
   const target = workspaceReadPath(ctx, path);
   if (!existsSync(target) || !statSync(target).isDirectory()) return `错误：目录不存在：${path}`;
+  const gitBin = resolveOnPath("git");
+  if (!gitBin) return "错误：本机未安装 git";
+  const gitEnv = buildChildEnv({ GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat", PAGER: "cat" });
+  const gitArgs = ["-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "diff.external=", "-C", target];
   try {
-    const status = execFileSync("git", ["-C", target, "status", "--short", "--branch"], { encoding: "utf-8", timeout: 15000 });
+    const status = execFileSync(gitBin, [...gitArgs, "status", "--short", "--branch"], { encoding: "utf-8", timeout: 15000, env: gitEnv });
     let out = (status || "（工作区干净）").trim();
     try {
-      const diff = execFileSync("git", ["-C", target, "diff", "--stat"], { encoding: "utf-8", timeout: 15000 });
+      const diff = execFileSync(gitBin, [...gitArgs, "diff", "--stat", "--no-ext-diff", "--no-textconv"], { encoding: "utf-8", timeout: 15000, env: gitEnv });
       if (diff.trim()) out += "\n\n改动统计：\n" + diff.trim();
     } catch { /* diff 失败不影响 status */ }
     return truncate(out);

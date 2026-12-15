@@ -7,7 +7,8 @@
 // src/eigenfluxPolicy.ts）；worker 桥与 Python 运行时已移除。
 // ui（gateway）与 MCP 客户端在第 3 阶段已原生化。
 import { createInterface } from "node:readline";
-import { spawn } from "node:child_process";
+import { openUrlInBrowser } from "./openUrl.ts";
+import { buildChildEnv } from "./childEnv.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, realpathSync, chmodSync, renameSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -562,12 +563,9 @@ async function handleUi(argv: string[], workdir: string, home: string): Promise<
     }
   }
   if (has("--open")) {
-    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-    const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-    try {
-      const child = spawn(opener, args, { detached: true, stdio: "ignore" });
-      child.unref();
-    } catch { /* 打不开浏览器不阻塞服务 */ }
+    // 第 49 批：统一走 openUrl（只认 http/https、Windows 不经 cmd 解析、
+    // 环境白名单）；打不开浏览器不阻塞服务。
+    openUrlInBrowser(url);
   }
   let stopped = false;
   const stop = async (): Promise<void> => {
@@ -2683,10 +2681,14 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
             let diffStat: string | null = null;
             try {
               const { spawnSync } = await import("node:child_process");
-              const st = spawnSync("git", ["status", "--porcelain"], { cwd: workdir, encoding: "utf-8", windowsHide: true });
+              // 第 49 批：只读 git 也不能借道执行仓库 .git/config 里的命令
+              // （core.fsmonitor / 外部 diff / textconv 都是仓库可控的命令
+              // 配置）；环境走白名单，密钥不进 git 子进程。
+              const gitOpts = { cwd: workdir, encoding: "utf-8" as const, windowsHide: true, env: buildChildEnv(), timeout: 30000, maxBuffer: 8 * 1024 * 1024 };
+              const st = spawnSync("git", ["-c", "core.fsmonitor=false", "status", "--porcelain"], gitOpts);
               if (st.status === 0) {
                 changedFiles = (st.stdout ?? "").split("\n").map((l) => l.slice(3).trim()).filter(Boolean);
-                const ds = spawnSync("git", ["diff", "--stat", "HEAD"], { cwd: workdir, encoding: "utf-8", windowsHide: true });
+                const ds = spawnSync("git", ["-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"], gitOpts);
                 diffStat = (ds.stdout ?? "").trim() || null;
               } else {
                 const { readdirSync, statSync } = await import("node:fs");
@@ -3107,14 +3109,9 @@ async function handleAccount(argv: string[], home: string): Promise<number> {
     };
     const openAuthUrl = async (url: string): Promise<void> => {
       process.stdout.write("请在浏览器里打开下面的链接完成授权：\n" + url + "\n");
-      const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-      const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-      try {
-        const child = spawn(opener, args, { detached: true, stdio: "ignore" });
-        child.unref();
-      } catch {
-        /* 打不开浏览器不阻塞：链接已经打印出来了 */
-      }
+      // 第 49 批：统一走 openUrl（只认 http/https、Windows 不经 cmd 解析
+      // 查询串里的 &、环境白名单）；打不开不阻塞，链接已经打印出来了。
+      openUrlInBrowser(url);
     };
     const readGoogleClient = async (vault: Vault): Promise<{ client_id: string; client_secret: string } | null> => {
       const raw = vault.get(mod.OAUTH_GOOGLE_CLIENT_ENTRY);

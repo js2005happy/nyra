@@ -8,6 +8,7 @@ import { accessSync, existsSync, readdirSync, constants as fsConstants } from "n
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { buildChildEnv } from "./childEnv.ts";
 
 /** 静态抓取超时（与旧 addUrl 一致）。 */
 export const KB_FETCH_TIMEOUT_MS = 20000;
@@ -149,6 +150,18 @@ export async function checkRobots(url: string, fetchFn: KnowledgeFetchFn, userAg
  * --no-sandbox（普通用户保持沙箱）。超时、非零退出、空输出都返回
  * { ok: false, reason }，调用方回落静态。 */
 export function renderPageWithChrome(url: string, opts: { chromePath: string; timeoutMs: number }): Promise<RenderResult> {
+  // 第 49 批：URL 是 Chromium 命令行最后一个参数——只认 http/https，
+  // 选项形字符串（如 --gpu-launcher=… / --renderer-cmd-prefix=…）绝不
+  // 当参数传给浏览器；file:// 等本地协议也不渲染。
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return Promise.resolve({ ok: false, reason: `不是合法网址，不渲染：${url}` });
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return Promise.resolve({ ok: false, reason: `只渲染 http/https 网页，不渲染：${url}` });
+  }
   return new Promise((resolve) => {
     const args = [
       "--headless", "--disable-gpu", "--disable-dev-shm-usage",
@@ -157,7 +170,9 @@ export function renderPageWithChrome(url: string, opts: { chromePath: string; ti
     if (typeof process.getuid === "function" && process.getuid() === 0) args.unshift("--no-sandbox");
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(opts.chromePath, args, { timeout: opts.timeoutMs + 5000, stdio: ["ignore", "pipe", "ignore"] });
+      // 第 49 批：浏览器子进程环境走白名单——此前整份 process.env 继承，
+      // 模型 Key / 密码箱密码会漏进渲染任意网页的 Chromium 进程。
+      child = spawn(opts.chromePath, args, { timeout: opts.timeoutMs + 5000, stdio: ["ignore", "pipe", "ignore"], env: buildChildEnv(), windowsHide: true });
     } catch (e: unknown) {
       resolve({ ok: false, reason: `启动浏览器失败：${e instanceof Error ? e.message : String(e)}` });
       return;
@@ -168,7 +183,11 @@ export function renderPageWithChrome(url: string, opts: { chromePath: string; ti
     child.stdout?.on("data", (chunk: Buffer) => {
       if (tooBig) return;
       out += decoder.write(chunk);
-      if (out.length > KB_MAX_FETCH_BYTES) tooBig = true;
+      if (out.length > KB_MAX_FETCH_BYTES) {
+        tooBig = true;
+        // 第 49 批：超限立刻杀浏览器，不等它把整页 DOM 吐完/超时才停。
+        try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+      }
     });
     child.on("error", (e: Error) => resolve({ ok: false, reason: `启动浏览器失败：${e.message}` }));
     child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {

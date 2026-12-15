@@ -16,7 +16,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 
@@ -103,8 +103,22 @@ function recordBranchEvent(home: string, type: string, fields: Record<string, un
   } catch { /* 证据写失败不破坏分支本身 */ }
 }
 
+/** 第 49 批：taskId / 账本里的分支名校验——分支名进 git argv，
+ * 不合规（含 /、..、空白、以 - 开头等）一律拒绝，不靠 git 自己报错。 */
+const FOREIGN_TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const FOREIGN_BRANCH_RE = /^nyra\/foreign\/[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+function assertForeignBranchRecord(rec: ForeignBranch): void {
+  if (!FOREIGN_BRANCH_RE.test(rec.branch ?? "") || !isAbsolute(rec.worktree ?? "") || !isAbsolute(rec.workdir ?? "")) {
+    throw new ForeignBranchError("外来分支账本记录不合规（分支名或路径），拒绝执行 git 操作");
+  }
+}
+
 /** 外来任务的分支名（具名分支，按名合并、按名删除）。 */
 export function foreignBranchName(taskId: string): string {
+  if (!FOREIGN_TASK_ID_RE.test(taskId ?? "")) {
+    throw new ForeignBranchError(`外来任务 id 不合规：${taskId}`);
+  }
   return `nyra/foreign/${taskId}`;
 }
 
@@ -119,7 +133,7 @@ export function createForeignWorktree(workdir: string, taskId: string): { worktr
   }
   const branch = foreignBranchName(taskId);
   const dir = mkdtempSync(join(tmpdir(), "nyra-foreign-"));
-  const add = spawnSync("git", ["worktree", "add", "-b", branch, dir, "HEAD"], {
+  const add = spawnSync("git", ["worktree", "add", "-b", branch, "--", dir, "HEAD"], {
     cwd: workdir, encoding: "utf-8", windowsHide: true,
   });
   if (add.status !== 0) {
@@ -137,6 +151,9 @@ export function recordForeignBranch(home: string, opts: {
   worktree: string;
   workdir: string;
 }): ForeignBranch {
+  if (!FOREIGN_BRANCH_RE.test(opts.branch ?? "") || !isAbsolute(opts.worktree ?? "") || !isAbsolute(opts.workdir ?? "")) {
+    throw new ForeignBranchError("外来分支登记不合规（分支名或路径）");
+  }
   const store = loadForeignBranches(home);
   const rec: ForeignBranch = {
     task_id: opts.taskId,
@@ -179,8 +196,8 @@ export function updateForeignBranchResult(home: string, taskId: string, result: 
 }
 
 function removeWorktreeAndBranch(workdir: string, worktree: string, branch: string): void {
-  spawnSync("git", ["worktree", "remove", "--force", worktree], { cwd: workdir, windowsHide: true });
-  spawnSync("git", ["branch", "-D", branch], { cwd: workdir, windowsHide: true });
+  spawnSync("git", ["worktree", "remove", "--force", "--", worktree], { cwd: workdir, windowsHide: true });
+  spawnSync("git", ["branch", "-D", "--", branch], { cwd: workdir, windowsHide: true });
 }
 
 export interface MergeResult {
@@ -198,7 +215,8 @@ export function mergeForeignBranch(home: string, taskId: string, by = "owner"): 
   const rec = store.branches.find((b) => b.task_id === taskId);
   if (!rec) throw new ForeignBranchError(`没有这个外来分支任务：${taskId}`);
   if (rec.status !== "open") throw new ForeignBranchError(`外来分支 ${taskId} 已是 ${rec.status} 状态，不能再合入`);
-  const merged = spawnSync("git", ["merge", "--no-ff", rec.branch, "-m", `合入外来任务 ${taskId}（${rec.peer}）`], {
+  assertForeignBranchRecord(rec);
+  const merged = spawnSync("git", ["merge", "--no-ff", "-m", `合入外来任务 ${taskId}（${rec.peer}）`, "--", rec.branch], {
     cwd: rec.workdir, encoding: "utf-8", windowsHide: true,
   });
   const output = `${merged.stdout ?? ""}${merged.stderr ?? ""}`.trim().slice(0, 1000);
@@ -225,6 +243,7 @@ export function dropForeignBranch(home: string, taskId: string, by = "owner", no
   const rec = store.branches.find((b) => b.task_id === taskId);
   if (!rec) throw new ForeignBranchError(`没有这个外来分支任务：${taskId}`);
   if (rec.status !== "open") throw new ForeignBranchError(`外来分支 ${taskId} 已是 ${rec.status} 状态，不能再丢弃`);
+  assertForeignBranchRecord(rec);
   removeWorktreeAndBranch(rec.workdir, rec.worktree, rec.branch);
   rec.status = "dropped";
   rec.decided_at = nowIso();

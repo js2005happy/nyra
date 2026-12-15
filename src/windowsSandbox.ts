@@ -24,7 +24,7 @@
 //   - 未在真机 Windows 上跑过：本机是 Linux，靠 CI 的 Windows 任务验证
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 /**
  * 统一取消信号（可靠性打磨第 1 项第一批）。cancel.ts 是叶子模块，
  * 不 import 任何 src 内模块，这里静态导入不会形成循环导入。
@@ -71,8 +71,19 @@ export class WindowsSandboxUnavailableError extends Error {
   }
 }
 
-/** 在 PATH 里找 PowerShell：pwsh 优先，没有再找 powershell。非 win32 恒为 null。 */
+/** 在 PATH 里找 PowerShell：pwsh 优先，没有再找 powershell。非 win32 恒为 null。
+ * 返回裸名（既有调用方/测试口径）；真 spawn 用 findPowerShellPath 的全路径。 */
 export function findPowerShell(pathEnv?: string, platform: string = process.platform): string | null {
+  const full = findPowerShellPath(pathEnv, platform);
+  return full === null ? null : basename(full);
+}
+
+/** 第 49 批：PowerShell 全路径解析。此前 findPowerShell 只回裸名、
+ * runWindowsSandboxed 裸名 spawn 且 cwd=工作区——Windows 裸名搜索
+ * 先看当前目录，工作区放 pwsh.exe 就能在沙箱启动时顶替真
+ * PowerShell（在 Job Object 之外以机主身份执行）。跳过 PATH
+ * 空段/相对段（指向 cwd），spawn 只用解析出的全路径。 */
+function findPowerShellPath(pathEnv?: string, platform: string = process.platform): string | null {
   if (platform !== "win32") return null;
   const pathValue = pathEnv ?? process.env.PATH ?? "";
   // 分隔符必须按 platform 选，不能用 `/[;:]/`——Windows 路径 `C:\...` 里的 `:` 是盘符，
@@ -83,9 +94,13 @@ export function findPowerShell(pathEnv?: string, platform: string = process.plat
   for (const name of ["pwsh.exe", "powershell.exe"]) {
     for (const dir of pathValue.split(delimiter)) {
       if (!dir) continue;
+      // 模拟 win32 时 dir 可能是 POSIX 绝对路径（测试假 PATH），
+      // isAbsolute 按本机平台判；真 win32 上 C:\... 同样判绝对。
+      // 相对段（含 `.`）跳过：解析出的 candidate 会相对 cwd。
+      if (!isAbsolute(dir) && !/^[A-Za-z]:[\\/]/.test(dir)) continue;
       const candidate = join(dir, name);
       try {
-        if (existsSync(candidate)) return name;
+        if (existsSync(candidate)) return candidate;
       } catch { /* 不存在或不可读就继续找下一个 PATH 目录 */ }
     }
   }
@@ -245,7 +260,7 @@ export async function runWindowsSandboxed(
   command: string,
   opts: WindowsSandboxRunOptions,
 ): Promise<WindowsSandboxRunResult> {
-  const ps = findPowerShell();
+  const ps = findPowerShellPath();
   if (!ps) {
     throw new WindowsSandboxUnavailableError(
       "Windows 上找不到 PowerShell（powershell.exe 或 pwsh.exe），无法使用 Job Object 沙箱；请改回 --sandbox auto 或 --sandbox local",
@@ -260,6 +275,11 @@ export async function runWindowsSandboxed(
   // 拒绝（调用方认得出“这是取消”，不记成沙箱失败）。
   if (opts.signal?.aborted) throw cancelErrorFromSignal(opts.signal, "stop");
   return new Promise<WindowsSandboxRunResult>((resolvePromise, rejectPromise) => {
+    // 第 49 批登记：ps 是 PATH 解析出的全路径（见 findPowerShellPath），
+    // script argv 直传；command/workdir 经 Base64 进脚本（见
+    // buildJobObjectScript），command 整段最终经 cmd.exe /c 解释是
+    // shell 工具本职（审批在 tools.ts 上游），maxProcesses/
+    // maxMemoryMB 数值在脚本生成时已 floor 夹取、无字符串拼接注入。
     const child = spawn(ps, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
       cwd: opts.workdir,
       // 第 47 批：子进程环境走白名单（SystemRoot/WINDIR/COMSPEC/PATHEXT

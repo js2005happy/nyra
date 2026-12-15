@@ -190,6 +190,11 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       return;
     }
     const timeoutMs = Math.min(Math.max(1, req.timeoutMs ?? 30_000), maxTimeout);
+    // 第 49 批登记：shell:true 是 daemon 的本职——它就是 shell 执行器，
+    // command 整段来自持 token 的客户端、整段经 shell 解释。token
+    // 即 shell 权限：审批/黑名单在调用方（agent 工具层）做，daemon
+    // 只做鉴权、cwd 白名单（allowedRoots，空=不限、仅测试用）、超时
+    // 上限与 env 白名单（请求不能带 env，daemon 密钥不下传）。
     // POSIX 上用独立进程组：这样超时能杀掉整棵树（shell + 它起的子进程），
     // 而不是只杀 shell 让 ping/npm 之类的孙进程继续持有 stdout 管道。
     const child = spawn(command, {
@@ -214,7 +219,15 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       if (!pid) return;
       if (process.platform === "win32") {
         // Windows：taskkill /T 才会连带子孙进程；child.kill() 只杀 cmd.exe。
-        try { spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }); } catch { /* ignore */ }
+        // 第 49 批：用 System32 绝对路径，不裸名 spawn（Windows 会先搜
+        // 当前目录，cwd 里放 taskkill.exe 能顶替）；pid 是内部数字、
+        // argv 直传。spawn 的异步 error 也要接住，否则未处理 error
+        // 事件会把 daemon 炸掉（try/catch 只接同步抛错）。
+        const taskkill = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\taskkill.exe`;
+        try {
+          const killer = spawn(taskkill, ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+          killer.on("error", () => { /* 杀不掉也照常按超时收尾 */ });
+        } catch { /* ignore */ }
       } else {
         try { process.kill(-pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* ignore */ } }
       }

@@ -33,13 +33,13 @@
 //   - CLI 是单次进程：协商由 `video call connect` 前台跑（连通后守住
 //     会话、转发 spool 里的帧、收到对方帧写入 inbox），`start` 只建记录
 //     不协商；Windows/macOS 真机未验证。
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync, copyFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync, copyFileSync } from "node:fs";
 import { createSocket, type Socket } from "node:dgram";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { networkInterfaces, tmpdir } from "node:os";
 import { isIP } from "node:net";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { RunStore } from "./runs.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { computeCostUsd, resolvePricing } from "./cost.ts";
@@ -1855,11 +1855,15 @@ export async function describeFrameDefault(opts: {
 
 /** 画面变化检测：ffmpeg 把图缩成 16x16 rgb24 原始字节当签名（768 字节）。 */
 export function frameSignature(imagePath: string, run: CommandRunner): Buffer | null {
+  // 第 49 批：-i 的值必须是已存在的本地文件绝对路径，URL/协议形/
+  // 以 - 开头的相对名不进 ffmpeg（此前原样传入，可被当网络输入）。
+  const abs = resolve(imagePath);
+  if (!existsSync(abs) || !statSync(abs).isFile()) return null;
   const dir = join(tmpdir(), `nyra-frame-sig-${process.pid}-${randomBytes(4).toString("hex")}`);
   try {
     mkdirSync(dir, { recursive: true });
     const out = join(dir, "sig.rgb");
-    const r = run("ffmpeg", ["-i", imagePath, "-vf", "scale=16:16", "-f", "rawvideo", "-pix_fmt", "rgb24", "-vframes", "1", "-y", out]);
+    const r = run("ffmpeg", ["-i", abs, "-vf", "scale=16:16", "-f", "rawvideo", "-pix_fmt", "rgb24", "-vframes", "1", "-y", out]);
     if (r.status !== 0) return null;
     const bytes = readFileSync(out);
     if (bytes.length !== 768) return null;
@@ -1936,7 +1940,7 @@ export async function sampleVideoFrame(opts: {
   }
   if (mode === "change") {
     // 画面变化：ffmpeg 把图缩成 16x16 签名，和上次的比平均绝对差。
-    const sig = frameSignature(opts.imagePath, run);
+    const sig = frameSignature(resolve(opts.workdir, opts.imagePath), run);
     if (sig === null) {
       throw new VideoCallError("画面变化检测需要 ffmpeg（本机没有或解不出这张图），装好 ffmpeg 再用 change 档，或改用 on-demand / timed 档");
     }

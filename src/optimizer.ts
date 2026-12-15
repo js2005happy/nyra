@@ -18,6 +18,7 @@ import { dirname, join, resolve, relative, basename, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { resolveHome } from "./config.ts";
+import { buildChildEnv } from "./childEnv.ts";
 import { RunStore } from "./runs.ts";
 import { loadRegressionStore, type RegressionKind } from "./regression.ts";
 import { appendGovernanceAudit } from "./governance.ts";
@@ -435,7 +436,12 @@ function revertChange(workdir: string, proposal: OptimizationProposal): { ok: bo
 
 export function defaultVerifyRunner(files: string[], timeoutMs: number, workdir: string): { ok: boolean; output: string } {
   if (files.length === 0) return { ok: true, output: "（无测试文件，跳过）" };
-  const res = spawnSync("bun", ["test", ...files], { cwd: workdir, timeout: timeoutMs, encoding: "utf-8" });
+  // 第 49 批：执行前复验（账本里的 tests 可被改成 --preload=… 之类
+  // bun 选项，建提议时的校验挡不住）；-- 再隔一层，文件只当路径。
+  validateTestFiles(files);
+  // env 白名单 + 输出上限：验证测试是任意代码执行面，密钥不进测试进程；
+  // maxBuffer 显式给足，免得大输出被默认 1MB 截成假失败。
+  const res = spawnSync("bun", ["test", "--", ...files], { cwd: workdir, timeout: timeoutMs, encoding: "utf-8", env: buildChildEnv(), windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   const output = [res.stdout ?? "", res.stderr ?? ""].join("\n").slice(-4000);
   if (res.error && String(res.error).includes("ETIMEDOUT")) return { ok: false, output: `验证超时（${timeoutMs / 1000} 秒）\n${output}` };
   return { ok: res.status === 0, output };

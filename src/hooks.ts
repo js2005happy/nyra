@@ -13,7 +13,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, delimiter, isAbsolute } from "node:path";
 import { normalizeToolName } from "./permissionRules.ts";
 
 // 缺口 19：10 个事件。Claude Code 有 20+，Nyra 先补最常用的 6 个：
@@ -555,8 +555,22 @@ function firstLine(text: string): string {
  * POSIX 下直接执行，shebang 生效。 */
 function hookSpawnCommand(script: string): { command: string; args: string[] } {
   if (process.platform === "win32" && /\.sh$/i.test(script)) {
-    return { command: "sh", args: [toPosixPath(script)] };
+    // 第 49 批：sh 解析成 PATH 绝对目录里的 sh.exe 再 spawn，不裸名
+    // ——Windows 裸名搜索先看当前目录，工作区放 sh.exe 能顶替 Git
+    // Bash 在钩子时机执行。PATH 空段/相对段指向 cwd，一并跳过；
+    // 找不到返回空 command，runOneHook 按 spawnError 处理
+    // （阻塞型事件 fail-closed），不回落裸名搜索。
+    for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+      if (!dir || !isAbsolute(dir)) continue;
+      const candidate = join(dir, "sh.exe");
+      try {
+        if (statSync(candidate).isFile()) return { command: candidate, args: [toPosixPath(script)] };
+      } catch { /* 继续找下一个 PATH 目录 */ }
+    }
+    return { command: "", args: [] };
   }
+  // 脚本路径整段来自用户 hooks 目录扫描或 config.json 显式条目，
+  // argv 直传、无 shell 解释、无参数可注入；载荷走 stdin JSON。
   return { command: script, args: [] };
 }
 
@@ -579,10 +593,17 @@ function runOneHook(script: string, payload: string, event: HookEvent, tool: str
       NYRA_HOOK_EVENT: event,
       NYRA_HOOK_TOOL: tool ?? "",
     };
+    // 第 49 批：Windows 运行时查找变量（SystemRoot/COMSPEC 等）不是凭据，
+    // 缺了 .bat/.cmd 钩子与 sh 子命令会起不来；密钥类仍一律不传。
+    for (const key of ["SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"]) {
+      const value = process.env[key];
+      if (value !== undefined) env[key] = value;
+    }
     let child;
     try {
       const { command, args } = hookSpawnCommand(script);
-      child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+      if (!command) throw new Error("找不到 sh（Git Bash 的 sh.exe 不在 PATH 的绝对目录里），.sh 钩子无法启动");
+      child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     } catch (err: unknown) {
       resolvePromise({ code: null, stdout: "", stderr: "", timedOut: false, spawnError: err instanceof Error ? err.message : String(err) });
       return;

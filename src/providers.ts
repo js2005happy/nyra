@@ -665,6 +665,13 @@ export function codexChildEnv(): Record<string, string> {
 }
 
 export function buildCodexArgv(binary: string, model: string, outputFile: string, workdir: string): string[] {
+  // 第 49 批：model 是 -m 的值、outputFile/workdir 是 -o/-C 的值，
+  // 以 - 开头或带空白/控制字符的值可能被解析成选项，一律拒绝。
+  if (!binary || binary.startsWith("-") || /[\u0000-\u001f]/.test(binary)
+    || !/^[A-Za-z0-9][A-Za-z0-9._:+/-]*$/.test(model)
+    || outputFile.startsWith("-") || workdir.startsWith("-")) {
+    throw new ProviderError("Codex 调用参数不合规，已拒绝", { kind: "config" });
+  }
   const argv = [
     binary, "exec", "--json", "-o", outputFile, "-s", "read-only", "-C", workdir,
     "--ephemeral", "--skip-git-repo-check",

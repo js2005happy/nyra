@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { seatbeltAvailable } from "./seatbelt.ts";
 import { windowsSandboxAvailable } from "./windowsSandbox.ts";
 import { seccompProgram, seccompSupported } from "./seccomp.ts";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 /**
  * 统一取消信号（可靠性打磨第 1 项第一批）。cancel.ts 是叶子模块，
  * 不 import 任何 src 内模块，这里静态导入不会形成循环导入。
@@ -103,17 +103,24 @@ function envFlagOn(value: string | undefined): boolean | undefined {
 // 只在 Linux 上找：遍历 PATH 查 bwrap 可执行文件（`which` 思路，查可执行位）；
 // Windows/macOS 直接返回 false（本机 macOS/Windows 没有 bwrap，OS 级 Seatbelt 后续再接）。
 export function detectBwrap(pathEnv?: string): boolean {
-  if (process.platform !== "linux") return false;
+  return findBwrap(pathEnv) !== null;
+}
+
+/** 第 49 批：bwrap 解析成绝对路径（跳过 PATH 空段/相对段——指向
+ * cwd，工作区里放假 bwrap 能顶替沙箱本体、隔离全失效）。runSandboxed
+ * spawn 解析出的路径，不裸名回落 PATH 搜索。 */
+function findBwrap(pathEnv?: string): string | null {
+  if (process.platform !== "linux") return null;
   const pathValue = pathEnv ?? process.env.PATH ?? "";
   for (const dir of pathValue.split(delimiter)) {
-    if (!dir) continue;
+    if (!dir || !isAbsolute(dir)) continue;
     const candidate = join(dir, "bwrap");
     try {
       const st = statSync(candidate);
-      if (st.isFile() && (st.mode & 0o111) !== 0) return true;
+      if (st.isFile() && (st.mode & 0o111) !== 0) return candidate;
     } catch { /* 不存在或不可读就继续找下一个 PATH 目录 */ }
   }
-  return false;
+  return null;
 }
 
 /** 解析沙箱模式：显式值 > NYRA_SANDBOX_MODE 环境变量 > config.sandbox_mode > 默认 workspace-write。 */
@@ -364,6 +371,11 @@ export function buildBwrapArgs(
   command: string,
   opts: { workdir: string; allowNet: boolean; mode: SandboxMode; env?: Record<string, string> | undefined; seccompFd?: number | undefined },
 ): string[] {
+  // 第 49 批登记：command 整段经沙箱内 /bin/sh -c 解释是 shell
+  // 工具本职（审批在 tools.ts 上游）；workdir/extraRoBinds 是
+  // --bind/--ro-bind/--chdir 的值、只当路径消费，-- 之后才是命令，
+  // 路径以 - 开头也变不成 bwrap flag。env 只经 spawn env 传
+  // （见 bwrapBaseArgs 第 47 批注释），不进 argv。
   return [...bwrapBaseArgs(opts), "--", "/bin/sh", "-c", command];
 }
 
@@ -474,7 +486,7 @@ export async function runSandboxed(
   return new Promise((resolvePromise, rejectPromise) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn("bwrap", args.slice(1), {
+      child = spawn(findBwrap() ?? "bwrap", args.slice(1), {
         cwd: opts.workdir,
         detached: process.platform !== "win32",
         env: childEnv,

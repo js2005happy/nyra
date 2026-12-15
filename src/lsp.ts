@@ -181,7 +181,7 @@ export class LspClient {
   private start(): void {
     if (this.process) return;
     const child = spawn(this.config.command, this.config.args, {
-      stdio: ["pipe", "pipe", "pipe"], env: this.subprocessEnv(),
+      stdio: ["pipe", "pipe", "pipe"], env: this.subprocessEnv(), windowsHide: true,
     });
     this.process = child;
     this.stdoutDecoder = new StringDecoder("utf-8");

@@ -466,7 +466,11 @@ export function defaultRunTask(
   return new Promise((resolvePromise, rejectPromise) => {
     let child: ChildProcessByStdio<null, Readable, Readable>;
     try {
-      child = spawn(cmd, [...args, prompt], { cwd: opts.workdir, stdio: ["ignore", "pipe", "pipe"] });
+      // 第 49 批登记：cmd 来自 NYRA_CLI_PATH（机主环境变量）或本进程
+      // 可执行文件；prompt 两处调用方都带固定中文前缀，不会被 CLI 当
+      // 选项解析；env 整份继承是本职（子进程就是一次完整 Nyra 运行，
+      // 要读同一份配置与凭据），与 MCP/LSP 等外部进程口径不同。
+      child = spawn(cmd, [...args, prompt], { cwd: opts.workdir, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     } catch (err) {
       rejectPromise(err instanceof Error ? err : new Error(String(err)));
       return;

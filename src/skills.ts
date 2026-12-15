@@ -371,7 +371,16 @@ export function isTrustedSkillPath(skillPath: string, trustedRoots: string[]): b
   // 与 execDaemon 的 isWithinRoots 同款问题：只做分隔符归一不折叠 `..` 时，
   // `/trusted/../etc/x` 会被当成在 `/trusted` 里。posix.normalize 是纯词法折叠，
   // 不碰文件系统、不依赖 cwd，够堵这个口子。
-  const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/")).replace(/\/+$/, "").toLowerCase();
+  // 第 49 批：大小写折叠只对 Windows 形态路径（盘符/反斜杠）或
+  // win32 平台做——POSIX 文件系统大小写敏感，`/home/u/.nyra/SKILLS`
+  // 与受信任根 `.../skills` 是两个目录，此前一律 toLowerCase 会把
+  // 前者误判受信任、放行其内联命令自动执行。
+  const foldCase = (p: string): boolean =>
+    process.platform === "win32" || /^[A-Za-z]:[\\/]/.test(p) || p.includes("\\");
+  const norm = (p: string) => {
+    const n = posix.normalize(p.replace(/\\/g, "/")).replace(/\/+$/, "");
+    return foldCase(p) ? n.toLowerCase() : n;
+  };
   const sp = norm(skillPath);
   return trustedRoots.some((root) => {
     const r = norm(root);
@@ -406,8 +415,16 @@ export function expandInlineCommands(
     const blocked = blockedInlineReason(cmd);
     if (blocked) return `（已拒绝执行：${cmd} —— ${blocked}）`;
     try {
+      // 第 49 批登记：execSync 整段经 shell 解释是技能内联命令的本职
+      // （!`git status` 这类），命令整段来自技能文件、无外部片段拼接。
+      // 防线是来源门：只自动执行用户自己技能目录（trustedRoots）下
+      // 的技能，项目/插件技能默认不跑（NYRA_ALLOW_UNTRUSTED_SKILL_
+      // COMMANDS=1 是机主显式放开）；计划模式不跑；env 白名单；
+      // BLOCKED_INLINE_CMD 只是纵深黑名单、不是沙箱（受信任技能
+      // 本就能跑任意命令，信任的是文件来源而非命令内容）。
       // 审计：每条技能内联命令都留痕，方便排查"谁跑过什么"。
-      console.error(`[skill:${skillName}] 执行内联命令：${cmd}`);
+      // 技能名来自 frontmatter，剥换行防伪造审计日志行。
+      console.error(`[skill:${skillName.replace(/[\r\n]+/g, " ")}] 执行内联命令：${cmd}`);
       const out = execSync(cmd, {
         cwd,
         // 第 47 批：内联命令子进程环境走白名单，密钥不漏进技能命令。

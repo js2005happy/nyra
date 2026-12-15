@@ -80,7 +80,10 @@ export function resolveMediaConfig(config: Record<string, unknown>): MediaConfig
     rateLimit: /^(\d+(?:\.\d+)?)([KM]?)$/.test(str("rate_limit", DEFAULT_MEDIA_CONFIG.rateLimit))
       ? str("rate_limit", DEFAULT_MEDIA_CONFIG.rateLimit)
       : DEFAULT_MEDIA_CONFIG.rateLimit,
-    subLangs: str("sub_langs", DEFAULT_MEDIA_CONFIG.subLangs),
+    // 第 49 批：sub_langs 进 --sub-langs 的值位，以 - 开头/带空白控制字符回退默认。
+    subLangs: /^[A-Za-z0-9][A-Za-z0-9.,_*-]*$/.test(str("sub_langs", DEFAULT_MEDIA_CONFIG.subLangs))
+      ? str("sub_langs", DEFAULT_MEDIA_CONFIG.subLangs)
+      : DEFAULT_MEDIA_CONFIG.subLangs,
   };
 }
 
@@ -153,8 +156,22 @@ export interface MediaProbe {
  * 先探后下：--dump-json 拿标题/时长/可用性，下载前先判 DRM/付费墙与超长。
  * availability 不是 public 直接拒绝；直播暂不支持（等回放）。
  */
+/** 第 49 批：yt-dlp 的 binary 只认固定名、url 只认 http/https，
+ * 且 url 前加 -- 分隔（--exec=… 之类选项形 url 不进 yt-dlp）。 */
+function assertYtDlpCall(url: string, binary: string): void {
+  if (!["yt-dlp", "yt-dlp.exe", "yt-dlp_linux", "yt-dlp_macos"].includes(basename(binary))) {
+    throw new Error(`yt-dlp 二进制不合规：${binary}`);
+  }
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { throw new Error(`媒体链接不合法：${url}`); }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`媒体链接只支持 http/https：${url}`);
+  }
+}
+
 export function probeMedia(url: string, binary: string, run: CommandRunner = defaultMediaRunner): MediaProbe {
-  const r = run(binary, ["--dump-json", "--no-playlist", "--no-warnings", "--skip-download", "--socket-timeout", "30", url]);
+  assertYtDlpCall(url, binary);
+  const r = run(binary, ["--dump-json", "--no-playlist", "--no-warnings", "--skip-download", "--socket-timeout", "30", "--", url]);
   if (r.status === null) throw new Error(`yt-dlp 执行失败：找不到 ${binary}（${mediaBinaryMissingMessage()}）`);
   if (r.status !== 0) {
     const errText = (r.stderr ?? "").trim().slice(0, 300);
@@ -240,9 +257,10 @@ export function fetchSubtitles(
   url: string, binary: string, cfg: MediaConfig, tmpDir: string,
   run: CommandRunner = defaultMediaRunner,
 ): { text: string; source: "subs" | "auto-subs" } | null {
+  assertYtDlpCall(url, binary);
   for (const mode of ["subs", "auto-subs"] as const) {
     const flag = mode === "subs" ? "--write-subs" : "--write-auto-subs";
-    const r = run(binary, [flag, "--sub-langs", cfg.subLangs, "--sub-format", "vtt", "--skip-download", "--no-playlist", "--no-warnings", "--socket-timeout", "30", "-o", join(tmpDir, "subs"), url]);
+    const r = run(binary, [flag, "--sub-langs", cfg.subLangs, "--sub-format", "vtt", "--skip-download", "--no-playlist", "--no-warnings", "--socket-timeout", "30", "-o", join(tmpDir, "subs"), "--", url]);
     if (r.status === null) throw new Error(`yt-dlp 执行失败：找不到 ${binary}（${mediaBinaryMissingMessage()}）`);
     if (r.status !== 0) continue;
     const text = readBestSubtitle(tmpDir, cfg.subLangs);
@@ -261,11 +279,12 @@ export function extractAudio(
   url: string, binary: string, cfg: MediaConfig, tmpDir: string,
   run: CommandRunner = defaultMediaRunner,
 ): string {
+  assertYtDlpCall(url, binary);
   const args = [
     "-x", "--audio-format", "mp3", "--audio-quality", "0",
     "--no-playlist", "--no-warnings", "--socket-timeout", "30",
     "--limit-rate", cfg.rateLimit, "--max-filesize", String(cfg.maxBytes),
-    "-o", join(tmpDir, "audio.%(ext)s"), url,
+    "-o", join(tmpDir, "audio.%(ext)s"), "--", url,
   ];
   const r = run(binary, args);
   if (r.status === null) throw new Error(`yt-dlp 执行失败：找不到 ${binary}（${mediaBinaryMissingMessage()}）`);

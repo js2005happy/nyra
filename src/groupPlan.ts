@@ -261,14 +261,19 @@ export function startPlanStep(home: string, planId: string, stepId: string): Pla
   if (!plan) throw new GroupPlanError(`没有这个计划：${planId}`);
   const step = findStep(plan, stepId);
   if (step.status !== "pending") throw new GroupPlanError(`步骤 ${stepId} 已是 ${step.status} 状态，不能再启动`);
-  const dir = stepWorkdir(home, planId, stepId);
-  const branch = `nyra/plan/${planId}/${stepId}`;
+  // 第 49 批：plan/step id 拼进 worktree 路径与分支名，进 git argv 前
+  // 按生成格式校验（账本被改成 ../ 或选项形时拒绝，不拼路径）。
+  if (!/^gplan_[0-9a-f]+$/.test(plan.id) || !/^step_[0-9a-f]+$/.test(step.id)) {
+    throw new GroupPlanError("计划或步骤 id 不合规，拒绝启动");
+  }
+  const dir = stepWorkdir(home, plan.id, step.id);
+  const branch = `nyra/plan/${plan.id}/${step.id}`;
   let kind: "git" | "none" = "none";
   let note: string | null = null;
   mkdirSync(dir, { recursive: true });
   const probe = spawnSync("git", ["rev-parse", "--git-dir"], { cwd: plan.workdir, encoding: "utf-8", windowsHide: true });
   if (probe.status === 0) {
-    const add = spawnSync("git", ["worktree", "add", "-b", branch, dir, "HEAD"], {
+    const add = spawnSync("git", ["worktree", "add", "-b", branch, "--", dir, "HEAD"], {
       cwd: plan.workdir, encoding: "utf-8", windowsHide: true,
     });
     if (add.status === 0) {

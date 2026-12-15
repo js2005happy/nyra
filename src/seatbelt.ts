@@ -47,8 +47,14 @@ export function seatbeltAvailable(): boolean {
   return seatbeltBinary() !== null;
 }
 
-/** SBPL 字符串字面量转义：双引号与反斜杠。 */
+/** SBPL 字符串字面量转义：双引号与反斜杠。
+ * 第 49 批：含控制字符（含换行）的路径直接抛错——SBPL 字符串里
+ * 裸换行的解析行为不该靠猜，workdir/extraWritable 出现控制字符
+ * 只可能是拼错或注入尝试，fail-closed 不生成 profile。 */
 function quote(p: string): string {
+  if (/[\x00-\x1f\x7f]/.test(p)) {
+    throw new Error(`Seatbelt 路径含控制字符，拒绝生成 profile：${JSON.stringify(p)}`);
+  }
   return `"${p.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
@@ -158,6 +164,10 @@ export async function runSeatbelt(
   const { spawn } = await import("node:child_process");
   return new Promise<SeatbeltRunResult>((resolvePromise, rejectPromise) => {
     let settled = false;
+    // 第 49 批登记：bin 是固定绝对路径 /usr/bin/sandbox-exec，
+    // profile 与 command 都 argv 直传；command 整段经沙箱内
+    // /bin/sh -c 解释是 shell 工具本职（审批在 tools.ts 上游），
+    // profile 里的路径经 quote 转义、控制字符直接拒绝（见上）。
     const child = spawn(bin, ["-p", profile, "/bin/sh", "-c", command], {
       cwd: opts.workdir,
       // 第 47 批：子进程环境走白名单，密钥不进沙箱（与 bwrap 同口径）。

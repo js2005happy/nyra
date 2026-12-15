@@ -253,7 +253,7 @@ function defaultRunner(cmd: string, args: string[]): { status: number | null; st
 
 /** ffprobe 读视频时长（秒）；读不到返回 null（调用方回退到关键帧抽取）。 */
 function probeVideoDuration(videoPath: string, run: CommandRunner): number | null {
-  const r = run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", videoPath]);
+  const r = run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "--", resolve(videoPath)]);
   if (r.status !== 0) return null;
   const n = parseFloat((r.stdout ?? "").trim());
   return Number.isFinite(n) && n > 0 ? n : null;
@@ -281,7 +281,8 @@ export function extractVideoFrames(videoPath: string, cfg: VisionConfig, run: Co
     : "select='eq(pict_type,PICT_TYPE_I)'";
   const dir = mkdtempSync(join(tmpdir(), "nyra-video-frames-"));
   try {
-    const args = ["-i", videoPath, "-vf", filter];
+    // 第 49 批：-i 的值先 resolve 成绝对路径，相对名/协议形字符串不进 ffmpeg。
+    const args = ["-i", resolve(videoPath), "-vf", filter];
     if (duration === null) args.push("-vsync", "vfr");
     args.push("-frames:v", String(cfg.maxFrames), "-f", "image2", join(dir, "frame-%03d.png"));
     const r = run("ffmpeg", args);
