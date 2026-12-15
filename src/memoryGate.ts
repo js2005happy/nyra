@@ -28,7 +28,7 @@ import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { scrubHandoffText } from "./quotaHandoff.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
-import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
+import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { detectSecretKind as detectSecretKindShared, type SecretKind } from "./secretScrub.ts";
 
 /** 结构化记忆条目账本（append-only 0600，写失败不抛错、调用方自理）。 */
@@ -611,10 +611,12 @@ export function recordGateRejection(
 /** 列出最近的拒绝记录（新的在前；同毫秒的按写入顺序倒序；账本不存在或损坏时为空数组）。 */
 export function listGateRejections(home?: string, limit = 10): MemoryGateRejection[] {
   const path = rejectionsPath(home);
-  if (!existsSync(path)) return [];
   const out: { row: MemoryGateRejection; index: number }[] = [];
   let index = 0;
-  for (const line of readFileSync(path, "utf-8").split("\n")) {
+  // 第 58 批：拒绝账本第 56 批已接分段轮转，读者须读全部段
+  // （当前段不存在时归档段仍要读；此前只读当前段，轮转后旧
+  // 拒绝记录在列表里凭空消失）。
+  for (const line of readLedgerAllLines(path).lines) {
     if (!line.trim()) continue;
     try {
       const raw = JSON.parse(line) as unknown;

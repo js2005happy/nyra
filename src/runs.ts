@@ -586,6 +586,10 @@ hub_task_sent: ["task_id", "device_id", "delivered"],
 hub_task_received: ["task_id", "device"],
 hub_approval_sent: ["approval_id", "device_id"],
 hub_approval_received: ["approval_id", "device"],
+// 第 58 批：Hub 非终态积压准入拒绝——只记范围/计数/上限与设备，
+// 不记任务/审批正文。
+hub_task_rejected: ["scope", "limit", "current", "device_id"],
+hub_approval_rejected: ["scope", "limit", "current", "device_id"],
 schedule_returned: ["task", "conversation_id", "status"],
 sentinel_taint_set: ["tool"],
 sentinel_taint_blocked: ["tool", "host"],

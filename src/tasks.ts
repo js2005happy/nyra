@@ -28,6 +28,8 @@ import { markTaskOrg } from "./taskOrg.ts";
 import type { TaskOrigin } from "./contentLabels.ts";
 import { t } from "./i18n.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export const TASKS_DIR = "tasks";
 export const WORKER_LOCK = "worker.lock";
@@ -272,19 +274,105 @@ export function isNoReplyReply(output: unknown): boolean {
   return nonEmpty.length > 0 && nonEmpty[nonEmpty.length - 1] === "NO_REPLY";
 }
 
+/**
+ * inbox 压缩（第 58 批状态账本保留）：unread 全留（非终态永不
+ * 删），read 按行序只留最新 keep 条，默认 1000，机主可调
+ * NYRA_LIMIT_INBOX_READ_KEEP（下限钳 10）；坏行/非对象行原样
+ * 保留。append 写后自动触发须能删的 read 行攒够
+ * max(10, keep/10) 才真重写，防每次追加全量重写；显式
+ * compactInbox 能删就压；markInboxRead 本就整本重写，顺手按
+ * keep 精确裁剪（语义不变：仍把全部 unread 标 read 并返回
+ * 标了几条，无 unread 时返回 0 且不重写）。调用方须已持 inbox
+ * 锁；重写原子写 sync 档 0600。文件不存在/是符号链接时不动
+ * （与 loadInbox/markInboxRead 既有口径一致，append 另行抛错）。
+ */
+function compactInboxLocked(
+  h: string,
+  opts: { force: boolean; markAllRead?: boolean },
+): { removed: number; counted: number } {
+  const path = join(h, INBOX_NAME);
+  if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return { removed: 0, counted: 0 };
+  const keep = limitFromEnv("INBOX_READ_KEEP", 1000, 10, 10_000_000);
+  const lines = readFileSync(path, "utf-8").split("\n");
+  const out: (string | null)[] = [];
+  const readIndexes: number[] = [];
+  let counted = 0;
+  lines.forEach((line) => {
+    const t = line.trim();
+    if (!t) return;
+    let item: unknown;
+    try {
+      item = JSON.parse(t);
+    } catch {
+      out.push(line); // 坏行原样保留
+      return;
+    }
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      // 非对象行原样保留；数组行 loadInbox 当 unread 计，markRead
+      // 旧口径同样计数但 read 标不进 JSON——计数口径保持不变。
+      if (opts.markAllRead && Array.isArray(item)) counted += 1;
+      out.push(line);
+      return;
+    }
+    const rec = item as Record<string, unknown>;
+    if (!rec.read && opts.markAllRead) {
+      counted += 1;
+      rec.read = true;
+      readIndexes.push(out.length);
+      out.push(JSON.stringify(rec));
+    } else if (rec.read) {
+      readIndexes.push(out.length);
+      out.push(line);
+    } else {
+      out.push(line); // unread 全留
+    }
+  });
+  if (opts.markAllRead && counted === 0) return { removed: 0, counted: 0 };
+  const excess = readIndexes.length - keep;
+  const removed = Math.max(0, excess);
+  if (!opts.force && !opts.markAllRead && removed < Math.max(10, Math.ceil(keep / 10))) {
+    return { removed: 0, counted };
+  }
+  if (removed > 0) {
+    for (const index of readIndexes.slice(0, excess)) out[index] = null;
+  }
+  const kept = out.filter((line): line is string => line !== null);
+  if (removed > 0 || counted > 0) {
+    atomicWriteFileSync(path, kept.length ? kept.join("\n") + "\n" : "", { durability: "sync", mode: 0o600 });
+    privateChmod(path, 0o600);
+  }
+  return { removed, counted };
+}
+
+/** 显式压缩 inbox（与 append/markRead 同一把 inbox 锁）。返回删掉的 read 行数。 */
+export function compactInbox(home?: string): number {
+  const h = nyraHome(home);
+  mkdirSync(h, { recursive: true });
+  privateChmod(h, 0o700); // 锁目录创建不能把 home 权限放宽（与 append 同口径）
+  return withFileLock(h, "inbox", () => compactInboxLocked(h, { force: true }).removed, { label: "inbox 账本" });
+}
+
 export function appendInbox(runId: string, status: string, summary: string, home?: string): void {
   const h = nyraHome(home);
   mkdirSync(h, { recursive: true });
   privateChmod(h, 0o700);
-  const path = join(h, INBOX_NAME);
-  if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new TaskError("inbox 不能是符号链接");
-  const entry = { run_id: runId, status, summary: String(summary).slice(0, 200), read: false, at: nowIso() };
-  const fd = openSync(path, "a", 0o600);
-  try {
-    privateChmod(path, 0o600);
-    writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
-    fsyncSync(fd);
-  } finally { closeSync(fd); }
+  // 第 58 批：追加与压缩同锁，多进程追加/markRead/压缩不互相覆盖。
+  withFileLock(h, "inbox", () => {
+    const path = join(h, INBOX_NAME);
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new TaskError("inbox 不能是符号链接");
+    const entry = { run_id: runId, status, summary: String(summary).slice(0, 200), read: false, at: nowIso() };
+    const fd = openSync(path, "a", 0o600);
+    try {
+      privateChmod(path, 0o600);
+      writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    try {
+      compactInboxLocked(h, { force: false });
+    } catch (err) {
+      process.stderr.write(`警告：inbox 压缩失败（${INBOX_NAME}）：${err instanceof Error ? err.message : String(err)}；新条目已落盘，账本暂未压缩。\n`);
+    }
+  }, { label: "inbox 账本" });
 }
 
 export function loadInbox(home?: string, unreadOnly = false): Record<string, unknown>[] {
@@ -303,23 +391,13 @@ export function loadInbox(home?: string, unreadOnly = false): Record<string, unk
 
 export function markInboxRead(home?: string): number {
   const h = nyraHome(home);
-  const path = join(h, INBOX_NAME);
-  const items = loadInbox(home);
-  if (!items.length || !items.some((i) => !i.read)) return 0;
-  let counted = 0;
-  const tmp = join(h, `.inbox-${process.pid}-${randomBytes(4).toString("hex")}`);
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    for (const item of items) {
-      if (!item.read) { item.read = true; counted += 1; }
-      writeSync(fd, JSON.stringify(item) + "\n", null, "utf-8");
-    }
-    fsyncSync(fd);
-  } finally { closeSync(fd); }
-  privateChmod(tmp, 0o600);
-  renameSync(tmp, path);
-  privateChmod(path, 0o600);
-  return counted;
+  mkdirSync(h, { recursive: true });
+  privateChmod(h, 0o700); // 锁目录创建不能把 home 权限放宽（与 append 同口径）
+  // 第 58 批：读-标-重写（含 read 保留裁剪、坏行原样保留）同锁；
+  // 语义不变：全部 unread 标 read、返回标了几条、无 unread 返回 0。
+  return withFileLock(h, "inbox",
+    () => compactInboxLocked(h, { force: true, markAllRead: true }).counted,
+    { label: "inbox 账本" });
 }
 
 export function formatUnreadInbox(home?: string): string {

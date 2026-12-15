@@ -11,15 +11,17 @@
 // 4. 交接 Done 环：交接后等用户点 Done，最长 10 分钟；Done 后重截图，
 //    并告诉模型“用户接手了一会，再看一遍”；超时则作废。
 // 5. 锁屏审批卡：不用打开 App 也能批（允许 / 拒绝 / 停止），等最多 115 秒。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ALWAYS_ASK_TOOLS } from "./mode.ts";
 import type { PhoneScreenSnapshot } from "./phone.ts";
 import { APPROVAL_CARD_WAIT_MS } from "./hub.ts";
 import { recordStandaloneEvent } from "./runs.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { withFileLock } from "./fileLock.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 // ---------------------------------------------------------------- 审批绑定
 
@@ -346,6 +348,89 @@ function appendApprovalCard(home: string, card: ApprovalCard): void {
   }
 }
 
+/**
+ * 审批卡账本压缩（第 58 批状态账本保留）：按 approvalId 去重
+ * （只留每张卡最新一条，旧 pending 行与重复决定行删掉）；
+ * pending 与未知 status 全留（非终态永不删），终态
+ * （allowed/denied/stopped）按决定时间只留最新 keep 张，默认
+ * 1000，机主可调 NYRA_LIMIT_APPROVAL_CARDS_KEEP（下限钳 10）。
+ * 坏行/无 id 行原样保留。自动触发（create/decide 写后）须能删
+ * 的行数攒够 max(10, keep/10) 才真重写，防每决定一张就全量
+ * 重写；显式 compactApprovalCards 不看攒量、能删就压。调用方
+ * 须已持 approval-cards 锁；重写原子写 sync 档 0600。账本是
+ * 符号链接时不压（不拿 rename 换掉链接本身）。返回删掉的行数。
+ */
+function compactApprovalCardsLocked(home: string, force: boolean): number {
+  const path = join(home, ".nyra", APPROVAL_CARDS_FILE);
+  if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return 0;
+  const keep = limitFromEnv("APPROVAL_CARDS_KEEP", 1000, 10, 10_000_000);
+  const lines = readFileSync(path, "utf-8").split("\n");
+  const latest = new Map<string, { index: number; card: ApprovalCard }>();
+  let nonBlank = 0;
+  lines.forEach((line, index) => {
+    const t = line.trim();
+    if (!t) return;
+    nonBlank += 1;
+    try {
+      const card = JSON.parse(t) as ApprovalCard;
+      if (card && typeof card === "object" && typeof card.approvalId === "string") {
+        latest.set(card.approvalId, { index, card });
+      }
+    } catch { /* 坏行原样保留 */ }
+  });
+  const terminal = [...latest.values()].filter(({ card }) =>
+    card.status === "allowed" || card.status === "denied" || card.status === "stopped");
+  const newestFirst = [...terminal].sort((a, b) => {
+    const atA = a.card.decidedAt || a.card.createdAt || "";
+    const atB = b.card.decidedAt || b.card.createdAt || "";
+    return atA === atB ? b.index - a.index : atA < atB ? 1 : -1;
+  });
+  const dropIds = new Set(newestFirst.slice(keep).map(({ card }) => card.approvalId));
+  const keepIndexes = new Set<number>();
+  lines.forEach((line, index) => {
+    const t = line.trim();
+    if (!t) return;
+    try {
+      const card = JSON.parse(t) as ApprovalCard;
+      if (!card || typeof card !== "object" || typeof card.approvalId !== "string") {
+        keepIndexes.add(index); // 坏形状行原样保留
+        return;
+      }
+      if (latest.get(card.approvalId)?.index === index && !dropIds.has(card.approvalId)) {
+        keepIndexes.add(index);
+      }
+    } catch {
+      keepIndexes.add(index); // 坏行原样保留
+    }
+  });
+  const removed = nonBlank - keepIndexes.size;
+  if (removed <= 0) return 0;
+  if (!force && removed < Math.max(10, Math.ceil(keep / 10))) return 0;
+  const kept = lines.filter((_line, index) => keepIndexes.has(index));
+  atomicWriteFileSync(path, kept.length ? kept.join("\n") + "\n" : "", { durability: "sync", mode: 0o600 });
+  return removed;
+}
+
+/** 写后自动压缩：失败只 stderr 警告，不拦建卡/决定本身（卡已落盘）。 */
+function autoCompactApprovalCardsLocked(home: string): void {
+  try {
+    compactApprovalCardsLocked(home, false);
+  } catch (err) {
+    process.stderr.write(`警告：审批卡账本压缩失败（${APPROVAL_CARDS_FILE}）：${err instanceof Error ? err.message : String(err)}；卡本身已落盘，账本暂未压缩。\n`);
+  }
+}
+
+/** 审批卡锁：先按 0700 建 .nyra 再拿锁（锁目录创建不能把目录权限放宽）。 */
+function withApprovalCardsLock<T>(home: string, fn: () => T): T {
+  mkdirSync(join(home, ".nyra"), { recursive: true, mode: 0o700 });
+  return withFileLock(join(home, ".nyra"), "approval-cards", fn, { label: "审批卡账本" });
+}
+
+/** 显式压缩审批卡账本（与 create/decide 同一把 approval-cards 锁）。返回删掉的行数。 */
+export function compactApprovalCards(home: string): number {
+  return withApprovalCardsLock(home, () => compactApprovalCardsLocked(home, true));
+}
+
 /** 建一张锁屏审批卡：不用打开 App 就能批（允许 / 拒绝 / 停止）。 */
 export function createApprovalCard(home: string, input: {
   tool: string;
@@ -364,7 +449,11 @@ export function createApprovalCard(home: string, input: {
     decidedAt: null,
     decidedBy: null,
   };
-  appendApprovalCard(home, card);
+  // 第 58 批：追加与压缩同锁，多进程建卡/决定/压缩不互相覆盖。
+  withApprovalCardsLock(home, () => {
+    appendApprovalCard(home, card);
+    autoCompactApprovalCardsLocked(home);
+  });
   return card;
 }
 
@@ -375,11 +464,18 @@ export function decideApprovalCard(
   decision: ApprovalCardDecision,
   decidedBy = "user",
 ): ApprovalCard | null {
-  const cards = readApprovalCards(home);
-  const card = cards.find((c) => c.approvalId === approvalId);
-  if (!card || card.status !== "pending") return null;
-  const updated: ApprovalCard = { ...card, status: decision, decidedAt: new Date().toISOString(), decidedBy };
-  appendApprovalCard(home, updated);
+  // 第 58 批：读-判-追加-压缩同锁（并发双决定只有先到者落盘）；
+  // 运行事件镜像在锁外记，不拿锁等它建 run 目录。
+  const updated = withApprovalCardsLock(home, () => {
+    const cards = readApprovalCards(home);
+    const card = cards.find((c) => c.approvalId === approvalId);
+    if (!card || card.status !== "pending") return null;
+    const next: ApprovalCard = { ...card, status: decision, decidedAt: new Date().toISOString(), decidedBy };
+    appendApprovalCard(home, next);
+    autoCompactApprovalCardsLocked(home);
+    return next;
+  });
+  if (!updated) return null;
   recordStandaloneEvent(home, "approval_card_decided", {
     approval_id: updated.approvalId,
     decision: updated.status,

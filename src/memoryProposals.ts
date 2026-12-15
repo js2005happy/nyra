@@ -26,8 +26,8 @@
 // 结束时动态 import 它调 extractMemoryProposals，CLI 动态 import 它调
 // review；它调 memoryGate 写库）。
 
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
 import { loadSession } from "./memory.ts";
@@ -35,6 +35,9 @@ import {
   listMemoryGateEntries, MemoryGateError, recordGateRejection, rememberMemoryEntry,
 } from "./memoryGate.ts";
 import { createSemanticFact } from "./semanticFacts.ts";
+import { withFileLock } from "./fileLock.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 /** 待确认候选记忆账本文件名（~/.nyra 下）。 */
 export const MEMORY_PROPOSALS_FILE = "memory-proposals.json";
@@ -90,19 +93,9 @@ function proposalsPath(home: string): string {
   return join(resolveHome(home), MEMORY_PROPOSALS_FILE);
 }
 
-/** 0600 原子写：写临时文件 + fsync + rename（与 modelHealth.ts 同款）。 */
+/** 0600 原子写 sync 档（第 58 批统一走 atomicWriteFileSync：wx 随机 tmp + fsync + rename）。 */
 function atomicWriteJson(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    writeSync(fd, JSON.stringify(data, null, 2) + "\n", null, "utf-8");
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
+  atomicWriteFileSync(path, JSON.stringify(data, null, 2) + "\n", { durability: "sync", mode: 0o600 });
 }
 
 function isValidProposal(raw: unknown): raw is MemoryProposal {
@@ -149,8 +142,40 @@ export function readMemoryProposals(home?: string): MemoryProposal[] {
   }
 }
 
-function writeMemoryProposals(home: string | undefined, list: MemoryProposal[]): void {
-  atomicWriteJson(proposalsPath(home ?? ""), list);
+/**
+ * 写时保留裁剪（第 58 批状态账本保留）：pending 全留（非终态
+ * 永不删），终态（confirmed/rejected）按决定时间（无则创建
+ * 时间，同刻按队列序）只留最新 keep 条，默认 1000，机主可调
+ * NYRA_LIMIT_MEMORY_PROPOSALS_KEEP（下限钳 10，防误设清光
+ * 决定史——去重靠终态正文，裁掉的旧正文将来可能被重新提，
+ * 这是保留上限的既有代价，与 workQueue 幂等窗口同口径）。
+ * 每次写账本都裁（整表写本就全量序列化，无额外重写成本）；
+ * 返回实际落盘的列表。调用方须已持 memory-proposals 锁。
+ */
+function trimMemoryProposals(list: MemoryProposal[]): MemoryProposal[] {
+  const keep = limitFromEnv("MEMORY_PROPOSALS_KEEP", 1000, 10, 10_000_000);
+  const terminal = list
+    .map((p, index) => ({ p, index }))
+    .filter(({ p }) => p.status === "confirmed" || p.status === "rejected");
+  if (terminal.length <= keep) return list;
+  const newestFirst = [...terminal].sort((a, b) => {
+    const atA = a.p.decidedAt || a.p.createdAt || "";
+    const atB = b.p.decidedAt || b.p.createdAt || "";
+    return atA === atB ? b.index - a.index : atA < atB ? 1 : -1;
+  });
+  const drop = new Set(newestFirst.slice(keep).map(({ index }) => index));
+  return list.filter((_p, index) => !drop.has(index));
+}
+
+function writeMemoryProposals(home: string | undefined, list: MemoryProposal[]): MemoryProposal[] {
+  const trimmed = trimMemoryProposals(list);
+  atomicWriteJson(proposalsPath(home ?? ""), trimmed);
+  return trimmed;
+}
+
+/** 候选账本锁（第 58 批）：add/approve/reject 的读-改-写整段同锁。 */
+function withProposalsLock<T>(home: string | undefined, fn: () => T): T {
+  return withFileLock(resolveHome(home ?? ""), "memory-proposals", fn, { label: "候选记忆账本" });
 }
 
 /** 去重用的规范化正文：去空白与句末标点。 */
@@ -256,6 +281,20 @@ export function addProposalDrafts(
   drafts: readonly MemoryProposalDraft[],
   opts: { now?: Date; isKnown?: (normalizedContent: string) => boolean } = {},
 ): ExtractResult {
+  try {
+    return withProposalsLock(home, () => addProposalDraftsLocked(home, sessionId, drafts, opts));
+  } catch {
+    // 拿不到锁与写失败同口径：本轮跳过，提炼绝不能破坏对话本身。
+    return { added: 0, skipped: drafts.length, total: 0 };
+  }
+}
+
+function addProposalDraftsLocked(
+  home: string | undefined,
+  sessionId: string,
+  drafts: readonly MemoryProposalDraft[],
+  opts: { now?: Date; isKnown?: (normalizedContent: string) => boolean } = {},
+): ExtractResult {
   let existing: MemoryProposal[];
   try {
     existing = readMemoryProposals(home);
@@ -299,14 +338,15 @@ export function addProposalDrafts(
     });
     added++;
   }
+  let total = next.length;
   if (added > 0) {
     try {
-      writeMemoryProposals(home, next);
+      total = writeMemoryProposals(home, next).length; // 写时裁剪后的实际条数
     } catch {
       return { added: 0, skipped: drafts.length, total: existing.length };
     }
   }
-  return { added, skipped, total: next.length };
+  return { added, skipped, total };
 }
 
 /**
@@ -370,6 +410,15 @@ export interface ApproveResult {
  * 对不上依据的会被逐字校验拦下）。
  */
 export function approveMemoryProposal(
+  home: string | undefined,
+  id: string,
+  opts: { content?: string | undefined; actor?: string; now?: Date | undefined } = {},
+): ApproveResult {
+  // 整段同锁：并发双确认只有先到者进库，后到者读到终态返回已决定。
+  return withProposalsLock(home, () => approveMemoryProposalLocked(home, id, opts));
+}
+
+function approveMemoryProposalLocked(
   home: string | undefined,
   id: string,
   opts: { content?: string | undefined; actor?: string; now?: Date | undefined } = {},
@@ -440,6 +489,15 @@ export function approveMemoryProposal(
  * （用户亲手拒绝的决定也要留痕，不是只记门拦下的）。
  */
 export function rejectMemoryProposal(
+  home: string | undefined,
+  id: string,
+  reason?: string,
+  opts: { now?: Date; ledgerReason?: string } = {},
+): { ok: boolean; proposal: MemoryProposal | null; message?: string } {
+  return withProposalsLock(home, () => rejectMemoryProposalLocked(home, id, reason, opts));
+}
+
+function rejectMemoryProposalLocked(
   home: string | undefined,
   id: string,
   reason?: string,

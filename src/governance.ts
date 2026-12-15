@@ -18,7 +18,7 @@
 //   - 授权冲突 / 撤销 / 不存在时，续跑与恢复一律拒绝（fail-closed），不放行；
 //   - 分层每日上限没配就不挡人，配了就硬停；
 //   - 事件里只记指纹（SHA-256 前 12 位）与 id，不记原文、不记绝对路径。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
@@ -35,9 +35,9 @@ import { withFileLock } from "./fileLock.ts";
 import { BudgetLedger } from "./budget.ts";
 // G-P2-2：准入账本（admission.ts 是叶模块，只引 node 内置，无循环）。
 import { recordAdmission } from "./admission.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
+import { limitFromEnv, rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
 
 export class GovernanceError extends Error {}
 
@@ -721,6 +721,7 @@ function recordDryRunLocked(
     closeSync(fd);
   }
   appendGovernanceAudit(home, { action: "dry_run_recorded", dry_run_id: entry.id, agent, kind, dry_run_action: action });
+  autoCompactDryRunsLocked(home); // 第 58 批：锁内顺手压缩（阈值/节省够才真写）
   return entry;
 }
 
@@ -740,6 +741,74 @@ export function listDryRuns(home: string, filter?: { agent?: string | undefined;
     } catch { /* 坏行跳过，不拦住整本账 */ }
   }
   return out.sort((a, b) => b.at.localeCompare(a.at));
+}
+
+/**
+ * 干跑账本压缩（第 58 批状态账本保留）：recorded（未定）与坏行、
+ * 无 id 行、未知 status 行一律原样保留——非终态永不删、坏行不
+ * 静默抹掉（第 44 批口径）；终态（promoted/discarded）按决定
+ * 时间（无则记录时间，同刻按行序）只留最新 keep 条，默认 1000，
+ * 机主可调 NYRA_LIMIT_DRY_RUNS_KEEP（下限钳 10，防误设 0/负数
+ * 把终态史清光）。自动触发（record/decide 写后）须文件先超
+ * 1MiB、且预计节省 ≥64KiB 或 ≥文件四分之一才真重写——终态刚
+ * 超 keep 一两条时每次决定都全量重写不划算，攒够节省再压；
+ * 显式 compactDryRuns 不看阈值/节省，超 keep 就压。调用方须已
+ * 持 governance 锁；重写走原子写 sync 档 0600。返回删掉的
+ * 终态行数。
+ */
+const DRY_RUN_COMPACT_MIN_BYTES = 1024 * 1024;
+const DRY_RUN_COMPACT_MIN_SAVING_BYTES = 64 * 1024;
+
+function compactDryRunsLocked(home: string, force: boolean): number {
+  const path = join(resolveHome(home), DRY_RUN_FILE);
+  if (!existsSync(path)) return 0;
+  if (lstatSync(path).isSymbolicLink()) throw new GovernanceError(`${DRY_RUN_FILE} 不能是符号链接`);
+  const size = statSync(path).size;
+  if (!force && size < DRY_RUN_COMPACT_MIN_BYTES) return 0;
+  const keep = limitFromEnv("DRY_RUNS_KEEP", 1000, 10, 10_000_000);
+  const raw = readFileSync(path, "utf-8");
+  const lines = raw.split("\n");
+  const terminal: { index: number; at: string; bytes: number }[] = [];
+  lines.forEach((line, index) => {
+    const t = line.trim();
+    if (!t) return;
+    try {
+      const row = JSON.parse(t) as DryRun;
+      if (!row || typeof row !== "object" || typeof row.id !== "string") return;
+      if (row.status !== "promoted" && row.status !== "discarded") return;
+      terminal.push({
+        index,
+        at: typeof row.decidedAt === "string" && row.decidedAt ? row.decidedAt
+          : typeof row.at === "string" ? row.at : "",
+        bytes: Buffer.byteLength(line, "utf-8") + 1,
+      });
+    } catch { /* 坏行原样保留，不计终态 */ }
+  });
+  if (terminal.length <= keep) return 0;
+  const newestFirst = [...terminal].sort((a, b) =>
+    a.at === b.at ? b.index - a.index : a.at < b.at ? 1 : -1);
+  const drop = new Set(newestFirst.slice(keep).map((r) => r.index));
+  if (!force) {
+    const saving = newestFirst.slice(keep).reduce((sum, r) => sum + r.bytes, 0);
+    if (saving < DRY_RUN_COMPACT_MIN_SAVING_BYTES && saving < size / 4) return 0;
+  }
+  const kept = lines.filter((_line, index) => !drop.has(index));
+  atomicWriteFileSync(path, kept.join("\n").replace(/\n*$/, "\n"), { durability: "sync", mode: 0o600 });
+  return drop.size;
+}
+
+/** 写后自动压缩：失败只 stderr 警告，不拦 record/decide 本身（记录已落盘）。 */
+function autoCompactDryRunsLocked(home: string): void {
+  try {
+    compactDryRunsLocked(home, false);
+  } catch (err) {
+    process.stderr.write(`警告：干跑账本压缩失败（${DRY_RUN_FILE}）：${err instanceof Error ? err.message : String(err)}；记录本身已落盘，账本暂未压缩。\n`);
+  }
+}
+
+/** 显式压缩干跑账本（与 record/decide 同一把 governance 锁）。返回删掉的终态行数。 */
+export function compactDryRuns(home: string): number {
+  return withFileLock(home, "governance", () => compactDryRunsLocked(home, true), { label: "治理账本" });
 }
 
 export function decideDryRun(home: string, id: string, decision: "promoted" | "discarded", by: string): DryRun {
@@ -773,16 +842,9 @@ function decideDryRunLocked(home: string, id: string, decision: "promoted" | "di
     return line;
   });
   if (!replaced) lines.push(JSON.stringify(row));
-  const tmp = join(dirname(path), `.dry-runs-${process.pid}-${randomBytes(4).toString("hex")}`);
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    writeSync(fd, lines.join("\n").replace(/\n*$/, "\n"), null, "utf-8");
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(tmp, path);
+  atomicWriteFileSync(path, lines.join("\n").replace(/\n*$/, "\n"), { durability: "sync", mode: 0o600 });
   appendGovernanceAudit(home, { action: "dry_run_decided", dry_run_id: id, decision, by: row.decidedBy });
+  autoCompactDryRunsLocked(home); // 第 58 批：锁内顺手压缩（阈值/节省够才真写）
   return row;
 }
 

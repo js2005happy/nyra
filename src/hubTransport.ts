@@ -28,6 +28,8 @@ import {
   compactHubLedgers,
   createHubTask,
   decideHubApproval,
+  HubBacklogLimitError,
+  HUB_TASK_TIMEOUT_MS,
   markDeviceOffline,
   markDeviceSeen,
   readHubApprovals,
@@ -35,6 +37,7 @@ import {
   readHubDevices,
   readHubTasks,
   requestHubApproval,
+  sweepHubBacklog,
   verifyHubToken,
   type HubDevice,
   type HubTask,
@@ -872,6 +875,19 @@ export class HubSession {
     rollback?: (() => void) | undefined; onSent?: (() => void) | undefined;
   }>();
   private sentRollbacks: Array<{ key: string; to: string | null; rollback: () => void }> = [];
+  /**
+   * 第 58 批 pendingSends 上限（构造时快照 env，改 env 须重启会话）：
+   * 全局 512（NYRA_LIMIT_HUB_PENDING_SENDS）、单目标 128
+   * （NYRA_LIMIT_HUB_PENDING_SENDS_PER_TARGET）。满时不排队、tick
+   * 不推进状态标记（下一 tick 重试），onError 明示（30 秒节流，
+   * 免得每秒 tick 刷屏）。此前 pendingSends 无上限：对端长期不在线
+   * + 状态变化洪泛能把内存撑爆。
+   */
+  private readonly pendingSendLimit: number;
+  private readonly pendingSendPerTargetLimit: number;
+  private lastPendingFullNoticeAt = 0;
+  /** 第 58 批：过期收尾节流——tick 每秒跑，sweep 最多每 30 秒一次。 */
+  private lastSweepAt = 0;
   private started = false;
   private closeHandler: ((reason: string) => void) | null = null;
 
@@ -886,7 +902,10 @@ export class HubSession {
       // 调用方处理后返回要回给手机的 phone_response（不回就返回 null）。
       onPhoneRequest?: (frame: Extract<HubFrame, { type: "phone_request" }>) => HubFrame | null;
     },
-  ) {}
+  ) {
+    this.pendingSendLimit = limitFromEnv("HUB_PENDING_SENDS", 512, 1, 100000);
+    this.pendingSendPerTargetLimit = limitFromEnv("HUB_PENDING_SENDS_PER_TARGET", 128, 1, 10000);
+  }
 
   get device(): HubDevice {
     return this.opts.device;
@@ -927,10 +946,45 @@ export class HubSession {
     this.client = null;
   }
 
-  private queueSend(key: string, frame: HubFrame, opts?: { rollback?: () => void; onSent?: () => void }): void {
-    if (this.pendingSends.has(key)) return;
+  /**
+   * 第 58 批：pendingSends 还能不能收这一帧。已在队列里的同 key
+   * 算能收（标记推进不丢帧）；全局/单目标任一满了就不能收，
+   * tick 据此不推进状态标记，下一 tick 再试。
+   */
+  private canQueueSend(key: string, frame: HubFrame): boolean {
+    if (this.pendingSends.has(key)) return true;
+    if (this.pendingSends.size >= this.pendingSendLimit) return false;
+    const to = "to" in frame ? frame.to : null;
+    if (to !== null) {
+      let perTarget = 0;
+      for (const pending of this.pendingSends.values()) {
+        if ("to" in pending.frame && pending.frame.to === to) perTarget += 1;
+      }
+      if (perTarget >= this.pendingSendPerTargetLimit) return false;
+    }
+    return true;
+  }
+
+  /** pendingSends 满的明示（30 秒节流，tick 每秒重试不刷屏）。 */
+  private notifyPendingFull(): void {
+    const now = Date.now();
+    if (now - this.lastPendingFullNoticeAt < 30_000) return;
+    this.lastPendingFullNoticeAt = now;
+    this.opts.onError?.(
+      `待发帧队列已满（全局上限 ${this.pendingSendLimit}，NYRA_LIMIT_HUB_PENDING_SENDS；单目标上限 ${this.pendingSendPerTargetLimit}，NYRA_LIMIT_HUB_PENDING_SENDS_PER_TARGET），状态标记未推进，下一轮重试`,
+    );
+  }
+
+  /** 排队发送；队列满返回 false 且不排队（调用方不得推进标记）。 */
+  private queueSend(key: string, frame: HubFrame, opts?: { rollback?: () => void; onSent?: () => void }): boolean {
+    if (this.pendingSends.has(key)) return true;
+    if (!this.canQueueSend(key, frame)) {
+      this.notifyPendingFull();
+      return false;
+    }
     this.pendingSends.set(key, { frame, tries: 0, rollback: opts?.rollback, onSent: opts?.onSent });
     this.flushPending();
+    return true;
   }
 
   private flushPending(): void {
@@ -972,6 +1026,16 @@ export class HubSession {
 
   private tick(): void {
     this.flushPending();
+    // 第 58 批过期收尾（30 秒节流）：过期任务/审批先落终态行，
+    // 下面的状态变化转发在同一 tick 就能把 timeout/expired 发回
+    // 对端（expired 以 approved=false 的决定帧发回提问设备）。
+    const tickNow = Date.now();
+    if (tickNow - this.lastSweepAt >= 30_000) {
+      this.lastSweepAt = tickNow;
+      try { sweepHubBacklog(this.home, tickNow); } catch (err: unknown) {
+        this.opts.onError?.(`Hub 过期收尾失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     // 账本超 4MB 就压缩（内部 stat 判阈值，没超是两次 stat 的成本）。
     try { compactHubLedgers(this.home); } catch { /* 压缩失败不挡转发，下轮再试 */ }
     trimMapFifo(this.taskStatus, 5000);
@@ -986,20 +1050,28 @@ export class HubSession {
         continue;
       }
       if (prev === t.status) continue;
-      this.taskStatus.set(t.taskId, t.status);
       if (t.fromDevice &&
         (t.status === "done" || t.status === "failed" || t.status === "stopped" || t.status === "timeout")) {
         const taskId = t.taskId;
         const advancedTo = t.status;
-        this.queueSend(`result:${taskId}`, {
+        const frame: HubFrame = {
           type: "task_result", from: this.opts.device.name, to: resolveDeviceName(this.home, t.fromDevice),
           task_id: taskId, status: t.status, summary: t.resultSummary ?? "",
-        }, {
+        };
+        // 第 58 批：队列满不推进标记（prev 保持），下一 tick 重排。
+        if (!this.canQueueSend(`result:${taskId}`, frame)) {
+          this.notifyPendingFull();
+          continue;
+        }
+        this.taskStatus.set(t.taskId, t.status);
+        this.queueSend(`result:${taskId}`, frame, {
           // 发送最终失败：标记退回推进前，下一 tick 重新排队。
           rollback: () => {
             if (this.taskStatus.get(taskId) === advancedTo) this.taskStatus.set(taskId, prev);
           },
         });
+      } else {
+        this.taskStatus.set(t.taskId, t.status);
       }
     }
     // 审批：本机发起、指了通知对象、还没发 → 发审批请求；从别处来的审批
@@ -1009,37 +1081,52 @@ export class HubSession {
       if (prev === undefined) {
         this.approvalStatus.set(a.approvalId, a.status);
       } else if (prev !== a.status) {
-        this.approvalStatus.set(a.approvalId, a.status);
         if (a.status !== "pending" && a.originDevice !== this.opts.device.id) {
           const approvalId = a.approvalId;
           const advancedTo = a.status;
-          this.queueSend(`decision:${approvalId}`, {
+          const frame: HubFrame = {
             type: "approval_decision", from: this.opts.device.name, to: resolveDeviceName(this.home, a.originDevice),
             approval_id: approvalId, approved: a.status === "approved",
-          }, {
-            rollback: () => {
-              if (this.approvalStatus.get(approvalId) === advancedTo) this.approvalStatus.set(approvalId, prev);
-            },
-          });
+          };
+          // 第 58 批：队列满不推进标记，下一 tick 重排（expired 也走
+          // 这条，以 approved=false 发回提问设备）。
+          if (!this.canQueueSend(`decision:${approvalId}`, frame)) {
+            this.notifyPendingFull();
+          } else {
+            this.approvalStatus.set(a.approvalId, a.status);
+            this.queueSend(`decision:${approvalId}`, frame, {
+              rollback: () => {
+                if (this.approvalStatus.get(approvalId) === advancedTo) this.approvalStatus.set(approvalId, prev);
+              },
+            });
+          }
+        } else {
+          this.approvalStatus.set(a.approvalId, a.status);
         }
       }
       if (a.status === "pending" && a.originDevice === this.opts.device.id &&
         a.notifyDevice && a.notifyDevice !== this.opts.device.id &&
         !this.approvalRequested.has(a.approvalId)) {
-        this.approvalRequested.add(a.approvalId);
         const approvalId = a.approvalId;
         const notifyDevice = a.notifyDevice;
-        this.queueSend(`request:${approvalId}`, {
+        const frame: HubFrame = {
           type: "approval_request", from: this.opts.device.name, to: resolveDeviceName(this.home, notifyDevice),
           approval_id: approvalId, task_id: a.taskId, conversation_id: a.conversationId,
           origin_device: this.opts.device.name, tool: a.tool, summary: a.summary, target: a.target,
-        }, {
-          rollback: () => { this.approvalRequested.delete(approvalId); },
-          // hub_approval_sent 等帧真发出去才记，不在排队时假记。
-          onSent: () => {
-            recordStandaloneEvent(this.home, "hub_approval_sent", { approval_id: approvalId, device_id: notifyDevice });
-          },
-        });
+        };
+        // 第 58 批：队列满不登记 approvalRequested 标记，下一 tick 重排。
+        if (!this.canQueueSend(`request:${approvalId}`, frame)) {
+          this.notifyPendingFull();
+        } else {
+          this.approvalRequested.add(a.approvalId);
+          this.queueSend(`request:${approvalId}`, frame, {
+            rollback: () => { this.approvalRequested.delete(approvalId); },
+            // hub_approval_sent 等帧真发出去才记，不在排队时假记。
+            onSent: () => {
+              recordStandaloneEvent(this.home, "hub_approval_sent", { approval_id: approvalId, device_id: notifyDevice });
+            },
+          });
+        }
       }
     }
   }
@@ -1090,17 +1177,39 @@ export class HubSession {
           refuse(`本机设备 ${me} 的 Remote control 关着，只回 info 不接任务（nyra hub remote ${me} on 打开）`);
           return;
         }
-        const createdAt = Date.parse(frame.created_at);
-        const task = createHubTask(this.home, {
-          conversationId: frame.conversation_id,
-          turnId: frame.turn_id,
-          targetDevice: this.opts.device.id,
-          text: frame.text,
-          startApp: frame.start_app,
-          now: Number.isFinite(createdAt) ? createdAt : Date.now(),
-          taskId: frame.task_id,
-          fromDevice: frame.from,
-        });
+        // 第 58 批入站时间钳制：不信发送方时钟——created_at 钳到
+        // [接收时刻-15 分钟, 接收时刻+60 秒]（解析不了按接收时刻），
+        // deadline 以本机接收时刻起算 15 分钟。此前直接用发送方
+        // created_at：报一个未来时间能让任务永不过期占名额，报过去
+        // 时间则一落地就 timeout。
+        const receivedAt = Date.now();
+        const claimedAt = Date.parse(frame.created_at);
+        const clampedAt = Number.isFinite(claimedAt)
+          ? Math.min(Math.max(claimedAt, receivedAt - HUB_TASK_TIMEOUT_MS), receivedAt + 60_000)
+          : receivedAt;
+        let task: HubTask;
+        try {
+          task = createHubTask(this.home, {
+            conversationId: frame.conversation_id,
+            turnId: frame.turn_id,
+            targetDevice: this.opts.device.id,
+            text: frame.text,
+            startApp: frame.start_app,
+            now: clampedAt,
+            deadlineBaseAt: receivedAt,
+            taskId: frame.task_id,
+            fromDevice: frame.from,
+          });
+        } catch (err: unknown) {
+          // 第 58 批准入拒绝走已有拒绝路径（error nack + onError），
+          // 不崩会话、不回 task_received；其他落盘错误仍抛给
+          // handleFrame 的 nack 兜底。
+          if (err instanceof HubBacklogLimitError) {
+            refuse(err.message);
+            return;
+          }
+          throw err;
+        }
         this.taskStatus.set(task.taskId, task.status);
         this.client?.send({ type: "task_received", from: me, to: frame.from, task_id: task.taskId });
         recordStandaloneEvent(this.home, "hub_task_received", { task_id: task.taskId, device: frame.from });
@@ -1128,19 +1237,32 @@ export class HubSession {
         if (frame.to !== me) return;
         const existing = readHubApprovals(this.home).find((a) => a.approvalId === frame.approval_id);
         if (existing) return;
-        const approval = requestHubApproval(this.home, {
-          approvalId: frame.approval_id,
-          taskId: frame.task_id,
-          conversationId: frame.conversation_id,
-          // 第 51 批：origin 强制为帧的真实发送方，覆盖自报的
-          // origin_device——决定只能回到发问的那台设备，不能被
-          // 自报字段改道到别的设备。
-          originDevice: frame.from,
-          tool: frame.tool,
-          summary: frame.summary,
-          target: frame.target,
-          notifyDevice: null,
-        });
+        let approval;
+        try {
+          approval = requestHubApproval(this.home, {
+            approvalId: frame.approval_id,
+            taskId: frame.task_id,
+            conversationId: frame.conversation_id,
+            // 第 51 批：origin 强制为帧的真实发送方，覆盖自报的
+            // origin_device——决定只能回到发问的那台设备，不能被
+            // 自报字段改道到别的设备。
+            originDevice: frame.from,
+            tool: frame.tool,
+            summary: frame.summary,
+            target: frame.target,
+            notifyDevice: null,
+          });
+        } catch (err: unknown) {
+          // 第 58 批准入拒绝：回 error nack 给提问设备 + onError
+          // 明示，不崩会话；其他落盘错误仍抛给 handleFrame 兜底。
+          if (err instanceof HubBacklogLimitError) {
+            process.stderr.write(`Hub 入站 approval_request 已拒绝（from ${frame.from}）：${err.message}\n`);
+            this.opts.onError?.(`入站 approval_request 已拒绝（from ${frame.from}）：${err.message}`);
+            this.client?.send({ type: "error", from: me, to: frame.from, message: `审批被拒绝：${err.message}` });
+            return;
+          }
+          throw err;
+        }
         this.approvalStatus.set(approval.approvalId, approval.status);
         recordStandaloneEvent(this.home, "hub_approval_received", { approval_id: approval.approvalId, device: frame.from });
         return;

@@ -12,13 +12,14 @@
 //     （单条删除走做梦的旧候选拒绝流程，启发式删用户记忆太激进）。
 //   - 每轮删除上限：最多删掉已确认条目的 1/5；超了的留到下一轮，
 //     不一次清光（组是原子的：第一组即使超上限也整组处理，其余组须在上限内）。
-import { mkdirSync, appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { listMemoryGateEntries, updateMemoryEntry, restoreMemoryEntry, type MemoryGateEntry } from "./memoryGate.ts";
 import { EvidenceStore } from "./evidence.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { withFileLock } from "./fileLock.ts";
 
 /** 每轮最多删掉已确认条目的几分之一（1/5）。 */
 export const TIDY_MAX_DELETE_FRACTION = 5;
@@ -88,8 +89,19 @@ function appendLedger(home: string, change: TidyChange): void {
  * 超出 listTidyChanges limit 的旧账）原样保留——旧口径拿读到的子集
  * 整本重写，超过 1000 条时旧账被截掉、坏行被抹掉（第 43 批）。
  * 账本读不到（非 ENOENT）抛错，绝不拿子集覆盖。
+ * 第 58 批只修崩溃安全：读-改-写整段套 memory-tidy 锁（多进程
+ * apply/undo 不互相覆盖），落盘改 atomicWriteFileSync sync 档
+ * 0600（旧 writeFileSync 原地截断，崩溃/断电能把整本账写成半截；
+ * 账本是符号链接时 rename 换掉链接本身、不跟随写目标）。
+ * 不开保留裁剪：改动账是 Undo 依据，删旧账等于删可撤回性，
+ * 保留期是机主显式决策（与审计账本只分段不删行同口径）。
  */
 function rewriteLedger(home: string, changes: TidyChange[]): void {
+  withFileLock(resolveNyraHome(home), "memory-tidy",
+    () => rewriteLedgerLocked(home, changes), { label: "记忆整理账本" });
+}
+
+function rewriteLedgerLocked(home: string, changes: TidyChange[]): void {
   const path = ledgerPath(home);
   const byId = new Map(changes.map((c) => [c.id, c]));
   let raw: string;
@@ -118,7 +130,7 @@ function rewriteLedger(home: string, changes: TidyChange[]): void {
     if (!seen.has(c.id)) lines.push(JSON.stringify(c));
   }
   mkdirSync(resolveNyraHome(home), { recursive: true });
-  writeFileSync(path, lines.join("\n").replace(/\n*$/, "\n"), { mode: 0o600 });
+  atomicWriteFileSync(path, lines.join("\n").replace(/\n*$/, "\n"), { durability: "sync", mode: 0o600 });
 }
 
 function recordTidyEvent(home: string, type: string, fields: Record<string, unknown>): void {

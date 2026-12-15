@@ -13,6 +13,7 @@ import { recordStandaloneEvent } from "./runs.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 import { withFileLock } from "./fileLock.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 // ---------------------------------------------------------------- 设备注册
 
@@ -63,6 +64,73 @@ export const APPROVAL_CARD_WAIT_MS = 115 * 1000;
 /** 中继请求超时：180 秒（Poki relay request timeout）。 */
 /** 设备租约上限：15 分钟，与任务上限一致。 */
 export const HUB_LEASE_TTL_MS = 15 * 60 * 1000;
+/** 审批 pending 存活上限：15 分钟（第 58 批，NYRA_LIMIT_HUB_APPROVAL_TTL_MS 可调）。 */
+export const HUB_APPROVAL_TTL_MS = 15 * 60 * 1000;
+/** resultSummary 落账上限（第 58 批）：与帧 summary 的 20000 字上限对齐。 */
+export const HUB_RESULT_SUMMARY_MAX_CHARS = 20000;
+
+// ---------------------------------------------------------------- 非终态积压上限（第 58 批）
+//
+// 此前 queued/running 任务与 pending 审批没有准入闸：对端（或本地
+// 循环）洪泛就能把账本撑到无界，且过期条目永远占着非终态名额。
+// 本批口径：
+// - 准入单点在 createHubTask / requestHubApproval，持 hub 锁内
+//   先过期收尾、再计数、再追加（锁内只做读+追加，事件记录在锁外，
+//   防 recordStandaloneEvent 反过来碰账本造成死锁/长持锁）；
+// - 幂等命中（同 turn+目标 / 同 taskId / 同 approvalId）先于计数，
+//   不占名额；
+// - 超限抛 HubBacklogLimitError，绝不淘汰已有条目——入站路径由
+//   hubTransport 走已有 nack/拒绝路径，本地调用方拿到类型化错误；
+// - 上限可用 NYRA_LIMIT_HUB_* 环境变量调（limitFromEnv 钳区间，
+//   写坏回默认），每次准入现读，改 env 不用重启会话。
+
+export type HubBacklogScope = "global" | "target" | "source" | "origin" | "task";
+
+/** 积压超限的类型化错误：文案带当前计数、上限与可调的 env 名。 */
+export class HubBacklogLimitError extends Error {
+  readonly kind: "task" | "approval";
+  readonly scope: HubBacklogScope;
+  readonly limit: number;
+  readonly current: number;
+  readonly envName: string;
+  constructor(kind: "task" | "approval", scope: HubBacklogScope, limit: number, current: number, envName: string, label: string) {
+    super(`Hub ${kind === "task" ? "任务" : "审批"}积压已满：${label}已有 ${current} 条非终态，上限 ${limit}（${envName} 可调），这次不收，已有条目不淘汰`);
+    this.name = "HubBacklogLimitError";
+    this.kind = kind;
+    this.scope = scope;
+    this.limit = limit;
+    this.current = current;
+    this.envName = envName;
+  }
+}
+
+export interface HubBacklogLimits {
+  tasksGlobal: number;
+  tasksPerTarget: number;
+  tasksPerSource: number;
+  approvalsGlobal: number;
+  approvalsPerOrigin: number;
+  approvalsPerTask: number;
+  approvalTtlMs: number;
+}
+
+/** 当前生效的积压上限（现读 env；默认值见各行）。 */
+export function hubBacklogLimits(): HubBacklogLimits {
+  return {
+    tasksGlobal: limitFromEnv("HUB_TASKS", 256, 1, 100000),
+    tasksPerTarget: limitFromEnv("HUB_TASKS_PER_TARGET", 8, 1, 10000),
+    tasksPerSource: limitFromEnv("HUB_TASKS_PER_SOURCE", 32, 1, 10000),
+    approvalsGlobal: limitFromEnv("HUB_APPROVALS", 128, 1, 100000),
+    approvalsPerOrigin: limitFromEnv("HUB_APPROVALS_PER_ORIGIN", 32, 1, 10000),
+    approvalsPerTask: limitFromEnv("HUB_APPROVALS_PER_TASK", 8, 1, 10000),
+    approvalTtlMs: limitFromEnv("HUB_APPROVAL_TTL_MS", HUB_APPROVAL_TTL_MS, 1000, 7 * 24 * 60 * 60 * 1000),
+  };
+}
+
+/** 任务来源键：跨设备来的记发送方名字，本地建的记会话（单来源上限按它数）。 */
+function hubTaskSourceKey(t: { fromDevice: string | null; conversationId: string }): string {
+  return t.fromDevice ?? `conv:${t.conversationId}`;
+}
 
 function hubDir(home: string): string {
   return join(home, ".nyra");
@@ -173,6 +241,90 @@ export function compactHubLedgers(home: string, keepTerminal = HUB_LEDGER_KEEP_T
     keepTerminal,
   );
   return tasks || approvals;
+}
+
+/** 审批的过期时刻（ms）：新账本读 expiresAt，旧 pending 没有该字段时按 createdAt+TTL 推导。 */
+export function hubApprovalExpiresAtMs(approval: HubApproval): number {
+  const declared = approval.expiresAt ? Date.parse(approval.expiresAt) : Number.NaN;
+  if (Number.isFinite(declared)) return declared;
+  const created = Date.parse(approval.createdAt);
+  const base = Number.isFinite(created) ? created : 0;
+  return base + hubBacklogLimits().approvalTtlMs;
+}
+
+/** pending 审批是否已过 TTL（终态不算过期，终态不可迁出）。 */
+export function isHubApprovalExpired(approval: HubApproval, now = Date.now()): boolean {
+  return approval.status === "pending" && now >= hubApprovalExpiresAtMs(approval);
+}
+
+interface HubSweepOutcome {
+  tasksTimedOut: HubTask[];
+  approvalsExpired: HubApproval[];
+  /** 收尾后的最新任务/审批列表（准入计数直接用，不用重读账本）。 */
+  tasks: HubTask[];
+  approvals: HubApproval[];
+}
+
+/**
+ * 锁内过期收尾（调用方须已持 hub 锁）：过 deadline 的 queued/running
+ * 追加 timeout 终态行，过 TTL 的 pending 审批追加 expired 终态行。
+ * 只追加、不改旧行；已终态的不动（终态不丢、不可迁出）。
+ */
+function sweepHubBacklogLocked(
+  home: string,
+  now: number,
+  which: { tasks: boolean; approvals: boolean },
+): HubSweepOutcome {
+  const tasksTimedOut: HubTask[] = [];
+  const approvalsExpired: HubApproval[] = [];
+  let tasks: HubTask[] = [];
+  let approvals: HubApproval[] = [];
+  if (which.tasks) {
+    tasks = readHubTasks(home).map((t) => {
+      if ((t.status === "queued" || t.status === "running") && isHubTaskExpired(t, now)) {
+        const next: HubTask = {
+          ...t,
+          status: "timeout",
+          resultSummary: (t.resultSummary ?? "超过 15 分钟上限，已超时收尾").slice(0, HUB_RESULT_SUMMARY_MAX_CHARS),
+        };
+        appendHubTask(home, next);
+        tasksTimedOut.push(next);
+        return next;
+      }
+      return t;
+    });
+  }
+  if (which.approvals) {
+    approvals = readHubApprovals(home).map((a) => {
+      if (isHubApprovalExpired(a, now)) {
+        const next: HubApproval = { ...a, status: "expired", decidedAt: new Date(now).toISOString() };
+        ensureHubDir(home);
+        appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), next);
+        approvalsExpired.push(next);
+        return next;
+      }
+      return a;
+    });
+  }
+  return { tasksTimedOut, approvalsExpired, tasks, approvals };
+}
+
+/**
+ * 过期收尾（第 58 批）：把过期 queued/running 任务追加 timeout 行、
+ * 过期 pending 审批追加 expired 行，释放非终态名额。HubSession tick
+ * 节流调用；准入路径在锁内也会先收尾同类账本再计数。返回收尾计数。
+ * 事件在锁外记（hub_task_finished 只记 id/状态/设备，与 finish 同口径）。
+ */
+export function sweepHubBacklog(home: string, now = Date.now()): { tasksTimedOut: number; approvalsExpired: number } {
+  ensureHubDir(home);
+  const outcome = withFileLock(hubDir(home), "hub", () =>
+    sweepHubBacklogLocked(home, now, { tasks: true, approvals: true }), { label: "Hub 账本" });
+  for (const t of outcome.tasksTimedOut) {
+    recordStandaloneEvent(home, "hub_task_finished", {
+      task_id: t.taskId, status: t.status, device_id: t.targetDevice,
+    });
+  }
+  return { tasksTimedOut: outcome.tasksTimedOut.length, approvalsExpired: outcome.approvalsExpired.length };
 }
 
 export function readHubDevices(home: string): HubDevice[] {
@@ -407,8 +559,16 @@ function appendHubTask(home: string, task: HubTask): void {
 }
 
 /**
- * 建一个 hub 任务。幂等：同一个 turn_id + 同一个目标设备，第二次调用
- * 返回第一次建的那条，不重复派发（nanoMuse task 的 idempotency）。
+ * 建一个 hub 任务。幂等：同一个 turn_id + 同一个目标设备（或同一个
+ * taskId），第二次调用返回第一次建的那条，不重复派发
+ * （nanoMuse task 的 idempotency），也不占积压名额。
+ *
+ * 第 58 批准入闸（单点、持 hub 锁）：锁内先把过期任务收尾成
+ * timeout，再数非终态——全局 ≤256（NYRA_LIMIT_HUB_TASKS）、
+ * 单目标 ≤8、单来源 ≤32，超限抛 HubBacklogLimitError 且不淘汰
+ * 已有条目。锁内只做读+追加；created/rejected 事件在锁外记。
+ * 此前 create 未持锁，与 finish/stop 的锁内 CAS 并发时能把终态
+ * 盖回 queued，本批一并收进同一把锁。
  */
 export function createHubTask(home: string, input: {
   conversationId: string;
@@ -417,38 +577,79 @@ export function createHubTask(home: string, input: {
   text: string;
   startApp?: string | null;
   now?: number;
+  /**
+   * 第 58 批：deadline 起算时刻（入站任务传本机接收时刻，createdAt
+   * 仍记钳制后的发送方时间，见 hubTransport 入站钳制）；不传与 now 同。
+   * 过期收尾/计数也以它为准（本机时钟），不信发送方时钟。
+   */
+  deadlineBaseAt?: number;
   /** 第 10 批：跨设备透传时沿用发送方的 taskId（两端账本对得上）。 */
   taskId?: string;
   /** 第 10 批：任务从哪台设备发来的（传输层收到后填）。 */
   fromDevice?: string | null;
 }): HubTask {
   const now = input.now ?? Date.now();
-  const existing = readHubTasks(home).find(
-    (t) => t.turnId === input.turnId && t.targetDevice === input.targetDevice,
-  );
-  if (existing) return existing;
-  const task: HubTask = {
-    taskId: input.taskId ?? randomUUID(),
-    conversationId: input.conversationId,
-    turnId: input.turnId,
-    targetDevice: input.targetDevice,
-    text: input.text,
-    startApp: input.startApp ?? null,
-    fromDevice: input.fromDevice ?? null,
-    createdAt: new Date(now).toISOString(),
-    deadlineAt: new Date(now + HUB_TASK_TIMEOUT_MS).toISOString(),
-    status: "queued",
-    resultSummary: null,
-    returnTo: null,
-  };
-  appendHubTask(home, task);
-  recordStandaloneEvent(home, "hub_task_created", {
-    task_id: task.taskId,
-    conversation_id: task.conversationId,
-    turn_id: task.turnId,
-    device_id: task.targetDevice,
-  });
-  return task;
+  const effectiveNow = input.deadlineBaseAt ?? now;
+  ensureHubDir(home);
+  const outcome = withFileLock(hubDir(home), "hub", ():
+    | { task: HubTask; created: boolean }
+    | { rejected: HubBacklogLimitError } => {
+    const swept = sweepHubBacklogLocked(home, effectiveNow, { tasks: true, approvals: false });
+    const existing = swept.tasks.find(
+      (t) => (t.turnId === input.turnId && t.targetDevice === input.targetDevice) ||
+        (input.taskId !== undefined && t.taskId === input.taskId),
+    );
+    if (existing) return { task: existing, created: false };
+    const limits = hubBacklogLimits();
+    const nonTerminal = swept.tasks.filter((t) => t.status === "queued" || t.status === "running");
+    if (nonTerminal.length >= limits.tasksGlobal) {
+      return { rejected: new HubBacklogLimitError("task", "global", limits.tasksGlobal, nonTerminal.length, "NYRA_LIMIT_HUB_TASKS", "全局") };
+    }
+    const perTarget = nonTerminal.filter((t) => t.targetDevice === input.targetDevice).length;
+    if (perTarget >= limits.tasksPerTarget) {
+      return { rejected: new HubBacklogLimitError("task", "target", limits.tasksPerTarget, perTarget, "NYRA_LIMIT_HUB_TASKS_PER_TARGET", "该目标设备") };
+    }
+    const sourceKey = hubTaskSourceKey({ fromDevice: input.fromDevice ?? null, conversationId: input.conversationId });
+    const perSource = nonTerminal.filter((t) => hubTaskSourceKey(t) === sourceKey).length;
+    if (perSource >= limits.tasksPerSource) {
+      return { rejected: new HubBacklogLimitError("task", "source", limits.tasksPerSource, perSource, "NYRA_LIMIT_HUB_TASKS_PER_SOURCE", "该来源") };
+    }
+    const task: HubTask = {
+      taskId: input.taskId ?? randomUUID(),
+      conversationId: input.conversationId,
+      turnId: input.turnId,
+      targetDevice: input.targetDevice,
+      text: input.text,
+      startApp: input.startApp ?? null,
+      fromDevice: input.fromDevice ?? null,
+      createdAt: new Date(now).toISOString(),
+      deadlineAt: new Date(effectiveNow + HUB_TASK_TIMEOUT_MS).toISOString(),
+      status: "queued",
+      resultSummary: null,
+      returnTo: null,
+    };
+    appendHubTask(home, task);
+    return { task, created: true };
+  }, { label: "Hub 账本" });
+  if ("rejected" in outcome) {
+    // 只记计数/原因，不记任务正文。
+    recordStandaloneEvent(home, "hub_task_rejected", {
+      scope: outcome.rejected.scope,
+      limit: outcome.rejected.limit,
+      current: outcome.rejected.current,
+      device_id: input.targetDevice,
+    });
+    throw outcome.rejected;
+  }
+  if (outcome.created) {
+    recordStandaloneEvent(home, "hub_task_created", {
+      task_id: outcome.task.taskId,
+      conversation_id: outcome.task.conversationId,
+      turn_id: outcome.task.turnId,
+      device_id: outcome.task.targetDevice,
+    });
+  }
+  return outcome.task;
 }
 
 /** 任务是否已过 15 分钟上限。 */
@@ -480,6 +681,11 @@ function updateHubTaskLocked(home: string, taskId: string, patch: Partial<HubTas
   const t = tasks.find((x) => x.taskId === taskId);
   if (!t) return null;
   if (isHubTaskTerminal(t.status)) return { task: t, changed: false };
+  // 第 58 批：resultSummary 落账截 20000 字（finish/stop/回传结果
+  // 都经这里，与帧 summary 上限对齐，不让一条摘要撑大账本）。
+  if (typeof patch.resultSummary === "string" && patch.resultSummary.length > HUB_RESULT_SUMMARY_MAX_CHARS) {
+    patch = { ...patch, resultSummary: patch.resultSummary.slice(0, HUB_RESULT_SUMMARY_MAX_CHARS) };
+  }
   Object.assign(t, patch);
   // 账本是 append-only：更新写一条新记录，读时后一条覆盖前一条。
   appendHubTask(home, t);
@@ -558,7 +764,7 @@ export function applyHubTaskResult(
 
 // ---------------------------------------------------------------- 审批回原设备
 
-export type HubApprovalStatus = "pending" | "approved" | "denied";
+export type HubApprovalStatus = "pending" | "approved" | "denied" | "expired";
 
 export interface HubApproval {
   approvalId: string;
@@ -572,6 +778,10 @@ export interface HubApproval {
   target: string | null;
   status: HubApprovalStatus;
   createdAt: string;
+  /** 第 58 批：pending 过期时刻（createdAt+TTL，默认 15 分钟，
+   * NYRA_LIMIT_HUB_APPROVAL_TTL_MS）；旧账本没有这个字段，过期判断
+   * 按 createdAt+TTL 推导（hubApprovalExpiresAtMs）。 */
+  expiresAt?: string | null;
   decidedAt: string | null;
   /** 第 51 批：真实决定者（传输层填决定帧的发送方名字，本地 CLI 填
    * 本机设备名或 local）；旧账本没有这个字段，读出来是 undefined。 */
@@ -598,7 +808,15 @@ export function readHubApprovals(home: string): HubApproval[] {
   return [...latest.values()];
 }
 
-/** 在一台设备上发起审批：记录提问设备，决定要回到这台设备。 */
+/**
+ * 在一台设备上发起审批：记录提问设备，决定要回到这台设备。
+ *
+ * 第 58 批准入闸（单点、持 hub 锁）：锁内先把过期 pending 收尾成
+ * expired，再数 pending——全局 ≤128（NYRA_LIMIT_HUB_APPROVALS）、
+ * 单 origin ≤32、单 task ≤8，超限抛 HubBacklogLimitError 且不淘汰
+ * 已有条目。同 approvalId 幂等命中返回已有条目、不占名额。
+ * 锁内只做读+追加；requested/rejected 事件在锁外记。
+ */
 export function requestHubApproval(home: string, input: {
   taskId: string;
   conversationId: string;
@@ -610,29 +828,68 @@ export function requestHubApproval(home: string, input: {
   approvalId?: string;
   /** 第 10 批：审批请求要发给哪台设备（传输层用）。 */
   notifyDevice?: string | null;
+  /** 第 58 批：时钟注入（测试/入站以本机接收时刻为准）；不传用本机时钟。 */
+  now?: number;
 }): HubApproval {
-  const approval: HubApproval = {
-    approvalId: input.approvalId ?? randomUUID(),
-    taskId: input.taskId,
-    conversationId: input.conversationId,
-    originDevice: input.originDevice,
-    tool: input.tool,
-    summary: input.summary,
-    target: input.target ?? null,
-    status: "pending",
-    createdAt: new Date().toISOString(),
-    decidedAt: null,
-    decidedBy: null,
-    notifyDevice: input.notifyDevice ?? null,
-  };
+  const now = input.now ?? Date.now();
   ensureHubDir(home);
-  appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), approval);
-  recordStandaloneEvent(home, "hub_approval_requested", {
-    approval_id: approval.approvalId,
-    task_id: approval.taskId,
-    device_id: approval.originDevice,
-  });
-  return approval;
+  const outcome = withFileLock(hubDir(home), "hub", ():
+    | { approval: HubApproval; created: boolean }
+    | { rejected: HubBacklogLimitError } => {
+    const swept = sweepHubBacklogLocked(home, now, { tasks: false, approvals: true });
+    if (input.approvalId !== undefined) {
+      const existing = swept.approvals.find((a) => a.approvalId === input.approvalId);
+      if (existing) return { approval: existing, created: false };
+    }
+    const limits = hubBacklogLimits();
+    const pending = swept.approvals.filter((a) => a.status === "pending");
+    if (pending.length >= limits.approvalsGlobal) {
+      return { rejected: new HubBacklogLimitError("approval", "global", limits.approvalsGlobal, pending.length, "NYRA_LIMIT_HUB_APPROVALS", "全局") };
+    }
+    const perOrigin = pending.filter((a) => a.originDevice === input.originDevice).length;
+    if (perOrigin >= limits.approvalsPerOrigin) {
+      return { rejected: new HubBacklogLimitError("approval", "origin", limits.approvalsPerOrigin, perOrigin, "NYRA_LIMIT_HUB_APPROVALS_PER_ORIGIN", "该提问设备") };
+    }
+    const perTask = pending.filter((a) => a.taskId === input.taskId).length;
+    if (perTask >= limits.approvalsPerTask) {
+      return { rejected: new HubBacklogLimitError("approval", "task", limits.approvalsPerTask, perTask, "NYRA_LIMIT_HUB_APPROVALS_PER_TASK", "该任务") };
+    }
+    const approval: HubApproval = {
+      approvalId: input.approvalId ?? randomUUID(),
+      taskId: input.taskId,
+      conversationId: input.conversationId,
+      originDevice: input.originDevice,
+      tool: input.tool,
+      summary: input.summary,
+      target: input.target ?? null,
+      status: "pending",
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + limits.approvalTtlMs).toISOString(),
+      decidedAt: null,
+      decidedBy: null,
+      notifyDevice: input.notifyDevice ?? null,
+    };
+    appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), approval);
+    return { approval, created: true };
+  }, { label: "Hub 账本" });
+  if ("rejected" in outcome) {
+    // 只记计数/原因，不记审批正文。
+    recordStandaloneEvent(home, "hub_approval_rejected", {
+      scope: outcome.rejected.scope,
+      limit: outcome.rejected.limit,
+      current: outcome.rejected.current,
+      device_id: input.originDevice,
+    });
+    throw outcome.rejected;
+  }
+  if (outcome.created) {
+    recordStandaloneEvent(home, "hub_approval_requested", {
+      approval_id: outcome.approval.approvalId,
+      task_id: outcome.approval.taskId,
+      device_id: outcome.approval.originDevice,
+    });
+  }
+  return outcome.approval;
 }
 
 /**
@@ -640,18 +897,26 @@ export function requestHubApproval(home: string, input: {
  * decidedBy 记真实决定者（第 51 批）：传输层传决定帧的发送方名字，
  * 本地 CLI 传本机设备名；不传记 null（旧调用方兼容）。
  */
-export function decideHubApproval(home: string, approvalId: string, approved: boolean, decidedBy?: string): HubApproval | null {
+export function decideHubApproval(home: string, approvalId: string, approved: boolean, decidedBy?: string, now = Date.now()): HubApproval | null {
   // 第 45 批：锁内 CAS——并发双决定只有一个落盘，后到者读到终态
   // 返回 null，deny 不会被后到的 approve 盖掉（或反之）。
+  // 第 58 批：过期 pending 不得批准——先在锁内追加 expired 终态行
+  // 收尾，再返回 null（与已决定同口径，调用方报“找不到待批的审批”）。
+  ensureHubDir(home);
   const updated = withFileLock(hubDir(home), "hub", () => {
     const approvals = readHubApprovals(home);
     const a = approvals.find((x) => x.approvalId === approvalId);
     if (!a || a.status !== "pending") return null;
+    if (isHubApprovalExpired(a, now)) {
+      appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), {
+        ...a, status: "expired", decidedAt: new Date(now).toISOString(),
+      });
+      return null;
+    }
     const next: HubApproval = {
       ...a, status: approved ? "approved" : "denied",
-      decidedAt: new Date().toISOString(), decidedBy: decidedBy ?? a.decidedBy ?? null,
+      decidedAt: new Date(now).toISOString(), decidedBy: decidedBy ?? a.decidedBy ?? null,
     };
-    ensureHubDir(home);
     appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), next);
     return next;
   }, { label: "Hub 账本" });
@@ -664,8 +929,9 @@ export function decideHubApproval(home: string, approvalId: string, approved: bo
   return updated;
 }
 
-export function pendingHubApprovals(home: string): HubApproval[] {
-  return readHubApprovals(home).filter((a) => a.status === "pending");
+/** 还能批的 pending（第 58 批：已过 TTL 的不算，哪怕 sweep 还没追加 expired 行）。 */
+export function pendingHubApprovals(home: string, now = Date.now()): HubApproval[] {
+  return readHubApprovals(home).filter((a) => a.status === "pending" && !isHubApprovalExpired(a, now));
 }
 
 // ---------------------------------------------------------------- 设备租约

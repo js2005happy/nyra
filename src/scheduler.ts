@@ -9,7 +9,7 @@ import { recordStandaloneEvent } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
-import { limitFromEnv, appendLedgerLine, rotateLedgerIfNeeded } from "./resourceLimits.ts";
+import { limitFromEnv, appendLedgerLine, readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class ScheduleError extends Error {
   constructor(message: string) { super(message); this.name = "ScheduleError"; }
@@ -437,9 +437,11 @@ export function recordScheduleReturns(home: string, results: TaskRunResult[]): S
 
 export function readScheduleReturns(home: string): ScheduleReturnReceipt[] {
   const path = join(home, ".nyra", SCHEDULE_RETURNS_FILE);
-  if (!existsSync(path)) return [];
   const out: ScheduleReturnReceipt[] = [];
-  for (const line of readFileSync(path, "utf-8").split("\n")) {
+  // 第 58 批：回执账本第 56 批已接分段轮转，读者须读全部段
+  // （当前段不存在时归档段仍要读；此前只读当前段，轮转后旧
+  // 回执凭空消失）。
+  for (const line of readLedgerAllLines(path).lines) {
     const t = line.trim();
     if (!t) continue;
     try {
