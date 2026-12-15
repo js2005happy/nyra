@@ -250,8 +250,11 @@ export class SlackAdapter implements ChannelAdapter {
       return; // 非 JSON 帧丢弃
     }
     if (!envelope || typeof envelope.envelope_id !== "string") return;
-    // 3 秒内 ack（envelope_id 回给服务器，别的都别提）。
-    this.sendEnvelope({ envelope_id: envelope.envelope_id });
+    // 3 秒内 ack（envelope_id 回给服务器，别的都别提）。ack 发不出去
+    // 服务器会重投这条事件，要可见（第 44 批）。
+    if (!this.sendEnvelope({ envelope_id: envelope.envelope_id })) {
+      process.stderr.write("Slack Socket Mode ack 发送失败（连接不可用），服务器可能重投该事件\n");
+    }
     if (envelope.type === "disconnect") {
       // 服务器要求拆掉重连拿新 URL（reason 常为 refresh_requested）。
       this.teardownSocket();
@@ -281,8 +284,18 @@ export class SlackAdapter implements ChannelAdapter {
     }
   }
 
-  private sendEnvelope(body: Record<string, unknown>): void {
-    try { this.ws?.send(JSON.stringify(body)); } catch { /* 发送失败交给 onclose */ }
+  /**
+   * 发一帧信封，返回是否真的发出去（第 44 批）：没连接或 send 抛错
+   * 都返回 false，调用方据此报错/记日志，不再静默吞掉。
+   */
+  private sendEnvelope(body: Record<string, unknown>): boolean {
+    if (!this.ws) return false;
+    try {
+      this.ws.send(JSON.stringify(body));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private teardownSocket(): void {
@@ -424,7 +437,9 @@ export class SlackAdapter implements ChannelAdapter {
    * 只写结论，不带敏感信息。
    */
   async answerCallback(callbackId: string, text: string): Promise<void> {
-    this.sendEnvelope({
+    // 第 44 批：ack 发不出去就抛错（与 Telegram/Discord 的 REST ack
+    // 同口径），此前静默吞掉、客户端一直转圈没人知道。
+    const ok = this.sendEnvelope({
       type: "interaction",
       payload: {
         type: "ack",
@@ -432,6 +447,7 @@ export class SlackAdapter implements ChannelAdapter {
         text,
       },
     });
+    if (!ok) throw new Error("Slack 回应按钮点击失败：Socket Mode 连接不可用");
   }
 
   /**

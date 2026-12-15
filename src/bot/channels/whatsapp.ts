@@ -115,11 +115,14 @@ export class WhatsAppAdapter implements ChannelAdapter {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-      if (!res.ok) {
-        // 只报 HTTP 状态：Authorization 头里含 token，绝不能进错误文案。
-        throw new Error(`WhatsApp API 调用失败（HTTP ${res.status}）`);
+      const data = (await res.json().catch(() => null)) as { error?: { code?: number | string; message?: string } } | null;
+      if (!res.ok || data?.error) {
+        // 带 Graph error.code 便于定位（第 44 批）；只带 code 与状态，
+        // Authorization 头里的 token 绝不进错误文案。
+        const code = data?.error?.code;
+        throw new Error(`WhatsApp API 调用失败（HTTP ${res.status}${code !== undefined ? `，Graph error.code ${code}` : ""}）`);
       }
-      return (await res.json()) as T;
+      return data as T;
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") throw new Error("WhatsApp API 调用超时");
       throw err;
@@ -241,7 +244,11 @@ export class WhatsAppAdapter implements ChannelAdapter {
     // 发纯文本（审批提示里的 /approve <id> 指令可直接回复）；interactive
     // 按钮是后续批（需要按钮回发 → interactive 归一化的完整闭环）。
     const sent = await this.callApi<{ messages?: { id?: string }[] }>(body);
-    return sent.messages?.[0]?.id ?? "";
+    // 第 44 批：2xx 却没返回消息 id = 投递结果未知，照 Slack 口径抛错，
+    // 不能回空 id 让上层以为发成功了（占位/审批提示会挂在空 id 上）。
+    const id = sent.messages?.[0]?.id;
+    if (!id) throw new Error("WhatsApp 未返回消息 id");
+    return id;
   }
 
   async editText(chatId: string, messageId: string, text: string): Promise<void> {

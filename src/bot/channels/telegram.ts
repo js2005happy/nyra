@@ -250,7 +250,10 @@ export class TelegramAdapter implements ChannelAdapter {
         ),
       };
     }
-    const sent = await this.callApi<{ message_id: number }>("sendMessage", body);
+    const sent = await this.callApi<{ message_id?: number }>("sendMessage", body);
+    // 第 44 批：2xx 却没返回消息 id = 投递结果未知，照 Slack 口径抛错
+    // （此前 String(undefined) 把 "undefined" 当 id，上层编辑占位必挂）。
+    if (typeof sent.message_id !== "number") throw new Error("Telegram 未返回消息 id");
     return String(sent.message_id);
   }
 

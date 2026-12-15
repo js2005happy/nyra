@@ -99,6 +99,8 @@ export class DiscordAdapter implements ChannelAdapter {
   private ws: DiscordWebSocketLike | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatInterval = DISCORD_HEARTBEAT_FALLBACK_MS;
+  /** 上一拍心跳是否收到 ACK（第 44 批看门狗：没收到 = 僵尸连接，断开重连）。 */
+  private heartbeatAcked = true;
   private seq: number | null = null;
   private sessionId: string | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -167,10 +169,15 @@ export class DiscordAdapter implements ChannelAdapter {
     const ws = this.webSocketFactory(DISCORD_GATEWAY_URL);
     this.ws = ws;
     ws.onopen = () => {
-      this.sendGateway({ op: 2, d: this.identifyPayload() });
+      if (!this.sendGateway({ op: 2, d: this.identifyPayload() })) {
+        // IDENTIFY 没发出去这条连接就没用：关掉走 onclose 重连，别挂死。
+        process.stderr.write("Discord Gateway IDENTIFY 发送失败，断开重连\n");
+        try { ws.close(4000, "identify send failed"); } catch { /* onclose 兜底 */ }
+      }
     };
     ws.onmessage = (ev) => this.onGatewayMessage(ev);
     ws.onclose = () => {
+      if (this.ws !== ws) return; // 旧连接迟到的 onclose 不许拆新连接
       this.teardownHeartbeat();
       this.ws = null;
       if (!this.closed && this.autoReconnect) this.scheduleReconnect();
@@ -187,8 +194,18 @@ export class DiscordAdapter implements ChannelAdapter {
     };
   }
 
-  private sendGateway(payload: Record<string, unknown>): void {
-    try { this.ws?.send(JSON.stringify(payload)); } catch { /* 发送失败交给 onclose */ }
+  /**
+   * 发一帧 Gateway 载荷，返回是否真的发出去（第 44 批）：没连接或
+   * send 抛错都返回 false，调用方据此断开重连/记日志，不再静默吞。
+   */
+  private sendGateway(payload: Record<string, unknown>): boolean {
+    if (!this.ws) return false;
+    try {
+      this.ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private onGatewayMessage(ev: { data: unknown }): void {
@@ -205,10 +222,12 @@ export class DiscordAdapter implements ChannelAdapter {
         if (typeof d.heartbeat_interval === "number" && d.heartbeat_interval > 0) {
           this.heartbeatInterval = d.heartbeat_interval;
         }
+        this.heartbeatAcked = true;
         this.startHeartbeat();
         break;
       }
-      case 11: // HEARTBEAT_ACK：心跳被确认，无需动作。
+      case 11: // HEARTBEAT_ACK：心跳被确认，看门狗复位。
+        this.heartbeatAcked = true;
         break;
       case 0: { // DISPATCH：事件。
         this.onDispatch(msg.t, msg.d);
@@ -220,7 +239,9 @@ export class DiscordAdapter implements ChannelAdapter {
       case 9: // INVALID_SESSION：会话失效，清掉 session 重新 IDENTIFY。
         this.sessionId = null;
         this.seq = null;
-        this.sendGateway({ op: 2, d: this.identifyPayload() });
+        if (!this.sendGateway({ op: 2, d: this.identifyPayload() })) {
+          process.stderr.write("Discord Gateway 重新 IDENTIFY 发送失败，等待断线重连\n");
+        }
         break;
       default:
         break;
@@ -252,7 +273,27 @@ export class DiscordAdapter implements ChannelAdapter {
   private startHeartbeat(): void {
     this.teardownHeartbeat();
     this.heartbeatTimer = setInterval(() => {
-      this.sendGateway({ op: 1, d: this.seq });
+      // 第 44 批看门狗：上一拍心跳没等到 ACK（或这一拍根本发不出去）
+      // = 僵尸连接——表面连着、实际收不到任何事件。主动断开走重连，
+      // 此前只发心跳不等 ACK，僵尸连接能挂到进程重启。
+      if (!this.heartbeatAcked) {
+        process.stderr.write("Discord Gateway 心跳未收到 ACK，判定僵尸连接，断开重连\n");
+        const ws = this.ws;
+        this.teardownHeartbeat();
+        this.ws = null;
+        try { ws?.close(4000, "heartbeat ack timeout"); } catch { /* 已断开 */ }
+        if (!this.closed && this.autoReconnect) this.scheduleReconnect();
+        return;
+      }
+      this.heartbeatAcked = false;
+      if (!this.sendGateway({ op: 1, d: this.seq })) {
+        process.stderr.write("Discord Gateway 心跳发送失败，断开重连\n");
+        const ws = this.ws;
+        this.teardownHeartbeat();
+        this.ws = null;
+        try { ws?.close(4000, "heartbeat send failed"); } catch { /* 已断开 */ }
+        if (!this.closed && this.autoReconnect) this.scheduleReconnect();
+      }
     }, this.heartbeatInterval);
     this.heartbeatTimer.unref?.();
   }
@@ -368,7 +409,10 @@ export class DiscordAdapter implements ChannelAdapter {
       }));
       body.components = components;
     }
-    const sent = await this.callApi<{ id: string }>("POST", `/channels/${msg.chatId}/messages`, body);
+    const sent = await this.callApi<{ id?: string }>("POST", `/channels/${msg.chatId}/messages`, body);
+    // 第 44 批：2xx 却没返回消息 id = 投递结果未知，照 Slack 口径抛错，
+    // 不能回 undefined 让上层以为发成功了。
+    if (!sent?.id) throw new Error("Discord 未返回消息 id");
     return sent.id;
   }
 
