@@ -61,6 +61,32 @@ export const HUB_PEER_SILENT_MS = 90 * 1000;
 
 const HUB_RELAY_CONFIG_FILE = "hub-relay.json";
 
+/**
+ * 第 66 批：明文 ws 连非回环主机的警告（纯函数，null = 不警告）。
+ * 只有 ws:// 且主机不是本机回环才警告：wss:// 有 TLS、回环不出
+ * 本机，都不警告。回环判定：localhost（含 *.localhost）、
+ * 127.0.0.0/8、::1（URL 解析后 hostname 带方括号，一并认）。
+ * 0.0.0.0 不是回环——relay 绑 0.0.0.0 时用同一函数判，照样警告。
+ * 地址解析不了返回 null（格式校验归调用方，这里只管明文口径）。
+ */
+export function hubPlaintextWarning(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "ws:") return null;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const loopback =
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "::1" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  if (loopback) return null;
+  return `注意：${url} 是明文 ws:// 且主机不是本机回环，任务内容与设备 token 会在网络上明文传输，只在可信网络里用；跨公网请改走 wss://（TLS）中继。`;
+}
+
 // ---------------------------------------------------------------- 帧协议
 
 export type HubFrame =

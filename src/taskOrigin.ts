@@ -16,7 +16,7 @@
 // 不出来时宁可把任务降级成对端（写操作进提议门），也不能把一条
 // 本该是 peer 的任务洗白成 local 直接执行。派发那一侧在 addTask
 // 时一定会写，写失败直接让派发报错，不静默丢来源。
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import type { TaskOrigin } from "./contentLabels.ts";
@@ -100,4 +100,98 @@ export function readTaskOrigin(home: string | null | undefined, runId: string): 
   } catch {
     return "peer";
   }
+}
+
+// ---------------------------------------------------------------------------
+// 第 66 批：会话来源解析（记忆抽取围栏用）。
+//
+// 第 52 批的 origin 围栏只接了 agent 对话结束那一条抽取路径；dream 夜间
+// 扫盘与 `nyra memory extract` 手动提炼读的是落盘会话，手里没有 origin，
+// 此前只靠摘要/重读前缀过滤——对端任务（邮件/事件/MCP 派发、a2a 服务端、
+// Bot 访客）的会话文件同样躺在 sessions/ 里，其中的“记住……”会被当成
+// 机主表态抽进候选队列。这里把会话来源补齐，三路证据任一命中 peer 即
+// 整会话按 peer（与 52 批“peer 会话整体不抽取”同口径）：
+//   1. 会话 id 以 a2a- 开头（a2a 服务端会话的命名约定）；
+//   2. 任一用户回合带 origin:"peer" 标注；
+//   3. tasks/runs 运行记录的 session_id 对上本会话，且该 run 在任务
+//      来源账本里记的是 peer（账本损坏时与 readTaskOrigin 同口径，
+//      对得上的 run 一律按 peer，不洗白）。
+// 三路都无证据时按 local（老会话与本机主对话的正常口径，与
+// readTaskOrigin 没记过返回 null、调用方按 local 一致）。
+// ---------------------------------------------------------------------------
+
+/** 扫运行记录建会话来源表时每个目录最多看多少个 run（新在前）。 */
+export const SESSION_ORIGIN_SCAN_MAX = 5000;
+
+/** 纯函数：只看会话 id 与消息标注判来源（不读盘）。 */
+export function sessionOriginFromMessages(
+  sessionId: string,
+  messages?: readonly Record<string, unknown>[] | null,
+): TaskOrigin {
+  if (sessionId.startsWith("a2a-")) return "peer";
+  if (messages) {
+    for (const m of messages) {
+      if (m.role === "user" && m.origin === "peer") return "peer";
+    }
+  }
+  return "local";
+}
+
+/**
+ * 一次扫 tasks/runs 两个运行目录，建 session_id → origin 表（dream
+ * 扫多个会话时建一次复用）。同一会话对上多个 run 时 peer 优先，
+ * 不被后读到的 local 覆盖。读不出的运行记录跳过，不抛错。
+ */
+export function buildSessionOriginMap(home: string | null | undefined): Map<string, TaskOrigin> {
+  const out = new Map<string, TaskOrigin>();
+  let store: TaskOriginStore | null = null;
+  let ledgerCorrupt = false;
+  try {
+    store = loadTaskOrigins(home);
+  } catch {
+    ledgerCorrupt = true;
+  }
+  const base = resolveNyraHome(home ?? undefined);
+  for (const dir of ["tasks", "runs"]) {
+    const root = join(base, dir);
+    let names: string[];
+    try {
+      if (!existsSync(root) || lstatSync(root).isSymbolicLink()) continue;
+      // run id 带时间戳前缀，字典序即新旧序；只看最新的一批，防无界扫盘。
+      names = readdirSync(root).sort().reverse().slice(0, SESSION_ORIGIN_SCAN_MAX);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      try {
+        const statePath = join(root, name, "state.json");
+        if (!existsSync(statePath) || lstatSync(statePath).isSymbolicLink()) continue;
+        const state = JSON.parse(readFileSync(statePath, "utf-8")) as Record<string, unknown>;
+        const sessionId = typeof state.session_id === "string" ? state.session_id : null;
+        const runId = typeof state.run_id === "string" ? state.run_id : name;
+        if (!sessionId) continue;
+        const recorded = store?.origins[runId];
+        const origin: TaskOrigin = ledgerCorrupt || (recorded !== undefined && recorded !== "local")
+          ? "peer"
+          : "local";
+        if (origin === "peer" || !out.has(sessionId)) out.set(sessionId, origin);
+      } catch { /* 单个运行记录读不出就跳过，不拦整表 */ }
+    }
+  }
+  return out;
+}
+
+/**
+ * 判一个落盘会话的来源：先看 id/消息标注，再对运行记录表。
+ * originMap 给了就复用（dream 批量扫），没给就现建一张。
+ */
+export function resolveSessionOrigin(
+  home: string | null | undefined,
+  sessionId: string,
+  messages?: readonly Record<string, unknown>[] | null,
+  originMap?: Map<string, TaskOrigin>,
+): TaskOrigin {
+  if (sessionOriginFromMessages(sessionId, messages) === "peer") return "peer";
+  const map = originMap ?? buildSessionOriginMap(home);
+  return map.get(sessionId) === "peer" ? "peer" : "local";
 }

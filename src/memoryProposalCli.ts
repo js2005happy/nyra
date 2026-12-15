@@ -25,6 +25,7 @@ import {
   rejectMemoryProposal, type MemoryProposal,
 } from "./memoryProposals.ts";
 import { loadSession } from "./memory.ts";
+import { resolveSessionOrigin } from "./taskOrigin.ts";
 import { EvidenceStore } from "./evidence.ts";
 
 function usage(): string {
@@ -107,8 +108,14 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
       process.stderr.write(`找不到会话 ${sessionId}。\n`);
       return 1;
     }
-    const res = extractMemoryProposals(home, sessionId, messages);
-    if (res.added > 0) {
+    // 第 66 批：手动提炼也传会话 origin（a2a- 前缀 / 消息标注 / 任务
+    // 来源账本）——对端会话里的“记住……”不是机主表态，整体不提炼，
+    // 与第 52 批 agent 路径、dream 扫盘同口径。
+    const origin = resolveSessionOrigin(home, sessionId, messages);
+    const res = extractMemoryProposals(home, sessionId, messages, { origin });
+    if (origin === "peer") {
+      process.stdout.write(`会话 ${sessionId} 是对端来源（origin=peer），不提炼候选记忆。\n`);
+    } else if (res.added > 0) {
       process.stdout.write(`从会话 ${sessionId} 提炼出 ${res.added} 条候选记忆（待确认，未进库）：\n`);
       for (const p of listMemoryProposals(home, { status: "pending" }).filter((x) => x.sourceSession === sessionId).slice(0, res.added)) {
         process.stdout.write(formatProposalLine(p) + "\n");
@@ -121,9 +128,11 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
     if (argv.includes("--model")) {
       const { runModelExtraction, listSemanticFacts, normalizeFactContent } = await import("./semanticFacts.ts");
       const { addProposalDrafts } = await import("./memoryProposals.ts");
-      const fr = await runModelExtraction(home, sessionId, { messages });
+      const fr = await runModelExtraction(home, sessionId, { messages, origin });
       if (fr.skippedReason) {
-        process.stdout.write(`模型抽取没跑：${fr.skippedReason}。\n`);
+        process.stdout.write(fr.skippedReason === "peer-origin"
+          ? "模型抽取没跑：对端来源会话不提炼。\n"
+          : `模型抽取没跑：${fr.skippedReason}。\n`);
       } else if (fr.drafts.length) {
         const known = new Set<string>();
         try {
@@ -131,7 +140,7 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
             known.add(normalizeFactContent(f.content));
           }
         } catch { /* 读事实库失败只影响去重 */ }
-        const queued = addProposalDrafts(home, sessionId, fr.drafts, { isKnown: (norm) => known.has(norm) });
+        const queued = addProposalDrafts(home, sessionId, fr.drafts, { origin, isKnown: (norm) => known.has(norm) });
         if (queued.added > 0) {
           process.stdout.write(`模型又提炼出 ${queued.added} 条语义事实候选（待确认，未进库）。\n`);
         } else {

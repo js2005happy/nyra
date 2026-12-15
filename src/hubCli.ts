@@ -37,6 +37,7 @@ import {
 } from "./hub.ts";
 import {
   HUB_DEFAULT_PORT,
+  hubPlaintextWarning,
   HubRelay,
   HubSession,
   readHubRelayConfig,
@@ -236,8 +237,11 @@ export async function handleHub(argv: string[], home: string): Promise<number> {
       process.stderr.write(`主机只支持 127.0.0.1（本机）或 0.0.0.0（局域网）：${host}\n`);
       return 2;
     }
-    if (host === "0.0.0.0") {
-      process.stderr.write("注意：中继绑 0.0.0.0 会在局域网内暴露（明文 ws://），请确认只在可信网络里用。旧注册（无 token 哈希）的设备在非回环绑定下会被拒绝，须先在本机重新 nyra hub register 生成 token。\n");
+    // 第 66 批：与 connect 同一明文口径（hubPlaintextWarning）——
+    // 绑 0.0.0.0 非回环才警告，绑回环不警告。
+    const relayWarning = hubPlaintextWarning(`ws://${host}:${port}`);
+    if (relayWarning) {
+      process.stderr.write(`${relayWarning}中继绑 ${host} 会在局域网内暴露。旧注册（无 token 哈希）的设备在非回环绑定下会被拒绝，须先在本机重新 nyra hub register 生成 token。\n`);
     }
     let relay: HubRelay;
     try {
@@ -263,6 +267,9 @@ export async function handleHub(argv: string[], home: string): Promise<number> {
       process.stderr.write(`中继地址不对：${url}（应为 ws://主机:端口）\n`);
       return 2;
     }
+    // 第 66 批：建 session 前先把明文风险说清（ws 非回环才警告）。
+    const connectWarning = hubPlaintextWarning(url);
+    if (connectWarning) process.stderr.write(`${connectWarning}\n`);
     let device = findHubDeviceByName(home, asName);
     if (!device) {
       const registered = registerHubDevice(home, { name: asName, kind: "computer" });

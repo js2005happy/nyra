@@ -279,8 +279,12 @@ export function addProposalDrafts(
   home: string | undefined,
   sessionId: string,
   drafts: readonly MemoryProposalDraft[],
-  opts: { now?: Date; isKnown?: (normalizedContent: string) => boolean } = {},
+  opts: { now?: Date; isKnown?: (normalizedContent: string) => boolean; origin?: string | undefined } = {},
 ): ExtractResult {
+  // 第 66 批：模型抽取草稿入队同样过 origin 围栏——peer 会话的草稿
+  // 一条都不进候选队列（调用方 dream / memory extract 传解析出的
+  // 会话来源；规则抽取那条在 extractMemoryProposals 已拦）。
+  if (opts.origin === "peer") return { added: 0, skipped: drafts.length, total: 0 };
   try {
     return withProposalsLock(home, () => addProposalDraftsLocked(home, sessionId, drafts, opts));
   } catch {
@@ -360,8 +364,10 @@ export function extractMemoryProposals(
   messages?: readonly Record<string, unknown>[],
   opts: { now?: Date; origin?: string | undefined } = {},
 ): ExtractResult {
-  // 第 52 批：origin=peer 的会话整体不抽取（调用方 agent 传 this.origin；
-  // 没传 origin 的老调用方仍靠 extractCandidates 的摘要/重读前缀过滤）。
+  // 第 52 批：origin=peer 的会话整体不抽取（agent 传 this.origin；
+  // 第 66 批起 dream / memory extract 传 resolveSessionOrigin 解析
+  // 出的落盘会话来源）。摘要/重读前缀过滤在 extractCandidates 里
+  // 仍保留，是 origin 之外的第二道。
   if (opts.origin === "peer") return { added: 0, skipped: 0, total: 0 };
   let turns = messages;
   if (!turns) {

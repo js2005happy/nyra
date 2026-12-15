@@ -16,7 +16,8 @@
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, resolveProvider } from "./config.ts";
-import { listSessions, resolveNyraHome } from "./memory.ts";
+import { listSessions, loadSession, resolveNyraHome } from "./memory.ts";
+import { buildSessionOriginMap, resolveSessionOrigin } from "./taskOrigin.ts";
 import {
   addProposalDrafts,
   extractMemoryProposals,
@@ -315,8 +316,11 @@ export async function runDreamMetabolism(
   const contradictionSubjects: string[] = [];
 
   // 1. 提炼：扫上次运行以来（最多往回 7 天）有更新的主会话。
-  //    a2a- 开头的是对端 Bot 的会话，不提炼；子 agent 与无人值守会话在文件
-  //    名上无法可靠区分——抽取只认用户显式表态（“记住……”等），候选仍须
+  //    第 66 批：每个会话先解析 origin（a2a- 前缀 / 消息标注 / 任务
+  //    来源账本对运行记录，见 taskOrigin.resolveSessionOrigin）再传给
+  //    规则与模型两条抽取路径——peer 会话整体不提炼，与第 52 批 agent
+  //    路径同口径，不再只靠摘要前缀过滤。子 agent 与无人值守会话仍
+  //    无法可靠区分——抽取只认用户显式表态（“记住……”等），候选仍须
   //    人确认才进库，见 docs/dream.md 的局限。
   const sinceMs = state?.last_run_at
     ? Math.max(new Date(state.last_run_at).getTime(), now.getTime() - DREAM_SCAN_BACK_DAYS * 24 * 60 * 60 * 1000)
@@ -327,6 +331,8 @@ export async function runDreamMetabolism(
   } catch {
     sessions = [];
   }
+  // 会话来源表整夜只建一次（扫 tasks/runs 运行记录对任务来源账本）。
+  const sessionOrigins = buildSessionOriginMap(home);
   for (const meta of sessions) {
     if (meta.id.startsWith("a2a-")) continue;
     let mtime = 0;
@@ -337,8 +343,15 @@ export async function runDreamMetabolism(
     }
     if (mtime < sinceMs) continue;
     counts.sessions_scanned += 1;
+    let messages: Record<string, unknown>[] | undefined;
     try {
-      const extracted = extractMemoryProposals(home, meta.id);
+      messages = loadSession(meta.id, home) ?? undefined;
+    } catch {
+      messages = undefined;
+    }
+    const origin = resolveSessionOrigin(home, meta.id, messages, sessionOrigins);
+    try {
+      const extracted = extractMemoryProposals(home, meta.id, messages, { origin });
       counts.proposals_added += extracted.added;
     } catch {
       // 单个会话提炼失败不破坏整夜做梦。
@@ -347,11 +360,15 @@ export async function runDreamMetabolism(
     // 模型失败都跳过，不破坏做梦本身。抽出的草稿同样先进待审队列。
     if (sfc.enabled) {
       try {
-        const fr = await runModelExtraction(home, meta.id, { now, modelRunner: opts.factRunner });
+        const fr = await runModelExtraction(home, meta.id, {
+          now, modelRunner: opts.factRunner, origin,
+          ...(messages ? { messages } : {}),
+        });
         if (fr.spentUsd !== null) factsSpentUsd = (factsSpentUsd ?? 0) + fr.spentUsd;
         if (fr.drafts.length) {
           const queued = addProposalDrafts(home, meta.id, fr.drafts, {
             now,
+            origin,
             isKnown: (norm) => knownFactNorms.has(norm),
           });
           counts.facts_added += queued.added;

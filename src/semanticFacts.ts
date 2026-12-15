@@ -814,7 +814,7 @@ export interface ModelExtractionResult {
   drafts: SemanticFactDraft[];
   /** 本次抽取花掉的钱（没上报 usage 或没调模型时为 null）。 */
   spentUsd: number | null;
-  /** 没跑的原因：no-credentials / model-failed / no-user-turns。 */
+  /** 没跑的原因：no-credentials / model-failed / no-user-turns / peer-origin。 */
   skippedReason?: string;
 }
 
@@ -849,8 +849,11 @@ function recordFactSpend(
 export async function runModelExtraction(
   home: string,
   sessionId: string,
-  opts: { now?: Date; messages?: readonly Record<string, unknown>[]; modelRunner?: SemanticModelRunner | undefined } = {},
+  opts: { now?: Date; messages?: readonly Record<string, unknown>[]; modelRunner?: SemanticModelRunner | undefined; origin?: string | undefined } = {},
 ): Promise<ModelExtractionResult> {
+  // 第 66 批：origin 围栏与规则抽取同口径（第 52 批）——peer 会话
+  // 整体不抽取，连模型都不调；调用方传解析出的会话来源。
+  if (opts.origin === "peer") return { drafts: [], spentUsd: null, skippedReason: "peer-origin" };
   const now = opts.now ?? new Date();
   const config = loadConfig(home);
   let turns = opts.messages;
@@ -863,7 +866,14 @@ export async function runModelExtraction(
   }
   const userTurns: string[] = [];
   for (const m of turns) {
-    if (m.role === "user" && typeof m.content === "string" && m.content.trim()) userTurns.push(m.content);
+    if (m.role !== "user" || typeof m.content !== "string" || !m.content.trim()) continue;
+    // 第 66 批：逐回合过滤与 extractCandidates 同口径——对端标注的
+    // 回合、压缩摘要/重读备注都不是机主原话，不进模型抽取输入
+    // （此前模型路径只看 role=user，注入可经摘要洗进事实候选）。
+    if (m.origin === "peer") continue;
+    const trimmed = m.content.trimStart();
+    if (trimmed.startsWith("[此前会话摘要]") || trimmed.startsWith("[压缩后重读")) continue;
+    userTurns.push(m.content);
   }
   if (!userTurns.length) return { drafts: [], spentUsd: null, skippedReason: "no-user-turns" };
   // 输入截断：只留最近、拼起来不超过上限的用户回合（控成本）。

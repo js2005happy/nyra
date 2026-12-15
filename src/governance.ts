@@ -299,12 +299,20 @@ export function listDeploymentAudit(home: string): DeploymentAuditEntry[] {
 function mirrorEvent(home: string, runId: string | null, type: string, fields: Record<string, unknown>): void {
   if (!runId) return;
   for (const dir of ["tasks", "runs"]) {
+    const store = new RunStore(join(home, dir));
     try {
-      const store = new RunStore(join(home, dir));
       store.load(runId);
+    } catch { /* 不在这个目录，换下一个 */ continue; }
+    try {
       store.appendEvent(runId, type, fields);
-      return;
-    } catch { /* 不在这个目录，换下一个 */ }
+    } catch (err) {
+      // 第 66 批：运行确实在这个目录、镜像却写不进去——此前与“不在
+      // 这个目录”同被静默吞掉，证据链缺了这条没人知道。按第 44 批
+      // auditWarn 口径当场可见；治理账本本身已落盘，正事不受影响。
+      // 也不再去另一个目录补写，免得同一事件两处各一份。
+      warnAuditWriteFailure(`运行事件镜像（${dir}/${runId}）`, err);
+    }
+    return;
   }
 }
 
@@ -858,15 +866,32 @@ export interface AutoAllowed {
   reason: string;
 }
 
-/** auto 接单前的分层上限检查：没配上限就不挡人，配了且已触顶就拒绝。 */
+/**
+ * auto 接单前的分层上限检查：没配上限就不挡人，配了且已触顶就拒绝。
+ * 第 66 批：整段判定（含月合计读账）都在 fail-closed 围栏内——此前
+ * monthTotal / monthTotalUsd 在 try 外，账本读失败直接抛给调用方，
+ * team 分派与自动续跑拿不到 {allowed:false} 的判定形态。出错一律
+ * 返回不允许 + 原因，调用方形态不变。
+ */
 export function checkAutoAllowed(home: string, _agent: string): AutoAllowed {
-  const month = monthKeyString();
-  const llm = new UsageLedger(home).monthTotal(month);
-  const mcp = new McpCostTracker(home).monthTotalUsd(month);
-  const spent = llm.spentUsd + mcp;
+  let spent = 0;
   // 缺口 43 第三批：分层上限（只剩 agent 每日层）。分层没配就不挡人，
   // 配了且已触顶同样不接单。
   try {
+    const month = monthKeyString();
+    const usageLedger = new UsageLedger(home);
+    const mcpTracker = new McpCostTracker(home);
+    // 第 66 批：账本路径被占成目录/符号链接时，底层读账会静默当
+    // 空账（readLedgerAllLines 读失败即跳过），花费归零、判定放行。
+    // 接单门先验账本形态：存在但不是普通文件即判定失败，不接单。
+    for (const [path, label] of [[usageLedger.file, "用量账本"], [mcpTracker.file, "MCP 花费账本"]] as const) {
+      if (existsSync(path) && (lstatSync(path).isSymbolicLink() || !lstatSync(path).isFile())) {
+        throw new GovernanceError(`${label}不是普通文件，账本损坏`);
+      }
+    }
+    const llm = usageLedger.monthTotal(month);
+    spent = llm.spentUsd;
+    spent += mcpTracker.monthTotalUsd(month);
     // 第 45 批：接单门把在途预算预留算进进行中花费——并发已预留未结算
     // 的调用同样占日上限，不能等落账了才看见。真正的硬门是调用前
     // budget.reserve 的锁内判定（tiered 层已接线，见 agent.reserveNextCall）；
@@ -878,6 +903,16 @@ export function checkAutoAllowed(home: string, _agent: string): AutoAllowed {
         allowed: false,
         monthSpentUsd: spent,
         reason: `分层成本上限已触顶（${tiered.bindingReason}），不接单`,
+      };
+    }
+    // 第 66 批：配了上限但用量账本有坏行时，当日花费只是下界，
+    // 无法证明未触顶——与第 44 批 MCP 上限同口径 fail-closed，
+    // 先修账本。没配上限时坏行只影响记账展示，不拦接单。
+    if (tiered.layers.length > 0 && llm.skipped > 0) {
+      return {
+        allowed: false,
+        monthSpentUsd: spent,
+        reason: `分层成本上限判定失败（用量账本有 ${llm.skipped} 行损坏，当日花费只是下界，无法证明未触顶），不接单`,
       };
     }
   } catch (err) {

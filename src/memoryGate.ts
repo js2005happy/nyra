@@ -31,7 +31,7 @@ import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { detectSecretKind as detectSecretKindShared, type SecretKind } from "./secretScrub.ts";
 import { FileLockError, withFileLock } from "./fileLock.ts";
-import { appendRevisionCas, readLatestRevisionRow } from "./revisionIndex.ts";
+import { appendRevisionCas, readLatestRevisionRow, readRevisionHistoryRows } from "./revisionIndex.ts";
 
 /** 结构化记忆条目账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const MEMORY_GATE_ENTRIES_FILE = "memory-entries.jsonl";
@@ -620,14 +620,24 @@ export function listMemoryGateEntries(
   return out;
 }
 
-/** 查一条记忆 + 它的全部修订历史（按 revision 升序稳定排序，同号当前版取文件序末条，与 list 同口径；找不到返回 null）。 */
+/**
+ * 查一条记忆 + 它的全部修订历史（按 revision 升序稳定排序，同号
+ * 当前版取文件序末条，与 list 同口径；找不到返回 null）。
+ * 第 66 批：历史行走 revisionIndex 定位回读（此前 readRevisions
+ * 全文件重解析、只为筛一个 id；照 semanticFacts getSemanticFact
+ * 第 64 批形态）；索引不确定（符号链接/归档段/半行尾巴/历史表
+ * 超封顶）回落旧全扫，坏形状行过滤口径不变。
+ */
 export function getMemoryGateEntry(
   home: string | undefined,
   id: string,
 ): { entry: MemoryGateEntry; history: MemoryGateRevision[] } | null {
-  const history = readRevisions(home)
-    .filter((r) => r.id === id)
-    .sort((a, b) => a.revision - b.revision);
+  const rows = readRevisionHistoryRows(entriesPath(home), id);
+  if (rows.kind === "none") return null;
+  const history = (rows.kind === "rows"
+    ? rows.raws.filter(isValidRevision)
+    : readRevisions(home).filter((r) => r.id === id)
+  ).sort((a, b) => a.revision - b.revision);
   const latest = history.at(-1);
   if (!latest) return null;
   return { entry: toEntry(latest), history };
