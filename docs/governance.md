@@ -1657,3 +1657,53 @@ keep 压缩裁剪），非终身累计。审批卡过期只落账本
 expired 行，未记 standalone 运行事件。appendInbox
 锁内全量扫描计数，上限调到极大时扫描成本随之涨。
 tidy undo 窗口、tasks/ 目录保留仍为机主口径登记。
+## 启动预算、保守保留与修订索引（第 60 批）
+
+- **启动/内存预算复查**：58 批 CI 的 Startup and memory budgets
+  派发即败。本地复测（编译产物）：二进制 148.6MB（上限 160MB）、
+  gateway 空闲 RSS 55.5–55.8MB（上限 60MB，余量只剩约 10%，
+  2026-11-19 基准 33.5MB）、首字节 45–56ms（上限 1000ms）、
+  --help 编译产物中位 326ms（本地慢盘，源文件直跑中位约 45ms；
+  上限 2000ms）。本地四项全过，CI 败因未实证（疑 RSS 在 CI
+  机器越线或 --help 单样本抖动）；**阈值不放宽**，预算脚本
+  --help 改跑 5 次取中位（测法去抖，非放宽）。
+- **快路径传递依赖收口**：entry shim 此前只守直接 import，
+  config 传递拉入 sandbox/seatbelt/windowsSandbox/resourceLimits
+  与 vault/keystore。SANDBOX_BACKENDS 挪 configSecurity 叶模块，
+  VERSION/resolveHome 挪零依赖 version.ts（config re-export，
+  旧导入路径不变）；守卫测试加传递断言（config 不 import
+  sandbox、entry 不 import config）。retention 改 gateway/bot
+  启动时动态 import，其 videoCall 等传递依赖不进冷启动解析面
+  （清扫 fire-and-forget 语义不变）。agentGate/systemBudget 是
+  叶子小模块且运行时真用，不懒加载。
+- **tidy undo 窗口**：审计发现隐式窗口——propose/apply/undo
+  写死只读最近 1000 行，账本超 1000 行后旧 applied 已 undo
+  不了且报错不提示。改全账扫描定位。保留口径保守默认：
+  默认不删、超 `NYRA_LIMIT_MEMORY_TIDY_WARN_BYTES`（默认 8MiB，
+  0 禁用）启动警告；机主设
+  `NYRA_LIMIT_MEMORY_TIDY_APPLIED_KEEP` 才裁最旧 applied 行
+  （可叠 `_DAYS` 交集、带滞后），proposed/undone/坏行永不裁，
+  裁掉即永久失去对应 undo（警告文案明示）。
+- **tasks/ 目录保留**：此前从未被清扫（pruneTerminalRuns 只扫
+  runs/）。默认不删、终态目录超 `NYRA_LIMIT_TASKS_WARN_COUNT`
+  （默认 1000，0 禁用）启动警告；机主设 `NYRA_LIMIT_TASKS_KEEP`
+  才裁最旧终态目录（显式传 keep 不借 runs 的 env，非终态/
+  读不了永不删）；worker.lock 被活进程持有时整轮跳过。
+- **appendRevision 索引缓存**：新 `src/revisionIndex.ts`，
+  per-id record-high 链进程内缓存，锁内验签名（ino/size/
+  mtime/ctime）：全等直接查链、纯增长验尾窗哈希后只解析增量、
+  其余可疑变化弃缓存全量重建或回落旧全扫。裁决与旧算法逐字
+  对齐（含同号逐字相同行在更高版之前 ⇒ 幂等成功的顺序语义）；
+  写循环写满、fsync 后才更新索引，写失败弃索引。纯尾读不可
+  证明正确（冲突行可在文件任何位置），不做。
+
+诚实边界：gateway RSS 余量仍薄（本地约 55.8/60MB），本批
+懒加载未降常驻 RSS（gateway 图本身大），CI 是否转绿待推后
+实证；真要降 RSS 须拆 gateway 静态图（webui/渠道/视频面），
+另批处理。索引缓存残余风险与 readCache 同级：同 size+同
+mtime+同 ctime 原地改写、尾窗外深处改写后追加理论漏检，
+靠 append-only 契约兜底；冷启动每进程仍全解析一次；两本账
+仍未接分段轮转（归档段存在时索引回落全扫当前段，与旧读者
+口径一致）；锁内预读（update 的当前版、semantic 取代链的
+get）仍全扫，放大倍数只消了追加侧。tidy undone 行不裁、
+tasks 裁后 task show/resume 查不到被裁任务，均已明示。
