@@ -268,6 +268,6 @@ test("CLI REPL 会话钩子：会话钩子超时不阻塞启动与退出", () =>
   const r = runReplCli(home, workdir, "/exit\n");
   expect(r.status).toBe(0);
   expect(markerLines(marker)).toEqual(["start", "end"]);
-  // 两个钩子各睡 30 秒：若阻塞，主流程至少 60 秒；超时杀掉后只需约 4 秒。
+  // 两个钩子各睡 30 秒：若阻塞，主流程至少 60 秒；超时杀掉后只需约 3 秒。
   expect(Date.now() - started).toBeLessThan(20000);
 }, 30000);

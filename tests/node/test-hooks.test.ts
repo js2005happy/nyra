@@ -76,7 +76,7 @@ test("HooksTest.test_timeout_blocks_fail_closed", async () => {
   const result = await runHooks("PreToolUse", { tool: "shell", args: { command: "echo hi" }, home, workdir, timeoutMs: 1000 });
   expect(result.blocked).toBe(true);
   expect(result.reason).toContain("超时");
-  // 1 秒超时 + 最多 1 秒收尾宽限：远小于脚本的 5 秒。
+  // 1 秒超时 + 最多 250 毫秒收尾宽限：远小于脚本的 5 秒。
   expect(Date.now() - started).toBeLessThan(4000);
 });
 

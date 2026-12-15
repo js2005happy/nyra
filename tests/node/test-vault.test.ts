@@ -12,6 +12,7 @@ import {
   deriveKeys,
   encryptEntry,
   getCredential,
+  getCredentials,
   verifier,
   PBKDF2_ITERATIONS,
   PBKDF2_ITERATIONS_LEGACY,
@@ -431,4 +432,24 @@ test("Vault041Test.test_unlock_rate_limit_and_backoff", () => {
   now += 2000;
   expect(v.unlock("master-pass")).toBe(true);
   expect(v.lockoutRemainingMs()).toBe(0);
+});
+
+test("VaultCoreTest.test_get_credentials_batch_one_unlock", () => {
+  const { vault, home } = makeVault();
+  vault.add("KEY_A", "value-a");
+  vault.add("KEY_B", "value-b");
+  const prev = process.env.NYRA_VAULT_PASSWORD;
+  try {
+    process.env.NYRA_VAULT_PASSWORD = "master-pass";
+    // 一次解锁读多条：存在的给值、缺失的给 null，顺序与入参一致。
+    expect(getCredentials(["KEY_A", "MISSING", "KEY_B"], home)).toEqual(["value-a", null, "value-b"]);
+    expect(getCredential("KEY_B", home)).toBe("value-b");
+    process.env.NYRA_VAULT_PASSWORD = "wrong-pass";
+    expect(getCredentials(["KEY_A", "KEY_B"], home)).toEqual([null, null]);
+    delete process.env.NYRA_VAULT_PASSWORD;
+    expect(getCredentials(["KEY_A"], home)).toEqual([null]);
+  } finally {
+    if (prev === undefined) delete process.env.NYRA_VAULT_PASSWORD;
+    else process.env.NYRA_VAULT_PASSWORD = prev;
+  }
 });

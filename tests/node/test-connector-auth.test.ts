@@ -45,8 +45,8 @@ const CLIENT = { client_id: "cid-123.apps.googleusercontent.com", client_secret:
 
 function seedVault(home: string, password: string, tokens: GmailTokens): void {
   const vault = new Vault(join(home, "vault.json"));
+  // init 后实例已是解锁态，不再 unlock 重算一遍 PBKDF2。
   vault.init(password);
-  vault.unlock(password);
   vault.add(GMAIL_VAULT_TOKENS_ENTRY, JSON.stringify(tokens), true);
   vault.add(GMAIL_VAULT_CLIENT_ENTRY, JSON.stringify(CLIENT), true);
 }
