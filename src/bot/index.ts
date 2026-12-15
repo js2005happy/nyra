@@ -964,8 +964,9 @@ export class BotRunner {
     const creds: string[] = [];
     const rest: string[] = [];
     for (let i = 0; i < parts.length; i++) {
-      if (parts[i] === "--cred" && i + 1 < parts.length) { creds.push(parts[++i]); continue; }
-      rest.push(parts[i]);
+      const part = parts[i]!;
+      if (part === "--cred" && i + 1 < parts.length) { creds.push(parts[++i]!); continue; }
+      rest.push(part);
     }
     const target = rest[0] ?? "";
     const command = rest.slice(1).join(" ").trim();
@@ -1041,7 +1042,7 @@ export class BotRunner {
     const output = redact(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}`.trim());
     const full = `退出码 ${result.code}${output ? `\n${output}` : ""}`;
     const chunks = splitMessage(full);
-    await reply(chunks[0]);
+    await reply(chunks[0] ?? "");
     for (const chunk of chunks.slice(1)) {
       await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: chunk });
     }
@@ -1180,7 +1181,7 @@ export class BotRunner {
     // 沿用至今：那两类动作在 Agent 层同样要过审批门，这里不另开口子）。
     // 转写原文不进审计（只记引擎与花费），与转写账本同口径。
     if (voiceAtts.length > 0) {
-      const voice = await this.transcribeVoiceAttachment(voiceAtts[0]);
+      const voice = await this.transcribeVoiceAttachment(voiceAtts[0]!);
       if (!voice.ok) {
         await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: `语音转写失败：${voice.error}` });
         audit("error:voice-transcribe", { error: voice.error });
@@ -1230,7 +1231,7 @@ export class BotRunner {
           ? `${attachmentNotices.join("\n")}\n\n${res.text || "（没有返回内容）"}`
           : (res.text || "（没有返回内容）");
         const chunks = splitMessage(replyText);
-        await this.adapter.editText(msg.chatId, placeholderId, chunks[0]);
+        await this.adapter.editText(msg.chatId, placeholderId, chunks[0] ?? "");
         replied.done = true;
         for (const chunk of chunks.slice(1)) {
           await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: chunk });

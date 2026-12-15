@@ -522,7 +522,7 @@ export function removeComputer(home: string, id: string): { removed: BotComputer
   const store = loadComputerStore(home);
   const idx = store.computers.findIndex((c) => c.id === id);
   if (idx < 0) throw new ComputerError(`找不到电脑 ${id}（先 nyra bot computer list 看看有哪些电脑）`);
-  const computer = store.computers[idx];
+  const computer = store.computers[idx]!;
   const profile = loadComputerProfile(home, computer);
   // 先核对凭证去处：密码箱里的条目在密码箱未解锁时删不掉，提前拒绝
   // （免得删完账本与目录却留着凭证孤儿）；keys.json 里的条目 removeKey 能直接删。
@@ -756,7 +756,7 @@ export function storeComputerCredential(
   const result = setKey(computerCredentialEntry(computerId, account), value, home);
   const profile = loadComputerProfile(home, computer);
   const idx = profile.accounts.findIndex((a) => a.name === account);
-  if (idx >= 0) profile.accounts[idx].stored = result.stored;
+  if (idx >= 0) profile.accounts[idx]!.stored = result.stored;
   else profile.accounts.push({ name: account, stored: result.stored });
   saveComputerProfile(home, computer, profile);
   recordComputerActivity(home, {
@@ -1190,8 +1190,8 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
       const commandParts: string[] = [];
       for (let i = 2; i < argv.length; i++) {
         if (argv[i] === "--timeout") { i++; continue; }
-        if (argv[i] === "--cred" && i + 1 < argv.length) { credentials.push(argv[++i]); continue; }
-        commandParts.push(argv[i]);
+        if (argv[i] === "--cred" && i + 1 < argv.length) { credentials.push(argv[++i]!); continue; }
+        commandParts.push(argv[i]!);
       }
       const command = commandParts.join(" ").trim();
       if (!id || !command) {

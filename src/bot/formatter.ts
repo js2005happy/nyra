@@ -60,7 +60,7 @@ export function splitMessage(text: string, limit = DEFAULT_SPLIT_LIMIT): string[
     chunks.push(piece);
     start = end;
     // 切点落在换行符上时跳过它，避免下片开头多个空行。
-    while (start < text.length && text[start] === "\n" && chunks[chunks.length - 1].endsWith("\n")) start++;
+    while (start < text.length && text[start] === "\n" && chunks[chunks.length - 1]!.endsWith("\n")) start++;
   }
   return chunks.filter((c) => c.length > 0);
 }
