@@ -30,6 +30,7 @@ import {
   ScriptedAdapter,
 } from '../src/eval/scripted.ts';
 import { resolveHome } from '../src/config.ts';
+import { installTrackedProcessTreeSignalForwarding } from '../src/procTree.ts';
 import {
   benchmarkTaskToEvalTask,
   loadBenchmark,
@@ -53,6 +54,7 @@ function writePareto(out: string, report: EvalReport): void {
   writeFileSync(mdPath, table, { mode: 0o600 });
   process.stderr.write(`成本－质量表已写 ${mdPath}\n${table}`);
 }
+installTrackedProcessTreeSignalForwarding();
 try {
   const knownFlags = new Set([
     '--out',
