@@ -14,14 +14,13 @@
 // SCIM 账号开通在 src/scim.ts（用户/群组 CRUD + Bearer 鉴权 + 网关挂载），
 // CLI 入口统一是 `nyra sso`（`nyra sso scim token` 等）。
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
-import { atomicTmpPath } from "./memory.ts";
 import { RunStore } from "./runs.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import {
   AccountError,
   AccountSessionStore,
@@ -74,24 +73,8 @@ function shortHash(text: string): string {
 
 /** 原子写 JSON（0600）：目录 0700、tmp 文件 + rename、写完再 chmod（与 accounts.ts 同款）。 */
 function atomicWriteJson(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = atomicTmpPath(path);
-  try {
-    writeFileSync(tmp, JSON.stringify(data, null, 1), { encoding: "utf-8", mode: 0o600 });
-    renameSync(tmp, path);
-  } catch (err) {
-    try {
-      if (existsSync(tmp)) unlinkSync(tmp);
-    } catch {
-      /* ignore */
-    }
-    throw err;
-  }
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    /* ignore */
-  }
+  // 耐久档 sync（第 37 批）：SSO provider 配置是授权状态，丢一版可能回退到旧 IdP，低频逐次刷盘。
+  atomicWriteFileSync(path, JSON.stringify(data, null, 1), { durability: "sync", dirMode: 0o700 });
 }
 
 /**

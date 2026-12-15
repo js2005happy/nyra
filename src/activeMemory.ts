@@ -16,14 +16,14 @@
 //   - 作用域口径：MEMORY.md 与知识库是本机的长期记忆，quick 档就搜；
 //     会话历史是跨会话的部分，deep 档里 crossSession 关时只搜本会话，
 //     开了才搜全部会话。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, renameSync } from "node:fs";
+import { join } from "node:path";
 import { resolveNyraHome, searchMemoryEntries } from "./memory.ts";
 import { KnowledgeBase } from "./knowledge.ts";
 import { searchSessions, sanitizeForModel } from "./sessionSearch.ts";
 import { recallByMeaning, loadMemoryEmbeddingsConfig } from "./memoryEmbeddings.ts";
 import { EvidenceStore } from "./evidence.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 /** 语义召回命中时记一条审计（只记条数与模型，不记查询与正文）。 */
 function recordSemanticRecallEvent(home: string, hits: number, model: string): void {
@@ -57,15 +57,8 @@ function configPath(home: string): string {
 }
 
 function atomicWrite0600(path: string, data: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  writeFileSync(tmp, data, { mode: 0o600 });
-  try {
-    renameSync(tmp, path);
-  } catch (err) {
-    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw err;
-  }
+  // 耐久档 sync（第 37 批）：用户显式配置，低频逐次刷盘，丢一版会静默回退开关。
+  atomicWriteFileSync(path, data, { durability: "sync" });
 }
 
 /**

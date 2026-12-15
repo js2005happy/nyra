@@ -22,15 +22,12 @@ import {
   chmodSync,
   existsSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
-  renameSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
-import { randomBytes } from "node:crypto";
-import { join, dirname } from "node:path";
+import { join } from "node:path";
 import { loadConfig } from "./config.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export class StepCheckpointError extends Error {
   constructor(message: string) {
@@ -125,13 +122,10 @@ function assertNotSymlink(path: string, what: string): void {
 }
 
 function atomicWrite0600(path: string, payload: string): void {
-  mkdirSync(dirname(path), { recursive: true });
   assertNotSymlink(path, "检查点文件");
-  const tmp = join(dirname(path), `.step-checkpoints-${process.pid}-${randomBytes(4).toString("hex")}`);
-  writeFileSync(tmp, payload, "utf-8");
-  try { chmodSync(tmp, 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
-  renameSync(tmp, path);
-  try { rmSync(tmp, { force: true }); } catch { /* 已改名 */ }
+  // 耐久档 coalesced（第 37 批）：步级检查点每步一写，断电最多丢一个
+  // 窗口的步数、恢复时从上一步重跑，不逐次刷盘拖慢每一步。
+  atomicWriteFileSync(path, payload, { durability: "coalesced" });
 }
 
 function parseCheckpoints(raw: string, path: string): StepCheckpoint[] {

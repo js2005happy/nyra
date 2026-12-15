@@ -3,13 +3,13 @@
 // （gateway-audit.jsonl，进 SIEM 导出，来源 gateway）+ 更新最近客户端
 // 账本（gateway-clients.json）。客户端只记 id，不记名字/邮箱——设备名
 // 可能是人名，不进审计。写审计失败绝不破坏回合本身（返回 false）。
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 // H2：owner 回合（本机回环 token）即桌面活跃，顺带记 presence。
 import { recordPresenceHeartbeat } from "./gatewayPresence.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export type GatewayClientKind = "owner" | "device" | "account";
 export interface GatewayClientRef { client: string; kind: GatewayClientKind; }
@@ -63,11 +63,9 @@ function clientsPath(home: string): string {
 }
 
 function atomicWriteJson(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
-  renameSync(tmp, path);
-  try { chmodSync(path, 0o600); } catch { /* ignore */ }
+  // 耐久档 coalesced（第 37 批）：每回合记一次的客户端账本（last_seen/rounds），
+  // 不是授权裁决，断电最多丢一个窗口的计数，审计行另走合并追加。
+  atomicWriteFileSync(path, JSON.stringify(data, null, 2) + "\n", { durability: "coalesced", dirMode: 0o700 });
 }
 
 /**

@@ -11,10 +11,11 @@
 //     的身份串与 isOwner 标志）；转人工本身不自动判定，只由机主或 bot 显式触发。
 //   - 不接真实时通讯渠道：真人只通过本地 CLI / 收件箱看到转人工单。
 //   - 只借想法不照抄：本模块是 Nyra 自己的账本 + 状态机实现。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, readFileSync, renameSync } from "node:fs";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export class HitlError extends Error {}
 
@@ -54,15 +55,8 @@ function ledgerPath(home: string): string {
 }
 
 function atomicWrite0600(path: string, data: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  writeFileSync(tmp, data, { mode: 0o600 });
-  try {
-    renameSync(tmp, path);
-  } catch (err) {
-    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw err;
-  }
+  // 耐久档 sync（第 37 批）：人工交接账本是审批状态，丢一版即丢待处理交接，低频逐次刷盘。
+  atomicWriteFileSync(path, data, { durability: "sync" });
 }
 
 function newHandoffId(): string {

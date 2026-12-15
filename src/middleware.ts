@@ -30,14 +30,11 @@ import {
   copyFileSync,
   existsSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
 } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
-import { basename, dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { atomicWriteFileSync, type WriteDurability } from "./fsyncCoalesce.ts";
 
 export class MiddlewareError extends Error {
   constructor(message: string) {
@@ -157,16 +154,9 @@ export function middlewareCachePath(home: string): string {
   return join(home, "middleware-cache.json");
 }
 
-function atomicWrite0600(path: string, data: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  writeFileSync(tmp, data, { mode: 0o600 });
-  try {
-    renameSync(tmp, path);
-  } catch (err) {
-    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw err;
-  }
+function atomicWrite0600(path: string, data: string, durability: WriteDurability): void {
+  // 耐久档位由调用处选（第 37 批）：配置 sync（低频用户配置）；函数结果缓存 coalesced（过期可重算）。
+  atomicWriteFileSync(path, data, { durability });
 }
 
 function clampInt(v: unknown, min: number, max: number, fallback: number): number {
@@ -261,7 +251,7 @@ export function saveMiddlewareConfig(home: string, raw: unknown): { config: Midd
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
     throw new MiddlewareError(`中间件配置文件 ${path} 是符号链接，已拒绝写入`);
   }
-  atomicWrite0600(path, JSON.stringify(config, null, 2) + "\n");
+  atomicWrite0600(path, JSON.stringify(config, null, 2) + "\n", "sync");
   return { config, errors };
 }
 
@@ -531,7 +521,7 @@ export class FunctionResultCache {
     try {
       if (existsSync(path) && lstatSync(path).isSymbolicLink()) return;
       const payload = JSON.stringify({ version: 1, entries: [...this.entries.values()] }, null, 2) + "\n";
-      atomicWrite0600(path, payload);
+      atomicWrite0600(path, payload, "coalesced");
     } catch { /* 缓存落盘失败不破坏调用 */ }
   }
 

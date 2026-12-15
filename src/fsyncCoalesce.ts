@@ -13,7 +13,9 @@
 // 不破坏整份。原子整写（tmp+fsync+rename）不走这里，仍逐次 fsync。
 // 进程正常退出前 beforeExit 把待刷的全部刷掉；定时器 unref，
 // 不拖住短命 CLI 进程。
-import { closeSync, fsyncSync, openSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { basename, dirname, join } from "node:path";
 
 export const FSYNC_COALESCE_MS = 250;
 
@@ -62,4 +64,56 @@ export function flushCoalescedFsync(path?: string): number {
 /** 待刷文件数（测试/诊断用）。 */
 export function pendingCoalescedFsyncCount(): number {
   return pending.size;
+}
+
+/**
+ * 整写耐久档位（第 37 批统一口径，清单见 docs/governance.md「落盘口径」）：
+ * - "sync"：tmp 写完先 fsync 再 rename——安全/授权/裁决状态与低频用户
+ *   配置，丢一版的后果（放宽权限、丢审批、丢会话）远大于一次刷盘成本。
+ * - "coalesced"：rename 后进 250ms 合并窗口——高频进度/检查点/可重建
+ *   缓存，断电最多丢一个窗口，读者立刻可见、进程崩溃不丢。
+ * - "none"：不刷盘——纯缓存且明确可重建才许用，须在调用处写明重建路径。
+ * 新整写必须选档，不许再各写一份 tmp+rename 且不表态。
+ */
+export type WriteDurability = "sync" | "coalesced" | "none";
+
+/**
+ * 原子整写（同目录 tmp + rename），耐久按档位。tmp 名只取 basename
+ * （Windows 路径教训同 memory.ts atomicTmpPath）。mode 缺省 0o600，
+ * rename 后再 chmod 一次收紧既有宽权限文件（失败忽略，Windows 无
+ * POSIX 权限位）；dirMode 给了才带 mode 建目录。
+ */
+export function atomicWriteFileSync(
+  path: string,
+  data: string | Buffer,
+  opts: { durability?: WriteDurability; mode?: number | null; dirMode?: number; chmodAfter?: boolean } = {},
+): void {
+  const durability = opts.durability ?? "sync";
+  // mode 缺省 0o600；显式给数 = 精确权限位（rename 前 chmod 到位，不被
+  // umask 吃掉）；给 null = 不收紧，走创建默认（用户文件新写用）。
+  const mode = opts.mode === undefined ? 0o600 : opts.mode;
+  const dir = dirname(path);
+  mkdirSync(dir, opts.dirMode === undefined ? { recursive: true } : { recursive: true, mode: opts.dirMode });
+  const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  const fd = openSync(tmp, "w", mode ?? 0o666);
+  try {
+    if (typeof data === "string") writeSync(fd, data, null, "utf-8");
+    else writeSync(fd, data);
+    if (durability === "sync") fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  if (mode !== null) {
+    try { chmodSync(tmp, mode); } catch { /* Windows 没有 POSIX 权限位 */ }
+  }
+  try {
+    renameSync(tmp, path);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+  if (mode !== null && opts.chmodAfter !== false) {
+    try { chmodSync(path, mode); } catch { /* Windows 没有 POSIX 权限位 */ }
+  }
+  if (durability === "coalesced") scheduleCoalescedFsync(path);
 }

@@ -20,13 +20,12 @@
 // 回环登录、GitHub 设备流登录、CLI 接线。网关接线与邮箱投递端点下一批
 // （见 docs/accounts.md §10）。
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
-import { atomicTmpPath } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { buildAuthUrl, codeChallengeS256, newAuthState, newCodeVerifier, postForm, startLoopbackCallbackServer, type FetchFn } from "./oauth.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class AccountError extends Error {
   constructor(message: string) {
@@ -129,24 +128,8 @@ export function normalizeEmail(email: unknown): string | null {
 
 /** 原子写 JSON（0600）：目录 0700、tmp 文件 + rename、写完再 chmod。 */
 function atomicWriteJson(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = atomicTmpPath(path);
-  try {
-    writeFileSync(tmp, JSON.stringify(data, null, 1), { encoding: "utf-8", mode: 0o600 });
-    renameSync(tmp, path);
-  } catch (err) {
-    try {
-      if (existsSync(tmp)) unlinkSync(tmp);
-    } catch {
-      /* ignore */
-    }
-    throw err;
-  }
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    /* ignore */
-  }
+  // 耐久档 sync（第 37 批）：账号/会话/链接是授权状态，丢一版即丢登录或放宽绑定，低频逐次刷盘。
+  atomicWriteFileSync(path, JSON.stringify(data, null, 1), { durability: "sync", dirMode: 0o700 });
 }
 
 /**

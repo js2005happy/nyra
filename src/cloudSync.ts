@@ -21,10 +21,11 @@
 // 本地文件只是离线兜底：云端连不上时读写本地照常进行，同步等有网再跑。
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { resolveNyraHome, atomicTmpPath } from "./memory.ts";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { resolveNyraHome } from "./memory.ts";
 import { CloudClient, mirrorCloudEvent, type CloudStateRemoteRecord } from "./cloud.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export class CloudSyncError extends Error {
   constructor(message: string) {
@@ -91,24 +92,8 @@ function nowIso(epochSeconds?: number): string {
 }
 
 function atomicWriteJson(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = atomicTmpPath(path);
-  try {
-    writeFileSync(tmp, JSON.stringify(data, null, 1), { encoding: "utf-8", mode: 0o600 });
-    renameSync(tmp, path);
-  } catch (err) {
-    try {
-      if (existsSync(tmp)) unlinkSync(tmp);
-    } catch {
-      /* ignore */
-    }
-    throw err;
-  }
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    /* ignore */
-  }
+  // 耐久档 sync（第 37 批）：云同步账本是状态本体，丢一版会重复拉取/冲突误判，低频逐次刷盘。
+  atomicWriteFileSync(path, JSON.stringify(data, null, 1), { durability: "sync", dirMode: 0o700 });
 }
 
 function emptyState(): CloudStateFileData {

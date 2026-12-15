@@ -31,11 +31,12 @@
 
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { severityLabel, type LspDiagnostic } from "./lsp.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 /** 协议版本：host 的 hello 必须报这个版本，不对直接拒绝。 */
 export const EDITOR_PROTOCOL_VERSION = 1;
@@ -353,11 +354,9 @@ export function editorPreviewsPath(home: string): string {
 }
 
 function atomicWriteJson0600(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), "utf-8");
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
+  // 耐久档 coalesced（第 37 批）：编辑器快照/预览是会话进度，频繁写，
+  // 断电最多丢一个窗口，不逐次刷盘。
+  atomicWriteFileSync(path, JSON.stringify(data, null, 2), { durability: "coalesced" });
 }
 
 export function loadEditorState(home: string): EditorSnapshot | null {

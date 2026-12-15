@@ -7,8 +7,9 @@
 // 叶模块：只引 node 内置，不 import 其他 src 文件（workflow.ts 静态 import
 // 它才不成环）。账本与 hitl.ts 同款：0600 原子写，损坏先备份再回空。
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export class InterruptError extends Error {}
 
@@ -71,11 +72,10 @@ function interruptsPath(home: string): string {
 }
 
 function atomicWrite0600(path: string, data: string): void {
-  const dir = path.slice(0, path.lastIndexOf("/"));
-  if (dir) mkdirSync(dir, { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, data, { mode: 0o600 });
-  renameSync(tmp, path);
+  // 耐久档 coalesced（第 37 批）：中断/引导队列每建/决一条整写一次，
+  // 逐次刷盘在慢盘上每写约 15ms、批量构造必拖慢；合并窗口内断电
+  // 最多丢一个窗口的队列变更（进程崩溃不丢、读者立刻可见）。
+  atomicWriteFileSync(path, data, { durability: "coalesced" });
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

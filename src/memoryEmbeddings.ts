@@ -8,11 +8,11 @@
 //     不报错、不拦回复。
 // 向量来源：已确认的记忆条目（memoryGate），每条一条向量；
 // 召回用余弦相似度，只返回高于阈值的条目（默认 0.5）。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { listMemoryGateEntries, type MemoryGateEntry } from "./memoryGate.ts";
+import { atomicWriteFileSync, type WriteDurability } from "./fsyncCoalesce.ts";
 
 export const MEMORY_EMBEDDINGS_CONFIG_NAME = "memory-embeddings.json";
 export const MEMORY_EMBEDDINGS_VECTORS_NAME = "memory-embeddings-vectors.json";
@@ -41,16 +41,9 @@ function vectorsPath(home: string): string {
   return join(resolveNyraHome(home), MEMORY_EMBEDDINGS_VECTORS_NAME);
 }
 
-function atomicWrite0600(path: string, data: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  writeFileSync(tmp, data, { mode: 0o600 });
-  try {
-    renameSync(tmp, path);
-  } catch (err) {
-    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw err;
-  }
+function atomicWrite0600(path: string, data: string, durability: WriteDurability): void {
+  // 耐久档位由调用处选（第 37 批）：配置 sync（用户显式开关，低频）；向量缓存 coalesced（可由记忆原文重建）。
+  atomicWriteFileSync(path, data, { durability });
 }
 
 export function loadMemoryEmbeddingsConfig(home: string): MemoryEmbeddingsConfig {
@@ -68,7 +61,7 @@ export function loadMemoryEmbeddingsConfig(home: string): MemoryEmbeddingsConfig
 }
 
 export function saveMemoryEmbeddingsConfig(home: string, cfg: MemoryEmbeddingsConfig): void {
-  atomicWrite0600(configPath(home), JSON.stringify(cfg, null, 2) + "\n");
+  atomicWrite0600(configPath(home), JSON.stringify(cfg, null, 2) + "\n", "sync");
 }
 
 /** 只认回环地址：127.0.0.1、localhost、::1（含带端口的写法）。 */
@@ -101,7 +94,7 @@ function readVectors(home: string): StoredVector[] {
 }
 
 function writeVectors(home: string, vectors: StoredVector[]): void {
-  atomicWrite0600(vectorsPath(home), JSON.stringify(vectors, null, 2) + "\n");
+  atomicWrite0600(vectorsPath(home), JSON.stringify(vectors, null, 2) + "\n", "coalesced");
 }
 
 export type FetchFn = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{

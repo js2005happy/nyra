@@ -12,11 +12,12 @@
 //     技能？”“有待办今天到期”），最多 5 张，标题去重。
 //   - 待办：一句话 + 截止时间 + 来源 App；到点提醒（提醒只记账本与小结，
 //     不跨设备推送）。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { EvidenceStore } from "./evidence.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 /** 习惯识别往回看几天。 */
 export const HABIT_WINDOW_DAYS = 14;
@@ -86,15 +87,8 @@ function readJsonFile<T>(path: string, fallback: T): T {
 }
 
 function atomicWrite0600(path: string, data: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  writeFileSync(tmp, data, { mode: 0o600 });
-  try {
-    renameSync(tmp, path);
-  } catch (err) {
-    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw err;
-  }
+  // 耐久档 coalesced（第 37 批）：梦境习惯/建议/待办是可再生成的进度状态，断电最多丢一个窗口。
+  atomicWriteFileSync(path, data, { durability: "coalesced" });
 }
 
 function recordDreamHabitEvent(home: string, type: string, fields: Record<string, unknown>): void {

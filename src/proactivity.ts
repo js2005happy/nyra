@@ -16,15 +16,15 @@
 //   low     —— 只报到期的事（预期回复到了、待办到了），其余不报。
 //   default —— 到期的事 + 设备上线触发（须触发器开着）。
 //   high    —— 再加上建议卡片与习惯小结（“顺便告诉你”的那一类）。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { EvidenceStore } from "./evidence.ts";
 import { readHubDevices } from "./hub.ts";
 import { dispatchEvent, type IncomingEvent } from "./eventTriggers.ts";
 import { dueDreamTodos, listSuggestionCards, type DreamTodo } from "./dreamHabits.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync, type WriteDurability } from "./fsyncCoalesce.ts";
 
 // ---------------------------------------------------------------- 旋钮与静默时段
 
@@ -56,16 +56,9 @@ function configPath(home: string): string {
   return join(resolveNyraHome(home), PROACTIVITY_CONFIG_NAME);
 }
 
-function atomicWrite0600(path: string, data: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  writeFileSync(tmp, data, { mode: 0o600 });
-  try {
-    renameSync(tmp, path);
-  } catch (err) {
-    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw err;
-  }
+function atomicWrite0600(path: string, data: string, durability: WriteDurability): void {
+  // 耐久档位由调用处选（第 37 批）：配置 sync（低频用户配置）；预期回复/上线已见 coalesced（丢了至多重复提醒一次）。
+  atomicWriteFileSync(path, data, { durability });
 }
 
 /** 读配置：文件不存在回默认值；损坏先备份（同名 .bak-<时间戳>）再回默认值，不拦运行。 */
@@ -88,7 +81,7 @@ export function loadProactivityConfig(home: string): ProactivityConfig {
 }
 
 export function saveProactivityConfig(home: string, cfg: ProactivityConfig): void {
-  atomicWrite0600(configPath(home), JSON.stringify(cfg, null, 2) + "\n");
+  atomicWrite0600(configPath(home), JSON.stringify(cfg, null, 2) + "\n", "sync");
 }
 
 function hhmmToMinutes(s: string): number {
@@ -156,7 +149,7 @@ export function listExpectedReplies(home: string): ExpectedReply[] {
 }
 
 function writeExpectedReplies(home: string, items: ExpectedReply[]): void {
-  atomicWrite0600(expectedRepliesPath(home), JSON.stringify(items, null, 2) + "\n");
+  atomicWrite0600(expectedRepliesPath(home), JSON.stringify(items, null, 2) + "\n", "coalesced");
 }
 
 export function addExpectedReply(home: string, input: {
@@ -434,7 +427,7 @@ function readDeviceOnlineSeen(home: string): Record<string, string> {
 }
 
 function writeDeviceOnlineSeen(home: string, seen: Record<string, string>): void {
-  atomicWrite0600(deviceOnlineSeenPath(home), JSON.stringify(seen, null, 2) + "\n");
+  atomicWrite0600(deviceOnlineSeenPath(home), JSON.stringify(seen, null, 2) + "\n", "coalesced");
 }
 
 /**

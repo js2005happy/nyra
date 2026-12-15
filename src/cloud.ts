@@ -25,12 +25,13 @@
 //   - 未登录账号时拒绝连接（fail-closed：先 nyra account login，再 nyra cloud connect）。
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { loadConfig, PLAINTEXT_HTTP_HOSTS } from "./config.ts";
-import { resolveNyraHome, atomicTmpPath } from "./memory.ts";
+import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export class CloudError extends Error {
   constructor(message: string) {
@@ -282,24 +283,8 @@ export interface CloudSession {
 }
 
 function atomicWriteJson(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = atomicTmpPath(path);
-  try {
-    writeFileSync(tmp, JSON.stringify(data, null, 1), { encoding: "utf-8", mode: 0o600 });
-    renameSync(tmp, path);
-  } catch (err) {
-    try {
-      if (existsSync(tmp)) unlinkSync(tmp);
-    } catch {
-      /* ignore */
-    }
-    throw err;
-  }
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    /* ignore */
-  }
+  // 耐久档 sync（第 37 批）：云会话令牌是授权状态，丢一版即丢登录，低频逐次刷盘。
+  atomicWriteFileSync(path, JSON.stringify(data, null, 1), { durability: "sync", dirMode: 0o700 });
 }
 
 function readJsonFile<T>(path: string, label: string): T | null {

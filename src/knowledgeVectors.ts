@@ -11,7 +11,7 @@
 // 时回落到现有 BM25/rerank，并在结果里写明是回落。
 // 开关默认关（与第 4 批记忆语义召回同款口径）；开了才走向量，没开时
 // search/ask/knowledge_search 的返回与原来完全一致。
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, basename } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -33,6 +33,7 @@ import {
 } from "./memoryEmbeddings.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { EvidenceStore } from "./evidence.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export const KB_VECTORS_CONFIG_NAME = "knowledge-vectors.json";
 /** 一次调向量服务的批量大小（Ollama /api/embeddings 接数组输入，大库分批调）。 */
@@ -76,15 +77,8 @@ export function kbAtomicTmpPath(
 }
 
 function atomicWrite0600(path: string, data: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = kbAtomicTmpPath(path);
-  writeFileSync(tmp, data, { mode: 0o600 });
-  try {
-    renameSync(tmp, path);
-  } catch (err) {
-    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw err;
-  }
+  // 耐久档 sync（第 37 批）：用户显式配置（向量检索开关等），低频逐次刷盘；向量本体在知识库追加文件里另走合并。
+  atomicWriteFileSync(path, data, { durability: "sync" });
 }
 
 export function loadKnowledgeVectorsConfig(home: string): KnowledgeVectorsConfig {

@@ -16,9 +16,9 @@
 // 删除 = 停用 + 清 externalId + 移出全部群组：账号记录保留备审计，不硬删。
 // 停用后立即失能（suspendAccount 撤销全部会话，见 accounts.ts）。
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { resolveNyraHome, atomicTmpPath } from "./memory.ts";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { resolveNyraHome } from "./memory.ts";
 import {
   AccountError,
   AccountStore,
@@ -29,6 +29,7 @@ import {
   type AccountsStores,
 } from "./accounts.ts";
 import { appendSsoAudit, mirrorEvent, type SsoAuditAction } from "./sso.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export class ScimError extends Error {
   readonly status: number;
@@ -65,24 +66,8 @@ function newId(): string {
 }
 
 function atomicWriteJson(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = atomicTmpPath(path);
-  try {
-    writeFileSync(tmp, JSON.stringify(data, null, 1), { encoding: "utf-8", mode: 0o600 });
-    renameSync(tmp, path);
-  } catch (err) {
-    try {
-      if (existsSync(tmp)) unlinkSync(tmp);
-    } catch {
-      /* ignore */
-    }
-    throw err;
-  }
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    /* ignore */
-  }
+  // 耐久档 sync（第 37 批）：SCIM 组与令牌哈希是授权状态，丢一版可能复活已撤销令牌，低频逐次刷盘。
+  atomicWriteFileSync(path, JSON.stringify(data, null, 1), { durability: "sync", dirMode: 0o700 });
 }
 
 function readJsonFile<T>(path: string, label: string): T | null {

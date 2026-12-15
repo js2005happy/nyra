@@ -31,10 +31,10 @@
 // 审计：`~/.nyra/policy-audit.jsonl`（append-only，进 SIEM 导出，见 costCaps.ts
 // 的 AUDIT_SOURCES）。
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class PolicyError extends Error {
   constructor(message: string) {
@@ -440,13 +440,8 @@ export function policyAuditPath(home: string): string {
 }
 
 function atomicWriteJson(path: string, data: unknown): void {
-  const dir = dirname(path);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = join(dir, `.policy-${process.pid}`);
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
-  try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
-  renameSync(tmp, path);
-  try { chmodSync(path, 0o600); } catch { /* ignore */ }
+  // 耐久档 sync（第 37 批）：策略本体是裁决状态，丢一版可能放宽权限，低频逐次刷盘。
+  atomicWriteFileSync(path, JSON.stringify(data, null, 2) + "\n", { durability: "sync", dirMode: 0o700 });
 }
 
 export interface LoadedPolicy {

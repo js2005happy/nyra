@@ -3,10 +3,11 @@
 // 外部改动即中止、元数据篡改即拒绝、2 MiB 上限、每任务最多 20 个文件。
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
-  renameSync, rmSync, statSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
+  rmSync, statSync,
 } from "node:fs";
 import { join, resolve, relative, dirname, sep } from "node:path";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_TURN_FILES = 20;
@@ -25,17 +26,10 @@ function digest(data: Buffer | null): string | null {
 }
 
 export function atomicWrite(path: string, payload: Buffer): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.nyra-write-${process.pid}-${randomBytes(4).toString("hex")}`);
-  try {
-    writeFileSync(tmp, payload);
-    if (existsSync(path)) {
-      try { chmodSync(tmp, statSync(path).mode & 0o777); } catch { /* ignore */ }
-    }
-    renameSync(tmp, path);
-  } finally {
-    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-  }
+  // 耐久档 sync（第 37 批）：写的是用户文件本体与检查点记录，恢复/回滚
+  // 丢一版即丢原文；保留既有文件权限位，新文件走默认 mode 不收紧。
+  const mode = existsSync(path) ? statSync(path).mode & 0o777 : null;
+  atomicWriteFileSync(path, payload, { durability: "sync", mode, chmodAfter: false });
 }
 
 interface FileEntry {
