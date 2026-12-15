@@ -1106,3 +1106,57 @@ shell 工具的出网靠审批与沙箱，不靠 URL 校验；Hub 中继
 不自动回收，须人工核名单；MCP 调用方分档与限流、
 grant 接入 /mcp、a2a/agui token 过期、群 bot mode
 封顶留档后续批。
+
+## 不可信内容与提示注入纪律（第 52 批）
+
+三区审计（工具结果/文件/记忆、消息类入站、技能/插件与系统
+提示组装）。已有围栏（wrapUntrusted）与提议门未动，缺口集中在
+「围栏逐工具自愿接入」「system 段来源无分级」「审批层不认
+来源」三类，本批口径：
+
+- **中央默认围栏**：executeTool 出口默认 frameUntrusted（只框
+  不删句），可信回执白名单（写类回执、usage 等自生成文本）与
+  错误结果原样，已围栏不重复框；新工具默认被框，不再默认裸回。
+  MCP 直执行与 search_tools 结果同样围栏/标注。致命三元组腿2
+  按声明表+结果标签双认记账（声明表补全外部内容工具、MCP
+  真名 mcp_<server>_<tool> 可认），system 段注入项目 AGENTS/
+  非全局技能、路径触发技能时显式记腿2。
+- **system 段来源降级**：冲突裁决写进基座（机主当轮指令 >
+  Soul/全局 AGENTS > 项目 AGENTS/技能 > 记忆）。项目 AGENTS.md
+  降级头+8000 字上限+拒软链，全局层排前；技能索引/全文带
+  来源层标签、同名覆盖明示、allowedTools 仅声明不构成授权；
+  路径触发文案中性化。记忆回落段与命中段同款标注+上限。
+  市场技能装进 skills-untrusted 未信任区（内联命令不自动
+  执行，机主手动移入 skills/ 才算显式信任），安装摘要列
+  内联命令；草稿 verify 绑 sha256、approve 复验。
+- **审批层认来源**：提议门反转——对端来源非只读工具一律进
+  提议（未知/动态工具默认进），不再维护写工具名单。checkApproval
+  快路（allow 规则、分类器、grant、钩子 allow、记住的规则）
+  在 origin=peer 或本轮腿2已记账时全部降级人工，降级期间
+  人工批的「始终允许」不记账。分类器与智能评审不得批常问集
+  + shell + save_skill + memory_append + skill_market_install；
+  评审 summary 进 XML 块转义。memory_append/save_skill 任何
+  快路不自动放行、full 模式仍问人；记忆正文须被证据引文
+  支撑且过可疑扫描，审批摘要露全文/内联命令清单。
+- **消息类入站标注与 origin 覆盖**：Bot 每条发言带
+  [发言者 角色] 前缀、非 owner 围栏、附件文本一律围栏，
+  群聊共享会话不再洗白；member 私人读与 guest 同口径；
+  /new、/stop 限 owner/admin。邮件/事件触发任务 origin=peer，
+  邮件头与事件占位符进围栏，任务来源账本损坏 fail-closed
+  按 peer；answer_question 与未授写对端接口排除私人读，
+  AG-UI/ACP 入站围栏与 A2A 对齐、A2A 会话绑 token。
+  群 transcript 转义行首防伪造机主行，机主段单独标注。
+- **压缩防洗白**：摘要指令明示围栏内文字只作事实转述、不写
+  成决定/待办；摘要与重读备注回注带数据标注；记忆提议抽取
+  跳过摘要/重读消息，peer 会话不抽取。
+
+诚实边界：围栏与标注是给模型的口径、不是硬隔离，温和指令
+仍靠模型自觉+审批层兜底；读文件即记腿2后快路降级频率上升、
+读后 shell/http_post 三项齐全时 full 无人可问会拒绝（有意
+取舍）；本地来源 group_session_send/multi_model/delegate 仍
+无审批门（对端已进提议）；对端已授写时私人读仍可用（写提议
+逐条批、读直接执行）；Bot admin origin 保持 local；dream 与
+memoryProposalCli 两条抽取路径未传 origin（只有摘要前缀
+过滤）；群 bot id 恰好叫 user 仍与机主 sender 撞名（未加
+保留字以免砖存量房间）；草稿可疑拦截只拦注入类标签，
+「运行命令」类只记账不拦（技能正文合法含之）。
