@@ -31,7 +31,7 @@ test("trimMapFifo/trimSetFifo：最旧先淘汰，keep 护住的跳过", () => {
   expect(kept.size).toBe(2);
 });
 
-test("SessionQueue：单会话排队超限直接 cancelled，不无界堆积", async () => {
+test("SessionQueue：单会话排队超限直接 full，不无界堆积", async () => {
   const q = new SessionQueue();
   let release!: () => void;
   const blocker = new Promise<void>((r) => { release = r; });
@@ -44,7 +44,8 @@ test("SessionQueue：单会话排队超限直接 cancelled，不无界堆积", a
   release();
   expect(await first).toBe("done");
   const results = await Promise.all(queued);
-  expect(results.filter((r) => r === "cancelled").length).toBe(10);
+  // 第 55 批：超限回 "full" 与 /stop 的 "cancelled" 分开，调用方明示排队已满。
+  expect(results.filter((r) => r === "full").length).toBe(10);
   expect(results.filter((r) => r === "done").length).toBe(SESSION_QUEUE_MAX_QUEUED);
 });
 
