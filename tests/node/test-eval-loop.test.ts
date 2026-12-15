@@ -232,19 +232,19 @@ test("EvalLoopTest.test_loop_rejects_bad_target", () => {
   expect(() => runEvalLoop(home, workdir, { reportPath, target: "docs/notes.txt" })).toThrow(/\.md/);
 });
 
-test("EvalLoopTest.test_verify_outcome_feeds_back_into_arms", () => {
+test("EvalLoopTest.test_verify_outcome_feeds_back_into_arms", async () => {
   const home = tmpHome("evloop-reward-");
   const workdir = tmpWorkdir("evloop-reward-wd-");
   writeFileSync(join(workdir, "docs", "notes.md"), "# 笔记\n", "utf-8");
-  const fakePass = () => ({ ok: true, output: "1 pass" });
-  const fakeFail = () => ({ ok: false, output: "1 fail" });
+  const fakePass = async () => ({ ok: true, output: "1 pass" });
+  const fakeFail = async () => ({ ok: false, output: "1 fail" });
   const p1 = proposeOptimization(home, {
     target: "docs/notes.md", newText: "教训一", rationale: "评测提议",
     sourceKind: "eval-report", sourceRef: "ev-r1:code:artifact-json", armKey: "code:artifact-json",
   });
   decideProposal(home, p1.id, "approved", "cli");
   applyProposal(home, p1.id, workdir);
-  const out1 = verifyProposal(home, p1.id, workdir, { runner: fakePass });
+  const out1 = await verifyProposal(home, p1.id, workdir, { runner: fakePass });
   expect(out1.proposal.status).toBe("released");
   let arms = loadArmsLedger(home).arms;
   expect(arms.length).toBe(1);
@@ -257,7 +257,7 @@ test("EvalLoopTest.test_verify_outcome_feeds_back_into_arms", () => {
   });
   decideProposal(home, p2.id, "approved", "cli");
   applyProposal(home, p2.id, workdir);
-  const out2 = verifyProposal(home, p2.id, workdir, { runner: fakeFail });
+  const out2 = await verifyProposal(home, p2.id, workdir, { runner: fakeFail });
   expect(out2.proposal.status).toBe("failed");
   expect(out2.reverted).toBe(true);
   arms = loadArmsLedger(home).arms;

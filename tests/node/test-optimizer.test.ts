@@ -49,8 +49,8 @@ function runCli(home: string, workdir: string, args: string[]) {
   });
 }
 
-const fakePass = () => ({ ok: true, output: "1 pass" });
-const fakeFail = () => ({ ok: false, output: "1 fail" });
+const fakePass = async () => ({ ok: true, output: "1 pass" });
+const fakeFail = async () => ({ ok: false, output: "1 fail" });
 
 test("OptimizerTest.test_draft_templates_by_kind", () => {
   expect(draftFromRegressionCase("tool-failed", "shell 超时")).toContain("shell 超时");
@@ -129,7 +129,7 @@ test("OptimizerTest.test_apply_append_and_replace", () => {
   expect(() => applyProposal(home, p4.id, wd)).toThrow(/目标文件不存在/);
 });
 
-test("OptimizerTest.test_verify_release_and_auto_revert", () => {
+test("OptimizerTest.test_verify_release_and_auto_revert", async () => {
   const home = tmpHome("nyra-opt-");
   const wd = tmpWorkdir("nyra-opt-wd-");
   const file = join(wd, "docs", "notes.md");
@@ -138,7 +138,7 @@ test("OptimizerTest.test_verify_release_and_auto_revert", () => {
   const p1 = proposeOptimization(home, { target: "docs/notes.md", newText: "追加 A。", rationale: "测试" });
   decideProposal(home, p1.id, "approved", "owner");
   applyProposal(home, p1.id, wd);
-  const v1 = verifyProposal(home, p1.id, wd, { runner: fakePass });
+  const v1 = await verifyProposal(home, p1.id, wd, { runner: fakePass });
   expect(v1.proposal.status).toBe("released");
   expect(v1.validation.ran).toBe(false);
   expect(v1.holdout.ran).toBe(false);
@@ -149,7 +149,7 @@ test("OptimizerTest.test_verify_release_and_auto_revert", () => {
   });
   decideProposal(home, p2.id, "approved", "owner");
   applyProposal(home, p2.id, wd);
-  const v2 = verifyProposal(home, p2.id, wd, { runner: fakePass });
+  const v2 = await verifyProposal(home, p2.id, wd, { runner: fakePass });
   expect(v2.proposal.status).toBe("released");
   expect(v2.validation.ok).toBe(true);
   expect(v2.holdout.ok).toBe(true);
@@ -161,7 +161,7 @@ test("OptimizerTest.test_verify_release_and_auto_revert", () => {
   });
   decideProposal(home, p3.id, "approved", "owner");
   applyProposal(home, p3.id, wd);
-  const v3 = verifyProposal(home, p3.id, wd, { runner: fakeFail });
+  const v3 = await verifyProposal(home, p3.id, wd, { runner: fakeFail });
   expect(v3.proposal.status).toBe("failed");
   expect(v3.reverted).toBe(true);
   expect(readFileSync(file, "utf-8")).toBe(beforeFail);
@@ -176,8 +176,8 @@ test("OptimizerTest.test_verify_release_and_auto_revert", () => {
   });
   decideProposal(home, p4.id, "approved", "owner");
   applyProposal(home, p4.id, wd);
-  const v4 = verifyProposal(home, p4.id, wd, {
-    runner: (files) => (files[0].includes("test-a") ? fakePass() : fakeFail()),
+  const v4 = await verifyProposal(home, p4.id, wd, {
+    runner: async (files) => (files[0].includes("test-a") ? fakePass() : fakeFail()),
   });
   expect(v4.proposal.status).toBe("failed");
   expect(v4.reverted).toBe(true);
@@ -186,7 +186,7 @@ test("OptimizerTest.test_verify_release_and_auto_revert", () => {
   expect(v4.holdout.ok).toBe(false);
 });
 
-test("OptimizerTest.test_verify_revert_failure_keeps_failed", () => {
+test("OptimizerTest.test_verify_revert_failure_keeps_failed", async () => {
   const home = tmpHome("nyra-opt-");
   const wd = tmpWorkdir("nyra-opt-wd-");
   const file = join(wd, "docs", "notes.md");
@@ -199,14 +199,14 @@ test("OptimizerTest.test_verify_revert_failure_keeps_failed", () => {
   applyProposal(home, p.id, wd);
   // 验证之前有人改了文件：回滚对不上，标 failed 但回滚失败，等人工处理。
   writeFileSync(file, "# 笔记\n被人改了。\n", "utf-8");
-  const v = verifyProposal(home, p.id, wd, { runner: fakeFail });
+  const v = await verifyProposal(home, p.id, wd, { runner: fakeFail });
   expect(v.proposal.status).toBe("failed");
   expect(v.reverted).toBe(false);
   expect(v.revertError).toContain("拒绝回滚");
   expect(readFileSync(file, "utf-8")).toBe("# 笔记\n被人改了。\n");
 });
 
-test("OptimizerTest.test_iteration_cap", () => {
+test("OptimizerTest.test_iteration_cap", async () => {
   const home = tmpHome("nyra-opt-");
   const wd = tmpWorkdir("nyra-opt-wd-");
   writeFileSync(join(wd, "docs", "notes.md"), "# 笔记\n", "utf-8");
@@ -216,7 +216,7 @@ test("OptimizerTest.test_iteration_cap", () => {
   });
   decideProposal(home, p.id, "approved", "owner");
   applyProposal(home, p.id, wd);
-  verifyProposal(home, p.id, wd, { runner: fakeFail });
+  await verifyProposal(home, p.id, wd, { runner: fakeFail });
   expect(getProposal(home, p.id).status).toBe("failed");
   editProposal(home, p.id, { newText: "追加改。" });
   decideProposal(home, p.id, "approved", "owner");

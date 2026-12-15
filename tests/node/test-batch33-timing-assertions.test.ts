@@ -19,8 +19,11 @@ const testsDir = join(root, "tests", "node");
 // 第 69 批新增一条：batch69-async-spawn-tree:4500——验证命令
 // 1 秒超时+1 秒宽限整组 SIGKILL 收尾，构造耗时约 2 秒、阈值
 // 4500 留秒级余量，回归地板是杀不掉孙进程拖到测试超时。
+// 第 70 批新增一条：batch70-optimizer-async-tree:4500——同口径
+// （1.2 秒超时+1 秒宽限补 SIGKILL，构造耗时约 2.2 秒）。
 const ALLOWED = [
   "test-batch69-async-spawn-tree.test.ts:4500",
+  "test-batch70-optimizer-async-tree.test.ts:4500",
   "test-exec-daemon.test.ts:4000",
   "test-groups.test.ts:1500",
   "test-hooks.test.ts:5000",

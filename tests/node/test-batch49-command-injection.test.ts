@@ -20,9 +20,12 @@ describe("batch49 command injection guard", () => {
     expect(() => probeMedia("https://example.com/v", "/tmp/evil")).toThrow();
   });
 
-  test("defaultVerifyRunner 拒绝 bun 选项形文件", () => {
-    expect(() => defaultVerifyRunner(["--preload=evil.ts"], 1000, process.cwd())).toThrow();
-    expect(() => defaultVerifyRunner(["tests/node/x.test.ts;calc"], 1000, process.cwd())).toThrow();
+  test("defaultVerifyRunner 拒绝 bun 选项形文件", async () => {
+    for (const file of ["--preload=evil.ts", "tests/node/x.test.ts;calc"]) {
+      let thrown: unknown = null;
+      try { await defaultVerifyRunner([file], 1000, process.cwd()); } catch (err) { thrown = err; }
+      expect(thrown).toBeInstanceOf(Error);
+    }
   });
 
   test("defaultRunProbe 只跑白名单诊断", () => {

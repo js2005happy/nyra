@@ -87,10 +87,13 @@ describe("computer env 与窗口 id", () => {
 });
 
 describe("optimizer defaultVerifyRunner", () => {
-  test("账本里的选项形文件在执行前被复验拒绝", () => {
-    expect(() => defaultVerifyRunner(["--preload=./evil.ts"], 1000, process.cwd()))
-      .toThrow("验证测试只限");
-    expect(() => defaultVerifyRunner(["tests/node/../../evil.test.ts"], 1000, process.cwd()))
-      .toThrow();
+  test("账本里的选项形文件在执行前被复验拒绝", async () => {
+    let first: unknown = null;
+    try { await defaultVerifyRunner(["--preload=./evil.ts"], 1000, process.cwd()); } catch (err) { first = err; }
+    expect(first).toBeInstanceOf(Error);
+    expect((first as Error).message).toContain("验证测试只限");
+    let second: unknown = null;
+    try { await defaultVerifyRunner(["tests/node/../../evil.test.ts"], 1000, process.cwd()); } catch (err) { second = err; }
+    expect(second).toBeInstanceOf(Error);
   });
 });
