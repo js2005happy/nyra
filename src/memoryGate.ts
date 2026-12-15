@@ -596,7 +596,11 @@ function toEntry(rev: MemoryGateRevision): MemoryGateEntry {
   };
 }
 
-/** 列出当前有效的条目（默认不含已删除的；最新 revision 为准）。 */
+/**
+ * 列出当前有效的条目（默认不含已删除的；最新 revision 为准，
+ * 同号取文件序末条——第 63 批与 getMemoryGateEntry/revisionIndex
+ * 当前版定位统一，此前 list 同号取先条，遗留撞号账本读数改看末条）。
+ */
 export function listMemoryGateEntries(
   home?: string,
   opts: { scope?: MemoryGateScope | undefined; orgId?: string; status?: MemoryGateStatus | undefined; includeDeleted?: boolean; limit?: number | undefined } = {},
@@ -604,7 +608,7 @@ export function listMemoryGateEntries(
   const latest = new Map<string, MemoryGateRevision>();
   for (const rev of readRevisions(home)) {
     const prev = latest.get(rev.id);
-    if (!prev || rev.revision > prev.revision) latest.set(rev.id, rev);
+    if (!prev || rev.revision >= prev.revision) latest.set(rev.id, rev);
   }
   let out = [...latest.values()].map(toEntry);
   if (!opts.includeDeleted) out = out.filter((e) => e.status !== "deleted");
@@ -616,7 +620,7 @@ export function listMemoryGateEntries(
   return out;
 }
 
-/** 查一条记忆 + 它的全部修订历史（按 revision 升序；找不到返回 null）。 */
+/** 查一条记忆 + 它的全部修订历史（按 revision 升序稳定排序，同号当前版取文件序末条，与 list 同口径；找不到返回 null）。 */
 export function getMemoryGateEntry(
   home: string | undefined,
   id: string,

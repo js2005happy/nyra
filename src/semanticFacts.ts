@@ -217,10 +217,10 @@ export function isFactExpired(fact: SemanticFact, now = new Date()): boolean {
  * - 其余变化（截断/rename 替换/原地改写/半行尾巴后变化）→ 全量
  *   重建。半行尾巴（文件不以换行结尾）照旧折入当前版，但下一次
  *   任何变化都重建——追加会与尾行粘连成新行，旧折入无法撤销。
- * 最新版口径与旧 list 逐字一致：最大 revision、同号取文件序先条
- * （旧代码 rev.revision > prev.revision）。注意 getSemanticFact 与
- * revisionIndex 当前版定位是同号取末条，两口径既有不一致，本批
- * 不顺手改语义，差异登记待机主拍板。Map 插入序 = id 首次出现序，
+ * 最新版口径（第 63 批统一）：最大 revision、同号取文件序末条，
+ * 与 getSemanticFact（稳定排序取末条）、revisionIndex 当前版定位
+ * 逐字一致；此前 list 同号取先条，遗留撞号账本的 list/search
+ * 读数自此改看末条（与 get 一直以来的读数对齐）。Map 插入序 = id 首次出现序，
  * 与旧 latest Map 同序（排序同键时次序不变）。坏行跳过、文件不
  * 存在回空、归档段不读、符号链接跟随——均与旧 readRevisions 同
  * 口径。内部事实对象永不外发，list 返回逐条拷贝（含 evidenceQuotes
@@ -257,7 +257,7 @@ export function resetSemanticLatestCacheForTests(): void {
   latestParsedLines = 0;
 }
 
-/** 把一段账本字节逐行折入 latest（同号先条胜）；返回 latest 是否变了。 */
+/** 把一段账本字节逐行折入 latest（同号末条胜，与 get/索引同口径）；返回 latest 是否变了。 */
 function foldFactLines(latest: Map<string, SemanticFact>, buf: Buffer): boolean {
   let changed = false;
   let start = 0;
@@ -271,7 +271,7 @@ function foldFactLines(latest: Map<string, SemanticFact>, buf: Buffer): boolean 
         const raw = JSON.parse(line) as unknown;
         if (isValidRevision(raw)) {
           const prev = latest.get(raw.id);
-          if (!prev || raw.revision > prev.revision) {
+          if (!prev || raw.revision >= prev.revision) {
             const fact = toFact(raw);
             fact.evidenceQuotes = [...raw.evidenceQuotes];
             latest.set(raw.id, fact);
@@ -431,7 +431,7 @@ export function listSemanticFacts(
   return out.map(copyFact);
 }
 
-/** 查一条事实 + 它的全部修订历史（按 revision 升序；找不到返回 null）。 */
+/** 查一条事实 + 它的全部修订历史（按 revision 升序稳定排序，同号当前版取文件序末条，与 list 同口径；找不到返回 null）。 */
 export function getSemanticFact(
   home: string | undefined,
   id: string,
