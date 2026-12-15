@@ -49,7 +49,7 @@ import { resolveSandboxBackend, type SandboxMode } from "./sandbox.ts";
 import { loadSession, saveSession, newSessionId, listSessions, resolveNyraHome, sessionPath, MemoryDeleteError } from "./memory.ts";
 import { ConversationStore } from "./conversations.ts";
 import { trimOldToolResults, GATEWAY_COMPACT_THRESHOLD, DEFAULT_AUTO_COMPACT_THRESHOLD, validateAutoCompactThreshold } from "./compact.ts";
-import { loadSchedule, saveSchedule, schedulePath, listScheduleTasks, removeScheduleTask, runDueTasks, type ScheduleTask } from "./scheduler.ts";
+import { loadSchedule, saveSchedule, schedulePath, listScheduleTasks, removeScheduleTask, claimDueScheduleTasks, mergeScheduleResults, runClaimedScheduleTasks, withScheduleLock, type ScheduleTask } from "./scheduler.ts";
 import { enqueueAutomationResults, listReviewItems, getReviewItem, decideReviewItem, applyReviewItem, verifyReviewItem, ReviewQueueError, type ReviewStatus } from "./reviewQueue.ts";
 import { appendInbox } from "./tasks.ts";
 import { buildPlan, renderPlan, savePlan, readApprovedPlan, approvedExecutionTask, PlanError } from "./planMode.ts";
@@ -273,6 +273,8 @@ export class Gateway {
   private providerFactory?: (() => ProviderLike) | undefined;
   private reviewerFactory?: GatewayOptions["reviewerFactory"];
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  /** 第 45 批：tick 防重入——任务跑超过一轮间隔时 setInterval 不再叠派。 */
+  private schedulerTickInFlight = false;
   private discoverySocket: { close: () => void } | null = null;
   private projectsLock = false;
   /** 外壳标记（见 GatewayOptions.shell）。 */
@@ -1318,14 +1320,21 @@ export class Gateway {
     if (!route) throw new Error(`错误：未知 MCP 工具 ${toolName}`);
     const [server, rawTool] = route;
     const estimateLine = this.mcpCost.estimateLine(this.config, server, rawTool);
-    const check = this.mcpCost.checkBeforeCall(this.config, server, rawTool);
+    // 第 45 批：锁内 check + pending 预留行，并发调用不穿透成本上限；
+    // 失败（含抛错）补 failed 冲正预留，成功补 called 只计一次。
+    const check = this.mcpCost.reserveBeforeCall(this.config, server, rawTool);
     if (check.blocked) {
-      this.mcpCost.record(server, rawTool, check.estimate_usd, "blocked_over_limit");
       throw new Error(check.blocked);
     }
-    const result = await this.mcpManager.execute(toolName, args);
+    let result: string;
+    try {
+      result = await this.mcpManager.execute(toolName, args);
+    } catch (err) {
+      this.mcpCost.settleReservation(check.reservationId, server, rawTool, check.estimate_usd, true);
+      throw err;
+    }
     const failed = result.startsWith("MCP 调用失败") || result.startsWith("错误：");
-    const rec = this.mcpCost.record(server, rawTool, check.estimate_usd, failed ? "failed" : "called");
+    const rec = this.mcpCost.settleReservation(check.reservationId, server, rawTool, check.estimate_usd, failed);
     return { ok: !failed, result, estimate_usd: check.estimate_usd, estimate_line: estimateLine, total_usd_after: rec.total_usd_after };
   }
 
@@ -1335,42 +1344,51 @@ export class Gateway {
   }
 
   scheduleAction(action: string, name: string): Record<string, unknown> {
-    const data = loadSchedule(schedulePath(this.home));
     if (action === "add") {
       throw Object.assign(new Error("网页端新建定时任务暂缓开放，等任务队列合并（E）后恢复；请用 nyra schedule add 命令添加"), { status: 409 });
     }
-    if (action === "toggle") {
-      for (const task of data.tasks) {
-        if (task.name === name) {
-          task.enabled = !(task.enabled ?? true);
-          saveSchedule(data, schedulePath(this.home));
-          return { task };
+    // 第 45 批：开关/删除与 tick 的认领、合并同锁，读-改-写不互相覆盖。
+    return withScheduleLock(schedulePath(this.home), () => {
+      const data = loadSchedule(schedulePath(this.home));
+      if (action === "toggle") {
+        for (const task of data.tasks) {
+          if (task.name === name) {
+            task.enabled = !(task.enabled ?? true);
+            saveSchedule(data, schedulePath(this.home));
+            return { task };
+          }
         }
+        throw Object.assign(new Error("任务不存在"), { status: 404 });
       }
-      throw Object.assign(new Error("任务不存在"), { status: 404 });
-    }
-    if (action === "remove") {
-      if (removeScheduleTask(data, name)) {
-        saveSchedule(data, schedulePath(this.home));
-        return { ok: true };
+      if (action === "remove") {
+        if (removeScheduleTask(data, name)) {
+          saveSchedule(data, schedulePath(this.home));
+          return { ok: true };
+        }
+        throw Object.assign(new Error("任务不存在"), { status: 404 });
       }
-      throw Object.assign(new Error("任务不存在"), { status: 404 });
-    }
-    throw Object.assign(new Error("未知的操作"), { status: 400 });
+      throw Object.assign(new Error("未知的操作"), { status: 400 });
+    });
   }
 
   /** 定时任务守护：到期任务用主 provider（不走兜底链）跑，结果进 inbox。 */
   startScheduler(intervalSeconds = 60): void {
     if (this.schedulerTimer) return;
     const tick = async () => {
-      let data;
-      try { data = loadSchedule(schedulePath(this.home)); } catch (err) {
-        // 第 42 批：任务表损坏不能静默停摆全部定时任务，至少留痕。
-        process.stderr.write(`定时任务表加载失败，本轮跳过：${err instanceof Error ? err.message : String(err)}\n`);
-        return;
-      }
+      // 第 45 批：上一轮还没跑完就跳过本轮——任务跑超过 60 秒时
+      // setInterval 叠派会让同一条任务在本进程里重复执行。
+      if (this.schedulerTickInFlight) return;
+      this.schedulerTickInFlight = true;
       try {
-        const results = await runDueTasks(data, async (task) => {
+        // 先认领落盘（last_run + 认领标记）再跑：别的进程同时 tick
+        // 也抢不到同一条；无到期任务不回写任务表。
+        let claimed: ScheduleTask[];
+        try { claimed = claimDueScheduleTasks(schedulePath(this.home), new Date()); } catch (err) {
+          // 第 42 批：任务表损坏不能静默停摆全部定时任务，至少留痕。
+          process.stderr.write(`定时任务表加载失败，本轮跳过：${err instanceof Error ? err.message : String(err)}\n`);
+          return;
+        }
+        const results = await runClaimedScheduleTasks(claimed, async (task) => {
           const agent = new Agent(this.primaryProvider(), {
             workdir: this.workdir, mode: this.mode, maxTurns: this.maxTurns ?? 20,
             sessionId: `schedule-${task.name}`, interactive: false, home: this.home, initiator: "cron",
@@ -1387,7 +1405,13 @@ export class Gateway {
           appendInbox(`schedule-${task.name}`, "ok", out.slice(0, 200), this.home);
           return out;
         });
-        saveSchedule(data, schedulePath(this.home));
+        // 跑完重读合并：只并 last_run/last_status/last_summary，执行
+        // 期间的增删改不被整表覆盖；合并失败只记日志（认领已落盘）。
+        try {
+          mergeScheduleResults(schedulePath(this.home), results);
+        } catch (err) {
+          process.stderr.write(`定时任务结果合并失败（认领已落盘，不整表覆盖）：${err instanceof Error ? err.message : String(err)}\n`);
+        }
         // 缺口 3b：跑成功的定时任务结果进审阅队列（Automations → review queue），
         // 手机 PWA 的“审阅”标签页就是批复面；入队失败不破坏 tick（只记日志），
         // 队列本身 fail-closed：不批就不放行。
@@ -1398,6 +1422,8 @@ export class Gateway {
         }
       } catch (err) {
         process.stderr.write(`定时任务执行失败：${err instanceof Error ? err.message : String(err)}\n`);
+      } finally {
+        this.schedulerTickInFlight = false;
       }
     };
     this.schedulerTimer = setInterval(() => { void tick(); }, intervalSeconds * 1000);

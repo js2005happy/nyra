@@ -19,6 +19,7 @@ import type { PhoneScreenSnapshot } from "./phone.ts";
 import { APPROVAL_CARD_WAIT_MS } from "./hub.ts";
 import { recordStandaloneEvent } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 // ---------------------------------------------------------------- 审批绑定
 
@@ -323,8 +324,13 @@ function appendApprovalCard(home: string, card: ApprovalCard): void {
   try {
     appendFileSync(path, JSON.stringify(card) + "\n", { mode: 0o600 });
     scheduleCoalescedFsync(path);
-  } catch {
-    writeFileSync(path, JSON.stringify(card) + "\n", { mode: 0o600 });
+  } catch (err) {
+    // 第 45 批：删掉 append 失败时 writeFileSync 整本截断的
+    // fallback——那会把全部历史审批卡账删到只剩本条。审批卡是
+    // 状态账不是纯审计，写不进去就抛错让调用方知道卡没落盘
+    // （fail-closed），同时 stderr 警告留痕。
+    warnAuditWriteFailure(APPROVAL_CARDS_FILE, err);
+    throw new Error(`审批卡账本写入失败（${APPROVAL_CARDS_FILE}）：${err instanceof Error ? err.message : String(err)}；本次审批卡没有落盘，请检查账本目录权限后重试`);
   }
 }
 

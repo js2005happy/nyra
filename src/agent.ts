@@ -1934,6 +1934,59 @@ export class Agent {
     return this.maxCostUsd !== null;
   }
 
+  /**
+   * 第 45 批：分层每日美元上限的预留层。makeTieredCapCheck 把
+   * reserveLimits 挂在回调上（costCaps.tieredReserveLimits），这里读
+   * 出来传进 budget.reserve 的锁内判定——没配 max_cost 也为 tiered
+   * 预留，并发调用不再各自拿旧快照穿透日上限。spentUsd 加上本次
+   * 运行进行中花费，与 evaluateTieredCaps 的 inProgress 口径一致
+   * （reserve 再加在途预留合计，保守双计只会早拒）。
+   * 回调没挂 reserveLimits（测试桩/旧调用方）或没配 dayUsd 时返回
+   * 空数组，退回回调预判。读层失败按 fail-closed 抛错，不放行。
+   */
+  private tieredReserveLimits(runSpentUsd: number): ReserveLimit[] {
+    const fn = (this.tieredCapCheck as { reserveLimits?: () => ReserveLimit[] } | null | undefined)?.reserveLimits;
+    if (!fn) return [];
+    let limits: ReserveLimit[];
+    try {
+      limits = fn();
+    } catch (err) {
+      throw new AgentError(`成本上限判定失败，已按超限中止：${err instanceof Error ? err.message : String(err)}`);
+    }
+    return limits.map((l) => ({ ...l, spentUsd: l.spentUsd + Math.max(0, runSpentUsd) }));
+  }
+
+  /**
+   * 子任务的分层回调：入参合并父级进行中花费（见 delegate 处注释），
+   * 并透传 reserveLimits——子任务的逐调用预留同样进 tiered 日上限
+   * 锁内判定（spent 口径：当日落账 + 子任务自身进行中；父级在途
+   * 预留由 budget.reserve 的在途合计一并算入）。
+   */
+  private childTieredCapCheck(): NonNullable<AgentOptions["tieredCapCheck"]> | null {
+    if (!this.tieredCapCheck) return null;
+    const parent = this.tieredCapCheck;
+    const check = ((childSpentUsd: number | null, childTokens: number) => {
+      const parentUsd = this.lastCost?.status === "priced" && this.lastCost.spentUsd !== null ? this.lastCost.spentUsd : null;
+      const combinedUsd = childSpentUsd === null && parentUsd === null
+        ? null
+        : (childSpentUsd ?? 0) + (parentUsd ?? 0) + this.delegateSpentUsd + this.voiceSpentUsd;
+      const parentTokens = this.usage.snapshot().total_tokens ?? 0;
+      return parent(combinedUsd, parentTokens + childTokens);
+    }) as NonNullable<AgentOptions["tieredCapCheck"]> & { reserveLimits?: () => ReserveLimit[] };
+    const reserveLimits = (parent as { reserveLimits?: () => ReserveLimit[] }).reserveLimits;
+    if (reserveLimits) check.reserveLimits = reserveLimits;
+    return check;
+  }
+
+  /** 分层是否配了每日美元上限（金额未知严格暂停的判定用）。 */
+  private tieredUsdCapActive(): boolean {
+    try {
+      return this.tieredReserveLimits(0).length > 0;
+    } catch {
+      return true; // 判定失败 fail-closed：按有上限处理，走暂停
+    }
+  }
+
   /** 本次运行已计价的美元花费合计（主 agent + 已完成子任务 + 语音）；
    * 算不出时返回 null（未配单价 / 有调用未报用量），不编数字。还没调
    * 过用（calls 为 0）时就是 0 + 已完成子任务 + 语音。 */
@@ -1992,10 +2045,11 @@ export class Agent {
    * 调用不发出。注意：这里不 abort、不发取消信号——预留拒绝与金额未知
    * 暂停是“停下等处理”，不是取消（见 docs/budget.md）。
    *
-   * 分层回调（tieredCapCheck）不走预留：它的 token 层不需要单价，USD
-   * 层在金额未知时传 null 跳过——所以单价未知时仍先判一次分层（token
-   * 层可能已经超了），判不过直接抛它的文案；只有美元上限（单次）
-   * 才触发“金额未知则暂停”。
+   * 分层回调（tieredCapCheck）：token 层不需要单价、只做预判；每日
+   * 美元层（第 45 批）作为 ReserveLimit 进 budget.reserve 锁内判定，
+   * 没配 max_cost 也预留。单价未知时仍先判一次分层 token 层，判不
+   * 过直接抛它的文案；单次美元上限或分层美元上限任一存在，金额
+   * 未知都触发严格暂停。
    */
   private reserveNextCall(messages: Record<string, unknown>[]): BudgetReservation | null {
     if (!this.usdCapsActive() && !this.tieredCapCheck) return null;
@@ -2009,22 +2063,24 @@ export class Agent {
     // 前就暂停（还没花钱）；非严格模式沿用旧行为（继续跑、不假装封顶）。
     // 只有分层回调时：USD 传 null 判 token 层，判不过直接抛它的文案。
     if (!this.pricing) {
-      if (this.usdCapsActive() && this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
       if (this.tieredCapCheck) this.checkTieredPreCall(null);
+      // 第 45 批：配了分层每日美元上限同样算有美元上限要守——没单价
+      // 就没法为 tiered 预留，严格模式下暂停，不裸奔穿透日上限。
+      if ((this.usdCapsActive() || this.tieredUsdCapActive()) && this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
       return null;
     }
     // 已有调用未报用量：之前的花费算不出来。同上：有美元上限且严格模式
     // 下不再发下一轮调用；只有分层回调时仍可判 token 层。
     if (snap.missing_calls > 0) {
-      if (this.usdCapsActive() && this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount(`missing-usage:${snap.missing_calls}次调用未报用量`));
       if (this.tieredCapCheck) this.checkTieredPreCall(null);
+      if ((this.usdCapsActive() || this.tieredUsdCapActive()) && this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount(`missing-usage:${snap.missing_calls}次调用未报用量`));
       return null;
     }
     const promptChars = messages.reduce((n, m) => n + (typeof (m as { content?: unknown }).content === "string" ? ((m as { content: string }).content.length) : 0), 0);
     const requested = estimateCallUsd(promptChars, this.pricing);
     if (requested === null) {
-      if (this.usdCapsActive() && this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
       if (this.tieredCapCheck) this.checkTieredPreCall(null);
+      if ((this.usdCapsActive() || this.tieredUsdCapActive()) && this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
       return null;
     }
     const spent = this.currentRunSpentUsd() ?? 0;
@@ -2032,15 +2088,22 @@ export class Agent {
     // 分层上限：把“本次运行 + 在途预留 + 本次预留”当在途花费传给回调；
     // 超了回调里已按现有口径建暂停记录，这里直接抛它的文案。
     if (this.tieredCapCheck) this.checkTieredPreCall(spent + reserved + requested);
-    // 只有分层回调、没有美元上限时：不预留（没上限可守），分层已在上面判过。
-    if (!this.usdCapsActive()) return null;
     const limits: ReserveLimit[] = [];
     if (this.maxCostUsd !== null) limits.push({ scope: "run", limitUsd: this.maxCostUsd, spentUsd: spent });
+    // 第 45 批：tiered 日上限作为预留层进 budget.reserve 锁内判定；
+    // 没配 max_cost、只有 tiered 美元上限时同样预留（旧口径直接
+    // return 不预留，并发调用各自预判一起穿透）。没配任何美元上限
+    // （limits 为空）才不预留，分层 token 层已在上面回调判过。
+    limits.push(...this.tieredReserveLimits(spent));
+    if (!limits.length) return null;
     const res = ledger.reserve(this.reservationOwner(), requested, { limits, reason: "next-call" });
     if (!res.ok) {
       try {
         this.emit("budget_rejected", { owner: this.reservationOwner(), amount_usd: requested, reason: res.reason });
       } catch { /* ignore */ }
+      // 预留被并发在途顶掉时，再判一次分层：超了就走回调的暂停记录
+      // 与文案（checkTieredPreCall 会抛），没超才报预留不足。
+      if (this.tieredCapCheck) this.checkTieredPreCall(spent + ledger.activeReservedUsd() + requested);
       throw new AgentError(`预算预留不足：${res.reason}。本次调用未发出，运行已停下。`);
     }
     try {
@@ -3349,14 +3412,7 @@ export class Agent {
       // 缺口 43 第三批：子任务继承分层上限回调（与单次上限同款，无豁免口子）。
       // 子任务花的钱算进父级的层：回调入参 = 父级进行中 + 已完成子任务 +
       // 本子任务进行中（美元未计价时传 null，只判 token）。
-      tieredCapCheck: this.tieredCapCheck ? (childSpentUsd, childTokens) => {
-        const parentUsd = this.lastCost?.status === "priced" && this.lastCost.spentUsd !== null ? this.lastCost.spentUsd : null;
-        const combinedUsd = childSpentUsd === null && parentUsd === null
-          ? null
-          : (childSpentUsd ?? 0) + (parentUsd ?? 0) + this.delegateSpentUsd + this.voiceSpentUsd;
-        const parentTokens = this.usage.snapshot().total_tokens ?? 0;
-        return this.tieredCapCheck!(combinedUsd, parentTokens + childTokens);
-      } : null,
+      tieredCapCheck: this.childTieredCapCheck(),
       // 可靠性打磨第 2 项第一批：子任务继承同一份预留账本实例（跨会话
       // 共享靠账本文件）与严格模式值——子任务花的钱同样先预留、同样受
       // 金额未知暂停约束，否则委派就是旁路。
@@ -3770,7 +3826,8 @@ export class Agent {
     // 预留用的 ledger 与逐调用预留是同一本账（保守双计，见 docs/budget.md）。
     const threadReservations = new Map<number, BudgetReservation>();
     const reserveThread = (spec: ParallelTaskSpec, index: number): ThreadReserveVerdict => {
-      if (!this.usdCapsActive()) return { ok: true, reservationId: "" };
+      // 第 45 批：没配 max_cost 但配了 tiered 日美元上限时同样预留。
+      if (!this.usdCapsActive() && !this.tieredUsdCapActive()) return { ok: true, reservationId: "" };
       if (!this.pricing) {
         return { ok: false, reason: "未配单价，算不出线程预算：先在 config.pricing 里配好该模型单价" };
       }
@@ -3786,6 +3843,11 @@ export class Agent {
       const reserved = ledger.activeReservedUsd();
       const limits: ReserveLimit[] = [];
       if (this.maxCostUsd !== null) limits.push({ scope: "run", limitUsd: this.maxCostUsd, spentUsd: spent });
+      try {
+        limits.push(...this.tieredReserveLimits(spent));
+      } catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+      }
       // 分层上限：把“本次运行 + 在途预留 + 本次线程预估”当在途花费传给
       // 回调；超了回调里已按现有口径建暂停记录，这里直接拿它的文案当拒因。
       if (this.tieredCapCheck) {

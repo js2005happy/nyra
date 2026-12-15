@@ -31,6 +31,8 @@ import { businessActionForTool, resolveRedlineTier } from "./businessRedlines.ts
 import { listKanbanTasks } from "./kanban.ts";
 import { appendInbox } from "./tasks.ts";
 import { evaluateTieredCaps, handleCaps, handleAudit } from "./costCaps.ts";
+import { withFileLock } from "./fileLock.ts";
+import { BudgetLedger } from "./budget.ts";
 // G-P2-2：准入账本（admission.ts 是叶模块，只引 node 内置，无循环）。
 import { recordAdmission } from "./admission.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
@@ -367,6 +369,15 @@ export function publishPolicy(
   home: string,
   opts: { rules?: PolicyRules | null; scope?: string | undefined; reason: string; createdBy?: string | undefined; runId?: string | null },
 ): PublishPolicyResult {
+  // 第 45 批：治理账本（policy/mandate/mode/dry-run）共用一把锁整表
+  // 读-改-写——revoke/收紧不被并发旧快照复活，版本号不重号。
+  // 锁不可重入：内部 ensureDefaultPolicy 等只用无锁版。
+  return withFileLock(home, "governance", () => publishPolicyLocked(home, opts), { label: "治理账本" });
+}
+function publishPolicyLocked(
+  home: string,
+  opts: { rules?: PolicyRules | null; scope?: string | undefined; reason: string; createdBy?: string | undefined; runId?: string | null },
+): PublishPolicyResult {
   const reason = (opts.reason ?? "").trim();
   if (!reason) throw new GovernanceError("发布策略须写原因（--reason）");
   if (reason.length > MAX_REASON_CHARS) throw new GovernanceError(`原因过长（超过 ${MAX_REASON_CHARS} 字符）`);
@@ -440,7 +451,8 @@ export function publishPolicy(
 }
 
 export function getCurrentPolicy(home: string): PolicyVersion {
-  return ensureDefaultPolicy(home);
+  // ensureDefaultPolicy 可能首写默认策略，同样进锁防双写。
+  return withFileLock(home, "governance", () => ensureDefaultPolicy(home), { label: "治理账本" });
 }
 
 // ---------------------------------------------------------------------------
@@ -448,6 +460,12 @@ export function getCurrentPolicy(home: string): PolicyVersion {
 // ---------------------------------------------------------------------------
 
 export function issueMandate(
+  home: string,
+  opts: { scope: string; strength?: MandateStrength | undefined; rules?: PolicyRules | null; issuer: string; channel?: MandateChannel | undefined; runId?: string | null },
+): Mandate {
+  return withFileLock(home, "governance", () => issueMandateLocked(home, opts), { label: "治理账本" });
+}
+function issueMandateLocked(
   home: string,
   opts: { scope: string; strength?: MandateStrength | undefined; rules?: PolicyRules | null; issuer: string; channel?: MandateChannel | undefined; runId?: string | null },
 ): Mandate {
@@ -534,6 +552,11 @@ export interface RevalidateOutcome {
  *   - 已撤销 → 抛错；已 superseded → 顺着 supersededBy 链找到当前授权再验。
  */
 export function revalidateMandate(home: string, id: string, opts?: { runId?: string | null }): RevalidateOutcome {
+  // 锁内重读：并发 revoke 后这里读到的是 revoked 并抛错，不会把已撤销
+  // 授权 supersede 成新授权复活。
+  return withFileLock(home, "governance", () => revalidateMandateLocked(home, id, opts), { label: "治理账本" });
+}
+function revalidateMandateLocked(home: string, id: string, opts?: { runId?: string | null }): RevalidateOutcome {
   const store = loadMandateStore(home);
   let mandate = store.mandates.find((m) => m.id === id);
   if (!mandate) throw new GovernanceError(`找不到授权 ${id}`);
@@ -601,6 +624,9 @@ export function revalidateMandateForResume(home: string, mandateId: string): str
 }
 
 export function revokeMandate(home: string, id: string, reason: string, opts?: { runId?: string | null }): Mandate {
+  return withFileLock(home, "governance", () => revokeMandateLocked(home, id, reason, opts), { label: "治理账本" });
+}
+function revokeMandateLocked(home: string, id: string, reason: string, opts?: { runId?: string | null }): Mandate {
   const reasonText = (reason ?? "").trim();
   if (!reasonText) throw new GovernanceError("撤销授权须写原因（--reason）");
   if (reasonText.length > MAX_REASON_CHARS) throw new GovernanceError(`原因过长（超过 ${MAX_REASON_CHARS} 字符）`);
@@ -626,6 +652,9 @@ export function getAgentMode(home: string, agent: string): AgentMode {
 }
 
 export function setAgentMode(home: string, agent: string, mode: AgentMode, by: string, opts?: { runId?: string | null }): AgentMode {
+  return withFileLock(home, "governance", () => setAgentModeLocked(home, agent, mode, by, opts), { label: "治理账本" });
+}
+function setAgentModeLocked(home: string, agent: string, mode: AgentMode, by: string, opts?: { runId?: string | null }): AgentMode {
   if (!SOUL_AGENT_ID_RE.test(agent)) throw new GovernanceError("agent 必须是小写字母开头的 agent id（小写字母/数字/_/-，最长 32 字）");
   if (mode !== "observe" && mode !== "auto") throw new GovernanceError("接单模式只能是 observe 或 auto");
   const store = loadModeStore(home);
@@ -641,6 +670,13 @@ export function setAgentMode(home: string, agent: string, mode: AgentMode, by: s
 // ---------------------------------------------------------------------------
 
 export function recordDryRun(
+  home: string,
+  opts: { agent: string; kind: string; action: string; target: string; reason: string; estimatedCostUsd?: number | null },
+): DryRun {
+  // 去重判定与追加同临界区，并发同动作不重复记。
+  return withFileLock(home, "governance", () => recordDryRunLocked(home, opts), { label: "治理账本" });
+}
+function recordDryRunLocked(
   home: string,
   opts: { agent: string; kind: string; action: string; target: string; reason: string; estimatedCostUsd?: number | null },
 ): DryRun {
@@ -703,6 +739,10 @@ export function listDryRuns(home: string, filter?: { agent?: string | undefined;
 }
 
 export function decideDryRun(home: string, id: string, decision: "promoted" | "discarded", by: string): DryRun {
+  // 锁内 CAS：并发双决定只有先到者落盘，后到者读到终态抛错。
+  return withFileLock(home, "governance", () => decideDryRunLocked(home, id, decision, by), { label: "治理账本" });
+}
+function decideDryRunLocked(home: string, id: string, decision: "promoted" | "discarded", by: string): DryRun {
   const path = join(resolveHome(home), DRY_RUN_FILE);
   const rows = listDryRuns(home);
   const row = rows.find((d) => d.id === id);
@@ -761,7 +801,12 @@ export function checkAutoAllowed(home: string, _agent: string): AutoAllowed {
   // 缺口 43 第三批：分层上限（只剩 agent 每日层）。分层没配就不挡人，
   // 配了且已触顶同样不接单。
   try {
-    const tiered = evaluateTieredCaps(home, { agent: _agent });
+    // 第 45 批：接单门把在途预算预留算进进行中花费——并发已预留未结算
+    // 的调用同样占日上限，不能等落账了才看见。真正的硬门是调用前
+    // budget.reserve 的锁内判定（tiered 层已接线，见 agent.reserveNextCall）；
+    // 这里没有本次调用金额可预留，只做含在途的预判。
+    const inFlightUsd = new BudgetLedger(home).activeReservedUsd();
+    const tiered = evaluateTieredCaps(home, { agent: _agent, inProgressUsd: inFlightUsd });
     if (!tiered.allowed) {
       return {
         allowed: false,

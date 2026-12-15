@@ -16,7 +16,7 @@
 //   low     —— 只报到期的事（预期回复到了、待办到了），其余不报。
 //   default —— 到期的事 + 设备上线触发（须触发器开着）。
 //   high    —— 再加上建议卡片与习惯小结（“顺便告诉你”的那一类）。
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -25,6 +25,7 @@ import { readHubDevices } from "./hub.ts";
 import { dispatchEvent, type IncomingEvent } from "./eventTriggers.ts";
 import { dueDreamTodos, listSuggestionCards, type DreamTodo } from "./dreamHabits.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync, type WriteDurability } from "./fsyncCoalesce.ts";
+import { warnAuditWriteFailure } from "./auditWarn.ts";
 
 // ---------------------------------------------------------------- 旋钮与静默时段
 
@@ -278,8 +279,11 @@ function appendJsonl0600(path: string, value: unknown): void {
   try {
     appendFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
     scheduleCoalescedFsync(path);
-  } catch {
-    writeFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
+  } catch (err) {
+    // 第 45 批：删掉 append 失败时 writeFileSync 整本截断的
+    // fallback——那会把全部历史检查记录删到只剩本条。检查账本
+    // 写失败不拦检查本身，但丢账要可见（auditWarn）。
+    warnAuditWriteFailure(PROACTIVITY_CHECKS_FILE, err);
   }
 }
 
@@ -390,7 +394,10 @@ function appendCheckRecord(home: string, result: ProactivityCheckResult): void {
       line: result.quietLine ?? result.nudges.join("；"),
     };
     appendJsonl0600(join(dir, PROACTIVITY_CHECKS_FILE), record);
-  } catch { /* 账本写失败不拦检查 */ }
+  } catch (err) {
+    /* 账本写失败不拦检查，但丢账要可见（第 45 批） */
+    warnAuditWriteFailure(PROACTIVITY_CHECKS_FILE, err);
+  }
 }
 
 /** 最近 N 条检查记录（新在后），供晨间简报与 `nyra proactivity check` 回看。 */

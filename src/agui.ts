@@ -42,6 +42,7 @@ import { loadConfig } from "./config.ts";
 import { findFriend, loadFriendBook } from "./peerCard.ts";
 import { askPeer, resolvePeer } from "./peer.ts";
 import { OWNER_IDENTITY } from "./circles.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export const AGUI_FILE = "agui-endpoints.json";
 export const AGUI_PROTOCOL = "ag-ui";
@@ -184,8 +185,35 @@ export function loadAguiBook(home: string): AguiBook {
   return { version: 1, endpoints: parsed.endpoints as AguiEndpoint[] };
 }
 
-export function saveAguiBook(home: string, book: AguiBook): void {
+function saveAguiBookLocked(home: string, book: AguiBook): void {
   writeJsonAtomic(home, AGUI_FILE, JSON.stringify(book, null, 2) + "\n");
+}
+
+/**
+ * 整表写入口：写瞬间进锁串行化（只护写、不护调用方的读-改；
+ * 已持有 agui-endpoints 锁时绝不能调它，锁不可重入）。
+ */
+export function saveAguiBook(home: string, book: AguiBook): void {
+  withFileLock(resolveNyraHome(home), "agui-endpoints",
+    () => saveAguiBookLocked(home, book), { label: "AG-UI endpoint 账本" });
+}
+
+/**
+ * 第 45 批：endpoint 账本写路径进跨进程锁，锁内重读、只合并本
+ * endpoint 的字段。connect/run/exec 的网络 await 在锁外，await
+ * 后进锁重读合并——运行期间被 revoke-write/disconnect 的状态
+ * 不会被旧快照整本覆盖复活。changed=false 不落盘。
+ */
+function mutateAguiBook<T>(
+  home: string,
+  fn: (book: AguiBook) => { value: T; changed?: boolean },
+): T {
+  return withFileLock(resolveNyraHome(home), "agui-endpoints", () => {
+    const book = loadAguiBook(home);
+    const result = fn(book);
+    if (result.changed !== false) saveAguiBookLocked(home, book);
+    return result.value;
+  }, { label: "AG-UI endpoint 账本" });
 }
 
 export function findEndpoint(book: AguiBook, name: string): AguiEndpoint | null {
@@ -249,26 +277,27 @@ export function registerEndpoint(home: string, name: string, url: string, peerNa
   const cleanUrl = checkUrl(url);
   const peer = peerName?.trim() ? peerName.trim() : null;
   if (peer) checkPeerExists(home, peer);
-  const book = loadAguiBook(home);
-  if (findEndpoint(book, cleanName)) throw new AguiError(`endpoint ${cleanName} 已登记（先跑 nyra agui show ${cleanName} 看它）`);
-  const now = nowIso();
-  const endpoint: AguiEndpoint = {
-    name: cleanName,
-    url: cleanUrl,
-    protocol_version: "",
-    status: "registered",
-    capabilities: { events: [], tools: [] },
-    mode: "readonly",
-    write_accepted_by: null,
-    write_accepted_at: null,
-    peer_name: peer,
-    created_at: now,
-    updated_at: now,
-    last_seen_at: null,
-    last_run_id: null,
-  };
-  book.endpoints.push(endpoint);
-  saveAguiBook(home, book);
+  const endpoint = mutateAguiBook(home, (book) => {
+    if (findEndpoint(book, cleanName)) throw new AguiError(`endpoint ${cleanName} 已登记（先跑 nyra agui show ${cleanName} 看它）`);
+    const now = nowIso();
+    const created: AguiEndpoint = {
+      name: cleanName,
+      url: cleanUrl,
+      protocol_version: "",
+      status: "registered",
+      capabilities: { events: [], tools: [] },
+      mode: "readonly",
+      write_accepted_by: null,
+      write_accepted_at: null,
+      peer_name: peer,
+      created_at: now,
+      updated_at: now,
+      last_seen_at: null,
+      last_run_id: null,
+    };
+    book.endpoints.push(created);
+    return { value: created };
+  });
   recordAguiEvent(home, "agui_registered", { endpoint: cleanName, url_host: urlHost(cleanUrl) });
   return endpoint;
 }
@@ -279,13 +308,13 @@ export function linkEndpoint(home: string, name: string, peerName: string): Agui
   const peer = peerName.trim();
   if (!peer) throw new AguiError("好友名不能为空");
   checkPeerExists(home, peer);
-  const book = loadAguiBook(home);
-  const endpoint = findEndpoint(book, cleanName);
-  if (!endpoint) throw new AguiError(`没有登记过 endpoint ${cleanName}：先跑 nyra agui register ${cleanName} <地址>`);
-  endpoint.peer_name = peer;
-  endpoint.updated_at = nowIso();
-  saveAguiBook(home, book);
-  return endpoint;
+  return mutateAguiBook(home, (book) => {
+    const endpoint = findEndpoint(book, cleanName);
+    if (!endpoint) throw new AguiError(`没有登记过 endpoint ${cleanName}：先跑 nyra agui register ${cleanName} <地址>`);
+    endpoint.peer_name = peer;
+    endpoint.updated_at = nowIso();
+    return { value: endpoint };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -359,27 +388,38 @@ export async function connectEndpoint(home: string, name: string, deps?: AguiFet
     throw new AguiError(`对方 ${endpoint.peer_name} 不在信任圈里：先跑 nyra circle invite <圈名> ${endpoint.peer_name} 把它引进圈（对方须先是已批准、未拉黑的好友）`);
   }
   const handshake = await handshakeAgui(endpoint, deps);
-  endpoint.protocol_version = handshake.protocol_version;
-  endpoint.capabilities = handshake.capabilities;
-  endpoint.status = "connected";
-  endpoint.last_seen_at = nowIso();
-  endpoint.updated_at = nowIso();
-  saveAguiBook(home, book);
+  // 握手 await 后锁内重读合并（第 45 批）：只并本 endpoint 的
+  // 连接字段；握手期间被换绑名片的直接拒绝（准入验的是旧绑定），
+  // write_accepted_* 不动——期间被 revoke 的不复活。
+  const merged = mutateAguiBook(home, (freshBook) => {
+    const fresh = findEndpoint(freshBook, cleanName);
+    if (!fresh) throw new AguiError(`没有登记过 endpoint ${cleanName}：先跑 nyra agui register ${cleanName} <地址>`);
+    if (fresh.peer_name !== endpoint.peer_name) {
+      throw new AguiError(`endpoint ${cleanName} 的名片绑定在连接期间变了，请重新跑 nyra agui connect ${cleanName}`);
+    }
+    fresh.protocol_version = handshake.protocol_version;
+    fresh.capabilities = handshake.capabilities;
+    fresh.status = "connected";
+    fresh.last_seen_at = nowIso();
+    fresh.updated_at = nowIso();
+    return { value: fresh };
+  });
   recordAguiEvent(home, "agui_connected", { endpoint: cleanName, protocol_version: handshake.protocol_version });
-  return endpoint;
+  return merged;
 }
 
 /** 断开 endpoint（只改本地状态，不调对方；写接受随断开一并撤销）。 */
 export function disconnectEndpoint(home: string, name: string): AguiEndpoint {
   const cleanName = checkName(name);
-  const book = loadAguiBook(home);
-  const endpoint = findEndpoint(book, cleanName);
-  if (!endpoint) throw new AguiError(`没有登记过 endpoint ${cleanName}`);
-  endpoint.status = "disconnected";
-  endpoint.write_accepted_by = null;
-  endpoint.write_accepted_at = null;
-  endpoint.updated_at = nowIso();
-  saveAguiBook(home, book);
+  const endpoint = mutateAguiBook(home, (book) => {
+    const found = findEndpoint(book, cleanName);
+    if (!found) throw new AguiError(`没有登记过 endpoint ${cleanName}`);
+    found.status = "disconnected";
+    found.write_accepted_by = null;
+    found.write_accepted_at = null;
+    found.updated_at = nowIso();
+    return { value: found };
+  });
   recordAguiEvent(home, "agui_disconnected", { endpoint: cleanName });
   return endpoint;
 }
@@ -392,14 +432,15 @@ export function disconnectEndpoint(home: string, name: string): AguiEndpoint {
 export function acceptWrite(home: string, name: string, by?: string): AguiEndpoint {
   const cleanName = checkName(name);
   const who = by ?? OWNER_IDENTITY;
-  const book = loadAguiBook(home);
-  const endpoint = findEndpoint(book, cleanName);
-  if (!endpoint) throw new AguiError(`没有登记过 endpoint ${cleanName}`);
-  if (endpoint.status !== "connected") throw new AguiError(`endpoint ${cleanName} 没连上（先跑 nyra agui connect ${cleanName}），写接受只对已连接的 endpoint 有效`);
-  endpoint.write_accepted_by = who;
-  endpoint.write_accepted_at = nowIso();
-  endpoint.updated_at = nowIso();
-  saveAguiBook(home, book);
+  const endpoint = mutateAguiBook(home, (book) => {
+    const found = findEndpoint(book, cleanName);
+    if (!found) throw new AguiError(`没有登记过 endpoint ${cleanName}`);
+    if (found.status !== "connected") throw new AguiError(`endpoint ${cleanName} 没连上（先跑 nyra agui connect ${cleanName}），写接受只对已连接的 endpoint 有效`);
+    found.write_accepted_by = who;
+    found.write_accepted_at = nowIso();
+    found.updated_at = nowIso();
+    return { value: found };
+  });
   recordAguiEvent(home, "agui_write_accepted", { endpoint: cleanName, accepted_by: who });
   return endpoint;
 }
@@ -407,15 +448,32 @@ export function acceptWrite(home: string, name: string, by?: string): AguiEndpoi
 /** 撤销写接受（不断开连接；之后写操作重新变拒绝）。 */
 export function revokeWrite(home: string, name: string): AguiEndpoint {
   const cleanName = checkName(name);
-  const book = loadAguiBook(home);
-  const endpoint = findEndpoint(book, cleanName);
-  if (!endpoint) throw new AguiError(`没有登记过 endpoint ${cleanName}`);
-  endpoint.write_accepted_by = null;
-  endpoint.write_accepted_at = null;
-  endpoint.updated_at = nowIso();
-  saveAguiBook(home, book);
+  const endpoint = mutateAguiBook(home, (book) => {
+    const found = findEndpoint(book, cleanName);
+    if (!found) throw new AguiError(`没有登记过 endpoint ${cleanName}`);
+    found.write_accepted_by = null;
+    found.write_accepted_at = null;
+    found.updated_at = nowIso();
+    return { value: found };
+  });
   recordAguiEvent(home, "agui_write_revoked", { endpoint: cleanName });
   return endpoint;
+}
+
+/**
+ * run/exec 的网络 await 结束后记 last_run：锁内重读只并 last_*
+ * 字段（第 45 批）。运行期间被 revoke-write/disconnect 的状态
+ * 原样保留不复活；endpoint 已被删则不写（不把删掉的记回来）。
+ */
+function touchEndpointRun(home: string, name: string, runId: string): void {
+  mutateAguiBook(home, (book) => {
+    const fresh = findEndpoint(book, name);
+    if (!fresh) return { value: undefined, changed: false };
+    fresh.last_run_id = runId;
+    fresh.last_seen_at = nowIso();
+    fresh.updated_at = nowIso();
+    return { value: undefined };
+  });
 }
 
 function requireConnected(book: AguiBook, name: string): AguiEndpoint {
@@ -546,10 +604,7 @@ export async function runAgui(home: string, name: string, message: string, deps?
   }
   const joined = chunks.join("");
   const wrapped = wrapUntrusted(joined, `AG-UI ${cleanName}`);
-  endpoint.last_run_id = runId;
-  endpoint.last_seen_at = nowIso();
-  endpoint.updated_at = nowIso();
-  saveAguiBook(home, book);
+  touchEndpointRun(home, cleanName, runId);
   recordAguiEvent(home, "agui_run_finished", { endpoint: cleanName, run: runId, events: events.length, text_chars: joined.length });
   return { endpoint: cleanName, run_id: runId, status: "finished", text: wrapped, text_chars: joined.length, events_seen: events.length, tool_calls: toolCalls, error: "" };
 }
@@ -595,10 +650,7 @@ export async function execAguiTool(home: string, name: string, tool: string, arg
   }
   const joined = chunks.join("");
   const wrapped = wrapUntrusted(joined, `AG-UI ${cleanName}`);
-  endpoint.last_run_id = runId;
-  endpoint.last_seen_at = nowIso();
-  endpoint.updated_at = nowIso();
-  saveAguiBook(home, book);
+  touchEndpointRun(home, cleanName, runId);
   recordAguiEvent(home, "agui_run_finished", { endpoint: cleanName, run: runId, events: events.length, text_chars: joined.length });
   return { endpoint: cleanName, run_id: runId, status: "finished", text: wrapped, text_chars: joined.length, events_seen: events.length, tool_calls: [{ name: cleanTool, args }], error: "" };
 }

@@ -42,6 +42,7 @@ import { RunStore } from "./runs.ts";
 import { EvidenceStore } from "./evidence.ts";
 import { loadConfig } from "./config.ts";
 import { buildVerifierRunner, verifyOutput, verifierEnabled } from "./verifier.ts";
+import { withFileLock } from "./fileLock.ts";
 import type { ReviewerLike } from "./reviewer.ts";
 import type { ParallelDelegateResult, ParallelThreadResult } from "./parallelDelegate.ts";
 
@@ -209,7 +210,7 @@ export function validateReviewItem(it: unknown, where = "审阅项"): ReviewItem
 }
 
 /** 原子写队列：同目录 tmp（0600）+ fsync + rename；失败不损坏旧队列。 */
-export function saveReviewQueue(home: string | undefined, items: ReviewItem[]): string {
+function saveReviewQueueLocked(home: string | undefined, items: ReviewItem[]): string {
   const target = reviewQueuePath(home);
   const dir = dirname(target);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -231,6 +232,32 @@ export function saveReviewQueue(home: string | undefined, items: ReviewItem[]): 
   renameSync(tmp, target);
   privateChmod(target, 0o600);
   return target;
+}
+
+/**
+ * 整表写入口：写瞬间进锁串行化（只护写、不护调用方的读-改；
+ * 已持有 review-queue 锁时绝不能调它，锁不可重入）。
+ */
+export function saveReviewQueue(home: string | undefined, items: ReviewItem[]): string {
+  return withFileLock(dirname(reviewQueuePath(home)), "review-queue",
+    () => saveReviewQueueLocked(home, items), { label: "审阅队列" });
+}
+
+/**
+ * 第 45 批：队列写路径进跨进程锁，锁内重读、只合并本项字段。
+ * verify 的模型验收 await 在锁外，await 后进锁只并本项 verdict，
+ * 不整本覆盖（防把验收期间的批复/入队踩掉）。
+ */
+function mutateReviewQueue<T>(
+  home: string | undefined,
+  fn: (items: ReviewItem[]) => { value: T; changed?: boolean },
+): T {
+  return withFileLock(dirname(reviewQueuePath(home)), "review-queue", () => {
+    const items = loadReviewQueue(home);
+    const result = fn(items);
+    if (result.changed !== false) saveReviewQueueLocked(home, items);
+    return result.value;
+  }, { label: "审阅队列" });
 }
 
 export interface EnqueueInput {
@@ -338,9 +365,10 @@ export function enqueueReviewItem(
     appliedAt: null,
     appliedNote: null,
   };
-  const items = loadReviewQueue(home);
-  items.push(item);
-  saveReviewQueue(home, items);
+  mutateReviewQueue(home, (items) => {
+    items.push(item);
+    return { value: undefined };
+  });
   const channel = recordReviewEvent(home, item.runId, "review_enqueued", {
     item_id: item.id,
     source: item.source,
@@ -460,20 +488,20 @@ export function decideReviewItem(
   if (decision !== "approved" && decision !== "rejected") {
     throw new ReviewQueueError(`批复无效：${String(decision)}（只允许 approved / rejected）`);
   }
-  const items = loadReviewQueue(home);
-  const idx = items.findIndex((i) => i.id === id);
-  if (idx < 0) throw new ReviewQueueError(`审阅项不存在：${id}`);
-  const item = items[idx]!;
-  if (item.status !== "pending") {
-    throw new ReviewQueueError(`只能批复 pending 的审阅项，当前状态为 ${item.status}`);
-  }
-  item.status = decision;
-  item.decidedAt = nowIso();
-  item.decidedBy = by;
-  item.decisionNote = typeof opts?.note === "string" && opts.note.trim()
-    ? opts.note.trim().slice(0, MAX_NOTE_CHARS)
-    : null;
-  saveReviewQueue(home, items);
+  const item = mutateReviewQueue(home, (items) => {
+    const found = items.find((i) => i.id === id);
+    if (!found) throw new ReviewQueueError(`审阅项不存在：${id}`);
+    if (found.status !== "pending") {
+      throw new ReviewQueueError(`只能批复 pending 的审阅项，当前状态为 ${found.status}`);
+    }
+    found.status = decision;
+    found.decidedAt = nowIso();
+    found.decidedBy = by;
+    found.decisionNote = typeof opts?.note === "string" && opts.note.trim()
+      ? opts.note.trim().slice(0, MAX_NOTE_CHARS)
+      : null;
+    return { value: found };
+  });
   const channel = recordReviewEvent(home, item.runId, "review_decision", {
     item_id: item.id,
     decision,
@@ -533,7 +561,20 @@ export async function verifyReviewItem(
       runner,
     });
     item.verification = { status: verdict.status, method: verdict.method, note: verdict.reason, at: verdict.at };
-    saveReviewQueue(home, items);
+    // await 验收后锁内重读，只并本项 verdict（第 45 批）：验收期间
+    // 被批复/应用/新入队的项原样保留，状态不被旧快照覆盖。
+    const merged = mutateReviewQueue(home, (freshItems) => {
+      const fresh = freshItems.find((i) => i.id === id);
+      if (!fresh) throw new ReviewQueueError(`审阅项不存在：${id}`);
+      fresh.verification = item.verification;
+      return { value: fresh };
+    });
+    item.status = merged.status;
+    item.decidedAt = merged.decidedAt;
+    item.decidedBy = merged.decidedBy;
+    item.decisionNote = merged.decisionNote;
+    item.appliedAt = merged.appliedAt;
+    item.appliedNote = merged.appliedNote;
     const channel = recordReviewEvent(home, item.runId, "review_verified", {
       item_id: item.id,
       status: item.verification.status,
@@ -582,7 +623,12 @@ export async function verifyReviewItem(
       at: nowIso(),
     };
   }
-  saveReviewQueue(home, items);
+  mutateReviewQueue(home, (freshItems) => {
+    const fresh = freshItems.find((i) => i.id === id);
+    if (!fresh) throw new ReviewQueueError(`审阅项不存在：${id}`);
+    fresh.verification = item.verification;
+    return { value: undefined };
+  });
   const channel = recordReviewEvent(home, item.runId, "review_verified", {
     item_id: item.id,
     status: item.verification.status,
@@ -640,10 +686,25 @@ export function applyReviewItem(
   } else {
     appliedNote = "改动已在工作目录内（非 worktree 委派），无需合并；批准即验收";
   }
-  item.status = "applied";
-  item.appliedAt = nowIso();
-  item.appliedNote = appliedNote + (by ? `（执行：${by}）` : "");
-  saveReviewQueue(home, items);
+  // 拷文件在锁外（可能慢）；锁内重读复核仍是 approved 再只并
+  // applied 字段（第 45 批）——并发 apply 的后到者在此被拒，
+  // 不重复记 applied（文件已拷过一遍，内容相同无害）。
+  const appliedAt = nowIso();
+  const appliedNoteFull = appliedNote + (by ? `（执行：${by}）` : "");
+  const merged = mutateReviewQueue(home, (freshItems) => {
+    const fresh = freshItems.find((i) => i.id === id);
+    if (!fresh) throw new ReviewQueueError(`审阅项不存在：${id}`);
+    if (fresh.status !== "approved") {
+      throw new ReviewQueueError(`只能应用 approved 的审阅项，当前状态为 ${fresh.status}`);
+    }
+    fresh.status = "applied";
+    fresh.appliedAt = appliedAt;
+    fresh.appliedNote = appliedNoteFull;
+    return { value: fresh };
+  });
+  item.status = merged.status;
+  item.appliedAt = merged.appliedAt;
+  item.appliedNote = merged.appliedNote;
   const channel = recordReviewEvent(home, item.runId, "review_applied", {
     item_id: item.id,
     files: appliedFiles.join(","),

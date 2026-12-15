@@ -67,7 +67,7 @@ import { attachContractToRun, handleContract } from "./contract.ts";
 import { handleGolden, stripRunReport } from "./golden.ts";
 import { handleTeam, type TeamDispatchPlan } from "./team.ts";
 import { makeTieredCapCheck, type TieredCtxHolder } from "./costCaps.ts";
-import { loadSchedule, saveSchedule, addScheduleTask, removeScheduleTask, listScheduleTasks, runDaemon, type ScheduleTask } from "./scheduler.ts";
+import { loadSchedule, saveSchedule, addScheduleTask, removeScheduleTask, listScheduleTasks, runDaemon, withScheduleLock, type ScheduleTask } from "./scheduler.ts";
 import {
   loadEventTriggers, saveEventTriggers, addEventTrigger, removeEventTrigger, setEventTriggerEnabled,
   listEventTriggers, matchEventTrigger, buildTriggerPrompt, pollGmailTriggers, EventTriggerError,
@@ -759,8 +759,12 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 缺口 42 第三批：--agent <名字> 让任务归属一台 Bot，跑在它的电脑里
       //（非法 agent id 由 validateTask 拒绝；没给时行为与以前一致）。
       const agent = get("--agent") ?? null;
-      addScheduleTask(data, { name, prompt, every_seconds: every, at, mode, enabled: !argv.includes("--disable"), agent });
-      saveSchedule(data);
+      // 锁内重读再改：不覆盖 tick 刚落的认领/状态（第 45 批）。
+      withScheduleLock(undefined, () => {
+        const fresh = loadSchedule();
+        addScheduleTask(fresh, { name, prompt, every_seconds: every, at, mode, enabled: !argv.includes("--disable"), agent });
+        saveSchedule(fresh);
+      });
       process.stdout.write(`已添加定时任务：${name}${agent ? `（agent ${agent}，跑在它的电脑里）` : ""}\n`);
       return 0;
     }
@@ -771,8 +775,13 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       };
       const name = get("--name") ?? argv[1];
       if (!name) { process.stderr.write("错误：schedule remove 需要 --name\n"); return 2; }
-      if (!removeScheduleTask(data, name)) { process.stderr.write(`错误：没有名为 ${name} 的定时任务\n`); return 2; }
-      saveSchedule(data);
+      const removed = withScheduleLock(undefined, () => {
+        const fresh = loadSchedule();
+        if (!removeScheduleTask(fresh, name)) return false;
+        saveSchedule(fresh);
+        return true;
+      });
+      if (!removed) { process.stderr.write(`错误：没有名为 ${name} 的定时任务\n`); return 2; }
       process.stdout.write(`已删除定时任务：${name}\n`);
       return 0;
     }
@@ -844,10 +853,55 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 经任务队列落盘（run 记录 + 证据链），只读硬约束见 responsibilities.ts；
       // 汇报条件只控制收件箱通知，证据链里每轮都留报告事件。
       pollers.push(async () => {
-          const { loadResponsibilities, saveResponsibilities, responsibilitiesPath, runDueResponsibilities } = await import("./responsibilities.ts");
-          const data = loadResponsibilities(responsibilitiesPath(home));
-          const results = await runDueResponsibilities(data, { home, workdir });
-          saveResponsibilities(data, responsibilitiesPath(home));
+          const { loadResponsibilities, saveResponsibilities, responsibilitiesPath, runDueResponsibilities, dueResponsibilities } = await import("./responsibilities.ts");
+          const { withFileLock } = await import("./fileLock.ts");
+          const path = responsibilitiesPath(home);
+          const now = new Date();
+          // 第 45 批：先认领再跑——锁内重读，到期责任的 last_check 先落
+          // 认领时刻再执行，别的进程同时轮询抢不到同一条；跑的副本把
+          // last_check 还原成认领前的值，让 runDueResponsibilities 照常
+          // 判定到期（过期清扫也照常）。无到期不回写（清扫有变化才并回）。
+          const data = withFileLock(home, "responsibilities-ledger", () => {
+            const fresh = loadResponsibilities(path);
+            const due = dueResponsibilities(fresh, now);
+            const before = new Map(due.map((r) => [r.id, r.last_check ?? null]));
+            if (due.length > 0) {
+              for (const r of due) r.last_check = now.toISOString();
+              saveResponsibilities(fresh, path);
+              for (const r of due) r.last_check = before.get(r.id) ?? null;
+            }
+            return fresh;
+          }, { label: "常驻责任账本" });
+          // 快照跑前字段，跑完只并真变了的字段（last_check/last_status/
+          // last_summary + 过期清扫的 status/expired_at）。
+          const mergeFields = ["last_check", "last_status", "last_summary", "status", "expired_at"] as const;
+          const snapshot = new Map(data.responsibilities.map((r) => [
+            r.id, Object.fromEntries(mergeFields.map((f) => [f, r[f] ?? null])),
+          ]));
+          const results = await runDueResponsibilities(data, { home, workdir, now });
+          const changed = data.responsibilities
+            .map((r) => ({
+              id: r.id,
+              patch: Object.fromEntries(mergeFields
+                .filter((f) => (r[f] ?? null) !== snapshot.get(r.id)?.[f])
+                .map((f) => [f, r[f] ?? null])),
+            }))
+            .filter((c) => Object.keys(c.patch).length > 0);
+          if (changed.length > 0) {
+            // 重读合并：只并上面几个字段，执行期间的增删改一律保留；
+            // 已被删的责任不复活。无变化不回写。
+            withFileLock(home, "responsibilities-ledger", () => {
+              const fresh = loadResponsibilities(path);
+              let merged = 0;
+              for (const c of changed) {
+                const target = fresh.responsibilities.find((r) => r.id === c.id);
+                if (!target) continue;
+                Object.assign(target, c.patch);
+                merged += 1;
+              }
+              if (merged > 0) saveResponsibilities(fresh, path);
+            }, { label: "常驻责任账本" });
+          }
           for (const r of results) process.stdout.write(`[巡查] ${r.name}：${r.status} - ${r.summary.slice(0, 100)}\n`);
         });
       // 缺口 31：Heartbeat 静默巡查（只读、无人值守）。每轮跑一次到期的

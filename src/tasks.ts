@@ -14,7 +14,7 @@ import {
   writeSync,
   fsyncSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { loadConfig, resolveProfile, resolveProvider, resolveHome } from "./config.ts";
 import { Provider } from "./providers.ts";
@@ -27,6 +27,7 @@ import { markTaskOrigin, readTaskOrigin } from "./taskOrigin.ts";
 import { markTaskOrg } from "./taskOrg.ts";
 import type { TaskOrigin } from "./contentLabels.ts";
 import { t } from "./i18n.ts";
+import { isPidAlive, withFileLock } from "./fileLock.ts";
 
 export const TASKS_DIR = "tasks";
 export const WORKER_LOCK = "worker.lock";
@@ -53,41 +54,106 @@ function nowIso(): string {
   return new Date().toISOString().replace(/\+00:00$/, "Z");
 }
 
+/** 空/损坏 worker 锁的过期阈值（按文件 mtime；刚建好还没写 pid 的锁不误回收）。 */
+export const WORKER_LOCK_CORRUPT_STALE_MS = 30_000;
+
+/**
+ * worker 单实例锁（第 45 批竞态修复）：
+ * - stale 回收走 rename 抢占：抢到锁文件才校验内容、确认还是那把
+ *   stale 锁才删；旧写法「读到死 pid → 无条件 rm」下，两个抢锁者
+ *   一人删旧建新、另一人删掉的是新锁，两 worker 同时跑；
+ * - 空/损坏锁（解析不出 pid）按 mtime 过期回收，刚建的空锁不抢
+ *   （持有者可能正处在建文件与写 pid 之间）；
+ * - release 先 rename 抢占再验 pid 是自己才删，自己的锁已被回收、
+ *   原位换成别人的锁时不误删（放回去）。
+ */
 export class WorkerLock {
   path: string;
   private held = false;
 
   constructor(path: string) { this.path = path; }
 
-  acquire(): boolean {
+  private readLockPid(path: string): number | null {
     try {
-      const fd = openSync(this.path, "wx", 0o600);
-      writeSync(fd, String(process.pid), null, "utf-8");
-      closeSync(fd);
-      this.held = true;
-      return true;
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") return false;
-      try {
-        const raw = readFileSync(this.path, "utf-8").trim();
-        const pid = parseInt(raw, 10);
-        if (!Number.isNaN(pid)) {
-          try { process.kill(pid, 0); return false; } catch (e: unknown) {
-            if ((e as NodeJS.ErrnoException)?.code === "ESRCH") {
-              rmSync(this.path, { force: true });
-              return this.acquire();
-            }
-            return false;
-          }
-        }
-      } catch { /* ignore */ }
+      const raw = readFileSync(path, "utf-8").trim();
+      return /^\d+$/.test(raw) ? parseInt(raw, 10) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 这把锁 stale 吗：pid 已死，或空/损坏且 mtime 过期。 */
+  private isStale(path: string): boolean {
+    const pid = this.readLockPid(path);
+    if (pid !== null) return !isPidAlive(pid);
+    try {
+      return Date.now() - statSync(path).mtimeMs > WORKER_LOCK_CORRUPT_STALE_MS;
+    } catch {
       return false;
     }
   }
 
-  release(): void {
-    if (this.held) { rmSync(this.path, { force: true }); this.held = false; }
+  acquire(): boolean {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const fd = openSync(this.path, "wx", 0o600);
+        try { writeSync(fd, String(process.pid), null, "utf-8"); } finally { closeSync(fd); }
+        this.held = true;
+        return true;
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") return false;
+        if (!this.isStale(this.path)) return false;
+        // rename 抢占 stale 锁：抢到才校验删除，抢不到说明别人先动手。
+        const grave = `${this.path}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+        try { renameSync(this.path, grave); } catch { continue; }
+        if (this.isStale(grave)) {
+          try { rmSync(grave, { force: true }); } catch { /* ignore */ }
+        } else {
+          // 误抢了新锁（竞态里换成了活锁）：放回去；原位已被第三者
+          // 占用时只能删掉这份（毫秒级三方竞态，持有者 release 时
+          // 验 pid 不是自己不会误删第三者的锁）。
+          if (!existsSync(this.path)) {
+            try { renameSync(grave, this.path); } catch { try { rmSync(grave, { force: true }); } catch { /* ignore */ } }
+          } else {
+            try { rmSync(grave, { force: true }); } catch { /* ignore */ }
+          }
+          return false;
+        }
+        // stale 已清，重走 wx 创建（与别人同时抢时 wx 决定唯一赢家）。
+      }
+    }
+    return false;
   }
+
+  release(): void {
+    if (!this.held) return;
+    this.held = false;
+    const grave = `${this.path}.rel-${process.pid}-${randomBytes(4).toString("hex")}`;
+    try { renameSync(this.path, grave); } catch { return; }
+    if (this.readLockPid(grave) === process.pid) {
+      try { rmSync(grave, { force: true }); } catch { /* ignore */ }
+    } else if (!existsSync(this.path)) {
+      // 抢到的是别人的锁（自己的已被 stale 回收）：放回去，不误删。
+      try { renameSync(grave, this.path); } catch { try { rmSync(grave, { force: true }); } catch { /* ignore */ } }
+    } else {
+      try { rmSync(grave, { force: true }); } catch { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * 任务认领 CAS（第 45 批）：锁内校验状态 ∈ {queued, awaiting_approval}
+ * 才置 running；抢不到（已被别的 worker/批准者认领或状态已变）抛
+ * TaskError，绝不双执行。锁只护校验+置位这一同步段，执行在锁外。
+ */
+export function claimTaskCas(store: RunStore, runId: string): RunState {
+  return withFileLock(dirname(store.baseDir), "task-claim", () => {
+    const state = store.markStale(runId);
+    if (state.status !== "queued" && state.status !== "awaiting_approval") {
+      throw new TaskError(`任务 ${runId} 当前状态为 ${state.status}，已被认领或已结束，不重复执行`);
+    }
+    return store.claim(runId);
+  }, { label: "任务认领" });
 }
 
 export function addTask(
@@ -345,10 +411,20 @@ export async function workerOnce(opts?: { store?: RunStore; provider?: Provider;
   const store = opts?.store ?? taskStore(opts?.home);
   const provider = opts?.provider ?? buildProvider(opts?.config, opts?.home)[0];
   const processed: [RunState, string][] = [];
+  const attempted = new Set<string>();
   for (;;) {
-    const queued = listTasks(store).filter((s) => s.status === "queued").reverse();
+    const queued = listTasks(store).filter((s) => s.status === "queued" && !attempted.has(s.run_id)).reverse();
     if (!queued.length) break;
-    const state = store.claim(queued[0]!.run_id);
+    attempted.add(queued[0]!.run_id);
+    let state: RunState;
+    try {
+      // CAS 认领：两个 worker 同时扫到同一条 queued 时只有一个抢到，
+      // 抢不到的跳过（不双执行、也不让整轮 worker 崩掉）。
+      state = claimTaskCas(store, queued[0]!.run_id);
+    } catch (err) {
+      if (err instanceof TaskError) continue;
+      throw err;
+    }
     const [final, output] = await runOne(state, { store, provider, config: opts?.config, interactive: false, home: opts?.home });
     processed.push([final, output]);
     // NO_REPLY：模型明确说无须打扰，Bot 通知也跳过。
@@ -364,11 +440,19 @@ export async function workerOnce(opts?: { store?: RunStore; provider?: Provider;
 
 export async function approveTask(runId: string, opts?: { store?: RunStore; provider?: Provider; config?: Record<string, unknown> | null; home?: string }): Promise<[RunState, string]> {
   const store = opts?.store ?? taskStore(opts?.home);
-  const state = store.markStale(runId);
-  if (state.status !== "awaiting_approval") throw new TaskError(`只能批准处于 awaiting_approval 的任务，当前状态为 ${state.status}`);
-  store.update(runId, { pending_approval: null });
-  const [next, messages, count] = prepareResume(store, runId, { home: opts?.home });
+  // 先建 provider：没凭证时在认领前就报错，不把任务卡在 running。
   const provider = opts?.provider ?? buildProvider(opts?.config, opts?.home)[0];
+  // CAS 认领（第 45 批）：校验 awaiting_approval、备续跑、清待批、
+  // 置 running 全在同一临界区（prepareResume 是同步的）；两个人同时
+  // 批准同一条时只有一个进得去，另一个看到 running 报错，不双执行。
+  const [next, messages, count] = withFileLock(dirname(store.baseDir), "task-claim", () => {
+    const state = store.markStale(runId);
+    if (state.status !== "awaiting_approval") throw new TaskError(`只能批准处于 awaiting_approval 的任务，当前状态为 ${state.status}`);
+    const prepared = prepareResume(store, runId, { home: opts?.home });
+    store.update(runId, { pending_approval: null });
+    store.claim(runId);
+    return prepared;
+  }, { label: "任务认领" });
   const [timeout, retries] = resolveVerifySettings(null, null, opts?.config ?? null);
   const { RunRecorder } = await import("./runs.ts");
   const agent = new Agent(provider, {

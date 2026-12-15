@@ -17,10 +17,11 @@
 //     写盘时把过期行标 released 留痕，不静默删记录。
 //   - 本模块是叶子：只 import cost.ts 与 config.ts，不 import agent、
 //     costCaps、parallelDelegate，任何模块都能 import 它。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
+import { acquireFileLock, FileLockError } from "./fileLock.ts";
 import { computeCostUsd, CHARS_PER_TOKEN, type Pricing } from "./cost.ts";
 
 export class BudgetError extends Error {}
@@ -104,84 +105,17 @@ function saveJsonAtomic(home: string, file: string, data: unknown): void {
 }
 
 /**
- * 预算账本的跨进程互斥锁：目录即锁（mkdir 原子创建，EEXIST 即已被占）。
- * 锁目录里放 owner.json（pid + 建锁时间）。持有者崩溃时锁不会永远卡住：
- * owner 进程已死、或锁超过 BUDGET_LOCK_STALE_MS 未释放，都算 stale、可由
- * 后来者抢走（先整目录删掉再重建；两个抢锁者同时删，mkdir 的原子性再决
- * 胜负）。锁只护“读-改-写”这一段（毫秒级），不是长期持有；超过
- * BUDGET_LOCK_ACQUIRE_TIMEOUT_MS 拿不到就抛错，不静默等、不假装写成功。
- * 读侧（active/list/get）不加锁：写盘是 rename 原子写，读不到撕裂内容，
- * 读到稍旧的版本对展示无害。
+ * 预算账本的跨进程互斥锁：通用件见 src/fileLock.ts（目录即锁、
+ * stale 回收与释放走 rename 抢占校验，第 45 批修掉「读 owner →
+ * 无条件 rm」删他人新锁的竞态）。锁只护读-改-写毫秒段；读侧不
+ * 加锁（rename 原子写读不到撕裂）。
  */
-const BUDGET_LOCK_DIR = ".budget-ledger.lock";
-const BUDGET_LOCK_STALE_MS = 30_000;
-const BUDGET_LOCK_ACQUIRE_TIMEOUT_MS = 10_000;
-const BUDGET_LOCK_RETRY_MS = 10;
-
-interface BudgetLockOwner { pid: number; createdAt: number; }
-
-function budgetLockDir(home: string): string {
-  return join(resolveHome(home), BUDGET_LOCK_DIR);
-}
-
-function readBudgetLockOwner(dir: string): BudgetLockOwner | null {
-  try {
-    const raw = JSON.parse(readFileSync(join(dir, "owner.json"), "utf-8")) as Partial<BudgetLockOwner>;
-    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
-    return { pid: raw.pid, createdAt: raw.createdAt };
-  } catch {
-    return null;
-  }
-}
-
-function budgetLockAgeMs(dir: string, owner: BudgetLockOwner | null): number {
-  if (owner) return Date.now() - owner.createdAt;
-  try {
-    return Date.now() - statSync(dir).mtimeMs;
-  } catch {
-    return 0;
-  }
-}
-
-/** 拿锁（阻塞重试到超时）；返回释放函数（只删自己的锁，幂等）。 */
 export function acquireBudgetLock(home: string, opts: { timeoutMs?: number } = {}): () => void {
-  const dir = budgetLockDir(home);
-  mkdirSync(resolveHome(home), { recursive: true });
-  const me: BudgetLockOwner = { pid: process.pid, createdAt: Date.now() };
-  const timeoutMs = typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
-    ? Math.floor(opts.timeoutMs)
-    : BUDGET_LOCK_ACQUIRE_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      mkdirSync(dir);
-      try {
-        writeFileSync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
-      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        // 只删自己的锁：锁被别人抢走后（stale 回收），不能替别人解锁。
-        const cur = readBudgetLockOwner(dir);
-        if (cur && cur.pid === me.pid && cur.createdAt === me.createdAt) {
-          try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-        }
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const owner = readBudgetLockOwner(dir);
-      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > BUDGET_LOCK_STALE_MS)) ||
-        (owner === null && budgetLockAgeMs(dir, null) > BUDGET_LOCK_STALE_MS);
-      if (stale) {
-        try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new BudgetError(`预算账本正被另一进程占用（${BUDGET_LOCK_DIR}），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, BUDGET_LOCK_RETRY_MS);
-    }
+  try {
+    return acquireFileLock(home, "budget-ledger", { ...opts, label: "预算账本" });
+  } catch (err) {
+    if (err instanceof FileLockError) throw new BudgetError(err.message);
+    throw err;
   }
 }
 
@@ -416,7 +350,12 @@ export class BudgetLedger {
     for (const r of store.reservations) {
       if (r.status === "reserved" && reservationExpired(r, nowMs)) r.status = "released";
     }
-    if (store.reservations.length > MAX_HISTORY) store.reservations.length = MAX_HISTORY;
+    // 截断只淘汰终态行：在途 reserved 永不淘汰（被挤掉等于静默放掉额度，
+    // settle 时还找不到行）。在途超过上限就整本扩容，终态补位到上限为止。
+    if (store.reservations.length > MAX_HISTORY) {
+      let terminalBudget = Math.max(0, MAX_HISTORY - store.reservations.filter((r) => r.status === "reserved").length);
+      store.reservations = store.reservations.filter((r) => r.status === "reserved" || terminalBudget-- > 0);
+    }
     saveBudgetLedger(this.home, store);
     return { ok: true, reservation };
   }

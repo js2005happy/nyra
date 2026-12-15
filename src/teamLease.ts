@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { getTeam } from "./team.ts";
 import { RunStore } from "./runs.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export const TEAM_LEASES_FILE = "team-leases.json";
 /** lead 租约 TTL：10 分钟。失联的 lead 要能快速被换掉，过期即失效。 */
@@ -91,6 +92,15 @@ export function saveTeamLeases(home: string, store: TeamLeaseStore): void {
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
+/**
+ * 租约账本锁（第 45 批）：申请/归还/移交的判定与落盘同临界区，
+ * 多进程同时抢 lead 不再双双 granted、纪元不回退。锁不可重入：
+ * 内部实现拆 *Locked 版；团队账本校验与事件记账在锁外做。
+ */
+function withLeaseLock<T>(home: string, fn: () => T): T {
+  return withFileLock(resolveNyraHome(home), "team-leases-ledger", fn, { label: "团队租约账本" });
+}
+
 function recordLeaseEvent(home: string, type: string, fields: Record<string, unknown>): void {
   try {
     const store = new RunStore(join(resolveNyraHome(home), "runs"));
@@ -132,15 +142,23 @@ export function acquireTeamLease(home: string, teamId: string, holder: string): 
   if (team.chief !== holder) {
     return { granted: false, holder: team.chief, reason: `lead 租约只给参谋长 ${team.chief}，${holder} 不是参谋长` };
   }
+  const { result, acquiredEpoch } = withLeaseLock(home, () => acquireTeamLeaseLocked(home, teamId, holder));
+  if (acquiredEpoch !== null) {
+    recordLeaseEvent(home, "team_lease_acquired", { team_id: teamId, lead: holder, epoch: acquiredEpoch });
+  }
+  return result;
+}
+
+function acquireTeamLeaseLocked(home: string, teamId: string, holder: string): { result: LeaseResult; acquiredEpoch: number | null } {
   const store = loadTeamLeases(home);
   const existing = findLease(store, teamId);
   if (existing && isLive(existing)) {
     if (existing.holder === holder) {
       existing.expiresAt = new Date(Date.now() + TEAM_LEASE_TTL_MS).toISOString();
       saveTeamLeases(home, store);
-      return { granted: true, lease: existing };
+      return { result: { granted: true, lease: existing }, acquiredEpoch: null };
     }
-    return { granted: false, holder: existing.holder, reason: `团队 ${teamId} 的 lead 租约在 ${existing.holder} 手里（纪元 ${existing.epoch}）` };
+    return { result: { granted: false, holder: existing.holder, reason: `团队 ${teamId} 的 lead 租约在 ${existing.holder} 手里（纪元 ${existing.epoch}）` }, acquiredEpoch: null };
   }
   const lease: TeamLease = {
     teamId,
@@ -153,19 +171,22 @@ export function acquireTeamLease(home: string, teamId: string, holder: string): 
   if (existing) store.leases = store.leases.filter((l) => l !== existing);
   store.leases.push(lease);
   saveTeamLeases(home, store);
-  recordLeaseEvent(home, "team_lease_acquired", { team_id: teamId, lead: holder, epoch: lease.epoch });
-  return { granted: true, lease };
+  return { result: { granted: true, lease }, acquiredEpoch: lease.epoch };
 }
 
 /** 归还 lead 租约：只有持有者本人或参谋长能还；没活租约返回 false。 */
 export function releaseTeamLease(home: string, teamId: string, holder: string): boolean {
-  const store = loadTeamLeases(home);
-  const existing = findLease(store, teamId);
-  if (!existing || !isLive(existing)) return false;
-  if (existing.holder !== holder) return false;
-  store.leases = store.leases.filter((l) => l !== existing);
-  saveTeamLeases(home, store);
-  recordLeaseEvent(home, "team_lease_released", { team_id: teamId, lead: holder, epoch: existing.epoch });
+  const releasedEpoch = withLeaseLock(home, () => {
+    const store = loadTeamLeases(home);
+    const existing = findLease(store, teamId);
+    if (!existing || !isLive(existing)) return null;
+    if (existing.holder !== holder) return null;
+    store.leases = store.leases.filter((l) => l !== existing);
+    saveTeamLeases(home, store);
+    return existing.epoch;
+  });
+  if (releasedEpoch === null) return false;
+  recordLeaseEvent(home, "team_lease_released", { team_id: teamId, lead: holder, epoch: releasedEpoch });
   return true;
 }
 
@@ -180,6 +201,14 @@ export function transferTeamLead(home: string, teamId: string, from: string, to:
   if (!team.members.includes(to) && team.chief !== to) {
     return { granted: false, holder: from, reason: `${to} 不是团队 ${team.name} 的成员，接不了 lead` };
   }
+  const result = withLeaseLock(home, () => transferTeamLeadLocked(home, teamId, from, to));
+  if (result.granted) {
+    recordLeaseEvent(home, "team_lease_transferred", { team_id: teamId, from, to, epoch: result.lease.epoch });
+  }
+  return result;
+}
+
+function transferTeamLeadLocked(home: string, teamId: string, from: string, to: string): LeaseResult {
   const store = loadTeamLeases(home);
   const existing = findLease(store, teamId);
   if (!existing || !isLive(existing)) {
@@ -199,7 +228,6 @@ export function transferTeamLead(home: string, teamId: string, from: string, to:
   store.leases = store.leases.filter((l) => l !== existing);
   store.leases.push(lease);
   saveTeamLeases(home, store);
-  recordLeaseEvent(home, "team_lease_transferred", { team_id: teamId, from, to, epoch: lease.epoch });
   return { granted: true, lease };
 }
 

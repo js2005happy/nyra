@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { rendezvousEpoch, routeKey } from "./rendezvous.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export const WORK_QUEUE_FILE = "work-queue.json";
 export const WORK_QUEUE_DEFAULT_LEASE_MS = 60_000;
@@ -101,6 +102,15 @@ export function saveWorkQueue(home: string, store: WorkQueueStore): void {
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
+/**
+ * 队列账本锁（第 45 批）：入队/认领/完成/失败的判定与落盘同临界区，
+ * 多进程同 home 不再 last-writer-wins 丢任务或双认领。锁不可重入：
+ * 内部实现拆 *Locked 版，公开函数套锁后调；事件记账在锁外做。
+ */
+function withQueueLock<T>(home: string, fn: () => T): T {
+  return withFileLock(resolveNyraHome(home), "work-queue-ledger", fn, { label: "任务队列账本" });
+}
+
 function recordQueueEvent(home: string, type: string, fields: Record<string, unknown>): void {
   try {
     const store = new RunStore(join(resolveNyraHome(home), "runs"));
@@ -124,10 +134,16 @@ function newLeaseToken(): string {
  */
 export function enqueueTask(home: string, key: string, payload: string, idempotencyKey?: string): WorkTask {
   if (!key.trim()) throw new WorkQueueError("入队须给路由 key（没 key 没法路由到节点）");
+  const { task, created } = withQueueLock(home, () => enqueueTaskLocked(home, key, payload, idempotencyKey));
+  if (created) recordQueueEvent(home, "work_task_enqueued", { task: task.id, key });
+  return task;
+}
+
+function enqueueTaskLocked(home: string, key: string, payload: string, idempotencyKey?: string): { task: WorkTask; created: boolean } {
   const store = loadWorkQueue(home);
   const idem = idempotencyKey ?? `idem-${createHash("sha256").update(`${key}\0${payload}`, "utf-8").digest("hex").slice(0, 12)}`;
   const existing = store.tasks.find((t) => t.idempotency_key === idem && t.status !== "failed");
-  if (existing) return existing;
+  if (existing) return { task: existing, created: false };
   const task: WorkTask = {
     id: newTaskId(),
     key,
@@ -145,8 +161,7 @@ export function enqueueTask(home: string, key: string, payload: string, idempote
   };
   store.tasks.push(task);
   saveWorkQueue(home, store);
-  recordQueueEvent(home, "work_task_enqueued", { task: task.id, key });
-  return task;
+  return { task, created: true };
 }
 
 export function getTask(home: string, id: string): WorkTask | null {
@@ -173,7 +188,12 @@ export function claimTask(
   if (!Number.isInteger(leaseMs) || leaseMs <= 0 || leaseMs > 3_600_000) {
     throw new WorkQueueError("租约时长只能是 1ms–1 小时");
   }
-  const now = opts.now ?? Date.now;
+  const task = withQueueLock(home, () => claimTaskLocked(home, id, leaseMs, opts.now ?? Date.now));
+  recordQueueEvent(home, "work_task_claimed", { task: id, node: task.node ?? "", epoch: task.epoch });
+  return task;
+}
+
+function claimTaskLocked(home: string, id: string, leaseMs: number, now: () => number): WorkTask {
   const store = loadWorkQueue(home);
   const task = store.tasks.find((t) => t.id === id);
   if (!task) throw new WorkQueueError(`没有这个任务：${id}`);
@@ -192,12 +212,17 @@ export function claimTask(
   task.lease_until = new Date(now() + leaseMs).toISOString();
   task.claimed_at = new Date(now()).toISOString();
   saveWorkQueue(home, store);
-  recordQueueEvent(home, "work_task_claimed", { task: id, node: node.id, epoch });
   return task;
 }
 
 /** 完成：只有认领的节点、凭当次租约令牌能完成；完成即终态。 */
 export function completeTask(home: string, id: string, node: string, leaseToken: string): WorkTask {
+  const task = withQueueLock(home, () => completeTaskLocked(home, id, node, leaseToken));
+  recordQueueEvent(home, "work_task_completed", { task: id, node });
+  return task;
+}
+
+function completeTaskLocked(home: string, id: string, node: string, leaseToken: string): WorkTask {
   const store = loadWorkQueue(home);
   const task = store.tasks.find((t) => t.id === id);
   if (!task) throw new WorkQueueError(`没有这个任务：${id}`);
@@ -210,12 +235,17 @@ export function completeTask(home: string, id: string, node: string, leaseToken:
   task.lease_token = null;
   task.lease_until = null;
   saveWorkQueue(home, store);
-  recordQueueEvent(home, "work_task_completed", { task: id, node });
   return task;
 }
 
 /** 失败：认领节点凭租约令牌标失败；重试次数内可重回 queued，超了留在 failed。 */
 export function failTask(home: string, id: string, node: string, leaseToken: string): WorkTask {
+  const task = withQueueLock(home, () => failTaskLocked(home, id, node, leaseToken));
+  recordQueueEvent(home, "work_task_failed", { task: id, node, retries: task.retries });
+  return task;
+}
+
+function failTaskLocked(home: string, id: string, node: string, leaseToken: string): WorkTask {
   const store = loadWorkQueue(home);
   const task = store.tasks.find((t) => t.id === id);
   if (!task) throw new WorkQueueError(`没有这个任务：${id}`);
@@ -233,6 +263,5 @@ export function failTask(home: string, id: string, node: string, leaseToken: str
   task.lease_token = null;
   task.lease_until = null;
   saveWorkQueue(home, store);
-  recordQueueEvent(home, "work_task_failed", { task: id, node, retries: task.retries });
   return task;
 }

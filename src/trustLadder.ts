@@ -43,6 +43,7 @@ import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { businessActionForTool, type BusinessAction } from "./businessRedlines.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export class TrustLadderError extends Error {}
 
@@ -237,6 +238,11 @@ export interface TrustOpts {
 
 /** 登记新主体：默认只读起步。已登记过直接抛错（不要静默覆盖级别）。 */
 export function registerSubject(home: string, kind: TrustKind, id: string, opts: TrustOpts = {}): TrustSubject {
+  // 第 45 批：信任账本整表读-改-写套锁——demote（收紧）不被并发
+  // recordEvidence/promote 的旧快照整表覆盖复活回高级别。
+  return withFileLock(home, "trust-ladder", () => registerSubjectLocked(home, kind, id, opts), { label: "信任阶梯账本" });
+}
+function registerSubjectLocked(home: string, kind: TrustKind, id: string, opts: TrustOpts = {}): TrustSubject {
   validateSubjectId(kind, id);
   const store = loadTrustStore(home);
   const key = subjectKey(kind, id);
@@ -287,6 +293,12 @@ export function recordEvidence(
   home: string, kind: TrustKind, id: string,
   outcome: "success" | "violation", opts: RecordEvidenceOpts = {},
 ): RecordEvidenceResult {
+  return withFileLock(home, "trust-ladder", () => recordEvidenceLocked(home, kind, id, outcome, opts), { label: "信任阶梯账本" });
+}
+function recordEvidenceLocked(
+  home: string, kind: TrustKind, id: string,
+  outcome: "success" | "violation", opts: RecordEvidenceOpts = {},
+): RecordEvidenceResult {
   validateSubjectId(kind, id);
   const store = loadTrustStore(home);
   const subject = store.subjects[subjectKey(kind, id)];
@@ -327,6 +339,12 @@ export function recordEvidence(
 
 /** 复核一条被抽查的证据：通过才计入升级计数；驳回按一次违规算。 */
 export function reviewSpotCheck(
+  home: string, evidenceId: string, decision: "approve" | "reject",
+  by: string, opts: TrustOpts = {},
+): { subject: TrustSubject; evidence: TrustEvidence } {
+  return withFileLock(home, "trust-ladder", () => reviewSpotCheckLocked(home, evidenceId, decision, by, opts), { label: "信任阶梯账本" });
+}
+function reviewSpotCheckLocked(
   home: string, evidenceId: string, decision: "approve" | "reject",
   by: string, opts: TrustOpts = {},
 ): { subject: TrustSubject; evidence: TrustEvidence } {
@@ -384,6 +402,11 @@ export function checkPromotion(home: string, kind: TrustKind, id: string): Promo
 
 /** 升级：一次只升一级；条件不够直接拒绝（不静默升级、不跳级）。 */
 export function promoteSubject(home: string, kind: TrustKind, id: string, by: string, opts: TrustOpts = {}): TrustSubject {
+  // 升级判定（checkPromotion 只读）与落盘同临界区：并发 demote 后
+  // 这里按降级后的级别/计数重判，不拿旧快照升级。
+  return withFileLock(home, "trust-ladder", () => promoteSubjectLocked(home, kind, id, by, opts), { label: "信任阶梯账本" });
+}
+function promoteSubjectLocked(home: string, kind: TrustKind, id: string, by: string, opts: TrustOpts = {}): TrustSubject {
   const check = checkPromotion(home, kind, id);
   if (!check.eligible) throw new TrustLadderError(`不能升级：${check.reason}`);
   const store = loadTrustStore(home);
@@ -401,6 +424,9 @@ export function promoteSubject(home: string, kind: TrustKind, id: string, by: st
 
 /** 降级：随时可做、立即生效；只能往更低一级降，不许平级或升级。 */
 export function demoteSubject(home: string, kind: TrustKind, id: string, to: TrustLevel, by: string, opts: TrustOpts = {}): TrustSubject {
+  return withFileLock(home, "trust-ladder", () => demoteSubjectLocked(home, kind, id, to, by, opts), { label: "信任阶梯账本" });
+}
+function demoteSubjectLocked(home: string, kind: TrustKind, id: string, to: TrustLevel, by: string, opts: TrustOpts = {}): TrustSubject {
   validateSubjectId(kind, id);
   const store = loadTrustStore(home);
   const subject = store.subjects[subjectKey(kind, id)];

@@ -30,6 +30,7 @@ import {
 } from "./accounts.ts";
 import { appendSsoAudit, mirrorEvent, type SsoAuditAction } from "./sso.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export class ScimError extends Error {
   readonly status: number;
@@ -115,6 +116,23 @@ function saveScimGroups(home: string, groups: ScimGroup[]): void {
   atomicWriteJson(groupsPath(home), { version: 1, groups });
 }
 
+/**
+ * 第 45 批：群组账本写路径进跨进程锁，锁内重读再改、只改目标组
+ * 字段。复合流（建组+加成员+提权等）的 await 一律在锁外，await
+ * 后进锁重读校验，不拿旧快照整表覆盖。changed=false 不落盘。
+ */
+function mutateScimGroups<T>(
+  home: string,
+  fn: (groups: ScimGroup[]) => { value: T; changed?: boolean },
+): T {
+  return withFileLock(resolveNyraHome(home), "scim-groups", () => {
+    const groups = loadScimGroups(home);
+    const result = fn(groups);
+    if (result.changed !== false) saveScimGroups(home, groups);
+    return result.value;
+  }, { label: "SCIM 群组账本" });
+}
+
 function audit(home: string, action: SsoAuditAction, fields: Record<string, unknown>): void {
   appendSsoAudit(home, { action, ...fields });
   mirrorEvent(home, null, action, fields);
@@ -135,7 +153,10 @@ function readTokenHash(home: string): string | null {
 export function issueScimToken(home: string): { token: string; sha256: string } {
   const token = randomBytes(32).toString("base64url");
   const sha256 = createHash("sha256").update(token, "utf-8").digest("hex");
-  atomicWriteJson(tokenPath(home), { sha256 });
+  // 签发/撤销同一把锁串行化（第 45 批），防撤销后被并发签发旧写复活。
+  withFileLock(resolveNyraHome(home), "scim-token", () => {
+    atomicWriteJson(tokenPath(home), { sha256 });
+  }, { label: "SCIM token 文件" });
   return { token, sha256 };
 }
 
@@ -144,10 +165,12 @@ export function scimTokenConfigured(home: string): boolean {
 }
 
 export function revokeScimToken(home: string): boolean {
-  const path = tokenPath(home);
-  if (!existsSync(path)) return false;
-  unlinkSync(path);
-  return true;
+  return withFileLock(resolveNyraHome(home), "scim-token", () => {
+    const path = tokenPath(home);
+    if (!existsSync(path)) return false;
+    unlinkSync(path);
+    return true;
+  }, { label: "SCIM token 文件" });
 }
 
 /** 验 Authorization: Bearer（未配 token 或验不过都按 false；timingSafeEqual，比对前先比长度防抛错）。 */
@@ -217,29 +240,32 @@ export async function createScimGroup(
   if (input.role && input.role !== "owner" && input.role !== "user") throw new ScimError(400, "role 只允许 owner 或 user", "invalidValue");
   const directory = opts?.stores?.directory ?? new AccountStore(home);
   // 成员先全部校验存在，再建组（避免建了一半才发现成员不存在）。
+  // 校验的 await 在锁外；建组+成员一次锁内落盘（第 45 批，旧写法
+  // 建空组再逐个加成员，每步整表覆盖、并发改动互相踩）。
   for (const memberId of input.members ?? []) {
     const member = await directory.findById(memberId);
     if (!member) throw new ScimError(400, "成员账号不存在：" + memberId, "invalidValue");
   }
-  const groups = loadScimGroups(home);
-  if (groups.some((g) => g.displayName === name)) throw new ScimError(409, "已存在同名群组", "uniqueness");
-  const now = new Date().toISOString();
-  const group: ScimGroup = {
-    id: newId(),
-    displayName: name,
-    ...(input.role ? { role: input.role } : {}),
-    members: [],
-    created_at: now,
-    updated_at: now,
-  };
-  groups.push(group);
-  saveScimGroups(home, groups);
-  for (const memberId of input.members ?? []) {
-    addGroupMemberToLedger(home, group.id, memberId);
-  }
+  const group = mutateScimGroups(home, (groups) => {
+    if (groups.some((g) => g.displayName === name)) throw new ScimError(409, "已存在同名群组", "uniqueness");
+    const now = new Date().toISOString();
+    const created: ScimGroup = {
+      id: newId(),
+      displayName: name,
+      ...(input.role ? { role: input.role } : {}),
+      members: [...new Set(input.members ?? [])],
+      created_at: now,
+      updated_at: now,
+    };
+    groups.push(created);
+    return { value: created };
+  });
   // 进 owner 组提权（user → owner）；进 user 组不降级、离组不降级。
+  // 提权前重读校验仍在组内（建组后被并发移出/删组的不再提权）。
   if (input.role === "owner") {
     for (const memberId of input.members ?? []) {
+      const fresh = loadScimGroups(home).find((g) => g.id === group.id);
+      if (!fresh || fresh.role !== "owner" || !fresh.members.includes(memberId)) continue;
       const member = await directory.findById(memberId);
       if (member && member.role !== "owner") await directory.setRole(memberId, "owner");
     }
@@ -249,23 +275,25 @@ export async function createScimGroup(
 }
 
 export function deleteScimGroup(home: string, groupId: string): boolean {
-  const groups = loadScimGroups(home);
-  const next = groups.filter((g) => g.id !== groupId);
-  if (next.length === groups.length) return false;
-  saveScimGroups(home, next);
-  audit(home, "scim_group_deleted", { group_id: groupId });
-  return true;
+  const deleted = mutateScimGroups(home, (groups) => {
+    const idx = groups.findIndex((g) => g.id === groupId);
+    if (idx < 0) return { value: false, changed: false };
+    groups.splice(idx, 1);
+    return { value: true };
+  });
+  if (deleted) audit(home, "scim_group_deleted", { group_id: groupId });
+  return deleted;
 }
 
-/** 纯账本写：把账号 id 加进群组成员（调用方须先校验群组与账号都存在）。 */
+/** 纯账本写：把账号 id 加进群组成员（调用方须先校验群组与账号都存在）。锁内重读，只并本组成员。 */
 function addGroupMemberToLedger(home: string, groupId: string, accountId: string): ScimGroup {
-  const groups = loadScimGroups(home);
-  const group = groups.find((g) => g.id === groupId);
-  if (!group) throw new ScimError(404, "群组不存在", "invalidValue");
-  if (!group.members.includes(accountId)) group.members.push(accountId);
-  group.updated_at = new Date().toISOString();
-  saveScimGroups(home, groups);
-  return group;
+  return mutateScimGroups(home, (groups) => {
+    const group = groups.find((g) => g.id === groupId);
+    if (!group) throw new ScimError(404, "群组不存在", "invalidValue");
+    if (!group.members.includes(accountId)) group.members.push(accountId);
+    group.updated_at = new Date().toISOString();
+    return { value: group };
+  });
 }
 
 /**
@@ -283,33 +311,39 @@ export async function addGroupMember(
   if (!account) throw new ScimError(400, "成员账号不存在：" + accountId, "invalidValue");
   const group = addGroupMemberToLedger(home, groupId, accountId);
   if (group.role === "owner" && account.role !== "owner") {
-    await directory.setRole(accountId, "owner");
+    // 提权前重读校验：加组后又被并发移出的不再提权（第 45 批）。
+    const fresh = loadScimGroups(home).find((g) => g.id === groupId);
+    if (fresh?.role === "owner" && fresh.members.includes(accountId)) {
+      const member = await directory.findById(accountId);
+      if (member && member.role !== "owner") await directory.setRole(accountId, "owner");
+    }
   }
-  return group;
+  return loadScimGroups(home).find((g) => g.id === groupId) ?? group;
 }
 
 export function removeGroupMember(home: string, groupId: string, accountId: string): ScimGroup | null {
-  const groups = loadScimGroups(home);
-  const group = groups.find((g) => g.id === groupId);
-  if (!group) return null;
-  group.members = group.members.filter((m) => m !== accountId);
-  group.updated_at = new Date().toISOString();
-  saveScimGroups(home, groups);
-  return group;
+  return mutateScimGroups(home, (groups) => {
+    const group = groups.find((g) => g.id === groupId);
+    if (!group) return { value: null, changed: false };
+    group.members = group.members.filter((m) => m !== accountId);
+    group.updated_at = new Date().toISOString();
+    return { value: group };
+  });
 }
 
 export function removeAccountFromAllGroups(home: string, accountId: string): void {
-  const groups = loadScimGroups(home);
-  let changed = false;
-  for (const g of groups) {
-    const next = g.members.filter((m) => m !== accountId);
-    if (next.length !== g.members.length) {
-      g.members = next;
-      g.updated_at = new Date().toISOString();
-      changed = true;
+  mutateScimGroups(home, (groups) => {
+    let changed = false;
+    for (const g of groups) {
+      const next = g.members.filter((m) => m !== accountId);
+      if (next.length !== g.members.length) {
+        g.members = next;
+        g.updated_at = new Date().toISOString();
+        changed = true;
+      }
     }
-  }
-  if (changed) saveScimGroups(home, groups);
+    return { value: undefined, changed };
+  });
 }
 
 // ---- SCIM 协议处理（纯函数：不依赖 server，返回 { status, body }） -------
@@ -400,8 +434,12 @@ async function setUserActive(
   active: boolean,
   opts: { stores?: AccountsStores | undefined; clock?: (() => number) | undefined },
 ): Promise<Account> {
-  const isActive = account.status !== "suspended";
-  if (active === isActive) return account;
+  // 复合流跨步重读（第 45 批）：调用方的 account 可能是旧快照，
+  // 按最新状态判要不要切换，不拿旧状态重复停用/恢复。
+  const directory = opts.stores?.directory ?? new AccountStore(home);
+  const current = await directory.findById(account.id) ?? account;
+  const isActive = current.status !== "suspended";
+  if (active === isActive) return current;
   if (active) {
     const reactivated = await reactivateAccount(home, account.id, opts);
     audit(home, "scim_user_reactivated", { account_id: account.id });
@@ -418,9 +456,12 @@ async function deleteUser(
   opts: { stores?: AccountsStores | undefined; clock?: (() => number) | undefined },
 ): Promise<void> {
   // DELETE = 停用 + 清 externalId + 移出全部群组；账号记录保留备审计，不硬删。
-  if (account.status !== "suspended") await suspendAccount(home, account.id, opts);
+  // 每步前重读最新状态（第 45 批）：快照之后被恢复/改 externalId 的按最新值处理。
   const directory = opts.stores?.directory ?? new AccountStore(home);
-  if (account.external_id) await directory.updateExternalId(account.id, null);
+  const current = await directory.findById(account.id) ?? account;
+  if (current.status !== "suspended") await suspendAccount(home, account.id, opts);
+  const afterSuspend = await directory.findById(account.id) ?? current;
+  if (afterSuspend.external_id) await directory.updateExternalId(account.id, null);
   removeAccountFromAllGroups(home, account.id);
   audit(home, "scim_user_deleted", { account_id: account.id });
 }
@@ -520,11 +561,20 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           const displayName = asString(body.displayName);
           const externalId = asString(body.externalId);
           const active = body.active === undefined ? true : body.active === true;
-          let account = await directory.create({
-            email,
-            ...(displayName ? { name: displayName } : {}),
-            ...(externalId ? { external_id: externalId } : {}),
-          });
+          let account: Account;
+          try {
+            account = await directory.create({
+              email,
+              ...(displayName ? { name: displayName } : {}),
+              ...(externalId ? { external_id: externalId } : {}),
+            });
+          } catch (err) {
+            // 查与建之间并发建了同邮箱：锁内判重抛错，SCIM 口径回 409。
+            if (err instanceof AccountError && err.message.includes("该邮箱已有账号")) {
+              throw new ScimError(409, "该邮箱已有账号", "uniqueness");
+            }
+            throw err;
+          }
           if (!active) {
             const suspended = await suspendAccount(home, account.id, opts);
             account = suspended.account;
@@ -567,22 +617,30 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           updated = await setUserActive(home, updated, body.active, opts);
         }
         if (Array.isArray(body.groups)) {
-          // PUT 全量替换成员关系：先清出全部群组，再按新列表加回。
-          removeAccountFromAllGroups(home, account.id);
+          // PUT 全量替换成员关系：先把目标群组全部校验存在，再清出
+          // 全部群组加回——旧写法清完才发现目标不存在，成员关系被
+          // 半路清空（第 45 批复合流校验前置）。
+          const targetIds: string[] = [];
           for (const item of body.groups as unknown[]) {
             const gid = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>).value) : null;
-            if (gid) {
-              const target = loadScimGroups(home).find((g) => g.id === gid);
-              if (!target) throw new ScimError(400, "群组不存在：" + gid, "invalidValue");
-              await addGroupMember(home, gid, account.id, opts);
-              if (target.role === "owner" && updated.role !== "owner") {
-                updated = await directory.setRole(account.id, "owner");
-              }
+            if (gid) targetIds.push(gid);
+          }
+          const known = loadScimGroups(home);
+          for (const gid of targetIds) {
+            if (!known.some((g) => g.id === gid)) throw new ScimError(400, "群组不存在：" + gid, "invalidValue");
+          }
+          removeAccountFromAllGroups(home, account.id);
+          for (const gid of targetIds) {
+            const joined = await addGroupMember(home, gid, account.id, opts);
+            if (joined.role === "owner" && updated.role !== "owner") {
+              updated = await directory.setRole(account.id, "owner");
             }
           }
         }
         audit(home, "scim_user_updated", { account_id: account.id });
-        return { status: 200, body: toScimUser(updated, loadScimGroups(home)) };
+        // 响应按最新账号重读，不回复合流中途的旧快照。
+        const freshUser = await directory.findById(account.id) ?? updated;
+        return { status: 200, body: toScimUser(freshUser, loadScimGroups(home)) };
       }
       if (method === "PATCH") {
         const body = parseBody(req.bodyText);
@@ -621,8 +679,8 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
               if (!gid) throw new ScimError(400, "groups 成员需要 value（群组 id）", "invalidValue");
               const target = loadScimGroups(home).find((g) => g.id === gid);
               if (!target) throw new ScimError(400, "群组不存在：" + gid, "invalidValue");
-              await addGroupMember(home, gid, account.id, opts);
-              if (target.role === "owner" && updated.role !== "owner") updated = await directory.setRole(account.id, "owner");
+              const joined = await addGroupMember(home, gid, account.id, opts);
+              if (joined.role === "owner" && updated.role !== "owner") updated = await directory.setRole(account.id, "owner");
             }
             continue;
           }
@@ -642,7 +700,8 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           throw new ScimError(400, "不支持的 PATCH 操作：" + opName + " " + opPath, "invalidValue");
         }
         audit(home, "scim_user_updated", { account_id: account.id });
-        return { status: 200, body: toScimUser(updated, loadScimGroups(home)) };
+        const freshUser = await directory.findById(account.id) ?? updated;
+        return { status: 200, body: toScimUser(freshUser, loadScimGroups(home)) };
       }
       return scimError(405, "Users 只支持 GET / PUT / PATCH / DELETE");
     }
@@ -710,24 +769,30 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
             memberIds.push(value);
           }
         }
-        const next = loadScimGroups(home);
-        const target = next.find((g) => g.id === resourceId);
+        // 成员校验的 await 已在上面完成；锁内重读只改本组字段（第 45 批）。
+        const target = mutateScimGroups(home, (groups) => {
+          const t = groups.find((g) => g.id === resourceId);
+          if (!t) return { value: null, changed: false };
+          t.displayName = displayName;
+          if (role) t.role = role;
+          else delete t.role;
+          t.members = [...new Set(memberIds)];
+          t.updated_at = new Date().toISOString();
+          return { value: t };
+        });
         if (!target) return scimError(404, "群组不存在");
-        target.displayName = displayName;
-        if (role) target.role = role;
-        else delete target.role;
-        target.members = memberIds;
-        target.updated_at = new Date().toISOString();
-        saveScimGroups(home, next);
         if (role === "owner") {
           for (const memberId of memberIds) {
+            const fresh = loadScimGroups(home).find((g) => g.id === resourceId);
+            if (!fresh || fresh.role !== "owner" || !fresh.members.includes(memberId)) continue;
             const member = await directory.findById(memberId);
             if (member && member.role !== "owner") await directory.setRole(memberId, "owner");
           }
         }
         audit(home, "scim_group_updated", { group_id: resourceId });
         const updatedAccounts = await directory.listAccounts();
-        return { status: 200, body: toScimGroup(target, updatedAccounts) };
+        const freshGroup = loadScimGroups(home).find((g) => g.id === resourceId) ?? target;
+        return { status: 200, body: toScimGroup(freshGroup, updatedAccounts) };
       }
       if (method === "PATCH") {
         const body = parseBody(req.bodyText);
@@ -744,12 +809,14 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           if (opName === "replace" && opPath === "displayName") {
             const name = asString(value);
             if (!name) throw new ScimError(400, "displayName 不能为空", "invalidValue");
-            const next = loadScimGroups(home);
-            const t = next.find((g) => g.id === resourceId);
+            const t = mutateScimGroups(home, (groups) => {
+              const g = groups.find((x) => x.id === resourceId);
+              if (!g) return { value: null, changed: false };
+              g.displayName = name;
+              g.updated_at = new Date().toISOString();
+              return { value: g };
+            });
             if (!t) return scimError(404, "群组不存在");
-            t.displayName = name;
-            t.updated_at = new Date().toISOString();
-            saveScimGroups(home, next);
             target = t;
             continue;
           }
@@ -773,13 +840,13 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
             if (match) {
               removeGroupMember(home, resourceId, match[1]!);
             } else if (opPath === "members") {
-              const next = loadScimGroups(home);
-              const t = next.find((g) => g.id === resourceId);
-              if (t) {
+              mutateScimGroups(home, (groups) => {
+                const t = groups.find((g) => g.id === resourceId);
+                if (!t) return { value: undefined, changed: false };
                 t.members = [];
                 t.updated_at = new Date().toISOString();
-                saveScimGroups(home, next);
-              }
+                return { value: undefined };
+              });
             } else {
               throw new ScimError(400, "不支持的 members remove 路径：" + opPath, "invalidValue");
             }

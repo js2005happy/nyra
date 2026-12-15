@@ -755,7 +755,7 @@ export class GroupStore {
       }
       if (migrated) {
         try {
-          this.writeRoom(roomData);
+          this.writeRoom(roomData, { botsFromRoom: true });
           this.deleteStoredVaultEntries(removed);
         } catch { /* ignore */ }
       }
@@ -763,8 +763,54 @@ export class GroupStore {
     return roomData;
   }
 
-  private writeRoom(room: RoomData): void {
-    writeJsonAtomic(this.roomFile(room.id), room);
+  /** 只读磁盘原始房间（不触发迁移写回）：writeRoom 合并时用，避免递归。 */
+  private readRoomRaw(roomId: string): RoomData | null {
+    let text: string;
+    try {
+      text = readFileSync(this.roomFile(roomId), "utf-8");
+    } catch {
+      return null;
+    }
+    try {
+      const data = JSON.parse(text) as RoomData;
+      return data && typeof data === "object" && data.id === roomId ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 第 45 批：写前重读磁盘合并，不整本覆盖旧快照。
+   * - messages：磁盘为准 + 本次快照在共同前缀之后新增的条目
+   *   （发言期间别人追加的消息不丢、本次新发言不重）；
+   * - bots：默认磁盘为准（发言期间改的 Key 不被旧快照覆盖复活）；
+   *   只有明确改 Key/迁移的调用方传 botsFromRoom 才以快照为准；
+   * - 其余字段（name/instance_id 等）磁盘为准。
+   * 磁盘上还没有（新建群）则原样写。返回实际落盘的合并结果。
+   */
+  private writeRoom(room: RoomData, opts?: { botsFromRoom?: boolean }): RoomData {
+    const disk = this.readRoomRaw(room.id);
+    if (!disk) {
+      writeJsonAtomic(this.roomFile(room.id), room);
+      return room;
+    }
+    const diskMessages = Array.isArray(disk.messages) ? disk.messages : [];
+    const roomMessages = Array.isArray(room.messages) ? room.messages : [];
+    let prefix = 0;
+    while (
+      prefix < diskMessages.length &&
+      prefix < roomMessages.length &&
+      JSON.stringify(diskMessages[prefix]) === JSON.stringify(roomMessages[prefix])
+    ) {
+      prefix++;
+    }
+    const merged: RoomData = {
+      ...disk,
+      bots: opts?.botsFromRoom ? room.bots : disk.bots,
+      messages: [...diskMessages, ...roomMessages.slice(prefix)],
+    };
+    writeJsonAtomic(this.roomFile(room.id), merged);
+    return merged;
   }
 
   private async runSerialized<T>(
@@ -860,51 +906,60 @@ export class GroupStore {
     return result;
   }
 
-  /** 增 Key：追加到该机器人自己的 Key 池尾部；满 5 把拒绝。 */
-  addApiKey(roomId: string, botId: string, key: string): PublicRoom {
+  /**
+   * 增 Key：追加到该机器人自己的 Key 池尾部；满 5 把拒绝。
+   * 第 45 批：进 runSerialized 队列与 send/runOneBot 串行——旧写法
+   * 同步直写，发言（await 模型）期间删/加的 Key 会被 send 结束时
+   * 的旧快照整本覆盖复活。改为异步后调用方须 await。
+   */
+  async addApiKey(roomId: string, botId: string, key: string): Promise<PublicRoom> {
     if (typeof key !== "string" || !key.trim()) {
       throw new GroupError("api_keys 里不能有空 Key");
     }
-    const room = this.readRoom(roomId);
-    const bot = room.bots.find((b) => b.id === botId);
-    if (!bot) throw new GroupError(`机器人不存在：${botId}`);
-    const keys = this.resolveBotKeys(bot);
-    if (keys.length >= MAX_API_KEYS) {
-      throw new GroupError(`每个机器人最多配置 ${MAX_API_KEYS} 个 API Key`);
-    }
-    const removed = this.storeBotKeys(bot, [...keys, key.trim()]);
-    this.writeRoom(room);
-    this.deleteStoredVaultEntries(removed);
-    return publicRoom(room);
+    return this.runSerialized(roomId, async () => {
+      const room = this.readRoom(roomId);
+      const bot = room.bots.find((b) => b.id === botId);
+      if (!bot) throw new GroupError(`机器人不存在：${botId}`);
+      const keys = this.resolveBotKeys(bot);
+      if (keys.length >= MAX_API_KEYS) {
+        throw new GroupError(`每个机器人最多配置 ${MAX_API_KEYS} 个 API Key`);
+      }
+      const removed = this.storeBotKeys(bot, [...keys, key.trim()]);
+      const merged = this.writeRoom(room, { botsFromRoom: true });
+      this.deleteStoredVaultEntries(removed);
+      return publicRoom(merged);
+    });
   }
 
-  /** 删 Key：按值或按下标删除该机器人自己的 Key。 */
-  removeApiKey(
+  /** 删 Key：按值或按下标删除该机器人自己的 Key。进队列串行（见 addApiKey）。 */
+  async removeApiKey(
     roomId: string,
     botId: string,
     keyOrIndex: string | number,
-  ): PublicRoom {
-    const room = this.readRoom(roomId);
-    const bot = room.bots.find((b) => b.id === botId);
-    if (!bot) throw new GroupError(`机器人不存在：${botId}`);
-    const keys = this.resolveBotKeys(bot);
-    const index =
-      typeof keyOrIndex === "number" ? keyOrIndex : keys.indexOf(keyOrIndex);
-    if (!Number.isInteger(index) || index < 0 || index >= keys.length) {
-      throw new GroupError("API Key 不存在");
-    }
-    const removed = this.storeBotKeys(bot, keys.filter((_, i) => i !== index));
-    this.writeRoom(room);
-    this.deleteStoredVaultEntries(removed);
-    return publicRoom(room);
+  ): Promise<PublicRoom> {
+    return this.runSerialized(roomId, async () => {
+      const room = this.readRoom(roomId);
+      const bot = room.bots.find((b) => b.id === botId);
+      if (!bot) throw new GroupError(`机器人不存在：${botId}`);
+      const keys = this.resolveBotKeys(bot);
+      const index =
+        typeof keyOrIndex === "number" ? keyOrIndex : keys.indexOf(keyOrIndex);
+      if (!Number.isInteger(index) || index < 0 || index >= keys.length) {
+        throw new GroupError("API Key 不存在");
+      }
+      const removed = this.storeBotKeys(bot, keys.filter((_, i) => i !== index));
+      const merged = this.writeRoom(room, { botsFromRoom: true });
+      this.deleteStoredVaultEntries(removed);
+      return publicRoom(merged);
+    });
   }
 
-  /** 全量替换某机器人的 Key 池（null = 清空，回到无 Key 的默认链）。 */
-  replaceApiKeys(
+  /** 全量替换某机器人的 Key 池（null = 清空，回到无 Key 的默认链）。进队列串行（见 addApiKey）。 */
+  async replaceApiKeys(
     roomId: string,
     botId: string,
     keys: string[] | null,
-  ): PublicRoom {
+  ): Promise<PublicRoom> {
     if (keys !== null) {
       if (!Array.isArray(keys))
         throw new GroupError("api_keys 必须是字符串列表");
@@ -917,13 +972,15 @@ export class GroupStore {
         }
       }
     }
-    const room = this.readRoom(roomId);
-    const bot = room.bots.find((b) => b.id === botId);
-    if (!bot) throw new GroupError(`机器人不存在：${botId}`);
-    const removed = this.storeBotKeys(bot, keys ? keys.map((k) => k.trim()) : null);
-    this.writeRoom(room);
-    this.deleteStoredVaultEntries(removed);
-    return publicRoom(room);
+    return this.runSerialized(roomId, async () => {
+      const room = this.readRoom(roomId);
+      const bot = room.bots.find((b) => b.id === botId);
+      if (!bot) throw new GroupError(`机器人不存在：${botId}`);
+      const removed = this.storeBotKeys(bot, keys ? keys.map((k) => k.trim()) : null);
+      const merged = this.writeRoom(room, { botsFromRoom: true });
+      this.deleteStoredVaultEntries(removed);
+      return publicRoom(merged);
+    });
   }
 
   /**
@@ -1194,8 +1251,7 @@ export class GroupStore {
     return this.runSerialized(roomId, async () => {
       const room = this.readRoom(roomId);
       for (const e of entries) room.messages.push(e);
-      this.writeRoom(room);
-      return room.messages.length;
+      return this.writeRoom(room).messages.length;
     });
   }
 
@@ -1224,6 +1280,7 @@ export class GroupStore {
       if (out.verdict === "drop") return { ...entry, content: "", error: true };
       const finalEntry = out.verdict === "rewrite" ? { ...entry, content: out.text } : entry;
       room.messages.push(finalEntry);
+      // writeRoom 前重读合并（第 45 批）：发言期间改的 Key 以磁盘为准，不复活。
       this.writeRoom(room);
       return finalEntry;
     });
@@ -1366,7 +1423,9 @@ export class GroupStore {
       };
       room.messages.push(userEntry);
       newEntries.push(userEntry);
-      this.writeRoom(room);
+      // 合并结果回填快照：跨进程并发追加的消息进后续轮次记录，
+      // bots 以磁盘为准（发言期间改的 Key 不被旧快照覆盖）。
+      room.messages = this.writeRoom(room).messages;
       for (let round = 0; round < rounds; round++) {
         // 轮内快照：并行 bot 看到同一份轮次开始前的记录。
         const transcript = [...room.messages];
@@ -1386,7 +1445,7 @@ export class GroupStore {
           newEntries.push(finalEntry);
           try { opts.onEntry?.(finalEntry); } catch { /* 观察器故障不影响群聊 */ }
         }
-        this.writeRoom(room);
+        room.messages = this.writeRoom(room).messages;
       }
       return {
         room: roomId,

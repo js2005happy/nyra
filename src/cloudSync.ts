@@ -22,7 +22,8 @@
 
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { withFileLock } from "./fileLock.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { CloudClient, mirrorCloudEvent, type CloudStateRemoteRecord } from "./cloud.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
@@ -170,6 +171,15 @@ export class CloudStateStore {
     atomicWriteJson(this.path, data);
   }
 
+  /**
+   * 第 45 批：整表读-改-写临界区。markPushed 的 value 校验只有与
+   * setLocal 同锁才有意义——否则校验后、落盘前的新改动仍被整表
+   * 覆盖。锁不可重入，内部方法一律走 *Locked 版本。
+   */
+  private withStoreLock<T>(fn: () => T): T {
+    return withFileLock(dirname(this.path), "cloud-state", fn, { label: "云端同步账本" });
+  }
+
   get(accountId: string, scope: string, key: string): CloudStateRecord | null {
     return this.load().records.find((r) => r.account_id === accountId && r.scope === scope && r.key === key) ?? null;
   }
@@ -201,6 +211,10 @@ export class CloudStateStore {
 
   /** 记下拉取水位（只进不退：服务端 version 单调递增，旧值不覆盖新值）。 */
   setPulledThroughVersion(accountId: string, version: number): void {
+    this.withStoreLock(() => this.setPulledThroughVersionLocked(accountId, version));
+  }
+
+  private setPulledThroughVersionLocked(accountId: string, version: number): void {
     const data = this.load();
     const prev = data.meta.pulled_through[accountId] ?? 0;
     if (version > prev) {
@@ -211,6 +225,10 @@ export class CloudStateStore {
 
   /** 本地改一条：更新时间戳、标 dirty（version 不动，等服务端发新 version）。 */
   setLocal(accountId: string, scope: string, key: string, value: string, origin: string): CloudStateRecord {
+    return this.withStoreLock(() => this.setLocalLocked(accountId, scope, key, value, origin));
+  }
+
+  private setLocalLocked(accountId: string, scope: string, key: string, value: string, origin: string): CloudStateRecord {
     const data = this.load();
     const now = nowIso(this.clock());
     const existing = data.records.find((r) => r.account_id === accountId && r.scope === scope && r.key === key);
@@ -230,6 +248,10 @@ export class CloudStateStore {
 
   /** 本地删一条（删也是改动：记 dirty、value 置空串，推上去由服务端删；服务端没有“删记录”语义时 rejected 会留在 dirty 里，不静默丢）。 */
   deleteLocal(accountId: string, scope: string, key: string, origin: string): boolean {
+    return this.withStoreLock(() => this.deleteLocalLocked(accountId, scope, key, origin));
+  }
+
+  private deleteLocalLocked(accountId: string, scope: string, key: string, origin: string): boolean {
     const data = this.load();
     const existing = data.records.find((r) => r.account_id === accountId && r.scope === scope && r.key === key);
     if (!existing) return false;
@@ -247,6 +269,10 @@ export class CloudStateStore {
    * 返回拉下来真正落盘的条数与冲突清单（冲突只记 scope/key/留了哪边）。
    */
   applyRemote(accountId: string, remote: CloudStateRemoteRecord[]): { applied: number; conflicts: SyncConflict[] } {
+    return this.withStoreLock(() => this.applyRemoteLocked(accountId, remote));
+  }
+
+  private applyRemoteLocked(accountId: string, remote: CloudStateRemoteRecord[]): { applied: number; conflicts: SyncConflict[] } {
     const data = this.load();
     let applied = 0;
     const conflicts: SyncConflict[] = [];
@@ -304,23 +330,33 @@ export class CloudStateStore {
     return { applied, conflicts };
   }
 
-  /** 推成功的记录：记下服务端发的 version、清 dirty。 */
-  markPushed(accountId: string, applied: { scope: string; key: string; version: number }[]): void {
+  /**
+   * 推成功的记录：记下服务端发的 version、清 dirty。
+   * 第 45 批：applied 带上推送时的 value 快照时先校验——推送在途
+   * 期间本地又改了 value 的，只更新 version（新改动的 base），
+   * dirty 保留等下轮再推，不把没推上去的新值误标已同步。
+   * 没带 value 的旧调用方按旧口径直接清 dirty。
+   */
+  markPushed(accountId: string, applied: { scope: string; key: string; version: number; value?: string | undefined }[]): void {
     if (!applied.length) return;
-    const data = this.load();
-    for (const a of applied) {
-      const local = data.records.find((r) => r.account_id === accountId && r.scope === a.scope && r.key === a.key);
-      if (!local) continue;
-      local.version = a.version;
-      local.dirty = false;
-    }
-    this.save(data);
+    this.withStoreLock(() => {
+      const data = this.load();
+      for (const a of applied) {
+        const local = data.records.find((r) => r.account_id === accountId && r.scope === a.scope && r.key === a.key);
+        if (!local) continue;
+        local.version = a.version;
+        if (a.value === undefined || local.value === a.value) local.dirty = false;
+      }
+      this.save(data);
+    });
   }
 
   updateMeta(meta: CloudSyncMeta): void {
-    const data = this.load();
-    data.meta = meta;
-    this.save(data);
+    this.withStoreLock(() => {
+      const data = this.load();
+      data.meta = meta;
+      this.save(data);
+    });
   }
 }
 
@@ -404,7 +440,12 @@ export async function syncCloudState(
           base_version: r.version,
         })),
       );
-      store.markPushed(opts.accountId, applied);
+      // 带上推送快照的 value：推送在途本地改过的值不被误清 dirty。
+      const pushedValues = new Map(dirty.map((r) => [`${r.scope}\0${r.key}`, r.value]));
+      store.markPushed(opts.accountId, applied.map((a) => ({
+        ...a,
+        value: pushedValues.get(`${a.scope}\0${a.key}`),
+      })));
       pushed = applied.length;
       rejected.push(...rej);
     }

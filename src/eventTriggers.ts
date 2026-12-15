@@ -36,6 +36,7 @@ import { RunStore } from "./runs.ts";
 import { wrapUntrusted } from "./untrusted.ts";
 import { getCredential } from "./vault.ts";
 import { loadCalendarEvents } from "./calendarEvents.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export class EventTriggerError extends Error {
   constructor(message: string) { super(message); this.name = "EventTriggerError"; }
@@ -233,13 +234,54 @@ export function loadEventTriggers(path?: string): EventTriggerData {
       continue;
     }
   }
-  return { triggers };
+  const data = { triggers };
+  // 第 45 批：记下这份快照的基线，save 时做三方合并（见下）。
+  triggerBaselines.set(data, JSON.stringify(triggers));
+  return data;
 }
 
+/** loadEventTriggers 返回对象 → 加载时刻的 triggers 快照（JSON）。 */
+const triggerBaselines = new WeakMap<EventTriggerData, string>();
+
+/**
+ * 保存触发器表（第 45 批并发修复）：调用方是 load → 改 → save 的旧
+ * 快照模式，光套锁挡不住「A 停用触发器、B 拿旧快照加另一个触发器
+ * 整表回写把停用复活」。所以锁内重读现表，按基线三方合并：
+ * 本次相对基线删掉的才删、改过的才覆盖、新增的才追加；没碰过的
+ * 触发器保留现表版本（并发停用/删除不被复活）。同一触发器两边都
+ * 改了时本次改动胜（后写者胜，写明边界）。没有基线（手工构造的
+ * data）按整表写，仍在锁内。
+ */
 export function saveEventTriggers(data: EventTriggerData, path?: string): string {
   const p = path ?? eventTriggersPath();
-  atomicWriteJson(p, data);
-  return p;
+  return withFileLock(dirname(p), "event-triggers", () => {
+    const baselineJson = triggerBaselines.get(data);
+    if (baselineJson === undefined) {
+      atomicWriteJson(p, data);
+      return p;
+    }
+    const baseline = JSON.parse(baselineJson) as EventTrigger[];
+    const current = loadEventTriggers(p).triggers;
+    const byName = (list: EventTrigger[]) => new Map(list.map((t) => [t.name, t]));
+    const baseByName = byName(baseline);
+    const nextByName = byName(data.triggers);
+    const merged = new Map(current.map((t) => [t.name, t]));
+    for (const [name, base] of baseByName) {
+      const next = nextByName.get(name);
+      if (!next) merged.delete(name); // 本次删掉的
+      else if (JSON.stringify(next) !== JSON.stringify(base)) merged.set(name, next); // 本次改过的
+      // 没碰过的：保留现表版本（并发停用不复活）
+    }
+    for (const [name, next] of nextByName) {
+      if (!baseByName.has(name)) merged.set(name, next); // 本次新增的
+    }
+    const out: EventTriggerData = { triggers: [...merged.values()] };
+    atomicWriteJson(p, out);
+    // 基线推进到落盘结果，同一 data 对象再次 save 不重复套用旧改动。
+    triggerBaselines.set(data, JSON.stringify(out.triggers));
+    data.triggers = out.triggers;
+    return p;
+  }, { label: "事件触发器账本" });
 }
 
 export function listEventTriggers(home?: string): EventTrigger[] {
@@ -382,6 +424,15 @@ export function shortEventId(eventId: string): string {
  */
 export function dispatchEvent(event: IncomingEvent, opts?: { home?: string }): DispatchResult {
   const home = opts?.home ?? nyraHome();
+  // 第 45 批：匹配（读触发器表）→ 去重判定 → 入队 → 记投递记录全在
+  // 同一临界区（与 saveEventTriggers 同一把锁）：并发重复投递只有一个
+  // 入队、另一个读到投递记录判 duplicate；并发停用触发器要么在派发
+  // 前生效、要么等派发完，不会派发到一半被停用还照常入队。
+  // 边界：速率上限仍是进程内计数，跨进程各算各的（投递去重是跨进程的）。
+  return withFileLock(nyraHome(home), "event-triggers", () => dispatchEventLocked(event, home), { label: "事件触发器账本" });
+}
+
+function dispatchEventLocked(event: IncomingEvent, home: string): DispatchResult {
   const now = Date.now();
   const result: DispatchResult = { dispatched: [], skipped: [] };
   const triggers = loadEventTriggers(eventTriggersPath(home)).triggers.filter((t) => matchEventTrigger(t, event));
@@ -587,7 +638,19 @@ export function loadGmailPollState(home: string): GmailPollState {
 }
 
 export function saveGmailPollState(home: string, state: GmailPollState): void {
-  atomicWriteJson(gmailPollStatePath(home), state);
+  // 第 45 批：轮询是 load → await 搜索 → save，旧快照整表回写会把并发
+  // 轮询记下的 seenIds/lastPollAt 冲掉（已见邮件被重派）。锁内与现表
+  // 合并：seenIds 取并集，lastPollAt 取较新者，只进不退。
+  withFileLock(nyraHome(home), "event-triggers", () => {
+    const current = loadGmailPollState(home);
+    const seenIds = [...new Set([...current.seenIds, ...state.seenIds])].slice(-GMAIL_SEEN_KEEP);
+    const curMs = current.lastPollAt ? Date.parse(current.lastPollAt) : Number.NaN;
+    const nextMs = state.lastPollAt ? Date.parse(state.lastPollAt) : Number.NaN;
+    const lastPollAt = Number.isFinite(nextMs) && (!Number.isFinite(curMs) || nextMs >= curMs)
+      ? state.lastPollAt
+      : current.lastPollAt;
+    atomicWriteJson(gmailPollStatePath(home), { lastPollAt, seenIds });
+  }, { label: "事件触发器账本" });
 }
 
 function gmailAfterDate(d: Date): string {

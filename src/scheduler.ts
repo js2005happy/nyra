@@ -7,6 +7,7 @@ import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { enqueueAutomationResults } from "./reviewQueue.ts";
 import { recordStandaloneEvent } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { isPidAlive, withFileLock } from "./fileLock.ts";
 
 export class ScheduleError extends Error {
   constructor(message: string) { super(message); this.name = "ScheduleError"; }
@@ -34,6 +35,15 @@ export interface ScheduleTask {
   last_run?: string | null;
   last_status?: string | null;
   last_summary?: string | null;
+  /**
+   * 第 45 批认领标记：到期任务执行前先在锁内落 last_run + claim_pid/
+   * claim_at/claim_token 再跑（跨进程不重复派发）；跑完合并结果时清掉。
+   * 普通任务没有这三个字段，形状不变；认领进程死了（pid 不活）或认领
+   * 超过 24 小时，任务到期时可被重新认领（崩溃不永久卡死）。
+   */
+  claim_pid?: number | null;
+  claim_at?: string | null;
+  claim_token?: string | null;
 }
 
 export interface ScheduleData { tasks: ScheduleTask[]; }
@@ -95,6 +105,12 @@ export function validateTask(task: Record<string, unknown>): ScheduleTask {
     last_run: (task.last_run as string | null) ?? null,
     last_status: (task.last_status as string | null) ?? null,
     last_summary: (task.last_summary as string | null) ?? null,
+    // 认领标记只在文件里真有时才保留（普通任务形状不变）；类型不对
+    // 按没有认领处理，不让一条坏标记把整条任务判无效。
+    ...(typeof task.claim_pid === "number" && Number.isInteger(task.claim_pid) && task.claim_pid > 0
+      ? { claim_pid: task.claim_pid } : {}),
+    ...(typeof task.claim_at === "string" && task.claim_at ? { claim_at: task.claim_at } : {}),
+    ...(typeof task.claim_token === "string" && task.claim_token ? { claim_token: task.claim_token } : {}),
   };
 }
 
@@ -194,19 +210,104 @@ export function dueTasks(data: ScheduleData, now: Date = new Date()): ScheduleTa
   return data.tasks.filter((t) => isDue(t, now));
 }
 
-export interface TaskRunResult { name: string; status: string; summary: string; conversation_id: string | null; }
+export interface TaskRunResult {
+  name: string;
+  status: string;
+  summary: string;
+  conversation_id: string | null;
+  /** 认领时刻（落盘的 last_run）；合并结果时只并这三个字段。 */
+  last_run?: string;
+  /** 本次认领令牌；合并时对不上（任务被删后重建/已被别人认领）就不覆盖。 */
+  claim_token?: string | null;
+}
+
+/** 认领最长有效期：认领进程还活着也超过这个时长，视为卡死可重认领。 */
+const SCHEDULE_CLAIM_MAX_MS = 24 * 60 * 60 * 1000;
+
+/** 定时任务账本锁（schedule.json 的读-改-写临界区；锁不可重入）。 */
+export function withScheduleLock<T>(path: string | undefined, fn: () => T): T {
+  const p = path ?? schedulePath();
+  return withFileLock(dirname(p), "schedule-ledger", fn, { label: "定时任务账本" });
+}
+
+function isClaimedByLiveProcess(task: ScheduleTask, now: Date): boolean {
+  if (!task.claim_pid || !isPidAlive(task.claim_pid)) return false;
+  const at = task.claim_at ? new Date(task.claim_at).getTime() : NaN;
+  if (Number.isNaN(at)) return false;
+  return now.getTime() - at < SCHEDULE_CLAIM_MAX_MS;
+}
+
+/**
+ * 认领到期任务（第 45 批）：锁内重读任务表，只认领此刻真到期的，
+ * 先把 last_run 落到认领时刻 + 认领标记写回再返回——执行在锁外跑，
+ * 期间别的进程（网关 tick / 另一个 daemon）看到 last_run 已更新、
+ * 认领进程还活着，不会重复派发同一条。无到期任务不回写文件。
+ * 返回的是认领副本（带 claim_token），跑完用 mergeScheduleResults 并回。
+ */
+export function claimDueScheduleTasks(path?: string, now: Date = new Date()): ScheduleTask[] {
+  return withScheduleLock(path, () => {
+    const data = loadSchedule(path);
+    const due = dueTasks(data, now).filter((t) => !isClaimedByLiveProcess(t, now));
+    if (due.length === 0) return [];
+    const claimed: ScheduleTask[] = [];
+    for (const task of due) {
+      task.last_run = now.toISOString();
+      task.last_status = "running";
+      task.claim_pid = process.pid;
+      task.claim_at = now.toISOString();
+      task.claim_token = randomBytes(6).toString("hex");
+      claimed.push({ ...task });
+    }
+    saveSchedule(data, path);
+    return claimed;
+  });
+}
+
+/**
+ * 跑完合并（第 45 批）：锁内重读任务表，只把本次结果的
+ * last_run/last_status/last_summary 并到同名任务上并清认领标记，
+ * 执行期间别人对任务表的增删改（新增、删除、改 prompt/开关）一律
+ * 保留，不整表覆盖。任务已被删、或已被别人重新认领（令牌对不上）
+ * 的结果不并（不复活已删任务、不覆盖新一轮认领）。无可并时不回写。
+ */
+export function mergeScheduleResults(path: string | undefined, results: TaskRunResult[]): number {
+  if (results.length === 0) return 0;
+  return withScheduleLock(path, () => {
+    const data = loadSchedule(path);
+    let merged = 0;
+    for (const result of results) {
+      const task = data.tasks.find((t) => t.name === result.name);
+      if (!task) continue;
+      if (result.claim_token && task.claim_token !== result.claim_token) continue;
+      if (result.last_run) task.last_run = result.last_run;
+      task.last_status = result.status;
+      task.last_summary = result.summary;
+      delete task.claim_pid;
+      delete task.claim_at;
+      delete task.claim_token;
+      merged += 1;
+    }
+    if (merged > 0) saveSchedule(data, path);
+    return merged;
+  });
+}
 
 /** 任务完成回调（Phase 3：Bot notifier 推送用；回调抛错不破坏守护进程）。 */
 export type TaskResultCallback = (result: TaskRunResult) => Promise<void> | void;
 
-export async function runDueTasks(
-  data: ScheduleData,
+/**
+ * 跑一组已认领（或已判定到期）的任务：逐条执行，结果写回任务对象
+ * 的 last_run/last_status/last_summary。落盘由调用方负责——守护进程
+ * 与网关走 claimDueScheduleTasks + mergeScheduleResults，不整表回写。
+ */
+export async function runClaimedScheduleTasks(
+  tasks: ScheduleTask[],
   agentFactory: (task: ScheduleTask) => Promise<string>,
   now: Date = new Date(),
   onTaskResult?: TaskResultCallback,
 ): Promise<TaskRunResult[]> {
   const results: TaskRunResult[] = [];
-  for (const task of dueTasks(data, now)) {
+  for (const task of tasks) {
     let summary: string; let status: string;
     try {
       summary = (await agentFactory(task)).slice(0, 200);
@@ -215,16 +316,29 @@ export async function runDueTasks(
       summary = `失败：${err instanceof Error ? err.message : String(err)}`.slice(0, 200);
       status = "error";
     }
-    task.last_run = now.toISOString();
+    // 认领时 last_run 已落认领时刻；没认领标记的（内存判定到期）用本轮时刻。
+    task.last_run = task.claim_at ?? now.toISOString();
     task.last_status = status;
     task.last_summary = summary;
-    const result: TaskRunResult = { name: task.name, status, summary, conversation_id: task.conversation_id ?? null };
+    const result: TaskRunResult = {
+      name: task.name, status, summary, conversation_id: task.conversation_id ?? null,
+      last_run: task.last_run, claim_token: task.claim_token ?? null,
+    };
     results.push(result);
     if (onTaskResult) {
       try { await onTaskResult(result); } catch { /* 推送失败不破坏任务结果 */ }
     }
   }
   return results;
+}
+
+export async function runDueTasks(
+  data: ScheduleData,
+  agentFactory: (task: ScheduleTask) => Promise<string>,
+  now: Date = new Date(),
+  onTaskResult?: TaskResultCallback,
+): Promise<TaskRunResult[]> {
+  return runClaimedScheduleTasks(dueTasks(data, now), agentFactory, now, onTaskResult);
 }
 
 export interface ScheduleReturnReceipt {
@@ -299,20 +413,35 @@ export async function runDaemon(
   let rounds = 0;
   const stopAfter = opts?.stopAfter ?? null;
   const pollers = opts?.pollers ?? [];
+  // tick 防重入：本循环逐轮 await 本不会重入，守卫兜住将来改成
+  // 定时器驱动时任务跑超过一轮间隔的同进程重复派发。
+  let tickInFlight = false;
   try {
     while (stopAfter === null || rounds < stopAfter) {
-      let data: ScheduleData;
-      try { data = loadSchedule(opts?.path); } catch (err: unknown) {
+      if (tickInFlight) {
+        await new Promise((r) => setTimeout(r, interval * 1000));
+        continue;
+      }
+      tickInFlight = true;
+      let claimed: ScheduleTask[];
+      try { claimed = claimDueScheduleTasks(opts?.path, new Date()); } catch (err: unknown) {
         // 第 42 批：任务表损坏本轮跳过、绝不回写空表覆盖（旧口径把全部
         // 定时任务静默抹掉）。修好文件后下一轮自动恢复。
+        tickInFlight = false;
         process.stderr.write(`加载定时任务失败，本轮跳过且不回写：${err instanceof Error ? err.message : String(err)}\n`);
         rounds += 1;
         if (stopAfter !== null && rounds >= stopAfter) break;
         await new Promise((r) => setTimeout(r, interval * 1000));
         continue;
       }
-      const results = await runDueTasks(data, agentFactory, new Date(), opts?.onTaskResult);
-      saveSchedule(data, opts?.path);
+      // 第 45 批：先认领落盘再跑，跑完重读合并只并结果字段；无到期
+      // 任务认领与合并都不回写，执行期间的增删不被整表覆盖。
+      const results = await runClaimedScheduleTasks(claimed, agentFactory, new Date(), opts?.onTaskResult);
+      try {
+        mergeScheduleResults(opts?.path, results);
+      } catch (err: unknown) {
+        process.stderr.write(`定时任务结果合并失败（认领已落盘，不整表覆盖）：${err instanceof Error ? err.message : String(err)}\n`);
+      }
       // Mika P8：带 conversation_id 的任务，结果记回原会话的回执账本
       // （只记账，不跨端推送；推送是 hub 传输层的事）。
       try {
@@ -344,6 +473,7 @@ export async function runDaemon(
           process.stderr.write(`事件源轮询失败：${err instanceof Error ? err.message : String(err)}\n`);
         }
       }
+      tickInFlight = false;
       rounds += 1;
       if (stopAfter !== null && rounds >= stopAfter) break;
       await new Promise((r) => setTimeout(r, interval * 1000));

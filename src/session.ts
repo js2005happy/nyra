@@ -33,6 +33,7 @@ import { isAdmitted, OWNER_IDENTITY } from "./circles.ts";
 import { findFriend, isFriend, loadFriendBook } from "./peerCard.ts";
 import { activateContract, createContract, formatContractReport, getContract, markContractItem, scoreContract, verifyContract, type ContractAttempt, type DeliveryContract } from "./contract.ts";
 import { loadConfig } from "./config.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export const SESSIONS_FILE = "sessions.json";
 export const SESSION_ID_RE = /^ses-[0-9a-f]{8}$/;
@@ -230,7 +231,7 @@ export function loadSessionBook(home: string): SessionBook {
   return { version: 1, sessions: (parsed.sessions as JointSession[]).map((s) => ({ ...s, pending_joins: s.pending_joins ?? [] })) };
 }
 
-export function saveSessionBook(home: string, book: SessionBook): void {
+function saveSessionBookLocked(home: string, book: SessionBook): void {
   // 第 43 批：拒绝覆盖损坏原文件（saveConfig 同款守卫）——直写入口
   // 拿着别处来的账本也不能把损坏的 sessions.json 静默抹掉。
   const path = sessionsPath(home);
@@ -245,6 +246,31 @@ export function saveSessionBook(home: string, book: SessionBook): void {
     }
   }
   writeJsonAtomic(home, SESSIONS_FILE, JSON.stringify(book, null, 2) + "\n");
+}
+
+/**
+ * 整表写入口：写瞬间进锁串行化（只护写、不护调用方的读-改；
+ * 已持有 sessions 锁时绝不能调它，锁不可重入）。
+ */
+export function saveSessionBook(home: string, book: SessionBook): void {
+  withFileLock(resolveNyraHome(home), "sessions", () => saveSessionBookLocked(home, book), { label: "联合会话账本" });
+}
+
+/**
+ * 第 45 批：会话账本写路径进跨进程锁，锁内重读、只合并本条字段。
+ * delegate/complete 的 await（交接/验收）在锁外，await 后进锁
+ * 重读合并，不拿旧快照整本覆盖（防复活已结束会话、踩掉并发委派）。
+ */
+function mutateSessionBook<T>(
+  home: string,
+  fn: (book: SessionBook) => { value: T; changed?: boolean },
+): T {
+  return withFileLock(resolveNyraHome(home), "sessions", () => {
+    const book = loadSessionBook(home);
+    const result = fn(book);
+    if (result.changed !== false) saveSessionBookLocked(home, book);
+    return result.value;
+  }, { label: "联合会话账本" });
 }
 
 export function findSession(book: SessionBook, id: string): JointSession | null {
@@ -299,27 +325,28 @@ export function createSession(home: string, title: string, by?: string): JointSe
   const clean = title.trim();
   if (!clean) throw new SessionError("会话标题不能为空");
   if (clean.length > SESSION_MAX_TITLE_CHARS) throw new SessionError(`会话标题最多 ${SESSION_MAX_TITLE_CHARS} 字（现在 ${clean.length} 字）`);
-  const book = loadSessionBook(home);
-  const at = nowIso();
-  const session: JointSession = {
-    id: newSessionId(),
-    title: clean,
-    created_by: who,
-    created_at: at,
-    ended_at: null,
-    status: "active",
-    members: [
-      { identity: OWNER_IDENTITY, kind: "owner", joined_at: at, left_at: null },
-      { identity: "self", kind: "self", joined_at: at, left_at: null },
-    ],
-    delegations: [],
-    shares: [],
-    frames: [],
-    recording_consented_by: [],
-    pending_joins: [],
-  };
-  book.sessions.push(session);
-  saveSessionBook(home, book);
+  const session = mutateSessionBook(home, (book) => {
+    const at = nowIso();
+    const created: JointSession = {
+      id: newSessionId(),
+      title: clean,
+      created_by: who,
+      created_at: at,
+      ended_at: null,
+      status: "active",
+      members: [
+        { identity: OWNER_IDENTITY, kind: "owner", joined_at: at, left_at: null },
+        { identity: "self", kind: "self", joined_at: at, left_at: null },
+      ],
+      delegations: [],
+      shares: [],
+      frames: [],
+      recording_consented_by: [],
+      pending_joins: [],
+    };
+    book.sessions.push(created);
+    return { value: created };
+  });
   appendPeerAudit(home, { action: "session_created", session: session.id, title: clean, by: who });
   recordSessionEvent(home, "session_created", { session: session.id, title: clean, by: who });
   return session;
@@ -352,16 +379,17 @@ export function checkSessionAdmission(home: string, identity: string): { admitte
 /** 加入联合会话（机主邀好友进会；好友须过准入闸；已在会里直接报错）。 */
 export function joinSession(home: string, sessionId: string, identity: string, by?: string): SessionMember {
   const who = by ?? OWNER_IDENTITY;
-  const book = loadSessionBook(home);
-  const session = findSession(book, sessionId);
-  if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
-  if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束，不能再加入`);
-  if (isActiveMember(session, identity)) throw new SessionError(`${identity} 已在会话 ${sessionId} 里`);
-  const admission = checkSessionAdmission(home, identity);
-  if (!admission.admitted) throw new SessionError(`${identity} 进不了会：${admission.reason}`);
-  const member: SessionMember = { identity, kind: memberKind(identity), joined_at: nowIso(), left_at: null };
-  session.members.push(member);
-  saveSessionBook(home, book);
+  const member = mutateSessionBook(home, (book) => {
+    const session = findSession(book, sessionId);
+    if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
+    if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束，不能再加入`);
+    if (isActiveMember(session, identity)) throw new SessionError(`${identity} 已在会话 ${sessionId} 里`);
+    const admission = checkSessionAdmission(home, identity);
+    if (!admission.admitted) throw new SessionError(`${identity} 进不了会：${admission.reason}`);
+    const joined: SessionMember = { identity, kind: memberKind(identity), joined_at: nowIso(), left_at: null };
+    session.members.push(joined);
+    return { value: joined };
+  });
   appendPeerAudit(home, { action: "session_joined", session: sessionId, peer: identity, by: who });
   recordSessionEvent(home, "session_joined", { session: sessionId, peer: identity });
   return member;
@@ -373,27 +401,28 @@ export function joinSession(home: string, sessionId: string, identity: string, b
  */
 export function requestJoinSession(home: string, sessionId: string, identity: string, by?: string): SessionJoinRequest {
   const who = by ?? identity;
-  const book = loadSessionBook(home);
-  const session = findSession(book, sessionId);
-  if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
-  if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束，不能再加入`);
-  if (isActiveMember(session, identity)) throw new SessionError(`${identity} 已在会话 ${sessionId} 里`);
-  if (session.pending_joins.some((r) => r.identity === identity && r.status === "pending")) {
-    throw new SessionError(`${identity} 已有一条待批的进会请求，先处理它`);
-  }
-  const admission = checkSessionAdmission(home, identity);
-  if (!admission.admitted) throw new SessionError(`${identity} 进不了会：${admission.reason}`);
-  const req: SessionJoinRequest = {
-    id: newId("join"),
-    identity,
-    requested_at: nowIso(),
-    requested_by: who,
-    status: "pending",
-    decided_at: null,
-    decided_by: null,
-  };
-  session.pending_joins.push(req);
-  saveSessionBook(home, book);
+  const req = mutateSessionBook(home, (book) => {
+    const session = findSession(book, sessionId);
+    if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
+    if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束，不能再加入`);
+    if (isActiveMember(session, identity)) throw new SessionError(`${identity} 已在会话 ${sessionId} 里`);
+    if (session.pending_joins.some((r) => r.identity === identity && r.status === "pending")) {
+      throw new SessionError(`${identity} 已有一条待批的进会请求，先处理它`);
+    }
+    const admission = checkSessionAdmission(home, identity);
+    if (!admission.admitted) throw new SessionError(`${identity} 进不了会：${admission.reason}`);
+    const created: SessionJoinRequest = {
+      id: newId("join"),
+      identity,
+      requested_at: nowIso(),
+      requested_by: who,
+      status: "pending",
+      decided_at: null,
+      decided_by: null,
+    };
+    session.pending_joins.push(created);
+    return { value: created };
+  });
   appendPeerAudit(home, { action: "session_join_requested", session: sessionId, peer: identity, by: who });
   recordSessionEvent(home, "session_join_requested", { session: sessionId, peer: identity });
   return req;
@@ -404,31 +433,28 @@ export function requestJoinSession(home: string, sessionId: string, identity: st
 export function approveJoinSession(home: string, sessionId: string, requestId: string, by?: string): SessionMember {
   const who = by ?? OWNER_IDENTITY;
   if (who !== OWNER_IDENTITY) throw new SessionError("只有机主能批准进会请求");
-  const book = loadSessionBook(home);
-  const session = findSession(book, sessionId);
-  if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
-  if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束，不能再加入`);
-  const req = session.pending_joins.find((r) => r.id === requestId);
-  if (!req) throw new SessionError(`没有这个进会请求：${requestId}`);
-  if (req.status !== "pending") throw new SessionError(`进会请求 ${requestId} 已是 ${req.status} 状态，不能再批`);
-  const admission = checkSessionAdmission(home, req.identity);
-  if (!admission.admitted) throw new SessionError(`${req.identity} 现在进不了会：${admission.reason}（请求保持待批）`);
-  if (isActiveMember(session, req.identity)) {
-    // 请求后已通过别的方式进会（直接 join）：请求直接标 approved，不重复加人。
+  const { member, identity } = mutateSessionBook(home, (book) => {
+    const session = findSession(book, sessionId);
+    if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
+    if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束，不能再加入`);
+    const req = session.pending_joins.find((r) => r.id === requestId);
+    if (!req) throw new SessionError(`没有这个进会请求：${requestId}`);
+    if (req.status !== "pending") throw new SessionError(`进会请求 ${requestId} 已是 ${req.status} 状态，不能再批`);
+    const admission = checkSessionAdmission(home, req.identity);
+    if (!admission.admitted) throw new SessionError(`${req.identity} 现在进不了会：${admission.reason}（请求保持待批）`);
     req.status = "approved";
     req.decided_at = nowIso();
     req.decided_by = who;
-    saveSessionBook(home, book);
-    return session.members.find((m) => m.identity === req.identity && m.left_at === null)!;
-  }
-  const member: SessionMember = { identity: req.identity, kind: memberKind(req.identity), joined_at: nowIso(), left_at: null };
-  session.members.push(member);
-  req.status = "approved";
-  req.decided_at = nowIso();
-  req.decided_by = who;
-  saveSessionBook(home, book);
-  appendPeerAudit(home, { action: "session_join_approved", session: sessionId, peer: req.identity, by: who });
-  recordSessionEvent(home, "session_join_approved", { session: sessionId, peer: req.identity });
+    if (isActiveMember(session, req.identity)) {
+      // 请求后已通过别的方式进会（直接 join）：请求直接标 approved，不重复加人。
+      return { value: { member: session.members.find((m) => m.identity === req.identity && m.left_at === null)!, identity: req.identity } };
+    }
+    const joined: SessionMember = { identity: req.identity, kind: memberKind(req.identity), joined_at: nowIso(), left_at: null };
+    session.members.push(joined);
+    return { value: { member: joined, identity: req.identity } };
+  });
+  appendPeerAudit(home, { action: "session_join_approved", session: sessionId, peer: identity, by: who });
+  recordSessionEvent(home, "session_join_approved", { session: sessionId, peer: identity });
   return member;
 }
 
@@ -436,16 +462,17 @@ export function approveJoinSession(home: string, sessionId: string, requestId: s
 export function declineJoinSession(home: string, sessionId: string, requestId: string, by?: string): SessionJoinRequest {
   const who = by ?? OWNER_IDENTITY;
   if (who !== OWNER_IDENTITY) throw new SessionError("只有机主能拒绝进会请求");
-  const book = loadSessionBook(home);
-  const session = findSession(book, sessionId);
-  if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
-  const req = session.pending_joins.find((r) => r.id === requestId);
-  if (!req) throw new SessionError(`没有这个进会请求：${requestId}`);
-  if (req.status !== "pending") throw new SessionError(`进会请求 ${requestId} 已是 ${req.status} 状态，不能再拒`);
-  req.status = "declined";
-  req.decided_at = nowIso();
-  req.decided_by = who;
-  saveSessionBook(home, book);
+  const req = mutateSessionBook(home, (book) => {
+    const session = findSession(book, sessionId);
+    if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
+    const found = session.pending_joins.find((r) => r.id === requestId);
+    if (!found) throw new SessionError(`没有这个进会请求：${requestId}`);
+    if (found.status !== "pending") throw new SessionError(`进会请求 ${requestId} 已是 ${found.status} 状态，不能再拒`);
+    found.status = "declined";
+    found.decided_at = nowIso();
+    found.decided_by = who;
+    return { value: found };
+  });
   appendPeerAudit(home, { action: "session_join_declined", session: sessionId, peer: req.identity, by: who });
   recordSessionEvent(home, "session_join_declined", { session: sessionId, peer: req.identity });
   return req;
@@ -466,19 +493,20 @@ export function listPendingJoins(home: string, sessionId?: string): { session: s
 /** 离开联合会话（任何一方可随时单方退出；人都走光了会话自动结束，
 * 帧记录随之清空，默认不留存）。 */
 export function leaveSession(home: string, sessionId: string, identity: string): JointSession {
-  const book = loadSessionBook(home);
-  const session = findSession(book, sessionId);
-  if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
-  if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
-  const member = session.members.find((m) => m.identity === identity && m.left_at === null);
-  if (!member) throw new SessionError(`${identity} 不在会话 ${sessionId} 里（或已离开）`);
-  member.left_at = nowIso();
-  if (!activeMembers(session).length) {
-    session.status = "ended";
-    session.ended_at = nowIso();
-    session.frames = [];
-  }
-  saveSessionBook(home, book);
+  const session = mutateSessionBook(home, (book) => {
+    const found = findSession(book, sessionId);
+    if (!found) throw new SessionError(`没有这个会话：${sessionId}`);
+    if (found.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
+    const member = found.members.find((m) => m.identity === identity && m.left_at === null);
+    if (!member) throw new SessionError(`${identity} 不在会话 ${sessionId} 里（或已离开）`);
+    member.left_at = nowIso();
+    if (!activeMembers(found).length) {
+      found.status = "ended";
+      found.ended_at = nowIso();
+      found.frames = [];
+    }
+    return { value: found };
+  });
   appendPeerAudit(home, { action: "session_left", session: sessionId, peer: identity });
   recordSessionEvent(home, "session_left", { session: sessionId, peer: identity });
   if (session.status === "ended") {
@@ -493,14 +521,15 @@ export function leaveSession(home: string, sessionId: string, identity: string):
 export function endSession(home: string, sessionId: string, by?: string): JointSession {
   const who = by ?? OWNER_IDENTITY;
   if (who !== OWNER_IDENTITY) throw new SessionError("只有机主能结束联合会话");
-  const book = loadSessionBook(home);
-  const session = findSession(book, sessionId);
-  if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
-  if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
-  session.status = "ended";
-  session.ended_at = nowIso();
-  session.frames = [];
-  saveSessionBook(home, book);
+  const session = mutateSessionBook(home, (book) => {
+    const found = findSession(book, sessionId);
+    if (!found) throw new SessionError(`没有这个会话：${sessionId}`);
+    if (found.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
+    found.status = "ended";
+    found.ended_at = nowIso();
+    found.frames = [];
+    return { value: found };
+  });
   appendPeerAudit(home, { action: "session_ended", session: sessionId, by: who });
   recordSessionEvent(home, "session_ended", { session: sessionId, by: who });
   return session;
@@ -603,8 +632,18 @@ export async function delegateInSession(home: string, opts: {
       delegation.delivery_reason = (err instanceof Error ? err.message : String(err)).slice(0, 200);
     }
   }
-  session.delegations.push(delegation);
-  saveSessionBook(home, book);
+  // await 交接后锁内重读合并（第 45 批）：只把本条委派并进最新
+  // 账本，不整本覆盖——交接期间会话被结束/别人委派/成员变动都
+  // 不会被旧快照踩掉或复活。会话已结束也照记委派（交付已发生，
+  // 账要留），但状态保持 ended 不复活。
+  mutateSessionBook(home, (freshBook) => {
+    const fresh = findSession(freshBook, opts.sessionId);
+    if (!fresh) throw new SessionError(`没有这个会话：${opts.sessionId}`);
+    if (!fresh.delegations.some((d) => d.id === delegation.id)) {
+      fresh.delegations.push(delegation);
+    }
+    return { value: undefined };
+  });
   appendPeerAudit(home, { action: "session_delegated", session: opts.sessionId, from: opts.from, to: opts.to, delegation: delegation.id, contract: contract.id, delivery: delegation.delivery });
   recordSessionEvent(home, "session_delegated", { session: opts.sessionId, from: opts.from, to: opts.to, delegation: delegation.id, contract: contract.id, delivery: delegation.delivery });
   return delegation;
@@ -612,17 +651,18 @@ export async function delegateInSession(home: string, opts: {
 
 /** 被委派方接下任务（只有被委派方本人或机主能接）。 */
 export function acceptDelegation(home: string, sessionId: string, delegationId: string, by: string): SessionDelegation {
-  const book = loadSessionBook(home);
-  const session = findSession(book, sessionId);
-  if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
-  if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
-  const delegation = session.delegations.find((d) => d.id === delegationId);
-  if (!delegation) throw new SessionError(`没有这条委派：${delegationId}`);
-  if (delegation.status !== "delegated") throw new SessionError(`委派 ${delegationId} 已是 ${delegation.status}，不用再接`);
-  if (by !== delegation.to && by !== OWNER_IDENTITY) throw new SessionError(`只有被委派方 ${delegation.to} 或机主能接下这条委派`);
-  delegation.status = "accepted";
-  delegation.updated_at = nowIso();
-  saveSessionBook(home, book);
+  const delegation = mutateSessionBook(home, (book) => {
+    const session = findSession(book, sessionId);
+    if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
+    if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
+    const found = session.delegations.find((d) => d.id === delegationId);
+    if (!found) throw new SessionError(`没有这条委派：${delegationId}`);
+    if (found.status !== "delegated") throw new SessionError(`委派 ${delegationId} 已是 ${found.status}，不用再接`);
+    if (by !== found.to && by !== OWNER_IDENTITY) throw new SessionError(`只有被委派方 ${found.to} 或机主能接下这条委派`);
+    found.status = "accepted";
+    found.updated_at = nowIso();
+    return { value: found };
+  });
   appendPeerAudit(home, { action: "session_delegation_accepted", session: sessionId, delegation: delegationId, by });
   recordSessionEvent(home, "session_delegation_accepted", { session: sessionId, delegation: delegationId, by });
   return delegation;
@@ -697,10 +737,24 @@ export async function completeDelegation(
   if (attempt.verdict === "pending") {
     throw new SessionError(`委派 ${delegationId} 的验收结论还是待定（不应该发生：检查项已全部确认过）`);
   }
-  delegation.status = attempt.verdict === "accepted" ? "completed" : "rejected";
-  delegation.note = note;
-  delegation.updated_at = nowIso();
-  saveSessionBook(home, book);
+  // await 验收后锁内重读合并（第 45 批）：只并本条委派的结论
+  // 字段；验收期间已被别人交活的直接报错，不覆盖对方结论。
+  const merged = mutateSessionBook(home, (freshBook) => {
+    const freshSession = findSession(freshBook, sessionId);
+    if (!freshSession) throw new SessionError(`没有这个会话：${sessionId}`);
+    const fresh = freshSession.delegations.find((d) => d.id === delegationId);
+    if (!fresh) throw new SessionError(`没有这条委派：${delegationId}`);
+    if (fresh.status !== "accepted" && fresh.status !== "delegated") {
+      throw new SessionError(`委派 ${delegationId} 已是 ${fresh.status}，不能再交活`);
+    }
+    fresh.status = attempt.verdict === "accepted" ? "completed" : "rejected";
+    fresh.note = note;
+    fresh.updated_at = nowIso();
+    return { value: fresh };
+  });
+  delegation.status = merged.status;
+  delegation.note = merged.note;
+  delegation.updated_at = merged.updated_at;
   appendPeerAudit(home, {
     action: attempt.verdict === "accepted" ? "session_delegation_completed" : "session_delegation_rejected",
     session: sessionId, delegation: delegationId, by, verdict: attempt.verdict, passed: attempt.passed, total: attempt.total,
@@ -824,8 +878,18 @@ export function shareInSession(home: string, opts: {
     items: shareItems,
     created_at: nowIso(),
   };
-  session.shares.push(share);
-  saveSessionBook(home, book);
+  // 拼包写文件在锁外；锁内重读复核会话仍 active、成员未变，只并本条共享。
+  mutateSessionBook(home, (freshBook) => {
+    const fresh = findSession(freshBook, opts.sessionId);
+    if (!fresh) throw new SessionError(`没有这个会话：${opts.sessionId}`);
+    if (fresh.status !== "active") throw new SessionError(`会话 ${opts.sessionId} 已结束，不能再共享`);
+    if (!isActiveMember(fresh, opts.from)) throw new SessionError(`${opts.from} 不在会话 ${opts.sessionId} 里，不能共享`);
+    for (const to of recipients) {
+      if (!isActiveMember(fresh, to)) throw new SessionError(`${to} 不在会话 ${opts.sessionId} 里，共享不到它`);
+    }
+    fresh.shares.push(share);
+    return { value: undefined };
+  });
   appendPeerAudit(home, { action: "session_shared", session: opts.sessionId, from: opts.from, to: recipients.join(","), kinds: shareItems.map((i) => i.kind).join(",") });
   recordSessionEvent(home, "session_shared", { session: opts.sessionId, from: opts.from, kind: shareItems.map((i) => i.kind).join(","), items: String(shareItems.length) });
   return share;
@@ -840,18 +904,19 @@ export function fanoutFrame(home: string, sessionId: string, from: string, frame
   if (!SESSION_FRAME_HASH_RE.test(frameHash)) {
     throw new SessionError(`帧指纹只认 12 位小写 hex（SHA-256 前 12 位），当前是 ${JSON.stringify(frameHash)}`);
   }
-  const book = loadSessionBook(home);
-  const session = findSession(book, sessionId);
-  if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
-  if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束，不再扇出帧`);
-  if (!isActiveMember(session, from)) throw new SessionError(`${from} 不在会话 ${sessionId} 里，不能发帧`);
-  const recipients = activeMembers(session).filter((m) => m.identity !== from).map((m) => m.identity);
-  const frame: SessionFrame = { id: newId("frm"), from, hash: frameHash, recipients, at: nowIso() };
-  session.frames.push(frame);
-  if (session.frames.length > SESSION_MAX_FRAMES) {
-    session.frames.splice(0, session.frames.length - SESSION_MAX_FRAMES);
-  }
-  saveSessionBook(home, book);
+  const { recipients, frame } = mutateSessionBook(home, (book) => {
+    const session = findSession(book, sessionId);
+    if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
+    if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束，不再扇出帧`);
+    if (!isActiveMember(session, from)) throw new SessionError(`${from} 不在会话 ${sessionId} 里，不能发帧`);
+    const to = activeMembers(session).filter((m) => m.identity !== from).map((m) => m.identity);
+    const created: SessionFrame = { id: newId("frm"), from, hash: frameHash, recipients: to, at: nowIso() };
+    session.frames.push(created);
+    if (session.frames.length > SESSION_MAX_FRAMES) {
+      session.frames.splice(0, session.frames.length - SESSION_MAX_FRAMES);
+    }
+    return { value: { recipients: to, frame: created } };
+  });
   appendPeerAudit(home, { action: "session_frame_fanned", session: sessionId, from, hash: frameHash, recipients: recipients.join(",") });
   return { recipients, frame };
 }
@@ -860,19 +925,20 @@ export function fanoutFrame(home: string, sessionId: string, from: string, frame
 * 录制只在全体在会成员都同意时才允许；新加入的成员须另行同意才算
 * 数。同意状态变更进证据链；录制本身的仪表与成本账是缺口 40 的事。 */
 export function consentRecording(home: string, sessionId: string, identity: string, consent: boolean): { allowed: boolean; consented: string[] } {
-  const book = loadSessionBook(home);
-  const session = findSession(book, sessionId);
-  if (!session) throw new SessionError(`没有这个会话：${sessionId}`);
-  if (session.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
-  if (!isActiveMember(session, identity)) throw new SessionError(`${identity} 不在会话 ${sessionId} 里，不能表态`);
-  if (consent) {
-    if (!session.recording_consented_by.some((c) => c.identity === identity)) {
-      session.recording_consented_by.push({ identity, at: nowIso() });
+  const session = mutateSessionBook(home, (book) => {
+    const found = findSession(book, sessionId);
+    if (!found) throw new SessionError(`没有这个会话：${sessionId}`);
+    if (found.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
+    if (!isActiveMember(found, identity)) throw new SessionError(`${identity} 不在会话 ${sessionId} 里，不能表态`);
+    if (consent) {
+      if (!found.recording_consented_by.some((c) => c.identity === identity)) {
+        found.recording_consented_by.push({ identity, at: nowIso() });
+      }
+    } else {
+      found.recording_consented_by = found.recording_consented_by.filter((c) => c.identity !== identity);
     }
-  } else {
-    session.recording_consented_by = session.recording_consented_by.filter((c) => c.identity !== identity);
-  }
-  saveSessionBook(home, book);
+    return { value: found };
+  });
   appendPeerAudit(home, { action: "session_recording_consented", session: sessionId, by: identity, consented: consent });
   recordSessionEvent(home, "session_recording_consented", { session: sessionId, by: identity, consented: consent });
   return { allowed: recordingAllowed(session), consented: session.recording_consented_by.map((c) => c.identity) };

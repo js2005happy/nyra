@@ -27,6 +27,7 @@ import { RunStore } from "./runs.ts";
 import { buildAuthUrl, codeChallengeS256, newAuthState, newCodeVerifier, postForm, startLoopbackCallbackServer, type FetchFn } from "./oauth.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export class AccountError extends Error {
   constructor(message: string) {
@@ -211,11 +212,28 @@ export interface AccountsStores {
 
 export class AccountStore implements AccountDirectory {
   readonly path: string;
+  private home: string;
   private clock: () => number;
 
   constructor(home: string, opts?: { clock?: (() => number) | undefined }) {
-    this.path = join(resolveNyraHome(home), ACCOUNTS_FILE);
+    this.home = resolveNyraHome(home);
+    this.path = join(this.home, ACCOUNTS_FILE);
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
+  }
+
+  /**
+   * 第 45 批：写路径整段进跨进程文件锁（读-改-写在锁内重读，不拿
+   * 锁外快照覆盖）——防两个进程同时建首账号双 owner、并发 link
+   * 互相覆盖。临界区纯同步（load/save 都是同步 IO），不许 await。
+   * changed=false 时不落盘（touch 节流等无变更路径）。
+   */
+  private mutate<T>(fn: (accounts: Account[]) => { value: T; changed?: boolean }): T {
+    return withFileLock(this.home, "accounts", () => {
+      const accounts = this.load();
+      const result = fn(accounts);
+      if (result.changed !== false) this.save(accounts);
+      return result.value;
+    }, { label: "账号账本" });
   }
 
   private load(): Account[] {
@@ -255,108 +273,127 @@ export class AccountStore implements AccountDirectory {
   async create(input: { email: string; name?: string | undefined; external_id?: string }): Promise<Account> {
     const email = normalizeEmail(input.email);
     if (!email) throw new AccountError("邮箱格式无效");
-    const accounts = this.load();
-    if (accounts.some((a) => a.email === email)) throw new AccountError("该邮箱已有账号（请直接登录，不要重复创建）");
-    const now = nowIso(this.clock());
-    const account: Account = {
-      id: newId(),
-      email,
-      name: (input.name ?? "").trim() || email.split("@")[0]!,
-      // 第一个账号自动是 owner（单机场景第一个登录的人就是机主）。
-      role: accounts.length === 0 ? "owner" : "user",
-      providers: [],
-      created_at: now,
-      last_seen: now,
-      status: "active",
-      ...(input.external_id ? { external_id: input.external_id } : {}),
-    };
-    accounts.push(account);
-    this.save(accounts);
-    return account;
+    return this.mutate((accounts) => {
+      if (accounts.some((a) => a.email === email)) throw new AccountError("该邮箱已有账号（请直接登录，不要重复创建）");
+      const now = nowIso(this.clock());
+      const account: Account = {
+        id: newId(),
+        email,
+        name: (input.name ?? "").trim() || email.split("@")[0]!,
+        // 第一个账号自动是 owner（单机场景第一个登录的人就是机主）。
+        // 判空在锁内重读后做：并发建首账号只有一个能拿到 owner。
+        role: accounts.length === 0 ? "owner" : "user",
+        providers: [],
+        created_at: now,
+        last_seen: now,
+        status: "active",
+        ...(input.external_id ? { external_id: input.external_id } : {}),
+      };
+      accounts.push(account);
+      return { value: account };
+    });
   }
 
   async linkIdentity(accountId: string, identity: Omit<LinkedIdentity, "linked_at">): Promise<Account> {
     const email = normalizeEmail(identity.email);
     if (!email) throw new AccountError("邮箱格式无效");
     if (!identity.sub) throw new AccountError("登录方没有返回用户标识");
-    const accounts = this.load();
-    const account = accounts.find((a) => a.id === accountId);
-    if (!account) throw new AccountError("账号不存在");
-    if (account.status === "suspended") throw new AccountError("该账号已停用，不能再绑定登录方式");
-    const other = accounts.find((a) => a.id !== accountId && a.providers.some((p) => p.provider === identity.provider && p.sub === identity.sub));
-    if (other) throw new AccountError("这个 " + identity.provider + " 身份已经绑定到另一个账号了");
-    const existing = account.providers.find((p) => p.provider === identity.provider);
-    if (existing) {
-      if (existing.sub !== identity.sub) throw new AccountError("该账号已经绑定了另一个 " + identity.provider + " 身份");
-      existing.email = email;
-      if (identity.name) existing.name = identity.name;
-      if (identity.issuer) existing.issuer = identity.issuer;
-      existing.linked_at = nowIso(this.clock());
-    } else {
-      account.providers.push({ ...identity, email, linked_at: nowIso(this.clock()) });
-    }
-    account.last_seen = nowIso(this.clock());
-    this.save(accounts);
-    return account;
+    return this.mutate((accounts) => {
+      const account = accounts.find((a) => a.id === accountId);
+      if (!account) throw new AccountError("账号不存在");
+      if (account.status === "suspended") throw new AccountError("该账号已停用，不能再绑定登录方式");
+      const other = accounts.find((a) => a.id !== accountId && a.providers.some((p) => p.provider === identity.provider && p.sub === identity.sub));
+      if (other) throw new AccountError("这个 " + identity.provider + " 身份已经绑定到另一个账号了");
+      const existing = account.providers.find((p) => p.provider === identity.provider);
+      if (existing) {
+        if (existing.sub !== identity.sub) throw new AccountError("该账号已经绑定了另一个 " + identity.provider + " 身份");
+        existing.email = email;
+        if (identity.name) existing.name = identity.name;
+        if (identity.issuer) existing.issuer = identity.issuer;
+        existing.linked_at = nowIso(this.clock());
+      } else {
+        account.providers.push({ ...identity, email, linked_at: nowIso(this.clock()) });
+      }
+      account.last_seen = nowIso(this.clock());
+      return { value: account };
+    });
   }
 
   async suspend(accountId: string): Promise<Account> {
-    const accounts = this.load();
-    const account = accounts.find((a) => a.id === accountId);
-    if (!account) throw new AccountError("账号不存在");
-    account.status = "suspended";
-    account.suspended_at = nowIso(this.clock());
-    this.save(accounts);
-    return account;
+    return this.mutate((accounts) => {
+      const account = accounts.find((a) => a.id === accountId);
+      if (!account) throw new AccountError("账号不存在");
+      account.status = "suspended";
+      account.suspended_at = nowIso(this.clock());
+      return { value: account };
+    });
   }
 
   async reactivate(accountId: string): Promise<Account> {
-    const accounts = this.load();
-    const account = accounts.find((a) => a.id === accountId);
-    if (!account) throw new AccountError("账号不存在");
-    account.status = "active";
-    delete account.suspended_at;
-    this.save(accounts);
-    return account;
+    return this.mutate((accounts) => {
+      const account = accounts.find((a) => a.id === accountId);
+      if (!account) throw new AccountError("账号不存在");
+      account.status = "active";
+      delete account.suspended_at;
+      return { value: account };
+    });
   }
 
   async setRole(accountId: string, role: AccountRole): Promise<Account> {
     if (role !== "owner" && role !== "user") throw new AccountError("角色只允许 owner 或 user");
-    const accounts = this.load();
-    const account = accounts.find((a) => a.id === accountId);
-    if (!account) throw new AccountError("账号不存在");
-    account.role = role;
-    this.save(accounts);
-    return account;
+    return this.mutate((accounts) => {
+      const account = accounts.find((a) => a.id === accountId);
+      if (!account) throw new AccountError("账号不存在");
+      account.role = role;
+      return { value: account };
+    });
   }
 
   async updateExternalId(accountId: string, externalId: string | null): Promise<Account> {
-    const accounts = this.load();
-    const account = accounts.find((a) => a.id === accountId);
-    if (!account) throw new AccountError("账号不存在");
-    if (externalId) account.external_id = externalId;
-    else delete account.external_id;
-    this.save(accounts);
-    return account;
+    return this.mutate((accounts) => {
+      const account = accounts.find((a) => a.id === accountId);
+      if (!account) throw new AccountError("账号不存在");
+      if (externalId) account.external_id = externalId;
+      else delete account.external_id;
+      return { value: account };
+    });
   }
 
   async touchLastSeen(accountId: string): Promise<void> {
-    const accounts = this.load();
-    const account = accounts.find((a) => a.id === accountId);
-    if (!account) return;
-    account.last_seen = nowIso(this.clock());
-    this.save(accounts);
+    this.mutate((accounts) => {
+      const account = accounts.find((a) => a.id === accountId);
+      if (!account) return { value: undefined, changed: false };
+      // 节流（第 45 批）：last_seen 还新就不写整表——高频 touch 拿
+      // 旧快照整表覆盖会复活并发改动；锁内重读后只改本条字段。
+      const seenMs = Date.parse(account.last_seen);
+      if (!Number.isNaN(seenMs) && this.clock() - seenMs / 1000 < LAST_SEEN_WRITE_INTERVAL_SECONDS) {
+        return { value: undefined, changed: false };
+      }
+      account.last_seen = nowIso(this.clock());
+      return { value: undefined };
+    });
   }
 }
 
 export class AccountSessionStore implements AccountSessionDirectory {
   readonly path: string;
+  private home: string;
   private clock: () => number;
-  private lastSeenWritten: Record<string, number> = {};
 
   constructor(home: string, opts?: { clock?: (() => number) | undefined }) {
-    this.path = join(resolveNyraHome(home), ACCOUNT_SESSIONS_FILE);
+    this.home = resolveNyraHome(home);
+    this.path = join(this.home, ACCOUNT_SESSIONS_FILE);
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
+  }
+
+  /** 第 45 批：会话表写路径进跨进程锁，锁内重读再改（防 touch 旧快照复活已 revoke 的会话）。 */
+  private mutate<T>(fn: (sessions: AccountSession[]) => { value: T; changed?: boolean }): T {
+    return withFileLock(this.home, "account-sessions", () => {
+      const sessions = this.load();
+      const result = fn(sessions);
+      if (result.changed !== false) this.save(sessions);
+      return result.value;
+    }, { label: "账号会话账本" });
   }
 
   private load(): AccountSession[] {
@@ -378,52 +415,68 @@ export class AccountSessionStore implements AccountSessionDirectory {
 
   /** 签发会话：token 原文只在这里返回一次，磁盘只存 SHA-256。 */
   async issue(accountId: string, ttlSeconds: number = ACCOUNT_SESSION_TTL_SECONDS): Promise<{ id: string; token: string; expires_at: string }> {
-    const sessions = this.load();
-    const now = this.clock();
     const token = randomBytes(32).toString("base64url");
-    const session: AccountSession = {
-      id: newId(),
-      account_id: accountId,
-      token_sha256: hashToken(token),
-      created_at: nowIso(now),
-      last_seen: nowIso(now),
-      expires_at: nowIso(now + ttlSeconds),
-    };
-    sessions.push(session);
-    this.save(sessions);
-    return { id: session.id, token, expires_at: session.expires_at };
+    return this.mutate((sessions) => {
+      const now = this.clock();
+      const session: AccountSession = {
+        id: newId(),
+        account_id: accountId,
+        token_sha256: hashToken(token),
+        created_at: nowIso(now),
+        last_seen: nowIso(now),
+        expires_at: nowIso(now + ttlSeconds),
+      };
+      sessions.push(session);
+      return { value: { id: session.id, token, expires_at: session.expires_at } };
+    });
   }
 
-  /** 校验会话 token：过期或 30 天没用过 → 失效并剪掉，返回 null。 */
+  /**
+   * 校验会话 token：过期或 30 天没用过 → 失效并剪掉，返回 null。
+   * 第 45 批两阶段：先无锁读（rename 原子写读不到撕裂）；有效且
+   * last_seen 还新（未超节流阈值）直接放行不写整表——旧写法每
+   * 次 verify 都可能整表覆盖，把并发 revoke 的会话复活。需要剪
+   * 过期或 touch 时才进锁，锁内重读复核（已被 revoke 就按失效
+   * 处理，绝不把旧快照写回去）。
+   */
   async verify(token: string): Promise<{ account_id: string; session_id: string } | null> {
     if (!token || typeof token !== "string" || token.length > 200) return null;
     const digest = hashToken(token);
-    const sessions = this.load();
-    const found = sessions.find((s) => hashEquals(digest, s.token_sha256)) ?? null;
-    if (!found) return null;
     const now = this.clock();
-    if (Date.parse(found.expires_at) / 1000 <= now) {
-      this.save(sessions.filter((s) => s.id !== found.id));
-      delete this.lastSeenWritten[found.id];
-      return null;
+    const snapshot = this.load().find((s) => hashEquals(digest, s.token_sha256)) ?? null;
+    if (!snapshot) return null;
+    const snapshotSeenMs = Date.parse(snapshot.last_seen);
+    const snapshotExpired = Date.parse(snapshot.expires_at) / 1000 <= now ||
+      (!Number.isNaN(snapshotSeenMs) && now - snapshotSeenMs / 1000 > ACCOUNT_SESSION_INACTIVITY_TTL_SECONDS);
+    const snapshotFresh = !Number.isNaN(snapshotSeenMs) &&
+      now - snapshotSeenMs / 1000 < LAST_SEEN_WRITE_INTERVAL_SECONDS;
+    if (!snapshotExpired && snapshotFresh) {
+      return { account_id: snapshot.account_id, session_id: snapshot.id };
     }
-    const lastSeenMs = Date.parse(found.last_seen);
-    if (!Number.isNaN(lastSeenMs) && now - lastSeenMs / 1000 > ACCOUNT_SESSION_INACTIVITY_TTL_SECONDS) {
-      this.save(sessions.filter((s) => s.id !== found.id));
-      delete this.lastSeenWritten[found.id];
-      return null;
+    try {
+      return this.mutate((sessions) => {
+        const found = sessions.find((s) => hashEquals(digest, s.token_sha256)) ?? null;
+        if (!found) return { value: null, changed: false };
+        const at = this.clock();
+        const seenMs = Date.parse(found.last_seen);
+        if (Date.parse(found.expires_at) / 1000 <= at ||
+          (!Number.isNaN(seenMs) && at - seenMs / 1000 > ACCOUNT_SESSION_INACTIVITY_TTL_SECONDS)) {
+          const idx = sessions.findIndex((s) => s.id === found.id);
+          if (idx >= 0) sessions.splice(idx, 1);
+          return { value: null };
+        }
+        // touch 只在 last_seen 超过节流阈值才写，且只改本条字段。
+        if (Number.isNaN(seenMs) || at - seenMs / 1000 >= LAST_SEEN_WRITE_INTERVAL_SECONDS) {
+          found.last_seen = nowIso(at);
+          return { value: { account_id: found.account_id, session_id: found.id } };
+        }
+        return { value: { account_id: found.account_id, session_id: found.id }, changed: false };
+      });
+    } catch {
+      // last_seen 剪/touch 写不进去不拦本次校验（过期判定已在快照
+      // 阶段做过：快照已过期仍按失效回 null，不因写失败放行）。
+      return snapshotExpired ? null : { account_id: snapshot.account_id, session_id: snapshot.id };
     }
-    const last = this.lastSeenWritten[found.id];
-    if (last === undefined || now - last >= LAST_SEEN_WRITE_INTERVAL_SECONDS) {
-      this.lastSeenWritten[found.id] = now;
-      found.last_seen = nowIso(now);
-      try {
-        this.save(sessions);
-      } catch {
-        /* last_seen 写不进去不拦本次校验 */
-      }
-    }
-    return { account_id: found.account_id, session_id: found.id };
   }
 
   /** 列出某账号的会话（不含 token 哈希）。 */
@@ -434,32 +487,44 @@ export class AccountSessionStore implements AccountSessionDirectory {
   }
 
   async revoke(sessionId: string): Promise<boolean> {
-    const sessions = this.load();
-    const before = sessions.length;
-    const next = sessions.filter((s) => s.id !== sessionId);
-    if (next.length === before) return false;
-    delete this.lastSeenWritten[sessionId];
-    this.save(next);
-    return true;
+    return this.mutate((sessions) => {
+      const idx = sessions.findIndex((s) => s.id === sessionId);
+      if (idx < 0) return { value: false, changed: false };
+      sessions.splice(idx, 1);
+      return { value: true };
+    });
   }
 
   async revokeAllForAccount(accountId: string): Promise<number> {
-    const sessions = this.load();
-    const kept = sessions.filter((s) => s.account_id !== accountId);
-    const removed = sessions.length - kept.length;
-    for (const s of sessions) if (s.account_id === accountId) delete this.lastSeenWritten[s.id];
-    if (removed > 0) this.save(kept);
-    return removed;
+    return this.mutate((sessions) => {
+      const kept = sessions.filter((s) => s.account_id !== accountId);
+      const removed = sessions.length - kept.length;
+      if (removed === 0) return { value: 0, changed: false };
+      sessions.splice(0, sessions.length, ...kept);
+      return { value: removed };
+    });
   }
 }
 
 export class MagicLinkStore implements MagicLinkDirectory {
   readonly path: string;
+  private home: string;
   private clock: () => number;
 
   constructor(home: string, opts?: { clock?: (() => number) | undefined }) {
-    this.path = join(resolveNyraHome(home), MAGIC_LINKS_FILE);
+    this.home = resolveNyraHome(home);
+    this.path = join(this.home, MAGIC_LINKS_FILE);
     this.clock = opts?.clock ?? (() => Date.now() / 1000);
+  }
+
+  /** 第 45 批：magic link 表写路径进跨进程锁——redeem 的「查未用→标记已用」在锁内一次完成，防双兑。 */
+  private mutate<T>(fn: (links: MagicLink[]) => { value: T; changed?: boolean }): T {
+    return withFileLock(this.home, "magic-links", () => {
+      const links = this.load();
+      const result = fn(links);
+      if (result.changed !== false) this.save(links);
+      return result.value;
+    }, { label: "magic link 账本" });
   }
 
   private load(): MagicLink[] {
@@ -483,35 +548,35 @@ export class MagicLinkStore implements MagicLinkDirectory {
   async issue(email: string, ttlSeconds: number = MAGIC_LINK_TTL_SECONDS): Promise<{ id: string; token: string; expires_at: string }> {
     const normalized = normalizeEmail(email);
     if (!normalized) throw new AccountError("邮箱格式无效");
-    const links = this.load();
-    const now = this.clock();
     const token = randomBytes(32).toString("base64url");
-    const link: MagicLink = {
-      id: newId(),
-      email: normalized,
-      token_sha256: hashToken(token),
-      created_at: nowIso(now),
-      expires_at: nowIso(now + ttlSeconds),
-      used_at: null,
-    };
-    links.push(link);
-    this.save(links);
-    return { id: link.id, token, expires_at: link.expires_at };
+    return this.mutate((links) => {
+      const now = this.clock();
+      const link: MagicLink = {
+        id: newId(),
+        email: normalized,
+        token_sha256: hashToken(token),
+        created_at: nowIso(now),
+        expires_at: nowIso(now + ttlSeconds),
+        used_at: null,
+      };
+      links.push(link);
+      return { value: { id: link.id, token, expires_at: link.expires_at } };
+    });
   }
 
-  /** 兑换 magic link：过期或已用过 → null；通过后立即标记已用（重放必失败）。 */
+  /** 兑换 magic link：过期或已用过 → null；通过后立即标记已用（重放必失败）。查与标记在同一把锁内，防并发双兑。 */
   async redeem(token: string): Promise<string | null> {
     if (!token || typeof token !== "string" || token.length > 200) return null;
     const digest = hashToken(token);
-    const links = this.load();
-    const found = links.find((l) => hashEquals(digest, l.token_sha256)) ?? null;
-    if (!found) return null;
-    const now = this.clock();
-    if (found.used_at !== null) return null;
-    if (Date.parse(found.expires_at) / 1000 <= now) return null;
-    found.used_at = nowIso(now);
-    this.save(links);
-    return found.email;
+    return this.mutate((links) => {
+      const found = links.find((l) => hashEquals(digest, l.token_sha256)) ?? null;
+      if (!found) return { value: null, changed: false };
+      const now = this.clock();
+      if (found.used_at !== null) return { value: null, changed: false };
+      if (Date.parse(found.expires_at) / 1000 <= now) return { value: null, changed: false };
+      found.used_at = nowIso(now);
+      return { value: found.email };
+    });
   }
 }
 
@@ -554,15 +619,20 @@ export function readCurrentSession(home: string): CurrentSession | null {
 }
 
 export function writeCurrentSession(home: string, session: CurrentSession): void {
-  atomicWriteJson(join(resolveNyraHome(home), CURRENT_SESSION_FILE), session);
+  // 第 45 批：写/清同一把锁串行化，防登出清掉后被并发旧登录写复活。
+  withFileLock(resolveNyraHome(home), "account-current-session", () => {
+    atomicWriteJson(join(resolveNyraHome(home), CURRENT_SESSION_FILE), session);
+  }, { label: "当前会话文件" });
 }
 
 export function clearCurrentSession(home: string): void {
-  try {
-    unlinkSync(join(resolveNyraHome(home), CURRENT_SESSION_FILE));
-  } catch {
-    /* 不存在即已清除 */
-  }
+  withFileLock(resolveNyraHome(home), "account-current-session", () => {
+    try {
+      unlinkSync(join(resolveNyraHome(home), CURRENT_SESSION_FILE));
+    } catch {
+      /* 不存在即已清除 */
+    }
+  }, { label: "当前会话文件" });
 }
 
 /** 当前登录的账号（本机 token 验过之后才认；验不过按未登录处理；已停用的账号按未登录处理）。 */
@@ -741,19 +811,32 @@ export async function upsertAccount(
   opts?: { clock?: (() => number) | undefined; stores?: AccountsStores | undefined },
 ): Promise<Account> {
   const store = opts?.stores?.directory ?? new AccountStore(home, opts);
-  const byProvider = await store.findByProvider(provider, identity.sub);
-  if (byProvider) {
-    if (byProvider.status === "suspended") throw new AccountError("该账号已停用，请联系管理员恢复后再登录");
-    await store.touchLastSeen(byProvider.id);
-    return store.linkIdentity(byProvider.id, { provider, sub: identity.sub, email: identity.email, ...(identity.name ? { name: identity.name } : {}), ...(identity.issuer ? { issuer: identity.issuer } : {}) });
+  const link = { provider, sub: identity.sub, email: identity.email, ...(identity.name ? { name: identity.name } : {}), ...(identity.issuer ? { issuer: identity.issuer } : {}) };
+  // 复合流跨步竞态（第 45 批）：查与建之间隔着 await，两个并发首登
+  // 都查不到、都去 create 时，锁内判重让后到者抛「已有账号」——
+  // 这不是真失败，重走一遍查找链到对方刚建的账号上即可（只重试
+  // 一次；第二次仍撞说明状态异常，错误照抛）。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const byProvider = await store.findByProvider(provider, identity.sub);
+    if (byProvider) {
+      if (byProvider.status === "suspended") throw new AccountError("该账号已停用，请联系管理员恢复后再登录");
+      await store.touchLastSeen(byProvider.id);
+      return store.linkIdentity(byProvider.id, link);
+    }
+    const byEmail = await store.findByEmail(identity.email);
+    if (byEmail) {
+      if (byEmail.status === "suspended") throw new AccountError("该账号已停用，请联系管理员恢复后再登录");
+      return store.linkIdentity(byEmail.id, link);
+    }
+    try {
+      const created = await store.create({ email: identity.email, name: identity.name });
+      return await store.linkIdentity(created.id, link);
+    } catch (err) {
+      if (attempt === 0 && err instanceof AccountError && err.message.includes("该邮箱已有账号")) continue;
+      throw err;
+    }
   }
-  const byEmail = await store.findByEmail(identity.email);
-  if (byEmail) {
-    if (byEmail.status === "suspended") throw new AccountError("该账号已停用，请联系管理员恢复后再登录");
-    return store.linkIdentity(byEmail.id, { provider, sub: identity.sub, email: identity.email, ...(identity.name ? { name: identity.name } : {}), ...(identity.issuer ? { issuer: identity.issuer } : {}) });
-  }
-  const created = await store.create({ email: identity.email, name: identity.name });
-  return store.linkIdentity(created.id, { provider, sub: identity.sub, email: identity.email, ...(identity.name ? { name: identity.name } : {}), ...(identity.issuer ? { issuer: identity.issuer } : {}) });
+  throw new AccountError("该邮箱已有账号（请直接登录，不要重复创建）");
 }
 
 /**

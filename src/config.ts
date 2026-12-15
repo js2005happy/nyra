@@ -10,6 +10,7 @@ import { getFileKey } from "./keystore.ts";
 
 import { effectiveValue } from "./enforcedConfig.ts";
 import { SANDBOX_BACKENDS } from "./sandbox.ts";
+import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 export const VERSION = "0.5.15";
 
@@ -330,9 +331,18 @@ export function loadConfig(home?: string): Record<string, unknown> {
       try { chmodSync(h, 0o700); } catch { /* Windows 没有 POSIX 权限位 */ }
     }
     try {
-      writeFileSync(path, JSON.stringify(DEFAULT_CONFIG, null, 2), "utf-8");
-    } catch { /* 只读目录时返回默认配置即可 */ }
-    return cfg;
+      // 首写 wx 排他（第 45 批）：两个进程同时首启，只有一个建
+      // 文件；另一个拿到 EEXIST 后落到下面读对方建好的那份，
+      // 不拿默认配置整本覆盖对方可能已改的设置。
+      writeFileSync(path, JSON.stringify(DEFAULT_CONFIG, null, 2), { encoding: "utf-8", flag: "wx", mode: 0o600 });
+      return cfg;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
+        /* 只读目录时返回默认配置即可 */
+        return cfg;
+      }
+      // 并发首写已建好：继续往下读那份。
+    }
   }
   try {
     const saved = JSON.parse(readFileSync(path, "utf-8"));
@@ -358,9 +368,15 @@ export function saveConfig(home: string, patch: Record<string, unknown>): void {
     }
   }
   const cfg = loadConfig(home);
+  // 嵌套 patch 不做深合并（第 45 批评估后保留顶层浅合并）：有调用
+  // 方靠「整节重写、省略字段」表达删除（如 peerCard 省略
+  // public_url/visible_circles 即清除），深合并会把已删字段从旧
+  // 配置里复活。改嵌套节的调用方须整节带上（现有调用方均如此）。
   Object.assign(cfg, patch);
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  writeFileSync(configPath(home), JSON.stringify(cfg, null, 2) + "\n", "utf-8");
+  // 原子写（第 45 批）：tmp+fsync+rename，耐久档 sync（低频用户
+  // 配置，见 fsyncCoalesce 选档）——旧直写在崩溃/断电时可能把
+  // config.json 截成半份，损坏回默认会放宽安全设置。
+  atomicWriteFileSync(configPath(home), JSON.stringify(cfg, null, 2) + "\n", { durability: "sync", dirMode: 0o700 });
 }
 
 /** 明文 http:// 只允许本机地址（与 Python 版 plaintext_http_error 一致）。 */

@@ -40,6 +40,7 @@ import { RunStore } from "./runs.ts";
 import { AccountStore, getCurrentAccount, normalizeEmail, type Account, type AccountsStores } from "./accounts.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export const ORGS_FILE = "orgs.json";
 export const ORG_AUDIT_FILE = "org-audit.jsonl";
@@ -172,8 +173,35 @@ export function loadOrgBook(home: string): OrgBook {
   return { version: 1, orgs: parsed.orgs as Org[] };
 }
 
-export function saveOrgBook(home: string, book: OrgBook): void {
+function saveOrgBookLocked(home: string, book: OrgBook): void {
   writeJsonAtomic(home, ORGS_FILE, JSON.stringify(book, null, 2) + "\n");
+}
+
+/**
+ * 整表写入口（orgSharing.ts 的镜像写在用）：写瞬间进锁串行化。
+ * 注意这只护写、不护调用方的读-改——拿旧快照来写的调用方仍可能
+ * 覆盖并发改动；本文件内的写路径一律走 mutateOrgBook 锁内重读。
+ * 已持有 orgs 锁时绝不能调它（锁不可重入，会自死锁到超时）。
+ */
+export function saveOrgBook(home: string, book: OrgBook): void {
+  withFileLock(resolveNyraHome(home), "orgs", () => saveOrgBookLocked(home, book), { label: "组织账本" });
+}
+
+/**
+ * 第 45 批：组织账本写路径进跨进程锁，锁内重读、只合并本条字段
+ * 再存，不整本覆盖 await 前的快照。校验类 await（查账号/权限）
+ * 一律前置在锁外，锁内只做同步复核与改写。changed=false 不落盘。
+ */
+function mutateOrgBook<T>(
+  home: string,
+  fn: (book: OrgBook) => { value: T; changed?: boolean },
+): T {
+  return withFileLock(resolveNyraHome(home), "orgs", () => {
+    const book = loadOrgBook(home);
+    const result = fn(book);
+    if (result.changed !== false) saveOrgBookLocked(home, book);
+    return result.value;
+  }, { label: "组织账本" });
 }
 
 /** 按 id 或名字找组织（id 优先；名字精确匹配）。 */
@@ -245,28 +273,45 @@ export async function setOrgSso(
   opts: { require_sso?: boolean; sso_provider?: string | null; sso_domains?: string[]; by?: string; stores?: AccountsStores },
 ): Promise<Org> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const book = loadOrgBook(home);
-  const org = findOrg(book, ref);
-  if (!org) throw new OrgError(`没有这个组织：${ref}`);
-  if (!(await isOrgManager(home, org, by, opts?.stores))) {
-    throw new OrgError(`${by} 不是 ${org.name} 的管理员：改 SSO 设置须机主或该组织 admin`);
-  }
-  if (opts.require_sso !== undefined) org.require_sso = opts.require_sso;
+  // 纯校验前置（第 45 批）：不合法的入参在 await/进锁前就拒。
+  let providerPatch: string | null | undefined;
   if (opts.sso_provider !== undefined) {
     if (opts.sso_provider === null || opts.sso_provider.trim() === "") {
-      delete org.sso_provider;
+      providerPatch = null;
     } else {
       const id = opts.sso_provider.trim();
       if (id.length > 64) throw new OrgError("身份提供方 id 太长（最多 64 字）");
-      org.sso_provider = id;
+      providerPatch = id;
     }
   }
+  let domainsPatch: string[] | undefined;
   if (opts.sso_domains !== undefined) {
     const cleaned = opts.sso_domains.map(normalizeSsoDomain);
     if (cleaned.some((d) => d === null)) throw new OrgError("邮箱域名不合法（形如 example.com，多个用逗号分隔）");
-    org.sso_domains = [...new Set(cleaned as string[])];
+    domainsPatch = [...new Set(cleaned as string[])];
   }
-  saveOrgBook(home, book);
+  const snapshot = findOrg(loadOrgBook(home), ref);
+  if (!snapshot) throw new OrgError(`没有这个组织：${ref}`);
+  const superAdmin = await isSuperAdmin(home, by, opts?.stores);
+  if (!superAdmin && !snapshot.members.some((m) => m.account_id === by && m.role === "admin")) {
+    throw new OrgError(`${by} 不是 ${snapshot.name} 的管理员：改 SSO 设置须机主或该组织 admin`);
+  }
+  // 锁内重读：复核组织还在、操作者仍是 admin（await 期间被撤的
+  // 不放行），只合并本次给的 SSO 字段，不覆盖并发的成员改动。
+  const org = mutateOrgBook(home, (book) => {
+    const fresh = findOrg(book, snapshot.id);
+    if (!fresh) throw new OrgError(`没有这个组织：${ref}`);
+    if (!superAdmin && !fresh.members.some((m) => m.account_id === by && m.role === "admin")) {
+      throw new OrgError(`${by} 不是 ${fresh.name} 的管理员：改 SSO 设置须机主或该组织 admin`);
+    }
+    if (opts.require_sso !== undefined) fresh.require_sso = opts.require_sso;
+    if (providerPatch !== undefined) {
+      if (providerPatch === null) delete fresh.sso_provider;
+      else fresh.sso_provider = providerPatch;
+    }
+    if (domainsPatch !== undefined) fresh.sso_domains = domainsPatch;
+    return { value: fresh };
+  });
   appendOrgAudit(home, { action: "org_sso_changed", org_id: org.id, require_sso: !!org.require_sso, ...(org.sso_provider ? { sso_provider: org.sso_provider } : {}), by });
   recordOrgEvent(home, "org_sso_changed", { org_id: org.id, require_sso: !!org.require_sso, ...(org.sso_provider ? { sso_provider: org.sso_provider } : {}), by });
   return org;
@@ -322,24 +367,25 @@ export function appendOrgAudit(home: string, entry: Record<string, unknown>): vo
 export function createOrg(home: string, name: string, opts?: { description?: string | undefined; by?: string }): Org {
   const cleanName = validateOrgName(name);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const book = loadOrgBook(home);
-  if (book.orgs.some((o) => o.name.toLowerCase() === cleanName.toLowerCase())) {
-    throw new OrgError(`组织 ${cleanName} 已存在（名字不区分大小写）`);
-  }
-  const now = nowIso();
-  const org: Org = {
-    id: newOrgId(),
-    name: cleanName,
-    description: (opts?.description ?? "").slice(0, 200),
-    created_at: now,
-    created_by: by,
-    members: by === ORG_OWNER_IDENTITY ? [] : [{ account_id: by, role: "admin", added_by: by, added_at: now }],
-    // 第二批：数据隔离恒开（硬边界）；设置与用量两面尚未实现，默认关。
-    isolation: { data: true, settings: false, usage: false },
-    private_catalog: false,
-  };
-  book.orgs.push(org);
-  saveOrgBook(home, book);
+  const org = mutateOrgBook(home, (book) => {
+    if (book.orgs.some((o) => o.name.toLowerCase() === cleanName.toLowerCase())) {
+      throw new OrgError(`组织 ${cleanName} 已存在（名字不区分大小写）`);
+    }
+    const now = nowIso();
+    const created: Org = {
+      id: newOrgId(),
+      name: cleanName,
+      description: (opts?.description ?? "").slice(0, 200),
+      created_at: now,
+      created_by: by,
+      members: by === ORG_OWNER_IDENTITY ? [] : [{ account_id: by, role: "admin", added_by: by, added_at: now }],
+      // 第二批：数据隔离恒开（硬边界）；设置与用量两面尚未实现，默认关。
+      isolation: { data: true, settings: false, usage: false },
+      private_catalog: false,
+    };
+    book.orgs.push(created);
+    return { value: created };
+  });
   appendOrgAudit(home, { action: "org_created", org_id: org.id, org_name: org.name, by });
   recordOrgEvent(home, "org_created", { org_id: org.id, org_name: org.name, by });
   return org;
@@ -348,15 +394,21 @@ export function createOrg(home: string, name: string, opts?: { description?: str
 /** 删组织（机主或该组织 admin；成员随组织一起删，历史审计与事件不删；删前须 --yes，CLI 层把关）。 */
 export async function deleteOrg(home: string, ref: string, opts?: { by?: string; stores?: AccountsStores }): Promise<void> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const book = loadOrgBook(home);
-  const org = findOrg(book, ref);
-  if (!org) throw new OrgError(`没有这个组织：${ref}`);
-  if (!(await isSuperAdmin(home, by, opts?.stores))) {
-    const role = org.members.find((m) => m.account_id === by)?.role ?? null;
-    if (role !== "admin") throw new OrgError(`${by} 不是 ${org.name} 的管理员：删组织须机主或该组织 admin`);
+  const snapshot = findOrg(loadOrgBook(home), ref);
+  if (!snapshot) throw new OrgError(`没有这个组织：${ref}`);
+  const superAdmin = await isSuperAdmin(home, by, opts?.stores);
+  if (!superAdmin && snapshot.members.find((m) => m.account_id === by)?.role !== "admin") {
+    throw new OrgError(`${by} 不是 ${snapshot.name} 的管理员：删组织须机主或该组织 admin`);
   }
-  book.orgs = book.orgs.filter((o) => o.id !== org.id);
-  saveOrgBook(home, book);
+  const org = mutateOrgBook(home, (book) => {
+    const fresh = findOrg(book, snapshot.id);
+    if (!fresh) throw new OrgError(`没有这个组织：${ref}`);
+    if (!superAdmin && fresh.members.find((m) => m.account_id === by)?.role !== "admin") {
+      throw new OrgError(`${by} 不是 ${fresh.name} 的管理员：删组织须机主或该组织 admin`);
+    }
+    book.orgs = book.orgs.filter((o) => o.id !== fresh.id);
+    return { value: fresh };
+  });
   appendOrgAudit(home, { action: "org_deleted", org_id: org.id, by });
   recordOrgEvent(home, "org_deleted", { org_id: org.id, by });
 }
@@ -419,20 +471,27 @@ export async function addMember(
 ): Promise<OrgMember> {
   const cleanRole = validateOrgRole(role);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const book = loadOrgBook(home);
-  const org = findOrg(book, orgRef);
-  if (!org) throw new OrgError(`没有这个组织：${orgRef}`);
-  if (!(await isOrgManager(home, org, by, opts?.stores))) {
-    throw new OrgError(`${by} 不是 ${org.name} 的管理员：开通成员须机主或该组织 admin`);
+  const snapshot = findOrg(loadOrgBook(home), orgRef);
+  if (!snapshot) throw new OrgError(`没有这个组织：${orgRef}`);
+  const superAdmin = await isSuperAdmin(home, by, opts?.stores);
+  if (!superAdmin && !snapshot.members.some((m) => m.account_id === by && m.role === "admin")) {
+    throw new OrgError(`${by} 不是 ${snapshot.name} 的管理员：开通成员须机主或该组织 admin`);
   }
   const account = await resolveAccountRef(home, accountRef, opts?.stores);
   if (account.status === "suspended") throw new OrgError(`账号 ${account.email} 已停用：先恢复账号再开通进组织`);
-  if (org.members.some((m) => m.account_id === account.id)) {
-    throw new OrgError(`${account.email} 已在 ${org.name} 里（改角色用 nyra org role）`);
-  }
-  const member: OrgMember = { account_id: account.id, role: cleanRole, added_by: by, added_at: nowIso() };
-  org.members.push(member);
-  saveOrgBook(home, book);
+  const { org, member } = mutateOrgBook(home, (book) => {
+    const fresh = findOrg(book, snapshot.id);
+    if (!fresh) throw new OrgError(`没有这个组织：${orgRef}`);
+    if (!superAdmin && !fresh.members.some((m) => m.account_id === by && m.role === "admin")) {
+      throw new OrgError(`${by} 不是 ${fresh.name} 的管理员：开通成员须机主或该组织 admin`);
+    }
+    if (fresh.members.some((m) => m.account_id === account.id)) {
+      throw new OrgError(`${account.email} 已在 ${fresh.name} 里（改角色用 nyra org role）`);
+    }
+    const added: OrgMember = { account_id: account.id, role: cleanRole, added_by: by, added_at: nowIso() };
+    fresh.members.push(added);
+    return { value: { org: fresh, member: added } };
+  });
   appendOrgAudit(home, { action: "org_member_added", org_id: org.id, account_id: account.id, role: cleanRole, by });
   recordOrgEvent(home, "org_member_added", { org_id: org.id, account_id: account.id, role: cleanRole, by });
   return member;
@@ -446,22 +505,30 @@ export async function removeMember(
   opts?: { by?: string; stores?: AccountsStores },
 ): Promise<void> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const book = loadOrgBook(home);
-  const org = findOrg(book, orgRef);
-  if (!org) throw new OrgError(`没有这个组织：${orgRef}`);
-  if (!(await isOrgManager(home, org, by, opts?.stores))) {
-    throw new OrgError(`${by} 不是 ${org.name} 的管理员：回收成员须机主或该组织 admin`);
+  const snapshot = findOrg(loadOrgBook(home), orgRef);
+  if (!snapshot) throw new OrgError(`没有这个组织：${orgRef}`);
+  const superAdmin = await isSuperAdmin(home, by, opts?.stores);
+  if (!superAdmin && !snapshot.members.some((m) => m.account_id === by && m.role === "admin")) {
+    throw new OrgError(`${by} 不是 ${snapshot.name} 的管理员：回收成员须机主或该组织 admin`);
   }
   const account = await resolveAccountRef(home, accountRef, opts?.stores);
-  const idx = org.members.findIndex((m) => m.account_id === account.id);
-  if (idx < 0) throw new OrgError(`${account.email} 不在 ${org.name} 里`);
-  const leaving = org.members[idx]!;
-  const rest = org.members.filter((m) => m.account_id !== account.id);
-  if (leaving.role === "admin" && rest.length > 0 && !rest.some((m) => m.role === "admin")) {
-    throw new OrgError(`${account.email} 是 ${org.name} 最后一名管理员：先把别人升成 admin 再回收`);
-  }
-  org.members = rest;
-  saveOrgBook(home, book);
+  // 最后一名 admin 不变量在锁内按最新成员表复核（并发回收两个
+  // admin 时后到者看到的已是新表，不会把组织删到没 admin）。
+  const org = mutateOrgBook(home, (book) => {
+    const fresh = findOrg(book, snapshot.id);
+    if (!fresh) throw new OrgError(`没有这个组织：${orgRef}`);
+    if (!superAdmin && !fresh.members.some((m) => m.account_id === by && m.role === "admin")) {
+      throw new OrgError(`${by} 不是 ${fresh.name} 的管理员：回收成员须机主或该组织 admin`);
+    }
+    const leaving = fresh.members.find((m) => m.account_id === account.id);
+    if (!leaving) throw new OrgError(`${account.email} 不在 ${fresh.name} 里`);
+    const rest = fresh.members.filter((m) => m.account_id !== account.id);
+    if (leaving.role === "admin" && rest.length > 0 && !rest.some((m) => m.role === "admin")) {
+      throw new OrgError(`${account.email} 是 ${fresh.name} 最后一名管理员：先把别人升成 admin 再回收`);
+    }
+    fresh.members = rest;
+    return { value: fresh };
+  });
   appendOrgAudit(home, { action: "org_member_removed", org_id: org.id, account_id: account.id, by });
   recordOrgEvent(home, "org_member_removed", { org_id: org.id, account_id: account.id, by });
 }
@@ -476,24 +543,32 @@ export async function setMemberRole(
 ): Promise<OrgMember> {
   const cleanRole = validateOrgRole(role);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const book = loadOrgBook(home);
-  const org = findOrg(book, orgRef);
-  if (!org) throw new OrgError(`没有这个组织：${orgRef}`);
-  if (!(await isOrgManager(home, org, by, opts?.stores))) {
-    throw new OrgError(`${by} 不是 ${org.name} 的管理员：改角色须机主或该组织 admin`);
+  const snapshot = findOrg(loadOrgBook(home), orgRef);
+  if (!snapshot) throw new OrgError(`没有这个组织：${orgRef}`);
+  const superAdmin = await isSuperAdmin(home, by, opts?.stores);
+  if (!superAdmin && !snapshot.members.some((m) => m.account_id === by && m.role === "admin")) {
+    throw new OrgError(`${by} 不是 ${snapshot.name} 的管理员：改角色须机主或该组织 admin`);
   }
   const account = await resolveAccountRef(home, accountRef, opts?.stores);
-  const member = org.members.find((m) => m.account_id === account.id);
-  if (!member) throw new OrgError(`${account.email} 不在 ${org.name} 里（先开通：nyra org add）`);
-  if (member.role === cleanRole) return member;
-  if (member.role === "admin" && cleanRole !== "admin") {
-    const others = org.members.filter((m) => m.account_id !== account.id);
-    if (others.length > 0 && !others.some((m) => m.role === "admin")) {
-      throw new OrgError(`${account.email} 是 ${org.name} 最后一名管理员：先把别人升成 admin 再降级`);
+  const { org, member, changed } = mutateOrgBook(home, (book) => {
+    const fresh = findOrg(book, snapshot.id);
+    if (!fresh) throw new OrgError(`没有这个组织：${orgRef}`);
+    if (!superAdmin && !fresh.members.some((m) => m.account_id === by && m.role === "admin")) {
+      throw new OrgError(`${by} 不是 ${fresh.name} 的管理员：改角色须机主或该组织 admin`);
     }
-  }
-  member.role = cleanRole;
-  saveOrgBook(home, book);
+    const target = fresh.members.find((m) => m.account_id === account.id);
+    if (!target) throw new OrgError(`${account.email} 不在 ${fresh.name} 里（先开通：nyra org add）`);
+    if (target.role === cleanRole) return { value: { org: fresh, member: target, changed: false }, changed: false };
+    if (target.role === "admin" && cleanRole !== "admin") {
+      const others = fresh.members.filter((m) => m.account_id !== account.id);
+      if (others.length > 0 && !others.some((m) => m.role === "admin")) {
+        throw new OrgError(`${account.email} 是 ${fresh.name} 最后一名管理员：先把别人升成 admin 再降级`);
+      }
+    }
+    target.role = cleanRole;
+    return { value: { org: fresh, member: target, changed: true } };
+  });
+  if (!changed) return member;
   appendOrgAudit(home, { action: "org_role_changed", org_id: org.id, account_id: account.id, role: cleanRole, by });
   recordOrgEvent(home, "org_role_changed", { org_id: org.id, account_id: account.id, role: cleanRole, by });
   return member;

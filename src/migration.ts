@@ -4,8 +4,9 @@
 //    envVar 里保留，用到时印一次废弃提示；④angel 命令别名；
 // ⑥.migrating 临时目录；⑦~/.nyra 0700，会话/日志 0600，不跟随符号链接；
 // ⑧X-Angel-Token 兼容（同时带时以 X-Nyra-Token 为准，token 本身不变）。
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { join, basename } from "node:path";
+import { randomBytes } from "node:crypto";
 
 export const LEGACY_HOME_NAME = ".angel";
 export const NYRA_HOME_NAME = ".nyra";
@@ -46,19 +47,85 @@ function copyTree(src: string, dst: string, skipped: string[]): void {
   }
 }
 
+/**
+ * 第 45 批：迁移 wx 排他锁。openSync("wx") 原子创建锁文件（内容
+ * pid）；已被占时等对方完成（target 出现或锁消失，最多约 30 秒），
+ * 锁主进程已死或锁超过 10 分钟按 stale 回收。返回释放函数；
+ * 等不到返回 null（对方还在迁，本次不插手、不删对方 staging）。
+ */
+function acquireMigrationLock(homeDir: string, target: string): (() => void) | null {
+  const lockPath = join(homeDir, `${NYRA_HOME_NAME}.migrating.lock`);
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      try { writeSync(fd, String(process.pid), null, "utf-8"); } catch { /* ignore */ }
+      closeSync(fd);
+      return () => { try { rmSync(lockPath, { force: true }); } catch { /* ignore */ } };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+    }
+    if (existsSync(target)) return null; // 对方已迁完
+    let stale = false;
+    try {
+      const pid = Number.parseInt(readFileSync(lockPath, "utf-8").trim(), 10);
+      const ageMs = Date.now() - statSync(lockPath).mtimeMs;
+      let alive = false;
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 0); alive = true; } catch (e) {
+          alive = (e as NodeJS.ErrnoException)?.code !== "ESRCH";
+        }
+      }
+      stale = !alive || ageMs > 10 * 60_000;
+    } catch { stale = true; }
+    if (stale) {
+      // rename 抢占后删除：抢不到说明别人先回收了，重走循环。
+      const grave = `${lockPath}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+      try {
+        renameSync(lockPath, grave);
+        rmSync(grave, { force: true });
+      } catch { /* 竞态里锁已换手，继续等 */ }
+      continue;
+    }
+    if (Date.now() > deadline) return null;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+}
+
 export function migrateLegacyHome(homeDir: string = process.env.HOME ?? ""): MigrationResult {
   const legacy = join(homeDir, LEGACY_HOME_NAME);
   const target = join(homeDir, NYRA_HOME_NAME);
-  const staging = target + MIGRATING_SUFFIX;
-  // 中途崩溃的残留：下次运行删掉临时目录、从头重新迁移。
-  if (existsSync(staging)) rmSync(staging, { recursive: true, force: true });
-  if (!existsSync(legacy) || existsSync(target)) {
+  // 第 45 批：先查 target/legacy 再动任何东西——旧口径先删 staging，
+  // 并发迁移中途会被另一进程删掉暂存目录。
+  if (existsSync(target) || !existsSync(legacy)) {
     return { migrated: false, skippedSymlinks: [], voidedApprovals: [] };
   }
   if (isSymlink(legacy)) {
     process.stderr.write(`警告：迁移时跳过符号链接：${legacy}\n`);
     return { migrated: false, skippedSymlinks: [legacy], voidedApprovals: [] };
   }
+  const release = acquireMigrationLock(homeDir, target);
+  if (!release) {
+    // 另一进程正在迁（或已迁完）：不插手，等它落盘后 target 即存在。
+    return { migrated: false, skippedSymlinks: [], voidedApprovals: [] };
+  }
+  // staging 带 pid + 随机后缀唯一名：崩溃残留不与下次迁移撞名，
+  // 也不删别人的暂存。旧固定名残留只在持锁时清（确定没人在迁）。
+  const staging = `${target}${MIGRATING_SUFFIX}-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    if (existsSync(target) || !existsSync(legacy)) {
+      return { migrated: false, skippedSymlinks: [], voidedApprovals: [] };
+    }
+    const legacyStaging = target + MIGRATING_SUFFIX;
+    if (existsSync(legacyStaging)) rmSync(legacyStaging, { recursive: true, force: true });
+    return migrateLocked(legacy, target, staging);
+  } finally {
+    try { rmSync(staging, { recursive: true, force: true }); } catch { /* 已 rename 走则不存在 */ }
+    release();
+  }
+}
+
+function migrateLocked(legacy: string, target: string, staging: string): MigrationResult {
   const skipped: string[] = [];
   const voided: string[] = [];
   copyTree(legacy, staging, skipped);
@@ -79,6 +146,11 @@ export function migrateLegacyHome(homeDir: string = process.env.HOME ?? ""): Mig
     }
   } catch { /* 暂存配置损坏不阻塞迁移，loadConfig 会用默认值兜底 */ }
   try { chmodSync(staging, 0o700); } catch { /* ignore */ }
+  // 落盘前再查 target：持锁期间只有非迁移路径（如 ensureNyraHome
+  // 抢建空目录）可能建出 target；已存在就不覆盖，暂存由外层清理。
+  if (existsSync(target)) {
+    return { migrated: false, skippedSymlinks: skipped, voidedApprovals: voided };
+  }
   renameSync(staging, target);
   // 迁移成功后删掉旧目录，不留双份 home，也不再原地用 ~/.angel。
   rmSync(legacy, { recursive: true, force: true });
@@ -91,7 +163,14 @@ export function ensureNyraHome(homeDir: string = process.env.HOME ?? ""): string
   const result = migrateLegacyHome(homeDir);
   void result;
   const target = join(homeDir, NYRA_HOME_NAME);
-  if (!existsSync(target)) mkdirSync(target, { recursive: true, mode: 0o700 });
+  // 第 45 批：另一进程迁移未落盘时不要抢建空 target——建了迁移方
+  // 见 target 已存在就放弃，旧目录永远迁不过来。等它落盘再说。
+  const lockPath = join(homeDir, `${NYRA_HOME_NAME}.migrating.lock`);
+  const deadline = Date.now() + 30_000;
+  while (!existsSync(target) && existsSync(lockPath) && Date.now() < deadline) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  if (!existsSync(target) && !existsSync(lockPath)) mkdirSync(target, { recursive: true, mode: 0o700 });
   try { chmodSync(target, 0o700); } catch { /* ignore */ }
   return target;
 }

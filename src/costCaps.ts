@@ -43,7 +43,8 @@ import { resolveHome, loadConfig } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { UsageLedger, localDateString, monthKeyString } from "./usageLedger.ts";
 import { resolvePricing } from "./cost.ts";
-import { resolveStrictUnknownAmount } from "./budget.ts";
+import { resolveStrictUnknownAmount, type ReserveLimit } from "./budget.ts";
+import { withFileLock } from "./fileLock.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { pauseKanbanTask, resumeKanbanTask, getKanbanTask } from "./kanban.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
@@ -370,6 +371,14 @@ export function setCap(
   scope: string,
   opts: { monthUsd?: number | null; monthTokens?: number | null; dayUsd?: number | null | undefined; dayTokens?: number | null | undefined; by?: string | undefined; reason: string; runId?: string | null },
 ): CostCap | null {
+  // 第 45 批：整表读-改-写套锁，收紧（调低/新设）不被并发旧快照整表覆盖复活。
+  return withFileLock(home, "cost-caps", () => setCapLocked(home, scope, opts), { label: "成本上限账本" });
+}
+function setCapLocked(
+  home: string,
+  scope: string,
+  opts: { monthUsd?: number | null; monthTokens?: number | null; dayUsd?: number | null | undefined; dayTokens?: number | null | undefined; by?: string | undefined; reason: string; runId?: string | null },
+): CostCap | null {
   const { kind } = parseCapScope(scope);
   if (kind !== "agent") {
     throw new CostCapsError("分层上限只剩 agent 层每日上限（月度限额已移除）：org / team / role / persona 层不再能设上限");
@@ -443,6 +452,9 @@ export function setCap(
 
 /** agent 归属哪个团队（v1 单归属）；teamId 为 null = 解除归属。 */
 export function assignTeam(home: string, agent: string, teamId: string | null, by?: string): string | null {
+  return withFileLock(home, "cost-caps", () => assignTeamLocked(home, agent, teamId, by), { label: "成本上限账本" });
+}
+function assignTeamLocked(home: string, agent: string, teamId: string | null, by?: string): string | null {
   if (!SOUL_AGENT_ID_RE.test(agent)) throw new CostCapsError("agent 必须是小写字母开头的 agent id");
   if (teamId !== null && !TEAM_ID_RE.test(teamId)) throw new CostCapsError(`团队 id 无效：${JSON.stringify(teamId)}`);
   const store = loadCapsStore(home);
@@ -587,6 +599,15 @@ export function pauseForCap(
   ev: TieredEvaluation,
   opts: { by?: string; taskId?: string | null | undefined; runId?: string | null | undefined },
 ): CostPause {
+  // 第 45 批：暂停账本整表写套锁——去重判定与落盘同临界区，
+  // 并发 resume/discard 不被旧快照把已决暂停复活成 paused。
+  return withFileLock(home, "cost-pauses", () => pauseForCapLocked(home, ev, opts), { label: "成本暂停账本" });
+}
+function pauseForCapLocked(
+  home: string,
+  ev: TieredEvaluation,
+  opts: { by?: string; taskId?: string | null | undefined; runId?: string | null | undefined },
+): CostPause {
   const store = loadPauseStore(home);
   const binding = ev.layers.find((l) => l.exceeded);
   const scope = binding?.scope ?? "manual";
@@ -646,6 +667,12 @@ export function pauseForUnknownAmount(
   home: string,
   opts: { agent: string; detail: string; spentUsd?: number; spentTokens?: number; taskId?: string | null; runId?: string | null },
 ): CostPause {
+  return withFileLock(home, "cost-pauses", () => pauseForUnknownAmountLocked(home, opts), { label: "成本暂停账本" });
+}
+function pauseForUnknownAmountLocked(
+  home: string,
+  opts: { agent: string; detail: string; spentUsd?: number; spentTokens?: number; taskId?: string | null; runId?: string | null },
+): CostPause {
   const agent = (opts.agent ?? "").trim();
   if (!SOUL_AGENT_ID_RE.test(agent)) throw new CostCapsError("金额未知暂停须给合法的 agent id");
   const detail = (opts.detail ?? "").trim().slice(0, 200);
@@ -696,6 +723,9 @@ export function pauseForUnknownAmount(
  * resumed，任务板任务在 paused 时回队列（attempts 不动，不算一次失败）。
  */
 export function resumePause(home: string, id: string, by: string, opts?: { runId?: string | null }): CostPause {
+  return withFileLock(home, "cost-pauses", () => resumePauseLocked(home, id, by, opts), { label: "成本暂停账本" });
+}
+function resumePauseLocked(home: string, id: string, by: string, opts?: { runId?: string | null }): CostPause {
   const store = loadPauseStore(home);
   const pause = store.pauses.find((p) => p.id === id);
   if (!pause) throw new CostCapsError(`找不到暂停记录 ${id}`);
@@ -744,6 +774,9 @@ export function resumePause(home: string, id: string, by: string, opts?: { runId
 
 /** 放弃恢复：只关暂停记录本身；任务板任务仍在 paused，想跑再用 nyra kanban resume。 */
 export function discardPause(home: string, id: string, by: string, opts?: { runId?: string | null }): CostPause {
+  return withFileLock(home, "cost-pauses", () => discardPauseLocked(home, id, by, opts), { label: "成本暂停账本" });
+}
+function discardPauseLocked(home: string, id: string, by: string, opts?: { runId?: string | null }): CostPause {
   const store = loadPauseStore(home);
   const pause = store.pauses.find((p) => p.id === id);
   if (!pause) throw new CostCapsError(`找不到暂停记录 ${id}`);
@@ -764,12 +797,33 @@ export function discardPause(home: string, id: string, by: string, opts?: { runI
  * 超限信息——Agent 收到后抛错中止运行。回调本身绝不抛错（暂停记录写不
  * 上也不拦中止，判定结论照常返回）。
  */
+/**
+ * 第 45 批：分层每日美元上限 → budget 预留层。spentUsd 是该 agent 当日
+ * 已落账花费（不含本次运行进行中花费，调用方按 evaluateTieredCaps 的
+ * inProgress 口径自行加上）；没配 dayUsd 返回空数组（token 层不走美元
+ * 预留，仍由回调预判）。budget.reserve 在锁内把在途预留一并算进去，
+ * 并发调用不会各自拿着旧快照一起穿透日上限。
+ */
+export function tieredReserveLimits(home: string, agent: string): ReserveLimit[] {
+  const id = (agent ?? "").trim();
+  if (!SOUL_AGENT_ID_RE.test(id)) throw new CostCapsError("判定分层上限须给合法的 agent id");
+  const cap = loadCapsStore(home).caps.find((c) => c.scope === `agent:${id}`) ?? null;
+  if (!cap || cap.dayUsd === null || cap.dayUsd === undefined) return [];
+  const daySpend = new UsageLedger(home).dayAgentTotal(localDateString(), id);
+  return [{ scope: `tiered:${cap.scope}:day`, limitUsd: cap.dayUsd, spentUsd: daySpend.spentUsd }];
+}
+
+/** 分层回调 + 预留层提供者：agent 在 reserveNextCall 里读 reserveLimits 接线。 */
+export type TieredCapCheck = ((runSpentUsd: number | null, runTokens: number) => { exceeded: boolean; message: string } | null) & {
+  reserveLimits?: () => ReserveLimit[];
+};
+
 export function makeTieredCapCheck(
   home: string,
   agent: string,
   holder?: TieredCtxHolder,
-): (runSpentUsd: number | null, runTokens: number) => { exceeded: boolean; message: string } | null {
-  return (runSpentUsd, runTokens) => {
+): TieredCapCheck {
+  const check: TieredCapCheck = (runSpentUsd, runTokens) => {
     let ev: TieredEvaluation;
     try {
       ev = evaluateTieredCaps(home, { agent, inProgressUsd: runSpentUsd, inProgressTokens: runTokens });
@@ -784,6 +838,10 @@ export function makeTieredCapCheck(
     } catch { /* 暂停记录写不上不拦中止 */ }
     return { exceeded: true, message: tieredExceededMessage(ev) };
   };
+  // 第 45 批：把预留层挂在回调上，现有调用方（cli/bot）零改动，
+  // agent 的 reserveNextCall 读它把 tiered 层传进 budget.reserve。
+  check.reserveLimits = () => tieredReserveLimits(home, agent);
+  return check;
 }
 
 // ---------------------------------------------------------------------------

@@ -22,8 +22,9 @@
 //   单个账本文件不能重置计数（边界见 readAttempts 注释）。
 // - 条目名明文存储（list_names 无需解锁）；密钥值绝不进日志/报错。
 import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { withFileLock } from "./fileLock.ts";
 
 export const VAULT_VERSION = 1;
 /** 新密码箱的 PBKDF2 次数（OWASP 对 SHA-256 的建议值，审查报告第 1 项）。 */
@@ -218,6 +219,15 @@ export class Vault {
     if (this.isLocked) throw new VaultError("密码箱未解锁，请先解锁");
   }
 
+  /**
+   * 第 45 批：密码箱写临界区（限流计数、init、add/remove/改密码/
+   * 迭代升级共用一把锁）。锁不可重入——内部一律用 *Locked 版本，
+   * PBKDF2 派生放在锁外（预记失败后释放锁再派生，见 unlock）。
+   */
+  private withVaultLock<T>(fn: () => T): T {
+    return withFileLock(dirname(this.path) || ".", "vault", fn, { label: "密码箱" });
+  }
+
   // -- 解锁限流（审查报告第 2 项）：状态落盘，跨进程生效 --
   // 第 43 批 fail-closed 口径：
   // - 账本文件不存在 = 没失败过/已清零（ENOENT 才回零）；
@@ -288,7 +298,7 @@ export class Vault {
     vaultAttemptsMemory.set(this.path, { ...state });
     for (const path of [this.attemptsPath(), this.attemptsMirrorPath()]) {
       try {
-        const tmp = `${path}.${process.pid}.tmp`;
+        const tmp = `${path}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`;
         writeFileSync(tmp, JSON.stringify(state) + "\n", "utf-8");
         if (process.platform !== "win32") {
           try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
@@ -305,9 +315,16 @@ export class Vault {
     return remaining > 0 ? remaining : 0;
   }
 
-  private recordFailedAttempt(): void {
+  /**
+   * 第 45 批：尝试前锁内预记一次失败（先记账再派生验证）。旧口径
+   * 派生失败后才计数，并行猜测的每一路都读到同一个旧计数、一起
+   * 稀释限流；现在计数在派生前就落盘，成功后再清零。锁死中直接
+   * 返回 false 不计数、不派生。调用方须已持 vault 锁。
+   */
+  private preRecordAttemptLocked(): boolean {
     const now = this.clock();
     const state = this.readAttempts();
+    if (state.lockoutUntil > now) return false;
     // 失败计数不清零（只在成功解锁时清）：锁死期过后再错，锁死时长翻倍。
     const failed = state.failed + 1;
     let lockoutUntil = state.lockoutUntil;
@@ -319,9 +336,15 @@ export class Vault {
       lockoutUntil = now + backoff;
     }
     this.writeAttempts({ failed, lockoutUntil });
+    return true;
   }
 
   private clearFailedAttempts(): void {
+    this.withVaultLock(() => this.clearFailedAttemptsLocked());
+  }
+
+  /** 调用方须已持 vault 锁。 */
+  private clearFailedAttemptsLocked(): void {
     // 只在成功解锁/改密码后调用：主账本、镜像、进程内记忆一起清。
     vaultAttemptsMemory.delete(this.path);
     vaultAttemptsCorruptWarned.delete(this.path);
@@ -331,11 +354,18 @@ export class Vault {
   }
 
   /** 旧密码箱（200k）成功解锁后自动升级到 600k：重算全部条目再保存。 */
-  private upgradeIterations(password: string, doc: VaultDoc): void {
+  private upgradeIterations(password: string, _doc: VaultDoc): void {
     try {
+      // 第 45 批：锁内重读现表再升级——并发 add 的新条目不被旧快照
+      // 整表覆盖丢掉；别的进程已升级/改密码就跳过。派生在锁内做
+      // （低频、约 0.6 秒，锁超时 10 秒够用）。
+      this.withVaultLock(() => {
+      const doc = this.load();
+      if ((doc.iterations ?? PBKDF2_ITERATIONS_LEGACY) >= PBKDF2_ITERATIONS) return;
       const oldIterations = doc.iterations ?? PBKDF2_ITERATIONS_LEGACY;
       const oldSalt = Buffer.from(doc.salt, "hex");
       const oldKeys = deriveKeys(password, oldSalt, oldIterations);
+      if (verifier(oldKeys.macKey) !== doc.verifier) return; // 并发改了密码：本次解锁的密钥已过期，不动现表
       const plaintexts: Record<string, Buffer> = {};
       for (const [name, entry] of Object.entries(doc.entries)) {
         plaintexts[name] = decryptEntry(oldKeys.encKey, oldKeys.macKey, entry);
@@ -352,6 +382,7 @@ export class Vault {
       this.save(doc);
       this.encKey = newKeys.encKey;
       this.macKey = newKeys.macKey;
+      });
     } catch (err: unknown) {
       // 升级失败不影响本次解锁：旧密码箱照常用，下次解锁再试一次。
       console.error(`密码箱升级到 ${PBKDF2_ITERATIONS} 次 PBKDF2 失败（下次解锁再试）：${err instanceof Error ? err.message : String(err)}`);
@@ -387,13 +418,13 @@ export class Vault {
     return d;
   }
 
-  private save(doc: VaultDoc): void {
+  private save(doc: VaultDoc, exclusive = false): void {
     const parent = dirname(this.path);
     mkdirSync(parent, { recursive: true });
     if (process.platform !== "win32") {
       try { chmodSync(parent, 0o700); } catch { /* ignore */ }
     }
-    const tmp = join(parent, `.${"vault.json"}.tmp-${process.pid}`);
+    const tmp = join(parent, `.${"vault.json"}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
     try {
       // Python 版：json.dump(indent=2, sort_keys=True) + "\n"。
       const sorted: Record<string, unknown> = {};
@@ -406,7 +437,20 @@ export class Vault {
       if (process.platform !== "win32") {
         try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
       }
-      renameSync(tmp, this.path);
+      if (exclusive) {
+        // 第 45 批：init 排他落盘——link 原子创建，目标已存在就
+        // EEXIST，绝不 rename 覆盖并发刚建好的密码箱。
+        try {
+          linkSync(tmp, this.path);
+        } catch (err: unknown) {
+          if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+            throw new VaultError(`密码箱已存在：${this.path}`);
+          }
+          throw err;
+        }
+      } else {
+        renameSync(tmp, this.path);
+      }
     } finally {
       try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     }
@@ -419,13 +463,16 @@ export class Vault {
     if (!password || password.length < MIN_MASTER_PASSWORD_LENGTH) {
       throw new VaultError(`主密码至少 ${MIN_MASTER_PASSWORD_LENGTH} 位`);
     }
-    if (existsSync(this.path)) throw new VaultError(`密码箱已存在：${this.path}`);
     const salt = randomBytes(SALT_LEN);
     const { encKey, macKey } = deriveKeys(password, salt, PBKDF2_ITERATIONS);
     const doc: VaultDoc = { version: VAULT_VERSION, salt: salt.toString("hex"), verifier: verifier(macKey), iterations: PBKDF2_ITERATIONS, entries: {} };
-    this.save(doc);
-    // 新箱不继承旧箱残留的限流计数（旧 vault.json 已被删时账本可能还在）。
-    this.clearFailedAttempts();
+    // 第 45 批：锁内查存在 + link 排他落盘，并发 init 只有一个成功。
+    this.withVaultLock(() => {
+      if (existsSync(this.path)) throw new VaultError(`密码箱已存在：${this.path}`);
+      this.save(doc, true);
+      // 新箱不继承旧箱残留的限流计数（旧 vault.json 已被删时账本可能还在）。
+      this.clearFailedAttemptsLocked();
+    });
     this.encKey = encKey;
     this.macKey = macKey;
     this.cacheFingerprint = vaultCacheFingerprint(this.path, doc.salt, PBKDF2_ITERATIONS, doc.verifier, password);
@@ -453,22 +500,29 @@ export class Vault {
       const expected = Buffer.from(doc.verifier, "hex");
       const actual = Buffer.from(verifier(cached.macKey), "hex");
       if (expected.length === actual.length && timingSafeEqual(expected, actual)) {
-        this.clearFailedAttempts();
-        this.encKey = Buffer.from(cached.encKey);
-        this.macKey = Buffer.from(cached.macKey);
-        this.cacheFingerprint = fingerprint;
-        return true;
+        // 缓存命中验证是同步 HMAC、无派生窗口：锁内查锁死+清零即可，
+        // 不必预记（错密码永远走不到缓存命中）。
+        return this.withVaultLock(() => {
+          if (this.lockoutRemainingMs() > 0) return false;
+          this.clearFailedAttemptsLocked();
+          this.encKey = Buffer.from(cached.encKey);
+          this.macKey = Buffer.from(cached.macKey);
+          this.cacheFingerprint = fingerprint;
+          return true;
+        });
       }
       vaultKeyCache.delete(fingerprint);
     } else if (cached) {
       vaultKeyCache.delete(fingerprint);
     }
+    // 第 45 批：派生前锁内预记失败——并行猜测每一路都先落计数，
+    // 不再一起读旧计数稀释限流；成功后清零，失败已记账不重复记。
+    if (!this.withVaultLock(() => this.preRecordAttemptLocked())) return false;
     const { encKey, macKey } = deriveKeys(password, salt, iterations);
     const expected = Buffer.from(doc.verifier, "hex");
     const actual = Buffer.from(verifier(macKey), "hex");
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
       this.encKey = this.macKey = null;
-      this.recordFailedAttempt();
       return false;
     }
     this.clearFailedAttempts();
@@ -494,12 +548,19 @@ export class Vault {
     if (!NAME_PATTERN.test(name)) {
       throw new VaultError(`名字不合法：${name}（只允许字母、数字、_ . -）`);
     }
-    const doc = this.load();
-    if (name in doc.entries && !overwrite) {
-      throw new VaultError(`已存在：${name}（覆盖请用 overwrite=True）`);
-    }
-    doc.entries[name] = encryptEntry(this.encKey!, this.macKey!, Buffer.from(secret, "utf-8"));
-    this.save(doc);
+    // 第 45 批：锁内重读-改-写，并发 add/remove 不互相覆盖；
+    // verifier 对不上说明并发改过密码，本进程密钥已过期，拒绝写坏现表。
+    this.withVaultLock(() => {
+      const doc = this.load();
+      if (verifier(this.macKey!) !== doc.verifier) {
+        throw new VaultError("密码箱已被其他进程修改（主密码已变更），请重新解锁后再试");
+      }
+      if (name in doc.entries && !overwrite) {
+        throw new VaultError(`已存在：${name}（覆盖请用 overwrite=True）`);
+      }
+      doc.entries[name] = encryptEntry(this.encKey!, this.macKey!, Buffer.from(secret, "utf-8"));
+      this.save(doc);
+    });
   }
 
   get(name: string): string | null {
@@ -512,10 +573,15 @@ export class Vault {
 
   remove(name: string): void {
     this.requireUnlocked();
-    const doc = this.load();
-    if (!(name in doc.entries)) throw new VaultError(`没有这条：${name}`);
-    delete doc.entries[name];
-    this.save(doc);
+    this.withVaultLock(() => {
+      const doc = this.load();
+      if (verifier(this.macKey!) !== doc.verifier) {
+        throw new VaultError("密码箱已被其他进程修改（主密码已变更），请重新解锁后再试");
+      }
+      if (!(name in doc.entries)) throw new VaultError(`没有这条：${name}`);
+      delete doc.entries[name];
+      this.save(doc);
+    });
   }
 
   /** 只列名字（明文存储），无需解锁，绝不暴露密钥值。 */
@@ -542,28 +608,41 @@ export class Vault {
       throw new VaultError("密码箱文件已损坏：salt 无效");
     }
     const oldIterations = doc.iterations ?? PBKDF2_ITERATIONS_LEGACY;
+    // 第 45 批：与 unlock 同口径，派生前锁内预记失败防并行猜旧口令。
+    if (!this.withVaultLock(() => this.preRecordAttemptLocked())) {
+      throw new VaultError("密码箱已锁定（解锁失败次数过多或限流账本损坏），请稍后再试");
+    }
     const oldKeys = deriveKeys(oldPassword, oldSalt, oldIterations);
     const expected = Buffer.from(doc.verifier, "hex");
     const actual = Buffer.from(verifier(oldKeys.macKey), "hex");
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
-      this.recordFailedAttempt();
       throw new VaultError("旧主密码错误");
-    }
-    this.clearFailedAttempts();
-    const plaintexts: Record<string, Buffer> = {};
-    for (const [name, entry] of Object.entries(doc.entries)) {
-      plaintexts[name] = decryptEntry(oldKeys.encKey, oldKeys.macKey, entry);
     }
     const newSalt = randomBytes(SALT_LEN);
     const newKeys = deriveKeys(newPassword, newSalt, PBKDF2_ITERATIONS);
-    doc.salt = newSalt.toString("hex");
-    doc.verifier = verifier(newKeys.macKey);
-    doc.iterations = PBKDF2_ITERATIONS;
-    doc.entries = {};
-    for (const [name, plain] of Object.entries(plaintexts)) {
-      doc.entries[name] = encryptEntry(newKeys.encKey, newKeys.macKey, plain);
-    }
-    this.save(doc);
+    // 锁内重读现表再换钥：并发 add 的条目不丢；现表 verifier 已变
+    // （并发改过密码）就拒绝，不拿旧口令覆盖新密码箱。
+    this.withVaultLock(() => {
+      const fresh = this.load();
+      if (verifier(oldKeys.macKey) !== fresh.verifier) {
+        throw new VaultError("密码箱已被其他进程修改（主密码已变更），请重新解锁后再试");
+      }
+      const plaintexts: Record<string, Buffer> = {};
+      for (const [name, entry] of Object.entries(fresh.entries)) {
+        plaintexts[name] = decryptEntry(oldKeys.encKey, oldKeys.macKey, entry);
+      }
+      fresh.salt = newSalt.toString("hex");
+      fresh.verifier = verifier(newKeys.macKey);
+      fresh.iterations = PBKDF2_ITERATIONS;
+      fresh.entries = {};
+      for (const [name, plain] of Object.entries(plaintexts)) {
+        fresh.entries[name] = encryptEntry(newKeys.encKey, newKeys.macKey, plain);
+      }
+      this.save(fresh);
+      this.clearFailedAttemptsLocked();
+      doc.salt = fresh.salt;
+      doc.verifier = fresh.verifier;
+    });
     this.encKey = newKeys.encKey;
     this.macKey = newKeys.macKey;
     evictVaultKeyCacheForPath(this.path);

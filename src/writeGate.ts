@@ -22,6 +22,7 @@ import { getTeam } from "./team.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { withFileLock } from "./fileLock.ts";
 
 export class WriteGateError extends Error {}
 
@@ -124,7 +125,17 @@ export function appendWriteGateAudit(home: string, entry: Record<string, unknown
   }
 }
 
-/** 清掉过期租约（返回清掉的数量）；清掉的每条记一笔审计。 */
+/**
+ * 写者门账本锁（第 45 批）：申请/归还/移交/查门/列举（含过期清理）
+ * 的判定与落盘同临界区，多进程同时抢同一文件写者名额只有一个赢，
+ * 过期清理不重复记审计。锁不可重入：内部实现拆 *Locked 版，公开
+ * 函数套锁后调；团队账本校验（getTeam）在锁外做。
+ */
+function withGateLock<T>(home: string, fn: () => T): T {
+  return withFileLock(resolveNyraHome(home), "write-gate-ledger", fn, { label: "单写者门账本" });
+}
+
+/** 清掉过期租约（返回清掉的数量）；清掉的每条记一笔审计。调用方须持门锁。 */
 function pruneExpired(home: string, store: WriteGateStore): number {
   const now = Date.now();
   const kept: WriteLease[] = [];
@@ -154,6 +165,10 @@ export type LeaseResult =
  * grantedBy 只记“谁批的”（参谋长或持有者本人续期）。
  */
 export function acquireWriteLease(home: string, teamId: string, file: string, holder: string, grantedBy: string): LeaseResult {
+  return withGateLock(home, () => acquireWriteLeaseLocked(home, teamId, file, holder, grantedBy));
+}
+
+function acquireWriteLeaseLocked(home: string, teamId: string, file: string, holder: string, grantedBy: string): LeaseResult {
   const store = loadWriteGateStore(home);
   pruneExpired(home, store);
   const existing = findLease(store, teamId, file);
@@ -178,12 +193,16 @@ export function acquireWriteLease(home: string, teamId: string, file: string, ho
 
 /** 归还租约：只有持有者本人或参谋长能还；没租约返回 false。 */
 export function releaseWriteLease(home: string, teamId: string, file: string, holder: string, byChief = false): boolean {
+  const team = getTeam(home, teamId);
+  const isChief = team !== null && team.chief === holder;
+  return withGateLock(home, () => releaseWriteLeaseLocked(home, teamId, file, holder, byChief, isChief));
+}
+
+function releaseWriteLeaseLocked(home: string, teamId: string, file: string, holder: string, byChief: boolean, isChief: boolean): boolean {
   const store = loadWriteGateStore(home);
   pruneExpired(home, store);
   const existing = findLease(store, teamId, file);
   if (!existing) return false;
-  const team = getTeam(home, teamId);
-  const isChief = team !== null && team.chief === holder;
   if (existing.holder !== holder && !byChief && !isChief) return false;
   store.leases = store.leases.filter((l) => l !== existing);
   saveWriteGateStore(home, store);
@@ -202,6 +221,10 @@ export function transferWriteLease(home: string, teamId: string, file: string, f
   if (!isChief && by !== from) {
     return { granted: false, holder: from, reason: `只有参谋长 ${team.chief} 或当前持有者 ${from} 能移交 ${file} 的写者名额` };
   }
+  return withGateLock(home, () => transferWriteLeaseLocked(home, teamId, file, from, to, by));
+}
+
+function transferWriteLeaseLocked(home: string, teamId: string, file: string, from: string, to: string, by: string): LeaseResult {
   const store = loadWriteGateStore(home);
   pruneExpired(home, store);
   const existing = findLease(store, teamId, file);
@@ -244,19 +267,23 @@ export function checkWriteGate(home: string, teamId: string, file: string, agent
   if (key === null) return { decision: "allow", holder: agent };
   const team = getTeam(home, teamId);
   if (!team) throw new WriteGateError(`找不到团队 ${teamId}`);
+  return withGateLock(home, () => checkWriteGateLocked(home, teamId, key, agent, team.chief));
+}
+
+function checkWriteGateLocked(home: string, teamId: string, key: string, agent: string, chief: string): GateCheck {
   const store = loadWriteGateStore(home);
   pruneExpired(home, store);
   const existing = findLease(store, teamId, key);
   if (!existing) {
-    if (agent === team.chief) {
+    if (agent === chief) {
       // 只放行、不占名额：租约由调用方在写操作真落地后记（grantOnWrite）。
       // 查门时就占名额会让一次被模式/审批拦下的写白白占租约一小时。
       return { decision: "allow", holder: agent, grantOnWrite: true };
     }
     return {
       decision: "deny",
-      holder: team.chief,
-      reason: `文件 ${key} 的写者名额在参谋长 ${team.chief} 手里，请参谋长先移交（delegate 时把文件列进 write_files，或跑 nyra team writer transfer）`,
+      holder: chief,
+      reason: `文件 ${key} 的写者名额在参谋长 ${chief} 手里，请参谋长先移交（delegate 时把文件列进 write_files，或跑 nyra team writer transfer）`,
     };
   }
   if (existing.holder === agent) return { decision: "allow", holder: agent };
@@ -269,13 +296,19 @@ export function checkWriteGate(home: string, teamId: string, file: string, agent
 
 /** 列出一个团队当前持有的租约（新的在后）；过期租约先清掉。 */
 export function listWriteLeases(home: string, teamId: string): WriteLease[] {
-  const store = loadWriteGateStore(home);
-  if (pruneExpired(home, store) > 0) saveWriteGateStore(home, store);
-  return store.leases.filter((l) => l.teamId === teamId);
+  return withGateLock(home, () => {
+    const store = loadWriteGateStore(home);
+    if (pruneExpired(home, store) > 0) saveWriteGateStore(home, store);
+    return store.leases.filter((l) => l.teamId === teamId);
+  });
 }
 
 /** 释放某人在某团队名下持有的全部租约（委派结束时调用，名额回参谋长）；返回释放条数。 */
 export function releaseAllWriterLeases(home: string, teamId: string, holder: string, by?: string): number {
+  return withGateLock(home, () => releaseAllWriterLeasesLocked(home, teamId, holder, by));
+}
+
+function releaseAllWriterLeasesLocked(home: string, teamId: string, holder: string, by?: string): number {
   const store = loadWriteGateStore(home);
   const held = store.leases.filter((l) => l.teamId === teamId && l.holder === holder);
   if (held.length === 0) return 0;

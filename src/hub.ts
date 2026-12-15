@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { recordStandaloneEvent } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { withFileLock } from "./fileLock.ts";
 
 // ---------------------------------------------------------------- 设备注册
 
@@ -363,48 +364,68 @@ export function isDeviceBusy(home: string, deviceId: string): boolean {
   );
 }
 
-export function updateHubTask(home: string, taskId: string, patch: Partial<HubTask>): HubTask | null {
+/** Hub 任务终态：进了终态不可迁出（第 45 批）。 */
+const HUB_TASK_TERMINAL: ReadonlySet<HubTaskStatus> = new Set(["done", "failed", "timeout", "stopped", "busy"]);
+
+export function isHubTaskTerminal(status: HubTaskStatus): boolean {
+  return HUB_TASK_TERMINAL.has(status);
+}
+
+/**
+ * 锁内更新（调用方须已持 hub 锁）：终态任务原样返回 changed=false，
+ * 不追加新行——并发 stop/finish 只有一个先到者落终态，后到者不能
+ * 把 stopped 盖成 done（或反之）。
+ */
+function updateHubTaskLocked(home: string, taskId: string, patch: Partial<HubTask>): { task: HubTask; changed: boolean } | null {
   const tasks = readHubTasks(home);
   const t = tasks.find((x) => x.taskId === taskId);
   if (!t) return null;
+  if (isHubTaskTerminal(t.status)) return { task: t, changed: false };
   Object.assign(t, patch);
   // 账本是 append-only：更新写一条新记录，读时后一条覆盖前一条。
   appendHubTask(home, t);
-  return t;
+  return { task: t, changed: true };
+}
+
+export function updateHubTask(home: string, taskId: string, patch: Partial<HubTask>): HubTask | null {
+  return withFileLock(hubDir(home), "hub", () => updateHubTaskLocked(home, taskId, patch)?.task ?? null, { label: "Hub 账本" });
 }
 
 /** 任务做完：状态置 done，return_to = 开始时的 App（设备做完回起始 App）。 */
 export function finishHubTask(home: string, taskId: string, resultSummary: string, now = Date.now()): HubTask | null {
-  const task = readHubTasks(home).find((t) => t.taskId === taskId);
-  if (!task) return null;
-  const updated = updateHubTask(home, taskId, {
-    status: isHubTaskExpired(task, now) ? "timeout" : "done",
-    resultSummary,
-    returnTo: task.startApp,
-  });
-  if (updated) {
+  const outcome = withFileLock(hubDir(home), "hub", () => {
+    const task = readHubTasks(home).find((t) => t.taskId === taskId);
+    if (!task) return null;
+    return updateHubTaskLocked(home, taskId, {
+      status: isHubTaskExpired(task, now) ? "timeout" : "done",
+      resultSummary,
+      returnTo: task.startApp,
+    });
+  }, { label: "Hub 账本" });
+  if (outcome?.changed) {
     recordStandaloneEvent(home, "hub_task_finished", {
-      task_id: updated.taskId,
-      status: updated.status,
-      device_id: updated.targetDevice,
+      task_id: outcome.task.taskId,
+      status: outcome.task.status,
+      device_id: outcome.task.targetDevice,
     });
   }
-  return updated;
+  return outcome?.task ?? null;
 }
 
 export function stopHubTask(home: string, taskId: string, reason?: string): HubTask | null {
-  const updated = updateHubTask(home, taskId, {
-    status: "stopped",
-    resultSummary: reason ?? "用户叫停",
-  });
-  if (updated) {
+  const outcome = withFileLock(hubDir(home), "hub", () =>
+    updateHubTaskLocked(home, taskId, {
+      status: "stopped",
+      resultSummary: reason ?? "用户叫停",
+    }), { label: "Hub 账本" });
+  if (outcome?.changed) {
     recordStandaloneEvent(home, "hub_task_finished", {
-      task_id: updated.taskId,
-      status: updated.status,
-      device_id: updated.targetDevice,
+      task_id: outcome.task.taskId,
+      status: outcome.task.status,
+      device_id: outcome.task.targetDevice,
     });
   }
-  return updated;
+  return outcome?.task ?? null;
 }
 
 /**
@@ -417,24 +438,23 @@ export function applyHubTaskResult(
   status: "done" | "failed" | "stopped" | "timeout",
   resultSummary: string,
 ): HubTask | null {
-  const task = readHubTasks(home).find((t) => t.taskId === taskId);
-  if (!task) return null;
-  if (task.status === "done" || task.status === "failed" || task.status === "stopped" || task.status === "timeout") {
-    return task;
-  }
-  const updated = updateHubTask(home, taskId, {
-    status,
-    resultSummary,
-    returnTo: status === "done" ? task.startApp : task.returnTo,
-  });
-  if (updated) {
+  const outcome = withFileLock(hubDir(home), "hub", () => {
+    const task = readHubTasks(home).find((t) => t.taskId === taskId);
+    if (!task) return null;
+    return updateHubTaskLocked(home, taskId, {
+      status,
+      resultSummary,
+      returnTo: status === "done" ? task.startApp : task.returnTo,
+    });
+  }, { label: "Hub 账本" });
+  if (outcome?.changed) {
     recordStandaloneEvent(home, "hub_task_finished", {
-      task_id: updated.taskId,
-      status: updated.status,
-      device_id: updated.targetDevice,
+      task_id: outcome.task.taskId,
+      status: outcome.task.status,
+      device_id: outcome.task.targetDevice,
     });
   }
-  return updated;
+  return outcome?.task ?? null;
 }
 
 // ---------------------------------------------------------------- 审批回原设备
@@ -514,11 +534,18 @@ export function requestHubApproval(home: string, input: {
 
 /** 决定审批；决定后原设备可读到结果（readHubApprovals 按 approvalId 取最新）。 */
 export function decideHubApproval(home: string, approvalId: string, approved: boolean): HubApproval | null {
-  const approvals = readHubApprovals(home);
-  const a = approvals.find((x) => x.approvalId === approvalId);
-  if (!a || a.status !== "pending") return null;
-  const updated: HubApproval = { ...a, status: approved ? "approved" : "denied", decidedAt: new Date().toISOString() };
-  appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), updated);
+  // 第 45 批：锁内 CAS——并发双决定只有一个落盘，后到者读到终态
+  // 返回 null，deny 不会被后到的 approve 盖掉（或反之）。
+  const updated = withFileLock(hubDir(home), "hub", () => {
+    const approvals = readHubApprovals(home);
+    const a = approvals.find((x) => x.approvalId === approvalId);
+    if (!a || a.status !== "pending") return null;
+    const next: HubApproval = { ...a, status: approved ? "approved" : "denied", decidedAt: new Date().toISOString() };
+    ensureHubDir(home);
+    appendJsonl0600(join(hubDir(home), HUB_APPROVALS_FILE), next);
+    return next;
+  }, { label: "Hub 账本" });
+  if (!updated) return null;
   recordStandaloneEvent(home, "hub_approval_decided", {
     approval_id: updated.approvalId,
     approved: updated.status === "approved",
