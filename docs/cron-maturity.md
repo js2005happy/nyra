@@ -41,7 +41,7 @@ nyra cron hold clear --yes   # 强制清掉 hold 戳（只清戳，不动成本�
 
 ## 事故账
 
-漏跑 / 补跑 / 配额 hold / 释放 / 失败统一记进一份事故账本 `~/.nyra/cron-incidents.jsonl`（append-only，0600，最多留 500 条，超了截到最近 500 条；坏行读时跳过）：
+漏跑 / 补跑 / 配额 hold / 释放 / 失败统一记进一份事故账本 `~/.nyra/cron-incidents.jsonl`（append-only，0600；达段上限分段轮转、只分段不删行，归档段与清单在同目录；坏行读时跳过）：
 
 ```sh
 nyra cron incidents                                        # 最近 20 条（新的在前）

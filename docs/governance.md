@@ -1355,3 +1355,62 @@ agent 任务同步等待且上限=1 时可能互等到取消（acquire
 导出总字节、知识/记忆导入整读、低频账本约 30 种未接
 分段、sessions/*.jsonl 与记忆条目保留、语音/视频落盘
 清扫、磁盘水位守卫、eval 子进程累积仍为登记项。
+
+## 解析深度与扫描放大纪律（第 56 批）
+
+- **算法先行，长度闸纵深**：glob 三处指数回溯（技能 paths
+  `**` 递归、权限规则 path glob、policy `*` 转 RegExp）实测
+  9–32 字 pattern 打出 12–21 秒——前两处 rec 加 memo、policy
+  删 RegExp 复用单星贪心，语义不变；入口再加长度/条数闸
+  （specifier ≤1024、规则数 deny>ask>allow 占名额防 allow
+  洪泛挤掉 deny、技能 paths ≤32 条、policy when/深度/规则数）。
+  正则长度闸挡不住回溯（`(a+)+$` 7 字即指数）：共享
+  `regexPatternProblem` 拒绝反向引用与嵌套量词组（启发式、
+  误伤明示改写），grep/干预规则/输出 schema 编译前统一过，
+  匹配输入上限 `NYRA_LIMIT_REGEX_INPUT_CHARS` 默认 65536。
+- **形状预检在递归之前**：`jsonShapeProblem` 迭代式查深度
+  （`JSON_MAX_DEPTH` 默认 32）与节点数（`JSON_MAX_NODES`
+  默认 20000）；workflow 定义字节闸 1MiB+JSON 形状预检+
+  steps/branches 长度前移（此前 hasApprove 递归在深度闸前
+  RangeError 穿透、步数后验）；teamPack YAML 解析线程化
+  深度/节点预算（flow 嵌套平方级，事后预检救不了）、条目
+  条数与字段长度闸、账本读前大小闸（超限抛错不返回空表，
+  防 save 静默覆盖）。
+- **扫描不跟软链、计数封顶、截断可见**：repoMap 改 lstat
+  （软链目录不递归、软链文件仅区内 canonical 才收，此前
+  2 条自指软链挂死整轮、软链逃逸读区外签名），深度/条目/
+  候选文件三闸+只读文件头部，截断说明拼进注入段。技能
+  文件 stat 先行/扫描数/索引总量/全文总量（系统段与路径
+  触发共用运行级预算，路径触发在工具出口截断之后不再裸奔）/
+  内联命令数闸。notes 标题只读头部、扫描文件数/字节/单文件
+  三闸、append 不再整读整写。知识库 addFile/addText/addDir
+  预算、appendNotes 尾读、listBases 流式计数、loadNotes
+  大小闸、PDF 累计膨胀预算（此前单流封顶、流个数无界）。
+  记忆导入字节/条目闸+去重 Set+批量追加只同步索引一次
+  （此前每条全量同步 O(N²)）、本地记忆总量闸、导入存档
+  保留份数。媒体 stat 先行（图/帧/音频此前整读后才验上限）、
+  视觉总量闸、字幕字节闸（yt-dlp --max-filesize+stat+文本
+  截断）、setup/TTS 流式封顶。office 导出上限钳区间、
+  构建前预估总量拒绝（此前整包构建完才验）、cells 顶、
+  列宽单遍。
+- **低频账本接分段**：41 本审计/记账账本接 54 批分段轮转
+  （含 intervention/cron-incidents 删 prune 换全保留语义）；
+  须读全历史的读者同步改读全部段，缺段计 skipped 或
+  fail-closed（admission 导出缺段拒绝、guard 限流计数缺段
+  按不可证处理防轮转瞬间 fail-open）。eval 子进程输出
+  字节计数超限杀进程显式拒绝（截断会坏 JSON，不用截断）。
+
+诚实边界（登记未修）：状态账本不接分段（approval-cards、
+inbox、dry-runs、memory-tidy、shadow index、knowledge
+notes、memory-entries、semantic-facts、runs events、
+sessions、MEMORY.md——轮转即丢状态或破坏原地重写，须
+压缩快照设计）；telemetry-spans/dream-runs/hub 账本已有
+自有封顶、帧文件序号语义、shadow-runs clear 语义、
+handover changelog 人读文件不接；正则复杂度是启发式
+（交替重叠粗判会误伤、非常规回溯形态可能漏检），后端
+grep 分支未加复杂度自验（GNU grep -E+超时，schema 长度
+闸两分支都生效）；system 注入无总量硬截（只封技能段，
+全局 AGENTS/Soul/文风段源头未全封，硬截会截机主规则）；
+Hub 账本非终态积压、sessions/记忆条目保留、语音/视频
+落盘清扫、磁盘水位守卫仍为登记项；loadTeamPacks/
+readJsonLedger 超限抛错的 CLI 呈现未逐处打磨。

@@ -89,8 +89,8 @@ nyra intervention test --bus <总线> --sender <名> --sender-kind owner|peer|bo
 
 ## 审计与事件
 
-- 审计 `~/.nyra/intervention-audit.jsonl`（append-only 0600，超 2000
-  行只留最近 1000 行）：每条命中的规则记一行——时间、消息 id、总线、
+- 审计 `~/.nyra/intervention-audit.jsonl`（append-only 0600；达段上限
+  分段轮转、只分段不删行）：每条命中的规则记一行——时间、消息 id、总线、
   发送者、动作、规则 id、文本指纹（SHA-256 前 16 位）、文本长度、
   judge 评分（有才记）。**绝不记消息原文**。
 - 运行事件（`src/runs.ts` 的 EVENT_FIELDS，只记元数据与指纹）：
