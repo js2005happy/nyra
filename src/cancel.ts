@@ -85,7 +85,7 @@ export class CancelController {
 export function combineSignals(signals: Array<AbortSignal | undefined | null>): AbortSignal {
   const live = signals.filter((s): s is AbortSignal => !!s);
   if (live.length === 0) return new AbortController().signal;
-  if (live.length === 1) return live[0];
+  if (live.length === 1) return live[0]!;
   const controller = new AbortController();
   for (const s of live) {
     if (s.aborted) {

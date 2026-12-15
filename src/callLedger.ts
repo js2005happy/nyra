@@ -369,7 +369,7 @@ export function reconstructRecordingTimeline(session: SessionRow, consentEvents:
   let on = false;
   let startedAt: string | null = null;
   for (let i = 0; i < points.length; i++) {
-    const atMs = points[i];
+    const atMs = points[i]!;
     const active = activeAt(atMs);
     const nowOn = active.length > 0 && active.every((m) => consentAt(m.identity, Date.parse(m.joined_at), atMs));
     if (nowOn !== on) {
@@ -379,13 +379,13 @@ export function reconstructRecordingTimeline(session: SessionRow, consentEvents:
       else startedAt = null;
     }
     if (i + 1 < points.length) {
-      const nextMs = points[i + 1];
+      const nextMs = points[i + 1]!;
       if (on && nextMs > atMs) seconds += (nextMs - atMs) / 1000;
     }
   }
   // 当前是否在录：会话已结束则不在录；结束时若还在录，补一个停录变迁。
   const allowed = session.ended_at ? false : on;
-  if (session.ended_at && transitions.length > 0 && transitions[transitions.length - 1].on) {
+  if (session.ended_at && transitions.length > 0 && transitions[transitions.length - 1]!.on) {
     transitions.push({ at: session.ended_at, on: false });
   }
   return { seconds: Math.round(seconds), allowed, startedAt: allowed ? startedAt : null, transitions };
@@ -611,7 +611,7 @@ export function syncCallLedger(home: string, nowIso?: string): { created: number
     if (!session) continue;
     const timeline = reconstructRecordingTimeline(session, readConsentEvents(home, session.id), now);
     for (let i = entry.recordingTransitionsRecorded; i < timeline.transitions.length; i++) {
-      const tr = timeline.transitions[i];
+      const tr = timeline.transitions[i]!;
       if (tr.on) {
         recordCallLedgerEvent(home, "call_recording_started", { call: entry.id, started_at: tr.at });
       } else {

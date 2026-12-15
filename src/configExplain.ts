@@ -89,7 +89,7 @@ export function explainAll(input: ExplainInput): CapabilityExplain[] {
           ? `已开启（来源：${flagOn ? "features.tool_search" : "tool_search.enabled"}）`
           : "未开启：MCP 工具超过 8 个时仍会自动开启",
     });
-    if (conflict) out[out.length - 1].note += "；注意有两处都开着，改一处不会关掉";
+    if (conflict) out[out.length - 1]!.note += "；注意有两处都开着，改一处不会关掉";
   }
 
   // 2) 跨会话回忆

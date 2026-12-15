@@ -93,7 +93,7 @@ export interface SpawnResult {
 }
 
 function defaultSpawn(argv: string[], cwd: string, timeoutMs: number): SpawnResult {
-  const r = spawnSync(argv[0], argv.slice(1), {
+  const r = spawnSync(argv[0]!, argv.slice(1), {
     cwd, timeout: timeoutMs, encoding: "utf-8", maxBuffer: 1024 * 1024,
     env: minimalEnv(), windowsHide: true,
   });

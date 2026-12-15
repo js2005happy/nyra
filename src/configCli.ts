@@ -10,8 +10,8 @@ import { t } from "./i18n.ts";
 import { exportConfig, previewImport, formatImportPreview } from "./configTransfer.ts";
 
 interface Args {
-  sub?: string;
-  file?: string;
+  sub?: string | undefined;
+  file?: string | undefined;
   out: string | null;
   includeSecrets: boolean;
   dryRun: boolean;
@@ -22,7 +22,7 @@ function parse(argv: string[]): Args {
   const a: Args = { out: null, includeSecrets: false, dryRun: false, allowDangerous: false };
   const pos: string[] = [];
   for (let i = 0; i < argv.length; i++) {
-    const t = argv[i];
+    const t = argv[i]!;
     if (t === "--out") a.out = argv[++i] ?? null;
     else if (t === "--include-secrets") a.includeSecrets = true;
     else if (t === "--dry-run") a.dryRun = true;

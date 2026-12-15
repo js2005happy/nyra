@@ -274,7 +274,7 @@ export class AccountStore implements AccountDirectory {
     const account: Account = {
       id: newId(),
       email,
-      name: (input.name ?? "").trim() || email.split("@")[0],
+      name: (input.name ?? "").trim() || email.split("@")[0]!,
       // 第一个账号自动是 owner（单机场景第一个登录的人就是机主）。
       role: accounts.length === 0 ? "owner" : "user",
       providers: [],

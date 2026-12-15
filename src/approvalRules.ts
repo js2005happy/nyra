@@ -126,7 +126,7 @@ export function isSimpleCommand(command: unknown): boolean {
   }
   const words = splitWords(command);
   if (!words || words.length === 0) return false;
-  if (words[0].includes("=")) return false; // FOO=bar cmd
+  if (words[0]?.includes("=")) return false; // FOO=bar cmd
   return true;
 }
 
@@ -146,24 +146,27 @@ export function suggestPrefix(command: string): string[] | null {
   if (name.endsWith(".exe") && NO_RULE_PROGRAMS.has(name.slice(0, -4))) return null;
   if (name.startsWith("mkfs")) return null;
   if (INTERPRETER_RE.test(name)) {
-    if (words.length >= 3 && words[1] === "-m" && MODULE_RE.test(words[2])) {
-      if (NO_RULE_MODULES.has(words[2].split(".")[0]) || NO_RULE_MODULES.has(words[2])) return null;
-      return [prog, "-m", words[2]];
+    const mod = words[2];
+    if (words.length >= 3 && words[1] === "-m" && mod && MODULE_RE.test(mod)) {
+      if (NO_RULE_MODULES.has(mod.split(".")[0]!) || NO_RULE_MODULES.has(mod)) return null;
+      return [prog, "-m", mod];
     }
     return null;
   }
   if (Object.prototype.hasOwnProperty.call(SUBCOMMAND_TOOLS, name)) {
     const banned = SUBCOMMAND_TOOLS[name];
-    if (banned === null || words.length < 2) return null;
+    if (!banned || words.length < 2) return null;
     const sub = words[1];
-    if (!SUBCOMMAND_RE.test(sub) || banned.has(sub)) return null;
+    if (!sub || !SUBCOMMAND_RE.test(sub) || banned.has(sub)) return null;
     if ((name === "npm" || name === "pnpm" || name === "yarn") && (sub === "run" || sub === "run-script")) {
-      if (words.length >= 3 && SUBCOMMAND_RE.test(words[2])) return [prog, sub, words[2]];
+      const script = words[2];
+      if (words.length >= 3 && script && SUBCOMMAND_RE.test(script)) return [prog, sub, script];
       return null;
     }
     return [prog, sub];
   }
-  if (words.length >= 2 && SUBCOMMAND_RE.test(words[1]) && !words[1].startsWith("-")) return [prog, words[1]];
+  const second = words[1];
+  if (words.length >= 2 && second && SUBCOMMAND_RE.test(second) && !second.startsWith("-")) return [prog, second];
   return [prog];
 }
 
@@ -184,19 +187,22 @@ export function isUnattendedSafeCommand(command: string): boolean {
   if (name.endsWith(".exe") && NO_RULE_PROGRAMS.has(name.slice(0, -4))) return false;
   if (name.startsWith("mkfs")) return false;
   if (INTERPRETER_RE.test(name)) {
-    if (words.length >= 3 && words[1] === "-m" && MODULE_RE.test(words[2])) {
-      return !NO_RULE_MODULES.has(words[2].split(".")[0]) && !NO_RULE_MODULES.has(words[2]);
+    const mod = words[2];
+    if (words.length >= 3 && words[1] === "-m" && mod && MODULE_RE.test(mod)) {
+      return !NO_RULE_MODULES.has(mod.split(".")[0]!) && !NO_RULE_MODULES.has(mod);
     }
     return false;
   }
   if (Object.prototype.hasOwnProperty.call(SUBCOMMAND_TOOLS, name)) {
     const banned = SUBCOMMAND_TOOLS[name];
-    if (banned === null) return false;
-    if (words.length >= 2 && !words[1].startsWith("-")) {
-      const sub = words[1];
+    if (!banned) return false;
+    const second = words[1];
+    if (words.length >= 2 && second && !second.startsWith("-")) {
+      const sub = second;
       if (!SUBCOMMAND_RE.test(sub) || banned.has(sub)) return false;
       if ((name === "npm" || name === "pnpm" || name === "yarn") && (sub === "run" || sub === "run-script")) {
-        if (words.length < 3 || !SUBCOMMAND_RE.test(words[2])) return false;
+        const script = words[2];
+        if (words.length < 3 || !script || !SUBCOMMAND_RE.test(script)) return false;
       }
     }
   }

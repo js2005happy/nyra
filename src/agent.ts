@@ -1313,7 +1313,7 @@ export class Agent {
       const conv = new ConversationStore(this.home);
       try {
         const rows = conv.history(this.sessionId, 1);
-        watermark = rows.length ? rows[rows.length - 1].id : null;
+        watermark = rows.length ? rows[rows.length - 1]!.id : null;
       } finally {
         conv.close();
       }
@@ -1596,7 +1596,8 @@ export class Agent {
       try {
         await runHooks("PostCompact", this.hooksContext({ before: info.before, after: info.after, method: info.method, auto: true }));
       } catch { /* ignore */ }
-      return [messages[0], ...reduced];
+      const head = messages[0];
+      return head ? [head, ...reduced] : reduced;
     } catch {
       this.emit("auto_compact_failed", { reason: "summarization_failed" });
       return messages;
@@ -2166,7 +2167,7 @@ export class Agent {
       // 缺口 15：首轮带语音——先转写（本地 whisper 优先、云端兜底；失败直接
       // 报错，不静默降级），转写文本当任务文本；转写只记元数据与文本指纹进证据链。
       // 转写在 toolSchemas / buildSystemPrompt 之前：技能匹配要看到转写后的任务。
-      const transcript = await this.transcribeVoiceInput(this.voiceInputs[0]);
+      const transcript = await this.transcribeVoiceInput(this.voiceInputs[0]!);
       // 第 1 批 G-P2-17：语音输入先审后发——转写文字先过 review 钩子
       //（CLI 默认接交互提问；没接钩子 = 老行为，直接当任务跑）。drop =
       // 这段转写不发，运行直接收尾（不烧模型 token）；edit = 按改后的
@@ -2249,8 +2250,8 @@ export class Agent {
       } else {
         messages.push({ role: "user", content: task });
       }
-    } else if (this.messages.length && this.messages[this.messages.length - 1].role === "assistant" &&
-      !(this.messages[this.messages.length - 1].tool_calls as unknown[] | undefined)?.length) {
+    } else if (this.messages.length && this.messages.at(-1)?.role === "assistant" &&
+      !(this.messages.at(-1)?.tool_calls as unknown[] | undefined)?.length) {
       messages.push({ role: "user", content: "（续跑）请继续完成原任务；先核实当前状态。" });
     }
     const turnOffset = resume ? this.turn : 0;
@@ -3872,7 +3873,7 @@ export class Agent {
     for (let i = startable; i < tasks.length; i++) {
       results.push({
         index: i,
-        task: tasks[i].task,
+        task: tasks[i]!.task,
         status: "rejected",
         summary: null,
         error: `超出第 ${this.delegateDepth} 层子 agent 预算（每层最多 ${MAX_DELEGATE_CALLS} 个，独立记账，本批只放行前 ${startable} 个）`,

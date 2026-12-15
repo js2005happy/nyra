@@ -49,7 +49,7 @@ export function extractNyaCommands(text: string): string[] {
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
       // `nyra --json` 这类已被正则排除（要求 a-z 开头）
-      out.add(m[1]);
+      out.add(m[1]!);
     }
   }
   return [...out];

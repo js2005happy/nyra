@@ -302,6 +302,7 @@ export type ProcessRunner = (argv: string[], opts: RunProcessOptions) => Promise
 /** 默认 runner：spawn + 整进程组杀 + 超时（与 sandbox.ts 的 runSandboxed 同款语义）。 */
 export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): Promise<RunProcessResult> {
   const [cmd, ...args] = argv;
+  if (cmd === undefined) return Promise.reject(new Error("命令为空"));
   const timeoutMs = (opts.timeout ?? 60) * 1000;
   if (opts.signal?.aborted) return Promise.reject(new Error("已取消"));
   return new Promise((resolvePromise, rejectPromise) => {

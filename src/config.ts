@@ -463,7 +463,7 @@ export function resolveProvider(opts: {
   if (!(name in presets)) {
     throw new Error(`Unknown provider: ${name}. Available: ${Object.keys(presets).sort().join(", ")}`);
   }
-  const preset = presets[name];
+  const preset = presets[name]!;
 
   // 模型解析：显式 > NYRA_MODEL > 配置（同 provider 时）> 预置默认。
   // 配置里的模型若与当前 provider 不符且不在当前 provider 已知模型里，丢掉它。

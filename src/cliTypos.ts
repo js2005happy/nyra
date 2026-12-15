@@ -12,11 +12,11 @@ export function editDistance(a: string, b: string): number {
   for (let i = 1; i <= m; i++) {
     for (let j = 1; j <= n; j++) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1);
     }
   }
-  return d[m][n];
+  return d[m]![n]!;
 }
 
 /** 允许的距离：4 个字母及以下只容 1 处错，更长的容 2 处。 */
@@ -54,7 +54,7 @@ export function findUnknownFlag(
 ): { flag: string; suggestion: string | null } | null {
   const known = [...valueFlags, ...boolFlags];
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = argv[i]!;
     if (a === "--") break;
     if (!a.startsWith("-") || a === "-") continue;
     const eq = a.indexOf("=");

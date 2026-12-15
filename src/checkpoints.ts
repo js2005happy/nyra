@@ -207,7 +207,7 @@ export class CheckpointStore {
   latestDiff(): string {
     const records = this.records().filter(([, r]) => !r.undone);
     if (!records.length) return "（暂无检查点）";
-    const [, rec] = records[records.length - 1];
+    const [, rec] = records[records.length - 1]!;
     return Object.keys(rec.files).map((f) => `  ${f}`).join("\n");
   }
 
@@ -215,7 +215,7 @@ export class CheckpointStore {
     const records = this.records();
     const out = new Set<string>();
     for (let i = position; i < records.length; i++) {
-      for (const f of Object.keys(records[i][1].files)) out.add(f);
+      for (const f of Object.keys(records[i]![1].files)) out.add(f);
     }
     return [...out];
   }

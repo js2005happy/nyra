@@ -373,7 +373,7 @@ export function revokeA2aServerToken(home: string, id: string): A2aServerToken {
   const [removed] = config.tokens.splice(idx, 1);
   saveA2aServerConfig(home, config);
   recordA2aEvent(home, "a2a_token_revoked", { token: id });
-  return removed;
+  return removed!;
 }
 
 /** 验 Bearer token：比 SHA-256 指纹（timingSafeEqual），错了直接 null。 */

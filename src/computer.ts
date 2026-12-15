@@ -328,7 +328,7 @@ const WIN_MOUSE_EVENTS: Record<string, [number, number]> = {
 };
 
 export function windowsVirtualKey(name: string): number {
-  if (name in WIN_VK) return WIN_VK[name];
+  if (name in WIN_VK) return WIN_VK[name]!;
   const f = /^f(\d+)$/.exec(name);
   if (f) {
     const num = Number(f[1]);
@@ -370,7 +370,7 @@ export function defaultCommandRunner(
     };
     try {
       child = execFile(
-        argv[0],
+        argv[0]!,
         argv.slice(1),
         {
           timeout: 0,
@@ -561,7 +561,7 @@ export class ComputerControl {
     if (this.backend === "x11") {
       await this.x11Run([
         "xdotool", "mousemove", String(x), String(y),
-        "click", XDOTOOL_BUTTONS[button],
+        "click", XDOTOOL_BUTTONS[button]!,
       ]);
     } else if (this.backend === "windows") {
       await this.windowsClick(x, y, button);
@@ -760,8 +760,8 @@ export class ComputerControl {
         for (const gline of geom.split("\n")) {
           if (!gline.includes("=")) continue;
           const [name, value] = gline.split("=", 2);
-          const n = Number(value.trim());
-          if (Number.isInteger(n)) fields[name.trim()] = n;
+          const n = Number(value!.trim());
+          if (Number.isInteger(n)) fields[name!.trim()] = n;
         }
         const item: WindowInfo = { id: wid, title };
         if ("X" in fields) item.x = fields["X"];
@@ -926,7 +926,7 @@ export class ComputerControl {
         `读屏幕尺寸失败，Finder 返回无法解析：${pyRepr(out.slice(0, 100))}`,
       );
     }
-    return { width: nums[2] - nums[0], height: nums[3] - nums[1] };
+    return { width: nums[2]! - nums[0]!, height: nums[3]! - nums[1]! };
   }
 
   private async macosMove(x: number, y: number): Promise<void> {
@@ -1006,16 +1006,16 @@ export class ComputerControl {
       if (parts.length !== 3) continue;
       const [pos, size, wid] = parts;
       const title = rest;
-      const xy = parseBracedNumbers(pos);
-      const wh = parseBracedNumbers(size);
-      const item: WindowInfo = { id: wid.trim(), title };
+      const xy = parseBracedNumbers(pos!);
+      const wh = parseBracedNumbers(size!);
+      const item: WindowInfo = { id: wid!.trim(), title };
       if (xy.length === 2) {
-        item.x = xy[0];
-        item.y = xy[1];
+        item.x = xy[0]!;
+        item.y = xy[1]!;
       }
       if (wh.length === 2) {
-        item.width = wh[0];
-        item.height = wh[1];
+        item.width = wh[0]!;
+        item.height = wh[1]!;
       }
       found.push(item);
     }
@@ -1108,9 +1108,9 @@ export class ComputerControl {
       const parts = line.split("|");
       if (parts.length !== 3) continue;
       const [name, countRaw, title] = parts;
-      const count = Number(countRaw.trim());
-      if (!name.trim() || !Number.isInteger(count)) continue;
-      found.push({ name: name.trim(), windows: count, title: title.trim() });
+      const count = Number(countRaw!.trim());
+      if (!name!.trim() || !Number.isInteger(count)) continue;
+      found.push({ name: name!.trim(), windows: count, title: title!.trim() });
     }
     return found.sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -1263,7 +1263,7 @@ export class ComputerControl {
   }
 
   private async windowsClick(x: number, y: number, button: string): Promise<void> {
-    const [down, up] = WIN_MOUSE_EVENTS[button];
+    const [down, up] = WIN_MOUSE_EVENTS[button]!;
     await this.windowsRun([
       ...this.windowsPreamble(),
       `if (-not [NyraWin32]::SetCursorPos(${x}, ${y})) { throw "Windows 移动鼠标失败" }`,
@@ -1315,19 +1315,19 @@ export class ComputerControl {
       const [id, titleB64, x, y, w, h] = parts;
       let title = "";
       try {
-        title = Buffer.from(titleB64, "base64").toString("utf-8");
+        title = Buffer.from(titleB64!, "base64").toString("utf-8");
       } catch {
         continue;
       }
       const nums = [x, y, w, h].map(Number);
       if (nums.some((n) => !Number.isInteger(n))) continue;
       found.push({
-        id,
+        id: id!,
         title,
-        x: nums[0],
-        y: nums[1],
-        width: nums[2],
-        height: nums[3],
+        x: nums[0]!,
+        y: nums[1]!,
+        width: nums[2]!,
+        height: nums[3]!,
       });
     }
     return found;
@@ -1409,20 +1409,20 @@ export class ComputerControl {
       const parts = line.trim().split("|");
       if (parts.length !== 3) continue;
       const [name, pidRaw, titleB64] = parts;
-      if (!name.trim()) continue;
+      if (!name!.trim()) continue;
       let title = "";
       try {
-        title = Buffer.from(titleB64, "base64").toString("utf-8");
+        title = Buffer.from(titleB64!, "base64").toString("utf-8");
       } catch {
         continue;
       }
-      const pid = Number(pidRaw.trim());
-      const existing = grouped.get(name.trim());
+      const pid = Number(pidRaw!.trim());
+      const existing = grouped.get(name!.trim());
       if (existing) {
         existing.windows += 1;
       } else {
-        grouped.set(name.trim(), {
-          name: name.trim(),
+        grouped.set(name!.trim(), {
+          name: name!.trim(),
           pid: Number.isInteger(pid) && pid > 0 ? pid : undefined,
           windows: 1,
           title,

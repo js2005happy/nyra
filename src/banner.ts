@@ -60,9 +60,10 @@ export function truncateLeft(text: string, width: number, ellipsis = "…"): str
   const out: string[] = [];
   let used = 0;
   for (let i = chars.length - 1; i >= 0; i--) {
-    const w = charWidth(chars[i]);
+    const ch = chars[i]!;
+    const w = charWidth(ch);
     if (used + w > limit) break;
-    out.unshift(chars[i]);
+    out.unshift(ch);
     used += w;
   }
   return ellipsis + out.join("");
@@ -100,11 +101,11 @@ export function gitBranch(cwd: string): string | null {
         if (statSync(dotGit).isFile()) {
           const m = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(dotGit, "utf-8"));
           if (!m) return null;
-          gitDir = resolve(dir, m[1].trim());
+          gitDir = resolve(dir, m[1]!.trim());
         }
         const head = readFileSync(join(gitDir, "HEAD"), "utf-8").trim();
         const ref = /^ref:\s*refs\/heads\/(.+)$/.exec(head);
-        if (ref) return ref[1];
+        if (ref) return ref[1] ?? null;
         return /^[0-9a-f]{7,}$/i.test(head) ? head.slice(0, 7) : null;
       }
       const parent = dirname(dir);

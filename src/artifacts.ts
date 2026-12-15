@@ -136,13 +136,13 @@ function scanHtmlBlocks(lines: string[]): [number, number][] {
   const blocks: [number, number][] = [];
   let i = 0;
   while (i < lines.length) {
-    if (!HTML_START_RE.test(lines[i])) { i += 1; continue; }
+    if (!HTML_START_RE.test(lines[i]!)) { i += 1; continue; }
     let j = i;
     let seenClose = false;
     while (j < lines.length) {
-      if (HTML_CLOSE_RE.test(lines[j])) seenClose = true;
+      if (HTML_CLOSE_RE.test(lines[j]!)) seenClose = true;
       if (seenClose) {
-        const nxt = j + 1 < lines.length ? lines[j + 1] : "";
+        const nxt = j + 1 < lines.length ? (lines[j + 1] ?? "") : "";
         if (nxt.trim() === "" || nxt.trimStart().startsWith("<")) { j += 1; continue; }
         break;
       }
@@ -163,7 +163,7 @@ export function detectArtifacts(text: string): [string, DetectedArtifact[]] {
     const l = (lang || "").trim();
     if (l.toLowerCase() === "html") artifacts.push({ title: "HTML 页面", kind: "html", lang: l, content: body });
     else artifacts.push({ title: l ? `${l} 代码` : "代码片段", kind: "code", lang: l, content: body });
-    return `[产物：${artifacts[artifacts.length - 1].title}]\n`;
+    return `[产物：${artifacts[artifacts.length - 1]!.title}]\n`;
   });
   const lines = remaining.split("\n");
   const blocks = scanHtmlBlocks(lines);

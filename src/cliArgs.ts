@@ -471,14 +471,15 @@ export function parseArgs(argv: string[]): CliArgs {
   // 从 args.provider 取值，否则子命令后的 flag 永远填不进来（setup --provider nope
   // 会按配置文件里的 provider 跑）。schedule/task 等仍从 subArgs 取自己的参数，不受影响。
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "--provider" && argv[i + 1] !== undefined) args.provider = argv[i + 1];
-    else if (a === "--model" && argv[i + 1] !== undefined) args.model = argv[i + 1];
+    const a = argv[i]!;
+    const next = argv[i + 1];
+    if (a === "--provider" && next !== undefined) args.provider = next;
+    else if (a === "--model" && next !== undefined) args.model = next;
     else if (a.startsWith("--provider=")) args.provider = a.slice("--provider=".length);
     else if (a.startsWith("--model=")) args.model = a.slice("--model=".length);
   }
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = argv[i]!;
     if (i === 0 && subcommands.has(a)) {
       args.subcommand = a;
       args.subArgs = argv.slice(1);
@@ -543,7 +544,7 @@ export function parseArgs(argv: string[]): CliArgs {
         case "--voice": args.voice = value; break;
       }
     } else if (a.startsWith("--") && a.includes("=")) {
-      const [flag, value] = a.split("=", 2);
+      const [flag = "", value = ""] = a.split("=", 2);
       // 缺口 16：可重复 flag 的 --flag=value 形式直接追加——走 parseArgs 递归 +
       // Object.assign 会把已攒的数组整个换掉（--image a --image=b 会丢 a）。
       if (flag === "--image") { args.images.push(value); continue; }
@@ -557,6 +558,6 @@ export function parseArgs(argv: string[]): CliArgs {
   }
   if (args.example && positional[0]) args.exampleFile = positional[0];
   else if (positional[0]) args.task = positional[0];
-  if (positional.length > 1 && !args.example) args.unknown = positional[1];
+  if (positional.length > 1 && !args.example) args.unknown = positional[1]!;
   return args;
 }

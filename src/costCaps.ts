@@ -328,7 +328,7 @@ export function parseCapScope(scope: string): { kind: CapScopeKind; id: string |
   const m = /^(team|role|agent|persona):(.+)$/.exec(s);
   if (!m) throw new CostCapsError(`上限范围无效：${JSON.stringify(scope)}（应为 org 或 team:<id> / role:<owner|user> / agent:<id> / persona:<id>）`);
   const kind = m[1] as CapScopeKind;
-  const id = m[2];
+  const id = m[2]!;
   if (kind === "team" && !TEAM_ID_RE.test(id)) throw new CostCapsError(`团队 id 无效：${JSON.stringify(id)}（小写字母/数字开头，字母数字/_/-，最长 32 字）`);
   if (kind === "role" && !ROLE_RE.test(id)) throw new CostCapsError(`角色无效：${JSON.stringify(id)}（只能是 owner 或 user）`);
   if ((kind === "agent" || kind === "persona") && !SOUL_AGENT_ID_RE.test(id)) throw new CostCapsError(`agent id 无效：${JSON.stringify(id)}（小写字母开头，字母数字/_/-，最长 32 字）`);
@@ -1031,7 +1031,7 @@ export function verifyAuditFile(home: string, path: string): VerifyAuditResult {
   if (lines.length === 0) return { ok: false, lines: 0, firstError: "导出文件是空的", sourceWarnings: warnings };
   let header: Record<string, unknown>;
   try {
-    header = JSON.parse(lines[0]) as Record<string, unknown>;
+    header = JSON.parse(lines[0]!) as Record<string, unknown>;
   } catch {
     return { ok: false, lines: 0, firstError: "第 1 行（头部）不是合法 JSON", sourceWarnings: warnings };
   }
@@ -1048,7 +1048,7 @@ export function verifyAuditFile(home: string, path: string): VerifyAuditResult {
     const lineNo = i + 1;
     let row: Record<string, unknown>;
     try {
-      row = JSON.parse(lines[i]) as Record<string, unknown>;
+      row = JSON.parse(lines[i]!) as Record<string, unknown>;
     } catch {
       return { ok: false, lines: i - 1, firstError: `第 ${lineNo} 行不是合法 JSON`, sourceWarnings: warnings };
     }
@@ -1079,13 +1079,13 @@ export function verifyAuditFile(home: string, path: string): VerifyAuditResult {
 function getFlag(args: string[], name: string): string | null {
   const i = args.indexOf(name);
   if (i === -1 || i + 1 >= args.length) return null;
-  return args[i + 1];
+  return args[i + 1]!;
 }
 
 function getAllFlags(args: string[], name: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length - 1; i += 1) {
-    if (args[i] === name) out.push(args[i + 1]);
+    if (args[i] === name) out.push(args[i + 1]!);
   }
   return out;
 }
@@ -1164,7 +1164,7 @@ export function handleCaps(args: string[], home: string): number {
     else {
       console.log(`上限已设：${cap.scope}：每日美元 ${money(cap.dayUsd ?? null)}，每日 token ${tokens(cap.dayTokens ?? null)}`);
       const rel = listRelaxations(home).filter((r) => r.scope === scope);
-      if (rel.length > 0 && rel[0].at >= cap.setAt) console.log("  注意：这次是放宽（上限抬高或取消），已记进证据链。");
+      if (rel.length > 0 && rel[0]!.at >= cap.setAt) console.log("  注意：这次是放宽（上限抬高或取消），已记进证据链。");
     }
     return 0;
   }

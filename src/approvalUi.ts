@@ -49,7 +49,7 @@ export function menuSelect(
     const key = readKey();
     if (key === "up") selected = (selected - 1 + count) % count;
     else if (key === "down") selected = (selected + 1) % count;
-    else if (key === "enter") return options[selected][1];
+    else if (key === "enter") return options[selected]?.[1] ?? NO;
     else if (key === "esc" || key === "ctrl-c") return NO;
     else if (key === "y") return YES;
     else if (key === "n") return NO;
@@ -58,7 +58,7 @@ export function menuSelect(
       return NO;
     } else if (/^[0-9]$/.test(key)) {
       const index = parseInt(key, 10) - 1;
-      if (index >= 0 && index < count) return options[index][1];
+      if (index >= 0 && index < count) return options[index]?.[1] ?? NO;
       continue;
     } else {
       continue;
@@ -185,11 +185,11 @@ export function ttyMenu(
         }
       } else if (b === 0x0d || b === 0x0a) key = "enter";
       else if (b === 0x03) key = "ctrl-c";
-      else key = String.fromCharCode(b).toLowerCase();
+      else key = b === undefined ? "" : String.fromCharCode(b).toLowerCase();
       // 复用 menuSelect 的状态机：这里直接内联一步，避免 readKey 阻塞。
       if (key === "up") selected = (selected - 1 + count) % count;
       else if (key === "down") selected = (selected + 1) % count;
-      else if (key === "enter") return done(options[selected][1]);
+      else if (key === "enter") return done(options[selected]?.[1] ?? NO);
       else if (key === "esc" || key === "ctrl-c") return done(NO);
       else if (key === "y") return done(YES);
       else if (key === "n") return done(NO);
@@ -198,7 +198,7 @@ export function ttyMenu(
         return done(NO);
       } else if (/^[0-9]$/.test(key)) {
         const idx = parseInt(key, 10) - 1;
-        if (idx >= 0 && idx < count) return done(options[idx][1]);
+        if (idx >= 0 && idx < count) return done(options[idx]?.[1] ?? NO);
         return;
       } else {
         return;

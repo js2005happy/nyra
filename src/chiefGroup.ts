@@ -169,7 +169,7 @@ export function chiefCandidates(home: string, teamIdOrName?: string | null): { t
     out.push({ id: b.id, name: b.name, role: b.role, source: "default", mascot: "" });
   }
   const keys = assignMascots(out.map((c) => c.id));
-  for (const c of out) c.mascot = keys[c.id];
+  for (const c of out) c.mascot = keys[c.id]!;
   return { team, candidates: out };
 }
 
@@ -181,8 +181,8 @@ function cleanTask(task: unknown): string {
 }
 
 export function titleFor(task: string): string {
-  const first = task.split(/[\n。！？!?]/)[0].trim() || task.trim();
-  const short = first.split(/[：:，,]/)[0].trim() || first;
+  const first = task.split(/[\n。！？!?]/)[0]!.trim() || task.trim();
+  const short = first.split(/[：:，,]/)[0]!.trim() || first;
   return short.length > 24 ? short.slice(0, 24) + "…" : short;
 }
 

@@ -176,7 +176,7 @@ export function watchScreen(home: string, computerId: string, viewer: string, op
   requireViewer(home, viewer);
   const profile = loadComputerProfile(home, computer);
   const activities = readComputerActivity(home, computerId, 1);
-  const latest = activities.length ? activities[activities.length - 1] : null;
+  const latest = activities.at(-1) ?? null;
   const host = profile.lastVisitedHost;
   const at = opts?.at ?? new Date().toISOString();
   const rawText = opts?.screenText ?? describeScreen(computer, host, latest);
@@ -260,7 +260,7 @@ export function listScreenActivity(home: string, computerId: string, viewer: str
   requireViewer(home, viewer);
   const limit = Math.max(1, Math.min(50, Math.floor(opts?.limit ?? 10)));
   const recent = readComputerActivity(home, computerId, limit);
-  const current = recent.length ? recent[recent.length - 1] : null;
+  const current = recent.at(-1) ?? null;
   const runId = opts?.runId ?? [...recent].reverse().find((a) => a.runId)?.runId ?? null;
   let next: string | null = null;
   let stage: string | null = null;
@@ -304,7 +304,7 @@ export function screenStatus(home: string, computerId: string, viewer: string): 
     agent: computer.agent,
     state: computer.state,
     host: profile.lastVisitedHost,
-    lastActivity: activities.length ? activities[activities.length - 1] : null,
+    lastActivity: activities.at(-1) ?? null,
     viewers: "机主与信任圈成员",
     takeover: active ? active.id : null,
   };

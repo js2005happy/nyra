@@ -343,7 +343,7 @@ export async function removeAutomation(home: string, id: string): Promise<{ remo
   const store = loadAutomationBundles(home);
   const idx = store.bundles.findIndex((b) => b.id === id);
   if (idx < 0) throw new AutomationError("自动化不存在");
-  const [installed] = store.bundles.splice(idx, 1);
+  const installed = store.bundles.splice(idx, 1)[0]!;
   saveAutomationBundles(home, store);
   const { loadEventTriggers, saveEventTriggers, eventTriggersPath } = await import("./eventTriggers.ts");
   const data = loadEventTriggers(eventTriggersPath(home));

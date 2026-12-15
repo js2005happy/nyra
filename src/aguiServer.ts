@@ -271,7 +271,7 @@ export function revokeAguiServerToken(home: string, id: string): AguiServerToken
   const [removed] = config.tokens.splice(idx, 1);
   saveAguiServerConfig(home, config);
   recordServerEvent(home, "agui_server_token_revoked", { token: id });
-  return removed;
+  return removed!;
 }
 
 /** 验 Bearer token：比 SHA-256 指纹（timingSafeEqual），错了直接 null。 */

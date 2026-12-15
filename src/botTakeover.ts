@@ -244,7 +244,7 @@ export function takeoverStatus(home: string, computerId: string, viewer: string)
     agent: computer.agent,
     state: computer.state,
     active: getActiveTakeover(home, computerId),
-    lastHandedBack: handedBack.length ? handedBack[handedBack.length - 1] : null,
+    lastHandedBack: handedBack.length ? handedBack[handedBack.length - 1] ?? null : null,
   };
 }
 

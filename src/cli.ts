@@ -766,9 +766,9 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
     }
     if (action === "run" || action === "daemon") {
       const intervalIdx = argv.indexOf("--interval");
-      const interval = intervalIdx >= 0 ? parseFloat(argv[intervalIdx + 1]) : 60.0;
+      const interval = intervalIdx >= 0 ? parseFloat(argv[intervalIdx + 1] ?? "") : 60.0;
       const roundsIdx = argv.indexOf("--rounds");
-      const rounds = roundsIdx >= 0 ? parseInt(argv[roundsIdx + 1], 10) : null;
+      const rounds = roundsIdx >= 0 ? parseInt(argv[roundsIdx + 1] ?? "", 10) : null;
       const factory = async (task: ScheduleTask): Promise<string> => {
         // 缺口 42 第三批：任务归属了 agent 时，跑在那台 Bot 的电脑 workspace
         // 里（休眠的先唤醒）；没接电脑时回退到任务 workdir / 启动目录，任务
@@ -2166,7 +2166,8 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
   const getAll = (flag: string): string[] => {
     const out: string[] = [];
     for (let i = 0; i < argv.length; i++) {
-      if (argv[i] === flag && argv[i + 1] !== undefined) out.push(argv[i + 1]);
+      const v = argv[i + 1];
+      if (argv[i] === flag && v !== undefined) out.push(v);
     }
     return out;
   };
@@ -2353,7 +2354,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
         const msgParts: string[] = [];
         for (let i = 3; i < argv.length; i++) {
           if (argv[i] === "--rounds") { i++; continue; }
-          msgParts.push(argv[i]);
+          msgParts.push(argv[i]!);
         }
         const message = msgParts.join(" ").trim();
         if (!sessionId || !message) {
@@ -2864,7 +2865,7 @@ async function handleBughunt(argv: string[], home: string): Promise<number> {
           const scopes = mod.listScopes(home);
           if (scopes.length === 0) { process.stderr.write("错误：还没有范围卡（先建卡再查目标）\n"); return 1; }
           if (scopes.length > 1) { process.stderr.write("错误：有多张范围卡，请用 --scope 指定一张\n"); return 2; }
-          card = scopes[0];
+          card = scopes[0]!;
         }
         const result = mod.checkTarget(card, url);
         process.stdout.write(`${result.inScope ? "在范围内" : "不在范围内"}：${result.reason}\n`);
@@ -3838,7 +3839,7 @@ async function handleMemory(argv: string[], home: string): Promise<number> {
     const { searchMemoryEntries, formatMemorySearchResults } = await import("./memory.ts");
     const rest = argv.slice(1);
     const limitIdx = rest.indexOf("--limit");
-    const limit = limitIdx >= 0 ? parseInt(rest[limitIdx + 1], 10) : 5;
+    const limit = limitIdx >= 0 ? parseInt(rest[limitIdx + 1] ?? "", 10) : 5;
     const sessIdx = rest.indexOf("--session");
     const sessionId = sessIdx >= 0 ? rest[sessIdx + 1] : undefined;
     const query = rest.filter((a, i) => a !== "--limit" && a !== "--session" && !(limitIdx >= 0 && i === limitIdx + 1) && !(sessIdx >= 0 && i === sessIdx + 1)).join(" ");
@@ -3938,7 +3939,7 @@ async function handleMemory(argv: string[], home: string): Promise<number> {
   }
   if (cmd === "import-zip") {
     try {
-      const result = importChatZip(argv[1], home);
+      const result = importChatZip(argv[1] ?? "", home);
       process.stdout.write(`已导入 ${result.conversations} 条对话，原文存档：${result.archived}${result.removed ? `（已删掉 ${result.removed} 行含凭据的内容）` : ""}\n`);
       return 0;
     } catch (err: unknown) {
@@ -4205,7 +4206,7 @@ function recordRestoreEvidence(home: string, workdir: string, sessionId: string,
     const runStore = new RunStore(join(home, "runs"));
     const runs = runStore.list().filter((r) => r.session_id === sessionId);
     if (runs.length) {
-      runStore.appendEvent(runs[0].run_id, "restore", fields);
+      runStore.appendEvent(runs[0]!.run_id, "restore", fields);
     } else {
       const state = runStore.create(`restore ${String(fields.snapshot_id ?? "")}`, sessionId, workdir, "auto", 20, "running");
       runStore.appendEvent(state.run_id, "restore", fields);
@@ -4261,7 +4262,7 @@ async function handleRestore(argv: string[], home: string, workdir: string): Pro
       return EXIT_SUCCESS;
     }
     process.stdout.write(t("repl.restoreList", { n: records.length }) + "\n");
-    for (let i = 0; i < records.length; i++) process.stdout.write(formatSnapshotLine(i + 1, records[i]) + "\n");
+    for (let i = 0; i < records.length; i++) process.stdout.write(formatSnapshotLine(i + 1, records[i]!) + "\n");
     process.stdout.write(t("repl.restoreUsage") + "\n");
     return EXIT_SUCCESS;
   }
@@ -4371,7 +4372,7 @@ export async function handleVault(argv: string[], home: string, input?: VaultInp
         process.stderr.write("用法：nyra vault add NAME\n密钥用交互输入，绝不要写在命令行里（会进进程表和 shell 历史）。\n");
         return 2;
       }
-      const name = rest[0];
+      const name = rest[0]!;
       if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
         process.stderr.write(`名字不合法：${name}（只允许字母、数字、_ . -）\n`);
         return 1;
@@ -4386,7 +4387,7 @@ export async function handleVault(argv: string[], home: string, input?: VaultInp
     if (cmd === "get") {
       if (rest.length !== 1) { process.stderr.write("用法：nyra vault get NAME\n"); return 2; }
       if (!(await unlock())) return 1;
-      const value = vault.get(rest[0]);
+      const value = vault.get(rest[0]!);
       if (value === null) { process.stderr.write(`没有这条：${rest[0]}\n`); return 1; }
       process.stdout.write(value + "\n");
       return 0;
@@ -4402,7 +4403,7 @@ export async function handleVault(argv: string[], home: string, input?: VaultInp
     if (cmd === "remove") {
       if (rest.length !== 1) { process.stderr.write("用法：nyra vault remove NAME\n"); return 2; }
       if (!(await unlock())) return 1;
-      vault.remove(rest[0]);
+      vault.remove(rest[0]!);
       process.stdout.write(`已删除：${rest[0]}\n`);
       return 0;
     }
@@ -4508,7 +4509,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
   };
   const flagValues = (name: string): string[] => {
     const out: string[] = [];
-    argv.forEach((a, i) => { if (a === name && argv[i + 1] !== undefined) out.push(argv[i + 1]); });
+    argv.forEach((a, i) => { const v = argv[i + 1]; if (a === name && v !== undefined) out.push(v); });
     return out;
   };
   /** 写操作确认（改标签/标已读/进回收站，与 send/revoke 同款口径）：
@@ -5326,7 +5327,7 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
   };
   const flagValues = (name: string): string[] => {
     const out: string[] = [];
-    argv.forEach((a, i) => { if (a === name && argv[i + 1] !== undefined) out.push(argv[i + 1]); });
+    argv.forEach((a, i) => { const v = argv[i + 1]; if (a === name && v !== undefined) out.push(v); });
     return out;
   };
   const parseLimit = (): number | undefined => {
@@ -6399,7 +6400,7 @@ export function listCustomCommands(workdir: string, home: string): string[] {
 export function parseCompactCommand(text: string): { focus: string } | null {
   if (text === "/compact") return { focus: "" };
   const m = /^\/compact focus\s+(.+)$/.exec(text);
-  if (m) return { focus: m[1].trim() };
+  if (m) return { focus: m[1]!.trim() };
   if (text === "/compact focus" || text.startsWith("/compact ")) return null;
   return null;
 }
@@ -6414,7 +6415,7 @@ export function contextSuggestion(u: ContextUsage): string {
     ["history", u.history, t("ctx.historyTop")],
     ["tools", u.toolResults, t("ctx.toolsTop")],
   ];
-  let top = parts[0];
+  let top = parts[0]!;
   for (const p of parts) if (p[1] > top[1]) top = p;
   if (top[1] / u.totalChars <= 0.5) return t("ctx.balanced");
   return top[2];
@@ -6887,7 +6888,7 @@ async function runRepl(args: CliArgs): Promise<number> {
           } else if (text.startsWith("/rewind-fork ")) {
             result = rewindFork(store, agent.sessionId, messageId);
           } else {
-            const newText = text.slice(text.indexOf(parts[1]) + parts[1].length).trim();
+            const newText = text.slice(text.indexOf(parts[1]!) + parts[1]!.length).trim();
             if (!newText) { process.stderr.write(t("repl.rewindEditUsage") + "\n"); continue; }
             result = rewindEdit(store, agent.sessionId, messageId, newText);
           }
@@ -6919,7 +6920,7 @@ async function runRepl(args: CliArgs): Promise<number> {
             continue;
           }
           process.stdout.write(t("repl.restoreList", { n: records.length }) + "\n");
-          for (let i = 0; i < records.length; i++) process.stdout.write(formatSnapshotLine(i + 1, records[i]) + "\n");
+          for (let i = 0; i < records.length; i++) process.stdout.write(formatSnapshotLine(i + 1, records[i]!) + "\n");
           continue;
         }
         let mode: RestoreMode = "both";
@@ -6932,7 +6933,7 @@ async function runRepl(args: CliArgs): Promise<number> {
           continue;
         }
         try {
-          const result = agent.restoreShadowSnapshot(parts[1], mode, "repl");
+          const result = agent.restoreShadowSnapshot(parts[1]!, mode, "repl");
           recordRestoreEvidence(home, workdir, agent.sessionId, {
               snapshot_id: result.snapshot_id, triggered_by: "repl", mode,
               files: [...result.files_restored, ...result.files_deleted].join(","),
@@ -6954,11 +6955,11 @@ async function runRepl(args: CliArgs): Promise<number> {
         let count = 1;
         if (text.startsWith("/rewind ")) {
           const pieces = text.split(/\s+/);
-          if (pieces.length !== 2 || !/^\d+$/.test(pieces[1])) {
+          if (pieces.length !== 2 || !/^\d+$/.test(pieces[1]!)) {
             process.stderr.write(t("repl.rewindUsage") + "\n");
             continue;
           }
-          count = parseInt(pieces[1], 10);
+          count = parseInt(pieces[1]!, 10);
         }
         try {
           const result = agent.checkpoints.undo(count);
@@ -7047,7 +7048,7 @@ EigenFlux 本地适配：不负责安装、认证、外发或自动计划任务�
 function subFlagValue(argv: string[], name: string): string | null {
 const idx = argv.indexOf(name);
 if (idx === -1 || idx + 1 >= argv.length) return null;
-return argv[idx + 1];
+return argv[idx + 1] ?? null;
 }
 
 function subHasFlag(argv: string[], name: string): boolean {
@@ -7245,7 +7246,7 @@ export async function main(argv: string[]): Promise<number> {
   // 打错字拦截：子命令后的未知选项直接报错；单个词像打错的子命令时提示并退出，
   // 不把它当任务发给模型（不花钱）。见 src/cliTypos.ts。
   if (args.subcommand && SUBCOMMAND_FLAGS[args.subcommand]) {
-    const spec = SUBCOMMAND_FLAGS[args.subcommand];
+    const spec = SUBCOMMAND_FLAGS[args.subcommand]!;
     const bad = findUnknownFlag(args.subArgs ?? [], spec.value, spec.bool);
     if (bad) {
       const hint = bad.suggestion ? t("err.didYouMeanOption", { suggest: bad.suggestion }) : "";
@@ -8059,8 +8060,9 @@ export async function main(argv: string[]): Promise<number> {
   if (args.listProviders) {
     const config = loadConfig(home);
     const current = (config.provider as string) || "deepseek";
-    for (const name of Object.keys(getProviderPresets(config)).sort()) {
-      const p = PROVIDERS[name] ?? getProviderPresets(config)[name];
+    const presets = getProviderPresets(config);
+    for (const name of Object.keys(presets).sort()) {
+      const p = PROVIDERS[name] ?? presets[name]!;
       const mark = name === current ? t("list.current") : "";
       const auth = p.auth === "cli" ? t("list.cliAuth") : name === "ollama" ? t("list.localModel") : t("list.envKey", { key: String(p.envKey) });
       process.stdout.write(t("list.providerLine", { name, mark, model: p.defaultModel ?? t("list.needModel"), auth }) + "\n");
@@ -8117,7 +8119,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     process.stdout.write(t("list.mcpTitle") + "\n");
     for (const name of names) {
-      const s = servers[name];
+      const s = servers[name]!;
       process.stdout.write(`- ${name}：${s.command} ${s.args.join(" ")}\n`);
     }
     process.stdout.write(t("list.mcpHint") + "\n");

@@ -57,6 +57,7 @@ function parseBrowserArgs(args: string[]): BrowserFlags {
   const positionals: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    if (a === undefined) continue;
     if (a === "--chrome" || a === "--edge") {
       const k: BrowserKind = a === "--chrome" ? "chrome" : "edge";
       if (kind && kind !== k) throw new Error("只能选一个浏览器（--chrome 或 --edge）");

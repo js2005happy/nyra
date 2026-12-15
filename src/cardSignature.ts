@@ -323,15 +323,15 @@ export function verifySignedCard(raw: unknown): VerifiedCard {
   if (!keyObj) return { status: "invalid", keyFp: null, reason: "名片里的公钥不是合法 JWK" };
   const parts = jws.split(".");
   if (parts.length !== 3) return { status: "invalid", keyFp: null, reason: "签名不是 JWS 紧凑序列化（三段）" };
-  const header = decodeB64Json(parts[0]);
-  const payload = decodeB64Json(parts[1]);
+  const header = decodeB64Json(parts[0]!);
+  const payload = decodeB64Json(parts[1]!);
   if (!header || !payload) {
     return { status: "invalid", keyFp: null, reason: "签名的 header 或 payload 不是合法 JSON" };
   }
   if (header.alg !== CARD_SIGNATURE_ALG) {
     return { status: "invalid", keyFp: null, reason: `签名算法只认 ${CARD_SIGNATURE_ALG}，当前是 ${String(header.alg)}` };
   }
-  if (!verifyEs256(keyObj, `${parts[0]}.${parts[1]}`, parts[2])) {
+  if (!verifyEs256(keyObj, `${parts[0]}.${parts[1]}`, parts[2]!)) {
     return { status: "invalid", keyFp: null, reason: "签名对不上（名片可能被改过，或钥匙不对）" };
   }
   if (typeof payload.exp !== "number" || payload.exp * 1000 <= Date.now()) {

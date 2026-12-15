@@ -14,7 +14,7 @@ import { t } from "./i18n.ts";
 function parseFlags(argv: string[]): { estimate?: string | undefined; show: boolean; json: boolean; turns: number; systemChars: number; model?: string | undefined } {
   const out = { estimate: undefined as string | undefined, show: false, json: false, turns: 20, systemChars: 2000, model: undefined as string | undefined };
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = argv[i]!;
     const next = () => argv[++i];
       if (a === "--show") out.show = true;
       else if (a === "--json") out.json = true;

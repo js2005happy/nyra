@@ -239,7 +239,7 @@ export async function runComputerTask(
       }
     }
     // 5) 走工具层执行这一步（审批＋守卫＋账本都在里面）。
-    const toolName = STEP_TOOLS[proposal.action];
+    const toolName = STEP_TOOLS[proposal.action]!;
     const toolArgs: Record<string, unknown> = { ...proposal };
     delete toolArgs.action;
     try {

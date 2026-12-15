@@ -35,14 +35,15 @@ export function trimOldToolResults(messages: ChatMessageLike[]): ChatMessageLike
   // 找到最后一轮 assistant tool_calls 的位置；之前的 tool 结果全部折叠。
   let lastAssistantWithCalls = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "assistant" && Array.isArray(messages[i].tool_calls) && (messages[i].tool_calls as unknown[]).length) {
+    const msg = messages[i]!;
+    if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && (msg.tool_calls as unknown[]).length) {
       lastAssistantWithCalls = i;
       break;
     }
   }
   if (lastAssistantWithCalls <= 0) return messages;
   const lastCallIds = new Set(
-    ((messages[lastAssistantWithCalls].tool_calls as Record<string, unknown>[]) ?? []).map((c) => String(c.id ?? "")),
+    ((messages[lastAssistantWithCalls]!.tool_calls as Record<string, unknown>[]) ?? []).map((c) => String(c.id ?? "")),
   );
   return messages.map((m, i) => {
     if (m.role === "tool" && i < lastAssistantWithCalls && !lastCallIds.has(String(m.tool_call_id ?? ""))) {
@@ -57,7 +58,7 @@ export function splitCompletedVsActive(messages: ChatMessageLike[]): { older: Ch
   const before = messages;
   let currentStart = 0;
   for (let i = before.length - 1; i >= 0; i--) {
-    if (before[i].role === "user") { currentStart = i; break; }
+    if (before[i]?.role === "user") { currentStart = i; break; }
   }
   return { older: before.slice(0, currentStart), active: before.slice(currentStart) };
 }
@@ -84,7 +85,8 @@ export function buildCompactMessages(
     const tailStart = keepLast > 0 ? Math.max(0, messages.length - keepLast) : messages.length;
     const extra: ChatMessageLike[] = [];
     for (let i = 0; i < tailStart && extra.length < MAX_FOCUS_KEPT_MESSAGES; i++) {
-      if (messageMatchesFocus(messages[i], keywords)) extra.push(messages[i]);
+      const msg = messages[i];
+      if (msg && messageMatchesFocus(msg, keywords)) extra.push(msg);
     }
     out.push(...extra);
   }
@@ -173,8 +175,9 @@ export async function compactMessages(
     const fallback: ChatMessageLike[] = [{ role: "user", content: "[压缩失败：模型摘要不可用，仅保留首尾消息]" }];
     const tailStart = keepLast > 0 ? Math.max(0, before - keepLast) : before;
     for (let index = 0; index < messages.length; index++) {
-      if (messages[index].role === "user") {
-        if (index < tailStart) fallback.push(messages[index]);
+      const msg = messages[index]!;
+      if (msg.role === "user") {
+        if (index < tailStart) fallback.push(msg);
         break;
       }
     }

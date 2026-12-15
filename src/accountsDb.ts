@@ -210,7 +210,7 @@ export class PostgresAccountStore implements AccountDirectory {
       [normalized],
     );
     if (!rows.length) return null;
-    return loadAccount(this.client, String(rows[0].id));
+    return loadAccount(this.client, String(rows[0]!.id));
   }
 
   async findByProvider(provider: AccountProvider, sub: string): Promise<Account | null> {
@@ -218,7 +218,7 @@ export class PostgresAccountStore implements AccountDirectory {
       [provider, sub],
     );
     if (!rows.length) return null;
-    return loadAccount(this.client, String(rows[0].account_id));
+    return loadAccount(this.client, String(rows[0]!.account_id));
   }
 
   async findById(id: string): Promise<Account | null> {
@@ -247,7 +247,7 @@ export class PostgresAccountStore implements AccountDirectory {
     const account: Account = {
       id: newId(),
       email,
-      name: (input.name ?? "").trim() || email.split("@")[0],
+      name: (input.name ?? "").trim() || email.split("@")[0]!,
       // 第一个账号自动是 owner（单机场景第一个登录的人就是机主；托管时同理）。
       role: "user",
       status: "active",
@@ -473,7 +473,7 @@ export class PostgresMagicLinkStore implements MagicLinkDirectory {
     const { rows } = await this.client.query("UPDATE magic_links SET used_at = now() WHERE token_sha256 = $1 AND used_at IS NULL AND expires_at > now() RETURNING email",
       [hashToken(token)],
     );
-    return rows.length ? String(rows[0].email) : null;
+    return rows.length ? String(rows[0]!.email) : null;
   }
 }
 

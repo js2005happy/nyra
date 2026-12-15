@@ -116,7 +116,7 @@ export function localizeCostReason(reason: string): string {
   ];
   for (const [zh, out] of known) if (reason === zh) return out;
   const m = /^有 (\d+) 次调用未上报 usage，金额不完整，不做超支判定$/.exec(reason);
-  if (m) return t("cost.missing", { n: m[1] });
+  if (m) return t("cost.missing", { n: m[1]! });
   return reason;
 }
 

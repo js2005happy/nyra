@@ -107,7 +107,7 @@ export class LocalDecider implements Decider {
   async decide(input: DeciderInput): Promise<DeciderResult | null> {
     if (input.options.length === 0) return null;
     const preferred = input.options.find((o) => /下一步|确认|继续|确定/.test(o.label));
-    const chosen = preferred ?? input.options[0];
+    const chosen = preferred ?? input.options[0]!;
     const second = input.options.find((o) => o.id !== chosen.id);
     const margin = second ? 0.3 : 1.0;
     return { optionId: chosen.id, confidence: 0.8, margin, source: "model" };

@@ -65,11 +65,11 @@ function parseCronField(field: string, min: number, max: number): Set<number> | 
 export function cronMatches(cron: string, date: Date): boolean {
   const parts = cron.trim().split(/\s+/);
   if (parts.length !== 5 || parts.some((p) => !CRON_FIELD_RE.test(p))) return false;
-  const minute = parseCronField(parts[0], 0, 59);
-  const hour = parseCronField(parts[1], 0, 23);
-  const dom = parseCronField(parts[2], 1, 31);
-  const month = parseCronField(parts[3], 1, 12);
-  const dowRaw = parseCronField(parts[4], 0, 7);
+  const minute = parseCronField(parts[0]!, 0, 59);
+  const hour = parseCronField(parts[1]!, 0, 23);
+  const dom = parseCronField(parts[2]!, 1, 31);
+  const month = parseCronField(parts[3]!, 1, 12);
+  const dowRaw = parseCronField(parts[4]!, 0, 7);
   if (!minute || !hour || !dom || !month || !dowRaw) return false;
   // 周日 7 当 0。
   const dow = new Set([...dowRaw].map((v) => (v === 7 ? 0 : v)));

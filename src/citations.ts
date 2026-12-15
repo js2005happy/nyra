@@ -34,7 +34,7 @@ export class CitationLedger {
   /** 校验：草稿里每个 [n] 引用都必须有登记来源，且来源的逐字引用必须在证据文本里字面出现。 */
   verify(draft: string, evidenceText: string): { ok: boolean; problems: string[] } {
     const problems: string[] = [];
-    const refs = [...draft.matchAll(/\[(\d+)\]/g)].map((m) => parseInt(m[1], 10));
+    const refs = [...draft.matchAll(/\[(\d+)\]/g)].map((m) => parseInt(m[1]!, 10));
     for (const ref of new Set(refs)) {
       const src = this.get(ref);
       if (!src) {

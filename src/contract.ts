@@ -390,10 +390,10 @@ export async function scoreContract(
       for (let i = 0; i < repeat; i++) runs.push(runCheck(check.checker, checkerInput(input)));
       const passedCount = runs.filter((r) => r.passed).length;
       if (passedCount === repeat) {
-        const last = runs[runs.length - 1];
+        const last = runs[runs.length - 1]!;
         items.push({ checkId: check.id, label: check.label, kind: check.kind, status: "pass", detail: repeat > 1 ? `${repeat} 次都通过：${last.detail}` : last.detail, evidence: last.evidence });
       } else if (passedCount === 0) {
-        const last = runs[runs.length - 1];
+        const last = runs[runs.length - 1]!;
         items.push({ checkId: check.id, label: check.label, kind: check.kind, status: "fail", detail: repeat > 1 ? `${repeat} 次都没通过：${last.detail}` : last.detail, evidence: last.evidence });
       } else {
         items.push({ checkId: check.id, label: check.label, kind: check.kind, status: "flaky", detail: `${repeat} 次里通过 ${passedCount} 次，结果不稳定，先不算通过`, evidence: null });
@@ -476,7 +476,7 @@ export async function verifyContract(
 export function contractConsistency(contract: DeliveryContract): { agree: number; total: number; label: string } {
   const recent = contract.attempts.slice(-3);
   if (!recent.length) return { agree: 0, total: 0, label: "未验收过" };
-  const latest = recent[recent.length - 1].verdict;
+  const latest = recent[recent.length - 1]!.verdict;
   const agree = recent.filter((a) => a.verdict === latest).length;
   return { agree, total: recent.length, label: `${agree}/${recent.length} 一致（最新结论：${latest}）` };
 }
@@ -564,15 +564,18 @@ const USAGE = "用法：nyra contract <create|list|show|activate|attach|verify|m
 function flagValues(argv: string[], flag: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === flag && argv[i + 1] !== undefined) out.push(argv[i + 1]);
-    else if (argv[i].startsWith(`${flag}=`)) out.push(argv[i].slice(flag.length + 1));
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    const next = argv[i + 1];
+    if (arg === flag && next !== undefined) out.push(next);
+    else if (arg.startsWith(`${flag}=`)) out.push(arg.slice(flag.length + 1));
   }
   return out;
 }
 
 function flagValue(argv: string[], flag: string): string | null {
   const values = flagValues(argv, flag);
-  return values.length ? values[values.length - 1] : null;
+  return values.length ? (values[values.length - 1] ?? null) : null;
 }
 
 function parseCheckFlag(raw: string): ContractCheck {

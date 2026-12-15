@@ -48,7 +48,7 @@ function usageError(message: string): number {
 function flagValue(args: string[], name: string): string | null {
   const idx = args.indexOf(name);
   if (idx === -1 || idx + 1 >= args.length) return null;
-  return args[idx + 1];
+  return args[idx + 1] ?? null;
 }
 
 function grantLine(g: { id: string; scope: { session_id?: string }; label?: string | undefined; created_at: string; expires_at: string | null; revoked: boolean; revoked_reason?: string }): string {

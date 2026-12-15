@@ -178,9 +178,9 @@ export function rasterizeAppIcon(size: number, shape: IconShape, eyeScale?: numb
         const sa = L.shadow(px + 0.5, py + 0.5) * (1 - alpha);
         const tot = alpha + sa;
         if (tot > 0) {
-          out[i] = Math.round((out[i] * alpha) / tot);
-          out[i + 1] = Math.round((out[i + 1] * alpha) / tot);
-          out[i + 2] = Math.round((out[i + 2] * alpha) / tot);
+          out[i] = Math.round(((out[i] ?? 0) * alpha) / tot);
+          out[i + 1] = Math.round(((out[i + 1] ?? 0) * alpha) / tot);
+          out[i + 2] = Math.round(((out[i + 2] ?? 0) * alpha) / tot);
         }
         alpha = tot;
       }
