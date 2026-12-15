@@ -245,8 +245,10 @@ export interface ProbeResult {
 
 export type RunProbeFn = (binary: string, home: string, args: string[]) => ProbeResult;
 
-/** 默认探针：spawnSync 直调官方 CLI（shell=false、8 秒超时、最小环境）。 */
-export function defaultRunProbe(binary: string, home: string, args: string[]): ProbeResult {
+/** 默认探针：spawnSync 直调官方 CLI（shell=false、8 秒超时、最小环境）。
+ * timeoutMs 仅供测试注入更短超时验证超时映射，生产调用不传、恒为
+ * DIAGNOSTIC_TIMEOUT_MS。 */
+export function defaultRunProbe(binary: string, home: string, args: string[], timeoutMs: number = DIAGNOSTIC_TIMEOUT_MS): ProbeResult {
   // Windows 上 .cmd/.bat shim 不能直接 CreateProcess，须经 cmd.exe /d /c 调用；
   // 原生 .exe 不受影响。EigenFlux 若以 npm/pip shim 形式安装，同样走这条路。
   const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(binary);
@@ -255,7 +257,7 @@ export function defaultRunProbe(binary: string, home: string, args: string[]): P
   let result;
   try {
     result = spawnSync(file, argv, {
-      shell: false, encoding: "utf-8", timeout: DIAGNOSTIC_TIMEOUT_MS,
+      shell: false, encoding: "utf-8", timeout: timeoutMs,
       env: minimalEnvironment(home),
     });
   } catch (err) {
