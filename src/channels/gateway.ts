@@ -409,6 +409,8 @@ export class ChannelGateway {
       try {
         const msgs = await adapter.pollOnce(signal);
         backoffMs = 1000;
+        // 第 54 批：空批短睡防忙等（同 BotRunner.startPolling 口径）。
+        if (msgs.length === 0) await sleep(250);
         state.lastPollOk = true;
         state.lastPollAt = new Date().toISOString();
         for (const m of msgs) {
