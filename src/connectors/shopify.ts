@@ -190,7 +190,8 @@ function clampLimit(limit?: number): number {
 export function parseNextPageInfo(linkHeader: string | null): string | undefined {
   if (!linkHeader) return undefined;
   const m = /<[^>]*[?&]page_info=([^>&]+)[^>]*>\s*;\s*rel="next"/.exec(linkHeader);
-  return m ? decodeURIComponent(m[1]) : undefined;
+  const pageInfo = m?.[1];
+  return pageInfo !== undefined ? decodeURIComponent(pageInfo) : undefined;
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
