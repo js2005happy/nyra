@@ -1798,3 +1798,41 @@ team/accounts 等同步公共路径模块仍是常驻大头，再降须拆
 理论漏检，靠 append-only 契约兜底）；create 去重仍对每条
 最新版现算规范化正文（O(最新版数)），万级 id 高频建事实
 时可再加规范化索引。
+
+## CI 平台败项修复与同号修订口径统一（第 63 批）
+
+- **Windows batch57 测试断言**（57 批 CI #1164 windows 两败，
+  src 行为正确、测试口径错）：Seatbelt profile 的 SBPL 字符串
+  转义把反斜杠写成双反斜杠是正确行为，测试改独立复算转义
+  后比对（转义本身正是要守的，判据不放松）；祖先 metadata
+  断言并入 posix workdir 祖先链，保证各平台真跑到（此前
+  Windows 上循环空转）；MCP spawn 测试 PATH 拼接改
+  `node:path` delimiter（此前写死 `:`，Windows 上整段被当成
+  一个不存在的目录、回落裸名）。
+- **连接闸 429 偶发**（56 批 mac、57 批 ubuntu 同项期望 429
+  实得 200）：服务端计数无时序问题（dispatch 前计数、close/
+  finish 才释放），败因是占位 SSE 的 socket 生命周期归 fetch
+  运行时——58 批保活 Response 只钉 JS 对象，未读 body 仍可被
+  GC/连接池回收提前关一条。占位改原始 socket 手写 HTTP 打
+  同一 events 路由、收到 `: connected` 才算占位、finally 显式
+  destroy，生死不再归运行时；GC 守卫保留并断言 socket 未
+  destroyed；新增释放一条后 health 恢复 200 的加强断言，
+  证明 429 确由占满触发。本地未能复现 58 批后变体（修前
+  10/10、加压 15/15），Bun 内部确切触发点未钉死，修法是
+  整类消除，CI 实证待推后。
+- **同号修订取末条统一**（62 批登记关闭）：semantic-facts 与
+  memory-entries 两本账的 list 折叠此前同 id+revision 取先条，
+  get 与 revisionIndex 当前版定位取末条；统一为末条（`>=`），
+  list/search/去重/过期及 memory 下游（embeddings/tidy/
+  proposals 等经 list 的全部消费方）与 get 同口径。CAS 写裁决
+  的 record-high 顺序语义（逐字重放幂等）是写裁决、非当前版
+  读数，不动。迁移影响：仅遗留撞号账本（同 id+revision 多行
+  异内容，正常写路径自 59 批起已不可能产生）的 list 读数从
+  先条变为末条、与 get 一直以来的读数对齐；无撞号账本零
+  变化、无需数据迁移，历史行不删不改。
+
+诚实边界：mac 三败（gateway-mcp/desktop/mobile-pwa）57 批
+CI macos job 被并发取消、本批未再验证，仍待后续 CI 实证；
+seatbelt ancestorsOf 只认 `/`，Windows 风格路径不发祖先
+metadata 行——Seatbelt 只在 darwin 执行、路径必为 posix，
+非生产 bug，纯函数层完整性另批再议。
