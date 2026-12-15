@@ -178,7 +178,7 @@ export class TelegramAdapter implements ChannelAdapter {
     const isMentioned = this.checkMentioned(text, entities);
     const attachments: InboundMessage["attachments"] = [];
     if (message.photo?.length) {
-      const biggest = message.photo[message.photo.length - 1];
+      const biggest = message.photo[message.photo.length - 1]!;
       attachments.push({
         kind: "photo",
         fileId: biggest.file_id,
