@@ -228,7 +228,7 @@ export class SlackApiClient {
   private readonly userId: string;
   private readonly fetchFn: FetchFn;
 
-  constructor(opts: { credentials: SlackCredentials; home: string; userId: string; fetchFn?: FetchFn }) {
+  constructor(opts: { credentials: SlackCredentials; home: string; userId: string; fetchFn?: FetchFn | undefined }) {
     this.credentials = opts.credentials;
     this.home = opts.home;
     this.userId = opts.userId;
@@ -294,7 +294,7 @@ export class SlackApiClient {
   }
 
   /** 频道列表（分页：response_metadata.next_cursor；默认 50、上限 250）。 */
-  async listChannels(opts?: { limit?: number; cursor?: string }): Promise<{ channels: SlackChannelSummary[]; nextCursor?: string }> {
+  async listChannels(opts?: { limit?: number | undefined; cursor?: string | undefined }): Promise<{ channels: SlackChannelSummary[]; nextCursor?: string }> {
     const startedAt = Date.now();
     const data = await this.callApi("conversations.list", {
       types: "public_channel,private_channel",
@@ -309,7 +309,7 @@ export class SlackApiClient {
   }
 
   /** 某频道的消息历史（分页同上；text 只作展示，调用方不得把它写进审计）。 */
-  async getHistory(channelId: string, opts?: { limit?: number; cursor?: string }): Promise<{ messages: SlackMessageSummary[]; nextCursor?: string }> {
+  async getHistory(channelId: string, opts?: { limit?: number | undefined; cursor?: string }): Promise<{ messages: SlackMessageSummary[]; nextCursor?: string }> {
     if (!isSlackChannelId(channelId)) throw new SlackError(`频道 id 不合法：${channelId}（只接受 Slack 的频道 id，如 C0123456789）`);
     const startedAt = Date.now();
     const data = await this.callApi("conversations.history", {
@@ -364,7 +364,7 @@ export class SlackApiClient {
  * 沿用已有授权迁移为已授权（不打断已跑过 nyra slack auth 的用户）。
  * fetchFn 只供测试注入；生产永远用全局 fetch。
  */
-export function createSlackClient(home: string, config: Record<string, unknown>, opts?: { fetchFn?: FetchFn }): SlackApiClient {
+export function createSlackClient(home: string, config: Record<string, unknown>, opts?: { fetchFn?: FetchFn | undefined }): SlackApiClient {
   if (!resolveSlackEnabled(config)) {
     throw new SlackError("Slack 连接器未启用：先运行 nyra slack auth 完成授权（授权成功会自动启用）");
   }

@@ -271,7 +271,7 @@ export function appendConnectorAudit(
     action: ConnectorAuditAction;
     connector: string;
     userId: string;
-    tokenFingerprint?: string;
+    tokenFingerprint?: string | undefined;
     reason?: string;
     migrated?: boolean;
     operation?: string;
@@ -341,7 +341,7 @@ export interface ConnectorUsableEvidence {
   /** 密码箱里已有该连接器的凭证（迁移沿用的依据）。 */
   hasTokens: boolean;
   tokenFingerprint?: string;
-  scopes?: string;
+  scopes?: string | undefined;
 }
 
 export type ConnectorUsableResult =

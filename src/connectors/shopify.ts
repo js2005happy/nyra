@@ -298,7 +298,7 @@ export class ShopifyApiClient {
   private readonly userId: string;
   private readonly fetchFn: FetchFn;
 
-  constructor(opts: { credentials: ShopifyCredentials; home: string; userId: string; fetchFn?: FetchFn }) {
+  constructor(opts: { credentials: ShopifyCredentials; home: string; userId: string; fetchFn?: FetchFn | undefined }) {
     this.credentials = opts.credentials;
     this.home = opts.home;
     this.userId = opts.userId;
@@ -361,7 +361,7 @@ export class ShopifyApiClient {
     return { data, link: res.headers.get("Link"), ms };
   }
 
-  async listProducts(opts?: { limit?: number; pageInfo?: string }): Promise<{ products: ShopifyProductSummary[]; nextPageInfo?: string }> {
+  async listProducts(opts?: { limit?: number | undefined; pageInfo?: string | undefined }): Promise<{ products: ShopifyProductSummary[]; nextPageInfo?: string }> {
     const query: Record<string, string> = { limit: String(clampLimit(opts?.limit)) };
     if (opts?.pageInfo) query.page_info = opts.pageInfo;
     const startedAt = Date.now();
@@ -382,7 +382,7 @@ export class ShopifyApiClient {
     return product;
   }
 
-  async listOrders(opts?: { limit?: number; status?: string; pageInfo?: string }): Promise<{ orders: ShopifyOrderSummary[]; nextPageInfo?: string }> {
+  async listOrders(opts?: { limit?: number | undefined; status?: string; pageInfo?: string }): Promise<{ orders: ShopifyOrderSummary[]; nextPageInfo?: string }> {
     const status = opts?.status ?? "any";
     if (!["any", "open", "closed", "cancelled", "archived"].includes(status)) {
       throw new ShopifyError(`订单状态不合法：${status}（只接受 any/open/closed/cancelled/archived）`);
@@ -420,7 +420,7 @@ export class ShopifyApiClient {
     return { order, lineItems };
   }
 
-  async listInventoryLevels(opts?: { locationIds?: number[]; inventoryItemIds?: number[]; limit?: number; pageInfo?: string }): Promise<{ levels: ShopifyInventoryLevel[]; nextPageInfo?: string }> {
+  async listInventoryLevels(opts?: { locationIds?: number[]; inventoryItemIds?: number[]; limit?: number | undefined; pageInfo?: string }): Promise<{ levels: ShopifyInventoryLevel[]; nextPageInfo?: string }> {
     const query: Record<string, string> = { limit: String(clampLimit(opts?.limit)) };
     if (opts?.locationIds?.length) query.location_ids = opts.locationIds.join(",");
     if (opts?.inventoryItemIds?.length) query.inventory_item_ids = opts.inventoryItemIds.join(",");
@@ -442,7 +442,7 @@ export class ShopifyApiClient {
  * 沿用已有授权迁移为已授权（不打断已跑过 nyra shopify auth 的用户）。
  * fetchFn 只供测试注入；生产永远用全局 fetch。
  */
-export function createShopifyClient(home: string, config: Record<string, unknown>, opts?: { fetchFn?: FetchFn }): ShopifyApiClient {
+export function createShopifyClient(home: string, config: Record<string, unknown>, opts?: { fetchFn?: FetchFn | undefined }): ShopifyApiClient {
   if (!resolveShopifyEnabled(config)) {
     throw new ShopifyError("Shopify 连接器未启用：先运行 nyra shopify auth 完成授权（授权成功会自动启用）");
   }

@@ -106,7 +106,7 @@ export interface GmailMessageSummary {
   subject: string;
   date: string;
   snippet: string;
-  labels?: string[];
+  labels?: string[] | undefined;
 }
 
 export interface GmailMessage extends GmailMessageSummary {
@@ -123,7 +123,7 @@ export interface GmailSendOptions {
   subject: string;
   body: string;
   /** 回复时传原邮件的 threadId，Gmail 会把这封归进同一串。 */
-  threadId?: string;
+  threadId?: string | undefined;
 }
 
 export interface GmailLabel {
@@ -301,7 +301,7 @@ async function postForm(url: string, params: Record<string, string>, fetchFn: Fe
 }
 
 export async function exchangeCodeForTokens(opts: {
-  client: GmailClient; code: string; redirectUri: string; fetchFn?: FetchFn;
+  client: GmailClient; code: string; redirectUri: string; fetchFn?: FetchFn | undefined;
 }): Promise<GmailTokens> {
   const data = await postForm(GMAIL_OAUTH_TOKEN_URL, {
     code: opts.code,
@@ -314,7 +314,7 @@ export async function exchangeCodeForTokens(opts: {
 }
 
 export async function refreshAccessToken(opts: {
-  client: GmailClient; refreshToken: string; fetchFn?: FetchFn;
+  client: GmailClient; refreshToken: string; fetchFn?: FetchFn | undefined;
 }): Promise<GmailTokens> {
   let data: unknown;
   try {
@@ -344,7 +344,7 @@ export async function refreshAccessToken(opts: {
 }
 
 /** 吊销 refresh token（尽力而为：Google  unreachable 时只报错，不拦本地清理）。 */
-export async function revokeRefreshToken(opts: { token: string; fetchFn?: FetchFn }): Promise<void> {
+export async function revokeRefreshToken(opts: { token: string; fetchFn?: FetchFn | undefined }): Promise<void> {
   await postForm(GMAIL_OAUTH_REVOKE_URL, { token: opts.token }, opts.fetchFn ?? fetch);
 }
 
@@ -414,23 +414,23 @@ export class GmailApiTransport implements GmailTransport {
   private tokens: GmailTokens;
   private readonly client: GmailClient;
   private readonly fetchFn: FetchFn;
-  private readonly onTokensRefreshed?: (tokens: GmailTokens) => void;
+  private readonly onTokensRefreshed?: ((tokens: GmailTokens) => void) | undefined;
   /** 缺口 44 第 0 批：refresh 失败（refresh token 坏了/被撤销）时回调，调用方
    * 把授权状态标过期——access token 过期不走这里（正常刷新能换回来）。 */
-  private readonly onAuthFailure?: () => void;
+  private readonly onAuthFailure?: (() => void) | undefined;
   /** 缺口 44 第三批：调用审计用的 home 与 userId（只记操作名、记录数、
    * 耗时，不记 token、不记邮件内容；测试里直接 new 时不传，审计静默跳过）。 */
-  private readonly home?: string;
-  private readonly userId?: string;
+  private readonly home?: string | undefined;
+  private readonly userId?: string | undefined;
 
   constructor(opts: {
     tokens: GmailTokens;
     client: GmailClient;
-    fetchFn?: FetchFn;
-    onTokensRefreshed?: (tokens: GmailTokens) => void;
-    onAuthFailure?: () => void;
-    home?: string;
-    userId?: string;
+    fetchFn?: FetchFn | undefined;
+    onTokensRefreshed?: ((tokens: GmailTokens) => void) | undefined;
+    onAuthFailure?: (() => void) | undefined;
+    home?: string | undefined;
+    userId?: string | undefined;
   }) {
     this.tokens = opts.tokens;
     this.client = opts.client;
@@ -832,7 +832,7 @@ export function gmailAuthStateLabel(state: ConnectorAuthState): string {
 /** 代发证据正文（工具与 CLI 共用）：发了什么、按哪条规则发的、谁批准的。 */
 export function buildGmailSendEvidence(opts: {
   to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string;
-  threadId?: string; draft: boolean; resultId: string; approvalChannel: string; mode: string;
+  threadId?: string | undefined; draft: boolean; resultId: string; approvalChannel: string; mode: string;
 }): string {
   const lines = [
     `工具：gmail_send${opts.draft ? "（只存草稿，未发送）" : ""}`,
@@ -857,7 +857,7 @@ export function buildGmailSendEvidence(opts: {
  * 迁移为已授权（不打断已跑过 nyra gmail auth 的用户）。fetchFn 只供测试
  * 注入；生产永远用全局 fetch。
  */
-export function createGmailTransport(home: string, config: Record<string, unknown>, opts?: { fetchFn?: FetchFn }): GmailTransport {
+export function createGmailTransport(home: string, config: Record<string, unknown>, opts?: { fetchFn?: FetchFn | undefined }): GmailTransport {
   if (!resolveGmailEnabled(config)) {
     throw new GmailError("Gmail 连接器未启用：先运行 nyra gmail auth 完成授权（授权成功会自动启用）");
   }
