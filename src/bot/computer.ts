@@ -37,6 +37,7 @@ import { soulExists, validateSoulAgentId, SOUL_AGENT_ID_RE } from "../soul.ts";
 import { RunStore } from "../runs.ts";
 import { runSandboxed, SandboxUnavailableError } from "../sandbox.ts";
 import { getFileKey, keyStatus, openVault, removeKey, setKey } from "../keystore.ts";
+import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
 
 export class ComputerError extends Error {
   constructor(message: string) {
@@ -640,10 +641,10 @@ export function recordComputerActivity(home: string, input: RecordActivityInput)
   const fd = openSync(path, "a", 0o600);
   try {
     writeSync(fd, line, null, "utf-8");
-    fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
+  scheduleCoalescedFsync(path);
   if (process.platform !== "win32") {
     try { chmodSync(path, 0o600); } catch { /* ignore */ }
   }
