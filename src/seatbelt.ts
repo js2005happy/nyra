@@ -136,6 +136,37 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
   const subpaths = (paths: string[]): string =>
     [...new Set(paths)].map((p) => `(subpath ${quote(p)})`).join(" ");
 
+  // 第 67 批：系统只读根抽成一份清单，file-read* 与
+  // file-map-executable 共用子集、祖先 metadata 也从它推导，避免
+  // 三处手抄漂移（65 批只补了读、没补映射与祖先，仍 SIGABRT）。
+  // /private/var/select：/bin/sh 启动读 select/sh 软链定真身；
+  // /Applications：git 等 /usr/bin 垫片经 xcrun 落到 Xcode 的
+  // Contents/Developer，只读不给写；/opt：homebrew 等工具链所在
+  // （Workshop/Codex 基础 profile 同款系统面）。仍是白名单，
+  // home 内的密钥目录不在内（第 48 批口径不变）。
+  const systemReadRoots = [
+    "/usr", "/System", "/Library", "/bin", "/sbin", "/etc", "/private/etc",
+    "/dev", "/private/tmp", "/private/var/folders",
+    "/private/var/select", "/var/select",
+    "/private/var/db/timezone", "/var/db/timezone",
+    // dyld shared cache 真身位置（第 65 批）：macOS 14+ 在
+    // Preboot/Cryptexes 卷，SBPL 按内核解析路径匹配，只给
+    // /System 词法路径时 dyld 打不开 cache 直接 abort。
+    "/System/Volumes/Preboot", "/private/preboot",
+    "/System/Cryptexes", "/private/var/db/dyld", "/var/db/dyld",
+    "/Applications", "/opt",
+  ];
+  // 可执行映射根：dyld 映射主程序/dylib/shared cache 走
+  // file-map-executable，与 file-read* 是两个 operation，
+  // 只给读不给映射时启动即 abort（空 stderr 的 SIGABRT 形态）。
+  // 只给二进制与 cache 真正所在处，不给 /dev、临时目录、时区等。
+  const systemMapRoots = [
+    "/usr", "/System", "/Library", "/bin", "/sbin",
+    "/System/Volumes/Preboot", "/private/preboot",
+    "/System/Cryptexes", "/private/var/db/dyld", "/var/db/dyld",
+    "/Applications", "/opt",
+  ];
+
   const lines: string[] = [
     "(version 1)",
     "(deny default)",
@@ -159,9 +190,28 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
     '  (global-name "com.apple.cfprefsd.daemon")',
     '  (global-name "com.apple.cfprefsd.agent")',
     '  (global-name "com.apple.securityd")',
+    '  (global-name "com.apple.securityd.xpc")',
     '  (global-name "com.apple.trustd")',
+    '  (global-name "com.apple.trustd.agent")',
+    '  (global-name "com.apple.ocspd")',
+    // 第 67 批：旧名 DirectoryService.libinfo（部分系统版本仍查这个
+    // 名字）、分布式通知、mDNS/SystemConfiguration（getaddrinfo 与
+    // 网络配置查询走）、CoreServices（启动时查 LaunchServices）。
+    // 仍是具名清单，不放开 mach-lookup 全面；不存在的服务名只是
+    // 永不命中，不影响 profile 编译。
+    '  (global-name "com.apple.system.DirectoryService.libinfo")',
+    '  (global-name "com.apple.distributed_notifications@Uv3")',
+    '  (global-name "com.apple.mDNSResponder")',
+    '  (global-name "com.apple.SystemConfiguration.configd")',
+    '  (global-name "com.apple.CoreServices.coreservicesd")',
     '  (global-name "com.apple.system.notification_center"))',
     "(allow ipc-posix-shm)",
+    // 第 67 批：POSIX 信号量与 per-pid mach 服务注册同属启动面
+    // （Codex/Chrome 基础 profile 与 Apple system.sb 均放行）；
+    // mach-register 只给 local-name-prefix ""（本进程自己的服务名），
+    // 不是 mach-lookup 全面放开。
+    "(allow ipc-posix-sem)",
+    '(allow mach-register (local-name-prefix ""))',
     "(allow process-info* (target same-sandbox))",
     // 第 65 批：偏好域只读 + 系统 socket（getaddrinfo/通知走）+
     // 设备 ioctl（tty 探测）——缺任一项 libSystem 都可能 abort 而非
@@ -173,26 +223,38 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
     ";; 读：系统区域 + 工作目录 + 临时目录白名单（第 48 批：此前",
     ";; file-read* 全盘可读，沙箱内 cat ~/.ssh/id_rsa 不受禁读约束）；",
     ";; 时区库（第 57 批）：本地时间换算要读，两种拼写都给。",
-    '(allow file-read* (subpath "/usr") (subpath "/System") (subpath "/Library")',
-    '  (subpath "/bin") (subpath "/sbin") (subpath "/etc") (subpath "/private/etc")',
-    '  (subpath "/dev") (subpath "/private/tmp") (subpath "/private/var/folders")',
-    '  (subpath "/private/var/db/timezone") (subpath "/var/db/timezone")',
-    // 第 65 批：dyld shared cache 真身不在 /System 词法路径下——
-    // macOS 14+ 在 Preboot/Cryptexes 卷，SBPL 按内核解析路径匹配，
-    // 只给 /System 时 dyld 打不开 cache 直接 abort（SIGABRT，
-    // 与 59 批 CI mac 信号死形态吻合）。只读这几个系统位置。
-    '  (subpath "/System/Volumes/Preboot") (subpath "/private/preboot")',
-    '  (subpath "/System/Cryptexes") (subpath "/private/var/db/dyld") (subpath "/var/db/dyld")',
-    `  ${subpaths(workdirVariants)})`,
+    // 第 67 批：macOS 26 上每个进程启动都读根目录的 listing，
+    // 只给 "/" metadata 时 /usr/bin/true 都 SIGABRT（空 stderr，
+    // 与 65 批 CI 形态吻合）。只给 literal "/" 的 file-read-data：
+    // 顶层名字可见，其下任何内容仍按白名单，不发 (subpath "/")。
+    '(allow file-read-data (literal "/"))',
+    `(allow file-read* ${subpaths(systemReadRoots)} ${subpaths(workdirVariants)})`,
+    ";; 可执行映射（第 67 批）：dyld 映射主程序/dylib/cache 的",
+    ";; operation 与 file-read* 分开，缺它启动即 abort；范围与",
+    ";; 读白名单的二进制子集 + 工作目录一致，不 widen 写面。",
+    `(allow file-map-executable ${subpaths(systemMapRoots)} ${subpaths(workdirVariants)})`,
     "",
   ];
-  for (const p of [...new Set(writableVariants)]) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
-  for (const p of [...new Set(readableVariants)]) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
+  // extraWritable/extraReadable 同理补映射：MCP 的 node/bun 本体
+  // 在 hostedtoolcache/homebrew 时只给读不给映射，解释器起不来。
+  for (const p of [...new Set(writableVariants)]) {
+    lines.push(`(allow file-read* (subpath ${quote(p)}))`);
+    lines.push(`(allow file-map-executable (subpath ${quote(p)}))`);
+  }
+  for (const p of [...new Set(readableVariants)]) {
+    lines.push(`(allow file-read* (subpath ${quote(p)}))`);
+    lines.push(`(allow file-map-executable (subpath ${quote(p)}))`);
+  }
   // 第 57 批：祖先链 metadata——路径穿越（stat/lstat 逐级）要读每级
   // 祖先的 metadata，只给目标 subpath 时 realpath/getcwd 类调用在
   // 祖先处被拒，进程看似“目录不存在”。只给 metadata，不给内容读。
   const ancestorSet = new Set<string>();
-  for (const p of [...workdirVariants, ...writableVariants, ...readableVariants]) {
+  // 第 67 批：系统只读根的祖先也要 metadata——此前只算
+  // workdir/extra 的祖先链，/private、/private/var、/private/var/db
+  // 这类穿越点全靠 workdir 恰好在 /private/var/folders 下才被顺带
+  // 覆盖；真实 workdir 在 home 下时 dyld stat cache 路径在祖先处
+  // 被拒。只给 metadata，不给内容读（口径同第 57 批）。
+  for (const p of [...systemReadRoots, ...workdirVariants, ...writableVariants, ...readableVariants]) {
     for (const a of ancestorsOf(p)) ancestorSet.add(a);
   }
   if (ancestorSet.size > 0) {
