@@ -117,7 +117,8 @@ MCP 成本上限与审批；不新开协议。
   （重启不清零），损坏时非 owner fail-closed 并明示修复；参数校验
   失败不计数，普通失败不退，peer 闸满未调用模型时退款。超限回
   `isError` 文本。机主配了 `max_cost_usd` 时单次回答也守硬顶。
-  回答用量另记进 UsageLedger（`source=mcp-answer:<分档>`，未计价
+  grant 细 scope（`mcp:read:answer` 等，第 77 批）不改变
+  预算口径。回答用量另记进 UsageLedger（`source=mcp-answer:<分档>`，未计价
   记 `spent_usd=null`），成功失败都记，记账失败不影响回答。
 - **写工具预算闸**（第 71 批）：`add_memory` / `forget_session` /
   `dispatch_task` 与 answer 共用同一账本与额度池，加权计数

@@ -2128,7 +2128,8 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   env），callerKey/审计记 `grant:<peer>:<grantId>` 不记
   token 明文。诚实边界：只读集含长期记忆与运行证据检索，
   靠机主显式签发 mcp:read opt-in 把关，再收窄（如只给
-  answer_question）需另定 scope 拆分未做；answer_question
+  answer_question）已由第 77 批细 scope 拆分关闭；
+  answer_question
   花机主 token，grant 无单独预算闸、靠 device 档限流兜底；
   grant 无独立限流 env。
 - **cli 信号转发**（68 批登记关闭）：登记表+转发器放
@@ -2639,3 +2640,82 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
 - 代理 fail-closed 默认不改、仍待机主决定。不新增模型
   工具，工具总数仍 66。测试：新增 test-batch76 四文件
   21 项，无新墙钟上界断言（batch33 清单不变）。
+
+## handover 迁出、索引签名二档、grant 细 scope、walk 封顶与 windows pin 修复（第 77 批）
+
+76 批登记续修 + 72 批 windows CI 败项修复，工具总数仍 66。
+
+- **team handover 链迁出 team.ts**（76 批登记关闭）：
+  交接符号逐字迁新模块 `src/teamHandover.ts`（394 行），
+  team.ts 1151→约 790 行；不做 re-export（export-from
+  静态边会把整链拉回 gateway 图），导入方改直引，
+  `handleTeam` 的 handover 分支改动态 import 入口不变。
+  gateway 静态闭包 125 模块/3397.4KiB → 119/3253.2KiB
+  （−6/−144.2KiB，好于登记预估 −4/−88KiB；出图含
+  bot/computer、bot/binding、handoverContract、beads，
+  外加只经 handoverContract 进来的 checkers 与
+  trustLadder）。同步契约卡点（hitl/chiefGroup/groups/
+  team/voice）未动，team 本体仍在图内。
+- **noPropertyAccessFromIndexSignature 二档**：runs 165、
+  hubTransport 117、connectors/gmail 117、a2a 113、
+  workflow 113、marketplace 107，共 732 处按 tsc TS4111
+  诊断位置机械改括号形态（可选链 10 处），归一化回点
+  形态逐字相等证零语义改动；开选项全仓 5686→4954，
+  残余 4954 处/216 文件（mcp 122 处在内，本批归
+  grant scope 改动未机械改）。选项仍未进仓库 tsconfig
+  （未全清不开），守卫锁括号形态计数下限防回潮。
+- **grant mcp:read scope 拆分**（69/76 批登记关闭）：
+  细 scope `mcp:read:memory`（search_memory）、
+  `mcp:read:evidence`（query_evidence）、
+  `mcp:read:answer`（answer_question），映射表放
+  friendGrants；旧 `mcp:read`=全部只读，已签发 grant
+  不失效；新签发可给子集组合，签发侧拼错直接抛错，
+  校验侧未知 scope 不贡献工具、工具集为空 /mcp 入口
+  403 与无 scope 同口径；list 只列 scope 内工具，
+  scope 外只读/写/未知工具统一 -32602 同一模板拒绝
+  不泄露原因差异；预算/限流口径不变。映射表与
+  MCP_SERVER_TOOLS 只读集靠测试守卫同步（将来加只读
+  工具须两处同改，测试会拦）。
+- **walk 单目录/路径字节封顶**（76 批登记关闭）：
+  单目录条目默认上限 10_000（总上限 100_000 的 1/10，
+  readdir 后、过滤 .git 与建占位槽前查原始条目数，
+  检查顺序在总上限认领之前）；单条相对路径字节默认
+  上限 4096（与 Linux PATH_MAX 同值，超限绝对路径
+  本来就 ENAMETOOLONG，封顶只是提前带标记失败）；
+  超限整单失败不跳过（跳过=交部分清单冒充完整），
+  复用 WorktreeWalkLimitError 加 reason 三分
+  （total-entries/directory-entries/path-bytes），
+  collect 标记与 runStep 摘要按原因区分，总上限
+  标记形态与 75 批不变；不走 env、注入小上限仅
+  测试，非法上限开走前 fail-closed。残余：readdir
+  名字数组仍由 fs 一次性分配（无条数参数），封顶
+  罩住其后扇出罩不住那一次分配，流式 opendir 可
+  根治但 batch74 测试钉住 readdirAsync 字面量，
+  登记待决定是否改钉子；非法 UTF-8 文件名路径字节
+  为近似值；Windows 扩展长路径下相对路径 >4096 的
+  合法深树会带标记空交，属有意取舍。
+- **72 批 windows CI 11 errors 修复**（优先追加项）：
+  plugin-pin 5 条 + marketplace-b1b7 3 条共同根因是
+  实现 bug——gitHeadCommit 用 `rev-parse
+  --show-toplevel` 输出与 realpathSync(dir) 字符串
+  相等判仓库根，Windows 上 git 输出正斜杠长名、
+  dir 常是反斜杠 8.3 短名，拼写不归一恒判不等、
+  commit 一律 null，连锁 pin 不拒绝/声明 commit
+  只能报核实不了/git 来源被拒。改问 git 自报
+  `--is-inside-work-tree --show-prefix`（根=prefix
+  空、子目录非空、裸仓库 false），不再比路径拼写；
+  parseGitRepoRootProbe CRLF 兼容、形状不对
+  fail-closed；gitProcessEnv 补 Windows 家目录三
+  变量（USERPROFILE/HOMEDRIVE/HOMEPATH，此前白名单
+  只有 HOME），同步/async rev-parse 与 plugins/
+  marketplace 全部 clone 统一用它，clone 临时目录
+  回落 tmpdir() 不写死 /tmp。安全断言未放松：
+  子目录/裸仓库/非 git 仍回 null，解析不出 commit
+  仍拒绝。sync-async-tree L308 是测试口径：内联
+  命令方言按平台写（cmd 不认 `;` 与 `>&2`），断言
+  不变。本地 Linux 无法真跑 Windows，根因按 CI
+  注解推理，须 windows CI 实证；若仍红看 git
+  子进程 stderr（当前吞错回 null）。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch77 五文件，
+  无新墙钟上界断言（batch33 清单不变）。

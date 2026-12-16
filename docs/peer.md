@@ -291,7 +291,12 @@ nyra peer grant revoke <授权 id>
 ```
 
 - scope 精确匹配，可选：`card:read`（拉名片）、`session:join`（进会）、
-  `share:receive`（收共享）、`call:video`（视频通话）。多 scope 用逗号隔开。
+  `share:receive`（收共享）、`call:video`（视频通话）、`mcp:read`
+  （经 /mcp 调全部只读工具）、`mcp:read:memory`（只 search_memory）、
+  `mcp:read:evidence`（只 query_evidence）、`mcp:read:answer`
+  （只 answer_question）。多 scope 用逗号隔开，如只给回答：
+  `--scope mcp:read:answer`。旧 `mcp:read` 仍是全部只读，
+  已签发授权不失效；未知 scope 不给任何工具（fail-closed）。
 - token 形如 `nyra-grant-…`，只在签发时打印一次；账本
   `~/.nyra/friend-grants.json`（0600）里只记 SHA-256，不记原文。
 - 默认 30 天有效，可配 1–90 天；过期自动失效，不用手动清。
