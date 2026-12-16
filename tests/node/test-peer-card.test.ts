@@ -148,7 +148,7 @@ test("PeerCardTest.test_card_built_from_soul_and_mcp_tools", () => {
   expect(card.name).toBe("Kite");
   expect(card.description).toContain("说话直接");
   expect(card.description).toContain("重复工作自动化");
-  expect(card.version).toBe("0.5.15");
+  expect(card.version).toBe("0.6.0");
   expect(card.supportedInterfaces).toHaveLength(1);
   expect(card.supportedInterfaces[0].url).toBeNull();
   expect(card.supportedInterfaces[0].protocolBinding).toBe("JSONRPC");
