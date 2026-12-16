@@ -27,7 +27,8 @@ import { spawnSync } from "node:child_process";
 import { loadConfig, saveConfig, resolveProvider } from "./config.ts";
 import {
   resolveVoiceConfig, transcribeAudio, estimateSttCostUsd, httpEndpointOf,
-  shortTextHash, prepareAudioInput, capTranscriptText, type VoiceConfig, type CommandRunner,
+  shortTextHash, prepareAudioInput, capTranscriptText, runSubprocessTreeAsync, commandResultOf,
+  type VoiceConfig, type CommandRunner, type AnyCommandRunner, type AsyncCommandRunner,
   type HttpEndpoint,
 } from "./voice.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
@@ -106,7 +107,14 @@ export function mediaBinaryPath(home: string, platform: string = process.platfor
   return join(home, "bin", platform === "win32" ? "yt-dlp.exe" : "yt-dlp");
 }
 
-/** 外部命令执行器（测试可注入假实现；下载步可能很久，超时放 30 分钟）。 */
+/**
+ * 外部命令执行器（测试可注入假实现；下载步可能很久，超时放 30 分钟）。
+ * 第 72 批登记：同步版保留，只供同步 API（findYtDlpBinary / probeMedia /
+ * fetchSubtitles / extractAudio）用；生产 async 链路（ingestMedia /
+ * installYtDlp / handleMedia）已改走 async 版——此前 yt-dlp 下载最长
+ * 同步阻塞事件循环 30 分钟、超时只杀直接子进程。超时与单流上限
+ * 64MiB 两版逐项对齐。
+ */
 function defaultMediaRunner(cmd: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
   try {
     const r = spawnSync(cmd, args, { encoding: "utf-8", timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 });
@@ -117,11 +125,27 @@ function defaultMediaRunner(cmd: string, args: string[]): { status: number | nul
   }
 }
 
+const defaultMediaRunnerAsync: AsyncCommandRunner = async (cmd, args) =>
+  commandResultOf(await runSubprocessTreeAsync(cmd, args, {
+    timeoutMs: 1_800_000, maxBuffer: 64 * 1024 * 1024, label: "media-command",
+  }));
+
 /** 找 yt-dlp：先看 ~/.nyra/bin（setup 装的），再看 PATH；都没有返回 null。 */
 export function findYtDlpBinary(home: string, run: CommandRunner = defaultMediaRunner): { path: string; source: "installed" | "path" } | null {
   const installed = mediaBinaryPath(home);
   if (existsSync(installed)) return { path: installed, source: "installed" };
   if (run("yt-dlp", ["--version"]).status !== null) return { path: "yt-dlp", source: "path" };
+  return null;
+}
+
+/** 第 72 批：findYtDlpBinary 的 async 版。 */
+export async function findYtDlpBinaryAsync(
+  home: string,
+  run: AnyCommandRunner = defaultMediaRunnerAsync,
+): Promise<{ path: string; source: "installed" | "path" } | null> {
+  const installed = mediaBinaryPath(home);
+  if (existsSync(installed)) return { path: installed, source: "installed" };
+  if ((await run("yt-dlp", ["--version"])).status !== null) return { path: "yt-dlp", source: "path" };
   return null;
 }
 
@@ -170,9 +194,29 @@ function assertYtDlpCall(url: string, binary: string): void {
   }
 }
 
+const PROBE_ARGS = (url: string): string[] =>
+  ["--dump-json", "--no-playlist", "--no-warnings", "--skip-download", "--socket-timeout", "30", "--", url];
+
 export function probeMedia(url: string, binary: string, run: CommandRunner = defaultMediaRunner): MediaProbe {
   assertYtDlpCall(url, binary);
-  const r = run(binary, ["--dump-json", "--no-playlist", "--no-warnings", "--skip-download", "--socket-timeout", "30", "--", url]);
+  return parseProbeResult(url, binary, run(binary, PROBE_ARGS(url)));
+}
+
+/** 第 72 批：probeMedia 的 async 版。 */
+export async function probeMediaAsync(
+  url: string,
+  binary: string,
+  run: AnyCommandRunner = defaultMediaRunnerAsync,
+): Promise<MediaProbe> {
+  assertYtDlpCall(url, binary);
+  return parseProbeResult(url, binary, await run(binary, PROBE_ARGS(url)));
+}
+
+function parseProbeResult(
+  url: string,
+  binary: string,
+  r: { status: number | null; stdout: string; stderr: string },
+): MediaProbe {
   if (r.status === null) throw new Error(`yt-dlp 执行失败：找不到 ${binary}（${mediaBinaryMissingMessage()}）`);
   if (r.status !== 0) {
     const errText = (r.stderr ?? "").trim().slice(0, 300);
@@ -272,14 +316,36 @@ function readBestSubtitle(tmpDir: string, subLangs: string): string | null {
  * 两路都失败/都没内容返回 null（调用方走音频兜底）；某一路命令本身失败
  * 不抛错——字幕缺失不是错误，只是换条路。
  */
+function subtitleArgs(
+  url: string, cfg: MediaConfig, tmpDir: string, mode: "subs" | "auto-subs",
+): string[] {
+  const flag = mode === "subs" ? "--write-subs" : "--write-auto-subs";
+  return [flag, "--sub-langs", cfg.subLangs, "--sub-format", "vtt", "--skip-download", "--no-playlist", "--no-warnings", "--socket-timeout", "30", "--max-filesize", String(subtitleMaxBytes()), "-o", join(tmpDir, "subs"), "--", url];
+}
+
 export function fetchSubtitles(
   url: string, binary: string, cfg: MediaConfig, tmpDir: string,
   run: CommandRunner = defaultMediaRunner,
 ): { text: string; source: "subs" | "auto-subs" } | null {
   assertYtDlpCall(url, binary);
   for (const mode of ["subs", "auto-subs"] as const) {
-    const flag = mode === "subs" ? "--write-subs" : "--write-auto-subs";
-    const r = run(binary, [flag, "--sub-langs", cfg.subLangs, "--sub-format", "vtt", "--skip-download", "--no-playlist", "--no-warnings", "--socket-timeout", "30", "--max-filesize", String(subtitleMaxBytes()), "-o", join(tmpDir, "subs"), "--", url]);
+    const r = run(binary, subtitleArgs(url, cfg, tmpDir, mode));
+    if (r.status === null) throw new Error(`yt-dlp 执行失败：找不到 ${binary}（${mediaBinaryMissingMessage()}）`);
+    if (r.status !== 0) continue;
+    const text = readBestSubtitle(tmpDir, cfg.subLangs);
+    if (text) return { text, source: mode };
+  }
+  return null;
+}
+
+/** 第 72 批：fetchSubtitles 的 async 版（两路顺序与失败口径不变）。 */
+export async function fetchSubtitlesAsync(
+  url: string, binary: string, cfg: MediaConfig, tmpDir: string,
+  run: AnyCommandRunner = defaultMediaRunnerAsync,
+): Promise<{ text: string; source: "subs" | "auto-subs" } | null> {
+  assertYtDlpCall(url, binary);
+  for (const mode of ["subs", "auto-subs"] as const) {
+    const r = await run(binary, subtitleArgs(url, cfg, tmpDir, mode));
     if (r.status === null) throw new Error(`yt-dlp 执行失败：找不到 ${binary}（${mediaBinaryMissingMessage()}）`);
     if (r.status !== 0) continue;
     const text = readBestSubtitle(tmpDir, cfg.subLangs);
@@ -294,18 +360,36 @@ export function fetchSubtitles(
  * 只提音频轨（-x mp3），不下视频：省带宽省磁盘。限速 + --max-filesize
  * 双硬顶；DRM/付费墙报错直接拒绝。返回音频文件绝对路径（调用方处理完即删）。
  */
-export function extractAudio(
-  url: string, binary: string, cfg: MediaConfig, tmpDir: string,
-  run: CommandRunner = defaultMediaRunner,
-): string {
-  assertYtDlpCall(url, binary);
-  const args = [
+function extractAudioArgs(url: string, cfg: MediaConfig, tmpDir: string): string[] {
+  return [
     "-x", "--audio-format", "mp3", "--audio-quality", "0",
     "--no-playlist", "--no-warnings", "--socket-timeout", "30",
     "--limit-rate", cfg.rateLimit, "--max-filesize", String(cfg.maxBytes),
     "-o", join(tmpDir, "audio.%(ext)s"), "--", url,
   ];
-  const r = run(binary, args);
+}
+
+export function extractAudio(
+  url: string, binary: string, cfg: MediaConfig, tmpDir: string,
+  run: CommandRunner = defaultMediaRunner,
+): string {
+  assertYtDlpCall(url, binary);
+  return finishExtractAudio(binary, cfg, tmpDir, run(binary, extractAudioArgs(url, cfg, tmpDir)));
+}
+
+/** 第 72 批：extractAudio 的 async 版。 */
+export async function extractAudioAsync(
+  url: string, binary: string, cfg: MediaConfig, tmpDir: string,
+  run: AnyCommandRunner = defaultMediaRunnerAsync,
+): Promise<string> {
+  assertYtDlpCall(url, binary);
+  return finishExtractAudio(binary, cfg, tmpDir, await run(binary, extractAudioArgs(url, cfg, tmpDir)));
+}
+
+function finishExtractAudio(
+  binary: string, cfg: MediaConfig, tmpDir: string,
+  r: { status: number | null; stdout: string; stderr: string },
+): string {
   if (r.status === null) throw new Error(`yt-dlp 执行失败：找不到 ${binary}（${mediaBinaryMissingMessage()}）`);
   if (r.status !== 0) {
     const errText = (r.stderr ?? "").trim().slice(0, 300);
@@ -354,7 +438,7 @@ export async function ingestMedia(opts: {
   home: string;
   config: Record<string, unknown>;
   scopeName?: string | undefined;
-  runCommand?: CommandRunner | undefined;
+  runCommand?: AnyCommandRunner | undefined;
   fetchFn?: typeof fetch | undefined;
   sttEndpoint?: HttpEndpoint | null;
 }): Promise<MediaIngestResult> {
@@ -365,17 +449,17 @@ export async function ingestMedia(opts: {
   const card = resolveMediaScope(opts.home, opts.scopeName);
   const check = checkMediaUrl(card, opts.url);
   if (!check.inScope) throw new Error(`不在媒体范围内：${check.reason}`);
-  const run = opts.runCommand ?? defaultMediaRunner;
-  const found = findYtDlpBinary(opts.home, run);
+  const run: AnyCommandRunner = opts.runCommand ?? defaultMediaRunnerAsync;
+  const found = await findYtDlpBinaryAsync(opts.home, run);
   if (!found) throw new Error(mediaBinaryMissingMessage());
   const binary = found.path;
-  const probe = probeMedia(opts.url, binary, run);
+  const probe = await probeMediaAsync(opts.url, binary, run);
   if (probe.durationSeconds !== null && probe.durationSeconds > cfg.maxDurationSeconds) {
     throw new Error(`视频太长（${probe.durationSeconds} 秒，超过 ${cfg.maxDurationSeconds} 秒上限）`);
   }
   const dir = mkdtempSync(join(tmpdir(), "nyra-media-"));
   try {
-    const subs = fetchSubtitles(opts.url, binary, cfg, dir, run);
+    const subs = await fetchSubtitlesAsync(opts.url, binary, cfg, dir, run);
     if (subs) {
       return {
         title: probe.title, host: probe.host, url: opts.url,
@@ -392,7 +476,7 @@ export async function ingestMedia(opts: {
       maxBytes: cfg.maxBytes,
       maxSeconds: cfg.maxDurationSeconds,
     };
-    const audioPath = extractAudio(opts.url, binary, cfg, dir, run);
+    const audioPath = await extractAudioAsync(opts.url, binary, cfg, dir, run);
     const bytes = readFileSync(audioPath);
     const input = prepareAudioInput(bytes, "audio.mp3", voiceCfg, probe.durationSeconds);
     const result = await transcribeAudio({
@@ -501,10 +585,10 @@ export interface MediaSetupResult {
  */
 export async function installYtDlp(
   home: string,
-  input?: { fetchFn?: typeof fetch | undefined; runCommand?: CommandRunner | undefined; platform?: string },
+  input?: { fetchFn?: typeof fetch | undefined; runCommand?: AnyCommandRunner | undefined; platform?: string },
 ): Promise<MediaSetupResult> {
   const fetchFn = input?.fetchFn ?? fetch;
-  const run = input?.runCommand ?? defaultMediaRunner;
+  const run: AnyCommandRunner = input?.runCommand ?? defaultMediaRunnerAsync;
   const asset = ytDlpAssetName(input?.platform ?? process.platform);
   let tag = YT_DLP_PINNED_VERSION;
   try {
@@ -542,10 +626,10 @@ export async function installYtDlp(
       const sigPath = join(dir, "SHA2-256SUMS.sig");
       writeFileSync(sumsPath, sumsText, { mode: 0o600 });
       writeFileSync(sigPath, sigBytes, { mode: 0o600 });
-      if (run("gpg", ["--version"]).status === null) {
+      if ((await run("gpg", ["--version"])).status === null) {
         gpgNote = "本机没有 gpg，GPG 签名未验（SHA256 已通过；要验签请装 gpg 并按官方 README 导入签名公钥后重跑）";
       } else {
-        const v = run("gpg", ["--verify", sigPath, sumsPath]);
+        const v = await run("gpg", ["--verify", sigPath, sumsPath]);
         if (v.status === 0) {
           gpgVerified = true;
         } else if (/no public key/i.test(v.stderr ?? "")) {
@@ -563,7 +647,7 @@ export async function installYtDlp(
   const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, binBytes, { mode: 0o700 });
   renameSync(tmp, dest);
-  const ver = run(dest, ["--version"]);
+  const ver = await run(dest, ["--version"]);
   const version = ver.status === 0 ? (ver.stdout ?? "").trim().split("\n")[0] ?? "" : tag;
   return { path: dest, version: version || tag, tag, shaVerified: true, gpgVerified, gpgNote };
 }
@@ -573,7 +657,7 @@ export async function installYtDlp(
 /** `nyra media` 的输入注入（测试用：假 fetch / 假命令执行器）。 */
 export interface MediaCliInput {
   fetchFn?: typeof fetch | undefined;
-  runCommand?: CommandRunner | undefined;
+  runCommand?: AnyCommandRunner | undefined;
 }
 
 export async function handleMedia(argv: string[], home: string, workdir: string, input?: MediaCliInput): Promise<number> {
@@ -581,8 +665,8 @@ export async function handleMedia(argv: string[], home: string, workdir: string,
   const cfg = resolveMediaConfig(config);
   const cmd = argv[0];
   if (!cmd || cmd === "status") {
-    const found = (() => {
-      try { return findYtDlpBinary(home, input?.runCommand); } catch { return null; }
+    const found = await (async () => {
+      try { return await findYtDlpBinaryAsync(home, input?.runCommand); } catch { return null; }
     })();
     process.stdout.write(`媒体抓取：${cfg.enabled ? "已开启" : "未开启（默认关，nyra media enable 开启）"}\n`);
     process.stdout.write(`yt-dlp：${found ? `可用（${found.path}，${found.source === "installed" ? "nyra media setup 装的" : "PATH 上的"}）` : "未装（nyra media setup 安装）"}\n`);

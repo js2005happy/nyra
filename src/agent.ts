@@ -3452,8 +3452,8 @@ export class Agent {
       }
       try {
         if (isForeign) {
-          const { createForeignWorktree, recordForeignBranch } = await import("./foreignBranch.ts");
-          const fb = createForeignWorktree(this.workdir, taskId);
+          const { createForeignWorktreeAsync, recordForeignBranch } = await import("./foreignBranch.ts");
+          const fb = await createForeignWorktreeAsync(this.workdir, taskId);
           childWorkdir = fb.worktree;
           worktreePath = fb.worktree;
           foreignBranch = fb.branch;
@@ -3482,8 +3482,8 @@ export class Agent {
     const cleanupForeignBranch = async (note: string): Promise<void> => {
       if (!foreignBranch) return;
       try {
-        const { dropForeignBranch } = await import("./foreignBranch.ts");
-        dropForeignBranch(this.home, taskId, "system", note);
+        const { dropForeignBranchAsync } = await import("./foreignBranch.ts");
+        await dropForeignBranchAsync(this.home, taskId, "system", note);
       } catch { /* ignore */ }
     };
 

@@ -1,5 +1,6 @@
 // src/net.ts — 网络小工具，与 Python 版 nyra/net.py 同语义。
 import { lookup } from "node:dns/promises";
+import { pinnedHttpRequest, proxyEnvFor, type PinnedAddress } from "./netPin.ts";
 
 export function isLoopbackHost(host: string): boolean {
   const h = (host || "").trim().toLowerCase().replace(/\.$/, "");
@@ -36,8 +37,11 @@ export function assertSafeUrl(url: string): void {
 // -- SSRF 拦截（审查报告第 5 项）：只拦内网/保留地址段，公网 URL 正常放行。
 // 取 URL 是常用功能，全拦等于把功能砍掉；拦内网段挡住的是“用 Nyra 当跳板
 // 去摸内网服务 / 云厂商元数据接口”那一类。重定向的每一跳也要过同一道检查。
-// 诚实边界：这拦的是“地址本身在内网段”，拦不住内网服务自己暴露到公网、
-// 也拦不住 DNS 解析后地址被换掉（TOCTOU）；本地开发可用 NYRA_ALLOW_PRIVATE_URLS=1 放行。
+// 诚实边界：这拦的是“地址本身在内网段”，拦不住内网服务自己暴露到公网；
+// 本地开发可用 NYRA_ALLOW_PRIVATE_URLS=1 放行。DNS 解析后地址被换掉
+// （重绑定 TOCTOU）由 fetchPublic 的 IP pinning 根治（第 72 批，见
+// netPin.ts）；单独调用 assertPublicUrl 只做预检、不钉 IP，预检后若再用
+// 全局 fetch 连接，TOCTOU 窗口仍在——取 URL 请走 fetchPublic。
 const PRIVATE_IPV4_RANGES: Array<[number, number]> = [
   [0x00000000, 0x00ffffff], // 0.0.0.0/8 本网络
   [0x0a000000, 0x0affffff], // 10.0.0.0/8
@@ -135,9 +139,9 @@ export interface AssertPublicUrlOpts {
   httpsOnly?: boolean | undefined;
 }
 
-/** 工具取 URL 前调用：内网/保留地址段直接拦，公网放行。DNS 解析失败时放行，交给 fetch 自己报错。
- *  第 50 批：元数据/链路本地段是硬线——NYRA_ALLOW_PRIVATE_URLS 与 allowPrivate 都放不掉。 */
-export async function assertPublicUrl(url: string, opts?: AssertPublicUrlOpts): Promise<void> {
+/** 解析 + 主机名层校验（协议、元数据硬线、私网主机名），assertPublicUrl
+ *  与 fetchPublic 的钉 IP 路径共用，保证两条路口径一致。 */
+function parseAndCheckHost(url: string, opts?: AssertPublicUrlOpts): { parsed: URL; allowPrivate: boolean } {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -158,23 +162,79 @@ export async function assertPublicUrl(url: string, opts?: AssertPublicUrlOpts): 
   if (!allowPrivate && isPrivateOrReservedHost(host)) {
     throw new Error(`已拦截内网/保留地址：${url}（本地开发可设 NYRA_ALLOW_PRIVATE_URLS=1 放行）`);
   }
+  return { parsed, allowPrivate };
+}
+
+function checkResolvedAddresses(url: string, host: string, addrs: PinnedAddress[], allowPrivate: boolean): void {
+  for (const a of addrs) {
+    if (isMetadataHostOrIp(a.address)) {
+      throw new Error(`已拦截云元数据/链路本地地址：${url}（${host} 解析到 ${a.address}）`);
+    }
+    if (!allowPrivate && isPrivateOrReservedIp(a.address)) {
+      throw new Error(`已拦截内网/保留地址：${url}（${host} 解析到 ${a.address}；本地开发可设 NYRA_ALLOW_PRIVATE_URLS=1 放行）`);
+    }
+  }
+}
+
+/** DNS 解析接缝（测试注入假解析器）；默认 node:dns lookup 全地址。 */
+export type LookupFn = (host: string) => Promise<PinnedAddress[]>;
+
+const defaultLookup: LookupFn = async (host) => {
+  const addrs = await lookup(host, { all: true, verbatim: true });
+  return addrs.map((a) => ({ address: a.address, family: a.family }));
+};
+
+/** 工具取 URL 前调用：内网/保留地址段直接拦，公网放行。DNS 解析失败时放行，交给 fetch 自己报错。
+ *  第 50 批：元数据/链路本地段是硬线——NYRA_ALLOW_PRIVATE_URLS 与 allowPrivate 都放不掉。
+ *  注意：这只是预检、不钉 IP；真取 URL 走 fetchPublic（解析一次、钉 IP 连接）。 */
+export async function assertPublicUrl(url: string, opts?: AssertPublicUrlOpts): Promise<void> {
+  const { parsed, allowPrivate } = parseAndCheckHost(url, opts);
+  const host = parsed.hostname;
   // 域名要看解析结果：域名本身看不出内网，解析出的 IP 在内网段才拦。
   // IP 字面量不必再解析（上面已判过）。
   if (parseIpv4(host) !== null || host.includes(":")) return;
   try {
-    const addrs = await lookup(host, { all: true, verbatim: true });
-    for (const a of addrs) {
-      if (isMetadataHostOrIp(a.address)) {
-        throw new Error(`已拦截云元数据/链路本地地址：${url}（${host} 解析到 ${a.address}）`);
-      }
-      if (!allowPrivate && isPrivateOrReservedIp(a.address)) {
-        throw new Error(`已拦截内网/保留地址：${url}（${host} 解析到 ${a.address}；本地开发可设 NYRA_ALLOW_PRIVATE_URLS=1 放行）`);
-      }
-    }
+    const addrs = await defaultLookup(host);
+    checkResolvedAddresses(url, host, addrs, allowPrivate);
   } catch (err) {
     if (err instanceof Error && /已拦截/.test(err.message)) throw err;
     // 解析失败（域名不存在等）不拦，交给 fetch 自己报错。
   }
+}
+
+/**
+ * 第 72 批：解析与校验合一，返回校验通过的全部地址供钉 IP 连接。
+ * 与 assertPublicUrl 的差别：解析失败直接抛错（没有地址就没法钉，
+ * fail-closed，不回落到让 fetch 二次解析）。IP 字面量不解析、直接钉自身。
+ */
+async function resolveValidatedAddresses(
+  url: string,
+  parsed: URL,
+  allowPrivate: boolean,
+  lookupFn: LookupFn,
+  signal: AbortSignal,
+): Promise<PinnedAddress[]> {
+  const host = parsed.hostname;
+  const bareHost = host.replace(/^\[|\]$/g, "");
+  if (parseIpv4(bareHost) !== null) return [{ address: bareHost, family: 4 }];
+  if (bareHost.includes(":")) return [{ address: bareHost, family: 6 }];
+  let addrs: PinnedAddress[];
+  try {
+    addrs = await Promise.race([
+      lookupFn(host),
+      new Promise<never>((_resolve, reject) => {
+        if (signal.aborted) reject(signal.reason instanceof Error ? signal.reason : new Error("已取消"));
+        else signal.addEventListener("abort", () =>
+          reject(signal.reason instanceof Error ? signal.reason : new Error("已取消")), { once: true });
+      }),
+    ]);
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new Error(`无法解析主机 ${host}：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!addrs || addrs.length === 0) throw new Error(`无法解析主机 ${host}：没有解析结果`);
+  checkResolvedAddresses(url, host, addrs, allowPrivate);
+  return addrs;
 }
 
 /** 流式读响应体并封顶：超限取消流并抛错，不把整包先进内存再查。 */
@@ -214,24 +274,32 @@ export interface FetchPublicOpts extends AssertPublicUrlOpts {
   /** 给了就流式封顶读完正文并重组 Response 返回（正文超时同罩）。 */
   maxBytes?: number | undefined;
   maxRedirects?: number | undefined;
+  /** 测试接缝：注入后走注入的 fetch（不钉 IP，注入方自担）；生产不传。 */
   fetchFn?: typeof fetch | undefined;
+  /** 测试接缝：注入假 DNS 解析器验证钉 IP；生产不传，走系统解析。 */
+  lookupFn?: LookupFn | undefined;
 }
 
 const SENSITIVE_HEADER_RE = /^(authorization|cookie|proxy-authorization)$|token|api[-_]?key|secret/i;
 
 /**
- * 第 50 批统一出口：起跳与重定向每一跳过 assertPublicUrl（远端给的
- * Location 不享受 allowPrivate——放行只给机主点名的起跳地址）；手动
- * 重定向；跨 origin 剥敏感头；带 body 的 307/308 跨 origin 直接拒绝
- * （审批/配置只认起跳目标，不许远端把 body 转投别处）；超时罩到正文
- * 读完（maxBytes 时）或响应头（未给 maxBytes 时信号仍挂在 body 上，
- * 调用方随即读正文同样受罩）。
- * 诚实边界：DNS 预检与连接之间仍有 TOCTOU（重绑定），根治要钉 IP
- * 连接（egressGate 已有此能力、只服务沙箱子进程）；https 出口另有
- * 证书校验兜底，明文 http 公网目标残留此窗口，文档写明。
+ * 第 50 批统一出口：起跳与重定向每一跳复检（远端给的 Location 不享受
+ * allowPrivate——放行只给机主点名的起跳地址）；手动重定向；跨 origin
+ * 剥敏感头；带 body 的 307/308 跨 origin 直接拒绝（审批/配置只认起跳
+ * 目标，不许远端把 body 转投别处）；超时罩到正文读完（maxBytes 时）或
+ * 响应头（未给 maxBytes 时信号仍挂在 body 上，调用方随即读正文同样受罩）。
+ *
+ * 第 72 批 IP pinning：每一跳只解析一次，校验通过的那组 IP 直接钉进
+ * 连接（netPin.pinnedHttpRequest，Host/SNI/证书校验主机名保留原主机名），
+ * DNS 重绑定 TOCTOU 关闭。例外两条，都不静默：
+ * - 注入 fetchFn（测试接缝）：走注入的 fetch、不钉 IP，注入方自担。
+ * - 代理 env 在场且目标不在 NO_PROXY 里：钉 IP 是直连语义，经代理由
+ *   代理二次解析、钉不住；绕过代理直连又可能违反机主出口策略。默认
+ *   fail-closed 报错；机主设 NYRA_ALLOW_PROXY_UNPINNED=1 才走全局 fetch
+ *   经代理（仍做 DNS 预检与逐跳复检，TOCTOU 窗口保留），且响应带
+ *   x-nyra-egress: proxy-unpinned 标记。
  */
 export async function fetchPublic(url: string, init: RequestInit = {}, opts: FetchPublicOpts = {}): Promise<Response> {
-  const fetchFn = opts.fetchFn ?? fetch;
   const maxRedirects = opts.maxRedirects ?? 5;
   const timeoutMs = opts.timeoutMs ?? 30_000;
   let current = url;
@@ -246,11 +314,42 @@ export async function fetchPublic(url: string, init: RequestInit = {}, opts: Fet
   }
   for (let hop = 0; hop <= maxRedirects; hop++) {
     // 起跳可享机主显式放行；重定向目标是远端给的，一律按公网口径复检。
-    await assertPublicUrl(current, hop === 0 ? opts : { httpsOnly: opts.httpsOnly });
+    const hopOpts: AssertPublicUrlOpts = hop === 0 ? opts : { httpsOnly: opts.httpsOnly };
     const signals: AbortSignal[] = [AbortSignal.timeout(timeoutMs)];
     if (init.signal) signals.push(init.signal);
     const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
-    const res = await fetchFn(current, { ...init, method, body: body ?? null, headers, redirect: "manual", signal });
+    let res: Response;
+    if (opts.fetchFn) {
+      await assertPublicUrl(current, hopOpts);
+      res = await opts.fetchFn(current, { ...init, method, body: body ?? null, headers, redirect: "manual", signal });
+    } else {
+      // 主机名层校验先行（协议/元数据/私网口径与 assertPublicUrl 一致）；
+      // 代理判定在 DNS 解析之前——代理环境下本地 DNS 可能根本解析不了
+      // 外部域名，先解析只会报一个误导性的解析失败。
+      const { parsed, allowPrivate } = parseAndCheckHost(current, hopOpts);
+      const proxyVar = proxyEnvFor(parsed);
+      if (proxyVar && process.env.NYRA_ALLOW_PROXY_UNPINNED !== "1") {
+        throw new Error(
+          `已拦截：环境设了代理（${proxyVar}）且目标不在 NO_PROXY 里，钉 IP 直连与经代理二次解析不可兼得；` +
+          `确认要经代理未钉 IP 取 ${current}，请设 NYRA_ALLOW_PROXY_UNPINNED=1（DNS 重绑定窗口保留）`);
+      }
+      if (proxyVar) {
+        // 机主显式放行的未钉路径：仍做 DNS 预检（解析失败放行、交给
+        // 代理），响应打标记，不静默。
+        await assertPublicUrl(current, hopOpts);
+        const proxied = await fetch(current, { ...init, method, body: body ?? null, headers, redirect: "manual", signal });
+        const marked = new Headers(proxied.headers);
+        marked.set("x-nyra-egress", "proxy-unpinned");
+        const nullBody = proxied.status === 204 || proxied.status === 205 || proxied.status === 304;
+        res = new Response(nullBody ? null : proxied.body,
+          { status: proxied.status, statusText: proxied.statusText, headers: marked });
+      } else {
+        // 解析一次、校验、钉 IP 连接；解析失败 fail-closed，不二次解析。
+        const addresses = await resolveValidatedAddresses(
+          current, parsed, allowPrivate, opts.lookupFn ?? defaultLookup, signal);
+        res = await pinnedHttpRequest(parsed, addresses, { method, headers, body: body ?? null, signal });
+      }
+    }
     const loc = res.headers.get("location");
     if ([301, 302, 303, 307, 308].includes(res.status) && loc) {
       if (hop === maxRedirects) throw new Error(`重定向次数过多（超过 ${maxRedirects} 次）`);

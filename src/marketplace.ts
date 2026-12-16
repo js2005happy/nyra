@@ -35,7 +35,11 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename, relative } from "node:path";
 import { checkPanelSelfContained, verifyStagedPlugin, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
-import { installPlugin, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost } from "./plugins.ts";
+import { installPlugin, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommit, pluginTreeHash } from "./plugins.ts";
+import {
+  normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin, shortPin,
+  type SignaturePin,
+} from "./pluginPin.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 import { reviewToolCall, buildReviewerRunner, type ReviewerLike, type ReviewVerdict } from "./reviewer.ts";
 import { parseSkillFile, parseSkillText, listInlineCommands } from "./skills.ts";
@@ -87,6 +91,21 @@ export interface MarketEntryMeta {
   permissions?: string[] | undefined;
   mode?: string | undefined;
   updated_at?: string;
+  /**
+   * 第 72 批：条目声明的来源 commit pin。声明了就必须与实际拉取
+   * 内容所在 commit 一致（核实不了也拒绝，fail-closed）；不声明
+   * 则安装时记录实际 commit 做 TOFU pin，更新时比对。
+   */
+  commit?: string | undefined;
+  /**
+   * 第 72 批：条目声明的内容树哈希（pluginTreeHash 口径，覆盖实际
+   * 安装的那组文件：技能/模板单文件、机器人 bot.json+routines.json
+   * +skills/*.md+panel/*.html、连接器四件套）。声明了必须与实际
+   * 内容一致，不一致拒绝。
+   */
+  sha256?: string | undefined;
+  /** 第 72 批：签名预留字段，只记形状不验不信（信任根须机主拍板）。 */
+  signature?: SignaturePin | undefined;
 }
 
 export interface MarketIndex {
@@ -104,6 +123,8 @@ export interface MarketSource {
   path: string;
   url?: string;
   added_at: string;
+  /** 第 72 批：登记时源仓库的确切 commit（git 源必有；本地源是仓库根才有）。 */
+  commit?: string;
 }
 
 export interface InstalledEntry {
@@ -147,6 +168,14 @@ export interface InstalledEntry {
   updated_at?: string;
   /** B1：更新前的版本号（首次安装时不写）。 */
   previous_version?: string;
+  /** 第 72 批：安装/更新时实际拉取内容所在的源 commit pin（核实不了为 null）。 */
+  source_commit?: string | null;
+  /** 第 72 批：条目声明的 commit（没声明不写；声明过且已核对一致）。 */
+  entry_commit?: string | undefined;
+  /** 第 72 批：安装内容文件哈希清单的树哈希（更新时比对漂移）。 */
+  content_hash?: string;
+  /** 第 72 批：签名预留字段，只记形状不验不信（信任根须机主拍板）。 */
+  signature?: SignaturePin;
 }
 
 export function marketplaceSourcesPath(home: string): string {
@@ -214,7 +243,13 @@ export function loadMarketSources(home: string): MarketSource[] {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new MarketplaceError(`市场源登记格式无效，已备份到 ${backup}`);
   }
-  return (raw as { sources: MarketSource[] }).sources;
+  // 第 72 批：登记里读回的 commit 清洗形状，畸形值不冒充 pin。
+  return (raw as { sources: MarketSource[] }).sources.map((s) => {
+    const commit = normalizeCommitSha(s?.commit ?? null);
+    if (commit) return { ...s, commit };
+    const { commit: _drop, ...rest } = s ?? ({} as MarketSource);
+    return rest as MarketSource;
+  });
 }
 
 export function saveMarketSources(home: string, sources: MarketSource[]): void {
@@ -300,7 +335,15 @@ export function addMarketSource(home: string, input: string): MarketSource {
       try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
       throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
     }
-    source = { name, kind: "git", path: dest, url: trimmed, added_at: new Date().toISOString() };
+    // 第 72 批：clone 完立刻记确切 commit（源 pin）；解析不出说明
+    // 拉到的不是正常仓库，fail-closed 不登记（旧口径不记 commit，
+    // 源内容之后被换也无从比对）。
+    const commit = gitHeadCommit(dest);
+    if (!commit) {
+      try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
+      throw new MarketplaceError(`市场源解析不出确切 commit，拒绝登记（无 pin 不登记）：${trimmed}`);
+    }
+    source = { name, kind: "git", path: dest, url: trimmed, added_at: new Date().toISOString(), commit };
   } else {
     const dir = resolve(trimmed);
     if (!existsSync(dir) || !statSync(dir).isDirectory()) {
@@ -309,7 +352,9 @@ export function addMarketSource(home: string, input: string): MarketSource {
     if (!existsSync(join(dir, "index.json"))) {
       throw new MarketplaceError(`本地市场源缺少 index.json：${dir}（先确认它是市场仓库根目录）`);
     }
-    source = { name, kind: "local", path: dir, added_at: new Date().toISOString() };
+    // 第 72 批：本地源若本身是 git 仓库根，同样记 commit 做 pin。
+    const localCommit = gitHeadCommit(dir);
+    source = { name, kind: "local", path: dir, added_at: new Date().toISOString(), ...(localCommit ? { commit: localCommit } : {}) };
   }
   if (!existsSync(join(source.path, "index.json"))) {
     throw new MarketplaceError(`市场源缺少 index.json：${source.path}`);
@@ -386,6 +431,24 @@ export function loadMarketIndex(sourceDir: string): MarketIndex {
     if (e.kind !== "skill" && e.kind !== "bot" && e.kind !== "template" && e.kind !== "connector") throw new MarketplaceError(`条目 ${e.id} 的 kind 只允许 skill|bot|template|connector`);
     if (typeof e.name !== "string" || !e.name || typeof e.version !== "string" || !e.version || typeof e.path !== "string" || !e.path) {
       throw new MarketplaceError(`条目 ${e.id} 缺少 name/version/path`);
+    }
+    // 第 72 批：声明了 commit/sha256 就必须是合法形状——畸形声明
+    // 不是「没声明」，是索引坏了，整源拒绝（fail-closed），不许
+    // 靠写个假 pin 绕过一致性校验。
+    if (e.commit !== undefined) {
+      const commit = normalizeCommitSha(e.commit);
+      if (!commit) throw new MarketplaceError(`条目 ${e.id} 声明的 commit 形状无效（须是 40/64 位 hex）：${String(e.commit)}`);
+      e.commit = commit;
+    }
+    if (e.sha256 !== undefined) {
+      const sha = normalizeSha256Hex(e.sha256);
+      if (!sha) throw new MarketplaceError(`条目 ${e.id} 声明的 sha256 形状无效（须是 64 位 hex）`);
+      e.sha256 = sha;
+    }
+    if (e.signature !== undefined) {
+      const sig = sanitizeSignaturePin(e.signature);
+      if (sig) e.signature = sig;
+      else delete e.signature;
     }
   }
   return raw as MarketIndex;
@@ -691,6 +754,10 @@ export interface EntryVerification {
   highPrivilegeTools: string[];
   files: string[];
   routines: BotRoutine[];
+  /** 第 72 批：条目内容树哈希（算不出为 null，如文件缺失/超限/软链）。 */
+  contentHash?: string | null;
+  /** 第 72 批：实际拉取内容所在的源 commit（核实不了为 null）。 */
+  sourceCommit?: string | null;
 }
 
 function listEntryFiles(dir: string): string[] {
@@ -711,6 +778,70 @@ function listEntryFiles(dir: string): string[] {
   return out;
 }
 
+/**
+ * 第 72 批：条目实际所在源 commit。源目录还有 .git 就以当前 HEAD
+ * 为准（登记时记的 commit 可能已过期——源被 pull/改过正是要发现的
+ * 漂移）；.git 已删（单 Bot URL 临时克隆）才用登记/克隆时记的。
+ * 都核实不了回 null，声明了 commit 的条目据此 fail-closed。
+ */
+export function resolveMarketSourceCommit(resolved: ResolvedEntry): string | null {
+  if (existsSync(join(resolved.source.path, ".git"))) {
+    return gitHeadCommit(resolved.source.path);
+  }
+  return normalizeCommitSha(resolved.source.commit ?? null);
+}
+
+/**
+ * 第 72 批：条目内容哈希清单——只覆盖实际安装的那组文件
+ * （技能/模板单文件以文件名作键；机器人 bot.json、routines.json、
+ * skills/*.md、panel/*.html 以条目目录相对路径作键；连接器四件套
+ * +权限声明）。任一文件缺失/软链/超 1MB 上限则整表算不出（null），
+ * 声明了 sha256 的条目据此拒绝，不拿残缺清单冒充一致。
+ */
+export function marketEntryContentFiles(resolved: ResolvedEntry): Record<string, string> | null {
+  const { entry, dir } = resolved;
+  const out: Record<string, string> = {};
+  const add = (rel: string, abs: string): boolean => {
+    let st;
+    try { st = lstatSync(abs); } catch { return false; }
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_MARKET_FILE_BYTES) return false;
+    try { out[rel] = sha256File(abs); } catch { return false; }
+    return true;
+  };
+  if (entry.kind === "skill" || entry.kind === "template") {
+    return add(basename(dir), dir) ? out : null;
+  }
+  if (entry.kind === "connector") {
+    for (const f of ["connector.json", "tools.json", "flows.json", "redlines.json", "permission-statement.txt"]) {
+      if (existsSync(join(dir, f)) && !add(f, join(dir, f))) return null;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+  // bot
+  if (!add("bot.json", join(dir, "bot.json"))) return null;
+  if (existsSync(join(dir, "routines.json")) && !add("routines.json", join(dir, "routines.json"))) return null;
+  for (const [sub, ext] of [["skills", ".md"], ["panel", ".html"]] as const) {
+    const subDir = join(dir, sub);
+    if (!existsSync(subDir)) continue;
+    let entries: string[];
+    try {
+      if (lstatSync(subDir).isSymbolicLink()) return null;
+      entries = readdirSync(subDir).sort();
+    } catch { return null; }
+    for (const f of entries) {
+      if (!f.endsWith(ext)) continue;
+      if (!add(`${sub}/${f}`, join(subDir, f))) return null;
+    }
+  }
+  return out;
+}
+
+/** 第 72 批：条目内容树哈希（pluginTreeHash 口径）；算不出回 null。 */
+export function marketEntryContentHash(resolved: ResolvedEntry): string | null {
+  const files = marketEntryContentFiles(resolved);
+  return files ? pluginTreeHash(files) : null;
+}
+
 /** 技能名规则与 saveSkillFile 同款：首字母数字，其余字母数字 - _。 */
 export function isValidSkillName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name);
@@ -726,6 +857,27 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
   let permissions: string[] = [];
   let routines: BotRoutine[] = [];
   const { entry, dir } = resolved;
+  // 第 72 批：声明一致性（版本之外再加 commit/内容哈希）——条目
+  // 声明的 commit 必须等于实际拉取内容所在源 commit、声明的
+  // sha256 必须等于实际内容树哈希；声明了却核实不了同样拒绝
+  // （fail-closed，不拿「查不到」当「一致」）。没声明则只记录实际
+  // 值做 TOFU pin，安装账本与更新比对用。
+  const contentHash = marketEntryContentHash(resolved);
+  const sourceCommit = resolveMarketSourceCommit(resolved);
+  if (entry.commit) {
+    if (!sourceCommit) {
+      errors.push(`条目声明了 commit ${entry.commit}，但实际来源 commit 核实不了（源不是 git 仓库或 HEAD 解析失败），拒绝安装`);
+    } else if (sourceCommit !== entry.commit) {
+      errors.push(`条目声明的 commit 是 ${entry.commit}，实际拉取内容所在 commit 是 ${sourceCommit}，不一致，拒绝安装`);
+    }
+  }
+  if (entry.sha256) {
+    if (!contentHash) {
+      errors.push(`条目声明了内容哈希 sha256，但实际内容哈希算不出（文件缺失/软链/超限），拒绝安装`);
+    } else if (contentHash !== entry.sha256) {
+      errors.push(`条目声明的内容哈希是 ${entry.sha256}，实际内容哈希是 ${contentHash}，不一致，拒绝安装`);
+    }
+  }
   if (entry.kind === "skill" || entry.kind === "template") {
     files.push(entry.path);
   } else {
@@ -754,7 +906,7 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
         errors.push(`技能解析失败：${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools: [], files, routines };
+    return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools: [], files, routines, contentHash, sourceCommit };
   }
   if (entry.kind === "template") {
     if (!existsSync(dir) || !statSync(dir).isFile()) {
@@ -778,7 +930,7 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
         errors.push(`模板解析失败：${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools: [], files, routines };
+    return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools: [], files, routines, contentHash, sourceCommit };
   }
   if (entry.kind === "connector") {
     // 缺口 44 深化：连接器包（四件套）的清单校验——包是 connector.json +
@@ -838,7 +990,7 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
         errors.push(`connector.json 解析失败：${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools: [], files, routines };
+    return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools: [], files, routines, contentHash, sourceCommit };
   }
   try {
     manifest = parseBotManifest(dir);
@@ -909,7 +1061,7 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
   if (highPrivilegeTools.length) {
     warnings.push(`高权限工具：${highPrivilegeTools.join("、")}（安装确认时须单独说明风险）`);
   }
-  return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools, files, routines };
+  return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools, files, routines, contentHash, sourceCommit };
 }
 
 // ---- 第二道门：确定性规则（技能正文与 routine 里的高危模式） ----
@@ -1235,6 +1387,14 @@ export interface InstallPrepared {
   cleanup?: () => void;
   /** B5：单 Bot URL 安装时的完整 git 地址（记进账本 source_url）。 */
   sourceUrl?: string;
+  /**
+   * 第 72 批：确认时绑定的内容树哈希。execute 时复算比对——
+   * prepare→execute 之间内容被换（第 53 批登记的未冻结面）即拒绝，
+   * 重新走确认。算不出为 null（execute 时同样算不出才放行到原有门）。
+   */
+  contentHash?: string | null;
+  /** 第 72 批：确认时实际拉取内容所在的源 commit pin。 */
+  sourceCommit?: string | null;
 }
 
 function eventItemName(name: string): string {
@@ -1305,6 +1465,16 @@ export function describeInstallPlan(prepared: InstallPrepared): string {
   const e = prepared.entry;
   lines.push(`条目：${e.name} v${e.version}（${e.kind === "skill" ? "技能包" : e.kind === "template" ? "业务流程模板" : "机器人配置"}，来源 ${prepared.source.name}:${e.id}）`);
   if (e.description) lines.push(`说明：${e.description}`);
+  // 第 72 批：确认摘要明示 pin——装的是哪个 commit、内容哈希多少，
+  // 声明与实际是否已核对一致；确认后 execute 按此复核。
+  if (prepared.sourceCommit) {
+    lines.push(`来源 commit：${shortPin(prepared.sourceCommit)}${e.commit ? "（与条目声明一致，已核对）" : "（条目未声明 commit，按此 pin 记录）"}`);
+  } else if (e.commit) {
+    lines.push(`来源 commit：核实不了（条目声明 ${shortPin(e.commit)}，清单校验会拒绝）`);
+  }
+  if (prepared.contentHash) {
+    lines.push(`内容哈希：${shortPin(prepared.contentHash)}${e.sha256 ? "（与条目声明一致，已核对）" : "（条目未声明哈希，按此记录）"}`);
+  }
   lines.push(`装到：${e.kind === "skill" ? `~/.nyra/skills-untrusted/${e.name}.md（市场技能未信任区：能被发现使用，但内联命令不自动执行）` : e.kind === "template" ? `~/.nyra/templates/${templateSlug(e.name)}${/\.json$/i.test(e.path) ? ".json" : ".yaml"}` : `~/.nyra/plugins/${e.name}/`}`);
   lines.push(`声明的工具：${prepared.verification.tools.join("、") || "未声明"}`);
   lines.push(`声明的权限：${prepared.verification.permissions.join("、") || "未声明"}`);
@@ -1413,6 +1583,9 @@ export async function prepareMarketplaceInstallFromResolved(
     botReady,
     review,
     plannedChanges: [],
+    // 第 72 批：确认绑定确切内容与源 commit，execute 复核。
+    contentHash: verification.contentHash ?? null,
+    sourceCommit: verification.sourceCommit ?? null,
   };
   prepared.plannedChanges = describeInstallPlan(prepared).split("\n");
   return prepared;
@@ -1452,6 +1625,13 @@ export async function prepareMarketplaceInstallFromUrl(
     cleanup();
     throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
   }
+  // 第 72 批：删 .git 前先解析确切 commit 做 pin；解析不出 fail-closed
+  // （旧口径不记 commit，单 Bot URL 装的是哪一版无从追溯）。
+  const clonedCommit = gitHeadCommit(dir);
+  if (!clonedCommit) {
+    cleanup();
+    throw new MarketplaceError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
+  }
   // 临时目录只留条目文件：.git 删掉，清单校验不扫它，安装也不带它走。
   try { rmSync(join(dir, ".git"), { recursive: true, force: true }); } catch { /* ignore */ }
   let manifest: BotManifest;
@@ -1476,7 +1656,7 @@ export async function prepareMarketplaceInstallFromUrl(
     permissions: manifest.permissions,
     mode: manifest.mode,
   };
-  const source: MarketSource = { name: slug, kind: "git", path: dir, url: trimmed, added_at: new Date().toISOString() };
+  const source: MarketSource = { name: slug, kind: "git", path: dir, url: trimmed, added_at: new Date().toISOString(), commit: clonedCommit };
   try {
     const prepared = await prepareMarketplaceInstallFromResolved(home, { entry, source, dir }, opts);
     prepared.cleanup = cleanup;
@@ -1641,11 +1821,38 @@ export function writeEnvExample(destDir: string, manifest: BotManifest): void {
 }
 
 /** 确认后才执行安装：写文件 → 账本 → 事件（事件写失败不破坏安装）。 */
+/**
+ * 第 72 批：execute 前复核确认绑定的内容哈希与源 commit——
+ * prepare→execute 之间源内容被换（第 53 批登记的未冻结面）即
+ * 拒绝，重新走三道门+确认，不装与确认不一致的内容。
+ * prepared 没带绑定字段（旧调用方手拼）时跳过，兼容既有路径。
+ */
+function assertPreparedContentUnchanged(prepared: InstallPrepared): void {
+  if (prepared.contentHash === undefined && prepared.sourceCommit === undefined) return;
+  const resolved: ResolvedEntry = { entry: prepared.entry, source: prepared.source, dir: prepared.dir };
+  const nowHash = marketEntryContentHash(resolved);
+  if (prepared.contentHash !== undefined && nowHash !== prepared.contentHash) {
+    throw new MarketplaceError("条目内容与确认时不一致（来源在确认后被改动），拒绝安装；请重新核对确认");
+  }
+  const nowCommit = resolveMarketSourceCommit(resolved);
+  if (prepared.sourceCommit !== undefined && nowCommit !== prepared.sourceCommit) {
+    throw new MarketplaceError(`来源 commit 与确认时不一致（确认 ${prepared.sourceCommit ?? "无"}，实际 ${nowCommit ?? "无"}），拒绝安装；请重新核对确认`);
+  }
+  // 声明一致性在 execute 再核一遍（索引可能在确认后被改）。
+  if (prepared.entry.commit && nowCommit !== prepared.entry.commit) {
+    throw new MarketplaceError(`条目声明的 commit 是 ${prepared.entry.commit}，实际是 ${nowCommit ?? "核实不了"}，不一致，拒绝安装`);
+  }
+  if (prepared.entry.sha256 && nowHash !== prepared.entry.sha256) {
+    throw new MarketplaceError("条目声明的内容哈希与实际内容不一致，拒绝安装");
+  }
+}
+
 export function executeMarketplaceInstall(
   home: string,
   prepared: InstallPrepared,
   opts?: { force?: boolean | undefined; store?: RunStore | undefined; runId?: string | undefined },
 ): InstallResult {
+  assertPreparedContentUnchanged(prepared);
   const entry = prepared.entry;
   const files: string[] = [];
   let overwritten = false;
@@ -1776,6 +1983,11 @@ export function executeMarketplaceInstall(
     ...(botManifest?.env_requires ? { env_requires: botManifest.env_requires } : {}),
     ...(botManifest?.hands_off_to ? { hands_off_to: botManifest.hands_off_to } : {}),
     ...(prepared.sourceUrl ? { source_url: prepared.sourceUrl } : {}),
+    // 第 72 批：pin 落账本——实际源 commit、声明 commit、内容树哈希。
+    source_commit: prepared.sourceCommit ?? null,
+    ...(entry.commit ? { entry_commit: entry.commit } : {}),
+    ...(prepared.contentHash ? { content_hash: prepared.contentHash } : {}),
+    ...(entry.signature ? { signature: entry.signature } : {}),
     ...(agentDecl ? { agent_decl: true } : {}),
     ...(agentSessionId ? { agent_session_id: agentSessionId } : {}),
     ...(Object.keys(manifestHashes).length ? { manifest_hashes: manifestHashes } : {}),
@@ -1790,6 +2002,10 @@ export function executeMarketplaceInstall(
       source: `${prepared.source.name}:${entry.id}`,
       bot_ready: prepared.botReady.score,
       reviewer_model: prepared.review.reviewerModel ?? "",
+      // 第 72 批：pin 短显进事件（全长在账本；全长 hex 会被脱敏）。
+      // 字段须协调员在 runs.ts EVENT_FIELDS 登记后才落事件。
+      source_commit: shortPin(prepared.sourceCommit),
+      content_hash: shortPin(prepared.contentHash),
     });
   return { installed: record, files, overwritten, keptModified, ...(warnings.length ? { warnings } : {}) };
 }
@@ -1918,18 +2134,30 @@ export async function prepareMarketplaceUpdate(
     throw new MarketplaceError(`市场里找不到条目 ${record.item_id}（源 ${record.source} 可能已移除，先 nyra market source add 登记回来）`);
   }
   const cmp = compareVersions(resolved.entry.version, record.version);
+  // 第 72 批：同版本号不等于同内容——源 commit 或内容哈希与安装
+  // pin 不一致时不再静默当「已是最新版」，走三道门+确认更新 pin
+  // （显式确认路径，planLines 明示漂移）。旧账本没记 pin 时无从
+  // 比对，维持旧口径（下次安装/更新起补记）。
+  let pinDrift = "";
   if (cmp === 0) {
-    return {
-      name,
-      needsUpdate: false,
-      previousVersion: record.version,
-      newVersion: resolved.entry.version,
-      record,
-      planLines: [`${name} 已是最新版 v${record.version}，不用更新。`],
-      modifiedFiles: [],
-      manifestModified: [],
-      versionNote: "",
-    };
+    const nowHash = marketEntryContentHash(resolved);
+    const nowCommit = resolveMarketSourceCommit(resolved);
+    const hashDrift = Boolean(record.content_hash && nowHash && nowHash !== record.content_hash);
+    const commitDrift = Boolean(record.source_commit && nowCommit && nowCommit !== record.source_commit);
+    if (!hashDrift && !commitDrift) {
+      return {
+        name,
+        needsUpdate: false,
+        previousVersion: record.version,
+        newVersion: resolved.entry.version,
+        record,
+        planLines: [`${name} 已是最新版 v${record.version}，不用更新。`],
+        modifiedFiles: [],
+        manifestModified: [],
+        versionNote: "",
+      };
+    }
+    pinDrift = `版本号没变（v${record.version}），但${commitDrift ? `来源 commit 已变（pin ${shortPin(record.source_commit)} → ${shortPin(nowCommit)}）` : ""}${commitDrift && hashDrift ? "、" : ""}${hashDrift ? "内容哈希已变" : ""}：确认后按新内容更新 pin，不确认则维持已装版本。`;
   }
   if (cmp !== null && cmp < 0) {
     throw new MarketplaceError(`市场里的版本 v${resolved.entry.version} 比已安装的 v${record.version} 旧，不降级（想回旧版请先卸载再装）`);
@@ -1967,6 +2195,11 @@ export async function prepareMarketplaceUpdate(
   }
   const planLines: string[] = [];
   planLines.push(`${name}：v${record.version} → v${resolved.entry.version}`);
+  if (pinDrift) planLines.push(pinDrift);
+  // 第 72 批：版本升级时 pin 变化也明示（旧 pin → 新 commit）。
+  if (!pinDrift && record.source_commit && prepared.sourceCommit && record.source_commit !== prepared.sourceCommit) {
+    planLines.push(`来源 commit：${shortPin(record.source_commit)} → ${shortPin(prepared.sourceCommit)}（确认后更新 pin）`);
+  }
   if (versionNote) planLines.push(versionNote);
   planLines.push(`来源：${prepared.source.name}:${resolved.entry.id}（Bot Ready ${prepared.botReady.score}/100）`);
   planLines.push("作者域替换：技能、bot.json、routines.json、面板按新版来；你改过的文件保留。");
@@ -2011,6 +2244,8 @@ export function executeMarketplaceUpdate(
     };
   }
   const prepared = plan.prepared;
+  // 第 72 批：更新同样复核确认绑定的内容哈希/commit，确认后被换即拒绝。
+  assertPreparedContentUnchanged(prepared);
   const newManifest = prepared.verification.manifest;
   if (!newManifest) throw new MarketplaceError("机器人清单缺失，无法更新（先重新核对条目）");
   const dest = pluginDir(home, plan.name);
@@ -2093,6 +2328,11 @@ export function executeMarketplaceUpdate(
     bot_ready_missing: prepared.botReady.missing,
     updated_at: new Date().toISOString(),
     previous_version: plan.previousVersion,
+    // 第 72 批：pin 随确认更新到新内容（旧 pin 不留）。
+    source_commit: prepared.sourceCommit ?? null,
+    ...(prepared.entry.commit ? { entry_commit: prepared.entry.commit } : { entry_commit: undefined }),
+    ...(prepared.contentHash ? { content_hash: prepared.contentHash } : {}),
+    ...(prepared.entry.signature ? { signature: prepared.entry.signature } : {}),
     ...(newManifest.model ? { model: newManifest.model } : { model: undefined }),
     ...(newManifest.env_requires ? { env_requires: newManifest.env_requires } : { env_requires: undefined }),
     ...(newManifest.hands_off_to ? { hands_off_to: newManifest.hands_off_to } : { hands_off_to: undefined }),
@@ -2100,6 +2340,7 @@ export function executeMarketplaceUpdate(
   };
   // `{ model: undefined }` 这种条件展开会留下 undefined 键：JSON 写盘时
   // 自动丢掉，但内存里的记录先清干净（旧版钉的模型更新后不留会误导）。
+  if (!prepared.entry.commit) delete (ledger[idx] as Partial<InstalledEntry>).entry_commit;
   if (!newManifest.model) delete (ledger[idx] as Partial<InstalledEntry>).model;
   if (!newManifest.env_requires) delete (ledger[idx] as Partial<InstalledEntry>).env_requires;
   if (!newManifest.hands_off_to) delete (ledger[idx] as Partial<InstalledEntry>).hands_off_to;
@@ -2130,6 +2371,9 @@ export function executeMarketplaceUpdate(
       kind: "bot",
       source: `${prepared.source.name}:${prepared.entry.id}`,
       previous_version: plan.previousVersion,
+      // 第 72 批：pin 短显进事件（字段须协调员登记 EVENT_FIELDS）。
+      source_commit: shortPin(prepared.sourceCommit),
+      content_hash: shortPin(prepared.contentHash),
     });
   return {
     updated: true,

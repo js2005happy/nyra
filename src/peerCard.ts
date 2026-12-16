@@ -1451,7 +1451,7 @@ export async function handlePeerFriends(argv: string[], home: string, input?: Pe
     }
     if (cmd === "branch") {
       const sub = argv[1];
-      const { listForeignBranches, mergeForeignBranch, dropForeignBranch } = await import("./foreignBranch.ts");
+      const { listForeignBranches, mergeForeignBranchAsync, dropForeignBranchAsync } = await import("./foreignBranch.ts");
       if (sub === "list" || !sub) {
         const statusRaw = flagValue("--status");
         const status = statusRaw === "open" || statusRaw === "merged" || statusRaw === "dropped" ? statusRaw : undefined;
@@ -1476,7 +1476,7 @@ export async function handlePeerFriends(argv: string[], home: string, input?: Pe
           return 2;
         }
         if (sub === "merge") {
-          const res = mergeForeignBranch(home, taskId);
+          const res = await mergeForeignBranchAsync(home, taskId);
           if (!res.ok) {
             process.stderr.write(`合入失败，分支保持 open（机主手动解决冲突后再合）：\n${res.output}\n`);
             return 1;
@@ -1484,7 +1484,7 @@ export async function handlePeerFriends(argv: string[], home: string, input?: Pe
           process.stdout.write(`已合入外来分支 ${taskId}。\n`);
           return 0;
         }
-        dropForeignBranch(home, taskId, "owner");
+        await dropForeignBranchAsync(home, taskId, "owner");
         process.stdout.write(`已丢弃外来分支 ${taskId}（改动直接丢掉，没进主工作区）。\n`);
         return 0;
       }

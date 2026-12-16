@@ -13,7 +13,7 @@
 //   确定性检查不过，步骤不能标完成；过了再逐项核验收项——全部通过才
 //   算完成，有一项不过步骤即失败；
 // - 账本 ~/.nyra/group-plans.json（原子写 0600）。
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -21,6 +21,7 @@ import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { activateContract, createContract, getContract, markContractItem } from "./contract.ts";
 import { runDeterministicChecks, type VerifierCheck } from "./verifier.ts";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export const GROUP_PLANS_FILE = "group-plans.json";
 export type PlanStepStatus = "pending" | "running" | "done" | "failed";
@@ -251,12 +252,123 @@ function stepWorkdir(home: string, planId: string, stepId: string): string {
   return join(resolveNyraHome(home), "group-plans", planId, "steps", stepId, "work");
 }
 
+// ---- 第 72 批：git 调用 async 化 + 超时（口径变化登记） ----
+//
+// 此前 startPlanStep 两处 spawnSync 且无超时，runGroupPlan 虽是 async
+// 链、每步启动仍同步阻塞事件循环且 git 卡住无封顶。本批处置：
+// - 新增 startPlanStepAsync（async spawn + POSIX 进程组 + 登记信号
+//   转发，超时 TERM 整组→宽限 1 秒→KILL 整组，传裸 pid 防 git 先退
+//   取消宽限放走忽略 TERM 的孙进程，同第 70 批 optimizer 口径；杀后
+//   硬截止断管道），runGroupPlan 改走它。
+// - 同步 startPlanStep 保留：导出同步契约（既有测试与同步调用方），
+//   翻签名会让未 await 的调用方拿到 Promise 当步骤静默坏掉；同步版
+//   只补超时封顶阻塞，超时仍只杀 git 本体、不杀树（登记未修）。
+// - 超时口径变化：此前无超时，现探活 10 秒 / worktree add 120 秒
+//   （大仓 checkout 留量）。超时按既有失败路径走（status=null：
+//   探活超时记「不是 git 仓库」退化空目录、add 超时记创建失败退化
+//   空目录，note 文案不变）。
+// - 输出单流存储封顶 1MiB（超限截断存储、继续排空，不杀进程；
+//   spawnSync 旧口径超限杀进程且 status=null，调用方只取前 200 字
+//   进 note，截断不影响文案）。启动失败 status=null、输出为空，
+//   同 spawnSync 旧口径。stdin 立即 EOF。
+const GIT_PROBE_TIMEOUT_MS = 10_000;
+const GIT_WORKTREE_ADD_TIMEOUT_MS = 120_000;
+const GIT_KILL_GRACE_MS = 1000;
+const GIT_MAX_OUTPUT_BYTES = 1024 * 1024;
+
+interface GitRunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+function runGitSync(args: string[], cwd: string, timeoutMs: number): GitRunResult {
+  const r = spawnSync("git", args, { cwd, encoding: "utf-8", windowsHide: true, timeout: timeoutMs });
+  return {
+    status: r.status,
+    stdout: typeof r.stdout === "string" ? r.stdout : "",
+    stderr: typeof r.stderr === "string" ? r.stderr : "",
+  };
+}
+
+function runGitAsync(args: string[], cwd: string, timeoutMs: number): Promise<GitRunResult> {
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn("git", args, { cwd, windowsHide: true, ...treeSpawnOptions() });
+    } catch {
+      resolvePromise({ status: null, stdout: "", stderr: "" });
+      return;
+    }
+    registerTrackedProcessTree(child, "group-plan-git");
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolvePromise({
+        status: timedOut ? null : status,
+        stdout: Buffer.concat(outChunks).toString("utf-8"),
+        stderr: Buffer.concat(errChunks).toString("utf-8"),
+      });
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, GIT_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, GIT_KILL_GRACE_MS);
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish(null);
+      }, GIT_KILL_GRACE_MS + 1000);
+    }, timeoutMs);
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      const prev = isErr ? errBytes : outBytes;
+      if (isErr) errBytes += chunk.length; else outBytes += chunk.length;
+      if (prev >= GIT_MAX_OUTPUT_BYTES) return; // 截断存储，继续排空
+      chunks.push(chunk.subarray(0, GIT_MAX_OUTPUT_BYTES - prev));
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/**
+ * 步骤启动的同进程重入守卫：同步版靠阻塞天然串行（状态检查与落账
+ * 之间无交错），async 版 await git 期间同一步可被重复启动（双
+ * worktree add 同分支同目录、双契约、落账互相覆盖），故 claim 后
+ * 才放行；同步版查同一张表挡混入。跨进程竞态仍是既有边界。
+ */
+const startingSteps = new Set<string>();
+
+function claimStepStart(home: string, planId: string, stepId: string): () => void {
+  const key = `${home}\0${planId}\0${stepId}`;
+  if (startingSteps.has(key)) {
+    throw new GroupPlanError(`步骤 ${stepId} 正在启动，不能重复启动`);
+  }
+  startingSteps.add(key);
+  return () => { startingSteps.delete(key); };
+}
+
 /**
  * 启动一步：建隔离 worktree + 落一条交付契约（验收项 = manual 检查项，
  * 启动即激活）。git 建 worktree 失败（工作目录不是 git 仓库）时退化
  * 成空目录并在 note 里写明（不静默假装隔离了）。
  */
-export function startPlanStep(home: string, planId: string, stepId: string): PlanStep {
+function prepareStepStart(home: string, planId: string, stepId: string): { plan: GroupPlan; step: PlanStep; dir: string; branch: string } {
   const plan = getGroupPlan(home, planId);
   if (!plan) throw new GroupPlanError(`没有这个计划：${planId}`);
   const step = findStep(plan, stepId);
@@ -268,22 +380,15 @@ export function startPlanStep(home: string, planId: string, stepId: string): Pla
   }
   const dir = stepWorkdir(home, plan.id, step.id);
   const branch = `nyra/plan/${plan.id}/${step.id}`;
-  let kind: "git" | "none" = "none";
-  let note: string | null = null;
   mkdirSync(dir, { recursive: true });
-  const probe = spawnSync("git", ["rev-parse", "--git-dir"], { cwd: plan.workdir, encoding: "utf-8", windowsHide: true });
-  if (probe.status === 0) {
-    const add = spawnSync("git", ["worktree", "add", "-b", branch, "--", dir, "HEAD"], {
-      cwd: plan.workdir, encoding: "utf-8", windowsHide: true,
-    });
-    if (add.status === 0) {
-      kind = "git";
-    } else {
-      note = `worktree 创建失败（${`${add.stdout ?? ""}${add.stderr ?? ""}`.trim().slice(0, 200)}），退化成空目录隔离`;
-    }
-  } else {
-    note = "工作目录不是 git 仓库，步骤在空目录里隔离（无 worktree）";
-  }
+  return { plan, step, dir, branch };
+}
+
+function finishStepStart(
+  home: string, planId: string, stepId: string,
+  plan: GroupPlan, step: PlanStep, dir: string, branch: string,
+  kind: "git" | "none", note: string | null,
+): PlanStep {
   const contract = createContract(home, {
     task: `${plan.title} / ${step.title}`,
     deliverables: [{ id: `step-${step.id.slice(0, 8)}`, description: step.title, attributes: [] }],
@@ -300,6 +405,53 @@ export function startPlanStep(home: string, planId: string, stepId: string): Pla
   savePlan(home, plan);
   recordPlanEvent(home, "group_plan_step_started", { plan: planId, step: stepId, assignee: step.assignee, worktree: kind });
   return step;
+}
+
+export function startPlanStep(home: string, planId: string, stepId: string): PlanStep {
+  const release = claimStepStart(home, planId, stepId);
+  try {
+    const { plan, step, dir, branch } = prepareStepStart(home, planId, stepId);
+    let kind: "git" | "none" = "none";
+    let note: string | null = null;
+    const probe = runGitSync(["rev-parse", "--git-dir"], plan.workdir, GIT_PROBE_TIMEOUT_MS);
+    if (probe.status === 0) {
+      const add = runGitSync(["worktree", "add", "-b", branch, "--", dir, "HEAD"], plan.workdir, GIT_WORKTREE_ADD_TIMEOUT_MS);
+      if (add.status === 0) {
+        kind = "git";
+      } else {
+        note = `worktree 创建失败（${`${add.stdout}${add.stderr}`.trim().slice(0, 200)}），退化成空目录隔离`;
+      }
+    } else {
+      note = "工作目录不是 git 仓库，步骤在空目录里隔离（无 worktree）";
+    }
+    return finishStepStart(home, planId, stepId, plan, step, dir, branch, kind, note);
+  } finally {
+    release();
+  }
+}
+
+/** startPlanStep 的 async 版（第 72 批）：语义/note 文案同同步版，git 走进程组杀树 + 超时。 */
+export async function startPlanStepAsync(home: string, planId: string, stepId: string): Promise<PlanStep> {
+  const release = claimStepStart(home, planId, stepId);
+  try {
+    const { plan, step, dir, branch } = prepareStepStart(home, planId, stepId);
+    let kind: "git" | "none" = "none";
+    let note: string | null = null;
+    const probe = await runGitAsync(["rev-parse", "--git-dir"], plan.workdir, GIT_PROBE_TIMEOUT_MS);
+    if (probe.status === 0) {
+      const add = await runGitAsync(["worktree", "add", "-b", branch, "--", dir, "HEAD"], plan.workdir, GIT_WORKTREE_ADD_TIMEOUT_MS);
+      if (add.status === 0) {
+        kind = "git";
+      } else {
+        note = `worktree 创建失败（${`${add.stdout}${add.stderr}`.trim().slice(0, 200)}），退化成空目录隔离`;
+      }
+    } else {
+      note = "工作目录不是 git 仓库，步骤在空目录里隔离（无 worktree）";
+    }
+    return finishStepStart(home, planId, stepId, plan, step, dir, branch, kind, note);
+  } finally {
+    release();
+  }
 }
 
 export interface StepCompletionInput {
@@ -435,7 +587,7 @@ export async function runGroupPlan(home: string, planId: string, opts: RunGroupP
   for (const step of plan.steps) {
     if (step.status === "done") continue;
     if (step.status !== "pending") throw new GroupPlanError(`步骤 ${step.id} 已是 ${step.status} 状态，计划不能从中间续跑（先处理它）`);
-    const started = startPlanStep(home, planId, step.id);
+    const started = await startPlanStepAsync(home, planId, step.id);
     stepsRun += 1;
     let result: GroupPlanStepResult;
     try {
