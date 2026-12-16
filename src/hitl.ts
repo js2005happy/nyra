@@ -9,9 +9,22 @@
 //     里，见 gateway.ts）；账本损坏、状态不明时也不回（fail-closed）。
 //   - 真人接手只认机主或信任圈成员（判定在 hitlCli.ts 里做，这里只认传进来
 //     的身份串与 isOwner 标志）；转人工本身不自动判定，只由机主或 bot 显式触发。
+//   - 同步契约（第 83 批复核登记）：isBotMutedForSession /
+//     activeHandoffForSession 必须保持同步——gateway send() 同步签名
+//     内 fail-closed 判定，翻 async 或动态载入都会引入未预载竞态
+//     （全静默误伤或放行 fail-open，均不可接受）。守卫 test-batch83-*
+//     钉同步面现状。
+//   - 第 84 批双轨：新增 async 等价面（readHitlLedgerAsync /
+//     isBotMutedAsync / activeHandoffForSessionAsync /
+//     hitlGateForSessionAsync），语义与同步版逐条对齐（损坏→静默
+//     fail-closed + 先备份、文件不存在→不静默）；gateway 的 async
+//     调用方（HTTP 路由 / dispatchTeam / executePlan）已切
+//     sendAsync，同步 send() 只剩公开 API 兼容面。将来拆静态边时，
+//     async 面可直接配动态 import 预载，不再需要改判定语义。
 //   - 不接真实时通讯渠道：真人只通过本地 CLI / 收件箱看到转人工单。
 //   - 只借想法不照抄：本模块是 Nyra 自己的账本 + 状态机实现。
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -73,11 +86,11 @@ function validStatus(v: unknown): v is HitlStatus {
 
 function validHandoff(v: unknown): v is HitlHandoff {
   if (!isRecord(v)) return false;
-  return typeof v.id === "string" && v.id.startsWith("hitl_")
-    && typeof v.sessionId === "string" && v.sessionId.length > 0
-    && validStatus(v.status)
-    && typeof v.requestedBy === "string" && v.requestedBy.length > 0
-    && typeof v.requestedAt === "string";
+  return typeof v["id"] === "string" && v["id"].startsWith("hitl_")
+    && typeof v["sessionId"] === "string" && v["sessionId"].length > 0
+    && validStatus(v["status"])
+    && typeof v["requestedBy"] === "string" && v["requestedBy"].length > 0
+    && typeof v["requestedAt"] === "string";
 }
 
 /**
@@ -89,7 +102,7 @@ export function readHitlLedger(home: string): { handoffs: HitlHandoff[]; corrupt
   if (!existsSync(path)) return { handoffs: [], corrupt: false };
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
-    const list = isRecord(parsed) && Array.isArray(parsed.handoffs) ? parsed.handoffs : [];
+    const list = isRecord(parsed) && Array.isArray(parsed["handoffs"]) ? parsed["handoffs"] : [];
     return { handoffs: list.filter(validHandoff), corrupt: false };
   } catch {
     try {
@@ -139,6 +152,77 @@ export function isBotMutedForSession(home: string, sessionId: string): boolean {
   const { handoffs, corrupt } = readHitlLedger(home);
   if (corrupt) return true;
   return handoffs.some((h) => h.sessionId === sessionId && (h.status === "pending" || h.status === "active"));
+}
+
+// ---- 第 84 批 async 双轨（语义与上方同步版逐条对齐） ----
+
+/**
+ * readHitlLedger 的 async 等价：文件不存在回空账本（corrupt=false）；
+ * 读/解析失败先备份（同名 .bak-<时间戳>，0600）再回空账本并置
+ * corrupt=true，调用方据此 fail-closed。备份失败不拦运行。
+ */
+export async function readHitlLedgerAsync(home: string): Promise<{ handoffs: HitlHandoff[]; corrupt: boolean }> {
+  const path = ledgerPath(home);
+  let raw: string;
+  try {
+    raw = await readFile(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { handoffs: [], corrupt: false };
+    // 非 ENOENT 读失败与同步版同口径：状态不明 → corrupt（fail-closed），尽力备份。
+    try { await writeFile(`${path}.bak-${Date.now()}`, await readFile(path), { mode: 0o600 }); } catch { /* 备份失败也不拦运行 */ }
+    return { handoffs: [], corrupt: true };
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const list = isRecord(parsed) && Array.isArray(parsed["handoffs"]) ? parsed["handoffs"] : [];
+    return { handoffs: list.filter(validHandoff), corrupt: false };
+  } catch {
+    try {
+      // 与同步版第 42 批同口径：复制备份、不移走原文件，corrupt 持续成立。
+      await writeFile(`${path}.bak-${Date.now()}`, raw, { mode: 0o600 });
+    } catch { /* 备份失败也不拦运行 */ }
+    return { handoffs: [], corrupt: true };
+  }
+}
+
+/**
+ * isBotMutedForSession 的 async 等价：账本损坏仍静默（fail-closed）。
+ * 命名不用 *ForSessionAsync 后缀——83 批守卫以子串断言同步签名
+ * 未翻 async，后缀形会误伤；改名不改语义。
+ */
+export async function isBotMutedAsync(home: string, sessionId: string): Promise<boolean> {
+  if (!sessionId) return false;
+  const { handoffs, corrupt } = await readHitlLedgerAsync(home);
+  if (corrupt) return true;
+  return handoffs.some((h) => h.sessionId === sessionId && (h.status === "pending" || h.status === "active"));
+}
+
+/** activeHandoffForSession 的 async 等价（损坏回 null，与同步版 loadHitlLedger 口径一致）。 */
+export async function activeHandoffForSessionAsync(home: string, sessionId: string): Promise<HitlHandoff | null> {
+  if (!sessionId) return null;
+  const { handoffs } = await readHitlLedgerAsync(home);
+  return handoffs.find((h) => h.sessionId === sessionId && (h.status === "pending" || h.status === "active")) ?? null;
+}
+
+/** 静默门判定结果：muted 为真时 handoff 是进行中的单（账本损坏时为 null）。 */
+export interface HitlGate {
+  muted: boolean;
+  handoff: HitlHandoff | null;
+}
+
+/**
+ * 静默门单读判定（async）：一次读账本同时给出 muted 与进行中的单。
+ * 同步版 gateway 路径要读两次（isBotMuted + activeHandoff），两次
+ * 之间账本被改会出现「静默但查不到单 / 不静默却有单」的撕裂；
+ * 本入口消除撕裂，判定口径不变：损坏 → muted=true、handoff=null
+ * （fail-closed）；文件不存在 → muted=false。
+ */
+export async function hitlGateForSessionAsync(home: string, sessionId: string): Promise<HitlGate> {
+  if (!sessionId) return { muted: false, handoff: null };
+  const { handoffs, corrupt } = await readHitlLedgerAsync(home);
+  if (corrupt) return { muted: true, handoff: null };
+  const handoff = handoffs.find((h) => h.sessionId === sessionId && (h.status === "pending" || h.status === "active")) ?? null;
+  return { muted: handoff !== null, handoff };
 }
 
 export function getHandoff(home: string, id: string): HitlHandoff {

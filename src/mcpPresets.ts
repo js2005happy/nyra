@@ -162,6 +162,6 @@ export function resolvePreset(
   const raw: Record<string, unknown> = {
     command: preset.command, args, env: { ...preset.env },
   };
-  if (preset.requires_env.length) raw.inherit_env = [...preset.requires_env];
+  if (preset.requires_env.length) raw["inherit_env"] = [...preset.requires_env];
   return [raw, ""];
 }

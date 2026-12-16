@@ -111,12 +111,12 @@ function newLearningId(): string {
 function isLearningProposal(raw: unknown): raw is LearningProposal {
   if (!raw || typeof raw !== "object") return false;
   const p = raw as Record<string, unknown>;
-  if (typeof p.id !== "string" || !/^lrn_[0-9a-f]{12}$/.test(p.id)) return false;
-  if (p.kind !== "memory" && p.kind !== "skill" && p.kind !== "agent") return false;
-  if (typeof p.title !== "string" || typeof p.summary !== "string") return false;
-  if (typeof p.source !== "string" || typeof p.ref !== "string") return false;
-  if (!Array.isArray(p.evidence) || typeof p.payload !== "object" || p.payload === null) return false;
-  if (p.status !== "pending" && p.status !== "approved" && p.status !== "rejected" && p.status !== "published") return false;
+  if (typeof p["id"] !== "string" || !/^lrn_[0-9a-f]{12}$/.test(p["id"])) return false;
+  if (p["kind"] !== "memory" && p["kind"] !== "skill" && p["kind"] !== "agent") return false;
+  if (typeof p["title"] !== "string" || typeof p["summary"] !== "string") return false;
+  if (typeof p["source"] !== "string" || typeof p["ref"] !== "string") return false;
+  if (!Array.isArray(p["evidence"]) || typeof p["payload"] !== "object" || p["payload"] === null) return false;
+  if (p["status"] !== "pending" && p["status"] !== "approved" && p["status"] !== "rejected" && p["status"] !== "published") return false;
   return true;
 }
 
@@ -221,12 +221,12 @@ export function proposeLearning(home: string, owner: string, input: ProposeLearn
   }
   const payload = input.payload ?? {};
   if (input.kind === "memory") {
-    if (typeof payload.content !== "string" || payload.content.trim().length < 6) {
+    if (typeof payload["content"] !== "string" || payload["content"].trim().length < 6) {
       throw new LearningError("记忆提案须带 content（至少 6 字）");
     }
   }
   if (input.kind === "agent") {
-    if (typeof payload.text !== "string" || !payload.text.trim()) {
+    if (typeof payload["text"] !== "string" || !payload["text"].trim()) {
       throw new LearningError("agent 提案须带声明正文 text");
     }
   }
@@ -315,7 +315,7 @@ export function approveLearning(
     return { ok: false, proposal, reason, message };
   };
   if (proposal.kind === "memory") {
-    const source = typeof proposal.payload.evidenceSource === "string" ? proposal.payload.evidenceSource : "";
+    const source = typeof proposal.payload["evidenceSource"] === "string" ? proposal.payload["evidenceSource"] : "";
     const gate = verifyEvidenceQuotes(source, proposal.evidence);
     if (!gate.ok) return fail(gate.reason, `证据门拦下：${gate.reason}（依据须是用户原话逐字引用）`);
   }
@@ -326,7 +326,7 @@ export function approveLearning(
   }
   if (proposal.kind === "agent") {
     try {
-      parseAgentDeclText(String(proposal.payload.text ?? ""), `${proposal.ref}.yaml`, validateOpts(home));
+      parseAgentDeclText(String(proposal.payload["text"] ?? ""), `${proposal.ref}.yaml`, validateOpts(home));
     } catch (err) {
       return fail("decl-invalid", `声明校验失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -379,7 +379,7 @@ export function publishLearning(
     let publishedRef: string;
     if (proposal.kind === "memory") {
       const result = approveMemoryProposal(home, proposal.ref, {
-        content: typeof proposal.payload.content === "string" ? proposal.payload.content : undefined,
+        content: typeof proposal.payload["content"] === "string" ? proposal.payload["content"] : undefined,
       });
       if (!result.ok || !result.entryId) {
         return { ok: false, proposal, reason: result.reason ?? "memory-publish-failed", message: result.message ?? "记忆进库失败" };
@@ -389,12 +389,12 @@ export function publishLearning(
       const store = new RunStore(join(resolveNyraHome(home), "runs"));
       // 十年清单第 8 项：学习队列里的人工批准是第二道门，发布时先走第一道验证门
       // （技术检查，不调模型）；验证不过发布失败、提案状态不动。
-      const knownTools = TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string);
+      const knownTools = TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string);
       verifyDraft(home, proposal.ref, store, { knownTools });
       const { installedPath } = approveDraft(home, proposal.ref, store, { config: loadConfig(home) });
       publishedRef = installedPath;
     } else {
-      const text = String(proposal.payload.text ?? "");
+      const text = String(proposal.payload["text"] ?? "");
       const decl = parseAgentDeclText(text, `${proposal.ref}.yaml`, validateOpts(home));
       publishedRef = saveAgentDecl(home, decl, text, `${proposal.ref}.yaml`, false);
     }

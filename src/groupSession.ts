@@ -21,7 +21,10 @@ import { Agent, AgentError, type DelegationBudget } from "./agent.ts";
 import { runWithTimeoutCancel } from "./cancel.ts";
 import { BudgetLedger, estimateCallUsd, type ReserveLimit } from "./budget.ts";
 import type { Pricing } from "./cost.ts";
-import { findCircle, loadCircleBook, memberCircles, OWNER_IDENTITY } from "./circles.ts";
+import {
+  findCircle, loadCircleBook, loadCircleBookAsync, memberCircles, memberCirclesAsync,
+  OWNER_IDENTITY, type CircleBook,
+} from "./circles.ts";
 import { isDesktopActive } from "./gatewayPresence.ts";
 import { handoffTarget, mentionedAll, mentionedBot } from "./groupChat.ts";
 import { BOT_MODE_OFF_MESSAGE, isBotModeEnabled } from "./groupBotMode.ts";
@@ -50,7 +53,7 @@ import { pluginSkillDirs } from "./plugins.ts";
 import {
   fetchAgentCard,
   findFriend,
-  loadFriendBook,
+  loadFriendBookAsync,
   parseAgentCard,
   type AgentCard,
   type CardFetchDeps,
@@ -416,20 +419,61 @@ export function nextSpeaker(
  * 开一个群聊会话：机主是正式成员，Bot 成员从房间复制。
  * 同一房间同时只许一个 open 会话——开新会话时旧 open 会话自动 paused。
  */
+export interface CreateGroupSessionOptions {
+  name?: string | undefined;
+  circle?: string | null | undefined;
+  store?: GroupStore;
+  now?: () => Date;
+  emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined;
+}
+
+/**
+ * 同步版保留兼容（第 87 批登记）：生产 cli 已切 createGroupSessionAsync；
+ * tools 同步调用方未切（清单外），真拆前须确认无外部同步调用方。
+ */
 export function createGroupSession(
   home: string,
   roomId: string,
-  opts: {
-    name?: string | undefined;
-    circle?: string | null | undefined;
-    store?: GroupStore;
-    now?: () => Date;
-    emit?: ((type: string, fields: Record<string, unknown>) => void) | undefined;
-  } = {},
+  opts: CreateGroupSessionOptions = {},
 ): { session: GroupSession; pausedPrevious: string[] } {
   const h = resolveNyraHome(home);
   const store = opts.store ?? new GroupStore(join(h, "groups"), { home: h });
   const room = store.get(roomId);
+  return createGroupSessionWithRoom(h, roomId, room, opts);
+}
+
+/**
+ * createGroupSession 的 async 等价（第 87 批）：房间经 openAsync/getAsync
+ * 读（不再占 groups 同步面），校验/组装/文案与同步版共用同一核心。
+ * 第 89 批：信任圈账本与既有会话清单走 Async 面预载（机器人数量预检
+ * 先行，保报错先后）；会话文件读写仍同步小段（非 circles/电脑账本面）。
+ */
+export async function createGroupSessionAsync(
+  home: string,
+  roomId: string,
+  opts: CreateGroupSessionOptions = {},
+): Promise<{ session: GroupSession; pausedPrevious: string[] }> {
+  const h = resolveNyraHome(home);
+  const store = opts.store ?? await GroupStore.openAsync(join(h, "groups"), { home: h });
+  const room = await store.getAsync(roomId);
+  if (room.bots.length < GROUP_SESSION_MIN_BOTS || room.bots.length > GROUP_SESSION_MAX_BOTS) {
+    throw new GroupSessionError(
+      `房间 ${roomId} 里有 ${room.bots.length} 个机器人，一个群聊会话要 ${GROUP_SESSION_MIN_BOTS}–${GROUP_SESSION_MAX_BOTS} 个`,
+    );
+  }
+  const circle = opts.circle ?? null;
+  const circleBook = circle && circle !== "default" ? await loadCircleBookAsync(h) : null;
+  const existing = await listGroupSessionsAsync(h);
+  return createGroupSessionWithRoom(h, roomId, room, opts, { circleBook, existing });
+}
+
+function createGroupSessionWithRoom(
+  h: string,
+  roomId: string,
+  room: ReturnType<GroupStore["get"]>,
+  opts: CreateGroupSessionOptions,
+  preloaded?: { circleBook: CircleBook | null; existing: GroupSession[] },
+): { session: GroupSession; pausedPrevious: string[] } {
   if (room.bots.length < GROUP_SESSION_MIN_BOTS || room.bots.length > GROUP_SESSION_MAX_BOTS) {
     throw new GroupSessionError(
       `房间 ${roomId} 里有 ${room.bots.length} 个机器人，一个群聊会话要 ${GROUP_SESSION_MIN_BOTS}–${GROUP_SESSION_MAX_BOTS} 个`,
@@ -437,12 +481,12 @@ export function createGroupSession(
   }
   const circle = opts.circle ?? null;
   if (circle && circle !== "default") {
-    const book = loadCircleBook(h);
+    const book = preloaded ? preloaded.circleBook! : loadCircleBook(h);
     if (!findCircle(book, circle)) throw new GroupSessionError(`没有这个信任圈：${circle}`);
   }
   const at = (opts.now?.() ?? new Date()).toISOString();
   const pausedPrevious: string[] = [];
-  for (const s of listGroupSessions(h)) {
+  for (const s of preloaded ? preloaded.existing : listGroupSessions(h)) {
     if (s.roomId === roomId && s.status === "open") {
       s.status = "paused";
       saveSessionFile(h, s);
@@ -494,6 +538,30 @@ export function createGroupSession(
  */
 export function listGroupSessions(home: string, opts: { circle?: string } = {}): GroupSession[] {
   const h = resolveNyraHome(home);
+  if (!existsSync(sessionsRoot(h))) return [];
+  let mine: string[] = [];
+  try {
+    mine = memberCircles(h, OWNER_IDENTITY);
+  } catch {
+    mine = [];
+  }
+  return listGroupSessionsCore(h, opts, mine);
+}
+
+/** listGroupSessions 的 async 等价（第 89 批）：机主所在圈走 memberCirclesAsync，过滤/排序共用核心。 */
+export async function listGroupSessionsAsync(home: string, opts: { circle?: string } = {}): Promise<GroupSession[]> {
+  const h = resolveNyraHome(home);
+  if (!existsSync(sessionsRoot(h))) return [];
+  let mine: string[] = [];
+  try {
+    mine = await memberCirclesAsync(h, OWNER_IDENTITY);
+  } catch {
+    mine = [];
+  }
+  return listGroupSessionsCore(h, opts, mine);
+}
+
+function listGroupSessionsCore(h: string, opts: { circle?: string }, mine: string[]): GroupSession[] {
   const root = sessionsRoot(h);
   if (!existsSync(root)) return [];
   const out: GroupSession[] = [];
@@ -504,12 +572,6 @@ export function listGroupSessions(home: string, opts: { circle?: string } = {}):
     } catch {
       /* 损坏的会话跳过，不拖垮列表 */
     }
-  }
-  let mine: string[] = [];
-  try {
-    mine = memberCircles(h, OWNER_IDENTITY);
-  } catch {
-    mine = [];
   }
   const filtered = opts.circle
     ? out.filter((s) => (s.circle ?? "default") === opts.circle)
@@ -775,7 +837,7 @@ export async function inviteToSession(
       ({ card } = await discoverPeer(h, cardRef, { fetchDeps: opts.fetchDeps, authToken: opts.authToken }));
     }
   } else {
-    const book = loadFriendBook(h);
+    const book = await loadFriendBookAsync(h);
     const entry = findFriend(book, cardRef);
     if (!entry) throw new GroupSessionError(`好友账本里没有 ${cardRef}`);
     if (entry.blocked) throw new GroupSessionError(`${cardRef} 已拉黑，不能邀请`);
@@ -795,8 +857,8 @@ export async function inviteToSession(
   }
   // 信任圈准入：非默认圈的会话只进该圈里的人。好友名按好友账本的名字
   // 查圈；URL 先按地址在好友账本里找名字，找不到就是陌生人。
-  const friendName = viaUrl ? findFriendNameByUrl(h, cardRef) : cardRef;
-  assertCircleAdmission(h, session, friendName ?? id, viaUrl && !friendName);
+  const friendName = viaUrl ? await findFriendNameByUrlAsync(h, cardRef) : cardRef;
+  await assertCircleAdmissionAsync(h, session, friendName ?? id, viaUrl && !friendName);
   const at = (opts.now?.() ?? new Date()).toISOString();
   const role = (parsed.description || parsed.skills[0]?.name || "群聊成员").slice(0, 200);
   const description = (parsed.description || "").trim().slice(0, 200);
@@ -819,7 +881,8 @@ export async function inviteToSession(
   saveSessionFile(h, session);
   // 新成员进群先自我介绍一条（描述优先，没有描述就用 role）。
   try {
-    const store = opts.store ?? new GroupStore(join(h, "groups"), { home: h });
+    // 第 86 批：async 上下文走 openAsync，不再占同步构造器兼容面。
+    const store = opts.store ?? await GroupStore.openAsync(join(h, "groups"), { home: h });
     const intro = description || role;
     await store.appendTranscript(session.roomId, [
       { sender: id, content: `大家好，我是${member.name}。${intro}。`, time: stamp() },
@@ -836,11 +899,11 @@ export async function inviteToSession(
   return member;
 }
 
-/** 按地址在好友账本里找名字（URL 邀请已是好友时用好友名查圈；账本坏了就当陌生人，圈准入会拦住）。 */
-function findFriendNameByUrl(home: string, url: string): string | null {
+/** 按地址在好友账本里找名字（URL 邀请已是好友时用好友名查圈；账本坏了就当陌生人，圈准入会拦住）。第 89 批走 loadFriendBookAsync。 */
+async function findFriendNameByUrlAsync(home: string, url: string): Promise<string | null> {
   try {
     const origin = new URL(url).origin;
-    const book = loadFriendBook(home);
+    const book = await loadFriendBookAsync(home);
     const entry = book.friends.find((f) => {
       try {
         return new URL(f.url).origin === origin;
@@ -859,10 +922,10 @@ function findFriendNameByUrl(home: string, url: string): string | null {
  * 人。陌生人一定不在圈里——拒绝时带上可操作指引（先加好友、再引进圈、
  * 再邀请进群）。圈账本坏了直接抛，不吞掉。
  */
-function assertCircleAdmission(home: string, session: GroupSession, identity: string, isStranger: boolean): void {
+async function assertCircleAdmissionAsync(home: string, session: GroupSession, identity: string, isStranger: boolean): Promise<void> {
   const circle = session.circle;
   if (!circle || circle === "default") return;
-  if (memberCircles(home, identity).includes(circle)) return;
+  if ((await memberCirclesAsync(home, identity)).includes(circle)) return;
   if (isStranger) {
     throw new GroupSessionError(
       `${identity} 还不是好友，进不了 ${circle} 圈的会话：先跑 nyra peer discover <地址> --as <好友名> 加好友（对方须批准）、再跑 nyra circle invite ${circle} <好友名> 引进圈，再邀请进群`,
@@ -1087,7 +1150,8 @@ async function runInvitedBotTurn(
       switches = r.switches ?? [];
     } else {
       mkdirSync(workdir, { recursive: true });
-      const provider = store.providerForBot(bot);
+      // 第 87 批：86 批登记的 groupSession providerForBot 同步调用方切 async。
+      const provider = await store.providerForBotAsync(bot);
       let previous: Record<string, unknown>[] = [];
       try {
         previous = loadSession(sessionId, h) ?? [];
@@ -1179,7 +1243,8 @@ export async function runSessionRound(
   const h = resolveNyraHome(home);
   // Bot Mode 开关（Hermes 缺口 7，默认开）：关了群聊会话不跑 Bot 轮次。
   if (!isBotModeEnabled(h)) throw new GroupSessionError(BOT_MODE_OFF_MESSAGE);
-  const store = opts.store ?? new GroupStore(join(h, "groups"), { home: h });
+  // 第 86 批：async 上下文走 openAsync/getAsync，不再占同步兼容面。
+  const store = opts.store ?? await GroupStore.openAsync(join(h, "groups"), { home: h });
   const session = getGroupSession(h, sessionId);
   if (session.status !== "open") {
     throw new GroupSessionError(`会话不是进行中（当前是 ${session.status}），不能发言`);
@@ -1307,7 +1372,7 @@ export async function runSessionRound(
     const allowedTools = member ? allowlistFor(member) : null;
     let entry: RoomMessage;
     try {
-      const currentRoom = store.get(session.roomId);
+      const currentRoom = await store.getAsync(session.roomId);
       if (member?.invited) {
         entry = await runInvitedBotTurn(store, currentRoom, member, [...currentRoom.messages], h, opts, allowedTools, delegateBudget);
       } else {

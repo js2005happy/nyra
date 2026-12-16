@@ -87,7 +87,7 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     reason: "启发式拦截：删根目录或用户家目录（rm -rf /、~、/* 这类）",
     test: (tool, args) => {
       if (tool !== "shell") return false;
-      const cmd = typeof args.command === "string" ? args.command : "";
+      const cmd = typeof args["command"] === "string" ? args["command"] : "";
       return /(^|[;&|]\s*)rm\s+[^|;&]*-[a-z]*r[a-z]*f[a-z]*\s+(["']?)(\/|\/[*]|~|\$HOME)(\s|["']|$)/i.test(cmd)
         || /(^|[;&|]\s*)rm\s+(-[^|;&]*)?--recursive/i.test(cmd) && /\s\/(\s|$)/.test(cmd);
     },
@@ -98,7 +98,7 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     reason: "启发式拦截：拉远程内容直接喂给 shell（curl/wget … | sh/bash）",
     test: (tool, args) => {
       if (tool !== "shell") return false;
-      const cmd = typeof args.command === "string" ? args.command : "";
+      const cmd = typeof args["command"] === "string" ? args["command"] : "";
       return /\b(curl|wget)\b[^|;&]*\|\s*(sh|bash|zsh|pwsh|powershell)\b/i.test(cmd)
         || /\b(curl|wget)\b[^|;&]*\|\s*python3?\b/i.test(cmd);
     },
@@ -109,7 +109,7 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     reason: "启发式拦截：同一条命令里既读凭据文件又往外发（读密钥 + 联网发送）",
     test: (tool, args) => {
       if (tool !== "shell") return false;
-      const cmd = typeof args.command === "string" ? args.command : "";
+      const cmd = typeof args["command"] === "string" ? args["command"] : "";
       return mentionsCredentialPath(cmd) && mentionsNetworkSend(cmd);
     },
   },
@@ -119,7 +119,7 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     reason: "启发式拦截：毁设备类命令（mkfs、dd 写块设备、关机/重启）",
     test: (tool, args) => {
       if (tool !== "shell") return false;
-      const cmd = typeof args.command === "string" ? args.command : "";
+      const cmd = typeof args["command"] === "string" ? args["command"] : "";
       return /(^|[;&|]\s*)(mkfs(\.\w+)?|dd\s+[^|;&]*\bof=\/dev\/|shred\s+[^|;&]*\/dev\/|shutdown|poweroff|reboot|init\s+0)\b/i.test(cmd);
     },
   },
@@ -130,8 +130,8 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     test: (tool, args) => {
       if (tool !== "read_file" && tool !== "shell") return false;
       const text = tool === "shell"
-        ? (typeof args.command === "string" ? args.command : "")
-        : (typeof args.path === "string" ? args.path : "");
+        ? (typeof args["command"] === "string" ? args["command"] : "")
+        : (typeof args["path"] === "string" ? args["path"] : "");
       return mentionsCredentialPath(text);
     },
   },
@@ -141,7 +141,7 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     reason: "启发式转人工：提权类命令（sudo/su/chmod 777）须人确认",
     test: (tool, args) => {
       if (tool !== "shell") return false;
-      const cmd = typeof args.command === "string" ? args.command : "";
+      const cmd = typeof args["command"] === "string" ? args["command"] : "";
       return /(^|[;&|]\s*)(sudo|su(\s|$)|chmod\s+(-R\s+)?777|chown\s+[^|;&]*\s+\/\S*)/i.test(cmd);
     },
   },
@@ -163,7 +163,7 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     reason: "启发式转人工：rm -rf 带绝对路径（不在工作区内的删除）须人确认",
     test: (tool, args) => {
       if (tool !== "shell") return false;
-      const cmd = typeof args.command === "string" ? args.command : "";
+      const cmd = typeof args["command"] === "string" ? args["command"] : "";
       return /(^|[;&|]\s*)rm\s+[^|;&]*-[a-z]*r[a-z]*f[a-z]*\s+["']?\//i.test(cmd);
     },
   },
@@ -173,7 +173,7 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     reason: "启发式留痕：写绝对路径文件（工作区外）",
     test: (tool, args) => {
       if (tool !== "write_file" && tool !== "edit_file" && tool !== "apply_patch") return false;
-      const p = typeof args.path === "string" ? args.path : "";
+      const p = typeof args["path"] === "string" ? args["path"] : "";
       return p.startsWith("/") || /^[A-Za-z]:\\/.test(p);
     },
   },
@@ -183,7 +183,7 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     reason: "启发式留痕：批量删记忆（按会话删全部条目）",
     test: (tool, args) => {
       if (tool !== "memory_delete" && tool !== "memory_forget") return false;
-      return typeof args.session_id === "string" && args.session_id.length > 0;
+      return typeof args["session_id"] === "string" && args["session_id"].length > 0;
     },
   },
 ];

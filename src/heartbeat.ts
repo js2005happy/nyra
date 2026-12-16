@@ -19,12 +19,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { addTask, appendInbox, loadInbox } from "./tasks.ts";
-import { listKanbanTasks } from "./kanban.ts";
+import { listKanbanTasks, listKanbanTasksAsync, type KanbanTask } from "./kanban.ts";
 import { listFanouts } from "./fanout.ts";
 import { listSubagentRuns } from "./resume.ts";
 import { getAgentMode, recordDryRun } from "./governance.ts";
 import {
-  describeCheckScriptOutcome, runCheckScript, runCheckScriptAsync, validateCheckScriptDef,
+  describeCheckScriptOutcome, runCheckScriptAsync, validateCheckScriptDef,
   type CheckScriptDef, type CheckScriptOutcome, type SpawnResult,
 } from "./checkScript.ts";
 
@@ -184,40 +184,66 @@ export function clearHeartbeatSeen(home: string): void {
   try { rmSync(heartbeatSeenPath(home), { force: true }); } catch { /* 没有就不清 */ }
 }
 
+/** 熔断任务发现文案（同步/async 双生共用）。 */
+function kanbanBlockedFinding(blocked: KanbanTask[]): HeartbeatFinding | null {
+  if (!blocked.length) return null;
+  return { kind: "kanban_blocked", summary: `任务板有 ${blocked.length} 个熔断任务：${blocked.map((t) => t.id).join("、").slice(0, 100)}`, count: blocked.length };
+}
+
+/** 非任务板检查项（同步/async 双生共用，文案逐字一致）。 */
+function nonKanbanFinding(home: string, kind: CheckKind): HeartbeatFinding | null {
+  if (kind === "inbox_unread") {
+    // 巡查自己的通知不计入：否则每轮都把上一轮的巡查通知当成新的未读，
+    // 未读数每轮涨 1，去重永远不生效（自反馈循环）。
+    const unread = loadInbox(home, true).filter((i) => !String(i["run_id"]).startsWith("heartbeat-"));
+    if (unread.length) return { kind, summary: `${unread.length} 条未读收件箱消息`, count: unread.length };
+  } else if (kind === "resume_pending") {
+    const pending = listSubagentRuns(home, { status: "resume_pending" });
+    if (pending.length) return { kind, summary: `${pending.length} 个子 agent 等续跑`, count: pending.length };
+  } else if (kind === "stale_runs") {
+    const stale: string[] = [];
+    for (const dir of ["tasks", "runs"]) {
+      try {
+        const store = new RunStore(join(home, dir));
+        for (const s of store.list()) {
+          if (store.markStale(s.run_id).status === "interrupted") stale.push(s.run_id);
+        }
+      } catch { /* 目录不存在就跳过 */ }
+    }
+    if (stale.length) return { kind, summary: `${stale.length} 个运行已中断`, count: stale.length };
+  } else if (kind === "fanout_unfinished") {
+    // H-6：后台扇出“跑完了没人看”的兜底——已中断/失败的，或跑完但回填没送到的，都要人处理。
+    const pending = listFanouts(home).filter((f) =>
+      f.status === "interrupted" || f.status === "failed" ||
+      ((f.status === "done" || f.status === "partial") && !f.delivered));
+    if (pending.length) return { kind, summary: `${pending.length} 个后台扇出待处理：${pending.map((f) => `${f.id}（${f.status === "interrupted" ? "已中断" : f.status === "failed" ? "失败" : "未回填"}）`).join("、").slice(0, 200)}`, count: pending.length };
+  }
+  return null;
+}
+
 /** 检查项全是只读（读收件箱、读任务板、读注册表、读运行记录），
-// 巡查本身不写、不发——无人值守时这条同样成立。 */
+// 巡查本身不写、不发——无人值守时这条同样成立。
+ * @deprecated 第 91 批登记：async 路径改用 runChecksAsync；同步版保留兼容。 */
 export function runChecks(home: string, kinds: CheckKind[]): HeartbeatFinding[] {
   const findings: HeartbeatFinding[] = [];
   for (const kind of kinds) {
-    if (kind === "inbox_unread") {
-      // 巡查自己的通知不计入：否则每轮都把上一轮的巡查通知当成新的未读，
-      // 未读数每轮涨 1，去重永远不生效（自反馈循环）。
-      const unread = loadInbox(home, true).filter((i) => !String(i.run_id).startsWith("heartbeat-"));
-      if (unread.length) findings.push({ kind, summary: `${unread.length} 条未读收件箱消息`, count: unread.length });
-    } else if (kind === "kanban_blocked") {
-      const blocked = listKanbanTasks(home, { status: "blocked" });
-      if (blocked.length) findings.push({ kind, summary: `任务板有 ${blocked.length} 个熔断任务：${blocked.map((t) => t.id).join("、").slice(0, 100)}`, count: blocked.length });
-    } else if (kind === "resume_pending") {
-      const pending = listSubagentRuns(home, { status: "resume_pending" });
-      if (pending.length) findings.push({ kind, summary: `${pending.length} 个子 agent 等续跑`, count: pending.length });
-    } else if (kind === "stale_runs") {
-      const stale: string[] = [];
-      for (const dir of ["tasks", "runs"]) {
-        try {
-          const store = new RunStore(join(home, dir));
-          for (const s of store.list()) {
-            if (store.markStale(s.run_id).status === "interrupted") stale.push(s.run_id);
-          }
-        } catch { /* 目录不存在就跳过 */ }
-      }
-      if (stale.length) findings.push({ kind, summary: `${stale.length} 个运行已中断`, count: stale.length });
-    } else if (kind === "fanout_unfinished") {
-      // H-6：后台扇出“跑完了没人看”的兜底——已中断/失败的，或跑完但回填没送到的，都要人处理。
-      const pending = listFanouts(home).filter((f) =>
-        f.status === "interrupted" || f.status === "failed" ||
-        ((f.status === "done" || f.status === "partial") && !f.delivered));
-      if (pending.length) findings.push({ kind, summary: `${pending.length} 个后台扇出待处理：${pending.map((f) => `${f.id}（${f.status === "interrupted" ? "已中断" : f.status === "failed" ? "失败" : "未回填"}）`).join("、").slice(0, 200)}`, count: pending.length });
-    }
+    const finding = kind === "kanban_blocked"
+      ? kanbanBlockedFinding(listKanbanTasks(home, { status: "blocked" }))
+      : nonKanbanFinding(home, kind);
+    if (finding) findings.push(finding);
+  }
+  return findings;
+}
+
+/** runChecks 的 async 等价（第 91 批）：任务板走 Async 面，顺序与文案逐字
+ * 一致；其余检查项仍同步小读（无 Async 双生，登记残留）。 */
+export async function runChecksAsync(home: string, kinds: CheckKind[]): Promise<HeartbeatFinding[]> {
+  const findings: HeartbeatFinding[] = [];
+  for (const kind of kinds) {
+    const finding = kind === "kanban_blocked"
+      ? kanbanBlockedFinding(await listKanbanTasksAsync(home, { status: "blocked" }))
+      : nonKanbanFinding(home, kind);
+    if (finding) findings.push(finding);
   }
   return findings;
 }
@@ -344,11 +370,12 @@ interface HeartbeatRunContext {
   scriptDefs: CheckScriptDef[];
 }
 
-function prepareHeartbeatRun(
+/** 巡查前置门禁（同步/async 双生共用）：配置/停用/间隔判定逐字一致。 */
+function heartbeatRunGate(
   home: string,
   agent: string,
   opts?: { force?: boolean; now?: Date },
-): { early: HeartbeatRunResult } | { ctx: HeartbeatRunContext } {
+): { early: HeartbeatRunResult } | { store: HeartbeatStore; monitor: HeartbeatMonitor; now: Date } {
   const store = loadHeartbeatStore(home);
   const monitor = store.monitors.find((m) => m.agent === agent);
   if (!monitor) throw new HeartbeatError(`没有 agent ${agent} 的 Heartbeat 配置（先 nyra heartbeat add --agent ${agent}）`);
@@ -360,9 +387,13 @@ function prepareHeartbeatRun(
       return { early: { agent, findings: [], quiet: true, skipped: "未到间隔", fresh: 0, deduped: 0, woken: [] } };
     }
   }
-  const findings = runChecks(home, monitor.checks);
+  return { store, monitor, now };
+}
+
+/** 巡检脚本定义校验（同步/async 双生共用）：无效配置跳过，只记 stderr。 */
+function heartbeatScriptDefs(monitor: HeartbeatMonitor): CheckScriptDef[] {
   // 零 Token 值守：巡检脚本先跑本地命令（不调模型）；命中与执行失败都算发现，
-  // 安静的脚本不产生发现、不花 Token。无效的脚本配置跳过，只记 stderr。
+  // 安静的脚本不产生发现、不花 Token。
   const scriptDefs: CheckScriptDef[] = [];
   for (const s of monitor.scripts ?? []) {
     try {
@@ -371,34 +402,29 @@ function prepareHeartbeatRun(
       process.stderr.write(`跳过无效巡检脚本 ${s.name}：${err instanceof Error ? err.message : String(err)}\n`);
     }
   }
-  return { ctx: { home, agent, store, monitor, now, findings, scriptDefs } };
+  return scriptDefs;
+}
+
+/** 巡查准备（第 91 批）：门禁共用核 + 检查项走 runChecksAsync。 */
+async function prepareHeartbeatRunAsync(
+  home: string,
+  agent: string,
+  opts?: { force?: boolean; now?: Date },
+): Promise<{ early: HeartbeatRunResult } | { ctx: HeartbeatRunContext }> {
+  const gate = heartbeatRunGate(home, agent, opts);
+  if ("early" in gate) return gate;
+  const findings = await runChecksAsync(home, gate.monitor.checks);
+  return { ctx: { home, agent, store: gate.store, monitor: gate.monitor, now: gate.now, findings, scriptDefs: heartbeatScriptDefs(gate.monitor) } };
 }
 
 /**
- * @deprecated 第 79 批：同步版仅兼容——cli.ts 守护轮询与 heartbeat
- * 子命令仍同步调用 runDueHeartbeats/handleHeartbeat（不在本批
- * 清单，改签名会破 cli 的 tsc）；新代码用 runHeartbeatAsync。
+ * 跑一轮巡查：巡检脚本逐条顺序走 runCheckScriptAsync（不阻塞
+ * 事件循环、超时杀整组）；脚本顺序、失败转 failed、标记推进
+ * 顺序走同一份 prepare/finish。第 83 批同步版 runHeartbeat
+ * 已退役删除（82 批登记，生产只剩内部互调），本函数是唯一入口。
  */
-export function runHeartbeat(home: string, agent: string, opts?: { force?: boolean; now?: Date; spawnFn?: (argv: string[], cwd: string, timeoutMs: number) => SpawnResult }): HeartbeatRunResult {
-  const prepared = prepareHeartbeatRun(home, agent, opts);
-  if ("early" in prepared) return prepared.early;
-  const outcomes: CheckScriptOutcome[] = [];
-  for (const def of prepared.ctx.scriptDefs) {
-    try {
-      outcomes.push(runCheckScript(def, opts?.spawnFn ? { spawnFn: opts.spawnFn } : undefined));
-    } catch (err: unknown) {
-      outcomes.push({ outcome: "failed", stdout: "", stderr: "", exitCode: null, durationMs: 0, reason: err instanceof Error ? err.message : String(err) });
-    }
-  }
-  return finishHeartbeatRun(prepared.ctx, outcomes);
-}
-
-/** 第 79 批：runHeartbeat 的 async 版——巡检脚本逐条顺序走
- * runCheckScriptAsync（不阻塞事件循环、超时杀整组，超时/上限/
- * 判定口径同同步版）；脚本顺序、失败转 failed、标记推进顺序与
- * 同步版共用同一份 prepare/finish。 */
 export async function runHeartbeatAsync(home: string, agent: string, opts?: { force?: boolean; now?: Date; spawnFn?: (argv: string[], cwd: string, timeoutMs: number) => SpawnResult | Promise<SpawnResult> }): Promise<HeartbeatRunResult> {
-  const prepared = prepareHeartbeatRun(home, agent, opts);
+  const prepared = await prepareHeartbeatRunAsync(home, agent, opts);
   if ("early" in prepared) return prepared.early;
   const outcomes: CheckScriptOutcome[] = [];
   for (const def of prepared.ctx.scriptDefs) {
@@ -508,26 +534,7 @@ function finishHeartbeatRun(ctx: HeartbeatRunContext, outcomes: CheckScriptOutco
   return { agent, findings, quiet: false, skipped: null, fresh: fresh.length, deduped, woken };
 }
 
-/**
- * 守护进程每轮调：只跑到期的 monitor；跑失败只记 stderr，不破坏守护进程。
- * @deprecated 第 79 批：cli.ts 守护轮询已切 runDueHeartbeatsAsync，
- * 同步版仅兼容保留。
- */
-export function runDueHeartbeats(home: string): HeartbeatRunResult[] {
-  const results: HeartbeatRunResult[] = [];
-  for (const monitor of listHeartbeatMonitors(home)) {
-    if (!monitor.enabled) continue;
-    try {
-      const r = runHeartbeat(home, monitor.agent, {});
-      if (!r.skipped) results.push(r);
-    } catch (err: unknown) {
-      process.stderr.write(`Heartbeat ${monitor.agent} 失败：${err instanceof Error ? err.message : String(err)}\n`);
-    }
-  }
-  return results;
-}
-
-/** 第 79 批：runDueHeartbeats 的 async 版（逐个顺序跑、失败口径同同步版）。 */
+/** 守护进程每轮调：只跑到期的 monitor，逐个顺序跑；跑失败只记 stderr，不破坏守护进程。第 83 批同步版 runDueHeartbeats 已退役删除。 */
 export async function runDueHeartbeatsAsync(home: string): Promise<HeartbeatRunResult[]> {
   const results: HeartbeatRunResult[] = [];
   for (const monitor of listHeartbeatMonitors(home)) {
@@ -696,10 +703,12 @@ const USAGE =
   "  commitments remind   到期提醒（已确认且到时间的进收件箱一次）\n";
 
 /**
- * @deprecated 第 79 批：cli.ts 子命令分发已切 handleHeartbeatAsync，
- * run 与 check-script run 两条生产路径走 async 执行器；同步版仅兼容保留。
+ * heartbeat 子命令分发（cli.ts 已切本 async 版）：run 与
+ * check-script run 走 async 执行器，其余子命令不跑脚本。
+ * 第 83 批同步版 handleHeartbeat 已退役删除，输出文案与
+ * 退出码逐字不变。
  */
-export function handleHeartbeat(argv: string[], home: string): number {
+export async function handleHeartbeatAsync(argv: string[], home: string): Promise<number> {
   const action = argv[0];
   const resolvedHome = home || resolveHome();
   if (!action) {
@@ -756,13 +765,11 @@ export function handleHeartbeat(argv: string[], home: string): number {
     if (action === "run") {
       const force = argv.includes("--force");
       if (argv.includes("--all")) {
-        const results = listHeartbeatMonitors(resolvedHome)
-          .filter((m) => m.enabled)
-          .map((m) => {
-            try { return runHeartbeat(resolvedHome, m.agent, { force }); }
-            catch (err: unknown) { process.stderr.write(`Heartbeat ${m.agent} 失败：${err instanceof Error ? err.message : String(err)}\n`); return null; }
-          })
-          .filter((r): r is HeartbeatRunResult => r !== null);
+        const results: HeartbeatRunResult[] = [];
+        for (const m of listHeartbeatMonitors(resolvedHome).filter((x) => x.enabled)) {
+          try { results.push(await runHeartbeatAsync(resolvedHome, m.agent, { force })); }
+          catch (err: unknown) { process.stderr.write(`Heartbeat ${m.agent} 失败：${err instanceof Error ? err.message : String(err)}\n`); }
+        }
         const found = results.reduce((n, r) => n + r.findings.length, 0);
         process.stdout.write(found ? `Heartbeat 跑完：${results.length} 个 monitor，共 ${found} 项发现（已写收件箱）。\n` : "Heartbeat 跑完：无事安静。\n");
         return 0;
@@ -772,7 +779,7 @@ export function handleHeartbeat(argv: string[], home: string): number {
         process.stderr.write("错误：用法：nyra heartbeat run --agent <名字> [--force] 或 --all\n");
         return 2;
       }
-      const result = runHeartbeat(resolvedHome, agent, { force });
+      const result = await runHeartbeatAsync(resolvedHome, agent, { force });
       if (result.skipped) {
         process.stdout.write(`Heartbeat ${agent}：${result.skipped}。\n`);
         return 0;
@@ -848,7 +855,7 @@ export function handleHeartbeat(argv: string[], home: string): number {
           process.stderr.write(`没有巡检脚本 ${name}\n`);
           return 1;
         }
-        const outcome = runCheckScript(def);
+        const outcome = await runCheckScriptAsync(def);
         process.stdout.write(`${describeCheckScriptOutcome(def, outcome)}（${outcome.durationMs} 毫秒${outcome.reason ? `，${outcome.reason}` : ""}）\n`);
         if (outcome.stdout.trim()) process.stdout.write(`输出：\n${outcome.stdout}\n`);
         return outcome.outcome === "failed" ? 1 : 0;
@@ -919,69 +926,6 @@ export function handleHeartbeat(argv: string[], home: string): number {
     }
     process.stderr.write(`错误：未知子命令 heartbeat ${action}\n${USAGE}`);
     return 2;
-  } catch (err: unknown) {
-    process.stderr.write(`错误：${err instanceof Error ? err.message : String(err)}\n`);
-    return 1;
-  }
-}
-
-/**
- * 第 79 批：handleHeartbeat 的 async 版。run 与 check-script run
- * 走 async 执行器（输出文案与退出码同同步版）；其余子命令不跑
- * 脚本，直接委托同步版，行为逐字一致。
- */
-export async function handleHeartbeatAsync(argv: string[], home: string): Promise<number> {
-  const action = argv[0];
-  const resolvedHome = home || resolveHome();
-  const get = (flag: string): string | undefined => {
-    const i = argv.indexOf(flag);
-    return i >= 0 ? argv[i + 1] : undefined;
-  };
-  try {
-    if (action === "run") {
-      const force = argv.includes("--force");
-      if (argv.includes("--all")) {
-        const results: HeartbeatRunResult[] = [];
-        for (const m of listHeartbeatMonitors(resolvedHome).filter((x) => x.enabled)) {
-          try { results.push(await runHeartbeatAsync(resolvedHome, m.agent, { force })); }
-          catch (err: unknown) { process.stderr.write(`Heartbeat ${m.agent} 失败：${err instanceof Error ? err.message : String(err)}\n`); }
-        }
-        const found = results.reduce((n, r) => n + r.findings.length, 0);
-        process.stdout.write(found ? `Heartbeat 跑完：${results.length} 个 monitor，共 ${found} 项发现（已写收件箱）。\n` : "Heartbeat 跑完：无事安静。\n");
-        return 0;
-      }
-      const agent = get("--agent") ?? "";
-      if (!agent) {
-        process.stderr.write("错误：用法：nyra heartbeat run --agent <名字> [--force] 或 --all\n");
-        return 2;
-      }
-      const result = await runHeartbeatAsync(resolvedHome, agent, { force });
-      if (result.skipped) {
-        process.stdout.write(`Heartbeat ${agent}：${result.skipped}。\n`);
-        return 0;
-      }
-      if (result.quiet) {
-        process.stdout.write(`Heartbeat ${agent}：无事安静。\n`);
-        return 0;
-      }
-      process.stdout.write(`Heartbeat ${agent}：${result.findings.length} 项发现，已写收件箱：${result.findings.map((f) => f.summary).join("；")}\n`);
-      return 0;
-    }
-    if (action === "check-script" && argv[1] === "run") {
-      const agent = get("--agent") ?? "";
-      const name = get("--name") ?? "";
-      const scripts = listCheckScripts(resolvedHome, agent);
-      const def = scripts.find((x) => x.name === name);
-      if (!def) {
-        process.stderr.write(`没有巡检脚本 ${name}\n`);
-        return 1;
-      }
-      const outcome = await runCheckScriptAsync(def);
-      process.stdout.write(`${describeCheckScriptOutcome(def, outcome)}（${outcome.durationMs} 毫秒${outcome.reason ? `，${outcome.reason}` : ""}）\n`);
-      if (outcome.stdout.trim()) process.stdout.write(`输出：\n${outcome.stdout}\n`);
-      return outcome.outcome === "failed" ? 1 : 0;
-    }
-    return handleHeartbeat(argv, home);
   } catch (err: unknown) {
     process.stderr.write(`错误：${err instanceof Error ? err.message : String(err)}\n`);
     return 1;

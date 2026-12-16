@@ -72,22 +72,22 @@ function emptyStore(): InviteStore {
 export function loadInvites(home: string): InviteStore {
   try {
     const raw = JSON.parse(readFileSync(join(resolveHome(home), INVITES_FILE), "utf-8")) as unknown;
-    if (!isRecord(raw) || !Array.isArray(raw.invites)) return emptyStore();
+    if (!isRecord(raw) || !Array.isArray(raw["invites"])) return emptyStore();
     const invites: InviteRecord[] = [];
-    for (const item of raw.invites) {
-      if (!isRecord(item) || typeof item.code !== "string") continue;
+    for (const item of raw["invites"]) {
+      if (!isRecord(item) || typeof item["code"] !== "string") continue;
       invites.push({
-        code: item.code,
-        note: typeof item.note === "string" ? item.note : "",
-        status: item.status === "revoked" ? "revoked" : "active",
-        createdAt: typeof item.createdAt === "string" ? item.createdAt : nowIso(),
-        revokedAt: typeof item.revokedAt === "string" ? item.revokedAt : null,
-        redeemedBy: Array.isArray(item.redeemedBy) ? item.redeemedBy.filter((x): x is string => typeof x === "string") : [],
+        code: item["code"],
+        note: typeof item["note"] === "string" ? item["note"] : "",
+        status: item["status"] === "revoked" ? "revoked" : "active",
+        createdAt: typeof item["createdAt"] === "string" ? item["createdAt"] : nowIso(),
+        revokedAt: typeof item["revokedAt"] === "string" ? item["revokedAt"] : null,
+        redeemedBy: Array.isArray(item["redeemedBy"]) ? item["redeemedBy"].filter((x): x is string => typeof x === "string") : [],
       });
     }
     return {
       version: 1,
-      totalSlots: typeof raw.totalSlots === "number" && raw.totalSlots > 0 ? Math.floor(raw.totalSlots) : INVITE_TOTAL_SLOTS,
+      totalSlots: typeof raw["totalSlots"] === "number" && raw["totalSlots"] > 0 ? Math.floor(raw["totalSlots"]) : INVITE_TOTAL_SLOTS,
       invites,
     };
   } catch {

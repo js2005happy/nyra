@@ -1916,8 +1916,8 @@ export function systemLang(env: Env = process.env, platform: string = process.pl
 export function detectLang(opts: { flag?: string | null; env?: Env; config?: Record<string, unknown> | null; platform?: string; intlLocale?: () => string } = {}): Lang {
   const env = opts.env ?? process.env;
   return normalizeLang(opts.flag)
-    ?? normalizeLang(env.NYRA_LANG)
-    ?? normalizeLang(opts.config?.language)
+    ?? normalizeLang(env["NYRA_LANG"])
+    ?? normalizeLang(opts.config?.["language"])
     ?? systemLang(env, opts.platform ?? process.platform, opts.intlLocale)
     ?? "en";
 }

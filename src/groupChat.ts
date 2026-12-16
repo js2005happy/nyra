@@ -240,7 +240,8 @@ export async function runGroupChat(
       recordChatEvent(store.home, type, fields);
     }
   };
-  const room = store.get(roomId);
+  // 第 86 批：async 上下文走 getAsync，不再占同步兼容面。
+  const room = await store.getAsync(roomId);
   const bots: Bot[] = (room as unknown as { bots: Bot[] }).bots;
   if (bots.length < 2) throw new GroupChatError(`群 ${roomId} 里机器人不到 2 个，swarm 跑不起来`);
   const botIds = bots.map((b) => b.id);

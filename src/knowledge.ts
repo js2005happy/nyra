@@ -503,7 +503,7 @@ export async function recordKnowledgeSearch(
   fields: { base: string; query: string; hits: number; topScore: number },
   citationText: string,
 ): Promise<{ channel: "events" | "evidence" | "none"; path?: string }> {
-  const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   if (runId) {
     for (const sub of ["runs", "tasks"]) {
       const baseDir = join(h, sub);
@@ -601,7 +601,7 @@ export class KnowledgeBase {
   private pool: ToolPool | null = null;
 
   constructor(base?: string | null) {
-    this.base = base ?? join(process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra"), "knowledge");
+    this.base = base ?? join(process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra"), "knowledge");
   }
 
   private kbDir(name: string): string { return join(this.base, checkName(name)); }
@@ -766,7 +766,7 @@ export class KnowledgeBase {
       if (!existsSync(metaPath)) continue;
       try {
         const meta = JSON.parse(readFileSync(metaPath, "utf-8")) as Record<string, unknown>;
-        const name = (meta.name as string) || entry;
+        const name = (meta["name"] as string) || entry;
         let count = 0;
         // 缺口 33 第二批：只计父块，子块不占条数。
         try { count = this.countParentNotes(name); } catch { count = 0; }
@@ -1092,11 +1092,11 @@ async function defaultChatFn(messages: Record<string, unknown>[]): Promise<strin
     const { loadConfig, resolveProvider, resolveHome } = await import("./config.ts");
     const { Provider } = await import("./providers.ts");
     const config = loadConfig();
-    const provider = new Provider(resolveProvider({ home: resolveHome(), config, providerName: config.provider as string }));
+    const provider = new Provider(resolveProvider({ home: resolveHome(), config, providerName: config["provider"] as string }));
     const resp = await provider.chat(messages as never);
-    const content = (resp as Record<string, unknown>).choices;
+    const content = (resp as Record<string, unknown>)["choices"];
     if (!Array.isArray(content) || !content[0]) throw new KnowledgeError("模型返回了无法解析的回答");
-    return ((content[0] as Record<string, unknown>).message as Record<string, unknown>)?.content as string ?? "";
+    return ((content[0] as Record<string, unknown>)["message"] as Record<string, unknown>)?.["content"] as string ?? "";
   });
 }
 
@@ -1124,12 +1124,12 @@ export async function knowledgeMain(argv: string[], base?: string | null, chatFn
     if (cmd === "create") {
       const descIdx = argv.indexOf("--description");
       const meta = store.create(argv[1] ?? "", descIdx >= 0 ? argv[descIdx + 1] ?? "" : "");
-      process.stdout.write(`已创建知识库：${meta.name}\n`);
+      process.stdout.write(`已创建知识库：${meta["name"]}\n`);
     } else if (cmd === "list") {
       const bases = store.listBases();
       if (!bases.length) process.stdout.write("还没有知识库，用 `create <名>` 新建一个。\n");
       for (const item of bases) {
-        process.stdout.write(`${item.name}\t${item.notes} 条笔记` + (item.description ? `\t${item.description}` : "") + "\n");
+        process.stdout.write(`${item["name"]}\t${item.notes} 条笔记` + (item["description"] ? `\t${item["description"]}` : "") + "\n");
       }
     } else if (cmd === "add") {
       const name = argv[1] ?? "";

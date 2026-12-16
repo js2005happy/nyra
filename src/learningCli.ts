@@ -147,14 +147,14 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
       if (kind === "memory") {
         const content = flagValue("--content");
         if (!content) return usageErr("记忆提案须给 --content <记忆正文>");
-        payload.content = content;
-        payload.evidenceSource = evidence.join("\n");
+        payload["content"] = content;
+        payload["evidenceSource"] = evidence.join("\n");
       }
       if (kind === "agent") {
         const textFile = flagValue("--text-file");
         if (!textFile) return usageErr("agent 提案须给 --text-file <声明文件>");
         try {
-          payload.text = readFileSync(textFile, "utf-8");
+          payload["text"] = readFileSync(textFile, "utf-8");
         } catch {
           return err(`声明文件读不到：${textFile}`);
         }

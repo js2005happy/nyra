@@ -1489,31 +1489,59 @@ export type McpServerWriteAction = "mcp_server_add_memory" | "mcp_server_forget_
  * fail-closed 语义不变：没登记叶表的工具 grant 永远调不到，
  * 编译期绑定只是把发现时机从运行时守卫提前到 tsc。
  */
+// 第 82 批：导出类型 readonly 形态（81 批登记关闭）。81 批已把
+// 定义表运行时深冻结，但导出类型仍是可变形态，消费方写
+// push/改字段 tsc 不拦、运行时才抛错；本批字段与数组一并
+// readonly，篡改在编译期就报错。
+// 第 83 批：inputSchema 嵌套 readonly（82 批登记关闭）。82 批
+// 只罩顶层键、嵌套值是 unknown 靠运行时深冻结；本批给 schema
+// 结构类型，properties 各字段、required/enum 数组一并编译期
+// readonly，与 81 批深冻结对齐。只收定义表实际用到的关键字
+// （type/maxLength/minimum/maximum/enum），新增关键字须先扩
+// 本类型——漏扩 tsc 直接报错，不会悄悄退回 unknown。已知
+// TS 边界：readonly 索引签名仍可赋给可变 Record 再加键
+// （编译放行），该路径靠 81 批深冻结运行时抛错兜底。用 type
+// 别名不用 interface：保住赋给 Readonly<Record<string,
+// unknown>> 的既有消费兼容（interface 无隐式索引签名）。
+export type McpServerInputSchemaProperty = {
+  readonly type: string;
+  readonly maxLength?: number;
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly enum?: readonly string[];
+};
+
+export type McpServerInputSchema = {
+  readonly type: "object";
+  readonly properties: Readonly<Record<string, McpServerInputSchemaProperty>>;
+  readonly required?: readonly string[];
+};
+
 interface McpServerToolDefBase {
-  description: string;
-  inputSchema: Record<string, unknown>;
+  readonly description: string;
+  readonly inputSchema: McpServerInputSchema;
 }
 
 /** 只读工具定义：name 须已登记叶模块只读集（grant scope 由此派生）。 */
 export interface McpServerReadToolDef extends McpServerToolDefBase {
-  name: McpReadTool;
-  write: false;
-  action: null;
+  readonly name: McpReadTool;
+  readonly write: false;
+  readonly action: null;
 }
 
 /** 写工具定义：不进叶表、不受 grant 只读 scope 约束，审查动作必给。 */
 export interface McpServerWriteToolDef extends McpServerToolDefBase {
-  name: string;
-  write: true;
+  readonly name: string;
+  readonly write: true;
   /** 审查层用的虚拟动作名。 */
-  action: McpServerWriteAction;
+  readonly action: McpServerWriteAction;
 }
 
 export type McpServerToolDef = McpServerReadToolDef | McpServerWriteToolDef;
 
 // 定义表先以字面量元组形态写（as const 保住 name/write 字面量、
-// satisfies 逐项对判别联合校验），穷尽断言过后再以既有
-// McpServerToolDef[] 形态导出，消费方类型与运行时值都不变。
+// satisfies 逐项对判别联合校验），穷尽断言过后再以 readonly
+// McpServerToolDef[] 形态导出（第 82 批），运行时值不变。
 const MCP_SERVER_TOOL_DEFS = [
   {
     name: "search_memory",
@@ -1571,7 +1599,7 @@ const assertMcpReadToolsExhaustive: McpTypeEqual<
 > = true;
 void assertMcpReadToolsExhaustive;
 
-export const MCP_SERVER_TOOLS: McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];
+export const MCP_SERVER_TOOLS: readonly McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];
 
 // 第 81 批：定义表深冻结（80 批登记关闭）。此前是可变导出数组，
 // 运行时能塞假定义、改 write 标志或 inputSchema，靠分派表
@@ -1579,8 +1607,8 @@ export const MCP_SERVER_TOOLS: McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];
 // 各字段、required/enum 数组）一并冻结，篡改直接抛错。全仓
 // 消费方（agentContract / peerCard / tools() / status 清单派生）
 // 只读 map/filter、无 mutate（grep 实证）；tools() 返回 filter
-// 新数组，调用方改自己那份不受影响，条目共享但不可变。导出
-// 类型形态保持 79 批口径不变，冻结是运行时强制。
+// 新数组，调用方改自己那份不受影响，条目共享但不可变。第
+// 82 批导出类型已改 readonly 形态，与运行时冻结对齐。
 function deepFreezeMcpValue(value: unknown): void {
   if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
   for (const child of Object.values(value)) deepFreezeMcpValue(child);
@@ -1812,7 +1840,7 @@ export class NyraMcpServer {
    * 工具：白名单里写了写工具/未知工具名也不给（fail-closed），
    * 空白名单 = 一个工具都不可见。
    */
-  tools(readonlyOnly = false, allowedTools?: readonly string[] | null): McpServerToolDef[] {
+  tools(readonlyOnly = false, allowedTools?: readonly string[] | null): readonly McpServerToolDef[] {
     if (allowedTools !== undefined && allowedTools !== null) {
       const allowed = new Set(allowedTools);
       return MCP_SERVER_TOOLS.filter((t) => !t.write && allowed.has(t.name));

@@ -134,7 +134,7 @@ export function isExternalCommsTool(name: string): boolean {
 
 /** 守卫开关：`NYRA_TRIFECTA_GUARD=0` 关掉强制审批（逃生口；doctor 会报失败）。 */
 export function trifectaGuardEnabled(): boolean {
-  return process.env.NYRA_TRIFECTA_GUARD !== "0";
+  return process.env["NYRA_TRIFECTA_GUARD"] !== "0";
 }
 
 export interface TrifectaAssessment {

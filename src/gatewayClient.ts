@@ -13,14 +13,14 @@ export class GatewayClient {
   token: string;
 
   constructor(opts: GatewayClientOptions = {}) {
-    const raw = opts.url ?? process.env.NYRA_GATEWAY_URL ?? "http://127.0.0.1:8765";
+    const raw = opts.url ?? process.env["NYRA_GATEWAY_URL"] ?? "http://127.0.0.1:8765";
     let parsed: URL;
     try { parsed = new URL(raw); } catch { throw new Error(`网关地址不合法：${raw}`); }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new Error(`网关地址只支持 http/https：${raw}`);
     }
     this.baseUrl = raw.replace(/\/$/, "").replace(/\?token=.*$/, "");
-    this.token = opts.token ?? process.env.NYRA_GATEWAY_TOKEN ?? "";
+    this.token = opts.token ?? process.env["NYRA_GATEWAY_TOKEN"] ?? "";
   }
 
   private async call(path: string, init?: RequestInit): Promise<unknown> {

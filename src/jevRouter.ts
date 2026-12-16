@@ -60,13 +60,13 @@ export function jevRouterConfig(home: string): JevRouterConfig {
   } catch {
     cfg = {};
   }
-  const thresholdRaw = cfg.jev_confidence_threshold;
+  const thresholdRaw = cfg["jev_confidence_threshold"];
   const threshold = typeof thresholdRaw === "number" && Number.isFinite(thresholdRaw) && thresholdRaw > 0 && thresholdRaw <= 1
     ? thresholdRaw
     : JEV_DEFAULT_THRESHOLD;
-  const modelRaw = cfg.jev_model;
+  const modelRaw = cfg["jev_model"];
   return {
-    enabled: cfg.jev_router_enabled === true,
+    enabled: cfg["jev_router_enabled"] === true,
     model: typeof modelRaw === "string" && modelRaw.trim() ? modelRaw.trim() : JEV_DEFAULT_MODEL,
     threshold,
   };
@@ -98,8 +98,8 @@ export function parseJevReply(text: string): JevRawDecision | null {
     return null;
   }
   if (!parsed || typeof parsed !== "object") return null;
-  const member = (parsed as Record<string, unknown>).member;
-  const confidence = (parsed as Record<string, unknown>).confidence;
+  const member = (parsed as Record<string, unknown>)["member"];
+  const confidence = (parsed as Record<string, unknown>)["confidence"];
   if (typeof member !== "string" || !member.trim()) return null;
   if (typeof confidence !== "number" || !Number.isFinite(confidence)) return null;
   return { member: member.trim(), confidence };
@@ -190,7 +190,7 @@ export function chainDeciders(first: JevDecider, second: JevDecider): ChainedDec
 export function createJevDecider(home: string, opts: { model?: string } = {}): JevDecider {
   return async (message, members) => {
     const config = loadConfig(home) as Record<string, unknown>;
-    const model = opts.model ?? (typeof config.jev_model === "string" && config.jev_model ? config.jev_model : JEV_DEFAULT_MODEL);
+    const model = opts.model ?? (typeof config["jev_model"] === "string" && config["jev_model"] ? config["jev_model"] : JEV_DEFAULT_MODEL);
     const resolved = resolveProvider({ home, config, model });
     const provider = new Provider(resolved);
     if (!provider.hasCredentials()) return null;
@@ -201,8 +201,8 @@ export function createJevDecider(home: string, opts: { model?: string } = {}): J
     try {
       return await withGateSlot("background", null, async () => {
         const resp = await provider.chat([{ role: "user", content: jevPrompt(message, members) }], null, 30);
-        const choices = (resp.choices as Record<string, unknown>[]) ?? [];
-        const content = ((choices[0]?.message ?? {}) as Record<string, unknown>).content;
+        const choices = (resp["choices"] as Record<string, unknown>[]) ?? [];
+        const content = ((choices[0]?.["message"] ?? {}) as Record<string, unknown>)["content"];
         if (typeof content !== "string" || !content.trim()) return null;
         return parseJevReply(content);
       });

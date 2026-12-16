@@ -19,20 +19,27 @@
 //   - 分层每日上限没配就不挡人，配了就硬停；
 //   - 事件里只记指纹（SHA-256 前 12 位）与 id，不记原文、不记绝对路径。
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  access as accessAsync, copyFile as copyFileAsync, lstat as lstatAsync,
+  readFile as readFileAsync, readdir as readdirAsync,
+} from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { parseRules, evaluate, type RuleSet } from "./permissionRules.ts";
 import { UsageLedger, monthKeyString } from "./usageLedger.ts";
-import { McpCostTracker } from "./mcpCost.ts";
+import { McpCostTracker, MCP_PENDING_TTL_MS } from "./mcpCost.ts";
 import { businessActionForTool, resolveRedlineTier } from "./businessRedlines.ts";
-import { listKanbanTasks } from "./kanban.ts";
+import { listKanbanTasks, listKanbanTasksAsync, type KanbanTask } from "./kanban.ts";
 import { appendInbox } from "./tasks.ts";
-import { evaluateTieredCaps, handleCaps, handleAudit } from "./costCaps.ts";
+import { evaluateTieredCaps, evaluateTieredCapsAsync, handleCaps, handleAudit } from "./costCaps.ts";
 import { withFileLock } from "./fileLock.ts";
-import { BudgetLedger } from "./budget.ts";
+import {
+  BudgetError, BudgetLedger, BUDGET_LEDGER_FILE, budgetLedgerPath,
+  reservationExpired, type BudgetLedgerStore,
+} from "./budget.ts";
 // G-P2-2：准入账本（admission.ts 是叶模块，只引 node 内置，无循环）。
 import { recordAdmission } from "./admission.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
@@ -281,12 +288,12 @@ export function listDeploymentAudit(home: string): DeploymentAuditEntry[] {
     if (!line.trim()) continue;
     try {
       const rec = JSON.parse(line) as Record<string, unknown>;
-      if (!rec || typeof rec !== "object" || rec.scope !== "deployment") continue;
+      if (!rec || typeof rec !== "object" || rec["scope"] !== "deployment") continue;
       out.push({
-        at: typeof rec.at === "string" ? rec.at : "",
-        action: typeof rec.action === "string" ? rec.action : "",
-        note: typeof rec.note === "string" ? rec.note : "",
-        actor: typeof rec.actor === "string" ? rec.actor : "",
+        at: typeof rec["at"] === "string" ? rec["at"] : "",
+        action: typeof rec["action"] === "string" ? rec["action"] : "",
+        note: typeof rec["note"] === "string" ? rec["note"] : "",
+        actor: typeof rec["actor"] === "string" ? rec["actor"] : "",
       });
     } catch {
       continue;
@@ -377,6 +384,8 @@ export interface PublishPolicyResult {
   notifyError: string | null;
 }
 
+/** @deprecated 第 91 批登记：async 路径改用 publishPolicyAsync；同步版保留
+ * 兼容（同步 CLI handler handleGovernance 仍在用，待切）。 */
 export function publishPolicy(
   home: string,
   opts: { rules?: PolicyRules | null; scope?: string | undefined; reason: string; createdBy?: string | undefined; runId?: string | null },
@@ -384,12 +393,65 @@ export function publishPolicy(
   // 第 45 批：治理账本（policy/mandate/mode/dry-run）共用一把锁整表
   // 读-改-写——revoke/收紧不被并发旧快照复活，版本号不重号。
   // 锁不可重入：内部 ensureDefaultPolicy 等只用无锁版。
-  return withFileLock(home, "governance", () => publishPolicyLocked(home, opts), { label: "治理账本" });
+  return withFileLock(home, "governance", () => {
+    const prepared = preparePublishPolicyLocked(home, opts);
+    let affectedTasks: string[] = [];
+    let notifyError: string | null = null;
+    try {
+      affectedTasks = affectedTaskIds(listKanbanTasks(home), prepared.coveredAgents, prepared.coversAll);
+      notifyPolicyPublished(home, prepared.policy, prepared.affectedMandates, affectedTasks);
+    } catch (e) {
+      notifyError = e instanceof Error ? e.message : String(e);
+    }
+    return { policy: prepared.policy, affectedMandates: prepared.affectedMandates, affectedTasks, notifyError };
+  }, { label: "治理账本" });
 }
-function publishPolicyLocked(
+
+/** publishPolicy 的 async 等价（第 91 批）：任务板通知读走 Async 面，判定/
+ * 文案/fail-closed 逐字一致。发布落账仍在治理锁内同步段；通知读在锁外
+ * （任务板本就不在治理锁内，受影响授权集以发布时快照为准）。 */
+export async function publishPolicyAsync(
   home: string,
   opts: { rules?: PolicyRules | null; scope?: string | undefined; reason: string; createdBy?: string | undefined; runId?: string | null },
-): PublishPolicyResult {
+): Promise<PublishPolicyResult> {
+  const prepared = withFileLock(home, "governance", () => preparePublishPolicyLocked(home, opts), { label: "治理账本" });
+  let affectedTasks: string[] = [];
+  let notifyError: string | null = null;
+  try {
+    affectedTasks = affectedTaskIds(await listKanbanTasksAsync(home), prepared.coveredAgents, prepared.coversAll);
+    notifyPolicyPublished(home, prepared.policy, prepared.affectedMandates, affectedTasks);
+  } catch (e) {
+    notifyError = e instanceof Error ? e.message : String(e);
+  }
+  return { policy: prepared.policy, affectedMandates: prepared.affectedMandates, affectedTasks, notifyError };
+}
+
+/** 受影响工单筛选核（同步/async 双生共用）。 */
+function affectedTaskIds(tasks: KanbanTask[], coveredAgents: Set<string>, coversAll: boolean): string[] {
+  return tasks
+    .filter((t) => ["queued", "working", "review"].includes(t.status))
+    .filter((t) => coversAll || (t.agent !== null && coveredAgents.has(t.agent)))
+    .map((t) => t.id);
+}
+
+/** 策略发布收件箱通知（同步/async 双生共用，文案逐字一致）。 */
+function notifyPolicyPublished(home: string, policy: PolicyVersion, affectedMandates: string[], affectedTasks: string[]): void {
+  if (affectedMandates.length > 0) {
+    appendInbox(
+      "governance",
+      "policy_changed",
+      `策略已发布 v${policy.version}（${policy.hash.slice(0, 12)}）：${affectedMandates.length} 个授权待重验证（${affectedMandates.join("、")}），${affectedTasks.length} 个工单受影响。`,
+      home,
+    );
+  }
+}
+
+/** 发布落账核（须在治理锁内调，同步/async 双生共用）：写策略+审计+准入账本，
+ * 算出受影响授权集；任务板通知由调用方接。 */
+function preparePublishPolicyLocked(
+  home: string,
+  opts: { rules?: PolicyRules | null; scope?: string | undefined; reason: string; createdBy?: string | undefined; runId?: string | null },
+): { policy: PolicyVersion; affectedMandates: string[]; coveredAgents: Set<string>; coversAll: boolean } {
   const reason = (opts.reason ?? "").trim();
   if (!reason) throw new GovernanceError("发布策略须写原因（--reason）");
   if (reason.length > MAX_REASON_CHARS) throw new GovernanceError(`原因过长（超过 ${MAX_REASON_CHARS} 字符）`);
@@ -440,26 +502,7 @@ function publishPolicyLocked(
     const agentMatch = /^agent:([a-z][a-z0-9_-]{0,31})$/.exec(m.scope);
     if (agentMatch) coveredAgents.add(agentMatch[1]!);
   }
-  let affectedTasks: string[] = [];
-  let notifyError: string | null = null;
-  try {
-    const tasks = listKanbanTasks(home);
-    affectedTasks = tasks
-      .filter((t) => ["queued", "working", "review"].includes(t.status))
-      .filter((t) => coversAll || (t.agent !== null && coveredAgents.has(t.agent)))
-      .map((t) => t.id);
-    if (affectedMandates.length > 0) {
-      appendInbox(
-        "governance",
-        "policy_changed",
-        `策略已发布 v${version}（${policy.hash.slice(0, 12)}）：${affectedMandates.length} 个授权待重验证（${affectedMandates.join("、")}），${affectedTasks.length} 个工单受影响。`,
-        home,
-      );
-    }
-  } catch (e) {
-    notifyError = e instanceof Error ? e.message : String(e);
-  }
-  return { policy, affectedMandates, affectedTasks, notifyError };
+  return { policy, affectedMandates, coveredAgents, coversAll };
 }
 
 export function getCurrentPolicy(home: string): PolicyVersion {
@@ -867,11 +910,56 @@ export interface AutoAllowed {
 }
 
 /**
+ * 接单门判定核心（第 90 批抽出，同步/async 双生共用）：输入是已读到
+ * 的本月已花、用量账本坏行数与分层判定，输出文案逐字不变。触顶
+ * 先于坏行判定（与抽出前顺序一致）。
+ */
+function autoAllowedVerdict(
+  spent: number,
+  usageSkipped: number,
+  tiered: ReturnType<typeof evaluateTieredCaps>,
+): AutoAllowed {
+  if (!tiered.allowed) {
+    return {
+      allowed: false,
+      monthSpentUsd: spent,
+      reason: `分层成本上限已触顶（${tiered.bindingReason}），不接单`,
+    };
+  }
+  // 第 66 批：配了上限但用量账本有坏行时，当日花费只是下界，
+  // 无法证明未触顶——与第 44 批 MCP 上限同口径 fail-closed，
+  // 先修账本。没配上限时坏行只影响记账展示，不拦接单。
+  if (tiered.layers.length > 0 && usageSkipped > 0) {
+    return {
+      allowed: false,
+      monthSpentUsd: spent,
+      reason: `分层成本上限判定失败（用量账本有 ${usageSkipped} 行损坏，当日花费只是下界，无法证明未触顶），不接单`,
+    };
+  }
+  return {
+    allowed: true,
+    monthSpentUsd: spent,
+    reason: `本月已花 $${spent.toFixed(2)}（仅记账，分层每日上限未触顶）`,
+  };
+}
+
+/** 判定出错的 fail-closed 形态（第 42 批，双生共用）：不接单，不当「未触顶」放行。 */
+function autoAllowedFailure(spent: number, err: unknown): AutoAllowed {
+  return {
+    allowed: false,
+    monthSpentUsd: spent,
+    reason: `分层成本上限判定失败（${err instanceof Error ? err.message : String(err)}），不接单`,
+  };
+}
+
+/**
  * auto 接单前的分层上限检查：没配上限就不挡人，配了且已触顶就拒绝。
  * 第 66 批：整段判定（含月合计读账）都在 fail-closed 围栏内——此前
  * monthTotal / monthTotalUsd 在 try 外，账本读失败直接抛给调用方，
  * team 分派与自动续跑拿不到 {allowed:false} 的判定形态。出错一律
- * 返回不允许 + 原因，调用方形态不变。
+ * 返回不允许 + 原因，调用方形态不变。第 90 批补 async 双生
+ * checkAutoAllowedAsync，async 调用方切走；同步版保留给同步调用方
+ * （evaluateProactiveAction 等）。
  */
 export function checkAutoAllowed(home: string, _agent: string): AutoAllowed {
   let spent = 0;
@@ -898,36 +986,208 @@ export function checkAutoAllowed(home: string, _agent: string): AutoAllowed {
     // 这里没有本次调用金额可预留，只做含在途的预判。
     const inFlightUsd = new BudgetLedger(home).activeReservedUsd();
     const tiered = evaluateTieredCaps(home, { agent: _agent, inProgressUsd: inFlightUsd });
-    if (!tiered.allowed) {
-      return {
-        allowed: false,
-        monthSpentUsd: spent,
-        reason: `分层成本上限已触顶（${tiered.bindingReason}），不接单`,
-      };
-    }
-    // 第 66 批：配了上限但用量账本有坏行时，当日花费只是下界，
-    // 无法证明未触顶——与第 44 批 MCP 上限同口径 fail-closed，
-    // 先修账本。没配上限时坏行只影响记账展示，不拦接单。
-    if (tiered.layers.length > 0 && llm.skipped > 0) {
-      return {
-        allowed: false,
-        monthSpentUsd: spent,
-        reason: `分层成本上限判定失败（用量账本有 ${llm.skipped} 行损坏，当日花费只是下界，无法证明未触顶），不接单`,
-      };
-    }
+    return autoAllowedVerdict(spent, llm.skipped, tiered);
   } catch (err) {
-    // 第 42 批：判定出错 fail-closed 不接单，不能当「未触顶」放行。
-    return {
-      allowed: false,
-      monthSpentUsd: spent,
-      reason: `分层成本上限判定失败（${err instanceof Error ? err.message : String(err)}），不接单`,
-    };
+    return autoAllowedFailure(spent, err);
   }
-  return {
-    allowed: true,
-    monthSpentUsd: spent,
-    reason: `本月已花 $${spent.toFixed(2)}（仅记账，分层每日上限未触顶）`,
+}
+
+// ---- 第 90 批：checkAutoAllowedAsync 的 async 读账原语 ----
+// usageLedger / mcpCost / budget 三本账尚无 async 面（不在本批
+// 所有权内），这里按各账本同步读法逐项镜像 async 读：分段轮转的
+// 归档段 + 当前段、清单缺段计坏行、pending 预留配对、预算损坏先
+// 备份再抛错，口径与同步版逐字一致，守卫等价测试钉死。账本层出
+// 正式 async 原语后本段应改走原语、删镜像。
+
+/** readLedgerAllLines 的 async 镜像（归档段按序 + 当前段 + 清单缺段）。 */
+async function readLedgerAllLinesAsync(
+  path: string,
+): Promise<{ lines: string[]; missingSegments: string[]; archivedCount: number; currentExists: boolean }> {
+  const dir = dirname(path);
+  const base = basename(path);
+  let names: string[] = [];
+  try {
+    names = await readdirAsync(dir);
+  } catch {
+    names = [];
+  }
+  const archived = names
+    .map((n) => {
+      if (!n.startsWith(`${base}.`)) return null;
+      const rest = n.slice(base.length + 1);
+      return /^\d{6}$/.test(rest) ? { n, seq: Number(rest) } : null;
+    })
+    .filter((x): x is { n: string; seq: number } => x !== null)
+    .sort((a, b) => a.seq - b.seq)
+    .map((x) => join(dir, x.n));
+  const lines: string[] = [];
+  for (const seg of [...archived, path]) {
+    try {
+      const text = await readFileAsync(seg, "utf-8");
+      for (const line of text.split("\n")) if (line.trim()) lines.push(line);
+    } catch { /* 当前段不存在=空账；归档段缺失由清单核对报 */ }
+  }
+  const missingSegments: string[] = [];
+  try {
+    const manifest = await readFileAsync(`${path}.manifest.jsonl`, "utf-8");
+    const present = new Set(archived.map((p) => basename(p)));
+    for (const line of manifest.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const info = JSON.parse(line) as { segment?: string };
+        if (info.segment && !present.has(info.segment)) {
+          missingSegments.push(info.segment);
+        }
+      } catch { /* 清单坏行：完整性核对另行报，这里不猜 */ }
+    }
+  } catch { /* 无清单=从未轮转 */ }
+  let currentExists = true;
+  try {
+    await accessAsync(path);
+  } catch {
+    currentExists = false;
+  }
+  return { lines, missingSegments, archivedCount: archived.length, currentExists };
+}
+
+/** UsageLedger.monthTotal 的 async 镜像：只取判定要的 spentUsd 与坏行数。 */
+async function usageMonthTotalAsync(
+  file: string,
+  month: string,
+): Promise<{ spentUsd: number; skipped: number }> {
+  const { lines, missingSegments, archivedCount, currentExists } =
+    await readLedgerAllLinesAsync(file);
+  // 与 readAllWithMeta 同口径：当前段与归档段都不在 = 空账（清单残留不计坏行）。
+  if (!currentExists && archivedCount === 0) return { spentUsd: 0, skipped: 0 };
+  let spentUsd = 0;
+  let skipped = missingSegments.length;
+  for (const line of lines) {
+    let rec: { date?: unknown; month?: unknown; spent_usd?: unknown };
+    try {
+      rec = JSON.parse(line) as typeof rec;
+    } catch {
+      skipped += 1;
+      continue;
+    }
+    if (!rec || typeof rec !== "object" || typeof rec.date !== "string" || typeof rec.month !== "string") {
+      skipped += 1;
+      continue;
+    }
+    if (rec.month !== month) continue;
+    if (typeof rec.spent_usd === "number") spentUsd += rec.spent_usd;
+  }
+  return { spentUsd, skipped };
+}
+
+/** McpCostTracker.monthTotalUsd 的 async 镜像（pending/called/failed 配对口径同 effectiveRows）。 */
+async function mcpMonthTotalUsdAsync(file: string, month: string): Promise<number> {
+  const { lines } = await readLedgerAllLinesAsync(file);
+  const rows: { amount: number; ts: string }[] = [];
+  const pendingById = new Map<string, { amount: number; ts: string }>();
+  for (const line of lines) {
+    try {
+      const rec = JSON.parse(line) as {
+        status?: unknown; estimate_usd?: unknown; id?: unknown; ts: string;
+      };
+      if (!rec || typeof rec !== "object" || typeof rec.status !== "string") continue;
+      const amount = Number(rec.estimate_usd) || 0;
+      if (rec.status === "pending") {
+        if (typeof rec.id === "string" && rec.id) pendingById.set(rec.id, { amount, ts: rec.ts });
+        else rows.push({ amount, ts: rec.ts });
+      } else if (rec.status === "called") {
+        if (typeof rec.id === "string") pendingById.delete(rec.id);
+        rows.push({ amount, ts: rec.ts });
+      } else if (rec.status === "failed") {
+        if (typeof rec.id === "string") pendingById.delete(rec.id);
+      }
+    } catch { /* 坏行跳过（monthTotalUsd 只取合计，坏行数不进判定） */ }
+  }
+  const now = Date.now();
+  for (const p of pendingById.values()) {
+    const t = Date.parse(p.ts);
+    if (Number.isFinite(t) && now - t > MCP_PENDING_TTL_MS) continue;
+    rows.push(p);
+  }
+  let total = 0;
+  for (const r of rows) {
+    const d = new Date(r.ts);
+    if (Number.isNaN(d.getTime())) continue;
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    if (key === month) total += r.amount;
+  }
+  return total;
+}
+
+/** BudgetLedger.activeReservedUsd 的 async 镜像（损坏先备份再抛错，文案同 loadBudgetLedger）。 */
+async function activeReservedUsdAsync(home: string): Promise<number> {
+  const path = budgetLedgerPath(home);
+  try {
+    await accessAsync(path);
+  } catch {
+    return 0;
+  }
+  if ((await lstatAsync(path)).isSymbolicLink()) {
+    throw new BudgetError(`${BUDGET_LEDGER_FILE} 不能是符号链接`);
+  }
+  const backupCorrupt = async (): Promise<void> => {
+    try {
+      const d = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      await copyFileAsync(path, `${path}.corrupt-${stamp}`);
+    } catch { /* ignore */ }
   };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch {
+    await backupCorrupt();
+    throw new BudgetError(`${BUDGET_LEDGER_FILE} 损坏，已备份，请检查后恢复`);
+  }
+  const store = raw as BudgetLedgerStore;
+  if (!store || typeof store !== "object" || store.version !== 1 || !Array.isArray(store.reservations)) {
+    await backupCorrupt();
+    throw new BudgetError(`${BUDGET_LEDGER_FILE} 格式无效，已备份`);
+  }
+  const nowMs = Date.now();
+  return store.reservations
+    .filter((r) => r.status === "reserved" && !reservationExpired(r, nowMs))
+    .reduce((s, r) => s + r.amountUsd, 0);
+}
+
+/**
+ * checkAutoAllowed 的 async 等价（第 90 批，89 批登记收口）：
+ * 账本形态校验、用量/MCP 月合计、在途预留走 fs/promises 真 async
+ * IO，校验顺序、spent 累积点位、判定核心与 fail-closed 文案与
+ * 同步版逐字一致。第 91 批分层判定改走 evaluateTieredCapsAsync，
+ * 整链无同步小段（90 批登记残余收口）。
+ */
+export async function checkAutoAllowedAsync(home: string, _agent: string): Promise<AutoAllowed> {
+  let spent = 0;
+  try {
+    const month = monthKeyString();
+    const usageLedger = new UsageLedger(home);
+    const mcpTracker = new McpCostTracker(home);
+    for (const [path, label] of [[usageLedger.file, "用量账本"], [mcpTracker.file, "MCP 花费账本"]] as const) {
+      let st;
+      try {
+        st = await lstatAsync(path);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new GovernanceError(`${label}不是普通文件，账本损坏`);
+      }
+    }
+    const llm = await usageMonthTotalAsync(usageLedger.file, month);
+    spent = llm.spentUsd;
+    spent += await mcpMonthTotalUsdAsync(mcpTracker.file, month);
+    const inFlightUsd = await activeReservedUsdAsync(home);
+    const tiered = await evaluateTieredCapsAsync(home, { agent: _agent, inProgressUsd: inFlightUsd });
+    return autoAllowedVerdict(spent, llm.skipped, tiered);
+  } catch (err) {
+    return autoAllowedFailure(spent, err);
+  }
 }
 
 export interface ProactiveVerdict {

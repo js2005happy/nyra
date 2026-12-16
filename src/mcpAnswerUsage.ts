@@ -46,14 +46,14 @@ function numOrNull(v: unknown): number | null {
 export function answerUsageFromSummary(summary: unknown, model: string | null): McpAnswerUsage | null {
   if (!summary || typeof summary !== "object" || Array.isArray(summary)) return null;
   const s = summary as Record<string, unknown>;
-  const priced = [s.spent_usd, s.delegate_spent_usd, s.voice_spent_usd]
+  const priced = [s["spent_usd"], s["delegate_spent_usd"], s["voice_spent_usd"]]
     .map(numOrNull)
     .filter((v): v is number => v !== null);
   return {
-    calls: Math.floor(numOrNull(s.calls) ?? 0),
-    prompt_tokens: numOrNull(s.prompt_tokens),
-    completion_tokens: numOrNull(s.completion_tokens),
-    total_tokens: numOrNull(s.total_tokens),
+    calls: Math.floor(numOrNull(s["calls"]) ?? 0),
+    prompt_tokens: numOrNull(s["prompt_tokens"]),
+    completion_tokens: numOrNull(s["completion_tokens"]),
+    total_tokens: numOrNull(s["total_tokens"]),
     spent_usd: priced.length ? priced.reduce((a, b) => a + b, 0) : null,
     model: typeof model === "string" && model ? model : null,
   };
@@ -62,7 +62,7 @@ export function answerUsageFromSummary(summary: unknown, model: string | null): 
 /** runner 失败时挂在错误上的用量（默认 runner 失败路径用）；没有回 undefined。 */
 export function answerUsageFromError(err: unknown): unknown {
   if (err && typeof err === "object") {
-    return (err as Record<string, unknown>).answerUsage;
+    return (err as Record<string, unknown>)["answerUsage"];
   }
   return undefined;
 }
@@ -81,12 +81,12 @@ export function recordAnswerUsage(
 ): void {
   if (!usage || typeof usage !== "object" || Array.isArray(usage)) return;
   const u = usage as Record<string, unknown>;
-  const calls = Math.floor(numOrNull(u.calls) ?? 0);
-  const prompt = numOrNull(u.prompt_tokens);
-  const completion = numOrNull(u.completion_tokens);
-  const total = numOrNull(u.total_tokens);
-  const spent = numOrNull(u.spent_usd);
-  const model = typeof u.model === "string" && u.model.trim() ? u.model.trim().slice(0, 128) : null;
+  const calls = Math.floor(numOrNull(u["calls"]) ?? 0);
+  const prompt = numOrNull(u["prompt_tokens"]);
+  const completion = numOrNull(u["completion_tokens"]);
+  const total = numOrNull(u["total_tokens"]);
+  const spent = numOrNull(u["spent_usd"]);
+  const model = typeof u["model"] === "string" && u["model"].trim() ? u["model"].trim().slice(0, 128) : null;
   // recordDelta 只读 calls 与三个 token 字段；其余快照字段按实报有无填，
   // 不编造样本数之外的数字。
   const snap: UsageSnapshot = {

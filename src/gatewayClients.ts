@@ -46,10 +46,10 @@ export function describeGatewayClient(
   if (who === "owner") return { client: "owner", kind: "owner" };
   if (who === "account") return { client: "account", kind: "account" };
   if (who && typeof who === "object") {
-    const id = cleanId(who.id);
+    const id = cleanId(who["id"]);
     if (!id) return null;
     // 配对设备记录没有 email，账号记录一定有 email：靠这个分辨。
-    if (typeof who.email === "string") return { client: `account:${id}`, kind: "account" };
+    if (typeof who["email"] === "string") return { client: `account:${id}`, kind: "account" };
     return { client: `device:${id}`, kind: "device" };
   }
   return null;

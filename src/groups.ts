@@ -18,6 +18,32 @@
 // abort 信号传到 Agent（模型请求断开、子进程 kill），等宽限期确认停下，
 // 迟到结果丢弃不进群记录（以前只 reject 上层，底层继续跑完）。
 // 只用 Node 标准库，不加依赖。
+// 同步契约（第 83 批复核登记）：gateway 构造器同步 new GroupStore、
+// groups 为公开可赋值字段、多处路由同步读——保持静态 import；改
+// 懒载须先改字段类型/赋值契约，且本模块依赖（agent/config/
+// providers 等）本就经 gateway/agent 在闭包内，拆边零收益。
+// 第 84 批双轨：GroupStore 构造器本身零 IO（只拼路径与字段赋值），
+// 新增 GroupStore.openAsync 作为 async 工厂等价面，gateway 侧
+// Gateway.createAsync 已接；将来拆边 = 动态 import 后 await
+// openAsync，纯机械。
+// 第 85 批整链迁移：readRoom/readRoomRaw/writeRoom 与 create/get/
+// listRooms 加 async 等价面（文件 IO 走 fs/promises；明文 Key 迁移
+// 写回、符号链接拒绝、损坏/不存在错误文案与同步版逐字一致，迁移
+// 写回失败仍不影响本次读取）；生产 async 路径（gateway 路由、
+// send/runOneBot/appendTranscript/改 Key）已切 async 面。同步
+// create/get/listRooms/readRoom 保留作公开兼容面。
+// 第 86 批：vault 补 async 面后，群 Key 加解密整链 async 化
+// （getVaultAsync/localKeysAsync/encryptKeyAsync/decryptKeyAsync/
+// resolveBotKeysAsync/storeBotKeysAsync/normalizeBotKeysAsync/
+// migratePlainKeysAsync/deleteStoredVaultEntriesAsync），生产
+// async 路径（createAsync/readRoomAsync 迁移/add/remove/replace
+// Key、defaultBotRunner 经 providerForBotAsync）全切 async，
+// PBKDF2 与 groups.key 读写不再堵事件循环；口径与同步版逐字
+// 一致（解不出回 null 不进轮换、解不出存量条目原样保留、
+// groups.key 损坏抛同一文案、缓存签名格式不变同步/async 互通）。
+// 同步 resolveBotKeys/keyRotatingProvider/providerForBot 登记
+// @deprecated 保留兼容（groupSession 同步调用方未切，登记残余）；
+// groups 公开可赋值字段类型不变、静态 import 不翻动态。
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -33,6 +59,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { chmod, lstat, mkdir, open as openAsync, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Agent, AgentError, DelegationBudget } from "./agent.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
@@ -212,6 +239,39 @@ function writeJsonAtomic(path: string, data: unknown): void {
   }
 }
 
+/** assertNotSymlink 的 async 等价（同文案：符号链接抛错、不存在放行）。 */
+async function assertNotSymlinkAsync(path: string, label: string): Promise<void> {
+  try {
+    if ((await lstat(path)).isSymbolicLink()) {
+      throw new Error(`拒绝操作符号链接路径：${label}`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("拒绝操作符号链接")) throw err;
+    // 不存在：放行
+  }
+}
+
+/** writeJsonAtomic 的 async 等价（目录 0700、临时文件 wx 0600、rename 原子落盘、软链拒绝）。 */
+async function writeJsonAtomicAsync(path: string, data: unknown): Promise<void> {
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true });
+  try {
+    await chmod(dir, 0o700);
+  } catch {
+    /* 忽略 chmod 失败，与同步版口径一致 */
+  }
+  await assertNotSymlinkAsync(dir, dir);
+  await assertNotSymlinkAsync(path, path);
+  const tempPath = join(dir, `.room-${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    await writeFile(tempPath, JSON.stringify(data, null, 2) + "\n", { encoding: "utf-8", mode: 0o600, flag: "wx" });
+    await chmod(tempPath, 0o600);
+    await rename(tempPath, path);
+  } finally {
+    await rm(tempPath, { force: true }).catch(() => {});
+  }
+}
+
 export interface BotConfig {
   id: string;
   name: string;
@@ -370,17 +430,17 @@ export function parseBot(value: unknown): Bot {
     }
   }
   const bot: Bot = {
-    id: raw.id as string,
-    name: raw.name as string,
-    role: raw.role as string,
-    instructions: raw.instructions as string,
-    provider: (raw.provider as string | null | undefined) ?? null,
-    model: (raw.model as string | null | undefined) ?? null,
-    api_keys: (raw.api_keys as string[] | null | undefined) ?? null,
-    api_keys_enc: (raw.api_keys_enc as string[] | null | undefined) ?? null,
-    mode: (raw.mode as string | undefined) ?? "readonly",
-    fallback_enabled: (raw.fallback_enabled as boolean | null | undefined) ?? null,
-    fallback_providers: (raw.fallback_providers as string[] | null | undefined) ?? null,
+    id: raw["id"] as string,
+    name: raw["name"] as string,
+    role: raw["role"] as string,
+    instructions: raw["instructions"] as string,
+    provider: (raw["provider"] as string | null | undefined) ?? null,
+    model: (raw["model"] as string | null | undefined) ?? null,
+    api_keys: (raw["api_keys"] as string[] | null | undefined) ?? null,
+    api_keys_enc: (raw["api_keys_enc"] as string[] | null | undefined) ?? null,
+    mode: (raw["mode"] as string | undefined) ?? "readonly",
+    fallback_enabled: (raw["fallback_enabled"] as boolean | null | undefined) ?? null,
+    fallback_providers: (raw["fallback_providers"] as string[] | null | undefined) ?? null,
   };
   return validateBot(bot);
 }
@@ -467,7 +527,7 @@ export function recentMessages(
 ): Record<string, unknown>[] {
   const userIndices: number[] = [];
   messages.forEach((item, index) => {
-    if (item && typeof item === "object" && item.role === "user") {
+    if (item && typeof item === "object" && item["role"] === "user") {
       userIndices.push(index);
     }
   });
@@ -480,11 +540,11 @@ export function recentMessages(
 /** 从 chat 响应里取首条 assistant 文本；解析失败返回 ""。 */
 export function extractChatText(resp: unknown): string {
   if (!resp || typeof resp !== "object") return "";
-  const choices = (resp as Record<string, unknown>).choices;
+  const choices = (resp as Record<string, unknown>)["choices"];
   if (!Array.isArray(choices) || !choices[0]) return "";
-  const message = (choices[0] as Record<string, unknown>).message;
+  const message = (choices[0] as Record<string, unknown>)["message"];
   if (!message || typeof message !== "object") return "";
-  const content = (message as Record<string, unknown>).content;
+  const content = (message as Record<string, unknown>)["content"];
   return typeof content === "string" ? content : "";
 }
 
@@ -613,6 +673,15 @@ export class GroupStore {
     this.jevDecider = opts.jevDecider;
   }
 
+  /**
+   * 第 84 批 async 工厂：与构造器严格等价（构造器零 IO、不落盘、
+   * 不建目录）。存在意义是给「动态 import 后再建 store」的未来
+   * 拆边留 async 契约点——调用方 await 本方法即可，语义不变。
+   */
+  static async openAsync(root: string, opts: GroupStoreOptions = {}): Promise<GroupStore> {
+    return new GroupStore(root, opts);
+  }
+
   // -- 群 Key 加密存储（审查报告第 7 项） --
   /** 密码箱可用时返回已解锁的 Vault（实例内缓存，免得每次解密都重算 600k 次 PBKDF2）。 */
   private getVault(): Vault | null {
@@ -622,7 +691,7 @@ export class GroupStore {
       return this.vaultCache;
     }
     try {
-      const password = process.env.NYRA_VAULT_PASSWORD;
+      const password = process.env["NYRA_VAULT_PASSWORD"];
       if (!password) {
         // 没设环境密码是进程级状态，不缓存结论（也不烧 PBKDF2）。
         this.vaultCache = undefined;
@@ -727,7 +796,10 @@ export class GroupStore {
     return null;
   }
 
-  /** 该机器人全部可用 Key（明文）：先解 api_keys_enc，解不出的不进轮换； */
+  /**
+   * 该机器人全部可用 Key（明文）：先解 api_keys_enc，解不出的不进轮换；
+   * @deprecated 第 86 批登记：async 路径改用 resolveBotKeysAsync。
+   */
   resolveBotKeys(bot: Bot): string[] {
     const keys: string[] = [];
     for (const stored of bot.api_keys_enc ?? []) {
@@ -786,8 +858,230 @@ export class GroupStore {
     return this.storeBotKeys(bot, keys);
   }
 
+  // -- 群 Key async 链（第 86 批，口径与上方同步版逐条对齐） --
+
+  /** fileSignature 的 async 等价：签名格式与同步版逐字一致，缓存同步/async 互通。 */
+  private async fileSignatureAsync(path: string): Promise<string | null> {
+    try {
+      const st = await stat(path);
+      return `${st.mtimeMs}:${st.size}:${st.ino}`;
+    } catch {
+      return null;
+    }
+  }
+
+  /** getVault 的 async 等价：解锁派生走线程池，缓存/负缓存/不缓存口径不变。 */
+  private async getVaultAsync(): Promise<Vault | null> {
+    const vaultPath = join(this.home, "vault.json");
+    const signature = await this.fileSignatureAsync(vaultPath);
+    if (this.vaultCache !== undefined && this.vaultCacheSignature === signature) {
+      return this.vaultCache;
+    }
+    try {
+      const password = process.env["NYRA_VAULT_PASSWORD"];
+      if (!password) {
+        this.vaultCache = undefined;
+        this.vaultCacheSignature = undefined;
+        return null;
+      }
+      const vault = new Vault(vaultPath);
+      if (!(await vault.existsAsync()) || !(await vault.unlockAsync(password))) {
+        this.vaultCache = null;
+        this.vaultCacheSignature = signature;
+        return null;
+      }
+      this.vaultCache = vault;
+      this.vaultCacheSignature = await this.fileSignatureAsync(vaultPath);
+      return vault;
+    } catch {
+      this.vaultCache = null;
+      this.vaultCacheSignature = signature;
+      return null;
+    }
+  }
+
+  /** localKeys 的 async 等价：wx 原子创建、EEXIST 改读、损坏文案与缓存口径不变。 */
+  private async localKeysAsync(): Promise<{ encKey: Buffer; macKey: Buffer }> {
+    const keyPath = join(this.home, "groups.key");
+    let raw: Buffer;
+    try {
+      raw = await readFile(keyPath);
+      if (raw.length !== 32) throw new GroupError("群聊本机密钥文件已损坏：groups.key");
+    } catch (err) {
+      if (err instanceof GroupError) throw err;
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      await mkdir(this.home, { recursive: true, mode: 0o700 });
+      if (process.platform !== "win32") {
+        try { await chmod(this.home, 0o700); } catch { /* ignore */ }
+      }
+      raw = randomBytes(32);
+      try {
+        const fh = await openAsync(keyPath, "wx", 0o600);
+        try { await fh.writeFile(raw); } finally { await fh.close(); }
+      } catch (err2) {
+        if ((err2 as NodeJS.ErrnoException)?.code !== "EEXIST") throw err2;
+        raw = await readFile(keyPath);
+        if (raw.length !== 32) throw new GroupError("群聊本机密钥文件已损坏：groups.key");
+      }
+    }
+    const signature = createHash("sha256").update(raw).digest("hex");
+    if (this.localKeyCache && this.localKeyCacheSignature === signature) {
+      return this.localKeyCache;
+    }
+    const encKey = createHmac("sha256", raw).update("nyra-groups-enc-v1").digest();
+    const macKey = createHmac("sha256", raw).update("nyra-groups-mac-v1").digest();
+    this.localKeyCache = { encKey, macKey };
+    this.localKeyCacheSignature = signature;
+    return this.localKeyCache;
+  }
+
+  /** encryptKey 的 async 等价：优先密码箱，否则本机密钥。 */
+  private async encryptKeyAsync(key: string): Promise<string> {
+    const vault = await this.getVaultAsync();
+    if (vault) {
+      const entryName = `group-${randomBytes(8).toString("hex")}`;
+      await vault.addAsync(entryName, key);
+      this.vaultCacheSignature = await this.fileSignatureAsync(join(this.home, "vault.json"));
+      return `v1:vault:${entryName}`;
+    }
+    const { encKey, macKey } = await this.localKeysAsync();
+    const entry = encryptEntry(encKey, macKey, Buffer.from(key, "utf-8"));
+    return `v1:local:${entry.nonce}:${entry.data}:${entry.mac}`;
+  }
+
+  /** decryptKey 的 async 等价：解不出来回 null，密码换了清缓存重解一次口径不变。 */
+  private async decryptKeyAsync(stored: string): Promise<string | null> {
+    if (stored.startsWith("v1:vault:")) {
+      const name = stored.slice("v1:vault:".length);
+      const vault = await this.getVaultAsync();
+      if (!vault) return null;
+      try {
+        return await vault.getAsync(name);
+      } catch {
+        this.vaultCache = undefined;
+        const retry = await this.getVaultAsync();
+        if (!retry) return null;
+        try { return await retry.getAsync(name); } catch { return null; }
+      }
+    }
+    if (stored.startsWith("v1:local:")) {
+      const parts = stored.split(":");
+      if (parts.length !== 5) return null;
+      try {
+        const { encKey, macKey } = await this.localKeysAsync();
+        return decryptEntry(encKey, macKey, { nonce: parts[2]!, data: parts[3]!, mac: parts[4]! }).toString("utf-8");
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /** resolveBotKeys 的 async 等价（生产 async 路径用）。 */
+  async resolveBotKeysAsync(bot: Bot): Promise<string[]> {
+    const keys: string[] = [];
+    for (const stored of bot.api_keys_enc ?? []) {
+      const plain = await this.decryptKeyAsync(stored);
+      if (plain !== null) keys.push(plain);
+    }
+    if (bot.api_keys) keys.push(...bot.api_keys);
+    return keys;
+  }
+
+  /** storeBotKeys 的 async 等价：已存条目复用、解不出存量原样保留口径不变。 */
+  private async storeBotKeysAsync(bot: Bot, keys: string[] | null): Promise<string[]> {
+    const oldStored = bot.api_keys_enc ?? [];
+    const oldByValue = new Map<string, string>();
+    const undecryptable: string[] = [];
+    for (const stored of oldStored) {
+      const plain = await this.decryptKeyAsync(stored);
+      if (plain !== null && !oldByValue.has(plain)) oldByValue.set(plain, stored);
+      else if (plain === null) undecryptable.push(stored);
+    }
+    const next: string[] = [];
+    if (keys) {
+      for (const key of keys) {
+        next.push(oldByValue.get(key) ?? (await this.encryptKeyAsync(key)));
+      }
+      next.push(...undecryptable);
+    }
+    const removed = oldStored.filter((stored) => !next.includes(stored));
+    bot.api_keys = null;
+    bot.api_keys_enc = next.length > 0 ? next : null;
+    return removed;
+  }
+
+  /** deleteStoredVaultEntries 的 async 等价：尽力删，失败不影响本次写入。 */
+  private async deleteStoredVaultEntriesAsync(removed: string[]): Promise<void> {
+    if (removed.length === 0) return;
+    const vault = await this.getVaultAsync();
+    if (!vault) return;
+    for (const stored of removed) {
+      if (!stored.startsWith("v1:vault:")) continue;
+      try { await vault.removeAsync(stored.slice("v1:vault:".length)); } catch { /* ignore */ }
+    }
+  }
+
+  /** normalizeBotKeys 的 async 等价（createAsync 用）。 */
+  private async normalizeBotKeysAsync(bot: Bot): Promise<string[]> {
+    const keys = await this.resolveBotKeysAsync(bot);
+    return this.storeBotKeysAsync(bot, keys);
+  }
+
   roomFile(roomId: string): string {
     return join(this.root, validateIdentifier(roomId, "群 ID"), "room.json");
+  }
+
+  /** room.json 文本 → RoomData（同步/async 共用，错误文案逐字一致）。 */
+  private parseRoomText(roomId: string, text: string): RoomData {
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new GroupError(`群 ${roomId} 的数据无法读取`);
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new GroupError("群数据格式无效");
+    }
+    const room = data as Record<string, unknown>;
+    if (room["id"] !== roomId) throw new GroupError("群数据格式无效");
+    return data as RoomData;
+  }
+
+  /**
+   * 明文 Key 迁移：旧 room.json 的明文 api_keys 转加密存储（审查
+   * 报告第 7 项）。只改内存对象，写回由调用方落盘；返回是否迁移
+   * 与被换掉的旧存储串。
+   */
+  private migratePlainKeys(roomData: RoomData): { migrated: boolean; removed: string[] } {
+    let migrated = false;
+    const removed: string[] = [];
+    if (Array.isArray(roomData.bots)) {
+      for (const bot of roomData.bots) {
+        if (bot.api_keys !== null && bot.api_keys !== undefined) {
+          const keys = this.resolveBotKeys(bot);
+          removed.push(...this.storeBotKeys(bot, keys));
+          migrated = true;
+        }
+      }
+    }
+    return { migrated, removed };
+  }
+
+  /** migratePlainKeys 的 async 等价（第 86 批，readRoomAsync 用）。 */
+  private async migratePlainKeysAsync(roomData: RoomData): Promise<{ migrated: boolean; removed: string[] }> {
+    let migrated = false;
+    const removed: string[] = [];
+    if (Array.isArray(roomData.bots)) {
+      for (const bot of roomData.bots) {
+        if (bot.api_keys !== null && bot.api_keys !== undefined) {
+          const keys = await this.resolveBotKeysAsync(bot);
+          removed.push(...(await this.storeBotKeysAsync(bot, keys)));
+          migrated = true;
+        }
+      }
+    }
+    return { migrated, removed };
   }
 
   private readRoom(roomId: string): RoomData {
@@ -802,36 +1096,43 @@ export class GroupStore {
       if (code === "ENOENT") throw new GroupError(`群 ${roomId} 不存在`);
       throw new GroupError(`群 ${roomId} 的数据无法读取`);
     }
-    let data: unknown;
+    const roomData = this.parseRoomText(roomId, text);
+    // 自动迁移：读到即迁，用户无感；写回失败不影响本次读取，下次读到再迁。
+    const { migrated, removed } = this.migratePlainKeys(roomData);
+    if (migrated) {
+      try {
+        this.writeRoom(roomData, { botsFromRoom: true });
+        this.deleteStoredVaultEntries(removed);
+      } catch { /* ignore */ }
+    }
+    return roomData;
+  }
+
+  /**
+   * readRoom 的 async 等价（第 85 批，第 86 批迁移加解密全链
+   * async）：文件读、迁移与写回走 fs/promises/vault async 面；
+   * 符号链接拒绝、不存在/损坏错误文案、迁移写回失败不影响本次
+   * 读取，均与同步版逐字一致。
+   */
+  private async readRoomAsync(roomId: string): Promise<RoomData> {
+    const file = this.roomFile(roomId);
+    await assertNotSymlinkAsync(dirname(file), roomId);
+    await assertNotSymlinkAsync(file, roomId);
+    let text: string;
     try {
-      data = JSON.parse(text);
-    } catch {
+      text = await readFile(file, "utf-8");
+    } catch (exc) {
+      const code = (exc as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") throw new GroupError(`群 ${roomId} 不存在`);
       throw new GroupError(`群 ${roomId} 的数据无法读取`);
     }
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
-      throw new GroupError("群数据格式无效");
-    }
-    const room = data as Record<string, unknown>;
-    if (room.id !== roomId) throw new GroupError("群数据格式无效");
-    const roomData = data as RoomData;
-    // 自动迁移：旧 room.json 里的明文 api_keys → 加密存储后写回（审查报告第 7 项）。
-    // 读到即迁，用户无感；写回失败不影响本次读取，下次读到再迁。
-    if (Array.isArray(roomData.bots)) {
-      let migrated = false;
-      const removed: string[] = [];
-      for (const bot of roomData.bots) {
-        if (bot.api_keys !== null && bot.api_keys !== undefined) {
-          const keys = this.resolveBotKeys(bot);
-          removed.push(...this.storeBotKeys(bot, keys));
-          migrated = true;
-        }
-      }
-      if (migrated) {
-        try {
-          this.writeRoom(roomData, { botsFromRoom: true });
-          this.deleteStoredVaultEntries(removed);
-        } catch { /* ignore */ }
-      }
+    const roomData = this.parseRoomText(roomId, text);
+    const { migrated, removed } = await this.migratePlainKeysAsync(roomData);
+    if (migrated) {
+      try {
+        await this.writeRoomAsync(roomData, { botsFromRoom: true });
+        await this.deleteStoredVaultEntriesAsync(removed);
+      } catch { /* ignore */ }
     }
     return roomData;
   }
@@ -852,6 +1153,41 @@ export class GroupStore {
     }
   }
 
+  /** readRoomRaw 的 async 等价（读不到/损坏同样回 null）。 */
+  private async readRoomRawAsync(roomId: string): Promise<RoomData | null> {
+    let text: string;
+    try {
+      text = await readFile(this.roomFile(roomId), "utf-8");
+    } catch {
+      return null;
+    }
+    try {
+      const data = JSON.parse(text) as RoomData;
+      return data && typeof data === "object" && data.id === roomId ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** writeRoom 合并口径（同步/async 共用，见 writeRoom 注释）。 */
+  private mergeRoom(disk: RoomData, room: RoomData, opts?: { botsFromRoom?: boolean }): RoomData {
+    const diskMessages = Array.isArray(disk.messages) ? disk.messages : [];
+    const roomMessages = Array.isArray(room.messages) ? room.messages : [];
+    let prefix = 0;
+    while (
+      prefix < diskMessages.length &&
+      prefix < roomMessages.length &&
+      JSON.stringify(diskMessages[prefix]) === JSON.stringify(roomMessages[prefix])
+    ) {
+      prefix++;
+    }
+    return {
+      ...disk,
+      bots: opts?.botsFromRoom ? room.bots : disk.bots,
+      messages: [...diskMessages, ...roomMessages.slice(prefix)],
+    };
+  }
+
   /**
    * 第 45 批：写前重读磁盘合并，不整本覆盖旧快照。
    * - messages：磁盘为准 + 本次快照在共同前缀之后新增的条目
@@ -867,22 +1203,20 @@ export class GroupStore {
       writeJsonAtomic(this.roomFile(room.id), room);
       return room;
     }
-    const diskMessages = Array.isArray(disk.messages) ? disk.messages : [];
-    const roomMessages = Array.isArray(room.messages) ? room.messages : [];
-    let prefix = 0;
-    while (
-      prefix < diskMessages.length &&
-      prefix < roomMessages.length &&
-      JSON.stringify(diskMessages[prefix]) === JSON.stringify(roomMessages[prefix])
-    ) {
-      prefix++;
-    }
-    const merged: RoomData = {
-      ...disk,
-      bots: opts?.botsFromRoom ? room.bots : disk.bots,
-      messages: [...diskMessages, ...roomMessages.slice(prefix)],
-    };
+    const merged = this.mergeRoom(disk, room, opts);
     writeJsonAtomic(this.roomFile(room.id), merged);
+    return merged;
+  }
+
+  /** writeRoom 的 async 等价（合并口径共用 mergeRoom，落盘走 writeJsonAtomicAsync）。 */
+  private async writeRoomAsync(room: RoomData, opts?: { botsFromRoom?: boolean }): Promise<RoomData> {
+    const disk = await this.readRoomRawAsync(room.id);
+    if (!disk) {
+      await writeJsonAtomicAsync(this.roomFile(room.id), room);
+      return room;
+    }
+    const merged = this.mergeRoom(disk, room, opts);
+    await writeJsonAtomicAsync(this.roomFile(room.id), merged);
     return merged;
   }
 
@@ -920,7 +1254,8 @@ export class GroupStore {
     }
   }
 
-  create(roomId: string, name: string, bots?: BotConfig[] | null): PublicRoom {
+  /** create/createAsync 共用的校验与房间数据组装（错误文案逐字一致）。 */
+  private prepareRoom(roomId: string, name: string, bots?: BotConfig[] | null): { id: string; data: RoomData } {
     const id = validateIdentifier(roomId, "群 ID");
     const roomName = validateText(name, "群名称", 100);
     let members: Bot[];
@@ -945,6 +1280,20 @@ export class GroupStore {
         "群聊创建阶段仅允许 readonly 机器人；执行型 Agent 需单独授权",
       );
     }
+    const data: RoomData = {
+      id,
+      name: roomName,
+      bots: members,
+      messages: [],
+      created_at: stamp(),
+      // 稳定、不可猜的 incarnation 标记；同 id 重建不得继承旧的外部策略。
+      instance_id: randomBytes(16).toString("hex"),
+    };
+    return { id, data };
+  }
+
+  create(roomId: string, name: string, bots?: BotConfig[] | null): PublicRoom {
+    const { id, data } = this.prepareRoom(roomId, name, bots);
     const dir = join(this.root, id);
     if (existsSync(dir)) throw new GroupError(`群 ${id} 已存在`);
     // 第 55 批房间数封顶（默认 100）：只挡新建，存量房间照常读/发。
@@ -959,27 +1308,54 @@ export class GroupStore {
     if (roomCount >= roomCap) {
       throw new GroupError(`群房间已达上限（${roomCount} 个，达到 ${roomCap} 个上限），未创建；先删掉不用的群再建`);
     }
-    const data: RoomData = {
-      id,
-      name: roomName,
-      bots: members,
-      messages: [],
-      created_at: stamp(),
-      // 稳定、不可猜的 incarnation 标记；同 id 重建不得继承旧的外部策略。
-      instance_id: randomBytes(16).toString("hex"),
-    };
     // 刚配好的明文 Key 落盘前转加密存储（审查报告第 7 项）。
     const removed: string[] = [];
-    for (const bot of members) removed.push(...this.normalizeBotKeys(bot));
+    for (const bot of data.bots) removed.push(...this.normalizeBotKeys(bot));
     this.writeRoom(data);
     this.deleteStoredVaultEntries(removed);
     // 返回给调用方（web UI 原样发给浏览器）：绝不含 api_keys。
     return publicRoom(data);
   }
 
+  /**
+   * create 的 async 等价（第 85 批）：存在性/房间数封顶检查与落盘
+   * 走 fs/promises；校验、错误文案、封顶口径与同步版逐字一致。
+   * gateway 群路由与 createChiefGroupAsync 已切本入口。
+   */
+  async createAsync(roomId: string, name: string, bots?: BotConfig[] | null): Promise<PublicRoom> {
+    const { id, data } = this.prepareRoom(roomId, name, bots);
+    const dir = join(this.root, id);
+    let dirExists = true;
+    try { await lstat(dir); } catch { dirExists = false; }
+    if (dirExists) throw new GroupError(`群 ${id} 已存在`);
+    const roomCap = limitFromEnv("GROUP_ROOMS", 100, 1, 10_000);
+    let roomCount = 0;
+    let names: string[] = [];
+    try { names = await readdir(this.root); } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+    for (const name of names) {
+      try { if ((await lstat(join(this.root, name))).isSymbolicLink()) continue; } catch { continue; }
+      try { await stat(join(this.root, name, "room.json")); roomCount += 1; } catch { /* 无 room.json 不计数 */ }
+    }
+    if (roomCount >= roomCap) {
+      throw new GroupError(`群房间已达上限（${roomCount} 个，达到 ${roomCap} 个上限），未创建；先删掉不用的群再建`);
+    }
+    const removed: string[] = [];
+    for (const bot of data.bots) removed.push(...(await this.normalizeBotKeysAsync(bot)));
+    await this.writeRoomAsync(data);
+    await this.deleteStoredVaultEntriesAsync(removed);
+    return publicRoom(data);
+  }
+
   get(roomId: string): PublicRoom {
     // web UI 原样返回；内部需要 Key 的路径（send/_botResponse）用 readRoom。
     return publicRoom(this.readRoom(roomId));
+  }
+
+  /** get 的 async 等价（第 85 批，含明文 Key 迁移写回）。 */
+  async getAsync(roomId: string): Promise<PublicRoom> {
+    return publicRoom(await this.readRoomAsync(roomId));
   }
 
   listRooms(): RoomSummary[] {
@@ -1005,6 +1381,35 @@ export class GroupStore {
     return result;
   }
 
+  /** listRooms 的 async 等价（第 85 批）：同排序、同跳过损坏房间口径。 */
+  async listRoomsAsync(): Promise<RoomSummary[]> {
+    let names: string[];
+    try {
+      names = (await readdir(this.root)).sort();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+      throw err;
+    }
+    const result: RoomSummary[] = [];
+    for (const name of names) {
+      try { if ((await lstat(join(this.root, name))).isSymbolicLink()) continue; } catch { continue; }
+      try { await stat(join(this.root, name, "room.json")); } catch { continue; }
+      try {
+        const room = await this.getAsync(name);
+        result.push({
+          id: room.id,
+          name: room.name,
+          bots: room.bots.length,
+          messages: room.messages.length,
+        });
+      } catch (exc) {
+        if (exc instanceof GroupError) continue;
+        throw exc;
+      }
+    }
+    return result;
+  }
+
   /**
    * 增 Key：追加到该机器人自己的 Key 池尾部；满 5 把拒绝。
    * 第 45 批：进 runSerialized 队列与 send/runOneBot 串行——旧写法
@@ -1016,16 +1421,16 @@ export class GroupStore {
       throw new GroupError("api_keys 里不能有空 Key");
     }
     return this.runSerialized(roomId, async () => {
-      const room = this.readRoom(roomId);
+      const room = await this.readRoomAsync(roomId);
       const bot = room.bots.find((b) => b.id === botId);
       if (!bot) throw new GroupError(`机器人不存在：${botId}`);
-      const keys = this.resolveBotKeys(bot);
+      const keys = await this.resolveBotKeysAsync(bot);
       if (keys.length >= MAX_API_KEYS) {
         throw new GroupError(`每个机器人最多配置 ${MAX_API_KEYS} 个 API Key`);
       }
-      const removed = this.storeBotKeys(bot, [...keys, key.trim()]);
-      const merged = this.writeRoom(room, { botsFromRoom: true });
-      this.deleteStoredVaultEntries(removed);
+      const removed = await this.storeBotKeysAsync(bot, [...keys, key.trim()]);
+      const merged = await this.writeRoomAsync(room, { botsFromRoom: true });
+      await this.deleteStoredVaultEntriesAsync(removed);
       return publicRoom(merged);
     });
   }
@@ -1037,18 +1442,18 @@ export class GroupStore {
     keyOrIndex: string | number,
   ): Promise<PublicRoom> {
     return this.runSerialized(roomId, async () => {
-      const room = this.readRoom(roomId);
+      const room = await this.readRoomAsync(roomId);
       const bot = room.bots.find((b) => b.id === botId);
       if (!bot) throw new GroupError(`机器人不存在：${botId}`);
-      const keys = this.resolveBotKeys(bot);
+      const keys = await this.resolveBotKeysAsync(bot);
       const index =
         typeof keyOrIndex === "number" ? keyOrIndex : keys.indexOf(keyOrIndex);
       if (!Number.isInteger(index) || index < 0 || index >= keys.length) {
         throw new GroupError("API Key 不存在");
       }
-      const removed = this.storeBotKeys(bot, keys.filter((_, i) => i !== index));
-      const merged = this.writeRoom(room, { botsFromRoom: true });
-      this.deleteStoredVaultEntries(removed);
+      const removed = await this.storeBotKeysAsync(bot, keys.filter((_, i) => i !== index));
+      const merged = await this.writeRoomAsync(room, { botsFromRoom: true });
+      await this.deleteStoredVaultEntriesAsync(removed);
       return publicRoom(merged);
     });
   }
@@ -1072,12 +1477,12 @@ export class GroupStore {
       }
     }
     return this.runSerialized(roomId, async () => {
-      const room = this.readRoom(roomId);
+      const room = await this.readRoomAsync(roomId);
       const bot = room.bots.find((b) => b.id === botId);
       if (!bot) throw new GroupError(`机器人不存在：${botId}`);
-      const removed = this.storeBotKeys(bot, keys ? keys.map((k) => k.trim()) : null);
-      const merged = this.writeRoom(room, { botsFromRoom: true });
-      this.deleteStoredVaultEntries(removed);
+      const removed = await this.storeBotKeysAsync(bot, keys ? keys.map((k) => k.trim()) : null);
+      const merged = await this.writeRoomAsync(room, { botsFromRoom: true });
+      await this.deleteStoredVaultEntriesAsync(removed);
       return publicRoom(merged);
     });
   }
@@ -1099,7 +1504,8 @@ export class GroupStore {
     recordModelSwitch(this.home, record, { agent: bot.id });
   }
 
-  keyRotatingProvider(bot: Bot): ProviderLike {
+  /** keyRotatingProvider 同步/async 共用的前半：配置解析与 CLI provider 拒绝（顺序不变）。 */
+  private keyRotatingHead(bot: Bot): { config: ReturnType<typeof loadConfig>; base: ReturnType<typeof resolveProvider> } {
     const config = loadConfig(this.home);
     const base = resolveProvider({
       home: this.home,
@@ -1112,7 +1518,12 @@ export class GroupStore {
         "CLI provider（Codex）没有 API Key，不能为机器人配置 api_keys",
       );
     }
-    const keyed = this.resolveBotKeys(bot).map(
+    return { config, base };
+  }
+
+  /** keyRotatingProvider 同步/async 共用的后半：轮换池 + 兜底链组装。 */
+  private buildKeyRotatingProvider(bot: Bot, config: ReturnType<typeof loadConfig>, base: ReturnType<typeof resolveProvider>, keys: string[]): ProviderLike {
+    const keyed = keys.map(
       (key) => new Provider({ ...base, apiKey: key, auth: "env" }),
     );
     const rotating = new KeyRotatingProvider(keyed, (r) => this.onBotSwitch(bot, r));
@@ -1160,7 +1571,25 @@ export class GroupStore {
     return new FallbackProvider([rotating, ...fallbacks], (r) => this.onBotSwitch(bot, r), { health: { home: this.home } });
   }
 
-  /** 与 Python _provider 一致：注入的 factory 原样使用；否则 Key 走轮换，无 Key 走默认链。 */
+  /**
+   * @deprecated 第 86 批登记：async 路径改用 keyRotatingProviderAsync。
+   */
+  keyRotatingProvider(bot: Bot): ProviderLike {
+    const { config, base } = this.keyRotatingHead(bot);
+    return this.buildKeyRotatingProvider(bot, config, base, this.resolveBotKeys(bot));
+  }
+
+  /** keyRotatingProvider 的 async 等价（第 86 批）：Key 解密走 async 链，组装共用。 */
+  async keyRotatingProviderAsync(bot: Bot): Promise<ProviderLike> {
+    const { config, base } = this.keyRotatingHead(bot);
+    return this.buildKeyRotatingProvider(bot, config, base, await this.resolveBotKeysAsync(bot));
+  }
+
+  /**
+   * 与 Python _provider 一致：注入的 factory 原样使用；否则 Key 走轮换，无 Key 走默认链。
+   * @deprecated 第 86 批登记：async 路径改用 providerForBotAsync
+   * （groupSession 同步调用方未切，登记残余）。
+   */
   providerForBot(bot: Bot): ProviderLike {
     let provider: ProviderLike;
     if (this.providerFactory !== null) {
@@ -1200,13 +1629,55 @@ export class GroupStore {
     return provider;
   }
 
+  /**
+   * providerForBot 的 async 等价（第 86 批，defaultBotRunner 已切）：
+   * Key 解密走 async 链；解不出明示报错、无 Key 默认链、凭证缺失
+   * 文案与同步版逐字一致。
+   */
+  async providerForBotAsync(bot: Bot): Promise<ProviderLike> {
+    let provider: ProviderLike;
+    if (this.providerFactory !== null) {
+      provider = this.providerFactory(bot);
+    } else {
+      const keys = await this.resolveBotKeysAsync(bot);
+      if (keys.length > 0) {
+        provider = await this.keyRotatingProviderAsync(bot);
+      } else if ((bot.api_keys_enc?.length ?? 0) > 0) {
+        throw new GroupError("该机器人的 API Key 无法解密：密码箱未解锁（请设 NYRA_VAULT_PASSWORD）或密钥已更换，请重新配置 Key");
+      } else {
+        const config = loadConfig(this.home);
+        const primary = resolveProvider({
+          home: this.home,
+          config,
+          providerName: bot.provider ?? undefined,
+          model: bot.model ?? undefined,
+        });
+        provider = buildProviderChain(
+          primary,
+          resolvePresetFallbackChain(config, primary.name, bot.fallback_enabled ?? undefined, bot.fallback_providers ?? undefined),
+          (r) => this.onBotSwitch(bot, r),
+          {
+            providerCls: Provider,
+            resolver: (name: string) =>
+              resolveProvider({ home: this.home, config, providerName: name }),
+            health: { home: this.home },
+          },
+        );
+      }
+    }
+    if (!provider.hasCredentials()) {
+      throw new GroupError("模型凭证未配置");
+    }
+    return provider;
+  }
+
   private async defaultBotRunner(
     bot: Bot,
     prompt: string,
     ctx: BotTurnContext,
   ): Promise<BotTurnResult> {
     mkdirSync(ctx.workdir, { recursive: true });
-    const provider = this.providerForBot(bot);
+    const provider = await this.providerForBotAsync(bot);
     let previous: Record<string, unknown>[] = [];
     try {
       previous = loadSession(ctx.sessionId, this.home) ?? [];
@@ -1352,9 +1823,9 @@ export class GroupStore {
 
   async appendTranscript(roomId: string, entries: RoomMessage[]): Promise<number> {
     return this.runSerialized(roomId, async () => {
-      const room = this.readRoom(roomId);
+      const room = await this.readRoomAsync(roomId);
       for (const e of entries) room.messages.push(e);
-      return this.writeRoom(room).messages.length;
+      return (await this.writeRoomAsync(room)).messages.length;
     });
   }
 
@@ -1369,7 +1840,7 @@ export class GroupStore {
     opts: { emit?: (type: string, fields: Record<string, unknown>) => void; allowedTools?: string[] | null; delegateBudget?: DelegationBudget } = {},
   ): Promise<RoomMessage> {
     return this.runSerialized(roomId, async () => {
-      const room = this.readRoom(roomId);
+      const room = await this.readRoomAsync(roomId);
       const bot = room.bots.map((raw) => parseBot(raw)).find((b) => b.id === botId);
       if (!bot) throw new GroupError(`机器人不存在：${botId}`);
       const entry = await this.runBot(room, bot, [...room.messages], opts.allowedTools ?? null, opts.delegateBudget);
@@ -1384,7 +1855,7 @@ export class GroupStore {
       const finalEntry = out.verdict === "rewrite" ? { ...entry, content: out.text } : entry;
       room.messages.push(finalEntry);
       // writeRoom 前重读合并（第 45 批）：发言期间改的 Key 以磁盘为准，不复活。
-      this.writeRoom(room);
+      await this.writeRoomAsync(room);
       return finalEntry;
     });
   }
@@ -1504,7 +1975,7 @@ export class GroupStore {
     // 共用同一对象）；排队中的下一条消息是另一份，互不挤占。
     const delegateBudget = newGroupDelegateBudget();
     return this.runSerialized(roomId, async () => {
-      const room = this.readRoom(roomId);
+      const room = await this.readRoomAsync(roomId);
       const bots = room.bots.map((raw) => parseBot(raw));
       const mentions = new Set([...incomingText.matchAll(MENTION_RE)].map((m) => m[1]!));
       const known = new Set(bots.map((b) => b.id));
@@ -1540,7 +2011,7 @@ export class GroupStore {
       newEntries.push(userEntry);
       // 合并结果回填快照：跨进程并发追加的消息进后续轮次记录，
       // bots 以磁盘为准（发言期间改的 Key 不被旧快照覆盖）。
-      room.messages = this.writeRoom(room).messages;
+      room.messages = (await this.writeRoomAsync(room)).messages;
       for (let round = 0; round < rounds; round++) {
         // 轮内快照：并行 bot 看到同一份轮次开始前的记录。
         const transcript = [...room.messages];
@@ -1560,7 +2031,7 @@ export class GroupStore {
           newEntries.push(finalEntry);
           try { opts.onEntry?.(finalEntry); } catch { /* 观察器故障不影响群聊 */ }
         }
-        room.messages = this.writeRoom(room).messages;
+        room.messages = (await this.writeRoomAsync(room)).messages;
       }
       return {
         room: roomId,

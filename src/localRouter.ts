@@ -143,25 +143,25 @@ export function parseLocalRouterWeights(json: string): LocalRouterWeights {
   }
   if (!raw || typeof raw !== "object") throw new LocalRouterWeightsError("本地路由权重形状不对");
   const w = raw as Record<string, unknown>;
-  if (w.version !== LOCAL_ROUTER_WEIGHTS_VERSION) {
-    throw new LocalRouterWeightsError(`本地路由权重版本不对（要 ${LOCAL_ROUTER_WEIGHTS_VERSION}，拿到 ${String(w.version)}）`);
+  if (w["version"] !== LOCAL_ROUTER_WEIGHTS_VERSION) {
+    throw new LocalRouterWeightsError(`本地路由权重版本不对（要 ${LOCAL_ROUTER_WEIGHTS_VERSION}，拿到 ${String(w["version"])}）`);
   }
-  const labels = w.labels;
+  const labels = w["labels"];
   if (!Array.isArray(labels) || labels.length !== LOCAL_ROUTER_LABELS.length || !labels.every((l, i) => l === LOCAL_ROUTER_LABELS[i])) {
     throw new LocalRouterWeightsError("本地路由权重标签与代码不一致");
   }
-  const vocab = w.vocab;
+  const vocab = w["vocab"];
   if (!Array.isArray(vocab) || vocab.length === 0 || vocab.length > LOCAL_ROUTER_MAX_VOCAB || !vocab.every((t) => typeof t === "string" && t.length > 0)) {
     throw new LocalRouterWeightsError("本地路由权重词表不对");
   }
-  const hidden = w.hidden;
+  const hidden = w["hidden"];
   if (typeof hidden !== "number" || !Number.isInteger(hidden) || hidden < 1) {
     throw new LocalRouterWeightsError("本地路由权重隐藏层不对");
   }
-  const W1 = w.W1;
-  const b1 = w.b1;
-  const W2 = w.W2;
-  const b2 = w.b2;
+  const W1 = w["W1"];
+  const b1 = w["b1"];
+  const W2 = w["W2"];
+  const b2 = w["b2"];
   if (!Array.isArray(W1) || W1.length !== hidden || !W1.every((row) => isFiniteNumberArray(row, vocab.length))) {
     throw new LocalRouterWeightsError("本地路由权重 W1 形状不对");
   }
@@ -220,14 +220,14 @@ export function localRouterConfig(home: string): LocalRouterConfig {
   } catch {
     cfg = {};
   }
-  const raw = cfg.local_router;
+  const raw = cfg["local_router"];
   if (!raw || typeof raw !== "object") return { enabled: false, threshold: LOCAL_ROUTER_DEFAULT_THRESHOLD };
   const d = raw as Record<string, unknown>;
-  const thresholdRaw = d.threshold;
+  const thresholdRaw = d["threshold"];
   const threshold = typeof thresholdRaw === "number" && Number.isFinite(thresholdRaw) && thresholdRaw > 0 && thresholdRaw <= 1
     ? thresholdRaw
     : LOCAL_ROUTER_DEFAULT_THRESHOLD;
-  return { enabled: d.enabled === true, threshold };
+  return { enabled: d["enabled"] === true, threshold };
 }
 
 /**

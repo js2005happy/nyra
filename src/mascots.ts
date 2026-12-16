@@ -187,7 +187,7 @@ export interface MascotPiece {
 }
 
 export function mascotPiece(key: string): MascotPiece {
-  const def = ALL[key] ?? ALL.nyra!;
+  const def = ALL[key] ?? ALL["nyra"]!;
   const g = body(def.shape);
   const [hx, hy, rx, ry, rot] = g.hl;
   const eyesBy = {} as Record<MascotState, Record<MascotSize, string>>;
@@ -225,7 +225,7 @@ const composeMascot = new Function(`${MASCOT_COMPOSE_JS}; return composeMascot;`
 
 /** 一个丸子的 SVG（视框 100，宽高由 CSS 定）。size ≤20 用 s 档。 */
 export function mascotSvg(key: string, state: MascotState = "idle", size = 64, opts: MascotOpts = {}): string {
-  const def = ALL[key] ?? ALL.nyra!;
+  const def = ALL[key] ?? ALL["nyra"]!;
   const label = (opts.label ?? def.name).replace(/[<>&"]/g, "");
   const svg = composeMascot(mascotPiece(def.key), def.key, state, sizeClass(size), opts.id ?? "__ID__", label, !!opts.dim, MASCOT_BADGE);
   return opts.standalone ? svg.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ') : svg;

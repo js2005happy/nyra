@@ -5,7 +5,7 @@
 // --yes）。验收结果记进契约账本（attempt）与审计（~/.nyra/
 // handover-contract-audit.jsonl）；有 --run 时结论还进该运行的事件
 // （handover_contract_accepted / sent_back / stopped）。
-import { readFileSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { resolveHome } from "./config.ts";
 import {
   HandoverContractError,
@@ -13,12 +13,12 @@ import {
   HANDOVER_VERDICT_LABELS,
   DEFAULT_MAX_ROUNDS,
   MAX_ROUNDS_LIMIT,
-  createHandoverContract,
-  getHandoverContract,
-  listHandoverContracts,
-  checkHandoverContract,
-  resolveHandoverContract,
-  closeHandoverContract,
+  createHandoverContractAsync,
+  getHandoverContractAsync,
+  listHandoverContractsAsync,
+  checkHandoverContractAsync,
+  resolveHandoverContractAsync,
+  closeHandoverContractAsync,
   formatHandoverContract,
   type HandoverDeliverable,
   type HandoverCheck,
@@ -133,7 +133,7 @@ export async function handleHandover(argv: string[], home: string): Promise<numb
       if (status && !(status in HANDOVER_CONTRACT_STATUS_LABELS)) {
         return fail(`--status 不认：${status}（应为 ${Object.keys(HANDOVER_CONTRACT_STATUS_LABELS).join(" / ")}）`);
       }
-      const contracts = listHandoverContracts(resolvedHome, {
+      const contracts = await listHandoverContractsAsync(resolvedHome, {
         status: status as keyof typeof HANDOVER_CONTRACT_STATUS_LABELS | undefined,
         from: flagValue(argv, "--from"),
         to: flagValue(argv, "--to"),
@@ -165,13 +165,13 @@ export async function handleHandover(argv: string[], home: string): Promise<numb
           return fail(`--max-rounds 是 0–${MAX_ROUNDS_LIMIT} 的整数（默认 ${DEFAULT_MAX_ROUNDS}）`);
         }
       }
-      const contract = createHandoverContract(resolvedHome, { from, to, task, deliverables, checks, maxRounds });
+      const contract = await createHandoverContractAsync(resolvedHome, { from, to, task, deliverables, checks, maxRounds });
       process.stdout.write(`交接契约已立：${contract.id}（待验收，修正轮次上限 ${contract.maxRounds} 轮）。成员交活后用 nyra handover contract check ${contract.id} --workdir <目录> 程序验收。\n`);
       return 0;
     }
     if (sub === "show") {
       const id = argv[2] ?? "";
-      const contract = id ? getHandoverContract(resolvedHome, id) : null;
+      const contract = id ? await getHandoverContractAsync(resolvedHome, id) : null;
       if (!contract) {
         process.stderr.write("错误：用法：nyra handover contract show <契约 id>\n");
         return 2;
@@ -190,7 +190,7 @@ export async function handleHandover(argv: string[], home: string): Promise<numb
       let outputText = "";
       if (outputFile) {
         try {
-          outputText = readFileSync(outputFile, "utf-8");
+          outputText = await readFileAsync(outputFile, "utf-8");
         } catch {
           process.stderr.write(`读不到输出文件：${outputFile}\n`);
           return 1;
@@ -199,7 +199,7 @@ export async function handleHandover(argv: string[], home: string): Promise<numb
       const trajectoryRaw = flagValue(argv, "--trajectory");
       const trajectory = trajectoryRaw ? trajectoryRaw.split(",").map((t) => t.trim()).filter(Boolean) : [];
       const runId = flagValue(argv, "--run") ?? null;
-      const result = checkHandoverContract(resolvedHome, id, { workdir, outputText, trajectory }, { runId });
+      const result = await checkHandoverContractAsync(resolvedHome, id, { workdir, outputText, trajectory }, { runId });
       const lines = [
         `验收结论：${HANDOVER_VERDICT_LABELS[result.verdict]}（第 ${result.attempt.round} 轮，${result.attempt.passedCount}/${result.attempt.total} 项通过）`,
         ...result.attempt.items.map((i) => `  - ${i.passed ? "通过" : "未过"} ${i.label}——${i.detail}`),
@@ -215,7 +215,7 @@ export async function handleHandover(argv: string[], home: string): Promise<numb
         process.stderr.write("错误：用法：nyra handover contract resolve <契约 id> --yes\n");
         return 2;
       }
-      const contract = resolveHandoverContract(resolvedHome, id, "cli");
+      const contract = await resolveHandoverContractAsync(resolvedHome, id, "cli");
       process.stdout.write(`交接契约 ${contract.id} 已由人工定夺认下（${contract.from} → ${contract.to}：${contract.task.slice(0, 60)}）。\n`);
       return 0;
     }
@@ -225,7 +225,7 @@ export async function handleHandover(argv: string[], home: string): Promise<numb
         process.stderr.write("错误：用法：nyra handover contract close <契约 id> --yes\n");
         return 2;
       }
-      const contract = closeHandoverContract(resolvedHome, id, "cli");
+      const contract = await closeHandoverContractAsync(resolvedHome, id, "cli");
       process.stdout.write(`交接契约 ${contract.id} 已放弃。\n`);
       return 0;
     }

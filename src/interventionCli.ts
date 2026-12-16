@@ -128,18 +128,18 @@ export async function handleIntervention(argv: string[], home: string): Promise<
           ...(regex !== null ? { regex } : {}),
         },
       };
-      if (bus !== null) raw.bus = bus;
-      if (sender !== null) raw.sender = sender;
-      if (kind !== null) raw.kind = kind;
+      if (bus !== null) raw["bus"] = bus;
+      if (sender !== null) raw["sender"] = sender;
+      if (kind !== null) raw["kind"] = kind;
       if (prefix !== null || suffix !== null || replace !== undefined) {
-        raw.rewrite = {
+        raw["rewrite"] = {
           ...(replace ? { replace } : {}),
           ...(prefix !== null ? { prefix } : {}),
           ...(suffix !== null ? { suffix } : {}),
         };
       }
-      if (judgeRaw !== null) raw.judgeThreshold = Number(judgeRaw);
-      if (reason !== null) raw.reason = reason;
+      if (judgeRaw !== null) raw["judgeThreshold"] = Number(judgeRaw);
+      if (reason !== null) raw["reason"] = reason;
       const { rule, needsEnable } = addInterventionRule(resolvedHome, raw);
       process.stdout.write(`已加规则 ${rule.id}（${rule.name}，${rule.action}）。\n`);
       if (needsEnable) {

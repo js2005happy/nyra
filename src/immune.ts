@@ -325,25 +325,25 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
         }
       }
       if (parsed) {
-        const dream = parsed.dream;
+        const dream = parsed["dream"];
         if (dream !== undefined && (typeof dream !== "object" || dream === null)) {
           ok = false;
           detail = "config.json 里 dream 一节不是对象";
           fix = "删掉 config.json 里的 dream 一节，或按 docs/dream.md 的格式重写。";
         } else if (dream && typeof dream === "object") {
           const d = dream as Record<string, unknown>;
-          if (d.at !== undefined && (typeof d.at !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(d.at))) {
+          if (d["at"] !== undefined && (typeof d["at"] !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(d["at"]))) {
             ok = false;
-            detail = `config.json 里 dream.at 不是合法时间（${String(d.at).slice(0, 40)}）`;
+            detail = `config.json 里 dream.at 不是合法时间（${String(d["at"]).slice(0, 40)}）`;
             fix = "把 dream.at 改成 HH:MM，如 03:00；或删掉这一行用默认值。";
           }
-          if (d.enabled !== undefined && typeof d.enabled !== "boolean") {
+          if (d["enabled"] !== undefined && typeof d["enabled"] !== "boolean") {
             ok = false;
             detail = "config.json 里 dream.enabled 不是 true/false";
             fix = "把 dream.enabled 改成 true 或 false。";
           }
         }
-        const mcpServer = parsed.mcp_server;
+        const mcpServer = parsed["mcp_server"];
         if (mcpServer !== undefined && (typeof mcpServer !== "object" || mcpServer === null)) {
           ok = false;
           detail = "config.json 里 mcp_server 一节不是对象";
@@ -442,7 +442,7 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
       const raw = existsSync(configPath)
         ? (JSON.parse(readFileSync(configPath, "utf-8")) as Record<string, unknown>)
         : {};
-      const maxCost = raw.max_cost_usd;
+      const maxCost = raw["max_cost_usd"];
       if (maxCost !== undefined && maxCost !== null && (typeof maxCost !== "number" || !Number.isFinite(maxCost) || maxCost <= 0)) {
         ok = false;
         detail = "config.json 里 max_cost_usd 不是正的有限数字";

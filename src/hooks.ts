@@ -135,17 +135,17 @@ function parseHookStdoutDetailed(stdout: string): {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { kind: "none", value: null };
   const obj = raw as Record<string, unknown>;
   const hasDecision = "permissionDecision" in obj || "decision" in obj;
-  const decisionRaw = obj.permissionDecision ?? obj.decision;
+  const decisionRaw = obj["permissionDecision"] ?? obj["decision"];
   const decision = typeof decisionRaw === "string" && decisionRaw in DECISION_RANK
     ? (decisionRaw as HookDecisionValue)
     : undefined;
   if (hasDecision && !decision) {
     return { kind: "malformed", value: null, malformedReason: `决策值无效（只认 allow/deny/ask）：${JSON.stringify(decisionRaw)}` };
   }
-  const reasonRaw = obj.permissionDecisionReason ?? obj.reason;
+  const reasonRaw = obj["permissionDecisionReason"] ?? obj["reason"];
   const reason = typeof reasonRaw === "string" ? reasonRaw : undefined;
   const hasUpdated = "updatedInput" in obj || "updated_input" in obj;
-  const updatedRaw = obj.updatedInput ?? obj.updated_input;
+  const updatedRaw = obj["updatedInput"] ?? obj["updated_input"];
   const updatedInput = updatedRaw && typeof updatedRaw === "object" && !Array.isArray(updatedRaw)
     ? (updatedRaw as Record<string, unknown>)
     : undefined;
@@ -340,15 +340,15 @@ function readHooksConfig(home: string): HooksConfig {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ...defaults, errors: [{ event: null, message: "config.json 结构不对（须是 JSON 对象），无法确认钩子配置" }] };
   }
-  const section = (raw as Record<string, unknown>).hooks;
+  const section = (raw as Record<string, unknown>)["hooks"];
   if (section === undefined) return defaults;
   if (!section || typeof section !== "object" || Array.isArray(section)) {
     return { ...defaults, errors: [{ event: null, message: "config.json 的 hooks 一节结构不对（须是对象），钩子配置无法确认" }] };
   }
   const cfg = section as Record<string, unknown>;
   const out: HooksConfig = {
-    enabled: cfg.enabled !== false,
-    timeoutMs: typeof cfg.timeout_ms === "number" ? clampTimeout(cfg.timeout_ms) : DEFAULT_TIMEOUT_MS,
+    enabled: cfg["enabled"] !== false,
+    timeoutMs: typeof cfg["timeout_ms"] === "number" ? clampTimeout(cfg["timeout_ms"]) : DEFAULT_TIMEOUT_MS,
     explicit: {},
     unknownEvents: [],
     errors: [],
@@ -561,7 +561,7 @@ function hookSpawnCommand(script: string): { command: string; args: string[] } {
     // Bash 在钩子时机执行。PATH 空段/相对段指向 cwd，一并跳过；
     // 找不到返回空 command，runOneHook 按 spawnError 处理
     // （阻塞型事件 fail-closed），不回落裸名搜索。
-    for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
       if (!dir || !isAbsolute(dir)) continue;
       const candidate = join(dir, "sh.exe");
       try {
@@ -590,7 +590,7 @@ function runOneHook(script: string, payload: string, event: HookEvent, tool: str
     // 脚本拿不到任何密钥：只给 PATH（脚本自身要能跑命令）+ 两个只读变量，
     // 不把 process.env 整体透传过去。
     const env: Record<string, string> = {
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
       NYRA_HOOK_EVENT: event,
       NYRA_HOOK_TOOL: tool ?? "",
     };
@@ -683,7 +683,7 @@ function warn(message: string): void {
 //   fail-closed——坏了的钩子静默失效比拦住一次操作更危险，见 docs/hooks.md。）
 export async function runHooks(event: HookEvent, ctx: RunHooksContext): Promise<HookResult> {
   // 全局开关：NYRA_HOOKS=0 关闭全部钩子。
-  if (process.env.NYRA_HOOKS === "0") return { blocked: false };
+  if (process.env["NYRA_HOOKS"] === "0") return { blocked: false };
   const config = readHooksConfig(ctx.home);
   if (!config.enabled) return { blocked: false };
   const blocking = isBlockingHookEvent(event);

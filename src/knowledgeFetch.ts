@@ -48,10 +48,10 @@ function isExecutable(path: string): boolean {
  * 3) PATH 上的 chromium / chrome。
  * 找不到返回 null——调用方按“无浏览器可用”回落静态，不报错。 */
 export function findRenderChrome(): string | null {
-  const override = process.env.NYRA_RENDER_CHROME;
+  const override = process.env["NYRA_RENDER_CHROME"];
   if (override && existsSync(override) && isExecutable(override)) return override;
   const cacheBases = [join(homedir(), ".cache", "ms-playwright")];
-  if (process.env.LOCALAPPDATA) cacheBases.push(join(process.env.LOCALAPPDATA, "ms-playwright"));
+  if (process.env["LOCALAPPDATA"]) cacheBases.push(join(process.env["LOCALAPPDATA"], "ms-playwright"));
   for (const base of cacheBases) {
     if (!existsSync(base)) continue;
     let entries: string[] = [];
@@ -70,7 +70,7 @@ export function findRenderChrome(): string | null {
       }
     }
   }
-  const pathDirs = (process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":");
+  const pathDirs = (process.env["PATH"] ?? "").split(process.platform === "win32" ? ";" : ":");
   for (const name of ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome", "headless_shell"]) {
     for (const dir of pathDirs) {
       if (!dir) continue;

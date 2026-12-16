@@ -80,14 +80,14 @@ export function extractEmailAddress(from: string): string {
 
 export function validateMailInboxSettings(raw: Record<string, unknown>): MailInboxSettings {
   const out = defaultMailInboxSettings();
-  if (raw.enabled!== undefined) {
-    if (typeof raw.enabled!== "boolean") throw new MailInboxError("mail-inbox 的 enabled 必须是布尔值");
-    out.enabled = raw.enabled;
+  if (raw["enabled"]!== undefined) {
+    if (typeof raw["enabled"]!== "boolean") throw new MailInboxError("mail-inbox 的 enabled 必须是布尔值");
+    out.enabled = raw["enabled"];
   }
-  if (raw.allowlist!== undefined) {
-    if (!Array.isArray(raw.allowlist)) throw new MailInboxError("mail-inbox 的 allowlist 必须是邮箱数组");
+  if (raw["allowlist"]!== undefined) {
+    if (!Array.isArray(raw["allowlist"])) throw new MailInboxError("mail-inbox 的 allowlist 必须是邮箱数组");
     const seen = new Set<string>();
-    for (const item of raw.allowlist) {
+    for (const item of raw["allowlist"]) {
       if (typeof item!== "string") throw new MailInboxError("mail-inbox 的 allowlist 里只能是邮箱字符串");
       const addr = item.trim().toLowerCase();
       if (!EMAIL_RE.test(addr)) throw new MailInboxError(`白名单邮箱无效：${item}`);
@@ -95,19 +95,19 @@ export function validateMailInboxSettings(raw: Record<string, unknown>): MailInb
     }
     out.allowlist = [...seen];
   }
-  if (raw.reply_results!== undefined) {
-    if (typeof raw.reply_results!== "boolean") throw new MailInboxError("mail-inbox 的 reply_results 必须是布尔值");
-    out.reply_results = raw.reply_results;
+  if (raw["reply_results"]!== undefined) {
+    if (typeof raw["reply_results"]!== "boolean") throw new MailInboxError("mail-inbox 的 reply_results 必须是布尔值");
+    out.reply_results = raw["reply_results"];
   }
-  if (raw.mode!== undefined) {
-    if (raw.mode!== "readonly" && raw.mode!== "auto") throw new MailInboxError("mail-inbox 只允许 readonly 或 auto（full 拒绝，与任务队列同规则）");
-    out.mode = raw.mode;
+  if (raw["mode"]!== undefined) {
+    if (raw["mode"]!== "readonly" && raw["mode"]!== "auto") throw new MailInboxError("mail-inbox 只允许 readonly 或 auto（full 拒绝，与任务队列同规则）");
+    out.mode = raw["mode"];
   }
-  if (raw.max_body_chars!== undefined) {
-    if (typeof raw.max_body_chars!== "number" ||!Number.isInteger(raw.max_body_chars) || raw.max_body_chars < 100 || raw.max_body_chars > 7000) {
+  if (raw["max_body_chars"]!== undefined) {
+    if (typeof raw["max_body_chars"]!== "number" ||!Number.isInteger(raw["max_body_chars"]) || raw["max_body_chars"] < 100 || raw["max_body_chars"] > 7000) {
       throw new MailInboxError("mail-inbox 的 max_body_chars 必须是 100–7000 的整数");
     }
-    out.max_body_chars = raw.max_body_chars;
+    out.max_body_chars = raw["max_body_chars"];
   }
   return out;
 }
@@ -450,9 +450,9 @@ export async function replyMailResultForRun(
   let transport = opts.transport;
   if (!transport) {
     try {
-      const { createGmailTransport} = await import("./connectors/gmail.ts");
+      const { createGmailTransportAsync} = await import("./connectors/gmail.ts");
       const { loadConfig} = await import("./config.ts");
-      transport = createGmailTransport(home, loadConfig(home));
+      transport = await createGmailTransportAsync(home, loadConfig(home));
     } catch (err: unknown) {
       process.stderr.write(`邮件入口：回信失败（Gmail 未就绪）：${err instanceof Error? err.message: String(err)}\n`);
       return { replied: false, reason: "gmail-not-ready"};

@@ -43,7 +43,7 @@ import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
-import { createKanbanTask, getKanbanTask, loadKanbanStore, type KanbanTask } from "./kanban.ts";
+import { createKanbanTask, createKanbanTaskAsync, getKanbanTask, getKanbanTaskAsync, loadKanbanStore, loadKanbanStoreAsync, type KanbanTask } from "./kanban.ts";
 import { runDeterministicChecks, type VerifierCheck } from "./verifier.ts";
 
 export class GoalError extends Error {
@@ -463,18 +463,22 @@ export function pauseGoal(home: string, goalId: string, opts?: { runId?: string 
  * 退回的项记进 resetItems（事件 goal_resumed 的 reset_items 字段与 history
  * 都有数）；没退回的项原样保留“已验证”，不重验、不重置。
  */
-export function resumeGoal(home: string, goalId: string, opts?: { runId?: string | null }): { goal: Goal; resetItems: string[] } {
-  const store = loadGoalStore(home);
-  const goal = getGoal(store, goalId);
-  if (goal.status !== "paused") throw new GoalError(`只能恢复已暂停的目标，当前为 ${goal.status}`);
+/** 恢复前是否需要读任务板（有已验证且绑了任务板任务的项才读，保懒加载口径）。 */
+function resumeNeedsKanban(goal: Goal): boolean {
+  return goal.checklist.some((item) => item.status === "verified" && item.verification && item.kanbanTaskId);
+}
+
+/** 恢复重核共用核（同步/async 双生）：kanbanTasks 为 null 表示无需读任务板。 */
+function resumeGoalCore(
+  home: string, store: GoalStore, goal: Goal, kanbanTasks: KanbanTask[] | null,
+  opts?: { runId?: string | null },
+): { goal: Goal; resetItems: string[] } {
   const resetItems: string[] = [];
-  let kanban: { tasks: KanbanTask[] } | null = null;
   for (const item of goal.checklist) {
     if (item.status !== "verified") continue;
     let bad = !item.verification;
     if (!bad && item.kanbanTaskId) {
-      if (!kanban) kanban = loadKanbanStore(home);
-      if (!kanban.tasks.some((t) => t.id === item.kanbanTaskId)) bad = true;
+      if (!kanbanTasks!.some((t) => t.id === item.kanbanTaskId)) bad = true;
     }
     if (!bad && item.verification?.evidence) {
       const ev = item.verification.evidence;
@@ -499,6 +503,26 @@ export function resumeGoal(home: string, goalId: string, opts?: { runId?: string
   saveGoalStore(home, store);
   mirrorGoalEvent(home, opts?.runId, "goal_resumed", { goal_id: goal.id, reset_items: resetItems.length });
   return { goal, resetItems };
+}
+
+/** @deprecated 第 91 批登记：async 路径改用 resumeGoalAsync；同步版保留兼容
+ * （同步 CLI handler handleGoal 仍在用，待切）。 */
+export function resumeGoal(home: string, goalId: string, opts?: { runId?: string | null }): { goal: Goal; resetItems: string[] } {
+  const store = loadGoalStore(home);
+  const goal = getGoal(store, goalId);
+  if (goal.status !== "paused") throw new GoalError(`只能恢复已暂停的目标，当前为 ${goal.status}`);
+  const kanbanTasks = resumeNeedsKanban(goal) ? loadKanbanStore(home).tasks : null;
+  return resumeGoalCore(home, store, goal, kanbanTasks, opts);
+}
+
+/** resumeGoal 的 async 等价（第 91 批）：任务板走 Async 面，判定与文案逐字
+ * 一致；目标账本仍同步小段（无 Async 双生，登记残留）。 */
+export async function resumeGoalAsync(home: string, goalId: string, opts?: { runId?: string | null }): Promise<{ goal: Goal; resetItems: string[] }> {
+  const store = loadGoalStore(home);
+  const goal = getGoal(store, goalId);
+  if (goal.status !== "paused") throw new GoalError(`只能恢复已暂停的目标，当前为 ${goal.status}`);
+  const kanbanTasks = resumeNeedsKanban(goal) ? (await loadKanbanStoreAsync(home)).tasks : null;
+  return resumeGoalCore(home, store, goal, kanbanTasks, opts);
 }
 
 /** 取消是终态：active/paused → cancelled；未终态的清单项（待做/进行中/
@@ -548,48 +572,82 @@ export function addInstruction(home: string, goalId: string, text: string, opts?
   return instruction;
 }
 
-/** 关联任务板任务：清单项绑一个已存在的任务板任务（只记 id，不复制
- *  任务内容；任务不存在直接拒绝，不建幽灵关联）。 */
-export function linkChecklistItem(
-  home: string, goalId: string, itemId: string, kanbanTaskId: string,
-  opts?: { runId?: string | null },
-): GoalChecklistItem {
+/** 关联/拆分共用前置校验（同步/async 双生，判定顺序与文案逐字一致）。 */
+function prepareChecklistKanban(
+  home: string, goalId: string, itemId: string, what: string, cancelledMessage: string,
+): { store: GoalStore; goal: Goal; item: GoalChecklistItem } {
   const store = loadGoalStore(home);
   const goal = getGoal(store, goalId);
-  checkMutable(goal, "关联任务板任务");
+  checkMutable(goal, what);
   const item = getItem(goal, itemId);
-  if (item.status === "cancelled") throw new GoalError("已取消的清单项不能关联任务板任务");
-  getKanbanTask(home, kanbanTaskId);
+  if (item.status === "cancelled") throw new GoalError(cancelledMessage);
+  return { store, goal, item };
+}
+
+/** 关联落盘共用尾段（同步/async 双生）。 */
+function finishLinkChecklistItem(
+  home: string, store: GoalStore, goal: Goal, item: GoalChecklistItem, kanbanTaskId: string,
+  historyAction: string, historyNote: string, opts?: { runId?: string | null },
+): GoalChecklistItem {
   item.kanbanTaskId = kanbanTaskId;
   item.updatedAt = nowIso();
   goal.updatedAt = item.updatedAt;
-  recordHistory(store, "item_linked", goal.id, `清单项关联任务板任务 ${kanbanTaskId}`);
+  recordHistory(store, historyAction, goal.id, historyNote);
   saveGoalStore(home, store);
   mirrorGoalEvent(home, opts?.runId, "goal_item_linked", { goal_id: goal.id, item_id: item.id, task_id: kanbanTaskId });
   return item;
 }
 
+/** 关联任务板任务：清单项绑一个已存在的任务板任务（只记 id，不复制
+ *  任务内容；任务不存在直接拒绝，不建幽灵关联）。
+ * @deprecated 第 91 批登记：async 路径改用 linkChecklistItemAsync；同步版保留
+ * 兼容（同步 CLI handler handleGoal 仍在用，待切）。 */
+export function linkChecklistItem(
+  home: string, goalId: string, itemId: string, kanbanTaskId: string,
+  opts?: { runId?: string | null },
+): GoalChecklistItem {
+  const { store, goal, item } = prepareChecklistKanban(home, goalId, itemId, "关联任务板任务", "已取消的清单项不能关联任务板任务");
+  getKanbanTask(home, kanbanTaskId);
+  return finishLinkChecklistItem(home, store, goal, item, kanbanTaskId, "item_linked", `清单项关联任务板任务 ${kanbanTaskId}`, opts);
+}
+
+/** linkChecklistItem 的 async 等价（第 91 批）：任务板走 Async 面。 */
+export async function linkChecklistItemAsync(
+  home: string, goalId: string, itemId: string, kanbanTaskId: string,
+  opts?: { runId?: string | null },
+): Promise<GoalChecklistItem> {
+  const { store, goal, item } = prepareChecklistKanban(home, goalId, itemId, "关联任务板任务", "已取消的清单项不能关联任务板任务");
+  await getKanbanTaskAsync(home, kanbanTaskId);
+  return finishLinkChecklistItem(home, store, goal, item, kanbanTaskId, "item_linked", `清单项关联任务板任务 ${kanbanTaskId}`, opts);
+}
+
 /** 拆成任务板任务：在任务板上建一行（kind: task）并关联到清单项。
  *  任务板行有自己的完成边界（须附验证证据才能 done），与清单项的验证
- *  各算各的：行 done 了不等于项通过了，项通过了也不会自动把行标 done。 */
+ *  各算各的：行 done 了不等于项通过了，项通过了也不会自动把行标 done。
+ * @deprecated 第 91 批登记：async 路径改用 splitChecklistItemAsync；同步版
+ * 保留兼容（同步 CLI handler handleGoal 仍在用，待切）。 */
 export function splitChecklistItem(
   home: string, goalId: string, itemId: string, title: string,
   opts?: { agent?: string | null; runId?: string | null },
 ): { item: GoalChecklistItem; task: KanbanTask } {
   const clean = (title ?? "").trim();
   if (!clean) throw new GoalError("任务标题不能为空");
-  const store = loadGoalStore(home);
-  const goal = getGoal(store, goalId);
-  checkMutable(goal, "拆任务板任务");
-  const item = getItem(goal, itemId);
-  if (item.status === "cancelled") throw new GoalError("已取消的清单项不能拆任务板任务");
+  const { store, goal, item } = prepareChecklistKanban(home, goalId, itemId, "拆任务板任务", "已取消的清单项不能拆任务板任务");
   const task = createKanbanTask(home, { title: clean, kind: "task", agent: checkAgent(opts?.agent) });
-  item.kanbanTaskId = task.id;
-  item.updatedAt = nowIso();
-  goal.updatedAt = item.updatedAt;
-  recordHistory(store, "item_split", goal.id, `清单项拆成任务板任务 ${task.id}：${clean.slice(0, 60)}`);
-  saveGoalStore(home, store);
-  mirrorGoalEvent(home, opts?.runId, "goal_item_linked", { goal_id: goal.id, item_id: item.id, task_id: task.id });
+  finishLinkChecklistItem(home, store, goal, item, task.id, "item_split", `清单项拆成任务板任务 ${task.id}：${clean.slice(0, 60)}`, opts);
+  return { item, task };
+}
+
+/** splitChecklistItem 的 async 等价（第 91 批）：任务板走 Async 面。 */
+export async function splitChecklistItemAsync(
+  home: string, goalId: string, itemId: string, title: string,
+  opts?: { agent?: string | null; runId?: string | null },
+): Promise<{ item: GoalChecklistItem; task: KanbanTask }> {
+  const clean = (title ?? "").trim();
+  if (!clean) throw new GoalError("任务标题不能为空");
+  const { store, goal, item } = prepareChecklistKanban(home, goalId, itemId, "拆任务板任务", "已取消的清单项不能拆任务板任务");
+  const task = await createKanbanTaskAsync(home, { title: clean, kind: "task", agent: checkAgent(opts?.agent) });
+  finishLinkChecklistItem(home, store, goal, item, task.id, "item_split", `清单项拆成任务板任务 ${task.id}：${clean.slice(0, 60)}`, opts);
   return { item, task };
 }
 

@@ -52,7 +52,7 @@ export async function knowledgeVectorsMain(argv: string[], kb: KnowledgeBase, ho
     } else {
       process.stdout.write("向量扩展：未配置扩展路径，走精确扫描\n");
     }
-    const bases = argv[1] ? [argv[1]] : kb.listBases().map((b) => String(b.name ?? ""));
+    const bases = argv[1] ? [argv[1]] : kb.listBases().map((b) => String(b["name"] ?? ""));
     if (!bases.length) {
       process.stdout.write("还没有知识库，用 `nyra kb create <名>` 新建一个。\n");
       return 0;

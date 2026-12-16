@@ -14,7 +14,7 @@ import {
   type HitlHandoff, type HitlStatus,
 } from "./hitl.ts";
 import { getCurrentAccount } from "./accounts.ts";
-import { isAdmitted } from "./circles.ts";
+import { isAdmittedAsync } from "./circles.ts";
 import { RunStore } from "./runs.ts";
 import { EvidenceStore } from "./evidence.ts";
 
@@ -53,7 +53,7 @@ async function resolveActor(home: string): Promise<Actor> {
   const isOwner = account ? account.role === "owner" : true;
   let admitted = false;
   try {
-    admitted = isAdmitted(home, identity);
+    admitted = await isAdmittedAsync(home, identity);
   } catch {
     admitted = false;
   }
@@ -62,7 +62,7 @@ async function resolveActor(home: string): Promise<Actor> {
 
 /** 流转记运行事件：会话的运行目录在就写事件链，否则落证据文件；记账失败绝不破坏 CLI。 */
 function recordHitlEvent(home: string, sessionId: string, type: string, fields: Record<string, unknown>): void {
-  const nyraHome = process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const nyraHome = process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   const h = home || nyraHome;
   for (const sub of ["runs", "tasks"]) {
     const base = join(h, sub);
@@ -75,8 +75,8 @@ function recordHitlEvent(home: string, sessionId: string, type: string, fields: 
   try {
     new EvidenceStore(join(h, "evidence"), "hitl").save(
       type,
-      `hitl://${String(fields.handoff ?? "unknown")}`,
-      `${type}：单 ${String(fields.handoff ?? "未知")}，会话 ${sessionId}，操作人 ${String(fields.by ?? "未知")}`,
+      `hitl://${String(fields["handoff"] ?? "unknown")}`,
+      `${type}：单 ${String(fields["handoff"] ?? "未知")}，会话 ${sessionId}，操作人 ${String(fields["by"] ?? "未知")}`,
     );
   } catch { /* 记账失败不破坏 CLI */ }
 }

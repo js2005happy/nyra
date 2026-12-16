@@ -64,11 +64,11 @@ function parseBotMode(rawText: string): BotModeState | null {
     return null;
   }
   if (!isRecord(raw)) return null;
-  if (typeof raw.enabled !== "boolean") return null;
+  if (typeof raw["enabled"] !== "boolean") return null;
   return {
     version: 1,
-    enabled: raw.enabled,
-    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : nowIso(),
+    enabled: raw["enabled"],
+    updatedAt: typeof raw["updatedAt"] === "string" ? raw["updatedAt"] : nowIso(),
   };
 }
 

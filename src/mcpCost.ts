@@ -37,21 +37,21 @@ export function estimateToolCost(
   server: string,
   tool: string,
 ): { estimate_usd: number; priced: boolean; source: string } {
-  const perTool = config.mcp_tool_costs as Record<string, unknown> | undefined;
+  const perTool = config["mcp_tool_costs"] as Record<string, unknown> | undefined;
   const key = `${server}.${tool}`;
   if (perTool && typeof perTool[key] === "number" && (perTool[key] as number) >= 0) {
     return { estimate_usd: perTool[key] as number, priced: true, source: `mcp_tool_costs["${key}"]` };
   }
-  const servers = config.mcp_servers as Record<string, Record<string, unknown>> | undefined;
+  const servers = config["mcp_servers"] as Record<string, Record<string, unknown>> | undefined;
   const raw = servers?.[server];
-  if (raw && typeof raw.cost_per_call_usd === "number" && (raw.cost_per_call_usd as number) >= 0) {
-    return { estimate_usd: raw.cost_per_call_usd as number, priced: true, source: `mcp_servers["${server}"].cost_per_call_usd` };
+  if (raw && typeof raw["cost_per_call_usd"] === "number" && (raw["cost_per_call_usd"] as number) >= 0) {
+    return { estimate_usd: raw["cost_per_call_usd"] as number, priced: true, source: `mcp_servers["${server}"].cost_per_call_usd` };
   }
   return { estimate_usd: 0, priced: false, source: "未标价" };
 }
 
 export function costLimitUsd(config: Record<string, unknown>): number | null {
-  const v = config.mcp_cost_limit_usd;
+  const v = config["mcp_cost_limit_usd"];
   if (typeof v === "number" && Number.isFinite(v) && v >= 0) return v;
   return null;
 }

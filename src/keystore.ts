@@ -10,6 +10,10 @@
 // 读取顺序（config.resolveProvider）：provider 自己的环境变量 > NYRA_API_KEY > 密码箱 > keys.json。
 // 环境变量永远优先，界面会如实标注“来自环境变量”。
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, readFile as readFileAsync,
+  rename as renameAsync, rm as rmAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { Vault, vaultPath } from "./vault.ts";
@@ -81,16 +85,29 @@ export function validEnvName(name: unknown): name is string {
   return typeof name === "string" && ENV_NAME_RE.test(name);
 }
 
+/** keys.json 解码核心（第 89 批共用）：坏了回空表，口径同旧版。 */
+function decodeKeys(text: string): Record<string, string> {
+  const data = JSON.parse(text) as { keys?: unknown };
+  const keys = data && typeof data === "object" ? data.keys : null;
+  if (!keys || typeof keys !== "object" || Array.isArray(keys)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(keys as Record<string, unknown>)) {
+    if (validEnvName(k) && typeof v === "string" && v) out[k] = v;
+  }
+  return out;
+}
+
 function loadKeys(home: string): Record<string, string> {
   try {
-    const data = JSON.parse(readFileSync(keysPath(home), "utf-8")) as { keys?: unknown };
-    const keys = data && typeof data === "object" ? data.keys : null;
-    if (!keys || typeof keys !== "object" || Array.isArray(keys)) return {};
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(keys as Record<string, unknown>)) {
-      if (validEnvName(k) && typeof v === "string" && v) out[k] = v;
-    }
-    return out;
+    return decodeKeys(readFileSync(keysPath(home), "utf-8"));
+  } catch {
+    return {};
+  }
+}
+
+async function loadKeysAsync(home: string): Promise<Record<string, string>> {
+  try {
+    return decodeKeys(await readFileAsync(keysPath(home), "utf-8"));
   } catch {
     return {};
   }
@@ -119,7 +136,7 @@ function saveKeys(home: string, keys: Record<string, string>): void {
 
 /** 用 NYRA_VAULT_PASSWORD 打开密码箱；打不开（不存在/没给密码/密码错/锁死）返回 null，不抛错。 */
 export function openVault(home: string): Vault | null {
-  const password = process.env.NYRA_VAULT_PASSWORD;
+  const password = process.env["NYRA_VAULT_PASSWORD"];
   if (!password) return null;
   const path = vaultPath(home);
   if (!existsSync(path)) return null;
@@ -192,13 +209,110 @@ export function keyStatus(envName: string | null | undefined, home: string, vaul
   if (!envName) return { source: "none_needed", masked: "" };
   const env = process.env[envName];
   if (env) return { source: "env", masked: maskKey(env) };
-  const generic = process.env.NYRA_API_KEY;
+  const generic = process.env["NYRA_API_KEY"];
   if (generic) return { source: "env_generic", masked: maskKey(generic) };
   const v = vault === undefined ? openVault(home) : vault;
   if (v) {
     try { const got = v.get(envName); if (got) return { source: "vault", masked: maskKey(got) }; } catch { /* ignore */ }
   }
   const file = getFileKey(envName, home);
+  if (file) return { source: "file", masked: maskKey(file) };
+  return { source: "missing", masked: "" };
+}
+
+// ---------------------------------------------------------------------------
+// 第 89 批：keystore async 双生（电脑账本 async 双生依赖面）。校验/掩码/
+// 去处判定与同步版共用核心，文案与 fail-closed 口径逐字一致；密码箱走
+// Vault 的 Async 面（unlockAsync/addAsync/getAsync/removeAsync）。
+// ---------------------------------------------------------------------------
+
+async function saveKeysAsync(home: string, keys: Record<string, string>): Promise<void> {
+  const target = keysPath(home);
+  const dir = dirname(target);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") { try { await chmodAsync(dir, 0o700); } catch { /* ignore */ } }
+  if (!Object.keys(keys).length) {
+    try { await rmAsync(target, { force: true }); } catch { /* ignore */ }
+    return;
+  }
+  const tmp = join(dir, `.keys-${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    await writeFileAsync(tmp, JSON.stringify({ version: 1, keys }, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
+    if (process.platform !== "win32") await chmodAsync(tmp, 0o600);
+    await renameAsync(tmp, target);
+    if (process.platform !== "win32") await chmodAsync(target, 0o600);
+  } catch (err) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+/** openVault 的 async 等价（第 89 批）：打不开返回 null，不抛错，口径同同步版。 */
+export async function openVaultAsync(home: string): Promise<Vault | null> {
+  const password = process.env["NYRA_VAULT_PASSWORD"];
+  if (!password) return null;
+  const path = vaultPath(home);
+  try {
+    await accessAsync(path);
+  } catch {
+    return null;
+  }
+  try {
+    const vault = new Vault(path);
+    return (await vault.unlockAsync(password)) ? vault : null;
+  } catch {
+    return null;
+  }
+}
+
+/** getFileKey 的 async 等价（第 89 批）。 */
+export async function getFileKeyAsync(envName: string | null | undefined, home: string): Promise<string | null> {
+  if (!envName || !home) return null;
+  return (await loadKeysAsync(home))[envName] ?? null;
+}
+
+/** setKey 的 async 等价（第 89 批）：去处/掩码/文案口径同同步版。 */
+export async function setKeyAsync(envName: string, value: unknown, home: string): Promise<{ masked: string; stored: "vault" | "file" }> {
+  if (!validEnvName(envName)) throw new Error("这个 provider 不使用 API Key");
+  const key = validateKey(value);
+  const vault = await openVaultAsync(home);
+  if (vault) {
+    await vault.addAsync(envName, key, true);
+    const keys = await loadKeysAsync(home);
+    if (envName in keys) { delete keys[envName]; await saveKeysAsync(home, keys); }
+    return { masked: maskKey(key), stored: "vault" };
+  }
+  const keys = await loadKeysAsync(home);
+  keys[envName] = key;
+  await saveKeysAsync(home, keys);
+  return { masked: maskKey(key), stored: "file" };
+}
+
+/** removeKey 的 async 等价（第 89 批）。 */
+export async function removeKeyAsync(envName: string, home: string): Promise<boolean> {
+  if (!validEnvName(envName)) return false;
+  let removed = false;
+  const keys = await loadKeysAsync(home);
+  if (envName in keys) { delete keys[envName]; await saveKeysAsync(home, keys); removed = true; }
+  const vault = await openVaultAsync(home);
+  if (vault) {
+    try { if ((await vault.getAsync(envName)) !== null) { await vault.removeAsync(envName); removed = true; } } catch { /* ignore */ }
+  }
+  return removed;
+}
+
+/** keyStatus 的 async 等价（第 89 批）：来源判定顺序同同步版。 */
+export async function keyStatusAsync(envName: string | null | undefined, home: string, vault?: Vault | null): Promise<{ source: KeySourceView; masked: string }> {
+  if (!envName) return { source: "none_needed", masked: "" };
+  const env = process.env[envName];
+  if (env) return { source: "env", masked: maskKey(env) };
+  const generic = process.env["NYRA_API_KEY"];
+  if (generic) return { source: "env_generic", masked: maskKey(generic) };
+  const v = vault === undefined ? await openVaultAsync(home) : vault;
+  if (v) {
+    try { const got = await v.getAsync(envName); if (got) return { source: "vault", masked: maskKey(got) }; } catch { /* ignore */ }
+  }
+  const file = await getFileKeyAsync(envName, home);
   if (file) return { source: "file", masked: maskKey(file) };
   return { source: "missing", masked: "" };
 }

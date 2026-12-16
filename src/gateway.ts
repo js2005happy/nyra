@@ -73,13 +73,59 @@ import { summarizeLastTurn, type TurnSummary } from "./turnSummary.ts";
 // beads 共约 88KiB）只为同步 handover API 进闭包，gateway/agent 运行
 // 时不调用；拆它须把 handover 迁出 team.ts 并改导入方（handoverCli 与
 // 既有测试），超出本批文件范围，登记后续。
+// 第 83 批复核（结论：三边均无可安全拆的同步边，保持静态，守卫
+// test-batch83-browser-egress-sync-contract 钉现状）：
+// - hitl：send() 是同步公开签名，静默门必须在建 agent 前同步判完；
+//   动态 import 预载有竞态——未预载时只能全静默（误伤正常会话）或
+//   放行（fail-open，违 fail-closed），无安全降级形。hitl 自身只引
+//   memory/fsyncCoalesce，均已在 gateway 闭包内，拆边零收益。
+// - chiefGroup：chief 路由虽在 async handler 内可动态载，但
+//   sessionsView() 同步读 listChiefRuns + groupEvents 字段初始化
+//   两处同步契约使静态边拆不掉；单独抽 GroupEventHub 叶子不改变
+//   chiefGroup 仍静态进闭包，零收益只添 churn。chiefGroup 引的
+//   groups/team/mascots/memory 亦已在闭包内（soul 经 agent 在内）。
+// - groups：构造器同步 new GroupStore 且 groups 是公开可赋值字段
+//   （测试直接替换 gw.groups），多处路由同步读；改懒载要动字段
+//   类型与赋值契约，且 groups 引的 agent/config/providers 等本就
+//   经 gateway/agent 静态在闭包内，拆边零收益。
+// 后续真要拆，前置条件是先改同步契约本身（send/sessionsView 翻
+// async 或构造期预载完成才对外服务），另批评估，不在本批硬拆。
+// 第 84 批契约双轨（真拆前置）：hitl/chiefGroup 加 async 等价面、
+// groups 加 openAsync 工厂，gateway async 调用方已切 sendAsync /
+// sessionsViewAsync / listChiefRunsAsync / getChiefRunAsync，
+// Gateway.createAsync 为构造期预载留口。同步 send/sessionsView 与
+// 静态 import 保留（公开 API 兼容 + 83 批守卫）；生产 HTTP 路径已
+// 不再依赖同步判定。残余卡点：cli 同步 new Gateway（createAsync
+// 未接线）、groups 公开可赋值字段与路由内同步 create/get/listRooms
+// （readRoom 迁移写回副作用）、groupEvents 字段初始化。将来拆边
+// 只剩把静态 import 换动态预载的机械步，判定语义已双轨对齐。
+// 第 85 批生产切 async：cli 改 await Gateway.createAsync 预载；
+// groups 路由（list/get/create/messages 前置校验/plans|events|view
+// 前置校验/groupView）与 chief 候选/提议/创建路由全切 async 面
+// （readRoom 明文 Key 迁移写回整链 async，见 groups.ts）；
+// groupEvents 字段初始化改拉零 import 叶子 groupEvents.ts，不再
+// 因 GroupEventHub 同步拉 chiefGroup。同步公开兼容面保留：
+// send/sessionsView、groups 同步 create/get/listRooms、chief 同步
+// 候选/提议/创建、构造器同步 new GroupStore 与 groups 公开可赋值
+// 字段——静态 import 因此不翻动态，gateway 静态闭包不回潮（新
+// 叶子零 import）。
+// 第 86 批：chief 候选 team/soul 全链 async（team/soul 补 async
+// 读面）、群 Key 加解密全链 async（vault 补 async 面）、团队
+// 列表/详情/分派计划路由切 listTeamsAsync/getTeamAsync/
+// prepareTeamDispatchAsync；同步面登记 @deprecated 保留兼容。
+// 残余：checkAutoAllowed/租约/审计同步小写、groupSession 同步
+// providerForBot、同步面真拆前须确认无外部同步调用方。
 import { activeHandoffForSession, isBotMutedForSession } from "./hitl.ts";
+import { hitlGateForSessionAsync, type HitlGate } from "./hitl.ts";
 import { GroupStore, type BotConfig, type RoomMessage } from "./groups.ts";
 import {
-  GroupEventHub, ChiefError, CHIEF_MAX_MEMBERS, CHIEF_PERMISSION,
-  chiefCandidates, createChiefGroup, getChiefRun, listChiefRuns, proposeChiefGroup, runChiefGroup,
+  ChiefError, CHIEF_MAX_MEMBERS, CHIEF_PERMISSION,
+  chiefCandidatesAsync, createChiefGroupAsync, getChiefRunAsync, listChiefRuns, listChiefRunsAsync, proposeChiefGroupAsync, runChiefGroup,
+  type ChiefRun,
 } from "./chiefGroup.ts";
-import { TeamError, getTeam, listTeams, prepareTeamDispatch, publicTeam } from "./team.ts";
+// 第 85 批：groupEvents 只拉零 import 叶子，不因它同步拉 chiefGroup。
+import { GroupEventHub } from "./groupEvents.ts";
+import { TeamError, getTeamAsync, listTeamsAsync, prepareTeamDispatchAsync, publicTeam } from "./team.ts";
 import { isBotModeEnabled, setBotMode } from "./groupBotMode.ts";
 import { assignMascots } from "./mascots.ts";
 // 群聊页 .txt 资产在 /groups、/group-ui.js 路由处动态 import（首访才载）。
@@ -289,6 +335,8 @@ export class Gateway {
   magicLinks: MagicLinkStore | null = null;
   private _store: ConversationStore | null = null;
   groups: GroupStore;
+  /** 第 84 批：构造期算好的 GroupStore 选项，createAsync 经 openAsync 重建时原样复用。 */
+  private groupStoreOpts: { sandbox: { backend: string | null; mode: SandboxMode; allowNet: boolean } } | null = null;
   /** 群事件流（总指挥分派、成员交回、群里异步发消息）：手机群聊页轮询 / SSE 读它。 */
   groupEvents = new GroupEventHub();
   /** 总指挥团队分派起的 chief 会话：会话 id → 团队与纪元（GET /api/teams/runs/:id 用）。
@@ -395,14 +443,28 @@ export class Gateway {
     // 配置名本身非法（不在 VALID_SANDBOXES 里）时 resolveSandbox 直接抛错，
     // 与首次 send 时 sandboxSettings() 的行为一致。
     const groupSandbox = resolveSandbox(this.config);
-    this.groups = new GroupStore(join(this.home, "groups"), {
+    this.groupStoreOpts = {
       sandbox: { backend: groupSandbox.backend, mode: groupSandbox.mode as SandboxMode, allowNet: groupSandbox.allowNet },
-    });
+    };
+    this.groups = new GroupStore(join(this.home, "groups"), this.groupStoreOpts);
     this.mcpCost = new McpCostTracker(this.home);
     if (!isLoopbackHost(this.host)) {
       const lan = lanIPv4();
       this.pairOrigin = `http://${lan ?? this.host}:${this.port}`;
     }
+  }
+
+  /**
+   * 第 84 批 async 构造口、第 85 批 cli 已接线：与
+   * `new Gateway(opts)` 严格等价，群 store 经 GroupStore.openAsync
+   * 建（同 root、同 sandbox 选项、构造零 IO）。将来 groups 拆
+   * 动态 import 时，预载就发生在这里——构造期预载完成才对外
+   * 服务，不引入未预载竞态。同步构造器保留作公开兼容面。
+   */
+  static async createAsync(opts: GatewayOptions = {}): Promise<Gateway> {
+    const gw = new Gateway(opts);
+    gw.groups = await GroupStore.openAsync(join(gw.home, "groups"), gw.groupStoreOpts ?? {});
+    return gw;
   }
 
   // -- provider ---------------------------------------------------------
@@ -702,7 +764,34 @@ export class Gateway {
     } catch { return []; }
   }
 
+  /**
+   * 第 89 批登记（真同步契约，保留）：同步公开兼容面——生产调用方
+   * 已清零（GET /api/sessions 走 sessionsViewAsync），但同步签名
+   * 无法 await listChiefRunsAsync，内部一处 listChiefRuns 是该
+   * 契约的必然组成；删除/翻 async 是破坏公开 API 的决定，须先
+   * 确认无外部同步调用方。守卫 test-batch89-sync-residuals 钉死
+   * 计数一处不回潮。
+   * @deprecated 第 89 批登记：async 路径改用 sessionsViewAsync。
+   */
   sessionsView(): Record<string, unknown> {
+    let chiefRuns: ChiefRun[] | null;
+    try { chiefRuns = listChiefRuns(this.home); } catch { chiefRuns = null; /* 总指挥记录读不了时只隐藏，不归组 */ }
+    return this.buildSessionsView(chiefRuns);
+  }
+
+  /**
+   * 第 84 批：sessionsView 的 async 双轨——总指挥账本经
+   * listChiefRunsAsync 读（符号链接拒绝/损坏备份口径不变），
+   * 读失败同样只隐藏不归组。GET /api/sessions 已切本入口；
+   * 同步 sessionsView 保留作公开 API 兼容。
+   */
+  async sessionsViewAsync(): Promise<Record<string, unknown>> {
+    let chiefRuns: ChiefRun[] | null;
+    try { chiefRuns = await listChiefRunsAsync(this.home); } catch { chiefRuns = null; }
+    return this.buildSessionsView(chiefRuns);
+  }
+
+  private buildSessionsView(chiefRuns: ChiefRun[] | null): Record<string, unknown> {
     const projects = this.loadProjects();
     const byId = new Map<string, { id: string; preview: string; count: number; mtime: string }>();
     for (const item of listSessions(this.home)) byId.set(item.id, item);
@@ -723,7 +812,7 @@ export class Gateway {
     // 群聊 / 总指挥团队成员各自的内部会话（id = group-<房间>-<成员>，首条是
     // 「以下是共享群聊记录…」提示词）不是用户自己的对话：从列表里拿掉，
     // 归到所属总指挥任务下（member_sessions），会话本身照旧能按 id 打开。
-    const memberSessions = this.groupMemberSessions([...byId.values()]);
+    const memberSessions = this.groupMemberSessions([...byId.values()], chiefRuns);
     for (const id of memberSessions.ids) byId.delete(id);
     const sessions = [...byId.values()].map((item) => {
       const workdir = projects[item.id];
@@ -746,18 +835,17 @@ export class Gateway {
    * 找出群聊成员的内部会话：ids 是要从会话列表隐藏的全部 id；byRun 把属于
    * 总指挥任务的那些按任务归组（总指挥 run id → 成员会话摘要）。
    */
-  private groupMemberSessions(items: { id: string; count: number; mtime: string }[]): {
+  private groupMemberSessions(items: { id: string; count: number; mtime: string }[], chiefRuns: ChiefRun[] | null): {
     ids: Set<string>;
     byRun: Record<string, { id: string; member: string; count: number; mtime: string }[]>;
   } {
     const ids = new Set<string>();
     const byRun: Record<string, { id: string; member: string; count: number; mtime: string }[]> = {};
     const owner = new Map<string, { run: string; member: string }>();
-    try {
-      for (const run of listChiefRuns(this.home)) {
-        for (const m of run.members ?? []) owner.set(`group-${run.room_id}-${m.id}`, { run: run.id, member: m.id });
-      }
-    } catch { /* 总指挥记录读不了时只隐藏，不归组 */ }
+    // chiefRuns 为 null = 账本读失败：只隐藏成员会话，不归组（同步/async 双轨同口径）。
+    for (const run of chiefRuns ?? []) {
+      for (const m of run.members ?? []) owner.set(`group-${run.room_id}-${m.id}`, { run: run.id, member: m.id });
+    }
     for (const item of items) {
       if (!isGroupMemberSessionId(item.id)) continue;
       ids.add(item.id);
@@ -1210,18 +1298,51 @@ export class Gateway {
     trimMapFifo(this.lastClientBySession, 1000);
   }
 
-  send(sessionId: string, text: string, team?: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string }, gateClass: GateClass = "owner"): SessionRun {
+  /** send/sendAsync 共用占位：查 running + 清本轮状态。必须同步完成，async 门判定前先占位防并发双发。 */
+  private claimRunForSend(sessionId: string): SessionRun {
     const run = this.getRun(sessionId);
     if (run.status === "running") throw new Error("这个会话正在执行任务，请等它完成");
     run.events = [];
     run.error = "";
     run.interrupted = false;
     run.stopping = false;
+    return run;
+  }
+
+  send(sessionId: string, text: string, team?: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string }, gateClass: GateClass = "owner"): SessionRun {
+    const run = this.claimRunForSend(sessionId);
     // G-P1-32 对话转人工坐席：会话转人工期间 bot 不再自动回复——这条消息
     // 不建 agent、不调模型，只记事件与收件箱，等真人接手或接回。账本损坏、
     // 状态不明时也不回（fail-closed，见 hitl.ts 的 isBotMutedForSession）。
     if (isBotMutedForSession(this.home, sessionId)) {
-      const handoff = activeHandoffForSession(this.home, sessionId);
+      return this.finishSend(run, sessionId, text, team, gateClass, { muted: true, handoff: activeHandoffForSession(this.home, sessionId) });
+    }
+    return this.finishSend(run, sessionId, text, team, gateClass, { muted: false, handoff: null });
+  }
+
+  /**
+   * 第 84 批：send 的 async 双轨。静默门经 hitlGateForSessionAsync
+   * 单读判定（消除同步版两次读账本的撕裂，口径不变）；门判定
+   * 本身抛错（模块/IO 异常）一律 fail-closed 按静默处理，绝不
+   * 放行。占位在 await 前同步完成并置 running，判定窗口内并发
+   * send/sendAsync 都被 409 挡下，不双发。生产 HTTP 路由、
+   * dispatchTeam、executePlan 已切本入口；同步 send 保留兼容。
+   */
+  async sendAsync(sessionId: string, text: string, team?: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string }, gateClass: GateClass = "owner"): Promise<SessionRun> {
+    const run = this.claimRunForSend(sessionId);
+    run.status = "running";
+    let gate: HitlGate;
+    try {
+      gate = await hitlGateForSessionAsync(this.home, sessionId);
+    } catch {
+      gate = { muted: true, handoff: null };
+    }
+    return this.finishSend(run, sessionId, text, team, gateClass, gate);
+  }
+
+  private finishSend(run: SessionRun, sessionId: string, text: string, team: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string } | undefined, gateClass: GateClass, gate: HitlGate): SessionRun {
+    if (gate.muted) {
+      const handoff = gate.handoff;
       run.status = "done";
       this.record(run, "hitl_bot_held", { session: sessionId, handoff: handoff?.id ?? "" });
       try {
@@ -1376,7 +1497,7 @@ export class Gateway {
     if (this.mode === "readonly") throw new Error("只读模式不能执行计划，请切换到 auto 或 full 模式");
     const { readApprovedPlan, approvedExecutionTask } = await import("./planMode.ts");
     const approved = readApprovedPlan(this.workdir, digest);
-    return this.send(sessionId, approvedExecutionTask(approved), undefined, gateClass);
+    return this.sendAsync(sessionId, approvedExecutionTask(approved), undefined, gateClass);
   }
 
   // -- gateway 压缩分层（85%） --------------------------------------------
@@ -2577,7 +2698,7 @@ export class Gateway {
     // 缺口 6：连接器状态（供桌面端连接管理页消费；页面本身在 desktop/）。
     // 只返回状态与账号邮箱，不返回任何 token / client_secret。
     if (method === "GET" && path === "/api/connectors") {
-      const gmail = (await import("./connectors/gmail.ts")).getGmailStatus(this.home, this.config);
+      const gmail = await (await import("./connectors/gmail.ts")).getGmailStatusAsync(this.home, this.config);
       this.sendJson(res, 200, {
         connectors: [{
           id: "gmail",
@@ -2824,7 +2945,7 @@ export class Gateway {
       } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
       return;
     }
-    if (method === "GET" && path === "/api/sessions") { this.sendJson(res, 200, this.sessionsView()); return; }
+    if (method === "GET" && path === "/api/sessions") { this.sendJson(res, 200, await this.sessionsViewAsync()); return; }
     // G-P1-37：远端线程操作 API（LangGraph threads.py 借鉴）。读接口认任何
     // 已鉴权调用方；写接口只认机主（owner）与设备 token，账号 user 角色只读
     // （fail-closed：user 角色调写接口直接 403）。
@@ -2970,12 +3091,12 @@ export class Gateway {
       return;
     }
     if (method === "GET" && path === "/api/groups") {
-      this.sendJson(res, 200, { groups: this.groups.listRooms() });
+      this.sendJson(res, 200, { groups: await this.groups.listRoomsAsync() });
       return;
     }
     const groupMatch = /^\/api\/groups\/([a-z][a-z0-9_-]{0,31})$/.exec(path);
     if (method === "GET" && groupMatch) {
-      try { this.sendJson(res, 200, this.groups.get(groupMatch[1]!)); }
+      try { this.sendJson(res, 200, await this.groups.getAsync(groupMatch[1]!)); }
       catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
       return;
     }
@@ -2991,7 +3112,7 @@ export class Gateway {
     if (method === "GET" && path === "/api/mobile/profile") {
       await loadMcpModule().catch(() => null); // 第 75 批：同 /api/settings 预载
       const settings = this.settingsView();
-      const gmail = (await import("./connectors/gmail.ts")).getGmailStatus(this.home, this.config);
+      const gmail = await (await import("./connectors/gmail.ts")).getGmailStatusAsync(this.home, this.config);
       const info = this.info();
       let devices = 0;
       try { devices = this.devices.listDevices().length; } catch { devices = 0; }
@@ -3299,7 +3420,7 @@ export class Gateway {
       if (path === "/api/groups") {
         try {
           const bots = (body["bots"] as BotConfig[] | null | undefined) ?? null;
-          const room = this.groups.create(String(body["id"] ?? ""), String(body["name"] ?? ""), bots);
+          const room = await this.groups.createAsync(String(body["id"] ?? ""), String(body["name"] ?? ""), bots);
           this.sendJson(res, 201, room);
         } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
         return;
@@ -3310,7 +3431,7 @@ export class Gateway {
           const rounds = body["rounds"] === undefined ? 1 : Number(body["rounds"]);
           if (body["async"] === true) {
             // 手机群聊页：不等成员回答完，立刻回 202；回答逐条进群事件流（GET /api/groups/:id/events）。
-            this.groups.get(groupMsgMatch[1]!);
+            await this.groups.getAsync(groupMsgMatch[1]!);
             this.sendGroupAsync(groupMsgMatch[1]!, String(body["text"] ?? ""), rounds);
             // H1：群聊回合也记客户端（202 接受时记，回答是异步跑的）。
             await this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
@@ -3333,7 +3454,7 @@ export class Gateway {
         if (!text) { this.sendError(res, 400, "消息不能为空"); return; }
         if (text.length > MAX_GATEWAY_TEXT_CHARS) { this.sendError(res, 400, `消息最多 ${MAX_GATEWAY_TEXT_CHARS} 字`); return; }
         try {
-          const run = this.send(sid, text, undefined, who === "account" ? "background" : "owner");
+          const run = await this.sendAsync(sid, text, undefined, who === "account" ? "background" : "owner");
           // H1：每条会话回合记是哪个客户端发的（审计 + 最近客户端账本）。
           // send 抛错（409 正在跑）时不记；转人工静默也记——消息确实是这个
           // 客户端发来的，只是 bot 没回。
@@ -3463,11 +3584,11 @@ export class Gateway {
   // -- 总指挥 / 团队 / 群事件（第 1 阶段，docs/chief.md） --------------------
   /** 团队分派：过三道门、拿 lead 租约，起一个 chief 会话（审批照常进手机“待你决定”）。返回会话 id = run_id。 */
   async dispatchTeam(idOrName: string, task: string, gateClass: GateClass = "owner"): Promise<{ run_id: string; team_id: string; epoch: number | null; status: string; error: string }> {
-    const { plan, chiefTask } = await prepareTeamDispatch(this.home, idOrName, task);
+    const { plan, chiefTask } = await prepareTeamDispatchAsync(this.home, idOrName, task);
     const sid = this.newSession();
     this.teamRuns.set(sid, { team_id: plan.team.id, team_name: plan.team.name, chief: plan.chief, epoch: plan.epoch ?? null, task: plan.task, created_at: new Date().toISOString() });
     trimMapFifo(this.teamRuns, 200);
-    const run = this.send(sid, chiefTask, { soulAgent: plan.chief, teamId: plan.team.id, teamEpoch: plan.epoch ?? null, display: plan.task }, gateClass);
+    const run = await this.sendAsync(sid, chiefTask, { soulAgent: plan.chief, teamId: plan.team.id, teamEpoch: plan.epoch ?? null, display: plan.task }, gateClass);
     this.record(run, "team_dispatched", { team_id: plan.team.id, chief: plan.chief, members: plan.members.length, epoch: plan.epoch ?? null });
     return { run_id: sid, team_id: plan.team.id, epoch: plan.epoch ?? null, status: run.status, error: run.error };
   }
@@ -3487,15 +3608,19 @@ export class Gateway {
       .catch((err) => { this.groupEvents.push(roomId, "group_send_failed", { error: err instanceof Error ? err.message : String(err) }); });
   }
 
-  private groupView(roomId: string): Record<string, unknown> {
-    const room = this.groups.get(roomId);
+  /** 第 84/85 批：groupView 全 async——总指挥账本与群房间（含迁移写回）均异步读。 */
+  private async groupViewAsync(roomId: string): Promise<Record<string, unknown>> {
+    const room = await this.groups.getAsync(roomId);
+    return this.groupView(room, await listChiefRunsAsync(this.home, roomId));
+  }
+
+  private groupView(room: Awaited<ReturnType<GroupStore["getAsync"]>>, runs: ChiefRun[]): Record<string, unknown> {
     const keys = assignMascots(room.bots.map((b) => b.id));
-    const runs = listChiefRuns(this.home, roomId);
     return {
       ...room,
       bots: room.bots.map((b) => ({ ...b, mascot: keys[b.id] })),
       chief: runs[0] ?? null,
-      events_next: this.groupEvents.since(roomId, Number.MAX_SAFE_INTEGER).next,
+      events_next: this.groupEvents.since(room.id, Number.MAX_SAFE_INTEGER).next,
     };
   }
 
@@ -3525,7 +3650,7 @@ export class Gateway {
     };
     if (method === "GET" && path === "/api/teams") {
       try {
-        const teams = listTeams(this.home).map((t) => {
+        const teams = (await listTeamsAsync(this.home)).map((t) => {
           const keys = assignMascots(t.members);
           return { ...publicTeam(t), mascots: { chief: "chief", ...keys } };
         });
@@ -3551,7 +3676,7 @@ export class Gateway {
       let idOrName: string;
       try { idOrName = decodeURIComponent(teamMatch[1]!); } catch { this.sendError(res, 400, "路径编码无效"); return true; }
       if (method === "GET" && !teamMatch[2]) {
-        const team = getTeam(this.home, idOrName);
+        const team = await getTeamAsync(this.home, idOrName);
         if (!team) { this.sendError(res, 404, `找不到团队 ${idOrName}`); return true; }
         this.sendJson(res, 200, { ...publicTeam(team), mascots: { chief: "chief", ...assignMascots(team.members) } });
         return true;
@@ -3579,8 +3704,8 @@ export class Gateway {
     }
     if (method === "GET" && path === "/api/chief") {
       try {
-        const { team, candidates } = chiefCandidates(this.home, query.get("team"));
-        const runs = listChiefRuns(this.home).slice(0, 20);
+        const { team, candidates } = await chiefCandidatesAsync(this.home, query.get("team"));
+        const runs = (await listChiefRunsAsync(this.home)).slice(0, 20);
         this.sendJson(res, 200, {
           max: CHIEF_MAX_MEMBERS, permission: CHIEF_PERMISSION,
           team: team ? publicTeam(team) : null, candidates,
@@ -3592,7 +3717,7 @@ export class Gateway {
     if (method === "POST" && path === "/api/chief/proposals") {
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { fail(err); return true; }
-      try { this.sendJson(res, 200, proposeChiefGroup(this.home, body["task"], { team: typeof body["team"] === "string" ? body["team"] : null })); }
+      try { this.sendJson(res, 200, await proposeChiefGroupAsync(this.home, body["task"], { team: typeof body["team"] === "string" ? body["team"] : null })); }
       catch (err) { fail(err); }
       return true;
     }
@@ -3600,7 +3725,7 @@ export class Gateway {
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { fail(err); return true; }
       try {
-        const { run, room } = createChiefGroup(this.home, this.groups, {
+        const { run, room } = await createChiefGroupAsync(this.home, this.groups, {
           task: body["task"], members: body["members"], title: body["title"],
           team: typeof body["team"] === "string" ? body["team"] : null,
         });
@@ -3611,7 +3736,7 @@ export class Gateway {
     }
     const chiefRunMatch = /^\/api\/chief\/runs\/(chief_[0-9a-f]{12})$/.exec(path);
     if (method === "GET" && chiefRunMatch) {
-      const run = getChiefRun(this.home, chiefRunMatch[1]!);
+      const run = await getChiefRunAsync(this.home, chiefRunMatch[1]!);
       if (!run) { this.sendError(res, 404, "没有这个总指挥任务"); return true; }
       this.sendJson(res, 200, run);
       return true;
@@ -3619,13 +3744,13 @@ export class Gateway {
     const gid = /^\/api\/groups\/([a-z][a-z0-9_-]{0,31})\/(plans|events|view)$/.exec(path);
     if (method === "GET" && gid) {
       const roomId = gid[1]!;
-      try { this.groups.get(roomId); } catch (err) { this.sendError(res, 404, err instanceof Error ? err.message : String(err)); return true; }
+      try { await this.groups.getAsync(roomId); } catch (err) { this.sendError(res, 404, err instanceof Error ? err.message : String(err)); return true; }
       if (gid[2] === "plans") {
-        try { this.sendJson(res, 200, { plans: (await import("./groupPlan.ts")).listGroupPlans(this.home, roomId), chief_runs: listChiefRuns(this.home, roomId) }); }
+        try { this.sendJson(res, 200, { plans: (await import("./groupPlan.ts")).listGroupPlans(this.home, roomId), chief_runs: await listChiefRunsAsync(this.home, roomId) }); }
         catch (err) { fail(err); }
         return true;
       }
-      if (gid[2] === "view") { this.sendJson(res, 200, this.groupView(roomId)); return true; }
+      if (gid[2] === "view") { this.sendJson(res, 200, await this.groupViewAsync(roomId)); return true; }
       const since = parseSinceCursor(query);
       if (since === null) { this.sendError(res, 400, "since 须是有限数"); return true; }
       if (query.get("format") === "json") { this.sendJson(res, 200, this.groupEvents.since(roomId, since)); return true; }

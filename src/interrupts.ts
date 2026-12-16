@@ -91,7 +91,7 @@ export function validateInterruptSchema(value: unknown, where = "response_schema
   for (const k of Object.keys(value)) {
     if (k !== "fields") throw new InterruptError(`${where} 里不认的键：${k}（只认 fields）`);
   }
-  const fields = value.fields;
+  const fields = value["fields"];
   if (!Array.isArray(fields)) throw new InterruptError(`${where}.fields 须是一个列表`);
   if (fields.length > MAX_SCHEMA_FIELDS) {
     throw new InterruptError(`${where}.fields 最多 ${MAX_SCHEMA_FIELDS} 个，现有 ${fields.length} 个`);
@@ -105,27 +105,27 @@ export function validateInterruptSchema(value: unknown, where = "response_schema
         throw new InterruptError(`${where}.fields 里的字段不认的键：${k}（只认 name / type / required / description）`);
       }
     }
-    const name = raw.name;
+    const name = raw["name"];
     if (typeof name !== "string" || !FIELD_NAME_RE.test(name)) {
       throw new InterruptError(`${where}.fields 里的字段名须是小写字母开头、只含小写字母数字下划线（≤32 字），现有：${JSON.stringify(name)}`);
     }
     if (seen.has(name)) throw new InterruptError(`${where}.fields 里的字段名重复：${name}`);
     seen.add(name);
-    const type = raw.type;
+    const type = raw["type"];
     if (type !== "string" && type !== "number" && type !== "boolean") {
       throw new InterruptError(`${where}.fields 里字段 ${name} 的 type 只认 string / number / boolean，现有：${JSON.stringify(type)}`);
     }
-    if (raw.required !== undefined && typeof raw.required !== "boolean") {
+    if (raw["required"] !== undefined && typeof raw["required"] !== "boolean") {
       throw new InterruptError(`${where}.fields 里字段 ${name} 的 required 只认 true / false`);
     }
-    if (raw.description !== undefined && (typeof raw.description !== "string" || raw.description.length > 200)) {
+    if (raw["description"] !== undefined && (typeof raw["description"] !== "string" || raw["description"].length > 200)) {
       throw new InterruptError(`${where}.fields 里字段 ${name} 的 description 须是 ≤200 字的字符串`);
     }
     out.push({
       name,
       type,
-      ...(raw.required !== undefined ? { required: raw.required } : {}),
-      ...(raw.description !== undefined ? { description: raw.description } : {}),
+      ...(raw["required"] !== undefined ? { required: raw["required"] } : {}),
+      ...(raw["description"] !== undefined ? { description: raw["description"] } : {}),
     });
   }
   return { fields: out };
@@ -138,13 +138,13 @@ export function validateInterruptSpec(value: unknown, where: string): InterruptS
     if (k !== "prompt" && k !== "schema") throw new InterruptError(`${where} 里不认的键：${k}（只认 prompt / schema）`);
   }
   const out: InterruptSpec = {};
-  if (value.prompt !== undefined) {
-    if (typeof value.prompt !== "string" || value.prompt.length < 1 || value.prompt.length > MAX_PROMPT_CHARS) {
+  if (value["prompt"] !== undefined) {
+    if (typeof value["prompt"] !== "string" || value["prompt"].length < 1 || value["prompt"].length > MAX_PROMPT_CHARS) {
       throw new InterruptError(`${where}.prompt 须是 1–${MAX_PROMPT_CHARS} 字的字符串`);
     }
-    out.prompt = value.prompt;
+    out.prompt = value["prompt"];
   }
-  if (value.schema !== undefined) out.schema = validateInterruptSchema(value.schema, `${where}.schema`);
+  if (value["schema"] !== undefined) out.schema = validateInterruptSchema(value["schema"], `${where}.schema`);
   return out;
 }
 
@@ -209,7 +209,7 @@ function readLedger(home: string): HumanInterrupt[] {
     if (!Array.isArray(raw)) throw new Error("not an array");
     const items: HumanInterrupt[] = [];
     for (const it of raw) {
-      if (!isRecord(it) || typeof it.id !== "string" || typeof it.runId !== "string") continue;
+      if (!isRecord(it) || typeof it["id"] !== "string" || typeof it["runId"] !== "string") continue;
       items.push(it as unknown as HumanInterrupt);
     }
     return items;

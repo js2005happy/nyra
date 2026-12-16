@@ -108,7 +108,7 @@ export function isKnowledgeVectorEnabled(home: string): boolean {
 
 /** 扩展路径：环境变量优先于配置文件；两边都没配就不尝试加载扩展。 */
 export function resolveVecExtensionPath(cfg: KnowledgeVectorsConfig): string | undefined {
-  const env = process.env.NYRA_SQLITE_VEC_PATH;
+  const env = process.env["NYRA_SQLITE_VEC_PATH"];
   if (typeof env === "string" && env.trim()) return env.trim();
   return cfg.vecExtensionPath;
 }
@@ -394,7 +394,7 @@ export async function recordKbVectorEvent(
   text: string,
   runId: string | null = null,
 ): Promise<{ channel: "events" | "evidence" | "none"; path?: string }> {
-  const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   if (runId) {
     for (const sub of ["runs", "tasks"]) {
       const baseDir = join(h, sub);
@@ -408,7 +408,7 @@ export async function recordKbVectorEvent(
   }
   try {
     const path = new EvidenceStore(join(h, "evidence"), "knowledge-vectors").save(
-      type, `knowledge://${String(fields.base ?? "")}`, text, null,
+      type, `knowledge://${String(fields["base"] ?? "")}`, text, null,
     );
     return { channel: "evidence", path };
   } catch {

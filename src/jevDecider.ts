@@ -93,9 +93,9 @@ export function parseJevResponse(response: unknown, input: DeciderInput): Decide
   if (typeof response !== "object" || response === null) return null;
   const answers = (response as { answers?: Record<string, unknown> }).answers;
   if (!answers) return null;
-  const fits = answers.fits as JevNoulAnswer | undefined;
+  const fits = answers["fits"] as JevNoulAnswer | undefined;
   if (fits && typeof fits.noul === "number" && fits.noul < 0.5) return null;
-  const pick = answers.pick as JevChoiceAnswer | undefined;
+  const pick = answers["pick"] as JevChoiceAnswer | undefined;
   if (!pick || pick.type !== "choice" || typeof pick.choice !== "string") return null;
   const option = input.options.find((o) => o.id === pick.choice);
   if (!option) return null;

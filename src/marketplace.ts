@@ -26,7 +26,6 @@
 // 后端第一阶段是静态策展仓库（nyra-community，git + 本地 index.json，无服务
 // 端、无账号、无支付）：客户端用本地目录或 git clone 拉取，绝不自动更新、
 // 绝不静默拉取。star 过 500 或周活过 100 才加服务端与交流群（第二阶段，不做）。
-import { execFileSync } from "node:child_process";
 import {
   existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
   renameSync, rmSync, statSync, copyFileSync, openSync, writeSync,
@@ -35,7 +34,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename, relative } from "node:path";
 import { checkPanelSelfContained, verifyStagedPlugin, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
-import { installPlugin, installPluginAsync, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommit, gitHeadCommitAsync, gitProcessEnv, pluginTreeHash, runGitAsync, gitCloneFailureDetail, GIT_CLONE_TIMEOUT_MS, type InstallResult as PluginInstallResult } from "./plugins.ts";
+import { installPluginAsync, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommitAsync, gitProcessEnv, pluginTreeHash, runGitAsync, gitCloneFailureDetail, GIT_CLONE_TIMEOUT_MS, type InstallResult as PluginInstallResult } from "./plugins.ts";
 import {
   diffMarketIndexPins, normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin, shortPin,
   type MarketEntryDrift, type MarketEntryPinSnapshot, type SignaturePin,
@@ -288,7 +287,7 @@ function sourceNameFromInput(input: string): string {
 }
 
 /**
- * B5：是不是单个 Bot 的 git 地址（与 addMarketSource 的判定同款，
+ * B5：是不是单个 Bot 的 git 地址（与市场源登记的判定同款，
  * 另接受 file:// 本地地址——测试用本地仓库，不联网；裸 .zip 不接受，
  * 中央短链服务不建，git 地址本身就是链接）。
  */
@@ -357,10 +356,9 @@ function planAddMarketSource(home: string, input: string): AddMarketSourcePlan {
 
 /**
  * 第 74 批：登记/执行同进程重入守卫（口径同第 72 批 foreignBranch
- * claim）。同步版靠阻塞事件循环天然串行，async 版 await clone /
- * rev-parse 期间同名登记或同条目安装/更新可交错（双 clone 同一
- * dest、账本互相覆盖），故 claim 后才放行；同步版也查同一张表，
- * 挡住 async 在飞时混入同步调用。跨进程竞态仍是既有边界（账本
+ * claim）。async 版 await clone / rev-parse 期间同名登记或同条目
+ * 安装/更新可交错（双 clone 同一 dest、账本互相覆盖），故 claim
+ * 后才放行，挡住 async 在飞时混入同名调用。跨进程竞态仍是既有边界（账本
  * 无文件锁，本批不扩）。
  */
 const marketInFlight = new Set<string>();
@@ -419,56 +417,9 @@ function finishAddMarketSource(home: string, source: MarketSource): MarketSource
 }
 
 /**
- * @deprecated 第 75 批登记：同步兼容版，git clone/rev-parse 走
- * execFileSync 会阻塞事件循环（clone 上限 60 秒）。生产 async 链路
- * 一律用 addMarketSourceAsync；本版仅保留给同步契约调用方与测试。
- */
-export function addMarketSource(home: string, input: string): MarketSource {
-  const { trimmed, isGit, name } = planAddMarketSource(home, input);
-  const release = claimMarketOperation(
-    `${home}\0source\0${name}`, `市场源 ${name} 正在登记，不能重复操作`,
-  );
-  try {
-    let source: MarketSource;
-    if (isGit) {
-      const dest = join(marketplaceSourcesDir(home), name);
-      if (existsSync(dest)) throw new MarketplaceError(`市场源目录已存在：${dest}（先删掉再登记）`);
-      mkdirSync(marketplaceSourcesDir(home), { recursive: true });
-      try {
-        execFileSync("git", ["clone", "--depth", "1", "--", trimmed, dest], {
-          timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
-          // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
-          env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
-        });
-      } catch (err: unknown) {
-        try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
-        throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
-      }
-      // 第 72 批：clone 完立刻记确切 commit（源 pin）；解析不出说明
-      // 拉到的不是正常仓库，fail-closed 不登记（旧口径不记 commit，
-      // 源内容之后被换也无从比对）。
-      const commit = gitHeadCommit(dest);
-      if (!commit) {
-        try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
-        throw new MarketplaceError(`市场源解析不出确切 commit，拒绝登记（无 pin 不登记）：${trimmed}`);
-      }
-      source = { name, kind: "git", path: dest, url: trimmed, added_at: new Date().toISOString(), commit };
-    } else {
-      const dir = assertLocalMarketSourceDir(trimmed);
-      // 第 72 批：本地源若本身是 git 仓库根，同样记 commit 做 pin。
-      const localCommit = gitHeadCommit(dir);
-      source = { name, kind: "local", path: dir, added_at: new Date().toISOString(), ...(localCommit ? { commit: localCommit } : {}) };
-    }
-    return finishAddMarketSource(home, source);
-  } finally {
-    release();
-  }
-}
-
-/**
- * addMarketSource 的 async 版（第 74 批）：clone 与 rev-parse 走
+ * 市场源登记（第 74 批 async 版）：clone 与 rev-parse 走
  * runGitAsync / gitHeadCommitAsync（进程组升级杀 + 信号登记），
- * 超时/env/错误文案与同步版同口径。
+ * 超时/env/错误文案口径不变。第 82 批退役同步兼容版（生产调用方清零、测试已迁 async）。
  */
 export async function addMarketSourceAsync(home: string, input: string): Promise<MarketSource> {
   const { trimmed, isGit, name } = planAddMarketSource(home, input);
@@ -494,7 +445,7 @@ export async function addMarketSourceAsync(home: string, input: string): Promise
         try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
         throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
       }
-      // 第 72 批：clone 完立刻记确切 commit（源 pin），解析不出 fail-closed（同同步版）。
+      // 第 72 批：clone 完立刻记确切 commit（源 pin），解析不出 fail-closed。
       const commit = await gitHeadCommitAsync(dest, "market-git");
       if (!commit) {
         try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -962,21 +913,9 @@ function sortListedEntries(out: ListedEntry[]): ListedEntry[] {
 }
 
 /**
- * @deprecated 第 75 批登记：同步兼容版。每个机器人条目的 Bot Ready
- * 校验含同步 rev-parse，条目多时逐个阻塞事件循环。生产 async 链路
- * （CLI list、模型工具、网关公开列表）一律用 listMarketEntriesAsync；
- * 本版仅保留给同步契约调用方与测试，评分/排序口径与 async 版一致。
- */
-export function listMarketEntries(home: string, opts?: { query?: string | undefined; source?: string | undefined }): ListedEntry[] {
-  return sortListedEntries(collectMarketEntryDirs(home, opts).map(({ entry, source, dir }) => ({
-    entry, source, botReady: computeBotReadyForDir(entry, dir),
-  })));
-}
-
-/**
- * listMarketEntries 的 async 版（第 75 批）：Bot Ready 校验里的
+ * 市场条目列表（第 75 批 async 版）：Bot Ready 校验里的
  * rev-parse 走 computeBotReadyForDirAsync，不阻塞事件循环；逐条串行
- * 评分（不并行拉起一堆 git 子进程），过滤/越界拒绝/排序同同步版。
+ * 评分（不并行拉起一堆 git 子进程），过滤/越界拒绝/排序口径不变。
  */
 export async function listMarketEntriesAsync(
   home: string,
@@ -1244,20 +1183,7 @@ function listEntryFiles(dir: string): string[] {
  * 漂移）；.git 已删（单 Bot URL 临时克隆）才用登记/克隆时记的。
  * 都核实不了回 null，声明了 commit 的条目据此 fail-closed。
  */
-/**
- * @deprecated 第 75 批登记：同步兼容版，源目录有 .git 时同步
- * rev-parse 阻塞事件循环。生产 async 链路用
- * resolveMarketSourceCommitAsync；本版仅供同步契约调用方与测试，
- * 且只被同步版 verify/assertPrepared 内部使用。
- */
-export function resolveMarketSourceCommit(resolved: ResolvedEntry): string | null {
-  if (existsSync(join(resolved.source.path, ".git"))) {
-    return gitHeadCommit(resolved.source.path);
-  }
-  return normalizeCommitSha(resolved.source.commit ?? null);
-}
-
-/** resolveMarketSourceCommit 的 async 版（第 74 批）：rev-parse 走 async，语义同同步版。 */
+/** 源 commit 解析（第 74 批 async 版）：rev-parse 走 async，语义不变。 */
 export async function resolveMarketSourceCommitAsync(resolved: ResolvedEntry): Promise<string | null> {
   if (existsSync(join(resolved.source.path, ".git"))) {
     return gitHeadCommitAsync(resolved.source.path, "market-git");
@@ -1321,17 +1247,7 @@ export function isValidSkillName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name);
 }
 
-/**
- * @deprecated 第 75 批登记：同步兼容版，源 commit 解析走同步
- * rev-parse。生产 async 链路用 verifyMarketplaceEntryAsync；本版
- * 仅供同步契约调用方与测试，且只被同步版 computeBotReadyForDir
- * 内部使用。校验判定与文案与 async 版一致。
- */
-export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerification {
-  return verifyMarketplaceEntryWithCommit(resolved, resolveMarketSourceCommit(resolved));
-}
-
-/** verifyMarketplaceEntry 的 async 版（第 74 批）：源 commit 的 rev-parse 走 async，其余校验同同步版。 */
+/** 条目校验（第 74 批 async 版）：源 commit 的 rev-parse 走 async，其余校验口径不变。 */
 export async function verifyMarketplaceEntryAsync(resolved: ResolvedEntry): Promise<EntryVerification> {
   return verifyMarketplaceEntryWithCommit(resolved, await resolveMarketSourceCommitAsync(resolved));
 }
@@ -1767,7 +1683,7 @@ function botReadyEarlyResult(entry: MarketEntryMeta): BotReady | null {
     return { score: 0, missing: ["模板不参与 Bot Ready 评分（须试跑 + 人工确认后才激活）"] };
   }
   // 缺口 44 深化：连接器包也不参与评分——它的“就绪”是安装授权 + 流程试跑，
-  // 不是静态分（包本身的完整性由 verifyMarketplaceEntry 的 connector 分支验）。
+  // 不是静态分（包本身的完整性由条目校验的 connector 分支验）。
   if (entry.kind === "connector") {
     return { score: 0, missing: ["连接器不参与 Bot Ready 评分（须安装授权 + 试跑流程后才可用）"] };
   }
@@ -1812,29 +1728,7 @@ function botBotReadySignals(
   };
 }
 
-/**
- * 列表用的评分：只读索引元数据 + 条目文件（不调模型、不联网）。
- * @deprecated 第 75 批登记：同步兼容版。技能/模板/连接器条目纯
- * 本地文件 IO；机器人条目校验含同步 rev-parse，会阻塞事件循环。
- * 生产 async 链路用 computeBotReadyForDirAsync（或
- * listMarketEntriesAsync）；本版仅供同步契约调用方与测试，
- * 评分口径与 async 版一致（不做缓存读数，避免评分悄悄过期）。
- */
-export function computeBotReadyForDir(entry: MarketEntryMeta, dir: string): BotReady {
-  const early = botReadyEarlyResult(entry);
-  if (early) return early;
-  let signals = { skillsOk: false, toolsKnown: true, scanHits: 0 };
-  try {
-    signals = entry.kind === "skill"
-      ? { ...skillBotReadySignals(entry, dir), toolsKnown: true }
-      : botBotReadySignals(entry, dir, verifyMarketplaceEntry({ entry, source: { name: "", kind: "local", path: dirname(dir), added_at: "" }, dir }));
-  } catch {
-    signals = { ...signals, skillsOk: false };
-  }
-  return botReadyFromSignals(entry, dir, signals);
-}
-
-/** computeBotReadyForDir 的 async 版（第 74 批）：机器人条目校验里的 rev-parse 走 async，评分口径同同步版。 */
+/** Bot Ready 评分（第 74 批 async 版）：机器人条目校验里的 rev-parse 走 async，评分口径不变。 */
 export async function computeBotReadyForDirAsync(entry: MarketEntryMeta, dir: string): Promise<BotReady> {
   const early = botReadyEarlyResult(entry);
   if (early) return early;
@@ -2361,19 +2255,7 @@ export function writeEnvExample(destDir: string, manifest: BotManifest): void {
 }
 
 /** 确认后才执行安装：写文件 → 账本 → 事件（事件写失败不破坏安装）。 */
-/**
- * 第 72 批：execute 前复核确认绑定的内容哈希与源 commit——
- * prepare→execute 之间源内容被换（第 53 批登记的未冻结面）即
- * 拒绝，重新走三道门+确认，不装与确认不一致的内容。
- * prepared 没带绑定字段（旧调用方手拼）时跳过，兼容既有路径。
- */
-function assertPreparedContentUnchanged(prepared: InstallPrepared): void {
-  const checked = checkPreparedContentHash(prepared);
-  if (!checked) return;
-  assertPreparedCommitUnchanged(prepared, checked.nowHash, resolveMarketSourceCommit(checked.resolved));
-}
-
-/** assertPreparedContentUnchanged 的 async 版（第 74 批）：源 commit 的 rev-parse 走 async，判定顺序同同步版。 */
+/** 确认绑定复核（第 74 批 async 版）：源 commit 的 rev-parse 走 async，判定顺序不变。 */
 async function assertPreparedContentUnchangedAsync(prepared: InstallPrepared): Promise<void> {
   const checked = checkPreparedContentHash(prepared);
   if (!checked) return;
@@ -2422,31 +2304,9 @@ interface ExecuteInstallOutcome {
 }
 
 /**
- * @deprecated 第 75 批登记：同步兼容版，确认复核与机器人插件安装
- * 含同步 rev-parse。生产 async 链路（CLI/模型工具）已全部用
- * executeMarketplaceInstallAsync；本版仅供同步契约调用方与测试。
- */
-export function executeMarketplaceInstall(
-  home: string,
-  prepared: InstallPrepared,
-  opts?: ExecuteMarketplaceInstallOptions,
-): InstallResult {
-  const release = claimMarketOperation(
-    `${home}\0entry\0${prepared.entry.name}`,
-    `市场条目 ${prepared.entry.name} 正在安装或更新，不能重复操作`,
-  );
-  try {
-    assertPreparedContentUnchanged(prepared);
-    return finishExecuteMarketplaceInstall(home, prepared, opts, executeInstallOutcomeSync(home, prepared, opts));
-  } finally {
-    release();
-  }
-}
-
-/**
- * executeMarketplaceInstall 的 async 版（第 74 批）：确认复核的
+ * 市场安装执行（第 74 批 async 版）：确认复核的
  * rev-parse 与机器人插件安装的 rev-parse 走 async（进程组升级杀
- * + 信号登记），其余写盘/账本段与同步版共用，语义/文案不变。
+ * + 信号登记），其余写盘/账本段共用，语义/文案不变。
  */
 export async function executeMarketplaceInstallAsync(
   home: string,
@@ -2461,14 +2321,14 @@ export async function executeMarketplaceInstallAsync(
     await assertPreparedContentUnchangedAsync(prepared);
     const outcome = prepared.entry.kind === "bot"
       ? await installBotEntryAsync(home, prepared)
-      : executeInstallOutcomeSync(home, prepared, opts);
+      : executeInstallOutcomeLocal(home, prepared, opts);
     return finishExecuteMarketplaceInstall(home, prepared, opts, outcome);
   } finally {
     release();
   }
 }
 
-function executeInstallOutcomeSync(
+function executeInstallOutcomeLocal(
   home: string, prepared: InstallPrepared, opts?: ExecuteMarketplaceInstallOptions,
 ): ExecuteInstallOutcome {
   const entry = prepared.entry;
@@ -2514,7 +2374,7 @@ function executeInstallOutcomeSync(
       installedPath: join(templatesDir(home), ledgerEntry.file),
     };
   }
-  return installBotEntrySync(home, prepared);
+  throw new MarketplaceError(`机器人条目安装走 async 链路：${entry.name}`);
 }
 
 function requireBotManifest(prepared: InstallPrepared, verb: "安装" | "更新"): BotManifest {
@@ -2557,24 +2417,11 @@ function finishBotEntryInstall(
   };
 }
 
-function installBotEntrySync(home: string, prepared: InstallPrepared): ExecuteInstallOutcome {
-  const manifest = requireBotManifest(prepared, "安装");
-  const staged = stageAndVerifyBotEntry(prepared, manifest, "安装");
-  try {
-    // H6：市场安装是用户显式重装（墓碑由市场账本另管，update 仍拒绝
-    // 复活已卸载条目），所以这里带 force；插件自身的墓碑由这次安装清掉。
-    const install = installPlugin(home, staged.dir, { force: true });
-    return finishBotEntryInstall(home, prepared, manifest, install);
-  } finally {
-    staged.cleanup();
-  }
-}
-
 async function installBotEntryAsync(home: string, prepared: InstallPrepared): Promise<ExecuteInstallOutcome> {
   const manifest = requireBotManifest(prepared, "安装");
   const staged = stageAndVerifyBotEntry(prepared, manifest, "安装");
   try {
-    // H6：同同步版带 force（见 installBotEntrySync）。
+    // H6：带 force（市场安装是用户显式重装，墓碑由市场账本另管）。
     const install = await installPluginAsync(home, staged.dir, { force: true });
     return finishBotEntryInstall(home, prepared, manifest, install);
   } finally {
@@ -2679,7 +2526,7 @@ function finishExecuteMarketplaceInstall(
 //
 // 两类所有权：作者域（技能、bot.json、routines.json、面板）替换，
 // 用户域（你改过的文件、记忆、会话、.env）永不碰。
-//  - 锁定文件（技能/面板）：installPlugin 的 curator lock——改过就保留。
+//  - 锁定文件（技能/面板）：插件安装的 curator lock——改过就保留。
 //  - bot.json：新版为准，但 mode 取“已装 mode 与新版 mode 里更严的那个”
 //    （更新永不悄悄放宽权限；readonly < auto）。
 //  - routines.json：按 routine 名合并——新版里的定义刷新、你自己加的
@@ -2910,41 +2757,8 @@ function noUpdateResult(plan: MarketUpdatePlan): MarketUpdateResult {
 }
 
 /**
- * @deprecated 第 75 批登记：同步兼容版，确认复核与插件安装含同步
- * rev-parse。生产 async 链路（CLI）已用
- * executeMarketplaceUpdateAsync；本版仅供同步契约调用方与测试。
- */
-export function executeMarketplaceUpdate(
-  home: string,
-  plan: MarketUpdatePlan,
-  opts?: ExecuteMarketplaceUpdateOptions,
-): MarketUpdateResult {
-  if (!plan.needsUpdate || !plan.prepared) return noUpdateResult(plan);
-  const release = claimMarketOperation(
-    `${home}\0entry\0${plan.name}`,
-    `市场条目 ${plan.name} 正在安装或更新，不能重复操作`,
-  );
-  try {
-    const prepared = plan.prepared;
-    // 第 72 批：更新同样复核确认绑定的内容哈希/commit，确认后被换即拒绝。
-    assertPreparedContentUnchanged(prepared);
-    const newManifest = requireBotManifest(prepared, "更新");
-    const staged = stageAndVerifyBotEntry(prepared, newManifest, "更新");
-    let install: PluginInstallResult;
-    try {
-      install = installPlugin(home, staged.dir);
-    } finally {
-      staged.cleanup();
-    }
-    return finishExecuteMarketplaceUpdate(home, plan, prepared, newManifest, install, opts);
-  } finally {
-    release();
-  }
-}
-
-/**
- * executeMarketplaceUpdate 的 async 版（第 74 批）：确认复核与
- * 插件安装的 rev-parse 走 async，其余合并/账本段与同步版共用。
+ * 市场更新执行（第 74 批 async 版）：确认复核与
+ * 插件安装的 rev-parse 走 async，其余合并/账本段共用。
  */
 export async function executeMarketplaceUpdateAsync(
   home: string,
@@ -3553,18 +3367,7 @@ export interface MarketplacePublicView {
   installed: { item_name: string; kind: string; version: string; source: string; installed_at: string; status: string; bot_ready: number }[];
 }
 
-/**
- * 网关 GET /api/marketplace：只给公开元数据，不含绝对路径与正文。
- * @deprecated 第 75 批登记：同步兼容版，内部走同步 listMarketEntries
- * （机器人条目逐个同步 rev-parse，网关请求期间阻塞事件循环）。
- * 网关 async handler 应改用 listMarketplacePublicAsync；本版仅供
- * 同步契约调用方与测试，视图形状与 async 版一致。
- */
-export function listMarketplacePublic(home: string): MarketplacePublicView {
-  return marketplacePublicView(home, listMarketEntries(home));
-}
-
-/** listMarketplacePublic 的 async 版（第 75 批）：条目评分走 async，不阻塞网关事件循环。 */
+/** 网关公开列表（第 75 批 async 版）：条目评分走 async，不阻塞网关事件循环。 */
 export async function listMarketplacePublicAsync(home: string): Promise<MarketplacePublicView> {
   return marketplacePublicView(home, await listMarketEntriesAsync(home));
 }

@@ -22,14 +22,21 @@
 
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { mkdirSync, openSync, writeSync, closeSync, fsyncSync, renameSync, rmSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import {
+  access as accessAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  open as openAsync, readFile as readFileAsync, realpath as realpathAsync,
+  rename as renameAsync, rm as rmAsync, stat as statAsync,
+  writeFile as writeFileAsync,
+} from "node:fs/promises";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { isKnownChecker, runChecker, type CheckerInput } from "./checkers.ts";
-import { recordEvidence, TrustLadderError } from "./trustLadder.ts";
+import { isKnownChecker, runChecker, runCheckerAsync, type CheckerInput } from "./checkers.ts";
+import { recordEvidence, recordEvidenceAsync, TrustLadderError } from "./trustLadder.ts";
 import { RunStore } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { appendLedgerLine } from "./resourceLimits.ts";
+import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
+import { FileLockError, acquireFileLock, isPidAlive } from "./fileLock.ts";
 
 export class HandoverContractError extends Error {
   constructor(message: string) {
@@ -179,12 +186,22 @@ export function loadHandoverContractStore(home: string): HandoverContractStore {
   return raw as HandoverContractStore;
 }
 
-export function saveHandoverContractStore(home: string, store: HandoverContractStore): void {
+/** saveHandoverContractStore 内核：调用方须持契约账本锁（第 92 批）。 */
+function saveHandoverContractStoreLocked(home: string, store: HandoverContractStore): void {
   atomicWriteJson(handoverContractsPath(home), store);
 }
 
-/** 交接契约审计（append-only 0600；写失败返回 false，不抛错、不拦验收本身）。 */
-export function appendHandoverContractAudit(home: string, entry: Record<string, unknown>): boolean {
+/**
+ * 整表落盘（第 92 批起取契约账本锁，与 async 写面同一把）：
+ * 同进程 async 持锁时立即明示放弃（见门闸口径），跨进程有界
+ * 等待超时 fail-closed 抛 FileLockError，不静默覆盖。
+ */
+export function saveHandoverContractStore(home: string, store: HandoverContractStore): void {
+  withContractLockSync(home, () => saveHandoverContractStoreLocked(home, store));
+}
+
+/** appendHandoverContractAudit 内核：调用方须持契约账本锁（第 92 批）。 */
+function appendHandoverContractAuditLocked(home: string, entry: Record<string, unknown>): boolean {
   try {
     const path = join(home, HANDOVER_CONTRACT_AUDIT_FILE);
     mkdirSync(dirname(path), { recursive: true });
@@ -195,6 +212,481 @@ export function appendHandoverContractAudit(home: string, entry: Record<string, 
     warnAuditWriteFailure("handover-contract-audit.jsonl", err);
     return false;
   }
+}
+
+/**
+ * 交接契约审计（append-only 0600；写失败返回 false，不抛错、
+ * 不拦验收本身）。第 92 批起取契约账本锁与 async 写面串行；
+ * 拿不到锁同样按写失败返回 false 并警告（fail-closed：没写
+ * 进去就明示，不假装记上了）。
+ */
+export function appendHandoverContractAudit(home: string, entry: Record<string, unknown>): boolean {
+  try {
+    return withContractLockSync(home, () => appendHandoverContractAuditLocked(home, entry));
+  } catch (err) {
+    warnAuditWriteFailure("handover-contract-audit.jsonl", err);
+    return false;
+  }
+}
+
+// ---- 第 91 批：async 等价面（90 批登记 handoverContract 无 async 原语） ----
+// 账本/审计/交付物核对走 fs/promises 真 async IO；判定核心（校验、
+// 挂包、验收结论、打回文案）与同步版共用纯函数，文案/fail-closed
+// 口径逐字一致。同步面保留兼容（标 @deprecated，同步调用方未切
+// 登记残余）。第 92 批：checker 注册表（runCheckerAsync）与信任
+// 阶梯（recordEvidenceAsync）async 原语已出，check async 面已切；
+// scheduleCoalescedFsync 仍同步登记（与 writeGate async 面同口径）。
+
+async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> {
+  await mkdirAsync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2) + "\n", "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    await renameAsync(tmp, path);
+  } catch (err: unknown) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+/** loadHandoverContractStore 的 async 等价（第 91 批）：不存在返回空库、
+ * 损坏先备份（rename）再抛错口径与同步版逐字一致。 */
+export async function loadHandoverContractStoreAsync(home: string): Promise<HandoverContractStore> {
+  const path = handoverContractsPath(home);
+  try {
+    await accessAsync(path);
+  } catch {
+    return { version: 1, contracts: [] };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch (err: unknown) {
+    const backup = `${path}.corrupt-${Date.now()}`;
+    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    throw new HandoverContractError(`交接契约账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as HandoverContractStore).contracts)) {
+    const backup = `${path}.corrupt-${Date.now()}`;
+    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    throw new HandoverContractError(`交接契约账本格式无效，已备份到 ${backup}`);
+  }
+  return raw as HandoverContractStore;
+}
+
+/** saveHandoverContractStoreAsync 内核：调用方须持契约账本锁（第 92 批）。 */
+async function saveHandoverContractStoreAsyncLocked(home: string, store: HandoverContractStore): Promise<void> {
+  await atomicWriteJsonAsync(handoverContractsPath(home), store);
+}
+
+/** saveHandoverContractStore 的 async 等价（第 91 批；第 92 批起
+ * 独立调用取契约账本锁），口径同同步版。 */
+export async function saveHandoverContractStoreAsync(home: string, store: HandoverContractStore): Promise<void> {
+  await withContractLockAsync(home, () => saveHandoverContractStoreAsyncLocked(home, store));
+}
+
+/** appendHandoverContractAuditAsync 内核：调用方须持契约账本锁（第 92 批）。 */
+async function appendHandoverContractAuditAsyncLocked(home: string, entry: Record<string, unknown>): Promise<boolean> {
+  try {
+    const path = join(home, HANDOVER_CONTRACT_AUDIT_FILE);
+    await mkdirAsync(dirname(path), { recursive: true });
+    await appendLedgerLineAsync(path, JSON.stringify({ at: nowIso(), ...entry }));
+    scheduleCoalescedFsync(path);
+    return true;
+  } catch (err) {
+    warnAuditWriteFailure("handover-contract-audit.jsonl", err);
+    return false;
+  }
+}
+
+/** appendHandoverContractAudit 的 async 等价（第 91 批；第 92 批起
+ * 独立调用取契约账本锁，拿不到锁返回 false 并警告），口径同同步版。 */
+export async function appendHandoverContractAuditAsync(home: string, entry: Record<string, unknown>): Promise<boolean> {
+  try {
+    return await withContractLockAsync(home, () => appendHandoverContractAuditAsyncLocked(home, entry));
+  } catch (err) {
+    warnAuditWriteFailure("handover-contract-audit.jsonl", err);
+    return false;
+  }
+}
+
+// ---- 第 92 批：契约 sync/async 并发写竞态收口（91 批登记残余） ----
+// 91 批 async 写面套了契约账本目录锁、同步写者不取锁：sync 的
+// 读-改-写能插进 async 临界区的 await 缝里丢更新，跨进程 sync
+// 写者之间同样 last-writer-wins。本批同步写者（create/link/
+// check/resolve/close 与整表 save/审计 append 独立调用）取与
+// async 写面同一把目录锁（.handover-contracts.lock）。
+// 同步取锁不能死锁，口径同 vault 门闸（第 87 批）：目录锁之上
+// 加同进程门闸登记——
+// - async 持锁（临界区里有 await）时同步面立即抛 FileLockError
+//   明示放弃：同步等待必然堵事件循环、让持锁方无法推进，等满
+//   超时也只是同一失败晚 10 秒；也不把活锁当 stale 回收；
+// - 同步持锁时 async 面 FIFO 有界排队，释放转交队首唤醒；
+// - 同步重入立即明示不可重入；async 重入不做检测，靠有界
+//   超时明示（同 vault 残余）；
+// - 门闸排队与跨进程目录锁轮询共用同一总预算，超时 fail-
+//   closed 抛 FileLockError，文案区分同进程异步/同步占用、
+//   同进程遗留锁目录与另一进程占用，sync/async 两面一致；
+// - 拿到门闸后仍须拿目录锁才进临界区，跨进程互斥与 stale
+//   回收口径不变，门闸不替代、不绕过它。
+// 门闸键按账本目录规范化（已存在祖先 realpath + 不存在尾段
+// 词法拼，相对/.. /尾斜杠/已存在符号链接别名同键，建目录
+// 前后不漂移；win32/darwin 大小写折叠）。残余：悬空符号
+// 链接、bind mount 等非路径层别名不在归一范围，退回目录锁
+// 有界等待、超时明示，不死锁；绕过本模块直接对
+// "handover-contracts" 用 fileLock 的同进程代码不在门闸登记
+// 内（仓内无此用法）；读侧（get/list/load）不取锁——账本
+// rename 原子写读不到撕裂，损坏备份 rename 与写者的竞态
+// 是既有残余，不在本批范围。
+
+/**
+ * 拿契约账本锁的总等待上限（毫秒，第 92 批）：同进程门闸
+ * 排队与跨进程目录锁轮询共用同一预算；同步面撞同进程
+ * async 持锁不走等待（立即明示放弃）。
+ */
+export const HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS = 10_000;
+
+type ContractLockHolderKind = "sync" | "async";
+interface ContractLockWaiter {
+  settled: boolean;
+  grant: () => void;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+interface ContractLockGate {
+  holder: ContractLockHolderKind | null;
+  waiters: ContractLockWaiter[];
+}
+const contractLockGates = new Map<string, ContractLockGate>();
+
+function contractLockGateKey(home: string): string {
+  let cur = resolve(home);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync.native(cur);
+      const canonical = tail.length > 0 ? join(real, ...tail) : real;
+      const key = join(canonical, ".handover-contracts.lock");
+      return process.platform === "win32" || process.platform === "darwin" ? key.toLowerCase() : key;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const parent = dirname(cur);
+      if ((code === "ENOENT" || code === "ENOTDIR") && parent !== cur) {
+        tail.unshift(basename(cur));
+        cur = parent;
+        continue;
+      }
+      throw new FileLockError(
+        `交接契约账本锁目录路径无法规范化（${code ?? "未知错误"}），已放弃拿锁，以免同进程门闸键不一致破坏互斥；检查账本目录权限后重试。`,
+      );
+    }
+  }
+}
+
+function contractLockGateFor(home: string): { key: string; gate: ContractLockGate } {
+  const key = contractLockGateKey(home);
+  let gate = contractLockGates.get(key);
+  if (!gate) {
+    gate = { holder: null, waiters: [] };
+    contractLockGates.set(key, gate);
+  }
+  return { key, gate };
+}
+
+/** 释放门闸：有 async 等待者就转交队首（holder 直接变 async），否则清登记。 */
+function releaseContractLockGate(key: string, gate: ContractLockGate): void {
+  while (gate.waiters.length > 0) {
+    const next = gate.waiters.shift()!;
+    if (next.settled) continue;
+    next.settled = true;
+    if (next.timer !== undefined) clearTimeout(next.timer);
+    gate.holder = "async";
+    next.grant();
+    return;
+  }
+  gate.holder = null;
+  if (contractLockGates.get(key) === gate) contractLockGates.delete(key);
+}
+
+/**
+ * 同步面 claim 门闸（第 92 批，vault 第 87 批口径）：同进程
+ * 已有持锁者或 async 等待者时立即明示放弃，绝不进同步等待
+ * 堵事件循环让 async 持锁方无法释放。
+ */
+function claimContractLockGateSync(home: string): { key: string; gate: ContractLockGate } {
+  const { key, gate } = contractLockGateFor(home);
+  if (gate.holder === "async" || (gate.holder === null && gate.waiters.length > 0)) {
+    throw new FileLockError(
+      "交接契约账本正被同进程异步操作占用（.handover-contracts.lock），同步等待会堵住事件循环、让对方也无法推进，已立即放弃；稍后重试或改用 async 面，不要手动删锁目录。",
+    );
+  }
+  if (gate.holder === "sync") {
+    throw new FileLockError(
+      "交接契约账本正被同进程同步操作占用（.handover-contracts.lock，锁不可重入），已立即放弃；不要在交接契约临界区内重入，不要手动删锁目录。",
+    );
+  }
+  gate.holder = "sync";
+  return { key, gate };
+}
+
+/**
+ * async 面 claim 门闸（第 92 批）：空闲直接拿；被占则 FIFO
+ * 有界排队（deadline 与目录锁共用总预算），释放转交即唤醒，
+ * 超时明示同进程占用并出队，不无限挂。
+ */
+async function claimContractLockGateAsync(
+  home: string,
+  deadline: number,
+): Promise<{ key: string; gate: ContractLockGate }> {
+  const { key, gate } = contractLockGateFor(home);
+  if (gate.holder === null && gate.waiters.length === 0) {
+    gate.holder = "async";
+    return { key, gate };
+  }
+  const timeoutText = `${HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS / 1000} 秒`;
+  await new Promise<void>((grant, reject) => {
+    const waiter: ContractLockWaiter = { settled: false, grant, timer: undefined };
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      waiter.settled = true;
+      reject(new FileLockError(
+        `交接契约账本正被同进程${gate.holder === "sync" ? "同步" : "异步"}操作占用（.handover-contracts.lock），${timeoutText}内没拿到锁；稍后重试，不要手动删锁目录。`,
+      ));
+      return;
+    }
+    waiter.timer = setTimeout(() => {
+      if (waiter.settled) return;
+      waiter.settled = true;
+      const idx = gate.waiters.indexOf(waiter);
+      if (idx >= 0) gate.waiters.splice(idx, 1);
+      if (gate.holder === null && gate.waiters.length === 0 && contractLockGates.get(key) === gate) {
+        contractLockGates.delete(key);
+      }
+      reject(new FileLockError(
+        `交接契约账本正被同进程${gate.holder === "sync" ? "同步" : "异步"}操作占用（.handover-contracts.lock），${timeoutText}内没拿到锁；稍后重试，不要手动删锁目录。`,
+      ));
+    }, remaining);
+    gate.waiters.push(waiter);
+  });
+  return { key, gate };
+}
+
+/** 锁目录 owner 的 pid（读不到/格式不对返回 null，不猜占用方）。 */
+function readContractLockOwnerPidSync(home: string): number | null {
+  try {
+    const raw = JSON.parse(
+      readFileSync(join(home, ".handover-contracts.lock", "owner.json"), "utf-8"),
+    ) as Partial<{ pid: number }>;
+    return typeof raw.pid === "number" ? raw.pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 同步面拿目录锁（第 92 批）：与 async 写面同一把
+ * .handover-contracts.lock（fileLock 目录锁，owner/stale/
+ * 超时口径不变）。门闸已保证同进程活持锁者不在这里排队，
+ * 超时后 owner 仍是本进程 pid 只可能是同进程遗留锁目录或
+ * 绕过门闸的同进程代码，文案与 async 面一致明示，不误报
+ * 「另一进程占用」。
+ */
+function acquireContractDirLockSync(home: string): () => void {
+  try {
+    return acquireFileLock(resolve(home), "handover-contracts", {
+      label: "交接契约账本",
+      timeoutMs: HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS,
+    });
+  } catch (err) {
+    if (err instanceof FileLockError && readContractLockOwnerPidSync(home) === process.pid) {
+      throw new FileLockError(
+        `交接契约账本正被同进程遗留锁目录占用（.handover-contracts.lock），${HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`,
+      );
+    }
+    throw err;
+  }
+}
+
+/** 在契约账本锁内跑一段同步读-改-写（临界区内不许 await、不可重入）。 */
+function withContractLockSync<T>(home: string, fn: () => T): T {
+  const { key, gate } = claimContractLockGateSync(home);
+  let releaseDir: () => void;
+  try {
+    releaseDir = acquireContractDirLockSync(home);
+  } catch (err) {
+    releaseContractLockGate(key, gate);
+    throw err;
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      releaseDir();
+    } finally {
+      releaseContractLockGate(key, gate);
+    }
+  }
+}
+
+async function readContractLockOwnerAsync(dir: string): Promise<{ pid: number; createdAt: number; token: string } | null> {
+  try {
+    const raw = JSON.parse(await readFileAsync(join(dir, "owner.json"), "utf-8")) as Partial<{ pid: number; createdAt: number; token: string }>;
+    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
+    return { pid: raw.pid, createdAt: raw.createdAt, token: typeof raw.token === "string" ? raw.token : "" };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 契约账本目录锁（async 版，第 91 批；第 92 批同步写者取
+ * 同一把）：.handover-contracts.lock，owner/stale/超时文案
+ * 同 fileLock 口径。deadline 与同进程门闸排队共用总预算；
+ * 超时后 owner 是本进程 pid 时文案明示同进程遗留锁目录，
+ * 与同步面一致，不误报另一进程。
+ */
+async function acquireContractLockAsync(home: string, deadline: number): Promise<() => Promise<void>> {
+  await mkdirAsync(home, { recursive: true });
+  const dir = join(home, ".handover-contracts.lock");
+  const me = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
+  const staleMs = 30_000;
+  for (;;) {
+    try {
+      await mkdirAsync(dir);
+      try {
+        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
+      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        const grave = `${dir}.rel-${process.pid}-${me.token}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          return;
+        }
+        const cur = await readContractLockOwnerAsync(grave);
+        if (cur && cur.pid === me.pid && cur.token === me.token) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const owner = await readContractLockOwnerAsync(dir);
+      let ageMs = owner ? Date.now() - owner.createdAt : 0;
+      if (!owner) {
+        try { ageMs = Date.now() - (await statAsync(dir)).mtimeMs; } catch { ageMs = 0; }
+      }
+      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
+        (owner === null && ageMs > staleMs);
+      if (stale) {
+        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          continue;
+        }
+        const cur = await readContractLockOwnerAsync(grave);
+        let curAgeMs = cur ? Date.now() - cur.createdAt : 0;
+        if (!cur) {
+          try { curAgeMs = Date.now() - (await statAsync(grave)).mtimeMs; } catch { curAgeMs = 0; }
+        }
+        const stillStale = (cur !== null && (!isPidAlive(cur.pid) || Date.now() - cur.createdAt > staleMs)) ||
+          (cur === null && curAgeMs > staleMs);
+        if (stillStale) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+        continue;
+      }
+      if (Date.now() > deadline) {
+        const who = owner !== null && owner.pid === process.pid ? "同进程遗留锁目录" : "另一进程";
+        throw new FileLockError(`交接契约账本正被${who}占用（.handover-contracts.lock），${HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+}
+
+/** 在契约账本锁内跑一段 async 读-改-写（门闸 FIFO + 同一把目录锁）。 */
+async function withContractLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS;
+  const { key, gate } = await claimContractLockGateAsync(home, deadline);
+  let release: () => Promise<void>;
+  try {
+    release = await acquireContractLockAsync(home, deadline);
+  } catch (err) {
+    releaseContractLockGate(key, gate);
+    throw err;
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      await release();
+    } finally {
+      releaseContractLockGate(key, gate);
+    }
+  }
+}
+
+// 仅测试用（第 92 批）：确定性地以 async/同步身份持住门闸 +
+// 目录锁，造同进程 sync/async 抢锁场景，不靠真实临界区时序
+// 竞态；生产代码从不调用。释放函数幂等。
+export async function holdHandoverContractLockAsyncForTests(home: string): Promise<() => Promise<void>> {
+  const deadline = Date.now() + HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS;
+  const { key, gate } = await claimContractLockGateAsync(home, deadline);
+  let releaseDir: () => Promise<void>;
+  try {
+    releaseDir = await acquireContractLockAsync(home, deadline);
+  } catch (err) {
+    releaseContractLockGate(key, gate);
+    throw err;
+  }
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    try {
+      await releaseDir();
+    } finally {
+      releaseContractLockGate(key, gate);
+    }
+  };
+}
+
+export function holdHandoverContractLockSyncForTests(home: string): () => void {
+  const { key, gate } = claimContractLockGateSync(home);
+  let releaseDir: () => void;
+  try {
+    releaseDir = acquireContractDirLockSync(home);
+  } catch (err) {
+    releaseContractLockGate(key, gate);
+    throw err;
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    try {
+      releaseDir();
+    } finally {
+      releaseContractLockGate(key, gate);
+    }
+  };
 }
 
 /** 交付物路径只认成员工作目录内的相对路径（绝对路径、.. 逃逸、空串一律拒绝）。 */
@@ -238,11 +730,10 @@ function validateContractInput(input: {
   }
 }
 
-/** 立一份交接契约（待验收）。只记元数据进审计，不记任务原文以外的敏感内容。 */
-export function createHandoverContract(
-  home: string,
-  input: { from: string; to: string; task: string; deliverables: HandoverDeliverable[]; checks: HandoverCheck[]; maxRounds?: number | undefined },
-): HandoverContract {
+type CreateHandoverInput = { from: string; to: string; task: string; deliverables: HandoverDeliverable[]; checks: HandoverCheck[]; maxRounds?: number | undefined };
+
+/** 立契约构造核心（双生共用）：归一化 + 校验 + 新契约形状逐字一致。 */
+function buildHandoverContract(input: CreateHandoverInput): HandoverContract {
   const full = {
     from: input.from.trim(),
     to: input.to.trim(),
@@ -253,7 +744,7 @@ export function createHandoverContract(
   };
   validateContractInput(full);
   const at = nowIso();
-  const contract: HandoverContract = {
+  return {
     id: newHandoverContractId(),
     ...full,
     roundsUsed: 0,
@@ -263,22 +754,61 @@ export function createHandoverContract(
     createdAt: at,
     updatedAt: at,
   };
-  const store = loadHandoverContractStore(home);
-  store.contracts.push(contract);
-  saveHandoverContractStore(home, store);
-  appendHandoverContractAudit(home, {
-    action: "contract_created", contract_id: contract.id, from: contract.from, to: contract.to,
-    deliverables: contract.deliverables.length, checks: contract.checks.length, max_rounds: contract.maxRounds,
-  });
-  return contract;
 }
 
+function contractCreatedAudit(contract: HandoverContract): Record<string, unknown> {
+  return {
+    action: "contract_created", contract_id: contract.id, from: contract.from, to: contract.to,
+    deliverables: contract.deliverables.length, checks: contract.checks.length, max_rounds: contract.maxRounds,
+  };
+}
+
+/**
+ * 立一份交接契约（待验收）。只记元数据进审计，不记任务原文以外的敏感内容。
+ * @deprecated 第 91 批登记：async 路径改用 createHandoverContractAsync；同步版保留兼容。
+ */
+export function createHandoverContract(home: string, input: CreateHandoverInput): HandoverContract {
+  const contract = buildHandoverContract(input);
+  return withContractLockSync(home, () => {
+    const store = loadHandoverContractStore(home);
+    store.contracts.push(contract);
+    saveHandoverContractStoreLocked(home, store);
+    appendHandoverContractAuditLocked(home, contractCreatedAudit(contract));
+    return contract;
+  });
+}
+
+/** createHandoverContract 的 async 等价（第 91 批）：校验在锁外、
+ * 读-改-写进契约账本锁，口径同同步版。 */
+export async function createHandoverContractAsync(home: string, input: CreateHandoverInput): Promise<HandoverContract> {
+  const contract = buildHandoverContract(input);
+  return withContractLockAsync(home, async () => {
+    const store = await loadHandoverContractStoreAsync(home);
+    store.contracts.push(contract);
+    await saveHandoverContractStoreAsyncLocked(home, store);
+    await appendHandoverContractAuditAsyncLocked(home, contractCreatedAudit(contract));
+    return contract;
+  });
+}
+
+/**
+ * @deprecated 第 91 批登记：async 路径改用 getHandoverContractAsync；同步版保留兼容。
+ */
 export function getHandoverContract(home: string, id: string): HandoverContract | null {
   return loadHandoverContractStore(home).contracts.find((c) => c.id === id) ?? null;
 }
 
-export function listHandoverContracts(home: string, filter?: { status?: HandoverContractStatus | undefined; from?: string | undefined; to?: string | undefined }): HandoverContract[] {
-  return loadHandoverContractStore(home).contracts.filter((c) => {
+/** getHandoverContract 的 async 等价（第 91 批），口径同同步版。 */
+export async function getHandoverContractAsync(home: string, id: string): Promise<HandoverContract | null> {
+  return (await loadHandoverContractStoreAsync(home)).contracts.find((c) => c.id === id) ?? null;
+}
+
+/** 契约过滤核心（双生共用）。 */
+function filterHandoverContracts(
+  contracts: HandoverContract[],
+  filter?: { status?: HandoverContractStatus | undefined; from?: string | undefined; to?: string | undefined },
+): HandoverContract[] {
+  return contracts.filter((c) => {
     if (filter?.status && c.status !== filter.status) return false;
     if (filter?.from && c.from !== filter.from) return false;
     if (filter?.to && c.to !== filter.to) return false;
@@ -286,30 +816,97 @@ export function listHandoverContracts(home: string, filter?: { status?: Handover
   });
 }
 
+/**
+ * @deprecated 第 91 批登记：async 路径改用 listHandoverContractsAsync；同步版保留兼容。
+ */
+export function listHandoverContracts(home: string, filter?: { status?: HandoverContractStatus | undefined; from?: string | undefined; to?: string | undefined }): HandoverContract[] {
+  return filterHandoverContracts(loadHandoverContractStore(home).contracts, filter);
+}
+
+/** listHandoverContracts 的 async 等价（第 91 批），口径同同步版。 */
+export async function listHandoverContractsAsync(home: string, filter?: { status?: HandoverContractStatus | undefined; from?: string | undefined; to?: string | undefined }): Promise<HandoverContract[]> {
+  return filterHandoverContracts((await loadHandoverContractStoreAsync(home)).contracts, filter);
+}
+
+/** saveOne：调用方须持契约账本锁（读-改-写同临界区，第 92 批）。 */
 function saveOne(home: string, contract: HandoverContract): void {
   const store = loadHandoverContractStore(home);
   const idx = store.contracts.findIndex((c) => c.id === contract.id);
   if (idx < 0) throw new HandoverContractError(`找不到交接契约 ${contract.id}`);
   contract.updatedAt = nowIso();
   store.contracts[idx] = contract;
-  saveHandoverContractStore(home, store);
+  saveHandoverContractStoreLocked(home, store);
 }
 
-/** 把交接契约挂到一份 GROK-4 交接包上（包 id 只记元数据，不复制包内容）。 */
-export function linkHandoverPackage(home: string, contractId: string, packageId: string): HandoverContract {
-  const contract = getHandoverContract(home, contractId);
+/** saveOne 的 async 等价：调用方须持契约账本锁（读-改-写同临界区）。 */
+async function saveOneAsync(home: string, contract: HandoverContract): Promise<void> {
+  const store = await loadHandoverContractStoreAsync(home);
+  const idx = store.contracts.findIndex((c) => c.id === contract.id);
+  if (idx < 0) throw new HandoverContractError(`找不到交接契约 ${contract.id}`);
+  contract.updatedAt = nowIso();
+  store.contracts[idx] = contract;
+  await saveHandoverContractStoreAsyncLocked(home, store);
+}
+
+/** 挂包判定核心（双生共用）：不存在/非待验收/已挂包文案逐字一致。 */
+function linkContractCore(contract: HandoverContract | null, contractId: string, packageId: string): HandoverContract {
   if (!contract) throw new HandoverContractError(`找不到交接契约 ${contractId}`);
   if (contract.status !== "pending") throw new HandoverContractError(`交接契约 ${contractId} 不是待验收（当前 ${HANDOVER_CONTRACT_STATUS_LABELS[contract.status]}），不能再挂包`);
   if (contract.packageId) throw new HandoverContractError(`交接契约 ${contractId} 已挂到包 ${contract.packageId} 上，一份契约只挂一个包`);
   contract.packageId = packageId;
-  saveOne(home, contract);
-  appendHandoverContractAudit(home, { action: "contract_linked", contract_id: contract.id, package_id: packageId });
   return contract;
+}
+
+/**
+ * 把交接契约挂到一份 GROK-4 交接包上（包 id 只记元数据，不复制包内容）。
+ * @deprecated 第 91 批登记：async 路径改用 linkHandoverPackageAsync；同步版保留兼容。
+ */
+export function linkHandoverPackage(home: string, contractId: string, packageId: string): HandoverContract {
+  return withContractLockSync(home, () => {
+    const contract = linkContractCore(getHandoverContract(home, contractId), contractId, packageId);
+    saveOne(home, contract);
+    appendHandoverContractAuditLocked(home, { action: "contract_linked", contract_id: contract.id, package_id: packageId });
+    return contract;
+  });
+}
+
+/** linkHandoverPackage 的 async 等价（第 91 批）：判定与落盘同进
+ * 契约账本锁，并发挂包只有一个赢，口径同同步版。 */
+export async function linkHandoverPackageAsync(home: string, contractId: string, packageId: string): Promise<HandoverContract> {
+  return withContractLockAsync(home, async () => {
+    const contract = linkContractCore(await getHandoverContractAsync(home, contractId), contractId, packageId);
+    await saveOneAsync(home, contract);
+    await appendHandoverContractAuditAsyncLocked(home, { action: "contract_linked", contract_id: contract.id, package_id: packageId });
+    return contract;
+  });
+}
+
+/** 交付物判定尾（双生共用）：越界/符号链接/非普通文件/空文件文案逐字一致。 */
+function deliverableVerdict(
+  d: HandoverDeliverable,
+  real: string,
+  realWorkdir: string,
+  st: { isSymbolicLink(): boolean; isFile(): boolean; size: number },
+): HandoverCheckItem {
+  const base: HandoverCheckItem = { id: d.id, label: `交付物 ${d.id}：${d.description}`, kind: "deliverable", passed: false, detail: "", evidence: null };
+  // 与缺口 25 修补第二轮 + Pi Bot 第 1 条修补同口径：realpath 只用于越界比较，
+  // 返回值与证据一律用词法路径（下游按字符串比路径；macOS 上 /var 与 /private/var 是同一目录）。
+  if (real !== realWorkdir && !real.startsWith(realWorkdir + sep)) {
+    return { ...base, detail: `文件越界（.. 不许逃出工作目录）：${d.path}` };
+  }
+  if (st.isSymbolicLink()) return { ...base, detail: `文件是符号链接，不跟（防工作目录外偷渡）：${d.path}` };
+  if (!st.isFile()) return { ...base, detail: `不是普通文件：${d.path}` };
+  if (st.size === 0) return { ...base, detail: `文件是空的：${d.path}` };
+  return { ...base, passed: true, detail: `文件在工作目录里，非空（${st.size} 字节）：${d.path}`, evidence: d.path };
+}
+
+function deliverableBase(d: HandoverDeliverable): HandoverCheckItem {
+  return { id: d.id, label: `交付物 ${d.id}：${d.description}`, kind: "deliverable", passed: false, detail: "", evidence: null };
 }
 
 /** 交付物核对：存在、是普通文件、不是符号链接、非空。realpath 只用于越界比较，不改写返回值。 */
 function checkDeliverable(workdir: string, d: HandoverDeliverable): HandoverCheckItem {
-  const base: HandoverCheckItem = { id: d.id, label: `交付物 ${d.id}：${d.description}`, kind: "deliverable", passed: false, detail: "", evidence: null };
+  const base = deliverableBase(d);
   const lexical = resolve(workdir, d.path.split("/").join(sep));
   let real: string;
   let realWorkdir: string;
@@ -320,21 +917,40 @@ function checkDeliverable(workdir: string, d: HandoverDeliverable): HandoverChec
   } catch {
     return { ...base, detail: `文件读不到：${d.path}` };
   }
-  // 与缺口 25 修补第二轮 + Pi Bot 第 1 条修补同口径：realpath 只用于越界比较，
-  // 返回值与证据一律用词法路径（下游按字符串比路径；macOS 上 /var 与 /private/var 是同一目录）。
-  if (real !== realWorkdir && !real.startsWith(realWorkdir + sep)) {
-    return { ...base, detail: `文件越界（.. 不许逃出工作目录）：${d.path}` };
-  }
   let st;
   try {
     st = lstatSync(lexical);
   } catch {
     return { ...base, detail: `文件读不到：${d.path}` };
   }
-  if (st.isSymbolicLink()) return { ...base, detail: `文件是符号链接，不跟（防工作目录外偷渡）：${d.path}` };
-  if (!st.isFile()) return { ...base, detail: `不是普通文件：${d.path}` };
-  if (st.size === 0) return { ...base, detail: `文件是空的：${d.path}` };
-  return { ...base, passed: true, detail: `文件在工作目录里，非空（${st.size} 字节）：${d.path}`, evidence: d.path };
+  return deliverableVerdict(d, real, realWorkdir, st);
+}
+
+/** checkDeliverable 的 async 等价（第 91 批）：存在/realpath/lstat 走
+ * fs/promises，判定尾与文案同同步版。 */
+async function checkDeliverableAsync(workdir: string, d: HandoverDeliverable): Promise<HandoverCheckItem> {
+  const base = deliverableBase(d);
+  const lexical = resolve(workdir, d.path.split("/").join(sep));
+  let real: string;
+  let realWorkdir: string;
+  try {
+    try {
+      await accessAsync(lexical);
+    } catch {
+      return { ...base, detail: `文件不在工作目录里：${d.path}` };
+    }
+    real = await realpathAsync(lexical);
+    realWorkdir = await realpathAsync(workdir);
+  } catch {
+    return { ...base, detail: `文件读不到：${d.path}` };
+  }
+  let st;
+  try {
+    st = await lstatAsync(lexical);
+  } catch {
+    return { ...base, detail: `文件读不到：${d.path}` };
+  }
+  return deliverableVerdict(d, real, realWorkdir, st);
 }
 
 export interface CheckHandoverInput {
@@ -386,51 +1002,55 @@ function recordTrust(home: string, agent: string, outcome: "success" | "violatio
   }
 }
 
-function emitVerdictEvent(home: string, runId: string | null | undefined, contract: HandoverContract, attempt: HandoverAttempt): void {
-  if (!runId) return;
-  const type = attempt.verdict === "accepted"
+function verdictEventType(attempt: HandoverAttempt): string {
+  return attempt.verdict === "accepted"
     ? "handover_contract_accepted"
     : attempt.verdict === "sent-back"
       ? "handover_contract_sent_back"
       : "handover_contract_stopped";
+}
+
+function emitVerdictEvent(home: string, runId: string | null | undefined, contract: HandoverContract, attempt: HandoverAttempt): void {
+  if (!runId) return;
   try {
     const store = new RunStore(join(home, "runs"));
-    store.appendEvent(runId, type, {
+    store.appendEvent(runId, verdictEventType(attempt), {
       contract_id: contract.id, from: contract.from, to: contract.to,
       round: attempt.round, passed: attempt.passedCount, total: attempt.total,
     });
   } catch { /* 运行记录写失败不推翻验收结论本身；账本与审计里有 attempt */ }
 }
 
-/**
- * 程序验收一次交接契约（确定性，不调模型、不花 token）：
- * 交付物逐件核对（存在、普通文件、非符号链接、非空）+ 验收项逐项跑 checker。
- * 全过 → 已接受（唤醒统筹）；不过且还有轮次 → 已打回（轮次 +1）；不过且
- * 轮次用完 → 已停下等人。结论记 attempt（最近 20 条）+ 审计 +（有 runId
- * 时）运行事件；打回与停下同时记一次信任阶梯违规，通过记一次成功。
- */
-export function checkHandoverContract(
-  home: string,
-  contractId: string,
-  input: CheckHandoverInput,
-  opts: CheckHandoverOpts = {},
-): CheckHandoverResult {
-  const contract = getHandoverContract(home, contractId);
+/** emitVerdictEvent 的 async 等价（第 91 批）：运行事件走 RunStore async 面。 */
+async function emitVerdictEventAsync(home: string, runId: string | null | undefined, contract: HandoverContract, attempt: HandoverAttempt): Promise<void> {
+  if (!runId) return;
+  try {
+    const store = new RunStore(join(home, "runs"));
+    await store.appendEventAsync(runId, verdictEventType(attempt), {
+      contract_id: contract.id, from: contract.from, to: contract.to,
+      round: attempt.round, passed: attempt.passedCount, total: attempt.total,
+    });
+  } catch { /* 运行记录写失败不推翻验收结论本身；账本与审计里有 attempt */ }
+}
+
+/** 验收前置校验核心（双生共用）：契约不存在/状态不对文案逐字一致。 */
+function checkContractPrecheck(contract: HandoverContract | null, contractId: string): HandoverContract {
   if (!contract) throw new HandoverContractError(`找不到交接契约 ${contractId}`);
   if (contract.status !== "pending" && contract.status !== "sent-back") {
     throw new HandoverContractError(`交接契约 ${contractId} 当前是${HANDOVER_CONTRACT_STATUS_LABELS[contract.status]}，不能再验收（停下等人的须先 resolve 或 close）`);
   }
-  if (!input.workdir || !existsSync(input.workdir)) {
-    throw new HandoverContractError(`工作目录不存在：${input.workdir ?? ""}（验收须给 --workdir）`);
-  }
+  return contract;
+}
+
+/**
+ * 验收结论核心（第 91 批抽出，同步/async 双生共用）：逐项结果已算好
+ * 时定 verdict、推进轮次/状态、拼 attempt 与给人看的文案，逐字不变。
+ */
+function applyCheckVerdict(
+  contract: HandoverContract,
+  items: HandoverCheckItem[],
+): { attempt: HandoverAttempt; verdict: HandoverVerdict; text: string } {
   const round = contract.roundsUsed + 1;
-  const items: HandoverCheckItem[] = [];
-  for (const d of contract.deliverables) items.push(checkDeliverable(input.workdir, d));
-  const ci = checkerInputFor(contract, input);
-  for (const c of contract.checks) {
-    const r = runChecker(c.checker, ci);
-    items.push({ id: c.id, label: c.label, kind: "acceptance", passed: r.passed, detail: r.detail, evidence: r.evidence });
-  }
   const passedCount = items.filter((i) => i.passed).length;
   const allPass = passedCount === items.length;
   const verdict: HandoverVerdict = allPass ? "accepted" : round <= contract.maxRounds ? "sent-back" : "stopped";
@@ -442,52 +1062,194 @@ export function checkHandoverContract(
   contract.attempts.push(attempt);
   if (contract.attempts.length > MAX_ATTEMPTS_PER_CONTRACT) contract.attempts = contract.attempts.slice(-MAX_ATTEMPTS_PER_CONTRACT);
   contract.status = verdict === "accepted" ? "accepted" : verdict === "sent-back" ? "sent-back" : "stopped";
-  saveOne(home, contract);
-  appendHandoverContractAudit(home, {
-    action: "contract_checked", contract_id: contract.id, from: contract.from, to: contract.to,
-    round, verdict, passed: passedCount, total: items.length,
-    failed: items.filter((i) => !i.passed).map((i) => i.id),
-  });
-  emitVerdictEvent(home, opts.runId, contract, attempt);
-  const trustRecorded = recordTrust(
-    home, contract.from,
-    verdict === "accepted" ? "success" : "violation",
-    verdict === "accepted" ? "handover_contract_accepted" : verdict === "sent-back" ? "handover_contract_sent_back" : "handover_contract_stopped",
-    opts.runId,
-  );
   const failed = items.filter((i) => !i.passed);
   const text = verdict === "accepted"
     ? `统筹请看：${contract.from} 交的活已通过程序验收（${passedCount}/${items.length} 项全过，第 ${round} 轮），可以汇总了。`
     : verdict === "sent-back"
       ? `打回给 ${contract.from}（第 ${round}/${contract.maxRounds} 轮）：${failed.map((i) => `${i.label}——${i.detail}`).join("；")}。改完再交，轮次用完就停下等人。`
       : `停下等人：${contract.from} 交的活第 ${round} 轮仍没过（${failed.map((i) => `${i.label}——${i.detail}`).join("；")}），修正轮次已用完，须人看一眼再定夺（nyra handover contract resolve ${contract.id} --yes 认下，或 close 放弃）。`;
+  return { attempt, verdict, text };
+}
+
+function contractCheckedAudit(contract: HandoverContract, attempt: HandoverAttempt): Record<string, unknown> {
+  return {
+    action: "contract_checked", contract_id: contract.id, from: contract.from, to: contract.to,
+    round: attempt.round, verdict: attempt.verdict, passed: attempt.passedCount, total: attempt.total,
+    failed: attempt.items.filter((i) => !i.passed).map((i) => i.id),
+  };
+}
+
+function recordCheckTrust(home: string, contract: HandoverContract, verdict: HandoverVerdict, opts: CheckHandoverOpts): boolean {
+  return recordTrust(
+    home, contract.from,
+    verdict === "accepted" ? "success" : "violation",
+    verdict === "accepted" ? "handover_contract_accepted" : verdict === "sent-back" ? "handover_contract_sent_back" : "handover_contract_stopped",
+    opts.runId,
+  );
+}
+
+/** recordTrust 的 async 等价（第 92 批）：信任账本走 recordEvidenceAsync。 */
+async function recordCheckTrustAsync(home: string, contract: HandoverContract, verdict: HandoverVerdict, opts: CheckHandoverOpts): Promise<boolean> {
+  const outcome = verdict === "accepted" ? "success" : "violation";
+  const action = verdict === "accepted" ? "handover_contract_accepted" : verdict === "sent-back" ? "handover_contract_sent_back" : "handover_contract_stopped";
+  try {
+    await recordEvidenceAsync(home, "agent", contract.from, outcome, { action, note: `交接契约验收：${action}`, runId: opts.runId ?? null });
+    return true;
+  } catch (err: unknown) {
+    if (err instanceof TrustLadderError) return false;
+    throw err;
+  }
+}
+
+/**
+ * 程序验收一次交接契约（确定性，不调模型、不花 token）：
+ * 交付物逐件核对（存在、普通文件、非符号链接、非空）+ 验收项逐项跑 checker。
+ * 全过 → 已接受（唤醒统筹）；不过且还有轮次 → 已打回（轮次 +1）；不过且
+ * 轮次用完 → 已停下等人。结论记 attempt（最近 20 条）+ 审计 +（有 runId
+ * 时）运行事件；打回与停下同时记一次信任阶梯违规，通过记一次成功。
+ * @deprecated 第 91 批登记：async 路径改用 checkHandoverContractAsync；同步版保留兼容。
+ */
+export function checkHandoverContract(
+  home: string,
+  contractId: string,
+  input: CheckHandoverInput,
+  opts: CheckHandoverOpts = {},
+): CheckHandoverResult {
+  // 第 92 批：整段验收进契约账本锁（与 async 面同一把），
+  // 并发 sync/async 验收轮次不重叠、不丢 attempt。
+  return withContractLockSync(home, () => checkHandoverContractLocked(home, contractId, input, opts));
+}
+
+/** checkHandoverContract 内核：调用方须持契约账本锁（第 92 批）。 */
+function checkHandoverContractLocked(
+  home: string,
+  contractId: string,
+  input: CheckHandoverInput,
+  opts: CheckHandoverOpts = {},
+): CheckHandoverResult {
+  const contract = checkContractPrecheck(getHandoverContract(home, contractId), contractId);
+  if (!input.workdir || !existsSync(input.workdir)) {
+    throw new HandoverContractError(`工作目录不存在：${input.workdir ?? ""}（验收须给 --workdir）`);
+  }
+  const items: HandoverCheckItem[] = [];
+  for (const d of contract.deliverables) items.push(checkDeliverable(input.workdir, d));
+  const ci = checkerInputFor(contract, input);
+  for (const c of contract.checks) {
+    const r = runChecker(c.checker, ci);
+    items.push({ id: c.id, label: c.label, kind: "acceptance", passed: r.passed, detail: r.detail, evidence: r.evidence });
+  }
+  const { attempt, verdict, text } = applyCheckVerdict(contract, items);
+  saveOne(home, contract);
+  appendHandoverContractAuditLocked(home, contractCheckedAudit(contract, attempt));
+  emitVerdictEvent(home, opts.runId, contract, attempt);
+  const trustRecorded = recordCheckTrust(home, contract, verdict, opts);
   return { contract, attempt, verdict, text, trustRecorded };
 }
 
-/** 人工定夺：停下等人的契约由人看过后认下（终态；人说了算，程序不再拦）。 */
-export function resolveHandoverContract(home: string, contractId: string, by: string): HandoverContract {
-  const contract = getHandoverContract(home, contractId);
+/**
+ * checkHandoverContract 的 async 等价（第 91 批，90 批登记收口）：
+ * 契约读/交付物核对/落盘/审计/运行事件走 fs/promises，整段进契约
+ * 账本锁（并发验收轮次不重叠），校验顺序/结论核心/文案逐字一致。
+ * checker 与信任阶梯第 92 批已切 async 原语。
+ */
+export async function checkHandoverContractAsync(
+  home: string,
+  contractId: string,
+  input: CheckHandoverInput,
+  opts: CheckHandoverOpts = {},
+): Promise<CheckHandoverResult> {
+  return withContractLockAsync(home, async () => {
+    const contract = checkContractPrecheck(await getHandoverContractAsync(home, contractId), contractId);
+    let workdirOk = false;
+    if (input.workdir) {
+      try {
+        await accessAsync(input.workdir);
+        workdirOk = true;
+      } catch { workdirOk = false; }
+    }
+    if (!workdirOk) {
+      throw new HandoverContractError(`工作目录不存在：${input.workdir ?? ""}（验收须给 --workdir）`);
+    }
+    const items: HandoverCheckItem[] = [];
+    for (const d of contract.deliverables) items.push(await checkDeliverableAsync(input.workdir, d));
+    const ci = checkerInputFor(contract, input);
+    for (const c of contract.checks) {
+      const r = await runCheckerAsync(c.checker, ci);
+      items.push({ id: c.id, label: c.label, kind: "acceptance", passed: r.passed, detail: r.detail, evidence: r.evidence });
+    }
+    const { attempt, verdict, text } = applyCheckVerdict(contract, items);
+    await saveOneAsync(home, contract);
+    await appendHandoverContractAuditAsyncLocked(home, contractCheckedAudit(contract, attempt));
+    await emitVerdictEventAsync(home, opts.runId, contract, attempt);
+    const trustRecorded = await recordCheckTrustAsync(home, contract, verdict, opts);
+    return { contract, attempt, verdict, text, trustRecorded };
+  });
+}
+
+/** resolve 判定核心（双生共用）。 */
+function resolveContractCore(contract: HandoverContract | null, contractId: string): HandoverContract {
   if (!contract) throw new HandoverContractError(`找不到交接契约 ${contractId}`);
   if (contract.status !== "stopped") {
     throw new HandoverContractError(`交接契约 ${contractId} 当前是${HANDOVER_CONTRACT_STATUS_LABELS[contract.status]}，只有“已停下等人”的才能 resolve`);
   }
   contract.status = "resolved";
-  saveOne(home, contract);
-  appendHandoverContractAudit(home, { action: "contract_resolved", contract_id: contract.id, from: contract.from, to: contract.to, by });
   return contract;
 }
 
-/** 放弃一份契约（终态；待验收、已打回、已停下等人的都能放弃）。 */
-export function closeHandoverContract(home: string, contractId: string, by: string): HandoverContract {
-  const contract = getHandoverContract(home, contractId);
+/**
+ * 人工定夺：停下等人的契约由人看过后认下（终态；人说了算，程序不再拦）。
+ * @deprecated 第 91 批登记：async 路径改用 resolveHandoverContractAsync；同步版保留兼容。
+ */
+export function resolveHandoverContract(home: string, contractId: string, by: string): HandoverContract {
+  return withContractLockSync(home, () => {
+    const contract = resolveContractCore(getHandoverContract(home, contractId), contractId);
+    saveOne(home, contract);
+    appendHandoverContractAuditLocked(home, { action: "contract_resolved", contract_id: contract.id, from: contract.from, to: contract.to, by });
+    return contract;
+  });
+}
+
+/** resolveHandoverContract 的 async 等价（第 91 批），口径同同步版。 */
+export async function resolveHandoverContractAsync(home: string, contractId: string, by: string): Promise<HandoverContract> {
+  return withContractLockAsync(home, async () => {
+    const contract = resolveContractCore(await getHandoverContractAsync(home, contractId), contractId);
+    await saveOneAsync(home, contract);
+    await appendHandoverContractAuditAsyncLocked(home, { action: "contract_resolved", contract_id: contract.id, from: contract.from, to: contract.to, by });
+    return contract;
+  });
+}
+
+/** close 判定核心（双生共用）。 */
+function closeContractCore(contract: HandoverContract | null, contractId: string): HandoverContract {
   if (!contract) throw new HandoverContractError(`找不到交接契约 ${contractId}`);
   if (contract.status === "accepted" || contract.status === "resolved" || contract.status === "closed") {
     throw new HandoverContractError(`交接契约 ${contractId} 已经是${HANDOVER_CONTRACT_STATUS_LABELS[contract.status]}，不能再放弃`);
   }
   contract.status = "closed";
-  saveOne(home, contract);
-  appendHandoverContractAudit(home, { action: "contract_closed", contract_id: contract.id, from: contract.from, to: contract.to, by });
   return contract;
+}
+
+/**
+ * 放弃一份契约（终态；待验收、已打回、已停下等人的都能放弃）。
+ * @deprecated 第 91 批登记：async 路径改用 closeHandoverContractAsync；同步版保留兼容。
+ */
+export function closeHandoverContract(home: string, contractId: string, by: string): HandoverContract {
+  return withContractLockSync(home, () => {
+    const contract = closeContractCore(getHandoverContract(home, contractId), contractId);
+    saveOne(home, contract);
+    appendHandoverContractAuditLocked(home, { action: "contract_closed", contract_id: contract.id, from: contract.from, to: contract.to, by });
+    return contract;
+  });
+}
+
+/** closeHandoverContract 的 async 等价（第 91 批），口径同同步版。 */
+export async function closeHandoverContractAsync(home: string, contractId: string, by: string): Promise<HandoverContract> {
+  return withContractLockAsync(home, async () => {
+    const contract = closeContractCore(await getHandoverContractAsync(home, contractId), contractId);
+    await saveOneAsync(home, contract);
+    await appendHandoverContractAuditAsyncLocked(home, { action: "contract_closed", contract_id: contract.id, from: contract.from, to: contract.to, by });
+    return contract;
+  });
 }
 
 /** 契约内容指纹（任务 + 交付物 + 验收项；时间戳与状态不进指纹）。 */
