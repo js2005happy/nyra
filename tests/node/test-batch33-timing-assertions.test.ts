@@ -21,9 +21,13 @@ const testsDir = join(root, "tests", "node");
 // 4500 留秒级余量，回归地板是杀不掉孙进程拖到测试超时。
 // 第 70 批新增一条：batch70-optimizer-async-tree:4500——同口径
 // （1.2 秒超时+1 秒宽限补 SIGKILL，构造耗时约 2.2 秒）。
+// 第 71 批新增一条：batch71-scheduler-signal:1500——慢任务
+// 构造 3000ms、关停宽限 50ms，构造耗时约 70ms，阈值 1500
+// 留秒级余量，回归地板是等任务自然落定约 3000ms。
 const ALLOWED = [
   "test-batch69-async-spawn-tree.test.ts:4500",
   "test-batch70-optimizer-async-tree.test.ts:4500",
+  "test-batch71-scheduler-signal.test.ts:1500",
   "test-exec-daemon.test.ts:4000",
   "test-groups.test.ts:1500",
   "test-hooks.test.ts:5000",
