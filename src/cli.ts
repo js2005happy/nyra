@@ -2379,11 +2379,36 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  *   后再抛，不留悬空 promise。
  * 唯一有意差异是软链环：祖先链 realpath 命中即跳过该分支不计
  * （旧版无限递归到路径超长/栈溢出后整单空交，还可能长时间阻塞）。
- * 残余：菱形软链的指数展开与 bind mount 环（realpath 不同）与旧版
- * 同样不设总上限——设上限会截断清单冒充完整，与第 73 批口径相悖。
+ *
+ * 第 75 批补总上限（74 批登记的菱形软链指数展开 / bind mount 环）：
+ * 预算按「目录访问 + 非 .git 条目」计（根目录也计 1，子目录在父级
+ * 按条目计一次、展开时再按目录访问计一次——这是工作量预算，不是
+ * 文件计数口径），默认封顶 WORKTREE_WALK_MAX_ENTRIES。认领在发活
+ * 前同步完成：条目先认领才建占位槽/stat，目录先认领才 realpath/
+ * readdir，故在飞与已排队的工作量恒被上限罩住，菱形展开到上限即停，
+ * bind mount 环（realpath 不同、祖先链查不出）同样被总上限截停。
+ * 不做已访问真实路径去重：兄弟软链重复指向同一目录仍重复计，与旧版
+ * 计数口径一致，去重会静默改变正常树的清单。
+ * 超限语义与既有 fs 错误对齐且 fail-closed：抛 WorktreeWalkLimitError
+ * 整单失败，绝不截断交部分清单冒充完整（第 73 批口径）；调用方
+ * collectGroupPlanWorktreeChanges 捕获后空交并带 walkLimitExceeded
+ * 标记，与普通读失败可区分。残余：单个超大目录的 readdir 名字数组
+ * 在认领前已由 fs 分配，上限罩不住那一次分配本身。
  */
 const WORKTREE_WALK_CONCURRENCY = 32;
 const WORKTREE_WALK_STAT_BATCH = 64;
+export const WORKTREE_WALK_MAX_ENTRIES = 100_000;
+
+export class WorktreeWalkLimitError extends Error {
+  readonly code = "WORKTREE_WALK_LIMIT_EXCEEDED" as const;
+  constructor(
+    readonly limit: number,
+    readonly visited: number,
+  ) {
+    super(`工作目录遍历超过上限（${limit} 个目录/条目），已停止计数，不交部分清单`);
+    this.name = "WorktreeWalkLimitError";
+  }
+}
 
 type WalkSlot = string | WalkSlot[];
 
@@ -2392,7 +2417,20 @@ interface WalkAncestor {
   parent: WalkAncestor | null;
 }
 
-async function walkWorktreeFilesAsync(root: string): Promise<string[]> {
+// maxEntries 仅测试注入小上限验证超限路径，生产恒走默认上限；
+// 非法值（<1 / 非有限）按上限 0 处理，第一次认领即超限，fail-closed。
+export async function walkWorktreeFilesAsync(
+  root: string,
+  maxEntries: number = WORKTREE_WALK_MAX_ENTRIES,
+): Promise<string[]> {
+  const limit = Number.isFinite(maxEntries) && maxEntries >= 1
+    ? Math.floor(maxEntries)
+    : 0;
+  let visited = 0;
+  const claim = (n: number): void => {
+    if (visited + n > limit) throw new WorktreeWalkLimitError(limit, visited);
+    visited += n;
+  };
   // 信号量只罩单次 fs 操作，不罩整棵子树，子目录任务不持槽等后代，
   // 不会自锁；槽位在等待者之间直接转交，在飞数恒不超上限。
   let inFlight = 0;
@@ -2422,6 +2460,7 @@ async function walkWorktreeFilesAsync(root: string): Promise<string[]> {
     dir: string, base: string, ancestors: WalkAncestor | null, slot: WalkSlot[],
   ): Promise<void> => {
     if (failed) return;
+    claim(1); // 目录访问认领（含根）；超限抛错，launch 侧置 failed 停发新活
     const real = await gated(() => realpathAsync(dir));
     if (failed) return;
     for (let chain = ancestors; chain; chain = chain.parent) {
@@ -2429,7 +2468,9 @@ async function walkWorktreeFilesAsync(root: string): Promise<string[]> {
     }
     const self: WalkAncestor = { real, parent: ancestors };
     const names = await gated(() => readdirAsync(dir));
+    if (failed) return;
     const entries = names.filter((e) => e !== ".git");
+    claim(entries.length); // 条目整批认领后才建占位槽/stat，不先发活后计数
     // 每条目一个占位槽先按 readdir 序挂好，stat/子目录完成后再填，
     // 结果序与旧同步 DFS 逐项一致，与并发完成序无关。
     const holders: WalkSlot[][] = entries.map(() => []);
@@ -2484,12 +2525,18 @@ async function walkWorktreeFilesAsync(root: string): Promise<string[]> {
 /**
  * 群组计划步骤收尾：收集 worktree 改动文件与 diff stat（第 73 批
  * async 版，语义见上）。读失败按空交（确定性检查会拦下），与旧
- * 同步版 try/catch 口径一致。timeoutMs 仅测试注入，生产恒 30 秒。
+ * 同步版 try/catch 口径一致；第 75 批遍历超限同样空交，但带
+ * walkLimitExceeded 标记与普通读失败区分（不交部分清单）。
+ * timeoutMs 仅测试注入，生产恒 30 秒。
  */
 export async function collectGroupPlanWorktreeChanges(
   workdir: string,
   opts?: { timeoutMs?: number },
-): Promise<{ changedFiles: string[]; diffStat: string | null }> {
+): Promise<{
+  changedFiles: string[];
+  diffStat: string | null;
+  walkLimitExceeded?: true;
+}> {
   const timeoutMs = opts?.timeoutMs ?? WORKTREE_GIT_TIMEOUT_MS;
   try {
     // 第 49 批：只读 git 也不能借道执行仓库 .git/config 里的命令
@@ -2507,7 +2554,10 @@ export async function collectGroupPlanWorktreeChanges(
       return { changedFiles, diffStat: ds.stdout.trim() || null };
     }
     return { changedFiles: await walkWorktreeFilesAsync(workdir), diffStat: null };
-  } catch {
+  } catch (err) {
+    if (err instanceof WorktreeWalkLimitError) {
+      return { changedFiles: [], diffStat: null, walkLimitExceeded: true };
+    }
     return { changedFiles: [], diffStat: null };
   }
 }
@@ -2966,14 +3016,18 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
             const summary = await built.agent.run(stepTask);
             // 改动文件：git worktree 时读 porcelain，没 git 时数目录里的
             // 文件（第 73 批 async 收集，进程组杀树 + 信号登记）。
-            const { changedFiles, diffStat } = await collectGroupPlanWorktreeChanges(workdir);
+            const { changedFiles, diffStat, walkLimitExceeded } = await collectGroupPlanWorktreeChanges(workdir);
+            // 第 75 批：目录遍历超上限时改动清单为空交，摘要里明示（不冒充无改动）。
+            const stepSummary = walkLimitExceeded
+              ? `${summary}\n[改动清单未收集：目录遍历超过上限（疑软链菱形展开），changedFiles 为空不代表无改动]`
+              : summary;
             const checks = step.acceptance.map((_, i) => {
               const id = `acc-${i + 1}`;
               const m = summary.match(new RegExp(`验收 ${id}：(通过|未通过)[——-]\\s*(.*)`, "m"));
               if (!m) return { checkId: id, pass: false, evidence: "" };
               return { checkId: id, pass: m[1] === "通过", evidence: (m[2] ?? "").trim().slice(0, 500) };
             });
-            return { summary, changedFiles, diffStat, checks };
+            return { summary: stepSummary, changedFiles, diffStat, checks };
           },
         });
         process.stdout.write(`计划 ${result.plan.id}：${result.plan.status}（跑了 ${result.stepsRun} 步）${result.failedStepId ? `——失败在 ${result.failedStepId}：${result.failedReason}` : "——全部步骤通过"}\n`);
@@ -3714,7 +3768,7 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
         process.stdout.write("（仓库尚未建立，先用 nyra market template index 起一个本地市场目录；见 docs/marketplace.md）\n");
         return 0;
       }
-      const entries = mod.listMarketEntries(home, { query, source: sourceName });
+      const entries = await mod.listMarketEntriesAsync(home, { query, source: sourceName });
       if (!entries.length) { process.stdout.write("市场里没有条目\n"); return 0; }
       for (const l of entries) {
         const e = l.entry;
@@ -4094,7 +4148,7 @@ async function handleCreator(argv: string[], home: string, workdir: string): Pro
   + "  nyra creator verify <staging 目录>     只验证 staging 插件（不安装）\n"
   + "  nyra creator install <staging 目录> [--yes]  验证后安装 staging 插件\n"
   + "例子：nyra creator \"做个番茄钟\" --yes；nyra creator \"扫描 TODO\" --yes";
-  const { runCreator, verifyStagedPlugin, installStagedPlugin, describePlannedChanges, CreatorError } = await import("./creator.ts");
+  const { runCreator, verifyStagedPlugin, installStagedPluginAsync, describePlannedChanges, CreatorError } = await import("./creator.ts");
   const { PluginError } = await import("./plugins.ts");
   try {
     const cmd = argv[0];
@@ -4127,7 +4181,7 @@ async function handleCreator(argv: string[], home: string, workdir: string): Pro
           return 0;
         }
       }
-      const { install } = installStagedPlugin(home, resolve(dir));
+      const { install } = await installStagedPluginAsync(home, resolve(dir));
       process.stdout.write(`已安装 ${install.name} ${install.version}\n`);
       process.stdout.write(`停用：nyra plugin disable ${install.name}；卸载：nyra plugin uninstall ${install.name}\n`);
       return 0;
@@ -4148,7 +4202,7 @@ async function handleCreator(argv: string[], home: string, workdir: string): Pro
         process.stdout.write("已取消，未安装任何东西。\n");
         return 0;
       }
-      const { install } = installStagedPlugin(home, result.stagingDir);
+      const { install } = await installStagedPluginAsync(home, result.stagingDir);
       process.stdout.write(`已安装 ${install.name} ${install.version}\n`);
       process.stdout.write(`停用：nyra plugin disable ${install.name}；卸载：nyra plugin uninstall ${install.name}\n`);
       return 0;

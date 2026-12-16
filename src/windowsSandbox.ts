@@ -6,8 +6,9 @@
 //   SID、走 STARTUPINFOEX，且默认拿不到用户文件（agent 要读写工作区），
 //   不适合做默认后端。
 // Job Object 只管进程生命周期与资源（随作业死、进程数上限、可选作业总内存上限），
-// 不管文件/网络隔离——文件与网络仍由工具级规则（工作区 containment + shell
-// 黑名单）兜底，文档里不夸大这一点。
+// 不管文件/网络隔离——文件仍由工具级规则（工作区 containment）兜底；网络在
+// allowNet=false 时由本模块的工具级联网拦截兜底（checkJobObjectNetworkDenied，
+// 第 75 批从 shell 工具口径接进 runner 与 execDaemon 分支），文档里不夸大这一点。
 //
 // 本模块的划分与 seatbelt.ts 同款：脚本生成与探测是纯函数/只读（任何平台可单测），
 // 真正的执行只在 runWindowsSandboxed 里 spawn PowerShell。
@@ -21,7 +22,11 @@
 //     （onStream 不适用；tools.ts 的 jobobject 分支不传 onStream）
 //   - 命令与工作目录走 Base64 进脚本，不存在引号转义问题；
 //     CreateProcess 命令行约 32KB 上限，超长命令会启动失败并报错
-//   - 未在真机 Windows 上跑过：本机是 Linux，靠 CI 的 Windows 任务验证
+//   - 联网拦截是命令名黑名单，不是内核级拦截：改名、换工具、编码命令都能
+//     绕过；真正的 OS 级网络隔离要等 AppContainer 后端（本批不做）
+//   - 未在真机 Windows 上跑过：本机是 Linux，靠 CI 的 Windows 任务验证；
+//     联网拦截判定是纯函数、任何平台可单测，但真机上「拦下后确实没发出
+//     请求」未在本机验过，不冒充已验
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
@@ -49,6 +54,16 @@ export interface JobObjectOptions {
 export interface WindowsSandboxRunOptions {
   workdir: string;
   mode: JobObjectMode;
+  /**
+   * 是否放开网络（第 75 批）。显式 false 时，spawn PowerShell 之前先过
+   * checkJobObjectNetworkDenied：命中已知联网工具（回环豁免）直接抛
+   * JobObjectNetworkDeniedError，命令不执行（fail-closed，与 shell 工具
+   * jobobject 分支同语义）。true 或不传不做此检查——不传是既有调用方
+   * 口径（shell 工具已在上游按 allowNet 预检、且 allowNet=true 时不该
+   * 被 runner 二次拦下）；新调用方只要有 allowNet 概念就必须如实传，
+   * 传 false 才有拦截，漏传等于自愿放弃这一道（execDaemon 已传）。
+   */
+  allowNet?: boolean | undefined;
   /** 超时秒数，默认 60（与 shell 工具默认一致）。 */
   timeout?: number;
   maxProcesses?: number;
@@ -71,6 +86,88 @@ export class WindowsSandboxUnavailableError extends Error {
     super(message);
     this.name = "WindowsSandboxUnavailableError";
   }
+}
+
+/** allowNet=false 且命令命中联网拦截时抛出（命令未执行，fail-closed）。 */
+export class JobObjectNetworkDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JobObjectNetworkDeniedError";
+  }
+}
+
+// ---- Job Object 后端断网时的工具级网络拦截（第 75 批）----
+// Job Object 没有 OS 级网络隔离（cmd.exe 能直接联网），allowNet=false 时
+// 在工具级拦掉已知联网工具。localhost/127.0.0.1 回环豁免（bwrap/Seatbelt
+// 的断网 profile 同样只放回环）。只在 jobobject 分支调用；bwrap/Seatbelt
+// 由 OS 层断网，不走这里。诚实边界：这是命令名黑名单，不是内核级拦截——
+// 改名、换工具、编码命令都能绕过；真正的 OS 级网络隔离要等 AppContainer
+// 后端（本批不做）。
+//
+// 口径来源：shell 工具 src/tools.ts 的同名函数（74 批登记 execDaemon 分支
+// 缺这道拦截、且 daemon 引 tools.ts 会把整个工具层拖进来、边界倒置）。
+// 本批文件所有权不含 tools.ts，故判定逻辑在此落一份、execDaemon 与
+// runner 共用；tools.ts 那份暂保留，两份靠
+// tests/node/test-batch75-jobobject-net.test.ts 的 parity 用例锁同口径
+// （工具集、回环豁免、certutil 特例、拒绝文案逐字一致），改一处必须改
+// 另一处并过 parity。后续批次宜让 tools.ts 改引本模块、删掉副本。
+const JOBOBJECT_NETWORK_TOOLS = new Set([
+  "curl", "wget", "nc", "ncat", "bitsadmin", "certutil",
+  "invoke-webrequest", "iwr", "invoke-restmethod", "irm",
+  "start-bitstransfer",
+]);
+
+function jobobjectNetworkToolName(token: string): string | null {
+  const base = token.split(/[/\\]/).pop() ?? token;
+  const name = base.toLowerCase().replace(/\.exe$/, "");
+  return JOBOBJECT_NETWORK_TOOLS.has(name) ? name : null;
+}
+
+function isLocalhostTarget(token: string): boolean {
+  const t = token.toLowerCase().replace(/^https?:\/\//, "").replace(/^\[/, "").replace(/\]$/, "");
+  const host = t.split(/[/:?]/)[0]!;
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost");
+}
+
+/** Job Object + 断网时拦掉联网工具；放行时返回 null。localhost 回环豁免。 */
+export function checkJobObjectNetworkDenied(command: string): string | null {
+  const tokenRe = /(?:[^\s;&|<>()"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+|[;&|<>()]/g;
+  const rawTokens = command.match(tokenRe) ?? [];
+  const tokens = rawTokens.map((t) =>
+    t.length >= 2 && t[0] === t[t.length - 1] && (t[0] === '"' || t[0] === "'") ? t.slice(1, -1) : t,
+  );
+  const separators = new Set([";", "&", "|", "<", ">", "(", ")"]);
+  const segments: string[][] = [[]];
+  for (const t of tokens) {
+    if (separators.has(t)) segments.push([]);
+    // 引号脱壳后的 token 里可能还带空格（如 powershell -Command "iwr http://..."），
+    // 按空白再拆一层，命令位置与 URL 才能逐个认出来。
+    else segments[segments.length - 1]!.push(...t.split(/\s+/).filter(Boolean));
+  }
+  // 每段的命令位置：段首，以及 powershell/pwsh/cmd 的 -c/-Command//c 后第一词。
+  const shellFlags = new Set(["-c", "-command", "/c"]);
+  for (const seg of segments) {
+    const cmdIdx: number[] = [];
+    for (let i = 0; i < seg.length; i++) {
+      if (i === 0) { cmdIdx.push(0); continue; }
+      const flag = seg[i - 1]!.toLowerCase();
+      const shell = (seg[i - 2] ?? "").toLowerCase().replace(/\.exe$/, "");
+      if (shellFlags.has(flag) && (shell === "powershell" || shell === "pwsh" || shell === "cmd")) cmdIdx.push(i);
+    }
+    for (const idx of cmdIdx) {
+      const tool = jobobjectNetworkToolName(seg[idx]!);
+      if (!tool) continue;
+      // certutil 只有 -urlcache 才是联网用法，其余用法（hash、store）放行。
+      if (tool === "certutil" && !seg.some((t) => t.toLowerCase() === "-urlcache")) continue;
+      const urls = seg.filter((t) => t.includes("://"));
+      const others = seg.filter((t, i) => i !== idx && !t.startsWith("-") && !t.startsWith("/") && !t.includes("://"));
+      if (urls.length > 0 && urls.every(isLocalhostTarget)) continue;
+      if (urls.length === 0 && others.length === 0) continue;
+      if (urls.length === 0 && others.every((t) => isLocalhostTarget(t) || /^\d+$/.test(t))) continue;
+      return `断网沙箱（Job Object）下禁止联网工具 ${tool}（allowNet=false；本地回环除外）。如需联网请放开网络（--sandbox-allow-net）或改回 --sandbox local`;
+    }
+  }
+  return null;
 }
 
 /** 在 PATH 里找 PowerShell：pwsh 优先，没有再找 powershell。非 win32 恒为 null。
@@ -262,6 +359,13 @@ export async function runWindowsSandboxed(
   command: string,
   opts: WindowsSandboxRunOptions,
 ): Promise<WindowsSandboxRunResult> {
+  // 第 75 批：allowNet=false 先拦联网工具、再找 PowerShell——拒绝口径
+  // 不依赖 PowerShell 是否存在，命令确定未执行（与 shell 工具在进
+  // PowerShell 前预检同语义）。allowNet 未传/true 不查，见选项注释。
+  if (opts.allowNet === false) {
+    const netDenied = checkJobObjectNetworkDenied(command);
+    if (netDenied) throw new JobObjectNetworkDeniedError(netDenied);
+  }
   const ps = findPowerShellPath();
   if (!ps) {
     throw new WindowsSandboxUnavailableError(

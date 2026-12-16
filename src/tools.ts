@@ -4187,11 +4187,11 @@ async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unk
   const entry = typeof args.entry === "string" ? args.entry.trim() : "";
   if (!entry) return "错误：须给 entry（条目 id 或技能名，nyra market list 里看得到）";
   const home = ctx.home ?? resolveHome();
-  const { resolveMarketEntry, listMarketEntries, prepareMarketplaceInstall, executeMarketplaceInstallAsync } = await import("./marketplace.ts");
+  const { resolveMarketEntry, listMarketEntriesAsync, prepareMarketplaceInstall, executeMarketplaceInstallAsync } = await import("./marketplace.ts");
   let id = entry;
   try {
     if (!resolveMarketEntry(home, entry)) {
-      const byName = listMarketEntries(home).find((e) => e.entry.name === entry);
+      const byName = (await listMarketEntriesAsync(home)).find((e) => e.entry.name === entry);
       if (!byName) return `错误：市场里没有条目 ${entry}（先 nyra market list 看看）`;
       id = byName.entry.id;
     }

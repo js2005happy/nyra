@@ -21,10 +21,15 @@
 // 进程密钥不进沙箱；工具级路径在 execDaemon.ts 里同样走 buildChildEnv()。
 // 请求不能带 env，这一点不变。
 //
-// 已知残余：jobobject 分支没有 shell 工具那道工具级联网拦截
-// （checkJobObjectNetworkDenied 在 tools.ts 私有，daemon 引它会把整个
-// 工具层拖进来、边界倒置）；Job Object 本身不管文件与网络，显式选它时
-// allowNet=false 的网络面只靠工具级规则——daemon 侧暂无此规则，登记待办。
+// 第 75 批（74 批登记关闭）：jobobject 分支补上 shell 工具那道工具级
+// 联网拦截——判定口径落在 windowsSandbox.ts 的 checkJobObjectNetworkDenied
+//（daemon 引 tools.ts 会把整个工具层拖进来、边界倒置，故不引 tools），
+// allowNet=false 时本模块预检拒绝（命令未执行、未降级裸奔），且把
+// allowNet 透传给 runner 再查一遍（纵深）。与 shell 同语义：已知联网
+// 工具黑名单 + localhost/127.0.0.1 回环豁免 + certutil 仅 -urlcache 拦。
+// 诚实边界：黑名单不是内核级拦截，改名/换工具/编码命令可绕过，Job
+// Object 本身仍不管文件与网络；Windows 真机未在本机验（判定为纯函数、
+// 本地单测覆盖，靠 CI Windows 任务验真跑）。
 // seatbelt/windows runner 不流式回显（聚合后一次返回），与 shell 工具
 // 的 jobobject 分支同口径；bwrap 流式（onStream）。
 import {
@@ -33,7 +38,10 @@ import {
   type ResolvedSandbox, type SandboxBackend, type SandboxMode, type SandboxProbe,
 } from "./sandbox.ts";
 import { runSeatbelt, SeatbeltUnavailableError } from "./seatbelt.ts";
-import { runWindowsSandboxed, WindowsSandboxUnavailableError } from "./windowsSandbox.ts";
+import {
+  runWindowsSandboxed, WindowsSandboxUnavailableError,
+  checkJobObjectNetworkDenied, JobObjectNetworkDeniedError,
+} from "./windowsSandbox.ts";
 import { isCancelError } from "./cancel.ts";
 
 export type { ResolvedSandbox, SandboxBackend, SandboxMode, SandboxProbe };
@@ -103,6 +111,8 @@ export interface ExecSandboxRunResult {
  * 免得 seatbelt 的超时拒绝（SeatbeltUnavailableError）抢在 daemon
  * timer 前面把「超时被杀」说成「启动失败」。
  * 取消（signal abort）原样抛 CancelError，调用方按已取消收尾。
+ * jobobject + allowNet=false 命中联网黑名单抛「命令未执行」拒绝
+ * （第 75 批，与 shell 同口径、回环豁免）。
  * 其余失败抛带「未降级为裸奔」口径的 Error，绝不在这里回落裸跑。
  */
 export async function runExecDaemonSandboxed(
@@ -116,6 +126,16 @@ export async function runExecDaemonSandboxed(
   },
 ): Promise<ExecSandboxRunResult> {
   const timeoutSec = opts.timeoutMs / 1000 + 5;
+  // 第 75 批：jobobject + allowNet=false 先预检联网工具（与 shell 工具
+  // 进 PowerShell 前预检同语义），命中直接拒绝、命令未执行；不进下面
+  // 的 try，免得被包装成「沙箱执行失败」误导成跑过一半。bwrap/seatbelt
+  // 由 OS 层断网，不走这道黑名单。
+  if (resolved.level === "jobobject" && !resolved.allowNet) {
+    const netDenied = checkJobObjectNetworkDenied(command);
+    if (netDenied) {
+      throw new Error(`命令未执行（未降级为裸奔）：${netDenied}`);
+    }
+  }
   try {
     if (resolved.level === "bwrap") {
       const r = await runSandboxed(command, {
@@ -137,6 +157,9 @@ export async function runExecDaemonSandboxed(
       const r = await runWindowsSandboxed(command, {
         workdir: opts.workdir,
         mode: resolved.mode as "read-only" | "workspace-write",
+        // 第 75 批：allowNet 如实透传，runner 内再查一遍（纵深；
+        // 上面预检已拦的命令走不到这里）。
+        allowNet: resolved.allowNet,
         timeout: timeoutSec, signal: opts.signal,
       });
       return { ...r, streamed: false };
@@ -145,6 +168,11 @@ export async function runExecDaemonSandboxed(
   } catch (err) {
     if (isCancelError(err)) throw err;
     const message = err instanceof Error ? err.message : String(err);
+    // 第 75 批：runner 的联网拒绝（预检漏过时纵深命中）同样是「未执行」，
+    // 不包装成执行失败。
+    if (err instanceof JobObjectNetworkDeniedError) {
+      throw new Error(`命令未执行（未降级为裸奔）：${message}`);
+    }
     if (
       err instanceof SandboxUnavailableError ||
       err instanceof SeatbeltUnavailableError ||

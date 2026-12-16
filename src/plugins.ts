@@ -530,6 +530,10 @@ export function gitCloneFailureDetail(args: string[], result: GitRunResult): str
  * 只认仓库根目录本身：插件目录是某仓库的子目录时，父仓库的 commit
  * 代表不了这个子目录的内容（还有未提交改动），不冒充 pin。
  * 解析不出/形状不对回 null，调用方按来源种类决定是否 fail-closed。
+ * @deprecated 第 75 批登记：同步兼容版，两次 execFileSync rev-parse
+ * 阻塞事件循环（各自上限 10 秒）。生产 async 链路一律用
+ * gitHeadCommitAsync；本版仅供同步契约调用方与测试，且只被同步版
+ * resolveSource / marketplace 同步兼容版内部使用。
  */
 export function gitHeadCommit(dir: string): string | null {
   try {
@@ -713,7 +717,11 @@ export interface PluginInstallPreview {
 }
 
 /** 第 53 批：直装预览——只读解析来源与清单，不写盘。CLI 先展示摘要、
- * 用户确认后把 treeHash 传回 installPlugin 复核，确认后内容被换即拒绝。 */
+ * 用户确认后把 treeHash 传回 installPlugin 复核，确认后内容被换即拒绝。
+ * @deprecated 第 75 批登记：同步兼容版，git 来源同步 clone（上限
+ * 60 秒）+ rev-parse 阻塞事件循环。生产 async 链路（CLI）已用
+ * previewPluginInstallAsync；本版仅供同步契约调用方与测试。
+ */
 export function previewPluginInstall(source: string, home?: string): PluginInstallPreview {
   return previewFromResolved(source, home, resolveSource(source));
 }
@@ -808,6 +816,13 @@ export interface InstallPluginOptions {
   updatePin?: boolean;
 }
 
+/**
+ * @deprecated 第 75 批登记：同步兼容版，git 来源同步 clone（上限
+ * 60 秒）、本地来源同步 rev-parse，阻塞事件循环。生产 async 链路
+ * （CLI、marketplace/creator 的 async 版）一律用
+ * installPluginAsync；本版仅供同步契约调用方与测试，且只被各
+ * 同步兼容版内部使用。写盘段与 async 版共用 installFromResolved。
+ */
 export function installPlugin(
   home: string,
   source: string,

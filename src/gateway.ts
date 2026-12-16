@@ -27,7 +27,11 @@ import { resolvePresetFallbackChain } from "./modelPresets.ts";
 import { Provider, buildProviderChain, makeModelFactory, switchTriggerFor, switchTriggerLabel, type ProviderLike, type SwitchRecord } from "./providers.ts";
 import { TOOL_SCHEMAS, SESSION_GRANT_TOOLS, APPROVE_ALWAYS, MUTATING_TOOLS, type ApproveResult } from "./tools.ts";
 import { SessionRules, RuleStore, RULE_SCOPES, MAX_FEEDBACK, normalizeProject, type RuleScope, type RuleSuggestion } from "./approvalRules.ts";
-import { encode as qrEncode, toSvg as qrSvg } from "./qrcode.ts";
+// 第 75 批：qrcode/scheduler/mcp/accounts 改动态 import 首用才载
+// （见文件内 load*Module 缓存加载器），不进 gateway 冷启动静态图；
+// 同步签名（settingsView/scheduleList/scheduleAction/startPairing）
+// 保留，路由层先预载、同步方法读已载缓存，未载时按各方法注释降级
+// 或明示抛错，绝不静默假成功。
 import { runHooks } from "./hooks.ts";
 // 第 62 批：connectors/gmail.ts 改动态 import（连接器状态路由首用才载）。
 // 第 61 批：路由专属大模块改动态 import 首用才载（marketplace 及其传递、
@@ -44,7 +48,7 @@ import { resolveSandboxBackend, type SandboxMode } from "./sandbox.ts";
 import { loadSession, saveSession, newSessionId, listSessions, resolveNyraHome, sessionPath, MemoryDeleteError } from "./memory.ts";
 import { ConversationStore } from "./conversations.ts";
 import { trimOldToolResults, GATEWAY_COMPACT_THRESHOLD, DEFAULT_AUTO_COMPACT_THRESHOLD, validateAutoCompactThreshold } from "./compact.ts";
-import { loadSchedule, saveSchedule, schedulePath, listScheduleTasks, removeScheduleTask, claimDueScheduleTasks, mergeScheduleResults, runClaimedScheduleTasks, withScheduleLock, type ScheduleTask } from "./scheduler.ts";
+import type { ScheduleTask } from "./scheduler.ts";
 import { enqueueAutomationResults, listReviewItems, getReviewItem, decideReviewItem, applyReviewItem, verifyReviewItem, ReviewQueueError, type ReviewStatus } from "./reviewQueue.ts";
 import { appendInbox } from "./tasks.ts";
 import { loadSkills, canonicalSkillDirs } from "./skills.ts";
@@ -53,7 +57,7 @@ import { pluginSkillDirs } from "./plugins.ts";
 import type { PresenceSurface } from "./gatewayPresence.ts";
 import { loadModelCache, manualWindowFromConfig, resolveContextWindow, type WindowSource } from "./modelCatalog.ts";
 import { resolveAuxRouting, resolvePlanActRouting } from "./modelRouting.ts";
-import { MCPToolManager, NyraMcpServer, appendMcpServerAudit, buildMcpManager, mcpServerConfig } from "./mcp.ts";
+import type { MCPToolManager, NyraMcpServer } from "./mcp.ts";
 import { McpCostTracker, estimateToolCost, costLimitUsd } from "./mcpCost.ts";
 import { DeviceRegistry, defaultDevicesPath, startDiscoveryResponder, PairingError } from "./pairing.ts";
 import { FullModeRequests } from "./fullModeRequests.ts";
@@ -72,15 +76,36 @@ import { decideSmartApproval, reviewerEnabled, smartApprovalConfig, readAudit } 
 import { reviewerStatus, resolveReviewerModel } from "./reviewer.ts";
 import { rewind as doRewind, storeHistoryToAgentMessages, type RewindAction } from "./rewind.ts";
 import { keyStatus, setKey, removeKey, maskKey, validateProviderKey, openVault, vaultState, migrateKeysToVault, keysPath } from "./keystore.ts";
-import { loadMcpServers } from "./mcp.ts";
 import { saveConfig, configPath, effectiveModelFor } from "./config.ts";
 import type { LearningKind, LearningStatus } from "./learning.ts";
 import { exportAudit } from "./costCaps.ts";
 import { hasReservedSegment } from "./pathGuard.ts";
-import {
-  AccountStore, AccountSessionStore, MagicLinkStore,
-  loginWithMagicLink, AccountError, type Account,
+import type {
+  AccountStore, AccountSessionStore, MagicLinkStore, Account,
 } from "./accounts.ts";
+
+// 第 75 批懒加载缓存：模块命名空间进程内只载一次；载入失败不缓存
+// （保持 null，下次首用重试），各调用方的错误语义见其注释。
+type McpModule = typeof import("./mcp.ts");
+type SchedulerModule = typeof import("./scheduler.ts");
+type QrcodeModule = typeof import("./qrcode.ts");
+type AccountsModule = typeof import("./accounts.ts");
+let mcpModule: McpModule | null = null;
+let schedulerModule: SchedulerModule | null = null;
+let qrcodeModule: QrcodeModule | null = null;
+let accountsModule: AccountsModule | null = null;
+async function loadMcpModule(): Promise<McpModule> {
+  return mcpModule ??= await import("./mcp.ts");
+}
+async function loadSchedulerModule(): Promise<SchedulerModule> {
+  return schedulerModule ??= await import("./scheduler.ts");
+}
+async function loadQrcodeModule(): Promise<QrcodeModule> {
+  return qrcodeModule ??= await import("./qrcode.ts");
+}
+async function loadAccountsModule(): Promise<AccountsModule> {
+  return accountsModule ??= await import("./accounts.ts");
+}
 
 export const GATEWAY_DEFAULT_HOST = "127.0.0.1";
 export const GATEWAY_DEFAULT_PORT = 8765;
@@ -244,10 +269,13 @@ export class Gateway {
   /** 手机开完全模式的待确认请求（内存，10 分钟过期，网关重启清掉）。 */
   fullModeRequests = new FullModeRequests();
   devices: DeviceRegistry;
-  /** 缺口 41 下一批：账号目录 / 会话 / magic link 存储（文件版；Postgres 网关接线见已知局限）。 */
-  accountsDirectory: AccountStore;
-  accountSessions: AccountSessionStore;
-  magicLinks: MagicLinkStore;
+  /** 缺口 41 下一批：账号目录 / 会话 / magic link 存储（文件版；Postgres 网关接线见已知局限）。
+   *  第 75 批：首用账号鉴权/magic-link 时才动态载 accounts.ts 并建
+   *  store（构造器无副作用）；未载时为 null，owner/设备 token 路径
+   *  不触发载入。 */
+  accountsDirectory: AccountStore | null = null;
+  accountSessions: AccountSessionStore | null = null;
+  magicLinks: MagicLinkStore | null = null;
   private _store: ConversationStore | null = null;
   groups: GroupStore;
   /** 群事件流（总指挥分派、成员交回、群里异步发消息）：手机群聊页轮询 / SSE 读它。 */
@@ -347,10 +375,9 @@ export class Gateway {
     this.mcpDeviceLimiter = new KeyedFixedWindowLimiter(this.mcpDevicePerMin, 60_000);
     this.shell = opts.shell === "desktop" ? "desktop" : null;
     this.devices = new DeviceRegistry(defaultDevicesPath(this.home));
-    // 缺口 41 下一批：账号鉴权的存储（文件版，与 CLI 同口径；Postgres 网关接线留待后续）。
-    this.accountsDirectory = new AccountStore(this.home);
-    this.accountSessions = new AccountSessionStore(this.home);
-    this.magicLinks = new MagicLinkStore(this.home);
+    // 缺口 41 下一批：账号鉴权的存储（文件版，与 CLI 同口径；Postgres
+    // 网关接线留待后续）。第 75 批：不在构造期建，首用时 accountStores()
+    // 动态载 accounts.ts 再建（store 构造只拼路径、无落盘副作用）。
     // 群聊机器人走网关同一沙箱配置：这里只做配置解析（resolveSandbox 不查
     // 后端二进制是否存在），后端不可用时不拦网关启动，留给机器人跑 shell 时
     // toolShell 逐次 fail-closed——网关只聊天不用 shell 的部署不受影响。
@@ -452,8 +479,9 @@ export class Gateway {
   /** 缺口 17：对外 MCP 服务实例（懒创建，一个网关进程一个；审查 runner 按需
    * 解析，activeSessionIds 取网关当前会话——forget_session 的进行中保护用）。 */
   private mcpServerInstance: NyraMcpServer | null = null;
-  private mcpServer(): NyraMcpServer {
+  private async mcpServer(): Promise<NyraMcpServer> {
     if (!this.mcpServerInstance) {
+      const { NyraMcpServer } = await loadMcpModule();
       this.mcpServerInstance = new NyraMcpServer({
         home: this.home,
         config: this.config,
@@ -944,6 +972,7 @@ export class Gateway {
     // MCP 服务器进程走网关同一沙箱配置（sandboxSettings 已做 fail-closed
     // 校验）；沙箱不可用时 buildMcpManager 抛错，服务器不启动——与 shell
     // 工具的 fail-closed 口径一致。工作目录是网关工作区。
+    const { buildMcpManager } = await loadMcpModule();
     const manager = await buildMcpManager({
       mode: this.mode, interactive: false, config: this.config,
       sandbox: this.sandboxSettings(), workdir: this.workdir,
@@ -1401,7 +1430,16 @@ export class Gateway {
   }
 
   // -- schedule ---------------------------------------------------------------
+  /** 第 75 批：scheduler.ts 动态载入；同步签名保留，HTTP 路由先
+   *  loadSchedulerModule() 预载。未预载的同步直调：无任务表文件时
+   *  如实回空表（与 loadSchedule 缺文件口径一致），有文件却未载入
+   *  明示抛错、不假装空表。 */
   scheduleList(): ScheduleTask[] {
+    if (!schedulerModule) {
+      if (!existsSync(join(this.home, "schedule.json"))) return [];
+      throw new Error("定时任务模块尚未载入，请经 HTTP 路由或先启动调度守护");
+    }
+    const { listScheduleTasks, loadSchedule, schedulePath } = schedulerModule;
     return listScheduleTasks(loadSchedule(schedulePath(this.home)));
   }
 
@@ -1409,6 +1447,10 @@ export class Gateway {
     if (action === "add") {
       throw Object.assign(new Error("网页端新建定时任务暂缓开放，等任务队列合并（E）后恢复；请用 nyra schedule add 命令添加"), { status: 409 });
     }
+    if (!schedulerModule) {
+      throw new Error("定时任务模块尚未载入，请经 HTTP 路由或先启动调度守护");
+    }
+    const { loadSchedule, saveSchedule, schedulePath, removeScheduleTask, withScheduleLock } = schedulerModule;
     // 第 45 批：开关/删除与 tick 的认领、合并同锁，读-改-写不互相覆盖。
     return withScheduleLock(schedulePath(this.home), () => {
       const data = loadSchedule(schedulePath(this.home));
@@ -1445,8 +1487,15 @@ export class Gateway {
       if (this.schedulerTickInFlight) return;
       // 第 71 批：已关停的守护不再认领新任务（不推进 last_run）。
       if (cancel.signal.aborted) return;
+      // 第 75 批：无任务表文件（scheduler.schedulePath(home) 即
+      // join(home, "schedule.json")）时本轮无事可做，不为此载入
+      // scheduler 图；文件后建时下一轮 tick 自然载入认领。
+      if (!schedulerModule && !existsSync(join(this.home, "schedule.json"))) return;
       this.schedulerTickInFlight = true;
       try {
+        const { claimDueScheduleTasks, mergeScheduleResults, runClaimedScheduleTasks, schedulePath } = await loadSchedulerModule();
+        // 载入期间被 stop：同已关停口径，不再认领。
+        if (cancel.signal.aborted) return;
         // 先认领落盘（last_run + 认领标记）再跑：别的进程同时 tick
         // 也抢不到同一条；无到期任务不回写任务表。
         let claimed: ScheduleTask[];
@@ -1623,7 +1672,9 @@ export class Gateway {
     const savedMode = typeof cfg.mode === "string" && (cfg.mode === "readonly" || cfg.mode === "auto") ? cfg.mode : "auto";
     let servers: Record<string, unknown>[] = [];
     try {
-      const all = loadMcpServers(cfg);
+      // 第 75 批：同步签名保留，HTTP 路由先预载 mcp 模块；未预载的
+      // 同步直调 servers 为空（与既有载入失败降级同形），不假装已连。
+      const all = mcpModule ? mcpModule.loadMcpServers(cfg) : {};
       const routes = new Map<string, number>();
       if (this.mcpManager) {
         for (const s of this.mcpManager.toolSchemas) {
@@ -1740,8 +1791,13 @@ export class Gateway {
     const info = this.devices.startPairing();
     const url = `${this.pairOrigin}/m#pair=${info.code}`;
     // 二维码本机生成（src/qrcode.ts），内容就是带配对码的 /m 链接（码在 # 后，不发给服务器日志）。
+    // 第 75 批：qrcode 动态载入，同步签名保留——HTTP 配对路由先预载；
+    // 未预载的同步直调（如 CLI --pair，终端二维码由 cli 自行动态载）
+    // qr_svg 为 null，与既有生成失败降级同形。
     let qrSvgText: string | null = null;
-    try { qrSvgText = qrSvg(qrEncode(url, "M"), { title: "Nyra 配对二维码" }); } catch { qrSvgText = null; }
+    try {
+      if (qrcodeModule) qrSvgText = qrcodeModule.toSvg(qrcodeModule.encode(url, "M"), { title: "Nyra 配对二维码" });
+    } catch { qrSvgText = null; }
     return { ...info, url, qr_svg: qrSvgText };
   }
 
@@ -1779,6 +1835,9 @@ export class Gateway {
       const lan = lanIPv4();
       this.pairOrigin = `http://${lan ?? this.host}:${this.port}`;
     }
+    // 第 75 批：配对已启用（pairOrigin 非空）时预载 qrcode，保
+    // startPairing 同步直调的 qr_svg 契约；纯回环不载、空闲 RSS 不受影响。
+    if (this.pairOrigin) await loadQrcodeModule().catch(() => null);
     return { host: shownHost, port: this.port, url: this.gatewayUrl() };
   }
 
@@ -1858,14 +1917,33 @@ export class Gateway {
     return "account";
   }
 
+  /** 第 75 批：首用账号面时动态载 accounts.ts 并建三 store（构造只
+   *  拼路径）；已建直接回。载入失败抛错，调用方按 fail-closed 处理。 */
+  private async accountStores(): Promise<{
+    directory: AccountStore; sessions: AccountSessionStore; magicLinks: MagicLinkStore;
+  }> {
+    if (!this.accountsDirectory || !this.accountSessions || !this.magicLinks) {
+      const m = await loadAccountsModule();
+      this.accountsDirectory ??= new m.AccountStore(this.home);
+      this.accountSessions ??= new m.AccountSessionStore(this.home);
+      this.magicLinks ??= new m.MagicLinkStore(this.home);
+    }
+    return { directory: this.accountsDirectory, sessions: this.accountSessions, magicLinks: this.magicLinks };
+  }
+
   /** 用账号会话 token 认身份：验 token → 取账号 → 返回账号；验不过返回 null。 */
   private async accountFromSession(req: IncomingMessage): Promise<Account | null> {
     const supplied = req.headers["x-nyra-token"];
     if (typeof supplied !== "string" || !supplied) return null;
+    // 第 75 批：无账号会话表文件（accounts.ts 的 ACCOUNT_SESSIONS_FILE
+    // 即 "account-sessions.json"）时不可能验过，不为未知 token 探针
+    // 载入 accounts 图；文件后建时下一次鉴权自然载入。
+    if (!accountsModule && !existsSync(join(this.home, "account-sessions.json"))) return null;
     try {
-      const verified = await this.accountSessions.verify(supplied);
+      const stores = await this.accountStores();
+      const verified = await stores.sessions.verify(supplied);
       if (!verified) return null;
-      const account = await this.accountsDirectory.findById(verified.account_id);
+      const account = await stores.directory.findById(verified.account_id);
       // 已停用的账号按未登录处理（停用时会话已撤销，这是双保险）。
       if (!account || account.status === "suspended") return null;
       return account;
@@ -2145,7 +2223,12 @@ export class Gateway {
     // 无状态：只回 JSON，不要求 Mcp-Session-Id；GET 只接受 POST（405）。
     if (path === "/mcp") {
       if (method !== "POST") { this.sendError(res, 405, "对外 MCP 服务只接受 POST"); return; }
-      if (!mcpServerConfig(this.config).enabled) { this.sendError(res, 404, "未找到"); return; }
+      // 第 75 批：关闭时（默认）不为未鉴权探针载入 mcp 图——先按
+      // mcp.ts mcpServerConfig 同口径（config.mcp_server.enabled 严格
+      // === true）做载入门；鉴权通过、真处理前再动态载入并以
+      // mcpServerConfig 权威复核，口径漂移时仍 fail-closed 回 404。
+      const mcpServerRaw = this.config.mcp_server as { enabled?: unknown } | undefined;
+      if (mcpServerRaw?.enabled !== true) { this.sendError(res, 404, "未找到"); return; }
       const who = await this.apiAuth(req);
       let grantCaller: string | null = null;
       if (who === null) {
@@ -2172,14 +2255,14 @@ export class Gateway {
         if (grantCaller === null) {
           // 第 55 批：鉴权失败计入未鉴权面速率（超限改回 429）。
           if (!this.unauthGate(req, res)) return;
-          try { appendMcpServerAudit(this.home, { tool: "(auth)", caller: grantTried ? "grant:unknown" : "unknown", ok: false, error: "token 无效" }); } catch { /* 审计写失败不破坏响应 */ }
+          try { (await loadMcpModule()).appendMcpServerAudit(this.home, { tool: "(auth)", caller: grantTried ? "grant:unknown" : "unknown", ok: false, error: "token 无效" }); } catch { /* 审计写失败不破坏响应 */ }
           this.sendError(res, 403, "token 无效"); return;
         }
       }
       // 第 51 批：只读账号不进对外 MCP（此前 account 被映射成 device，
       // 等于只读角色拿到设备级工具调用权）。owner / 设备照常。
       if (who === "account") {
-        try { appendMcpServerAudit(this.home, { tool: "(auth)", caller: "account", ok: false, error: "账号只读，不能调用 MCP" }); } catch { /* 审计写失败不破坏响应 */ }
+        try { (await loadMcpModule()).appendMcpServerAudit(this.home, { tool: "(auth)", caller: "account", ok: false, error: "账号只读，不能调用 MCP" }); } catch { /* 审计写失败不破坏响应 */ }
         this.sendError(res, 403, "账号只读，不能调用 MCP"); return;
       }
       let body: Record<string, unknown>;
@@ -2209,9 +2292,16 @@ export class Gateway {
           return;
         }
       }
+      // 第 75 批：真处理前动态载 mcp 并权威复核开关；载入失败
+      // fail-closed 回 500，不进 handle（限流名额已按既有顺序计数）。
+      let mcp: McpModule;
+      try { mcp = await loadMcpModule(); } catch {
+        this.sendError(res, 500, "MCP 服务载入失败"); return;
+      }
+      if (!mcp.mcpServerConfig(this.config).enabled) { this.sendError(res, 404, "未找到"); return; }
       this.mcpInFlight.set(callerKey, (this.mcpInFlight.get(callerKey) ?? 0) + 1);
       try {
-        const result = await this.mcpServer().handle(body, callerKey, { readonlyOnly: grantCaller !== null, callerClass: grantCaller !== null ? "grant" : isOwner ? "owner" : "device" });
+        const result = await (await this.mcpServer()).handle(body, callerKey, { readonlyOnly: grantCaller !== null, callerClass: grantCaller !== null ? "grant" : isOwner ? "owner" : "device" });
         if (result.body === null) { res.writeHead(202); res.end(); return; }
         this.sendJson(res, 200, result.body);
       } finally {
@@ -2294,14 +2384,17 @@ export class Gateway {
         } catch { /* body 不是 JSON 时按无 token 处理 */ }
       }
       if (!token) { this.sendError(res, 400, "缺少 token"); return; }
+      // 第 75 批：兑换首用才动态载 accounts.ts；载入失败走下方 500。
+      let accounts: AccountsModule | null = null;
       try {
-        const { account, session } = await loginWithMagicLink({ home: this.home, token });
+        accounts = await loadAccountsModule();
+        const { account, session } = await accounts.loginWithMagicLink({ home: this.home, token });
         this.sendJson(res, 200, {
           account: { id: account.id, email: account.email, name: account.name, role: account.role },
           session: { id: session.id, token: session.token, expires_at: session.expires_at },
         });
       } catch (err) {
-        if (err instanceof AccountError) this.sendError(res, 401, err.message);
+        if (accounts && err instanceof accounts.AccountError) this.sendError(res, 401, err.message);
         else this.sendError(res, 500, `兑换失败：${err instanceof Error ? err.message : String(err)}`);
       }
       return;
@@ -2436,7 +2529,7 @@ export class Gateway {
     // 内置机器人市场（第一阶段：静态策展仓库 + 本地客户端；供桌面端/手机 PWA
     // 的市场页消费；只给公开元数据，不含绝对路径与技能正文）。
     if (method === "GET" && path === "/api/marketplace") {
-      try { this.sendJson(res, 200, (await import("./marketplace.ts")).listMarketplacePublic(this.home)); }
+      try { this.sendJson(res, 200, await (await import("./marketplace.ts")).listMarketplacePublicAsync(this.home)); }
       catch (err) { this.sendError(res, 400, `市场读取失败：${err instanceof Error ? err.message : String(err)}`); }
       return;
     }
@@ -2599,7 +2692,7 @@ export class Gateway {
         this.sendJson(res, 200, { account: null });
         return;
       }
-      const sessions = await this.accountSessions.listSessions(acct.id);
+      const sessions = await (await this.accountStores()).sessions.listSessions(acct.id);
       this.sendJson(res, 200, {
         account: {
           id: acct.id, email: acct.email, name: acct.name, role: acct.role,
@@ -2622,9 +2715,13 @@ export class Gateway {
       this.sendJson(res, 200, this.keysView());
       return;
     }
-    if (method === "GET" && path === "/api/settings") { this.sendJson(res, 200, this.settingsView()); return; }
+    if (method === "GET" && path === "/api/settings") {
+      // 第 75 批：settingsView 同步读 mcp 缓存，路由先预载（失败降级空 servers）。
+      await loadMcpModule().catch(() => null);
+      this.sendJson(res, 200, this.settingsView()); return;
+    }
     if (method === "GET" && path === "/api/schedule") {
-      try { this.sendJson(res, 200, { tasks: this.scheduleList() }); }
+      try { await loadSchedulerModule(); this.sendJson(res, 200, { tasks: this.scheduleList() }); }
       catch (err) { this.sendError(res, 400, `定时任务读取失败：${err instanceof Error ? err.message : String(err)}`); }
       return;
     }
@@ -2828,6 +2925,7 @@ export class Gateway {
       return;
     }
     if (method === "GET" && path === "/api/mobile/profile") {
+      await loadMcpModule().catch(() => null); // 第 75 批：同 /api/settings 预载
       const settings = this.settingsView();
       const gmail = (await import("./connectors/gmail.ts")).getGmailStatus(this.home, this.config);
       const info = this.info();
@@ -3002,6 +3100,7 @@ export class Gateway {
       }
       if (path === "/api/pair/start") {
         if (!isOwner) { this.sendError(res, 403, "只能在电脑上管理已配对设备"); return; }
+        await loadQrcodeModule().catch(() => null); // 第 75 批：startPairing 同步读 qrcode 缓存
         try { this.sendJson(res, 200, this.startPairing()); }
         catch (err) { this.sendError(res, 409, err instanceof Error ? err.message : String(err)); }
         return;
@@ -3017,7 +3116,7 @@ export class Gateway {
         if (!isOwner) { this.sendError(res, 403, path === "/api/settings" ? "设置只能在电脑上修改" : "API Key 只能在电脑上管理"); return; }
         const provider = String(body.provider ?? "").trim();
         try {
-          if (path === "/api/settings") { this.sendJson(res, 200, this.applySettings(body)); return; }
+          if (path === "/api/settings") { await loadMcpModule().catch(() => null); this.sendJson(res, 200, this.applySettings(body)); return; }
           if (!provider) { this.sendError(res, 400, "请指定 provider"); return; }
           if (path === "/api/keys") { this.sendJson(res, 200, this.saveKey(provider, body.key)); return; }
           if (path === "/api/keys/remove") { this.sendJson(res, 200, { ok: this.deleteKey(provider) }); return; }
@@ -3107,6 +3206,7 @@ export class Gateway {
       }
       if (path === "/api/schedule") {
         try {
+          await loadSchedulerModule();
           const result = this.scheduleAction(String(body.action ?? ""), String(body.name ?? ""));
           this.sendJson(res, 200, result);
         } catch (err) {

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSy
 import { join, resolve } from "node:path";
 import { parseSkillFile } from "./skills.ts";
 import {
-  installPlugin, readManifest, type PluginManifest, type InstallResult,
+  installPlugin, installPluginAsync, readManifest, type PluginManifest, type InstallResult,
 } from "./plugins.ts";
 import { TOOL_SCHEMAS } from "./tools.ts";
 
@@ -483,13 +483,35 @@ export function describePlannedChanges(report: VerifyReport): string {
   return lines.join("\n");
 }
 
-/** 验证通过后安装（走插件市场的哈希锁定安装路径）。验证不过直接抛错、不装。 */
-export function installStagedPlugin(home: string, stagingDir: string): { install: InstallResult; report: VerifyReport } {
+/** 安装前验证（同步/async 共用）：验证不过直接抛错、不装。 */
+function verifyStagedOrThrow(stagingDir: string): VerifyReport {
   const report = verifyStagedPlugin(stagingDir);
   if (!report.ok) {
     throw new CreatorError(`插件验证未通过，拒绝安装：\n${report.errors.map((e) => `- ${e}`).join("\n")}`);
   }
+  return report;
+}
+
+/**
+ * 验证通过后安装（走插件市场的哈希锁定安装路径）。
+ * @deprecated 第 75 批登记：同步兼容版，本地 staging 目录的 commit
+ * 解析走同步 rev-parse，阻塞事件循环。生产 async 链路（runCreator、
+ * CLI creator install）一律用 installStagedPluginAsync；本版仅供
+ * 同步契约调用方与测试，验证判定与文案与 async 版一致。
+ */
+export function installStagedPlugin(home: string, stagingDir: string): { install: InstallResult; report: VerifyReport } {
+  const report = verifyStagedOrThrow(stagingDir);
   const install = installPlugin(home, stagingDir);
+  return { install, report };
+}
+
+/** installStagedPlugin 的 async 版（第 75 批）：commit 解析走 installPluginAsync，不阻塞事件循环。 */
+export async function installStagedPluginAsync(
+  home: string,
+  stagingDir: string,
+): Promise<{ install: InstallResult; report: VerifyReport }> {
+  const report = verifyStagedOrThrow(stagingDir);
+  const install = await installPluginAsync(home, stagingDir);
   return { install, report };
 }
 
@@ -536,6 +558,6 @@ export async function runCreator(request: string, opts: CreatorRunOptions): Prom
   if (!opts.autoApprove) {
     return { status: "awaiting-approval", spec, specPath, stagingDir, report, changes };
   }
-  const { install } = installStagedPlugin(opts.home, stagingDir);
+  const { install } = await installStagedPluginAsync(opts.home, stagingDir);
   return { status: "installed", spec, specPath, stagingDir, report, changes, install };
 }

@@ -374,6 +374,11 @@ function finishAddMarketSource(home: string, source: MarketSource): MarketSource
   return source;
 }
 
+/**
+ * @deprecated 第 75 批登记：同步兼容版，git clone/rev-parse 走
+ * execFileSync 会阻塞事件循环（clone 上限 60 秒）。生产 async 链路
+ * 一律用 addMarketSourceAsync；本版仅保留给同步契约调用方与测试。
+ */
 export function addMarketSource(home: string, input: string): MarketSource {
   const { trimmed, isGit, name } = planAddMarketSource(home, input);
   const release = claimMarketOperation(
@@ -601,9 +606,13 @@ export interface ListedEntry {
   botReady: BotReady;
 }
 
-export function listMarketEntries(home: string, opts?: { query?: string | undefined; source?: string | undefined }): ListedEntry[] {
+/** 列表候选收集（同步/async 共用）：源过滤、索引读取与 path 越界拒绝口径不变。 */
+function collectMarketEntryDirs(
+  home: string,
+  opts?: { query?: string | undefined; source?: string | undefined },
+): { entry: MarketEntryMeta; source: string; dir: string }[] {
   const sources = loadMarketSources(home);
-  const out: ListedEntry[] = [];
+  const out: { entry: MarketEntryMeta; source: string; dir: string }[] = [];
   const q = (opts?.query ?? "").trim().toLowerCase();
   for (const source of sources) {
     if (opts?.source && source.name !== opts.source) continue;
@@ -621,12 +630,43 @@ export function listMarketEntries(home: string, opts?: { query?: string | undefi
       if (!isPathWithin(resolve(source.path), dir) || !isWithinCanonical(source.path, dir)) {
         throw new MarketplaceError(`条目 ${entry.id} 的 path 越出市场源目录，拒绝加载：${entry.path}`);
       }
-      const botReady = computeBotReadyForDir(entry, dir);
-      out.push({ entry, source: source.name, botReady });
+      out.push({ entry, source: source.name, dir });
     }
   }
+  return out;
+}
+
+function sortListedEntries(out: ListedEntry[]): ListedEntry[] {
   out.sort((a, b) => b.botReady.score - a.botReady.score || a.entry.name.localeCompare(b.entry.name));
   return out;
+}
+
+/**
+ * @deprecated 第 75 批登记：同步兼容版。每个机器人条目的 Bot Ready
+ * 校验含同步 rev-parse，条目多时逐个阻塞事件循环。生产 async 链路
+ * （CLI list、模型工具、网关公开列表）一律用 listMarketEntriesAsync；
+ * 本版仅保留给同步契约调用方与测试，评分/排序口径与 async 版一致。
+ */
+export function listMarketEntries(home: string, opts?: { query?: string | undefined; source?: string | undefined }): ListedEntry[] {
+  return sortListedEntries(collectMarketEntryDirs(home, opts).map(({ entry, source, dir }) => ({
+    entry, source, botReady: computeBotReadyForDir(entry, dir),
+  })));
+}
+
+/**
+ * listMarketEntries 的 async 版（第 75 批）：Bot Ready 校验里的
+ * rev-parse 走 computeBotReadyForDirAsync，不阻塞事件循环；逐条串行
+ * 评分（不并行拉起一堆 git 子进程），过滤/越界拒绝/排序同同步版。
+ */
+export async function listMarketEntriesAsync(
+  home: string,
+  opts?: { query?: string | undefined; source?: string | undefined },
+): Promise<ListedEntry[]> {
+  const out: ListedEntry[] = [];
+  for (const { entry, source, dir } of collectMarketEntryDirs(home, opts)) {
+    out.push({ entry, source, botReady: await computeBotReadyForDirAsync(entry, dir) });
+  }
+  return sortListedEntries(out);
 }
 
 // ---- 机器人清单（bot.json） ----
@@ -884,6 +924,12 @@ function listEntryFiles(dir: string): string[] {
  * 漂移）；.git 已删（单 Bot URL 临时克隆）才用登记/克隆时记的。
  * 都核实不了回 null，声明了 commit 的条目据此 fail-closed。
  */
+/**
+ * @deprecated 第 75 批登记：同步兼容版，源目录有 .git 时同步
+ * rev-parse 阻塞事件循环。生产 async 链路用
+ * resolveMarketSourceCommitAsync；本版仅供同步契约调用方与测试，
+ * 且只被同步版 verify/assertPrepared 内部使用。
+ */
 export function resolveMarketSourceCommit(resolved: ResolvedEntry): string | null {
   if (existsSync(join(resolved.source.path, ".git"))) {
     return gitHeadCommit(resolved.source.path);
@@ -955,6 +1001,12 @@ export function isValidSkillName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name);
 }
 
+/**
+ * @deprecated 第 75 批登记：同步兼容版，源 commit 解析走同步
+ * rev-parse。生产 async 链路用 verifyMarketplaceEntryAsync；本版
+ * 仅供同步契约调用方与测试，且只被同步版 computeBotReadyForDir
+ * 内部使用。校验判定与文案与 async 版一致。
+ */
 export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerification {
   return verifyMarketplaceEntryWithCommit(resolved, resolveMarketSourceCommit(resolved));
 }
@@ -1440,7 +1492,14 @@ function botBotReadySignals(
   };
 }
 
-/** 列表用的评分：只读索引元数据 + 条目文件（不调模型、不联网）。 */
+/**
+ * 列表用的评分：只读索引元数据 + 条目文件（不调模型、不联网）。
+ * @deprecated 第 75 批登记：同步兼容版。技能/模板/连接器条目纯
+ * 本地文件 IO；机器人条目校验含同步 rev-parse，会阻塞事件循环。
+ * 生产 async 链路用 computeBotReadyForDirAsync（或
+ * listMarketEntriesAsync）；本版仅供同步契约调用方与测试，
+ * 评分口径与 async 版一致（不做缓存读数，避免评分悄悄过期）。
+ */
 export function computeBotReadyForDir(entry: MarketEntryMeta, dir: string): BotReady {
   const early = botReadyEarlyResult(entry);
   if (early) return early;
@@ -2042,6 +2101,11 @@ interface ExecuteInstallOutcome {
   installedPath: string;
 }
 
+/**
+ * @deprecated 第 75 批登记：同步兼容版，确认复核与机器人插件安装
+ * 含同步 rev-parse。生产 async 链路（CLI/模型工具）已全部用
+ * executeMarketplaceInstallAsync；本版仅供同步契约调用方与测试。
+ */
 export function executeMarketplaceInstall(
   home: string,
   prepared: InstallPrepared,
@@ -2525,6 +2589,11 @@ function noUpdateResult(plan: MarketUpdatePlan): MarketUpdateResult {
   };
 }
 
+/**
+ * @deprecated 第 75 批登记：同步兼容版，确认复核与插件安装含同步
+ * rev-parse。生产 async 链路（CLI）已用
+ * executeMarketplaceUpdateAsync；本版仅供同步契约调用方与测试。
+ */
 export function executeMarketplaceUpdate(
   home: string,
   plan: MarketUpdatePlan,
@@ -3157,19 +3226,37 @@ export function marketIndexTemplate(): string {
     }, null, 2) + "\n";
 }
 
-/** 网关 GET /api/marketplace：只给公开元数据，不含绝对路径与正文。 */
-export function listMarketplacePublic(home: string): {
+/** 网关 GET /api/marketplace 的公开视图形状（同步/async 共用）。 */
+export interface MarketplacePublicView {
   sources: { name: string; kind: string; entries: number }[];
   entries: { id: string; kind: string; name: string; version: string; description?: string | undefined; author?: string | undefined; license?: string | undefined; source?: string | undefined; bot_ready: number; bot_ready_missing: string[]; tools: string[]; permissions: string[]; mode?: string | undefined }[];
   installed: { item_name: string; kind: string; version: string; source: string; installed_at: string; status: string; bot_ready: number }[];
-} {
+}
+
+/**
+ * 网关 GET /api/marketplace：只给公开元数据，不含绝对路径与正文。
+ * @deprecated 第 75 批登记：同步兼容版，内部走同步 listMarketEntries
+ * （机器人条目逐个同步 rev-parse，网关请求期间阻塞事件循环）。
+ * 网关 async handler 应改用 listMarketplacePublicAsync；本版仅供
+ * 同步契约调用方与测试，视图形状与 async 版一致。
+ */
+export function listMarketplacePublic(home: string): MarketplacePublicView {
+  return marketplacePublicView(home, listMarketEntries(home));
+}
+
+/** listMarketplacePublic 的 async 版（第 75 批）：条目评分走 async，不阻塞网关事件循环。 */
+export async function listMarketplacePublicAsync(home: string): Promise<MarketplacePublicView> {
+  return marketplacePublicView(home, await listMarketEntriesAsync(home));
+}
+
+function marketplacePublicView(home: string, listed: ListedEntry[]): MarketplacePublicView {
   const sources = loadMarketSources(home);
   const srcView = sources.map((s) => {
       let count = 0;
       try { count = loadMarketIndex(s.path).entries.length; } catch { count = 0; }
       return { name: s.name, kind: s.kind, entries: count };
     });
-  const entries = listMarketEntries(home).map((l) => ({
+  const entries = listed.map((l) => ({
         id: l.entry.id,
         kind: l.entry.kind,
         name: l.entry.name,
