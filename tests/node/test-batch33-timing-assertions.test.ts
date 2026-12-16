@@ -24,7 +24,12 @@ const testsDir = join(root, "tests", "node");
 // 第 71 批新增一条：batch71-scheduler-signal:1500——慢任务
 // 构造 3000ms、关停宽限 50ms，构造耗时约 70ms，阈值 1500
 // 留秒级余量，回归地板是等任务自然落定约 3000ms。
+// 第 72 批新增两条：batch72-sync-async-tree:4500×2——voice 与
+// skills 内联命令 400ms 超时+1 秒宽限整组 SIGKILL，构造耗时
+// 约 1.4 秒，阈值 4500 留秒级余量。
 const ALLOWED = [
+  "test-batch72-sync-async-tree.test.ts:4500",
+  "test-batch72-sync-async-tree.test.ts:4500",
   "test-batch69-async-spawn-tree.test.ts:4500",
   "test-batch70-optimizer-async-tree.test.ts:4500",
   "test-batch71-scheduler-signal.test.ts:1500",

@@ -101,24 +101,26 @@ test("SecurityP0.http_post_summary_masks_secret_body", async () => {
   const ctx = toolCtx(home, workdir, {
     approveFn: async (_tool, summary) => { seen.push(summary); return true; },
   });
-  const savedFetch = globalThis.fetch;
+  // 第 72 批：fetchPublic 改 IP pinning 传输层，不再走 globalThis.fetch，
+  // 桩 fetch 拦不住；改起真回环服务器收 POST（判据不变）。
   const savedAllow = process.env.NYRA_ALLOW_PRIVATE_URLS;
   process.env.NYRA_ALLOW_PRIVATE_URLS = "1";
-  globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("ok", { status: 200 }) });
+  const url = `http://127.0.0.1:${server.port}/hook`;
   try {
     const out = await executeTool("http_post", {
-      url: "http://127.0.0.1:9/hook", body: "{\"token\":\"should-be-visible-13579\"}", contentType: "application/json",
+      url, body: "{\"token\":\"should-be-visible-13579\"}", contentType: "application/json",
     }, ctx);
     expect(out).toContain("HTTP 200");
   } finally {
-    globalThis.fetch = savedFetch;
+    server.stop(true);
     if (savedAllow === undefined) delete process.env.NYRA_ALLOW_PRIVATE_URLS;
     else process.env.NYRA_ALLOW_PRIVATE_URLS = savedAllow;
   }
   expect(seen.length).toBe(1);
   expect(seen[0]).not.toContain("should-be-visible-13579");
   expect(seen[0]).toContain("[已隐藏]");
-  expect(seen[0]).toContain("http://127.0.0.1:9/hook");
+  expect(seen[0]).toContain(url);
 });
 
 test("SecurityP0.computer_type_summary_shows_length_only", async () => {
