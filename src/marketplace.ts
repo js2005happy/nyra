@@ -35,7 +35,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename, relative } from "node:path";
 import { checkPanelSelfContained, verifyStagedPlugin, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
-import { installPlugin, installPluginAsync, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommit, gitHeadCommitAsync, pluginTreeHash, runGitAsync, gitCloneFailureDetail, GIT_CLONE_TIMEOUT_MS, type InstallResult as PluginInstallResult } from "./plugins.ts";
+import { installPlugin, installPluginAsync, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommit, gitHeadCommitAsync, gitProcessEnv, pluginTreeHash, runGitAsync, gitCloneFailureDetail, GIT_CLONE_TIMEOUT_MS, type InstallResult as PluginInstallResult } from "./plugins.ts";
 import {
   normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin, shortPin,
   type SignaturePin,
@@ -56,7 +56,6 @@ import { type RunStore } from "./runs.ts";
 import { hasRedlineTable } from "./businessRedlines.ts";
 import { CONNECTOR_CLI_ONLY_TOOLS } from "./connectors/bundle.ts";
 import { CONNECTOR_FLOWS } from "./connectors/flows.ts";
-import { buildChildEnv } from "./childEnv.ts";
 import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 
 export class MarketplaceError extends Error {
@@ -394,7 +393,7 @@ export function addMarketSource(home: string, input: string): MarketSource {
         execFileSync("git", ["clone", "--depth", "1", "--", trimmed, dest], {
           timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
           // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
-          env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
+          env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
         });
       } catch (err: unknown) {
         try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -442,7 +441,7 @@ export async function addMarketSourceAsync(home: string, input: string): Promise
         const run = await runGitAsync(args, {
           timeoutMs: GIT_CLONE_TIMEOUT_MS,
           // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
-          env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
+          env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
           label: "market-git-clone",
         });
         if (run.status !== 0) throw new Error(gitCloneFailureDetail(args, run));
@@ -731,83 +730,83 @@ export function parseBotManifest(dir: string): BotManifest {
   }
   if (!raw || typeof raw !== "object") throw new MarketplaceError("bot.json 格式错误：顶层必须是对象");
   const m = raw as Record<string, unknown>;
-  const name = m.name;
+  const name = m["name"];
   if (typeof name !== "string" || !PLUGIN_NAME_RE.test(name)) {
     throw new MarketplaceError("bot.json 的 name 无效（只允许小写字母、数字、- 和 _，以字母或数字开头）");
   }
-  const version = m.version;
+  const version = m["version"];
   if (typeof version !== "string" || !version) throw new MarketplaceError("bot.json 缺少 version");
-  const skills = m.skills;
+  const skills = m["skills"];
   if (!Array.isArray(skills) || !skills.length || skills.some((s) => typeof s !== "string" || !s)) {
     throw new MarketplaceError("bot.json 的 skills 必须是非空字符串数组");
   }
-  const tools = m.tools;
+  const tools = m["tools"];
   if (tools !== undefined && (!Array.isArray(tools) || tools.some((t) => typeof t !== "string" || !/^[a-z][a-z0-9_]*$/.test(t)))) {
     throw new MarketplaceError("bot.json 的 tools 必须是非空字符串数组（Nyra 工具名）");
   }
-  const permissions = m.permissions;
+  const permissions = m["permissions"];
   if (permissions !== undefined && (!Array.isArray(permissions) || permissions.some((p) => typeof p !== "string" || !p))) {
     throw new MarketplaceError("bot.json 的 permissions 必须是非空字符串数组");
   }
-  const mode = m.mode;
+  const mode = m["mode"];
   if (mode !== undefined && mode !== "readonly" && mode !== "auto") {
     throw new MarketplaceError("bot.json 的 mode 只允许 readonly|auto：市场条目不许声明 full 模式（新装机器人默认只读起步）");
   }
   // B2：模型钉选只校验形状（非空字符串 ≤128 字）；是不是已配置的模型
   // 由安装/更新准备时用 validateBotModel 再核（parseBotManifest 拿不到
   // home，拼不出已知模型表；形状先拦，存在性后拦，两道都不放过）。
-  const model = m.model;
+  const model = m["model"];
   if (model !== undefined && (typeof model !== "string" || !model.trim() || model.length > 128)) {
     throw new MarketplaceError("bot.json 的 model 须是非空字符串（最长 128 字）");
   }
   // B3：环境变量声明——只认名字/说明/必填/默认值四个字段，名字只许
   // 大写字母、数字、下划线；值一律不带（默认值也只许非密钥类的占位）。
-  const envRequires = m.env_requires;
+  const envRequires = m["env_requires"];
   let env_requires: EnvRequirement[] | undefined;
   if (envRequires !== undefined) {
     if (!Array.isArray(envRequires)) throw new MarketplaceError("bot.json 的 env_requires 必须是非空字符串数组");
     env_requires = [];
     for (const e of envRequires as Record<string, unknown>[]) {
       if (!e || typeof e !== "object") throw new MarketplaceError("bot.json 的 env_requires 里有非对象条目");
-      if (typeof e.name !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(e.name)) {
+      if (typeof e["name"] !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(e["name"])) {
         throw new MarketplaceError("bot.json 的 env_requires.name 无效（大写字母开头，只含大写字母、数字、下划线）");
       }
-      if (e.description !== undefined && (typeof e.description !== "string" || e.description.length > 200)) {
-        throw new MarketplaceError(`bot.json 的 env_requires.${e.name}.description 须是不超过 200 字的字符串`);
+      if (e["description"] !== undefined && (typeof e["description"] !== "string" || e["description"].length > 200)) {
+        throw new MarketplaceError(`bot.json 的 env_requires.${e["name"]}.description 须是不超过 200 字的字符串`);
       }
-      if (e.required !== undefined && typeof e.required !== "boolean") {
-        throw new MarketplaceError(`bot.json 的 env_requires.${e.name}.required 只允许 true/false`);
+      if (e["required"] !== undefined && typeof e["required"] !== "boolean") {
+        throw new MarketplaceError(`bot.json 的 env_requires.${e["name"]}.required 只允许 true/false`);
       }
-      if (e.default !== undefined && (typeof e.default !== "string" || e.default.length > 200)) {
-        throw new MarketplaceError(`bot.json 的 env_requires.${e.name}.default 须是不超过 200 字的字符串（密钥不要写默认值）`);
+      if (e["default"] !== undefined && (typeof e["default"] !== "string" || e["default"].length > 200)) {
+        throw new MarketplaceError(`bot.json 的 env_requires.${e["name"]}.default 须是不超过 200 字的字符串（密钥不要写默认值）`);
       }
       env_requires.push({
-          name: e.name,
-          ...(typeof e.description === "string" ? { description: e.description } : {}),
-          ...(typeof e.required === "boolean" ? { required: e.required } : {}),
-          ...(typeof e.default === "string" ? { default: e.default } : {}),
+          name: e["name"],
+          ...(typeof e["description"] === "string" ? { description: e["description"] } : {}),
+          ...(typeof e["required"] === "boolean" ? { required: e["required"] } : {}),
+          ...(typeof e["default"] === "string" ? { default: e["default"] } : {}),
         });
     }
     if (!env_requires.length) throw new MarketplaceError("bot.json 的 env_requires 写了就不能为空数组");
   }
   // B7：交接目标声明——只认 target（机器人名）与 when（一句话条件）；
   // 目标存不存在安装时再核（目标可能后装），这里只校验名字形状。
-  const handsOff = m.hands_off_to;
+  const handsOff = m["hands_off_to"];
   let hands_off_to: HandoffTarget[] | undefined;
   if (handsOff !== undefined) {
     if (!Array.isArray(handsOff)) throw new MarketplaceError("bot.json 的 hands_off_to 必须是非空字符串数组");
     hands_off_to = [];
     for (const h of handsOff as Record<string, unknown>[]) {
       if (!h || typeof h !== "object") throw new MarketplaceError("bot.json 的 hands_off_to 里有非对象条目");
-      if (typeof h.target !== "string" || !PLUGIN_NAME_RE.test(h.target)) {
+      if (typeof h["target"] !== "string" || !PLUGIN_NAME_RE.test(h["target"])) {
         throw new MarketplaceError("bot.json 的 hands_off_to.target 无效（只允许小写字母、数字、- 和 _，以字母或数字开头）");
       }
-      if (h.when !== undefined && (typeof h.when !== "string" || !h.when.trim() || h.when.length > 500)) {
-        throw new MarketplaceError(`bot.json 的 hands_off_to.${h.target}.when 须是 1–500 字的字符串`);
+      if (h["when"] !== undefined && (typeof h["when"] !== "string" || !h["when"].trim() || h["when"].length > 500)) {
+        throw new MarketplaceError(`bot.json 的 hands_off_to.${h["target"]}.when 须是 1–500 字的字符串`);
       }
       hands_off_to.push({
-          target: h.target,
-          ...(typeof h.when === "string" ? { when: h.when.trim() } : {}),
+          target: h["target"],
+          ...(typeof h["when"] === "string" ? { when: h["when"].trim() } : {}),
         });
     }
     if (!hands_off_to.length) throw new MarketplaceError("bot.json 的 hands_off_to 写了就不能为空数组");
@@ -815,10 +814,10 @@ export function parseBotManifest(dir: string): BotManifest {
   return {
     name,
     version,
-    description: typeof m.description === "string" ? m.description : undefined,
-    author: typeof m.author === "string" ? m.author : undefined,
-    license: typeof m.license === "string" ? m.license : undefined,
-    homepage: typeof m.homepage === "string" ? m.homepage : undefined,
+    description: typeof m["description"] === "string" ? m["description"] : undefined,
+    author: typeof m["author"] === "string" ? m["author"] : undefined,
+    license: typeof m["license"] === "string" ? m["license"] : undefined,
+    homepage: typeof m["homepage"] === "string" ? m["homepage"] : undefined,
     skills: [...(skills as string[])],
     tools: tools === undefined ? undefined : [...(tools as string[])],
     permissions: permissions === undefined ? undefined : [...(permissions as string[])],
@@ -855,27 +854,27 @@ export function parseRoutines(dir: string): BotRoutine[] {
   const out: BotRoutine[] = [];
   for (const r of raw as Record<string, unknown>[]) {
     if (!r || typeof r !== "object") throw new MarketplaceError("routines.json 里有非对象条目");
-    if (typeof r.name !== "string" || !r.name) throw new MarketplaceError("routine 缺少 name");
-    if (r.kind !== "schedule" && r.kind !== "event") throw new MarketplaceError(`routine ${r.name} 的 kind 只允许 schedule|event`);
-    if (r.kind === "schedule" && (typeof r.schedule !== "string" || !r.schedule)) {
-      throw new MarketplaceError(`routine ${r.name} 是 schedule 但没写 schedule`);
+    if (typeof r["name"] !== "string" || !r["name"]) throw new MarketplaceError("routine 缺少 name");
+    if (r["kind"] !== "schedule" && r["kind"] !== "event") throw new MarketplaceError(`routine ${r["name"]} 的 kind 只允许 schedule|event`);
+    if (r["kind"] === "schedule" && (typeof r["schedule"] !== "string" || !r["schedule"])) {
+      throw new MarketplaceError(`routine ${r["name"]} 是 schedule 但没写 schedule`);
     }
-    if (r.kind === "event" && (typeof r.event !== "string" || !r.event)) {
-      throw new MarketplaceError(`routine ${r.name} 是 event 但没写 event`);
+    if (r["kind"] === "event" && (typeof r["event"] !== "string" || !r["event"])) {
+      throw new MarketplaceError(`routine ${r["name"]} 是 event 但没写 event`);
     }
-    if (typeof r.task !== "string" || !r.task.trim() || r.task.length > 8000) {
-      throw new MarketplaceError(`routine ${r.name} 的 task 为空或超过 8000 字`);
+    if (typeof r["task"] !== "string" || !r["task"].trim() || r["task"].length > 8000) {
+      throw new MarketplaceError(`routine ${r["name"]} 的 task 为空或超过 8000 字`);
     }
-    if (r.mode !== undefined && r.mode !== "readonly" && r.mode !== "auto") {
-      throw new MarketplaceError(`routine ${r.name} 的 mode 只允许 readonly|auto（routine 不自动执行写操作）`);
+    if (r["mode"] !== undefined && r["mode"] !== "readonly" && r["mode"] !== "auto") {
+      throw new MarketplaceError(`routine ${r["name"]} 的 mode 只允许 readonly|auto（routine 不自动执行写操作）`);
     }
     out.push({
-        name: r.name,
-        kind: r.kind as "schedule" | "event",
-        schedule: typeof r.schedule === "string" ? r.schedule : undefined,
-        event: typeof r.event === "string" ? r.event : undefined,
-        task: r.task,
-        mode: r.mode === undefined ? undefined : (r.mode as BotMode),
+        name: r["name"],
+        kind: r["kind"] as "schedule" | "event",
+        schedule: typeof r["schedule"] === "string" ? r["schedule"] : undefined,
+        event: typeof r["event"] === "string" ? r["event"] : undefined,
+        task: r["task"],
+        mode: r["mode"] === undefined ? undefined : (r["mode"] as BotMode),
       });
   }
   return out;
@@ -1111,42 +1110,42 @@ function verifyMarketplaceEntryWithCommit(resolved: ResolvedEntry, sourceCommit:
     } else {
       try {
         const bundle = JSON.parse(readMarketFileSync(bundlePath)) as Record<string, unknown>;
-        if (bundle.kind !== "connector") errors.push(`connector.json 的 kind 不是 connector`);
-        if (bundle.connector !== entry.name && bundle.displayName !== entry.name) errors.push(`connector.json 的连接器是 ${String(bundle.connector ?? "?")}，与索引的 ${entry.name} 不一致`);
-        if (typeof bundle.version === "string" && bundle.version !== entry.version) errors.push(`connector.json 的 version 是 ${bundle.version}，与索引不一致`);
-        const bundleTools = Array.isArray(bundle.tools) ? bundle.tools as Array<Record<string, unknown>> : [];
+        if (bundle["kind"] !== "connector") errors.push(`connector.json 的 kind 不是 connector`);
+        if (bundle["connector"] !== entry.name && bundle["displayName"] !== entry.name) errors.push(`connector.json 的连接器是 ${String(bundle["connector"] ?? "?")}，与索引的 ${entry.name} 不一致`);
+        if (typeof bundle["version"] === "string" && bundle["version"] !== entry.version) errors.push(`connector.json 的 version 是 ${bundle["version"]}，与索引不一致`);
+        const bundleTools = Array.isArray(bundle["tools"]) ? bundle["tools"] as Array<Record<string, unknown>> : [];
         if (!bundleTools.length) errors.push("连接器包没有工具（tools 为空）");
         for (const t of bundleTools) {
-          const name = String(t.name ?? "");
+          const name = String(t["name"] ?? "");
           if (!name) { errors.push("连接器包里有没名字的工具"); continue; }
           tools.push(name);
-          if (t.surface === "model") {
+          if (t["surface"] === "model") {
             if (!KNOWN_TOOLS.has(name)) errors.push(`声明的模型工具 ${name} 不是 Nyra 已知的工具`);
-          } else if (t.surface === "cli") {
+          } else if (t["surface"] === "cli") {
             if (!(name in CONNECTOR_CLI_ONLY_TOOLS)) errors.push(`声明的终端工具 ${name} 不在 CLI-only 白名单里`);
           } else {
             errors.push(`工具 ${name} 的 surface 既不是 model 也不是 cli`);
           }
         }
-        const bundleFlows = Array.isArray(bundle.flows) ? bundle.flows as Array<Record<string, unknown>> : [];
+        const bundleFlows = Array.isArray(bundle["flows"]) ? bundle["flows"] as Array<Record<string, unknown>> : [];
         if (!bundleFlows.length) errors.push("连接器包没有业务流程（flows 为空）");
         for (const f of bundleFlows) {
-          const id = String(f.id ?? "");
+          const id = String(f["id"] ?? "");
           const def = CONNECTOR_FLOWS.find((x) => x.id === id);
           if (!def) { errors.push(`流程 ${id} 不存在（nyra connector flows 列出能用的）`); continue; }
-          if (!Array.isArray(f.acceptance) || !(f.acceptance as unknown[]).length) errors.push(`流程 ${id} 没有验收标准`);
+          if (!Array.isArray(f["acceptance"]) || !(f["acceptance"] as unknown[]).length) errors.push(`流程 ${id} 没有验收标准`);
         }
-        const redlineTable = String(bundle.redlineTable ?? "");
-        if (!redlineTable || !hasRedlineTable(String(bundle.connector ?? ""))) errors.push("连接器包没有有效的默认红线表（redlineTable）");
+        const redlineTable = String(bundle["redlineTable"] ?? "");
+        if (!redlineTable || !hasRedlineTable(String(bundle["connector"] ?? ""))) errors.push("连接器包没有有效的默认红线表（redlineTable）");
         // 权限声明只按包里工具实际用到的业务动作派生（不是整张红线表）：
         // 只读连接器的包不该凭空多出 approve:send_message。
         const permSet = new Set<string>();
         for (const t of bundleTools) {
-          if (typeof t.action === "string" && t.tier === "approve") permSet.add(`approve:${t.action}`);
-          else if (typeof t.action === "string" && t.tier === "never") permSet.add(`never:${t.action}`);
+          if (typeof t["action"] === "string" && t["tier"] === "approve") permSet.add(`approve:${t["action"]}`);
+          else if (typeof t["action"] === "string" && t["tier"] === "never") permSet.add(`never:${t["action"]}`);
         }
         permissions.push(...permSet);
-        permissions.unshift(`connector:${String(bundle.connector ?? entry.name)}`);
+        permissions.unshift(`connector:${String(bundle["connector"] ?? entry.name)}`);
         const statementPath = join(dir, "permission-statement.txt");
         if (!existsSync(statementPath) || !readMarketFileSync(statementPath).trim()) {
           errors.push("连接器包缺 permission-statement.txt（权限声明文本）");
@@ -1552,8 +1551,8 @@ export async function reviewMarketplaceAction(opts: {
     runner?: ReviewerLike | null | undefined;
   }): Promise<ReviewVerdict> {
   const cfg = opts.config;
-  const reviewer = (cfg.reviewer ?? {}) as Record<string, unknown>;
-  if (reviewer.enabled !== true) {
+  const reviewer = (cfg["reviewer"] ?? {}) as Record<string, unknown>;
+  if (reviewer["enabled"] !== true) {
     return {
       decision: "ALLOW",
       reason: "审查层未开启：只走了两道确定性门（清单校验 + 确定性规则），未过模型审查；新装机器人默认只读起步",
@@ -1565,7 +1564,7 @@ export async function reviewMarketplaceAction(opts: {
     ...cfg,
     reviewer: {
       ...(reviewer as Record<string, unknown>),
-      tools: [...new Set([...(Array.isArray(reviewer.tools) ? (reviewer.tools as string[]) : []), opts.action])],
+      tools: [...new Set([...(Array.isArray(reviewer["tools"]) ? (reviewer["tools"] as string[]) : []), opts.action])],
     },
   };
   const runner = opts.runner !== undefined ? opts.runner : buildReviewerRunner(cfg, opts.home);
@@ -1837,7 +1836,7 @@ export async function prepareMarketplaceInstallFromUrl(
     const run = await runGitAsync(args, {
       timeoutMs: GIT_CLONE_TIMEOUT_MS,
       // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
-      env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh:file", GIT_TERMINAL_PROMPT: "0" }),
+      env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh:file" }),
       label: "market-git-clone",
     });
     if (run.status !== 0) throw new Error(gitCloneFailureDetail(args, run));

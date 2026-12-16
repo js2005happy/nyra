@@ -2394,20 +2394,60 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  * 超限语义与既有 fs 错误对齐且 fail-closed：抛 WorktreeWalkLimitError
  * 整单失败，绝不截断交部分清单冒充完整（第 73 批口径）；调用方
  * collectGroupPlanWorktreeChanges 捕获后空交并带 walkLimitExceeded
- * 标记，与普通读失败可区分。残余：单个超大目录的 readdir 名字数组
- * 在认领前已由 fs 分配，上限罩不住那一次分配本身。
+ * 标记，与普通读失败可区分。
+ *
+ * 第 77 批补单目录条目数与单条路径字节两道封顶（75 批残余登记）：
+ * - 单目录条目默认 WORKTREE_WALK_MAX_DIRECTORY_ENTRIES（总上限的
+ *   1/10）：readdir 返回后、过滤 .git 与建占位槽/stat 前先查原始
+ *   条目数（含 .git，分配口径），超限整单失败。正常源码/包目录远
+ *   低于万级，万级单目录多为缓存/数据倾倒；真撞上（如超大
+ *   node_modules 的平铺子目录）也只是带原因标记空交，不静默截断。
+ *   残余：readdir 名字数组本身仍由 fs 一次性分配（fs/promises 的
+ *   readdir 无条数参数），封顶罩住的是其后的占位槽/stat 扇出与
+ *   名字数组的保留时长，罩不住那一次分配；流式 opendir 可根治，
+ *   但会改掉第 74 批钉住的 readdirAsync 调用形态，登记待协调。
+ * - 单条相对路径字节默认 WORKTREE_WALK_MAX_PATH_BYTES：与 Linux
+ *   PATH_MAX 同为 4096，相对路径超 4096 字节则绝对路径必然更长，
+ *   本来就会在 stat 时 ENAMETOOLONG 整单空交；封顶只是提前以带
+ *   原因标记的方式失败。按 base 字节数 + 条目名 UTF-8 字节数算，
+ *   不为检查而拼字符串；目录条目在父级按相对路径查，其子条目
+ *   再按含尾斜杠的 base 查，故清单里每条路径恒不超上限。超限
+ *   同样整单失败不跳过：跳过长路径条目等于交部分清单冒充完整，
+ *   与第 73/75 批口径冲突。残余：非法 UTF-8 文件名经 readdir
+ *   解码为替换字符，字节数是近似值（原字节数不可见）。
+ * - 三道上限同走 WorktreeWalkLimitError，以 reason 区分
+ *   （total-entries / directory-entries / path-bytes）；visited
+ *   随 reason 分别是已认领数 / 该目录条目数 / 超限路径字节数。
+ *   collect 标记 walkLimitExceeded 不变，另带 walkLimitReason
+ *   区分原因；total-entries 不带该字段，保持第 75 批标记形态
+ *   （缺省即总上限）。与总上限一致：不走 env，生产恒走默认值，
+ *   仅测试可注入小上限，非法值（<1 / 非有限）fail-closed。
  */
 const WORKTREE_WALK_CONCURRENCY = 32;
 const WORKTREE_WALK_STAT_BATCH = 64;
 export const WORKTREE_WALK_MAX_ENTRIES = 100_000;
+export const WORKTREE_WALK_MAX_DIRECTORY_ENTRIES = 10_000;
+export const WORKTREE_WALK_MAX_PATH_BYTES = 4096;
+
+export type WorktreeWalkLimitReason =
+  | "total-entries"
+  | "directory-entries"
+  | "path-bytes";
 
 export class WorktreeWalkLimitError extends Error {
   readonly code = "WORKTREE_WALK_LIMIT_EXCEEDED" as const;
   constructor(
     readonly limit: number,
     readonly visited: number,
+    readonly reason: WorktreeWalkLimitReason = "total-entries",
   ) {
-    super(`工作目录遍历超过上限（${limit} 个目录/条目），已停止计数，不交部分清单`);
+    super(
+      reason === "directory-entries"
+        ? `工作目录遍历超过上限（单个目录 ${limit} 个条目，实际 ${visited} 个），已停止计数，不交部分清单`
+        : reason === "path-bytes"
+          ? `工作目录遍历超过上限（单条路径 ${limit} 字节，实际 ${visited} 字节），已停止计数，不交部分清单`
+          : `工作目录遍历超过上限（${limit} 个目录/条目），已停止计数，不交部分清单`,
+    );
     this.name = "WorktreeWalkLimitError";
   }
 }
@@ -2419,15 +2459,33 @@ interface WalkAncestor {
   parent: WalkAncestor | null;
 }
 
-// maxEntries 仅测试注入小上限验证超限路径，生产恒走默认上限；
-// 非法值（<1 / 非有限）按上限 0 处理，第一次认领即超限，fail-closed。
+// 三道上限仅测试注入小值验证超限路径，生产恒走默认上限；非法值
+// （<1 / 非有限）按上限 0 处理并在开走前即超限，fail-closed（与
+// 第 75 批总上限口径一致，空目录也不放行非法配置）。
 export async function walkWorktreeFilesAsync(
   root: string,
   maxEntries: number = WORKTREE_WALK_MAX_ENTRIES,
+  opts?: {
+    maxDirectoryEntries?: number | undefined;
+    maxPathBytes?: number | undefined;
+  },
 ): Promise<string[]> {
-  const limit = Number.isFinite(maxEntries) && maxEntries >= 1
-    ? Math.floor(maxEntries)
-    : 0;
+  const normalizeCap = (v: number): number =>
+    Number.isFinite(v) && v >= 1 ? Math.floor(v) : 0;
+  const limit = normalizeCap(maxEntries);
+  const directoryLimit = normalizeCap(
+    opts?.maxDirectoryEntries ?? WORKTREE_WALK_MAX_DIRECTORY_ENTRIES,
+  );
+  const pathByteLimit = normalizeCap(
+    opts?.maxPathBytes ?? WORKTREE_WALK_MAX_PATH_BYTES,
+  );
+  if (limit === 0) throw new WorktreeWalkLimitError(0, 0);
+  if (directoryLimit === 0) {
+    throw new WorktreeWalkLimitError(0, 0, "directory-entries");
+  }
+  if (pathByteLimit === 0) {
+    throw new WorktreeWalkLimitError(0, 0, "path-bytes");
+  }
   let visited = 0;
   const claim = (n: number): void => {
     if (visited + n > limit) throw new WorktreeWalkLimitError(limit, visited);
@@ -2471,7 +2529,23 @@ export async function walkWorktreeFilesAsync(
     const self: WalkAncestor = { real, parent: ancestors };
     const names = await gated(() => readdirAsync(dir));
     if (failed) return;
+    // 第 77 批单目录封顶：原始条目数（含 .git）超限即整单失败，
+    // 在过滤、认领、建占位槽/stat 之前拦下，不交部分清单。
+    if (names.length > directoryLimit) {
+      throw new WorktreeWalkLimitError(
+        directoryLimit, names.length, "directory-entries",
+      );
+    }
     const entries = names.filter((e) => e !== ".git");
+    // 第 77 批路径字节封顶：base 字节数只算一次，逐条目加名字
+    // 字节数比对，不为检查拼相对路径字符串；超限整单失败。
+    const baseBytes = Buffer.byteLength(base, "utf-8");
+    for (const e of entries) {
+      const pathBytes = baseBytes + Buffer.byteLength(e, "utf-8");
+      if (pathBytes > pathByteLimit) {
+        throw new WorktreeWalkLimitError(pathByteLimit, pathBytes, "path-bytes");
+      }
+    }
     claim(entries.length); // 条目整批认领后才建占位槽/stat，不先发活后计数
     // 每条目一个占位槽先按 readdir 序挂好，stat/子目录完成后再填，
     // 结果序与旧同步 DFS 逐项一致，与并发完成序无关。
@@ -2529,15 +2603,25 @@ export async function walkWorktreeFilesAsync(
  * async 版，语义见上）。读失败按空交（确定性检查会拦下），与旧
  * 同步版 try/catch 口径一致；第 75 批遍历超限同样空交，但带
  * walkLimitExceeded 标记与普通读失败区分（不交部分清单）。
- * timeoutMs 仅测试注入，生产恒 30 秒。
+ * 第 77 批单目录/路径字节超限另带 walkLimitReason 区分原因，
+ * 总上限不带该字段（缺省即 total-entries，保持 75 批形态）。
+ * timeoutMs 与 walkLimits 仅测试注入，生产恒走默认值。
  */
 export async function collectGroupPlanWorktreeChanges(
   workdir: string,
-  opts?: { timeoutMs?: number },
+  opts?: {
+    timeoutMs?: number;
+    walkLimits?: {
+      maxEntries?: number;
+      maxDirectoryEntries?: number;
+      maxPathBytes?: number;
+    };
+  },
 ): Promise<{
   changedFiles: string[];
   diffStat: string | null;
   walkLimitExceeded?: true;
+  walkLimitReason?: WorktreeWalkLimitReason;
 }> {
   const timeoutMs = opts?.timeoutMs ?? WORKTREE_GIT_TIMEOUT_MS;
   try {
@@ -2555,10 +2639,26 @@ export async function collectGroupPlanWorktreeChanges(
       );
       return { changedFiles, diffStat: ds.stdout.trim() || null };
     }
-    return { changedFiles: await walkWorktreeFilesAsync(workdir), diffStat: null };
+    const wl = opts?.walkLimits;
+    const changedFiles = wl
+      ? await walkWorktreeFilesAsync(
+          workdir,
+          wl.maxEntries ?? WORKTREE_WALK_MAX_ENTRIES,
+          {
+            maxDirectoryEntries: wl.maxDirectoryEntries,
+            maxPathBytes: wl.maxPathBytes,
+          },
+        )
+      : await walkWorktreeFilesAsync(workdir);
+    return { changedFiles, diffStat: null };
   } catch (err) {
     if (err instanceof WorktreeWalkLimitError) {
-      return { changedFiles: [], diffStat: null, walkLimitExceeded: true };
+      return err.reason === "total-entries"
+        ? { changedFiles: [], diffStat: null, walkLimitExceeded: true }
+        : {
+            changedFiles: [], diffStat: null,
+            walkLimitExceeded: true, walkLimitReason: err.reason,
+          };
     }
     return { changedFiles: [], diffStat: null };
   }
@@ -3018,10 +3118,16 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
             const summary = await built.agent.run(stepTask);
             // 改动文件：git worktree 时读 porcelain，没 git 时数目录里的
             // 文件（第 73 批 async 收集，进程组杀树 + 信号登记）。
-            const { changedFiles, diffStat, walkLimitExceeded } = await collectGroupPlanWorktreeChanges(workdir);
-            // 第 75 批：目录遍历超上限时改动清单为空交，摘要里明示（不冒充无改动）。
+            const { changedFiles, diffStat, walkLimitExceeded, walkLimitReason } = await collectGroupPlanWorktreeChanges(workdir);
+            // 第 75/77 批：目录遍历超上限时改动清单为空交，摘要里
+            // 明示并区分原因（不冒充无改动）；缺省原因为总上限。
+            const walkLimitNote = walkLimitReason === "directory-entries"
+              ? "单个目录条目过多"
+              : walkLimitReason === "path-bytes"
+                ? "单条路径过长"
+                : "疑软链菱形展开";
             const stepSummary = walkLimitExceeded
-              ? `${summary}\n[改动清单未收集：目录遍历超过上限（疑软链菱形展开），changedFiles 为空不代表无改动]`
+              ? `${summary}\n[改动清单未收集：目录遍历超过上限（${walkLimitNote}），changedFiles 为空不代表无改动]`
               : summary;
             const checks = step.acceptance.map((_, i) => {
               const id = `acc-${i + 1}`;

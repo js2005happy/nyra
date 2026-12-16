@@ -18,6 +18,7 @@ import {
   statSync, writeFileSync, copyFileSync,
 } from "node:fs";
 import { join, resolve, dirname, basename, sep } from "node:path";
+import { tmpdir } from "node:os";
 import { parseSkillFile } from "./skills.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import {
@@ -526,6 +527,44 @@ export function gitCloneFailureDetail(args: string[], result: GitRunResult): str
 }
 
 /**
+ * 第 77 批：git 子进程环境（白名单 + git 开关 + Windows 家目录）。
+ * buildChildEnv 白名单只有 HOME；Windows 上 HOME 常未设置，git 靠
+ * USERPROFILE / HOMEDRIVE+HOMEPATH 找家目录与全局配置（safe.directory
+ * 等），全剥掉可能让 git 在 Windows 上找不到家目录而解析失败（第 72
+ * 批 windows CI 实败：本地/git 来源 pin 一律 null）。这三个是非密钥的
+ * 路径变量，显式补上（同 windowsSandbox 的 USERPROFILE 口径）；
+ * 密钥类变量仍不进子进程。
+ */
+export function gitProcessEnv(extra?: Record<string, string | undefined>): Record<string, string> {
+  return buildChildEnv({
+    GIT_TERMINAL_PROMPT: "0",
+    USERPROFILE: process.env.USERPROFILE,
+    HOMEDRIVE: process.env.HOMEDRIVE,
+    HOMEPATH: process.env.HOMEPATH,
+    ...extra,
+  });
+}
+
+/**
+ * 第 77 批：判 `git rev-parse --is-inside-work-tree --show-prefix`
+ * 的输出是否表示「目录本身就是仓库根」。根目录输出 "true\n\n"
+ * （prefix 为空行），子目录 "true\nsub/\n"，裸仓库 "false\n\n"。
+ * 此前用 --show-toplevel 与 realpathSync(dir) 做字符串相等比较：
+ * Windows 上 git 输出正斜杠长名路径（C:/Users/runneradmin/...），
+ * dir 却常是反斜杠 8.3 短名（C:\Users\RUNNER~1\...），realpath
+ * 两侧拼写不保证归一，恒判不等 → pin 解析一律 null。改让 git
+ * 自己报 prefix，不再比路径拼写，跨平台口径一致。输出形状不对
+ * （缺行、非 true、prefix 非空）一律 false，fail-closed。
+ * 行尾兼容 CRLF（Windows git 输出带 \r）。
+ */
+export function parseGitRepoRootProbe(stdout: string): boolean {
+  const lines = stdout.split(/\r?\n/);
+  // 完整输出恒为两行各带行尾（"true\n\n" 切出三段）；只有一行
+  // （"true\n"）说明 prefix 行缺失/被截断，不猜，fail-closed。
+  return lines[0]?.trim() === "true" && lines.length >= 3 && lines[1] === "";
+}
+
+/**
  * 第 72 批：解析目录当前 HEAD 的确切 commit（pin 用）。
  * 只认仓库根目录本身：插件目录是某仓库的子目录时，父仓库的 commit
  * 代表不了这个子目录的内容（还有未提交改动），不冒充 pin。
@@ -537,15 +576,15 @@ export function gitCloneFailureDetail(args: string[], result: GitRunResult): str
  */
 export function gitHeadCommit(dir: string): string | null {
   try {
-    const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
+    const probe = execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree", "--show-prefix"], {
       encoding: "utf-8", timeout: GIT_REV_PARSE_TIMEOUT_MS, stdio: "pipe",
-      env: buildChildEnv({ GIT_TERMINAL_PROMPT: "0" }),
-    }).trim();
-    if (!top || realpathSync(top) !== realpathSync(dir)) return null;
+      env: gitProcessEnv(),
+    });
+    if (!parseGitRepoRootProbe(probe)) return null;
     const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
       encoding: "utf-8", timeout: GIT_REV_PARSE_TIMEOUT_MS, stdio: "pipe",
-      env: buildChildEnv({ GIT_TERMINAL_PROMPT: "0" }),
-    }).trim();
+      env: gitProcessEnv(),
+    });
     return normalizeCommitSha(head);
   } catch {
     return null;
@@ -555,18 +594,16 @@ export function gitHeadCommit(dir: string): string | null {
 /** gitHeadCommit 的 async 版（第 74 批）：语义/env/超时同同步版，git 走进程组升级杀 + 信号登记。 */
 export async function gitHeadCommitAsync(dir: string, label = "plugin-git"): Promise<string | null> {
   try {
-    const env = buildChildEnv({ GIT_TERMINAL_PROMPT: "0" });
-    const topRun = await runGitAsync(["-C", dir, "rev-parse", "--show-toplevel"], {
+    const env = gitProcessEnv();
+    const probeRun = await runGitAsync(["-C", dir, "rev-parse", "--is-inside-work-tree", "--show-prefix"], {
       timeoutMs: GIT_REV_PARSE_TIMEOUT_MS, env, label,
     });
-    if (topRun.status !== 0) return null;
-    const top = topRun.stdout.trim();
-    if (!top || realpathSync(top) !== realpathSync(dir)) return null;
+    if (probeRun.status !== 0 || !parseGitRepoRootProbe(probeRun.stdout)) return null;
     const headRun = await runGitAsync(["-C", dir, "rev-parse", "HEAD"], {
       timeoutMs: GIT_REV_PARSE_TIMEOUT_MS, env, label,
     });
     if (headRun.status !== 0) return null;
-    return normalizeCommitSha(headRun.stdout.trim());
+    return normalizeCommitSha(headRun.stdout);
   } catch {
     return null;
   }
@@ -607,12 +644,14 @@ function resolveSource(source: string): ResolvedPluginSource {
   if (isGit) {
     let tmp = "";
     try {
-      tmp = mkdtempSync(join(process.env.TMPDIR || "/tmp", "nyra-plugin-")); // 第 48 批不可预测
+      // 第 48 批不可预测；第 77 批回落 tmpdir() 而非写死 /tmp（Windows 无此目录）。
+      tmp = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "nyra-plugin-"));
       execFileSync("git", ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")], {
         timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
         // 第 47 批：git 子进程环境走白名单（HOME 在内，~/.ssh 密钥文件照常
-        // 可用），只显式补两个非密钥的 git 开关；密钥类 env 不进 clone。
-        env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
+        // 可用），只显式补非密钥的 git 开关与 Windows 家目录（第 77 批
+        // gitProcessEnv）；密钥类 env 不进 clone。
+        env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
       });
     } catch (err: unknown) {
       try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -652,13 +691,15 @@ async function resolveSourceAsync(source: string): Promise<ResolvedPluginSource>
   if (isGit) {
     let tmp = "";
     try {
-      tmp = mkdtempSync(join(process.env.TMPDIR || "/tmp", "nyra-plugin-")); // 第 48 批不可预测
+      // 第 48 批不可预测；第 77 批回落 tmpdir() 而非写死 /tmp（Windows 无此目录）。
+      tmp = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "nyra-plugin-"));
       const args = ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")];
       const run = await runGitAsync(args, {
         timeoutMs: GIT_CLONE_TIMEOUT_MS,
         // 第 47 批：git 子进程环境走白名单（HOME 在内，~/.ssh 密钥文件照常
-        // 可用），只显式补两个非密钥的 git 开关；密钥类 env 不进 clone。
-        env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
+        // 可用），只显式补非密钥的 git 开关与 Windows 家目录（第 77 批
+        // gitProcessEnv）；密钥类 env 不进 clone。
+        env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
         label: "plugin-git-clone",
       });
       if (run.status !== 0) throw new Error(gitCloneFailureDetail(args, run));

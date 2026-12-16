@@ -146,70 +146,70 @@ export function parseHubFrame(raw: string): HubFrame | null {
     return null;
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
-  if (typeof obj.type !== "string" || !FRAME_TYPES.has(obj.type)) return null;
-  switch (obj.type) {
+  if (typeof obj["type"] !== "string" || !FRAME_TYPES.has(obj["type"])) return null;
+  switch (obj["type"]) {
     case "hello":
-      return isId(obj.from) && isText(obj.name, 200) && isText(obj.kind, 50) &&
-        Array.isArray(obj.capabilities) && obj.capabilities.length <= 64 && obj.capabilities.every((c) => isText(c, 100)) &&
-        (obj.token === undefined || (typeof obj.token === "string" && obj.token.length > 0 && obj.token.length <= 200))
+      return isId(obj["from"]) && isText(obj["name"], 200) && isText(obj["kind"], 50) &&
+        Array.isArray(obj["capabilities"]) && obj["capabilities"].length <= 64 && obj["capabilities"].every((c) => isText(c, 100)) &&
+        (obj["token"] === undefined || (typeof obj["token"] === "string" && obj["token"].length > 0 && obj["token"].length <= 200))
         ? {
-          type: "hello", from: obj.from, name: obj.name, kind: obj.kind, capabilities: obj.capabilities as string[],
-          ...(typeof obj.token === "string" ? { token: obj.token } : {}),
+          type: "hello", from: obj["from"], name: obj["name"], kind: obj["kind"], capabilities: obj["capabilities"] as string[],
+          ...(typeof obj["token"] === "string" ? { token: obj["token"] } : {}),
         }
         : null;
     case "hello_ok":
-      return obj.from === "relay" && Array.isArray(obj.peers) && obj.peers.length <= 64 && obj.peers.every(isId)
-        ? { type: "hello_ok", from: "relay", peers: obj.peers as string[] }
+      return obj["from"] === "relay" && Array.isArray(obj["peers"]) && obj["peers"].length <= 64 && obj["peers"].every(isId)
+        ? { type: "hello_ok", from: "relay", peers: obj["peers"] as string[] }
         : null;
     case "error":
-      return isId(obj.from) && isText(obj.message, 500) && (obj.to === undefined || isId(obj.to))
-        ? { type: "error", from: obj.from, message: obj.message, ...(isId(obj.to) ? { to: obj.to } : {}) }
+      return isId(obj["from"]) && isText(obj["message"], 500) && (obj["to"] === undefined || isId(obj["to"]))
+        ? { type: "error", from: obj["from"], message: obj["message"], ...(isId(obj["to"]) ? { to: obj["to"] } : {}) }
         : null;
     case "task":
-      return isId(obj.from) && isId(obj.to) && isId(obj.task_id) && isText(obj.conversation_id, 200) &&
-        isText(obj.turn_id, 200) && isText(obj.text) && isOptId(obj.start_app) && isText(obj.created_at, 100)
+      return isId(obj["from"]) && isId(obj["to"]) && isId(obj["task_id"]) && isText(obj["conversation_id"], 200) &&
+        isText(obj["turn_id"], 200) && isText(obj["text"]) && isOptId(obj["start_app"]) && isText(obj["created_at"], 100)
         ? {
-          type: "task", from: obj.from, to: obj.to, task_id: obj.task_id,
-          conversation_id: obj.conversation_id, turn_id: obj.turn_id, text: obj.text,
-          start_app: obj.start_app as string | null, created_at: obj.created_at,
+          type: "task", from: obj["from"], to: obj["to"], task_id: obj["task_id"],
+          conversation_id: obj["conversation_id"], turn_id: obj["turn_id"], text: obj["text"],
+          start_app: obj["start_app"] as string | null, created_at: obj["created_at"],
         }
         : null;
     case "task_received":
-      return isId(obj.from) && isId(obj.to) && isId(obj.task_id)
-        ? { type: "task_received", from: obj.from, to: obj.to, task_id: obj.task_id }
+      return isId(obj["from"]) && isId(obj["to"]) && isId(obj["task_id"])
+        ? { type: "task_received", from: obj["from"], to: obj["to"], task_id: obj["task_id"] }
         : null;
     case "task_result":
-      return isId(obj.from) && isId(obj.to) && isId(obj.task_id) &&
-        (obj.status === "done" || obj.status === "failed" || obj.status === "stopped" || obj.status === "timeout") &&
-        isText(obj.summary, 20000)
-        ? { type: "task_result", from: obj.from, to: obj.to, task_id: obj.task_id, status: obj.status, summary: obj.summary }
+      return isId(obj["from"]) && isId(obj["to"]) && isId(obj["task_id"]) &&
+        (obj["status"] === "done" || obj["status"] === "failed" || obj["status"] === "stopped" || obj["status"] === "timeout") &&
+        isText(obj["summary"], 20000)
+        ? { type: "task_result", from: obj["from"], to: obj["to"], task_id: obj["task_id"], status: obj["status"], summary: obj["summary"] }
         : null;
     case "approval_request":
-      return isId(obj.from) && isId(obj.to) && isId(obj.approval_id) && isId(obj.task_id) &&
-        isText(obj.conversation_id, 200) && isId(obj.origin_device) && isText(obj.tool, 200) &&
-        isText(obj.summary, 20000) && isOptId(obj.target)
+      return isId(obj["from"]) && isId(obj["to"]) && isId(obj["approval_id"]) && isId(obj["task_id"]) &&
+        isText(obj["conversation_id"], 200) && isId(obj["origin_device"]) && isText(obj["tool"], 200) &&
+        isText(obj["summary"], 20000) && isOptId(obj["target"])
         ? {
-          type: "approval_request", from: obj.from, to: obj.to, approval_id: obj.approval_id,
-          task_id: obj.task_id, conversation_id: obj.conversation_id, origin_device: obj.origin_device,
-          tool: obj.tool, summary: obj.summary, target: obj.target as string | null,
+          type: "approval_request", from: obj["from"], to: obj["to"], approval_id: obj["approval_id"],
+          task_id: obj["task_id"], conversation_id: obj["conversation_id"], origin_device: obj["origin_device"],
+          tool: obj["tool"], summary: obj["summary"], target: obj["target"] as string | null,
         }
         : null;
     case "approval_decision":
-      return isId(obj.from) && isId(obj.to) && isId(obj.approval_id) && typeof obj.approved === "boolean"
-        ? { type: "approval_decision", from: obj.from, to: obj.to, approval_id: obj.approval_id, approved: obj.approved }
+      return isId(obj["from"]) && isId(obj["to"]) && isId(obj["approval_id"]) && typeof obj["approved"] === "boolean"
+        ? { type: "approval_decision", from: obj["from"], to: obj["to"], approval_id: obj["approval_id"], approved: obj["approved"] }
         : null;
     case "phone_request":
-      return isId(obj.from) && isId(obj.to) && isId(obj.request_id) && isText(obj.kind, 100) && isText(obj.payload, 20000)
-        ? { type: "phone_request", from: obj.from, to: obj.to, request_id: obj.request_id, kind: obj.kind, payload: obj.payload }
+      return isId(obj["from"]) && isId(obj["to"]) && isId(obj["request_id"]) && isText(obj["kind"], 100) && isText(obj["payload"], 20000)
+        ? { type: "phone_request", from: obj["from"], to: obj["to"], request_id: obj["request_id"], kind: obj["kind"], payload: obj["payload"] }
         : null;
     case "phone_response":
-      return isId(obj.from) && isId(obj.to) && isId(obj.request_id) && typeof obj.ok === "boolean" && isText(obj.result, 20000)
-        ? { type: "phone_response", from: obj.from, to: obj.to, request_id: obj.request_id, ok: obj.ok, result: obj.result }
+      return isId(obj["from"]) && isId(obj["to"]) && isId(obj["request_id"]) && typeof obj["ok"] === "boolean" && isText(obj["result"], 20000)
+        ? { type: "phone_response", from: obj["from"], to: obj["to"], request_id: obj["request_id"], ok: obj["ok"], result: obj["result"] }
         : null;
     case "ping":
-      return isId(obj.from) ? { type: "ping", from: obj.from } : null;
+      return isId(obj["from"]) ? { type: "ping", from: obj["from"] } : null;
     case "pong":
-      return obj.from === "relay" ? { type: "pong", from: "relay" } : null;
+      return obj["from"] === "relay" ? { type: "pong", from: "relay" } : null;
     default:
       return null;
   }
@@ -699,7 +699,7 @@ export class HubClient {
           // 本机 hub-credentials.json 同名条目（注册时写的），最后
           // 注册返回值自带的 token（同进程刚注册完就连的形态）。
           // 都没有就不带 token，由中继按兼容期规则决定放不放行。
-          const envToken = process.env.NYRA_HUB_TOKEN?.trim();
+          const envToken = process.env["NYRA_HUB_TOKEN"]?.trim();
           const token = (envToken ? envToken : null) ??
             readHubCredentialToken(this.home, device.name) ??
             (device as Partial<RegisteredHubDevice>).token;

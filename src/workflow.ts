@@ -690,13 +690,13 @@ function validateCron(cron: string, where: string): void {
 
 function validateStep(raw: unknown, where: string, depth: number, ids: Set<string>, knownTools?: Set<string> | null, dynamicStep = false): WorkflowStep {
   if (!isObj(raw)) throw new WorkflowError(`工作流定义无效（${where}）：步骤须是映射`);
-  const id = raw.id;
+  const id = raw["id"];
   if (typeof id !== "string" || !STEP_ID_RE.test(id)) {
     throw new WorkflowError(`工作流定义无效（${where}）：步骤 id 须是小写字母开头、只含小写字母/数字/_/-、不超过 32 字`);
   }
   if (ids.has(id)) throw new WorkflowError(`工作流定义无效：步骤 id 重复：${id}`);
   ids.add(id);
-  const type = raw.type;
+  const type = raw["type"];
   if (typeof type !== "string" || !(type in NODE_KEYS)) {
     throw new WorkflowError(`工作流定义无效（步骤 ${id}）：type 须是 tool / llm / delegate / knowledge / skill / approve / parallel 之一`);
   }
@@ -707,7 +707,7 @@ function validateStep(raw: unknown, where: string, depth: number, ids: Set<strin
   }
   // G-P1-41：interrupt_before / interrupt_after 只认 fixed 形态的顶层步骤；
   // 并行分支内的步骤（depth > 0）与审批节点不认（审批节点已有审批流程）。
-  const hasInterrupt = raw.interrupt_before !== undefined || raw.interrupt_after !== undefined;
+  const hasInterrupt = raw["interrupt_before"] !== undefined || raw["interrupt_after"] !== undefined;
   if (hasInterrupt && depth > 0) {
     throw new WorkflowError(`工作流定义无效（步骤 ${id}）：并行分支内的步骤不支持 interrupt_before / interrupt_after（只认顶层步骤）`);
   }
@@ -724,56 +724,56 @@ function validateStep(raw: unknown, where: string, depth: number, ids: Set<strin
       }
     }
   }
-  if (raw.if !== undefined) needStr(raw.if, `步骤 ${id} 的 if`, 1, 500);
-  if (raw.for_each !== undefined) {
+  if (raw["if"] !== undefined) needStr(raw["if"], `步骤 ${id} 的 if`, 1, 500);
+  if (raw["for_each"] !== undefined) {
     if (type === "approve") {
       throw new WorkflowError(`工作流定义无效（步骤 ${id}）：审批节点不支持放在循环里`);
     }
-    if (!isObj(raw.for_each)) throw new WorkflowError(`工作流定义无效（步骤 ${id}）：for_each 须是映射`);
-    needStr(raw.for_each.items, `步骤 ${id} 的 for_each.items`, 1, 500);
-    const as = raw.for_each.as;
+    if (!isObj(raw["for_each"])) throw new WorkflowError(`工作流定义无效（步骤 ${id}）：for_each 须是映射`);
+    needStr(raw["for_each"]["items"], `步骤 ${id} 的 for_each.items`, 1, 500);
+    const as = raw["for_each"]["as"];
     if (typeof as !== "string" || !/^[a-z][a-z0-9_]{0,31}$/.test(as)) {
       throw new WorkflowError(`工作流定义无效（步骤 ${id}）：for_each.as 须是小写字母开头的变量名`);
     }
-    if (raw.for_each.max !== undefined) needInt(raw.for_each.max, `步骤 ${id} 的 for_each.max`, 1, MAX_LOOP_ITERATIONS);
+    if (raw["for_each"]["max"] !== undefined) needInt(raw["for_each"]["max"], `步骤 ${id} 的 for_each.max`, 1, MAX_LOOP_ITERATIONS);
   }
   if (type === "tool") {
-    needStr(raw.tool, `步骤 ${id} 的 tool`, 1, 100);
-    if (knownTools && !knownTools.has(raw.tool as string)) {
-      throw new WorkflowError(`工作流定义无效（步骤 ${id}）：未知工具 ${raw.tool}`);
+    needStr(raw["tool"], `步骤 ${id} 的 tool`, 1, 100);
+    if (knownTools && !knownTools.has(raw["tool"] as string)) {
+      throw new WorkflowError(`工作流定义无效（步骤 ${id}）：未知工具 ${raw["tool"]}`);
     }
-    if (raw.args !== undefined && !isObj(raw.args)) throw new WorkflowError(`工作流定义无效（步骤 ${id}）：args 须是映射`);
+    if (raw["args"] !== undefined && !isObj(raw["args"])) throw new WorkflowError(`工作流定义无效（步骤 ${id}）：args 须是映射`);
   } else if (type === "llm") {
-    needStr(raw.prompt, `步骤 ${id} 的 prompt`, 1, MAX_PROMPT_CHARS);
-    if (raw.system !== undefined) needStr(raw.system, `步骤 ${id} 的 system`, 1, MAX_PROMPT_CHARS);
+    needStr(raw["prompt"], `步骤 ${id} 的 prompt`, 1, MAX_PROMPT_CHARS);
+    if (raw["system"] !== undefined) needStr(raw["system"], `步骤 ${id} 的 system`, 1, MAX_PROMPT_CHARS);
   } else if (type === "delegate") {
-    needStr(raw.task, `步骤 ${id} 的 task`, 1, MAX_TASK_CHARS);
-    if (raw.max_turns !== undefined) needInt(raw.max_turns, `步骤 ${id} 的 max_turns`, 1, 12);
+    needStr(raw["task"], `步骤 ${id} 的 task`, 1, MAX_TASK_CHARS);
+    if (raw["max_turns"] !== undefined) needInt(raw["max_turns"], `步骤 ${id} 的 max_turns`, 1, 12);
   } else if (type === "knowledge") {
-    needStr(raw.base, `步骤 ${id} 的 base`, 1, 100);
-    needStr(raw.query, `步骤 ${id} 的 query`, 1, 2000);
-    if (raw.top_k !== undefined) needInt(raw.top_k, `步骤 ${id} 的 top_k`, 1, 20);
+    needStr(raw["base"], `步骤 ${id} 的 base`, 1, 100);
+    needStr(raw["query"], `步骤 ${id} 的 query`, 1, 2000);
+    if (raw["top_k"] !== undefined) needInt(raw["top_k"], `步骤 ${id} 的 top_k`, 1, 20);
   } else if (type === "skill") {
-    needStr(raw.skill, `步骤 ${id} 的 skill`, 1, 100);
-    needStr(raw.task, `步骤 ${id} 的 task`, 1, MAX_TASK_CHARS);
+    needStr(raw["skill"], `步骤 ${id} 的 skill`, 1, 100);
+    needStr(raw["task"], `步骤 ${id} 的 task`, 1, MAX_TASK_CHARS);
   } else if (type === "approve") {
     if (dynamicStep) {
       throw new WorkflowError(`工作流定义无效（步骤 ${id}）：动态生成的步骤不能是审批节点（审批须写进计划，或让协调者用 ask 停下来问人）`);
     }
-    needStr(raw.title, `步骤 ${id} 的 title`, 1, 200);
-    if (raw.summary !== undefined) needStr(raw.summary, `步骤 ${id} 的 summary`, 1, 2000);
-    if (raw.on_reject !== undefined && raw.on_reject !== "fail" && raw.on_reject !== "skip") {
+    needStr(raw["title"], `步骤 ${id} 的 title`, 1, 200);
+    if (raw["summary"] !== undefined) needStr(raw["summary"], `步骤 ${id} 的 summary`, 1, 2000);
+    if (raw["on_reject"] !== undefined && raw["on_reject"] !== "fail" && raw["on_reject"] !== "skip") {
       throw new WorkflowError(`工作流定义无效（步骤 ${id}）：on_reject 只认 fail / skip`);
     }
   } else if (type === "parallel") {
     if (depth >= MAX_PARALLEL_DEPTH) {
       throw new WorkflowError(`工作流定义无效（步骤 ${id}）：并行嵌套超过 ${MAX_PARALLEL_DEPTH} 层（G-5 硬深度上限）`);
     }
-    if (!Array.isArray(raw.branches) || raw.branches.length < 2 || raw.branches.length > MAX_PARALLEL_BRANCHES) {
+    if (!Array.isArray(raw["branches"]) || raw["branches"].length < 2 || raw["branches"].length > MAX_PARALLEL_BRANCHES) {
       throw new WorkflowError(`工作流定义无效（步骤 ${id}）：parallel 须有 2–${MAX_PARALLEL_BRANCHES} 个分支`);
     }
-    for (let b = 0; b < raw.branches.length; b++) {
-      const branch = raw.branches[b];
+    for (let b = 0; b < raw["branches"].length; b++) {
+      const branch = raw["branches"][b];
       if (!Array.isArray(branch) || branch.length === 0) {
         throw new WorkflowError(`工作流定义无效（步骤 ${id}）：parallel 第 ${b + 1} 个分支不能为空`);
       }
@@ -788,9 +788,9 @@ function validateStep(raw: unknown, where: string, depth: number, ids: Set<strin
           seen += 1;
           if (seen > jsonShapeLimits().maxNodes) return true; // 超限按命中拒绝，不放行
           if (!isObj(s)) continue;
-          if (s.type === "approve") return true;
-          if (Array.isArray(s.branches)) {
-            for (const br of s.branches) if (Array.isArray(br)) stack.push(...br);
+          if (s["type"] === "approve") return true;
+          if (Array.isArray(s["branches"])) {
+            for (const br of s["branches"]) if (Array.isArray(br)) stack.push(...br);
           }
         }
         return false;
@@ -825,12 +825,12 @@ export function validateWorkflowDefinition(value: unknown, knownTools?: Set<stri
   const shapeProblem = jsonShapeProblem(value, maxDepth, maxNodes);
   if (shapeProblem) throw new WorkflowError(`工作流定义形状无效：${shapeProblem}`);
   if (!isObj(value)) throw new WorkflowError("工作流定义无效：顶层须是映射");
-  const name = value.name;
+  const name = value["name"];
   if (typeof name !== "string" || !WORKFLOW_NAME_RE.test(name) || name.length > MAX_NAME_CHARS) {
     throw new WorkflowError("工作流定义无效：name 须是字母/数字开头、只含字母/数字/空格/_/-、不超过 100 字");
   }
-  if (value.version !== 1) throw new WorkflowError("工作流定义无效：version 目前只认 1");
-  const mode = value.mode;
+  if (value["version"] !== 1) throw new WorkflowError("工作流定义无效：version 目前只认 1");
+  const mode = value["mode"];
   if (mode !== "fixed" && mode !== "coordinator" && mode !== "dynamic") {
     throw new WorkflowError("工作流定义无效：mode 只认 fixed / coordinator / dynamic");
   }
@@ -853,8 +853,8 @@ export function validateWorkflowDefinition(value: unknown, knownTools?: Set<stri
     for (const k of Object.keys(c)) {
       if (k !== "max_rounds" && k !== "max_new_steps") throw new WorkflowError(`工作流定义无效：coordinator 不认字段 ${k}`);
     }
-    if (c.max_rounds !== undefined) needInt(c.max_rounds, "coordinator.max_rounds", 1, MAX_COORDINATOR_ROUNDS);
-    if (c.max_new_steps !== undefined) needInt(c.max_new_steps, "coordinator.max_new_steps", 0, MAX_NEW_STEPS);
+    if (c["max_rounds"] !== undefined) needInt(c["max_rounds"], "coordinator.max_rounds", 1, MAX_COORDINATOR_ROUNDS);
+    if (c["max_new_steps"] !== undefined) needInt(c["max_new_steps"], "coordinator.max_new_steps", 0, MAX_NEW_STEPS);
   }
   if (def.description !== undefined) needStr(def.description, "description", 1, MAX_DESC_CHARS);
   if (def.inputs !== undefined) {
@@ -917,11 +917,11 @@ export function validateWorkflowDefinition(value: unknown, knownTools?: Set<stri
         throw new WorkflowError(`工作流定义无效：节点总数超过 ${MAX_STEPS} 个（含并行分支内节点）`);
       }
       for (const s of list) {
-        if (!isObj(s) || !Array.isArray(s.branches)) continue;
-        if (s.branches.length > MAX_PARALLEL_BRANCHES) {
+        if (!isObj(s) || !Array.isArray(s["branches"])) continue;
+        if (s["branches"].length > MAX_PARALLEL_BRANCHES) {
           throw new WorkflowError(`工作流定义无效：parallel 分支数超过 ${MAX_PARALLEL_BRANCHES} 个`);
         }
-        for (const br of s.branches) if (Array.isArray(br)) stack.push(br);
+        for (const br of s["branches"]) if (Array.isArray(br)) stack.push(br);
       }
     }
   }
@@ -1309,7 +1309,7 @@ function planSteps(steps: WorkflowStep[], scope: EvalScope, actions: DryRunActio
   // 后面的步骤引用 {{steps.<id>.output}} 时按占位渲染，不炸；占位进计划文本，
   // 使用者一眼能看出这是未知值，不会当成真内容。
   const setStepOutput = (s: EvalScope, id: string, note: string): void => {
-    const stepOutputs = s.steps as Record<string, ScopeValue>;
+    const stepOutputs = s["steps"] as Record<string, ScopeValue>;
     stepOutputs[id] = { output: note };
   };
   for (const step of steps) {
@@ -1437,21 +1437,21 @@ function truncateOutput(text: string, max = MAX_OUTPUT_CHARS): string {
 }
 
 function extractChatText(resp: Record<string, unknown>): string {
-  const choices = resp.choices as Array<Record<string, unknown>> | undefined;
-  const msg = choices?.[0]?.message as Record<string, unknown> | undefined;
-  const content = msg?.content;
+  const choices = resp["choices"] as Array<Record<string, unknown>> | undefined;
+  const msg = choices?.[0]?.["message"] as Record<string, unknown> | undefined;
+  const content = msg?.["content"];
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
-    return content.map((p) => (typeof p === "object" && p !== null && typeof (p as Record<string, unknown>).text === "string" ? (p as Record<string, unknown>).text as string : "")).join("");
+    return content.map((p) => (typeof p === "object" && p !== null && typeof (p as Record<string, unknown>)["text"] === "string" ? (p as Record<string, unknown>)["text"] as string : "")).join("");
   }
   return "";
 }
 
 function extractChatUsage(resp: Record<string, unknown>): { prompt: number | null; completion: number | null } {
-  const u = resp.usage as Record<string, unknown> | undefined;
+  const u = resp["usage"] as Record<string, unknown> | undefined;
   if (!u || typeof u !== "object") return { prompt: null, completion: null };
-  const p = u.prompt_tokens;
-  const c = u.completion_tokens;
+  const p = u["prompt_tokens"];
+  const c = u["completion_tokens"];
   return {
     prompt: typeof p === "number" ? p : null,
     completion: typeof c === "number" ? c : null,
@@ -1509,7 +1509,7 @@ class WorkflowRunner {
       // 续跑：把已记节点的输出重放回 scope，供后续步骤的模板/条件用。
       for (const n of existingRun.nodes) {
         if (n.status === "skipped") continue;
-        (this.scope.steps as Record<string, unknown>)[n.id] = {
+        (this.scope["steps"] as Record<string, unknown>)[n.id] = {
           output: n.output ?? "",
           ok: n.status === "ok",
           approved: n.approved,
@@ -1585,7 +1585,7 @@ class WorkflowRunner {
   }
 
   pricingFor(provider: ProviderLike): Pricing | null {
-    return resolvePricing(this.config.pricing, (provider as { model?: string | null }).model ?? null);
+    return resolvePricing(this.config["pricing"], (provider as { model?: string | null }).model ?? null);
   }
 
   /**
@@ -1597,7 +1597,7 @@ class WorkflowRunner {
    */
   recordNode(result: WorkflowNodeResult): void {
     this.run.nodes.push(result);
-    (this.scope.steps as Record<string, unknown>)[result.id] = {
+    (this.scope["steps"] as Record<string, unknown>)[result.id] = {
       output: result.output ?? "",
       ok: result.status === "ok",
       approved: result.approved,
@@ -1631,7 +1631,7 @@ class WorkflowRunner {
         workflow: this.def.name,
         node: result,
         stepIndex: stepIndex >= 0 ? stepIndex : 0,
-        stepsState: snapshotStepsState(this.scope.steps as Record<string, { output?: unknown; ok?: unknown }>),
+        stepsState: snapshotStepsState(this.scope["steps"] as Record<string, { output?: unknown; ok?: unknown }>),
       });
       const store = this.stepCheckpointStore;
       if (store.saveSync && store.loadSync) {
@@ -1706,8 +1706,8 @@ class WorkflowRunner {
       let failError: string | null = null;
       for (let i = 0; i < itemsRaw.length; i++) {
         throwIfSignalAborted(this.signal);
-        (this.scope.loop as Record<string, unknown>)[step.for_each.as] = itemsRaw[i] as ScopeValue;
-        (this.scope.loop as Record<string, unknown>).index = i;
+        (this.scope["loop"] as Record<string, unknown>)[step.for_each.as] = itemsRaw[i] as ScopeValue;
+        (this.scope["loop"] as Record<string, unknown>)["index"] = i;
         const inner: WorkflowStep = { ...step };
         delete (inner as Partial<WorkflowStep>).for_each;
         delete (inner as Partial<WorkflowStep>).if;
@@ -1727,8 +1727,8 @@ class WorkflowRunner {
           break;
         }
       }
-      delete (this.scope.loop as Record<string, unknown>)[step.for_each.as];
-      delete (this.scope.loop as Record<string, unknown>).index;
+      delete (this.scope["loop"] as Record<string, unknown>)[step.for_each.as];
+      delete (this.scope["loop"] as Record<string, unknown>)["index"];
       const combined: WorkflowNodeResult = {
         id: step.id, type: step.type,
         status: anyFailed ? "failed" : "ok",
@@ -1740,7 +1740,7 @@ class WorkflowRunner {
       // 合并节点只进账本与事件，不走 recordNode：各轮次已记过账，
       // 合并节点的 spentUsd 是轮次之和，再加会 double-count。
       this.run.nodes.push(combined);
-      (this.scope.steps as Record<string, unknown>)[step.id] = {
+      (this.scope["steps"] as Record<string, unknown>)[step.id] = {
         output: combined.output ?? "",
         ok: combined.status === "ok",
         approved: null,
@@ -1812,9 +1812,9 @@ class WorkflowRunner {
         const provider = await this.getProvider();
         // G-P1-41：edit 决定可改 prompt / system。
         const llmOverrides = this.stepInputOverrides.get(step.id);
-        const prompt = llmOverrides?.prompt !== undefined ? String(llmOverrides.prompt) : String(renderTemplate(step.prompt ?? "", this.scope));
+        const prompt = llmOverrides?.["prompt"] !== undefined ? String(llmOverrides["prompt"]) : String(renderTemplate(step.prompt ?? "", this.scope));
         const messages: ChatMessage[] = [];
-        if (step.system) messages.push({ role: "system", content: llmOverrides?.system !== undefined ? String(llmOverrides.system) : String(renderTemplate(step.system, this.scope)) });
+        if (step.system) messages.push({ role: "system", content: llmOverrides?.["system"] !== undefined ? String(llmOverrides["system"]) : String(renderTemplate(step.system, this.scope)) });
         messages.push({ role: "user", content: prompt });
         // 第 55 批：llm 步的模型调用占一格全局并发闸（background）——
         // 工作流按独立后台运行计格。
@@ -1851,8 +1851,8 @@ class WorkflowRunner {
         let task: string;
         // G-P1-41：edit 决定可改 task（skill 步骤改的是任务文本部分）。
         const dlOverrides = this.stepInputOverrides.get(step.id);
-        const taskText = dlOverrides?.task !== undefined ? String(dlOverrides.task) : String(renderTemplate(step.task ?? "", this.scope));
-        const maxTurns = (dlOverrides?.max_turns as number | undefined) ?? step.max_turns ?? 6;
+        const taskText = dlOverrides?.["task"] !== undefined ? String(dlOverrides["task"]) : String(renderTemplate(step.task ?? "", this.scope));
+        const maxTurns = (dlOverrides?.["max_turns"] as number | undefined) ?? step.max_turns ?? 6;
         if (step.type === "skill") {
           const { loadSkills, readSkillBody, canonicalSkillDirs } = await import("./skills.ts");
           const skills = loadSkills(canonicalSkillDirs(this.workdir, this.home));
@@ -1895,9 +1895,9 @@ class WorkflowRunner {
         const kb = new KnowledgeBase(join(this.home, "knowledge"));
         // G-P1-41：edit 决定可改 base / query / top_k。
         const kbOverrides = this.stepInputOverrides.get(step.id);
-        const baseName = kbOverrides?.base !== undefined ? String(kbOverrides.base) : (step.base ?? "");
-        const query = kbOverrides?.query !== undefined ? String(kbOverrides.query) : String(renderTemplate(step.query ?? "", this.scope));
-        const topK = (kbOverrides?.top_k as number | undefined) ?? step.top_k ?? 5;
+        const baseName = kbOverrides?.["base"] !== undefined ? String(kbOverrides["base"]) : (step.base ?? "");
+        const query = kbOverrides?.["query"] !== undefined ? String(kbOverrides["query"]) : String(renderTemplate(step.query ?? "", this.scope));
+        const topK = (kbOverrides?.["top_k"] as number | undefined) ?? step.top_k ?? 5;
         if (!kb.exists(baseName)) {
           throw new WorkflowError(`知识库不存在：${baseName}（先 nyra kb create ${baseName}，再 nyra kb add ${baseName} --text ... 写入）`);
         }
@@ -2089,9 +2089,9 @@ class WorkflowRunner {
    *  检查点（有检查点时走 updateStepState；检查点写失败不拦续跑）。
    *  公开方法：模块级的 resumeWorkflowFromInterrupt 要调它。 */
   applyAfterPointEdit(stepId: string, output: string): void {
-    const scopeStep = (this.scope.steps as Record<string, unknown>)[stepId];
+    const scopeStep = (this.scope["steps"] as Record<string, unknown>)[stepId];
     if (scopeStep && typeof scopeStep === "object") {
-      (scopeStep as Record<string, unknown>).output = output;
+      (scopeStep as Record<string, unknown>)["output"] = output;
     }
     const node = [...this.run.nodes].reverse().find((n) => n.id === stepId);
     if (node) node.output = truncateOutput(output);
@@ -2195,28 +2195,28 @@ class WorkflowRunner {
       throw new WorkflowError(`协调者第 ${round} 轮的决定不是合法 JSON（只回一个 JSON 对象）：${text.slice(0, 200)}`);
     }
     if (!isObj(parsed)) throw new WorkflowError(`协调者第 ${round} 轮的决定不是 JSON 对象`);
-    const action = parsed.action;
+    const action = parsed["action"];
     if (action === "run") {
-      if (typeof parsed.step !== "string" || !STEP_ID_RE.test(parsed.step)) {
+      if (typeof parsed["step"] !== "string" || !STEP_ID_RE.test(parsed["step"])) {
         throw new WorkflowError(`协调者第 ${round} 轮的 run 决定没给合法的步骤 id`);
       }
-      return { action, stepId: parsed.step };
+      return { action, stepId: parsed["step"] };
     }
     if (action === "new_step") {
-      if (!isObj(parsed.step)) throw new WorkflowError(`协调者第 ${round} 轮的 new_step 决定没给步骤对象`);
-      return { action, step: parsed.step as unknown as WorkflowStep };
+      if (!isObj(parsed["step"])) throw new WorkflowError(`协调者第 ${round} 轮的 new_step 决定没给步骤对象`);
+      return { action, step: parsed["step"] as unknown as WorkflowStep };
     }
     if (action === "finish") {
-      if (typeof parsed.summary !== "string" || !parsed.summary.trim() || parsed.summary.length > MAX_GOAL_CHARS) {
+      if (typeof parsed["summary"] !== "string" || !parsed["summary"].trim() || parsed["summary"].length > MAX_GOAL_CHARS) {
         throw new WorkflowError(`协调者第 ${round} 轮的 finish 决定须给 1–${MAX_GOAL_CHARS} 字的总结`);
       }
-      return { action, summary: parsed.summary };
+      return { action, summary: parsed["summary"] };
     }
     if (action === "ask") {
-      if (typeof parsed.question !== "string" || !parsed.question.trim() || parsed.question.length > MAX_GOAL_CHARS) {
+      if (typeof parsed["question"] !== "string" || !parsed["question"].trim() || parsed["question"].length > MAX_GOAL_CHARS) {
         throw new WorkflowError(`协调者第 ${round} 轮的 ask 决定须给 1–${MAX_GOAL_CHARS} 字的问题`);
       }
-      return { action, question: parsed.question };
+      return { action, question: parsed["question"] };
     }
     throw new WorkflowError(`协调者第 ${round} 轮的决定不认动作 ${String(action)}（只认 run / new_step / finish / ask）`);
   }
@@ -2245,7 +2245,7 @@ class WorkflowRunner {
   private async getKnownTools(): Promise<Set<string>> {
     if (this.knownTools) return this.knownTools;
     const { TOOL_SCHEMAS } = await import("./tools.ts");
-    this.knownTools = new Set(TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string));
+    this.knownTools = new Set(TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string));
     return this.knownTools;
   }
 
@@ -2433,7 +2433,7 @@ export async function importWorkflow(home: string, filePath: string): Promise<{ 
   }
   const text = readFileSync(filePath, "utf-8");
   const { TOOL_SCHEMAS } = await import("./tools.ts");
-  const knownTools = new Set(TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string));
+  const knownTools = new Set(TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string));
   const def = parseWorkflowDefinition(text, basename(filePath), knownTools);
   const registry = loadWorkflowRegistry(home);
   if (registry.workflows.some((w) => w.name === def.name)) {
@@ -2739,18 +2739,18 @@ export function editableInputTypes(step: WorkflowStep): Record<string, Interrupt
   }
   if (step.type === "llm") {
     const out: Record<string, InterruptSchemaFieldType> = { prompt: "string" };
-    if (step.system !== undefined) out.system = "string";
+    if (step.system !== undefined) out["system"] = "string";
     return out;
   }
   if (step.type === "delegate") {
     const out: Record<string, InterruptSchemaFieldType> = { task: "string" };
-    if (step.max_turns !== undefined) out.max_turns = "number";
+    if (step.max_turns !== undefined) out["max_turns"] = "number";
     return out;
   }
   if (step.type === "skill") return { task: "string" };
   if (step.type === "knowledge") {
     const out: Record<string, InterruptSchemaFieldType> = { query: "string", base: "string" };
-    if (step.top_k !== undefined) out.top_k = "number";
+    if (step.top_k !== undefined) out["top_k"] = "number";
     return out;
   }
   return null;
@@ -2845,7 +2845,7 @@ export async function resumeWorkflowFromInterrupt(home: string, runId: string, r
   }
   // after 点：accept / ignore / respond 继续下一步；edit 先改该步输出再继续。
   if (decision === "edit") {
-    const output = (it.editedValues ?? {}).output;
+    const output = (it.editedValues ?? {})["output"];
     if (typeof output !== "string") {
       throw new WorkflowError("after 点的 edit 只能改 output（--set output=新值）");
     }

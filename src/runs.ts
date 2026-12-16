@@ -963,7 +963,7 @@ workdir?: string | null,
 if (typeof cliValue === "string" && cliValue.trim()) return [cliValue.trim(), "cli"];
 if (config && typeof config === "object") {
 // config.enforced 优先：锁了校验命令就不能靠改 config.json 换掉它。
-const value = enforcedOnly(config, "verify_command") ?? config.verify_command;
+const value = enforcedOnly(config, "verify_command") ?? config["verify_command"];
 if (typeof value === "string" && value.trim()) return [value.trim(), "config"];
 }
 if (workdir) {
@@ -1016,8 +1016,8 @@ cliRetries?: number | null,
 config?: Record<string, unknown> | null,
 ): [number, number] {
 const cfg = config && typeof config === "object"? config: {};
-const timeout = cliTimeout!== null && cliTimeout!== undefined? cliTimeout: (cfg.verify_timeout as number)?? DEFAULT_VERIFY_TIMEOUT;
-const retries = cliRetries!== null && cliRetries!== undefined? cliRetries: (cfg.verify_retries as number)?? DEFAULT_VERIFY_RETRIES;
+const timeout = cliTimeout!== null && cliTimeout!== undefined? cliTimeout: (cfg["verify_timeout"] as number)?? DEFAULT_VERIFY_TIMEOUT;
+const retries = cliRetries!== null && cliRetries!== undefined? cliRetries: (cfg["verify_retries"] as number)?? DEFAULT_VERIFY_RETRIES;
 if (typeof timeout === "boolean" || typeof timeout!== "number" ||!Number.isInteger(timeout) || timeout < 1) {
 throw new Error("--verify-timeout 必须为正整数");
 }
@@ -1050,20 +1050,20 @@ return (text || "").split("\n").slice(-count).join("\n");
 }
 
 export function formatRunReport(state: Record<string, unknown>, stats?: RunStats, contractHeader?: { costPerAccepted: string | null; consistency: string | null } | null): string {
-const status = state.status as string;
-const files = (state.changed_files as string[])?? [];
-const result = (state.verify_result as Record<string, unknown>)?? {};
-const cmd = state.verify_cmd as string | null;
+const status = state["status"] as string;
+const files = (state["changed_files"] as string[])?? [];
+const result = (state["verify_result"] as Record<string, unknown>)?? {};
+const cmd = state["verify_cmd"] as string | null;
 const lines = ["", "----", formatRunStatsHeader(stats ?? statsFromState(state))];
 if (status === "verified") lines.push("运行状态：verified（已验证）");
 else lines.push(`运行状态：${status}`);
 // 缺口 29：挂了交付契约时报告顶部加三数——检查通过率 + 每被接受任务成本 +
 // 三次复核一致性（后两项由调用方从契约账本算好传进来；没挂契约不写这行）。
-const contractId = typeof state.contract_id === "string" ? state.contract_id : null;
+const contractId = typeof state["contract_id"] === "string" ? state["contract_id"] : null;
 if (contractId) {
-  const passed = typeof state.contract_passed === "number" ? state.contract_passed : null;
-  const total = typeof state.contract_total === "number" ? state.contract_total : null;
-  const verdict = typeof state.contract_verdict === "string" ? state.contract_verdict : null;
+  const passed = typeof state["contract_passed"] === "number" ? state["contract_passed"] : null;
+  const total = typeof state["contract_total"] === "number" ? state["contract_total"] : null;
+  const verdict = typeof state["contract_verdict"] === "string" ? state["contract_verdict"] : null;
   const verdictWord = verdict === "accepted" ? "已接受" : verdict === "rejected" ? "未接受" : verdict === "pending" ? "待定" : "未验收";
   const rate = passed !== null && total !== null ? `检查通过 ${passed}/${total}` : "检查未打分";
   const extra = [
@@ -1077,15 +1077,15 @@ const modified = testsModified(files);
 if (modified.length) lines.push("【测试文件被修改】" + modified.join("、"));
 if (!cmd) {
 lines.push("验证命令：（未配置）");
-const reason = result.skip_reason as string | undefined;
+const reason = result["skip_reason"] as string | undefined;
 if (reason) lines.push(`【未验证】${reason}`);
 else lines.push("【未验证】未配置验证命令（--verify），结果未经实际验证。");
 } else {
 lines.push(`验证命令：${redact(cmd)}`);
-if (result.exit_code!== null && result.exit_code!== undefined) lines.push(`退出码：${result.exit_code}`);
-else if (result.timeout) lines.push("退出码：（超时）");
-else if (result.denied) lines.push("退出码：（未执行，需要审批）");
-const tail = (result.output_tail as string) || "";
+if (result["exit_code"]!== null && result["exit_code"]!== undefined) lines.push(`退出码：${result["exit_code"]}`);
+else if (result["timeout"]) lines.push("退出码：（超时）");
+else if (result["denied"]) lines.push("退出码：（未执行，需要审批）");
+const tail = (result["output_tail"] as string) || "";
 if (tail) {
 lines.push("输出末尾：");
 lines.push(lastLines(tail, 20));
@@ -1375,7 +1375,7 @@ export class RunStore {
 baseDir: string;
 
 constructor(baseDir?: string) {
-this.baseDir = baseDir?? join(process.env.NYRA_HOME?? "", "runs");
+this.baseDir = baseDir?? join(process.env["NYRA_HOME"]?? "", "runs");
 }
 
 private directory(runId: string): string {
@@ -1398,42 +1398,42 @@ return path;
 }
 
 private validate(state: Record<string, unknown>, runId: string): RunState {
-if (!state || typeof state!== "object" || state.run_id!== runId || state.schema_version!== 1) {
+if (!state || typeof state!== "object" || state["run_id"]!== runId || state["schema_version"]!== 1) {
 throw new Error("运行记录格式无效");
 }
-if (typeof state.status!== "string" ||!RUN_STATUSES.has(state.status)) {
+if (typeof state["status"]!== "string" ||!RUN_STATUSES.has(state["status"])) {
 throw new Error("运行状态无效");
 }
 const required = new Set(["session_id", "task", "workdir", "mode", "turn", "max_turns", "created_at", "updated_at", "verify_cmd", "verify_result", "changed_files", "error", "pid", "host"]);
 const allowed = new Set([...required, "schema_version", "run_id", "status", "pending_approval", "file_hashes", "usage_summary", "unattended", "initiator", "contract_id", "contract_hash", "contract_verdict", "contract_passed", "contract_total"]);
 const keys = Object.keys(state);
-if (keys.some((k) =>!allowed.has(k)) || ![...required].every((k) => keys.includes(k)) ||!Array.isArray(state.changed_files)) {
+if (keys.some((k) =>!allowed.has(k)) || ![...required].every((k) => keys.includes(k)) ||!Array.isArray(state["changed_files"])) {
 throw new Error("运行记录字段无效");
 }
 const strKeys = ["session_id", "task", "workdir", "mode", "created_at", "updated_at", "host"];
 const intKeys = ["turn", "max_turns", "pid"];
 if (!strKeys.every((k) => typeof state[k] === "string") ||
 !intKeys.every((k) => typeof state[k] === "number" && Number.isInteger(state[k])) ||
-(state.turn as number) < 0 || (state.max_turns as number) < 1 ||
-!(state.changed_files as unknown[]).every((p) => typeof p === "string") ||
-(state.error!== null && typeof state.error!== "string") ||
-(state.verify_cmd!== null && typeof state.verify_cmd!== "string") ||
-(state.verify_result!== null && (typeof state.verify_result!== "object" || Array.isArray(state.verify_result))) ||
-(state.file_hashes!== undefined && (typeof state.file_hashes!== "object" || Array.isArray(state.file_hashes) ||
-!Object.values(state.file_hashes as Record<string, unknown>).every((v) => typeof v === "string"))) ||
-(state.usage_summary!== undefined && state.usage_summary!== null && (typeof state.usage_summary!== "object" || Array.isArray(state.usage_summary) ||
-!["calls", "delegate_calls"].every((k) => typeof (state.usage_summary as Record<string, unknown>)[k] === "number") ||
+(state["turn"] as number) < 0 || (state["max_turns"] as number) < 1 ||
+!(state["changed_files"] as unknown[]).every((p) => typeof p === "string") ||
+(state["error"]!== null && typeof state["error"]!== "string") ||
+(state["verify_cmd"]!== null && typeof state["verify_cmd"]!== "string") ||
+(state["verify_result"]!== null && (typeof state["verify_result"]!== "object" || Array.isArray(state["verify_result"]))) ||
+(state["file_hashes"]!== undefined && (typeof state["file_hashes"]!== "object" || Array.isArray(state["file_hashes"]) ||
+!Object.values(state["file_hashes"] as Record<string, unknown>).every((v) => typeof v === "string"))) ||
+(state["usage_summary"]!== undefined && state["usage_summary"]!== null && (typeof state["usage_summary"]!== "object" || Array.isArray(state["usage_summary"]) ||
+!["calls", "delegate_calls"].every((k) => typeof (state["usage_summary"] as Record<string, unknown>)[k] === "number") ||
 !["prompt_tokens", "completion_tokens", "total_tokens", "spent_usd", "delegate_spent_usd"].every((k) =>
-  (state.usage_summary as Record<string, unknown>)[k] === null || typeof (state.usage_summary as Record<string, unknown>)[k] === "number") ||
-typeof (state.usage_summary as Record<string, unknown>).cost_status !== "string" && (state.usage_summary as Record<string, unknown>).cost_status !== null)) ||
-(state.pending_approval!== undefined && state.pending_approval!== null && (typeof state.pending_approval!== "object" || Array.isArray(state.pending_approval))) ||
-(state.unattended!== undefined && typeof state.unattended!== "boolean") ||
-(state.initiator!== undefined && typeof state.initiator!== "string") ||
-(state.contract_id!== undefined && state.contract_id!== null && typeof state.contract_id!== "string") ||
-(state.contract_hash!== undefined && state.contract_hash!== null && typeof state.contract_hash!== "string") ||
-(state.contract_verdict!== undefined && state.contract_verdict!== null && typeof state.contract_verdict!== "string") ||
-(state.contract_passed!== undefined && state.contract_passed!== null && typeof state.contract_passed!== "number") ||
-(state.contract_total!== undefined && state.contract_total!== null && typeof state.contract_total!== "number")) {
+  (state["usage_summary"] as Record<string, unknown>)[k] === null || typeof (state["usage_summary"] as Record<string, unknown>)[k] === "number") ||
+typeof (state["usage_summary"] as Record<string, unknown>)["cost_status"] !== "string" && (state["usage_summary"] as Record<string, unknown>)["cost_status"] !== null)) ||
+(state["pending_approval"]!== undefined && state["pending_approval"]!== null && (typeof state["pending_approval"]!== "object" || Array.isArray(state["pending_approval"]))) ||
+(state["unattended"]!== undefined && typeof state["unattended"]!== "boolean") ||
+(state["initiator"]!== undefined && typeof state["initiator"]!== "string") ||
+(state["contract_id"]!== undefined && state["contract_id"]!== null && typeof state["contract_id"]!== "string") ||
+(state["contract_hash"]!== undefined && state["contract_hash"]!== null && typeof state["contract_hash"]!== "string") ||
+(state["contract_verdict"]!== undefined && state["contract_verdict"]!== null && typeof state["contract_verdict"]!== "string") ||
+(state["contract_passed"]!== undefined && state["contract_passed"]!== null && typeof state["contract_passed"]!== "number") ||
+(state["contract_total"]!== undefined && state["contract_total"]!== null && typeof state["contract_total"]!== "number")) {
 throw new Error("运行记录字段类型无效");
 }
 return state as unknown as RunState;
@@ -1641,7 +1641,7 @@ const t = line.trim();
 if (!t) continue;
 try {
 const ev = JSON.parse(t) as Record<string, unknown>;
-if (ev && typeof ev === "object" && typeof ev.type === "string") out.push(ev);
+if (ev && typeof ev === "object" && typeof ev["type"] === "string") out.push(ev);
 else skipped += 1;
 } catch { skipped += 1; }
 }
@@ -1835,35 +1835,35 @@ this.store.appendEvent(this.runId, "turn", { turn});
 // 缺口 20：子任务用量不进 events.jsonl 的计数口径（tool_start 只记主 agent），
 // 只累计进用量摘要，统计头的 token/花费才不漏子任务。
 if (kind === "delegate_usage") {
-  const snap = data.snapshot as Record<string, unknown> | undefined;
+  const snap = data["snapshot"] as Record<string, unknown> | undefined;
   if (snap && typeof snap === "object") {
-    this.delegateCalls += typeof snap.calls === "number" ? snap.calls : 0;
-    this.delegatePrompt += typeof snap.prompt_tokens === "number" ? snap.prompt_tokens : 0;
-    this.delegateCompletion += typeof snap.completion_tokens === "number" ? snap.completion_tokens : 0;
-    this.delegateTotal += typeof snap.total_tokens === "number" ? snap.total_tokens : 0;
+    this.delegateCalls += typeof snap["calls"] === "number" ? snap["calls"] : 0;
+    this.delegatePrompt += typeof snap["prompt_tokens"] === "number" ? snap["prompt_tokens"] : 0;
+    this.delegateCompletion += typeof snap["completion_tokens"] === "number" ? snap["completion_tokens"] : 0;
+    this.delegateTotal += typeof snap["total_tokens"] === "number" ? snap["total_tokens"] : 0;
   }
-  if (typeof data.spent_usd === "number") {
-    this.delegateSpent = (this.delegateSpent ?? 0) + data.spent_usd;
+  if (typeof data["spent_usd"] === "number") {
+    this.delegateSpent = (this.delegateSpent ?? 0) + data["spent_usd"];
   }
 }
 // 缺口 15：语音花费进用量摘要（voice_input/voice_speak 事件里 cost_usd 的累计，
 // 与 delegate_spent_usd 同款）；未计价时 cost_usd 是 null，不记、不编数字。
 if (kind === "voice_input" || kind === "voice_speak") {
   this.voiceCalls += 1;
-  if (typeof data.cost_usd === "number") {
-    this.voiceSpent = (this.voiceSpent ?? 0) + data.cost_usd;
+  if (typeof data["cost_usd"] === "number") {
+    this.voiceSpent = (this.voiceSpent ?? 0) + data["cost_usd"];
   }
 }
 if (["tool_start", "tool_result", "final", "max_turns", "snapshot", "restore", "model_switch", "parallel_delegate", "hook_blocked", "reviewer_verdict", "patrol_write_blocked", "delegate_start", "delegate_end", "llm_span", "tool_span", "vision_input", "voice_input", "voice_speak", "office_exported", "media_ingested", "redline_changed", "redline_blocked", "soul_tenet_added", "soul_tenet_removed", "soul_tenet_changed", "soul_invariant_blocked", "run_cancelled"].includes(kind)) {
 const fields = {...data};
-if (kind === "tool_start" && typeof data.id === "string" && data.arguments !== null && typeof data.arguments === "object" && !Array.isArray(data.arguments)) {
-const key = typeof data.args_hash === "string" && data.args_hash ? data.args_hash : idempotencyKey(String(data.name ?? ""), data.arguments as Record<string, unknown>);
-this.argsHashes.set(data.id, key);
-fields.args_hash = key;
+if (kind === "tool_start" && typeof data["id"] === "string" && data["arguments"] !== null && typeof data["arguments"] === "object" && !Array.isArray(data["arguments"])) {
+const key = typeof data["args_hash"] === "string" && data["args_hash"] ? data["args_hash"] : idempotencyKey(String(data["name"] ?? ""), data["arguments"] as Record<string, unknown>);
+this.argsHashes.set(data["id"], key);
+fields["args_hash"] = key;
 }
 if (kind === "tool_result") {
-fields.ok =!String(data.result?? "").startsWith("错误：");
-if (typeof data.id === "string" && this.argsHashes.has(data.id)) fields.args_hash = this.argsHashes.get(data.id);
+fields["ok"] =!String(data["result"]?? "").startsWith("错误：");
+if (typeof data["id"] === "string" && this.argsHashes.has(data["id"])) fields["args_hash"] = this.argsHashes.get(data["id"]);
 }
 this.store.appendEvent(this.runId, kind, fields);
 }
@@ -1960,9 +1960,9 @@ try {
       const hashes = st.file_hashes ?? {};
       const diffStat = Object.entries(hashes).map(([f, h]) => `${f} (${String(h).slice(0, 8)})`).join("\n") || null;
       const trajectory = this.store.readEvents(this.runId)
-        .filter((e) => e.type === "tool_start" && typeof (e as Record<string, unknown>).name === "string")
-        .map((e) => (e as Record<string, unknown>).name as string);
-      const usage = st.usage_summary as { spent_usd?: unknown } | null | undefined;
+        .filter((e) => e["type"] === "tool_start" && typeof (e as Record<string, unknown>)["name"] === "string")
+        .map((e) => (e as Record<string, unknown>)["name"] as string);
+      const usage = st["usage_summary"] as { spent_usd?: unknown } | null | undefined;
       await verifyContract(home, st.contract_id, {
         workdir: st.workdir,
         changedFiles: st.changed_files ?? [],
@@ -2034,9 +2034,9 @@ this.agent.onFinal = this.previousFinal;
 export function loadCompletedWriteKeys(store: RunStore, runId: string): Set<string> {
   const keys = new Set<string>();
   for (const ev of store.readEvents(runId)) {
-    if (ev.type !== "tool_result" || ev.ok !== true) continue;
-    if (typeof ev.name !== "string" || !RESUME_IDEMPOTENT_TOOLS.has(ev.name)) continue;
-    if (typeof ev.args_hash === "string" && ev.args_hash) keys.add(ev.args_hash);
+    if (ev["type"] !== "tool_result" || ev["ok"] !== true) continue;
+    if (typeof ev["name"] !== "string" || !RESUME_IDEMPOTENT_TOOLS.has(ev["name"])) continue;
+    if (typeof ev["args_hash"] === "string" && ev["args_hash"]) keys.add(ev["args_hash"]);
   }
   return keys;
 }
@@ -2071,22 +2071,22 @@ let index = 0;
 while (index < messages.length) {
 const message = messages[index]!;
 repaired.push(message);
-const calls = message.role === "assistant"? (message.tool_calls as Record<string, unknown>[] | undefined): undefined;
+const calls = message["role"] === "assistant"? (message["tool_calls"] as Record<string, unknown>[] | undefined): undefined;
 if (!calls ||!calls.length) { index += 1; continue;}
 let end = index + 1;
-while (end < messages.length && messages[end]!.role === "tool") {
+while (end < messages.length && messages[end]!["role"] === "tool") {
 repaired.push(messages[end]!);
 end += 1;
 }
 const results = new Set(
-messages.slice(index + 1, end).map((m) => String(m.tool_call_id?? "")),
+messages.slice(index + 1, end).map((m) => String(m["tool_call_id"]?? "")),
 );
 for (const call of calls) {
-if (!results.has(String(call.id?? ""))) {
+if (!results.has(String(call["id"]?? ""))) {
 count += 1;
 repaired.push({
 role: "tool",
-tool_call_id: String(call.id?? ""),
+tool_call_id: String(call["id"]?? ""),
 content: "中断：该调用结果未知（可能已部分执行）。请先核实当前状态再决定是否重做。",
 });
 }
@@ -2160,15 +2160,15 @@ export function verifyEvidenceChain(store: RunStore, runId: string): EvidenceVer
   const status = state.status;
   const vr = (state.verify_result ?? {}) as Record<string, unknown>;
   if (status === "verified") {
-    if (vr.passed === true && vr.exit_code === 0 && typeof state.verify_cmd === "string" && state.verify_cmd) {
-      checks.push({ name: "verify-result", ok: true, detail: `验证命令已通过（退出码 0，第 ${vr.attempt ?? 1} 次尝试）` });
+    if (vr["passed"] === true && vr["exit_code"] === 0 && typeof state.verify_cmd === "string" && state.verify_cmd) {
+      checks.push({ name: "verify-result", ok: true, detail: `验证命令已通过（退出码 0，第 ${vr["attempt"] ?? 1} 次尝试）` });
     } else {
       checks.push({ name: "verify-result", ok: false, detail: "状态为 verified，但验证结果缺失或未通过，记录不一致" });
     }
   } else if (status === "completed_unverified") {
     checks.push({ name: "verify-result", ok: false, detail: "运行未验证：无验证证据（未配置 --verify 或验证被跳过）" });
   } else if (status === "verify_failed") {
-    checks.push({ name: "verify-result", ok: false, detail: `验证未通过（退出码 ${vr.exit_code ?? "未知"}）` });
+    checks.push({ name: "verify-result", ok: false, detail: `验证未通过（退出码 ${vr["exit_code"] ?? "未知"}）` });
   } else {
     checks.push({ name: "verify-result", ok: false, detail: `运行未完成（状态：${status}），无可复核的完成证据` });
   }
@@ -2184,8 +2184,8 @@ export function verifyEvidenceChain(store: RunStore, runId: string): EvidenceVer
   const started = new Set<string>();
   const finished = new Set<string>();
   for (const ev of events) {
-    if (ev.type === "tool_start" && typeof ev.id === "string") started.add(ev.id);
-    if (ev.type === "tool_result" && typeof ev.id === "string") finished.add(ev.id);
+    if (ev["type"] === "tool_start" && typeof ev["id"] === "string") started.add(ev["id"]);
+    if (ev["type"] === "tool_result" && typeof ev["id"] === "string") finished.add(ev["id"]);
   }
   const dangling = [...started].filter((id) => !finished.has(id));
   checks.push(dangling.length === 0
@@ -2293,17 +2293,17 @@ function formatDurationMs(ms: number | null): string {
 
 /** 只从 state 拼统计头（没读 events.jsonl 时用：调用数写“未知”）。 */
 export function statsFromState(state: Record<string, unknown>): RunStats {
-  const created = typeof state.created_at === "string" ? Date.parse(state.created_at) : NaN;
-  const updated = typeof state.updated_at === "string" ? Date.parse(state.updated_at) : NaN;
-  const summary = (state.usage_summary ?? {}) as Record<string, unknown>;
-  const spent = numOrNull(summary.spent_usd);
-  const delegateSpent = numOrNull(summary.delegate_spent_usd);
-  const voiceSpent = numOrNull(summary.voice_spent_usd);
+  const created = typeof state["created_at"] === "string" ? Date.parse(state["created_at"]) : NaN;
+  const updated = typeof state["updated_at"] === "string" ? Date.parse(state["updated_at"]) : NaN;
+  const summary = (state["usage_summary"] ?? {}) as Record<string, unknown>;
+  const spent = numOrNull(summary["spent_usd"]);
+  const delegateSpent = numOrNull(summary["delegate_spent_usd"]);
+  const voiceSpent = numOrNull(summary["voice_spent_usd"]);
   const total = spent !== null || delegateSpent !== null || voiceSpent !== null
     ? (spent ?? 0) + (delegateSpent ?? 0) + (voiceSpent ?? 0) : null;
   return {
     durationMs: Number.isFinite(created) && Number.isFinite(updated) && updated >= created ? updated - created : null,
-    turns: typeof state.turn === "number" ? state.turn : 0,
+    turns: typeof state["turn"] === "number" ? state["turn"] : 0,
     llmCalls: null,
     toolCalls: null,
     toolErrors: null,
@@ -2328,11 +2328,11 @@ export function computeRunStats(store: RunStore, runId: string, state: RunState)
   for (const ev of events) {
     // 缺口 21：有 llm_span 时按 span 计数（单次调用的模型/耗时/token 都在），
     // 旧运行没有 span 时退回 turn 计数，不把旧数据算成 0。
-    if (ev.type === "llm_span") llmSpanCalls += 1;
-    else if (ev.type === "turn") llmCalls += 1;
-    else if (ev.type === "tool_start") toolCalls += 1;
-    else if (ev.type === "tool_result" && ev.ok === false) toolErrors += 1;
-    else if (ev.type === "error") runErrors += 1;
+    if (ev["type"] === "llm_span") llmSpanCalls += 1;
+    else if (ev["type"] === "turn") llmCalls += 1;
+    else if (ev["type"] === "tool_start") toolCalls += 1;
+    else if (ev["type"] === "tool_result" && ev["ok"] === false) toolErrors += 1;
+    else if (ev["type"] === "error") runErrors += 1;
   }
   const llm = llmSpanCalls > 0 ? llmSpanCalls : llmCalls;
   return { ...base, llmCalls: llm > 0 ? llm : null, toolCalls, toolErrors, runErrors };
@@ -2386,16 +2386,16 @@ export function transcriptSteps(events: Record<string, unknown>[]): RunTranscrip
     return Number.isFinite(ms) ? ms : null;
   };
   for (const ev of events) {
-    if (ev.type === "tool_start" && typeof ev.id === "string" && typeof ev.name === "string") {
-      starts.set(ev.id, { tool: ev.name, at: atMs(ev.at) });
-    } else if (ev.type === "tool_result" && typeof ev.id === "string" && typeof ev.name === "string") {
-      const start = starts.get(ev.id);
-      starts.delete(ev.id);
-      const end = atMs(ev.at);
+    if (ev["type"] === "tool_start" && typeof ev["id"] === "string" && typeof ev["name"] === "string") {
+      starts.set(ev["id"], { tool: ev["name"], at: atMs(ev["at"]) });
+    } else if (ev["type"] === "tool_result" && typeof ev["id"] === "string" && typeof ev["name"] === "string") {
+      const start = starts.get(ev["id"]);
+      starts.delete(ev["id"]);
+      const end = atMs(ev["at"]);
       steps.push({
         index: ++index,
-        tool: ev.name,
-        ok: ev.ok === true ? true : ev.ok === false ? false : null,
+        tool: ev["name"],
+        ok: ev["ok"] === true ? true : ev["ok"] === false ? false : null,
         ms: start && start.at !== null && end !== null ? Math.max(0, end - start.at) : null,
         orphan: start === undefined,
       });

@@ -1718,8 +1718,15 @@ export class NyraMcpServer {
    * 当前配置下可见的工具。readonlyOnly=true（第 69 批 grant 调用方）
    * 时只剩只读工具（write=false），allow_writes 开着也不给写工具——
    * grant 的 mcp:read 授权上限就是只读集，机主开关不能放大它。
+   * allowedTools 给了时（第 77 批细 scope）再收窄到白名单内的只读
+   * 工具：白名单里写了写工具/未知工具名也不给（fail-closed），
+   * 空白名单 = 一个工具都不可见。
    */
-  tools(readonlyOnly = false): McpServerToolDef[] {
+  tools(readonlyOnly = false, allowedTools?: readonly string[] | null): McpServerToolDef[] {
+    if (allowedTools !== undefined && allowedTools !== null) {
+      const allowed = new Set(allowedTools);
+      return MCP_SERVER_TOOLS.filter((t) => !t.write && allowed.has(t.name));
+    }
     const cfg = mcpServerConfig(this.ctx.config);
     return MCP_SERVER_TOOLS.filter((t) => !t.write || (!readonlyOnly && cfg.allow_writes));
   }
@@ -2024,10 +2031,13 @@ export class NyraMcpServer {
    * 用于通知）。协议层错误（未知方法、参数无效）回 JSON-RPC 错误码；工具执
    * 行层失败（审查拦截、删除冲突等）回 isError 结果，不走 JSON-RPC 错误。
    */
-  async handle(body: unknown, caller: string, opts?: { readonlyOnly?: boolean; callerClass?: McpAnswerTier }): Promise<{ status: number; body: Record<string, unknown> | null }> {
+  async handle(body: unknown, caller: string, opts?: { readonlyOnly?: boolean; callerClass?: McpAnswerTier; allowedTools?: readonly string[] | undefined }): Promise<{ status: number; body: Record<string, unknown> | null }> {
     // 第 69 批：grant 调用方（mcp:read）只见/只能调只读工具集；
+    // 第 77 批：allowedTools 给了时再收窄到细 scope 的子集。
     // owner / 设备不传此项，行为与此前一致。
     const readonlyOnly = opts?.readonlyOnly === true;
+    const allowedTools = opts?.allowedTools;
+    const restricted = readonlyOnly || allowedTools !== undefined;
     if (!mcpServerConfig(this.ctx.config).enabled) {
       return { status: 200, body: this.errorResponse(null, -32603, "对外 MCP 服务未开启") };
     }
@@ -2082,21 +2092,23 @@ export class NyraMcpServer {
       } else if (method === "ping") {
         result = {};
       } else if (method === "tools/list") {
-        result = { tools: this.tools(readonlyOnly).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) };
+        result = { tools: this.tools(readonlyOnly, allowedTools).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) };
       } else if (method === "tools/call") {
         if (!params || typeof params !== "object" || Array.isArray(params)) {
           throw new McpProtocolError(-32602, "tools/call 的 params 必须是字典（含 name 与 arguments）");
         }
         const name = (params as Record<string, unknown>).name;
         if (typeof name !== "string" || !name) throw new McpProtocolError(-32602, "tools/call 须给 name（字符串）");
-        // 第 69 批 fail-closed：只读调用方点名写工具直接拒绝（不看
-        // allow_writes 开没开，也不进审查门——授权上限就是只读集）。
+        // 第 69/77 批 fail-closed：受限调用方（grant）点名白名单外
+        // 的工具直接拒绝——写工具、scope 外只读工具、未知工具名
+        // 同一模板同一错误码，不泄露拒绝原因差异（不看 allow_writes
+        // 开没开，也不进审查门——授权上限就是 scope 工具集）。
         // 拒绝走下面的 catch 记审计（caller 为 grant 身份，不记 token）。
-        if (readonlyOnly && MCP_SERVER_TOOLS.some((t) => t.name === name && t.write)) {
-          throw new McpProtocolError(-32602, `该授权只能调用只读工具：${name} 是写操作，已拒绝`);
+        const def = this.tools(readonlyOnly, allowedTools).find((t) => t.name === name);
+        if (!def) {
+          if (restricted) throw new McpProtocolError(-32602, `该授权只能调用只读工具：${name} 已拒绝`);
+          throw new McpProtocolError(-32602, `未知工具：${name}`);
         }
-        const def = this.tools(readonlyOnly).find((t) => t.name === name);
-        if (!def) throw new McpProtocolError(-32602, `未知工具：${name}`);
         const args = (params as Record<string, unknown>).arguments;
         // 第 46 批：arguments 给了就必须是对象，错型报错不静默 {}；
         // 完全没给按无参处理（必填校验随后会报缺参）。

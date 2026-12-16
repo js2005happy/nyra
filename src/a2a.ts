@@ -297,19 +297,19 @@ export function loadA2aServerConfig(home: string): A2aServerConfig {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new A2aError(-32603, `${A2A_CONFIG_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isPlainObject(parsed) || !Array.isArray(parsed.tokens)) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed["tokens"])) {
     throw new A2aError(-32603, `${A2A_CONFIG_FILE} 结构不对（须含 tokens 列表）`);
   }
-  const host = typeof parsed.host === "string" && parsed.host.trim() ? parsed.host.trim() : A2A_SERVER_DEFAULT_HOST;
-  const port = typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port > 0 && parsed.port < 65536
-    ? parsed.port
+  const host = typeof parsed["host"] === "string" && parsed["host"].trim() ? parsed["host"].trim() : A2A_SERVER_DEFAULT_HOST;
+  const port = typeof parsed["port"] === "number" && Number.isInteger(parsed["port"]) && parsed["port"] > 0 && parsed["port"] < 65536
+    ? parsed["port"]
     : A2A_SERVER_DEFAULT_PORT;
   return {
     version: 1,
-    enabled: parsed.enabled === true,
+    enabled: parsed["enabled"] === true,
     host,
     port,
-    tokens: parsed.tokens as A2aServerToken[],
+    tokens: parsed["tokens"] as A2aServerToken[],
   };
 }
 
@@ -463,7 +463,7 @@ export function a2aDisabledTools(writeGranted: boolean): string[] {
   if (writeGranted) return [];
   const disabled: string[] = [];
   for (const s of TOOL_SCHEMAS) {
-    const name = (s.function as Record<string, unknown>).name as string;
+    const name = (s["function"] as Record<string, unknown>)["name"] as string;
     if (!READONLY_TOOLS.has(name) || PEER_PRIVATE_READ_TOOLS.has(name)) disabled.push(name);
   }
   return disabled;
@@ -499,15 +499,15 @@ export function buildA2aAgentCard(home: string, config: Record<string, unknown>,
   // signatures[]（JWS 分离式，签规范化名片）与老版紧凑 JWS
   // signature + public_key（老对方还能认）；没钥匙发素名片，
   // 不报错、不假装签过。
-  const raw = config.peer_card as Record<string, unknown> | undefined;
-  if (raw && raw.signing === true) {
+  const raw = config["peer_card"] as Record<string, unknown> | undefined;
+  if (raw && raw["signing"] === true) {
     const keypair = loadSigningKey(home);
     if (keypair) {
       const v1 = signAgentCardV1(card, keypair);
-      card.signatures = [{ protected: v1.protected, signature: v1.signature, header: v1.header }];
+      card["signatures"] = [{ protected: v1.protected, signature: v1.signature, header: v1.header }];
       const sig = signAgentCard(card, keypair);
-      card.signature = sig.jws;
-      card.public_key = sig.publicKey;
+      card["signature"] = sig.jws;
+      card["public_key"] = sig.publicKey;
     }
   }
   return card;
@@ -532,8 +532,8 @@ export function loadA2aTasks(home: string): A2aTask[] {
   if (!Array.isArray(parsed)) return [];
   const tasks: A2aTask[] = [];
   for (const t of parsed) {
-    if (!isPlainObject(t) || typeof t.id !== "string" || typeof t.contextId !== "string") continue;
-    if (!isPlainObject(t.status) || typeof t.status.state !== "string") continue;
+    if (!isPlainObject(t) || typeof t["id"] !== "string" || typeof t["contextId"] !== "string") continue;
+    if (!isPlainObject(t["status"]) || typeof t["status"]["state"] !== "string") continue;
     tasks.push(t as unknown as A2aTask);
   }
   return tasks;
@@ -590,9 +590,9 @@ export function publicA2aTask(task: A2aTask, historyLength?: number): Record<str
     kind: "task",
   };
   if (historyLength === undefined || historyLength === null) {
-    out.history = task.history.map((m) => wireMessage(m, task.id, task.contextId));
+    out["history"] = task.history.map((m) => wireMessage(m, task.id, task.contextId));
   } else if (historyLength > 0) {
-    out.history = task.history.slice(-historyLength).map((m) => wireMessage(m, task.id, task.contextId));
+    out["history"] = task.history.slice(-historyLength).map((m) => wireMessage(m, task.id, task.contextId));
   }
   return out;
 }
@@ -606,24 +606,24 @@ export function publicA2aTask(task: A2aTask, historyLength?: number): Record<str
 
 export function extractA2aMessageText(message: unknown): string {
   if (!isPlainObject(message)) throw new A2aError(-32602, "message 须是对象");
-  if (message.role !== "user" && message.role !== "ROLE_USER") throw new A2aError(-32602, "message 的 role 须是 user 或 ROLE_USER（调用方只能发用户消息）");
-  if (!Array.isArray(message.parts) || message.parts.length === 0) {
+  if (message["role"] !== "user" && message["role"] !== "ROLE_USER") throw new A2aError(-32602, "message 的 role 须是 user 或 ROLE_USER（调用方只能发用户消息）");
+  if (!Array.isArray(message["parts"]) || message["parts"].length === 0) {
     throw new A2aError(-32602, "message.parts 须是非空列表");
   }
   const parts: string[] = [];
-  for (const part of message.parts) {
+  for (const part of message["parts"]) {
     if (!isPlainObject(part)) {
       throw new A2aError(-32602, "message.parts 里的每块须是对象");
     }
-    if (part.kind !== undefined && part.kind !== "text" && part.kind !== "file" && part.kind !== "data") {
-      throw new A2aError(-32602, `message.parts 的 kind 不认：${String(part.kind)}`);
+    if (part["kind"] !== undefined && part["kind"] !== "text" && part["kind"] !== "file" && part["kind"] !== "data") {
+      throw new A2aError(-32602, `message.parts 的 kind 不认：${String(part["kind"])}`);
     }
-    if (typeof part.text === "string") {
-      parts.push(part.text);
+    if (typeof part["text"] === "string") {
+      parts.push(part["text"]);
       continue;
     }
-    if (part.kind === "file" || part.kind === "data" || "url" in part || "raw" in part || "data" in part) {
-      const kind = typeof part.kind === "string" ? part.kind : "url" in part ? "url" : "raw" in part ? "raw" : "data";
+    if (part["kind"] === "file" || part["kind"] === "data" || "url" in part || "raw" in part || "data" in part) {
+      const kind = typeof part["kind"] === "string" ? part["kind"] : "url" in part ? "url" : "raw" in part ? "raw" : "data";
       throw new A2aError(-32005, `不支持的内容块类型 ${kind}（Nyra A2A 本批只支持 text part）`);
     }
     throw new A2aError(-32602, "text part 须带 text 字符串");
@@ -635,13 +635,13 @@ export function extractA2aMessageText(message: unknown): string {
 }
 
 function checkA2aConfiguration(params: Record<string, unknown>): void {
-  const configuration = params.configuration;
+  const configuration = params["configuration"];
   if (configuration === undefined || configuration === null) return;
   if (!isPlainObject(configuration)) throw new A2aError(-32602, "configuration 须是对象");
-  if (configuration.pushNotificationConfig !== undefined && configuration.pushNotificationConfig !== null) {
+  if (configuration["pushNotificationConfig"] !== undefined && configuration["pushNotificationConfig"] !== null) {
     throw new A2aError(-32003, "Nyra A2A 本批不支持推送通知（pushNotificationConfig）");
   }
-  const modes = configuration.acceptedOutputModes;
+  const modes = configuration["acceptedOutputModes"];
   if (modes !== undefined && modes !== null) {
     if (!Array.isArray(modes)) throw new A2aError(-32602, "acceptedOutputModes 须是字符串列表");
     for (const m of modes) {
@@ -651,7 +651,7 @@ function checkA2aConfiguration(params: Record<string, unknown>): void {
 }
 
 function historyLengthParam(params: Record<string, unknown>): number | undefined {
-  const v = params.historyLength;
+  const v = params["historyLength"];
   if (v === undefined || v === null) return undefined;
   if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
     throw new A2aError(-32602, "historyLength 须是非负整数");
@@ -684,7 +684,7 @@ export function runA2aAgent(
     const toolCalls: { name: string; args: string }[] = [];
     const proposals: { proposalId: string; tool: string }[] = [];
     let text = "";
-    const pricing = resolvePricing(config.pricing, provider.model ?? null);
+    const pricing = resolvePricing(config["pricing"], provider.model ?? null);
     const agent = new Agent(provider, {
       workdir: process.cwd(),
       mode: "auto",
@@ -700,22 +700,22 @@ export function runA2aAgent(
       disabledTools: a2aDisabledTools(opts.writeGranted),
       onEvent: (kind, data) => {
         try {
-          if ((kind === "assistant" || kind === "final") && typeof data.content === "string" && data.content) {
-            text += data.content;
+          if ((kind === "assistant" || kind === "final") && typeof data["content"] === "string" && data["content"]) {
+            text += data["content"];
           } else if (kind === "tool_start") {
-            const name = typeof data.name === "string" ? data.name : "";
-            const args = typeof data.arguments === "string" ? data.arguments : JSON.stringify(data.arguments ?? {});
+            const name = typeof data["name"] === "string" ? data["name"] : "";
+            const args = typeof data["arguments"] === "string" ? data["arguments"] : JSON.stringify(data["arguments"] ?? {});
             toolCalls.push({ name, args });
           } else if (kind === "peer_proposal_recorded") {
-            const proposalId = typeof data.proposal_id === "string" ? data.proposal_id : "";
-            const tool = typeof data.tool === "string" ? data.tool : "";
+            const proposalId = typeof data["proposal_id"] === "string" ? data["proposal_id"] : "";
+            const tool = typeof data["tool"] === "string" ? data["tool"] : "";
             if (proposalId && tool) proposals.push({ proposalId, tool });
           }
         } catch { /* 观察器故障绝不破坏主循环 */ }
       },
       cancelSignal: opts.signal,
       // 成本硬顶（网关同款口径：单次上限）：超支停下，不编 0。
-      maxCostUsd: typeof config.max_cost_usd === "number" ? (config.max_cost_usd as number) : null,
+      maxCostUsd: typeof config["max_cost_usd"] === "number" ? (config["max_cost_usd"] as number) : null,
       pricing,
     });
     const finalText = await agent.run(task);
@@ -903,11 +903,11 @@ export async function dispatchA2aRpc(
   ctx: A2aRpcContext,
 ): Promise<Record<string, unknown> | null> {
   if (!isPlainObject(request)) return rpcError(null, -32600, "请求须是 JSON 对象");
-  const id = parseRpcId(request.id);
-  const method = request.method;
+  const id = parseRpcId(request["id"]);
+  const method = request["method"];
   if (typeof method !== "string" || !method) return rpcError(id, -32600, "请求须带 method");
-  if (request.jsonrpc !== "2.0") return rpcError(id, -32600, "jsonrpc 须为 \"2.0\"");
-  const params = isPlainObject(request.params) ? request.params : {};
+  if (request["jsonrpc"] !== "2.0") return rpcError(id, -32600, "jsonrpc 须为 \"2.0\"");
+  const params = isPlainObject(request["params"]) ? request["params"] : {};
   try {
     switch (method) {
       case "agent/card": {
@@ -917,17 +917,17 @@ export async function dispatchA2aRpc(
       case "message/send":
       case "message/stream": {
         if (!ctx.token) return rpcError(id, -32000, "缺少有效的 Bearer token（先跑 nyra a2a serve token new 建一个）");
-        const message = params.message;
+        const message = params["message"];
         let text = extractA2aMessageText(message);
         checkA2aConfiguration(params);
         const historyLength = historyLengthParam(params);
         // v1.0 的 taskId/contextId 在 message 对象上；老版 v0.3 的
         // 放在 params 里，两种都认，message 优先。
         const msgObj = isPlainObject(message) ? message : {};
-        const rawTaskId = typeof msgObj.taskId === "string" && msgObj.taskId
-          ? msgObj.taskId
-          : typeof params.taskId === "string" && params.taskId ? params.taskId : null;
-        const rawContextId = typeof msgObj.contextId === "string" ? msgObj.contextId : null;
+        const rawTaskId = typeof msgObj["taskId"] === "string" && msgObj["taskId"]
+          ? msgObj["taskId"]
+          : typeof params["taskId"] === "string" && params["taskId"] ? params["taskId"] : null;
+        const rawContextId = typeof msgObj["contextId"] === "string" ? msgObj["contextId"] : null;
         // G-P2-1：对端发来的消息是总线上的 send 消息，先过拦截器再建任务。
         // 丢弃直接回 JSON-RPC 错误（不建任务、不跑模型）；改写用改写后的文本继续。
         const intercepted = await applyInterventions(home, {
@@ -955,8 +955,8 @@ export async function dispatchA2aRpc(
         }
         const userMessage: A2aMessage = {
           role: "user",
-          messageId: typeof message === "object" && message !== null && typeof (message as Record<string, unknown>).messageId === "string"
-            ? (message as Record<string, unknown>).messageId as string
+          messageId: typeof message === "object" && message !== null && typeof (message as Record<string, unknown>)["messageId"] === "string"
+            ? (message as Record<string, unknown>)["messageId"] as string
             : newMessageId(),
           parts: [{ kind: "text", text }],
         };
@@ -974,7 +974,7 @@ export async function dispatchA2aRpc(
       }
       case "tasks/get": {
         if (!ctx.token) return rpcError(id, -32000, "缺少有效的 Bearer token（先跑 nyra a2a serve token new 建一个）");
-        const taskId = params.id;
+        const taskId = params["id"];
         if (typeof taskId !== "string" || !taskId) throw new A2aError(-32602, "tasks/get 须带 id");
         const task = getA2aTask(home, taskId);
         if (!task) throw new A2aError(-32001, `任务不存在：${taskId}`);
@@ -982,7 +982,7 @@ export async function dispatchA2aRpc(
       }
       case "tasks/cancel": {
         if (!ctx.token) return rpcError(id, -32000, "缺少有效的 Bearer token（先跑 nyra a2a serve token new 建一个）");
-        const taskId = params.id;
+        const taskId = params["id"];
         if (typeof taskId !== "string" || !taskId) throw new A2aError(-32602, "tasks/cancel 须带 id");
         const task = getA2aTask(home, taskId);
         if (!task) throw new A2aError(-32001, `任务不存在：${taskId}`);
@@ -998,21 +998,21 @@ export async function dispatchA2aRpc(
       }
       case "tasks/list": {
         if (!ctx.token) return rpcError(id, -32000, "缺少有效的 Bearer token（先跑 nyra a2a serve token new 建一个）");
-        const contextId = typeof params.contextId === "string" && params.contextId ? params.contextId : null;
+        const contextId = typeof params["contextId"] === "string" && params["contextId"] ? params["contextId"] : null;
         let pageSize = 20;
-        if (params.pageSize !== undefined && params.pageSize !== null) {
-          if (typeof params.pageSize !== "number" || !Number.isInteger(params.pageSize) || params.pageSize < 1) {
+        if (params["pageSize"] !== undefined && params["pageSize"] !== null) {
+          if (typeof params["pageSize"] !== "number" || !Number.isInteger(params["pageSize"]) || params["pageSize"] < 1) {
             throw new A2aError(-32602, "pageSize 须是正整数");
           }
-          pageSize = Math.min(params.pageSize, 100);
+          pageSize = Math.min(params["pageSize"], 100);
         }
         // v1.0 游标分页：cursor 是 base64url 的偏移量（在“最新在前”
         // 的列表里的位置），不带 cursor 从头开始；还有下一页时回
         // nextCursor，没了不带。老版只传 pageSize 的调法照样能用。
         let offset = 0;
-        if (typeof params.cursor === "string" && params.cursor) {
+        if (typeof params["cursor"] === "string" && params["cursor"]) {
           try {
-            const decoded = Buffer.from(params.cursor, "base64url").toString("utf-8");
+            const decoded = Buffer.from(params["cursor"], "base64url").toString("utf-8");
             offset = Number.parseInt(decoded, 10);
           } catch {
             throw new A2aError(-32602, "cursor 不是合法的游标");
@@ -1026,13 +1026,13 @@ export async function dispatchA2aRpc(
         const historyLength = historyLengthParam(params);
         const out: Record<string, unknown> = { tasks: page.map((t) => publicA2aTask(t, historyLength)) };
         if (offset + pageSize < ordered.length) {
-          out.nextCursor = Buffer.from(String(offset + pageSize), "utf-8").toString("base64url");
+          out["nextCursor"] = Buffer.from(String(offset + pageSize), "utf-8").toString("base64url");
         }
         return rpcResult(id, out);
       }
       case "tasks/resubscribe": {
         if (!ctx.token) return rpcError(id, -32000, "缺少有效的 Bearer token（先跑 nyra a2a serve token new 建一个）");
-        const taskId = params.id;
+        const taskId = params["id"];
         if (typeof taskId !== "string" || !taskId) throw new A2aError(-32602, "tasks/resubscribe 须带 id");
         const task = getA2aTask(home, taskId);
         if (!task) throw new A2aError(-32001, `任务不存在：${taskId}`);
@@ -1200,10 +1200,10 @@ export async function handleA2aRequest(
     return;
   }
   const presented = bearerToken(req);
-  const method = isPlainObject(body) ? body.method : undefined;
+  const method = isPlainObject(body) ? body["method"] : undefined;
   // agent/card 是公开发现，不鉴权；其余方法须 token。
   const token = method === "agent/card" ? null : verifyA2aServerToken(home, presented);
-  const bodyId = isPlainObject(body) && (typeof body.id === "string" || typeof body.id === "number") ? body.id : null;
+  const bodyId = isPlainObject(body) && (typeof body["id"] === "string" || typeof body["id"] === "number") ? body["id"] : null;
   if (method !== "agent/card" && !token) {
     sendJson(res, presented ? 403 : 401, rpcError(bodyId, -32000, presented ? "token 无效" : "缺少 Bearer token（先跑 nyra a2a serve token new 建一个）"));
     return;
@@ -1220,15 +1220,15 @@ export async function handleA2aRequest(
     gates.activeRuns = Math.max(0, gates.activeRuns - 1);
   };
   if ((method === "message/send" || method === "message/stream") && token) {
-    const params = isPlainObject(body) && isPlainObject(body.params) ? body.params : {};
-    const msgObj = isPlainObject(params.message) ? params.message : {};
-    let contextId = typeof msgObj.contextId === "string" && msgObj.contextId.trim()
-      ? msgObj.contextId.trim()
-      : typeof params.contextId === "string" && params.contextId.trim() ? params.contextId.trim() : null;
+    const params = isPlainObject(body) && isPlainObject(body["params"]) ? body["params"] : {};
+    const msgObj = isPlainObject(params["message"]) ? params["message"] : {};
+    let contextId = typeof msgObj["contextId"] === "string" && msgObj["contextId"].trim()
+      ? msgObj["contextId"].trim()
+      : typeof params["contextId"] === "string" && params["contextId"].trim() ? params["contextId"].trim() : null;
     if (!contextId) {
-      const rawTaskId = typeof msgObj.taskId === "string" && msgObj.taskId
-        ? msgObj.taskId
-        : typeof params.taskId === "string" && params.taskId ? params.taskId : null;
+      const rawTaskId = typeof msgObj["taskId"] === "string" && msgObj["taskId"]
+        ? msgObj["taskId"]
+        : typeof params["taskId"] === "string" && params["taskId"] ? params["taskId"] : null;
       if (rawTaskId) contextId = getA2aTask(home, rawTaskId)?.contextId ?? null;
     }
     if (contextId) {

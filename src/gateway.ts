@@ -2232,8 +2232,9 @@ export class Gateway {
     // 默认关闭：关闭时当不存在（404），不泄露端点；开启后走通用 token 鉴权
     //（owner 或设备 token，与 /api/* 同款 apiAuth），鉴权失败记一行审计。
     // 第 69 批：apiAuth 不认时再认好友 grant（Authorization: Bearer，
-    // scope 须含 mcp:read）——grant 调用方只见/只能调只读工具集，
-    // 限流借 device 档（不高于设备），callerKey 记 grant:<peer>:<id>。
+    // scope 须含 mcp:read 或其细 scope，第 77 批）——grant 调用方
+    // 只见/只能调 scope 内的只读工具集，限流借 device 档（不高于
+    // 设备），callerKey 记 grant:<peer>:<id>。
     // 无状态：只回 JSON，不要求 Mcp-Session-Id；GET 只接受 POST（405）。
     if (path === "/mcp") {
       if (method !== "POST") { this.sendError(res, 405, "对外 MCP 服务只接受 POST"); return; }
@@ -2245,26 +2246,34 @@ export class Gateway {
       if (mcpServerRaw?.enabled !== true) { this.sendError(res, 404, "未找到"); return; }
       const who = await this.apiAuth(req);
       let grantCaller: string | null = null;
+      let grantTools: string[] | null = null;
       if (who === null) {
         const auth = req.headers.authorization ?? "";
         const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
         let grantTried = false;
         if (bearer) {
           try {
-            const { verifyFriendGrant, GRANT_TOKEN_PREFIX } = await import("./friendGrants.ts");
+            const { verifyFriendGrant, GRANT_TOKEN_PREFIX, mcpReadToolsForScopes } = await import("./friendGrants.ts");
             if (bearer.startsWith(GRANT_TOKEN_PREFIX)) {
               grantTried = true;
               const { loadFriendBook, findFriend, isFriend } = await import("./peerCard.ts");
-              // 过期/吊销/无 mcp:read scope 都在这里落空（verify 精确
-              // 匹配 scope）；好友被拉黑或已不在账本同样拒绝——授权
-              // 跟着好友关系走，拉黑即断。失败原因不回给调用方。
-              const v = verifyFriendGrant(this.home, bearer, "mcp:read");
+              // 过期/吊销/无 MCP 只读 scope 都在这里落空：第 77 批起
+              // 不按单个 scope 精确验，验 token 后按 scope 清单算工具
+              // 集（旧 mcp:read=全部只读，细 scope=子集，未知 scope
+              // 不贡献工具、空集拒绝）；好友被拉黑或已不在账本同样
+              // 拒绝——授权跟着好友关系走，拉黑即断。失败原因不回给
+              // 调用方。
+              const v = verifyFriendGrant(this.home, bearer);
               if (v) {
+                const tools = mcpReadToolsForScopes(v.scope);
                 const entry = findFriend(loadFriendBook(this.home), v.peer);
-                if (entry && isFriend(entry)) grantCaller = `grant:${v.peer}:${v.grant.id}`;
+                if (tools.length && entry && isFriend(entry)) {
+                  grantCaller = `grant:${v.peer}:${v.grant.id}`;
+                  grantTools = tools;
+                }
               }
             }
-          } catch { grantCaller = null; }
+          } catch { grantCaller = null; grantTools = null; }
         }
         if (grantCaller === null) {
           // 第 55 批：鉴权失败计入未鉴权面速率（超限改回 429）。
@@ -2315,7 +2324,7 @@ export class Gateway {
       if (!mcp.mcpServerConfig(this.config).enabled) { this.sendError(res, 404, "未找到"); return; }
       this.mcpInFlight.set(callerKey, (this.mcpInFlight.get(callerKey) ?? 0) + 1);
       try {
-        const result = await (await this.mcpServer()).handle(body, callerKey, { readonlyOnly: grantCaller !== null, callerClass: grantCaller !== null ? "grant" : isOwner ? "owner" : "device" });
+        const result = await (await this.mcpServer()).handle(body, callerKey, { readonlyOnly: grantCaller !== null, callerClass: grantCaller !== null ? "grant" : isOwner ? "owner" : "device", allowedTools: grantTools ?? undefined });
         if (result.body === null) { res.writeHead(202); res.end(); return; }
         this.sendJson(res, 200, result.body);
       } finally {

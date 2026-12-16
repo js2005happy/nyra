@@ -7,7 +7,9 @@
 // - 一条 grant 只属于一个 peer（每 peer 独立 token，吊销一家不影响别家）；
 // - scope 是能力清单（card:read 拉名片、session:join 进联合会话、
 //   share:receive 收分享、call:video 视频通话、mcp:read 经对外 MCP
-//   服务调只读工具），调用时精确匹配；
+//   服务调全部只读工具；第 77 批起可只给其中一部分：
+//   mcp:read:memory / mcp:read:evidence / mcp:read:answer），
+//   调用时精确匹配；
 // - token 只在签发时完整出现一次，账本里只记 SHA-256（不记原文）；
 // - 默认 30 天过期（可配 1–90 天），过期失效；吊销立即失效。
 // 好友码本身不动：新好友仍先走好友码握手，握手通过后再签发 grant。
@@ -27,8 +29,43 @@ export const GRANT_DEFAULT_TTL_DAYS = 30;
 export const GRANT_MAX_TTL_DAYS = 90;
 
 /** grant 能开的能力（精确匹配，不含糊）。 */
-export const GRANT_SCOPES = ["card:read", "session:join", "share:receive", "call:video", "mcp:read"] as const;
+export const GRANT_SCOPES = [
+  "card:read", "session:join", "share:receive", "call:video",
+  "mcp:read", "mcp:read:memory", "mcp:read:evidence", "mcp:read:answer",
+] as const;
 export type GrantScope = (typeof GRANT_SCOPES)[number];
+
+/**
+ * 第 77 批：MCP 只读 scope → 工具映射。旧 `mcp:read` 向后兼容 =
+ * 全部只读工具（已签发 grant 不失效）；三个细 scope 各只开一个工具，
+ * 机主可只给子集（如只给 answer 不给记忆搜索）。工具名与
+ * src/mcp.ts 的 MCP_SERVER_TOOLS 只读集（write=false）一一对应，
+ * 新增只读工具时两处同步——没登记进映射的工具 grant 永远调不到
+ * （fail-closed，不随只读集自动放大）。
+ */
+export const MCP_READ_TOOLS = ["search_memory", "query_evidence", "answer_question"] as const;
+export const MCP_READ_SCOPE_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  "mcp:read": MCP_READ_TOOLS,
+  "mcp:read:memory": ["search_memory"],
+  "mcp:read:evidence": ["query_evidence"],
+  "mcp:read:answer": ["answer_question"],
+};
+
+/**
+ * 一条 grant 的 scope 清单能调的 MCP 只读工具（按 MCP_READ_TOOLS
+ * 顺序去重）。未知/拼错的 scope（账本被手改、未来版本写回等）
+ * 不贡献任何工具——fail-closed；scope 不是列表同样回空集。
+ * 回空集 = 这条 grant 不能进 /mcp，调用方按无 scope 拒绝。
+ */
+export function mcpReadToolsForScopes(scopes: unknown): string[] {
+  if (!Array.isArray(scopes)) return [];
+  const allowed = new Set<string>();
+  for (const s of scopes) {
+    if (typeof s !== "string") continue;
+    for (const tool of MCP_READ_SCOPE_TOOLS[s] ?? []) allowed.add(tool);
+  }
+  return MCP_READ_TOOLS.filter((t) => allowed.has(t));
+}
 
 export interface FriendGrant {
   id: string;
@@ -170,7 +207,10 @@ export interface VerifiedGrant {
 /**
  * 验一个 grant token：对得上哈希、没吊销、没过期才认。验不过返回 null
  * （不抛错：网关 404 路径上验不过就是“没有”，不值得抛错打断请求）。
- * scope 参数给了时还要精确匹配（没这个能力同样返回 null）。
+ * scope 参数给了时还要精确匹配（没这个能力同样返回 null）。细
+ * scope 不冒充粗 scope：只给了 mcp:read:answer 的 grant 按
+ * "mcp:read" 验是 null——/mcp 入口不按单个 scope 验，而是验
+ * token 后用 mcpReadToolsForScopes 算工具集（空集拒绝）。
  */
 export function verifyFriendGrant(home: string, token: string, scope?: GrantScope): VerifiedGrant | null {
   if (typeof token !== "string" || !token.startsWith(GRANT_TOKEN_PREFIX)) return null;
