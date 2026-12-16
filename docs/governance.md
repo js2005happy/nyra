@@ -2508,3 +2508,74 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   （父占租约、子进程跑 workflow 且上限=1）ALS 不跨进程，
   靠取消或租约等待超时兜底；持有进程堵超 TTL 租约被
   回收总顶可能短暂超一格；无跨进程排队公平。
+
+## gateway 懒加载、jobobject 联网拦截与同步兼容收尾（第 75 批）
+
+- **gateway 静态图再瘦身**（74 批登记关闭大部）：`mcp`/
+  `scheduler`/`qrcode`/`accounts` 四条静态边改动态 import
+  （模块级缓存加载器，载入失败不缓存、下次重试；类型改
+  `import type`）。静态闭包 134 模块/3653KiB → 126/
+  3410KiB（mcp/mcpPresets/mcpAnswerBudget/mcpAnswerUsage/
+  scheduler/qrcode/accounts/oauth 真退出图；timeline/
+  poppy/contract 原本就不在 gateway 图内，已核）。源文件
+  直跑空闲 RSS 中位 47.86→46.54MB（同条件对照，噪声
+  仍在）；编译产物 check-budgets 全过，gateway 空闲 RSS
+  52096KB（上限 61440KB）。行为保持：同步签名保留、HTTP
+  路由先预载，未预载直调降级同既有失败形，有任务表却
+  未载入明示抛错不假成功；scheduler tick 无
+  `schedule.json` 不载入 scheduler 图；/mcp 默认关闭时
+  未鉴权探针不载 mcp 图，鉴权后动态载入并以
+  `mcpServerConfig` 权威复核、漂移 fail-closed 404；
+  accounts store 首用才建，无账号文件时未知 token 不
+  触发载入仍 403。诚实边界：bot 仍经 team/voice←agent
+  核心链静态在图，gateway 单边切不掉，须拆 agent 工具面
+  另批；chiefGroup 因 sessionsView 同步契约保留静态；
+  schedule.json/account-sessions.json/mcp_server.enabled
+  三处口径内联已注释标明同步关系（mcp 有权威复核兜底）。
+- **jobobject 联网拦截**（74 批登记关闭）：判定落
+  `src/windowsSandbox.ts` 纯函数
+  `checkJobObjectNetworkDenied`，口径与 shell 工具逐字
+  一致（工具集、路径前缀/.exe/大小写、分段与嵌套 shell、
+  回环豁免、certutil 仅 -urlcache、拒绝文案一字不差），
+  parity 语料测试 33 条命令逐字比对两函数锁漂移；
+  `runWindowsSandboxed` 在找 PowerShell/spawn 前预检，
+  execDaemon jobobject 分支 try 外预检并透传 allowNet
+  纵深再查，命中抛「命令未执行（未降级为裸奔）」不冒充
+  执行失败。allowNet 未传不查（shell 上游已预检、放行
+  路径不传该字段，误拦会伤放行）；新调用方有 allowNet
+  概念必须如实传，注释写明。诚实边界：命令名黑名单非
+  内核级拦截，改名/换工具/编码命令可绕过，Job Object
+  本身仍不管文件与网络，OS 级隔离待 AppContainer；
+  Windows 真机未验（本地纯函数全覆盖+非 win32 以「找
+  不到 PowerShell」证越过拦截，CI Windows 验证真跑）；
+  tools 那份判定暂保留、后续宜改引本模块删副本。
+- **同步兼容路径收尾**（74 批登记关闭）：新增
+  `installStagedPluginAsync`（creator，runCreator 与 CLI
+  两处改走 async）、`listMarketEntriesAsync`（逐条串行
+  await botReady、不并行拉起一堆 git；未做同步读缓存，
+  评分会悄悄过期）与 `listMarketplacePublicAsync`
+  （网关 GET 改走 async）；cli/tools/gateway 四处生产
+  接线完成，生产 async 链路无同步 git 阻塞残留。12 个
+  同步导出（addMarketSource/resolveMarketSourceCommit/
+  verifyMarketplaceEntry/computeBotReadyForDir/
+  executeMarketplaceInstall/Update、gitHeadCommit/
+  previewPluginInstall/installPlugin、installStagedPlugin、
+  listMarketEntries/listMarketplacePublic）全部登记
+  `@deprecated 第75批` 兼容保留——同步契约调用方与既有
+  测试仍在用，删除属破坏性变更；守卫测试锁定登记不丢失。
+- **菱形软链总上限**（74 批登记关闭）：
+  `walkWorktreeFilesAsync` 默认上限
+  `WORKTREE_WALK_MAX_ENTRIES = 100_000`（预算单位目录
+  访问+非 .git 条目，认领在发活前同步完成，已排队+在飞
+  工作量恒被罩住）；超限 fail-closed 抛
+  `WorktreeWalkLimitError` 整单失败、绝不交部分清单
+  冒充完整，collect 返回 `walkLimitExceeded: true` 标记
+  与普通读失败/真无改动可区分，runStep 摘要明示清单
+  未收集。不做已访问真实路径去重（会静默改变清单口径，
+  兄弟软链仍重复计、正常树计数与 DFS 序不变）。诚实
+  边界：bind mount 环 realpath 查不出，靠总上限有界
+  失败（至多走满 100_000 预算）；单个超大目录 readdir
+  名字数组在认领前已分配，上限按条目数不按路径字节计。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch75 四文件
+  25 项，无新墙钟上界断言（batch33 清单不变）。
