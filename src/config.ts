@@ -267,18 +267,18 @@ export const PLAINTEXT_HTTP_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 /** 自定义 provider 条目（config.json 里是 snake_case）转内置预置格式。 */
 export function normalizeCustomPreset(raw: Record<string, unknown>): ProviderPreset {
   return {
-    baseUrl: (raw.base_url as string | null) ?? null,
-    defaultModel: (raw.default_model as string | null) ?? null,
-    envKey: (raw.env_key as string | null) ?? "NYRA_API_KEY",
-    connector: (raw.connector as string | null) ?? null,
-    allowedHosts: Array.isArray(raw.allowed_hosts) ? (raw.allowed_hosts as string[]) : [],
-    models: Array.isArray(raw.models) ? (raw.models as string[]) : [],
+    baseUrl: (raw["base_url"] as string | null) ?? null,
+    defaultModel: (raw["default_model"] as string | null) ?? null,
+    envKey: (raw["env_key"] as string | null) ?? "NYRA_API_KEY",
+    connector: (raw["connector"] as string | null) ?? null,
+    allowedHosts: Array.isArray(raw["allowed_hosts"]) ? (raw["allowed_hosts"] as string[]) : [],
+    models: Array.isArray(raw["models"]) ? (raw["models"] as string[]) : [],
   };
 }
 
 /** 查预置：先看 config.custom_providers（snake_case 条目要归一化），再看内置 14 个。 */
 export function lookupPreset(config: Record<string, unknown>, name: string): ProviderPreset | undefined {
-  const custom = (config.custom_providers as Record<string, Record<string, unknown>> | undefined)?.[name];
+  const custom = (config["custom_providers"] as Record<string, Record<string, unknown>> | undefined)?.[name];
   if (custom && typeof custom === "object") return normalizeCustomPreset(custom);
   return PROVIDERS[name];
 }
@@ -357,40 +357,40 @@ function sanitizeNumericKeys(cfg: Record<string, unknown>, saved: Record<string,
       `警告：config.json 的 ${key}=${String(saved[key])} 不合法（须为${want}），本次按默认值 ${String(fallback)} 运行；原文件未改`);
     cfg[key] = fallback;
   };
-  if ("max_cost_usd" in saved && saved.max_cost_usd !== null) {
-    const v = saved.max_cost_usd;
+  if ("max_cost_usd" in saved && saved["max_cost_usd"] !== null) {
+    const v = saved["max_cost_usd"];
     if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) bad("max_cost_usd", "有限且大于 0 的美元数或 null", null);
   }
   if ("max_turns" in saved) {
-    const v = saved.max_turns;
+    const v = saved["max_turns"];
     if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 200) bad("max_turns", "1–200 的整数", 20);
   }
-  if ("context_window_tokens" in saved && saved.context_window_tokens !== null) {
-    const v = saved.context_window_tokens;
+  if ("context_window_tokens" in saved && saved["context_window_tokens"] !== null) {
+    const v = saved["context_window_tokens"];
     if (typeof v !== "number" || !Number.isInteger(v) || v < 1024 || v > 10_000_000) {
       bad("context_window_tokens", "1024–10000000 的整数或 null", null);
     }
   }
   if ("verify_timeout" in saved) {
-    const v = saved.verify_timeout;
+    const v = saved["verify_timeout"];
     if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 3600) {
       warnConfigOnce(`num:verify_timeout:${String(v)}`,
         `警告：config.json 的 verify_timeout=${String(v)} 不合法（须为 1–3600 的整数），本次忽略该键；原文件未改`);
-      delete cfg.verify_timeout;
+      delete cfg["verify_timeout"];
     }
   }
   if ("verify_retries" in saved) {
-    const v = saved.verify_retries;
+    const v = saved["verify_retries"];
     if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 10) {
       warnConfigOnce(`num:verify_retries:${String(v)}`,
         `警告：config.json 的 verify_retries=${String(v)} 不合法（须为 0–10 的整数），本次忽略该键；原文件未改`);
-      delete cfg.verify_retries;
+      delete cfg["verify_retries"];
     }
   }
   if ("fallback_providers" in saved) {
-    const v = saved.fallback_providers;
+    const v = saved["fallback_providers"];
     if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
-      bad("fallback_providers", "字符串数组", [...(DEFAULT_CONFIG.fallback_providers as string[])]);
+      bad("fallback_providers", "字符串数组", [...(DEFAULT_CONFIG["fallback_providers"] as string[])]);
     }
   }
 }
@@ -495,7 +495,7 @@ export function getProviderPresets(config?: Record<string, unknown> | null): Rec
   const presets: Record<string, ProviderPreset> = {};
   for (const [name, preset] of Object.entries(PROVIDERS)) presets[name] = { ...preset };
   const cfg = config ?? {};
-  const custom = (cfg.custom_providers as Record<string, unknown>) ?? {};
+  const custom = (cfg["custom_providers"] as Record<string, unknown>) ?? {};
   if (!custom || typeof custom !== "object" || Array.isArray(custom)) {
     throw new Error("custom_providers must be an object");
   }
@@ -504,8 +504,8 @@ export function getProviderPresets(config?: Record<string, unknown> | null): Rec
       throw new Error(`Custom provider ${name} must be an object`);
     }
     const e = entry as Record<string, unknown>;
-    const baseUrl = e.base_url;
-    const defaultModel = e.default_model;
+    const baseUrl = e["base_url"];
+    const defaultModel = e["default_model"];
     if (!baseUrl || typeof baseUrl !== "string") throw new Error(`自定义 provider ${name} 的配置里缺少 base_url`);
     if (!defaultModel || typeof defaultModel !== "string") throw new Error(`Custom provider ${name} needs default_model`);
     const scheme = baseUrl.trim().toLowerCase().split("://", 1)[0];
@@ -517,11 +517,11 @@ export function getProviderPresets(config?: Record<string, unknown> | null): Rec
     presets[name] = {
       baseUrl,
       defaultModel,
-      envKey: (e.env_key as string | null) ?? null,
-      connector: (e.connector as string | null) ?? null,
-      allowedHosts: [...((e.allowed_hosts as string[]) ?? [])],
-      models: [...((e.models as string[]) ?? [])],
-      ...(typeof e.strict_tools === "boolean" ? { strictTools: e.strict_tools } : {}),
+      envKey: (e["env_key"] as string | null) ?? null,
+      connector: (e["connector"] as string | null) ?? null,
+      allowedHosts: [...((e["allowed_hosts"] as string[]) ?? [])],
+      models: [...((e["models"] as string[]) ?? [])],
+      ...(typeof e["strict_tools"] === "boolean" ? { strictTools: e["strict_tools"] } : {}),
     };
   }
   return presets;
@@ -544,8 +544,8 @@ export function configModelFor(
   providerName: string,
   presets?: Record<string, ProviderPreset>,
 ): string | null {
-  const model = typeof cfg.model === "string" ? cfg.model.trim() : "";
-  const cfgProvider = (typeof cfg.provider === "string" && cfg.provider) || "deepseek";
+  const model = typeof cfg["model"] === "string" ? cfg["model"].trim() : "";
+  const cfgProvider = (typeof cfg["provider"] === "string" && cfg["provider"]) || "deepseek";
   if (!model || cfgProvider !== providerName) return null;
   let all: Record<string, ProviderPreset>;
   try { all = presets ?? getProviderPresets(cfg); } catch { all = { ...PROVIDERS }; }
@@ -561,9 +561,9 @@ export function configModelFor(
 
 /** 某个 provider 实际会用的模型名（显示用）：生效的顶层 model > provider 自己的默认模型。 */
 export function effectiveModelFor(cfg: Record<string, unknown>, providerName: string | null | undefined): string | null {
-  if (!providerName) return typeof cfg.model === "string" ? cfg.model : null;
+  if (!providerName) return typeof cfg["model"] === "string" ? cfg["model"] : null;
   let presets: Record<string, ProviderPreset>;
-  try { presets = getProviderPresets(cfg); } catch { return typeof cfg.model === "string" ? cfg.model : null; }
+  try { presets = getProviderPresets(cfg); } catch { return typeof cfg["model"] === "string" ? cfg["model"] : null; }
   return configModelFor(cfg, providerName, presets) ?? presets[providerName]?.defaultModel ?? null;
 }
 
@@ -589,7 +589,7 @@ export function resolveProvider(opts: {
   model?: string | undefined;
 }): ResolvedProvider {
   const cfg = opts.config;
-  const name = opts.providerName || envVar("PROVIDER") || (cfg.provider as string) || "deepseek";
+  const name = opts.providerName || envVar("PROVIDER") || (cfg["provider"] as string) || "deepseek";
   const presets = getProviderPresets(cfg);
   if (!(name in presets)) {
     throw new Error(`Unknown provider: ${name}. Available: ${Object.keys(presets).sort().join(", ")}`);
@@ -602,8 +602,8 @@ export function resolveProvider(opts: {
   if (resolvedModel !== undefined) {
     const presetModels = preset.models ?? [];
     if (
-      cfg.provider !== name &&
-      resolvedModel === cfg.model &&
+      cfg["provider"] !== name &&
+      resolvedModel === cfg["model"] &&
       presetModels.length > 0 &&
       !presetModels.includes(resolvedModel)
     ) {
@@ -711,7 +711,7 @@ export function resolveFallbackChain(
     if (envFlag !== undefined) {
       on = !["0", "false", "no", "off"].includes(envFlag.trim().toLowerCase());
     } else {
-      const raw = config.fallback_enabled;
+      const raw = config["fallback_enabled"];
       on = typeof raw === "string"
         ? !["0", "false", "no", "off"].includes(raw.trim().toLowerCase())
         : raw === true;
@@ -725,16 +725,16 @@ export function resolveFallbackChain(
   let chainNames: string[];
   if (chainOverride !== undefined && chainOverride !== null) {
     chainNames = [...chainOverride];
-  } else if (config.fallback_providers === undefined || config.fallback_providers === null) {
+  } else if (config["fallback_providers"] === undefined || config["fallback_providers"] === null) {
     chainNames = ["deepseek", "xai", "ollama"];
-  } else if (!Array.isArray(config.fallback_providers)) {
+  } else if (!Array.isArray(config["fallback_providers"])) {
     // 第 46 批：非数组不崩（旧代码展开数字/对象直接抛 TypeError）——
     // 警告 + 回默认链；loadConfig 已先拦一道，这里管直传 config 的调用方。
-    warnConfigOnce(`fallback-shape:${typeof config.fallback_providers}`,
+    warnConfigOnce(`fallback-shape:${typeof config["fallback_providers"]}`,
       "警告：fallback_providers 不是数组，本次按默认兜底链 [deepseek, xai, ollama] 运行");
     chainNames = ["deepseek", "xai", "ollama"];
   } else {
-    chainNames = config.fallback_providers.filter((x): x is string => typeof x === "string");
+    chainNames = config["fallback_providers"].filter((x): x is string => typeof x === "string");
   }
   const envChain = envVar("FALLBACK_PROVIDERS");
   if (envChain !== undefined && (chainOverride === undefined || chainOverride === null)) {
@@ -774,7 +774,7 @@ export function resolveSwitchAllowlist(
 
 export function listProfiles(config?: Record<string, unknown> | null): string[] {
   const cfg = config ?? {};
-  const profiles = cfg.profiles;
+  const profiles = cfg["profiles"];
   if (!profiles || typeof profiles !== "object" || Array.isArray(profiles)) return [];
   return Object.keys(profiles).sort();
 }
@@ -785,15 +785,15 @@ export function resolveProfile(
 ): { provider: string; model: string | null; mode: string } {
   const cfg = config ?? {};
   const base = {
-    provider: (cfg.provider as string) || "deepseek",
+    provider: (cfg["provider"] as string) || "deepseek",
     // 顶层 model 只在它属于当前 provider 时生效（见 configModelFor）：
     // 自定义 provider 不再被首次启动写进去的默认 deepseek-flash 盖掉。
-    model: configModelFor(cfg, (cfg.provider as string) || "deepseek"),
-    mode: (cfg.mode as string) || "auto",
+    model: configModelFor(cfg, (cfg["provider"] as string) || "deepseek"),
+    mode: (cfg["mode"] as string) || "auto",
   };
-  const name = profileName || envVar("PROFILE") || (cfg.profile as string | undefined);
+  const name = profileName || envVar("PROFILE") || (cfg["profile"] as string | undefined);
   if (!name) return base;
-  const profiles = (cfg.profiles as Record<string, unknown>) ?? {};
+  const profiles = (cfg["profiles"] as Record<string, unknown>) ?? {};
   if (!profiles || typeof profiles !== "object" || !(name in profiles)) {
     const available = profiles && typeof profiles === "object" ? Object.keys(profiles).sort().join(", ") : "";
     const hint = available ? ` Available: ${available}` : "";
@@ -840,7 +840,7 @@ export function resolveSandbox(
   const allowNetEnv = envVar("SANDBOX_ALLOW_NET");
   const allowNet = allowNetEnv !== undefined
     ? ["1", "true", "yes", "on"].includes(allowNetEnv.trim().toLowerCase())
-    : (cfg.sandbox_allow_net as boolean | undefined) === true;
+    : (cfg["sandbox_allow_net"] as boolean | undefined) === true;
   let resolvedTimeout = timeout ?? null;
   if (resolvedTimeout !== null && (!Number.isInteger(resolvedTimeout) || resolvedTimeout < 1 || resolvedTimeout > 86400)) {
     resolvedTimeout = null;
@@ -853,15 +853,15 @@ export function resolveSandbox(
     }
   }
   if (resolvedTimeout === null) {
-    const cfgTimeout = cfg.e2b_timeout;
+    const cfgTimeout = cfg["e2b_timeout"];
     resolvedTimeout = typeof cfgTimeout === "number" && Number.isInteger(cfgTimeout) && cfgTimeout >= 1 && cfgTimeout <= 86400
       ? cfgTimeout
       : 3600;
   }
   return {
     backend: chosen,
-    sandboxId: sandboxId || envVar("E2B_SANDBOX_ID") || (cfg.e2b_sandbox_id as string) || null,
-    template: template || envVar("E2B_TEMPLATE") || (cfg.e2b_template as string) || "base",
+    sandboxId: sandboxId || envVar("E2B_SANDBOX_ID") || (cfg["e2b_sandbox_id"] as string) || null,
+    template: template || envVar("E2B_TEMPLATE") || (cfg["e2b_template"] as string) || "base",
     timeout: resolvedTimeout,
     mode: modeRaw,
     allowNet,

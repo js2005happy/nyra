@@ -1648,27 +1648,13 @@ export class Agent {
   // skills = 全文注入的技能；history = 用户/助手消息；toolResults = role 为
   // tool 的消息。重读备注以 "[压缩后重读" 开头，特判进 system，不让它成为
   // 看不见的隐藏占用。task/touchedPaths 用于算出与下一轮相同的技能注入。
-  /**
-   * @deprecated 第 79 批：同步版仅兼容既有同步调用方与测试
-   * （cli /context 与 gateway sessionView 生产链已于第 79/80 批
-   * 切 async 版）；新代码用 contextUsageAsync。注：本方法的技能渲染不开 execute（只读
-   * 统计），同步版不执行内联命令、不阻塞在子进程上。
-   */
-  contextUsage(task?: string, touchedPaths: string[] = []): ContextUsage {
-    const effectiveTask = task ?? this.lastTask;
-    const systemPrompt = this.buildSystemPrompt(effectiveTask, touchedPaths);
-    // 只传来源判定上下文、不开 execute：contextUsage 是只读统计，
-    // 不能凭空执行技能内联命令。
-    const fullSkillsText = renderSkillsWithinBudget(
-      this.fullSkills(effectiveTask, touchedPaths),
-      { workdir: this.workdir, home: this.home },
-      skillFullBudgetChars(),
-    ).text;
-    return this.contextUsageFrom(systemPrompt, fullSkillsText);
-  }
-
-  /** 第 79 批：contextUsage 的 async 版（技能渲染走 async 执行器，
-   * 顺序与只读口径同同步版：先建系统提示、再算全文占用）。 */
+  /** 第 79 批：上下文占用统计（技能渲染走 async 执行器；先建
+   * 系统提示、再算全文占用）。只传来源判定上下文、不开 execute：
+   * 只读统计不能凭空执行技能内联命令。
+   * 第 81 批退役评估：同步版 contextUsage 已删除——生产调用在
+   * 第 79/80 批已清零（cli /context 与 gateway 会话视图均走
+   * 本方法），全仓只剩同步 sessionView 一处调用且已同批删除，
+   * 无包导出/动态引用，测试已迁本方法；新代码一律用本方法。 */
   async contextUsageAsync(task?: string, touchedPaths: string[] = []): Promise<ContextUsage> {
     const effectiveTask = task ?? this.lastTask;
     const systemPrompt = await this.buildSystemPromptAsync(effectiveTask, touchedPaths);
@@ -1844,8 +1830,9 @@ export class Agent {
   }
 
   /**
-   * @deprecated 第 79 批：同步版仅兼容 contextUsage 同步链与既有
-   * 测试；生产主循环已切 buildSystemPromptAsync。新代码用 async 版。
+   * @deprecated 第 79 批：同步版仅兼容既有同步调用方与测试
+   * （第 81 批同步 contextUsage 退役后生产已无调用）；生产主循环
+   * 已切 buildSystemPromptAsync。新代码用 async 版。
    */
   buildSystemPrompt(task: string, touchedPaths: string[] = [], deferredNote = ""): string {
     const head = this.buildSystemPromptHead(task, touchedPaths);

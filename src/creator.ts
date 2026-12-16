@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSy
 import { join, resolve } from "node:path";
 import { parseSkillFile } from "./skills.ts";
 import {
-  installPlugin, installPluginAsync, readManifest, type PluginManifest, type InstallResult,
+  installPluginAsync, readManifest, type PluginManifest, type InstallResult,
 } from "./plugins.ts";
 import { TOOL_SCHEMAS } from "./tools.ts";
 
@@ -492,20 +492,10 @@ function verifyStagedOrThrow(stagingDir: string): VerifyReport {
   return report;
 }
 
-/**
- * 验证通过后安装（走插件市场的哈希锁定安装路径）。
- * @deprecated 第 75 批登记：同步兼容版，本地 staging 目录的 commit
- * 解析走同步 rev-parse，阻塞事件循环。生产 async 链路（runCreator、
- * CLI creator install）一律用 installStagedPluginAsync；本版仅供
- * 同步契约调用方与测试，验证判定与文案与 async 版一致。
- */
-export function installStagedPlugin(home: string, stagingDir: string): { install: InstallResult; report: VerifyReport } {
-  const report = verifyStagedOrThrow(stagingDir);
-  const install = installPlugin(home, stagingDir);
-  return { install, report };
-}
-
-/** installStagedPlugin 的 async 版（第 75 批）：commit 解析走 installPluginAsync，不阻塞事件循环。 */
+/** 验证通过后安装（第 75 批 async 版，走插件市场的哈希锁定安装
+ * 路径；commit 解析走 installPluginAsync，不阻塞事件循环）。
+ * 第 81 批退役同步兼容版 installStagedPlugin（生产调用方早已
+ * 清零、只剩测试，测试已迁 async 版）。 */
 export async function installStagedPluginAsync(
   home: string,
   stagingDir: string,

@@ -191,21 +191,21 @@ function parseInterventions(path: string, rawText: string): InterventionConfig {
     throw corruptInterventionsError(path, "顶层须是对象");
   }
   const o = raw as Record<string, unknown>;
-  if (o.enabled !== undefined && typeof o.enabled !== "boolean") {
+  if (o["enabled"] !== undefined && typeof o["enabled"] !== "boolean") {
     throw corruptInterventionsError(path, "enabled 须是 true 或 false");
   }
-  if (o.rules !== undefined && !Array.isArray(o.rules)) {
+  if (o["rules"] !== undefined && !Array.isArray(o["rules"])) {
     throw corruptInterventionsError(path, "rules 须是数组");
   }
   const rules: InterventionRule[] = [];
-  for (const r of (o.rules as unknown[] | undefined) ?? []) {
+  for (const r of (o["rules"] as unknown[] | undefined) ?? []) {
     try {
       rules.push(validateInterventionRule(r));
     } catch (err: unknown) {
       throw corruptInterventionsError(path, `有规则校验不通过：${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  return { version: 1, enabled: o.enabled === undefined ? true : (o.enabled as boolean), rules };
+  return { version: 1, enabled: o["enabled"] === undefined ? true : (o["enabled"] as boolean), rules };
 }
 
 /**
@@ -266,34 +266,34 @@ const RULE_NAME_RE = /^[^\s].{0,63}$/;
 export function validateInterventionRule(raw: unknown): InterventionRule {
   if (!raw || typeof raw !== "object") throw new InterventionError("规则须是对象");
   const o = raw as Record<string, unknown>;
-  const id = typeof o.id === "string" && o.id.trim() ? o.id.trim() : newInterventionId();
-  if (!/^ivr-[0-9a-f]{6,}$/.test(id) && typeof o.id === "string" && o.id.trim()) {
+  const id = typeof o["id"] === "string" && o["id"].trim() ? o["id"].trim() : newInterventionId();
+  if (!/^ivr-[0-9a-f]{6,}$/.test(id) && typeof o["id"] === "string" && o["id"].trim()) {
     throw new InterventionError(`规则 id 无效：${id}`);
   }
-  const name = typeof o.name === "string" ? o.name.trim() : "";
+  const name = typeof o["name"] === "string" ? o["name"].trim() : "";
   if (!name || !RULE_NAME_RE.test(name)) {
     throw new InterventionError("规则名须是 1–64 字的非空文字（不能以空白开头）");
   }
-  const action = o.action as string;
+  const action = o["action"] as string;
   if (action !== "log" && action !== "rewrite" && action !== "drop") {
     throw new InterventionError(`规则动作只认 log / rewrite / drop，当前是 ${action}`);
   }
-  const bus = o.bus as string | undefined;
+  const bus = o["bus"] as string | undefined;
   if (bus !== undefined && !(INTERVENTION_BUSES as readonly string[]).includes(bus)) {
     throw new InterventionError(`规则总线只认 group / peer / a2a / agui，当前是 ${bus}`);
   }
-  const sender = o.sender as string | undefined;
+  const sender = o["sender"] as string | undefined;
   if (sender !== undefined && (typeof sender !== "string" || !sender.trim() || sender.length > 128)) {
     throw new InterventionError("规则发送者须是非空文字（≤128 字）");
   }
-  const kind = o.kind as string | undefined;
+  const kind = o["kind"] as string | undefined;
   if (kind !== undefined && kind !== "send" && kind !== "publish") {
     throw new InterventionError(`规则拦截点只认 send / publish，当前是 ${kind}`);
   }
-  const match = o.match as Record<string, unknown> | undefined;
+  const match = o["match"] as Record<string, unknown> | undefined;
   if (!match || typeof match !== "object") throw new InterventionError("规则须给 match（contains 或 regex 至少一个）");
-  const contains = match.contains as unknown;
-  const regex = match.regex as unknown;
+  const contains = match["contains"] as unknown;
+  const regex = match["regex"] as unknown;
   if (contains === undefined && regex === undefined) {
     throw new InterventionError("规则 match 须给 contains 或 regex 至少一个");
   }
@@ -326,23 +326,23 @@ export function validateInterventionRule(raw: unknown): InterventionRule {
     regexOut = regex;
   }
   let rewriteOut: InterventionRewrite | undefined;
-  if (o.rewrite !== undefined) {
-    const rw = o.rewrite as Record<string, unknown>;
+  if (o["rewrite"] !== undefined) {
+    const rw = o["rewrite"] as Record<string, unknown>;
     if (!rw || typeof rw !== "object") throw new InterventionError("rewrite 须是对象");
     rewriteOut = {};
-    if (rw.replace !== undefined) {
-      if (!Array.isArray(rw.replace) || rw.replace.length !== 2 || typeof rw.replace[0] !== "string" || typeof rw.replace[1] !== "string" || !rw.replace[0]) {
+    if (rw["replace"] !== undefined) {
+      if (!Array.isArray(rw["replace"]) || rw["replace"].length !== 2 || typeof rw["replace"][0] !== "string" || typeof rw["replace"][1] !== "string" || !rw["replace"][0]) {
         throw new InterventionError("rewrite.replace 须是 [旧串, 新串]（旧串非空）");
       }
-      rewriteOut.replace = [rw.replace[0], rw.replace[1]];
+      rewriteOut.replace = [rw["replace"][0], rw["replace"][1]];
     }
-    if (rw.prefix !== undefined) {
-      if (typeof rw.prefix !== "string" || rw.prefix.length > 500) throw new InterventionError("rewrite.prefix 须是文字（≤500 字）");
-      rewriteOut.prefix = rw.prefix;
+    if (rw["prefix"] !== undefined) {
+      if (typeof rw["prefix"] !== "string" || rw["prefix"].length > 500) throw new InterventionError("rewrite.prefix 须是文字（≤500 字）");
+      rewriteOut.prefix = rw["prefix"];
     }
-    if (rw.suffix !== undefined) {
-      if (typeof rw.suffix !== "string" || rw.suffix.length > 500) throw new InterventionError("rewrite.suffix 须是文字（≤500 字）");
-      rewriteOut.suffix = rw.suffix;
+    if (rw["suffix"] !== undefined) {
+      if (typeof rw["suffix"] !== "string" || rw["suffix"].length > 500) throw new InterventionError("rewrite.suffix 须是文字（≤500 字）");
+      rewriteOut.suffix = rw["suffix"];
     }
     if (rewriteOut.replace === undefined && rewriteOut.prefix === undefined && rewriteOut.suffix === undefined) {
       throw new InterventionError("rewrite 至少要给 replace / prefix / suffix 其中一项");
@@ -352,18 +352,18 @@ export function validateInterventionRule(raw: unknown): InterventionRule {
     throw new InterventionError("rewrite 动作的规则须给 rewrite（replace / prefix / suffix 至少一项）");
   }
   let judgeThresholdOut: number | undefined;
-  if (o.judgeThreshold !== undefined) {
-    const n = typeof o.judgeThreshold === "number" ? o.judgeThreshold : Number(o.judgeThreshold);
+  if (o["judgeThreshold"] !== undefined) {
+    const n = typeof o["judgeThreshold"] === "number" ? o["judgeThreshold"] : Number(o["judgeThreshold"]);
     if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0 || n > 100) {
       throw new InterventionError("judgeThreshold 须是 0–100 的整数");
     }
     judgeThresholdOut = n;
   }
-  const reason = o.reason as string | undefined;
+  const reason = o["reason"] as string | undefined;
   if (reason !== undefined && (typeof reason !== "string" || reason.length > 500)) {
     throw new InterventionError("reason 须是文字（≤500 字）");
   }
-  const enabled = o.enabled === undefined ? action === "log" : o.enabled === true;
+  const enabled = o["enabled"] === undefined ? action === "log" : o["enabled"] === true;
   return {
     id,
     name,

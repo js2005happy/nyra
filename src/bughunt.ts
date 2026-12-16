@@ -155,22 +155,22 @@ export function validateScopeCard(card: unknown): string[] {
   const errors: string[] = [];
   if (!card || typeof card !== "object" || Array.isArray(card)) return ["范围卡必须是 JSON 对象"];
   const c = card as Record<string, unknown>;
-  if (typeof c.name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(c.name)) {
+  if (typeof c["name"] !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(c["name"])) {
     errors.push("name 缺失或格式不对（只允许字母、数字、- 和 _，字母或数字开头）");
   }
-  if (typeof c.platform !== "string" || !c.platform.trim()) errors.push("platform 缺失");
-  if (!Array.isArray(c.targets) || c.targets.length === 0) {
+  if (typeof c["platform"] !== "string" || !c["platform"].trim()) errors.push("platform 缺失");
+  if (!Array.isArray(c["targets"]) || c["targets"].length === 0) {
     errors.push("targets 为空（至少写一个允许测的目标）");
   } else {
-    for (const t of c.targets) {
+    for (const t of c["targets"]) {
       if (typeof t !== "string" || !parseTargetEntry(t)) errors.push(`targets 里有无效条目：${String(t)}`);
     }
   }
-  if (c.forbidden !== undefined) {
-    if (!Array.isArray(c.forbidden)) {
+  if (c["forbidden"] !== undefined) {
+    if (!Array.isArray(c["forbidden"])) {
       errors.push("forbidden 必须是数组");
     } else {
-      for (const f of c.forbidden) {
+      for (const f of c["forbidden"]) {
         if (typeof f !== "string" || !f.trim()) { errors.push(`forbidden 里有无效条目：${String(f)}`); continue; }
         const v = f.trim();
         // 禁区条目：主机名、URL，或路径前缀（以 / 开头）。
@@ -178,27 +178,27 @@ export function validateScopeCard(card: unknown): string[] {
       }
     }
   }
-  if (!Array.isArray(c.allowed_techniques)) {
+  if (!Array.isArray(c["allowed_techniques"])) {
     errors.push("allowed_techniques 必须是数组");
-  } else if (c.allowed_techniques.some((t) => typeof t !== "string" || !t.trim())) {
+  } else if (c["allowed_techniques"].some((t) => typeof t !== "string" || !t.trim())) {
     errors.push("allowed_techniques 里有空条目");
   }
-  if (!Array.isArray(c.forbidden_techniques)) {
+  if (!Array.isArray(c["forbidden_techniques"])) {
     errors.push("forbidden_techniques 必须是数组");
   } else {
     const missing = REQUIRED_FORBIDDEN_TECHNIQUES.filter(
-      (r) => !(c.forbidden_techniques as unknown[]).includes(r),
+      (r) => !(c["forbidden_techniques"] as unknown[]).includes(r),
     );
     if (missing.length) errors.push(`forbidden_techniques 缺少红线手法：${missing.join("、")}（少一条范围卡就无效）`);
-    const allowed = new Set((c.allowed_techniques as unknown[] ?? []).filter((t) => typeof t === "string"));
-    const clash = (c.forbidden_techniques as unknown[]).filter((t) => typeof t === "string" && allowed.has(t));
+    const allowed = new Set((c["allowed_techniques"] as unknown[] ?? []).filter((t) => typeof t === "string"));
+    const clash = (c["forbidden_techniques"] as unknown[]).filter((t) => typeof t === "string" && allowed.has(t));
     if (clash.length) errors.push(`同一手法既允许又禁止：${clash.join("、")}`);
   }
-  if (typeof c.max_requests_per_second !== "number" || !Number.isFinite(c.max_requests_per_second)
-    || c.max_requests_per_second <= 0 || c.max_requests_per_second > 10) {
+  if (typeof c["max_requests_per_second"] !== "number" || !Number.isFinite(c["max_requests_per_second"])
+    || c["max_requests_per_second"] <= 0 || c["max_requests_per_second"] > 10) {
     errors.push("max_requests_per_second 必须是 0 到 10 之间的数字");
   }
-  if (c.expires_at !== undefined && (typeof c.expires_at !== "string" || Number.isNaN(Date.parse(c.expires_at)))) {
+  if (c["expires_at"] !== undefined && (typeof c["expires_at"] !== "string" || Number.isNaN(Date.parse(c["expires_at"])))) {
     errors.push("expires_at 不是合法日期");
   }
   return errors;
@@ -684,23 +684,23 @@ export function checkTarget(card: ScopeCard, url: string): TargetCheck {
               throw new BughuntError(`发现文件缺字段 ${key}（须是非空字符串）`);
             }
           }
-          if (r.severity !== undefined && r.severity !== null && typeof r.severity !== "string") {
+          if (r["severity"] !== undefined && r["severity"] !== null && typeof r["severity"] !== "string") {
             throw new BughuntError("severity 须是字符串或 null");
           }
-          const f = r.falsification as Record<string, unknown> | undefined;
-          if (!f || typeof f !== "object" || Array.isArray(f) || !Array.isArray(f.attempts)) {
+          const f = r["falsification"] as Record<string, unknown> | undefined;
+          if (!f || typeof f !== "object" || Array.isArray(f) || !Array.isArray(f["attempts"])) {
             throw new BughuntError("falsification.attempts 缺失（须是数组，至少做一次证伪尝试）");
           }
-          for (const a of f.attempts as unknown[]) {
+          for (const a of f["attempts"] as unknown[]) {
             if (!a || typeof a !== "object" || Array.isArray(a)) throw new BughuntError("falsification.attempts 里有非法条目");
             const at = a as Record<string, unknown>;
-            if (typeof at.check !== "string" || typeof at.outcome !== "string" || typeof at.detail !== "string") {
+            if (typeof at["check"] !== "string" || typeof at["outcome"] !== "string" || typeof at["detail"] !== "string") {
               throw new BughuntError("证伪尝试须含 check / outcome / detail 三个字符串字段");
             }
           }
-          if (f.blocker !== undefined && typeof f.blocker !== "string") throw new BughuntError("falsification.blocker 须是字符串");
-          if (f.validationPlan !== undefined && typeof f.validationPlan !== "string") throw new BughuntError("falsification.validationPlan 须是字符串");
-          const sevenRaw = r.seven as Record<string, unknown> | undefined;
+          if (f["blocker"] !== undefined && typeof f["blocker"] !== "string") throw new BughuntError("falsification.blocker 须是字符串");
+          if (f["validationPlan"] !== undefined && typeof f["validationPlan"] !== "string") throw new BughuntError("falsification.validationPlan 须是字符串");
+          const sevenRaw = r["seven"] as Record<string, unknown> | undefined;
           if (!sevenRaw || typeof sevenRaw !== "object" || Array.isArray(sevenRaw)) {
             throw new BughuntError("seven 缺失（须是对象，键为 q1..q7，值为 yes / no / unknown）");
           }
@@ -712,18 +712,18 @@ export function checkTarget(card: ScopeCard, url: string): TargetCheck {
             seven[k] = v;
           }
           return {
-            scope: (r.scope as string).trim(),
-            target: (r.target as string).trim(),
-            vuln_class: (r.vuln_class as string).trim(),
-            severity: typeof r.severity === "string" ? r.severity.trim() : null,
+            scope: (r["scope"] as string).trim(),
+            target: (r["target"] as string).trim(),
+            vuln_class: (r["vuln_class"] as string).trim(),
+            severity: typeof r["severity"] === "string" ? r["severity"].trim() : null,
             falsification: {
-              attempts: f.attempts as FalsificationAttempt[],
-              blocker: typeof f.blocker === "string" ? f.blocker : undefined,
-              validationPlan: typeof f.validationPlan === "string" ? f.validationPlan : undefined,
-              vulnClass: (r.vuln_class as string).trim(),
+              attempts: f["attempts"] as FalsificationAttempt[],
+              blocker: typeof f["blocker"] === "string" ? f["blocker"] : undefined,
+              validationPlan: typeof f["validationPlan"] === "string" ? f["validationPlan"] : undefined,
+              vulnClass: (r["vuln_class"] as string).trim(),
             },
             seven,
-            report_text: typeof r.report_text === "string" ? r.report_text : null,
+            report_text: typeof r["report_text"] === "string" ? r["report_text"] : null,
           };
         }
 

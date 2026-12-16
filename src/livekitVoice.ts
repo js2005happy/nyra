@@ -140,9 +140,9 @@ export function liveKitGuardrailReply(reason: "payment" | "external_send"): stri
 
 /** LiveKit 配置解析：非法值回退默认值，不抛错、不挡运行。 */
 export function resolveLiveKitVoiceConfig(config: Record<string, unknown>): LiveKitVoiceConfig {
-  const raw = config.voice;
+  const raw = config["voice"];
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const livekit = o.livekit && typeof o.livekit === "object" ? (o.livekit as Record<string, unknown>) : {};
+  const livekit = o["livekit"] && typeof o["livekit"] === "object" ? (o["livekit"] as Record<string, unknown>) : {};
   const num = (key: string, min: number, max: number, fallback: number): number => {
     const v = livekit[key];
     if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) return fallback;
@@ -156,13 +156,13 @@ export function resolveLiveKitVoiceConfig(config: Record<string, unknown>): Live
     const v = livekit[key];
     return typeof v === "string" && v.trim() ? v.trim() : null;
   };
-  const sttProvider = livekit.stt_provider === "deepgram" ? "deepgram" : "openai";
-  const ttsProvider = livekit.tts_provider === "openai" ? "openai" : "openai";
-  const turnDetection = livekit.turn_detection === "vad" || livekit.turn_detection === "stt"
-    ? livekit.turn_detection
+  const sttProvider = livekit["stt_provider"] === "deepgram" ? "deepgram" : "openai";
+  const ttsProvider = livekit["tts_provider"] === "openai" ? "openai" : "openai";
+  const turnDetection = livekit["turn_detection"] === "vad" || livekit["turn_detection"] === "stt"
+    ? livekit["turn_detection"]
     : "auto";
   return {
-    enabled: livekit.enabled === true,
+    enabled: livekit["enabled"] === true,
     url: nullableStr("url"),
     sttProvider,
     sttModel: nullableStr("stt_model"),
@@ -188,9 +188,9 @@ export function resolveLiveKitServerCredentials(
   cfg: LiveKitVoiceConfig,
   env: Record<string, string | undefined> = process.env,
 ): LiveKitServerCredentials {
-  const url = cfg.url ?? (typeof env.LIVEKIT_URL === "string" && env.LIVEKIT_URL.trim() ? env.LIVEKIT_URL.trim() : "");
-  const apiKey = typeof env.LIVEKIT_API_KEY === "string" ? env.LIVEKIT_API_KEY.trim() : "";
-  const apiSecret = typeof env.LIVEKIT_API_SECRET === "string" ? env.LIVEKIT_API_SECRET.trim() : "";
+  const url = cfg.url ?? (typeof env["LIVEKIT_URL"] === "string" && env["LIVEKIT_URL"].trim() ? env["LIVEKIT_URL"].trim() : "");
+  const apiKey = typeof env["LIVEKIT_API_KEY"] === "string" ? env["LIVEKIT_API_KEY"].trim() : "";
+  const apiSecret = typeof env["LIVEKIT_API_SECRET"] === "string" ? env["LIVEKIT_API_SECRET"].trim() : "";
   const missing: string[] = [];
   if (!url) missing.push("LIVEKIT_URL（LiveKit 服务器地址，如 wss://xxx.livekit.cloud）");
   if (!apiKey) missing.push("LIVEKIT_API_KEY");
@@ -344,7 +344,7 @@ export async function buildLiveKitPlugins(opts: {
     ?? (opts.livekitCfg.sttProvider === "deepgram" ? "nova-3" : "whisper-1");
   let dgKey = "";
   if (opts.livekitCfg.sttProvider === "deepgram") {
-    dgKey = typeof env.DEEPGRAM_API_KEY === "string" ? env.DEEPGRAM_API_KEY.trim() : "";
+    dgKey = typeof env["DEEPGRAM_API_KEY"] === "string" ? env["DEEPGRAM_API_KEY"].trim() : "";
     if (!dgKey) {
       throw new LiveKitVoiceError(
         "LiveKit 语音的 STT 没法用：stt_provider 配了 deepgram，但环境变量 DEEPGRAM_API_KEY 没配。配好 key 再试，或把 stt_provider 改回 openai",
@@ -352,12 +352,12 @@ export async function buildLiveKitPlugins(opts: {
     }
   } else if (opts.livekitCfg.sttProvider !== "openai") {
     throw new LiveKitVoiceError(
-      `LiveKit 语音的 STT 服务商 ${String((opts.livekitCfg as unknown as Record<string, unknown>).sttProvider)} 不支持（支持：${SUPPORTED_LIVEKIT_STT_PROVIDERS.join("、")}）；把 config.json 的 voice.livekit.stt_provider 改成支持的名字`,
+      `LiveKit 语音的 STT 服务商 ${String((opts.livekitCfg as unknown as Record<string, unknown>)["sttProvider"])} 不支持（支持：${SUPPORTED_LIVEKIT_STT_PROVIDERS.join("、")}）；把 config.json 的 voice.livekit.stt_provider 改成支持的名字`,
     );
   }
   if (opts.livekitCfg.ttsProvider !== "openai") {
     throw new LiveKitVoiceError(
-      `LiveKit 语音的 TTS 服务商 ${String((opts.livekitCfg as unknown as Record<string, unknown>).ttsProvider)} 不支持（支持：${SUPPORTED_LIVEKIT_TTS_PROVIDERS.join("、")}）；Cartesia/ElevenLabs 是下一步的扩展点，本批先只接 openai`,
+      `LiveKit 语音的 TTS 服务商 ${String((opts.livekitCfg as unknown as Record<string, unknown>)["ttsProvider"])} 不支持（支持：${SUPPORTED_LIVEKIT_TTS_PROVIDERS.join("、")}）；Cartesia/ElevenLabs 是下一步的扩展点，本批先只接 openai`,
     );
   }
 
@@ -711,7 +711,7 @@ async function runLiveKitCallInner(opts: {
   });
   const startedAtMs = Date.now();
   const tracker = new LiveKitCostTracker();
-  const pricingFor = (model: string): Pricing | null => resolvePricing(config.pricing, model || null);
+  const pricingFor = (model: string): Pricing | null => resolvePricing(config["pricing"], model || null);
   let turns = 0;
   let interruptions = 0;
   let sttSeconds = 0;
@@ -812,13 +812,13 @@ async function runLiveKitCallInner(opts: {
     // 记断点（当时 agent 说了多久、打断那句的文本指纹）；停 TTS 是 session 原生
     // 行为，这里只计数与记账，不再调一次 interrupt。
     session.on("agent_state_changed", (ev) => {
-      const next = String(ev.newState ?? "");
+      const next = String(ev["newState"] ?? "");
       if (next === "speaking" && agentState !== "speaking") agentSpeakingSince = Date.now();
       if (next !== "speaking") agentSpeakingSince = null;
       agentState = next;
     });
     session.on("user_state_changed", (ev) => {
-      if (String(ev.newState ?? "") === "speaking" && agentState === "speaking") {
+      if (String(ev["newState"] ?? "") === "speaking" && agentState === "speaking") {
         interruptions += 1;
         const elapsedMs = agentSpeakingSince !== null ? Date.now() - agentSpeakingSince : 0;
         appendVoiceCallAudit(opts.home, { op: "livekit-interrupted", call_id: call.id, elapsed_ms: elapsedMs, count: interruptions });
@@ -830,14 +830,14 @@ async function runLiveKitCallInner(opts: {
     // 最终转写：记段落 + 敏感意图扣下（Mika Ask 模式：花钱/外发先问，不在
     // 电话里直接做；扣下时打断当前回读、读一句 guardrail 回读）。
     session.on("user_input_transcribed", (ev) => {
-      if (ev.isFinal !== true) return;
-      const text = typeof ev.transcript === "string" ? ev.transcript : "";
+      if (ev["isFinal"] !== true) return;
+      const text = typeof ev["transcript"] === "string" ? ev["transcript"] : "";
       if (!text.trim()) return;
       turns += 1;
       const intent = detectSensitiveIntent(text);
       appendLiveKitSegment({
         home: opts.home, call, transcript: text,
-        itemId: typeof ev.itemId === "string" ? ev.itemId : null,
+        itemId: typeof ev["itemId"] === "string" ? ev["itemId"] : null,
         engine: sttEngine, sttProvider: plugins.summary.sttProvider, heldReason: intent,
       });
       if (intent) {
@@ -848,17 +848,17 @@ async function runLiveKitCallInner(opts: {
     // agent 的回读文字：只记字数与引擎（conversation_item_added 里有原文，
     // 这里不记原文、不记绝对路径）。
     session.on("conversation_item_added", (ev) => {
-      const item = ev.item as Record<string, unknown> | undefined;
-      if (item && item.role === "assistant" && typeof item.text === "string") {
-        ttsChars += item.text.length;
+      const item = ev["item"] as Record<string, unknown> | undefined;
+      if (item && item["role"] === "assistant" && typeof item["text"] === "string") {
+        ttsChars += item["text"].length;
         mirrorLiveKitEvent(opts.home, call.runId, "voice_call_spoken", {
-          call_id: call.id, segment_id: "", chars: item.text.length, engine: ttsEngine, cost_usd: null,
+          call_id: call.id, segment_id: "", chars: item["text"].length, engine: ttsEngine, cost_usd: null,
         });
       }
     });
     // 用量：三本账分开累计；触发上限立刻挂断（先记 cost_capped 事件再挂）。
     session.on("session_usage_updated", (ev) => {
-      const usage = ev.usage as { modelUsage?: LiveKitModelUsage[] } | undefined;
+      const usage = ev["usage"] as { modelUsage?: LiveKitModelUsage[] } | undefined;
       if (!usage) return;
       tracker.addSessionUsage(usage, pricingFor, voiceCfg.sttPricePerMinUsd, voiceCfg.ttsPricePer1kCharsUsd);
       for (const u of usage.modelUsage ?? []) {
@@ -874,12 +874,12 @@ async function runLiveKitCallInner(opts: {
       }
     });
     session.on("metrics_collected", (ev) => {
-      const m = ev.metrics as Record<string, unknown> | undefined;
+      const m = ev["metrics"] as Record<string, unknown> | undefined;
       if (!m) return;
-      appendVoiceCallAudit(opts.home, { op: "livekit-metrics", call_id: call.id, kind: String(m.type ?? "unknown") });
+      appendVoiceCallAudit(opts.home, { op: "livekit-metrics", call_id: call.id, kind: String(m["type"] ?? "unknown") });
     });
     session.on("error", (ev) => {
-      const msg = ev.error instanceof Error ? ev.error.message : String(ev.error ?? "unknown");
+      const msg = ev["error"] instanceof Error ? ev["error"].message : String(ev["error"] ?? "unknown");
       appendVoiceCallAudit(opts.home, { op: "livekit-error", call_id: call.id, error: msg.slice(0, 200) });
       void finish("error");
     });
@@ -1015,12 +1015,12 @@ export async function handleLiveKitVoice(argv: string[], home: string, input?: L
       }
     })();
     process.stdout.write(`LiveKit 语音：${livekitCfg.enabled ? "已开启" : "未开启（默认关）"}\n`);
-    process.stdout.write(`服务器：${creds.ok ? (livekitCfg.url ?? env.LIVEKIT_URL ?? "") : "未配"}${creds.ok ? "" : `（缺：${creds.missing.join("、") || "凭据"}，只走环境变量）`}\n`);
+    process.stdout.write(`服务器：${creds.ok ? (livekitCfg.url ?? env["LIVEKIT_URL"] ?? "") : "未配"}${creds.ok ? "" : `（缺：${creds.missing.join("、") || "凭据"}，只走环境变量）`}\n`);
     process.stdout.write(`流水线：VAD silero → STT ${livekitCfg.sttProvider}（${livekitCfg.sttModel ?? (livekitCfg.sttProvider === "deepgram" ? "nova-3" : "whisper-1")}，${livekitCfg.sttLanguage}）→ LLM 跟随当前 provider${livekitCfg.llmModel ? `（${livekitCfg.llmModel}）` : ""} → TTS ${livekitCfg.ttsProvider}（${livekitCfg.ttsModel}，${livekitCfg.ttsVoice}）\n`);
     process.stdout.write(`轮次检测：${livekitCfg.turnDetection === "auto" ? "自动（realtime_llm→vad→stt）" : livekitCfg.turnDetection}；endpointing ${livekitCfg.endpointingMinDelayMs}–${livekitCfg.endpointingMaxDelayMs}ms\n`);
     process.stdout.write(`每通上限：${livekitCfg.maxCostUsdPerCall > 0 ? `$${livekitCfg.maxCostUsdPerCall.toFixed(2)}（超了立刻挂断）` : "不设上限"}；最长 ${livekitCfg.maxCallMinutes} 分钟；等对方 ${livekitCfg.joinTimeoutSeconds} 秒\n`);
     if (livekitCfg.sttProvider === "deepgram") {
-      const dg = typeof env.DEEPGRAM_API_KEY === "string" && env.DEEPGRAM_API_KEY.trim();
+      const dg = typeof env["DEEPGRAM_API_KEY"] === "string" && env["DEEPGRAM_API_KEY"].trim();
       process.stdout.write(`Deepgram key：${dg ? "已配" : "未配（环境变量 DEEPGRAM_API_KEY）"}\n`);
     }
     if (!livekitCfg.enabled) process.stdout.write("开启：nyra voice livekit enable（开之前先配好 LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET）\n");
@@ -1028,8 +1028,8 @@ export async function handleLiveKitVoice(argv: string[], home: string, input?: L
     return 0;
   }
   if (cmd === "enable" || cmd === "disable") {
-    const existing = (config.voice as Record<string, unknown> | undefined) ?? {};
-    const livekit = (existing.livekit as Record<string, unknown> | undefined) ?? {};
+    const existing = (config["voice"] as Record<string, unknown> | undefined) ?? {};
+    const livekit = (existing["livekit"] as Record<string, unknown> | undefined) ?? {};
     saveConfig(home, { voice: { ...existing, livekit: { ...livekit, enabled: cmd === "enable" } } });
     process.stdout.write(`LiveKit 语音已${cmd === "enable" ? "开启" : "关闭"}${cmd === "enable" ? "（通话默认不录音；接通先播“我是 AI 助手 Nyra”）" : ""}\n`);
     return 0;

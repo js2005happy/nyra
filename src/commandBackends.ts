@@ -141,28 +141,28 @@ function sanitizeConfig(raw: unknown): CommandBackendConfig {
   const d = defaultCommandBackendConfig();
   if (!raw || typeof raw !== "object") return d;
   const o = raw as Record<string, unknown>;
-  const active = typeof o.active === "string" && isKnownCommandBackend(o.active) ? o.active : "local";
-  const docker = (o.docker ?? {}) as Record<string, unknown>;
-  const ssh = (o.ssh ?? {}) as Record<string, unknown>;
-  const e2b = (o.e2b ?? {}) as Record<string, unknown>;
-  const port = typeof ssh.port === "number" && Number.isInteger(ssh.port) && ssh.port > 0 && ssh.port < 65536 ? ssh.port : 22;
-  const timeout = typeof e2b.timeout === "number" && Number.isInteger(e2b.timeout) && e2b.timeout > 0 ? e2b.timeout : 1800;
+  const active = typeof o["active"] === "string" && isKnownCommandBackend(o["active"]) ? o["active"] : "local";
+  const docker = (o["docker"] ?? {}) as Record<string, unknown>;
+  const ssh = (o["ssh"] ?? {}) as Record<string, unknown>;
+  const e2b = (o["e2b"] ?? {}) as Record<string, unknown>;
+  const port = typeof ssh["port"] === "number" && Number.isInteger(ssh["port"]) && ssh["port"] > 0 && ssh["port"] < 65536 ? ssh["port"] : 22;
+  const timeout = typeof e2b["timeout"] === "number" && Number.isInteger(e2b["timeout"]) && e2b["timeout"] > 0 ? e2b["timeout"] : 1800;
   return {
     active,
     docker: {
-      image: typeof docker.image === "string" && docker.image.trim() ? docker.image : d.docker.image,
-      extra_args: Array.isArray(docker.extra_args) ? docker.extra_args.filter((x): x is string => typeof x === "string") : [],
+      image: typeof docker["image"] === "string" && docker["image"].trim() ? docker["image"] : d.docker.image,
+      extra_args: Array.isArray(docker["extra_args"]) ? docker["extra_args"].filter((x): x is string => typeof x === "string") : [],
     },
     ssh: {
-      host: typeof ssh.host === "string" && ssh.host.trim() ? ssh.host : null,
+      host: typeof ssh["host"] === "string" && ssh["host"].trim() ? ssh["host"] : null,
       port,
-      key_file: typeof ssh.key_file === "string" && ssh.key_file.trim() ? ssh.key_file : null,
-      remote_workdir: typeof ssh.remote_workdir === "string" && ssh.remote_workdir.trim() ? ssh.remote_workdir : null,
+      key_file: typeof ssh["key_file"] === "string" && ssh["key_file"].trim() ? ssh["key_file"] : null,
+      remote_workdir: typeof ssh["remote_workdir"] === "string" && ssh["remote_workdir"].trim() ? ssh["remote_workdir"] : null,
     },
     e2b: {
-      template: typeof e2b.template === "string" && e2b.template.trim() ? e2b.template : "base",
+      template: typeof e2b["template"] === "string" && e2b["template"].trim() ? e2b["template"] : "base",
       timeout,
-      sandbox_id: typeof e2b.sandbox_id === "string" && e2b.sandbox_id.trim() ? e2b.sandbox_id : null,
+      sandbox_id: typeof e2b["sandbox_id"] === "string" && e2b["sandbox_id"].trim() ? e2b["sandbox_id"] : null,
     },
   };
 }
@@ -196,7 +196,7 @@ export function resolveActiveBackend(
   flag?: string | null,
 ): { id: string; config: CommandBackendConfig } {
   const config = loadCommandBackendConfig(home);
-  const raw = flag ?? process.env.NYRA_COMMAND_BACKEND ?? process.env.ANGEL_COMMAND_BACKEND ?? config.active;
+  const raw = flag ?? process.env["NYRA_COMMAND_BACKEND"] ?? process.env["ANGEL_COMMAND_BACKEND"] ?? config.active;
   if (!isKnownCommandBackend(raw)) {
     throw new CommandBackendError(`未知的命令后端：${raw}。可选：${listCommandBackends().map((b) => b.id).join(", ")}`);
   }
@@ -234,7 +234,7 @@ export interface ProbeDeps {
 
 /** docker 是否装了：遍历 PATH 查可执行位（与 sandbox.ts 的 detectBwrap 同款）。 */
 export function detectDockerBinary(pathEnv?: string): boolean {
-  const pathValue = pathEnv ?? process.env.PATH ?? "";
+  const pathValue = pathEnv ?? process.env["PATH"] ?? "";
   for (const dir of pathValue.split(delimiter)) {
     // 第 49 批：跳过空段/相对段（指向 cwd，工作区里的假 docker
     // 不算装了 docker，也不该被后面的 spawn 解析命中）。
@@ -274,7 +274,7 @@ export async function probeBackend(id: string, home: string, deps?: ProbeDeps): 
     return { id, status: "configured", detail: `目标 ${cfg.ssh.host}${cfg.ssh.port !== 22 ? `:${cfg.ssh.port}` : ""}（只认配置，不拨号探测）` };
   }
   if (id === "e2b") {
-    const present = deps?.e2bApiKeyPresent ?? Boolean(process.env.E2B_API_KEY);
+    const present = deps?.e2bApiKeyPresent ?? Boolean(process.env["E2B_API_KEY"]);
     if (!present) return { id, status: "not_configured", detail: "没配 E2B_API_KEY 环境变量；配好后控制面（list/create/kill）可用，沙箱内跑命令仍须 SDK" };
     return { id, status: "configured", detail: "E2B_API_KEY 已设：控制面可用；沙箱内跑命令须 SDK，未接线" };
   }
@@ -314,9 +314,9 @@ export type ProcessRunner = (argv: string[], opts: RunProcessOptions) => Promise
 function resolveBackendBinary(cmd: string): string | null {
   if (cmd.includes("/") || cmd.includes("\\")) return cmd;
   const exts = process.platform === "win32"
-    ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean).map((e) => e.toLowerCase())]
+    ? ["", ...(process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean).map((e) => e.toLowerCase())]
     : [""];
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+  for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
     if (!dir || !isAbsolute(dir)) continue;
     for (const ext of exts) {
       const candidate = join(dir, cmd + ext);
@@ -345,9 +345,9 @@ export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): P
       cwd: opts.cwd,
       ...treeSpawnOptions(),
       env: buildChildEnv({
-        DOCKER_HOST: process.env.DOCKER_HOST,
-        DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
-        SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+        DOCKER_HOST: process.env["DOCKER_HOST"],
+        DOCKER_CONTEXT: process.env["DOCKER_CONTEXT"],
+        SSH_AUTH_SOCK: process.env["SSH_AUTH_SOCK"],
       }),
     });
     registerTrackedProcessTree(child, "command-backend");
@@ -525,7 +525,7 @@ function defaultFetch(url: string, init: Record<string, unknown>): Promise<{ sta
 }
 
 export function e2bApiKey(): string | null {
-  const k = process.env.E2B_API_KEY;
+  const k = process.env["E2B_API_KEY"];
   return k && k.trim() ? k : null;
 }
 
@@ -596,7 +596,7 @@ export function resolveE2bSettings(
   return {
     template: cfg.template,
     timeout: cfg.timeout,
-    sandboxId: cfg.sandbox_id || (configJson?.e2b_sandbox_id as string | undefined) || null,
+    sandboxId: cfg.sandbox_id || (configJson?.["e2b_sandbox_id"] as string | undefined) || null,
   };
 }
 

@@ -125,8 +125,8 @@ export function resolveDatabaseUrl(home?: string): string | null {
   const fromEnv = (process.env[DATABASE_URL_ENV] ?? "").trim();
   if (fromEnv) return fromEnv;
   const cfg = loadConfig(home);
-  const db = cfg.database as Record<string, unknown> | undefined;
-  const fromConfig = typeof db?.url === "string" ? db.url.trim() : "";
+  const db = cfg["database"] as Record<string, unknown> | undefined;
+  const fromConfig = typeof db?.["url"] === "string" ? db["url"].trim() : "";
   if (fromConfig) return fromConfig;
   const fromVault = getCredential(DATABASE_VAULT_ENTRY, home);
   if (fromVault && fromVault.trim()) return fromVault.trim();
@@ -187,24 +187,24 @@ async function loadAccount(client: SqlClient, id: string): Promise<Account | nul
     [id],
   );
   return {
-    id: String(row.id),
-    email: String(row.email),
-    name: String(row.name ?? ""),
-    role: row.role === "owner" ? "owner" : "user",
-    status: row.status === "suspended" ? "suspended" : "active",
-    ...(row.suspended_at ? { suspended_at: toIso(row.suspended_at) } : {}),
-    ...(typeof row.external_id === "string" && row.external_id ? { external_id: row.external_id } : {}),
-    ...(row.role_source === "scim" || row.role_source === "manual" ? { role_source: row.role_source } : {}),
+    id: String(row["id"]),
+    email: String(row["email"]),
+    name: String(row["name"] ?? ""),
+    role: row["role"] === "owner" ? "owner" : "user",
+    status: row["status"] === "suspended" ? "suspended" : "active",
+    ...(row["suspended_at"] ? { suspended_at: toIso(row["suspended_at"]) } : {}),
+    ...(typeof row["external_id"] === "string" && row["external_id"] ? { external_id: row["external_id"] } : {}),
+    ...(row["role_source"] === "scim" || row["role_source"] === "manual" ? { role_source: row["role_source"] } : {}),
     providers: identities.rows.map((r): LinkedIdentity => ({
-      provider: r.provider as AccountProvider,
-      sub: String(r.sub),
-      email: String(r.email),
-      ...(typeof r.name === "string" && r.name ? { name: r.name } : {}),
-      ...(typeof r.issuer === "string" && r.issuer ? { issuer: r.issuer } : {}),
-      linked_at: toIso(r.linked_at),
+      provider: r["provider"] as AccountProvider,
+      sub: String(r["sub"]),
+      email: String(r["email"]),
+      ...(typeof r["name"] === "string" && r["name"] ? { name: r["name"] } : {}),
+      ...(typeof r["issuer"] === "string" && r["issuer"] ? { issuer: r["issuer"] } : {}),
+      linked_at: toIso(r["linked_at"]),
     })),
-    created_at: toIso(row.created_at),
-    last_seen: toIso(row.last_seen),
+    created_at: toIso(row["created_at"]),
+    last_seen: toIso(row["last_seen"]),
   };
 }
 
@@ -225,7 +225,7 @@ export class PostgresAccountStore implements AccountDirectory {
       [normalized],
     );
     if (!rows.length) return null;
-    return loadAccount(this.client, String(rows[0]!.id));
+    return loadAccount(this.client, String(rows[0]!["id"]));
   }
 
   async findByProvider(provider: AccountProvider, sub: string, issuer?: string): Promise<Account | null> {
@@ -234,13 +234,13 @@ export class PostgresAccountStore implements AccountDirectory {
     const exact = await this.client.query("SELECT account_id FROM account_identities WHERE provider = $1 AND sub = $2 AND coalesce(issuer, '') = $3 LIMIT 1",
       [provider, sub, issuer ?? ""],
     );
-    if (exact.rows.length) return loadAccount(this.client, String(exact.rows[0]!.account_id));
+    if (exact.rows.length) return loadAccount(this.client, String(exact.rows[0]!["account_id"]));
     if (!issuer) return null;
     const legacy = await this.client.query("SELECT account_id FROM account_identities WHERE provider = $1 AND sub = $2 AND coalesce(issuer, '') = '' LIMIT 1",
       [provider, sub],
     );
     if (!legacy.rows.length) return null;
-    return loadAccount(this.client, String(legacy.rows[0]!.account_id));
+    return loadAccount(this.client, String(legacy.rows[0]!["account_id"]));
   }
 
   async findById(id: string): Promise<Account | null> {
@@ -252,7 +252,7 @@ export class PostgresAccountStore implements AccountDirectory {
     );
     const accounts: Account[] = [];
     for (const row of rows) {
-      const account = await loadAccount(this.client, String(row.id));
+      const account = await loadAccount(this.client, String(row["id"]));
       if (account) accounts.push(account);
     }
     return accounts;
@@ -282,7 +282,7 @@ export class PostgresAccountStore implements AccountDirectory {
       last_seen: nowIso(now),
     };
     const count = await this.client.query("SELECT COUNT(*)::int AS n FROM accounts");
-    if (input.role === undefined && Number(count.rows[0]?.n ?? 0) === 0) account.role = "owner";
+    if (input.role === undefined && Number(count.rows[0]?.["n"] ?? 0) === 0) account.role = "owner";
     const insert = "INSERT INTO accounts (id, email, name, role, role_source, status, external_id, created_at, last_seen) VALUES ($1, $2, $3, $4, $5, 'active', $6, to_timestamp($7), to_timestamp($7))";
     const params = [account.id, account.email, account.name, account.role, input.role_source ?? null, input.external_id ?? null, now];
     try {
@@ -418,23 +418,23 @@ export class PostgresAccountSessionStore implements AccountSessionDirectory {
     const found = rows[0];
     if (!found) return null;
     const now = this.clock();
-    if (toEpoch(found.expires_at) <= now || now - toEpoch(found.last_seen) > ACCOUNT_SESSION_INACTIVITY_TTL_SECONDS) {
-      await this.client.query("DELETE FROM account_sessions WHERE id = $1", [String(found.id)]);
-      delete this.lastSeenWritten[String(found.id)];
+    if (toEpoch(found["expires_at"]) <= now || now - toEpoch(found["last_seen"]) > ACCOUNT_SESSION_INACTIVITY_TTL_SECONDS) {
+      await this.client.query("DELETE FROM account_sessions WHERE id = $1", [String(found["id"])]);
+      delete this.lastSeenWritten[String(found["id"])];
       return null;
     }
-    const last = this.lastSeenWritten[String(found.id)];
+    const last = this.lastSeenWritten[String(found["id"])];
     if (last === undefined || now - last >= 60) {
-      this.lastSeenWritten[String(found.id)] = now;
+      this.lastSeenWritten[String(found["id"])] = now;
       try {
         await this.client.query("UPDATE account_sessions SET last_seen = to_timestamp($1) WHERE id = $2",
-          [now, String(found.id)],
+          [now, String(found["id"])],
         );
       } catch {
         /* last_seen 写不进去不拦本次校验 */
       }
     }
-    return { account_id: String(found.account_id), session_id: String(found.id) };
+    return { account_id: String(found["account_id"]), session_id: String(found["id"]) };
   }
 
   /** 列出某账号的会话（不含 token 哈希）。 */
@@ -443,11 +443,11 @@ export class PostgresAccountSessionStore implements AccountSessionDirectory {
       [accountId],
     );
     return rows.map((r) => ({
-      id: String(r.id),
-      account_id: String(r.account_id),
-      created_at: toIso(r.created_at),
-      last_seen: toIso(r.last_seen),
-      expires_at: toIso(r.expires_at),
+      id: String(r["id"]),
+      account_id: String(r["account_id"]),
+      created_at: toIso(r["created_at"]),
+      last_seen: toIso(r["last_seen"]),
+      expires_at: toIso(r["expires_at"]),
     }));
   }
 
@@ -463,7 +463,7 @@ export class PostgresAccountSessionStore implements AccountSessionDirectory {
     const { rows } = await this.client.query("DELETE FROM account_sessions WHERE account_id = $1 RETURNING id",
       [accountId],
     );
-    for (const row of rows) delete this.lastSeenWritten[String(row.id)];
+    for (const row of rows) delete this.lastSeenWritten[String(row["id"])];
     return rows.length;
   }
 }
@@ -502,7 +502,7 @@ export class PostgresMagicLinkStore implements MagicLinkDirectory {
     const { rows } = await this.client.query("UPDATE magic_links SET used_at = now() WHERE token_sha256 = $1 AND used_at IS NULL AND expires_at > now() RETURNING email",
       [hashToken(token)],
     );
-    return rows.length ? String(rows[0]!.email) : null;
+    return rows.length ? String(rows[0]!["email"]) : null;
   }
 }
 

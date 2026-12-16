@@ -777,9 +777,9 @@ export interface GoogleTokens {
 function parseGoogleTokens(data: unknown): GoogleTokens {
   if (!data || typeof data !== "object") throw new AccountError("Google token 端点返回了无法识别的内容");
   const d = data as Record<string, unknown>;
-  if (typeof d.access_token !== "string" || !d.access_token) throw new AccountError("Google token 端点没有返回 access_token");
-  if (typeof d.expires_in !== "number" || d.expires_in <= 0) throw new AccountError("Google token 端点没有返回有效的 expires_in");
-  return { access_token: d.access_token, expires_at: Date.now() + d.expires_in * 1000 };
+  if (typeof d["access_token"] !== "string" || !d["access_token"]) throw new AccountError("Google token 端点没有返回 access_token");
+  if (typeof d["expires_in"] !== "number" || d["expires_in"] <= 0) throw new AccountError("Google token 端点没有返回有效的 expires_in");
+  return { access_token: d["access_token"], expires_at: Date.now() + d["expires_in"] * 1000 };
 }
 
 export async function exchangeGoogleCode(opts: {
@@ -836,12 +836,12 @@ export async function fetchGoogleUserinfo(opts: { accessToken: string; fetchFn?:
   if (!res.ok) throw new AccountError("取 Google 用户信息失败：HTTP " + String(res.status));
   if (!data || typeof data !== "object") throw new AccountError("Google 用户信息返回了无法识别的内容");
   const d = data as Record<string, unknown>;
-  if (typeof d.sub !== "string" || !d.sub) throw new AccountError("Google 用户信息没有返回 sub");
-  const email = normalizeEmail(d.email);
+  if (typeof d["sub"] !== "string" || !d["sub"]) throw new AccountError("Google 用户信息没有返回 sub");
+  const email = normalizeEmail(d["email"]);
   if (!email) throw new AccountError("Google 用户信息没有返回有效邮箱");
   // 未验证的邮箱不能建账号（fail-closed）。
-  if (d.email_verified !== true) throw new AccountError("该 Google 账号的邮箱尚未验证，不能用来登录");
-  return { sub: d.sub, email, ...(typeof d.name === "string" && d.name ? { name: d.name } : {}) };
+  if (d["email_verified"] !== true) throw new AccountError("该 Google 账号的邮箱尚未验证，不能用来登录");
+  return { sub: d["sub"], email, ...(typeof d["name"] === "string" && d["name"] ? { name: d["name"] } : {}) };
 }
 
 /**
@@ -985,17 +985,17 @@ export async function requestGithubDeviceCode(opts: { clientId: string; fetchFn?
   );
   if (!data || typeof data !== "object") throw new AccountError("GitHub 设备码端点返回了无法识别的内容");
   const d = data as Record<string, unknown>;
-  if (typeof d.device_code !== "string" || !d.device_code) throw new AccountError("GitHub 没有返回 device_code");
-  if (typeof d.user_code !== "string" || !d.user_code) throw new AccountError("GitHub 没有返回 user_code");
-  if (typeof d.verification_uri !== "string" || !d.verification_uri) throw new AccountError("GitHub 没有返回 verification_uri");
-  if (typeof d.expires_in !== "number" || d.expires_in <= 0) throw new AccountError("GitHub 没有返回有效的 expires_in");
+  if (typeof d["device_code"] !== "string" || !d["device_code"]) throw new AccountError("GitHub 没有返回 device_code");
+  if (typeof d["user_code"] !== "string" || !d["user_code"]) throw new AccountError("GitHub 没有返回 user_code");
+  if (typeof d["verification_uri"] !== "string" || !d["verification_uri"]) throw new AccountError("GitHub 没有返回 verification_uri");
+  if (typeof d["expires_in"] !== "number" || d["expires_in"] <= 0) throw new AccountError("GitHub 没有返回有效的 expires_in");
   return {
-    device_code: d.device_code,
-    user_code: d.user_code,
-    verification_uri: d.verification_uri,
-    ...(typeof d.verification_uri_complete === "string" && d.verification_uri_complete ? { verification_uri_complete: d.verification_uri_complete } : {}),
-    expires_in: d.expires_in,
-    interval: typeof d.interval === "number" && d.interval > 0 ? d.interval : 5,
+    device_code: d["device_code"],
+    user_code: d["user_code"],
+    verification_uri: d["verification_uri"],
+    ...(typeof d["verification_uri_complete"] === "string" && d["verification_uri_complete"] ? { verification_uri_complete: d["verification_uri_complete"] } : {}),
+    expires_in: d["expires_in"],
+    interval: typeof d["interval"] === "number" && d["interval"] > 0 ? d["interval"] : 5,
   };
 }
 
@@ -1033,8 +1033,8 @@ export async function pollGithubAccessToken(opts: {
     }
     if (!data || typeof data !== "object") throw new AccountError("GitHub 授权轮询返回了无法识别的内容");
     const d = data as Record<string, unknown>;
-    if (typeof d.access_token === "string" && d.access_token) return d.access_token;
-    const error = typeof d.error === "string" ? d.error : "";
+    if (typeof d["access_token"] === "string" && d["access_token"]) return d["access_token"];
+    const error = typeof d["error"] === "string" ? d["error"] : "";
     if (error === "authorization_pending") {
       await sleep(interval * 1000);
       continue;
@@ -1086,8 +1086,8 @@ export async function fetchGithubUser(opts: { accessToken: string; fetchFn?: Fet
   const data = await githubGetJson(GITHUB_USER_URL, opts.accessToken, fetchFn);
   if (!data || typeof data !== "object") throw new AccountError("GitHub 用户信息返回了无法识别的内容");
   const d = data as Record<string, unknown>;
-  if (typeof d.id !== "number" && typeof d.id !== "string") throw new AccountError("GitHub 用户信息没有返回 id");
-  const sub = String(d.id);
+  if (typeof d["id"] !== "number" && typeof d["id"] !== "string") throw new AccountError("GitHub 用户信息没有返回 id");
+  const sub = String(d["id"]);
   // 邮箱一律走 /user/emails 的 primary + verified 那条：/user 的
   // 公开邮箱未经验证证明（可填任意地址），拿它建/链账号等于让
   // 别人用你的邮箱抢先绑号，绝不采信。
@@ -1097,14 +1097,14 @@ export async function fetchGithubUser(opts: { accessToken: string; fetchFn?: Fet
   for (const item of emails) {
     if (item && typeof item === "object") {
       const e = item as Record<string, unknown>;
-      if (e.primary === true && e.verified === true) {
-        email = normalizeEmail(e.email);
+      if (e["primary"] === true && e["verified"] === true) {
+        email = normalizeEmail(e["email"]);
         if (email) break;
       }
     }
   }
   if (!email) throw new AccountError("该 GitHub 账号没有已验证的主邮箱，不能用来登录");
-  return { sub, email, ...(typeof d.name === "string" && d.name ? { name: d.name } : {}), ...(typeof d.login === "string" && d.login && !d.name ? { name: d.login } : {}) };
+  return { sub, email, ...(typeof d["name"] === "string" && d["name"] ? { name: d["name"] } : {}), ...(typeof d["login"] === "string" && d["login"] && !d["name"] ? { name: d["login"] } : {}) };
 }
 
 /**

@@ -227,6 +227,11 @@ export async function acquireAgentGateFileLease(opts: {
     await sleepAbortable(pollMs, signal);
   }
 
+  return makeFileLease(filePath, token, ttlMs);
+}
+
+/** 心跳续命 + 只删自己租约的释放（agent 闸与计数租约共用）。 */
+function makeFileLease(filePath: string, token: string, ttlMs: number): AgentGateFileLease {
   let lost = false;
   let released = false;
   const heartbeat = setInterval(() => {
@@ -257,4 +262,78 @@ export async function acquireAgentGateFileLease(opts: {
       } catch { /* 文件已没了/损坏：无事可做，过期回收兜底 */ }
     },
   };
+}
+
+export interface CountingFileLeaseConfig {
+  dir: string;
+  ttlMs: number;
+  pollMs: number;
+}
+
+/**
+ * 第 81 批：计数型跨进程租约（76 批登记「文件租约不覆盖
+ * multi_model provider 调用层」收尾）。与 agent 闸租约同口径
+ * （短锁内扫+回收+判定+建文件、心跳续命、过期/死 pid 回收、
+ * 损坏文件按占格、IO 失败 fail-closed），差别只有准入规则：
+ * 纯计数 cap、无机主保留格/类别子顶（调用层没有类别语义），
+ * 等待由调用方给绝对截止时间（deadlineMs，轮询到截止抛
+ * AgentGateLeaseBusyError），不做无限等待。dir 须与 agent 闸
+ * 租约目录分开（调用方用子目录），两边计数互不污染。
+ */
+export async function acquireCountingFileLease(opts: {
+  cap: number;
+  deadlineMs: number;
+  config: CountingFileLeaseConfig;
+  label: string;
+}): Promise<AgentGateFileLease> {
+  const { config, label } = opts;
+  const cap = Math.max(1, Math.floor(opts.cap));
+  const ttlMs = Math.max(100, Math.floor(config.ttlMs));
+  const pollMs = Math.max(10, Math.floor(config.pollMs));
+  const dir = config.dir;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch (err) {
+    throw new AgentGateLeaseError(
+      `跨进程${label}租约目录建不了（${dir}）：${err instanceof Error ? err.message : String(err)}；` +
+      `fail-closed 拒绝取格（关租约可设 NYRA_LIMIT_AGENT_GATE_LEASE=0，换目录可设 NYRA_AGENT_GATE_LEASE_DIR）`);
+  }
+  const token = randomBytes(8).toString("hex");
+  const filePath = join(dir, `${process.pid}-${token}.json`);
+
+  const tryOnce = (): boolean => {
+    let releaseLock: () => void;
+    try {
+      releaseLock = acquireFileLock(dir, "counting-lease", { timeoutMs: 2000, staleMs: 10_000, label: `跨进程${label}租约` });
+    } catch (err) {
+      if (err instanceof FileLockError) return false;
+      throw new AgentGateLeaseError(
+        `跨进程${label}租约短锁拿不到（${dir}）：${err instanceof Error ? err.message : String(err)}；fail-closed 拒绝取格`);
+    }
+    try {
+      const counts = scanAndPrune(dir, ttlMs, Date.now());
+      if (counts.total >= cap) return false;
+      const record: LeaseRecord = { pid: process.pid, token, cls: "background", createdAt: Date.now() };
+      try {
+        writeFileSync(filePath, JSON.stringify(record), { encoding: "utf-8", mode: 0o600, flag: "wx" });
+      } catch (err) {
+        throw new AgentGateLeaseError(
+          `跨进程${label}租约文件写不了（${filePath}）：${err instanceof Error ? err.message : String(err)}；fail-closed 拒绝取格`);
+      }
+      return true;
+    } finally {
+      releaseLock();
+    }
+  };
+
+  for (;;) {
+    if (tryOnce()) break;
+    const remaining = opts.deadlineMs - Date.now();
+    if (remaining <= 0) {
+      throw new AgentGateLeaseBusyError(
+        `跨进程${label}并发已满（全局上限 ${cap}，租约目录 ${dir}）：截止时间前没拿到调用名额，本次调用被拒绝`);
+    }
+    await sleepAbortable(Math.min(pollMs, remaining), null);
+  }
+  return makeFileLease(filePath, token, ttlMs);
 }

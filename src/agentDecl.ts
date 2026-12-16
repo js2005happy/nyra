@@ -128,21 +128,21 @@ export function validateAgentDecl(value: unknown, opts: AgentDeclValidateOpts): 
   for (const k of Object.keys(value)) {
     if (!TOP_KEYS.has(k)) throw new AgentDeclError(`agent 声明无效：顶层不认字段 ${k}`);
   }
-  if (value.version !== AGENT_DECL_VERSION) {
+  if (value["version"] !== AGENT_DECL_VERSION) {
     throw new AgentDeclError(`agent 声明无效：version 目前只认 ${AGENT_DECL_VERSION}`);
   }
-  const name = value.name;
+  const name = value["name"];
   if (typeof name !== "string" || !PRESET_NAME_RE.test(name)) {
     throw new AgentDeclError("agent 声明无效：name 须是小写字母开头、只含小写字母/数字/_/-、最长 32 字");
   }
   const decl = { version: 1, name } as AgentDecl;
-  if (value.description !== undefined) {
-    decl.description = needStr(value.description, "description", 1, MAX_DESCRIPTION_CHARS).trim();
+  if (value["description"] !== undefined) {
+    decl.description = needStr(value["description"], "description", 1, MAX_DESCRIPTION_CHARS).trim();
   }
-  if (value.instructions === undefined) {
+  if (value["instructions"] === undefined) {
     throw new AgentDeclError("agent 声明无效：instructions 必填（这个 agent 是谁、干什么、怎么做）");
   }
-  const instructions = needStr(value.instructions, "instructions", 1, MAX_INSTRUCTIONS_CHARS);
+  const instructions = needStr(value["instructions"], "instructions", 1, MAX_INSTRUCTIONS_CHARS);
   // 注入扫描：声明文件可能是从别处抄来的，instructions 里藏“忽略之前指令”
   // 这类话必须在加载时就拦住，不等跑起来才炸。只用 all 档——context 档会
   // 把“你是代码审查员”这类正常身份写法也当身份改写拦掉，误伤太大；
@@ -155,37 +155,37 @@ export function validateAgentDecl(value: unknown, opts: AgentDeclValidateOpts): 
     );
   }
   decl.instructions = instructions;
-  if (value.tools !== undefined) {
-    if (!Array.isArray(value.tools) || value.tools.some((t) => typeof t !== "string")) {
+  if (value["tools"] !== undefined) {
+    if (!Array.isArray(value["tools"]) || value["tools"].some((t) => typeof t !== "string")) {
       throw new AgentDeclError("agent 声明无效：tools 须是字符串数组");
     }
-    if (value.tools.length === 0) {
+    if (value["tools"].length === 0) {
       throw new AgentDeclError("agent 声明无效：tools 为空数组：想不限工具就别写 tools");
     }
-    const tools = [...new Set(value.tools as string[])];
+    const tools = [...new Set(value["tools"] as string[])];
     const unknown = tools.filter((t) => !opts.knownTools.includes(t));
     if (unknown.length) throw new AgentDeclError(`agent 声明无效：tools 含未知工具名：${unknown.join("、")}`);
     decl.tools = tools;
   }
-  if (value.model !== undefined) {
-    if (typeof value.model !== "string" || !value.model.trim() || value.model.length > 128) {
+  if (value["model"] !== undefined) {
+    if (typeof value["model"] !== "string" || !value["model"].trim() || value["model"].length > 128) {
       throw new AgentDeclError("agent 声明无效：model 须是非空字符串（最长 128 字）");
     }
     if (opts.knownModels === null) {
       throw new AgentDeclError("agent 声明无效：无法校验 model（调用方没给已知模型表），不认这个模型");
     }
-    if (!opts.knownModels.includes(value.model.trim())) {
-      throw new AgentDeclError(`agent 声明无效：model ${value.model.trim()} 不是已配置的模型（内置模型目录、模型缓存、config 里的模型都不认它）`);
+    if (!opts.knownModels.includes(value["model"].trim())) {
+      throw new AgentDeclError(`agent 声明无效：model ${value["model"].trim()} 不是已配置的模型（内置模型目录、模型缓存、config 里的模型都不认它）`);
     }
-    decl.model = value.model.trim();
+    decl.model = value["model"].trim();
   }
-  if (value.workflow !== undefined) {
-    decl.workflow = validateDeclWorkflow(value.workflow, name, opts);
+  if (value["workflow"] !== undefined) {
+    decl.workflow = validateDeclWorkflow(value["workflow"], name, opts);
   }
-  if (value.approval !== undefined) {
-    if (!isObj(value.approval)) throw new AgentDeclError("agent 声明无效：approval 须是映射（工具名 → require / never_require）");
+  if (value["approval"] !== undefined) {
+    if (!isObj(value["approval"])) throw new AgentDeclError("agent 声明无效：approval 须是映射（工具名 → require / never_require）");
     const modes: Record<string, ApprovalMode> = {};
-    for (const [tool, mode] of Object.entries(value.approval)) {
+    for (const [tool, mode] of Object.entries(value["approval"])) {
       if (mode !== "require" && mode !== "never_require") {
         throw new AgentDeclError(`agent 声明无效：approval.${tool} 只认 require / never_require`);
       }
@@ -199,21 +199,21 @@ export function validateAgentDecl(value: unknown, opts: AgentDeclValidateOpts): 
     }
     decl.approval = modes;
   }
-  if (value.limits !== undefined) {
-    if (!isObj(value.limits)) throw new AgentDeclError("agent 声明无效：limits 须是映射");
-    for (const k of Object.keys(value.limits)) {
+  if (value["limits"] !== undefined) {
+    if (!isObj(value["limits"])) throw new AgentDeclError("agent 声明无效：limits 须是映射");
+    for (const k of Object.keys(value["limits"])) {
       if (!LIMIT_KEYS.has(k)) throw new AgentDeclError(`agent 声明无效：limits 不认字段 ${k}`);
     }
     const limits: AgentDeclLimits = {};
-    if (value.limits.max_turns !== undefined) {
-      const n = value.limits.max_turns;
+    if (value["limits"]["max_turns"] !== undefined) {
+      const n = value["limits"]["max_turns"];
       if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 12) {
         throw new AgentDeclError("agent 声明无效：limits.max_turns 须是 1–12 的整数");
       }
       limits.max_turns = n;
     }
-    if (value.limits.max_cost_usd !== undefined) {
-      const n = value.limits.max_cost_usd;
+    if (value["limits"]["max_cost_usd"] !== undefined) {
+      const n = value["limits"]["max_cost_usd"];
       if (typeof n !== "number" || !Number.isFinite(n) || n <= 0 || n > MAX_DECL_COST_USD) {
         throw new AgentDeclError(`agent 声明无效：limits.max_cost_usd 须是 0–${MAX_DECL_COST_USD} 的数字`);
       }
@@ -236,8 +236,8 @@ function validateDeclWorkflow(
   opts: AgentDeclValidateOpts,
 ): AgentDeclWorkflow {
   if (!isObj(raw)) throw new AgentDeclError("agent 声明无效：workflow 须是映射");
-  const hasRef = raw.ref !== undefined;
-  const hasInline = raw.inline !== undefined;
+  const hasRef = raw["ref"] !== undefined;
+  const hasInline = raw["inline"] !== undefined;
   for (const k of Object.keys(raw)) {
     if (k !== "ref" && k !== "inline") throw new AgentDeclError(`agent 声明无效：workflow 不认字段 ${k}`);
   }
@@ -245,25 +245,25 @@ function validateDeclWorkflow(
     throw new AgentDeclError("agent 声明无效：workflow 须在 ref（引用已导入的工作流）与 inline（内联 fixed 定义）里二选一");
   }
   if (hasRef) {
-    if (typeof raw.ref !== "string" || !WORKFLOW_NAME_RE.test(raw.ref) || raw.ref.length > 100) {
+    if (typeof raw["ref"] !== "string" || !WORKFLOW_NAME_RE.test(raw["ref"]) || raw["ref"].length > 100) {
       throw new AgentDeclError("agent 声明无效：workflow.ref 须是合法的工作流名字");
     }
     if (opts.home) {
       let exists = false;
       try {
-        exists = loadWorkflowRegistry(opts.home).workflows.some((w) => w.name === raw.ref);
+        exists = loadWorkflowRegistry(opts.home).workflows.some((w) => w.name === raw["ref"]);
       } catch {
         exists = false;
       }
       if (!exists) {
-        throw new AgentDeclError(`agent 声明无效：workflow.ref 引用的工作流 ${raw.ref} 还没导入（先 nyra workflow import <文件> 导入，再加载这个声明）`);
+        throw new AgentDeclError(`agent 声明无效：workflow.ref 引用的工作流 ${raw["ref"]} 还没导入（先 nyra workflow import <文件> 导入，再加载这个声明）`);
       }
     }
-    return { ref: raw.ref as string };
+    return { ref: raw["ref"] as string };
   }
-  const inline = raw.inline;
+  const inline = raw["inline"];
   if (!isObj(inline)) throw new AgentDeclError("agent 声明无效：workflow.inline 须是映射（一个 fixed 工作流定义）");
-  if (inline.mode !== undefined && inline.mode !== "fixed") {
+  if (inline["mode"] !== undefined && inline["mode"] !== "fixed") {
     throw new AgentDeclError("agent 声明无效：workflow.inline 只认 fixed 形态（coordinator / dynamic 不适合包进 agent 声明里）");
   }
   // name 缺省用声明名；version 缺省按 1 算；其余字段原样交给工作流校验
@@ -272,7 +272,7 @@ function validateDeclWorkflow(
   let def: WorkflowDefinition;
   try {
     def = validateWorkflowDefinition(
-      { ...inline, name: typeof inline.name === "string" ? inline.name : declName, version: 1 },
+      { ...inline, name: typeof inline["name"] === "string" ? inline["name"] : declName, version: 1 },
       new Set(opts.knownTools),
     );
   } catch (err: unknown) {

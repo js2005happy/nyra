@@ -39,62 +39,62 @@ export class JsonLines {
       // 缺口 5：换模型进 JSON 事件流（from/to 是 provider 名与模型名，
       // reason 是已脱敏的 provider 报错原文，截断后发出；手动切换时
       // reason 是固定文案、trigger 为 manual）。
-      const reason = typeof data.reason === "string" ? data.reason : "";
+      const reason = typeof data["reason"] === "string" ? data["reason"] : "";
       this.emit("model_switch", {
-        from: data.from ?? "",
-        to: data.to ?? "",
+        from: data["from"] ?? "",
+        to: data["to"] ?? "",
         reason: reason.length > 120 ? reason.slice(0, 117) + "…" : reason,
-        trigger: data.trigger ?? "other",
-        spent_usd: typeof data.spent_usd === "number" ? data.spent_usd : null,
+        trigger: data["trigger"] ?? "other",
+        spent_usd: typeof data["spent_usd"] === "number" ? data["spent_usd"] : null,
       });
     } else if (kind === "parallel_delegate") {
       // 缺口 3a：并行委派汇总进 JSON 事件流（成功/失败数、已计价花费合计、并发上限）。
       this.emit("parallel_delegate", {
-        succeeded: data.succeeded ?? 0,
-        failed: data.failed ?? 0,
-        total_spent_usd: typeof data.total_spent_usd === "number" ? data.total_spent_usd : null,
-        max_concurrency: data.max_concurrency ?? 5,
+        succeeded: data["succeeded"] ?? 0,
+        failed: data["failed"] ?? 0,
+        total_spent_usd: typeof data["total_spent_usd"] === "number" ? data["total_spent_usd"] : null,
+        max_concurrency: data["max_concurrency"] ?? 5,
       });
     } else if (kind === "verify_started") {
-      this.emit("verify_started", { command: data.command ?? "" });
+      this.emit("verify_started", { command: data["command"] ?? "" });
     } else if (kind === "verify_result") {
       this.emit("verify_result", {
-        command: data.command ?? "",
-        exit_code: data.exit_code,
-        passed: Boolean(data.passed),
-        attempt: data.attempt,
-        tests_modified: Boolean(data.tests_modified),
+        command: data["command"] ?? "",
+        exit_code: data["exit_code"],
+        passed: Boolean(data["passed"]),
+        attempt: data["attempt"],
+        tests_modified: Boolean(data["tests_modified"]),
       });
     } else if (kind === "tool_start") {
-      this.emit("tool_start", { id: data.id ?? "", name: data.name ?? "" });
+      this.emit("tool_start", { id: data["id"] ?? "", name: data["name"] ?? "" });
     } else if (kind === "tool_result") {
-      const result = data.result;
+      const result = data["result"];
       this.emit("tool_result", {
-        id: data.id ?? "",
-        name: data.name ?? "",
+        id: data["id"] ?? "",
+        name: data["name"] ?? "",
         ok: !(typeof result === "string" && result.startsWith("错误：")),
       });
     } else if (kind === "hook_blocked") {
       // 缺口 19：钩子拦截进 JSON 事件流（只记拦截本身，不含工具参数原文）。
       this.emit("hook_blocked", {
-        event: data.event ?? "",
-        tool: data.tool ?? "",
-        hook: data.hook ?? "",
-        reason: typeof data.reason === "string" && data.reason.length > 120 ? data.reason.slice(0, 117) + "…" : (data.reason ?? ""),
+        event: data["event"] ?? "",
+        tool: data["tool"] ?? "",
+        hook: data["hook"] ?? "",
+        reason: typeof data["reason"] === "string" && data["reason"].length > 120 ? data["reason"].slice(0, 117) + "…" : (data["reason"] ?? ""),
       });
     } else if (kind === "reviewer_verdict") {
       // 缺口 10：独立审查结论进 JSON 事件流（放行与拦截都记，不含工具参数原文）。
       this.emit("reviewer_verdict", {
-        tool: data.tool ?? "",
-        decision: data.decision ?? "",
-        reason: typeof data.reason === "string" && data.reason.length > 120 ? data.reason.slice(0, 117) + "…" : (data.reason ?? ""),
-        reviewer_model: data.reviewer_model ?? "",
+        tool: data["tool"] ?? "",
+        decision: data["decision"] ?? "",
+        reason: typeof data["reason"] === "string" && data["reason"].length > 120 ? data["reason"].slice(0, 117) + "…" : (data["reason"] ?? ""),
+        reviewer_model: data["reviewer_model"] ?? "",
       });
     } else if (kind === "assistant") {
-      this.emit("assistant", { content: data.content ?? "" });
+      this.emit("assistant", { content: data["content"] ?? "" });
     } else if (kind === "max_turns") {
       this.incomplete = true;
-      this.emit("turn_limit", { max_turns: data.max_turns });
+      this.emit("turn_limit", { max_turns: data["max_turns"] });
     }
   }
 

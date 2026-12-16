@@ -201,19 +201,19 @@ export function loadAguiServerConfig(home: string): AguiServerConfig {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new AguiServerError(`${AGUI_SERVER_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isPlainObject(parsed) || !Array.isArray(parsed.tokens)) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed["tokens"])) {
     throw new AguiServerError(`${AGUI_SERVER_FILE} 结构不对（须含 tokens 列表）`);
   }
-  const host = typeof parsed.host === "string" && parsed.host.trim() ? parsed.host.trim() : AGUI_SERVER_DEFAULT_HOST;
-  const port = typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port > 0 && parsed.port < 65536
-    ? parsed.port
+  const host = typeof parsed["host"] === "string" && parsed["host"].trim() ? parsed["host"].trim() : AGUI_SERVER_DEFAULT_HOST;
+  const port = typeof parsed["port"] === "number" && Number.isInteger(parsed["port"]) && parsed["port"] > 0 && parsed["port"] < 65536
+    ? parsed["port"]
     : AGUI_SERVER_DEFAULT_PORT;
   return {
     version: 1,
-    enabled: parsed.enabled === true,
+    enabled: parsed["enabled"] === true,
     host,
     port,
-    tokens: parsed.tokens as AguiServerToken[],
+    tokens: parsed["tokens"] as AguiServerToken[],
   };
 }
 
@@ -371,18 +371,18 @@ function cleanRunId(raw: unknown): string {
  */
 export function parseAguiServerRun(body: unknown): AguiServerRunInput {
   if (!isPlainObject(body)) throw new AguiServerError("run 请求必须是 JSON 对象");
-  const messages = Array.isArray(body.messages) ? body.messages : [];
+  const messages = Array.isArray(body["messages"]) ? body["messages"] : [];
   let task = "";
   for (const m of messages) {
-    if (isPlainObject(m) && m.role === "user" && typeof m.content === "string" && m.content.trim()) {
-      task = m.content.trim();
+    if (isPlainObject(m) && m["role"] === "user" && typeof m["content"] === "string" && m["content"].trim()) {
+      task = m["content"].trim();
     }
   }
   if (!task) throw new AguiServerError("run 请求里没有 user 消息（messages 须含一条 role 为 user、content 非空的消息）");
   if (task.length > AGUI_MAX_MESSAGE_CHARS) throw new AguiServerError(`消息最多 ${AGUI_MAX_MESSAGE_CHARS} 字`);
   return {
-    threadId: cleanThreadId(body.threadId),
-    runId: cleanRunId(body.runId),
+    threadId: cleanThreadId(body["threadId"]),
+    runId: cleanRunId(body["runId"]),
     task,
     messageCount: messages.length,
   };
@@ -423,7 +423,7 @@ export function aguiServerDisabledTools(writeGranted: boolean): string[] {
   if (writeGranted) return [];
   const disabled: string[] = [];
   for (const s of TOOL_SCHEMAS) {
-    const name = (s.function as Record<string, unknown>).name as string;
+    const name = (s["function"] as Record<string, unknown>)["name"] as string;
     if (!READONLY_TOOLS.has(name) || PEER_PRIVATE_READ_TOOLS.has(name)) disabled.push(name);
   }
   return disabled;
@@ -465,27 +465,27 @@ export function createAguiServerEventMapper(
     },
     onEvent: (kind, data) => {
       try {
-        if (kind === "assistant" && typeof data.content === "string" && data.content) {
+        if (kind === "assistant" && typeof data["content"] === "string" && data["content"]) {
           startMessage();
-          opts.sink({ type: "TEXT_MESSAGE_CONTENT", messageId, delta: data.content });
-          textChars += data.content.length;
-        } else if (kind === "final" && typeof data.content === "string" && data.content) {
+          opts.sink({ type: "TEXT_MESSAGE_CONTENT", messageId, delta: data["content"] });
+          textChars += data["content"].length;
+        } else if (kind === "final" && typeof data["content"] === "string" && data["content"]) {
           startMessage();
-          opts.sink({ type: "TEXT_MESSAGE_CONTENT", messageId, delta: data.content });
-          textChars += data.content.length;
+          opts.sink({ type: "TEXT_MESSAGE_CONTENT", messageId, delta: data["content"] });
+          textChars += data["content"].length;
         } else if (kind === "tool_start") {
-          const id = typeof data.id === "string" && data.id ? data.id : `call-${toolCalls.length}`;
-          const name = typeof data.name === "string" ? data.name : "";
-          const args = typeof data.arguments === "string" ? data.arguments : JSON.stringify(data.arguments ?? {});
+          const id = typeof data["id"] === "string" && data["id"] ? data["id"] : `call-${toolCalls.length}`;
+          const name = typeof data["name"] === "string" ? data["name"] : "";
+          const args = typeof data["arguments"] === "string" ? data["arguments"] : JSON.stringify(data["arguments"] ?? {});
           toolCalls.push({ name, args });
           opts.sink({ type: "TOOL_CALL_START", toolCallId: id, toolCallName: name });
           opts.sink({ type: "TOOL_CALL_ARGS", toolCallId: id, delta: args });
         } else if (kind === "tool_result") {
-          const id = typeof data.id === "string" && data.id ? data.id : "";
+          const id = typeof data["id"] === "string" && data["id"] ? data["id"] : "";
           if (id) opts.sink({ type: "TOOL_CALL_END", toolCallId: id });
         } else if (kind === "peer_proposal_recorded") {
-          const proposalId = typeof data.proposal_id === "string" ? data.proposal_id : "";
-          const tool = typeof data.tool === "string" ? data.tool : "";
+          const proposalId = typeof data["proposal_id"] === "string" ? data["proposal_id"] : "";
+          const tool = typeof data["tool"] === "string" ? data["tool"] : "";
           if (proposalId && tool) {
             proposals.push({ proposalId, tool });
             recordServerEvent(home, "agui_server_tool_proposed", { thread: opts.threadId, run: opts.runId, tool, proposal: proposalId });
@@ -493,9 +493,9 @@ export function createAguiServerEventMapper(
         } else if (kind === "component_rendered") {
           // O7：模型调 render_component 渲染了白名单组件——按 AG-UI 自定义事件
           // 推给网页端（网页端按组件名渲染；桌面端渲染是桌面端的界面工作）。
-          const component = typeof data.component === "string" ? data.component : "";
+          const component = typeof data["component"] === "string" ? data["component"] : "";
           if (component) {
-            opts.sink({ type: "CUSTOM", name: "component_rendered", value: { component, props: data.props ?? {} } });
+            opts.sink({ type: "CUSTOM", name: "component_rendered", value: { component, props: data["props"] ?? {} } });
           }
         }
       } catch { /* 观察器故障绝不破坏主循环 */ }
@@ -537,8 +537,8 @@ export async function runAguiServerAgent(
     disabledTools: aguiServerDisabledTools(opts.writeGranted),
     onEvent: mapper.onEvent,
     // 成本硬顶（网关同款口径：单次上限）：超支停下，不编 0。
-    maxCostUsd: typeof config.max_cost_usd === "number" ? (config.max_cost_usd as number) : null,
-    pricing: resolvePricing(config.pricing, provider.model ?? null),
+    maxCostUsd: typeof config["max_cost_usd"] === "number" ? (config["max_cost_usd"] as number) : null,
+    pricing: resolvePricing(config["pricing"], provider.model ?? null),
   });
   const text = await agent.run(task);
   const spentUsd = agent.lastCost?.status === "priced" ? agent.lastCost.spentUsd : null;
@@ -752,7 +752,7 @@ export async function handleAguiServerRequest(
     return;
   }
   // 发现握手：POST { type: "handshake", ... }，不鉴权（只报协议与能力）。
-  if (isPlainObject(body) && body.type === "handshake") {
+  if (isPlainObject(body) && body["type"] === "handshake") {
     sendJson(res, 200, aguiServerDiscovery());
     return;
   }

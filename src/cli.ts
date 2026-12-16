@@ -2428,12 +2428,24 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  *   不为检查而拼字符串；目录条目在父级按相对路径查，其子条目
  *   再按含尾斜杠的 base 查，故清单里每条路径恒不超上限。超限
  *   同样整单失败不跳过：跳过长路径条目等于交部分清单冒充完整，
- *   与第 73/75 批口径冲突。残余：非法 UTF-8 文件名经 opendir
- *   解码为替换字符，字节数是近似值（原字节数不可见）。
+ *   与第 73/75 批口径冲突。第 81 批收尾两处残余：① opendir 改
+ *   buffer 编码读原始名字字节，路径字节按原字节确数（不再经
+ *   替换字符近似）；非法 UTF-8 文件名 fatal 解码当场识别，以
+ *   reason=invalid-utf8-name 整单明示失败——旧口径解码成替换
+ *   字符后 stat 必然 ENOENT、collect 无标记空交，看不出是名字
+ *   问题；交替换字符拼的假名同样是冒充清单，故不交。合法的
+ *   U+FFFD 文件名（EF BF BD）fatal 解码通过、不误伤。② 默认
+ *   路径字节上限按平台：win32 用扩展长路径量级
+ *   WORKTREE_WALK_MAX_PATH_BYTES_WIN32（相对路径 >4096 的合法
+ *   深树不再被 POSIX 口径提前带标记空交；OS 实际拒长路径时仍
+ *   整单空交，与旧口径同），其余平台仍 4096。测试注入
+ *   maxPathBytes 时不分平台、照注入值。
  * - 三道上限同走 WorktreeWalkLimitError，以 reason 区分
- *   （total-entries / directory-entries / path-bytes）；visited
- *   随 reason 分别是已认领数 / 该目录条目数下界（第 79 批
- *   早停，visitedIsLowerBound 标记）/ 超限路径字节数。
+ *   （total-entries / directory-entries / path-bytes，另
+ *   invalid-utf8-name 是名字不可准确列出的明示失败、limit=0）；
+ *   visited 随 reason 分别是已认领数 / 该目录条目数下界（第 79 批
+ *   早停，visitedIsLowerBound 标记）/ 超限路径字节数 /
+ *   非法名字原始字节数。
  *   collect 标记 walkLimitExceeded 不变，另带 walkLimitReason
  *   区分原因；total-entries 不带该字段，保持第 75 批标记形态
  *   （缺省即总上限）。与总上限一致：不走 env，生产恒走默认值，
@@ -2444,11 +2456,23 @@ const WORKTREE_WALK_STAT_BATCH = 64;
 export const WORKTREE_WALK_MAX_ENTRIES = 100_000;
 export const WORKTREE_WALK_MAX_DIRECTORY_ENTRIES = 10_000;
 export const WORKTREE_WALK_MAX_PATH_BYTES = 4096;
+/** 第 81 批：win32 扩展长路径（\\?\）总长上限量级，相对路径字节封顶随之放宽。 */
+export const WORKTREE_WALK_MAX_PATH_BYTES_WIN32 = 32_767;
+
+/** 第 81 批：路径字节默认上限按平台取（win32 长路径量级，其余 POSIX 4096）。 */
+export function worktreeWalkDefaultMaxPathBytes(
+  platform: string = process.platform,
+): number {
+  return platform === "win32"
+    ? WORKTREE_WALK_MAX_PATH_BYTES_WIN32
+    : WORKTREE_WALK_MAX_PATH_BYTES;
+}
 
 export type WorktreeWalkLimitReason =
   | "total-entries"
   | "directory-entries"
-  | "path-bytes";
+  | "path-bytes"
+  | "invalid-utf8-name";
 
 export class WorktreeWalkLimitError extends Error {
   readonly code = "WORKTREE_WALK_LIMIT_EXCEEDED" as const;
@@ -2466,7 +2490,9 @@ export class WorktreeWalkLimitError extends Error {
         ? `工作目录遍历超过上限（单个目录 ${limit} 个条目，实际${visitedIsLowerBound ? "至少" : ""} ${visited} 个），已停止计数，不交部分清单`
         : reason === "path-bytes"
           ? `工作目录遍历超过上限（单条路径 ${limit} 字节，实际 ${visited} 字节），已停止计数，不交部分清单`
-          : `工作目录遍历超过上限（${limit} 个目录/条目），已停止计数，不交部分清单`,
+          : reason === "invalid-utf8-name"
+            ? `工作目录遍历遇到非法 UTF-8 文件名（原始 ${visited} 字节），无法准确列出，已停止计数，不交部分清单`
+            : `工作目录遍历超过上限（${limit} 个目录/条目），已停止计数，不交部分清单`,
     );
     this.name = "WorktreeWalkLimitError";
   }
@@ -2497,7 +2523,7 @@ export async function walkWorktreeFilesAsync(
     opts?.maxDirectoryEntries ?? WORKTREE_WALK_MAX_DIRECTORY_ENTRIES,
   );
   const pathByteLimit = normalizeCap(
-    opts?.maxPathBytes ?? WORKTREE_WALK_MAX_PATH_BYTES,
+    opts?.maxPathBytes ?? worktreeWalkDefaultMaxPathBytes(),
   );
   if (limit === 0) throw new WorktreeWalkLimitError(0, 0);
   if (directoryLimit === 0) {
@@ -2559,14 +2585,27 @@ export async function walkWorktreeFilesAsync(
     // 正常结束/中途 break/抛错都会关句柄，finally 再关一次
     // 兜底（已关时 ERR_DIR_CLOSED，忽略）。
     const { names, rawCount } = await gated(async () => {
-      const handle = await opendirAsync(dir);
-      const buffered: string[] = [];
+      // 第 81 批：buffer 编码拿原始名字字节——路径字节确数 +
+      // 非法 UTF-8 可识别（字符串编码会先解码成替换字符，两者都丢）。
+      // @types/node 的 OpenDirOptions.encoding 未收 "buffer"（运行时
+      // Bun/Node 均支持），断言绕过类型滞后，形态差异见下。
+      const handle = await opendirAsync(
+        dir, { encoding: "buffer" } as unknown as { encoding: BufferEncoding },
+      );
+      const buffered: Buffer[] = [];
       let count = 0;
       try {
         for await (const entry of handle) {
           if (failed) break;
           count++;
-          if (buffered.length < directoryLimit) buffered.push(entry.name);
+          // Bun 的 buffer 编码直接产出 Buffer 本身，Node 产
+          // Dirent<Buffer>（.name 是 Buffer）——两种形态都接，
+          // 取不到 Buffer 按空名走 fatal 解码后的 stat 失败整单空交，
+          // 不静默跳过条目冒充完整清单。
+          const rawName: unknown = Buffer.isBuffer(entry) ? entry : entry.name;
+          if (buffered.length < directoryLimit) {
+            buffered.push(Buffer.isBuffer(rawName) ? rawName : Buffer.alloc(0));
+          }
           if (count > directoryLimit) break;
         }
       } finally {
@@ -2586,12 +2625,26 @@ export async function walkWorktreeFilesAsync(
         directoryLimit, rawCount, "directory-entries", true,
       );
     }
-    const entries = names.filter((e) => e !== ".git");
+    // 第 81 批：fatal 解码原始名字——非法 UTF-8 整单明示失败
+    // （不交替换字符假名清单）；.git 是 ASCII，解码后过滤口径不变。
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const decoded: Array<{ name: string; nameBytes: number }> = [];
+    for (const raw of names) {
+      let name: string;
+      try {
+        name = decoder.decode(raw);
+      } catch {
+        throw new WorktreeWalkLimitError(0, raw.length, "invalid-utf8-name");
+      }
+      if (name !== ".git") decoded.push({ name, nameBytes: raw.length });
+    }
+    const entries = decoded.map((d) => d.name);
     // 第 77 批路径字节封顶：base 字节数只算一次，逐条目加名字
-    // 字节数比对，不为检查拼相对路径字符串；超限整单失败。
+    // 原始字节数（第 81 批确数）比对，不为检查拼相对路径
+    // 字符串；超限整单失败。
     const baseBytes = Buffer.byteLength(base, "utf-8");
-    for (const e of entries) {
-      const pathBytes = baseBytes + Buffer.byteLength(e, "utf-8");
+    for (const d of decoded) {
+      const pathBytes = baseBytes + d.nameBytes;
       if (pathBytes > pathByteLimit) {
         throw new WorktreeWalkLimitError(pathByteLimit, pathBytes, "path-bytes");
       }
@@ -3179,9 +3232,12 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
               : walkLimitReason === "path-bytes"
                 ? "单条路径过长"
                 : "疑软链菱形展开";
-            const stepSummary = walkLimitExceeded
-              ? `${summary}\n[改动清单未收集：目录遍历超过上限（${walkLimitNote}），changedFiles 为空不代表无改动]`
-              : summary;
+            // 第 81 批：非法 UTF-8 文件名不是超上限，摘要单独明示。
+            const stepSummary = walkLimitReason === "invalid-utf8-name"
+              ? `${summary}\n[改动清单未收集：目录里有非法 UTF-8 文件名，无法准确列出，changedFiles 为空不代表无改动]`
+              : walkLimitExceeded
+                ? `${summary}\n[改动清单未收集：目录遍历超过上限（${walkLimitNote}），changedFiles 为空不代表无改动]`
+                : summary;
             const checks = step.acceptance.map((_, i) => {
               const id = `acc-${i + 1}`;
               const m = summary.match(new RegExp(`验收 ${id}：(通过|未通过)[——-]\\s*(.*)`, "m"));

@@ -599,27 +599,15 @@ export class Gateway {
   }
 
   /**
-   * @deprecated 第 80 批：同步版仅兼容既有同步调用方与测试，生产
-   * 路径已切 sessionViewAsync（HTTP 路由）与 sessionRunSlice
-   * （streamEvents 轮询）。卡点：本方法签名被既有同步调用方钉住，
-   * 硬改 async 破其契约；hitl/chiefGroup/groups/team/voice 同步
-   * 契约不经此处（已核调用链，生产调用方只有本文件两处）。
-   * context 仍走同步 contextUsage、失败照旧抛出，口径不变。
-   */
-  sessionView(sessionId: string, since = 0): Record<string, unknown> {
-    const run = this.getRun(sessionId, false);
-    return this.sessionViewWithContext(
-      sessionId, since, run?.agent ? run.agent.contextUsage() : null,
-    );
-  }
-
-  /**
-   * 第 80 批（79 批登记）：sessionView 的 async 版，context 走
+   * 第 80 批（79 批登记）：会话视图，context 走
    * agent.contextUsageAsync（技能渲染走 async 执行器、不再同步
-   * 阻塞事件循环）。返回字段/顺序/文案与同步版逐项一致，只换
-   * context 的取法。fail-soft 明示：contextUsageAsync 失败时
+   * 阻塞事件循环）。fail-soft 明示：contextUsageAsync 失败时
    * context 记 null（与无 live agent 同形、不编造数字），其余
-   * 字段照常返回，不拖垮整个会话视图；同步版保持旧口径抛出。
+   * 字段照常返回，不拖垮整个会话视图。
+   * 第 81 批退役评估：同步版 sessionView 已删除——生产调用在
+   * 第 80 批已清零（HTTP 路由走本方法、streamEvents 轮询走
+   * sessionRunSlice），全仓只剩它与同步 contextUsage 互调，
+   * 无包导出/动态引用，测试已迁本方法；新代码一律用本方法。
    */
   async sessionViewAsync(sessionId: string, since = 0): Promise<Record<string, unknown>> {
     const run = this.getRun(sessionId, false);
@@ -630,8 +618,9 @@ export class Gateway {
     return this.sessionViewWithContext(sessionId, since, context);
   }
 
-  // 第 80 批：sessionView 同步/async 两版共用的返回体构造，context
-  // 由调用方按各自口径取好后传入，字段与顺序只有这一份。
+  // 第 80 批：会话视图返回体构造（第 81 批同步版退役后只剩
+  // sessionViewAsync 一处调用），context 由调用方取好后传入，
+  // 字段与顺序只有这一份。
   private sessionViewWithContext(
     sessionId: string, since: number, context: unknown,
   ): Record<string, unknown> {
@@ -653,7 +642,7 @@ export class Gateway {
         : null,
       budget: this.budgetSummary(),
       // 调研报告第 3 项：上下文补齐（学 Claude Code）——/context 可视化的
-      // 网页端接口：沿用 sessionView 的返回体，加 context breakdown 字段；
+      // 网页端接口：会话视图返回体加 context breakdown 字段；
       // 无 live agent 时为 null（读会话文件时不拼系统提示，不编造数字）。
       context,
       auto_compact_count: run?.agent ? run.agent.autoCompactCount : 0,
