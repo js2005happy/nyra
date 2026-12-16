@@ -1854,9 +1854,11 @@ class WorkflowRunner {
         const taskText = dlOverrides?.["task"] !== undefined ? String(dlOverrides["task"]) : String(renderTemplate(step.task ?? "", this.scope));
         const maxTurns = (dlOverrides?.["max_turns"] as number | undefined) ?? step.max_turns ?? 6;
         if (step.type === "skill") {
-          const { loadSkills, readSkillBody, canonicalSkillDirs } = await import("./skills.ts");
+          // 第 81 批（80 批登记）：步骤执行本就 async，技能渲染切
+          // async 版；默认不开 execute，占位与文案口径不变。
+          const { loadSkills, readSkillBodyAsync, canonicalSkillDirs } = await import("./skills.ts");
           const skills = loadSkills(canonicalSkillDirs(this.workdir, this.home));
-          const skillBody = readSkillBody(skills, step.skill ?? "");
+          const skillBody = await readSkillBodyAsync(skills, step.skill ?? "");
           task = `${skillBody}\n\n任务：${taskText}`;
         } else {
           task = taskText;

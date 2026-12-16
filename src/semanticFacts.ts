@@ -101,13 +101,13 @@ export const DEFAULT_SEMANTIC_FACTS_CONFIG: SemanticFactsConfig = {
 
 /** 从整份 config 里读 semantic_facts 一节：形状不对就回默认值，不抛错。 */
 export function semanticFactsConfig(config: Record<string, unknown>): SemanticFactsConfig {
-  const raw = (config as Record<string, unknown>).semantic_facts;
+  const raw = (config as Record<string, unknown>)["semantic_facts"];
   if (!raw || typeof raw !== "object") return { ...DEFAULT_SEMANTIC_FACTS_CONFIG };
   const d = raw as Record<string, unknown>;
-  const max = typeof d.max_per_session === "number" && Number.isFinite(d.max_per_session)
-    ? Math.min(20, Math.max(1, Math.floor(d.max_per_session)))
+  const max = typeof d["max_per_session"] === "number" && Number.isFinite(d["max_per_session"])
+    ? Math.min(20, Math.max(1, Math.floor(d["max_per_session"])))
     : SEMANTIC_FACT_MAX_PER_SESSION;
-  return { enabled: d.enabled === true, maxPerSession: max };
+  return { enabled: d["enabled"] === true, maxPerSession: max };
 }
 
 /** 去重用的规范化正文：去空白与句末标点（与 memoryProposals.ts 同款算法，各自一份，不成环）。 */
@@ -122,13 +122,13 @@ function factsPath(home?: string): string {
 function isValidRevision(raw: unknown): raw is SemanticFactRevision {
   if (!raw || typeof raw !== "object") return false;
   const r = raw as Record<string, unknown>;
-  if (typeof r.id !== "string" || !/^fact_[0-9a-f]{12}$/.test(r.id)) return false;
-  if (typeof r.subject !== "string" || typeof r.content !== "string") return false;
-  if (r.category !== "about_you" && r.category !== "work" && r.category !== "how_to") return false;
-  if (typeof r.sourceSession !== "string") return false;
-  if (!Array.isArray(r.evidenceQuotes)) return false;
-  if (r.status !== "active" && r.status !== "superseded" && r.status !== "expired") return false;
-  if (typeof r.revision !== "number" || r.revision < 1) return false;
+  if (typeof r["id"] !== "string" || !/^fact_[0-9a-f]{12}$/.test(r["id"])) return false;
+  if (typeof r["subject"] !== "string" || typeof r["content"] !== "string") return false;
+  if (r["category"] !== "about_you" && r["category"] !== "work" && r["category"] !== "how_to") return false;
+  if (typeof r["sourceSession"] !== "string") return false;
+  if (!Array.isArray(r["evidenceQuotes"])) return false;
+  if (r["status"] !== "active" && r["status"] !== "superseded" && r["status"] !== "expired") return false;
+  if (typeof r["revision"] !== "number" || r["revision"] < 1) return false;
   return true;
 }
 
@@ -731,21 +731,21 @@ export function parseFactDrafts(text: string, userTurns: readonly string[]): Sem
   }
   const items: unknown[] = Array.isArray(parsed)
     ? parsed
-    : (parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).facts)
-      ? ((parsed as Record<string, unknown>).facts as unknown[])
+    : (parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>)["facts"])
+      ? ((parsed as Record<string, unknown>)["facts"] as unknown[])
       : []);
   const out: SemanticFactDraft[] = [];
   const seen = new Set<string>();
   for (const raw of items) {
     if (!raw || typeof raw !== "object") continue;
     const r = raw as Record<string, unknown>;
-    const subject = typeof r.subject === "string" ? r.subject.trim() : "";
-    const content = typeof r.content === "string" ? r.content.trim() : "";
-    const category = r.category;
+    const subject = typeof r["subject"] === "string" ? r["subject"].trim() : "";
+    const content = typeof r["content"] === "string" ? r["content"].trim() : "";
+    const category = r["category"];
     if (!subject || subject.length > 120) continue;
     if (!content || content.length > SEMANTIC_FACT_CONTENT_MAX_CHARS) continue;
     if (category !== "about_you" && category !== "work" && category !== "how_to") continue;
-    const quotesRaw = r.evidenceQuote !== undefined ? [r.evidenceQuote] : r.evidenceQuotes;
+    const quotesRaw = r["evidenceQuote"] !== undefined ? [r["evidenceQuote"]] : r["evidenceQuotes"];
     const quotes = (Array.isArray(quotesRaw) ? quotesRaw : [])
       .filter((q): q is string => typeof q === "string" && q.trim().length >= 2 && q.trim().length <= 500)
       .map((q) => q.trim());
@@ -754,9 +754,9 @@ export function parseFactDrafts(text: string, userTurns: readonly string[]): Sem
     const verbatim = quotes.every((q) => userTurns.some((t) => t.includes(q)));
     if (!verbatim) continue;
     let validUntil: string | null = null;
-    if (typeof r.validUntil === "string" && r.validUntil.trim()) {
-      const t = new Date(r.validUntil.trim()).getTime();
-      if (!Number.isNaN(t)) validUntil = r.validUntil.trim();
+    if (typeof r["validUntil"] === "string" && r["validUntil"].trim()) {
+      const t = new Date(r["validUntil"].trim()).getTime();
+      if (!Number.isNaN(t)) validUntil = r["validUntil"].trim();
     }
     const norm = normalizeFactContent(content);
     if (!norm || seen.has(norm)) continue;
@@ -795,16 +795,16 @@ export type SemanticModelRunner = (prompt: string) => Promise<{
 function defaultFactModelRunner(provider: Provider): SemanticModelRunner {
   return async (prompt: string) => {
     const result = await provider.chat([{ role: "user", content: prompt }], null, 60);
-    const choices = (result as Record<string, unknown>).choices as Array<Record<string, unknown>> | undefined;
-    const message = choices?.[0]?.message as Record<string, unknown> | undefined;
-    const text = typeof message?.content === "string" ? (message.content as string) : "";
-    const usage = (result as Record<string, unknown>).usage as Record<string, unknown> | undefined;
+    const choices = (result as Record<string, unknown>)["choices"] as Array<Record<string, unknown>> | undefined;
+    const message = choices?.[0]?.["message"] as Record<string, unknown> | undefined;
+    const text = typeof message?.["content"] === "string" ? (message["content"] as string) : "";
+    const usage = (result as Record<string, unknown>)["usage"] as Record<string, unknown> | undefined;
     return {
       text,
       usage: usage ? {
-        prompt_tokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined,
-        completion_tokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : undefined,
-        total_tokens: typeof usage.total_tokens === "number" ? usage.total_tokens : undefined,
+        prompt_tokens: typeof usage["prompt_tokens"] === "number" ? usage["prompt_tokens"] : undefined,
+        completion_tokens: typeof usage["completion_tokens"] === "number" ? usage["completion_tokens"] : undefined,
+        total_tokens: typeof usage["total_tokens"] === "number" ? usage["total_tokens"] : undefined,
       } : null,
     };
   };
@@ -831,7 +831,7 @@ function recordFactSpend(
     const tracker = new UsageTracker();
     tracker.record({ usage: usage ?? null });
     const snap = tracker.snapshot();
-    const pricing = resolvePricing(config.pricing, provider.model ?? null);
+    const pricing = resolvePricing(config["pricing"], provider.model ?? null);
     const est = estimateCost(snap, pricing, null);
     if (est.status === "priced" && est.spentUsd !== null) {
       new UsageLedger(home).recordDelta(snap, null, est.spentUsd, null, provider.model ?? null, now);
@@ -867,14 +867,14 @@ export async function runModelExtraction(
   }
   const userTurns: string[] = [];
   for (const m of turns) {
-    if (m.role !== "user" || typeof m.content !== "string" || !m.content.trim()) continue;
+    if (m["role"] !== "user" || typeof m["content"] !== "string" || !m["content"].trim()) continue;
     // 第 66 批：逐回合过滤与 extractCandidates 同口径——对端标注的
     // 回合、压缩摘要/重读备注都不是机主原话，不进模型抽取输入
     // （此前模型路径只看 role=user，注入可经摘要洗进事实候选）。
-    if (m.origin === "peer") continue;
-    const trimmed = m.content.trimStart();
+    if (m["origin"] === "peer") continue;
+    const trimmed = m["content"].trimStart();
     if (trimmed.startsWith("[此前会话摘要]") || trimmed.startsWith("[压缩后重读")) continue;
-    userTurns.push(m.content);
+    userTurns.push(m["content"]);
   }
   if (!userTurns.length) return { drafts: [], spentUsd: null, skippedReason: "no-user-turns" };
   // 输入截断：只留最近、拼起来不超过上限的用户回合（控成本）。

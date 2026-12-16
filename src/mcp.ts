@@ -1573,6 +1573,21 @@ void assertMcpReadToolsExhaustive;
 
 export const MCP_SERVER_TOOLS: McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];
 
+// 第 81 批：定义表深冻结（80 批登记关闭）。此前是可变导出数组，
+// 运行时能塞假定义、改 write 标志或 inputSchema，靠分派表
+// fail-closed 兜底；现在数组、条目与嵌套 inputSchema（properties
+// 各字段、required/enum 数组）一并冻结，篡改直接抛错。全仓
+// 消费方（agentContract / peerCard / tools() / status 清单派生）
+// 只读 map/filter、无 mutate（grep 实证）；tools() 返回 filter
+// 新数组，调用方改自己那份不受影响，条目共享但不可变。导出
+// 类型形态保持 79 批口径不变，冻结是运行时强制。
+function deepFreezeMcpValue(value: unknown): void {
+  if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
+  for (const child of Object.values(value)) deepFreezeMcpValue(child);
+  Object.freeze(value);
+}
+deepFreezeMcpValue(MCP_SERVER_TOOLS);
+
 /**
  * 第 80 批：分派表与定义表编译期绑定。工具名联合直接从定义表
  * 字面量元组派生，分派表按 Record<McpServerToolName, …> 写——
@@ -1782,6 +1797,8 @@ export async function defaultAnswerRunner(question: string, opts: { home: string
 export class NyraMcpServer {
   private ctx: McpServerContext;
   private runId: string | null = null;
+  /** 第 81 批：分派表每实例构造一次后缓存（见 toolDispatchTable）。 */
+  private dispatchTable: Record<McpServerToolName, McpToolHandler> | null = null;
 
   constructor(ctx: McpServerContext) {
     this.ctx = ctx;
@@ -2105,9 +2122,20 @@ export class NyraMcpServer {
    * isError / reviewerDecision / runId / budgetError 口径与此前
    * if-else 逐项一致，只读/写、grant scope 过滤、预算/限流/
    * 审查都在各自 do* 里，未动。
+   *
+   * 第 81 批：分派表每实例构造一次后缓存（80 批登记关闭，此前
+   * 每次 tools/call 现建 6 个闭包）。缓存安全论证：handler 只
+   * 闭包捕获 this，请求级状态（args / caller / callerClass）
+   * 全走参数传入、不进闭包；ctx 是实例级且构造后不再赋值
+   * （this.ctx 仅构造器写），runId 等可变状态调用时经 this
+   * 现读——缓存的是表结构、不是状态。不能改模块级共享：
+   * 不同实例 ctx（home / config / runner 注入）不同，模块级
+   * 闭包会把首个实例绑给所有实例串话。表本身冻结，handler
+   * 不可被替换/增删。
    */
   private toolDispatchTable(): Record<McpServerToolName, McpToolHandler> {
-    return {
+    if (this.dispatchTable) return this.dispatchTable;
+    const table: Record<McpServerToolName, McpToolHandler> = {
       search_memory: async (args) => ({ text: this.doSearchMemory(args), isError: false }),
       query_evidence: async (args) => ({ text: this.doQueryEvidence(args), isError: false }),
       answer_question: async (args, caller, callerClass) => {
@@ -2143,6 +2171,8 @@ export class NyraMcpServer {
         };
       },
     };
+    this.dispatchTable = Object.freeze(table);
+    return this.dispatchTable;
   }
 
   /**

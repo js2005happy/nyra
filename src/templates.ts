@@ -256,31 +256,31 @@ export function validateTemplateDefinition(
   for (const k of Object.keys(value)) {
     if (!TEMPLATE_TOP_KEYS.has(k)) throw new TemplateError(`模板无效：未知顶层字段 ${k}`);
   }
-  const name = needStr(value.name, "name", 1, 100);
+  const name = needStr(value["name"], "name", 1, 100);
   if (!WORKFLOW_NAME_RE.test(name)) {
     throw new TemplateError("模板无效（name）：首字须是字母或数字，其余只允许字母、数字、空格、- 和 _");
   }
-  const version = needStr(value.version, "version", 1, 32);
-  const license = needStr(value.license, "license", 1, 64);
-  const description = value.description === undefined ? undefined : needStr(value.description, "description", 1, 500);
-  const author = value.author === undefined ? undefined : needStr(value.author, "author", 1, 100);
-  const connectors = value.connectors === undefined ? [] : needStrArray(value.connectors, "connectors");
+  const version = needStr(value["version"], "version", 1, 32);
+  const license = needStr(value["license"], "license", 1, 64);
+  const description = value["description"] === undefined ? undefined : needStr(value["description"], "description", 1, 500);
+  const author = value["author"] === undefined ? undefined : needStr(value["author"], "author", 1, 100);
+  const connectors = value["connectors"] === undefined ? [] : needStrArray(value["connectors"], "connectors");
   for (const c of connectors) {
     if (!getDeclaration(c)) {
       throw new TemplateError(`模板无效（connectors）：没有这个连接器 ${c}（先 nyra connector list 看看目录）`);
     }
   }
-  const acceptance = value.acceptance === undefined ? [] : needStrArray(value.acceptance, "acceptance");
+  const acceptance = value["acceptance"] === undefined ? [] : needStrArray(value["acceptance"], "acceptance");
   for (const a of acceptance) {
     if (!isKnownChecker(a)) throw new TemplateError(`模板无效（acceptance）：未知 checker ${a}（nyra handover checkers 列出能用的）`);
   }
-  const approveActions = value.approve_actions === undefined ? [] : needStrArray(value.approve_actions, "approve_actions");
+  const approveActions = value["approve_actions"] === undefined ? [] : needStrArray(value["approve_actions"], "approve_actions");
   for (const a of approveActions) {
     if (!(BUSINESS_ACTION_IDS as readonly string[]).includes(a)) {
       throw new TemplateError(`模板无效（approve_actions）：未知业务动作 ${a}`);
     }
   }
-  const neverActions = value.never_actions === undefined ? [] : needStrArray(value.never_actions, "never_actions");
+  const neverActions = value["never_actions"] === undefined ? [] : needStrArray(value["never_actions"], "never_actions");
   for (const a of neverActions) {
     if (!(BUSINESS_ACTION_IDS as readonly string[]).includes(a)) {
       throw new TemplateError(`模板无效（never_actions）：未知业务动作 ${a}`);
@@ -290,33 +290,33 @@ export function validateTemplateDefinition(
     if (neverActions.includes(a)) throw new TemplateError(`模板无效：业务动作 ${a} 不能同时在 approve_actions 与 never_actions 里`);
   }
   let trial: { inputs?: Record<string, unknown> } | undefined;
-  if (value.trial !== undefined) {
-    if (!isObj(value.trial)) throw new TemplateError("模板无效（trial）：须是一个映射");
-    if (value.trial.inputs !== undefined && !isObj(value.trial.inputs)) {
+  if (value["trial"] !== undefined) {
+    if (!isObj(value["trial"])) throw new TemplateError("模板无效（trial）：须是一个映射");
+    if (value["trial"]["inputs"] !== undefined && !isObj(value["trial"]["inputs"])) {
       throw new TemplateError("模板无效（trial.inputs）：须是一个映射");
     }
-    trial = value.trial as { inputs?: Record<string, unknown> };
+    trial = value["trial"] as { inputs?: Record<string, unknown> };
   }
   let trialFiles: { path: string; content: string }[] | undefined;
-  if (value.trial_files !== undefined) {
-    if (!Array.isArray(value.trial_files)) throw new TemplateError("模板无效（trial_files）：须是数组");
+  if (value["trial_files"] !== undefined) {
+    if (!Array.isArray(value["trial_files"])) throw new TemplateError("模板无效（trial_files）：须是数组");
     trialFiles = [];
-    for (const f of value.trial_files) {
-      if (!isObj(f) || typeof f.path !== "string" || typeof f.content !== "string") {
+    for (const f of value["trial_files"]) {
+      if (!isObj(f) || typeof f["path"] !== "string" || typeof f["content"] !== "string") {
         throw new TemplateError("模板无效（trial_files）：每项须是 {path, content}");
       }
-      const p = f.path as string;
+      const p = f["path"] as string;
       if (!p || p.startsWith("/") || p.includes("..") || p.includes("\\")) {
         throw new TemplateError(`模板无效（trial_files）：路径 ${p} 只允许工作目录下的相对路径`);
       }
-      if ((f.content as string).length > 65536) {
+      if ((f["content"] as string).length > 65536) {
         throw new TemplateError(`模板无效（trial_files）：${p} 内容超过 64KB`);
       }
-      trialFiles.push({ path: p, content: f.content as string });
+      trialFiles.push({ path: p, content: f["content"] as string });
     }
   }
-  if (!isObj(value.workflow)) throw new TemplateError("模板无效（workflow）：须是一个工作流定义");
-  const workflow = validateWorkflowDefinition(value.workflow, knownTools);
+  if (!isObj(value["workflow"])) throw new TemplateError("模板无效（workflow）：须是一个工作流定义");
+  const workflow = validateWorkflowDefinition(value["workflow"], knownTools);
   if (workflow.name !== name) {
     throw new TemplateError(`模板无效：workflow.name（${workflow.name}）须与模板名（${name}）一致`);
   }
@@ -367,7 +367,7 @@ export function recordTemplateEvent(
     }
     new EvidenceStore(join(h, "evidence"), "templates").save(
       "template",
-      `template://${String(fields.template_id ?? "unknown")}`,
+      `template://${String(fields["template_id"] ?? "unknown")}`,
       lines.join("\n"),
     );
   } catch { /* 审计写盘失败不拦操作，与信任阶梯审计同款口径 */ }
@@ -444,7 +444,7 @@ export async function importTemplate(home: string, filePath: string): Promise<Te
   }
   const text = readFileSync(filePath, "utf-8");
   const { TOOL_SCHEMAS } = await import("./tools.ts");
-  const knownTools = new Set(TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string));
+  const knownTools = new Set(TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string));
   return importTemplateText(home, text, basename(filePath), "local", knownTools);
 }
 
@@ -537,7 +537,7 @@ function checkerInputForRun(def: TemplateDefinition, run: WorkflowRun, workdir: 
     } catch {
       continue;
     }
-    const p = step.tool === "export_office" ? args.out : args.path;
+    const p = step.tool === "export_office" ? args["out"] : args["path"];
     if (typeof p === "string" && p && !p.startsWith("/") && !p.includes("..") && !changedFiles.includes(p)) {
       changedFiles.push(p);
     }
@@ -1178,7 +1178,7 @@ async function handleTemplateInner(argv: string[], home: string, signal: AbortSi
         const id = argv[builtinIdx + 1];
         if (!id) { process.stderr.write("错误：用法：nyra template import --builtin <名字>\n"); return 2; }
         const { TOOL_SCHEMAS } = await import("./tools.ts");
-        const knownTools = new Set(TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string));
+        const knownTools = new Set(TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string));
         const entry = importBuiltinTemplate(home, id, knownTools);
         process.stdout.write(`已装入内置模板 ${entry.name} v${entry.version}（草稿，未激活）\n`);
         process.stdout.write(`下一步：nyra template trial ${entry.name} --yes（试跑通过且验收全过才能激活）\n`);

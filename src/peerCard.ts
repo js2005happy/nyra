@@ -139,10 +139,10 @@ export interface PeerCardConfig {
 
 /** config.json 的 peer_card 一节（默认全关；public_url 只认 http/https）。 */
 export function peerCardConfig(config: Record<string, unknown>): PeerCardConfig {
-  const raw = (config.peer_card ?? {}) as Record<string, unknown>;
+  const raw = (config["peer_card"] ?? {}) as Record<string, unknown>;
   let publicUrl: string | null = null;
-  if (typeof raw.public_url === "string" && raw.public_url.trim()) {
-    const u = raw.public_url.trim();
+  if (typeof raw["public_url"] === "string" && raw["public_url"].trim()) {
+    const u = raw["public_url"].trim();
     try {
       const parsed = new URL(u);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("只支持 http/https");
@@ -153,14 +153,14 @@ export function peerCardConfig(config: Record<string, unknown>): PeerCardConfig 
   }
   // 第 2 批 G-P1-5：visible_circles 只认合法圈名（CIRCLE_NAME_RE），脏项跳过并警告。
   let visibleCircles: string[] | null = null;
-  if (Array.isArray(raw.visible_circles)) {
-    const circles = raw.visible_circles.filter((c): c is string => typeof c === "string" && CIRCLE_NAME_RE.test(c));
-    if (circles.length !== raw.visible_circles.length) {
+  if (Array.isArray(raw["visible_circles"])) {
+    const circles = raw["visible_circles"].filter((c): c is string => typeof c === "string" && CIRCLE_NAME_RE.test(c));
+    if (circles.length !== raw["visible_circles"].length) {
       process.stderr.write("peer_card.visible_circles 里有不合法的圈名，已跳过\n");
     }
     visibleCircles = circles.length ? [...new Set(circles)] : null;
   }
-  return { publish: raw.publish === true, publicUrl, visibleCircles, signing: raw.signing === true };
+  return { publish: raw["publish"] === true, publicUrl, visibleCircles, signing: raw["signing"] === true };
 }
 
 /**
@@ -286,7 +286,7 @@ export function parseAgentCard(raw: unknown): AgentCard {
   const version = strField(raw, "version", 32, false) ?? "";
   const agentId = strField(raw, "agentId", 64, false) ?? "";
   let supportedInterfaces: AgentInterface[];
-  const ifRaw = raw.supportedInterfaces;
+  const ifRaw = raw["supportedInterfaces"];
   if (ifRaw !== undefined && ifRaw !== null) {
     if (!Array.isArray(ifRaw) || ifRaw.length === 0 || ifRaw.length > 5) {
       throw new PeerCardError("名片的 supportedInterfaces 须是 1–5 项的列表");
@@ -294,23 +294,23 @@ export function parseAgentCard(raw: unknown): AgentCard {
     supportedInterfaces = [];
     for (const entry of ifRaw) {
       if (!isPlainObject(entry)) throw new PeerCardError("名片的 supportedInterfaces 每项须是对象");
-      const url = parseCardUrl(entry.url, "supportedInterfaces[].url");
+      const url = parseCardUrl(entry["url"], "supportedInterfaces[].url");
       const binding = strField(entry, "protocolBinding", 32, false) ?? "JSONRPC";
       const pv = strField(entry, "protocolVersion", 32, false) ?? "1.0";
       if (pv !== "1.0" && pv !== "0.3") throw new PeerCardError(`名片的 supportedInterfaces 只认 protocolVersion "1.0" 或 "0.3"，当前是 ${pv}`);
       supportedInterfaces.push({ url, protocolBinding: binding, protocolVersion: pv });
     }
   } else {
-    const url = parseCardUrl(raw.url, "url");
+    const url = parseCardUrl(raw["url"], "url");
     supportedInterfaces = [{ url, protocolBinding: "JSONRPC", protocolVersion: "0.3" }];
   }
-  const topPv = raw.protocolVersion;
+  const topPv = raw["protocolVersion"];
   if (topPv !== undefined && topPv !== null) {
     if (typeof topPv !== "string" || (topPv !== "0.3" && topPv !== "1.0")) {
       throw new PeerCardError(`名片的 protocolVersion 不认：${String(topPv)}`);
     }
   }
-  const skillsRaw = raw.skills;
+  const skillsRaw = raw["skills"];
   if (!Array.isArray(skillsRaw)) throw new PeerCardError("名片的 skills 必须是列表");
   if (skillsRaw.length > 50) throw new PeerCardError("名片的 skills 最多 50 项");
   const skills: AgentCardSkill[] = [];
@@ -330,28 +330,28 @@ export function parseAgentCard(raw: unknown): AgentCard {
       outputModes: strArrayField(s, "outputModes", 20, 32) ?? ["text"],
     });
   }
-  const authRaw = raw.authentication;
+  const authRaw = raw["authentication"];
   if (authRaw !== undefined && authRaw !== null) {
-    if (!isPlainObject(authRaw) || !Array.isArray(authRaw.schemes)) {
+    if (!isPlainObject(authRaw) || !Array.isArray(authRaw["schemes"])) {
       throw new PeerCardError("名片的 authentication.schemes 必须是字符串列表");
     }
-    if (!authRaw.schemes.length) throw new PeerCardError("名片的 authentication.schemes 不能为空");
-    for (const s of authRaw.schemes) {
+    if (!authRaw["schemes"].length) throw new PeerCardError("名片的 authentication.schemes 不能为空");
+    for (const s of authRaw["schemes"]) {
       if (typeof s !== "string" || !s.trim() || s.length > 32) {
         throw new PeerCardError("名片的 authentication.schemes 只能是非空短字符串");
       }
     }
   }
-  const endpointsRaw = raw.endpoints;
+  const endpointsRaw = raw["endpoints"];
   if (endpointsRaw !== undefined && endpointsRaw !== null) {
     if (!isPlainObject(endpointsRaw)) throw new PeerCardError("名片的 endpoints 必须是对象");
-    if (endpointsRaw.mcp !== undefined && endpointsRaw.mcp !== null) {
-      if (typeof endpointsRaw.mcp !== "string" || endpointsRaw.mcp.length > 500) {
+    if (endpointsRaw["mcp"] !== undefined && endpointsRaw["mcp"] !== null) {
+      if (typeof endpointsRaw["mcp"] !== "string" || endpointsRaw["mcp"].length > 500) {
         throw new PeerCardError("名片的 endpoints.mcp 必须是字符串或 null");
       }
     }
   }
-  const capsRaw = raw.capabilities;
+  const capsRaw = raw["capabilities"];
   const capabilities = { streaming: false, pushNotifications: false, stateTransitionHistory: false, extendedAgentCard: false };
   if (capsRaw !== undefined && capsRaw !== null) {
     if (!isPlainObject(capsRaw)) throw new PeerCardError("名片的 capabilities 必须是对象");
@@ -363,13 +363,13 @@ export function parseAgentCard(raw: unknown): AgentCard {
       }
     }
   }
-  if (raw.securitySchemes !== undefined && raw.securitySchemes !== null && !isPlainObject(raw.securitySchemes)) {
+  if (raw["securitySchemes"] !== undefined && raw["securitySchemes"] !== null && !isPlainObject(raw["securitySchemes"])) {
     throw new PeerCardError("名片的 securitySchemes 必须是对象");
   }
-  if (raw.security !== undefined && raw.security !== null && !Array.isArray(raw.security)) {
+  if (raw["security"] !== undefined && raw["security"] !== null && !Array.isArray(raw["security"])) {
     throw new PeerCardError("名片的 security 必须是列表");
   }
-  const signaturesRaw = raw.signatures;
+  const signaturesRaw = raw["signatures"];
   let signatures: AgentCardSignature[] | undefined;
   if (signaturesRaw !== undefined && signaturesRaw !== null) {
     if (!Array.isArray(signaturesRaw) || signaturesRaw.length > 5) {
@@ -377,13 +377,13 @@ export function parseAgentCard(raw: unknown): AgentCard {
     }
     signatures = [];
     for (const entry of signaturesRaw) {
-      if (!isPlainObject(entry) || typeof entry.protected !== "string" || typeof entry.signature !== "string") {
+      if (!isPlainObject(entry) || typeof entry["protected"] !== "string" || typeof entry["signature"] !== "string") {
         throw new PeerCardError("名片的 signatures 每项须带 protected 与 signature 字符串");
       }
-      const sig: AgentCardSignature = { protected: entry.protected, signature: entry.signature };
-      if (entry.header !== undefined && entry.header !== null) {
-        if (!isPlainObject(entry.header)) throw new PeerCardError("名片的 signatures[].header 必须是对象");
-        sig.header = entry.header;
+      const sig: AgentCardSignature = { protected: entry["protected"], signature: entry["signature"] };
+      if (entry["header"] !== undefined && entry["header"] !== null) {
+        if (!isPlainObject(entry["header"])) throw new PeerCardError("名片的 signatures[].header 必须是对象");
+        sig.header = entry["header"];
       }
       signatures.push(sig);
     }
@@ -402,9 +402,9 @@ export function parseAgentCard(raw: unknown): AgentCard {
     security: [{ bearer: [] }],
   };
   if (signatures) card.signatures = signatures;
-  if (typeof raw.signature === "string") card.signature = raw.signature;
-  if (raw.public_key && typeof raw.public_key === "object" && !Array.isArray(raw.public_key)) {
-    card.public_key = raw.public_key as Record<string, unknown>;
+  if (typeof raw["signature"] === "string") card.signature = raw["signature"];
+  if (raw["public_key"] && typeof raw["public_key"] === "object" && !Array.isArray(raw["public_key"])) {
+    card.public_key = raw["public_key"] as Record<string, unknown>;
   }
   return card;
 }
@@ -1023,7 +1023,7 @@ export async function handlePeerFriends(argv: string[], home: string, input?: Pe
   const secretQueue = [...(input?.secrets ?? [])];
   const ask = async (prompt: string): Promise<string> => {
     if (pwQueue.length) return pwQueue.shift()!;
-    if (process.env.NYRA_VAULT_PASSWORD) return process.env.NYRA_VAULT_PASSWORD;
+    if (process.env["NYRA_VAULT_PASSWORD"]) return process.env["NYRA_VAULT_PASSWORD"];
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const answer = await new Promise<string>((resolvePromise) => {
       rl.question(prompt, (a) => { rl.close(); resolvePromise(a); });

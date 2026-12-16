@@ -1,7 +1,9 @@
 // src/multiModel.ts — 多模型调研，与 Python 版 nyra/multi_model.py 同语义。
 // 并行问多模型、综合共识/分歧/独特观点三节；失败的模型只记录、不兜底、不拖垮其他模型。
+import { join } from "node:path";
 import { CliProvider, Provider, type ProviderLike } from "./providers.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
+import { resolveHome } from "./version.ts";
 
 export const MAX_MODELS = 5;
 
@@ -14,8 +16,16 @@ export const MAX_MODELS = 5;
 // 0=不排队、超限直接记该模型失败）。排队等待计入本次 research 的
 // 共享截止时间：等到截止还没拿到名额的模型记失败（不拖垮其他
 // 模型，与既有失败语义一致），拿到名额后 provider 超时只剩截止前
-// 的剩余时间。FIFO 放行，不插队。跨进程仍各一份（与 agentGate
-// 进程内口径一致，租约不覆盖 provider 调用层）。
+// 的剩余时间。FIFO 放行，不插队。第 81 批补跨进程层（76 批登记
+// 「文件租约不覆盖 provider 调用层」收尾）：与 agentGate 共用
+// NYRA_LIMIT_AGENT_GATE_LEASE=1 开关，开了之后每次调用在进程内
+// 名额之外再占一个计数文件租约（agentGateLease 的
+// acquireCountingFileLease，目录为租约目录下 multi-model 子目录、
+// 与 agent 闸计数隔离），全局在途恒 ≤ cap；轮询等待计入同一
+// 共享截止，截止前拿不到只记该模型失败。默认关时行为与此前
+// 逐字一致、不写任何文件。跨进程无 FIFO 公平（轮询先到先得，
+// 与 agent 闸租约同口径）；租约 IO 失败 fail-closed 记模型失败，
+// 不静默退回进程内口径假装全局上限还在。
 interface MultiModelWaiter {
   settled: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -25,12 +35,28 @@ interface MultiModelWaiter {
 let multiModelActive = 0;
 const multiModelQueue: MultiModelWaiter[] = [];
 
-export function multiModelCallStats(): { active: number; queued: number; cap: number; queueMax: number } {
+export function multiModelCallStats(): { active: number; queued: number; cap: number; queueMax: number; leaseEnabled: boolean } {
   return {
     active: multiModelActive,
     queued: multiModelQueue.length,
     cap: limitFromEnv("MULTI_MODEL_CALLS", 10, 1, 64),
     queueMax: limitFromEnv("MULTI_MODEL_QUEUE", 40, 0, 500),
+    leaseEnabled: limitFromEnv("AGENT_GATE_LEASE", 0, 0, 1) === 1,
+  };
+}
+
+/** 跨进程计数租约配置（第 81 批）：与 agentGate 同开关/同 TTL/同
+ * 轮询 env，目录取租约目录下 multi-model 子目录；关时 null。 */
+function multiModelLeaseConfigFromEnv(): { dir: string; ttlMs: number; pollMs: number } | null {
+  if (limitFromEnv("AGENT_GATE_LEASE", 0, 0, 1) !== 1) return null;
+  const dirOverride = process.env.NYRA_AGENT_GATE_LEASE_DIR;
+  const base = dirOverride && dirOverride.trim()
+    ? dirOverride.trim()
+    : join(resolveHome(), "agent-gate-leases");
+  return {
+    dir: join(base, "multi-model"),
+    ttlMs: limitFromEnv("AGENT_GATE_LEASE_TTL_MS", 30_000, 3_000, 600_000),
+    pollMs: limitFromEnv("AGENT_GATE_LEASE_POLL_MS", 250, 25, 5_000),
   };
 }
 
@@ -92,13 +118,28 @@ function releaseMultiModelSlot(): void {
 /** 在全局名额内跑一次 provider 调用；排队/超限抛错由调用方记模型失败。 */
 async function withMultiModelSlot<T>(deadlineMs: number, fn: (remainingSeconds: number) => Promise<T>): Promise<T> {
   await acquireMultiModelSlot(deadlineMs);
+  let fileLease: { release(): void } | null = null;
   try {
+    // 第 81 批跨进程层：进程内名额先占（本进程队列/公平不变），
+    // 再占计数文件租约；等待计入同一截止，拿不到/IO 失败抛错
+    // 由调用方记该模型失败。租约模块只在开租约时动态 import。
+    const leaseConfig = multiModelLeaseConfigFromEnv();
+    if (leaseConfig) {
+      const { acquireCountingFileLease } = await import("./agentGateLease.ts");
+      fileLease = await acquireCountingFileLease({
+        cap: limitFromEnv("MULTI_MODEL_CALLS", 10, 1, 64),
+        deadlineMs,
+        config: leaseConfig,
+        label: "多模型调用",
+      });
+    }
     const remaining = (deadlineMs - Date.now()) / 1000;
     if (remaining <= 0) {
       throw new Error("多模型并发等待超时：截止时间前没拿到调用名额，本次模型调用记失败");
     }
     return await fn(remaining);
   } finally {
+    fileLease?.release();
     releaseMultiModelSlot();
   }
 }

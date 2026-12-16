@@ -917,17 +917,11 @@ export interface PreviewPluginInstallOptions {
   fetchCommit?: string;
 }
 
-/** 第 53 批：直装预览——只读解析来源与清单，不写盘。CLI 先展示摘要、
- * 用户确认后把 treeHash 传回 installPlugin 复核，确认后内容被换即拒绝。
- * @deprecated 第 75 批登记：同步兼容版，git 来源同步 clone（上限
- * 60 秒）+ rev-parse 阻塞事件循环。生产 async 链路（CLI）已用
- * previewPluginInstallAsync；本版仅供同步契约调用方与测试。
- */
-export function previewPluginInstall(source: string, home?: string, opts?: PreviewPluginInstallOptions): PluginInstallPreview {
-  return previewFromResolved(source, home, resolveSource(source, opts?.fetchCommit), opts?.fetchCommit);
-}
-
-/** previewPluginInstall 的 async 版（第 74 批）：git 来源 clone/rev-parse 不阻塞事件循环，语义同同步版。 */
+/** 第 53/74 批：直装预览——只读解析来源与清单，不写盘。CLI 先展示
+ * 摘要、用户确认后把 treeHash 传回 installPluginAsync 复核，确认后
+ * 内容被换即拒绝。git 来源 clone/rev-parse 走 async，不阻塞事件
+ * 循环。第 81 批退役同步兼容版 previewPluginInstall（生产调用方
+ * 早已清零、只剩测试，测试已迁 async 版）。 */
 export async function previewPluginInstallAsync(source: string, home?: string, opts?: PreviewPluginInstallOptions): Promise<PluginInstallPreview> {
   return previewFromResolved(source, home, await resolveSourceAsync(source, opts?.fetchCommit), opts?.fetchCommit);
 }

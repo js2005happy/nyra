@@ -714,58 +714,10 @@ function swapRefreshedClone(source: MarketSource, cloneDir: string): void {
   }
 }
 
-/**
- * @deprecated 同步兼容版（口径同第 75 批登记）：git clone/rev-parse
- * 走 execFileSync 阻塞事件循环。生产 async 链路用
- * refreshMarketSourceAsync；本版仅保留给同步契约调用方与测试。
- */
-export function refreshMarketSource(home: string, name: string): MarketSourceRefreshResult {
-  const source = planMarketSourceRefresh(home, name);
-  const release = claimMarketOperation(
-    `${home}\0source\0${name}`, `市场源 ${name} 正在登记/refresh，不能重复操作`,
-  );
-  try {
-    if (source.kind === "local") {
-      const dir = assertLocalMarketSourceDir(source.path);
-      const freshIndex = loadFreshMarketIndex(dir, name);
-      return completeMarketSourceRefresh(
-        home, source, dir, freshIndex, gitHeadCommit(dir), source.index_snapshot ?? null,
-      );
-    }
-    mkdirSync(marketplaceSourcesDir(home), { recursive: true });
-    const staging = mkdtempSync(join(marketplaceSourcesDir(home), `.refresh-${name}-`));
-    try {
-      const cloneDir = join(staging, "repo");
-      try {
-        execFileSync("git", ["clone", "--depth", "1", "--", source.url!, cloneDir], {
-          timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
-          env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
-        });
-      } catch (err: unknown) {
-        throw new MarketplaceError(`市场源 ${name} refresh 拉取失败，旧源与已装 pin 未动：${source.url}（${err instanceof Error ? err.message : String(err)}）`);
-      }
-      const commit = gitHeadCommit(cloneDir);
-      if (!commit) {
-        throw new MarketplaceError(`市场源 ${name} refresh 后解析不出确切 commit，拒绝更新（无 pin 不 refresh，旧源未动）：${source.url}`);
-      }
-      const freshIndex = loadFreshMarketIndex(cloneDir, name);
-      let previousSnapshot = source.index_snapshot ?? null;
-      if (!previousSnapshot) {
-        try { previousSnapshot = snapshotMarketIndex(loadMarketIndex(source.path)); } catch { previousSnapshot = null; }
-      }
-      return completeMarketSourceRefresh(
-        home, source, cloneDir, freshIndex, commit, previousSnapshot,
-        () => swapRefreshedClone(source, cloneDir),
-      );
-    } finally {
-      try { rmSync(staging, { recursive: true, force: true }); } catch { /* ignore */ }
-    }
-  } finally {
-    release();
-  }
-}
-
-/** refreshMarketSource 的 async 版（第 78 批）：clone 与 rev-parse 走 async，口径同同步版。 */
+// 第 81 批退役同步兼容版 refreshMarketSource（第 78 批登记）：
+// 生产调用方早已清零、只剩测试，同步版整段 clone/换入逻辑与
+// async 版重复、漂移风险大于兼容价值，测试已迁 async 版。
+/** 市场源 refresh（第 78 批）：clone 与 rev-parse 走 async，不阻塞事件循环。 */
 export async function refreshMarketSourceAsync(home: string, name: string): Promise<MarketSourceRefreshResult> {
   const source = planMarketSourceRefresh(home, name);
   const release = claimMarketOperation(

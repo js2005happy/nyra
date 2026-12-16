@@ -328,7 +328,7 @@ export function loadOnboarding(home: string): OnboardingRecord | null {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new OnboardingError(`入职账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isPlainObject(parsed) || parsed.version !== 1 || typeof parsed.agent !== "string") {
+  if (!isPlainObject(parsed) || parsed["version"] !== 1 || typeof parsed["agent"] !== "string") {
     const backup = `${path}.corrupt-${Date.now()}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new OnboardingError(`入职账本格式不对，已备份到 ${basename(backup)}`);
@@ -532,40 +532,40 @@ const SKILL_NAME_RE = /^[a-z][a-z0-9_-]+$/;
 export function validateRoleTemplatePack(raw: unknown): string[] {
   const errors: string[] = [];
   if (!isPlainObject(raw)) return ["模板包不是一个 JSON 对象"];
-  if (raw.kind !== "nyra-role-template") errors.push("kind 必须是 nyra-role-template");
-  if (raw.version !== 1) errors.push("version 必须是 1");
-  if (typeof raw.id !== "string" || !TEMPLATE_ID_RE.test(raw.id)) {
+  if (raw["kind"] !== "nyra-role-template") errors.push("kind 必须是 nyra-role-template");
+  if (raw["version"] !== 1) errors.push("version 必须是 1");
+  if (typeof raw["id"] !== "string" || !TEMPLATE_ID_RE.test(raw["id"])) {
     errors.push("id 只认小写字母开头、字母数字/下划线/连字符（最多 32 字）");
-  } else if (findRoleTemplate(raw.id)) {
-    errors.push(`id ${raw.id} 是内置模板，不能顶替`);
+  } else if (findRoleTemplate(raw["id"])) {
+    errors.push(`id ${raw["id"]} 是内置模板，不能顶替`);
   }
-  if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.trim().length > NAME_MAX) errors.push("name 须是 1–50 字的名字");
-  if (typeof raw.description !== "string" || raw.description.length > 200) errors.push("description 须是 200 字以内的说明");
-  if (typeof raw.persona !== "string" || !raw.persona.trim() || raw.persona.length > TEXT_MAX) errors.push("persona 须是 1–500 字的风格");
-  if (typeof raw.goal !== "string" || !raw.goal.trim() || raw.goal.length > TEXT_MAX) errors.push("goal 须是 1–500 字的目标");
-  if (typeof raw.permissions_note !== "string" || raw.permissions_note.length > 200) errors.push("permissions_note 须是 200 字以内的权限说明");
-  if (!Array.isArray(raw.skills)) {
+  if (typeof raw["name"] !== "string" || !raw["name"].trim() || raw["name"].trim().length > NAME_MAX) errors.push("name 须是 1–50 字的名字");
+  if (typeof raw["description"] !== "string" || raw["description"].length > 200) errors.push("description 须是 200 字以内的说明");
+  if (typeof raw["persona"] !== "string" || !raw["persona"].trim() || raw["persona"].length > TEXT_MAX) errors.push("persona 须是 1–500 字的风格");
+  if (typeof raw["goal"] !== "string" || !raw["goal"].trim() || raw["goal"].length > TEXT_MAX) errors.push("goal 须是 1–500 字的目标");
+  if (typeof raw["permissions_note"] !== "string" || raw["permissions_note"].length > 200) errors.push("permissions_note 须是 200 字以内的权限说明");
+  if (!Array.isArray(raw["skills"])) {
     errors.push("skills 须是技能名数组");
   } else {
-    for (const s of raw.skills) {
+    for (const s of raw["skills"]) {
       if (typeof s !== "string" || !SKILL_NAME_RE.test(s)) errors.push(`技能名不合法：${String(s)}`);
       else if (!(ONBOARDING_KNOWN_SKILLS as readonly string[]).includes(s)) errors.push(`技能 ${s} 不是内置技能（模板包只能引用随仓的六个内置技能）`);
     }
   }
-  if (!Array.isArray(raw.tenets)) {
+  if (!Array.isArray(raw["tenets"])) {
     errors.push("tenets 须是 Tenet 数组");
   } else {
-    if (raw.tenets.length > 10) errors.push("tenets 最多 10 条");
-    for (const t of raw.tenets) {
+    if (raw["tenets"].length > 10) errors.push("tenets 最多 10 条");
+    for (const t of raw["tenets"]) {
       if (!isPlainObject(t)) { errors.push("tenet 不是对象"); continue; }
-      if (t.kind !== "invariant" && t.kind !== "prior") errors.push(`tenet kind 只认 invariant / prior：${String(t.kind)}`);
-      if (typeof t.text !== "string" || !t.text.trim() || t.text.length > TEXT_MAX) errors.push("tenet text 须是 1–500 字的正文");
-      if (!Array.isArray(t.deny)) errors.push("tenet deny 须是规则数组");
+      if (t["kind"] !== "invariant" && t["kind"] !== "prior") errors.push(`tenet kind 只认 invariant / prior：${String(t["kind"])}`);
+      if (typeof t["text"] !== "string" || !t["text"].trim() || t["text"].length > TEXT_MAX) errors.push("tenet text 须是 1–500 字的正文");
+      if (!Array.isArray(t["deny"])) errors.push("tenet deny 须是规则数组");
       else {
-        for (const r of t.deny) {
+        for (const r of t["deny"]) {
           if (typeof r !== "string" || !parseRule(r)) errors.push(`deny 规则解析不出：${String(r)}`);
         }
-        if (t.kind === "prior" && t.deny.length) errors.push("prior 不能带 deny（prior 只进提示词，不进规则层）");
+        if (t["kind"] === "prior" && t["deny"].length) errors.push("prior 不能带 deny（prior 只进提示词，不进规则层）");
       }
     }
   }
@@ -593,7 +593,7 @@ export function listCustomTemplates(home: string): { id: string; name: string }[
     if (!f.endsWith(".json")) continue;
     try {
       const parsed = JSON.parse(readFileSync(join(dir, f), "utf-8")) as Record<string, unknown>;
-      if (typeof parsed.id === "string" && typeof parsed.name === "string") out.push({ id: parsed.id, name: parsed.name });
+      if (typeof parsed["id"] === "string" && typeof parsed["name"] === "string") out.push({ id: parsed["id"], name: parsed["name"] });
     } catch { /* 坏文件跳过 */ }
   }
   return out;

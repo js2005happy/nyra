@@ -559,11 +559,11 @@ function auditInlineCommand(skillName: string, cmd: string): void {
  * renderSkillsWithinBudgetAsync，与同步版输出等价有守卫测试
  * （test-batch78-mcp-lockfile）钉住。
  * 第 79 批生产切换：agent 主循环 buildSystemPromptAsync 与路径
- * 触发 renderSkillAsync 已走 async；contextUsageAsync 已备，同步
- * contextUsage 仅兼容 cli /context 与 gateway（清单外，且其渲染
- * 不开 execute、不执行命令）。read_skill（tools.ts）与 workflow
- * 技能步骤仍走同步 readSkillBody（清单外；默认不开 execute，
- * 内联命令只留占位、不阻塞），async 版 readSkillBodyAsync 已备。
+ * 触发 renderSkillAsync 已走 async，contextUsageAsync 已备。
+ * 第 81 批：同步 contextUsage/sessionView 已退役删除，read_skill
+ * （tools.ts）与 workflow 技能步骤已切 readSkillBodyAsync（默认
+ * 不开 execute，内联命令只留占位、不执行）；同步渲染只剩
+ * buildSystemPrompt 兼容链与本文件同步版定义。
  * @deprecated 同步版仅兼容，新代码用 expandInlineCommandsAsync。
  */
 export function expandInlineCommands(
@@ -950,7 +950,8 @@ export function matchSkillsByPaths(filePaths: string[], skills: Skill[]): Skill[
 }
 
 // 调研报告第 2 项：技能渐进披露——按名取技能全文（renderSkill 格式），供 read_skill 按需读取；没有则返回 null。
-/** @deprecated 第 79 批：同步版仅兼容 tools.ts/workflow.ts（清单外）；
+/** @deprecated 第 79 批：同步版仅兼容既有同步调用方与测试
+ * （tools.ts/workflow.ts 已于第 81 批切 async 版，生产无调用）；
  * 新代码用 readSkillBodyAsync。默认不开 execute，两版都不执行内联命令。 */
 export function readSkillBody(skills: Skill[], name: string): string | null {
   const skill = skills.find((s) => s.name === name);

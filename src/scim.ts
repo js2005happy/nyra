@@ -236,7 +236,7 @@ export function toScimUser(account: Account, groups: ScimGroup[]): Record<string
     },
     ...(memberships.length ? { groups: memberships } : {}),
   };
-  if (account.external_id) out.externalId = account.external_id;
+  if (account.external_id) out["externalId"] = account.external_id;
   return out;
 }
 
@@ -424,7 +424,7 @@ function scimError(status: number, detail: string, scimType?: string): ScimRespo
     detail,
     status: String(status),
   };
-  if (scimType) body.scimType = scimType;
+  if (scimType) body["scimType"] = scimType;
   return { status, body };
 }
 
@@ -528,7 +528,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
   const query = new URLSearchParams(rawQuery ?? "");
 
   // SCIM 用自己的 Bearer token，不走 X-Nyra-Token。
-  const authHeaderRaw = req.headers?.authorization ?? req.headers?.Authorization;
+  const authHeaderRaw = req.headers?.["authorization"] ?? req.headers?.["Authorization"];
   const authHeader = Array.isArray(authHeaderRaw) ? authHeaderRaw[0] : authHeaderRaw;
   if (!verifyScimToken(home, authHeader)) {
     return scimError(401, "需要有效的 SCIM Bearer token");
@@ -606,15 +606,15 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
         }
         if (method === "POST") {
           const body = parseBody(req.bodyText);
-          const userName = asString(body.userName);
+          const userName = asString(body["userName"]);
           if (!userName) throw new ScimError(400, "userName（邮箱）不能为空", "invalidValue");
           const email = userName.trim().toLowerCase();
           if (!email.includes("@")) throw new ScimError(400, "userName 必须是邮箱", "invalidValue");
           const existing = await directory.findByEmail(email);
           if (existing) throw new ScimError(409, "该邮箱已有账号", "uniqueness");
-          const displayName = asString(body.displayName);
-          const externalId = asString(body.externalId);
-          const active = body.active === undefined ? true : body.active === true;
+          const displayName = asString(body["displayName"]);
+          const externalId = asString(body["externalId"]);
+          const active = body["active"] === undefined ? true : body["active"] === true;
           let account: Account;
           try {
             // SCIM 开通一律显式 user：哪怕是系统里第一个账号，也不
@@ -657,12 +657,12 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
       }
       if (method === "PUT") {
         const body = parseBody(req.bodyText);
-        const userName = asString(body.userName);
+        const userName = asString(body["userName"]);
         if (userName && userName.trim().toLowerCase() !== account.email.toLowerCase()) {
           throw new ScimError(400, "userName（邮箱）不可改", "mutability");
         }
         let updated = account;
-        const externalId = asString(body.externalId);
+        const externalId = asString(body["externalId"]);
         // PUT 全量替换：displayName 不可通过 SCIM 改（没有改名接口，拒绝而不是静默丢弃），
         // externalId 为空按清除处理，active 缺省按当前状态。
         if ("displayName" in body) {
@@ -671,16 +671,16 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
         if (externalId !== null || "externalId" in body) {
           updated = await directory.updateExternalId(account.id, externalId);
         }
-        if (body.active !== undefined && typeof body.active === "boolean") {
-          updated = await setUserActive(home, updated, body.active, opts);
+        if (body["active"] !== undefined && typeof body["active"] === "boolean") {
+          updated = await setUserActive(home, updated, body["active"], opts);
         }
-        if (Array.isArray(body.groups)) {
+        if (Array.isArray(body["groups"])) {
           // PUT 全量替换成员关系：先把目标群组全部校验存在，再清出
           // 全部群组加回——旧写法清完才发现目标不存在，成员关系被
           // 半路清空（第 45 批复合流校验前置）。
           const targetIds: string[] = [];
-          for (const item of body.groups as unknown[]) {
-            const gid = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>).value) : null;
+          for (const item of body["groups"] as unknown[]) {
+            const gid = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>)["value"]) : null;
             if (gid) targetIds.push(gid);
           }
           const known = loadScimGroups(home);
@@ -701,17 +701,17 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
       }
       if (method === "PATCH") {
         const body = parseBody(req.bodyText);
-        const operations = body.Operations;
+        const operations = body["Operations"];
         if (!Array.isArray(operations) || !operations.length) throw new ScimError(400, "PATCH 需要 Operations 数组", "invalidValue");
         let updated = account;
         for (const raw of operations as unknown[]) {
           if (!raw || typeof raw !== "object") throw new ScimError(400, "Operation 必须是对象", "invalidValue");
           const op = raw as Record<string, unknown>;
-          const opName = String(op.op ?? "").toLowerCase();
-          const opPath = typeof op.path === "string" ? op.path : "";
-          const value = op.value;
+          const opName = String(op["op"] ?? "").toLowerCase();
+          const opPath = typeof op["path"] === "string" ? op["path"] : "";
+          const value = op["value"];
           if (opName === "replace" && (opPath === "" || opPath === "active")) {
-            const active = opPath === "" ? (value as Record<string, unknown> | undefined)?.active : value;
+            const active = opPath === "" ? (value as Record<string, unknown> | undefined)?.["active"] : value;
             if (typeof active !== "boolean") throw new ScimError(400, "active 必须是布尔值", "invalidValue");
             updated = await setUserActive(home, updated, active, opts);
             continue;
@@ -721,7 +721,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
             throw new ScimError(400, "displayName 不可通过 SCIM 改（请在 Nyra 里改名）", "mutability");
           }
           if ((opName === "replace" || opName === "add") && (opPath === "externalId" || (opPath === "" && value && typeof value === "object" && "externalId" in (value as Record<string, unknown>)))) {
-            const ext = opPath === "externalId" ? asString(value) : asString((value as Record<string, unknown>).externalId);
+            const ext = opPath === "externalId" ? asString(value) : asString((value as Record<string, unknown>)["externalId"]);
             updated = await directory.updateExternalId(account.id, ext);
             continue;
           }
@@ -732,7 +732,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           if (opName === "add" && opPath === "groups") {
             const items = Array.isArray(value) ? value : [value];
             for (const item of items) {
-              const gid = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>).value) : null;
+              const gid = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>)["value"]) : null;
               if (!gid) throw new ScimError(400, "groups 成员需要 value（群组 id）", "invalidValue");
               const target = loadScimGroups(home).find((g) => g.id === gid);
               if (!target) throw new ScimError(400, "群组不存在：" + gid, "invalidValue");
@@ -744,7 +744,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           if (opName === "remove" && opPath === "groups") {
             const items = Array.isArray(value) ? value : [value];
             for (const item of items) {
-              const gid = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>).value) : null;
+              const gid = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>)["value"]) : null;
               if (gid) await removeGroupMember(home, gid, account.id, opts);
             }
             updated = await directory.findById(account.id) ?? updated;
@@ -776,15 +776,15 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
         }
         if (method === "POST") {
           const body = parseBody(req.bodyText);
-          const displayName = asString(body.displayName);
+          const displayName = asString(body["displayName"]);
           if (!displayName) throw new ScimError(400, "displayName 不能为空", "invalidValue");
-          const roleRaw = asString(body.role);
+          const roleRaw = asString(body["role"]);
           const role: AccountRole | undefined = roleRaw === "owner" || roleRaw === "user" ? roleRaw : undefined;
           if (roleRaw && !role) throw new ScimError(400, "role 只允许 owner 或 user", "invalidValue");
           const memberIds: string[] = [];
-          if (Array.isArray(body.members)) {
-            for (const item of body.members as unknown[]) {
-              const value = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>).value) : null;
+          if (Array.isArray(body["members"])) {
+            for (const item of body["members"] as unknown[]) {
+              const value = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>)["value"]) : null;
               if (!value) throw new ScimError(400, "members 成员需要 value（账号 id）", "invalidValue");
               const member = await directory.findById(value);
               if (!member) throw new ScimError(400, "成员账号不存在：" + value, "invalidValue");
@@ -812,15 +812,15 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
       }
       if (method === "PUT") {
         const body = parseBody(req.bodyText);
-        const displayName = asString(body.displayName);
+        const displayName = asString(body["displayName"]);
         if (!displayName) throw new ScimError(400, "displayName 不能为空", "invalidValue");
-        const roleRaw = asString(body.role);
+        const roleRaw = asString(body["role"]);
         const role: AccountRole | undefined = roleRaw === "owner" || roleRaw === "user" ? roleRaw : undefined;
         if (roleRaw && !role) throw new ScimError(400, "role 只允许 owner 或 user", "invalidValue");
         const memberIds: string[] = [];
-        if (Array.isArray(body.members)) {
-          for (const item of body.members as unknown[]) {
-            const value = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>).value) : null;
+        if (Array.isArray(body["members"])) {
+          for (const item of body["members"] as unknown[]) {
+            const value = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>)["value"]) : null;
             if (!value) throw new ScimError(400, "members 成员需要 value（账号 id）", "invalidValue");
             const member = await directory.findById(value);
             if (!member) throw new ScimError(400, "成员账号不存在：" + value, "invalidValue");
@@ -859,16 +859,16 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
       }
       if (method === "PATCH") {
         const body = parseBody(req.bodyText);
-        const operations = body.Operations;
+        const operations = body["Operations"];
         if (!Array.isArray(operations) || !operations.length) throw new ScimError(400, "PATCH 需要 Operations 数组", "invalidValue");
         let target = loadScimGroups(home).find((g) => g.id === resourceId);
         if (!target) return scimError(404, "群组不存在");
         for (const raw of operations as unknown[]) {
           if (!raw || typeof raw !== "object") throw new ScimError(400, "Operation 必须是对象", "invalidValue");
           const op = raw as Record<string, unknown>;
-          const opName = String(op.op ?? "").toLowerCase();
-          const opPath = typeof op.path === "string" ? op.path : "";
-          const value = op.value;
+          const opName = String(op["op"] ?? "").toLowerCase();
+          const opPath = typeof op["path"] === "string" ? op["path"] : "";
+          const value = op["value"];
           if (opName === "replace" && opPath === "displayName") {
             const name = asString(value);
             if (!name) throw new ScimError(400, "displayName 不能为空", "invalidValue");
@@ -886,7 +886,7 @@ export async function handleScimRequest(req: ScimRequest): Promise<ScimResponse>
           if (opName === "add" && (opPath === "members" || opPath === "")) {
             const items = Array.isArray(value) ? value : [value];
             for (const item of items) {
-              const memberId = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>).value) : null;
+              const memberId = typeof item === "object" && item !== null ? asString((item as Record<string, unknown>)["value"]) : null;
               if (!memberId) throw new ScimError(400, "members 成员需要 value（账号 id）", "invalidValue");
               const member = await directory.findById(memberId);
               if (!member) throw new ScimError(400, "成员账号不存在：" + memberId, "invalidValue");

@@ -18,7 +18,7 @@ import { appendMemory, searchMemoryEntries, formatMemorySearchResults, previewMe
 import { fileSignature } from "./readCache.ts";
 import { CappedText, limitFromEnv, regexPatternProblem, shellOutputCapChars } from "./resourceLimits.ts";
 import { askApproval } from "./approvalUi.ts";
-import { saveSkillFile, loadSkills, readSkillBody, type Skill } from "./skills.ts";
+import { saveSkillFile, loadSkills, readSkillBodyAsync, type Skill } from "./skills.ts";
 // 第 62 批：低频工具实现（notes/office/media/lsp/电脑/浏览器/连接器/
 // knowledge/sessionSearch/multiModel/poppy/vision）改动态 import，首用才载，
 // 退出 gateway 静态图；这里只留类型引用，schema/工具名/审批判定常驻不变。
@@ -4596,7 +4596,9 @@ async function toolReadSkill(ctx: ToolContext, name: string): Promise<string> {
   const trimmed = String(name ?? "").trim();
   if (!trimmed) return "错误：read_skill 需要技能名（name），如 read_skill({\"name\": \"debugging\"})";
   const skills = ctx.getSkills ? ctx.getSkills() : loadSkills([ctx.skillsDir]);
-  const body = readSkillBody(skills, trimmed);
+  // 第 81 批（80 批登记）：本函数与调用链本就 async，渲染切 async 版；
+  // 默认不开 execute，内联命令仍只留占位、不执行，文案口径不变。
+  const body = await readSkillBodyAsync(skills, trimmed);
   if (body === null) {
     const available = skills.map((s) => s.name).sort();
     return available.length
