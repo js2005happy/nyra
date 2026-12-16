@@ -2719,3 +2719,124 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
 - 代理 fail-closed 默认不改、仍待机主决定。不新增模型
   工具，工具总数仍 66。测试：新增 test-batch77 五文件，
   无新墙钟上界断言（batch33 清单不变）。
+
+## 索引签名三档、grant 编译期绑定、walk 流式 opendir、按 pin 拉旧版与市场 refresh、MCP 解析冻结（第 78 批）
+
+77 批登记续修，工具总数仍 66。
+
+- **noPropertyAccessFromIndexSignature 三档**：mcp 122、
+  editorBridge 93、phone 90、office 90（含可选链 1）、
+  eval/benchmarks 86、acp 84、bot/types 79、teamPack 72，
+  共 716 处按 tsc TS4111 诊断位置机械改括号形态，
+  归一化回点形态逐字相等证零语义改动；基底实测
+  4957 处/216 文件（77 批登记 4954，差 3 以实测为准），
+  本档后 4241 处/208 文件，合并并行新代码后全仓
+  4243 处。残余大头 tools 408、gateway 266、cli 185、
+  agent 96。选项仍未进仓库 tsconfig（未全清不开），
+  守卫锁括号形态计数下限防回潮。
+- **grant 映射表编译期绑定**（77 批登记关闭大部）：
+  新增零依赖叶模块 `src/mcpReadTools.ts`，
+  `MCP_READ_TOOLS` 字面量元组派生 `McpReadTool`，
+  细 scope 映射 `as const satisfies
+  Record<McpReadTool, ...>` 穷尽绑定，另加 distinct
+  类型断言查细 scope 重名；scope→工具、细 scope
+  清单、旧 `mcp:read` 展开全部由映射派生，不再手写
+  第二份；friendGrants 转出既有名字、GRANT_SCOPES
+  的 MCP 段由派生拼出，顺序与 77 批逐项一致、
+  已签发 scope 字符串不变。守卫含 tsc 变异实证
+  （加工具漏登记/多写/删登记/重名/前缀写错 5 种
+  全须 tsc 报错）。残余：mcp.ts 的 MCP_SERVER_TOOLS
+  仍是 name: string 形态，在 mcp.ts 新增只读工具漏
+  登记叶表 tsc 看不见，靠运行时逐项比对守卫
+  fail-closed（没登记的工具 grant 调不到）；根治是
+  mcp.ts 改引叶模块按 McpReadTool 标注，登记后续。
+- **walk 流式 opendir**（77 批登记关闭）：
+  walkWorktreeFilesAsync 的 readdirAsync 一次性名字
+  数组改 opendirAsync 逐条读，只保留前 directoryLimit
+  个名字、超限继续计数丢弃，保留数组恒被单目录
+  上限（默认 10_000）罩住；整段流式读占一个信号量
+  槽（在飞目录句柄 ≤32、流式期间不发 gated 活不
+  自锁），句柄 finally 兜底关闭。语义逐项保住：
+  DFS 序、三道上限触发与原因、单目录 visited 仍是
+  实际条目数（数完才抛，不早停冒充 limit+1）、
+  检查序、整单失败不交部分清单、只取 Dirent.name
+  不用类型信息（stat 跟随软链口径不变）、.git 跳过
+  含原始计数。batch74 守卫同步改钉 opendirAsync
+  且禁 readdirAsync 回潮。残余：超限目录仍要数完
+  条目才抛（时间 O(实际条目数)，与旧 readdir 同阶，
+  换的是分配有界；早停省时间但 visited 会是假数，
+  明确不取）；非法 UTF-8 路径字节近似、Windows
+  长路径深树带标记空交不变。
+- **插件按 pin SHA 拉回旧版**（72/77 批登记关闭）：
+  纯判定 decidePinnedFetch 只认确切 commit SHA
+  （40/64 位 hex），分支名/短 SHA/HEAD 拉取前拒绝，
+  checkout 后 HEAD 不符拒绝。git 来源 clone 后先
+  `fetch --depth 1 origin <SHA>`，服务端不许按 SHA
+  拉回落 `fetch --unshallow`，再 checkout --detach
+  并复验 HEAD，任一步失败抛错绝不静默停在 HEAD；
+  本地 git 来源临时 --no-hardlinks clone 后 checkout，
+  不动用户仓库工作树；非 git 本地目录拒绝。
+  安装侧复核 resolved commit 等于 fetchCommit，
+  与已有 pin 同 commit 时 tree_hash 须一致。
+  fetchCommit 不豁免墓碑/换源/降级守卫，回滚更旧
+  仍须 --force。CLI：`plugin install --pinned`
+  （按来源匹配已装 pin，找不到/多记录不猜）/
+  `--commit <确切 SHA>`，两者互斥，预览摘要明示
+  按 pin 拉取。诚实边界：远程按 SHA fetch 成功路径
+  无法离线构造，未在真 https 仓库跑过；本地 git
+  路径与失败/篡改拒绝已实测；按 pin 重装同版本
+  CLI 仍显示既有「已安装（升级）」文案未动。
+- **市场源 refresh**（72/77 批登记关闭）：
+  refreshMarketSourceAsync（同步兼容版带 @deprecated
+  登记）与 `nyra market source refresh <源名>`。
+  git 源重新 clone 到暂存目录，清单验过、commit
+  解析得出才换入（换入失败恢复旧克隆）；拉取失败/
+  清单无效拒绝，旧源与登记原样不动；登记地址被改
+  成非 https/ssh、或登记路径不在
+  marketplace-sources/<名> 口径内一律拒绝。
+  本地源重读清单与 commit。MarketSource 新增
+  refreshed_at 与 index_snapshot（登记时 best-effort
+  存快照，读回清洗畸形快照）；refresh 与旧快照逐项
+  核对（新增/移除/kind/版本/路径/声明 commit/声明
+  哈希），再与已装条目 pin 核对漂移；漂移只明示，
+  不改已装内容、不更新已装 pin，登记的源 commit/
+  快照随显式 refresh 更新且旧→新明示。诚实边界：
+  git 源 refresh 成功换入路径无法离线构造（登记只
+  接受 https/ssh，不为测试放宽 file://），本地源与
+  失败/篡改拒绝已实测；旧登记无 index_snapshot 时
+  git 源回落读旧克隆清单、本地源明示无旧快照，
+  refresh 后补上。
+- **MCP 预置传递依赖解析冻结**（67 批登记推进）：
+  10 个 stdio 预置全部加解析冻结标志——npx 预置
+  `--before=2026-12-16`、uvx 预置
+  `--exclude-newer=2026-12-16`（与 67 批顶层钉版
+  同日核实，截止日常量 MCP_PRESET_RESOLUTION_CUTOFF
+  单点维护），传递依赖只认截止日前发布的版本、
+  解析到同一棵树，不再随日子漂移；http 预置无
+  本地包不加。实证 --before 真约束 npx 解析
+  （2020 截止报 notarget、2026-12-16 正常），真实
+  预置 server-memory@2.2.3 带冻结标志正常回
+  initialize。诚实边界：uvx --exclude-newer 本机
+  无 uv 未实测，过旧 uv 不支持该标志时预置启动
+  失败而非悄悄漂移（fail-closed 方向），待有 uv
+  环境或 CI 验 fetch 预置；冻结日期挡不住 registry
+  撤包/删版（解析直接失败、不会悄悄换版）；真
+  lockfile（托管目录 npm ci/uv 锁文件+逐包完整性
+  哈希）要改 mcp.ts 启动/安装流程，登记后续；
+  升级预置须版本号与截止日一起改，守卫锁同一
+  截止日与标志位置。
+- **skills/checkScript 同步契约评估**（72 批登记
+  推进）：async 变体已备齐（expandInlineCommandsAsync
+  →renderSkillAsync/renderSkillsWithinBudgetAsync、
+  runCheckScriptAsync），新守卫钉住 async 与同步版
+  逐字/判定等价（成功/不受信任/计划模式/黑名单/
+  失败/超时/启动失败/命令被改 fail-closed）；
+  生产切换点不在本批清单未切，精确切换点已写进
+  两处登记注释（agent.ts 三处+其同步调用方、
+  heartbeat.ts 两处+runHeartbeat 同步调用方），
+  切换时只换调用点、语义不变。浏览器层出口
+  重绑定仍登记（须浏览器层出口策略）。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch78 五文件，
+  batch74 walk 守卫口径随 opendir 同步，无新墙钟
+  上界断言（batch33 清单不变）。
