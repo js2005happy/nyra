@@ -225,38 +225,38 @@ function atomicWriteJson(path: string, data: unknown): void {
 
 function parseComputer(raw: unknown): BotComputer {
   if (!isRecord(raw)) throw new ComputerError("电脑记录不是对象");
-  if (typeof raw.id !== "string" || !COMPUTER_ID_RE.test(raw.id)) throw new ComputerError("电脑记录的 id 格式不对");
-  if (typeof raw.agent !== "string" || !SOUL_AGENT_ID_RE.test(raw.agent)) throw new ComputerError(`电脑 ${raw.id} 的 agent 格式不对`);
-  if (typeof raw.name !== "string" || !raw.name.trim()) throw new ComputerError(`电脑 ${raw.id} 的名字为空`);
-  if (raw.state !== "active" && raw.state !== "sleeping") throw new ComputerError(`电脑 ${raw.id} 的状态只认 active / sleeping`);
-  if (raw.isolation !== "dedicated" && raw.isolation !== "shared") throw new ComputerError(`电脑 ${raw.id} 的隔离档位只认 dedicated / shared`);
-  if (raw.isolation === "shared" && (typeof raw.sharedAcceptedBy !== "string" || !raw.sharedAcceptedBy.trim())) {
-    throw new ComputerError(`电脑 ${raw.id} 是共享的，必须记下是谁显式接受的（sharedAcceptedBy）`);
+  if (typeof raw["id"] !== "string" || !COMPUTER_ID_RE.test(raw["id"])) throw new ComputerError("电脑记录的 id 格式不对");
+  if (typeof raw["agent"] !== "string" || !SOUL_AGENT_ID_RE.test(raw["agent"])) throw new ComputerError(`电脑 ${raw["id"]} 的 agent 格式不对`);
+  if (typeof raw["name"] !== "string" || !raw["name"].trim()) throw new ComputerError(`电脑 ${raw["id"]} 的名字为空`);
+  if (raw["state"] !== "active" && raw["state"] !== "sleeping") throw new ComputerError(`电脑 ${raw["id"]} 的状态只认 active / sleeping`);
+  if (raw["isolation"] !== "dedicated" && raw["isolation"] !== "shared") throw new ComputerError(`电脑 ${raw["id"]} 的隔离档位只认 dedicated / shared`);
+  if (raw["isolation"] === "shared" && (typeof raw["sharedAcceptedBy"] !== "string" || !raw["sharedAcceptedBy"].trim())) {
+    throw new ComputerError(`电脑 ${raw["id"]} 是共享的，必须记下是谁显式接受的（sharedAcceptedBy）`);
   }
-  if (typeof raw.workspace !== "string" || !raw.workspace.startsWith(`computers/${raw.id}/workspace`)) {
-    throw new ComputerError(`电脑 ${raw.id} 的 workspace 路径不对`);
+  if (typeof raw["workspace"] !== "string" || !raw["workspace"].startsWith(`computers/${raw["id"]}/workspace`)) {
+    throw new ComputerError(`电脑 ${raw["id"]} 的 workspace 路径不对`);
   }
-  if (typeof raw.profile !== "string" || !raw.profile.startsWith(`computers/${raw.id}/profile`)) {
-    throw new ComputerError(`电脑 ${raw.id} 的 profile 路径不对`);
+  if (typeof raw["profile"] !== "string" || !raw["profile"].startsWith(`computers/${raw["id"]}/profile`)) {
+    throw new ComputerError(`电脑 ${raw["id"]} 的 profile 路径不对`);
   }
   return {
-    id: raw.id,
-    agent: raw.agent,
-    name: raw.name.trim().slice(0, COMPUTER_NAME_MAX),
-    state: raw.state,
-    isolation: raw.isolation,
-    sharedAcceptedBy: raw.isolation === "shared" ? String(raw.sharedAcceptedBy).trim().slice(0, 64) : null,
-    workspace: raw.workspace,
-    profile: raw.profile,
-    memoryMb: clampInt(raw.memoryMb, DEFAULT_MEMORY_MB, MIN_MEMORY_MB, MAX_MEMORY_MB),
-    cpuPercent: clampInt(raw.cpuPercent, DEFAULT_CPU_PERCENT, MIN_CPU_PERCENT, MAX_CPU_PERCENT),
-    idleSleepMinutes: clampInt(raw.idleSleepMinutes, DEFAULT_IDLE_SLEEP_MINUTES, 0, MAX_IDLE_SLEEP_MINUTES),
-    browser: raw.browser === "firefox" ? "firefox" : "chromium",
-    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : "",
-    lastActiveAt: typeof raw.lastActiveAt === "string" ? raw.lastActiveAt : "",
-    sleepAt: typeof raw.sleepAt === "string" ? raw.sleepAt : null,
-    wakeAt: typeof raw.wakeAt === "string" ? raw.wakeAt : null,
-    notes: typeof raw.notes === "string" ? raw.notes.slice(0, COMPUTER_NOTES_MAX) : "",
+    id: raw["id"],
+    agent: raw["agent"],
+    name: raw["name"].trim().slice(0, COMPUTER_NAME_MAX),
+    state: raw["state"],
+    isolation: raw["isolation"],
+    sharedAcceptedBy: raw["isolation"] === "shared" ? String(raw["sharedAcceptedBy"]).trim().slice(0, 64) : null,
+    workspace: raw["workspace"],
+    profile: raw["profile"],
+    memoryMb: clampInt(raw["memoryMb"], DEFAULT_MEMORY_MB, MIN_MEMORY_MB, MAX_MEMORY_MB),
+    cpuPercent: clampInt(raw["cpuPercent"], DEFAULT_CPU_PERCENT, MIN_CPU_PERCENT, MAX_CPU_PERCENT),
+    idleSleepMinutes: clampInt(raw["idleSleepMinutes"], DEFAULT_IDLE_SLEEP_MINUTES, 0, MAX_IDLE_SLEEP_MINUTES),
+    browser: raw["browser"] === "firefox" ? "firefox" : "chromium",
+    createdAt: typeof raw["createdAt"] === "string" ? raw["createdAt"] : "",
+    lastActiveAt: typeof raw["lastActiveAt"] === "string" ? raw["lastActiveAt"] : "",
+    sleepAt: typeof raw["sleepAt"] === "string" ? raw["sleepAt"] : null,
+    wakeAt: typeof raw["wakeAt"] === "string" ? raw["wakeAt"] : null,
+    notes: typeof raw["notes"] === "string" ? raw["notes"].slice(0, COMPUTER_NOTES_MAX) : "",
   };
 }
 
@@ -271,13 +271,13 @@ export function loadComputerStore(home: string): ComputerStore {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new ComputerError(`电脑账本损坏，已备份到 ${backup.split("/").pop()}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.computers)) {
+  if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["computers"])) {
     const backup = `${path}.corrupt-${Date.now()}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new ComputerError(`电脑账本结构不对，已备份到 ${backup.split("/").pop()}，请检查后再试`);
   }
   try {
-    return { version: 1, computers: (parsed.computers as unknown[]).map(parseComputer) };
+    return { version: 1, computers: (parsed["computers"] as unknown[]).map(parseComputer) };
   } catch (err: unknown) {
     if (err instanceof ComputerError) {
       const backup = `${path}.corrupt-${Date.now()}`;
@@ -446,23 +446,23 @@ export function loadComputerProfile(home: string, computer: BotComputer): Comput
   if (!existsSync(path)) return fallback;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
-    if (!isRecord(parsed) || parsed.version !== 1) return fallback;
+    if (!isRecord(parsed) || parsed["version"] !== 1) return fallback;
     return {
       version: 1,
       computerId: computer.id,
       agent: computer.agent,
-      browser: parsed.browser === "firefox" ? "firefox" : "chromium",
-      accounts: Array.isArray(parsed.accounts)
-        ? (parsed.accounts as unknown[]).flatMap((a): { name: string; stored: "vault" | "file" }[] => {
+      browser: parsed["browser"] === "firefox" ? "firefox" : "chromium",
+      accounts: Array.isArray(parsed["accounts"])
+        ? (parsed["accounts"] as unknown[]).flatMap((a): { name: string; stored: "vault" | "file" }[] => {
           if (typeof a === "string" && COMPUTER_ACCOUNT_RE.test(a)) return [{ name: a, stored: "file" }];
-          if (isRecord(a) && typeof a.name === "string" && COMPUTER_ACCOUNT_RE.test(a.name)) {
-            return [{ name: a.name, stored: a.stored === "vault" ? "vault" : "file" }];
+          if (isRecord(a) && typeof a["name"] === "string" && COMPUTER_ACCOUNT_RE.test(a["name"])) {
+            return [{ name: a["name"], stored: a["stored"] === "vault" ? "vault" : "file" }];
           }
           return [];
         })
         : [],
-      lastVisitedHost: typeof parsed.lastVisitedHost === "string" ? parsed.lastVisitedHost : null,
-      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : fallback.updatedAt,
+      lastVisitedHost: typeof parsed["lastVisitedHost"] === "string" ? parsed["lastVisitedHost"] : null,
+      updatedAt: typeof parsed["updatedAt"] === "string" ? parsed["updatedAt"] : fallback.updatedAt,
     };
   } catch {
     return fallback;
