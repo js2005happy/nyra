@@ -20,6 +20,11 @@ import { join } from "node:path";
 import { limitFromEnv } from "../resourceLimits.ts";
 import { wrapUntrusted } from "../untrusted.ts";
 import type { ChannelAdapter, InboundMessage } from "./types.ts";
+import { formatBytes } from "./formatBytes.ts";
+
+// 第 76 批：formatBytes 本体移到零依赖叶子 formatBytes.ts（voice 只拉
+// 叶子、不再拉本模块进 gateway 闭包）；这里 re-export 保旧导入路径。
+export { formatBytes };
 
 /** 一条消息最多处理几个附件的默认值（第 55 批起 NYRA_LIMIT_BOT_ATTACHMENTS_PER_MESSAGE 可调，含语音在内由调用方先截）。 */
 export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
@@ -44,13 +49,6 @@ export interface AttachmentProcessOptions {
   maxBytes: number;
   /** 单个文本文档提取进上下文的字符上限。 */
   textChars: number;
-}
-
-/** 字节数格式化（Gmail 附件下载复用同一口径）。 */
-export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `约 ${(n / 1024).toFixed(0)} KB`;
-  return `约 ${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /** 流式读响应体并累计封顶（第 46 批）：累计超 maxBytes 立即 cancel 并抛错，
