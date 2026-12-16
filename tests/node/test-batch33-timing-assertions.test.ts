@@ -27,7 +27,15 @@ const testsDir = join(root, "tests", "node");
 // 第 72 批新增两条：batch72-sync-async-tree:4500×2——voice 与
 // skills 内联命令 400ms 超时+1 秒宽限整组 SIGKILL，构造耗时
 // 约 1.4 秒，阈值 4500 留秒级余量。
+// 第 73 批新增四条：batch73-probe-async:10000×3——探针超时
+// 整组杀收尾，构造耗时秒级、阈值 10000 留足余量；
+// batch73-shadow-async:6000——async 快照不阻塞事件循环，
+// 构造耗时远低于阈值，回归地板是同步阻塞拖满 git 超时。
 const ALLOWED = [
+  "test-batch73-probe-async.test.ts:10000",
+  "test-batch73-probe-async.test.ts:10000",
+  "test-batch73-probe-async.test.ts:10000",
+  "test-batch73-shadow-async.test.ts:6000",
   "test-batch72-sync-async-tree.test.ts:4500",
   "test-batch72-sync-async-tree.test.ts:4500",
   "test-batch69-async-spawn-tree.test.ts:4500",

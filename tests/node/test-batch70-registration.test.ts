@@ -49,9 +49,13 @@ test("Batch70Registration.test_all_detached_sites_registered", () => {
 test("Batch70Registration.test_long_lived_and_interactive_not_registered", () => {
   // 设计上活过父进程（跨命令停）或须留在前台进程组收 Ctrl+C 的，
   // 登记反而会误杀/抢信号：明确不登记。
-  for (const file of ["browserUse.ts", "computerGuard.ts", "openUrl.ts", "editorCli.ts"]) {
+  for (const file of ["computerGuard.ts", "openUrl.ts", "editorCli.ts"]) {
     expect(readSrc(file)).not.toContain("registerTrackedProcessTree");
   }
+  // browserUse：第 73 批 which 探针（短命）登记，浏览器本体（长驻）仍不登记。
+  const browserUse = readSrc("browserUse.ts");
+  expect(browserUse).toContain('registerTrackedProcessTree(child, "browser-which")');
+  expect(browserUse.match(/registerTrackedProcessTree\(/g)).toHaveLength(1);
 });
 
 test("Batch70Registration.test_mcp_server_lazy_restart_after_tracked_kill", async () => {

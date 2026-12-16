@@ -281,9 +281,9 @@ test("Batch72Git.test_async_paths_use_tree_kill_and_sync_paths_have_timeouts", (
   // 内部 async 链已接线 async 版。
   expect(read("groupPlan.ts")).toContain("await startPlanStepAsync(home, planId, step.id)");
   expect(read("sideEffects.ts")).toContain("await buildRecoveryNoteAsync(workdir)");
-  // shadowSnapshots：同步保留登记在案，默认执行器 30 秒超时不变。
+  // shadowSnapshots：第 73 批起 async 版走杀树，同步版保留兼容、30 秒超时不变。
   const shadow = read("shadowSnapshots.ts");
-  expect(shadow).toContain("保留同步接口");
-  expect(shadow).toContain("timeout: 30000");
-  expect(shadow).not.toContain("treeSpawnOptions()");
+  expect(shadow).toContain("treeSpawnOptions()");
+  expect(shadow).toContain("registerTrackedProcessTree(child,");
+  expect(shadow).toContain("GIT_TIMEOUT_MS = 30000");
 });
