@@ -31,7 +31,12 @@ const testsDir = join(root, "tests", "node");
 // 整组杀收尾，构造耗时秒级、阈值 10000 留足余量；
 // batch73-shadow-async:6000——async 快照不阻塞事件循环，
 // 构造耗时远低于阈值，回归地板是同步阻塞拖满 git 超时。
+// 第 74 批新增两条：batch74-clone-async:6000——git 超时整组杀
+// 收尾构造约 1.3 秒；batch74-execdaemon-sandbox:4000——沙箱
+// 超时杀构造约 0.5 秒，均留秒级余量。
 const ALLOWED = [
+  "test-batch74-clone-async.test.ts:6000",
+  "test-batch74-execdaemon-sandbox.test.ts:4000",
   "test-batch73-probe-async.test.ts:10000",
   "test-batch73-probe-async.test.ts:10000",
   "test-batch73-probe-async.test.ts:10000",

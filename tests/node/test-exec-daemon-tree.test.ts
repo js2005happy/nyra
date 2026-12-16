@@ -43,7 +43,8 @@ function quote(p: string): string {
 test("T1 超时后孙进程必须停止写入（整棵进程树被杀）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "nyra-tree-"));
   const { script, beat } = heartbeatScript(dir);
-  const d = await startExecDaemon();
+  // 第 74 批：本测验裸跑整树杀，显式 local（默认 auto 沙箱下解释器在沙箱外）。
+  const d = await startExecDaemon({ sandbox: { backend: "local" } });
   const c = new ExecDaemonClient({ port: d.port, token: d.token });
   try {
     const cmd = `${quote(process.execPath)} ${quote(script)} ${quote(beat)}`;
@@ -88,7 +89,7 @@ test("T2 正常结束的命令不受影响（没有被误杀）", async () => {
   const script = join(dir, "once.cjs");
   const out = join(dir, "out.txt");
   writeFileSync(script, 'require("node:fs").writeFileSync(process.argv[2], "done");', "utf-8");
-  const d = await startExecDaemon();
+  const d = await startExecDaemon({ sandbox: { backend: "local" } });
   const c = new ExecDaemonClient({ port: d.port, token: d.token });
   try {
     const r = await c.run(`${quote(process.execPath)} ${quote(script)} ${quote(out)}`, { timeoutMs: 10000 });

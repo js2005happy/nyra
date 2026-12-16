@@ -138,7 +138,8 @@ test("Batch73Preview.test_real_preview_format_and_bound_install", () => {
 test("Batch73Preview.test_cli_plugin_install_preview_and_binding_wiring", () => {
   const src = readFileSync(join(process.cwd(), "src", "cli.ts"), "utf-8");
   // 传 home 查现有 pin、摘要走格式化函数、确认双绑定。
-  expect(src).toContain("previewPluginInstall(arg, home)");
+  // 第 74 批：cli 改走 async 变体（clone 不阻塞事件循环）。
+  expect(src).toContain("previewPluginInstallAsync(arg, home)");
   expect(src).toContain("formatPluginInstallPreview(preview)");
   expect(src).toContain("expectedTreeHash: preview.treeHash");
   expect(src).toContain("expectedCommit: preview.commit");
