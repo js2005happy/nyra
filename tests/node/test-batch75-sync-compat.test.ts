@@ -15,7 +15,7 @@ import {
   listMarketplacePublic, listMarketplacePublicAsync,
 } from "../../src/marketplace.ts";
 import {
-  buildBuiltinPlugin, installStagedPlugin, installStagedPluginAsync,
+  buildBuiltinPlugin, installStagedPluginAsync,
   runCreator, stagingDirFor,
 } from "../../src/creator.ts";
 import { listPlugins, pluginsDir } from "../../src/plugins.ts";
@@ -132,6 +132,8 @@ test("Batch75SyncCompat.test_list_entries_async_rejects_path_escape_like_sync", 
 });
 
 test("Batch75SyncCompat.test_creator_install_async_and_sync_compat", async () => {
+  // 第 81 批同步版 installStagedPlugin 已退役，本项只验 async 版
+  // 两次安装同口径（treeHash 一致）。
   const homeAsync = tmp("nyra-b75-creator-home-");
   const homeSync = tmp("nyra-b75-creator-home-");
   const work = tmp("nyra-b75-creator-work-");
@@ -143,8 +145,7 @@ test("Batch75SyncCompat.test_creator_install_async_and_sync_compat", async () =>
     expect(install.name).toBe("pomodoro");
     expect(existsSync(join(pluginsDir(homeAsync), "pomodoro", "panel", "pomodoro.html"))).toBe(true);
     expect(listPlugins(homeAsync).map((p) => p.name)).toEqual(["pomodoro"]);
-    // 同步兼容版仍可用、结果同口径。
-    const syncResult = installStagedPlugin(homeSync, staging);
+    const syncResult = await installStagedPluginAsync(homeSync, staging);
     expect(syncResult.install.name).toBe("pomodoro");
     expect(syncResult.install.treeHash).toBe(install.treeHash);
     expect(listPlugins(homeSync).map((p) => p.name)).toEqual(["pomodoro"]);
@@ -162,7 +163,6 @@ test("Batch75SyncCompat.test_creator_install_async_rejects_unverified_like_sync"
     writeFileSync(join(staging, "plugin.json"), JSON.stringify({
       name: "broken", version: "0.1.0", skills: ["ghost"], tools: ["read_file"], permissions: ["fs:read-workspace"],
     }), "utf-8");
-    expect(() => installStagedPlugin(home, staging)).toThrow("插件验证未通过，拒绝安装");
     let caught: unknown = null;
     try {
       await installStagedPluginAsync(home, staging);
@@ -192,7 +192,7 @@ test("Batch75SyncCompat.test_run_creator_auto_approve_installs_via_async_chain",
 /** 同步兼容导出登记表：每个同步版须带 @deprecated 登记、且有 async 双生版。 */
 const SYNC_COMPAT_REGISTRY: { file: string; sync: string; asyncTwin: string }[] = [
   { file: "src/plugins.ts", sync: "gitHeadCommit", asyncTwin: "gitHeadCommitAsync" },
-  { file: "src/plugins.ts", sync: "previewPluginInstall", asyncTwin: "previewPluginInstallAsync" },
+  // 第 81 批退役：previewPluginInstall / installStagedPlugin 同步版已删，不再登记。
   { file: "src/plugins.ts", sync: "installPlugin", asyncTwin: "installPluginAsync" },
   { file: "src/marketplace.ts", sync: "addMarketSource", asyncTwin: "addMarketSourceAsync" },
   { file: "src/marketplace.ts", sync: "listMarketEntries", asyncTwin: "listMarketEntriesAsync" },
@@ -202,7 +202,6 @@ const SYNC_COMPAT_REGISTRY: { file: string; sync: string; asyncTwin: string }[] 
   { file: "src/marketplace.ts", sync: "executeMarketplaceInstall", asyncTwin: "executeMarketplaceInstallAsync" },
   { file: "src/marketplace.ts", sync: "executeMarketplaceUpdate", asyncTwin: "executeMarketplaceUpdateAsync" },
   { file: "src/marketplace.ts", sync: "listMarketplacePublic", asyncTwin: "listMarketplacePublicAsync" },
-  { file: "src/creator.ts", sync: "installStagedPlugin", asyncTwin: "installStagedPluginAsync" },
 ];
 
 test("Batch75SyncCompat.test_sync_exports_registered_deprecated_with_async_twins", () => {

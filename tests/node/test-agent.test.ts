@@ -373,7 +373,7 @@ test("AgentTest.test_creator_mode_skill_matches_builtin_text", () => {
 
 // ---- 调研报告第 3 项：上下文补齐（学 Claude Code）----
 
-test("ContextUsageTest.test_four_parts_sum_to_total_and_estimated", () => {
+test("ContextUsageTest.test_four_parts_sum_to_total_and_estimated", async () => {
   const { home, workdir } = setup();
   const agent = new Agent(new FakeProvider([]) as never, { workdir, home, mode: "auto", skillsDirs: [] });
   agent.messages = [
@@ -381,7 +381,7 @@ test("ContextUsageTest.test_four_parts_sum_to_total_and_estimated", () => {
     { role: "assistant", content: "你好呀" },
     { role: "tool", content: "工具结果", tool_call_id: "c1" },
   ];
-  const u = agent.contextUsage();
+  const u = await agent.contextUsageAsync();
   expect(u.skills).toBe(0);
   expect(u.history).toBe(7);
   expect(u.toolResults).toBe(4);
@@ -393,20 +393,20 @@ test("ContextUsageTest.test_four_parts_sum_to_total_and_estimated", () => {
   expect(u.usedTokens).toBe(Math.ceil(u.totalChars / 4));
 });
 
-test("ContextUsageTest.test_reported_usage_is_not_estimate", () => {
+test("ContextUsageTest.test_reported_usage_is_not_estimate", async () => {
   const { home, workdir } = setup();
   const agent = new Agent(new FakeProvider([]) as never, {
     workdir, home, mode: "auto", skillsDirs: [], contextWindowTokens: 1000,
   });
   agent.messages = [{ role: "user", content: "你好" }];
   agent.usage.record({ usage: { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 } });
-  const u = agent.contextUsage();
+  const u = await agent.contextUsageAsync();
   expect(u.windowTokens).toBe(1000);
   expect(u.usedTokens).toBe(100);
   expect(u.estimated).toBe(false);
 });
 
-test("ContextUsageTest.test_re_read_note_counts_as_system_not_history", () => {
+test("ContextUsageTest.test_re_read_note_counts_as_system_not_history", async () => {
   const { home, workdir } = setup();
   const agent = new Agent(new FakeProvider([]) as never, { workdir, home, mode: "auto", skillsDirs: [] });
   const reRead = "[压缩后重读：记忆与规则]\n## 长期记忆\n- 用户是学生";
@@ -414,7 +414,7 @@ test("ContextUsageTest.test_re_read_note_counts_as_system_not_history", () => {
     { role: "user", content: reRead },
     { role: "user", content: "普通问题" },
   ];
-  const u = agent.contextUsage();
+  const u = await agent.contextUsageAsync();
   expect(u.system).toBe(agent.buildSystemPrompt().length + reRead.length);
   expect(u.history).toBe("普通问题".length);
   expect(u.totalChars).toBe(u.system + u.skills + u.history + u.toolResults);
@@ -519,7 +519,7 @@ test("ContextUsageTest.test_auto_compact_also_re_reads_memory", async () => {
   expect(text).toContain("记忆锚点-XYZ");
 });
 
-test("ContextUsageTest.test_gateway_session_view_exposes_context", () => {
+test("ContextUsageTest.test_gateway_session_view_exposes_context", async () => {
   const { home, workdir } = setup();
   const gw = new Gateway({ home, workdir, host: "127.0.0.1", port: 0, config: {} });
   const agent = new Agent(new FakeProvider([]) as never, { workdir, home, mode: "auto", skillsDirs: [] });
@@ -529,12 +529,12 @@ test("ContextUsageTest.test_gateway_session_view_exposes_context", () => {
   ];
   const run = gw.getRun("s-ctx");
   run.agent = agent;
-  const view = gw.sessionView("s-ctx") as unknown as { context: Record<string, unknown> };
+  const view = await gw.sessionViewAsync("s-ctx") as unknown as { context: Record<string, unknown> };
   expect(view.context).not.toBeNull();
-  expect(view.context.totalChars).toBe(agent.contextUsage().totalChars);
+  expect(view.context.totalChars).toBe((await agent.contextUsageAsync()).totalChars);
   expect((view.context.system as number) + (view.context.skills as number) +
     (view.context.history as number) + (view.context.toolResults as number)).toBe(view.context.totalChars);
   // 没有 live agent 的会话不编造 context。
-  const empty = gw.sessionView("no-such-session") as unknown as { context: unknown };
+  const empty = await gw.sessionViewAsync("no-such-session") as unknown as { context: unknown };
   expect(empty.context).toBeNull();
 });

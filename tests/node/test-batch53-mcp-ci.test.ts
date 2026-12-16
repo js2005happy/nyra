@@ -57,7 +57,7 @@ test("Batch53.test_find_on_path_skips_relative_path_segments", () => {
 // ---- 第 53 批供应链守卫 ----
 import { mkdirSync, writeFileSync as writeSync2 } from "node:fs";
 import {
-  installPlugin, previewPluginInstall, PluginError, GIT_HTTPS_SOURCE_RE,
+  installPlugin, previewPluginInstallAsync, PluginError, GIT_HTTPS_SOURCE_RE,
 } from "../../src/plugins.ts";
 import { readMarketFileSync, MAX_MARKET_FILE_BYTES, verifyMarketplaceEntry } from "../../src/marketplace.ts";
 
@@ -73,10 +73,10 @@ function makePlugin(version: string): string {
   return dir;
 }
 
-test("Batch53.test_plugin_preview_hash_binds_install", () => {
+test("Batch53.test_plugin_preview_hash_binds_install", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra-b53-home-"));
   const src = makePlugin("1.0.0");
-  const preview = previewPluginInstall(src);
+  const preview = await previewPluginInstallAsync(src);
   expect(preview.name).toBe("demo-plugin");
   expect(preview.tools).toEqual(["grep_search"]);
   // 确认后内容被换：哈希不符拒绝。
@@ -84,7 +84,7 @@ test("Batch53.test_plugin_preview_hash_binds_install", () => {
     "---\nname: alpha-skill\ndescription: 改过\nwhen: 测试时\nkeywords: 测试\n---\n别的指令。\n", "utf-8");
   expect(() => installPlugin(home, src, { expectedTreeHash: preview.treeHash })).toThrow(PluginError);
   // 重新预览后可装。
-  const preview2 = previewPluginInstall(src);
+  const preview2 = await previewPluginInstallAsync(src);
   expect(installPlugin(home, src, { expectedTreeHash: preview2.treeHash }).name).toBe("demo-plugin");
 });
 

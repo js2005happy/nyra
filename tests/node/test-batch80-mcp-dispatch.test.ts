@@ -7,8 +7,9 @@
 // 运行时分派表没有的名字 fail-closed 明确拒绝（与未知工具同一
 // -32602 口径），绝不默认落任何写工具。status 清单从
 // MCP_SERVER_TOOLS 派生，文案逐字不变。本测试钉死：
-// 1) 未知工具拒绝且不落 dispatch（队列不增）；定义表被塞进
-//    无 handler 的写工具（含原型链名 toString）同样拒绝；
+// 1) 未知工具拒绝且不落 dispatch（队列不增）；定义表塞无
+//    handler 的写工具第 81 批起被冻结挡下（含原型链名
+//    toString），假名调用同样拒绝；
 //    受限（grant）调用方口径不变；
 // 2) 分派表键集与定义集合同步（运行时 + 源码编译期绑定钉子）；
 // 3) status 清单派生文案逐字不变（helper 三形态 + CLI 端到端），
@@ -76,24 +77,21 @@ test("Batch80.test_unknown_tool_rejected_never_dispatches", async () => {
   expectProtocolError(unknown, -32602, "未知工具：purge_memory");
   expect(countQueuedTasks(home)).toBe(0);
 
-  // 定义表被塞进无 handler 的写工具（模拟将来新增工具漏分派、
-  // 或运行时篡改）：分派表没有 → 同一口径拒绝，绝不默认落
-  // dispatch_task。原型链名 toString 同样不冒充 handler。
+  // 定义表塞无 handler 的写工具（模拟将来新增工具漏分派、或
+  // 运行时篡改）：第 81 批起定义表深冻结，push 直接抛错塞不
+  // 进去；假名（含原型链名 toString/constructor）调用仍同一
+  // 口径拒绝，绝不默认落 dispatch_task。
   for (const fakeName of ["purge_memory", "toString", "constructor"]) {
-    MCP_SERVER_TOOLS.push({
+    expect(() => MCP_SERVER_TOOLS.push({
       name: fakeName,
       description: "x",
       inputSchema: { type: "object", properties: {} },
       write: true,
       action: "mcp_server_dispatch_task",
-    });
-    try {
-      const body = await callTool(server, fakeName, { task: "把这条当任务派发" });
-      expectProtocolError(body, -32602, `未知工具：${fakeName}`);
-      expect(countQueuedTasks(home)).toBe(0);
-    } finally {
-      MCP_SERVER_TOOLS.pop();
-    }
+    })).toThrow();
+    const body = await callTool(server, fakeName, { task: "把这条当任务派发" });
+    expectProtocolError(body, -32602, `未知工具：${fakeName}`);
+    expect(countQueuedTasks(home)).toBe(0);
   }
   expect(MCP_SERVER_TOOLS.map((t) => t.name)).toEqual([
     "search_memory", "query_evidence", "answer_question",

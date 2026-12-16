@@ -51,10 +51,11 @@ test("生产路径走 async、同步版仅兼容（第 79 批切换守卫）", (
   expect(agent).toContain("await this.buildSystemPromptAsync(task, [], this.deferredNote)");
   expect(agent).toContain("await renderSkillAsync(s, renderOpts)");
   expect(agent).toContain("async contextUsageAsync(");
-  // 同步渲染只剩两个 @deprecated 兼容包装（contextUsage/buildSystemPrompt）。
-  expect(count(agent, /\brenderSkillsWithinBudget\(/g)).toBe(2);
+  // 同步渲染只剩 buildSystemPrompt 一个 @deprecated 兼容包装
+  // （第 81 批同步 contextUsage 退役删除，计数 2→1）。
+  expect(count(agent, /\brenderSkillsWithinBudget\(/g)).toBe(1);
   expect(count(agent, /\brenderSkill\(/g)).toBe(0);
-  expect(count(agent, /@deprecated 第 79 批/g)).toBeGreaterThanOrEqual(2);
+  expect(count(agent, /@deprecated 第 79 批/g)).toBeGreaterThanOrEqual(1);
 
   const heartbeat = read("src/heartbeat.ts");
   expect(heartbeat).toContain("await runCheckScriptAsync(");
@@ -95,9 +96,13 @@ test("buildSystemPromptAsync/contextUsageAsync 与同步版逐字等价（含内
     const asyncPrompt = await agent.buildSystemPromptAsync("pr summary 汇总");
     expect(syncPrompt).toContain("feature-branch");
     expect(asyncPrompt).toBe(syncPrompt);
-    const syncUsage = agent.contextUsage("pr summary 汇总");
+    // 第 81 批：同步 contextUsage 已退役，async 版断言四部分求和
+    // 与技能全文占用（内联命令只读统计不开 execute，不含执行输出）。
     const asyncUsage = await agent.contextUsageAsync("pr summary 汇总");
-    expect(asyncUsage).toEqual(syncUsage);
+    expect(asyncUsage.totalChars).toBe(
+      asyncUsage.system + asyncUsage.skills + asyncUsage.history + asyncUsage.toolResults,
+    );
+    expect(asyncUsage.skills).toBeGreaterThan(0);
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(workdir, { recursive: true, force: true });

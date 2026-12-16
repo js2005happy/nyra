@@ -141,7 +141,7 @@ test("Batch54.test_shell_output_accumulation_capped", async () => {
   }
 });
 
-test("Batch54.test_gateway_events_capped_cursor_monotonic", () => {
+test("Batch54.test_gateway_events_capped_cursor_monotonic", async () => {
   const home = tmp("nyra-b54-gw-home-");
   const workdir = tmp("nyra-b54-gw-wd-");
   const gw = new Gateway({ home, workdir });
@@ -151,13 +151,15 @@ test("Batch54.test_gateway_events_capped_cursor_monotonic", () => {
     expect(run.events.length).toBe(100);
     expect(run.eventsDropped).toBe(50);
     expect(run.events[run.events.length - 1]!.seq).toBe(149);
-    const view = gw.sessionView("s1", 0) as { events: unknown[]; next: number };
-    expect(view.next).toBe(150);
-    expect(view.events.length).toBe(100);
-    const tail = gw.sessionView("s1", 140) as { events: { seq: number }[]; next: number };
-    expect(tail.events.length).toBe(10);
-    expect(tail.events[0]!.seq).toBe(140);
   });
+  // 第 81 批：同步 sessionView 退役，事件切片断言改走 async 版
+  // （封顶已在记录时落定，视图读取不依赖环境变量）。
+  const view = await gw.sessionViewAsync("s1", 0) as { events: unknown[]; next: number };
+  expect(view.next).toBe(150);
+  expect(view.events.length).toBe(100);
+  const tail = await gw.sessionViewAsync("s1", 140) as { events: { seq: number }[]; next: number };
+  expect(tail.events.length).toBe(10);
+  expect(tail.events[0]!.seq).toBe(140);
 });
 
 test("Batch54.test_gateway_runs_table_capped_keeps_running", () => {

@@ -13,7 +13,7 @@ import {
   decideCommitPin, normalizeCommitSha, sanitizeSignaturePin,
 } from "../../src/pluginPin.ts";
 import {
-  PluginError, installPlugin, previewPluginInstall, listPlugins, verifyPlugin,
+  PluginError, installPlugin, previewPluginInstallAsync, listPlugins, verifyPlugin,
   setPluginStatus, pluginSkillDirs, pluginsDir, telemetryPath,
 } from "../../src/plugins.ts";
 import {
@@ -105,10 +105,10 @@ test("Batch72Pin.test_signature_reserved_never_trusted", () => {
 
 // ---- 插件 commit pin ----
 
-test("Batch72Pin.test_git_plugin_install_records_pin_and_preview_shows_it", () => {
+test("Batch72Pin.test_git_plugin_install_records_pin_and_preview_shows_it", async () => {
   const home = tmp("nyra-b72-home-");
   const { dir, sha } = makeGitPlugin();
-  const preview = previewPluginInstall(dir, home);
+  const preview = await previewPluginInstallAsync(dir, home);
   expect(preview.commit).toBe(sha);
   expect(preview.pinnedCommit).toBeNull();
   expect(preview.pinWillUpdate).toBe(false);
@@ -125,7 +125,7 @@ test("Batch72Pin.test_git_plugin_install_records_pin_and_preview_shows_it", () =
   expect(again.pinUpdated).toBe(false);
 });
 
-test("Batch72Pin.test_new_commit_rejected_until_preview_confirm", () => {
+test("Batch72Pin.test_new_commit_rejected_until_preview_confirm", async () => {
   const home = tmp("nyra-b72-home-");
   const { dir, sha } = makeGitPlugin();
   installPlugin(home, dir);
@@ -137,7 +137,7 @@ test("Batch72Pin.test_new_commit_rejected_until_preview_confirm", () => {
   expect(listPlugins(home)[0]!.version).toBe("1.0.0");
   expect(listPlugins(home)[0]!.commit).toBe(sha);
   // 预览明示 pin 将更新；确认绑定后放行并更新 pin。
-  const preview = previewPluginInstall(dir, home);
+  const preview = await previewPluginInstallAsync(dir, home);
   expect(preview.commit).toBe(sha2);
   expect(preview.pinnedCommit).toBe(sha);
   expect(preview.pinWillUpdate).toBe(true);

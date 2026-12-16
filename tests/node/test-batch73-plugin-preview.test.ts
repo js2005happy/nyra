@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  formatPluginInstallPreview, installPlugin, listPlugins, previewPluginInstall,
+  formatPluginInstallPreview, installPlugin, listPlugins, previewPluginInstallAsync,
   type PluginInstallPreview,
 } from "../../src/plugins.ts";
 import { collectGroupPlanWorktreeChanges } from "../../src/cli.ts";
@@ -109,18 +109,18 @@ test("Batch73Preview.test_format_pin_states", () => {
     .toContain("未查现有 pin");
 });
 
-test("Batch73Preview.test_real_preview_format_and_bound_install", () => {
+test("Batch73Preview.test_real_preview_format_and_bound_install", async () => {
   const home = tmp("nyra-b73-home-");
   const { dir, sha } = makeGitPlugin();
   try {
-    const preview = previewPluginInstall(dir, home);
+    const preview = await previewPluginInstallAsync(dir, home);
     const text = formatPluginInstallPreview(preview);
     expect(text).toContain(`来源 commit：${sha.slice(0, 12)}`);
     expect(text).toContain(`tree_hash：${preview.treeHash.slice(0, 12)}`);
     installPlugin(home, dir, { expectedTreeHash: preview.treeHash, expectedCommit: preview.commit });
     // v2：预览明示 pin 更新，确认绑定后放行。
     const sha2 = commitPluginV2(dir);
-    const preview2 = previewPluginInstall(dir, home);
+    const preview2 = await previewPluginInstallAsync(dir, home);
     const text2 = formatPluginInstallPreview(preview2);
     expect(text2).toContain(`来源 commit：${sha2.slice(0, 12)}`);
     expect(text2).toContain(`现有 pin ${sha.slice(0, 12)}，确认后更新 pin`);

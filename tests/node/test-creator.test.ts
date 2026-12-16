@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import {
   CREATOR_SKILL_TEXT, CREATOR_SKILL_NAME, CreatorError,
   matchBuiltinPattern, slugFor, buildSpec, renderSpec, writeCreatorSpec,
-  buildBuiltinPlugin, verifyStagedPlugin, installStagedPlugin,
+  buildBuiltinPlugin, verifyStagedPlugin, installStagedPluginAsync,
   describePlannedChanges, checkPanelSelfContained, runCreator,
   creatorDir, specPathFor, stagingDirFor,
 } from "../../src/creator.ts";
@@ -132,12 +132,12 @@ test("CreatorTest.test_verify_rejects_external_panel", () => {
   expect(checkPanelSelfContained("<html><body>纯静态</body></html>")).toEqual([]);
 });
 
-test("CreatorTest.test_install_roundtrip", () => {
+test("CreatorTest.test_install_roundtrip", async () => {
   const h = home();
   const w = workdir();
   const staging = stagingDirFor(w, "pomodoro");
   buildBuiltinPlugin("pomodoro", staging);
-  const { install, report } = installStagedPlugin(h, staging);
+  const { install, report } = await installStagedPluginAsync(h, staging);
   expect(install.name).toBe("pomodoro");
   expect(report.ok).toBe(true);
   expect(existsSync(join(pluginsDir(h), "pomodoro", "panel", "pomodoro.html"))).toBe(true);

@@ -15,12 +15,12 @@ import { join } from "node:path";
 import { decidePinnedFetch, diffMarketIndexPins } from "../../src/pluginPin.ts";
 import {
   PluginError, formatPluginInstallPreview, installPlugin, installPluginAsync,
-  listPlugins, lockPath, pluginsDir, previewPluginInstall, previewPluginInstallAsync,
+  listPlugins, lockPath, pluginsDir, previewPluginInstallAsync,
 } from "../../src/plugins.ts";
 import {
   MarketplaceError, addMarketSource, executeMarketplaceInstall, findInstalled,
   formatMarketSourceRefresh, loadMarketSources, marketplaceSourcesDir,
-  prepareMarketplaceInstall, refreshMarketSource, refreshMarketSourceAsync,
+  prepareMarketplaceInstall, refreshMarketSourceAsync,
   saveMarketSources,
 } from "../../src/marketplace.ts";
 
@@ -117,7 +117,7 @@ test("Batch78PinFetch.test_diff_market_index_pins", () => {
 
 // ---- 插件按 pin SHA 拉回旧版 ----
 
-test("Batch78PinFetch.test_fetch_pinned_old_version_after_upstream_moves", () => {
+test("Batch78PinFetch.test_fetch_pinned_old_version_after_upstream_moves", async () => {
   const home = tmp("nyra-b78-home-");
   const { dir, sha: sha1 } = makeGitPlugin();
   try {
@@ -127,7 +127,7 @@ test("Batch78PinFetch.test_fetch_pinned_old_version_after_upstream_moves", () =>
     const sha2 = commitPluginV2(dir);
     expect(() => installPlugin(home, dir)).toThrow(/拒绝静默更新 pin/);
     // 按 pin 拉回旧版：预览看到的是 v1、pin 不更新、摘要明示。
-    const preview = previewPluginInstall(dir, home, { fetchCommit: sha1 });
+    const preview = await previewPluginInstallAsync(dir, home, { fetchCommit: sha1 });
     expect(preview.version).toBe("1.0.0");
     expect(preview.commit).toBe(sha1);
     expect(preview.fetchCommit).toBe(sha1);
@@ -168,7 +168,7 @@ test("Batch78PinFetch.test_fetch_pinned_async_twin", async () => {
   }
 });
 
-test("Batch78PinFetch.test_fetch_pinned_fail_closed_cases", () => {
+test("Batch78PinFetch.test_fetch_pinned_fail_closed_cases", async () => {
   const home = tmp("nyra-b78-home-");
   const { dir, sha: sha1 } = makeGitPlugin();
   const plain = tmp("nyra-b78-plain-");
@@ -182,7 +182,7 @@ test("Batch78PinFetch.test_fetch_pinned_fail_closed_cases", () => {
     expect(listPlugins(home)[0]!.version).toBe("1.0.0");
     // 分支名/短 SHA 不是确切 pin，拉取前拒绝。
     expect(() => installPlugin(home, dir, { fetchCommit: "main" })).toThrow(/确切 commit SHA/);
-    expect(() => previewPluginInstall(dir, home, { fetchCommit: sha1.slice(0, 12) })).toThrow(/确切 commit SHA/);
+    await expect(previewPluginInstallAsync(dir, home, { fetchCommit: sha1.slice(0, 12) })).rejects.toThrow(/确切 commit SHA/);
     // 非 git 本地目录没有旧版可拉，拒绝拿当前内容冒充。
     writePlugin(plain, "1.0.0");
     expect(() => installPlugin(home, plain, { fetchCommit: sha1 })).toThrow(/只支持 git 来源/);
@@ -286,7 +286,7 @@ test("Batch78PinFetch.test_market_refresh_reports_drift_without_touching_install
     git(srcDir, ["commit", "-qm", "market v2"]);
     const head2 = git(srcDir, ["rev-parse", "HEAD"]);
 
-    const result = refreshMarketSource(home, name);
+    const result = await refreshMarketSourceAsync(home, name);
     expect(result.previousCommit).toBe(head1);
     expect(result.commit).toBe(head2);
     expect(result.commitChanged).toBe(true);
@@ -333,20 +333,20 @@ test("Batch78PinFetch.test_market_refresh_no_drift_and_unknown_source", async ()
     expect(result.changed).toEqual([]);
     expect(result.installedDrift).toEqual([]);
     expect(formatMarketSourceRefresh(result)).toContain("清单无漂移");
-    expect(() => refreshMarketSource(home, "no-such-source")).toThrow(MarketplaceError);
-    expect(() => refreshMarketSource(home, "no-such-source")).toThrow(/没有登记的市场源/);
+    await expect(refreshMarketSourceAsync(home, "no-such-source")).rejects.toThrow(MarketplaceError);
+    await expect(refreshMarketSourceAsync(home, "no-such-source")).rejects.toThrow(/没有登记的市场源/);
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(srcDir, { recursive: true, force: true });
   }
 });
 
-test("Batch78PinFetch.test_market_refresh_invalid_index_rejected_registry_untouched", () => {
+test("Batch78PinFetch.test_market_refresh_invalid_index_rejected_registry_untouched", async () => {
   const home = tmp("nyra-b78-home-");
   const { srcDir, head: head1, name } = seedMarket(home);
   try {
     writeFileSync(join(srcDir, "index.json"), "{ 不是合法 json", "utf-8");
-    expect(() => refreshMarketSource(home, name)).toThrow(/清单无效，拒绝更新/);
+    await expect(refreshMarketSourceAsync(home, name)).rejects.toThrow(/清单无效，拒绝更新/);
     const after = loadMarketSources(home)[0]!;
     expect(after.commit).toBe(head1);
     expect(after.refreshed_at).toBeUndefined();
@@ -357,7 +357,7 @@ test("Batch78PinFetch.test_market_refresh_invalid_index_rejected_registry_untouc
   }
 });
 
-test("Batch78PinFetch.test_market_refresh_tampered_git_registry_rejected", () => {
+test("Batch78PinFetch.test_market_refresh_tampered_git_registry_rejected", async () => {
   const home = tmp("nyra-b78-home-");
   try {
     // 登记被改成 file:// 地址：refresh 不拉登记外的地址，旧克隆不动。
@@ -368,14 +368,14 @@ test("Batch78PinFetch.test_market_refresh_tampered_git_registry_rejected", () =>
       name: "evil-market", kind: "git", path: cloneDir,
       url: "file:///tmp/evil", added_at: new Date().toISOString(), commit: SHA_A,
     }]);
-    expect(() => refreshMarketSource(home, "evil-market")).toThrow(/git 地址无效，拒绝 refresh/);
+    await expect(refreshMarketSourceAsync(home, "evil-market")).rejects.toThrow(/git 地址无效，拒绝 refresh/);
     expect(existsSync(join(cloneDir, "index.json"))).toBe(true);
     // 登记路径指向登记外目录：不搬动它。
     saveMarketSources(home, [{
       name: "evil-market", kind: "git", path: join(home, "elsewhere"),
       url: "https://example.com/market.git", added_at: new Date().toISOString(), commit: SHA_A,
     }]);
-    expect(() => refreshMarketSource(home, "evil-market")).toThrow(/登记路径与口径不一致.*拒绝 refresh/);
+    await expect(refreshMarketSourceAsync(home, "evil-market")).rejects.toThrow(/登记路径与口径不一致.*拒绝 refresh/);
     expect(existsSync(join(cloneDir, "index.json"))).toBe(true);
   } finally {
     rmSync(home, { recursive: true, force: true });
