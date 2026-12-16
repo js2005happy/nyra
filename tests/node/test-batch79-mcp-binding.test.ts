@@ -53,13 +53,14 @@ test("Batch79.test_mcp_ts_wiring_pinned", () => {
   const leafSrc = readFileSync(join(ROOT, "src/mcpReadTools.ts"), "utf-8");
   // mcp.ts 引叶模块（值 + 类型），只读 name 按 McpReadTool 标注。
   expect(mcpSrc).toContain('import { MCP_READ_TOOLS, type McpReadTool } from "./mcpReadTools.ts";');
-  expect(mcpSrc).toContain("export interface McpServerReadToolDef extends McpServerToolDefBase {\n  name: McpReadTool;\n  write: false;\n  action: null;\n}");
+  // 第 82 批起字段 readonly（导出类型 readonly 形态，见 batch82）。
+  expect(mcpSrc).toContain("export interface McpServerReadToolDef extends McpServerToolDefBase {\n  readonly name: McpReadTool;\n  readonly write: false;\n  readonly action: null;\n}");
   expect(mcpSrc).toContain("export type McpServerToolDef = McpServerReadToolDef | McpServerWriteToolDef;");
-  // 定义表字面量元组 + satisfies + 穷尽断言 + 既有导出形态。
+  // 定义表字面量元组 + satisfies + 穷尽断言 + readonly 导出形态。
   expect(mcpSrc).toContain("const MCP_SERVER_TOOL_DEFS = [");
   expect(mcpSrc).toContain("] as const satisfies readonly McpServerToolDef[];");
   expect(mcpSrc).toContain("const assertMcpReadToolsExhaustive: McpTypeEqual<");
-  expect(mcpSrc).toContain("export const MCP_SERVER_TOOLS: McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];");
+  expect(mcpSrc).toContain("export const MCP_SERVER_TOOLS: readonly McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];");
   // 叶仍零依赖（mcp.ts 引它不成环、不拉重图）。
   expect(leafSrc).not.toMatch(/^import /m);
 });
@@ -70,7 +71,7 @@ test("Batch79.test_tsc_binding_mutations_all_fail", () => {
   // 抽 mcp.ts 工具定义块原样（写动作类型 → 导出行），它只依赖
   // 叶模块的 MCP_READ_TOOLS / McpReadTool，可独立 tsc 变异。
   const startMarker = "export type McpServerWriteAction";
-  const endMarker = "export const MCP_SERVER_TOOLS: McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];";
+  const endMarker = "export const MCP_SERVER_TOOLS: readonly McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];";
   const start = mcpSrc.indexOf(startMarker);
   const end = mcpSrc.indexOf(endMarker);
   expect(start).toBeGreaterThanOrEqual(0);

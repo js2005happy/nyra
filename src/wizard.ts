@@ -27,7 +27,7 @@ const LOCAL_FIRST = ["ollama", "codex"];
 
 /** 向导里的 provider 顺序：本地项在前，内置 15 个，末尾跟用户自定义的。 */
 export function providerOrder(config: Record<string, unknown>): string[] {
-  const customNames = Object.keys((config.custom_providers as Record<string, unknown>) || {})
+  const customNames = Object.keys((config["custom_providers"] as Record<string, unknown>) || {})
     .filter((n) => !PROVIDERS[n]);
   return [...LOCAL_FIRST, ...Object.keys(PROVIDERS).filter((n) => !LOCAL_FIRST.includes(n) && n !== "custom"), "custom", ...customNames];
 }
@@ -68,8 +68,8 @@ export function createAsker(rl: ReturnType<typeof createInterface>): {
 
 /** 用户 shell rc 文件（bash/zsh），追加 export 行时用；找不到就返回 null。 */
 export function detectShellRc(): string | null {
-  const shell = process.env.SHELL || "";
-  const userHome = process.env.HOME || homedir();
+  const shell = process.env["SHELL"] || "";
+  const userHome = process.env["HOME"] || homedir();
   const candidates = shell.includes("zsh")
     ? [".zshrc", ".bashrc"]
     : [".bashrc", ".zshrc"];
@@ -127,7 +127,7 @@ export function removeRcKey(rcPath: string, envKey: string): boolean {
 /** 密码箱能用时返回已解锁的 Vault，否则 null（没创建、或没设 NYRA_VAULT_PASSWORD、或密码不对）。 */
 export function tryUnlockVault(home: string): Vault | null {
   try {
-    const password = process.env.NYRA_VAULT_PASSWORD;
+    const password = process.env["NYRA_VAULT_PASSWORD"];
     if (!password) return null;
     const vault = new Vault(join(home, "vault.json"));
     if (!vault.exists() || !vault.unlock(password)) return null;

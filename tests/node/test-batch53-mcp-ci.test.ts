@@ -57,9 +57,9 @@ test("Batch53.test_find_on_path_skips_relative_path_segments", () => {
 // ---- 第 53 批供应链守卫 ----
 import { mkdirSync, writeFileSync as writeSync2 } from "node:fs";
 import {
-  installPlugin, previewPluginInstallAsync, PluginError, GIT_HTTPS_SOURCE_RE,
+  installPluginAsync, previewPluginInstallAsync, PluginError, GIT_HTTPS_SOURCE_RE,
 } from "../../src/plugins.ts";
-import { readMarketFileSync, MAX_MARKET_FILE_BYTES, verifyMarketplaceEntry } from "../../src/marketplace.ts";
+import { readMarketFileSync, MAX_MARKET_FILE_BYTES, verifyMarketplaceEntryAsync } from "../../src/marketplace.ts";
 
 function makePlugin(version: string): string {
   const dir = mkdtempSync(join(tmpdir(), "nyra-b53-plugin-"));
@@ -82,17 +82,17 @@ test("Batch53.test_plugin_preview_hash_binds_install", async () => {
   // 确认后内容被换：哈希不符拒绝。
   writeSync2(join(src, "skills", "alpha-skill.md"),
     "---\nname: alpha-skill\ndescription: 改过\nwhen: 测试时\nkeywords: 测试\n---\n别的指令。\n", "utf-8");
-  expect(() => installPlugin(home, src, { expectedTreeHash: preview.treeHash })).toThrow(PluginError);
+  await expect(installPluginAsync(home, src, { expectedTreeHash: preview.treeHash })).rejects.toThrow(PluginError);
   // 重新预览后可装。
   const preview2 = await previewPluginInstallAsync(src);
-  expect(installPlugin(home, src, { expectedTreeHash: preview2.treeHash }).name).toBe("demo-plugin");
+  expect((await installPluginAsync(home, src, { expectedTreeHash: preview2.treeHash })).name).toBe("demo-plugin");
 });
 
-test("Batch53.test_plugin_downgrade_refused_without_force", () => {
+test("Batch53.test_plugin_downgrade_refused_without_force", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra-b53-home2-"));
-  installPlugin(home, makePlugin("2.0.0"));
-  expect(() => installPlugin(home, makePlugin("1.0.0"))).toThrow(/降级/);
-  expect(installPlugin(home, makePlugin("1.0.0"), { force: true }).version).toBe("1.0.0");
+  await installPluginAsync(home, makePlugin("2.0.0"));
+  await expect(installPluginAsync(home, makePlugin("1.0.0"))).rejects.toThrow(/降级/);
+  expect((await installPluginAsync(home, makePlugin("1.0.0"), { force: true })).version).toBe("1.0.0");
 });
 
 test("Batch53.test_git_source_rejects_query_string", () => {
@@ -111,7 +111,7 @@ test("Batch53.test_market_file_size_cap", () => {
   expect(readMarketFileSync(small)).toBe("{}");
 });
 
-test("Batch53.test_market_bot_identity_mismatch_rejected", () => {
+test("Batch53.test_market_bot_identity_mismatch_rejected", async () => {
   const dir = mkdtempSync(join(tmpdir(), "nyra-b53-bot-"));
   mkdirSync(join(dir, "skills"), { recursive: true });
   writeSync2(join(dir, "skills", "alpha-skill.md"),
@@ -126,7 +126,7 @@ test("Batch53.test_market_bot_identity_mismatch_rejected", () => {
     id: "fake-bot", kind: "bot", name: "fake-bot", version: "1.0.0",
     path: "bots/fake-bot",
   } as never;
-  const v = verifyMarketplaceEntry({
+  const v = await verifyMarketplaceEntryAsync({
     entry, dir,
     source: { name: "test", kind: "local", path: dir, added_at: "" },
   } as never);

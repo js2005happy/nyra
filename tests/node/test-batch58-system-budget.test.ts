@@ -40,6 +40,19 @@ function withEnv(value: string | undefined, fn: () => void): void {
   }
 }
 
+/** 第 82 批：buildSystemPrompt 同步版退役，agent 集成两测走 async 版。 */
+async function withEnvAsync(value: string | undefined, fn: () => Promise<void>): Promise<void> {
+  const prev = process.env[SYSTEM_BUDGET_ENV_NAME];
+  if (value === undefined) delete process.env[SYSTEM_BUDGET_ENV_NAME];
+  else process.env[SYSTEM_BUDGET_ENV_NAME] = value;
+  try {
+    await fn();
+  } finally {
+    if (prev === undefined) delete process.env[SYSTEM_BUDGET_ENV_NAME];
+    else process.env[SYSTEM_BUDGET_ENV_NAME] = prev;
+  }
+}
+
 test("Batch58.test_system_budget_env_default_clamp_invalid", () => {
   withEnv(undefined, () => expect(systemBudgetChars()).toBe(131072));
   withEnv("20000", () => expect(systemBudgetChars()).toBe(20000));
@@ -202,7 +215,7 @@ test("Batch58.test_agent_wiring_trim_order_and_protection", () => {
   expect(found.size).toBe(expectedProtected.length + Object.keys(expectedOrder).length);
 });
 
-test("Batch58.test_agent_build_system_prompt_budget_integration", () => {
+test("Batch58.test_agent_build_system_prompt_budget_integration", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra58-home-"));
   const workdir = mkdtempSync(join(tmpdir(), "nyra58-wd-"));
   const recall = body("recall", 700); // 约 3 万字，顶破最小预算 16384
@@ -211,15 +224,15 @@ test("Batch58.test_agent_build_system_prompt_budget_integration", () => {
     workdir, home, mode: "auto", skillsDirs: [], recallNote: recall,
   });
   // 正常预算：无摘要、段序与旧版一致（BASE 与 MODE 逐字打头）。
-  withEnv(undefined, () => {
-    const out = agent.buildSystemPrompt("做点事");
+  await withEnvAsync(undefined, async () => {
+    const out = await agent.buildSystemPromptAsync("做点事");
     expect(out.startsWith(`${SYSTEM_PROMPT_BASE}\n\n${MODE_NOTES.auto}`)).toBe(true);
     expect(out).toContain(recall);
     expect(out).not.toContain("系统提示预算摘要");
   });
   // 最小预算：总量守闸、保护段完整、recall 被截并有摘要。
-  withEnv("16384", () => {
-    const out = agent.buildSystemPrompt("做点事");
+  await withEnvAsync("16384", async () => {
+    const out = await agent.buildSystemPromptAsync("做点事");
     expect(out.length).toBeLessThanOrEqual(16384);
     expect(out).toContain(SYSTEM_PROMPT_BASE);
     expect(out).toContain(MODE_NOTES.auto as string);
@@ -234,9 +247,9 @@ test("Batch58.test_agent_build_system_prompt_budget_integration", () => {
     workdir, home, mode: "auto", skillsDirs: [],
     systemInstructions: "指".repeat(20000),
   });
-  withEnv("16384", () => {
-    expect(() => guarded.buildSystemPrompt("做点事")).toThrow(SystemBudgetError);
-    expect(() => guarded.buildSystemPrompt("做点事")).toThrow(SYSTEM_BUDGET_ENV_NAME);
+  await withEnvAsync("16384", async () => {
+    await expect(guarded.buildSystemPromptAsync("做点事")).rejects.toThrow(SystemBudgetError);
+    await expect(guarded.buildSystemPromptAsync("做点事")).rejects.toThrow(SYSTEM_BUDGET_ENV_NAME);
   });
 });
 
@@ -323,7 +336,7 @@ test("Batch59.test_split_under_budget_verbatim_and_trim_order_65", () => {
   expect(out).toContain("（agentsMdProject）：");
 });
 
-test("Batch59.test_agent_project_trimmed_global_kept_and_global_alone_throws", () => {
+test("Batch59.test_agent_project_trimmed_global_kept_and_global_alone_throws", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra59-home-"));
   const workdir = mkdtempSync(join(tmpdir(), "nyra59-wd-"));
   const globalLines = Array.from({ length: 250 }, (_, i) => `全局规则-${i}-${"g".repeat(30)}`);
@@ -336,16 +349,16 @@ test("Batch59.test_agent_project_trimmed_global_kept_and_global_alone_throws", (
   });
   const merged = loadAgentsMd(workdir, home);
   // 正常预算：全局+项目以旧合并形态连续出现（逐字兼容）、无摘要。
-  withEnv(undefined, () => {
-    const out = agent.buildSystemPrompt("做点事");
+  await withEnvAsync(undefined, async () => {
+    const out = await agent.buildSystemPromptAsync("做点事");
     expect(out).toContain(merged);
     expect(out).not.toContain("系统提示预算摘要");
   });
   // 最小预算：recall（30）先截、项目层（65）再截，全局层逐字
   // 完整且不抛错——项目层不再占保护额度（旧合并段此时会因保护
   // 段合计超限抛错）。
-  withEnv("16384", () => {
-    const out = agent.buildSystemPrompt("做点事");
+  await withEnvAsync("16384", async () => {
+    const out = await agent.buildSystemPromptAsync("做点事");
     expect(out.length).toBeLessThanOrEqual(16384);
     expect(out).toContain(loadAgentsMdSections(workdir, home).global);
     expect(out).toContain("# 项目说明（AGENTS.md，仓库/项目文件自述）");
@@ -358,8 +371,8 @@ test("Batch59.test_agent_project_trimmed_global_kept_and_global_alone_throws", (
   });
   // 全局层 alone 超最小预算：仍显式抛错，不静默截机主规则。
   writeFileSync(join(home, "AGENTS.md"), "全".repeat(20000));
-  withEnv("16384", () => {
-    expect(() => agent.buildSystemPrompt("做点事")).toThrow(SystemBudgetError);
-    expect(() => agent.buildSystemPrompt("做点事")).toThrow("agentsMdGlobal");
+  await withEnvAsync("16384", async () => {
+    await expect(agent.buildSystemPromptAsync("做点事")).rejects.toThrow(SystemBudgetError);
+    await expect(agent.buildSystemPromptAsync("做点事")).rejects.toThrow("agentsMdGlobal");
   });
 });

@@ -161,9 +161,9 @@ export function loadWorkflowTriggerState(home: string): WorkflowTriggerState {
       if (!v || typeof v !== "object") continue;
       const row = v as Record<string, unknown>;
       dt[k] = {
-        at: typeof row.at === "string" ? row.at : "",
-        failures: typeof row.failures === "number" ? row.failures : 0,
-        error: typeof row.error === "string" ? row.error : "",
+        at: typeof row["at"] === "string" ? row["at"] : "",
+        failures: typeof row["failures"] === "number" ? row["failures"] : 0,
+        error: typeof row["error"] === "string" ? row["error"] : "",
       };
     }
     if (Object.keys(dt).length > 0) out.disabled_triggers = dt;

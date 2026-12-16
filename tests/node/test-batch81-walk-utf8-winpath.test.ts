@@ -7,6 +7,12 @@
 // 2) Windows 长路径：默认路径字节上限按平台（win32 32767、
 //    其余 4096），相对路径 >4096 的合法深树不再被 POSIX 口径
 //    提前空交；注入 maxPathBytes 不分平台照注入值。
+// 第 83 批：macOS 原生文件系统要求文件名合法 UTF-8，建非法名
+// 直接 EILSEQ（Node CI #1260 两例败于夹具构造、非实现），故
+// 非法名真构造用例 darwin 与 win32 一样跳过；实现口径不放松
+// （buffer 原始字节 + fatal 解码、reason=invalid-utf8-name 整单
+// 明示失败不变，挂载盘若返回非法原始字节仍照此失败），错误
+// 契约另有全平台用例在 darwin 上照跑。
 // 全部本地临时目录，不联网。
 import { test, expect } from "bun:test";
 import {
@@ -40,7 +46,10 @@ async function expectLimit(p: Promise<string[]>): Promise<WorktreeWalkLimitError
 }
 
 test("Batch81Walk.test_invalid_utf8_name_fails_closed_with_reason", async () => {
-  if (process.platform === "win32") return; // win32 文件名是 UTF-16，构造不出非法 UTF-8 名
+  // win32 文件名是 UTF-16、darwin 原生 FS 拒非法 UTF-8 名
+  // （EILSEQ，CI #1260），两平台都构造不出该夹具，跳过真构造；
+  // 实现口径由下方全平台契约用例 + 源码守卫在两平台照守。
+  if (process.platform === "win32" || process.platform === "darwin") return;
   const root = tmp("nyra-b81-walk-");
   try {
     writeFileSync(join(root, "ok.txt"), "x\n");
@@ -68,7 +77,7 @@ test("Batch81Walk.test_invalid_utf8_name_fails_closed_with_reason", async () => 
 });
 
 test("Batch81Walk.test_invalid_utf8_in_subdir_also_fails_closed", async () => {
-  if (process.platform === "win32") return;
+  if (process.platform === "win32" || process.platform === "darwin") return; // 同上：夹具构造不出（darwin EILSEQ）
   const root = tmp("nyra-b81-walk-sub-");
   try {
     mkdirSync(join(root, "sub"));
@@ -83,6 +92,24 @@ test("Batch81Walk.test_invalid_utf8_in_subdir_also_fails_closed", async () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// 第 83 批：非法名真构造在 darwin/win32 跳过，但 collect 标记与
+// runStep 摘要 key 的错误契约（reason/limit/visited/文案）全平台
+// 照验，macOS 不因夹具构造不出而丢这层覆盖；真构造整单失败路径
+// 仍由 Linux 上面两例实证。
+test("Batch83Walk.test_invalid_utf8_error_contract_all_platforms", () => {
+  const err = new WorktreeWalkLimitError(0, 6, "invalid-utf8-name");
+  expect(err).toBeInstanceOf(Error);
+  expect(err.name).toBe("WorktreeWalkLimitError");
+  expect(err.code).toBe("WORKTREE_WALK_LIMIT_EXCEEDED");
+  expect(err.reason).toBe("invalid-utf8-name");
+  expect(err.limit).toBe(0);
+  expect(err.visited).toBe(6);
+  expect(err.visitedIsLowerBound).toBe(false);
+  expect(err.message).toContain("非法 UTF-8 文件名");
+  expect(err.message).toContain("原始 6 字节");
+  expect(err.message).toContain("不交部分清单");
 });
 
 test("Batch81Walk.test_valid_replacement_char_name_not_flagged", async () => {

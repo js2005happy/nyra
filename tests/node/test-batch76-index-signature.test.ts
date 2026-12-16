@@ -34,10 +34,10 @@ test("timeline.ts 索引签名访问全走括号（第 76 批 578 处清零）",
   expect(src).toContain('state["usage_summary"]');
 });
 
-test("tsconfig 暂不开 noPropertyAccessFromIndexSignature（未全清）", () => {
+test("tsconfig 已开 noPropertyAccessFromIndexSignature（第 82 批全清）", () => {
   const cfg = JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf8"));
-  // 第 76 批后仍余 5686 处 / 222 文件；全清开启那批改本项为 true。
-  expect(cfg.compilerOptions.noPropertyAccessFromIndexSignature).toBeUndefined();
+  // 第 82 批残余 1790 处 / 176 文件清零后开启；关掉即红。
+  expect(cfg.compilerOptions.noPropertyAccessFromIndexSignature).toBe(true);
 });
 
 test("timeline 纯函数行为不变（阶段判定 / 时长格式）", () => {

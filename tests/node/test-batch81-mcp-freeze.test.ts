@@ -75,15 +75,18 @@ test("Batch81.test_server_tools_deep_frozen", () => {
   const mode = (dispatch.inputSchema["properties"] as Record<string, Record<string, unknown>>)["mode"]!;
   expect(Object.isFrozen(mode["enum"])).toBe(true);
 
-  // 数组增删抛错，长度与顺序不变。
+  // 数组增删抛错，长度与顺序不变。第 82 批起导出类型
+  // readonly，篡改尝试须强转可变视图才写得出来（编译期先拦，
+  // 运行时冻结仍兜底）。
   const namesBefore = MCP_SERVER_TOOLS.map((t) => t.name);
-  expect(() => MCP_SERVER_TOOLS.push({
+  const mutableView = MCP_SERVER_TOOLS as unknown as Array<Record<string, unknown>>;
+  expect(() => mutableView.push({
     name: "purge_memory", description: "x",
     inputSchema: { type: "object", properties: {} },
     write: true, action: "mcp_server_dispatch_task",
   })).toThrow();
-  expect(() => MCP_SERVER_TOOLS.pop()).toThrow();
-  expect(() => MCP_SERVER_TOOLS.splice(0, 1)).toThrow();
+  expect(() => mutableView.pop()).toThrow();
+  expect(() => mutableView.splice(0, 1)).toThrow();
   expect(MCP_SERVER_TOOLS.map((t) => t.name)).toEqual(namesBefore);
 
   // 条目字段改不动：只读工具翻不成写、名字改不了。

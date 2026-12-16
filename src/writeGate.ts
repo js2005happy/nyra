@@ -17,13 +17,20 @@
 // TOOL_SCHEMAS 还没初始化完时就跑，直接炸掉；tools.ts 的门检查须在
 // executeTool 里动态 import（见 tools.ts 里的注释）。
 import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import {
+  appendFile as appendFileAsync, copyFile as copyFileAsync, lstat as lstatAsync,
+  mkdir as mkdirAsync, readFile as readFileAsync, rename as renameAsync,
+  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { getTeam } from "./team.ts";
+import { randomBytes } from "node:crypto";
+import { getTeam, getTeamAsync } from "./team.ts";
 import { resolveNyraHome } from "./memory.ts";
+import { resolveHome } from "./version.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
-import { withFileLock } from "./fileLock.ts";
+import { FileLockError, isPidAlive, withFileLock } from "./fileLock.ts";
 
 export class WriteGateError extends Error {}
 
@@ -320,4 +327,323 @@ function releaseAllWriterLeasesLocked(home: string, teamId: string, holder: stri
     appendWriteGateAudit(home, { op: "released", team_id: teamId, file: l.file, holder, released_by: by ?? holder });
   }
   return held.length;
+}
+
+// ---------------------------------------------------------------------------
+// 第 87 批：async 等价面（86 批登记 writeGate 同步调用方迁移）。
+// 团队校验走 getTeamAsync、账本/审计 IO 走 fs/promises、写临界区与同步版
+// 同一把目录锁（.write-gate-ledger.lock，owner/stale/超时文案逐字一致）
+// 跨进程互斥；判定/文案/fail-closed 口径与同步版逐字一致。同步面保留
+// 兼容（team/agent/tools 同步调用方未切，登记残余，真拆前须确认无外部
+// 同步调用方）。残余：审计分段轮转 rotateLedgerIfNeeded 仍同步小查、
+// scheduleCoalescedFsync 仍同步登记（与 vault async 面同口径）。
+// ---------------------------------------------------------------------------
+
+async function backupCorruptAsync(path: string): Promise<void> {
+  try {
+    await copyFileAsync(path, `${path}.corrupt-${Date.now()}`);
+  } catch { /* ignore */ }
+}
+
+/** loadWriteGateStore 的 async 等价（第 87 批），口径同同步版。 */
+export async function loadWriteGateStoreAsync(home: string): Promise<WriteGateStore> {
+  const path = writeGatePath(home);
+  let st;
+  try {
+    st = await lstatAsync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, leases: [] };
+    throw err;
+  }
+  if (st.isSymbolicLink()) throw new WriteGateError("单写者门账本不能是符号链接");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch {
+    await backupCorruptAsync(path);
+    throw new WriteGateError("单写者门账本损坏，已备份，请检查后恢复");
+  }
+  if (!raw || typeof raw !== "object" || (raw as WriteGateStore).version !== 1 ||
+    !Array.isArray((raw as WriteGateStore).leases)) {
+    await backupCorruptAsync(path);
+    throw new WriteGateError("单写者门账本格式无效，已备份");
+  }
+  return raw as WriteGateStore;
+}
+
+/** saveWriteGateStore 的 async 等价（第 87 批），口径同同步版。 */
+export async function saveWriteGateStoreAsync(home: string, store: WriteGateStore): Promise<void> {
+  const path = writeGatePath(home);
+  await mkdirAsync(dirname(path), { recursive: true });
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) throw new WriteGateError("单写者门账本不能是符号链接");
+  } catch (err) {
+    if (err instanceof WriteGateError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  const tmp = join(dirname(path), `.write-gate-${process.pid}-${Date.now()}`);
+  await writeFileAsync(tmp, JSON.stringify(store, null, 2), { encoding: "utf-8", mode: 0o600 });
+  await renameAsync(tmp, path);
+  try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
+}
+
+/** appendWriteGateAudit 的 async 等价（第 87 批），口径同同步版。 */
+export async function appendWriteGateAuditAsync(home: string, entry: Record<string, unknown>): Promise<boolean> {
+  try {
+    const path = join(resolveNyraHome(home), WRITE_GATE_AUDIT_FILE);
+    await mkdirAsync(dirname(path), { recursive: true });
+    try {
+      if ((await lstatAsync(path)).isSymbolicLink()) { warnAuditWriteFailure("write-gate-audit.jsonl"); return false; }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+    rotateLedgerIfNeeded(path); // 分段轮转仍同步小查（见本节残余登记）
+    await appendFileAsync(path, JSON.stringify({ at: nowIso(), ...entry }) + "\n", { encoding: "utf-8", mode: 0o600 });
+    scheduleCoalescedFsync(path);
+    return true;
+  } catch (err) {
+    warnAuditWriteFailure("write-gate-audit.jsonl", err);
+    return false;
+  }
+}
+
+async function readGateLockOwnerAsync(dir: string): Promise<{ pid: number; createdAt: number; token: string } | null> {
+  try {
+    const raw = JSON.parse(await readFileAsync(join(dir, "owner.json"), "utf-8")) as Partial<{ pid: number; createdAt: number; token: string }>;
+    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
+    return { pid: raw.pid, createdAt: raw.createdAt, token: typeof raw.token === "string" ? raw.token : "" };
+  } catch {
+    return null;
+  }
+}
+
+/** 拿单写者门账本锁（async 版，语义同 fileLock.acquireFileLock、
+ * 与同步版同一把锁）；返回 async 释放函数。 */
+async function acquireGateLockAsync(home: string): Promise<() => Promise<void>> {
+  const base = resolveHome(resolveNyraHome(home));
+  await mkdirAsync(base, { recursive: true });
+  const dir = join(base, ".write-gate-ledger.lock");
+  const me = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
+  const timeoutMs = 10_000;
+  const staleMs = 30_000;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      await mkdirAsync(dir);
+      try {
+        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
+      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        const grave = `${dir}.rel-${process.pid}-${me.token}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          return; // 锁已被回收/不存在，无事可做
+        }
+        const cur = await readGateLockOwnerAsync(grave);
+        if (cur && cur.pid === me.pid && cur.token === me.token) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const owner = await readGateLockOwnerAsync(dir);
+      let ageMs = owner ? Date.now() - owner.createdAt : 0;
+      if (!owner) {
+        try { ageMs = Date.now() - (await statAsync(dir)).mtimeMs; } catch { ageMs = 0; }
+      }
+      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
+        (owner === null && ageMs > staleMs);
+      if (stale) {
+        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          continue;
+        }
+        const cur = await readGateLockOwnerAsync(grave);
+        let curAgeMs = cur ? Date.now() - cur.createdAt : 0;
+        if (!cur) {
+          try { curAgeMs = Date.now() - (await statAsync(grave)).mtimeMs; } catch { curAgeMs = 0; }
+        }
+        const stillStale = (cur !== null && (!isPidAlive(cur.pid) || Date.now() - cur.createdAt > staleMs)) ||
+          (cur === null && curAgeMs > staleMs);
+        if (stillStale) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new FileLockError(`单写者门账本正被另一进程占用（.write-gate-ledger.lock），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+}
+
+async function withGateLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  const release = await acquireGateLockAsync(home);
+  try {
+    return await fn();
+  } finally {
+    await release();
+  }
+}
+
+/** pruneExpired 的 async 等价；调用方须持门锁。 */
+async function pruneExpiredAsync(home: string, store: WriteGateStore): Promise<number> {
+  const now = Date.now();
+  const kept: WriteLease[] = [];
+  let pruned = 0;
+  for (const l of store.leases) {
+    if (Date.parse(l.expiresAt) <= now) {
+      pruned++;
+      await appendWriteGateAuditAsync(home, { op: "expired", team_id: l.teamId, file: l.file, holder: l.holder });
+    } else {
+      kept.push(l);
+    }
+  }
+  store.leases = kept;
+  return pruned;
+}
+
+/** acquireWriteLease 的 async 等价（第 87 批），口径同同步版。 */
+export async function acquireWriteLeaseAsync(home: string, teamId: string, file: string, holder: string, grantedBy: string): Promise<LeaseResult> {
+  return withGateLockAsync(home, async () => {
+    const store = await loadWriteGateStoreAsync(home);
+    await pruneExpiredAsync(home, store);
+    const existing = findLease(store, teamId, file);
+    if (existing) {
+      if (existing.holder === holder) {
+        existing.expiresAt = new Date(Date.now() + WRITE_LEASE_TTL_MS).toISOString();
+        await saveWriteGateStoreAsync(home, store);
+        return { granted: true, holder } as LeaseResult;
+      }
+      return { granted: false, holder: existing.holder, reason: `文件 ${file} 的写者名额在 ${existing.holder} 手里` } as LeaseResult;
+    }
+    const lease: WriteLease = {
+      teamId, file, holder, grantedBy,
+      grantedAt: nowIso(),
+      expiresAt: new Date(Date.now() + WRITE_LEASE_TTL_MS).toISOString(),
+    };
+    store.leases.push(lease);
+    await saveWriteGateStoreAsync(home, store);
+    await appendWriteGateAuditAsync(home, { op: "granted", team_id: teamId, file, holder, granted_by: grantedBy });
+    return { granted: true, holder } as LeaseResult;
+  });
+}
+
+/** releaseWriteLease 的 async 等价（第 87 批）：团队校验走 getTeamAsync。 */
+export async function releaseWriteLeaseAsync(home: string, teamId: string, file: string, holder: string, byChief = false): Promise<boolean> {
+  const team = await getTeamAsync(home, teamId);
+  const isChief = team !== null && team.chief === holder;
+  return withGateLockAsync(home, async () => {
+    const store = await loadWriteGateStoreAsync(home);
+    await pruneExpiredAsync(home, store);
+    const existing = findLease(store, teamId, file);
+    if (!existing) return false;
+    if (existing.holder !== holder && !byChief && !isChief) return false;
+    store.leases = store.leases.filter((l) => l !== existing);
+    await saveWriteGateStoreAsync(home, store);
+    await appendWriteGateAuditAsync(home, { op: "released", team_id: teamId, file, holder: existing.holder, released_by: holder });
+    return true;
+  });
+}
+
+/** transferWriteLease 的 async 等价（第 87 批）：团队校验走 getTeamAsync。 */
+export async function transferWriteLeaseAsync(home: string, teamId: string, file: string, from: string, to: string, by: string): Promise<LeaseResult> {
+  const team = await getTeamAsync(home, teamId);
+  if (!team) throw new WriteGateError(`找不到团队 ${teamId}`);
+  const isChief = team.chief === by;
+  if (!isChief && by !== from) {
+    return { granted: false, holder: from, reason: `只有参谋长 ${team.chief} 或当前持有者 ${from} 能移交 ${file} 的写者名额` };
+  }
+  return withGateLockAsync(home, async () => {
+    const store = await loadWriteGateStoreAsync(home);
+    await pruneExpiredAsync(home, store);
+    const existing = findLease(store, teamId, file);
+    if (existing && existing.holder !== from) {
+      return { granted: false, holder: existing.holder, reason: `文件 ${file} 的写者名额现在在 ${existing.holder} 手里，不在 ${from} 手里，移交不了` } as LeaseResult;
+    }
+    if (existing) {
+      existing.holder = to;
+      existing.grantedBy = by;
+      existing.grantedAt = nowIso();
+      existing.expiresAt = new Date(Date.now() + WRITE_LEASE_TTL_MS).toISOString();
+    } else {
+      store.leases.push({
+        teamId, file, holder: to, grantedBy: by,
+        grantedAt: nowIso(),
+        expiresAt: new Date(Date.now() + WRITE_LEASE_TTL_MS).toISOString(),
+      });
+    }
+    await saveWriteGateStoreAsync(home, store);
+    await appendWriteGateAuditAsync(home, { op: "transferred", team_id: teamId, file, from, to, by });
+    return { granted: true, holder: to } as LeaseResult;
+  });
+}
+
+/** checkWriteGate 的 async 等价（第 87 批）：团队校验走 getTeamAsync。 */
+export async function checkWriteGateAsync(home: string, teamId: string, file: string, agent: string): Promise<GateCheck> {
+  const key = normalizeGateFile(file);
+  if (key === null) return { decision: "allow", holder: agent };
+  const team = await getTeamAsync(home, teamId);
+  if (!team) throw new WriteGateError(`找不到团队 ${teamId}`);
+  const chief = team.chief;
+  return withGateLockAsync(home, async () => {
+    const store = await loadWriteGateStoreAsync(home);
+    await pruneExpiredAsync(home, store);
+    const existing = findLease(store, teamId, key);
+    if (!existing) {
+      if (agent === chief) {
+        return { decision: "allow", holder: agent, grantOnWrite: true } as GateCheck;
+      }
+      return {
+        decision: "deny",
+        holder: chief,
+        reason: `文件 ${key} 的写者名额在参谋长 ${chief} 手里，请参谋长先移交（delegate 时把文件列进 write_files，或跑 nyra team writer transfer）`,
+      } as GateCheck;
+    }
+    if (existing.holder === agent) return { decision: "allow", holder: agent } as GateCheck;
+    return {
+      decision: "deny",
+      holder: existing.holder,
+      reason: `文件 ${key} 的写者名额在 ${existing.holder} 手里，同一时间只允许一个 agent 写这个文件`,
+    } as GateCheck;
+  });
+}
+
+/** listWriteLeases 的 async 等价（第 87 批），口径同同步版。 */
+export async function listWriteLeasesAsync(home: string, teamId: string): Promise<WriteLease[]> {
+  return withGateLockAsync(home, async () => {
+    const store = await loadWriteGateStoreAsync(home);
+    if ((await pruneExpiredAsync(home, store)) > 0) await saveWriteGateStoreAsync(home, store);
+    return store.leases.filter((l) => l.teamId === teamId);
+  });
+}
+
+/** releaseAllWriterLeases 的 async 等价（第 87 批），口径同同步版。 */
+export async function releaseAllWriterLeasesAsync(home: string, teamId: string, holder: string, by?: string): Promise<number> {
+  return withGateLockAsync(home, async () => {
+    const store = await loadWriteGateStoreAsync(home);
+    const held = store.leases.filter((l) => l.teamId === teamId && l.holder === holder);
+    if (held.length === 0) return 0;
+    store.leases = store.leases.filter((l) => !(l.teamId === teamId && l.holder === holder));
+    await saveWriteGateStoreAsync(home, store);
+    for (const l of held) {
+      await appendWriteGateAuditAsync(home, { op: "released", team_id: teamId, file: l.file, holder, released_by: by ?? holder });
+    }
+    return held.length;
+  });
 }

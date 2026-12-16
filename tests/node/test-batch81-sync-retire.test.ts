@@ -3,9 +3,8 @@
 // 审计口径——生产调用方清零、只剩测试、且 async 双生版已备齐的
 // 先退役：previewPluginInstall（plugins）、installStagedPlugin
 // （creator）、refreshMarketSource（marketplace，同步版整段
-// clone/换入逻辑与 async 版重复）。其余 9 个（+listMarketEntries
-// 共 10 个登记项）仍被同步链内部互调或大量测试钉住，继续
-// @deprecated 登记保留，退役须先拆同步链（见 governance 登记）。
+// clone/换入逻辑与 async 版重复）。其余 10 个登记项已于第 82 批
+// 拆完同步链后全部退役（守卫见 batch82）。
 import { test, expect } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,27 +39,11 @@ test("Batch81SyncRetire.test_retired_sync_exports_gone_async_twins_remain", () =
 });
 
 test("Batch81SyncRetire.test_remaining_sync_compat_still_registered_deprecated", () => {
-  // 未退役的登记项仍带 @deprecated 第 75 批登记 + async 双生版，
-  // 与 batch75 登记表口径一致（退役两项已从登记表移除）。
-  const remaining: Array<{ file: string; sync: string; asyncTwin: string }> = [
-    { file: "src/plugins.ts", sync: "gitHeadCommit", asyncTwin: "gitHeadCommitAsync" },
-    { file: "src/plugins.ts", sync: "installPlugin", asyncTwin: "installPluginAsync" },
-    { file: "src/marketplace.ts", sync: "addMarketSource", asyncTwin: "addMarketSourceAsync" },
-    { file: "src/marketplace.ts", sync: "listMarketEntries", asyncTwin: "listMarketEntriesAsync" },
-    { file: "src/marketplace.ts", sync: "resolveMarketSourceCommit", asyncTwin: "resolveMarketSourceCommitAsync" },
-    { file: "src/marketplace.ts", sync: "verifyMarketplaceEntry", asyncTwin: "verifyMarketplaceEntryAsync" },
-    { file: "src/marketplace.ts", sync: "computeBotReadyForDir", asyncTwin: "computeBotReadyForDirAsync" },
-    { file: "src/marketplace.ts", sync: "executeMarketplaceInstall", asyncTwin: "executeMarketplaceInstallAsync" },
-    { file: "src/marketplace.ts", sync: "executeMarketplaceUpdate", asyncTwin: "executeMarketplaceUpdateAsync" },
-    { file: "src/marketplace.ts", sync: "listMarketplacePublic", asyncTwin: "listMarketplacePublicAsync" },
-  ];
-  for (const { file, sync, asyncTwin } of remaining) {
-    const text = read(file);
-    const idx = text.indexOf(`export function ${sync}(`);
-    expect(idx).toBeGreaterThan(-1);
-    expect(text.slice(Math.max(0, idx - 700), idx)).toContain("@deprecated");
-    expect(text).toContain(`export async function ${asyncTwin}(`);
-  }
+  // 第 82 批：其余 10 个登记项已全部退役删除（同步链拆完、测试
+  // 迁 async），无剩余 @deprecated 同步兼容导出；全 src 禁回潮
+  // 守卫见 test-batch82-compat-retire.test.ts。
+  const remaining: Array<{ file: string; sync: string; asyncTwin: string }> = [];
+  expect(remaining).toEqual([]);
 });
 
 test("Batch81SyncRetire.test_async_twins_functional_after_retirement", async () => {

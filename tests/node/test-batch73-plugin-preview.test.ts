@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  formatPluginInstallPreview, installPlugin, listPlugins, previewPluginInstallAsync,
+  formatPluginInstallPreview, installPluginAsync, listPlugins, previewPluginInstallAsync,
   type PluginInstallPreview,
 } from "../../src/plugins.ts";
 import { collectGroupPlanWorktreeChanges } from "../../src/cli.ts";
@@ -117,14 +117,14 @@ test("Batch73Preview.test_real_preview_format_and_bound_install", async () => {
     const text = formatPluginInstallPreview(preview);
     expect(text).toContain(`来源 commit：${sha.slice(0, 12)}`);
     expect(text).toContain(`tree_hash：${preview.treeHash.slice(0, 12)}`);
-    installPlugin(home, dir, { expectedTreeHash: preview.treeHash, expectedCommit: preview.commit });
+    await installPluginAsync(home, dir, { expectedTreeHash: preview.treeHash, expectedCommit: preview.commit });
     // v2：预览明示 pin 更新，确认绑定后放行。
     const sha2 = commitPluginV2(dir);
     const preview2 = await previewPluginInstallAsync(dir, home);
     const text2 = formatPluginInstallPreview(preview2);
     expect(text2).toContain(`来源 commit：${sha2.slice(0, 12)}`);
     expect(text2).toContain(`现有 pin ${sha.slice(0, 12)}，确认后更新 pin`);
-    const res = installPlugin(home, dir, {
+    const res = await installPluginAsync(home, dir, {
       expectedTreeHash: preview2.treeHash, expectedCommit: preview2.commit,
     });
     expect(res.pinUpdated).toBe(true);
@@ -287,7 +287,7 @@ test("Batch73Preview.test_worktree_git_output_overflow_falls_back", async () => 
   }
 }, 30000);
 
-test("Batch73Preview.test_cli_has_no_sync_spawn_and_uses_tree_kill", () => {
+test("Batch73Preview.test_cli_has_no_sync_spawn_and_uses_tree_kill", async () => {
   const src = readFileSync(join(process.cwd(), "src", "cli.ts"), "utf-8");
   // cli.ts 部分清零：无同步 spawn 调用（注释提及不带括号）。
   expect(src).not.toContain("spawnSync(");

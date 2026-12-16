@@ -3,7 +3,7 @@
 import { test, expect } from "bun:test";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import { createServer as createNetServer } from "node:net";
+import { createServer as createNetServer, type Socket } from "node:net";
 import { gzipSync } from "node:zlib";
 import { fetchPublic, type LookupFn } from "../../src/net.ts";
 import { pinnedHttpRequest, proxyEnvFor } from "../../src/netPin.ts";
@@ -244,31 +244,92 @@ test("batch72: https 钉 IP + SNI/证书校验主机名用原主机名，校验�
 
 test("batch72: TLS ClientHello 真带 SNI=原主机名", async () => {
   await withCleanEnv(async () => {
+    // 第 83 批修 windows CI 挂满 30000ms：旧写法直调 pinnedHttpRequest
+    // 不带任何取消信号，收尾全靠服务端 destroy 的 RST 在客户端冒泡成
+    // error——握手期 reset 在 windows/Bun 下不保证及时（甚至不）冒泡，
+    // 于是 attempt 永不 settle；finally 的 server.close 回调同样无界。
+    // 生产路径恒有 AbortSignal.timeout（net.ts），不是实现缺超时。
+    // 新口径：等完整 TLS record 再断言（防分片假阴性），拿到 hello 后
+    // 主动 abort 客户端 + destroy 服务端 socket 双路收尾，每步有界
+    // 竞速带诊断失败，绝不挂满 CI 超时。SNI 断言只加强不放松。
     const chunks: Buffer[] = [];
+    const sockets = new Set<Socket>();
     let notify: () => void = () => {};
     const gotHello = new Promise<void>((r) => { notify = r; });
+    let helloBytes = 0;
     const server = createNetServer((sock) => {
-      sock.on("data", (d) => { chunks.push(d as Buffer); notify(); sock.destroy(); });
+      sockets.add(sock);
+      sock.on("close", () => sockets.delete(sock));
+      sock.on("data", (d) => {
+        chunks.push(d as Buffer);
+        const buf = Buffer.concat(chunks);
+        // TLS record 头 5 字节，3-4 字节为正文长度；收满整条才算 hello 到齐。
+        if (buf.length >= 5 && buf.length >= 5 + buf.readUInt16BE(3)) {
+          helloBytes = 5 + buf.readUInt16BE(3);
+          notify();
+        }
+      });
       sock.on("error", () => {});
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const port = (server.address() as { port: number }).port;
+    const ac = new AbortController();
+    const deadline = (ms: number, what: string): Promise<never> =>
+      new Promise<never>((_resolve, reject) => {
+        const t = setTimeout(
+          () => reject(new Error(`${what}：${ms}ms 内未完成（已收 ${Buffer.concat(chunks).length} 字节）`)),
+          ms,
+        );
+        (t as { unref?: () => void }).unref?.();
+      });
     try {
       const attempt = pinnedHttpRequest(
         new URL(`https://pin.test:${port}/`),
         [{ address: "127.0.0.1", family: 4 }],
-        { method: "GET", headers: {} },
+        { method: "GET", headers: {}, signal: ac.signal },
         { ca: FIXTURE_CERT },
       );
-      await gotHello;
-      await expect(attempt).rejects.toThrow();
-      // SNI 在 ClientHello 里是明文扩展。
-      expect(Buffer.concat(chunks).includes(Buffer.from("pin.test"))).toBe(true);
+      // 立即挂 handler：提前失败也要被看见，不留 unhandled rejection。
+      const attemptError = attempt.then(
+        () => null,
+        (e: unknown) => e,
+      );
+      await Promise.race([
+        gotHello,
+        attemptError.then((e) => {
+          throw new Error(`ClientHello 到齐前连接已失败：${e instanceof Error ? e.message : String(e)}`);
+        }),
+        deadline(10_000, "等 ClientHello"),
+      ]);
+      const record = Buffer.concat(chunks).subarray(0, helloBytes);
+      expect(record[0]).toBe(0x16); // TLS handshake record
+      expect(record[5]).toBe(0x01); // ClientHello
+      // SNI 在 ClientHello 里是明文扩展，必须真带原主机名。
+      expect(record.includes(Buffer.from("pin.test"))).toBe(true);
+      // 主动收尾，不等平台把 RST 冒泡成 error。
+      ac.abort(new Error("sni-captured"));
+      for (const sock of sockets) sock.destroy();
+      const err = await Promise.race([
+        attemptError,
+        deadline(5_000, "abort 后连接收尾"),
+      ]);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(/sni-captured|连接 pin\.test/);
     } finally {
-      await new Promise<void>((r) => server.close(() => r()));
+      ac.abort(new Error("sni-test-cleanup"));
+      for (const sock of sockets) sock.destroy();
+      // close 回调有界等：监听 socket 已由 close() 同步关停，
+      // 回调只等连接排空，不能让它把测试挂满 CI 超时。
+      await Promise.race([
+        new Promise<void>((r) => server.close(() => r())),
+        new Promise<void>((r) => {
+          const t = setTimeout(r, 5_000);
+          (t as { unref?: () => void }).unref?.();
+        }),
+      ]);
     }
   });
-});
+}, 20_000);
 
 test("batch72: IPv6 解析结果钉 ::1 连接", async () => {
   await withCleanEnv(async () => {

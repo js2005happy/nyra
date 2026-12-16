@@ -185,7 +185,7 @@ export function findPowerShell(pathEnv?: string, platform: string = process.plat
  * 空段/相对段（指向 cwd），spawn 只用解析出的全路径。 */
 function findPowerShellPath(pathEnv?: string, platform: string = process.platform): string | null {
   if (platform !== "win32") return null;
-  const pathValue = pathEnv ?? process.env.PATH ?? "";
+  const pathValue = pathEnv ?? process.env["PATH"] ?? "";
   // 分隔符必须按 platform 选，不能用 `/[;:]/`——Windows 路径 `C:\...` 里的 `:` 是盘符，
   // 按 `:` 切会把 `C:\Users\...\Temp\nyra-ps-xxx` 截成 `C` 和 `\Users\...\Temp\nyra-ps-xxx`，
   // 后者是无盘符的根相对路径，解析到当前驱动器（CI 里是 D:）上就永远找不到文件
@@ -393,9 +393,9 @@ export async function runWindowsSandboxed(
       // 已在白名单里），密钥不进沙箱；USERPROFILE/APPDATA/LOCALAPPDATA
       // 是 Windows 程序找用户目录的非密钥变量，显式补上免得子命令找不到家。
       env: buildChildEnv({
-        USERPROFILE: process.env.USERPROFILE,
-        APPDATA: process.env.APPDATA,
-        LOCALAPPDATA: process.env.LOCALAPPDATA,
+        USERPROFILE: process.env["USERPROFILE"],
+        APPDATA: process.env["APPDATA"],
+        LOCALAPPDATA: process.env["LOCALAPPDATA"],
       }),
     });
     registerTrackedProcessTree(child, "windows-sandbox");

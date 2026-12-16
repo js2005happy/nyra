@@ -80,9 +80,10 @@ test("Batch80.test_unknown_tool_rejected_never_dispatches", async () => {
   // 定义表塞无 handler 的写工具（模拟将来新增工具漏分派、或
   // 运行时篡改）：第 81 批起定义表深冻结，push 直接抛错塞不
   // 进去；假名（含原型链名 toString/constructor）调用仍同一
-  // 口径拒绝，绝不默认落 dispatch_task。
+  // 口径拒绝，绝不默认落 dispatch_task。第 82 批起导出类型
+  // readonly，篡改尝试须强转可变视图才写得出来（编译期先拦）。
   for (const fakeName of ["purge_memory", "toString", "constructor"]) {
-    expect(() => MCP_SERVER_TOOLS.push({
+    expect(() => (MCP_SERVER_TOOLS as unknown as Array<Record<string, unknown>>).push({
       name: fakeName,
       description: "x",
       inputSchema: { type: "object", properties: {} },

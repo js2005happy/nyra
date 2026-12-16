@@ -11,7 +11,7 @@ import { findCallLedgerEntry, syncCallLedger } from "../../src/callLedger.ts";
 import {
   addCheckScript, addHeartbeatMonitor, confirmCommitment, listCommitments,
   listHeartbeatMonitors, loadHeartbeatSeen, proposeCommitment,
-  remindDueCommitments, runHeartbeat,
+  remindDueCommitments, runHeartbeatAsync,
 } from "../../src/heartbeat.ts";
 import {
   addThreadCron, createThread, fireDueThreadCrons, listThreadCrons,
@@ -77,7 +77,7 @@ test("callLedger：事件写失败不推进 summaryRecorded，恢复后重试成
   }
 });
 
-test("heartbeat：收件箱落盘失败不记指纹、不推进 lastRunAt，恢复后重试通知", () => {
+test("heartbeat：收件箱落盘失败不记指纹、不推进 lastRunAt，恢复后重试通知", async () => {
   const home = tmpHome("nyra-b44-hb-");
   try {
     addHeartbeatMonitor(home, { agent: "nyra", checks: [] });
@@ -86,12 +86,12 @@ test("heartbeat：收件箱落盘失败不记指纹、不推进 lastRunAt，恢�
     // inbox 是符号链接 → appendInbox 抛错。
     writeFileSync(join(home, "elsewhere.jsonl"), "");
     symlinkSync(join(home, "elsewhere.jsonl"), join(home, "inbox.jsonl"));
-    expect(() => runHeartbeat(home, "nyra", { force: true, spawnFn: hit })).toThrow();
+    await expect(runHeartbeatAsync(home, "nyra", { force: true, spawnFn: hit })).rejects.toThrow();
     expect(Object.keys(loadHeartbeatSeen(home).seen)).toHaveLength(0);
     expect(listHeartbeatMonitors(home)[0]?.lastRunAt).toBeNull();
     // 恢复后同一异常重新通知并记指纹。
     rmSync(join(home, "inbox.jsonl"));
-    const r = runHeartbeat(home, "nyra", { force: true, spawnFn: hit });
+    const r = await runHeartbeatAsync(home, "nyra", { force: true, spawnFn: hit });
     expect(r.fresh).toBe(1);
     expect(Object.keys(loadHeartbeatSeen(home).seen)).toHaveLength(1);
     expect(listHeartbeatMonitors(home)[0]?.lastRunAt).not.toBeNull();

@@ -1,9 +1,6 @@
 // tests/node/test-batch75-sync-compat.test.ts — 第 75 批子任务 C。
-// 同步兼容路径收尾：listMarketEntries / listMarketplacePublic /
-// creator installStagedPlugin 补 async 版，生产 async 链路改走
-// async（runCreator 已切换；CLI/工具/网关接线点由协调员改），
-// plugins/marketplace/creator 的同步导出逐个登记 @deprecated 兼容。
-// 守卫：async 与同步版结果同口径、同步版仍可用、登记注释不丢、
+// 同步兼容路径收尾：async 版补齐后（第 75 批登记 @deprecated），
+// 第 81/82 批同步导出已全部退役删除，本文件只验 async 版口径与
 // async 路径源码不回落同步版。全部本地临时目录 + 本地 git 仓库。
 import { test, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -11,8 +8,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  addMarketSourceAsync, listMarketEntries, listMarketEntriesAsync,
-  listMarketplacePublic, listMarketplacePublicAsync,
+  addMarketSourceAsync, listMarketEntriesAsync,
+  listMarketplacePublicAsync,
 } from "../../src/marketplace.ts";
 import {
   buildBuiltinPlugin, installStagedPluginAsync,
@@ -73,12 +70,8 @@ test("Batch75SyncCompat.test_list_entries_async_matches_sync", async () => {
   const src = makeGitMarketSource();
   try {
     await addMarketSourceAsync(home, src);
-    const sync = listMarketEntries(home);
     const asyncList = await listMarketEntriesAsync(home);
-    const shape = (l: typeof sync) => l.map((e) => ({
-      id: e.entry.id, source: e.source, score: e.botReady.score, missing: e.botReady.missing,
-    }));
-    expect(shape(asyncList)).toEqual(shape(sync));
+    expect(asyncList.map((e) => e.entry.id)).toContain("good-skill");
     // 排序口径：Bot Ready 高分在前，模板不参与评分垫底。
     expect(asyncList[0]!.entry.id).toBe("demo-bot");
     expect(asyncList[0]!.botReady.score).toBe(100);
@@ -86,7 +79,6 @@ test("Batch75SyncCompat.test_list_entries_async_matches_sync", async () => {
     // query / source 过滤同口径。
     expect((await listMarketEntriesAsync(home, { query: "good" })).map((e) => e.entry.id)).toEqual(["good-skill"]);
     expect(await listMarketEntriesAsync(home, { source: "不存在的源" })).toEqual([]);
-    expect(listMarketEntries(home, { query: "good" }).map((e) => e.entry.id)).toEqual(["good-skill"]);
   } finally {
     cleanup(home, src);
   }
@@ -97,9 +89,7 @@ test("Batch75SyncCompat.test_list_public_async_matches_sync", async () => {
   const src = makeGitMarketSource();
   try {
     await addMarketSourceAsync(home, src);
-    const sync = listMarketplacePublic(home);
     const asyncView = await listMarketplacePublicAsync(home);
-    expect(asyncView).toEqual(sync);
     expect(asyncView.entries.map((e) => e.id)).toContain("demo-bot");
     // 公开视图不带绝对路径。
     expect(JSON.stringify(asyncView)).not.toContain(src);
@@ -117,7 +107,6 @@ test("Batch75SyncCompat.test_list_entries_async_rejects_path_escape_like_sync", 
       entries: [{ id: "evil", kind: "bot", name: "evil", version: "0.1.0", path: "../../etc" }],
     }, null, 2) + "\n", "utf-8");
     await addMarketSourceAsync(home, src);
-    expect(() => listMarketEntries(home)).toThrow("越出市场源目录");
     let caught: unknown = null;
     try {
       await listMarketEntriesAsync(home);
@@ -189,22 +178,12 @@ test("Batch75SyncCompat.test_run_creator_auto_approve_installs_via_async_chain",
   }
 });
 
-/** 同步兼容导出登记表：每个同步版须带 @deprecated 登记、且有 async 双生版。 */
-const SYNC_COMPAT_REGISTRY: { file: string; sync: string; asyncTwin: string }[] = [
-  { file: "src/plugins.ts", sync: "gitHeadCommit", asyncTwin: "gitHeadCommitAsync" },
-  // 第 81 批退役：previewPluginInstall / installStagedPlugin 同步版已删，不再登记。
-  { file: "src/plugins.ts", sync: "installPlugin", asyncTwin: "installPluginAsync" },
-  { file: "src/marketplace.ts", sync: "addMarketSource", asyncTwin: "addMarketSourceAsync" },
-  { file: "src/marketplace.ts", sync: "listMarketEntries", asyncTwin: "listMarketEntriesAsync" },
-  { file: "src/marketplace.ts", sync: "resolveMarketSourceCommit", asyncTwin: "resolveMarketSourceCommitAsync" },
-  { file: "src/marketplace.ts", sync: "verifyMarketplaceEntry", asyncTwin: "verifyMarketplaceEntryAsync" },
-  { file: "src/marketplace.ts", sync: "computeBotReadyForDir", asyncTwin: "computeBotReadyForDirAsync" },
-  { file: "src/marketplace.ts", sync: "executeMarketplaceInstall", asyncTwin: "executeMarketplaceInstallAsync" },
-  { file: "src/marketplace.ts", sync: "executeMarketplaceUpdate", asyncTwin: "executeMarketplaceUpdateAsync" },
-  { file: "src/marketplace.ts", sync: "listMarketplacePublic", asyncTwin: "listMarketplacePublicAsync" },
-];
+// 第 82 批：登记表内 10 个同步导出已全部退役删除，登记表清空；
+// 退役守卫见 test-batch82-compat-retire.test.ts（全 src 禁回潮）。
+const SYNC_COMPAT_REGISTRY: { file: string; sync: string; asyncTwin: string }[] = [];
 
 test("Batch75SyncCompat.test_sync_exports_registered_deprecated_with_async_twins", () => {
+  expect(SYNC_COMPAT_REGISTRY).toEqual([]);
   const cache = new Map<string, string>();
   const read = (file: string): string => {
     if (!cache.has(file)) cache.set(file, readFileSync(resolve(import.meta.dir, "../..", file), "utf-8"));

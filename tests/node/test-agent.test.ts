@@ -92,11 +92,11 @@ test("AgentTest.test_tool_schemas_no_apply_patch_with_backend", () => {
   expect(names).not.toContain("apply_patch");
 });
 
-test("AgentTest.test_build_system_prompt_deterministic", () => {
+test("AgentTest.test_build_system_prompt_deterministic", async () => {
   const { home, workdir } = setup();
   const agent = new Agent(new FakeProvider([]) as never, { workdir, home, mode: "auto", skillsDirs: [] });
-  const a = agent.buildSystemPrompt("读文件");
-  const b = agent.buildSystemPrompt("读文件");
+  const a = await agent.buildSystemPromptAsync("读文件");
+  const b = await agent.buildSystemPromptAsync("读文件");
   expect(a).toBe(b);
   expect(a).toContain(SYSTEM_PROMPT_BASE);
   expect(a).toContain("自动确认");
@@ -349,12 +349,12 @@ test("AgentTest.test_readonly_mode_blocks_write_via_agent", async () => {
   expect(out.length).toBeGreaterThan(0);
 });
 
-test("AgentTest.test_creator_mode_loads_creator_skill", () => {
+test("AgentTest.test_creator_mode_loads_creator_skill", async () => {
   const { home, workdir } = setup();
   const agent = new Agent(new FakeProvider([]) as never, { workdir, home, mode: "creator", skillsDirs: [] });
   expect(agent.skills.map((s) => s.name)).toContain("creator-mode");
   expect(MODE_NOTES.creator).toContain("创造模式");
-  expect(agent.buildSystemPrompt("做个番茄钟")).toContain("创造模式");
+  expect(await agent.buildSystemPromptAsync("做个番茄钟")).toContain("创造模式");
   agent.setMode("auto");
   expect(agent.mode).toBe("auto");
   expect(agent.ctx.mode).toBe("auto");
@@ -385,7 +385,7 @@ test("ContextUsageTest.test_four_parts_sum_to_total_and_estimated", async () => 
   expect(u.skills).toBe(0);
   expect(u.history).toBe(7);
   expect(u.toolResults).toBe(4);
-  expect(u.system).toBe(agent.buildSystemPrompt().length);
+  expect(u.system).toBe((await agent.buildSystemPromptAsync()).length);
   expect(u.totalChars).toBe(u.system + u.skills + u.history + u.toolResults);
   // 模型没报告用量：窗口未知、usedTokens 是估算并明确标记。
   expect(u.windowTokens).toBeNull();
@@ -415,7 +415,7 @@ test("ContextUsageTest.test_re_read_note_counts_as_system_not_history", async ()
     { role: "user", content: "普通问题" },
   ];
   const u = await agent.contextUsageAsync();
-  expect(u.system).toBe(agent.buildSystemPrompt().length + reRead.length);
+  expect(u.system).toBe((await agent.buildSystemPromptAsync()).length + reRead.length);
   expect(u.history).toBe("普通问题".length);
   expect(u.totalChars).toBe(u.system + u.skills + u.history + u.toolResults);
 });

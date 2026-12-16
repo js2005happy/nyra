@@ -1,5 +1,5 @@
 // tests/node/test-batch77-windows-pin.test.ts — 第 77 批子任务 E：
-// 第 72 批 windows CI 11 errors 的守卫。根因：gitHeadCommit 用
+// 第 72 批 windows CI 11 errors 的守卫。根因：当时 commit 解析用
 // --show-toplevel 输出与 realpathSync(dir) 做字符串相等比较，
 // Windows 上 git 输出正斜杠长名路径、dir 常是反斜杠 8.3 短名
 // （RUNNER~1），两侧拼写不归一恒判不等，commit pin 一律解析为
@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decideCommitPin, normalizeCommitSha } from "../../src/pluginPin.ts";
 import {
-  gitHeadCommit, gitHeadCommitAsync, gitProcessEnv, parseGitRepoRootProbe,
+  gitHeadCommitAsync, gitProcessEnv, parseGitRepoRootProbe,
 } from "../../src/plugins.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -91,17 +91,17 @@ test("Batch77WinPin.test_git_head_commit_root_subdir_nongit", async () => {
   git(dir, ["init", "-q"]);
   git(dir, ["commit", "-q", "--allow-empty", "-m", "v1"]);
   const head = git(dir, ["rev-parse", "HEAD"]);
-  // 仓库根：同步/async 都解析出确切 commit（windows CI 上此断言
+  // 仓库根：async 解析出确切 commit（windows CI 上此断言
   // 正是第 72 批实败的那条链路）。
-  expect(gitHeadCommit(dir)).toBe(head);
+  expect(await gitHeadCommitAsync(dir)).toBe(head);
   expect(await gitHeadCommitAsync(dir)).toBe(head);
   // 子目录：父仓库 commit 不冒充，仍回 null。
   const sub = join(dir, "bots", "demo-bot");
   mkdirSync(sub, { recursive: true });
-  expect(gitHeadCommit(sub)).toBeNull();
+  expect(await gitHeadCommitAsync(sub)).toBeNull();
   expect(await gitHeadCommitAsync(sub)).toBeNull();
   // 非 git 目录：null（调用方按来源种类决定是否 fail-closed）。
   const plain = mkdtempSync(join(tmpdir(), "nyra-b77-plain-"));
-  expect(gitHeadCommit(plain)).toBeNull();
+  expect(await gitHeadCommitAsync(plain)).toBeNull();
   expect(await gitHeadCommitAsync(plain)).toBeNull();
 });

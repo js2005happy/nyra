@@ -10,12 +10,10 @@
 // 2) skills/checkScript 生产 async 切换（第 78 批登记）：agent 主
 //    循环 buildSystemPromptAsync、路径触发 renderSkillAsync 已切；
 //    contextUsageAsync / runHeartbeatAsync / runDueHeartbeatsAsync /
-//    handleHeartbeatAsync / readSkillBodyAsync 已备。同步版仅兼容
-//    并登记 @deprecated：cli /context、gateway sessionView、cli
-//    守护轮询与 heartbeat 子命令、tools/workflow 的 read_skill
-//    仍同步调用（不在本批清单，改签名破其 tsc/契约）；其中
-//    contextUsage 与 readSkillBody 的渲染不开 execute，同步版不
-//    执行内联命令。守卫锁：生产路径走 async、同步调用只剩兼容层。
+//    handleHeartbeatAsync / readSkillBodyAsync 已备。同步版当时
+//    仅兼容并登记 @deprecated；第 82/83 批已全部退役删除
+//    （skills 五件 82 批、heartbeat/checkScript 四件 83 批）。
+//    守卫锁：生产路径走 async、同步调用清零。
 import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,9 +21,9 @@ import { join } from "node:path";
 import { Agent } from "../../src/agent.ts";
 import {
   addCheckScript, addHeartbeatMonitor, handleHeartbeatAsync,
-  runDueHeartbeatsAsync, runHeartbeat, runHeartbeatAsync,
+  runDueHeartbeatsAsync, runHeartbeatAsync,
 } from "../../src/heartbeat.ts";
-import { parseSkillText, readSkillBody, readSkillBodyAsync } from "../../src/skills.ts";
+import { parseSkillText, readSkillBodyAsync } from "../../src/skills.ts";
 import type { SpawnResult } from "../../src/checkScript.ts";
 
 const root = join(import.meta.dir, "..", "..");
@@ -51,27 +49,31 @@ test("生产路径走 async、同步版仅兼容（第 79 批切换守卫）", (
   expect(agent).toContain("await this.buildSystemPromptAsync(task, [], this.deferredNote)");
   expect(agent).toContain("await renderSkillAsync(s, renderOpts)");
   expect(agent).toContain("async contextUsageAsync(");
-  // 同步渲染只剩 buildSystemPrompt 一个 @deprecated 兼容包装
-  // （第 81 批同步 contextUsage 退役删除，计数 2→1）。
-  expect(count(agent, /\brenderSkillsWithinBudget\(/g)).toBe(1);
+  // 第 82 批：同步渲染兼容包装已全部退役删除（buildSystemPrompt
+  // 与 skills 同步版），agent 内同步调用清零。
+  expect(count(agent, /\brenderSkillsWithinBudget\(/g)).toBe(0);
   expect(count(agent, /\brenderSkill\(/g)).toBe(0);
-  expect(count(agent, /@deprecated 第 79 批/g)).toBeGreaterThanOrEqual(1);
+  expect(count(agent, /\.buildSystemPrompt\(/g)).toBe(0);
 
   const heartbeat = read("src/heartbeat.ts");
   expect(heartbeat).toContain("await runCheckScriptAsync(");
   expect(heartbeat).toContain("export async function runHeartbeatAsync(");
   expect(heartbeat).toContain("export async function runDueHeartbeatsAsync(");
   expect(heartbeat).toContain("export async function handleHeartbeatAsync(");
-  // 同步执行只剩兼容层两处（runHeartbeat / handleHeartbeat 的
-  // check-script run），cli 切 Async 版后退役。
-  expect(count(heartbeat, /\brunCheckScript\(/g)).toBe(2);
-  expect(count(heartbeat, /@deprecated 第 79 批/g)).toBeGreaterThanOrEqual(3);
+  // 第 83 批：heartbeat/checkScript 同步版已退役，同步调用清零；
+  // 第 91 批 runChecks 同步兼容定义标 @deprecated 登记保留（1 处）。
+  expect(count(heartbeat, /\brunCheckScript\(/g)).toBe(0);
+  expect(count(heartbeat, /\brunHeartbeat\(/g)).toBe(0);
+  expect(count(heartbeat, /@deprecated/g)).toBe(1);
 
   const skills = read("src/skills.ts");
   expect(skills).toContain("export async function readSkillBodyAsync(");
-  expect(count(skills, /@deprecated/g)).toBeGreaterThanOrEqual(4);
+  // 第 82 批：skills 同步版 @deprecated 兼容定义已退役清零。
+  expect(count(skills, /@deprecated/g)).toBe(0);
   const check = read("src/checkScript.ts");
-  expect(check).toContain("@deprecated 第 79 批：同步版仅兼容，新代码用 runCheckScriptAsync");
+  expect(check).toContain("export async function runCheckScriptAsync(");
+  expect(count(check, /@deprecated/g)).toBe(0);
+  expect(count(check, /\bspawnSync\(/g)).toBe(0);
 });
 
 class FakeProvider {
@@ -84,7 +86,7 @@ class FakeProvider {
   }
 }
 
-test("buildSystemPromptAsync/contextUsageAsync 与同步版逐字等价（含内联命令真执行）", async () => {
+test("buildSystemPromptAsync/contextUsageAsync 输出契约（含内联命令真执行）", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra-b79-home-"));
   const workdir = mkdtempSync(join(tmpdir(), "nyra-b79-wd-"));
   try {
@@ -92,10 +94,10 @@ test("buildSystemPromptAsync/contextUsageAsync 与同步版逐字等价（含内
     writeFileSync(join(home, "skills", "pr-summary.md"),
       "---\nname: pr-summary\ndescription: 汇总 PR 改动\nkeywords: pr, summary\n---\n分支: !`echo feature-branch`\n请汇总。\n");
     const agent = new Agent(new FakeProvider() as never, { workdir, home, mode: "full" });
-    const syncPrompt = agent.buildSystemPrompt("pr summary 汇总");
     const asyncPrompt = await agent.buildSystemPromptAsync("pr summary 汇总");
-    expect(syncPrompt).toContain("feature-branch");
-    expect(asyncPrompt).toBe(syncPrompt);
+    expect(asyncPrompt).toContain("feature-branch");
+    // 第 82 批同步版退役：两次 async 构建逐字一致（确定性不变）。
+    expect(await agent.buildSystemPromptAsync("pr summary 汇总")).toBe(asyncPrompt);
     // 第 81 批：同步 contextUsage 已退役，async 版断言四部分求和
     // 与技能全文占用（内联命令只读统计不开 execute，不含执行输出）。
     const asyncUsage = await agent.contextUsageAsync("pr summary 汇总");
@@ -109,12 +111,14 @@ test("buildSystemPromptAsync/contextUsageAsync 与同步版逐字等价（含内
   }
 }, 60000);
 
-test("readSkillBodyAsync 与同步版等价（默认不开 execute）", async () => {
+test("readSkillBodyAsync 输出契约（默认不开 execute）", async () => {
   const skill = parseSkillText(
     "---\nname: demo\ndescription: 演示\n---\n分支 !`echo feature-branch`",
     "/r/demo.md",
   );
-  expect(await readSkillBodyAsync([skill], "demo")).toBe(readSkillBody([skill], "demo"));
+  const body = await readSkillBodyAsync([skill], "demo");
+  expect(body).toContain("## Skill: demo");
+  expect(body).toContain("未执行：echo feature-branch");
   expect(await readSkillBodyAsync([skill], "不存在")).toBeNull();
 });
 
@@ -126,12 +130,12 @@ function heartbeatHome(): string {
   return home;
 }
 
-test("runHeartbeatAsync 与同步版判定等价且脚本逐条顺序执行", async () => {
+test("runHeartbeatAsync 判定与脚本逐条顺序执行", async () => {
   const syncHome = heartbeatHome();
   const asyncHome = heartbeatHome();
   try {
     const hit = (): SpawnResult => ({ status: 0, stdout: "disk 92%\n", stderr: "" });
-    const sync = runHeartbeat(syncHome, "nyra", { force: true, spawnFn: hit });
+    const sync = await runHeartbeatAsync(syncHome, "nyra", { force: true, spawnFn: hit });
     const order: string[] = [];
     const asyncHit = async (argv: string[]): Promise<SpawnResult> => {
       // 第一支故意慢：顺序执行下完成序仍是定义序，并行则会反。
@@ -152,7 +156,7 @@ test("runHeartbeatAsync 与同步版判定等价且脚本逐条顺序执行", as
   }
 }, 60000);
 
-test("handleHeartbeatAsync：check-script run 走 async、其余委托同步版", async () => {
+test("handleHeartbeatAsync：check-script run 与其余子命令", async () => {
   const home = heartbeatHome();
   try {
     expect(await handleHeartbeatAsync(["check-script", "run", "--agent", "nyra", "--name", "版本"], home)).toBe(0);

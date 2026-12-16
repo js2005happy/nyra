@@ -334,7 +334,9 @@ test("Batch55.test_same_instance_reentry_rejected", async () => {
   };
   const agent = new Agent(provider as never, { workdir, home, mode: "full", skillsDirs: [] });
   const first = agent.run("第一轮");
-  for (let i = 0; i < 50 && !releaseChat; i++) await flush();
+  // 第 88 批：run 首轮前有真 async IO（loadSoulAsync 等），微任务
+  // 冲刷不够，改宏任务轮询等 chat 被调到（截止 5 秒，断言不变）。
+  for (let i = 0; i < 500 && !releaseChat; i++) await new Promise((r) => setTimeout(r, 10));
   expect(releaseChat).not.toBeNull();
   const err = await agent.run("并发第二轮").catch((e: unknown) => e);
   expect(err).toBeInstanceOf(Error);

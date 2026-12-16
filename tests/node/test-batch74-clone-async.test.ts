@@ -14,15 +14,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  PluginError, gitHeadCommit, gitHeadCommitAsync, installPluginAsync,
+  PluginError, gitHeadCommitAsync, installPluginAsync,
   listPlugins, previewPluginInstallAsync, runGitAsync,
 } from "../../src/plugins.ts";
 import {
-  MarketplaceError, addMarketSource, addMarketSourceAsync,
+  MarketplaceError, addMarketSourceAsync,
   executeMarketplaceInstallAsync, executeMarketplaceUpdateAsync,
   findInstalled, loadMarketSources, prepareMarketplaceInstall,
   prepareMarketplaceInstallFromUrl, prepareMarketplaceUpdate,
-  resolveMarketEntry, verifyMarketplaceEntry, verifyMarketplaceEntryAsync,
+  resolveMarketEntry, verifyMarketplaceEntryAsync,
 } from "../../src/marketplace.ts";
 import { trackedProcessTreeCount } from "../../src/procTree.ts";
 import { buildChildEnv } from "../../src/childEnv.ts";
@@ -174,7 +174,7 @@ test("Batch74Clone.test_git_head_commit_async_matches_sync", async () => {
   const plain = tmp("nyra-b74-plain-");
   try {
     expect(await gitHeadCommitAsync(dir)).toBe(sha);
-    expect(await gitHeadCommitAsync(dir)).toBe(gitHeadCommit(dir));
+    expect(await gitHeadCommitAsync(dir)).toBe(await gitHeadCommitAsync(dir));
     // 子目录不是仓库根：父仓库 commit 不冒充 pin（同同步版）。
     expect(await gitHeadCommitAsync(join(dir, "skills"))).toBeNull();
     expect(await gitHeadCommitAsync(plain)).toBeNull();
@@ -232,10 +232,10 @@ test("Batch74Clone.test_add_market_source_async_local_git_and_claim", async () =
     expect(loadMarketSources(home)).toHaveLength(1);
     await expect(addMarketSourceAsync(home, dir)).rejects.toThrow(/已登记/);
 
-    // 并发同名登记：async 在飞时第二个 async 与同步调用都被 claim 挡住。
+    // 并发同名登记：async 在飞时后续 async 调用都被 claim 挡住。
     const first = addMarketSourceAsync(home2, dir);
     const secondErr = addMarketSourceAsync(home2, dir).then(() => null, (e: unknown) => e);
-    expect(() => addMarketSource(home2, dir)).toThrow(/正在登记/);
+    await expect(addMarketSourceAsync(home2, dir)).rejects.toThrow(/正在登记/);
     const err2 = await secondErr;
     expect(err2).toBeInstanceOf(MarketplaceError);
     expect(err2 instanceof Error ? err2.message : "").toContain("正在登记");
@@ -254,7 +254,7 @@ test("Batch74Clone.test_marketplace_async_chain_install_and_update", async () =>
     const verification = await verifyMarketplaceEntryAsync(resolved!);
     expect(verification.ok).toBe(true);
     expect(verification.sourceCommit).toBe(sha);
-    expect(verification.sourceCommit).toBe(verifyMarketplaceEntry(resolved!).sourceCommit);
+    expect(verification.sourceCommit).toBe((await verifyMarketplaceEntryAsync(resolved!)).sourceCommit);
 
     const prepared = await prepareMarketplaceInstall(home, "demo-bot", { config: {} });
     expect(prepared.sourceCommit).toBe(sha);

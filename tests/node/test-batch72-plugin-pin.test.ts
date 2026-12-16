@@ -13,13 +13,13 @@ import {
   decideCommitPin, normalizeCommitSha, sanitizeSignaturePin,
 } from "../../src/pluginPin.ts";
 import {
-  PluginError, installPlugin, previewPluginInstallAsync, listPlugins, verifyPlugin,
+  PluginError, installPluginAsync, previewPluginInstallAsync, listPlugins, verifyPlugin,
   setPluginStatus, pluginSkillDirs, pluginsDir, telemetryPath,
 } from "../../src/plugins.ts";
 import {
-  MarketplaceError, addMarketSource, prepareMarketplaceInstall,
-  prepareMarketplaceInstallFromUrl, executeMarketplaceInstall,
-  prepareMarketplaceUpdate, executeMarketplaceUpdate,
+  MarketplaceError, addMarketSourceAsync, prepareMarketplaceInstall,
+  prepareMarketplaceInstallFromUrl, executeMarketplaceInstallAsync,
+  prepareMarketplaceUpdate, executeMarketplaceUpdateAsync,
   marketEntryContentHash, findInstalled, loadMarketSources,
 } from "../../src/marketplace.ts";
 
@@ -112,7 +112,7 @@ test("Batch72Pin.test_git_plugin_install_records_pin_and_preview_shows_it", asyn
   expect(preview.commit).toBe(sha);
   expect(preview.pinnedCommit).toBeNull();
   expect(preview.pinWillUpdate).toBe(false);
-  const res = installPlugin(home, dir, { expectedTreeHash: preview.treeHash, expectedCommit: preview.commit });
+  const res = await installPluginAsync(home, dir, { expectedTreeHash: preview.treeHash, expectedCommit: preview.commit });
   expect(res.commit).toBe(sha);
   expect(res.pinUpdated).toBe(false);
   const rec = listPlugins(home)[0]!;
@@ -121,19 +121,19 @@ test("Batch72Pin.test_git_plugin_install_records_pin_and_preview_shows_it", asyn
   expect(rec.pin?.source_kind).toBe("local");
   expect(rec.tree_hash).toBe(res.treeHash);
   // 同 commit 重装：match，不算 pin 更新。
-  const again = installPlugin(home, dir);
+  const again = await installPluginAsync(home, dir);
   expect(again.pinUpdated).toBe(false);
 });
 
 test("Batch72Pin.test_new_commit_rejected_until_preview_confirm", async () => {
   const home = tmp("nyra-b72-home-");
   const { dir, sha } = makeGitPlugin();
-  installPlugin(home, dir);
+  await installPluginAsync(home, dir);
   const sha2 = commitPluginV2(dir);
   expect(sha2).not.toBe(sha);
   // 直接重装（无预览绑定）：pin 不一致拒绝，旧记录不动。
-  expect(() => installPlugin(home, dir)).toThrow(PluginError);
-  expect(() => installPlugin(home, dir)).toThrow(/commit 已变/);
+  await expect(installPluginAsync(home, dir)).rejects.toThrow(PluginError);
+  await expect(installPluginAsync(home, dir)).rejects.toThrow(/commit 已变/);
   expect(listPlugins(home)[0]!.version).toBe("1.0.0");
   expect(listPlugins(home)[0]!.commit).toBe(sha);
   // 预览明示 pin 将更新；确认绑定后放行并更新 pin。
@@ -141,30 +141,30 @@ test("Batch72Pin.test_new_commit_rejected_until_preview_confirm", async () => {
   expect(preview.commit).toBe(sha2);
   expect(preview.pinnedCommit).toBe(sha);
   expect(preview.pinWillUpdate).toBe(true);
-  const res = installPlugin(home, dir, { expectedTreeHash: preview.treeHash, expectedCommit: preview.commit });
+  const res = await installPluginAsync(home, dir, { expectedTreeHash: preview.treeHash, expectedCommit: preview.commit });
   expect(res.pinUpdated).toBe(true);
   expect(listPlugins(home)[0]!.commit).toBe(sha2);
   expect(listPlugins(home)[0]!.version).toBe("1.1.0");
 });
 
-test("Batch72Pin.test_expected_commit_mismatch_rejected_even_with_force", () => {
+test("Batch72Pin.test_expected_commit_mismatch_rejected_even_with_force", async () => {
   const home = tmp("nyra-b72-home-");
   const { dir } = makeGitPlugin();
-  installPlugin(home, dir);
+  await installPluginAsync(home, dir);
   commitPluginV2(dir);
-  expect(() => installPlugin(home, dir, { force: true, expectedCommit: SHA_A })).toThrow(/与确认预览时不一致/);
+  await expect(installPluginAsync(home, dir, { force: true, expectedCommit: SHA_A })).rejects.toThrow(/与确认预览时不一致/);
 });
 
-test("Batch72Pin.test_pin_cleared_only_with_force", () => {
+test("Batch72Pin.test_pin_cleared_only_with_force", async () => {
   const home = tmp("nyra-b72-home-");
   const { dir, sha } = makeGitPlugin();
-  installPlugin(home, dir);
+  await installPluginAsync(home, dir);
   // 换成本地非 git 目录（同名同版）：pin 会被清掉，默认拒绝。
   const plain = tmp("nyra-b72-plain-");
   writePlugin(plain, "1.0.0");
-  expect(() => installPlugin(home, plain)).toThrow(/清掉 pin/);
+  await expect(installPluginAsync(home, plain)).rejects.toThrow(/清掉 pin/);
   expect(listPlugins(home)[0]!.commit).toBe(sha);
-  const res = installPlugin(home, plain, { force: true });
+  const res = await installPluginAsync(home, plain, { force: true });
   expect(res.commit).toBeNull();
   expect(res.pinUpdated).toBe(true);
   expect(listPlugins(home)[0]!.commit).toBeNull();
@@ -173,10 +173,10 @@ test("Batch72Pin.test_pin_cleared_only_with_force", () => {
 
 // ---- 加载/启用完整性复检 ----
 
-test("Batch72Pin.test_tampered_plugin_not_loaded_and_cannot_enable", () => {
+test("Batch72Pin.test_tampered_plugin_not_loaded_and_cannot_enable", async () => {
   const home = tmp("nyra-b72-home-");
   const { dir } = makeGitPlugin();
-  installPlugin(home, dir);
+  await installPluginAsync(home, dir);
   expect(pluginSkillDirs(home).length).toBe(1);
   const installed = join(pluginsDir(home), "demo-plugin", "skills", "alpha-skill.md");
   writeFileSync(installed, skillFile("alpha-skill", "被篡改的指令。"), "utf-8");
@@ -192,10 +192,10 @@ test("Batch72Pin.test_tampered_plugin_not_loaded_and_cannot_enable", () => {
   expect(listPlugins(home)[0]!.status).toBe("disabled");
 });
 
-test("Batch72Pin.test_extra_unlisted_skill_file_rejected_at_load", () => {
+test("Batch72Pin.test_extra_unlisted_skill_file_rejected_at_load", async () => {
   const home = tmp("nyra-b72-home-");
   const { dir } = makeGitPlugin();
-  installPlugin(home, dir);
+  await installPluginAsync(home, dir);
   // 安装目录里塞一个从未确认过的技能文件：verify 报 extra，加载拒绝。
   writeFileSync(join(pluginsDir(home), "demo-plugin", "skills", "sneaky-skill.md"), skillFile("sneaky-skill"), "utf-8");
   const v = verifyPlugin(home, "demo-plugin");
@@ -204,10 +204,10 @@ test("Batch72Pin.test_extra_unlisted_skill_file_rejected_at_load", () => {
   expect(pluginSkillDirs(home)).toEqual([]);
 });
 
-test("Batch72Pin.test_symlink_swap_counts_as_modified", () => {
+test("Batch72Pin.test_symlink_swap_counts_as_modified", async () => {
   const home = tmp("nyra-b72-home-");
   const { dir } = makeGitPlugin();
-  installPlugin(home, dir);
+  await installPluginAsync(home, dir);
   const installed = join(pluginsDir(home), "demo-plugin", "skills", "alpha-skill.md");
   const outside = join(tmp("nyra-b72-out-"), "alpha-skill.md");
   writeFileSync(outside, skillFile("alpha-skill"), "utf-8"); // 内容相同也不许借道
@@ -223,16 +223,16 @@ test("Batch72Pin.test_symlink_swap_counts_as_modified", () => {
   expect(pluginSkillDirs(home)).toEqual([]);
 });
 
-test("Batch72Pin.test_held_modified_still_loads", () => {
+test("Batch72Pin.test_held_modified_still_loads", async () => {
   const home = tmp("nyra-b72-home-");
   const v1 = tmp("nyra-b72-plain-");
   writePlugin(v1, "1.0.0");
-  installPlugin(home, v1);
+  await installPluginAsync(home, v1);
   const installed = join(pluginsDir(home), "demo-plugin", "skills", "alpha-skill.md");
   writeFileSync(installed, skillFile("alpha-skill", "用户手改。"), "utf-8");
   const v2 = tmp("nyra-b72-plain-");
   writePlugin(v2, "1.1.0", "第二版。");
-  const res = installPlugin(home, v2);
+  const res = await installPluginAsync(home, v2);
   expect(res.keptModified).toContain("skills/alpha-skill.md");
   // held 是用户自己的改动保留，不是篡改：照常加载。
   expect(verifyPlugin(home, "demo-plugin").ok).toBe(true);
@@ -241,7 +241,7 @@ test("Batch72Pin.test_held_modified_still_loads", () => {
 
 // ---- 市场条目声明一致性 ----
 
-function seedBotSource(home: string, entryExtra: Record<string, unknown> = {}, opts: { gitRepo?: boolean } = {}): { srcDir: string; botDir: string } {
+async function seedBotSource(home: string, entryExtra: Record<string, unknown> = {}, opts: { gitRepo?: boolean } = {}): Promise<{ srcDir: string; botDir: string }> {
   const srcDir = tmp("nyra-b72-market-");
   const botDir = join(srcDir, "bots", "demo-bot");
   mkdirSync(join(botDir, "skills"), { recursive: true });
@@ -265,14 +265,14 @@ function seedBotSource(home: string, entryExtra: Record<string, unknown> = {}, o
     git(srcDir, ["add", "-A"]);
     git(srcDir, ["commit", "-qm", "market v1"]);
   }
-  addMarketSource(home, srcDir);
+  await addMarketSourceAsync(home, srcDir);
   return { srcDir, botDir };
 }
 
 test("Batch72Pin.test_market_declared_commit_and_hash_match_installs_and_pins", async () => {
   const home = tmp("nyra-b72-home-");
   // 先不带声明建源算内容哈希，再把声明写进索引并提交，commit 即 HEAD。
-  const { srcDir, botDir } = seedBotSource(home, {}, { gitRepo: true });
+  const { srcDir, botDir } = await seedBotSource(home, {}, { gitRepo: true });
   const contentHash = marketEntryContentHash({
     entry: { id: "demo-bot", kind: "bot", name: "demo-bot", version: "0.1.0", path: "bots/demo-bot" },
     source: { name: "x", kind: "local", path: srcDir, added_at: "" },
@@ -291,7 +291,7 @@ test("Batch72Pin.test_market_declared_commit_and_hash_match_installs_and_pins", 
   const prepared = await prepareMarketplaceInstall(home, "demo-bot", { config: {} });
   expect(prepared.sourceCommit).toBe(head);
   expect(prepared.contentHash).toBe(contentHash);
-  const res = executeMarketplaceInstall(home, prepared);
+  const res = await executeMarketplaceInstallAsync(home, prepared);
   expect(res.installed.source_commit).toBe(head);
   expect(res.installed.entry_commit).toBe(head);
   expect(res.installed.content_hash).toBe(contentHash);
@@ -299,39 +299,39 @@ test("Batch72Pin.test_market_declared_commit_and_hash_match_installs_and_pins", 
 
 test("Batch72Pin.test_market_declared_commit_mismatch_rejected", async () => {
   const home = tmp("nyra-b72-home-");
-  seedBotSource(home, { commit: SHA_A }, { gitRepo: true });
+  await seedBotSource(home, { commit: SHA_A }, { gitRepo: true });
   await expect(prepareMarketplaceInstall(home, "demo-bot", { config: {} })).rejects.toThrow(/不一致/);
 });
 
 test("Batch72Pin.test_market_declared_commit_unverifiable_rejected", async () => {
   const home = tmp("nyra-b72-home-");
   // 源不是 git 仓库却声明 commit：核实不了，fail-closed。
-  seedBotSource(home, { commit: SHA_A });
+  await seedBotSource(home, { commit: SHA_A });
   await expect(prepareMarketplaceInstall(home, "demo-bot", { config: {} })).rejects.toThrow(/核实不了/);
 });
 
 test("Batch72Pin.test_market_declared_hash_mismatch_rejected", async () => {
   const home = tmp("nyra-b72-home-");
-  seedBotSource(home, { sha256: "c".repeat(64) });
+  await seedBotSource(home, { sha256: "c".repeat(64) });
   await expect(prepareMarketplaceInstall(home, "demo-bot", { config: {} })).rejects.toThrow(/内容哈希/);
 });
 
 test("Batch72Pin.test_market_content_swapped_after_prepare_rejected", async () => {
   const home = tmp("nyra-b72-home-");
-  const { botDir } = seedBotSource(home);
+  const { botDir } = await seedBotSource(home);
   const prepared = await prepareMarketplaceInstall(home, "demo-bot", { config: {} });
   // 确认后源内容被换：execute 复核拒绝，什么都不装。
   writeFileSync(join(botDir, "skills", "demo-skill.md"), skillFile("demo-skill", "确认后偷换。"));
-  expect(() => executeMarketplaceInstall(home, prepared)).toThrow(MarketplaceError);
-  expect(() => executeMarketplaceInstall(home, prepared)).toThrow(/与确认时不一致/);
+  await expect(executeMarketplaceInstallAsync(home, prepared)).rejects.toThrow(MarketplaceError);
+  await expect(executeMarketplaceInstallAsync(home, prepared)).rejects.toThrow(/与确认时不一致/);
   expect(findInstalled(home, "demo-bot")).toBeNull();
 });
 
 test("Batch72Pin.test_market_same_version_drift_needs_confirmed_update", async () => {
   const home = tmp("nyra-b72-home-");
-  const { botDir } = seedBotSource(home);
+  const { botDir } = await seedBotSource(home);
   const prepared = await prepareMarketplaceInstall(home, "demo-bot", { config: {} });
-  executeMarketplaceInstall(home, prepared);
+  await executeMarketplaceInstallAsync(home, prepared);
   const before = findInstalled(home, "demo-bot")!;
   expect(before.content_hash).toBeTruthy();
   // 同版本号、内容漂移：不再静默当最新版，走确认更新 pin。
@@ -339,7 +339,7 @@ test("Batch72Pin.test_market_same_version_drift_needs_confirmed_update", async (
   const plan = await prepareMarketplaceUpdate(home, "demo-bot", { config: {} });
   expect(plan.needsUpdate).toBe(true);
   expect(plan.planLines.join("\n")).toContain("版本号没变");
-  const res = executeMarketplaceUpdate(home, plan);
+  const res = await executeMarketplaceUpdateAsync(home, plan);
   expect(res.updated).toBe(true);
   const after = findInstalled(home, "demo-bot")!;
   expect(after.content_hash).toBeTruthy();
@@ -349,9 +349,9 @@ test("Batch72Pin.test_market_same_version_drift_needs_confirmed_update", async (
   expect(plan2.needsUpdate).toBe(false);
 });
 
-test("Batch72Pin.test_market_local_git_source_records_commit", () => {
+test("Batch72Pin.test_market_local_git_source_records_commit", async () => {
   const home = tmp("nyra-b72-home-");
-  const { srcDir } = seedBotSource(home, {}, { gitRepo: true });
+  const { srcDir } = await seedBotSource(home, {}, { gitRepo: true });
   const head = git(srcDir, ["rev-parse", "HEAD"]);
   expect(loadMarketSources(home)[0]!.commit).toBe(head);
 });
@@ -373,7 +373,7 @@ test("Batch72Pin.test_market_url_install_pins_cloned_commit", async () => {
   const prepared = await prepareMarketplaceInstallFromUrl(home, pathToFileURL(repo).href, { config: {} });
   try {
     expect(prepared.sourceCommit).toBe(head);
-    const res = executeMarketplaceInstall(home, prepared);
+    const res = await executeMarketplaceInstallAsync(home, prepared);
     expect(res.installed.source_commit).toBe(head);
     expect(res.installed.content_hash).toBeTruthy();
     expect(existsSync(join(home, "plugins", "url-bot", "bot.json"))).toBe(true);

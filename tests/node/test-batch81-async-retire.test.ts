@@ -52,11 +52,11 @@ test("read_skill 生产渲染切 async：tools/workflow 无同步调用", () => 
   const workflow = read("src/workflow.ts");
   expect(workflow).toContain("await readSkillBodyAsync(skills, step.skill ?? \"\")");
   expect(count(workflow, /\breadSkillBody\(/g)).toBe(0);
-  // 全 src 同步 readSkillBody 只剩 skills.ts 的 @deprecated 定义一处，
-  // 生产代码禁止新同步调用（新调用会让本断言变红）。
+  // 第 82 批：同步 readSkillBody 定义已退役删除，全 src 清零
+  // （生产代码禁止新同步调用，新调用会让本断言变红）。
   const hits = srcFiles().filter((f) => /\breadSkillBody\(/.test(read(f)));
-  expect(hits).toEqual(["src/skills.ts"]);
-  expect(count(read("src/skills.ts"), /\breadSkillBody\(/g)).toBe(1);
+  expect(hits).toEqual([]);
+  expect(count(read("src/skills.ts"), /\breadSkillBody\(/g)).toBe(0);
 });
 
 test("同步 sessionView/contextUsage 退役：生产 grep 清零", () => {

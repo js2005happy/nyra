@@ -14,11 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decidePinnedFetch, diffMarketIndexPins } from "../../src/pluginPin.ts";
 import {
-  PluginError, formatPluginInstallPreview, installPlugin, installPluginAsync,
+  PluginError, formatPluginInstallPreview, installPluginAsync,
   listPlugins, lockPath, pluginsDir, previewPluginInstallAsync,
 } from "../../src/plugins.ts";
 import {
-  MarketplaceError, addMarketSource, executeMarketplaceInstall, findInstalled,
+  MarketplaceError, addMarketSourceAsync, executeMarketplaceInstallAsync, findInstalled,
   formatMarketSourceRefresh, loadMarketSources, marketplaceSourcesDir,
   prepareMarketplaceInstall, refreshMarketSourceAsync,
   saveMarketSources,
@@ -121,11 +121,11 @@ test("Batch78PinFetch.test_fetch_pinned_old_version_after_upstream_moves", async
   const home = tmp("nyra-b78-home-");
   const { dir, sha: sha1 } = makeGitPlugin();
   try {
-    const first = installPlugin(home, dir);
+    const first = await installPluginAsync(home, dir);
     expect(first.commit).toBe(sha1);
     // 上游前进到 v2：普通重装撞 pin 不一致拒绝（第 72 批口径不变）。
     const sha2 = commitPluginV2(dir);
-    expect(() => installPlugin(home, dir)).toThrow(/拒绝静默更新 pin/);
+    await expect(installPluginAsync(home, dir)).rejects.toThrow(/拒绝静默更新 pin/);
     // 按 pin 拉回旧版：预览看到的是 v1、pin 不更新、摘要明示。
     const preview = await previewPluginInstallAsync(dir, home, { fetchCommit: sha1 });
     expect(preview.version).toBe("1.0.0");
@@ -134,7 +134,7 @@ test("Batch78PinFetch.test_fetch_pinned_old_version_after_upstream_moves", async
     expect(preview.pinnedCommit).toBe(sha1);
     expect(preview.pinWillUpdate).toBe(false);
     expect(formatPluginInstallPreview(preview)).toContain("按 pin 拉取");
-    const res = installPlugin(home, dir, {
+    const res = await installPluginAsync(home, dir, {
       fetchCommit: sha1, expectedTreeHash: preview.treeHash, expectedCommit: preview.commit,
     });
     expect(res.version).toBe("1.0.0");
@@ -173,19 +173,19 @@ test("Batch78PinFetch.test_fetch_pinned_fail_closed_cases", async () => {
   const { dir, sha: sha1 } = makeGitPlugin();
   const plain = tmp("nyra-b78-plain-");
   try {
-    installPlugin(home, dir);
+    await installPluginAsync(home, dir);
     commitPluginV2(dir);
     // 仓库里没有的 SHA：拉不到就拒绝，不改装 HEAD，记录不变。
-    expect(() => installPlugin(home, dir, { fetchCommit: SHA_A })).toThrow(PluginError);
-    expect(() => installPlugin(home, dir, { fetchCommit: SHA_A })).toThrow(/按 pin 拉取失败/);
+    await expect(installPluginAsync(home, dir, { fetchCommit: SHA_A })).rejects.toThrow(PluginError);
+    await expect(installPluginAsync(home, dir, { fetchCommit: SHA_A })).rejects.toThrow(/按 pin 拉取失败/);
     expect(listPlugins(home)[0]!.commit).toBe(sha1);
     expect(listPlugins(home)[0]!.version).toBe("1.0.0");
     // 分支名/短 SHA 不是确切 pin，拉取前拒绝。
-    expect(() => installPlugin(home, dir, { fetchCommit: "main" })).toThrow(/确切 commit SHA/);
+    await expect(installPluginAsync(home, dir, { fetchCommit: "main" })).rejects.toThrow(/确切 commit SHA/);
     await expect(previewPluginInstallAsync(dir, home, { fetchCommit: sha1.slice(0, 12) })).rejects.toThrow(/确切 commit SHA/);
     // 非 git 本地目录没有旧版可拉，拒绝拿当前内容冒充。
     writePlugin(plain, "1.0.0");
-    expect(() => installPlugin(home, plain, { fetchCommit: sha1 })).toThrow(/只支持 git 来源/);
+    await expect(installPluginAsync(home, plain, { fetchCommit: sha1 })).rejects.toThrow(/只支持 git 来源/);
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
@@ -193,35 +193,35 @@ test("Batch78PinFetch.test_fetch_pinned_fail_closed_cases", async () => {
   }
 });
 
-test("Batch78PinFetch.test_fetch_pinned_tree_hash_mismatch_rejected", () => {
+test("Batch78PinFetch.test_fetch_pinned_tree_hash_mismatch_rejected", async () => {
   const home = tmp("nyra-b78-home-");
   const { dir, sha: sha1 } = makeGitPlugin();
   try {
-    installPlugin(home, dir);
+    await installPluginAsync(home, dir);
     commitPluginV2(dir);
     // 账本 tree_hash 被改：同 SHA 拉回的内容与 pin 记录对不上，拒绝。
     const lock = JSON.parse(readFileSync(lockPath(home), "utf-8"));
     lock.plugins["demo-plugin"].tree_hash = "d".repeat(64);
     writeFileSync(lockPath(home), JSON.stringify(lock, null, 2), "utf-8");
-    expect(() => installPlugin(home, dir, { fetchCommit: sha1 })).toThrow(/内容树哈希与 pin 记录不一致/);
+    await expect(installPluginAsync(home, dir, { fetchCommit: sha1 })).rejects.toThrow(/内容树哈希与 pin 记录不一致/);
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("Batch78PinFetch.test_fetch_pinned_rollback_still_needs_force_for_downgrade", () => {
+test("Batch78PinFetch.test_fetch_pinned_rollback_still_needs_force_for_downgrade", async () => {
   const home = tmp("nyra-b78-home-");
   const { dir, sha: sha1 } = makeGitPlugin();
   try {
-    installPlugin(home, dir);
+    await installPluginAsync(home, dir);
     const sha2 = commitPluginV2(dir);
     // 显式升级到 v2，pin 跟到 sha2。
-    const up = installPlugin(home, dir, { force: true });
+    const up = await installPluginAsync(home, dir, { force: true });
     expect(up.commit).toBe(sha2);
     // 回滚旧版是降级：fetchCommit 不豁免守卫，无 --force 拒绝。
-    expect(() => installPlugin(home, dir, { fetchCommit: sha1 })).toThrow(/降级请加 --force/);
-    const back = installPlugin(home, dir, { fetchCommit: sha1, force: true });
+    await expect(installPluginAsync(home, dir, { fetchCommit: sha1 })).rejects.toThrow(/降级请加 --force/);
+    const back = await installPluginAsync(home, dir, { fetchCommit: sha1, force: true });
     expect(back.version).toBe("1.0.0");
     expect(back.commit).toBe(sha1);
     expect(listPlugins(home)[0]!.pin?.commit).toBe(sha1);
@@ -233,7 +233,7 @@ test("Batch78PinFetch.test_fetch_pinned_rollback_still_needs_force_for_downgrade
 
 // ---- 市场源 refresh ----
 
-function seedMarket(home: string): { srcDir: string; botDir: string; head: string; name: string } {
+async function seedMarket(home: string): Promise<{ srcDir: string; botDir: string; head: string; name: string }> {
   const srcDir = tmp("nyra-b78-market-");
   const botDir = join(srcDir, "bots", "demo-bot");
   mkdirSync(join(botDir, "skills"), { recursive: true });
@@ -254,20 +254,20 @@ function seedMarket(home: string): { srcDir: string; botDir: string; head: strin
   git(srcDir, ["init", "-q"]);
   git(srcDir, ["add", "-A"]);
   git(srcDir, ["commit", "-qm", "market v1"]);
-  const source = addMarketSource(home, srcDir);
+  const source = await addMarketSourceAsync(home, srcDir);
   return { srcDir, botDir, head: git(srcDir, ["rev-parse", "HEAD"]), name: source.name };
 }
 
 test("Batch78PinFetch.test_market_refresh_reports_drift_without_touching_installed_pin", async () => {
   const home = tmp("nyra-b78-home-");
-  const { srcDir, botDir, head: head1, name } = seedMarket(home);
+  const { srcDir, botDir, head: head1, name } = await seedMarket(home);
   try {
     // 登记时存了清单快照与源 commit。
     const registered = loadMarketSources(home)[0]!;
     expect(registered.commit).toBe(head1);
     expect(registered.index_snapshot?.map((e) => e.id)).toEqual(["demo-bot"]);
     const prepared = await prepareMarketplaceInstall(home, "demo-bot", { config: {} });
-    executeMarketplaceInstall(home, prepared);
+    await executeMarketplaceInstallAsync(home, prepared);
     const installedBefore = findInstalled(home, "demo-bot")!;
     expect(installedBefore.source_commit).toBe(head1);
 
@@ -325,7 +325,7 @@ test("Batch78PinFetch.test_market_refresh_reports_drift_without_touching_install
 
 test("Batch78PinFetch.test_market_refresh_no_drift_and_unknown_source", async () => {
   const home = tmp("nyra-b78-home-");
-  const { srcDir, name } = seedMarket(home);
+  const { srcDir, name } = await seedMarket(home);
   try {
     const result = await refreshMarketSourceAsync(home, name);
     expect(result.commitChanged).toBe(false);
@@ -343,7 +343,7 @@ test("Batch78PinFetch.test_market_refresh_no_drift_and_unknown_source", async ()
 
 test("Batch78PinFetch.test_market_refresh_invalid_index_rejected_registry_untouched", async () => {
   const home = tmp("nyra-b78-home-");
-  const { srcDir, head: head1, name } = seedMarket(home);
+  const { srcDir, head: head1, name } = await seedMarket(home);
   try {
     writeFileSync(join(srcDir, "index.json"), "{ 不是合法 json", "utf-8");
     await expect(refreshMarketSourceAsync(home, name)).rejects.toThrow(/清单无效，拒绝更新/);
