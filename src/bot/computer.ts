@@ -45,7 +45,8 @@
 // teamHandover async 面经 binding、本文件 CLI handler）；依赖面补
 // Async 双生并在双生内改调（keystore 五件 Async、RunStore
 // appendEventAsync、rotateLedgerIfNeededAsync；合并 fsync 登记只是
-// 定时器、无同步 IO，仍同步小段）。残余（同步上下文保留，守卫钉死）：
+// 定时器、无同步 IO，仍同步小段；第 94 批起 async 登记改调
+// scheduleCoalescedFsyncAsync、到期 async 刷盘）。残余（同步上下文保留，守卫钉死）：
 // 本文件同步定义内部互调、BotRunner 构造器经 resolveBotComputer、
 // botScreen/botTakeover/teamHandover 同步公开定义内部互调、Bot
 // 同步状态显示面——同步签名无法 await，删/翻须先确认无外部同步
@@ -67,7 +68,7 @@ import {
   getFileKey, getFileKeyAsync, keyStatus, keyStatusAsync, openVault, openVaultAsync,
   removeKey, removeKeyAsync, setKey, setKeyAsync,
 } from "../keystore.ts";
-import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
+import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "../fsyncCoalesce.ts";
 import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "../resourceLimits.ts";
 
 export class ComputerError extends Error {
@@ -1097,7 +1098,8 @@ export function recordComputerActivity(home: string, input: RecordActivityInput)
 
 /**
  * recordComputerActivity 的 async 等价（第 88 批）：append 走 fs/promises；
- * 第 89 批分段轮转/运行事件镜像走 Async 面（合并 fsync 登记只是定时器）。
+ * 第 89 批分段轮转/运行事件镜像走 Async 面；第 94 批起合并 fsync
+ * 走 Async 登记/刷盘面（不 await，失败 stderr 明示）。
  */
 export async function recordComputerActivityAsync(home: string, input: RecordActivityInput): Promise<ComputerActivity> {
   const activity = buildComputerActivity(input);
@@ -1112,7 +1114,7 @@ export async function recordComputerActivityAsync(home: string, input: RecordAct
   } finally {
     await fh.close();
   }
-  scheduleCoalescedFsync(path);
+  void scheduleCoalescedFsyncAsync(path);
   if (process.platform !== "win32") {
     try { await chmodAsync(path, 0o600); } catch { /* ignore */ }
   }

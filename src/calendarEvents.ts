@@ -14,6 +14,10 @@ import {
   closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync,
   readFileSync, renameSync, writeSync,
 } from "node:fs";
+import {
+  copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { nyraHome } from "./tasks.ts";
 
@@ -68,17 +72,56 @@ function atomicWriteJson0600(path: string, data: unknown): void {
   renameSync(tmp, path);
 }
 
+async function backupCorruptAsync(path: string): Promise<void> {
+  try {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  } catch { /* ignore */ }
+}
+
+async function atomicWriteJson0600Async(path: string, data: unknown): Promise<void> {
+  await mkdirAsync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2), "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+}
+
+/** 日历账本解码核（第 94 批抽出，sync/async 共用）：版本/形状不对回空、
+ * 逐条过滤无效事件，口径与同步版逐字一致（顶层 null 时抛错走损坏备份）。 */
+function decodeCalendarEvents(raw: Partial<CalendarEventsData>): CalendarEvent[] {
+  if (raw.version !== 1 || !Array.isArray(raw.events)) return [];
+  return raw.events.filter((e): e is CalendarEvent =>
+    !!e && typeof e.id === "string" && typeof e.title === "string"
+    && typeof e.start === "string" && !Number.isNaN(Date.parse(e.start)));
+}
+
 export function loadCalendarEvents(home: string): CalendarEvent[] {
   const p = calendarEventsPath(home);
   if (!existsSync(p)) return [];
   try {
-    const raw = JSON.parse(readFileSync(p, "utf-8")) as Partial<CalendarEventsData>;
-    if (raw.version !== 1 || !Array.isArray(raw.events)) return [];
-    return raw.events.filter((e): e is CalendarEvent =>
-      !!e && typeof e.id === "string" && typeof e.title === "string"
-      && typeof e.start === "string" && !Number.isNaN(Date.parse(e.start)));
+    return decodeCalendarEvents(JSON.parse(readFileSync(p, "utf-8")) as Partial<CalendarEventsData>);
   } catch {
     backupCorrupt(p);
+    return [];
+  }
+}
+
+/** loadCalendarEvents 的 async 等价（第 94 批）：不存在回空、损坏备份后回空。 */
+export async function loadCalendarEventsAsync(home: string): Promise<CalendarEvent[]> {
+  const p = calendarEventsPath(home);
+  try {
+    return decodeCalendarEvents(JSON.parse(await readFileAsync(p, "utf-8")) as Partial<CalendarEventsData>);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    await backupCorruptAsync(p);
     return [];
   }
 }
@@ -94,6 +137,11 @@ function pruneEvents(events: CalendarEvent[], now = Date.now()): CalendarEvent[]
 
 export function saveCalendarEvents(home: string, events: CalendarEvent[]): void {
   atomicWriteJson0600(calendarEventsPath(home), { version: 1, events: pruneEvents(events) } as CalendarEventsData);
+}
+
+/** saveCalendarEvents 的 async 等价（第 94 批）：剪枝核共用、原子写走 promises。 */
+export async function saveCalendarEventsAsync(home: string, events: CalendarEvent[]): Promise<void> {
+  await atomicWriteJson0600Async(calendarEventsPath(home), { version: 1, events: pruneEvents(events) } as CalendarEventsData);
 }
 
 function newEventId(): string {

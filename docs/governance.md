@@ -3784,3 +3784,72 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   但单测默认 30s 上限先到（windows 慢盘 fsync 高）；
   该测试与同类 8 路并发锁测试（batch86/90/91/92 契约）
   显式单测超时 90_000ms，断言/互斥语义不变，待 CI 实证。
+
+### 第 94 批（2026-12-16）：叶子锁 + optimizer async + fsync async 面 + 轮询器内部 async
+
+- **takeoverLedger 锁迁移 + 契约 rename 窗口**（93 批登记
+  关闭）：新增零 src 依赖叶子锁 src/leafLock.ts（只 import
+  node:），takeoverLedger 删自带锁改薄封装（锁名/标签/
+  超时/stale/文案逐字不变，LeafLockError 边界转
+  TakeoverLockError）；不直迁 fileLock 因其 import
+  config→vault 整串会带进 kanban 闭包，fileLock 后续可
+  改走 leafLock。契约损坏备份经 fd 读绑定指纹+内容
+  sha256，rename 前复检、rename 后验证、误抢硬链接无
+  覆盖恢复、三方竞态 stranded 明示路径不删不覆盖；
+  async 打开失败非 ENOENT 不再当空库（收紧 fail-closed）。
+  残余：误抢恢复极小窗口原位短暂缺失（写者持锁不丢
+  更新）；takeoverLedger 自身损坏备份 rename 无指纹复检。
+- **optimizer 提案账本 + evalLoop async**（93 批登记关闭）：
+  提案账本整表读写/list/get Async 双生（校验核共用、
+  0600/符号链接拒绝口径一致，悬空链接 async 明示拒绝
+  为 fail-closed 加强），proposeOptimizationAsync 账本
+  全 async，verify/handleOptimize list/show 切 async；
+  evalLoop runEvalLoopAsync/handleOptimizeLoopAsync，
+  cli optimize loop/arms 切 async，同步版标 @deprecated。
+  残余：edit/decide/apply/revert 仍同步整表读写；审计/
+  事件镜像/臂奖励、评测报告读与 UCB 臂账本仍同步。
+- **scheduleCoalescedFsync async 面**（93 批登记关闭）：
+  scheduleCoalescedFsyncAsync/flushCoalescedFsyncAsync，
+  250ms 合并窗口与断电口径不变，刷盘 fs/promises 不
+  阻塞事件循环，真刷成才 resolve/计数、真失败 reject/
+  AggregateError 明示（同步版刷不到吞错计数口径保留）；
+  sync/async 共用待刷表只升不降，ENOENT 视为已处置；
+  8 处生产 async 审计/RunStore 调用方切 async 登记。
+  残余：约 60 处同步调用方仍同步登记/刷盘；beforeExit
+  同步兜底不变。
+- **轮询器内部同步账本 IO 切 async**（93 批登记关闭）：
+  runProactivityCheckAsync/checkDeviceOnlineTriggers
+  Async、dispatchEventAsync、Gmail/日历/邮件轮询内部、
+  runDreamMetabolism 内部全切 async 面（解码/合并核
+  共用、损坏口径/文案逐字一致，cli 守护循环已切）。
+  残余：EvidenceStore.save 仍同步；dream 下游
+  listSessions/记忆提议/语义事实/UsageLedger 无 async
+  面；proactivityCli/dispatchEvent 同步调用方保留。
+- 同步版不删、代理 fail-closed 默认不改、浏览器出口
+  代理默认关、token 落盘未做——均等机主确认。发行版
+  按用户令每批更新（parent CI 绿后升 patch 版）。
+
+### 修复批（2026-12-16）：脚本模式漂移 + windows 时序
+
+- **snapshot push 丢可执行模式**（CI #1277/binaries #1258
+  实证）：push-files 不带文件模式，v0.6.0 发行准备把
+  scripts/install-node.sh、install-node-macos.sh、
+  install-node.ps1 远端模式 100755→100644，test-script-modes
+  全平台红。评估实际用法：安装脚本走 curl|bash 与
+  bash 路径（README/docs/CI），不依赖可执行位，功能未损；
+  测试改查 shebang + 经 bash 解释器 --help，模式漂移在
+  测试头与本节显式登记，不假装仍是 755。build-binaries/
+  build-package-node/verify-release 仍须 100755。
+  **流程规避（parent 推送时执行）**：snapshot push 清单
+  排除一切 100755 文件（scripts/build-*.sh、verify-release.sh、
+  deploy.sh 等）；确须改可执行文件时改走带模式的通道，
+  或推后修复模式并以远端 git ls-files 复核。
+- **windows 时序**：batch55-queue-caps 的 until 由 2000 次
+  setImmediate 空转改 30 秒墙钟期限轮询（被等的是带 fsync
+  的 async 链，空转在慢盘 IO 落定前耗尽）；batch71
+  scheduler 与 groups 两条 elapsed 上界 1500→2500ms，
+  groups 挂起 bot 延迟 2000→4000ms 抬高回归地板，
+  batch33 清单同步。断言语义不变，本地无法真跑 windows，
+  待 CI 实证。
+- 第 94 批 2 个守卫失败（batch33 墙钟清单、batch88
+  mailInbox 口径）本地复跑已绿（43/43），本批全量复核。
