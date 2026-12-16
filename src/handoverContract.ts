@@ -20,10 +20,10 @@
 // 结论只记元数据与 id，不记任务原文、不记文件内容、不记绝对路径；
 // 打回与停下是默认动作，接受须逐项全过，没有“差不多就过”的口子。
 
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, fstatSync, linkSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdirSync, openSync, writeSync, closeSync, fsyncSync, renameSync, rmSync } from "node:fs";
 import {
-  access as accessAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  access as accessAsync, link as linkAsync, lstat as lstatAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, realpath as realpathAsync,
   rename as renameAsync, rm as rmAsync, stat as statAsync,
 } from "node:fs/promises";
@@ -32,7 +32,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isKnownChecker, runChecker, runCheckerAsync, type CheckerInput } from "./checkers.ts";
 import { recordEvidence, recordEvidenceAsync, TrustLadderError } from "./trustLadder.ts";
 import { RunStore } from "./runs.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
 import { FileLockError, acquireFileLock, acquireFileLockAsync } from "./fileLock.ts";
@@ -166,60 +166,193 @@ function atomicWriteJson(path: string, data: unknown): void {
   }
 }
 
-/** 读交接契约账本；不存在返回空库；损坏先备份再抛错（不静默重建）。 */
-export function loadHandoverContractStore(home: string): HandoverContractStore {
-  const path = handoverContractsPath(home);
-  if (!existsSync(path)) return { version: 1, contracts: [] };
-  const snap = ledgerSnapshotSync(path);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(path, "utf-8"));
-  } catch (err: unknown) {
-    const backup = backupCorruptIfUnchangedSync(path, snap);
-    if (!backup) {
-      throw new HandoverContractError("交接契约账本在读取期间已被更新，未备份新账本，请重试");
-    }
-    throw new HandoverContractError(`交接契约账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as HandoverContractStore).contracts)) {
-    const backup = backupCorruptIfUnchangedSync(path, snap);
-    if (!backup) {
-      throw new HandoverContractError("交接契约账本在读取期间已被更新，未备份新账本，请重试");
-    }
-    throw new HandoverContractError(`交接契约账本格式无效，已备份到 ${backup}`);
-  }
-  return raw as HandoverContractStore;
+/**
+ * 账本文件指纹（第 93 批，第 94 批加强）：损坏备份前/后比对，防
+ * rename 误伤并发写者的新账本。dev/ino/mtimeMs/ctimeMs/size 来自
+ * 打开的 fd（fstat 与读到的字节同属一个 inode，指纹与内容绑定，
+ * 不再有「先 stat 后 read、中间被换」指纹对不上内容的窗口）；
+ * hash 是读到字节的 sha256（读失败时为 null，备份验证回落到
+ * 指纹比对）。仅测试用导出形状，生产调用方不要构造。
+ */
+export interface HandoverLedgerSnapshotForTests {
+  dev: number;
+  ino: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  hash: string | null;
 }
 
-/** 账本文件指纹（第 93 批）：损坏备份前比对，防 rename 误伤并发写者的新账本。 */
-interface LedgerSnapshot { ino: number; mtimeMs: number; size: number }
+type LedgerSnapshot = HandoverLedgerSnapshotForTests;
+
+function snapshotFromStat(
+  st: { dev: number; ino: number; mtimeMs: number; ctimeMs: number; size: number },
+  hash: string | null,
+): LedgerSnapshot {
+  return { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, hash };
+}
 
 function ledgerSnapshotSync(path: string): LedgerSnapshot | null {
   try {
-    const st = statSync(path);
-    return { ino: st.ino, mtimeMs: st.mtimeMs, size: st.size };
+    return snapshotFromStat(statSync(path), null);
   } catch {
     return null;
   }
+}
+
+// 时间戳容差（第 94 批实证）：粗粒度时间戳文件系统上，刚写完的
+// 文件 ctime/mtime 可能在下一次 stat 时跳 1ms，精确比对会把没变
+// 的账本误判「已被更新」。复检只是避免误碰的优化，权威判定是
+// rename 后的内容哈希，故时间戳给 2ms 容差；dev/ino/size 仍
+// 精确比对，原子写换 inode 必被检出、原地改写靠哈希检出。
+function sameTimeMs(a: number, b: number): boolean {
+  return Math.abs(a - b) <= 2;
 }
 
 function sameLedgerSnapshot(a: LedgerSnapshot | null, b: LedgerSnapshot | null): boolean {
-  return a !== null && b !== null && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size;
+  return a !== null && b !== null &&
+    a.dev === b.dev && a.ino === b.ino && sameTimeMs(a.mtimeMs, b.mtimeMs) &&
+    sameTimeMs(a.ctimeMs, b.ctimeMs) && a.size === b.size;
 }
 
-/** 损坏备份（第 93 批收口读侧残余）：仅当文件指纹与读取前一致才 rename
- * 备份；已被并发写者换成新账本时不碰它、返回 null 由调用方明示重试。
- * 残余：指纹比对与 rename 之间仍有极小窗口（同 inode 同大小同 mtime
- * 的原地改写理论上漏检），原子写走 rename 换 inode，实际写者必被检出。 */
-function backupCorruptIfUnchangedSync(path: string, snap: LedgerSnapshot | null): string | null {
-  if (!sameLedgerSnapshot(snap, ledgerSnapshotSync(path))) return null;
+function hashLedgerBytes(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** 损坏备份结果（第 94 批）：backed-up 已备份；changed 文件已被
+ * 并发写者更新、未动新账本；stranded 误抢的新版本恢复时原位已被
+ * 第三版占用，被移走的版本保留在 backup 未删、未覆盖新账本。 */
+type CorruptBackupResult =
+  | { status: "backed-up"; backup: string }
+  | { status: "changed" }
+  | { status: "stranded"; backup: string };
+
+function corruptBackupChangedError(result: CorruptBackupResult): HandoverContractError {
+  if (result.status === "stranded") {
+    return new HandoverContractError(
+      `交接契约账本在读取期间已被更新，请重试（竞态中被移走的版本保留在 ${result.backup}，未覆盖新账本）`,
+    );
+  }
+  return new HandoverContractError("交接契约账本在读取期间已被更新，未备份新账本，请重试");
+}
+
+/** rename 抢到手后验证抢到的就是读过的那份（第 94 批）：指纹比
+ * dev/ino/size/mtimeMs（rename 会改 ctime，故不比 ctimeMs），
+ * 有内容哈希时再比哈希——同 inode 原地改写、同大小同 mtime 的
+ * 替换也检得出。验证不了（读不到备份等）按不一致算，宁可恢复
+ * 重试也不把新账本当损坏备份扣下。 */
+function verifyGrabbedSync(backup: string, snap: LedgerSnapshot): boolean {
+  const cur = ledgerSnapshotSync(backup);
+  if (!cur) return false;
+  if (cur.dev !== snap.dev || cur.ino !== snap.ino ||
+    cur.size !== snap.size || !sameTimeMs(cur.mtimeMs, snap.mtimeMs)) return false;
+  if (snap.hash !== null) {
+    try {
+      return hashLedgerBytes(readFileSync(backup)) === snap.hash;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 把误抢的新账本无覆盖放回原位（第 94 批）：link 原子创建、
+ * 原位已被第三版占用时 EEXIST 失败绝不覆盖；link 不可用（文件
+ * 系统不支持硬链接等）且原位仍空时才 rename 放回。放不回返回
+ * false，调用方保留 backup 不删并明示路径。 */
+function restoreGrabbedSync(path: string, backup: string): boolean {
+  try {
+    linkSync(backup, path);
+  } catch {
+    if (existsSync(path)) return false;
+    try {
+      renameSync(backup, path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  try { rmSync(backup, { force: true }); } catch { /* 原位已恢复，备份副本残留无害 */ }
+  return true;
+}
+
+/** 损坏备份（第 93 批指纹复检，第 94 批收口 rename 窗口）：
+ * 1) rename 前指纹复检——已被并发写者换掉就不碰它；
+ * 2) rename 抢占后验证抢到的确是读过的那份（指纹+内容哈希）；
+ * 3) 误抢新账本（复检与 rename 之间被换）无覆盖恢复原位，
+ *    恢复不了保留被移走版本并明示，绝不删、绝不覆盖更新版。
+ * 残余：误抢恢复的极小窗口内原位短暂缺失，并发读者可能读到
+ * 空库（写者持契约锁读-改-写，读者读到空库只影响该次只读
+ * 结果）；符号链接账本指纹跟随目标、rename 移走的是链接本身，
+ * 与既有口径一致。 */
+function backupCorruptIfUnchangedSync(
+  path: string,
+  snap: LedgerSnapshot | null,
+  afterRenameForTests?: () => void,
+): CorruptBackupResult {
+  if (!snap || !sameLedgerSnapshot(snap, ledgerSnapshotSync(path))) return { status: "changed" };
   const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
     renameSync(path, backup);
-    return backup;
   } catch {
-    return null;
+    return { status: "changed" };
   }
+  afterRenameForTests?.();
+  if (verifyGrabbedSync(backup, snap)) return { status: "backed-up", backup };
+  return restoreGrabbedSync(path, backup) ? { status: "changed" } : { status: "stranded", backup };
+}
+
+/** 仅测试用（第 94 批）：以给定指纹跑损坏备份，afterRename 在
+ * rename 抢占后、验证恢复前同步执行，确定性造竞态窗口。 */
+export function backupCorruptHandoverLedgerSyncForTests(
+  path: string,
+  snap: HandoverLedgerSnapshotForTests,
+  afterRename?: () => void,
+): CorruptBackupResult {
+  return backupCorruptIfUnchangedSync(path, snap, afterRename);
+}
+
+/** 读交接契约账本；不存在返回空库；损坏先备份再抛错（不静默重建）。
+ * 第 94 批：经 fd 读（fstat 指纹与字节同 inode 绑定），关 fd 后
+ * 才 rename 备份（Windows 不许 rename 打开中的文件）。 */
+export function loadHandoverContractStore(home: string): HandoverContractStore {
+  const path = handoverContractsPath(home);
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, contracts: [] };
+    const result = backupCorruptIfUnchangedSync(path, ledgerSnapshotSync(path));
+    if (result.status !== "backed-up") throw corruptBackupChangedError(result);
+    throw new HandoverContractError(`交接契约账本损坏，已备份到 ${result.backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  let snap: LedgerSnapshot | null = null;
+  let bytes: Buffer;
+  try {
+    snap = snapshotFromStat(fstatSync(fd), null);
+    bytes = readFileSync(fd);
+    snap = { ...snap, hash: hashLedgerBytes(bytes) };
+  } catch (err: unknown) {
+    try { closeSync(fd); } catch { /* ignore */ }
+    const result = backupCorruptIfUnchangedSync(path, snap);
+    if (result.status !== "backed-up") throw corruptBackupChangedError(result);
+    throw new HandoverContractError(`交接契约账本损坏，已备份到 ${result.backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  try { closeSync(fd); } catch { /* ignore */ }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(bytes.toString("utf-8"));
+  } catch (err: unknown) {
+    const result = backupCorruptIfUnchangedSync(path, snap);
+    if (result.status !== "backed-up") throw corruptBackupChangedError(result);
+    throw new HandoverContractError(`交接契约账本损坏，已备份到 ${result.backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as HandoverContractStore).contracts)) {
+    const result = backupCorruptIfUnchangedSync(path, snap);
+    if (result.status !== "backed-up") throw corruptBackupChangedError(result);
+    throw new HandoverContractError(`交接契约账本格式无效，已备份到 ${result.backup}`);
+  }
+  return raw as HandoverContractStore;
 }
 
 /** saveHandoverContractStore 内核：调用方须持契约账本锁（第 92 批）。 */
@@ -271,7 +404,8 @@ export function appendHandoverContractAudit(home: string, entry: Record<string, 
 // 口径逐字一致。同步面保留兼容（标 @deprecated，同步调用方未切
 // 登记残余）。第 92 批：checker 注册表（runCheckerAsync）与信任
 // 阶梯（recordEvidenceAsync）async 原语已出，check async 面已切；
-// scheduleCoalescedFsync 仍同步登记（与 writeGate async 面同口径）。
+// scheduleCoalescedFsync 当时仍同步登记（第 94 批起 async 审计改调
+// scheduleCoalescedFsyncAsync、到期 async 刷盘）。
 
 async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> {
   await mkdirAsync(dirname(path), { recursive: true });
@@ -292,54 +426,126 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
 }
 
 /** loadHandoverContractStore 的 async 等价（第 91 批）：不存在返回空库、
- * 损坏先备份（rename）再抛错口径与同步版逐字一致。 */
+ * 损坏先备份（rename）再抛错口径与同步版逐字一致。第 94 批同
+ * 同步版经文件句柄读（stat 指纹与字节同 inode 绑定、内容哈希
+ * 验证、误抢无覆盖恢复）；打开失败除 ENOENT 外不再当空库
+ * （旧版 access 失败一律空库是 fail-open，本批收紧为与同步版
+ * 一致的损坏备份+抛错）。 */
 export async function loadHandoverContractStoreAsync(home: string): Promise<HandoverContractStore> {
   const path = handoverContractsPath(home);
+  let fh: Awaited<ReturnType<typeof openAsync>>;
   try {
-    await accessAsync(path);
-  } catch {
-    return { version: 1, contracts: [] };
+    fh = await openAsync(path, "r");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, contracts: [] };
+    const result = await backupCorruptIfUnchangedAsync(path, await ledgerSnapshotAsync(path));
+    if (result.status !== "backed-up") throw corruptBackupChangedError(result);
+    throw new HandoverContractError(`交接契约账本损坏，已备份到 ${result.backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  const snap = await ledgerSnapshotAsync(path);
+  let snap: LedgerSnapshot | null = null;
+  let bytes: Buffer;
+  try {
+    snap = snapshotFromStat(await fh.stat(), null);
+    bytes = await fh.readFile();
+    snap = { ...snap, hash: hashLedgerBytes(bytes) };
+  } catch (err: unknown) {
+    try { await fh.close(); } catch { /* ignore */ }
+    const result = await backupCorruptIfUnchangedAsync(path, snap);
+    if (result.status !== "backed-up") throw corruptBackupChangedError(result);
+    throw new HandoverContractError(`交接契约账本损坏，已备份到 ${result.backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  try { await fh.close(); } catch { /* ignore */ }
   let raw: unknown;
   try {
-    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+    raw = JSON.parse(bytes.toString("utf-8"));
   } catch (err: unknown) {
-    const backup = await backupCorruptIfUnchangedAsync(path, snap);
-    if (!backup) {
-      throw new HandoverContractError("交接契约账本在读取期间已被更新，未备份新账本，请重试");
-    }
-    throw new HandoverContractError(`交接契约账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+    const result = await backupCorruptIfUnchangedAsync(path, snap);
+    if (result.status !== "backed-up") throw corruptBackupChangedError(result);
+    throw new HandoverContractError(`交接契约账本损坏，已备份到 ${result.backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as HandoverContractStore).contracts)) {
-    const backup = await backupCorruptIfUnchangedAsync(path, snap);
-    if (!backup) {
-      throw new HandoverContractError("交接契约账本在读取期间已被更新，未备份新账本，请重试");
-    }
-    throw new HandoverContractError(`交接契约账本格式无效，已备份到 ${backup}`);
+    const result = await backupCorruptIfUnchangedAsync(path, snap);
+    if (result.status !== "backed-up") throw corruptBackupChangedError(result);
+    throw new HandoverContractError(`交接契约账本格式无效，已备份到 ${result.backup}`);
   }
   return raw as HandoverContractStore;
 }
 
 async function ledgerSnapshotAsync(path: string): Promise<LedgerSnapshot | null> {
   try {
-    const st = await statAsync(path);
-    return { ino: st.ino, mtimeMs: st.mtimeMs, size: st.size };
+    return snapshotFromStat(await statAsync(path), null);
   } catch {
     return null;
   }
 }
 
-/** backupCorruptIfUnchangedSync 的 async 等价（第 93 批）。 */
-async function backupCorruptIfUnchangedAsync(path: string, snap: LedgerSnapshot | null): Promise<string | null> {
-  if (!sameLedgerSnapshot(snap, await ledgerSnapshotAsync(path))) return null;
+/** verifyGrabbedSync 的 async 等价（第 94 批）。 */
+async function verifyGrabbedAsync(backup: string, snap: LedgerSnapshot): Promise<boolean> {
+  const cur = await ledgerSnapshotAsync(backup);
+  if (!cur) return false;
+  if (cur.dev !== snap.dev || cur.ino !== snap.ino ||
+    cur.size !== snap.size || !sameTimeMs(cur.mtimeMs, snap.mtimeMs)) return false;
+  if (snap.hash !== null) {
+    try {
+      return hashLedgerBytes(await readFileAsync(backup)) === snap.hash;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** restoreGrabbedSync 的 async 等价（第 94 批）。 */
+async function restoreGrabbedAsync(path: string, backup: string): Promise<boolean> {
+  try {
+    await linkAsync(backup, path);
+  } catch {
+    let occupied = true;
+    try {
+      await accessAsync(path);
+    } catch {
+      occupied = false;
+    }
+    if (occupied) return false;
+    try {
+      await renameAsync(backup, path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  try { await rmAsync(backup, { force: true }); } catch { /* 原位已恢复，备份副本残留无害 */ }
+  return true;
+}
+
+/** backupCorruptIfUnchangedSync 的 async 等价（第 93 批，第 94 批
+ * 同步收口 rename 窗口：复检 → rename 抢占 → 指纹+哈希验证 →
+ * 误抢无覆盖恢复/保留明示）。 */
+async function backupCorruptIfUnchangedAsync(
+  path: string,
+  snap: LedgerSnapshot | null,
+  afterRenameForTests?: () => void,
+): Promise<CorruptBackupResult> {
+  if (!snap || !sameLedgerSnapshot(snap, await ledgerSnapshotAsync(path))) return { status: "changed" };
   const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
     await renameAsync(path, backup);
-    return backup;
   } catch {
-    return null;
+    return { status: "changed" };
   }
+  afterRenameForTests?.();
+  if (await verifyGrabbedAsync(backup, snap)) return { status: "backed-up", backup };
+  return (await restoreGrabbedAsync(path, backup)) ? { status: "changed" } : { status: "stranded", backup };
+}
+
+/** 仅测试用（第 94 批）：backupCorruptHandoverLedgerSyncForTests
+ * 的 async 等价，afterRename 同步执行造竞态窗口。 */
+export async function backupCorruptHandoverLedgerAsyncForTests(
+  path: string,
+  snap: HandoverLedgerSnapshotForTests,
+  afterRename?: () => void,
+): Promise<CorruptBackupResult> {
+  return backupCorruptIfUnchangedAsync(path, snap, afterRename);
 }
 
 /** saveHandoverContractStoreAsync 内核：调用方须持契约账本锁（第 92 批）。 */
@@ -359,7 +565,7 @@ async function appendHandoverContractAuditAsyncLocked(home: string, entry: Recor
     const path = join(home, HANDOVER_CONTRACT_AUDIT_FILE);
     await mkdirAsync(dirname(path), { recursive: true });
     await appendLedgerLineAsync(path, JSON.stringify({ at: nowIso(), ...entry }));
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch (err) {
     warnAuditWriteFailure("handover-contract-audit.jsonl", err);
@@ -404,8 +610,11 @@ export async function appendHandoverContractAuditAsync(home: string, entry: Reco
 // 有界等待、超时明示，不死锁；绕过本模块直接对
 // "handover-contracts" 用 fileLock 的同进程代码不在门闸登记
 // 内（仓内无此用法）；读侧（get/list/load）不取锁——账本
-// rename 原子写读不到撕裂，损坏备份 rename 与写者的竞态
-// 是既有残余，不在本批范围。
+// rename 原子写读不到撕裂。损坏备份 rename 与写者的竞态第 94
+// 批收口（fd 绑定指纹+内容哈希、rename 前复检、rename 后验证、
+// 误抢无覆盖恢复，见 backupCorruptIfUnchangedSync）；残余仅
+// 误抢恢复极小窗口原位短暂缺失与三方竞态下被移走版本保留
+// 明示，不删不覆盖。
 
 /**
  * 拿契约账本锁的总等待上限（毫秒，第 92 批）：同进程门闸

@@ -48,7 +48,7 @@ import {
 } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { randomBytes } from "node:crypto";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
 import {
@@ -249,14 +249,15 @@ export function appendTeamAudit(home: string, entry: Record<string, unknown>): v
 
 /**
  * appendTeamAudit 的 async 等价（第 90 批）：建目录与分段轮转追加
- * 走 fs/promises 真 async IO；行格式、fsync 合并、写失败 stderr
+ * 走 fs/promises 真 async IO；行格式、fsync 合并（第 94 批起 Async
+ * 登记/刷盘，不 await、失败 stderr 明示）、写失败 stderr
  * 警告不抛错的口径与同步版逐字一致。
  */
 export async function appendTeamAuditAsync(home: string, entry: Record<string, unknown>): Promise<void> {
   try {
     await mkdirAsync(resolveNyraHome(home), { recursive: true, mode: 0o700 });
     await appendLedgerLineAsync(teamAuditPath(home), teamAuditLine(entry)); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(teamAuditPath(home));
+    void scheduleCoalescedFsyncAsync(teamAuditPath(home));
   } catch (err) {
     warnAuditWriteFailure(TEAM_AUDIT_FILE, err);
   }

@@ -13,16 +13,46 @@
 // 不破坏整份。原子整写（tmp+fsync+rename）不走这里，仍逐次 fsync。
 // 进程正常退出前 beforeExit 把待刷的全部刷掉；定时器 unref，
 // 不拖住短命 CLI 进程。
+//
+// 第 94 批：补 async 登记/刷盘面。登记本身只是排定时器、无同步 IO，
+// 真正阻塞事件循环的是窗口到期/flush 时的 fsyncSync（慢盘约 20ms）。
+// async 面（scheduleCoalescedFsyncAsync/flushCoalescedFsyncAsync）
+// 刷盘走 fs/promises，合并窗口（250ms）、断电最多丢一个窗口的口径
+// 与同步版逐字一致；差别只在失败明示：同步版刷不到不报错，async 面
+// 真刷盘失败（权限/IO 等）一律 reject/抛错、绝不假报刷盘成功，
+// fire-and-forget 调用方另有 stderr 警告。唯一例外与同步版同口径：
+// ENOENT（文件/目录已被删、改名或轮转接管）无可刷对象，视为已处置
+// 不报错——否则运行目录清理/账本轮转会在窗口内刷出误报警告。sync/async 登记共用同一待刷表：同一文件窗口内只刷一次，
+// 任一登记方是 async 则到期走 async 刷盘（同步登记方本就不等结果，
+// beforeExit 仍同步兜底刷全部，退出耐久口径不变）。
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
+import { open as openAsync } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
+import { scrubSecretText } from "./secretScrub.ts";
 
 export const FSYNC_COALESCE_MS = 250;
 
-const pending = new Map<string, ReturnType<typeof setTimeout>>();
+interface PendingFsync {
+  path: string;
+  timer: ReturnType<typeof setTimeout>;
+  /** 到期走 async 刷盘（任一登记方用了 async 面即为 true，只升不降）。 */
+  asyncFlush: boolean;
+  /** 有 async 登记方在等/可能在等结果：失败须明示（reject + 警告）。 */
+  asyncRequested: boolean;
+  settled: boolean;
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+}
+
+const pending = new Map<string, PendingFsync>();
+/** async 刷盘进行中的待刷项：pendingCount 计入，flush 可汇合等待。 */
+const inFlight = new Set<PendingFsync>();
 let exitHookInstalled = false;
 
-function fsyncPath(path: string): void {
+/** 同步刷一个文件；返回错误（null=刷成），抛不抛由调用面决定。 */
+function fsyncPathSync(path: string): unknown {
   try {
     const fd = openSync(path, "a", 0o600);
     try {
@@ -30,40 +60,196 @@ function fsyncPath(path: string): void {
     } finally {
       closeSync(fd);
     }
-  } catch { /* 文件被删/改名：整写路径自己已 fsync，这里刷不到不报错 */ }
+    return null;
+  } catch (err) {
+    return err;
+  }
+}
+
+/** async 刷一个文件（fs/promises，不阻塞事件循环）；失败抛错不吞。 */
+async function fsyncPathAsync(path: string): Promise<void> {
+  const fh = await openAsync(path, "a", 0o600);
+  try {
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+}
+
+function warnCoalescedFsyncFailure(path: string, err: unknown): void {
+  const detail = err instanceof Error ? err.message : String(err);
+  process.stderr.write(scrubSecretText(
+    `合并 fsync 刷盘失败（${basename(path)}）：${detail}；最近一个窗口内的追加可能未落盘，请检查目录权限。\n`,
+  ));
+}
+
+function settleResolve(entry: PendingFsync): void {
+  if (entry.settled) return;
+  entry.settled = true;
+  entry.resolve();
+}
+
+function settleReject(entry: PendingFsync, err: unknown, warn: boolean): void {
+  if (entry.settled) return;
+  entry.settled = true;
+  if (warn && entry.asyncRequested) warnCoalescedFsyncFailure(entry.path, err);
+  entry.reject(err);
+}
+
+/** 按刷盘结果 settle：ENOENT 无可刷对象、与同步版同口径视为已处置。 */
+function settleFromError(entry: PendingFsync, err: unknown, warn: boolean): void {
+  if ((err as NodeJS.ErrnoException)?.code === "ENOENT") settleResolve(entry);
+  else settleReject(entry, err, warn);
+}
+
+/**
+ * 启动一项 async 刷盘并返回其结果 promise。warnOnFailure=false 只给
+ * flushCoalescedFsyncAsync 用（失败抛给调用方明示，不再重复警告）；
+ * 定时器到期刷盘为 true，fire-and-forget 登记方靠 stderr 警告明示。
+ */
+function startAsyncFlush(entry: PendingFsync, warnOnFailure: boolean): Promise<void> {
+  inFlight.add(entry);
+  void (async () => {
+    try {
+      await fsyncPathAsync(entry.path);
+      settleResolve(entry);
+    } catch (err) {
+      // 同步 flush/beforeExit 可能已先刷成并 settle，这里不再误报。
+      settleFromError(entry, err, warnOnFailure);
+    } finally {
+      inFlight.delete(entry);
+    }
+  })();
+  return entry.promise;
+}
+
+function createEntry(path: string, asyncFlush: boolean): PendingFsync {
+  let resolve!: () => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+  // 登记方可以 fire-and-forget 不 await：预挂 catch 防 unhandled
+  // rejection 崩进程；真正 await 的调用方仍照常收到 reject。
+  promise.catch(() => { /* 失败明示走 await 的 reject / stderr 警告 */ });
+  const entry: PendingFsync = {
+    path,
+    timer: setTimeout(() => {
+      pending.delete(path);
+      if (entry.asyncFlush) {
+        startAsyncFlush(entry, true);
+      } else {
+        const err = fsyncPathSync(path);
+        if (err === null) settleResolve(entry);
+        else settleFromError(entry, err, true);
+      }
+    }, FSYNC_COALESCE_MS),
+    asyncFlush,
+    asyncRequested: asyncFlush,
+    settled: false,
+    promise,
+    resolve,
+    reject,
+  };
+  entry.timer.unref?.();
+  pending.set(path, entry);
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.once("beforeExit", () => flushCoalescedFsync());
+  }
+  return entry;
 }
 
 /** 追加写完后调：窗口内同一文件只排一次 fsync。 */
 export function scheduleCoalescedFsync(path: string): void {
   if (pending.has(path)) return;
-  const timer = setTimeout(() => {
-    pending.delete(path);
-    fsyncPath(path);
-  }, FSYNC_COALESCE_MS);
-  timer.unref?.();
-  pending.set(path, timer);
-  if (!exitHookInstalled) {
-    exitHookInstalled = true;
-    process.once("beforeExit", () => flushCoalescedFsync());
-  }
+  createEntry(path, false);
 }
 
-/** 立刻刷掉待刷的 fsync（给路径只刷那个，不给刷全部）；返回刷了几个。 */
+/**
+ * scheduleCoalescedFsync 的 async 等价（第 94 批）：登记口径与合并
+ * 窗口同同步版，刷盘走 fs/promises 不阻塞事件循环。返回的 promise
+ * 在本次合并刷盘真正完成后 resolve、刷盘失败时 reject（不假成功）；
+ * 调用方可以不 await（fire-and-forget，失败改走 stderr 警告明示），
+ * await 则等于等一个窗口换耐久确认。刷盘已在进行中时新登记另排
+ * 一个窗口——进行中的 fsync 不保证覆盖刚追加的行，不许搭便车。
+ */
+export function scheduleCoalescedFsyncAsync(path: string): Promise<void> {
+  const existing = pending.get(path);
+  if (existing) {
+    existing.asyncFlush = true;
+    existing.asyncRequested = true;
+    return existing.promise;
+  }
+  return createEntry(path, true).promise;
+}
+
+/**
+ * 立刻刷掉待刷的 fsync（给路径只刷那个，不给刷全部）；返回刷了几个
+ * 文件。同步版历史口径保留：刷不到不报错、计数照常；但 async 登记
+ * 方等的 promise 按真实结果 resolve/reject，不假成功。async 刷盘
+ * 进行中的项一并同步刷（beforeExit 兜底靠这条），其 async 结果
+ * 随后到达时不再重复 settle/误报。
+ */
 export function flushCoalescedFsync(path?: string): number {
-  let flushed = 0;
-  for (const [p, timer] of [...pending]) {
-    if (path !== undefined && p !== path) continue;
-    clearTimeout(timer);
-    pending.delete(p);
-    fsyncPath(p);
-    flushed++;
+  const flushedPaths = new Set<string>();
+  for (const entry of [...pending.values()]) {
+    if (path !== undefined && entry.path !== path) continue;
+    clearTimeout(entry.timer);
+    pending.delete(entry.path);
+    const err = fsyncPathSync(entry.path);
+    if (err === null) settleResolve(entry);
+    else settleFromError(entry, err, true);
+    flushedPaths.add(entry.path);
   }
-  return flushed;
+  for (const entry of [...inFlight]) {
+    if (path !== undefined && entry.path !== path) continue;
+    if (entry.settled) continue;
+    const err = fsyncPathSync(entry.path);
+    if (err === null) settleResolve(entry);
+    else settleFromError(entry, err, true);
+    flushedPaths.add(entry.path);
+  }
+  return flushedPaths.size;
 }
 
-/** 待刷文件数（测试/诊断用）。 */
+/**
+ * flushCoalescedFsync 的 async 等价（第 94 批）：立刻 async 刷掉待
+ * 刷项（给路径只刷那个，不给刷全部），刷盘进行中的项汇合等待其
+ * 真实结果；返回真正刷成的文件数（ENOENT 无可刷对象按同步版口径
+ * 计已处置）。任一真失败抛 AggregateError 明示（含每个失败的底层
+ * 错误），成功数不冒充全成——失败即抛、不回计数。
+ */
+export async function flushCoalescedFsyncAsync(path?: string): Promise<number> {
+  const entries: PendingFsync[] = [];
+  for (const entry of [...pending.values()]) {
+    if (path !== undefined && entry.path !== path) continue;
+    clearTimeout(entry.timer);
+    pending.delete(entry.path);
+    entries.push(entry);
+  }
+  for (const entry of [...inFlight]) {
+    if (path !== undefined && entry.path !== path) continue;
+    if (!entries.includes(entry)) entries.push(entry);
+  }
+  const results = await Promise.allSettled(entries.map((entry) =>
+    inFlight.has(entry) ? entry.promise : startAsyncFlush(entry, false)));
+  const flushedPaths = new Set<string>();
+  const failures: unknown[] = [];
+  results.forEach((result, i) => {
+    if (result.status === "fulfilled") flushedPaths.add(entries[i]!.path);
+    else failures.push(result.reason);
+  });
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures,
+      `合并 fsync 刷盘失败（${failures.length} 项）：最近一个窗口内的追加可能未落盘`,
+    );
+  }
+  return flushedPaths.size;
+}
+
+/** 待刷项数（含 async 刷盘进行中；测试/诊断用）。 */
 export function pendingCoalescedFsyncCount(): number {
-  return pending.size;
+  return pending.size + inFlight.size;
 }
 
 /**

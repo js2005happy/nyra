@@ -21,9 +21,11 @@ const testsDir = join(root, "tests", "node");
 // 4500 留秒级余量，回归地板是杀不掉孙进程拖到测试超时。
 // 第 70 批新增一条：batch70-optimizer-async-tree:4500——同口径
 // （1.2 秒超时+1 秒宽限补 SIGKILL，构造耗时约 2.2 秒）。
-// 第 71 批新增一条：batch71-scheduler-signal:1500——慢任务
-// 构造 3000ms、关停宽限 50ms，构造耗时约 70ms，阈值 1500
-// 留秒级余量，回归地板是等任务自然落定约 3000ms。
+// 第 71 批新增一条：batch71-scheduler-signal:2500——慢任务
+// 构造 3000ms、关停宽限 50ms，构造耗时约 70ms，阈值 2500
+// （修复批由 1500 放宽，windows 时序实证；仍低于回归地板
+// 等任务自然落定约 3000ms）。groups:2500 同批放宽：挂起 bot
+// 延迟 2000→4000ms 抬高地板，构造耗时约 200ms。
 // 第 72 批新增两条：batch72-sync-async-tree:4500×2——voice 与
 // skills 内联命令 400ms 超时+1 秒宽限整组 SIGKILL，构造耗时
 // 约 1.4 秒，阈值 4500 留秒级余量。
@@ -45,9 +47,9 @@ const ALLOWED = [
   "test-batch72-sync-async-tree.test.ts:4500",
   "test-batch69-async-spawn-tree.test.ts:4500",
   "test-batch70-optimizer-async-tree.test.ts:4500",
-  "test-batch71-scheduler-signal.test.ts:1500",
+  "test-batch71-scheduler-signal.test.ts:2500",
   "test-exec-daemon.test.ts:4000",
-  "test-groups.test.ts:1500",
+  "test-groups.test.ts:2500",
   "test-hooks.test.ts:5000",
   "test-hooks.test.ts:10000",
   "test-parallel-delegate.test.ts:3500",

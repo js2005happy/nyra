@@ -35,7 +35,7 @@ import { buildReviewerRunner, reviewToolCall, reviewerEnabled, type ReviewerLike
 import { redact, RunStore} from "./runs.ts";
 import { wrapUntrusted} from "./untrusted.ts";
 import { getCredential, Vault, vaultPath} from "./vault.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
 
@@ -181,15 +181,15 @@ export function appendPeerAudit(home: string, entry: Record<string, unknown>): v
 
 /**
  * appendPeerAudit 的 async 等价（第 89 批，circles async 双生依赖面）：
- * 写失败只警告不抛错，口径逐字同同步版；scheduleCoalescedFsync 只是
- * 登记合并刷盘定时器、无同步 IO，仍同步小段调用。
+ * 写失败只警告不抛错，口径逐字同同步版；第 94 批起合并 fsync
+ * 走 Async 登记/刷盘面（不 await，失败 stderr 明示）。
  */
 export async function appendPeerAuditAsync(home: string, entry: Record<string, unknown>): Promise<void> {
   try {
     const dir = resolveNyraHome(home);
     await mkdirAsync(dir, { recursive: true, mode: 0o700 });
     await appendLedgerLineAsync(join(dir, PEER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }));
-    scheduleCoalescedFsync(join(dir, PEER_AUDIT_FILE));
+    void scheduleCoalescedFsyncAsync(join(dir, PEER_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(PEER_AUDIT_FILE, err);
   }

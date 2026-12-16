@@ -35,11 +35,11 @@ import {
   readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { addTask, TASKS_DIR, nyraHome } from "./tasks.ts";
+import { addTask, addTaskAsync, TASKS_DIR, nyraHome } from "./tasks.ts";
 import { RunStore } from "./runs.ts";
 import { wrapUntrusted } from "./untrusted.ts";
 import { getCredential } from "./vault.ts";
-import { loadCalendarEvents } from "./calendarEvents.ts";
+import { loadCalendarEventsAsync } from "./calendarEvents.ts";
 import { withFileLock, withFileLockAsync } from "./fileLock.ts";
 
 export class EventTriggerError extends Error {
@@ -468,16 +468,20 @@ interface DeliveryRecord {
   at: string;
 }
 
+/** 投递记录解码核（第 94 批抽出，sync/async 共用）。 */
+function decodeDeliveries(raw: { deliveries?: unknown }): DeliveryRecord[] {
+  if (!raw || !Array.isArray(raw.deliveries)) return [];
+  return (raw.deliveries as DeliveryRecord[]).filter(
+    (d) => d && typeof d.source === "string" && typeof d.eventId === "string"
+      && typeof d.triggerId === "string" && typeof d.runId === "string",
+  );
+}
+
 function loadDeliveries(home: string): DeliveryRecord[] {
   const p = eventDeliveriesPath(home);
   if (!existsSync(p)) return [];
   try {
-    const raw = JSON.parse(readFileSync(p, "utf-8")) as { deliveries?: unknown };
-    if (!raw || !Array.isArray(raw.deliveries)) return [];
-    return (raw.deliveries as DeliveryRecord[]).filter(
-      (d) => d && typeof d.source === "string" && typeof d.eventId === "string"
-        && typeof d.triggerId === "string" && typeof d.runId === "string",
-    );
+    return decodeDeliveries(JSON.parse(readFileSync(p, "utf-8")) as { deliveries?: unknown });
   } catch {
     // 投递记录只是幂等账本，不是安全控制：损坏就备份后从空开始，不拦派发。
     backupCorrupt(p);
@@ -485,8 +489,23 @@ function loadDeliveries(home: string): DeliveryRecord[] {
   }
 }
 
+async function loadDeliveriesAsync(home: string): Promise<DeliveryRecord[]> {
+  const p = eventDeliveriesPath(home);
+  try {
+    return decodeDeliveries(JSON.parse(await readFileAsync(p, "utf-8")) as { deliveries?: unknown });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    await backupCorruptAsync(p);
+    return [];
+  }
+}
+
 function saveDeliveries(home: string, deliveries: DeliveryRecord[]): void {
   atomicWriteJson(eventDeliveriesPath(home), { deliveries: deliveries.slice(-DELIVERY_KEEP) });
+}
+
+async function saveDeliveriesAsync(home: string, deliveries: DeliveryRecord[]): Promise<void> {
+  await atomicWriteJsonAsync(eventDeliveriesPath(home), { deliveries: deliveries.slice(-DELIVERY_KEEP) });
 }
 
 /** 事件 id 进证据链时过长会被 redact 抹掉（32 字以上的类 token 字符串）：长 id 只记指纹，完整 id 在投递记录里。 */
@@ -565,6 +584,74 @@ function dispatchEventLocked(event: IncomingEvent, home: string): DispatchResult
   } finally {
     if (deliveriesChanged) {
       try { saveDeliveries(home, deliveries); } catch (err: unknown) {
+        process.stderr.write(`投递记录保存失败：${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * dispatchEvent 的 async 等价（第 94 批）：同一把锁（fileLock Async 双生）、
+ * 触发器/投递账本、入队（addTaskAsync）、事件追加全走 async 面；去重、
+ * 速率上限、too-many-matches、投递记录先行落盘口径与同步版逐字一致。
+ * 同步版保留兼容（webhook 等同步调用方）。
+ */
+export async function dispatchEventAsync(event: IncomingEvent, opts?: { home?: string }): Promise<DispatchResult> {
+  const home = opts?.home ?? nyraHome();
+  return withFileLockAsync(nyraHome(home), "event-triggers", () => dispatchEventLockedAsync(event, home), { label: "事件触发器账本" });
+}
+
+async function dispatchEventLockedAsync(event: IncomingEvent, home: string): Promise<DispatchResult> {
+  const now = Date.now();
+  const result: DispatchResult = { dispatched: [], skipped: [] };
+  const triggers = (await loadEventTriggersAsync(eventTriggersPath(home))).triggers.filter((t) => matchEventTrigger(t, event));
+  if (triggers.length > MAX_DISPATCHES_PER_EVENT) {
+    for (const t of triggers.slice(MAX_DISPATCHES_PER_EVENT)) {
+      result.skipped.push({ triggerId: t.id, triggerName: t.name, reason: "too-many-matches" });
+    }
+  }
+  const targets = triggers.slice(0, MAX_DISPATCHES_PER_EVENT);
+  const deliveries = await loadDeliveriesAsync(home);
+  const store = new RunStore(join(nyraHome(home), TASKS_DIR));
+  let deliveriesChanged = false;
+  try {
+    for (const trigger of targets) {
+      const dup = deliveries.find((d) => d.source === event.source && d.eventId === event.eventId && d.triggerId === trigger.id);
+      if (dup) {
+        result.skipped.push({ triggerId: trigger.id, triggerName: trigger.name, runId: dup.runId, reason: "duplicate" });
+        continue;
+      }
+      if (!checkDispatchRateLimit(now)) {
+        result.skipped.push({ triggerId: trigger.id, triggerName: trigger.name, reason: "rate-limited" });
+        continue;
+      }
+      const prompt = buildTriggerPrompt(trigger, event);
+      const state = await addTaskAsync(prompt, {
+        workdir: trigger.workdir ?? process.cwd(),
+        mode: trigger.mode,
+        maxTurns: trigger.max_turns,
+        home,
+        origin: "peer",
+      });
+      await store.appendEventAsync(state.run_id, "event_triggered", {
+        trigger_id: trigger.id,
+        trigger_name: trigger.name,
+        source: event.source,
+        event_id: shortEventId(event.eventId),
+        event_type: event.eventType,
+        run_id: state.run_id,
+        mode: trigger.mode,
+        auth: event.auth ?? "none",
+      });
+      dispatchTimestamps.push(now);
+      deliveries.push({ source: event.source, eventId: event.eventId, triggerId: trigger.id, runId: state.run_id, at: new Date(now).toISOString() });
+      deliveriesChanged = true;
+      result.dispatched.push({ triggerId: trigger.id, triggerName: trigger.name, runId: state.run_id });
+    }
+  } finally {
+    if (deliveriesChanged) {
+      try { await saveDeliveriesAsync(home, deliveries); } catch (err: unknown) {
         process.stderr.write(`投递记录保存失败：${err instanceof Error ? err.message : String(err)}\n`);
       }
     }
@@ -709,19 +796,47 @@ export interface GmailPollResult {
   skipped: string | null;
 }
 
+/** Gmail 轮询状态解码核（第 94 批抽出，sync/async 共用）。 */
+function decodeGmailPollState(raw: Partial<GmailPollState>): GmailPollState {
+  return {
+    lastPollAt: typeof raw.lastPollAt === "string" ? raw.lastPollAt : null,
+    seenIds: Array.isArray(raw.seenIds) ? raw.seenIds.filter((x): x is string => typeof x === "string") : [],
+  };
+}
+
 export function loadGmailPollState(home: string): GmailPollState {
   const p = gmailPollStatePath(home);
   if (!existsSync(p)) return { lastPollAt: null, seenIds: [] };
   try {
-    const raw = JSON.parse(readFileSync(p, "utf-8")) as Partial<GmailPollState>;
-    return {
-      lastPollAt: typeof raw.lastPollAt === "string" ? raw.lastPollAt : null,
-      seenIds: Array.isArray(raw.seenIds) ? raw.seenIds.filter((x): x is string => typeof x === "string") : [],
-    };
+    return decodeGmailPollState(JSON.parse(readFileSync(p, "utf-8")) as Partial<GmailPollState>);
   } catch {
     backupCorrupt(p);
     return { lastPollAt: null, seenIds: [] };
   }
+}
+
+/** loadGmailPollState 的 async 等价（第 94 批）：不存在回空、损坏备份后回空。 */
+export async function loadGmailPollStateAsync(home: string): Promise<GmailPollState> {
+  const p = gmailPollStatePath(home);
+  try {
+    return decodeGmailPollState(JSON.parse(await readFileAsync(p, "utf-8")) as Partial<GmailPollState>);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { lastPollAt: null, seenIds: [] };
+    await backupCorruptAsync(p);
+    return { lastPollAt: null, seenIds: [] };
+  }
+}
+
+/** 轮询状态合并核（第 94 批抽出，sync/async 共用）：seenIds 并集、
+ * lastPollAt 取较新者，只进不退。 */
+function mergeGmailPollState(current: GmailPollState, state: GmailPollState): GmailPollState {
+  const seenIds = [...new Set([...current.seenIds, ...state.seenIds])].slice(-GMAIL_SEEN_KEEP);
+  const curMs = current.lastPollAt ? Date.parse(current.lastPollAt) : Number.NaN;
+  const nextMs = state.lastPollAt ? Date.parse(state.lastPollAt) : Number.NaN;
+  const lastPollAt = Number.isFinite(nextMs) && (!Number.isFinite(curMs) || nextMs >= curMs)
+    ? state.lastPollAt
+    : current.lastPollAt;
+  return { lastPollAt, seenIds };
 }
 
 export function saveGmailPollState(home: string, state: GmailPollState): void {
@@ -729,14 +844,14 @@ export function saveGmailPollState(home: string, state: GmailPollState): void {
   // 轮询记下的 seenIds/lastPollAt 冲掉（已见邮件被重派）。锁内与现表
   // 合并：seenIds 取并集，lastPollAt 取较新者，只进不退。
   withFileLock(nyraHome(home), "event-triggers", () => {
-    const current = loadGmailPollState(home);
-    const seenIds = [...new Set([...current.seenIds, ...state.seenIds])].slice(-GMAIL_SEEN_KEEP);
-    const curMs = current.lastPollAt ? Date.parse(current.lastPollAt) : Number.NaN;
-    const nextMs = state.lastPollAt ? Date.parse(state.lastPollAt) : Number.NaN;
-    const lastPollAt = Number.isFinite(nextMs) && (!Number.isFinite(curMs) || nextMs >= curMs)
-      ? state.lastPollAt
-      : current.lastPollAt;
-    atomicWriteJson(gmailPollStatePath(home), { lastPollAt, seenIds });
+    atomicWriteJson(gmailPollStatePath(home), mergeGmailPollState(loadGmailPollState(home), state));
+  }, { label: "事件触发器账本" });
+}
+
+/** saveGmailPollState 的 async 等价（第 94 批）：同一把锁、合并核共用。 */
+export async function saveGmailPollStateAsync(home: string, state: GmailPollState): Promise<void> {
+  await withFileLockAsync(nyraHome(home), "event-triggers", async () => {
+    await atomicWriteJsonAsync(gmailPollStatePath(home), mergeGmailPollState(await loadGmailPollStateAsync(home), state));
   }, { label: "事件触发器账本" });
 }
 
@@ -757,10 +872,10 @@ export async function pollGmailTriggers(
 ): Promise<GmailPollResult> {
   const home = opts.home;
   const now = opts.now ?? new Date();
-  const gmailTriggers = loadEventTriggers(eventTriggersPath(home)).triggers
+  const gmailTriggers = (await loadEventTriggersAsync(eventTriggersPath(home))).triggers
     .filter((t) => t.enabled !== false && t.source === "gmail");
   if (!gmailTriggers.length) return { checked: 0, newMail: 0, dispatched: 0, skipped: "no-enabled-gmail-trigger" };
-  const state = loadGmailPollState(home);
+  const state = await loadGmailPollStateAsync(home);
   if (!opts.force && state.lastPollAt) {
     const last = Date.parse(state.lastPollAt);
     if (!Number.isNaN(last) && now.getTime() - last < GMAIL_POLL_INTERVAL_SECONDS * 1000) {
@@ -779,7 +894,7 @@ export async function pollGmailTriggers(
   }
   if (state.lastPollAt === null) {
     // 首轮建基线：不派发，只记已见。
-    saveGmailPollState(home, {
+    await saveGmailPollStateAsync(home, {
       lastPollAt: now.toISOString(),
       seenIds: [...new Set([...state.seenIds, ...messages.map((m) => m.id)])].slice(-GMAIL_SEEN_KEEP),
     });
@@ -812,7 +927,7 @@ export async function pollGmailTriggers(
         },
         auth: "gmail-oauth",
       };
-      const result = dispatchEvent(event, { home });
+      const result = await dispatchEventAsync(event, { home });
       dispatched += result.dispatched.length;
       const rateLimited = result.skipped.some((s) => s.reason === "rate-limited");
       // 缺口 25 的尾巴：同名事件的工作流触发器也跑一遍（全局开关关着直接跳过；
@@ -834,7 +949,7 @@ export async function pollGmailTriggers(
     }
     finishedLoop = true;
   } finally {
-    saveGmailPollState(home, {
+    await saveGmailPollStateAsync(home, {
       lastPollAt: finishedLoop && !incomplete && !cancelled ? now.toISOString() : state.lastPollAt,
       seenIds: [...new Set([...state.seenIds, ...processed])].slice(-GMAIL_SEEN_KEEP),
     });
@@ -864,10 +979,10 @@ export async function pollCalendarTriggers(
 ): Promise<CalendarPollResult> {
   const home = opts.home;
   const now = opts.now ?? Date.now();
-  const calendarTriggers = loadEventTriggers(eventTriggersPath(home)).triggers
+  const calendarTriggers = (await loadEventTriggersAsync(eventTriggersPath(home))).triggers
     .filter((t) => t.enabled !== false && t.source === "calendar");
   if (!calendarTriggers.length) return { checked: 0, dispatched: 0, skipped: "no-enabled-calendar-trigger" };
-  const events = loadCalendarEvents(home);
+  const events = await loadCalendarEventsAsync(home);
   let dispatched = 0;
   for (const trigger of calendarTriggers) {
     if (opts.signal?.aborted) break;
@@ -899,7 +1014,7 @@ export async function pollCalendarTriggers(
         },
         auth: "none",
       };
-      const result = dispatchEvent(event, { home });
+      const result = await dispatchEventAsync(event, { home });
       dispatched += result.dispatched.length;
       // 与 Gmail 轮询同款：同名事件的工作流触发器也跑一遍。
       try {

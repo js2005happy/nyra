@@ -1,0 +1,263 @@
+// src/leafLock.ts — 零 src 依赖的叶子目录锁（第 94 批）。
+//
+// 为什么不直接用 fileLock.ts：fileLock import config.ts 的
+// resolveHome，config 又拉 vault/keystore 一整串，且 vault 反过来
+// import fileLock——fileLock 不是叶子。takeoverLedger 被 kanban
+// 的启动守卫直接 import、须保持叶子（kanban → takeoverLedger →
+// fileLock → config → vault → fileLock 成环且把整串拉进闭包），
+// 故把目录锁实现抽到本模块：只依赖 node: 内置，任何叶子模块都
+// 可 import 不成环。fileLock 本批未动（不在本子任务所有权内），
+// 后续可改走本模块再导出，口径已对齐。
+//
+// 语义与 fileLock.acquireFileLock / takeoverLedger 第 90 批自带
+// 锁逐字一致：目录即锁（mkdir 原子创建，EEXIST 即已被占），锁
+// 目录 `.<name>.lock` 内放 owner.json（pid + 建锁时间 + 随机
+// token）；stale 回收与释放都走 rename 抢占后校验 owner 再删，
+// 误抢新锁 rename 回去（原位被第三者占用的毫秒级三方竞态残余
+// 同 fileLock，写明不假装不存在）；拿不到锁有界等待后超时抛
+// LeafLockError fail-closed，不静默等、不假装成功。读侧不加锁
+// （rename 原子写读不到撕裂）。
+//
+// 与 fileLock 的唯一差别：baseDir 原样使用、不做 resolveHome
+// 兜底——叶子调用方（如 takeoverLedger）历来传显式 home 并在
+// 其下建锁，迁移前后锁位置必须逐字不变；传空串/相对路径的
+// 行为也与迁移前一致，不借迁移悄悄改口径。
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdir as mkdirAsync, readFile as readFileAsync, rename as renameAsync,
+  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+
+export class LeafLockError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LeafLockError";
+  }
+}
+
+export interface LeafLockOptions {
+  timeoutMs?: number;
+  staleMs?: number;
+  /** 报错文案里的锁名（如「接管账本」）；不给时用 name。 */
+  label?: string;
+}
+
+interface LeafLockOwner { pid: number; createdAt: number; token: string }
+
+const DEFAULT_STALE_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 10_000;
+const RETRY_MS = 10;
+
+function normalizeOpts(name: string, opts: LeafLockOptions): { timeoutMs: number; staleMs: number; label: string } {
+  return {
+    timeoutMs: typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? Math.floor(opts.timeoutMs)
+      : DEFAULT_TIMEOUT_MS,
+    staleMs: typeof opts.staleMs === "number" && opts.staleMs > 0 ? opts.staleMs : DEFAULT_STALE_MS,
+    label: opts.label ?? name,
+  };
+}
+
+function lockTimeoutError(name: string, label: string, timeoutMs: number): LeafLockError {
+  return new LeafLockError(
+    `${label}正被另一进程占用（.${name}.lock），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`,
+  );
+}
+
+/** pid 还活着吗：ESRCH = 死了；EPERM = 活着但没权限；其他按活着算（保守）。 */
+function isPidAliveLocal(pid: number | null | undefined): boolean {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
+function parseLockOwner(raw: string): LeafLockOwner | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<LeafLockOwner>;
+    if (typeof parsed.pid !== "number" || typeof parsed.createdAt !== "number") return null;
+    return { pid: parsed.pid, createdAt: parsed.createdAt, token: typeof parsed.token === "string" ? parsed.token : "" };
+  } catch {
+    return null;
+  }
+}
+
+function lockIsStale(owner: LeafLockOwner | null, ageMs: number, staleMs: number): boolean {
+  return (owner !== null && (!isPidAliveLocal(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
+    (owner === null && ageMs > staleMs);
+}
+
+function readLockOwnerSync(dir: string): LeafLockOwner | null {
+  try {
+    return parseLockOwner(readFileSync(join(dir, "owner.json"), "utf-8"));
+  } catch {
+    return null;
+  }
+}
+
+function lockAgeMsSync(dir: string, owner: LeafLockOwner | null): number {
+  if (owner) return Date.now() - owner.createdAt;
+  try {
+    return Date.now() - statSync(dir).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 拿锁（阻塞重试到超时）；返回释放函数（只删自己的锁，幂等）。
+ * name 是锁名，锁目录为 baseDir 下 `.<name>.lock`；label 用于报错文案。
+ */
+export function acquireLeafLock(baseDir: string, name: string, opts: LeafLockOptions = {}): () => void {
+  const { timeoutMs, staleMs, label } = normalizeOpts(name, opts);
+  mkdirSync(baseDir, { recursive: true });
+  const dir = join(baseDir, `.${name}.lock`);
+  const me: LeafLockOwner = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      mkdirSync(dir);
+      try {
+        writeFileSync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
+      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        // rename 抢占后校验 token 再删：校验与删除之间不会被换成别人的锁。
+        const grave = `${dir}.rel-${process.pid}-${me.token}`;
+        try {
+          renameSync(dir, grave);
+        } catch {
+          return; // 锁已被回收/不存在，无事可做
+        }
+        const cur = readLockOwnerSync(grave);
+        if (cur && cur.pid === me.pid && cur.token === me.token) {
+          try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          // 抢到的是别人的锁（自己的已被 stale 回收）：放回去。
+          try { renameSync(grave, dir); } catch {
+            try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const owner = readLockOwnerSync(dir);
+      if (lockIsStale(owner, lockAgeMsSync(dir, owner), staleMs)) {
+        // rename 抢占 stale 锁：抢到才校验删除，抢不到说明别人先动手、重走循环。
+        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+        try {
+          renameSync(dir, grave);
+        } catch {
+          continue;
+        }
+        const cur = readLockOwnerSync(grave);
+        if (lockIsStale(cur, lockAgeMsSync(grave, cur), staleMs)) {
+          try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          // 误抢了新锁：放回去（原位被占的极端竞态只能删，见文件头边界）。
+          try { renameSync(grave, dir); } catch {
+            try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+        continue;
+      }
+      if (Date.now() > deadline) throw lockTimeoutError(name, label, timeoutMs);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RETRY_MS);
+    }
+  }
+}
+
+async function readLockOwnerAsync(dir: string): Promise<LeafLockOwner | null> {
+  try {
+    return parseLockOwner(await readFileAsync(join(dir, "owner.json"), "utf-8"));
+  } catch {
+    return null;
+  }
+}
+
+async function lockAgeMsAsync(dir: string, owner: LeafLockOwner | null): Promise<number> {
+  if (owner) return Date.now() - owner.createdAt;
+  try {
+    return Date.now() - (await statAsync(dir)).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 拿锁（async 版）：与 acquireLeafLock 同一把目录锁，owner/stale/
+ * 超时口径与报错文案逐字一致；等待走定时器轮询，不阻塞事件
+ * 循环。返回 async 释放函数（只删自己的锁，幂等）。
+ */
+export async function acquireLeafLockAsync(
+  baseDir: string,
+  name: string,
+  opts: LeafLockOptions = {},
+): Promise<() => Promise<void>> {
+  const { timeoutMs, staleMs, label } = normalizeOpts(name, opts);
+  await mkdirAsync(baseDir, { recursive: true });
+  const dir = join(baseDir, `.${name}.lock`);
+  const me: LeafLockOwner = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      await mkdirAsync(dir);
+      try {
+        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
+      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        // rename 抢占后校验 token 再删：校验与删除之间不会被换成别人的锁。
+        const grave = `${dir}.rel-${process.pid}-${me.token}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          return; // 锁已被回收/不存在，无事可做
+        }
+        const cur = await readLockOwnerAsync(grave);
+        if (cur && cur.pid === me.pid && cur.token === me.token) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          // 抢到的是别人的锁（自己的已被 stale 回收）：放回去。
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const owner = await readLockOwnerAsync(dir);
+      if (lockIsStale(owner, await lockAgeMsAsync(dir, owner), staleMs)) {
+        // rename 抢占 stale 锁：抢到才校验删除，抢不到说明别人先动手、重走循环。
+        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          continue;
+        }
+        const cur = await readLockOwnerAsync(grave);
+        if (lockIsStale(cur, await lockAgeMsAsync(grave, cur), staleMs)) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          // 误抢了新锁：放回去（原位被占的极端竞态只能删，见文件头边界）。
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+        continue;
+      }
+      if (Date.now() > deadline) throw lockTimeoutError(name, label, timeoutMs);
+      await new Promise((r) => setTimeout(r, RETRY_MS));
+    }
+  }
+}

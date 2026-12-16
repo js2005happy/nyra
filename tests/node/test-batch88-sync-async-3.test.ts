@@ -192,7 +192,7 @@ test("batch88: tools/gateway/mailInbox/tasks 生产同步调用已切 async", ()
   expect(gateway).not.toMatch(/\.getGmailStatus\(/);
 
   const mailInbox = read("src/mailInbox.ts");
-  expect(mailInbox).toContain("transport = await createGmailTransportAsync(home, loadConfig(home))");
+  expect(mailInbox).toContain("transport = await createGmailTransportAsync(home, await loadConfigAsync(home))");
   expect(mailInbox).not.toMatch(/\bcreateGmailTransport\(/);
 
   const tasks = read("src/tasks.ts");

@@ -15,7 +15,11 @@
 //   不重跑评测（评测要花模型钱，只读人跑好的报告）；不自动改代码。
 import { existsSync, lstatSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { listProposals, proposeOptimization, resolveTargetPath } from "./optimizer.ts";
+import {
+  listProposals, listProposalsAsync, proposeOptimization,
+  proposeOptimizationAsync, resolveTargetPath,
+  type ProposeOptimizationOpts,
+} from "./optimizer.ts";
 import { ensureArm, loadArmsLedger, rankArms, recordLoopRun, totalPulls, ucbScore } from "./optimizerArms.ts";
 import { readEvalJson, type EvalReport } from "./eval/runner.ts";
 import { EVAL_TASKS } from "./eval/catalog.ts";
@@ -111,51 +115,54 @@ export function draftFromEvalCluster(cluster: EvalFailureCluster, reportId: stri
   return `注意：评测 ${cluster.category} 类任务在 ${cluster.checkId} 上失败（报告 ${reportId}，任务 ${tasks}）。${reasons}改指令前先确认失败是提示词/工具用法问题而不是模型本身能力问题；不要为了过评测放宽验收。`;
 }
 
-/**
- * 跑一轮 loop：读报告 → 聚类 → 建臂 → 没有未结提议的簇自动起草 → 按 UCB 排队。
- * 只起草 draft 提议，不 apply、不改文件；人批之后 verify 的结果会回填进臂账本。
- */
-export function runEvalLoop(
-  home: string,
+type EvalLoopOpts = { reportPath: string; target: string; by?: string };
+
+/** loop 前段核心（第 94 批抽出，同步/async 双生共用）：目标校验、
+ * 读报告、失败聚类，判定/文案逐字不变。 */
+function prepareEvalLoop(
   workdir: string,
-  opts: { reportPath: string; target: string; by?: string },
-): EvalLoopOutcome {
+  opts: EvalLoopOpts,
+): { report: EvalReport; clusters: EvalFailureCluster[] } {
   if (!opts.target?.trim()) throw new EvalLoopError("用法：nyra optimize loop --eval-report <报告.json> --target <指令文档，如 docs/notes.md>");
   resolveTargetPath(workdir, opts.target);
   const report = loadEvalReportForLoop(opts.reportPath);
   const clusters = clusterEvalFailures(report);
-  const open = listProposals(home).filter((p) => ["draft", "approved", "applied"].includes(p.status));
-  const drafted: string[] = [];
-  const reused: string[] = [];
-  for (const cluster of clusters) {
-    ensureArm(home, cluster.key, { category: cluster.category, checkId: cluster.checkId });
-    const existing = open.find((p) => p.armKey === cluster.key);
-    if (existing) {
-      reused.push(existing.id);
-      continue;
-    }
-    const proposal = proposeOptimization(home, {
-      target: opts.target,
-      newText: draftFromEvalCluster(cluster, report.id),
-      rationale: `评测报告 ${report.id} 里 ${cluster.taskIds.length} 题在 ${cluster.key} 上失败，loop 自动起草（UCB 臂 ${cluster.key}）。`,
-      sourceKind: "eval-report",
-      sourceRef: `${report.id}:${cluster.key}`,
-      armKey: cluster.key,
-      by: (opts.by ?? "eval-loop").trim() || "eval-loop",
-    });
-    drafted.push(proposal.id);
-  }
-  const arms = loadArmsLedger(home).arms;
-  const rankedArms = rankArms(arms).map((a) => a.key);
-  // open 是起草前的快照，新起草的提议不在里面，补查一次现行账本。
-  let recommendedProposalId: string | null = null;
-  for (const key of rankedArms) {
-    const candidate = listProposals(home).find((p) => p.armKey === key && p.status === "draft");
-    if (candidate) {
-      recommendedProposalId = candidate.id;
-      break;
-    }
-  }
+  return { report, clusters };
+}
+
+/** 一个失败簇的起草参数（第 94 批抽出，同步/async 双生共用）。 */
+function loopProposalOpts(
+  cluster: EvalFailureCluster,
+  report: EvalReport,
+  opts: EvalLoopOpts,
+): ProposeOptimizationOpts {
+  return {
+    target: opts.target,
+    newText: draftFromEvalCluster(cluster, report.id),
+    rationale: `评测报告 ${report.id} 里 ${cluster.taskIds.length} 题在 ${cluster.key} 上失败，loop 自动起草（UCB 臂 ${cluster.key}）。`,
+    sourceKind: "eval-report",
+    sourceRef: `${report.id}:${cluster.key}`,
+    armKey: cluster.key,
+    by: (opts.by ?? "eval-loop").trim() || "eval-loop",
+  };
+}
+
+/** 现行臂账本的 UCB 排队（第 94 批抽出，同步/async 双生共用）。 */
+function rankedArmKeys(home: string): string[] {
+  return rankArms(loadArmsLedger(home).arms).map((a) => a.key);
+}
+
+/** loop 收尾核心（第 94 批抽出，同步/async 双生共用）：记 loop 运行、
+ * 写治理审计、组装结果，口径逐字不变。 */
+function recordLoopOutcome(
+  home: string,
+  report: EvalReport,
+  clusters: EvalFailureCluster[],
+  drafted: string[],
+  reused: string[],
+  rankedArms: string[],
+  recommendedProposalId: string | null,
+): EvalLoopOutcome {
   recordLoopRun(home, {
     id: `elr_${randomBytes(6).toString("hex")}`,
     at: nowIso(),
@@ -173,6 +180,83 @@ export function runEvalLoop(
     reused: reused.length,
   });
   return { reportId: report.id, clusters, drafted, reused, rankedArms, recommendedProposalId };
+}
+
+/**
+ * 跑一轮 loop：读报告 → 聚类 → 建臂 → 没有未结提议的簇自动起草 → 按 UCB 排队。
+ * 只起草 draft 提议，不 apply、不改文件；人批之后 verify 的结果会回填进臂账本。
+ * @deprecated 第 94 批登记：async 路径改用 runEvalLoopAsync；同步版保留兼容。
+ */
+export function runEvalLoop(
+  home: string,
+  workdir: string,
+  opts: EvalLoopOpts,
+): EvalLoopOutcome {
+  const { report, clusters } = prepareEvalLoop(workdir, opts);
+  const open = listProposals(home).filter((p) => ["draft", "approved", "applied"].includes(p.status));
+  const drafted: string[] = [];
+  const reused: string[] = [];
+  for (const cluster of clusters) {
+    ensureArm(home, cluster.key, { category: cluster.category, checkId: cluster.checkId });
+    const existing = open.find((p) => p.armKey === cluster.key);
+    if (existing) {
+      reused.push(existing.id);
+      continue;
+    }
+    const proposal = proposeOptimization(home, loopProposalOpts(cluster, report, opts));
+    drafted.push(proposal.id);
+  }
+  const rankedArms = rankedArmKeys(home);
+  // open 是起草前的快照，新起草的提议不在里面，补查一次现行账本。
+  let recommendedProposalId: string | null = null;
+  for (const key of rankedArms) {
+    const candidate = listProposals(home).find((p) => p.armKey === key && p.status === "draft");
+    if (candidate) {
+      recommendedProposalId = candidate.id;
+      break;
+    }
+  }
+  return recordLoopOutcome(home, report, clusters, drafted, reused, rankedArms, recommendedProposalId);
+}
+
+/**
+ * runEvalLoop 的 async 等价（第 94 批）：提案账本读/起草走
+ * listProposalsAsync/proposeOptimizationAsync 真 async 面，判定/文案/
+ * fail-closed 口径与同步版逐字一致。评测报告读、UCB 臂账本读写与
+ * 治理审计仍同步（登记残余）。
+ */
+export async function runEvalLoopAsync(
+  home: string,
+  workdir: string,
+  opts: EvalLoopOpts,
+): Promise<EvalLoopOutcome> {
+  const { report, clusters } = prepareEvalLoop(workdir, opts);
+  const open = (await listProposalsAsync(home))
+    .filter((p) => ["draft", "approved", "applied"].includes(p.status));
+  const drafted: string[] = [];
+  const reused: string[] = [];
+  for (const cluster of clusters) {
+    ensureArm(home, cluster.key, { category: cluster.category, checkId: cluster.checkId });
+    const existing = open.find((p) => p.armKey === cluster.key);
+    if (existing) {
+      reused.push(existing.id);
+      continue;
+    }
+    const proposal = await proposeOptimizationAsync(home, loopProposalOpts(cluster, report, opts));
+    drafted.push(proposal.id);
+  }
+  const rankedArms = rankedArmKeys(home);
+  // open 是起草前的快照，新起草的提议不在里面，补查一次现行账本。
+  let recommendedProposalId: string | null = null;
+  for (const key of rankedArms) {
+    const candidate = (await listProposalsAsync(home))
+      .find((p) => p.armKey === key && p.status === "draft");
+    if (candidate) {
+      recommendedProposalId = candidate.id;
+      break;
+    }
+  }
+  return recordLoopOutcome(home, report, clusters, drafted, reused, rankedArms, recommendedProposalId);
 }
 
 /** 臂一览（按 UCB 分数排，附分数、拉动与奖励）。 */
@@ -222,6 +306,7 @@ function printArms(home: string): void {
 // 进来，避免 evalLoop → optimizer 的静态 import 成环）。
 // ---------------------------------------------------------------------------
 
+/** @deprecated 第 94 批登记：async 路径改用 handleOptimizeLoopAsync；同步版保留兼容。 */
 export function handleOptimizeLoop(args: string[], home: string, workdir: string): number {
   const [sub, ...rest] = args;
   const json = hasFlag(args, "--json");
@@ -232,6 +317,39 @@ export function handleOptimizeLoop(args: string[], home: string, workdir: string
       throw new EvalLoopError("用法：nyra optimize loop --eval-report <报告.json> --target <指令文档，如 docs/notes.md> [--json]");
     }
     const outcome = runEvalLoop(home, workdir, { reportPath, target });
+    if (json) console.log(JSON.stringify(outcome, null, 2));
+    else printLoopOutcome(outcome);
+    return 0;
+  }
+  if (sub === "arms") {
+    const rows = listRankedArms(home);
+    if (json) {
+      console.log(JSON.stringify(rows, null, 2));
+    } else {
+      printArms(home);
+    }
+    return 0;
+  }
+  throw new EvalLoopError("用法：nyra optimize <loop|arms> ...（loop 读评测报告自动起草提议并按 UCB 排队；arms 看臂排行。详见 docs/governance.md）");
+}
+
+/** handleOptimizeLoop 的 async 等价（第 94 批）：loop 走
+ * runEvalLoopAsync，文案/退出码与同步版逐字一致；arms 的臂账本读
+ * 仍同步（登记残余）。 */
+export async function handleOptimizeLoopAsync(
+  args: string[],
+  home: string,
+  workdir: string,
+): Promise<number> {
+  const [sub, ...rest] = args;
+  const json = hasFlag(args, "--json");
+  if (sub === "loop") {
+    const reportPath = getFlag(rest, "--eval-report");
+    const target = getFlag(rest, "--target");
+    if (!reportPath || !target) {
+      throw new EvalLoopError("用法：nyra optimize loop --eval-report <报告.json> --target <指令文档，如 docs/notes.md> [--json]");
+    }
+    const outcome = await runEvalLoopAsync(home, workdir, { reportPath, target });
     if (json) console.log(JSON.stringify(outcome, null, 2));
     else printLoopOutcome(outcome);
     return 0;

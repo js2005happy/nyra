@@ -7,6 +7,7 @@
 // 真正的跨设备传输（WebSocket 中继）不在本批，任务先记进本地账本，
 // 等传输层接通后再发；CLI 里的 `nyra hub task` 会明说这一点。
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readFile as readFileAsync, writeFile as writeFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { recordStandaloneEvent } from "./runs.ts";
@@ -327,12 +328,38 @@ export function sweepHubBacklog(home: string, now = Date.now()): { tasksTimedOut
   return { tasksTimedOut: outcome.tasksTimedOut.length, approvalsExpired: outcome.approvalsExpired.length };
 }
 
-export function readHubDevices(home: string): HubDevice[] {
-  const devices = readJsonFile<Array<HubDevice & { token?: unknown }>>(join(hubDir(home), HUB_DEVICES_FILE), []);
+/** 设备注册表解码核（第 94 批抽出，sync/async 共用）：剥明文 token。 */
+function decodeHubDevices(devices: Array<HubDevice & { token?: unknown }>): HubDevice[] {
   // 注册表只该有哈希：万一旧文件/误写带了明文 token，读出来就剥掉，
   // 不让明文在进程间继续流传（下一次回写时文件里也不会再有）。
   for (const d of devices) delete d.token;
   return devices;
+}
+
+export function readHubDevices(home: string): HubDevice[] {
+  return decodeHubDevices(readJsonFile<Array<HubDevice & { token?: unknown }>>(join(hubDir(home), HUB_DEVICES_FILE), []));
+}
+
+/** readHubDevices 的 async 等价（第 94 批）：不存在回空；损坏备份副本后
+ * 抛错（原文件保留），文案与同步版逐字一致。 */
+export async function readHubDevicesAsync(home: string): Promise<HubDevice[]> {
+  const path = join(hubDir(home), HUB_DEVICES_FILE);
+  let raw: Buffer;
+  try {
+    raw = await readFileAsync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    // 与同步版同口径：读失败也按账本损坏抛（备份读不到就跳过备份）。
+    throw new Error(`Hub 账本损坏（${path}）：${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    return decodeHubDevices(JSON.parse(raw.toString("utf-8")) as Array<HubDevice & { token?: unknown }>);
+  } catch (err) {
+    try {
+      await writeFileAsync(`${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, raw, { mode: 0o600 });
+    } catch { /* 备份失败不掩盖原错 */ }
+    throw new Error(`Hub 账本损坏（${path}）：${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 export function writeHubDevices(home: string, devices: HubDevice[]): void {

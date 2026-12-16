@@ -13,10 +13,13 @@
 // 守护进程里跑：cli.ts 的 schedule daemon 加一个 dream poller（自己判断
 // 到没到点、开关开没开，不到就静默跳过），不走跑模型提示词的 schedule 任务。
 
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { readFile as readFileAsync } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import {
+  chmod as chmodAsync, readFile as readFileAsync, rename as renameAsync,
+  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { join } from "node:path";
-import { loadConfig, resolveProvider } from "./config.ts";
+import { loadConfigAsync, resolveProvider } from "./config.ts";
 import { listSessions, loadSession, resolveNyraHome } from "./memory.ts";
 import { buildSessionOriginMap, resolveSessionOrigin } from "./taskOrigin.ts";
 import {
@@ -41,11 +44,11 @@ import { estimateCost, resolvePricing } from "./cost.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { UsageTracker } from "./usage.ts";
 import {
-  analyzeHabits,
-  saveHabits,
-  buildSuggestionCards,
-  saveSuggestionCards,
-  remindDueTodos,
+  analyzeHabitsAsync,
+  saveHabitsAsync,
+  buildSuggestionCardsAsync,
+  saveSuggestionCardsAsync,
+  remindDueTodosAsync,
 } from "./dreamHabits.ts";
 
 export const DREAM_STATE_FILE = "dream-state.json";
@@ -125,19 +128,6 @@ export function dreamRunsPath(home: string): string {
   return join(resolveNyraHome(home), DREAM_RUNS_FILE);
 }
 
-function writeJson0600Atomic(path: string, value: unknown): boolean {
-  try {
-    const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, path);
-    return true;
-  } catch {
-    try { rmSync(`${path}.tmp-${process.pid}`, { force: true }); } catch { /* ignore */ }
-    return false;
-  }
-}
-
 /** 读上次做梦的状态；没有或损坏回空状态（损坏不抛错，等下次运行覆盖）。 */
 export function readDreamState(home: string): DreamState | null {
   const path = dreamStatePath(home);
@@ -184,24 +174,41 @@ function decodeDreamState(parsed: Record<string, unknown>): DreamState | null {
   }
 }
 
-function writeDreamState(home: string, state: DreamState): void {
-  writeJson0600Atomic(dreamStatePath(home), state);
+/** 状态原子写（第 94 批切 async）：失败回 false、不抛错口径不变。 */
+async function writeJson0600AtomicAsync(path: string, value: unknown): Promise<boolean> {
+  try {
+    const tmp = `${path}.tmp-${process.pid}`;
+    await writeFileAsync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
+    await chmodAsync(tmp, 0o600);
+    await renameAsync(tmp, path);
+    return true;
+  } catch {
+    try { await rmAsync(`${path}.tmp-${process.pid}`, { force: true }); } catch { /* ignore */ }
+    return false;
+  }
 }
 
-function appendDreamRun(home: string, record: Record<string, unknown>): void {
+async function writeDreamStateAsync(home: string, state: DreamState): Promise<void> {
+  await writeJson0600AtomicAsync(dreamStatePath(home), state);
+}
+
+/** 运行账本追加（第 94 批切 async）：保留上限、失败不破坏做梦。 */
+async function appendDreamRunAsync(home: string, record: Record<string, unknown>): Promise<void> {
   try {
     const path = dreamRunsPath(home);
     let lines: string[] = [];
-    if (existsSync(path)) {
-      lines = readFileSync(path, "utf-8").split("\n").filter((l) => l.trim());
+    try {
+      lines = (await readFileAsync(path, "utf-8")).split("\n").filter((l) => l.trim());
+    } catch (err) {
+      // 不存在按空账起；其它读失败与同步版同口径整段放弃，不截断旧账。
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
     }
     lines.push(JSON.stringify(record));
     const kept = lines.slice(-DREAM_RUNS_MAX);
-    // JSONL 文本直接落盘（不是 JSON 对象，不走 writeJson0600Atomic）。
     const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync(tmp, kept.join("\n") + "\n", { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, path);
+    await writeFileAsync(tmp, kept.join("\n") + "\n", { mode: 0o600 });
+    await chmodAsync(tmp, 0o600);
+    await renameAsync(tmp, path);
   } catch { /* 账本写失败不破坏做梦本身 */ }
 }
 
@@ -315,10 +322,10 @@ export async function runDreamMetabolism(
   opts: { now?: Date; withModel?: boolean; modelRunner?: DreamModelRunner; /** 模型抽取事实的注入点（不给时走默认的 Provider.chat）。 */ factRunner?: SemanticModelRunner } = {},
 ): Promise<DreamRunResult> {
   const now = opts.now ?? new Date();
-  const config = loadConfig(home);
+  const config = await loadConfigAsync(home);
   const cfg = dreamConfig(config);
   const sfc = semanticFactsConfig(config);
-  const state = readDreamState(home);
+  const state = await readDreamStateAsync(home);
   const counts = emptyDreamCounts();
   let factsSpentUsd: number | null = null;
   // 已成事实的正文不再重复提（本夜只读一次；做梦不确认进库，事实库本夜不变）。
@@ -356,7 +363,7 @@ export async function runDreamMetabolism(
     if (meta.id.startsWith("a2a-")) continue;
     let mtime = 0;
     try {
-      mtime = statSync(join(resolveNyraHome(home), "sessions", `${meta.id}.jsonl`)).mtimeMs;
+      mtime = (await statAsync(join(resolveNyraHome(home), "sessions", `${meta.id}.jsonl`))).mtimeMs;
     } catch {
       continue;
     }
@@ -482,11 +489,11 @@ export async function runDreamMetabolism(
   // 2e. 第 4 批：习惯识别 + 建议卡片 + 待办到点提醒（只用运行记录与
   // 活动账本，不看屏幕）。失败不破坏小结本身。
   try {
-    const habits = analyzeHabits(home, { now: now.getTime() });
-    saveHabits(home, habits);
-    const cards = buildSuggestionCards(home, habits);
-    saveSuggestionCards(home, cards);
-    const dueTodos = remindDueTodos(home, now.getTime());
+    const habits = await analyzeHabitsAsync(home, { now: now.getTime() });
+    await saveHabitsAsync(home, habits);
+    const cards = await buildSuggestionCardsAsync(home, habits);
+    await saveSuggestionCardsAsync(home, cards);
+    const dueTodos = await remindDueTodosAsync(home, now.getTime());
     if (habits.length > 0 || cards.length > 0) {
       recordDreamEvent(home, "dream_habits_found", { habits: habits.length, cards: cards.length });
     }
@@ -568,8 +575,8 @@ export async function runDreamMetabolism(
     last_summary: result.summary,
     last_counts: counts,
   };
-  writeDreamState(home, newState);
-  appendDreamRun(home, {
+  await writeDreamStateAsync(home, newState);
+  await appendDreamRunAsync(home, {
     at: now.toISOString(),
     sessions_scanned: counts.sessions_scanned,
     proposals_added: counts.proposals_added,

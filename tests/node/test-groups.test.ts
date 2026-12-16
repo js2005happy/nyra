@@ -520,7 +520,7 @@ test("超时：一个 bot 挂起不拖垮整轮，其他 bot 正常回、挂起�
   try {
     const factory: ProviderFactory = (bot) =>
       mockProvider(bot.id, [`${bot.id} 答复`], {
-        delayMs: bot.id === "bot1" ? 2000 : 0,
+        delayMs: bot.id === "bot1" ? 4000 : 0,
       });
     const store = new GroupStore(join(root, "groups"), {
       home: root,
@@ -531,7 +531,7 @@ test("超时：一个 bot 挂起不拖垮整轮，其他 bot 正常回、挂起�
     const started = Date.now();
     const result = await store.send("dev", "都回答");
     const elapsed = Date.now() - started;
-    expect(elapsed).toBeLessThan(1500);
+    expect(elapsed).toBeLessThan(2500);
     expect(result.messages.map((m) => m.sender)).toEqual(["user", "bot1", "bot2"]);
     expect(result.messages[1].error).toBe(true);
     expect(result.messages[1].content).toBe("机器人执行失败（TimeoutError）");

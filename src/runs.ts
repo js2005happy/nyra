@@ -28,7 +28,7 @@ import { enforcedOnly } from "./enforcedConfig.ts";
 import { ApprovalRequired} from "./tools.ts";
 import { checkApproval, checkShellDenied, defaultShell, wrapShellCommand, workspaceShellCwd, idempotencyKey, RESUME_IDEMPOTENT_TOOLS, type ToolContext} from "./tools.ts";
 import { loadSession, resolveNyraHome, saveSession} from "./memory.ts";
-import { scheduleCoalescedFsync} from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync} from "./fsyncCoalesce.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 import { buildChildEnv } from "./childEnv.ts";
@@ -1719,8 +1719,8 @@ return status!== state.status? this.setStatus(runId, status): state;
 
 // 第 89 批：RunStore async 双生（circles/电脑账本 async 双生依赖面）。
 // 目录安全校验/状态校验/事件组装与同步版共用核心，文案与 fail-closed
-// 口径逐字一致；scheduleCoalescedFsync 只是登记合并刷盘定时器、无同步
-// IO，仍同步小段调用。
+// 口径逐字一致；合并 fsync 登记当时仍同步小段调用（第 94 批起
+// appendEventAsync 改调 scheduleCoalescedFsyncAsync、到期 async 刷盘）。
 
 private async directoryAsync(runId: string): Promise<string> {
 if (typeof runId!== "string" ||!RUN_ID_RE.test(runId)) throw new Error("运行 ID 无效");
@@ -1835,7 +1835,8 @@ await this.appendEventAsync(runId, "status", { from: old, to: status});
 return state;
 }
 
-/** appendEvent 的 async 等价（第 89 批）：合并 fsync 登记口径同同步版。 */
+/** appendEvent 的 async 等价（第 89 批）：合并 fsync 口径同同步版，
+ * 第 94 批起走 Async 登记/刷盘面（不 await，失败 stderr 明示）。 */
 async appendEventAsync(runId: string, type: string, fields: Record<string, unknown> = {}): Promise<void> {
 const event = this.buildEvent(type, fields);
 const path = await this.filePathAsync(runId, "events.jsonl");
@@ -1846,7 +1847,7 @@ await fh.appendFile(JSON.stringify(event) + "\n", "utf-8");
 } finally {
 await fh.close();
 }
-scheduleCoalescedFsync(path);
+void scheduleCoalescedFsyncAsync(path);
 }
 
 /** list 的 async 等价（第 91 批）：目录不存在回空、损坏记录照样抛、排序同同步版。 */

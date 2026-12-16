@@ -1017,15 +1017,15 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 也打出来。设备上线触发只在 default/high 档跑，同设备同一 lastSeen
       // 只派发一次。失败只记 stderr，不破坏定时任务。
       pollers.push(async () => {
-          const { runProactivityCheck, checkDeviceOnlineTriggers, loadProactivityConfigAsync, levelAllows } = await import("./proactivity.ts");
+          const { runProactivityCheckAsync, checkDeviceOnlineTriggersAsync, loadProactivityConfigAsync, levelAllows } = await import("./proactivity.ts");
           const cfg = await loadProactivityConfigAsync(home);
-          const result = runProactivityCheck(home);
+          const result = await runProactivityCheckAsync(home);
           if (!result.quiet) {
             for (const n of result.nudges) process.stdout.write(`[主动提醒] ${n}\n`);
             for (const s of result.suggestions) process.stdout.write(`[主动提醒] 建议：${s}\n`);
           }
           if (levelAllows(cfg.level, "device")) {
-            const devices = checkDeviceOnlineTriggers(home);
+            const devices = await checkDeviceOnlineTriggersAsync(home);
             for (const d of devices.dispatched) {
               process.stdout.write(`[主动提醒] 设备上线已派发：${d.deviceId.slice(0, 8)} → 任务 ${d.runId.slice(0, 8)}。\n`);
             }
@@ -8550,8 +8550,8 @@ export async function main(argv: string[]): Promise<number> {
     const subArgs = args.subArgs ?? [];
     if (subArgs[0] === "loop" || subArgs[0] === "arms") {
       // evalLoop 静态引 optimizer，cli 侧动态 import 进来，避免成环。
-      const { handleOptimizeLoop } = await import("./evalLoop.ts");
-      return handleOptimizeLoop(subArgs, home, resolve(args.workdir));
+      const { handleOptimizeLoopAsync } = await import("./evalLoop.ts");
+      return await handleOptimizeLoopAsync(subArgs, home, resolve(args.workdir));
     }
     const { handleOptimize } = await import("./optimizer.ts");
     return await handleOptimize(subArgs, home, resolve(args.workdir));

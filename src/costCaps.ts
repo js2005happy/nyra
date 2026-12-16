@@ -52,7 +52,7 @@ import { resolveStrictUnknownAmount, type ReserveLimit } from "./budget.ts";
 import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { pauseKanbanTask, pauseKanbanTaskAsync, resumeKanbanTask, resumeKanbanTaskAsync, getKanbanTask, getKanbanTaskAsync } from "./kanban.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { readLedgerAllLines, rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "./resourceLimits.ts";
 
@@ -397,7 +397,8 @@ export async function loadPauseStoreAsync(home: string): Promise<PauseStore> {
   return loadJsonAsync(home, PAUSES_FILE, { version: 1, pauses: [] } as PauseStore, isPauseStore);
 }
 
-/** appendCostCapsAudit 的 async 等价（第 93 批）：写失败返回 false 不抛错口径一致。 */
+/** appendCostCapsAudit 的 async 等价（第 93 批）：写失败返回 false 不抛错口径一致；
+ * 第 94 批起合并 fsync 走 Async 登记/刷盘面（不 await，失败 stderr 明示）。 */
 export async function appendCostCapsAuditAsync(home: string, entry: Record<string, unknown>): Promise<boolean> {
   try {
     const path = join(resolveHome(home), "governance-audit.jsonl");
@@ -414,7 +415,7 @@ export async function appendCostCapsAuditAsync(home: string, entry: Record<strin
     } finally {
       await fh.close();
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch (err) {
     warnAuditWriteFailure("governance-audit.jsonl", err);

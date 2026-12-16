@@ -60,13 +60,17 @@ function deferred(): { promise: Promise<void>; release: () => void } {
   return { promise, release };
 }
 
-/** 等条件成立（让出事件循环，不睡墙钟）；条件永不成立就抛错而不是挂死。 */
+/**
+ * 等条件成立；条件永不成立就抛错而不是挂死。
+ * 用墙钟期限不用空转次数：被等的是带真实 IO（账本 fsync）的 async 链，
+ * Windows 慢盘上 2000 次 setImmediate 空转会在 IO 落定前耗尽（CI 实证）。
+ */
 async function until(cond: () => boolean, label: string): Promise<void> {
-  for (let i = 0; i < 2000; i++) {
-    if (cond()) return;
-    await new Promise<void>((r) => setImmediate(r));
+  const deadline = Date.now() + 30_000;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`等不到条件：${label}`);
+    await new Promise<void>((r) => setTimeout(r, 5));
   }
-  throw new Error(`等不到条件：${label}`);
 }
 
 class FakeAdapter implements ChannelAdapter {

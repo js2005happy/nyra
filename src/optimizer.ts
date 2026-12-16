@@ -14,6 +14,11 @@
 //   - 提议只记元数据与文本替换对，不调模型、不自动重跑、不自动改代码——
 //     唯一的自动动作是 verify 失败后的回滚。
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import {
+  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  open as openAsync, readFile as readFileAsync, rename as renameAsync,
+  rm as rmAsync,
+} from "node:fs/promises";
 import { dirname, join, resolve, relative, basename, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -117,6 +122,19 @@ function saveJsonAtomic(home: string, file: string, data: unknown): void {
   renameSync(tmp, path);
 }
 
+/** 提案账本整表校验（第 94 批抽出，同步/async 双生共用判定核心）：
+ * 版本须为 1 且 proposals 须为数组，口径逐字不变。 */
+function isProposalStore(raw: unknown): raw is ProposalStore {
+  return !!raw && typeof raw === "object" && (raw as ProposalStore).version === 1 &&
+    Array.isArray((raw as ProposalStore).proposals);
+}
+
+/**
+ * 读提案账本整表；不存在返回空账，符号链接拒绝，损坏/格式无效先备份
+ * 再抛错（不静默重建）。
+ * @deprecated 第 94 批登记：async 路径改用 loadProposalStoreAsync；
+ * 同步版保留兼容（同步调用方未切，登记残余）。
+ */
 export function loadProposalStore(home: string): ProposalStore {
   const path = join(resolveHome(home), STORE_FILE);
   if (!existsSync(path)) return { version: 1, proposals: [] };
@@ -128,15 +146,93 @@ export function loadProposalStore(home: string): ProposalStore {
     backupCorrupt(path);
     throw new OptimizerError(`${STORE_FILE} 损坏，已备份，请检查后恢复`);
   }
-  if (!raw || typeof raw !== "object" || (raw as ProposalStore).version !== 1 || !Array.isArray((raw as ProposalStore).proposals)) {
+  if (!isProposalStore(raw)) {
     backupCorrupt(path);
     throw new OptimizerError(`${STORE_FILE} 格式无效，已备份`);
   }
-  return raw as ProposalStore;
+  return raw;
 }
 
+/** @deprecated 第 94 批登记：async 路径改用 saveProposalStoreAsync；
+ * 同步版保留兼容。 */
 function saveProposalStore(home: string, store: ProposalStore): void {
   saveJsonAtomic(home, STORE_FILE, store);
+}
+
+// ---- 第 94 批：提案账本整表读写 async 双生（93 批登记残余收口）----
+// 整表读写走 fs/promises 真 async IO；校验判定与同步版共用
+// isProposalStore，文案/fail-closed 口径逐字一致（不存在回空账、
+// 符号链接拒绝、损坏/格式无效先备份再抛错、原子写 0600）。同步面
+// 保留兼容（edit/decide/apply/revert 等同步调用方未切，登记残余）。
+
+async function backupCorruptAsync(path: string): Promise<void> {
+  try {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  } catch { /* ignore */ }
+}
+
+/** saveJsonAtomic 的 async 等价（第 94 批）：原子写 0600、符号链接拒绝口径一致。 */
+async function saveJsonAtomicAsync(home: string, file: string, data: unknown): Promise<void> {
+  const path = join(resolveHome(home), file);
+  await mkdirAsync(dirname(path), { recursive: true });
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) {
+      throw new OptimizerError(`${file} 不能是符号链接`);
+    }
+  } catch (err) {
+    if (err instanceof OptimizerError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  const tmp = join(dirname(path), `.${file}-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2) + "\n", "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    await renameAsync(tmp, path);
+  } catch (err) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+/** loadProposalStore 的 async 等价（第 94 批）：不存在返回空账；符号
+ * 链接拒绝；损坏/格式无效先备份再抛错，文案与同步版逐字一致。 */
+export async function loadProposalStoreAsync(home: string): Promise<ProposalStore> {
+  const path = join(resolveHome(home), STORE_FILE);
+  let st;
+  try {
+    st = await lstatAsync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { version: 1, proposals: [] };
+    }
+    throw err;
+  }
+  if (st.isSymbolicLink()) throw new OptimizerError(`${STORE_FILE} 不能是符号链接`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch {
+    await backupCorruptAsync(path);
+    throw new OptimizerError(`${STORE_FILE} 损坏，已备份，请检查后恢复`);
+  }
+  if (!isProposalStore(raw)) {
+    await backupCorruptAsync(path);
+    throw new OptimizerError(`${STORE_FILE} 格式无效，已备份`);
+  }
+  return raw;
+}
+
+/** saveProposalStore 的 async 等价（第 94 批）：整表原子写 0600 口径同同步版。 */
+async function saveProposalStoreAsync(home: string, store: ProposalStore): Promise<void> {
+  await saveJsonAtomicAsync(home, STORE_FILE, store);
 }
 
 function mirrorEvent(home: string, runId: string | null, type: string, fields: Record<string, unknown>): void {
@@ -207,18 +303,45 @@ export function draftFromRegressionCase(kind: RegressionKind, title: string): st
   }
 }
 
-export function getProposal(home: string, id: string): OptimizationProposal {
-  const store = loadProposalStore(home);
+/** 按 id 取提议的判定核心（第 94 批抽出，同步/async 双生共用）。 */
+function findProposal(store: ProposalStore, id: string): OptimizationProposal {
   const proposal = store.proposals.find((p) => p.id === id);
   if (!proposal) throw new OptimizerError(`找不到提议 ${id}`);
   return proposal;
 }
 
-export function listProposals(home: string, filter?: { status?: ProposalStatus }): OptimizationProposal[] {
-  const store = loadProposalStore(home);
+/** 列表过滤/排序核心（第 94 批抽出，同步/async 双生共用）。 */
+function filterProposals(
+  store: ProposalStore,
+  filter?: { status?: ProposalStatus },
+): OptimizationProposal[] {
   return store.proposals
     .filter((p) => !filter?.status || p.status === filter.status)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** @deprecated 第 94 批登记：async 路径改用 getProposalAsync；同步版保留兼容。 */
+export function getProposal(home: string, id: string): OptimizationProposal {
+  return findProposal(loadProposalStore(home), id);
+}
+
+/** getProposal 的 async 等价（第 94 批）：账本走 loadProposalStoreAsync。 */
+export async function getProposalAsync(home: string, id: string): Promise<OptimizationProposal> {
+  return findProposal(await loadProposalStoreAsync(home), id);
+}
+
+/** @deprecated 第 94 批登记：async 路径改用 listProposalsAsync；同步版保留兼容。 */
+export function listProposals(home: string, filter?: { status?: ProposalStatus }): OptimizationProposal[] {
+  return filterProposals(loadProposalStore(home), filter);
+}
+
+/** listProposals 的 async 等价（第 94 批）：账本走 loadProposalStoreAsync，
+ * 过滤/排序口径与同步版逐字一致。 */
+export async function listProposalsAsync(
+  home: string,
+  filter?: { status?: ProposalStatus },
+): Promise<OptimizationProposal[]> {
+  return filterProposals(await loadProposalStoreAsync(home), filter);
 }
 
 export interface ProposeOptimizationOpts {
@@ -243,19 +366,28 @@ export interface ProposeOptimizationOpts {
 }
 
 /**
- * 起草提议（同步版保留兼容；async 路径改用 proposeOptimizationAsync，
- * 第 93 批登记）。
+ * 起草提议。
+ * @deprecated 第 93 批登记、第 94 批补标：async 路径改用
+ * proposeOptimizationAsync；同步版保留兼容。
  */
 export function proposeOptimization(
   home: string,
   opts: ProposeOptimizationOpts,
 ): OptimizationProposal {
-  return proposeOptimizationCore(home, opts, undefined);
+  const { proposal, source } = buildProposal(home, opts, undefined);
+  const store = loadProposalStore(home);
+  store.proposals.unshift(proposal);
+  saveProposalStore(home, store);
+  audit(home, "proposal_created", proposal.id, { source: source.kind });
+  mirrorEvent(home, opts.runId ?? null, "proposal_created", { proposal_id: proposal.id, source: source.kind });
+  return proposal;
 }
 
-/** proposeOptimization 的 async 等价（第 93 批）：回归账本走
- * loadRegressionStoreAsync 真 async 读（只在给了用例 id/fromRegression
- * 时读，校验顺序不变）；提议账本整表读写仍同步（登记残余）。 */
+/** proposeOptimization 的 async 等价（第 93 批回归账本 async 读、
+ * 第 94 批提案账本整表读写 async）：回归账本走 loadRegressionStoreAsync
+ * 真 async 读（只在给了用例 id/fromRegression 时读），提案账本走
+ * loadProposalStoreAsync/saveProposalStoreAsync；校验/文案/fail-closed
+ * 口径与同步版逐字一致。审计 append 与事件镜像仍同步（登记残余）。 */
 export async function proposeOptimizationAsync(
   home: string,
   opts: ProposeOptimizationOpts,
@@ -264,14 +396,22 @@ export async function proposeOptimizationAsync(
     (opts.trainCases?.length ?? 0) + (opts.validationCases?.length ?? 0) +
     (opts.holdoutCases?.length ?? 0) > 0;
   const preloaded = needStore ? await loadRegressionStoreAsync(home) : undefined;
-  return proposeOptimizationCore(home, opts, preloaded);
+  const { proposal, source } = buildProposal(home, opts, preloaded);
+  const store = await loadProposalStoreAsync(home);
+  store.proposals.unshift(proposal);
+  await saveProposalStoreAsync(home, store);
+  audit(home, "proposal_created", proposal.id, { source: source.kind });
+  mirrorEvent(home, opts.runId ?? null, "proposal_created", { proposal_id: proposal.id, source: source.kind });
+  return proposal;
 }
 
-function proposeOptimizationCore(
+/** 起草校验/组装核心（第 94 批抽出，同步/async 双生共用）：只校验并
+ * 组装提议对象，不读/写提案账本；落盘由双生各自走整表读写。 */
+function buildProposal(
   home: string,
   opts: ProposeOptimizationOpts,
   preloadedRegression: RegressionStore | undefined,
-): OptimizationProposal {
+): { proposal: OptimizationProposal; source: { kind: ProposalSourceKind; ref: string } } {
   const target = (opts.target ?? "").trim();
   if (!target) throw new OptimizerError("提议须写目标文件（--target）");
   const maxIterations = opts.maxIterations ?? 3;
@@ -336,12 +476,7 @@ function proposeOptimizationCore(
     createdAt: nowIso(),
     updatedAt: nowIso(),
   };
-  const store = loadProposalStore(home);
-  store.proposals.unshift(proposal);
-  saveProposalStore(home, store);
-  audit(home, "proposal_created", proposal.id, { source: source.kind });
-  mirrorEvent(home, opts.runId ?? null, "proposal_created", { proposal_id: proposal.id, source: source.kind });
-  return proposal;
+  return { proposal, source };
 }
 
 export function editProposal(
@@ -642,7 +777,9 @@ async function verifyProposalInner(
   workdir: string,
   opts?: { runner?: VerifyRunner; by?: string; runId?: string | null },
 ): Promise<VerifyOutcome> {
-  const store = loadProposalStore(home);
+  // 第 94 批：verify 本就是 async 面，提案账本整表读写切 Async 双生；
+  // 目标文件回滚、审计 append、事件镜像与臂奖励回填仍同步（登记残余）。
+  const store = await loadProposalStoreAsync(home);
   const proposal = store.proposals.find((p) => p.id === id);
   if (!proposal) throw new OptimizerError(`找不到提议 ${id}`);
   if (proposal.status !== "applied") throw new OptimizerError(`提议 ${id} 是 ${proposal.status}，只有 applied 的提议才能验证`);
@@ -670,7 +807,7 @@ async function verifyProposalInner(
     proposal.status = "released";
     proposal.updatedAt = nowIso();
     proposal.history.push({ at: nowIso(), action: "released", by, note: `validation ${validation.ran ? "通过" : "无测试"}，holdout ${holdout.ran ? "通过" : "无测试"}，放行` });
-    saveProposalStore(home, store);
+    await saveProposalStoreAsync(home, store);
     audit(home, "proposal_released", id, { holdout_passed: true });
     mirrorEvent(home, opts?.runId ?? null, "proposal_released", { proposal_id: id, holdout_passed: true });
   } else {
@@ -686,12 +823,12 @@ async function verifyProposalInner(
       by,
       note: `${reason}，已自动回滚${reverted ? "" : "（回滚失败：" + (revertError ?? "") + "，须人工恢复）"}`.slice(0, 500),
     });
-    saveProposalStore(home, store);
+    await saveProposalStoreAsync(home, store);
     audit(home, "proposal_failed", id, { reason });
     mirrorEvent(home, opts?.runId ?? null, "proposal_failed", { proposal_id: id, reason });
     if (reverted) {
       proposal.appliedSuffix = null;
-      saveProposalStore(home, store);
+      await saveProposalStoreAsync(home, store);
       mirrorEvent(home, opts?.runId ?? null, "proposal_reverted", { proposal_id: id, target: proposal.target });
     }
   }
@@ -791,7 +928,7 @@ export async function handleOptimize(args: string[], home: string, workdir: stri
   }
   if (sub === "list") {
     const status = getFlag(rest, "--status") as ProposalStatus | null;
-    const rows = listProposals(home, status ? { status } : undefined);
+    const rows = await listProposalsAsync(home, status ? { status } : undefined);
     if (json) {
       printJson(rows);
     } else if (rows.length === 0) {
@@ -804,7 +941,7 @@ export async function handleOptimize(args: string[], home: string, workdir: stri
   if (sub === "show") {
     const id = rest[0];
     if (!id) throw new OptimizerError("用法：nyra optimize show <提议 id>");
-    const proposal = getProposal(home, id);
+    const proposal = await getProposalAsync(home, id);
     if (json) printJson(proposal);
     else printProposal(proposal);
     return 0;

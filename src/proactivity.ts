@@ -17,17 +17,23 @@
 //   default —— 到期的事 + 设备上线触发（须触发器开着）。
 //   high    —— 再加上建议卡片与习惯小结（“顺便告诉你”的那一类）。
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
-import { readFile as readFileAsync, rename as renameAsync } from "node:fs/promises";
-import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import {
+  mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
+  rename as renameAsync, rm as rmAsync,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { EvidenceStore } from "./evidence.ts";
-import { readHubDevices } from "./hub.ts";
-import { dispatchEvent, type IncomingEvent } from "./eventTriggers.ts";
-import { dueDreamTodos, listSuggestionCards, type DreamTodo } from "./dreamHabits.ts";
+import { readHubDevices, readHubDevicesAsync } from "./hub.ts";
+import { dispatchEvent, dispatchEventAsync, type IncomingEvent } from "./eventTriggers.ts";
+import {
+  dueDreamTodos, dueDreamTodosAsync, listSuggestionCards,
+  listSuggestionCardsAsync, type DreamTodo,
+} from "./dreamHabits.ts";
 import { atomicWriteFileSync, scheduleCoalescedFsync, type WriteDurability } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { appendLedgerLine } from "./resourceLimits.ts";
+import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
 
 // ---------------------------------------------------------------- 旋钮与静默时段
 
@@ -62,6 +68,22 @@ function configPath(home: string): string {
 function atomicWrite0600(path: string, data: string, durability: WriteDurability): void {
   // 耐久档位由调用处选（第 37 批）：配置 sync（低频用户配置）；预期回复/上线已见 coalesced（丢了至多重复提醒一次）。
   atomicWriteFileSync(path, data, { durability });
+}
+
+/** atomicWrite0600 的 async 等价（第 94 批）：同目录 tmp+rename、0600；
+ * sync 档 tmp 先 fsync、coalesced 档 rename 后进合并窗口，口径同同步版。 */
+async function atomicWrite0600Async(path: string, data: string, durability: WriteDurability): Promise<void> {
+  await mkdirAsync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
+  const fh = await openAsync(tmp, "wx", 0o600);
+  try {
+    await fh.writeFile(data, "utf-8");
+    if (durability === "sync") await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  if (durability === "coalesced") scheduleCoalescedFsync(path);
 }
 
 /** 读配置：文件不存在回默认值；损坏先备份（同名 .bak-<时间戳>）再回默认值，不拦运行。 */
@@ -103,6 +125,10 @@ export async function loadProactivityConfigAsync(home: string): Promise<Proactiv
 
 export function saveProactivityConfig(home: string, cfg: ProactivityConfig): void {
   atomicWrite0600(configPath(home), JSON.stringify(cfg, null, 2) + "\n", "sync");
+}
+
+export async function saveProactivityConfigAsync(home: string, cfg: ProactivityConfig): Promise<void> {
+  await atomicWrite0600Async(configPath(home), JSON.stringify(cfg, null, 2) + "\n", "sync");
 }
 
 function hhmmToMinutes(s: string): number {
@@ -165,12 +191,29 @@ function readJsonFile<T>(path: string, fallback: T): T {
   }
 }
 
+/** readJsonFile 的 async 等价（第 94 批）：不存在/损坏回 fallback，口径一致。 */
+async function readJsonFileAsync<T>(path: string, fallback: T): Promise<T> {
+  try {
+    return JSON.parse(await readFileAsync(path, "utf-8")) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export function listExpectedReplies(home: string): ExpectedReply[] {
   return readJsonFile<ExpectedReply[]>(expectedRepliesPath(home), []);
 }
 
+export async function listExpectedRepliesAsync(home: string): Promise<ExpectedReply[]> {
+  return readJsonFileAsync<ExpectedReply[]>(expectedRepliesPath(home), []);
+}
+
 function writeExpectedReplies(home: string, items: ExpectedReply[]): void {
   atomicWrite0600(expectedRepliesPath(home), JSON.stringify(items, null, 2) + "\n", "coalesced");
+}
+
+async function writeExpectedRepliesAsync(home: string, items: ExpectedReply[]): Promise<void> {
+  await atomicWrite0600Async(expectedRepliesPath(home), JSON.stringify(items, null, 2) + "\n", "coalesced");
 }
 
 export function addExpectedReply(home: string, input: {
@@ -224,11 +267,20 @@ export function dropExpectedReply(home: string, id: string): ExpectedReply | nul
   return it;
 }
 
-/** 到点了还没来、还没问过的预期回复。 */
-export function dueExpectedReplies(home: string, now = Date.now()): ExpectedReply[] {
-  return listExpectedReplies(home).filter(
+/** 到期预期回复过滤核（第 94 批抽出，sync/async 共用）。 */
+function filterDueExpectedReplies(items: ExpectedReply[], now: number): ExpectedReply[] {
+  return items.filter(
     (x) => x.status === "pending" && new Date(x.dueAt).getTime() <= now,
   );
+}
+
+/** 到点了还没来、还没问过的预期回复。 */
+export function dueExpectedReplies(home: string, now = Date.now()): ExpectedReply[] {
+  return filterDueExpectedReplies(listExpectedReplies(home), now);
+}
+
+export async function dueExpectedRepliesAsync(home: string, now = Date.now()): Promise<ExpectedReply[]> {
+  return filterDueExpectedReplies(await listExpectedRepliesAsync(home), now);
 }
 
 /**
@@ -303,6 +355,15 @@ function appendJsonl0600(path: string, value: unknown): void {
     // 第 45 批：删掉 append 失败时 writeFileSync 整本截断的
     // fallback——那会把全部历史检查记录删到只剩本条。检查账本
     // 写失败不拦检查本身，但丢账要可见（auditWarn）。
+    warnAuditWriteFailure(PROACTIVITY_CHECKS_FILE, err);
+  }
+}
+
+async function appendJsonl0600Async(path: string, value: unknown): Promise<void> {
+  try {
+    await appendLedgerLineAsync(path, JSON.stringify(value));
+    scheduleCoalescedFsync(path);
+  } catch (err) {
     warnAuditWriteFailure(PROACTIVITY_CHECKS_FILE, err);
   }
 }
@@ -401,40 +462,123 @@ export function runProactivityCheck(home: string, opts?: { now?: number; nowDate
   return result;
 }
 
+/** 检查记录拼装核（第 94 批抽出，sync/async 共用）。 */
+function buildCheckRecord(result: ProactivityCheckResult): ProactivityCheckRecord {
+  return {
+    at: new Date().toISOString(),
+    level: result.level,
+    quiet: result.quiet,
+    due: result.dueExpects.length + result.dueTodos.length,
+    nudged: result.nudges.length,
+    line: result.quietLine ?? result.nudges.join("；"),
+  };
+}
+
 function appendCheckRecord(home: string, result: ProactivityCheckResult): void {
   try {
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true });
-    const record: ProactivityCheckRecord = {
-      at: new Date().toISOString(),
-      level: result.level,
-      quiet: result.quiet,
-      due: result.dueExpects.length + result.dueTodos.length,
-      nudged: result.nudges.length,
-      line: result.quietLine ?? result.nudges.join("；"),
-    };
-    appendJsonl0600(join(dir, PROACTIVITY_CHECKS_FILE), record);
+    appendJsonl0600(join(dir, PROACTIVITY_CHECKS_FILE), buildCheckRecord(result));
   } catch (err) {
     /* 账本写失败不拦检查，但丢账要可见（第 45 批） */
     warnAuditWriteFailure(PROACTIVITY_CHECKS_FILE, err);
   }
 }
 
+async function appendCheckRecordAsync(home: string, result: ProactivityCheckResult): Promise<void> {
+  try {
+    const dir = resolveNyraHome(home);
+    await mkdirAsync(dir, { recursive: true });
+    await appendJsonl0600Async(join(dir, PROACTIVITY_CHECKS_FILE), buildCheckRecord(result));
+  } catch (err) {
+    warnAuditWriteFailure(PROACTIVITY_CHECKS_FILE, err);
+  }
+}
+
+/**
+ * runProactivityCheck 的 async 等价（第 94 批）：配置、预期回复、待办、
+ * 建议卡片、检查账本全走 async 面；档位/静默/提醒句文案与同步版逐字
+ * 一致。审计证据写盘（EvidenceStore）仍同步，见残余登记。同步版保留。
+ */
+export async function runProactivityCheckAsync(home: string, opts?: { now?: number; nowDate?: Date }): Promise<ProactivityCheckResult> {
+  const now = opts?.now ?? Date.now();
+  const nowDate = opts?.nowDate ?? new Date(now);
+  const cfg = await loadProactivityConfigAsync(home);
+  const base: ProactivityCheckResult = {
+    level: cfg.level, quiet: false, dueExpects: [], dueTodos: [], suggestions: [], nudges: [], quietLine: null,
+  };
+  if (cfg.level === "off") {
+    return { ...base, skipped: "主动提醒已关（off）", quiet: true, quietLine: "[quiet] 主动提醒已关" };
+  }
+  if (isQuietHours(cfg, nowDate)) {
+    await appendCheckRecordAsync(home, { ...base, quiet: true, quietLine: "[quiet] 静默时段，不打扰" });
+    return { ...base, quiet: true, quietLine: "[quiet] 静默时段，不打扰" };
+  }
+  const dueExpects = await dueExpectedRepliesAsync(home, now);
+  const dueTodos = await dueDreamTodosAsync(home, now);
+  const nudges: string[] = [];
+  const items = await listExpectedRepliesAsync(home);
+  let changed = false;
+  for (const e of dueExpects) {
+    nudges.push(`${e.who}的${e.what}来了吗？`);
+    const it = items.find((x) => x.id === e.id);
+    if (it) {
+      it.status = "asked";
+      it.askedAt = new Date(now).toISOString();
+      changed = true;
+      recordProactivityEvent(home, "proactivity_expect_asked", { expect_id: it.id.slice(0, 8), who: it.who });
+    }
+  }
+  if (changed) await writeExpectedRepliesAsync(home, items);
+  for (const t of dueTodos) {
+    nudges.push(`待办到了：${t.text}`);
+  }
+  let suggestions: string[] = [];
+  if (levelAllows(cfg.level, "suggestion")) {
+    suggestions = (await listSuggestionCardsAsync(home)).map((c) => c.title);
+  }
+  const result: ProactivityCheckResult = {
+    ...base, dueExpects, dueTodos, suggestions, nudges,
+    quiet: nudges.length === 0 && suggestions.length === 0,
+    quietLine: nudges.length === 0 && suggestions.length === 0 ? "[quiet] 没什么要提醒的" : null,
+  };
+  await appendCheckRecordAsync(home, result);
+  recordProactivityEvent(home, "proactivity_check", {
+    level: cfg.level,
+    quiet: result.quiet,
+    due: dueExpects.length + dueTodos.length,
+    nudged: nudges.length,
+  });
+  return result;
+}
+
+/** 检查记录行解码核（第 94 批抽出，sync/async 共用）：坏行跳过。 */
+function decodeProactivityChecks(text: string, limit: number): ProactivityCheckRecord[] {
+  const out: ProactivityCheckRecord[] = [];
+  for (const line of text.split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      out.push(JSON.parse(t) as ProactivityCheckRecord);
+    } catch { continue; }
+  }
+  return out.slice(-Math.max(1, limit));
+}
+
 /** 最近 N 条检查记录（新在后），供晨间简报与 `nyra proactivity check` 回看。 */
 export function listProactivityChecks(home: string, limit = 20): ProactivityCheckRecord[] {
   const path = join(resolveNyraHome(home), PROACTIVITY_CHECKS_FILE);
   if (!existsSync(path)) return [];
-  const out: ProactivityCheckRecord[] = [];
   try {
-    for (const line of readFileSync(path, "utf-8").split("\n")) {
-      const t = line.trim();
-      if (!t) continue;
-      try {
-        out.push(JSON.parse(t) as ProactivityCheckRecord);
-      } catch { continue; }
-    }
+    return decodeProactivityChecks(readFileSync(path, "utf-8"), limit);
   } catch { return []; }
-  return out.slice(-Math.max(1, limit));
+}
+
+export async function listProactivityChecksAsync(home: string, limit = 20): Promise<ProactivityCheckRecord[]> {
+  const path = join(resolveNyraHome(home), PROACTIVITY_CHECKS_FILE);
+  try {
+    return decodeProactivityChecks(await readFileAsync(path, "utf-8"), limit);
+  } catch { return []; }
 }
 
 /** 还没问过的提醒句（晨间简报的待决策里捎带一句）。 */
@@ -455,6 +599,33 @@ function readDeviceOnlineSeen(home: string): Record<string, string> {
 
 function writeDeviceOnlineSeen(home: string, seen: Record<string, string>): void {
   atomicWrite0600(deviceOnlineSeenPath(home), JSON.stringify(seen, null, 2) + "\n", "coalesced");
+}
+
+async function readDeviceOnlineSeenAsync(home: string): Promise<Record<string, string>> {
+  return readJsonFileAsync<Record<string, string>>(deviceOnlineSeenPath(home), {});
+}
+
+async function writeDeviceOnlineSeenAsync(home: string, seen: Record<string, string>): Promise<void> {
+  await atomicWrite0600Async(deviceOnlineSeenPath(home), JSON.stringify(seen, null, 2) + "\n", "coalesced");
+}
+
+/** 设备上线事件拼装核（第 94 批抽出，sync/async 共用）。 */
+function buildDeviceOnlineEvent(
+  d: { id: string; name: string; kind: string },
+  lastSeenMs: number,
+  now: number,
+): IncomingEvent {
+  const minuteBucket = new Date(lastSeenMs).toISOString().slice(0, 16);
+  return {
+    source: "device",
+    eventType: "device.online",
+    eventId: `device-online:${d.id}:${minuteBucket}`,
+    receivedAt: new Date(now).toISOString(),
+    actor: d.name,
+    summary: `设备上线：${d.name}（${d.kind}）`,
+    payload: { device_id: d.id, device_name: d.name, kind: d.kind },
+    auth: "none",
+  };
 }
 
 /**
@@ -482,18 +653,7 @@ export function checkDeviceOnlineTriggers(home: string, opts?: { now?: number })
       skipped += 1;
       continue;
     }
-    const minuteBucket = new Date(lastSeenMs).toISOString().slice(0, 16);
-    const event: IncomingEvent = {
-      source: "device",
-      eventType: "device.online",
-      eventId: `device-online:${d.id}:${minuteBucket}`,
-      receivedAt: new Date(now).toISOString(),
-      actor: d.name,
-      summary: `设备上线：${d.name}（${d.kind}）`,
-      payload: { device_id: d.id, device_name: d.name, kind: d.kind },
-      auth: "none",
-    };
-    const result = dispatchEvent(event, { home });
+    const result = dispatchEvent(buildDeviceOnlineEvent(d, lastSeenMs, now), { home });
     for (const item of result.dispatched) {
       // dispatched 里 runId 一定有（dispatchEvent 里 addTask 后才记 dispatched），
       // 类型上是可选的，这里守一下。
@@ -513,5 +673,46 @@ export function checkDeviceOnlineTriggers(home: string, opts?: { now?: number })
     }
   }
   writeDeviceOnlineSeen(home, seen);
+  return { checked: devices.length, dispatched: out, skipped };
+}
+
+/**
+ * checkDeviceOnlineTriggers 的 async 等价（第 94 批）：已见账本、hub
+ * 设备注册表、派发（dispatchEventAsync）全走 async 面；窗口/去重口径
+ * 与同步版逐字一致。同步版保留兼容。
+ */
+export async function checkDeviceOnlineTriggersAsync(home: string, opts?: { now?: number }): Promise<{
+  checked: number;
+  dispatched: { deviceId: string; triggerId: string; runId: string }[];
+  skipped: number;
+}> {
+  const now = opts?.now ?? Date.now();
+  const seen = await readDeviceOnlineSeenAsync(home);
+  const devices = (await readHubDevicesAsync(home)).filter((d) => d.online && d.lastSeen);
+  const out: { deviceId: string; triggerId: string; runId: string }[] = [];
+  let skipped = 0;
+  for (const d of devices) {
+    const lastSeenMs = new Date(d.lastSeen as string).getTime();
+    if (Number.isNaN(lastSeenMs) || now - lastSeenMs > DEVICE_ONLINE_WINDOW_MS) {
+      skipped += 1;
+      continue;
+    }
+    if (seen[d.id] === d.lastSeen) {
+      skipped += 1;
+      continue;
+    }
+    const result = await dispatchEventAsync(buildDeviceOnlineEvent(d, lastSeenMs, now), { home });
+    for (const item of result.dispatched) {
+      if (!item.runId) continue;
+      out.push({ deviceId: d.id, triggerId: item.triggerId, runId: item.runId });
+      recordProactivityEvent(home, "device_online_triggered", {
+        device_id: d.id.slice(0, 8),
+        trigger_id: item.triggerId.slice(0, 8),
+        run_id: item.runId.slice(0, 8),
+      });
+    }
+    seen[d.id] = d.lastSeen as string;
+  }
+  await writeDeviceOnlineSeenAsync(home, seen);
   return { checked: devices.length, dispatched: out, skipped };
 }

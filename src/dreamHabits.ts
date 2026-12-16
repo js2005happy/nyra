@@ -13,11 +13,15 @@
 //   - 待办：一句话 + 截止时间 + 来源 App；到点提醒（提醒只记账本与小结，
 //     不跨设备推送）。
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import {
+  mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
+  readdir as readdirAsync, rename as renameAsync, rm as rmAsync,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { EvidenceStore } from "./evidence.ts";
-import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 /** 习惯识别往回看几天。 */
 export const HABIT_WINDOW_DAYS = 14;
@@ -91,6 +95,30 @@ function atomicWrite0600(path: string, data: string): void {
   atomicWriteFileSync(path, data, { durability: "coalesced" });
 }
 
+/** readJsonFile 的 async 等价（第 94 批）：不存在/损坏回 fallback，口径一致。 */
+async function readJsonFileAsync<T>(path: string, fallback: T): Promise<T> {
+  try {
+    return JSON.parse(await readFileAsync(path, "utf-8")) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** atomicWrite0600 的 async 等价（第 94 批）：同目录 tmp+rename、0600、
+ * coalesced 合并刷盘，耐久档与同步版一致。 */
+async function atomicWrite0600Async(path: string, data: string): Promise<void> {
+  await mkdirAsync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
+  const fh = await openAsync(tmp, "wx", 0o600);
+  try {
+    await fh.writeFile(data, "utf-8");
+  } finally {
+    await fh.close();
+  }
+  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  scheduleCoalescedFsync(path);
+}
+
 function recordDreamHabitEvent(home: string, type: string, fields: Record<string, unknown>): void {
   try {
     const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
@@ -114,18 +142,9 @@ interface HabitSignal {
   at: number;
 }
 
-/** 从手机活动账本里取信号（只读 ok 的动作；被拒/失败的不算习惯）。 */
-function phoneSignals(home: string, sinceMs: number): HabitSignal[] {
+/** 手机活动行解码核（第 94 批抽出，sync/async 共用）。 */
+function parsePhoneSignalLines(lines: string[], sinceMs: number): HabitSignal[] {
   const out: HabitSignal[] = [];
-  // listPhoneActivity 默认只取最近 20 条；习惯要看 14 天，这里直接读文件。
-  const path = join(resolveNyraHome(home), "phone-activity.jsonl");
-  if (!existsSync(path)) return out;
-  let lines: string[] = [];
-  try {
-    lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
-  } catch {
-    return out;
-  }
   for (const line of lines) {
     try {
       const e = JSON.parse(line) as { time?: string; action?: string; app?: string; result?: string };
@@ -134,6 +153,42 @@ function phoneSignals(home: string, sinceMs: number): HabitSignal[] {
       const at = new Date(e.time).getTime();
       if (Number.isNaN(at) || at < sinceMs) continue;
       out.push({ kind: "phone", app: e.app, action: e.action, at });
+    } catch { continue; }
+  }
+  return out;
+}
+
+/** 从手机活动账本里取信号（只读 ok 的动作；被拒/失败的不算习惯）。 */
+function phoneSignals(home: string, sinceMs: number): HabitSignal[] {
+  // listPhoneActivity 默认只取最近 20 条；习惯要看 14 天，这里直接读文件。
+  const path = join(resolveNyraHome(home), "phone-activity.jsonl");
+  if (!existsSync(path)) return [];
+  try {
+    return parsePhoneSignalLines(readFileSync(path, "utf-8").split("\n").filter(Boolean), sinceMs);
+  } catch {
+    return [];
+  }
+}
+
+async function phoneSignalsAsync(home: string, sinceMs: number): Promise<HabitSignal[]> {
+  const path = join(resolveNyraHome(home), "phone-activity.jsonl");
+  try {
+    return parsePhoneSignalLines((await readFileAsync(path, "utf-8")).split("\n").filter(Boolean), sinceMs);
+  } catch {
+    return [];
+  }
+}
+
+/** 运行事件行解码核（第 94 批抽出，sync/async 共用）。 */
+function parseRunSignalLines(lines: string[], sinceMs: number): HabitSignal[] {
+  const out: HabitSignal[] = [];
+  for (const line of lines) {
+    try {
+      const e = JSON.parse(line) as { at?: string; type?: string; name?: string };
+      if (e.type !== "tool_start" || !e.at || !e.name) continue;
+      const at = new Date(e.at).getTime();
+      if (Number.isNaN(at) || at < sinceMs) continue;
+      out.push({ kind: "run", app: "agent", action: e.name, at });
     } catch { continue; }
   }
   return out;
@@ -153,20 +208,29 @@ function runSignals(home: string, sinceMs: number): HabitSignal[] {
   for (const dir of dirs) {
     const eventsPath = join(runsDir, dir, "events.jsonl");
     if (!existsSync(eventsPath)) continue;
-    let lines: string[] = [];
     try {
-      lines = readFileSync(eventsPath, "utf-8").split("\n").filter(Boolean);
+      out.push(...parseRunSignalLines(readFileSync(eventsPath, "utf-8").split("\n").filter(Boolean), sinceMs));
     } catch {
       continue;
     }
-    for (const line of lines) {
-      try {
-        const e = JSON.parse(line) as { at?: string; type?: string; name?: string };
-        if (e.type !== "tool_start" || !e.at || !e.name) continue;
-        const at = new Date(e.at).getTime();
-        if (Number.isNaN(at) || at < sinceMs) continue;
-        out.push({ kind: "run", app: "agent", action: e.name, at });
-      } catch { continue; }
+  }
+  return out;
+}
+
+async function runSignalsAsync(home: string, sinceMs: number): Promise<HabitSignal[]> {
+  const out: HabitSignal[] = [];
+  const runsDir = join(resolveNyraHome(home), "runs");
+  let dirs: string[] = [];
+  try {
+    dirs = (await readdirAsync(runsDir)).filter((d) => /^[0-9a-f-]{8,}$/.test(d));
+  } catch {
+    return out;
+  }
+  for (const dir of dirs) {
+    try {
+      out.push(...parseRunSignalLines((await readFileAsync(join(runsDir, dir, "events.jsonl"), "utf-8")).split("\n").filter(Boolean), sinceMs));
+    } catch {
+      continue;
     }
   }
   return out;
@@ -181,7 +245,19 @@ export function analyzeHabits(home: string, opts?: { days?: number; now?: number
   const now = opts?.now ?? Date.now();
   const days = opts?.days ?? HABIT_WINDOW_DAYS;
   const sinceMs = now - days * 24 * 60 * 60 * 1000;
-  const signals = [...phoneSignals(home, sinceMs), ...runSignals(home, sinceMs)];
+  return bucketHabits([...phoneSignals(home, sinceMs), ...runSignals(home, sinceMs)]);
+}
+
+/** analyzeHabits 的 async 等价（第 94 批）：信号账本走 promises、分桶核共用。 */
+export async function analyzeHabitsAsync(home: string, opts?: { days?: number; now?: number }): Promise<DreamHabit[]> {
+  const now = opts?.now ?? Date.now();
+  const days = opts?.days ?? HABIT_WINDOW_DAYS;
+  const sinceMs = now - days * 24 * 60 * 60 * 1000;
+  return bucketHabits([...await phoneSignalsAsync(home, sinceMs), ...await runSignalsAsync(home, sinceMs)]);
+}
+
+/** 习惯分桶核（第 94 批抽出，sync/async 共用）。 */
+function bucketHabits(signals: HabitSignal[]): DreamHabit[] {
   interface Bucket {
     kind: "phone" | "run";
     app: string;
@@ -222,8 +298,16 @@ export function readHabits(home: string): DreamHabit[] {
   return readJsonFile<DreamHabit[]>(habitsPath(home), []);
 }
 
+export async function readHabitsAsync(home: string): Promise<DreamHabit[]> {
+  return readJsonFileAsync<DreamHabit[]>(habitsPath(home), []);
+}
+
 export function saveHabits(home: string, habits: DreamHabit[]): void {
   atomicWrite0600(habitsPath(home), JSON.stringify(habits, null, 2) + "\n");
+}
+
+export async function saveHabitsAsync(home: string, habits: DreamHabit[]): Promise<void> {
+  await atomicWrite0600Async(habitsPath(home), JSON.stringify(habits, null, 2) + "\n");
 }
 
 // ---------------------------------------------------------------- 建议卡片
@@ -234,6 +318,16 @@ export function saveHabits(home: string, habits: DreamHabit[]): void {
  * 卡片只建议、不执行——点不点、做不做，用户定。
  */
 export function buildSuggestionCards(home: string, habits: DreamHabit[]): SuggestionCard[] {
+  return buildSuggestionCardsFrom(habits, dueDreamTodos(home));
+}
+
+/** buildSuggestionCards 的 async 等价（第 94 批）：待办账本走 promises、拼卡核共用。 */
+export async function buildSuggestionCardsAsync(home: string, habits: DreamHabit[]): Promise<SuggestionCard[]> {
+  return buildSuggestionCardsFrom(habits, await dueDreamTodosAsync(home));
+}
+
+/** 建议卡片拼装核（第 94 批抽出，sync/async 共用）。 */
+function buildSuggestionCardsFrom(habits: DreamHabit[], dueTodos: DreamTodo[]): SuggestionCard[] {
   const cards: SuggestionCard[] = [];
   const seen = new Set<string>();
   const push = (title: string, why: string, source: string): void => {
@@ -250,7 +344,7 @@ export function buildSuggestionCards(home: string, habits: DreamHabit[]): Sugges
       `habit:${h.id}`,
     );
   }
-  for (const t of dueDreamTodos(home)) {
+  for (const t of dueTodos) {
     push(`待办今天到期：${t.text}`, `截止 ${new Date(t.dueAt).toISOString().slice(0, 16).replace("T", " ")}，来源 ${t.sourceApp ?? "手动记的"}。`, `todo:${t.id}`);
   }
   return cards;
@@ -260,8 +354,16 @@ export function listSuggestionCards(home: string): SuggestionCard[] {
   return readJsonFile<SuggestionCard[]>(suggestionsPath(home), []);
 }
 
+export async function listSuggestionCardsAsync(home: string): Promise<SuggestionCard[]> {
+  return readJsonFileAsync<SuggestionCard[]>(suggestionsPath(home), []);
+}
+
 export function saveSuggestionCards(home: string, cards: SuggestionCard[]): void {
   atomicWrite0600(suggestionsPath(home), JSON.stringify(cards, null, 2) + "\n");
+}
+
+export async function saveSuggestionCardsAsync(home: string, cards: SuggestionCard[]): Promise<void> {
+  await atomicWrite0600Async(suggestionsPath(home), JSON.stringify(cards, null, 2) + "\n");
 }
 
 // ---------------------------------------------------------------- 待办
@@ -270,8 +372,16 @@ export function listDreamTodos(home: string): DreamTodo[] {
   return readJsonFile<DreamTodo[]>(todosPath(home), []);
 }
 
+export async function listDreamTodosAsync(home: string): Promise<DreamTodo[]> {
+  return readJsonFileAsync<DreamTodo[]>(todosPath(home), []);
+}
+
 function writeDreamTodos(home: string, todos: DreamTodo[]): void {
   atomicWrite0600(todosPath(home), JSON.stringify(todos, null, 2) + "\n");
+}
+
+async function writeDreamTodosAsync(home: string, todos: DreamTodo[]): Promise<void> {
+  await atomicWrite0600Async(todosPath(home), JSON.stringify(todos, null, 2) + "\n");
 }
 
 export function addDreamTodo(home: string, input: {
@@ -310,11 +420,20 @@ export function completeDreamTodo(home: string, id: string): DreamTodo | null {
   return t;
 }
 
-/** 到点了还没办、还没提醒过的待办。 */
-export function dueDreamTodos(home: string, now = Date.now()): DreamTodo[] {
-  return listDreamTodos(home).filter(
+/** 到期待办过滤核（第 94 批抽出，sync/async 共用）。 */
+function filterDueTodos(todos: DreamTodo[], now: number): DreamTodo[] {
+  return todos.filter(
     (t) => t.status === "pending" && new Date(t.dueAt).getTime() <= now,
   );
+}
+
+/** 到点了还没办、还没提醒过的待办。 */
+export function dueDreamTodos(home: string, now = Date.now()): DreamTodo[] {
+  return filterDueTodos(listDreamTodos(home), now);
+}
+
+export async function dueDreamTodosAsync(home: string, now = Date.now()): Promise<DreamTodo[]> {
+  return filterDueTodos(await listDreamTodosAsync(home), now);
 }
 
 /** 提醒一次：标 reminded（下轮不再重复提醒），返回提醒的待办。 */
@@ -331,5 +450,22 @@ export function remindDueTodos(home: string, now = Date.now()): DreamTodo[] {
     });
   }
   writeDreamTodos(home, todos);
+  return due;
+}
+
+/** remindDueTodos 的 async 等价（第 94 批）：待办账本读写走 promises。 */
+export async function remindDueTodosAsync(home: string, now = Date.now()): Promise<DreamTodo[]> {
+  const todos = await listDreamTodosAsync(home);
+  const due = filterDueTodos(todos, now);
+  if (due.length === 0) return [];
+  for (const t of due) {
+    t.status = "reminded";
+    t.remindedAt = new Date(now).toISOString();
+    recordDreamHabitEvent(home, "dream_todo_due", {
+      todo_id: t.id.slice(0, 8),
+      source_app: t.sourceApp ?? "",
+    });
+  }
+  await writeDreamTodosAsync(home, todos);
   return due;
 }

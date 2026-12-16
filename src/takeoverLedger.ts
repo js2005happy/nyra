@@ -1,7 +1,7 @@
 // src/takeoverLedger.ts — 缺口 50 第二批：接管（take the wheel）的账本。
 //
-// 叶子模块：只依赖 node:fs / node:path / node:crypto，不 import 任何 src
-// 模块——src/kanban.ts 的启动守卫（接管期间禁启动任务）也要读它，叶子
+// 叶子模块：只依赖 node: 内置与零 src 依赖的 src/leafLock.ts——
+// src/kanban.ts 的启动守卫（接管期间禁启动任务）也要读它，叶子
 // 才能避免 kanban → botTakeover → kanban 的循环导入。业务逻辑与 CLI
 // 在 src/botTakeover.ts 里。
 //
@@ -14,20 +14,27 @@
 // 一致），同步版标 @deprecated 保留。写临界区此前无锁（多进程
 // last-writer-wins、两场接管可同时过检查），本批同步与 async 共用同一
 // 把目录锁 .takeover-ledger.lock（owner/stale/10 秒超时口径同
-// fileLock；叶子模块不 import src，锁在本文件内实现）。行为变化：
-// 拿不到锁超时抛 TakeoverLockError fail-closed，不再静默覆盖。读侧
-// 不加锁（rename 原子写读不到撕裂）。
+// fileLock）。行为变化：拿不到锁超时抛 TakeoverLockError
+// fail-closed，不再静默覆盖。读侧不加锁（rename 原子写读不到撕裂）。
+//
+// 第 94 批：锁实现迁到零 src 依赖的叶子模块 src/leafLock.ts
+// （同步/async 双生）。不直接迁 fileLock：fileLock import config
+// 拉入 vault/keystore 整串且与 vault 成环，本模块迁过去会把整串
+// 带进 kanban 闭包；leafLock 只依赖 node: 内置，kanban →
+// takeoverLedger → leafLock 不成环。锁名/标签/超时/stale/报错
+// 文案与迁移前逐字不变，超时仍抛 TakeoverLockError（leafLock
+// 的 LeafLockError 在本模块边界转换，调用方 instanceof 不变）。
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync,
-  renameSync, rmSync, statSync, writeFileSync, writeSync,
+  closeSync, existsSync, fsyncSync, openSync, readFileSync,
+  renameSync, rmSync, writeSync,
 } from "node:fs";
 import {
-  mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
-  rename as renameAsync, rm as rmAsync, stat as statAsync,
-  writeFile as writeFileAsync,
+  open as openAsync, readFile as readFileAsync,
+  rename as renameAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { LeafLockError, acquireLeafLock, acquireLeafLockAsync } from "./leafLock.ts";
 
 export const TAKEOVERS_FILE = "takeovers.json";
 
@@ -255,11 +262,13 @@ export async function listTakeoversAsync(home: string, computerId?: string): Pro
 }
 
 // ---------------------------------------------------------------------------
-// 账本写锁（第 90 批）：同步与 async 共用同一把目录锁
-// .takeover-ledger.lock，护接管/交还的「查-改-写」临界区；
-// owner/stale/超时口径同 fileLock.acquireFileLock（叶子模块不 import
-// src，本地实现），async 版轮询不阻塞事件循环。锁序：接管锁 → 任务板
-// 锁（接管内暂停任务），任务板侧只读接管账本不拿此锁，不成环。
+// 账本写锁（第 90 批加锁，第 94 批实现迁 src/leafLock.ts）：同步与
+// async 共用同一把目录锁 .takeover-ledger.lock，护接管/交还的
+// 「查-改-写」临界区；owner/stale/超时口径同 fileLock。锁序：接管锁
+// → 任务板锁（接管内暂停任务），任务板侧只读接管账本不拿此锁，
+// 不成环。锁名/标签/10 秒超时/30 秒 stale/报错文案迁移前后逐字
+// 不变；leafLock 的 LeafLockError 在此转成 TakeoverLockError，
+// 调用方 instanceof 与文案都不变。
 // ---------------------------------------------------------------------------
 
 export class TakeoverLockError extends Error {
@@ -274,178 +283,42 @@ const TAKEOVER_LOCK_LABEL = "接管账本";
 const TAKEOVER_LOCK_TIMEOUT_MS = 10_000;
 const TAKEOVER_LOCK_STALE_MS = 30_000;
 
-interface TakeoverLockOwner { pid: number; createdAt: number; token: string }
-
-function takeoverLockTimeoutError(): TakeoverLockError {
-  return new TakeoverLockError(
-    `${TAKEOVER_LOCK_LABEL}正被另一进程占用（.${TAKEOVER_LOCK_NAME}.lock），${TAKEOVER_LOCK_TIMEOUT_MS / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`,
-  );
-}
-
-function isPidAliveLocal(pid: number | null | undefined): boolean {
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
-  if (pid === process.pid) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code !== "ESRCH";
-  }
-}
-
-function parseLockOwner(raw: string): TakeoverLockOwner | null {
-  try {
-    const parsed = JSON.parse(raw) as Partial<TakeoverLockOwner>;
-    if (typeof parsed.pid !== "number" || typeof parsed.createdAt !== "number") return null;
-    return { pid: parsed.pid, createdAt: parsed.createdAt, token: typeof parsed.token === "string" ? parsed.token : "" };
-  } catch {
-    return null;
-  }
-}
-
-function lockIsStale(owner: TakeoverLockOwner | null, ageMs: number): boolean {
-  return (owner !== null && (!isPidAliveLocal(owner.pid) || Date.now() - owner.createdAt > TAKEOVER_LOCK_STALE_MS)) ||
-    (owner === null && ageMs > TAKEOVER_LOCK_STALE_MS);
-}
-
-function readLockOwnerSync(dir: string): TakeoverLockOwner | null {
-  try {
-    return parseLockOwner(readFileSync(join(dir, "owner.json"), "utf-8"));
-  } catch {
-    return null;
-  }
-}
-
-function lockAgeMsSync(dir: string, owner: TakeoverLockOwner | null): number {
-  if (owner) return Date.now() - owner.createdAt;
-  try {
-    return Date.now() - statSync(dir).mtimeMs;
-  } catch {
-    return 0;
-  }
+function takeoverLockOpts(): { label: string; timeoutMs: number; staleMs: number } {
+  return {
+    label: TAKEOVER_LOCK_LABEL,
+    timeoutMs: TAKEOVER_LOCK_TIMEOUT_MS,
+    staleMs: TAKEOVER_LOCK_STALE_MS,
+  };
 }
 
 /** 在接管账本锁内跑一段同步临界区（临界区内不许 await）。 */
 export function withTakeoverLedgerLock<T>(home: string, fn: () => T): T {
-  mkdirSync(home, { recursive: true });
-  const dir = join(home, `.${TAKEOVER_LOCK_NAME}.lock`);
-  const me: TakeoverLockOwner = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
-  const deadline = Date.now() + TAKEOVER_LOCK_TIMEOUT_MS;
-  for (;;) {
-    try {
-      mkdirSync(dir);
-      try {
-        writeFileSync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
-      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
-      try {
-        return fn();
-      } finally {
-        const grave = `${dir}.rel-${process.pid}-${me.token}`;
-        try {
-          renameSync(dir, grave);
-          const cur = readLockOwnerSync(grave);
-          if (cur && cur.pid === me.pid && cur.token === me.token) {
-            try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          } else {
-            try { renameSync(grave, dir); } catch {
-              try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-            }
-          }
-        } catch { /* 锁已被回收/不存在，无事可做 */ }
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const owner = readLockOwnerSync(dir);
-      if (lockIsStale(owner, lockAgeMsSync(dir, owner))) {
-        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try {
-          renameSync(dir, grave);
-        } catch {
-          continue;
-        }
-        const cur = readLockOwnerSync(grave);
-        if (lockIsStale(cur, lockAgeMsSync(grave, cur))) {
-          try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { renameSync(grave, dir); } catch {
-            try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-        continue;
-      }
-      if (Date.now() > deadline) throw takeoverLockTimeoutError();
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-    }
-  }
-}
-
-async function readLockOwnerAsync(dir: string): Promise<TakeoverLockOwner | null> {
+  let release: () => void;
   try {
-    return parseLockOwner(await readFileAsync(join(dir, "owner.json"), "utf-8"));
-  } catch {
-    return null;
+    release = acquireLeafLock(home, TAKEOVER_LOCK_NAME, takeoverLockOpts());
+  } catch (err) {
+    if (err instanceof LeafLockError) throw new TakeoverLockError(err.message);
+    throw err;
   }
-}
-
-async function lockAgeMsAsync(dir: string, owner: TakeoverLockOwner | null): Promise<number> {
-  if (owner) return Date.now() - owner.createdAt;
   try {
-    return Date.now() - (await statAsync(dir)).mtimeMs;
-  } catch {
-    return 0;
+    return fn();
+  } finally {
+    release();
   }
 }
 
 /** 在接管账本锁内跑一段 async 临界区（与同步版同一把锁，轮询不阻塞事件循环）。 */
 export async function withTakeoverLedgerLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {
-  await mkdirAsync(home, { recursive: true });
-  const dir = join(home, `.${TAKEOVER_LOCK_NAME}.lock`);
-  const me: TakeoverLockOwner = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
-  const deadline = Date.now() + TAKEOVER_LOCK_TIMEOUT_MS;
-  for (;;) {
-    try {
-      await mkdirAsync(dir);
-      try {
-        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
-      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
-      try {
-        return await fn();
-      } finally {
-        const grave = `${dir}.rel-${process.pid}-${me.token}`;
-        try {
-          await renameAsync(dir, grave);
-          const cur = await readLockOwnerAsync(grave);
-          if (cur && cur.pid === me.pid && cur.token === me.token) {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          } else {
-            try { await renameAsync(grave, dir); } catch {
-              try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-            }
-          }
-        } catch { /* 锁已被回收/不存在，无事可做 */ }
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const owner = await readLockOwnerAsync(dir);
-      if (lockIsStale(owner, await lockAgeMsAsync(dir, owner))) {
-        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          continue;
-        }
-        const cur = await readLockOwnerAsync(grave);
-        if (lockIsStale(cur, await lockAgeMsAsync(grave, cur))) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-        continue;
-      }
-      if (Date.now() > deadline) throw takeoverLockTimeoutError();
-      await new Promise((r) => setTimeout(r, 10));
-    }
+  let release: () => Promise<void>;
+  try {
+    release = await acquireLeafLockAsync(home, TAKEOVER_LOCK_NAME, takeoverLockOpts());
+  } catch (err) {
+    if (err instanceof LeafLockError) throw new TakeoverLockError(err.message);
+    throw err;
+  }
+  try {
+    return await fn();
+  } finally {
+    await release();
   }
 }

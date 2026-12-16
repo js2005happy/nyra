@@ -25,7 +25,7 @@ import {
 import { dirname, join } from "node:path";
 import { getTeam, getTeamAsync } from "./team.ts";
 import { resolveNyraHome } from "./memory.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
@@ -334,7 +334,8 @@ function releaseAllWriterLeasesLocked(home: string, teamId: string, holder: stri
 // 跨进程互斥；判定/文案/fail-closed 口径与同步版逐字一致。同步面保留
 // 兼容（team/agent/tools 同步调用方未切，登记残余，真拆前须确认无外部
 // 同步调用方）。残余：审计分段轮转 rotateLedgerIfNeeded 仍同步小查、
-// scheduleCoalescedFsync 仍同步登记（与 vault async 面同口径）。
+// scheduleCoalescedFsync 当时仍同步登记（第 94 批起 async 审计改调
+// scheduleCoalescedFsyncAsync、到期 async 刷盘）。
 // ---------------------------------------------------------------------------
 
 async function backupCorruptAsync(path: string): Promise<void> {
@@ -397,7 +398,7 @@ export async function appendWriteGateAuditAsync(home: string, entry: Record<stri
     }
     rotateLedgerIfNeeded(path); // 分段轮转仍同步小查（见本节残余登记）
     await appendFileAsync(path, JSON.stringify({ at: nowIso(), ...entry }) + "\n", { encoding: "utf-8", mode: 0o600 });
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch (err) {
     warnAuditWriteFailure("write-gate-audit.jsonl", err);

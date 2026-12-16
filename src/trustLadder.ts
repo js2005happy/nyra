@@ -45,7 +45,7 @@ import { resolveHome, loadConfig, loadConfigAsync } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { businessActionForTool, type BusinessAction } from "./businessRedlines.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "./resourceLimits.ts";
 import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
@@ -385,8 +385,8 @@ function recordEvidenceLocked(
 // 账本读写/审计/事件镜像/配置读取走 fs/promises 与既有 Async 面；
 // 临界区与同步版同一把目录锁（.trust-ladder.lock，owner/stale/超时
 // 文案逐字一致，等待走定时器不阻塞事件循环）；判定核心与同步版
-// 共用，文案/fail-closed 口径逐字一致。残余：scheduleCoalescedFsync
-// 仍同步登记（与 handover/writeGate async 面同口径）；信任阶梯其余
+// 共用，文案/fail-closed 口径逐字一致。残余（第 94 批已收口）：
+// scheduleCoalescedFsync 当时仍同步登记；信任阶梯其余
 // 函数（register/review/promote/demote/门）尚无 async 双生，登记残余。
 
 async function backupCorruptAsync(path: string): Promise<void> {
@@ -454,7 +454,8 @@ async function saveTrustStoreAsync(home: string, store: TrustStore): Promise<voi
 
 /** appendTrustLadderAudit 的 async 等价（第 92 批）：append-only
  * jsonl 0600、分段轮转走 Async 面；写失败不抛错返回 false 口径同
- * 同步版（scheduleCoalescedFsync 仍同步登记，见本节残余）。 */
+ * 同步版；第 94 批起合并 fsync 走 Async 登记/刷盘面（不 await，
+ * 失败 stderr 明示）。 */
 export async function appendTrustLadderAuditAsync(
   home: string, entry: Record<string, unknown>,
 ): Promise<boolean> {
@@ -473,7 +474,7 @@ export async function appendTrustLadderAuditAsync(
     } finally {
       await fh.close();
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch (err) {
     warnAuditWriteFailure("trust-ladder-audit.jsonl", err);
@@ -719,7 +720,8 @@ export function appendTrustGateAudit(home: string, block: TrustGateBlock): boole
 // register/review/checkPromotion/promote/demote/信任门/门审计与
 // handleTrustAsync：判定核心与同步版共用，账本/审计/镜像/配置走
 // Async 面，写临界区同一把目录锁，文案/fail-closed 逐字一致。
-// 同步版保留兼容。残余：scheduleCoalescedFsync 仍同步登记。
+// 同步版保留兼容。残余（第 94 批已收口）：scheduleCoalescedFsync
+// 当时仍同步登记，async 审计现走 Async 登记/刷盘面。
 
 /** 升级变更核（第 93 批抽出，sync/async 共用）：一次只升一级、计数清零。 */
 function promoteSubjectCore(store: TrustStore, kind: TrustKind, id: string): { subject: TrustSubject; from: TrustLevel; next: TrustLevel } {

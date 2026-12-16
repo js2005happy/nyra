@@ -81,7 +81,7 @@ test("Batch71SchedulerSignal.test_grace_bounds_shutdown_wait", async () => {
   setTimeout(() => controller.abort("stop"), 20);
   const results = await running;
   const elapsed = Date.now() - t0;
-  expect(elapsed).toBeLessThan(1500);
+  expect(elapsed).toBeLessThan(2500);
   expect(calls).toBe(1);
   expect(results.map((r) => r.status)).toEqual(["cancelled", "cancelled"]);
   expect(results[0]?.summary).toContain("宽限");

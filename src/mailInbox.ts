@@ -24,13 +24,16 @@ import {
   closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync,
   openSync, readFileSync, renameSync, rmSync, writeSync,
 } from "node:fs";
-import { copyFile as copyFileAsync, readFile as readFileAsync} from "node:fs/promises";
+import {
+  copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+} from "node:fs/promises";
 import { dirname, join} from "node:path";
-import { addTask, TASKS_DIR, nyraHome} from "./tasks.ts";
+import { addTaskAsync, TASKS_DIR, nyraHome} from "./tasks.ts";
 import { RunStore} from "./runs.ts";
 import { wrapUntrusted} from "./untrusted.ts";
 import { GMAIL_POLL_INTERVAL_SECONDS} from "./eventTriggers.ts";
-import { withFileLock} from "./fileLock.ts";
+import { withFileLock, withFileLockAsync} from "./fileLock.ts";
 import type { GmailMessage, GmailTransport} from "./connectors/gmail.ts";
 
 export class MailInboxError extends Error {
@@ -133,6 +136,26 @@ function atomicWriteJson(path: string, data: unknown): void {
   try { renameSync(tmp, path);} catch (err) { try { rmSync(tmp, { force: true});} catch { /* ignore */} throw err;}
 }
 
+async function backupCorruptAsync(path: string): Promise<void> {
+  try {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  } catch { /* ignore */}
+}
+
+async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> {
+  await mkdirAsync(dirname(path), { recursive: true});
+  const tmp = join(dirname(path), `.${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2), "utf-8");
+    await fh.sync();
+  } finally { await fh.close();}
+  try { await renameAsync(tmp, path);} catch (err) { try { await rmAsync(tmp, { force: true});} catch { /* ignore */} throw err;}
+}
+
 export function loadMailInboxSettings(home?: string): MailInboxSettings {
   const p = mailInboxPath(home);
   if (!existsSync(p)) return defaultMailInboxSettings();
@@ -184,6 +207,12 @@ export function saveMailInboxSettings(settings: MailInboxSettings, home?: string
   return p;
 }
 
+export async function saveMailInboxSettingsAsync(settings: MailInboxSettings, home?: string): Promise<string> {
+  const p = mailInboxPath(home);
+  await atomicWriteJsonAsync(p, settings);
+  return p;
+}
+
 export function addMailInboxSender(settings: MailInboxSettings, email: string): boolean {
   const addr = email.trim().toLowerCase();
   if (!EMAIL_RE.test(addr)) throw new MailInboxError(`白名单邮箱无效：${email}`);
@@ -212,16 +241,20 @@ export interface MailInboxRun {
   replied: boolean;
 }
 
+/** 入队账本解码核（第 94 批抽出，sync/async 共用）。 */
+function decodeMailInboxRuns(raw: { runs?: unknown}): MailInboxRun[] {
+  if (!raw ||!Array.isArray(raw.runs)) return [];
+  return (raw.runs as MailInboxRun[]).filter(
+    (r) => r && typeof r.messageId === "string" && typeof r.threadId === "string"
+    && typeof r.from === "string" && typeof r.runId === "string",
+  );
+}
+
 export function loadMailInboxRuns(home: string): MailInboxRun[] {
   const p = mailInboxRunsPath(home);
   if (!existsSync(p)) return [];
   try {
-    const raw = JSON.parse(readFileSync(p, "utf-8")) as { runs?: unknown};
-    if (!raw ||!Array.isArray(raw.runs)) return [];
-    return (raw.runs as MailInboxRun[]).filter(
-      (r) => r && typeof r.messageId === "string" && typeof r.threadId === "string"
-      && typeof r.from === "string" && typeof r.runId === "string",
-    );
+    return decodeMailInboxRuns(JSON.parse(readFileSync(p, "utf-8")) as { runs?: unknown});
   } catch {
     // 账本只是入队↔回信的对应关系，不是安全控制：损坏就备份后从空开始，
     // 已入队的任务不受影响（seenIds 仍防重复入队），不拦轮询。
@@ -230,8 +263,24 @@ export function loadMailInboxRuns(home: string): MailInboxRun[] {
   }
 }
 
+/** loadMailInboxRuns 的 async 等价（第 94 批）：不存在回空、损坏备份后回空。 */
+export async function loadMailInboxRunsAsync(home: string): Promise<MailInboxRun[]> {
+  const p = mailInboxRunsPath(home);
+  try {
+    return decodeMailInboxRuns(JSON.parse(await readFileAsync(p, "utf-8")) as { runs?: unknown});
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    await backupCorruptAsync(p);
+    return [];
+  }
+}
+
 export function saveMailInboxRuns(home: string, runs: MailInboxRun[]): void {
   atomicWriteJson(mailInboxRunsPath(home), { runs: runs.slice(-RUNS_KEEP)});
+}
+
+export async function saveMailInboxRunsAsync(home: string, runs: MailInboxRun[]): Promise<void> {
+  await atomicWriteJsonAsync(mailInboxRunsPath(home), { runs: runs.slice(-RUNS_KEEP)});
 }
 
 export function listMailInboxPublic(home?: string): {
@@ -292,19 +341,47 @@ export interface MailInboxPollResult {
   skipped: string | null;
 }
 
+/** 邮件轮询状态解码核（第 94 批抽出，sync/async 共用）。 */
+function decodeMailInboxPollState(raw: Partial<MailInboxPollState>): MailInboxPollState {
+  return {
+    lastPollAt: typeof raw.lastPollAt === "string"? raw.lastPollAt: null,
+    seenIds: Array.isArray(raw.seenIds)? raw.seenIds.filter((x): x is string => typeof x === "string"): [],
+  };
+}
+
 export function loadMailInboxPollState(home: string): MailInboxPollState {
   const p = mailInboxPollStatePath(home);
   if (!existsSync(p)) return { lastPollAt: null, seenIds: []};
   try {
-    const raw = JSON.parse(readFileSync(p, "utf-8")) as Partial<MailInboxPollState>;
-    return {
-      lastPollAt: typeof raw.lastPollAt === "string"? raw.lastPollAt: null,
-      seenIds: Array.isArray(raw.seenIds)? raw.seenIds.filter((x): x is string => typeof x === "string"): [],
-    };
+    return decodeMailInboxPollState(JSON.parse(readFileSync(p, "utf-8")) as Partial<MailInboxPollState>);
   } catch {
     backupCorrupt(p);
     return { lastPollAt: null, seenIds: []};
   }
+}
+
+/** loadMailInboxPollState 的 async 等价（第 94 批）：不存在回空、损坏备份后回空。 */
+export async function loadMailInboxPollStateAsync(home: string): Promise<MailInboxPollState> {
+  const p = mailInboxPollStatePath(home);
+  try {
+    return decodeMailInboxPollState(JSON.parse(await readFileAsync(p, "utf-8")) as Partial<MailInboxPollState>);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { lastPollAt: null, seenIds: []};
+    await backupCorruptAsync(p);
+    return { lastPollAt: null, seenIds: []};
+  }
+}
+
+/** 邮件轮询状态合并核（第 94 批抽出，sync/async 共用）：seenIds 并集、
+ * lastPollAt 取较新者，只进不退。 */
+function mergeMailInboxPollState(current: MailInboxPollState, state: MailInboxPollState): MailInboxPollState {
+  const seenIds = [...new Set([...current.seenIds, ...state.seenIds])].slice(-SEEN_KEEP);
+  const curMs = current.lastPollAt ? Date.parse(current.lastPollAt) : Number.NaN;
+  const nextMs = state.lastPollAt ? Date.parse(state.lastPollAt) : Number.NaN;
+  const lastPollAt = Number.isFinite(nextMs) && (!Number.isFinite(curMs) || nextMs >= curMs)
+    ? state.lastPollAt
+    : current.lastPollAt;
+  return { lastPollAt, seenIds};
 }
 
 export function saveMailInboxPollState(home: string, state: MailInboxPollState): void {
@@ -313,14 +390,14 @@ export function saveMailInboxPollState(home: string, state: MailInboxPollState):
   // （已入队邮件被重派或未处理邮件被误记）。锁内与现表合并：seenIds
   // 取并集，lastPollAt 取较新者，只进不退。
   withFileLock(nyraHome(home), "mail-inbox", () => {
-    const current = loadMailInboxPollState(home);
-    const seenIds = [...new Set([...current.seenIds, ...state.seenIds])].slice(-SEEN_KEEP);
-    const curMs = current.lastPollAt ? Date.parse(current.lastPollAt) : Number.NaN;
-    const nextMs = state.lastPollAt ? Date.parse(state.lastPollAt) : Number.NaN;
-    const lastPollAt = Number.isFinite(nextMs) && (!Number.isFinite(curMs) || nextMs >= curMs)
-      ? state.lastPollAt
-      : current.lastPollAt;
-    atomicWriteJson(mailInboxPollStatePath(home), { lastPollAt, seenIds});
+    atomicWriteJson(mailInboxPollStatePath(home), mergeMailInboxPollState(loadMailInboxPollState(home), state));
+  }, { label: "邮件入口账本"});
+}
+
+/** saveMailInboxPollState 的 async 等价（第 94 批）：同一把锁、合并核共用。 */
+export async function saveMailInboxPollStateAsync(home: string, state: MailInboxPollState): Promise<void> {
+  await withFileLockAsync(nyraHome(home), "mail-inbox", async () => {
+    await atomicWriteJsonAsync(mailInboxPollStatePath(home), mergeMailInboxPollState(await loadMailInboxPollStateAsync(home), state));
   }, { label: "邮件入口账本"});
 }
 
@@ -343,11 +420,11 @@ export async function pollMailInbox(
 ): Promise<MailInboxPollResult> {
   const home = opts.home;
   const now = opts.now?? new Date();
-  const settings = loadMailInboxSettings(home);
+  const settings = await loadMailInboxSettingsAsync(home);
   if (!settings.enabled) return { checked: 0, newMail: 0, enqueued: 0, skippedNotAllowlisted: 0, errors: 0, skipped: "disabled"};
   if (!settings.allowlist.length) return { checked: 0, newMail: 0, enqueued: 0, skippedNotAllowlisted: 0, errors: 0, skipped: "no-allowlist"};
   const allowlist = new Set(settings.allowlist);
-  const state = loadMailInboxPollState(home);
+  const state = await loadMailInboxPollStateAsync(home);
   if (!opts.force && state.lastPollAt) {
     const last = Date.parse(state.lastPollAt);
     if (!Number.isNaN(last) && now.getTime() - last < GMAIL_POLL_INTERVAL_SECONDS * 1000) {
@@ -368,13 +445,13 @@ export async function pollMailInbox(
   }
   if (state.lastPollAt === null) {
     // 首轮建基线：不派发，只记已见。
-    saveMailInboxPollState(home, {
+    await saveMailInboxPollStateAsync(home, {
         lastPollAt: now.toISOString(),
         seenIds: [...new Set([...state.seenIds,...messages.map((m) => m.id)])].slice(-SEEN_KEEP),
       });
     return { checked: messages.length, newMail: unseen.length, enqueued: 0, skippedNotAllowlisted: 0, errors: 0, skipped: "first-run-baseline"};
   }
-  const runs = loadMailInboxRuns(home);
+  const runs = await loadMailInboxRunsAsync(home);
   const store = new RunStore(join(nyraHome(home), TASKS_DIR));
   let enqueued = 0;
   let skippedNotAllowlisted = 0;
@@ -411,7 +488,7 @@ export async function pollMailInbox(
       const prompt = buildMailTask(full, settings.max_body_chars);
       // 第 52 批 C 区：邮件派发的任务来源记 peer（发信人不是机主本人，
       // 白名单只决定收不收，不改变来源定级；写操作进提议门）。
-      const taskState = addTask(prompt, {
+      const taskState = await addTaskAsync(prompt, {
           workdir: process.cwd(),
           mode: settings.mode,
           home,
@@ -424,10 +501,10 @@ export async function pollMailInbox(
         });
       // 派发记录先行：入队账本先落盘再记 seen；中途取消/抛错后下轮
       // 靠账本里的 messageId 去重，不会重复入队。
-      try { saveMailInboxRuns(home, runs);} catch (err: unknown) {
+      try { await saveMailInboxRunsAsync(home, runs);} catch (err: unknown) {
         process.stderr.write(`邮件入口：入队账本保存失败：${err instanceof Error? err.message: String(err)}\n`);
       }
-      store.appendEvent(taskState.run_id, "mail_task_enqueued", {
+      await store.appendEventAsync(taskState.run_id, "mail_task_enqueued", {
           message_id: m.id,
           thread_id: m.threadId,
           from: sender,
@@ -440,7 +517,7 @@ export async function pollMailInbox(
     }
     finishedLoop = true;
   } finally {
-    saveMailInboxPollState(home, {
+    await saveMailInboxPollStateAsync(home, {
         lastPollAt: finishedLoop && !incomplete && !cancelled? now.toISOString(): state.lastPollAt,
         seenIds: [...new Set([...state.seenIds,...processed])].slice(-SEEN_KEEP),
       });
@@ -470,8 +547,8 @@ export async function replyMailResultForRun(
   opts: { home?: string | undefined; transport?: GmailTransport},
 ): Promise<MailReplyResult> {
   const home = opts.home ?? nyraHome();
-  const settings = loadMailInboxSettings(home);
-  const runs = loadMailInboxRuns(home);
+  const settings = await loadMailInboxSettingsAsync(home);
+  const runs = await loadMailInboxRunsAsync(home);
   const record = runs.find((r) => r.runId === runId);
   if (!record) return { replied: false, reason: "not-a-mail-task"};
   if (record.replied) return { replied: false, reason: "already-replied"};
@@ -480,8 +557,8 @@ export async function replyMailResultForRun(
   if (!transport) {
     try {
       const { createGmailTransportAsync} = await import("./connectors/gmail.ts");
-      const { loadConfig} = await import("./config.ts");
-      transport = await createGmailTransportAsync(home, loadConfig(home));
+      const { loadConfigAsync} = await import("./config.ts");
+      transport = await createGmailTransportAsync(home, await loadConfigAsync(home));
     } catch (err: unknown) {
       process.stderr.write(`邮件入口：回信失败（Gmail 未就绪）：${err instanceof Error? err.message: String(err)}\n`);
       return { replied: false, reason: "gmail-not-ready"};
@@ -504,7 +581,7 @@ export async function replyMailResultForRun(
         threadId: record.threadId,
       });
     record.replied = true;
-    try { saveMailInboxRuns(home, runs);} catch (err: unknown) {
+    try { await saveMailInboxRunsAsync(home, runs);} catch (err: unknown) {
       process.stderr.write(`邮件入口：回信账本保存失败：${err instanceof Error? err.message: String(err)}\n`);
     }
     return { replied: true, reason: null, messageId: sent.id};
