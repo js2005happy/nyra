@@ -2946,3 +2946,52 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
 - 代理 fail-closed 默认不改、仍待机主决定。不新增模型
   工具，工具总数仍 66。测试：新增 test-batch80 四文件
   13 项，无新墙钟上界断言（batch33 清单不变）。
+
+## 索引签名六档、mcp 冻结、同步退役、walk UTF-8、租约覆盖（第 81 批）
+
+80 批登记续修，工具总数仍 66。
+
+- **noPropertyAccessFromIndexSignature 六档**：config 56、
+  semanticFacts 51、aguiServer 51、connectors/shopify 50、
+  bughunt 50、accounts 50、accountsDb 49、peerCard 47、
+  agentDecl 47、interventions 46、commandBackends 46、
+  livekitVoice 45、scim 42、onboarding 40、templates 39、
+  jsonMode 39，十六文件共 748 处机械改括号形态（含可选链
+  16 处），双侧归一化逐字相等证零语义；全仓 2537→1789。
+  选项仍未进 tsconfig，守卫锁计数下限与锚点。
+- **mcp 分派表缓存 + MCP_SERVER_TOOLS 深冻结**（80 批登记
+  关闭）：分派表每实例构造一次缓存复用并冻结——handler
+  只闭包捕获 this、请求级状态走参数，缓存的是表结构不是
+  状态；不做模块级共享（不同实例 ctx 不同会串话）。
+  MCP_SERVER_TOOLS 数组/条目/嵌套 inputSchema 深冻结，
+  篡改抛错；生产消费方只读实证，batch80 测试的 push 模拟
+  改断言抛错。残余：导出类型仍可变形态，改 readonly 须
+  同步 batch79 钉子，登记后续。
+- **同步 sessionView/contextUsage 删除 + read_skill async**
+  （80 批登记关闭）：tools/workflow read_skill 切
+  readSkillBodyAsync（默认不开 execute、文案不变）；
+  同步 sessionView/contextUsage 生产调用已清零、无包导出、
+  无动态引用，整段删除，测试迁 async 版，退役守卫 grep
+  全 src 禁新同步调用。readSkillBody/buildSystemPrompt/
+  renderSkill 同步版仍 @deprecated 保留。
+- **walk 非法 UTF-8 / Windows 长路径**（77–79 批登记关闭）：
+  opendir buffer 编码读原始名字字节，路径字节确数；
+  非法 UTF-8 名 fatal 解码识别、reason invalid-utf8-name
+  整单明示失败（旧口径替换字符 stat ENOENT 无标记空交），
+  合法 U+FFFD 名不误伤；默认路径字节上限 win32 32767、
+  其余 4096，注入值不分平台。残余：win32 未配对代理名、
+  OS 实际拒长路径仍无标记空交。
+- **同步 compat 退役子集**（75 批登记推进）：生产清零且
+  async 双生齐备的 previewPluginInstall/installStagedPlugin/
+  refreshMarketSource 三个同步导出删除、测试迁 async；
+  其余 10 个同步链内部互调+测试钉住，退役须先拆同步链，
+  继续 @deprecated 守卫锁定。
+- **multi_model 文件租约覆盖**（76 批登记关闭）：抽共用
+  makeFileLease，新增计数型 acquireCountingFileLease；
+  multi_model 与 agentGate 共用开关/env、目录隔离子目录，
+  进程内名额先占再占文件租约、等待计入共享截止、拿不到
+  只记该模型失败不静默退回；默认关零变化。残余：跨进程
+  无 FIFO 公平。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch81 七文件
+  25 项，无新墙钟上界断言（batch33 清单不变）。

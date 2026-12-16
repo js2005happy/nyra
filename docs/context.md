@@ -80,9 +80,9 @@
 
 ## 网页端
 
-网关的会话视图（`GET /api/sessions/:id`，即 `sessionView`）在原有 `usage`
+网关的会话视图（`GET /api/sessions/:id`，即 `sessionViewAsync`）在原有 `usage`
 字段之外新增 `context` 字段，内容与 REPL 的 `/context` 是同一份 breakdown
-（`Agent.contextUsage()`）；没有 live agent 的会话（只读会话文件）时为 `null`，
+（`Agent.contextUsageAsync()`）；没有 live agent 的会话（只读会话文件）时为 `null`，
 不拼系统提示、不编造数字。
 
 网页端（桌面与手机共用）在会话页的状态行下方有一行上下文占用

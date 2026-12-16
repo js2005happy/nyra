@@ -156,7 +156,7 @@ NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS=1 nyra "<task>"
 
 ### 三道闸门
 
-1. **默认不执行**：`renderSkill(skill)` 不传 `execute` 时只留占位。因为 `contextUsage()` 也会调它估 token，那里执行命令等于凭空产生副作用。
+1. **默认不执行**：`renderSkill(skill)` 不传 `execute` 时只留占位。因为 `contextUsageAsync()` 也会调它估 token，那里执行命令等于凭空产生副作用。
 2. **计划模式不执行**：`skillRenderOptionsFor({ mode })` 在 `plan` 下把 `execute` 置 false。
 3. **危险命令黑名单**：sudo / mkfs / 关机 / `rm -rf` / 写磁盘设备 / fork 炸弹 / `del /s` / `rd /s` / `format` / `diskpart` / `bcdedit` / `vssadmin delete` / `Remove-Item -Recurse` / `Stop-Computer` / `reg delete` / `sc delete` / `taskkill /f`。
 
