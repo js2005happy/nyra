@@ -2995,3 +2995,717 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
 - 代理 fail-closed 默认不改、仍待机主决定。不新增模型
   工具，工具总数仍 66。测试：新增 test-batch81 七文件
   25 项，无新墙钟上界断言（batch33 清单不变）。
+
+## 索引签名清零、mcp readonly、同步版全退役（第 82 批）
+
+81 批登记续修，工具总数仍 66。
+
+- **noPropertyAccessFromIndexSignature 七档清零**：残余
+  1790 处 / 176 文件（基底 fc4e511 实测，登记 1789 差 1
+  以实测为准）按 tsc 诊断位置机械改括号形态（含可选链
+  45 处），双侧归一化逐字相等证零语义；开选项 tsc 0 错
+  后选项写进 tsconfig，此后 tsc 本身即守卫（回潮编译红），
+  batch76 守卫翻为 true。6264 处全程七档收完。
+- **mcp 导出类型 readonly**（81 批登记关闭）：
+  MCP_SERVER_TOOLS 改 readonly 数组、条目字段 readonly、
+  inputSchema 顶层 Readonly、tools() 返回 readonly；
+  消费方只读零适配，运行时值/全表哈希逐字不变，变异
+  实证 8 种篡改全被 tsc 拦。残余：inputSchema 值 unknown
+  嵌套层无结构可标，靠运行时深冻结兜底；客户端侧
+  McpTool 未动。
+- **同步渲染五件退役**（81 批登记关闭）：readSkillBody/
+  buildSystemPrompt/renderSkillsWithinBudget/renderSkill/
+  expandInlineCommands 生产清零整段删除，测试迁 async，
+  退役守卫 grep 全 src 禁回潮；文案/顺序/预算逐字不变。
+  heartbeat/checkScript 同步版仍 @deprecated 保留（只剩
+  heartbeat 内部互调，cli 已切 async），登记后续。
+- **其余 10 个同步 compat 退役**（75/81 批登记关闭）：
+  marketplace 8 个 + plugins 2 个同步导出全删（生产调用
+  只有内部同步链互调，拆链后删除），同步专属辅助连带
+  清理，两文件 execFileSync 导入清零，测试迁 async；
+  pin/哈希复核/拒绝口径在 async 版未动一字。batch75/81
+  守卫登记表清空。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch82 四文件
+  10 项，无新墙钟上界断言（batch33 清单不变）。
+
+## 平台 CI 修复、嵌套 readonly、同步退役收尾（第 83 批）
+
+- **windows pin-fetch 哈希不一致**（78/79/80 批 CI 实证）：
+  根因 autocrlf——首装本地目录 LF 记账，pinned 临时 clone
+  在 Windows 默认 core.autocrlf=true 检出 CRLF，同 commit
+  哈希必变被误判换内容；仓库带 text 属性时 core.eol
+  （Windows native=CRLF）是第二条转换路，只关 autocrlf
+  不够。gitProcessEnv 单点注入 GIT_CONFIG_COUNT 环境配置
+  （core.autocrlf=false + core.eol=lf，调用方不可覆盖），
+  覆盖插件/市场全部 6 个写工作树站点；哈希口径不归一，
+  内容真变仍拒绝。残余：旧版 windows 已记 CRLF tree_hash
+  的账本 pinned 拉回仍被拒（fail-closed 有意，出路预览
+  确认/--force 非 pinned 重装）；.gitattributes 显式
+  eol=crlf 不覆盖（作者明示、各平台一致）；环境配置不
+  持久化进市场 clone 的 .git/config，用户手动 checkout
+  可能变 CRLF。本地无法真跑 Windows，须 CI 实证。
+- **windows TLS SNI 测试超时**（80 批 CI）：测试时序问题
+  非实现——旧测试直调 pinnedHttpRequest 无取消信号，收尾
+  靠服务端 RST 冒泡，Windows/Bun 握手期 reset 不保证
+  冒泡，挂满 30000ms。改等完整 TLS record 才断言
+  （类型 0x16/握手 0x01/SNI 明文/钉 IP 字面量，断言
+  加强）、主动 abort + destroy 双路收尾、每步有界竞速
+  带诊断。生产路径恒传超时信号、servername/
+  rejectUnauthorized 口径未动。Windows 冒泡行为本地
+  无法实证，待 CI。
+- **macOS walk-utf8 夹具 EILSEQ**（81 批 CI #1260）：夹具
+  平台口径非实现 bug——macOS 原生 FS 拒非法 UTF-8
+  文件名，真构造两例 darwin 跳过（win32 同理），新增
+  全平台错误契约用例（reason/limit/visited/code/文案）
+  在 mac 照验；实现整单明示失败口径零放松。mac 真机
+  待 CI 实证。
+- **inputSchema 嵌套 readonly**（82 批登记关闭）：结构
+  类型 McpServerInputSchema/Property，嵌套字段/enum/
+  required 全 readonly，只收定义表实际关键字、漏扩
+  tsc 报错；运行时值/全表哈希逐字不变、深冻结仍在。
+  TS 边界：readonly 索引签名赋可变 Record 加键编译
+  放行，靠运行时冻结抛错兜底。客户端侧 McpTool 未动。
+- **heartbeat/checkScript 同步版退役**（82 批登记关闭）：
+  runCheckScript/runHeartbeat/runDueHeartbeats/
+  handleHeartbeat 生产清零整段删除，async 为唯一入口，
+  文案/退出码/判定口径逐字不变，测试迁 async，退役
+  守卫 grep 禁回潮、两文件禁 spawnSync 执行。
+- **浏览器层出口**（73 批登记推进）：自启浏览器启动参数
+  加元数据专名解析硬线（metadata.google.internal/
+  metadata.google/instance-data MAP ~NOTFOUND，重定向/
+  子资源跳这些名字也解析不了）+ --no-pings；不做全域
+  映射（误伤机主审批的私网/本地站）、不强制出口代理。
+  残余：只覆盖自启浏览器；IP 字面量不走解析、重定向/
+  子资源跳字面量仍在；私网/环回重绑定仍在，根治须
+  浏览器层出口代理/网络策略另批。
+- **hitl/chiefGroup/groups 同步契约复核**（76 批登记）：
+  三边均无可安全拆的同步边（send 同步 fail-closed 门
+  无安全降级形、sessionsView 同步副作用、GroupStore
+  构造期同步且依赖本就在闭包内、拆边零收益），保持
+  静态，登记注释 + 守卫钉现状；真拆须先改同步契约。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch83 五文件
+  23 项 + walk 契约 1 项，无新墙钟上界断言
+  （batch33 清单不变；SNI 单测超时分级 20s 为有界
+  竞速口径）。
+
+## 浏览器出口代理 opt-in、同步契约双轨、walk win32 明示、租约 FIFO（第 84 批）
+
+- **浏览器出口代理**（83 批登记推进）：全量默认强制
+  评估为不可安全落地——自启浏览器 detached 跨进程
+  存活、进程内代理随启动进程退出而死，默认强制会
+  让 CLI 启动的浏览器命令退出后全网瘫痪；机主审批
+  放行的私网/本地站会被全量公网策略误伤，代理层
+  分不清审批过的顶层导航与子资源跳私网；用户自开
+  浏览器无法 retrofit 启动参数。落地 opt-in 子集：
+  NYRA_BROWSER_EGRESS_PROXY=1 时新模块
+  src/browserEgressProxy.ts 本机回环代理逐请求校验
+  （CONNECT 含 IPv6 权威形/绝对 URI HTTP/ws upgrade
+  三路，与 fetchPublic 同口径：元数据/链路本地硬线
+  永不放行、私网/环回默认拒、主机名解析全地址逐个
+  验混合公私整拒、只连校验过的 IP、解析失败
+  fail-closed；HTTP 转发保留 Cookie 等机主浏览器头，
+  与沙箱剥头口径不同）；启动参数加 --proxy-server、
+  --proxy-bypass-list=<-loopback>（堵 Chromium 环回
+  绕过）、--disable-quic、WebRTC 禁非代理 UDP，83 批
+  MAP 与 --no-pings 保留纵深；代理起不来不启动
+  浏览器，端口记启动记录、重连自愈重启/被占
+  fail-closed、已跑浏览器未挂代理拒绝连接明说，
+  stop 关代理。默认关时启动参数逐字不变；私网放行
+  只认 NYRA_ALLOW_PRIVATE_URLS=1、元数据仍不放；
+  上游代理 env 链式 CONNECT 写已校验 IP 字面量、
+  socks/https 形态 502 fail-closed，
+  NYRA_ALLOW_PROXY_UNPINNED 默认未改。残余：默认关
+  时与 83 批相同；开启后代理无鉴权（本机进程探到
+  随机端口可借道出公网）、扩展可覆盖启动参数、
+  CONNECT 隧道内不检内容、代理中途死掉窗口请求
+  失败（fail-closed 不绕过）、QUIC/WebRTC 通话类
+  站点可能不可用。另批项：代理守护进程形态、审批
+  精确 host:port 动态放行名单（须 tools 审批链配合）、
+  上游 https/socks 链式转发。
+- **hitl/chiefGroup/groups 同步契约双轨**（83 批登记
+  推进）：同步面原样保留，新增 async 等价面——hitl
+  readHitlLedgerAsync/isBotMutedAsync/
+  activeHandoffForSessionAsync/hitlGateForSessionAsync
+  （单读判定消除两次读账本撕裂；损坏先备份再
+  fail-closed 静默口径逐条对齐）、chiefGroup
+  listChiefRunsAsync/getChiefRunAsync（符号链接抛错、
+  损坏备份回空账本口径不变）、groups
+  GroupStore.openAsync（构造器零 IO、严格等价）、
+  gateway sendAsync（同步占位后才 await 静默门，
+  并发不双发，门抛错 fail-closed 按静默绝不放行）、
+  sessionsViewAsync/groupViewAsync、Gateway.createAsync
+  预载口。生产 HTTP 路径已切 async（发消息、会话
+  列表、dispatchTeam、executePlan、chief/plans/group
+  查询），同步 send/sessionsView 只剩公开兼容面。
+  gateway 静态闭包 120→120 不回潮，拆静态边只剩
+  换动态预载的机械步。残余：cli 仍同步 new Gateway、
+  createAsync 未接线；groups 公开可赋值字段与路由内
+  同步 create/get/listRooms、readRoom 明文 Key 迁移
+  写回 async 化须整链迁移；groupEvents 字段初始化
+  仍同步拉 chiefGroup，chief 候选/提议/创建仍同步；
+  同步公开面真拆前须确认无外部同步调用方。
+- **walk win32 明示失败**（81/83 批登记关闭大部）：
+  新增 reason unpaired-surrogate-name（字符串形态
+  未配对代理码元、buffer 形态 CESU-8/WTF-8 编码
+  win32 改判本 reason 不再误报 invalid-utf8；合法
+  配对代理/合法 U+FFFD/U+D7FF 不误伤，非 win32
+  口径不变）与 os-path-too-long（realpath/opendir/
+  stat 抛 ENAMETOOLONG 映射带标记整单失败，记
+  osErrorCode 与被拒路径字节）；collect/runStep
+  摘要两新 reason 单独明示。DFS 序、三道上限、
+  检查序、整单失败口径未动。残余：运行时已把
+  未配对代理替换成 U+FFFD 字节时与合法名不可
+  区分、不猜；OS 长路径只认 ENAMETOOLONG 确定码，
+  ENOENT/EINVAL 同码不映射仍普通读失败；本地无
+  Windows，win32 形态靠纯函数注入模拟、真机待 CI。
+- **multi_model 跨进程 FIFO**（81/83 批登记关闭）：
+  计数租约加排队票据——序号在短锁内按现存最大+1
+  发号不靠各进程时钟，判定与建租约同锁，空位只有
+  排位 rank<free 的票据能占（后到者见空位也排队、
+  cap 并行队首 free 名放行不串行化）；票据心跳刷
+  mtime、死 pid/过期回收、被回收者重领排队尾、
+  截止/IO 出错撤票无幽灵队首，票据上限 1024
+  fail-closed。等待计入共享截止、拿不到只记该模型
+  失败、IO 失败 fail-closed 口径不变；开关默认关
+  零变化（不 import 租约模块、目录不建，测试实证）。
+  agent 闸租约未跟进 FIFO（类别准入与票据序相互
+  作用另行评估）。残余：队首轮询间隔内空位闲置
+  最长约一个 pollMs；各进程 cap 配置不一致时公平
+  只在同配置下成立；混跑旧版本不领票仍可抢空位；
+  事件循环反复堵过票据 TTL 者多次重排队尾，但
+  每次等待被共享截止封顶不无界饥饿。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch84 四文件
+  44 项（浏览器出口 17、同步契约 10、walk win32 9、
+  租约 FIFO 8），无新墙钟上界断言（batch33 清单
+  不变）。
+
+## 同步面生产切换、agent 闸租约 FIFO、浏览器上游链式（第 85 批）
+
+- **同步面生产切换**（84 批登记推进）：cli handleUi
+  改 await Gateway.createAsync 预载；gateway groups
+  路由全切 async（listRoomsAsync/getAsync/createAsync、
+  messages/plans/events/view 前置校验 getAsync、
+  groupViewAsync 组装），chief 路由切
+  chiefCandidatesAsync/proposeChiefGroupAsync/
+  createChiefGroupAsync；groups 新增 async 整链
+  readRoomAsync/readRoomRawAsync/writeRoomAsync/
+  createAsync/getAsync/listRoomsAsync（解析/迁移/合并
+  与同步共用，错误文案、符号链接拒绝、明文 Key
+  迁移写回、写回失败不影响读取、房间封顶口径逐字
+  一致），生产 async 调用方内部切 async 读/写；
+  chiefGroup async 三件（建群走 groups.createAsync、
+  账本 loadStoreAsync/saveStoreAsync、校验共用
+  prepareChiefGroup），runChiefGroup 账本读写切 async；
+  GroupEvent/GroupEventHub 迁零 import 叶子
+  src/groupEvents.ts，gateway 字段初始化不再同步拉
+  chiefGroup，静态闭包不回潮，旧导入路径再导出不变。
+  残余：chief 候选仍同步读 team/soul（无 async 面）；
+  群 Key 加解密仍同步 vault/localKeys（PBKDF2/小文件，
+  vault 无 async 面）；同步公开兼容面保留（send/
+  sessionsView、groups 同步 create/get/listRooms、
+  chief 同步三件、构造器同步 new GroupStore、groups
+  公开可赋值字段），静态 import 因此不翻动态，真拆
+  前须确认无外部同步调用方。
+- **agent 闸租约 FIFO + 队首闲置优化**（84 批登记
+  关闭）：抽共用 FileLeaseTicket 与 scanAndPruneTickets，
+  计数租约原格式与报错文案逐字保留；agent 闸
+  owner/background 在 dir/queue 领票（与 multi-model
+  目录隔离），类别写进票据文件名，判定与建租约同锁，
+  锁内按票序模拟前方类别准入（总顶+机主保留格+
+  peer 子顶）：前方能用的空位先留前方、cap 并行
+  放行，类别受限队首模拟跳过不堵死能用该格的
+  后到者，保留格语义不被 FIFO 破坏；peer 不领票
+  不轮询但判定先模拟在队票据不抢位。死 pid/过期
+  回收、被回收重排队尾、取消/超时/IO 撤票无幽灵、
+  票据上限 1024 与 queue 不可用 fail-closed，
+  与 multi_model 同口径；跨进程 FIFO 下 owner 不越
+  background 的票（保留格只保空位不保插队）。
+  闲置优化共用：LeaseWakeWatcher watch 租约/queue
+  目录 rename 事件即唤醒重试（心跳/锁目录/自己文件
+  忽略，watch 失败静默回落），自适应轮询有效队首
+  短轮询 pollMs/10 钳 10–50ms、其余 pollMs 不变
+  永不超过 pollMs，唤醒只触发重试判定仍在短锁内；
+  等待睡眠封顶到截止剩余。默认关零变化（开关仍
+  NYRA_LIMIT_AGENT_GATE_LEASE=1，不 import 租约模块、
+  不建目录含 queue，测试实证）。残余：各进程
+  total/cap/TTL/pollMs 配置不一致时公平与上限只在
+  同配置下成立，pollMs 差太大的票据可能被对方按
+  过期回收重排队尾；混跑旧版本不领票仍可抢空位
+  （上限仍由租约计数守住）；watch 个别平台可能
+  不发/漏发事件靠短轮询/pollMs 兜底，远处等待者
+  最长等一个 pollMs；占格同锁撤票删除失败靠 TTL
+  回收，与计数租约原口径一致。
+- **浏览器上游 https/socks5 链式 + 鉴权核心**
+  （84 批登记推进）：上游形态扩到 http/https/
+  socks5/socks5h，其余 socks4 等仍 502 fail-closed
+  不静默直连；socks5 RFC1928 CONNECT 只写已校验
+  IP 字面量（ATYP=1/4，域名永不编码、上游无二次
+  解析），带凭据只提供 RFC1929 方法不给降级无
+  鉴权，REP≠0/方法不符/鉴权失败销毁不回落直连；
+  https 先 TLS 到上游（证书按上游主机名/IP SAN
+  校验、rejectUnauthorized 不关、ALPN http/1.1）
+  再隧道内 CONNECT 已校验 IP。上游凭据只进握手
+  字节、错误不回显，形态不合规拨号前 502，上游
+  指向元数据专名/字面量 403 不拨号；链式逐已校验
+  地址重试，握手缓冲读同包数据不丢。鉴权核心
+  落地不接线：代理可选 authToken（32 字节随机），
+  设了三路先验 Proxy-Authorization（哈希常量时间
+  比对）无/错 407 不拨号，未设与 84 批逐字一致；
+  自启浏览器不接线——Chromium 不用 --proxy-server
+  内嵌凭据、407 只弹 headed 登录框 headless 直接
+  失败、MV3 扩展代答撞品牌 Chrome 忽略
+  --load-extension，唯一注入面 CDP
+  Fetch.handleAuthRequests 须改 cdpBrowser/tools
+  且 CDP 断开鉴权即停，另批，守卫断言 browserUse
+  不含 authToken 不假装鉴权。守护进程形态不落地：
+  编译二进制入口 entry.ts→cli.ts 须加代理子命令
+  分发，spawn 独立 .ts 在二进制里不存在，配套
+  记录文件/stop 防 pid 复用/孤儿回收半套落地更
+  危险，待入口子命令批次。默认关不变、私网/
+  元数据硬线不变。残余：opt-in 开启后本机借道
+  仍在（随机端口只绑回环，token 等 CDP 批次）；
+  https 上游真证书成功路径靠 tlsDial 接缝注入
+  验证、真 TLS 只验明文应答 fail-closed，无自签
+  CA 成功用例（不给生产开 rejectUnauthorized
+  后门）；上游主机名系统解析（机主配置出口同
+  84 批口径），目标 IP 钉住不丢。
+- 代理 fail-closed 默认不改、仍待机主决定；浏览器
+  出口代理默认关不改。不新增模型工具，工具总数
+  仍 66。测试：新增 test-batch85 三文件 35 项
+  （同步契约 7、租约 FIFO 17、浏览器出口 11），
+  batch84 浏览器守卫一处口径随 socks5 落地更新
+  （socks4 仍 502），无新墙钟上界断言（batch33
+  清单不变）。
+
+## chief/vault async、浏览器代理守护进程与鉴权评估、同步兼容盘点（第 86 批）
+
+- **chief 候选与群 Key 全链 async**（85 批登记关闭）：
+  team/soul 补 async 读面（损坏先备份再抛、文案逐字
+  一致），chiefCandidatesAsync 不再回落同步版，
+  createChiefGroupAsync 与同步版共用校验/组装；
+  vault 补全 async 面（PBKDF2 线程池、写临界区与
+  同步版同一把目录锁跨进程互斥、限流 fail-closed
+  口径不变），groups 群 Key 整链 async 且生产切换
+  （createAsync/readRoomAsync 迁移/add-remove-replace
+  ApiKeys/defaultBotRunner），gateway 团队路由切
+  async。同步面登记 @deprecated 保留。残余：同步
+  公开面真拆待确认无外部同步调用方；groupSession
+  providerForBot、cli/connectors/bot/writeGate 等
+  同步调用方仍在；vault 同进程同步面抢锁时 async
+  面有界等锁超时推进不死锁。
+- **浏览器代理守护进程入口子命令**（85 批登记关闭
+  大部）：隐藏子命令 browser-egress-proxy
+  serve/start/stop/status，entry 快路径前分发不拉
+  cli 本体；ensure detached spawn 自身（编译二进制
+  execPath 自身）、记录文件 0600 原子写、stop 首选
+  控制通道凭 token 自关绝不按 pid 裸杀（Linux 核
+  cmdline 兜底，mac/Windows 核不了拒绝动手
+  fail-closed）、被占/探针不通 fail-closed 不覆盖
+  记录、孤儿 15 分钟宽限自退、cli browser stop
+  顺带关。默认关逐字不变。残余：browserUse 自启/
+  重连尚未切 ensure 守护进程（仍进程内代理+自愈，
+  接口已备另批接线）；跨进程同时 ensure 输家靠
+  token 不符自退、未加文件锁。
+- **CDP 鉴权代答评估不接线**（85 批登记推进）：
+  真机 Chromium 实测——自家挑战可精确区分、代答
+  后源站收不到 Proxy-Authorization、源站 401 不
+  代答；但 Fetch handleAuth 须暂停每一个请求
+  （patterns 空被拒）、浏览器内部请求不挂 target
+  覆盖不全、detached 浏览器与 token 归属跨进程
+  对不上（token 落盘须机主拍板）、CDP 口本身无
+  鉴权使收益窄。故不接线，落地 realm 常量单一
+  来源+纯分类器供未来复用，守卫断言不假装鉴权。
+  残余：opt-in 代理本机借道仍在；接线前置为
+  browserUse 切守护进程 + cdpBrowser 事件泵 +
+  token 落盘拍板。
+- **同步公开兼容面盘点**（85 批登记推进）：全仓
+  @deprecated 只许在登记文件；gateway send/
+  sessionsView、groups create/get/listRooms、chief
+  同步三件、new GroupStore/new Gateway 等保留
+  理由逐项盘点（package.json private 无 exports，
+  但真拆仍须机主确认无外部同步调用方）；非禁区
+  async 上下文生产同步调用已迁（groupChat/
+  groupSession/teamPack/onboarding/doctor/agent
+  团队门），守卫钉死残留清单防回潮。
+- 代理 fail-closed 默认不改、仍待机主决定；浏览器
+  出口代理默认关不改。不新增模型工具，工具总数
+  仍 66。测试：新增 test-batch86 四文件 40 项
+  （chief-vault 15、daemon 15、auth 4、盘点 6），
+  无新墙钟上界断言（batch33 清单不变）。
+
+## circles/电脑账本调用方 async、同步残余收口、resolveBotComputer async 链（第 89 批）
+
+- **circles/电脑账本生产调用方切 async + 依赖面
+  async**（88 批登记关闭）：依赖面补 Async 双生
+  （resourceLimits 账本轮转/追加、peerCard
+  loadFriendBook、peer appendPeerAudit、admission
+  两件、keystore 五件、RunStore 五件，共用解码/
+  判定核心、文案与 fail-closed 逐字一致）；双生内
+  改调 async 依赖，同文件 CLI handler 全切；
+  生产 async 调用方全切（channels 入站预过滤批内
+  串行判定保顺序、bot 活动/唤醒/扫荡、agui/
+  hitlCli/sessionSearch 准入、groupSession 预载、
+  session delegate、botScreen/botTakeover 整链、
+  teamHandover async 四件不再回读电脑账本）。
+  残余守卫钉死：同步定义内部互调、BotRunner
+  构造器、handleBotStatus 同步显示两处、
+  sweepSleepDue 同步兼容面、botScreen 时间线与
+  接管账本/kanban 同步小段。
+- **gateway/channels/team 同步残余收口**（88 批
+  登记推进）：describeTelegramToken 补 async 双生
+  （连接器来源只报已配置、绝不交换 surrogate，
+  文案逐字一致），async 调用方两处切走，同步版
+  只剩 handleBotStatus 一处登记；team 补
+  saveTeamStoreAsync（tmp 0600+rename 原子写），
+  四个 async 双生落盘切走，同步导出 9 个标
+  @deprecated。真同步契约保留并守卫钉死：
+  sessionsView 内 listChiefRuns 1 处、
+  buildChannelAdapter 四渠道同步解析各 1 处
+  （生产零调用，删除须确认无外部同步调用方）；
+  appendTeamAudit 与 checkAutoAllowed 无 async
+  原语、同步小段共用不造假包装；teamHandover
+  共用核同步小段待账本/契约层 async 原语。
+- **resolveBotComputer async 链**（88 批登记
+  关闭）：async 双生 87 批已备，本批把链内同步
+  账本读全切 async（computerForAgentAsync/
+  getComputerAsync/wakeComputerAsync），共用
+  bindingFor 组装核心，校验顺序与降级/抛错口径
+  逐字不变；同步两件标 @deprecated。残余：
+  BotRunner 构造器同步三件（构造器不能 await、
+  团队校验须同步 fail-closed，改工厂方法另批）、
+  teamHandover 同步四件内部互调八处。
+- 代理 fail-closed 默认不改、仍待机主决定；浏览器
+  出口代理默认关不改；token 落盘未做。不新增
+  模型工具，工具总数仍 66。测试：新增
+  test-batch89 三文件 24 项（circles-computer-
+  callers 12、sync-residuals 7、resolve-bot-
+  computer 5），batch86 盘点登记 binding、
+  batch88 守卫口径随 describeTelegramToken
+  迁移更新，无新墙钟上界断言（batch33 清单
+  不变）。
+
+## 同步调用方切换、circles/电脑账本 async、守护进程竞态、vault 别名键（第 88 批）
+
+- **同步调用方切 async 三期**（87 批登记推进）：
+  tools/gateway/mailInbox/tasks/channels/team/agent/
+  teamHandover 在 async 上下文全切已备 async 面
+  （writeGate 三件、connectors 三家、团队审批门、
+  channels 四渠道 resolve*Async 不再回落同步版）；
+  team/teamHandover 原无双生的补齐 async 双生
+  （共用核、校验顺序/文案逐字一致，team 落盘仍
+  同步原子写、账本无锁与 groups createAsync 同款
+  登记）。agent Soul 段经 loadSoulAsync 预载传入
+  同步 head 拼装（顺序/保护级/损坏不拦不变），
+  batch55 重入守卫等待改宏任务轮询（首轮真
+  async IO，断言不变）。残余守卫钉死：gateway
+  同步 sessionsView 内 listChiefRuns、channels
+  同步 buildChannelAdapter 内四渠道解析与
+  describeTelegramToken 同步显示、team/
+  teamHandover 同步定义内部互调（resolveBotComputer
+  同步面仍在）。
+- **circles/电脑账本 async 面**（87 批登记关闭）：
+  38 个 Async 双生（circles 15、电脑账本 23），
+  共用解码/校验/判定核心，文案、损坏备份、
+  fail-closed 口径逐字一致，同步版标
+  @deprecated。两账本此前无锁（多进程
+  last-writer-wins），本批同步与 async 写临界区
+  共用同一把目录锁（.circles-ledger.lock /
+  .bot-computer-ledger.lock，owner/stale/10 秒
+  超时同 fileLock，async 轮询不阻塞事件循环）；
+  行为变化：拿不到锁超时抛 FileLockError
+  fail-closed。读侧不加锁（rename 原子写），
+  活动账本 append-only 不进锁，审计/事件在
+  释放锁后按原顺序执行。残余：生产调用方
+  （tools/gateway/channels/bot/teamHandover 等
+  及同文件 CLI handler）仍走同步面待切；依赖面
+  loadFriendBook/appendPeerAudit/keystore/RunStore
+  等无 async 版，双生内仍同步小段调用。
+- **守护进程 stop/ensure 竞态收口**（87 批登记
+  关闭）：stop 与 ensure 共用同一把跨进程锁
+  线性化（ensure 中 stop 等建完再关新建的、
+  stop 中 ensure 等关完再新建，等锁超时
+  fail-closed 不裸停不碰记录，无记录无锁零写入
+  快路径默认关逐字不变）；记录锁关闭 serve
+  毫秒窗口（复检+写记录锁内一气呵成，双开
+  输家在发布点看见赢家活记录确定性自退不
+  覆盖，清记录锁内 token 核对+删除，锁序恒
+  ensure 锁→记录锁无死锁）；ensure 输家端口
+  不一致先收自己 spawn 的子进程再抛。残余
+  均 fail-closed/可重试：stop 快路径与 ensure
+  拿锁先后即线性化顺序；自定义大 timeout 时
+  并发 stop 等锁超时抛错重试；记录锁持有者
+  崩溃且 pid 复用时 serve 等 10 秒 fail-closed
+  退出、stale_at 后回收。
+- **vault 别名路径门闸键归一**（87 批登记关闭）：
+  canonicalVaultLockDir 逐段展开符号链接
+  （相对/绝对目标、.. 按已规范化前缀弹栈），
+  不存在的尾段词法拼在已规范化父目录之后
+  （悬空链接建目录前后同键不漂移），收尾
+  realpathSync.native 折叠系统层别名，
+  win32/darwin 键小写折叠；归一失败（链接
+  成环/超 40 层/非 ENOENT 错误）fail-closed
+  抛 FileLockError 不退回未归一键。同步面
+  遗留锁文案区分同进程/另一进程（pid 判不
+  定时保留原「另一进程占用」）。残余：bind
+  mount 等非路径层别名、Windows 盘符相对
+  链接目标不在归一范围（退回目录锁有界
+  等待不死锁）；大小写敏感卷上仅大小写不同
+  的两目录共用门闸（保守串行化）；绕过模块
+  直用 fileLock 不在登记、async 重入靠有界
+  超时。
+- 代理 fail-closed 默认不改、仍待机主决定；
+  浏览器出口代理默认关不改；token 落盘未做。
+  Windows/macOS 真机未验证（83 批 windows
+  pin/SNI、mac walk 修复仍待 CI 实证，82 批
+  推送批准未到、83–88 批本地排队）。
+
+
+
+- **browserUse 切守护进程 ensure + 跨进程文件锁**
+  （86 批登记关闭）：opt-in 开启时自启先
+  ensureBrowserEgressDaemon 再拼 --proxy-server，
+  起不来 fail-closed 浏览器不启动；重连按记录端口
+  ensure 自愈（活复用/死原端口重起/被占
+  fail-closed），不再认无守护进程记录的旧进程内
+  代理（升级前挂旧代理的浏览器须 stop 后重启）。
+  ensure 整段进跨进程目录锁（mkdir 原子、owner
+  pid/token、async 轮询不阻塞、stale/死 pid 回收、
+  rename 抢占校验 token）：并发只有一个 spawn，
+  输家等锁后复用赢家；等锁超时 fail-closed 不
+  spawn 不碰记录。serve 写记录前复检已有活记录
+  则自退不覆盖。默认关且记录没挂代理：不
+  ensure、不 spawn、不写记录/锁，启动参数逐字
+  不变。只关本进程新建的守护进程，复用的留
+  cli browser stop/孤儿回收。残余：stop 与
+  ensure 并发未加锁靠 token/孤儿兜底；手动双开
+  serve 复检-写记录毫秒窗口靠孤儿自退；ensure
+  失败报错晚 ≤1s（等赢家记录宽限）。
+- **同步面 async 二期**（86 批登记推进）：
+  groupSession providerForBotAsync +
+  createGroupSessionAsync；cli 群命令/vault 全面/
+  Gmail/Shopify/Slack/resolveAgentWorkdir/
+  buildNotifier 切 Async；connectors 三家补 Async
+  双生（共用核心、文案逐字一致）；bot token/
+  computer/binding Async 双生且生产切换；
+  writeGate 全套 Async 双生（同一把账本锁、
+  判定/fail-closed 不变）。同步双生保留兼容、
+  注释登记保留理由。残余：tools/gateway/
+  mailInbox/tasks/channels/team/agent/teamHandover
+  等清单外同步调用方未切（async 面已备）；
+  BotRunner 构造器同步 getTeam/resolveBotComputer、
+  handleBotStatus/describeTelegramToken 同步显示；
+  circles/电脑账本无 async 面；writeGate 审计轮转
+  与合并 fsync 登记仍同步小查。batch86 盘点
+  守卫随本批更新（cli new GroupStore/listRooms
+  同步面清零）。
+- **vault 同进程锁门闸**（86 批登记关闭）：目录锁
+  之上按锁目录分键门闸。async 持锁/排队时同步面
+  立即明示放弃（不再 Atomics.wait 堵死事件循环
+  等满超时误报另一进程，同步重入同理）；同步
+  持锁时 async 面 FIFO 有界排队、释放直接转交
+  队首，门闸与目录锁共用 10 秒总预算、超时明示
+  占用方。跨进程互斥不变（仍拿同一把目录锁、
+  stale 口径未动），锁超时不预记解锁失败、限流
+  fail-closed 不变。残余：符号链接/大小写别名
+  路径门闸键不同退回旧有界等待；绕过本模块直用
+  fileLock 不在登记内；async 临界区重入靠有界
+  超时明示；同步面撞同进程遗留锁目录文案仍
+  「另一进程占用」（改须动 fileLock）。
+- **cdpBrowser 事件泵**（86 批登记推进，鉴权
+  接线前置）：单读者泵统一收消息，response 按
+  id 分发 pending（并发逆序不串），event 按
+  method+sessionId 分发订阅；onEvent/
+  waitForEvent/onDisconnect/pumpStats；
+  attachToTarget flatten 只 attach 不 enable 域，
+  session 登记/告别事件/清理口径钉死；本地与
+  transport 断开共用终局清理，瞬时 recv 失败
+  不假装断开；handler 异步不阻塞、pending/订阅
+  封顶 256。不发 Fetch enable、不持有/代答
+  token，守卫断言不假装鉴权。残余：鉴权接线
+  仍待 token 落盘机主拍板（未做）；调用方自
+  enable Fetch 仍暂停每请求；浏览器内部请求
+  覆盖不全；新 target attach+enable 前抢跑竞态、
+  已分发事件不回放；CDP 口无鉴权收益窄。
+- 代理 fail-closed 默认不改、仍待机主决定；浏览器
+  出口代理默认关不改。不新增模型工具，工具总数
+  仍 66。测试：新增 test-batch87 四文件 43 项
+  （daemon-ensure 12、sync-async-2 9、
+  vault-lock-wait 8、cdp-event-pump 14），
+  batch86 盘点守卫口径随迁移更新，无新墙钟上界
+  断言（batch33 清单不变）。
+
+## BotRunner 工厂、botScreen async、团队审计原语、显示面 async（第 90 批）
+
+- **BotRunner 构造器改工厂方法**（89 批登记关闭）：
+  新增 `BotRunner.create` async 工厂，构造前预载
+  电脑绑定（resolveBotComputerAsync）与团队校验
+  （getTeamAsync 三道判定 + requireCharterAsync），
+  校验顺序与文案逐字不变、团队不满足照样
+  fail-closed reject；预载经不导出符号键交给构造器，
+  外部伪造 preloaded 字段忽略仍走全校验。同步构造器
+  标 @deprecated 保留兼容；生产调用方 handleBot 与
+  channels 网关 defaultCreateRunner 已切工厂。
+  残余：同步构造器删除须先清全部同步构造调用方。
+- **botScreen 时间线/接管账本/kanban async 面**
+  （89 批登记关闭）：takeoverLedger Async 双生 5 件、
+  kanban Async 双生 19 件、timeline buildTimelineAsync，
+  共用解码/校验核心、文案与损坏备份逐字一致，同步版
+  标 @deprecated；botScreen/botTakeover async 整链切走。
+  行为变化：两账本写临界区此前无锁（last-writer-wins），
+  现共用目录锁串行化、拿不到锁 10 秒超时抛错
+  fail-closed；kanban 变更合并单次落盘；handover 锁内
+  单次读账本。残余：外部生产 async 调用方
+  （agent/fanout/goal/heartbeat/reconciler/resume/
+  roster/costCaps/governance 的 kanban 同步调用、
+  cli/regression 的 buildTimeline）待切；
+  handleKanbanAsync 内 tick/sweep 仍同步小段；
+  exportTimelineMarkdown 无 async 双生。
+- **appendTeamAudit/checkAutoAllowed/teamHandover
+  async 原语**（89 批登记关闭）：appendTeamAuditAsync
+  （分段轮转真 async IO）、checkAutoAllowedAsync
+  （账本/用量/预留全 fs/promises，判定核心共用、
+  fail-closed 文案逐字一致）、teamHandover 共用核
+  拆分后 async 双生全真 async IO；team async 六处、
+  tools 团队审批审计、resume 自动续跑已切。残余：
+  evaluateTieredCaps 无 async 面（分层判定同步小段）；
+  handoverContract/beads 无 async 原语；
+  acquireTeamLease 仍同步。
+- **同步显示面 async 化**（89 批登记关闭）：
+  handleBotStatusAsync 新增（四渠道 async 解析 +
+  电脑账本 async 读，文案逐字一致），生产 status
+  分支已切、同步版保留标 @deprecated；
+  sessionsViewAsync/listChiefRunsAsync 与
+  buildChannelAdapterAsync 此前已切生产路径，本批
+  守卫钉死不回潮。残余：同步版删除须机主确认无
+  外部同步调用方；handleBotStatusAsync 内 loadConfig
+  与 pidfile 仍同步小读。
+- 代理 fail-closed 默认不改、仍待机主决定；浏览器
+  出口代理默认关不改，token 落盘未做。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch90
+  四文件 36 项（botrunner-factory 9、botscreen-async
+  13、team-audit-async 9、display-async 5），
+  batch86 盘点登记与 batch89 计数口径随迁移更新，
+  无新墙钟上界断言（batch33 清单不变）。
+
+## kanban 调用方、timeline 双生、caps/handover/lease 原语、handler 小段（第 91 批）
+
+- **外部 kanban 同步调用方切 async**（90 批登记推进）：
+  agent delegateParallelBackground async 上下文全切
+  kanban Async；fanout/goal/heartbeat/reconciler/
+  resume/roster/costCaps/governance 补 Async 双生
+  （共用判定/变更核，文案与 fail-closed 逐字不变），
+  同步版标 @deprecated 保留。残余守卫钉数：同步定义
+  内部互调、同步 CLI handler、makeTieredCapCheck
+  同步回调、agent pauseUnknownAmount 同步暂停路径、
+  cli 守护循环 runDueReconciliations 同步调用；
+  各账本与收件箱/运行记录无 Async 双生、costCaps
+  锁获取仍同步阻塞轮询（fileLock 无 Async 双生）。
+- **exportTimelineMarkdown 双生 + cli/regression
+  buildTimeline 切 async**（90 批登记关闭）：
+  exportTimelineMarkdownAsync 共用导出核心、输出
+  逐字一致、落盘 0600/父目录 0700 同口径；
+  cli timeline/replay 与 regression precipitate
+  切 buildTimelineAsync，文案/退出码不变。残余：
+  回归账本读写无 async 双生、handleRegressionAsync
+  内仍同步小段。
+- **evaluateTieredCaps、handoverContract/beads、
+  acquireTeamLease async 原语**（90 批登记关闭）：
+  evaluateTieredCapsAsync（判定核心共用、用量账本
+  归档段/当前段/坏行走 fs/promises、触顶文案逐字
+  一致），checkAutoAllowedAsync 已切；
+  handoverContract 全套 async 双生（交付物核对走
+  fs/promises、async 写面套契约账本目录锁，同步
+  写者不取锁残余登记）；beads async 双生；
+  acquireTeamLeaseAsync 与同步版同一把账本锁、
+  判定核心共用。生产 async 调用方已切（team、
+  teamHandover、handoverCli、peer）。残余：
+  checkHandoverContractAsync 内 runChecker 与
+  recordEvidence 同步小段、租约 release/transfer/
+  get 无 async 双生、sync/async 并发写竞态待同步
+  面退役。
+- **handleKanbanAsync tick/sweep、handleBotStatusAsync
+  loadConfig/pidfile async 化**（90 批登记关闭）：
+  addTaskAsync/listTasksAsync、RunStore async 面、
+  来源/组织账本 async 双生，tick/sweep 整链无同步
+  小段；loadConfigAsync 与 readPidAsync 共用核心、
+  文案逐字一致，handleBotStatusAsync 内全切。
+  残余：四渠道 async 解析内 getFileKey 仍同步小读。
+- 代理 fail-closed 默认不改、仍待机主决定；浏览器
+  出口代理默认关不改，token 落盘未做，同步版不删。
+  不新增模型工具，工具总数仍 66。测试：新增
+  test-batch91 四文件 43 项（kanban-callers 12、
+  timeline-async 6、caps-handover-lease 12、
+  handler-async 13），batch79/86/90 守卫口径随
+  迁移更新，无新墙钟上界断言（batch33 清单不变）。
+
+## fileLock 双生、账本/租约/checker async、同步调用方、契约写竞态（第 92 批）
+
+- **fileLock Async 双生 + costCaps 锁获取切 async**
+  （91 批登记关闭）：acquireFileLockAsync /
+  withFileLockAsync 与同步版同一把目录锁（同
+  owner.json、stale 判定、rename 抢占回收、释放
+  token 校验、超时文案逐字镜像），等待走定时器
+  轮询不阻塞事件循环，释放 async 幂等只删自己的
+  锁；同步版保留。costCaps 三件 Async 版
+  （pauseForCapAsync、pauseForUnknownAmountAsync、
+  resumePauseAsync）锁获取切 Async 双生。残余：
+  三件锁内 prepare/finish 仍同步 IO；各模块自带
+  重复 async 锁实现未迁移到双生；同步调用链保留。
+- **回归账本、租约 release/transfer/get、
+  runChecker/recordEvidence async**（91 批登记
+  关闭）：回归账本五件 Async 双生（原子写 0600、
+  损坏先备份再抛文案逐字），handleRegressionAsync
+  整链无同步账本小段；getTeamLeaseAsync /
+  releaseTeamLeaseAsync / transferTeamLeadAsync
+  同一把目录锁、判定核心共用；runCheckerAsync
+  （verifier runDeterministicChecksAsync 配套）与
+  recordEvidenceAsync（同一把信任账本锁、判定核心
+  共用），handoverContract check async 面已切两件。
+  同步版标 @deprecated 保留。残余：eval/optimizer、
+  team.ts、contract/templates/responsibilities、
+  trust CLI 等同步调用方未切；信任阶梯其余函数
+  无 async 面；scheduleCoalescedFsync 仍同步登记。
+- **getFileKey、makeTieredCapCheck、cli 守护循环
+  同步调用方切 async**（91 批登记关闭）：四渠道
+  async 解析文件来源切 getFileKeyAsync；
+  makeTieredCapCheckAsync 新增（判定/预留/触顶
+  文案逐字一致、评估失败 fail-closed），cli 与
+  BotRunner buildAgent 已切，agent 全链 await
+  （tieredCapCheck 放宽同步|async 联合、compact
+  onResponse 与 parallelDelegate reserveThread
+  钩子改可回 Promise 并 await，防 Promise 结论
+  被当未超限放行）；守护循环 runDueReconciliations
+  与 6 处 loadConfig 切 Async 面。残余：守护循环
+  responsibilities/dream/proactivity/eventTriggers
+  等轮询器账本读无 Async 双生；async 化后判定与
+  budget.reserve 间有 await 间隙、锁内判定兜底
+  不穿透日上限（已注释）。
+- **契约 sync/async 并发写竞态收口**（91 批登记
+  关闭）：handoverContract 同步写者
+  （create/link/check/resolve/close 及整表 save、
+  审计 append 独立调用）整段进与 async 写面同一把
+  契约账本目录锁，内部拆 Locked 内核；同进程门闸
+  防同步取锁死锁——async 持锁时同步面立即明示
+  FileLockError 放弃（审计 append 返回 false 警告，
+  fail-closed），同步持锁时 async 面 FIFO 有界
+  排队转交队首，同步重入明示不可重入，门闸与
+  目录锁共用 10 秒总预算；门闸键按账本目录规范化
+  （祖先 realpath + 尾段词法拼、win32/darwin
+  小写折叠），规范化失败 fail-closed。行为变化：
+  teamHandover 同步 link/check 撞同进程 async
+  契约操作现收到明示错误（此前静默竞态），调用方
+  须重试或改 async 面。残余：悬空符号链接/bind
+  mount 别名退回目录锁有界等待；async 重入靠
+  有界超时；读侧不取锁、损坏备份 rename 竞态
+  既有残余；绕过模块直用 fileLock 不在登记。
+- 代理 fail-closed 默认不改、仍待机主决定；浏览器
+  出口代理默认关不改，token 落盘未做，同步版不删。
+  不新增模型工具，工具总数仍 66。测试：新增
+  test-batch92 四文件 37 项（filelock-async 8、
+  ledger-lease-async 10、sync-callers-async 12、
+  contract-write-race 7），batch91 两守卫残余
+  断言随收口更新，无新墙钟上界断言（batch33
+  清单不变）。

@@ -28,7 +28,8 @@
 // peer_token_set / policy_changed）已经进了运行事件链，本账本是
 // 跨模块的统一审计视图，不再另发一套运行事件。
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
+import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync, readLedgerAllLines } from "./resourceLimits.ts";
+import { lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync } from "node:fs/promises";
 import {
   closeSync,
   existsSync,
@@ -190,6 +191,49 @@ export function appendAdmission(home: string, input: AdmissionInput): AdmissionE
 export function recordAdmission(home: string, input: AdmissionInput): AdmissionEntry | null {
   try {
     return appendAdmission(home, input);
+  } catch (err) {
+    warnAuditWriteFailure("admission-ledger.jsonl", err);
+    return null;
+  }
+}
+
+/**
+ * appendAdmission 的 async 等价（第 89 批，circles async 双生依赖面）：
+ * 符号链接拒绝、逐次 fsync、文案口径逐字同同步版。
+ */
+export async function appendAdmissionAsync(home: string, input: AdmissionInput): Promise<AdmissionEntry> {
+  validateInput(input);
+  const dir = resolveNyraHome(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  const path = admissionLedgerPath(home);
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) {
+      throw new AdmissionError("准入账本不能是符号链接");
+    }
+  } catch (err) {
+    if (err instanceof AdmissionError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  const entry: AdmissionEntry = {
+    id: `adm-${randomBytes(8).toString("hex")}`,
+    at: nowIso(),
+    ...input,
+  };
+  await rotateLedgerIfNeededAsync(path);
+  const fh = await openAsync(path, "a", 0o600);
+  try {
+    await fh.appendFile(JSON.stringify(entry) + "\n", "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  return entry;
+}
+
+/** recordAdmission 的 async 等价（第 89 批）：best-effort 口径同同步版。 */
+export async function recordAdmissionAsync(home: string, input: AdmissionInput): Promise<AdmissionEntry | null> {
+  try {
+    return await appendAdmissionAsync(home, input);
   } catch (err) {
     warnAuditWriteFailure("admission-ledger.jsonl", err);
     return null;

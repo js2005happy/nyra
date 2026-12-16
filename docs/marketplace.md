@@ -380,7 +380,7 @@ nyra market template <bot|index>                  取 bot.json / index.json 模�
   市场源仍须先用 `nyra market source add <本地目录|git 地址>` 登记。
 - 走同一套三道门（`prepareMarketplaceInstall`）：清单校验、确定性规则扫描、
   独立审查（未开审查层时只走前两道并明说）；再过一次人工审批（审批即确认，
-  与 CLI 里 `askConfirm` 同级），然后走同一套安装（`executeMarketplaceInstall`），
+  与 CLI 里 `askConfirm` 同级），然后走同一套安装（`executeMarketplaceInstallAsync`，同步版第 82 批已退役），
   技能进 `~/.nyra/skills/` + 安装账本。
 - 只装**技能包**条目：机器人配置与业务流程模板仍走 `nyra market install`
   （机器人装完还要进花名册、登记常驻会话，模板只装草稿、激活前须试跑，

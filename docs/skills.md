@@ -15,7 +15,7 @@
 命中分两类（去重，关键词优先）：
 
 1. **关键词命中**：`matchSkills(task, skills, 2)`，沿用旧行为——关键词/技能名/描述词评分取前 2 个，签名与 topN 语义不动。
-2. **路径触发命中**：`matchSkillsByPaths(touchedPaths, skills)`——本轮工具调用触碰的文件路径命中某技能的 `paths` glob 时，该技能全文被确定性地追加到**这次工具结果后**（OpenHands 式注入工具结果、零基线成本），不改 system prompt、不破坏提示词缓存不变式；同一技能一轮运行里只注入一次。`buildSystemPrompt(task, touchedPaths)` 也接受调用方已知的触碰路径。
+2. **路径触发命中**：`matchSkillsByPaths(touchedPaths, skills)`——本轮工具调用触碰的文件路径命中某技能的 `paths` glob 时，该技能全文被确定性地追加到**这次工具结果后**（OpenHands 式注入工具结果、零基线成本），不改 system prompt、不破坏提示词缓存不变式；同一技能一轮运行里只注入一次。`buildSystemPromptAsync(task, touchedPaths)` 也接受调用方已知的触碰路径。
 
 需要索引之外的完整步骤时，模型用只读工具 `read_skill` 按名读取全文（见下）。
 
@@ -156,7 +156,7 @@ NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS=1 nyra "<task>"
 
 ### 三道闸门
 
-1. **默认不执行**：`renderSkill(skill)` 不传 `execute` 时只留占位。因为 `contextUsageAsync()` 也会调它估 token，那里执行命令等于凭空产生副作用。
+1. **默认不执行**：`renderSkillAsync(skill)` 不传 `execute` 时只留占位。因为 `contextUsageAsync()` 也会调它估 token，那里执行命令等于凭空产生副作用。
 2. **计划模式不执行**：`skillRenderOptionsFor({ mode })` 在 `plan` 下把 `execute` 置 false。
 3. **危险命令黑名单**：sudo / mkfs / 关机 / `rm -rf` / 写磁盘设备 / fork 炸弹 / `del /s` / `rd /s` / `format` / `diskpart` / `bcdedit` / `vssadmin delete` / `Remove-Item -Recurse` / `Stop-Computer` / `reg delete` / `sc delete` / `taskkill /f`。
 
