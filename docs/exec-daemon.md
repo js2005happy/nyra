@@ -74,5 +74,5 @@ if (r.exitCode === null) throw new Error(r.error);
 ## 还没做的（诚实边界）
 
 - **尚未接入 `tools.ts`**：shell 工具仍走同进程 spawn。接入需要先决定沙箱后端（bwrap / seatbelt / Windows）与 daemon 的职责划分——两者都想要边界时容易互相抵消
-- daemon 端限权目前只靠 `allowedRoots` + 系统账号；没有 seccomp/Job Object 的具体配置
+- daemon 端命令已沙箱化（第 74 批）：默认 auto 走 bwrap/Seatbelt（Windows 与无后端工具级降级），显式后端不可用构造期 fail-closed，显式 local 退出 OS 沙箱；jobobject 分支无工具级联网拦截，Seatbelt/Job Object 真机未验
 - 没有 TLS/管道认证：回环 + token 是当前的全部鉴权。跨机部署必须换（Unix socket + 文件权限，或 TLS）

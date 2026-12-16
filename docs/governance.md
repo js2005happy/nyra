@@ -2460,3 +2460,51 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   poppy 钉 IP 成功路径无端到端集成测试（443+DNS 名+
   系统根证书限制，接线由注入验、传输层由 72 批覆盖）；
   Windows/macOS 真机未验证。
+
+## clone async、execDaemon 沙箱与跨进程租约（第 74 批）
+
+- **plugins/marketplace git clone async**（73 批登记关闭）：
+  共用 `runGitAsync`（async spawn+进程组升级杀+信号登记、
+  超时 TERM 整组宽限 1 秒 KILL、单流 1MiB 封顶截断续排空、
+  env 白名单与 git 协议开关不变）；plugins/marketplace 新增
+  async 变体（preview/install/addMarketSource/verify/
+  botReady/execute install/update），文件内既有 async 链与
+  cli/tools/templates/teamPack 生产调用方改走 async 版；
+  marketplace claim 表防同源/同条目 async 在飞并发与同步
+  混入，落账前重读源表。同步导出契约保留（creator 同步
+  installStagedPlugin、listMarketEntries 内 computeBotReady
+  等仍同步，登记）；跨进程账本竞态仍是既有边界。
+- **cli 非 git 回退数文件 async**（73 批登记关闭）：
+  `walkWorktreeFilesAsync` fs/promises 有界在飞（≤32）、
+  占位槽保 DFS 序、迭代拍平；计数/错误语义与同步版对齐，
+  唯一差异软链环祖先链命中跳过（旧版无限递归整单空交）。
+  菱形软链指数展开与 bind mount 环无总上限（设上限会截断
+  清单冒充完整），登记。**cli 静态图瘦身**：bot/mcp/
+  configExplain/eigenflux 改动态 import，闭包 181 模块/
+  4879KiB → 149/4073KiB，import RSS 中位约 -1.4MB（噪声
+  大）；gateway 图仍静态载 bot/mcp，gateway 空闲 RSS 不
+  受益，tools/agent 主体拆分仍登记后续。
+- **execDaemon 沙箱化**（66 批登记关闭）：新
+  `src/execDaemonSandbox.ts`，口径与 shell 工具一致——
+  默认 auto（Linux bwrap/macOS Seatbelt/Windows 与无后端
+  工具级降级+首次提示），显式后端不可用/平台不对/e2b
+  构造期 fail-closed 不监听，显式 local 退出 OS 沙箱；
+  allowedRoots/token/连接闸语义不变，沙箱分支在闸占名额
+  后分流，daemon timer 权威超时整树 abort，close abort
+  在跑命令，转发 1MiB/流封顶。jobobject 分支无工具级
+  联网拦截（shell 的检查在 tools 私有、引之边界倒置，
+  登记）；Seatbelt/Job Object 真机未验（本机只真跑
+  bwrap 与 local），待 CI/真机。
+- **workflow limit=1 互等 + 跨进程租约**（55/66 批登记
+  关闭）：根格作用域 `runWithGateLease`（ALS 显式作用域、
+  不猜父子，兄弟 acquire 照常排队），withGateSlot 与
+  agent runLoop 整棵树在作用域内跑，workflow/delegate 步
+  借根格不计数，上限=1 不再互等，借用前仍查取消。
+  跨进程文件租约 `src/agentGateLease.ts` 默认关
+  （`NYRA_LIMIT_AGENT_GATE_LEASE=1` 开）：每根树一租约
+  文件、mtime 心跳、过期/死 pid 回收、损坏/软链
+  fail-closed 按占格、IO 失败明示拒绝不退回进程内闸；
+  判定规则与进程内闸相同。诚实边界：跨进程同步等待
+  （父占租约、子进程跑 workflow 且上限=1）ALS 不跨进程，
+  靠取消或租约等待超时兜底；持有进程堵超 TTL 租约被
+  回收总顶可能短暂超一格；无跨进程排队公平。
