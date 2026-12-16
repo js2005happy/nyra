@@ -243,57 +243,57 @@ function asPosInt(v: unknown, fallback: number): number {
 
 /** 从 config.json 的 `bot` 一节解析策略；缺失/非法值一律回默认值，不抛错。 */
 export function botPolicyFromConfig(config: Record<string, unknown>): BotPolicy {
-  const raw = (config as Record<string, unknown>).bot;
+  const raw = (config as Record<string, unknown>)["bot"];
   const b = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const tg = b.telegram && typeof b.telegram === "object" && !Array.isArray(b.telegram)
-    ? (b.telegram as Record<string, unknown>)
+  const tg = b["telegram"] && typeof b["telegram"] === "object" && !Array.isArray(b["telegram"])
+    ? (b["telegram"] as Record<string, unknown>)
     : {};
   const asIdList = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [];
   const asId = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
   // 审批 TTL 夹在 5 秒到 10 分钟之间：太短人来不及批、太长挂起的写操作占着 Agent 的轮次超时（bot.timeout_ms）也没意义。
-  const approvalTimeoutMs = Math.min(600000, Math.max(5000, asPosInt(b.approval_timeout_ms, DEFAULT_BOT_POLICY.approvalTimeoutMs)));
+  const approvalTimeoutMs = Math.min(600000, Math.max(5000, asPosInt(b["approval_timeout_ms"], DEFAULT_BOT_POLICY.approvalTimeoutMs)));
   const chatSystemPrompts: Record<string, string> = {};
-  const csp = b.chat_system_prompts;
+  const csp = b["chat_system_prompts"];
   if (csp && typeof csp === "object" && !Array.isArray(csp)) {
     for (const [k, v] of Object.entries(csp as Record<string, unknown>)) {
       if (typeof v === "string" && v.trim() && k.trim()) chatSystemPrompts[k.trim()] = v.slice(0, 4000);
     }
   }
   const profiles: Partial<Record<BotRole, BotProfileOverride>> = {};
-  const rawProfiles = b.profiles;
+  const rawProfiles = b["profiles"];
   if (rawProfiles && typeof rawProfiles === "object" && !Array.isArray(rawProfiles)) {
     for (const role of ["owner", "admin", "member", "guest"] as const) {
       const p = (rawProfiles as Record<string, unknown>)[role];
       if (!p || typeof p !== "object" || Array.isArray(p)) continue;
       const over: BotProfileOverride = {};
       const po = p as Record<string, unknown>;
-      if (typeof po.max_turns === "number" && Number.isFinite(po.max_turns) && po.max_turns > 0) over.maxTurns = Math.floor(po.max_turns);
-      if (typeof po.timeout_ms === "number" && Number.isFinite(po.timeout_ms) && po.timeout_ms > 0) over.timeoutMs = Math.floor(po.timeout_ms);
-      if (typeof po.system_prompt === "string" && po.system_prompt.trim()) over.systemPrompt = po.system_prompt.slice(0, 4000);
+      if (typeof po["max_turns"] === "number" && Number.isFinite(po["max_turns"]) && po["max_turns"] > 0) over.maxTurns = Math.floor(po["max_turns"]);
+      if (typeof po["timeout_ms"] === "number" && Number.isFinite(po["timeout_ms"]) && po["timeout_ms"] > 0) over.timeoutMs = Math.floor(po["timeout_ms"]);
+      if (typeof po["system_prompt"] === "string" && po["system_prompt"].trim()) over.systemPrompt = po["system_prompt"].slice(0, 4000);
       if (over.maxTurns !== undefined || over.timeoutMs !== undefined || over.systemPrompt !== undefined) profiles[role] = over;
     }
   }
   // Phase 3：notifier 配置解析；缺失/非法值一律回默认值，不抛错。
   const notifier: BotNotifierPolicy = { ...DEFAULT_NOTIFIER_POLICY, watches: [] };
-  const rawNotifier = b.notifier;
+  const rawNotifier = b["notifier"];
   if (rawNotifier && typeof rawNotifier === "object" && !Array.isArray(rawNotifier)) {
     const n = rawNotifier as Record<string, unknown>;
-    notifier.enabled = n.enabled === true;
-    notifier.targetChatId = asId(n.target_chat_id);
-    notifier.heartbeatIntervalMs = Math.min(3600000, Math.max(60000, asPosInt(n.heartbeat_interval_ms, DEFAULT_NOTIFIER_POLICY.heartbeatIntervalMs)));
-    notifier.notifyCooldownMs = Math.min(86400000, Math.max(60000, asPosInt(n.notify_cooldown_ms, DEFAULT_NOTIFIER_POLICY.notifyCooldownMs)));
-    if (n.notify_tasks === "all" || n.notify_tasks === "none") notifier.notifyTasks = n.notify_tasks;
-    notifier.queueDepthWarn = asNonNegInt(n.queue_depth_warn, DEFAULT_NOTIFIER_POLICY.queueDepthWarn);
-    notifier.pendingApprovalWarnMinutes = asNonNegInt(n.pending_approval_warn_minutes, DEFAULT_NOTIFIER_POLICY.pendingApprovalWarnMinutes);
-    if (Array.isArray(n.watches)) {
-      for (const w of n.watches as unknown[]) {
+    notifier.enabled = n["enabled"] === true;
+    notifier.targetChatId = asId(n["target_chat_id"]);
+    notifier.heartbeatIntervalMs = Math.min(3600000, Math.max(60000, asPosInt(n["heartbeat_interval_ms"], DEFAULT_NOTIFIER_POLICY.heartbeatIntervalMs)));
+    notifier.notifyCooldownMs = Math.min(86400000, Math.max(60000, asPosInt(n["notify_cooldown_ms"], DEFAULT_NOTIFIER_POLICY.notifyCooldownMs)));
+    if (n["notify_tasks"] === "all" || n["notify_tasks"] === "none") notifier.notifyTasks = n["notify_tasks"];
+    notifier.queueDepthWarn = asNonNegInt(n["queue_depth_warn"], DEFAULT_NOTIFIER_POLICY.queueDepthWarn);
+    notifier.pendingApprovalWarnMinutes = asNonNegInt(n["pending_approval_warn_minutes"], DEFAULT_NOTIFIER_POLICY.pendingApprovalWarnMinutes);
+    if (Array.isArray(n["watches"])) {
+      for (const w of n["watches"] as unknown[]) {
         if (!w || typeof w !== "object" || Array.isArray(w)) continue;
         const wo = w as Record<string, unknown>;
-        const id = typeof wo.id === "string" && wo.id.trim() ? wo.id.trim().slice(0, 64) : "";
-        const file = typeof wo.file === "string" && wo.file.trim() ? wo.file.trim() : "";
+        const id = typeof wo["id"] === "string" && wo["id"].trim() ? wo["id"].trim().slice(0, 64) : "";
+        const file = typeof wo["file"] === "string" && wo["file"].trim() ? wo["file"].trim() : "";
         if (!id || !file) continue;
-        const label = typeof wo.label === "string" && wo.label.trim() ? wo.label.trim().slice(0, 120) : id;
+        const label = typeof wo["label"] === "string" && wo["label"].trim() ? wo["label"].trim().slice(0, 120) : id;
         if (notifier.watches.some((x) => x.id === id)) continue;
         notifier.watches.push({ id, label, file });
       }
@@ -302,51 +302,51 @@ export function botPolicyFromConfig(config: Record<string, unknown>): BotPolicy 
   return {
     // 缺口 42 第二批：Bot 的 Soul 身份（电脑挂在它下面）；与 SOUL_AGENT_ID_RE
     // 同口径，非法值回默认，不抛错（与本文件其他配置项的容错口径一致）。
-    agent: typeof b.agent === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(b.agent.trim())
-      ? b.agent.trim()
+    agent: typeof b["agent"] === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(b["agent"].trim())
+      ? b["agent"].trim()
       : DEFAULT_BOT_POLICY.agent,
     // GROK-1：团队名或 id（空 = 不在团队里）；只做字符串归一化，存在性与
     // 成员身份在 BotRunner 启动时校验（不在团队里直接报错）。
-    team: asId(b.team),
-    mentionOnly: b.mention_only === false ? false : DEFAULT_BOT_POLICY.mentionOnly,
-    maxTurns: asPosInt(b.max_turns, DEFAULT_BOT_POLICY.maxTurns),
-    timeoutMs: asPosInt(b.timeout_ms, DEFAULT_BOT_POLICY.timeoutMs),
-    perUserDailyLimit: asNonNegInt(b.per_user_daily_limit, DEFAULT_BOT_POLICY.perUserDailyLimit),
-    perChatPerMinuteLimit: asNonNegInt(b.per_chat_per_minute_limit, DEFAULT_BOT_POLICY.perChatPerMinuteLimit),
+    team: asId(b["team"]),
+    mentionOnly: b["mention_only"] === false ? false : DEFAULT_BOT_POLICY.mentionOnly,
+    maxTurns: asPosInt(b["max_turns"], DEFAULT_BOT_POLICY.maxTurns),
+    timeoutMs: asPosInt(b["timeout_ms"], DEFAULT_BOT_POLICY.timeoutMs),
+    perUserDailyLimit: asNonNegInt(b["per_user_daily_limit"], DEFAULT_BOT_POLICY.perUserDailyLimit),
+    perChatPerMinuteLimit: asNonNegInt(b["per_chat_per_minute_limit"], DEFAULT_BOT_POLICY.perChatPerMinuteLimit),
     dailyTokenBudgetUsd:
-      typeof b.daily_token_budget_usd === "number" && Number.isFinite(b.daily_token_budget_usd) && b.daily_token_budget_usd >= 0
-        ? b.daily_token_budget_usd
+      typeof b["daily_token_budget_usd"] === "number" && Number.isFinite(b["daily_token_budget_usd"]) && b["daily_token_budget_usd"] >= 0
+        ? b["daily_token_budget_usd"]
         : null,
-    admins: asIdList(b.admins),
-    owner: asId(b.owner),
-    members: asIdList(b.members),
+    admins: asIdList(b["admins"]),
+    owner: asId(b["owner"]),
+    members: asIdList(b["members"]),
     approvalTimeoutMs,
-    approvalChatId: asId(b.approval_chat_id),
+    approvalChatId: asId(b["approval_chat_id"]),
     chatSystemPrompts,
     profiles,
     notifier,
-    attachmentMaxBytes: Math.min(50 * 1024 * 1024, Math.max(1024, asPosInt(b.attachment_max_bytes, DEFAULT_BOT_POLICY.attachmentMaxBytes))),
-    attachmentTextChars: Math.min(100000, Math.max(1000, asPosInt(b.attachment_text_chars, DEFAULT_BOT_POLICY.attachmentTextChars))),
+    attachmentMaxBytes: Math.min(50 * 1024 * 1024, Math.max(1024, asPosInt(b["attachment_max_bytes"], DEFAULT_BOT_POLICY.attachmentMaxBytes))),
+    attachmentTextChars: Math.min(100000, Math.max(1000, asPosInt(b["attachment_text_chars"], DEFAULT_BOT_POLICY.attachmentTextChars))),
     telegram: {
-      enabled: tg.enabled === true,
-      username: typeof tg.username === "string" && tg.username.trim() ? tg.username.trim().replace(/^@/, "") : null,
+      enabled: tg["enabled"] === true,
+      username: typeof tg["username"] === "string" && tg["username"].trim() ? tg["username"].trim().replace(/^@/, "") : null,
       // 第 5 批：token 来源——只有字面 "connector" 才认，其他值回 null
       // （走原来的三来源），不猜。
-      tokenSource: tg.token_source === "connector" ? "connector" : null,
+      tokenSource: tg["token_source"] === "connector" ? "connector" : null,
     },
     discord: {
-      enabled: b.discord && typeof b.discord === "object" && !Array.isArray(b.discord)
-        ? (b.discord as Record<string, unknown>).enabled === true
+      enabled: b["discord"] && typeof b["discord"] === "object" && !Array.isArray(b["discord"])
+        ? (b["discord"] as Record<string, unknown>)["enabled"] === true
         : false,
     },
     slack: {
-      enabled: b.slack && typeof b.slack === "object" && !Array.isArray(b.slack)
-        ? (b.slack as Record<string, unknown>).enabled === true
+      enabled: b["slack"] && typeof b["slack"] === "object" && !Array.isArray(b["slack"])
+        ? (b["slack"] as Record<string, unknown>)["enabled"] === true
         : false,
     },
     whatsapp: {
-      enabled: b.whatsapp && typeof b.whatsapp === "object" && !Array.isArray(b.whatsapp)
-        ? (b.whatsapp as Record<string, unknown>).enabled === true
+      enabled: b["whatsapp"] && typeof b["whatsapp"] === "object" && !Array.isArray(b["whatsapp"])
+        ? (b["whatsapp"] as Record<string, unknown>)["enabled"] === true
         : false,
     },
   };
