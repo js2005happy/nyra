@@ -2276,3 +2276,79 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   dispatch_task（审查+入队任务、队列无长度上限）同类
   花费面未入预算闸，grant 到不了这两类，待机主在加权
   计数与队列上限之间定；answer 用量不进 UsageLedger。
+
+## MCP 写面预算、answer 用量账本、定时任务信号与 gmail seen（第 71 批）
+
+- **MCP 写工具入预算闸**（70 批登记关闭）：add_memory /
+  forget_session / dispatch_task 与 answer_question 共用
+  同一账本 mcp-answer-budget.json、同一分档、同一额度
+  池，换工具绕不开日上限。加权计数：1 单位=1 次
+  answer 成本上界（≤4 次模型调用）；add_memory 与
+  forget_session 权重 1（只花 1 次审查调用，保守高估兼
+  作写频率闸），dispatch_task 权重 5（1 次审查+入队
+  任务最长 20 轮）。权重 env
+  NYRA_LIMIT_MCP_WRITE_{ADD_MEMORY,FORGET_SESSION,
+  DISPATCH_TASK}_WEIGHT 可调，0=机主显式豁免。判定
+  已用+权重>上限拒绝（装不下不计数，小权重仍可用），
+  超限回 isError 不进审查。计数点在参数校验后、审查
+  前；审查 BLOCK 已花 token 照常计数；参数校验失败与
+  审查层未开启（不调模型）不计数；普通失败不退。
+  dispatch_task 另有队列上限：queued 数默认上限 100
+  （NYRA_LIMIT_MCP_DISPATCH_QUEUE_MAX，0=禁止 MCP
+  派发），对所有分档生效（含 owner，容量闸非花费
+  闸）；入队前预检满了不进审查不烧预算，复检与
+  addTask 同一 fileLock 原子（复检拒绝时审查费已计
+  不退）。grant 只读到不了写工具，写面实际受闸的是
+  device；账本损坏 device 写 fail-closed，owner 不限
+  不读账本。
+- **answer 用量进 UsageLedger**（70 批登记关闭）：新
+  src/mcpAnswerUsage.ts 从 run 的 usage_summary 取用量
+  （token/calls 合并值含子任务；金额只加已计价部分，
+  都没计价记 spent_usd=null 未计价，月合计 incomplete
+  如实标下界），成功与失败两路都记，source=
+  mcp-answer:<tier> 按预算闸同一分档；agent/row 归属
+  不记（非 soul agent 花费，硬记串分层上限）。
+  UsageLedger 新增可选 source 字段（只认标识[:分档]
+  形状，非法按未标来源，旧行读法不变）。注入的
+  answerRunner 带 usage 或抛错挂 answerUsage 也记，
+  没带不记不编；预算拒绝不记；记账失败 auditWarn
+  警告、回答不受影响。诚实边界：defaultAnswerRunner
+  真 provider 集成未测（需模型凭证），接线为摘要→
+  usage 与错误挂载两条薄路径，单测覆盖。
+- **定时任务 agent.run 接信号**（70 批登记关闭）：工厂
+  签名 (task, signal?)，runClaimedScheduleTasks /
+  runDueTasks / runDaemon 新增 opts {signal,
+  cancelGraceMs}，无信号调用方行为不变。Agent.run 取
+  消收敛成文本不抛错，工厂层按 lastCancelledReason
+  转抛 CancelError（预算触顶等非关停取消不转抛）。
+  取消记 last_status=cancelled 不记 error（调度器本无
+  连续失败计数；审阅队列只收 ok 天然跳过）；关停期间
+  抛的其它错也记 cancelled，无信号真错误仍记 error，
+  宽限内真跑完记 ok。last_run 是认领时落的防重复派
+  发标记，不回滚不再推进（停在认领时刻，本周期不重
+  派；回滚会重启重复派发），预取消的守护根本不认领。
+  关停有界宽限默认 5000ms（可注入），宽限烧满记
+  cancelled 注明未落定、不再等，迟到结果丢弃、迟到
+  rejection 有人接；还没轮到的逐条记 cancelled 不调
+  工厂。CLI 只在 run/daemon 分支装信号，list/add/
+  remove 只读路径不装；网关每代 start 新建
+  schedulerCancel（绝不复用已 abort 信号），
+  stopScheduler 先停派发再 abort 掐在途，不 await
+  tick。
+- **gmail 轮询取消不记 seen**（70 批登记关闭）：两条
+  线同病——整批邮件轮末统一记 seen，中途取消/限流/
+  读失败的未派发邮件也被记 seen 静默丢。现 seen 只记
+  已明确决定：派发/入队成功、无命中、duplicate、
+  too-many-matches、非白名单、已入队过；取消未派发
+  的、rate-limited、读信失败、派发抛错的当封不记，
+  下轮重处理，已派发的靠投递记录/入队账本去重。
+  pollMailInbox 新增 signal 选项，入队账本每封入队后
+  立即落盘（派发记录先行于 seen），状态保存改锁内合
+  并（seen 并集、lastPollAt 只进不退）；dispatchEvent
+  投递记录 finally 落盘。整轮未跑完不推进 lastPollAt
+  （下轮立刻重试、搜索窗口不前移）；预取消不打 API
+  不推进标记返回 skipped=cancelled，取消落在 search
+  期间连首轮基线也不落。诚实边界：永久失败的毒邮件
+  会让守护每轮都搜一遍（与既有抛错路径同款，保不丢
+  优先）；抛错仍向上抛旧语义，已决定进度 finally 落
+  盘不丢。

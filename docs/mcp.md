@@ -117,6 +117,16 @@ MCP 成本上限与审批；不新开协议。
   （重启不清零），损坏时非 owner fail-closed 并明示修复；参数校验
   失败不计数，普通失败不退，peer 闸满未调用模型时退款。超限回
   `isError` 文本。机主配了 `max_cost_usd` 时单次回答也守硬顶。
+  回答用量另记进 UsageLedger（`source=mcp-answer:<分档>`，未计价
+  记 `spent_usd=null`），成功失败都记，记账失败不影响回答。
+- **写工具预算闸**（第 71 批）：`add_memory` / `forget_session` /
+  `dispatch_task` 与 answer 共用同一账本与额度池，加权计数
+  （add/forget 权重 1、dispatch 权重 5，
+  `NYRA_LIMIT_MCP_WRITE_*_WEIGHT` 可调，0=豁免）；审查 BLOCK 已花
+  token 照常计数，参数错与审查层未开启不计数。`dispatch_task`
+  另有队列上限（queued 默认 100，
+  `NYRA_LIMIT_MCP_DISPATCH_QUEUE_MAX`，0=禁止 MCP 派发，对所有
+  分档生效），队满明确拒绝不进审查。
 - **协议**：无状态 Streamable HTTP（2026-07-28）——只回 JSON（暂不支持 SSE
   流式回包），没有会话、不要求也不理会 `Mcp-Session-Id`；主路是
   `server/discover`（回支持的版本列表 + capabilities + `_meta` 里的 serverInfo
