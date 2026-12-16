@@ -10,7 +10,7 @@ import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 import { limitFromEnv, appendLedgerLine, readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
-import { raceWithSignal } from "./cancel.ts";
+import { awaitSettled, isCancelError, raceWithSignal } from "./cancel.ts";
 
 export class ScheduleError extends Error {
   constructor(message: string) { super(message); this.name = "ScheduleError"; }
@@ -334,26 +334,118 @@ export function mergeScheduleResults(path: string | undefined, results: TaskRunR
 export type TaskResultCallback = (result: TaskRunResult) => Promise<void> | void;
 
 /**
+ * 第 71 批：定时任务执行工厂。signal 是守护级取消信号（关停），工厂
+ * 必须把它传到真正干活的那层（agent.run(prompt, { signal })，在途
+ * provider.chat 与工具步随之真取消，口径与第 70 批工作流一致）；
+ * 被取消时抛 CancelError（agent.run 本身把取消收敛成文本返回，工厂
+ * 须按 lastCancelledReason 转抛，见 cli/gateway 两处工厂），正常
+ * 返回即视为真完成。没传 signal 的调用方行为与以前一致。
+ */
+export type ScheduleAgentFactory = (
+  task: ScheduleTask,
+  signal?: AbortSignal | null,
+) => Promise<string>;
+
+export interface ScheduleRunOptions {
+  /** 守护级取消信号；abort = 关停。只在执行段传，不装到只读路径。 */
+  signal?: AbortSignal | null;
+  /** 关停后等在途任务落账的宽限毫秒数（有界，不等自然落定）。 */
+  cancelGraceMs?: number;
+}
+
+/** 关停宽限默认值：给 agent 取消收尾（存会话/落账）留 5 秒，超时不再等。 */
+export const SCHEDULE_CANCEL_GRACE_MS = 5_000;
+
+/**
+ * 跑一条任务并定性结果（第 71 批取消口径，与第 70 批工作流触发器
+ * 对齐：取消不算失败）：
+ *   - 信号已 abort 才轮到本条：工厂根本不调用，记 cancelled；
+ *   - 在途 abort：先发信号（工厂已把同一信号传进 agent.run），再给
+ *     有界宽限等它落定落账；宽限内落定按实际结果定性（抛
+ *     CancelError、或关停期间抛的其它错，都记 cancelled 不记
+ *     error；真跑完了记 ok），宽限烧满还没落定记 cancelled 且
+ *     不再等——迟到结果丢弃、迟到 rejection 有人接，不谎报已停；
+ *   - 无信号：与以前一致，抛错记 error。
+ * last_run 不在此推进也不回滚：认领时已落认领时刻（第 45 批防跨
+ * 进程重复派发），取消合并的仍是同一时刻——本周期不重派，与进程
+ * 崩溃后认领残留的口径一致；调度器没有连续失败计数，cancelled
+ * 状态本身就是「不计失败」的落账（审阅队列只收 ok，天然跳过）。
+ */
+async function runOneScheduleTask(
+  task: ScheduleTask,
+  agentFactory: ScheduleAgentFactory,
+  signal: AbortSignal | null,
+  graceMs: number,
+): Promise<{ status: string; summary: string }> {
+  const classifyError = (err: unknown): { status: string; summary: string } => {
+    const message = err instanceof Error ? err.message : String(err);
+    if (isCancelError(err)) return { status: "cancelled", summary: message.slice(0, 200) };
+    if (signal?.aborted) {
+      return { status: "cancelled", summary: `已取消：守护进程关停（${message}）`.slice(0, 200) };
+    }
+    return { status: "error", summary: `失败：${message}`.slice(0, 200) };
+  };
+  if (signal?.aborted) {
+    return { status: "cancelled", summary: "已取消：守护进程关停，本条未执行" };
+  }
+  const running = (async () => agentFactory(task, signal))();
+  // 宽限烧满后迟到落定的 rejection 不能没人接。
+  void running.catch(() => undefined);
+  if (!signal) {
+    try {
+      return { status: "ok", summary: (await running).slice(0, 200) };
+    } catch (err: unknown) {
+      return classifyError(err);
+    }
+  }
+  let onAbort!: () => void;
+  const aborted = new Promise<"aborted">((resolve) => {
+    onAbort = () => resolve("aborted");
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const settled = running.then(
+    (value) => ({ kind: "done" as const, value }),
+    (error: unknown) => ({ kind: "error" as const, error }),
+  );
+  const first = await Promise.race([settled, aborted.then(() => ({ kind: "aborted" as const }))]);
+  if (first.kind === "done") {
+    signal.removeEventListener("abort", onAbort);
+    return { status: "ok", summary: first.value.slice(0, 200) };
+  }
+  if (first.kind === "error") {
+    signal.removeEventListener("abort", onAbort);
+    return classifyError(first.error);
+  }
+  const grace = await awaitSettled(running, graceMs);
+  if (!grace.settled) {
+    return {
+      status: "cancelled",
+      summary: `已取消：守护进程关停，宽限 ${graceMs}ms 内未落定，不再等（迟到结果丢弃）`.slice(0, 200),
+    };
+  }
+  if (grace.error !== undefined) return classifyError(grace.error);
+  return { status: "ok", summary: (grace.value ?? "").slice(0, 200) };
+}
+
+/**
  * 跑一组已认领（或已判定到期）的任务：逐条执行，结果写回任务对象
  * 的 last_run/last_status/last_summary。落盘由调用方负责——守护进程
  * 与网关走 claimDueScheduleTasks + mergeScheduleResults，不整表回写。
+ * 关停信号 abort 后，本批还没轮到的任务不再执行、逐条记 cancelled
+ * 并清认领标记（合并时），不留「running」残账。
  */
 export async function runClaimedScheduleTasks(
   tasks: ScheduleTask[],
-  agentFactory: (task: ScheduleTask) => Promise<string>,
+  agentFactory: ScheduleAgentFactory,
   now: Date = new Date(),
   onTaskResult?: TaskResultCallback,
+  opts?: ScheduleRunOptions,
 ): Promise<TaskRunResult[]> {
+  const signal = opts?.signal ?? null;
+  const graceMs = opts?.cancelGraceMs ?? SCHEDULE_CANCEL_GRACE_MS;
   const results: TaskRunResult[] = [];
   for (const task of tasks) {
-    let summary: string; let status: string;
-    try {
-      summary = (await agentFactory(task)).slice(0, 200);
-      status = "ok";
-    } catch (err: unknown) {
-      summary = `失败：${err instanceof Error ? err.message : String(err)}`.slice(0, 200);
-      status = "error";
-    }
+    const { status, summary } = await runOneScheduleTask(task, agentFactory, signal, graceMs);
     // 认领时 last_run 已落认领时刻；没认领标记的（内存判定到期）用本轮时刻。
     task.last_run = task.claim_at ?? now.toISOString();
     task.last_status = status;
@@ -372,12 +464,13 @@ export async function runClaimedScheduleTasks(
 
 export async function runDueTasks(
   data: ScheduleData,
-  agentFactory: (task: ScheduleTask) => Promise<string>,
+  agentFactory: ScheduleAgentFactory,
   now: Date = new Date(),
   onTaskResult?: TaskResultCallback,
+  opts?: ScheduleRunOptions,
 ): Promise<TaskRunResult[]> {
   // 内存判定到期也走同一单轮封顶：未选中的不改 last_run、保持到期。
-  return runClaimedScheduleTasks(selectDueForTick(dueTasks(data, now)), agentFactory, now, onTaskResult);
+  return runClaimedScheduleTasks(selectDueForTick(dueTasks(data, now)), agentFactory, now, onTaskResult, opts);
 }
 
 export interface ScheduleReturnReceipt {
@@ -455,13 +548,16 @@ export function readScheduleReturns(home: string): ScheduleReturnReceipt[] {
 }
 
 export async function runDaemon(
-  agentFactory: (task: ScheduleTask) => Promise<string>,
-  opts?: { interval?: number; path?: string | undefined; stopAfter?: number | null; pollers?: Array<() => Promise<void>>; onTaskResult?: TaskResultCallback | undefined; signal?: AbortSignal | null },
+  agentFactory: ScheduleAgentFactory,
+  opts?: { interval?: number; path?: string | undefined; stopAfter?: number | null; pollers?: Array<() => Promise<void>>; onTaskResult?: TaskResultCallback | undefined; signal?: AbortSignal | null; cancelGraceMs?: number },
 ): Promise<number> {
   // 第 70 批：守护级取消信号。abort = 守护进程关停（信号不可恢复，
   // 绝不每轮复用已 abort 的信号继续跑）；睡眠可中断、每轮/每轮询器
-  // 前先查。在途定时任务 agent.run 本身不接信号（既有边界，关停等
-  // 当前任务落定；工作流触发器经 poller 闭包接同一信号真取消）。
+  // 前先查。第 71 批：同一信号传进定时任务执行段（工厂 → agent.run，
+  // 在途 provider.chat 与工具步真取消）；关停不等当前任务自然落定，
+  // 只给有界宽限落账（cancelGraceMs，默认 SCHEDULE_CANCEL_GRACE_MS），
+  // 取消记 cancelled 不记 error，未轮到的任务不执行。结果合并/回执/
+  // 审阅队列照常落账后才退出本轮，轮询器在关停后不再跑。
   const signal = opts?.signal ?? null;
   const sleep = async (ms: number): Promise<void> => {
     try {
@@ -496,7 +592,10 @@ export async function runDaemon(
       }
       // 第 45 批：先认领落盘再跑，跑完重读合并只并结果字段；无到期
       // 任务认领与合并都不回写，执行期间的增删不被整表覆盖。
-      const results = await runClaimedScheduleTasks(claimed, agentFactory, new Date(), opts?.onTaskResult);
+      const results = await runClaimedScheduleTasks(claimed, agentFactory, new Date(), opts?.onTaskResult, {
+        signal,
+        ...(opts?.cancelGraceMs !== undefined ? { cancelGraceMs: opts.cancelGraceMs } : {}),
+      });
       try {
         mergeScheduleResults(opts?.path, results);
       } catch (err: unknown) {
@@ -537,6 +636,8 @@ export async function runDaemon(
       tickInFlight = false;
       rounds += 1;
       if (stopAfter !== null && rounds >= stopAfter) break;
+      // 第 71 批：关停信号已到，本轮账已落完，直接退出不再睡眠等下一轮。
+      if (signal?.aborted) break;
       await sleep(interval * 1000);
     }
   } catch (err: unknown) {

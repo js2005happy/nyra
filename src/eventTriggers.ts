@@ -453,6 +453,10 @@ function dispatchEventLocked(event: IncomingEvent, home: string): DispatchResult
   const deliveries = loadDeliveries(home);
   const store = new RunStore(join(nyraHome(home), TASKS_DIR));
   let deliveriesChanged = false;
+  // 第 71 批：投递记录在 finally 里落盘——中途 addTask 抛错时已入队
+  // 的触发器也留记录，轮询重试靠 duplicate 去重，不会重复入队
+  // （派发记录先行于 seen 标记）。
+  try {
   for (const trigger of targets) {
     const dup = deliveries.find((d) => d.source === event.source && d.eventId === event.eventId && d.triggerId === trigger.id);
     if (dup) {
@@ -488,9 +492,11 @@ function dispatchEventLocked(event: IncomingEvent, home: string): DispatchResult
     deliveriesChanged = true;
     result.dispatched.push({ triggerId: trigger.id, triggerName: trigger.name, runId: state.run_id });
   }
-  if (deliveriesChanged) {
-    try { saveDeliveries(home, deliveries); } catch (err: unknown) {
-      process.stderr.write(`投递记录保存失败：${err instanceof Error ? err.message : String(err)}\n`);
+  } finally {
+    if (deliveriesChanged) {
+      try { saveDeliveries(home, deliveries); } catch (err: unknown) {
+        process.stderr.write(`投递记录保存失败：${err instanceof Error ? err.message : String(err)}\n`);
+      }
     }
   }
   return result;
@@ -672,6 +678,8 @@ function gmailAfterDate(d: Date): string {
  * 轮询一次 Gmail 收件箱，把没见过的新邮件按 `gmail.new_mail` 事件派发。
  * 首轮只建基线（把当前收件箱记为已见，不派发），否则首次启用会把当天旧邮件全派一遍。
  * 未到轮询间隔直接返回 not-due（守护进程每轮都调，但不频繁打 API）；CLI `--once` 用 force。
+ * 第 71 批：seen 只在成功派发（或明确决定跳过）后记；中途取消/限流/
+ * 抛错的邮件不记 seen、下轮重处理，整轮未跑完不推进 lastPollAt。
  */
 export async function pollGmailTriggers(
   transport: import("./connectors/gmail.ts").GmailTransport,
@@ -689,10 +697,16 @@ export async function pollGmailTriggers(
       return { checked: 0, newMail: 0, dispatched: 0, skipped: "not-due" };
     }
   }
+  // 第 71 批：预取消不打 API、不推进任何标记（与工作流触发器同口径）。
+  if (opts.signal?.aborted) return { checked: 0, newMail: 0, dispatched: 0, skipped: "cancelled" };
   const base = state.lastPollAt ? new Date(Date.parse(state.lastPollAt) - 86_400_000) : now;
   const { messages } = await transport.search(`in:inbox after:${gmailAfterDate(base)}`, 25);
   const seen = new Set(state.seenIds);
   const unseen = messages.filter((m) => !seen.has(m.id));
+  // 取消落在搜索期间：连首轮基线也不落，标记一点不推进。
+  if (opts.signal?.aborted) {
+    return { checked: messages.length, newMail: unseen.length, dispatched: 0, skipped: "cancelled" };
+  }
   if (state.lastPollAt === null) {
     // 首轮建基线：不派发，只记已见。
     saveGmailPollState(home, {
@@ -701,38 +715,61 @@ export async function pollGmailTriggers(
     });
     return { checked: messages.length, newMail: unseen.length, dispatched: 0, skipped: "first-run-baseline" };
   }
+  // 第 71 批：seen 只记「已明确决定」的邮件——派发完成（投递记录已在
+  // dispatchEvent 内先行落盘）、无命中触发器、duplicate、命中数超上限
+  // （too-many-matches 是扇出上限的明确决定）都算决定；取消时未派发的、
+  // 被速率上限挡下的（rate-limited 是暂时性的）不记 seen，下轮重处理，
+  // 已派发的靠投递记录 duplicate 去重。整轮没跑完（取消/限流/抛错）
+  // 不推进 lastPollAt：下轮立刻重试，且搜索窗口不前移把失败邮件挤出去。
   let dispatched = 0;
-  for (const m of unseen) {
-    if (opts.signal?.aborted) break;
-    const event: IncomingEvent = {
-      source: "gmail",
-      eventType: "gmail.new_mail",
-      eventId: m.id,
-      receivedAt: now.toISOString(),
-      actor: m.from,
-      summary: `${m.subject} — ${m.snippet}`.slice(0, MAX_SUMMARY_CHARS),
-      payload: {
-        id: m.id, threadId: m.threadId, from: m.from, to: m.to,
-        subject: m.subject, date: m.date, snippet: m.snippet, labels: m.labels ?? [],
-      },
-      auth: "gmail-oauth",
-    };
-    const result = dispatchEvent(event, { home });
-    dispatched += result.dispatched.length;
-    // 缺口 25 的尾巴：同名事件的工作流触发器也跑一遍（全局开关关着直接跳过；
-    // 触发失败只记 stderr，不破坏轮询）。
-    try {
-      const { fireWorkflowEventTriggers } = await import("./workflowTriggers.ts");
-      await fireWorkflowEventTriggers(home, event, { signal: opts.signal ?? null });
-    } catch (err: unknown) {
-      process.stderr.write(`工作流事件触发失败：${err instanceof Error ? err.message : String(err)}\n`);
+  const processed = new Set<string>();
+  let incomplete = false;
+  let cancelled = false;
+  let finishedLoop = false;
+  try {
+    for (const m of unseen) {
+      if (opts.signal?.aborted) { cancelled = true; break; }
+      const event: IncomingEvent = {
+        source: "gmail",
+        eventType: "gmail.new_mail",
+        eventId: m.id,
+        receivedAt: now.toISOString(),
+        actor: m.from,
+        summary: `${m.subject} — ${m.snippet}`.slice(0, MAX_SUMMARY_CHARS),
+        payload: {
+          id: m.id, threadId: m.threadId, from: m.from, to: m.to,
+          subject: m.subject, date: m.date, snippet: m.snippet, labels: m.labels ?? [],
+        },
+        auth: "gmail-oauth",
+      };
+      const result = dispatchEvent(event, { home });
+      dispatched += result.dispatched.length;
+      const rateLimited = result.skipped.some((s) => s.reason === "rate-limited");
+      // 缺口 25 的尾巴：同名事件的工作流触发器也跑一遍（全局开关关着直接跳过；
+      // 触发失败只记 stderr，不破坏轮询）。
+      try {
+        const { fireWorkflowEventTriggers } = await import("./workflowTriggers.ts");
+        await fireWorkflowEventTriggers(home, event, { signal: opts.signal ?? null });
+      } catch (err: unknown) {
+        process.stderr.write(`工作流事件触发失败：${err instanceof Error ? err.message : String(err)}\n`);
+      }
+      if (opts.signal?.aborted) {
+        // 取消落在工作流触发段：这封不记 seen，下轮重来时事件派发走
+        // duplicate、工作流触发走 firedEvents 去重，没跑完的补跑。
+        cancelled = true;
+        break;
+      }
+      if (rateLimited) { incomplete = true; continue; }
+      processed.add(m.id);
     }
+    finishedLoop = true;
+  } finally {
+    saveGmailPollState(home, {
+      lastPollAt: finishedLoop && !incomplete && !cancelled ? now.toISOString() : state.lastPollAt,
+      seenIds: [...new Set([...state.seenIds, ...processed])].slice(-GMAIL_SEEN_KEEP),
+    });
   }
-  saveGmailPollState(home, {
-    lastPollAt: now.toISOString(),
-    seenIds: [...new Set([...state.seenIds, ...messages.map((m) => m.id)])].slice(-GMAIL_SEEN_KEEP),
-  });
-  return { checked: messages.length, newMail: unseen.length, dispatched, skipped: null };
+  return { checked: messages.length, newMail: unseen.length, dispatched, skipped: cancelled ? "cancelled" : null };
 }
 
 export interface CalendarPollResult {

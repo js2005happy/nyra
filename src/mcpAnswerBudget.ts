@@ -18,6 +18,20 @@
 // 计数点：参数校验后、runner 启动前（准入即计数）；普通失败不退
 // （模型可能已调用花钱），唯一退款是 AgentGateBusyError（peer 闸满、
 // 模型调用根本没发出，由调用方 releaseAnswer）。
+//
+// 第 71 批：三写工具（add_memory / forget_session / dispatch_task）
+// 进同一预算闸——共用同一账本、同一分档、同一额度池，按权重扣单位
+// （1 单位 = 1 次 answer 的成本上界，即最多 4 次模型调用）：
+// add_memory / forget_session 只花 1 次审查模型调用，权重 1 是保守
+// 高估（还兼作写操作频率闸）；dispatch_task 花 1 次审查 + 入队任务
+// 最长 20 轮（addTask 默认 maxTurns），约 21 次模型调用 ≈ 5 单位，
+// 权重 5。权重 env 可调（0 = 机主显式豁免该工具，不计数不读账本）。
+// 写工具计数点同口径：参数校验后、审查前准入计数；审查 BLOCK 已花
+// 审查 token 照常计数，普通失败不退。两个确定没花 token 的拒绝不
+// 计数：审查层未开启（reviewWrite 直接 BLOCK、不调模型）与
+// dispatch_task 队列已满的入队前预检（见 mcp.ts）。grant 只读到不
+// 了写工具，写面实际受闸的是 device（与 answer 混合调用共用额度，
+// 不能靠换工具绕开日上限）。
 import {
   closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync,
   openSync, readFileSync, renameSync, writeSync,
@@ -63,6 +77,41 @@ const TIER_LABEL: Record<McpAnswerTier, string> = {
   device: "device 设备档",
   grant: "grant 好友档",
 };
+
+/** 第 71 批：进预算闸的写工具（权重见文件头）。 */
+export type McpWriteTool = "add_memory" | "forget_session" | "dispatch_task";
+
+const WRITE_WEIGHT_ENV: Record<McpWriteTool, string> = {
+  add_memory: "NYRA_LIMIT_MCP_WRITE_ADD_MEMORY_WEIGHT",
+  forget_session: "NYRA_LIMIT_MCP_WRITE_FORGET_SESSION_WEIGHT",
+  dispatch_task: "NYRA_LIMIT_MCP_WRITE_DISPATCH_TASK_WEIGHT",
+};
+
+const WRITE_WEIGHT_DEFAULT: Record<McpWriteTool, number> = {
+  add_memory: 1,
+  forget_session: 1,
+  dispatch_task: 5,
+};
+
+/** 写工具权重（单位/次）：env 每次现读，0 = 豁免不计数。 */
+export function writeWeight(tool: McpWriteTool): number {
+  return limitFromEnv(`MCP_WRITE_${tool.toUpperCase()}_WEIGHT`, WRITE_WEIGHT_DEFAULT[tool], 0, 1000);
+}
+
+export function writeWeightEnv(tool: McpWriteTool): string {
+  return WRITE_WEIGHT_ENV[tool];
+}
+
+/**
+ * 第 71 批：dispatch_task 队列上限（queued 条数）。此前入队无上限，
+ * device 可无限派发把队列/磁盘撑爆、worker 永远消化不完。默认
+ * 100，env 可调，0 = 禁止经 MCP 派发。对所有分档生效（含 owner：
+ * 这是队列容量闸不是花费闸，机主想放宽调 env）。只数 queued：
+ * running / awaiting_approval 已被 worker 认领、不占排队位。
+ */
+export function mcpDispatchQueueLimit(): number {
+  return limitFromEnv("MCP_DISPATCH_QUEUE_MAX", 100, 0, 100_000);
+}
 
 /** 调用方分档：显式 callerClass 优先；否则按 caller 前缀推导，
  *  不认识的一律 device（fail-closed，不落 owner 不限档）。 */
@@ -117,12 +166,12 @@ function backupCorrupt(path: string): void {
   } catch { /* ignore */ }
 }
 
-function loadStore(home: string, tier: McpAnswerTier): BudgetStore {
+function loadStore(home: string, tier: McpAnswerTier, subject: string): BudgetStore {
   const path = budgetPath(home);
   if (!existsSync(path)) return { version: 1, days: {} };
   if (lstatSync(path).isSymbolicLink()) {
     throw new McpAnswerBudgetError(
-      `answer_question 预算账本 ${MCP_ANSWER_BUDGET_FILE} 是符号链接，已拒绝（fail-closed）；请机主检查并移除符号链接`,
+      `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 是符号链接，已拒绝（fail-closed）；请机主检查并移除符号链接`,
       tier, "corrupt", null, null,
     );
   }
@@ -132,7 +181,7 @@ function loadStore(home: string, tier: McpAnswerTier): BudgetStore {
   } catch {
     backupCorrupt(path);
     throw new McpAnswerBudgetError(
-      `answer_question 预算账本 ${MCP_ANSWER_BUDGET_FILE} 损坏，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
+      `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 损坏，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
       tier, "corrupt", null, null,
     );
   }
@@ -141,7 +190,7 @@ function loadStore(home: string, tier: McpAnswerTier): BudgetStore {
       !store.days || typeof store.days !== "object" || Array.isArray(store.days)) {
     backupCorrupt(path);
     throw new McpAnswerBudgetError(
-      `answer_question 预算账本 ${MCP_ANSWER_BUDGET_FILE} 格式无效，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
+      `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 格式无效，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
       tier, "corrupt", null, null,
     );
   }
@@ -150,7 +199,7 @@ function loadStore(home: string, tier: McpAnswerTier): BudgetStore {
     if (!day || typeof day !== "object" || Array.isArray(day)) {
       backupCorrupt(path);
       throw new McpAnswerBudgetError(
-        `answer_question 预算账本 ${MCP_ANSWER_BUDGET_FILE} 格式无效，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
+        `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 格式无效，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
         tier, "corrupt", null, null,
       );
     }
@@ -158,7 +207,7 @@ function loadStore(home: string, tier: McpAnswerTier): BudgetStore {
       if (typeof n !== "number" || !Number.isInteger(n) || n < 0) {
         backupCorrupt(path);
         throw new McpAnswerBudgetError(
-          `answer_question 预算账本 ${MCP_ANSWER_BUDGET_FILE} 计数无效，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
+          `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 计数无效，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
           tier, "corrupt", null, null,
         );
       }
@@ -167,7 +216,7 @@ function loadStore(home: string, tier: McpAnswerTier): BudgetStore {
   return store as BudgetStore;
 }
 
-function saveStore(home: string, store: BudgetStore, today: string): void {
+function saveStore(home: string, store: BudgetStore, today: string, subject: string): void {
   // 只保留最近 35 天（含今天）：按日期字符串排序裁剪。
   const days = Object.keys(store.days).sort();
   const cutoff = new Date(`${today}T00:00:00`);
@@ -180,7 +229,7 @@ function saveStore(home: string, store: BudgetStore, today: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
     throw new McpAnswerBudgetError(
-      `answer_question 预算账本 ${MCP_ANSWER_BUDGET_FILE} 是符号链接，已拒绝写入（fail-closed）`,
+      `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 是符号链接，已拒绝写入（fail-closed）`,
       "device", "corrupt", null, null,
     );
   }
@@ -201,53 +250,79 @@ export interface AnswerAdmission {
   /** 准入后本桶今日已用（含本次）；owner 不限时为 null。 */
   used: number | null;
   limit: number | null;
+  /** 本次扣的单位（answer 为 1，写工具为其权重）。 */
+  weight: number;
 }
 
 /**
- * 准入判定 + 计数（原子）：超限抛 McpAnswerBudgetError（不计数）；
- * 准入则桶与全局（非 owner）各 +1 落盘后返回。
+ * 准入判定 + 加权计数（原子）：已用 + 本次权重超限抛
+ * McpAnswerBudgetError（不计数）；准入则桶与全局（非 owner）各
+ * +权重落盘后返回。answer 权重 1 时与第 70 批口径完全一致。
  */
-export function tryAdmitAnswer(
+function tryAdmit(
   home: string,
   caller: string,
+  tool: "answer_question" | McpWriteTool,
+  weight: number,
   opts?: { callerClass?: McpAnswerTier | undefined; now?: Date | undefined },
 ): AnswerAdmission {
   const tier = answerTierForCaller(caller, opts?.callerClass);
   const bucket = bucketKeyForCaller(caller, tier);
   const limits = answerBudgetLimits();
   const limit = limits[tier];
-  // owner 不限：不读账本、不落盘，账本损坏也不伤 owner。
-  if (tier === "owner" && limit === null) {
-    return { tier, bucket, used: null, limit: null };
+  // owner 不限 / 权重 0 豁免：不读账本、不落盘，账本损坏也不伤。
+  if ((tier === "owner" && limit === null) || weight === 0) {
+    return { tier, bucket, used: null, limit: tier === "owner" ? limit : null, weight };
   }
+  const unit = tool === "answer_question" ? "次" : "单位";
+  const weightHint = tool === "answer_question" ? "" : `，本次权重 ${weight}，与 answer_question 共用每日预算`;
+  const weightEnvHint = tool === "answer_question" ? "" : `（额度）或 ${WRITE_WEIGHT_ENV[tool]}（权重）`;
   const today = localDateString(opts?.now ?? new Date());
   const resolved = resolveNyraHome(home);
   return withFileLock(resolved, "mcp-answer-budget", () => {
-    const store = loadStore(home, tier);
+    const store = loadStore(home, tier, tool);
     const day = store.days[today] ?? {};
     const used = day[bucket] ?? 0;
-    if (limit !== null && used >= limit) {
+    if (limit !== null && used + weight > limit) {
       throw new McpAnswerBudgetError(
-        `answer_question 今日预算已用完（${TIER_LABEL[tier]}：已用 ${used}/${limit} 次，本地午夜重置）；机主可调 ${TIER_ENV[tier]}`,
+        `${tool} 今日预算已用完（${TIER_LABEL[tier]}：已用 ${used}/${limit} ${unit}${weightHint}，本地午夜重置）；机主可调 ${TIER_ENV[tier]}${weightEnvHint}`,
         tier, "caller", used, limit,
       );
     }
     if (tier !== "owner") {
       const globalUsed = day[GLOBAL_BUCKET] ?? 0;
-      if (globalUsed >= limits.global) {
+      if (globalUsed + weight > limits.global) {
         // 全局满不报已用量，避免泄露其他调用方的活动量。
         throw new McpAnswerBudgetError(
-          `answer_question 今日全局预算已用完（非机主调用合计已达上限，本地午夜重置）；机主可调 ${TIER_ENV.global}`,
+          `${tool} 今日全局预算已用完（非机主调用合计已达上限${weightHint}，本地午夜重置）；机主可调 ${TIER_ENV.global}${weightEnvHint}`,
           tier, "global", null, limits.global,
         );
       }
-      day[GLOBAL_BUCKET] = globalUsed + 1;
+      day[GLOBAL_BUCKET] = globalUsed + weight;
     }
-    day[bucket] = used + 1;
+    day[bucket] = used + weight;
     store.days[today] = day;
-    saveStore(home, store, today);
-    return { tier, bucket, used: used + 1, limit };
-  }, { label: "answer_question 预算账本" });
+    saveStore(home, store, today, tool);
+    return { tier, bucket, used: used + weight, limit, weight };
+  }, { label: `${tool} 预算账本` });
+}
+
+export function tryAdmitAnswer(
+  home: string,
+  caller: string,
+  opts?: { callerClass?: McpAnswerTier | undefined; now?: Date | undefined },
+): AnswerAdmission {
+  return tryAdmit(home, caller, "answer_question", 1, opts);
+}
+
+/** 第 71 批：写工具准入（审查前调用；超限不进审查、不计数）。 */
+export function tryAdmitWrite(
+  home: string,
+  caller: string,
+  tool: McpWriteTool,
+  opts?: { callerClass?: McpAnswerTier | undefined; now?: Date | undefined },
+): AnswerAdmission {
+  return tryAdmit(home, caller, tool, writeWeight(tool), opts);
 }
 
 /**
@@ -269,14 +344,14 @@ export function releaseAnswer(
   try {
     withFileLock(resolved, "mcp-answer-budget", () => {
       if (!existsSync(budgetPath(home))) return;
-      const store = loadStore(home, tier);
+      const store = loadStore(home, tier, "answer_question");
       const day = store.days[today];
       if (!day) return;
       if ((day[bucket] ?? 0) > 0) day[bucket] = day[bucket]! - 1;
       if (tier !== "owner" && (day[GLOBAL_BUCKET] ?? 0) > 0) {
         day[GLOBAL_BUCKET] = day[GLOBAL_BUCKET]! - 1;
       }
-      saveStore(home, store, today);
+      saveStore(home, store, today, "answer_question");
     }, { label: "answer_question 预算账本" });
   } catch { /* 退款失败不掩盖原错 */ }
 }

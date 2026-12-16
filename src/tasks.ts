@@ -245,6 +245,17 @@ export function listTasks(store?: RunStore): RunState[] {
   return result;
 }
 
+/**
+ * 第 71 批：queued 任务数（dispatch_task 队列上限的入队前检查用，
+ * 与 addTask 同一 home 解析）。此前无现成计数 API。走 listTasks
+ * 全扫（与 workerOnce 同口径）；dispatch 本身被预算闸限频，
+ * 全扫成本可接受。只数 queued，running / awaiting_approval
+ * 已被认领、不占排队位。
+ */
+export function countQueuedTasks(home?: string): number {
+  return listTasks(taskStore(home)).filter((s) => s.status === "queued").length;
+}
+
 export function showTask(runId: string, store?: RunStore, eventLimit = 20): [RunState, Record<string, unknown>[]] {
   const s = store ?? taskStore();
   const state = s.markStale(runId);

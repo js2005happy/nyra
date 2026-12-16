@@ -68,6 +68,12 @@ export interface LedgerRecord {
    * 不知道时不记，算“未归属行”，不事后猜。旧行没有这个字段。
    */
   row?: string | null;
+  /**
+   * 第 71 批：来源归属——这笔增量是哪个入口花的（如 mcp-answer:grant，
+   * 见 src/mcpAnswerUsage.ts）。只有调用方明确知道来源时才记；不知道
+   * 时不记，算未标来源，不事后猜。旧行没有这个字段。
+   */
+  source?: string | null;
 }
 
 export interface DayTotal {
@@ -126,6 +132,9 @@ export class UsageLedger {
     // 第 5 批：模型行归属（chat / operating / pictures / clips；不知道
     // 时不传，记为未归属行，不猜）。只认四行的名字，其他值按未归属处理。
     modelRow?: string | null,
+    // 第 71 批：来源归属（如 mcp-answer:grant）；不知道时不传，记为
+    // 未标来源。只认小写标识[:分档] 的形状，其他值按未标来源处理。
+    source?: string | null,
   ): LedgerRecord | null | undefined {
     const delta = (cur: number | null, old: number | null): number => {
       const c = typeof cur === "number" && Number.isFinite(cur) ? cur : 0;
@@ -157,6 +166,10 @@ export class UsageLedger {
       // 四个名字，其他值按未归属处理（不抛错、不猜）。
       row: modelRow === "chat" || modelRow === "operating" || modelRow === "pictures" || modelRow === "clips"
         ? modelRow
+        : null,
+      // 第 71 批：来源归属——只认标识[:分档] 形状，其他值按未标来源。
+      source: typeof source === "string" && /^[a-z][a-z0-9_-]{0,31}(:[a-z][a-z0-9_-]{0,15})?$/.test(source)
+        ? source
         : null,
     };
     try {

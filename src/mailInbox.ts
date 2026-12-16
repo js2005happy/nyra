@@ -29,6 +29,7 @@ import { addTask, TASKS_DIR, nyraHome} from "./tasks.ts";
 import { RunStore} from "./runs.ts";
 import { wrapUntrusted} from "./untrusted.ts";
 import { GMAIL_POLL_INTERVAL_SECONDS} from "./eventTriggers.ts";
+import { withFileLock} from "./fileLock.ts";
 import type { GmailMessage, GmailTransport} from "./connectors/gmail.ts";
 
 export class MailInboxError extends Error {
@@ -278,7 +279,20 @@ export function loadMailInboxPollState(home: string): MailInboxPollState {
 }
 
 export function saveMailInboxPollState(home: string, state: MailInboxPollState): void {
-  atomicWriteJson(mailInboxPollStatePath(home), state);
+  // 第 71 批：与 saveGmailPollState 同口径——轮询是 load → await 读信 →
+  // save，旧快照整表回写会把并发轮询记下的 seenIds/lastPollAt 冲掉
+  // （已入队邮件被重派或未处理邮件被误记）。锁内与现表合并：seenIds
+  // 取并集，lastPollAt 取较新者，只进不退。
+  withFileLock(nyraHome(home), "mail-inbox", () => {
+    const current = loadMailInboxPollState(home);
+    const seenIds = [...new Set([...current.seenIds, ...state.seenIds])].slice(-SEEN_KEEP);
+    const curMs = current.lastPollAt ? Date.parse(current.lastPollAt) : Number.NaN;
+    const nextMs = state.lastPollAt ? Date.parse(state.lastPollAt) : Number.NaN;
+    const lastPollAt = Number.isFinite(nextMs) && (!Number.isFinite(curMs) || nextMs >= curMs)
+      ? state.lastPollAt
+      : current.lastPollAt;
+    atomicWriteJson(mailInboxPollStatePath(home), { lastPollAt, seenIds});
+  }, { label: "邮件入口账本"});
 }
 
 function gmailAfterDate(d: Date): string {
@@ -290,10 +304,13 @@ function gmailAfterDate(d: Date): string {
 * 首轮只建基线（把当前收件箱记为已见，不派发）；未到轮询间隔直接返回
 * not-due（守护进程每轮都调，但不频繁打 API）；CLI `--once` 用 force。
 * 单封邮件读失败只记 errors，不破坏整轮轮询。
+* 第 71 批：seen 只在成功入队（或明确决定跳过：非白名单、已入队过）
+* 后记；取消/读失败的邮件不记 seen、下轮重处理，整轮未跑完不推进
+* lastPollAt。入队账本在记 seen 之前先行落盘，防重试重复入队。
 */
 export async function pollMailInbox(
   transport: GmailTransport,
-  opts: { home: string; now?: Date; force?: boolean},
+  opts: { home: string; now?: Date; force?: boolean; signal?: AbortSignal | null},
 ): Promise<MailInboxPollResult> {
   const home = opts.home;
   const now = opts.now?? new Date();
@@ -308,10 +325,18 @@ export async function pollMailInbox(
       return { checked: 0, newMail: 0, enqueued: 0, skippedNotAllowlisted: 0, errors: 0, skipped: "not-due"};
     }
   }
+  // 第 71 批：预取消不打 API、不推进任何标记（与 Gmail 事件轮询同口径）。
+  if (opts.signal?.aborted) {
+    return { checked: 0, newMail: 0, enqueued: 0, skippedNotAllowlisted: 0, errors: 0, skipped: "cancelled"};
+  }
   const base = state.lastPollAt? new Date(Date.parse(state.lastPollAt) - 86_400_000): now;
   const { messages} = await transport.search(`in:inbox after:${gmailAfterDate(base)}`, 25);
   const seen = new Set(state.seenIds);
   const unseen = messages.filter((m) =>!seen.has(m.id));
+  // 取消落在搜索期间：连首轮基线也不落，标记一点不推进。
+  if (opts.signal?.aborted) {
+    return { checked: messages.length, newMail: unseen.length, enqueued: 0, skippedNotAllowlisted: 0, errors: 0, skipped: "cancelled"};
+  }
   if (state.lastPollAt === null) {
     // 首轮建基线：不派发，只记已见。
     saveMailInboxPollState(home, {
@@ -325,57 +350,73 @@ export async function pollMailInbox(
   let enqueued = 0;
   let skippedNotAllowlisted = 0;
   let errors = 0;
-  let runsChanged = false;
-  for (const m of unseen) {
-    if (runs.some((r) => r.messageId === m.id)) continue;
-    const sender = extractEmailAddress(m.from);
-    if (!allowlist.has(sender)) {
-      skippedNotAllowlisted += 1;
-      continue;
+  // 第 71 批：只把「已明确决定」的邮件记 seen（入队成功 / 非白名单 /
+  // 已入队过）；取消未处理的、读失败的不记，下轮重处理。整轮没跑完
+  // （取消/读失败/抛错）不推进 lastPollAt，下轮立刻重试且搜索窗口
+  // 不前移。finally 落盘保证抛错时已决定的进度也不丢。
+  const processed = new Set<string>();
+  let incomplete = false;
+  let cancelled = false;
+  let finishedLoop = false;
+  try {
+    for (const m of unseen) {
+      if (opts.signal?.aborted) { cancelled = true; break; }
+      if (runs.some((r) => r.messageId === m.id)) { processed.add(m.id); continue; }
+      const sender = extractEmailAddress(m.from);
+      if (!allowlist.has(sender)) {
+        skippedNotAllowlisted += 1;
+        processed.add(m.id);
+        continue;
+      }
+      let full: GmailMessage;
+      try {
+        full = await transport.get(m.id);
+      } catch (err: unknown) {
+        errors += 1;
+        incomplete = true;
+        process.stderr.write(`邮件入口：读邮件 ${m.id} 失败，本轮跳过、下轮重试：${err instanceof Error? err.message: String(err)}\n`);
+        continue;
+      }
+      // 读信期间被取消：这封还没入队，不记 seen，下轮重处理。
+      if (opts.signal?.aborted) { cancelled = true; break; }
+      const prompt = buildMailTask(full, settings.max_body_chars);
+      // 第 52 批 C 区：邮件派发的任务来源记 peer（发信人不是机主本人，
+      // 白名单只决定收不收，不改变来源定级；写操作进提议门）。
+      const taskState = addTask(prompt, {
+          workdir: process.cwd(),
+          mode: settings.mode,
+          home,
+          origin: "peer",
+        });
+      runs.push({
+          messageId: m.id, threadId: m.threadId, from: sender,
+          subject: m.subject, runId: taskState.run_id,
+          at: now.toISOString(), replied: false,
+        });
+      // 派发记录先行：入队账本先落盘再记 seen；中途取消/抛错后下轮
+      // 靠账本里的 messageId 去重，不会重复入队。
+      try { saveMailInboxRuns(home, runs);} catch (err: unknown) {
+        process.stderr.write(`邮件入口：入队账本保存失败：${err instanceof Error? err.message: String(err)}\n`);
+      }
+      store.appendEvent(taskState.run_id, "mail_task_enqueued", {
+          message_id: m.id,
+          thread_id: m.threadId,
+          from: sender,
+          subject: m.subject.slice(0, 200),
+          run_id: taskState.run_id,
+          mode: settings.mode,
+        });
+      processed.add(m.id);
+      enqueued += 1;
     }
-    let full: GmailMessage;
-    try {
-      full = await transport.get(m.id);
-    } catch (err: unknown) {
-      errors += 1;
-      process.stderr.write(`邮件入口：读邮件 ${m.id} 失败，已跳过：${err instanceof Error? err.message: String(err)}\n`);
-      continue;
-    }
-    const prompt = buildMailTask(full, settings.max_body_chars);
-    // 第 52 批 C 区：邮件派发的任务来源记 peer（发信人不是机主本人，
-    // 白名单只决定收不收，不改变来源定级；写操作进提议门）。
-    const taskState = addTask(prompt, {
-        workdir: process.cwd(),
-        mode: settings.mode,
-        home,
-        origin: "peer",
+    finishedLoop = true;
+  } finally {
+    saveMailInboxPollState(home, {
+        lastPollAt: finishedLoop && !incomplete && !cancelled? now.toISOString(): state.lastPollAt,
+        seenIds: [...new Set([...state.seenIds,...processed])].slice(-SEEN_KEEP),
       });
-    store.appendEvent(taskState.run_id, "mail_task_enqueued", {
-        message_id: m.id,
-        thread_id: m.threadId,
-        from: sender,
-        subject: m.subject.slice(0, 200),
-        run_id: taskState.run_id,
-        mode: settings.mode,
-      });
-    runs.push({
-        messageId: m.id, threadId: m.threadId, from: sender,
-        subject: m.subject, runId: taskState.run_id,
-        at: now.toISOString(), replied: false,
-      });
-    runsChanged = true;
-    enqueued += 1;
   }
-  if (runsChanged) {
-    try { saveMailInboxRuns(home, runs);} catch (err: unknown) {
-      process.stderr.write(`邮件入口：入队账本保存失败：${err instanceof Error? err.message: String(err)}\n`);
-    }
-  }
-  saveMailInboxPollState(home, {
-      lastPollAt: now.toISOString(),
-      seenIds: [...new Set([...state.seenIds,...messages.map((m) => m.id)])].slice(-SEEN_KEEP),
-    });
-  return { checked: messages.length, newMail: unseen.length, enqueued, skippedNotAllowlisted, errors, skipped: null};
+  return { checked: messages.length, newMail: unseen.length, enqueued, skippedNotAllowlisted, errors, skipped: cancelled? "cancelled": null};
 }
 
 // ---- 回信：任务跑完把结果寄回原线程 ----

@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync,
 import { join } from "node:path";
 import { networkInterfaces } from "node:os";
 import { Agent } from "./agent.ts";
-import { CancelController } from "./cancel.ts";
+import { CancelController, CancelError } from "./cancel.ts";
 import { trimMapFifo } from "./bounded.ts";
 import { KeyedFixedWindowLimiter, limitFromEnv, pruneCorruptBackups } from "./resourceLimits.ts";
 import { withGateSlot, type GateClass } from "./agentGate.ts";
@@ -267,6 +267,10 @@ export class Gateway {
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
   /** 第 45 批：tick 防重入——任务跑超过一轮间隔时 setInterval 不再叠派。 */
   private schedulerTickInFlight = false;
+  /** 第 71 批：网关定时任务的守护级取消信号；stopScheduler 时 abort
+   *  掐在途 agent.run（有界宽限落账见 scheduler.ts），每次 start
+   *  新建——已 abort 的信号不可恢复、绝不复用。 */
+  private schedulerCancel: CancelController | null = null;
   private discoverySocket: { close: () => void } | null = null;
   private projectsLock = false;
   // 第 55 批连接与速率闸（构造时快照 env 上限）：总连接 / SSE /
@@ -1432,10 +1436,15 @@ export class Gateway {
   /** 定时任务守护：到期任务用主 provider（不走兜底链）跑，结果进 inbox。 */
   startScheduler(intervalSeconds = 60): void {
     if (this.schedulerTimer) return;
+    // 第 71 批：本代守护的取消信号，tick 闭包捕获；stop 后重启换新的。
+    const cancel = new CancelController();
+    this.schedulerCancel = cancel;
     const tick = async () => {
       // 第 45 批：上一轮还没跑完就跳过本轮——任务跑超过 60 秒时
       // setInterval 叠派会让同一条任务在本进程里重复执行。
       if (this.schedulerTickInFlight) return;
+      // 第 71 批：已关停的守护不再认领新任务（不推进 last_run）。
+      if (cancel.signal.aborted) return;
       this.schedulerTickInFlight = true;
       try {
         // 先认领落盘（last_run + 认领标记）再跑：别的进程同时 tick
@@ -1446,7 +1455,7 @@ export class Gateway {
           process.stderr.write(`定时任务表加载失败，本轮跳过：${err instanceof Error ? err.message : String(err)}\n`);
           return;
         }
-        const results = await runClaimedScheduleTasks(claimed, async (task) => {
+        const results = await runClaimedScheduleTasks(claimed, async (task, signal) => {
           const agent = new Agent(this.primaryProvider(), {
             workdir: this.workdir, mode: this.mode, maxTurns: this.maxTurns ?? 20,
             sessionId: `schedule-${task.name}`, interactive: false, home: this.home, initiator: "cron",
@@ -1461,10 +1470,16 @@ export class Gateway {
             // 缺口 10：定时任务同样过独立审查（无人值守入口更要第二双眼睛）。
             reviewerModel: resolveReviewerModel(this.config).model,
           });
-          const out = await agent.run(task.prompt);
+          // 第 71 批：守护信号进 agent.run（在途 provider.chat/工具步
+          // 真取消）；agent 把取消收敛成文本返回，关停掐的转抛
+          // CancelError 记 cancelled、不进 inbox 的 ok 账。
+          const out = await agent.run(task.prompt, { signal: signal ?? undefined });
+          if (signal?.aborted && agent.lastCancelledReason) {
+            throw new CancelError(agent.lastCancelledReason);
+          }
           appendInbox(`schedule-${task.name}`, "ok", out.slice(0, 200), this.home);
           return out;
-        });
+        }, new Date(), undefined, { signal: cancel.signal });
         // 跑完重读合并：只并 last_run/last_status/last_summary，执行
         // 期间的增删改不被整表覆盖；合并失败只记日志（认领已落盘）。
         try {
@@ -1493,6 +1508,10 @@ export class Gateway {
 
   stopScheduler(): void {
     if (this.schedulerTimer) { clearInterval(this.schedulerTimer); this.schedulerTimer = null; }
+    // 第 71 批：先停派发再掐在途任务；tick 侧给有界宽限落账后
+    // 合并 cancelled 结果，本函数不 await tick（与 stop() 同口径）。
+    this.schedulerCancel?.abort("stop");
+    this.schedulerCancel = null;
   }
 
   // -- “允许并不再询问”规则 ---------------------------------------------------

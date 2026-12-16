@@ -92,7 +92,7 @@ import { ApprovalRequired, TOOL_SCHEMAS } from "./tools.ts";
 import { Vault, vaultUsage, VaultError } from "./vault.ts";
 import { listHookEntries, runHooks, HOOK_EVENTS } from "./hooks.ts";
 import { installTrackedProcessTreeSignalForwarding, killTrackedProcessTrees } from "./procTree.ts";
-import { installProcessCancelSignal } from "./cancel.ts";
+import { CancelError, installProcessCancelSignal, throwIfSignalAborted } from "./cancel.ts";
 import { runStatusChecks, formatStatusReport } from "./status.ts";
 import { ConversationStore } from "./conversations.ts";
 import { rewindTo, rewindEdit, rewindFork, storeHistoryToAgentMessages } from "./rewind.ts";
@@ -805,14 +805,19 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
     if (action === "run" || action === "daemon") {
       // 第 70 批：守护级信号（abort=关停）。pollers 闭包捕获同一
       // signal 传给工作流触发器/线程 cron/Gmail/日历轮询；runDaemon
-      // 睡眠可中断。定时任务 agent.run 不接信号（既有边界）。
+      // 睡眠可中断。第 71 批：同一信号经 runDaemon 传进定时任务工厂
+      // 再进 agent.run（在途 provider.chat/工具步真取消，关停只给
+      // 有界宽限落账）。只读路径（list/add/remove）不装信号。
       const daemonCancel = installProcessCancelSignal();
       try {
       const intervalIdx = argv.indexOf("--interval");
       const interval = intervalIdx >= 0 ? parseFloat(argv[intervalIdx + 1] ?? "") : 60.0;
       const roundsIdx = argv.indexOf("--rounds");
       const rounds = roundsIdx >= 0 ? parseInt(argv[roundsIdx + 1] ?? "", 10) : null;
-      const factory = async (task: ScheduleTask): Promise<string> => {
+      const factory = async (task: ScheduleTask, signal?: AbortSignal | null): Promise<string> => {
+        // 第 71 批：守护关停信号进执行段；已关停就不建 agent、不跑。
+        const runSignal = signal ?? daemonCancel.signal;
+        throwIfSignalAborted(runSignal);
         // 缺口 42 第三批：任务归属了 agent 时，跑在那台 Bot 的电脑 workspace
         // 里（休眠的先唤醒）；没接电脑时回退到任务 workdir / 启动目录，任务
         // 照常跑（回退时打印一句，免得用户以为任务在电脑里跑）。
@@ -827,7 +832,14 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
           taskWorkdir = resolved.workdir;
         }
         const { agent } = await buildAgent({ ...parseArgs([]), workdir: taskWorkdir, mode: task.mode }, { interactive: false, agentId: task.agent ?? null, gateClass: "background" });
-        return agent.run(task.prompt);
+        const out = await agent.run(task.prompt, { signal: runSignal });
+        // agent.run 把取消收敛成文本返回；守护关停掐的要转抛
+        // CancelError，调度器才记 cancelled 而不是 ok（预算触顶等
+        // 非关停取消不转抛，维持既有口径）。
+        if (runSignal.aborted && agent.lastCancelledReason) {
+          throw new CancelError(agent.lastCancelledReason);
+        }
+        return out;
       };
       // 缺口 7：守护进程每轮顺带跑应用事件源轮询（本批先做 Gmail 新邮件）。
       // 只有存在启用的 gmail 触发器且 Gmail 已启用+已授权时才轮询；轮询器自己按
@@ -845,7 +857,7 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
               const transport = createGmailTransport(home, loadConfig(home));
               const r = await pollGmailTriggers(transport, { home, signal: daemonCancel.signal });
               if (r.dispatched) process.stdout.write(`[事件触发] Gmail 新邮件 ${r.newMail} 封，触发 ${r.dispatched} 个任务\n`);
-              else if (r.skipped && r.skipped !== "not-due" && r.skipped !== "no-enabled-gmail-trigger") {
+              else if (r.skipped && r.skipped !== "not-due" && r.skipped !== "no-enabled-gmail-trigger" && r.skipped !== "cancelled") {
                 process.stdout.write(`[事件触发] Gmail 轮询跳过：${r.skipped}\n`);
               }
             });
@@ -863,9 +875,10 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
         if (inbox.enabled && inbox.allowlist.length && st1.enabled && st1.configured) {
           pollers.push(async () => {
               const transport = createGmailTransport(home, loadConfig(home));
-              const r = await pollMailInbox(transport, { home });
+              // 第 71 批：邮件入口轮询也接守护级信号，关停中途取消不记 seen。
+              const r = await pollMailInbox(transport, { home, signal: daemonCancel.signal });
               if (r.enqueued) process.stdout.write(`[邮件入口] Gmail 新邮件 ${r.newMail} 封，入队 ${r.enqueued} 个任务\n`);
-              else if (r.skipped && !["not-due", "disabled", "no-allowlist", "first-run-baseline"].includes(r.skipped)) {
+              else if (r.skipped && !["not-due", "disabled", "no-allowlist", "first-run-baseline", "cancelled"].includes(r.skipped)) {
                 process.stdout.write(`[邮件入口] Gmail 轮询跳过：${r.skipped}\n`);
               }
             });
@@ -1270,9 +1283,17 @@ async function handleMailInbox(argv: string[]): Promise<number> {
         return 1;
       }
       const transport = createGmailTransport(home, cfg);
-      const r = await pollMailInbox(transport, { home, force: true });
-      process.stdout.write(`检查 ${r.checked} 封，新邮件 ${r.newMail} 封，入队 ${r.enqueued} 个任务（非白名单跳过 ${r.skippedNotAllowlisted} 封，读失败 ${r.errors} 封）${r.skipped ? `（跳过：${r.skipped}）` : ""}\n`);
-      return 0;
+      // 第 71 批：手动轮询接进程取消信号（与 events poll 同口径），
+      // 中途 Ctrl+C 未处理的邮件不记 seen，下轮重处理。
+      const cancel = installProcessCancelSignal();
+      try {
+        const r = await pollMailInbox(transport, { home, force: true, signal: cancel.signal });
+        process.stdout.write(`检查 ${r.checked} 封，新邮件 ${r.newMail} 封，入队 ${r.enqueued} 个任务（非白名单跳过 ${r.skippedNotAllowlisted} 封，读失败 ${r.errors} 封）${r.skipped ? `（跳过：${r.skipped}）` : ""}\n`);
+        const fired = cancel.firedSignal();
+        return fired ? (fired === "SIGINT" ? 130 : 143) : 0;
+      } finally {
+        cancel.dispose();
+      }
     }
     process.stderr.write(`错误：未知子命令 mail-inbox ${action}\n`);
     return 2;
