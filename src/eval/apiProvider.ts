@@ -5,14 +5,14 @@
 // 凭据不出连接器：本模块只 spawn 连接器助手脚本 deepseek.py，Key 由运行时
 // 仅对 api.deepseek.com 的请求换成真值；本模块不读、不存、不打 Key，
 // 不把 Key 写进 env、文件、日志、命令参数。
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { cancelErrorFromSignal } from "../cancel.ts";
 import { limitFromEnv } from "../resourceLimits.ts";
 import { buildChildEnv } from "../childEnv.ts";
-import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "../procTree.ts";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "../procTree.ts";
 import {
   normalizeMessages,
   type ChatMessage,
@@ -71,12 +71,68 @@ export class DeepSeekConnectorProvider implements ProviderLike {
     // 第 49 批：env 白名单（此前整份 process.env 漏进助手进程，与文件头
     // 「Key 不进 env」的口径矛盾）；-- 隔开，助手路径只当脚本文件不当
     // python3 选项（-c/-m 形路径不被解释）。
-    const p = spawnSync("python3", ["--", this.helperPath, "models"], {
-      encoding: "utf8",
-      timeout: timeout * 1000,
-      env: buildChildEnv(),
-      windowsHide: true,
-      maxBuffer: 4 * 1024 * 1024,
+    // 第 73 批：listModels 本是 async，此前 spawnSync 阻塞事件循环且
+    // 超时只杀 python 本体；改 async spawn + 进程组 + 信号登记，
+    // 超时先 TERM 整组、宽限 1 秒后 KILL 整组（裸 pid），杀后硬
+    // 截止断管道。超时封顶 300 秒（注入只许调短，非法值回 30 秒）；
+    // 输出超 4MiB 杀树按失败计，与旧 spawnSync ENOBUFS 口径一致。
+    const timeoutMs = Number.isFinite(timeout) && timeout > 0
+      ? Math.min(timeout, 300) * 1000
+      : 30_000;
+    const p = await new Promise<{ status: number | null; stdout: string; error: boolean }>((resolvePromise) => {
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn("python3", ["--", this.helperPath, "models"], {
+          env: buildChildEnv(), windowsHide: true, ...treeSpawnOptions(),
+        });
+      } catch {
+        resolvePromise({ status: null, stdout: "", error: true });
+        return;
+      }
+      registerTrackedProcessTree(child, "eval-api-models");
+      const outChunks: Buffer[] = [];
+      let outBytes = 0;
+      let errBytes = 0;
+      let settled = false;
+      let failed = false;
+      let hardTimer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (status: number | null, error: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (hardTimer) clearTimeout(hardTimer);
+        resolvePromise({
+          status: failed ? null : status,
+          stdout: Buffer.concat(outChunks).toString("utf8"),
+          error: failed || error,
+        });
+      };
+      const killAndFail = (): void => {
+        if (settled || failed) return;
+        failed = true;
+        if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, 1000);
+        else killProcessTreeEscalating(child, 1000);
+        hardTimer = setTimeout(() => {
+          try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+          try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+          if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+          finish(null, true);
+        }, 2000);
+      };
+      const timer = setTimeout(killAndFail, timeoutMs);
+      child.stdout?.on("data", (chunk: Buffer) => {
+        outBytes += chunk.length;
+        if (outBytes > 4 * 1024 * 1024) { killAndFail(); return; }
+        outChunks.push(chunk);
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        errBytes += chunk.length;
+        if (errBytes > 4 * 1024 * 1024) killAndFail();
+      });
+      child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+      child.stdin?.end();
+      child.on("error", () => finish(null, true));
+      child.on("close", (code) => finish(code, false));
     });
     if (p.error || p.status !== 0)
       throw new Error("DeepSeek 助手 models 调用失败");

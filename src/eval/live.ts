@@ -1,6 +1,6 @@
 // Separate entry point only: fixed local model, disposable workspaces, no real accounts.
 import { randomBytes } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createServer } from 'node:http';
@@ -13,7 +13,7 @@ import { RunRecorder, RunStore } from '../runs.ts';
 import { CDPBrowser } from '../cdpBrowser.ts';
 import { buildBwrapArgv } from '../sandbox.ts';
 import { PROXY_ENV_VARS, stripProxyCredentials } from '../childEnv.ts';
-import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from '../procTree.ts';
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from '../procTree.ts';
 import {
   checkJsonArtifact,
   checkMailbox,
@@ -82,18 +82,103 @@ export function cleanEvalEnv(home?: string): NodeJS.ProcessEnv {
   }
   return env;
 }
-function findExecutable(name: string): string | null {
-  const p = spawnSync(name, ['--version'], {
-    encoding: 'utf8',
-    env: cleanEvalEnv(),
-    timeout: 5000,
+// ---- 第 73 批：eval 版本探针同步调用清扫（口径变化登记） ----
+//
+// 本文件探针（findExecutable 的 --version + which、deepseek 助手
+// models、environment 的 chromium/node --version、preflight 的
+// bwrap 探活、冻结测试执行）全在 async 链路（probe / environment /
+// preflight / executeLiveEvalTask），此前 spawnSync 阻塞事件循环，
+// 且超时只杀直接子进程、孙进程占管道成孤儿。本批全部改 async
+// spawn + 进程组 + 信号登记：超时先 TERM 整组、宽限 1 秒后 KILL
+// 整组（裸 pid），杀后硬截止断管道。超时封顶沿用各探针原值
+// （5/10/3/3/10 秒）；输出超 maxBuffer 杀树并置 error，与旧
+// spawnSync ENOBUFS 口径一致（status=null、error 真值）；启动失败
+// 同样 error 真值、status=null，调用方判定不变。stdin 立即 EOF
+// （旧 spawnSync 无 input 同口径）。
+export interface EvalProbeResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  /** 启动失败 / 超时 / 输出超限为 true（旧 spawnSync 的 error 真值口径）。 */
+  error: boolean;
+}
+
+const EVAL_PROBE_KILL_GRACE_MS = 1000;
+
+export function runEvalProbeAsync(
+  file: string,
+  args: string[],
+  opts: { timeoutMs: number; maxBuffer: number; env?: NodeJS.ProcessEnv },
+): Promise<EvalProbeResult> {
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(file, args, {
+        env: opts.env ?? cleanEvalEnv(),
+        windowsHide: true,
+        ...treeSpawnOptions(),
+      });
+    } catch {
+      resolvePromise({ status: null, stdout: '', stderr: '', error: true });
+      return;
+    }
+    registerTrackedProcessTree(child, 'eval-probe');
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let failed = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (status: number | null, error: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolvePromise({
+        status: failed ? null : status,
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+        error: failed || error,
+      });
+    };
+    const killAndFail = (): void => {
+      if (settled || failed) return;
+      failed = true;
+      if (typeof child.pid === 'number') killProcessTreeEscalating(child.pid, EVAL_PROBE_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, EVAL_PROBE_KILL_GRACE_MS);
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === 'number') killProcessTree(child.pid, 'SIGKILL');
+        finish(null, true);
+      }, EVAL_PROBE_KILL_GRACE_MS + 1000);
+    };
+    const timer = setTimeout(killAndFail, opts.timeoutMs);
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      if (isErr) errBytes += chunk.length; else outBytes += chunk.length;
+      if ((isErr ? errBytes : outBytes) > opts.maxBuffer) { killAndFail(); return; }
+      chunks.push(chunk);
+    };
+    child.stdout?.on('data', onData(outChunks, false));
+    child.stderr?.on('data', onData(errChunks, true));
+    child.stdin?.on('error', () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on('error', () => finish(null, true));
+    child.on('close', (code) => finish(code, false));
+  });
+}
+
+async function findExecutable(name: string): Promise<string | null> {
+  const p = await runEvalProbeAsync(name, ['--version'], {
+    timeoutMs: 5000,
     maxBuffer: 64 * 1024, // 第 56 批：显式封顶，不靠默认 1MiB
   });
   if (p.error || p.status !== 0) return null;
-  const locate = spawnSync(
+  const locate = await runEvalProbeAsync(
     process.platform === 'win32' ? 'where' : 'which',
     [name],
-    { encoding: 'utf8', env: cleanEvalEnv(), timeout: 5000, maxBuffer: 64 * 1024 },
+    { timeoutMs: 5000, maxBuffer: 64 * 1024 },
   );
   return locate.status === 0 ? locate.stdout.trim().split(/\r?\n/)[0] ?? null : null;
 }
@@ -109,16 +194,16 @@ export function makeLiveEvalAdapter(
         // API 模型没有 digest，environment 里 modelDigest 恒为 null；
         // 探针只确认助手能跑、目标模型在列表里。
         try {
-          const p = spawnSync(
+          // 第 49 批：此前这一处漏了 env，整份 process.env（含密钥）
+          // 漏进助手进程，与本文件其余 spawn 的 cleanEvalEnv 口径不一致。
+          const p = await runEvalProbeAsync(
             'python3',
             [
               '--',
               helperPath ?? resolveDeepSeekHelperPath(),
               'models',
             ],
-            // 第 49 批：此前这一处漏了 env，整份 process.env（含密钥）
-            // 漏进助手进程，与本文件其余 spawn 的 cleanEvalEnv 口径不一致。
-            { encoding: 'utf8', timeout: 10000, env: cleanEvalEnv(), windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+            { timeoutMs: 10000, maxBuffer: 4 * 1024 * 1024 },
           );
           if (p.error || p.status !== 0) return 'api-model-unavailable';
           const data = JSON.parse(p.stdout) as {
@@ -162,19 +247,15 @@ export function makeLiveEvalAdapter(
         arch: process.arch,
         modelDigest,
         chromium:
-          spawnSync('chromium', ['--version'], {
-            env: cleanEvalEnv(),
-            encoding: 'utf8',
-            timeout: 3000,
+          (await runEvalProbeAsync('chromium', ['--version'], {
+            timeoutMs: 3000,
             maxBuffer: 64 * 1024,
-          }).stdout?.trim() || null,
+          })).stdout.trim() || null,
         node:
-          spawnSync('node', ['--version'], {
-            env: cleanEvalEnv(),
-            encoding: 'utf8',
-            timeout: 3000,
+          (await runEvalProbeAsync('node', ['--version'], {
+            timeoutMs: 3000,
             maxBuffer: 64 * 1024,
-          }).stdout?.trim() || null,
+          })).stdout.trim() || null,
       };
     },
     async preflight(task, c) {
@@ -184,21 +265,21 @@ export function makeLiveEvalAdapter(
       if (task.category === 'code') {
         if (
           process.platform !== 'linux' ||
-          !findExecutable('bwrap') ||
-          !findExecutable('node')
+          !(await findExecutable('bwrap')) ||
+          !(await findExecutable('node'))
         )
           return 'isolated-test-runtime-unavailable';
-        const probe = spawnSync(
+        const probe = await runEvalProbeAsync(
           'bwrap',
           // 与 src/sandbox.ts 的 bwrapBaseArgs 同款：断网时先建 user ns，
           // 否则无特权用户配不了 loopback（"loopback: Failed RTM_NEWADDR"）。
           ['--unshare-user-try', '--ro-bind', '/', '/', '--unshare-net', '--', '/bin/true'],
-          { env: cleanEvalEnv(), timeout: 3000, maxBuffer: 64 * 1024 },
+          { timeoutMs: 3000, maxBuffer: 64 * 1024 },
         );
         if (probe.error || probe.status !== 0)
           return 'isolated-test-runtime-unavailable';
       }
-      if (task.category === 'browser' && !findExecutable('chromium'))
+      if (task.category === 'browser' && !(await findExecutable('chromium')))
         return 'isolated-browser-unavailable';
       return null;
     },
@@ -535,7 +616,7 @@ export async function executeLiveEvalTask(
       checks.push(checkBrowserState(task, state));
     }
     if (task.category === 'code') {
-      const node = findExecutable('node');
+      const node = await findExecutable('node');
       if (!node) throw new Error('test-runtime');
       const marker = randomBytes(16).toString('hex');
       const script =
@@ -550,10 +631,8 @@ export async function executeLiveEvalTask(
         allowNet: false,
         extraRoBinds: [dirname(node)],
       });
-      const test = spawnSync(args[0]!, args.slice(1), {
-        env: cleanEvalEnv(),
-        encoding: 'utf8',
-        timeout: 10000,
+      const test = await runEvalProbeAsync(args[0]!, args.slice(1), {
+        timeoutMs: 10000,
         maxBuffer: 65536,
       });
       checks.push({
