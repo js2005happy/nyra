@@ -239,7 +239,7 @@ test("batch86: vault async 并发 add 不丢条目（目录锁互斥）", async 
   await Promise.all(Array.from({ length: 8 }, (_, i) => vault.addAsync(`KEY_${i}`, `v${i}`)));
   expect(await vault.listNamesAsync()).toEqual(Array.from({ length: 8 }, (_, i) => `KEY_${i}`));
   for (let i = 0; i < 8; i++) expect(await vault.getAsync(`KEY_${i}`)).toBe(`v${i}`);
-});
+}, 90_000); // 同 batch92 锁并发：Windows 慢盘防单测 30s 上限
 
 test("batch86: getCredentialsAsync 静默回 null 口径不变", async () => {
   const home = tmpHome("nyra-b86-cred-");

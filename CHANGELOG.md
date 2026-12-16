@@ -2,7 +2,11 @@
 
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
-## 未发布（2026-11-25）
+## 未发布
+
+- Windows CI 锁并发测试超时修复（2026-12-16，核心侧）：Node CI #1274 ubuntu/mac/budgets 与 binaries #1255 全绿，windows 唯一失败 test-batch92-filelock-async 并发串行 30001ms 超时——第 93 批已给等锁 timeoutMs 60_000，但单测默认 30s 上限先到（windows 慢盘 fsync 高）。该测试显式单测超时 90_000ms，断言与互斥语义不变；同类 8 路并发锁测试（batch86 vault、batch90 kanban、batch91 beads、batch92 契约混合并发）一并显式 90_000ms 防同风险。本地无法真跑 windows，待 CI 实证。工具总数仍 66，未打 tag。
+
+## 0.6.0（2026-12-16）
 
 - 第 93 批：costCaps 锁内 async + 锁迁移 + 同步调用方 + 轮询器账本 + 契约重入 + CI 实证修复（2026-12-16，核心侧）：**① costCaps 锁内同步 IO 改 async + 重复 async 锁迁移**（92 批登记关闭）：pause/resume 三件 Async 版锁内账本读/原子写/审计/镜像全切真 async IO（判定核共用、校验顺序与文案逐字不变）；circles/kanban/teamLease/trustLadder/writeGate/bot-computer/handoverContract 七处重复 async 目录锁迁移 fileLock 双生（锁名/标签/超时不变）。残余：takeoverLedger 叶子模块自带锁（引 fileLock 成环）。**② 同步调用方切 async + 信任阶梯 async 面**（92 批登记关闭）：eval 回归、team 租约、contract 默认 checker、templates 验收、responsibilities complete、optimizer propose（回归账本 async 读）、trust CLI 全切 async；信任阶梯其余函数 Async 双生补齐（promote async 锁内按当前账本重判）。残余：optimizer 提案账本整表读写仍同步、evalLoop 同步 propose 面保留、scheduleCoalescedFsync 同步登记。**③ 守护轮询器账本 Async 双生**（92 批登记关闭）：responsibilities/dream/proactivity/eventTriggers/mailInbox 五账本 Async 双生（解码核共用、损坏口径逐字一致），cli 守护循环轮询读全切。残余：轮询器内部仍有同步账本 IO。**④ 契约门闸 async 重入/读侧**（92 批登记推进）：async 重入 ALS 检测立即明示不可重入（此前等满 10 秒超时，行为变化）、兄弟并发不误判；损坏备份 rename 前指纹比对、并发新账本不误 rename。残余：指纹→rename 极小窗口。**⑤ CI 实证修复**（82–92 批 head 6813c67 Node CI #1269/binaries #1250 真实失败）：损坏备份名毫秒撞名覆盖——全仓 `.corrupt-<时间戳>` 加 pid+随机后缀（79 文件）；mac 电脑账本并发测试依赖宿主内存改显式 systemMemoryMb；windows FIFO 票据 basename、batch86 清单反斜杠归一、filelock 并发等锁显式 60s。本地无法真跑 windows/mac，待 CI 实证。代理 fail-closed 默认不改、仍待机主决定，浏览器出口代理默认关不改，token 落盘未做，同步版不删；发行版版本号待机主选（v0.6.0/v0.5.16），本批不升版本、不打 tag。**不新增模型工具，工具总数仍 66**。文档：docs/governance.md 第 93 批一节。测试：新增 test-batch93 四文件 20 项，batch86/88/92 守卫口径随迁移与 CI 修复更新，无新墙钟上界（batch33 清单不变）；tsc 0 错；全量 6308 通过 / 4 跳过 / 0 失败（6312 项，561 文件，--parallel=2；基线第 92 批 6284 通过，本批多 20 项、首轮 5 失败为守卫口径未随迁移更新与 CI 同类问题，修复后全绿）。本批只改核心源码、测试与文档，没有打 tag、没有发 Release、没有动 releases/latest；桌面/手机打包版本号没动。
 

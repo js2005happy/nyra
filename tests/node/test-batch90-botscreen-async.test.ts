@@ -224,7 +224,7 @@ test("batch90: kanban 并发 async 建任务不丢（目录锁串行化）", asy
   expect(new Set(created.map((t) => t.id)).size).toBe(8);
   expect((await listKanbanTasksAsync(home)).length).toBe(8);
   expect(existsSync(join(home, ".kanban-ledger.lock"))).toBe(false);
-});
+}, 90_000); // 同 batch92 锁并发：Windows 慢盘防单测 30s 上限
 
 test("batch90: kanban stale 锁自动回收（死 pid owner）", async () => {
   const home = tmpHome("nyra-b90-kb-stale-");

@@ -6,7 +6,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const VERSION = "0.5.15";
+export const VERSION = "0.6.0";
 
 /**
  * Nyra 数据目录：NYRA_HOME > ~/.nyra。

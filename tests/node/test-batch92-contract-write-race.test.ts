@@ -134,7 +134,7 @@ test("batch92: sync/async 混合并发不丢更新（同步面明示放弃后重
     expect(audit.length).toBe(9);
     expect(loadHandoverContractStore(home).contracts.length).toBe(9);
   } finally { rmSync(home, { recursive: true, force: true }); }
-});
+}, 90_000); // 同 batch92 锁并发：Windows 慢盘防单测 30s 上限
 
 test("batch92: check 同步面与 async 面串行，轮次不重叠、attempt 不丢", async () => {
   const home = tmpHome("nyra-b92-check-");

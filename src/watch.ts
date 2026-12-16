@@ -363,7 +363,7 @@ fetchText?: (url: string) => Promise<WatchContent>;
 readFile?: (path: string) => WatchContent;
 }
 
-const UA = "Nyra/0.5.15 (watch)";
+const UA = "Nyra/0.6.0 (watch)";
 
 // 第 50 批：监测目标是机主登记点名的（盯路由器/内网页面是合法场景），
 // 起跳放行私网，但云元数据永不放行、重定向每一跳按公网复检、正文封顶 5MB。

@@ -209,7 +209,7 @@ test("batch92: withFileLockAsync 返回值/抛错释放/临界区内 await 仍�
   } finally {
     cleanup(home);
   }
-});
+}, 90_000); // Windows CI 慢盘 fsync 高：8 路串行等锁可超默认单测 30s（CI #1274 实证）
 
 test("batch92: costCaps Async 三件等锁不阻塞、与同步版同一把 cost-pauses 锁", async () => {
   const home = tmpHome("nyra-b92-caps-");
