@@ -383,9 +383,11 @@ export function runWithGateLease<T>(lease: GateLease, fn: () => Promise<T>): Pro
 
 /**
  * 第 68 批：闸外根路径直调 provider 的入口层包法——整段操作取一格，
- * fn 结束（成功/抛错）都释放。只许在根入口用：已借格的树内路径
- * （reviewer/judge/hook/multi_model/autoCompact 等）再 acquire 会
- * 自我排队甚至死锁，绝不能包。排队满时 acquire 抛
+ * fn 结束（成功/抛错）都释放。第 74 批借格语义落地后，树内路径
+ * （reviewer/judge/smart 评审，第 76 批已中央包本 helper）在根格
+ * 作用域内 acquire 借格、不另占，上限=1 不互等；但没有作用域时
+ * 同上下文二次 acquire 仍是兄弟根任务照常排队——调用方须确保根
+ * 入口经 runWithGateLease / 本 helper 建立作用域。排队满时 acquire 抛
  * AgentGateBusyError，由各入口按自己的语义收（规划失败/跳过标记/
  * 回落等），这里不吞。signal 可省略（不传或传 null 都不挂取消）。
  * 第 69 批：手动 compact（CLI /compact、--compact、compactSessionFile）

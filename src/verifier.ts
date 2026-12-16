@@ -23,6 +23,7 @@
 // reviewQueue 的 VerificationStatus 类型（type-only，编译期抹掉，无循环）。
 // 事件字段见 runs.ts 的 verifier_verdict / verifier_rework。
 import { existsSync } from "node:fs";
+import { AgentGateBusyError, type GateClass } from "./agentGate.ts";
 import { join } from "node:path";
 import { loadConfig, resolveHome, resolveProvider, saveConfig } from "./config.ts";
 import { Provider } from "./providers.ts";
@@ -329,6 +330,8 @@ export async function verifyOutput(opts: {
   config: Record<string, unknown>;
   input: VerifierInput;
   runner?: ReviewerLike | null;
+  /** 第 76 批：验收模型调用的闸分档（树内借格忽略）；不传默认 background。 */
+  gateClass?: GateClass;
 }): Promise<VerifierVerdict> {
   const cfg = verifierConfig(opts.config);
   const at = nowIso();
@@ -396,7 +399,24 @@ export async function verifyOutput(opts: {
       at,
     };
   }
-  const reviewed = await reviewWithReviewer(opts.runner, buildVerifierMessages(opts.input, checks, cfg.rules), { timeout: 60 });
+  let reviewed: { decision: "ALLOW" | "BLOCK"; reason: string } | null;
+  try {
+    reviewed = await reviewWithReviewer(opts.runner, buildVerifierMessages(opts.input, checks, cfg.rules),
+      { timeout: 60, ...(opts.gateClass ? { gateClass: opts.gateClass } : {}) });
+  } catch (err) {
+    if (err instanceof AgentGateBusyError) {
+      return {
+        status: "not-verified",
+        method: null,
+        source: "unavailable",
+        reason: `并发闸已满，验收模型调用被拒绝，fail-closed：未验收，不得合并：${err.message}`,
+        verifierModel: modelName,
+        checks,
+        at,
+      };
+    }
+    throw err;
+  }
   if (!reviewed) {
     return {
       status: "not-verified",

@@ -32,6 +32,7 @@
 // 靠类型擦除也走得通，但这里刻意保持单向依赖：judge 只依赖 config、
 // reviewer 的工具集与模型解析、providers）。事件落盘由调用方经
 // ctx.onEvent / RunStore 做。
+import { AgentGateBusyError, withGateSlot, type GateClass } from "./agentGate.ts";
 import { resolveProvider, resolveHome } from "./config.ts";
 import { DEFAULT_REVIEWED_TOOLS, resolveReviewerModel, type ReviewerLike } from "./reviewer.ts";
 import { Provider } from "./providers.ts";
@@ -232,14 +233,19 @@ export function parseJudgeOutput(text: string): { riskScore: number; evidence: s
 export async function judgeWithModel(
   runner: ReviewerLike,
   messages: Record<string, unknown>[],
-  opts?: { timeout?: number },
+  opts?: { timeout?: number; gateClass?: GateClass },
 ): Promise<{ riskScore: number; evidence: string[]; reason: string } | null> {
   try {
-    const response = await runner.chat(messages, null, opts?.timeout ?? 60);
+    // 第 76 批：与 reviewer 同口径中央入闸——树内借格、树外（CLI
+    // judge check）取格，分档不传默认 background；闸满抛
+    // AgentGateBusyError 穿透给入口收成 deny（fail-closed）。
+    const response = await withGateSlot(opts?.gateClass ?? "background", null, () =>
+      runner.chat(messages, null, opts?.timeout ?? 60));
     const content = ((response.choices as Record<string, unknown>[])?.[0]?.message as Record<string, unknown>)?.content;
     if (typeof content !== "string") return null;
     return parseJudgeOutput(content);
-  } catch {
+  } catch (err) {
+    if (err instanceof AgentGateBusyError) throw err;
     return null;
   }
 }
@@ -259,6 +265,8 @@ export async function judgeToolCall(opts: {
   runner?: ReviewerLike | null | undefined;
   /** 读红线账本的 home（本模块不直接用，留给调用方按审查层同款口径传）。 */
   home?: string | null;
+  /** 第 76 批：树外调用的闸分档（树内借格忽略）；不传默认 background。 */
+  gateClass?: GateClass;
 }): Promise<JudgeResult> {
   const cfg = judgeConfig(opts.config);
   if (!cfg.enabled) {
@@ -280,15 +288,31 @@ export async function judgeToolCall(opts: {
       source: "unavailable",
     };
   }
-  const scored = await judgeWithModel(
-    opts.runner,
-    buildJudgeMessages({
-      task: opts.task ?? "",
-      recentMessages: opts.recentMessages ?? [],
-      tool: opts.tool,
-      args: opts.args,
-    }),
-  );
+  let scored: { riskScore: number; evidence: string[]; reason: string } | null;
+  try {
+    scored = await judgeWithModel(
+      opts.runner,
+      buildJudgeMessages({
+        task: opts.task ?? "",
+        recentMessages: opts.recentMessages ?? [],
+        tool: opts.tool,
+        args: opts.args,
+      }),
+      { ...(opts.gateClass ? { gateClass: opts.gateClass } : {}) },
+    );
+  } catch (err) {
+    if (err instanceof AgentGateBusyError) {
+      return {
+        verdict: "deny",
+        riskScore: 100,
+        evidence: [],
+        reason: `并发闸已满，judge 模型调用被拒绝，打分失败即拒绝（fail-closed）：${err.message}`,
+        judgeModel: modelName,
+        source: "unavailable",
+      };
+    }
+    throw err;
+  }
   if (!scored) {
     return {
       verdict: "deny",

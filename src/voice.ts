@@ -19,8 +19,11 @@ import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree,
 import { loadConfig, saveConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
 import type { ProviderLike } from "./providers.ts";
-import { formatBytes } from "./bot/attachments.ts";
-import { getRealtimeVoiceProvider, listRealtimeVoiceProviders, resolveRealtimeVoiceProviderName } from "./realtimeVoice.ts";
+// 第 76 批：只为 formatBytes 不再静态拉 bot/attachments 整模块，改拉零依赖叶子。
+import { formatBytes } from "./bot/formatBytes.ts";
+// 第 76 批：realtimeVoice 只在 handleVoice 的 realtime 分支用，改动态
+// import 首用才载，不进 gateway 冷启动闭包（注册表在模块内，动态载入
+// 同一实例、local 服务商注册副作用不变）。
 import { scrubSecretText } from "./secretScrub.ts";
 import { checkDiskWatermark, limitFromEnv, pruneVoiceFiles } from "./resourceLimits.ts";
 
@@ -833,6 +836,8 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
   }
   // 第 1 批 G-P1-36：实时语音服务商管理（只改配置 + 列注册表，不接新服务）。
   if (cmd === "realtime") {
+    const { getRealtimeVoiceProvider, listRealtimeVoiceProviders, resolveRealtimeVoiceProviderName } =
+      await import("./realtimeVoice.ts");
     const sub = argv[1];
     if (sub === "list") {
       const providers = listRealtimeVoiceProviders();

@@ -31,7 +31,7 @@ import { validateToolCallArgs } from "./toolStrict.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 import { registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import { McpAnswerBudgetError, answerBudgetLimits, mcpDispatchQueueLimit, releaseAnswer, tryAdmitAnswer, tryAdmitWrite, writeWeight, type McpAnswerTier, type McpWriteTool } from "./mcpAnswerBudget.ts";
-import { AgentGateBusyError } from "./agentGate.ts";
+import { AgentGateBusyError, type GateClass } from "./agentGate.ts";
 import { withFileLock } from "./fileLock.ts";
 import { resolvePricing } from "./cost.ts";
 import { answerUsageFromError, answerUsageFromSummary, recordAnswerUsage, type McpAnswerUsage } from "./mcpAnswerUsage.ts";
@@ -1537,6 +1537,8 @@ export async function reviewMcpServerAction(opts: {
   args: Record<string, unknown>;
   task?: string;
   runner?: ReviewerLike | null | undefined;
+  /** 第 76 批：审查调用的闸分档；不传默认 background（绝不默认 owner）。 */
+  gateClass?: GateClass;
 }): Promise<ReviewVerdict> {
   if (reviewerEnabled(opts.config) !== true) {
     return {
@@ -1561,6 +1563,7 @@ export async function reviewMcpServerAction(opts: {
     args: opts.args,
     task: opts.task ?? "",
     runner,
+    ...(opts.gateClass ? { gateClass: opts.gateClass } : {}),
   });
 }
 
@@ -1810,7 +1813,7 @@ export class NyraMcpServer {
   }
 
   /** 写操作审查门：结论（放行与拦截都）另记一条 reviewer_verdict 事件。 */
-  private async reviewWrite(action: McpServerWriteAction, args: Record<string, unknown>, task: string): Promise<ReviewVerdict> {
+  private async reviewWrite(action: McpServerWriteAction, args: Record<string, unknown>, task: string, callerClass?: McpAnswerTier): Promise<ReviewVerdict> {
     const verdict = await reviewMcpServerAction({
       config: this.ctx.config,
       home: this.ctx.home,
@@ -1818,6 +1821,10 @@ export class NyraMcpServer {
       args,
       task,
       runner: this.ctx.reviewerRunner ? this.ctx.reviewerRunner() : undefined,
+      // 第 76 批：审查调用按调用方分档入闸——owner 档 owner，
+      // device/grant/未标档一律 background（有界排队、机主保留格
+      // 兜底），闸满 BLOCK fail-closed。
+      gateClass: callerClass === "owner" ? "owner" : "background",
     });
     try {
       this.appendRunEvent("reviewer_verdict", {
@@ -1903,7 +1910,7 @@ export class NyraMcpServer {
     if (text.length > 2000) throw new McpProtocolError(-32602, "add_memory 的 text 最多 2000 字");
     const budgetError = this.admitWrite("add_memory", caller, callerClass);
     if (budgetError) return { text: budgetError.message, reviewerDecision: "", budgetError };
-    const verdict = await this.reviewWrite("mcp_server_add_memory", args, text.trim().slice(0, 200));
+    const verdict = await this.reviewWrite("mcp_server_add_memory", args, text.trim().slice(0, 200), callerClass);
     if (verdict.decision === "BLOCK") {
       return { text: `独立审查拦截了本次写入：${verdict.reason}`, reviewerDecision: "BLOCK" };
     }
@@ -1920,7 +1927,7 @@ export class NyraMcpServer {
     if (sessionId.length > 128) throw new McpProtocolError(-32602, "forget_session 的 session_id 最多 128 字");
     const budgetError = this.admitWrite("forget_session", caller, callerClass);
     if (budgetError) return { text: budgetError.message, reviewerDecision: "", budgetError };
-    const verdict = await this.reviewWrite("mcp_server_forget_session", args, `删除会话 ${sessionId.trim()} 的记忆`);
+    const verdict = await this.reviewWrite("mcp_server_forget_session", args, `删除会话 ${sessionId.trim()} 的记忆`, callerClass);
     if (verdict.decision === "BLOCK") {
       return { text: `独立审查拦截了本次删除：${verdict.reason}`, reviewerDecision: "BLOCK" };
     }
@@ -1945,7 +1952,7 @@ export class NyraMcpServer {
     if (queueFullText) return { text: queueFullText, reviewerDecision: "", runId: "", queueFull: true };
     const budgetError = this.admitWrite("dispatch_task", caller, callerClass);
     if (budgetError) return { text: budgetError.message, reviewerDecision: "", runId: "", budgetError };
-    const verdict = await this.reviewWrite("mcp_server_dispatch_task", args, task.trim().slice(0, 200));
+    const verdict = await this.reviewWrite("mcp_server_dispatch_task", args, task.trim().slice(0, 200), callerClass);
     if (verdict.decision === "BLOCK") {
       return { text: `独立审查拦截了本次派发：${verdict.reason}`, reviewerDecision: "BLOCK", runId: "" };
     }

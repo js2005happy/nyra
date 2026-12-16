@@ -157,6 +157,9 @@ export async function reviewPeerAction(opts: {
       args: opts.args,
       task: opts.task?? "",
       runner,
+      // 第 76 批：对端写门审查按 peer 档入闸（不排队、子顶封顶，
+      // 闸满 BLOCK fail-closed），不占机主保留格。
+      gateClass: "peer",
     });
 }
 

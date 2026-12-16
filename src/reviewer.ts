@@ -33,6 +33,7 @@
 // 本模块不 import tools.ts / runs.ts（tools.ts import 本模块，循环 import
 // 靠类型擦除也走得通，但这里刻意保持单向依赖：reviewer 只依赖 config 与
 // providers）。事件落盘由调用方经 ctx.onEvent / RunStore 做。
+import { AgentGateBusyError, withGateSlot, type GateClass } from "./agentGate.ts";
 import { loadConfig, resolveProvider, resolveHome } from "./config.ts";
 import { businessActionForTool, resolveRedlineTier } from "./businessRedlines.ts";
 import { resolveSoulAgentId, reviewSoulInvariant } from "./soul.ts";
@@ -393,14 +394,24 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
   export async function reviewWithReviewer(
     runner: ReviewerLike,
     messages: Record<string, unknown>[],
-    opts?: { timeout?: number },
+    opts?: { timeout?: number; gateClass?: GateClass },
   ): Promise<{ decision: ReviewDecision; reason: string } | null> {
     try {
-      const response = await runner.chat(messages, null, opts?.timeout ?? 60);
+      // 第 76 批（68 批登记关闭）：审查模型调用中央入 agentGate。
+      // 树内调用（tools 审查门）在根格作用域内借格、不另占（74 批
+      // 借格语义，上限=1 不互等）；树外入口（CLI check、市场/peer/
+      // MCP 写门、巡查复核）此前直调 provider 不入闸，现整段取一格。
+      // 分档由调用方传（peer 写门传 peer、CLI check 传 owner），
+      // 不传默认 background——绝不默认 owner。闸满/排队满抛
+      // AgentGateBusyError 穿透给入口收成 BLOCK（fail-closed，
+      // 不静默放行）；其余出错仍返回 null 走既有拦截口径。
+      const response = await withGateSlot(opts?.gateClass ?? "background", null, () =>
+        runner.chat(messages, null, opts?.timeout ?? 60));
       const content = ((response.choices as Record<string, unknown>[])?.[0]?.message as Record<string, unknown>)?.content;
       if (typeof content !== "string") return null;
       return parseReviewerOutput(content);
-    } catch {
+    } catch (err) {
+      if (err instanceof AgentGateBusyError) throw err;
       return null;
     }
   }
@@ -421,6 +432,8 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
       home?: string | null;
       /** 缺口 28：当前运行用的 Soul；不传时按 config.soul.agent 解析，默认 "default"。 */
       soulAgent?: string | null;
+      /** 第 76 批：树外调用的闸分档（树内借格忽略）；不传默认 background。 */
+      gateClass?: GateClass;
     }): Promise<ReviewVerdict> {
     const cfg = reviewerConfig(opts.config);
     if (!cfg.enabled) {
@@ -488,16 +501,30 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
         source: "unavailable",
       };
     }
-    const reviewed = await reviewWithReviewer(
-      opts.runner,
-      buildReviewMessages({
-          task: opts.task ?? "",
-          recentMessages: opts.recentMessages ?? [],
-          tool: opts.tool,
-          args: opts.args,
-          rules: cfg.rules,
-        }),
-    );
+    let reviewed: { decision: ReviewDecision; reason: string } | null;
+    try {
+      reviewed = await reviewWithReviewer(
+        opts.runner,
+        buildReviewMessages({
+            task: opts.task ?? "",
+            recentMessages: opts.recentMessages ?? [],
+            tool: opts.tool,
+            args: opts.args,
+            rules: cfg.rules,
+          }),
+        { ...(opts.gateClass ? { gateClass: opts.gateClass } : {}) },
+      );
+    } catch (err) {
+      if (err instanceof AgentGateBusyError) {
+        return {
+          decision: "BLOCK",
+          reason: `并发闸已满，审查模型调用被拒绝，审查失败即拦截（fail-closed）：${err.message}`,
+          reviewerModel: modelName,
+          source: "unavailable",
+        };
+      }
+      throw err;
+    }
     if (!reviewed) {
       return {
         decision: "BLOCK",
@@ -528,6 +555,8 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
       hasFindings: boolean;
       home?: string;
       runner?: ReviewerLike | null;
+      /** 第 76 批：树外调用的闸分档；不传默认 background（巡查本就是后台）。 */
+      gateClass?: GateClass;
     }): Promise<ReviewVerdict> {
     const cfg = reviewerConfig(opts.config);
     if (!cfg.enabled) {
@@ -544,10 +573,24 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
         source: "unavailable",
       };
     }
-    const reviewed = await reviewWithReviewer(
-      runner,
-      buildPatrolReviewMessages({ goal: opts.goal, output: opts.output, hasFindings: opts.hasFindings }),
-    );
+    let reviewed: { decision: ReviewDecision; reason: string } | null;
+    try {
+      reviewed = await reviewWithReviewer(
+        runner,
+        buildPatrolReviewMessages({ goal: opts.goal, output: opts.output, hasFindings: opts.hasFindings }),
+        { ...(opts.gateClass ? { gateClass: opts.gateClass } : {}) },
+      );
+    } catch (err) {
+      if (err instanceof AgentGateBusyError) {
+        return {
+          decision: "BLOCK",
+          reason: `并发闸已满，巡查复核调用被拒绝，按“有发现”处理（fail-closed）：${err.message}`,
+          reviewerModel: modelName,
+          source: "unavailable",
+        };
+      }
+      throw err;
+    }
     if (!reviewed) {
       return {
         decision: "BLOCK",

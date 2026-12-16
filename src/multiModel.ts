@@ -1,8 +1,107 @@
 // src/multiModel.ts — 多模型调研，与 Python 版 nyra/multi_model.py 同语义。
 // 并行问多模型、综合共识/分歧/独特观点三节；失败的模型只记录、不兜底、不拖垮其他模型。
 import { CliProvider, Provider, type ProviderLike } from "./providers.ts";
+import { limitFromEnv } from "./resourceLimits.ts";
 
 export const MAX_MODELS = 5;
+
+// 第 76 批（68 批登记关闭）：multi_model 树内一次并行 ≤5 个 provider
+// 调用、综合再 1 个，此前只有单次 research 的宽度上限——多棵任务树
+// 同时调研时 provider 调用数是 树数×5，没人封顶（agentGate 只按
+// 任务树计格，一棵树借一格）。现加进程内全局信号量：同时在途的
+// multi_model provider 调用默认 ≤10（NYRA_LIMIT_MULTI_MODEL_CALLS，
+// 1–64），等待队列默认 ≤40（NYRA_LIMIT_MULTI_MODEL_QUEUE，0–500；
+// 0=不排队、超限直接记该模型失败）。排队等待计入本次 research 的
+// 共享截止时间：等到截止还没拿到名额的模型记失败（不拖垮其他
+// 模型，与既有失败语义一致），拿到名额后 provider 超时只剩截止前
+// 的剩余时间。FIFO 放行，不插队。跨进程仍各一份（与 agentGate
+// 进程内口径一致，租约不覆盖 provider 调用层）。
+interface MultiModelWaiter {
+  settled: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  grant: () => void;
+  fail: (err: Error) => void;
+}
+let multiModelActive = 0;
+const multiModelQueue: MultiModelWaiter[] = [];
+
+export function multiModelCallStats(): { active: number; queued: number; cap: number; queueMax: number } {
+  return {
+    active: multiModelActive,
+    queued: multiModelQueue.length,
+    cap: limitFromEnv("MULTI_MODEL_CALLS", 10, 1, 64),
+    queueMax: limitFromEnv("MULTI_MODEL_QUEUE", 40, 0, 500),
+  };
+}
+
+function pumpMultiModelQueue(): void {
+  const cap = limitFromEnv("MULTI_MODEL_CALLS", 10, 1, 64);
+  while (multiModelActive < cap && multiModelQueue.length > 0) {
+    const waiter = multiModelQueue.shift()!;
+    if (waiter.settled) continue;
+    waiter.settled = true;
+    if (waiter.timer) clearTimeout(waiter.timer);
+    multiModelActive += 1;
+    waiter.grant();
+  }
+}
+
+async function acquireMultiModelSlot(deadlineMs: number): Promise<void> {
+  const cap = limitFromEnv("MULTI_MODEL_CALLS", 10, 1, 64);
+  if (multiModelQueue.length === 0 && multiModelActive < cap) {
+    multiModelActive += 1;
+    return;
+  }
+  const queueMax = limitFromEnv("MULTI_MODEL_QUEUE", 40, 0, 500);
+  if (multiModelQueue.length >= queueMax) {
+    throw new Error(
+      `多模型并发排队已满（等待上限 ${queueMax}，同时调用上限 ${cap}）：本次模型调用被拒绝，稍后再试；上限可调 NYRA_LIMIT_MULTI_MODEL_QUEUE / NYRA_LIMIT_MULTI_MODEL_CALLS`,
+    );
+  }
+  await new Promise<void>((resolve, reject) => {
+    const waiter: MultiModelWaiter = {
+      settled: false,
+      timer: null,
+      grant: resolve,
+      fail: reject,
+    };
+    const waitMs = deadlineMs - Date.now();
+    if (waitMs <= 0) {
+      reject(new Error("多模型并发等待超时：截止时间前没拿到调用名额，本次模型调用记失败"));
+      return;
+    }
+    waiter.timer = setTimeout(() => {
+      if (waiter.settled) return;
+      waiter.settled = true;
+      const idx = multiModelQueue.indexOf(waiter);
+      if (idx >= 0) multiModelQueue.splice(idx, 1);
+      reject(new Error("多模型并发等待超时：截止时间前没拿到调用名额，本次模型调用记失败"));
+    }, waitMs);
+    if (typeof waiter.timer.unref === "function") waiter.timer.unref();
+    multiModelQueue.push(waiter);
+    // env 现读可能已放宽 cap：入队后泵一次，FIFO 序放行（含自己）。
+    pumpMultiModelQueue();
+  });
+}
+
+function releaseMultiModelSlot(): void {
+  multiModelActive = Math.max(0, multiModelActive - 1);
+  pumpMultiModelQueue();
+}
+
+/** 在全局名额内跑一次 provider 调用；排队/超限抛错由调用方记模型失败。 */
+async function withMultiModelSlot<T>(deadlineMs: number, fn: (remainingSeconds: number) => Promise<T>): Promise<T> {
+  await acquireMultiModelSlot(deadlineMs);
+  try {
+    const remaining = (deadlineMs - Date.now()) / 1000;
+    if (remaining <= 0) {
+      throw new Error("多模型并发等待超时：截止时间前没拿到调用名额，本次模型调用记失败");
+    }
+    return await fn(remaining);
+  } finally {
+    releaseMultiModelSlot();
+  }
+}
 
 export const SYNTHESIS_INSTRUCTIONS =
   "以下是多个模型对同一问题的独立回答，每份都已注明来源模型，" +
@@ -138,11 +237,19 @@ export async function research(
   const deadline = Date.now() + timeout * 1000;
   await Promise.all(slots.map(async (slot) => {
     if (!slot.provider) return;
-    const remaining = Math.max(1, (deadline - Date.now()) / 1000);
-    const [answer, usage, error] = await callProvider(slot.provider, messages, remaining);
-    slot.answer = answer;
-    slot.usage = usage;
-    slot.error = error;
+    const provider = slot.provider;
+    try {
+      const [answer, usage, error] = await withMultiModelSlot(deadline, (remaining) =>
+        callProvider(provider, messages, remaining));
+      slot.answer = answer;
+      slot.usage = usage;
+      slot.error = error;
+    } catch (exc: unknown) {
+      // 名额排队满/等待超时：只记这个模型失败，不拖垮其他模型。
+      slot.answer = null;
+      slot.usage = null;
+      slot.error = exc instanceof Error ? exc.message : String(exc);
+    }
   }));
 
   const results: ResearchResult[] = slots.map(({ model, answer, error, usage }) => ({ model, answer, error, usage }));
@@ -155,7 +262,9 @@ export async function research(
       const provider = factory(name, model);
       const label = `${provider.name}:${provider.model}`;
       const synthPrompt = buildSynthesisPrompt(prompt, results);
-      const [answer, , error] = await callProvider(provider, [{ role: "user", content: synthPrompt }], timeout);
+      // 综合调用同样占全局名额（自己的 timeout 截止，排队计入）。
+      const [answer, , error] = await withMultiModelSlot(Date.now() + timeout * 1000, (remaining) =>
+        callProvider(provider, [{ role: "user", content: synthPrompt }], remaining));
       if (error !== null) synthesisError = `综合调用失败（${label}）：${error}`;
       else synthesis = answer;
     } catch (exc: unknown) {

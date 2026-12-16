@@ -106,11 +106,12 @@ export class JobObjectNetworkDeniedError extends Error {
 //
 // 口径来源：shell 工具 src/tools.ts 的同名函数（74 批登记 execDaemon 分支
 // 缺这道拦截、且 daemon 引 tools.ts 会把整个工具层拖进来、边界倒置）。
-// 本批文件所有权不含 tools.ts，故判定逻辑在此落一份、execDaemon 与
-// runner 共用；tools.ts 那份暂保留，两份靠
-// tests/node/test-batch75-jobobject-net.test.ts 的 parity 用例锁同口径
-// （工具集、回环豁免、certutil 特例、拒绝文案逐字一致），改一处必须改
-// 另一处并过 parity。后续批次宜让 tools.ts 改引本模块、删掉副本。
+// 第 75 批判定逻辑在此落地、execDaemon 与 runner 共用，当时 tools.ts 那份
+// 暂保留、两份靠 parity 用例锁同口径；第 76 批 tools.ts 改引本模块并删掉
+// 副本（本模块不 import tools.ts，无循环 import），此处为唯一实现，
+// tools.ts 只留 re-export 保既有 import 路径。守卫见
+// tests/node/test-batch76-jobobject-net-dedup.test.ts（副本已删的源码断言
+// + 同一函数引用 + 行为/文案不变），75 批 parity 语料继续过。
 const JOBOBJECT_NETWORK_TOOLS = new Set([
   "curl", "wget", "nc", "ncat", "bitsadmin", "certutil",
   "invoke-webrequest", "iwr", "invoke-restmethod", "irm",

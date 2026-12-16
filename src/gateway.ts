@@ -62,6 +62,17 @@ import { McpCostTracker, estimateToolCost, costLimitUsd } from "./mcpCost.ts";
 import { DeviceRegistry, defaultDevicesPath, startDiscoveryResponder, PairingError } from "./pairing.ts";
 import { FullModeRequests } from "./fullModeRequests.ts";
 import { summarizeLastTurn, type TurnSummary } from "./turnSummary.ts";
+// 第 76 批评估（bot/team/voice←agent 链）：hitl/chiefGroup/groups/team
+// 保持静态——同步契约点名：send() 同步 fail-closed 转人工检查（hitl，
+// 未预载无安全降级形）、sessionsView() 同步 member_sessions 归组 +
+// groupEvents 字段初始化（chiefGroup，listChiefRuns 还带符号链接拒绝与
+// 损坏备份副作用，不可内联复制）、构造器同步 new GroupStore（groups）、
+// team 经 agent/writeGate/chiefGroup 多父静态拉入（单切 gateway 边闭包
+// 零收益）。voice 经 agent 静态拉入；其 bot/attachments 边已拆叶子。
+// team 的 handover 专属链（bot/computer+binding、handoverContract、
+// beads 共约 88KiB）只为同步 handover API 进闭包，gateway/agent 运行
+// 时不调用；拆它须把 handover 迁出 team.ts 并改导入方（handoverCli 与
+// 既有测试），超出本批文件范围，登记后续。
 import { activeHandoffForSession, isBotMutedForSession } from "./hitl.ts";
 import { GroupStore, type BotConfig, type RoomMessage } from "./groups.ts";
 import {
@@ -1004,6 +1015,9 @@ export class Gateway {
       reviewer: this.reviewer(),
       reviewerModelName: smartApprovalConfig(this.config).reviewer_model ?? smartApprovalConfig(this.config).reviewer_provider ?? null,
       home: this.home,
+      // 第 76 批：网关会话是机主本人回合，评审模型调用走 owner 档
+      // （树内借格、树外占机主保留格），不与后台任务抢 background 队列。
+      gateClass: "owner",
     });
     if (decision.verdict === "DENY") {
       this.record(run, "approval_result", { tool, approved: false, always: false, timeout: false, tier: decision.tier, reason: decision.reason });

@@ -1553,6 +1553,7 @@ async function handleReviewer(argv: string[]): Promise<number> {
           config: { ...config, reviewer: { ...cfg, enabled: true } },
           tool, args, task: get("--task") ?? "", recentMessages: [],
           runner: buildReviewerRunner(config, home),
+          gateClass: "owner", // 第 76 批：机主本人在 CLI 试运行，按 owner 档入闸
         });
       if (!cfg.enabled) process.stdout.write("（审查层当前未开启，以下是开启后的试运行结果）\n");
       process.stdout.write(`审查结论：${verdict.decision}（${verdict.source}）\n原因：${verdict.reason}\n审查模型：${verdict.reviewerModel ?? "—"}\n`);
@@ -1651,6 +1652,7 @@ async function handleJudge(argv: string[]): Promise<number> {
           config: { ...config, judge: { ...cfg, enabled: true } },
           tool, args, task: get("--task") ?? "", recentMessages: [],
           runner: buildJudgeRunner(config, home),
+          gateClass: "owner", // 第 76 批：同 reviewer check，机主试运行按 owner 档
         });
       if (!cfg.enabled) process.stdout.write("（judge 当前未开启，以下是开启后的试运行结果）\n");
       process.stdout.write(`judge 结论：${verdict.verdict}（风险 ${verdict.riskScore} 分，${verdict.source}）\n证据：${verdict.evidence.length ? verdict.evidence.join("；") : "（无）"}\n原因：${verdict.reason}\njudge 模型：${verdict.judgeModel ?? "—"}\n`);

@@ -25,7 +25,7 @@ import { saveSkillFile, loadSkills, readSkillBody, type Skill } from "./skills.t
 import { evaluate, parseRules, matchPathGlob, type RuleSet } from "./permissionRules.ts";
 import { RuleStore, SessionRules, suggestionFor, rejectionMessage, formatPrefix, type ApprovalDecision, type ApprovalRule } from "./approvalRules.ts";
 import { runSeatbelt, SeatbeltUnavailableError } from "./seatbelt.ts";
-import { runWindowsSandboxed, WindowsSandboxUnavailableError } from "./windowsSandbox.ts";
+import { runWindowsSandboxed, WindowsSandboxUnavailableError, checkJobObjectNetworkDenied } from "./windowsSandbox.ts";
 import { EvidenceStore } from "./evidence.ts";
 import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import type { GmailTransport } from "./connectors/gmail.ts";
@@ -2042,71 +2042,14 @@ export function checkShellDenied(command: string, workdir?: string): string | nu
   return null;
 }
 
-// ---- Job Object 后端断网时的工具级网络拦截 ----
-// Job Object 没有 OS 级网络隔离（cmd.exe 能直接联网），allowNet=false 时
-// 在工具级拦掉已知联网工具。localhost/127.0.0.1 回环豁免（bwrap/Seatbelt
-// 的断网 profile 同样只放回环）。只在 jobobject 分支调用；bwrap/Seatbelt
-// 由 OS 层断网，不走这里。诚实边界：这是命令名黑名单，不是内核级拦截——
-// 改名、换工具、编码命令都能绕过，文档里写明；真正的 OS 级网络隔离要等
-// AppContainer 后端（本批不做）。
-const JOBOBJECT_NETWORK_TOOLS = new Set([
-  "curl", "wget", "nc", "ncat", "bitsadmin", "certutil",
-  "invoke-webrequest", "iwr", "invoke-restmethod", "irm",
-  "start-bitstransfer",
-]);
-
-function jobobjectNetworkToolName(token: string): string | null {
-  const base = token.split(/[/\\]/).pop() ?? token;
-  const name = base.toLowerCase().replace(/\.exe$/, "");
-  return JOBOBJECT_NETWORK_TOOLS.has(name) ? name : null;
-}
-
-function isLocalhostTarget(token: string): boolean {
-  const t = token.toLowerCase().replace(/^https?:\/\//, "").replace(/^\[/, "").replace(/\]$/, "");
-  const host = t.split(/[/:?]/)[0]!;
-  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost");
-}
-
-/** Job Object + 断网时拦掉联网工具；放行时返回 null。localhost 回环豁免。 */
-export function checkJobObjectNetworkDenied(command: string): string | null {
-  const tokenRe = /(?:[^\s;&|<>()"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+|[;&|<>()]/g;
-  const rawTokens = command.match(tokenRe) ?? [];
-  const tokens = rawTokens.map((t) =>
-    t.length >= 2 && t[0] === t[t.length - 1] && (t[0] === '"' || t[0] === "'") ? t.slice(1, -1) : t,
-  );
-  const separators = new Set([";", "&", "|", "<", ">", "(", ")"]);
-  const segments: string[][] = [[]];
-  for (const t of tokens) {
-    if (separators.has(t)) segments.push([]);
-    // 引号脱壳后的 token 里可能还带空格（如 powershell -Command "iwr http://..."），
-    // 按空白再拆一层，命令位置与 URL 才能逐个认出来。
-    else segments[segments.length - 1]!.push(...t.split(/\s+/).filter(Boolean));
-  }
-  // 每段的命令位置：段首，以及 powershell/pwsh/cmd 的 -c/-Command//c 后第一词。
-  const shellFlags = new Set(["-c", "-command", "/c"]);
-  for (const seg of segments) {
-    const cmdIdx: number[] = [];
-    for (let i = 0; i < seg.length; i++) {
-      if (i === 0) { cmdIdx.push(0); continue; }
-      const flag = seg[i - 1]!.toLowerCase();
-      const shell = (seg[i - 2] ?? "").toLowerCase().replace(/\.exe$/, "");
-      if (shellFlags.has(flag) && (shell === "powershell" || shell === "pwsh" || shell === "cmd")) cmdIdx.push(i);
-    }
-    for (const idx of cmdIdx) {
-      const tool = jobobjectNetworkToolName(seg[idx]!);
-      if (!tool) continue;
-      // certutil 只有 -urlcache 才是联网用法，其余用法（hash、store）放行。
-      if (tool === "certutil" && !seg.some((t) => t.toLowerCase() === "-urlcache")) continue;
-      const urls = seg.filter((t) => t.includes("://"));
-      const others = seg.filter((t, i) => i !== idx && !t.startsWith("-") && !t.startsWith("/") && !t.includes("://"));
-      if (urls.length > 0 && urls.every(isLocalhostTarget)) continue;
-      if (urls.length === 0 && others.length === 0) continue;
-      if (urls.length === 0 && others.every((t) => isLocalhostTarget(t) || /^\d+$/.test(t))) continue;
-      return `断网沙箱（Job Object）下禁止联网工具 ${tool}（allowNet=false；本地回环除外）。如需联网请放开网络（--sandbox-allow-net）或改回 --sandbox local`;
-    }
-  }
-  return null;
-}
+// ---- Job Object 后端断网时的工具级网络拦截（第 76 批：副本删除）----
+// 判定唯一实现在 windowsSandbox.ts 的 checkJobObjectNetworkDenied（第 75 批
+// 落地、parity 语料锁过与本文件旧副本逐字同口径）；shell 的 jobobject 分支
+// 直接引用那份（见文件头 import），不再维护副本，防口径漂移。
+// windowsSandbox 不 import 本文件，无循环 import。allowNet 语义与拒绝文案
+// 随唯一实现，逐字不变。下行 re-export 保既有 import 路径不变
+// （tests 从 tools.ts 引同名函数）；新代码请直接引 windowsSandbox.ts。
+export { checkJobObjectNetworkDenied };
 
 // ---- 文件工具 ----
 // 缺口 9：批准写操作前落影子快照（批准后、执行前调用；快照失败不拦写操作）。
