@@ -25,7 +25,7 @@ import { isMetadataHostOrIp } from "./net.ts";
 import { appendLedgerLine, readLedgerAllLines } from "./resourceLimits.ts";
 import {
   decideCommitPin, normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin,
-  treeHashOfFiles, type CommitPin, type SignaturePin,
+  shortPin, treeHashOfFiles, type CommitPin, type SignaturePin,
 } from "./pluginPin.ts";
 
 export type { CommitPin, SignaturePin } from "./pluginPin.ts";
@@ -540,6 +540,46 @@ export function previewPluginInstall(source: string, home?: string): PluginInsta
   } finally {
     resolved.cleanup?.();
   }
+}
+
+/**
+ * 第 73 批：插件直装预览摘要文案（CLI 确认前展示，唯一出处）。
+ * 第 72 批 pin 已落账本、预览数据也带 commit/pinnedCommit/
+ * pinWillUpdate，但 CLI 摘要没展示、也没把 home 传进来查现有 pin，
+ * 用户确认时看不到装的是哪个 commit、pin 会不会被更新/清除。
+ * 这里补齐：来源 commit 与内容树哈希 tree_hash 都按第 72 批事件
+ * 同口径短显（shortPin 前 12 位，全长在账本）；pin 变化（更新或
+ * 清除）在确认前明示。确认后 installPlugin 以 expectedCommit +
+ * expectedTreeHash 双绑定复核，来源被换即拒绝。
+ */
+export function formatPluginInstallPreview(preview: PluginInstallPreview): string {
+  let commitLine: string;
+  if (preview.commit) {
+    if (preview.pinnedCommit === preview.commit) {
+      commitLine = `来源 commit：${shortPin(preview.commit)}（与现有 pin 一致）`;
+    } else if (preview.pinWillUpdate) {
+      commitLine = `来源 commit：${shortPin(preview.commit)}（现有 pin ${shortPin(preview.pinnedCommit)}，确认后更新 pin）`;
+    } else if (preview.pinWillUpdate === null) {
+      commitLine = `来源 commit：${shortPin(preview.commit)}（未查现有 pin，确认后按此 pin 记录）`;
+    } else {
+      commitLine = `来源 commit：${shortPin(preview.commit)}（确认后按此 pin 记录）`;
+    }
+  } else if (preview.pinWillUpdate) {
+    commitLine = `来源 commit：无（本地非 git 来源；现有 pin ${shortPin(preview.pinnedCommit)}，确认后将清除 pin）`;
+  } else if (preview.pinWillUpdate === null) {
+    commitLine = "来源 commit：无（本地非 git 来源；未查现有 pin，内容以树哈希绑定）";
+  } else {
+    commitLine = "来源 commit：无（本地非 git 来源，不记 pin；内容以树哈希绑定）";
+  }
+  return (
+    `插件：${preview.name} v${preview.version}${preview.description ? ` — ${preview.description}` : ""}\n` +
+    `来源：${preview.source}（${preview.fileCount} 个文件）\n` +
+    `${commitLine}\n` +
+    `内容树哈希 tree_hash：${shortPin(preview.treeHash)}（确认后按此哈希复核，内容被换即拒绝）\n` +
+    `技能：${preview.skills.join("、") || "无"}\n` +
+    `声明的工具：${preview.tools.join("、") || "未声明"}\n` +
+    `声明的权限：${preview.permissions.join("、") || "未声明"}\n`
+  );
 }
 
 function comparePluginVersions(a: string, b: string): number | null {

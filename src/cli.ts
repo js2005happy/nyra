@@ -7,6 +7,7 @@
 // src/eigenfluxPolicy.ts）；worker 桥与 Python 运行时已移除。
 // ui（gateway）与 MCP 客户端在第 3 阶段已原生化。
 import { createInterface } from "node:readline";
+import { spawn } from "node:child_process";
 import { openUrlInBrowser } from "./openUrl.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, realpathSync, chmodSync, renameSync, unlinkSync } from "node:fs";
@@ -91,7 +92,10 @@ import { ensureNyraHome, isAngelAlias } from "./migration.ts";
 import { ApprovalRequired, TOOL_SCHEMAS } from "./tools.ts";
 import { Vault, vaultUsage, VaultError } from "./vault.ts";
 import { listHookEntries, runHooks, HOOK_EVENTS } from "./hooks.ts";
-import { installTrackedProcessTreeSignalForwarding, killTrackedProcessTrees } from "./procTree.ts";
+import {
+  installTrackedProcessTreeSignalForwarding, killProcessTree, killProcessTreeEscalating,
+  killTrackedProcessTrees, registerTrackedProcessTree, treeSpawnOptions,
+} from "./procTree.ts";
 import { CancelError, installProcessCancelSignal, throwIfSignalAborted } from "./cancel.ts";
 import { runStatusChecks, formatStatusReport } from "./status.ts";
 import { ConversationStore } from "./conversations.ts";
@@ -2270,6 +2274,135 @@ async function handleInvite(argv: string[], home: string): Promise<number> {
   }
 }
 
+// ---- 第 73 批：群组计划 worktree 改动收集的 git 调用 async 化 ----
+//
+// 此前 runStep 收尾两处 spawnSync（status --porcelain / diff --stat，
+// 各 30 秒超时、8MiB maxBuffer）：runStep 本就是 async 链，同步调用
+// 仍阻塞事件循环至多 60 秒，且超时/超限只杀 git 本体（fsmonitor 等
+// 孙进程成孤儿、占管道）。本批处置（spawnSync/execSync 清单 cli.ts
+// 部分清零）：
+// - async spawn + POSIX 进程组（treeSpawnOptions）+ 登记信号转发
+//   （registerTrackedProcessTree，cli 入口转发器统一收尸）；超时或
+//   输出超限 TERM 整组→宽限 1 秒→KILL 整组，传裸 pid 防 git 先退
+//   取消宽限放走忽略 TERM 的孙进程（同第 72 批 git async 口径）；
+//   杀后硬截止断管道，不无限等 close。
+// - 无同步契约要保留：唯一调用方是 async runStep 闭包，没有导出
+//   同步签名、没有未 await 会静默坏掉的同步调用方，故不留同步版
+//   （与 foreignBranch/groupPlan/sideEffects 保留同步导出不同，
+//   那几处是导出同步契约钉住、登记保留；这里直接全量 async）。
+// - 语义对齐旧 spawnSync：每条 30 秒超时、单流 8MiB 上限、环境走
+//   buildChildEnv 白名单、-c core.fsmonitor=false 与 diff 的
+//   --no-ext-diff/--no-textconv 不变（第 49 批仓库配置借道防线）；
+//   status 非零/超时/超限/启动失败（status=null）走数文件回退，
+//   diff 失败取已收到的部分 stdout（旧口径同样读 ds.stdout）；
+//   stdin 立即 EOF。超限与旧口径一致按失败计（不截断冒充完整
+//   清单——改动清单少报会让验收误判）。
+// - 仍未修登记：非 git 回退的递归数文件仍是同步 fs（readdirSync/
+//   statSync），超大目录会阻塞；那不是 git 同步调用，留后续批次。
+const WORKTREE_GIT_TIMEOUT_MS = 30_000;
+const WORKTREE_GIT_KILL_GRACE_MS = 1000;
+const WORKTREE_GIT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+interface WorktreeGitResult {
+  status: number | null;
+  stdout: string;
+}
+
+function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number): Promise<WorktreeGitResult> {
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn("git", args, {
+        cwd: workdir, windowsHide: true, env: buildChildEnv(), ...treeSpawnOptions(),
+      });
+    } catch {
+      resolvePromise({ status: null, stdout: "" });
+      return;
+    }
+    registerTrackedProcessTree(child, "group-plan-worktree-git");
+    const outChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let failed = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolvePromise({ status: failed ? null : status, stdout: Buffer.concat(outChunks).toString("utf-8") });
+    };
+    const escalate = (): void => {
+      if (settled || failed) return;
+      failed = true;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, WORKTREE_GIT_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, WORKTREE_GIT_KILL_GRACE_MS);
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish(null);
+      }, WORKTREE_GIT_KILL_GRACE_MS + 1000);
+    };
+    const timer = setTimeout(escalate, timeoutMs);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      outBytes += chunk.length;
+      if (outBytes > WORKTREE_GIT_MAX_OUTPUT_BYTES) { escalate(); return; }
+      outChunks.push(chunk);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      errBytes += chunk.length;
+      if (errBytes > WORKTREE_GIT_MAX_OUTPUT_BYTES) escalate();
+    });
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/**
+ * 群组计划步骤收尾：收集 worktree 改动文件与 diff stat（第 73 批
+ * async 版，语义见上）。读失败按空交（确定性检查会拦下），与旧
+ * 同步版 try/catch 口径一致。timeoutMs 仅测试注入，生产恒 30 秒。
+ */
+export async function collectGroupPlanWorktreeChanges(
+  workdir: string,
+  opts?: { timeoutMs?: number },
+): Promise<{ changedFiles: string[]; diffStat: string | null }> {
+  const timeoutMs = opts?.timeoutMs ?? WORKTREE_GIT_TIMEOUT_MS;
+  try {
+    // 第 49 批：只读 git 也不能借道执行仓库 .git/config 里的命令
+    // （core.fsmonitor / 外部 diff / textconv 都是仓库可控的命令
+    // 配置）；环境走白名单，密钥不进 git 子进程。
+    const st = await runWorktreeGitAsync(
+      ["-c", "core.fsmonitor=false", "status", "--porcelain"], workdir, timeoutMs,
+    );
+    if (st.status === 0) {
+      const changedFiles = st.stdout.split("\n").map((l) => l.slice(3).trim()).filter(Boolean);
+      const ds = await runWorktreeGitAsync(
+        ["-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"],
+        workdir, timeoutMs,
+      );
+      return { changedFiles, diffStat: ds.stdout.trim() || null };
+    }
+    const walk = (dir: string, base: string): string[] => {
+      const out: string[] = [];
+      for (const e of readdirSync(dir)) {
+        if (e === ".git") continue;
+        const p = join(dir, e);
+        if (statSync(p).isDirectory()) out.push(...walk(p, `${base}${e}/`));
+        else out.push(`${base}${e}`);
+      }
+      return out;
+    };
+    return { changedFiles: walk(workdir, ""), diffStat: null };
+  } catch {
+    return { changedFiles: [], diffStat: null };
+  }
+}
+
 // ---- 子命令：group（第 2 批 G-P1-1 群组计划 + G-P1-2 swarm 群聊） ----
 // 房间与机器人沿用第 1 批的 GroupStore（网关同一套）；计划步骤的执行者
 // 是真实 agent（在步骤的隔离 worktree 里跑），验收走 completePlanStep
@@ -2722,35 +2855,9 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
             const acceptanceLines = step.acceptance.map((a, i) => `acc-${i + 1}：${a}`).join("\n");
             const stepTask = `你是群组计划「${plan.title}」里「${step.title}」这一步的负责人（${step.assignee}）。\n在当前工作目录（隔离 worktree）里完成这一步，不要碰目录以外的文件。\n验收项：\n${acceptanceLines}\n收尾时逐项写验收结论，每行一格式：验收 acc-N：通过/未通过——证据（一行一项，没把握的写未通过，不要编证据）。`;
             const summary = await built.agent.run(stepTask);
-            // 改动文件：git worktree 时读 porcelain，没 git 时数目录里的文件。
-            let changedFiles: string[] = [];
-            let diffStat: string | null = null;
-            try {
-              const { spawnSync } = await import("node:child_process");
-              // 第 49 批：只读 git 也不能借道执行仓库 .git/config 里的命令
-              // （core.fsmonitor / 外部 diff / textconv 都是仓库可控的命令
-              // 配置）；环境走白名单，密钥不进 git 子进程。
-              const gitOpts = { cwd: workdir, encoding: "utf-8" as const, windowsHide: true, env: buildChildEnv(), timeout: 30000, maxBuffer: 8 * 1024 * 1024 };
-              const st = spawnSync("git", ["-c", "core.fsmonitor=false", "status", "--porcelain"], gitOpts);
-              if (st.status === 0) {
-                changedFiles = (st.stdout ?? "").split("\n").map((l) => l.slice(3).trim()).filter(Boolean);
-                const ds = spawnSync("git", ["-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"], gitOpts);
-                diffStat = (ds.stdout ?? "").trim() || null;
-              } else {
-                const { readdirSync, statSync } = await import("node:fs");
-                const walk = (dir: string, base: string): string[] => {
-                  const out: string[] = [];
-                  for (const e of readdirSync(dir)) {
-                    if (e === ".git") continue;
-                    const p = join(dir, e);
-                    if (statSync(p).isDirectory()) out.push(...walk(p, `${base}${e}/`));
-                    else out.push(`${base}${e}`);
-                  }
-                  return out;
-                };
-                changedFiles = walk(workdir, "");
-              }
-            } catch { /* 改动清单读失败时按空交（确定性检查会拦下） */ }
+            // 改动文件：git worktree 时读 porcelain，没 git 时数目录里的
+            // 文件（第 73 批 async 收集，进程组杀树 + 信号登记）。
+            const { changedFiles, diffStat } = await collectGroupPlanWorktreeChanges(workdir);
             const checks = step.acceptance.map((_, i) => {
               const id = `acc-${i + 1}`;
               const m = summary.match(new RegExp(`验收 ${id}：(通过|未通过)[——-]\\s*(.*)`, "m"));
@@ -3756,7 +3863,7 @@ nyra plugin unpin <名字>            取消固定`;
 
 async function handlePlugin(argv: string[], home: string): Promise<number> {
 const {
-  PluginError, installPlugin, previewPluginInstall, uninstallPlugin, listPlugins, listPluginTombstones, verifyPlugin,
+  PluginError, installPlugin, previewPluginInstall, formatPluginInstallPreview, uninstallPlugin, listPlugins, listPluginTombstones, verifyPlugin,
   setPluginStatus, setPluginPinned, auditPlugins, searchRegistry, STALE_AFTER_DAYS,
 } = await import("./plugins.ts");
 const [cmd, arg] = argv;
@@ -3786,14 +3893,12 @@ try {
     if (!arg) { process.stderr.write("缺少来源：nyra plugin install <本地目录|git URL>\n"); return 2; }
     // 第 53 批：直装补门——先预览摘要（技能/工具/权限声明），用户确认
     // 后按预览树哈希绑定安装；--yes 是脚本场景的显式跳过，摘要照打。
-    const preview = previewPluginInstall(arg);
+    // 第 73 批：预览传 home 查现有 pin，摘要明示来源 commit（短显）
+    // 与内容树哈希 tree_hash、pin 将更新/清除与否；确认后双绑定
+    // expectedTreeHash + expectedCommit，来源被换即拒绝。
+    const preview = previewPluginInstall(arg, home);
     const stripCtl = (t: string) => t.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
-    process.stdout.write(stripCtl(
-      `插件：${preview.name} v${preview.version}${preview.description ? ` — ${preview.description}` : ""}\n` +
-      `来源：${preview.source}（${preview.fileCount} 个文件）\n` +
-      `技能：${preview.skills.join("、") || "无"}\n` +
-      `声明的工具：${preview.tools.join("、") || "未声明"}\n` +
-      `声明的权限：${preview.permissions.join("、") || "未声明"}\n`));
+    process.stdout.write(stripCtl(formatPluginInstallPreview(preview)));
     if (!argv.includes("--yes")) {
       if (!process.stdin.isTTY) {
         process.stderr.write("非交互环境无法确认安装：核对上面摘要后加 --yes 重跑\n");
@@ -3809,7 +3914,11 @@ try {
       }
     }
     // H6：撞见卸载墓碑时 installPlugin 会拒绝；--force 是显式重装（清掉墓碑）。
-    const res = installPlugin(home, arg, { force: argv.includes("--force"), expectedTreeHash: preview.treeHash });
+    const res = installPlugin(home, arg, {
+      force: argv.includes("--force"),
+      expectedTreeHash: preview.treeHash,
+      expectedCommit: preview.commit,
+    });
     process.stdout.write(`已安装 ${res.name} ${res.version}${res.upgraded ? "（升级）" : ""}\n`);
     if (res.keptModified.length) {
       process.stdout.write(`以下文件你改过，已保留未覆盖：${res.keptModified.join("、")}\n`);
@@ -4441,7 +4550,7 @@ async function handleRestore(argv: string[], home: string, workdir: string): Pro
     const record = store.resolve(ref);
     const conv = new ConversationStore(home);
     try {
-      const result = store.restore(ref, mode, {
+      const result = await store.restoreAsync(ref, mode, {
           conversationStore: conv,
           triggeredBy: "cli",
           recordEvidence: (fields) => recordRestoreEvidence(home, workdir, record.session_id, fields),
@@ -7110,7 +7219,7 @@ async function runRepl(args: CliArgs): Promise<number> {
           continue;
         }
         try {
-          const result = agent.restoreShadowSnapshot(parts[1]!, mode, "repl");
+          const result = await agent.restoreShadowSnapshotAsync(parts[1]!, mode, "repl");
           recordRestoreEvidence(home, workdir, agent.sessionId, {
               snapshot_id: result.snapshot_id, triggered_by: "repl", mode,
               files: [...result.files_restored, ...result.files_deleted].join(","),

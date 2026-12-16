@@ -18,7 +18,7 @@ import { limitFromEnv } from "./resourceLimits.ts";
 // 子进程环境白名单（第四份审计 P0）：childEnv.ts 是叶模块，只引 node 内置。
 import { buildChildEnv } from "./childEnv.ts";
 import { safeUrlForLog, scrubSecretText } from "./secretScrub.ts";
-import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export const RECOVERABLE_KINDS = ["quota", "rate_limit", "server", "timeout", "network"] as const;
 export type ProviderErrorKind =
@@ -539,6 +539,8 @@ export function setCodexClockForTests(clock: (() => number) | null): void {
 export function resetCodexCache(): void {
   codexBinaryCache.clear();
   codexAvailableCache = null;
+  codexCacheGeneration += 1;
+  codexAvailableInFlight.clear();
 }
 
 export function findCodexBinary(binaryOverride?: string): string {
@@ -573,6 +575,27 @@ function versionAtLeast(v: [number, number, number], min: [number, number, numbe
   return true;
 }
 
+// ---- 第 73 批：Codex 版本/登录探针同步调用清扫（口径变化登记） ----
+//
+// codexAvailable 是同步导出契约：ProviderLike.hasCredentials() 同步
+// 接口（兜底链逐个候选同步问）钉住它，直接翻 async 会让未 await 的
+// 调用方拿到 Promise 当 boolean（恒真）静默放行未登录的 Codex。
+// 故同步版保留：两个探针已有 30 秒超时封顶，本批抽成常量并补显式
+// maxBuffer 1MiB（旧默认同值）；同步超时仍只杀 CLI 本体、不杀树
+// （登记未修）。async 链路（CliProvider.chat）改走
+// codexAvailableAsync：async spawn + 进程组 + 信号登记，超时先
+// TERM 整组、宽限 1 秒后 KILL 整组（裸 pid），杀后硬截止断管道；
+// 输出单流存储封顶 1MiB、超限截断排空不杀（同步版超限杀进程且
+// status=null——探针只看版本号与 "Logged in" 标记，两者都在输出
+// 头部，截断不改变判定）。两版共用同一 TTL 缓存；async 并发同
+// override 合流到同一在飞探针，不重复 spawn。缓存不分 override
+// 是既有口径（第 39 批），本批不扩。
+export const CODEX_PROBE_TIMEOUT_MS = 30_000;
+const CODEX_PROBE_MAX_OUTPUT_BYTES = 1024 * 1024;
+const CODEX_PROBE_KILL_GRACE_MS = 1000;
+let codexCacheGeneration = 0;
+const codexAvailableInFlight = new Map<string, Promise<boolean>>();
+
 export function codexAvailable(binaryOverride?: string): boolean {
   // 探活要 spawn 两个子进程，值得缓存；但登录/登出是外部状态，
   // 只缓存一个 TTL 窗口，过期重探（第 39 批）。
@@ -582,11 +605,11 @@ export function codexAvailable(binaryOverride?: string): boolean {
   let ok = false;
   try {
     const binary = findCodexBinary(binaryOverride);
-    const version = spawnSync(binary, ["--version"], { encoding: "utf-8", timeout: 30000 });
+    const version = spawnSync(binary, ["--version"], { encoding: "utf-8", timeout: CODEX_PROBE_TIMEOUT_MS, maxBuffer: CODEX_PROBE_MAX_OUTPUT_BYTES });
     const parsed = parseCodexVersion(version.stdout || "");
     if (version.status === 0 && parsed && versionAtLeast(parsed, CODEX_MIN_VERSION)) {
       // 只读退出码 + "Logged in" 标记；绝不打开、复制或记录任何凭据文件。
-      const login = spawnSync(binary, ["login", "status"], { encoding: "utf-8", timeout: 30000 });
+      const login = spawnSync(binary, ["login", "status"], { encoding: "utf-8", timeout: CODEX_PROBE_TIMEOUT_MS, maxBuffer: CODEX_PROBE_MAX_OUTPUT_BYTES });
       const loginText = (login.stdout || "") + (login.stderr || "");
       ok = login.status === 0 && loginText.includes("Logged in");
     }
@@ -595,6 +618,110 @@ export function codexAvailable(binaryOverride?: string): boolean {
   }
   codexAvailableCache = { ok, expiresAt: codexClock() + CODEX_AVAILABLE_CACHE_TTL_MS };
   return ok;
+}
+
+export interface CodexProbeResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** Codex 探针 async 执行器（进程组杀树 + 信号登记 + 超时封顶 30 秒，
+ * timeoutMs 注入只许调短，供测试验超时）。 */
+export function runCodexProbeAsync(binary: string, args: string[], timeoutMs: number = CODEX_PROBE_TIMEOUT_MS): Promise<CodexProbeResult> {
+  const capped = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.min(timeoutMs, CODEX_PROBE_TIMEOUT_MS)
+    : CODEX_PROBE_TIMEOUT_MS;
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(binary, args, { windowsHide: true, ...treeSpawnOptions() });
+    } catch {
+      resolvePromise({ status: null, stdout: "", stderr: "" });
+      return;
+    }
+    registerTrackedProcessTree(child, "codex-probe");
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolvePromise({
+        status: timedOut ? null : status,
+        stdout: Buffer.concat(outChunks).toString("utf-8"),
+        stderr: Buffer.concat(errChunks).toString("utf-8"),
+      });
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, CODEX_PROBE_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, CODEX_PROBE_KILL_GRACE_MS);
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish(null);
+      }, CODEX_PROBE_KILL_GRACE_MS + 1000);
+    }, capped);
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      const prev = isErr ? errBytes : outBytes;
+      if (isErr) errBytes += chunk.length; else outBytes += chunk.length;
+      if (prev >= CODEX_PROBE_MAX_OUTPUT_BYTES) return; // 截断存储，继续排空
+      chunks.push(chunk.subarray(0, CODEX_PROBE_MAX_OUTPUT_BYTES - prev));
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/** codexAvailable 的 async 版（第 73 批）：判定/缓存口径同同步版，
+ * 探针走进程组杀树，不阻塞事件循环。 */
+export function codexAvailableAsync(binaryOverride?: string): Promise<boolean> {
+  if (codexAvailableCache !== null && codexAvailableCache.expiresAt > codexClock()) {
+    return Promise.resolve(codexAvailableCache.ok);
+  }
+  const key = binaryOverride ?? "";
+  const inFlight = codexAvailableInFlight.get(key);
+  if (inFlight) return inFlight;
+  const generation = codexCacheGeneration;
+  const probe = (async (): Promise<boolean> => {
+    let ok = false;
+    try {
+      const binary = findCodexBinary(binaryOverride);
+      const version = await runCodexProbeAsync(binary, ["--version"]);
+      const parsed = parseCodexVersion(version.stdout || "");
+      if (version.status === 0 && parsed && versionAtLeast(parsed, CODEX_MIN_VERSION)) {
+        // 只读退出码 + "Logged in" 标记；绝不打开、复制或记录任何凭据文件。
+        const login = await runCodexProbeAsync(binary, ["login", "status"]);
+        const loginText = (login.stdout || "") + (login.stderr || "");
+        ok = login.status === 0 && loginText.includes("Logged in");
+      }
+    } catch {
+      ok = false;
+    }
+    // resetCodexCache 后在飞探针的旧结果不许写回缓存（代际守卫）。
+    if (generation === codexCacheGeneration) {
+      codexAvailableCache = { ok, expiresAt: codexClock() + CODEX_AVAILABLE_CACHE_TTL_MS };
+    }
+    return ok;
+  })();
+  codexAvailableInFlight.set(key, probe);
+  void probe.finally(() => {
+    if (codexAvailableInFlight.get(key) === probe) codexAvailableInFlight.delete(key);
+  });
+  return probe;
 }
 
 export function serializeCodexPrompt(messages: ChatMessage[]): string {
@@ -746,7 +873,9 @@ export class CliProvider implements ProviderLike {
 
   async chat(messages: ChatMessage[], _tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>> {
     const binary = findCodexBinary();
-    if (!codexAvailable()) {
+    // 第 73 批：chat 是 async 链路，走 async 探针不阻塞事件循环；
+    // hasCredentials 同步契约仍走同步版（见 codexAvailable 登记）。
+    if (!(await codexAvailableAsync())) {
       const minimum = CODEX_MIN_VERSION.join(".");
       throw new ProviderError(`Codex CLI 未登录或版本过低，请先在 Codex 里登录并升级到 ${minimum} 或更高版本后重试`, { kind: "config" });
     }

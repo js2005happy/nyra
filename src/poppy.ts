@@ -7,11 +7,16 @@
 //
 // 与 Python 版的已知差异（实测口径，见文件末尾注释与测试）：
 //  1. Python 用裸 socket + 固定解析 IP 做 TLS（DNS 钉选，防 SSRF/重绑定）。
-//     Node 全局 fetch 无法钉选连接 IP；这里只在真实 fetch 前做一次 DNS
-//     预检（全部解析地址必须全球可路由，否则 fail-closed），fetch 本身仍
-//     可能重新解析——TOCTOU 缺口如实存在，注入 fetchFn（测试）时跳过预检。
-//  2. Python 显式禁用代理与 cookie；Node fetch 默认不带 cookie jar，但代
-//     理环境变量是否生效取决于运行时，本模块不另行保证。
+//     第 73 批起 Node 同口径：每一跳只解析一次，全部解析地址必须全球可
+//     路由且过 net 的内网/元数据硬线（否则 fail-closed），校验过的地址组
+//     经 netPin.pinnedHttpRequest 钉进连接（Host/SNI/证书校验主机名保留
+//     原主机名），不再交给全局 fetch 二次解析；重定向逐跳重新解析+钉。
+//     注入 fetchFn（测试接缝）时跳过解析与钉 IP，注入方自担。
+//  2. Python 显式禁用代理与 cookie；Node 不带 cookie jar。代理 env 在场
+//     且目标不在 NO_PROXY 里时与 net.fetchPublic 同口径 fail-closed 报错
+//     （钉 IP 直连与经代理二次解析不可兼得），机主设
+//     NYRA_ALLOW_PROXY_UNPINNED=1 才经代理走未钉的全局 fetch（仍先解析
+//     校验、重绑定窗口保留），或把目标主机加进 NO_PROXY 走钉 IP 直连。
 //  3. Python 用 urlsplit 保留原始路径，Node URL 会规范化 "/../"、"/./"；
 //     issuer 的路径穿越检查因此在原始字符串上另做一次（见 _rawPath）。
 //  4. 超时在 Python 里表现为 TimeoutError 类型名；这里统一报“超时”。
@@ -25,6 +30,11 @@ import {
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
+import {
+  isMetadataHostOrIp, isPrivateOrReservedIp, proxyUnpinnedBlockedMessage,
+  readBodyCappedBytes, type LookupFn,
+} from "./net.ts";
+import { pinnedHttpRequest, proxyEnvFor, type PinnedAddress } from "./netPin.ts";
 
 export class PoppyError extends Error {
   constructor(message: string) {
@@ -77,8 +87,12 @@ const REVISION_RE = /^[0-9a-f]{64}$/;
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
 export interface PoppyOptions {
-  /** 测试注入：替代全局 fetch；注入时跳过真实 DNS 预检（不触网）。 */
+  /** 测试注入：替代全局 fetch；注入时跳过 DNS 解析与钉 IP（不触网，注入方自担）。 */
   fetchFn?: typeof fetch | undefined;
+  /** 测试接缝：注入假 DNS 解析器验证逐跳钉 IP；生产不传，走系统解析。 */
+  lookupFn?: LookupFn | undefined;
+  /** 测试接缝：注入假钉 IP 传输层；生产不传，走 netPin.pinnedHttpRequest。 */
+  pinnedFn?: typeof pinnedHttpRequest | undefined;
   /** 超时毫秒，默认 6000（与 Python TIMEOUT=6 一致）。 */
   timeoutMs?: number;
 }
@@ -249,7 +263,7 @@ function siteUrl(value: unknown): string {
   return `https://${parsed.hostname}${DISCOVERY_PATH}`;
 }
 
-// ---- DNS 预检：仅真实 fetch 时跑；注入 fetchFn（测试）时跳过 ----
+// ---- DNS 解析+校验：真实出口逐跳跑并钉 IP；注入 fetchFn（测试）时跳过 ----
 
 function expandIPv6(ip: string): number[] | null {
   let head = ip;
@@ -335,12 +349,21 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** Fail-closed：全部解析地址必须全球可路由（Python _public_addresses 同语义）。 */
-export async function assertPublicDns(host: string): Promise<void> {
-  let addresses: { address: string }[];
+/**
+ * 解析一次并校验整组地址，返回校验通过的地址组供钉 IP 连接（第 73 批）。
+ * Fail-closed：全部解析地址必须全球可路由（Python _public_addresses
+ * 同语义），且叠加 net 的内网/保留与云元数据硬线——isGlobalIp 放行的
+ * 6to4（2002::/16 内嵌 IPv4）、IPv4 兼容形（::a.b.c.d）等也一律拒，
+ * 与 fetchPublic 同口径；元数据/链路本地任何放行都放不掉（本模块本就
+ * 不认 NYRA_ALLOW_PRIVATE_URLS，Poppy 只连公开站点）。
+ */
+async function resolvePublicDns(host: string, lookupFn?: LookupFn): Promise<PinnedAddress[]> {
+  let addresses: PinnedAddress[];
   try {
     addresses = await withTimeout(
-      dnsPromises.lookup(host, { all: true, verbatim: true }) as Promise<{ address: string }[]>,
+      lookupFn
+        ? lookupFn(host)
+        : dnsPromises.lookup(host, { all: true, verbatim: true }) as Promise<PinnedAddress[]>,
       TIMEOUT_MS,
     );
   } catch {
@@ -348,10 +371,19 @@ export async function assertPublicDns(host: string): Promise<void> {
   }
   if (!addresses.length) throw new PoppyError("未找到可连接的公开 IP");
   for (const entry of addresses) {
-    if (!isGlobalIp(entry.address)) {
+    if (isMetadataHostOrIp(entry.address)) {
+      throw new PoppyError("拒绝访问云元数据/链路本地 IP");
+    }
+    if (!isGlobalIp(entry.address) || isPrivateOrReservedIp(entry.address)) {
       throw new PoppyError("拒绝访问内网、环回、保留或链路本地 IP");
     }
   }
+  return addresses;
+}
+
+/** Fail-closed 预检（保留旧导出语义）；真取数走 fetchPublicHttps 钉 IP。 */
+export async function assertPublicDns(host: string): Promise<void> {
+  await resolvePublicDns(host);
 }
 
 // ---- 有界 HTTPS 抓取（Python _fetch_public_https 同语义） ----
@@ -363,81 +395,120 @@ interface FetchOutcome {
 
 async function fetchPublicHttps(
   startUrl: string,
-  opts: { allowRedirect: boolean; allowNotFound: boolean; fetchFn?: typeof fetch | undefined; timeoutMs: number },
+  opts: {
+    allowRedirect: boolean; allowNotFound: boolean;
+    fetchFn?: typeof fetch | undefined; lookupFn?: LookupFn | undefined;
+    pinnedFn?: typeof pinnedHttpRequest | undefined; timeoutMs: number;
+  },
 ): Promise<FetchOutcome> {
-  const fetchFn = opts.fetchFn ?? globalThis.fetch;
-  const checkDns = opts.fetchFn === undefined;
   let current = startUrl;
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
     const parsed = checkedHttps(current);
-    if (checkDns) await assertPublicDns(parsed.hostname);
-    let res: Response;
+    // 第 73 批钉 IP：每一跳（含重定向目标）只解析一次、整组校验后把
+    // 地址组钉进连接，不再预检后交给全局 fetch 二次解析。代理判定在
+    // 解析之前（代理环境下本地 DNS 可能解析不了外部域名，先解析只会报
+    // 误导性失败），与 fetchPublic 同口径 fail-closed；注入 fetchFn 的
+    // 测试接缝跳过解析/代理/钉 IP，注入方自担。
+    let addresses: PinnedAddress[] | null = null;
+    let proxyVar: string | null = null;
+    if (!opts.fetchFn) {
+      proxyVar = proxyEnvFor(parsed);
+      if (proxyVar && process.env.NYRA_ALLOW_PROXY_UNPINNED !== "1") {
+        throw new PoppyError(proxyUnpinnedBlockedMessage(current, proxyVar));
+      }
+      addresses = await resolvePublicDns(parsed.hostname, opts.lookupFn);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+    const failRead = (err: unknown): PoppyError => {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return new PoppyError("无法安全读取 Poppy 元数据（超时）");
+      }
+      // 注入 fetch 只报错误名（旧口径）；真实钉 IP/代理路径带上可操作
+      // 的连接失败细节（主机、错误码），不把原因吞成一个 Error。
+      const detail = opts.fetchFn
+        ? (err instanceof Error ? err.name : "Error")
+        : (err instanceof Error ? err.message : "Error");
+      return new PoppyError(`无法安全读取 Poppy 元数据（${detail}）`);
+    };
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+      const headers = {
+        "User-Agent": "Nyra-Poppy-Discovery/0.1",
+        Accept: "application/json",
+        Connection: "close",
+      };
+      let res: Response;
       try {
-        res = await fetchFn(current, {
-          method: "GET",
-          headers: {
-            "User-Agent": "Nyra-Poppy-Discovery/0.1",
-            Accept: "application/json",
-            Connection: "close",
-          },
-          redirect: "manual",
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timer);
+        if (opts.fetchFn) {
+          res = await opts.fetchFn(current, {
+            method: "GET", headers, redirect: "manual", signal: controller.signal,
+          });
+        } else if (proxyVar) {
+          // 机主显式 NYRA_ALLOW_PROXY_UNPINNED=1 的未钉路径：已先解析
+          // 校验整组地址，但连接经代理二次解析，重绑定窗口保留。
+          res = await globalThis.fetch(current, {
+            method: "GET", headers, redirect: "manual", signal: controller.signal,
+          });
+        } else {
+          res = await (opts.pinnedFn ?? pinnedHttpRequest)(
+            parsed, addresses!, { method: "GET", headers, signal: controller.signal });
+        }
+      } catch (err: unknown) {
+        throw failRead(err);
       }
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === "AbortError") {
-        throw new PoppyError("无法安全读取 Poppy 元数据（超时）");
+      const dropBody = async (): Promise<void> => {
+        try { await res.body?.cancel(); } catch { /* 忽略 */ }
+      };
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        const destination = res.headers.get("location");
+        await dropBody();
+        if (!opts.allowRedirect || redirects >= MAX_REDIRECTS) {
+          throw new PoppyError("Poppy 发现重定向不被允许或超过次数限制");
+        }
+        if (!destination) throw new PoppyError("Poppy 重定向缺少 Location");
+        try {
+          current = new URL(destination, current).toString();
+        } catch {
+          throw new PoppyError("Poppy 重定向目标无效");
+        }
+        checkedHttps(current);
+        continue;
       }
-      throw new PoppyError(`无法安全读取 Poppy 元数据（${err instanceof Error ? err.name : "Error"}）`);
-    }
-    if ([301, 302, 303, 307, 308].includes(res.status)) {
-      if (!opts.allowRedirect || redirects >= MAX_REDIRECTS) {
-        throw new PoppyError("Poppy 发现重定向不被允许或超过次数限制");
+      if (res.status === 404 && opts.allowNotFound) {
+        await dropBody();
+        return { url: current, body: null };
       }
-      const destination = res.headers.get("location");
-      if (!destination) throw new PoppyError("Poppy 重定向缺少 Location");
+      if (res.status !== 200) {
+        await dropBody();
+        throw new PoppyError(`站点元数据读取失败（HTTP ${res.status}）`);
+      }
+      const length = res.headers.get("content-length");
+      if (length !== null) {
+        const declared = Number(length);
+        if (!Number.isInteger(declared)) {
+          await dropBody();
+          throw new PoppyError("Poppy 响应的 Content-Length 无效");
+        }
+        if (declared < 0 || declared > MAX_BYTES) {
+          await dropBody();
+          throw new PoppyError("Poppy 文件大小无效或超过 128 KiB");
+        }
+      }
+      let body: Uint8Array;
       try {
-        current = new URL(destination, current).toString();
-      } catch {
-        throw new PoppyError("Poppy 重定向目标无效");
+        // 流式封顶读（复用 net.readBodyCappedBytes）：超限即断流，
+        // 不把整包先进内存再查；上限按解压后正文计。
+        body = await readBodyCappedBytes(res, MAX_BYTES);
+      } catch (err: unknown) {
+        if (err instanceof Error && /超过 .* 字节上限/.test(err.message)) {
+          throw new PoppyError("Poppy 文件超过 128 KiB");
+        }
+        throw failRead(err);
       }
-      checkedHttps(current);
-      continue;
+      return { url: current, body };
+    } finally {
+      clearTimeout(timer);
     }
-    if (res.status === 404 && opts.allowNotFound) {
-      return { url: current, body: null };
-    }
-    if (res.status !== 200) {
-      throw new PoppyError(`站点元数据读取失败（HTTP ${res.status}）`);
-    }
-    const length = res.headers.get("content-length");
-    if (length !== null) {
-      const declared = Number(length);
-      if (!Number.isInteger(declared)) {
-        throw new PoppyError("Poppy 响应的 Content-Length 无效");
-      }
-      if (declared < 0 || declared > MAX_BYTES) {
-        throw new PoppyError("Poppy 文件大小无效或超过 128 KiB");
-      }
-    }
-    let buf: ArrayBuffer;
-    try {
-      buf = await res.arrayBuffer();
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === "AbortError") {
-        throw new PoppyError("无法安全读取 Poppy 元数据（超时）");
-      }
-      throw new PoppyError(`无法安全读取 Poppy 元数据（${err instanceof Error ? err.name : "Error"}）`);
-    }
-    if (buf.byteLength > MAX_BYTES) {
-      throw new PoppyError("Poppy 文件超过 128 KiB");
-    }
-    return { url: current, body: new Uint8Array(buf) };
   }
   throw new PoppyError("Poppy 发现重定向次数超限");
 }
@@ -569,6 +640,8 @@ export async function discoverPoppy(site: string, opts: PoppyOptions = {}): Prom
     allowRedirect: true,
     allowNotFound: false,
     fetchFn: opts.fetchFn,
+    lookupFn: opts.lookupFn,
+    pinnedFn: opts.pinnedFn,
     timeoutMs,
   });
   const final = checkedHttps(finalUrl);
@@ -594,6 +667,8 @@ export async function discoverPoppy(site: string, opts: PoppyOptions = {}): Prom
       allowRedirect: false,
       allowNotFound: false,
       fetchFn: opts.fetchFn,
+      lookupFn: opts.lookupFn,
+      pinnedFn: opts.pinnedFn,
       timeoutMs,
     });
     if (selected.url !== candidate) {
@@ -788,16 +863,18 @@ function stringArray(obj: Record<string, unknown>, key: string, mandatory = fals
 }
 
 async function getMetadata(
-  fetchFn: typeof fetch | undefined,
+  opts: Pick<PoppyOptions, "fetchFn" | "lookupFn" | "pinnedFn">,
   url: string,
   allowNotFound: boolean,
   timeoutMs: number,
 ): Promise<Uint8Array | null> {
-  // 取 issuer 元数据时永不重定向、永不带 token。
+  // 取 issuer 元数据时永不重定向、永不带 token；与发现同口径钉 IP。
   const result = await fetchPublicHttps(url, {
     allowRedirect: false,
     allowNotFound,
-    fetchFn,
+    fetchFn: opts.fetchFn,
+    lookupFn: opts.lookupFn,
+    pinnedFn: opts.pinnedFn,
     timeoutMs,
   });
   if (result.url !== url) throw new IdentityError("OAuth 元数据禁止重定向");
@@ -808,7 +885,10 @@ async function getMetadata(
 export async function inspectPoppyIdentity(site: string, opts: IdentityOptions = {}): Promise<IdentityResult> {
   const timeoutMs = timeoutMsOf(opts);
   const discoverer = opts.discoverFn ??
-    ((s: string, o?: PoppyOptions) => discoverPoppy(s, { fetchFn: opts.fetchFn, timeoutMs: o?.timeoutMs ?? timeoutMs }));
+    ((s: string, o?: PoppyOptions) => discoverPoppy(s, {
+      fetchFn: opts.fetchFn, lookupFn: opts.lookupFn, pinnedFn: opts.pinnedFn,
+      timeoutMs: o?.timeoutMs ?? timeoutMs,
+    }));
   const company = await discoverer(site);
   if (company.version !== "1.0") {
     throw new IdentityError("当前只支持 Poppy 1.0");
@@ -828,7 +908,7 @@ export async function inspectPoppyIdentity(site: string, opts: IdentityOptions =
   const disabled = company.auth_disabled === true;
 
   const metadataUrl = resource + PROTECTED_RESOURCE_PATH;
-  const protectedBytes = await getMetadata(opts.fetchFn, metadataUrl, true, timeoutMs);
+  const protectedBytes = await getMetadata(opts, metadataUrl, true, timeoutMs);
   if (protectedBytes === null) {
     if (hint !== null) {
       throw new IdentityError("站点声明 auth.issuer，但资源元数据返回 404");
@@ -875,7 +955,7 @@ export async function inspectPoppyIdentity(site: string, opts: IdentityOptions =
     throw new IdentityError("auth.issuer 不在 authorization_servers 清单");
   }
   const issuerUrl = serverMetadataUrl(chosen);
-  const issuerData = metadataJson(await getMetadata(opts.fetchFn, issuerUrl, false, timeoutMs), "OAuth issuer 元数据");
+  const issuerData = metadataJson(await getMetadata(opts, issuerUrl, false, timeoutMs), "OAuth issuer 元数据");
   if (issuerData.issuer !== chosen) {
     throw new IdentityError("OAuth issuer 元数据的 issuer 不完全匹配");
   }

@@ -40,8 +40,13 @@ export function assertSafeUrl(url: string): void {
 // 诚实边界：这拦的是“地址本身在内网段”，拦不住内网服务自己暴露到公网；
 // 本地开发可用 NYRA_ALLOW_PRIVATE_URLS=1 放行。DNS 解析后地址被换掉
 // （重绑定 TOCTOU）由 fetchPublic 的 IP pinning 根治（第 72 批，见
-// netPin.ts）；单独调用 assertPublicUrl 只做预检、不钉 IP，预检后若再用
-// 全局 fetch 连接，TOCTOU 窗口仍在——取 URL 请走 fetchPublic。
+// netPin.ts；poppy 出口第 73 批同口径钉 IP）；单独调用 assertPublicUrl
+// 只做预检、不钉 IP，预检后若再用全局 fetch 连接，TOCTOU 窗口仍在——
+// 取 URL 请走 fetchPublic。tools.ts 三处预检调用方（第 73 批核清）：
+// http_post 预检只做审批前硬拦截，实际 POST 走 fetchPublic 重新解析+
+// 钉 IP，连接不依赖预检结果；browser_navigate / browser_tabs new 预检
+// 后由 CDP 浏览器进程自己解析连接，Nyra 无 lookup 钩子可钉（见 tools.ts
+// 两处登记注释），靠元数据硬线+审批明示 URL，残余窗口如实登记。
 const PRIVATE_IPV4_RANGES: Array<[number, number]> = [
   [0x00000000, 0x00ffffff], // 0.0.0.0/8 本网络
   [0x0a000000, 0x0affffff], // 10.0.0.0/8
@@ -186,7 +191,9 @@ const defaultLookup: LookupFn = async (host) => {
 
 /** 工具取 URL 前调用：内网/保留地址段直接拦，公网放行。DNS 解析失败时放行，交给 fetch 自己报错。
  *  第 50 批：元数据/链路本地段是硬线——NYRA_ALLOW_PRIVATE_URLS 与 allowPrivate 都放不掉。
- *  注意：这只是预检、不钉 IP；真取 URL 走 fetchPublic（解析一次、钉 IP 连接）。 */
+ *  注意：这只是预检、不钉 IP；真取 URL 走 fetchPublic（解析一次、钉 IP 连接）。
+ *  预检结果不得当连接依据：http_post 的实际连接由 fetchPublic 重新解析+钉，
+ *  浏览器导航两处钉不了、残余登记见 tools.ts 与文件头 SSRF 段。 */
 export async function assertPublicUrl(url: string, opts?: AssertPublicUrlOpts): Promise<void> {
   const { parsed, allowPrivate } = parseAndCheckHost(url, opts);
   const host = parsed.hostname;
@@ -282,6 +289,14 @@ export interface FetchPublicOpts extends AssertPublicUrlOpts {
 
 const SENSITIVE_HEADER_RE = /^(authorization|cookie|proxy-authorization)$|token|api[-_]?key|secret/i;
 
+/** 代理 env 在场时的 fail-closed 报错（fetchPublic 与 poppy 共用同一文案）：
+ *  两条出路都写明——显式放行未钉代理路径，或配 NO_PROXY 走钉 IP 直连。 */
+export function proxyUnpinnedBlockedMessage(url: string, proxyVar: string): string {
+  return `已拦截：环境设了代理（${proxyVar}）且目标不在 NO_PROXY 里，钉 IP 直连与经代理二次解析不可兼得；` +
+    `确认要经代理未钉 IP 取 ${url}，请设 NYRA_ALLOW_PROXY_UNPINNED=1（DNS 重绑定窗口保留），` +
+    `或把目标主机加进 NO_PROXY 走钉 IP 直连`;
+}
+
 /**
  * 第 50 批统一出口：起跳与重定向每一跳复检（远端给的 Location 不享受
  * allowPrivate——放行只给机主点名的起跳地址）；手动重定向；跨 origin
@@ -329,9 +344,7 @@ export async function fetchPublic(url: string, init: RequestInit = {}, opts: Fet
       const { parsed, allowPrivate } = parseAndCheckHost(current, hopOpts);
       const proxyVar = proxyEnvFor(parsed);
       if (proxyVar && process.env.NYRA_ALLOW_PROXY_UNPINNED !== "1") {
-        throw new Error(
-          `已拦截：环境设了代理（${proxyVar}）且目标不在 NO_PROXY 里，钉 IP 直连与经代理二次解析不可兼得；` +
-          `确认要经代理未钉 IP 取 ${current}，请设 NYRA_ALLOW_PROXY_UNPINNED=1（DNS 重绑定窗口保留）`);
+        throw new Error(proxyUnpinnedBlockedMessage(current, proxyVar));
       }
       if (proxyVar) {
         // 机主显式放行的未钉路径：仍做 DNS 预检（解析失败放行、交给

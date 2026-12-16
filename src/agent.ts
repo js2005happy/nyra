@@ -14,7 +14,8 @@
 import { join } from "node:path";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import { ProviderError, type ProviderLike } from "./providers.ts";
 import { CREATOR_SKILL_NAME, CREATOR_SKILL_TEXT } from "./creator.ts";
 import {
@@ -597,6 +598,98 @@ function delegateFailed(text: string): DelegateResult {
   };
 }
 
+// ---- 第 73 批：委派 worktree 的 git 调用 async 化 + 超时（口径变化登记） ----
+//
+// 此前 delegateDetailed（async 链路）里 9 处 spawnSync 且无超时：探活 /
+// worktree add / status / diff / 5 处 worktree remove。git 卡住（钩子
+// 挂起、index.lock 被占、文件系统无响应）会无限期阻塞事件循环，
+// 并行委派的其它线程与父级心跳一并冻住；超时杀也只杀 git 本体、
+// 钩子孙进程成孤儿。本批全部改 async spawn（同第 72 批
+// foreignBranch 口径）：POSIX 进程组 + 登记信号转发，超时先 TERM
+// 整组、宽限 1 秒后 KILL 整组（传裸 pid，防 git 先退取消宽限放走
+// 忽略 TERM 的钩子孙进程），杀后硬截止断管道，不无限等占管道者。
+// 超时口径变化：此前无超时，现探活 10 秒 / worktree add 120 秒
+// （大仓 checkout 留量）/ status 与 diff 30 秒 / worktree remove
+// 60 秒。超时按既有失败路径走（status=null：探活与 add 报创建
+// 失败、remove 尽力而为忽略结果、status/diff 输出按已捕获部分计，
+// 与 spawnSync 超时 status=null 且输出为空的差异仅在极端超时下
+// changedFiles 可能取到部分清单——不把超时当无改动误删 worktree
+// 的风险反而更小）。输出单流存储封顶 4MiB（超限截断存储但继续
+// 排空管道，不杀进程；spawnSync 旧口径默认 1MiB 超限杀进程且
+// status=null——status 清单超 4MiB 的仓库本就罕见，截断不影响
+// 常规文案）。启动失败（无 git / cwd 不存在）status=null、输出
+// 为空，与旧口径一致，错误文案不变。stdin 立即 EOF。
+export const WORKTREE_GIT_PROBE_TIMEOUT_MS = 10_000;
+export const WORKTREE_GIT_ADD_TIMEOUT_MS = 120_000;
+export const WORKTREE_GIT_STATUS_TIMEOUT_MS = 30_000;
+export const WORKTREE_GIT_REMOVE_TIMEOUT_MS = 60_000;
+const WORKTREE_GIT_KILL_GRACE_MS = 1000;
+const WORKTREE_GIT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+
+export interface WorktreeGitResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** 委派 worktree 的 git 执行器（async，进程组杀树 + 信号登记 + 超时封顶）。 */
+export function runWorktreeGitAsync(args: string[], cwd: string, timeoutMs: number): Promise<WorktreeGitResult> {
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn("git", args, { cwd, windowsHide: true, ...treeSpawnOptions() });
+    } catch {
+      resolvePromise({ status: null, stdout: "", stderr: "" });
+      return;
+    }
+    registerTrackedProcessTree(child, "delegate-worktree-git");
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolvePromise({
+        // 超时后哪怕 git 抢在信号前以 0 退出，也按失败计（同 spawnSync
+        // 超时 status=null 口径），不把半途被杀的 worktree 操作当成功。
+        status: timedOut ? null : status,
+        stdout: Buffer.concat(outChunks).toString("utf-8"),
+        stderr: Buffer.concat(errChunks).toString("utf-8"),
+      });
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, WORKTREE_GIT_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, WORKTREE_GIT_KILL_GRACE_MS);
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish(null);
+      }, WORKTREE_GIT_KILL_GRACE_MS + 1000);
+    }, timeoutMs);
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      const prev = isErr ? errBytes : outBytes;
+      if (isErr) errBytes += chunk.length; else outBytes += chunk.length;
+      if (prev >= WORKTREE_GIT_MAX_OUTPUT_BYTES) return; // 截断存储，继续排空
+      chunks.push(chunk.subarray(0, WORKTREE_GIT_MAX_OUTPUT_BYTES - prev));
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code));
+  });
+}
+
 export function parsePorcelainChangedFiles(porcelain: string): string[] {
   // 注意：不能先 trim 再 slice(3)——porcelain 行是 `XY<空格>路径`，
   // 前导空格是状态位的一部分，trim 会把 " M a.txt" 变成 "M a.txt" 再切错。
@@ -1004,7 +1097,7 @@ export class Agent {
       sessionRules: opts.sessionRules ?? new SessionRules(),
       checkpoint: this.checkpoints,
       // 缺口 9：写操作批准后、执行前落影子快照（见 takeShadowSnapshot）。
-      shadowSnapshotHook: (tool, target, summary) => this.takeShadowSnapshot(tool, target, summary),
+      shadowSnapshotHook: (tool, target, summary) => this.takeShadowSnapshotAsync(tool, target, summary),
       poppyEnabled: this.poppyEnabled,
       streamToolOutput: opts.streamToolOutput ?? false,
       onEvent: (kind, data) => this.emit(kind, data),
@@ -1367,6 +1460,46 @@ export class Agent {
    * （与 /undo 同款：模型不要假设此前改动仍存在）；原工具调用在返回结果
    * 里，调用方展示给用户重跑 / 修改 / 忽略。
    */
+  /** 第 73 批：生产钩子走 async 快照（git 杀树、不阻塞事件循环）；同步版保留兼容。 */
+  async takeShadowSnapshotAsync(tool: string, target: string, summary: string): Promise<ShadowSnapshotNotice | null> {
+    const store = this.shadowSnapshots;
+    if (!store) return null;
+    let watermark: number | null = null;
+    try {
+      const conv = new ConversationStore(this.home);
+      try {
+        const rows = conv.history(this.sessionId, 1);
+        watermark = rows.length ? rows[rows.length - 1]!.id : null;
+      } finally {
+        conv.close();
+      }
+    } catch { watermark = null; }
+    return store.snapshotAsync(tool, this.backend ? null : target, summary, this.messages, this.sessionId, watermark, {
+      recordEvidence: (fields) => this.emit("snapshot", fields),
+    });
+  }
+
+  /** 第 73 批：async 恢复（CLI /restore 与 nyra restore 走此版）；同步版保留兼容。 */
+  async restoreShadowSnapshotAsync(ref: string, mode: RestoreMode, triggeredBy: string): Promise<RestoreResult> {
+    const store = this.shadowSnapshots;
+    if (!store) throw new Error("当前会话未启用影子快照");
+    const conv = new ConversationStore(this.home);
+    try {
+      const result = await store.restoreAsync(ref, mode, {
+        conversationStore: conv, triggeredBy,
+        recordEvidence: (fields) => this.emit("restore", fields),
+      });
+      if ((mode === "both" || mode === "session") && result.live_messages) {
+        this.messages = [...result.live_messages];
+      }
+      this.messages.push({ role: "user", content: buildRestoreNote(result) });
+      saveSession(this.sessionId, this.messages, this.home);
+      return result;
+    } finally {
+      conv.close();
+    }
+  }
+
   restoreShadowSnapshot(ref: string, mode: RestoreMode, triggeredBy: string): RestoreResult {
     const store = this.shadowSnapshots;
     if (!store) throw new Error("当前会话未启用影子快照");
@@ -3444,7 +3577,7 @@ export class Agent {
     const foreignPeer = opts.foreignPeer ?? (this.origin === "peer" ? this.peerName : "foreign");
     const effectiveIsolation = isForeign ? "worktree" : opts.isolation;
     if (effectiveIsolation === "worktree") {
-      const probe = spawnSync("git", ["rev-parse", "--git-dir"], { cwd: this.workdir, encoding: "utf-8", windowsHide: true });
+      const probe = await runWorktreeGitAsync(["rev-parse", "--git-dir"], this.workdir, WORKTREE_GIT_PROBE_TIMEOUT_MS);
       if (probe.status !== 0) {
         return delegateFailed(isForeign
           ? `错误：外来任务要求隔离分支，但工作目录不是 git 仓库（${this.workdir} 不是，或本机没有 git）：外来任务不许直接在主工作区干活`
@@ -3461,9 +3594,7 @@ export class Agent {
           notes.push(`外来任务隔离分支：${fb.branch}（改动留在分支上，须机主合入）`);
         } else {
           const dir = mkdtempSync(join(tmpdir(), "nyra-subagent-"));
-          const add = spawnSync("git", ["worktree", "add", "--detach", "--", dir, "HEAD"], {
-            cwd: this.workdir, encoding: "utf-8", windowsHide: true,
-          });
+          const add = await runWorktreeGitAsync(["worktree", "add", "--detach", "--", dir, "HEAD"], this.workdir, WORKTREE_GIT_ADD_TIMEOUT_MS);
           if (add.status !== 0) {
             rmSync(dir, { recursive: true, force: true });
             return delegateFailed(`错误：创建 worktree 失败：${`${add.stdout ?? ""}${add.stderr ?? ""}`.trim().slice(0, 300)}`);
@@ -3691,7 +3822,7 @@ export class Agent {
         if (!res.granted) {
           // 移交失败 = 这次委派不跑；已建的隔离 worktree 不能留着（与
           // 成功路径的清理同款，失败路径没有 finally 兜底）。
-          if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
+          if (worktreePath) await runWorktreeGitAsync(["worktree", "remove", "--force", "--", worktreePath], this.workdir, WORKTREE_GIT_REMOVE_TIMEOUT_MS);
           await cleanupForeignBranch("写者名额移交失败");
           return delegateFailed(`错误：${res.reason}`);
         }
@@ -3760,7 +3891,7 @@ export class Agent {
             this.emit("delegate_end", { task_id: taskId, ok: false, turns: child.turn, spent_usd: childSpentUsd, verification: "not-verified" });
           } catch { /* 观察器故障绝不破坏主流程 */ }
           await this.runSubagentStopHook(taskId, task, false);
-          if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
+          if (worktreePath) await runWorktreeGitAsync(["worktree", "remove", "--force", "--", worktreePath], this.workdir, WORKTREE_GIT_REMOVE_TIMEOUT_MS);
           await cleanupForeignBranch("子任务已取消");
           const reasonText = child.lastCancelledReason === "budget" ? "成本上限已触顶" : child.lastCancelledReason === "timeout" ? "超时" : "收到停止请求";
           return { ...delegateFailed(`子任务已取消（${reasonText}）：在途调用已 abort、子进程已退出，运行在第 ${child.turn} 轮后停下。已做的部分成果保留，未做的步骤不再继续。\n${summary}`), spentUsd: childSpentUsd, model: child.provider.model ?? null };
@@ -3768,8 +3899,8 @@ export class Agent {
         // 缺口 19：SubagentStop 钩子——只通知，不拦截；失败只警告。
         await this.runSubagentStopHook(taskId, task, true);
         if (worktreePath) {
-          const st = spawnSync("git", ["status", "--porcelain"], { cwd: worktreePath, encoding: "utf-8", windowsHide: true });
-          const stat = spawnSync("git", ["diff", "--stat", "HEAD"], { cwd: worktreePath, encoding: "utf-8", windowsHide: true });
+          const st = await runWorktreeGitAsync(["status", "--porcelain"], worktreePath, WORKTREE_GIT_STATUS_TIMEOUT_MS);
+          const stat = await runWorktreeGitAsync(["diff", "--stat", "HEAD"], worktreePath, WORKTREE_GIT_STATUS_TIMEOUT_MS);
           const changedRaw = st.stdout ?? "";
           const changed = changedRaw.trim();
           const statText = (stat.stdout ?? "").trim();
@@ -3778,7 +3909,7 @@ export class Agent {
           changedFiles = parsePorcelainChangedFiles(changedRaw);
           diffStat = statText || null;
           if (!changed) {
-            spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
+            await runWorktreeGitAsync(["worktree", "remove", "--force", "--", worktreePath], this.workdir, WORKTREE_GIT_REMOVE_TIMEOUT_MS);
             await cleanupForeignBranch("无改动");
             worktreePath = null;
             changedFiles = [];
@@ -3897,7 +4028,7 @@ export class Agent {
           this.emit("delegate_end", { task_id: taskId, ok: false, turns: child.turn, spent_usd: childSpentUsd, verification: "not-verified" });
         } catch { /* 观察器故障绝不破坏主流程 */ }
         await this.runSubagentStopHook(taskId, task, false);
-        if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
+        if (worktreePath) await runWorktreeGitAsync(["worktree", "remove", "--force", "--", worktreePath], this.workdir, WORKTREE_GIT_REMOVE_TIMEOUT_MS);
         await cleanupForeignBranch("子任务已取消");
         const reasonText = (err as CancelError).reason === "budget" ? "成本上限已触顶" : (err as CancelError).reason === "timeout" ? "超时" : "收到停止请求";
         return { ...delegateFailed(`子任务已取消（${reasonText}）：在途调用已 abort、子进程已退出，运行在第 ${child.turn} 轮后停下。已做的部分成果保留，未做的步骤不再继续。`), spentUsd: childSpentUsd, model: child.provider.model ?? null };
@@ -3909,7 +4040,7 @@ export class Agent {
       } catch { /* 观察器故障绝不破坏主流程 */ }
       // 缺口 19：子任务失败时 SubagentStop 同样触发（只通知）。
       await this.runSubagentStopHook(taskId, task, false);
-      if (worktreePath) spawnSync("git", ["worktree", "remove", "--force", "--", worktreePath], { cwd: this.workdir, windowsHide: true });
+      if (worktreePath) await runWorktreeGitAsync(["worktree", "remove", "--force", "--", worktreePath], this.workdir, WORKTREE_GIT_REMOVE_TIMEOUT_MS);
       await cleanupForeignBranch("子任务失败");
       const text = err instanceof AgentError
         ? `子任务失败：${err.message}`

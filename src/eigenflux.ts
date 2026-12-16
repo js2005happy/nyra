@@ -42,9 +42,10 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { delimiter, join, resolve, sep } from "node:path";
 import { resolveHome } from "./config.ts";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export class EigenFluxError extends Error {
   constructor(message: string) {
@@ -248,19 +249,39 @@ export interface ProbeResult {
 }
 
 export type RunProbeFn = (binary: string, home: string, args: string[]) => ProbeResult;
+export type RunProbeAsyncFn = (binary: string, home: string, args: string[]) => Promise<ProbeResult>;
 
-/** 默认探针：spawnSync 直调官方 CLI（shell=false、8 秒超时、最小环境）。
- * timeoutMs 仅供测试注入更短超时验证超时映射，生产调用不传、恒为
- * DIAGNOSTIC_TIMEOUT_MS。 */
-const PROBE_ARG_ALLOWLIST: readonly (readonly string[])[] = [
-  ["version"],
-  ["skills", "path", "--host", "terminal"],
-];
+// ---- 第 73 批：版本探针同步调用清扫（口径变化登记） ----
+//
+// doctor / onboardingSteps 是同步导出契约，调用方 cli.ts 的
+// eigenflux 子命令同步取 report.status 定退出码（本批不改 cli.ts），
+// 直接翻 async 会让未 await 的调用方拿到 Promise 当报告静默坏掉。
+// 故同步版保留：探针已有 8 秒超时封顶（timeoutMs 注入只许调短、
+// 不许调长，非法值回 8 秒），本批补显式 maxBuffer 1MiB（旧默认
+// 同值）；同步超时仍只杀 CLI 本体、不杀树（登记未修，CLI 起的
+// 孙进程可能成孤儿）。async 调用方改走 doctorAsync /
+// onboardingStepsAsync / defaultRunProbeAsync：async spawn + 进程组
+// + 信号登记，超时先 TERM 整组、宽限 1 秒后 KILL 整组（裸 pid），
+// 杀后硬截止断管道；输出超 1MiB 杀树并映射 reason=ENOBUFS，
+// 与同步版 spawnSync 超限口径一致；其余映射（TimeoutExpired /
+// 系统错误码 / exitCode / version 解析 / 首行 600 字符）逐项同版。
+const PROBE_MAX_BUFFER_BYTES = 1024 * 1024;
+const PROBE_KILL_GRACE_MS = 1000;
 
-export function defaultRunProbe(binary: string, home: string, args: string[], timeoutMs: number = DIAGNOSTIC_TIMEOUT_MS): ProbeResult {
+function capProbeTimeoutMs(timeoutMs: number): number {
+  return Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.min(timeoutMs, DIAGNOSTIC_TIMEOUT_MS)
+    : DIAGNOSTIC_TIMEOUT_MS;
+}
+
+type PreparedProbe =
+  | { failure: ProbeResult }
+  | { file: string; argv: string[] };
+
+function prepareProbe(binary: string, home: string, args: string[]): PreparedProbe {
   // 第 49 批：探针只跑两个白名单诊断，args 不接受任意子命令/选项。
   if (!PROBE_ARG_ALLOWLIST.some((allowed) => allowed.length === args.length && allowed.every((a, i) => a === args[i]))) {
-    return { status: "failed", exitCode: null, output: "", reason: "ProbeNotAllowed" };
+    return { failure: { status: "failed", exitCode: null, output: "", reason: "ProbeNotAllowed" } };
   }
   // Windows 上 .cmd/.bat shim 不能直接 CreateProcess，须经 cmd.exe /d /c 调用；
   // 原生 .exe 不受影响。EigenFlux 若以 npm/pip shim 形式安装，同样走这条路。
@@ -268,15 +289,42 @@ export function defaultRunProbe(binary: string, home: string, args: string[], ti
   // 第 49 批：经 cmd.exe /c 时，binary/home 里的 cmd 元字符会改写命令，
   // 含这类字符直接拒绝（原生 .exe 与非 Windows 不受影响）。
   if (isWinCmd && /["&^%<>|\r\n]/.test(binary + home)) {
-    return { status: "failed", exitCode: null, output: "", reason: "InvalidPath" };
+    return { failure: { status: "failed", exitCode: null, output: "", reason: "InvalidPath" } };
   }
   const file = isWinCmd ? "cmd.exe" : binary;
   const argv = isWinCmd ? ["/d", "/c", binary, "--homedir", home, ...args] : ["--homedir", home, ...args];
+  return { file, argv };
+}
+
+function finishProbe(status: number | null, stdout: string, args: string[]): ProbeResult {
+  // 先切行再 trim 首行：Windows .cmd 的 echo 输出是 CRLF，整串 trim 只能去掉
+  // 末尾换行，中间行的行尾 \r 会残留在首行里（"v1.2.3\r"）。
+  const firstLine = ((stdout ?? "").split("\n")[0] ?? "").trim();
+  const probe: ProbeResult = {
+    status: status === 0 ? "ok" : "failed",
+    exitCode: status,
+    output: status === 0 && firstLine ? firstLine.slice(0, MAX_OUTPUT_CHARS) : "",
+  };
+  if (args[0] === "version") probe.version = parseEigenfluxVersion(firstLine);
+  return probe;
+}
+
+/** 默认探针（同步契约保留，理由见上）：spawnSync 直调官方 CLI
+ * （shell=false、8 秒超时封顶、最小环境）。timeoutMs 仅供测试注入
+ * 更短超时验证超时映射，生产调用不传、恒为 DIAGNOSTIC_TIMEOUT_MS。 */
+const PROBE_ARG_ALLOWLIST: readonly (readonly string[])[] = [
+  ["version"],
+  ["skills", "path", "--host", "terminal"],
+];
+
+export function defaultRunProbe(binary: string, home: string, args: string[], timeoutMs: number = DIAGNOSTIC_TIMEOUT_MS): ProbeResult {
+  const prepared = prepareProbe(binary, home, args);
+  if ("failure" in prepared) return prepared.failure;
   let result;
   try {
-    result = spawnSync(file, argv, {
-      shell: false, encoding: "utf-8", timeout: timeoutMs,
-      env: minimalEnvironment(home),
+    result = spawnSync(prepared.file, prepared.argv, {
+      shell: false, encoding: "utf-8", timeout: capProbeTimeoutMs(timeoutMs),
+      env: minimalEnvironment(home), maxBuffer: PROBE_MAX_BUFFER_BYTES,
     });
   } catch (err) {
     return { status: "failed", exitCode: null, output: "", reason: err instanceof Error ? err.name : "Error" };
@@ -286,16 +334,81 @@ export function defaultRunProbe(binary: string, home: string, args: string[], ti
     const timedOut = code === "ETIMEDOUT" || /timed out/i.test(result.error.message);
     return { status: "failed", exitCode: null, output: "", reason: timedOut ? "TimeoutExpired" : (code || result.error.name) };
   }
-  // 先切行再 trim 首行：Windows .cmd 的 echo 输出是 CRLF，整串 trim 只能去掉
-  // 末尾换行，中间行的行尾 \r 会残留在首行里（"v1.2.3\r"）。
-  const firstLine = (((result.stdout as string | null) ?? "").split("\n")[0] ?? "").trim();
-  const probe: ProbeResult = {
-    status: result.status === 0 ? "ok" : "failed",
-    exitCode: result.status,
-    output: result.status === 0 && firstLine ? firstLine.slice(0, MAX_OUTPUT_CHARS) : "",
-  };
-  if (args[0] === "version") probe.version = parseEigenfluxVersion(firstLine);
-  return probe;
+  return finishProbe(result.status, (result.stdout as string | null) ?? "", args);
+}
+
+/** defaultRunProbe 的 async 版（第 73 批）：语义/映射同同步版，
+ * 子进程走进程组杀树 + 信号登记，不阻塞事件循环。 */
+export function defaultRunProbeAsync(binary: string, home: string, args: string[], timeoutMs: number = DIAGNOSTIC_TIMEOUT_MS): Promise<ProbeResult> {
+  const prepared = prepareProbe(binary, home, args);
+  if ("failure" in prepared) return Promise.resolve(prepared.failure);
+  const { file, argv } = prepared;
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(file, argv, {
+        shell: false, env: minimalEnvironment(home), windowsHide: true, ...treeSpawnOptions(),
+      });
+    } catch (err) {
+      resolvePromise({ status: "failed", exitCode: null, output: "", reason: err instanceof Error ? err.name : "Error" });
+      return;
+    }
+    registerTrackedProcessTree(child, "eigenflux-probe");
+    const outChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let failureReason: string | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (probe: ProbeResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolvePromise(probe);
+    };
+    const killAndFinish = (reason: string): void => {
+      if (settled || failureReason !== null) return;
+      failureReason = reason;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, PROBE_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, PROBE_KILL_GRACE_MS);
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish({ status: "failed", exitCode: null, output: "", reason });
+      }, PROBE_KILL_GRACE_MS + 1000);
+    };
+    const timer = setTimeout(() => killAndFinish("TimeoutExpired"), capProbeTimeoutMs(timeoutMs));
+    child.stdout?.on("data", (chunk: Buffer) => {
+      outBytes += chunk.length;
+      if (outBytes > PROBE_MAX_BUFFER_BYTES) { killAndFinish("ENOBUFS"); return; }
+      outChunks.push(chunk);
+    });
+    // stderr 只计数封顶、不保留（失败不回显 stderr，同同步版）；超限
+    // 同步版同样 ENOBUFS 杀进程，这里对齐。
+    child.stderr?.on("data", (chunk: Buffer) => {
+      errBytes += chunk.length;
+      if (errBytes > PROBE_MAX_BUFFER_BYTES) killAndFinish("ENOBUFS");
+    });
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", (err) => {
+      if (failureReason !== null) {
+        finish({ status: "failed", exitCode: null, output: "", reason: failureReason });
+        return;
+      }
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      finish({ status: "failed", exitCode: null, output: "", reason: code || err.name });
+    });
+    child.on("close", (code) => {
+      if (failureReason !== null) {
+        finish({ status: "failed", exitCode: null, output: "", reason: failureReason });
+        return;
+      }
+      finish(finishProbe(code, Buffer.concat(outChunks).toString("utf-8"), args));
+    });
+  });
 }
 
 export type DoctorStatus = "not_checked" | "cli_not_installed" | "local_cli_verified" | "incomplete";
@@ -321,17 +434,13 @@ export interface DoctorReport {
 export interface DoctorDeps {
   findCli?: (env?: NodeJS.ProcessEnv) => string | null;
   runProbe?: RunProbeFn;
+  /** doctorAsync / onboardingStepsAsync 专用；没给时回落 runProbe（同步注入）再回落默认 async 探针。 */
+  runProbeAsync?: RunProbeAsyncFn;
 }
 
-/**
- * 本地准备情况诊断，不授予任何 EigenFlux 网络操作。
- * 默认（check=false）不碰 CLI、不创建身份目录，只做本地规划；
- * check=true 时只跑两个白名单诊断：version 与 skills path --host terminal。
- */
-export function doctor(
-  opts: { root?: string | undefined; room?: string | null; bot?: string | null; check?: boolean } = {},
-  deps: DoctorDeps = {},
-): DoctorReport {
+type DoctorOpts = { root?: string | undefined; room?: string | null; bot?: string | null; check?: boolean };
+
+function doctorShell(opts: DoctorOpts): { report: DoctorReport; home: string } {
   const home = homeForAgent({ root: opts.root, room: opts.room, bot: opts.bot });
   const identity = opts.room == null ? "main" : `room:${opts.room}/bot:${opts.bot}`;
   const report: DoctorReport = {
@@ -350,26 +459,57 @@ export function doctor(
     status: "not_checked",
     next_step: "显式指定 --check 可运行本地 CLI version 与 skills path 诊断",
   };
-  if (!opts.check) return report;
-  const findCli = deps.findCli ?? findEigenfluxCli;
-  const runProbe = deps.runProbe ?? defaultRunProbe;
+  return { report, home };
+}
+
+function finishDoctor(report: DoctorReport, binary: string | null, probes: DoctorReport["diagnostics"] | null): DoctorReport {
   report.checked = true;
-  const binary = findCli();
   if (!binary) {
     report.status = "cli_not_installed";
     report.next_step = "仅当用户明确要求安装时，按照官方 install.md 运行 bare-CLI 安装器；不要改动其他 Agent 宿主";
     return report;
   }
-  const probes = {
-    version: runProbe(binary, home, ["version"]),
-    skills: runProbe(binary, home, ["skills", "path", "--host", "terminal"]),
-  };
-  report.diagnostics = probes;
-  report.status = Object.values(probes).every((p) => p.status === "ok") ? "local_cli_verified" : "incomplete";
+  if (probes) report.diagnostics = probes;
+  report.status = probes && Object.values(probes).every((p) => p.status === "ok") ? "local_cli_verified" : "incomplete";
   report.next_step = report.status === "local_cli_verified"
     ? "核对身份是否已有认证；新账户须由用户前台同意 ef-onboarding 权限与资料"
     : "检查官方 CLI、已安装 ef-* Skills 和所选 Home；不得报连接成功";
   return report;
+}
+
+/**
+ * 本地准备情况诊断，不授予任何 EigenFlux 网络操作。
+ * 默认（check=false）不碰 CLI、不创建身份目录，只做本地规划；
+ * check=true 时只跑两个白名单诊断：version 与 skills path --host terminal。
+ * 同步契约保留（cli.ts 同步取退出码，见第 73 批登记）；async 调用方
+ * 用 doctorAsync。
+ */
+export function doctor(opts: DoctorOpts = {}, deps: DoctorDeps = {}): DoctorReport {
+  const { report, home } = doctorShell(opts);
+  if (!opts.check) return report;
+  const findCli = deps.findCli ?? findEigenfluxCli;
+  const runProbe = deps.runProbe ?? defaultRunProbe;
+  const binary = findCli();
+  if (!binary) return finishDoctor(report, null, null);
+  return finishDoctor(report, binary, {
+    version: runProbe(binary, home, ["version"]),
+    skills: runProbe(binary, home, ["skills", "path", "--host", "terminal"]),
+  });
+}
+
+/** doctor 的 async 版（第 73 批）：报告形状/文案同同步版，两个探针
+ * 顺序 await async 探针（不并行，与同步版先后次序一致）。 */
+export async function doctorAsync(opts: DoctorOpts = {}, deps: DoctorDeps = {}): Promise<DoctorReport> {
+  const { report, home } = doctorShell(opts);
+  if (!opts.check) return report;
+  const findCli = deps.findCli ?? findEigenfluxCli;
+  const runProbeAsync: RunProbeAsyncFn = deps.runProbeAsync
+    ?? (deps.runProbe ? async (b, h, a) => deps.runProbe!(b, h, a) : defaultRunProbeAsync);
+  const binary = findCli();
+  if (!binary) return finishDoctor(report, null, null);
+  const version = await runProbeAsync(binary, home, ["version"]);
+  const skills = await runProbeAsync(binary, home, ["skills", "path", "--host", "terminal"]);
+  return finishDoctor(report, binary, { version, skills });
 }
 
 /** 与 Python main() 的退出码口径一致：未检查 / 本地验证通过为 0，其余为 1。 */
@@ -414,12 +554,10 @@ export interface OnboardingReport {
  * “当前是什么状态、还缺用户哪项前台确认”，不执行任何入网动作。
  */
 export function onboardingSteps(
-  opts: { root?: string | undefined; room?: string | null; bot?: string | null; check?: boolean } = {},
+  opts: DoctorOpts = {},
   deps: DoctorDeps = {},
 ): OnboardingReport {
   const home = homeForAgent({ root: opts.root, room: opts.room, bot: opts.bot });
-  const identity = opts.room == null ? "main" : `room:${opts.room}/bot:${opts.bot}`;
-  const homeExists = existsSync(home) && statSync(home).isDirectory();
   const binary = (deps.findCli ?? findEigenfluxCli)();
   let skillsStatus: OnboardingStepStatus = "not_checked";
   let version: string | null = null;
@@ -432,6 +570,40 @@ export function onboardingSteps(
       version = report.diagnostics.version.version ?? null;
     }
   }
+  return buildOnboardingReport(opts, home, binary, skillsStatus, version);
+}
+
+/** onboardingSteps 的 async 版（第 73 批）：清单形状/文案同同步版，
+ * check=true 时走 doctorAsync 的 async 探针。 */
+export async function onboardingStepsAsync(
+  opts: DoctorOpts = {},
+  deps: DoctorDeps = {},
+): Promise<OnboardingReport> {
+  const home = homeForAgent({ root: opts.root, room: opts.room, bot: opts.bot });
+  const binary = (deps.findCli ?? findEigenfluxCli)();
+  let skillsStatus: OnboardingStepStatus = "not_checked";
+  let version: string | null = null;
+  if (opts.check) {
+    const report = await doctorAsync(opts, deps);
+    if (report.status === "cli_not_installed") {
+      skillsStatus = "blocked";
+    } else if (report.diagnostics) {
+      skillsStatus = report.diagnostics.skills.status === "ok" ? "ready" : "blocked";
+      version = report.diagnostics.version.version ?? null;
+    }
+  }
+  return buildOnboardingReport(opts, home, binary, skillsStatus, version);
+}
+
+function buildOnboardingReport(
+  opts: DoctorOpts,
+  home: string,
+  binary: string | null,
+  skillsStatus: OnboardingStepStatus,
+  version: string | null,
+): OnboardingReport {
+  const identity = opts.room == null ? "main" : `room:${opts.room}/bot:${opts.bot}`;
+  const homeExists = existsSync(home) && statSync(home).isDirectory();
   const steps: OnboardingStep[] = [
     {
       id: "cli_installed",

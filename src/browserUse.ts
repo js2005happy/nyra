@@ -26,7 +26,7 @@ import {
   type CDPOptions,
   type CDPTransport,
 } from "./cdpBrowser.ts";
-import { killProcessTreeEscalating } from "./procTree.ts";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export type BrowserKind = "chrome" | "edge";
 /** 启动后等 /json 可访问的最长等待（毫秒）。 */
@@ -117,6 +117,8 @@ export interface BrowserDiscoveryDeps {
   pathExists?: (p: string) => boolean;
   /** 默认跑 which/where；测试注入假 PATH。 */
   which?: (name: string) => string | null;
+  /** findBrowserExecutableAsync 专用；没给时回落 which（同步注入）再回落默认 async which。 */
+  whichAsync?: (name: string) => Promise<string | null>;
 }
 
 const WHICH_NAME_ALLOWLIST = new Set([
@@ -124,17 +126,95 @@ const WHICH_NAME_ALLOWLIST = new Set([
   "chromium", "chromium-browser", "microsoft-edge-stable", "microsoft-edge",
 ]);
 
+// ---- 第 73 批：which/where 版本探针同步调用清扫（口径变化登记） ----
+//
+// findBrowserExecutable 是同步导出契约（测试与潜在同步调用方直接取
+// string|null），直接翻 async 会让未 await 的调用方拿到 Promise 当
+// 路径静默坏掉；故同步版保留：已有 5 秒超时封顶，本批抽成常量并
+// 补显式 maxBuffer 64KiB（which 输出一行路径，旧默认 1MiB 超限
+// 抛错回 null，新口径超 64KiB 同样抛错回 null，判定不变）；同步
+// 超时仍只杀 which 本体、不杀树（登记未修）。生产 async 链路
+// ensureBrowser 改走 findBrowserExecutableAsync：async spawn + 进程
+// 组 + 信号登记，超时先 TERM 整组、宽限 1 秒后 KILL 整组（裸
+// pid），杀后硬截止断管道；输出单流存储封顶 64KiB、超限截断排空
+// 后仍取首行（与同步版超限回 null 的差异只在 which 狂输出的极端
+// 情形，首行路径判定更宽容）。注入的同步 which 在 async 版里照常
+// 被调用（测试假 PATH 不受影响）。
+export const WHICH_TIMEOUT_MS = 5000;
+const WHICH_MAX_OUTPUT_BYTES = 64 * 1024;
+const WHICH_KILL_GRACE_MS = 1000;
+
 function defaultWhich(name: string, platform: string): string | null {
   // 第 49 批：which/where 的参数只认固定浏览器名，不接受外部传入的名字。
   if (!WHICH_NAME_ALLOWLIST.has(name)) return null;
   const cmd = platform === "win32" ? "where" : "which";
   try {
-    const out = execFileSync(cmd, [name], { encoding: "utf-8", timeout: 5000 }).trim();
+    const out = execFileSync(cmd, [name], { encoding: "utf-8", timeout: WHICH_TIMEOUT_MS, maxBuffer: WHICH_MAX_OUTPUT_BYTES }).trim();
     const first = out.split(/\r?\n/)[0]?.trim();
     return first ? first : null;
   } catch {
     return null;
   }
+}
+
+/** defaultWhich 的 async 版（第 73 批）：语义同同步版，子进程走
+ * 进程组杀树 + 信号登记。timeoutMs 注入只许调短，供测试验超时。 */
+export function defaultWhichAsync(name: string, platform: string, timeoutMs: number = WHICH_TIMEOUT_MS): Promise<string | null> {
+  // 第 49 批：which/where 的参数只认固定浏览器名，不接受外部传入的名字。
+  if (!WHICH_NAME_ALLOWLIST.has(name)) return Promise.resolve(null);
+  const cmd = platform === "win32" ? "where" : "which";
+  const capped = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.min(timeoutMs, WHICH_TIMEOUT_MS)
+    : WHICH_TIMEOUT_MS;
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(cmd, [name], { windowsHide: true, ...treeSpawnOptions() });
+    } catch {
+      resolvePromise(null);
+      return;
+    }
+    registerTrackedProcessTree(child, "browser-which");
+    const outChunks: Buffer[] = [];
+    let outBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (value: string | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolvePromise(value);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, WHICH_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, WHICH_KILL_GRACE_MS);
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish(null);
+      }, WHICH_KILL_GRACE_MS + 1000);
+    }, capped);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      const prev = outBytes;
+      outBytes += chunk.length;
+      if (prev >= WHICH_MAX_OUTPUT_BYTES) return; // 截断存储，继续排空
+      outChunks.push(chunk.subarray(0, WHICH_MAX_OUTPUT_BYTES - prev));
+    });
+    child.stderr?.on("data", () => { /* which 的 stderr 不保留，排空防堵管道 */ });
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", () => finish(null));
+    child.on("close", (code) => {
+      if (timedOut || code !== 0) { finish(null); return; }
+      const first = Buffer.concat(outChunks).toString("utf-8").trim().split(/\r?\n/)[0]?.trim();
+      finish(first ? first : null);
+    });
+  });
 }
 
 /** 三平台常规安装路径（Linux 全靠 which）。 */
@@ -171,7 +251,8 @@ export function browserWhichNames(kind: BrowserKind, platform: string): string[]
   return ["microsoft-edge-stable", "microsoft-edge"];
 }
 
-/** 先扫常规路径，再扫 PATH；都没找到返回 null（调用方报中文错，不静默编一个）。 */
+/** 先扫常规路径，再扫 PATH；都没找到返回 null（调用方报中文错，不静默编一个）。
+ * 同步契约保留（见第 73 批登记）；async 调用方用 findBrowserExecutableAsync。 */
 export function findBrowserExecutable(kind: BrowserKind, deps: BrowserDiscoveryDeps = {}): string | null {
   const platform = deps.platform ?? process.platform;
   const pathExists = deps.pathExists ?? existsSync;
@@ -181,6 +262,23 @@ export function findBrowserExecutable(kind: BrowserKind, deps: BrowserDiscoveryD
   const which = deps.which ?? ((name: string) => defaultWhich(name, platform));
   for (const name of browserWhichNames(kind, platform)) {
     const found = which(name);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** findBrowserExecutable 的 async 版（第 73 批）：顺序/判定同同步版，
+ * PATH 探针走 async which（注入的同步 which 照常调用）。 */
+export async function findBrowserExecutableAsync(kind: BrowserKind, deps: BrowserDiscoveryDeps = {}): Promise<string | null> {
+  const platform = deps.platform ?? process.platform;
+  const pathExists = deps.pathExists ?? existsSync;
+  for (const candidate of browserExecutableCandidates(kind, platform)) {
+    if (pathExists(candidate)) return candidate;
+  }
+  const whichAsync: (name: string) => Promise<string | null> = deps.whichAsync
+    ?? (deps.which ? async (name: string) => deps.which!(name) : (name: string) => defaultWhichAsync(name, platform));
+  for (const name of browserWhichNames(kind, platform)) {
+    const found = await whichAsync(name);
     if (found) return found;
   }
   return null;
@@ -352,7 +450,7 @@ export async function ensureBrowser(opts: EnsureBrowserOptions = {}): Promise<En
   port = freePort;
 
   // 4. 找可执行文件。
-  const exe = findBrowserExecutable(kind, opts.discoveryDeps);
+  const exe = await findBrowserExecutableAsync(kind, opts.discoveryDeps);
   if (!exe) {
     throw new CDPError(
       `本机没找到 ${browserKindName(kind)}（三平台常规路径与 PATH 里都没有）。请先安装 ${browserKindName(kind)} 再用 nyra browser launch。`,

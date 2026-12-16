@@ -459,11 +459,13 @@ export interface ToolContext {
   checkpoint?: CheckpointStore | null;
   /**
    * 缺口 9：影子快照钩子——写操作批准后、执行前由 Agent 挂入（tools.ts 内
-   * 的 takeShadowSnapshot 调用）。钩子抛错或快照失败绝不拦住已批准的写
-   * 操作，只发 shadow_snapshot_failed 事件；幂等重试不重拍（首次调用已
-   * 拍过改前快照）。返回 null = 本次未落快照（如未启用）。
+   * 的 takeShadowSnapshot 调用）。第 73 批起可返回 Promise：调用方 await
+   * 落完快照才执行写操作（改前快照语义不变），同步钩子照常兼容。钩子
+   * 抛错/拒绝或快照失败绝不拦住已批准的写操作，只发
+   * shadow_snapshot_failed 事件；幂等重试不重拍（首次调用已拍过改前
+   * 快照）。返回 null = 本次未落快照（如未启用）。
    */
-  shadowSnapshotHook?: ((tool: string, target: string, summary: string) => ShadowSnapshotNotice | null) | null;
+  shadowSnapshotHook?: ((tool: string, target: string, summary: string) => ShadowSnapshotNotice | null | Promise<ShadowSnapshotNotice | null>) | null;
   /** P1-4：续跑时已在中断前成功执行过的写操作幂等键集合。只在 --resume-run 时由 CLI 填入；为空或缺失时不跳过任何调用。 */
   resumeCompletedWriteKeys?: Set<string>;
   /**
@@ -2110,12 +2112,14 @@ export function checkJobObjectNetworkDenied(command: string): string | null {
 // 缺口 9：批准写操作前落影子快照（批准后、执行前调用；快照失败不拦写操作）。
 // 返回钩子的快照回执（null = 未落快照）；Git 不可用退回文件快照时回执带
 // notice，调用方把它追加进工具结果、让模型转告用户（不静默失败）。
-function takeShadowSnapshot(ctx: ToolContext, tool: string, target: string, summary: string): ShadowSnapshotNotice | null {
+async function takeShadowSnapshot(ctx: ToolContext, tool: string, target: string, summary: string): Promise<ShadowSnapshotNotice | null> {
   if (ctx.idempotentRetry) return null; // 幂等重试不重拍：首次调用已拍过改前快照
   const hook = ctx.shadowSnapshotHook;
   if (!hook) return null;
   try {
-    return hook(tool, target, summary);
+    // 第 73 批：await 钩子落完快照才放行写操作；同步钩子同样兼容，
+    // async 钩子拒绝与同步抛错同口径（只发事件、不拦写操作）。
+    return await hook(tool, target, summary);
   } catch (err: unknown) {
     try { ctx.onEvent?.("shadow_snapshot_failed", { tool, error: err instanceof Error ? err.message : String(err) }); } catch { /* ignore */ }
     return null;
@@ -2183,7 +2187,7 @@ async function toolWriteFile(ctx: ToolContext, path: string, content: string): P
   let summary = tr("sum.write", { path, n: content.length });
   if ((ctx.mode === "auto" || ctx.mode === "creator") && ctx.interactive) summary += "\n" + changePreview(ctx, target, content);
   await checkApproval(ctx, "write_file", summary, { fileTarget: target, args: { path, content } });
-  const snap = takeShadowSnapshot(ctx, "write_file", target, summary);
+  const snap = await takeShadowSnapshot(ctx, "write_file", target, summary);
   if (ctx.backend?.writeFile) return ctx.backend.writeFile(String(target), content) + shadowFallbackSuffix(snap);
   writeLocalText(ctx, target, content);
   return `已写入 ${path}（${content.length} 字符）` + shadowFallbackSuffix(snap);
@@ -2199,7 +2203,7 @@ async function toolEditFile(ctx: ToolContext, path: string, oldText: string, new
     if (count > 1) return `错误：找到 ${count} 处匹配，请提供更精确的 old_text`;
     const changed = content.replace(oldText, newText);
     await checkApproval(ctx, "edit_file", tr("sum.editRemote", { path }), { fileTarget: target, args: { path, old_text: oldText, new_text: newText } });
-    const snapRemote = takeShadowSnapshot(ctx, "edit_file", target, tr("sum.editRemote", { path }));
+    const snapRemote = await takeShadowSnapshot(ctx, "edit_file", target, tr("sum.editRemote", { path }));
     return ctx.backend.writeFile!(String(target), changed) + shadowFallbackSuffix(snapRemote);
   }
   if (!existsSync(target) || !statSync(target).isFile()) return `错误：文件不存在：${path}`;
@@ -2221,7 +2225,11 @@ async function toolEditFile(ctx: ToolContext, path: string, oldText: string, new
   if (readFileSync(target, "utf-8") !== content) {
     throw new ToolError("审批期间文件已发生变化，请重新生成补丁");
   }
-  const snap = takeShadowSnapshot(ctx, "edit_file", target, summary);
+  const snap = await takeShadowSnapshot(ctx, "edit_file", target, summary);
+  // 第 73 批：快照钩子可 await，等待期间的外部改动同样不能被过期编辑覆盖。
+  if (readFileSync(target, "utf-8") !== content) {
+    throw new ToolError("审批期间文件已发生变化，请重新生成补丁");
+  }
   writeLocalText(ctx, target, changed);
   return `已编辑 ${path}` + shadowFallbackSuffix(snap);
 }
@@ -2353,7 +2361,11 @@ async function toolApplyPatch(ctx: ToolContext, path: string, patch: string): Pr
   if (!readFileSync(target).equals(before)) {
     throw new ToolError("审批期间目标文件已发生变化，拒绝应用过期补丁");
   }
-  const snap = takeShadowSnapshot(ctx, "apply_patch", target, tr("sum.patch", { path: rel }));
+  const snap = await takeShadowSnapshot(ctx, "apply_patch", target, tr("sum.patch", { path: rel }));
+  // 第 73 批：同 edit_file，快照 await 期间的外部改动不能被过期补丁覆盖。
+  if (!readFileSync(target).equals(before)) {
+    throw new ToolError("审批期间目标文件已发生变化，拒绝应用过期补丁");
+  }
   writeLocalText(ctx, target, replacement);
   return `已应用补丁 ${rel}` + shadowFallbackSuffix(snap);
 }
@@ -3264,6 +3276,13 @@ function saveScreenshotPng(ctx: ToolContext, prefix: string, png: Buffer): strin
 async function toolBrowserNavigate(ctx: ToolContext, url: string, kind: BrowserKind = "chrome"): Promise<string> {
   // 第 50 批：云元数据/链路本地永不导航（审批也放不掉）；私网/环回是
   // 本地开发站的合法场景，靠审批摘要里明示完整 URL 由机主当场确认。
+  // 第 73 批登记（钉不了）：assertPublicUrl 在此只是预检，之后由 CDP
+  // 浏览器进程自己解析+连接，Nyra 无 lookup 钩子把校验过的 IP 钉进
+  // Chrome 导航（Page.navigate 只收 URL；--host-resolver-rules 是启动期
+  // 全局映射、覆盖不了重定向跳且会污染共享浏览器）。残余：预检后 DNS
+  // 重绑定仍可能把浏览器带去私网/元数据地址，缓解靠元数据硬线预检+
+  // 审批明示完整 URL+私网本就是机主确认的合法场景；真要根治须浏览器
+  // 层出口代理/网络策略，另批登记。取文本请走 web_fetch（已钉 IP）。
   try { await assertPublicUrl(url, { allowPrivate: true }); } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new ToolError(/只支持 http/.test(msg) ? `只支持打开 http/https 网址：${url}` : msg);
@@ -3326,6 +3345,8 @@ async function toolBrowserTabs(
   kind: BrowserKind = "chrome",
 ): Promise<string> {
   if (action === "new" && url) {
+    // 与 browser_navigate 同口径（第 73 批登记）：预检拦元数据硬线，
+    // 实际解析+连接在 CDP 浏览器进程内、钉不了 IP，残余见该处注释。
     try { await assertPublicUrl(url, { allowPrivate: true }); } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new ToolError(/只支持 http/.test(msg) ? `只支持打开 http/https 网址：${url}` : msg);
@@ -3759,7 +3780,7 @@ async function toolExportOffice(ctx: ToolContext, args: Record<string, unknown>)
   const summary = `导出 ${doc.format} 成品文件：${doc.title} → ${out}`;
   await checkApproval(ctx, "export_office", summary, { fileTarget: out, args: { doc, out } });
   const target = workspaceWritePath(ctx, out);
-  const notice = takeShadowSnapshot(ctx, "export_office", target, summary);
+  const notice = await takeShadowSnapshot(ctx, "export_office", target, summary);
   const cfg = resolveOfficeConfig(loadConfig(ctx.home));
   let result: OfficeExportResult;
   try {
@@ -3797,7 +3818,7 @@ async function toolMediaIngest(ctx: ToolContext, args: Record<string, unknown>):
   let notice: ShadowSnapshotNotice | null = null;
   if (out) {
     target = workspaceWritePath(ctx, out);
-    notice = takeShadowSnapshot(ctx, "media_ingest", target, summary);
+    notice = await takeShadowSnapshot(ctx, "media_ingest", target, summary);
   }
   let result: MediaIngestResult;
   try {
@@ -4725,7 +4746,7 @@ async function toolPlan(ctx: ToolContext, title: string, steps: string[], path =
   let summary = tr("sum.plan", { path });
   if ((ctx.mode === "auto" || ctx.mode === "creator") && ctx.interactive) summary += "\n" + changePreview(ctx, target, content);
   await checkApproval(ctx, "plan", summary, { fileTarget: target, args: { title, steps, path } });
-  const snap = takeShadowSnapshot(ctx, "plan", target, summary);
+  const snap = await takeShadowSnapshot(ctx, "plan", target, summary);
   if (ctx.backend?.writeFile) {
     ctx.backend.writeFile(String(target), content);
     return `已写入计划 ${path}（${steps.length} 步）` + shadowFallbackSuffix(snap);
@@ -4968,6 +4989,9 @@ async function toolGitStatus(ctx: ToolContext, path = "."): Promise<string> {
 async function toolHttpPost(ctx: ToolContext, url: string, body = "", contentType = "application/json"): Promise<string> {
   // SSRF 硬拦截先于审批：内网/保留地址无论如何都不会放行，没必要先问人。
   // 否则 full 模式下无人可问时，报的会是“须人工确认”，而不是“已拦截内网”。
+  // 第 73 批核清：此处 assertPublicUrl 只是审批前预检，连接不依赖它——
+  // 审批后 fetchChecked→net.fetchPublic 重新解析、整组校验并钉 IP 连接
+  // （逐跳重钉），预检与连接之间的重绑定窗口不影响实际出口。
   try {
     await assertPublicUrl(url);
   } catch (err: unknown) {

@@ -27,6 +27,7 @@ import {
   type BrowserKind,
 } from "./browserUse.ts";
 import { isComputerStopped, readComputerStop } from "./computerGuard.ts";
+import { assertPublicUrl } from "./net.ts";
 
 const USAGE = `用法：
   nyra browser launch [--chrome|--edge] [--port N]     启动（或连上已在跑的）浏览器
@@ -149,6 +150,9 @@ export async function browserMain(args: string[], home: string): Promise<number>
         const url = flags.positionals[1];
         if (!url) throw new Error("navigate 要给网址（nyra browser navigate <网址>）");
         assertHttpUrl(url);
+        // 第 73 批：机主本人敲的命令也过元数据硬线预检（allowPrivate 放行私网、
+        // 元数据/链路本地段放不掉）；浏览器自解析钉不了 IP，残余登记见 tools.ts。
+        await assertPublicUrl(url, { allowPrivate: true });
         requireBrowserNotStoppedCli(home);
         const ensured = await connectBrowserForCli(home, kind);
         await ensured.browser.navigate(url);
@@ -212,6 +216,7 @@ export async function browserMain(args: string[], home: string): Promise<number>
           const url = flags.positionals[2];
           if (!url) throw new Error("tabs new 要给网址（nyra browser tabs new <网址>）");
           assertHttpUrl(url);
+          await assertPublicUrl(url, { allowPrivate: true });
           requireBrowserNotStoppedCli(home);
           const ensured = await connectBrowserForCli(home, kind);
           const created = await ensured.browser.newTarget(url);
