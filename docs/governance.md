@@ -2418,3 +2418,45 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   poppy.ts 自有 fetchPublicHttps 未钉、登记后续统一；
   res.url 为空、FormData boundary 须调用方自带
   Content-Type（现有调用方只有 string body）。
+
+## 出口钉 IP 收尾、影子快照 async 与探针清扫（第 73 批）
+
+- **poppy 出口钉 IP**（72 批登记关闭）：fetchPublicHttps
+  与 fetchPublic 同口径——逐跳解析一次、整组校验
+  （poppy 全球可路由且 net 内网/元数据硬线，顺带堵
+  6to4 与 IPv4 兼容形）、netPin 钉 IP 连接、重定向逐跳
+  重钉；保留 poppy 自有严格语义（仅 https/443/DNS 名/
+  无凭证、128KiB 封顶、404 放行）。代理 fail-closed
+  默认不改，报错与 fetchPublic 共用文案并写明两条出路
+  （NYRA_ALLOW_PROXY_UNPINNED=1 经代理未钉、或主机加
+  NO_PROXY 直连钉 IP）——代理环境取公网仍须机主决定。
+  assertPublicUrl 三处调用方核清：http_post 实际连接走
+  fetchPublic 已钉；browser_navigate/browser_tabs 与
+  browserCli navigate/tabs new 浏览器自解析钉不了，
+  browserCli 补元数据硬线预检（allowPrivate 放行私网），
+  重绑定残余须浏览器层出口策略另批。
+- **影子快照 async**（72 批登记关闭）：tools 钩子可
+  await，7 处调用点落完快照才执行写操作，edit/patch
+  变化守卫延伸到 await 后；snapshotAsync/restoreAsync
+  走 async spawn+进程组升级杀+信号登记，按影子目录
+  串行、async 在飞时同步调用拒绝；生产接线已迁移
+  （agent 钩子 snapshotAsync、cli restore restoreAsync），
+  同步版保留兼容。最坏约 90–210 秒同步阻塞消除。
+- **worktree git 与版本探针 async**（72 批登记关闭）：
+  agent delegateDetailed 9 处、cli 群组计划 2 处
+  worktree git 改 async 杀树并补超时封顶，cli.ts 同步
+  spawn 清零；eval live/apiProvider 探针改 async；
+  eigenflux/providers codex/browserUse which 同步契约
+  钉住保留（超时+maxBuffer 封顶）并备 async 变体，
+  生产 async 链路已改走 async 版。保留同步探针超时
+  只杀直接子进程，待调用方 async 化后退役。
+- **plugin install 预览展示 commit**（72 批登记关闭）：
+  预览摘要展示来源 commit 与 tree_hash 12 位短显及
+  pin 五态，CLI 传 home 查 pin 状态，安装双绑定
+  expectedTreeHash+expectedCommit，--force 不放行与
+  确认不一致的内容。诚实边界：plugins/marketplace
+  内 execFileSync git clone 同步调用未动（同步导出
+  契约，另批）；cli 非 git 回退递归数文件仍同步 fs；
+  poppy 钉 IP 成功路径无端到端集成测试（443+DNS 名+
+  系统根证书限制，接线由注入验、传输层由 72 批覆盖）；
+  Windows/macOS 真机未验证。
