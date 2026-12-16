@@ -35,7 +35,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename, relative } from "node:path";
 import { checkPanelSelfContained, verifyStagedPlugin, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
-import { installPlugin, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommit, pluginTreeHash } from "./plugins.ts";
+import { installPlugin, installPluginAsync, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommit, gitHeadCommitAsync, pluginTreeHash, runGitAsync, gitCloneFailureDetail, GIT_CLONE_TIMEOUT_MS, type InstallResult as PluginInstallResult } from "./plugins.ts";
 import {
   normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin, shortPin,
   type SignaturePin,
@@ -302,7 +302,14 @@ export function normalizeMarketGitUrl(input: string): string {
 * .git 结尾，git clone --depth 1 到 ~/.nyra/marketplace-sources/<名>/）。
 * 已登记同名源先 remove 再 add；登记本身不拉取更新。
 */
-export function addMarketSource(home: string, input: string): MarketSource {
+interface AddMarketSourcePlan {
+  trimmed: string;
+  isGit: boolean;
+  name: string;
+}
+
+/** 登记前校验（同步/async 共用，判定顺序与文案不变）。 */
+function planAddMarketSource(home: string, input: string): AddMarketSourcePlan {
   const trimmed = input.trim();
   if (!trimmed) throw new MarketplaceError("市场源不能为空");
   const sources = loadMarketSources(home);
@@ -320,47 +327,140 @@ export function addMarketSource(home: string, input: string): MarketSource {
   if (sources.some((s) => s.name === name)) {
     throw new MarketplaceError(`市场源 ${name} 已登记（先 nyra market source remove ${name} 再登记）`);
   }
-  let source: MarketSource;
-  if (isGit) {
-    const dest = join(marketplaceSourcesDir(home), name);
-    if (existsSync(dest)) throw new MarketplaceError(`市场源目录已存在：${dest}（先删掉再登记）`);
-    mkdirSync(marketplaceSourcesDir(home), { recursive: true });
-    try {
-      execFileSync("git", ["clone", "--depth", "1", "--", trimmed, dest], {
-        timeout: 60000, stdio: "pipe", encoding: "utf-8",
-        // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
-        env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
-      });
-    } catch (err: unknown) {
-      try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
-      throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
-    }
-    // 第 72 批：clone 完立刻记确切 commit（源 pin）；解析不出说明
-    // 拉到的不是正常仓库，fail-closed 不登记（旧口径不记 commit，
-    // 源内容之后被换也无从比对）。
-    const commit = gitHeadCommit(dest);
-    if (!commit) {
-      try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
-      throw new MarketplaceError(`市场源解析不出确切 commit，拒绝登记（无 pin 不登记）：${trimmed}`);
-    }
-    source = { name, kind: "git", path: dest, url: trimmed, added_at: new Date().toISOString(), commit };
-  } else {
-    const dir = resolve(trimmed);
-    if (!existsSync(dir) || !statSync(dir).isDirectory()) {
-      throw new MarketplaceError(`本地市场源不存在或不是目录：${dir}`);
-    }
-    if (!existsSync(join(dir, "index.json"))) {
-      throw new MarketplaceError(`本地市场源缺少 index.json：${dir}（先确认它是市场仓库根目录）`);
-    }
-    // 第 72 批：本地源若本身是 git 仓库根，同样记 commit 做 pin。
-    const localCommit = gitHeadCommit(dir);
-    source = { name, kind: "local", path: dir, added_at: new Date().toISOString(), ...(localCommit ? { commit: localCommit } : {}) };
+  return { trimmed, isGit, name };
+}
+
+/**
+ * 第 74 批：登记/执行同进程重入守卫（口径同第 72 批 foreignBranch
+ * claim）。同步版靠阻塞事件循环天然串行，async 版 await clone /
+ * rev-parse 期间同名登记或同条目安装/更新可交错（双 clone 同一
+ * dest、账本互相覆盖），故 claim 后才放行；同步版也查同一张表，
+ * 挡住 async 在飞时混入同步调用。跨进程竞态仍是既有边界（账本
+ * 无文件锁，本批不扩）。
+ */
+const marketInFlight = new Set<string>();
+
+function claimMarketOperation(key: string, busyMessage: string): () => void {
+  if (marketInFlight.has(key)) throw new MarketplaceError(busyMessage);
+  marketInFlight.add(key);
+  return () => { marketInFlight.delete(key); };
+}
+
+function assertLocalMarketSourceDir(trimmed: string): string {
+  const dir = resolve(trimmed);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw new MarketplaceError(`本地市场源不存在或不是目录：${dir}`);
   }
+  if (!existsSync(join(dir, "index.json"))) {
+    throw new MarketplaceError(`本地市场源缺少 index.json：${dir}（先确认它是市场仓库根目录）`);
+  }
+  return dir;
+}
+
+/**
+ * 登记收尾：index.json 复核 + 落账。落账前重读源表再追加——async
+ * clone 期间别的源登记进来时不拿旧快照覆盖它；同名已被登记
+ * （跨进程等）则拒绝，不重复登记。
+ */
+function finishAddMarketSource(home: string, source: MarketSource): MarketSource {
   if (!existsSync(join(source.path, "index.json"))) {
     throw new MarketplaceError(`市场源缺少 index.json：${source.path}`);
   }
+  const sources = loadMarketSources(home);
+  if (sources.some((s) => s.name === source.name)) {
+    throw new MarketplaceError(`市场源 ${source.name} 已登记（先 nyra market source remove ${source.name} 再登记）`);
+  }
   saveMarketSources(home, [...sources, source]);
   return source;
+}
+
+export function addMarketSource(home: string, input: string): MarketSource {
+  const { trimmed, isGit, name } = planAddMarketSource(home, input);
+  const release = claimMarketOperation(
+    `${home}\0source\0${name}`, `市场源 ${name} 正在登记，不能重复操作`,
+  );
+  try {
+    let source: MarketSource;
+    if (isGit) {
+      const dest = join(marketplaceSourcesDir(home), name);
+      if (existsSync(dest)) throw new MarketplaceError(`市场源目录已存在：${dest}（先删掉再登记）`);
+      mkdirSync(marketplaceSourcesDir(home), { recursive: true });
+      try {
+        execFileSync("git", ["clone", "--depth", "1", "--", trimmed, dest], {
+          timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
+          // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
+          env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
+        });
+      } catch (err: unknown) {
+        try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
+        throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
+      }
+      // 第 72 批：clone 完立刻记确切 commit（源 pin）；解析不出说明
+      // 拉到的不是正常仓库，fail-closed 不登记（旧口径不记 commit，
+      // 源内容之后被换也无从比对）。
+      const commit = gitHeadCommit(dest);
+      if (!commit) {
+        try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
+        throw new MarketplaceError(`市场源解析不出确切 commit，拒绝登记（无 pin 不登记）：${trimmed}`);
+      }
+      source = { name, kind: "git", path: dest, url: trimmed, added_at: new Date().toISOString(), commit };
+    } else {
+      const dir = assertLocalMarketSourceDir(trimmed);
+      // 第 72 批：本地源若本身是 git 仓库根，同样记 commit 做 pin。
+      const localCommit = gitHeadCommit(dir);
+      source = { name, kind: "local", path: dir, added_at: new Date().toISOString(), ...(localCommit ? { commit: localCommit } : {}) };
+    }
+    return finishAddMarketSource(home, source);
+  } finally {
+    release();
+  }
+}
+
+/**
+ * addMarketSource 的 async 版（第 74 批）：clone 与 rev-parse 走
+ * runGitAsync / gitHeadCommitAsync（进程组升级杀 + 信号登记），
+ * 超时/env/错误文案与同步版同口径。
+ */
+export async function addMarketSourceAsync(home: string, input: string): Promise<MarketSource> {
+  const { trimmed, isGit, name } = planAddMarketSource(home, input);
+  const release = claimMarketOperation(
+    `${home}\0source\0${name}`, `市场源 ${name} 正在登记，不能重复操作`,
+  );
+  try {
+    let source: MarketSource;
+    if (isGit) {
+      const dest = join(marketplaceSourcesDir(home), name);
+      if (existsSync(dest)) throw new MarketplaceError(`市场源目录已存在：${dest}（先删掉再登记）`);
+      mkdirSync(marketplaceSourcesDir(home), { recursive: true });
+      try {
+        const args = ["clone", "--depth", "1", "--", trimmed, dest];
+        const run = await runGitAsync(args, {
+          timeoutMs: GIT_CLONE_TIMEOUT_MS,
+          // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
+          env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
+          label: "market-git-clone",
+        });
+        if (run.status !== 0) throw new Error(gitCloneFailureDetail(args, run));
+      } catch (err: unknown) {
+        try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
+        throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
+      }
+      // 第 72 批：clone 完立刻记确切 commit（源 pin），解析不出 fail-closed（同同步版）。
+      const commit = await gitHeadCommitAsync(dest, "market-git");
+      if (!commit) {
+        try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
+        throw new MarketplaceError(`市场源解析不出确切 commit，拒绝登记（无 pin 不登记）：${trimmed}`);
+      }
+      source = { name, kind: "git", path: dest, url: trimmed, added_at: new Date().toISOString(), commit };
+    } else {
+      const dir = assertLocalMarketSourceDir(trimmed);
+      const localCommit = await gitHeadCommitAsync(dir, "market-git");
+      source = { name, kind: "local", path: dir, added_at: new Date().toISOString(), ...(localCommit ? { commit: localCommit } : {}) };
+    }
+    return finishAddMarketSource(home, source);
+  } finally {
+    release();
+  }
 }
 
 export function removeMarketSource(home: string, name: string): boolean {
@@ -791,6 +891,14 @@ export function resolveMarketSourceCommit(resolved: ResolvedEntry): string | nul
   return normalizeCommitSha(resolved.source.commit ?? null);
 }
 
+/** resolveMarketSourceCommit 的 async 版（第 74 批）：rev-parse 走 async，语义同同步版。 */
+export async function resolveMarketSourceCommitAsync(resolved: ResolvedEntry): Promise<string | null> {
+  if (existsSync(join(resolved.source.path, ".git"))) {
+    return gitHeadCommitAsync(resolved.source.path, "market-git");
+  }
+  return normalizeCommitSha(resolved.source.commit ?? null);
+}
+
 /**
  * 第 72 批：条目内容哈希清单——只覆盖实际安装的那组文件
  * （技能/模板单文件以文件名作键；机器人 bot.json、routines.json、
@@ -848,6 +956,15 @@ export function isValidSkillName(name: string): boolean {
 }
 
 export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerification {
+  return verifyMarketplaceEntryWithCommit(resolved, resolveMarketSourceCommit(resolved));
+}
+
+/** verifyMarketplaceEntry 的 async 版（第 74 批）：源 commit 的 rev-parse 走 async，其余校验同同步版。 */
+export async function verifyMarketplaceEntryAsync(resolved: ResolvedEntry): Promise<EntryVerification> {
+  return verifyMarketplaceEntryWithCommit(resolved, await resolveMarketSourceCommitAsync(resolved));
+}
+
+function verifyMarketplaceEntryWithCommit(resolved: ResolvedEntry, sourceCommit: string | null): EntryVerification {
   const errors: string[] = [];
   const warnings: string[] = [];
   const files: string[] = [];
@@ -863,7 +980,6 @@ export function verifyMarketplaceEntry(resolved: ResolvedEntry): EntryVerificati
   // （fail-closed，不拿「查不到」当「一致」）。没声明则只记录实际
   // 值做 TOFU pin，安装账本与更新比对用。
   const contentHash = marketEntryContentHash(resolved);
-  const sourceCommit = resolveMarketSourceCommit(resolved);
   if (entry.commit) {
     if (!sourceCommit) {
       errors.push(`条目声明了 commit ${entry.commit}，但实际来源 commit 核实不了（源不是 git 仓库或 HEAD 解析失败），拒绝安装`);
@@ -1272,8 +1388,8 @@ function newestMtimeMs(dir: string): number | null {
   return newest;
 }
 
-/** 列表用的评分：只读索引元数据 + 条目文件（不调模型、不联网）。 */
-export function computeBotReadyForDir(entry: MarketEntryMeta, dir: string): BotReady {
+/** 不参与评分的条目种类（模板/连接器）直接给分；参与评分回 null。 */
+function botReadyEarlyResult(entry: MarketEntryMeta): BotReady | null {
   // 模板不参与 Bot Ready 评分：模板的“就绪”是试跑 + 人工确认，不是静态分。
   if (entry.kind === "template") {
     return { score: 0, missing: ["模板不参与 Bot Ready 评分（须试跑 + 人工确认后才激活）"] };
@@ -1283,35 +1399,75 @@ export function computeBotReadyForDir(entry: MarketEntryMeta, dir: string): BotR
   if (entry.kind === "connector") {
     return { score: 0, missing: ["连接器不参与 Bot Ready 评分（须安装授权 + 试跑流程后才可用）"] };
   }
-  let skillsOk = false;
-  let toolsKnown = true;
-  let scanHits = 0;
-  try {
-    if (entry.kind === "skill") {
-      if (existsSync(dir) && statSync(dir).isFile()) {
-        const parsed = parseSkillText(readMarketFileSync(dir), dir);
-        skillsOk = parsed.name === entry.name && Boolean(parsed.instructions.trim());
-        scanHits = scanMarketplaceText(readMarketFileSync(dir), entry.path).length;
-      }
-    } else {
-      const verification = verifyMarketplaceEntry({ entry, source: { name: "", kind: "local", path: dirname(dir), added_at: "" }, dir });
-      skillsOk = verification.ok;
-      scanHits = scanMarketplaceEntry({ entry, source: { name: "", kind: "local", path: dirname(dir), added_at: "" }, dir }).length;
-      toolsKnown = (entry.tools ?? []).length === 0 || (verification.tools ?? []).every((t) => KNOWN_TOOLS.has(t));
-    }
-  } catch {
-    skillsOk = false;
-  }
+  return null;
+}
+
+function botReadyFromSignals(
+  entry: MarketEntryMeta, dir: string,
+  signals: { skillsOk: boolean; toolsKnown: boolean; scanHits: number },
+): BotReady {
   return computeBotReady({
       license: entry.license,
       source: entry.source,
-      skillsOk,
+      skillsOk: signals.skillsOk,
       toolsDeclared: (entry.tools ?? []).length > 0,
-      toolsKnown,
-      scanHits,
+      toolsKnown: signals.toolsKnown,
+      scanHits: signals.scanHits,
       updatedAt: entry.updated_at,
       newestMtimeMs: newestMtimeMs(dir),
     });
+}
+
+/** 技能条目的评分信号（不碰 git，同步/async 共用）。 */
+function skillBotReadySignals(entry: MarketEntryMeta, dir: string): { skillsOk: boolean; scanHits: number } {
+  if (existsSync(dir) && statSync(dir).isFile()) {
+    const parsed = parseSkillText(readMarketFileSync(dir), dir);
+    return {
+      skillsOk: parsed.name === entry.name && Boolean(parsed.instructions.trim()),
+      scanHits: scanMarketplaceText(readMarketFileSync(dir), entry.path).length,
+    };
+  }
+  return { skillsOk: false, scanHits: 0 };
+}
+
+function botBotReadySignals(
+  entry: MarketEntryMeta, dir: string, verification: EntryVerification,
+): { skillsOk: boolean; toolsKnown: boolean; scanHits: number } {
+  return {
+    skillsOk: verification.ok,
+    scanHits: scanMarketplaceEntry({ entry, source: { name: "", kind: "local", path: dirname(dir), added_at: "" }, dir }).length,
+    toolsKnown: (entry.tools ?? []).length === 0 || (verification.tools ?? []).every((t) => KNOWN_TOOLS.has(t)),
+  };
+}
+
+/** 列表用的评分：只读索引元数据 + 条目文件（不调模型、不联网）。 */
+export function computeBotReadyForDir(entry: MarketEntryMeta, dir: string): BotReady {
+  const early = botReadyEarlyResult(entry);
+  if (early) return early;
+  let signals = { skillsOk: false, toolsKnown: true, scanHits: 0 };
+  try {
+    signals = entry.kind === "skill"
+      ? { ...skillBotReadySignals(entry, dir), toolsKnown: true }
+      : botBotReadySignals(entry, dir, verifyMarketplaceEntry({ entry, source: { name: "", kind: "local", path: dirname(dir), added_at: "" }, dir }));
+  } catch {
+    signals = { ...signals, skillsOk: false };
+  }
+  return botReadyFromSignals(entry, dir, signals);
+}
+
+/** computeBotReadyForDir 的 async 版（第 74 批）：机器人条目校验里的 rev-parse 走 async，评分口径同同步版。 */
+export async function computeBotReadyForDirAsync(entry: MarketEntryMeta, dir: string): Promise<BotReady> {
+  const early = botReadyEarlyResult(entry);
+  if (early) return early;
+  let signals = { skillsOk: false, toolsKnown: true, scanHits: 0 };
+  try {
+    signals = entry.kind === "skill"
+      ? { ...skillBotReadySignals(entry, dir), toolsKnown: true }
+      : botBotReadySignals(entry, dir, await verifyMarketplaceEntryAsync({ entry, source: { name: "", kind: "local", path: dirname(dir), added_at: "" }, dir }));
+  } catch {
+    signals = { ...signals, skillsOk: false };
+  }
+  return botReadyFromSignals(entry, dir, signals);
 }
 
 // ---- 第三道门：独立审查（缺口 10 的模型审查，fail-closed） ----
@@ -1546,7 +1702,7 @@ export async function prepareMarketplaceInstallFromResolved(
   if (resolved.entry.kind === "connector") {
     throw new MarketplaceError("连接器条目只验证、不安装：内置连接器已在代码里（nyra connector list 看看），第三方连接器安装是下一批");
   }
-  const verification = verifyMarketplaceEntry(resolved);
+  const verification = await verifyMarketplaceEntryAsync(resolved);
   if (!verification.ok) {
     throw new MarketplaceError(`清单校验不过，拒绝安装：\n${verification.errors.map((e) => `- ${e}`).join("\n")}`, "manifest");
   }
@@ -1556,7 +1712,7 @@ export async function prepareMarketplaceInstallFromResolved(
   if (scanHits.length) {
     throw new MarketplaceError(`确定性规则拦截，拒绝安装：\n${scanHits.map((h) => `- ${h.where}：${h.reason}`).join("\n")}`, "deterministic");
   }
-  const botReady = computeBotReadyForDir(resolved.entry, resolved.dir);
+  const botReady = await computeBotReadyForDirAsync(resolved.entry, resolved.dir);
   const manifest = verification.manifest;
   const review = await reviewMarketplaceAction({
       config: opts.config,
@@ -1616,18 +1772,23 @@ export async function prepareMarketplaceInstallFromUrl(
   try {
     // 第 46 批：-- 分隔 + 协议白名单。file 是 B5 有意保留的本地仓库形态，
     // 故这里比 plugins 多放行 file，ext 等传输仍被挡。
-    execFileSync("git", ["clone", "--depth", "1", "--", trimmed, dir], {
-      timeout: 60000, stdio: "pipe", encoding: "utf-8",
+    // 第 74 批：本函数本就是 async 链，clone 改 async spawn（进程组
+    // 升级杀 + 信号登记），超时/env/错误文案与旧同步口径一致。
+    const args = ["clone", "--depth", "1", "--", trimmed, dir];
+    const run = await runGitAsync(args, {
+      timeoutMs: GIT_CLONE_TIMEOUT_MS,
       // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
       env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh:file", GIT_TERMINAL_PROMPT: "0" }),
+      label: "market-git-clone",
     });
+    if (run.status !== 0) throw new Error(gitCloneFailureDetail(args, run));
   } catch (err: unknown) {
     cleanup();
     throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
   }
   // 第 72 批：删 .git 前先解析确切 commit 做 pin；解析不出 fail-closed
   // （旧口径不记 commit，单 Bot URL 装的是哪一版无从追溯）。
-  const clonedCommit = gitHeadCommit(dir);
+  const clonedCommit = await gitHeadCommitAsync(dir, "market-git");
   if (!clonedCommit) {
     cleanup();
     throw new MarketplaceError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
@@ -1828,13 +1989,34 @@ export function writeEnvExample(destDir: string, manifest: BotManifest): void {
  * prepared 没带绑定字段（旧调用方手拼）时跳过，兼容既有路径。
  */
 function assertPreparedContentUnchanged(prepared: InstallPrepared): void {
-  if (prepared.contentHash === undefined && prepared.sourceCommit === undefined) return;
+  const checked = checkPreparedContentHash(prepared);
+  if (!checked) return;
+  assertPreparedCommitUnchanged(prepared, checked.nowHash, resolveMarketSourceCommit(checked.resolved));
+}
+
+/** assertPreparedContentUnchanged 的 async 版（第 74 批）：源 commit 的 rev-parse 走 async，判定顺序同同步版。 */
+async function assertPreparedContentUnchangedAsync(prepared: InstallPrepared): Promise<void> {
+  const checked = checkPreparedContentHash(prepared);
+  if (!checked) return;
+  assertPreparedCommitUnchanged(prepared, checked.nowHash, await resolveMarketSourceCommitAsync(checked.resolved));
+}
+
+/** 内容哈希复核（先于 commit 复核，哈希不一致直接拒绝、不再跑 git）；没带绑定字段回 null 跳过。 */
+function checkPreparedContentHash(
+  prepared: InstallPrepared,
+): { resolved: ResolvedEntry; nowHash: string | null } | null {
+  if (prepared.contentHash === undefined && prepared.sourceCommit === undefined) return null;
   const resolved: ResolvedEntry = { entry: prepared.entry, source: prepared.source, dir: prepared.dir };
   const nowHash = marketEntryContentHash(resolved);
   if (prepared.contentHash !== undefined && nowHash !== prepared.contentHash) {
     throw new MarketplaceError("条目内容与确认时不一致（来源在确认后被改动），拒绝安装；请重新核对确认");
   }
-  const nowCommit = resolveMarketSourceCommit(resolved);
+  return { resolved, nowHash };
+}
+
+function assertPreparedCommitUnchanged(
+  prepared: InstallPrepared, nowHash: string | null, nowCommit: string | null,
+): void {
   if (prepared.sourceCommit !== undefined && nowCommit !== prepared.sourceCommit) {
     throw new MarketplaceError(`来源 commit 与确认时不一致（确认 ${prepared.sourceCommit ?? "无"}，实际 ${nowCommit ?? "无"}），拒绝安装；请重新核对确认`);
   }
@@ -1847,23 +2029,71 @@ function assertPreparedContentUnchanged(prepared: InstallPrepared): void {
   }
 }
 
+export interface ExecuteMarketplaceInstallOptions {
+  force?: boolean | undefined;
+  store?: RunStore | undefined;
+  runId?: string | undefined;
+}
+
+interface ExecuteInstallOutcome {
+  files: string[];
+  overwritten: boolean;
+  keptModified: string[];
+  installedPath: string;
+}
+
 export function executeMarketplaceInstall(
   home: string,
   prepared: InstallPrepared,
-  opts?: { force?: boolean | undefined; store?: RunStore | undefined; runId?: string | undefined },
+  opts?: ExecuteMarketplaceInstallOptions,
 ): InstallResult {
-  assertPreparedContentUnchanged(prepared);
+  const release = claimMarketOperation(
+    `${home}\0entry\0${prepared.entry.name}`,
+    `市场条目 ${prepared.entry.name} 正在安装或更新，不能重复操作`,
+  );
+  try {
+    assertPreparedContentUnchanged(prepared);
+    return finishExecuteMarketplaceInstall(home, prepared, opts, executeInstallOutcomeSync(home, prepared, opts));
+  } finally {
+    release();
+  }
+}
+
+/**
+ * executeMarketplaceInstall 的 async 版（第 74 批）：确认复核的
+ * rev-parse 与机器人插件安装的 rev-parse 走 async（进程组升级杀
+ * + 信号登记），其余写盘/账本段与同步版共用，语义/文案不变。
+ */
+export async function executeMarketplaceInstallAsync(
+  home: string,
+  prepared: InstallPrepared,
+  opts?: ExecuteMarketplaceInstallOptions,
+): Promise<InstallResult> {
+  const release = claimMarketOperation(
+    `${home}\0entry\0${prepared.entry.name}`,
+    `市场条目 ${prepared.entry.name} 正在安装或更新，不能重复操作`,
+  );
+  try {
+    await assertPreparedContentUnchangedAsync(prepared);
+    const outcome = prepared.entry.kind === "bot"
+      ? await installBotEntryAsync(home, prepared)
+      : executeInstallOutcomeSync(home, prepared, opts);
+    return finishExecuteMarketplaceInstall(home, prepared, opts, outcome);
+  } finally {
+    release();
+  }
+}
+
+function executeInstallOutcomeSync(
+  home: string, prepared: InstallPrepared, opts?: ExecuteMarketplaceInstallOptions,
+): ExecuteInstallOutcome {
   const entry = prepared.entry;
-  const files: string[] = [];
-  let overwritten = false;
-  let keptModified: string[] = [];
-  let installedPath: string;
   if (entry.kind === "skill") {
     // 第 52 批：市场技能落 skills-untrusted（canonicalSkillDirs 全局层
     // 之后能发现；trustedRoots 不含它，内联命令不自动执行）。此前落
     // ~/.nyra/skills 等于一装就进受信任区、内联命令自动跑。
     const dir = join(home, "skills-untrusted");
-    installedPath = join(dir, `${entry.name}.md`);
+    const installedPath = join(dir, `${entry.name}.md`);
     const existed = existsSync(installedPath);
     if (existed && !opts?.force) {
       throw new MarketplaceError(`技能 ${entry.name} 已安装在 ${installedPath}（改动会丢，先删掉旧版或加 --force 覆盖）`);
@@ -1872,9 +2102,12 @@ export function executeMarketplaceInstall(
     assertNotSymlink(prepared.dir, prepared.dir);
     assertNotSymlink(installedPath, installedPath);
     writeFileSync(installedPath, readMarketFileSync(prepared.dir), { encoding: "utf-8", mode: 0o600 });
-    overwritten = existed;
-    files.push(`skills-untrusted/${entry.name}.md`);
-  } else if (entry.kind === "template") {
+    return {
+      files: [`skills-untrusted/${entry.name}.md`],
+      overwritten: existed, keptModified: [], installedPath,
+    };
+  }
+  if (entry.kind === "template") {
     // 模板只装草稿（状态 draft）：文件进 ~/.nyra/templates/，账本记 draft，
     // 激活前须试跑 + 人工确认（模板自己的两道门，市场安装不代劳）。
     const text = readMarketFileSync(prepared.dir);
@@ -1891,40 +2124,88 @@ export function executeMarketplaceInstall(
     } catch (err: unknown) {
       throw new MarketplaceError(`模板导入失败：${err instanceof Error ? err.message : String(err)}`);
     }
-    installedPath = join(templatesDir(home), ledgerEntry.file);
-    overwritten = Boolean(existing);
-    files.push(`templates/${ledgerEntry.file}`);
-  } else {
-    const manifest = prepared.verification.manifest;
-    if (!manifest) throw new MarketplaceError("机器人清单缺失，无法安装（先重新核对条目）");
-    const staged = stageBotEntry(prepared.dir, manifest);
-    try {
-      const report = verifyStagedPlugin(staged.dir);
-      if (!report.ok) {
-        throw new MarketplaceError(`插件验证未通过，拒绝安装：\n${report.errors.map((e) => `- ${e}`).join("\n")}`);
-      }
-      // H6：市场安装是用户显式重装（墓碑由市场账本另管，update 仍拒绝
-      // 复活已卸载条目），所以这里带 force；插件自身的墓碑由这次安装清掉。
-      const install = installPlugin(home, staged.dir, { force: true });
-      keptModified = install.keptModified;
-      files.push(...install.files);
-      // bot.json 与 routines.json 不在插件锁定文件里：随插件目录一起装，
-      // 模式与 routine 声明以它们为准（routine 不自动执行）。
-      const dest = pluginDir(home, manifest.name);
-      assertNotSymlink(join(prepared.dir, "bot.json"), "bot.json");
-      copyFileSync(join(prepared.dir, "bot.json"), join(dest, "bot.json"));
-      if (existsSync(join(prepared.dir, "routines.json"))) {
-        assertNotSymlink(join(prepared.dir, "routines.json"), "routines.json");
-        copyFileSync(join(prepared.dir, "routines.json"), join(dest, "routines.json"));
-      }
-      // B3：.env.EXAMPLE 跟着机器人走（只写名字与说明，不写值）。
-      writeEnvExample(dest, manifest);
-      installedPath = dest;
-      overwritten = install.upgraded;
-    } finally {
-      staged.cleanup();
-    }
+    return {
+      files: [`templates/${ledgerEntry.file}`],
+      overwritten: Boolean(existing), keptModified: [],
+      installedPath: join(templatesDir(home), ledgerEntry.file),
+    };
   }
+  return installBotEntrySync(home, prepared);
+}
+
+function requireBotManifest(prepared: InstallPrepared, verb: "安装" | "更新"): BotManifest {
+  const manifest = prepared.verification.manifest;
+  if (!manifest) throw new MarketplaceError(`机器人清单缺失，无法${verb}（先重新核对条目）`);
+  return manifest;
+}
+
+/** 机器人条目 staging + 插件验证（同步/async 共用；验证不过按 verb 报错）。 */
+function stageAndVerifyBotEntry(
+  prepared: InstallPrepared, manifest: BotManifest, verb: "安装" | "更新",
+): { dir: string; cleanup: () => void } {
+  const staged = stageBotEntry(prepared.dir, manifest);
+  const report = verifyStagedPlugin(staged.dir);
+  if (!report.ok) {
+    staged.cleanup();
+    throw new MarketplaceError(`插件验证未通过，拒绝${verb}：\n${report.errors.map((e) => `- ${e}`).join("\n")}`);
+  }
+  return staged;
+}
+
+/** 插件装完后补 bot.json / routines.json / .env.EXAMPLE（同步/async 共用）。 */
+function finishBotEntryInstall(
+  home: string, prepared: InstallPrepared, manifest: BotManifest, install: PluginInstallResult,
+): ExecuteInstallOutcome {
+  // bot.json 与 routines.json 不在插件锁定文件里：随插件目录一起装，
+  // 模式与 routine 声明以它们为准（routine 不自动执行）。
+  const dest = pluginDir(home, manifest.name);
+  assertNotSymlink(join(prepared.dir, "bot.json"), "bot.json");
+  copyFileSync(join(prepared.dir, "bot.json"), join(dest, "bot.json"));
+  if (existsSync(join(prepared.dir, "routines.json"))) {
+    assertNotSymlink(join(prepared.dir, "routines.json"), "routines.json");
+    copyFileSync(join(prepared.dir, "routines.json"), join(dest, "routines.json"));
+  }
+  // B3：.env.EXAMPLE 跟着机器人走（只写名字与说明，不写值）。
+  writeEnvExample(dest, manifest);
+  return {
+    files: [...install.files], overwritten: install.upgraded,
+    keptModified: install.keptModified, installedPath: dest,
+  };
+}
+
+function installBotEntrySync(home: string, prepared: InstallPrepared): ExecuteInstallOutcome {
+  const manifest = requireBotManifest(prepared, "安装");
+  const staged = stageAndVerifyBotEntry(prepared, manifest, "安装");
+  try {
+    // H6：市场安装是用户显式重装（墓碑由市场账本另管，update 仍拒绝
+    // 复活已卸载条目），所以这里带 force；插件自身的墓碑由这次安装清掉。
+    const install = installPlugin(home, staged.dir, { force: true });
+    return finishBotEntryInstall(home, prepared, manifest, install);
+  } finally {
+    staged.cleanup();
+  }
+}
+
+async function installBotEntryAsync(home: string, prepared: InstallPrepared): Promise<ExecuteInstallOutcome> {
+  const manifest = requireBotManifest(prepared, "安装");
+  const staged = stageAndVerifyBotEntry(prepared, manifest, "安装");
+  try {
+    // H6：同同步版带 force（见 installBotEntrySync）。
+    const install = await installPluginAsync(home, staged.dir, { force: true });
+    return finishBotEntryInstall(home, prepared, manifest, install);
+  } finally {
+    staged.cleanup();
+  }
+}
+
+function finishExecuteMarketplaceInstall(
+  home: string,
+  prepared: InstallPrepared,
+  opts: ExecuteMarketplaceInstallOptions | undefined,
+  outcome: ExecuteInstallOutcome,
+): InstallResult {
+  const entry = prepared.entry;
+  const { files, overwritten, keptModified, installedPath } = outcome;
   const hashes: Record<string, string> = {};
   for (const rel of files) {
     const abs = entry.kind === "skill" || entry.kind === "template" ? join(home, rel) : join(installedPath, rel);
@@ -2141,7 +2422,7 @@ export async function prepareMarketplaceUpdate(
   let pinDrift = "";
   if (cmp === 0) {
     const nowHash = marketEntryContentHash(resolved);
-    const nowCommit = resolveMarketSourceCommit(resolved);
+    const nowCommit = await resolveMarketSourceCommitAsync(resolved);
     const hashDrift = Boolean(record.content_hash && nowHash && nowHash !== record.content_hash);
     const commitDrift = Boolean(record.source_commit && nowCommit && nowCommit !== record.source_commit);
     if (!hashDrift && !commitDrift) {
@@ -2225,45 +2506,96 @@ export async function prepareMarketplaceUpdate(
 }
 
 /** 确认后执行更新：合并安装 → 账本原地改版本 → 事件 → 花名册声明重同步。 */
+export interface ExecuteMarketplaceUpdateOptions {
+  store?: RunStore | undefined;
+  runId?: string | undefined;
+}
+
+function noUpdateResult(plan: MarketUpdatePlan): MarketUpdateResult {
+  return {
+    updated: false,
+    name: plan.name,
+    previousVersion: plan.previousVersion,
+    version: plan.newVersion,
+    files: [],
+    keptModified: [],
+    mode: "readonly",
+    routinesMerged: 0,
+    warnings: [],
+  };
+}
+
 export function executeMarketplaceUpdate(
   home: string,
   plan: MarketUpdatePlan,
-  opts?: { store?: RunStore | undefined; runId?: string | undefined },
+  opts?: ExecuteMarketplaceUpdateOptions,
 ): MarketUpdateResult {
-  if (!plan.needsUpdate || !plan.prepared) {
-    return {
-      updated: false,
-      name: plan.name,
-      previousVersion: plan.previousVersion,
-      version: plan.newVersion,
-      files: [],
-      keptModified: [],
-      mode: "readonly",
-      routinesMerged: 0,
-      warnings: [],
-    };
+  if (!plan.needsUpdate || !plan.prepared) return noUpdateResult(plan);
+  const release = claimMarketOperation(
+    `${home}\0entry\0${plan.name}`,
+    `市场条目 ${plan.name} 正在安装或更新，不能重复操作`,
+  );
+  try {
+    const prepared = plan.prepared;
+    // 第 72 批：更新同样复核确认绑定的内容哈希/commit，确认后被换即拒绝。
+    assertPreparedContentUnchanged(prepared);
+    const newManifest = requireBotManifest(prepared, "更新");
+    const staged = stageAndVerifyBotEntry(prepared, newManifest, "更新");
+    let install: PluginInstallResult;
+    try {
+      install = installPlugin(home, staged.dir);
+    } finally {
+      staged.cleanup();
+    }
+    return finishExecuteMarketplaceUpdate(home, plan, prepared, newManifest, install, opts);
+  } finally {
+    release();
   }
-  const prepared = plan.prepared;
-  // 第 72 批：更新同样复核确认绑定的内容哈希/commit，确认后被换即拒绝。
-  assertPreparedContentUnchanged(prepared);
-  const newManifest = prepared.verification.manifest;
-  if (!newManifest) throw new MarketplaceError("机器人清单缺失，无法更新（先重新核对条目）");
+}
+
+/**
+ * executeMarketplaceUpdate 的 async 版（第 74 批）：确认复核与
+ * 插件安装的 rev-parse 走 async，其余合并/账本段与同步版共用。
+ */
+export async function executeMarketplaceUpdateAsync(
+  home: string,
+  plan: MarketUpdatePlan,
+  opts?: ExecuteMarketplaceUpdateOptions,
+): Promise<MarketUpdateResult> {
+  if (!plan.needsUpdate || !plan.prepared) return noUpdateResult(plan);
+  const release = claimMarketOperation(
+    `${home}\0entry\0${plan.name}`,
+    `市场条目 ${plan.name} 正在安装或更新，不能重复操作`,
+  );
+  try {
+    const prepared = plan.prepared;
+    await assertPreparedContentUnchangedAsync(prepared);
+    const newManifest = requireBotManifest(prepared, "更新");
+    const staged = stageAndVerifyBotEntry(prepared, newManifest, "更新");
+    let install: PluginInstallResult;
+    try {
+      install = await installPluginAsync(home, staged.dir);
+    } finally {
+      staged.cleanup();
+    }
+    return finishExecuteMarketplaceUpdate(home, plan, prepared, newManifest, install, opts);
+  } finally {
+    release();
+  }
+}
+
+function finishExecuteMarketplaceUpdate(
+  home: string,
+  plan: MarketUpdatePlan,
+  prepared: InstallPrepared,
+  newManifest: BotManifest,
+  install: PluginInstallResult,
+  opts?: ExecuteMarketplaceUpdateOptions,
+): MarketUpdateResult {
   const dest = pluginDir(home, plan.name);
   const warnings: string[] = [];
-  const staged = stageBotEntry(prepared.dir, newManifest);
-  let keptModified: string[] = [];
-  let files: string[] = [];
-  try {
-    const report = verifyStagedPlugin(staged.dir);
-    if (!report.ok) {
-      throw new MarketplaceError(`插件验证未通过，拒绝更新：\n${report.errors.map((e) => `- ${e}`).join("\n")}`);
-    }
-    const install = installPlugin(home, staged.dir);
-    keptModified = install.keptModified;
-    files = [...install.files];
-  } finally {
-    staged.cleanup();
-  }
+  const keptModified = install.keptModified;
+  const files = [...install.files];
   // bot.json：新版为准，mode 取已装与新版里更严的那个。
   let mode: BotMode = newManifest.mode ?? "readonly";
   try {
@@ -2647,7 +2979,7 @@ export async function publishMarketplaceEntry(
   if (kind === "skill") {
     const name = basename(skillFile!, ".md");
     const fakeEntry: MarketEntryMeta = { id: name, kind: "skill", name, version: "0.1.0", path: basename(skillFile!), license };
-    verification = verifyMarketplaceEntry({ entry: fakeEntry, source: { name: "self", kind: "local", path: pkgDir, added_at: "" }, dir: skillFile! });
+    verification = await verifyMarketplaceEntryAsync({ entry: fakeEntry, source: { name: "self", kind: "local", path: pkgDir, added_at: "" }, dir: skillFile! });
     scanHits = scanMarketplaceText(readMarketFileSync(skillFile!), basename(skillFile!));
     botReady = computeBotReady({
         license, source: null, skillsOk: verification.ok,
@@ -2660,9 +2992,9 @@ export async function publishMarketplaceEntry(
       description: templateDef!.description, author: templateDef!.author, license,
       source: "", path: basename(templateFile!),
     };
-    verification = verifyMarketplaceEntry({ entry: fakeEntry, source: { name: "self", kind: "local", path: pkgDir, added_at: "" }, dir: templateFile! });
+    verification = await verifyMarketplaceEntryAsync({ entry: fakeEntry, source: { name: "self", kind: "local", path: pkgDir, added_at: "" }, dir: templateFile! });
     scanHits = scanMarketplaceEntry({ entry: fakeEntry, source: { name: "self", kind: "local", path: pkgDir, added_at: "" }, dir: templateFile! });
-    botReady = computeBotReadyForDir(fakeEntry, templateFile!);
+    botReady = await computeBotReadyForDirAsync(fakeEntry, templateFile!);
   } else {
     const fakeEntry: MarketEntryMeta = {
       id: manifest!.name, kind: "bot", name: manifest!.name, version: manifest!.version,
@@ -2670,9 +3002,9 @@ export async function publishMarketplaceEntry(
       source: manifest!.homepage, path: ".", tools: manifest!.tools, permissions: manifest!.permissions,
       mode: manifest!.mode,
     };
-    verification = verifyMarketplaceEntry({ entry: fakeEntry, source: { name: "self", kind: "local", path: pkgDir, added_at: "" }, dir: pkgDir });
+    verification = await verifyMarketplaceEntryAsync({ entry: fakeEntry, source: { name: "self", kind: "local", path: pkgDir, added_at: "" }, dir: pkgDir });
     scanHits = scanMarketplaceEntry({ entry: fakeEntry, source: { name: "self", kind: "local", path: pkgDir, added_at: "" }, dir: pkgDir });
-    botReady = computeBotReadyForDir(fakeEntry, pkgDir);
+    botReady = await computeBotReadyForDirAsync(fakeEntry, pkgDir);
   }
   if (!verification.ok) {
     throw new MarketplaceError(`清单校验不过，拒绝发布：\n${verification.errors.map((e) => `- ${e}`).join("\n")}`, "manifest");

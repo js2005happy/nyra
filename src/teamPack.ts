@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { limitFromEnv } from "./resourceLimits.ts";
 import { join } from "node:path";
 import {
-  executeMarketplaceInstall,
+  executeMarketplaceInstallAsync,
   prepareMarketplaceInstallFromResolved,
   scanMarketplaceText,
   uninstallMarketplaceEntry,
@@ -625,7 +625,7 @@ export async function installTeamPack(
       } catch (err: unknown) {
         throw new TeamPackError(`机器人 ${bot.name} 过不了市场三道门，整队不装：${err instanceof Error ? err.message : String(err)}`);
       }
-      const result = executeMarketplaceInstall(home, prepared, { force: opts.force, store: opts.store, runId: opts.runId });
+      const result = await executeMarketplaceInstallAsync(home, prepared, { force: opts.force, store: opts.store, runId: opts.runId });
       installed.push({ name: bot.name, version: pack.version, path: result.installed.installed_path });
       if (result.warnings?.length) warnings.push(...result.warnings);
     }

@@ -4187,7 +4187,7 @@ async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unk
   const entry = typeof args.entry === "string" ? args.entry.trim() : "";
   if (!entry) return "错误：须给 entry（条目 id 或技能名，nyra market list 里看得到）";
   const home = ctx.home ?? resolveHome();
-  const { resolveMarketEntry, listMarketEntries, prepareMarketplaceInstall, executeMarketplaceInstall } = await import("./marketplace.ts");
+  const { resolveMarketEntry, listMarketEntries, prepareMarketplaceInstall, executeMarketplaceInstallAsync } = await import("./marketplace.ts");
   let id = entry;
   try {
     if (!resolveMarketEntry(home, entry)) {
@@ -4220,7 +4220,7 @@ async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unk
   await checkApproval(ctx, "skill_market_install", summary, { args: { name: prepared.entry.name, version: prepared.entry.version, source: prepared.source, plannedChanges: prepared.plannedChanges } });
   let result;
   try {
-    result = executeMarketplaceInstall(home, prepared, {});
+    result = await executeMarketplaceInstallAsync(home, prepared, {});
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }

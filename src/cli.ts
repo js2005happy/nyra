@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import { openUrlInBrowser } from "./openUrl.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, realpathSync, chmodSync, renameSync, unlinkSync } from "node:fs";
+import { readdir as readdirAsync, stat as statAsync, realpath as realpathAsync } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   loadConfig, resolveHome, resolveProvider, resolveProfile, resolveSwitchAllowlist,
@@ -30,7 +31,6 @@ import { modelSupportsVision, prepareVisionInputs, resolveVisionConfig, visionGa
 import { classifyFailure, formatFailureLine } from "./failures.ts";
 import { parseRules } from "./permissionRules.ts";
 import { checkRedlines, formatRedlines, toRedlinesJson } from "./redlines.ts";
-import { explainAll, explainOne, formatExplain } from "./configExplain.ts";
 import { summarizeSavings as summarizeCostSavings, formatSavings, formatRedlinesWithSavings } from "./savingsSummary.ts";
 import { summarizeModelSavings, formatModelSavings } from "./modelSavings.ts";
 import { toSavingsJson } from "./savingsSummary.ts";
@@ -78,8 +78,6 @@ import {
 import { MailInboxError } from "./mailInbox.ts";
 import { ResponsibilityError } from "./responsibilities.ts";
 import { PermissionLedger, PermissionConflict } from "./poppy.ts";
-import { doctor as eigenfluxDoctor, onboardingSteps as eigenfluxOnboarding, doctorExitCode as eigenfluxDoctorExitCode } from "./eigenflux.ts";
-import { NetworkPolicy } from "./eigenfluxPolicy.ts";
 import { t, getLang, setLang, normalizeLang } from "./i18n.ts";
 import { usageText, initLang, parseArgs, type CliArgs } from "./cliArgs.ts";
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——main 入口做 fail-closed 校验，
@@ -101,11 +99,13 @@ import { runStatusChecks, formatStatusReport } from "./status.ts";
 import { ConversationStore } from "./conversations.ts";
 import { rewindTo, rewindEdit, rewindFork, storeHistoryToAgentMessages } from "./rewind.ts";
 import { ShadowSnapshotStore, buildRestoreNote, type RestoreMode, type RestoreResult, type SnapshotRecord } from "./shadowSnapshots.ts";
-import { loadMcpServers, handleMcpServer } from "./mcp.ts";
 import { reviewBusinessAction, appendBusinessRedlineAudit } from "./businessRedlines.ts";
 import { handleVoice, loadAudioFile, resolveVoiceConfig } from "./voice.ts";
 import { handleSoul, resolveSoulAgentId } from "./soul.ts";
-import { buildNotifierFromConfig, handleBot, type BotNotifier } from "./bot/index.ts";
+// 第 74 批：bot/index 独占闭包约 540KiB/23 模块（channels/peer 等），
+// 只有 bot 子命令与 schedule daemon 通知两处低频用，改动态 import；
+// 这里只留类型（编译期擦除，不进静态图）。
+import type { BotNotifier } from "./bot/index.ts";
 import { resolveAgentWorkdir } from "./bot/binding.ts";
 
 // 第 28 批：USAGE/usageText/initLang/CliArgs/parseArgs 抽到轻量模块
@@ -1061,6 +1061,9 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 不报错；推送失败不破坏定时任务（回调内部已兜底）。
       let taskNotifier: BotNotifier | null = null;
       try {
+        // 第 74 批：bot/index 懒加载（独占闭包约 540KiB）；import 失败
+        // 与建 notifier 失败同口径——不推、不破坏定时任务。
+        const { buildNotifierFromConfig } = await import("./bot/index.ts");
         taskNotifier = buildNotifierFromConfig(home, loadConfig(home));
       } catch { /* notifier 建不起来就不推，不破坏定时任务 */ }
       // 第 44 批：回调 async await 推送——此前 void 丢弃，进程收尾时
@@ -2297,8 +2300,8 @@ async function handleInvite(argv: string[], home: string): Promise<number> {
 //   diff 失败取已收到的部分 stdout（旧口径同样读 ds.stdout）；
 //   stdin 立即 EOF。超限与旧口径一致按失败计（不截断冒充完整
 //   清单——改动清单少报会让验收误判）。
-// - 仍未修登记：非 git 回退的递归数文件仍是同步 fs（readdirSync/
-//   statSync），超大目录会阻塞；那不是 git 同步调用，留后续批次。
+// - 第 74 批收尾登记项：非 git 回退的递归数文件改 async fs
+//   （walkWorktreeFilesAsync，见下），超大目录不再阻塞事件循环。
 const WORKTREE_GIT_TIMEOUT_MS = 30_000;
 const WORKTREE_GIT_KILL_GRACE_MS = 1000;
 const WORKTREE_GIT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -2363,6 +2366,122 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
 }
 
 /**
+ * 非 git 回退数文件（第 74 批 async 版）：fs/promises + 全局有界并发
+ * （信号量限在飞 fs 操作数，单目录 stat 再分批，防单目录十万条目
+ * 一次性建十万 promise）。计数语义与旧同步递归逐项对齐：
+ * - 任意层级名为 .git 的条目先跳过（不 stat，坏链 .git 也不报错）；
+ * - stat 跟随软链：链到目录展开、链到文件/管道等非目录按文件计；
+ *   同一目录被兄弟软链重复指向重复计（与旧版一致）；
+ * - 顺序是旧版 DFS：readdir 序、目录就地展开（占位槽保序，完成
+ *   先后不影响结果序）；
+ * - 任一 fs 错误（坏链、权限、竞态删除、根不存在/是文件）整单抛，
+ *   调用方 catch 按空交，与旧版一致；出错后停发新活、在飞的收尾
+ *   后再抛，不留悬空 promise。
+ * 唯一有意差异是软链环：祖先链 realpath 命中即跳过该分支不计
+ * （旧版无限递归到路径超长/栈溢出后整单空交，还可能长时间阻塞）。
+ * 残余：菱形软链的指数展开与 bind mount 环（realpath 不同）与旧版
+ * 同样不设总上限——设上限会截断清单冒充完整，与第 73 批口径相悖。
+ */
+const WORKTREE_WALK_CONCURRENCY = 32;
+const WORKTREE_WALK_STAT_BATCH = 64;
+
+type WalkSlot = string | WalkSlot[];
+
+interface WalkAncestor {
+  real: string;
+  parent: WalkAncestor | null;
+}
+
+async function walkWorktreeFilesAsync(root: string): Promise<string[]> {
+  // 信号量只罩单次 fs 操作，不罩整棵子树，子目录任务不持槽等后代，
+  // 不会自锁；槽位在等待者之间直接转交，在飞数恒不超上限。
+  let inFlight = 0;
+  const waiters: Array<() => void> = [];
+  const gated = async <T>(op: () => Promise<T>): Promise<T> => {
+    if (inFlight >= WORKTREE_WALK_CONCURRENCY) {
+      await new Promise<void>((resolveWait) => { waiters.push(resolveWait); });
+    } else {
+      inFlight++;
+    }
+    try {
+      return await op();
+    } finally {
+      const next = waiters.shift();
+      if (next) next();
+      else inFlight--;
+    }
+  };
+
+  let failed = false;
+  let failure: unknown = null;
+  let pending = 0;
+  let settle!: () => void;
+  const drained = new Promise<void>((resolveDrained) => { settle = resolveDrained; });
+
+  const visit = async (
+    dir: string, base: string, ancestors: WalkAncestor | null, slot: WalkSlot[],
+  ): Promise<void> => {
+    if (failed) return;
+    const real = await gated(() => realpathAsync(dir));
+    if (failed) return;
+    for (let chain = ancestors; chain; chain = chain.parent) {
+      if (chain.real === real) return; // 软链环：跳过展开，不计数
+    }
+    const self: WalkAncestor = { real, parent: ancestors };
+    const names = await gated(() => readdirAsync(dir));
+    const entries = names.filter((e) => e !== ".git");
+    // 每条目一个占位槽先按 readdir 序挂好，stat/子目录完成后再填，
+    // 结果序与旧同步 DFS 逐项一致，与并发完成序无关。
+    const holders: WalkSlot[][] = entries.map(() => []);
+    slot.push(...holders);
+    for (let i = 0; i < entries.length; i += WORKTREE_WALK_STAT_BATCH) {
+      if (failed) return;
+      const batch = entries.slice(i, i + WORKTREE_WALK_STAT_BATCH);
+      const stats = await Promise.all(
+        batch.map((e) => gated(() => statAsync(join(dir, e)))),
+      );
+      if (failed) return;
+      batch.forEach((e, j) => {
+        const rel = `${base}${e}`;
+        if (stats[j]!.isDirectory()) {
+          launch(join(dir, e), `${rel}/`, self, holders[i + j]!);
+        } else {
+          holders[i + j]!.push(rel);
+        }
+      });
+    }
+  };
+
+  const launch = (
+    dir: string, base: string, ancestors: WalkAncestor | null, slot: WalkSlot[],
+  ): void => {
+    pending++;
+    void visit(dir, base, ancestors, slot).then(
+      () => { pending--; if (pending === 0) settle(); },
+      (err: unknown) => {
+        if (!failed) { failed = true; failure = err; }
+        pending--;
+        if (pending === 0) settle();
+      },
+    );
+  };
+
+  const rootSlot: WalkSlot[] = [];
+  launch(root, "", null, rootSlot);
+  await drained;
+  if (failed) throw failure;
+  // 迭代拍平（深目录不爆栈），逆序压栈保 DFS 序。
+  const out: string[] = [];
+  const stack: WalkSlot[] = [...rootSlot].reverse();
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (typeof cur === "string") out.push(cur);
+    else for (let i = cur.length - 1; i >= 0; i--) stack.push(cur[i]!);
+  }
+  return out;
+}
+
+/**
  * 群组计划步骤收尾：收集 worktree 改动文件与 diff stat（第 73 批
  * async 版，语义见上）。读失败按空交（确定性检查会拦下），与旧
  * 同步版 try/catch 口径一致。timeoutMs 仅测试注入，生产恒 30 秒。
@@ -2387,17 +2506,7 @@ export async function collectGroupPlanWorktreeChanges(
       );
       return { changedFiles, diffStat: ds.stdout.trim() || null };
     }
-    const walk = (dir: string, base: string): string[] => {
-      const out: string[] = [];
-      for (const e of readdirSync(dir)) {
-        if (e === ".git") continue;
-        const p = join(dir, e);
-        if (statSync(p).isDirectory()) out.push(...walk(p, `${base}${e}/`));
-        else out.push(`${base}${e}`);
-      }
-      return out;
-    };
-    return { changedFiles: walk(workdir, ""), diffStat: null };
+    return { changedFiles: await walkWorktreeFilesAsync(workdir), diffStat: null };
   } catch {
     return { changedFiles: [], diffStat: null };
   }
@@ -3618,9 +3727,9 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
       if (!id) { process.stderr.write("错误：用法：nyra market show <条目 id>\n"); return 2; }
       const resolved = mod.resolveMarketEntry(home, id);
       if (!resolved) { process.stderr.write(`错误：市场里没有条目 ${id}（先 nyra market list 看看）\n`); return 1; }
-      const verification = mod.verifyMarketplaceEntry(resolved);
+      const verification = await mod.verifyMarketplaceEntryAsync(resolved);
       const scanHits = mod.scanMarketplaceEntry(resolved);
-      const botReady = mod.computeBotReadyForDir(resolved.entry, resolved.dir);
+      const botReady = await mod.computeBotReadyForDirAsync(resolved.entry, resolved.dir);
       process.stdout.write(`${mod.MARKET_WARNING}\n`);
       const e = resolved.entry;
       process.stdout.write(`条目：${e.name} v${e.version}（${e.kind === "skill" ? "技能包" : e.kind === "template" ? "业务流程模板" : "机器人配置"}，来源 ${resolved.source.name}:${e.id}）\n`);
@@ -3666,7 +3775,7 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
       if (sub === "add") {
         const input = argv[2];
         if (!input) { process.stderr.write("错误：用法：nyra market source add <本地目录|git 地址>\n"); return 2; }
-        const source = mod.addMarketSource(home, input);
+        const source = await mod.addMarketSourceAsync(home, input);
         let count = 0;
         try { count = mod.loadMarketIndex(source.path).entries.length; } catch { count = 0; }
         process.stdout.write(`已登记市场源 ${source.name}（${source.kind}，${count} 个条目）\n`);
@@ -3738,7 +3847,7 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
       const { store, runId } = newRun(`marketplace install ${prepared.entry.name}`);
       let result;
       try {
-        result = mod.executeMarketplaceInstall(home, prepared, { force, store, runId });
+        result = await mod.executeMarketplaceInstallAsync(home, prepared, { force, store, runId });
       } finally {
         // B5：URL 安装的临时克隆目录，装完（或失败）就清掉。
         prepared.cleanup?.();
@@ -3768,7 +3877,7 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
         return 0;
       }
       const { store, runId } = newRun(`marketplace update ${name}`);
-      const result = mod.executeMarketplaceUpdate(home, plan, { store, runId });
+      const result = await mod.executeMarketplaceUpdateAsync(home, plan, { store, runId });
       if (!result.updated) { process.stdout.write(`${name} 已是最新版。\n`); return 0; }
       process.stdout.write(`已更新 ${result.name}：v${result.previousVersion} → v${result.version}（模式 ${result.mode}，routines ${result.routinesMerged} 个）\n`);
       if (result.keptModified.length) process.stdout.write(`更新时保留了你改过的文件：${result.keptModified.join("、")}\n`);
@@ -3863,7 +3972,7 @@ nyra plugin unpin <名字>            取消固定`;
 
 async function handlePlugin(argv: string[], home: string): Promise<number> {
 const {
-  PluginError, installPlugin, previewPluginInstall, formatPluginInstallPreview, uninstallPlugin, listPlugins, listPluginTombstones, verifyPlugin,
+  PluginError, installPluginAsync, previewPluginInstallAsync, formatPluginInstallPreview, uninstallPlugin, listPlugins, listPluginTombstones, verifyPlugin,
   setPluginStatus, setPluginPinned, auditPlugins, searchRegistry, STALE_AFTER_DAYS,
 } = await import("./plugins.ts");
 const [cmd, arg] = argv;
@@ -3896,7 +4005,7 @@ try {
     // 第 73 批：预览传 home 查现有 pin，摘要明示来源 commit（短显）
     // 与内容树哈希 tree_hash、pin 将更新/清除与否；确认后双绑定
     // expectedTreeHash + expectedCommit，来源被换即拒绝。
-    const preview = previewPluginInstall(arg, home);
+    const preview = await previewPluginInstallAsync(arg, home);
     const stripCtl = (t: string) => t.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
     process.stdout.write(stripCtl(formatPluginInstallPreview(preview)));
     if (!argv.includes("--yes")) {
@@ -3914,7 +4023,7 @@ try {
       }
     }
     // H6：撞见卸载墓碑时 installPlugin 会拒绝；--force 是显式重装（清掉墓碑）。
-    const res = installPlugin(home, arg, {
+    const res = await installPluginAsync(home, arg, {
       force: argv.includes("--force"),
       expectedTreeHash: preview.treeHash,
       expectedCommit: preview.commit,
@@ -7386,7 +7495,15 @@ function handlePermissions(argv: string[], home: string): number {
 }
 
 /** EigenFlux 接入（与 Python eigenflux_adapter.py main() 同口径）。 */
-function handleEigenflux(argv: string[], home: string): number {
+async function handleEigenflux(argv: string[], home: string): Promise<number> {
+  // 第 74 批：eigenflux/eigenfluxPolicy 懒加载（合计独占约 57KiB），
+  // 只有 eigenflux 子命令用；import 在 try 外，载入失败与旧静态
+  // import 失败同口径向上抛，不冒充适配拒绝。
+  const {
+    doctor: eigenfluxDoctor, onboardingSteps: eigenfluxOnboarding,
+    doctorExitCode: eigenfluxDoctorExitCode,
+  } = await import("./eigenflux.ts");
+  const { NetworkPolicy } = await import("./eigenfluxPolicy.ts");
   const cmd = argv[0];
   const rest = argv.slice(1);
   const room = subFlagValue(rest, "--room");
@@ -7623,7 +7740,10 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "events") return handleEvents(args.subArgs ?? [], resolve(args.workdir));
   if (args.subcommand === "mail-inbox") return handleMailInbox(args.subArgs ?? []);
   if (args.subcommand === "responsibility") return handleResponsibility(args.subArgs ?? [], resolve(args.workdir));
-  if (args.subcommand === "bot") return handleBot(args.subArgs ?? [], home);
+  if (args.subcommand === "bot") {
+    const { handleBot } = await import("./bot/index.ts");
+    return handleBot(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "channels") {
     const { handleChannels } = await import("./channels/cli.ts");
     return handleChannels(args.subArgs ?? [], home);
@@ -7631,7 +7751,12 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "reviewer") return handleReviewer(args.subArgs ?? []);
   if (args.subcommand === "judge") return handleJudge(args.subArgs ?? []);
   if (args.subcommand === "verifier") return handleVerifier(args.subArgs ?? [], home);
-  if (args.subcommand === "mcp") return handleMcpServer(args.subArgs ?? [], home);
+  if (args.subcommand === "mcp") {
+    // 第 74 批：mcp 懒加载（独占闭包约 141KiB），只有 mcp 子命令与
+    // --list-mcp 用；agent 运行时要用 MCP 工具时由 tools 侧自载。
+    const { handleMcpServer } = await import("./mcp.ts");
+    return handleMcpServer(args.subArgs ?? [], home);
+  }
   if (args.subcommand === "dream") {
     const { handleDream } = await import("./dreamCli.ts");
     return handleDream(args.subArgs ?? [], home);
@@ -8199,6 +8324,9 @@ export async function main(argv: string[]): Promise<number> {
     const sub = (args.subArgs ?? [])[0];
     // nyra config explain [capability]：这个能力由哪个键控制、当前生效值、来源
     if (sub === "explain") {
+      // 第 74 批：configExplain 懒加载（独占闭包约 89KiB，含 watch/
+      // reconciler），只有 config explain 一处低频用。
+      const { explainAll, explainOne, formatExplain } = await import("./configExplain.ts");
       const cfgEx = loadConfig(home);
       const input = { config: cfgEx, cli: { enableFeatures: args.enableFeatures, disableFeatures: args.disableFeatures, maxCost: args.maxCost, addDirs: args.addDirs } };
       const wanted = (args.subArgs ?? [])[1];
@@ -8409,6 +8537,7 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (args.listMcp) {
+    const { loadMcpServers } = await import("./mcp.ts");
     const config = loadConfig(home);
     const servers = loadMcpServers(config);
     const names = Object.keys(servers);

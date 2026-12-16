@@ -13,7 +13,14 @@
 //   2. daemon 端：每条 exec 一个子进程，流式回传 stdout/stderr，最后回 exit
 //   3. 客户端：`run()` 聚合成 Nyra 现有工具层需要的形状
 //
-// 零运行时依赖（node 内置 + 叶模块 childEnv 的环境白名单）。
+// 第 74 批（66 批登记）：命令执行沙箱化——默认 auto 走既有沙箱后端
+// （Linux bwrap / macOS Seatbelt / Windows 与无后端机器工具级降级），
+// 显式 OS 后端不可用时构造期 fail-closed 不启动，口径与 shell 工具
+// 一致，分发与降级规则见 src/execDaemonSandbox.ts。allowedRoots/token/
+// 连接与 spawn 闸语义不变；沙箱 workdir = 请求 cwd（未给则 daemon 的
+// cwd），allowedRoots 仍是 cwd 门，OS 沙箱在此之上把写面收进 workdir。
+//
+// 零运行时依赖（node 内置 + 叶模块 childEnv 的环境白名单 + 沙箱后端）。
 
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { spawn } from "node:child_process";
@@ -24,6 +31,12 @@ import { limitFromEnv } from "./resourceLimits.ts";
 import { existsSync } from "node:fs";
 import { canonicalizePath } from "./pathGuard.ts";
 import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
+import {
+  execSandboxFallbackNotice, resolveExecDaemonSandbox, runExecDaemonSandboxed,
+  type ExecDaemonSandboxOptions, type ResolvedSandbox, type SandboxProbe,
+} from "./execDaemonSandbox.ts";
+
+export type { ExecDaemonSandboxOptions } from "./execDaemonSandbox.ts";
 
 /** 协议版本：客户端与服务端各带一份，不匹配就拒绝（避免半升级错配）。 */
 export const EXEC_PROTOCOL_VERSION = 1;
@@ -92,13 +105,25 @@ export interface ExecDaemonOptions {
   token?: string;
   /** 允许执行的最长时间，超过即杀（防止客户端不传超时把 daemon 拖死）。 */
   maxTimeoutMs?: number;
-  /** 允许的工作目录白名单（前缀匹配）；空 = 不限制（仅测试用）。 */
+  /** 允许的工作目录白名单（前缀匹配）；空 = 不限制 cwd（沙箱 workdir 落请求 cwd，未给则 daemon 的 cwd）。 */
   allowedRoots?: string[];
+  /**
+   * 第 74 批：沙箱选择（与 shell 工具 ctx.sandbox 同形）。不给默认
+   * auto（读 NYRA_SANDBOX 等环境变量）：有 OS 后端进沙箱、没有降级
+   * 工具级并首次执行提示；显式 bwrap/seatbelt/jobobject 不可用时
+   * 构造期抛错 fail-closed；显式 local 退出 OS 沙箱。见
+   * src/execDaemonSandbox.ts 的口径表。
+   */
+  sandbox?: ExecDaemonSandboxOptions;
+  /** 沙箱探测覆盖（仅测试用，透传 resolveSandboxBackend 的 probe）。 */
+  sandboxProbe?: SandboxProbe;
 }
 
 export interface ExecDaemon {
   port: number;
   token: string;
+  /** 第 74 批：已解析的沙箱（后端/级别/模式/网络），调用方据此知情。 */
+  sandbox: ResolvedSandbox;
   close: () => Promise<void>;
 }
 
@@ -134,7 +159,8 @@ function isLoopbackBindHost(host: string): boolean {
  * 它只认带 token 的 exec 请求，且可以把限权做在子进程 spawn 上）。
  *
  * 真要把边界做实，就把它作为独立 node 进程启动（`node src/execDaemon.ts`），
- * 用 `allowedRoots` 收窄目录、用系统账号/沙箱收窄权限。
+ * 用 `allowedRoots` 收窄目录；第 74 批起命令默认进 OS 沙箱（auto），
+ * 再叠系统账号可进一步收窄。
  */
 export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<ExecDaemon> {
   const host = opts.host ?? "127.0.0.1";
@@ -143,6 +169,11 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
     throw new Error(`exec daemon host ${host} 不是回环地址：绑非回环等于把 shell 暴露出去，确要如此须显式给 allowRemote: true`);
   }
   if (opts.token !== undefined) assertExecToken(opts.token);
+  // 第 74 批：沙箱构造期解析——显式 OS 后端不可用/e2b/非法值直接抛错
+  // 不监听（fail-closed，与 shell 工具解析失败不跑命令同口径，只是
+  // daemon 提前到启动时，免得起来了每条命令才失败）。
+  const sandbox = resolveExecDaemonSandbox(opts.sandbox, opts.sandboxProbe);
+  let sandboxFallbackWarned = false;
   const token = opts.token ?? randomBytes(16).toString("hex");
   const maxTimeout = opts.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS;
   const roots = (opts.allowedRoots ?? []).map((r) => r.replace(/[\\/]+$/, ""));
@@ -225,6 +256,83 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
     socket.write(encodeMessage(ev));
   }
 
+  // 第 74 批：OS 沙箱路径（bwrap/seatbelt/jobobject）。spawn 闸已在
+  // handle 里占好名额，这里只管执行与收尾：daemon timer 到点 abort
+  // 整树并立刻回 exit（与裸跑路径同语义，不等 runner 收尸）；名额在
+  // runner 真正落定后才归还（与裸跑路径 close 才归还同口径）。
+  // runner 不暴露子进程句柄、无法像裸跑路径那样 pause 背压，故转发
+  // 按客户端聚合上限（EXEC_MAX_OUTPUT_BYTES/流）封顶、超限标注一次
+  // 后丢弃后续——客户端本来也只收这么多，慢客户端不让 socket 缓冲
+  // 无界涨。seatbelt/windows 聚合返回、结束时一次转发（同封顶）。
+  function runSandboxedExec(args: {
+    id: string; command: string; cwd: string | undefined;
+    timeoutMs: number; socket: Socket; releaseSpawn: () => void;
+  }): void {
+    const { id, command, timeoutMs, socket, releaseSpawn } = args;
+    const workdir = resolve(args.cwd ?? process.cwd());
+    const emit = (ev: ExecEvent): void => {
+      try { socket.write(encodeMessage(ev)); } catch { /* 客户端已断 */ }
+    };
+    if (!existsSync(workdir)) {
+      // 裸跑路径 cwd 不存在是 spawn error 回 exit；沙箱路径同形回
+      // exit error（不计 denied），命令未执行。
+      emit({ id, type: "exit", code: null, timedOut: false, error: `工作目录不存在：${workdir}（沙箱未启动，命令未执行）` });
+      releaseSpawn();
+      return;
+    }
+    const controller = new AbortController();
+    const liveEntry = { killTree: () => { try { controller.abort(); } catch { /* ignore */ } } };
+    liveChildren.add(liveEntry);
+    let reported = false;
+    let timedOut = false;
+    const reportExit = (code: number | null, error?: string): void => {
+      if (reported) return;
+      reported = true;
+      emit({ id, type: "exit", code, timedOut, ...(error !== undefined ? { error } : {}) });
+    };
+    const forwarded = { stdout: 0, stderr: 0 };
+    const truncated = { stdout: false, stderr: false };
+    const forward = (stream: "stdout" | "stderr", text: string): void => {
+      if (!text || truncated[stream]) return;
+      const bytes = Buffer.byteLength(text, "utf8");
+      const room = EXEC_MAX_OUTPUT_BYTES - forwarded[stream];
+      if (bytes <= room) {
+        forwarded[stream] += bytes;
+        emit({ id, type: stream, text });
+        return;
+      }
+      const kept = Buffer.from(text, "utf8").subarray(0, Math.max(0, room)).toString("utf8");
+      if (kept) emit({ id, type: stream, text: kept });
+      emit({ id, type: stream, text: EXEC_TRUNCATED_MARK });
+      truncated[stream] = true;
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      liveEntry.killTree();
+      // 不等 runner 落定：与裸跑路径同理，管道/收尸可能迟到。
+      reportExit(null, "超时被杀");
+    }, timeoutMs);
+    void runExecDaemonSandboxed(sandbox, command, {
+      workdir, timeoutMs, signal: controller.signal, onStream: forward,
+    }).then((result) => {
+      if (!result.streamed) {
+        forward("stdout", result.stdout);
+        forward("stderr", result.stderr);
+      }
+      // code -1 = 被信号杀/沙箱内超时（runner 口径），原样回非零码，
+      // 不冒充成功；信号注记已在 stderr 里（seatbelt/bwrap）。
+      reportExit(result.code);
+    }).catch((err: unknown) => {
+      if (timedOut) { reportExit(null, "超时被杀"); return; }
+      if (controller.signal.aborted) { reportExit(null, "daemon 关闭，命令已终止"); return; }
+      reportExit(null, err instanceof Error ? err.message : String(err));
+    }).finally(() => {
+      clearTimeout(timer);
+      liveChildren.delete(liveEntry);
+      releaseSpawn();
+    });
+  }
+
   function handle(req: ExecRequest, socket: Socket): void {
     if (!req || typeof req !== "object" || Array.isArray(req) || req.type !== "exec") return;
     // 第 46 批：id/command/cwd 严格字符串校验，不再 String() 强转
@@ -302,11 +410,24 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       if (n <= 0) spawnsBySocket.delete(socket);
       else spawnsBySocket.set(socket, n);
     };
+    // 第 74 批：OS 沙箱后端走沙箱分发；工具级（auto 无后端降级 /
+    // 显式 local / auto+danger）走下面原裸跑路径。auto 降级首次
+    // 执行打印提示（与 shell 工具同文案同口径，不静默降级）。
+    if (sandbox.level !== "tool-level") {
+      runSandboxedExec({ id, command, cwd, timeoutMs, socket, releaseSpawn });
+      return;
+    }
+    if (!sandboxFallbackWarned) {
+      sandboxFallbackWarned = true;
+      const notice = execSandboxFallbackNotice(sandbox);
+      if (notice) console.error(notice);
+    }
     // 第 49 批登记：shell:true 是 daemon 的本职——它就是 shell 执行器，
     // command 整段来自持 token 的客户端、整段经 shell 解释。token
     // 即 shell 权限：审批/黑名单在调用方（agent 工具层）做，daemon
-    // 只做鉴权、cwd 白名单（allowedRoots，空=不限、仅测试用）、超时
+    // 只做鉴权、cwd 白名单（allowedRoots，空=不限 cwd）、超时
     // 上限与 env 白名单（请求不能带 env，daemon 密钥不下传）。
+    // 第 74 批起裸跑只剩工具级降级/显式 local 两条路（见上）。
     // POSIX 上用独立进程组：这样超时能杀掉整棵树（shell + 它起的子进程），
     // 而不是只杀 shell 让 ping/npm 之类的孙进程继续持有 stdout 管道。
     const child = spawn(command, {
@@ -387,6 +508,7 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
   return {
     port,
     token,
+    sandbox,
     // 第 55 批：close 杀全部在跑子进程（整树）+ destroy 全部连接，
     // 再关监听——此前只关监听，在跑命令与空连接都留着。
     close: () => new Promise<void>((resolve) => {
@@ -538,8 +660,9 @@ export function isWithinRoots(
     // 下面 `root + "/"` 的比较在 Windows 上全错（CI #841 Windows 全红就是这个原因）。
     let resolved = resolve(unified);
     // 第 48 批：已存在的 cwd/root 先 realpath——root 内软链指向外部
-    // 此前词法判定放行。命令本身不受根约束（shell 可 cd 出去），
-    // allowedRoots 只是 cwd 门、不是隔离边界，文档已明示。
+    // 此前词法判定放行。allowedRoots 本身只是 cwd 门；第 74 批起
+    // OS 沙箱把写面收进 cwd（workdir），工具级降级时命令仍可 cd
+    // 出去（与 shell 工具工具级同口径，首次执行有提示）。
     if (existsSync(resolved)) resolved = canonicalizePath(resolved);
     resolved = resolved.replace(/\\/g, "/").replace(/\/+$/, "");
     return ci ? resolved.toLowerCase() : resolved;

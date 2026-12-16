@@ -1283,7 +1283,7 @@ async function handleTemplateInner(argv: string[], home: string, signal: AbortSi
         return 0;
       }
       const { store, runId } = newRun(`marketplace install template ${id}`);
-      const result = mod.executeMarketplaceInstall(home, prepared, { force, store, runId });
+      const result = await mod.executeMarketplaceInstallAsync(home, prepared, { force, store, runId });
       process.stdout.write(`已安装模板 ${result.installed.item_name} v${result.installed.version}（草稿，未激活）\n`);
       if (result.overwritten) process.stdout.write("（覆盖了旧版）\n");
       process.stdout.write(`下一步：nyra template trial ${result.installed.item_name} --yes（试跑通过且验收全过才能激活）\n`);

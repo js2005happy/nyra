@@ -173,7 +173,7 @@ import {
 } from "./fanout.ts";
 import { createKanbanTask, startKanbanTask, verifyKanbanTask, completeKanbanTask, failKanbanTask } from "./kanban.ts";
 import { appendInbox } from "./tasks.ts";
-import { agentGate, type GateClass, type GateLease } from "./agentGate.ts";
+import { agentGate, runWithGateLease, type GateClass, type GateLease } from "./agentGate.ts";
 import { checkDiskWatermark, limitFromEnv, pruneVoiceFiles } from "./resourceLimits.ts";
 import { assembleSystemPrompt, type SystemPromptSegment } from "./systemBudget.ts";
 import { CheckpointStore } from "./checkpoints.ts";
@@ -2069,7 +2069,11 @@ export class Agent {
       }
       // G-P2-4：agent 层链包住整轮（try/catch/finally 不动；层空了直调）。
       const mw = this.getMiddlewareSet();
-      return await runMiddlewareChain(mw.agent, { task, resume }, () => this.runLoopInner(task, resume));
+      // 第 74 批：整棵树在根格作用域内跑，workflow/delegate 步借根格，
+      // 全局上限=1 时不再与根任务互等。
+      const lease = ownGateLease ?? this.inheritedGateLease;
+      const runTree = () => runMiddlewareChain(mw.agent, { task, resume }, () => this.runLoopInner(task, resume));
+      return await (lease ? runWithGateLease(lease, runTree) : runTree());
     } catch (err: unknown) {
       if (isCancelError(err)) {
         cancelled = true;

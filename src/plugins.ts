@@ -12,7 +12,7 @@
 // plugins/telemetry.jsonl，绝不写进 SKILL.md frontmatter；pinned 与状态正交；
 // 内置技能硬保护，插件不得同名顶替。
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
   statSync, writeFileSync, copyFileSync,
@@ -20,6 +20,9 @@ import {
 import { join, resolve, dirname, basename, sep } from "node:path";
 import { parseSkillFile } from "./skills.ts";
 import { buildChildEnv } from "./childEnv.ts";
+import {
+  killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions,
+} from "./procTree.ts";
 import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 import { appendLedgerLine, readLedgerAllLines } from "./resourceLimits.ts";
@@ -407,6 +410,121 @@ export function assertGitSourceNotMetadata(source: string): void {
   }
 }
 
+/** git rev-parse 超时（同步/async 同口径，第 74 批）。 */
+export const GIT_REV_PARSE_TIMEOUT_MS = 10000;
+/** git clone 超时（同步/async 同口径，第 74 批）。 */
+export const GIT_CLONE_TIMEOUT_MS = 60000;
+const GIT_KILL_GRACE_MS = 1000;
+// 单流存储封顶与 execFileSync 默认 maxBuffer 同口径（1MiB）：超限
+// 截断存储、继续排空管道（同步版超限直接抛错杀进程，async 版不因
+// clone 进度输出多就误杀；截断事实附在 stderr 尾，不静默吞）。
+const GIT_MAX_OUTPUT_BYTES = 1024 * 1024;
+
+export interface GitRunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * 第 74 批：async git 执行器（口径同第 72/73 批 foreignBranch /
+ * shadowSnapshots）——async spawn 不阻塞事件循环，POSIX 自成进程组
+ * 并登记信号转发（procTree），超时先 TERM 整组、宽限 1 秒后 KILL
+ * 整组（传裸 pid，防 git 先退取消宽限放走忽略 TERM 的孙进程），
+ * 杀后硬截止断管道不无限等占管道者。超时按失败计 status=null
+ * （哪怕 git 抢在信号前以 0 退出也不当成功），stderr 附超时原因；
+ * 启动失败（无 git 等）status=null 且错误信息进 stderr，不吞。
+ * env 由调用方按既有口径传（buildChildEnv 白名单 + git 开关）。
+ * command/label 只供测试注入假命令验超时杀树与登记，生产恒为
+ * "git" / 调用方标签。marketplace 的 clone/rev-parse 共用本执行器。
+ */
+export function runGitAsync(
+  args: string[],
+  opts: {
+    timeoutMs: number;
+    env: Record<string, string>;
+    label?: string;
+    command?: string;
+  },
+): Promise<GitRunResult> {
+  const timeoutMs = opts.timeoutMs;
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(opts.command ?? "git", args, {
+        windowsHide: true, env: opts.env, ...treeSpawnOptions(),
+      });
+    } catch (err: unknown) {
+      resolvePromise({ status: null, stdout: "", stderr: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    registerTrackedProcessTree(child, opts.label ?? "plugin-git");
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let truncated = false;
+    let spawnError = "";
+    let settled = false;
+    let timedOut = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      let stderr = Buffer.concat(errChunks).toString("utf-8");
+      if (spawnError) stderr = `${stderr}${stderr ? "\n" : ""}${spawnError}`;
+      if (truncated) stderr = `${stderr}${stderr ? "\n" : ""}git 输出超过 ${GIT_MAX_OUTPUT_BYTES} 字节存储上限，已截断`;
+      if (timedOut) stderr = `${stderr}${stderr ? "\n" : ""}git 调用超时（${timeoutMs} 毫秒）`;
+      resolvePromise({
+        status: timedOut ? null : status,
+        stdout: Buffer.concat(outChunks).toString("utf-8"),
+        stderr,
+      });
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, GIT_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, GIT_KILL_GRACE_MS);
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish(null);
+      }, GIT_KILL_GRACE_MS + 1000);
+    }, timeoutMs);
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      const prev = isErr ? errBytes : outBytes;
+      if (isErr) errBytes += chunk.length; else outBytes += chunk.length;
+      if (prev >= GIT_MAX_OUTPUT_BYTES) { truncated = true; return; } // 截断存储，继续排空
+      if (chunk.length > GIT_MAX_OUTPUT_BYTES - prev) truncated = true;
+      chunks.push(chunk.subarray(0, GIT_MAX_OUTPUT_BYTES - prev));
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", (err) => {
+      spawnError = err instanceof Error ? err.message : String(err);
+      finish(null);
+    });
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/**
+ * 第 74 批：async clone 失败详情，形状对齐 execFileSync 抛错的
+ * message（Command failed: git clone ... + stderr），调用方包裹的
+ * 「git 拉取失败：<来源>（<详情>）」文案同步/async 不变，stderr
+ * 与超时/截断原因不吞。
+ */
+export function gitCloneFailureDetail(args: string[], result: GitRunResult): string {
+  const stderr = result.stderr.trim();
+  return `Command failed: git ${args.join(" ")}${stderr ? `\n${stderr}` : ""}`;
+}
+
 /**
  * 第 72 批：解析目录当前 HEAD 的确切 commit（pin 用）。
  * 只认仓库根目录本身：插件目录是某仓库的子目录时，父仓库的 commit
@@ -416,12 +534,12 @@ export function assertGitSourceNotMetadata(source: string): void {
 export function gitHeadCommit(dir: string): string | null {
   try {
     const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
-      encoding: "utf-8", timeout: 10000, stdio: "pipe",
+      encoding: "utf-8", timeout: GIT_REV_PARSE_TIMEOUT_MS, stdio: "pipe",
       env: buildChildEnv({ GIT_TERMINAL_PROMPT: "0" }),
     }).trim();
     if (!top || realpathSync(top) !== realpathSync(dir)) return null;
     const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
-      encoding: "utf-8", timeout: 10000, stdio: "pipe",
+      encoding: "utf-8", timeout: GIT_REV_PARSE_TIMEOUT_MS, stdio: "pipe",
       env: buildChildEnv({ GIT_TERMINAL_PROMPT: "0" }),
     }).trim();
     return normalizeCommitSha(head);
@@ -430,7 +548,30 @@ export function gitHeadCommit(dir: string): string | null {
   }
 }
 
-function resolveSource(source: string): { kind: "local" | "git"; dir: string; commit: string | null; cleanup?: () => void } {
+/** gitHeadCommit 的 async 版（第 74 批）：语义/env/超时同同步版，git 走进程组升级杀 + 信号登记。 */
+export async function gitHeadCommitAsync(dir: string, label = "plugin-git"): Promise<string | null> {
+  try {
+    const env = buildChildEnv({ GIT_TERMINAL_PROMPT: "0" });
+    const topRun = await runGitAsync(["-C", dir, "rev-parse", "--show-toplevel"], {
+      timeoutMs: GIT_REV_PARSE_TIMEOUT_MS, env, label,
+    });
+    if (topRun.status !== 0) return null;
+    const top = topRun.stdout.trim();
+    if (!top || realpathSync(top) !== realpathSync(dir)) return null;
+    const headRun = await runGitAsync(["-C", dir, "rev-parse", "HEAD"], {
+      timeoutMs: GIT_REV_PARSE_TIMEOUT_MS, env, label,
+    });
+    if (headRun.status !== 0) return null;
+    return normalizeCommitSha(headRun.stdout.trim());
+  } catch {
+    return null;
+  }
+}
+
+type ResolvedPluginSource = { kind: "local" | "git"; dir: string; commit: string | null; cleanup?: () => void };
+
+/** 来源分类（同步/async 共用，判定顺序与文案不变）：git 形态先认，其余协议形态拒绝，剩下按本地目录。 */
+function classifyPluginSource(source: string): { trimmed: string; isGit: boolean } {
   const trimmed = source.trim();
   if (!trimmed) throw new PluginError("来源不能为空");
   if (trimmed.startsWith("-")) {
@@ -438,11 +579,33 @@ function resolveSource(source: string): { kind: "local" | "git"; dir: string; co
   }
   if (GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed)) {
     assertGitSourceNotMetadata(trimmed);
+    return { trimmed, isGit: true };
+  }
+  if (/^http:\/\//i.test(trimmed)) {
+    throw new PluginError("只接受 https 或 git@ 来源，不接受明文 http");
+  }
+  if (/^[A-Za-z][A-Za-z0-9+.-]*::/.test(trimmed) || /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed) || /^git@/.test(trimmed)) {
+    throw new PluginError(`来源无效：${trimmed}（git 来源只接受 https://host/path 或 git@host:path）`);
+  }
+  return { trimmed, isGit: false };
+}
+
+function assertLocalSourceDir(trimmed: string): string {
+  const dir = resolve(trimmed);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw new PluginError(`本地来源不存在或不是目录：${dir}`);
+  }
+  return dir;
+}
+
+function resolveSource(source: string): ResolvedPluginSource {
+  const { trimmed, isGit } = classifyPluginSource(source);
+  if (isGit) {
     let tmp = "";
     try {
       tmp = mkdtempSync(join(process.env.TMPDIR || "/tmp", "nyra-plugin-")); // 第 48 批不可预测
       execFileSync("git", ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")], {
-        timeout: 60000, stdio: "pipe", encoding: "utf-8",
+        timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
         // 第 47 批：git 子进程环境走白名单（HOME 在内，~/.ssh 密钥文件照常
         // 可用），只显式补两个非密钥的 git 开关；密钥类 env 不进 clone。
         env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
@@ -467,19 +630,54 @@ function resolveSource(source: string): { kind: "local" | "git"; dir: string; co
       cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
     };
   }
-  if (/^http:\/\//i.test(trimmed)) {
-    throw new PluginError("只接受 https 或 git@ 来源，不接受明文 http");
-  }
-  if (/^[A-Za-z][A-Za-z0-9+.-]*::/.test(trimmed) || /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed) || /^git@/.test(trimmed)) {
-    throw new PluginError(`来源无效：${trimmed}（git 来源只接受 https://host/path 或 git@host:path）`);
-  }
-  const dir = resolve(trimmed);
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
-    throw new PluginError(`本地来源不存在或不是目录：${dir}`);
-  }
+  const dir = assertLocalSourceDir(trimmed);
   // 第 72 批：本地目录若本身是 git 仓库根，同样解析 commit 做 pin
   // （内容仍以文件哈希清单为准，commit 是来源钉子）；普通目录回 null。
   return { kind: "local", dir, commit: gitHeadCommit(dir) };
+}
+
+/**
+ * resolveSource 的 async 版（第 74 批）：clone 与 rev-parse 走
+ * runGitAsync（进程组升级杀 + 信号登记），超时/env/错误文案与
+ * 同步版同口径。clone 落唯一 mkdtemp 目录，并发 async 解析互不
+ * 踩；安装写盘段仍是同步段（见 installFromResolved），事件循环
+ * 内天然串行，不另加锁。
+ */
+async function resolveSourceAsync(source: string): Promise<ResolvedPluginSource> {
+  const { trimmed, isGit } = classifyPluginSource(source);
+  if (isGit) {
+    let tmp = "";
+    try {
+      tmp = mkdtempSync(join(process.env.TMPDIR || "/tmp", "nyra-plugin-")); // 第 48 批不可预测
+      const args = ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")];
+      const run = await runGitAsync(args, {
+        timeoutMs: GIT_CLONE_TIMEOUT_MS,
+        // 第 47 批：git 子进程环境走白名单（HOME 在内，~/.ssh 密钥文件照常
+        // 可用），只显式补两个非密钥的 git 开关；密钥类 env 不进 clone。
+        env: buildChildEnv({ GIT_ALLOW_PROTOCOL: "https:ssh", GIT_TERMINAL_PROMPT: "0" }),
+        label: "plugin-git-clone",
+      });
+      if (run.status !== 0) throw new Error(gitCloneFailureDetail(args, run));
+    } catch (err: unknown) {
+      try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+      throw new PluginError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
+    }
+    const repoDir = join(tmp, "repo");
+    // 第 72 批：clone 完立刻解析确切 commit 做 pin，解析不出 fail-closed（同同步版）。
+    const commit = await gitHeadCommitAsync(repoDir);
+    if (!commit) {
+      try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+      throw new PluginError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
+    }
+    return {
+      kind: "git",
+      dir: repoDir,
+      commit,
+      cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
+    };
+  }
+  const dir = assertLocalSourceDir(trimmed);
+  return { kind: "local", dir, commit: await gitHeadCommitAsync(dir) };
 }
 
 export interface InstallResult {
@@ -517,7 +715,15 @@ export interface PluginInstallPreview {
 /** 第 53 批：直装预览——只读解析来源与清单，不写盘。CLI 先展示摘要、
  * 用户确认后把 treeHash 传回 installPlugin 复核，确认后内容被换即拒绝。 */
 export function previewPluginInstall(source: string, home?: string): PluginInstallPreview {
-  const resolved = resolveSource(source);
+  return previewFromResolved(source, home, resolveSource(source));
+}
+
+/** previewPluginInstall 的 async 版（第 74 批）：git 来源 clone/rev-parse 不阻塞事件循环，语义同同步版。 */
+export async function previewPluginInstallAsync(source: string, home?: string): Promise<PluginInstallPreview> {
+  return previewFromResolved(source, home, await resolveSourceAsync(source));
+}
+
+function previewFromResolved(source: string, home: string | undefined, resolved: ResolvedPluginSource): PluginInstallPreview {
   try {
     const manifest = readManifest(resolved.dir);
     validateSkillFiles(resolved.dir, manifest);
@@ -593,19 +799,43 @@ function comparePluginVersions(a: string, b: string): number | null {
   return 0;
 }
 
+export interface InstallPluginOptions {
+  force?: boolean;
+  expectedTreeHash?: string;
+  /** 第 72 批：预览时看到的 commit，实际不一致即拒绝（确认后来源被换）。 */
+  expectedCommit?: string | null;
+  /** 第 72 批：显式更新 commit pin（调用方已向用户确认过新 commit）。 */
+  updatePin?: boolean;
+}
+
 export function installPlugin(
   home: string,
   source: string,
-  opts?: {
-    force?: boolean;
-    expectedTreeHash?: string;
-    /** 第 72 批：预览时看到的 commit，实际不一致即拒绝（确认后来源被换）。 */
-    expectedCommit?: string | null;
-    /** 第 72 批：显式更新 commit pin（调用方已向用户确认过新 commit）。 */
-    updatePin?: boolean;
-  },
+  opts?: InstallPluginOptions,
 ): InstallResult {
-  const resolved = resolveSource(source);
+  return installFromResolved(home, source, opts, resolveSource(source));
+}
+
+/**
+ * installPlugin 的 async 版（第 74 批）：git 来源 clone 与本地
+ * rev-parse 走 async（进程组升级杀 + 信号登记），语义/文案同
+ * 同步版。写盘段 installFromResolved 是同步段、读锁也在段内，
+ * 并发 async 安装在写盘处天然串行（后到者读到先到者的锁）。
+ */
+export async function installPluginAsync(
+  home: string,
+  source: string,
+  opts?: InstallPluginOptions,
+): Promise<InstallResult> {
+  return installFromResolved(home, source, opts, await resolveSourceAsync(source));
+}
+
+function installFromResolved(
+  home: string,
+  source: string,
+  opts: InstallPluginOptions | undefined,
+  resolved: ResolvedPluginSource,
+): InstallResult {
   try {
     const manifest = readManifest(resolved.dir);
     validateSkillFiles(resolved.dir, manifest);

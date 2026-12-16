@@ -1817,9 +1817,13 @@ class WorkflowRunner {
         if (step.system) messages.push({ role: "system", content: llmOverrides?.system !== undefined ? String(llmOverrides.system) : String(renderTemplate(step.system, this.scope)) });
         messages.push({ role: "user", content: prompt });
         // 第 55 批：llm 步的模型调用占一格全局并发闸（background）——
-        // 工作流不借任何任务树的格子，按独立后台运行计格。
+        // 工作流按独立后台运行计格。
         // 第 69 批：传运行级 signal，排队等待可取消（摘除等待者抛
         // CancelError，落 failed 节点明示）；已取格 finally 释放。
+        // 第 74 批：工作流被根任务同步等待且在根格作用域内时
+        // （withGateSlot / runWithGateLease 建立），acquire 借根格
+        // 不另占，上限=1 不再父等子、子等格互等；作用域外照常
+        // 排队，取消仍可达（signal 摘除等待者）。
         const gateLease = await agentGate.acquire("background", this.signal);
         let resp: Awaited<ReturnType<typeof provider.chat>>;
         try {
@@ -1861,9 +1865,11 @@ class WorkflowRunner {
           workdir: this.workdir, mode: this.mode, maxTurns,
           sessionId: `wf-${this.run.id}`, messages: [], interactive: false,
           home: this.home, reviewerModel: undefined,
-          // 第 69 批：运行级取消信号传给子 Agent——它不借工作流的
-          // 格子（工作流本身不占格），runLoop 自取格时排队可取消，
-          // 在途模型调用也可被掐断。
+          // 第 69 批：运行级取消信号传给子 Agent——工作流本身不占
+          // 格，runLoop 自取格时排队可取消，在途模型调用也可被掐断。
+          // 第 74 批：工作流在根格作用域内被同步等待时，子 Agent
+          // 的 runLoop acquire 经异步上下文借根格（同树一格），
+          // 上限=1 不互等；作用域外自取格语义不变。
           ...(this.signal ? { cancelSignal: this.signal } : {}),
         });
         const before = agent.usage.snapshot();
@@ -2253,6 +2259,7 @@ class WorkflowRunner {
     ];
     // 第 55 批：协调者决策调用同样占一格全局并发闸（background）。
     // 第 69 批：传运行级 signal，排队等待可取消；已取格 finally 释放。
+    // 第 74 批：同 llm 步——根格作用域内借根格，上限=1 不互等。
     const gateLease = await agentGate.acquire("background", this.signal);
     let resp: Awaited<ReturnType<typeof provider.chat>>;
     try {
