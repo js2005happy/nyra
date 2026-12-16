@@ -76,47 +76,47 @@ function bindingsPath(home: string): string {
 
 function parseBinding(raw: unknown): ChannelBinding {
   if (!isRecord(raw)) throw new BindingError("绑定不是对象");
-  const channel = raw.channel;
+  const channel = raw["channel"];
   if (channel !== "telegram" && channel !== "discord" && channel !== "slack" && channel !== "whatsapp") {
     throw new BindingError(`绑定渠道不对：${String(channel)}`);
   }
-  const sandbox = raw.sandbox;
+  const sandbox = raw["sandbox"];
   if (sandbox !== "strict" && sandbox !== "standard" && sandbox !== "open") {
     throw new BindingError(`绑定沙箱档位不对：${String(sandbox)}`);
   }
-  const admission = raw.admission;
+  const admission = raw["admission"];
   if (admission !== "open" && admission !== "allowlist") {
     throw new BindingError(`绑定准入不对：${String(admission)}`);
   }
-  if (typeof raw.id !== "string" || !BINDING_ID_RE.test(raw.id)) throw new BindingError("绑定 id 不对");
-  if (typeof raw.chat !== "string" || raw.chat === "") throw new BindingError("绑定 chat 不对");
-  if (typeof raw.sender !== "string" || raw.sender === "") throw new BindingError("绑定 sender 不对");
-  if (typeof raw.agent !== "string" || !AGENT_ID_RE.test(raw.agent)) throw new BindingError(`绑定 agent 不对：${String(raw.agent)}`);
-  if (!Array.isArray(raw.allowlist) || raw.allowlist.some((x) => typeof x !== "string" || x === "")) {
+  if (typeof raw["id"] !== "string" || !BINDING_ID_RE.test(raw["id"])) throw new BindingError("绑定 id 不对");
+  if (typeof raw["chat"] !== "string" || raw["chat"] === "") throw new BindingError("绑定 chat 不对");
+  if (typeof raw["sender"] !== "string" || raw["sender"] === "") throw new BindingError("绑定 sender 不对");
+  if (typeof raw["agent"] !== "string" || !AGENT_ID_RE.test(raw["agent"])) throw new BindingError(`绑定 agent 不对：${String(raw["agent"])}`);
+  if (!Array.isArray(raw["allowlist"]) || raw["allowlist"].some((x) => typeof x !== "string" || x === "")) {
     throw new BindingError("绑定 allowlist 不对");
   }
-  if (raw.mentionOnly !== null && typeof raw.mentionOnly !== "boolean") throw new BindingError("绑定 mentionOnly 不对");
-  if (typeof raw.voiceCloud !== "boolean") throw new BindingError("绑定 voiceCloud 不对");
-  if (typeof raw.enabled !== "boolean") throw new BindingError("绑定 enabled 不对");
-  if (typeof raw.priority !== "number" || !Number.isInteger(raw.priority) || raw.priority < 0 || raw.priority > 100) {
+  if (raw["mentionOnly"] !== null && typeof raw["mentionOnly"] !== "boolean") throw new BindingError("绑定 mentionOnly 不对");
+  if (typeof raw["voiceCloud"] !== "boolean") throw new BindingError("绑定 voiceCloud 不对");
+  if (typeof raw["enabled"] !== "boolean") throw new BindingError("绑定 enabled 不对");
+  if (typeof raw["priority"] !== "number" || !Number.isInteger(raw["priority"]) || raw["priority"] < 0 || raw["priority"] > 100) {
     throw new BindingError("绑定 priority 不对（须是 0–100 的整数）");
   }
   return {
-    id: raw.id,
+    id: raw["id"],
     channel,
-    chat: raw.chat,
-    sender: raw.sender,
-    agent: raw.agent,
+    chat: raw["chat"],
+    sender: raw["sender"],
+    agent: raw["agent"],
     sandbox,
     admission,
-    allowlist: [...(raw.allowlist as string[])],
-    mentionOnly: raw.mentionOnly as boolean | null,
-    voiceCloud: raw.voiceCloud,
-    enabled: raw.enabled,
-    priority: raw.priority,
-    note: typeof raw.note === "string" ? raw.note : "",
-    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : "",
-    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
+    allowlist: [...(raw["allowlist"] as string[])],
+    mentionOnly: raw["mentionOnly"] as boolean | null,
+    voiceCloud: raw["voiceCloud"],
+    enabled: raw["enabled"],
+    priority: raw["priority"],
+    note: typeof raw["note"] === "string" ? raw["note"] : "",
+    createdAt: typeof raw["createdAt"] === "string" ? raw["createdAt"] : "",
+    updatedAt: typeof raw["updatedAt"] === "string" ? raw["updatedAt"] : "",
   };
 }
 
@@ -132,12 +132,12 @@ export function loadBindingStore(home: string): ChannelBindingStore {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new BindingError(`绑定账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.bindings)) {
+  if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["bindings"])) {
     const backup = `${path}.corrupt-${Date.now()}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new BindingError(`绑定账本结构不对，已备份到 ${basename(backup)}`);
   }
-  return { version: 1, bindings: (parsed.bindings as unknown[]).map(parseBinding) };
+  return { version: 1, bindings: (parsed["bindings"] as unknown[]).map(parseBinding) };
 }
 
 /** 原子写绑定账本（同目录 tmp 0600 + rename）。 */
@@ -154,36 +154,36 @@ export function saveBindingStore(home: string, store: ChannelBindingStore): void
 /** 校验一条新建/修改的绑定输入：返回错误文案列表，空数组表示通过。 */
 export function validateBindingInput(input: Record<string, unknown>): string[] {
   const errors: string[] = [];
-  if (typeof input.id !== "string" || !BINDING_ID_RE.test(input.id)) {
+  if (typeof input["id"] !== "string" || !BINDING_ID_RE.test(input["id"])) {
     errors.push("绑定 id 不对：须是小写字母开头、只含小写字母/数字/_/-，最长 32 字");
   }
-  const channel = input.channel;
+  const channel = input["channel"];
   if (channel !== "telegram" && channel !== "discord" && channel !== "slack" && channel !== "whatsapp") {
     errors.push(`渠道不对：${String(channel)}（只支持 telegram / discord / slack / whatsapp）`);
   }
-  if (typeof input.chat !== "string" || input.chat === "") errors.push("chat 不对：须是聊天 id 或 *");
-  if (typeof input.sender !== "string" || input.sender === "") errors.push("sender 不对：须是发送者 id 或 *");
-  if (typeof input.agent !== "string" || !AGENT_ID_RE.test(input.agent)) {
-    errors.push(`agent 不对：${String(input.agent)}（须是小写字母开头、只含小写字母/数字/_/-，最长 32 字）`);
+  if (typeof input["chat"] !== "string" || input["chat"] === "") errors.push("chat 不对：须是聊天 id 或 *");
+  if (typeof input["sender"] !== "string" || input["sender"] === "") errors.push("sender 不对：须是发送者 id 或 *");
+  if (typeof input["agent"] !== "string" || !AGENT_ID_RE.test(input["agent"])) {
+    errors.push(`agent 不对：${String(input["agent"])}（须是小写字母开头、只含小写字母/数字/_/-，最长 32 字）`);
   }
-  const sandbox = input.sandbox;
+  const sandbox = input["sandbox"];
   if (sandbox !== "strict" && sandbox !== "standard" && sandbox !== "open") {
     errors.push(`沙箱档位不对：${String(sandbox)}（只支持 strict / standard / open）`);
   }
-  const admission = input.admission;
+  const admission = input["admission"];
   if (admission !== "open" && admission !== "allowlist") {
     errors.push(`准入不对：${String(admission)}（只支持 open / allowlist）`);
   }
-  if (admission === "allowlist" && (!Array.isArray(input.allowlist) || input.allowlist.length === 0)) {
+  if (admission === "allowlist" && (!Array.isArray(input["allowlist"]) || input["allowlist"].length === 0)) {
     errors.push("准入是 allowlist 时，allowlist 不能为空");
   }
-  if (Array.isArray(input.allowlist) && input.allowlist.some((x) => typeof x !== "string" || x === "")) {
+  if (Array.isArray(input["allowlist"]) && input["allowlist"].some((x) => typeof x !== "string" || x === "")) {
     errors.push("allowlist 里有空的发送者 id");
   }
-  if (input.mentionOnly !== null && input.mentionOnly !== undefined && typeof input.mentionOnly !== "boolean") {
+  if (input["mentionOnly"] !== null && input["mentionOnly"] !== undefined && typeof input["mentionOnly"] !== "boolean") {
     errors.push("mentionOnly 不对：须是 true / false，或不填（用 kind 默认口径）");
   }
-  if (typeof input.priority !== "number" || !Number.isInteger(input.priority) || input.priority < 0 || input.priority > 100) {
+  if (typeof input["priority"] !== "number" || !Number.isInteger(input["priority"]) || input["priority"] < 0 || input["priority"] > 100) {
     errors.push("priority 不对：须是 0–100 的整数");
   }
   return errors;
