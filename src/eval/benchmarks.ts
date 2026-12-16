@@ -106,105 +106,105 @@ function checkFixturePath(name: string): void {
 export function validateBenchmarkSet(value: unknown): BenchmarkSet {
   if (!isRecord(value)) fail("基准集不是一个对象");
   checkKeys(value, SET_KEYS, "基准集");
-  if (value.schemaVersion !== 1) fail("基准集 schemaVersion 须为 1");
-  if (value.kind !== "benchmark") fail("基准集 kind 须为 benchmark");
-  if (typeof value.name !== "string" || !isBenchmarkName(value.name)) {
+  if (value["schemaVersion"] !== 1) fail("基准集 schemaVersion 须为 1");
+  if (value["kind"] !== "benchmark") fail("基准集 kind 须为 benchmark");
+  if (typeof value["name"] !== "string" || !isBenchmarkName(value["name"])) {
     fail("基准集 name 须是 1–64 字的 slug（小写字母、数字、短横线）");
   }
-  if (typeof value.version !== "string" || !value.version.trim() || value.version.length > 32) {
+  if (typeof value["version"] !== "string" || !value["version"].trim() || value["version"].length > 32) {
     fail("基准集 version 须是 1–32 字的字符串");
   }
-  if (typeof value.source !== "string" || !value.source.trim() || value.source.length > 200) {
+  if (typeof value["source"] !== "string" || !value["source"].trim() || value["source"].length > 200) {
     fail("基准集 source 须是 1–200 字的字符串（来源 URL 或说明）");
   }
-  if (value.description !== undefined && (typeof value.description !== "string" || value.description.length > 500)) {
+  if (value["description"] !== undefined && (typeof value["description"] !== "string" || value["description"].length > 500)) {
     fail("基准集 description 须是 500 字以内的字符串");
   }
-  if (!Array.isArray(value.tasks) || value.tasks.length < 1 || value.tasks.length > MAX_TASKS) {
+  if (!Array.isArray(value["tasks"]) || value["tasks"].length < 1 || value["tasks"].length > MAX_TASKS) {
     fail(`基准集 tasks 须是 1–${MAX_TASKS} 条的数组`);
   }
   const ids = new Set<string>();
-  const tasks: BenchmarkTask[] = value.tasks.map((raw, i) => {
+  const tasks: BenchmarkTask[] = value["tasks"].map((raw, i) => {
     const what = `第 ${i + 1} 个任务`;
     if (!isRecord(raw)) fail(`${what}不是一个对象`);
     checkKeys(raw, TASK_KEYS, what);
-    if (typeof raw.id !== "string" || !SLUG.test(raw.id)) fail(`${what}的 id 须是 slug`);
-    if (ids.has(raw.id)) fail(`任务 id 重复：${raw.id}`);
-    ids.add(raw.id);
-    if (typeof raw.category !== "string" || !CATEGORIES.includes(raw.category)) {
-      fail(`${what}（${raw.id}）的 category 须是 code/browser/research/connector 之一`);
+    if (typeof raw["id"] !== "string" || !SLUG.test(raw["id"])) fail(`${what}的 id 须是 slug`);
+    if (ids.has(raw["id"])) fail(`任务 id 重复：${raw["id"]}`);
+    ids.add(raw["id"]);
+    if (typeof raw["category"] !== "string" || !CATEGORIES.includes(raw["category"])) {
+      fail(`${what}（${raw["id"]}）的 category 须是 code/browser/research/connector 之一`);
     }
-    const category = raw.category as EvalCategory;
-    if (typeof raw.prompt !== "string" || !raw.prompt.trim() || raw.prompt.length > 4000) {
-      fail(`${what}（${raw.id}）的 prompt 须是 1–4000 字的字符串`);
+    const category = raw["category"] as EvalCategory;
+    if (typeof raw["prompt"] !== "string" || !raw["prompt"].trim() || raw["prompt"].length > 4000) {
+      fail(`${what}（${raw["id"]}）的 prompt 须是 1–4000 字的字符串`);
     }
-    if (!Array.isArray(raw.checks) || raw.checks.length < 1 || raw.checks.length > MAX_CHECKS) {
-      fail(`${what}（${raw.id}）的 checks 须是 1–${MAX_CHECKS} 条的数组`);
+    if (!Array.isArray(raw["checks"]) || raw["checks"].length < 1 || raw["checks"].length > MAX_CHECKS) {
+      fail(`${what}（${raw["id"]}）的 checks 须是 1–${MAX_CHECKS} 条的数组`);
     }
     const checkIds = new Set<string>();
-    const checks: BenchmarkCheck[] = raw.checks.map((c, j) => {
-      if (!isRecord(c)) fail(`${what}（${raw.id}）第 ${j + 1} 个验收项不是对象`);
-      checkKeys(c, CHECK_KEYS, `${what}（${raw.id}）第 ${j + 1} 个验收项`);
-      if (typeof c.id !== "string" || !SLUG.test(c.id)) fail(`${what}（${raw.id}）验收项 id 须是 slug`);
-      if (checkIds.has(c.id)) fail(`${what}（${raw.id}）验收项 id 重复：${c.id}`);
-      checkIds.add(c.id);
-      if (typeof c.description !== "string" || !c.description.trim() || c.description.length > 200) {
-        fail(`${what}（${raw.id}）验收项 ${c.id} 的 description 须是 1–200 字的字符串`);
+    const checks: BenchmarkCheck[] = raw["checks"].map((c, j) => {
+      if (!isRecord(c)) fail(`${what}（${raw["id"]}）第 ${j + 1} 个验收项不是对象`);
+      checkKeys(c, CHECK_KEYS, `${what}（${raw["id"]}）第 ${j + 1} 个验收项`);
+      if (typeof c["id"] !== "string" || !SLUG.test(c["id"])) fail(`${what}（${raw["id"]}）验收项 id 须是 slug`);
+      if (checkIds.has(c["id"])) fail(`${what}（${raw["id"]}）验收项 id 重复：${c["id"]}`);
+      checkIds.add(c["id"]);
+      if (typeof c["description"] !== "string" || !c["description"].trim() || c["description"].length > 200) {
+        fail(`${what}（${raw["id"]}）验收项 ${c["id"]} 的 description 须是 1–200 字的字符串`);
       }
-      return { id: c.id, description: c.description };
+      return { id: c["id"], description: c["description"] };
     });
     let fixture: Record<string, string> | undefined;
-    if (raw.fixture !== undefined) {
-      if (!isRecord(raw.fixture)) fail(`${what}（${raw.id}）的 fixture 须是对象`);
-      const entries = Object.entries(raw.fixture);
-      if (entries.length > 50) fail(`${what}（${raw.id}）的 fixture 最多 50 个文件`);
+    if (raw["fixture"] !== undefined) {
+      if (!isRecord(raw["fixture"])) fail(`${what}（${raw["id"]}）的 fixture 须是对象`);
+      const entries = Object.entries(raw["fixture"]);
+      if (entries.length > 50) fail(`${what}（${raw["id"]}）的 fixture 最多 50 个文件`);
       fixture = {};
       for (const [name, content] of entries) {
         checkFixturePath(name);
         if (typeof content !== "string" || content.length > 100_000) {
-          fail(`${what}（${raw.id}）的 fixture 文件 ${name} 须是 10 万字以内的字符串`);
+          fail(`${what}（${raw["id"]}）的 fixture 文件 ${name} 须是 10 万字以内的字符串`);
         }
         fixture[name] = content;
       }
     }
     // 按类别补齐跑起来必需的字段（与 live.ts 的验收口径一一对应）。
     if (category === "code") {
-      if (typeof raw.testBody !== "string" || !raw.testBody.trim()) {
-        fail(`code 任务 ${raw.id} 须带 testBody（冻结断言）`);
+      if (typeof raw["testBody"] !== "string" || !raw["testBody"].trim()) {
+        fail(`code 任务 ${raw["id"]} 须带 testBody（冻结断言）`);
       }
-      if (!fixture?.["module.mjs"]) fail(`code 任务 ${raw.id} 的 fixture 须带 module.mjs`);
+      if (!fixture?.["module.mjs"]) fail(`code 任务 ${raw["id"]} 的 fixture 须带 module.mjs`);
     }
     if (category === "research" || category === "connector") {
-      if (!("expected" in raw)) fail(`${category} 任务 ${raw.id} 须带 expected`);
+      if (!("expected" in raw)) fail(`${category} 任务 ${raw["id"]} 须带 expected`);
     }
     if (category === "browser") {
-      if (typeof raw.browserAction !== "string" || !raw.browserAction.trim()) {
-        fail(`browser 任务 ${raw.id} 须带 browserAction`);
+      if (typeof raw["browserAction"] !== "string" || !raw["browserAction"].trim()) {
+        fail(`browser 任务 ${raw["id"]} 须带 browserAction`);
       }
-      if (!("browserExpected" in raw)) fail(`browser 任务 ${raw.id} 须带 browserExpected`);
-      if (!fixture?.["page.html"]) fail(`browser 任务 ${raw.id} 的 fixture 须带 page.html`);
+      if (!("browserExpected" in raw)) fail(`browser 任务 ${raw["id"]} 须带 browserExpected`);
+      if (!fixture?.["page.html"]) fail(`browser 任务 ${raw["id"]} 的 fixture 须带 page.html`);
     }
-    if (raw.testBody !== undefined && typeof raw.testBody !== "string") fail(`${what}（${raw.id}）的 testBody 须是字符串`);
-    if (raw.browserAction !== undefined && typeof raw.browserAction !== "string") fail(`${what}（${raw.id}）的 browserAction 须是字符串`);
+    if (raw["testBody"] !== undefined && typeof raw["testBody"] !== "string") fail(`${what}（${raw["id"]}）的 testBody 须是字符串`);
+    if (raw["browserAction"] !== undefined && typeof raw["browserAction"] !== "string") fail(`${what}（${raw["id"]}）的 browserAction 须是字符串`);
     return {
-      id: raw.id,
+      id: raw["id"],
       category,
-      prompt: raw.prompt,
+      prompt: raw["prompt"],
       checks,
       ...(fixture !== undefined ? { fixture } : {}),
-      ...("expected" in raw ? { expected: raw.expected } : {}),
-      ...(typeof raw.testBody === "string" ? { testBody: raw.testBody } : {}),
-      ...(typeof raw.browserAction === "string" ? { browserAction: raw.browserAction } : {}),
-      ...("browserExpected" in raw ? { browserExpected: raw.browserExpected } : {}),
+      ...("expected" in raw ? { expected: raw["expected"] } : {}),
+      ...(typeof raw["testBody"] === "string" ? { testBody: raw["testBody"] } : {}),
+      ...(typeof raw["browserAction"] === "string" ? { browserAction: raw["browserAction"] } : {}),
+      ...("browserExpected" in raw ? { browserExpected: raw["browserExpected"] } : {}),
     };
   });
   return {
     schemaVersion: 1,
     kind: "benchmark",
-    name: value.name as string,
-    version: value.version as string,
-    source: value.source as string,
-    ...(typeof value.description === "string" ? { description: value.description } : {}),
+    name: value["name"] as string,
+    version: value["version"] as string,
+    source: value["source"] as string,
+    ...(typeof value["description"] === "string" ? { description: value["description"] } : {}),
     tasks,
   };
 }
