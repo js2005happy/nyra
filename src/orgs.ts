@@ -176,7 +176,7 @@ export function loadOrgBook(home: string): OrgBook {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, orgs: [] };
     // 第 43 批：备份用复制、不移走原文件——移走后下一轮读到空账本，
     // 组织与强制 SSO 设置等于被清掉，fail-closed 只生效一轮。
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { copyFileSync(path, backup); } catch { /* ignore */ }
     throw new OrgError(`${ORGS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }

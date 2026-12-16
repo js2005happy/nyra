@@ -20,7 +20,7 @@ import { spawn } from "node:child_process";
 import { resolveHome } from "./config.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { RunStore } from "./runs.ts";
-import { loadRegressionStore, type RegressionKind } from "./regression.ts";
+import { loadRegressionStore, loadRegressionStoreAsync, type RegressionKind, type RegressionStore } from "./regression.ts";
 import { appendGovernanceAudit } from "./governance.ts";
 import { recordArmReward } from "./optimizerArms.ts";
 import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
@@ -96,7 +96,7 @@ function backupCorrupt(path: string): void {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}`);
+    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* ignore */ }
 }
 
@@ -181,9 +181,9 @@ function validateTestFiles(files: string[]): void {
   }
 }
 
-function validateCaseIds(home: string, ids: string[]): void {
+function validateCaseIds(home: string, ids: string[], preloaded?: RegressionStore): void {
   if (ids.length === 0) return;
-  const store = loadRegressionStore(home);
+  const store = preloaded ?? loadRegressionStore(home);
   const known = new Set(store.cases.map((c) => c.id));
   for (const id of ids) {
     if (!known.has(id)) throw new OptimizerError(`回归用例不存在：${id}`);
@@ -221,28 +221,56 @@ export function listProposals(home: string, filter?: { status?: ProposalStatus }
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+export interface ProposeOptimizationOpts {
+  target: string;
+  oldText?: string | undefined;
+  newText?: string | undefined;
+  rationale?: string | undefined;
+  fromRegression?: string | undefined;
+  sourceKind?: "eval-report";
+  sourceRef?: string;
+  armKey?: string;
+  trainCases?: string[];
+  validationCases?: string[];
+  holdoutCases?: string[];
+  trainTests?: string[];
+  validationTests?: string[];
+  holdoutTests?: string[];
+  maxIterations?: number | undefined;
+  maxMinutes?: number | undefined;
+  by?: string;
+  runId?: string | null;
+}
+
+/**
+ * 起草提议（同步版保留兼容；async 路径改用 proposeOptimizationAsync，
+ * 第 93 批登记）。
+ */
 export function proposeOptimization(
   home: string,
-  opts: {
-    target: string;
-    oldText?: string | undefined;
-    newText?: string | undefined;
-    rationale?: string | undefined;
-    fromRegression?: string | undefined;
-    sourceKind?: "eval-report";
-    sourceRef?: string;
-    armKey?: string;
-    trainCases?: string[];
-    validationCases?: string[];
-    holdoutCases?: string[];
-    trainTests?: string[];
-    validationTests?: string[];
-    holdoutTests?: string[];
-    maxIterations?: number | undefined;
-    maxMinutes?: number | undefined;
-    by?: string;
-    runId?: string | null;
-  },
+  opts: ProposeOptimizationOpts,
+): OptimizationProposal {
+  return proposeOptimizationCore(home, opts, undefined);
+}
+
+/** proposeOptimization 的 async 等价（第 93 批）：回归账本走
+ * loadRegressionStoreAsync 真 async 读（只在给了用例 id/fromRegression
+ * 时读，校验顺序不变）；提议账本整表读写仍同步（登记残余）。 */
+export async function proposeOptimizationAsync(
+  home: string,
+  opts: ProposeOptimizationOpts,
+): Promise<OptimizationProposal> {
+  const needStore = Boolean(opts.fromRegression) ||
+    (opts.trainCases?.length ?? 0) + (opts.validationCases?.length ?? 0) +
+    (opts.holdoutCases?.length ?? 0) > 0;
+  const preloaded = needStore ? await loadRegressionStoreAsync(home) : undefined;
+  return proposeOptimizationCore(home, opts, preloaded);
+}
+
+function proposeOptimizationCore(
+  home: string,
+  opts: ProposeOptimizationOpts,
+  preloadedRegression: RegressionStore | undefined,
 ): OptimizationProposal {
   const target = (opts.target ?? "").trim();
   if (!target) throw new OptimizerError("提议须写目标文件（--target）");
@@ -261,14 +289,14 @@ export function proposeOptimization(
   const trainCases = opts.trainCases ?? [];
   const validationCases = opts.validationCases ?? [];
   const holdoutCases = opts.holdoutCases ?? [];
-  validateCaseIds(home, [...trainCases, ...validationCases, ...holdoutCases]);
+  validateCaseIds(home, [...trainCases, ...validationCases, ...holdoutCases], preloadedRegression);
 
   let source: { kind: ProposalSourceKind; ref: string };
   let oldText = (opts.oldText ?? "").trim();
   let newText = (opts.newText ?? "").trim();
   let rationale = (opts.rationale ?? "").trim();
   if (opts.fromRegression) {
-    const store = loadRegressionStore(home);
+    const store = preloadedRegression ?? loadRegressionStore(home);
     const c = store.cases.find((x) => x.id === opts.fromRegression);
     if (!c) throw new OptimizerError(`回归用例不存在：${opts.fromRegression}`);
     source = { kind: "regression-case", ref: c.id };
@@ -741,7 +769,7 @@ export async function handleOptimize(args: string[], home: string, workdir: stri
   if (sub === "propose") {
     const target = getFlag(rest, "--target");
     if (!target) throw new OptimizerError("用法：nyra optimize propose --target <文件> [--from-regression <用例 id> | --new-text <文本>] ...");
-    const proposal = proposeOptimization(home, {
+    const proposal = await proposeOptimizationAsync(home, {
       target,
       oldText: getFlag(rest, "--old-text") ?? undefined,
       newText: getFlag(rest, "--new-text") ?? undefined,

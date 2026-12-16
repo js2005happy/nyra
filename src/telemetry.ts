@@ -68,7 +68,7 @@ export function loadTelemetryConfig(home: string): TelemetryConfig {
     };
   } catch {
     try {
-      const backup = `${path}.corrupt-${Date.now()}`;
+      const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
       renameSync(path, backup);
     } catch { /* 备份失败也不破坏主流程 */ }
     return defaults;

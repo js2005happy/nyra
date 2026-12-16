@@ -312,7 +312,7 @@ export function loadSoul(home: string, agent: string): SoulFile {
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new SoulError(`Soul 文件损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
@@ -322,7 +322,7 @@ export function loadSoul(home: string, agent: string): SoulFile {
     return soul;
   } catch (err: unknown) {
     if (err instanceof SoulError) {
-      const backup = `${path}.corrupt-${Date.now()}`;
+      const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
       try { renameSync(path, backup); } catch { /* ignore */ }
     }
     throw err;
@@ -346,7 +346,7 @@ export async function loadSoulAsync(home: string, agent: string): Promise<SoulFi
   try {
     parsed = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { await renameAsync(path, backup); } catch { /* ignore */ }
     throw new SoulError(`Soul 文件损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
@@ -356,7 +356,7 @@ export async function loadSoulAsync(home: string, agent: string): Promise<SoulFi
     return soul;
   } catch (err: unknown) {
     if (err instanceof SoulError) {
-      const backup = `${path}.corrupt-${Date.now()}`;
+      const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
       try { await renameAsync(path, backup); } catch { /* ignore */ }
     }
     throw err;

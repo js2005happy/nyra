@@ -223,7 +223,7 @@ export function loadSessionBook(home: string): SessionBook {
       throw new Error("结构不对（须含 sessions 列表）");
     }
   } catch (err) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
     throw new SessionError(`${SESSIONS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
@@ -240,7 +240,7 @@ function saveSessionBookLocked(home: string, book: SessionBook): void {
       const parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
       if (!isPlainObject(parsed) || !Array.isArray(parsed["sessions"])) throw new Error("shape invalid");
     } catch {
-      const backup = `${path}.corrupt-${Date.now()}`;
+      const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
       try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
       throw new SessionError(`${SESSIONS_FILE} 已损坏，拒绝覆盖保存（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
     }

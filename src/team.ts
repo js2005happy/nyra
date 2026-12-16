@@ -139,12 +139,12 @@ export function loadTeamStore(home: string): TeamStore {
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new TeamError(`团队账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["teams"])) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new TeamError(`团队账本结构不对，已备份到 ${basename(backup)}`);
   }
@@ -167,12 +167,12 @@ export async function loadTeamStoreAsync(home: string): Promise<TeamStore> {
   try {
     parsed = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { await renameAsync(path, backup); } catch { /* ignore */ }
     throw new TeamError(`团队账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["teams"])) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { await renameAsync(path, backup); } catch { /* ignore */ }
     throw new TeamError(`团队账本结构不对，已备份到 ${basename(backup)}`);
   }
@@ -1045,9 +1045,9 @@ return 2;
 if (!idOrName) { process.stderr.write("用法：nyra team lead " + sub + " <团队名或 id> ...\n"); return 2; }
 const team = await getTeamAsync(home, idOrName);
 if (!team) { process.stderr.write(`找不到团队 ${idOrName}\n`); return 1; }
-const { acquireTeamLeaseAsync, releaseTeamLease, transferTeamLead, getTeamLease } = await import("./teamLease.ts");
+const { acquireTeamLeaseAsync, releaseTeamLeaseAsync, transferTeamLeadAsync, getTeamLeaseAsync } = await import("./teamLease.ts");
 if (sub === "status") {
-const lease = getTeamLease(home, team.id);
+const lease = await getTeamLeaseAsync(home, team.id);
 if (!lease) { process.stdout.write(`团队 ${team.name}：现在没有 lead（没有活租约）。\n`); return 0; }
 process.stdout.write(`团队 ${team.name}：lead 是 ${lease.lead}，纪元 ${lease.epoch}，租约到 ${lease.expiresAt} 过期。\n`);
 return 0;
@@ -1061,8 +1061,8 @@ process.stdout.write(`已拿 lead 租约：${as}，纪元 ${res.lease.epoch}，�
 return 0;
 }
 if (sub === "release") {
-const before = getTeamLease(home, team.id);
-const released = releaseTeamLease(home, team.id, as);
+const before = await getTeamLeaseAsync(home, team.id);
+const released = await releaseTeamLeaseAsync(home, team.id, as);
 if (!released) { process.stderr.write(`${as} 现在不是团队 ${team.name} 的 lead（或没有活租约）。\n`); return 1; }
 emitTeamEvent(input, "team_lease_released", { team_id: team.id, lead: as, epoch: before?.epoch ?? 0 });
 process.stdout.write(`已还 lead 租约：${as}（纪元 ${before?.epoch ?? "?"}）。\n`);
@@ -1071,7 +1071,7 @@ return 0;
 const to = argv[3];
 if (!to) { process.stderr.write("用法：nyra team lead transfer <团队名或 id> <新 lead>\n"); return 2; }
 if (!team.members.includes(to) && to !== team.chief) { process.stderr.write(`${to} 不是团队 ${team.name} 的成员（参谋长 ${team.chief}，成员 ${team.members.join("、")}）。\n`); return 1; }
-const transferred = transferTeamLead(home, team.id, as, to);
+const transferred = await transferTeamLeadAsync(home, team.id, as, to);
 if (!transferred.granted) { process.stderr.write(transferred.reason + "\n"); return 1; }
 emitTeamEvent(input, "team_lease_transferred", { team_id: team.id, from: as, to, epoch: transferred.lease.epoch });
 process.stdout.write(`已把 lead 从 ${as} 交给 ${to}，纪元 ${transferred.lease.epoch}（旧 lead 的分派立刻失效）。\n`);

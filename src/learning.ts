@@ -128,7 +128,7 @@ export function loadLearningBook(home: string, owner: string): LearningBook {
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new LearningError(`学习队列已损坏，已备份到 ${backup}，请检查后再试`);
   }

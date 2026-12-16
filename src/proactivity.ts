@@ -17,6 +17,7 @@
 //   default —— 到期的事 + 设备上线触发（须触发器开着）。
 //   high    —— 再加上建议卡片与习惯小结（“顺便告诉你”的那一类）。
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { readFile as readFileAsync, rename as renameAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -68,15 +69,33 @@ export function loadProactivityConfig(home: string): ProactivityConfig {
   const path = configPath(home);
   if (!existsSync(path)) return { ...DEFAULT_PROACTIVITY_CONFIG };
   try {
-    const raw = JSON.parse(readFileSync(path, "utf-8")) as Partial<ProactivityConfig>;
-    const level = PROACTIVITY_LEVELS.includes(raw.level as ProactivityLevel) ? (raw.level as ProactivityLevel) : DEFAULT_PROACTIVITY_CONFIG.level;
-    const quietStart = typeof raw.quietStart === "string" && isValidHHMM(raw.quietStart) ? raw.quietStart : DEFAULT_PROACTIVITY_CONFIG.quietStart;
-    const quietEnd = typeof raw.quietEnd === "string" && isValidHHMM(raw.quietEnd) ? raw.quietEnd : DEFAULT_PROACTIVITY_CONFIG.quietEnd;
-    return { level, quietStart, quietEnd };
+    return decodeProactivityConfig(JSON.parse(readFileSync(path, "utf-8")) as Partial<ProactivityConfig>);
   } catch {
     try {
       const bak = `${path}.bak-${Date.now()}`;
       renameSync(path, bak);
+    } catch { /* ignore */ }
+    return { ...DEFAULT_PROACTIVITY_CONFIG };
+  }
+}
+
+/** 主动提醒配置解码核（第 93 批抽出，sync/async 共用）：非法字段回默认值。 */
+function decodeProactivityConfig(raw: Partial<ProactivityConfig>): ProactivityConfig {
+  const level = PROACTIVITY_LEVELS.includes(raw.level as ProactivityLevel) ? (raw.level as ProactivityLevel) : DEFAULT_PROACTIVITY_CONFIG.level;
+  const quietStart = typeof raw.quietStart === "string" && isValidHHMM(raw.quietStart) ? raw.quietStart : DEFAULT_PROACTIVITY_CONFIG.quietStart;
+  const quietEnd = typeof raw.quietEnd === "string" && isValidHHMM(raw.quietEnd) ? raw.quietEnd : DEFAULT_PROACTIVITY_CONFIG.quietEnd;
+  return { level, quietStart, quietEnd };
+}
+
+/** loadProactivityConfig 的 async 等价（第 93 批）：不存在/损坏回默认值、损坏先备份。 */
+export async function loadProactivityConfigAsync(home: string): Promise<ProactivityConfig> {
+  const path = configPath(home);
+  try {
+    return decodeProactivityConfig(JSON.parse(await readFileAsync(path, "utf-8")) as Partial<ProactivityConfig>);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { ...DEFAULT_PROACTIVITY_CONFIG };
+    try {
+      await renameAsync(path, `${path}.bak-${Date.now()}`);
     } catch { /* ignore */ }
     return { ...DEFAULT_PROACTIVITY_CONFIG };
   }

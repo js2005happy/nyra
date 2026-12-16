@@ -18,16 +18,12 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, wr
 import {
   copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
-} from "node:fs/promises";
+  rm as rmAsync } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { getTeam, getTeamAsync } from "./team.ts";
 import { RunStore } from "./runs.ts";
-import { FileLockError, isPidAlive, withFileLock } from "./fileLock.ts";
-import { resolveHome } from "./config.ts";
-
+import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
 export const TEAM_LEASES_FILE = "team-leases.json";
 /** lead 租约 TTL：10 分钟。失联的 lead 要能快速被换掉，过期即失效。 */
 export const TEAM_LEASE_TTL_MS = 10 * 60 * 1000;
@@ -64,7 +60,7 @@ function nowIso(): string {
 }
 
 function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
 }
 
 export function loadTeamLeases(home: string): TeamLeaseStore {
@@ -112,7 +108,7 @@ export async function loadTeamLeasesAsync(home: string): Promise<TeamLeaseStore>
   }
   if (st.isSymbolicLink()) throw new TeamLeaseError("团队租约账本不能是符号链接");
   const backup = async (): Promise<void> => {
-    try { await copyFileAsync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+    try { await copyFileAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
   };
   let raw: unknown;
   try {
@@ -157,93 +153,10 @@ function withLeaseLock<T>(home: string, fn: () => T): T {
   return withFileLock(resolveNyraHome(home), "team-leases-ledger", fn, { label: "团队租约账本" });
 }
 
-async function readLeaseLockOwnerAsync(dir: string): Promise<{ pid: number; createdAt: number; token: string } | null> {
-  try {
-    const raw = JSON.parse(await readFileAsync(join(dir, "owner.json"), "utf-8")) as Partial<{ pid: number; createdAt: number; token: string }>;
-    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
-    return { pid: raw.pid, createdAt: raw.createdAt, token: typeof raw.token === "string" ? raw.token : "" };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 拿租约账本锁（async 版，第 91 批）：与同步版同一把目录锁
- * （.team-leases-ledger.lock，owner/stale/超时文案逐字一致，语义同
- * fileLock.acquireFileLock、等待走定时器不阻塞事件循环）；返回
- * async 释放函数。同步/async 写者跨进程互斥，纪元不回退。
- */
+/** 拿账本锁（async 版，第 93 批迁移到 fileLock Async 双生：同一把目录锁、
+ * owner/stale/超时文案逐字一致，等待走定时器不阻塞事件循环）。 */
 async function acquireLeaseLockAsync(home: string): Promise<() => Promise<void>> {
-  const base = resolveHome(resolveNyraHome(home));
-  await mkdirAsync(base, { recursive: true });
-  const dir = join(base, ".team-leases-ledger.lock");
-  const me = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
-  const timeoutMs = 10_000;
-  const staleMs = 30_000;
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      await mkdirAsync(dir);
-      try {
-        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
-      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        const grave = `${dir}.rel-${process.pid}-${me.token}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          return; // 锁已被回收/不存在，无事可做
-        }
-        const cur = await readLeaseLockOwnerAsync(grave);
-        if (cur && cur.pid === me.pid && cur.token === me.token) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const owner = await readLeaseLockOwnerAsync(dir);
-      let ageMs = owner ? Date.now() - owner.createdAt : 0;
-      if (!owner) {
-        try { ageMs = Date.now() - (await statAsync(dir)).mtimeMs; } catch { ageMs = 0; }
-      }
-      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
-        (owner === null && ageMs > staleMs);
-      if (stale) {
-        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          continue;
-        }
-        const cur = await readLeaseLockOwnerAsync(grave);
-        let curAgeMs = cur ? Date.now() - cur.createdAt : 0;
-        if (!cur) {
-          try { curAgeMs = Date.now() - (await statAsync(grave)).mtimeMs; } catch { curAgeMs = 0; }
-        }
-        const stillStale = (cur !== null && (!isPidAlive(cur.pid) || Date.now() - cur.createdAt > staleMs)) ||
-          (cur === null && curAgeMs > staleMs);
-        if (stillStale) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new FileLockError(`团队租约账本正被另一进程占用（.team-leases-ledger.lock），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
-      }
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  }
+  return acquireFileLockAsync(resolveNyraHome(home), "team-leases-ledger", { label: "团队租约账本" });
 }
 
 async function withLeaseLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {

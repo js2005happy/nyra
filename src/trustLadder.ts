@@ -38,8 +38,7 @@ import {
 import {
   copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
-} from "node:fs/promises";
+  } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome, loadConfig, loadConfigAsync } from "./config.ts";
@@ -49,7 +48,7 @@ import { businessActionForTool, type BusinessAction } from "./businessRedlines.t
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "./resourceLimits.ts";
-import { FileLockError, isPidAlive, withFileLock } from "./fileLock.ts";
+import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
 
 export class TrustLadderError extends Error {}
 
@@ -155,7 +154,7 @@ function backupCorrupt(path: string): void {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}`);
+    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* ignore */ }
 }
 
@@ -252,6 +251,15 @@ export function registerSubject(home: string, kind: TrustKind, id: string, opts:
 function registerSubjectLocked(home: string, kind: TrustKind, id: string, opts: TrustOpts = {}): TrustSubject {
   validateSubjectId(kind, id);
   const store = loadTrustStore(home);
+  const subject = registerSubjectCore(store, kind, id);
+  saveTrustStore(home, store);
+  appendTrustLadderAudit(home, { action: "trust_registered", kind, subject_id: id, level: "readonly", by: opts.by ?? null });
+  mirrorEvent(home, opts.runId, "trust_registered", { kind, subject_id: id, level: "readonly" });
+  return subject;
+}
+
+/** 登记判定核（第 93 批抽出，sync/async 共用）：重复登记拒绝、只读起步。 */
+function registerSubjectCore(store: TrustStore, kind: TrustKind, id: string): TrustSubject {
   const key = subjectKey(kind, id);
   if (store.subjects[key]) throw new TrustLadderError(`${kind} ${id} 已登记在信任阶梯里（当前 ${TRUST_LEVEL_LABELS[store.subjects[key].level]}级），不要重复登记`);
   const subject: TrustSubject = {
@@ -259,9 +267,6 @@ function registerSubjectLocked(home: string, kind: TrustKind, id: string, opts: 
     successes_at_level: 0, violations_total: 0, evidence: [],
   };
   store.subjects[key] = subject;
-  saveTrustStore(home, store);
-  appendTrustLadderAudit(home, { action: "trust_registered", kind, subject_id: id, level: "readonly", by: opts.by ?? null });
-  mirrorEvent(home, opts.runId, "trust_registered", { kind, subject_id: id, level: "readonly" });
   return subject;
 }
 
@@ -271,6 +276,18 @@ export function getSubject(home: string, kind: TrustKind, id: string): TrustSubj
 
 export function listSubjects(home: string, filter?: { kind?: TrustKind }): TrustSubject[] {
   const all = Object.values(loadTrustStore(home).subjects);
+  const list = filter?.kind ? all.filter((s) => s.kind === filter.kind) : all;
+  return list.sort((a, b) => subjectKey(a.kind, a.id).localeCompare(subjectKey(b.kind, b.id)));
+}
+
+/** getSubject 的 async 等价（第 93 批）。 */
+export async function getSubjectAsync(home: string, kind: TrustKind, id: string): Promise<TrustSubject | null> {
+  return (await loadTrustStoreAsync(home)).subjects[subjectKey(kind, id)] ?? null;
+}
+
+/** listSubjects 的 async 等价（第 93 批）：过滤/排序口径一致。 */
+export async function listSubjectsAsync(home: string, filter?: { kind?: TrustKind }): Promise<TrustSubject[]> {
+  const all = Object.values((await loadTrustStoreAsync(home)).subjects);
   const list = filter?.kind ? all.filter((s) => s.kind === filter.kind) : all;
   return list.sort((a, b) => subjectKey(a.kind, a.id).localeCompare(subjectKey(b.kind, b.id)));
 }
@@ -377,7 +394,7 @@ async function backupCorruptAsync(path: string): Promise<void> {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    await copyFileAsync(path, `${path}.corrupt-${stamp}`);
+    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* ignore */ }
 }
 
@@ -481,95 +498,10 @@ async function mirrorEventAsync(
   }
 }
 
-async function readTrustLockOwnerAsync(
-  dir: string,
-): Promise<{ pid: number; createdAt: number; token: string } | null> {
-  try {
-    const raw = JSON.parse(await readFileAsync(join(dir, "owner.json"), "utf-8")) as Partial<{ pid: number; createdAt: number; token: string }>;
-    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
-    return { pid: raw.pid, createdAt: raw.createdAt, token: typeof raw.token === "string" ? raw.token : "" };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 拿信任账本锁（async 版，第 92 批）：与同步版同一把目录锁
- * （.trust-ladder.lock，语义同 fileLock.acquireFileLock、等待走
- * 定时器不阻塞事件循环）；返回 async 释放函数。同步/async 写者
- * 跨进程互斥，降级不被旧快照覆盖复活口径不变。
- */
+/** 拿账本锁（async 版，第 93 批迁移到 fileLock Async 双生：同一把目录锁、
+ * owner/stale/超时文案逐字一致，等待走定时器不阻塞事件循环）。 */
 async function acquireTrustLockAsync(home: string): Promise<() => Promise<void>> {
-  const base = resolveHome(home);
-  await mkdirAsync(base, { recursive: true });
-  const dir = join(base, ".trust-ladder.lock");
-  const me = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
-  const timeoutMs = 10_000;
-  const staleMs = 30_000;
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      await mkdirAsync(dir);
-      try {
-        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
-      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        const grave = `${dir}.rel-${process.pid}-${me.token}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          return; // 锁已被回收/不存在，无事可做
-        }
-        const cur = await readTrustLockOwnerAsync(grave);
-        if (cur && cur.pid === me.pid && cur.token === me.token) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const owner = await readTrustLockOwnerAsync(dir);
-      let ageMs = owner ? Date.now() - owner.createdAt : 0;
-      if (!owner) {
-        try { ageMs = Date.now() - (await statAsync(dir)).mtimeMs; } catch { ageMs = 0; }
-      }
-      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
-        (owner === null && ageMs > staleMs);
-      if (stale) {
-        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          continue;
-        }
-        const cur = await readTrustLockOwnerAsync(grave);
-        let curAgeMs = cur ? Date.now() - cur.createdAt : 0;
-        if (!cur) {
-          try { curAgeMs = Date.now() - (await statAsync(grave)).mtimeMs; } catch { curAgeMs = 0; }
-        }
-        const stillStale = (cur !== null && (!isPidAlive(cur.pid) || Date.now() - cur.createdAt > staleMs)) ||
-          (cur === null && curAgeMs > staleMs);
-        if (stillStale) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new FileLockError(`信任阶梯账本正被另一进程占用（.trust-ladder.lock），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
-      }
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  }
+  return acquireFileLockAsync(home, "trust-ladder", { label: "信任阶梯账本" });
 }
 
 async function withTrustLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {
@@ -619,6 +551,17 @@ function reviewSpotCheckLocked(
   by: string, opts: TrustOpts = {},
 ): { subject: TrustSubject; evidence: TrustEvidence } {
   const store = loadTrustStore(home);
+  const { subject, evidence } = reviewSpotCheckCore(store, evidenceId, decision, by);
+  saveTrustStore(home, store);
+  appendTrustLadderAudit(home, { action: "trust_spot_check_reviewed", evidence_id: evidence.id, decision, kind: subject.kind, subject_id: subject.id, by });
+  mirrorEvent(home, opts.runId, "trust_spot_check_reviewed", { evidence_id: evidence.id, decision });
+  return { subject, evidence };
+}
+
+/** 复核判定核（第 93 批抽出，sync/async 共用）：查找/待复核判定/计数口径不变。 */
+function reviewSpotCheckCore(
+  store: TrustStore, evidenceId: string, decision: "approve" | "reject", by: string,
+): { subject: TrustSubject; evidence: TrustEvidence } {
   let found: { subject: TrustSubject; evidence: TrustEvidence } | null = null;
   for (const subject of Object.values(store.subjects)) {
     const evidence = subject.evidence.find((e) => e.id === evidenceId);
@@ -638,9 +581,6 @@ function reviewSpotCheckLocked(
     subject.successes_at_level = 0;
     subject.violations_total += 1;
   }
-  saveTrustStore(home, store);
-  appendTrustLadderAudit(home, { action: "trust_spot_check_reviewed", evidence_id: evidence.id, decision, kind: subject.kind, subject_id: subject.id, by });
-  mirrorEvent(home, opts.runId, "trust_spot_check_reviewed", { evidence_id: evidence.id, decision });
   return { subject, evidence };
 }
 
@@ -655,6 +595,12 @@ export interface PromotionCheck {
 export function checkPromotion(home: string, kind: TrustKind, id: string): PromotionCheck {
   const subject = getSubject(home, kind, id);
   if (!subject) throw new TrustLadderError(`${kind} ${id} 还没登记在信任阶梯里`);
+  return promotionCheckCore(subject, () => resolveTrustLadderSettings(loadConfig(home)));
+}
+
+/** 升级判定核（第 93 批抽出，sync/async 共用）：settings 懒取，
+ * 最高级/待复核短路时不读配置，顺序同旧版。 */
+function promotionCheckCore(subject: TrustSubject, loadSettings: () => TrustLadderSettings): PromotionCheck {
   if (subject.level === "purchase") {
     return { eligible: false, reason: "已是最高级（购买），没有更高一级", needed: 0, pendingSpotChecks: 0 };
   }
@@ -662,7 +608,7 @@ export function checkPromotion(home: string, kind: TrustKind, id: string): Promo
   if (pending > 0) {
     return { eligible: false, reason: `有 ${pending} 条抽查待复核，先审完再升级`, needed: 0, pendingSpotChecks: pending };
   }
-  const settings = resolveTrustLadderSettings(loadConfig(home));
+  const settings = loadSettings();
   const needed = settings.requiredSuccesses - subject.successes_at_level;
   if (needed > 0) {
     return { eligible: false, reason: `本级连续成功 ${subject.successes_at_level}/${settings.requiredSuccesses} 次，还差 ${needed} 次`, needed, pendingSpotChecks: 0 };
@@ -680,12 +626,7 @@ function promoteSubjectLocked(home: string, kind: TrustKind, id: string, by: str
   const check = checkPromotion(home, kind, id);
   if (!check.eligible) throw new TrustLadderError(`不能升级：${check.reason}`);
   const store = loadTrustStore(home);
-  const subject = store.subjects[subjectKey(kind, id)]!;
-  const next = TRUST_LEVELS[TRUST_LEVEL_ORDER[subject.level] + 1]!;
-  const from = subject.level;
-  subject.level = next;
-  subject.level_since = nowIso();
-  subject.successes_at_level = 0;
+  const { subject, from, next } = promoteSubjectCore(store, kind, id);
   saveTrustStore(home, store);
   appendTrustLadderAudit(home, { action: "trust_promoted", kind, subject_id: id, from, to: next, by });
   mirrorEvent(home, opts.runId, "trust_promoted", { kind, subject_id: id, level: next });
@@ -699,15 +640,7 @@ export function demoteSubject(home: string, kind: TrustKind, id: string, to: Tru
 function demoteSubjectLocked(home: string, kind: TrustKind, id: string, to: TrustLevel, by: string, opts: TrustOpts = {}): TrustSubject {
   validateSubjectId(kind, id);
   const store = loadTrustStore(home);
-  const subject = store.subjects[subjectKey(kind, id)];
-  if (!subject) throw new TrustLadderError(`${kind} ${id} 还没登记在信任阶梯里`);
-  if (TRUST_LEVEL_ORDER[to] >= TRUST_LEVEL_ORDER[subject.level]) {
-    throw new TrustLadderError(`降级只能降到比当前更低的级（当前 ${TRUST_LEVEL_LABELS[subject.level]}级，要降到 ${TRUST_LEVEL_LABELS[to]}级）`);
-  }
-  const from = subject.level;
-  subject.level = to;
-  subject.level_since = nowIso();
-  subject.successes_at_level = 0;
+  const { subject, from } = demoteSubjectCore(store, kind, id, to);
   saveTrustStore(home, store);
   appendTrustLadderAudit(home, { action: "trust_demoted", kind, subject_id: id, from, to, by });
   mirrorEvent(home, opts.runId, "trust_demoted", { kind, subject_id: id, level: to });
@@ -753,9 +686,18 @@ export function checkTrustGate(home: string, agent: string, toolName: string): T
   if (!required) return null;
   const subject = getSubject(home, "agent", agent);
   if (!subject) return null;
+  return trustGateCore(subject, agent, toolName, required,
+    () => resolveTrustLadderSettings(loadConfig(home)));
+}
+
+/** 信任门判定核（第 93 批抽出，sync/async 共用）：级别够短路不读配置。 */
+function trustGateCore(
+  subject: TrustSubject, agent: string, toolName: string, required: TrustLevel,
+  loadSettings: () => TrustLadderSettings,
+): TrustGateBlock | null {
   if (TRUST_LEVEL_ORDER[subject.level] >= TRUST_LEVEL_ORDER[required]) return null;
   const pending = pendingSpotChecks(subject).length;
-  const settings = resolveTrustLadderSettings(loadConfig(home));
+  const settings = loadSettings();
   const needed = Math.max(0, settings.requiredSuccesses - subject.successes_at_level);
   const reason = `agent ${agent} 当前为「${TRUST_LEVEL_LABELS[subject.level]}」级，${toolName} 需要「${TRUST_LEVEL_LABELS[required]}」级` +
     `（本级连续成功 ${subject.successes_at_level}/${settings.requiredSuccesses} 次，还差 ${needed} 次` +
@@ -767,6 +709,126 @@ export function checkTrustGate(home: string, agent: string, toolName: string): T
 /** 信任门事件与审计也进 governance 审计链（缺口 43 的审计导出已覆盖它）。 */
 export function appendTrustGateAudit(home: string, block: TrustGateBlock): boolean {
   return appendTrustLadderAudit(home, {
+    action: "trust_blocked", agent: block.agent, tool: block.tool,
+    level: block.level, required_level: block.required,
+  });
+}
+
+
+// ---- 第 93 批：信任阶梯其余函数 async 双生（92 批登记残余收口）----
+// register/review/checkPromotion/promote/demote/信任门/门审计与
+// handleTrustAsync：判定核心与同步版共用，账本/审计/镜像/配置走
+// Async 面，写临界区同一把目录锁，文案/fail-closed 逐字一致。
+// 同步版保留兼容。残余：scheduleCoalescedFsync 仍同步登记。
+
+/** 升级变更核（第 93 批抽出，sync/async 共用）：一次只升一级、计数清零。 */
+function promoteSubjectCore(store: TrustStore, kind: TrustKind, id: string): { subject: TrustSubject; from: TrustLevel; next: TrustLevel } {
+  const subject = store.subjects[subjectKey(kind, id)]!;
+  const next = TRUST_LEVELS[TRUST_LEVEL_ORDER[subject.level] + 1]!;
+  const from = subject.level;
+  subject.level = next;
+  subject.level_since = nowIso();
+  subject.successes_at_level = 0;
+  return { subject, from, next };
+}
+
+/** 降级判定核（第 93 批抽出，sync/async 共用）：只能往更低降。 */
+function demoteSubjectCore(store: TrustStore, kind: TrustKind, id: string, to: TrustLevel): { subject: TrustSubject; from: TrustLevel } {
+  const subject = store.subjects[subjectKey(kind, id)];
+  if (!subject) throw new TrustLadderError(`${kind} ${id} 还没登记在信任阶梯里`);
+  if (TRUST_LEVEL_ORDER[to] >= TRUST_LEVEL_ORDER[subject.level]) {
+    throw new TrustLadderError(`降级只能降到比当前更低的级（当前 ${TRUST_LEVEL_LABELS[subject.level]}级，要降到 ${TRUST_LEVEL_LABELS[to]}级）`);
+  }
+  const from = subject.level;
+  subject.level = to;
+  subject.level_since = nowIso();
+  subject.successes_at_level = 0;
+  return { subject, from };
+}
+
+/** registerSubject 的 async 等价（第 93 批）。 */
+export async function registerSubjectAsync(home: string, kind: TrustKind, id: string, opts: TrustOpts = {}): Promise<TrustSubject> {
+  return withTrustLockAsync(home, async () => {
+    validateSubjectId(kind, id);
+    const store = await loadTrustStoreAsync(home);
+    const subject = registerSubjectCore(store, kind, id);
+    await saveTrustStoreAsync(home, store);
+    await appendTrustLadderAuditAsync(home, { action: "trust_registered", kind, subject_id: id, level: "readonly", by: opts.by ?? null });
+    await mirrorEventAsync(home, opts.runId, "trust_registered", { kind, subject_id: id, level: "readonly" });
+    return subject;
+  });
+}
+
+/** reviewSpotCheck 的 async 等价（第 93 批）。 */
+export async function reviewSpotCheckAsync(
+  home: string, evidenceId: string, decision: "approve" | "reject",
+  by: string, opts: TrustOpts = {},
+): Promise<{ subject: TrustSubject; evidence: TrustEvidence }> {
+  return withTrustLockAsync(home, async () => {
+    const store = await loadTrustStoreAsync(home);
+    const { subject, evidence } = reviewSpotCheckCore(store, evidenceId, decision, by);
+    await saveTrustStoreAsync(home, store);
+    await appendTrustLadderAuditAsync(home, { action: "trust_spot_check_reviewed", evidence_id: evidence.id, decision, kind: subject.kind, subject_id: subject.id, by });
+    await mirrorEventAsync(home, opts.runId, "trust_spot_check_reviewed", { evidence_id: evidence.id, decision });
+    return { subject, evidence };
+  });
+}
+
+/** checkPromotion 的 async 等价（第 93 批）：settings 只在需要时读。 */
+export async function checkPromotionAsync(home: string, kind: TrustKind, id: string): Promise<PromotionCheck> {
+  const subject = await getSubjectAsync(home, kind, id);
+  if (!subject) throw new TrustLadderError(`${kind} ${id} 还没登记在信任阶梯里`);
+  const needsSettings = subject.level !== "purchase" && pendingSpotChecks(subject).length === 0;
+  const settings = needsSettings ? resolveTrustLadderSettings(await loadConfigAsync(home)) : null;
+  return promotionCheckCore(subject, () => settings!);
+}
+
+/** promoteSubject 的 async 等价（第 93 批）：判定与落盘同临界区，
+ * 锁内按当前账本重判，不拿旧快照升级。 */
+export async function promoteSubjectAsync(home: string, kind: TrustKind, id: string, by: string, opts: TrustOpts = {}): Promise<TrustSubject> {
+  return withTrustLockAsync(home, async () => {
+    const store = await loadTrustStoreAsync(home);
+    const subject0 = store.subjects[subjectKey(kind, id)];
+    if (!subject0) throw new TrustLadderError(`${kind} ${id} 还没登记在信任阶梯里`);
+    const needsSettings = subject0.level !== "purchase" && pendingSpotChecks(subject0).length === 0;
+    const settings = needsSettings ? resolveTrustLadderSettings(await loadConfigAsync(home)) : null;
+    const check = promotionCheckCore(subject0, () => settings!);
+    if (!check.eligible) throw new TrustLadderError(`不能升级：${check.reason}`);
+    const { subject, from, next } = promoteSubjectCore(store, kind, id);
+    await saveTrustStoreAsync(home, store);
+    await appendTrustLadderAuditAsync(home, { action: "trust_promoted", kind, subject_id: id, from, to: next, by });
+    await mirrorEventAsync(home, opts.runId, "trust_promoted", { kind, subject_id: id, level: next });
+    return subject;
+  });
+}
+
+/** demoteSubject 的 async 等价（第 93 批）。 */
+export async function demoteSubjectAsync(home: string, kind: TrustKind, id: string, to: TrustLevel, by: string, opts: TrustOpts = {}): Promise<TrustSubject> {
+  return withTrustLockAsync(home, async () => {
+    validateSubjectId(kind, id);
+    const store = await loadTrustStoreAsync(home);
+    const { subject, from } = demoteSubjectCore(store, kind, id, to);
+    await saveTrustStoreAsync(home, store);
+    await appendTrustLadderAuditAsync(home, { action: "trust_demoted", kind, subject_id: id, from, to, by });
+    await mirrorEventAsync(home, opts.runId, "trust_demoted", { kind, subject_id: id, level: to });
+    return subject;
+  });
+}
+
+/** checkTrustGate 的 async 等价（第 93 批）：未登记/级别够短路不读配置。 */
+export async function checkTrustGateAsync(home: string, agent: string, toolName: string): Promise<TrustGateBlock | null> {
+  const required = requiredLevelForTool(toolName);
+  if (!required) return null;
+  const subject = await getSubjectAsync(home, "agent", agent);
+  if (!subject) return null;
+  const needsSettings = TRUST_LEVEL_ORDER[subject.level] < TRUST_LEVEL_ORDER[required];
+  const settings = needsSettings ? resolveTrustLadderSettings(await loadConfigAsync(home)) : null;
+  return trustGateCore(subject, agent, toolName, required, () => settings!);
+}
+
+/** appendTrustGateAudit 的 async 等价（第 93 批）。 */
+export async function appendTrustGateAuditAsync(home: string, block: TrustGateBlock): Promise<boolean> {
+  return appendTrustLadderAuditAsync(home, {
     action: "trust_blocked", agent: block.agent, tool: block.tool,
     level: block.level, required_level: block.required,
   });
@@ -899,6 +961,126 @@ export function handleTrust(argv: string[], home: string): number {
       const tool = argv[3] ?? "";
       if (!tool) throw new TrustLadderError("check 须给工具名（nyra trust check agent <名字> <工具名>）");
       const block = checkTrustGate(resolvedHome, id, tool);
+      if (!block) {
+        process.stdout.write(`放行：${tool} 不受信任阶梯约束，或 agent ${id} 的级别已够\n`);
+        return 0;
+      }
+      process.stdout.write(`拦截：${block.reason}\n`);
+      return 2;
+    }
+    process.stdout.write(USAGE);
+    return 2;
+  } catch (err) {
+    if (err instanceof TrustLadderError) {
+      process.stderr.write(`信任阶梯：${err.message}\n`);
+      return 2;
+    }
+    throw err;
+  }
+}
+
+/** handleTrust 的 async 等价（第 93 批）：全部走 Async 面，文案/退出码逐字一致。 */
+export async function handleTrustAsync(argv: string[], home: string): Promise<number> {
+  const action = argv[0];
+  const resolvedHome = home || resolveHome();
+  if (!action) {
+    process.stdout.write(USAGE);
+    return 2;
+  }
+  const kindAt = (i: number): TrustKind => {
+    const k = argv[i];
+    if (!isTrustKind(k)) throw new TrustLadderError(`主体类型只认 agent 或 skill（收到 ${k ?? "（空）"}）`);
+    return k;
+  };
+  try {
+    if (action === "register") {
+      const kind = kindAt(1);
+      const id = argv[2] ?? "";
+      if (!hasYes(argv)) throw new TrustLadderError("登记进信任阶梯须加 --yes（登记即从只读起步、对外动作受门约束）");
+      const s = await registerSubjectAsync(resolvedHome, kind, id, { by: "cli" });
+      process.stdout.write(`已登记：${formatSubject(s)}\n`);
+      return 0;
+    }
+    if (action === "list") {
+      const kindRaw = getFlag(argv, "--kind");
+      const kind = kindRaw === undefined ? undefined : isTrustKind(kindRaw) ? kindRaw : null;
+      if (kind === null) throw new TrustLadderError(`--kind 只认 agent 或 skill（收到 ${kindRaw}）`);
+      const list = await listSubjectsAsync(resolvedHome, kind ? { kind } : undefined);
+      if (argv.includes("--json")) {
+        process.stdout.write(JSON.stringify(list, null, 2) + "\n");
+        return 0;
+      }
+      if (!list.length) {
+        process.stdout.write("信任阶梯里还没有登记的主体（nyra trust register agent <名字> 登记，默认只读起步）。\n");
+        return 0;
+      }
+      for (const s of list) process.stdout.write(`${formatSubject(s)}\n`);
+      return 0;
+    }
+    if (action === "show") {
+      const kind = kindAt(1);
+      const id = argv[2] ?? "";
+      const s = await getSubjectAsync(resolvedHome, kind, id);
+      if (!s) throw new TrustLadderError(`${kind} ${id} 还没登记在信任阶梯里`);
+      if (argv.includes("--json")) {
+        process.stdout.write(JSON.stringify(s, null, 2) + "\n");
+        return 0;
+      }
+      process.stdout.write(`${formatSubject(s)}\n`);
+      process.stdout.write(`进本级时间：${s.level_since}\n`);
+      for (const e of s.evidence.slice(-10)) {
+        process.stdout.write(`  ${e.id} ${e.at.slice(0, 19)} ${e.outcome === "success" ? "成功" : "违规"}${e.action ? ` ${e.action}` : ""}${e.spot_check ? ` 抽查:${e.spot_status}` : ""}\n`);
+      }
+      return 0;
+    }
+    if (action === "evidence") {
+      const kind = kindAt(1);
+      const id = argv[2] ?? "";
+      const outcome = argv[3];
+      if (outcome !== "success" && outcome !== "violation") {
+        throw new TrustLadderError(`证据结果只认 success 或 violation（收到 ${outcome ?? "（空）"}）`);
+      }
+      if (!hasYes(argv)) throw new TrustLadderError("记证据须加 --yes");
+      const r = await recordEvidenceAsync(resolvedHome, kind, id, outcome, {
+        action: getFlag(argv, "--action"), note: getFlag(argv, "--note"), by: "cli",
+      });
+      process.stdout.write(`已记证据 ${r.evidence.id}（${outcome === "success" ? "成功" : "违规"}）${r.spotChecked ? "——被随机抽查选中，待复核才计入升级" : ""}；${formatSubject(r.subject)}\n`);
+      return 0;
+    }
+    if (action === "promote") {
+      const kind = kindAt(1);
+      const id = argv[2] ?? "";
+      if (!hasYes(argv)) throw new TrustLadderError("升级须加 --yes");
+      const s = await promoteSubjectAsync(resolvedHome, kind, id, "cli");
+      process.stdout.write(`已升级：${formatSubject(s)}\n`);
+      return 0;
+    }
+    if (action === "demote") {
+      const kind = kindAt(1);
+      const id = argv[2] ?? "";
+      const to = getFlag(argv, "--to");
+      if (!isTrustLevel(to)) throw new TrustLadderError(`--to 只认 readonly|draft|send（收到 ${to ?? "（空）"}）`);
+      if (!hasYes(argv)) throw new TrustLadderError("降级须加 --yes");
+      const s = await demoteSubjectAsync(resolvedHome, kind, id, to, "cli");
+      process.stdout.write(`已降级：${formatSubject(s)}\n`);
+      return 0;
+    }
+    if (action === "review") {
+      const evidenceId = argv[1] ?? "";
+      const decision = argv.includes("--approve") ? "approve" : argv.includes("--reject") ? "reject" : null;
+      if (!decision) throw new TrustLadderError("复核须加 --approve 或 --reject");
+      if (!hasYes(argv)) throw new TrustLadderError("复核须加 --yes");
+      const r = await reviewSpotCheckAsync(resolvedHome, evidenceId, decision, "cli");
+      process.stdout.write(`已复核证据 ${evidenceId}（${decision === "approve" ? "通过，计入升级" : "驳回，按一次违规算"}）；${formatSubject(r.subject)}\n`);
+      return 0;
+    }
+    if (action === "check") {
+      const kind = kindAt(1);
+      if (kind !== "agent") throw new TrustLadderError("check 只认 agent（工具层的门只看执行 agent）");
+      const id = argv[2] ?? "";
+      const tool = argv[3] ?? "";
+      if (!tool) throw new TrustLadderError("check 须给工具名（nyra trust check agent <名字> <工具名>）");
+      const block = await checkTrustGateAsync(resolvedHome, id, tool);
       if (!block) {
         process.stdout.write(`放行：${tool} 不受信任阶梯约束，或 agent ${id} 的级别已够\n`);
         return 0;

@@ -240,12 +240,12 @@ export function loadMarketSources(home: string): MarketSource[] {
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new MarketplaceError(`市场源登记损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as { sources?: unknown }).sources)) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new MarketplaceError(`市场源登记格式无效，已备份到 ${backup}`);
   }
@@ -756,12 +756,12 @@ export function loadInstalledLedger(home: string): InstalledEntry[] {
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new MarketplaceError(`安装账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as { entries?: unknown }).entries)) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new MarketplaceError(`安装账本格式无效，已备份到 ${backup}`);
   }

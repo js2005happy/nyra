@@ -124,7 +124,7 @@ class CorruptTakeoverLedger extends Error {
 class StructureTakeoverLedger extends Error {}
 
 function corruptTakeover(path: string, err: unknown): CorruptTakeoverLedger {
-  const backup = `${path}.corrupt-${Date.now()}`;
+  const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   return new CorruptTakeoverLedger(
     backup,
     `${TAKEOVERS_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`,

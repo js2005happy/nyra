@@ -29,8 +29,12 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
+import {
+  copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+} from "node:fs/promises";
 import { join } from "node:path";
-import { isKnownChecker, runChecker, type CheckerInput, type CheckerResult } from "./checkers.ts";
+import { isKnownChecker, runChecker, runCheckerAsync, type CheckerInput, type CheckerResult } from "./checkers.ts";
 import { loadConfig } from "./config.ts";
 import { EvidenceStore } from "./evidence.ts";
 import type { Provider } from "./providers.ts";
@@ -185,7 +189,7 @@ function backupCorrupt(path: string): void {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}`);
+    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* ignore */ }
 }
 
@@ -203,6 +207,11 @@ export function loadResponsibilities(path?: string): ResponsibilityData {
     backupCorrupt(p);
     throw new ResponsibilityError("责任文件格式无效，已备份");
   }
+  return decodeResponsibilities(raw as ResponsibilityData);
+}
+
+/** 责任账本解码核（第 93 批抽出，sync/async 共用）：逐条校验、无效跳过并报 stderr。 */
+function decodeResponsibilities(raw: ResponsibilityData): ResponsibilityData {
   const responsibilities: Responsibility[] = [];
   const names = new Set<string>();
   for (const item of (raw as ResponsibilityData).responsibilities) {
@@ -229,6 +238,47 @@ export function saveResponsibilities(data: ResponsibilityData, path?: string): s
     fsyncSync(fd);
   } finally { closeSync(fd); }
   try { renameSync(tmp, p); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  return p;
+}
+
+async function backupCorruptAsync(path: string): Promise<void> {
+  try {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  } catch { /* ignore */ }
+}
+
+/** loadResponsibilities 的 async 等价（第 93 批）：损坏先备份再抛、解码核共用。 */
+export async function loadResponsibilitiesAsync(path?: string): Promise<ResponsibilityData> {
+  const p = path ?? responsibilitiesPath();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(p, "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { responsibilities: [] };
+    await backupCorruptAsync(p);
+    throw new ResponsibilityError("责任文件损坏，已备份，请检查后重新添加");
+  }
+  if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["responsibilities"])) {
+    await backupCorruptAsync(p);
+    throw new ResponsibilityError("责任文件格式无效，已备份");
+  }
+  return decodeResponsibilities(raw as ResponsibilityData);
+}
+
+/** saveResponsibilities 的 async 等价（第 93 批）：原子写 0600 口径一致。 */
+export async function saveResponsibilitiesAsync(data: ResponsibilityData, path?: string): Promise<string> {
+  const p = path ?? responsibilitiesPath();
+  await mkdirAsync(join(p, ".."), { recursive: true });
+  const tmp = join(join(p, ".."), `.responsibilities-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2), "utf-8");
+    await fh.sync();
+  } finally { await fh.close(); }
+  try { await renameAsync(tmp, p); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
   return p;
 }
 
@@ -391,6 +441,45 @@ export function completeResponsibility(
   name: string,
   opts: { home?: string; workdir: string; confirmHuman?: boolean },
 ): { responsibility: Responsibility; results: CheckerResult[]; humanConfirmed: boolean } {
+  const { resp, input, humanNeeded } = planCompleteResponsibility(data, name, opts);
+  const results: CheckerResult[] = [];
+  for (const item of resp.done_when) {
+    if (!item.includes(":")) continue;
+    const result = runChecker(item, input);
+    results.push(result);
+    if (!result.passed) {
+      throw new ResponsibilityError(`验收未通过：${item}——${result.detail}`);
+    }
+  }
+  return finishCompleteResponsibility(resp, results, humanNeeded, opts);
+}
+
+/** completeResponsibility 的 async 等价（第 93 批）：checker 走
+ * runCheckerAsync，判定/文案/fail-closed 口径逐字一致。 */
+export async function completeResponsibilityAsync(
+  data: ResponsibilityData,
+  name: string,
+  opts: { home?: string; workdir: string; confirmHuman?: boolean },
+): Promise<{ responsibility: Responsibility; results: CheckerResult[]; humanConfirmed: boolean }> {
+  const { resp, input, humanNeeded } = planCompleteResponsibility(data, name, opts);
+  const results: CheckerResult[] = [];
+  for (const item of resp.done_when) {
+    if (!item.includes(":")) continue;
+    const result = await runCheckerAsync(item, input);
+    results.push(result);
+    if (!result.passed) {
+      throw new ResponsibilityError(`验收未通过：${item}——${result.detail}`);
+    }
+  }
+  return finishCompleteResponsibility(resp, results, humanNeeded, opts);
+}
+
+/** 完成门前置核（第 93 批抽出，sync/async 共用）：查找/终态拒绝/checker 输入。 */
+function planCompleteResponsibility(
+  data: ResponsibilityData,
+  name: string,
+  opts: { home?: string; workdir: string; confirmHuman?: boolean },
+): { resp: Responsibility; input: CheckerInput; humanNeeded: boolean } {
   const resp = data.responsibilities.find((r) => r.name === name);
   if (!resp) throw new ResponsibilityError(`没有名为 ${name} 的责任`);
   if (resp.status === "completed") throw new ResponsibilityError(`责任「${name}」已完成`);
@@ -403,16 +492,19 @@ export function completeResponsibility(
     title: resp.name, summary: resp.goal,
     outputText: resp.last_summary ?? "", trajectory: [], spentUsd: null,
   };
-  const results: CheckerResult[] = [];
-  let humanNeeded = resp.done_when.length === 0;
-  for (const item of resp.done_when) {
-    if (!item.includes(":")) { humanNeeded = true; continue; }
-    const result = runChecker(item, input);
-    results.push(result);
-    if (!result.passed) {
-      throw new ResponsibilityError(`验收未通过：${item}——${result.detail}`);
-    }
-  }
+  const humanNeeded = resp.done_when.length === 0 ||
+    resp.done_when.some((item) => !item.includes(":"));
+  return { resp, input, humanNeeded };
+}
+
+/** 完成门收尾核（第 93 批抽出，sync/async 共用）：人工确认门 + 标完成 + 事件。 */
+function finishCompleteResponsibility(
+  resp: Responsibility,
+  results: CheckerResult[],
+  humanNeeded: boolean,
+  opts: { home?: string; workdir: string; confirmHuman?: boolean },
+): { responsibility: Responsibility; results: CheckerResult[]; humanConfirmed: boolean } {
+  const name = resp.name;
   const humanConfirmed = humanNeeded ? (opts.confirmHuman ?? false) : false;
   if (humanNeeded && !opts.confirmHuman) {
     throw new ResponsibilityError(`责任「${name}」有 ${resp.done_when.length === 0 ? "0 条验收标准" : "纯文本验收标准"}，程序验不了，须人工确认（complete --yes）才能标完成`);

@@ -207,7 +207,7 @@ export function loadPresetFile(path: string, knownTools: readonly string[]): Pre
   } catch (err: unknown) {
     // 损坏：先备份再回空（备份失败也不破坏读取）。
     try {
-      const backup = `${path}.corrupt-${Date.now()}`;
+      const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
       renameSync(path, backup);
       data.errors.push(`预设文件 ${path} 已损坏，已备份到 ${backup}，按空处理`);
     } catch {

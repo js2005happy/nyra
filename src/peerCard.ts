@@ -549,7 +549,7 @@ function readJsonFile<T>(home: string, filename: string): T | null {
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new PeerCardError(`${filename} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
@@ -586,7 +586,7 @@ export async function loadFriendBookAsync(home: string): Promise<FriendBook> {
   try {
     parsed = JSON.parse(text);
   } catch (err) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { await renameAsync(path, backup); } catch { /* ignore */ }
     throw new PeerCardError(`${FRIENDS_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }

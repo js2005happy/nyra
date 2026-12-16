@@ -24,6 +24,7 @@ import {
   closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync,
   openSync, readFileSync, renameSync, rmSync, writeSync,
 } from "node:fs";
+import { copyFile as copyFileAsync, readFile as readFileAsync} from "node:fs/promises";
 import { dirname, join} from "node:path";
 import { addTask, TASKS_DIR, nyraHome} from "./tasks.ts";
 import { RunStore} from "./runs.ts";
@@ -117,7 +118,7 @@ function backupCorrupt(path: string): void {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}`);
+    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* ignore */}
 }
 
@@ -144,6 +145,34 @@ export function loadMailInboxSettings(home?: string): MailInboxSettings {
   }
   if (!raw || typeof raw!== "object" || Array.isArray(raw)) {
     backupCorrupt(p);
+    throw new MailInboxError("邮件入口设置文件格式无效，已备份");
+  }
+  return validateMailInboxSettings(raw as Record<string, unknown>);
+}
+
+/** loadMailInboxSettings 的 async 等价（第 93 批）：损坏先备份再抛、校验核共用。 */
+export async function loadMailInboxSettingsAsync(home?: string): Promise<MailInboxSettings> {
+  const p = mailInboxPath(home);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(p, "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return defaultMailInboxSettings();
+    try {
+      const d = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      await copyFileAsync(p, `${p}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    } catch { /* ignore */ }
+    throw new MailInboxError("邮件入口设置文件损坏，已备份，请检查后重新设置");
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    try {
+      const d = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      await copyFileAsync(p, `${p}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    } catch { /* ignore */ }
     throw new MailInboxError("邮件入口设置文件格式无效，已备份");
   }
   return validateMailInboxSettings(raw as Record<string, unknown>);

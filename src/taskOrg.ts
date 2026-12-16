@@ -38,7 +38,7 @@ export function taskOrgsPath(home: string | null | undefined): string {
 }
 
 function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
 }
 
 function loadTaskOrgs(home: string | null | undefined): TaskOrgStore {
@@ -98,7 +98,7 @@ export function markTaskOrg(home: string | null | undefined, runId: string, orgI
 }
 
 async function backupCorruptAsync(path: string): Promise<void> {
-  try { await copyFileAsync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+  try { await copyFileAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
 }
 
 async function loadTaskOrgsAsync(home: string | null | undefined): Promise<TaskOrgStore> {

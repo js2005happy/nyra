@@ -45,7 +45,7 @@ export function taskOriginsPath(home: string | null | undefined): string {
 }
 
 function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
 }
 
 function loadTaskOrigins(home: string | null | undefined): TaskOriginStore {
@@ -105,7 +105,7 @@ export function markTaskOrigin(home: string | null | undefined, runId: string, o
 }
 
 async function backupCorruptAsync(path: string): Promise<void> {
-  try { await copyFileAsync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+  try { await copyFileAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
 }
 
 async function loadTaskOriginsAsync(home: string | null | undefined): Promise<TaskOriginStore> {

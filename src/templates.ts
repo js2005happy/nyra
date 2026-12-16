@@ -38,7 +38,7 @@ import { loadConfig, resolveHome } from "./config.ts";
 import { installProcessCancelSignal } from "./cancel.ts";
 import { RunStore } from "./runs.ts";
 import { getDeclaration } from "./connectors/registry.ts";
-import { isKnownChecker, runChecker } from "./checkers.ts";
+import { isKnownChecker, runChecker, runCheckerAsync } from "./checkers.ts";
 import type { CheckerInput, CheckerResult } from "./checkers.ts";
 import {
   BUSINESS_ACTION_IDS, businessActionForTool, redlineNeverBlock,
@@ -114,7 +114,7 @@ function nowIso(): string {
 
 function backupCorrupt(path: string): void {
   try {
-    copyFileSync(path, `${path}.corrupt-${Date.now()}`);
+    copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* 备份失败也不拦后面的抛错 */ }
 }
 
@@ -560,13 +560,31 @@ export interface TemplateAcceptance {
   failed: string[];
 }
 
-/** 对一次运行逐项跑模板的验收标准（确定性，不调模型）。 */
+/** 对一次运行逐项跑模板的验收标准（确定性，不调模型）。
+ * @deprecated 第 93 批登记：async 路径改用 evaluateTemplateAcceptanceAsync；
+ * 同步版保留兼容。 */
 export function evaluateTemplateAcceptance(def: TemplateDefinition, run: WorkflowRun, workdir: string): TemplateAcceptance {
   const input = checkerInputForRun(def, run, workdir);
   const results: CheckerResult[] = [];
   for (const id of def.acceptance) {
     results.push(runChecker(id, input));
   }
+  return templateAcceptanceVerdict(results);
+}
+
+/** evaluateTemplateAcceptance 的 async 等价（第 93 批）：checker 走
+ * runCheckerAsync（子进程不阻塞事件循环），判定口径逐字一致。 */
+export async function evaluateTemplateAcceptanceAsync(def: TemplateDefinition, run: WorkflowRun, workdir: string): Promise<TemplateAcceptance> {
+  const input = checkerInputForRun(def, run, workdir);
+  const results: CheckerResult[] = [];
+  for (const id of def.acceptance) {
+    results.push(await runCheckerAsync(id, input));
+  }
+  return templateAcceptanceVerdict(results);
+}
+
+/** 模板验收结论核（第 93 批抽出，sync/async 共用）。 */
+function templateAcceptanceVerdict(results: CheckerResult[]): TemplateAcceptance {
   const failed = results.filter((r) => !r.passed).map((r) => r.id);
   return { results, passed: failed.length === 0, failed };
 }
@@ -637,7 +655,7 @@ export async function trialTemplate(
     if (!confirm) throw new TemplateError("试跑会真实执行（写/发动作都会真发生），须加 --yes 确认");
     run = await trialWorkflow(home, workflowName, inputs, req, true);
   }
-  const acceptance = evaluateTemplateAcceptance(def, run, req.workdir);
+  const acceptance = await evaluateTemplateAcceptanceAsync(def, run, req.workdir);
   const report = formatTrialReport(def, run, acceptance, trialFilesWritten, inputs);
   const reportPath = new EvidenceStore(join(nyraHome(home), "evidence"), "templates").save(
     "template_trial", `template://${def.name}/trial/${run.id}`, report,
@@ -706,7 +724,7 @@ export async function runTemplate(
   }
   checkNeverActions(def, home);
   const run = await runWorkflowByName(home, def.name, inputOverrides, req);
-  const acceptance = evaluateTemplateAcceptance(def, run, req.workdir);
+  const acceptance = await evaluateTemplateAcceptanceAsync(def, run, req.workdir);
   recordTemplateEvent(home, "template_run", {
     template_id: def.name, run_id: run.id, status: run.status,
     acceptance: acceptance.passed ? "pass" : `fail:${acceptance.failed.join(",")}`,
