@@ -86,7 +86,7 @@ export const DEFAULT_VOICE_CALL_CONFIG: VoiceCallConfig = {
 
 /** 通话配置解析：非法值回退默认值，不抛错、不挡运行。 */
 export function resolveVoiceCallConfig(config: Record<string, unknown>): VoiceCallConfig {
-  const raw = config.voice;
+  const raw = config["voice"];
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const num = (key: string, min: number, max: number, fallback: number): number => {
     const v = o[key];
@@ -96,7 +96,7 @@ export function resolveVoiceCallConfig(config: Record<string, unknown>): VoiceCa
   return {
     maxCallMinutes: num("call_max_minutes", 1, 1440, DEFAULT_VOICE_CALL_CONFIG.maxCallMinutes),
     maxSegments: num("call_max_segments", 1, 1000, DEFAULT_VOICE_CALL_CONFIG.maxSegments),
-    callCloudEnabled: o.call_cloud_enabled === true,
+    callCloudEnabled: o["call_cloud_enabled"] === true,
     vadMinSpeechRatio: num("call_vad_min_speech_ratio", 0.01, 0.9, DEFAULT_VOICE_CALL_CONFIG.vadMinSpeechRatio),
     replyMaxChars: num("call_reply_max_chars", 100, 10000, DEFAULT_VOICE_CALL_CONFIG.replyMaxChars),
   };
@@ -258,17 +258,17 @@ function stopVoiceCallTransport(callId: string): void {
 function voiceTransportOnEvent(home: string, call: VoiceCall): (event: string, detail: Record<string, unknown>) => void {
   return (event, detail) => {
     if (event === "connected") {
-      appendVoiceCallAudit(home, { op: "transport-connected", call_id: call.id, relayed: detail.relayed, rtt_ms: detail.rtt_ms });
+      appendVoiceCallAudit(home, { op: "transport-connected", call_id: call.id, relayed: detail["relayed"], rtt_ms: detail["rtt_ms"] });
       mirrorEvent(home, call.runId, "voice_call_transport_connected", {
         call_id: call.id,
-        ice_pair: String(detail.remote ?? ""),
-        relayed: Boolean(detail.relayed),
-        rtt_ms: typeof detail.rtt_ms === "number" ? detail.rtt_ms : 0,
+        ice_pair: String(detail["remote"] ?? ""),
+        relayed: Boolean(detail["relayed"]),
+        rtt_ms: typeof detail["rtt_ms"] === "number" ? detail["rtt_ms"] : 0,
       });
     }
     if (event === "failed") {
-      appendVoiceCallAudit(home, { op: "transport-failed", call_id: call.id, reason: String(detail.reason ?? "") });
-      mirrorEvent(home, call.runId, "voice_call_transport_failed", { call_id: call.id, reason: String(detail.reason ?? "").slice(0, 100) });
+      appendVoiceCallAudit(home, { op: "transport-failed", call_id: call.id, reason: String(detail["reason"] ?? "") });
+      mirrorEvent(home, call.runId, "voice_call_transport_failed", { call_id: call.id, reason: String(detail["reason"] ?? "").slice(0, 100) });
     }
   };
 }

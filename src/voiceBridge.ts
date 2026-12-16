@@ -116,7 +116,7 @@ function recordVoiceBridgeEvent(
   try {
     new EvidenceStore(join(resolveNyraHome(home), "evidence"), "voice-bridge").save(
       type,
-      `${type}://${String(fields.credential_id ?? "unknown")}`,
+      `${type}://${String(fields["credential_id"] ?? "unknown")}`,
       `${type} ${JSON.stringify(fields)}`,
     );
   } catch { /* 事件写失败不破坏签发/吊销本身 */ }

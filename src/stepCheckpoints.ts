@@ -226,7 +226,7 @@ export function createRemoteStepCheckpointStore(
 ): StepCheckpointStore {
   const base = baseUrl.replace(/\/+$/, "");
   if (!/^https?:\/\//.test(base)) throw new StepCheckpointError(`远端检查点地址须是 http(s):// 开头：${baseUrl}`);
-  const token = opts?.token ?? process.env.NYRA_STEP_CHECKPOINT_TOKEN ?? "";
+  const token = opts?.token ?? process.env["NYRA_STEP_CHECKPOINT_TOKEN"] ?? "";
   const doFetch: StepCheckpointFetch = opts?.fetchFn ?? (async (url, init) => {
     const res = await fetch(url, init as RequestInit);
     return {
@@ -237,7 +237,7 @@ export function createRemoteStepCheckpointStore(
     };
   });
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (token) headers.authorization = `Bearer ${token}`;
+  if (token) headers["authorization"] = `Bearer ${token}`;
   const urlFor = (runId: string): string => {
     if (!RUN_ID_RE.test(runId)) throw new StepCheckpointError(`运行 id 不合法：${runId}`);
     return `${base}/runs/${encodeURIComponent(runId)}/checkpoints`;
@@ -284,8 +284,8 @@ export function resolveStepCheckpointStore(
   },
 ): StepCheckpointStore {
   const cfg = opts?.config ?? loadConfig(home);
-  const envBackend = (process.env.NYRA_STEP_CHECKPOINT_STORE ?? "").trim().toLowerCase();
-  const cfgBackend = typeof cfg.step_checkpoint_store === "string" ? cfg.step_checkpoint_store.trim().toLowerCase() : "";
+  const envBackend = (process.env["NYRA_STEP_CHECKPOINT_STORE"] ?? "").trim().toLowerCase();
+  const cfgBackend = typeof cfg["step_checkpoint_store"] === "string" ? cfg["step_checkpoint_store"].trim().toLowerCase() : "";
   const backend = (opts?.backend ?? (envBackend || cfgBackend || "file")) as string;
   if (backend !== "memory" && backend !== "file" && backend !== "remote") {
     throw new StepCheckpointError(`检查点后端不认 ${backend}（只认 memory / file / remote）`);
@@ -304,8 +304,8 @@ export function resolveStepCheckpointStore(
   }
   if (backend === "file") return createFileStepCheckpointStore(home);
   const remoteUrl = opts?.remoteUrl
-    ?? (process.env.NYRA_STEP_CHECKPOINT_REMOTE_URL ?? "").trim()
-    ?? (typeof cfg.step_checkpoint_remote_url === "string" ? cfg.step_checkpoint_remote_url.trim() : "");
+    ?? (process.env["NYRA_STEP_CHECKPOINT_REMOTE_URL"] ?? "").trim()
+    ?? (typeof cfg["step_checkpoint_remote_url"] === "string" ? cfg["step_checkpoint_remote_url"].trim() : "");
   if (!remoteUrl) {
     throw new StepCheckpointError("远端检查点后端须配地址：config.json 的 step_checkpoint_remote_url，或环境变量 NYRA_STEP_CHECKPOINT_REMOTE_URL");
   }
@@ -318,13 +318,13 @@ export function describeStepCheckpointStore(home: string, config?: Record<string
   tokenConfigured: boolean;
 } {
   const cfg = config ?? loadConfig(home);
-  const envBackend = (process.env.NYRA_STEP_CHECKPOINT_STORE ?? "").trim().toLowerCase();
-  const cfgBackend = typeof cfg.step_checkpoint_store === "string" ? cfg.step_checkpoint_store.trim().toLowerCase() : "";
+  const envBackend = (process.env["NYRA_STEP_CHECKPOINT_STORE"] ?? "").trim().toLowerCase();
+  const cfgBackend = typeof cfg["step_checkpoint_store"] === "string" ? cfg["step_checkpoint_store"].trim().toLowerCase() : "";
   const backend = ((envBackend || cfgBackend || "file") as StepCheckpointBackend);
-  const remoteUrl = (process.env.NYRA_STEP_CHECKPOINT_REMOTE_URL ?? "").trim()
-    || (typeof cfg.step_checkpoint_remote_url === "string" ? cfg.step_checkpoint_remote_url.trim() : "")
+  const remoteUrl = (process.env["NYRA_STEP_CHECKPOINT_REMOTE_URL"] ?? "").trim()
+    || (typeof cfg["step_checkpoint_remote_url"] === "string" ? cfg["step_checkpoint_remote_url"].trim() : "")
     || null;
-  return { backend, remoteUrl, tokenConfigured: Boolean(process.env.NYRA_STEP_CHECKPOINT_TOKEN) };
+  return { backend, remoteUrl, tokenConfigured: Boolean(process.env["NYRA_STEP_CHECKPOINT_TOKEN"]) };
 }
 
 /** 从 scope.steps 快照状态：每步记 output（前 500 字）与 ok，只留最近 32 步。 */

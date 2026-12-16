@@ -25,7 +25,7 @@ export const PNG_MAGIC = Buffer.from([
  * 版 _vision_substrings() 同语义。未设置或只含空白时用内置表。
  */
 export function visionSubstrings(): string[] {
-  const override = (process.env.NYRA_VISION_MODELS ?? "")
+  const override = (process.env["NYRA_VISION_MODELS"] ?? "")
     .split(",")
     .map((part) => part.trim().toLowerCase())
     .filter(Boolean);
@@ -122,7 +122,7 @@ export const VIDEO_EXTENSIONS = ["mp4", "mov", "webm", "mkv", "avi", "m4v"];
 
 /** 视觉输入配置的解析：数字不合法（非正整数/超范围）时回退默认值，不抛错、不挡运行。 */
 export function resolveVisionConfig(config: Record<string, unknown>): VisionConfig {
-  const raw = config.vision;
+  const raw = config["vision"];
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const num = (key: string, min: number, max: number, fallback: number): number => {
     const v = o[key];

@@ -82,7 +82,7 @@ const AUDIO_MIME: Record<AudioKind, string> = {
 
 /** 语音配置的解析：数字不合法（非正数/超范围）时回退默认值，不抛错、不挡运行。 */
 export function resolveVoiceConfig(config: Record<string, unknown>): VoiceConfig {
-  const raw = config.voice;
+  const raw = config["voice"];
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const num = (key: string, min: number, max: number, fallback: number): number => {
     const v = o[key];
@@ -107,7 +107,7 @@ export function resolveVoiceConfig(config: Record<string, unknown>): VoiceConfig
     sttModel: str("stt_model", DEFAULT_VOICE_CONFIG.sttModel),
     ttsModel: str("tts_model", DEFAULT_VOICE_CONFIG.ttsModel),
     ttsVoice: str("tts_voice", DEFAULT_VOICE_CONFIG.ttsVoice),
-    ttsEnabled: o.tts_enabled === true,
+    ttsEnabled: o["tts_enabled"] === true,
     sttLocalBinary: nullableStr("stt_local_binary"),
     sttLocalModel: nullableStr("stt_local_model"),
     // 第 49 批：语言进 whisper -l 的值位，只认 auto / BCP47 形，不合规回退 auto。
@@ -593,11 +593,11 @@ export async function transcribeCloud(
     throw new Error(`云端转写失败（HTTP ${resp.status}）：${body.slice(0, 200) || "当前 provider 可能不支持语音接口，换一个支持语音的 provider 或装本地 whisper.cpp"}`);
   }
   const data = (await resp.json()) as Record<string, unknown>;
-  const text = capTranscriptText(typeof data.text === "string" ? data.text.trim() : "");
+  const text = capTranscriptText(typeof data["text"] === "string" ? data["text"].trim() : "");
   if (!text) throw new Error("云端转写结果为空（音频里可能没有语音）");
-  const usage = data.usage as Record<string, unknown> | undefined;
-  const seconds = typeof usage?.seconds === "number" && usage.seconds > 0
-    ? usage.seconds
+  const usage = data["usage"] as Record<string, unknown> | undefined;
+  const seconds = typeof usage?.["seconds"] === "number" && usage["seconds"] > 0
+    ? usage["seconds"]
     : input.durationSeconds;
   return { text, seconds, engine: `cloud:${cfg.sttModel}` };
 }
@@ -786,7 +786,7 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
     return 0;
   }
   if (cmd === "enable-tts" || cmd === "disable-tts") {
-    saveConfig(home, { voice: { ...((config.voice as Record<string, unknown>) ?? {}), tts_enabled: cmd === "enable-tts" } });
+    saveConfig(home, { voice: { ...((config["voice"] as Record<string, unknown>) ?? {}), tts_enabled: cmd === "enable-tts" } });
     process.stdout.write(`自动回读已${cmd === "enable-tts" ? "开启" : "关闭"}${cmd === "enable-tts" ? "（每次任务跑完把结果前 500 字读出来）" : ""}\n`);
     return 0;
   }
@@ -855,7 +855,7 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
         process.stderr.write(`实时语音服务 ${name} 没注册（已注册：${listRealtimeVoiceProviders().map((p) => p.name).join("、") || "无"}）。\n`);
         return 1;
       }
-      saveConfig(home, { voice: { ...((config.voice as Record<string, unknown>) ?? {}), realtime_provider: name } });
+      saveConfig(home, { voice: { ...((config["voice"] as Record<string, unknown>) ?? {}), realtime_provider: name } });
       process.stdout.write(`实时语音服务已切到 ${name}（通话转写走它；换服务不用重接通话逻辑）。\n`);
       return 0;
     }

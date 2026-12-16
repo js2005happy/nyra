@@ -137,15 +137,15 @@ export async function handleSubagentPreset(argv: string[], home: string): Promis
       const tools = toolsRaw.split(",").map((t) => t.trim()).filter(Boolean);
       const raw: Record<string, unknown> = { tools };
       const description = flagValue(argv, "--description");
-      if (description) raw.description = description;
-      if (argv.includes("--shell-readonly")) raw.shellReadOnly = true;
+      if (description) raw["description"] = description;
+      if (argv.includes("--shell-readonly")) raw["shellReadOnly"] = true;
       const model = flagValue(argv, "--model");
-      if (model) raw.model = model;
+      if (model) raw["model"] = model;
       const maxTurnsRaw = flagValue(argv, "--max-turns");
       if (maxTurnsRaw !== null) {
         const n = Number(maxTurnsRaw);
         if (!Number.isInteger(n)) throw new PresetError("--max-turns 须是整数");
-        raw.maxTurns = n;
+        raw["maxTurns"] = n;
       }
       const layers = loadPresetLayers(resolvedHome, workdir, knownTools);
       const existingFrom = layers.user.presets[name]

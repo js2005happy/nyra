@@ -1,5 +1,5 @@
 // src/skills.ts — Markdown 技能加载/匹配/保存，与 Python 版 nyra/skills.py 同语义。
-import { execSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
@@ -24,7 +24,7 @@ export interface Skill {
   paths?: string[];
   // 学 Claude Code 的 allowed-tools：技能激活期间的工具白名单（逗号分隔）。
   // 第 52 批口径：仅声明，不构成授权——声明了的工具不因此免审批，
-  // 未声明工具照常审批；渲染文案必须把这句写给模型看（见 renderSkill）。
+  // 未声明工具照常审批；渲染文案必须把这句写给模型看（见 renderSkillAsync）。
   allowedTools?: string[];
   // 学 Claude Code 的 model：该技能建议使用的模型（如便宜模型跑搜索类技能）。
   // 声明式字段：提示词里告知 agent，实际切换由调用方决定，不在这里偷偷改模型。
@@ -156,9 +156,9 @@ export function parseSkillText(text: string, path: string): Skill {
       }
     }
   }
-  const name = metadata.name ?? "";
+  const name = metadata["name"] ?? "";
   if (!name) throw new Error(`Skill 缺少 name: ${path}`);
-  const keywords = (metadata.keywords ?? "")
+  const keywords = (metadata["keywords"] ?? "")
     .replace(/、/g, ",")
     .split(",")
     .map((k) => k.trim())
@@ -166,7 +166,7 @@ export function parseSkillText(text: string, path: string): Skill {
   // 调研报告第 2 项：技能渐进披露——paths 与 keywords 同样是逗号分隔；
   // 也接受 `[a, b]` 的括号写法与每项两侧的引号，写错格式只丢掉该项、不抛错。
   // 第 56 批：paths 条数与单条长度封顶（超长 glob 只会拖慢匹配）。
-  const paths = (metadata.paths ?? "")
+  const paths = (metadata["paths"] ?? "")
     .split(",")
     .map((p) => p.trim().replace(/^\[/, "").replace(/\]$/, "").replace(/^["']|["']$/g, "").trim())
     .filter((p) => Boolean(p) && p.length <= 1024)
@@ -177,10 +177,10 @@ export function parseSkillText(text: string, path: string): Skill {
     .split(",")
     .map((t) => t.trim().replace(/^\[/, "").replace(/\]$/, "").replace(/^["']|["']$/g, "").trim())
     .filter(Boolean);
-  const model = (metadata.model ?? "").trim() || undefined;
+  const model = (metadata["model"] ?? "").trim() || undefined;
   // 十年清单第 8 项：layer 只认 atomic / composite / pattern 三个值，写错了
   // 当没写（默认 atomic），不抛错——技能文件坏了才抛错，层写错了只降级。
-  const layerRaw = (metadata.layer ?? "").trim().toLowerCase();
+  const layerRaw = (metadata["layer"] ?? "").trim().toLowerCase();
   const layer: SkillLayer | undefined = (SKILL_LAYERS as readonly string[]).includes(layerRaw)
     ? (layerRaw as SkillLayer)
     : undefined;
@@ -191,8 +191,8 @@ export function parseSkillText(text: string, path: string): Skill {
   while (end > start && !bodyLines[end - 1]?.trim()) end--;
   return {
     name,
-    description: metadata.description ?? "",
-    when: metadata.when ?? "",
+    description: metadata["description"] ?? "",
+    when: metadata["when"] ?? "",
     keywords,
     // 调研报告第 2 项：技能渐进披露——没写 paths 的旧技能保持 undefined，行为与以前一致。
     ...(paths.length ? { paths } : {}),
@@ -418,8 +418,6 @@ export interface SkillRenderOptions {
   maxOutputChars?: number;
 }
 
-const INLINE_CMD_RE = /!`([^`\n]+)`/g;
-
 /** 第 52 批：列出正文里的内联命令（不执行）。市场安装审批摘要与
  * 技能草稿验证用它把“装完会不会自动跑命令”摆到人面前。 */
 export function listInlineCommands(text: string): string[] {
@@ -488,7 +486,7 @@ export function isTrustedSkillPath(skillPath: string, trustedRoots: string[]): b
 }
 
 function untrustedCommandsAllowed(): boolean {
-  const v = (process.env.NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS ?? "").trim().toLowerCase();
+  const v = (process.env["NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS"] ?? "").trim().toLowerCase();
   return v === "1" || v === "true" || v === "yes";
 }
 
@@ -551,74 +549,27 @@ function auditInlineCommand(skillName: string, cmd: string): void {
 
 /**
  * 把正文里的 !`cmd` 展开成命令输出；未开启执行或技能不受信任时保留占位说明。
- * 第 72 批登记：同步版保留——renderSkill/renderSkillsWithinBudget 的
- * 同步契约被 agent.ts 的 buildSystemPrompt/contextUsage 同步链钉住
- * （不在本批清单）；async 版 expandInlineCommandsAsync 已备好，agent
- * 改 async 时直接换。超时/上限/占位与失败文案两版共用同一份判定。
- * 第 78 批复核：async 链已备齐到 renderSkillAsync/
- * renderSkillsWithinBudgetAsync，与同步版输出等价有守卫测试
- * （test-batch78-mcp-lockfile）钉住。
- * 第 79 批生产切换：agent 主循环 buildSystemPromptAsync 与路径
- * 触发 renderSkillAsync 已走 async，contextUsageAsync 已备。
- * 第 81 批：同步 contextUsage/sessionView 已退役删除，read_skill
- * （tools.ts）与 workflow 技能步骤已切 readSkillBodyAsync（默认
- * 不开 execute，内联命令只留占位、不执行）；同步渲染只剩
- * buildSystemPrompt 兼容链与本文件同步版定义。
- * @deprecated 同步版仅兼容，新代码用 expandInlineCommandsAsync。
+ * 第 82 批退役评估：同步版 expandInlineCommands 已删除——生产调用
+ * 在第 79/81 批已清零（agent 主循环/路径触发/read_skill/workflow
+ * 均走 async 链），全仓只剩同步 renderSkill 一处互调且已同批
+ * 删除，无包导出/动态引用，测试已迁 async 版；新代码一律用
+ * expandInlineCommandsAsync。超时/上限/占位与失败文案口径不变。
  */
-export function expandInlineCommands(
-  text: string,
-  skillName: string,
-  opts: SkillRenderOptions = {},
-  skillPath = "",
-): string {
-  if (!text.includes("!`")) return text;
-  const ctx = inlineExpandContext(opts, skillPath);
-  return text.replace(INLINE_CMD_RE, (_m, raw: string) => {
-    const cmd = String(raw).trim();
-    const placeholder = inlinePlaceholder(cmd, ctx);
-    if (placeholder !== null) return placeholder;
-    try {
-      // 第 49 批登记：execSync 整段经 shell 解释是技能内联命令的本职
-      // （!`git status` 这类），命令整段来自技能文件、无外部片段拼接。
-      // 防线是来源门：只自动执行用户自己技能目录（trustedRoots）下
-      // 的技能，项目/插件技能默认不跑（NYRA_ALLOW_UNTRUSTED_SKILL_
-      // COMMANDS=1 是机主显式放开）；计划模式不跑；env 白名单；
-      // BLOCKED_INLINE_CMD 只是纵深黑名单、不是沙箱（受信任技能
-      // 本就能跑任意命令，信任的是文件来源而非命令内容）。
-      auditInlineCommand(skillName, cmd);
-      const out = execSync(cmd, {
-        cwd: ctx.cwd,
-        // 第 47 批：内联命令子进程环境走白名单，密钥不漏进技能命令。
-        env: buildChildEnv(),
-        timeout: ctx.timeout,
-        maxBuffer: 1024 * 1024,
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        encoding: "utf-8",
-      });
-      return formatInlineOutput(cmd, out ?? "", ctx.maxChars);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return formatInlineFailure(cmd, msg);
-    }
-  });
-}
 
 /** 超时/超限后 TERM→KILL 的宽限（与第 69/70 批 verify 同口径 1 秒）。 */
 const INLINE_KILL_GRACE_MS = 1000;
 
 /**
- * 第 72 批：内联命令的 async 执行（shell 整段解释同同步版，防线同
- * 第 49 批登记）。async spawn + 进程组杀树 + 信号登记；旧 execSync
- * 语义逐项对齐：cwd/env 白名单、超时、单流 1MiB 上限、stdin 立即
- * EOF（同步版 stdio ignore 同为 EOF）、失败文案（超时/超限是
+ * 第 72 批：内联命令的 async 执行（shell 整段解释，防线同第 49 批
+ * 登记；同步版第 82 批退役）。async spawn + 进程组杀树 + 信号
+ * 登记；语义口径：cwd/env 白名单、超时、单流 1MiB 上限、stdin
+ * 立即 EOF、失败文案（超时/超限是
  * spawnSync <shell> ETIMEDOUT/ENOBUFS、非零退出是 Command failed:
  * <cmd> 加 stderr）。差别只有不阻塞事件循环、超时/超限杀整组两处。
  */
 function runInlineCommandAsync(cmd: string, ctx: InlineExpandContext): Promise<string> {
   const maxBuffer = 1024 * 1024;
-  const shellName = process.platform === "win32" ? (process.env.ComSpec ?? "cmd.exe") : "/bin/sh";
+  const shellName = process.platform === "win32" ? (process.env["ComSpec"] ?? "cmd.exe") : "/bin/sh";
   return new Promise((resolvePromise) => {
     let child: ReturnType<typeof spawn>;
     try {
@@ -733,9 +684,9 @@ function runInlineCommandAsync(cmd: string, ctx: InlineExpandContext): Promise<s
 }
 
 /**
- * 第 72 批：expandInlineCommands 的 async 版。命令按出现顺序逐条
- * 顺序执行（与同步版同序，副作用顺序不变），占位/信任/黑名单判定
- * 与同步版共用同一份。
+ * 第 72 批：内联命令展开 async 版（同步版第 82 批退役）。命令按
+ * 出现顺序逐条顺序执行（副作用顺序不变），占位/信任/黑名单判定
+ * 口径不变。
  */
 export async function expandInlineCommandsAsync(
   text: string,
@@ -778,14 +729,9 @@ function renderSkillHead(skill: Skill, opts: SkillRenderOptions): string[] {
   return lines;
 }
 
-/** @deprecated 第 79 批：同步版仅兼容，新代码用 renderSkillAsync。 */
-export function renderSkill(skill: Skill, opts: SkillRenderOptions = {}): string {
-  const lines = renderSkillHead(skill, opts);
-  lines.push(expandInlineCommands(skill.instructions, skill.name, opts, skill.path));
-  return lines.join("\n");
-}
+/* 第 82 批：同步 renderSkill 已退役删除（生产清零、async 双生齐备）。 */
 
-/** 第 72 批：renderSkill 的 async 版（内联命令走 async 执行器）。 */
+/** 第 72 批：技能渲染 async 版（内联命令走 async 执行器；同步版第 82 批退役）。 */
 export async function renderSkillAsync(skill: Skill, opts: SkillRenderOptions = {}): Promise<string> {
   const lines = renderSkillHead(skill, opts);
   lines.push(await expandInlineCommandsAsync(skill.instructions, skill.name, opts, skill.path));
@@ -906,24 +852,12 @@ function skillBudgetStep(
   return false;
 }
 
-/** @deprecated 第 79 批：同步版仅兼容，新代码用 renderSkillsWithinBudgetAsync。 */
-export function renderSkillsWithinBudget(
-  skills: Skill[],
-  opts: SkillRenderOptions,
-  budgetChars: number,
-): { text: string; usedChars: number; omittedNames: string[] } {
-  const state: SkillBudgetState = { parts: [], omittedNames: [], used: 0 };
-  for (let i = 0; i < skills.length; i++) {
-    const rendered = renderSkill(skills[i]!, opts);
-    if (!skillBudgetStep(state, rendered, skills.slice(i).map((s) => s.name), budgetChars)) break;
-  }
-  return { text: state.parts.join("\n\n"), usedChars: state.used, omittedNames: state.omittedNames };
-}
+/* 第 82 批：同步 renderSkillsWithinBudget 已退役删除（生产清零、async 双生齐备）。 */
 
 /**
- * 第 72 批：renderSkillsWithinBudget 的 async 版。逐个顺序渲染
- * （第一个放不下的也已渲染、其余不渲染，与同步版同口径），预算
- * 累积与同步版共用同一份。
+ * 第 72 批：预算内技能渲染 async 版（同步版第 82 批退役）。逐个
+ * 顺序渲染（第一个放不下的也已渲染、其余不渲染），预算累积口径
+ * 不变。
  */
 export async function renderSkillsWithinBudgetAsync(
   skills: Skill[],
@@ -949,16 +883,9 @@ export function matchSkillsByPaths(filePaths: string[], skills: Skill[]): Skill[
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// 调研报告第 2 项：技能渐进披露——按名取技能全文（renderSkill 格式），供 read_skill 按需读取；没有则返回 null。
-/** @deprecated 第 79 批：同步版仅兼容既有同步调用方与测试
- * （tools.ts/workflow.ts 已于第 81 批切 async 版，生产无调用）；
- * 新代码用 readSkillBodyAsync。默认不开 execute，两版都不执行内联命令。 */
-export function readSkillBody(skills: Skill[], name: string): string | null {
-  const skill = skills.find((s) => s.name === name);
-  return skill ? renderSkill(skill) : null;
-}
-
-/** 第 79 批：readSkillBody 的 async 版（口径同同步版）。 */
+// 调研报告第 2 项：技能渐进披露——按名取技能全文（renderSkillAsync 格式），供 read_skill 按需读取；没有则返回 null。
+/* 第 82 批：同步 readSkillBody 已退役删除（生产清零、async 双生齐备）。 */
+/** 第 79 批：按名取技能全文 async 版（同步版第 82 批退役）。默认不开 execute，内联命令只留占位、不执行。 */
 export async function readSkillBodyAsync(skills: Skill[], name: string): Promise<string | null> {
   const skill = skills.find((s) => s.name === name);
   return skill ? renderSkillAsync(skill) : null;

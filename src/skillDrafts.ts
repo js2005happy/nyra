@@ -52,15 +52,15 @@ export const DRAFT_QUALITY_ARCHIVE_BELOW = 2;
 
 /** 从 config.json 读沉淀配置：类型不对时回落默认值，不抛错。 */
 export function skillSedimentationConfig(config: Record<string, unknown>): SkillSedimentationConfig {
-  const raw = (config?.skill_sedimentation ?? {}) as Record<string, unknown>;
-  const minSteps = raw.min_steps;
-  const archiveDays = raw.auto_archive_days;
-  const maxAdmits = raw.max_admits_per_day;
+  const raw = (config?.["skill_sedimentation"] ?? {}) as Record<string, unknown>;
+  const minSteps = raw["min_steps"];
+  const archiveDays = raw["auto_archive_days"];
+  const maxAdmits = raw["max_admits_per_day"];
   return {
-    enabled: raw.enabled === true,
+    enabled: raw["enabled"] === true,
     min_steps: typeof minSteps === "number" && Number.isInteger(minSteps) && minSteps >= 1 ? minSteps : 3,
     auto_archive_days: typeof archiveDays === "number" && Number.isInteger(archiveDays) && archiveDays >= 1 ? archiveDays : 30,
-    require_verified: raw.require_verified === true,
+    require_verified: raw["require_verified"] === true,
     max_admits_per_day: typeof maxAdmits === "number" && Number.isInteger(maxAdmits) && maxAdmits >= 1 ? maxAdmits : 5,
   };
 }
@@ -270,12 +270,12 @@ function extractFromRun(store: RunStore, runId: string): DraftExtraction {
   let toolCalls = 0;
   let toolFailures = 0;
   for (const ev of store.readEvents(runId)) {
-    if (ev.type !== "tool_result") continue;
+    if (ev["type"] !== "tool_result") continue;
     toolCalls++;
-    if (ev.ok === false) toolFailures++;
-    if (typeof ev.name === "string" && ev.name && !seen.has(ev.name)) {
-      seen.add(ev.name);
-      toolNames.push(ev.name);
+    if (ev["ok"] === false) toolFailures++;
+    if (typeof ev["name"] === "string" && ev["name"] && !seen.has(ev["name"])) {
+      seen.add(ev["name"]);
+      toolNames.push(ev["name"]);
     }
   }
   const verify = (state.verify_result ?? null) as Record<string, unknown> | null;
@@ -284,7 +284,7 @@ function extractFromRun(store: RunStore, runId: string): DraftExtraction {
     toolCalls,
     toolFailures,
     changedFiles: [...(state.changed_files ?? [])],
-    verifyPassed: typeof verify?.passed === "boolean" ? (verify.passed as boolean) : null,
+    verifyPassed: typeof verify?.["passed"] === "boolean" ? (verify["passed"] as boolean) : null,
     verifyCommand: typeof state.verify_cmd === "string" ? state.verify_cmd : null,
   };
 }
@@ -547,7 +547,7 @@ export function verifyDraft(
   try {
     const state = store.load(found.source_run_id);
     const verify = (state.verify_result ?? null) as Record<string, unknown> | null;
-    runVerified = typeof verify?.passed === "boolean" ? (verify.passed as boolean) : null;
+    runVerified = typeof verify?.["passed"] === "boolean" ? (verify["passed"] as boolean) : null;
   } catch { runVerified = null; }
   if (runVerified === false) {
     throw new SkillDraftError(`草稿 ${name} 的源运行验证命令没通过，验证不通过（先修好源运行的问题再起草）`);

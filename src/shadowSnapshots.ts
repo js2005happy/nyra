@@ -920,8 +920,8 @@ export class ShadowSnapshotStore {
         snapshot_id: record.id, triggered_by: opts.triggeredBy, mode, files: filesJoined,
       };
       if (sessionResult) {
-        fields.messages_deleted = sessionResult.deleted;
-        fields.messages_kept = sessionResult.kept;
+        fields["messages_deleted"] = sessionResult.deleted;
+        fields["messages_kept"] = sessionResult.kept;
       }
       opts.recordEvidence?.(fields);
     } catch { /* 证据链写失败不影响已完成的恢复 */ }

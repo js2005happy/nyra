@@ -77,10 +77,10 @@ function coverage(x: number, y: number): number {
  * Konsole 等会设，形如 "0;15"，最后一段是底色：7 或 9–15 为浅色）。判断不了时按深色。
  */
 export function isLightTerminal(env: Env = process.env): boolean {
-  const forced = (env.NYRA_THEME ?? "").toLowerCase();
+  const forced = (env["NYRA_THEME"] ?? "").toLowerCase();
   if (forced === "light") return true;
   if (forced === "dark") return false;
-  const parts = (env.COLORFGBG ?? "").split(";");
+  const parts = (env["COLORFGBG"] ?? "").split(";");
   const bg = Number.parseInt(parts[parts.length - 1] ?? "", 10);
   if (!Number.isFinite(bg)) return false;
   return bg === 7 || (bg >= 9 && bg <= 15);

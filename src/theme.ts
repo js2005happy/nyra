@@ -51,23 +51,23 @@ function flag(v: string | undefined): boolean {
  * 只看环境变量（与 chalk/supports-color 的常见规则一致的子集）。
  */
 export function detectColorLevel(env: Env = process.env, tty = true, platform: string = process.platform): ColorLevel {
-  const forced = (env.NYRA_COLOR ?? "").toLowerCase();
-  if (env.NO_COLOR !== undefined && env.NO_COLOR !== "") return 0;
+  const forced = (env["NYRA_COLOR"] ?? "").toLowerCase();
+  if (env["NO_COLOR"] !== undefined && env["NO_COLOR"] !== "") return 0;
   if (forced === "none" || forced === "0") return 0;
   if (forced === "truecolor" || forced === "24bit" || forced === "3") return 3;
   if (forced === "256" || forced === "2") return 2;
   if (forced === "16" || forced === "1") return 1;
   if (!tty) return 0;
-  const term = (env.TERM ?? "").toLowerCase();
+  const term = (env["TERM"] ?? "").toLowerCase();
   if (term === "dumb") return 0;
-  const ct = (env.COLORTERM ?? "").toLowerCase();
+  const ct = (env["COLORTERM"] ?? "").toLowerCase();
   if (ct === "truecolor" || ct === "24bit") return 3;
-  if (env.WT_SESSION) return 3;
-  const prog = env.TERM_PROGRAM ?? "";
+  if (env["WT_SESSION"]) return 3;
+  const prog = env["TERM_PROGRAM"] ?? "";
   if (prog === "iTerm.app" || prog === "WezTerm" || prog === "vscode" || prog === "ghostty" || prog === "Hyper") return 3;
   if (term.includes("truecolor") || term.includes("direct") || term === "xterm-kitty" || term === "xterm-ghostty") return 3;
   if (term.includes("256") || prog === "Apple_Terminal") return 2;
-  if (platform === "win32" && (env.ConEmuANSI ?? "").toUpperCase() === "ON") return 2;
+  if (platform === "win32" && (env["ConEmuANSI"] ?? "").toUpperCase() === "ON") return 2;
   return 1;
 }
 
@@ -88,20 +88,20 @@ export function modernWindowsConsole(release: string): boolean {
 }
 
 export function supportsBoxDrawing(env: Env = process.env, platform: string = process.platform, release: string = osRelease()): boolean {
-  if (flag(env.NYRA_ASCII)) return false;
-  if (flag(env.NYRA_UNICODE)) return true;
-  const term = (env.TERM ?? "").toLowerCase();
+  if (flag(env["NYRA_ASCII"])) return false;
+  if (flag(env["NYRA_UNICODE"])) return true;
+  const term = (env["TERM"] ?? "").toLowerCase();
   if (term === "dumb") return false;
   if (platform === "win32") {
-    if (env.WT_SESSION) return true;
-    if (env.TERM_PROGRAM) return true;
-    if ((env.ConEmuANSI ?? "").toUpperCase() === "ON") return true;
+    if (env["WT_SESSION"]) return true;
+    if (env["TERM_PROGRAM"]) return true;
+    if ((env["ConEmuANSI"] ?? "").toUpperCase() === "ON") return true;
     if (term.startsWith("xterm") || term.includes("256color")) return true;
     // 从快捷方式 / 资源管理器启动时，即使由 Windows Terminal 接管窗口也拿不到 WT_SESSION；
     // 现代 Windows 一律按支持处理，老系统才退回 ASCII（NYRA_ASCII=1 可强制关掉）。
     return modernWindowsConsole(release);
   }
-  const locale = env.LC_ALL || env.LC_CTYPE || env.LANG || "";
+  const locale = env["LC_ALL"] || env["LC_CTYPE"] || env["LANG"] || "";
   if (locale && locale.includes(".") && !/utf-?8/i.test(locale)) return false;
   return true;
 }
@@ -193,5 +193,5 @@ export function gradient(text: string, level: ColorLevel, from: string = BRAND.s
 
 /** CI 环境（自动隐藏小伙伴等纯装饰元素）。 */
 export function isCi(env: Env = process.env): boolean {
-  return flag(env.CI) || Boolean(env.GITHUB_ACTIONS || env.BUILDKITE || env.GITLAB_CI || env.JENKINS_URL || env.TF_BUILD);
+  return flag(env["CI"]) || Boolean(env["GITHUB_ACTIONS"] || env["BUILDKITE"] || env["GITLAB_CI"] || env["JENKINS_URL"] || env["TF_BUILD"]);
 }

@@ -29,6 +29,7 @@ import {
   chmodSync, closeSync, existsSync, mkdirSync, openSync,
   readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync, fsyncSync,
 } from "node:fs";
+import { access as accessAsync, readFile as readFileAsync, rename as renameAsync } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { randomBytes } from "node:crypto";
 import { compileDenyRules, evaluate, parseRule, type RuleSet } from "./permissionRules.ts";
@@ -300,6 +301,9 @@ export function parseSoulFile(raw: unknown): SoulFile {
  * 读 Soul 文件；不存在返回默认 Soul（不落盘）；损坏（JSON 解析失败或结构
  * 不对）先备份再抛错——损坏的 Soul 里可能藏着一条 deny 规则，静默重建
  * 等于悄悄放行，绝不能这么干。
+ * @deprecated 第 86 批登记：async 路径改用 loadSoulAsync；同步版保留
+ * 给同步调用方（cli/onboarding/team 同步面），真拆前须确认无外部
+ * 同步调用方。
  */
 export function loadSoul(home: string, agent: string): SoulFile {
   const path = soulFilePath(home, agent);
@@ -320,6 +324,40 @@ export function loadSoul(home: string, agent: string): SoulFile {
     if (err instanceof SoulError) {
       const backup = `${path}.corrupt-${Date.now()}`;
       try { renameSync(path, backup); } catch { /* ignore */ }
+    }
+    throw err;
+  }
+}
+
+/**
+ * loadSoul 的 async 等价（第 86 批，chief 候选生产路径用）：不存在
+ * 返回默认 Soul（不落盘）；损坏（读失败/JSON 解析失败/结构不对/
+ * agent 对不上）先备份 .corrupt-<时间戳> 再抛错，错误文案与同步版
+ * 逐字一致——绝不静默重建（fail-closed 口径不变）。
+ */
+export async function loadSoulAsync(home: string, agent: string): Promise<SoulFile> {
+  const path = soulFilePath(home, agent);
+  try {
+    await accessAsync(path);
+  } catch {
+    return defaultSoul(agent);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch (err: unknown) {
+    const backup = `${path}.corrupt-${Date.now()}`;
+    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    throw new SoulError(`Soul 文件损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    const soul = parseSoulFile(parsed);
+    if (soul.agent !== agent) throw new SoulError(`Soul 文件里的 agent（${soul.agent}）与文件名（${agent}）对不上`);
+    return soul;
+  } catch (err: unknown) {
+    if (err instanceof SoulError) {
+      const backup = `${path}.corrupt-${Date.now()}`;
+      try { await renameAsync(path, backup); } catch { /* ignore */ }
     }
     throw err;
   }
@@ -351,9 +389,22 @@ export function saveSoul(home: string, soul: SoulFile): void {
   }
 }
 
-/** Soul 文件是否存在（与 loadSoul 的“不存在返回默认”区分：init 与 status 用）。 */
+/**
+ * Soul 文件是否存在（与 loadSoul 的“不存在返回默认”区分：init 与 status 用）。
+ * @deprecated 第 86 批登记：async 路径改用 soulExistsAsync。
+ */
 export function soulExists(home: string, agent: string): boolean {
   return existsSync(soulFilePath(home, agent));
+}
+
+/** soulExists 的 async 等价（第 86 批）：探不到一律 false，不抛错。 */
+export async function soulExistsAsync(home: string, agent: string): Promise<boolean> {
+  try {
+    await accessAsync(soulFilePath(home, agent));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** 列出已有 Soul 的 agent 名（只认合法文件名，别的杂文件不算）。 */

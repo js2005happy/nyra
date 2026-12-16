@@ -28,11 +28,11 @@ export interface SmartApprovalConfig {
 }
 
 export function smartApprovalConfig(config: Record<string, unknown>): SmartApprovalConfig {
-  const raw = (config.smart_approvals ?? {}) as Record<string, unknown>;
+  const raw = (config["smart_approvals"] ?? {}) as Record<string, unknown>;
   return {
-    reviewer_enabled: raw.reviewer_enabled === true,
-    reviewer_provider: typeof raw.reviewer_provider === "string" ? raw.reviewer_provider : undefined,
-    reviewer_model: typeof raw.reviewer_model === "string" ? raw.reviewer_model : undefined,
+    reviewer_enabled: raw["reviewer_enabled"] === true,
+    reviewer_provider: typeof raw["reviewer_provider"] === "string" ? raw["reviewer_provider"] : undefined,
+    reviewer_model: typeof raw["reviewer_model"] === "string" ? raw["reviewer_model"] : undefined,
   };
 }
 
@@ -152,9 +152,9 @@ function parseReviewerVerdict(content: string): { verdict: SmartVerdict; reason:
   if (!m) return null;
   try {
     const obj = JSON.parse(m[0]) as Record<string, unknown>;
-    const v = String(obj.verdict ?? "").toUpperCase();
+    const v = String(obj["verdict"] ?? "").toUpperCase();
     if (v !== "APPROVE" && v !== "DENY" && v !== "ESCALATE") return null;
-    return { verdict: v as SmartVerdict, reason: typeof obj.reason === "string" ? obj.reason : "" };
+    return { verdict: v as SmartVerdict, reason: typeof obj["reason"] === "string" ? obj["reason"] : "" };
   } catch { return null; }
 }
 
@@ -194,7 +194,7 @@ export async function reviewWithModel(
         null,
         opts?.timeout ?? 60,
       ));
-    const content = ((response.choices as Record<string, unknown>[])?.[0]?.message as Record<string, unknown>)?.content;
+    const content = ((response["choices"] as Record<string, unknown>[])?.[0]?.["message"] as Record<string, unknown>)?.["content"];
     if (typeof content !== "string") return null;
     return parseReviewerVerdict(content);
   } catch {

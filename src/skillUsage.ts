@@ -30,8 +30,8 @@ export function loadSkillUsage(home: string): SkillUsage {
     const out: SkillUsage = {};
     for (const [name, entry] of Object.entries(raw as Record<string, unknown>)) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-      const uses = (entry as Record<string, unknown>).uses;
-      const last = (entry as Record<string, unknown>).last_used_at;
+      const uses = (entry as Record<string, unknown>)["uses"];
+      const last = (entry as Record<string, unknown>)["last_used_at"];
       if (typeof uses !== "number" || typeof last !== "string") continue;
       out[name] = { uses, last_used_at: last };
     }

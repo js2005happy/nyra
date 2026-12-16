@@ -42,19 +42,23 @@
 import {
   existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
+import {
+  access as accessAsync, mkdir as mkdirAsync, readFile as readFileAsync,
+  rename as renameAsync, rm as rmAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { join, basename } from "node:path";
 import { randomBytes } from "node:crypto";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { appendLedgerLine } from "./resourceLimits.ts";
+import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
 import {
-  loadSoul, soulExists, validateSoulAgentId, charterComplete, validateCharter,
+  loadSoul, soulExists, loadSoulAsync, soulExistsAsync, validateSoulAgentId, charterComplete, validateCharter,
   SOUL_AGENT_ID_RE, type SoulCharter,
 } from "./soul.ts";
-import { checkAutoAllowed } from "./governance.ts";
+import { checkAutoAllowed, checkAutoAllowedAsync } from "./governance.ts";
 import { businessActionForTool, BUSINESS_ACTION_LABELS } from "./businessRedlines.ts";
 import { resolveNyraHome } from "./memory.ts";
-import { listWriteLeases, normalizeGateFile, releaseWriteLease, transferWriteLease } from "./writeGate.ts";
+import { listWriteLeasesAsync, normalizeGateFile, releaseWriteLeaseAsync, transferWriteLeaseAsync } from "./writeGate.ts";
 
 export class TeamError extends Error {
   constructor(message: string) {
@@ -105,25 +109,29 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function parseTeam(raw: unknown): Team {
   if (!isRecord(raw)) throw new TeamError("团队记录不是一个对象");
-  if (typeof raw.id !== "string" || !TEAM_ID_RE.test(raw.id)) throw new TeamError("团队 id 格式不对");
-  if (typeof raw.name !== "string" || !TEAM_NAME_RE.test(raw.name)) throw new TeamError("团队名只认字母数字开头、最长 48 字（字母、数字、空格、下划线、连字符）");
-  if (typeof raw.chief !== "string" || !SOUL_AGENT_ID_RE.test(raw.chief)) throw new TeamError("参谋长的 agent 名格式不对");
-  if (!Array.isArray(raw.members) || raw.members.some((m) => typeof m !== "string" || !SOUL_AGENT_ID_RE.test(m))) {
+  if (typeof raw["id"] !== "string" || !TEAM_ID_RE.test(raw["id"])) throw new TeamError("团队 id 格式不对");
+  if (typeof raw["name"] !== "string" || !TEAM_NAME_RE.test(raw["name"])) throw new TeamError("团队名只认字母数字开头、最长 48 字（字母、数字、空格、下划线、连字符）");
+  if (typeof raw["chief"] !== "string" || !SOUL_AGENT_ID_RE.test(raw["chief"])) throw new TeamError("参谋长的 agent 名格式不对");
+  if (!Array.isArray(raw["members"]) || raw["members"].some((m) => typeof m !== "string" || !SOUL_AGENT_ID_RE.test(m))) {
     throw new TeamError("团队成员名单格式不对");
   }
-  if (raw.status !== "active" && raw.status !== "dissolved") throw new TeamError("团队状态只认 active / dissolved");
+  if (raw["status"] !== "active" && raw["status"] !== "dissolved") throw new TeamError("团队状态只认 active / dissolved");
   return {
-    id: raw.id,
-    name: raw.name,
-    chief: raw.chief,
-    members: [...(raw.members as string[])],
-    created_at: typeof raw.created_at === "string" ? raw.created_at : "",
-    created_by: typeof raw.created_by === "string" ? raw.created_by : "",
-    status: raw.status,
+    id: raw["id"],
+    name: raw["name"],
+    chief: raw["chief"],
+    members: [...(raw["members"] as string[])],
+    created_at: typeof raw["created_at"] === "string" ? raw["created_at"] : "",
+    created_by: typeof raw["created_by"] === "string" ? raw["created_by"] : "",
+    status: raw["status"],
   };
 }
 
-/** 读团队账本；不存在返回空账本；损坏先备份再抛错（不静默重建）。 */
+/**
+ * 读团队账本；不存在返回空账本；损坏先备份再抛错（不静默重建）。
+ * @deprecated 第 86 批登记：async 路径改用 loadTeamStoreAsync；
+ * 同步版保留给同步调用方（cli/bot/writeGate 等同步面）。
+ */
 export function loadTeamStore(home: string): TeamStore {
   const path = teamsPath(home);
   if (!existsSync(path)) return { version: 1, teams: [] };
@@ -135,15 +143,47 @@ export function loadTeamStore(home: string): TeamStore {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new TeamError(`团队账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.teams)) {
+  if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["teams"])) {
     const backup = `${path}.corrupt-${Date.now()}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new TeamError(`团队账本结构不对，已备份到 ${basename(backup)}`);
   }
-  return { version: 1, teams: (parsed.teams as unknown[]).map(parseTeam) };
+  return { version: 1, teams: (parsed["teams"] as unknown[]).map(parseTeam) };
 }
 
-/** 原子写团队账本（同目录 tmp 0600 + rename；损坏先备份再抛错在 load 里）。 */
+/**
+ * loadTeamStore 的 async 等价（第 86 批，chief 候选生产路径用）：
+ * 不存在返回空账本；损坏（读失败/JSON 解析失败/结构不对）先备份
+ * .corrupt-<时间戳> 再抛错，错误文案与同步版逐字一致，不静默重建。
+ */
+export async function loadTeamStoreAsync(home: string): Promise<TeamStore> {
+  const path = teamsPath(home);
+  try {
+    await accessAsync(path);
+  } catch {
+    return { version: 1, teams: [] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch (err: unknown) {
+    const backup = `${path}.corrupt-${Date.now()}`;
+    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    throw new TeamError(`团队账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["teams"])) {
+    const backup = `${path}.corrupt-${Date.now()}`;
+    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    throw new TeamError(`团队账本结构不对，已备份到 ${basename(backup)}`);
+  }
+  return { version: 1, teams: (parsed["teams"] as unknown[]).map(parseTeam) };
+}
+
+/**
+ * 原子写团队账本（同目录 tmp 0600 + rename；损坏先备份再抛错在 load 里）。
+ * @deprecated 第 89 批登记：async 路径改用 saveTeamStoreAsync；
+ * 同步版只剩同步定义内部互调（create/add/remove/dissolve 同步版）。
+ */
 export function saveTeamStore(home: string, store: TeamStore): void {
   const dir = resolveNyraHome(home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -159,13 +199,64 @@ export function saveTeamStore(home: string, store: TeamStore): void {
   }
 }
 
-/** 团队审计行（只记元数据与 id，不记任务正文、不记绝对路径）。 */
+/**
+ * saveTeamStore 的 async 等价（第 89 批，88 批残余收口）：同目录
+ * tmp 0600 + rename 原子写、失败清 tmp 后原样抛错，口径与同步版
+ * 逐字一致；账本仍无锁（与 groups createAsync 同款登记：并发写
+ * 靠调用方串行）。create/add/remove/dissolve 的 async 双生改走
+ * 本函数，不再同步落盘。
+ */
+export async function saveTeamStoreAsync(home: string, store: TeamStore): Promise<void> {
+  const dir = resolveNyraHome(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  const path = teamsPath(home);
+  const data = JSON.stringify(store, null, 2) + "\n";
+  const tmp = join(dir, `.teams.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  await writeFileAsync(tmp, data, { mode: 0o600 });
+  try {
+    await renameAsync(tmp, path);
+  } catch (err: unknown) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+/** 团队审计账本路径与行格式（同步/async 双生共用，只记元数据与 id）。 */
+function teamAuditPath(home: string): string {
+  return join(resolveNyraHome(home), TEAM_AUDIT_FILE);
+}
+
+function teamAuditLine(entry: Record<string, unknown>): string {
+  return JSON.stringify({ at: new Date().toISOString(), ...entry });
+}
+
+/**
+ * 团队审计行（只记元数据与 id，不记任务正文、不记绝对路径）。
+ * 第 89 批登记时 appendLedgerLine（分段轮转）无 async 原语，
+ * 89 批账本层已补 appendLedgerLineAsync；第 90 批补 async 双生，
+ * async 调用方切走，同步版保留给同步定义内部互调与同步调用方。
+ */
 export function appendTeamAudit(home: string, entry: Record<string, unknown>): void {
   // 第 44 批：审计写失败 stderr 警告、不抛错（与 appendPeerAudit 同款）。
   try {
     mkdirSync(resolveNyraHome(home), { recursive: true, mode: 0o700 });
-    appendLedgerLine(join(resolveNyraHome(home), TEAM_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(join(resolveNyraHome(home), TEAM_AUDIT_FILE));
+    appendLedgerLine(teamAuditPath(home), teamAuditLine(entry)); // 第 56 批：分段轮转，只分段不删行
+    scheduleCoalescedFsync(teamAuditPath(home));
+  } catch (err) {
+    warnAuditWriteFailure(TEAM_AUDIT_FILE, err);
+  }
+}
+
+/**
+ * appendTeamAudit 的 async 等价（第 90 批）：建目录与分段轮转追加
+ * 走 fs/promises 真 async IO；行格式、fsync 合并、写失败 stderr
+ * 警告不抛错的口径与同步版逐字一致。
+ */
+export async function appendTeamAuditAsync(home: string, entry: Record<string, unknown>): Promise<void> {
+  try {
+    await mkdirAsync(resolveNyraHome(home), { recursive: true, mode: 0o700 });
+    await appendLedgerLineAsync(teamAuditPath(home), teamAuditLine(entry)); // 第 56 批：分段轮转，只分段不删行
+    scheduleCoalescedFsync(teamAuditPath(home));
   } catch (err) {
     warnAuditWriteFailure(TEAM_AUDIT_FILE, err);
   }
@@ -178,6 +269,8 @@ export function appendTeamAudit(home: string, entry: Record<string, unknown>): v
  * 参谋长与每个成员建团队、加成员、接分派时都要过这道门（delegateDetailed
  * 里分派时再验一次，纵深防御）。没有 Soul = 没身份，没 Charter = 没合同，
  * 都不接单——不静默放行。
+ * @deprecated 第 89 批登记：async 路径改用 requireCharterAsync；
+ * 同步版只剩同步定义互调与 BotRunner 构造器一处同步调用。
  */
 export function requireCharter(home: string, agent: string, what: string): SoulCharter {
   validateSoulAgentId(agent);
@@ -185,6 +278,19 @@ export function requireCharter(home: string, agent: string, what: string): SoulC
     throw new TeamError(`${what}：${agent} 还没有 Soul（先跑 nyra soul init ${agent}，再写 Charter）`);
   }
   const soul = loadSoul(home, agent);
+  if (!soul.charter || !charterComplete(soul)) {
+    throw new TeamError(`${what}：${agent} 的角色契约（Charter）不完整（先跑 nyra soul charter set ${agent} 写一份五项齐全的契约）`);
+  }
+  return soul.charter;
+}
+
+/** requireCharter 的 async 等价（第 86 批）：拒绝文案与 fail-closed 口径逐字一致。 */
+export async function requireCharterAsync(home: string, agent: string, what: string): Promise<SoulCharter> {
+  validateSoulAgentId(agent);
+  if (!(await soulExistsAsync(home, agent))) {
+    throw new TeamError(`${what}：${agent} 还没有 Soul（先跑 nyra soul init ${agent}，再写 Charter）`);
+  }
+  const soul = await loadSoulAsync(home, agent);
   if (!soul.charter || !charterComplete(soul)) {
     throw new TeamError(`${what}：${agent} 的角色契约（Charter）不完整（先跑 nyra soul charter set ${agent} 写一份五项齐全的契约）`);
   }
@@ -200,7 +306,11 @@ export interface CreateTeamInput {
   by?: string;
 }
 
-/** 建团队：参谋长与每个成员都要有 Soul + 完整 Charter；成员 1–8 个；参谋长不能同时是成员；同名 active 团队不能重复。 */
+/**
+ * 建团队：参谋长与每个成员都要有 Soul + 完整 Charter；成员 1–8 个；参谋长不能同时是成员；同名 active 团队不能重复。
+ * @deprecated 第 89 批登记：async 路径改用 createTeamAsync；同步版
+ * 生产调用方已清零，只剩同步定义内部互调，保留作公开兼容面。
+ */
 export function createTeam(home: string, input: CreateTeamInput): Team {
   const name = input.name.trim();
   if (!TEAM_NAME_RE.test(name)) throw new TeamError("团队名只认字母数字开头、最长 48 字（字母、数字、空格、下划线、连字符）");
@@ -232,19 +342,76 @@ export function createTeam(home: string, input: CreateTeamInput): Team {
   return team;
 }
 
-/** 列出团队（默认只列 active；all=true 时把已解散的也列出来）。 */
+/**
+ * createTeam 的 async 等价（第 88 批，handleTeam 用）：Charter 门与
+ * 账本读走 async 面，校验顺序/文案/fail-closed 口径与同步版逐字一致；
+ * 落盘走 saveTeamStoreAsync 原子写（第 89 批；账本无锁，与 groups createAsync
+ * 同款登记：并发建同名团队靠调用方串行，CLI 单进程天然串行）。
+ */
+export async function createTeamAsync(home: string, input: CreateTeamInput): Promise<Team> {
+  const name = input.name.trim();
+  if (!TEAM_NAME_RE.test(name)) throw new TeamError("团队名只认字母数字开头、最长 48 字（字母、数字、空格、下划线、连字符）");
+  validateSoulAgentId(input.chief);
+  const members = [...new Set(input.members.map((m) => m.trim()))].filter(Boolean);
+  if (!members.length) throw new TeamError("团队至少要有一个下游成员（参谋长只拆解、分派、汇总，不写业务代码）");
+  if (members.length > TEAM_MAX_MEMBERS) throw new TeamError(`团队成员最多 ${TEAM_MAX_MEMBERS} 个（参谋长只收摘要，成员再多上下文就装不下了）`);
+  if (members.includes(input.chief)) throw new TeamError("参谋长不能同时是自己的下游成员");
+  for (const m of members) validateSoulAgentId(m);
+  await requireCharterAsync(home, input.chief, "建团队");
+  for (const m of members) await requireCharterAsync(home, m, "建团队");
+  const store = await loadTeamStoreAsync(home);
+  if (store.teams.some((t) => t.status === "active" && t.name === name)) {
+    throw new TeamError(`已有同名 active 团队 ${name}（先解散它，或换个名字）`);
+  }
+  const team: Team = {
+    id: newTeamId(),
+    name,
+    chief: input.chief,
+    members,
+    created_at: new Date().toISOString(),
+    created_by: input.by ?? "cli",
+    status: "active",
+  };
+  store.teams.push(team);
+  await saveTeamStoreAsync(home, store);
+  await appendTeamAuditAsync(home, { kind: "created", team_id: team.id, name, chief: team.chief, members: team.members });
+  return team;
+}
+
+/**
+ * 列出团队（默认只列 active；all=true 时把已解散的也列出来）。
+ * @deprecated 第 86 批登记：async 路径改用 listTeamsAsync。
+ */
 export function listTeams(home: string, all = false): Team[] {
   const store = loadTeamStore(home);
   return store.teams.filter((t) => all || t.status === "active");
 }
 
-/** 按 id 或名字找团队；找不到返回 null（调用方决定报错文案）。 */
+/** listTeams 的 async 等价（第 86 批，同过滤口径）。 */
+export async function listTeamsAsync(home: string, all = false): Promise<Team[]> {
+  const store = await loadTeamStoreAsync(home);
+  return store.teams.filter((t) => all || t.status === "active");
+}
+
+/**
+ * 按 id 或名字找团队；找不到返回 null（调用方决定报错文案）。
+ * @deprecated 第 86 批登记：async 路径改用 getTeamAsync。
+ */
 export function getTeam(home: string, idOrName: string): Team | null {
   const store = loadTeamStore(home);
   return store.teams.find((t) => t.id === idOrName || t.name === idOrName) ?? null;
 }
 
-/** 加成员：须是 active 团队、新成员须有完整 Charter、不能重复、不能加参谋长、总数不超 8 个。 */
+/** getTeam 的 async 等价（第 86 批，找不到同样回 null）。 */
+export async function getTeamAsync(home: string, idOrName: string): Promise<Team | null> {
+  const store = await loadTeamStoreAsync(home);
+  return store.teams.find((t) => t.id === idOrName || t.name === idOrName) ?? null;
+}
+
+/**
+ * 加成员：须是 active 团队、新成员须有完整 Charter、不能重复、不能加参谋长、总数不超 8 个。
+ * @deprecated 第 89 批登记：async 路径改用 addTeamMemberAsync；同步版保留作公开兼容面。
+ */
 export function addTeamMember(home: string, idOrName: string, agent: string): Team {
   validateSoulAgentId(agent);
   const store = loadTeamStore(home);
@@ -261,7 +428,10 @@ export function addTeamMember(home: string, idOrName: string, agent: string): Te
   return team;
 }
 
-/** 移除成员：须是 active 团队；成员不能减到 0（参谋长一个人成不了团队）。 */
+/**
+ * 移除成员：须是 active 团队；成员不能减到 0（参谋长一个人成不了团队）。
+ * @deprecated 第 89 批登记：async 路径改用 removeTeamMemberAsync；同步版保留作公开兼容面。
+ */
 export function removeTeamMember(home: string, idOrName: string, agent: string): Team {
   const store = loadTeamStore(home);
   const team = store.teams.find((t) => t.id === idOrName || t.name === idOrName);
@@ -276,7 +446,10 @@ export function removeTeamMember(home: string, idOrName: string, agent: string):
   return team;
 }
 
-/** 解散团队（终态，不可恢复；已解散的再解散直接返回，不重复记账）。 */
+/**
+ * 解散团队（终态，不可恢复；已解散的再解散直接返回，不重复记账）。
+ * @deprecated 第 89 批登记：async 路径改用 dissolveTeamAsync；同步版保留作公开兼容面。
+ */
 export function dissolveTeam(home: string, idOrName: string): Team {
   const store = loadTeamStore(home);
   const team = store.teams.find((t) => t.id === idOrName || t.name === idOrName);
@@ -285,6 +458,50 @@ export function dissolveTeam(home: string, idOrName: string): Team {
   team.status = "dissolved";
   saveTeamStore(home, store);
   appendTeamAudit(home, { kind: "dissolved", team_id: team.id, name: team.name });
+  return team;
+}
+
+/** addTeamMember 的 async 等价（第 88 批）：校验顺序/文案与同步版逐字一致，落盘口径同 createTeamAsync。 */
+export async function addTeamMemberAsync(home: string, idOrName: string, agent: string): Promise<Team> {
+  validateSoulAgentId(agent);
+  const store = await loadTeamStoreAsync(home);
+  const team = store.teams.find((t) => t.id === idOrName || t.name === idOrName);
+  if (!team) throw new TeamError(`找不到团队 ${idOrName}`);
+  if (team.status !== "active") throw new TeamError(`团队 ${team.name} 已解散，不能加成员`);
+  if (agent === team.chief) throw new TeamError("参谋长不能同时是自己的下游成员");
+  if (team.members.includes(agent)) throw new TeamError(`${agent} 已经是团队 ${team.name} 的成员`);
+  if (team.members.length >= TEAM_MAX_MEMBERS) throw new TeamError(`团队成员最多 ${TEAM_MAX_MEMBERS} 个`);
+  await requireCharterAsync(home, agent, "加成员");
+  team.members.push(agent);
+  await saveTeamStoreAsync(home, store);
+  await appendTeamAuditAsync(home, { kind: "member_added", team_id: team.id, agent });
+  return team;
+}
+
+/** removeTeamMember 的 async 等价（第 88 批）：校验顺序/文案与同步版逐字一致。 */
+export async function removeTeamMemberAsync(home: string, idOrName: string, agent: string): Promise<Team> {
+  const store = await loadTeamStoreAsync(home);
+  const team = store.teams.find((t) => t.id === idOrName || t.name === idOrName);
+  if (!team) throw new TeamError(`找不到团队 ${idOrName}`);
+  if (team.status !== "active") throw new TeamError(`团队 ${team.name} 已解散`);
+  const idx = team.members.indexOf(agent);
+  if (idx < 0) throw new TeamError(`${agent} 不是团队 ${team.name} 的成员`);
+  if (team.members.length <= 1) throw new TeamError("团队至少要留一个成员（参谋长一个人成不了团队，想散伙用 nyra team dissolve）");
+  team.members.splice(idx, 1);
+  await saveTeamStoreAsync(home, store);
+  await appendTeamAuditAsync(home, { kind: "member_removed", team_id: team.id, agent });
+  return team;
+}
+
+/** dissolveTeam 的 async 等价（第 88 批）：已解散直接返回、不重复记账，口径与同步版逐字一致。 */
+export async function dissolveTeamAsync(home: string, idOrName: string): Promise<Team> {
+  const store = await loadTeamStoreAsync(home);
+  const team = store.teams.find((t) => t.id === idOrName || t.name === idOrName);
+  if (!team) throw new TeamError(`找不到团队 ${idOrName}`);
+  if (team.status === "dissolved") return team;
+  team.status = "dissolved";
+  await saveTeamStoreAsync(home, store);
+  await appendTeamAuditAsync(home, { kind: "dissolved", team_id: team.id, name: team.name });
   return team;
 }
 
@@ -314,9 +531,9 @@ export interface CharterCompliance {
  *     就跳过（skipped，不算通过也不算失败）。
  * 合同写得再好模型也可能不遵守：抽查过了不等于守合同了，内容对错仍由
  * verifier + 人批负责；不要拿“抽查过了”当“交付物对了”。
+ * @deprecated 第 89 批登记：async 路径改用 verifyCharterComplianceAsync；同步版保留作公开兼容面。
  */
 export function verifyCharterCompliance(home: string, agent: string, deliverable: string): CharterCompliance {
-  const checks: CharterCheck[] = [];
   let charter: SoulCharter | null = null;
   try {
     if (soulExists(home, agent)) {
@@ -326,6 +543,25 @@ export function verifyCharterCompliance(home: string, agent: string, deliverable
   } catch {
     charter = null;
   }
+  return charterComplianceFrom(charter, agent, deliverable);
+}
+
+/** verifyCharterCompliance 的 async 等价（第 88 批）：Soul 走 async 面，抽查口径与同步版逐字一致。 */
+export async function verifyCharterComplianceAsync(home: string, agent: string, deliverable: string): Promise<CharterCompliance> {
+  let charter: SoulCharter | null = null;
+  try {
+    if (await soulExistsAsync(home, agent)) {
+      const soul = await loadSoulAsync(home, agent);
+      charter = soul.charter ?? null;
+    }
+  } catch {
+    charter = null;
+  }
+  return charterComplianceFrom(charter, agent, deliverable);
+}
+
+function charterComplianceFrom(charter: SoulCharter | null, agent: string, deliverable: string): CharterCompliance {
+  const checks: CharterCheck[] = [];
   checks.push({ id: "charter_present", label: "成员有角色契约（Charter）", passed: charter !== null, skipped: false });
   checks.push({ id: "charter_complete", label: "Charter 五项齐全有效", passed: charter !== null && validateCharter(charter) === null, skipped: false });
   const text = typeof deliverable === "string" ? deliverable : "";
@@ -408,6 +644,7 @@ actionLabel: string | null;
 * - 其余（下游成员调对外工具）→ 返回门（含参谋长与动作名）。
 * 注意：never 档红线在 checkApproval 里比这道门更前——红线拦住的，
 * 到不了这里。
+* @deprecated 第 89 批登记：async 路径改用 teamApprovalRequiredAsync；同步版保留作公开兼容面。
 */
 export function teamApprovalRequired(
 home: string | null,
@@ -422,6 +659,27 @@ team = getTeam(home, teamId);
 } catch {
 return null;
 }
+return teamGateFrom(team, actorAgent, tool);
+}
+
+/** teamApprovalRequired 的 async 等价（第 88 批）：团队账本走 getTeamAsync，判定/fail-open 口径逐字一致。 */
+export async function teamApprovalRequiredAsync(
+home: string | null,
+teamId: string | null | undefined,
+actorAgent: string,
+tool: string,
+): Promise<TeamGate | null> {
+if (!teamId || home === null) return null;
+let team: Team | null;
+try {
+team = await getTeamAsync(home, teamId);
+} catch {
+return null;
+}
+return teamGateFrom(team, actorAgent, tool);
+}
+
+function teamGateFrom(team: Team | null, actorAgent: string, tool: string): TeamGate | null {
 if (!team || team.status!== "active") return null;
 if (actorAgent === team.chief) return null;
 if (!team.members.includes(actorAgent)) return null;
@@ -461,6 +719,7 @@ epoch?: number;
 * 分派前计划（确定性部分，不调模型、不花 token）：团队须 active、参谋长
 * 与每个成员的 Charter 须完整、分层每日上限须没触顶。
 * 计划过了才建 chief run；不过直接拒绝，连 chief 都不起。
+* @deprecated 第 89 批登记：async 路径改用 planTeamDispatchAsync；同步版保留作公开兼容面。
 */
 export function planTeamDispatch(home: string, idOrName: string, task: string): TeamDispatchPlan {
 const trimmed = task.trim();
@@ -474,6 +733,26 @@ for (const m of team.members) requireCharter(home, m, "分派");
 const cap = checkAutoAllowed(home, team.chief);
 if (!cap.allowed) throw new TeamError(`分派被分层上限拦住：${cap.reason}`);
 return { team, chief: team.chief, members: [...team.members], task: trimmed, cap};
+}
+
+/**
+ * planTeamDispatch 的 async 等价（第 86 批，gateway 分派路由用）：
+ * 团队/Charter 走 async 读面，校验顺序与文案逐字一致；
+ * 第 90 批接单门改走 checkAutoAllowedAsync（89 批登记残余收口；
+ * 第 91 批分层判定亦走 async 面，整链无同步小段）。
+ */
+export async function planTeamDispatchAsync(home: string, idOrName: string, task: string): Promise<TeamDispatchPlan> {
+  const trimmed = task.trim();
+  if (!trimmed) throw new TeamError("分派须给一句话任务");
+  if (trimmed.length > 4000) throw new TeamError("分派任务最长 4000 字");
+  const team = await getTeamAsync(home, idOrName);
+  if (!team) throw new TeamError(`找不到团队 ${idOrName}`);
+  if (team.status !== "active") throw new TeamError(`团队 ${team.name} 已解散，不能分派`);
+  await requireCharterAsync(home, team.chief, "分派");
+  for (const m of team.members) await requireCharterAsync(home, m, "分派");
+  const cap = await checkAutoAllowedAsync(home, team.chief);
+  if (!cap.allowed) throw new TeamError(`分派被分层上限拦住：${cap.reason}`);
+  return { team, chief: team.chief, members: [...team.members], task: trimmed, cap };
 }
 
 /**
@@ -517,15 +796,33 @@ memberLines,
  * 生成参谋长任务文本 → 记一条 dispatched 审计。返回计划与任务文本，调用方负责起 chief Agent。
  */
 export async function prepareTeamDispatch(home: string, idOrName: string, task: string): Promise<{ plan: TeamDispatchPlan; chiefTask: string }> {
-const plan = planTeamDispatch(home, idOrName, task);
+// 第 88 批：本函数本就是 async，计划改走 planTeamDispatchAsync
+// （与 prepareTeamDispatchAsync 同口径；同步 planTeamDispatch 保留兼容）。
+const plan = await planTeamDispatchAsync(home, idOrName, task);
 // 动态 import（teamLease → team，静态 import 会循环）。
-const { acquireTeamLease } = await import("./teamLease.ts");
-const leaseRes = acquireTeamLease(home, plan.team.id, plan.chief);
+const { acquireTeamLeaseAsync } = await import("./teamLease.ts");
+const leaseRes = await acquireTeamLeaseAsync(home, plan.team.id, plan.chief);
 if (!leaseRes.granted) throw new TeamError(`分派被拒：${leaseRes.reason}`);
 plan.epoch = leaseRes.lease.epoch;
 const chiefTask = buildChiefTask(plan);
-appendTeamAudit(home, { kind: "dispatched", team_id: plan.team.id, chief: plan.chief, members: plan.members.length});
+await appendTeamAuditAsync(home, { kind: "dispatched", team_id: plan.team.id, chief: plan.chief, members: plan.members.length});
 return { plan, chiefTask };
+}
+
+/**
+ * prepareTeamDispatch 的 async 等价（第 86 批，gateway 已切）：
+ * 计划走 planTeamDispatchAsync、审计走 appendTeamAuditAsync
+ * （第 90 批）、租约走 acquireTeamLeaseAsync（第 91 批，整链无同步小段）。
+ */
+export async function prepareTeamDispatchAsync(home: string, idOrName: string, task: string): Promise<{ plan: TeamDispatchPlan; chiefTask: string }> {
+  const plan = await planTeamDispatchAsync(home, idOrName, task);
+  const { acquireTeamLeaseAsync } = await import("./teamLease.ts");
+  const leaseRes = await acquireTeamLeaseAsync(home, plan.team.id, plan.chief);
+  if (!leaseRes.granted) throw new TeamError(`分派被拒：${leaseRes.reason}`);
+  plan.epoch = leaseRes.lease.epoch;
+  const chiefTask = buildChiefTask(plan);
+  await appendTeamAuditAsync(home, { kind: "dispatched", team_id: plan.team.id, chief: plan.chief, members: plan.members.length });
+  return { plan, chiefTask };
 }
 
 /** 对外（网关 / 手机）展示的团队：不含审计与内部字段。 */
@@ -601,14 +898,14 @@ process.stderr.write("用法：nyra team create <团队名> --chief <参谋长> 
 return 2;
 }
 const members = membersRaw.split(/[,、]/).map((m) => m.trim()).filter(Boolean);
-const team = createTeam(home, { name, chief, members});
+const team = await createTeamAsync(home, { name, chief, members});
 emitTeamEvent(input, "team_created", { team_id: team.id, chief: team.chief, members: team.members.length});
 process.stdout.write(`已建团队 ${team.name}（${team.id}）：参谋长 ${team.chief}，成员 ${team.members.join("、")}。\n`);
 return 0;
 }
 if (cmd === "list") {
 const all = argv.includes("--all");
-const teams = listTeams(home, all);
+const teams = await listTeamsAsync(home, all);
 if (!teams.length) {
 process.stdout.write("还没有团队（nyra team create 建一个）。\n");
 return 0;
@@ -621,7 +918,7 @@ return 0;
 if (cmd === "show") {
 const idOrName = argv[1];
 if (!idOrName) { process.stderr.write("用法：nyra team show <团队名或 id>\n"); return 2;}
-const team = getTeam(home, idOrName);
+const team = await getTeamAsync(home, idOrName);
 if (!team) { process.stderr.write(`找不到团队 ${idOrName}\n`); return 1;}
 process.stdout.write(formatTeam(team) + "\n");
 return 0;
@@ -630,7 +927,7 @@ if (cmd === "add") {
 const idOrName = argv[1];
 const agent = argv[2];
 if (!idOrName ||!agent) { process.stderr.write("用法：nyra team add <团队名或 id> <成员>\n"); return 2;}
-const team = addTeamMember(home, idOrName, agent);
+const team = await addTeamMemberAsync(home, idOrName, agent);
 emitTeamEvent(input, "team_member_added", { team_id: team.id, agent});
 process.stdout.write(`已把 ${agent} 加进团队 ${team.name}（现在 ${team.members.length} 个成员）。\n`);
 return 0;
@@ -639,7 +936,7 @@ if (cmd === "remove") {
 const idOrName = argv[1];
 const agent = argv[2];
 if (!idOrName ||!agent) { process.stderr.write("用法：nyra team remove <团队名或 id> <成员>\n"); return 2;}
-const team = removeTeamMember(home, idOrName, agent);
+const team = await removeTeamMemberAsync(home, idOrName, agent);
 emitTeamEvent(input, "team_member_removed", { team_id: team.id, agent});
 process.stdout.write(`已把 ${agent} 移出团队 ${team.name}（现在 ${team.members.length} 个成员）。\n`);
 return 0;
@@ -648,7 +945,7 @@ if (cmd === "dissolve") {
 const idOrName = argv[1];
 const yes = argv.includes("--yes");
 if (!idOrName) { process.stderr.write("用法：nyra team dissolve <团队名或 id> [--yes]\n"); return 2;}
-const team = getTeam(home, idOrName);
+const team = await getTeamAsync(home, idOrName);
 if (!team) { process.stderr.write(`找不到团队 ${idOrName}\n`); return 1;}
 if (team.status === "dissolved") {
 process.stdout.write(`团队 ${team.name} 已经解散了。\n`);
@@ -660,7 +957,7 @@ process.stdout.write(`将解散团队 ${team.name}（参谋长 ${team.chief}，�
 const choice = await askApproval("确认解散这个团队吗？");
 if (choice!== "yes") { process.stdout.write("已取消，未解散。\n"); return 0;}
 }
-dissolveTeam(home, idOrName);
+await dissolveTeamAsync(home, idOrName);
 emitTeamEvent(input, "team_dissolved", { team_id: team.id});
 process.stdout.write(`已解散团队 ${team.name}。\n`);
 return 0;
@@ -673,7 +970,7 @@ if (!idOrName ||!task) {
 process.stderr.write("用法：nyra team dispatch <团队名或 id> \"<任务>\" [--dry-run]\n");
 return 2;
 }
-const plan = planTeamDispatch(home, idOrName, task);
+const plan = await planTeamDispatchAsync(home, idOrName, task);
 if (dryRun) {
 process.stdout.write(
 `分派计划（只出计划，没跑模型）：\n`
@@ -693,7 +990,7 @@ return 1;
 // 别的 lead 在任，直接拒绝，不抢）；纪元写进计划与任务文本（prepareTeamDispatch，
 // 与网关分派共用）。dry-run 不拿租约。
 let prepared: { plan: TeamDispatchPlan; chiefTask: string };
-try { prepared = await prepareTeamDispatch(home, idOrName, task); }
+try { prepared = await prepareTeamDispatchAsync(home, idOrName, task); }
 catch (err) { process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`); return 1; }
 const chiefTask = prepared.chiefTask;
 emitTeamEvent(input, "team_dispatched", { team_id: prepared.plan.team.id, chief: prepared.plan.chief, members: prepared.plan.members.length});
@@ -709,10 +1006,10 @@ process.stderr.write("用法：nyra team writer <status|transfer|release> <团�
 return 2;
 }
 if (!idOrName) { process.stderr.write("用法：nyra team writer " + sub + " <团队名或 id> ...\n"); return 2; }
-const team = getTeam(home, idOrName);
+const team = await getTeamAsync(home, idOrName);
 if (!team) { process.stderr.write(`找不到团队 ${idOrName}\n`); return 1; }
 if (sub === "status") {
-const leases = listWriteLeases(home, team.id);
+const leases = await listWriteLeasesAsync(home, team.id);
 if (!leases.length) { process.stdout.write(`团队 ${team.name}：现在没有人拿着写者名额。\n`); return 0; }
 process.stdout.write(`团队 ${team.name} 的写者名额（${leases.length} 个）：\n` + leases.map((l) => ` ${l.file} ← ${l.holder}（${l.grantedAt} 拿的）`).join("\n") + "\n");
 return 0;
@@ -725,14 +1022,14 @@ if (sub === "transfer") {
 const to = argv[4];
 if (!to) { process.stderr.write("用法：nyra team writer transfer <团队名或 id> <文件> <成员>\n"); return 2; }
 if (!team.members.includes(to) && to !== team.chief) { process.stderr.write(`${to} 不是团队 ${team.name} 的成员（参谋长 ${team.chief}，成员 ${team.members.join("、")}）。\n`); return 1; }
-const res = transferWriteLease(home, team.id, key, team.chief, to, team.chief);
+const res = await transferWriteLeaseAsync(home, team.id, key, team.chief, to, team.chief);
 if (!res.granted) { process.stderr.write(res.reason + "\n"); return 1; }
 emitTeamEvent(input, "write_gate_transferred", { team_id: team.id, file: key, from: team.chief, to });
 process.stdout.write(`已把 ${key} 的写者名额移交给 ${to}。\n`);
 return 0;
 }
 const by = flagValue(argv, "--by") ?? team.chief;
-const released = releaseWriteLease(home, team.id, key, by);
+const released = await releaseWriteLeaseAsync(home, team.id, key, by);
 if (!released) { process.stderr.write(`${key} 现在没有租约（或 ${by} 不是持有者也不是参谋长）。\n`); return 1; }
 emitTeamEvent(input, "write_gate_released", { team_id: team.id, file: key, by });
 process.stdout.write(`已把 ${key} 的写者名额还回去。\n`);
@@ -746,9 +1043,9 @@ process.stderr.write("用法：nyra team lead <status|acquire|release|transfer> 
 return 2;
 }
 if (!idOrName) { process.stderr.write("用法：nyra team lead " + sub + " <团队名或 id> ...\n"); return 2; }
-const team = getTeam(home, idOrName);
+const team = await getTeamAsync(home, idOrName);
 if (!team) { process.stderr.write(`找不到团队 ${idOrName}\n`); return 1; }
-const { acquireTeamLease, releaseTeamLease, transferTeamLead, getTeamLease } = await import("./teamLease.ts");
+const { acquireTeamLeaseAsync, releaseTeamLease, transferTeamLead, getTeamLease } = await import("./teamLease.ts");
 if (sub === "status") {
 const lease = getTeamLease(home, team.id);
 if (!lease) { process.stdout.write(`团队 ${team.name}：现在没有 lead（没有活租约）。\n`); return 0; }
@@ -757,7 +1054,7 @@ return 0;
 }
 const as = flagValue(argv, "--as") ?? team.chief;
 if (sub === "acquire") {
-const res = acquireTeamLease(home, team.id, as);
+const res = await acquireTeamLeaseAsync(home, team.id, as);
 if (!res.granted) { process.stderr.write(res.reason + "\n"); return 1; }
 emitTeamEvent(input, "team_lease_acquired", { team_id: team.id, lead: as, epoch: res.lease.epoch });
 process.stdout.write(`已拿 lead 租约：${as}，纪元 ${res.lease.epoch}，到 ${res.lease.expiresAt} 过期（10 分钟）。\n`);

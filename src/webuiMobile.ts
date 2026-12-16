@@ -173,7 +173,7 @@ const P: Record<string, string> = {
   ticket: '<path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2.5 2.5 0 0 0 0 5v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2.5 2.5 0 0 0 0-5z"/><path d="M14 5v2M14 11v2M14 17v2"/>',
 };
 const IC: Record<string, string> = Object.fromEntries(Object.entries(P).map(([k, v]) => [k, SVG(v)]));
-IC.mark = MARK_INLINE;
+IC["mark"] = MARK_INLINE;
 const NAV = ([["threads", "chat"], ["inbox", "inbox"], ["explore", "search"], ["automations", "clock"], ["profile", "users"], ["settings", "gear"]] as const)
   .map(([k, icon]) => `<button data-tab="${k}"><span class="pill">${IC[icon]}<span class="badge hidden" data-badge="${k}"></span></span><span data-i="m.tab.${k}"></span></button>`).join("");
 // 丸子：嵌入每只的拼装件（前端用与服务端同一段 composeMascot 拼）；老的头像模板 id 保留，内容换成丸子。
@@ -196,35 +196,35 @@ export const MOBILE_V2_HTML = `<!doctype html><html lang="en"><head><meta charse
 <link rel="icon" type="image/png" sizes="32x32" href="/m/favicon-32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/m/apple-touch-icon.png">
 <style>${APP_CSS}</style></head><body>
-<template id="tpl-mark">${IC.mark}</template>${AVATARS}
+<template id="tpl-mark">${IC["mark"]}</template>${AVATARS}
 <div id="splash" class="hidden" aria-hidden="true"></div>
 <p id="fatal" class="err"></p>
 <section id="pair-view" class="view hidden"><div class="pair">
-<div class="mark-wrap">${IC.mark}</div>
+<div class="mark-wrap">${IC["mark"]}</div>
 <h1 id="pair-title" data-i="m.pair.title"></h1>
-<div id="pair-lost" class="banner bad hidden" style="margin:16px 0 0">${IC.alert}<div><b data-i="m.pair.lostTitle"></b><small data-i="m.pair.lostBody"></small></div></div>
+<div id="pair-lost" class="banner bad hidden" style="margin:16px 0 0">${IC["alert"]}<div><b data-i="m.pair.lostTitle"></b><small data-i="m.pair.lostBody"></small></div></div>
 <p class="lead" data-ir="m.pair.body"></p>
 <label class="code6" id="pair-boxes" style="margin-top:18px"><i></i><i></i><i></i><i></i><i></i><i></i><input id="pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" data-ia="m.pair.code"></label>
 <p class="note" style="padding:12px 2px 0" data-i="m.pair.codeNote"></p>
 <p id="pair-error" class="err" style="margin-top:8px"></p>
 <span class="sp"></span>
 <button id="pair-btn" class="btn pri full" style="height:52px;margin-bottom:8px" data-i="m.pair.btn"></button>
-<button id="pair-cloud" class="btn ghost full" style="height:48px">${IC.cloud}<span data-i="m.pair.useAccount"></span><span class="tag soon" data-i="m.soon"></span></button>
+<button id="pair-cloud" class="btn ghost full" style="height:48px">${IC["cloud"]}<span data-i="m.pair.useAccount"></span><span class="tag soon" data-i="m.soon"></span></button>
 <p data-i="m.pair.foot" class="note" style="padding:10px 2px 0"></p>
 <p id="pair-plain-note" class="note hidden" style="padding:6px 2px 0"></p>
 </div></section>
 <section id="threads-view" class="view tabview hidden">
-${head("m.tab.threads", `<button id="search-btn" class="ib" data-ia="m.search">${IC.search}</button>`, "conn-threads")}
+${head("m.tab.threads", `<button id="search-btn" class="ib" data-ia="m.search">${IC["search"]}</button>`, "conn-threads")}
 <div id="search-row" class="search hidden"><input id="search" type="search" data-ip="m.searchPlaceholder"></div>
 <div id="offline" class="hidden"></div>
 <div id="chief-card" class="chief"></div>
 <div id="threads"></div>
 </section>
-<button id="fab" class="fab hidden">${IC.pencil}<span data-i="m.newThread"></span></button>
+<button id="fab" class="fab hidden">${IC["pencil"]}<span data-i="m.newThread"></span></button>
 <section id="chat-view" class="view hidden">
-<div class="cbar" id="chat-bar"><button id="back" class="ib" data-ia="m.back">${IC.back}</button><span id="chat-av" class="mcw" style="width:30px;height:30px"></span><div class="ttl"><b id="chat-title"></b><small id="chat-sub"></small></div><button id="kebab" class="ib" data-ia="m.more">${IC.more}</button></div>
+<div class="cbar" id="chat-bar"><button id="back" class="ib" data-ia="m.back">${IC["back"]}</button><span id="chat-av" class="mcw" style="width:30px;height:30px"></span><div class="ttl"><b id="chat-title"></b><small id="chat-sub"></small></div><button id="kebab" class="ib" data-ia="m.more">${IC["more"]}</button></div>
 <div id="feed" class="feed"></div>
-<div class="composer"><div id="chat-status" class="cstat"></div><div class="field"><textarea id="input" rows="1" data-ip="m.followUp"></textarea><button id="send-btn" class="go" data-ia="m.send"><i>${IC.up}</i></button></div><div class="cpills" id="cpills"></div></div>
+<div class="composer"><div id="chat-status" class="cstat"></div><div class="field"><textarea id="input" rows="1" data-ip="m.followUp"></textarea><button id="send-btn" class="go" data-ia="m.send"><i>${IC["up"]}</i></button></div><div class="cpills" id="cpills"></div></div>
 </section>
 <section id="inbox-view" class="view tabview hidden">
 ${head("m.tab.inbox", "", "conn-inbox")}
@@ -256,23 +256,23 @@ ${head("m.tab.settings", "", "conn-settings")}
 <div class="grp" id="rules"></div>
 <p class="note" data-i="m.set.rulesHelp"></p>
 <div class="sec" data-i="m.set.group"></div>
-<div class="grp"><button class="r2" id="botmode-row"><span class="tile">${IC.users}</span><div class="k"><span data-i="m.set.botMode"></span><small data-i="m.set.botModeBody"></small></div><span class="tag ok" id="botmode-state"></span><span class="switch on" id="botmode-switch"><i></i></span></button></div>
+<div class="grp"><button class="r2" id="botmode-row"><span class="tile">${IC["users"]}</span><div class="k"><span data-i="m.set.botMode"></span><small data-i="m.set.botModeBody"></small></div><span class="tag ok" id="botmode-state"></span><span class="switch on" id="botmode-switch"><i></i></span></button></div>
 <div class="sec" data-i="m.set.modelSkills"></div>
 <div class="grp">
-<div class="r2"><span class="tile">${IC.chip}</span><div class="k"><span data-i="m.set.model"></span><small id="provider-line"></small></div></div>
-<div class="r2"><span class="tile">${IC.key}</span><div class="k"><span data-i="m.set.key"></span><small data-i="m.set.keyBody"></small></div></div>
-<button class="r2" id="open-skills"><span class="tile">${IC.skills}</span><div class="k"><span data-i="m.set.skills"></span><small id="skills-line" data-i="m.set.skillsBody"></small></div><span style="color:var(--t3)">${IC.chev}</span></button>
+<div class="r2"><span class="tile">${IC["chip"]}</span><div class="k"><span data-i="m.set.model"></span><small id="provider-line"></small></div></div>
+<div class="r2"><span class="tile">${IC["key"]}</span><div class="k"><span data-i="m.set.key"></span><small data-i="m.set.keyBody"></small></div></div>
+<button class="r2" id="open-skills"><span class="tile">${IC["skills"]}</span><div class="k"><span data-i="m.set.skills"></span><small id="skills-line" data-i="m.set.skillsBody"></small></div><span style="color:var(--t3)">${IC["chev"]}</span></button>
 </div>
 <div class="sec" data-i="m.set.conn"></div>
 <div class="grp">
-<div class="r2"><span class="tile">${IC.laptop}</span><div class="k"><span data-i="m.conn.home"></span><small class="mono" id="conn-host"></small></div><span id="conn-tag" class="tag ok" data-i="m.conn.connected"></span></div>
-<button class="r2" id="cloud-row"><span class="tile">${IC.cloud}</span><div class="k"><span data-i="m.set.cloud"></span><small data-i="m.set.cloudBody"></small></div><span class="tag soon" data-i="m.soon"></span></button>
+<div class="r2"><span class="tile">${IC["laptop"]}</span><div class="k"><span data-i="m.conn.home"></span><small class="mono" id="conn-host"></small></div><span id="conn-tag" class="tag ok" data-i="m.conn.connected"></span></div>
+<button class="r2" id="cloud-row"><span class="tile">${IC["cloud"]}</span><div class="k"><span data-i="m.set.cloud"></span><small data-i="m.set.cloudBody"></small></div><span class="tag soon" data-i="m.soon"></span></button>
 </div>
 <p class="note" data-i="m.set.cloudNote"></p>
 <div class="sec" data-i="m.set.device"></div>
 <div class="grp">
-<div class="r2"><span class="tile">${IC.phone}</span><div class="k"><span data-i="m.set.paired"></span><small data-i="m.set.pairedBody"></small></div></div>
-<button class="r2" id="disconnect" style="color:var(--bad-t)"><span class="tile badb">${IC.logout}</span><span class="k" style="color:var(--bad-t);font-weight:600" data-i="m.set.disconnect"></span></button>
+<div class="r2"><span class="tile">${IC["phone"]}</span><div class="k"><span data-i="m.set.paired"></span><small data-i="m.set.pairedBody"></small></div></div>
+<button class="r2" id="disconnect" style="color:var(--bad-t)"><span class="tile badb">${IC["logout"]}</span><span class="k" style="color:var(--bad-t);font-weight:600" data-i="m.set.disconnect"></span></button>
 </div>
 <p class="note" data-i="m.set.deviceHelp"></p>
 <div class="sec" data-i="m.set.about"></div>
@@ -280,19 +280,19 @@ ${head("m.tab.settings", "", "conn-settings")}
 <div style="height:24px"></div>
 </section>
 <section id="skills-view" class="view hidden">
-<div class="cbar"><button class="ib back-settings" data-ia="m.back">${IC.back}</button><div class="ttl"><b data-i="m.set.skills"></b><small id="skills-sub"></small></div></div>
+<div class="cbar"><button class="ib back-settings" data-ia="m.back">${IC["back"]}</button><div class="ttl"><b data-i="m.set.skills"></b><small id="skills-sub"></small></div></div>
 <div id="skill-list" style="padding-bottom:32px"></div>
 </section>
 <section id="chief-view" class="view hidden">
-<div class="cbar"><button class="ib back-home" data-ia="m.back">${IC.back}</button><span class="mcw" id="chief-av" style="width:30px;height:30px"></span><div class="ttl"><b data-i="m.chief.name"></b><small data-i="m.chief.sub"></small></div></div>
+<div class="cbar"><button class="ib back-home" data-ia="m.back">${IC["back"]}</button><span class="mcw" id="chief-av" style="width:30px;height:30px"></span><div class="ttl"><b data-i="m.chief.name"></b><small data-i="m.chief.sub"></small></div></div>
 <div id="chief-feed" class="feed"></div>
-<div class="composer"><div class="field"><textarea id="chief-input" rows="1" data-ip="m.chief.reply"></textarea><button id="chief-send" class="go" data-ia="m.send"><i>${IC.up}</i></button></div></div>
+<div class="composer"><div class="field"><textarea id="chief-input" rows="1" data-ip="m.chief.reply"></textarea><button id="chief-send" class="go" data-ia="m.send"><i>${IC["up"]}</i></button></div></div>
 </section>
 <section id="group-view" class="view hidden">
-<div class="cbar" id="group-bar"><button class="ib back-home" data-ia="m.back">${IC.back}</button><span class="stack" id="group-stack"></span><div class="ttl"><b id="group-title"></b><small id="group-sub"></small></div></div>
+<div class="cbar" id="group-bar"><button class="ib back-home" data-ia="m.back">${IC["back"]}</button><span class="stack" id="group-stack"></span><div class="ttl"><b id="group-title"></b><small id="group-sub"></small></div></div>
 <div id="group-prog" class="prog hidden"></div>
 <div id="group-feed" class="feed" style="padding-top:12px"></div>
-<div class="composer"><div id="group-status" class="cstat"></div><div class="atrow" id="group-at"></div><div class="field"><textarea id="group-input" rows="1" data-ip="m.group.placeholder"></textarea><button id="group-send" class="go" data-ia="m.send"><i>${IC.up}</i></button></div></div>
+<div class="composer"><div id="group-status" class="cstat"></div><div class="atrow" id="group-at"></div><div class="field"><textarea id="group-input" rows="1" data-ip="m.group.placeholder"></textarea><button id="group-send" class="go" data-ia="m.send"><i>${IC["up"]}</i></button></div></div>
 </section>
 <div id="dim" class="dim hidden"></div>
 <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true"></div>

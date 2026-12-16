@@ -205,7 +205,7 @@ export function runStatusChecks(opts: { home: string; workdir: string; config?: 
   // 5. 按键绑定：Nyra 未内置按键绑定配置；config.json 里写了 keybindings 才校验，
   // 动作必须是已有的 REPL 斜杠命令（不带 /），否则就是"绑定了不存在的命令"。
   {
-    const bindings = config?.keybindings;
+    const bindings = config?.["keybindings"];
     if (bindings === undefined || bindings === null) {
       checks.push({ id: "keybindings", category: "keybindings", level: "info", message: "未配置按键绑定（Nyra 未内置按键绑定配置）" });
     } else if (typeof bindings !== "object" || Array.isArray(bindings)) {
@@ -234,7 +234,7 @@ export function runStatusChecks(opts: { home: string; workdir: string; config?: 
   // 6. 沙箱：显式要求某个后端、实际不可用 = 错误；默认 auto 回落到工具级 = 通过（带说明）。
   {
     const status = getSandboxStatus(config ?? null);
-    const explicit = typeof config?.sandbox === "string" ? (config.sandbox as string) : null;
+    const explicit = typeof config?.["sandbox"] === "string" ? (config["sandbox"] as string) : null;
     if (status.level === "none") {
       checks.push({
         id: "sandbox", category: "sandbox", level: "error",
@@ -256,7 +256,7 @@ export function runStatusChecks(opts: { home: string; workdir: string; config?: 
   // 都是"写了但永远不生效"的设置。工具名先归一化（Bash → shell 等），否则
   // 按文档写的 Claude 风格规则会被误报。
   {
-    const section = config?.permissions;
+    const section = config?.["permissions"];
     const rules = parseRules(section as { allow?: unknown; ask?: unknown; deny?: unknown } | null);
     for (const w of rules.warnings) {
       checks.push({ id: `permission:${w}`, category: "permissions", level: "error", message: `被忽略的权限设置：${w}`, fix: "按 Tool(specifier) 的格式重写该规则，见 docs/permissions.md" });
@@ -325,7 +325,7 @@ export function runStatusChecks(opts: { home: string; workdir: string; config?: 
     }
     const entries = listHookEntries(home);
     const known = knownToolNames();
-    const hookEnabled = config?.hooks !== null && typeof config?.hooks === "object" && (config.hooks as Record<string, unknown>).enabled === false;
+    const hookEnabled = config?.["hooks"] !== null && typeof config?.["hooks"] === "object" && (config["hooks"] as Record<string, unknown>)["enabled"] === false;
     let bad = 0;
     for (const ref of entries) {
       if (ref.kind === "invalid") {

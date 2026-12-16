@@ -281,8 +281,8 @@ async function handleCheckpointInner(argv: string[], home: string, signal: Abort
         }
       }
       const patch: Record<string, unknown> = {};
-      if (backend) patch.step_checkpoint_store = backend as StepCheckpointBackend;
-      if (remoteUrl) patch.step_checkpoint_remote_url = remoteUrl;
+      if (backend) patch["step_checkpoint_store"] = backend as StepCheckpointBackend;
+      if (remoteUrl) patch["step_checkpoint_remote_url"] = remoteUrl;
       saveConfig(resolvedHome, patch);
       const d = describeStepCheckpointStore(resolvedHome, loadConfig(resolvedHome));
       process.stdout.write(`检查点后端已改成 ${d.backend}${d.remoteUrl ? `（远端地址 ${d.remoteUrl}）` : ""}。\n`);

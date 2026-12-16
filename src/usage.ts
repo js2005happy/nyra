@@ -54,14 +54,14 @@ export class UsageTracker {
 
   record(response: unknown): void {
     this.calls += 1;
-    const usage = (response as Record<string, unknown>)?.usage;
+    const usage = (response as Record<string, unknown>)?.["usage"];
     if (!usage || typeof usage !== "object") return;
     const u = usage as Record<string, unknown>;
-    let prompt = count(u.prompt_tokens);
-    if (prompt === null) prompt = count(u.input_tokens);
-    let completion = count(u.completion_tokens);
-    if (completion === null) completion = count(u.output_tokens);
-    const total = count(u.total_tokens);
+    let prompt = count(u["prompt_tokens"]);
+    if (prompt === null) prompt = count(u["input_tokens"]);
+    let completion = count(u["completion_tokens"]);
+    if (completion === null) completion = count(u["output_tokens"]);
+    const total = count(u["total_tokens"]);
     if (prompt === null && completion === null && total === null) return;
     this.reported_calls += 1;
     if (prompt !== null) {

@@ -19,8 +19,8 @@ export interface TurnSummary {
 }
 
 function argsOf(call: unknown): Record<string, unknown> {
-  const fn = call && typeof call === "object" ? (call as Record<string, unknown>).function : null;
-  const raw = fn && typeof fn === "object" ? (fn as Record<string, unknown>).arguments : null;
+  const fn = call && typeof call === "object" ? (call as Record<string, unknown>)["function"] : null;
+  const raw = fn && typeof fn === "object" ? (fn as Record<string, unknown>)["arguments"] : null;
   if (raw && typeof raw === "object") return raw as Record<string, unknown>;
   if (typeof raw === "string" && raw) {
     try { const v = JSON.parse(raw) as unknown; return v && typeof v === "object" ? v as Record<string, unknown> : {}; } catch { return {}; }
@@ -29,8 +29,8 @@ function argsOf(call: unknown): Record<string, unknown> {
 }
 
 function nameOf(call: unknown): string {
-  const fn = call && typeof call === "object" ? (call as Record<string, unknown>).function : null;
-  const n = fn && typeof fn === "object" ? (fn as Record<string, unknown>).name : null;
+  const fn = call && typeof call === "object" ? (call as Record<string, unknown>)["function"] : null;
+  const n = fn && typeof fn === "object" ? (fn as Record<string, unknown>)["name"] : null;
   return typeof n === "string" ? n : "";
 }
 
@@ -40,9 +40,9 @@ export function isGitPush(command: string): boolean {
 }
 
 function contentText(m: Record<string, unknown>): string {
-  const c = m.content;
+  const c = m["content"];
   if (typeof c === "string") return c;
-  if (Array.isArray(c)) return c.map((p) => (p && typeof p === "object" && typeof (p as Record<string, unknown>).text === "string" ? (p as Record<string, unknown>).text as string : "")).join("");
+  if (Array.isArray(c)) return c.map((p) => (p && typeof p === "object" && typeof (p as Record<string, unknown>)["text"] === "string" ? (p as Record<string, unknown>)["text"] as string : "")).join("");
   return "";
 }
 
@@ -52,27 +52,27 @@ function contentText(m: Record<string, unknown>): string {
  */
 export function summarizeCalls(messages: readonly Record<string, unknown>[]): TurnSummary {
   const results = new Map<string, string>();
-  for (const m of messages) if (m.role === "tool" && typeof m.tool_call_id === "string") results.set(m.tool_call_id, contentText(m));
+  for (const m of messages) if (m["role"] === "tool" && typeof m["tool_call_id"] === "string") results.set(m["tool_call_id"], contentText(m));
   const edited: string[] = [];
   const read = new Set<string>();
   let steps = 0, commands = 0, pushed = false;
   for (const m of messages) {
-    if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
-    for (const c of m.tool_calls as unknown[]) {
+    if (m["role"] !== "assistant" || !Array.isArray(m["tool_calls"])) continue;
+    for (const c of m["tool_calls"] as unknown[]) {
       steps++;
       const name = nameOf(c);
       const a = argsOf(c);
-      const id = c && typeof c === "object" ? (c as Record<string, unknown>).id : undefined;
+      const id = c && typeof c === "object" ? (c as Record<string, unknown>)["id"] : undefined;
       const r = typeof id === "string" ? results.get(id) : undefined;
       if (r === undefined) continue;
-      if (EDIT_TOOL_NAMES.includes(name) && typeof a.path === "string" && a.path) {
-        if (/^已(写入|编辑|应用补丁)/.test(r) && !edited.includes(a.path)) edited.push(a.path);
-      } else if (name === "read_file" && typeof a.path === "string" && a.path) {
-        if (!r.startsWith("错误：")) read.add(a.path);
-      } else if (name === "shell" && typeof a.command === "string") {
+      if (EDIT_TOOL_NAMES.includes(name) && typeof a["path"] === "string" && a["path"]) {
+        if (/^已(写入|编辑|应用补丁)/.test(r) && !edited.includes(a["path"])) edited.push(a["path"]);
+      } else if (name === "read_file" && typeof a["path"] === "string" && a["path"]) {
+        if (!r.startsWith("错误：")) read.add(a["path"]);
+      } else if (name === "shell" && typeof a["command"] === "string") {
         if (!r.startsWith("错误：用户拒绝")) {
           commands++;
-          if (isGitPush(a.command)) pushed = true;
+          if (isGitPush(a["command"])) pushed = true;
         }
       }
     }
@@ -83,7 +83,7 @@ export function summarizeCalls(messages: readonly Record<string, unknown>[]): Tu
 /** 最后一轮（最后一条用户消息之后）的汇总；没有用户消息时返回 null。 */
 export function summarizeLastTurn(messages: readonly Record<string, unknown>[]): TurnSummary | null {
   let last = -1;
-  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "user") { last = i; break; }
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.["role"] === "user") { last = i; break; }
   if (last < 0) return null;
   return summarizeCalls(messages.slice(last + 1));
 }

@@ -5,8 +5,15 @@
 // 事件里只记元数据（不记 prompt 全文、不记令牌、不记绝对路径）；渲染时
 // 自由文本再过一次 redact，防旧事件里漏网的敏感串。
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { RunStore, computeRunStats, redact } from "./runs.ts";
+import {
+  chmod as chmodAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  readFile as readFileAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+  RunStore, computeRunStats, redact, statsFromState,
+  type RunState, type RunStats,
+} from "./runs.ts";
 
 export type TimelineStepKind =
   | "run" | "turn" | "llm" | "tool" | "delegate" | "verdict" | "approval" | "model" | "verify" | "event";
@@ -184,10 +191,77 @@ function kvLine(ev: Record<string, unknown>): string | null {
   return parts.length ? parts.join("、") : null;
 }
 
+/**
+ * 拼时间线（只读）：state + 统计 + 事件组装。
+ * @deprecated 第 90 批登记：async 路径改用 buildTimelineAsync；同步版保留兼容。
+ */
 export function buildTimeline(store: RunStore, runId: string): Timeline {
   const state = store.load(runId);
   const stats = computeRunStats(store, runId, state);
   const rawEvents = store.readEvents(runId);
+  return assembleTimeline(state, stats, rawEvents);
+}
+
+/** 读 events.jsonl（async 版，口径同 RunStore.readEventsWithMeta：
+ * 不存在/符号链接按 missing、坏行跳过、读错误原样抛）。 */
+async function readRunEventsAsync(
+  store: RunStore,
+  runId: string,
+): Promise<{ events: Record<string, unknown>[]; missing: boolean }> {
+  const path = join(store.baseDir, runId, "events.jsonl");
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) return { events: [], missing: true };
+  } catch {
+    return { events: [], missing: true };
+  }
+  const out: Record<string, unknown>[] = [];
+  for (const line of (await readFileAsync(path, "utf-8")).split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const ev = JSON.parse(t) as Record<string, unknown>;
+      if (ev && typeof ev === "object" && typeof ev["type"] === "string") out.push(ev);
+    } catch { /* 坏行跳过，同同步版 */ }
+  }
+  return { events: out, missing: false };
+}
+
+/** 从 state + 已读事件算统计（计数口径同 runs.computeRunStats：
+ * events 缺失时调用/错误数未知（null），有 llm_span 按 span 计数）。 */
+function statsFromEvents(
+  state: RunState,
+  events: Record<string, unknown>[],
+  missing: boolean,
+): RunStats {
+  const base = statsFromState(state as unknown as Record<string, unknown>);
+  if (missing) return base;
+  let llmCalls = 0;
+  let llmSpanCalls = 0;
+  let toolCalls = 0;
+  let toolErrors = 0;
+  let runErrors = 0;
+  for (const ev of events) {
+    if (ev["type"] === "llm_span") llmSpanCalls += 1;
+    else if (ev["type"] === "turn") llmCalls += 1;
+    else if (ev["type"] === "tool_start") toolCalls += 1;
+    else if (ev["type"] === "tool_result" && ev["ok"] === false) toolErrors += 1;
+    else if (ev["type"] === "error") runErrors += 1;
+  }
+  const llm = llmSpanCalls > 0 ? llmSpanCalls : llmCalls;
+  return { ...base, llmCalls: llm > 0 ? llm : null, toolCalls, toolErrors, runErrors };
+}
+
+/** buildTimeline 的 async 等价（第 90 批）：state/事件走 async 读，
+ * 组装与同步版共用 assembleTimeline，口径逐字一致。 */
+export async function buildTimelineAsync(store: RunStore, runId: string): Promise<Timeline> {
+  const state = await store.loadAsync(runId);
+  const { events, missing } = await readRunEventsAsync(store, runId);
+  const stats = statsFromEvents(state, events, missing);
+  return assembleTimeline(state, stats, events);
+}
+
+/** 时间线组装核心（第 90 批共用）：排序/步骤/阶段判定口径同旧版。 */
+function assembleTimeline(state: RunState, stats: RunStats, rawEvents: Record<string, unknown>[]): Timeline {
   // 按时间稳定排序（同时间戳保文件顺序）；缺 at 的事件按创建时间算。
   const indexed = rawEvents.map((ev, i) => ({ ev, i }));
   indexed.sort((a, b) => {
@@ -1320,13 +1394,34 @@ export function formatTimelineMarkdown(tl: Timeline): string {
   return lines.join("\n");
 }
 
-/** 导出时间线 Markdown（落盘 0600；父目录不存在时创建 0700）。 */
-export function exportTimelineMarkdown(store: RunStore, runId: string, outPath: string): string {
-  const tl = buildTimeline(store, runId);
-  const md = formatTimelineMarkdown(tl);
+/** 导出落盘共用核心（第 91 批）：正文组装与父目录判定口径，同步/async
+ * 双生共用，输出逐字一致。父目录为当前目录时返回 null（不建目录）。 */
+function timelineExportPlan(tl: Timeline, outPath: string): { md: string; dir: string | null } {
   const dir = dirname(outPath);
-  if (dir && dir !== ".") mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return { md: formatTimelineMarkdown(tl), dir: dir && dir !== "." ? dir : null };
+}
+
+/**
+ * 导出时间线 Markdown（落盘 0600；父目录不存在时创建 0700）。
+ * @deprecated 第 91 批登记：async 路径改用 exportTimelineMarkdownAsync；同步版保留兼容。
+ */
+export function exportTimelineMarkdown(store: RunStore, runId: string, outPath: string): string {
+  const { md, dir } = timelineExportPlan(buildTimeline(store, runId), outPath);
+  if (dir) mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(outPath, md, { mode: 0o600 });
   try { chmodSync(outPath, 0o600); } catch { /* Windows 不认 POSIX mode，忽略 */ }
+  return outPath;
+}
+
+/** exportTimelineMarkdown 的 async 等价（第 91 批）：时间线走
+ * buildTimelineAsync、落盘走 fs/promises；正文与父目录判定共用
+ * timelineExportPlan，内容/权限/返回值与同步版逐字一致。 */
+export async function exportTimelineMarkdownAsync(
+  store: RunStore, runId: string, outPath: string,
+): Promise<string> {
+  const { md, dir } = timelineExportPlan(await buildTimelineAsync(store, runId), outPath);
+  if (dir) await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  await writeFileAsync(outPath, md, { mode: 0o600 });
+  try { await chmodAsync(outPath, 0o600); } catch { /* Windows 不认 POSIX mode，忽略 */ }
   return outPath;
 }

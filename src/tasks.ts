@@ -14,17 +14,18 @@ import {
   writeSync,
   fsyncSync,
 } from "node:fs";
+import { stat as statAsync } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { loadConfig, resolveProfile, resolveProvider, resolveHome } from "./config.ts";
+import { loadConfig, loadConfigAsync, resolveProfile, resolveProvider, resolveHome } from "./config.ts";
 import { Provider } from "./providers.ts";
 import { loadSession } from "./memory.ts";
-import { RunStore, prepareResume, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, type RunState } from "./runs.ts";
+import { RunStore, prepareResume, resolveVerifyOrigin, resolveVerifyOriginAsync, acceptVerifyCommand, resolveVerifySettings, type RunState } from "./runs.ts";
 import { ApprovalRequired } from "./tools.ts";
 import { Agent } from "./agent.ts";
 import { resolveReviewerModel } from "./reviewer.ts";
-import { markTaskOrigin, readTaskOrigin } from "./taskOrigin.ts";
-import { markTaskOrg } from "./taskOrg.ts";
+import { markTaskOrigin, markTaskOriginAsync, readTaskOrigin } from "./taskOrigin.ts";
+import { markTaskOrg, markTaskOrgAsync } from "./taskOrg.ts";
 import type { TaskOrigin } from "./contentLabels.ts";
 import { t } from "./i18n.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
@@ -41,7 +42,7 @@ export class TaskError extends Error {
 }
 
 export function nyraHome(home?: string): string {
-  return home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  return home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
 }
 
 function taskStore(home?: string): RunStore {
@@ -158,52 +159,69 @@ export function claimTaskCas(store: RunStore, runId: string): RunState {
   }, { label: "任务认领" });
 }
 
-export function addTask(
+export interface AddTaskOptions {
+  workdir?: string; mode?: string; verifyCmd?: string | null; maxTurns?: number;
+  store?: RunStore; config?: Record<string, unknown> | null; trustAgentsVerify?: boolean;
+  home?: string | undefined;
+  /**
+   * 缺口 8：无人值守巡查——为 true 时模式强制 readonly（调用方传 auto 也
+   * 按 readonly 落盘），并在运行记录里记 unattended: true。队列任务与
+   * 人工运行不设：它们走“写操作挂起等审批”，不是无人值守。
+   */
+  unattended?: boolean;
+  /**
+   * 第 2 批 G-P1-10：任务来源（local/peer；不传默认 local）。MCP 派发
+   * 传 peer，来源记进 ~/.nyra/task-origins.json，runOne 起 Agent 前
+   * 读出来传给 Agent（peer 任务的写操作进提议门）。
+   */
+  origin?: TaskOrigin;
+  /**
+   * 缺口 49 第二批：任务的组织归属（org id）。传了即记进
+   * ~/.nyra/task-orgs.json（sidecar，与 taskOrigin.ts 同款做法），
+   * 读/列走隔离门；不传 = 全局任务。写失败直接抛错，不静默当全局任务跑。
+   */
+  orgId?: string;
+}
+
+/** addTask 入参校验核（第 91 批同步/async 共用）：报错文案与顺序逐字同旧版，
+ * workdir 是否为目录由调用方按同步/async stat 先判好传入。 */
+function prepareAddTask(
   task: string,
-  opts?: {
-    workdir?: string; mode?: string; verifyCmd?: string | null; maxTurns?: number;
-    store?: RunStore; config?: Record<string, unknown> | null; trustAgentsVerify?: boolean;
-    home?: string | undefined;
-    /**
-     * 缺口 8：无人值守巡查——为 true 时模式强制 readonly（调用方传 auto 也
-     * 按 readonly 落盘），并在运行记录里记 unattended: true。队列任务与
-     * 人工运行不设：它们走“写操作挂起等审批”，不是无人值守。
-     */
-    unattended?: boolean;
-    /**
-     * 第 2 批 G-P1-10：任务来源（local/peer；不传默认 local）。MCP 派发
-     * 传 peer，来源记进 ~/.nyra/task-origins.json，runOne 起 Agent 前
-     * 读出来传给 Agent（peer 任务的写操作进提议门）。
-     */
-    origin?: TaskOrigin;
-    /**
-     * 缺口 49 第二批：任务的组织归属（org id）。传了即记进
-     * ~/.nyra/task-orgs.json（sidecar，与 taskOrigin.ts 同款做法），
-     * 读/列走隔离门；不传 = 全局任务。写失败直接抛错，不静默当全局任务跑。
-     */
-    orgId?: string;
-  },
-): RunState {
-  const workdir = opts?.workdir ?? process.cwd();
+  opts: AddTaskOptions | undefined,
+  workdirOk: boolean,
+): { unattended: boolean; mode: string; maxTurns: number } {
   const unattended = opts?.unattended === true;
   const mode = unattended ? "readonly" : (opts?.mode ?? "auto");
   if (!task || typeof task !== "string" || task.trim() === "") throw new TaskError("任务内容不能为空");
   if (task.length > MAX_TASK_CHARS) throw new TaskError("任务过长（超过 8000 字符）");
   if (!["readonly", "auto"].includes(mode)) throw new TaskError("队列任务只允许 readonly 或 auto");
-  if (!existsSync(workdir) || !statSync(workdir).isDirectory()) throw new TaskError("工作目录不存在");
+  if (!workdirOk) throw new TaskError("工作目录不存在");
   const maxTurns = opts?.maxTurns ?? 20;
   if (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1) throw new TaskError("--max-turns 必须为正整数");
+  return { unattended, mode, maxTurns };
+}
+
+/** verify 命令接受核（第 91 批同步/async 共用）：来源判定在外层分同步/async。 */
+function acceptAddTaskVerify(
+  command: string | null,
+  source: string | null,
+  opts: AddTaskOptions | undefined,
+): { verifyCmd: string | null; skipReason: string | null } {
+  if (!command) return { verifyCmd: null, skipReason: null };
+  const [accepted, reason] = acceptVerifyCommand(command, source, {
+    trustAgents: opts?.trustAgentsVerify ?? false, interactive: false,
+  });
+  return { verifyCmd: accepted, skipReason: reason };
+}
+
+/** @deprecated 第 91 批登记：async 路径改用 addTaskAsync；同步版保留兼容。 */
+export function addTask(task: string, opts?: AddTaskOptions): RunState {
+  const workdir = opts?.workdir ?? process.cwd();
+  const { unattended, mode, maxTurns } = prepareAddTask(
+    task, opts, existsSync(workdir) && statSync(workdir).isDirectory());
   const config = opts?.config ?? loadConfig(opts?.home);
   const [command, source] = resolveVerifyOrigin(opts?.verifyCmd ?? null, config, workdir);
-  let verifyCmd: string | null = null;
-  let skipReason: string | null = null;
-  if (command) {
-    const [accepted, reason] = acceptVerifyCommand(command, source, {
-      trustAgents: opts?.trustAgentsVerify ?? false, interactive: false,
-    });
-    verifyCmd = accepted;
-    skipReason = reason;
-  }
+  const { verifyCmd, skipReason } = acceptAddTaskVerify(command, source, opts);
   const store = opts?.store ?? taskStore(opts?.home);
   const state = store.create(task, newSessionIdForTask(), workdir, mode, maxTurns, "queued", verifyCmd, { unattended });
   if (opts?.orgId) {
@@ -217,6 +235,34 @@ export function addTask(
   // 第 2 批 G-P1-10：来源记进任务来源账本（只记 run_id + 来源，不记任务文本）。
   // 记失败直接让派发报错——来源记不下来时这条任务不该悄悄按 local 跑。
   markTaskOrigin(opts?.home ?? null, state.run_id, opts?.origin ?? "local");
+  return state;
+}
+
+/**
+ * addTask 的 async 等价（第 91 批）：校验/verify 接受共用核心，config、
+ * AGENTS.md、RunStore 建单/更新、来源/组织账本全走 async 面；报错文案、
+ * 落盘字段与同步版逐字一致。同步版保留兼容。
+ */
+export async function addTaskAsync(task: string, opts?: AddTaskOptions): Promise<RunState> {
+  const workdir = opts?.workdir ?? process.cwd();
+  let workdirOk = false;
+  try { workdirOk = (await statAsync(workdir)).isDirectory(); } catch { workdirOk = false; }
+  const { unattended, mode, maxTurns } = prepareAddTask(task, opts, workdirOk);
+  const config = opts?.config ?? await loadConfigAsync(opts?.home);
+  const [command, source] = await resolveVerifyOriginAsync(opts?.verifyCmd ?? null, config, workdir);
+  const { verifyCmd, skipReason } = acceptAddTaskVerify(command, source, opts);
+  const store = opts?.store ?? taskStore(opts?.home);
+  const state = await store.createAsync(task, newSessionIdForTask(), workdir, mode, maxTurns, "queued", verifyCmd, { unattended });
+  if (opts?.orgId) {
+    try {
+      await markTaskOrgAsync(opts?.home ?? null, state.run_id, opts.orgId);
+    } catch (err) {
+      throw new TaskError(`任务的组织归属记不下来（${err instanceof Error ? err.message : String(err)}），任务不进队列`);
+    }
+  }
+  if (skipReason) await store.updateAsync(state.run_id, { verify_result: { skip_reason: skipReason } });
+  // 来源记失败直接让派发报错，口径同同步版（见 addTask）。
+  await markTaskOriginAsync(opts?.home ?? null, state.run_id, opts?.origin ?? "local");
   return state;
 }
 
@@ -236,11 +282,22 @@ export function cancelTask(runId: string, store?: RunStore): RunState {
   throw new TaskError(`任务当前状态为 ${state.status}，不能取消`);
 }
 
+/** @deprecated 第 91 批登记：async 路径改用 listTasksAsync；同步版保留兼容。 */
 export function listTasks(store?: RunStore): RunState[] {
   const s = store ?? taskStore();
   const result: RunState[] = [];
   for (const state of s.list()) {
     try { result.push(s.markStale(state.run_id)); } catch { result.push(state); }
+  }
+  return result;
+}
+
+/** listTasks 的 async 等价（第 91 批）：顺序、markStale 失败回退原状态口径同同步版。 */
+export async function listTasksAsync(store?: RunStore): Promise<RunState[]> {
+  const s = store ?? taskStore();
+  const result: RunState[] = [];
+  for (const state of await s.listAsync()) {
+    try { result.push(await s.markStaleAsync(state.run_id)); } catch { result.push(state); }
   }
   return result;
 }
@@ -326,12 +383,12 @@ function compactInboxLocked(
       return;
     }
     const rec = item as Record<string, unknown>;
-    if (!rec.read && opts.markAllRead) {
+    if (!rec["read"] && opts.markAllRead) {
       counted += 1;
-      rec.read = true;
+      rec["read"] = true;
       readIndexes.push(out.length);
       out.push(JSON.stringify(rec));
-    } else if (rec.read) {
+    } else if (rec["read"]) {
       readIndexes.push(out.length);
       out.push(line);
     } else {
@@ -410,8 +467,8 @@ export function appendInbox(runId: string, status: string, summary: string, home
         try {
           const item = JSON.parse(line) as Record<string, unknown>;
           if (typeof item !== "object" || item === null) continue;
-          if (item.status === "inbox_overflow") overflowTotal += 1;
-          if (!item.read) unread += 1;
+          if (item["status"] === "inbox_overflow") overflowTotal += 1;
+          if (!item["read"]) unread += 1;
         } catch { continue; }
       }
     }
@@ -453,7 +510,7 @@ export function loadInbox(home?: string, unreadOnly = false): Record<string, unk
     if (!line.trim()) continue;
     try {
       const item = JSON.parse(line) as Record<string, unknown>;
-      if (typeof item === "object" && item !== null && (!unreadOnly || !item.read)) items.push(item);
+      if (typeof item === "object" && item !== null && (!unreadOnly || !item["read"])) items.push(item);
     } catch { continue; }
   }
   return items;
@@ -472,12 +529,12 @@ export function markInboxRead(home?: string): number {
 
 export function formatUnreadInbox(home?: string): string {
   const all = loadInbox(home);
-  const items = all.filter((item) => !item.read);
+  const items = all.filter((item) => !item["read"]);
   if (!items.length) return "";
   const lines = [t("inbox.title", { n: items.length })];
-  for (const item of items) lines.push(`- ${item.run_id}  ${item.status}  ${item.summary ?? ""}`);
+  for (const item of items) lines.push(`- ${item["run_id"]}  ${item["status"]}  ${item["summary"] ?? ""}`);
   // 第 59 批：超限被拒计数在未读列表尾行可见，不只躺在审计行里。
-  const overflow = all.filter((item) => item.status === "inbox_overflow").length;
+  const overflow = all.filter((item) => item["status"] === "inbox_overflow").length;
   if (overflow > 0) {
     lines.push(`- （另有 ${overflow} 条通知因未读上限被拒，详情见 inbox 账本 inbox_overflow 行；标记已读后新通知恢复入账）`);
   }
@@ -555,7 +612,7 @@ export async function runOne(
     if (err instanceof ApprovalRequired) {
       const final = opts.store.load(recorder.runId);
       const pending = (final.pending_approval ?? {}) as Record<string, unknown>;
-      const note = `等待审批：${pending.tool ?? ""}`;
+      const note = `等待审批：${pending["tool"] ?? ""}`;
       if (!opts.quietInbox) appendInbox(final.run_id, "awaiting_approval", note, opts.home);
       return [final, note];
     }
@@ -650,10 +707,10 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
       else if (argv[i] === "--trust-agents-verify") trust = true;
     }
     const config = loadConfig();
-    const turns = maxTurns ?? (typeof config.max_turns === "number" ? config.max_turns : 20);
+    const turns = maxTurns ?? (typeof config["max_turns"] === "number" ? config["max_turns"] : 20);
     try {
       const state = addTask(task, { workdir: wd, mode, verifyCmd: verify, maxTurns: turns, store, config, trustAgentsVerify: trust });
-      const skip = (state.verify_result as Record<string, unknown> | null)?.skip_reason as string | undefined;
+      const skip = (state.verify_result as Record<string, unknown> | null)?.["skip_reason"] as string | undefined;
       if (skip) process.stderr.write(`注意：${skip}\n`);
       process.stdout.write(state.run_id + "\n");
       return 0;
@@ -706,8 +763,8 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
           // Phase 3：队列任务结果推送（Bot notifier；没开时返回 null，不推）。
           let taskNotifier: import("./bot/index.ts").BotNotifier | null = null;
           try {
-            const { buildNotifierFromConfig } = await import("./bot/index.ts");
-            taskNotifier = buildNotifierFromConfig(resolveHome(), config ?? loadConfig());
+            const { buildNotifierFromConfigAsync } = await import("./bot/index.ts");
+            taskNotifier = await buildNotifierFromConfigAsync(resolveHome(), config ?? loadConfig());
           } catch { /* notifier 建不起来就不推，不破坏 worker */ }
           // 第 44 批：回调 async await 推送（同 cli.ts 口径，失败审计在 notifier 内记）。
           const processed = await workerOnce({ store, provider, config, onTaskResult: taskNotifier ? async (r) => { await taskNotifier!.notifyTaskResult(r); } : undefined });

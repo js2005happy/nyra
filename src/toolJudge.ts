@@ -76,16 +76,16 @@ function clampThreshold(value: unknown, fallback: number): number {
 }
 
 export function judgeConfig(config: Record<string, unknown>): JudgeConfig {
-  const raw = (config.judge ?? {}) as Record<string, unknown>;
-  const denyAt = clampThreshold(raw.deny_at, DEFAULT_JUDGE_DENY_AT);
+  const raw = (config["judge"] ?? {}) as Record<string, unknown>;
+  const denyAt = clampThreshold(raw["deny_at"], DEFAULT_JUDGE_DENY_AT);
   // 转人工下限不能高于拒绝线：配反了按拒绝线钳住（中段不存在时全部直接拒绝，
   // 不静默改成放行）。
-  const escalateAt = Math.min(clampThreshold(raw.escalate_at, DEFAULT_JUDGE_ESCALATE_AT), denyAt);
-  const toolsRaw = raw.tools;
+  const escalateAt = Math.min(clampThreshold(raw["escalate_at"], DEFAULT_JUDGE_ESCALATE_AT), denyAt);
+  const toolsRaw = raw["tools"];
   return {
-    enabled: raw.enabled === true,
-    provider: typeof raw.provider === "string" && raw.provider.trim() ? raw.provider.trim() : null,
-    model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : null,
+    enabled: raw["enabled"] === true,
+    provider: typeof raw["provider"] === "string" && raw["provider"].trim() ? raw["provider"].trim() : null,
+    model: typeof raw["model"] === "string" && raw["model"].trim() ? raw["model"].trim() : null,
     tools: Array.isArray(toolsRaw)
       ? toolsRaw.filter((t): t is string => typeof t === "string").map((t) => t.trim()).filter(Boolean)
       : null,
@@ -204,17 +204,17 @@ export function parseJudgeOutput(text: string): { riskScore: number; evidence: s
         if (depth === 0) {
           try {
             const obj = JSON.parse(text.slice(i, j + 1)) as Record<string, unknown>;
-            const raw = obj.risk_score;
+            const raw = obj["risk_score"];
             if (typeof raw !== "number" || !Number.isFinite(raw)) break;
             const riskScore = Math.min(100, Math.max(0, Math.round(raw)));
-            const evidence = Array.isArray(obj.evidence)
-              ? obj.evidence
+            const evidence = Array.isArray(obj["evidence"])
+              ? obj["evidence"]
                 .filter((e): e is string => typeof e === "string")
                 .map((e) => truncate(e.trim(), 60))
                 .filter(Boolean)
                 .slice(0, 3)
               : [];
-            const reason = typeof obj.reason === "string" ? truncate(obj.reason, 200) : "";
+            const reason = typeof obj["reason"] === "string" ? truncate(obj["reason"], 200) : "";
             return { riskScore, evidence, reason };
           } catch { /* 不是合法 JSON，继续往前找 */ }
           break;
@@ -241,7 +241,7 @@ export async function judgeWithModel(
     // AgentGateBusyError 穿透给入口收成 deny（fail-closed）。
     const response = await withGateSlot(opts?.gateClass ?? "background", null, () =>
       runner.chat(messages, null, opts?.timeout ?? 60));
-    const content = ((response.choices as Record<string, unknown>[])?.[0]?.message as Record<string, unknown>)?.content;
+    const content = ((response["choices"] as Record<string, unknown>[])?.[0]?.["message"] as Record<string, unknown>)?.["content"];
     if (typeof content !== "string") return null;
     return parseJudgeOutput(content);
   } catch (err) {

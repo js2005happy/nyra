@@ -652,10 +652,11 @@ export async function installTeamPack(
   // 建房失败只警告，不推翻已装好的队伍（房可以事后手动建）。
   const channelResults: { name: string; created: boolean; warning?: string }[] = [];
   if (pack.channels?.length) {
-    const store = new GroupStore(join(home, "groups"), { home });
+    // 第 86 批：async 上下文走 openAsync/createAsync，不再占同步兼容面。
+    const store = await GroupStore.openAsync(join(home, "groups"), { home });
     for (const ch of pack.channels) {
       try {
-        store.create(ch.name, ch.name, ch.bots.map((id) => {
+        await store.createAsync(ch.name, ch.name, ch.bots.map((id) => {
           const bot = pack.bots.find((b) => b.name === id)!;
           return { id: bot.name, name: bot.name, role: bot.role, instructions: bot.instructions };
         }));

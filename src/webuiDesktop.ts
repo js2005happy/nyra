@@ -85,7 +85,7 @@ ${TEMPLATES}${AVATARS}
 ${NAV}
 <div class="sh"><span data-i="d.projects"></span></div>
 <nav class="tree" id="threads"></nav>
-<button class="si" id="nav-settings"><i>${ICONS.gear}</i><span data-i="d.settings"></span></button>
+<button class="si" id="nav-settings"><i>${ICONS["gear"]}</i><span data-i="d.settings"></span></button>
 </aside>
 <main class="main">
 <header class="top glass" id="top"></header>

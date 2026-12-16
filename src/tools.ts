@@ -1528,19 +1528,19 @@ export async function checkApproval(
     // 初始化前求值）。没进团队模式时不导入——单机运行零额外开销。
     if (!ctx.teamId) return null;
     const team = await import("./team.ts");
-    return team.teamApprovalRequired(ctx.home ?? null, ctx.teamId, ctx.soulAgent ?? "default", toolName);
+    return team.teamApprovalRequiredAsync(ctx.home ?? null, ctx.teamId, ctx.soulAgent ?? "default", toolName);
   })();
   if (teamGate) {
-    const { teamApprovalSummary, appendTeamAudit } = await import("./team.ts");
+    const { teamApprovalSummary, appendTeamAuditAsync } = await import("./team.ts");
     const gatedSummary = teamApprovalSummary(teamGate, summary);
     try { ctx.onEvent?.("team_approval_requested", { team_id: teamGate.team.id, agent: teamGate.agent, chief: teamGate.chief, tool: toolName }); } catch { /* 观察器故障不破坏拦截 */ }
     if (ctx.home) {
-      try { appendTeamAudit(ctx.home, { kind: "approval_requested", team_id: teamGate.team.id, agent: teamGate.agent, tool: toolName }); } catch { /* 审计落盘失败不破坏拦截 */ }
+      try { await appendTeamAuditAsync(ctx.home, { kind: "approval_requested", team_id: teamGate.team.id, agent: teamGate.agent, tool: toolName }); } catch { /* 审计落盘失败不破坏拦截 */ }
     }
     const decideTeamApproval = (approved: boolean): void => {
       try { ctx.onEvent?.("team_approval_decided", { team_id: teamGate.team.id, agent: teamGate.agent, tool: toolName, approved }); } catch { /* ignore */ }
       if (ctx.home) {
-        try { appendTeamAudit(ctx.home, { kind: "approval_decided", team_id: teamGate.team.id, agent: teamGate.agent, tool: toolName, approved }); } catch { /* ignore */ }
+        try { void appendTeamAuditAsync(ctx.home, { kind: "approval_decided", team_id: teamGate.team.id, agent: teamGate.agent, tool: toolName, approved }); } catch { /* ignore */ }
       }
     };
     // 有审批桥（Bot / 网页端）时走它；批了就放行（不记“始终允许”规则——
@@ -4049,12 +4049,12 @@ async function toolRenderComponent(ctx: ToolContext, args: Record<string, unknow
 // 群聊会话（Bot 群聊批）：动态 import（与 toolUsage 同款原因：静态导入
 // 会在 tools.ts 初始化完之前跑对方的顶层代码、直接炸掉 TOOL_SCHEMAS 的 TDZ）。
 async function toolGroupSessionCreate(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const { createGroupSession } = await import("./groupSession.ts");
+  const { createGroupSessionAsync } = await import("./groupSession.ts");
   const home = ctx.home ?? resolveHome();
   try {
     const room = typeof args["room"] === "string" ? args["room"] : "";
     if (!room) return "错误：须给 room（房间 id）";
-    const { session, pausedPrevious } = createGroupSession(home, room, {
+    const { session, pausedPrevious } = await createGroupSessionAsync(home, room, {
       name: typeof args["name"] === "string" ? args["name"] : undefined,
       circle: typeof args["circle"] === "string" ? args["circle"] : undefined,
     });
@@ -4122,7 +4122,7 @@ async function toolGroupSessionDiscover(ctx: ToolContext, args: Record<string, u
 
 // ChatClaw 序列第 3 件：从已登记的市场装一个技能包。市场本身（源登记、浏览、
 // 安装、更新、卸载、发布）早已在 `nyra market` 里，这里只补模型侧入口，复用
-// 同一套三道门（prepareMarketplaceInstall）与安装（executeMarketplaceInstall，
+// 同一套三道门（prepareMarketplaceInstall）与安装（executeMarketplaceInstallAsync，
 // 技能进 ~/.nyra/skills-untrusted/ + 安装账本）。只装技能包条目；机器人与模板仍走 CLI。
 // marketplace.ts → creator.ts → tools.ts 成环，须动态 import（与
 // toolGroupSessionDiscover 同款做法，见文件头注释）。
@@ -4316,9 +4316,9 @@ async function toolMemoryForget(ctx: ToolContext, toolName: string, args: Record
 // 哪条规则发的、谁批准的）。邮件是外部数据：返回前一律包 wrapUntrusted。
 async function resolveGmailTransport(ctx: ToolContext): Promise<GmailTransport> {
   if (ctx.gmailTransport) return ctx.gmailTransport;
-  const { createGmailTransport } = await import("./connectors/gmail.ts");
+  const { createGmailTransportAsync } = await import("./connectors/gmail.ts");
   const home = ctx.home ?? resolveHome();
-  return createGmailTransport(home, loadConfig(home));
+  return createGmailTransportAsync(home, loadConfig(home));
 }
 
 async function toolGmailSearch(ctx: ToolContext, query: string, limit?: number, pageToken?: string): Promise<string> {
@@ -4415,19 +4415,19 @@ async function toolGmailSend(ctx: ToolContext, args: Record<string, unknown>): P
   return draft ? `已存为草稿（草稿 id：${result.id}）。` : `已发送（邮件 id：${result.id}）。`;
 }
 
-// 缺口 44 深化：Shopify / Slack 模型工具。客户端每次现建（createShopifyClient /
-// createSlackClient 建之前先过授权状态机），撤销授权后下一次工具调用直接被拒，
+// 缺口 44 深化：Shopify / Slack 模型工具。客户端每次现建（createShopifyClientAsync /
+// createSlackClientAsync 建之前先过授权状态机），撤销授权后下一次工具调用直接被拒，
 // 不等下次启动、不走缓存——立即撤销的测试见 test-connector-tools-4446。
 async function resolveShopifyClient(ctx: ToolContext): Promise<ShopifyApiClient> {
-  const { createShopifyClient } = await import("./connectors/shopify.ts");
+  const { createShopifyClientAsync } = await import("./connectors/shopify.ts");
   const home = ctx.home ?? resolveHome();
-  return createShopifyClient(home, loadConfig(home));
+  return createShopifyClientAsync(home, loadConfig(home));
 }
 
 async function resolveSlackClient(ctx: ToolContext): Promise<SlackApiClient> {
-  const { createSlackClient } = await import("./connectors/slack.ts");
+  const { createSlackClientAsync } = await import("./connectors/slack.ts");
   const home = ctx.home ?? resolveHome();
-  return createSlackClient(home, loadConfig(home));
+  return createSlackClientAsync(home, loadConfig(home));
 }
 
 async function toolShopifyProducts(ctx: ToolContext, limit?: number, pageInfo?: string): Promise<string> {
@@ -5362,15 +5362,15 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     // 后才记（见 switch 后的补记），被拦下的写不占名额。
     let pendingGateGrant: { home: string; teamId: string; file: string } | null = null;
     if ((name === "write_file" || name === "edit_file" || name === "apply_patch") && ctx.teamId && ctx.home) {
-      const { appendWriteGateAudit, checkWriteGate, normalizeGateFile } = await import("./writeGate.ts");
+      const { appendWriteGateAuditAsync, checkWriteGateAsync, normalizeGateFile } = await import("./writeGate.ts");
       const gateFile = typeof args["path"] === "string" ? args["path"] : "";
-      const verdict = checkWriteGate(ctx.home, ctx.teamId, gateFile, ctx.soulAgent ?? "default");
+      const verdict = await checkWriteGateAsync(ctx.home, ctx.teamId, gateFile, ctx.soulAgent ?? "default");
       ctx.lastWriteGateDenial = null;
       ctx.lastWriteGateGrant = null;
       if (verdict.decision === "deny") {
         const key = normalizeGateFile(gateFile) ?? gateFile;
         ctx.lastWriteGateDenial = { file: key, holder: verdict.holder, reason: verdict.reason };
-        appendWriteGateAudit(ctx.home, { op: "denied", team_id: ctx.teamId, file: key, agent: ctx.soulAgent ?? "default", holder: verdict.holder });
+        await appendWriteGateAuditAsync(ctx.home, { op: "denied", team_id: ctx.teamId, file: key, agent: ctx.soulAgent ?? "default", holder: verdict.holder });
         return scrubSecretText(`错误：单写者门拦截：${verdict.reason}`);
       }
       if (verdict.grantOnWrite) {
@@ -5489,8 +5489,8 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     // 写被模式/审批/审查拦下时（结果是错误）不占名额、不发 granted 事件，
     // 否则被拒的写白白占租约一小时，别人写同一文件要等租约过期。
     if (pendingGateGrant !== null && !isToolErrorResult(result)) {
-      const { acquireWriteLease } = await import("./writeGate.ts");
-      const acquired = acquireWriteLease(pendingGateGrant.home, pendingGateGrant.teamId, pendingGateGrant.file, ctx.soulAgent ?? "default", ctx.soulAgent ?? "default");
+      const { acquireWriteLeaseAsync } = await import("./writeGate.ts");
+      const acquired = await acquireWriteLeaseAsync(pendingGateGrant.home, pendingGateGrant.teamId, pendingGateGrant.file, ctx.soulAgent ?? "default", ctx.soulAgent ?? "default");
       if (acquired.granted) ctx.lastWriteGateGrant = { file: pendingGateGrant.file };
     }
     // 调研报告第 1 项：Hooks 确定性钩子层（学 Claude Code）。

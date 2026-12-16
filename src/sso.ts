@@ -331,7 +331,7 @@ export async function discoverProvider(issuer: string, fetchFn?: FetchFn): Promi
   if (!normalized) throw new SsoError("issuer 必须是 https:// 开头的地址");
   const fn = fetchFn ?? (fetch as unknown as FetchFn);
   const data = await fetchJson(normalized + "/.well-known/openid-configuration", fn) as Record<string, unknown>;
-  if (data.issuer !== normalized) throw new SsoError("发现文档的 issuer 与注册的不一致（可能是冒充的发现端点），拒绝继续");
+  if (data["issuer"] !== normalized) throw new SsoError("发现文档的 issuer 与注册的不一致（可能是冒充的发现端点），拒绝继续");
   const issuerHost = new URL(normalized).hostname;
   for (const key of ["authorization_endpoint", "token_endpoint", "userinfo_endpoint"] as const) {
     if (typeof data[key] !== "string" || !(data[key] as string).startsWith("https://")) {
@@ -349,9 +349,9 @@ export async function discoverProvider(issuer: string, fetchFn?: FetchFn): Promi
   }
   return {
     issuer: normalized,
-    authorization_endpoint: data.authorization_endpoint as string,
-    token_endpoint: data.token_endpoint as string,
-    userinfo_endpoint: data.userinfo_endpoint as string,
+    authorization_endpoint: data["authorization_endpoint"] as string,
+    token_endpoint: data["token_endpoint"] as string,
+    userinfo_endpoint: data["userinfo_endpoint"] as string,
   };
 }
 
@@ -365,13 +365,13 @@ export interface SsoUserinfo {
 export async function fetchSsoUserinfo(opts: { userinfoEndpoint: string; accessToken: string; fetchFn?: FetchFn | undefined }): Promise<SsoUserinfo> {
   const fn = opts.fetchFn ?? (fetch as unknown as FetchFn);
   const data = await fetchJson(opts.userinfoEndpoint, async (url: string, init?: Record<string, unknown>) => {
-    return fn(url, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), Authorization: "Bearer " + opts.accessToken } });
+    return fn(url, { ...init, headers: { ...(init?.["headers"] as Record<string, string> | undefined), Authorization: "Bearer " + opts.accessToken } });
   }) as Record<string, unknown>;
-  if (typeof data.sub !== "string" || !data.sub) throw new SsoError("userinfo 没有返回 sub");
-  const email = normalizeEmail(data.email);
+  if (typeof data["sub"] !== "string" || !data["sub"]) throw new SsoError("userinfo 没有返回 sub");
+  const email = normalizeEmail(data["email"]);
   if (!email) throw new SsoError("userinfo 没有返回有效邮箱");
-  if (data.email_verified !== true) throw new SsoError("该 SSO 账号的邮箱尚未验证，不能用来登录");
-  return { sub: data.sub, email, ...(typeof data.name === "string" && data.name ? { name: data.name } : {}) };
+  if (data["email_verified"] !== true) throw new SsoError("该 SSO 账号的邮箱尚未验证，不能用来登录");
+  return { sub: data["sub"], email, ...(typeof data["name"] === "string" && data["name"] ? { name: data["name"] } : {}) };
 }
 
 function buildSsoAuthUrl(opts: { authorizationEndpoint: string; clientId: string; redirectUri: string; state: string; codeChallenge: string; scopes: string[] }): string {
@@ -409,8 +409,8 @@ async function exchangeSsoCode(opts: {
   );
   if (!data || typeof data !== "object") throw new SsoError("token 端点返回了无法识别的内容");
   const d = data as Record<string, unknown>;
-  if (typeof d.access_token !== "string" || !d.access_token) throw new SsoError("token 端点没有返回 access_token");
-  return d.access_token;
+  if (typeof d["access_token"] !== "string" || !d["access_token"]) throw new SsoError("token 端点没有返回 access_token");
+  return d["access_token"];
 }
 
 /**
@@ -498,10 +498,10 @@ export function parseCachedSsoClient(raw: string | null, provider: SsoProvider):
   try {
     const d = JSON.parse(raw) as Record<string, unknown>;
     if (
-      typeof d.client_id === "string" && d.client_id === provider.client_id &&
-      typeof d.client_secret === "string" && d.client_secret
+      typeof d["client_id"] === "string" && d["client_id"] === provider.client_id &&
+      typeof d["client_secret"] === "string" && d["client_secret"]
     ) {
-      return { client_id: d.client_id, client_secret: d.client_secret };
+      return { client_id: d["client_id"], client_secret: d["client_secret"] };
     }
   } catch {
     /* 损坏的客户端条目按没有处理 */
@@ -553,7 +553,7 @@ export async function handleSso(argv: string[], home: string): Promise<number> {
       process.stderr.write("密码箱不存在，先运行：nyra vault init\n");
       return null;
     }
-    const password = process.env.NYRA_VAULT_PASSWORD;
+    const password = process.env["NYRA_VAULT_PASSWORD"];
     if (!password) {
       const input = await ask("密码箱主密码：");
       if (!input) {

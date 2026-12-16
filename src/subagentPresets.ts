@@ -126,26 +126,26 @@ export function validatePresetDefinition(
     return errors;
   }
   const o = raw as Record<string, unknown>;
-  if (o.description !== undefined && typeof o.description !== "string") {
+  if (o["description"] !== undefined && typeof o["description"] !== "string") {
     errors.push(`预设 ${name} 的 description 须是字符串`);
   }
-  if (o.tools !== undefined) {
-    if (!Array.isArray(o.tools) || o.tools.some((t) => typeof t !== "string")) {
+  if (o["tools"] !== undefined) {
+    if (!Array.isArray(o["tools"]) || o["tools"].some((t) => typeof t !== "string")) {
       errors.push(`预设 ${name} 的 tools 须是字符串数组`);
     } else {
-      const unknown = (o.tools as string[]).filter((t) => !knownTools.includes(t));
+      const unknown = (o["tools"] as string[]).filter((t) => !knownTools.includes(t));
       if (unknown.length) errors.push(`预设 ${name} 的 tools 含未知工具名：${unknown.join("、")}`);
-      if ((o.tools as string[]).length === 0) errors.push(`预设 ${name} 的 tools 为空数组：想不限工具就别写 tools，想只读就用 review 预设`);
+      if ((o["tools"] as string[]).length === 0) errors.push(`预设 ${name} 的 tools 为空数组：想不限工具就别写 tools，想只读就用 review 预设`);
     }
   }
-  if (o.shellReadOnly !== undefined && typeof o.shellReadOnly !== "boolean") {
+  if (o["shellReadOnly"] !== undefined && typeof o["shellReadOnly"] !== "boolean") {
     errors.push(`预设 ${name} 的 shellReadOnly 须是布尔值`);
   }
-  if (o.model !== undefined && (typeof o.model !== "string" || !o.model.trim())) {
+  if (o["model"] !== undefined && (typeof o["model"] !== "string" || !o["model"].trim())) {
     errors.push(`预设 ${name} 的 model 须是非空字符串`);
   }
-  if (o.maxTurns !== undefined) {
-    if (typeof o.maxTurns !== "number" || !Number.isInteger(o.maxTurns) || o.maxTurns < 1 || o.maxTurns > 12) {
+  if (o["maxTurns"] !== undefined) {
+    if (typeof o["maxTurns"] !== "number" || !Number.isInteger(o["maxTurns"]) || o["maxTurns"] < 1 || o["maxTurns"] > 12) {
       errors.push(`预设 ${name} 的 maxTurns 须是 1–12 的整数`);
     }
   }
@@ -155,11 +155,11 @@ export function validatePresetDefinition(
 /** 把 raw 归一化成 SubagentPreset（调用方须先调 validatePresetDefinition）。 */
 export function normalizePreset(name: string, raw: Record<string, unknown>): SubagentPreset {
   const p: SubagentPreset = { name };
-  if (typeof raw.description === "string" && raw.description.trim()) p.description = raw.description.trim();
-  if (Array.isArray(raw.tools)) p.tools = (raw.tools as unknown[]).map((t) => String(t)).filter(Boolean);
-  if (typeof raw.shellReadOnly === "boolean") p.shellReadOnly = raw.shellReadOnly;
-  if (typeof raw.model === "string" && raw.model.trim()) p.model = raw.model.trim();
-  if (typeof raw.maxTurns === "number" && Number.isInteger(raw.maxTurns)) p.maxTurns = raw.maxTurns;
+  if (typeof raw["description"] === "string" && raw["description"].trim()) p.description = raw["description"].trim();
+  if (Array.isArray(raw["tools"])) p.tools = (raw["tools"] as unknown[]).map((t) => String(t)).filter(Boolean);
+  if (typeof raw["shellReadOnly"] === "boolean") p.shellReadOnly = raw["shellReadOnly"];
+  if (typeof raw["model"] === "string" && raw["model"].trim()) p.model = raw["model"].trim();
+  if (typeof raw["maxTurns"] === "number" && Number.isInteger(raw["maxTurns"])) p.maxTurns = raw["maxTurns"];
   return p;
 }
 
@@ -181,14 +181,14 @@ export function loadPresetFile(path: string, knownTools: readonly string[]): Pre
       throw new Error("顶层不是对象");
     }
     const o = parsed as Record<string, unknown>;
-    if (o.defaultPreset !== undefined && o.defaultPreset !== null) {
-      if (typeof o.defaultPreset === "string" && PRESET_NAME_RE.test(o.defaultPreset)) {
-        data.defaultPreset = o.defaultPreset;
+    if (o["defaultPreset"] !== undefined && o["defaultPreset"] !== null) {
+      if (typeof o["defaultPreset"] === "string" && PRESET_NAME_RE.test(o["defaultPreset"])) {
+        data.defaultPreset = o["defaultPreset"];
       } else {
-        data.errors.push(`预设文件的 defaultPreset 非法，已忽略：${String(o.defaultPreset)}`);
+        data.errors.push(`预设文件的 defaultPreset 非法，已忽略：${String(o["defaultPreset"])}`);
       }
     }
-    const presets = o.presets;
+    const presets = o["presets"];
     if (presets !== undefined) {
       if (!presets || typeof presets !== "object" || Array.isArray(presets)) {
         data.errors.push("预设文件的 presets 不是对象，已忽略整节");

@@ -244,7 +244,7 @@ export function loadStyleProfile(home: string | undefined, channel: string): Sty
   }
   if (!data || typeof data !== "object") throw new StyleError(`文风画像损坏：${target} 内容不是对象`);
   const p = data as Record<string, unknown>;
-  if (p.version !== 1 || p.channel !== validateChannel(channel)) {
+  if (p["version"] !== 1 || p["channel"] !== validateChannel(channel)) {
     throw new StyleError(`文风画像损坏：${target} 的 version/channel 与文件名不符`);
   }
   for (const field of ["tone", "length", "greeting", "signoff", "punctuation", "abbreviations", "source"] as const) {
@@ -252,23 +252,23 @@ export function loadStyleProfile(home: string | undefined, channel: string): Sty
       throw new StyleError(`文风画像损坏：${target} 缺字段 ${field}`);
     }
   }
-  if (!["正式", "随意", "中性"].includes(p.tone as string) || !["短", "中", "长"].includes(p.length as string)) {
+  if (!["正式", "随意", "中性"].includes(p["tone"] as string) || !["短", "中", "长"].includes(p["length"] as string)) {
     throw new StyleError(`文风画像损坏：${target} 的 tone/length 取值不在允许范围`);
   }
   return {
     version: 1,
-    channel: p.channel as string,
-    tone: p.tone as StyleProfile["tone"],
-    length: p.length as StyleProfile["length"],
-    typical_chars: typeof p.typical_chars === "number" ? p.typical_chars : 0,
-    greeting: p.greeting as string,
-    signoff: p.signoff as string,
-    punctuation: p.punctuation as string,
-    abbreviations: p.abbreviations as string,
-    notes: typeof p.notes === "string" ? p.notes : "",
-    sample_count: typeof p.sample_count === "number" ? p.sample_count : 0,
-    learned_at: typeof p.learned_at === "string" ? p.learned_at : "",
-    source: p.source as string,
+    channel: p["channel"] as string,
+    tone: p["tone"] as StyleProfile["tone"],
+    length: p["length"] as StyleProfile["length"],
+    typical_chars: typeof p["typical_chars"] === "number" ? p["typical_chars"] : 0,
+    greeting: p["greeting"] as string,
+    signoff: p["signoff"] as string,
+    punctuation: p["punctuation"] as string,
+    abbreviations: p["abbreviations"] as string,
+    notes: typeof p["notes"] === "string" ? p["notes"] : "",
+    sample_count: typeof p["sample_count"] === "number" ? p["sample_count"] : 0,
+    learned_at: typeof p["learned_at"] === "string" ? p["learned_at"] : "",
+    source: p["source"] as string,
   };
 }
 

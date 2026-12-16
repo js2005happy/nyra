@@ -23,6 +23,7 @@
 // reviewQueue 的 VerificationStatus 类型（type-only，编译期抹掉，无循环）。
 // 事件字段见 runs.ts 的 verifier_verdict / verifier_rework。
 import { existsSync } from "node:fs";
+import { access as accessAsync } from "node:fs/promises";
 import { AgentGateBusyError, type GateClass } from "./agentGate.ts";
 import { join } from "node:path";
 import { loadConfig, resolveHome, resolveProvider, saveConfig } from "./config.ts";
@@ -102,14 +103,14 @@ function trunc(s: string, n: number): string {
 
 /** 读 config.json 里的 verifier 一节（缺文件时默认关闭）。 */
 export function verifierConfig(config: Record<string, unknown>): VerifierConfig {
-  const raw = (config.verifier ?? {}) as Record<string, unknown>;
+  const raw = (config["verifier"] ?? {}) as Record<string, unknown>;
   return {
-    enabled: raw.enabled === true,
-    provider: typeof raw.provider === "string" && raw.provider.trim() ? raw.provider.trim() : null,
-    model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : null,
-    rework: raw.rework === true,
-    rules: Array.isArray(raw.rules)
-      ? raw.rules.filter((r): r is string => typeof r === "string").map((r) => r.trim()).filter(Boolean)
+    enabled: raw["enabled"] === true,
+    provider: typeof raw["provider"] === "string" && raw["provider"].trim() ? raw["provider"].trim() : null,
+    model: typeof raw["model"] === "string" && raw["model"].trim() ? raw["model"].trim() : null,
+    rework: raw["rework"] === true,
+    rules: Array.isArray(raw["rules"])
+      ? raw["rules"].filter((r): r is string => typeof r === "string").map((r) => r.trim()).filter(Boolean)
       : [],
   };
 }
@@ -205,8 +206,44 @@ function isUiFile(f: string): boolean {
  * 注意：spentUsd 为 null（未计价）不是失败——不编花费数字，只在 detail 里注明。
  * DSH-5b 的两条诚实交付检查是启发式文本判定：只核对标题/摘要里的说法，
  * 不验截图像素真假（像素真假靠模型复核与人）；误判时用 add-rule 覆盖或人工批。
+ * @deprecated 第 92 批登记：async 路径改用 runDeterministicChecksAsync；
+ * 同步版保留兼容（同步调用方未切，登记残余）。
  */
 export function runDeterministicChecks(input: VerifierInput): VerifierCheck[] {
+  return deterministicChecksCore(input, (p) => existsSync(p));
+}
+
+/**
+ * runDeterministicChecks 的 async 等价（第 92 批，为 checkers 的
+ * runCheckerAsync 补原语）：改动文件存在性先用 fs/promises 并行
+ * 核对，再走与同步版同一判定核心，文案/fail-closed 逐字一致。
+ */
+export async function runDeterministicChecksAsync(input: VerifierInput): Promise<VerifierCheck[]> {
+  const changed = input.changedFiles.filter((f) => typeof f === "string" && f.trim());
+  const base = input.worktreePath ?? input.workdir;
+  const present = new Map<string, boolean>();
+  if (base && changed.length) {
+    await Promise.all(changed.map(async (f) => {
+      try {
+        await accessAsync(join(base, f));
+        present.set(f, true);
+      } catch {
+        present.set(f, false);
+      }
+    }));
+  }
+  return deterministicChecksCore(input, (p) => {
+    // core 只以 join(base, f) 形式问存在性；按相对路径回查预核结果。
+    if (!base) return false;
+    for (const f of changed) if (join(base, f) === p) return present.get(f) ?? false;
+    return false;
+  });
+}
+
+/** 确定性检查判定核心（第 92 批抽出，同步/async 双生共用）：文件
+ * 存在性由双生各自核对（existsSync / fs/promises 预核），其余判定
+ * 与 detail 文案逐字不变。 */
+function deterministicChecksCore(input: VerifierInput, fileExists: (path: string) => boolean): VerifierCheck[] {
   const changed = input.changedFiles.filter((f) => typeof f === "string" && f.trim());
   const diff = typeof input.diffStat === "string" ? input.diffStat.trim() : "";
   const base = input.worktreePath ?? input.workdir;
@@ -229,7 +266,7 @@ export function runDeterministicChecks(input: VerifierInput): VerifierCheck[] {
       detail: "既无 worktree 也无工作目录，改动文件无处核对",
     });
   } else {
-    const missing = changed.filter((f) => !existsSync(join(base, f)));
+    const missing = changed.filter((f) => !fileExists(join(base, f)));
     checks.push({
       id: "files-exist",
       label: "改动文件都存在",

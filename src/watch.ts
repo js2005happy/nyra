@@ -122,11 +122,11 @@ export interface WatchSettings {
 
 /** 与 resolveReconcilerSettings 同款口径：逐字段校验，非法回默认。 */
 export function resolveWatchSettings(config: Record<string, unknown>): WatchSettings {
-  const raw = (config.watch ?? {}) as Record<string, unknown>;
-  const interval = raw.default_interval_seconds;
+  const raw = (config["watch"] ?? {}) as Record<string, unknown>;
+  const interval = raw["default_interval_seconds"];
   const defaultIntervalSeconds = typeof interval === "number" && Number.isInteger(interval) && interval >= 60 && interval <= 86400
     ? interval : DEFAULT_WATCH_INTERVAL_SECONDS;
-  return { enabled: raw.enabled === true, defaultIntervalSeconds };
+  return { enabled: raw["enabled"] === true, defaultIntervalSeconds };
 }
 
 export function watchesPath(home: string): string {
@@ -272,26 +272,26 @@ export function validateDownloadDest(dest: string): void {
 
 /** 立监测时的校验（id 不重复由调用方查账本）。 */
 export function validateWatch(input: Record<string, unknown>): Watch {
-const id = String(input.id?? "").trim();
+const id = String(input["id"]?? "").trim();
 if (!WATCH_ID_RE.test(id)) throw new WatchError("--id 只认小写字母/数字开头、小写字母/数字/_/-、最长 32 字");
-const label = String(input.label?? "").trim();
+const label = String(input["label"]?? "").trim();
 if (!label || label.length > 100) throw new WatchError("--label 不能为空且不超过 100 字");
-const kind = input.kind as string;
+const kind = input["kind"] as string;
 if (kind!== "url" && kind!== "file") throw new WatchError("监测类型只认 url 或 file");
-const target = String(input.target?? "").trim();
+const target = String(input["target"]?? "").trim();
 if (!target) throw new WatchError("监测目标不能为空");
 if (kind === "url" &&!target.startsWith("http://") &&!target.startsWith("https://")) {
 throw new WatchError("url 监测只认 http:// 或 https:// 开头的地址");
 }
-const interval = input.intervalSeconds;
+const interval = input["intervalSeconds"];
 const intervalSeconds = typeof interval === "number" && Number.isInteger(interval) && interval >= 60 && interval <= 86400
 ? interval: DEFAULT_WATCH_INTERVAL_SECONDS;
-const condition = input.condition as WatchCondition?? { kind: "any", arg: ""};
+const condition = input["condition"] as WatchCondition?? { kind: "any", arg: ""};
 if (condition.kind!== "any" && condition.kind!== "contains") throw new WatchError("触发条件只认 any 或 contains");
 if (condition.kind === "contains" && (!condition.arg.trim() || condition.arg.length > 200)) {
 throw new WatchError("contains 条件须跟 1–200 字的子串");
 }
-const action = input.action as WatchAction?? { kind: "report", arg: ""};
+const action = input["action"] as WatchAction?? { kind: "report", arg: ""};
 if (!["report", "enqueue-task", "download"].includes(action.kind)) throw new WatchError("动作只认 report、enqueue-task、download");
 if (action.kind === "enqueue-task" && (!action.arg.trim() || action.arg.length > 8000)) {
 throw new WatchError("enqueue-task 动作须跟 1–8000 字的任务");
@@ -299,7 +299,7 @@ throw new WatchError("enqueue-task 动作须跟 1–8000 字的任务");
 if (action.kind === "download") validateDownloadDest(action.arg);
 return {
 id, label, kind, target, intervalSeconds,
-enabled: input.enabled!== false,
+enabled: input["enabled"]!== false,
 condition, action,
 createdAt: nowIso(), lastCheckAt: null, lastHash: null, lastStatus: null,
 pendingAction: null,

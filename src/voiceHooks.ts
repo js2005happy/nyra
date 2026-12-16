@@ -159,14 +159,14 @@ export function readVoiceHookConfig(home: string): VoiceHookConfig {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_VOICE_HOOK_CONFIG, hooks: {} };
   const o = raw as Record<string, unknown>;
   const hooksOut: Record<string, boolean> = {};
-  if (o.hooks && typeof o.hooks === "object") {
-    for (const [k, v] of Object.entries(o.hooks as Record<string, unknown>)) {
+  if (o["hooks"] && typeof o["hooks"] === "object") {
+    for (const [k, v] of Object.entries(o["hooks"] as Record<string, unknown>)) {
       if (typeof v === "boolean") hooksOut[k] = v;
     }
   }
   return {
     version: 1,
-    enabled: o.enabled === false ? false : true,
+    enabled: o["enabled"] === false ? false : true,
     hooks: hooksOut,
   };
 }

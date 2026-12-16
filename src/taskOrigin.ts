@@ -17,6 +17,10 @@
 // 本该是 peer 的任务洗白成 local 直接执行。派发那一侧在 addTask
 // 时一定会写，写失败直接让派发报错，不静默丢来源。
 import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import {
+  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  open as openAsync, readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import type { TaskOrigin } from "./contentLabels.ts";
@@ -55,12 +59,11 @@ function loadTaskOrigins(home: string | null | undefined): TaskOriginStore {
     backupCorrupt(path);
     throw new TaskOriginError("任务来源账本损坏，已备份，请检查后恢复");
   }
-  if (!raw || typeof raw !== "object" || (raw as TaskOriginStore).version !== 1 ||
-    !((raw as TaskOriginStore).origins) || typeof (raw as TaskOriginStore).origins !== "object") {
+  if (!isTaskOriginStore(raw)) {
     backupCorrupt(path);
     throw new TaskOriginError("任务来源账本格式无效，已备份");
   }
-  return raw as TaskOriginStore;
+  return raw;
 }
 
 function saveTaskOrigins(home: string | null | undefined, store: TaskOriginStore): void {
@@ -76,15 +79,80 @@ function saveTaskOrigins(home: string | null | undefined, store: TaskOriginStore
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
-/** 记一次任务的来源（run_id → origin）。条目超过上限时删最旧的。 */
-export function markTaskOrigin(home: string | null | undefined, runId: string, origin: TaskOrigin): void {
-  const store = loadTaskOrigins(home);
+/** 来源账本形状校验核（第 91 批同步/async 共用）。 */
+function isTaskOriginStore(raw: unknown): raw is TaskOriginStore {
+  return !!raw && typeof raw === "object" && (raw as TaskOriginStore).version === 1 &&
+    !!((raw as TaskOriginStore).origins) && typeof (raw as TaskOriginStore).origins === "object";
+}
+
+/** 记来源的变更核（第 91 批同步/async 共用）：写入 + 超上限删最旧。 */
+function applyMarkTaskOrigin(store: TaskOriginStore, runId: string, origin: TaskOrigin): void {
   store.origins[runId] = origin;
   const keys = Object.keys(store.origins);
   if (keys.length > TASK_ORIGINS_MAX_ENTRIES) {
     for (const k of keys.slice(0, keys.length - TASK_ORIGINS_MAX_ENTRIES)) delete store.origins[k];
   }
+}
+
+/**
+ * 记一次任务的来源（run_id → origin）。条目超过上限时删最旧的。
+ * @deprecated 第 91 批登记：async 路径改用 markTaskOriginAsync；同步版保留兼容。
+ */
+export function markTaskOrigin(home: string | null | undefined, runId: string, origin: TaskOrigin): void {
+  const store = loadTaskOrigins(home);
+  applyMarkTaskOrigin(store, runId, origin);
   saveTaskOrigins(home, store);
+}
+
+async function backupCorruptAsync(path: string): Promise<void> {
+  try { await copyFileAsync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+}
+
+async function loadTaskOriginsAsync(home: string | null | undefined): Promise<TaskOriginStore> {
+  const path = taskOriginsPath(home);
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) throw new TaskOriginError("任务来源账本不能是符号链接");
+  } catch (err) {
+    if (err instanceof TaskOriginError) throw err;
+    return { version: 1, origins: {} };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch {
+    await backupCorruptAsync(path);
+    throw new TaskOriginError("任务来源账本损坏，已备份，请检查后恢复");
+  }
+  if (!isTaskOriginStore(raw)) {
+    await backupCorruptAsync(path);
+    throw new TaskOriginError("任务来源账本格式无效，已备份");
+  }
+  return raw;
+}
+
+async function saveTaskOriginsAsync(home: string | null | undefined, store: TaskOriginStore): Promise<void> {
+  const path = taskOriginsPath(home);
+  await mkdirAsync(dirname(path), { recursive: true });
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) throw new TaskOriginError("任务来源账本不能是符号链接");
+  } catch (err) {
+    if (err instanceof TaskOriginError) throw err;
+    /* 不存在：正常首写 */
+  }
+  const tmp = join(dirname(path), `.task-origins-${process.pid}-${Date.now()}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(store, null, 2), "utf-8");
+  } finally { await fh.close(); }
+  await renameAsync(tmp, path);
+  try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
+}
+
+/** markTaskOrigin 的 async 等价（第 91 批）：文案/损坏备份/软链拒绝逐字一致。 */
+export async function markTaskOriginAsync(home: string | null | undefined, runId: string, origin: TaskOrigin): Promise<void> {
+  const store = await loadTaskOriginsAsync(home);
+  applyMarkTaskOrigin(store, runId, origin);
+  await saveTaskOriginsAsync(home, store);
 }
 
 /**
@@ -131,7 +199,7 @@ export function sessionOriginFromMessages(
   if (sessionId.startsWith("a2a-")) return "peer";
   if (messages) {
     for (const m of messages) {
-      if (m.role === "user" && m.origin === "peer") return "peer";
+      if (m["role"] === "user" && m["origin"] === "peer") return "peer";
     }
   }
   return "local";
@@ -167,8 +235,8 @@ export function buildSessionOriginMap(home: string | null | undefined): Map<stri
         const statePath = join(root, name, "state.json");
         if (!existsSync(statePath) || lstatSync(statePath).isSymbolicLink()) continue;
         const state = JSON.parse(readFileSync(statePath, "utf-8")) as Record<string, unknown>;
-        const sessionId = typeof state.session_id === "string" ? state.session_id : null;
-        const runId = typeof state.run_id === "string" ? state.run_id : name;
+        const sessionId = typeof state["session_id"] === "string" ? state["session_id"] : null;
+        const runId = typeof state["run_id"] === "string" ? state["run_id"] : name;
         if (!sessionId) continue;
         const recorded = store?.origins[runId];
         const origin: TaskOrigin = ledgerCorrupt || (recorded !== undefined && recorded !== "local")

@@ -134,8 +134,8 @@ export function buildVerdict(input: VerdictInput): Verdict {
   // ---- 历史表现侧（运行状态）----
   const counts = input.runStatusCounts ?? null;
   if (counts) {
-    const verified = counts.verified ?? 0;
-    const failed = (counts.failed ?? 0) + (counts.verify_failed ?? 0);
+    const verified = counts["verified"] ?? 0;
+    const failed = (counts["failed"] ?? 0) + (counts["verify_failed"] ?? 0);
     const total = Object.values(counts).reduce((a, b) => a + b, 0);
     if (total > 0) {
       reasons.push(`历史 ${total} 次运行：已验证 ${verified}、失败 ${failed}`);
@@ -261,8 +261,8 @@ export function buildRunVerdict(input: RunVerdictInput): Verdict {
 
   const status = String(input.status ?? "");
   const vr = input.verify_result ?? {};
-  const exitCode = typeof vr.exit_code === "number" ? (vr.exit_code as number) : null;
-  const passed = typeof vr.passed === "boolean" ? (vr.passed as boolean) : null;
+  const exitCode = typeof vr["exit_code"] === "number" ? (vr["exit_code"] as number) : null;
+  const passed = typeof vr["passed"] === "boolean" ? (vr["passed"] as boolean) : null;
   const files = Array.isArray(input.changed_files) ? input.changed_files : [];
   const cost = runTotal(input);
   const del = typeof input.delegate_spent_usd === "number" && input.delegate_spent_usd > 0 ? input.delegate_spent_usd : null;

@@ -15,7 +15,7 @@ export const VERSION = "0.5.15";
  */
 export function resolveHome(homeOverride?: string): string {
   // 只认 NYRA_HOME，旧 env 不再绕过（第四份审计 P0）。
-  const fromEnv = homeOverride || process.env.NYRA_HOME;
+  const fromEnv = homeOverride || process.env["NYRA_HOME"];
   if (fromEnv) return fromEnv;
   return join(homedir(), ".nyra");
 }

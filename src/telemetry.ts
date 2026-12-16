@@ -59,11 +59,11 @@ export function loadTelemetryConfig(home: string): TelemetryConfig {
     const raw = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaults;
     return {
-      enabled: typeof raw.enabled === "boolean" ? raw.enabled : defaults.enabled,
-      otlpEnabled: typeof raw.otlpEnabled === "boolean" ? raw.otlpEnabled : defaults.otlpEnabled,
-      otlpEndpoint: typeof raw.otlpEndpoint === "string" ? raw.otlpEndpoint : defaults.otlpEndpoint,
-      maxSpanFileBytes: typeof raw.maxSpanFileBytes === "number" && raw.maxSpanFileBytes > 0
-        ? Math.floor(raw.maxSpanFileBytes)
+      enabled: typeof raw["enabled"] === "boolean" ? raw["enabled"] : defaults.enabled,
+      otlpEnabled: typeof raw["otlpEnabled"] === "boolean" ? raw["otlpEnabled"] : defaults.otlpEnabled,
+      otlpEndpoint: typeof raw["otlpEndpoint"] === "string" ? raw["otlpEndpoint"] : defaults.otlpEndpoint,
+      maxSpanFileBytes: typeof raw["maxSpanFileBytes"] === "number" && raw["maxSpanFileBytes"] > 0
+        ? Math.floor(raw["maxSpanFileBytes"])
         : defaults.maxSpanFileBytes,
     };
   } catch {

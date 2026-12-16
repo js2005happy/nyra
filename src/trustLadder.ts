@@ -35,16 +35,21 @@ import {
   closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync,
   openSync, readFileSync, renameSync, writeSync,
 } from "node:fs";
+import {
+  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  open as openAsync, readFile as readFileAsync, rename as renameAsync,
+  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { resolveHome, loadConfig } from "./config.ts";
+import { resolveHome, loadConfig, loadConfigAsync } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { businessActionForTool, type BusinessAction } from "./businessRedlines.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
-import { withFileLock } from "./fileLock.ts";
+import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "./resourceLimits.ts";
+import { FileLockError, isPidAlive, withFileLock } from "./fileLock.ts";
 
 export class TrustLadderError extends Error {}
 
@@ -100,11 +105,11 @@ export interface TrustLadderSettings {
 
 /** 从 config（已加载的 config.json 内容）解析阶梯参数；非法值回默认值。 */
 export function resolveTrustLadderSettings(config: Record<string, unknown>): TrustLadderSettings {
-  const raw = (config.trust_ladder ?? {}) as Record<string, unknown>;
-  const n = raw.required_successes;
+  const raw = (config["trust_ladder"] ?? {}) as Record<string, unknown>;
+  const n = raw["required_successes"];
   const requiredSuccesses = typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 20
     ? n : DEFAULT_REQUIRED_SUCCESSES;
-  const r = raw.spot_check_rate;
+  const r = raw["spot_check_rate"];
   const spotCheckRate = typeof r === "number" && Number.isFinite(r) && r >= 0 && r <= 0.5
     ? r : DEFAULT_SPOT_CHECK_RATE;
   return { requiredSuccesses, spotCheckRate };
@@ -290,6 +295,8 @@ export interface RecordEvidenceResult {
 /**
  * 记一条验证证据。成功：没被抽查就本级计数 +1；被抽查就挂起待复核（不计数）。
  * 违规：本级计数清零、违规总数 +1。note 只记元数据，不记原文，超 200 字截断。
+ * @deprecated 第 92 批登记：async 路径改用 recordEvidenceAsync；同步版
+ * 保留兼容（同步调用方未切，登记残余）。
  */
 export function recordEvidence(
   home: string, kind: TrustKind, id: string,
@@ -297,15 +304,21 @@ export function recordEvidence(
 ): RecordEvidenceResult {
   return withFileLock(home, "trust-ladder", () => recordEvidenceLocked(home, kind, id, outcome, opts), { label: "信任阶梯账本" });
 }
-function recordEvidenceLocked(
-  home: string, kind: TrustKind, id: string,
-  outcome: "success" | "violation", opts: RecordEvidenceOpts = {},
-): RecordEvidenceResult {
-  validateSubjectId(kind, id);
-  const store = loadTrustStore(home);
+
+/** 记证据主体判定（第 92 批抽出，双生共用）：主体须已登记，文案
+ * 逐字不变（id 校验在读账本之前、配置读取在主体判定之后，同旧版）。 */
+function assertEvidenceSubject(store: TrustStore, kind: TrustKind, id: string): TrustSubject {
   const subject = store.subjects[subjectKey(kind, id)];
   if (!subject) throw new TrustLadderError(`${kind} ${id} 还没登记在信任阶梯里（先 nyra trust register 登记，默认只读起步）`);
-  const settings = resolveTrustLadderSettings(loadConfig(home));
+  return subject;
+}
+
+/** 记证据变更核心（第 92 批抽出，双生共用）：抽查判定、证据入账、
+ * 计数口径逐字不变；落盘/审计/镜像由双生各自走同步/async 面。 */
+function recordEvidenceCore(
+  subject: TrustSubject, outcome: "success" | "violation",
+  opts: RecordEvidenceOpts, settings: TrustLadderSettings,
+): RecordEvidenceResult {
   const random = opts.random ?? Math.random;
   const spotChecked = outcome === "success" && settings.spotCheckRate > 0 && random() < settings.spotCheckRate;
   const evidence: TrustEvidence = {
@@ -329,6 +342,18 @@ function recordEvidenceLocked(
   } else if (!spotChecked) {
     subject.successes_at_level += 1;
   }
+  return { subject, evidence, spotChecked };
+}
+
+function recordEvidenceLocked(
+  home: string, kind: TrustKind, id: string,
+  outcome: "success" | "violation", opts: RecordEvidenceOpts = {},
+): RecordEvidenceResult {
+  validateSubjectId(kind, id);
+  const store = loadTrustStore(home);
+  const subject = assertEvidenceSubject(store, kind, id);
+  const settings = resolveTrustLadderSettings(loadConfig(home));
+  const { evidence, spotChecked } = recordEvidenceCore(subject, outcome, opts, settings);
   saveTrustStore(home, store);
   appendTrustLadderAudit(home, { action: "trust_evidence_recorded", kind, subject_id: id, evidence_id: evidence.id, outcome, spot_check: spotChecked, by: opts.by ?? null });
   mirrorEvent(home, opts.runId, "trust_evidence_recorded", { kind, subject_id: id, evidence_id: evidence.id, outcome });
@@ -337,6 +362,249 @@ function recordEvidenceLocked(
     mirrorEvent(home, opts.runId, "trust_spot_check_flagged", { kind, subject_id: id, evidence_id: evidence.id });
   }
   return { subject, evidence, spotChecked };
+}
+
+// ---- 第 92 批：recordEvidence async 双生（91 批 handover 登记残余收口） ----
+// 账本读写/审计/事件镜像/配置读取走 fs/promises 与既有 Async 面；
+// 临界区与同步版同一把目录锁（.trust-ladder.lock，owner/stale/超时
+// 文案逐字一致，等待走定时器不阻塞事件循环）；判定核心与同步版
+// 共用，文案/fail-closed 口径逐字一致。残余：scheduleCoalescedFsync
+// 仍同步登记（与 handover/writeGate async 面同口径）；信任阶梯其余
+// 函数（register/review/promote/demote/门）尚无 async 双生，登记残余。
+
+async function backupCorruptAsync(path: string): Promise<void> {
+  try {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    await copyFileAsync(path, `${path}.corrupt-${stamp}`);
+  } catch { /* ignore */ }
+}
+
+/** loadTrustStore 的 async 等价（第 92 批）：符号链接拒绝、损坏先
+ * 备份再抛错口径与同步版逐字一致，IO 走 fs/promises。 */
+export async function loadTrustStoreAsync(home: string): Promise<TrustStore> {
+  const path = join(resolveHome(home), TRUST_LADDER_FILE);
+  let st;
+  try {
+    st = await lstatAsync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, subjects: {} };
+    throw err;
+  }
+  if (st.isSymbolicLink()) throw new TrustLadderError(`${TRUST_LADDER_FILE} 不能是符号链接`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch {
+    await backupCorruptAsync(path);
+    throw new TrustLadderError(`${TRUST_LADDER_FILE} 损坏，已备份，请检查后恢复`);
+  }
+  if (!isTrustStore(raw)) {
+    await backupCorruptAsync(path);
+    throw new TrustLadderError(`${TRUST_LADDER_FILE} 格式无效，已备份`);
+  }
+  return raw;
+}
+
+/** saveJsonAtomic 的 async 等价（第 92 批）：原子写 0600、符号链接
+ * 拒绝口径同同步版。 */
+async function saveJsonAtomicAsync(home: string, file: string, data: unknown): Promise<void> {
+  const path = join(resolveHome(home), file);
+  await mkdirAsync(dirname(path), { recursive: true });
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) {
+      throw new TrustLadderError(`${file} 不能是符号链接`);
+    }
+  } catch (err) {
+    if (err instanceof TrustLadderError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  const tmp = join(dirname(path), `.${file}-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2) + "\n", "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  await renameAsync(tmp, path);
+}
+
+async function saveTrustStoreAsync(home: string, store: TrustStore): Promise<void> {
+  await saveJsonAtomicAsync(home, TRUST_LADDER_FILE, store);
+}
+
+/** appendTrustLadderAudit 的 async 等价（第 92 批）：append-only
+ * jsonl 0600、分段轮转走 Async 面；写失败不抛错返回 false 口径同
+ * 同步版（scheduleCoalescedFsync 仍同步登记，见本节残余）。 */
+export async function appendTrustLadderAuditAsync(
+  home: string, entry: Record<string, unknown>,
+): Promise<boolean> {
+  try {
+    const path = join(resolveHome(home), TRUST_LADDER_AUDIT_FILE);
+    await mkdirAsync(dirname(path), { recursive: true });
+    try {
+      if ((await lstatAsync(path)).isSymbolicLink()) { warnAuditWriteFailure("trust-ladder-audit.jsonl"); return false; }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+    await rotateLedgerIfNeededAsync(path);
+    const fh = await openAsync(path, "a", 0o600);
+    try {
+      await fh.appendFile(JSON.stringify({ at: nowIso(), ...entry }) + "\n", "utf-8");
+    } finally {
+      await fh.close();
+    }
+    scheduleCoalescedFsync(path);
+    return true;
+  } catch (err) {
+    warnAuditWriteFailure("trust-ladder-audit.jsonl", err);
+    return false;
+  }
+}
+
+/** mirrorEvent 的 async 等价（第 92 批）：运行事件镜像走 RunStore
+ * async 面，目录探测顺序（tasks 优先）同同步版。 */
+async function mirrorEventAsync(
+  home: string, runId: string | null | undefined,
+  type: string, fields: Record<string, unknown>,
+): Promise<void> {
+  if (!runId) return;
+  for (const dir of ["tasks", "runs"]) {
+    try {
+      const store = new RunStore(join(home, dir));
+      await store.loadAsync(runId);
+      await store.appendEventAsync(runId, type, fields);
+      return;
+    } catch { /* 该目录下没有这个运行，换下一个目录试 */ }
+  }
+}
+
+async function readTrustLockOwnerAsync(
+  dir: string,
+): Promise<{ pid: number; createdAt: number; token: string } | null> {
+  try {
+    const raw = JSON.parse(await readFileAsync(join(dir, "owner.json"), "utf-8")) as Partial<{ pid: number; createdAt: number; token: string }>;
+    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
+    return { pid: raw.pid, createdAt: raw.createdAt, token: typeof raw.token === "string" ? raw.token : "" };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 拿信任账本锁（async 版，第 92 批）：与同步版同一把目录锁
+ * （.trust-ladder.lock，语义同 fileLock.acquireFileLock、等待走
+ * 定时器不阻塞事件循环）；返回 async 释放函数。同步/async 写者
+ * 跨进程互斥，降级不被旧快照覆盖复活口径不变。
+ */
+async function acquireTrustLockAsync(home: string): Promise<() => Promise<void>> {
+  const base = resolveHome(home);
+  await mkdirAsync(base, { recursive: true });
+  const dir = join(base, ".trust-ladder.lock");
+  const me = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
+  const timeoutMs = 10_000;
+  const staleMs = 30_000;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      await mkdirAsync(dir);
+      try {
+        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
+      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        const grave = `${dir}.rel-${process.pid}-${me.token}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          return; // 锁已被回收/不存在，无事可做
+        }
+        const cur = await readTrustLockOwnerAsync(grave);
+        if (cur && cur.pid === me.pid && cur.token === me.token) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const owner = await readTrustLockOwnerAsync(dir);
+      let ageMs = owner ? Date.now() - owner.createdAt : 0;
+      if (!owner) {
+        try { ageMs = Date.now() - (await statAsync(dir)).mtimeMs; } catch { ageMs = 0; }
+      }
+      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
+        (owner === null && ageMs > staleMs);
+      if (stale) {
+        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          continue;
+        }
+        const cur = await readTrustLockOwnerAsync(grave);
+        let curAgeMs = cur ? Date.now() - cur.createdAt : 0;
+        if (!cur) {
+          try { curAgeMs = Date.now() - (await statAsync(grave)).mtimeMs; } catch { curAgeMs = 0; }
+        }
+        const stillStale = (cur !== null && (!isPidAlive(cur.pid) || Date.now() - cur.createdAt > staleMs)) ||
+          (cur === null && curAgeMs > staleMs);
+        if (stillStale) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new FileLockError(`信任阶梯账本正被另一进程占用（.trust-ladder.lock），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+}
+
+async function withTrustLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  const release = await acquireTrustLockAsync(home);
+  try {
+    return await fn();
+  } finally {
+    await release();
+  }
+}
+
+/**
+ * recordEvidence 的 async 等价（第 92 批）：判定核心与同步版共用，
+ * 账本/审计/镜像/配置走 Async 面，临界区同一把目录锁，文案与
+ * fail-closed（未登记抛错、抽查挂起、违规清零）逐字一致。
+ */
+export async function recordEvidenceAsync(
+  home: string, kind: TrustKind, id: string,
+  outcome: "success" | "violation", opts: RecordEvidenceOpts = {},
+): Promise<RecordEvidenceResult> {
+  return withTrustLockAsync(home, async () => {
+    validateSubjectId(kind, id);
+    const store = await loadTrustStoreAsync(home);
+    const subject = assertEvidenceSubject(store, kind, id);
+    const settings = resolveTrustLadderSettings(await loadConfigAsync(home));
+    const { evidence, spotChecked } = recordEvidenceCore(subject, outcome, opts, settings);
+    await saveTrustStoreAsync(home, store);
+    await appendTrustLadderAuditAsync(home, { action: "trust_evidence_recorded", kind, subject_id: id, evidence_id: evidence.id, outcome, spot_check: spotChecked, by: opts.by ?? null });
+    await mirrorEventAsync(home, opts.runId, "trust_evidence_recorded", { kind, subject_id: id, evidence_id: evidence.id, outcome });
+    if (spotChecked) {
+      await appendTrustLadderAuditAsync(home, { action: "trust_spot_check_flagged", kind, subject_id: id, evidence_id: evidence.id });
+      await mirrorEventAsync(home, opts.runId, "trust_spot_check_flagged", { kind, subject_id: id, evidence_id: evidence.id });
+    }
+    return { subject, evidence, spotChecked };
+  });
 }
 
 /** 复核一条被抽查的证据：通过才计入升级计数；驳回按一次违规算。 */

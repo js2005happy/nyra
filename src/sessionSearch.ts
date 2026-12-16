@@ -111,9 +111,9 @@ export async function assertSessionAdmitted(home: string, sessionId: string): Pr
     (m) => m.kind === "friend" && m.left_at === null && typeof m.identity === "string",
   );
   if (!strangers.length) return;
-  const { isAdmitted } = await import("./circles.ts");
+  const { isAdmittedAsync } = await import("./circles.ts");
   for (const m of strangers) {
-    if (!isAdmitted(home, m.identity as string)) {
+    if (!(await isAdmittedAsync(home, m.identity as string))) {
       throw new Error(`会话 ${sessionId} 是与 ${m.identity} 的联合会话，对方未通过准入闸，不能搜它的内容`);
     }
   }
@@ -167,7 +167,7 @@ function groupHits(
  * 本批之前记的消息没有 working_dir，只进 scope=all，文档里写明了。
  */
 export async function searchSessions(home: string | null | undefined, opts: SearchSessionsOptions = {}): Promise<SessionSearchOutput> {
-  const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   const limit = opts.limit === undefined ? 5 : Math.floor(opts.limit);
   if (limit <= 0) throw new Error("limit must be positive");
   const snippetsPerSession = opts.snippetsPerSession === undefined ? 3 : Math.floor(opts.snippetsPerSession);
@@ -240,7 +240,7 @@ export function formatSessionSearchResults(output: SessionSearchOutput, opts: { 
  * 整段会话按时间顺序全文导出，写进 outPath（相对当前工作目录解析）。
  */
 export async function exportSessionMarkdown(home: string | null | undefined, sessionId: string, outPath: string): Promise<{ path: string; messages: number }> {
-  const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   await assertSessionAdmitted(h, sessionId);
   const store = new ConversationStore(h);
   try {
@@ -283,7 +283,7 @@ export async function recordSessionExport(
   fields: { session_id: string; messages: number },
   citationText: string,
 ): Promise<{ channel: "events" | "evidence" | "none"; path?: string }> {
-  const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   if (runId) {
     for (const sub of ["runs", "tasks"]) {
       const baseDir = join(h, sub);
@@ -312,7 +312,7 @@ export async function recordSessionSearch(
   fields: { scope: string; query: string; hits: number; sessions: number },
   citationText: string,
 ): Promise<{ channel: "events" | "evidence" | "none"; path?: string }> {
-  const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   if (runId) {
     for (const sub of ["runs", "tasks"]) {
       const baseDir = join(h, sub);
