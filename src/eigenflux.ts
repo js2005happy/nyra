@@ -93,19 +93,19 @@ function readGroup(root: string, room: string): GroupRecord {
   } catch {
     throw new EigenFluxError("群数据格式无效");
   }
-  if (!data || typeof data !== "object" || (data as Record<string, unknown>).id !== room) {
+  if (!data || typeof data !== "object" || (data as Record<string, unknown>)["id"] !== room) {
     throw new EigenFluxError("群数据格式无效");
   }
   const record = data as Record<string, unknown>;
-  const botsRaw = Array.isArray(record.bots) ? record.bots : [];
+  const botsRaw = Array.isArray(record["bots"]) ? record["bots"] : [];
   const bots: string[] = [];
   for (const item of botsRaw) {
-    if (item && typeof item === "object" && typeof (item as Record<string, unknown>).id === "string") {
-      bots.push((item as Record<string, unknown>).id as string);
+    if (item && typeof item === "object" && typeof (item as Record<string, unknown>)["id"] === "string") {
+      bots.push((item as Record<string, unknown>)["id"] as string);
     }
   }
   const out: GroupRecord = { id: room, bots };
-  if (typeof record.instance_id === "string") out.instanceId = record.instance_id;
+  if (typeof record["instance_id"] === "string") out.instanceId = record["instance_id"];
   return out;
 }
 
@@ -205,13 +205,13 @@ export function minimalEnvironment(home: string, env: NodeJS.ProcessEnv = proces
   for (const name of ALLOWED_ENV_VARS) {
     if (env[name] !== undefined) out[name] = env[name] as string;
   }
-  out.EIGENFLUX_HOME = home;
+  out["EIGENFLUX_HOME"] = home;
   return out;
 }
 
 /** 在 PATH 里找 eigenflux（Python shutil.which 的等价实现；不执行它）。 */
 export function findEigenfluxCli(env: NodeJS.ProcessEnv = process.env): string | null {
-  const pathVar = env.PATH ?? "";
+  const pathVar = env["PATH"] ?? "";
   const names = process.platform === "win32"
     ? ["eigenflux.exe", "eigenflux.cmd", "eigenflux.bat", "eigenflux"]
     : ["eigenflux"];
@@ -740,15 +740,15 @@ export function readPolicyLockHolder(lockPath: string): PolicyLockHolder | null 
     throw new EigenFluxError("策略锁文件损坏，拒绝读取和变更");
   }
   const rec = data as Record<string, unknown>;
-  if (typeof rec.pid !== "number" || !Number.isInteger(rec.pid) || rec.pid <= 0
-    || typeof rec.owner !== "string" || !rec.owner
-    || typeof rec.acquiredAt !== "string" || typeof rec.acquiredAtMs !== "number"
-    || typeof rec.ttlMs !== "number" || rec.ttlMs <= 0) {
+  if (typeof rec["pid"] !== "number" || !Number.isInteger(rec["pid"]) || rec["pid"] <= 0
+    || typeof rec["owner"] !== "string" || !rec["owner"]
+    || typeof rec["acquiredAt"] !== "string" || typeof rec["acquiredAtMs"] !== "number"
+    || typeof rec["ttlMs"] !== "number" || rec["ttlMs"] <= 0) {
     throw new EigenFluxError("策略锁文件损坏，拒绝读取和变更");
   }
   return {
-    pid: rec.pid, owner: rec.owner,
-    acquiredAt: rec.acquiredAt, acquiredAtMs: rec.acquiredAtMs, ttlMs: rec.ttlMs,
+    pid: rec["pid"], owner: rec["owner"],
+    acquiredAt: rec["acquiredAt"], acquiredAtMs: rec["acquiredAtMs"], ttlMs: rec["ttlMs"],
     lockPath,
   };
 }

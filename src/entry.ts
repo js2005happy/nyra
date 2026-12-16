@@ -36,7 +36,7 @@ export function tryFastPath(argv: string[]): number | null {
   let langCfg: Record<string, unknown> | null = null;
   try {
     const raw = JSON.parse(readFileSync(join(resolveHome(), "config.json"), "utf-8"));
-    if (raw && typeof raw === "object") langCfg = { language: (raw as Record<string, unknown>).language };
+    if (raw && typeof raw === "object") langCfg = { language: (raw as Record<string, unknown>)["language"] };
   } catch { /* 没有或坏了就按环境探测 */ }
   const langInit = initLang(argv, langCfg);
   if (langInit.error) { process.stderr.write(t("err.prefix", { err: langInit.error }) + "\n"); return 2; }
@@ -51,6 +51,18 @@ export function tryFastPath(argv: string[]): number | null {
 }
 
 export async function entryMain(argv: string[]): Promise<number> {
+  // 第 86 批：浏览器出口代理守护进程隐藏子命令——编译二进制里没有
+  // 独立 .ts 守护文件，detached spawn 的就是自身 + 本子命令分发。
+  // 不进 SUBCOMMANDS/usage（隐藏），不加载 cli.ts 本体（守护进程
+  // 常驻保持轻）；前奏只做旧名提示 + 家目录迁移，与 main 同序。
+  if (argv[0] === "browser-egress-proxy") {
+    if (isAngelAlias(process.argv[1] ?? "")) {
+      process.stderr.write("提示：angel 已改名 nyra，请改用 nyra 命令。\n");
+    }
+    ensureNyraHome();
+    const { browserEgressProxyMain } = await import("./browserEgressDaemon.ts");
+    return browserEgressProxyMain(argv.slice(1), resolveHome());
+  }
   const fast = tryFastPath(argv);
   if (fast !== null) return fast;
   const { main } = await import("./cli.ts");

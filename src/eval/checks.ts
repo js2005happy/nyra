@@ -51,8 +51,8 @@ export function checkJsonArtifact(
       actual.sources = [...new Set(actual.sources)].sort();
     }
     const target = structuredClone(expected) as Record<string, unknown>;
-    if (target && Array.isArray(target.sources))
-      target.sources = [...target.sources].sort();
+    if (target && Array.isArray(target["sources"]))
+      target["sources"] = [...target["sources"]].sort();
     return {
       id: 'artifact-json',
       passed: isDeepStrictEqual(actual, target),

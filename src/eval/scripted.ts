@@ -108,7 +108,7 @@ export class ScriptedAdapter implements EvalAdapter {
   async preflight(task: EvalTask, _conditions: Parameters<EvalAdapter["preflight"]>[1]): Promise<string | null> {
     const steps = task.script;
     if (!steps || steps.length === 0) return `任务 ${task.id} 没有脚本步骤`;
-    const known = new Set(TOOL_SCHEMAS.map((s) => (s.function as { name: string }).name));
+    const known = new Set(TOOL_SCHEMAS.map((s) => (s["function"] as { name: string }).name));
     for (const step of steps) {
       if (!SCRIPTED_ALLOWED_TOOLS.has(step.tool)) return `脚本用了不在白名单里的工具：${step.tool}（脚本只许只读 + 工作区写工具）`;
       if (!known.has(step.tool)) return `脚本用了未知工具：${step.tool}`;

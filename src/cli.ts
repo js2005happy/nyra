@@ -14,14 +14,14 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { opendir as opendirAsync, stat as statAsync, realpath as realpathAsync } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
-  loadConfig, resolveHome, resolveProvider, resolveProfile, resolveSwitchAllowlist,
+  loadConfig, loadConfigAsync, resolveHome, resolveProvider, resolveProfile, resolveSwitchAllowlist,
   listProfiles, validateMode, resolveSandbox, PROVIDERS, VERSION, envVar, getProviderPresets, saveConfig,
 } from "./config.ts";
 import { Provider, FallbackProvider, buildProviderChain, makeModelFactory, switchTriggerFor, type RetryRecord, type SwitchRecord } from "./providers.ts";
 import { Agent, AgentError, resolveMaxDelegateDepth, type ContextUsage, type VoiceReviewResult } from "./agent.ts";
 import { withGateSlot, type GateClass } from "./agentGate.ts";
 import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeys, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, downgradeCompletionClaim, verifyEvidenceChain, formatEvidenceReport, computeRunStats } from "./runs.ts";
-import { buildTimeline, formatTimelineText, formatReplayText, exportTimelineMarkdown } from "./timeline.ts";
+import { buildTimelineAsync, formatTimelineText, formatReplayText, exportTimelineMarkdownAsync } from "./timeline.ts";
 import { resolvePricing } from "./cost.ts";
 import { handleStats, formatMonthLine } from "./statsCli.ts";
 import { formatModelSwitchNotice, modelSwitchSummaryLine, recordModelSwitch, switchTimeShort } from "./modelSwitch.ts";
@@ -69,7 +69,7 @@ import { handleVerifier, resolveVerifierModel, verifierConfig } from "./verifier
 import { attachContractToRun, handleContract } from "./contract.ts";
 import { handleGolden, stripRunReport } from "./golden.ts";
 import { handleTeam, type TeamDispatchPlan } from "./team.ts";
-import { makeTieredCapCheck, type TieredCtxHolder } from "./costCaps.ts";
+import { makeTieredCapCheckAsync, type TieredCtxHolder } from "./costCaps.ts";
 import { loadSchedule, saveSchedule, addScheduleTask, removeScheduleTask, listScheduleTasks, runDaemon, withScheduleLock, type ScheduleTask } from "./scheduler.ts";
 import {
   loadEventTriggers, saveEventTriggers, addEventTrigger, removeEventTrigger, setEventTriggerEnabled,
@@ -106,7 +106,7 @@ import { handleSoul, resolveSoulAgentId } from "./soul.ts";
 // 只有 bot 子命令与 schedule daemon 通知两处低频用，改动态 import；
 // 这里只留类型（编译期擦除，不进静态图）。
 import type { BotNotifier } from "./bot/index.ts";
-import { resolveAgentWorkdir } from "./bot/binding.ts";
+import { resolveAgentWorkdirAsync } from "./bot/binding.ts";
 
 // 第 28 批：USAGE/usageText/initLang/CliArgs/parseArgs 抽到轻量模块
 // cliArgs.ts（入口 shim 快路径用）；这里 re-export 保持既有导入路径不变。
@@ -309,7 +309,8 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
   // CLI 交互运行没有 agent id，不接）。
   const tieredCtx: TieredCtxHolder = {};
   const agentId = opts?.agentId ?? null;
-  const tieredCapCheck = agentId ? makeTieredCapCheck(home, agentId, tieredCtx) : null;
+  // 第 92 批：分层回调切 async 版（Agent 侧 await，口径逐字一致）。
+  const tieredCapCheck = agentId ? makeTieredCapCheckAsync(home, agentId, tieredCtx) : null;
   // 缺口 24：多模型工厂——Plan/Act 分模型与 compact/delegate/reviewer/verifier
   // 便宜模型的共同前提。此前没接，这些模型切换都静默回退到了主模型。
   const multiModelFactory = makeModelFactory({ home, config, primaryName: primaryCfg.name });
@@ -522,7 +523,9 @@ async function handleUi(argv: string[], workdir: string, home: string): Promise<
   // 懒加载：gateway 是全仓最重的模块之一，只在 ui 命令时才加载，
   // 免得每个 CLI 子命令（含 --help/thread/search）都付它的解析成本。
   const { Gateway } = await import("./gateway.ts");
-  const gateway = new Gateway({
+  // 第 85 批：生产路径切 createAsync 预载（群 store 经 openAsync 建），
+  // 不再同步 new Gateway；同步构造器保留作公开兼容面。
+  const gateway = await Gateway.createAsync({
       home, workdir,
       host: pair && host === "127.0.0.1" ? "0.0.0.0" : host,
       port,
@@ -827,7 +830,7 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
         // 照常跑（回退时打印一句，免得用户以为任务在电脑里跑）。
         let taskWorkdir = task.workdir ?? workdir;
         if (task.agent) {
-          const resolved = resolveAgentWorkdir(home, task.agent, taskWorkdir);
+          const resolved = await resolveAgentWorkdirAsync(home, task.agent, taskWorkdir);
           if (resolved.computerId) {
             process.stdout.write(`[定时任务] ${task.name} 在电脑 ${resolved.computerId}（${task.agent}）里跑\n`);
           } else {
@@ -851,14 +854,14 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       const pollers: Array<() => Promise<void>> = [];
       try {
         const { loadEventTriggers: loadTriggers, eventTriggersPath } = await import("./eventTriggers.ts");
-        const { getGmailStatus, createGmailTransport } = await import("./connectors/gmail.ts");
-        const cfg0 = loadConfig(home);
+        const { getGmailStatusAsync, createGmailTransportAsync } = await import("./connectors/gmail.ts");
+        const cfg0 = await loadConfigAsync(home);
         const gmailTriggers = loadTriggers(eventTriggersPath(home)).triggers
         .filter((t) => t.enabled !== false && t.source === "gmail");
-        const st = getGmailStatus(home, cfg0);
+        const st = await getGmailStatusAsync(home, cfg0);
         if (gmailTriggers.length && st.enabled && st.configured) {
           pollers.push(async () => {
-              const transport = createGmailTransport(home, loadConfig(home));
+              const transport = await createGmailTransportAsync(home, await loadConfigAsync(home));
               const r = await pollGmailTriggers(transport, { home, signal: daemonCancel.signal });
               if (r.dispatched) process.stdout.write(`[事件触发] Gmail 新邮件 ${r.newMail} 封，触发 ${r.dispatched} 个任务\n`);
               else if (r.skipped && r.skipped !== "not-due" && r.skipped !== "no-enabled-gmail-trigger" && r.skipped !== "cancelled") {
@@ -872,13 +875,13 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 自己按 5 分钟间隔跳过，不到间隔不打 API。轮询只入队，执行靠 `nyra task worker`。
       try {
         const { loadMailInboxSettings, pollMailInbox } = await import("./mailInbox.ts");
-        const { getGmailStatus, createGmailTransport } = await import("./connectors/gmail.ts");
-        const cfg1 = loadConfig(home);
+        const { getGmailStatusAsync, createGmailTransportAsync } = await import("./connectors/gmail.ts");
+        const cfg1 = await loadConfigAsync(home);
         const inbox = loadMailInboxSettings(home);
-        const st1 = getGmailStatus(home, cfg1);
+        const st1 = await getGmailStatusAsync(home, cfg1);
         if (inbox.enabled && inbox.allowlist.length && st1.enabled && st1.configured) {
           pollers.push(async () => {
-              const transport = createGmailTransport(home, loadConfig(home));
+              const transport = await createGmailTransportAsync(home, await loadConfigAsync(home));
               // 第 71 批：邮件入口轮询也接守护级信号，关停中途取消不记 seen。
               const r = await pollMailInbox(transport, { home, signal: daemonCancel.signal });
               if (r.enqueued) process.stdout.write(`[邮件入口] Gmail 新邮件 ${r.newMail} 封，入队 ${r.enqueued} 个任务\n`);
@@ -989,10 +992,11 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
         });
       // Pi Bot 借鉴第 3 条：卡住步骤看门狗（只扫任务板、只标记/重排/停下，
       // 不调模型、不写任务板账本以外的文件、不对外发）。未启用或未到扫描
-      // 间隔时 runDueReconciliations 内部跳过；失败只记 stderr，不破坏定时任务。
+      // 间隔时 runDueReconciliationsAsync 内部跳过；失败只记 stderr，
+      // 不破坏定时任务。第 92 批：守护循环切 Async 面（文案不变）。
       pollers.push(async () => {
-          const { runDueReconciliations } = await import("./reconciler.ts");
-          const report = runDueReconciliations(home);
+          const { runDueReconciliationsAsync } = await import("./reconciler.ts");
+          const report = await runDueReconciliationsAsync(home);
           if (report.skipped) return;
           const acted = report.flagged.length + report.retried.length + report.blocked.length + report.failed.length;
           if (acted) process.stdout.write(`[看门狗] 扫了 ${report.scanned} 个在跑任务：标卡住 ${report.flagged.length} 个、重排 ${report.retried.length} 个、停下 ${report.blocked.length} 个、运行已失败走 fail 路径 ${report.failed.length} 个。\n`);
@@ -1002,7 +1006,7 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 模型润色小结默认不开（须配置里显式开），失败只记 stderr，不破坏定时任务。
       pollers.push(async () => {
           const { dreamConfig, isDreamDue, readDreamState, runDreamMetabolism } = await import("./dream.ts");
-          const cfg = dreamConfig(loadConfig(home));
+          const cfg = dreamConfig(await loadConfigAsync(home));
           if (!isDreamDue(cfg, readDreamState(home))) return;
           const result = await runDreamMetabolism(home);
           process.stdout.write(`[做梦] 扫了 ${result.counts.sessions_scanned} 个会话，提炼 ${result.counts.proposals_added} 条候选，剪掉重复 ${result.counts.duplicates_pruned} 条、过期 ${result.counts.stale_rejected} 条，小结已进晨间简报。\n`);
@@ -1063,8 +1067,8 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       try {
         // 第 74 批：bot/index 懒加载（独占闭包约 540KiB）；import 失败
         // 与建 notifier 失败同口径——不推、不破坏定时任务。
-        const { buildNotifierFromConfig } = await import("./bot/index.ts");
-        taskNotifier = buildNotifierFromConfig(home, loadConfig(home));
+        const { buildNotifierFromConfigAsync } = await import("./bot/index.ts");
+        taskNotifier = await buildNotifierFromConfigAsync(home, await loadConfigAsync(home));
       } catch { /* notifier 建不起来就不推，不破坏定时任务 */ }
       // 第 44 批：回调 async await 推送——此前 void 丢弃，进程收尾时
       // 推送可能还没发完就被掐掉，且失败无从感知（审计在 notifier 内记）。
@@ -1183,14 +1187,14 @@ async function handleEvents(argv: string[], workdir: string): Promise<number> {
       return 0;
     }
     if (action === "poll") {
-      const { getGmailStatus, createGmailTransport } = await import("./connectors/gmail.ts");
+      const { getGmailStatusAsync, createGmailTransportAsync } = await import("./connectors/gmail.ts");
       const cfg = loadConfig(home);
-      const st = getGmailStatus(home, cfg);
+      const st = await getGmailStatusAsync(home, cfg);
       if (!st.enabled || !st.configured) {
         process.stderr.write("错误：Gmail 未启用或未授权（先运行 nyra gmail auth），轮询需要 Gmail 连接器\n");
         return 1;
       }
-      const transport = createGmailTransport(home, cfg);
+      const transport = await createGmailTransportAsync(home, cfg);
       const cancel = installProcessCancelSignal();
       try {
         const r = await pollGmailTriggers(transport, { home, force: true, signal: cancel.signal });
@@ -1282,14 +1286,14 @@ async function handleMailInbox(argv: string[]): Promise<number> {
       return 0;
     }
     if (action === "poll") {
-      const { getGmailStatus, createGmailTransport } = await import("./connectors/gmail.ts");
+      const { getGmailStatusAsync, createGmailTransportAsync } = await import("./connectors/gmail.ts");
       const cfg = loadConfig(home);
-      const st = getGmailStatus(home, cfg);
+      const st = await getGmailStatusAsync(home, cfg);
       if (!st.enabled || !st.configured) {
         process.stderr.write("错误：Gmail 未启用或未授权（先运行 nyra gmail auth），轮询需要 Gmail 连接器\n");
         return 1;
       }
-      const transport = createGmailTransport(home, cfg);
+      const transport = await createGmailTransportAsync(home, cfg);
       // 第 71 批：手动轮询接进程取消信号（与 events poll 同口径），
       // 中途 Ctrl+C 未处理的邮件不记 seen，下轮重处理。
       const cancel = installProcessCancelSignal();
@@ -2437,15 +2441,36 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  *   U+FFFD 文件名（EF BF BD）fatal 解码通过、不误伤。② 默认
  *   路径字节上限按平台：win32 用扩展长路径量级
  *   WORKTREE_WALK_MAX_PATH_BYTES_WIN32（相对路径 >4096 的合法
- *   深树不再被 POSIX 口径提前带标记空交；OS 实际拒长路径时仍
- *   整单空交，与旧口径同），其余平台仍 4096。测试注入
- *   maxPathBytes 时不分平台、照注入值。
+ *   深树不再被 POSIX 口径提前带标记空交），其余平台仍 4096。
+ *   测试注入 maxPathBytes 时不分平台、照注入值。
+ * 第 84 批收尾 81 批两处残余（win32 形态本地无从真构造，判定
+ * 抽纯函数、守卫模拟 win32 形态）：
+ * ① win32 未配对代理（surrogate）名：NTFS 名是 UTF-16，未配对
+ *   代理不是合法 Unicode 标量、无法准确列出，整单明示失败
+ *   reason=unpaired-surrogate-name（与 invalid-utf8-name 文案
+ *   区分）。两种浮现形态都接：运行时把名字以字符串形态交出且
+ *   含未配对代理码元；或 buffer 原始字节是代理码元的
+ *   CESU-8/WTF-8 编码（ED A0–BF 80–BF，fatal 解码本会误报
+ *   invalid-utf8-name，win32 下改判本 reason）。合法配对代理
+ *   （星平面字符）与合法 U+FFFD 不误伤；非 win32 同字节仍按
+ *   invalid-utf8-name（81 批口径不变）。残余：若运行时在交出
+ *   前已把未配对代理替换成 U+FFFD 字节，与合法 U+FFFD 名
+ *   不可区分、无从判定——不猜、不误伤合法名。
+ * ② OS 实际拒长路径：realpath/opendir/stat 任一处抛
+ *   ENAMETOOLONG，映射为 reason=os-path-too-long 整单明示
+ *   失败（limit=0，visited=尝试路径字节数，osErrorCode 记
+ *   原始错误码），collect 带标记、摘要单独明示，不再无标记
+ *   空交。只认 ENAMETOOLONG 这一个确定码：ENOENT/EINVAL 等
+ *   在长路径下也可能出现，但同样是真缺失/非法名的码，猜判
+ *   会误标，故不映射、仍按普通读失败整单空交（残余登记）。
  * - 三道上限同走 WorktreeWalkLimitError，以 reason 区分
  *   （total-entries / directory-entries / path-bytes，另
- *   invalid-utf8-name 是名字不可准确列出的明示失败、limit=0）；
+ *   invalid-utf8-name / unpaired-surrogate-name 是名字不可
+ *   准确列出的明示失败、os-path-too-long 是 OS 拒长路径的
+ *   明示失败，三者 limit=0）；
  *   visited 随 reason 分别是已认领数 / 该目录条目数下界（第 79 批
  *   早停，visitedIsLowerBound 标记）/ 超限路径字节数 /
- *   非法名字原始字节数。
+ *   非法或未配对代理名字原始字节数 / OS 拒绝的尝试路径字节数。
  *   collect 标记 walkLimitExceeded 不变，另带 walkLimitReason
  *   区分原因；total-entries 不带该字段，保持第 75 批标记形态
  *   （缺省即总上限）。与总上限一致：不走 env，生产恒走默认值，
@@ -2472,7 +2497,9 @@ export type WorktreeWalkLimitReason =
   | "total-entries"
   | "directory-entries"
   | "path-bytes"
-  | "invalid-utf8-name";
+  | "invalid-utf8-name"
+  | "unpaired-surrogate-name"
+  | "os-path-too-long";
 
 export class WorktreeWalkLimitError extends Error {
   readonly code = "WORKTREE_WALK_LIMIT_EXCEEDED" as const;
@@ -2484,6 +2511,9 @@ export class WorktreeWalkLimitError extends Error {
     // （limit+1，实际条目数未数完），标记在案、文案说「至少」，
     // 不把下界冒充实际数。其余 reason 的 visited 是确数，不带。
     readonly visitedIsLowerBound: boolean = false,
+    // 第 84 批：os-path-too-long 时记 OS 原始错误码
+    // （ENAMETOOLONG），文案与字段双明示；其余 reason 不带。
+    readonly osErrorCode?: string,
   ) {
     super(
       reason === "directory-entries"
@@ -2492,10 +2522,107 @@ export class WorktreeWalkLimitError extends Error {
           ? `工作目录遍历超过上限（单条路径 ${limit} 字节，实际 ${visited} 字节），已停止计数，不交部分清单`
           : reason === "invalid-utf8-name"
             ? `工作目录遍历遇到非法 UTF-8 文件名（原始 ${visited} 字节），无法准确列出，已停止计数，不交部分清单`
-            : `工作目录遍历超过上限（${limit} 个目录/条目），已停止计数，不交部分清单`,
+            : reason === "unpaired-surrogate-name"
+              ? `工作目录遍历遇到未配对代理字符文件名（原始 ${visited} 字节），无法准确列出，已停止计数，不交部分清单`
+              : reason === "os-path-too-long"
+                ? `工作目录遍历被操作系统拒绝过长路径（尝试路径 ${visited} 字节${osErrorCode ? `，${osErrorCode}` : ""}），无法完整列出，已停止计数，不交部分清单`
+                : `工作目录遍历超过上限（${limit} 个目录/条目），已停止计数，不交部分清单`,
     );
     this.name = "WorktreeWalkLimitError";
   }
+}
+
+/**
+ * 第 84 批纯判定：字符串是否含未配对代理码元（高代理
+ * D800–DBFF 后不跟低代理 DC00–DFFF，或低代理单独出现）。
+ * 合法配对（星平面字符）与 BMP 字符（含 U+FFFD）不误伤。
+ */
+export function hasUnpairedSurrogate(name: string): boolean {
+  for (let i = 0; i < name.length; i++) {
+    const unit = name.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = i + 1 < name.length ? name.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i++; // 配对低代理一并跳过
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// 第 84 批：原始字节里是否有代理码元的 CESU-8/WTF-8 编码
+// （ED A0–BF 80–BF 对应 U+D800–U+DFFF）。合法 UTF-8 的
+// ED 80–9F（U+D000–U+D7FF）不在此列、不误伤。
+function hasSurrogateUtf8Bytes(raw: Buffer): boolean {
+  for (let i = 0; i + 2 < raw.length; i++) {
+    if (
+      raw[i] === 0xed
+      && raw[i + 1]! >= 0xa0 && raw[i + 1]! <= 0xbf
+      && raw[i + 2]! >= 0x80 && raw[i + 2]! <= 0xbf
+    ) return true;
+  }
+  return false;
+}
+
+/**
+ * 第 84 批纯判定：把 opendir 交出的条目名（buffer 原始字节，
+ * 或个别运行时交出的字符串形态）解成名字 + 原始字节数。
+ * - buffer：fatal UTF-8 解码（81 批口径）；解码失败时 win32
+ *   且含代理 CESU-8 字节改判 unpaired-surrogate-name，
+ *   其余 invalid-utf8-name。
+ * - 字符串：win32 且含未配对代理判 unpaired-surrogate-name；
+ *   字节数按 UTF-8 计（未配对代理按替换字符 3 字节，路径
+ *   封顶口径的近似——该名本就整单失败、不进清单）。
+ * platform 仅测试模拟 win32 形态注入，生产恒走 process.platform。
+ */
+export function decodeWorktreeWalkEntryName(
+  raw: Buffer | string,
+  platform: string = process.platform,
+): { name: string; nameBytes: number } {
+  if (typeof raw === "string") {
+    if (platform === "win32" && hasUnpairedSurrogate(raw)) {
+      throw new WorktreeWalkLimitError(
+        0, Buffer.byteLength(raw, "utf-8"), "unpaired-surrogate-name",
+      );
+    }
+    return { name: raw, nameBytes: Buffer.byteLength(raw, "utf-8") };
+  }
+  let name: string;
+  try {
+    name = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+  } catch {
+    if (platform === "win32" && hasSurrogateUtf8Bytes(raw)) {
+      throw new WorktreeWalkLimitError(0, raw.length, "unpaired-surrogate-name");
+    }
+    throw new WorktreeWalkLimitError(0, raw.length, "invalid-utf8-name");
+  }
+  // 合法 UTF-8 解不出未配对代理，此查只防解码器形态差异；
+  // 判中同样整单明示失败，不交无法准确列出的名字。
+  if (platform === "win32" && hasUnpairedSurrogate(name)) {
+    throw new WorktreeWalkLimitError(0, raw.length, "unpaired-surrogate-name");
+  }
+  return { name, nameBytes: raw.length };
+}
+
+/**
+ * 第 84 批纯判定：fs 错误是否为 OS 拒长路径，是则映射为带
+ * 标记的整单失败（reason=os-path-too-long），否则返回 null
+ * 由调用方原样抛（普通读失败口径不变）。只认 ENAMETOOLONG
+ * 确定码；ENOENT/EINVAL 等与真缺失/非法名同码，不猜判。
+ * attemptedPathBytes 是被拒路径的字节数，进 visited 明示。
+ */
+export function mapWorktreeWalkOsPathTooLong(
+  err: unknown,
+  attemptedPathBytes: number,
+): WorktreeWalkLimitError | null {
+  if (err instanceof WorktreeWalkLimitError) return null;
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code !== "ENAMETOOLONG") return null;
+  const visited = Number.isFinite(attemptedPathBytes) && attemptedPathBytes >= 0
+    ? Math.floor(attemptedPathBytes)
+    : 0;
+  return new WorktreeWalkLimitError(0, visited, "os-path-too-long", false, code);
 }
 
 type WalkSlot = string | WalkSlot[];
@@ -2567,7 +2694,11 @@ export async function walkWorktreeFilesAsync(
   ): Promise<void> => {
     if (failed) return;
     claim(1); // 目录访问认领（含根）；超限抛错，launch 侧置 failed 停发新活
-    const real = await gated(() => realpathAsync(dir));
+    // 第 84 批：OS 拒长路径（ENAMETOOLONG）带标记整单失败，
+    // 其余 fs 错误原样抛（普通读失败口径不变）。下同三处。
+    const real = await gated(() => realpathAsync(dir)).catch((err: unknown) => {
+      throw mapWorktreeWalkOsPathTooLong(err, Buffer.byteLength(dir, "utf-8")) ?? err;
+    });
     if (failed) return;
     for (let chain = ancestors; chain; chain = chain.parent) {
       if (chain.real === real) return; // 软链环：跳过展开，不计数
@@ -2592,19 +2723,25 @@ export async function walkWorktreeFilesAsync(
       const handle = await opendirAsync(
         dir, { encoding: "buffer" } as unknown as { encoding: BufferEncoding },
       );
-      const buffered: Buffer[] = [];
+      const buffered: Array<Buffer | string> = [];
       let count = 0;
       try {
         for await (const entry of handle) {
           if (failed) break;
           count++;
           // Bun 的 buffer 编码直接产出 Buffer 本身，Node 产
-          // Dirent<Buffer>（.name 是 Buffer）——两种形态都接，
-          // 取不到 Buffer 按空名走 fatal 解码后的 stat 失败整单空交，
-          // 不静默跳过条目冒充完整清单。
+          // Dirent<Buffer>（.name 是 Buffer）——两种形态都接；
+          // 第 84 批另接字符串形态（win32 未配对代理名可能以
+          // 字符串浮现，解码判定处整单明示失败）。取不到
+          // Buffer/字符串按空名走 stat 失败整单空交，不静默
+          // 跳过条目冒充完整清单。
           const rawName: unknown = Buffer.isBuffer(entry) ? entry : entry.name;
           if (buffered.length < directoryLimit) {
-            buffered.push(Buffer.isBuffer(rawName) ? rawName : Buffer.alloc(0));
+            buffered.push(
+              Buffer.isBuffer(rawName) || typeof rawName === "string"
+                ? rawName
+                : Buffer.alloc(0),
+            );
           }
           if (count > directoryLimit) break;
         }
@@ -2612,6 +2749,8 @@ export async function walkWorktreeFilesAsync(
         await handle.close().catch(() => { /* 已自动关闭 */ });
       }
       return { names: buffered, rawCount: count };
+    }).catch((err: unknown) => {
+      throw mapWorktreeWalkOsPathTooLong(err, Buffer.byteLength(dir, "utf-8")) ?? err;
     });
     if (failed) return;
     // 第 77 批单目录封顶：原始条目数（含 .git）超限即整单失败，
@@ -2625,18 +2764,14 @@ export async function walkWorktreeFilesAsync(
         directoryLimit, rawCount, "directory-entries", true,
       );
     }
-    // 第 81 批：fatal 解码原始名字——非法 UTF-8 整单明示失败
-    // （不交替换字符假名清单）；.git 是 ASCII，解码后过滤口径不变。
-    const decoder = new TextDecoder("utf-8", { fatal: true });
+    // 第 81 批 fatal 解码原始名字、第 84 批 win32 未配对代理
+    // 名同走纯判定 decodeWorktreeWalkEntryName：名字不可准确
+    // 列出即整单明示失败（不交替换字符假名清单）；.git 是
+    // ASCII，解码后过滤口径不变。
     const decoded: Array<{ name: string; nameBytes: number }> = [];
     for (const raw of names) {
-      let name: string;
-      try {
-        name = decoder.decode(raw);
-      } catch {
-        throw new WorktreeWalkLimitError(0, raw.length, "invalid-utf8-name");
-      }
-      if (name !== ".git") decoded.push({ name, nameBytes: raw.length });
+      const d = decodeWorktreeWalkEntryName(raw);
+      if (d.name !== ".git") decoded.push(d);
     }
     const entries = decoded.map((d) => d.name);
     // 第 77 批路径字节封顶：base 字节数只算一次，逐条目加名字
@@ -2658,7 +2793,11 @@ export async function walkWorktreeFilesAsync(
       if (failed) return;
       const batch = entries.slice(i, i + WORKTREE_WALK_STAT_BATCH);
       const stats = await Promise.all(
-        batch.map((e) => gated(() => statAsync(join(dir, e)))),
+        batch.map((e) => gated(() => statAsync(join(dir, e))).catch((err: unknown) => {
+          throw mapWorktreeWalkOsPathTooLong(
+            err, Buffer.byteLength(join(dir, e), "utf-8"),
+          ) ?? err;
+        })),
       );
       if (failed) return;
       batch.forEach((e, j) => {
@@ -2709,7 +2848,9 @@ export async function walkWorktreeFilesAsync(
  * 第 77 批单目录/路径字节超限另带 walkLimitReason 区分原因，
  * 总上限不带该字段（缺省即 total-entries，保持 75 批形态）。
  * 第 79 批单目录早停后 visited 只是下界，但 collect 标记只带
- * 原因不带计数，无假数传播，标记形态不变。
+ * 原因不带计数，无假数传播，标记形态不变。第 84 批
+ * unpaired-surrogate-name / os-path-too-long 同走此标记
+ * （非 total-entries 即带 walkLimitReason），不无标记空交。
  * timeoutMs 与 walkLimits 仅测试注入，生产恒走默认值。
  */
 export async function collectGroupPlanWorktreeChanges(
@@ -2815,7 +2956,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
       return 2;
     }
     const { GroupStore } = await import("./groups.ts");
-    const store = new GroupStore(join(home, "groups"), { home });
+    const store = await GroupStore.openAsync(join(home, "groups"), { home });
     if (action === "room") {
       const sub = argv[1];
       if (sub === "create") {
@@ -2828,7 +2969,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
           process.stderr.write("错误：用法：nyra group room create <房间 id> <名字> --bot <机器人 id> [--bot <机器人 id> ...] [--provider <服务商>] [--model <模型>]（不给 provider/model 就走默认链；给了则房间里所有机器人都用它）\n");
           return 2;
         }
-        const created = store.create(roomId, name, bots.map((id) => ({
+        const created = await store.createAsync(roomId, name, bots.map((id) => ({
           id,
           name: id,
           role: "群聊成员",
@@ -2840,7 +2981,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
         return 0;
       }
       if (sub === "list" || !sub) {
-        const rooms = store.listRooms();
+        const rooms = await store.listRoomsAsync();
         if (!rooms.length) {
           process.stdout.write("还没有群聊：nyra group room create 建一个。\n");
           return 0;
@@ -2853,7 +2994,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
       if (sub === "show") {
         const roomId = argv[2];
         if (!roomId) { process.stderr.write("错误：用法：nyra group room show <房间 id>\n"); return 2; }
-        const room = store.get(roomId);
+        const room = await store.getAsync(roomId);
         process.stdout.write(`${room.id} — ${room.name}\n机器人：${room.bots.map((b) => b.id).join("、")}\n`);
         for (const m of room.messages.slice(-20)) {
           process.stdout.write(`[${m.sender}] ${m.content.slice(0, 200)}\n`);
@@ -2935,7 +3076,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
           process.stderr.write("错误：用法：nyra group session create <房间 id> [--name <名>] [--circle <圈>]\n");
           return 2;
         }
-        const { session, pausedPrevious } = sessMod.createGroupSession(home, roomId, {
+        const { session, pausedPrevious } = await sessMod.createGroupSessionAsync(home, roomId, {
           ...(name ? { name } : {}),
           ...(circle ? { circle } : {}),
         });
@@ -3111,7 +3252,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
         process.stderr.write("错误：用法：nyra group route --room <房间 id> --message <消息> [--json]\n");
         return 2;
       }
-      const room = store.get(roomId);
+      const room = await store.getAsync(roomId);
       const { chainDeciders, createJevDecider, jevRouterConfig, routeMessage } = await import("./jevRouter.ts");
       const cfg = jevRouterConfig(home);
       const members = room.bots.map((b) => ({ id: b.id, name: b.name, role: b.role, instructions: b.instructions }));
@@ -3233,11 +3374,16 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
                 ? "单条路径过长"
                 : "疑软链菱形展开";
             // 第 81 批：非法 UTF-8 文件名不是超上限，摘要单独明示。
+            // 第 84 批：未配对代理文件名、OS 拒长路径同样单独明示。
             const stepSummary = walkLimitReason === "invalid-utf8-name"
               ? `${summary}\n[改动清单未收集：目录里有非法 UTF-8 文件名，无法准确列出，changedFiles 为空不代表无改动]`
-              : walkLimitExceeded
-                ? `${summary}\n[改动清单未收集：目录遍历超过上限（${walkLimitNote}），changedFiles 为空不代表无改动]`
-                : summary;
+              : walkLimitReason === "unpaired-surrogate-name"
+                ? `${summary}\n[改动清单未收集：目录里有未配对代理字符文件名，无法准确列出，changedFiles 为空不代表无改动]`
+                : walkLimitReason === "os-path-too-long"
+                  ? `${summary}\n[改动清单未收集：操作系统拒绝过长路径，无法完整列出，changedFiles 为空不代表无改动]`
+                  : walkLimitExceeded
+                    ? `${summary}\n[改动清单未收集：目录遍历超过上限（${walkLimitNote}），changedFiles 为空不代表无改动]`
+                    : summary;
             const checks = step.acceptance.map((_, i) => {
               const id = `acc-${i + 1}`;
               const m = summary.match(new RegExp(`验收 ${id}：(通过|未通过)[——-]\\s*(.*)`, "m"));
@@ -3625,11 +3771,11 @@ async function handleAccount(argv: string[], home: string): Promise<number> {
     };
     const unlockVault = async (): Promise<Vault | null> => {
       const vault = new Vault(join(home, "vault.json"));
-      if (!vault.exists()) {
+      if (!(await vault.existsAsync())) {
         process.stderr.write("密码箱不存在，先运行：nyra vault init\n");
         return null;
       }
-      if (!vault.unlock(await ask("主密码："))) {
+      if (!(await vault.unlockAsync(await ask("主密码：")))) {
         const remaining = vault.lockoutRemainingMs();
         if (remaining > 0) {
           process.stderr.write(`尝试次数过多，请 ${Math.ceil(remaining / 1000)} 秒后再试\n`);
@@ -3647,7 +3793,7 @@ async function handleAccount(argv: string[], home: string): Promise<number> {
       openUrlInBrowser(url);
     };
     const readGoogleClient = async (vault: Vault): Promise<{ client_id: string; client_secret: string } | null> => {
-      const raw = vault.get(mod.OAUTH_GOOGLE_CLIENT_ENTRY);
+      const raw = await vault.getAsync(mod.OAUTH_GOOGLE_CLIENT_ENTRY);
       if (raw) {
         try {
           const d = JSON.parse(raw) as Record<string, unknown>;
@@ -3667,11 +3813,11 @@ async function handleAccount(argv: string[], home: string): Promise<number> {
         return null;
       }
       const client = { client_id: clientId, client_secret: clientSecret };
-      vault.add(mod.OAUTH_GOOGLE_CLIENT_ENTRY, JSON.stringify(client), true);
+      await vault.addAsync(mod.OAUTH_GOOGLE_CLIENT_ENTRY, JSON.stringify(client), true);
       return client;
     };
     const readGithubClient = async (vault: Vault): Promise<string | null> => {
-      const raw = vault.get(mod.OAUTH_GITHUB_CLIENT_ENTRY);
+      const raw = await vault.getAsync(mod.OAUTH_GITHUB_CLIENT_ENTRY);
       if (raw) {
         try {
           const d = JSON.parse(raw) as Record<string, unknown>;
@@ -3687,7 +3833,7 @@ async function handleAccount(argv: string[], home: string): Promise<number> {
         process.stderr.write("client_id 不能为空\n");
         return null;
       }
-      vault.add(mod.OAUTH_GITHUB_CLIENT_ENTRY, JSON.stringify({ client_id: clientId }), true);
+      await vault.addAsync(mod.OAUTH_GITHUB_CLIENT_ENTRY, JSON.stringify({ client_id: clientId }), true);
       return clientId;
     };
     if (cmd === "status") {
@@ -3805,7 +3951,7 @@ async function handleAccount(argv: string[], home: string): Promise<number> {
         let sender: ReturnType<typeof mod.gmailMailSender>;
         try {
           const gmail = await import("./connectors/gmail.ts");
-          const transport = gmail.createGmailTransport(home, loadConfig(home));
+          const transport = await gmail.createGmailTransportAsync(home, loadConfig(home));
           sender = mod.gmailMailSender(async (opts) => { await transport.send({ to: [opts.to], subject: opts.subject, body: opts.body }); });
         } catch (err) {
           process.stderr.write(`未配置发信方式：${err instanceof Error ? err.message : String(err)}\n`);
@@ -4331,7 +4477,7 @@ try {
         return 0;
       }
     }
-    // H6：撞见卸载墓碑时 installPlugin 会拒绝；--force 是显式重装（清掉墓碑）。
+    // H6：撞见卸载墓碑时 installPluginAsync 会拒绝；--force 是显式重装（清掉墓碑）。
     const res = await installPluginAsync(home, arg, {
       force: argv.includes("--force"),
       expectedTreeHash: preview.treeHash,
@@ -5020,11 +5166,11 @@ export async function handleVault(argv: string[], home: string, input?: VaultInp
     return answer;
   };
   const unlock = async (): Promise<boolean> => {
-    if (!vault.exists()) {
+    if (!(await vault.existsAsync())) {
       process.stderr.write("密码箱不存在，先运行：nyra vault init\n");
       return false;
     }
-    if (!vault.unlock(await ask("主密码："))) {
+    if (!(await vault.unlockAsync(await ask("主密码：")))) {
       // 锁死时说清楚要等多久，而不是让用户以为密码错了（审查报告第 2 项）。
       const remaining = vault.lockoutRemainingMs();
       if (remaining > 0) {
@@ -5045,11 +5191,11 @@ export async function handleVault(argv: string[], home: string, input?: VaultInp
     }
     if (cmd === "init") {
       if (rest.length) { process.stderr.write("init 不接受额外参数\n"); return 2; }
-      if (vault.exists()) { process.stderr.write(`密码箱已存在：${path}\n`); return 1; }
+      if (await vault.existsAsync()) { process.stderr.write(`密码箱已存在：${path}\n`); return 1; }
       const first = await ask("主密码：");
       const second = await ask("再输一次主密码：");
       if (first !== second) { process.stderr.write("两次输入的主密码不一致\n"); return 1; }
-      vault.init(first);
+      await vault.initAsync(first);
       process.stdout.write(`密码箱已创建：${path}\n`);
       return 0;
     }
@@ -5066,22 +5212,22 @@ export async function handleVault(argv: string[], home: string, input?: VaultInp
       if (!(await unlock())) return 1;
       const secret = await askSecret("密钥：");
       if (!secret) { process.stderr.write("密钥不能为空\n"); return 1; }
-      vault.add(name, secret);
+      await vault.addAsync(name, secret);
       process.stdout.write(`已保存：${name}\n`);
       return 0;
     }
     if (cmd === "get") {
       if (rest.length !== 1) { process.stderr.write("用法：nyra vault get NAME\n"); return 2; }
       if (!(await unlock())) return 1;
-      const value = vault.get(rest[0]!);
+      const value = await vault.getAsync(rest[0]!);
       if (value === null) { process.stderr.write(`没有这条：${rest[0]}\n`); return 1; }
       process.stdout.write(value + "\n");
       return 0;
     }
     if (cmd === "list") {
       if (rest.length) { process.stderr.write("list 不接受额外参数\n"); return 2; }
-      if (!vault.exists()) { process.stderr.write("密码箱不存在，先运行：nyra vault init\n"); return 1; }
-      const names = vault.listNames();
+      if (!(await vault.existsAsync())) { process.stderr.write("密码箱不存在，先运行：nyra vault init\n"); return 1; }
+      const names = await vault.listNamesAsync();
       if (!names.length) process.stdout.write("（密码箱为空）\n");
       else for (const n of names) process.stdout.write(n + "\n");
       return 0;
@@ -5089,19 +5235,19 @@ export async function handleVault(argv: string[], home: string, input?: VaultInp
     if (cmd === "remove") {
       if (rest.length !== 1) { process.stderr.write("用法：nyra vault remove NAME\n"); return 2; }
       if (!(await unlock())) return 1;
-      vault.remove(rest[0]!);
+      await vault.removeAsync(rest[0]!);
       process.stdout.write(`已删除：${rest[0]}\n`);
       return 0;
     }
     if (cmd === "change-password") {
       if (rest.length) { process.stderr.write("change-password 不接受额外参数\n"); return 2; }
-      if (!vault.exists()) { process.stderr.write("密码箱不存在，先运行：nyra vault init\n"); return 1; }
+      if (!(await vault.existsAsync())) { process.stderr.write("密码箱不存在，先运行：nyra vault init\n"); return 1; }
       const oldPw = await ask("旧主密码：");
-      if (!vault.unlock(oldPw)) { process.stderr.write("旧主密码错误或密码箱已损坏\n"); return 1; }
+      if (!(await vault.unlockAsync(oldPw))) { process.stderr.write("旧主密码错误或密码箱已损坏\n"); return 1; }
       const next = await ask("新主密码：");
       const again = await ask("再输一次新主密码：");
       if (next !== again) { process.stderr.write("两次输入的新主密码不一致\n"); return 1; }
-      vault.changePassword(oldPw, next);
+      await vault.changePasswordAsync(oldPw, next);
       process.stdout.write("主密码已更换\n");
       return 0;
     }
@@ -5144,8 +5290,8 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
   + "  nyra gmail revoke [--yes]                      吊销授权并删除本地 token\n"
   + "详见 docs/connectors-gmail.md";
   const {
-    createGmailTransport, exchangeCodeForTokens, buildAuthUrl, newAuthState,
-    startLoopbackCallbackServer, getGmailStatus, hasGmailTokensEntry, gmailAuthStateLabel,
+    createGmailTransportAsync, exchangeCodeForTokens, buildAuthUrl, newAuthState,
+    startLoopbackCallbackServer, getGmailStatusAsync, hasGmailTokensEntryAsync, gmailAuthStateLabel,
     revokeRefreshToken, formatGmailSearchResults, formatGmailMessage,
     buildGmailSendEvidence, GmailApiTransport,
     downloadGmailAttachment, formatGmailAttachmentOutcome, formatGmailLabels, formatGmailDrafts,
@@ -5174,11 +5320,11 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
   };
   const unlockVault = async (): Promise<Vault | null> => {
     const vault = new Vault(join(home, "vault.json"));
-    if (!vault.exists()) {
+    if (!(await vault.existsAsync())) {
       process.stderr.write("密码箱不存在，先运行：nyra vault init\n");
       return null;
     }
-    if (!vault.unlock(await ask("主密码："))) {
+    if (!(await vault.unlockAsync(await ask("主密码：")))) {
       const remaining = vault.lockoutRemainingMs();
       if (remaining > 0) {
         process.stderr.write(`尝试次数过多，请 ${Math.ceil(remaining / 1000)} 秒后再试\n`);
@@ -5217,7 +5363,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       return 1;
     }
     if (cmd === "status") {
-      const status = getGmailStatus(home, loadConfig(home));
+      const status = await getGmailStatusAsync(home, loadConfig(home));
       process.stdout.write(`Gmail 连接器：${status.enabled ? "已启用" : "未启用（默认关闭）"}\n`);
       process.stdout.write(`授权：${status.configured ? "已授权" : "未授权"}\n`);
       process.stdout.write(`授权状态：${gmailAuthStateLabel(status.authState)}${status.authState === "authorized" || status.authState === "unauthorized" ? "" : "（请重新运行 nyra gmail auth）"}\n`);
@@ -5232,7 +5378,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       if (!vault) return 1;
       // OAuth 客户端：先读密码箱里已有的，没有再交互输入（绝不写命令行）。
       let client: { client_id: string; client_secret: string } | null = null;
-      const rawClient = vault.get(GMAIL_VAULT_CLIENT_ENTRY);
+      const rawClient = await vault.getAsync(GMAIL_VAULT_CLIENT_ENTRY);
       if (rawClient) {
         try {
           const d = JSON.parse(rawClient) as Record<string, unknown>;
@@ -5251,7 +5397,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
           return 1;
         }
         client = { client_id: clientId, client_secret: clientSecret };
-        vault.add(GMAIL_VAULT_CLIENT_ENTRY, JSON.stringify(client), true);
+        await vault.addAsync(GMAIL_VAULT_CLIENT_ENTRY, JSON.stringify(client), true);
       }
       const state = newAuthState();
       const server = await startLoopbackCallbackServer({ state });
@@ -5269,7 +5415,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       try {
         email = await new GmailApiTransport({ tokens, client }).profileEmail();
       } catch { /* 取不到邮箱不拦授权：状态里只显示“已授权” */ }
-      vault.add(GMAIL_VAULT_TOKENS_ENTRY, JSON.stringify({ ...tokens, ...(email ? { email } : {}) }), true);
+      await vault.addAsync(GMAIL_VAULT_TOKENS_ENTRY, JSON.stringify({ ...tokens, ...(email ? { email } : {}) }), true);
       const cfg = loadConfig(home);
       saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: true } } });
       // 缺口 44 第 0 批：授权成功即在状态机里记一笔“已授权”（批准一次，之后不再重复问）。
@@ -5291,7 +5437,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       }
       const limitRaw = flagValue("--limit");
       const limit = limitRaw !== undefined ? Number(limitRaw) : undefined;
-      const transport = createGmailTransport(home, loadConfig(home));
+      const transport = await createGmailTransportAsync(home, loadConfig(home));
       const { messages, nextPageToken } = await transport.search(query, limit);
       process.stdout.write(formatGmailSearchResults(messages, nextPageToken) + "\n");
       return 0;
@@ -5302,12 +5448,12 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
         process.stderr.write("用法：nyra gmail read <id>\n");
         return 2;
       }
-      const transport = createGmailTransport(home, loadConfig(home));
+      const transport = await createGmailTransportAsync(home, loadConfig(home));
       process.stdout.write(formatGmailMessage(await transport.get(id)) + "\n");
       return 0;
     }
     if (cmd === "labels") {
-      const transport = createGmailTransport(home, loadConfig(home));
+      const transport = await createGmailTransportAsync(home, loadConfig(home));
       process.stdout.write(formatGmailLabels(await transport.listLabels()) + "\n");
       return 0;
     }
@@ -5318,7 +5464,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
         process.stderr.write(`用法：nyra gmail ${cmd} <id> <标签id> [--yes]\n`);
         return 2;
       }
-      const transport = createGmailTransport(home, loadConfig(home));
+      const transport = await createGmailTransportAsync(home, loadConfig(home));
       const action = cmd === "label" ? "加标签" : "去标签";
       if (!(await confirmWrite(`确认给邮件 ${id} ${action} ${labelId}？`))) {
         process.stdout.write("已取消，未修改。\n");
@@ -5336,7 +5482,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
         process.stderr.write(`用法：nyra gmail ${cmd} <id> [--yes]\n`);
         return 2;
       }
-      const transport = createGmailTransport(home, loadConfig(home));
+      const transport = await createGmailTransportAsync(home, loadConfig(home));
       const action = cmd === "mark-read" ? "标已读" : "标未读";
       if (!(await confirmWrite(`确认给邮件 ${id} ${action}？`))) {
         process.stdout.write("已取消，未修改。\n");
@@ -5352,7 +5498,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
         process.stderr.write("用法：nyra gmail trash <id> [--yes]\n");
         return 2;
       }
-      const transport = createGmailTransport(home, loadConfig(home));
+      const transport = await createGmailTransportAsync(home, loadConfig(home));
       if (!(await confirmWrite(`确认把邮件 ${id} 移进回收站？（可恢复，不是永久删除）`))) {
         process.stdout.write("已取消，未删除。\n");
         return 1;
@@ -5369,7 +5515,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
         process.stderr.write("用法：nyra gmail attachment <messageId> <attachmentId> [--out <路径>]\n");
         return 2;
       }
-      const transport = createGmailTransport(home, loadConfig(home));
+      const transport = await createGmailTransportAsync(home, loadConfig(home));
       const outcome = await downloadGmailAttachment(transport, messageId, attachmentId);
       if (outPath) {
         try {
@@ -5397,7 +5543,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
         return 2;
       }
       // 先建 transport（未启用/未授权直接报错，不走到确认那一步）。
-      const transport = createGmailTransport(home, loadConfig(home));
+      const transport = await createGmailTransportAsync(home, loadConfig(home));
       if (!yes) {
         process.stdout.write(`收件人：${to.join(", ")}\n`);
         if (cc.length) process.stdout.write(`抄送：${cc.join(", ")}\n`);
@@ -5434,7 +5580,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       return 0;
     }
     if (cmd === "drafts") {
-      const transport = createGmailTransport(home, loadConfig(home), { ...(input?.fetchFn ? { fetchFn: input.fetchFn } : {}) });
+      const transport = await createGmailTransportAsync(home, loadConfig(home), { ...(input?.fetchFn ? { fetchFn: input.fetchFn } : {}) });
       const drafts = await transport.listDrafts();
       process.stdout.write(formatGmailDrafts(drafts) + "\n");
       return 0;
@@ -5445,7 +5591,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
         process.stderr.write("用法：nyra gmail send-draft <草稿id> [--yes]\n");
         return 2;
       }
-      const transport = createGmailTransport(home, loadConfig(home), { ...(input?.fetchFn ? { fetchFn: input.fetchFn } : {}) });
+      const transport = await createGmailTransportAsync(home, loadConfig(home), { ...(input?.fetchFn ? { fetchFn: input.fetchFn } : {}) });
       const draft = await transport.getDraft(draftId);
       if (!draft.to.trim() || !draft.subject.trim()) {
         process.stderr.write(`草稿 ${draftId} 不完整（收件人或主题为空），不发。\n`);
@@ -5486,7 +5632,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       return 0;
     }
     if (cmd === "revoke") {
-      if (!hasGmailTokensEntry(home)) {
+      if (!(await hasGmailTokensEntryAsync(home))) {
         process.stdout.write("Gmail 未授权，无需吊销。\n");
         return 0;
       }
@@ -5499,7 +5645,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       }
       const vault = await unlockVault();
       if (!vault) return 1;
-      const raw = vault.get(GMAIL_VAULT_TOKENS_ENTRY);
+      const raw = await vault.getAsync(GMAIL_VAULT_TOKENS_ENTRY);
       let refreshToken: string | undefined;
       try {
         const d = JSON.parse(raw ?? "") as Record<string, unknown>;
@@ -5508,7 +5654,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       if (refreshToken) {
         try { await revokeRefreshToken({ token: refreshToken }); } catch { /* Google 吊销失败也不拦本地清理 */ }
       }
-      try { vault.remove(GMAIL_VAULT_TOKENS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
+      try { await vault.removeAsync(GMAIL_VAULT_TOKENS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
       const cfg = loadConfig(home);
       saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: false } } });
       // 缺口 44 第 0 批：吊销即在状态机里记“已撤销”——之后每次调用都直接拒绝，
@@ -5556,17 +5702,17 @@ export async function handleConnector(argv: string[], home: string): Promise<num
   const knownIds = reg.listDeclarations().map((d) => d.id).join("、");
 
   /** 密码箱里有没有该连接器的凭证（Gmail 与 Shopify 有真实凭证；试点连接器一律没有）。 */
-  const hasTokensEvidence = (connectorId: string): boolean => {
-    if (connectorId === "gmail") return gmailMod.hasGmailTokensEntry(home);
-    if (connectorId === "shopify") return shopifyMod.hasShopifyCredentialsEntry(home);
-    if (connectorId === "slack") return slackMod.hasSlackCredentialsEntry(home);
+  const hasTokensEvidence = async (connectorId: string): Promise<boolean> => {
+    if (connectorId === "gmail") return gmailMod.hasGmailTokensEntryAsync(home);
+    if (connectorId === "shopify") return shopifyMod.hasShopifyCredentialsEntryAsync(home);
+    if (connectorId === "slack") return slackMod.hasSlackCredentialsEntryAsync(home);
     return false;
   };
 
-  const printOne = (connectorId: string, detailed: boolean): void => {
+  const printOne = async (connectorId: string, detailed: boolean): Promise<void> => {
     const decl = reg.getDeclaration(connectorId);
     if (!decl) return;
-    const state = reg.peekConnectorState(home, connectorId, userId, { hasTokens: hasTokensEvidence(connectorId) });
+    const state = reg.peekConnectorState(home, connectorId, userId, { hasTokens: await hasTokensEvidence(connectorId) });
     const record = new reg.ConnectorAuthStore(home).get(connectorId, userId);
     const pilot = decl.status === "pilot" ? "（试点：尚未接入）" : "";
     const installed = dirMod.isConnectorInstalled(home, connectorId);
@@ -5596,20 +5742,20 @@ export async function handleConnector(argv: string[], home: string): Promise<num
       return 0;
     }
     if (cmd === "list") {
-      for (const decl of reg.listDeclarations()) printOne(decl.id, false);
+      for (const decl of reg.listDeclarations()) await printOne(decl.id, false);
       return 0;
     }
     if (cmd === "status") {
       const target = argv[1];
       if (!target) {
-        for (const decl of reg.listDeclarations()) printOne(decl.id, true);
+        for (const decl of reg.listDeclarations()) await printOne(decl.id, true);
         return 0;
       }
       if (!reg.getDeclaration(target)) {
         process.stderr.write(`未知连接器：${target}（已知：${knownIds}）\n`);
         return 2;
       }
-      printOne(target, true);
+      await printOne(target, true);
       return 0;
     }
     if (cmd === "approve") {
@@ -5627,18 +5773,18 @@ export async function handleConnector(argv: string[], home: string): Promise<num
         process.stderr.write(`${decl.displayName} 连接器尚未接入（试点），下一批做深连接器时开放。\n`);
         return 1;
       }
-      const current = reg.peekConnectorState(home, target, userId, { hasTokens: hasTokensEvidence(target) });
+      const current = reg.peekConnectorState(home, target, userId, { hasTokens: await hasTokensEvidence(target) });
       if (current === "authorized") {
         process.stdout.write(`${decl.displayName} 已经是已授权状态，无需重复批准。\n`);
         return 0;
       }
-      if (!hasTokensEvidence(target)) {
+      if (!(await hasTokensEvidence(target))) {
         process.stderr.write(`${decl.displayName} 还没有凭证：请先运行 ${reg.reauthHint(target)} 完成授权，再批准。\n`);
         return 1;
       }
-      const tokens = target === "gmail" ? gmailMod.loadGmailTokens(home) : null;
-      const shopifyCreds = target === "shopify" ? shopifyMod.loadShopifyCredentials(home) : null;
-      const slackCreds = target === "slack" ? slackMod.loadSlackCredentials(home) : null;
+      const tokens = target === "gmail" ? await gmailMod.loadGmailTokensAsync(home) : null;
+      const shopifyCreds = target === "shopify" ? await shopifyMod.loadShopifyCredentialsAsync(home) : null;
+      const slackCreds = target === "slack" ? await slackMod.loadSlackCredentialsAsync(home) : null;
       if (target === "shopify" && !shopifyCreds) {
         process.stderr.write("Shopify 凭证损坏或缺失：请重新运行 nyra shopify auth。\n");
         return 1;
@@ -5681,13 +5827,13 @@ export async function handleConnector(argv: string[], home: string): Promise<num
       reg.markConnectorRevoked(home, target, userId);
       if (target === "gmail") {
         const vault = new Vault(join(home, "vault.json"));
-        if (vault.exists()) {
+        if (await vault.existsAsync()) {
           const rl = createInterface({ input: process.stdin, output: process.stdout });
           const password = await new Promise<string>((resolvePromise) => {
             rl.question("主密码：", (a) => { rl.close(); resolvePromise(a); });
           });
-          if (vault.unlock(password)) {
-            const raw = vault.get(gmailMod.GMAIL_VAULT_TOKENS_ENTRY);
+          if (await vault.unlockAsync(password)) {
+            const raw = await vault.getAsync(gmailMod.GMAIL_VAULT_TOKENS_ENTRY);
             let refreshToken: string | undefined;
             try {
               const d = JSON.parse(raw ?? "") as Record<string, unknown>;
@@ -5696,7 +5842,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
             if (refreshToken) {
               try { await gmailMod.revokeRefreshToken({ token: refreshToken }); } catch { /* Google 吊销失败也不拦本地清理 */ }
             }
-            try { vault.remove(gmailMod.GMAIL_VAULT_TOKENS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
+            try { await vault.removeAsync(gmailMod.GMAIL_VAULT_TOKENS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
           }
         }
         const cfg = loadConfig(home);
@@ -5706,13 +5852,13 @@ export async function handleConnector(argv: string[], home: string): Promise<num
         // 只删本地凭证：自定义应用的 token 没有远端吊销接口，Shopify 后台
         // 的 custom app 仍需用户手动删除才能彻底作废 token（见 docs）。
         const vault = new Vault(join(home, "vault.json"));
-        if (vault.exists()) {
+        if (await vault.existsAsync()) {
           const password = process.env["NYRA_VAULT_PASSWORD"] ?? await new Promise<string>((resolvePromise) => {
             const rl = createInterface({ input: process.stdin, output: process.stdout });
             rl.question("主密码：", (a) => { rl.close(); resolvePromise(a); });
           });
-          if (vault.unlock(password)) {
-            try { vault.remove(shopifyMod.SHOPIFY_VAULT_CREDENTIALS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
+          if (await vault.unlockAsync(password)) {
+            try { await vault.removeAsync(shopifyMod.SHOPIFY_VAULT_CREDENTIALS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
           }
         }
         const cfg = loadConfig(home);
@@ -5723,13 +5869,13 @@ export async function handleConnector(argv: string[], home: string): Promise<num
         // 只删本地凭证：Bot token 没有 CLI 可调的远端吊销接口，Slack 后台
         // 的 app 仍在——想彻底作废 token，请去 Slack 后台撤销/删除该 app 的 token（见 docs）。
         const vault = new Vault(join(home, "vault.json"));
-        if (vault.exists()) {
+        if (await vault.existsAsync()) {
           const password = process.env["NYRA_VAULT_PASSWORD"] ?? await new Promise<string>((resolvePromise) => {
             const rl = createInterface({ input: process.stdin, output: process.stdout });
             rl.question("主密码：", (a) => { rl.close(); resolvePromise(a); });
           });
-          if (vault.unlock(password)) {
-            try { vault.remove(slackMod.SLACK_VAULT_CREDENTIALS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
+          if (await vault.unlockAsync(password)) {
+            try { await vault.removeAsync(slackMod.SLACK_VAULT_CREDENTIALS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
           }
         }
         const cfg = loadConfig(home);
@@ -5891,7 +6037,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
         }
         input["draftId"] = draftId;
         // 发草稿是写操作：先读草稿展示收件人/主题给用户确认（--yes 跳过），确认后才跑流程。
-        const transport = gmailMod.createGmailTransport(home, loadConfig(home));
+        const transport = await gmailMod.createGmailTransportAsync(home, loadConfig(home));
         const draft = await transport.getDraft(draftId);
         if (!draft.to.trim() || !draft.subject.trim()) {
           process.stderr.write(`草稿 ${draftId} 不完整（收件人或主题为空），不发。\n`);
@@ -5974,7 +6120,7 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
   + "本批只读：改价、改库存、下单、退款、发折扣码、删单一律拒绝。\n"
   + "详见 docs/connectors.md 的 Shopify 一节";
   const {
-    createShopifyClient, getShopifyStatus, normalizeShopifyShop,
+    createShopifyClientAsync, getShopifyStatusAsync, normalizeShopifyShop,
     formatShopifyProducts, formatShopifyOrders, formatShopifyInventoryLevels,
     checkOrderFulfillment, formatFulfillmentCheck,
     SHOPIFY_VAULT_CREDENTIALS_ENTRY, SHOPIFY_READ_SCOPES, SHOPIFY_WRITE_COMMANDS, SHOPIFY_API_VERSION,
@@ -5992,11 +6138,11 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
   };
   const unlockVault = async (): Promise<Vault | null> => {
     const vault = new Vault(join(home, "vault.json"));
-    if (!vault.exists()) {
+    if (!(await vault.existsAsync())) {
       process.stderr.write("密码箱不存在，先运行：nyra vault init\n");
       return null;
     }
-    if (!vault.unlock(await askSecret("主密码："))) {
+    if (!(await vault.unlockAsync(await askSecret("主密码：")))) {
       const remaining = vault.lockoutRemainingMs();
       if (remaining > 0) {
         process.stderr.write(`尝试次数过多，请 ${Math.ceil(remaining / 1000)} 秒后再试\n`);
@@ -6023,7 +6169,7 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
     if (!Number.isFinite(n) || n < 1) throw new Error("--limit 须为 ≥1 的数字");
     return n;
   };
-  const client = () => createShopifyClient(home, loadConfig(home), { ...(input?.fetchFn ? { fetchFn: input.fetchFn } : {}) });
+  const client = () => createShopifyClientAsync(home, loadConfig(home), { ...(input?.fetchFn ? { fetchFn: input.fetchFn } : {}) });
   const cmd = argv[0];
   try {
     if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
@@ -6036,7 +6182,7 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
       return 1;
     }
     if (cmd === "status") {
-      const status = getShopifyStatus(home, loadConfig(home));
+      const status = await getShopifyStatusAsync(home, loadConfig(home));
       process.stdout.write(`Shopify 连接器：${status.enabled ? "已启用" : "未启用（默认关闭）"}\n`);
       process.stdout.write(`授权：${status.configured ? "已授权" : "未授权"}\n`);
       process.stdout.write(`授权状态：${CONNECTOR_AUTH_STATE_LABELS[status.authState]}${status.authState === "authorized" || status.authState === "unauthorized" ? "" : "（请重新运行 nyra shopify auth）"}\n`);
@@ -6083,7 +6229,7 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
       } catch {
         process.stdout.write("（验证请求没通，token 先存下，下次调用时再验。）\n");
       }
-      vault.add(SHOPIFY_VAULT_CREDENTIALS_ENTRY, JSON.stringify({ shop, access_token: token }), true);
+      await vault.addAsync(SHOPIFY_VAULT_CREDENTIALS_ENTRY, JSON.stringify({ shop, access_token: token }), true);
       const cfg = loadConfig(home);
       saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), shopify: { enabled: true } } });
       const { markConnectorAuthorized, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
@@ -6095,7 +6241,7 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
       return 0;
     }
     if (cmd === "products") {
-      const { products, nextPageInfo } = await client().listProducts({
+      const { products, nextPageInfo } = await (await client()).listProducts({
         ...(parseLimit() !== undefined ? { limit: parseLimit() } : {}),
         ...(flagValue("--page-info") ? { pageInfo: flagValue("--page-info")! } : {}),
       });
@@ -6108,12 +6254,12 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
         process.stderr.write("用法：nyra shopify product <id>\n");
         return 2;
       }
-      const p = await client().getProduct(id);
+      const p = await (await client()).getProduct(id);
       process.stdout.write(`商品：${p.title || "（无标题）"}\n商品 id：${p.id}\n品牌：${p.vendor || "未知"}\n类型：${p.productType || "未知"}\n状态：${p.status || "未知"}\n规格数：${p.variantCount}\n库存总数：${p.totalInventory}\n`);
       return 0;
     }
     if (cmd === "orders") {
-      const { orders, nextPageInfo } = await client().listOrders({
+      const { orders, nextPageInfo } = await (await client()).listOrders({
         ...(parseLimit() !== undefined ? { limit: parseLimit() } : {}),
         ...(flagValue("--status") ? { status: flagValue("--status")! } : {}),
         ...(flagValue("--page-info") ? { pageInfo: flagValue("--page-info")! } : {}),
@@ -6127,7 +6273,7 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
         process.stderr.write("用法：nyra shopify order <id>\n");
         return 2;
       }
-      const o = await client().getOrder(id);
+      const o = await (await client()).getOrder(id);
       process.stdout.write(`订单：${o.name || "（无编号）"}\n订单 id：${o.id}\n金额：${o.totalPrice || "?"} ${o.currency || ""}\n付款：${o.financialStatus || "未知"}\n发货：${o.fulfillmentStatus || "未知"}\n创建时间：${o.createdAt || "未知"}\n商品项数：${o.lineItemsCount}\n`);
       return 0;
     }
@@ -6137,14 +6283,14 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
         process.stderr.write("用法：nyra shopify fulfill <id>\n");
         return 2;
       }
-      const fulfillment = await checkOrderFulfillment(client(), id);
+      const fulfillment = await checkOrderFulfillment(await client(), id);
       process.stdout.write(formatFulfillmentCheck(fulfillment) + "\n");
       return fulfillment.verdict === "fulfillable" || fulfillment.verdict === "already-fulfilled" ? 0 : 1;
     }
     if (cmd === "inventory") {
       const locationIds = flagValues("--location-id").map(Number).filter((n) => Number.isFinite(n));
       const inventoryItemIds = flagValues("--inventory-item-id").map(Number).filter((n) => Number.isFinite(n));
-      const { levels, nextPageInfo } = await client().listInventoryLevels({
+      const { levels, nextPageInfo } = await (await client()).listInventoryLevels({
         ...(locationIds.length ? { locationIds } : {}),
         ...(inventoryItemIds.length ? { inventoryItemIds } : {}),
         ...(parseLimit() !== undefined ? { limit: parseLimit() } : {}),
@@ -6180,7 +6326,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
   + "删消息、改频道、管理成员一律拒绝；按钮回调会回写审批桥（重复回调幂等，已处理过的审批不再解决）。\n"
   + "详见 docs/connectors.md 的 Slack 一节";
   const {
-    createSlackClient, getSlackStatus, isSlackBotToken,
+    createSlackClientAsync, getSlackStatusAsync, isSlackBotToken,
     formatSlackChannels, formatSlackMessages, resolveSlackApprovalCallback,
     SLACK_VAULT_CREDENTIALS_ENTRY, SLACK_READ_SCOPES, SLACK_WRITE_SCOPES, SLACK_WRITE_COMMANDS,
     slackWriteRefusal, SlackAuthError,
@@ -6197,11 +6343,11 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
   };
   const unlockVault = async (): Promise<Vault | null> => {
     const vault = new Vault(join(home, "vault.json"));
-    if (!vault.exists()) {
+    if (!(await vault.existsAsync())) {
       process.stderr.write("密码箱不存在，先运行：nyra vault init\n");
       return null;
     }
-    if (!vault.unlock(await askSecret("主密码："))) {
+    if (!(await vault.unlockAsync(await askSecret("主密码：")))) {
       const remaining = vault.lockoutRemainingMs();
       if (remaining > 0) {
         process.stderr.write(`尝试次数过多，请 ${Math.ceil(remaining / 1000)} 秒后再试\n`);
@@ -6223,7 +6369,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
     if (!Number.isFinite(n) || n < 1) throw new Error("--limit 须为 ≥1 的数字");
     return n;
   };
-  const client = () => createSlackClient(home, loadConfig(home), { ...(input?.fetchFn ? { fetchFn: input.fetchFn } : {}) });
+  const client = () => createSlackClientAsync(home, loadConfig(home), { ...(input?.fetchFn ? { fetchFn: input.fetchFn } : {}) });
   const cmd = argv[0];
   try {
     if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
@@ -6236,7 +6382,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
       return 1;
     }
     if (cmd === "status") {
-      const status = getSlackStatus(home, loadConfig(home));
+      const status = await getSlackStatusAsync(home, loadConfig(home));
       process.stdout.write(`Slack 连接器：${status.enabled ? "已启用" : "未启用（默认关闭）"}\n`);
       process.stdout.write(`授权：${status.configured ? "已授权" : "未授权"}\n`);
       process.stdout.write(`授权状态：${CONNECTOR_AUTH_STATE_LABELS[status.authState]}${status.authState === "authorized" || status.authState === "unauthorized" ? "" : "（请重新运行 nyra slack auth）"}\n`);
@@ -6276,7 +6422,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
         }
         process.stdout.write("（验证请求没通，token 先存下，下次调用时再验。）\n");
       }
-      vault.add(SLACK_VAULT_CREDENTIALS_ENTRY, JSON.stringify({ token, ...(team ? { team } : {}) }), true);
+      await vault.addAsync(SLACK_VAULT_CREDENTIALS_ENTRY, JSON.stringify({ token, ...(team ? { team } : {}) }), true);
       const cfg = loadConfig(home);
       saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), slack: { enabled: true } } });
       const { markConnectorAuthorized, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
@@ -6288,7 +6434,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
       return 0;
     }
     if (cmd === "channels") {
-      const { channels, nextCursor } = await client().listChannels({
+      const { channels, nextCursor } = await (await client()).listChannels({
         ...(parseLimit() !== undefined ? { limit: parseLimit() } : {}),
         ...(flagValue("--cursor") ? { cursor: flagValue("--cursor")! } : {}),
       });
@@ -6301,7 +6447,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
         process.stderr.write("用法：nyra slack history --channel <id> [--limit N] [--cursor X]\n");
         return 2;
       }
-      const { messages, nextCursor } = await client().getHistory(channelId, {
+      const { messages, nextCursor } = await (await client()).getHistory(channelId, {
         ...(parseLimit() !== undefined ? { limit: parseLimit() } : {}),
         ...(flagValue("--cursor") ? { cursor: flagValue("--cursor")! } : {}),
       });
@@ -6333,7 +6479,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
         process.stderr.write(`红线拦截：${slackRedline.reason}\n`);
         return 1;
       }
-      const { ts } = await client().postMessage(channelId, text);
+      const { ts } = await (await client()).postMessage(channelId, text);
       process.stdout.write(`已发送到频道 ${channelId}（消息 ts=${ts}）。\n`);
       return 0;
     }
@@ -6377,7 +6523,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
         process.stderr.write(`审批 ${approvalId} 已过期，不发卡。\n`);
         return 1;
       }
-      const { ts } = await client().postApprovalCard(channelId, {
+      const { ts } = await (await client()).postApprovalCard(channelId, {
         id: approvalId,
         tool: item["tool"],
         summary: item["summary"],
@@ -6811,7 +6957,7 @@ async function handleTeamCommand(args: CliArgs, home: string): Promise<number> {
   const pendingEvents: Array<{ kind: string; data: Record<string, unknown> }> = [];
   const runChief = async (plan: TeamDispatchPlan, chiefTask: string): Promise<string> => {
     const config = loadConfig(home);
-    const { workdir } = resolveAgentWorkdir(home, plan.chief, resolve(args.workdir));
+    const { workdir } = await resolveAgentWorkdirAsync(home, plan.chief, resolve(args.workdir));
     const trustExit = await ensureWorkspaceTrusted(workdir, args, config, home);
     if (trustExit !== null) throw new Error("工作目录未通过信任检查");
     const built = await buildAgent({ ...args, workdir, task: chiefTask }, {
@@ -7876,8 +8022,9 @@ async function handleEigenflux(argv: string[], home: string): Promise<number> {
 }
 
 /** 缺口 21：nyra timeline <运行 ID> [--verbose] [--json] [--out <路径>]。
- * 只读：从 state.json + events.jsonl 重建时间线；--out 导出 Markdown（0600）。 */
-function handleTimeline(sub: string[], home: string): number {
+ * 只读：从 state.json + events.jsonl 重建时间线；--out 导出 Markdown（0600）。
+ * 第 91 批：时间线构建与导出切 async 双生。 */
+async function handleTimeline(sub: string[], home: string): Promise<number> {
   const runId = sub.find((a) => !a.startsWith("-")) ?? "";
   if (!runId) {
     process.stderr.write("用法：nyra timeline <运行 ID> [--verbose] [--json] [--out <路径>]\n");
@@ -7894,14 +8041,14 @@ function handleTimeline(sub: string[], home: string): number {
   const store = new RunStore(join(home, "runs"));
   let tl;
   try {
-    tl = buildTimeline(store, runId);
+    tl = await buildTimelineAsync(store, runId);
   } catch {
     process.stderr.write(`找不到运行 ${runId}（用 nyra runs 查看现有记录）\n`);
     return EXIT_ARGUMENT;
   }
   if (outPath) {
     try {
-      const written = exportTimelineMarkdown(store, runId, resolve(outPath));
+      const written = await exportTimelineMarkdownAsync(store, runId, resolve(outPath));
       process.stdout.write(`已导出时间线到 ${written}\n`);
       return 0;
     } catch (err: unknown) {
@@ -7914,8 +8061,9 @@ function handleTimeline(sub: string[], home: string): number {
   return 0;
 }
 
-/** 缺口 21：nyra replay <运行 ID> [--verbose]——按轮次逐步重现，只读 walkthrough。 */
-function handleReplay(sub: string[], home: string): number {
+/** 缺口 21：nyra replay <运行 ID> [--verbose]——按轮次逐步重现，只读 walkthrough。
+ * 第 91 批：时间线构建切 async 双生。 */
+async function handleReplay(sub: string[], home: string): Promise<number> {
   const runId = sub.find((a) => !a.startsWith("-")) ?? "";
   if (!runId) {
     process.stderr.write("用法：nyra replay <运行 ID> [--verbose]\n");
@@ -7925,7 +8073,7 @@ function handleReplay(sub: string[], home: string): number {
   const store = new RunStore(join(home, "runs"));
   let tl;
   try {
-    tl = buildTimeline(store, runId);
+    tl = await buildTimelineAsync(store, runId);
   } catch {
     process.stderr.write(`找不到运行 ${runId}（用 nyra runs 查看现有记录）\n`);
     return EXIT_ARGUMENT;
@@ -7958,6 +8106,13 @@ export async function main(argv: string[]): Promise<number> {
   const langInit = initLang(argv, langCfg);
   if (langInit.error) { process.stderr.write(t("err.prefix", { err: langInit.error }) + "\n"); return 2; }
   argv = langInit.argv;
+  // 第 86 批：浏览器出口代理守护进程隐藏子命令（entry.ts 已先拦截，
+  // 这里兜直接跑 cli.ts / 调 main() 的路径）。不进 SUBCOMMANDS，
+  // parseArgs 前分发，免得被当任务发给模型或打错字拦截。
+  if (argv[0] === "browser-egress-proxy") {
+    const { browserEgressProxyMain } = await import("./browserEgressDaemon.ts");
+    return browserEgressProxyMain(argv.slice(1), resolveHome());
+  }
   const args = parseArgs(argv);
   if (args.unknown) {
     process.stderr.write(`${t("err.unknownOption", { opt: args.unknown })}\n${usageText()}\n`);
@@ -8149,7 +8304,30 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (args.subcommand === "browser") {
     const { browserMain } = await import("./browserCli.ts");
-    return browserMain(args.subArgs ?? [], home);
+    const subArgs = args.subArgs ?? [];
+    const code = await browserMain(subArgs, home);
+    // 第 86 批：browser stop 成功后顺带关出口代理守护进程（代理
+    // detached 跨进程存活，只关浏览器会留孤儿占端口）。无守护进程
+    // 记录时 action:"none" 不输出——默认关时行为与输出逐字不变。
+    let firstPositional: string | undefined;
+    for (let i = 0; i < subArgs.length; i++) {
+      const a = subArgs[i]!;
+      if (a === "--port" || a === "--out") { i++; continue; }
+      if (a.startsWith("--")) continue;
+      firstPositional = a;
+      break;
+    }
+    if (code === 0 && firstPositional === "stop") {
+      try {
+        const { stopBrowserEgressDaemon } = await import("./browserEgressDaemon.ts");
+        const result = await stopBrowserEgressDaemon(home);
+        if (result.action !== "none") process.stdout.write(result.message + "\n");
+      } catch (err) {
+        process.stderr.write(`错误：${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+    }
+    return code;
   }
   if (args.subcommand === "init") {
     const { handleInit } = await import("./onboarding.ts");
@@ -8290,14 +8468,14 @@ export async function main(argv: string[]): Promise<number> {
   if (args.subcommand === "timeline") return handleTimeline(args.subArgs ?? [], home);
   if (args.subcommand === "replay") return handleReplay(args.subArgs ?? [], home);
   if (args.subcommand === "regression") {
-    const { handleRegression } = await import("./regression.ts");
-    return handleRegression(args.subArgs ?? [], home);
+    const { handleRegressionAsync } = await import("./regression.ts");
+    return handleRegressionAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "contract") return handleContract(args.subArgs ?? [], home);
   if (args.subcommand === "golden") return handleGolden(args.subArgs ?? [], home, (input) => runGoldenCaseReal(home, input));
   if (args.subcommand === "kanban") {
-    const { handleKanban } = await import("./kanban.ts");
-    return handleKanban(args.subArgs ?? [], home);
+    const { handleKanbanAsync } = await import("./kanban.ts");
+    return handleKanbanAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "goal") {
     const { handleGoal } = await import("./goal.ts");

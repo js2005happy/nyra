@@ -25,10 +25,10 @@ import { appendBusinessRedlineAudit, reviewBusinessAction } from "../businessRed
 import { join } from "node:path";
 import { appendConnectorAudit, resolveConnectorUserId } from "./registry.ts";
 import { recordConnectorCall } from "./directory.ts";
-import { createGmailTransport, type GmailTransport } from "./gmail.ts";
+import { createGmailTransportAsync, type GmailTransport } from "./gmail.ts";
 import {
   checkOrderFulfillment,
-  createShopifyClient,
+  createShopifyClientAsync,
   formatFulfillmentCheck,
   type ShopifyApiClient,
 } from "./shopify.ts";
@@ -97,11 +97,11 @@ async function runSlackApprovalRoundtrip(ctx: FlowContext): Promise<{ checks: Fl
   if (!bridge) {
     throw new ConnectorFlowError("Slack 审批卡闭环需要审批桥：CLI 里按本机配置建（nyra slack callback），网关里传运行中 BotRunner 的桥。");
   }
-  const decidedBy = asString(ctx.input.decidedBy);
+  const decidedBy = asString(ctx.input["decidedBy"]);
   if (!decidedBy) {
     throw new ConnectorFlowError("Slack 审批卡闭环需要决定人：传 --by <用户 id>（只认 owner/admin 白名单）。");
   }
-  let payload: unknown = ctx.input.payload;
+  let payload: unknown = ctx.input["payload"];
   if (typeof payload === "string") {
     try {
       payload = JSON.parse(payload) as unknown;
@@ -130,9 +130,9 @@ async function runSlackApprovalRoundtrip(ctx: FlowContext): Promise<{ checks: Fl
 
 /** Shopify 订单履约核查：订单详情 → 行项目 → 库存核对 → 验收三项。 */
 async function runShopifyOrderFulfillment(ctx: FlowContext): Promise<{ checks: FlowCheck[]; summary: string }> {
-  const orderId = asString(ctx.input.orderId);
+  const orderId = asString(ctx.input["orderId"]);
   if (!orderId) throw new ConnectorFlowError("Shopify 订单履约核查需要订单 id：传 --order <id>。");
-  const client: ShopifyApiClient = createShopifyClient(ctx.home, ctx.config, {
+  const client: ShopifyApiClient = await createShopifyClientAsync(ctx.home, ctx.config, {
     ...(ctx.deps.fetchFn ? { fetchFn: ctx.deps.fetchFn } : {}),
   });
   let fulfillment;
@@ -173,9 +173,9 @@ async function runShopifyOrderFulfillment(ctx: FlowContext): Promise<{ checks: F
 
 /** Gmail 草稿闭环：列草稿 → 读草稿 → 发草稿 → 验收三项。发须显式批准。 */
 async function runGmailDraftSend(ctx: FlowContext): Promise<{ checks: FlowCheck[]; summary: string }> {
-  const draftId = asString(ctx.input.draftId);
+  const draftId = asString(ctx.input["draftId"]);
   if (!draftId) throw new ConnectorFlowError("Gmail 草稿闭环需要草稿 id：传 --draft <id>。");
-  if (ctx.input.approved !== true) {
+  if (ctx.input["approved"] !== true) {
     throw new ConnectorFlowError("发送草稿须显式批准：加 --yes 或在确认里答 y（未批准不发，fail-closed）。");
   }
   // 缺口 51：发消息是永远须人批档（确认已满足），收紧到永远禁做时即使已批准也拒绝。
@@ -189,7 +189,7 @@ async function runGmailDraftSend(ctx: FlowContext): Promise<{ checks: FlowCheck[
       summary: `红线拦截：${gmailRedline.reason}`,
     };
   }
-  const transport: GmailTransport = createGmailTransport(ctx.home, ctx.config, {
+  const transport: GmailTransport = await createGmailTransportAsync(ctx.home, ctx.config, {
     ...(ctx.deps.fetchFn ? { fetchFn: ctx.deps.fetchFn } : {}),
   });
   let drafts;

@@ -48,7 +48,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 /** 从 config 读出锁定段（只保留白名单内的键）。纯函数。 */
 export function resolveEnforced(config: Record<string, unknown> | null | undefined): EnforcedResolution {
-  const raw = isPlainObject(config) ? config.enforced : undefined;
+  const raw = isPlainObject(config) ? config["enforced"] : undefined;
   if (!isPlainObject(raw)) return { values: {}, rejectedKeys: [] };
   const values: Record<string, unknown> = {};
   const rejectedKeys: string[] = [];

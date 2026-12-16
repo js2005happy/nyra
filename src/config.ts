@@ -3,6 +3,10 @@
 // resolveSandbox、validateMode、兜底链完整语义（CLI 排除、未知跳过、空列表=无兜底）、
 // 密码箱回退（vault.ts 解密，不再只判存在）。
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, chmodSync } from "node:fs";
+import {
+  chmod as chmodAsync, mkdir as mkdirAsync, readFile as readFileAsync,
+  stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { getCredential } from "./vault.ts";
 import { getFileKey } from "./keystore.ts";
@@ -395,7 +399,37 @@ function sanitizeNumericKeys(cfg: Record<string, unknown>, saved: Record<string,
   }
 }
 
-/** 读 config.json（不存在则按 Python 版行为建默认文件）；损坏时返回默认值，不抛错。 */
+/**
+ * 已解析 config 的合并核心（第 91 批同步/async 共用）：顶层非对象拒绝、
+ * 原型污染键过滤、未知键警告、浅合并、数值键校验，文案与回落口径
+ * 逐字同旧版。返回 false = 顶层非对象（cfg 保持默认）。
+ */
+function applySavedConfig(cfg: Record<string, unknown>, saved: unknown): boolean {
+  // 第 46 批：顶层非对象（数组/字符串/数字/null）拒绝——旧代码对数组
+  // 做 Object.assign 会把下标当键合并进来。回默认 + 警告，原文件不动。
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+    process.stderr.write("警告：config.json 顶层不是对象，本次按默认配置运行；原文件未改，请修复或删除后重建\n");
+    return false;
+  }
+  const savedObj = saved as Record<string, unknown>;
+  const stripped = stripProtoKeys(savedObj, 0);
+  if (stripped > 0) {
+    warnConfigOnce("proto-keys", `警告：config.json 含 ${stripped} 个原型污染键（__proto__/constructor/prototype），已过滤；原文件未改`);
+  }
+  const unknown = Object.keys(savedObj).filter((k) => !KNOWN_CONFIG_KEYS.has(k));
+  if (unknown.length) {
+    warnConfigOnce(`unknown:${unknown.sort().join(",")}`,
+      `警告：config.json 有未知键 ${unknown.join("、")}（不生效，检查是否拼错；不拒绝加载）`);
+  }
+  Object.assign(cfg, savedObj);
+  sanitizeNumericKeys(cfg, savedObj);
+  return true;
+}
+
+/**
+ * 读 config.json（不存在则按 Python 版行为建默认文件）；损坏时返回默认值，不抛错。
+ * @deprecated 第 91 批登记：async 路径改用 loadConfigAsync；同步版保留兼容。
+ */
 export function loadConfig(home?: string): Record<string, unknown> {
   const h = home ?? resolveHome();
   const cfg: Record<string, unknown> = { ...DEFAULT_CONFIG };
@@ -428,27 +462,55 @@ export function loadConfig(home?: string): Record<string, unknown> {
       return cfg;
     }
     const saved: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    // 第 46 批：顶层非对象（数组/字符串/数字/null）拒绝——旧代码对数组
-    // 做 Object.assign 会把下标当键合并进来。回默认 + 警告，原文件不动。
-    if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
-      process.stderr.write("警告：config.json 顶层不是对象，本次按默认配置运行；原文件未改，请修复或删除后重建\n");
-      return cfg;
-    }
-    const savedObj = saved as Record<string, unknown>;
-    const stripped = stripProtoKeys(savedObj, 0);
-    if (stripped > 0) {
-      warnConfigOnce("proto-keys", `警告：config.json 含 ${stripped} 个原型污染键（__proto__/constructor/prototype），已过滤；原文件未改`);
-    }
-    const unknown = Object.keys(savedObj).filter((k) => !KNOWN_CONFIG_KEYS.has(k));
-    if (unknown.length) {
-      warnConfigOnce(`unknown:${unknown.sort().join(",")}`,
-        `警告：config.json 有未知键 ${unknown.join("、")}（不生效，检查是否拼错；不拒绝加载）`);
-    }
-    Object.assign(cfg, savedObj);
-    sanitizeNumericKeys(cfg, savedObj);
+    applySavedConfig(cfg, saved);
   } catch (err) {
     // 第 42 批：损坏回默认会放宽多项安全设置（mode/permissions/sandbox/
     // 成本顶），不能静默——stderr 明示，且 saveConfig 拒绝覆盖损坏原文件。
+    process.stderr.write(`警告：config.json 损坏（${err instanceof Error ? err.message : String(err)}），本次按默认配置运行；原文件未改，请修复或删除后重建\n`);
+  }
+  return cfg;
+}
+
+/**
+ * loadConfig 的 async 等价（第 91 批）：首写 wx 排他、1MB 上限、损坏/
+ * 顶层非对象回默认 + 警告、合并核心（applySavedConfig）与同步版逐字
+ * 一致，只把文件 IO 换成 fs/promises。同步版保留兼容。
+ */
+export async function loadConfigAsync(home?: string): Promise<Record<string, unknown>> {
+  const h = home ?? resolveHome();
+  const cfg: Record<string, unknown> = { ...DEFAULT_CONFIG };
+  const path = configPath(h);
+  let exists = true;
+  try { await statAsync(path); } catch { exists = false; }
+  if (!exists) {
+    try {
+      await mkdirAsync(h, { recursive: true, mode: 0o700 });
+    } catch { /* 已存在时不改权限，与 Python 版一致 */ }
+    if (process.platform !== "win32") {
+      try { await chmodAsync(h, 0o700); } catch { /* Windows 没有 POSIX 权限位 */ }
+    }
+    try {
+      // 首写 wx 排他（第 45 批口径同同步版）：并发首启只有一个建文件，
+      // 另一个拿到 EEXIST 后落到下面读对方建好的那份。
+      await writeFileAsync(path, JSON.stringify(DEFAULT_CONFIG, null, 2), { encoding: "utf-8", flag: "wx", mode: 0o600 });
+      return cfg;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
+        /* 只读目录时返回默认配置即可 */
+        return cfg;
+      }
+      // 并发首写已建好：继续往下读那份。
+    }
+  }
+  try {
+    // 第 46 批：大小上限先于解析（畸形大文件不拖垮启动）。
+    if ((await statAsync(path)).size > MAX_CONFIG_BYTES) {
+      process.stderr.write("警告：config.json 超过 1MB 上限，本次按默认配置运行；原文件未改，请检查后修复\n");
+      return cfg;
+    }
+    const saved: unknown = JSON.parse(await readFileAsync(path, "utf-8"));
+    applySavedConfig(cfg, saved);
+  } catch (err) {
     process.stderr.write(`警告：config.json 损坏（${err instanceof Error ? err.message : String(err)}），本次按默认配置运行；原文件未改，请修复或删除后重建\n`);
   }
   return cfg;

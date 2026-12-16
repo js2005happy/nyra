@@ -301,10 +301,10 @@ export function findActiveCostPause(home: string, now = new Date()): ActiveCostP
   const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   for (const p of (raw as { pauses: Array<Record<string, unknown>> }).pauses) {
     if (!p || typeof p !== "object") continue;
-    if (p.status !== "paused") continue;
-    if (typeof p.at !== "string" || p.at.slice(0, 7) !== month) continue;
-    if (typeof p.id !== "string" || typeof p.scope !== "string") continue;
-    return { id: p.id, scope: p.scope, at: p.at };
+    if (p["status"] !== "paused") continue;
+    if (typeof p["at"] !== "string" || p["at"].slice(0, 7) !== month) continue;
+    if (typeof p["id"] !== "string" || typeof p["scope"] !== "string") continue;
+    return { id: p["id"], scope: p["scope"], at: p["at"] };
   }
   return null;
 }

@@ -50,7 +50,7 @@ export function trimOldToolResults(messages: ChatMessageLike[]): ChatMessageLike
   }
   if (lastAssistantWithCalls <= 0) return messages;
   const lastCallIds = new Set(
-    ((messages[lastAssistantWithCalls]!.tool_calls as Record<string, unknown>[]) ?? []).map((c) => String(c.id ?? "")),
+    ((messages[lastAssistantWithCalls]!.tool_calls as Record<string, unknown>[]) ?? []).map((c) => String(c["id"] ?? "")),
   );
   return messages.map((m, i) => {
     if (m.role === "tool" && i < lastAssistantWithCalls && !lastCallIds.has(String(m.tool_call_id ?? ""))) {
@@ -147,7 +147,9 @@ export function buildReReadNote(memoryText: string, agentsText: string): string 
 export async function summarizeWithProvider(
   provider: { chat(messages: unknown[], tools?: unknown, timeout?: number): Promise<Record<string, unknown>> },
   messages: ChatMessageLike[],
-  onResponse?: (response: Record<string, unknown>) => void,
+  // 第 92 批：记账回调可 async（agent 的 checkCost 已 async 化），
+  // 这里 await——抛错/reject 仍按旧口径上抛给 compactMessages 收敛。
+  onResponse?: (response: Record<string, unknown>) => void | Promise<void>,
   // 调研报告第 3 项：上下文补齐（学 Claude Code）——compact focus：非空时摘要
   // 指令追加重点保留与 focus 相关的内容。
   focus?: string,
@@ -161,8 +163,8 @@ export async function summarizeWithProvider(
     { role: "user", content: "请按以上要求压缩这段对话。" },
   ];
   const response = await provider.chat(requestMessages, null, 120);
-  onResponse?.(response);
-  const content = ((response.choices as Record<string, unknown>[])?.[0]?.message as Record<string, unknown>)?.content as string;
+  await onResponse?.(response);
+  const content = ((response["choices"] as Record<string, unknown>[])?.[0]?.["message"] as Record<string, unknown>)?.["content"] as string;
   const summary = (content || "").trim();
   if (!summary) throw new Error("模型返回了空摘要");
   return summary;
@@ -174,7 +176,7 @@ export async function compactMessages(
   keepLast = 4,
   opts?: {
     strict?: boolean;
-    onResponse?: (response: Record<string, unknown>) => void;
+    onResponse?: (response: Record<string, unknown>) => void | Promise<void>;
     // 调研报告第 3 项：上下文补齐（学 Claude Code）——focus 只影响摘要指令与
     // 额外保留；reRead 只在压缩成功时追加，失败回退时不追加。
     focus?: string | undefined;
@@ -242,7 +244,7 @@ export async function compactSessionFile(
   // autoCompact 走 compactMessages 直调（已借格），绝不能改走这里，
   // total=1 时再 acquire 必死锁；本函数也只许根入口调用。
   return withGateSlot("owner", null, async () => {
-    const dir = sessionsDir ?? join(home ?? process.env.NYRA_HOME ?? "", "sessions");
+    const dir = sessionsDir ?? join(home ?? process.env["NYRA_HOME"] ?? "", "sessions");
     // 第 48 批：此前裸拼 sessionId，靠后续 load/save 校验兜底；先验再拼。
     const path = sessionsDir ? join(dir, basename(sessionPath(sessionId, home))) : sessionPath(sessionId, home);
     if (!existsSync(path)) throw new Error(`会话不存在：${sessionId}`);

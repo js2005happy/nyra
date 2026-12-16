@@ -85,19 +85,19 @@ export function shadowTarget(tool: string, args: Record<string, unknown>): strin
     case "apply_patch":
     case "read_file":
     case "list_dir":
-      return relPath(args.path);
+      return relPath(args["path"]);
     case "shell":
-      return typeof args.command === "string" && args.command
-        ? redactShadowText(args.command, 120)
+      return typeof args["command"] === "string" && args["command"]
+        ? redactShadowText(args["command"], 120)
         : "[未指定]";
     case "gmail_send":
     case "slack_send":
-      return redactShadowText(String(args.to ?? args.channel ?? "[未指定]"), 120);
+      return redactShadowText(String(args["to"] ?? args["channel"] ?? "[未指定]"), 120);
     case "http_post":
-      return redactShadowText(String(args.url ?? "[未指定]"), 120);
+      return redactShadowText(String(args["url"] ?? "[未指定]"), 120);
     case "memory_delete":
     case "memory_forget":
-      return redactShadowText(String(args.query ?? args.id ?? "[未指定]"), 120);
+      return redactShadowText(String(args["query"] ?? args["id"] ?? "[未指定]"), 120);
     default: {
       for (const v of Object.values(args)) {
         if (typeof v === "string" && v) return redactShadowText(v, 120);

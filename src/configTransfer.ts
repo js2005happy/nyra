@@ -111,14 +111,14 @@ export function previewImport(raw: unknown, current: Record<string, unknown>, op
     return { ok: false, errors: ["文件内容不是 JSON 对象"], warnings, willOverwrite, willAdd, merged: {} };
   }
   const wrapper = raw as Record<string, unknown>;
-  if (wrapper.format !== CONFIG_FORMAT) {
+  if (wrapper["format"] !== CONFIG_FORMAT) {
     return {
       ok: false,
       errors: [`不是 Nyra 配置导出文件（缺少 "format": "${CONFIG_FORMAT}"）`],
       warnings, willOverwrite, willAdd, merged: {},
     };
   }
-  const version = wrapper.version;
+  const version = wrapper["version"];
   if (typeof version !== "number" || version > CONFIG_FORMAT_VERSION) {
     return {
       ok: false,
@@ -126,7 +126,7 @@ export function previewImport(raw: unknown, current: Record<string, unknown>, op
       warnings, willOverwrite, willAdd, merged: {},
     };
   }
-  const incoming = wrapper.config;
+  const incoming = wrapper["config"];
   if (!isPlainObject(incoming)) {
     return { ok: false, errors: ["config 字段缺失或不是对象"], warnings, willOverwrite, willAdd, merged: {} };
   }

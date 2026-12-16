@@ -78,16 +78,16 @@ function isValidAt(value: unknown): value is string {
 
 /** 从整份 config 里读 dream 一节：形状不对就回默认值，不抛错。 */
 export function dreamConfig(config: Record<string, unknown>): DreamConfig {
-  const raw = (config as Record<string, unknown>).dream;
+  const raw = (config as Record<string, unknown>)["dream"];
   if (!raw || typeof raw !== "object") return { ...DEFAULT_DREAM_CONFIG };
   const d = raw as Record<string, unknown>;
-  const prune = typeof d.prune_stale_days === "number" && Number.isFinite(d.prune_stale_days) && d.prune_stale_days >= 0
-    ? Math.floor(d.prune_stale_days)
+  const prune = typeof d["prune_stale_days"] === "number" && Number.isFinite(d["prune_stale_days"]) && d["prune_stale_days"] >= 0
+    ? Math.floor(d["prune_stale_days"])
     : DREAM_DEFAULT_PRUNE_STALE_DAYS;
   return {
-    enabled: d.enabled === true,
-    at: isValidAt(d.at) ? d.at : DREAM_DEFAULT_AT,
-    summarizeWithModel: d.summarize_with_model === true,
+    enabled: d["enabled"] === true,
+    at: isValidAt(d["at"]) ? d["at"] : DREAM_DEFAULT_AT,
+    summarizeWithModel: d["summarize_with_model"] === true,
     pruneStaleDays: prune,
   };
 }
@@ -144,12 +144,12 @@ export function readDreamState(home: string): DreamState | null {
     if (!existsSync(path)) return null;
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object") return null;
-    const counts = (parsed.last_counts ?? {}) as Record<string, unknown>;
+    const counts = (parsed["last_counts"] ?? {}) as Record<string, unknown>;
     const num = (k: string): number => (typeof counts[k] === "number" && Number.isFinite(counts[k] as number) ? counts[k] as number : 0);
     return {
-      last_run_at: typeof parsed.last_run_at === "string" ? parsed.last_run_at : null,
-      last_run_ok: parsed.last_run_ok === true,
-      last_summary: Array.isArray(parsed.last_summary) ? (parsed.last_summary as unknown[]).filter((x): x is string => typeof x === "string") : [],
+      last_run_at: typeof parsed["last_run_at"] === "string" ? parsed["last_run_at"] : null,
+      last_run_ok: parsed["last_run_ok"] === true,
+      last_summary: Array.isArray(parsed["last_summary"]) ? (parsed["last_summary"] as unknown[]).filter((x): x is string => typeof x === "string") : [],
       last_counts: {
         sessions_scanned: num("sessions_scanned"),
         proposals_added: num("proposals_added"),
@@ -246,16 +246,16 @@ export type DreamModelRunner = (prompt: string) => Promise<{ text: string; usage
 function defaultDreamModelRunner(provider: Provider): DreamModelRunner {
   return async (prompt: string) => {
     const result = await provider.chat([{ role: "user", content: prompt }], null, 60);
-    const choices = (result as Record<string, unknown>).choices as Array<Record<string, unknown>> | undefined;
-    const message = choices?.[0]?.message as Record<string, unknown> | undefined;
-    const text = typeof message?.content === "string" ? (message.content as string) : "";
-    const usage = (result as Record<string, unknown>).usage as Record<string, unknown> | undefined;
+    const choices = (result as Record<string, unknown>)["choices"] as Array<Record<string, unknown>> | undefined;
+    const message = choices?.[0]?.["message"] as Record<string, unknown> | undefined;
+    const text = typeof message?.["content"] === "string" ? (message["content"] as string) : "";
+    const usage = (result as Record<string, unknown>)["usage"] as Record<string, unknown> | undefined;
     return {
       text,
       usage: usage ? {
-        prompt_tokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined,
-        completion_tokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : undefined,
-        total_tokens: typeof usage.total_tokens === "number" ? usage.total_tokens : undefined,
+        prompt_tokens: typeof usage["prompt_tokens"] === "number" ? usage["prompt_tokens"] : undefined,
+        completion_tokens: typeof usage["completion_tokens"] === "number" ? usage["completion_tokens"] : undefined,
+        total_tokens: typeof usage["total_tokens"] === "number" ? usage["total_tokens"] : undefined,
       } : null,
     };
   };
@@ -511,7 +511,7 @@ export async function runDreamMetabolism(
             const tracker = new UsageTracker();
             tracker.record({ usage: out.usage ?? null });
             const snap = tracker.snapshot();
-            const pricing = resolvePricing(config.pricing, provider.model ?? null);
+            const pricing = resolvePricing(config["pricing"], provider.model ?? null);
             const est = estimateCost(snap, pricing, null);
             if (est.status === "priced" && est.spentUsd !== null) {
               spentUsd = est.spentUsd;

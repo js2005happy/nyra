@@ -21,7 +21,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getCredential, getCredentials, Vault, vaultPath } from "../vault.ts";
+import { getCredential, getCredentialAsync, getCredentials, getCredentialsAsync, Vault, vaultPath } from "../vault.ts";
 import { appendConnectorAudit } from "./registry.ts";
 import { recordConnectorCall } from "./directory.ts";
 import { formatBytes, sniffImageKind, TEXT_EXTENSIONS } from "../bot/attachments.ts";
@@ -730,6 +730,12 @@ export function loadGmailTokens(home: string): GmailTokens | null {
   return parseGmailTokens(getCredential(GMAIL_VAULT_TOKENS_ENTRY, home));
 }
 
+/** loadGmailTokens 的 async 等价（第 87 批）：解析/失败口径逐字一致；
+ * 同步版保留兼容（gateway 等同步调用方未切，登记残余）。 */
+export async function loadGmailTokensAsync(home: string): Promise<GmailTokens | null> {
+  return parseGmailTokens(await getCredentialAsync(GMAIL_VAULT_TOKENS_ENTRY, home));
+}
+
 function parseGmailTokens(raw: string | null): GmailTokens | null {
   if (!raw) return null;
   try {
@@ -750,6 +756,11 @@ function parseGmailTokens(raw: string | null): GmailTokens | null {
 /** 密码箱里静默读 OAuth 客户端（client_id + client_secret），读不到返回 null。 */
 export function loadGmailClient(home: string): GmailClient | null {
   return parseGmailClient(getCredential(GMAIL_VAULT_CLIENT_ENTRY, home));
+}
+
+/** loadGmailClient 的 async 等价（第 87 批），口径同上。 */
+export async function loadGmailClientAsync(home: string): Promise<GmailClient | null> {
+  return parseGmailClient(await getCredentialAsync(GMAIL_VAULT_CLIENT_ENTRY, home));
 }
 
 function parseGmailClient(raw: string | null): GmailClient | null {
@@ -781,6 +792,20 @@ export function persistGmailTokens(home: string, tokens: GmailTokens): boolean {
   }
 }
 
+/** persistGmailTokens 的 async 等价（第 87 批）：尽力而为口径不变。 */
+export async function persistGmailTokensAsync(home: string, tokens: GmailTokens): Promise<boolean> {
+  const password = process.env["NYRA_VAULT_PASSWORD"];
+  if (!password) return false;
+  try {
+    const vault = new Vault(vaultPath(home));
+    if (!(await vault.unlockAsync(password))) return false;
+    await vault.addAsync(GMAIL_VAULT_TOKENS_ENTRY, JSON.stringify(tokens), true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface GmailConnectorStatus {
   /** config.connectors.gmail.enabled：默认关，显式开才可用。 */
   enabled: boolean;
@@ -801,6 +826,15 @@ export function hasGmailTokensEntry(home: string): boolean {
   }
 }
 
+/** hasGmailTokensEntry 的 async 等价（第 87 批），口径同上。 */
+export async function hasGmailTokensEntryAsync(home: string): Promise<boolean> {
+  try {
+    return (await new Vault(vaultPath(home)).listNamesAsync()).includes(GMAIL_VAULT_TOKENS_ENTRY);
+  } catch {
+    return false;
+  }
+}
+
 export function resolveGmailEnabled(config: Record<string, unknown>): boolean {
   const section = (config as { connectors?: unknown }).connectors;
   if (!section || typeof section !== "object") return false;
@@ -813,6 +847,19 @@ export function getGmailStatus(home: string, config: Record<string, unknown>): G
   const enabled = resolveGmailEnabled(config);
   const tokens = loadGmailTokens(home);
   const hasEntry = hasGmailTokensEntry(home);
+  return buildGmailStatus(home, enabled, tokens, hasEntry);
+}
+
+/** getGmailStatus 的 async 等价（第 87 批）：组装与同步版共用，文案不变；
+ * 同步版保留兼容（gateway 同步调用方未切，登记残余）。 */
+export async function getGmailStatusAsync(home: string, config: Record<string, unknown>): Promise<GmailConnectorStatus> {
+  const enabled = resolveGmailEnabled(config);
+  const tokens = await loadGmailTokensAsync(home);
+  const hasEntry = await hasGmailTokensEntryAsync(home);
+  return buildGmailStatus(home, enabled, tokens, hasEntry);
+}
+
+function buildGmailStatus(home: string, enabled: boolean, tokens: GmailTokens | null, hasEntry: boolean): GmailConnectorStatus {
   return {
     enabled,
     configured: hasEntry,
@@ -863,9 +910,33 @@ export function createGmailTransport(home: string, config: Record<string, unknow
   }
   // token 与客户端一次解锁批量读：逐条读等于 PBKDF2 派生算两遍。
   const [tokensRaw, clientRaw] = getCredentials([GMAIL_VAULT_TOKENS_ENTRY, GMAIL_VAULT_CLIENT_ENTRY], home);
-  const tokens = parseGmailTokens(tokensRaw ?? null);
+  return buildGmailTransport(home, tokensRaw ?? null, clientRaw ?? null, opts, (next) => { persistGmailTokens(home, next); });
+}
+
+/**
+ * createGmailTransport 的 async 等价（第 87 批）：凭证批量读与刷新写回
+ * 全走 vault async 面，校验/文案与同步版共用同一组装；同步版保留兼容
+ * （tools/mailInbox 同步调用方未切，登记残余）。刷新写回仍尽力而为，
+ * async 面不阻塞本次调用（写不进去下次再刷新，口径不变）。
+ */
+export async function createGmailTransportAsync(home: string, config: Record<string, unknown>, opts?: { fetchFn?: FetchFn | undefined }): Promise<GmailTransport> {
+  if (!resolveGmailEnabled(config)) {
+    throw new GmailError("Gmail 连接器未启用：先运行 nyra gmail auth 完成授权（授权成功会自动启用）");
+  }
+  const [tokensRaw, clientRaw] = await getCredentialsAsync([GMAIL_VAULT_TOKENS_ENTRY, GMAIL_VAULT_CLIENT_ENTRY], home);
+  return buildGmailTransport(home, tokensRaw ?? null, clientRaw ?? null, opts, (next) => { void persistGmailTokensAsync(home, next); });
+}
+
+function buildGmailTransport(
+  home: string,
+  tokensRaw: string | null,
+  clientRaw: string | null,
+  opts: { fetchFn?: FetchFn | undefined } | undefined,
+  onTokensRefreshed: (next: GmailTokens) => void,
+): GmailTransport {
+  const tokens = parseGmailTokens(tokensRaw);
   if (!tokens) throw new GmailAuthError("Gmail 未授权：密码箱里没有 token，请运行 nyra gmail auth");
-  const client = parseGmailClient(clientRaw ?? null);
+  const client = parseGmailClient(clientRaw);
   if (!client) throw new GmailAuthError("Gmail 未授权：密码箱里没有 OAuth 客户端，请重新运行 nyra gmail auth");
   const userId = resolveConnectorUserId(home);
   const usable = ensureConnectorUsable(home, "gmail", userId, {
@@ -880,7 +951,7 @@ export function createGmailTransport(home: string, config: Record<string, unknow
     fetchFn: opts?.fetchFn,
     home,
     userId,
-    onTokensRefreshed: (next) => { persistGmailTokens(home, next); },
+    onTokensRefreshed,
     onAuthFailure: () => {
       try { markConnectorExpired(home, "gmail", userId, "refresh token 失效"); } catch { /* 标过期失败不改变调用失败本身 */ }
     },

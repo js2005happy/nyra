@@ -18,7 +18,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, o
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
-import { failKanbanTask, getKanbanTask } from "./kanban.ts";
+import { failKanbanTask, failKanbanTaskAsync, getKanbanTask, getKanbanTaskAsync } from "./kanban.ts";
 import { appendInbox } from "./tasks.ts";
 
 export class FanoutError extends Error {
@@ -167,10 +167,27 @@ export function updateFanout(home: string, id: string, patch: Partial<FanoutReco
   return record;
 }
 
+/** 回收时把一条 running 记录标 interrupted（同步/async 双生共用）。 */
+function markFanoutInterrupted(record: FanoutRecord): void {
+  record.status = "interrupted";
+  record.error = "进程不在了，后台扇出未跑完（跑一半的模型循环不能原地续跑，任务板行已回队列待人重派）";
+  record.updatedAt = nowIso();
+}
+
+/** 回收后写收件箱通知（写失败不挡回收，同步/async 双生共用）。 */
+function notifyFanoutInterrupted(home: string, record: FanoutRecord, notified: string[]): void {
+  try {
+    appendInbox(record.id, "fanout-interrupted", `后台扇出 ${record.id}（${record.title.slice(0, 60)}）中断：进程不在了，未跑完；任务板行已回队列，nyra fanout show ${record.id} 查看。`, home);
+    notified.push(record.id);
+  } catch { /* 收件箱写失败不挡回收 */ }
+}
+
 /**
  * 回收跑一半的扇出：进程不在了，跑一半的模型循环不能原地续跑（没有检查点），
  * 如实标 interrupted；任务板行走 fail 路径回队列（attempts+1，满 3 次熔断，
  * 只人 reset），并写收件箱通知——不静默丢掉。
+ * @deprecated 第 91 批登记：async 路径改用 recoverFanoutsAsync；同步版保留兼容
+ * （同步 CLI handler handleFanout 仍在用，待切）。
  */
 export function recoverFanouts(home: string): { interrupted: string[]; notified: string[] } {
   const store = loadFanoutStore(home);
@@ -178,20 +195,37 @@ export function recoverFanouts(home: string): { interrupted: string[]; notified:
   const notified: string[] = [];
   for (const record of store.fanouts) {
     if (record.status !== "running") continue;
-    record.status = "interrupted";
-    record.error = "进程不在了，后台扇出未跑完（跑一半的模型循环不能原地续跑，任务板行已回队列待人重派）";
-    record.updatedAt = nowIso();
+    markFanoutInterrupted(record);
     interrupted.push(record.id);
     if (record.kanbanTaskId) {
       try {
         const task = getKanbanTask(home, record.kanbanTaskId);
-        if (task.status === "working") failKanbanTask(home, record.kanbanTaskId, record.error);
+        if (task.status === "working") failKanbanTask(home, record.kanbanTaskId, record.error!);
       } catch { /* 任务板行没了就不挡回收 */ }
     }
-    try {
-      appendInbox(record.id, "fanout-interrupted", `后台扇出 ${record.id}（${record.title.slice(0, 60)}）中断：进程不在了，未跑完；任务板行已回队列，nyra fanout show ${record.id} 查看。`, home);
-      notified.push(record.id);
-    } catch { /* 收件箱写失败不挡回收 */ }
+    notifyFanoutInterrupted(home, record, notified);
+  }
+  if (interrupted.length) saveFanoutStore(home, store);
+  return { interrupted, notified };
+}
+
+/** recoverFanouts 的 async 等价（第 91 批）：任务板走 Async 面，文案与
+ * 顺序逐字一致；扇出账本/收件箱仍同步小段（无 Async 双生，登记残留）。 */
+export async function recoverFanoutsAsync(home: string): Promise<{ interrupted: string[]; notified: string[] }> {
+  const store = loadFanoutStore(home);
+  const interrupted: string[] = [];
+  const notified: string[] = [];
+  for (const record of store.fanouts) {
+    if (record.status !== "running") continue;
+    markFanoutInterrupted(record);
+    interrupted.push(record.id);
+    if (record.kanbanTaskId) {
+      try {
+        const task = await getKanbanTaskAsync(home, record.kanbanTaskId);
+        if (task.status === "working") await failKanbanTaskAsync(home, record.kanbanTaskId, record.error!);
+      } catch { /* 任务板行没了就不挡回收 */ }
+    }
+    notifyFanoutInterrupted(home, record, notified);
   }
   if (interrupted.length) saveFanoutStore(home, store);
   return { interrupted, notified };

@@ -475,7 +475,7 @@ export interface VirtualDisplayDeps {
 }
 
 function defaultWhichXvfb(): string | null {
-  const pathEnv = process.env.PATH ?? "";
+  const pathEnv = process.env["PATH"] ?? "";
   for (const dir of pathEnv.split(":")) {
     // 第 49 批：跳过空段/相对段（指向 cwd，工作区里的假 Xvfb
     // 不该被当虚拟桌面本体启动），且须有可执行位。

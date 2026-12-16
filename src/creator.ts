@@ -105,7 +105,7 @@ export const HIGH_PRIVILEGE_TOOLS = new Set([
 ]);
 
 export const KNOWN_TOOLS = new Set(
-  TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string),
+  TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string),
 );
 
 export function creatorDir(workdir: string, slug: string): string {

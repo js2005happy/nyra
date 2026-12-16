@@ -238,16 +238,16 @@ export function validateRenderRequest(
     if (actual !== propSpec.type) throw new ComponentError(`组件 ${name} 的属性 ${key} 须是 ${propSpec.type}，当前是 ${actual ?? typeof value}`);
   }
   if (name === "chart-bar") {
-    const labels = given.labels as unknown[];
-    const values = given.values as unknown[];
+    const labels = given["labels"] as unknown[];
+    const values = given["values"] as unknown[];
     if (labels.length !== values.length) throw new ComponentError("chart-bar 的 labels 与 values 须一一对应（长度相等）");
     if (values.some((v) => typeof v !== "number" || !Number.isFinite(v))) throw new ComponentError("chart-bar 的 values 须全是数字");
   }
   if (name === "table") {
-    const columns = given.columns as unknown[];
+    const columns = given["columns"] as unknown[];
     if (!columns.length) throw new ComponentError("table 的 columns 不能为空");
     if (columns.some((c) => typeof c !== "string")) throw new ComponentError("table 的 columns 须全是字符串");
-    const rows = given.rows as unknown[];
+    const rows = given["rows"] as unknown[];
     for (const row of rows) {
       if (Array.isArray(row)) {
         if (row.some((c) => typeof c !== "string" && typeof c !== "number")) throw new ComponentError("table 的行（数组形式）只接受字符串或数字");
@@ -261,7 +261,7 @@ export function validateRenderRequest(
     }
   }
   if (name === "list") {
-    const items = given.items as unknown[];
+    const items = given["items"] as unknown[];
     if (items.some((i) => typeof i !== "string")) throw new ComponentError("list 的 items 须全是字符串");
   }
   return { spec, props: given };
@@ -274,9 +274,9 @@ return String(value?? "");
 }
 
 function renderTable(props: Record<string, unknown>): string {
-const title = typeof props.title === "string" && props.title? `${props.title}\n`: "";
-const columns = props.columns as string[];
-const rows = props.rows as unknown[];
+const title = typeof props["title"] === "string" && props["title"]? `${props["title"]}\n`: "";
+const columns = props["columns"] as string[];
+const rows = props["rows"] as unknown[];
 const header = `| ${columns.join(" | ")} |`;
 const divider = `| ${columns.map(() => "---").join(" | ")} |`;
 const lines = rows.map((row) => {
@@ -290,8 +290,8 @@ return `${title}${header}\n${divider}\n${lines.join("\n")}`;
 
 function renderCard(props: Record<string, unknown>): string {
 const lines = [``];
-if (typeof props.body === "string" && props.body) lines.push(props.body);
-const fields = props.fields as Record<string, unknown> | undefined;
+if (typeof props["body"] === "string" && props["body"]) lines.push(props["body"]);
+const fields = props["fields"] as Record<string, unknown> | undefined;
 if (fields) {
 for (const [k, v] of Object.entries(fields)) lines.push(`${k}：${cell(v)}`);
 }
@@ -299,20 +299,20 @@ return lines.join("\n");
 }
 
 function renderList(props: Record<string, unknown>): string {
-const title = typeof props.title === "string" && props.title? `${props.title}\n`: "";
-const items = props.items as string[];
+const title = typeof props["title"] === "string" && props["title"]? `${props["title"]}\n`: "";
+const items = props["items"] as string[];
 return title + items.map((i) => `- ${i}`).join("\n");
 }
 
 function renderCode(props: Record<string, unknown>): string {
-const language = typeof props.language === "string" && props.language? props.language: "";
-return `\`\`\`${language}\n${props.code as string}\n\`\`\``;
+const language = typeof props["language"] === "string" && props["language"]? props["language"]: "";
+return `\`\`\`${language}\n${props["code"] as string}\n\`\`\``;
 }
 
 function renderChartBar(props: Record<string, unknown>): string {
-const title = typeof props.title === "string" && props.title? `${props.title}\n`: "";
-const labels = props.labels as string[];
-const values = props.values as number[];
+const title = typeof props["title"] === "string" && props["title"]? `${props["title"]}\n`: "";
+const labels = props["labels"] as string[];
+const values = props["values"] as number[];
 const max = Math.max(...values, 0);
 const width = 20;
 const lines = labels.map((label, i) => {

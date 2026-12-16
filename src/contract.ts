@@ -355,7 +355,7 @@ export async function scoreModelItems(
       null,
       60,
     );
-    const content = ((response.choices as Record<string, unknown>[])?.[0]?.message as Record<string, unknown>)?.content;
+    const content = ((response["choices"] as Record<string, unknown>[])?.[0]?.["message"] as Record<string, unknown>)?.["content"];
     if (typeof content !== "string") return out;
     const parsed = JSON.parse(content) as { results?: { id?: unknown; passed?: unknown; reason?: unknown }[] };
     if (!parsed || !Array.isArray(parsed.results)) return out;
@@ -501,10 +501,10 @@ export function contractHeaderForRun(home: string, state: Record<string, unknown
   consistency: string | null;
 } {
   const empty = { passRate: null, costPerAccepted: null, consistency: null };
-  const contractId = state.contract_id;
+  const contractId = state["contract_id"];
   if (typeof contractId !== "string" || !contractId) return empty;
-  const passed = typeof state.contract_passed === "number" ? state.contract_passed : null;
-  const total = typeof state.contract_total === "number" ? state.contract_total : null;
+  const passed = typeof state["contract_passed"] === "number" ? state["contract_passed"] : null;
+  const total = typeof state["contract_total"] === "number" ? state["contract_total"] : null;
   const contract = getContract(home, contractId);
   const cost = costPerAcceptedTask(home);
   return {
@@ -606,8 +606,8 @@ function trajectoryFromRun(home: string, runId: string): string[] {
   try {
     const store = new RunStore(join(home, "runs"));
     return store.readEvents(runId)
-      .filter((e) => e.type === "tool_start" && typeof (e as Record<string, unknown>).name === "string")
-      .map((e) => (e as Record<string, unknown>).name as string);
+      .filter((e) => e["type"] === "tool_start" && typeof (e as Record<string, unknown>)["name"] === "string")
+      .map((e) => (e as Record<string, unknown>)["name"] as string);
   } catch {
     return [];
   }
@@ -737,8 +737,8 @@ export async function handleContract(argv: string[], home: string): Promise<numb
           const hashes = state.file_hashes ?? {};
           diffStat = Object.entries(hashes).map(([f, h]) => `${f} (${String(h).slice(0, 8)})`).join("\n") || null;
           trajectory = trajectoryFromRun(resolvedHome, runId);
-          const summary = state.usage_summary as Record<string, unknown> | null | undefined;
-          spentUsd = typeof summary?.spent_usd === "number" ? (summary.spent_usd as number) : null;
+          const summary = state["usage_summary"] as Record<string, unknown> | null | undefined;
+          spentUsd = typeof summary?.["spent_usd"] === "number" ? (summary["spent_usd"] as number) : null;
         } catch {
           process.stderr.write(`找不到运行 ${runId}\n`);
           return 1;

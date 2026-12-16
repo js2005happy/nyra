@@ -68,9 +68,9 @@ export function resolveExecDaemonSandbox(
   probe?: SandboxProbe,
 ): ResolvedSandbox {
   const cfg: Record<string, unknown> = {};
-  if (opts?.backend !== undefined) cfg.sandbox = opts.backend;
-  if (opts?.mode !== undefined) cfg.sandbox_mode = opts.mode;
-  if (opts?.allowNet !== undefined) cfg.sandbox_allow_net = opts.allowNet;
+  if (opts?.backend !== undefined) cfg["sandbox"] = opts.backend;
+  if (opts?.mode !== undefined) cfg["sandbox_mode"] = opts.mode;
+  if (opts?.allowNet !== undefined) cfg["sandbox_allow_net"] = opts.allowNet;
   const resolved = resolveSandboxBackend(cfg, opts?.backend ?? null, probe);
   if (resolved.level === "e2b") {
     // 与 shell 工具 e2b 分支同口径：控制面可用、沙箱内跑命令未接线，

@@ -45,8 +45,8 @@ export function resolvePricing(table: unknown, model: string | null | undefined)
   const normalize = (p: unknown): Pricing | null => {
     if (!p || typeof p !== "object") return null;
     const obj = p as Record<string, unknown>;
-    const i = Number(obj.input_per_1m ?? obj.inputPer1M);
-    const o = Number(obj.output_per_1m ?? obj.outputPer1M);
+    const i = Number(obj["input_per_1m"] ?? obj["inputPer1M"]);
+    const o = Number(obj["output_per_1m"] ?? obj["outputPer1M"]);
     if (!Number.isFinite(i) || !Number.isFinite(o) || i < 0 || o < 0) return null;
     return { inputPer1M: i, outputPer1M: o };
   };

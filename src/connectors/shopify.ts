@@ -17,7 +17,7 @@
 // - 审计：每次调用记一行 connector-audit.jsonl，只记操作名、记录数、耗时，
 //   不记 token、不记商品内容、不记客户信息（订单输出本身就不含客户邮箱与地址）。
 // - 不引新依赖：只用全局 fetch 调 Shopify Admin REST API。
-import { getCredential, Vault, vaultPath } from "../vault.ts";
+import { getCredential, getCredentialAsync, Vault, vaultPath } from "../vault.ts";
 import {
   appendConnectorAudit,
   ensureConnectorUsable,
@@ -122,7 +122,16 @@ export function normalizeShopifyShop(input: string): string | null {
 /** 密码箱里静默读凭证：无箱、无密码、密码错、条目缺失、内容损坏、域名不合法
  * 一律返回 null，不抛错。token 原文只在内存里，调用方绝不能把它写进日志。 */
 export function loadShopifyCredentials(home: string): ShopifyCredentials | null {
-  const raw = getCredential(SHOPIFY_VAULT_CREDENTIALS_ENTRY, home);
+  return parseShopifyCredentials(getCredential(SHOPIFY_VAULT_CREDENTIALS_ENTRY, home));
+}
+
+/** loadShopifyCredentials 的 async 等价（第 87 批）：解析/失败口径逐字
+ * 一致；同步版保留兼容（同步调用方未切，登记残余）。 */
+export async function loadShopifyCredentialsAsync(home: string): Promise<ShopifyCredentials | null> {
+  return parseShopifyCredentials(await getCredentialAsync(SHOPIFY_VAULT_CREDENTIALS_ENTRY, home));
+}
+
+function parseShopifyCredentials(raw: string | null): ShopifyCredentials | null {
   if (!raw) return null;
   try {
     const data = JSON.parse(raw) as Record<string, unknown>;
@@ -141,6 +150,15 @@ export function loadShopifyCredentials(home: string): ShopifyCredentials | null 
 export function hasShopifyCredentialsEntry(home: string): boolean {
   try {
     return new Vault(vaultPath(home)).listNames().includes(SHOPIFY_VAULT_CREDENTIALS_ENTRY);
+  } catch {
+    return false;
+  }
+}
+
+/** hasShopifyCredentialsEntry 的 async 等价（第 87 批），口径同上。 */
+export async function hasShopifyCredentialsEntryAsync(home: string): Promise<boolean> {
+  try {
+    return (await new Vault(vaultPath(home)).listNamesAsync()).includes(SHOPIFY_VAULT_CREDENTIALS_ENTRY);
   } catch {
     return false;
   }
@@ -168,6 +186,18 @@ export function getShopifyStatus(home: string, config: Record<string, unknown>):
   const enabled = resolveShopifyEnabled(config);
   const creds = loadShopifyCredentials(home);
   const hasEntry = hasShopifyCredentialsEntry(home);
+  return buildShopifyStatus(home, enabled, creds, hasEntry);
+}
+
+/** getShopifyStatus 的 async 等价（第 87 批）：组装共用，文案不变。 */
+export async function getShopifyStatusAsync(home: string, config: Record<string, unknown>): Promise<ShopifyConnectorStatus> {
+  const enabled = resolveShopifyEnabled(config);
+  const creds = await loadShopifyCredentialsAsync(home);
+  const hasEntry = await hasShopifyCredentialsEntryAsync(home);
+  return buildShopifyStatus(home, enabled, creds, hasEntry);
+}
+
+function buildShopifyStatus(home: string, enabled: boolean, creds: ShopifyCredentials | null, hasEntry: boolean): ShopifyConnectorStatus {
   return {
     enabled,
     configured: hasEntry,
@@ -447,7 +477,19 @@ export function createShopifyClient(home: string, config: Record<string, unknown
   if (!resolveShopifyEnabled(config)) {
     throw new ShopifyError("Shopify 连接器未启用：先运行 nyra shopify auth 完成授权（授权成功会自动启用）");
   }
-  const creds = loadShopifyCredentials(home);
+  return buildShopifyClient(home, loadShopifyCredentials(home), opts);
+}
+
+/** createShopifyClient 的 async 等价（第 87 批）：校验/文案共用同一
+ * 组装；同步版保留兼容（同步调用方未切，登记残余）。 */
+export async function createShopifyClientAsync(home: string, config: Record<string, unknown>, opts?: { fetchFn?: FetchFn | undefined }): Promise<ShopifyApiClient> {
+  if (!resolveShopifyEnabled(config)) {
+    throw new ShopifyError("Shopify 连接器未启用：先运行 nyra shopify auth 完成授权（授权成功会自动启用）");
+  }
+  return buildShopifyClient(home, await loadShopifyCredentialsAsync(home), opts);
+}
+
+function buildShopifyClient(home: string, creds: ShopifyCredentials | null, opts?: { fetchFn?: FetchFn | undefined }): ShopifyApiClient {
   if (!creds) throw new ShopifyAuthError("Shopify 未授权：密码箱里没有凭证，请运行 nyra shopify auth");
   const userId = resolveConnectorUserId(home);
   const usable = ensureConnectorUsable(home, "shopify", userId, {

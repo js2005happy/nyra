@@ -37,16 +37,20 @@
 //     evaluateTieredCaps，单向依赖，不成环）；审计链与运行事件镜像用
 //     本模块自己的小函数（与 governance.ts / kanban.ts 同款写法）。
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  copyFile as copyFileAsync, lstat as lstatAsync, readFile as readFileAsync,
+  readdir as readdirAsync,
+} from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { resolveHome, loadConfig } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { UsageLedger, localDateString, monthKeyString } from "./usageLedger.ts";
 import { resolvePricing } from "./cost.ts";
 import { resolveStrictUnknownAmount, type ReserveLimit } from "./budget.ts";
-import { withFileLock } from "./fileLock.ts";
+import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
-import { pauseKanbanTask, resumeKanbanTask, getKanbanTask } from "./kanban.ts";
+import { pauseKanbanTask, pauseKanbanTaskAsync, resumeKanbanTask, resumeKanbanTaskAsync, getKanbanTask, getKanbanTaskAsync } from "./kanban.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
@@ -262,9 +266,8 @@ function isPauseStore(raw: unknown): raw is PauseStore {
     Array.isArray((raw as PauseStore).pauses);
 }
 
-export function loadCapsStore(home: string): CostCapsStore {
-  const store = loadJson(home, CAPS_FILE, { version: 1, caps: [], agentTeams: {}, relaxations: [] } as CostCapsStore, isCapsStore);
-  // 旧文件迁移（月度限额已移除）：剥掉月度字段，无剩余限额的层丢掉。
+/** 旧 caps 文件迁移（双生共用判定核心）：剥月度字段，无剩余限额的层丢掉。 */
+function migrateCapsStore(store: CostCapsStore): CostCapsStore {
   // 只在内存里做（下次 setCap 保存时自然落盘）；relaxations 历史不重写。
   const migrated = store.caps
     .filter((c) => c.kind === "agent")
@@ -275,6 +278,46 @@ export function loadCapsStore(home: string): CostCapsStore {
     .filter((c) => c.dayUsd !== null && c.dayUsd !== undefined || c.dayTokens !== null && c.dayTokens !== undefined);
   if (migrated.length !== store.caps.length) store.caps = migrated;
   return store;
+}
+
+export function loadCapsStore(home: string): CostCapsStore {
+  return migrateCapsStore(loadJson(home, CAPS_FILE, { version: 1, caps: [], agentTeams: {}, relaxations: [] } as CostCapsStore, isCapsStore));
+}
+
+/** loadCapsStore 的 async 等价（第 91 批）：符号链接拒绝、损坏先备份再
+ * 抛错、迁移口径与同步版逐字一致，IO 走 fs/promises。 */
+export async function loadCapsStoreAsync(home: string): Promise<CostCapsStore> {
+  const path = join(resolveHome(home), CAPS_FILE);
+  let st;
+  try {
+    st = await lstatAsync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { version: 1, caps: [], agentTeams: {}, relaxations: [] };
+    }
+    throw err;
+  }
+  if (st.isSymbolicLink()) throw new CostCapsError(`${CAPS_FILE} 不能是符号链接`);
+  const backup = async (): Promise<void> => {
+    try {
+      const d = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      await copyFileAsync(path, `${path}.corrupt-${stamp}`);
+    } catch { /* ignore */ }
+  };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch {
+    await backup();
+    throw new CostCapsError(`${CAPS_FILE} 损坏，已备份，请检查后恢复`);
+  }
+  if (!isCapsStore(raw)) {
+    await backup();
+    throw new CostCapsError(`${CAPS_FILE} 格式无效，已备份`);
+  }
+  return migrateCapsStore(raw);
 }
 
 export function loadPauseStore(home: string): PauseStore {
@@ -512,40 +555,46 @@ export function tierWarnings(layers: TierCheck[]): TierWarning[] {
   return out;
 }
 
-/**
- * 分层上限判定。只剩 agent 层每日上限：
- *   - agent：该 agent 自己当日的花费（本地自然日，美元与 token 两维）。
- * 进行中的花费（inProgress）加到该层——同一笔钱在各层都算数。
- * 美元数算不出（未计价）时美元层不判超，只判 token。
- * org / team / role / persona 层已随月度限额移除，不再判定（旧 caps
- * 文件里的这些层由 loadCapsStore 在读时丢掉）。
- */
-export function evaluateTieredCaps(home: string, ctx: TieredCtx): TieredEvaluation {
+/** 判定入参归一化（双生共用）：agent 校验、月份、进行中花费口径逐字一致。 */
+function tieredCtxCore(ctx: TieredCtx): { agent: string; month: string; inUsd: number | null; inTokens: number } {
   const agent = (ctx.agent ?? "").trim();
   if (!SOUL_AGENT_ID_RE.test(agent)) throw new CostCapsError("判定分层上限须给合法的 agent id");
-  const month = ctx.month ?? monthKeyString();
-  const store = loadCapsStore(home);
-  const capOf = (scope: string): CostCap | null => store.caps.find((c) => c.scope === scope) ?? null;
-  const ledger = new UsageLedger(home);
-  const byAgent = ledger.monthSpendByAgent(month);
-  const inUsd = typeof ctx.inProgressUsd === "number" && Number.isFinite(ctx.inProgressUsd) ? Math.max(0, ctx.inProgressUsd) : null;
-  const inTokens = typeof ctx.inProgressTokens === "number" && Number.isFinite(ctx.inProgressTokens) ? Math.max(0, Math.floor(ctx.inProgressTokens)) : 0;
+  return {
+    agent,
+    month: ctx.month ?? monthKeyString(),
+    inUsd: typeof ctx.inProgressUsd === "number" && Number.isFinite(ctx.inProgressUsd) ? Math.max(0, ctx.inProgressUsd) : null,
+    inTokens: typeof ctx.inProgressTokens === "number" && Number.isFinite(ctx.inProgressTokens) ? Math.max(0, Math.floor(ctx.inProgressTokens)) : 0,
+  };
+}
 
+/** 该 agent 的每日上限层（没设每日上限时为 null，双生共用）。 */
+function agentDayCap(store: CostCapsStore, agent: string): CostCap | null {
+  const cap = store.caps.find((c) => c.scope === `agent:${agent}`) ?? null;
+  if (!cap || (cap.dayUsd === null || cap.dayUsd === undefined) && (cap.dayTokens === null || cap.dayTokens === undefined)) return null;
+  return cap;
+}
+
+/**
+ * 分层判定核心（第 91 批抽出，同步/async 双生共用）：输入是已读到的
+ * caps 账本、当月未归属花费与当日该 agent 花费（没设每日上限时
+ * daySpend 为 null、不读当日账），输出层/触顶文案逐字不变。
+ */
+function tieredVerdict(
+  core: { agent: string; month: string; inUsd: number | null; inTokens: number },
+  agentCap: CostCap | null,
+  unattributed: { spentUsd: number; totalTokens: number },
+  daySpend: { spentUsd: number; totalTokens: number } | null,
+): TieredEvaluation {
   const layers: TierCheck[] = [];
-
   // agent 每日层（只在该 agent 设了每日上限时出现；窗口是本地自然日，
   // 当日没归属/没计价的部分同样只算下界）。
-  const agentCap = capOf(`agent:${agent}`);
-  if (agentCap && (agentCap.dayUsd !== null && agentCap.dayUsd !== undefined || agentCap.dayTokens !== null && agentCap.dayTokens !== undefined)) {
-    const day = localDateString();
-    const daySpend = ledger.dayAgentTotal(day, agent);
-    const dayKnown = daySpend.spentUsd > 0 || inUsd !== null;
+  if (agentCap && daySpend) {
+    const dayKnown = daySpend.spentUsd > 0 || core.inUsd !== null;
     layers.push(layerCheck(
-      `${agentCap.scope}:day`, agentCap.dayUsd ?? null, daySpend.spentUsd + (inUsd ?? 0), dayKnown,
-      agentCap.dayTokens ?? null, daySpend.totalTokens + inTokens, "day",
+      `${agentCap.scope}:day`, agentCap.dayUsd ?? null, daySpend.spentUsd + (core.inUsd ?? 0), dayKnown,
+      agentCap.dayTokens ?? null, daySpend.totalTokens + core.inTokens, "day",
     ));
   }
-
   const binding = layers.find((l) => l.exceeded) ?? null;
   const bindingReason = binding
     ? binding.binding === "usd"
@@ -554,16 +603,116 @@ export function evaluateTieredCaps(home: string, ctx: TieredCtx): TieredEvaluati
     : "";
   return {
     allowed: binding === null,
-    month,
+    month: core.month,
     day: localDateString(),
-    agent,
+    agent: core.agent,
     layers,
     warnings: tierWarnings(layers),
     bindingScope: binding?.scope ?? null,
     bindingReason,
-    unattributedUsd: byAgent.unattributed.spentUsd,
-    unattributedTokens: byAgent.unattributed.totalTokens,
+    unattributedUsd: unattributed.spentUsd,
+    unattributedTokens: unattributed.totalTokens,
   };
+}
+
+/**
+ * 分层上限判定。只剩 agent 层每日上限：
+ *   - agent：该 agent 自己当日的花费（本地自然日，美元与 token 两维）。
+ * 进行中的花费（inProgress）加到该层——同一笔钱在各层都算数。
+ * 美元数算不出（未计价）时美元层不判超，只判 token。
+ * org / team / role / persona 层已随月度限额移除，不再判定（旧 caps
+ * 文件里的这些层由 loadCapsStore 在读时丢掉）。
+ * @deprecated 第 91 批登记：async 路径改用 evaluateTieredCapsAsync；
+ * 同步版保留作公开兼容面（同步调用方未切，登记残余）。
+ */
+export function evaluateTieredCaps(home: string, ctx: TieredCtx): TieredEvaluation {
+  const core = tieredCtxCore(ctx);
+  const store = loadCapsStore(home);
+  const ledger = new UsageLedger(home);
+  const byAgent = ledger.monthSpendByAgent(core.month);
+  const agentCap = agentDayCap(store, core.agent);
+  const daySpend = agentCap ? ledger.dayAgentTotal(localDateString(), core.agent) : null;
+  return tieredVerdict(core, agentCap, byAgent.unattributed, daySpend);
+}
+
+/**
+ * 用量账本判定读数的 async 镜像（第 91 批）：usageLedger 尚无 async
+ * 面，按 readAllWithMeta + monthSpendByAgent / dayAgentTotal 的归属
+ * 口径逐项镜像——归档段按序 + 当前段、坏行/形状不对跳过、未归属行
+ * 只进 unattributed。判定只用 spentUsd/totalTokens 两数，incomplete
+ * 与坏行数不进分层判定（fail-closed 坏行门在 governance 接单门另算）。
+ */
+async function usageTieredSpendAsync(
+  file: string,
+  month: string,
+  day: string,
+  agent: string,
+): Promise<{ unattributed: { spentUsd: number; totalTokens: number }; daySpend: { spentUsd: number; totalTokens: number } }> {
+  const dir = dirname(file);
+  const base = basename(file);
+  let names: string[] = [];
+  try {
+    names = await readdirAsync(dir);
+  } catch {
+    names = [];
+  }
+  const archived = names
+    .map((n) => {
+      if (!n.startsWith(`${base}.`)) return null;
+      const rest = n.slice(base.length + 1);
+      return /^\d{6}$/.test(rest) ? { n, seq: Number(rest) } : null;
+    })
+    .filter((x): x is { n: string; seq: number } => x !== null)
+    .sort((a, b) => a.seq - b.seq)
+    .map((x) => join(dir, x.n));
+  const unattributed = { spentUsd: 0, totalTokens: 0 };
+  const daySpend = { spentUsd: 0, totalTokens: 0 };
+  for (const seg of [...archived, file]) {
+    let text: string;
+    try {
+      text = await readFileAsync(seg, "utf-8");
+    } catch {
+      continue; /* 当前段不存在=空账；归档段缺失同 readLedgerAllLines 跳过 */
+    }
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let rec: { date?: unknown; month?: unknown; total_tokens?: unknown; spent_usd?: unknown; agent?: unknown };
+      try {
+        rec = JSON.parse(line) as typeof rec;
+      } catch {
+        continue;
+      }
+      if (!rec || typeof rec !== "object" || typeof rec.date !== "string" || typeof rec.month !== "string") continue;
+      const tokens = (rec.total_tokens as number | undefined) || 0;
+      const spent = typeof rec.spent_usd === "number" ? rec.spent_usd : 0;
+      const attributed = typeof rec.agent === "string" && rec.agent !== "";
+      if (rec.month === month && !attributed) {
+        unattributed.totalTokens += tokens;
+        unattributed.spentUsd += spent;
+      }
+      if (rec.date === day && rec.agent === agent) {
+        daySpend.totalTokens += tokens;
+        daySpend.spentUsd += spent;
+      }
+    }
+  }
+  return { unattributed, daySpend };
+}
+
+/**
+ * evaluateTieredCaps 的 async 等价（第 91 批，90 批登记收口）：caps
+ * 账本与用量账本走 fs/promises 真 async IO，校验顺序（agent 先验、
+ * caps 损坏先抛）、判定核心与触顶文案与同步版逐字一致。
+ */
+export async function evaluateTieredCapsAsync(home: string, ctx: TieredCtx): Promise<TieredEvaluation> {
+  const core = tieredCtxCore(ctx);
+  const store = await loadCapsStoreAsync(home);
+  const ledger = new UsageLedger(home);
+  const agentCap = agentDayCap(store, core.agent);
+  const { unattributed, daySpend } = await usageTieredSpendAsync(
+    ledger.file, core.month, localDateString(), core.agent,
+  );
+  return tieredVerdict(core, agentCap, unattributed, agentCap ? daySpend : null);
 }
 
 export function tieredExceededMessage(ev: TieredEvaluation): string {
@@ -595,6 +744,9 @@ export function listPauses(home: string, filter?: { status?: CostPause["status"]
  * taskId 给了且任务还在 working/queued 时，任务板任务同步进 paused（不
  * 耗 attempts、不走 fail 路径）；任务板动不了（任务已终态）时只记暂停，
  * 不拦创建。
+ * @deprecated 第 91 批登记：async 路径改用 pauseForCapAsync；同步版保留兼容
+ * （第 92 批分层回调已切 makeTieredCapCheckAsync，只剩同步 makeTieredCapCheck
+ * 兼容面与同步 CLI handler 内部在用）。
  */
 export function pauseForCap(
   home: string,
@@ -605,11 +757,42 @@ export function pauseForCap(
   // 并发 resume/discard 不被旧快照把已决暂停复活成 paused。
   return withFileLock(home, "cost-pauses", () => pauseForCapLocked(home, ev, opts), { label: "成本暂停账本" });
 }
-function pauseForCapLocked(
+
+/** pauseForCap 的 async 等价（第 91 批）：任务板走 Async 面，判定/文案/
+ * fail-closed 逐字一致；暂停账本锁获取走 fileLock Async 双生（第 92 批，
+ * 与同步版同一把锁、轮询不阻塞事件循环），锁内 await 任务板防 resume
+ * 竞态复活。 */
+export async function pauseForCapAsync(
   home: string,
   ev: TieredEvaluation,
   opts: { by?: string; taskId?: string | null | undefined; runId?: string | null | undefined },
-): CostPause {
+): Promise<CostPause> {
+  const release = await acquireFileLockAsync(home, "cost-pauses", { label: "成本暂停账本" });
+  try {
+    const prepared = preparePauseForCap(home, ev, opts);
+    if (!prepared.created) return prepared.pause;
+    const { pause, scope } = prepared;
+    if (pause.taskId) {
+      try {
+        const task = await getKanbanTaskAsync(home, pause.taskId);
+        if (task.status === "working" || task.status === "queued") {
+          await pauseKanbanTaskAsync(home, pause.taskId, `分层成本上限已超（${scope}），暂停等处理`);
+        }
+      } catch { /* 任务板动不了不拦暂停创建 */ }
+    }
+    finishPauseForCap(home, pause, scope);
+    return pause;
+  } finally {
+    await release();
+  }
+}
+
+/** 暂停建账核（同步/async 双生共用）：去重判定 + 落盘，任务板/审计由调用方接。 */
+function preparePauseForCap(
+  home: string,
+  ev: TieredEvaluation,
+  opts: { by?: string; taskId?: string | null | undefined; runId?: string | null | undefined },
+): { pause: CostPause; scope: string; created: true } | { pause: CostPause; created: false } {
   const store = loadPauseStore(home);
   const binding = ev.layers.find((l) => l.exceeded);
   const scope = binding?.scope ?? "manual";
@@ -618,7 +801,7 @@ function pauseForCapLocked(
   const day = period === "day" ? ev.day : undefined;
   const open = store.pauses.find((p) =>
     p.status === "paused" && p.agent === ev.agent && p.scope === scope && p.day === day);
-  if (open) return open;
+  if (open) return { pause: open, created: false };
   const pause: CostPause = {
     id: newPauseId(),
     at: nowIso(),
@@ -640,6 +823,26 @@ function pauseForCapLocked(
   store.pauses.unshift(pause);
   if (store.pauses.length > MAX_HISTORY) store.pauses.length = MAX_HISTORY;
   saveJsonAtomic(home, PAUSES_FILE, store);
+  return { pause, scope, created: true };
+}
+
+/** 暂停审计+镜像尾段（同步/async 双生共用）。 */
+function finishPauseForCap(home: string, pause: CostPause, _scope: string): void {
+  appendCostCapsAudit(home, {
+    action: "cost_cap_paused", pause_id: pause.id, agent: pause.agent, scope: pause.scope,
+    task_id: pause.taskId, run_id: pause.runId,
+  });
+  mirrorEvent(home, pause.runId, "cost_cap_paused", { pause_id: pause.id, agent: pause.agent, scope: pause.scope });
+}
+
+function pauseForCapLocked(
+  home: string,
+  ev: TieredEvaluation,
+  opts: { by?: string; taskId?: string | null | undefined; runId?: string | null | undefined },
+): CostPause {
+  const prepared = preparePauseForCap(home, ev, opts);
+  if (!prepared.created) return prepared.pause;
+  const { pause, scope } = prepared;
   if (pause.taskId) {
     try {
       const task = getKanbanTask(home, pause.taskId);
@@ -648,11 +851,7 @@ function pauseForCapLocked(
       }
     } catch { /* 任务板动不了不拦暂停创建 */ }
   }
-  appendCostCapsAudit(home, {
-    action: "cost_cap_paused", pause_id: pause.id, agent: pause.agent, scope: pause.scope,
-    task_id: pause.taskId, run_id: pause.runId,
-  });
-  mirrorEvent(home, pause.runId, "cost_cap_paused", { pause_id: pause.id, agent: pause.agent, scope: pause.scope });
+  finishPauseForCap(home, pause, scope);
   return pause;
 }
 
@@ -664,6 +863,8 @@ function pauseForCapLocked(
  * detail 只记短码：`no-pricing:<模型>`（未配单价）或
  * `missing-usage:<n>次调用未报用量`。同 agent + 同 scope + 同月已有
  * 未决暂停时直接返回那条，不重复建。
+ * @deprecated 第 91 批登记：async 路径改用 pauseForUnknownAmountAsync；同步版
+ * 保留兼容（第 92 批 agent 暂停路径已切 Async 面，只剩公开兼容面）。
  */
 export function pauseForUnknownAmount(
   home: string,
@@ -671,10 +872,39 @@ export function pauseForUnknownAmount(
 ): CostPause {
   return withFileLock(home, "cost-pauses", () => pauseForUnknownAmountLocked(home, opts), { label: "成本暂停账本" });
 }
-function pauseForUnknownAmountLocked(
+
+/** pauseForUnknownAmount 的 async 等价（第 91 批）：任务板走 Async 面，
+ * 判定/文案/fail-closed 逐字一致；锁获取走 fileLock Async 双生（第 92 批，
+ * 同 pauseForCapAsync）。 */
+export async function pauseForUnknownAmountAsync(
   home: string,
   opts: { agent: string; detail: string; spentUsd?: number; spentTokens?: number; taskId?: string | null; runId?: string | null },
-): CostPause {
+): Promise<CostPause> {
+  const release = await acquireFileLockAsync(home, "cost-pauses", { label: "成本暂停账本" });
+  try {
+    const prepared = preparePauseForUnknownAmount(home, opts);
+    if (!prepared.created) return prepared.pause;
+    const { pause, detail } = prepared;
+    if (pause.taskId) {
+      try {
+        const task = await getKanbanTaskAsync(home, pause.taskId);
+        if (task.status === "working" || task.status === "queued") {
+          await pauseKanbanTaskAsync(home, pause.taskId, `金额未知（${detail}），暂停等处理`);
+        }
+      } catch { /* 任务板动不了不拦暂停创建 */ }
+    }
+    finishPauseForUnknownAmount(home, pause, detail);
+    return pause;
+  } finally {
+    await release();
+  }
+}
+
+/** 金额未知暂停建账核（同步/async 双生共用）。 */
+function preparePauseForUnknownAmount(
+  home: string,
+  opts: { agent: string; detail: string; spentUsd?: number; spentTokens?: number; taskId?: string | null; runId?: string | null },
+): { pause: CostPause; detail: string; created: true } | { pause: CostPause; created: false } {
   const agent = (opts.agent ?? "").trim();
   if (!SOUL_AGENT_ID_RE.test(agent)) throw new CostCapsError("金额未知暂停须给合法的 agent id");
   const detail = (opts.detail ?? "").trim().slice(0, 200);
@@ -682,7 +912,7 @@ function pauseForUnknownAmountLocked(
   const store = loadPauseStore(home);
   const month = monthKeyString();
   const open = store.pauses.find((p) => p.status === "paused" && p.agent === agent && p.scope === "unknown-amount" && p.at.slice(0, 7) === month);
-  if (open) return open;
+  if (open) return { pause: open, created: false };
   const pause: CostPause = {
     id: newPauseId(),
     at: nowIso(),
@@ -704,6 +934,25 @@ function pauseForUnknownAmountLocked(
   store.pauses.unshift(pause);
   if (store.pauses.length > MAX_HISTORY) store.pauses.length = MAX_HISTORY;
   saveJsonAtomic(home, PAUSES_FILE, store);
+  return { pause, detail, created: true };
+}
+
+/** 金额未知暂停审计+镜像尾段（同步/async 双生共用）。 */
+function finishPauseForUnknownAmount(home: string, pause: CostPause, detail: string): void {
+  appendCostCapsAudit(home, {
+    action: "cost_cap_paused", pause_id: pause.id, agent: pause.agent, scope: pause.scope,
+    task_id: pause.taskId, run_id: pause.runId,
+  });
+  mirrorEvent(home, pause.runId, "budget_paused", { pause_id: pause.id, agent: pause.agent, reason: detail });
+}
+
+function pauseForUnknownAmountLocked(
+  home: string,
+  opts: { agent: string; detail: string; spentUsd?: number; spentTokens?: number; taskId?: string | null; runId?: string | null },
+): CostPause {
+  const prepared = preparePauseForUnknownAmount(home, opts);
+  if (!prepared.created) return prepared.pause;
+  const { pause, detail } = prepared;
   if (pause.taskId) {
     try {
       const task = getKanbanTask(home, pause.taskId);
@@ -712,22 +961,42 @@ function pauseForUnknownAmountLocked(
       }
     } catch { /* 任务板动不了不拦暂停创建 */ }
   }
-  appendCostCapsAudit(home, {
-    action: "cost_cap_paused", pause_id: pause.id, agent: pause.agent, scope: pause.scope,
-    task_id: pause.taskId, run_id: pause.runId,
-  });
-  mirrorEvent(home, pause.runId, "budget_paused", { pause_id: pause.id, agent: pause.agent, reason: detail });
+  finishPauseForUnknownAmount(home, pause, detail);
   return pause;
 }
 
 /**
  * 恢复暂停：先重判分层上限，还超就拒绝（fail-closed）；放行后把暂停标
  * resumed，任务板任务在 paused 时回队列（attempts 不动，不算一次失败）。
+ * @deprecated 第 91 批登记：async 路径改用 resumePauseAsync；同步版保留兼容
+ * （同步 CLI handler handleCaps 仍在用，待切）。
  */
 export function resumePause(home: string, id: string, by: string, opts?: { runId?: string | null }): CostPause {
   return withFileLock(home, "cost-pauses", () => resumePauseLocked(home, id, by, opts), { label: "成本暂停账本" });
 }
-function resumePauseLocked(home: string, id: string, by: string, opts?: { runId?: string | null }): CostPause {
+
+/** resumePause 的 async 等价（第 91 批）：任务板走 Async 面，判定/文案/
+ * fail-closed 逐字一致；锁获取走 fileLock Async 双生（第 92 批，
+ * 同 pauseForCapAsync）。 */
+export async function resumePauseAsync(home: string, id: string, by: string, opts?: { runId?: string | null }): Promise<CostPause> {
+  const release = await acquireFileLockAsync(home, "cost-pauses", { label: "成本暂停账本" });
+  try {
+    const { pause, eventType } = prepareResumePause(home, id, by);
+    if (pause.taskId) {
+      try {
+        const task = await getKanbanTaskAsync(home, pause.taskId);
+        if (task.status === "paused") await resumeKanbanTaskAsync(home, pause.taskId);
+      } catch { /* 任务板动不了不拦恢复 */ }
+    }
+    finishResumePause(home, pause, eventType, opts);
+    return pause;
+  } finally {
+    await release();
+  }
+}
+
+/** 恢复判定+落账核（同步/async 双生共用）：重判 fail-closed 后标 resumed 落盘。 */
+function prepareResumePause(home: string, id: string, by: string): { pause: CostPause; eventType: string } {
   const store = loadPauseStore(home);
   const pause = store.pauses.find((p) => p.id === id);
   if (!pause) throw new CostCapsError(`找不到暂停记录 ${id}`);
@@ -744,7 +1013,7 @@ function resumePauseLocked(home: string, id: string, by: string, opts?: { runId?
       // 严格模式已关，放行。
     } else if (typeof pause.detail === "string" && pause.detail.startsWith("no-pricing:")) {
       const model = pause.detail.slice("no-pricing:".length).trim();
-      if (!model || !resolvePricing(config.pricing, model)) {
+      if (!model || !resolvePricing(config["pricing"], model)) {
         throw new CostCapsError(`还不能恢复：模型 ${model || "（未知）"} 仍未配单价。先在 config.pricing 里配好该模型单价，或跑 nyra budget strict --off 关掉严格模式。`);
       }
     } else {
@@ -763,14 +1032,24 @@ function resumePauseLocked(home: string, id: string, by: string, opts?: { runId?
   pause.decidedAt = nowIso();
   pause.note = note;
   saveJsonAtomic(home, PAUSES_FILE, store);
+  return { pause, eventType };
+}
+
+/** 恢复审计+镜像尾段（同步/async 双生共用）。 */
+function finishResumePause(home: string, pause: CostPause, eventType: string, opts?: { runId?: string | null }): void {
+  appendCostCapsAudit(home, { action: "cost_cap_resumed", pause_id: pause.id, agent: pause.agent, by: pause.decidedBy });
+  mirrorEvent(home, opts?.runId ?? pause.runId, eventType, { pause_id: pause.id, agent: pause.agent });
+}
+
+function resumePauseLocked(home: string, id: string, by: string, opts?: { runId?: string | null }): CostPause {
+  const { pause, eventType } = prepareResumePause(home, id, by);
   if (pause.taskId) {
     try {
       const task = getKanbanTask(home, pause.taskId);
       if (task.status === "paused") resumeKanbanTask(home, pause.taskId);
     } catch { /* 任务板动不了不拦恢复 */ }
   }
-  appendCostCapsAudit(home, { action: "cost_cap_resumed", pause_id: pause.id, agent: pause.agent, by: pause.decidedBy });
-  mirrorEvent(home, opts?.runId ?? pause.runId, eventType, { pause_id: pause.id, agent: pause.agent });
+  finishResumePause(home, pause, eventType, opts);
   return pause;
 }
 
@@ -815,9 +1094,35 @@ export function tieredReserveLimits(home: string, agent: string): ReserveLimit[]
   return [{ scope: `tiered:${cap.scope}:day`, limitUsd: cap.dayUsd, spentUsd: daySpend.spentUsd }];
 }
 
+/**
+ * tieredReserveLimits 的 async 等价（第 92 批）：校验顺序（agent 先验、
+ * caps 损坏先抛）、没配 dayUsd 回空数组、scope/spentUsd 口径与同步版
+ * 逐字一致；caps 账本走 loadCapsStoreAsync、当日花费走
+ * usageTieredSpendAsync 的 daySpend（与 evaluateTieredCapsAsync 同一份
+ * 镜像读数）。同步版保留兼容（同步 makeTieredCapCheck 内部在用）。
+ */
+export async function tieredReserveLimitsAsync(home: string, agent: string): Promise<ReserveLimit[]> {
+  const id = (agent ?? "").trim();
+  if (!SOUL_AGENT_ID_RE.test(id)) throw new CostCapsError("判定分层上限须给合法的 agent id");
+  const cap = (await loadCapsStoreAsync(home)).caps.find((c) => c.scope === `agent:${id}`) ?? null;
+  if (!cap || cap.dayUsd === null || cap.dayUsd === undefined) return [];
+  const ledger = new UsageLedger(home);
+  const { daySpend } = await usageTieredSpendAsync(ledger.file, monthKeyString(), localDateString(), id);
+  return [{ scope: `tiered:${cap.scope}:day`, limitUsd: cap.dayUsd, spentUsd: daySpend.spentUsd }];
+}
+
+/** 分层回调判定结论：null = 未超限；exceeded 时 message 为中止文案。 */
+export type TieredCapVerdict = { exceeded: boolean; message: string } | null;
+
 /** 分层回调 + 预留层提供者：agent 在 reserveNextCall 里读 reserveLimits 接线。 */
-export type TieredCapCheck = ((runSpentUsd: number | null, runTokens: number) => { exceeded: boolean; message: string } | null) & {
+export type TieredCapCheck = ((runSpentUsd: number | null, runTokens: number) => TieredCapVerdict) & {
   reserveLimits?: () => ReserveLimit[];
+};
+
+/** TieredCapCheck 的 async 版（第 92 批）：回调与预留层都回 Promise，
+ * agent 侧全链 await；判定/文案/fail-closed 与同步版逐字一致。 */
+export type TieredCapCheckAsync = ((runSpentUsd: number | null, runTokens: number) => Promise<TieredCapVerdict>) & {
+  reserveLimits?: () => Promise<ReserveLimit[]>;
 };
 
 export function makeTieredCapCheck(
@@ -842,7 +1147,39 @@ export function makeTieredCapCheck(
   };
   // 第 45 批：把预留层挂在回调上，现有调用方（cli/bot）零改动，
   // agent 的 reserveNextCall 读它把 tiered 层传进 budget.reserve。
+  // 第 92 批：生产调用方（cli/bot）已切 makeTieredCapCheckAsync，
+  // 同步版保留作公开兼容面，不删。
   check.reserveLimits = () => tieredReserveLimits(home, agent);
+  return check;
+}
+
+/**
+ * makeTieredCapCheck 的 async 等价（第 92 批）：判定走
+ * evaluateTieredCapsAsync、触顶暂停走 pauseForCapAsync、预留层走
+ * tieredReserveLimitsAsync；评估失败 fail-closed 文案、暂停记录写不上
+ * 不拦中止、触顶文案与同步版逐字一致。回调本身绝不抛错（reject 也不
+ * 会——评估/暂停的错都在回调内收掉），agent 侧 await 结论再判超限。
+ */
+export function makeTieredCapCheckAsync(
+  home: string,
+  agent: string,
+  holder?: TieredCtxHolder,
+): TieredCapCheckAsync {
+  const check: TieredCapCheckAsync = async (runSpentUsd, runTokens) => {
+    let ev: TieredEvaluation;
+    try {
+      ev = await evaluateTieredCapsAsync(home, { agent, inProgressUsd: runSpentUsd, inProgressTokens: runTokens });
+    } catch (err) {
+      // 第 42 批口径同同步版：评估本身失败 fail-closed 返回超限中止。
+      return { exceeded: true, message: `成本上限判定失败，已按超限中止：${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (ev.allowed) return null;
+    try {
+      await pauseForCapAsync(home, ev, { taskId: holder?.taskId ?? null, runId: holder?.runId ?? null });
+    } catch { /* 暂停记录写不上不拦中止 */ }
+    return { exceeded: true, message: tieredExceededMessage(ev) };
+  };
+  check.reserveLimits = () => tieredReserveLimitsAsync(home, agent);
   return check;
 }
 
@@ -966,16 +1303,16 @@ function scrubExportValue(value: unknown, home: string): unknown {
  */
 function matchesExportFilter(rec: Record<string, unknown>, opts: ExportAuditOptions): boolean {
   if (opts.actor) {
-    const vals = [rec.actor, rec.actor_id, rec.by];
+    const vals = [rec["actor"], rec["actor_id"], rec["by"]];
     if (!vals.some((v) => v !== undefined && v !== null && v === opts.actor)) return false;
   }
   if (opts.type) {
-    const vals = [rec.kind, rec.action, rec.type];
+    const vals = [rec["kind"], rec["action"], rec["type"]];
     if (!vals.some((v) => v !== undefined && v !== null && v === opts.type)) return false;
   }
-  if (opts.scope && rec.scope !== opts.scope) return false;
+  if (opts.scope && rec["scope"] !== opts.scope) return false;
   if (opts.initiator) {
-    const vals = [rec.initiator, rec.initiator_kind];
+    const vals = [rec["initiator"], rec["initiator_kind"]];
     if (!vals.some((v) => v !== undefined && v !== null && v === opts.initiator)) return false;
   }
   return true;
@@ -995,7 +1332,7 @@ export function exportAudit(home: string, opts: ExportAuditOptions = {}): Export
   }
   const inRange = (rec: Record<string, unknown>): boolean => {
     if (from === null && to === null) return true;
-    const at = typeof rec.at === "string" ? new Date(rec.at).getTime() : NaN;
+    const at = typeof rec["at"] === "string" ? new Date(rec["at"]).getTime() : NaN;
     if (Number.isNaN(at)) return true;
     if (from !== null && at < from) return false;
     if (to !== null && at > to) return false;
@@ -1049,8 +1386,8 @@ export function exportAudit(home: string, opts: ExportAuditOptions = {}): Export
     // 导出边界脱敏：绝对路径与密钥字段不进导出文件（见 scrubExportValue）。
     const scrubbed = scrubExportValue(fields, resolvedHome) as Record<string, unknown>;
     const row: Record<string, unknown> = { seq, source: _source, ...scrubbed };
-    delete row.hash;
-    delete row.prev_hash;
+    delete row["hash"];
+    delete row["prev_hash"];
     const hash = chainHash(prevHash, row);
     outLines.push(JSON.stringify({ ...row, prev_hash: prevHash, hash }));
     prevHash = hash;
@@ -1102,7 +1439,7 @@ export function verifyAuditFile(home: string, path: string): VerifyAuditResult {
   } catch {
     return { ok: false, lines: 0, firstError: "第 1 行（头部）不是合法 JSON", sourceWarnings: warnings };
   }
-  if (header.type !== "export_header" || header.format !== "nyra-audit-export/1") {
+  if (header["type"] !== "export_header" || header["format"] !== "nyra-audit-export/1") {
     return { ok: false, lines: 0, firstError: "第 1 行不是 nyra-audit-export/1 的头部", sourceWarnings: warnings };
   }
   const { hash: headerHash, prev_hash: headerPrev, ...headerRest } = header;
@@ -1119,8 +1456,8 @@ export function verifyAuditFile(home: string, path: string): VerifyAuditResult {
     } catch {
       return { ok: false, lines: i - 1, firstError: `第 ${lineNo} 行不是合法 JSON`, sourceWarnings: warnings };
     }
-    if (row.seq !== i) return { ok: false, lines: i - 1, firstError: `第 ${lineNo} 行 seq 应为 ${i}，实际是 ${JSON.stringify(row.seq)}`, sourceWarnings: warnings };
-    if (row.prev_hash !== prevHash) return { ok: false, lines: i - 1, firstError: `第 ${lineNo} 行 prev_hash 与上一行 hash 衔接不上`, sourceWarnings: warnings };
+    if (row["seq"] !== i) return { ok: false, lines: i - 1, firstError: `第 ${lineNo} 行 seq 应为 ${i}，实际是 ${JSON.stringify(row["seq"])}`, sourceWarnings: warnings };
+    if (row["prev_hash"] !== prevHash) return { ok: false, lines: i - 1, firstError: `第 ${lineNo} 行 prev_hash 与上一行 hash 衔接不上`, sourceWarnings: warnings };
     const { hash, prev_hash, ...rest } = row;
     if (typeof hash !== "string" || chainHash(prevHash, rest) !== hash) {
       return { ok: false, lines: i - 1, firstError: `第 ${lineNo} 行 hash 对不上（该行被改过）`, sourceWarnings: warnings };
@@ -1128,7 +1465,7 @@ export function verifyAuditFile(home: string, path: string): VerifyAuditResult {
     prevHash = hash as string;
   }
   // 来源漂移只警告：导出后审计又追加是正常的；行数少了才是问题。
-  const sources = Array.isArray(header.sources) ? header.sources as { file: string; lines: number; skippedBad?: number }[] : [];
+  const sources = Array.isArray(header["sources"]) ? header["sources"] as { file: string; lines: number; skippedBad?: number }[] : [];
   for (const s of sources) {
     if (!s || typeof s.file !== "string") continue;
     // 第 44 批：导出时跳过的坏行要显式警告——链本身完整不等于账本

@@ -15,7 +15,7 @@ import { existsSync, statSync, writeFileSync, rmSync, statfsSync } from "node:fs
 import { join } from "node:path";
 import { loadConfig, resolveProvider, VERSION } from "./config.ts";
 import { loadModelCache, manualWindowFromConfig, resolveContextWindow, type WindowSource } from "./modelCatalog.ts";
-import { vaultExists, vaultMode } from "./vault/index.ts";
+import { vaultExistsAsync, vaultMode } from "./vault/index.ts";
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——doctor 加一项隔离级别检查。
 import { getSandboxStatus, sandboxLevelText } from "./sandbox.ts";
 // H10：脑文件夹结构校验（~/.nyra 的版本化 schema）。
@@ -105,7 +105,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ checks: DoctorCh
   let config: Record<string, unknown>;
   try {
     config = loadConfig(home);
-    checks.push({ name: "配置文件", ok: true, detail: `${join(home, "config.json")} 可读，provider=${config.provider ?? "（未设）"}，model=${config.model ?? "（未设）"}` });
+    checks.push({ name: "配置文件", ok: true, detail: `${join(home, "config.json")} 可读，provider=${config["provider"] ?? "（未设）"}，model=${config["model"] ?? "（未设）"}` });
   } catch (err) {
     checks.push({ name: "配置文件", ok: false, detail: `config.json 读失败：${err instanceof Error ? err.message : String(err)}`, fix: `删掉损坏的 ${join(home, "config.json")} 后重跑 nyra setup，会重建默认配置。` });
     return { checks, allOk: false };
@@ -131,7 +131,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ checks: DoctorCh
   // 本来就要读用户自己的东西、看网上的东西、往外发东西；齐全本身不判失败，
   // 判的是守卫开没开：守卫开着，三项齐全的任务里写操作强制走人工审批、没人
   // 可问就默认只读，这一顶就通过；守卫关了（NYRA_TRIFECTA_GUARD=0）才失败，给修复。
-  const trifectaAssessment = assessTrifecta(TOOL_SCHEMAS.map((s) => (s.function as { name: string }).name));
+  const trifectaAssessment = assessTrifecta(TOOL_SCHEMAS.map((s) => (s["function"] as { name: string }).name));
   const trifectaGuard = trifectaGuardEnabled();
   const trifectaLegDetail = (["private_data", "untrusted_content", "external_comms"] as const)
     .map((leg) => `${TRIFECTA_LEG_NAMES[leg]} ${trifectaAssessment.legs[leg].length} 个工具`)
@@ -261,7 +261,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ checks: DoctorCh
 
   // 8）vault.json 权限（存在时；vaultMode 在 Windows 上返回 null，
   // POSIX 上返回 null 只可能是 stat 失败——不能当“通过”）。
-  if (vaultExists(home)) {
+  if (await vaultExistsAsync(home)) {
     const mode = vaultMode(home);
     if (mode === null && process.platform === "win32") {
       checks.push({ name: "密码箱权限", ok: true, detail: "vault.json 存在（Windows 不检查权限位）" });

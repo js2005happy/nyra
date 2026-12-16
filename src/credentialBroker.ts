@@ -157,7 +157,7 @@ export class CredentialBroker {
       if (k.toLowerCase() === "host") continue;
       if (typeof v === "string") headers[k] = v;
     }
-    headers.host = target.host;
+    headers["host"] = target.host;
     for (const [k, v] of Object.entries(grant.headers)) headers[k] = v;
     const doRequest = target.protocol === "https:" ? httpsRequest : httpRequest;
     const upstream = doRequest(

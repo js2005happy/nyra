@@ -160,8 +160,8 @@ export async function handleCloud(argv: string[], home: string): Promise<number>
         const err = validateCloudUrl(url);
         if (err) { process.stderr.write(err + "\n"); return 1; }
         const cfg = loadConfig(home);
-        const prev = cfg.cloud && typeof cfg.cloud === "object" && !Array.isArray(cfg.cloud)
-          ? cfg.cloud as Record<string, unknown>
+        const prev = cfg["cloud"] && typeof cfg["cloud"] === "object" && !Array.isArray(cfg["cloud"])
+          ? cfg["cloud"] as Record<string, unknown>
           : {};
         saveConfig(home, { cloud: { ...prev, url: url.trim() } });
         process.stdout.write(`云端地址已记下：${url.trim()}\n`);

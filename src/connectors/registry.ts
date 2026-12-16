@@ -209,7 +209,7 @@ export function resolveConnectorUserId(home: string): string {
   try {
     const raw = readFileSync(join(resolveNyraHome(home), "account-session.json"), "utf-8");
     const data = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof data.account_id === "string" && data.account_id) return data.account_id;
+    if (typeof data["account_id"] === "string" && data["account_id"]) return data["account_id"];
   } catch {
     /* 没有会话文件或损坏都按未登录处理 */
   }
@@ -328,7 +328,7 @@ export function recordConnectorEvent(
     }
   }
   try {
-    const id = String(fields.connector ?? "unknown");
+    const id = String(fields["connector"] ?? "unknown");
     new EvidenceStore(join(nyraHome, "evidence"), "connector").save(
       type,
       `connector://${id}`,

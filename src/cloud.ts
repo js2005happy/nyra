@@ -58,9 +58,9 @@ export function resolveCloudUrl(home: string, env: Record<string, string | undef
   const fromEnv = (env[CLOUD_URL_ENV] ?? "").trim();
   if (fromEnv) return fromEnv;
   const cfg = loadConfig(home);
-  const cloud = cfg.cloud;
+  const cloud = cfg["cloud"];
   if (cloud && typeof cloud === "object" && !Array.isArray(cloud)) {
-    const url = ((cloud as Record<string, unknown>).url as string | undefined) ?? "";
+    const url = ((cloud as Record<string, unknown>)["url"] as string | undefined) ?? "";
     if (typeof url === "string" && url.trim()) return url.trim();
   }
   return CLOUD_DESIGN_URL;
@@ -71,9 +71,9 @@ export function isCloudConfigured(home: string, env: Record<string, string | und
   const fromEnv = (env[CLOUD_URL_ENV] ?? "").trim();
   if (fromEnv) return true;
   const cfg = loadConfig(home);
-  const cloud = cfg.cloud;
+  const cloud = cfg["cloud"];
   if (cloud && typeof cloud === "object" && !Array.isArray(cloud)) {
-    const url = ((cloud as Record<string, unknown>).url as string | undefined) ?? "";
+    const url = ((cloud as Record<string, unknown>)["url"] as string | undefined) ?? "";
     if (typeof url === "string" && url.trim()) return true;
   }
   return false;
@@ -192,8 +192,8 @@ export class CloudClient {
       if (res.status === 401) {
         throw new CloudError("云端拒绝了会话（401）：账号会话已失效，请先重新登录账号（nyra account login），再连云端");
       }
-      const serverMsg = data && typeof data === "object" && typeof (data as Record<string, unknown>).error === "string"
-        ? (data as Record<string, unknown>).error as string
+      const serverMsg = data && typeof data === "object" && typeof (data as Record<string, unknown>)["error"] === "string"
+        ? (data as Record<string, unknown>)["error"] as string
         : "";
       throw new CloudError(`云端返回错误：HTTP ${res.status}${serverMsg ? `（${serverMsg}）` : ""}`);
     }
@@ -205,7 +205,7 @@ export class CloudClient {
     const data = await this.request("/api/cloud/health");
     if (!data || typeof data !== "object") throw new CloudError("云端健康检查返回了无法识别的内容");
     const d = data as Record<string, unknown>;
-    return { ok: d.ok === true, ...(typeof d.version === "string" ? { version: d.version } : {}) };
+    return { ok: d["ok"] === true, ...(typeof d["version"] === "string" ? { version: d["version"] } : {}) };
   }
 
   /** 登记本设备（POST /api/cloud/sessions）：云端认账号会话 token，返回云端会话 id。 */
@@ -213,9 +213,9 @@ export class CloudClient {
     const data = await this.request("/api/cloud/sessions", { method: "POST", body: device });
     if (!data || typeof data !== "object") throw new CloudError("云端登记设备返回了无法识别的内容");
     const d = data as Record<string, unknown>;
-    if (typeof d.cloud_session_id !== "string" || !d.cloud_session_id) throw new CloudError("云端登记设备没有返回云端会话 id");
-    if (typeof d.expires_at !== "string" || !d.expires_at) throw new CloudError("云端登记设备没有返回会话过期时间");
-    return { cloud_session_id: d.cloud_session_id, expires_at: d.expires_at };
+    if (typeof d["cloud_session_id"] !== "string" || !d["cloud_session_id"]) throw new CloudError("云端登记设备没有返回云端会话 id");
+    if (typeof d["expires_at"] !== "string" || !d["expires_at"]) throw new CloudError("云端登记设备没有返回会话过期时间");
+    return { cloud_session_id: d["cloud_session_id"], expires_at: d["expires_at"] };
   }
 
   /** 撤销云端会话（DELETE /api/cloud/sessions/<id>）。 */
@@ -227,7 +227,7 @@ export class CloudClient {
   async listDevices(): Promise<CloudDeviceInfo[]> {
     const data = await this.request("/api/cloud/devices");
     if (!data || typeof data !== "object") throw new CloudError("云端设备列表返回了无法识别的内容");
-    const items = (data as Record<string, unknown>).devices;
+    const items = (data as Record<string, unknown>)["devices"];
     if (!Array.isArray(items)) throw new CloudError("云端设备列表返回了无法识别的内容");
     return items.filter((item): item is CloudDeviceInfo => {
       return !!item && typeof item === "object" &&
@@ -246,14 +246,14 @@ export class CloudClient {
     const data = await this.request("/api/cloud/state/push", { method: "POST", body: { records } });
     if (!data || typeof data !== "object") throw new CloudError("云端推状态返回了无法识别的内容");
     const d = data as Record<string, unknown>;
-    if (!Array.isArray(d.applied) || !Array.isArray(d.rejected)) throw new CloudError("云端推状态返回了无法识别的内容");
+    if (!Array.isArray(d["applied"]) || !Array.isArray(d["rejected"])) throw new CloudError("云端推状态返回了无法识别的内容");
     return {
-      applied: (d.applied as unknown[]).filter((a): a is { scope: string; key: string; version: number } =>
+      applied: (d["applied"] as unknown[]).filter((a): a is { scope: string; key: string; version: number } =>
         !!a && typeof a === "object" &&
         typeof (a as { scope: string }).scope === "string" &&
         typeof (a as { key: string }).key === "string" &&
         typeof (a as { version: number }).version === "number"),
-      rejected: (d.rejected as unknown[]).filter((r): r is { scope: string; key: string; reason: string } =>
+      rejected: (d["rejected"] as unknown[]).filter((r): r is { scope: string; key: string; reason: string } =>
         !!r && typeof r === "object" &&
         typeof (r as { scope: string }).scope === "string" &&
         typeof (r as { key: string }).key === "string" &&
@@ -266,8 +266,8 @@ export class CloudClient {
     const data = await this.request(`/api/cloud/state?since=${Math.max(0, Math.floor(sinceVersion))}`);
     if (!data || typeof data !== "object") throw new CloudError("云端拉状态返回了无法识别的内容");
     const d = data as Record<string, unknown>;
-    if (!Array.isArray(d.records) || typeof d.latest_version !== "number") throw new CloudError("云端拉状态返回了无法识别的内容");
-    const records = (d.records as unknown[]).filter((r): r is CloudStateRemoteRecord => {
+    if (!Array.isArray(d["records"]) || typeof d["latest_version"] !== "number") throw new CloudError("云端拉状态返回了无法识别的内容");
+    const records = (d["records"] as unknown[]).filter((r): r is CloudStateRemoteRecord => {
       return !!r && typeof r === "object" &&
         typeof (r as CloudStateRemoteRecord).account_id === "string" &&
         typeof (r as CloudStateRemoteRecord).scope === "string" &&
@@ -277,7 +277,7 @@ export class CloudClient {
         typeof (r as CloudStateRemoteRecord).origin === "string" &&
         typeof (r as CloudStateRemoteRecord).version === "number";
     });
-    return { records, latest_version: d.latest_version };
+    return { records, latest_version: d["latest_version"] };
   }
 }
 

@@ -285,13 +285,13 @@ export class NetworkPolicy {
     if (!isPlainObject(record) || !hasExactKeys(record, ["version", "agents", "events"])) {
       throw new NetworkPolicyError("网络策略格式错误");
     }
-    if (record.version !== 1 || !isPlainObject(record.agents)) {
+    if (record["version"] !== 1 || !isPlainObject(record["agents"])) {
       throw new NetworkPolicyError("网络策略版本或 Agent 列表无效");
     }
-    if (!Array.isArray(record.events) || record.events.length > MAX_AUDIT) {
+    if (!Array.isArray(record["events"]) || record["events"].length > MAX_AUDIT) {
       throw new NetworkPolicyError("网络策略审计历史无效");
     }
-    const agents = record.agents as Record<string, unknown>;
+    const agents = record["agents"] as Record<string, unknown>;
     if (Object.keys(agents).length > MAX_AGENTS) {
       throw new NetworkPolicyError("网络策略 Agent 数量超限");
     }
@@ -302,32 +302,32 @@ export class NetworkPolicy {
       if (!isPlainObject(entry) || !hasExactKeys(entry, ["instance", "allowed"])) {
         throw new NetworkPolicyError("策略中的授权结构无效");
       }
-      if (typeof entry.instance !== "string" || entry.instance.length < 1 || entry.instance.length > 100) {
+      if (typeof entry["instance"] !== "string" || entry["instance"].length < 1 || entry["instance"].length > 100) {
         throw new NetworkPolicyError("机器人实例标记无效");
       }
-      if (!Array.isArray(entry.allowed)) {
+      if (!Array.isArray(entry["allowed"])) {
         throw new NetworkPolicyError("策略中包含重复网络行为");
       }
-      const asStrings = (entry.allowed as unknown[]).map((v) => String(v));
+      const asStrings = (entry["allowed"] as unknown[]).map((v) => String(v));
       if (asStrings.length !== new Set(asStrings).size) {
         throw new NetworkPolicyError("策略中包含重复网络行为");
       }
-      for (const cap of entry.allowed) {
+      for (const cap of entry["allowed"]) {
         checkCapability(cap);
       }
     }
-    for (const item of record.events as unknown[]) {
+    for (const item of record["events"] as unknown[]) {
       if (
         !isPlainObject(item)
         || !hasExactKeys(item, ["at", "actor", "operation", "identity", "capability"])
-        || typeof item.at !== "string" || item.at.length > 50
-        || item.actor !== "explicit_cli_user"
-        || (item.operation !== "allow" && item.operation !== "deny")
-        || typeof item.identity !== "string" || !IDENTITY_PATTERN.test(item.identity)
+        || typeof item["at"] !== "string" || item["at"].length > 50
+        || item["actor"] !== "explicit_cli_user"
+        || (item["operation"] !== "allow" && item["operation"] !== "deny")
+        || typeof item["identity"] !== "string" || !IDENTITY_PATTERN.test(item["identity"])
       ) {
         throw new NetworkPolicyError("审计记录格式无效");
       }
-      checkCapability(item.capability);
+      checkCapability(item["capability"]);
     }
     return { record: record as unknown as PolicyRecord, revision: sha256Hex(raw) };
   }
@@ -409,7 +409,7 @@ export class NetworkPolicy {
       throw new NetworkPolicyError("群聊缺少稳定的创建标记，不能继承旧权限");
     }
     const rec = (isPlainObject(data) ? data : {}) as Record<string, unknown>;
-    const stamp = rec.instance_id !== undefined ? rec.instance_id : rec.created_at;
+    const stamp = rec["instance_id"] !== undefined ? rec["instance_id"] : rec["created_at"];
     if (typeof stamp !== "string" || stamp.length < 1 || stamp.length > 100) {
       throw new NetworkPolicyError("群聊缺少稳定的创建标记，不能继承旧权限");
     }

@@ -462,10 +462,10 @@ export function defaultWhich(
   platform: string,
   env: NodeJS.ProcessEnv,
 ): string | null {
-  const pathVar = env.PATH ?? "";
+  const pathVar = env["PATH"] ?? "";
   const isWin = platform === "win32";
   const exts = isWin
-    ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    ? (env["PATHEXT"] ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
     : [""];
   for (const dir of pathVar.split(pathDelimiter)) {
     if (!dir) continue;
@@ -728,7 +728,7 @@ export class ComputerControl {
   // ---- Linux/X11 后端 ----
 
   private requireDisplay(): void {
-    if (!this.env.DISPLAY) {
+    if (!this.env["DISPLAY"]) {
       throw new ComputerError(
         "没有桌面会话（DISPLAY 未设置）。请先在图形桌面里运行，"
         + "或用 Xvfb 起一个虚拟桌面再设 DISPLAY。",

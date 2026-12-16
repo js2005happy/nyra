@@ -21,7 +21,7 @@
 //   换），标过期。审计：每次调用记一行 connector-audit.jsonl，只记操作名、
 //   记录数、耗时，不记 token、不记消息内容。
 // - 不引新依赖：只用全局 fetch 调 Slack Web API。
-import { getCredential, Vault, vaultPath } from "../vault.ts";
+import { getCredential, getCredentialAsync, Vault, vaultPath } from "../vault.ts";
 import type { ApprovalBridge } from "../bot/approvalBridge.ts";
 import {
   appendConnectorAudit,
@@ -109,14 +109,23 @@ export function isSlackBotToken(token: string): boolean {
 /** 密码箱里静默读凭证：无箱、无密码、密码错、条目缺失、内容损坏、token
  * 不合法一律返回 null，不抛错。token 原文只在内存里，调用方绝不能把它写进日志。 */
 export function loadSlackCredentials(home: string): SlackCredentials | null {
-  const raw = getCredential(SLACK_VAULT_CREDENTIALS_ENTRY, home);
+  return parseSlackCredentials(getCredential(SLACK_VAULT_CREDENTIALS_ENTRY, home));
+}
+
+/** loadSlackCredentials 的 async 等价（第 87 批）：解析/失败口径逐字
+ * 一致；同步版保留兼容（同步调用方未切，登记残余）。 */
+export async function loadSlackCredentialsAsync(home: string): Promise<SlackCredentials | null> {
+  return parseSlackCredentials(await getCredentialAsync(SLACK_VAULT_CREDENTIALS_ENTRY, home));
+}
+
+function parseSlackCredentials(raw: string | null): SlackCredentials | null {
   if (!raw) return null;
   try {
     const data = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof data.token !== "string") return null;
-    const token = data.token.trim();
+    if (typeof data["token"] !== "string") return null;
+    const token = data["token"].trim();
     if (!isSlackBotToken(token)) return null;
-    const team = typeof data.team === "string" && data.team.trim() ? data.team.trim() : undefined;
+    const team = typeof data["team"] === "string" && data["team"].trim() ? data["team"].trim() : undefined;
     return { token, ...(team ? { team } : {}) };
   } catch {
     return null;
@@ -127,6 +136,15 @@ export function loadSlackCredentials(home: string): SlackCredentials | null {
 export function hasSlackCredentialsEntry(home: string): boolean {
   try {
     return new Vault(vaultPath(home)).listNames().includes(SLACK_VAULT_CREDENTIALS_ENTRY);
+  } catch {
+    return false;
+  }
+}
+
+/** hasSlackCredentialsEntry 的 async 等价（第 87 批），口径同上。 */
+export async function hasSlackCredentialsEntryAsync(home: string): Promise<boolean> {
+  try {
+    return (await new Vault(vaultPath(home)).listNamesAsync()).includes(SLACK_VAULT_CREDENTIALS_ENTRY);
   } catch {
     return false;
   }
@@ -154,6 +172,18 @@ export function getSlackStatus(home: string, config: Record<string, unknown>): S
   const enabled = resolveSlackEnabled(config);
   const creds = loadSlackCredentials(home);
   const hasEntry = hasSlackCredentialsEntry(home);
+  return buildSlackStatus(home, enabled, creds, hasEntry);
+}
+
+/** getSlackStatus 的 async 等价（第 87 批）：组装共用，文案不变。 */
+export async function getSlackStatusAsync(home: string, config: Record<string, unknown>): Promise<SlackConnectorStatus> {
+  const enabled = resolveSlackEnabled(config);
+  const creds = await loadSlackCredentialsAsync(home);
+  const hasEntry = await hasSlackCredentialsEntryAsync(home);
+  return buildSlackStatus(home, enabled, creds, hasEntry);
+}
+
+function buildSlackStatus(home: string, enabled: boolean, creds: SlackCredentials | null, hasEntry: boolean): SlackConnectorStatus {
   return {
     enabled,
     configured: hasEntry,
@@ -193,25 +223,25 @@ function asString(v: unknown): string {
 /** 频道只取展示字段：id、名字、是否私密、成员数。 */
 export function parseChannelSummary(data: unknown): SlackChannelSummary | null {
   const d = asRecord(data);
-  if (!d || typeof d.id !== "string" || !d.id) return null;
+  if (!d || typeof d["id"] !== "string" || !d["id"]) return null;
   return {
-    id: d.id,
-    name: asString(d.name),
-    isPrivate: d.is_private === true,
-    memberCount: typeof d.num_members === "number" ? d.num_members : 0,
+    id: d["id"],
+    name: asString(d["name"]),
+    isPrivate: d["is_private"] === true,
+    memberCount: typeof d["num_members"] === "number" ? d["num_members"] : 0,
   };
 }
 
 /** 消息只取展示字段：ts、频道、发送者、文本、thread 根 ts。 */
 export function parseMessageSummary(data: unknown, channelId: string): SlackMessageSummary | null {
   const d = asRecord(data);
-  if (!d || typeof d.ts !== "string" || !d.ts) return null;
+  if (!d || typeof d["ts"] !== "string" || !d["ts"]) return null;
   return {
-    ts: d.ts,
+    ts: d["ts"],
     channelId,
-    userId: asString(d.user),
-    text: asString(d.text),
-    ...(typeof d.thread_ts === "string" && d.thread_ts ? { threadTs: d.thread_ts } : {}),
+    userId: asString(d["user"]),
+    text: asString(d["text"]),
+    ...(typeof d["thread_ts"] === "string" && d["thread_ts"] ? { threadTs: d["thread_ts"] } : {}),
   };
 }
 
@@ -280,8 +310,8 @@ export class SlackApiClient {
     } catch {
       throw new SlackError("Slack 返回了无法识别的内容");
     }
-    if (data.ok !== true) {
-      const code = typeof data.error === "string" ? data.error : "unknown_error";
+    if (data["ok"] !== true) {
+      const code = typeof data["error"] === "string" ? data["error"] : "unknown_error";
       if (code === "invalid_auth") {
         // token 死了：标过期，下次调用直接报“请重新授权”，不再拿死 token 反复试。
         try { markConnectorExpired(this.home, "slack", this.userId, "Bot token 失效（被撤销/被轮换）"); } catch { /* 标过期失败不改变调用失败本身 */ }
@@ -302,9 +332,9 @@ export class SlackApiClient {
       limit: clampLimit(opts?.limit),
       ...(opts?.cursor ? { cursor: opts.cursor } : {}),
     });
-    const channels = asArray(data.channels).map(parseChannelSummary).filter((c): c is SlackChannelSummary => c !== null);
+    const channels = asArray(data["channels"]).map(parseChannelSummary).filter((c): c is SlackChannelSummary => c !== null);
     this.audit("list_channels", channels.length, startedAt);
-    const next = asRecord(data.response_metadata)?.next_cursor;
+    const next = asRecord(data["response_metadata"])?.["next_cursor"];
     return { channels, ...(typeof next === "string" && next ? { nextCursor: next } : {}) };
   }
 
@@ -317,9 +347,9 @@ export class SlackApiClient {
       limit: clampLimit(opts?.limit),
       ...(opts?.cursor ? { cursor: opts.cursor } : {}),
     });
-    const messages = asArray(data.messages).map((m) => parseMessageSummary(m, channelId)).filter((m): m is SlackMessageSummary => m !== null);
+    const messages = asArray(data["messages"]).map((m) => parseMessageSummary(m, channelId)).filter((m): m is SlackMessageSummary => m !== null);
     this.audit("get_history", messages.length, startedAt);
-    const next = asRecord(data.response_metadata)?.next_cursor;
+    const next = asRecord(data["response_metadata"])?.["next_cursor"];
     return { messages, ...(typeof next === "string" && next ? { nextCursor: next } : {}) };
   }
 
@@ -336,7 +366,7 @@ export class SlackApiClient {
       text,
       ...(blocks ? { blocks } : {}),
     });
-    const ts = asString(data.ts);
+    const ts = asString(data["ts"]);
     if (!ts) throw new SlackError("Slack 没有返回消息时间戳");
     this.audit("post_message", 1, startedAt, "explicit-approval");
     return { ts, channel: channelId };
@@ -352,7 +382,7 @@ export class SlackApiClient {
    * 的 token 不存（调用方直接报错），网络不通抛错（调用方只警告）。 */
   async probeAuth(): Promise<{ team: string; user: string }> {
     const data = await this.callApi("auth.test", {});
-    return { team: asString(data.team), user: asString(data.user) };
+    return { team: asString(data["team"]), user: asString(data["user"]) };
   }
 }
 
@@ -368,7 +398,19 @@ export function createSlackClient(home: string, config: Record<string, unknown>,
   if (!resolveSlackEnabled(config)) {
     throw new SlackError("Slack 连接器未启用：先运行 nyra slack auth 完成授权（授权成功会自动启用）");
   }
-  const creds = loadSlackCredentials(home);
+  return buildSlackClient(home, loadSlackCredentials(home), opts);
+}
+
+/** createSlackClient 的 async 等价（第 87 批）：校验/文案共用同一
+ * 组装；同步版保留兼容（同步调用方未切，登记残余）。 */
+export async function createSlackClientAsync(home: string, config: Record<string, unknown>, opts?: { fetchFn?: FetchFn | undefined }): Promise<SlackApiClient> {
+  if (!resolveSlackEnabled(config)) {
+    throw new SlackError("Slack 连接器未启用：先运行 nyra slack auth 完成授权（授权成功会自动启用）");
+  }
+  return buildSlackClient(home, await loadSlackCredentialsAsync(home), opts);
+}
+
+function buildSlackClient(home: string, creds: SlackCredentials | null, opts?: { fetchFn?: FetchFn | undefined }): SlackApiClient {
   if (!creds) throw new SlackAuthError("Slack 未授权：密码箱里没有凭证，请运行 nyra slack auth");
   const userId = resolveConnectorUserId(home);
   const usable = ensureConnectorUsable(home, "slack", userId, {
@@ -471,11 +513,11 @@ export function parseApprovalCallback(payload: unknown): SlackApprovalCallback |
     }
   }
   const rec = asRecord(data);
-  if (!rec || rec.type !== "block_actions") return null;
-  const actions = asArray(rec.actions);
+  if (!rec || rec["type"] !== "block_actions") return null;
+  const actions = asArray(rec["actions"]);
   const first = asRecord(actions[0]);
-  if (!first || typeof first.value !== "string") return null;
-  const value: string = first.value;
+  if (!first || typeof first["value"] !== "string") return null;
+  const value: string = first["value"];
   if (!value.startsWith(SLACK_APPROVAL_CALLBACK_PREFIX)) return null;
   const rest = value.slice(SLACK_APPROVAL_CALLBACK_PREFIX.length);
   if (rest.startsWith("approve:")) {

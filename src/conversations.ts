@@ -68,7 +68,7 @@ export class ConversationStore {
   }
 
   constructor(home?: string | null, opts?: { useFts5?: boolean | null }) {
-    this.home = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+    this.home = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
     try { mkdirSync(this.home, { recursive: true, mode: 0o700 }); } catch { /* exists */ }
     try { chmodSync(this.home, 0o700); } catch { /* ignore */ }
     this.dbPath = join(this.home, DB_NAME);

@@ -343,7 +343,7 @@ export class EgressGate {
       if (STRIPPED_REQUEST_HEADERS.has(k.toLowerCase())) continue;
       if (typeof v === "string") headers[k] = v;
     }
-    headers.host = url.host;
+    headers["host"] = url.host;
     // createConnection 是同步的：先 dial 好，再把连好的 socket 交给它。
     let sock: Socket;
     try {

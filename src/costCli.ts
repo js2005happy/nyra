@@ -28,7 +28,7 @@ function parseFlags(argv: string[]): { estimate?: string | undefined; show: bool
 }
 
 function printPricingTable(config: Record<string, unknown>, home?: string): void {
-  const table = config.pricing;
+  const table = config["pricing"];
   const entries = table && typeof table === "object" ? Object.entries(table as Record<string, unknown>) : [];
   if (entries.length === 0) {
     process.stdout.write(t("cost.pricingEmpty") + "\n");
@@ -44,7 +44,7 @@ function printPricingTable(config: Record<string, unknown>, home?: string): void
       process.stdout.write(`  ${model}：输入 $${p.inputPer1M} / 输出 $${p.outputPer1M}\n`);
     }
   }
-  const limit = typeof config.max_cost_usd === "number" ? config.max_cost_usd : null;
+  const limit = typeof config["max_cost_usd"] === "number" ? config["max_cost_usd"] : null;
   process.stdout.write(t("cost.limitLine", { limit: limit === null ? t("cost.limitUnset") : "$" + limit.toFixed(2) }) + "\n");
   // 本月已花（记账展示，无月度上限；与 --max-cost 同口径的账本数）。
   if (home) {
@@ -199,7 +199,7 @@ export function handleCost(argv: string[], config: Record<string, unknown>, mode
   }
 
   const useModel = flags.model ?? model;
-  const pricing: Pricing | null = resolvePricing(config.pricing, useModel);
+  const pricing: Pricing | null = resolvePricing(config["pricing"], useModel);
   if (!pricing) {
     process.stdout.write(t("cost.cannotEstimate", { model: useModel ?? "(未配置)" }) + "\n");
     process.stdout.write(t("cost.pricingExample") + "\n");
@@ -310,7 +310,7 @@ export function buildCostJson(input: {
     byRow?: { row: string; spentUsd: number | null; totalTokens: number; calls: number }[];
   } | null;
 }): CostJson {
-  const table = input.config.pricing;
+  const table = input.config["pricing"];
   const entries = table && typeof table === "object" ? Object.entries(table as Record<string, unknown>) : [];
   const pricing: CostJson["pricing"] = [];
   const invalid: string[] = [];
@@ -324,7 +324,7 @@ export function buildCostJson(input: {
     model: input.model,
     pricing,
     invalid_pricing: invalid,
-    max_cost_usd: typeof input.config.max_cost_usd === "number" ? input.config.max_cost_usd : null,
+    max_cost_usd: typeof input.config["max_cost_usd"] === "number" ? input.config["max_cost_usd"] : null,
     monthly: input.monthly
       ? (() => {
         const m: NonNullable<CostJson["monthly"]> = {

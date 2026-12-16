@@ -9,8 +9,8 @@ const STYLES: Record<string, string> = {
 };
 
 export function useColor(stream?: NodeJS.WriteStream): boolean {
-  if (process.env.NO_COLOR) return false;
-  if (process.env.TERM === "dumb") return false;
+  if (process.env["NO_COLOR"]) return false;
+  if (process.env["TERM"] === "dumb") return false;
   const s = stream ?? process.stdout;
   try {
     return Boolean(typeof (s as unknown as { isTTY?: unknown }).isTTY === "boolean" && (s as unknown as { isTTY: boolean }).isTTY);
@@ -154,22 +154,22 @@ export class ToolPrinter {
     const indent = "    ";
     let line: string | null = null;
     if (kind === "tool_start") {
-      const name = String(data.name ?? "");
-      const args = oneLine(data.arguments ?? "", 70);
+      const name = String(data["name"] ?? "");
+      const args = oneLine(data["arguments"] ?? "", 70);
       line = `${branch}${this.p(name, { fg: BRAND.mist, bold: true })}${args ? " " + this.p(args, { fg: BRAND.muted }) : ""}`;
     } else if (kind === "tool_result") {
-      const result = String(data.result ?? "");
+      const result = String(data["result"] ?? "");
       const failed = result.startsWith("错误：") || result.startsWith("执行失败：");
       const mark = failed ? this.p(u ? "✗" : "x", { fg: BRAND.danger, bold: true }) : this.p(u ? "✓" : "+", { fg: BRAND.success, bold: true });
       line = `${indent}${mark} ${this.p(oneLine(result, 90), failed ? { fg: BRAND.danger } : { fg: BRAND.muted })}`;
     } else if (kind === "tool_stream") {
-      let text = String(data.text ?? "").replace(/\n$/, "");
+      let text = String(data["text"] ?? "").replace(/\n$/, "");
       if (text.length > 200) text = text.slice(0, 199) + "…";
-      line = data.stream === "stderr"
+      line = data["stream"] === "stderr"
         ? `${indent}${this.p(text, { fg: BRAND.danger })}`
         : `${indent}${this.p(text, { fg: BRAND.muted })}`;
     } else if (kind === "assistant") {
-      const content = oneLine(data.content ?? "", 100);
+      const content = oneLine(data["content"] ?? "", 100);
       if (!content) return;
       line = `${this.p(u ? "●" : "*", { fg: BRAND.sage, bold: true })} ${content}`;
     } else if (kind === "cost_update") {

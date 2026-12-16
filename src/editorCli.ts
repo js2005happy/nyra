@@ -191,7 +191,7 @@ export async function handleEditor(args: string[], home: string): Promise<number
   }
 
   if (cmd === "hosts") {
-    const userHome = process.env.HOME ?? "";
+    const userHome = process.env["HOME"] ?? "";
     const checks: Array<{ host: string; found: boolean; hint: string }> = [];
     // VS Code：扩展目录里找名字叫 nyra 的扩展。
     const vscodeDirs = [join(userHome, ".vscode", "extensions"), join(userHome, ".vscode-oss", "extensions")];
@@ -202,7 +202,7 @@ export async function handleEditor(args: string[], home: string): Promise<number
         if (!entry.isDirectory()) continue;
         try {
           const pkg = JSON.parse(readFileSync(join(dir, entry.name, "package.json"), "utf-8")) as Record<string, unknown>;
-          if (pkg.name === "nyra") vscodeFound = true;
+          if (pkg["name"] === "nyra") vscodeFound = true;
         } catch { /* 不是合法扩展目录就跳过 */ }
       }
     }

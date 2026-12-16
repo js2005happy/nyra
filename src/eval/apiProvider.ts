@@ -37,7 +37,7 @@ export function resolveDeepSeekEvalPricing(
 /** 助手脚本路径：只在父进程（scripts/eval.ts）解析；worker 里 HOME 是
  *  一次性目录，绝不能在 worker 里再解析一次——路径由父进程经 ctx 传进去。 */
 export function resolveDeepSeekHelperPath(): string {
-  const fromEnv = process.env.NYRA_EVAL_DEEPSEEK_HELPER;
+  const fromEnv = process.env["NYRA_EVAL_DEEPSEEK_HELPER"];
   if (fromEnv) return fromEnv;
   return join(
     homedir(),
@@ -160,7 +160,7 @@ export class DeepSeekConnectorProvider implements ProviderLike {
       model: this.model,
       messages: normalizeMessages(messages as Record<string, unknown>[]),
     };
-    if (tools !== null && tools !== undefined) payload.tools = tools;
+    if (tools !== null && tools !== undefined) payload["tools"] = tools;
     return await new Promise<Record<string, unknown>>((resolve, reject) => {
       const child = spawn(
         "python3",

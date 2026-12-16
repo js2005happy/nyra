@@ -61,7 +61,7 @@ export function resolveFeatures(
   cli?: { enable?: readonly string[]; disable?: readonly string[] } | null,
 ): FeatureResolution {
   const cfg = config ?? {};
-  const raw = cfg.features;
+  const raw = cfg["features"];
   const cfgMap = new Map<string, boolean>();
   const warnings: string[] = [];
 

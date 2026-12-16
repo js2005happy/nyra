@@ -80,32 +80,32 @@ export function parseTaskProposal(raw: string): ProposedAction | null {
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
-  switch (obj.action) {
+  switch (obj["action"]) {
     case "done":
       return { action: "done" };
     case "click": {
-      if (!Number.isInteger(obj.x) || !Number.isInteger(obj.y)) return null;
-      const button = typeof obj.button === "string" ? obj.button : "left";
+      if (!Number.isInteger(obj["x"]) || !Number.isInteger(obj["y"])) return null;
+      const button = typeof obj["button"] === "string" ? obj["button"] : "left";
       if (button !== "left" && button !== "middle" && button !== "right") return null;
-      return { action: "click", x: obj.x as number, y: obj.y as number, button };
+      return { action: "click", x: obj["x"] as number, y: obj["y"] as number, button };
     }
     case "type": {
-      if (typeof obj.text !== "string" || !obj.text) return null;
-      return { action: "type", text: obj.text };
+      if (typeof obj["text"] !== "string" || !obj["text"]) return null;
+      return { action: "type", text: obj["text"] };
     }
     case "key": {
-      if (typeof obj.key !== "string" || !obj.key.trim()) return null;
-      return { action: "key", key: obj.key.trim() };
+      if (typeof obj["key"] !== "string" || !obj["key"].trim()) return null;
+      return { action: "key", key: obj["key"].trim() };
     }
     case "scroll": {
-      if (!Number.isInteger(obj.x) || !Number.isInteger(obj.y) || !Number.isInteger(obj.delta_y)) return null;
-      const deltaX = obj.delta_x === undefined ? 0 : obj.delta_x;
+      if (!Number.isInteger(obj["x"]) || !Number.isInteger(obj["y"]) || !Number.isInteger(obj["delta_y"])) return null;
+      const deltaX = obj["delta_x"] === undefined ? 0 : obj["delta_x"];
       if (!Number.isInteger(deltaX)) return null;
-      return { action: "scroll", x: obj.x as number, y: obj.y as number, delta_y: obj.delta_y as number, delta_x: deltaX as number };
+      return { action: "scroll", x: obj["x"] as number, y: obj["y"] as number, delta_y: obj["delta_y"] as number, delta_x: deltaX as number };
     }
     case "select_window": {
-      if (typeof obj.id !== "string" || !obj.id.trim()) return null;
-      return { action: "select_window", id: obj.id.trim() };
+      if (typeof obj["id"] !== "string" || !obj["id"].trim()) return null;
+      return { action: "select_window", id: obj["id"].trim() };
     }
     default:
       return null;
@@ -241,7 +241,7 @@ export async function runComputerTask(
     // 5) 走工具层执行这一步（审批＋守卫＋账本都在里面）。
     const toolName = STEP_TOOLS[proposal.action]!;
     const toolArgs: Record<string, unknown> = { ...proposal };
-    delete toolArgs.action;
+    delete toolArgs["action"];
     try {
       await deps.executeStep(toolName, toolArgs);
     } catch (err) {

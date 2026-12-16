@@ -119,7 +119,7 @@ export function explainAll(input: ExplainInput): CapabilityExplain[] {
 
   // 4) 辅助模型路由
   {
-    const routing = resolveAuxRouting(cfg, typeof cfg.model === "string" ? cfg.model : null);
+    const routing = resolveAuxRouting(cfg, typeof cfg["model"] === "string" ? cfg["model"] : null);
     const parts = [routing.compact ? `压缩→${routing.compact}` : "", routing.delegate ? `子任务→${routing.delegate}` : ""].filter(Boolean);
     out.push({
       capability: "aux_model_routing",
@@ -132,7 +132,7 @@ export function explainAll(input: ExplainInput): CapabilityExplain[] {
 
   // 4b) 缺口 24：Plan/Act 分模型
   {
-    const routing = resolvePlanActRouting(cfg, typeof cfg.model === "string" ? cfg.model : null);
+    const routing = resolvePlanActRouting(cfg, typeof cfg["model"] === "string" ? cfg["model"] : null);
     const parts = [routing.plan ? `规划→${routing.plan}` : "", routing.act ? `执行→${routing.act}` : ""].filter(Boolean);
     out.push({
       capability: "plan_act_model_routing",
@@ -189,11 +189,11 @@ export function explainAll(input: ExplainInput): CapabilityExplain[] {
 
   // 8) 沙箱
   {
-    const mode = typeof cfg.sandbox === "string" ? cfg.sandbox : "auto";
+    const mode = typeof cfg["sandbox"] === "string" ? cfg["sandbox"] : "auto";
     out.push({
       capability: "sandbox",
       effective: mode,
-      source: typeof cfg.sandbox === "string" ? "config" : "default",
+      source: typeof cfg["sandbox"] === "string" ? "config" : "default",
       keys: ["sandbox", "sandbox_mode", "--sandbox"],
       note: mode === "local" ? "工具级隔离：命令在宿主机上跑" : "auto：Linux 用 bwrap、macOS 用 seatbelt（需显式 --sandbox seatbelt）",
     });
@@ -219,7 +219,7 @@ export function explainAll(input: ExplainInput): CapabilityExplain[] {
   {
     const s = resolveTrustLadderSettings(cfg);
     const raw = (pick(cfg, "trust_ladder") ?? {}) as Record<string, unknown>;
-    const configured = raw.required_successes !== undefined || raw.spot_check_rate !== undefined;
+    const configured = raw["required_successes"] !== undefined || raw["spot_check_rate"] !== undefined;
     out.push({
       capability: "trust_ladder",
       effective: `${s.requiredSuccesses} 次成功/级，抽查 ${Math.round(s.spotCheckRate * 100)}%`,
@@ -234,7 +234,7 @@ export function explainAll(input: ExplainInput): CapabilityExplain[] {
   {
     const s = resolveReconcilerSettings(cfg);
     const raw = (pick(cfg, "reconciler") ?? {}) as Record<string, unknown>;
-    const configured = raw.enabled !== undefined || raw.stuck_after_seconds !== undefined || raw.max_retries !== undefined || raw.scan_interval_seconds !== undefined;
+    const configured = raw["enabled"] !== undefined || raw["stuck_after_seconds"] !== undefined || raw["max_retries"] !== undefined || raw["scan_interval_seconds"] !== undefined;
     out.push({
       capability: "reconciler",
       effective: s.enabled ? `开（${s.stuckAfterSeconds} 秒无进展算卡住，最多重排 ${s.maxRetries} 次，每 ${s.scanIntervalSeconds} 秒扫一遍）` : "关（只手动扫描）",
@@ -250,7 +250,7 @@ export function explainAll(input: ExplainInput): CapabilityExplain[] {
   {
     const s = resolveWatchSettings(cfg);
     const raw = (pick(cfg, "watch") ?? {}) as Record<string, unknown>;
-    const configured = raw.enabled !== undefined || raw.default_interval_seconds !== undefined;
+    const configured = raw["enabled"] !== undefined || raw["default_interval_seconds"] !== undefined;
     out.push({
       capability: "watch",
       effective: s.enabled ? `开（自动巡查，默认每 ${s.defaultIntervalSeconds} 秒检查一次）` : "关（只手动检查）",
