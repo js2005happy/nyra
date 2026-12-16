@@ -300,8 +300,13 @@ describe("/computer-shell", () => {
     });
     const runFlow = async (): Promise<void> => {
       const p = runner.handleMessage(makeMsg({ text: `/computer-shell ${nyraComputer.id} echo hi` }));
-      await new Promise((r) => setTimeout(r, 50));
-      const pending = runner.bridge.pendingForSession("telegram:7");
+      // 第 92 批 async 化后审批建卡前有真 async IO，固定 50ms 不够：
+      // 轮询等 pending 出现（断言不变，只等条件成立）。
+      let pending = runner.bridge.pendingForSession("telegram:7");
+      for (let i = 0; i < 200 && pending.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+        pending = runner.bridge.pendingForSession("telegram:7");
+      }
       expect(pending).toHaveLength(1);
       expect(pending[0]?.tool).toBe("computer-shell");
       await runner.bridge.decide(pending[0]!.id, true, "7", "command");

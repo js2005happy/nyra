@@ -339,17 +339,17 @@ test("MemorySearchDelete.test_tool_memory_delete_current_session_refused", async
 
 // ---- 主循环提示词 ----
 
-test("MemorySearchDelete.test_agent_prompt_injects_search_hits_with_source", () => {
+test("MemorySearchDelete.test_agent_prompt_injects_search_hits_with_source", async () => {
   const { home } = setupMemory();
   const wd = mkdtempSync(join(tmpdir(), "nyra-memsd-wd-"));
   const agent = new Agent(fakeProvider([{ content: "完成。" }]) as never, {
     workdir: wd, home, mode: "full", skillsDirs: [],
   });
-  const prompt = agent.buildSystemPrompt("用什么模型跑测试");
+  const prompt = await agent.buildSystemPromptAsync("用什么模型跑测试");
   expect(prompt).toContain("按需检索");
   expect(prompt).toContain("DeepSeek");
   expect(prompt).toContain("来源：");
-  const fallback = agent.buildSystemPrompt("月亮背面陨石坑 zzzqqq");
+  const fallback = await agent.buildSystemPromptAsync("月亮背面陨石坑 zzzqqq");
   expect(fallback).toContain("## 长期记忆");
   expect(fallback).not.toContain("按需检索");
 });

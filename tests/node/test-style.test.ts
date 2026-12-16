@@ -185,26 +185,25 @@ test("Style.test_snapshot_scrubs_secrets_in_notes", () => {
   expect(text).not.toContain("sk-live-1234567890abcdef");
 });
 
-test("Style.test_agent_injects_profile_by_channel", () => {
+test("Style.test_agent_injects_profile_by_channel", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra-style-"));
   saveStyleProfile(home, learnStyleProfile("gmail", FORMAL_SAMPLES));
   const withChannel = new Agent(fakeProvider([{ content: "完成。" }]) as never, { home, channel: "gmail" });
-  const system = withChannel.buildSystemPrompt("帮我回这封邮件");
+  const system = await withChannel.buildSystemPromptAsync("帮我回这封邮件");
   expect(system).toContain("## 你的文风（gmail）");
   expect(system).toContain("语气正式");
   const noChannel = new Agent(fakeProvider([{ content: "完成。" }]) as never, { home });
-  expect(noChannel.buildSystemPrompt("帮我回这封邮件")).not.toContain("你的文风");
+  expect(await noChannel.buildSystemPromptAsync("帮我回这封邮件")).not.toContain("你的文风");
   const noProfile = new Agent(fakeProvider([{ content: "完成。" }]) as never, { home, channel: "outlook" });
-  expect(noProfile.buildSystemPrompt("帮我回这封邮件")).not.toContain("你的文风");
+  expect(await noProfile.buildSystemPromptAsync("帮我回这封邮件")).not.toContain("你的文风");
 });
 
-test("Style.test_agent_tolerates_corrupt_profile", () => {
+test("Style.test_agent_tolerates_corrupt_profile", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra-style-"));
   mkdirSync(join(home, "styles"), { recursive: true });
   writeFileSync(stylePath(home, "gmail"), "{broken", "utf-8");
   const agent = new Agent(fakeProvider([{ content: "完成。" }]) as never, { home, channel: "gmail" });
-  expect(() => agent.buildSystemPrompt("帮我回邮件")).not.toThrow();
-  expect(agent.buildSystemPrompt("帮我回邮件")).not.toContain("你的文风");
+  await expect(agent.buildSystemPromptAsync("帮我回邮件")).resolves.not.toContain("你的文风");
 });
 
 // ---- CLI 真测 ----

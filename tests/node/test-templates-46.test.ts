@@ -27,8 +27,8 @@ import { KNOWN_TOOLS } from "../../src/creator.ts";
 import { applyRedlineChange } from "../../src/businessRedlines.ts";
 import { loadWorkflowRegistry } from "../../src/workflow.ts";
 import {
-  verifyMarketplaceEntry, scanMarketplaceEntry, computeBotReadyForDir,
-  addMarketSource, prepareMarketplaceInstall, executeMarketplaceInstall,
+  verifyMarketplaceEntryAsync, scanMarketplaceEntry, computeBotReadyForDirAsync,
+  addMarketSourceAsync, prepareMarketplaceInstall, executeMarketplaceInstallAsync,
   uninstallMarketplaceEntry, publishMarketplaceEntry,
 } from "../../src/marketplace.ts";
 import type { MarketEntryMeta } from "../../src/marketplace.ts";
@@ -399,11 +399,11 @@ function fakeTemplateEntry(id: string, dir: string, path: string): { entry: Mark
   };
 }
 
-test("Templates46Test.test_market_verify_template", () => {
+test("Templates46Test.test_market_verify_template", async () => {
   const { dir, file } = seedTemplateSource();
   try {
     const resolved = fakeTemplateEntry("shop_order_followup", file, "shop_order_followup.yaml");
-    const v = verifyMarketplaceEntry(resolved);
+    const v = await verifyMarketplaceEntryAsync(resolved);
     expect(v.ok).toBe(true);
     expect(v.tools).toContain("shopify_orders");
     expect(v.tools).toContain("gmail_send");
@@ -422,11 +422,11 @@ test("Templates46Test.test_market_scan_blocks_shell_in_template", () => {
   } finally { cleanup(dir); }
 });
 
-test("Templates46Test.test_market_bot_ready_template_is_zero", () => {
+test("Templates46Test.test_market_bot_ready_template_is_zero", async () => {
   const { dir, file } = seedTemplateSource();
   try {
     const resolved = fakeTemplateEntry("shop_order_followup", file, "shop_order_followup.yaml");
-    const ready = computeBotReadyForDir(resolved.entry, resolved.dir);
+    const ready = await computeBotReadyForDirAsync(resolved.entry, resolved.dir);
     expect(ready.score).toBe(0);
     expect(ready.missing.join("")).toContain("不参与 Bot Ready");
   } finally { cleanup(dir); }
@@ -436,13 +436,13 @@ test("Templates46Test.test_market_install_and_uninstall_template", async () => {
   const home = tempHome();
   const { dir } = seedTemplateSource();
   try {
-    addMarketSource(home, dir);
+    await addMarketSourceAsync(home, dir);
     const store = new RunStore(join(home, "runs"));
     const run = store.create("marketplace install shop_order_followup", "cli", home, "readonly", 1);
     const prepared = await prepareMarketplaceInstall(home, "shop_order_followup", { config: {} });
     expect(prepared.entry.kind).toBe("template");
     expect(prepared.plannedChanges.join("\n")).toContain("试跑 + 人工确认");
-    const result = executeMarketplaceInstall(home, prepared, { store, runId: run.run_id });
+    const result = await executeMarketplaceInstallAsync(home, prepared, { store, runId: run.run_id });
     expect(result.installed.kind).toBe("template");
     expect(result.installed.status).toBe("installed");
     const entry = listTemplates(home).find((t) => t.name === "shop_order_followup");

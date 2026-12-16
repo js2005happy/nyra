@@ -32,7 +32,7 @@ import {
   prepareSubagentResume,
 } from "../../src/resume.ts";
 import { recordSideEffect, getSideEffect, recoverSideEffects } from "../../src/sideEffects.ts";
-import { addHeartbeatMonitor, runHeartbeat } from "../../src/heartbeat.ts";
+import { addHeartbeatMonitor, runHeartbeatAsync } from "../../src/heartbeat.ts";
 
 function tmpHome(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -262,19 +262,19 @@ test("GovernanceTest.test_side_effects_recover_revalidates_mandate", async () =>
   expect(getMandate(home, m2.id).status).toBe("superseded");
 });
 
-test("GovernanceTest.test_heartbeat_observe_records_dry_run", () => {
+test("GovernanceTest.test_heartbeat_observe_records_dry_run", async () => {
   const home = tmpHome("nyra-gov-");
   addHeartbeatMonitor(home, { agent: "nyra", intervalMinutes: 30 });
   const row = registerSubagentRun(home, { runId: "run-hb-1", agent: "nyra" });
   const registry = loadSubagentRegistry(home);
   registry.runs.find((r) => r.runId === row.runId)!.status = "resume_pending";
   saveSubagentRegistry(home, registry);
-  const result = runHeartbeat(home, "nyra", { force: true });
+  const result = await runHeartbeatAsync(home, "nyra", { force: true });
   expect(result.findings.some((f) => f.kind === "resume_pending")).toBe(true);
   const runs = listDryRuns(home, { agent: "nyra" });
   expect(runs.some((d) => d.target === "run-hb-1" && d.kind === "resume_subagent")).toBe(true);
   // 第二次巡查不重复记（去重）。
-  runHeartbeat(home, "nyra", { force: true });
+  await runHeartbeatAsync(home, "nyra", { force: true });
   expect(listDryRuns(home, { agent: "nyra" }).filter((d) => d.target === "run-hb-1")).toHaveLength(1);
 });
 

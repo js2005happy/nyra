@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  PluginError, installPlugin, uninstallPlugin, listPlugins, verifyPlugin,
+  PluginError, installPluginAsync, uninstallPlugin, listPlugins, verifyPlugin,
   setPluginStatus, setPluginPinned, pluginSkillDirs, recordUse,
   refreshLifecycle, auditPlugins, searchRegistry, loadLock, saveLock,
   pluginsDir,
@@ -36,10 +36,10 @@ function makePluginDir(skills: string[], opts: { name?: string; version?: string
   return dir;
 }
 
-test("PluginsTest.test_install_from_local_dir_and_verify", () => {
+test("PluginsTest.test_install_from_local_dir_and_verify", async () => {
   const h = home();
   const src = makePluginDir(["alpha-skill"]);
-  const res = installPlugin(h, src);
+  const res = await installPluginAsync(h, src);
   expect(res.name).toBe("demo-plugin");
   expect(res.upgraded).toBe(false);
   expect(res.keptModified).toEqual([]);
@@ -52,35 +52,35 @@ test("PluginsTest.test_install_from_local_dir_and_verify", () => {
   expect(pluginSkillDirs(h)).toEqual([join(pluginsDir(h), "demo-plugin", "skills")]);
 });
 
-test("PluginsTest.test_install_rejects_builtin_skill_name", () => {
+test("PluginsTest.test_install_rejects_builtin_skill_name", async () => {
   const h = home();
   const src = makePluginDir(["deep-thinking"]);
-  expect(() => installPlugin(h, src)).toThrow(PluginError);
+  await expect(installPluginAsync(h, src)).rejects.toThrow(PluginError);
   expect(listPlugins(h)).toEqual([]);
 });
 
-test("PluginsTest.test_install_rejects_manifest_file_mismatch", () => {
+test("PluginsTest.test_install_rejects_manifest_file_mismatch", async () => {
   const h = home();
   const src = makePluginDir(["alpha-skill"], { manifestSkills: ["alpha-skill", "missing-skill"] });
-  expect(() => installPlugin(h, src)).toThrow(PluginError);
+  await expect(installPluginAsync(h, src)).rejects.toThrow(PluginError);
   const src2 = makePluginDir(["alpha-skill", "extra-skill"], { manifestSkills: ["alpha-skill"] });
-  expect(() => installPlugin(h, src2)).toThrow(PluginError);
+  await expect(installPluginAsync(h, src2)).rejects.toThrow(PluginError);
 });
 
-test("PluginsTest.test_install_rejects_skill_name_collision_across_plugins", () => {
+test("PluginsTest.test_install_rejects_skill_name_collision_across_plugins", async () => {
   const h = home();
-  installPlugin(h, makePluginDir(["shared-skill"], { name: "first-plugin" }));
-  expect(() => installPlugin(h, makePluginDir(["shared-skill"], { name: "second-plugin" }))).toThrow(PluginError);
+  await installPluginAsync(h, makePluginDir(["shared-skill"], { name: "first-plugin" }));
+  await expect(installPluginAsync(h, makePluginDir(["shared-skill"], { name: "second-plugin" }))).rejects.toThrow(PluginError);
 });
 
-test("PluginsTest.test_upgrade_keeps_user_modified_skill", () => {
+test("PluginsTest.test_upgrade_keeps_user_modified_skill", async () => {
   const h = home();
   const v1 = makePluginDir(["alpha-skill"], { version: "1.0.0" });
-  installPlugin(h, v1);
+  await installPluginAsync(h, v1);
   const installed = join(pluginsDir(h), "demo-plugin", "skills", "alpha-skill.md");
   writeFileSync(installed, skillFile("alpha-skill") + "用户手改的补充。\n", "utf-8");
   const v2 = makePluginDir(["alpha-skill", "beta-skill"], { version: "1.1.0" });
-  const res = installPlugin(h, v2);
+  const res = await installPluginAsync(h, v2);
   expect(res.upgraded).toBe(true);
   expect(res.keptModified).toContain("skills/alpha-skill.md");
   expect(readFileSync(installed, "utf-8")).toContain("用户手改的补充");
@@ -92,9 +92,9 @@ test("PluginsTest.test_upgrade_keeps_user_modified_skill", () => {
   expect(v.files.find((f) => f.rel === "skills/alpha-skill.md")?.state).toBe("held");
 });
 
-test("PluginsTest.test_verify_detects_tampering", () => {
+test("PluginsTest.test_verify_detects_tampering", async () => {
   const h = home();
-  installPlugin(h, makePluginDir(["alpha-skill"]));
+  await installPluginAsync(h, makePluginDir(["alpha-skill"]));
   const installed = join(pluginsDir(h), "demo-plugin", "skills", "alpha-skill.md");
   writeFileSync(installed, skillFile("alpha-skill") + "篡改。\n", "utf-8");
   const v = verifyPlugin(h, "demo-plugin");
@@ -102,9 +102,9 @@ test("PluginsTest.test_verify_detects_tampering", () => {
   expect(v.files.find((f) => f.rel === "skills/alpha-skill.md")?.state).toBe("modified");
 });
 
-test("PluginsTest.test_uninstall_removes_only_unmodified_files", () => {
+test("PluginsTest.test_uninstall_removes_only_unmodified_files", async () => {
   const h = home();
-  installPlugin(h, makePluginDir(["alpha-skill", "beta-skill"]));
+  await installPluginAsync(h, makePluginDir(["alpha-skill", "beta-skill"]));
   const modified = join(pluginsDir(h), "demo-plugin", "skills", "alpha-skill.md");
   writeFileSync(modified, skillFile("alpha-skill") + "用户改过。\n", "utf-8");
   const res = uninstallPlugin(h, "demo-plugin");
@@ -116,18 +116,18 @@ test("PluginsTest.test_uninstall_removes_only_unmodified_files", () => {
   expect(() => uninstallPlugin(h, "demo-plugin")).toThrow(PluginError);
 });
 
-test("PluginsTest.test_disable_excludes_skill_dirs", () => {
+test("PluginsTest.test_disable_excludes_skill_dirs", async () => {
   const h = home();
-  installPlugin(h, makePluginDir(["alpha-skill"]));
+  await installPluginAsync(h, makePluginDir(["alpha-skill"]));
   setPluginStatus(h, "demo-plugin", "disabled");
   expect(pluginSkillDirs(h)).toEqual([]);
   setPluginStatus(h, "demo-plugin", "active");
   expect(pluginSkillDirs(h).length).toBe(1);
 });
 
-test("PluginsTest.test_lifecycle_stale_after_90_days_without_use", () => {
+test("PluginsTest.test_lifecycle_stale_after_90_days_without_use", async () => {
   const h = home();
-  installPlugin(h, makePluginDir(["alpha-skill"]));
+  await installPluginAsync(h, makePluginDir(["alpha-skill"]));
   const lock = loadLock(h);
   lock.plugins["demo-plugin"].installed_at = new Date(Date.now() - 100 * 24 * 3600 * 1000).toISOString();
   saveLock(h, lock);
@@ -137,9 +137,9 @@ test("PluginsTest.test_lifecycle_stale_after_90_days_without_use", () => {
   expect(pluginSkillDirs(h)).toEqual([]);
 });
 
-test("PluginsTest.test_recent_use_prevents_stale", () => {
+test("PluginsTest.test_recent_use_prevents_stale", async () => {
   const h = home();
-  installPlugin(h, makePluginDir(["alpha-skill"]));
+  await installPluginAsync(h, makePluginDir(["alpha-skill"]));
   const lock = loadLock(h);
   lock.plugins["demo-plugin"].installed_at = new Date(Date.now() - 100 * 24 * 3600 * 1000).toISOString();
   saveLock(h, lock);
@@ -148,9 +148,9 @@ test("PluginsTest.test_recent_use_prevents_stale", () => {
   expect(listPlugins(h)[0].status).toBe("active");
 });
 
-test("PluginsTest.test_pinned_does_not_exempt_stale", () => {
+test("PluginsTest.test_pinned_does_not_exempt_stale", async () => {
   const h = home();
-  installPlugin(h, makePluginDir(["alpha-skill"]));
+  await installPluginAsync(h, makePluginDir(["alpha-skill"]));
   setPluginPinned(h, "demo-plugin", true);
   const lock = loadLock(h);
   lock.plugins["demo-plugin"].installed_at = new Date(Date.now() - 100 * 24 * 3600 * 1000).toISOString();
@@ -159,20 +159,20 @@ test("PluginsTest.test_pinned_does_not_exempt_stale", () => {
   expect(listPlugins(h)[0].pinned).toBe(true);
 });
 
-test("PluginsTest.test_audit_reports_stale_and_verification", () => {
+test("PluginsTest.test_audit_reports_stale_and_verification", async () => {
   const h = home();
-  installPlugin(h, makePluginDir(["alpha-skill"]));
+  await installPluginAsync(h, makePluginDir(["alpha-skill"]));
   const audit = auditPlugins(h);
   expect(audit.staleNow).toEqual([]);
   expect(audit.verified.length).toBe(1);
   expect(audit.verified[0].ok).toBe(true);
 });
 
-test("PluginsTest.test_install_rejects_bad_source", () => {
+test("PluginsTest.test_install_rejects_bad_source", async () => {
   const h = home();
-  expect(() => installPlugin(h, "/不存在的目录")).toThrow(PluginError);
-  expect(() => installPlugin(h, "http://example.com/plugin.git")).toThrow(PluginError);
-  expect(() => installPlugin(h, "")).toThrow(PluginError);
+  await expect(installPluginAsync(h, "/不存在的目录")).rejects.toThrow(PluginError);
+  await expect(installPluginAsync(h, "http://example.com/plugin.git")).rejects.toThrow(PluginError);
+  await expect(installPluginAsync(h, "")).rejects.toThrow(PluginError);
 });
 
 test("PluginsTest.test_search_registry_reads_user_registry", () => {

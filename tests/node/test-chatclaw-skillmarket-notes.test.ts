@@ -13,7 +13,7 @@ import {
   notesMain, notesRegistryPath,
 } from "../../src/notes.ts";
 import {
-  addMarketSource, verifyMarketplaceEntry, resolveMarketEntry, listInstalled,
+  addMarketSourceAsync, verifyMarketplaceEntryAsync, resolveMarketEntry, listInstalled,
 } from "../../src/marketplace.ts";
 import { executeTool, newToolContext, type ToolContext } from "../../src/tools.ts";
 
@@ -299,24 +299,24 @@ function makeMarket(root: string): string {
   return market;
 }
 
-test("SkillMarketTest.test_verify_rejects_unknown_allowed_tools", () => {
+test("SkillMarketTest.test_verify_rejects_unknown_allowed_tools", async () => {
   const home = tmpHome("market-home-");
   const market = makeMarket(home);
-  addMarketSource(home, market);
+  await addMarketSourceAsync(home, market);
   const bad = resolveMarketEntry(home, "bad-skill");
   expect(bad).not.toBeNull();
-  const verification = verifyMarketplaceEntry(bad!);
+  const verification = await verifyMarketplaceEntryAsync(bad!);
   expect(verification.ok).toBe(false);
   expect(verification.errors.join("\n")).toContain("no_such_tool_xyz");
   const good = resolveMarketEntry(home, "good-skill");
-  expect(verifyMarketplaceEntry(good!).ok).toBe(true);
+  expect((await verifyMarketplaceEntryAsync(good!)).ok).toBe(true);
 });
 
 test("SkillMarketTest.test_model_tool_install", async () => {
   const home = tmpHome("market-home-");
   const workdir = tmpHome("market-work-");
   const market = makeMarket(home);
-  addMarketSource(home, market);
+  await addMarketSourceAsync(home, market);
   const ctx = fullCtx(workdir, home);
   // 声明了不存在工具的技能：三道门第一道就拒绝，不进审批、不落盘。
   expect(await executeTool("skill_market_install", { entry: "bad-skill" }, ctx)).toContain("no_such_tool_xyz");

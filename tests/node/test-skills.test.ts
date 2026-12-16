@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseSkillFile, loadSkills, matchSkills, renderSkill, saveSkillFile, parseSkillText, skillIndex, matchSkillsByPaths, readSkillBody, matchGlob, SKILL_INDEX_DESC_CHARS } from "../../src/skills.ts";
+import { parseSkillFile, loadSkills, matchSkills, renderSkillAsync, saveSkillFile, parseSkillText, skillIndex, matchSkillsByPaths, readSkillBodyAsync, matchGlob, SKILL_INDEX_DESC_CHARS } from "../../src/skills.ts";
 import { newToolContext, executeTool } from "../../src/tools.ts";
 import { Agent, toTouchedPath } from "../../src/agent.ts";
 
@@ -85,10 +85,10 @@ test("SkillsTest.test_match_skills_top_n", () => {
   expect(matchSkills("完全不相关的话题天气", skills, 2).length).toBe(0);
 });
 
-test("SkillsTest.test_render_skill", () => {
+test("SkillsTest.test_render_skill", async () => {
   const dir = skillDir();
   const skill = parseSkillFile(join(dir, "debug.md"));
-  const rendered = renderSkill(skill);
+  const rendered = await renderSkillAsync(skill);
   expect(rendered).toContain("debugging");
   expect(rendered).toContain("调试技能");
   expect(rendered).toContain("没有可变红的复现命令");
@@ -240,13 +240,13 @@ test("SkillsTest.test_match_skills_by_paths_dedup_and_sort", () => {
   expect(matchSkillsByPaths(["src/a.ts"], [])).toEqual([]);
 });
 
-test("SkillsTest.test_read_skill_body", () => {
+test("SkillsTest.test_read_skill_body", async () => {
   const dir = pathSkillDir();
   const skills = loadSkills([dir]);
-  const body = readSkillBody(skills, "ts-review");
+  const body = await readSkillBodyAsync(skills, "ts-review");
   expect(body).toContain("## Skill: ts-review");
   expect(body).toContain("先跑类型检查再评审");
-  expect(readSkillBody(skills, "不存在的技能")).toBeNull();
+  expect(await readSkillBodyAsync(skills, "不存在的技能")).toBeNull();
 });
 
 test("SkillsTest.test_read_skill_tool", async () => {
@@ -304,11 +304,11 @@ test("SkillsTest.test_agent_default_skills_dirs_project_first", () => {
   expect(agent.skills.find((s) => s.name === "shared")?.description).toBe("项目版");
 });
 
-test("SkillsTest.test_agent_build_system_prompt_progressive_disclosure", () => {
+test("SkillsTest.test_agent_build_system_prompt_progressive_disclosure", async () => {
   const home = mkdtempSync(join(tmpdir(), "nyra-agent-home-"));
   const workdir = mkdtempSync(join(tmpdir(), "nyra-agent-wd-"));
   const agent = new Agent(new FakeProvider([]) as never, { workdir, home, mode: "auto", skillsDirs: [pathSkillDir()] });
-  const prompt = agent.buildSystemPrompt("这段 typescript 代码请评审");
+  const prompt = await agent.buildSystemPromptAsync("这段 typescript 代码请评审");
   // 常驻段：技能索引里三个技能都在，只有约 100 字描述。
   expect(prompt).toContain("## 技能索引");
   expect(prompt).toContain("ts-review — TypeScript 代码评审");
@@ -317,11 +317,11 @@ test("SkillsTest.test_agent_build_system_prompt_progressive_disclosure", () => {
   expect(prompt).toContain("先跑类型检查再评审");
   expect(prompt).not.toContain("文档要写中文");
   // 路径触发：调用方传入本轮触碰路径，docs-guide 全文随之进入全文段。
-  const withPath = agent.buildSystemPrompt("随便做点事", ["docs/guide.md"]);
+  const withPath = await agent.buildSystemPromptAsync("随便做点事", ["docs/guide.md"]);
   expect(withPath).toContain("文档要写中文");
   // 索引有缓存：技能集合不变时两次结果一致（且不依赖重复拼字符串）。
   expect(agent.skillIndexText()).toBe(agent.skillIndexText());
-  expect(agent.buildSystemPrompt("这段 typescript 代码请评审")).toBe(prompt);
+  expect(await agent.buildSystemPromptAsync("这段 typescript 代码请评审")).toBe(prompt);
 });
 
 test("SkillsTest.test_agent_run_path_trigger_injects_into_tool_result", async () => {

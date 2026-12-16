@@ -3,7 +3,7 @@
 // 不碰真网络、不调模型。
 import { test, expect } from "bun:test";
 import {
-  describeCheckScriptOutcome, runCheckScript, validateCheckScriptDef,
+  describeCheckScriptOutcome, runCheckScriptAsync, validateCheckScriptDef,
   type CheckScriptDef, type SpawnResult,
 } from "../../src/checkScript.ts";
 
@@ -51,66 +51,66 @@ test("门禁：名字/模式/超时/命中动作校验", () => {
   expect(def("true", { timeoutSec: 5 }).timeoutSec).toBe(5);
 });
 
-test("判定 non-empty-stdout-is-hit：有输出命中，无输出安静，非 0 退出是失败", () => {
+test("判定 non-empty-stdout-is-hit：有输出命中，无输出安静，非 0 退出是失败", async () => {
   const d = def("echo hi");
-  const hit = runCheckScript(d, { spawnFn: stubSpawn({ status: 0, stdout: "hi\n", stderr: "" }) });
+  const hit = await runCheckScriptAsync(d, { spawnFn: stubSpawn({ status: 0, stdout: "hi\n", stderr: "" }) });
   expect(hit.outcome).toBe("hit");
   expect(hit.exitCode).toBe(0);
-  const quiet = runCheckScript(d, { spawnFn: stubSpawn({ status: 0, stdout: "  \n", stderr: "" }) });
+  const quiet = await runCheckScriptAsync(d, { spawnFn: stubSpawn({ status: 0, stdout: "  \n", stderr: "" }) });
   expect(quiet.outcome).toBe("quiet");
-  const failed = runCheckScript(d, { spawnFn: stubSpawn({ status: 2, stdout: "", stderr: "boom" }) });
+  const failed = await runCheckScriptAsync(d, { spawnFn: stubSpawn({ status: 2, stdout: "", stderr: "boom" }) });
   expect(failed.outcome).toBe("failed");
   expect(failed.reason).toContain("退出码 2");
 });
 
-test("判定 exit-zero-is-hit：0 命中、1 安静、其他码失败", () => {
+test("判定 exit-zero-is-hit：0 命中、1 安静、其他码失败", async () => {
   const d = def("true", { mode: "exit-zero-is-hit" });
-  expect(runCheckScript(d, { spawnFn: stubSpawn({ status: 0, stdout: "", stderr: "" }) }).outcome).toBe("hit");
-  expect(runCheckScript(d, { spawnFn: stubSpawn({ status: 1, stdout: "", stderr: "" }) }).outcome).toBe("quiet");
-  const failed = runCheckScript(d, { spawnFn: stubSpawn({ status: 3, stdout: "", stderr: "" }) });
+  expect((await runCheckScriptAsync(d, { spawnFn: stubSpawn({ status: 0, stdout: "", stderr: "" }) })).outcome).toBe("hit");
+  expect((await runCheckScriptAsync(d, { spawnFn: stubSpawn({ status: 1, stdout: "", stderr: "" }) })).outcome).toBe("quiet");
+  const failed = await runCheckScriptAsync(d, { spawnFn: stubSpawn({ status: 3, stdout: "", stderr: "" }) });
   expect(failed.outcome).toBe("failed");
   expect(failed.reason).toContain("退出码 3");
 });
 
-test("超时与启动失败都算 failed，不抛错", () => {
+test("超时与启动失败都算 failed，不抛错", async () => {
   const d = def("true");
-  const timeout = runCheckScript(d, { spawnFn: stubSpawn({ status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT", message: "timed out" } }) });
+  const timeout = await runCheckScriptAsync(d, { spawnFn: stubSpawn({ status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT", message: "timed out" } }) });
   expect(timeout.outcome).toBe("failed");
   expect(timeout.reason).toContain("超时");
-  const spawnErr = runCheckScript(d, { spawnFn: () => { throw new Error("spawn ENOENT"); } });
+  const spawnErr = await runCheckScriptAsync(d, { spawnFn: () => { throw new Error("spawn ENOENT"); } });
   expect(spawnErr.outcome).toBe("failed");
   expect(spawnErr.reason).toContain("启动失败");
 });
 
-test("运行时再验批准原文：命令被改过就拒绝", () => {
+test("运行时再验批准原文：命令被改过就拒绝", async () => {
   const d = def("git status");
   const tampered: CheckScriptDef = { ...d, command: "git log" };
-  const r = runCheckScript(tampered, { spawnFn: stubSpawn({ status: 0, stdout: "x", stderr: "" }) });
+  const r = await runCheckScriptAsync(tampered, { spawnFn: stubSpawn({ status: 0, stdout: "x", stderr: "" }) });
   expect(r.outcome).toBe("failed");
   expect(r.reason).toContain("原文不符");
 });
 
-test("输出截断到 4000 字", () => {
+test("输出截断到 4000 字", async () => {
   const d = def("echo hi");
-  const r = runCheckScript(d, { spawnFn: stubSpawn({ status: 0, stdout: "x".repeat(5000), stderr: "" }) });
+  const r = await runCheckScriptAsync(d, { spawnFn: stubSpawn({ status: 0, stdout: "x".repeat(5000), stderr: "" }) });
   expect(r.outcome).toBe("hit");
   expect(r.stdout.length).toBe(4000);
 });
 
-test("真跑：git --version 有输出即命中（不碰网络）", () => {
+test("真跑：git --version 有输出即命中（不碰网络）", async () => {
   const d = def("git --version");
-  const r = runCheckScript(d);
+  const r = await runCheckScriptAsync(d);
   expect(r.outcome).toBe("hit");
   expect(r.stdout).toContain("git version");
 });
 
-test("真跑：环境变量只给白名单，密钥类变量不进子进程", () => {
+test("真跑：环境变量只给白名单，密钥类变量不进子进程", async () => {
   if (process.platform === "win32") return;
   process.env.NYRA_CHECK_SCRIPT_TEST_SECRET = "do-not-leak-xyz";
   try {
     // env 本身在拒绝清单里（会泄环境变量），用 printenv 验白名单过滤。
     const d = def("printenv");
-    const r = runCheckScript(d);
+    const r = await runCheckScriptAsync(d);
     expect(r.outcome).toBe("hit");
     expect(r.stdout).not.toContain("do-not-leak-xyz");
     expect(r.stdout).not.toContain("NYRA_CHECK_SCRIPT_TEST_SECRET");

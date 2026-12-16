@@ -292,7 +292,7 @@ test("SoulTest.test_build_soul_section", () => {
   void home;
 });
 
-test("SoulTest.test_agent_system_prompt_includes_soul", () => {
+test("SoulTest.test_agent_system_prompt_includes_soul", async () => {
   const home = tmpHome("nyra-soul-agent-");
   const workdir = mkdtempSync(join(tmpdir(), "nyra-soul-agent-work-"));
   const soul = defaultSoul("default");
@@ -302,13 +302,13 @@ test("SoulTest.test_agent_system_prompt_includes_soul", () => {
   );
   saveSoul(home, soul);
   const agent = new Agent(new FakeProvider() as never, { workdir, home, mode: "full", skillsDirs: [] });
-  const prompt = agent.buildSystemPrompt("做点事");
+  const prompt = await agent.buildSystemPromptAsync("做点事");
   expect(prompt).toContain("你是 Nyra");
   expect(prompt).toContain("回答要简短");
   // 没有 Soul 文件的 agent：提示词里没有 Soul 段。
   const home2 = tmpHome("nyra-soul-agent2-");
   const agent2 = new Agent(new FakeProvider() as never, { workdir, home: home2, mode: "full", skillsDirs: [] });
-  expect(agent2.buildSystemPrompt("做点事")).not.toContain("## Soul");
+  expect(await agent2.buildSystemPromptAsync("做点事")).not.toContain("## Soul");
 });
 
 // ---- 记忆索引与 Tenet 索引 ----

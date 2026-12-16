@@ -10,7 +10,7 @@ import { fakeProvider } from "./fake-provider.ts";
 import { describeGatewayClient, listGatewayClients, recordGatewayRound } from "../../src/gatewayClients.ts";
 import { AUDIT_SOURCES } from "../../src/costCaps.ts";
 import {
-  PluginError, installPlugin, uninstallPlugin, listPlugins, listPluginTombstones,
+  PluginError, installPluginAsync, uninstallPlugin, listPlugins, listPluginTombstones,
   setPluginStatus, loadLock,
 } from "../../src/plugins.ts";
 import { createCircle, deleteCircle, loadCircleBook } from "../../src/circles.ts";
@@ -135,15 +135,15 @@ function pluginHome(): string {
   return h;
 }
 
-test("H6: 停用的插件重装/升级保持停用；卸载写墓碑，重装须显式 --force，force 后墓碑清掉", () => {
+test("H6: 停用的插件重装/升级保持停用；卸载写墓碑，重装须显式 --force，force 后墓碑清掉", async () => {
   const h = pluginHome();
   const v1 = makePluginDir(["alpha-skill"], { version: "1.0.0" });
-  installPlugin(h, v1);
+  await installPluginAsync(h, v1);
   setPluginStatus(h, "demo-plugin", "disabled");
   expect(listPlugins(h)[0].status).toBe("disabled");
   // 重装/升级不许悄悄打开。
   const v2 = makePluginDir(["alpha-skill"], { version: "1.1.0" });
-  const up = installPlugin(h, v2);
+  const up = await installPluginAsync(h, v2);
   expect(up.upgraded).toBe(true);
   expect(listPlugins(h)[0].status).toBe("disabled");
   // 卸载：锁文件里没了，墓碑留下来。
@@ -155,11 +155,11 @@ test("H6: 停用的插件重装/升级保持停用；卸载写墓碑，重装须
   expect(tombs[0].files_removed).toContain("skills/alpha-skill.md");
   expect(loadLock(h).tombstones?.["demo-plugin"]).toBeDefined();
   // 悄悄重装被拦住；改状态也被拦住。
-  expect(() => installPlugin(h, v1)).toThrow(/墓碑/);
+  await expect(installPluginAsync(h, v1)).rejects.toThrow(/墓碑/);
   expect(() => setPluginStatus(h, "demo-plugin", "active")).toThrow(/墓碑/);
   expect(listPlugins(h)).toEqual([]);
   // 显式重装：清掉墓碑，装回来。
-  const re = installPlugin(h, v1, { force: true });
+  const re = await installPluginAsync(h, v1, { force: true });
   expect(re.name).toBe("demo-plugin");
   expect(listPluginTombstones(h)).toEqual([]);
   expect(listPlugins(h)[0].status).toBe("active");
@@ -274,11 +274,11 @@ test("H5: resolveProvider 不拾取密码箱里异名条目（github-oauth 之�
   }
 });
 
-test("H6: 插件墓碑与好友授权是两套独立记录（卸载插件不碰好友授权文件）", () => {
+test("H6: 插件墓碑与好友授权是两套独立记录（卸载插件不碰好友授权文件）", async () => {
   // friendGrants 的 revoked 标志本来就是墓碑语义（见 test-friend-grants 的
   // 既有覆盖）；这里只确认插件卸载不建/不改好友授权文件——两套记录互不干扰。
   const h = pluginHome();
-  installPlugin(h, makePluginDir(["alpha-skill"]));
+  await installPluginAsync(h, makePluginDir(["alpha-skill"]));
   uninstallPlugin(h, "demo-plugin");
   expect(listPluginTombstones(h).length).toBe(1);
   expect(existsSync(join(h, "friends.json"))).toBe(false);

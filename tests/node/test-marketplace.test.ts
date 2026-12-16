@@ -10,16 +10,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MarketplaceError, MARKET_WARNING,
-  addMarketSource, removeMarketSource, loadMarketSources,
-  loadMarketIndex, isPathWithin, resolveMarketEntry, listMarketEntries,
-  parseBotManifest, parseRoutines, verifyMarketplaceEntry,
+  addMarketSourceAsync, removeMarketSource, loadMarketSources,
+  loadMarketIndex, isPathWithin, resolveMarketEntry, listMarketEntriesAsync,
+  parseBotManifest, parseRoutines, verifyMarketplaceEntryAsync,
   scanMarketplaceText, scanMarketplaceEntry,
-  computeBotReady, computeBotReadyForDir,
+  computeBotReady, computeBotReadyForDirAsync,
   reviewMarketplaceAction,
-  prepareMarketplaceInstall, executeMarketplaceInstall,
+  prepareMarketplaceInstall, executeMarketplaceInstallAsync,
   uninstallMarketplaceEntry, listInstalled, findInstalled,
   checkPublishHygiene, publishMarketplaceEntry, packSkillAsEntry,
-  marketBotTemplate, marketIndexTemplate, listMarketplacePublic,
+  marketBotTemplate, marketIndexTemplate, listMarketplacePublicAsync,
   type MarketEntryMeta,
 } from "../../src/marketplace.ts";
 import { RunStore } from "../../src/runs.ts";
@@ -114,9 +114,9 @@ function seedMarketSource(): string {
   return dir;
 }
 
-function registerSource(home: string): string {
+async function registerSource(home: string): Promise<string> {
   const dir = seedMarketSource();
-  addMarketSource(home, dir);
+  await addMarketSourceAsync(home, dir);
   return dir;
 }
 
@@ -153,26 +153,26 @@ function runCli(home: string, args: string[], input?: string) {
 
 // ---- 市场源 ----
 
-test("MarketplaceTest.test_add_remove_local_source", () => {
+test("MarketplaceTest.test_add_remove_local_source", async () => {
     const home = tmpHome("nyra-market-home-");
     const dir = seedMarketSource();
-    const source = addMarketSource(home, dir);
+    const source = await addMarketSourceAsync(home, dir);
     expect(source.kind).toBe("local");
     expect(source.path).toBe(dir);
     expect(loadMarketSources(home).length).toBe(1);
-    expect(() => addMarketSource(home, dir)).toThrow("已登记");
+    await expect(addMarketSourceAsync(home, dir)).rejects.toThrow("已登记");
     expect(removeMarketSource(home, source.name)).toBe(true);
     expect(removeMarketSource(home, source.name)).toBe(false);
     expect(loadMarketSources(home).length).toBe(0);
   });
 
-test("MarketplaceTest.test_add_source_rejects_bad_inputs", () => {
+test("MarketplaceTest.test_add_source_rejects_bad_inputs", async () => {
     const home = tmpHome("nyra-market-home-");
-    expect(() => addMarketSource(home, "")).toThrow("不能为空");
-    expect(() => addMarketSource(home, join(home, "no-such-dir"))).toThrow("不存在或不是目录");
-    expect(() => addMarketSource(home, "http://example.com/market.git")).toThrow("明文 http");
+    await expect(addMarketSourceAsync(home, "")).rejects.toThrow("不能为空");
+    await expect(addMarketSourceAsync(home, join(home, "no-such-dir"))).rejects.toThrow("不存在或不是目录");
+    await expect(addMarketSourceAsync(home, "http://example.com/market.git")).rejects.toThrow("明文 http");
     const empty = tmpHome("nyra-market-empty-");
-    expect(() => addMarketSource(home, empty)).toThrow("缺少 index.json");
+    await expect(addMarketSourceAsync(home, empty)).rejects.toThrow("缺少 index.json");
   });
 
 test("MarketplaceTest.test_load_index_validates", () => {
@@ -201,26 +201,26 @@ test("MarketplaceTest.test_is_path_within_windows_separators", () => {
   expect(isPathWithin("/a/src/", "/a/src/x.md")).toBe(true);
 });
 
-test("MarketplaceTest.test_verify_skill_and_bot_ok", () => {
+test("MarketplaceTest.test_verify_skill_and_bot_ok", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const skill = resolveMarketEntry(home, "good-skill")!;
-    const v1 = verifyMarketplaceEntry(skill);
+    const v1 = await verifyMarketplaceEntryAsync(skill);
     expect(v1.ok).toBe(true);
     expect(v1.skillNames).toEqual(["good-skill"]);
     const bot = resolveMarketEntry(home, "demo-bot")!;
-    const v2 = verifyMarketplaceEntry(bot);
+    const v2 = await verifyMarketplaceEntryAsync(bot);
     expect(v2.ok).toBe(true);
     expect(v2.manifest?.name).toBe("demo-bot");
     expect(v2.routines.length).toBe(1);
     expect(v2.routines[0].name).toBe("daily-check");
   });
 
-test("MarketplaceTest.test_verify_broken_bot_unknown_tool", () => {
+test("MarketplaceTest.test_verify_broken_bot_unknown_tool", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const broken = resolveMarketEntry(home, "broken-bot")!;
-    const v = verifyMarketplaceEntry(broken);
+    const v = await verifyMarketplaceEntryAsync(broken);
     expect(v.ok).toBe(false);
     expect(v.errors.join("\n")).toContain("not_a_real_tool");
     expect(v.errors.join("\n")).toContain("不是 Nyra 已知的工具");
@@ -267,9 +267,9 @@ test("MarketplaceTest.test_scan_pipe_to_shell_and_private_key", () => {
     expect(scanMarketplaceText(clean, "x.md")).toEqual([]);
   });
 
-test("MarketplaceTest.test_scan_entry_bad_skill", () => {
+test("MarketplaceTest.test_scan_entry_bad_skill", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const bad = resolveMarketEntry(home, "bad-skill")!;
     const hits = scanMarketplaceEntry(bad);
     expect(hits.map((h) => h.rule)).toContain("destructive-rm");
@@ -289,10 +289,10 @@ test("MarketplaceTest.test_bot_ready_full_and_missing", () => {
     expect(stale.missing).toContain("90 天内无维护信号");
   });
 
-test("MarketplaceTest.test_list_sorted_by_bot_ready", () => {
+test("MarketplaceTest.test_list_sorted_by_bot_ready", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
-    const entries = listMarketEntries(home);
+    await registerSource(home);
+    const entries = await listMarketEntriesAsync(home);
     expect(entries[0].entry.id).toBe("demo-bot");
     expect(entries[0].botReady.score).toBe(100);
     const good = entries.find((e) => e.entry.id === "good-skill")!;
@@ -339,13 +339,13 @@ test("MarketplaceTest.test_review_model_allow_block_and_fail_closed", async () =
 
 test("MarketplaceTest.test_install_skill_ledger_and_event", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const store = new RunStore(join(home, "runs"));
     const run = store.create("marketplace install good-skill", "cli", home, "readonly", 1);
     const prepared = await prepareMarketplaceInstall(home, "good-skill", { config: {} });
     expect(prepared.review.source).toBe("skipped");
     expect(prepared.botReady.score).toBe(85);
-    const result = executeMarketplaceInstall(home, prepared, { store, runId: run.run_id });
+    const result = await executeMarketplaceInstallAsync(home, prepared, { store, runId: run.run_id });
     // 第 52 批：市场技能落 skills-untrusted（未信任区），不进 ~/.nyra/skills。
     expect(existsSync(join(home, "skills-untrusted", "good-skill.md"))).toBe(true);
     expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(false);
@@ -367,32 +367,32 @@ test("MarketplaceTest.test_install_skill_ledger_and_event", async () => {
 
 test("MarketplaceTest.test_install_skill_refuses_overwrite_without_force", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const p1 = await prepareMarketplaceInstall(home, "good-skill", { config: {} });
-    executeMarketplaceInstall(home, p1, {});
+    await executeMarketplaceInstallAsync(home, p1, {});
     const p2 = await prepareMarketplaceInstall(home, "good-skill", { config: {} });
-    expect(() => executeMarketplaceInstall(home, p2, {})).toThrow("已安装");
-    const r = executeMarketplaceInstall(home, p2, { force: true });
+    await expect(executeMarketplaceInstallAsync(home, p2, {})).rejects.toThrow("已安装");
+    const r = await executeMarketplaceInstallAsync(home, p2, { force: true });
     expect(r.overwritten).toBe(true);
   });
 
 test("MarketplaceTest.test_install_blocked_by_deterministic_gate", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     await expect(prepareMarketplaceInstall(home, "bad-skill", { config: {} })).rejects.toThrow("确定性规则拦截");
   });
 
 test("MarketplaceTest.test_install_blocked_by_model_review", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     await expect(prepareMarketplaceInstall(home, "good-skill", { config: enabledConfig(), runner: blockRunner() })).rejects.toThrow("独立审查拦截");
   });
 
 test("MarketplaceTest.test_install_bot_via_plugin_path", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const prepared = await prepareMarketplaceInstall(home, "demo-bot", { config: {} });
-    const result = executeMarketplaceInstall(home, prepared, {});
+    const result = await executeMarketplaceInstallAsync(home, prepared, {});
     expect(result.installed.kind).toBe("bot");
     const pluginDir = join(home, "plugins", "demo-bot");
     expect(existsSync(join(pluginDir, "plugin.json"))).toBe(true);
@@ -407,11 +407,11 @@ test("MarketplaceTest.test_install_bot_via_plugin_path", async () => {
 
 test("MarketplaceTest.test_uninstall_skill_keeps_ledger_history", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const store = new RunStore(join(home, "runs"));
     const run = store.create("marketplace install good-skill", "cli", home, "readonly", 1);
     const prepared = await prepareMarketplaceInstall(home, "good-skill", { config: {} });
-    executeMarketplaceInstall(home, prepared, { store, runId: run.run_id });
+    await executeMarketplaceInstallAsync(home, prepared, { store, runId: run.run_id });
     const out = uninstallMarketplaceEntry(home, "good-skill", { store, runId: run.run_id });
     expect(out.removed).toContain("skills-untrusted/good-skill.md");
     expect(existsSync(join(home, "skills-untrusted", "good-skill.md"))).toBe(false);
@@ -426,9 +426,9 @@ test("MarketplaceTest.test_uninstall_skill_keeps_ledger_history", async () => {
 
 test("MarketplaceTest.test_uninstall_keeps_user_modified_skill", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const prepared = await prepareMarketplaceInstall(home, "good-skill", { config: {} });
-    executeMarketplaceInstall(home, prepared, {});
+    await executeMarketplaceInstallAsync(home, prepared, {});
     writeFileSync(join(home, "skills-untrusted", "good-skill.md"), goodSkillMd("good-skill") + "\n我改过。\n");
     const out = uninstallMarketplaceEntry(home, "good-skill");
     expect(out.removed).toEqual([]);
@@ -438,9 +438,9 @@ test("MarketplaceTest.test_uninstall_keeps_user_modified_skill", async () => {
 
 test("MarketplaceTest.test_uninstall_bot_removes_plugin_files", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const prepared = await prepareMarketplaceInstall(home, "demo-bot", { config: {} });
-    executeMarketplaceInstall(home, prepared, {});
+    await executeMarketplaceInstallAsync(home, prepared, {});
     const out = uninstallMarketplaceEntry(home, "demo-bot");
     expect(out.kind).toBe("bot");
     expect(out.removed).toContain("plugin.json");
@@ -556,9 +556,9 @@ test("MarketplaceTest.test_cli_list_show_install_uninstall", () => {
     // 5019ms 超时、单跑 1962ms），显式 30 秒（第 19 批同款先例）。
   }, 30000);
 
-test("MarketplaceTest.test_cli_install_yes_does_not_skip_confirm", () => {
+test("MarketplaceTest.test_cli_install_yes_does_not_skip_confirm", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const install = runCli(home, ["market", "install", "good-skill", "--yes"], "n\n");
     expect(install.status).toBe(0);
     expect(install.stdout).toContain("不能用 --yes 跳过");
@@ -566,9 +566,9 @@ test("MarketplaceTest.test_cli_install_yes_does_not_skip_confirm", () => {
     expect(existsSync(join(home, "skills", "good-skill.md"))).toBe(false);
   });
 
-test("MarketplaceTest.test_cli_install_blocked_exits_3", () => {
+test("MarketplaceTest.test_cli_install_blocked_exits_3", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     const install = runCli(home, ["market", "install", "bad-skill"], "y\n");
     expect(install.status).toBe(3);
     expect(install.stderr).toContain("确定性规则拦截");
@@ -594,7 +594,7 @@ test("MarketplaceTest.test_cli_publish_and_template", () => {
 
 test("MarketplaceTest.test_gateway_marketplace_and_skill_drafts", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
+    await registerSource(home);
     writeFileSync(join(home, "skill-drafts.json"), JSON.stringify({
           version: 1,
           drafts: [{ name: "d1", status: "pending", source_run_id: "20260101-000000-abcdef", source_task: "t", tool_names: [], tool_calls: 3, tool_failures: 0, changed_files: [], quality: { score: 3, reasons: [] }, created_at: "2026-11-20T00:00:00.000Z", updated_at: "2026-11-20T00:00:00.000Z" }],
@@ -625,10 +625,10 @@ test("MarketplaceTest.test_gateway_marketplace_and_skill_drafts", async () => {
     }
   });
 
-test("MarketplaceTest.test_list_marketplace_public_has_no_absolute_paths", () => {
+test("MarketplaceTest.test_list_marketplace_public_has_no_absolute_paths", async () => {
     const home = tmpHome("nyra-market-home-");
-    registerSource(home);
-    const pub = listMarketplacePublic(home);
+    await registerSource(home);
+    const pub = await listMarketplacePublicAsync(home);
     expect(JSON.stringify(pub)).not.toContain(home);
     expect(pub.entries.length).toBe(4);
   });

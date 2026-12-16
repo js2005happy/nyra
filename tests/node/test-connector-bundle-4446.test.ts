@@ -11,8 +11,8 @@ import {
   CONNECTOR_CLI_ONLY_TOOLS,
 } from "../../src/connectors/bundle.ts";
 import {
-  addMarketSource, verifyMarketplaceEntry, scanMarketplaceEntry,
-  computeBotReadyForDir, prepareMarketplaceInstall,
+  addMarketSourceAsync, verifyMarketplaceEntryAsync, scanMarketplaceEntry,
+  computeBotReadyForDirAsync, prepareMarketplaceInstall,
 } from "../../src/marketplace.ts";
 
 const KNOWN = new Set(TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string));
@@ -96,7 +96,7 @@ test("ConnectorBundle4446Test.test_export_writes_six_files_and_refuses_nonempty"
   expect(() => exportConnectorBundle(home, "shopify", out, KNOWN)).toThrow(/已有文件/);
 });
 
-test("ConnectorBundle4446Test.test_market_verify_connector_bundle", () => {
+test("ConnectorBundle4446Test.test_market_verify_connector_bundle", async () => {
   const home = tmpDir("nyra-bundle4446-mkt-home-");
   const srcDir = tmpDir("nyra-bundle4446-mkt-src-");
   const bundleDir = join(srcDir, "connector-shopify");
@@ -108,13 +108,13 @@ test("ConnectorBundle4446Test.test_market_verify_connector_bundle", () => {
       { id: "connector-shopify", kind: "connector", name: "shopify", version: "1.0.0", description: "Shopify 连接器包", author: "nyra", license: "MIT", path: "connector-shopify" },
     ],
   }, null, 2));
-  addMarketSource(home, srcDir);
+  await addMarketSourceAsync(home, srcDir);
   const resolved = {
     entry: { id: "connector-shopify", kind: "connector" as const, name: "shopify", version: "1.0.0", description: "Shopify 连接器包", license: "MIT", path: "connector-shopify" },
     source: { name: "test", kind: "local" as const, path: srcDir, added_at: "" },
     dir: bundleDir,
   };
-  const v = verifyMarketplaceEntry(resolved);
+  const v = await verifyMarketplaceEntryAsync(resolved);
   expect(v.ok).toBe(true);
   expect(v.errors).toEqual([]);
   expect(v.tools).toEqual(expect.arrayContaining(["shopify_products", "shopify_orders", "shopify_inventory"]));
@@ -123,12 +123,12 @@ test("ConnectorBundle4446Test.test_market_verify_connector_bundle", () => {
   expect(v.permissions).not.toContain("approve:send_message");
   const hits = scanMarketplaceEntry(resolved);
   expect(hits).toEqual([]);
-  const ready = computeBotReadyForDir(resolved.entry, bundleDir);
+  const ready = await computeBotReadyForDirAsync(resolved.entry, bundleDir);
   expect(ready.score).toBe(0);
   expect(ready.missing.join("")).toContain("不参与 Bot Ready 评分");
 });
 
-test("ConnectorBundle4446Test.test_market_verify_gmail_bundle_permissions", () => {
+test("ConnectorBundle4446Test.test_market_verify_gmail_bundle_permissions", async () => {
   const home = tmpDir("nyra-bundle4446-mkt2-home-");
   const bundleDir = join(tmpDir("nyra-bundle4446-mkt2-src-"), "connector-gmail");
   exportConnectorBundle(home, "gmail", bundleDir, KNOWN);
@@ -137,7 +137,7 @@ test("ConnectorBundle4446Test.test_market_verify_gmail_bundle_permissions", () =
     source: { name: "test", kind: "local" as const, path: tmpdir(), added_at: "" },
     dir: bundleDir,
   };
-  const v = verifyMarketplaceEntry(resolved);
+  const v = await verifyMarketplaceEntryAsync(resolved);
   expect(v.ok).toBe(true);
   expect(v.permissions).toContain("connector:gmail");
   expect(v.permissions).toContain("approve:send_message");
@@ -155,7 +155,7 @@ test("ConnectorBundle4446Test.test_market_install_refuses_connector", async () =
       { id: "connector-shopify", kind: "connector", name: "shopify", version: "1.0.0", description: "Shopify 连接器包", author: "nyra", license: "MIT", path: "connector-shopify" },
     ],
   }, null, 2));
-  addMarketSource(home, srcDir);
+  await addMarketSourceAsync(home, srcDir);
   await expect(prepareMarketplaceInstall(home, "connector-shopify", { config: {} })).rejects.toThrow(/只验证、不安装/);
   // 拒绝安装后什么都没落盘：已装账本里没有这个条目。
   expect(existsSync(join(home, "marketplace-installed.json"))).toBe(false);

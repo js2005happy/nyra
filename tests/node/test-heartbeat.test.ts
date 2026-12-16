@@ -18,7 +18,7 @@ import { createKanbanTask, startKanbanTask, failKanbanTask } from "../../src/kan
 import { registerSubagentRun, loadSubagentRegistry, saveSubagentRegistry, sweepSubagents, STALE_HEARTBEAT_MS } from "../../src/resume.ts";
 import {
   addHeartbeatMonitor, listHeartbeatMonitors, setHeartbeatEnabled, removeHeartbeatMonitor,
-  runHeartbeat, runChecks, runDueHeartbeats,
+  runHeartbeatAsync, runChecks, runDueHeartbeatsAsync,
   proposeCommitment, confirmCommitment, doneCommitment, listCommitments,
   expireCommitments, remindDueCommitments, HeartbeatError,
 } from "../../src/heartbeat.ts";
@@ -96,10 +96,10 @@ test("HeartbeatTest.test_checks_are_readonly_findings", async () => {
   expect(findings[0].summary).toContain("1 个运行已中断");
 });
 
-test("HeartbeatTest.test_quiet_writes_audit_not_inbox_findings_write_inbox", () => {
+test("HeartbeatTest.test_quiet_writes_audit_not_inbox_findings_write_inbox", async () => {
   const home = tmpHome("nyra-heartbeat-");
   addHeartbeatMonitor(home, { agent: "nyra", intervalMinutes: 30 });
-  const quiet = runHeartbeat(home, "nyra", { force: true });
+  const quiet = await runHeartbeatAsync(home, "nyra", { force: true });
   expect(quiet.quiet).toBe(true);
   expect(quiet.findings).toEqual([]);
   expect(loadInbox(home)).toHaveLength(0);
@@ -110,28 +110,28 @@ test("HeartbeatTest.test_quiet_writes_audit_not_inbox_findings_write_inbox", () 
   expect(JSON.parse(lines[0]).findings).toBe(0);
   // 有发现：写收件箱。
   appendInbox("run-1", "failed", "失败了", home);
-  const loud = runHeartbeat(home, "nyra", { force: true });
+  const loud = await runHeartbeatAsync(home, "nyra", { force: true });
   expect(loud.quiet).toBe(false);
   expect(loud.findings).toHaveLength(1);
   const inbox = loadInbox(home);
   expect(inbox.some((i) => String(i.run_id).startsWith("heartbeat-nyra"))).toBe(true);
   // 未到间隔跳过；--force 重跑。
-  const skipped = runHeartbeat(home, "nyra", {});
+  const skipped = await runHeartbeatAsync(home, "nyra", {});
   expect(skipped.skipped).toBe("未到间隔");
-  expect(runHeartbeat(home, "nyra", { force: true }).skipped).toBeNull();
+  expect((await runHeartbeatAsync(home, "nyra", { force: true })).skipped).toBeNull();
   // 停用的跳过。
   setHeartbeatEnabled(home, "nyra", false);
-  expect(runHeartbeat(home, "nyra", { force: true }).skipped).toBe("已停用");
+  expect((await runHeartbeatAsync(home, "nyra", { force: true })).skipped).toBe("已停用");
 });
 
-test("HeartbeatTest.test_run_due_only_runs_due_monitors", () => {
+test("HeartbeatTest.test_run_due_only_runs_due_monitors", async () => {
   const home = tmpHome("nyra-heartbeat-");
   addHeartbeatMonitor(home, { agent: "nyra", intervalMinutes: 30 });
   addHeartbeatMonitor(home, { agent: "other", intervalMinutes: 30, checks: [] });
-  const results = runDueHeartbeats(home);
+  const results = await runDueHeartbeatsAsync(home);
   expect(results).toHaveLength(2);
   expect(results.every((r) => r.quiet)).toBe(true);
-  expect(runDueHeartbeats(home)).toHaveLength(0); // 都未到间隔
+  expect(await runDueHeartbeatsAsync(home)).toHaveLength(0); // 都未到间隔
 });
 
 test("HeartbeatTest.test_commitment_propose_confirm_expire_remind", () => {

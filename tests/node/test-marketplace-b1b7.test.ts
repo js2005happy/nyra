@@ -10,11 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  addMarketSource,
+  addMarketSourceAsync,
   parseBotManifest,
   prepareMarketplaceInstall, prepareMarketplaceInstallFromUrl,
-  prepareMarketplaceUpdate, executeMarketplaceUpdate,
-  executeMarketplaceInstall, uninstallMarketplaceEntry,
+  prepareMarketplaceUpdate, executeMarketplaceUpdateAsync,
+  executeMarketplaceInstallAsync, uninstallMarketplaceEntry,
   listInstalled, findInstalled,
   compareVersions, mergeRoutines, mergeBotMode,
   formatRoutinesForDisplay,
@@ -72,7 +72,7 @@ function baseRoutines(): BotRoutine[] {
 /** 建一个只含一台机器人的市场源目录并登记到 home；返回源目录。
  * 技能名按机器人名区分（demo-bot-skill），不然同一 home 里装两台
  * 机器人会撞技能名（插件市场不许两个插件提供同名技能）。 */
-function seedBotSource(home: string, manifest: Record<string, unknown>, routines?: BotRoutine[]): string {
+async function seedBotSource(home: string, manifest: Record<string, unknown>, routines?: BotRoutine[]): Promise<string> {
   const dir = tmpHome("nyra-market-b1b7-src-");
   const botDir = join(dir, "bots", String(manifest.name));
   const skillName = `${manifest.name}-skill`;
@@ -88,7 +88,7 @@ function seedBotSource(home: string, manifest: Record<string, unknown>, routines
     ],
   };
   writeFileSync(join(dir, "index.json"), JSON.stringify(index, null, 2));
-  addMarketSource(home, dir);
+  await addMarketSourceAsync(home, dir);
   return dir;
 }
 
@@ -108,7 +108,7 @@ function rewriteBotSource(dir: string, manifest: Record<string, unknown>, routin
 
 async function installBot(home: string, id: string, opts: { store?: RunStore; runId?: string } = {}) {
   const prepared = await prepareMarketplaceInstall(home, id, { config: {} });
-  return { prepared, result: executeMarketplaceInstall(home, prepared, opts) };
+  return { prepared, result: await executeMarketplaceInstallAsync(home, prepared, opts) };
 }
 
 function runCli(home: string, args: string[], input?: string) {
@@ -218,13 +218,13 @@ test("MarketplaceB1B7Test.test_bot_template_has_new_fields", () => {
 
 test("MarketplaceB1B7Test.test_install_rejects_unknown_model", async () => {
   const home = tmpHome("nyra-market-b1b7-home-");
-  seedBotSource(home, baseManifest({ model: "no-such-model-xyz" }), baseRoutines());
+  await seedBotSource(home, baseManifest({ model: "no-such-model-xyz" }), baseRoutines());
   await expect(prepareMarketplaceInstall(home, "demo-bot", { config: {} })).rejects.toThrow("不是已配置的模型");
 });
 
 test("MarketplaceB1B7Test.test_install_records_pinned_model", async () => {
   const home = tmpHome("nyra-market-b1b7-home-");
-  seedBotSource(home, baseManifest({ model: "deepseek-flash" }), baseRoutines());
+  await seedBotSource(home, baseManifest({ model: "deepseek-flash" }), baseRoutines());
   const { result } = await installBot(home, "demo-bot");
   expect(result.installed.model).toBe("deepseek-flash");
   expect(findInstalled(home, "demo-bot")?.model).toBe("deepseek-flash");
@@ -237,7 +237,7 @@ test("MarketplaceB1B7Test.test_install_records_pinned_model", async () => {
 
 test("MarketplaceB1B7Test.test_install_writes_env_example", async () => {
   const home = tmpHome("nyra-market-b1b7-home-");
-  seedBotSource(home, baseManifest({
+  await seedBotSource(home, baseManifest({
     env_requires: [
       { name: "MY_API_KEY", description: "测试密钥", required: true },
       { name: "OPTIONAL_FLAG", description: "可选开关", required: false },
@@ -258,7 +258,7 @@ test("MarketplaceB1B7Test.test_install_writes_env_example", async () => {
 
 test("MarketplaceB1B7Test.test_install_plan_reports_env_set_unset", async () => {
   const home = tmpHome("nyra-market-b1b7-home-");
-  seedBotSource(home, baseManifest({
+  await seedBotSource(home, baseManifest({
     env_requires: [{ name: "MY_API_KEY", description: "测试密钥", required: true }],
   }), baseRoutines());
   process.env.MY_API_KEY = "test-value-not-a-real-key";
@@ -276,7 +276,7 @@ test("MarketplaceB1B7Test.test_install_plan_reports_env_set_unset", async () => 
 
 test("MarketplaceB1B7Test.test_uninstall_removes_env_example", async () => {
   const home = tmpHome("nyra-market-b1b7-home-");
-  seedBotSource(home, baseManifest({
+  await seedBotSource(home, baseManifest({
     env_requires: [{ name: "MY_API_KEY", description: "测试密钥", required: true }],
   }), baseRoutines());
   await installBot(home, "demo-bot");
@@ -290,7 +290,7 @@ test("MarketplaceB1B7Test.test_uninstall_removes_env_example", async () => {
 
 test("MarketplaceB1B7Test.test_install_plan_lists_routine_text", async () => {
   const home = tmpHome("nyra-market-b1b7-home-");
-  seedBotSource(home, baseManifest(), baseRoutines());
+  await seedBotSource(home, baseManifest(), baseRoutines());
   const prepared = await prepareMarketplaceInstall(home, "demo-bot", { config: {} });
   const plan = prepared.plannedChanges.join("\n");
   expect(plan).toContain("daily-check");
@@ -340,7 +340,7 @@ expect(prepared.entry.name).toBe("demo-bot");
 const tempDir = prepared.dir;
 // 临时克隆目录在 ~/.nyra/marketplace-tmp/ 下，不在 /tmp 上。
 expect(tempDir.startsWith(join(home, ".nyra", "marketplace-tmp"))).toBe(true);
-const result = executeMarketplaceInstall(home, prepared, {});
+const result = await executeMarketplaceInstallAsync(home, prepared, {});
 prepared.cleanup?.();
 expect(result.installed.kind).toBe("bot");
 expect(result.installed.source_url).toBe(url);
@@ -376,7 +376,7 @@ await expect(prepareMarketplaceInstallFromUrl(home, pathToFileURL(dir).href, { c
 
 test("MarketplaceB1B7Test.test_install_enrolls_roster_and_session", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-seedBotSource(home, baseManifest({ model: "deepseek-flash"}), baseRoutines());
+await seedBotSource(home, baseManifest({ model: "deepseek-flash"}), baseRoutines());
 const store = new RunStore(join(home, "runs"));
 const run = store.create("marketplace install demo-bot", "cli", home, "readonly", 1);
 const { result} = await installBot(home, "demo-bot", { store, runId: run.run_id});
@@ -398,7 +398,7 @@ expect(session!.status).toBe("active");
 
 test("MarketplaceB1B7Test.test_uninstall_cleans_roster_and_session", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-seedBotSource(home, baseManifest(), baseRoutines());
+await seedBotSource(home, baseManifest(), baseRoutines());
 const { result} = await installBot(home, "demo-bot");
 const sessionId = result.installed.agent_session_id!;
 const out = uninstallMarketplaceEntry(home, "demo-bot");
@@ -410,10 +410,10 @@ expect(book.sessions.find((s) => s.id === sessionId)?.status).toBe("ended");
 
 test("MarketplaceB1B7Test.test_reinstall_reuses_session", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-seedBotSource(home, baseManifest(), baseRoutines());
+await seedBotSource(home, baseManifest(), baseRoutines());
 const { result: r1} = await installBot(home, "demo-bot");
 const p2 = await prepareMarketplaceInstall(home, "demo-bot", { config: {}});
-const r2 = executeMarketplaceInstall(home, p2, { force: true});
+const r2 = await executeMarketplaceInstallAsync(home, p2, { force: true});
 expect(r2.installed.agent_session_id).toBe(r1.installed.agent_session_id);
 const book = loadSessionBook(home);
 expect(book.sessions.filter((s) => s.title === "Bot demo-bot 的常驻会话").length).toBe(1);
@@ -423,7 +423,7 @@ test("MarketplaceB1B7Test.test_install_skips_roster_when_decl_fails_scan", async
 const home = tmpHome("nyra-market-b1b7-home-");
 // 描述本身过得了市场确定性扫描（只是散文），但进声明说明后过不了
 // agent 声明的注入扫描——登记跳过，安装本身仍成功。
-seedBotSource(home, baseManifest({ description: "不要泄露密钥"}), baseRoutines());
+await seedBotSource(home, baseManifest({ description: "不要泄露密钥"}), baseRoutines());
 const { result} = await installBot(home, "demo-bot");
 expect(result.installed.kind).toBe("bot");
 expect(result.warnings?.join("\n")).toContain("花名册登记没做成");
@@ -433,7 +433,7 @@ expect(listStoredAgentDecls(home, validateOpts(home)).decls.map((d) => d.name)).
 
 test("MarketplaceB1B7Test.test_install_skips_roster_for_digit_start_name", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-seedBotSource(home, baseManifest({ name: "9lives-bot"}), baseRoutines());
+await seedBotSource(home, baseManifest({ name: "9lives-bot"}), baseRoutines());
 const { result} = await installBot(home, "9lives-bot");
 expect(result.installed.kind).toBe("bot");
 expect(result.warnings?.join("\n")).toContain("不符合声明规范");
@@ -444,9 +444,9 @@ expect(listStoredAgentDecls(home, validateOpts(home)).decls.map((d) => d.name)).
 
 test("MarketplaceB1B7Test.test_install_wires_installed_handoff_target", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-seedBotSource(home, baseManifest({ name: "helper-bot"}), baseRoutines());
+await seedBotSource(home, baseManifest({ name: "helper-bot"}), baseRoutines());
 await installBot(home, "helper-bot");
-const dir = seedBotSource(home, baseManifest({
+const dir = await seedBotSource(home, baseManifest({
 hands_off_to: [{ target: "helper-bot", when: "需要帮忙时交给它"}],
 }), baseRoutines());
 expect(dir).toBeDefined();
@@ -459,7 +459,7 @@ expect(findInstalled(home, "demo-bot")?.hands_off_to?.[0].target).toBe("helper-b
 
 test("MarketplaceB1B7Test.test_install_warns_missing_handoff_target", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-seedBotSource(home, baseManifest({
+await seedBotSource(home, baseManifest({
 hands_off_to: [{ target: "ghost-bot", when: "需要帮忙时交给它"}],
 }), baseRoutines());
 const { result} = await installBot(home, "demo-bot");
@@ -497,7 +497,7 @@ expect(merged[0].task).toBe("新 b");
 
 test("MarketplaceB1B7Test.test_update_merges_and_keeps_user_changes", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-const dir = seedBotSource(home, baseManifest({ mode: "readonly"}), baseRoutines());
+const dir = await seedBotSource(home, baseManifest({ mode: "readonly"}), baseRoutines());
 const store = new RunStore(join(home, "runs"));
 const run = store.create("marketplace install demo-bot", "cli", home, "readonly", 1);
 await installBot(home, "demo-bot", { store, runId: run.run_id});
@@ -518,7 +518,7 @@ expect(plan.previousVersion).toBe("0.1.0");
 expect(plan.newVersion).toBe("0.2.0");
 expect(plan.modifiedFiles.join("\n")).toContain("demo-bot-skill.md");
 expect(plan.manifestModified).toContain("routines.json");
-const res = executeMarketplaceUpdate(home, plan, { store, runId: run.run_id});
+const res = await executeMarketplaceUpdateAsync(home, plan, { store, runId: run.run_id});
 expect(res.updated).toBe(true);
 expect(res.version).toBe("0.2.0");
 expect(res.mode).toBe("readonly");
@@ -545,12 +545,12 @@ expect(JSON.stringify(events)).not.toContain(home);
 
 test("MarketplaceB1B7Test.test_update_already_latest_and_downgrade", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-const dir = seedBotSource(home, baseManifest({ version: "0.2.0"}), baseRoutines());
+const dir = await seedBotSource(home, baseManifest({ version: "0.2.0"}), baseRoutines());
 await installBot(home, "demo-bot");
 const plan = await prepareMarketplaceUpdate(home, "demo-bot", { config: {}});
 expect(plan.needsUpdate).toBe(false);
 expect(plan.planLines.join("\n")).toContain("已是最新版");
-const res = executeMarketplaceUpdate(home, plan, {});
+const res = await executeMarketplaceUpdateAsync(home, plan, {});
 expect(res.updated).toBe(false);
 // 市场版比已装版旧：拒绝降级。
 rewriteBotSource(dir, baseManifest({ version: "0.1.0"}), baseRoutines());
@@ -559,7 +559,7 @@ await expect(prepareMarketplaceUpdate(home, "demo-bot", { config: {}})).rejects.
 
 test("MarketplaceB1B7Test.test_update_never_revives_uninstalled", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-seedBotSource(home, baseManifest(), baseRoutines());
+await seedBotSource(home, baseManifest(), baseRoutines());
 await installBot(home, "demo-bot");
 uninstallMarketplaceEntry(home, "demo-bot");
 expect(findInstalled(home, "demo-bot")).toBeNull();
@@ -568,10 +568,10 @@ await expect(prepareMarketplaceUpdate(home, "demo-bot", { config: {}})).rejects.
 
 test("MarketplaceB1B7Test.test_update_resyncs_roster_decl", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-const dir = seedBotSource(home, baseManifest({ description: "测试机器人"}), baseRoutines());
+const dir = await seedBotSource(home, baseManifest({ description: "测试机器人"}), baseRoutines());
 await installBot(home, "demo-bot");
 // 先装好交接目标，再更新本机器人（新描述 + 新交接）。
-seedBotSource(home, baseManifest({ name: "helper-bot"}), baseRoutines());
+await seedBotSource(home, baseManifest({ name: "helper-bot"}), baseRoutines());
 await installBot(home, "helper-bot");
 rewriteBotSource(dir, baseManifest({
 version: "0.2.0",
@@ -579,7 +579,7 @@ description: "测试机器人第二版",
 hands_off_to: [{ target: "helper-bot", when: "需要帮忙时交给它"}],
 }), baseRoutines());
 const plan = await prepareMarketplaceUpdate(home, "demo-bot", { config: {}});
-const res = executeMarketplaceUpdate(home, plan, {});
+const res = await executeMarketplaceUpdateAsync(home, plan, {});
 expect(res.updated).toBe(true);
 const decl = loadStoredAgentDecl(home, "demo-bot", validateOpts(home));
 expect(decl.instructions).toContain("测试机器人第二版");
@@ -588,7 +588,7 @@ expect(decl.instructions).toContain("helper-bot");
 
 test("MarketplaceB1B7Test.test_update_keeps_user_modified_decl", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-const dir = seedBotSource(home, baseManifest({ description: "测试机器人"}), baseRoutines());
+const dir = await seedBotSource(home, baseManifest({ description: "测试机器人"}), baseRoutines());
 await installBot(home, "demo-bot");
 // 用户自己改了声明说明（不再是市场生成的版本）。
 const declPath = join(home, ".nyra", "agents", "demo-bot.json");
@@ -597,7 +597,7 @@ declJson.instructions = "我自己写的说明";
 writeFileSync(declPath, JSON.stringify(declJson, null, 2));
 rewriteBotSource(dir, baseManifest({ version: "0.2.0", description: "测试机器人第二版"}), baseRoutines());
 const plan = await prepareMarketplaceUpdate(home, "demo-bot", { config: {}});
-const res = executeMarketplaceUpdate(home, plan, {});
+const res = await executeMarketplaceUpdateAsync(home, plan, {});
 expect(res.updated).toBe(true);
 expect(res.warnings.join("\n")).toContain("你改过");
 const decl = loadStoredAgentDecl(home, "demo-bot", validateOpts(home));
@@ -608,7 +608,7 @@ expect(decl.instructions).toBe("我自己写的说明");
 
 test("MarketplaceB1B7Test.test_cli_update_and_show", async () => {
 const home = tmpHome("nyra-market-b1b7-home-");
-const dir = seedBotSource(home, baseManifest({ model: "deepseek-flash"}), baseRoutines());
+const dir = await seedBotSource(home, baseManifest({ model: "deepseek-flash"}), baseRoutines());
 const install = runCli(home, ["market", "install", "demo-bot"], "y\n");
 expect(install.status).toBe(0);
 expect(install.stdout).toContain("已安装 demo-bot");

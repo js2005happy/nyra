@@ -1,13 +1,13 @@
 // tests/node/test-skills-inline.test.ts — S3：技能 frontmatter 扩展 + `!`cmd`` 动态注入。
 // 覆盖四类容易回归的事：
 //   1) allowed-tools / model 能被解析（旧技能没写这两个字段时不受影响）
-//   2) 默认不执行内联命令（contextUsage 也调 renderSkill，凭空执行会产生副作用）
+//   2) 默认不执行内联命令（contextUsageAsync 也调 renderSkillAsync，凭空执行会产生副作用）
 //   3) 信任模型：只有 trustedRoots 下的技能自动执行；项目/插件技能只留占位
 //   4) 危险命令（Unix + Windows）被拦截、失败命令降级为说明
 import { test, expect } from "bun:test";
 import { join } from "node:path";
 import {
-  parseSkillText, renderSkill, expandInlineCommands, isTrustedSkillPath, skillRenderOptionsFor,
+  parseSkillText, renderSkillAsync, expandInlineCommandsAsync, isTrustedSkillPath, skillRenderOptionsFor,
 } from "../../src/skills.ts";
 
 const SAMPLE = `---
@@ -46,22 +46,22 @@ test("旧技能没有新字段时仍是合法技能", () => {
   expect(skill.instructions).toBe("正文");
 });
 
-test("默认不执行内联命令，保留占位", () => {
-  const out = renderSkill(sample("/home/u/.nyra/skills/pr-summary.md"));
+test("默认不执行内联命令，保留占位", async () => {
+  const out = await renderSkillAsync(sample("/home/u/.nyra/skills/pr-summary.md"));
   expect(out).toContain("未执行");
   expect(out).toContain("未执行：echo feature-branch");
   expect(out).not.toContain("feature-branch\n");
 });
 
-test("受信任目录下的技能：显式开启后注入真实命令输出", () => {
-  const out = renderSkill(sample("/home/u/.nyra/skills/pr-summary.md"), { execute: true, trustedRoots: TRUSTED });
+test("受信任目录下的技能：显式开启后注入真实命令输出", async () => {
+  const out = await renderSkillAsync(sample("/home/u/.nyra/skills/pr-summary.md"), { execute: true, trustedRoots: TRUSTED });
   expect(out).toContain("feature-branch\n");
   expect(out).not.toContain("未执行");
 });
 
-test("项目技能默认不执行（克隆带恶意技能的仓库不会被自动跑命令）", () => {
+test("项目技能默认不执行（克隆带恶意技能的仓库不会被自动跑命令）", async () => {
   const projectSkill = sample("/repo/skills/pr-summary.md");
-  const out = renderSkill(projectSkill, { execute: true, trustedRoots: TRUSTED });
+  const out = await renderSkillAsync(projectSkill, { execute: true, trustedRoots: TRUSTED });
   expect(out).toContain("项目/插件/市场技能默认不自动执行");
   expect(out).not.toContain("feature-branch\n");
 });
@@ -79,11 +79,11 @@ test("isTrustedSkillPath：前缀比较、分隔符归一、大小写不敏感",
   expect(isTrustedSkillPath("/home/u/.nyra/skills/sub/./a.md", TRUSTED)).toBe(true);
 });
 
-test("NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS=1 可放开项目技能（显式自担风险）", () => {
+test("NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS=1 可放开项目技能（显式自担风险）", async () => {
   const prev = process.env.NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS;
   process.env.NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS = "1";
   try {
-    const out = renderSkill(sample("/repo/skills/pr-summary.md"), { execute: true, trustedRoots: TRUSTED });
+    const out = await renderSkillAsync(sample("/repo/skills/pr-summary.md"), { execute: true, trustedRoots: TRUSTED });
     expect(out).toContain("feature-branch\n");
   } finally {
     if (prev === undefined) delete process.env.NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS;
@@ -91,14 +91,14 @@ test("NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS=1 可放开项目技能（显式自担
   }
 });
 
-test("渲染头部带上声明的工具与建议模型", () => {
-  const out = renderSkill(sample("/home/u/.nyra/skills/pr-summary.md"));
+test("渲染头部带上声明的工具与建议模型", async () => {
+  const out = await renderSkillAsync(sample("/home/u/.nyra/skills/pr-summary.md"));
   expect(out).toContain("本技能声明的可用工具");
   expect(out).toContain("Bash(git *)");
   expect(out).toContain("建议模型：deepseek-v4-flash");
 });
 
-test("危险命令被拦截：Unix 与 Windows 都要挡", () => {
+test("危险命令被拦截：Unix 与 Windows 都要挡", async () => {
   const cases = [
     "sudo rm -rf /",
     "rm -rf /tmp/x",
@@ -111,20 +111,20 @@ test("危险命令被拦截：Unix 与 Windows 都要挡", () => {
     "Stop-Computer -Force",
   ];
   for (const cmd of cases) {
-    const out = expandInlineCommands("!\`" + cmd + "\`", "x", { execute: true, trustedRoots: ["/r"] }, "/r/s.md");
+    const out = await expandInlineCommandsAsync("!\`" + cmd + "\`", "x", { execute: true, trustedRoots: ["/r"] }, "/r/s.md");
     expect(out).toContain("已拒绝执行");
   }
 });
 
-test("命令失败降级为说明，不抛异常", () => {
-  const out = expandInlineCommands("!\`command-that-does-not-exist-xyz\`", "x",
+test("命令失败降级为说明，不抛异常", async () => {
+  const out = await expandInlineCommandsAsync("!\`command-that-does-not-exist-xyz\`", "x",
     { execute: true, trustedRoots: ["/r"] }, "/r/s.md");
   expect(out).toContain("命令失败");
 });
 
-test("输出过长会截断", () => {
+test("输出过长会截断", async () => {
   const long = "a".repeat(6000);
-  const out = expandInlineCommands("!\`echo " + long + "\`", "x",
+  const out = await expandInlineCommandsAsync("!\`echo " + long + "\`", "x",
     { execute: true, trustedRoots: ["/r"], maxOutputChars: 100 }, "/r/s.md");
   expect(out).toContain("输出已截断");
   expect(out.length).toBeLessThan(400);
