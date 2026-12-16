@@ -144,9 +144,13 @@ test("Batch74.test_walk_source_is_async_bounded", () => {
   expect(end).toBeGreaterThan(start);
   const body = src.slice(start, end);
   // 回退路径无同步 fs、走 fs/promises 三件套 + 信号量上限在案。
+  // 第 78 批读目录改流式 opendir（名字数组保留数被单目录上限
+  // 罩住），守卫同步改口径：钉 opendirAsync 且不许 readdirAsync
+  // 一次性分配回潮。
   expect(body).not.toContain("readdirSync(");
   expect(body).not.toContain("statSync(");
-  expect(body).toContain("readdirAsync(");
+  expect(body).not.toContain("readdirAsync(");
+  expect(body).toContain("opendirAsync(");
   expect(body).toContain("statAsync(");
   expect(body).toContain("realpathAsync(");
   expect(src).toContain("const WORKTREE_WALK_CONCURRENCY = 32;");

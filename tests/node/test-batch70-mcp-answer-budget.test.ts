@@ -254,6 +254,6 @@ test("Batch70AnswerBudget.test_gateway_and_second_layer_wiring", () => {
   expect(read("gateway.ts")).toContain("callerClass");
   const mcp = read("mcp.ts");
   expect(mcp).toContain("maxCostUsd,");
-  expect(mcp).toContain("resolvePricing(opts.config.pricing, provider.model)");
+  expect(mcp).toContain('resolvePricing(opts.config["pricing"], provider.model)');
   expect(read("tasks.ts")).toContain("maxCostUsd");
 });
