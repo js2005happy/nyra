@@ -364,7 +364,7 @@ function parsePackBot(raw: unknown, idx: number): TeamPackBot {
   const tools = strList(o, "tools", where, false);
   if (tools && tools.some((t) => !/^[a-z][a-z0-9_]*$/.test(t))) bad(`${where} 的 tools 须是 Nyra 工具名（小写字母开头，只含小写字母、数字、下划线）`);
   const permissions = strList(o, "permissions", where, false);
-  const modeRaw = o.mode;
+  const modeRaw = o["mode"];
   let mode: BotMode | undefined;
   if (modeRaw !== undefined && modeRaw !== null) {
     if (modeRaw !== "readonly" && modeRaw !== "auto") bad(`${where} 的 mode 只允许 readonly|auto（队伍包不许声明 full 模式）`);
@@ -372,67 +372,67 @@ function parsePackBot(raw: unknown, idx: number): TeamPackBot {
   }
   const model = optString(o, "model", where, 128);
   let env_requires: EnvRequirement[] | undefined;
-  if (o.env_requires !== undefined && o.env_requires !== null) {
-    if (!Array.isArray(o.env_requires) || !o.env_requires.length) bad(`${where} 的 env_requires 写了就不能为空数组`);
-    if (o.env_requires.length > 32) bad(`${where} 的 env_requires 超过 32 项`);
+  if (o["env_requires"] !== undefined && o["env_requires"] !== null) {
+    if (!Array.isArray(o["env_requires"]) || !o["env_requires"].length) bad(`${where} 的 env_requires 写了就不能为空数组`);
+    if (o["env_requires"].length > 32) bad(`${where} 的 env_requires 超过 32 项`);
     env_requires = [];
-    for (const e of o.env_requires as Record<string, unknown>[]) {
+    for (const e of o["env_requires"] as Record<string, unknown>[]) {
       if (!e || typeof e !== "object") bad(`${where} 的 env_requires 里有非对象条目`);
-      if (typeof e.name !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(e.name)) {
+      if (typeof e["name"] !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(e["name"])) {
         bad(`${where} 的 env_requires.name 无效（大写字母开头，只含大写字母、数字、下划线）`);
       }
       env_requires.push({
-        name: e.name,
-        ...(typeof e.description === "string" ? { description: e.description } : {}),
-        ...(typeof e.required === "boolean" ? { required: e.required } : {}),
-        ...(typeof e.default === "string" ? { default: e.default } : {}),
+        name: e["name"],
+        ...(typeof e["description"] === "string" ? { description: e["description"] } : {}),
+        ...(typeof e["required"] === "boolean" ? { required: e["required"] } : {}),
+        ...(typeof e["default"] === "string" ? { default: e["default"] } : {}),
       });
     }
   }
   let hands_off_to: HandoffTarget[] | undefined;
-  if (o.hands_off_to !== undefined && o.hands_off_to !== null) {
-    if (!Array.isArray(o.hands_off_to) || !o.hands_off_to.length) bad(`${where} 的 hands_off_to 写了就不能为空数组`);
-    if (o.hands_off_to.length > 32) bad(`${where} 的 hands_off_to 超过 32 项`);
+  if (o["hands_off_to"] !== undefined && o["hands_off_to"] !== null) {
+    if (!Array.isArray(o["hands_off_to"]) || !o["hands_off_to"].length) bad(`${where} 的 hands_off_to 写了就不能为空数组`);
+    if (o["hands_off_to"].length > 32) bad(`${where} 的 hands_off_to 超过 32 项`);
     hands_off_to = [];
-    for (const h of o.hands_off_to as Record<string, unknown>[]) {
+    for (const h of o["hands_off_to"] as Record<string, unknown>[]) {
       if (!h || typeof h !== "object") bad(`${where} 的 hands_off_to 里有非对象条目`);
-      if (typeof h.target !== "string" || !PLUGIN_NAME_RE.test(h.target)) {
+      if (typeof h["target"] !== "string" || !PLUGIN_NAME_RE.test(h["target"])) {
         bad(`${where} 的 hands_off_to.target 无效（只允许小写字母、数字、- 和 _，以字母或数字开头）`);
       }
       hands_off_to.push({
-        target: h.target,
-        ...(typeof h.when === "string" ? { when: h.when.trim() } : {}),
+        target: h["target"],
+        ...(typeof h["when"] === "string" ? { when: h["when"].trim() } : {}),
       });
     }
   }
   let routines: BotRoutine[] | undefined;
-  if (o.routines !== undefined && o.routines !== null) {
-    if (!Array.isArray(o.routines)) bad(`${where} 的 routines 必须是数组`);
-    if (o.routines.length > 32) bad(`${where} 的 routines 超过 32 项`);
+  if (o["routines"] !== undefined && o["routines"] !== null) {
+    if (!Array.isArray(o["routines"])) bad(`${where} 的 routines 必须是数组`);
+    if (o["routines"].length > 32) bad(`${where} 的 routines 超过 32 项`);
     routines = [];
-    for (const r of o.routines as Record<string, unknown>[]) {
+    for (const r of o["routines"] as Record<string, unknown>[]) {
       if (!r || typeof r !== "object") bad(`${where} 的 routines 里有非对象条目`);
-      if (typeof r.name !== "string" || !r.name) bad(`${where} 的 routine 缺少 name`);
-      if (r.kind !== "schedule" && r.kind !== "event") bad(`${where} 的 routine ${r.name} 的 kind 只允许 schedule|event`);
-      if (r.kind === "schedule" && (typeof r.schedule !== "string" || !r.schedule)) {
-        bad(`${where} 的 routine ${r.name} 是 schedule 但没写 schedule`);
+      if (typeof r["name"] !== "string" || !r["name"]) bad(`${where} 的 routine 缺少 name`);
+      if (r["kind"] !== "schedule" && r["kind"] !== "event") bad(`${where} 的 routine ${r["name"]} 的 kind 只允许 schedule|event`);
+      if (r["kind"] === "schedule" && (typeof r["schedule"] !== "string" || !r["schedule"])) {
+        bad(`${where} 的 routine ${r["name"]} 是 schedule 但没写 schedule`);
       }
-      if (r.kind === "event" && (typeof r.event !== "string" || !r.event)) {
-        bad(`${where} 的 routine ${r.name} 是 event 但没写 event`);
+      if (r["kind"] === "event" && (typeof r["event"] !== "string" || !r["event"])) {
+        bad(`${where} 的 routine ${r["name"]} 是 event 但没写 event`);
       }
-      if (typeof r.task !== "string" || !r.task.trim() || r.task.length > 8000) {
-        bad(`${where} 的 routine ${r.name} 的 task 为空或超过 8000 字`);
+      if (typeof r["task"] !== "string" || !r["task"].trim() || r["task"].length > 8000) {
+        bad(`${where} 的 routine ${r["name"]} 的 task 为空或超过 8000 字`);
       }
-      if (r.mode !== undefined && r.mode !== "readonly" && r.mode !== "auto") {
-        bad(`${where} 的 routine ${r.name} 的 mode 只允许 readonly|auto`);
+      if (r["mode"] !== undefined && r["mode"] !== "readonly" && r["mode"] !== "auto") {
+        bad(`${where} 的 routine ${r["name"]} 的 mode 只允许 readonly|auto`);
       }
       routines.push({
-        name: r.name,
-        kind: r.kind as "schedule" | "event",
-        ...(typeof r.schedule === "string" ? { schedule: r.schedule } : {}),
-        ...(typeof r.event === "string" ? { event: r.event } : {}),
-        task: r.task,
-        ...(r.mode !== undefined ? { mode: r.mode as BotMode } : {}),
+        name: r["name"],
+        kind: r["kind"] as "schedule" | "event",
+        ...(typeof r["schedule"] === "string" ? { schedule: r["schedule"] } : {}),
+        ...(typeof r["event"] === "string" ? { event: r["event"] } : {}),
+        task: r["task"],
+        ...(r["mode"] !== undefined ? { mode: r["mode"] as BotMode } : {}),
       });
     }
   }
@@ -466,10 +466,10 @@ export function parseTeamPack(text: string): TeamPack {
   const chief = reqString(front, "chief", "队伍包");
   const description = optString(front, "description", "队伍包", 500);
   const playbook = optString(front, "playbook", "队伍包", 20000);
-  if (!Array.isArray(front.bots) || front.bots.length < 2 || front.bots.length > 6) {
+  if (!Array.isArray(front["bots"]) || front["bots"].length < 2 || front["bots"].length > 6) {
     bad("队伍包的 bots 须是 2–6 个机器人（一个队伍至少两个人，群聊上限 6 个）");
   }
-  const bots = (front.bots as unknown[]).map((b, i) => parsePackBot(b, i));
+  const bots = (front["bots"] as unknown[]).map((b, i) => parsePackBot(b, i));
   const names = bots.map((b) => b.name);
   if (new Set(names).size !== names.length) bad("队伍包里机器人名字不能重复");
   if (!names.includes(chief)) bad(`队伍包的 chief ${chief} 不在 bots 里（队长必须是队伍里的一台 Bot）`);
@@ -479,12 +479,12 @@ export function parseTeamPack(text: string): TeamPack {
     }
   }
   let channels: TeamPackChannel[] | undefined;
-  if (front.channels !== undefined && front.channels !== null) {
-    if (!Array.isArray(front.channels)) bad("队伍包的 channels 必须是数组");
-    if (front.channels.length > 16) bad("队伍包的 channels 超过 16 个");
+  if (front["channels"] !== undefined && front["channels"] !== null) {
+    if (!Array.isArray(front["channels"])) bad("队伍包的 channels 必须是数组");
+    if (front["channels"].length > 16) bad("队伍包的 channels 超过 16 个");
     channels = [];
-    for (let i = 0; i < front.channels.length; i++) {
-      const c = front.channels[i] as Record<string, unknown>;
+    for (let i = 0; i < front["channels"].length; i++) {
+      const c = front["channels"][i] as Record<string, unknown>;
       if (!c || typeof c !== "object" || Array.isArray(c)) bad(`channels[${i}] 必须是映射`);
       const name = reqString(c, "name", `channels[${i}]`);
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) {

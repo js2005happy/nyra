@@ -28,7 +28,7 @@ import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 import { appendLedgerLine, readLedgerAllLines } from "./resourceLimits.ts";
 import {
-  decideCommitPin, normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin,
+  decideCommitPin, decidePinnedFetch, normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin,
   shortPin, treeHashOfFiles, type CommitPin, type SignaturePin,
 } from "./pluginPin.ts";
 
@@ -609,6 +609,78 @@ export async function gitHeadCommitAsync(dir: string, label = "plugin-git"): Pro
   }
 }
 
+/**
+ * 第 78 批：按 pin SHA 拉回旧版的请求校验。只认确切 commit SHA
+ * （40/64 位 hex）；分支名/短 SHA/HEAD 是可变引用，拉到的不是 pin
+ * 住的那一版，形状不对在拉取前就拒绝。未给 fetchCommit 回 null
+ * （走既有 HEAD 口径）。
+ */
+function normalizeFetchCommit(fetchCommit: string | undefined): string | null {
+  if (fetchCommit === undefined) return null;
+  const verdict = decidePinnedFetch(fetchCommit, fetchCommit);
+  if (verdict.action === "reject") throw new PluginError(verdict.reason);
+  return verdict.commit;
+}
+
+function pinnedFetchFailure(sourceLabel: string, req: string, detail: string): PluginError {
+  return new PluginError(
+    `按 pin 拉取失败：来源 ${sourceLabel} 拉不到确切 commit ${req}（${detail}），拒绝改装来源最新版；` +
+    `确认该 commit 仍在来源仓库里，或走预览确认流程显式更新 pin`,
+  );
+}
+
+/**
+ * 第 78 批：把已 clone 的仓库 checkout 到确切 pin commit（同步版）。
+ * HEAD 已是目标就直接过；远程来源先按 SHA fetch（--depth 1，多数
+ * 托管支持按 SHA 拉），服务端不许按 SHA 拉时回落 fetch --unshallow
+ * 拉全历史再 checkout；本地 clone 已含全部对象，只 checkout。
+ * 任一步失败或 checkout 后 HEAD 与目标不符都抛错（fail-closed），
+ * 绝不静默停在 HEAD 冒充旧版。SHA 已过 normalizeFetchCommit 的
+ * hex 形状校验，进 git 参数无注入面。
+ */
+function checkoutPinnedCommitSync(repoDir: string, req: string, sourceLabel: string, remote: boolean): void {
+  if (gitHeadCommit(repoDir) === req) return;
+  const env = remote ? gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }) : gitProcessEnv();
+  const tryGit = (args: string[], timeoutMs: number): boolean => {
+    try {
+      execFileSync("git", args, { timeout: timeoutMs, stdio: "pipe", encoding: "utf-8", env });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (remote) {
+    const fetched = tryGit(["-C", repoDir, "fetch", "--depth", "1", "origin", req], GIT_CLONE_TIMEOUT_MS)
+      || tryGit(["-C", repoDir, "fetch", "--unshallow", "origin"], GIT_CLONE_TIMEOUT_MS);
+    if (!fetched) throw pinnedFetchFailure(sourceLabel, req, "按 SHA fetch 与拉全历史都失败");
+  }
+  if (!tryGit(["-C", repoDir, "checkout", "-q", "--detach", req], GIT_CLONE_TIMEOUT_MS)) {
+    throw pinnedFetchFailure(sourceLabel, req, "checkout 该 commit 失败");
+  }
+  const verdict = decidePinnedFetch(req, gitHeadCommit(repoDir));
+  if (verdict.action === "reject") throw new PluginError(verdict.reason);
+}
+
+/** checkoutPinnedCommitSync 的 async 版（第 78 批）：git 走 runGitAsync，口径同同步版。 */
+async function checkoutPinnedCommitAsync(repoDir: string, req: string, sourceLabel: string, remote: boolean): Promise<void> {
+  if (await gitHeadCommitAsync(repoDir) === req) return;
+  const env = remote ? gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }) : gitProcessEnv();
+  const tryGit = async (args: string[], timeoutMs: number): Promise<boolean> => {
+    const run = await runGitAsync(args, { timeoutMs, env, label: "plugin-git-pinned" });
+    return run.status === 0;
+  };
+  if (remote) {
+    const fetched = await tryGit(["-C", repoDir, "fetch", "--depth", "1", "origin", req], GIT_CLONE_TIMEOUT_MS)
+      || await tryGit(["-C", repoDir, "fetch", "--unshallow", "origin"], GIT_CLONE_TIMEOUT_MS);
+    if (!fetched) throw pinnedFetchFailure(sourceLabel, req, "按 SHA fetch 与拉全历史都失败");
+  }
+  if (!await tryGit(["-C", repoDir, "checkout", "-q", "--detach", req], GIT_CLONE_TIMEOUT_MS)) {
+    throw pinnedFetchFailure(sourceLabel, req, "checkout 该 commit 失败");
+  }
+  const verdict = decidePinnedFetch(req, await gitHeadCommitAsync(repoDir));
+  if (verdict.action === "reject") throw new PluginError(verdict.reason);
+}
+
 type ResolvedPluginSource = { kind: "local" | "git"; dir: string; commit: string | null; cleanup?: () => void };
 
 /** 来源分类（同步/async 共用，判定顺序与文案不变）：git 形态先认，其余协议形态拒绝，剩下按本地目录。 */
@@ -639,7 +711,8 @@ function assertLocalSourceDir(trimmed: string): string {
   return dir;
 }
 
-function resolveSource(source: string): ResolvedPluginSource {
+function resolveSource(source: string, fetchCommit?: string): ResolvedPluginSource {
+  const req = normalizeFetchCommit(fetchCommit);
   const { trimmed, isGit } = classifyPluginSource(source);
   if (isGit) {
     let tmp = "";
@@ -661,19 +734,61 @@ function resolveSource(source: string): ResolvedPluginSource {
     // 第 72 批：clone 完立刻解析确切 commit 做 pin；解析不出说明
     // 拉到的不是正常仓库，fail-closed 拒绝（旧口径记 commit=null
     // 静默放行，等于没 pin）。
-    const commit = gitHeadCommit(repoDir);
-    if (!commit) {
+    const headCommit = gitHeadCommit(repoDir);
+    if (!headCommit) {
       try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
       throw new PluginError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
+    }
+    // 第 78 批：给了 fetchCommit 就按确切 SHA 拉回 pin 住的旧版
+    // （上游前进后 HEAD 已不是 pin）；拉不到/HEAD 不符拒绝，
+    // 不静默改装 HEAD。
+    if (req) {
+      try {
+        checkoutPinnedCommitSync(repoDir, req, trimmed, true);
+      } catch (err: unknown) {
+        try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+        throw err;
+      }
     }
     return {
       kind: "git",
       dir: repoDir,
-      commit,
+      commit: req ?? headCommit,
       cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
     };
   }
   const dir = assertLocalSourceDir(trimmed);
+  if (req) {
+    // 第 78 批：本地来源按 pin 拉旧版——绝不在用户自己的仓库里
+    // checkout（会动他的工作树）；本地 clone 一份到临时目录再
+    // checkout 确切 SHA。不是 git 仓库根就没有旧版可拉，拒绝，
+    // 不拿当前目录内容冒充 pin 住的版本。
+    if (!gitHeadCommit(dir)) {
+      throw new PluginError(`按 pin 拉取只支持 git 来源：本地目录 ${dir} 不是 git 仓库根，拉不到确切 commit ${req}，拒绝改装当前目录内容`);
+    }
+    let tmp = "";
+    try {
+      tmp = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "nyra-plugin-"));
+      // 本地路径 clone 走 file 传输，不带 GIT_ALLOW_PROTOCOL 白名单
+      // （它会挡 file）；来源已校验为存在的本地目录，参数数组 + --
+      // 分隔无注入面。--no-hardlinks 防与原仓库共享对象文件。
+      execFileSync("git", ["clone", "-q", "--no-hardlinks", "--", dir, join(tmp, "repo")], {
+        timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
+        env: gitProcessEnv(),
+      });
+      checkoutPinnedCommitSync(join(tmp, "repo"), req, dir, false);
+    } catch (err: unknown) {
+      try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+      if (err instanceof PluginError) throw err;
+      throw pinnedFetchFailure(dir, req, err instanceof Error ? err.message : String(err));
+    }
+    return {
+      kind: "local",
+      dir: join(tmp, "repo"),
+      commit: req,
+      cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
+    };
+  }
   // 第 72 批：本地目录若本身是 git 仓库根，同样解析 commit 做 pin
   // （内容仍以文件哈希清单为准，commit 是来源钉子）；普通目录回 null。
   return { kind: "local", dir, commit: gitHeadCommit(dir) };
@@ -686,7 +801,8 @@ function resolveSource(source: string): ResolvedPluginSource {
  * 踩；安装写盘段仍是同步段（见 installFromResolved），事件循环
  * 内天然串行，不另加锁。
  */
-async function resolveSourceAsync(source: string): Promise<ResolvedPluginSource> {
+async function resolveSourceAsync(source: string, fetchCommit?: string): Promise<ResolvedPluginSource> {
+  const req = normalizeFetchCommit(fetchCommit);
   const { trimmed, isGit } = classifyPluginSource(source);
   if (isGit) {
     let tmp = "";
@@ -709,19 +825,56 @@ async function resolveSourceAsync(source: string): Promise<ResolvedPluginSource>
     }
     const repoDir = join(tmp, "repo");
     // 第 72 批：clone 完立刻解析确切 commit 做 pin，解析不出 fail-closed（同同步版）。
-    const commit = await gitHeadCommitAsync(repoDir);
-    if (!commit) {
+    const headCommit = await gitHeadCommitAsync(repoDir);
+    if (!headCommit) {
       try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
       throw new PluginError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
+    }
+    // 第 78 批：按确切 SHA 拉回 pin 住的旧版，拉不到拒绝（同同步版）。
+    if (req) {
+      try {
+        await checkoutPinnedCommitAsync(repoDir, req, trimmed, true);
+      } catch (err: unknown) {
+        try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+        throw err;
+      }
     }
     return {
       kind: "git",
       dir: repoDir,
-      commit,
+      commit: req ?? headCommit,
       cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
     };
   }
   const dir = assertLocalSourceDir(trimmed);
+  if (req) {
+    // 第 78 批：本地来源按 pin 拉旧版走临时 clone，不动用户工作树（同同步版）。
+    if (!await gitHeadCommitAsync(dir)) {
+      throw new PluginError(`按 pin 拉取只支持 git 来源：本地目录 ${dir} 不是 git 仓库根，拉不到确切 commit ${req}，拒绝改装当前目录内容`);
+    }
+    let tmp = "";
+    try {
+      tmp = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "nyra-plugin-"));
+      const args = ["clone", "-q", "--no-hardlinks", "--", dir, join(tmp, "repo")];
+      const run = await runGitAsync(args, {
+        timeoutMs: GIT_CLONE_TIMEOUT_MS,
+        env: gitProcessEnv(),
+        label: "plugin-git-pinned",
+      });
+      if (run.status !== 0) throw new Error(gitCloneFailureDetail(args, run));
+      await checkoutPinnedCommitAsync(join(tmp, "repo"), req, dir, false);
+    } catch (err: unknown) {
+      try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+      if (err instanceof PluginError) throw err;
+      throw pinnedFetchFailure(dir, req, err instanceof Error ? err.message : String(err));
+    }
+    return {
+      kind: "local",
+      dir: join(tmp, "repo"),
+      commit: req,
+      cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
+    };
+  }
   return { kind: "local", dir, commit: await gitHeadCommitAsync(dir) };
 }
 
@@ -755,6 +908,13 @@ export interface PluginInstallPreview {
   pinnedCommit: string | null;
   /** 第 72 批：确认安装会不会更新/清除现有 pin（摘要里须明示；没给 home 时为 null=未知）。 */
   pinWillUpdate: boolean | null;
+  /** 第 78 批：本次按 pin 拉取的确切 commit（没要求按 pin 拉为 null/缺省）。 */
+  fetchCommit?: string | null;
+}
+
+/** 第 78 批：预览选项。fetchCommit 给确切 SHA 时预览拉的是 pin 住的旧版，不是来源 HEAD。 */
+export interface PreviewPluginInstallOptions {
+  fetchCommit?: string;
 }
 
 /** 第 53 批：直装预览——只读解析来源与清单，不写盘。CLI 先展示摘要、
@@ -763,16 +923,16 @@ export interface PluginInstallPreview {
  * 60 秒）+ rev-parse 阻塞事件循环。生产 async 链路（CLI）已用
  * previewPluginInstallAsync；本版仅供同步契约调用方与测试。
  */
-export function previewPluginInstall(source: string, home?: string): PluginInstallPreview {
-  return previewFromResolved(source, home, resolveSource(source));
+export function previewPluginInstall(source: string, home?: string, opts?: PreviewPluginInstallOptions): PluginInstallPreview {
+  return previewFromResolved(source, home, resolveSource(source, opts?.fetchCommit), opts?.fetchCommit);
 }
 
 /** previewPluginInstall 的 async 版（第 74 批）：git 来源 clone/rev-parse 不阻塞事件循环，语义同同步版。 */
-export async function previewPluginInstallAsync(source: string, home?: string): Promise<PluginInstallPreview> {
-  return previewFromResolved(source, home, await resolveSourceAsync(source));
+export async function previewPluginInstallAsync(source: string, home?: string, opts?: PreviewPluginInstallOptions): Promise<PluginInstallPreview> {
+  return previewFromResolved(source, home, await resolveSourceAsync(source, opts?.fetchCommit), opts?.fetchCommit);
 }
 
-function previewFromResolved(source: string, home: string | undefined, resolved: ResolvedPluginSource): PluginInstallPreview {
+function previewFromResolved(source: string, home: string | undefined, resolved: ResolvedPluginSource, fetchCommit?: string): PluginInstallPreview {
   try {
     const manifest = readManifest(resolved.dir);
     validateSkillFiles(resolved.dir, manifest);
@@ -791,6 +951,7 @@ function previewFromResolved(source: string, home: string | undefined, resolved:
       permissions: [...(manifest.permissions ?? [])],
       source, treeHash: pluginTreeHash(files), fileCount: Object.keys(files).length,
       commit: resolved.commit, pinnedCommit, pinWillUpdate,
+      fetchCommit: normalizeFetchCommit(fetchCommit),
     };
   } finally {
     resolved.cleanup?.();
@@ -826,10 +987,16 @@ export function formatPluginInstallPreview(preview: PluginInstallPreview): strin
   } else {
     commitLine = "来源 commit：无（本地非 git 来源，不记 pin；内容以树哈希绑定）";
   }
+  // 第 78 批：按 pin 拉旧版必须在确认前明示——装的不是来源最新版，
+  // 拉不到或内容哈希与 pin 记录不符会拒绝，不静默换版。
+  const pinnedLine = preview.fetchCommit
+    ? `按 pin 拉取：确切 commit ${shortPin(preview.fetchCommit)}（不是来源最新版；拉不到或哈希不符即拒绝，不静默换版）\n`
+    : "";
   return (
     `插件：${preview.name} v${preview.version}${preview.description ? ` — ${preview.description}` : ""}\n` +
     `来源：${preview.source}（${preview.fileCount} 个文件）\n` +
     `${commitLine}\n` +
+    pinnedLine +
     `内容树哈希 tree_hash：${shortPin(preview.treeHash)}（确认后按此哈希复核，内容被换即拒绝）\n` +
     `技能：${preview.skills.join("、") || "无"}\n` +
     `声明的工具：${preview.tools.join("、") || "未声明"}\n` +
@@ -855,6 +1022,13 @@ export interface InstallPluginOptions {
   expectedCommit?: string | null;
   /** 第 72 批：显式更新 commit pin（调用方已向用户确认过新 commit）。 */
   updatePin?: boolean;
+  /**
+   * 第 78 批：按确切 commit SHA 拉回 pin 住的旧版（不拉来源 HEAD）。
+   * 拉不到、checkout 后 HEAD 不符、或内容树哈希与该 pin 的账本记录
+   * 不符都拒绝，不静默换版。它不豁免墓碑/换源/降级守卫——回滚到
+   * 更旧版本仍须 --force 显式决定。
+   */
+  fetchCommit?: string;
 }
 
 /**
@@ -869,7 +1043,7 @@ export function installPlugin(
   source: string,
   opts?: InstallPluginOptions,
 ): InstallResult {
-  return installFromResolved(home, source, opts, resolveSource(source));
+  return installFromResolved(home, source, opts, resolveSource(source, opts?.fetchCommit));
 }
 
 /**
@@ -883,7 +1057,7 @@ export async function installPluginAsync(
   source: string,
   opts?: InstallPluginOptions,
 ): Promise<InstallResult> {
-  return installFromResolved(home, source, opts, await resolveSourceAsync(source));
+  return installFromResolved(home, source, opts, await resolveSourceAsync(source, opts?.fetchCommit));
 }
 
 function installFromResolved(
@@ -932,6 +1106,14 @@ function installFromResolved(
     if (pinVerdict.action === "reject") {
       throw new PluginError(`插件 ${manifest.name} ${pinVerdict.reason}`);
     }
+    // 第 78 批：按 pin 拉取的兜底复核——resolve 段已 checkout 并验
+    // HEAD，这里再判一次，任何解析路径漏验都不许把别的版本装进来。
+    if (opts?.fetchCommit !== undefined) {
+      const fetchVerdict = decidePinnedFetch(opts.fetchCommit, resolved.commit);
+      if (fetchVerdict.action === "reject") {
+        throw new PluginError(`插件 ${manifest.name} ${fetchVerdict.reason}`);
+      }
+    }
     // 跨插件技能名冲突：不顶替、不合并。
     for (const [otherName, rec] of Object.entries(lock.plugins)) {
       if (otherName === manifest.name) continue;
@@ -953,6 +1135,20 @@ function installFromResolved(
     const newFiles = hashTree(resolved.dir);
     if (opts?.expectedTreeHash && pluginTreeHash(newFiles) !== opts.expectedTreeHash) {
       throw new PluginError("插件内容与确认预览时不一致（来源在确认后被改动），拒绝安装；请重新预览确认");
+    }
+    // 第 78 批：按 pin 拉回的旧版，内容树哈希必须与 pin 时落账本的
+    // tree_hash 一致——同 SHA 拉回不同内容（来源仓库被重写/哈希
+    // 碰撞/账本被改）即拒绝，不静默接受。账本没记 tree_hash 的旧
+    // 记录无从比对，靠预览确认绑定（expectedTreeHash）兜底。
+    if (
+      opts?.fetchCommit !== undefined && existing?.tree_hash
+      && normalizeCommitSha(existing.commit ?? null) === normalizeCommitSha(opts.fetchCommit)
+      && pluginTreeHash(newFiles) !== existing.tree_hash
+    ) {
+      throw new PluginError(
+        `插件 ${manifest.name} 按 pin 拉回的 commit ${shortPin(opts.fetchCommit)} 内容树哈希与 pin 记录不一致` +
+        `（记录 ${shortPin(existing.tree_hash)}，实际 ${shortPin(pluginTreeHash(newFiles))}），拒绝安装，不静默换版`,
+      );
     }
     if (existing) {
       // 升级：只覆盖与锁定文件哈希一致的文件（curator lock）。

@@ -112,36 +112,36 @@ export class MCPServerConfig implements MCPServerConfigLike {
   static fromDict(name: string, raw: unknown): MCPServerConfig {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new MCPError("服务器配置必须是字典");
     const r = raw as Record<string, unknown>;
-    const transport = r.transport ?? "stdio";
+    const transport = r["transport"] ?? "stdio";
     if (transport !== "stdio" && transport !== "http") throw new MCPError("transport 必须是 stdio 或 http");
     let url: string | null = null;
     if (transport === "http") {
-      if (typeof r.url !== "string" || !r.url.trim()) throw new MCPError("http 传输须配 url");
+      if (typeof r["url"] !== "string" || !r["url"].trim()) throw new MCPError("http 传输须配 url");
       try {
-        const u = new URL(r.url.trim());
+        const u = new URL(r["url"].trim());
         if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("只支持 http/https");
       } catch { throw new MCPError("url 必须是 http:// 或 https:// 开头的地址"); }
-      url = r.url.trim();
+      url = r["url"].trim();
     }
-    const headers = r.headers ?? {};
+    const headers = r["headers"] ?? {};
     if (!headers || typeof headers !== "object" || Array.isArray(headers) ||
       Object.entries(headers as Record<string, unknown>).some(([k, v]) => typeof k !== "string" || typeof v !== "string" || !k.trim())) {
       throw new MCPError("headers 必须是字符串字典");
     }
-    const command = r.command ?? "";
+    const command = r["command"] ?? "";
     if (transport === "stdio") {
       if (typeof command !== "string" || !command.trim()) throw new MCPError("command 必须是非空字符串");
     } else if (typeof command !== "string") {
       throw new MCPError("command 必须是字符串");
     }
-    const args = r.args ?? [];
+    const args = r["args"] ?? [];
     if (!Array.isArray(args) || args.some((a) => typeof a !== "string")) throw new MCPError("args 必须是列表，且每一项必须是字符串");
-    const env = r.env ?? {};
+    const env = r["env"] ?? {};
     if (!env || typeof env !== "object" || Array.isArray(env) ||
       Object.entries(env as Record<string, unknown>).some(([k, v]) => typeof k !== "string" || typeof v !== "string" || !ENV_NAME_RE.test(k))) {
       throw new MCPError("env 的键和值必须是字符串，且键是合法环境变量名");
     }
-    const inheritEnv = r.inherit_env ?? [];
+    const inheritEnv = r["inherit_env"] ?? [];
     if (!Array.isArray(inheritEnv) || inheritEnv.some((k) => typeof k !== "string" || !ENV_NAME_RE.test(k))) {
       throw new MCPError("inherit_env 必须是合法环境变量名称列表");
     }
@@ -175,7 +175,7 @@ export interface ResolvedMcpSandbox {
 export function findOnPath(command: string, pathEnv?: string, platform: string = process.platform): string | null {
   if (isAbsolute(command)) return existsSync(command) ? command : null;
   if (command.includes("/") || (platform === "win32" && command.includes("\\"))) return null;
-  const pathValue = pathEnv ?? process.env.PATH ?? "";
+  const pathValue = pathEnv ?? process.env["PATH"] ?? "";
   const delimiter = platform === "win32" ? ";" : ":";
   const candidates = platform === "win32" ? [command, `${command}.exe`, `${command}.cmd`] : [command];
   for (const dir of pathValue.split(delimiter)) {
@@ -328,8 +328,8 @@ export interface MCPTransportLike {
  * 客户端原有行为一致。
  */
 export function extractToolText(result: Record<string, unknown>): string {
-  if (result.resultType === "input_required") {
-    const requests = result.inputRequests;
+  if (result["resultType"] === "input_required") {
+    const requests = result["inputRequests"];
     let detail = "";
     if (requests && typeof requests === "object" && !Array.isArray(requests) && Object.keys(requests).length) {
       detail = "（需要：" + Object.keys(requests).sort().join("、") + "）";
@@ -338,19 +338,19 @@ export function extractToolText(result: Record<string, unknown>): string {
     }
     throw new MCPError(`MCP 服务器要求补充输入后重试（多轮往返），Nyra 暂不支持${detail}`);
   }
-  const content = result.content ?? [];
+  const content = result["content"] ?? [];
   if (!Array.isArray(content)) throw new MCPError("MCP 工具响应格式无效：content 必须是列表");
   const texts: string[] = [];
   for (const item of content.slice(0, 100)) {
     if (!item || typeof item !== "object") throw new MCPError("MCP 工具响应格式无效：内容项必须是字典");
     const it = item as Record<string, unknown>;
-    if (it.type === "text") {
-      if (typeof it.text !== "string") throw new MCPError("MCP 工具响应格式无效：text 必须是字符串");
-      texts.push(it.text);
+    if (it["type"] === "text") {
+      if (typeof it["text"] !== "string") throw new MCPError("MCP 工具响应格式无效：text 必须是字符串");
+      texts.push(it["text"]);
     }
   }
   let output = texts.length ? texts.join("\n") : JSON.stringify(result);
-  if (result.isError) output = "错误：MCP 工具返回错误：\n" + output;
+  if (result["isError"]) output = "错误：MCP 工具返回错误：\n" + output;
   // 第 46 批：与内置工具统一 8000 字截断标注（选此口径，不另设 256KiB 硬顶）。
   if (output.length > MCP_TOOL_RESULT_MAX_CHARS) {
     output = output.slice(0, MCP_TOOL_RESULT_MAX_CHARS) + `\n……（MCP 工具结果过长，已截断，共 ${output.length} 字符）`;
@@ -365,21 +365,21 @@ function collectToolsPage(tools: McpTool[], rawTools: unknown): void {
     if (tools.length >= MCP_TOOLS_MAX) throw new MCPError(`MCP 工具总数超过上限 ${MCP_TOOLS_MAX}`);
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) throw new MCPError("MCP 工具格式无效：工具必须是字典");
     const t = tool as Record<string, unknown>;
-    if (typeof t.name !== "string" || !t.name || t.name.length > MCP_TOOL_NAME_MAX) {
+    if (typeof t["name"] !== "string" || !t["name"] || t["name"].length > MCP_TOOL_NAME_MAX) {
       throw new MCPError(`MCP 工具格式无效：name 必须是非空字符串且不超过 ${MCP_TOOL_NAME_MAX} 字`);
     }
-    const inputSchema = (t.inputSchema && typeof t.inputSchema === "object" && !Array.isArray(t.inputSchema)
-      ? t.inputSchema : { type: "object", properties: {} }) as Record<string, unknown>;
+    const inputSchema = (t["inputSchema"] && typeof t["inputSchema"] === "object" && !Array.isArray(t["inputSchema"])
+      ? t["inputSchema"] : { type: "object", properties: {} }) as Record<string, unknown>;
     let schemaBytes = 0;
     try { schemaBytes = Buffer.byteLength(JSON.stringify(inputSchema), "utf-8"); } catch {
-      throw new MCPError(`MCP 工具 ${t.name} 的 inputSchema 无法序列化`);
+      throw new MCPError(`MCP 工具 ${t["name"]} 的 inputSchema 无法序列化`);
     }
     if (schemaBytes > MCP_TOOL_SCHEMA_MAX_BYTES) {
-      throw new MCPError(`MCP 工具 ${t.name} 的 inputSchema 超过 ${MCP_TOOL_SCHEMA_MAX_BYTES} 字节上限`);
+      throw new MCPError(`MCP 工具 ${t["name"]} 的 inputSchema 超过 ${MCP_TOOL_SCHEMA_MAX_BYTES} 字节上限`);
     }
     tools.push({
-      name: t.name,
-      description: typeof t.description === "string" ? t.description.slice(0, MCP_TOOL_DESCRIPTION_MAX) : "",
+      name: t["name"],
+      description: typeof t["description"] === "string" ? t["description"].slice(0, MCP_TOOL_DESCRIPTION_MAX) : "",
       inputSchema,
     });
   }
@@ -401,7 +401,7 @@ function killMcpProcessTree(proc: ChildProcessWithoutNullStreams, signal: "SIGTE
       try { proc.kill(signal); } catch { /* ignore */ }
       return;
     }
-    const taskkill = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\taskkill.exe`;
+    const taskkill = `${process.env["SystemRoot"] ?? "C:\\Windows"}\\System32\\taskkill.exe`;
     try {
       const killer = spawn(taskkill, ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
       killer.on("error", () => { try { proc.kill(signal); } catch { /* ignore */ } });
@@ -630,15 +630,15 @@ export class MCPClient implements MCPTransportLike {
   }
 
   private dispatch(msg: Record<string, unknown>): void {
-    if (typeof msg.method === "string") {
+    if (typeof msg["method"] === "string") {
       // 服务器主动请求：最小客户端不支持，一律回 -32601。
-      if (msg.id !== undefined && this.process?.stdin.writable) {
-        this.writeMessage({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Nyra 不支持服务器主动请求的方法" } });
+      if (msg["id"] !== undefined && this.process?.stdin.writable) {
+        this.writeMessage({ jsonrpc: "2.0", id: msg["id"], error: { code: -32601, message: "Nyra 不支持服务器主动请求的方法" } });
       }
       return;
     }
-    if (msg.id === undefined) return;
-    const id = msg.id as number;
+    if (msg["id"] === undefined) return;
+    const id = msg["id"] as number;
     const p = this.pending.get(id);
     if (!p) {
       if (this.staleIds.has(id)) this.staleIds.delete(id);
@@ -646,19 +646,19 @@ export class MCPClient implements MCPTransportLike {
     }
     this.pending.delete(id);
     clearTimeout(p.timer);
-    if (msg.error !== undefined && msg.error !== null) {
-      const e = msg.error as Record<string, unknown>;
+    if (msg["error"] !== undefined && msg["error"] !== null) {
+      const e = msg["error"] as Record<string, unknown>;
       p.reject(new MCPRequestError(
-        `MCP 错误：${typeof e.message === "string" ? e.message : "服务器未提供错误说明"}`,
-        typeof e.code === "number" ? e.code : null, e.data ?? null,
+        `MCP 错误：${typeof e["message"] === "string" ? e["message"] : "服务器未提供错误说明"}`,
+        typeof e["code"] === "number" ? e["code"] : null, e["data"] ?? null,
       ));
       return;
     }
-    if (msg.result === undefined || msg.result === null || typeof msg.result !== "object") {
+    if (msg["result"] === undefined || msg["result"] === null || typeof msg["result"] !== "object") {
       p.reject(new MCPError("MCP 响应格式无效：缺少 result"));
       return;
     }
-    p.resolve(msg.result as Record<string, unknown>);
+    p.resolve(msg["result"] as Record<string, unknown>);
   }
 
   private writeMessage(msg: Record<string, unknown>): void {
@@ -726,8 +726,8 @@ export class MCPClient implements MCPTransportLike {
   private async sendRequestOnce(method: string, params: Record<string, unknown> = {}, meta?: Record<string, unknown> | null, timeout?: number): Promise<Record<string, unknown>> {
     const id = this.nextId++;
     const body: Record<string, unknown> = { ...params };
-    if (meta !== undefined && meta !== null) body._meta = meta;
-    else if (this.era === "modern") body._meta = this.modernMeta(this.negotiatedVersion ?? LATEST_PROTOCOL_VERSION);
+    if (meta !== undefined && meta !== null) body["_meta"] = meta;
+    else if (this.era === "modern") body["_meta"] = this.modernMeta(this.negotiatedVersion ?? LATEST_PROTOCOL_VERSION);
     const deadline = (timeout ?? this.timeout) * 1000;
     // 发送时快照传输计数：超时后据此判断这段时间内服务器到底回了
     // 什么（没回 / 回了但解析失败 / 回了但 id 对不上），而不是只报
@@ -784,14 +784,14 @@ export class MCPClient implements MCPTransportLike {
 
   private pickModernVersion(data: unknown): string | null {
     if (!data || typeof data !== "object") return null;
-    const supported = (data as Record<string, unknown>).supported;
+    const supported = (data as Record<string, unknown>)["supported"];
     if (!Array.isArray(supported)) return null;
     for (const v of MODERN_PROTOCOL_VERSIONS) if (supported.includes(v)) return v;
     return null;
   }
 
   private useModern(result: Record<string, unknown>, requested: string): void {
-    const supported = result.supportedVersions;
+    const supported = result["supportedVersions"];
     if (!Array.isArray(supported) || !supported.length) throw new MCPError("MCP 发现结果格式无效：supportedVersions 必须是列表");
     let version: string | null = null;
     if (supported.includes(requested)) version = requested;
@@ -799,7 +799,7 @@ export class MCPClient implements MCPTransportLike {
     if (!version) throw new MCPError("MCP 服务器不支持任何 Nyra 能用的现代协议版本：" + supported.map(String).join("、"));
     this.negotiatedVersion = version;
     this.era = "modern";
-    const meta = result._meta;
+    const meta = result["_meta"];
     if (meta && typeof meta === "object") {
       const info = (meta as Record<string, unknown>)[META_SERVER_INFO];
       if (info && typeof info === "object") this.serverInfo = info as Record<string, unknown>;
@@ -812,7 +812,7 @@ export class MCPClient implements MCPTransportLike {
       capabilities: {},
       clientInfo: { name: "Nyra", version: CLIENT_VERSION },
     });
-    const serverVersion = result.protocolVersion;
+    const serverVersion = result["protocolVersion"];
     if (typeof serverVersion === "string" && !LEGACY_PROTOCOL_VERSIONS.includes(serverVersion)) {
       // 旧版握手回的版本不在支持列表里：仍按旧版走，但记下协商版本。
       this.negotiatedVersion = serverVersion;
@@ -820,7 +820,7 @@ export class MCPClient implements MCPTransportLike {
       this.negotiatedVersion = typeof serverVersion === "string" ? serverVersion : LEGACY_HANDSHAKE_VERSION;
     }
     this.era = "legacy";
-    const info = result.serverInfo;
+    const info = result["serverInfo"];
     if (info && typeof info === "object") this.serverInfo = info as Record<string, unknown>;
     this.sendNotification("notifications/initialized");
   }
@@ -904,10 +904,10 @@ export class MCPClient implements MCPTransportLike {
     for (let page = 0; ; page++) {
       if (page >= MCP_TOOLS_MAX_PAGES) throw new MCPError(`MCP tools/list 页数超过上限 ${MCP_TOOLS_MAX_PAGES}`);
       const params: Record<string, unknown> = {};
-      if (cursor !== null) params.cursor = cursor;
+      if (cursor !== null) params["cursor"] = cursor;
       const result = await this.sendRequest("tools/list", params);
-      collectToolsPage(tools, result.tools);
-      const next = result.nextCursor;
+      collectToolsPage(tools, result["tools"]);
+      const next = result["nextCursor"];
       if (typeof next !== "string" || !next) break;
       cursor = next;
     }
@@ -1104,11 +1104,11 @@ export class MCPHttpClient implements MCPTransportLike {
     // 平时是协商好的版本）；旧版握手期没 _meta，也不发这个头。
     let protocolVersion: string | undefined;
     if (meta !== undefined && meta !== null) {
-      body._meta = meta;
+      body["_meta"] = meta;
       const v = meta[META_PROTOCOL_VERSION];
       if (typeof v === "string") protocolVersion = v;
     } else if (this.era === "modern") {
-      body._meta = buildModernMeta(this.negotiatedVersion ?? LATEST_PROTOCOL_VERSION);
+      body["_meta"] = buildModernMeta(this.negotiatedVersion ?? LATEST_PROTOCOL_VERSION);
       protocolVersion = this.negotiatedVersion ?? LATEST_PROTOCOL_VERSION;
     }
     const raw = await this.postJsonRpc({ jsonrpc: "2.0", id, method, params: body }, timeout, protocolVersion);
@@ -1116,8 +1116,8 @@ export class MCPHttpClient implements MCPTransportLike {
     if (msg === null) throw new MCPError(`MCP HTTP 服务器未回应该请求：${method}（id ${id}）`);
     if (msg.error && typeof msg.error === "object") {
       const e = msg.error as Record<string, unknown>;
-      const code = typeof e.code === "number" ? e.code : -32603;
-      throw new MCPRequestError(typeof e.message === "string" ? e.message : "MCP 服务器返回错误", code, e.data);
+      const code = typeof e["code"] === "number" ? e["code"] : -32603;
+      throw new MCPRequestError(typeof e["message"] === "string" ? e["message"] : "MCP 服务器返回错误", code, e["data"]);
     }
     const result = msg.result;
     if (!result || typeof result !== "object" || Array.isArray(result)) {
@@ -1130,13 +1130,13 @@ export class MCPHttpClient implements MCPTransportLike {
   private pickResponse(raw: unknown, id: number): { error?: unknown; result?: unknown } | null {
     if (Array.isArray(raw)) {
       for (const m of raw) {
-        if (m && typeof m === "object" && (m as Record<string, unknown>).id === id) {
+        if (m && typeof m === "object" && (m as Record<string, unknown>)["id"] === id) {
           return m as { error?: unknown; result?: unknown };
         }
       }
       return null;
     }
-    if (raw && typeof raw === "object" && (raw as Record<string, unknown>).id === id) {
+    if (raw && typeof raw === "object" && (raw as Record<string, unknown>)["id"] === id) {
       return raw as { error?: unknown; result?: unknown };
     }
     return null;
@@ -1150,14 +1150,14 @@ export class MCPHttpClient implements MCPTransportLike {
 
   private pickModernVersion(data: unknown): string | null {
     if (!data || typeof data !== "object") return null;
-    const supported = (data as Record<string, unknown>).supported;
+    const supported = (data as Record<string, unknown>)["supported"];
     if (!Array.isArray(supported)) return null;
     for (const v of MODERN_PROTOCOL_VERSIONS) if (supported.includes(v)) return v;
     return null;
   }
 
   private useModern(result: Record<string, unknown>, requested: string): void {
-    const supported = result.supportedVersions;
+    const supported = result["supportedVersions"];
     if (!Array.isArray(supported) || !supported.length) throw new MCPError("MCP 发现结果格式无效：supportedVersions 必须是列表");
     let version: string | null = null;
     if (supported.includes(requested)) version = requested;
@@ -1165,7 +1165,7 @@ export class MCPHttpClient implements MCPTransportLike {
     if (!version) throw new MCPError("MCP 服务器不支持任何 Nyra 能用的现代协议版本：" + supported.map(String).join("、"));
     this.negotiatedVersion = version;
     this.era = "modern";
-    const meta = result._meta;
+    const meta = result["_meta"];
     if (meta && typeof meta === "object") {
       const info = (meta as Record<string, unknown>)[META_SERVER_INFO];
       if (info && typeof info === "object") this.serverInfo = info as Record<string, unknown>;
@@ -1178,14 +1178,14 @@ export class MCPHttpClient implements MCPTransportLike {
       capabilities: {},
       clientInfo: { name: "Nyra", version: CLIENT_VERSION },
     });
-    const serverVersion = result.protocolVersion;
+    const serverVersion = result["protocolVersion"];
     if (typeof serverVersion === "string" && !LEGACY_PROTOCOL_VERSIONS.includes(serverVersion)) {
       this.negotiatedVersion = serverVersion;
     } else {
       this.negotiatedVersion = typeof serverVersion === "string" ? serverVersion : LEGACY_HANDSHAKE_VERSION;
     }
     this.era = "legacy";
-    const info = result.serverInfo;
+    const info = result["serverInfo"];
     if (info && typeof info === "object") this.serverInfo = info as Record<string, unknown>;
     await this.sendNotification("notifications/initialized");
   }
@@ -1224,10 +1224,10 @@ export class MCPHttpClient implements MCPTransportLike {
     for (let page = 0; ; page++) {
       if (page >= MCP_TOOLS_MAX_PAGES) throw new MCPError(`MCP tools/list 页数超过上限 ${MCP_TOOLS_MAX_PAGES}`);
       const params: Record<string, unknown> = {};
-      if (cursor !== null) params.cursor = cursor;
+      if (cursor !== null) params["cursor"] = cursor;
       const result = await this.sendRequest("tools/list", params);
-      collectToolsPage(tools, result.tools);
-      const next = result.nextCursor;
+      collectToolsPage(tools, result["tools"]);
+      const next = result["nextCursor"];
       if (typeof next !== "string" || !next) break;
       cursor = next;
     }
@@ -1250,19 +1250,19 @@ export class MCPHttpClient implements MCPTransportLike {
 
 export function loadMcpServers(config: Record<string, unknown>): Record<string, MCPServerConfig> {
   const servers: Record<string, MCPServerConfig> = {};
-  let presetNames = (config as Record<string, unknown>).mcp_presets;
+  let presetNames = (config as Record<string, unknown>)["mcp_presets"];
   if (!Array.isArray(presetNames) || !presetNames.every((n) => typeof n === "string")) {
     if (presetNames !== undefined) process.stderr.write("mcp_presets 应为预置名列表，已忽略并使用默认预置\n");
     presetNames = [...DEFAULT_MCP_PRESETS];
   }
-  const presetArgs = ((config as Record<string, unknown>).mcp_preset_args ?? {}) as Record<string, unknown>;
+  const presetArgs = ((config as Record<string, unknown>)["mcp_preset_args"] ?? {}) as Record<string, unknown>;
   for (const name of presetNames as string[]) {
     const [raw, reason] = resolvePreset(name, presetArgs);
     if (raw === null) { process.stderr.write(reason + "\n"); continue; }
     try { servers[name] = MCPServerConfig.fromDict(name, raw); }
     catch (err) { process.stderr.write(`跳过无效 MCP 预置 ${name}: ${err instanceof Error ? err.message : String(err)}\n`); }
   }
-  const rawServers = (config as Record<string, unknown>).mcp_servers;
+  const rawServers = (config as Record<string, unknown>)["mcp_servers"];
   if (rawServers && typeof rawServers === "object" && !Array.isArray(rawServers)) {
     for (const [name, raw] of Object.entries(rawServers as Record<string, unknown>)) {
       try { servers[name] = MCPServerConfig.fromDict(name, raw); }
@@ -1412,7 +1412,7 @@ export async function buildMcpManager(
   if (mode !== "auto" && mode !== "full") return null;
   if (mode === "auto" && !interactive) return null;
   const config = opts.config ?? {};
-  if (!config.mcp_enabled) return null;
+  if (!config["mcp_enabled"]) return null;
   const servers = loadMcpServers(config);
   if (!Object.keys(servers).length) return null;
   let approved = servers;
@@ -1467,8 +1467,8 @@ export interface McpServerConfig {
 }
 
 export function mcpServerConfig(config: Record<string, unknown>): McpServerConfig {
-  const raw = (config.mcp_server ?? {}) as Record<string, unknown>;
-  return { enabled: raw.enabled === true, allow_writes: raw.allow_writes === true };
+  const raw = (config["mcp_server"] ?? {}) as Record<string, unknown>;
+  return { enabled: raw["enabled"] === true, allow_writes: raw["allow_writes"] === true };
 }
 
 /** 对外 MCP 服务的写操作对应的虚拟敏感动作（与 DEFAULT_REVIEWED_TOOLS 同名）。 */
@@ -1548,12 +1548,12 @@ export async function reviewMcpServerAction(opts: {
       source: "unavailable",
     };
   }
-  const reviewer = (opts.config.reviewer ?? {}) as Record<string, unknown>;
+  const reviewer = (opts.config["reviewer"] ?? {}) as Record<string, unknown>;
   const merged: Record<string, unknown> = {
     ...opts.config,
     reviewer: {
       ...reviewer,
-      tools: [...new Set([...(Array.isArray(reviewer.tools) ? (reviewer.tools as string[]) : []), opts.action])],
+      tools: [...new Set([...(Array.isArray(reviewer["tools"]) ? (reviewer["tools"] as string[]) : []), opts.action])],
     },
   };
   const runner = opts.runner !== undefined ? opts.runner : buildReviewerRunner(opts.config, opts.home);
@@ -1679,27 +1679,27 @@ export async function defaultAnswerRunner(question: string, opts: { home: string
   // （此前 runOne 不接、硬顶对 answer 不生效）；没配单价时严格模式
   // 可能暂停，与 CLI 同口径。分层上限不接（无 soul agent id，
   // 硬编码 default 会串账）。
-  const maxCostUsd = typeof opts.config.max_cost_usd === "number" &&
-    Number.isFinite(opts.config.max_cost_usd) && opts.config.max_cost_usd > 0
-    ? opts.config.max_cost_usd : null;
+  const maxCostUsd = typeof opts.config["max_cost_usd"] === "number" &&
+    Number.isFinite(opts.config["max_cost_usd"]) && opts.config["max_cost_usd"] > 0
+    ? opts.config["max_cost_usd"] : null;
   try {
     const [final, output] = await runOne(state, {
       store, provider, config: opts.config, home: opts.home, quietInbox: true,
       disabledTools: PEER_PRIVATE_READ_TOOLS,
       maxCostUsd,
-      pricing: resolvePricing(opts.config.pricing, provider.model),
+      pricing: resolvePricing(opts.config["pricing"], provider.model),
     });
     // 第 71 批：用量从 run 的 usage_summary 取（成功/等待审批都走这里；
     // 摘要缺失回 null，调用方不记账、不编数）。
-    return { text: output, runId: state.run_id, usage: answerUsageFromSummary(final.usage_summary, provider.model ?? null) };
+    return { text: output, runId: state.run_id, usage: answerUsageFromSummary(final["usage_summary"], provider.model ?? null) };
   } catch (err) {
     // 第 71 批：失败也可能已花了 token——RunRecorder 失败收尾同样写
     // usage_summary，读回来挂到错误上，调用方记账后照常抛错。读不到
     // 就不挂（闸满未跑、摘要未写时用量为零/未知，不编数）。
     try {
-      const usage = answerUsageFromSummary(store.load(state.run_id).usage_summary, provider.model ?? null);
+      const usage = answerUsageFromSummary(store.load(state.run_id)["usage_summary"], provider.model ?? null);
       if (usage && err && typeof err === "object") {
-        (err as Record<string, unknown>).answerUsage = usage;
+        (err as Record<string, unknown>)["answerUsage"] = usage;
       }
     } catch { /* 用量读回失败不掩盖原始错误 */ }
     throw err;
@@ -1768,13 +1768,13 @@ export class NyraMcpServer {
       args_hash: mcpArgsHash(fields.args),
       ok: fields.ok,
     };
-    if (fields.reviewer_decision) eventFields.reviewer_decision = fields.reviewer_decision;
-    if (fields.run_id) eventFields.run_id = fields.run_id;
-    if (fields.error) eventFields.error = fields.error.slice(0, 300);
-    if (fields.budget_tier) eventFields.budget_tier = fields.budget_tier;
-    if (fields.budget_scope) eventFields.budget_scope = fields.budget_scope;
-    if (fields.budget_used !== undefined) eventFields.budget_used = fields.budget_used;
-    if (fields.budget_limit !== undefined) eventFields.budget_limit = fields.budget_limit;
+    if (fields.reviewer_decision) eventFields["reviewer_decision"] = fields.reviewer_decision;
+    if (fields.run_id) eventFields["run_id"] = fields.run_id;
+    if (fields.error) eventFields["error"] = fields.error.slice(0, 300);
+    if (fields.budget_tier) eventFields["budget_tier"] = fields.budget_tier;
+    if (fields.budget_scope) eventFields["budget_scope"] = fields.budget_scope;
+    if (fields.budget_used !== undefined) eventFields["budget_used"] = fields.budget_used;
+    if (fields.budget_limit !== undefined) eventFields["budget_limit"] = fields.budget_limit;
     try { this.appendRunEvent("mcp_server_call", eventFields); } catch { /* 证据写失败不破坏调用 */ }
     try { appendMcpServerAudit(this.ctx.home, eventFields); } catch { /* 审计写失败不破坏调用 */ }
   }
@@ -1807,7 +1807,7 @@ export class NyraMcpServer {
   private doInitialize(params: unknown): Record<string, unknown> {
     let version = LATEST_PROTOCOL_VERSION;
     if (params && typeof params === "object" && !Array.isArray(params)) {
-      const asked = (params as Record<string, unknown>).protocolVersion;
+      const asked = (params as Record<string, unknown>)["protocolVersion"];
       if (typeof asked === "string" && (MODERN_PROTOCOL_VERSIONS.includes(asked) || LEGACY_PROTOCOL_VERSIONS.includes(asked))) {
         version = asked;
       }
@@ -1877,21 +1877,21 @@ export class NyraMcpServer {
   }
 
   private doSearchMemory(args: Record<string, unknown>): string {
-    const query = args.query;
+    const query = args["query"];
     if (typeof query !== "string" || !query.trim()) throw new McpProtocolError(-32602, "search_memory 须给 query（非空字符串）");
     if (query.length > 2000) throw new McpProtocolError(-32602, "search_memory 的 query 最多 2000 字");
-    const limit = parseMcpLimit(args.limit, 5, 20, "search_memory");
+    const limit = parseMcpLimit(args["limit"], 5, 20, "search_memory");
     const hits = searchMemoryEntries(this.memoryPath(), query.trim(), { limit, home: this.ctx.home });
     if (!hits.length) return "未找到相关记忆。";
     return formatMemorySearchResults(hits);
   }
 
   private doQueryEvidence(args: Record<string, unknown>): string {
-    const runId = args.run_id;
+    const runId = args["run_id"];
     if (typeof runId !== "string" || !/^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/.test(runId)) {
       throw new McpProtocolError(-32602, "query_evidence 须给 run_id（格式如 20261120-120000-abcdef）");
     }
-    const limit = parseMcpLimit(args.limit, 20, 100, "query_evidence");
+    const limit = parseMcpLimit(args["limit"], 20, 100, "query_evidence");
     let events: Record<string, unknown>[] = [];
     for (const dir of ["runs", "tasks"]) {
       try {
@@ -1902,8 +1902,8 @@ export class NyraMcpServer {
     if (!events.length) return `未找到运行 ${runId} 的事件（可能不存在或尚未记录）。`;
     const tail = events.slice(-limit);
     const lines = tail.map((ev) => {
-      const at = typeof ev.at === "string" ? ev.at : "";
-      const type = typeof ev.type === "string" ? ev.type : "event";
+      const at = typeof ev["at"] === "string" ? ev["at"] : "";
+      const type = typeof ev["type"] === "string" ? ev["type"] : "event";
       const rest = Object.entries(ev).filter(([k]) => k !== "at" && k !== "type")
         .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(" ");
       return `${at} ${type}${rest ? " " + rest : ""}`;
@@ -1912,7 +1912,7 @@ export class NyraMcpServer {
   }
 
   private async doAddMemory(args: Record<string, unknown>, caller: string, callerClass?: McpAnswerTier): Promise<{ text: string; reviewerDecision: string; budgetError?: McpAnswerBudgetError }> {
-    const text = args.text;
+    const text = args["text"];
     if (typeof text !== "string" || !text.trim()) throw new McpProtocolError(-32602, "add_memory 须给 text（非空字符串）");
     if (text.length > 2000) throw new McpProtocolError(-32602, "add_memory 的 text 最多 2000 字");
     const budgetError = this.admitWrite("add_memory", caller, callerClass);
@@ -1929,7 +1929,7 @@ export class NyraMcpServer {
   }
 
   private async doForgetSession(args: Record<string, unknown>, caller: string, callerClass?: McpAnswerTier): Promise<{ text: string; reviewerDecision: string; budgetError?: McpAnswerBudgetError }> {
-    const sessionId = args.session_id;
+    const sessionId = args["session_id"];
     if (typeof sessionId !== "string" || !sessionId.trim()) throw new McpProtocolError(-32602, "forget_session 须给 session_id（非空字符串）");
     if (sessionId.length > 128) throw new McpProtocolError(-32602, "forget_session 的 session_id 最多 128 字");
     const budgetError = this.admitWrite("forget_session", caller, callerClass);
@@ -1947,12 +1947,12 @@ export class NyraMcpServer {
   }
 
   private async doDispatchTask(args: Record<string, unknown>, caller: string, callerClass?: McpAnswerTier): Promise<{ text: string; reviewerDecision: string; runId: string; budgetError?: McpAnswerBudgetError; queueFull?: boolean }> {
-    const task = args.task;
+    const task = args["task"];
     if (typeof task !== "string" || !task.trim()) throw new McpProtocolError(-32602, "dispatch_task 须给 task（非空字符串）");
     // 第 52 批 C 区：task 进队列前要加不可信围栏，7600 字给围栏与
     // 确定性说明留出余量（addTask 上限 8000）。
     if (task.length > 7600) throw new McpProtocolError(-32602, "dispatch_task 的 task 最多 7600 字");
-    const modeRaw = args.mode ?? "readonly";
+    const modeRaw = args["mode"] ?? "readonly";
     if (modeRaw !== "readonly" && modeRaw !== "auto") throw new McpProtocolError(-32602, "dispatch_task 的 mode 只能是 readonly 或 auto");
     // 第 71 批：队列已满在预算/审查前拒绝，不花 token、不计数。
     const queueFullText = this.dispatchQueueFullText(false);
@@ -1992,7 +1992,7 @@ export class NyraMcpServer {
   private async doAnswerQuestion(
     args: Record<string, unknown>, caller: string, callerClass?: McpAnswerTier,
   ): Promise<{ text: string; runId: string; budgetError?: McpAnswerBudgetError }> {
-    const question = args.question;
+    const question = args["question"];
     if (typeof question !== "string" || !question.trim()) throw new McpProtocolError(-32602, "answer_question 须给 question（非空字符串）");
     if (question.length > 2000) throw new McpProtocolError(-32602, "answer_question 的 question 最多 2000 字");
     // 第 70 批预算闸：参数校验后、runner 前准入计数；超限回
@@ -2045,8 +2045,8 @@ export class NyraMcpServer {
       return { status: 200, body: this.errorResponse(null, -32600, "Invalid Request：请求体必须是 JSON-RPC 对象") };
     }
     const msg = body as Record<string, unknown>;
-    const id = (typeof msg.id === "string" || typeof msg.id === "number") ? msg.id : null;
-    const method = msg.method;
+    const id = (typeof msg["id"] === "string" || typeof msg["id"] === "number") ? msg["id"] : null;
+    const method = msg["method"];
     if (typeof method !== "string" || !method) {
       return { status: 200, body: this.errorResponse(id, -32600, "Invalid Request：缺少 method") };
     }
@@ -2057,7 +2057,7 @@ export class NyraMcpServer {
       }
       return { status: 202, body: null };
     }
-    const params = msg.params ?? {};
+    const params = msg["params"] ?? {};
     // 第 46 批：params 深度 ≤32，执行前查（recordCall 的 stableStringify
     // 也在执行后，深度超限必须在那之前拦下；审计只记错误不记参数指纹）。
     if (mcpParamsDepth(params) > MCP_PARAMS_MAX_DEPTH) {
@@ -2070,7 +2070,7 @@ export class NyraMcpServer {
     // 不做版本检查（discover 本就是探版本的口子）。
     if (method !== "server/discover" && method !== "initialize" && method !== "ping") {
       const meta = params && typeof params === "object" && !Array.isArray(params)
-        ? (params as Record<string, unknown>)._meta : undefined;
+        ? (params as Record<string, unknown>)["_meta"] : undefined;
       const asked = meta && typeof meta === "object"
         ? (meta as Record<string, unknown>)[META_PROTOCOL_VERSION] : undefined;
       if (typeof asked === "string" && !MODERN_PROTOCOL_VERSIONS.includes(asked)) {
@@ -2097,7 +2097,7 @@ export class NyraMcpServer {
         if (!params || typeof params !== "object" || Array.isArray(params)) {
           throw new McpProtocolError(-32602, "tools/call 的 params 必须是字典（含 name 与 arguments）");
         }
-        const name = (params as Record<string, unknown>).name;
+        const name = (params as Record<string, unknown>)["name"];
         if (typeof name !== "string" || !name) throw new McpProtocolError(-32602, "tools/call 须给 name（字符串）");
         // 第 69/77 批 fail-closed：受限调用方（grant）点名白名单外
         // 的工具直接拒绝——写工具、scope 外只读工具、未知工具名
@@ -2109,7 +2109,7 @@ export class NyraMcpServer {
           if (restricted) throw new McpProtocolError(-32602, `该授权只能调用只读工具：${name} 已拒绝`);
           throw new McpProtocolError(-32602, `未知工具：${name}`);
         }
-        const args = (params as Record<string, unknown>).arguments;
+        const args = (params as Record<string, unknown>)["arguments"];
         // 第 46 批：arguments 给了就必须是对象，错型报错不静默 {}；
         // 完全没给按无参处理（必填校验随后会报缺参）。
         if (args !== undefined && (!args || typeof args !== "object" || Array.isArray(args))) {

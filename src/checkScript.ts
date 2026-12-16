@@ -128,6 +128,9 @@ function missingBinaryResult(argv: string[]): SpawnResult {
  * ——heartbeat.ts 的 runHeartbeat 与 check-script run 子命令都是同步
  * 链（不在本批清单）；async 版 runCheckScriptAsync 已备好，heartbeat
  * 改 async 时直接换。超时/单流上限 1MiB/环境白名单两版逐项对齐。
+ * 第 78 批复核：两版判定等价有守卫测试（test-batch78-mcp-lockfile）钉住；生产切换只剩 heartbeat.ts 两处调用点
+ * （runHeartbeat 内与 check-script run 子命令）连同 runHeartbeat
+ * 的同步调用方一起改 async，本批清单不含 heartbeat.ts，未切。
  */
 function defaultSpawn(argv: string[], cwd: string, timeoutMs: number): SpawnResult {
   const bin = resolveCheckBinary(argv[0]!);

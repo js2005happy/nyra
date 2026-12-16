@@ -79,37 +79,37 @@ function isInt(v: unknown): v is number {
 export function validateSnapshot(input: unknown): SnapshotValidation {
   const errors: string[] = [];
   if (!isRecord(input)) return { ok: false, errors: ["快照不是对象"] };
-  if (input.schema_version !== 1) errors.push("schema_version 必须是 1");
-  if (!isRecord(input.app)) {
+  if (input["schema_version"] !== 1) errors.push("schema_version 必须是 1");
+  if (!isRecord(input["app"])) {
     errors.push("app 缺失");
   } else {
-    if (typeof input.app.package !== "string" || input.app.package.length === 0 || input.app.package.length > 200) errors.push("app.package 非法");
-    if (typeof input.app.name !== "string" || input.app.name.length > 200) errors.push("app.name 非法");
+    if (typeof input["app"]["package"] !== "string" || input["app"]["package"].length === 0 || input["app"]["package"].length > 200) errors.push("app.package 非法");
+    if (typeof input["app"]["name"] !== "string" || input["app"]["name"].length > 200) errors.push("app.name 非法");
   }
-  if (input.display !== "main" && input.display !== "background") errors.push("display 必须是 main 或 background");
-  if (!isInt(input.screenWidth) || (input.screenWidth as number) <= 0 || (input.screenWidth as number) > 10000) errors.push("screenWidth 非法");
-  if (!isInt(input.screenHeight) || (input.screenHeight as number) <= 0 || (input.screenHeight as number) > 10000) errors.push("screenHeight 非法");
-  if (typeof input.at !== "string" || !Number.isFinite(Date.parse(input.at))) errors.push("at 不是合法时间");
-  if (input.screenshotSha256 !== null && (typeof input.screenshotSha256 !== "string" || !/^[0-9a-f]{64}$/.test(input.screenshotSha256))) {
+  if (input["display"] !== "main" && input["display"] !== "background") errors.push("display 必须是 main 或 background");
+  if (!isInt(input["screenWidth"]) || (input["screenWidth"] as number) <= 0 || (input["screenWidth"] as number) > 10000) errors.push("screenWidth 非法");
+  if (!isInt(input["screenHeight"]) || (input["screenHeight"] as number) <= 0 || (input["screenHeight"] as number) > 10000) errors.push("screenHeight 非法");
+  if (typeof input["at"] !== "string" || !Number.isFinite(Date.parse(input["at"]))) errors.push("at 不是合法时间");
+  if (input["screenshotSha256"] !== null && (typeof input["screenshotSha256"] !== "string" || !/^[0-9a-f]{64}$/.test(input["screenshotSha256"]))) {
     errors.push("screenshotSha256 必须是 null 或 64 位十六进制");
   }
-  if (!Array.isArray(input.elements)) {
+  if (!Array.isArray(input["elements"])) {
     errors.push("elements 不是数组");
   } else {
-    if (input.elements.length > MAX_ELEMENTS_PER_SCREEN) errors.push(`elements 超过 ${MAX_ELEMENTS_PER_SCREEN} 个`);
-    const w = typeof input.screenWidth === "number" ? input.screenWidth : 0;
-    const h = typeof input.screenHeight === "number" ? input.screenHeight : 0;
-    input.elements.forEach((el, i) => {
+    if (input["elements"].length > MAX_ELEMENTS_PER_SCREEN) errors.push(`elements 超过 ${MAX_ELEMENTS_PER_SCREEN} 个`);
+    const w = typeof input["screenWidth"] === "number" ? input["screenWidth"] : 0;
+    const h = typeof input["screenHeight"] === "number" ? input["screenHeight"] : 0;
+    input["elements"].forEach((el, i) => {
       if (!isRecord(el)) { errors.push(`elements[${i}] 不是对象`); return; }
-      if (typeof el.id !== "string" || el.id.length === 0 || el.id.length > 100) errors.push(`elements[${i}].id 非法`);
-      if (typeof el.text !== "string" || el.text.length > MAX_TEXT_LEN) errors.push(`elements[${i}].text 非法`);
-      if (typeof el.clickable !== "boolean") errors.push(`elements[${i}].clickable 非法`);
-      if (!PHONE_ELEMENT_KINDS.includes(el.kind as PhoneElementKind)) errors.push(`elements[${i}].kind 非法`);
-      if (!isRecord(el.bounds)) { errors.push(`elements[${i}].bounds 缺失`); return; }
-      const b = el.bounds as Record<string, unknown>;
-      if (!isInt(b.left) || !isInt(b.top) || !isInt(b.right) || !isInt(b.bottom)) {
+      if (typeof el["id"] !== "string" || el["id"].length === 0 || el["id"].length > 100) errors.push(`elements[${i}].id 非法`);
+      if (typeof el["text"] !== "string" || el["text"].length > MAX_TEXT_LEN) errors.push(`elements[${i}].text 非法`);
+      if (typeof el["clickable"] !== "boolean") errors.push(`elements[${i}].clickable 非法`);
+      if (!PHONE_ELEMENT_KINDS.includes(el["kind"] as PhoneElementKind)) errors.push(`elements[${i}].kind 非法`);
+      if (!isRecord(el["bounds"])) { errors.push(`elements[${i}].bounds 缺失`); return; }
+      const b = el["bounds"] as Record<string, unknown>;
+      if (!isInt(b["left"]) || !isInt(b["top"]) || !isInt(b["right"]) || !isInt(b["bottom"])) {
         errors.push(`elements[${i}].bounds 不是整数`);
-      } else if ((b.left as number) < 0 || (b.top as number) < 0 || (b.right as number) <= (b.left as number) || (b.bottom as number) <= (b.top as number) || (b.right as number) > w || (b.bottom as number) > h) {
+      } else if ((b["left"] as number) < 0 || (b["top"] as number) < 0 || (b["right"] as number) <= (b["left"] as number) || (b["bottom"] as number) <= (b["top"] as number) || (b["right"] as number) > w || (b["bottom"] as number) > h) {
         errors.push(`elements[${i}].bounds 超出屏幕`);
       }
     });
@@ -144,28 +144,28 @@ export type ActionValidation =
 export function validateActionIntent(input: unknown): ActionValidation {
   const errors: string[] = [];
   if (!isRecord(input)) return { ok: false, errors: ["动作不是对象"] };
-  if (typeof input.action_id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(input.action_id)) errors.push("action_id 非法（只许字母/数字/_/-，1–100 字符）");
-  if (!PHONE_ACTION_KINDS.includes(input.kind as PhoneActionKind)) errors.push("kind 非法");
-  if (typeof input.app !== "string" || input.app.length === 0 || input.app.length > 200) errors.push("app 非法");
-  const kind = input.kind as PhoneActionKind;
+  if (typeof input["action_id"] !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(input["action_id"])) errors.push("action_id 非法（只许字母/数字/_/-，1–100 字符）");
+  if (!PHONE_ACTION_KINDS.includes(input["kind"] as PhoneActionKind)) errors.push("kind 非法");
+  if (typeof input["app"] !== "string" || input["app"].length === 0 || input["app"].length > 200) errors.push("app 非法");
+  const kind = input["kind"] as PhoneActionKind;
   if (kind === "tap") {
-    if (!isRecord(input.target)) {
+    if (!isRecord(input["target"])) {
       errors.push("tap 须给 target（元素 id 或坐标）");
-    } else if (typeof input.target.element_id === "string") {
-      if (input.target.element_id.length === 0 || input.target.element_id.length > 100) errors.push("target.element_id 非法");
-    } else if (isInt(input.target.x) && isInt(input.target.y)) {
-      if ((input.target.x as number) < 0 || (input.target.y as number) < 0) errors.push("target 坐标不能为负");
+    } else if (typeof input["target"]["element_id"] === "string") {
+      if (input["target"]["element_id"].length === 0 || input["target"]["element_id"].length > 100) errors.push("target.element_id 非法");
+    } else if (isInt(input["target"]["x"]) && isInt(input["target"]["y"])) {
+      if ((input["target"]["x"] as number) < 0 || (input["target"]["y"] as number) < 0) errors.push("target 坐标不能为负");
     } else {
       errors.push("target 须是元素 id 或坐标");
     }
   }
   if (kind === "type") {
-    if (!isInt(input.textLength) || (input.textLength as number) < 0) errors.push("type 须给 textLength（≥0 的整数）");
+    if (!isInt(input["textLength"]) || (input["textLength"] as number) < 0) errors.push("type 须给 textLength（≥0 的整数）");
     // 原文不进协议：调用方传了 text 字段就拒绝，不静默丢掉。
-    if (typeof input.text === "string") errors.push("type 动作不带原文，只记长度（textLength）");
+    if (typeof input["text"] === "string") errors.push("type 动作不带原文，只记长度（textLength）");
   }
-  if (kind === "key" && !PHONE_KEYS.includes(input.key as string)) errors.push("key 非法");
-  if (kind === "swipe" && !SWIPE_DIRECTIONS.includes(input.direction as string)) errors.push("direction 非法");
+  if (kind === "key" && !PHONE_KEYS.includes(input["key"] as string)) errors.push("key 非法");
+  if (kind === "swipe" && !SWIPE_DIRECTIONS.includes(input["direction"] as string)) errors.push("direction 非法");
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, intent: input as unknown as PhoneActionIntent };
 }
@@ -267,11 +267,11 @@ export function buildPhoneEnvelope(type: PhoneEnvelopeType, payload: Record<stri
 export function validatePhoneEnvelope(input: unknown): { ok: true; envelope: PhoneEnvelope } | { ok: false; errors: string[] } {
   if (!isRecord(input)) return { ok: false, errors: ["信封不是对象"] };
   const errors: string[] = [];
-  if (input.schema_version !== 1) errors.push("schema_version 必须是 1");
-  if (!["screen.read", "action.run", "handover.request", "stop"].includes(input.type as string)) errors.push("type 非法");
-  if (typeof input.request_id !== "string" || input.request_id.length === 0 || input.request_id.length > 100) errors.push("request_id 非法");
-  if (typeof input.at !== "string" || !Number.isFinite(Date.parse(input.at))) errors.push("at 不是合法时间");
-  if (!isRecord(input.payload)) errors.push("payload 不是对象");
+  if (input["schema_version"] !== 1) errors.push("schema_version 必须是 1");
+  if (!["screen.read", "action.run", "handover.request", "stop"].includes(input["type"] as string)) errors.push("type 非法");
+  if (typeof input["request_id"] !== "string" || input["request_id"].length === 0 || input["request_id"].length > 100) errors.push("request_id 非法");
+  if (typeof input["at"] !== "string" || !Number.isFinite(Date.parse(input["at"]))) errors.push("at 不是合法时间");
+  if (!isRecord(input["payload"])) errors.push("payload 不是对象");
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, envelope: input as unknown as PhoneEnvelope };
 }
@@ -307,8 +307,8 @@ export function readPhoneState(home: string | null): PhoneStateFile | null {
   if (!existsSync(path)) return null;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
-    if (parsed.schema_version !== 1) return null;
-    if (!PHONE_PAIR_STATES.includes(parsed.pairState as PhonePairState)) return null;
+    if (parsed["schema_version"] !== 1) return null;
+    if (!PHONE_PAIR_STATES.includes(parsed["pairState"] as PhonePairState)) return null;
     return parsed as unknown as PhoneStateFile;
   } catch {
     return null;

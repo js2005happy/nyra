@@ -38,14 +38,14 @@ export const DEFAULT_OFFICE_CONFIG: OfficeConfig = {
  * 设了则以它为准（同样钳区间），默认 10MiB。
  */
 export function resolveOfficeConfig(config: Record<string, unknown> | null | undefined): OfficeConfig {
-  const raw = (config?.office ?? {}) as Record<string, unknown>;
+  const raw = (config?.["office"] ?? {}) as Record<string, unknown>;
   const clamp = (v: number): number => Math.min(100 * 1024 * 1024, Math.max(1024 * 1024, Math.floor(v)));
-  let maxBytes = typeof raw.max_bytes === "number" && Number.isFinite(raw.max_bytes) && raw.max_bytes > 0
-    ? clamp(raw.max_bytes) : DEFAULT_OFFICE_CONFIG.maxBytes;
-  if (process.env.NYRA_LIMIT_OFFICE_EXPORT_BYTES !== undefined) {
+  let maxBytes = typeof raw["max_bytes"] === "number" && Number.isFinite(raw["max_bytes"]) && raw["max_bytes"] > 0
+    ? clamp(raw["max_bytes"]) : DEFAULT_OFFICE_CONFIG.maxBytes;
+  if (process.env["NYRA_LIMIT_OFFICE_EXPORT_BYTES"] !== undefined) {
     maxBytes = limitFromEnv("OFFICE_EXPORT_BYTES", DEFAULT_OFFICE_CONFIG.maxBytes, 1024 * 1024, 100 * 1024 * 1024);
   }
-  const markUnverified = typeof raw.mark_unverified === "boolean" ? raw.mark_unverified : true;
+  const markUnverified = typeof raw["mark_unverified"] === "boolean" ? raw["mark_unverified"] : true;
   return { maxBytes, markUnverified };
 }
 
@@ -111,28 +111,28 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function asCell(v: unknown, where: string): OfficeCell {
   if (!isRecord(v)) throw new Error(`内容结构无效：${where} 应为对象`);
-  if (typeof v.value !== "string" && typeof v.value !== "number") {
+  if (typeof v["value"] !== "string" && typeof v["value"] !== "number") {
     throw new Error(`内容结构无效：${where}.value 应为字符串或数字`);
   }
-  if (v.source !== undefined && typeof v.source !== "string") throw new Error(`内容结构无效：${where}.source 应为字符串`);
-  if (v.format !== undefined && !["text", "number", "currency", "percent", "date"].includes(String(v.format))) {
+  if (v["source"] !== undefined && typeof v["source"] !== "string") throw new Error(`内容结构无效：${where}.source 应为字符串`);
+  if (v["format"] !== undefined && !["text", "number", "currency", "percent", "date"].includes(String(v["format"]))) {
     throw new Error(`内容结构无效：${where}.format 只支持 text/number/currency/percent/date`);
   }
-  if (v.formula !== undefined && typeof v.formula !== "string") throw new Error(`内容结构无效：${where}.formula 应为字符串`);
-  const cell: OfficeCell = { value: v.value };
-  if (typeof v.source === "string") cell.source = v.source;
-  if (typeof v.format === "string") cell.format = v.format as NonNullable<OfficeCell["format"]>;
-  if (typeof v.formula === "string") cell.formula = v.formula;
+  if (v["formula"] !== undefined && typeof v["formula"] !== "string") throw new Error(`内容结构无效：${where}.formula 应为字符串`);
+  const cell: OfficeCell = { value: v["value"] };
+  if (typeof v["source"] === "string") cell.source = v["source"];
+  if (typeof v["format"] === "string") cell.format = v["format"] as NonNullable<OfficeCell["format"]>;
+  if (typeof v["formula"] === "string") cell.formula = v["formula"];
   return cell;
 }
 
 function asTable(v: unknown, where: string): OfficeTable {
-  if (!isRecord(v) || !Array.isArray(v.headers) || !Array.isArray(v.rows)) {
+  if (!isRecord(v) || !Array.isArray(v["headers"]) || !Array.isArray(v["rows"])) {
     throw new Error(`内容结构无效：${where} 应含 headers/rows 数组`);
   }
   return {
-    headers: v.headers.map((c, i) => asCell(c, `${where}.headers[${i}]`)),
-    rows: v.rows.map((r, i) => {
+    headers: v["headers"].map((c, i) => asCell(c, `${where}.headers[${i}]`)),
+    rows: v["rows"].map((r, i) => {
       if (!Array.isArray(r)) throw new Error(`内容结构无效：${where}.rows[${i}] 应为数组`);
       return r.map((c, j) => asCell(c, `${where}.rows[${i}][${j}]`));
     }),
@@ -140,40 +140,40 @@ function asTable(v: unknown, where: string): OfficeTable {
 }
 
 function asBlock(v: unknown, where: string): OfficeBlock {
-  if (!isRecord(v) || typeof v.kind !== "string") throw new Error(`内容结构无效：${where}.kind 缺失`);
-  if (v.kind === "heading") {
-    if (v.level !== 1 && v.level !== 2 && v.level !== 3) throw new Error(`内容结构无效：${where}.level 只支持 1/2/3`);
-    if (typeof v.text !== "string") throw new Error(`内容结构无效：${where}.text 应为字符串`);
-    const b: OfficeBlock = { kind: "heading", level: v.level, text: v.text };
-    if (typeof v.source === "string") b.source = v.source;
+  if (!isRecord(v) || typeof v["kind"] !== "string") throw new Error(`内容结构无效：${where}.kind 缺失`);
+  if (v["kind"] === "heading") {
+    if (v["level"] !== 1 && v["level"] !== 2 && v["level"] !== 3) throw new Error(`内容结构无效：${where}.level 只支持 1/2/3`);
+    if (typeof v["text"] !== "string") throw new Error(`内容结构无效：${where}.text 应为字符串`);
+    const b: OfficeBlock = { kind: "heading", level: v["level"], text: v["text"] };
+    if (typeof v["source"] === "string") b.source = v["source"];
     return b;
   }
-  if (v.kind === "paragraph") {
-    if (typeof v.text !== "string") throw new Error(`内容结构无效：${where}.text 应为字符串`);
-    const b: OfficeBlock = { kind: "paragraph", text: v.text };
-    if (typeof v.source === "string") b.source = v.source;
+  if (v["kind"] === "paragraph") {
+    if (typeof v["text"] !== "string") throw new Error(`内容结构无效：${where}.text 应为字符串`);
+    const b: OfficeBlock = { kind: "paragraph", text: v["text"] };
+    if (typeof v["source"] === "string") b.source = v["source"];
     return b;
   }
-  if (v.kind === "bullets") {
-    if (!Array.isArray(v.items)) throw new Error(`内容结构无效：${where}.items 应为数组`);
+  if (v["kind"] === "bullets") {
+    if (!Array.isArray(v["items"])) throw new Error(`内容结构无效：${where}.items 应为数组`);
     return {
       kind: "bullets",
-      items: v.items.map((it, i) => {
-        if (!isRecord(it) || typeof it.text !== "string") throw new Error(`内容结构无效：${where}.items[${i}].text 应为字符串`);
-        const item: { text: string; source?: OfficeSource } = { text: it.text };
-        if (typeof it.source === "string") item.source = it.source;
+      items: v["items"].map((it, i) => {
+        if (!isRecord(it) || typeof it["text"] !== "string") throw new Error(`内容结构无效：${where}.items[${i}].text 应为字符串`);
+        const item: { text: string; source?: OfficeSource } = { text: it["text"] };
+        if (typeof it["source"] === "string") item.source = it["source"];
         return item;
       }),
     };
   }
-  if (v.kind === "table") {
-    return { kind: "table", table: asTable(v.table, `${where}.table`) };
+  if (v["kind"] === "table") {
+    return { kind: "table", table: asTable(v["table"], `${where}.table`) };
   }
-  if (v.kind === "image") {
-    if (typeof v.image !== "string" || !v.image.trim()) throw new Error(`内容结构无效：${where}.image 应为图片名`);
-    const b: OfficeBlock = { kind: "image", image: v.image.trim() };
-    if (typeof v.caption === "string") b.caption = v.caption;
-    if (typeof v.source === "string") b.source = v.source;
+  if (v["kind"] === "image") {
+    if (typeof v["image"] !== "string" || !v["image"].trim()) throw new Error(`内容结构无效：${where}.image 应为图片名`);
+    const b: OfficeBlock = { kind: "image", image: v["image"].trim() };
+    if (typeof v["caption"] === "string") b.caption = v["caption"];
+    if (typeof v["source"] === "string") b.source = v["source"];
     return b;
   }
   throw new Error(`内容结构无效：${where}.kind 只支持 heading/paragraph/bullets/table/image`);
@@ -226,56 +226,56 @@ export function parseOfficeDocument(
   // 不传 cfg 时按上限天花板预估（env 设了按 env），实际导出上限由
   // buildOffice/exportOfficeDocument 带真实 cfg 再断言——免得配置
   // 放宽到 100MiB 时 parse 先按默认 10MiB 误拒。
-  cfg: OfficeConfig = process.env.NYRA_LIMIT_OFFICE_EXPORT_BYTES !== undefined
+  cfg: OfficeConfig = process.env["NYRA_LIMIT_OFFICE_EXPORT_BYTES"] !== undefined
     ? resolveOfficeConfig(null)
     : { maxBytes: 100 * 1024 * 1024, markUnverified: true },
 ): OfficeDocument {
   if (!isRecord(input)) throw new Error("内容结构无效：应为对象（含 format/title）");
-  if (input.format !== "docx" && input.format !== "xlsx" && input.format !== "pptx") {
+  if (input["format"] !== "docx" && input["format"] !== "xlsx" && input["format"] !== "pptx") {
     throw new Error("内容结构无效：format 只支持 docx/xlsx/pptx");
   }
-  if (typeof input.title !== "string" || !input.title.trim()) throw new Error("内容结构无效：title 应为非空字符串");
-  const doc: OfficeDocument = { title: input.title.trim(), format: input.format };
-  if (input.format === "xlsx") {
-    if (!Array.isArray(input.sheets) || input.sheets.length === 0) {
+  if (typeof input["title"] !== "string" || !input["title"].trim()) throw new Error("内容结构无效：title 应为非空字符串");
+  const doc: OfficeDocument = { title: input["title"].trim(), format: input["format"] };
+  if (input["format"] === "xlsx") {
+    if (!Array.isArray(input["sheets"]) || input["sheets"].length === 0) {
       throw new Error("内容结构无效：xlsx 需要 sheets 数组（至少一张表）");
     }
-    doc.sheets = input.sheets.map((s, i) => {
-      if (!isRecord(s) || typeof s.name !== "string" || !s.name.trim()) {
+    doc.sheets = input["sheets"].map((s, i) => {
+      if (!isRecord(s) || typeof s["name"] !== "string" || !s["name"].trim()) {
         throw new Error(`内容结构无效：sheets[${i}].name 应为非空字符串`);
       }
-      if (!Array.isArray(s.headers) || !Array.isArray(s.rows)) {
+      if (!Array.isArray(s["headers"]) || !Array.isArray(s["rows"])) {
         throw new Error(`内容结构无效：sheets[${i}] 应含 headers/rows 数组`);
       }
       return {
-        name: s.name.trim(),
-        headers: s.headers.map((c, j) => asCell(c, `sheets[${i}].headers[${j}]`)),
-        rows: s.rows.map((r, k) => {
+        name: s["name"].trim(),
+        headers: s["headers"].map((c, j) => asCell(c, `sheets[${i}].headers[${j}]`)),
+        rows: s["rows"].map((r, k) => {
           if (!Array.isArray(r)) throw new Error(`内容结构无效：sheets[${i}].rows[${k}] 应为数组`);
           return r.map((c, j) => asCell(c, `sheets[${i}].rows[${k}][${j}]`));
         }),
       };
     });
   } else {
-    if (!Array.isArray(input.blocks)) throw new Error("内容结构无效：docx/pptx 需要 blocks 数组");
-    doc.blocks = input.blocks.map((b, i) => asBlock(b, `blocks[${i}]`));
+    if (!Array.isArray(input["blocks"])) throw new Error("内容结构无效：docx/pptx 需要 blocks 数组");
+    doc.blocks = input["blocks"].map((b, i) => asBlock(b, `blocks[${i}]`));
   }
-  if (Array.isArray(input.images)) {
-    doc.images = input.images.map((im, i) => {
-      if (!isRecord(im) || typeof im.name !== "string" || !im.name.trim() || typeof im.data !== "string") {
+  if (Array.isArray(input["images"])) {
+    doc.images = input["images"].map((im, i) => {
+      if (!isRecord(im) || typeof im["name"] !== "string" || !im["name"].trim() || typeof im["data"] !== "string") {
         throw new Error(`内容结构无效：images[${i}] 应含 name/data（base64）`);
       }
       // 第 56 批：base64 预估字节超导出上限时解码前拒绝。
-      if (Math.floor(im.data.length * 3 / 4) > cfg.maxBytes) {
-        throw new Error(`导出失败：images[${i}] 预估 ${Math.floor(im.data.length * 3 / 4)} 字节，超过上限 ${cfg.maxBytes} 字节`);
+      if (Math.floor(im["data"].length * 3 / 4) > cfg.maxBytes) {
+        throw new Error(`导出失败：images[${i}] 预估 ${Math.floor(im["data"].length * 3 / 4)} 字节，超过上限 ${cfg.maxBytes} 字节`);
       }
       let bytes: Buffer;
-      try { bytes = Buffer.from(im.data, "base64"); } catch { throw new Error(`内容结构无效：images[${i}].data 不是合法 base64`); }
+      try { bytes = Buffer.from(im["data"], "base64"); } catch { throw new Error(`内容结构无效：images[${i}].data 不是合法 base64`); }
       if (bytes.length < 8) throw new Error(`内容结构无效：images[${i}] 图片太小`);
       const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
       const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
       if (!isPng && !isJpeg) throw new Error(`内容结构无效：images[${i}] 只认 PNG/JPEG（按文件头识别，不看扩展名）`);
-      return { name: im.name.trim(), data: im.data };
+      return { name: im["name"].trim(), data: im["data"] };
     });
   }
   assertOfficeWithinBudget(doc, cfg);

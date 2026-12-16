@@ -185,8 +185,8 @@ export function loadAcpServerConfig(home: string): AcpServerConfig {
   if (!isPlainObject(parsed)) {
     throw new AcpError(-32603, `${ACP_CONFIG_FILE} 结构不对（须是 JSON 对象）`);
   }
-  const defaultMode = parsed.defaultMode === "readonly" ? "readonly" : "default";
-  return { version: 1, writeEnabled: parsed.writeEnabled === true, defaultMode };
+  const defaultMode = parsed["defaultMode"] === "readonly" ? "readonly" : "default";
+  return { version: 1, writeEnabled: parsed["writeEnabled"] === true, defaultMode };
 }
 
 export function saveAcpServerConfig(home: string, config: AcpServerConfig): void {
@@ -214,7 +214,7 @@ export function acpDisabledTools(writeEnabled: boolean, modeId: AcpModeId): stri
   if (modeId === "readonly" || !writeEnabled) {
     const disabled: string[] = [];
     for (const s of TOOL_SCHEMAS) {
-      const name = (s.function as Record<string, unknown>).name as string;
+      const name = (s["function"] as Record<string, unknown>)["name"] as string;
       if (!READONLY_TOOLS.has(name) || PEER_PRIVATE_READ_TOOLS.has(name)) disabled.push(name);
     }
     return disabled;
@@ -267,25 +267,25 @@ export function extractAcpPromptText(prompt: unknown): string {
   if (!Array.isArray(prompt)) throw new AcpError(-32602, "prompt 须是内容块数组");
   const parts: string[] = [];
   for (const block of prompt) {
-    if (!isPlainObject(block) || typeof block.type !== "string") {
+    if (!isPlainObject(block) || typeof block["type"] !== "string") {
       throw new AcpError(-32602, "prompt 里的内容块须是带 type 的对象");
     }
-    if (block.type === "text") {
-      if (typeof block.text !== "string") throw new AcpError(-32602, "text 内容块须带 text 字符串");
-      parts.push(block.text);
-    } else if (block.type === "resource_link") {
-      if (typeof block.uri !== "string" || !block.uri) throw new AcpError(-32602, "resource_link 内容块须带 uri");
-      const name = typeof block.name === "string" && block.name ? block.name : block.uri;
-      parts.push(`[链接：${name}](${block.uri})`);
-    } else if (block.type === "resource") {
-      const resource = isPlainObject(block.resource) ? block.resource : null;
-      if (resource && typeof resource.text === "string" && resource.text) {
-        parts.push(resource.text);
+    if (block["type"] === "text") {
+      if (typeof block["text"] !== "string") throw new AcpError(-32602, "text 内容块须带 text 字符串");
+      parts.push(block["text"]);
+    } else if (block["type"] === "resource_link") {
+      if (typeof block["uri"] !== "string" || !block["uri"]) throw new AcpError(-32602, "resource_link 内容块须带 uri");
+      const name = typeof block["name"] === "string" && block["name"] ? block["name"] : block["uri"];
+      parts.push(`[链接：${name}](${block["uri"]})`);
+    } else if (block["type"] === "resource") {
+      const resource = isPlainObject(block["resource"]) ? block["resource"] : null;
+      if (resource && typeof resource["text"] === "string" && resource["text"]) {
+        parts.push(resource["text"]);
       } else {
         throw new AcpError(-32602, "resource 内容块须带 text（Nyra 只支持文本与链接块）");
       }
     } else {
-      throw new AcpError(-32602, `不支持的内容块类型 ${block.type}（Nyra 只支持 text 与 resource_link）`);
+      throw new AcpError(-32602, `不支持的内容块类型 ${block["type"]}（Nyra 只支持 text 与 resource_link）`);
     }
   }
   const text = parts.join("\n").trim();
@@ -318,10 +318,10 @@ export function checkAcpMcpServers(mcpServers: unknown): void {
 
 /** systemPrompt / additionalDirectories：没广告，收了直接拒绝。 */
 export function checkAcpUnsupportedFields(params: Record<string, unknown>): void {
-  if (params.systemPrompt !== undefined && params.systemPrompt !== null) {
+  if (params["systemPrompt"] !== undefined && params["systemPrompt"] !== null) {
     throw new AcpError(-32602, "Nyra ACP 本批不支持 systemPrompt");
   }
-  if (params.additionalDirectories !== undefined && params.additionalDirectories !== null) {
+  if (params["additionalDirectories"] !== undefined && params["additionalDirectories"] !== null) {
     throw new AcpError(-32602, "Nyra ACP 本批不支持 additionalDirectories");
   }
 }
@@ -352,15 +352,15 @@ export function createAcpEventMapper(opts: { sessionId: string; sink: AcpSink })
   }
 
   function onEvent(kind: string, data: Record<string, unknown>): void {
-    if ((kind === "assistant" || kind === "final") && typeof data.content === "string" && data.content) {
-      textChars += data.content.length;
-      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: data.content } });
+    if ((kind === "assistant" || kind === "final") && typeof data["content"] === "string" && data["content"]) {
+      textChars += data["content"].length;
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: data["content"] } });
     } else if (kind === "tool_start") {
-      const name = typeof data.name === "string" ? data.name : "unknown";
-      const id = typeof data.id === "string" && data.id ? data.id : `call-${++callSeq}`;
-      const args = typeof data.arguments === "string"
-        ? data.arguments
-        : JSON.stringify(data.arguments ?? {});
+      const name = typeof data["name"] === "string" ? data["name"] : "unknown";
+      const id = typeof data["id"] === "string" && data["id"] ? data["id"] : `call-${++callSeq}`;
+      const args = typeof data["arguments"] === "string"
+        ? data["arguments"]
+        : JSON.stringify(data["arguments"] ?? {});
       openCalls.set(id, name);
       toolCalls.push({ id, name, args });
       update({
@@ -372,10 +372,10 @@ export function createAcpEventMapper(opts: { sessionId: string; sink: AcpSink })
         rawInput: args,
       });
     } else if (kind === "tool_result") {
-      const id = typeof data.id === "string" ? data.id : "";
+      const id = typeof data["id"] === "string" ? data["id"] : "";
       if (!id || !openCalls.has(id)) return;
       openCalls.delete(id);
-      const result = typeof data.result === "string" ? data.result : JSON.stringify(data.result ?? "");
+      const result = typeof data["result"] === "string" ? data["result"] : JSON.stringify(data["result"] ?? "");
       const ok = !result.startsWith("错误：");
       update({
         sessionUpdate: "tool_call_update",
@@ -384,8 +384,8 @@ export function createAcpEventMapper(opts: { sessionId: string; sink: AcpSink })
         content: [{ type: "text", text: truncateText(result, ACP_TOOL_RESULT_CHARS) }],
       });
     } else if (kind === "peer_proposal_recorded") {
-      const proposalId = typeof data.proposal_id === "string" ? data.proposal_id : "";
-      const tool = typeof data.tool === "string" ? data.tool : "";
+      const proposalId = typeof data["proposal_id"] === "string" ? data["proposal_id"] : "";
+      const tool = typeof data["tool"] === "string" ? data["tool"] : "";
       if (proposalId) proposals.push({ proposalId, tool });
       // 写调用被提案门拦下：把那一笔调用改成 cancelled，告诉客户端没执行。
       let openId: string | null = null;
@@ -402,8 +402,8 @@ export function createAcpEventMapper(opts: { sessionId: string; sink: AcpSink })
         });
       }
     } else if (kind === "usage") {
-      const total = typeof data.total_tokens === "number" ? data.total_tokens : null;
-      const size = typeof data.context_window_tokens === "number" ? data.context_window_tokens : null;
+      const total = typeof data["total_tokens"] === "number" ? data["total_tokens"] : null;
+      const size = typeof data["context_window_tokens"] === "number" ? data["context_window_tokens"] : null;
       lastUsage = { totalTokens: total, contextWindow: size };
     }
   }
@@ -443,7 +443,7 @@ export async function runAcpAgent(
   }
   const localSessionId = `acp-${opts.sessionId}`;
   const mapper = createAcpEventMapper({ sessionId: opts.sessionId, sink: opts.sink });
-  const pricing = resolvePricing(config.pricing, provider.model ?? null);
+  const pricing = resolvePricing(config["pricing"], provider.model ?? null);
   const agent = new Agent(provider, {
     workdir: opts.cwd,
     mode: "auto",
@@ -458,7 +458,7 @@ export async function runAcpAgent(
     onEvent: mapper.onEvent,
     cancelSignal: opts.signal,
     // 成本硬顶（AG-UI 服务端同款口径：单次上限）：超支停下，不编 0。
-    maxCostUsd: typeof config.max_cost_usd === "number" ? (config.max_cost_usd as number) : null,
+    maxCostUsd: typeof config["max_cost_usd"] === "number" ? (config["max_cost_usd"] as number) : null,
     pricing,
   });
   const text = await agent.run(task);
@@ -546,26 +546,26 @@ export class AcpServer {
       return;
     }
     if (!isPlainObject(msg)) return;
-    const rawId = (msg as Record<string, unknown>).id;
+    const rawId = (msg as Record<string, unknown>)["id"];
     const hasId = rawId !== undefined && (typeof rawId === "string" || typeof rawId === "number");
     const id = hasId ? rawId as JsonRpcId : null;
-    const method = (msg as Record<string, unknown>).method;
+    const method = (msg as Record<string, unknown>)["method"];
     if (typeof method !== "string" || !method) {
       if (hasId) this.emitError(id, -32600, "请求须带 method");
       return;
     }
-    if ((msg as Record<string, unknown>).jsonrpc !== "2.0") {
+    if ((msg as Record<string, unknown>)["jsonrpc"] !== "2.0") {
       if (hasId) this.emitError(id, -32600, "jsonrpc 须为 \"2.0\"");
       return;
     }
-    const params = isPlainObject((msg as Record<string, unknown>).params)
-      ? (msg as Record<string, unknown>).params as Record<string, unknown>
+    const params = isPlainObject((msg as Record<string, unknown>)["params"])
+      ? (msg as Record<string, unknown>)["params"] as Record<string, unknown>
       : {};
     try {
       if (method === "initialize") {
         if (hasId) {
           this.initialized = true;
-          this.emitResponse(id as JsonRpcId, acpInitializeResponse(params.protocolVersion));
+          this.emitResponse(id as JsonRpcId, acpInitializeResponse(params["protocolVersion"]));
         }
         return;
       }
@@ -574,13 +574,13 @@ export class AcpServer {
         return;
       }
       if (method === "session/cancel") {
-        const sid = typeof params.sessionId === "string" ? params.sessionId : "";
+        const sid = typeof params["sessionId"] === "string" ? params["sessionId"] : "";
         const record = this.sessions.get(sid);
         if (record) this.abortSession(record);
         return;
       }
       if (method === "$/cancel_request") {
-        const target = params.id;
+        const target = params["id"];
         for (const record of this.sessions.values()) {
           if (record.pendingPromptId !== null && record.pendingPromptId === target) {
             this.abortSession(record);
@@ -595,8 +595,8 @@ export class AcpServer {
       switch (method) {
         case "session/new": {
           if (!hasId) return;
-          const cwd = checkAcpCwd(params.cwd);
-          checkAcpMcpServers(params.mcpServers);
+          const cwd = checkAcpCwd(params["cwd"]);
+          checkAcpMcpServers(params["mcpServers"]);
           checkAcpUnsupportedFields(params);
           const config = loadAcpServerConfig(this.home);
           const record: AcpSessionRecord = {
@@ -617,10 +617,10 @@ export class AcpServer {
         }
         case "session/load": {
           if (!hasId) return;
-          const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+          const sessionId = typeof params["sessionId"] === "string" ? params["sessionId"] : "";
           if (!sessionId) throw new AcpError(-32602, "session/load 须带 sessionId");
-          const cwd = checkAcpCwd(params.cwd);
-          checkAcpMcpServers(params.mcpServers);
+          const cwd = checkAcpCwd(params["cwd"]);
+          checkAcpMcpServers(params["mcpServers"]);
           checkAcpUnsupportedFields(params);
           let record = this.sessions.get(sessionId);
           if (record) {
@@ -636,8 +636,8 @@ export class AcpServer {
               modeId: config.defaultMode,
               createdAt: nowIso(),
               transcript: saved
-                .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content)
-                .map((m) => ({ role: m.role as "user" | "assistant", content: m.content as string }))
+                .filter((m) => (m["role"] === "user" || m["role"] === "assistant") && typeof m["content"] === "string" && m["content"])
+                .map((m) => ({ role: m["role"] as "user" | "assistant", content: m["content"] as string }))
                 .slice(-acpTranscriptCap()),
               running: false,
               cancel: null,
@@ -661,11 +661,11 @@ export class AcpServer {
         }
         case "session/prompt": {
           if (!hasId) return;
-          const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+          const sessionId = typeof params["sessionId"] === "string" ? params["sessionId"] : "";
           const record = this.sessions.get(sessionId);
           if (!record) throw new AcpError(-32002, `未知会话 ${sessionId}`);
           if (record.running) throw new AcpError(-32600, "会话正忙（上一轮还没跑完）");
-          const text = extractAcpPromptText(params.prompt);
+          const text = extractAcpPromptText(params["prompt"]);
           // 注入扫描：对方消息先审，命中直接 refusal，不进模型。
           if (isSuspiciousSegment(text)) {
             const labels = suspiciousLabels(text).join("、");
@@ -691,10 +691,10 @@ export class AcpServer {
         }
         case "session/set_mode": {
           if (!hasId) return;
-          const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+          const sessionId = typeof params["sessionId"] === "string" ? params["sessionId"] : "";
           const record = this.sessions.get(sessionId);
           if (!record) throw new AcpError(-32002, `未知会话 ${sessionId}`);
-          const modeId = params.modeId;
+          const modeId = params["modeId"];
           if (modeId !== "default" && modeId !== "readonly") {
             throw new AcpError(-32602, "modeId 只支持 default / readonly");
           }
@@ -705,7 +705,7 @@ export class AcpServer {
         }
         case "session/close": {
           if (!hasId) return;
-          const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+          const sessionId = typeof params["sessionId"] === "string" ? params["sessionId"] : "";
           const record = this.sessions.get(sessionId);
           if (record) {
             if (record.running) this.abortSession(record);

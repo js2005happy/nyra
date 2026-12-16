@@ -37,8 +37,8 @@ import { join, resolve, dirname, basename, relative } from "node:path";
 import { checkPanelSelfContained, verifyStagedPlugin, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
 import { installPlugin, installPluginAsync, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommit, gitHeadCommitAsync, gitProcessEnv, pluginTreeHash, runGitAsync, gitCloneFailureDetail, GIT_CLONE_TIMEOUT_MS, type InstallResult as PluginInstallResult } from "./plugins.ts";
 import {
-  normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin, shortPin,
-  type SignaturePin,
+  diffMarketIndexPins, normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin, shortPin,
+  type MarketEntryDrift, type MarketEntryPinSnapshot, type SignaturePin,
 } from "./pluginPin.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 import { reviewToolCall, buildReviewerRunner, type ReviewerLike, type ReviewVerdict } from "./reviewer.ts";
@@ -124,6 +124,14 @@ export interface MarketSource {
   added_at: string;
   /** 第 72 批：登记时源仓库的确切 commit（git 源必有；本地源是仓库根才有）。 */
   commit?: string;
+  /** 第 78 批：最近一次显式 refresh 的时间（从未 refresh 不写）。 */
+  refreshed_at?: string;
+  /**
+   * 第 78 批：登记/refresh 时的清单 pin 快照（条目 id/kind/版本/
+   * 路径/声明 commit/声明哈希），下次 refresh 与新清单逐项核对
+   * 漂移。本地源没有旧克隆可比，快照是它唯一的旧清单凭据。
+   */
+  index_snapshot?: MarketEntryPinSnapshot[];
 }
 
 export interface InstalledEntry {
@@ -245,9 +253,27 @@ export function loadMarketSources(home: string): MarketSource[] {
   // 第 72 批：登记里读回的 commit 清洗形状，畸形值不冒充 pin。
   return (raw as { sources: MarketSource[] }).sources.map((s) => {
     const commit = normalizeCommitSha(s?.commit ?? null);
-    if (commit) return { ...s, commit };
-    const { commit: _drop, ...rest } = s ?? ({} as MarketSource);
-    return rest as MarketSource;
+    const base = commit ? { ...s, commit } : (() => {
+      const { commit: _drop, ...rest } = s ?? ({} as MarketSource);
+      return rest as MarketSource;
+    })();
+    // 第 78 批：清单快照读回时清洗——只留 id 为字符串的条目与
+    // 字符串字段，畸形快照不冒充旧清单凭据（refresh 时按无快照处理）。
+    if (Array.isArray(base.index_snapshot)) {
+      const snapshot: MarketEntryPinSnapshot[] = [];
+      for (const e of base.index_snapshot) {
+        if (!e || typeof e !== "object" || typeof e.id !== "string" || !e.id) continue;
+        const clean: MarketEntryPinSnapshot = { id: e.id };
+        for (const key of ["kind", "version", "path", "commit", "sha256"] as const) {
+          if (typeof e[key] === "string") clean[key] = e[key];
+        }
+        snapshot.push(clean);
+      }
+      base.index_snapshot = snapshot;
+    } else {
+      delete base.index_snapshot;
+    }
+    return base;
   });
 }
 
@@ -361,6 +387,18 @@ function assertLocalMarketSourceDir(trimmed: string): string {
  * clone 期间别的源登记进来时不拿旧快照覆盖它；同名已被登记
  * （跨进程等）则拒绝，不重复登记。
  */
+/** 第 78 批：清单的 pin 快照（refresh 漂移比对凭据，只记清单层面字段）。 */
+function snapshotMarketIndex(index: MarketIndex): MarketEntryPinSnapshot[] {
+  return index.entries.map((e) => ({
+    id: e.id,
+    kind: e.kind,
+    version: e.version,
+    path: e.path,
+    ...(e.commit ? { commit: e.commit } : {}),
+    ...(e.sha256 ? { sha256: e.sha256 } : {}),
+  }));
+}
+
 function finishAddMarketSource(home: string, source: MarketSource): MarketSource {
   if (!existsSync(join(source.path, "index.json"))) {
     throw new MarketplaceError(`市场源缺少 index.json：${source.path}`);
@@ -369,8 +407,15 @@ function finishAddMarketSource(home: string, source: MarketSource): MarketSource
   if (sources.some((s) => s.name === source.name)) {
     throw new MarketplaceError(`市场源 ${source.name} 已登记（先 nyra market source remove ${source.name} 再登记）`);
   }
-  saveMarketSources(home, [...sources, source]);
-  return source;
+  // 第 78 批：登记时存清单快照供 refresh 核对漂移。清单此刻读不
+  // 出来不拦登记（既有口径：登记只验 index.json 存在，条目问题在
+  // list/install 时报），快照缺失时 refresh 按无旧凭据处理并明示。
+  let withSnapshot = source;
+  try {
+    withSnapshot = { ...source, index_snapshot: snapshotMarketIndex(loadMarketIndex(source.path)) };
+  } catch { /* 清单无效：不存快照，登记口径不变 */ }
+  saveMarketSources(home, [...sources, withSnapshot]);
+  return withSnapshot;
 }
 
 /**
@@ -473,6 +518,330 @@ export function removeMarketSource(home: string, name: string): boolean {
   if (!found) return false;
   saveMarketSources(home, sources.filter((s) => s.name !== name));
   return true;
+}
+
+// ---- 第 78 批：市场源 refresh（显式重新拉取 + 漂移明示） ----
+//
+// 登记后源清单此前永远停在登记那天（第 72 批登记未修）。refresh
+// 是显式动作，口径：
+//  - git 源重新 clone 到暂存目录，清单验过（loadMarketIndex）才
+//    换入旧克隆位置；拉取失败/清单无效/解析不出 commit 一律拒绝，
+//    旧源与登记原样不动（fail-closed，不拿坏清单顶掉好清单）。
+//  - 本地源重新读目录清单与 commit；清单无效拒绝更新登记。
+//  - 新清单与旧快照逐项核对（新增/移除/版本/声明 commit/声明
+//    哈希变化），再与已装条目的 pin 核对（版本/声明/实际内容
+//    哈希漂移）；漂移只明示——refresh 不改已装内容、不更新已装
+//    pin，更新已装条目仍走 market update 的确认流程。
+//  - 登记里的源 commit 与快照随 refresh 更新到新清单（这是显式
+//    动作的结果，旧 → 新在结果里明示，不是静默更新）。
+
+export interface MarketSourceRefreshResult {
+  name: string;
+  kind: "local" | "git";
+  /** refresh 前登记的源 commit（没记为 null）。 */
+  previousCommit: string | null;
+  /** refresh 后源的确切 commit（本地非 git 源为 null）。 */
+  commit: string | null;
+  commitChanged: boolean;
+  /** 旧清单快照是否存在（不存在时 added/removed/changed 无从比对，结果里明示）。 */
+  previousSnapshotKnown: boolean;
+  entriesBefore: number;
+  entriesAfter: number;
+  added: string[];
+  removed: string[];
+  changed: MarketEntryDrift[];
+  /** 已装条目与刷新后清单/pin 的漂移（只明示，已装内容与 pin 未动）。 */
+  installedDrift: MarketEntryDrift[];
+  refreshedAt: string;
+}
+
+/** 已装条目（该源、status=installed 的最新记录）与刷新后清单的 pin 核对。 */
+function installedDriftAfterRefresh(
+  home: string,
+  source: MarketSource,
+  freshDir: string,
+  freshIndex: MarketIndex,
+): MarketEntryDrift[] {
+  const latest = new Map<string, InstalledEntry>();
+  for (const e of loadInstalledLedger(home)) {
+    if (e.source === source.name && e.status === "installed") latest.set(e.item_id, e);
+  }
+  const drift: MarketEntryDrift[] = [];
+  for (const [itemId, rec] of latest) {
+    const entry = freshIndex.entries.find((e) => e.id === itemId);
+    const changes: string[] = [];
+    if (!entry) {
+      changes.push(`条目已不在刷新后的清单里（已装 v${rec.version} 与其 pin 不受影响）`);
+      drift.push({ id: itemId, changes });
+      continue;
+    }
+    if (entry.version !== rec.version) {
+      changes.push(`清单版本 v${rec.version} → v${entry.version}（已装未更新）`);
+    }
+    if (entry.commit && rec.entry_commit && entry.commit !== rec.entry_commit) {
+      changes.push(`声明 commit ${shortPin(rec.entry_commit)} → ${shortPin(entry.commit)}`);
+    } else if (entry.commit && !rec.entry_commit && rec.source_commit && entry.commit !== rec.source_commit) {
+      changes.push(`条目新声明 commit ${shortPin(entry.commit)}，与已装 pin ${shortPin(rec.source_commit)} 不一致`);
+    }
+    if (entry.sha256 && rec.content_hash && entry.sha256 !== rec.content_hash) {
+      changes.push(`声明内容哈希 ${shortPin(rec.content_hash)} → ${shortPin(entry.sha256)}`);
+    }
+    if (rec.content_hash) {
+      const dir = resolve(freshDir, entry.path);
+      if (!isPathWithin(resolve(freshDir), dir) || !isWithinCanonical(freshDir, dir)) {
+        changes.push(`条目 path 越出市场源目录，拒绝读取核对：${entry.path}`);
+      } else {
+        const hash = marketEntryContentHash({ entry, source: { ...source, path: freshDir }, dir });
+        if (!hash) {
+          changes.push("刷新后内容哈希算不出（文件缺失/超限/软链），无法与已装 pin 核对");
+        } else if (hash !== rec.content_hash) {
+          changes.push(`内容哈希 ${shortPin(rec.content_hash)} → ${shortPin(hash)}（已装内容未动）`);
+        }
+      }
+    }
+    if (changes.length) drift.push({ id: itemId, changes });
+  }
+  drift.sort((a, b) => a.id.localeCompare(b.id));
+  return drift;
+}
+
+function loadFreshMarketIndex(dir: string, name: string): MarketIndex {
+  try {
+    return loadMarketIndex(dir);
+  } catch (err: unknown) {
+    throw new MarketplaceError(
+      `市场源 ${name} refresh 后清单无效，拒绝更新（旧源、登记与已装 pin 未动）：${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/**
+ * refresh 收尾（同步/async 共用）：算漂移 → （git 源）换入新克隆
+ * → 更新登记（源 commit/快照/refreshed_at）。换入或登记失败都抛
+ * 错明示，不留半更新状态冒充成功。
+ */
+function completeMarketSourceRefresh(
+  home: string,
+  source: MarketSource,
+  freshDir: string,
+  freshIndex: MarketIndex,
+  newCommit: string | null,
+  previousSnapshot: MarketEntryPinSnapshot[] | null,
+  swapIn?: () => void,
+): MarketSourceRefreshResult {
+  const freshSnapshot = snapshotMarketIndex(freshIndex);
+  const diff = previousSnapshot
+    ? diffMarketIndexPins(previousSnapshot, freshSnapshot)
+    : { added: [], removed: [], changed: [] };
+  const installedDrift = installedDriftAfterRefresh(home, source, freshDir, freshIndex);
+  swapIn?.();
+  const refreshedAt = new Date().toISOString();
+  const sources = loadMarketSources(home);
+  const idx = sources.findIndex((s) => s.name === source.name);
+  if (idx === -1) {
+    throw new MarketplaceError(`市场源 ${source.name} 在 refresh 期间已被移除，登记未更新（源目录已换入新克隆，可重新登记）`);
+  }
+  const updated: MarketSource = {
+    ...source,
+    refreshed_at: refreshedAt,
+    index_snapshot: freshSnapshot,
+  };
+  if (newCommit) updated.commit = newCommit;
+  else delete updated.commit;
+  sources[idx] = updated;
+  saveMarketSources(home, sources);
+  const previousCommit = normalizeCommitSha(source.commit ?? null);
+  return {
+    name: source.name,
+    kind: source.kind,
+    previousCommit,
+    commit: newCommit,
+    commitChanged: previousCommit !== newCommit,
+    previousSnapshotKnown: previousSnapshot !== null,
+    entriesBefore: previousSnapshot?.length ?? freshIndex.entries.length,
+    entriesAfter: freshIndex.entries.length,
+    added: diff.added,
+    removed: diff.removed,
+    changed: diff.changed,
+    installedDrift,
+    refreshedAt,
+  };
+}
+
+/** refresh 前校验：源须已登记；git 源的登记地址/路径被改过一律拒绝（不拉登记外的地址、不搬登记外的目录）。 */
+function planMarketSourceRefresh(home: string, name: string): MarketSource {
+  const source = loadMarketSources(home).find((s) => s.name === name);
+  if (!source) {
+    throw new MarketplaceError(`没有登记的市场源 ${name}（先 nyra market source list 看看）`);
+  }
+  if (source.kind === "git") {
+    if (!source.url) {
+      throw new MarketplaceError(`市场源 ${name} 登记里没有 git 地址，无法 refresh（先 nyra market source remove ${name} 再重新登记）`);
+    }
+    const url = source.url.trim();
+    if (!(GIT_HTTPS_SOURCE_RE.test(url) || GIT_SSH_SOURCE_RE.test(url)) || isMetadataHostOrIp(gitSourceHost(url))) {
+      throw new MarketplaceError(`市场源 ${name} 登记的 git 地址无效，拒绝 refresh：${source.url}`);
+    }
+    const expectedPath = resolve(join(marketplaceSourcesDir(home), name));
+    if (resolve(source.path) !== expectedPath) {
+      throw new MarketplaceError(`市场源 ${name} 登记路径与口径不一致（${source.path}），拒绝 refresh，不搬动登记外的目录`);
+    }
+  }
+  return source;
+}
+
+/** git 源 refresh 的换入动作：新克隆顶替旧克隆，失败恢复旧克隆。 */
+function swapRefreshedClone(source: MarketSource, cloneDir: string): void {
+  const dest = source.path;
+  const backup = `${dest}.refresh-backup-${process.pid}-${Date.now()}`;
+  let movedOld = false;
+  if (existsSync(dest)) {
+    renameSync(dest, backup);
+    movedOld = true;
+  }
+  try {
+    renameSync(cloneDir, dest);
+  } catch (err: unknown) {
+    if (movedOld) {
+      try { renameSync(backup, dest); } catch { /* 恢复失败在错误里明示 */ }
+    }
+    throw new MarketplaceError(
+      `市场源 ${source.name} refresh 换入新克隆失败${movedOld ? "，旧源已恢复" : ""}：${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (movedOld) {
+    try { rmSync(backup, { recursive: true, force: true }); } catch { /* 旧克隆残留不影响新源 */ }
+  }
+}
+
+/**
+ * @deprecated 同步兼容版（口径同第 75 批登记）：git clone/rev-parse
+ * 走 execFileSync 阻塞事件循环。生产 async 链路用
+ * refreshMarketSourceAsync；本版仅保留给同步契约调用方与测试。
+ */
+export function refreshMarketSource(home: string, name: string): MarketSourceRefreshResult {
+  const source = planMarketSourceRefresh(home, name);
+  const release = claimMarketOperation(
+    `${home}\0source\0${name}`, `市场源 ${name} 正在登记/refresh，不能重复操作`,
+  );
+  try {
+    if (source.kind === "local") {
+      const dir = assertLocalMarketSourceDir(source.path);
+      const freshIndex = loadFreshMarketIndex(dir, name);
+      return completeMarketSourceRefresh(
+        home, source, dir, freshIndex, gitHeadCommit(dir), source.index_snapshot ?? null,
+      );
+    }
+    mkdirSync(marketplaceSourcesDir(home), { recursive: true });
+    const staging = mkdtempSync(join(marketplaceSourcesDir(home), `.refresh-${name}-`));
+    try {
+      const cloneDir = join(staging, "repo");
+      try {
+        execFileSync("git", ["clone", "--depth", "1", "--", source.url!, cloneDir], {
+          timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
+          env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
+        });
+      } catch (err: unknown) {
+        throw new MarketplaceError(`市场源 ${name} refresh 拉取失败，旧源与已装 pin 未动：${source.url}（${err instanceof Error ? err.message : String(err)}）`);
+      }
+      const commit = gitHeadCommit(cloneDir);
+      if (!commit) {
+        throw new MarketplaceError(`市场源 ${name} refresh 后解析不出确切 commit，拒绝更新（无 pin 不 refresh，旧源未动）：${source.url}`);
+      }
+      const freshIndex = loadFreshMarketIndex(cloneDir, name);
+      let previousSnapshot = source.index_snapshot ?? null;
+      if (!previousSnapshot) {
+        try { previousSnapshot = snapshotMarketIndex(loadMarketIndex(source.path)); } catch { previousSnapshot = null; }
+      }
+      return completeMarketSourceRefresh(
+        home, source, cloneDir, freshIndex, commit, previousSnapshot,
+        () => swapRefreshedClone(source, cloneDir),
+      );
+    } finally {
+      try { rmSync(staging, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  } finally {
+    release();
+  }
+}
+
+/** refreshMarketSource 的 async 版（第 78 批）：clone 与 rev-parse 走 async，口径同同步版。 */
+export async function refreshMarketSourceAsync(home: string, name: string): Promise<MarketSourceRefreshResult> {
+  const source = planMarketSourceRefresh(home, name);
+  const release = claimMarketOperation(
+    `${home}\0source\0${name}`, `市场源 ${name} 正在登记/refresh，不能重复操作`,
+  );
+  try {
+    if (source.kind === "local") {
+      const dir = assertLocalMarketSourceDir(source.path);
+      const freshIndex = loadFreshMarketIndex(dir, name);
+      return completeMarketSourceRefresh(
+        home, source, dir, freshIndex, await gitHeadCommitAsync(dir, "market-git"), source.index_snapshot ?? null,
+      );
+    }
+    mkdirSync(marketplaceSourcesDir(home), { recursive: true });
+    const staging = mkdtempSync(join(marketplaceSourcesDir(home), `.refresh-${name}-`));
+    try {
+      const cloneDir = join(staging, "repo");
+      const args = ["clone", "--depth", "1", "--", source.url!, cloneDir];
+      const run = await runGitAsync(args, {
+        timeoutMs: GIT_CLONE_TIMEOUT_MS,
+        env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
+        label: "market-git-refresh",
+      });
+      if (run.status !== 0) {
+        throw new MarketplaceError(`市场源 ${name} refresh 拉取失败，旧源与已装 pin 未动：${source.url}（${gitCloneFailureDetail(args, run)}）`);
+      }
+      const commit = await gitHeadCommitAsync(cloneDir, "market-git");
+      if (!commit) {
+        throw new MarketplaceError(`市场源 ${name} refresh 后解析不出确切 commit，拒绝更新（无 pin 不 refresh，旧源未动）：${source.url}`);
+      }
+      const freshIndex = loadFreshMarketIndex(cloneDir, name);
+      let previousSnapshot = source.index_snapshot ?? null;
+      if (!previousSnapshot) {
+        try { previousSnapshot = snapshotMarketIndex(loadMarketIndex(source.path)); } catch { previousSnapshot = null; }
+      }
+      return completeMarketSourceRefresh(
+        home, source, cloneDir, freshIndex, commit, previousSnapshot,
+        () => swapRefreshedClone(source, cloneDir),
+      );
+    } finally {
+      try { rmSync(staging, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  } finally {
+    release();
+  }
+}
+
+/** 第 78 批：refresh 结果文案（CLI 展示，唯一出处）。漂移逐项明示，不静默更新已装内容。 */
+export function formatMarketSourceRefresh(result: MarketSourceRefreshResult): string {
+  const lines: string[] = [];
+  lines.push(
+    `市场源 ${result.name} 已 refresh（${result.kind}）：源 commit ${shortPin(result.previousCommit) || "无"} → ${shortPin(result.commit) || "无"}` +
+    `${result.commitChanged ? "（已变）" : "（未变）"}`,
+  );
+  if (!result.previousSnapshotKnown) {
+    lines.push(`旧清单快照不存在（登记时未存），新增/移除/变化无从比对；条目 ${result.entriesAfter} 个。`);
+  } else {
+    lines.push(
+      `条目：${result.entriesBefore} → ${result.entriesAfter}` +
+      `（新增 ${result.added.length}、移除 ${result.removed.length}、变化 ${result.changed.length}）`,
+    );
+    if (result.added.length) lines.push(`新增条目：${result.added.join("、")}`);
+    if (result.removed.length) lines.push(`移除条目：${result.removed.join("、")}（已装的不受影响）`);
+    for (const d of result.changed) lines.push(`变化条目 ${d.id}：${d.changes.join("；")}`);
+    if (!result.added.length && !result.removed.length && !result.changed.length) {
+      lines.push("清单无漂移。");
+    }
+  }
+  if (result.installedDrift.length) {
+    lines.push("已装条目与 pin 核对（漂移明示，已装内容与 pin 未动）：");
+    for (const d of result.installedDrift) lines.push(`- ${d.id}：${d.changes.join("；")}`);
+  } else {
+    lines.push("已装条目与 pin 核对：无漂移。");
+  }
+  lines.push("refresh 只更新源清单与源 pin，不更新已装内容；更新已装条目走 nyra market update <名字> 并确认。");
+  return lines.join("\n") + "\n";
 }
 
 // ---- 安装账本（与缺口 11 的草稿账本同口径：原子写 0600，损坏先备份再抛错） ----

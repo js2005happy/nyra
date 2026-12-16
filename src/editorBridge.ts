@@ -127,15 +127,15 @@ export function isWorkspaceRelPath(p: unknown): p is string {
 function isPos(v: unknown): v is EditorPosition {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
-  return Number.isInteger(r.line) && (r.line as number) >= 0
-    && Number.isInteger(r.column) && (r.column as number) >= 0;
+  return Number.isInteger(r["line"]) && (r["line"] as number) >= 0
+    && Number.isInteger(r["column"]) && (r["column"] as number) >= 0;
 }
 
 function isDiag(v: unknown): v is EditorDiagnostic {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
-  return isWorkspaceRelPath(r.file) && Number.isInteger(r.line) && Number.isInteger(r.column)
-    && Number.isInteger(r.severity) && typeof r.message === "string";
+  return isWorkspaceRelPath(r["file"]) && Number.isInteger(r["line"]) && Number.isInteger(r["column"])
+    && Number.isInteger(r["severity"]) && typeof r["message"] === "string";
 }
 
 /**
@@ -147,74 +147,74 @@ export function parseEditorMessage(value: unknown): EditorMessage {
     throw new EditorBridgeError("协议消息必须是 JSON 对象");
   }
   const m = value as Record<string, unknown>;
-  const type = m.type;
+  const type = m["type"];
   if (type === "hello") {
-    if (typeof m.host !== "string" || !m.host) throw new EditorBridgeError("hello 缺 host");
-    if (m.version !== EDITOR_PROTOCOL_VERSION) {
-      throw new EditorBridgeError(`协议版本不对：要 ${EDITOR_PROTOCOL_VERSION}，收到 ${String(m.version)}`);
+    if (typeof m["host"] !== "string" || !m["host"]) throw new EditorBridgeError("hello 缺 host");
+    if (m["version"] !== EDITOR_PROTOCOL_VERSION) {
+      throw new EditorBridgeError(`协议版本不对：要 ${EDITOR_PROTOCOL_VERSION}，收到 ${String(m["version"])}`);
     }
-    return { type: "hello", host: m.host, version: m.version };
+    return { type: "hello", host: m["host"], version: m["version"] };
   }
   if (type === "snapshot") {
-    const s = m.snapshot as Record<string, unknown> | null | undefined;
+    const s = m["snapshot"] as Record<string, unknown> | null | undefined;
     if (!s || typeof s !== "object" || Array.isArray(s)) throw new EditorBridgeError("snapshot 缺 snapshot 对象");
-    if (typeof s.workspace !== "string" || !s.workspace) throw new EditorBridgeError("snapshot 缺 workspace");
-    if (s.activeFile !== null && s.activeFile !== undefined && !isWorkspaceRelPath(s.activeFile)) {
+    if (typeof s["workspace"] !== "string" || !s["workspace"]) throw new EditorBridgeError("snapshot 缺 workspace");
+    if (s["activeFile"] !== null && s["activeFile"] !== undefined && !isWorkspaceRelPath(s["activeFile"])) {
       throw new EditorBridgeError("snapshot.activeFile 必须是工作区相对路径");
     }
-    if (s.cursor !== null && s.cursor !== undefined && !isPos(s.cursor)) throw new EditorBridgeError("snapshot.cursor 不合法");
-    if (s.selection !== null && s.selection !== undefined) {
-      const sel = s.selection as Record<string, unknown>;
-      if (!isPos(sel.start) || !isPos(sel.end)) throw new EditorBridgeError("snapshot.selection 不合法");
-      if (sel.text !== undefined && typeof sel.text !== "string") throw new EditorBridgeError("snapshot.selection.text 必须是字符串");
+    if (s["cursor"] !== null && s["cursor"] !== undefined && !isPos(s["cursor"])) throw new EditorBridgeError("snapshot.cursor 不合法");
+    if (s["selection"] !== null && s["selection"] !== undefined) {
+      const sel = s["selection"] as Record<string, unknown>;
+      if (!isPos(sel["start"]) || !isPos(sel["end"])) throw new EditorBridgeError("snapshot.selection 不合法");
+      if (sel["text"] !== undefined && typeof sel["text"] !== "string") throw new EditorBridgeError("snapshot.selection.text 必须是字符串");
     }
-    if (s.openFiles !== undefined && (!Array.isArray(s.openFiles) || s.openFiles.some((f) => !f || typeof f !== "object" || !isWorkspaceRelPath((f as Record<string, unknown>).path)))) {
+    if (s["openFiles"] !== undefined && (!Array.isArray(s["openFiles"]) || s["openFiles"].some((f) => !f || typeof f !== "object" || !isWorkspaceRelPath((f as Record<string, unknown>)["path"])))) {
       throw new EditorBridgeError("snapshot.openFiles 里的 path 必须是工作区相对路径");
     }
-    if (s.diagnostics !== undefined && (!Array.isArray(s.diagnostics) || s.diagnostics.some((d) => !isDiag(d)))) {
+    if (s["diagnostics"] !== undefined && (!Array.isArray(s["diagnostics"]) || s["diagnostics"].some((d) => !isDiag(d)))) {
       throw new EditorBridgeError("snapshot.diagnostics 不合法");
     }
-    if (typeof s.host !== "string" || !s.host) throw new EditorBridgeError("snapshot 缺 host");
+    if (typeof s["host"] !== "string" || !s["host"]) throw new EditorBridgeError("snapshot 缺 host");
     return {
       type: "snapshot",
       snapshot: {
-        workspace: s.workspace,
-        activeFile: (s.activeFile as string | null) ?? null,
-        cursor: (s.cursor as EditorPosition | null) ?? null,
-        selection: (s.selection as EditorSelection | null) ?? null,
-        openFiles: (s.openFiles as EditorOpenFile[] | undefined) ?? [],
-        diagnostics: (s.diagnostics as EditorDiagnostic[] | undefined) ?? [],
-        receivedAt: typeof s.receivedAt === "string" ? s.receivedAt : new Date().toISOString(),
-        host: s.host,
+        workspace: s["workspace"],
+        activeFile: (s["activeFile"] as string | null) ?? null,
+        cursor: (s["cursor"] as EditorPosition | null) ?? null,
+        selection: (s["selection"] as EditorSelection | null) ?? null,
+        openFiles: (s["openFiles"] as EditorOpenFile[] | undefined) ?? [],
+        diagnostics: (s["diagnostics"] as EditorDiagnostic[] | undefined) ?? [],
+        receivedAt: typeof s["receivedAt"] === "string" ? s["receivedAt"] : new Date().toISOString(),
+        host: s["host"],
       },
     };
   }
   if (type === "diagnostics") {
-    if (!isWorkspaceRelPath(m.file)) throw new EditorBridgeError("diagnostics.file 必须是工作区相对路径");
-    if (!Array.isArray(m.diagnostics) || m.diagnostics.some((d) => !isDiag(d))) {
+    if (!isWorkspaceRelPath(m["file"])) throw new EditorBridgeError("diagnostics.file 必须是工作区相对路径");
+    if (!Array.isArray(m["diagnostics"]) || m["diagnostics"].some((d) => !isDiag(d))) {
       throw new EditorBridgeError("diagnostics.diagnostics 不合法");
     }
-    return { type: "diagnostics", file: m.file as string, diagnostics: m.diagnostics as EditorDiagnostic[] };
+    return { type: "diagnostics", file: m["file"] as string, diagnostics: m["diagnostics"] as EditorDiagnostic[] };
   }
   if (type === "ask") {
-    if (typeof m.id !== "string" || !m.id) throw new EditorBridgeError("ask 缺 id");
-    if (typeof m.question !== "string" || !m.question.trim()) throw new EditorBridgeError("ask 缺 question");
-    return { type: "ask", id: m.id, question: m.question };
+    if (typeof m["id"] !== "string" || !m["id"]) throw new EditorBridgeError("ask 缺 id");
+    if (typeof m["question"] !== "string" || !m["question"].trim()) throw new EditorBridgeError("ask 缺 question");
+    return { type: "ask", id: m["id"], question: m["question"] };
   }
   if (type === "preview") {
-    if (typeof m.id !== "string" || !m.id) throw new EditorBridgeError("preview 缺 id");
-    if (!isWorkspaceRelPath(m.file)) throw new EditorBridgeError("preview.file 必须是工作区相对路径");
-    if (typeof m.newText !== "string") throw new EditorBridgeError("preview.newText 必须是字符串");
-    return { type: "preview", id: m.id, file: m.file as string, newText: m.newText };
+    if (typeof m["id"] !== "string" || !m["id"]) throw new EditorBridgeError("preview 缺 id");
+    if (!isWorkspaceRelPath(m["file"])) throw new EditorBridgeError("preview.file 必须是工作区相对路径");
+    if (typeof m["newText"] !== "string") throw new EditorBridgeError("preview.newText 必须是字符串");
+    return { type: "preview", id: m["id"], file: m["file"] as string, newText: m["newText"] };
   }
   if (type === "apply") {
-    if (typeof m.id !== "string" || !m.id) throw new EditorBridgeError("apply 缺 id");
-    if (typeof m.previewId !== "string" || !m.previewId) throw new EditorBridgeError("apply 缺 previewId");
-    if (m.approved !== true) throw new EditorBridgeError("apply 须带 approved: true（扩展侧须先经用户确认）");
-    return { type: "apply", id: m.id, previewId: m.previewId, approved: true };
+    if (typeof m["id"] !== "string" || !m["id"]) throw new EditorBridgeError("apply 缺 id");
+    if (typeof m["previewId"] !== "string" || !m["previewId"]) throw new EditorBridgeError("apply 缺 previewId");
+    if (m["approved"] !== true) throw new EditorBridgeError("apply 须带 approved: true（扩展侧须先经用户确认）");
+    return { type: "apply", id: m["id"], previewId: m["previewId"], approved: true };
   }
   if (type === "ping") {
-    return { type: "ping", ...(typeof m.id === "string" ? { id: m.id } : {}) };
+    return { type: "ping", ...(typeof m["id"] === "string" ? { id: m["id"] } : {}) };
   }
   throw new EditorBridgeError(`未知的协议消息类型：${String(type)}`);
 }
@@ -366,17 +366,17 @@ export function loadEditorState(home: string): EditorSnapshot | null {
   if (!existsSync(path)) return null;
   try {
     const raw = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
-    const s = raw.snapshot as Record<string, unknown> | null | undefined;
+    const s = raw["snapshot"] as Record<string, unknown> | null | undefined;
     if (!s || typeof s !== "object") return null;
     return {
-      workspace: typeof s.workspace === "string" ? s.workspace : "",
-      activeFile: typeof s.activeFile === "string" ? s.activeFile : null,
-      cursor: (s.cursor as EditorPosition | null) ?? null,
-      selection: (s.selection as EditorSelection | null) ?? null,
-      openFiles: Array.isArray(s.openFiles) ? (s.openFiles as EditorOpenFile[]) : [],
-      diagnostics: Array.isArray(s.diagnostics) ? (s.diagnostics as EditorDiagnostic[]) : [],
-      receivedAt: typeof s.receivedAt === "string" ? s.receivedAt : new Date().toISOString(),
-      host: typeof s.host === "string" ? s.host : "unknown",
+      workspace: typeof s["workspace"] === "string" ? s["workspace"] : "",
+      activeFile: typeof s["activeFile"] === "string" ? s["activeFile"] : null,
+      cursor: (s["cursor"] as EditorPosition | null) ?? null,
+      selection: (s["selection"] as EditorSelection | null) ?? null,
+      openFiles: Array.isArray(s["openFiles"]) ? (s["openFiles"] as EditorOpenFile[]) : [],
+      diagnostics: Array.isArray(s["diagnostics"]) ? (s["diagnostics"] as EditorDiagnostic[]) : [],
+      receivedAt: typeof s["receivedAt"] === "string" ? s["receivedAt"] : new Date().toISOString(),
+      host: typeof s["host"] === "string" ? s["host"] : "unknown",
     };
   } catch {
     return null;
@@ -439,7 +439,7 @@ export async function recordEditorEvent(
 
 /** 解析 CLI 入口（ask 派生子进程用）：NYRA_CLI_PATH > bun + 仓库内 cli.ts > 当前可执行文件自身（编译后的 nyra 二进制）。 */
 export function resolveNyraCliCommand(): { cmd: string; args: string[] } {
-  const env = process.env.NYRA_CLI_PATH?.trim();
+  const env = process.env["NYRA_CLI_PATH"]?.trim();
   if (env) {
     if (env.endsWith(".ts")) return { cmd: process.execPath, args: [env] };
     return { cmd: env, args: [] };

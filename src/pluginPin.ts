@@ -151,3 +151,130 @@ export function decideCommitPin(
       : `已 pin commit ${prev}，但新来源解析不出 commit（非 git 来源），拒绝悄悄清掉 pin；确认要换来源请加 --force`,
   };
 }
+
+// ---- 第 78 批：按 pin SHA 拉回旧版 + 市场源 refresh 漂移判定 ----
+//
+// 第 72 批登记未修两件：git 插件只能 clone --depth 1 拿 HEAD，上游
+// 前进后 pin 住的旧版拉不回来（重装只会撞 pin 不一致拒绝）；市场源
+// 登记后无 pull/refresh，源清单永远停在登记那天。本批补齐，口径
+// 不放松：按确切 SHA fetch/checkout，拉不到或 checkout 后 HEAD 与
+// 目标 SHA 不符一律拒绝，绝不静默换成 HEAD/最新版；市场源 refresh
+// 是显式动作，重新拉取后与旧清单、已 pin 的已装条目逐项核对，
+// 漂移明示，refresh 本身不改已装条目的 pin、不自动更新任何已装内容。
+
+export type PinnedFetchVerdict =
+  | { action: "ok"; commit: string }
+  | { action: "reject"; reason: string };
+
+/**
+ * 按 pin SHA 拉取的判定（纯函数）：请求 SHA 形状不对直接拒绝
+ * （不猜短 SHA、不接受分支名/HEAD 这类可变引用——可变引用拉到的
+ * 不是 pin 住的那一版）；拉取/checkout 后实际 HEAD 与请求不一致
+ * 同样拒绝，哪怕实际是更新的版本也不静默接受。
+ */
+export function decidePinnedFetch(
+  requested: string | null | undefined,
+  actual: string | null | undefined,
+): PinnedFetchVerdict {
+  const req = normalizeCommitSha(requested ?? null);
+  if (!req) {
+    return {
+      action: "reject",
+      reason: `按 pin 拉取须给确切 commit SHA（40/64 位 hex），不接受分支名、短 SHA 或 HEAD：${String(requested ?? "")}`,
+    };
+  }
+  const act = normalizeCommitSha(actual ?? null);
+  if (act !== req) {
+    return {
+      action: "reject",
+      reason: `按 pin 拉取失败：目标 commit ${req}，实际 checkout 到 ${act ?? "无"}，拒绝用别的版本冒充 pin 住的旧版`,
+    };
+  }
+  return { action: "ok", commit: req };
+}
+
+/** 市场条目在清单层面的 pin 快照（refresh 漂移比对的最小字段集）。 */
+export interface MarketEntryPinSnapshot {
+  id: string;
+  kind?: string | undefined;
+  version?: string | undefined;
+  path?: string | undefined;
+  /** 条目声明的 commit pin（未声明为 undefined）。 */
+  commit?: string | undefined;
+  /** 条目声明的内容树哈希（未声明为 undefined）。 */
+  sha256?: string | undefined;
+}
+
+export interface MarketEntryDrift {
+  id: string;
+  /** 逐项变化说明（旧 → 新）；只写清单层面能确证的变化。 */
+  changes: string[];
+}
+
+export interface MarketIndexDiff {
+  added: string[];
+  removed: string[];
+  changed: MarketEntryDrift[];
+}
+
+function snapshotField(value: string | undefined): string {
+  return value === undefined || value === "" ? "（未声明）" : value;
+}
+
+/**
+ * 两份市场清单的漂移 diff（纯函数）：按条目 id 对齐，新增/移除/
+ * 字段变化（kind/version/path/声明 commit/声明 sha256）逐项明示。
+ * 声明 commit/sha256 先归一化再比，畸形值按原样展示、不冒充 pin。
+ * 同 id 在一份清单里重复出现时取首条（与 resolveMarketEntry 的
+ * find 口径一致），不合并、不猜。
+ */
+export function diffMarketIndexPins(
+  before: MarketEntryPinSnapshot[],
+  after: MarketEntryPinSnapshot[],
+): MarketIndexDiff {
+  const beforeById = new Map<string, MarketEntryPinSnapshot>();
+  for (const e of before) if (!beforeById.has(e.id)) beforeById.set(e.id, e);
+  const afterById = new Map<string, MarketEntryPinSnapshot>();
+  for (const e of after) if (!afterById.has(e.id)) afterById.set(e.id, e);
+  const added: string[] = [];
+  const removed: string[] = [];
+  const changed: MarketEntryDrift[] = [];
+  for (const id of afterById.keys()) if (!beforeById.has(id)) added.push(id);
+  for (const [id, oldEntry] of beforeById) {
+    const newEntry = afterById.get(id);
+    if (!newEntry) {
+      removed.push(id);
+      continue;
+    }
+    const changes: string[] = [];
+    const fields: [keyof MarketEntryPinSnapshot, string][] = [
+      ["kind", "kind"],
+      ["version", "版本"],
+      ["path", "路径"],
+      ["commit", "声明 commit"],
+      ["sha256", "声明内容哈希"],
+    ];
+    for (const [key, label] of fields) {
+      let oldValue = oldEntry[key];
+      let newValue = newEntry[key];
+      if (key === "commit") {
+        oldValue = normalizeCommitSha(oldValue ?? null) ?? oldValue;
+        newValue = normalizeCommitSha(newValue ?? null) ?? newValue;
+      }
+      if (key === "sha256") {
+        oldValue = normalizeSha256Hex(oldValue ?? null) ?? oldValue;
+        newValue = normalizeSha256Hex(newValue ?? null) ?? newValue;
+      }
+      if ((oldValue ?? "") !== (newValue ?? "")) {
+        const show = (v: string | undefined) =>
+          key === "commit" || key === "sha256" ? shortPin(v) || snapshotField(v) : snapshotField(v);
+        changes.push(`${label} ${show(oldValue)} → ${show(newValue)}`);
+      }
+    }
+    if (changes.length) changed.push({ id, changes });
+  }
+  added.sort();
+  removed.sort();
+  changed.sort((a, b) => a.id.localeCompare(b.id));
+  return { added, removed, changed };
+}

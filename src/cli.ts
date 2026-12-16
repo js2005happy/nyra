@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import { openUrlInBrowser } from "./openUrl.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, realpathSync, chmodSync, renameSync, unlinkSync } from "node:fs";
-import { readdir as readdirAsync, stat as statAsync, realpath as realpathAsync } from "node:fs/promises";
+import { opendir as opendirAsync, stat as statAsync, realpath as realpathAsync } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   loadConfig, resolveHome, resolveProvider, resolveProfile, resolveSwitchAllowlist,
@@ -2374,7 +2374,7 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  * - 任意层级名为 .git 的条目先跳过（不 stat，坏链 .git 也不报错）；
  * - stat 跟随软链：链到目录展开、链到文件/管道等非目录按文件计；
  *   同一目录被兄弟软链重复指向重复计（与旧版一致）；
- * - 顺序是旧版 DFS：readdir 序、目录就地展开（占位槽保序，完成
+ * - 顺序是旧版 DFS：读目录序（第 78 批起 opendir 流式，序与 readdir 同为 OS 目录序）、目录就地展开（占位槽保序，完成
  *   先后不影响结果序）；
  * - 任一 fs 错误（坏链、权限、竞态删除、根不存在/是文件）整单抛，
  *   调用方 catch 按空交，与旧版一致；出错后停发新活、在飞的收尾
@@ -2387,7 +2387,7 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  * 按条目计一次、展开时再按目录访问计一次——这是工作量预算，不是
  * 文件计数口径），默认封顶 WORKTREE_WALK_MAX_ENTRIES。认领在发活
  * 前同步完成：条目先认领才建占位槽/stat，目录先认领才 realpath/
- * readdir，故在飞与已排队的工作量恒被上限罩住，菱形展开到上限即停，
+ * opendir，故在飞与已排队的工作量恒被上限罩住，菱形展开到上限即停，
  * bind mount 环（realpath 不同、祖先链查不出）同样被总上限截停。
  * 不做已访问真实路径去重：兄弟软链重复指向同一目录仍重复计，与旧版
  * 计数口径一致，去重会静默改变正常树的清单。
@@ -2398,14 +2398,20 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  *
  * 第 77 批补单目录条目数与单条路径字节两道封顶（75 批残余登记）：
  * - 单目录条目默认 WORKTREE_WALK_MAX_DIRECTORY_ENTRIES（总上限的
- *   1/10）：readdir 返回后、过滤 .git 与建占位槽/stat 前先查原始
+ *   1/10）：读完该目录后、过滤 .git 与建占位槽/stat 前先查原始
  *   条目数（含 .git，分配口径），超限整单失败。正常源码/包目录远
  *   低于万级，万级单目录多为缓存/数据倾倒；真撞上（如超大
  *   node_modules 的平铺子目录）也只是带原因标记空交，不静默截断。
- *   残余：readdir 名字数组本身仍由 fs 一次性分配（fs/promises 的
- *   readdir 无条数参数），封顶罩住的是其后的占位槽/stat 扇出与
- *   名字数组的保留时长，罩不住那一次分配；流式 opendir 可根治，
- *   但会改掉第 74 批钉住的 readdirAsync 调用形态，登记待协调。
+ *   第 78 批把读目录改流式 opendir（改掉第 74 批钉住的
+ *   readdirAsync 调用形态，守卫测试同步改口径）：逐条读、只保留
+ *   前 directoryLimit 个名字，超限后继续计数丢弃——保留的名字
+ *   数组恒被单目录上限罩住，不再由 fs 按实际条目数一次性分配；
+ *   visited 仍是该目录实际条目数（不早停在 limit+1），三道
+ *   上限的触发条件、原因与整单失败口径逐项不变。残余：超限
+ *   目录仍要把条目数完才抛（时间 O(实际条目数)，与旧 readdir
+ *   同阶），换的是分配有界；早停能省时间但 visited 会变成
+ *   limit+1 的假数，不取。只取 Dirent.name、不用其类型信息：
+ *   stat 跟随软链的计数口径不变（Dirent 是 lstat 视角）。
  * - 单条相对路径字节默认 WORKTREE_WALK_MAX_PATH_BYTES：与 Linux
  *   PATH_MAX 同为 4096，相对路径超 4096 字节则绝对路径必然更长，
  *   本来就会在 stat 时 ENAMETOOLONG 整单空交；封顶只是提前以带
@@ -2413,7 +2419,7 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  *   不为检查而拼字符串；目录条目在父级按相对路径查，其子条目
  *   再按含尾斜杠的 base 查，故清单里每条路径恒不超上限。超限
  *   同样整单失败不跳过：跳过长路径条目等于交部分清单冒充完整，
- *   与第 73/75 批口径冲突。残余：非法 UTF-8 文件名经 readdir
+ *   与第 73/75 批口径冲突。残余：非法 UTF-8 文件名经 opendir
  *   解码为替换字符，字节数是近似值（原字节数不可见）。
  * - 三道上限同走 WorktreeWalkLimitError，以 reason 区分
  *   （total-entries / directory-entries / path-bytes）；visited
@@ -2527,13 +2533,37 @@ export async function walkWorktreeFilesAsync(
       if (chain.real === real) return; // 软链环：跳过展开，不计数
     }
     const self: WalkAncestor = { real, parent: ancestors };
-    const names = await gated(() => readdirAsync(dir));
+    // 第 78 批流式读目录：opendir 逐条读，只保留前
+    // directoryLimit 个名字（含 .git，原始序），超限后继续计数
+    // 丢弃。整段流式读占一个信号量槽（与旧 readdir 一次调用占
+    // 一槽同口径，在飞打开的目录句柄恒 ≤ 并发上限）；流式读
+    // 期间不发别的 gated 活，不自锁。别处已失败就中途停读
+    // （计数不完整也无妨，结果已由先失败者决定）。for-await
+    // 正常结束/中途 break/抛错都会关句柄，finally 再关一次
+    // 兜底（已关时 ERR_DIR_CLOSED，忽略）。
+    const { names, rawCount } = await gated(async () => {
+      const handle = await opendirAsync(dir);
+      const buffered: string[] = [];
+      let count = 0;
+      try {
+        for await (const entry of handle) {
+          if (failed) break;
+          count++;
+          if (buffered.length < directoryLimit) buffered.push(entry.name);
+        }
+      } finally {
+        await handle.close().catch(() => { /* 已自动关闭 */ });
+      }
+      return { names: buffered, rawCount: count };
+    });
     if (failed) return;
     // 第 77 批单目录封顶：原始条目数（含 .git）超限即整单失败，
     // 在过滤、认领、建占位槽/stat 之前拦下，不交部分清单。
-    if (names.length > directoryLimit) {
+    // rawCount ≤ 上限时 names 即全部条目（保留数 = min(实际,
+    // 上限)）；超限时 names 只是前上限个、直接随抛错丢弃。
+    if (rawCount > directoryLimit) {
       throw new WorktreeWalkLimitError(
-        directoryLimit, names.length, "directory-entries",
+        directoryLimit, rawCount, "directory-entries",
       );
     }
     const entries = names.filter((e) => e !== ".git");
@@ -2547,7 +2577,7 @@ export async function walkWorktreeFilesAsync(
       }
     }
     claim(entries.length); // 条目整批认领后才建占位槽/stat，不先发活后计数
-    // 每条目一个占位槽先按 readdir 序挂好，stat/子目录完成后再填，
+    // 每条目一个占位槽先按读目录序挂好，stat/子目录完成后再填，
     // 结果序与旧同步 DFS 逐项一致，与并发完成序无关。
     const holders: WalkSlot[][] = entries.map(() => []);
     slot.push(...holders);
@@ -3950,7 +3980,16 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
         process.stdout.write(`已移除市场源 ${name}（git 克隆的目录已保留在 ~/.nyra/marketplace-sources/，不需要可手动删除）\n`);
         return 0;
       }
-      process.stdout.write("用法：nyra market source <list|add <本地目录|git 地址>|remove <源名>>\n");
+      if (sub === "refresh") {
+        // 第 78 批：显式重新拉取源清单并与旧快照、已装 pin 核对；
+        // 漂移明示，不静默更新已装内容（更新走 market update 确认）。
+        const name = argv[2];
+        if (!name) { process.stderr.write("错误：用法：nyra market source refresh <源名>\n"); return 2; }
+        const result = await mod.refreshMarketSourceAsync(home, name);
+        process.stdout.write(mod.formatMarketSourceRefresh(result));
+        return 0;
+      }
+      process.stdout.write("用法：nyra market source <list|add <本地目录|git 地址>|remove <源名>|refresh <源名>>\n");
       return 2;
     }
     if (action === "install-team") {
@@ -4123,7 +4162,7 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
 const PLUGIN_USAGE = `用法：
   nyra plugin list                    列出已安装插件
 nyra plugin search [关键词]         在登记表里找插件
-nyra plugin install <本地目录|git URL> [--force] [--yes]  安装插件（先预览摘要并确认，--yes 跳过确认；撞见卸载墓碑/换源/降级时须 --force）
+nyra plugin install <本地目录|git URL> [--force] [--yes] [--pinned|--commit <确切 SHA>]  安装插件（先预览摘要并确认，--yes 跳过确认；撞见卸载墓碑/换源/降级时须 --force；--pinned 按已 pin 的确切 commit 拉回旧版，--commit 按指定确切 SHA 拉取，拉不到或哈希不符拒绝、不静默换版）
 nyra plugin uninstall <名字>        卸载插件（用户改过的文件保留并报告）
 nyra plugin enable <名字>           启用插件
 nyra plugin disable <名字>          停用插件
@@ -4162,12 +4201,41 @@ try {
   }
   if (cmd === "install") {
     if (!arg) { process.stderr.write("缺少来源：nyra plugin install <本地目录|git URL>\n"); return 2; }
+    // 第 78 批：--pinned 按已 pin 的确切 commit 拉回旧版（上游前进
+    // 后重装不再撞 pin 不一致），--commit <SHA> 按指定确切 SHA 拉；
+    // 两者互斥。--pinned 按来源字符串匹配已装记录的 pin，找不到或
+    // 多个同源记录不猜，明示出路。
+    const commitIdx = argv.indexOf("--commit");
+    const commitArg = commitIdx !== -1 ? argv[commitIdx + 1] : undefined;
+    if (commitIdx !== -1 && !commitArg) {
+      process.stderr.write("错误：--commit 后须给确切 commit SHA（40/64 位 hex）\n");
+      return 2;
+    }
+    if (commitArg && argv.includes("--pinned")) {
+      process.stderr.write("错误：--pinned 与 --commit 不能同时用（二选一）\n");
+      return 2;
+    }
+    let fetchCommit: string | undefined = commitArg;
+    if (argv.includes("--pinned")) {
+      const matches = listPlugins(home).filter((p) => p.source.trim() === arg.trim() && p.commit);
+      if (!matches.length) {
+        process.stderr.write(`错误：没有从 ${arg} 安装且已 pin commit 的插件记录，--pinned 无从拉回；先普通安装记录 pin，或用 --commit <确切 SHA>\n`);
+        return 1;
+      }
+      if (matches.length > 1) {
+        process.stderr.write(`错误：多个插件从同一来源安装（${matches.map((p) => p.name).join("、")}），--pinned 不猜是哪一个；请用 --commit <确切 SHA>\n`);
+        return 1;
+      }
+      fetchCommit = matches[0]!.commit!;
+    }
     // 第 53 批：直装补门——先预览摘要（技能/工具/权限声明），用户确认
     // 后按预览树哈希绑定安装；--yes 是脚本场景的显式跳过，摘要照打。
     // 第 73 批：预览传 home 查现有 pin，摘要明示来源 commit（短显）
     // 与内容树哈希 tree_hash、pin 将更新/清除与否；确认后双绑定
     // expectedTreeHash + expectedCommit，来源被换即拒绝。
-    const preview = await previewPluginInstallAsync(arg, home);
+    const preview = fetchCommit
+      ? await previewPluginInstallAsync(arg, home, { fetchCommit })
+      : await previewPluginInstallAsync(arg, home);
     const stripCtl = (t: string) => t.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
     process.stdout.write(stripCtl(formatPluginInstallPreview(preview)));
     if (!argv.includes("--yes")) {
@@ -4189,6 +4257,7 @@ try {
       force: argv.includes("--force"),
       expectedTreeHash: preview.treeHash,
       expectedCommit: preview.commit,
+      ...(fetchCommit ? { fetchCommit } : {}),
     });
     process.stdout.write(`已安装 ${res.name} ${res.version}${res.upgraded ? "（升级）" : ""}\n`);
     if (res.keptModified.length) {

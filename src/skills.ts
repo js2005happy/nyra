@@ -555,6 +555,11 @@ function auditInlineCommand(skillName: string, cmd: string): void {
  * 同步契约被 agent.ts 的 buildSystemPrompt/contextUsage 同步链钉住
  * （不在本批清单）；async 版 expandInlineCommandsAsync 已备好，agent
  * 改 async 时直接换。超时/上限/占位与失败文案两版共用同一份判定。
+ * 第 78 批复核：async 链已备齐到 renderSkillAsync/
+ * renderSkillsWithinBudgetAsync，与同步版输出等价有守卫测试
+ * （test-batch78-mcp-lockfile）钉住；生产切换只剩 agent.ts 三处
+ * 调用点（buildSystemPrompt、contextUsage、read_skill 渲染）连同
+ * 其同步调用方一起改 async，本批清单不含 agent.ts，未切。
  */
 export function expandInlineCommands(
   text: string,

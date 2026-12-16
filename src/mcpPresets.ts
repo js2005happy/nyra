@@ -7,6 +7,18 @@
 // 核实的当时最新稳定版（含已归档的 github/brave-search/puppeteer/
 // sqlite，钉的是其最后发布版）；升级须改这里的版本号并重新验证，
 // 不许改回未钉版（守卫测试 test_mcp_presets_all_pinned 拦着）。
+// 第 78 批传递依赖锁定：只钉顶层包不够——npx/uvx 拉取时传递依赖按
+// 范围现解析，同一预置不同日子装出的依赖树会漂移。解法是给解析器
+// 一个冻结截止日：npx --before=<日期>、uvx --exclude-newer=<日期>
+// 只认截止日前发布的版本，传递依赖因此解析到同一棵树（与顶层钉版
+// 同日核实）。真 lockfile（托管目录 npm ci / uv 锁文件 + 完整性哈希
+// 逐包校验）要改启动/安装流程（mcp.ts），登记待后续批；冻结日期
+// 挡不住 registry 撤包/删版，那种情况解析直接失败、不会悄悄换版。
+// 升级预置时截止日与版本号一起改并重新验证（守卫测试
+// test-batch78-mcp-lockfile 拦漏改）。
+/** 传递依赖解析冻结截止日（与顶层钉版同日核实，见文件头第 78 批）。 */
+export const MCP_PRESET_RESOLUTION_CUTOFF = "2026-12-16";
+
 export interface McpPreset {
   command: string;
   args: string[];
@@ -28,61 +40,61 @@ export interface McpPreset {
 
 export const MCP_PRESETS: Record<string, McpPreset> = {
   "memory": {
-    command: "npx", args: ["-y", "@modelcontextprotocol/server-memory@2.2.3"], env: {},
+    command: "npx", args: ["-y", `--before=${MCP_PRESET_RESOLUTION_CUTOFF}`, "@modelcontextprotocol/server-memory@2.2.3"], env: {},
     requires_env: [], requires_args: false,
     description: "知识图谱记忆：长期记住对话里的事实、偏好和关系。",
     note: "需要本机装好 Node.js（提供 npx 命令）。",
   },
   "sequential-thinking": {
-    command: "npx", args: ["-y", "@modelcontextprotocol/server-sequential-thinking@2.2.1"], env: {},
+    command: "npx", args: ["-y", `--before=${MCP_PRESET_RESOLUTION_CUTOFF}`, "@modelcontextprotocol/server-sequential-thinking@2.2.1"], env: {},
     requires_env: [], requires_args: false,
     description: "结构化思考：把复杂问题拆成步骤逐步推导。",
     note: "需要本机装好 Node.js（提供 npx 命令）。",
   },
   "fetch": {
-    command: "uvx", args: ["mcp-server-fetch@2026.12.11"], env: {},
+    command: "uvx", args: [`--exclude-newer=${MCP_PRESET_RESOLUTION_CUTOFF}`, "mcp-server-fetch@2026.12.11"], env: {},
     requires_env: [], requires_args: false,
     description: "抓网页内容：把网页取回并转成干净的 Markdown。",
     note: "需要本机装好 uv（提供 uvx 命令）。",
   },
   "time": {
-    command: "uvx", args: ["mcp-server-time@2026.12.5"], env: {},
+    command: "uvx", args: [`--exclude-newer=${MCP_PRESET_RESOLUTION_CUTOFF}`, "mcp-server-time@2026.12.5"], env: {},
     requires_env: [], requires_args: false,
     description: "时间与时区：当前时间、时区换算。",
     note: "需要本机装好 uv（提供 uvx 命令）。",
   },
   "github": {
-    command: "npx", args: ["-y", "@modelcontextprotocol/server-github@2025.4.8"], env: {},
+    command: "npx", args: ["-y", `--before=${MCP_PRESET_RESOLUTION_CUTOFF}`, "@modelcontextprotocol/server-github@2025.4.8"], env: {},
     requires_env: ["GITHUB_PERSONAL_ACCESS_TOKEN"], requires_args: false,
     description: "GitHub：读仓库、issue、PR、提交记录。",
     note: "需要 GITHUB_PERSONAL_ACCESS_TOKEN。官方已归档，不再维护。",
   },
   "brave-search": {
-    command: "npx", args: ["-y", "@modelcontextprotocol/server-brave-search@0.6.2"], env: {},
+    command: "npx", args: ["-y", `--before=${MCP_PRESET_RESOLUTION_CUTOFF}`, "@modelcontextprotocol/server-brave-search@0.6.2"], env: {},
     requires_env: ["BRAVE_API_KEY"], requires_args: false,
     description: "Brave 搜索：网页搜索与本地搜索。",
     note: "需要 BRAVE_API_KEY。官方已归档，不再维护。",
   },
   "filesystem": {
-    command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem@2.4.3"], env: {},
+    command: "npx", args: ["-y", `--before=${MCP_PRESET_RESOLUTION_CUTOFF}`, "@modelcontextprotocol/server-filesystem@2.4.3"], env: {},
     requires_env: [], requires_args: true,
     description: "文件系统：只在用户允许的目录里读写、移动、搜索文件。",
     note: "需要在 mcp_preset_args 里写要开放的目录，如 {\"filesystem\": [\"D:/docs\"]}。",
   },
   "git": {
-    command: "uvx", args: ["mcp-server-git@2026.12.11", "--repository"], env: {},
+    command: "uvx", args: [`--exclude-newer=${MCP_PRESET_RESOLUTION_CUTOFF}`, "mcp-server-git@2026.12.11", "--repository"], env: {},
     requires_env: [], requires_args: true,
     description: "Git：读本地仓库的状态、历史、分支与 diff。",
     note: "需要在 mcp_preset_args 里写仓库目录，如 {\"git\": [\"D:/repo\"]}。",
   },
   "sqlite": {
-    command: "uvx", args: ["--with", "mcp==1.30.0", "mcp-server-sqlite@2025.4.25", "--db-path"], env: {},
+    command: "uvx", args: [`--exclude-newer=${MCP_PRESET_RESOLUTION_CUTOFF}`, "--with", "mcp==1.30.0", "mcp-server-sqlite@2025.4.25", "--db-path"], env: {},
     requires_env: [], requires_args: true,
     description: "SQLite：查询本地 SQLite 数据库。",
     note: "需要在 mcp_preset_args 里写数据库文件路径。官方已归档，不再维护；用 mcp 1.30.0 才能跑（新版 SDK 删了 resources 接口）。",
   },
   "puppeteer": {
-    command: "npx", args: ["-y", "@modelcontextprotocol/server-puppeteer@2025.5.12"], env: {},
+    command: "npx", args: ["-y", `--before=${MCP_PRESET_RESOLUTION_CUTOFF}`, "@modelcontextprotocol/server-puppeteer@2025.5.12"], env: {},
     requires_env: [], requires_args: false,
     description: "浏览器自动化：用无头浏览器打开网页、截图、点页面元素。",
     note: "首次使用会下载 Chromium（约 100MB 以上），比较慢。官方已归档，不再维护。",

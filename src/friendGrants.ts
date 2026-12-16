@@ -22,50 +22,40 @@ import { RunStore } from "./runs.ts";
 import { appendPeerAudit } from "./peer.ts";
 import { recordAdmission } from "./admission.ts";
 import { findFriend, isFriend, loadFriendBook } from "./peerCard.ts";
+import { MCP_READ_SCOPES } from "./mcpReadTools.ts";
+
+// 第 78 批：MCP 只读集与 scope 映射的单一真相在叶模块
+// mcpReadTools.ts（satisfies/Record 穷尽编译期绑定，见该文件头）；
+// 这里转出既有名字，消费方（gateway、测试）的 import 不变。
+export {
+  MCP_READ_COARSE_SCOPE,
+  MCP_READ_FINE_SCOPE_BY_TOOL,
+  MCP_READ_FINE_SCOPES,
+  MCP_READ_SCOPES,
+  MCP_READ_SCOPE_TOOLS,
+  MCP_READ_TOOLS,
+  mcpReadToolsForScopes,
+  type McpReadFineScope,
+  type McpReadScope,
+  type McpReadTool,
+} from "./mcpReadTools.ts";
 
 export const FRIEND_GRANTS_FILE = "friend-grants.json";
 export const GRANT_TOKEN_PREFIX = "nyra-grant-";
 export const GRANT_DEFAULT_TTL_DAYS = 30;
 export const GRANT_MAX_TTL_DAYS = 90;
 
-/** grant 能开的能力（精确匹配，不含糊）。 */
+/**
+ * grant 能开的能力（精确匹配，不含糊）。MCP 只读那一段由
+ * mcpReadTools.ts 的映射派生（粗 mcp:read 在前、细 scope 按
+ * 工具序），不在这里手写第二份——只读集加工具漏登记细 scope
+ * 在叶模块里就 tsc 报错，进不了这张清单。
+ */
 export const GRANT_SCOPES = [
   "card:read", "session:join", "share:receive", "call:video",
-  "mcp:read", "mcp:read:memory", "mcp:read:evidence", "mcp:read:answer",
+  ...MCP_READ_SCOPES,
 ] as const;
 export type GrantScope = (typeof GRANT_SCOPES)[number];
-
-/**
- * 第 77 批：MCP 只读 scope → 工具映射。旧 `mcp:read` 向后兼容 =
- * 全部只读工具（已签发 grant 不失效）；三个细 scope 各只开一个工具，
- * 机主可只给子集（如只给 answer 不给记忆搜索）。工具名与
- * src/mcp.ts 的 MCP_SERVER_TOOLS 只读集（write=false）一一对应，
- * 新增只读工具时两处同步——没登记进映射的工具 grant 永远调不到
- * （fail-closed，不随只读集自动放大）。
- */
-export const MCP_READ_TOOLS = ["search_memory", "query_evidence", "answer_question"] as const;
-export const MCP_READ_SCOPE_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  "mcp:read": MCP_READ_TOOLS,
-  "mcp:read:memory": ["search_memory"],
-  "mcp:read:evidence": ["query_evidence"],
-  "mcp:read:answer": ["answer_question"],
-};
-
-/**
- * 一条 grant 的 scope 清单能调的 MCP 只读工具（按 MCP_READ_TOOLS
- * 顺序去重）。未知/拼错的 scope（账本被手改、未来版本写回等）
- * 不贡献任何工具——fail-closed；scope 不是列表同样回空集。
- * 回空集 = 这条 grant 不能进 /mcp，调用方按无 scope 拒绝。
- */
-export function mcpReadToolsForScopes(scopes: unknown): string[] {
-  if (!Array.isArray(scopes)) return [];
-  const allowed = new Set<string>();
-  for (const s of scopes) {
-    if (typeof s !== "string") continue;
-    for (const tool of MCP_READ_SCOPE_TOOLS[s] ?? []) allowed.add(tool);
-  }
-  return MCP_READ_TOOLS.filter((t) => allowed.has(t));
-}
 
 export interface FriendGrant {
   id: string;
