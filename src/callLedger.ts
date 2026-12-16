@@ -176,12 +176,12 @@ export function loadCallLedgerBook(home: string): CallLedgerBook {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    const backup = `${CALL_LEDGER_FILE}.corrupt-${Date.now()}`;
+    const backup = `${CALL_LEDGER_FILE}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, join(resolveNyraHome(home), backup)); } catch { /* ignore */ }
     throw new CallLedgerError(`通话账本损坏，已备份为 ${backup}，请检查后再同步`);
   }
   if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { calls?: unknown }).calls)) {
-    const backup = `${CALL_LEDGER_FILE}.corrupt-${Date.now()}`;
+    const backup = `${CALL_LEDGER_FILE}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, join(resolveNyraHome(home), backup)); } catch { /* ignore */ }
     throw new CallLedgerError(`通话账本格式不对，已备份为 ${backup}，请检查后再同步`);
   }

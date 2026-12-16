@@ -853,10 +853,10 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 5 分钟间隔跳过，不到间隔不打 API。轮询只入队，执行靠 `nyra task worker`。
       const pollers: Array<() => Promise<void>> = [];
       try {
-        const { loadEventTriggers: loadTriggers, eventTriggersPath } = await import("./eventTriggers.ts");
+        const { loadEventTriggersAsync: loadTriggers, eventTriggersPath } = await import("./eventTriggers.ts");
         const { getGmailStatusAsync, createGmailTransportAsync } = await import("./connectors/gmail.ts");
         const cfg0 = await loadConfigAsync(home);
-        const gmailTriggers = loadTriggers(eventTriggersPath(home)).triggers
+        const gmailTriggers = (await loadTriggers(eventTriggersPath(home))).triggers
         .filter((t) => t.enabled !== false && t.source === "gmail");
         const st = await getGmailStatusAsync(home, cfg0);
         if (gmailTriggers.length && st.enabled && st.configured) {
@@ -874,10 +874,10 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 只有邮件入口已启用、白名单非空且 Gmail 已启用+已授权时才轮询；轮询器
       // 自己按 5 分钟间隔跳过，不到间隔不打 API。轮询只入队，执行靠 `nyra task worker`。
       try {
-        const { loadMailInboxSettings, pollMailInbox } = await import("./mailInbox.ts");
+        const { loadMailInboxSettingsAsync, pollMailInbox } = await import("./mailInbox.ts");
         const { getGmailStatusAsync, createGmailTransportAsync } = await import("./connectors/gmail.ts");
         const cfg1 = await loadConfigAsync(home);
-        const inbox = loadMailInboxSettings(home);
+        const inbox = await loadMailInboxSettingsAsync(home);
         const st1 = await getGmailStatusAsync(home, cfg1);
         if (inbox.enabled && inbox.allowlist.length && st1.enabled && st1.configured) {
           pollers.push(async () => {
@@ -895,21 +895,21 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 经任务队列落盘（run 记录 + 证据链），只读硬约束见 responsibilities.ts；
       // 汇报条件只控制收件箱通知，证据链里每轮都留报告事件。
       pollers.push(async () => {
-          const { loadResponsibilities, saveResponsibilities, responsibilitiesPath, runDueResponsibilities, dueResponsibilities } = await import("./responsibilities.ts");
-          const { withFileLock } = await import("./fileLock.ts");
+          const { loadResponsibilitiesAsync, saveResponsibilitiesAsync, responsibilitiesPath, runDueResponsibilities, dueResponsibilities } = await import("./responsibilities.ts");
+          const { withFileLockAsync } = await import("./fileLock.ts");
           const path = responsibilitiesPath(home);
           const now = new Date();
           // 第 45 批：先认领再跑——锁内重读，到期责任的 last_check 先落
           // 认领时刻再执行，别的进程同时轮询抢不到同一条；跑的副本把
           // last_check 还原成认领前的值，让 runDueResponsibilities 照常
           // 判定到期（过期清扫也照常）。无到期不回写（清扫有变化才并回）。
-          const data = withFileLock(home, "responsibilities-ledger", () => {
-            const fresh = loadResponsibilities(path);
+          const data = await withFileLockAsync(home, "responsibilities-ledger", async () => {
+            const fresh = await loadResponsibilitiesAsync(path);
             const due = dueResponsibilities(fresh, now);
             const before = new Map(due.map((r) => [r.id, r.last_check ?? null]));
             if (due.length > 0) {
               for (const r of due) r.last_check = now.toISOString();
-              saveResponsibilities(fresh, path);
+              await saveResponsibilitiesAsync(fresh, path);
               for (const r of due) r.last_check = before.get(r.id) ?? null;
             }
             return fresh;
@@ -932,8 +932,8 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
           if (changed.length > 0) {
             // 重读合并：只并上面几个字段，执行期间的增删改一律保留；
             // 已被删的责任不复活。无变化不回写。
-            withFileLock(home, "responsibilities-ledger", () => {
-              const fresh = loadResponsibilities(path);
+            await withFileLockAsync(home, "responsibilities-ledger", async () => {
+              const fresh = await loadResponsibilitiesAsync(path);
               let merged = 0;
               for (const c of changed) {
                 const target = fresh.responsibilities.find((r) => r.id === c.id);
@@ -941,7 +941,7 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
                 Object.assign(target, c.patch);
                 merged += 1;
               }
-              if (merged > 0) saveResponsibilities(fresh, path);
+              if (merged > 0) await saveResponsibilitiesAsync(fresh, path);
             }, { label: "常驻责任账本" });
           }
           for (const r of results) process.stdout.write(`[巡查] ${r.name}：${r.status} - ${r.summary.slice(0, 100)}\n`);
@@ -1005,9 +1005,9 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 没到点就静默跳过；到了就跑一次确定性提炼 + 剪枝，小结进晨间简报。
       // 模型润色小结默认不开（须配置里显式开），失败只记 stderr，不破坏定时任务。
       pollers.push(async () => {
-          const { dreamConfig, isDreamDue, readDreamState, runDreamMetabolism } = await import("./dream.ts");
+          const { dreamConfig, isDreamDue, readDreamStateAsync, runDreamMetabolism } = await import("./dream.ts");
           const cfg = dreamConfig(await loadConfigAsync(home));
-          if (!isDreamDue(cfg, readDreamState(home))) return;
+          if (!isDreamDue(cfg, await readDreamStateAsync(home))) return;
           const result = await runDreamMetabolism(home);
           process.stdout.write(`[做梦] 扫了 ${result.counts.sessions_scanned} 个会话，提炼 ${result.counts.proposals_added} 条候选，剪掉重复 ${result.counts.duplicates_pruned} 条、过期 ${result.counts.stale_rejected} 条，小结已进晨间简报。\n`);
         });
@@ -1017,8 +1017,8 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 也打出来。设备上线触发只在 default/high 档跑，同设备同一 lastSeen
       // 只派发一次。失败只记 stderr，不破坏定时任务。
       pollers.push(async () => {
-          const { runProactivityCheck, checkDeviceOnlineTriggers, loadProactivityConfig, levelAllows } = await import("./proactivity.ts");
-          const cfg = loadProactivityConfig(home);
+          const { runProactivityCheck, checkDeviceOnlineTriggers, loadProactivityConfigAsync, levelAllows } = await import("./proactivity.ts");
+          const cfg = await loadProactivityConfigAsync(home);
           const result = runProactivityCheck(home);
           if (!result.quiet) {
             for (const n of result.nudges) process.stdout.write(`[主动提醒] ${n}\n`);
@@ -1037,11 +1037,11 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 会前提醒——会议时间是用户自己定的，到点该说的事就该说。轮询只入队，
       // 执行靠 `nyra task worker`。失败只记 stderr，不破坏定时任务。
       pollers.push(async () => {
-          const { loadProactivityConfig } = await import("./proactivity.ts");
-          const cfg = loadProactivityConfig(home);
+          const { loadProactivityConfigAsync } = await import("./proactivity.ts");
+          const cfg = await loadProactivityConfigAsync(home);
           if (cfg.level === "off") return;
-          const { loadEventTriggers: loadTriggers2, eventTriggersPath: triggersPath2, pollCalendarTriggers } = await import("./eventTriggers.ts");
-          const calendarTriggers = loadTriggers2(triggersPath2(home)).triggers
+          const { loadEventTriggersAsync: loadTriggers2, eventTriggersPath: triggersPath2, pollCalendarTriggers } = await import("./eventTriggers.ts");
+          const calendarTriggers = (await loadTriggers2(triggersPath2(home))).triggers
             .filter((t) => t.enabled !== false && t.source === "calendar");
           if (!calendarTriggers.length) return;
           const r = await pollCalendarTriggers({ home, signal: daemonCancel.signal });
@@ -1328,7 +1328,7 @@ async function handleResponsibility(argv: string[], workdir: string): Promise<nu
     return i >= 0 ? argv[i + 1] : undefined;
   };
   try {
-    const { loadResponsibilities, saveResponsibilities, addResponsibility, updateResponsibility, nextCheckLabel, expiryLabel, removeResponsibility, setResponsibilityStatus, completeResponsibility, sweepExpiredResponsibilities, responsibilitiesPath, runPatrol } = await import("./responsibilities.ts");
+    const { loadResponsibilities, saveResponsibilities, addResponsibility, updateResponsibility, nextCheckLabel, expiryLabel, removeResponsibility, setResponsibilityStatus, completeResponsibilityAsync, sweepExpiredResponsibilities, responsibilitiesPath, runPatrol } = await import("./responsibilities.ts");
     const data = loadResponsibilities(responsibilitiesPath(home));
     // 每次进责任命令先扫一遍过期：到期自动失效，不永久驻留。
     if (sweepExpiredResponsibilities(data, new Date(), home).length > 0) {
@@ -1417,7 +1417,7 @@ async function handleResponsibility(argv: string[], workdir: string): Promise<nu
     if (action === "complete") {
       const name = get("--name") ?? argv[1];
       if (!name) { process.stderr.write("错误：responsibility complete 需要 --name\n"); return 2; }
-      const { responsibility, results, humanConfirmed } = completeResponsibility(data, name, {
+      const { responsibility, results, humanConfirmed } = await completeResponsibilityAsync(data, name, {
         home, workdir, confirmHuman: argv.includes("--yes"),
       });
       saveResponsibilities(data, responsibilitiesPath(home));
@@ -8506,8 +8506,8 @@ export async function main(argv: string[]): Promise<number> {
     return handleWatch(args.subArgs ?? [], home);
   }
   if (args.subcommand === "trust") {
-    const { handleTrust } = await import("./trustLadder.ts");
-    return handleTrust(args.subArgs ?? [], home);
+    const { handleTrustAsync } = await import("./trustLadder.ts");
+    return handleTrustAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "fanout") {
     const { handleFanout } = await import("./fanout.ts");

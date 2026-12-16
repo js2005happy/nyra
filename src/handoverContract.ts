@@ -20,13 +20,12 @@
 // 结论只记元数据与 id，不记任务原文、不记文件内容、不记绝对路径；
 // 打回与停下是默认动作，接受须逐项全过，没有“差不多就过”的口子。
 
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdirSync, openSync, writeSync, closeSync, fsyncSync, renameSync, rmSync } from "node:fs";
 import {
   access as accessAsync, lstat as lstatAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, realpath as realpathAsync,
   rename as renameAsync, rm as rmAsync, stat as statAsync,
-  writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -36,7 +35,8 @@ import { RunStore } from "./runs.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
-import { FileLockError, acquireFileLock, isPidAlive } from "./fileLock.ts";
+import { FileLockError, acquireFileLock, acquireFileLockAsync } from "./fileLock.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 export class HandoverContractError extends Error {
   constructor(message: string) {
@@ -170,20 +170,56 @@ function atomicWriteJson(path: string, data: unknown): void {
 export function loadHandoverContractStore(home: string): HandoverContractStore {
   const path = handoverContractsPath(home);
   if (!existsSync(path)) return { version: 1, contracts: [] };
+  const snap = ledgerSnapshotSync(path);
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    const backup = backupCorruptIfUnchangedSync(path, snap);
+    if (!backup) {
+      throw new HandoverContractError("交接契约账本在读取期间已被更新，未备份新账本，请重试");
+    }
     throw new HandoverContractError(`交接契约账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as HandoverContractStore).contracts)) {
-    const backup = `${path}.corrupt-${Date.now()}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    const backup = backupCorruptIfUnchangedSync(path, snap);
+    if (!backup) {
+      throw new HandoverContractError("交接契约账本在读取期间已被更新，未备份新账本，请重试");
+    }
     throw new HandoverContractError(`交接契约账本格式无效，已备份到 ${backup}`);
   }
   return raw as HandoverContractStore;
+}
+
+/** 账本文件指纹（第 93 批）：损坏备份前比对，防 rename 误伤并发写者的新账本。 */
+interface LedgerSnapshot { ino: number; mtimeMs: number; size: number }
+
+function ledgerSnapshotSync(path: string): LedgerSnapshot | null {
+  try {
+    const st = statSync(path);
+    return { ino: st.ino, mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return null;
+  }
+}
+
+function sameLedgerSnapshot(a: LedgerSnapshot | null, b: LedgerSnapshot | null): boolean {
+  return a !== null && b !== null && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
+
+/** 损坏备份（第 93 批收口读侧残余）：仅当文件指纹与读取前一致才 rename
+ * 备份；已被并发写者换成新账本时不碰它、返回 null 由调用方明示重试。
+ * 残余：指纹比对与 rename 之间仍有极小窗口（同 inode 同大小同 mtime
+ * 的原地改写理论上漏检），原子写走 rename 换 inode，实际写者必被检出。 */
+function backupCorruptIfUnchangedSync(path: string, snap: LedgerSnapshot | null): string | null {
+  if (!sameLedgerSnapshot(snap, ledgerSnapshotSync(path))) return null;
+  const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    renameSync(path, backup);
+    return backup;
+  } catch {
+    return null;
+  }
 }
 
 /** saveHandoverContractStore 内核：调用方须持契约账本锁（第 92 批）。 */
@@ -264,20 +300,46 @@ export async function loadHandoverContractStoreAsync(home: string): Promise<Hand
   } catch {
     return { version: 1, contracts: [] };
   }
+  const snap = await ledgerSnapshotAsync(path);
   let raw: unknown;
   try {
     raw = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
-    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    const backup = await backupCorruptIfUnchangedAsync(path, snap);
+    if (!backup) {
+      throw new HandoverContractError("交接契约账本在读取期间已被更新，未备份新账本，请重试");
+    }
     throw new HandoverContractError(`交接契约账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as HandoverContractStore).contracts)) {
-    const backup = `${path}.corrupt-${Date.now()}`;
-    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    const backup = await backupCorruptIfUnchangedAsync(path, snap);
+    if (!backup) {
+      throw new HandoverContractError("交接契约账本在读取期间已被更新，未备份新账本，请重试");
+    }
     throw new HandoverContractError(`交接契约账本格式无效，已备份到 ${backup}`);
   }
   return raw as HandoverContractStore;
+}
+
+async function ledgerSnapshotAsync(path: string): Promise<LedgerSnapshot | null> {
+  try {
+    const st = await statAsync(path);
+    return { ino: st.ino, mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return null;
+  }
+}
+
+/** backupCorruptIfUnchangedSync 的 async 等价（第 93 批）。 */
+async function backupCorruptIfUnchangedAsync(path: string, snap: LedgerSnapshot | null): Promise<string | null> {
+  if (!sameLedgerSnapshot(snap, await ledgerSnapshotAsync(path))) return null;
+  const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    await renameAsync(path, backup);
+    return backup;
+  } catch {
+    return null;
+  }
 }
 
 /** saveHandoverContractStoreAsync 内核：调用方须持契约账本锁（第 92 批）。 */
@@ -363,6 +425,11 @@ interface ContractLockGate {
   waiters: ContractLockWaiter[];
 }
 const contractLockGates = new Map<string, ContractLockGate>();
+
+/** async 重入检测（第 93 批收口 92 批残余）：临界区上下文里记已持
+ * 门闸键，同键再次 withContractLockAsync 立即明示不可重入，不再
+ * 排队等满 10 秒超时。跨 await 链传播，兄弟并发互不影响。 */
+const contractLockContext = new AsyncLocalStorage<ReadonlySet<string>>();
 
 function contractLockGateKey(home: string): string {
   let cur = resolve(home);
@@ -533,96 +600,49 @@ function withContractLockSync<T>(home: string, fn: () => T): T {
   }
 }
 
-async function readContractLockOwnerAsync(dir: string): Promise<{ pid: number; createdAt: number; token: string } | null> {
+/** 锁目录 owner 的 pid（async 版，读不到返回 null）。 */
+async function readContractLockOwnerPidAsync(home: string): Promise<number | null> {
   try {
-    const raw = JSON.parse(await readFileAsync(join(dir, "owner.json"), "utf-8")) as Partial<{ pid: number; createdAt: number; token: string }>;
-    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
-    return { pid: raw.pid, createdAt: raw.createdAt, token: typeof raw.token === "string" ? raw.token : "" };
+    const raw = JSON.parse(
+      await readFileAsync(join(home, ".handover-contracts.lock", "owner.json"), "utf-8"),
+    ) as Partial<{ pid: number }>;
+    return typeof raw.pid === "number" ? raw.pid : null;
   } catch {
     return null;
   }
 }
 
 /**
- * 契约账本目录锁（async 版，第 91 批；第 92 批同步写者取
- * 同一把）：.handover-contracts.lock，owner/stale/超时文案
- * 同 fileLock 口径。deadline 与同进程门闸排队共用总预算；
- * 超时后 owner 是本进程 pid 时文案明示同进程遗留锁目录，
- * 与同步面一致，不误报另一进程。
+ * 契约账本目录锁（async 版，第 93 批迁移到 fileLock Async 双生）：
+ * 同一把 .handover-contracts.lock，owner/stale 口径一致；deadline
+ * 与同进程门闸排队共用总预算（剩余预算作超时）；超时文案与同步面
+ * 逐字一致（同进程遗留锁目录 vs 另一进程占用，不误报）。
  */
 async function acquireContractLockAsync(home: string, deadline: number): Promise<() => Promise<void>> {
-  await mkdirAsync(home, { recursive: true });
-  const dir = join(home, ".handover-contracts.lock");
-  const me = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
-  const staleMs = 30_000;
-  for (;;) {
-    try {
-      await mkdirAsync(dir);
-      try {
-        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
-      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        const grave = `${dir}.rel-${process.pid}-${me.token}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          return;
-        }
-        const cur = await readContractLockOwnerAsync(grave);
-        if (cur && cur.pid === me.pid && cur.token === me.token) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const owner = await readContractLockOwnerAsync(dir);
-      let ageMs = owner ? Date.now() - owner.createdAt : 0;
-      if (!owner) {
-        try { ageMs = Date.now() - (await statAsync(dir)).mtimeMs; } catch { ageMs = 0; }
-      }
-      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
-        (owner === null && ageMs > staleMs);
-      if (stale) {
-        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          continue;
-        }
-        const cur = await readContractLockOwnerAsync(grave);
-        let curAgeMs = cur ? Date.now() - cur.createdAt : 0;
-        if (!cur) {
-          try { curAgeMs = Date.now() - (await statAsync(grave)).mtimeMs; } catch { curAgeMs = 0; }
-        }
-        const stillStale = (cur !== null && (!isPidAlive(cur.pid) || Date.now() - cur.createdAt > staleMs)) ||
-          (cur === null && curAgeMs > staleMs);
-        if (stillStale) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-        continue;
-      }
-      if (Date.now() > deadline) {
-        const who = owner !== null && owner.pid === process.pid ? "同进程遗留锁目录" : "另一进程";
-        throw new FileLockError(`交接契约账本正被${who}占用（.handover-contracts.lock），${HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
-      }
-      await new Promise((r) => setTimeout(r, 10));
+  const remaining = Math.max(1, deadline - Date.now());
+  try {
+    return await acquireFileLockAsync(resolve(home), "handover-contracts", {
+      label: "交接契约账本",
+      timeoutMs: remaining,
+    });
+  } catch (err) {
+    if (err instanceof FileLockError) {
+      const who = (await readContractLockOwnerPidAsync(home)) === process.pid
+        ? "同进程遗留锁目录" : "另一进程";
+      throw new FileLockError(`交接契约账本正被${who}占用（.handover-contracts.lock），${HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
     }
+    throw err;
   }
 }
 
 /** 在契约账本锁内跑一段 async 读-改-写（门闸 FIFO + 同一把目录锁）。 */
 async function withContractLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  const gateKey = contractLockGateKey(home);
+  if (contractLockContext.getStore()?.has(gateKey)) {
+    throw new FileLockError(
+      "交接契约账本正被同进程异步操作占用（.handover-contracts.lock，锁不可重入），已立即放弃；不要在交接契约临界区内重入，不要手动删锁目录。",
+    );
+  }
   const deadline = Date.now() + HANDOVER_CONTRACT_LOCK_WAIT_TIMEOUT_MS;
   const { key, gate } = await claimContractLockGateAsync(home, deadline);
   let release: () => Promise<void>;
@@ -633,7 +653,9 @@ async function withContractLockAsync<T>(home: string, fn: () => Promise<T>): Pro
     throw err;
   }
   try {
-    return await fn();
+    const held = new Set(contractLockContext.getStore() ?? []);
+    held.add(key);
+    return await contractLockContext.run(held, fn);
   } finally {
     try {
       await release();
@@ -641,6 +663,11 @@ async function withContractLockAsync<T>(home: string, fn: () => Promise<T>): Pro
       releaseContractLockGate(key, gate);
     }
   }
+}
+
+/** 仅测试用（第 93 批）：在契约账本锁临界区内跑回调，造 async 重入场景。 */
+export async function withHandoverContractLockAsyncForTests<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  return withContractLockAsync(home, fn);
 }
 
 // 仅测试用（第 92 批）：确定性地以 async/同步身份持住门闸 +

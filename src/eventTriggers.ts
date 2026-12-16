@@ -30,13 +30,17 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
+import {
+  copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { addTask, TASKS_DIR, nyraHome } from "./tasks.ts";
 import { RunStore } from "./runs.ts";
 import { wrapUntrusted } from "./untrusted.ts";
 import { getCredential } from "./vault.ts";
 import { loadCalendarEvents } from "./calendarEvents.ts";
-import { withFileLock } from "./fileLock.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
 
 export class EventTriggerError extends Error {
   constructor(message: string) { super(message); this.name = "EventTriggerError"; }
@@ -192,7 +196,7 @@ function backupCorrupt(path: string): void {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}`);
+    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* ignore */ }
 }
 
@@ -221,6 +225,12 @@ export function loadEventTriggers(path?: string): EventTriggerData {
     backupCorrupt(p);
     throw new EventTriggerError("事件触发器文件格式无效，已备份");
   }
+  return decodeEventTriggers(raw as EventTriggerData);
+}
+
+/** 触发器账本解码核（第 93 批抽出，sync/async 共用）：逐条校验、无效跳过、
+ * 基线快照登记口径一致。 */
+function decodeEventTriggers(raw: EventTriggerData): EventTriggerData {
   const triggers: EventTrigger[] = [];
   const names = new Set<string>();
   for (const item of (raw as EventTriggerData).triggers) {
@@ -260,24 +270,84 @@ export function saveEventTriggers(data: EventTriggerData, path?: string): string
       atomicWriteJson(p, data);
       return p;
     }
-    const baseline = JSON.parse(baselineJson) as EventTrigger[];
-    const current = loadEventTriggers(p).triggers;
-    const byName = (list: EventTrigger[]) => new Map(list.map((t) => [t.name, t]));
-    const baseByName = byName(baseline);
-    const nextByName = byName(data.triggers);
-    const merged = new Map(current.map((t) => [t.name, t]));
-    for (const [name, base] of baseByName) {
-      const next = nextByName.get(name);
-      if (!next) merged.delete(name); // 本次删掉的
-      else if (JSON.stringify(next) !== JSON.stringify(base)) merged.set(name, next); // 本次改过的
-      // 没碰过的：保留现表版本（并发停用不复活）
-    }
-    for (const [name, next] of nextByName) {
-      if (!baseByName.has(name)) merged.set(name, next); // 本次新增的
-    }
-    const out: EventTriggerData = { triggers: [...merged.values()] };
+    const out = mergeEventTriggers(data, baselineJson, loadEventTriggers(p).triggers);
     atomicWriteJson(p, out);
     // 基线推进到落盘结果，同一 data 对象再次 save 不重复套用旧改动。
+    triggerBaselines.set(data, JSON.stringify(out.triggers));
+    data.triggers = out.triggers;
+    return p;
+  }, { label: "事件触发器账本" });
+}
+
+/** 触发器三方合并核（第 93 批抽出，sync/async 共用）：删/改/增口径不变。 */
+function mergeEventTriggers(data: EventTriggerData, baselineJson: string, current: EventTrigger[]): EventTriggerData {
+  const baseline = JSON.parse(baselineJson) as EventTrigger[];
+  const byName = (list: EventTrigger[]) => new Map(list.map((t) => [t.name, t]));
+  const baseByName = byName(baseline);
+  const nextByName = byName(data.triggers);
+  const merged = new Map(current.map((t) => [t.name, t]));
+  for (const [name, base] of baseByName) {
+    const next = nextByName.get(name);
+    if (!next) merged.delete(name); // 本次删掉的
+    else if (JSON.stringify(next) !== JSON.stringify(base)) merged.set(name, next); // 本次改过的
+    // 没碰过的：保留现表版本（并发停用不复活）
+  }
+  for (const [name, next] of nextByName) {
+    if (!baseByName.has(name)) merged.set(name, next); // 本次新增的
+  }
+  return { triggers: [...merged.values()] };
+}
+
+async function backupCorruptAsync(path: string): Promise<void> {
+  try {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  } catch { /* ignore */ }
+}
+
+async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> {
+  await mkdirAsync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2), "utf-8");
+    await fh.sync();
+  } finally { await fh.close(); }
+  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+}
+
+/** loadEventTriggers 的 async 等价（第 93 批）：损坏先备份再抛、解码核共用。 */
+export async function loadEventTriggersAsync(path?: string): Promise<EventTriggerData> {
+  const p = path ?? eventTriggersPath();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(p, "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { triggers: [] };
+    await backupCorruptAsync(p);
+    throw new EventTriggerError("事件触发器文件损坏，已备份，请检查后重新添加");
+  }
+  if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["triggers"])) {
+    await backupCorruptAsync(p);
+    throw new EventTriggerError("事件触发器文件格式无效，已备份");
+  }
+  return decodeEventTriggers(raw as EventTriggerData);
+}
+
+/** saveEventTriggers 的 async 等价（第 93 批）：同一把锁（fileLock Async
+ * 双生）、三方合并核共用、基线推进口径一致。 */
+export async function saveEventTriggersAsync(data: EventTriggerData, path?: string): Promise<string> {
+  const p = path ?? eventTriggersPath();
+  return withFileLockAsync(dirname(p), "event-triggers", async () => {
+    const baselineJson = triggerBaselines.get(data);
+    if (baselineJson === undefined) {
+      await atomicWriteJsonAsync(p, data);
+      return p;
+    }
+    const out = mergeEventTriggers(data, baselineJson, (await loadEventTriggersAsync(p)).triggers);
+    await atomicWriteJsonAsync(p, out);
     triggerBaselines.set(data, JSON.stringify(out.triggers));
     data.triggers = out.triggers;
     return p;

@@ -148,7 +148,7 @@ function readJsonFile<T>(path: string, fallback: T): T {
     // 第 42 批：设备/租约账本损坏不能当空账——回空后下一次 register/
     // acquire 整表回写，注册表与租约全丢。备份副本后抛错（原文件保留）。
     try {
-      writeFileSync(`${path}.corrupt-${Date.now()}`, readFileSync(path), { mode: 0o600 });
+      writeFileSync(`${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, readFileSync(path), { mode: 0o600 });
     } catch { /* 备份失败不掩盖原错 */ }
     throw new Error(`Hub 账本损坏（${path}）：${err instanceof Error ? err.message : String(err)}`);
   }

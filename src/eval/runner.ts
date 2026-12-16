@@ -18,9 +18,9 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { RunStore } from '../runs.ts';
 import { resolveDeepSeekEvalPricing } from './apiProvider.ts';
 import {
-  addRegressionCases,
-  loadRegressionStore,
-  setRegressionCaseStatus,
+  addRegressionCasesAsync,
+  loadRegressionStoreAsync,
+  setRegressionCaseStatusAsync,
 } from '../regression.ts';
 import {
   DEFAULT_EVAL_CONDITIONS,
@@ -553,7 +553,7 @@ export async function runEvalSuite(options: {
         'eval:' + taskId + ':' + report.conditionsHash.slice(0, 12);
       if (!passMode) {
         if (outcome.status === 'failed')
-          addRegressionCases(suiteRoot, [
+          await addRegressionCasesAsync(suiteRoot, [
             {
               id: 'rg_' + randomBytes(6).toString('hex'),
               sourceRunId: suiteRun.run_id,
@@ -565,13 +565,13 @@ export async function runEvalSuite(options: {
             },
           ]);
         if (outcome.status === 'passed')
-          for (const c of loadRegressionStore(suiteRoot).cases) {
+          for (const c of (await loadRegressionStoreAsync(suiteRoot)).cases) {
             if (
               c.sourceRunId === suiteRun.run_id &&
               c.title === caseTitle &&
               c.status === 'open'
             )
-              setRegressionCaseStatus(suiteRoot, c.id, 'verified');
+              await setRegressionCaseStatusAsync(suiteRoot, c.id, 'verified');
           }
       }
       checkpoint();
@@ -592,7 +592,7 @@ export async function runEvalSuite(options: {
       // pass^3 的回归项按题记一次：有轮次失败就留一条 open，3 轮全过才 verified。
       const caseTitle =
         'eval:' + taskId + ':' + report.conditionsHash.slice(0, 12);
-      const open = loadRegressionStore(suiteRoot).cases.filter(
+      const open = (await loadRegressionStoreAsync(suiteRoot)).cases.filter(
         (c) =>
           c.sourceRunId === suiteRun.run_id &&
           c.title === caseTitle &&
@@ -603,12 +603,12 @@ export async function runEvalSuite(options: {
         result.attempts.every((a) => a.status === 'passed');
       if (allPassed) {
         for (const c of open)
-          setRegressionCaseStatus(suiteRoot, c.id, 'verified');
+          await setRegressionCaseStatusAsync(suiteRoot, c.id, 'verified');
       } else if (
         result.attempts.some((a) => a.status === 'failed') &&
         open.length === 0
       ) {
-        addRegressionCases(suiteRoot, [
+        await addRegressionCasesAsync(suiteRoot, [
           {
             id: 'rg_' + randomBytes(6).toString('hex'),
             sourceRunId: suiteRun.run_id,

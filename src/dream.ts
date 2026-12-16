@@ -14,6 +14,7 @@
 // 到没到点、开关开没开，不到就静默跳过），不走跑模型提示词的 schedule 任务。
 
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig, resolveProvider } from "./config.ts";
 import { listSessions, loadSession, resolveNyraHome } from "./memory.ts";
@@ -142,7 +143,24 @@ export function readDreamState(home: string): DreamState | null {
   const path = dreamStatePath(home);
   try {
     if (!existsSync(path)) return null;
-    const parsed = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
+    return decodeDreamState(JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+/** readDreamState 的 async 等价（第 93 批）：没有或损坏回空状态口径一致。 */
+export async function readDreamStateAsync(home: string): Promise<DreamState | null> {
+  try {
+    return decodeDreamState(JSON.parse(await readFileAsync(dreamStatePath(home), "utf-8")) as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+/** 做梦状态解码核（第 93 批抽出，sync/async 共用）。 */
+function decodeDreamState(parsed: Record<string, unknown>): DreamState | null {
+  try {
     if (!parsed || typeof parsed !== "object") return null;
     const counts = (parsed["last_counts"] ?? {}) as Record<string, unknown>;
     const num = (k: string): number => (typeof counts[k] === "number" && Number.isFinite(counts[k] as number) ? counts[k] as number : 0);

@@ -129,7 +129,7 @@ function loadStore(home: string): ChiefRunStore {
     const raw = JSON.parse(readFileSync(path, "utf-8")) as ChiefRunStore;
     if (raw && raw.version === 1 && Array.isArray(raw.runs)) return raw;
   } catch { /* 下面备份 */ }
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
   return { version: 1, runs: [] };
 }
 
@@ -174,7 +174,7 @@ async function loadStoreAsync(home: string): Promise<ChiefRunStore> {
     const raw = JSON.parse(await readFile(path, "utf-8")) as ChiefRunStore;
     if (raw && raw.version === 1 && Array.isArray(raw.runs)) return raw;
   } catch { /* 下面备份 */ }
-  try { await copyFile(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+  try { await copyFile(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
   return { version: 1, runs: [] };
 }
 

@@ -22,7 +22,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { loadConfig, resolveHome } from "./config.ts";
 import { RunStore } from "./runs.ts";
-import { isKnownChecker, runChecker, type CheckerInput, type CheckerResult } from "./checkers.ts";
+import { isKnownChecker, runCheckerAsync, type CheckerInput, type CheckerResult } from "./checkers.ts";
 import { buildVerifierRunner } from "./verifier.ts";
 import type { ReviewerLike } from "./reviewer.ts";
 import { withGateSlot } from "./agentGate.ts";
@@ -138,12 +138,12 @@ export function loadContractStore(home: string): ContractStore {
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new ContractError(`契约账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as ContractStore).contracts)) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new ContractError(`契约账本格式无效，已备份到 ${backup}`);
   }
@@ -305,7 +305,7 @@ export interface ScoreOptions {
   /** 模型项的运行实例；不传/为 null 时模型项记 skipped（fail-closed：不得接受）。 */
   runner?: ReviewerLike | null;
   /** 测试注入：覆盖 checker 执行（生产不传）。 */
-  checkerRunner?: (id: string, input: CheckerInput) => CheckerResult;
+  checkerRunner?: (id: string, input: CheckerInput) => CheckerResult | Promise<CheckerResult>;
   runId?: string | null;
   spentUsd?: number | null;
 }
@@ -377,7 +377,7 @@ export async function scoreContract(
   opts: ScoreOptions = {},
 ): Promise<ContractAttempt> {
   const repeat = Math.max(1, Math.floor(opts.repeat ?? 1));
-  const runCheck = opts.checkerRunner ?? ((id: string, ci: CheckerInput) => runChecker(id, ci));
+  const runCheck = opts.checkerRunner ?? ((id: string, ci: CheckerInput) => runCheckerAsync(id, ci));
   const modelChecks = contract.checks.filter((c) => c.kind === "model");
   const modelResults = await scoreModelItems(opts.runner ?? null, modelChecks, input);
   const items: ContractItemResult[] = [];
@@ -388,7 +388,7 @@ export async function scoreContract(
         continue;
       }
       const runs: CheckerResult[] = [];
-      for (let i = 0; i < repeat; i++) runs.push(runCheck(check.checker, checkerInput(input)));
+      for (let i = 0; i < repeat; i++) runs.push(await runCheck(check.checker, checkerInput(input)));
       const passedCount = runs.filter((r) => r.passed).length;
       if (passedCount === repeat) {
         const last = runs[runs.length - 1]!;

@@ -54,14 +54,12 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import {
   access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, open as openAsync,
   readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
-  stat as statAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { totalmem, cpus } from "node:os";
 import { soulExists, soulExistsAsync, validateSoulAgentId, SOUL_AGENT_ID_RE } from "../soul.ts";
-import { resolveHome } from "../version.ts";
-import { FileLockError, isPidAlive, withFileLock } from "../fileLock.ts";
+import { acquireFileLockAsync, withFileLock } from "../fileLock.ts";
 import { getCredentialAsync } from "../vault.ts";
 import { RunStore } from "../runs.ts";
 import { runSandboxed, SandboxUnavailableError } from "../sandbox.ts";
@@ -297,88 +295,10 @@ function withComputerLock<T>(home: string, fn: () => T): T {
   return withFileLock(home, COMPUTER_LOCK_NAME, fn, { label: COMPUTER_LOCK_LABEL });
 }
 
-async function readComputerLockOwnerAsync(dir: string): Promise<{ pid: number; createdAt: number; token: string } | null> {
-  try {
-    const raw = JSON.parse(await readFileAsync(join(dir, "owner.json"), "utf-8")) as Partial<{ pid: number; createdAt: number; token: string }>;
-    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
-    return { pid: raw.pid, createdAt: raw.createdAt, token: typeof raw.token === "string" ? raw.token : "" };
-  } catch {
-    return null;
-  }
-}
-
-/** 拿电脑账本锁（async 版，语义同 fileLock.acquireFileLock、与同步版同一把锁）；返回 async 释放函数。 */
+/** 拿账本锁（async 版，第 93 批迁移到 fileLock Async 双生：同一把目录锁、
+ * owner/stale/超时文案逐字一致，等待走定时器不阻塞事件循环）。 */
 async function acquireComputerLockAsync(home: string): Promise<() => Promise<void>> {
-  const base = resolveHome(home);
-  await mkdirAsync(base, { recursive: true });
-  const dir = join(base, `.${COMPUTER_LOCK_NAME}.lock`);
-  const me = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
-  const timeoutMs = 10_000;
-  const staleMs = 30_000;
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      await mkdirAsync(dir);
-      try {
-        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
-      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        const grave = `${dir}.rel-${process.pid}-${me.token}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          return; // 锁已被回收/不存在，无事可做
-        }
-        const cur = await readComputerLockOwnerAsync(grave);
-        if (cur && cur.pid === me.pid && cur.token === me.token) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const owner = await readComputerLockOwnerAsync(dir);
-      let ageMs = owner ? Date.now() - owner.createdAt : 0;
-      if (!owner) {
-        try { ageMs = Date.now() - (await statAsync(dir)).mtimeMs; } catch { ageMs = 0; }
-      }
-      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
-        (owner === null && ageMs > staleMs);
-      if (stale) {
-        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          continue;
-        }
-        const cur = await readComputerLockOwnerAsync(grave);
-        let curAgeMs = cur ? Date.now() - cur.createdAt : 0;
-        if (!cur) {
-          try { curAgeMs = Date.now() - (await statAsync(grave)).mtimeMs; } catch { curAgeMs = 0; }
-        }
-        const stillStale = (cur !== null && (!isPidAlive(cur.pid) || Date.now() - cur.createdAt > staleMs)) ||
-          (cur === null && curAgeMs > staleMs);
-        if (stillStale) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new FileLockError(`${COMPUTER_LOCK_LABEL}正被另一进程占用（.${COMPUTER_LOCK_NAME}.lock），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
-      }
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  }
+  return acquireFileLockAsync(home, COMPUTER_LOCK_NAME, { label: COMPUTER_LOCK_LABEL });
 }
 
 async function withComputerLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {
@@ -441,18 +361,18 @@ function decodeComputerStore(text: string, path: string): ComputerStore {
   try {
     parsed = JSON.parse(text);
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     throw new CorruptComputerStore(backup, `电脑账本损坏，已备份到 ${backup.split("/").pop()}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["computers"])) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     throw new CorruptComputerStore(backup, `电脑账本结构不对，已备份到 ${backup.split("/").pop()}，请检查后再试`);
   }
   try {
     return { version: 1, computers: (parsed["computers"] as unknown[]).map(parseComputer) };
   } catch (err: unknown) {
     if (err instanceof ComputerError) {
-      const backup = `${path}.corrupt-${Date.now()}`;
+      const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
       throw new CorruptComputerStore(backup, err.message);
     }
     throw err;

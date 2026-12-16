@@ -38,12 +38,13 @@
 //     本模块自己的小函数（与 governance.ts / kanban.ts 同款写法）。
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import {
-  copyFile as copyFileAsync, lstat as lstatAsync, readFile as readFileAsync,
-  readdir as readdirAsync,
+  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  open as openAsync, readFile as readFileAsync, readdir as readdirAsync,
+  rename as renameAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { resolveHome, loadConfig } from "./config.ts";
+import { resolveHome, loadConfig, loadConfigAsync } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { UsageLedger, localDateString, monthKeyString } from "./usageLedger.ts";
 import { resolvePricing } from "./cost.ts";
@@ -53,7 +54,7 @@ import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { pauseKanbanTask, pauseKanbanTaskAsync, resumeKanbanTask, resumeKanbanTaskAsync, getKanbanTask, getKanbanTaskAsync } from "./kanban.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
+import { readLedgerAllLines, rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "./resourceLimits.ts";
 
 export class CostCapsError extends Error {}
 
@@ -214,7 +215,7 @@ function backupCorrupt(path: string): void {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}`);
+    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* ignore */ }
 }
 
@@ -303,7 +304,7 @@ export async function loadCapsStoreAsync(home: string): Promise<CostCapsStore> {
       const d = new Date();
       const pad = (n: number) => String(n).padStart(2, "0");
       const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-      await copyFileAsync(path, `${path}.corrupt-${stamp}`);
+      await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
     } catch { /* ignore */ }
   };
   let raw: unknown;
@@ -322,6 +323,116 @@ export async function loadCapsStoreAsync(home: string): Promise<CostCapsStore> {
 
 export function loadPauseStore(home: string): PauseStore {
   return loadJson(home, PAUSES_FILE, { version: 1, pauses: [] } as PauseStore, isPauseStore);
+}
+
+// ---- 第 93 批：锁内同步 IO 改 async（92 批登记残余）----
+// prepare/finish 三件的账本读、原子写、审计 append、事件镜像此前
+// 在 async 锁内仍走同步 IO 堵事件循环；本批补 Async 双生，判定核心
+// 与文案/fail-closed 口径逐字一致，同步版保留兼容。
+
+async function backupCorruptAsync(path: string): Promise<void> {
+  try {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  } catch { /* ignore */ }
+}
+
+/** saveJsonAtomic 的 async 等价（第 93 批）：原子写 0600、符号链接拒绝口径一致。 */
+async function saveJsonAtomicAsync(home: string, file: string, data: unknown): Promise<void> {
+  const path = join(resolveHome(home), file);
+  await mkdirAsync(dirname(path), { recursive: true });
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) {
+      throw new CostCapsError(`${file} 不能是符号链接`);
+    }
+  } catch (err) {
+    if (err instanceof CostCapsError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  const tmp = join(dirname(path), `.${file}-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2) + "\n", "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    await renameAsync(tmp, path);
+  } catch (err) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+/** loadJson 的 async 等价（第 93 批）：不存在回空、符号链接拒绝、损坏先备份再抛。 */
+async function loadJsonAsync<T>(home: string, file: string, empty: T, validate: (raw: unknown) => raw is T): Promise<T> {
+  const path = join(resolveHome(home), file);
+  let st;
+  try {
+    st = await lstatAsync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return empty;
+    throw err;
+  }
+  if (st.isSymbolicLink()) throw new CostCapsError(`${file} 不能是符号链接`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch {
+    await backupCorruptAsync(path);
+    throw new CostCapsError(`${file} 损坏，已备份，请检查后恢复`);
+  }
+  if (!validate(raw)) {
+    await backupCorruptAsync(path);
+    throw new CostCapsError(`${file} 格式无效，已备份`);
+  }
+  return raw;
+}
+
+/** loadPauseStore 的 async 等价（第 93 批）。 */
+export async function loadPauseStoreAsync(home: string): Promise<PauseStore> {
+  return loadJsonAsync(home, PAUSES_FILE, { version: 1, pauses: [] } as PauseStore, isPauseStore);
+}
+
+/** appendCostCapsAudit 的 async 等价（第 93 批）：写失败返回 false 不抛错口径一致。 */
+export async function appendCostCapsAuditAsync(home: string, entry: Record<string, unknown>): Promise<boolean> {
+  try {
+    const path = join(resolveHome(home), "governance-audit.jsonl");
+    await mkdirAsync(dirname(path), { recursive: true });
+    try {
+      if ((await lstatAsync(path)).isSymbolicLink()) { warnAuditWriteFailure("governance-audit.jsonl"); return false; }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+    await rotateLedgerIfNeededAsync(path);
+    const fh = await openAsync(path, "a", 0o600);
+    try {
+      await fh.appendFile(JSON.stringify({ at: nowIso(), ...entry }) + "\n", "utf-8");
+    } finally {
+      await fh.close();
+    }
+    scheduleCoalescedFsync(path);
+    return true;
+  } catch (err) {
+    warnAuditWriteFailure("governance-audit.jsonl", err);
+    return false;
+  }
+}
+
+/** mirrorEvent 的 async 等价（第 93 批）：RunStore Async 面，目录顺序一致。 */
+async function mirrorEventAsync(home: string, runId: string | null, type: string, fields: Record<string, unknown>): Promise<void> {
+  if (!runId) return;
+  for (const dir of ["tasks", "runs"]) {
+    try {
+      const store = new RunStore(join(home, dir));
+      await store.loadAsync(runId);
+      await store.appendEventAsync(runId, type, fields);
+      return;
+    } catch { /* 不在这个目录，换下一个 */ }
+  }
 }
 
 export function capsPath(home: string): string {
@@ -769,7 +880,7 @@ export async function pauseForCapAsync(
 ): Promise<CostPause> {
   const release = await acquireFileLockAsync(home, "cost-pauses", { label: "成本暂停账本" });
   try {
-    const prepared = preparePauseForCap(home, ev, opts);
+    const prepared = await preparePauseForCapAsync(home, ev, opts);
     if (!prepared.created) return prepared.pause;
     const { pause, scope } = prepared;
     if (pause.taskId) {
@@ -780,7 +891,7 @@ export async function pauseForCapAsync(
         }
       } catch { /* 任务板动不了不拦暂停创建 */ }
     }
-    finishPauseForCap(home, pause, scope);
+    await finishPauseForCapAsync(home, pause, scope);
     return pause;
   } finally {
     await release();
@@ -794,6 +905,29 @@ function preparePauseForCap(
   opts: { by?: string; taskId?: string | null | undefined; runId?: string | null | undefined },
 ): { pause: CostPause; scope: string; created: true } | { pause: CostPause; created: false } {
   const store = loadPauseStore(home);
+  const planned = planPauseForCap(store, ev, opts);
+  if (planned.created) saveJsonAtomic(home, PAUSES_FILE, store);
+  return planned;
+}
+
+/** preparePauseForCap 的 async 等价（第 93 批）：账本读/原子写走真 async IO。 */
+async function preparePauseForCapAsync(
+  home: string,
+  ev: TieredEvaluation,
+  opts: { by?: string; taskId?: string | null | undefined; runId?: string | null | undefined },
+): Promise<{ pause: CostPause; scope: string; created: true } | { pause: CostPause; created: false }> {
+  const store = await loadPauseStoreAsync(home);
+  const planned = planPauseForCap(store, ev, opts);
+  if (planned.created) await saveJsonAtomicAsync(home, PAUSES_FILE, store);
+  return planned;
+}
+
+/** 暂停建账判定核（第 93 批抽出，sync/async 共用）：去重 + 建行 + 截断，不做 IO。 */
+function planPauseForCap(
+  store: PauseStore,
+  ev: TieredEvaluation,
+  opts: { by?: string; taskId?: string | null | undefined; runId?: string | null | undefined },
+): { pause: CostPause; scope: string; created: true } | { pause: CostPause; created: false } {
   const binding = ev.layers.find((l) => l.exceeded);
   const scope = binding?.scope ?? "manual";
   // 每日层按日去重（同 agent 同 scope 同日只留一条）。
@@ -822,7 +956,6 @@ function preparePauseForCap(
   };
   store.pauses.unshift(pause);
   if (store.pauses.length > MAX_HISTORY) store.pauses.length = MAX_HISTORY;
-  saveJsonAtomic(home, PAUSES_FILE, store);
   return { pause, scope, created: true };
 }
 
@@ -833,6 +966,15 @@ function finishPauseForCap(home: string, pause: CostPause, _scope: string): void
     task_id: pause.taskId, run_id: pause.runId,
   });
   mirrorEvent(home, pause.runId, "cost_cap_paused", { pause_id: pause.id, agent: pause.agent, scope: pause.scope });
+}
+
+/** finishPauseForCap 的 async 等价（第 93 批）。 */
+async function finishPauseForCapAsync(home: string, pause: CostPause, _scope: string): Promise<void> {
+  await appendCostCapsAuditAsync(home, {
+    action: "cost_cap_paused", pause_id: pause.id, agent: pause.agent, scope: pause.scope,
+    task_id: pause.taskId, run_id: pause.runId,
+  });
+  await mirrorEventAsync(home, pause.runId, "cost_cap_paused", { pause_id: pause.id, agent: pause.agent, scope: pause.scope });
 }
 
 function pauseForCapLocked(
@@ -882,7 +1024,7 @@ export async function pauseForUnknownAmountAsync(
 ): Promise<CostPause> {
   const release = await acquireFileLockAsync(home, "cost-pauses", { label: "成本暂停账本" });
   try {
-    const prepared = preparePauseForUnknownAmount(home, opts);
+    const prepared = await preparePauseForUnknownAmountAsync(home, opts);
     if (!prepared.created) return prepared.pause;
     const { pause, detail } = prepared;
     if (pause.taskId) {
@@ -893,7 +1035,7 @@ export async function pauseForUnknownAmountAsync(
         }
       } catch { /* 任务板动不了不拦暂停创建 */ }
     }
-    finishPauseForUnknownAmount(home, pause, detail);
+    await finishPauseForUnknownAmountAsync(home, pause, detail);
     return pause;
   } finally {
     await release();
@@ -905,11 +1047,44 @@ function preparePauseForUnknownAmount(
   home: string,
   opts: { agent: string; detail: string; spentUsd?: number; spentTokens?: number; taskId?: string | null; runId?: string | null },
 ): { pause: CostPause; detail: string; created: true } | { pause: CostPause; created: false } {
+  validateUnknownAmountOpts(opts);
+  const store = loadPauseStore(home);
+  const planned = planPauseForUnknownAmount(store, opts);
+  if (planned.created) saveJsonAtomic(home, PAUSES_FILE, store);
+  return planned;
+}
+
+/** preparePauseForUnknownAmount 的 async 等价（第 93 批）：校验顺序与同步版一致
+ * （agent/detail 先验、账本后读——plan 核内校验在读账本之后会改变顺序，
+ * 故 async 面先做同样的前置校验再读账本）。 */
+async function preparePauseForUnknownAmountAsync(
+  home: string,
+  opts: { agent: string; detail: string; spentUsd?: number; spentTokens?: number; taskId?: string | null; runId?: string | null },
+): Promise<{ pause: CostPause; detail: string; created: true } | { pause: CostPause; created: false }> {
+  validateUnknownAmountOpts(opts);
+  const store = await loadPauseStoreAsync(home);
+  const planned = planPauseForUnknownAmount(store, opts);
+  if (planned.created) await saveJsonAtomicAsync(home, PAUSES_FILE, store);
+  return planned;
+}
+
+/** 金额未知暂停前置校验（第 93 批抽出，sync/async 共用）：合法 agent + 非空 detail。 */
+function validateUnknownAmountOpts(
+  opts: { agent: string; detail: string },
+): { agent: string; detail: string } {
   const agent = (opts.agent ?? "").trim();
   if (!SOUL_AGENT_ID_RE.test(agent)) throw new CostCapsError("金额未知暂停须给合法的 agent id");
   const detail = (opts.detail ?? "").trim().slice(0, 200);
   if (!detail) throw new CostCapsError("金额未知暂停须给原因（detail）");
-  const store = loadPauseStore(home);
+  return { agent, detail };
+}
+
+/** 金额未知建账判定核（第 93 批抽出，sync/async 共用）：去重 + 建行 + 截断，不做 IO。 */
+function planPauseForUnknownAmount(
+  store: PauseStore,
+  opts: { agent: string; detail: string; spentUsd?: number; spentTokens?: number; taskId?: string | null; runId?: string | null },
+): { pause: CostPause; detail: string; created: true } | { pause: CostPause; created: false } {
+  const { agent, detail } = validateUnknownAmountOpts(opts);
   const month = monthKeyString();
   const open = store.pauses.find((p) => p.status === "paused" && p.agent === agent && p.scope === "unknown-amount" && p.at.slice(0, 7) === month);
   if (open) return { pause: open, created: false };
@@ -933,7 +1108,6 @@ function preparePauseForUnknownAmount(
   };
   store.pauses.unshift(pause);
   if (store.pauses.length > MAX_HISTORY) store.pauses.length = MAX_HISTORY;
-  saveJsonAtomic(home, PAUSES_FILE, store);
   return { pause, detail, created: true };
 }
 
@@ -944,6 +1118,15 @@ function finishPauseForUnknownAmount(home: string, pause: CostPause, detail: str
     task_id: pause.taskId, run_id: pause.runId,
   });
   mirrorEvent(home, pause.runId, "budget_paused", { pause_id: pause.id, agent: pause.agent, reason: detail });
+}
+
+/** finishPauseForUnknownAmount 的 async 等价（第 93 批）。 */
+async function finishPauseForUnknownAmountAsync(home: string, pause: CostPause, detail: string): Promise<void> {
+  await appendCostCapsAuditAsync(home, {
+    action: "cost_cap_paused", pause_id: pause.id, agent: pause.agent, scope: pause.scope,
+    task_id: pause.taskId, run_id: pause.runId,
+  });
+  await mirrorEventAsync(home, pause.runId, "budget_paused", { pause_id: pause.id, agent: pause.agent, reason: detail });
 }
 
 function pauseForUnknownAmountLocked(
@@ -981,34 +1164,66 @@ export function resumePause(home: string, id: string, by: string, opts?: { runId
 export async function resumePauseAsync(home: string, id: string, by: string, opts?: { runId?: string | null }): Promise<CostPause> {
   const release = await acquireFileLockAsync(home, "cost-pauses", { label: "成本暂停账本" });
   try {
-    const { pause, eventType } = prepareResumePause(home, id, by);
+    const { pause, eventType } = await prepareResumePauseAsync(home, id, by);
     if (pause.taskId) {
       try {
         const task = await getKanbanTaskAsync(home, pause.taskId);
         if (task.status === "paused") await resumeKanbanTaskAsync(home, pause.taskId);
       } catch { /* 任务板动不了不拦恢复 */ }
     }
-    finishResumePause(home, pause, eventType, opts);
+    await finishResumePauseAsync(home, pause, eventType, opts);
     return pause;
   } finally {
     await release();
   }
 }
 
-/** 恢复判定+落账核（同步/async 双生共用）：重判 fail-closed 后标 resumed 落盘。 */
+/** 恢复判定+落账核（同步版）：重判 fail-closed 后标 resumed 落盘。 */
 function prepareResumePause(home: string, id: string, by: string): { pause: CostPause; eventType: string } {
   const store = loadPauseStore(home);
+  const pause = lookupResumablePause(store, id);
+  const { eventType, note } = resumeGate(pause, () => loadConfig(home),
+    () => evaluateTieredCaps(home, { agent: pause.agent }));
+  applyResume(pause, by, note);
+  saveJsonAtomic(home, PAUSES_FILE, store);
+  return { pause, eventType };
+}
+
+/** prepareResumePause 的 async 等价（第 93 批）：账本/config/分层重判/原子写
+ * 全走真 async IO，判定核心与文案逐字一致。 */
+async function prepareResumePauseAsync(home: string, id: string, by: string): Promise<{ pause: CostPause; eventType: string }> {
+  const store = await loadPauseStoreAsync(home);
+  const pause = lookupResumablePause(store, id);
+  const config = pause.scope === "unknown-amount" ? await loadConfigAsync(home) : null;
+  const ev = pause.scope === "unknown-amount" ? null
+    : await evaluateTieredCapsAsync(home, { agent: pause.agent });
+  const { eventType, note } = resumeGate(pause, () => config!, () => ev!);
+  applyResume(pause, by, note);
+  await saveJsonAtomicAsync(home, PAUSES_FILE, store);
+  return { pause, eventType };
+}
+
+/** 恢复记录查找核（第 93 批抽出，sync/async 共用）：不存在/非 paused 明示抛错。 */
+function lookupResumablePause(store: PauseStore, id: string): CostPause {
   const pause = store.pauses.find((p) => p.id === id);
   if (!pause) throw new CostCapsError(`找不到暂停记录 ${id}`);
   if (pause.status !== "paused") throw new CostCapsError(`暂停记录 ${id} 已是 ${pause.status}，不能再恢复`);
+  return pause;
+}
+
+/** 恢复放行判定核（第 93 批抽出，sync/async 共用）：金额未知看严格模式/单价，
+ * 分层暂停看重判结果；不放行抛错文案逐字不变。 */
+function resumeGate(
+  pause: CostPause,
+  loadCfg: () => Record<string, unknown>,
+  evaluate: () => TieredEvaluation,
+): { eventType: string; note: string } {
   // 金额未知暂停（可靠性打磨第 2 项第一批）：不走分层重判——分层上限没超
   // 也不代表金额能算出来。放行条件：严格模式已关，或 no-pricing 的那个
   // 模型现在配好了单价；missing-usage 的用量追不回来，只能先关严格模式
   // 再恢复（恢复后那几笔用量仍按未计价记，不补编）。
-  let eventType = "cost_cap_resumed";
-  let note = "上限已处理，恢复";
   if (pause.scope === "unknown-amount") {
-    const config = loadConfig(home);
+    const config = loadCfg();
     if (!resolveStrictUnknownAmount(config)) {
       // 严格模式已关，放行。
     } else if (typeof pause.detail === "string" && pause.detail.startsWith("no-pricing:")) {
@@ -1019,26 +1234,33 @@ function prepareResumePause(home: string, id: string, by: string): { pause: Cost
     } else {
       throw new CostCapsError(`还不能恢复：${pause.detail ?? "金额未知"}，用量追不回来。先跑 nyra budget strict --off 关掉严格模式再恢复（恢复后那几笔用量仍按未计价记，不补编）。`);
     }
-    eventType = "budget_resumed";
-    note = "金额未知原因已处理，恢复";
-  } else {
-    const ev = evaluateTieredCaps(home, { agent: pause.agent });
-    if (!ev.allowed) {
-      throw new CostCapsError(`还不能恢复：${ev.bindingReason}。先抬上限或等明天 0 点重置。`);
-    }
+    return { eventType: "budget_resumed", note: "金额未知原因已处理，恢复" };
   }
+  const ev = evaluate();
+  if (!ev.allowed) {
+    throw new CostCapsError(`还不能恢复：${ev.bindingReason}。先抬上限或等明天 0 点重置。`);
+  }
+  return { eventType: "cost_cap_resumed", note: "上限已处理，恢复" };
+}
+
+/** 恢复落账核（第 93 批抽出）：标 resumed + 决定人/时刻/备注，不做 IO。 */
+function applyResume(pause: CostPause, by: string, note: string): void {
   pause.status = "resumed";
   pause.decidedBy = (by ?? "cli").trim() || "cli";
   pause.decidedAt = nowIso();
   pause.note = note;
-  saveJsonAtomic(home, PAUSES_FILE, store);
-  return { pause, eventType };
 }
 
 /** 恢复审计+镜像尾段（同步/async 双生共用）。 */
 function finishResumePause(home: string, pause: CostPause, eventType: string, opts?: { runId?: string | null }): void {
   appendCostCapsAudit(home, { action: "cost_cap_resumed", pause_id: pause.id, agent: pause.agent, by: pause.decidedBy });
   mirrorEvent(home, opts?.runId ?? pause.runId, eventType, { pause_id: pause.id, agent: pause.agent });
+}
+
+/** finishResumePause 的 async 等价（第 93 批）。 */
+async function finishResumePauseAsync(home: string, pause: CostPause, eventType: string, opts?: { runId?: string | null }): Promise<void> {
+  await appendCostCapsAuditAsync(home, { action: "cost_cap_resumed", pause_id: pause.id, agent: pause.agent, by: pause.decidedBy });
+  await mirrorEventAsync(home, opts?.runId ?? pause.runId, eventType, { pause_id: pause.id, agent: pause.agent });
 }
 
 function resumePauseLocked(home: string, id: string, by: string, opts?: { runId?: string | null }): CostPause {

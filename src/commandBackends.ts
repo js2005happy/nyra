@@ -177,7 +177,7 @@ export function loadCommandBackendConfig(home: string): CommandBackendConfig {
   try {
     return sanitizeConfig(JSON.parse(readFileSync(p, "utf-8")));
   } catch {
-    try { copyFileSync(p, `${p}.corrupt-${Date.now()}`); } catch { /* 备份失败也不破坏运行 */ }
+    try { copyFileSync(p, `${p}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* 备份失败也不破坏运行 */ }
     return defaultCommandBackendConfig();
   }
 }

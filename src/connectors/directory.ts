@@ -68,7 +68,7 @@ function nowIso(): string {
 /** 损坏的账本先备份再处理（与 kanban.ts / reconciler.ts 同款写法）。 */
 function backupCorrupt(path: string): void {
   try {
-    copyFileSync(path, `${path}.corrupt-${Date.now()}`);
+    copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch {
     /* 备份失败也不拦后面的抛错/重建 */
   }
