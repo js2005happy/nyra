@@ -2840,3 +2840,61 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   工具，工具总数仍 66。测试：新增 test-batch78 五文件，
   batch74 walk 守卫口径随 opendir 同步，无新墙钟
   上界断言（batch33 清单不变）。
+
+## 索引签名四档、mcp 只读集绑定根治、skills/checkScript 生产 async 切换、walk 超限早停（第 79 批）
+
+78 批登记续修，工具总数仍 66。
+
+- **noPropertyAccessFromIndexSignature 四档**：tools 408、
+  gateway 266、cli 185、agent 96，共 955 处按 tsc
+  TS4111 诊断位置机械改括号形态（含可选链 14 处），
+  双侧归一化回点形态逐字相等证零语义改动；基底实测
+  全仓 4243 处，四档后残余 3288 处。选项仍未进仓库
+  tsconfig（未全清不开），守卫锁各文件括号形态计数
+  下限与锚点点形态绝迹防回潮。
+- **mcp.ts 只读集编译期绑定根治**（78 批登记关闭）：
+  mcp.ts 改引零依赖叶 mcpReadTools，只读/写拆判别联合
+  （只读 name: McpReadTool、write: false；写 name:
+  string、write: true），定义表 as const satisfies
+  穷尽校验，表后断言只读 name 元组与 MCP_READ_TOOLS
+  逐项同序相等；导出 MCP_SERVER_TOOLS 类型不变，
+  全表 JSON 哈希改前改后一致。变异实证 9 种改坏
+  （新增只读漏登记/改名/删定义/重复/换序/只读翻写/
+  写翻只读/删叶登记/叶改名）全 tsc 报错，3 种正当
+  情形（原样/新增写工具/新增只读同步登记）全过。
+  残余：分派层 NyraMcpServer.handle 仍硬编码 if-else、
+  else 默认落 dispatch_task，CLI status 工具清单硬编码
+  字符串；新增只读工具仍须手工加分派分支，登记后续。
+  变异守卫按标记抽定义块，重构改标记守卫会红须同步
+  （有意设计，防绑定被悄悄拆掉）。
+- **skills/checkScript 生产 async 切换**（72/78 批登记
+  关闭大部）：agent 主循环 buildSystemPrompt 拆头尾共用、
+  新增 buildSystemPromptAsync 渲染走 async 版，runLoop
+  改 await；路径触发 renderSkill 改 await 逐个顺序不变；
+  heartbeat 拆 prepare/finish 共用、新增
+  runHeartbeatAsync/runDueHeartbeatsAsync/
+  handleHeartbeatAsync，cli 守护轮询与子命令分发已切
+  Async 版，REPL /context 切 contextUsageAsync；
+  段落顺序/预算/文案/判定/标记推进同一份构造，只换
+  执行一步，超时/杀树/上限口径未动。同步版全部登记
+  @deprecated 兼容保留。残余：gateway sessionView 同步
+  取 contextUsage（渲染不开 execute、不阻塞）、
+  tools/workflow 的 read_skill 同步渲染（默认不开
+  execute）未切，登记后续。
+- **walk 超限早停**（78 批登记关闭）：单目录封顶是
+  三道上限里唯一时间无界的（超限仍数完才抛），改为
+  流式读到 directoryLimit+1 即停读；
+  WorktreeWalkLimitError 新增 visitedIsLowerBound，
+  directory-entries 早停 visited=上限+1 且文案
+  「实际至少 N 个」，total-entries/path-bytes visited
+  仍确数不带标记；collect 标记与 runStep 摘要只带
+  原因不变。DFS 序、三道上限触发与原因、整单失败
+  不交部分清单、opendir 流式与保留数有界、恰等于
+  上限放行逐项保住；batch77/78 walk 守卫口径同步
+  下界。竞态登记：并发下目录超限可能比另一分支
+  fs 错误先报，两者同为整单失败。非法 UTF-8 路径
+  字节近似、Windows 长路径深树带标记空交不变。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch79 四文件
+  15 项，batch77/78 walk 与 batch78 grant 守卫口径
+  同步，无新墙钟上界断言（batch33 清单不变）。
