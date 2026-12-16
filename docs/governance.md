@@ -2579,3 +2579,63 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
 - 代理 fail-closed 默认不改、仍待机主决定。不新增模型
   工具，工具总数仍 66。测试：新增 test-batch75 四文件
   25 项，无新墙钟上界断言（batch33 清单不变）。
+
+## 判定去重、gateway 图评估、评审入闸与索引签名一档（第 76 批）
+
+- **tools 判定副本删除**（75 批登记关闭）：删前脚本比对两份
+  判定逐字相同（工具集常量+两辅助函数+函数体）；tools.ts
+  改引 windowsSandbox 的 `checkJobObjectNetworkDenied` 并
+  re-export 保既有 import 路径，windowsSandbox 为唯一实现
+  且不回引 tools（无循环，未抽叶子文件）；shell jobobject
+  分支 allowNet 预检调用点与拒绝文案逐字不变。守卫锁副本
+  标志物全删、同函数引用（非包装层）、行为抽样。诚实
+  边界不变：命令名黑名单非内核级、改名可绕，Windows
+  真机未验待 CI；既有测试改直引后可去 re-export，登记。
+- **gateway 图评估与两边拆分**（75 批登记推进）：静态闭包
+  基底 126 模块/3410KiB；gateway 直连边单切模拟切
+  team/groups/groupBotMode/mascots/agent/tools 任一移除
+  均为 0（多父静态拉回），改动态纯 churn 不做。拆两条
+  voice 侧独占边：`voice→bot/attachments` 只为纯函数
+  formatBytes，抽零依赖叶子 `src/bot/formatBytes.ts`、
+  attachments re-export 保旧路径；`voice→realtimeVoice`
+  只在 async realtime 分支用，改分支内动态 import。
+  闭包 126/3410KiB → 125/约 3395KiB。拆不了的同步契约
+  点名登记在 gateway.ts import 处：hitl 的 send() 同步
+  fail-closed 转人工检查无安全降级形；chiefGroup 的
+  sessionsView() 同步归组+字段初始化+账本安全副作用
+  （连带 mascots）；groups 构造器同步 GroupStore；team/
+  voice 本体经 agent+writeGate/chiefGroup 多父拉入。
+  残余最大块：team handover 专属链 bot/computer+binding+
+  handoverContract+beads 约 88KiB 只为 team.ts 同步
+  handover API 进闭包、运行时从不调用，拆须迁出 team.ts
+  并改导入方，登记下批放宽范围专做（预计 -4 模块/-88KiB）。
+- **66 批登记清扫续**：大件已基本关闭（钉版/pin/钉 IP/
+  租约/RSS/指纹/限流/token/grant/预算/async 家族），
+  本批挑 68 批登记、74 批借格落地后才安全的两件：
+  ① multi_model provider 调用全局信号量——此前多棵树
+  同时调研调用数=树数×5 无总顶，现进程内在途默认 ≤10
+  （`NYRA_LIMIT_MULTI_MODEL_CALLS` 1–64）、FIFO 队列
+  默认 ≤40（`NYRA_LIMIT_MULTI_MODEL_QUEUE` 0–500，
+  0=不排队），排队计入共享截止、满/超时只记该模型
+  失败，综合调用同占名额，新增 `multiModelCallStats()`；
+  进程内口径与 agentGate 一致，文件租约不覆盖此层。
+  ② reviewer/judge/smart/verifier 树外入口中央入
+  agentGate——树内借根格（上限=1 不互等）、树外整段
+  取格，分档 peer 写门=peer、MCP 写门按 callerClass、
+  CLI check 与 gateway 会话审批=owner、其余默认
+  background（绝不默认 owner）；闸满 fail-closed
+  （BLOCK/deny/ESCALATE 交人工/not-verified）明示且
+  不调模型。marketplace/bughunt/responsibilities 审查
+  默认 background 为有意口径。
+- **noPropertyAccessFromIndexSignature 一档**：实测全仓
+  6264 处 TS4111/223 文件（登记的 6012 已涨）。本档
+  timeline.ts 578 处机械改括号形态（诊断位置逐处改、
+  归一化回点形态与原文件逐字相等证零语义改动），
+  开选项 tsc 6264→5686、该文件清零；选项未写进仓库
+  tsconfig（未全清不开），守卫锁形态防回潮+tsconfig
+  未开。残余 5686 处/222 文件，下一档叶子候选 runs
+  165、mcp 122、hubTransport/gmail 各 117、a2a/
+  workflow 各 113、marketplace 107，同一机械改写可复用。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch76 四文件
+  21 项，无新墙钟上界断言（batch33 清单不变）。
