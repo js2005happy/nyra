@@ -177,16 +177,16 @@ const EVENT_RE = /^[A-Za-z0-9._-]+$/;
 function validateTriggerDef(raw: unknown, where: string): BundleTriggerDef {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new AutomationError(`${where}：触发器定义无效`);
   const r = raw as Record<string, unknown>;
-  if (typeof r.name !== "string" || !r.name.trim() || r.name.trim().length > 100) throw new AutomationError(`${where}：触发器名不能为空且不超过 100 字符`);
-  if (r.source !== "webhook" && r.source !== "gmail") throw new AutomationError(`${where}：触发器来源只允许 webhook 或 gmail`);
-  if (typeof r.event !== "string" || !r.event.trim() || r.event.trim().length > 100 || !EVENT_RE.test(r.event.trim())) throw new AutomationError(`${where}：事件名无效`);
-  if (typeof r.task !== "string" || !r.task.trim() || r.task.length > 8000) throw new AutomationError(`${where}：触发任务不能为空且不超过 8000 字符`);
-  if (r.mode !== "readonly" && r.mode !== "auto") throw new AutomationError(`${where}：触发模式只允许 readonly 或 auto`);
+  if (typeof r["name"] !== "string" || !r["name"].trim() || r["name"].trim().length > 100) throw new AutomationError(`${where}：触发器名不能为空且不超过 100 字符`);
+  if (r["source"] !== "webhook" && r["source"] !== "gmail") throw new AutomationError(`${where}：触发器来源只允许 webhook 或 gmail`);
+  if (typeof r["event"] !== "string" || !r["event"].trim() || r["event"].trim().length > 100 || !EVENT_RE.test(r["event"].trim())) throw new AutomationError(`${where}：事件名无效`);
+  if (typeof r["task"] !== "string" || !r["task"].trim() || r["task"].length > 8000) throw new AutomationError(`${where}：触发任务不能为空且不超过 8000 字符`);
+  if (r["mode"] !== "readonly" && r["mode"] !== "auto") throw new AutomationError(`${where}：触发模式只允许 readonly 或 auto`);
   let match: Record<string, string> | undefined;
-  if (r.match !== undefined && r.match !== null) {
-    if (typeof r.match !== "object" || Array.isArray(r.match)) throw new AutomationError(`${where}：匹配条件无效`);
+  if (r["match"] !== undefined && r["match"] !== null) {
+    if (typeof r["match"] !== "object" || Array.isArray(r["match"])) throw new AutomationError(`${where}：匹配条件无效`);
     match = {};
-    for (const [k, v] of Object.entries(r.match as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(r["match"] as Record<string, unknown>)) {
       if (!["from_contains", "subject_contains", "text_contains"].includes(k)) throw new AutomationError(`${where}：匹配条件只允许 from_contains / subject_contains / text_contains`);
       if (typeof v !== "string" || !v.trim() || v.length > 200) throw new AutomationError(`${where}：匹配条件值不能为空且不超过 200 字符`);
       match[k] = v;
@@ -194,22 +194,22 @@ function validateTriggerDef(raw: unknown, where: string): BundleTriggerDef {
     if (!Object.keys(match).length) match = undefined;
   }
   return {
-    name: (r.name as string).trim(), source: r.source as "webhook" | "gmail",
-    event: (r.event as string).trim(), ...(match ? { match } : {}),
-    task: r.task as string, mode: r.mode as "readonly" | "auto",
+    name: (r["name"] as string).trim(), source: r["source"] as "webhook" | "gmail",
+    event: (r["event"] as string).trim(), ...(match ? { match } : {}),
+    task: r["task"] as string, mode: r["mode"] as "readonly" | "auto",
   };
 }
 
 export function validateBundleDef(raw: unknown): BundleDef {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new AutomationError("bundle 定义无效");
   const r = raw as Record<string, unknown>;
-  if (typeof r.id !== "string" || !BUNDLE_ID_RE.test(r.id)) throw new AutomationError("bundle id 只允许字母、数字、下划线、连字符（1–64 字符，字母或数字开头）");
-  if (typeof r.name !== "string" || !r.name.trim() || r.name.trim().length > 100) throw new AutomationError("bundle 名字不能为空且不超过 100 字符");
-  if (typeof r.description !== "string" || r.description.length > 500) throw new AutomationError("bundle 描述不能超过 500 字符");
-  if (!Array.isArray(r.triggers)) throw new AutomationError("bundle 的 triggers 须是数组");
-  if (r.suggested_triggers !== undefined && !Array.isArray(r.suggested_triggers)) throw new AutomationError("bundle 的 suggested_triggers 须是数组");
-  const triggers = (r.triggers as unknown[]).map((t, i) => validateTriggerDef(t, `triggers[${i}]`));
-  const suggested = ((r.suggested_triggers ?? []) as unknown[]).map((t, i) => validateTriggerDef(t, `suggested_triggers[${i}]`));
+  if (typeof r["id"] !== "string" || !BUNDLE_ID_RE.test(r["id"])) throw new AutomationError("bundle id 只允许字母、数字、下划线、连字符（1–64 字符，字母或数字开头）");
+  if (typeof r["name"] !== "string" || !r["name"].trim() || r["name"].trim().length > 100) throw new AutomationError("bundle 名字不能为空且不超过 100 字符");
+  if (typeof r["description"] !== "string" || r["description"].length > 500) throw new AutomationError("bundle 描述不能超过 500 字符");
+  if (!Array.isArray(r["triggers"])) throw new AutomationError("bundle 的 triggers 须是数组");
+  if (r["suggested_triggers"] !== undefined && !Array.isArray(r["suggested_triggers"])) throw new AutomationError("bundle 的 suggested_triggers 须是数组");
+  const triggers = (r["triggers"] as unknown[]).map((t, i) => validateTriggerDef(t, `triggers[${i}]`));
+  const suggested = ((r["suggested_triggers"] ?? []) as unknown[]).map((t, i) => validateTriggerDef(t, `suggested_triggers[${i}]`));
   const names = new Set<string>();
   for (const t of [...triggers, ...suggested]) {
     if (names.has(t.name)) throw new AutomationError(`触发器名重复：${t.name}`);
@@ -217,30 +217,30 @@ export function validateBundleDef(raw: unknown): BundleDef {
   }
   if (triggers.length + suggested.length > 20) throw new AutomationError("一个 bundle 最多 20 个触发器");
   let thread: BundleDef["thread"];
-  if (r.thread !== undefined && r.thread !== null) {
-    const th = r.thread as Record<string, unknown>;
-    if (typeof th.title !== "string" || !th.title.trim() || th.title.trim().length > 100) throw new AutomationError("bundle 的线程标题不能为空且不超过 100 字符");
-    thread = { title: (th.title as string).trim() };
-    if (th.state !== undefined && th.state !== null) {
-      if (typeof th.state !== "object" || Array.isArray(th.state)) throw new AutomationError("bundle 的线程初始状态须是对象");
-      thread.state = th.state as Record<string, string | number | boolean | null>;
+  if (r["thread"] !== undefined && r["thread"] !== null) {
+    const th = r["thread"] as Record<string, unknown>;
+    if (typeof th["title"] !== "string" || !th["title"].trim() || th["title"].trim().length > 100) throw new AutomationError("bundle 的线程标题不能为空且不超过 100 字符");
+    thread = { title: (th["title"] as string).trim() };
+    if (th["state"] !== undefined && th["state"] !== null) {
+      if (typeof th["state"] !== "object" || Array.isArray(th["state"])) throw new AutomationError("bundle 的线程初始状态须是对象");
+      thread.state = th["state"] as Record<string, string | number | boolean | null>;
     }
   }
   let threadCrons: BundleDef["thread_crons"];
-  if (r.thread_crons !== undefined && r.thread_crons !== null) {
-    if (!Array.isArray(r.thread_crons)) throw new AutomationError("bundle 的 thread_crons 须是数组");
-    if ((r.thread_crons as unknown[]).length > 10) throw new AutomationError("一个 bundle 最多 10 条线程 cron");
+  if (r["thread_crons"] !== undefined && r["thread_crons"] !== null) {
+    if (!Array.isArray(r["thread_crons"])) throw new AutomationError("bundle 的 thread_crons 须是数组");
+    if ((r["thread_crons"] as unknown[]).length > 10) throw new AutomationError("一个 bundle 最多 10 条线程 cron");
     if (!thread) throw new AutomationError("bundle 有 thread_crons 时须先定义 thread");
-    threadCrons = (r.thread_crons as Array<Record<string, unknown>>).map((c, i) => {
-      if (typeof c.cron !== "string" || !c.cron.trim() || typeof c.workflow !== "string" || !c.workflow.trim()) {
+    threadCrons = (r["thread_crons"] as Array<Record<string, unknown>>).map((c, i) => {
+      if (typeof c["cron"] !== "string" || !c["cron"].trim() || typeof c["workflow"] !== "string" || !c["workflow"].trim()) {
         throw new AutomationError(`thread_crons[${i}]：cron 与 workflow 都不能为空`);
       }
-      return { cron: (c.cron as string).trim(), workflow: (c.workflow as string).trim() };
+      return { cron: (c["cron"] as string).trim(), workflow: (c["workflow"] as string).trim() };
     });
   }
   return {
-    id: r.id as string, name: (r.name as string).trim(),
-    description: (r.description as string) ?? "",
+    id: r["id"] as string, name: (r["name"] as string).trim(),
+    description: (r["description"] as string) ?? "",
     triggers, suggested_triggers: suggested,
     ...(thread ? { thread } : {}), ...(threadCrons ? { thread_crons: threadCrons } : {}),
   };

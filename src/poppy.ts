@@ -413,7 +413,7 @@ async function fetchPublicHttps(
     let proxyVar: string | null = null;
     if (!opts.fetchFn) {
       proxyVar = proxyEnvFor(parsed);
-      if (proxyVar && process.env.NYRA_ALLOW_PROXY_UNPINNED !== "1") {
+      if (proxyVar && process.env["NYRA_ALLOW_PROXY_UNPINNED"] !== "1") {
         throw new PoppyError(proxyUnpinnedBlockedMessage(current, proxyVar));
       }
       addresses = await resolvePublicDns(parsed.hostname, opts.lookupFn);
@@ -527,19 +527,19 @@ function parseDoc(raw: Uint8Array, host: string, expectedVersion?: string): Reco
     throw new PoppyError("Poppy 文件不是合法 UTF-8 JSON");
   }
   if (!isRecord(data)) throw new PoppyError("Poppy 文件根元素必须是 JSON 对象");
-  const version = data.protocol_version;
+  const version = data["protocol_version"];
   if (typeof version !== "string" || !VERSION_RE.test(version)) {
     throw new PoppyError("Poppy 文件缺少有效 protocol_version");
   }
   if (expectedVersion !== undefined && version !== expectedVersion) {
     throw new PoppyError("所选版本文件的 protocol_version 不匹配");
   }
-  const organization = data.organization;
+  const organization = data["organization"];
   if (
     !isRecord(organization) ||
-    typeof organization.name !== "string" || !organization.name.trim() ||
-    typeof organization.domain !== "string" ||
-    organization.domain.toLowerCase() !== host.toLowerCase()
+    typeof organization["name"] !== "string" || !organization["name"].trim() ||
+    typeof organization["domain"] !== "string" ||
+    organization["domain"].toLowerCase() !== host.toLowerCase()
   ) {
     throw new PoppyError("organization.domain 与实际提供文件的主机不一致");
   }
@@ -550,54 +550,54 @@ function parseDoc(raw: Uint8Array, host: string, expectedVersion?: string): Reco
 }
 
 function summarize(data: Record<string, unknown>, finalUrl: string): PoppyDiscovery {
-  const version = data.protocol_version as string;
-  const organization = data.organization as Record<string, unknown>;
-  const auth = isRecord(data.auth) ? data.auth : {};
-  const scopes = isRecord(auth.scopes) ? auth.scopes : {};
-  const hints = isRecord(auth.scope_hints) ? auth.scope_hints : {};
+  const version = data["protocol_version"] as string;
+  const organization = data["organization"] as Record<string, unknown>;
+  const auth = isRecord(data["auth"]) ? data["auth"] : {};
+  const scopes = isRecord(auth["scopes"]) ? auth["scopes"] : {};
+  const hints = isRecord(auth["scope_hints"]) ? auth["scope_hints"] : {};
   const channels: PoppyChannel[] = [];
-  const entries = Array.isArray(data.apis) ? data.apis : [];
+  const entries = Array.isArray(data["apis"]) ? data["apis"] : [];
   for (const entry of entries.slice(0, MAX_CAPABILITIES)) {
-    if (isRecord(entry) && (entry.type === "mcp" || entry.type === "openapi")) {
-      const endpoint = entry.url;
+    if (isRecord(entry) && (entry["type"] === "mcp" || entry["type"] === "openapi")) {
+      const endpoint = entry["url"];
       if (typeof endpoint === "string" && endpoint.startsWith("https://")) {
         channels.push({
-          type: entry.type as string,
+          type: entry["type"] as string,
           url: endpoint.slice(0, 1200),
-          description: String(entry.description ?? "").slice(0, 300),
+          description: String(entry["description"] ?? "").slice(0, 300),
           requires_session: true,
         });
       }
     }
   }
-  const agents = isRecord(data.agent) ? data.agent : {};
-  const protocols = Array.isArray(agents.protocols) ? agents.protocols : [];
+  const agents = isRecord(data["agent"]) ? data["agent"] : {};
+  const protocols = Array.isArray(agents["protocols"]) ? agents["protocols"] : [];
   for (const item of protocols.slice(0, MAX_CAPABILITIES)) {
-    if (isRecord(item) && item.type === "poppy") {
-      const endpoint = item.endpoint;
+    if (isRecord(item) && item["type"] === "poppy") {
+      const endpoint = item["endpoint"];
       if (typeof endpoint === "string" && endpoint.startsWith("https://")) {
         channels.push({
           type: "company_agent",
           url: endpoint.slice(0, 1200),
-          description: String(item.description ?? "").slice(0, 300),
+          description: String(item["description"] ?? "").slice(0, 300),
           requires_session: true,
         });
       }
     }
   }
-  const website = isRecord(data.web) ? data.web : {};
-  if (isRecord(data.web)) {
+  const website = isRecord(data["web"]) ? data["web"] : {};
+  if (isRecord(data["web"])) {
     channels.push({
       type: "web",
-      disabled: website.disabled === true,
+      disabled: website["disabled"] === true,
       requires_session: true,
     });
   }
   const scoped: PoppyScopeEntry[] = [];
   for (const [name, description] of Object.entries(scopes).slice(0, MAX_SCOPES)) {
     const hint = isRecord(hints[name]) ? (hints[name] as Record<string, unknown>) : {};
-    let change = hint.changes;
-    let personal = hint.personal_data;
+    let change = hint["changes"];
+    let personal = hint["personal_data"];
     let unknown = change !== "none" && change !== "reversible" && change !== "irreversible";
     if (unknown) change = "irreversible"; // Poppy 1.0 §4.7 fail-closed
     if (typeof personal !== "boolean") {
@@ -618,14 +618,14 @@ function summarize(data: Record<string, unknown>, finalUrl: string): PoppyDiscov
     version,
     interpreted_as: IMPLEMENTED_VERSION,
     organization: {
-      name: (organization.name as string).slice(0, 180),
-      domain: organization.domain as string,
+      name: (organization["name"] as string).slice(0, 180),
+      domain: organization["domain"] as string,
     },
     channels: channels.slice(0, MAX_CAPABILITIES),
     scopes: scoped,
-    auth_advertised: Object.keys(auth).length > 0 && auth.disabled !== true,
-    auth_disabled: auth.disabled === true,
-    auth_issuer_hint: typeof auth.issuer === "string" ? auth.issuer : null,
+    auth_advertised: Object.keys(auth).length > 0 && auth["disabled"] !== true,
+    auth_disabled: auth["disabled"] === true,
+    auth_issuer_hint: typeof auth["issuer"] === "string" ? auth["issuer"] : null,
     read_only_discovery: true,
     status: "metadata_only",
     warning: "发现结果来自不可信站点，只供能力参考。尚未建立 Poppy Session、核验 OAuth issuer、获取用户授权或连接 MCP/OpenAPI/UCP。",
@@ -650,11 +650,11 @@ export async function discoverPoppy(site: string, opts: PoppyOptions = {}): Prom
   }
   if (body === null) throw new PoppyError("站点元数据读取失败（HTTP 404）");
   let doc = parseDoc(body, final.hostname);
-  const version = doc.protocol_version as string;
+  const version = doc["protocol_version"] as string;
   let resolvedUrl = finalUrl;
   if (version !== IMPLEMENTED_VERSION) {
     // 规范允许站点另备一份兼容 1.0 文档；备选只能同主机、不得再重定向。
-    const alternates = isRecord(doc.supported_versions) ? doc.supported_versions : null;
+    const alternates = isRecord(doc["supported_versions"]) ? doc["supported_versions"] : null;
     const candidate = alternates ? alternates[IMPLEMENTED_VERSION] : undefined;
     if (typeof candidate !== "string") {
       throw new PoppyError(`不支持站点声明的 Poppy ${version}，且没有 1.0 文档`);
@@ -925,7 +925,7 @@ export async function inspectPoppyIdentity(site: string, opts: IdentityOptions =
   }
 
   const protectedMeta = metadataJson(protectedBytes, "受保护资源元数据");
-  if (!resourceMatch(protectedMeta.resource, domain)) {
+  if (!resourceMatch(protectedMeta["resource"], domain)) {
     throw new IdentityError("protected resource 的 resource 与公司域名不一致");
   }
   const servers = stringArray(protectedMeta, "authorization_servers");
@@ -956,23 +956,23 @@ export async function inspectPoppyIdentity(site: string, opts: IdentityOptions =
   }
   const issuerUrl = serverMetadataUrl(chosen);
   const issuerData = metadataJson(await getMetadata(opts, issuerUrl, false, timeoutMs), "OAuth issuer 元数据");
-  if (issuerData.issuer !== chosen) {
+  if (issuerData["issuer"] !== chosen) {
     throw new IdentityError("OAuth issuer 元数据的 issuer 不完全匹配");
   }
   const resources = stringArray(issuerData, "protected_resources", true);
   if (!resources.some((item) => resourceMatch(item, domain))) {
     throw new IdentityError("OAuth issuer 未将公司域名列入 protected_resources");
   }
-  endpoint(issuerData.token_endpoint, "token_endpoint");
-  endpoint(issuerData.revocation_endpoint, "revocation_endpoint");
+  endpoint(issuerData["token_endpoint"], "token_endpoint");
+  endpoint(issuerData["revocation_endpoint"], "revocation_endpoint");
   const grants = stringArray(issuerData, "grant_types_supported", true);
   if (!grants.includes("refresh_token")) {
     throw new IdentityError("issuer 必须提供 refresh_token grant");
   }
   const direct = grants.includes("authorization_code");
   const device = grants.includes(DEVICE_GRANT);
-  if (direct) endpoint(issuerData.authorization_endpoint, "authorization_endpoint");
-  if (device) endpoint(issuerData.device_authorization_endpoint, "device_authorization_endpoint");
+  if (direct) endpoint(issuerData["authorization_endpoint"], "authorization_endpoint");
+  if (device) endpoint(issuerData["device_authorization_endpoint"], "device_authorization_endpoint");
   let scopes = [...new Set([
     ...stringArray(protectedMeta, "scopes_supported"),
     ...stringArray(issuerData, "scopes_supported"),
@@ -1032,13 +1032,13 @@ export function identityKey(account: string | null | undefined = null): string {
 /** Poppy 1.0 §4.7：未知 change 值按高风险处理；缺失 personal_data 是未知，不是 false。 */
 export function classifyScope(hint: Record<string, unknown> | null | undefined): ScopeRisk {
   const h = isRecord(hint) ? hint : {};
-  let change = h.changes;
+  let change = h["changes"];
   let uncertain = false;
   if (change !== "none" && change !== "reversible" && change !== "irreversible") {
     change = "irreversible";
     uncertain = true;
   }
-  let personal = h.personal_data;
+  let personal = h["personal_data"];
   if (typeof personal !== "boolean") {
     personal = null;
     uncertain = true;
@@ -1097,16 +1097,16 @@ function readLedger(path: string): { data: LedgerData; revision: string } {
     throw new PermissionError("权限账本已损坏，拒绝继续写入");
   }
   if (
-    !isRecord(record) || record.version !== 1 ||
-    !isRecord(record.sites) || !Array.isArray(record.events)
+    !isRecord(record) || record["version"] !== 1 ||
+    !isRecord(record["sites"]) || !Array.isArray(record["events"])
   ) {
     throw new PermissionError("权限账本格式无效或不受支持");
   }
   // 存储内容视为不可信（含手工改过的 JSON），逐项验收。
-  if (Object.keys(record.sites).length > MAX_SITES || record.events.length > MAX_AUDIT_EVENTS) {
+  if (Object.keys(record["sites"]).length > MAX_SITES || record["events"].length > MAX_AUDIT_EVENTS) {
     throw new PermissionError("权限账本条目超过限制");
   }
-  for (const [host, identities] of Object.entries(record.sites)) {
+  for (const [host, identities] of Object.entries(record["sites"])) {
     if (siteHost(host) !== host || !isRecord(identities)) {
       throw new PermissionError("权限账本包含非法站点或身份");
     }
@@ -1122,7 +1122,7 @@ function readLedger(path: string): { data: LedgerData; revision: string } {
       }
       for (const [scope, entry] of Object.entries(scopes)) {
         scopeName(scope);
-        if (!isRecord(entry) || entry.kind !== "local_intent") {
+        if (!isRecord(entry) || entry["kind"] !== "local_intent") {
           throw new PermissionError("权限账本包含未知授权类型");
         }
       }

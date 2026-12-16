@@ -1649,9 +1649,9 @@ export class Agent {
   // tool 的消息。重读备注以 "[压缩后重读" 开头，特判进 system，不让它成为
   // 看不见的隐藏占用。task/touchedPaths 用于算出与下一轮相同的技能注入。
   /**
-   * @deprecated 第 79 批：同步版仅兼容——cli /context 与 gateway
-   * sessionView 仍同步调用（不在本批清单）；新代码用
-   * contextUsageAsync。注：本方法的技能渲染不开 execute（只读
+   * @deprecated 第 79 批：同步版仅兼容既有同步调用方与测试
+   * （cli /context 与 gateway sessionView 生产链已于第 79/80 批
+   * 切 async 版）；新代码用 contextUsageAsync。注：本方法的技能渲染不开 execute（只读
    * 统计），同步版不执行内联命令、不阻塞在子进程上。
    */
   contextUsage(task?: string, touchedPaths: string[] = []): ContextUsage {

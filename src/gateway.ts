@@ -598,26 +598,45 @@ export class Gateway {
     return loadSession(sessionId, this.home) ?? [];
   }
 
+  /**
+   * @deprecated 第 80 批：同步版仅兼容既有同步调用方与测试，生产
+   * 路径已切 sessionViewAsync（HTTP 路由）与 sessionRunSlice
+   * （streamEvents 轮询）。卡点：本方法签名被既有同步调用方钉住，
+   * 硬改 async 破其契约；hitl/chiefGroup/groups/team/voice 同步
+   * 契约不经此处（已核调用链，生产调用方只有本文件两处）。
+   * context 仍走同步 contextUsage、失败照旧抛出，口径不变。
+   */
   sessionView(sessionId: string, since = 0): Record<string, unknown> {
     const run = this.getRun(sessionId, false);
-    const messages = this.sessionMessages(sessionId);
-    let events: Record<string, unknown>[] = [];
-    let status = "idle";
-    let pending: Record<string, unknown> | null = null;
-    let error = "";
-    let total = 0;
-    if (run) {
-      const dropped = run.eventsDropped ?? 0;
-      events = run.events.slice(Math.max(0, since - dropped));
-      status = run.status;
-      error = run.error;
-      total = dropped + run.events.length;
-      if (run.pending) {
-        const { resolve: _r, decision: _d, ...rest } = run.pending as unknown as Record<string, unknown>;
-        void _r; void _d;
-        pending = rest;
-      }
+    return this.sessionViewWithContext(
+      sessionId, since, run?.agent ? run.agent.contextUsage() : null,
+    );
+  }
+
+  /**
+   * 第 80 批（79 批登记）：sessionView 的 async 版，context 走
+   * agent.contextUsageAsync（技能渲染走 async 执行器、不再同步
+   * 阻塞事件循环）。返回字段/顺序/文案与同步版逐项一致，只换
+   * context 的取法。fail-soft 明示：contextUsageAsync 失败时
+   * context 记 null（与无 live agent 同形、不编造数字），其余
+   * 字段照常返回，不拖垮整个会话视图；同步版保持旧口径抛出。
+   */
+  async sessionViewAsync(sessionId: string, since = 0): Promise<Record<string, unknown>> {
+    const run = this.getRun(sessionId, false);
+    let context: unknown = null;
+    if (run?.agent) {
+      try { context = await run.agent.contextUsageAsync(); } catch { context = null; }
     }
+    return this.sessionViewWithContext(sessionId, since, context);
+  }
+
+  // 第 80 批：sessionView 同步/async 两版共用的返回体构造，context
+  // 由调用方按各自口径取好后传入，字段与顺序只有这一份。
+  private sessionViewWithContext(
+    sessionId: string, since: number, context: unknown,
+  ): Record<string, unknown> {
+    const { run, events, status, pending, error, total } = this.sessionRunSlice(sessionId, since);
+    const messages = this.sessionMessages(sessionId);
     const plan = this.findPlan(messages, run?.events ?? []);
     return {
       id: sessionId, status, error, messages, events, next: total, pending,
@@ -636,9 +655,42 @@ export class Gateway {
       // 调研报告第 3 项：上下文补齐（学 Claude Code）——/context 可视化的
       // 网页端接口：沿用 sessionView 的返回体，加 context breakdown 字段；
       // 无 live agent 时为 null（读会话文件时不拼系统提示，不编造数字）。
-      context: run?.agent ? run.agent.contextUsage() : null,
+      context,
       auto_compact_count: run?.agent ? run.agent.autoCompactCount : 0,
     };
+  }
+
+  // 第 80 批：事件切片的单一事实源。streamEvents 每 200ms 轮询只
+  // 需要 events/next/status/error，此前却走完整 sessionView、每轮
+  // 同步渲染一遍技能算 context；改走这里后 SSE 输出逐字不变、
+  // context 失败也不再掐断事件流。
+  private sessionRunSlice(sessionId: string, since: number): {
+    run: SessionRun | null;
+    events: Record<string, unknown>[];
+    status: string;
+    pending: Record<string, unknown> | null;
+    error: string;
+    total: number;
+  } {
+    const run = this.getRun(sessionId, false);
+    let events: Record<string, unknown>[] = [];
+    let status = "idle";
+    let pending: Record<string, unknown> | null = null;
+    let error = "";
+    let total = 0;
+    if (run) {
+      const dropped = run.eventsDropped ?? 0;
+      events = run.events.slice(Math.max(0, since - dropped));
+      status = run.status;
+      error = run.error;
+      total = dropped + run.events.length;
+      if (run.pending) {
+        const { resolve: _r, decision: _d, ...rest } = run.pending as unknown as Record<string, unknown>;
+        void _r; void _d;
+        pending = rest;
+      }
+    }
+    return { run, events, status, pending, error, total };
   }
 
   private findPlan(messages: Record<string, unknown>[], events: Record<string, unknown>[]): Record<string, unknown> | null {
@@ -2925,7 +2977,7 @@ export class Gateway {
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
       const since = parseSinceCursor(query);
       if (since === null) { this.sendError(res, 400, "since 须是有限数"); return; }
-      this.sendJson(res, 200, this.sessionView(sid, since));
+      this.sendJson(res, 200, await this.sessionViewAsync(sid, since));
       return;
     }
     if (method === "GET" && path === "/api/groups") {
@@ -3649,9 +3701,9 @@ export class Gateway {
     const timer = setInterval(() => {
       if (closed) { clearInterval(timer); return; }
       try {
-        const view = this.sessionView(sid, cursor) as unknown as {
-          events: Record<string, unknown>[]; next: number; status: string; error: string;
-        };
+        // 第 80 批：只取事件切片，不走完整 sessionView（见 sessionRunSlice）。
+        const slice = this.sessionRunSlice(sid, cursor);
+        const view = { events: slice.events, next: slice.total, status: slice.status, error: slice.error };
         for (const event of view.events) {
           if (!write("data: " + JSON.stringify(event) + "\n\n")) { clearInterval(timer); return; }
           lastWrite = Date.now();

@@ -122,30 +122,30 @@ export function gmailPollStatePath(home?: string): string {
 const EVENT_RE = /^[A-Za-z0-9._-]+$/;
 
 export function validateEventTrigger(trigger: Record<string, unknown>): EventTrigger {
-  if (typeof trigger.name !== "string" || !trigger.name.trim() || trigger.name.trim().length > 100) {
+  if (typeof trigger["name"] !== "string" || !trigger["name"].trim() || trigger["name"].trim().length > 100) {
     throw new EventTriggerError("触发器名不能为空且不超过 100 字符");
   }
-  if (trigger.source !== "webhook" && trigger.source !== "gmail" && trigger.source !== "device" && trigger.source !== "calendar") {
+  if (trigger["source"] !== "webhook" && trigger["source"] !== "gmail" && trigger["source"] !== "device" && trigger["source"] !== "calendar") {
     throw new EventTriggerError("触发器来源只允许 webhook、gmail、device 或 calendar");
   }
-  if (typeof trigger.event !== "string" || !trigger.event.trim() || trigger.event.trim().length > 100 || !EVENT_RE.test(trigger.event.trim())) {
+  if (typeof trigger["event"] !== "string" || !trigger["event"].trim() || trigger["event"].trim().length > 100 || !EVENT_RE.test(trigger["event"].trim())) {
     throw new EventTriggerError("事件名不能为空且不超过 100 字符（只允许字母、数字、点、下划线、连字符）");
   }
   // 日历来源只发出 calendar.meeting_soon：别的事件名永远不会命中，是死触发器，建的时候就拦住。
-  if (trigger.source === "calendar" && trigger.event.trim() !== "calendar.meeting_soon") {
+  if (trigger["source"] === "calendar" && trigger["event"].trim() !== "calendar.meeting_soon") {
     throw new EventTriggerError("日历触发器的事件只能是 calendar.meeting_soon（轮询只会发出这一种事件）");
   }
   // 会前提醒提前量：只对 calendar 来源有效；1–1440 分钟（1 分钟到 1 天）。
-  const leadMinutes = trigger.lead_minutes as number | undefined;
+  const leadMinutes = trigger["lead_minutes"] as number | undefined;
   if (leadMinutes !== undefined) {
     if (typeof leadMinutes !== "number" || !Number.isInteger(leadMinutes) || leadMinutes < 1 || leadMinutes > 1440) {
       throw new EventTriggerError("--lead-minutes 必须是 1–1440 的整数（分钟）");
     }
   }
-  if (typeof trigger.task !== "string" || !trigger.task.trim() || trigger.task.length > MAX_TASK_CHARS) {
+  if (typeof trigger["task"] !== "string" || !trigger["task"].trim() || trigger["task"].length > MAX_TASK_CHARS) {
     throw new EventTriggerError("触发任务内容不能为空且不超过 8000 字符");
   }
-  const match = (trigger.match ?? undefined) as Record<string, unknown> | undefined;
+  const match = (trigger["match"] ?? undefined) as Record<string, unknown> | undefined;
   if (match !== undefined && (typeof match !== "object" || match === null || Array.isArray(match))) {
     throw new EventTriggerError("匹配条件无效");
   }
@@ -159,30 +159,30 @@ export function validateEventTrigger(trigger: Record<string, unknown>): EventTri
       }
     }
   }
-  const mode = (trigger.mode as string) ?? "auto";
+  const mode = (trigger["mode"] as string) ?? "auto";
   if (mode !== "readonly" && mode !== "auto") throw new EventTriggerError("事件触发任务只允许 readonly 或 auto（full 拒绝，与定时任务同规则）");
-  if (trigger.workdir !== null && trigger.workdir !== undefined && typeof trigger.workdir !== "string") {
+  if (trigger["workdir"] !== null && trigger["workdir"] !== undefined && typeof trigger["workdir"] !== "string") {
     throw new EventTriggerError("工作目录无效");
   }
-  const maxTurns = (trigger.max_turns as number) ?? 20;
+  const maxTurns = (trigger["max_turns"] as number) ?? 20;
   if (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1) {
     throw new EventTriggerError("--max-turns 必须为正整数");
   }
-  const id = typeof trigger.id === "string" && /^[0-9a-f]{16}$/.test(trigger.id)
-    ? trigger.id
+  const id = typeof trigger["id"] === "string" && /^[0-9a-f]{16}$/.test(trigger["id"])
+    ? trigger["id"]
     : randomBytes(8).toString("hex");
   return {
     id,
-    name: trigger.name.trim(),
-    source: trigger.source as EventSource,
-    event: trigger.event.trim(),
+    name: trigger["name"].trim(),
+    source: trigger["source"] as EventSource,
+    event: trigger["event"].trim(),
     ...(Object.keys(cleanedMatch).length ? { match: cleanedMatch } : {}),
-    task: trigger.task,
+    task: trigger["task"],
     mode: mode as "readonly" | "auto",
-    enabled: trigger.enabled !== false,
-    ...(trigger.suggested === true ? { suggested: true as const } : {}),
-    ...(trigger.source === "calendar" && leadMinutes !== undefined ? { lead_minutes: leadMinutes } : {}),
-    workdir: (trigger.workdir as string | null) ?? null,
+    enabled: trigger["enabled"] !== false,
+    ...(trigger["suggested"] === true ? { suggested: true as const } : {}),
+    ...(trigger["source"] === "calendar" && leadMinutes !== undefined ? { lead_minutes: leadMinutes } : {}),
+    workdir: (trigger["workdir"] as string | null) ?? null,
     max_turns: maxTurns,
   };
 }
@@ -217,7 +217,7 @@ export function loadEventTriggers(path?: string): EventTriggerData {
     backupCorrupt(p);
     throw new EventTriggerError("事件触发器文件损坏，已备份，请检查后重新添加");
   }
-  if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>).triggers)) {
+  if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["triggers"])) {
     backupCorrupt(p);
     throw new EventTriggerError("事件触发器文件格式无效，已备份");
   }
@@ -579,47 +579,47 @@ export function normalizeWebhookEvent(
 ): { event: IncomingEvent } | { challenge: string } {
   const fallbackId = sha256Hex(rawBody).slice(0, 32);
   if (source === "github") {
-    const sender = asRecord(body.sender);
-    const pusher = asRecord(body.pusher);
-    const repo = asRecord(body.repository);
+    const sender = asRecord(body["sender"]);
+    const pusher = asRecord(body["pusher"]);
+    const repo = asRecord(body["repository"]);
     return {
       event: {
         source: "webhook",
         eventType: `github.${headerValue(headers, "x-github-event") ?? "unknown"}`,
         eventId: headerValue(headers, "x-github-delivery") ?? fallbackId,
         receivedAt: new Date().toISOString(),
-        actor: asString(sender?.login) ?? asString(pusher?.name),
-        summary: `${asString(repo?.full_name) ?? "?"} ${asString(body.action) ?? ""}`.trim().slice(0, MAX_SUMMARY_CHARS),
+        actor: asString(sender?.["login"]) ?? asString(pusher?.["name"]),
+        summary: `${asString(repo?.["full_name"]) ?? "?"} ${asString(body["action"]) ?? ""}`.trim().slice(0, MAX_SUMMARY_CHARS),
         payload: body,
       },
     };
   }
   if (source === "slack") {
-    if (body.type === "url_verification") return { challenge: String(body.challenge ?? "") };
-    const ev = asRecord(body.event);
+    if (body["type"] === "url_verification") return { challenge: String(body["challenge"] ?? "") };
+    const ev = asRecord(body["event"]);
     return {
       event: {
         source: "webhook",
-        eventType: `slack.${asString(ev?.type) ?? "unknown"}`,
-        eventId: asString(body.event_id) ?? fallbackId,
+        eventType: `slack.${asString(ev?.["type"]) ?? "unknown"}`,
+        eventId: asString(body["event_id"]) ?? fallbackId,
         receivedAt: new Date().toISOString(),
-        actor: asString(ev?.user) ?? asString(body.team_id),
-        summary: (asString(ev?.text) ?? "").slice(0, MAX_SUMMARY_CHARS),
+        actor: asString(ev?.["user"]) ?? asString(body["team_id"]),
+        summary: (asString(ev?.["text"]) ?? "").slice(0, MAX_SUMMARY_CHARS),
         payload: body,
       },
     };
   }
   const type = headerValue(headers, "x-nyra-event")
-    ?? asString(body.event) ?? asString(body.type) ?? asString(body.event_type);
+    ?? asString(body["event"]) ?? asString(body["type"]) ?? asString(body["event_type"]);
   if (!type) throw new EventTriggerError("通用 webhook 缺少事件类型（X-Nyra-Event 请求头或 body 里的 event/type 字段）");
   return {
     event: {
       source: "webhook",
       eventType: type,
-      eventId: headerValue(headers, "x-nyra-event-id") ?? asString(body.event_id) ?? asString(body.id) ?? fallbackId,
+      eventId: headerValue(headers, "x-nyra-event-id") ?? asString(body["event_id"]) ?? asString(body["id"]) ?? fallbackId,
       receivedAt: new Date().toISOString(),
-      actor: asString(body.actor) ?? asString(asRecord(body.sender)?.login),
-      summary: (asString(body.summary) ?? asString(body.text) ?? "").slice(0, MAX_SUMMARY_CHARS),
+      actor: asString(body["actor"]) ?? asString(asRecord(body["sender"])?.["login"]),
+      summary: (asString(body["summary"]) ?? asString(body["text"]) ?? "").slice(0, MAX_SUMMARY_CHARS),
       payload: body,
     },
   };

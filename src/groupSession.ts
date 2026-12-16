@@ -211,84 +211,84 @@ function asNumber(v: unknown, fallback = 0): number {
 /** 读盘校验：形状不对直接抛错，不静默重建（会话丢了要让调用方知道）。 */
 export function parseSession(raw: unknown): GroupSession {
   if (!isRecord(raw)) throw new GroupSessionError("群聊会话文件格式无效：不是对象");
-  const id = asString(raw.id);
+  const id = asString(raw["id"]);
   if (!/^gs-[0-9a-f]{8}$/.test(id)) throw new GroupSessionError("群聊会话文件格式无效：id 不对");
-  const roomId = asString(raw.roomId);
+  const roomId = asString(raw["roomId"]);
   if (!roomId) throw new GroupSessionError("群聊会话文件格式无效：没有 roomId");
-  if (!Array.isArray(raw.members)) throw new GroupSessionError("群聊会话文件格式无效：没有 members");
-  const status = asString(raw.status);
+  if (!Array.isArray(raw["members"])) throw new GroupSessionError("群聊会话文件格式无效：没有 members");
+  const status = asString(raw["status"]);
   if (status !== "open" && status !== "paused" && status !== "ended") {
     throw new GroupSessionError(`群聊会话文件格式无效：status 不认（${status}）`);
   }
-  const members: GroupSessionMember[] = raw.members.map((m) => {
+  const members: GroupSessionMember[] = raw["members"].map((m) => {
     if (!isRecord(m)) throw new GroupSessionError("群聊会话文件格式无效：成员不是对象");
-    const kind = asString(m.kind);
+    const kind = asString(m["kind"]);
     if (kind !== "owner" && kind !== "bot") throw new GroupSessionError("群聊会话文件格式无效：成员 kind 不认");
     return {
       kind,
-      id: asString(m.id),
-      name: asString(m.name),
-      ...(typeof m.role === "string" ? { role: m.role } : {}),
-      ...(typeof m.description === "string" ? { description: m.description } : {}),
-      ...(Array.isArray(m.skills)
-        ? { skills: m.skills.filter((s): s is string => typeof s === "string").slice(0, 50) }
+      id: asString(m["id"]),
+      name: asString(m["name"]),
+      ...(typeof m["role"] === "string" ? { role: m["role"] } : {}),
+      ...(typeof m["description"] === "string" ? { description: m["description"] } : {}),
+      ...(Array.isArray(m["skills"])
+        ? { skills: m["skills"].filter((s): s is string => typeof s === "string").slice(0, 50) }
         : {}),
-      ...(typeof m.provider === "string" || m.provider === null ? { provider: m.provider as string | null } : {}),
-      ...(typeof m.model === "string" || m.model === null ? { model: m.model as string | null } : {}),
-      ...(typeof m.circle === "string" || m.circle === null ? { circle: m.circle as string | null } : {}),
-      joinedAt: asString(m.joinedAt),
-      lastActiveAt: asString(m.lastActiveAt),
-      ...(typeof m.invited === "boolean" ? { invited: m.invited } : {}),
+      ...(typeof m["provider"] === "string" || m["provider"] === null ? { provider: m["provider"] as string | null } : {}),
+      ...(typeof m["model"] === "string" || m["model"] === null ? { model: m["model"] as string | null } : {}),
+      ...(typeof m["circle"] === "string" || m["circle"] === null ? { circle: m["circle"] as string | null } : {}),
+      joinedAt: asString(m["joinedAt"]),
+      lastActiveAt: asString(m["lastActiveAt"]),
+      ...(typeof m["invited"] === "boolean" ? { invited: m["invited"] } : {}),
     };
   });
-  const assignments: GroupAssignment[] = Array.isArray(raw.assignments)
-    ? raw.assignments.map((a) => {
+  const assignments: GroupAssignment[] = Array.isArray(raw["assignments"])
+    ? raw["assignments"].map((a) => {
         if (!isRecord(a)) throw new GroupSessionError("群聊会话文件格式无效：指派不是对象");
-        const st = asString(a.status);
+        const st = asString(a["status"]);
         if (st !== "open" && st !== "done" && st !== "dropped") {
           throw new GroupSessionError("群聊会话文件格式无效：指派 status 不认");
         }
         return {
-          id: asString(a.id),
-          assignee: asString(a.assignee),
-          task: asString(a.task),
+          id: asString(a["id"]),
+          assignee: asString(a["assignee"]),
+          task: asString(a["task"]),
           status: st as AssignmentStatus,
-          createdBy: asString(a.createdBy),
-          createdAt: asString(a.createdAt),
-          ...(typeof a.doneAt === "string" || a.doneAt === null ? { doneAt: a.doneAt as string | null } : {}),
-          createdTurn: asNumber(a.createdTurn),
-          ...(typeof a.lastProgressTurn === "number" ? { lastProgressTurn: a.lastProgressTurn } : {}),
+          createdBy: asString(a["createdBy"]),
+          createdAt: asString(a["createdAt"]),
+          ...(typeof a["doneAt"] === "string" || a["doneAt"] === null ? { doneAt: a["doneAt"] as string | null } : {}),
+          createdTurn: asNumber(a["createdTurn"]),
+          ...(typeof a["lastProgressTurn"] === "number" ? { lastProgressTurn: a["lastProgressTurn"] } : {}),
         };
       })
     : [];
-  const approvals: GroupApproval[] = Array.isArray(raw.approvals)
-    ? raw.approvals.map((a) => {
+  const approvals: GroupApproval[] = Array.isArray(raw["approvals"])
+    ? raw["approvals"].map((a) => {
         if (!isRecord(a)) throw new GroupSessionError("群聊会话文件格式无效：批准不是对象");
         return {
-          bot: asString(a.bot),
-          tool: asString(a.tool),
-          decision: a.decision === "denied" ? "denied" as const : "approved" as const,
-          at: asString(a.at),
-          used: a.used === true,
+          bot: asString(a["bot"]),
+          tool: asString(a["tool"]),
+          decision: a["decision"] === "denied" ? "denied" as const : "approved" as const,
+          at: asString(a["at"]),
+          used: a["used"] === true,
         };
       })
     : [];
   return {
     id,
     roomId,
-    name: asString(raw.name),
+    name: asString(raw["name"]),
     status: status as GroupSessionStatus,
-    ...(typeof raw.circle === "string" || raw.circle === null ? { circle: raw.circle as string | null } : {}),
+    ...(typeof raw["circle"] === "string" || raw["circle"] === null ? { circle: raw["circle"] as string | null } : {}),
     members,
     assignments,
     approvals,
-    turnCount: asNumber(raw.turnCount),
-    ...(typeof raw.lastSpeaker === "string" || raw.lastSpeaker === null
-      ? { lastSpeaker: raw.lastSpeaker as string | null }
+    turnCount: asNumber(raw["turnCount"]),
+    ...(typeof raw["lastSpeaker"] === "string" || raw["lastSpeaker"] === null
+      ? { lastSpeaker: raw["lastSpeaker"] as string | null }
       : {}),
-    consecutiveTurns: asNumber(raw.consecutiveTurns),
-    createdAt: asString(raw.createdAt),
-    ...(typeof raw.endedAt === "string" || raw.endedAt === null ? { endedAt: raw.endedAt as string | null } : {}),
+    consecutiveTurns: asNumber(raw["consecutiveTurns"]),
+    createdAt: asString(raw["createdAt"]),
+    ...(typeof raw["endedAt"] === "string" || raw["endedAt"] === null ? { endedAt: raw["endedAt"] as string | null } : {}),
   };
 }
 

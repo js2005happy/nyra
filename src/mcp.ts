@@ -1574,6 +1574,30 @@ void assertMcpReadToolsExhaustive;
 export const MCP_SERVER_TOOLS: McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];
 
 /**
+ * 第 80 批：分派表与定义表编译期绑定。工具名联合直接从定义表
+ * 字面量元组派生，分派表按 Record<McpServerToolName, …> 写——
+ * 新增工具漏分派、删工具留分派、改名只改一处，tsc 直接报错；
+ * 运行时再叠一层 fail-closed：分派表里没有的工具名明确拒绝
+ * （与未知工具同一 -32602 口径），绝不默认落任何写工具。
+ */
+export type McpServerToolName = (typeof MCP_SERVER_TOOL_DEFS)[number]["name"];
+
+/** 一次工具调用的归一结果（分派表各 handler 的统一回包形态）。 */
+interface McpToolCallOutcome {
+  text: string;
+  isError: boolean;
+  reviewerDecision?: string | undefined;
+  runId?: string | undefined;
+  budgetError?: McpAnswerBudgetError | undefined;
+}
+
+type McpToolHandler = (
+  args: Record<string, unknown>,
+  caller: string,
+  callerClass?: McpAnswerTier,
+) => Promise<McpToolCallOutcome>;
+
+/**
  * 对外 MCP 服务的写操作审查门（与 reviewMarketplaceAction 同款：把虚拟动作
  * 名合并进 reviewer.tools 再调 reviewToolCall，用户收窄 tools 也不影响这道门）。
  * 唯一不同：审查层未开启时直接 BLOCK（fail-closed）——对外服务面对的是外
@@ -2076,6 +2100,52 @@ export class NyraMcpServer {
   }
 
   /**
+   * 第 80 批：tools/call 表驱动分派。键集由 McpServerToolName
+   * （定义表派生）钉死，漏分派/多分派 tsc 报错；各 handler 的
+   * isError / reviewerDecision / runId / budgetError 口径与此前
+   * if-else 逐项一致，只读/写、grant scope 过滤、预算/限流/
+   * 审查都在各自 do* 里，未动。
+   */
+  private toolDispatchTable(): Record<McpServerToolName, McpToolHandler> {
+    return {
+      search_memory: async (args) => ({ text: this.doSearchMemory(args), isError: false }),
+      query_evidence: async (args) => ({ text: this.doQueryEvidence(args), isError: false }),
+      answer_question: async (args, caller, callerClass) => {
+        const out = await this.doAnswerQuestion(args, caller, callerClass);
+        return { text: out.text, isError: !!out.budgetError, runId: out.runId, budgetError: out.budgetError };
+      },
+      add_memory: async (args, caller, callerClass) => {
+        const out = await this.doAddMemory(args, caller, callerClass);
+        return {
+          text: out.text,
+          isError: out.reviewerDecision === "BLOCK" || !!out.budgetError,
+          reviewerDecision: out.reviewerDecision,
+          budgetError: out.budgetError,
+        };
+      },
+      forget_session: async (args, caller, callerClass) => {
+        const out = await this.doForgetSession(args, caller, callerClass);
+        return {
+          text: out.text,
+          isError: out.reviewerDecision === "BLOCK" || !!out.budgetError,
+          reviewerDecision: out.reviewerDecision,
+          budgetError: out.budgetError,
+        };
+      },
+      dispatch_task: async (args, caller, callerClass) => {
+        const out = await this.doDispatchTask(args, caller, callerClass);
+        return {
+          text: out.text,
+          isError: out.reviewerDecision === "BLOCK" || !!out.budgetError || !!out.queueFull,
+          reviewerDecision: out.reviewerDecision,
+          runId: out.runId,
+          budgetError: out.budgetError,
+        };
+      },
+    };
+  }
+
+  /**
    * 处理一次 JSON-RPC 请求。返回 HTTP 状态与响应体（body 为 null 时回 202 空体，
    * 用于通知）。协议层错误（未知方法、参数无效）回 JSON-RPC 错误码；工具执
    * 行层失败（审查拦截、删除冲突等）回 isError 结果，不走 JSON-RPC 错误。
@@ -2168,30 +2238,25 @@ export class NyraMcpServer {
         toolName = name;
         let text: string;
         let isError = false;
+        // 第 80 批表驱动分派：分派表没有的工具名 fail-closed 明确
+        // 拒绝（口径与上面未知工具一致），绝不默认落 dispatch_task
+        // 或任何写工具。hasOwn 防 "constructor"/"toString" 这类
+        // 原型链名字冒充 handler。
+        const dispatchTable = this.toolDispatchTable();
+        const handler = Object.hasOwn(dispatchTable, name)
+          ? dispatchTable[name as McpServerToolName]
+          : undefined;
+        if (!handler) {
+          if (restricted) throw new McpProtocolError(-32602, `该授权只能调用只读工具：${name} 已拒绝`);
+          throw new McpProtocolError(-32602, `未知工具：${name}`);
+        }
         try {
-          if (name === "search_memory") {
-            text = this.doSearchMemory(argsObj);
-          } else if (name === "query_evidence") {
-            text = this.doQueryEvidence(argsObj);
-          } else if (name === "answer_question") {
-            const out = await this.doAnswerQuestion(argsObj, caller, opts?.callerClass);
-            text = out.text;
-            if (out.runId) runId = out.runId;
-            if (out.budgetError) { isError = true; budgetError = out.budgetError; }
-          } else if (name === "add_memory") {
-            const out = await this.doAddMemory(argsObj, caller, opts?.callerClass);
-            text = out.text; isError = out.reviewerDecision === "BLOCK" || !!out.budgetError; reviewerDecision = out.reviewerDecision;
-            if (out.budgetError) budgetError = out.budgetError;
-          } else if (name === "forget_session") {
-            const out = await this.doForgetSession(argsObj, caller, opts?.callerClass);
-            text = out.text; isError = out.reviewerDecision === "BLOCK" || !!out.budgetError; reviewerDecision = out.reviewerDecision;
-            if (out.budgetError) budgetError = out.budgetError;
-          } else {
-            const out = await this.doDispatchTask(argsObj, caller, opts?.callerClass);
-            text = out.text; isError = out.reviewerDecision === "BLOCK" || !!out.budgetError || !!out.queueFull; reviewerDecision = out.reviewerDecision;
-            if (out.budgetError) budgetError = out.budgetError;
-            if (out.runId) runId = out.runId;
-          }
+          const out = await handler(argsObj, caller, opts?.callerClass);
+          text = out.text;
+          isError = out.isError;
+          if (out.reviewerDecision !== undefined) reviewerDecision = out.reviewerDecision;
+          if (out.runId) runId = out.runId;
+          if (out.budgetError) budgetError = out.budgetError;
         } catch (err) {
           // 执行层失败（审查拦截已在上面回 isError；这里是删除冲突、入队失败
           // 等）——按 MCP 口径回 isError 结果，不走 JSON-RPC 错误；参数无效
@@ -2223,6 +2288,18 @@ export class NyraMcpServer {
       return { status: 200, body: this.errorResponse(id, -32603, message) };
     }
   }
+}
+
+/**
+ * 第 80 批：CLI status 的工具清单从定义表派生（此前硬编码字符串，
+ * 新增工具漏改清单会与实际可见集漂移）。文案与此前逐字一致：
+ * 可写 = 全部工具名、只读 = 只读集名 +「（只读）」、未开启 =
+ * 「（服务未开启）」，均按定义表顺序以「、」连接。
+ */
+export function mcpServerStatusToolsText(cfg: McpServerConfig): string {
+  if (!cfg.enabled) return "（服务未开启）";
+  const visible = cfg.allow_writes ? MCP_SERVER_TOOLS : MCP_SERVER_TOOLS.filter((t) => !t.write);
+  return visible.map((t) => t.name).join("、") + (cfg.allow_writes ? "" : "（只读）");
 }
 
 /**
@@ -2272,7 +2349,7 @@ export async function handleMcpServer(argv: string[], home: string): Promise<num
     process.stdout.write(`对外 MCP 服务：${cfg.enabled ? "启用" : "禁用（默认关闭）"}\n`);
     process.stdout.write(`写操作：${cfg.allow_writes ? "允许（每次写操作仍须过独立审查层）" : "不允许（默认只读）"}\n`);
     process.stdout.write(`独立审查层：${reviewer ? `已开启（${model.provider}:${model.model}）` : "未开启（写操作将直接拒绝）"}\n`);
-    process.stdout.write(`工具：${cfg.enabled ? (cfg.allow_writes ? "search_memory、query_evidence、answer_question、add_memory、forget_session、dispatch_task" : "search_memory、query_evidence、answer_question（只读）") : "（服务未开启）"}\n`);
+    process.stdout.write(`工具：${mcpServerStatusToolsText(cfg)}\n`);
     const budget = answerBudgetLimits();
     process.stdout.write(`answer_question 每日预算：owner ${budget.owner === null ? "不限" : `${budget.owner} 次`}、device 每台 ${budget.device} 次、grant 每好友 ${budget.grant} 次、非机主全局 ${budget.global} 次（本地午夜重置，NYRA_LIMIT_MCP_ANSWER_* 可调）\n`);
     process.stdout.write(`写工具预算：与 answer_question 共用每日预算，权重 add_memory ${writeWeight("add_memory")}、forget_session ${writeWeight("forget_session")}、dispatch_task ${writeWeight("dispatch_task")} 单位（NYRA_LIMIT_MCP_WRITE_*_WEIGHT 可调）；dispatch_task 队列上限 ${mcpDispatchQueueLimit()} 条 queued（NYRA_LIMIT_MCP_DISPATCH_QUEUE_MAX 可调）\n`);

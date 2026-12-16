@@ -64,7 +64,7 @@ export const STRICT_TOOLS_BY_PROVIDER: Record<string, boolean> = {
  *  （如 `openlux`）、`no:<名>` 强制关（如 `no:qwen`）；没命中的名字走下面两层。
  *  预置覆盖：自定义 provider 可在 custom_providers 条目里写 strict_tools。 */
 export function resolveStrictTools(providerName: string, presetOverride?: boolean | null): boolean {
-  const env = (process.env.NYRA_STRICT_TOOLS ?? "").trim();
+  const env = (process.env["NYRA_STRICT_TOOLS"] ?? "").trim();
   if (env === "0") return false;
   if (env !== "") {
     for (const token of env.split(",")) {
@@ -90,15 +90,15 @@ const HARD_UNSUPPORTED = new Set([
 /** 可选属性放宽为可空：strict 要求全部属性进 required，模型总得给可选属性
  * 填点什么，null 是诚实的“没给”。 */
 function makeNullable(prop: Record<string, unknown>): void {
-  if (typeof prop.type === "string") {
-    if (prop.type !== "null") prop.type = [prop.type, "null"];
-  } else if (Array.isArray(prop.type)) {
-    if (!prop.type.includes("null")) prop.type = [...prop.type, "null"];
+  if (typeof prop["type"] === "string") {
+    if (prop["type"] !== "null") prop["type"] = [prop["type"], "null"];
+  } else if (Array.isArray(prop["type"])) {
+    if (!prop["type"].includes("null")) prop["type"] = [...prop["type"], "null"];
   }
-  if (Array.isArray(prop.enum) && !prop.enum.includes(null)) prop.enum = [...prop.enum, null];
-  if (Array.isArray(prop.anyOf)) {
-    const hasNull = prop.anyOf.some((b) => isPlainObject(b) && (b as Record<string, unknown>).type === "null");
-    if (!hasNull) prop.anyOf = [...prop.anyOf, { type: "null" }];
+  if (Array.isArray(prop["enum"]) && !prop["enum"].includes(null)) prop["enum"] = [...prop["enum"], null];
+  if (Array.isArray(prop["anyOf"])) {
+    const hasNull = prop["anyOf"].some((b) => isPlainObject(b) && (b as Record<string, unknown>)["type"] === "null");
+    if (!hasNull) prop["anyOf"] = [...prop["anyOf"], { type: "null" }];
   }
 }
 
@@ -110,39 +110,39 @@ function strictifyNode(node: unknown): { ok: boolean; reason?: string } {
     if (HARD_UNSUPPORTED.has(key)) return { ok: false, reason: `不支持的关键字 ${key}` };
   }
   // default 是纯提示（工具实现自己有默认值），strict 子集外，剥掉不改变校验语义。
-  delete node.default;
-  if (Array.isArray(node.anyOf)) {
-    for (const branch of node.anyOf) {
+  delete node["default"];
+  if (Array.isArray(node["anyOf"])) {
+    for (const branch of node["anyOf"]) {
       const r = strictifyNode(branch);
       if (!r.ok) return r;
     }
   }
-  const type = node.type;
+  const type = node["type"];
   if (type === "array") {
-    if (node.items === undefined) return { ok: true };
-    if (!isPlainObject(node.items)) return { ok: false, reason: "数组 items 不是对象" };
-    return strictifyNode(node.items);
+    if (node["items"] === undefined) return { ok: true };
+    if (!isPlainObject(node["items"])) return { ok: false, reason: "数组 items 不是对象" };
+    return strictifyNode(node["items"]);
   }
-  if (type === "object" || (type === undefined && isPlainObject(node.properties))) {
-    if (!isPlainObject(node.properties)) {
+  if (type === "object" || (type === undefined && isPlainObject(node["properties"]))) {
+    if (!isPlainObject(node["properties"])) {
       return { ok: false, reason: "自由格式对象（没有 properties），strict 表达不了" };
     }
-    const props = node.properties as Record<string, Record<string, unknown>>;
+    const props = node["properties"] as Record<string, Record<string, unknown>>;
     // properties 为空：schema 没说清允许哪些键——可能是“无参工具”，也可能
     // 只是占位写法。只在原 schema 已显式 additionalProperties: false 时才
     // 当作无参工具 strict 化；否则判为自由格式（走校验重试，校验按原 schema
     // 验，无 additionalProperties 约束即放行），不把所有键都当成多余键。
     if (Object.keys(props).length === 0) {
-      if (node.additionalProperties === false) {
-        node.required = [];
+      if (node["additionalProperties"] === false) {
+        node["required"] = [];
         return { ok: true };
       }
       return { ok: false, reason: "properties 为空，未说明允许哪些键，strict 表达不了" };
     }
-    node.additionalProperties = false;
-    const origRequired = Array.isArray(node.required) ? node.required as string[] : [];
+    node["additionalProperties"] = false;
+    const origRequired = Array.isArray(node["required"]) ? node["required"] as string[] : [];
     const keys = Object.keys(props);
-    node.required = keys;
+    node["required"] = keys;
     for (const key of keys) {
       const prop = props[key];
       if (!isPlainObject(prop)) return { ok: false, reason: `属性 ${key} 不是对象` };
@@ -167,7 +167,7 @@ export interface NormalizeParametersResult {
 /** 归一化一个工具的 parameters（根必须是对象）。 */
 export function normalizeParameters(parameters: Record<string, unknown>): NormalizeParametersResult {
   const clone = JSON.parse(JSON.stringify(parameters)) as Record<string, unknown>;
-  if (clone.type !== "object" && !isPlainObject(clone.properties)) {
+  if (clone["type"] !== "object" && !isPlainObject(clone["properties"])) {
     return { schema: clone, strict: false, reason: "parameters 根不是对象" };
   }
   const r = strictifyNode(clone);
@@ -185,18 +185,18 @@ export interface StrictToolResult {
 /** 归一化一个工具定义：能 strict 的加 strict: true，不能的原样返回。 */
 export function normalizeToolForStrict(tool: Record<string, unknown>): StrictToolResult {
   const clone = JSON.parse(JSON.stringify(tool)) as Record<string, unknown>;
-  const fn = clone.function as Record<string, unknown> | undefined;
-  if (!isPlainObject(fn) || typeof fn.name !== "string") {
+  const fn = clone["function"] as Record<string, unknown> | undefined;
+  if (!isPlainObject(fn) || typeof fn["name"] !== "string") {
     return { tool: clone, strict: false, reason: "工具定义缺少 function/name" };
   }
-  const params = fn.parameters as Record<string, unknown> | undefined;
+  const params = fn["parameters"] as Record<string, unknown> | undefined;
   if (!isPlainObject(params)) {
     return { tool: clone, strict: false, reason: "工具没有 parameters 对象" };
   }
   const norm = normalizeParameters(params);
   if (!norm.strict) return { tool: clone, strict: false, reason: norm.reason };
-  fn.parameters = norm.schema;
-  fn.strict = true;
+  fn["parameters"] = norm.schema;
+  fn["strict"] = true;
   return { tool: clone, strict: true };
 }
 
@@ -216,10 +216,10 @@ export function applyStrictToTools(
  * 模型没给可选属性是合法的，补 null 后再验就不会误报“缺少必填字段”。 */
 function fillMissingOptionals(args: Record<string, unknown>, orig: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...args };
-  const props = orig.properties as Record<string, Record<string, unknown>> | undefined;
+  const props = orig["properties"] as Record<string, Record<string, unknown>> | undefined;
   if (!isPlainObject(props)) return out;
   const origRequired = new Set(
-    (Array.isArray(orig.required) ? orig.required : []).filter((x): x is string => typeof x === "string"),
+    (Array.isArray(orig["required"]) ? orig["required"] : []).filter((x): x is string => typeof x === "string"),
   );
   for (const [key, propSchema] of Object.entries(props)) {
     if (!(key in out)) {
@@ -228,12 +228,12 @@ function fillMissingOptionals(args: Record<string, unknown>, orig: Record<string
     }
     const v = out[key];
     if (isPlainObject(v) && isPlainObject(propSchema) &&
-      (propSchema.type === "object" || isPlainObject(propSchema.properties))) {
+      (propSchema["type"] === "object" || isPlainObject(propSchema["properties"]))) {
       out[key] = fillMissingOptionals(v, propSchema);
-    } else if (Array.isArray(v) && isPlainObject(propSchema) && propSchema.type === "array" &&
-      isPlainObject(propSchema.items)) {
+    } else if (Array.isArray(v) && isPlainObject(propSchema) && propSchema["type"] === "array" &&
+      isPlainObject(propSchema["items"])) {
       out[key] = v.map((item) => isPlainObject(item)
-        ? fillMissingOptionals(item, propSchema.items as Record<string, unknown>)
+        ? fillMissingOptionals(item, propSchema["items"] as Record<string, unknown>)
         : item);
     }
   }
@@ -260,16 +260,16 @@ export function validateToolCalls(
 ): Map<Record<string, unknown>, string[]> {
   const byName = new Map<string, Record<string, unknown>>();
   for (const s of schemas) {
-    const fn = (s as Record<string, unknown>).function as Record<string, unknown> | undefined;
-    if (isPlainObject(fn) && typeof fn.name === "string") {
-      byName.set(fn.name, fn.parameters as Record<string, unknown>);
+    const fn = (s as Record<string, unknown>)["function"] as Record<string, unknown> | undefined;
+    if (isPlainObject(fn) && typeof fn["name"] === "string") {
+      byName.set(fn["name"], fn["parameters"] as Record<string, unknown>);
     }
   }
   const out = new Map<Record<string, unknown>, string[]>();
   for (const tc of toolCalls) {
-    const fn = (tc as Record<string, unknown>).function as Record<string, unknown> | undefined;
-    const name = isPlainObject(fn) && typeof fn.name === "string" ? fn.name : "";
-    const raw = isPlainObject(fn) && typeof fn.arguments === "string" ? fn.arguments : "{}";
+    const fn = (tc as Record<string, unknown>)["function"] as Record<string, unknown> | undefined;
+    const name = isPlainObject(fn) && typeof fn["name"] === "string" ? fn["name"] : "";
+    const raw = isPlainObject(fn) && typeof fn["arguments"] === "string" ? fn["arguments"] : "{}";
     let parsed: unknown = null;
     try {
       parsed = JSON.parse(raw);
@@ -294,8 +294,8 @@ export function validateToolCalls(
 export function buildToolArgRepairMessage(invalid: Map<Record<string, unknown>, string[]>): string {
   const lines: string[] = ["工具参数校验失败，请只按工具 schema 重新发一次工具调用（参数不对，不要改任务、不要解释）："];
   for (const [tc, errors] of invalid) {
-    const fn = (tc as Record<string, unknown>).function as Record<string, unknown> | undefined;
-    const name = isPlainObject(fn) && typeof fn.name === "string" ? fn.name : "未知工具";
+    const fn = (tc as Record<string, unknown>)["function"] as Record<string, unknown> | undefined;
+    const name = isPlainObject(fn) && typeof fn["name"] === "string" ? fn["name"] : "未知工具";
     lines.push(`- ${name}：${errors.join("；")}`);
   }
   const text = lines.join("\n");

@@ -184,38 +184,38 @@ export function normalizeMiddlewareConfig(raw: unknown): { config: MiddlewareCon
     if (raw !== undefined) errors.push("中间件配置不是对象，已回默认值");
     return { config: cfg, errors };
   }
-  if (raw.version !== 1) {
-    errors.push(`中间件配置 version 应为 1（实际 ${String(raw.version)}），已回默认值`);
+  if (raw["version"] !== 1) {
+    errors.push(`中间件配置 version 应为 1（实际 ${String(raw["version"])}），已回默认值`);
     return { config: cfg, errors };
   }
-  if (isRecord(raw.layers)) {
+  if (isRecord(raw["layers"])) {
     for (const k of ["chat", "function", "agent"] as const) {
-      if (typeof raw.layers[k] === "boolean") cfg.layers[k] = raw.layers[k];
+      if (typeof raw["layers"][k] === "boolean") cfg.layers[k] = raw["layers"][k];
     }
   }
-  if (isRecord(raw.validation) && typeof raw.validation.enabled === "boolean") {
-    cfg.validation.enabled = raw.validation.enabled;
+  if (isRecord(raw["validation"]) && typeof raw["validation"]["enabled"] === "boolean") {
+    cfg.validation.enabled = raw["validation"]["enabled"];
   }
-  if (isRecord(raw.tokens) && typeof raw.tokens.enabled === "boolean") {
-    cfg.tokens.enabled = raw.tokens.enabled;
+  if (isRecord(raw["tokens"]) && typeof raw["tokens"]["enabled"] === "boolean") {
+    cfg.tokens.enabled = raw["tokens"]["enabled"];
   }
-  if (isRecord(raw.retry)) {
-    const r = raw.retry;
-    if (typeof r.enabled === "boolean") cfg.retry.enabled = r.enabled;
-    cfg.retry.maxRetries = clampInt(r.maxRetries, 0, 4, cfg.retry.maxRetries);
-    cfg.retry.initialIntervalMs = clampInt(r.initialIntervalMs, 0, 60000, cfg.retry.initialIntervalMs);
-    cfg.retry.backoffFactor = clampNum(r.backoffFactor, 1, 4, cfg.retry.backoffFactor);
-    cfg.retry.maxIntervalMs = clampInt(r.maxIntervalMs, 100, 60000, cfg.retry.maxIntervalMs);
+  if (isRecord(raw["retry"])) {
+    const r = raw["retry"];
+    if (typeof r["enabled"] === "boolean") cfg.retry.enabled = r["enabled"];
+    cfg.retry.maxRetries = clampInt(r["maxRetries"], 0, 4, cfg.retry.maxRetries);
+    cfg.retry.initialIntervalMs = clampInt(r["initialIntervalMs"], 0, 60000, cfg.retry.initialIntervalMs);
+    cfg.retry.backoffFactor = clampNum(r["backoffFactor"], 1, 4, cfg.retry.backoffFactor);
+    cfg.retry.maxIntervalMs = clampInt(r["maxIntervalMs"], 100, 60000, cfg.retry.maxIntervalMs);
   }
-  if (isRecord(raw.cache)) {
-    const c = raw.cache;
-    if (typeof c.enabled === "boolean") cfg.cache.enabled = c.enabled;
-    if (c.store === "memory" || c.store === "file") cfg.cache.store = c.store;
-    cfg.cache.ttlSeconds = clampInt(c.ttlSeconds, 10, 86400, cfg.cache.ttlSeconds);
-    cfg.cache.maxEntries = clampInt(c.maxEntries, 1, 5000, cfg.cache.maxEntries);
+  if (isRecord(raw["cache"])) {
+    const c = raw["cache"];
+    if (typeof c["enabled"] === "boolean") cfg.cache.enabled = c["enabled"];
+    if (c["store"] === "memory" || c["store"] === "file") cfg.cache.store = c["store"];
+    cfg.cache.ttlSeconds = clampInt(c["ttlSeconds"], 10, 86400, cfg.cache.ttlSeconds);
+    cfg.cache.maxEntries = clampInt(c["maxEntries"], 1, 5000, cfg.cache.maxEntries);
   }
-  if (isRecord(raw.approvalModes)) {
-    for (const [tool, mode] of Object.entries(raw.approvalModes)) {
+  if (isRecord(raw["approvalModes"])) {
+    for (const [tool, mode] of Object.entries(raw["approvalModes"])) {
       if (mode === "require" || mode === "never_require") cfg.approvalModes[tool] = mode;
       else errors.push(`审批模式 ${tool} 的值非法（${String(mode)}），已丢弃`);
     }
@@ -312,11 +312,11 @@ const RETRYABLE_KINDS = new Set(["quota", "rate_limit", "server", "timeout", "ne
 export function defaultIsRetryable(err: unknown): boolean {
   if (err === null || typeof err !== "object") return false;
   const e = err as Record<string, unknown>;
-  if (e.name === "CancelError" || e.name === "AbortError") return false;
-  if (typeof e.message === "string" && e.message.includes("已取消")) return false;
-  if (e.retryable === true) return true;
-  if (e.retryable === false) return false;
-  if (typeof e.kind === "string") return RETRYABLE_KINDS.has(e.kind);
+  if (e["name"] === "CancelError" || e["name"] === "AbortError") return false;
+  if (typeof e["message"] === "string" && e["message"].includes("已取消")) return false;
+  if (e["retryable"] === true) return true;
+  if (e["retryable"] === false) return false;
+  if (typeof e["kind"] === "string") return RETRYABLE_KINDS.has(e["kind"]);
   return false;
 }
 
@@ -358,7 +358,7 @@ export function createRetryMiddleware<C, R>(opts: RetryMiddlewareOptions): Middl
             tool: opts.tool ?? "",
             attempt: attempt + 1,
             delay_ms: delay,
-            kind: typeof e.kind === "string" ? e.kind : typeof e.name === "string" ? e.name : "unknown",
+            kind: typeof e["kind"] === "string" ? e["kind"] : typeof e["name"] === "string" ? e["name"] : "unknown",
           });
         } catch { /* 事件落盘失败不破坏重试 */ }
         await sleep(delay);
@@ -505,12 +505,12 @@ export class FunctionResultCache {
     try {
       if (lstatSync(path).isSymbolicLink()) return;
       const parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
-      if (!isRecord(parsed) || !Array.isArray(parsed.entries)) return;
+      if (!isRecord(parsed) || !Array.isArray(parsed["entries"])) return;
       const now = this.now();
-      for (const e of parsed.entries as unknown[]) {
-        if (!isRecord(e) || typeof e.key !== "string" || typeof e.result !== "string") continue;
-        if (typeof e.expiresAt !== "number" || e.expiresAt <= now) continue;
-        this.entries.set(e.key, { key: e.key, tool: typeof e.tool === "string" ? e.tool : "", result: e.result, expiresAt: e.expiresAt });
+      for (const e of parsed["entries"] as unknown[]) {
+        if (!isRecord(e) || typeof e["key"] !== "string" || typeof e["result"] !== "string") continue;
+        if (typeof e["expiresAt"] !== "number" || e["expiresAt"] <= now) continue;
+        this.entries.set(e["key"], { key: e["key"], tool: typeof e["tool"] === "string" ? e["tool"] : "", result: e["result"], expiresAt: e["expiresAt"] });
       }
     } catch { /* 缓存损坏直接丢弃，不拦运行 */ }
   }
@@ -617,12 +617,12 @@ export class TokenCounter {
 
   recordChat(resp: unknown): ChatUsageDelta {
     this.calls += 1;
-    const usage = (resp as Record<string, unknown> | null)?.usage;
+    const usage = (resp as Record<string, unknown> | null)?.["usage"];
     const num = (v: unknown): number | null =>
       typeof v === "number" && Number.isFinite(v) ? v : null;
-    const p = isRecord(usage) ? num(usage.prompt_tokens) : null;
-    const c = isRecord(usage) ? num(usage.completion_tokens) : null;
-    const t = isRecord(usage) ? num(usage.total_tokens) : null;
+    const p = isRecord(usage) ? num(usage["prompt_tokens"]) : null;
+    const c = isRecord(usage) ? num(usage["completion_tokens"]) : null;
+    const t = isRecord(usage) ? num(usage["total_tokens"]) : null;
     if (p === null && c === null && t === null) {
       this.missing_calls += 1;
     } else {

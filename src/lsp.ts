@@ -128,19 +128,19 @@ export function symbolKindLabel(kind: number): string {
 /** 从 config 解析 LSP 服务器列表（纯函数，便于单测）。 */
 export function resolveLspServers(config: Record<string, unknown> | null | undefined): LspServerConfig[] {
   const cfg = (config ?? {}) as Record<string, unknown>;
-  const lsp = cfg.lsp;
+  const lsp = cfg["lsp"];
   if (!lsp || typeof lsp !== "object" || Array.isArray(lsp)) return [];
-  const servers = (lsp as Record<string, unknown>).servers;
+  const servers = (lsp as Record<string, unknown>)["servers"];
   if (!Array.isArray(servers)) return [];
   const out: LspServerConfig[] = [];
   for (const raw of servers) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const r = raw as Record<string, unknown>;
-    const command = typeof r.command === "string" ? r.command.trim() : "";
+    const command = typeof r["command"] === "string" ? r["command"].trim() : "";
     if (!command) continue;
-    const args = Array.isArray(r.args) ? r.args.filter((a): a is string => typeof a === "string") : [];
-    const extensions = Array.isArray(r.extensions)
-      ? r.extensions.filter((e): e is string => typeof e === "string" && e.startsWith("."))
+    const args = Array.isArray(r["args"]) ? r["args"].filter((a): a is string => typeof a === "string") : [];
+    const extensions = Array.isArray(r["extensions"])
+      ? r["extensions"].filter((e): e is string => typeof e === "string" && e.startsWith("."))
       : [];
     out.push({ command, args, extensions });
   }
@@ -262,47 +262,47 @@ export class LspClient {
   }
 
   private dispatch(msg: Record<string, unknown>): void {
-    const method = typeof msg.method === "string" ? msg.method : null;
+    const method = typeof msg["method"] === "string" ? msg["method"] : null;
     if (method) {
       // 服务器主动推送（notification 或 request）。
       if (method === "textDocument/publishDiagnostics") {
-        this.onPublishDiagnostics((msg.params ?? {}) as Record<string, unknown>);
+        this.onPublishDiagnostics((msg["params"] ?? {}) as Record<string, unknown>);
       }
       // 服务器主动请求（如 workspace/applyEdit）：一律不支持。
-      if (msg.id !== undefined && this.process?.stdin.writable) {
-        this.write({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Nyra 不支持服务器主动请求" } });
+      if (msg["id"] !== undefined && this.process?.stdin.writable) {
+        this.write({ jsonrpc: "2.0", id: msg["id"], error: { code: -32601, message: "Nyra 不支持服务器主动请求" } });
       }
       return;
     }
-    if (msg.id === undefined) return;
-    const id = msg.id as number;
+    if (msg["id"] === undefined) return;
+    const id = msg["id"] as number;
     const p = this.pending.get(id);
     if (!p) return;
     this.pending.delete(id);
     clearTimeout(p.timer);
-    if (msg.error !== undefined && msg.error !== null) {
-      const e = msg.error as Record<string, unknown>;
-      p.reject(new LspError(typeof e.message === "string" ? e.message : "LSP 服务器返回错误"));
+    if (msg["error"] !== undefined && msg["error"] !== null) {
+      const e = msg["error"] as Record<string, unknown>;
+      p.reject(new LspError(typeof e["message"] === "string" ? e["message"] : "LSP 服务器返回错误"));
       return;
     }
-    p.resolve((msg.result ?? {}) as Record<string, unknown>);
+    p.resolve((msg["result"] ?? {}) as Record<string, unknown>);
   }
 
   private onPublishDiagnostics(params: Record<string, unknown>): void {
-    const uri = typeof params.uri === "string" ? params.uri : "";
+    const uri = typeof params["uri"] === "string" ? params["uri"] : "";
     const file = normalizePath(fromLspUri(uri));
-    const diags = Array.isArray(params.diagnostics) ? params.diagnostics as Record<string, unknown>[] : [];
+    const diags = Array.isArray(params["diagnostics"]) ? params["diagnostics"] as Record<string, unknown>[] : [];
     const out: LspDiagnostic[] = [];
     for (const d of diags) {
-      const range = (d.range ?? {}) as Record<string, unknown>;
-      const start = (range.start ?? {}) as Record<string, unknown>;
+      const range = (d["range"] ?? {}) as Record<string, unknown>;
+      const start = (range["start"] ?? {}) as Record<string, unknown>;
       out.push({
         file,
-        line: typeof start.line === "number" ? start.line : 0,
-        column: typeof start.character === "number" ? start.character : 0,
-        severity: typeof d.severity === "number" ? d.severity : 0,
-        message: typeof d.message === "string" ? d.message : "",
-        source: typeof d.source === "string" ? d.source : undefined,
+        line: typeof start["line"] === "number" ? start["line"] : 0,
+        column: typeof start["character"] === "number" ? start["character"] : 0,
+        severity: typeof d["severity"] === "number" ? d["severity"] : 0,
+        message: typeof d["message"] === "string" ? d["message"] : "",
+        source: typeof d["source"] === "string" ? d["source"] : undefined,
       });
     }
     this.diagnostics.set(file, out);
@@ -467,15 +467,15 @@ export function languageIdFor(absPath: string): string {
  */
 function parseHover(result: Record<string, unknown>): LspHover | null {
   if (result == null) return null;
-  const contents = result.contents;
+  const contents = result["contents"];
   const parts: { text: string; isMarkdown: boolean }[] = [];
   const push = (c: unknown) => {
     if (typeof c === "string") {
       if (c.trim()) parts.push({ text: c, isMarkdown: false });
     } else if (c && typeof c === "object" && !Array.isArray(c)) {
       const r = c as Record<string, unknown>;
-      const value = typeof r.value === "string" ? r.value : "";
-      const kind = typeof r.kind === "string" ? r.kind : "";
+      const value = typeof r["value"] === "string" ? r["value"] : "";
+      const kind = typeof r["kind"] === "string" ? r["kind"] : "";
       if (value.trim()) parts.push({ text: value, isMarkdown: kind === "markdown" });
     }
   };
@@ -506,14 +506,14 @@ function parseLocations(result: Record<string, unknown>): LspLocation[] {
   for (const it of items) {
     if (!it || typeof it !== "object") continue;
     const r = it as Record<string, unknown>;
-    const uri = typeof r.uri === "string" ? r.uri : null;
-    const range = (r.range ?? {}) as Record<string, unknown>;
-    const start = (range.start ?? {}) as Record<string, unknown>;
+    const uri = typeof r["uri"] === "string" ? r["uri"] : null;
+    const range = (r["range"] ?? {}) as Record<string, unknown>;
+    const start = (range["start"] ?? {}) as Record<string, unknown>;
     if (!uri) continue;
     out.push({
       uri: fromLspUri(uri),
-      line: typeof start.line === "number" ? start.line : 0,
-      column: typeof start.character === "number" ? start.character : 0,
+      line: typeof start["line"] === "number" ? start["line"] : 0,
+      column: typeof start["character"] === "number" ? start["character"] : 0,
     });
   }
   return out;
@@ -526,19 +526,19 @@ function flattenSymbols(result: Record<string, unknown>): LspSymbol[] {
     for (const it of items) {
       if (!it || typeof it !== "object") continue;
       const r = it as Record<string, unknown>;
-      const name = typeof r.name === "string" ? r.name : "";
-      const kind = typeof r.kind === "number" ? r.kind : 0;
-      const range = (r.range ?? r.selectionRange ?? {}) as Record<string, unknown>;
-      const start = (range.start ?? {}) as Record<string, unknown>;
+      const name = typeof r["name"] === "string" ? r["name"] : "";
+      const kind = typeof r["kind"] === "number" ? r["kind"] : 0;
+      const range = (r["range"] ?? r["selectionRange"] ?? {}) as Record<string, unknown>;
+      const start = (range["start"] ?? {}) as Record<string, unknown>;
       if (name) {
         out.push({
           name, kind,
-          line: typeof start.line === "number" ? start.line : 0,
-          column: typeof start.character === "number" ? start.character : 0,
+          line: typeof start["line"] === "number" ? start["line"] : 0,
+          column: typeof start["character"] === "number" ? start["character"] : 0,
           container,
         });
       }
-      if (Array.isArray(r.children)) walk(r.children, name || container);
+      if (Array.isArray(r["children"])) walk(r["children"], name || container);
     }
   };
   walk(result, undefined);

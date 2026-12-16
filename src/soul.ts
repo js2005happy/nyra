@@ -131,12 +131,12 @@ export function resolveSoulAgentId(
   config?: Record<string, unknown> | null,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const fromConfig = (config as Record<string, unknown> | null)?.soul;
+  const fromConfig = (config as Record<string, unknown> | null)?.["soul"];
   if (fromConfig && typeof fromConfig === "object") {
-    const agent = (fromConfig as Record<string, unknown>).agent;
+    const agent = (fromConfig as Record<string, unknown>)["agent"];
     if (typeof agent === "string" && SOUL_AGENT_ID_RE.test(agent)) return agent;
   }
-  const fromEnv = env.NYRA_SOUL_AGENT;
+  const fromEnv = env["NYRA_SOUL_AGENT"];
   if (typeof fromEnv === "string" && SOUL_AGENT_ID_RE.test(fromEnv)) return fromEnv;
   return "default";
 }
@@ -184,7 +184,7 @@ export function validateCharter(input: unknown): string | null {
     if (typeof v !== "string" || !v.trim()) return `Charter 的 ${field} 不能为空`;
     if (v.trim().length > CHARTER_FIELD_MAX) return `Charter 的 ${field} 超过 ${CHARTER_FIELD_MAX} 字`;
   }
-  const sources = input.sources;
+  const sources = input["sources"];
   if (!Array.isArray(sources) || sources.length === 0) return "Charter 的 sources 至少要有一条信息来源";
   if (sources.length > CHARTER_SOURCES_MAX) return `Charter 的 sources 最多 ${CHARTER_SOURCES_MAX} 条`;
   for (const s of sources) {
@@ -200,11 +200,11 @@ export function parseCharter(raw: unknown): SoulCharter {
   if (err) throw new SoulError(`Charter 格式不对：${err}`);
   const rec = raw as Record<string, unknown>;
   return {
-    own: (rec.own as string).trim(),
-    sources: (rec.sources as string[]).map((s) => s.trim()),
-    output: (rec.output as string).trim(),
-    approval: (rec.approval as string).trim(),
-    stop: (rec.stop as string).trim(),
+    own: (rec["own"] as string).trim(),
+    sources: (rec["sources"] as string[]).map((s) => s.trim()),
+    output: (rec["output"] as string).trim(),
+    approval: (rec["approval"] as string).trim(),
+    stop: (rec["stop"] as string).trim(),
   };
 }
 
@@ -237,58 +237,58 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function parseTenet(raw: unknown): SoulTenet {
   if (!isRecord(raw)) throw new SoulError("Tenet 不是对象");
-  if (typeof raw.id !== "string" || !TENET_ID_RE.test(raw.id)) throw new SoulError("Tenet 的 id 格式不对（应为 ten_ + 12 位十六进制）");
-  if (raw.kind !== "invariant" && raw.kind !== "prior") throw new SoulError(`Tenet ${raw.id} 的类型只认 invariant / prior，当前是 ${JSON.stringify(raw.kind)}`);
-  if (typeof raw.text !== "string" || !raw.text.trim()) throw new SoulError(`Tenet ${raw.id} 的正文为空`);
-  if (!Array.isArray(raw.deny) || raw.deny.some((d) => typeof d !== "string")) throw new SoulError(`Tenet ${raw.id} 的 deny 不是字符串数组`);
-  if (raw.kind === "prior" && raw.deny.length > 0) throw new SoulError(`Tenet ${raw.id} 是 prior，不能带 deny 规则（prior 只进提示词，不进规则层）`);
-  if (raw.kind === "invariant" && raw.deny.length === 0) throw new SoulError(`Tenet ${raw.id} 是 invariant，至少要有一条 deny 规则（没有规则就编译不出东西，改成 prior 或补规则）`);
-  for (const rule of raw.deny) {
-    if (!parseRule(rule)) throw new SoulError(`Tenet ${raw.id} 的 deny 规则无法解析：${JSON.stringify(rule)}`);
+  if (typeof raw["id"] !== "string" || !TENET_ID_RE.test(raw["id"])) throw new SoulError("Tenet 的 id 格式不对（应为 ten_ + 12 位十六进制）");
+  if (raw["kind"] !== "invariant" && raw["kind"] !== "prior") throw new SoulError(`Tenet ${raw["id"]} 的类型只认 invariant / prior，当前是 ${JSON.stringify(raw["kind"])}`);
+  if (typeof raw["text"] !== "string" || !raw["text"].trim()) throw new SoulError(`Tenet ${raw["id"]} 的正文为空`);
+  if (!Array.isArray(raw["deny"]) || raw["deny"].some((d) => typeof d !== "string")) throw new SoulError(`Tenet ${raw["id"]} 的 deny 不是字符串数组`);
+  if (raw["kind"] === "prior" && raw["deny"].length > 0) throw new SoulError(`Tenet ${raw["id"]} 是 prior，不能带 deny 规则（prior 只进提示词，不进规则层）`);
+  if (raw["kind"] === "invariant" && raw["deny"].length === 0) throw new SoulError(`Tenet ${raw["id"]} 是 invariant，至少要有一条 deny 规则（没有规则就编译不出东西，改成 prior 或补规则）`);
+  for (const rule of raw["deny"]) {
+    if (!parseRule(rule)) throw new SoulError(`Tenet ${raw["id"]} 的 deny 规则无法解析：${JSON.stringify(rule)}`);
   }
   return {
-    id: raw.id,
-    kind: raw.kind,
-    text: raw.text.trim(),
-    deny: [...raw.deny],
-    source_session: typeof raw.source_session === "string" ? raw.source_session : null,
-    created_at: typeof raw.created_at === "string" ? raw.created_at : "",
-    enabled: raw.enabled !== false,
+    id: raw["id"],
+    kind: raw["kind"],
+    text: raw["text"].trim(),
+    deny: [...raw["deny"]],
+    source_session: typeof raw["source_session"] === "string" ? raw["source_session"] : null,
+    created_at: typeof raw["created_at"] === "string" ? raw["created_at"] : "",
+    enabled: raw["enabled"] !== false,
   };
 }
 
 /** 严格解析 Soul 文件内容：结构不对直接抛错（调用方先备份再抛，不静默重建）。 */
 export function parseSoulFile(raw: unknown): SoulFile {
   if (!isRecord(raw)) throw new SoulError("Soul 文件不是一个 JSON 对象");
-  if (raw.version !== 1) throw new SoulError(`Soul 文件版本只认 1，当前是 ${JSON.stringify(raw.version)}`);
-  if (typeof raw.agent !== "string" || !SOUL_AGENT_ID_RE.test(raw.agent)) throw new SoulError("Soul 文件的 agent 名格式不对");
-  if (!isRecord(raw.identity)) throw new SoulError("Soul 文件缺 identity");
-  const name = raw.identity.name;
-  const persona = raw.identity.persona;
-  const goal = raw.identity.goal;
+  if (raw["version"] !== 1) throw new SoulError(`Soul 文件版本只认 1，当前是 ${JSON.stringify(raw["version"])}`);
+  if (typeof raw["agent"] !== "string" || !SOUL_AGENT_ID_RE.test(raw["agent"])) throw new SoulError("Soul 文件的 agent 名格式不对");
+  if (!isRecord(raw["identity"])) throw new SoulError("Soul 文件缺 identity");
+  const name = raw["identity"]["name"];
+  const persona = raw["identity"]["persona"];
+  const goal = raw["identity"]["goal"];
   if (typeof name !== "string" || typeof persona !== "string" || typeof goal !== "string") {
     throw new SoulError("Soul 文件的 identity.name / persona / goal 须为字符串");
   }
-  if (!Array.isArray(raw.tenets)) throw new SoulError("Soul 文件的 tenets 不是数组");
-  const tenets = raw.tenets.map(parseTenet);
+  if (!Array.isArray(raw["tenets"])) throw new SoulError("Soul 文件的 tenets 不是数组");
+  const tenets = raw["tenets"].map(parseTenet);
   const ids = new Set<string>();
   for (const t of tenets) {
     if (ids.has(t.id)) throw new SoulError(`Soul 文件里 Tenet id 重复：${t.id}`);
     ids.add(t.id);
   }
   let memoryFiles: SoulMemoryFile[] = [];
-  if (isRecord(raw.memory_index) && Array.isArray(raw.memory_index.files)) {
-    memoryFiles = (raw.memory_index.files as unknown[]).filter(isRecord).map((f) => ({
-      path: typeof f.path === "string" ? f.path : "",
-      entries: typeof f.entries === "number" ? f.entries : 0,
-      updated_at: typeof f.updated_at === "string" ? f.updated_at : "",
+  if (isRecord(raw["memory_index"]) && Array.isArray(raw["memory_index"]["files"])) {
+    memoryFiles = (raw["memory_index"]["files"] as unknown[]).filter(isRecord).map((f) => ({
+      path: typeof f["path"] === "string" ? f["path"] : "",
+      entries: typeof f["entries"] === "number" ? f["entries"] : 0,
+      updated_at: typeof f["updated_at"] === "string" ? f["updated_at"] : "",
     })).filter((f) => f.path !== "");
   }
   // GROK-2：Charter 没有 = null（老文件没这字段照常读）；写了就必须五项齐全有效。
-  const charter = raw.charter === undefined || raw.charter === null ? null : parseCharter(raw.charter);
+  const charter = raw["charter"] === undefined || raw["charter"] === null ? null : parseCharter(raw["charter"]);
   return {
     version: 1,
-    agent: raw.agent,
+    agent: raw["agent"],
     identity: { name, persona, goal },
     tenets,
     charter,

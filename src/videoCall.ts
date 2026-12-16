@@ -125,7 +125,7 @@ export const DEFAULT_VIDEO_CALL_CONFIG: VideoCallConfig = {
 
 /** 配置解析：非法值回退默认值，不抛错、不挡运行。 */
 export function resolveVideoCallConfig(config: Record<string, unknown>): VideoCallConfig {
-  const raw = config.video;
+  const raw = config["video"];
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const num = (key: string, min: number, max: number, fallback: number): number => {
     const v = o[key];
@@ -138,25 +138,25 @@ export function resolveVideoCallConfig(config: Record<string, unknown>): VideoCa
     const list = v.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
     return list.length > 0 ? list : fallback;
   };
-  const modeRaw = typeof o.sample_mode === "string" ? o.sample_mode : "";
+  const modeRaw = typeof o["sample_mode"] === "string" ? o["sample_mode"] : "";
   const sampleMode: VideoSampleMode =
     modeRaw === "change" || modeRaw === "timed" ? modeRaw : "on-demand";
-  const signalingUrl = typeof o.signaling_url === "string" && o.signaling_url.startsWith("ws")
-    ? o.signaling_url
+  const signalingUrl = typeof o["signaling_url"] === "string" && o["signaling_url"].startsWith("ws")
+    ? o["signaling_url"]
     : DEFAULT_VIDEO_CALL_CONFIG.signalingUrl;
   return {
     signalingUrl,
     stunUrls: strList("stun_urls", DEFAULT_VIDEO_CALL_CONFIG.stunUrls),
     turnUrls: strList("turn_urls", DEFAULT_VIDEO_CALL_CONFIG.turnUrls),
-    turnUsername: typeof o.turn_username === "string" ? o.turn_username.slice(0, 100) : "",
+    turnUsername: typeof o["turn_username"] === "string" ? o["turn_username"].slice(0, 100) : "",
     sampleMode,
     sampleIntervalSeconds: num("sample_interval_seconds", 1, 3600, DEFAULT_VIDEO_CALL_CONFIG.sampleIntervalSeconds),
     changeThreshold: num("change_threshold", 0.01, 0.9, DEFAULT_VIDEO_CALL_CONFIG.changeThreshold),
     maxFramesPerCall: num("max_frames_per_call", 1, 1000, DEFAULT_VIDEO_CALL_CONFIG.maxFramesPerCall),
-    visionCloudEnabled: o.vision_cloud_enabled === true,
-    visionLocalModel: typeof o.vision_local_model === "string" ? o.vision_local_model.slice(0, 200) : "",
+    visionCloudEnabled: o["vision_cloud_enabled"] === true,
+    visionLocalModel: typeof o["vision_local_model"] === "string" ? o["vision_local_model"].slice(0, 200) : "",
     weakRttMs: num("weak_rtt_ms", 50, 5000, DEFAULT_VIDEO_CALL_CONFIG.weakRttMs),
-    cellSaver: o.cell_saver === true,
+    cellSaver: o["cell_saver"] === true,
   };
 }
 
@@ -166,12 +166,12 @@ export function resolveVideoCallConfig(config: Record<string, unknown>): VideoCa
  * 不抛错、不挡直连）。密码绝不写 config.json。
  */
 export function resolveTurnCredential(home: string): string | null {
-  const env = process.env.NYRA_TURN_CREDENTIAL;
+  const env = process.env["NYRA_TURN_CREDENTIAL"];
   if (env) return env;
   try {
     const vault = new Vault(join(home, "vault.json"));
     if (!vault.exists()) return null;
-    const pw = process.env.NYRA_VAULT_PASSWORD;
+    const pw = process.env["NYRA_VAULT_PASSWORD"];
     if (!pw) return null;
     if (!vault.unlock(pw)) return null;
     return vault.get("video-turn-credential");
@@ -648,17 +648,17 @@ export function sanitizeIceCandidates(raw: unknown): IceCandidate[] {
   for (const item of raw.slice(0, MAX_ICE_CANDIDATES)) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const c = item as Record<string, unknown>;
-    if (typeof c.address !== "string" || isIP(c.address) === 0) continue;
-    if (typeof c.port !== "number" || !Number.isInteger(c.port) || c.port < 1 || c.port > 65535) continue;
-    if (typeof c.priority !== "number" || !Number.isFinite(c.priority)) continue;
+    if (typeof c["address"] !== "string" || isIP(c["address"]) === 0) continue;
+    if (typeof c["port"] !== "number" || !Number.isInteger(c["port"]) || c["port"] < 1 || c["port"] > 65535) continue;
+    if (typeof c["priority"] !== "number" || !Number.isFinite(c["priority"])) continue;
     out.push({
-      foundation: typeof c.foundation === "string" && c.foundation.length <= 200 ? c.foundation : "",
-      component: typeof c.component === "number" && Number.isInteger(c.component) ? c.component : 1,
+      foundation: typeof c["foundation"] === "string" && c["foundation"].length <= 200 ? c["foundation"] : "",
+      component: typeof c["component"] === "number" && Number.isInteger(c["component"]) ? c["component"] : 1,
       transport: "udp",
-      priority: c.priority,
-      address: c.address,
-      port: c.port,
-      type: c.type === "srflx" || c.type === "relay" ? c.type : "host",
+      priority: c["priority"],
+      address: c["address"],
+      port: c["port"],
+      type: c["type"] === "srflx" || c["type"] === "relay" ? c["type"] : "host",
     });
   }
   return out;
@@ -1116,15 +1116,15 @@ export function parseSignalMessage(raw: string): SignalMessage | null {
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
   const m = obj as Record<string, unknown>;
-  if (typeof m.type !== "string" || !SIGNAL_CLIENT_TYPES.has(m.type)) return null;
-  if (!isSignalId(m.room) || !isSignalId(m.from)) return null;
-  if (m.to !== undefined && !isSignalId(m.to)) return null;
+  if (typeof m["type"] !== "string" || !SIGNAL_CLIENT_TYPES.has(m["type"])) return null;
+  if (!isSignalId(m["room"]) || !isSignalId(m["from"])) return null;
+  if (m["to"] !== undefined && !isSignalId(m["to"])) return null;
   return {
-    type: m.type as SignalMessageType,
-    room: m.room,
-    from: m.from,
-    ...(m.to !== undefined ? { to: m.to as string } : {}),
-    ...("payload" in m ? { payload: m.payload } : {}),
+    type: m["type"] as SignalMessageType,
+    room: m["room"],
+    from: m["from"],
+    ...(m["to"] !== undefined ? { to: m["to"] as string } : {}),
+    ...("payload" in m ? { payload: m["payload"] } : {}),
   };
 }
 
@@ -1865,15 +1865,15 @@ function recordVisionSpend(home: string, promptTokens: number | null, completion
 }
 
 function extractVisionText(resp: Record<string, unknown>): string {
-  const choices = (resp.choices as Record<string, unknown>[]) ?? [];
-  const content = ((choices[0]?.message ?? {}) as Record<string, unknown>).content;
+  const choices = (resp["choices"] as Record<string, unknown>[]) ?? [];
+  const content = ((choices[0]?.["message"] ?? {}) as Record<string, unknown>)["content"];
   return typeof content === "string" ? content : "";
 }
 
 function extractVisionUsage(resp: Record<string, unknown>): { promptTokens: number | null; completionTokens: number | null } {
-  const usage = resp.usage as Record<string, unknown> | undefined;
-  const p = typeof usage?.prompt_tokens === "number" ? (usage.prompt_tokens as number) : null;
-  const c = typeof usage?.completion_tokens === "number" ? (usage.completion_tokens as number) : null;
+  const usage = resp["usage"] as Record<string, unknown> | undefined;
+  const p = typeof usage?.["prompt_tokens"] === "number" ? (usage["prompt_tokens"] as number) : null;
+  const c = typeof usage?.["completion_tokens"] === "number" ? (usage["completion_tokens"] as number) : null;
   return { promptTokens: p, completionTokens: c };
 }
 
@@ -1925,7 +1925,7 @@ async function describeFrameDefaultInner(opts: {
       const text = extractVisionText(resp);
       if (!text.trim()) throw new Error("本地视觉模型没有返回描述，请重试");
       const usage = extractVisionUsage(resp);
-      const pricing = resolvePricing(config.pricing, resolved.model);
+      const pricing = resolvePricing(config["pricing"], resolved.model);
       const cost = pricing === null ? null : computeCostUsd(usage.promptTokens, usage.completionTokens, pricing);
       recordVisionSpend(home, usage.promptTokens, usage.completionTokens, cost, `ollama:${resolved.model}`, opts.agentId);
       return { text, engine: `ollama:${resolved.model}`, promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, costUsd: cost };
@@ -1946,7 +1946,7 @@ async function describeFrameDefaultInner(opts: {
   }
   const gate = modelSupportsVision(resolved.model, resolved.name);
   if (!gate.supported) throw new VideoCallError(visionGateMessage(resolved.model, resolved.name));
-  const pricing = resolvePricing(config.pricing, resolved.model);
+  const pricing = resolvePricing(config["pricing"], resolved.model);
   const provider = new Provider(resolved);
   const resp = await provider.chat([buildVisionUserMessage(opts.prompt, [opts.image])] as never, null);
   const text = extractVisionText(resp);
@@ -2448,7 +2448,7 @@ export function sweepVideoRetention(
   }
   // ② 整目录保留（opt-in）
   let callsRemoved = 0;
-  const rawKeep = process.env.NYRA_LIMIT_VIDEO_CALLS_KEEP;
+  const rawKeep = process.env["NYRA_LIMIT_VIDEO_CALLS_KEEP"];
   if (rawKeep !== undefined && /^-?\d+$/.test(rawKeep.trim())) {
     const keep = Math.min(100_000, Math.max(0, Number(rawKeep.trim())));
     terminalDirs.sort((a, b) => b.atMs - a.atMs || (a.id < b.id ? 1 : -1));
@@ -2536,12 +2536,12 @@ export async function runVideoSession(opts: VideoSessionOptions): Promise<number
         signalingUrl: opts.signalingUrl,
         onEvent: (event, detail) => {
           if (event === "connected") {
-            appendVideoCallAudit(home, { op: "transport-connected", call_id: callId, relayed: detail.relayed, rtt_ms: detail.rtt_ms });
-            mirrorVideoEvent(home, call.runId, "video_call_transport_connected", { call_id: callId, ice_pair: String(detail.remote ?? ""), relayed: Boolean(detail.relayed), rtt_ms: typeof detail.rtt_ms === "number" ? detail.rtt_ms : 0 });
+            appendVideoCallAudit(home, { op: "transport-connected", call_id: callId, relayed: detail["relayed"], rtt_ms: detail["rtt_ms"] });
+            mirrorVideoEvent(home, call.runId, "video_call_transport_connected", { call_id: callId, ice_pair: String(detail["remote"] ?? ""), relayed: Boolean(detail["relayed"]), rtt_ms: typeof detail["rtt_ms"] === "number" ? detail["rtt_ms"] : 0 });
           }
           if (event === "failed") {
-            appendVideoCallAudit(home, { op: "transport-failed", call_id: callId, reason: String(detail.reason ?? "") });
-            mirrorVideoEvent(home, call.runId, "video_call_transport_failed", { call_id: callId, reason: String(detail.reason ?? "").slice(0, 100) });
+            appendVideoCallAudit(home, { op: "transport-failed", call_id: callId, reason: String(detail["reason"] ?? "") });
+            mirrorVideoEvent(home, call.runId, "video_call_transport_failed", { call_id: callId, reason: String(detail["reason"] ?? "").slice(0, 100) });
           }
         },
       });
