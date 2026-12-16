@@ -2898,3 +2898,51 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   工具，工具总数仍 66。测试：新增 test-batch79 四文件
   15 项，batch77/78 walk 与 batch78 grant 守卫口径
   同步，无新墙钟上界断言（batch33 清单不变）。
+
+## 索引签名五档、mcp 分派表驱动、gateway sessionView async（第 80 批）
+
+79 批登记续修，工具总数仍 66。
+
+- **noPropertyAccessFromIndexSignature 五档**：soul 66、
+  videoCall 65、outputSchema 65、bot/computer 64、lsp 63、
+  channels/bindings 63、middleware 62、automations 62、
+  toolStrict 61、groupSession 61、eventTriggers 60、
+  poppy 59，共 751 处按 tsc TS4111 诊断位置机械改括号
+  形态（含可选链 12 处），双侧归一化回点形态逐字相等
+  证零语义改动；基底实测全仓 3288 处，五档后残余
+  2537 处。选项仍未进仓库 tsconfig（未全清不开），
+  守卫锁各文件括号形态计数下限与锚点防回潮。
+- **mcp 分派层表驱动**（79 批登记关闭）：handle
+  tools/call 硬编码 if-else、else 默认落 dispatch_task
+  改为 toolDispatchTable 表驱动，工具名联合
+  McpServerToolName 从定义表字面量元组派生、
+  Record 穷尽绑定（新增工具漏分派/删工具留分派/
+  单边改名均 tsc 报错）；查表用 Object.hasOwn 防
+  constructor/toString 原型链名冒充 handler，表里
+  没有的名字按未知工具同一模板 -32602 明确拒绝，
+  绝不默认落任何写工具。只读/写、grant scope 过滤、
+  预算/限流/审查口径逐项不变。CLI status 工具清单
+  硬编码字符串改 mcpServerStatusToolsText 从定义表/
+  只读集派生，三形态文案逐字不变。残余：分派表每次
+  调用现建（6 闭包、开销可忽略）；MCP_SERVER_TOOLS
+  仍可变导出数组，运行时塞假定义靠分派表
+  fail-closed 兜底，冻结数组影响既有消费方登记后续。
+- **gateway sessionView async 切换**（79 批登记关闭）：
+  生产调用方只有 gateway 两处（HTTP GET 本就 async、
+  streamEvents 轮询只用事件切片），同步契约卡点
+  hitl/chiefGroup/groups/team/voice 不经此处。新增
+  sessionViewAsync（context 走 contextUsageAsync），
+  HTTP 路由改 await；streamEvents 改走 sessionRunSlice
+  事件切片单一事实源，不再每 200ms 同步渲染技能，
+  SSE 输出逐字不变。同步 sessionView 登记
+  @deprecated 保留（既有同步调用方与测试钉住签名），
+  gateway 内生产同步调用清零。失败形态：async 版
+  context 取数失败回 context:null（与无 live agent
+  同形、不编造数字、其余字段照常），同步版保持旧
+  口径抛出。返回字段与顺序单一构造、两版 deep-equal
+  守卫实证。残余：同步 sessionView/contextUsage
+  兼容层待调用方迁完退役；tools/workflow read_skill
+  同步渲染（默认不开 execute）未切，登记后续。
+- 代理 fail-closed 默认不改、仍待机主决定。不新增模型
+  工具，工具总数仍 66。测试：新增 test-batch80 四文件
+  13 项，无新墙钟上界断言（batch33 清单不变）。
