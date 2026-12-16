@@ -9,7 +9,7 @@ import {
   existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { research } from "../../src/multiModel.ts";
 import { acquireCountingFileLease } from "../../src/agentGateLease.ts";
 
@@ -70,7 +70,7 @@ test("Batch84Fifo.test_free_slot_not_stolen_ahead_of_queued_ticket", async () =>
       cap: 1, deadlineMs: Date.now() + 200, config: CONFIG(dir), label: LABEL,
     })).rejects.toThrow(/跨进程多模型调用并发已满/);
     expect(leaseNames(dir)).toEqual([]);
-    expect(ticketNames(dir)).toEqual([head.split("/").pop()!]);
+    expect(ticketNames(dir)).toEqual([basename(head)]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -25,7 +25,7 @@
 import { test, expect } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { GroupStore } from "../../src/groups.ts";
 import { runGroupChat } from "../../src/groupChat.ts";
 
@@ -37,7 +37,7 @@ function srcFiles(dir = join(root, "src")): string[] {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
     if (e.isDirectory()) out.push(...srcFiles(p));
-    else if (e.name.endsWith(".ts")) out.push(relative(root, p));
+    else if (e.name.endsWith(".ts")) out.push(relative(root, p).split(sep).join("/")); // Windows 反斜杠归一
   }
   return out.sort();
 }
@@ -74,6 +74,8 @@ test("batch86: @deprecated 同步导出只在登记文件内、不回潮到别�
     "src/teamLease.ts",
     // 第 92 批：runChecker/recordEvidence 补 async 双生，同步面标 @deprecated 登记。
     "src/checkers.ts", "src/trustLadder.ts", "src/verifier.ts",
+    // 第 93 批：templates 验收补 async 双生，同步面标 @deprecated 登记。
+    "src/templates.ts",
   ]);
   for (const f of filesMatching(/@deprecated/)) {
     expect(allowed.has(f), `${f} 新增 @deprecated 未登记`).toBe(true);

@@ -20,17 +20,15 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, wr
 import {
   appendFile as appendFileAsync, copyFile as copyFileAsync, lstat as lstatAsync,
   mkdir as mkdirAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+  rm as rmAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { randomBytes } from "node:crypto";
 import { getTeam, getTeamAsync } from "./team.ts";
 import { resolveNyraHome } from "./memory.ts";
-import { resolveHome } from "./version.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
-import { FileLockError, isPidAlive, withFileLock } from "./fileLock.ts";
+import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
 
 export class WriteGateError extends Error {}
 
@@ -78,7 +76,7 @@ export function normalizeGateFile(path: string): string | null {
 
 function backupCorrupt(path: string): void {
   try {
-    copyFileSync(path, `${path}.corrupt-${Date.now()}`);
+    copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* ignore */ }
 }
 
@@ -341,7 +339,7 @@ function releaseAllWriterLeasesLocked(home: string, teamId: string, holder: stri
 
 async function backupCorruptAsync(path: string): Promise<void> {
   try {
-    await copyFileAsync(path, `${path}.corrupt-${Date.now()}`);
+    await copyFileAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   } catch { /* ignore */ }
 }
 
@@ -407,89 +405,10 @@ export async function appendWriteGateAuditAsync(home: string, entry: Record<stri
   }
 }
 
-async function readGateLockOwnerAsync(dir: string): Promise<{ pid: number; createdAt: number; token: string } | null> {
-  try {
-    const raw = JSON.parse(await readFileAsync(join(dir, "owner.json"), "utf-8")) as Partial<{ pid: number; createdAt: number; token: string }>;
-    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
-    return { pid: raw.pid, createdAt: raw.createdAt, token: typeof raw.token === "string" ? raw.token : "" };
-  } catch {
-    return null;
-  }
-}
-
-/** 拿单写者门账本锁（async 版，语义同 fileLock.acquireFileLock、
- * 与同步版同一把锁）；返回 async 释放函数。 */
+/** 拿账本锁（async 版，第 93 批迁移到 fileLock Async 双生：同一把目录锁、
+ * owner/stale/超时文案逐字一致，等待走定时器不阻塞事件循环）。 */
 async function acquireGateLockAsync(home: string): Promise<() => Promise<void>> {
-  const base = resolveHome(resolveNyraHome(home));
-  await mkdirAsync(base, { recursive: true });
-  const dir = join(base, ".write-gate-ledger.lock");
-  const me = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
-  const timeoutMs = 10_000;
-  const staleMs = 30_000;
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      await mkdirAsync(dir);
-      try {
-        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
-      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        const grave = `${dir}.rel-${process.pid}-${me.token}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          return; // 锁已被回收/不存在，无事可做
-        }
-        const cur = await readGateLockOwnerAsync(grave);
-        if (cur && cur.pid === me.pid && cur.token === me.token) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const owner = await readGateLockOwnerAsync(dir);
-      let ageMs = owner ? Date.now() - owner.createdAt : 0;
-      if (!owner) {
-        try { ageMs = Date.now() - (await statAsync(dir)).mtimeMs; } catch { ageMs = 0; }
-      }
-      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
-        (owner === null && ageMs > staleMs);
-      if (stale) {
-        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try {
-          await renameAsync(dir, grave);
-        } catch {
-          continue;
-        }
-        const cur = await readGateLockOwnerAsync(grave);
-        let curAgeMs = cur ? Date.now() - cur.createdAt : 0;
-        if (!cur) {
-          try { curAgeMs = Date.now() - (await statAsync(grave)).mtimeMs; } catch { curAgeMs = 0; }
-        }
-        const stillStale = (cur !== null && (!isPidAlive(cur.pid) || Date.now() - cur.createdAt > staleMs)) ||
-          (cur === null && curAgeMs > staleMs);
-        if (stillStale) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-        } else {
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
-          }
-        }
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new FileLockError(`单写者门账本正被另一进程占用（.write-gate-ledger.lock），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
-      }
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  }
+  return acquireFileLockAsync(resolveNyraHome(home), "write-gate-ledger", { label: "单写者门账本" });
 }
 
 async function withGateLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {

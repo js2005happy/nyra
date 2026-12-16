@@ -375,14 +375,14 @@ test("电脑账本同步/async 写并发互斥：不同 agent 全落盘、同 ag
     const agents = ["a1", "a2", "a3", "a4"];
     for (const agent of agents) saveSoul(home, defaultSoul(agent));
     saveSoul(home, defaultSoul("syncy"));
-    await Promise.all(agents.map((agent) => createComputerAsync(home, { agent })));
-    createComputer(home, { agent: "syncy" });
+    await Promise.all(agents.map((agent) => createComputerAsync(home, { agent }, { systemMemoryMb: 65536 })));
+    createComputer(home, { agent: "syncy" }, { systemMemoryMb: 65536 });
     expect(listComputers(home).map((c) => c.agent).sort()).toEqual([...agents, "syncy"].sort());
 
     saveSoul(home, defaultSoul("dup"));
     const settled = await Promise.allSettled([
-      createComputerAsync(home, { agent: "dup" }),
-      createComputerAsync(home, { agent: "dup" }),
+      createComputerAsync(home, { agent: "dup" }, { systemMemoryMb: 65536 }),
+      createComputerAsync(home, { agent: "dup" }, { systemMemoryMb: 65536 }),
     ]);
     expect(settled.filter((s) => s.status === "fulfilled").length).toBe(1);
     expect(settled.filter((s) => s.status === "rejected").length).toBe(1);
@@ -501,7 +501,8 @@ test("静态守卫：两账本每个同步面都有 Async 双生且标 @deprecat
   }
   expect(circles).toContain('const CIRCLES_LOCK_NAME = "circles-ledger"');
   expect(circles).toContain("withFileLock(resolveNyraHome(home), CIRCLES_LOCK_NAME");
-  expect(circles).toContain("`.${CIRCLES_LOCK_NAME}.lock`");
+  // 第 93 批：async 锁迁移 fileLock 双生（同一把锁名，同步面 withFileLock）。
+  expect(circles).toContain("acquireFileLockAsync(resolveNyraHome(home), CIRCLES_LOCK_NAME");
 
   const computer = readSrc("src/bot/computer.ts");
   for (const [sync, asyncName] of COMPUTER_PAIRS) {
@@ -511,7 +512,7 @@ test("静态守卫：两账本每个同步面都有 Async 双生且标 @deprecat
   }
   expect(computer).toContain('const COMPUTER_LOCK_NAME = "bot-computer-ledger"');
   expect(computer).toContain("withFileLock(home, COMPUTER_LOCK_NAME");
-  expect(computer).toContain("`.${COMPUTER_LOCK_NAME}.lock`");
+  expect(computer).toContain("acquireFileLockAsync(home, COMPUTER_LOCK_NAME");
 });
 
 test("静态守卫：两文件用户可见文字不含 angel 子串、残余登记在文件头", () => {

@@ -199,7 +199,7 @@ test("batch92: withFileLockAsync 返回值/抛错释放/临界区内 await 仍�
         await sleep(10);
         count += 1;
         active -= 1;
-      })));
+      }, { timeoutMs: 60_000 }))); // Windows CI 慢盘下 8 路串行等锁可超默认 10s
     expect(maxActive).toBe(1);
     expect(count).toBe(8);
     expect(existsSync(join(home, ".demo.lock"))).toBe(false);

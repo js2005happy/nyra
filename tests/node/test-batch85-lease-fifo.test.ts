@@ -13,7 +13,7 @@ import {
   existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { AgentGate, agentGate, type GateClass } from "../../src/agentGate.ts";
 import {
   acquireAgentGateFileLease, acquireCountingFileLease, fileLeasePollDelayMs,
@@ -78,7 +78,7 @@ test("Batch85LeaseFifo.test_free_slot_not_stolen_ahead_of_queued_ticket", async 
     await expect(acquire(dir, "owner", 1, { waitMs: 200 }))
       .rejects.toThrow(/跨进程 agent 闸等待超时/);
     expect(leaseNames(dir)).toEqual([]);
-    expect(ticketNames(dir)).toEqual([head.split("/").pop()!]);
+    expect(ticketNames(dir)).toEqual([basename(head)]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -181,7 +181,7 @@ test("Batch85LeaseFifo.test_peer_no_ticket_and_no_steal", async () => {
     const head = seedTicket(dir, 1, "owner");
     await expect(acquire(dir, "peer", 1)).rejects.toThrow(/跨进程 agent 闸已满/);
     expect(leaseNames(dir)).toEqual([]);
-    expect(ticketNames(dir)).toEqual([head.split("/").pop()!]);
+    expect(ticketNames(dir)).toEqual([basename(head)]);
     // 无排队、空位闲置：peer 照常直接占格且不留票据。
     rmSync(head, { force: true });
     const peer = await acquire(dir, "peer", 1);

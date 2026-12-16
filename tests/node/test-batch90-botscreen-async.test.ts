@@ -101,7 +101,7 @@ test("batch90: 接管账本损坏先备份再抛、结构不对不备份（async
     const load = mode === "sync"
       ? () => loadTakeoverLedger(home)
       : () => loadTakeoverLedgerAsync(home);
-    await expect((async () => load())()).rejects.toThrow(/takeovers\.json 已损坏，已备份到 .*\.corrupt-\d+，请检查后再试：/);
+    await expect((async () => load())()).rejects.toThrow(/takeovers\.json 已损坏，已备份到 .*\.corrupt-\d+-\d+-[a-z0-9]+，请检查后再试：/);
     expect(existsSync(takeoverLedgerPath(home))).toBe(false);
     expect(readdirSync(home).some((f) => f.startsWith("takeovers.json.corrupt-"))).toBe(true);
 

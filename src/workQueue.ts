@@ -72,7 +72,7 @@ export function workQueuePath(home: string): string {
 }
 
 function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
 }
 
 export function loadWorkQueue(home: string): WorkQueueStore {

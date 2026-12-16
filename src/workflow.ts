@@ -375,7 +375,7 @@ function readJsonLedger<T>(path: string): T | null {
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
   } catch {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { copyFileSync(path, backup); } catch { /* 备份失败也不挡抛错 */ }
     throw new WorkflowError(`账本损坏，已备份到 ${backup}：${path}`);
   }

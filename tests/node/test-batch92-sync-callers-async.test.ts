@@ -361,9 +361,10 @@ test("batch92 静态守卫: cli 守护循环切 Async 面、残余同步读钉�
   const daemon = cli.slice(start, end);
   expect(count(daemon, "loadConfig")).toBe(0);
   expect(count(daemon, "loadConfigAsync")).toBe(6);
-  // 残余：无 Async 双生的轮询器账本读保留同步（登记，不假装整链 async）。
+  // 第 93 批：轮询器账本读已切 Async 双生，守护段同步读清零。
   for (const name of ["loadResponsibilities", "loadProactivityConfig", "readDreamState"]) {
-    expect(count(daemon, name), name).toBeGreaterThan(0);
+    expect(count(daemon, name), name).toBe(0);
+    expect(count(daemon, `${name}Async`), name).toBeGreaterThan(0);
   }
   // 本批新改文件用户可见文字不含 angel 子串（cli 既有迁移别名导入除外，
   // 不在本批改动面）。
