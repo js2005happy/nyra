@@ -80,7 +80,8 @@ test("Batch77.test_directory_cap_boundary_injected", async () => {
     expect(err.code).toBe("WORKTREE_WALK_LIMIT_EXCEEDED");
     expect(err.reason).toBe("directory-entries");
     expect(err.limit).toBe(5);
-    expect(err.visited).toBe(6); // visited = 该目录实际条目数
+    expect(err.visited).toBe(6); // 第 79 批早停：visited = 上限+1 下界
+    expect(err.visitedIsLowerBound).toBe(true);
     expect(err.message).toContain("5");
     // 子目录超限同样整单失败，不因根目录正常而交部分清单。
     const subOnly = tmp("nyra-b77-subcap-");
@@ -91,7 +92,8 @@ test("Batch77.test_directory_cap_boundary_injected", async () => {
         subOnly, WORKTREE_WALK_MAX_ENTRIES, { maxDirectoryEntries: 3 },
       ));
       expect(e2.reason).toBe("directory-entries");
-      expect(e2.visited).toBe(4);
+      expect(e2.visited).toBe(4); // 上限 3 早停下界
+      expect(e2.visitedIsLowerBound).toBe(true);
     } finally {
       rmSync(subOnly, { recursive: true, force: true });
     }
@@ -111,7 +113,8 @@ test("Batch77.test_directory_cap_at_default", async () => {
     const err = await expectLimit(walkWorktreeFilesAsync(dir));
     expect(err.reason).toBe("directory-entries");
     expect(err.limit).toBe(10_000);
-    expect(err.visited).toBe(10_001);
+    expect(err.visited).toBe(10_001); // 上限+1 下界（实际恰 10_001）
+    expect(err.visitedIsLowerBound).toBe(true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

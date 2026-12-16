@@ -6,9 +6,10 @@
 // 2) tsc 变异实证：把叶文件拷到临时目录逐个改坏（加工具漏登记、
 //    映射多写工具、删登记、细 scope 重名、前缀写错），每种都
 //    必须 tsc 报错，原文件必须过——绑定是真的，不是注释声称；
-// 3) 残余守卫：mcp.ts 的 MCP_SERVER_TOOLS 类型无字面量信息，
-//    「在 mcp.ts 新增只读工具漏登记本表」tsc 看不见，继续靠
-//    运行时逐项比对守卫（fail-closed 不变）。
+// 3) 运行时逐项比对守卫：78 批时 mcp.ts 一侧 tsc 看不见、靠
+//    这道守卫 fail-closed；第 79 批 mcp.ts 已改引叶模块编译期
+//    绑定（变异实证见 test-batch79-mcp-binding），这道运行时
+//    比对保留作第二道。
 import { test, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -63,8 +64,9 @@ test("Batch78.test_derived_scopes_and_mapping_exact", () => {
 });
 
 test("Batch78.test_leaf_matches_mcp_server_read_set_residual_guard", () => {
-  // 残余登记守卫（见叶文件头）：mcp.ts 只读集与叶表逐项同序。
-  // 在 mcp.ts 新增只读工具而漏登记叶表，这里红、grant 不放大。
+  // 运行时第二道守卫（第 79 批起 mcp.ts 一侧已有编译期绑定，
+  // 见 test-batch79-mcp-binding）：mcp.ts 只读集与叶表逐项同序，
+  // 新增只读漏登记叶表这里仍红、grant 不放大。
   expect([...MCP_READ_TOOLS]).toEqual(
     MCP_SERVER_TOOLS.filter((t) => !t.write).map((t) => t.name),
   );

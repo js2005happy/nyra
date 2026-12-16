@@ -2,8 +2,9 @@
 // walk 流式 opendir（77 批残余登记处置）。读目录从 readdir 一次性
 // 名字数组改 opendir 逐条读：只保留前 directoryLimit 个名字，
 // 超限继续计数丢弃。钉住不变的语义：DFS 序（读目录序 + 目录就地
-// 展开）、三道上限触发/原因/visited（单目录 visited 仍是实际
-// 条目数，不是早停的 limit+1）、整单失败不交部分清单、stat 跟随
+// 展开）、三道上限触发/原因/visited（单目录 visited 当时是实际
+// 条目数；第 79 批早停后改下界 limit+1，口径同步见下）、整单
+// 失败不交部分清单、stat 跟随
 // 软链（不用 Dirent 类型信息）、.git 跳过、坏链整单空交。
 // 全部本地临时目录，不联网。
 import { test, expect } from "bun:test";
@@ -41,18 +42,21 @@ async function expectLimit(p: Promise<string[]>): Promise<WorktreeWalkLimitError
   throw new Error("expected WorktreeWalkLimitError, walk resolved instead");
 }
 
-test("Batch78.test_over_cap_visited_is_actual_count_not_limit_plus_one", async () => {
+test("Batch78.test_over_cap_visited_is_lower_bound_after_early_stop", async () => {
   const dir = tmp("nyra-b78-overcap-");
   try {
     for (let i = 0; i < 50; i++) write(dir, `f${i}.txt`);
-    // 实际 50 条、上限 5：流式计数丢弃数完才抛，visited=50。
-    // 若改成早停，visited 会是 6——本条就是钉住不许早停冒充。
+    // 实际 50 条、上限 5：第 79 批早停数到 6 即停，visited=6
+    // 是下界（visitedIsLowerBound 标记、文案说「至少」），
+    // 不冒充实际 50。
     const err = await expectLimit(walkWorktreeFilesAsync(
       dir, WORKTREE_WALK_MAX_ENTRIES, { maxDirectoryEntries: 5 },
     ));
     expect(err.reason).toBe("directory-entries");
     expect(err.limit).toBe(5);
-    expect(err.visited).toBe(50);
+    expect(err.visited).toBe(6);
+    expect(err.visitedIsLowerBound).toBe(true);
+    expect(err.message).toContain("实际至少 6 个");
     // collect 整单空交带原因标记，不交前 5 条部分清单。
     expect(await collectGroupPlanWorktreeChanges(dir, {
       walkLimits: { maxDirectoryEntries: 5 },
@@ -62,7 +66,7 @@ test("Batch78.test_over_cap_visited_is_actual_count_not_limit_plus_one", async (
       walkLimitExceeded: true,
       walkLimitReason: "directory-entries",
     });
-    // 子目录超限同样数完：实际 30、上限 10，visited=30。
+    // 子目录超限同样早停：实际 30、上限 10，visited=11 下界。
     const sub = tmp("nyra-b78-subover-");
     try {
       write(sub, "ok.txt");
@@ -71,7 +75,8 @@ test("Batch78.test_over_cap_visited_is_actual_count_not_limit_plus_one", async (
         sub, WORKTREE_WALK_MAX_ENTRIES, { maxDirectoryEntries: 10 },
       ));
       expect(e2.reason).toBe("directory-entries");
-      expect(e2.visited).toBe(30);
+      expect(e2.visited).toBe(11);
+      expect(e2.visitedIsLowerBound).toBe(true);
     } finally { rmSync(sub, { recursive: true, force: true }); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 30000);
