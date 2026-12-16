@@ -2352,3 +2352,69 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   会让守护每轮都搜一遍（与既有抛错路径同款，保不丢
   优先）；抛错仍向上抛旧语义，已决定进度 finally 落
   盘不丢。
+
+## 同步子进程清扫、插件市场 pin 与 fetch IP pinning（第 72 批）
+
+- **spawnSync 家族清扫**（69/71 批登记收尾大部）：生产 async
+  链路全部改 async spawn + 进程组升级杀 + 信号登记——
+  mediaIngest/voice/vision 的 ingest/transcribe/prepare 链、
+  videoCall/voiceCall 同步版整段移除、foreignBranch/
+  groupPlan/sideEffects 的 git 调用（runGroupPlan、
+  recoverSideEffects、agent 委派与 peer branch merge/drop
+  已接 async 版）。被同步契约钉住的保留同步版并注释登记、
+  同时备好 async 变体：skills 内联命令（agent 同步建
+  system prompt 链）、checkScript（heartbeat 同步链）、
+  shadowSnapshots（tools 影子钩子同步类型，批准后执行前
+  必须落完）、voice/vision/media 同步 API、groupPlan/
+  sideEffects 同步导出。git 同步版补超时封顶（原无超时，
+  现 10–120 秒按操作分档）；async 版单流存储封顶 1MiB
+  截断续排空（旧 spawnSync 超限杀进程，调用方只取前
+  数百字，口径变化已注释）。诚实边界：shadowSnapshots
+  一次顺序 3–7 次 git、最坏约 90–210 秒阻塞事件循环，
+  真改须先把 tools 钩子改可 await；agent/cli 自身的
+  worktree git 同步调用与 eigenflux/providers/browserUse/
+  eval 的版本探针未动、登记后续；Windows/macOS 真机未
+  验证（taskkill /T 与 69/70 批同口径）。
+- **插件/市场 commit pin + 内容哈希 pin**（66 批登记，
+  不依赖机主决策部分）：新 src/pluginPin.ts 纯判定层。
+  插件 git 来源解析即 pin 确切 commit（解析不出 fail-
+  closed 拒绝，旧口径记 null 放行），账本落 pin/tree_hash/
+  signature 预留；重装实际 commit 与 pin 不一致默认拒绝
+  并明示，出路三条（预览确认绑定 expectedTreeHash/
+  expectedCommit、updatePin、--force，expectedCommit
+  不符时 force 也拒）。加载（pluginSkillDirs）与启用
+  （setPluginStatus active）逐个复检哈希清单，篡改
+  （含软链、未登记多出文件）不加载/拒绝启用并审计
+  integrity_reject。市场条目可声明 commit/sha256，
+  verifyMarketplaceEntry 核声明与实际源 commit/内容树
+  哈希一致，声明了核实不了同样拒绝；没声明记实际值
+  TOFU pin。prepare 绑定 contentHash/sourceCommit、
+  execute 复核（关闭 53 批 prepare→execute 未冻结面）；
+  同版本号内容/commit 漂移不再静默当最新版。事件
+  marketplace_installed/updated 字段加 source_commit/
+  content_hash（12 位短显）。诚实边界：真公钥签名信任根
+  须机主决策（谁的钥匙/轮换/吊销），只预留字段且恒
+  reserved-unverified、任何路径不据它放行；git 插件
+  仍 clone 分支 HEAD，不能按 pin SHA 拉回旧版；市场源
+  无 pull/refresh 命令；旧账本无 pin 靠下次安装补记；
+  plugin install CLI 预览未展示 commit（接线建议登记，
+  现流程靠 treeHash 绑定仍可用）。
+- **fetchPublic IP pinning**（50 批登记 DNS 重绑定
+  TOCTOU 关闭）：每跳解析一次→整组校验→node:http/https
+  lookup 只回校验过的地址组钉 IP 连接，agent:false 直连，
+  Host/SNI/证书校验主机名用原主机名，rejectUnauthorized
+  恒 true，重定向逐跳重新解析+钉，解析失败 fail-closed
+  （旧预检放行交给 fetch）。新 src/netPin.ts 传输层
+  （gzip/deflate/br 自解压、URL 凭据转 Basic、剥
+  proxy-authorization）。**代理环境 fail-closed**：代理
+  env 在场且目标不在 NO_PROXY 时默认拦截报错（判定在
+  DNS 解析前），机主设 NYRA_ALLOW_PROXY_UNPINNED=1 才经
+  代理走全局 fetch（仍预检+逐跳复检，TOCTOU 保留），
+  响应带 x-nyra-egress: proxy-unpinned 标记——有意的
+  安全默认，代理环境下取公网 URL 需机主决定放行或配
+  NO_PROXY。诚实边界：注入 fetchFn 的测试接缝不钉 IP
+  （注入方自担）；assertPublicUrl 单独预检路径（tools
+  两处审批前拦截）仍只有预检，实际取数经 fetchPublic；
+  poppy.ts 自有 fetchPublicHttps 未钉、登记后续统一；
+  res.url 为空、FormData boundary 须调用方自带
+  Content-Type（现有调用方只有 string body）。
