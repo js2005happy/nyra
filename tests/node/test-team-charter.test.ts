@@ -15,10 +15,12 @@ import {
 import {
   createTeam, listTeams, getTeam, addTeamMember, removeTeamMember, dissolveTeam,
   requireCharter, verifyCharterCompliance, formatCharterCheckLine,
-  sendHandover, listHandovers, readHandover, ackHandover, resolveHandoverFile,
   teamApprovalRequired, teamApprovalSummary, planTeamDispatch, buildChiefTask,
   handleTeam, TEAM_AUDIT_FILE, type Team,
 } from "../../src/team.ts";
+import {
+  sendHandover, listHandovers, readHandover, ackHandover, resolveHandoverFile,
+} from "../../src/teamHandover.ts";
 import { resolveBotComputer } from "../../src/bot/binding.ts";
 import { checkApproval, newToolContext, executeTool, resetPermissionRulesCache } from "../../src/tools.ts";
 import { RunStore } from "../../src/runs.ts";

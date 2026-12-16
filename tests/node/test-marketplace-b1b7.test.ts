@@ -366,7 +366,10 @@ const git = (...args: string[]) => spawnSync("git", ["-c", "user.email=t@t", "-c
 expect(git("init").status).toBe(0);
 expect(git("add", "-A").status).toBe(0);
 expect(git("commit", "-m", "init").status).toBe(0);
-await expect(prepareMarketplaceInstallFromUrl(home, `file://${dir}`, { config: {}})).rejects.toThrow("不是单个 Bot");
+// 第 77 批：file URL 用 pathToFileURL 生成（同 seedGitBotRepo 口径），
+// 手拼 `file://${dir}` 在 Windows 上是 file://C:\... 形态，本项测的是
+// 「非 Bot 仓库拒绝」，不该靠 normalizeMarketGitUrl 兜底才走到那一步。
+await expect(prepareMarketplaceInstallFromUrl(home, pathToFileURL(dir).href, { config: {}})).rejects.toThrow("不是单个 Bot");
 });
 
 // ---- B6：装完进花名册 ----

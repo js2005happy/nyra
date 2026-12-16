@@ -304,11 +304,18 @@ test("Batch72Sync.test_skills_inline_async_semantics", async () => {
   expect(plan).toContain("计划模式");
   const blocked = await expandInlineCommandsAsync("!`sudo echo hi`", "x", trusted, "/r/s.md");
   expect(blocked).toContain("已拒绝执行");
-  const failed = await expandInlineCommandsAsync("!`echo oops >&2; exit 3`", "x", trusted, "/r/s.md");
+  // 第 77 批：内联命令经本机 shell 解释，命令方言随平台——cmd.exe
+  // 不认 `;` 分隔与 `>&2` 写法（`echo oops >&2; exit 3` 在 cmd 下
+  // 退出码 0、stdout 空，被判「命令无输出」，第 72 批 windows CI
+  // 实败），也没有 true。判定口径（非零退出→命令失败+stderr、
+  // 零退出无输出→命令无输出）两平台一致，测试命令按平台方言写。
+  const failCmd = process.platform === "win32" ? "echo oops 1>&2 & exit 3" : "echo oops >&2; exit 3";
+  const failed = await expandInlineCommandsAsync("!`" + failCmd + "`", "x", trusted, "/r/s.md");
   expect(failed).toContain("命令失败");
   expect(failed).toContain("Command failed:");
   expect(failed).toContain("oops");
-  const empty = await expandInlineCommandsAsync("!`true`", "x", trusted, "/r/s.md");
+  const emptyCmd = process.platform === "win32" ? "exit 0" : "true";
+  const empty = await expandInlineCommandsAsync("!`" + emptyCmd + "`", "x", trusted, "/r/s.md");
   expect(empty).toContain("命令无输出");
 
   // 顺序执行：两条命令的副作用顺序与出现顺序一致。
@@ -320,7 +327,10 @@ test("Batch72Sync.test_skills_inline_async_semantics", async () => {
   );
   expect(ordered).toContain("命令无输出");
   const { readFileSync } = await import("node:fs");
-  expect(readFileSync(log, "utf-8")).toBe("first\nsecond\n");
+  // cmd 的 echo 写 CRLF 且 `echo first >>` 带尾随空格：按行 trim 后
+  // 比顺序，断言仍是「两行且顺序一致」，不放宽成恒真。
+  const lines = readFileSync(log, "utf-8").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  expect(lines).toEqual(["first", "second"]);
 
   // renderSkillAsync / 预算版与同步版同文案口径。
   const skill = parseSkillText(
