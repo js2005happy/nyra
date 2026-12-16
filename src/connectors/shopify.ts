@@ -126,10 +126,10 @@ export function loadShopifyCredentials(home: string): ShopifyCredentials | null 
   if (!raw) return null;
   try {
     const data = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof data.shop !== "string" || typeof data.access_token !== "string") return null;
-    const shop = normalizeShopifyShop(data.shop);
+    if (typeof data["shop"] !== "string" || typeof data["access_token"] !== "string") return null;
+    const shop = normalizeShopifyShop(data["shop"]);
     if (!shop) return null;
-    const accessToken = data.access_token.trim();
+    const accessToken = data["access_token"].trim();
     if (!accessToken) return null;
     return { shop, accessToken };
   } catch {
@@ -213,34 +213,34 @@ function asString(v: unknown): string {
 /** 商品只取展示字段：客户信息不在商品响应里，库存只取总数（精确到地点见库存接口）。 */
 export function parseProductSummary(data: unknown): ShopifyProductSummary | null {
   const d = asRecord(data);
-  if (!d || typeof d.id !== "number") return null;
-  const variants = asArray(d.variants).map(asRecord).filter((x): x is Record<string, unknown> => x !== null);
+  if (!d || typeof d["id"] !== "number") return null;
+  const variants = asArray(d["variants"]).map(asRecord).filter((x): x is Record<string, unknown> => x !== null);
   return {
-    id: d.id,
-    title: asString(d.title),
-    vendor: asString(d.vendor),
-    productType: asString(d.product_type),
-    status: asString(d.status),
+    id: d["id"],
+    title: asString(d["title"]),
+    vendor: asString(d["vendor"]),
+    productType: asString(d["product_type"]),
+    status: asString(d["status"]),
     variantCount: variants.length,
-    totalInventory: variants.reduce((sum, v) => sum + asNumber(v.inventory_quantity), 0),
+    totalInventory: variants.reduce((sum, v) => sum + asNumber(v["inventory_quantity"]), 0),
   };
 }
 
 /** 订单只取展示字段：customer 对象整个不解析——订单输出不含客户邮箱与地址。 */
 export function parseOrderSummary(data: unknown): ShopifyOrderSummary | null {
   const d = asRecord(data);
-  if (!d || typeof d.id !== "number") return null;
-  const cancelledAt = asString(d.cancelled_at);
+  if (!d || typeof d["id"] !== "number") return null;
+  const cancelledAt = asString(d["cancelled_at"]);
   return {
-    id: d.id,
-    name: asString(d.name),
-    totalPrice: asString(d.total_price),
-    currency: asString(d.currency),
-    financialStatus: asString(d.financial_status),
-    fulfillmentStatus: asString(d.fulfillment_status),
+    id: d["id"],
+    name: asString(d["name"]),
+    totalPrice: asString(d["total_price"]),
+    currency: asString(d["currency"]),
+    financialStatus: asString(d["financial_status"]),
+    fulfillmentStatus: asString(d["fulfillment_status"]),
     ...(cancelledAt ? { cancelledAt } : {}),
-    createdAt: asString(d.created_at),
-    lineItemsCount: asArray(d.line_items).length,
+    createdAt: asString(d["created_at"]),
+    lineItemsCount: asArray(d["line_items"]).length,
   };
 }
 
@@ -255,17 +255,17 @@ export interface ShopifyOrderLineItem {
 }
 
 export function parseOrderLineItems(data: unknown): ShopifyOrderLineItem[] {
-  const items = asArray(asRecord(data)?.line_items);
+  const items = asArray(asRecord(data)?.["line_items"]);
   const out: ShopifyOrderLineItem[] = [];
   for (const raw of items) {
     const d = asRecord(raw);
-    if (!d || typeof d.id !== "number") continue;
+    if (!d || typeof d["id"] !== "number") continue;
     out.push({
-      id: d.id,
-      title: asString(d.title),
-      ...(typeof d.variant_id === "number" ? { variantId: d.variant_id } : {}),
-      ...(typeof d.inventory_item_id === "number" ? { inventoryItemId: d.inventory_item_id } : {}),
-      quantity: asNumber(d.quantity),
+      id: d["id"],
+      title: asString(d["title"]),
+      ...(typeof d["variant_id"] === "number" ? { variantId: d["variant_id"] } : {}),
+      ...(typeof d["inventory_item_id"] === "number" ? { inventoryItemId: d["inventory_item_id"] } : {}),
+      quantity: asNumber(d["quantity"]),
     });
   }
   return out;
@@ -278,12 +278,12 @@ export interface ShopifyOrderDetail {
 
 export function parseInventoryLevel(data: unknown): ShopifyInventoryLevel | null {
   const d = asRecord(data);
-  if (!d || typeof d.inventory_item_id !== "number" || typeof d.location_id !== "number") return null;
+  if (!d || typeof d["inventory_item_id"] !== "number" || typeof d["location_id"] !== "number") return null;
   return {
-    inventoryItemId: d.inventory_item_id,
-    locationId: d.location_id,
-    available: typeof d.available === "number" ? d.available : null,
-    updatedAt: asString(d.updated_at),
+    inventoryItemId: d["inventory_item_id"],
+    locationId: d["location_id"],
+    available: typeof d["available"] === "number" ? d["available"] : null,
+    updatedAt: asString(d["updated_at"]),
   };
 }
 
@@ -364,10 +364,10 @@ export class ShopifyApiClient {
 
   async listProducts(opts?: { limit?: number | undefined; pageInfo?: string | undefined }): Promise<{ products: ShopifyProductSummary[]; nextPageInfo?: string }> {
     const query: Record<string, string> = { limit: String(clampLimit(opts?.limit)) };
-    if (opts?.pageInfo) query.page_info = opts.pageInfo;
+    if (opts?.pageInfo) query["page_info"] = opts.pageInfo;
     const startedAt = Date.now();
     const { data, link } = await this.get("products.json", query);
-    const products = asArray(asRecord(data)?.products).map(parseProductSummary).filter((p): p is ShopifyProductSummary => p !== null);
+    const products = asArray(asRecord(data)?.["products"]).map(parseProductSummary).filter((p): p is ShopifyProductSummary => p !== null);
     this.audit("list_products", products.length, startedAt);
     const next = parseNextPageInfo(link);
     return { products, ...(next ? { nextPageInfo: next } : {}) };
@@ -377,7 +377,7 @@ export class ShopifyApiClient {
     if (!/^\d+$/.test(id)) throw new ShopifyError(`商品 id 不合法：${id}（只接受数字 id）`);
     const startedAt = Date.now();
     const { data } = await this.get(`products/${id}.json`, {});
-    const product = parseProductSummary(asRecord(data)?.product);
+    const product = parseProductSummary(asRecord(data)?.["product"]);
     if (!product) throw new ShopifyError(`Shopify 没有返回 id 为 ${id} 的商品`);
     this.audit("get_product", 1, startedAt);
     return product;
@@ -389,10 +389,10 @@ export class ShopifyApiClient {
       throw new ShopifyError(`订单状态不合法：${status}（只接受 any/open/closed/cancelled/archived）`);
     }
     const query: Record<string, string> = { limit: String(clampLimit(opts?.limit)), status };
-    if (opts?.pageInfo) query.page_info = opts.pageInfo;
+    if (opts?.pageInfo) query["page_info"] = opts.pageInfo;
     const startedAt = Date.now();
     const { data, link } = await this.get("orders.json", query);
-    const orders = asArray(asRecord(data)?.orders).map(parseOrderSummary).filter((o): o is ShopifyOrderSummary => o !== null);
+    const orders = asArray(asRecord(data)?.["orders"]).map(parseOrderSummary).filter((o): o is ShopifyOrderSummary => o !== null);
     this.audit("list_orders", orders.length, startedAt);
     const next = parseNextPageInfo(link);
     return { orders, ...(next ? { nextPageInfo: next } : {}) };
@@ -402,7 +402,7 @@ export class ShopifyApiClient {
     if (!/^\d+$/.test(id)) throw new ShopifyError(`订单 id 不合法：${id}（只接受数字 id）`);
     const startedAt = Date.now();
     const { data } = await this.get(`orders/${id}.json`, {});
-    const order = parseOrderSummary(asRecord(data)?.order);
+    const order = parseOrderSummary(asRecord(data)?.["order"]);
     if (!order) throw new ShopifyError(`Shopify 没有返回 id 为 ${id} 的订单`);
     this.audit("get_order", 1, startedAt);
     return order;
@@ -414,21 +414,21 @@ export class ShopifyApiClient {
     if (!/^\d+$/.test(id)) throw new ShopifyError(`订单 id 不合法：${id}（只接受数字 id）`);
     const startedAt = Date.now();
     const { data } = await this.get(`orders/${id}.json`, {});
-    const order = parseOrderSummary(asRecord(data)?.order);
+    const order = parseOrderSummary(asRecord(data)?.["order"]);
     if (!order) throw new ShopifyError(`Shopify 没有返回 id 为 ${id} 的订单`);
-    const lineItems = parseOrderLineItems(asRecord(data)?.order);
+    const lineItems = parseOrderLineItems(asRecord(data)?.["order"]);
     this.audit("get_order_detail", lineItems.length, startedAt);
     return { order, lineItems };
   }
 
   async listInventoryLevels(opts?: { locationIds?: number[]; inventoryItemIds?: number[]; limit?: number | undefined; pageInfo?: string }): Promise<{ levels: ShopifyInventoryLevel[]; nextPageInfo?: string }> {
     const query: Record<string, string> = { limit: String(clampLimit(opts?.limit)) };
-    if (opts?.locationIds?.length) query.location_ids = opts.locationIds.join(",");
-    if (opts?.inventoryItemIds?.length) query.inventory_item_ids = opts.inventoryItemIds.join(",");
-    if (opts?.pageInfo) query.page_info = opts.pageInfo;
+    if (opts?.locationIds?.length) query["location_ids"] = opts.locationIds.join(",");
+    if (opts?.inventoryItemIds?.length) query["inventory_item_ids"] = opts.inventoryItemIds.join(",");
+    if (opts?.pageInfo) query["page_info"] = opts.pageInfo;
     const startedAt = Date.now();
     const { data, link } = await this.get("inventory_levels.json", query);
-    const levels = asArray(asRecord(data)?.inventory_levels).map(parseInventoryLevel).filter((l): l is ShopifyInventoryLevel => l !== null);
+    const levels = asArray(asRecord(data)?.["inventory_levels"]).map(parseInventoryLevel).filter((l): l is ShopifyInventoryLevel => l !== null);
     this.audit("list_inventory_levels", levels.length, startedAt);
     const next = parseNextPageInfo(link);
     return { levels, ...(next ? { nextPageInfo: next } : {}) };
