@@ -293,7 +293,7 @@ export function loadA2aServerConfig(home: string): A2aServerConfig {
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new A2aError(-32603, `${A2A_CONFIG_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
@@ -525,7 +525,7 @@ export function loadA2aTasks(home: string): A2aTask[] {
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    const backup = `${path}.corrupt-${Date.now()}`;
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     try { renameSync(path, backup); } catch { /* ignore */ }
     return [];
   }

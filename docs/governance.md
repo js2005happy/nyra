@@ -3709,3 +3709,72 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   contract-write-race 7），batch91 两守卫残余
   断言随收口更新，无新墙钟上界断言（batch33
   清单不变）。
+
+### 第 93 批（2026-12-16）：costCaps 锁内 async + 锁迁移 + 同步调用方 + 轮询器账本 + 契约重入
+
+- **costCaps 锁内同步 IO 改 async + 重复 async 锁迁移**
+  （92 批登记关闭）：pause/resume 三件 Async 版锁内账本
+  读/原子写/审计/镜像 RunStore 全切真 async IO（判定核
+  planPause*/lookupResumablePause/resumeGate/applyResume
+  共用，校验顺序与文案逐字不变，loadPauseStoreAsync/
+  appendCostCapsAuditAsync 导出）；circles/kanban/
+  teamLease/trustLadder/writeGate/bot-computer/
+  handoverContract 七处重复 async 目录锁实现迁移
+  fileLock 双生（acquireFileLockAsync，锁目录名/标签/
+  超时预算不变，契约锁超时文案区分同进程遗留/另一进程
+  占用原样保留）。残余：takeoverLedger 叶子模块自带锁
+  （引 fileLock 会成环，保持自带实现登记）；costCaps
+  同步版保留。
+- **同步调用方切 async + 信任阶梯 async 面**（92 批登记
+  关闭）：eval 回归 add/load/set-status、team 租约
+  status/release/transfer、contract scoreContract 默认
+  checker runCheckerAsync、templates 验收 evaluateTemplate
+  AcceptanceAsync、responsibilities completeResponsibility
+  Async（checker 失败先于人工门顺序不变）、optimizer
+  proposeOptimizationAsync（回归账本 async 读，校验顺序
+  不变）、trust CLI handleTrustAsync；信任阶梯其余函数
+  Async 双生补齐（get/list/register/review/checkPromotion/
+  promote/demote/checkTrustGate/appendTrustGateAudit，
+  判定核共用、settings 懒加载口径不变；promote async
+  在锁内按当前账本重判，与同步版等价或更严）。残余：
+  optimizer 提案账本整表读写仍同步、evalLoop 同步
+  propose 面保留（该调用不读回归账本）；schedule
+  CoalescedFsync 同步登记保留；同步版不删。
+- **守护轮询器账本 Async 双生**（92 批登记关闭）：
+  responsibilities/dream/proactivity/eventTriggers/
+  mailInbox 五账本 Async 读（+responsibilities/
+  eventTriggers 写）双生，解码核共用、损坏备份/回默认/
+  基线三方合并口径逐字一致；cli 守护循环 Gmail/日历
+  触发器、邮箱设置、职责认领合并、梦境状态、主动性
+  配置轮询读全切 Async 面。残余：runProactivityCheck/
+  checkDeviceOnlineTriggers/runDreamMetabolism 与
+  Gmail/日历轮询器内部仍有同步账本 IO，登记后续。
+- **契约门闸 async 重入/读侧残余**（92 批登记推进）：
+  async 重入经 AsyncLocalStorage 上下文检测立即抛
+  FileLockError 明示不可重入（此前排队等满 10 秒超时），
+  兄弟并发上下文隔离不误判（行为变化：重入错误即时
+  明示）；损坏备份 rename 前账本指纹（ino/mtime/size）
+  比对，并发写者已替换账本时不误 rename 新账本、明示
+  请重试。残余：指纹比对→rename 之间仍有极小窗口
+  （原子写者 rename 换 inode，原地同 inode 同大小同
+  mtime 重写理论可漏检）；同步版不删。
+- 代理 fail-closed 默认不改、仍待机主决定，浏览器出口
+  代理默认关不改，token 落盘未做，同步版不删。
+  **不新增模型工具，工具总数仍 66**。测试：新增
+  test-batch93 四文件 20 项，无新墙钟上界断言
+  （batch33 清单不变）。
+- **CI 实证修复（82–92 批 head 6813c67，Node CI #1269 /
+  binaries #1250 真实断言失败）**：① 回归账本损坏备份
+  计数 1≠2——备份名只有毫秒时间戳、同毫秒撞名覆盖；
+  全仓 `.corrupt-<时间戳>` 备份名统一加 `-<pid>-<随机>`
+  后缀（79 文件机械替换，口径不变、不断言放松）。
+  ② mac 电脑账本并发互斥 fulfilled 0——测试依赖宿主
+  内存（mac runner 内存小、6 台默认声明超 80% 上限两
+  路全拒），测试显式传 systemMemoryMb。③ windows：
+  FIFO 票据路径 `split("/")` 取文件名改 basename
+  （batch84/85）；batch86 清单 relative 反斜杠归一
+  正斜杠（beads 登记未命中同因）；filelock 8 路并发
+  串行等锁显式 timeoutMs 60s（慢盘超默认 10s，断言
+  不变）。本地无法真跑 windows/mac，靠路径归一化与
+  显式参数，待 CI 实证。发行版版本号待机主选
+  （v0.6.0/v0.5.16），本批不升版本、不打 tag。
