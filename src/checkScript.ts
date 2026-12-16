@@ -128,9 +128,12 @@ function missingBinaryResult(argv: string[]): SpawnResult {
  * ——heartbeat.ts 的 runHeartbeat 与 check-script run 子命令都是同步
  * 链（不在本批清单）；async 版 runCheckScriptAsync 已备好，heartbeat
  * 改 async 时直接换。超时/单流上限 1MiB/环境白名单两版逐项对齐。
- * 第 78 批复核：两版判定等价有守卫测试（test-batch78-mcp-lockfile）钉住；生产切换只剩 heartbeat.ts 两处调用点
- * （runHeartbeat 内与 check-script run 子命令）连同 runHeartbeat
- * 的同步调用方一起改 async，本批清单不含 heartbeat.ts，未切。
+ * 第 78 批复核：两版判定等价有守卫测试（test-batch78-mcp-lockfile）钉住。
+ * 第 79 批生产切换：heartbeat.ts 两处已备 async 路径
+ * （runHeartbeatAsync 内与 handleHeartbeatAsync 的 check-script
+ * run）；cli.ts 守护轮询与子命令分发已切 Async 版，同步
+ * runHeartbeat/handleHeartbeat/runDueHeartbeats 仅兼容保留，
+ * 同步执行器待兼容窗口后退役。
  */
 function defaultSpawn(argv: string[], cwd: string, timeoutMs: number): SpawnResult {
   const bin = resolveCheckBinary(argv[0]!);
@@ -320,6 +323,7 @@ function judgeCheckScriptResult(def: CheckScriptDef, r: SpawnResult, finish: Che
 /**
  * 跑一次巡检脚本。零 Token：只跑本地命令、不调模型。
  * 运行时再验批准原文（命令被改过就拒绝）；超时、起不来、非预期退出码都算 failed。
+ * @deprecated 第 79 批：同步版仅兼容，新代码用 runCheckScriptAsync。
  */
 export function runCheckScript(
   def: CheckScriptDef,
@@ -342,7 +346,7 @@ export function runCheckScript(
 /**
  * 第 72 批：runCheckScript 的 async 版（默认执行器 async + 杀树 +
  * 信号登记，不阻塞事件循环；注入的 spawnFn 可同步可 async，判定
- * 口径与同步版共用同一份）。heartbeat 改 async 后换这个。
+ * 口径与同步版共用同一份）。第 79 批 heartbeat async 路径已换这个。
  */
 export async function runCheckScriptAsync(
   def: CheckScriptDef,

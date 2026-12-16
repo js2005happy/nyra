@@ -123,7 +123,7 @@ export const GATEWAY_DEFAULT_PORT = 8765;
 /** 审批卡自动拒绝的等待秒数：默认 600（约 10 分钟）；运维可用
  *  NYRA_APPROVAL_TIMEOUT_S 覆盖（测试用短超时验证超时路径时也走它）。 */
 export const APPROVAL_TIMEOUT = (() => {
-  const v = Number(process.env.NYRA_APPROVAL_TIMEOUT_S ?? 600);
+  const v = Number(process.env["NYRA_APPROVAL_TIMEOUT_S"] ?? 600);
   return Number.isFinite(v) && v > 0 ? v : 600;
 })();
 export const MAX_BODY = 256 * 1024;
@@ -359,16 +359,16 @@ export class Gateway {
     const gwManual = manualWindowFromConfig(this.config);
     const gwWindow = resolveContextWindow({
       model: opts.model ?? gwProfile.model ?? effectiveModelFor(this.config, opts.providerName ?? gwProfile.provider) ?? null,
-      provider: opts.providerName ?? gwProfile.provider ?? (this.config.provider as string | null) ?? null,
+      provider: opts.providerName ?? gwProfile.provider ?? (this.config["provider"] as string | null) ?? null,
       manual: gwManual.value, manualKey: gwManual.key,
       cache: loadModelCache(this.home),
     });
     this.contextWindowTokens = gwWindow.window;
     this.contextWindowSource = gwWindow.source;
     this.contextWindowModel = gwWindow.model;
-    this.autoCompactEnabled = Boolean(this.config.auto_compact_enabled ?? false);
+    this.autoCompactEnabled = Boolean(this.config["auto_compact_enabled"] ?? false);
     this.autoCompactThreshold = validateAutoCompactThreshold(
-      (this.config.auto_compact_threshold as number | undefined) ?? DEFAULT_AUTO_COMPACT_THRESHOLD,
+      (this.config["auto_compact_threshold"] as number | undefined) ?? DEFAULT_AUTO_COMPACT_THRESHOLD,
     );
     this.providerFactory = opts.providerFactory;
     this.reviewerFactory = opts.reviewerFactory;
@@ -427,7 +427,7 @@ export class Gateway {
         health: { home: this.home },
       },
     );
-    if (this.maxTurns === null) this.maxTurns = (this.config.max_turns as number | undefined) ?? 20;
+    if (this.maxTurns === null) this.maxTurns = (this.config["max_turns"] as number | undefined) ?? 20;
     return this.providerInstance;
   }
 
@@ -644,9 +644,9 @@ export class Gateway {
   private findPlan(messages: Record<string, unknown>[], events: Record<string, unknown>[]): Record<string, unknown> | null {
     for (let i = events.length - 1; i >= 0; i--) {
       const e = events[i]!;
-      if (e.type === "plan_ready" && e.data && typeof e.data === "object") {
-        const d = e.data as Record<string, unknown>;
-        return { plan: d.plan, sha256: d.sha256, path: "plan.md", status: "ready" };
+      if (e["type"] === "plan_ready" && e["data"] && typeof e["data"] === "object") {
+        const d = e["data"] as Record<string, unknown>;
+        return { plan: d["plan"], sha256: d["sha256"], path: "plan.md", status: "ready" };
       }
     }
     void messages;
@@ -669,9 +669,9 @@ export class Gateway {
     for (const [id, run] of this.runs) {
       if (!byId.has(id)) {
         const msgs = run.agent ? run.agent.messages : [];
-        const firstUser = msgs.find((m) => m.role === "user");
+        const firstUser = msgs.find((m) => m["role"] === "user");
         byId.set(id, {
-          id, preview: typeof firstUser?.content === "string" ? firstUser.content.slice(0, 60) : "",
+          id, preview: typeof firstUser?.["content"] === "string" ? firstUser["content"].slice(0, 60) : "",
           count: msgs.length, mtime: new Date().toISOString().slice(0, 19),
         });
       }
@@ -802,7 +802,7 @@ export class Gateway {
     pricing: ReturnType<typeof resolvePricing>;
   } {
     const cfg = this.config as Record<string, unknown>;
-    const limit = typeof cfg.max_cost_usd === "number" ? cfg.max_cost_usd : null;
+    const limit = typeof cfg["max_cost_usd"] === "number" ? cfg["max_cost_usd"] : null;
     // provider 解析可能失败（未配 key / 无 providerFactory）：单价未知不影响封顶，
     // 但不能让 costOptions 自己抛错——否则 send 直接起不来。
     let model: string | null = null;
@@ -813,7 +813,7 @@ export class Gateway {
     }
     return {
       maxCostUsd: limit,
-      pricing: resolvePricing(cfg.pricing, model),
+      pricing: resolvePricing(cfg["pricing"], model),
     };
   }
 
@@ -883,60 +883,60 @@ export class Gateway {
     };
     try {
       const prov = this.provider();
-      out.provider = (prov as unknown as { name?: string }).name ?? "?";
-      out.model = (prov as unknown as { model?: string }).model ?? "?";
+      out["provider"] = (prov as unknown as { name?: string }).name ?? "?";
+      out["model"] = (prov as unknown as { model?: string }).model ?? "?";
       const has = (prov as unknown as { hasCredentials?: () => boolean }).hasCredentials;
-      out.provider_desc = `${out.provider} / ${out.model}`;
-      out.credentials = typeof has === "function" ? has.call(prov) : true;
+      out["provider_desc"] = `${out["provider"]} / ${out["model"]}`;
+      out["credentials"] = typeof has === "function" ? has.call(prov) : true;
       const switches = (prov as unknown as { switches?: unknown[] }).switches;
-      if (switches) out.model_switches = switches;
+      if (switches) out["model_switches"] = switches;
       const chain = (prov as unknown as { providers?: { name?: string }[] }).providers;
-      out.fallback_chain = Array.isArray(chain) && chain.length
-        ? chain.map((p) => p.name ?? "?") : [out.provider];
+      out["fallback_chain"] = Array.isArray(chain) && chain.length
+        ? chain.map((p) => p.name ?? "?") : [out["provider"]];
     } catch (err) {
-      out.provider = null; out.model = null; out.provider_desc = "";
-      out.credentials = false; out.provider_error = err instanceof Error ? err.message : String(err);
-      out.fallback_chain = [];
+      out["provider"] = null; out["model"] = null; out["provider_desc"] = "";
+      out["credentials"] = false; out["provider_error"] = err instanceof Error ? err.message : String(err);
+      out["fallback_chain"] = [];
     }
     const presets = getProviderPresets(this.config);
-    out.keys = Object.entries(presets).map(([name, preset]) => ({
+    out["keys"] = Object.entries(presets).map(([name, preset]) => ({
       provider: name, env: preset.envKey ?? null,
       configured: Boolean(preset.envKey && process.env[preset.envKey]),
       connector: Boolean((preset as unknown as { connector?: boolean }).connector),
       needs_key: preset.envKey !== undefined && preset.envKey !== null && name !== "ollama",
     }));
-    out.config = {
-      max_turns: this.config.max_turns ?? null,
+    out["config"] = {
+      max_turns: this.config["max_turns"] ?? null,
       context_window_tokens: this.contextWindowTokens,
       auto_compact_enabled: this.autoCompactEnabled,
       auto_compact_threshold: this.autoCompactThreshold,
-      mcp_enabled: Boolean(this.config.mcp_enabled ?? false),
-      sandbox: (this.config.sandbox as string) || "local",
-      profiles: Object.keys((this.config.profiles as Record<string, unknown>) ?? {}).sort(),
+      mcp_enabled: Boolean(this.config["mcp_enabled"] ?? false),
+      sandbox: (this.config["sandbox"] as string) || "local",
+      profiles: Object.keys((this.config["profiles"] as Record<string, unknown>) ?? {}).sort(),
     };
-    out.mcp_tools = this.mcpManager ? this.mcpManager.toolSchemas.length : 0;
+    out["mcp_tools"] = this.mcpManager ? this.mcpManager.toolSchemas.length : 0;
     // P0-3：桌面页启动时按这里的语言渲染（未设时跟随系统）；本月花费摘要
     // 供状态栏显示（每 15 秒随 loadInfo 刷新）。
-    out.language = typeof this.config.language === "string" ? this.config.language : null;
-    out.budget = this.budgetSummary();
-    out.providers = Object.entries(presets).map(([name, preset]) => ({
+    out["language"] = typeof this.config["language"] === "string" ? this.config["language"] : null;
+    out["budget"] = this.budgetSummary();
+    out["providers"] = Object.entries(presets).map(([name, preset]) => ({
       provider: name, model: preset.defaultModel ?? null, env_key: preset.envKey ?? null,
     }));
-    out.provider_count = Object.keys(presets).length;
-    out.tools = TOOL_SCHEMAS.filter((s) => {
-      const fn = (s as Record<string, unknown>).function as Record<string, unknown> | undefined;
-      return fn && typeof fn.name === "string" && !fn.name.startsWith("poppy_");
+    out["provider_count"] = Object.keys(presets).length;
+    out["tools"] = TOOL_SCHEMAS.filter((s) => {
+      const fn = (s as Record<string, unknown>)["function"] as Record<string, unknown> | undefined;
+      return fn && typeof fn["name"] === "string" && !fn["name"].startsWith("poppy_");
     }).map((s) => {
-      const fn = (s as Record<string, unknown>).function as Record<string, unknown>;
-      return { name: fn.name, description: fn.description ?? "", needs_approval: MUTATING_TOOLS.has(fn.name as string) };
+      const fn = (s as Record<string, unknown>)["function"] as Record<string, unknown>;
+      return { name: fn["name"], description: fn["description"] ?? "", needs_approval: MUTATING_TOOLS.has(fn["name"] as string) };
     });
-    out.tool_count = (out.tools as unknown[]).length;
+    out["tool_count"] = (out["tools"] as unknown[]).length;
     try {
-      out.skills = loadSkills(canonicalSkillDirs(this.workdir, this.home, pluginSkillDirs(this.home)))
+      out["skills"] = loadSkills(canonicalSkillDirs(this.workdir, this.home, pluginSkillDirs(this.home)))
         .map((s) => ({ name: s.name, description: s.description }));
-    } catch { out.skills = []; }
-    out.smart_approvals = { reviewer_enabled: reviewerEnabled(this.config) };
-    out.mcp_cost = { limit_usd: costLimitUsd(this.config), spent_usd: this.mcpCost.totalUsd() };
+    } catch { out["skills"] = []; }
+    out["smart_approvals"] = { reviewer_enabled: reviewerEnabled(this.config) };
+    out["mcp_cost"] = { limit_usd: costLimitUsd(this.config), spent_usd: this.mcpCost.totalUsd() };
     return out;
   }
 
@@ -979,7 +979,7 @@ export class Gateway {
     // 与 Python webui/server 一致：auto/readonly 不启动 MCP 子进程；
     // full 是显式 opt-in。网页端不能批准本地 MCP 进程启动。
     if (this.mode !== "full") return null;
-    if (!this.config.mcp_enabled) return null;
+    if (!this.config["mcp_enabled"]) return null;
     // MCP 服务器进程走网关同一沙箱配置（sandboxSettings 已做 fail-closed
     // 校验）；沙箱不可用时 buildMcpManager 抛错，服务器不启动——与 shell
     // 工具的 fail-closed 口径一致。工作目录是网关工作区。
@@ -1008,7 +1008,7 @@ export class Gateway {
 
   // -- approval (smart approvals 接入点) ----------------------------------
   private async approve(run: SessionRun, tool: string, summary: string, details?: Record<string, unknown>): Promise<ApproveResult> {
-    const command = typeof details?.command === "string" ? details.command : null;
+    const command = typeof details?.["command"] === "string" ? details["command"] : null;
     const decision = await decideSmartApproval({
       tool, summary, command,
       config: this.config,
@@ -1030,7 +1030,7 @@ export class Gateway {
     // ESCALATE → 挂起等人工（评审模型默认关时也走这里，与第 2 阶段二值审批一致）。
     const approvalId = randomBytes(8).toString("hex");
     const canAlways = SESSION_GRANT_TOOLS.has(tool);
-    const rawSuggestion = details?.suggestion;
+    const rawSuggestion = details?.["suggestion"];
     const suggestion = rawSuggestion && typeof rawSuggestion === "object" ? rawSuggestion as RuleSuggestion : null;
     let resolveFn: (v: ApproveResult) => void = () => {};
     const waiter = new Promise<ApproveResult>((resolve) => { resolveFn = resolve; });
@@ -1220,18 +1220,18 @@ export class Gateway {
           auxModels: this.auxModels(),
           // 缺口 24：Repo Map + 子 agent 独立推理档位。
           repoMap: (() => {
-            const rm = (this.config as Record<string, unknown>).repo_map;
+            const rm = (this.config as Record<string, unknown>)["repo_map"];
             if (!rm || typeof rm !== "object") return { enabled: false };
             const o = rm as Record<string, unknown>;
-            return { enabled: o.enabled === true, tokenBudget: typeof o.token_budget === "number" ? o.token_budget : undefined };
+            return { enabled: o["enabled"] === true, tokenBudget: typeof o["token_budget"] === "number" ? o["token_budget"] : undefined };
           })(),
-          delegateReasoningEffort: typeof this.config.delegate_reasoning_effort === "string" ? this.config.delegate_reasoning_effort : null,
+          delegateReasoningEffort: typeof this.config["delegate_reasoning_effort"] === "string" ? this.config["delegate_reasoning_effort"] : null,
           home: this.home,
           // 单技能启停：网关起的 agent 与 CLI 同口径（config.skills.disabled）。
           skillsDisabled: (() => {
-            const sk = (this.config as Record<string, unknown>).skills;
+            const sk = (this.config as Record<string, unknown>)["skills"];
             if (!sk || typeof sk !== "object") return [];
-            const d = (sk as Record<string, unknown>).disabled;
+            const d = (sk as Record<string, unknown>)["disabled"];
             return Array.isArray(d) ? d.filter((x): x is string => typeof x === "string") : [];
           })(),
           // 缺口 30：成本硬顶与单价（与 CLI 同语义；Web UI 入口不再绕过 --max-cost）。
@@ -1620,9 +1620,9 @@ export class Gateway {
     const info = this.info();
     const keys = this.keysView();
     return {
-      needs_setup: !info.credentials,
-      provider: info.provider ?? null, model: info.model ?? null,
-      provider_error: info.provider_error ?? null,
+      needs_setup: !info["credentials"],
+      provider: info["provider"] ?? null, model: info["model"] ?? null,
+      provider_error: info["provider_error"] ?? null,
       ...keys,
     };
   }
@@ -1682,8 +1682,8 @@ export class Gateway {
   /** 设置页的通用 + 上下文开关（真后端：读写 config.json，与命令行共用）。 */
   settingsView(): Record<string, unknown> {
     const cfg = this.config;
-    const toolSearch = (cfg.tool_search && typeof cfg.tool_search === "object") ? cfg.tool_search as Record<string, unknown> : {};
-    const savedMode = typeof cfg.mode === "string" && (cfg.mode === "readonly" || cfg.mode === "auto") ? cfg.mode : "auto";
+    const toolSearch = (cfg["tool_search"] && typeof cfg["tool_search"] === "object") ? cfg["tool_search"] as Record<string, unknown> : {};
+    const savedMode = typeof cfg["mode"] === "string" && (cfg["mode"] === "readonly" || cfg["mode"] === "auto") ? cfg["mode"] : "auto";
     let servers: Record<string, unknown>[] = [];
     try {
       // 第 75 批：同步签名保留，HTTP 路由先预载 mcp 模块；未预载的
@@ -1696,7 +1696,7 @@ export class Gateway {
           if (r) routes.set(r[0], (routes.get(r[0]) ?? 0) + 1);
         }
       }
-      const custom = (cfg.mcp_servers && typeof cfg.mcp_servers === "object") ? Object.keys(cfg.mcp_servers as object) : [];
+      const custom = (cfg["mcp_servers"] && typeof cfg["mcp_servers"] === "object") ? Object.keys(cfg["mcp_servers"] as object) : [];
       servers = Object.values(all).map((srv) => ({
         name: srv.name, command: srv.command.split(/[\\/]/).pop() ?? srv.command,
         preset: !custom.includes(srv.name), connected: routes.has(srv.name), tools: routes.get(srv.name) ?? 0,
@@ -1705,23 +1705,23 @@ export class Gateway {
     return {
       general: {
         default_mode: savedMode, current_mode: this.mode,
-        max_turns: typeof cfg.max_turns === "number" ? cfg.max_turns : 20,
-        reasoning_effort: typeof cfg.reasoning_effort === "string" ? cfg.reasoning_effort : null,
-        language: typeof cfg.language === "string" ? cfg.language : null,
-        update_check_enabled: cfg.update_check_enabled === true,
+        max_turns: typeof cfg["max_turns"] === "number" ? cfg["max_turns"] : 20,
+        reasoning_effort: typeof cfg["reasoning_effort"] === "string" ? cfg["reasoning_effort"] : null,
+        language: typeof cfg["language"] === "string" ? cfg["language"] : null,
+        update_check_enabled: cfg["update_check_enabled"] === true,
       },
       context: {
         auto_compact_enabled: this.autoCompactEnabled,
         auto_compact_threshold: this.autoCompactThreshold,
-        tool_search_enabled: Boolean(toolSearch.enabled),
+        tool_search_enabled: Boolean(toolSearch["enabled"]),
         context_window_tokens: this.contextWindowTokens,
         context_window_source: this.contextWindowSource,
       },
       model: {
-        default_provider: typeof cfg.provider === "string" ? cfg.provider : null,
-        default_model: effectiveModelFor(cfg, typeof cfg.provider === "string" ? cfg.provider : "deepseek"),
+        default_provider: typeof cfg["provider"] === "string" ? cfg["provider"] : null,
+        default_model: effectiveModelFor(cfg, typeof cfg["provider"] === "string" ? cfg["provider"] : "deepseek"),
       },
-      mcp: { enabled: Boolean(cfg.mcp_enabled), active: Boolean(this.mcpManager), mode_allows: this.mode === "full", servers },
+      mcp: { enabled: Boolean(cfg["mcp_enabled"]), active: Boolean(this.mcpManager), mode_allows: this.mode === "full", servers },
       // 本月花费（设置页“通用”分区用）：本月已花、下次重置日（仅记账，无月度上限）。
       budget: this.budgetSummary(),
       paths: { home: this.home, config: configPath(this.home), keys: keysPath(this.home) },
@@ -1732,53 +1732,53 @@ export class Gateway {
   applySettings(body: Record<string, unknown>): Record<string, unknown> {
     const patch: Record<string, unknown> = {};
     if ("default_mode" in body) {
-      const m = String(body.default_mode);
+      const m = String(body["default_mode"]);
       if (m !== "readonly" && m !== "auto") throw new Error("默认模式只能是 readonly 或 auto（完全访问不保存为默认）");
-      patch.mode = m;
+      patch["mode"] = m;
     }
     if ("max_turns" in body) {
-      const n = Number(body.max_turns);
+      const n = Number(body["max_turns"]);
       if (!Number.isInteger(n) || n < 1 || n > 200) throw new Error("max_turns 必须是 1–200 的整数");
-      patch.max_turns = n;
+      patch["max_turns"] = n;
     }
     if ("reasoning_effort" in body) {
-      const v = body.reasoning_effort;
+      const v = body["reasoning_effort"];
       if (v !== null && !["minimal", "low", "medium", "high", "xhigh"].includes(String(v))) throw new Error("reasoning_effort 只允许 minimal|low|medium|high|xhigh 或 null");
-      patch.reasoning_effort = v === null ? null : String(v);
+      patch["reasoning_effort"] = v === null ? null : String(v);
     }
     if ("language" in body) {
-      const v = body.language;
+      const v = body["language"];
       if (v !== null && v !== "zh" && v !== "en") throw new Error("language 只允许 zh、en 或 null（跟随系统）");
-      patch.language = v;
+      patch["language"] = v;
     }
     if ("auto_compact_enabled" in body) {
-      if (typeof body.auto_compact_enabled !== "boolean") throw new Error("auto_compact_enabled 必须是 true/false");
-      patch.auto_compact_enabled = body.auto_compact_enabled;
+      if (typeof body["auto_compact_enabled"] !== "boolean") throw new Error("auto_compact_enabled 必须是 true/false");
+      patch["auto_compact_enabled"] = body["auto_compact_enabled"];
     }
     if ("auto_compact_threshold" in body) {
-      patch.auto_compact_threshold = validateAutoCompactThreshold(Number(body.auto_compact_threshold));
+      patch["auto_compact_threshold"] = validateAutoCompactThreshold(Number(body["auto_compact_threshold"]));
     }
     if ("tool_search_enabled" in body) {
-      if (typeof body.tool_search_enabled !== "boolean") throw new Error("tool_search_enabled 必须是 true/false");
-      const cur = (this.config.tool_search && typeof this.config.tool_search === "object") ? this.config.tool_search as Record<string, unknown> : {};
-      patch.tool_search = { top_k: 12, ...cur, enabled: body.tool_search_enabled };
+      if (typeof body["tool_search_enabled"] !== "boolean") throw new Error("tool_search_enabled 必须是 true/false");
+      const cur = (this.config["tool_search"] && typeof this.config["tool_search"] === "object") ? this.config["tool_search"] as Record<string, unknown> : {};
+      patch["tool_search"] = { top_k: 12, ...cur, enabled: body["tool_search_enabled"] };
     }
     if ("mcp_enabled" in body) {
-      if (typeof body.mcp_enabled !== "boolean") throw new Error("mcp_enabled 必须是 true/false");
-      patch.mcp_enabled = body.mcp_enabled;
+      if (typeof body["mcp_enabled"] !== "boolean") throw new Error("mcp_enabled 必须是 true/false");
+      patch["mcp_enabled"] = body["mcp_enabled"];
     }
     if ("update_check_enabled" in body) {
       // 更新检查 opt-in：默认关闭；只有显式 true 时 `nyra update-check` 才联网。
-      if (typeof body.update_check_enabled !== "boolean") throw new Error("update_check_enabled 必须是 true/false");
-      patch.update_check_enabled = body.update_check_enabled;
+      if (typeof body["update_check_enabled"] !== "boolean") throw new Error("update_check_enabled 必须是 true/false");
+      patch["update_check_enabled"] = body["update_check_enabled"];
     }
     if ("default_provider" in body) {
-      const name = String(body.default_provider);
+      const name = String(body["default_provider"]);
       const presets = getProviderPresets(this.config);
       if (!presets[name]) throw new Error(`未知的 provider：${name}`);
-      patch.provider = name;
-      const model = typeof body.default_model === "string" && body.default_model.trim() ? body.default_model.trim().slice(0, 180) : presets[name].defaultModel ?? null;
-      patch.model = model;
+      patch["provider"] = name;
+      const model = typeof body["default_model"] === "string" && body["default_model"].trim() ? body["default_model"].trim().slice(0, 180) : presets[name].defaultModel ?? null;
+      patch["model"] = model;
     }
     const unknown = Object.keys(body).filter((k) => ![
       "default_mode", "max_turns", "reasoning_effort", "language", "auto_compact_enabled", "auto_compact_threshold",
@@ -1789,10 +1789,10 @@ export class Gateway {
     if (!Object.keys(patch).length) throw new Error("没有要保存的设置");
     saveConfig(this.home, patch);
     Object.assign(this.config, patch);
-    if ("auto_compact_enabled" in patch) this.autoCompactEnabled = Boolean(patch.auto_compact_enabled);
-    if ("auto_compact_threshold" in patch) this.autoCompactThreshold = patch.auto_compact_threshold as number;
+    if ("auto_compact_enabled" in patch) this.autoCompactEnabled = Boolean(patch["auto_compact_enabled"]);
+    if ("auto_compact_threshold" in patch) this.autoCompactThreshold = patch["auto_compact_threshold"] as number;
     if ("provider" in patch) {
-      try { this.setProvider(String(patch.provider), (patch.model as string | null) ?? null); } catch { /* 默认值已保存；当前运行沿用原 provider */ }
+      try { this.setProvider(String(patch["provider"]), (patch["model"] as string | null) ?? null); } catch { /* 默认值已保存；当前运行沿用原 provider */ }
     }
     return this.settingsView();
   }
@@ -1828,7 +1828,7 @@ export class Gateway {
     // 第 54 批：conversations.db 保留期机主 opt-in——设了
     // NYRA_LIMIT_CONVERSATION_DAYS 才在启动时 prune（删历史是机主
     // 决策，默认不删；prune 此前已实现但全仓无调用方）。
-    const convDays = process.env.NYRA_LIMIT_CONVERSATION_DAYS;
+    const convDays = process.env["NYRA_LIMIT_CONVERSATION_DAYS"];
     if (convDays !== undefined && /^\d+$/.test(convDays.trim())) {
       try { this.store.prune(Number(convDays.trim())); } catch { /* 清理失败不拦启动 */ }
     }
@@ -2242,7 +2242,7 @@ export class Gateway {
       // mcp.ts mcpServerConfig 同口径（config.mcp_server.enabled 严格
       // === true）做载入门；鉴权通过、真处理前再动态载入并以
       // mcpServerConfig 权威复核，口径漂移时仍 fail-closed 回 404。
-      const mcpServerRaw = this.config.mcp_server as { enabled?: unknown } | undefined;
+      const mcpServerRaw = this.config["mcp_server"] as { enabled?: unknown } | undefined;
       if (mcpServerRaw?.enabled !== true) { this.sendError(res, 404, "未找到"); return; }
       const who = await this.apiAuth(req);
       let grantCaller: string | null = null;
@@ -2301,13 +2301,13 @@ export class Gateway {
       const whoRec = who && typeof who === "object" ? who : {};
       const callerKey = grantCaller ?? (isOwner
         ? "owner"
-        : `device:${typeof whoRec.id === "string" && whoRec.id ? whoRec.id : "unknown"}`);
+        : `device:${typeof whoRec["id"] === "string" && whoRec["id"] ? whoRec["id"] : "unknown"}`);
       const concurrencyLimit = isOwner ? this.mcpOwnerConcurrency : this.mcpDeviceConcurrency;
       if ((this.mcpInFlight.get(callerKey) ?? 0) >= concurrencyLimit) {
         this.sendTooMany(res, `MCP 并发调用已满：${callerKey} 最多同时 ${concurrencyLimit} 个（${isOwner ? "NYRA_LIMIT_MCP_OWNER_CONCURRENCY" : "NYRA_LIMIT_MCP_DEVICE_CONCURRENCY"}）`);
         return;
       }
-      if (body.method === "tools/call") {
+      if (body["method"] === "tools/call") {
         const limiter = isOwner ? this.mcpOwnerLimiter : this.mcpDeviceLimiter;
         if (!limiter.tryAcquire(callerKey, Date.now())) {
           const perMin = isOwner ? this.mcpOwnerPerMin : this.mcpDevicePerMin;
@@ -2362,7 +2362,7 @@ export class Gateway {
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
       try {
-        const device = this.devices.redeem(String(body.code ?? ""), String(body.name ?? ""));
+        const device = this.devices.redeem(String(body["code"] ?? ""), String(body["name"] ?? ""));
         this.sendJson(res, 200, device);
       } catch (err) {
         if (err instanceof PairingError) this.sendError(res, 401, err.message);
@@ -2382,9 +2382,9 @@ export class Gateway {
       const { assertValidPairingPublicKey, encryptTokenForPeer, PairingCryptoError } = await import("./pairingCrypto.ts");
       try {
         // 先验公钥再兑换：公钥非法不能烧掉一次性配对码。
-        assertValidPairingPublicKey(String(body.public_key ?? ""));
-        const device = this.devices.redeem(String(body.code ?? ""), String(body.name ?? ""));
-        const envelope = encryptTokenForPeer(device.token, String(body.public_key ?? ""));
+        assertValidPairingPublicKey(String(body["public_key"] ?? ""));
+        const device = this.devices.redeem(String(body["code"] ?? ""), String(body["name"] ?? ""));
+        const envelope = encryptTokenForPeer(device.token, String(body["public_key"] ?? ""));
         this.sendJson(res, 200, { id: device.id, name: device.name, envelope });
       } catch (err) {
         if (err instanceof PairingError) this.sendError(res, 401, err.message);
@@ -2403,7 +2403,7 @@ export class Gateway {
       if (!token) {
         try {
           const body = await this.readBody(req);
-          token = String(body.token ?? "");
+          token = String(body["token"] ?? "");
         } catch { /* body 不是 JSON 时按无 token 处理 */ }
       }
       if (!token) { this.sendError(res, 400, "缺少 token"); return; }
@@ -2699,7 +2699,7 @@ export class Gateway {
       if (!ref) { this.sendError(res, 400, "客户端身份无效"); return; }
       let body: Record<string, unknown> = {};
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
-      const surface = body.surface === undefined ? undefined : body.surface;
+      const surface = body["surface"] === undefined ? undefined : body["surface"];
       if (surface !== undefined && !isPresenceSurface(surface)) { this.sendError(res, 400, "surface 只允许 desktop|mobile|web"); return; }
       const out = recordPresenceHeartbeat(this.home, { client: ref.client, kind: ref.kind, surface: surface as PresenceSurface | undefined, source: "heartbeat" });
       if (!out.ok) { this.sendError(res, 500, "心跳没写上"); return; }
@@ -2807,9 +2807,9 @@ export class Gateway {
         }
         if (method === "POST" && !threadId) {
           const body = await this.readBody(req);
-          const title = typeof body.title === "string" ? body.title : "";
-          const state = body.state !== undefined && body.state !== null
-            ? (body.state as Record<string, unknown>) : undefined;
+          const title = typeof body["title"] === "string" ? body["title"] : "";
+          const state = body["state"] !== undefined && body["state"] !== null
+            ? (body["state"] as Record<string, unknown>) : undefined;
           const t = createThread(this.home, title, state ? { state } : undefined);
           this.sendJson(res, 201, { thread: t });
           return;
@@ -2824,11 +2824,11 @@ export class Gateway {
           const body = await this.readBody(req);
           // 第 46 批：keep 须是有限整数（null/字符串/小数不再强转，
           // 尤其 null→0 会把历史清空）；范围仍由 pruneThread 判。
-          if (body.keep !== undefined && (typeof body.keep !== "number" || !Number.isInteger(body.keep))) {
+          if (body["keep"] !== undefined && (typeof body["keep"] !== "number" || !Number.isInteger(body["keep"]))) {
             this.sendError(res, 400, "keep 须是整数（保留条数）");
             return;
           }
-          const keep = body.keep === undefined ? 50 : body.keep;
+          const keep = body["keep"] === undefined ? 50 : body["keep"];
           this.sendJson(res, 200, pruneThread(this.home, threadId, keep));
           return;
         }
@@ -2838,7 +2838,7 @@ export class Gateway {
         }
         if (method === "PUT" && action === "state") {
           const body = await this.readBody(req);
-          const patch = (body.patch ?? {}) as Record<string, unknown>;
+          const patch = (body["patch"] ?? {}) as Record<string, unknown>;
           this.sendJson(res, 200, { state: updateThreadState(this.home, threadId, patch) });
           return;
         }
@@ -2959,8 +2959,8 @@ export class Gateway {
         usage: this.budgetSummary(),
         wallet: { available: false, note: "coming-soon" },
         apps: {
-          mcp: (settings.mcp as Record<string, unknown> | undefined)?.servers ?? [],
-          mcp_enabled: (settings.mcp as Record<string, unknown> | undefined)?.enabled ?? false,
+          mcp: (settings["mcp"] as Record<string, unknown> | undefined)?.["servers"] ?? [],
+          mcp_enabled: (settings["mcp"] as Record<string, unknown> | undefined)?.["enabled"] ?? false,
           connectors: [{ id: "gmail", name: "Gmail", enabled: gmail.enabled, configured: gmail.configured }],
         },
         mail: {
@@ -2971,11 +2971,11 @@ export class Gateway {
           loopNote: "Gmail 收发闭环仍在排查，未通",
         },
         phone: { available: false, note: "coming-soon" },
-        skills: { count: Array.isArray(info.skills) ? info.skills.length : 0 },
+        skills: { count: Array.isArray(info["skills"]) ? info["skills"].length : 0 },
         computer: {
-          version: info.version ?? null,
-          platform: info.platform ?? null,
-          mode: info.mode ?? null,
+          version: info["version"] ?? null,
+          platform: info["platform"] ?? null,
+          mode: info["mode"] ?? null,
           devices,
           lan: Boolean(this.pairOrigin),
           cloud: { available: false, note: "cloud-not-deployed" },
@@ -3022,20 +3022,20 @@ export class Gateway {
     if (method === "DELETE" && path === "/api/memory") {
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
-      const scope = String(body.scope ?? "global");
-      const room = typeof body.room === "string" ? body.room : null;
-      const bot = typeof body.bot === "string" ? body.bot : null;
+      const scope = String(body["scope"] ?? "global");
+      const room = typeof body["room"] === "string" ? body["room"] : null;
+      const bot = typeof body["bot"] === "string" ? body["bot"] : null;
       // 第 46 批：ids 须是字符串数组且最多 500 条（非字符串元素不再
       // String() 强转成 id 去删）。
-      if (body.ids !== undefined &&
-        (!Array.isArray(body.ids) || body.ids.length > 500 || body.ids.some((v) => typeof v !== "string"))) {
+      if (body["ids"] !== undefined &&
+        (!Array.isArray(body["ids"]) || body["ids"].length > 500 || body["ids"].some((v) => typeof v !== "string"))) {
         this.sendError(res, 400, "ids 须是字符串数组（最多 500 条）");
         return;
       }
-      const ids = Array.isArray(body.ids)
-        ? (body.ids as string[]).filter(Boolean)
+      const ids = Array.isArray(body["ids"])
+        ? (body["ids"] as string[]).filter(Boolean)
         : undefined;
-      const sessionId = typeof body.session_id === "string" && body.session_id ? body.session_id : undefined;
+      const sessionId = typeof body["session_id"] === "string" && body["session_id"] ? body["session_id"] : undefined;
       if ((!ids || !ids.length) && !sessionId) { this.sendError(res, 400, "须指定 ids（记忆 id 列表）或 session_id（来源会话）之一"); return; }
       const running = new Set(
         [...this.runs.values()].filter((r) => r.status === "running").map((r) => r.sessionId),
@@ -3047,7 +3047,7 @@ export class Gateway {
           ids,
           session_id: sessionId,
           activeSessionIds: running,
-          revision: typeof body.revision === "string" ? body.revision : undefined,
+          revision: typeof body["revision"] === "string" ? body["revision"] : undefined,
         });
         // 删除本身进证据链：删了什么、删后数量（网关侧无审批卡，批准方记 token 持有人）。
         try {
@@ -3091,7 +3091,7 @@ export class Gateway {
       if (path === "/api/mobile/invites") {
         const { createInvite, inviteQuota, InviteError } = await import("./invites.ts");
         try {
-          const note = typeof body.note === "string" ? body.note : "";
+          const note = typeof body["note"] === "string" ? body["note"] : "";
           const rec = createInvite(this.home, note);
           const quota = inviteQuota(this.home);
           this.sendJson(res, 201, { invite: rec, total: quota.total, used: quota.used, remaining: quota.remaining, cloudReady: false });
@@ -3113,11 +3113,11 @@ export class Gateway {
         return;
       }
       if (path === "/api/mobile/bot-mode") {
-        if (typeof body.enabled !== "boolean") {
+        if (typeof body["enabled"] !== "boolean") {
           this.sendError(res, 400, "enabled 必须是 true/false");
           return;
         }
-        const state = setBotMode(this.home, body.enabled);
+        const state = setBotMode(this.home, body["enabled"]);
         this.sendJson(res, 200, { enabled: state.enabled });
         return;
       }
@@ -3137,13 +3137,13 @@ export class Gateway {
       }
       if (path === "/api/keys" || path === "/api/keys/test" || path === "/api/keys/remove" || path === "/api/settings") {
         if (!isOwner) { this.sendError(res, 403, path === "/api/settings" ? "设置只能在电脑上修改" : "API Key 只能在电脑上管理"); return; }
-        const provider = String(body.provider ?? "").trim();
+        const provider = String(body["provider"] ?? "").trim();
         try {
           if (path === "/api/settings") { await loadMcpModule().catch(() => null); this.sendJson(res, 200, this.applySettings(body)); return; }
           if (!provider) { this.sendError(res, 400, "请指定 provider"); return; }
-          if (path === "/api/keys") { this.sendJson(res, 200, this.saveKey(provider, body.key)); return; }
+          if (path === "/api/keys") { this.sendJson(res, 200, this.saveKey(provider, body["key"])); return; }
           if (path === "/api/keys/remove") { this.sendJson(res, 200, { ok: this.deleteKey(provider) }); return; }
-          this.sendJson(res, 200, await this.testKey(provider, body.key, typeof body.model === "string" ? body.model : null));
+          this.sendJson(res, 200, await this.testKey(provider, body["key"], typeof body["model"] === "string" ? body["model"] : null));
         } catch (err) {
           this.sendError(res, 400, err instanceof Error ? err.message : String(err));
         }
@@ -3162,10 +3162,10 @@ export class Gateway {
         try {
           const result = memorySave(
             this.home,
-            String(body.scope ?? "global"),
-            typeof body.room === "string" ? body.room : null,
-            typeof body.bot === "string" ? body.bot : null,
-            String(body.revision ?? ""), String(body.content ?? ""),
+            String(body["scope"] ?? "global"),
+            typeof body["room"] === "string" ? body["room"] : null,
+            typeof body["bot"] === "string" ? body["bot"] : null,
+            String(body["revision"] ?? ""), String(body["content"] ?? ""),
           );
           this.sendJson(res, 200, result);
         } catch (err) {
@@ -3176,18 +3176,18 @@ export class Gateway {
       }
       if (path === "/api/sessions") { this.sendJson(res, 201, { id: this.newSession() }); return; }
       if (path === "/api/provider") {
-        const name = String(body.provider ?? "").trim();
+        const name = String(body["provider"] ?? "").trim();
         if (!name) { this.sendError(res, 400, "请指定 provider"); return; }
         try {
-          const switched = this.setProvider(name, typeof body.model === "string" ? body.model.trim() || null : null);
+          const switched = this.setProvider(name, typeof body["model"] === "string" ? body["model"].trim() || null : null);
           this.sendJson(res, 200, switched);
         } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
         return;
       }
       if (method === "POST" && path === "/api/mode/confirm") {
         if (!isOwner) { this.sendError(res, 403, "只能在电脑上确认完全模式请求"); return; }
-        const requestId = String(body.request_id ?? "");
-        const approve = body.approve === true;
+        const requestId = String(body["request_id"] ?? "");
+        const approve = body["approve"] === true;
         const decision = this.fullModeRequests.decide(requestId, approve);
         if (decision === null) { this.sendError(res, 404, "请求不存在或已过期"); return; }
         if (!decision) { this.sendJson(res, 200, { rejected: true }); return; }
@@ -3205,10 +3205,10 @@ export class Gateway {
         // 非机主请求 full 只记一笔待确认请求（202），模式不动；机主在电脑上
         // 用 `nyra gw mode-confirm <id>` 批了才生效。手机发来的 confirm 标记
         // 不再采信（手机自己断言的不算确认）。已经是 full 时直接回 200。
-        if (!isOwner && String(body.mode ?? "") === "full") {
+        if (!isOwner && String(body["mode"] ?? "") === "full") {
           if (this.mode === "full") { this.sendJson(res, 200, { mode: "full" }); return; }
-          const deviceName = typeof who === "object" && who !== null && typeof (who as Record<string, unknown>).name === "string"
-            ? String((who as Record<string, unknown>).name) : "手机";
+          const deviceName = typeof who === "object" && who !== null && typeof (who as Record<string, unknown>)["name"] === "string"
+            ? String((who as Record<string, unknown>)["name"]) : "手机";
           const req = this.fullModeRequests.request(deviceName);
           this.sendJson(res, 202, {
             pending: true,
@@ -3219,7 +3219,7 @@ export class Gateway {
           return;
         }
         try {
-          const mode = this.setMode(String(body.mode ?? ""));
+          const mode = this.setMode(String(body["mode"] ?? ""));
           this.sendJson(res, 200, { mode });
         } catch (err) {
           if (err instanceof Error && err.message.includes("正在执行")) this.sendError(res, 409, err.message);
@@ -3230,7 +3230,7 @@ export class Gateway {
       if (path === "/api/schedule") {
         try {
           await loadSchedulerModule();
-          const result = this.scheduleAction(String(body.action ?? ""), String(body.name ?? ""));
+          const result = this.scheduleAction(String(body["action"] ?? ""), String(body["name"] ?? ""));
           this.sendJson(res, 200, result);
         } catch (err) {
           const status = (err as { status?: number }).status ?? 400;
@@ -3241,14 +3241,14 @@ export class Gateway {
       if (path === "/api/mcp/call") {
         // 第 46 批：tool 须是字符串、arguments 给了就须是对象
         // （非对象不再静默变 {} 拿空参数去调工具）。
-        if (typeof body.tool !== "string" || !body.tool) { this.sendError(res, 400, "请指定 MCP 工具"); return; }
-        if (body.arguments !== undefined &&
-          (typeof body.arguments !== "object" || body.arguments === null || Array.isArray(body.arguments))) {
+        if (typeof body["tool"] !== "string" || !body["tool"]) { this.sendError(res, 400, "请指定 MCP 工具"); return; }
+        if (body["arguments"] !== undefined &&
+          (typeof body["arguments"] !== "object" || body["arguments"] === null || Array.isArray(body["arguments"]))) {
           this.sendError(res, 400, "arguments 须是对象");
           return;
         }
-        const tool = body.tool;
-        const args = (body.arguments ?? {}) as Record<string, unknown>;
+        const tool = body["tool"];
+        const args = (body["arguments"] ?? {}) as Record<string, unknown>;
         try {
           const result = await this.mcpCall(tool, args);
           this.sendJson(res, 200, result);
@@ -3257,8 +3257,8 @@ export class Gateway {
       }
       if (path === "/api/groups") {
         try {
-          const bots = (body.bots as BotConfig[] | null | undefined) ?? null;
-          const room = this.groups.create(String(body.id ?? ""), String(body.name ?? ""), bots);
+          const bots = (body["bots"] as BotConfig[] | null | undefined) ?? null;
+          const room = this.groups.create(String(body["id"] ?? ""), String(body["name"] ?? ""), bots);
           this.sendJson(res, 201, room);
         } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
         return;
@@ -3266,17 +3266,17 @@ export class Gateway {
       const groupMsgMatch = /^\/api\/groups\/([a-z][a-z0-9_-]{0,31})\/messages$/.exec(path);
       if (groupMsgMatch) {
         try {
-          const rounds = body.rounds === undefined ? 1 : Number(body.rounds);
-          if (body.async === true) {
+          const rounds = body["rounds"] === undefined ? 1 : Number(body["rounds"]);
+          if (body["async"] === true) {
             // 手机群聊页：不等成员回答完，立刻回 202；回答逐条进群事件流（GET /api/groups/:id/events）。
             this.groups.get(groupMsgMatch[1]!);
-            this.sendGroupAsync(groupMsgMatch[1]!, String(body.text ?? ""), rounds);
+            this.sendGroupAsync(groupMsgMatch[1]!, String(body["text"] ?? ""), rounds);
             // H1：群聊回合也记客户端（202 接受时记，回答是异步跑的）。
             await this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
             this.sendJson(res, 202, { room: groupMsgMatch[1], accepted: true });
             return;
           }
-          const result = await this.groups.send(groupMsgMatch[1]!, String(body.text ?? ""), rounds);
+          const result = await this.groups.send(groupMsgMatch[1]!, String(body["text"] ?? ""), rounds);
           // H1：群聊回合记客户端。
           await this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
           this.sendJson(res, 200, result);
@@ -3287,8 +3287,8 @@ export class Gateway {
       if (sendMatch) {
         const sid = this.validSid(sendMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
-        if (typeof body.text !== "string") { this.sendError(res, 400, "消息须是文本"); return; }
-        const text = body.text.trim();
+        if (typeof body["text"] !== "string") { this.sendError(res, 400, "消息须是文本"); return; }
+        const text = body["text"].trim();
         if (!text) { this.sendError(res, 400, "消息不能为空"); return; }
         if (text.length > MAX_GATEWAY_TEXT_CHARS) { this.sendError(res, 400, `消息最多 ${MAX_GATEWAY_TEXT_CHARS} 字`); return; }
         try {
@@ -3314,8 +3314,8 @@ export class Gateway {
       if (planMatch) {
         const sid = this.validSid(planMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
-        if (typeof body.text !== "string") { this.sendError(res, 400, "任务须是文本"); return; }
-        const text = body.text.trim();
+        if (typeof body["text"] !== "string") { this.sendError(res, 400, "任务须是文本"); return; }
+        const text = body["text"].trim();
         if (!text) { this.sendError(res, 400, "任务不能为空"); return; }
         if (text.length > MAX_GATEWAY_TEXT_CHARS) { this.sendError(res, 400, `任务最多 ${MAX_GATEWAY_TEXT_CHARS} 字`); return; }
         try {
@@ -3328,7 +3328,7 @@ export class Gateway {
       if (execMatch) {
         const sid = this.validSid(execMatch[1]!);
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
-        const digest = String(body.sha256 ?? "");
+        const digest = String(body["sha256"] ?? "");
         if (!SHA256_RE.test(digest)) { this.sendError(res, 400, "需要完整的 64 位 SHA-256 计划校验值"); return; }
         try {
           const run = await this.executePlan(sid, digest, who === "account" ? "background" : "owner");
@@ -3345,12 +3345,12 @@ export class Gateway {
         if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
         const run = this.getRun(sid, false);
         if (run && run.status === "running") { this.sendError(res, 409, "会话正在执行，先停下再回退"); return; }
-        const messageId = Number(body.message_id);
-        const action = String(body.action ?? "") as RewindAction;
+        const messageId = Number(body["message_id"]);
+        const action = String(body["action"] ?? "") as RewindAction;
         if (!Number.isInteger(messageId) || messageId <= 0) { this.sendError(res, 400, "message_id 无效"); return; }
         if (!["truncate", "edit", "fork"].includes(action)) { this.sendError(res, 400, "未知的回退操作"); return; }
         try {
-          const result = this.rewindSession(sid, messageId, action, typeof body.text === "string" ? body.text : null);
+          const result = this.rewindSession(sid, messageId, action, typeof body["text"] === "string" ? body["text"] : null);
           this.sendJson(res, 200, result);
         } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
         return;
@@ -3359,10 +3359,10 @@ export class Gateway {
       if (decideMatch) {
         // 第 46 批：approve/always 严格 boolean（与 review decide
         // 同口径）；"false" 字符串强转成批准是审计实证的洞。
-        if (typeof body.approve !== "boolean") { this.sendError(res, 400, "decide 需要 approve（true/false）"); return; }
-        if (body.always !== undefined && typeof body.always !== "boolean") { this.sendError(res, 400, "always 须是 true/false"); return; }
+        if (typeof body["approve"] !== "boolean") { this.sendError(res, 400, "decide 需要 approve（true/false）"); return; }
+        if (body["always"] !== undefined && typeof body["always"] !== "boolean") { this.sendError(res, 400, "always 须是 true/false"); return; }
         try {
-          const ok = this.decide(decideMatch[1]!, body.approve, body.always ?? false, { scope: body.scope, feedback: body.feedback });
+          const ok = this.decide(decideMatch[1]!, body["approve"], body["always"] ?? false, { scope: body["scope"], feedback: body["feedback"] });
           if (!ok) { this.sendError(res, 404, "审批已失效"); return; }
           this.sendJson(res, 200, { ok: true });
         } catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
@@ -3390,13 +3390,13 @@ export class Gateway {
           const acct = await this.accountFromSession(req);
           by = `account:${acct?.email ?? acct?.id ?? "unknown"}`;
         } else {
-          by = `device:${String((who as Record<string, unknown>).name ?? (who as Record<string, unknown>).id ?? "unknown")}`;
+          by = `device:${String((who as Record<string, unknown>)["name"] ?? (who as Record<string, unknown>)["id"] ?? "unknown")}`;
         }
         try {
           if (action === "decide") {
-            if (typeof body.approve !== "boolean") { this.sendError(res, 400, "decide 需要 approve（true/false）"); return; }
-            const { item } = decideReviewItem(this.home, reviewId, body.approve ? "approved" : "rejected", {
-              by, note: typeof body.note === "string" ? body.note : null,
+            if (typeof body["approve"] !== "boolean") { this.sendError(res, 400, "decide 需要 approve（true/false）"); return; }
+            const { item } = decideReviewItem(this.home, reviewId, body["approve"] ? "approved" : "rejected", {
+              by, note: typeof body["note"] === "string" ? body["note"] : null,
             });
             this.sendJson(res, 200, { ok: true, item });
           } else if (action === "apply") {
@@ -3463,8 +3463,8 @@ export class Gateway {
     if (!meta) return null;
     const run = this.getRun(sid, false);
     const msgs = this.sessionMessages(sid);
-    const last = [...msgs].reverse().find((m) => m.role === "assistant" && typeof m.content === "string" && m.content);
-    return { run_id: sid, ...meta, status: run?.status ?? "idle", error: run?.error ?? "", output: run?.status === "done" && last ? String(last.content) : null };
+    const last = [...msgs].reverse().find((m) => m["role"] === "assistant" && typeof m["content"] === "string" && m["content"]);
+    return { run_id: sid, ...meta, status: run?.status ?? "idle", error: run?.error ?? "", output: run?.status === "done" && last ? String(last["content"]) : null };
   }
 
   /** 团队 / 总指挥 / 群事件路由（鉴权之后调用）；处理了返回 true。 */
@@ -3518,16 +3518,16 @@ export class Gateway {
       if (method === "POST" && teamMatch[2]) {
         let body: Record<string, unknown>;
         try { body = await this.readBody(req); } catch (err) { fail(err); return true; }
-        if (typeof body.task !== "string" || !body.task.trim()) {
+        if (typeof body["task"] !== "string" || !body["task"].trim()) {
           this.sendError(res, 400, "任务须是文本且不能为空");
           return true;
         }
-        if (body.task.length > MAX_GATEWAY_TEXT_CHARS) {
+        if (body["task"].length > MAX_GATEWAY_TEXT_CHARS) {
           this.sendError(res, 400, `任务最多 ${MAX_GATEWAY_TEXT_CHARS} 字`);
           return true;
         }
         try {
-          const out = await this.dispatchTeam(idOrName, body.task, who === "account" ? "background" : "owner");
+          const out = await this.dispatchTeam(idOrName, body["task"], who === "account" ? "background" : "owner");
           this.sendJson(res, 202, out);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -3551,7 +3551,7 @@ export class Gateway {
     if (method === "POST" && path === "/api/chief/proposals") {
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { fail(err); return true; }
-      try { this.sendJson(res, 200, proposeChiefGroup(this.home, body.task, { team: typeof body.team === "string" ? body.team : null })); }
+      try { this.sendJson(res, 200, proposeChiefGroup(this.home, body["task"], { team: typeof body["team"] === "string" ? body["team"] : null })); }
       catch (err) { fail(err); }
       return true;
     }
@@ -3560,10 +3560,10 @@ export class Gateway {
       try { body = await this.readBody(req); } catch (err) { fail(err); return true; }
       try {
         const { run, room } = createChiefGroup(this.home, this.groups, {
-          task: body.task, members: body.members, title: body.title,
-          team: typeof body.team === "string" ? body.team : null,
+          task: body["task"], members: body["members"], title: body["title"],
+          team: typeof body["team"] === "string" ? body["team"] : null,
         });
-        if (body.start !== false) this.startChiefRun(run.id, run.room_id);
+        if (body["start"] !== false) this.startChiefRun(run.id, run.room_id);
         this.sendJson(res, 201, { run, room: { id: room.id, name: room.name } });
       } catch (err) { fail(err, err instanceof ChiefError ? 400 : 400); }
       return true;

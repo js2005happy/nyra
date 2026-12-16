@@ -35,6 +35,9 @@ import { AgentGateBusyError, type GateClass } from "./agentGate.ts";
 import { withFileLock } from "./fileLock.ts";
 import { resolvePricing } from "./cost.ts";
 import { answerUsageFromError, answerUsageFromSummary, recordAnswerUsage, type McpAnswerUsage } from "./mcpAnswerUsage.ts";
+// 第 79 批：对外 MCP 只读工具集的单一真相在叶模块 mcpReadTools.ts
+// （零依赖、不成环）；本文件只读定义按 McpReadTool 标注编译期绑定。
+import { MCP_READ_TOOLS, type McpReadTool } from "./mcpReadTools.ts";
 
 export const LATEST_PROTOCOL_VERSION = "2026-07-28";
 export const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"];
@@ -1474,18 +1477,44 @@ export function mcpServerConfig(config: Record<string, unknown>): McpServerConfi
 /** 对外 MCP 服务的写操作对应的虚拟敏感动作（与 DEFAULT_REVIEWED_TOOLS 同名）。 */
 export type McpServerWriteAction = "mcp_server_add_memory" | "mcp_server_forget_session" | "mcp_server_dispatch_task";
 
-/** 对外 MCP 服务的工具定义（write=true 的只在 allow_writes 开启时出现）。 */
-export interface McpServerToolDef {
-  name: string;
+/**
+ * 对外 MCP 服务的工具定义（write=true 的只在 allow_writes 开启时
+ * 出现）。第 79 批编译期绑定（78 批登记根治）：只读/写拆判别
+ * 联合——只读定义的 name 只能是叶模块 mcpReadTools.ts 登记的
+ * McpReadTool（write:false、action:null），写定义 name 不受叶表
+ * 约束（write:true、审查动作必给）。在下面新增只读工具而漏登记
+ * 叶表、把只读工具改名、或从叶表删登记，name 字面量都对不上
+ * McpReadTool，tsc 直接报错；反方向（删只读定义、重复登记、
+ * 换序、把只读翻成写）由定义表后的穷尽断言罩住。grant 的
+ * fail-closed 语义不变：没登记叶表的工具 grant 永远调不到，
+ * 编译期绑定只是把发现时机从运行时守卫提前到 tsc。
+ */
+interface McpServerToolDefBase {
   description: string;
   inputSchema: Record<string, unknown>;
-  /** 写操作（须 allow_writes + 审查层放行）。 */
-  write: boolean;
-  /** 审查层用的虚拟动作名（写操作才有）。 */
-  action: McpServerWriteAction | null;
 }
 
-export const MCP_SERVER_TOOLS: McpServerToolDef[] = [
+/** 只读工具定义：name 须已登记叶模块只读集（grant scope 由此派生）。 */
+export interface McpServerReadToolDef extends McpServerToolDefBase {
+  name: McpReadTool;
+  write: false;
+  action: null;
+}
+
+/** 写工具定义：不进叶表、不受 grant 只读 scope 约束，审查动作必给。 */
+export interface McpServerWriteToolDef extends McpServerToolDefBase {
+  name: string;
+  write: true;
+  /** 审查层用的虚拟动作名。 */
+  action: McpServerWriteAction;
+}
+
+export type McpServerToolDef = McpServerReadToolDef | McpServerWriteToolDef;
+
+// 定义表先以字面量元组形态写（as const 保住 name/write 字面量、
+// satisfies 逐项对判别联合校验），穷尽断言过后再以既有
+// McpServerToolDef[] 形态导出，消费方类型与运行时值都不变。
+const MCP_SERVER_TOOL_DEFS = [
   {
     name: "search_memory",
     description: "BM25 检索 Nyra 的长期记忆（只读）。参数：query（必填），limit（默认 5，最多 20）。",
@@ -1522,7 +1551,27 @@ export const MCP_SERVER_TOOLS: McpServerToolDef[] = [
     inputSchema: { type: "object", properties: { task: { type: "string", maxLength: 8000 }, mode: { type: "string", enum: ["readonly", "auto"] } }, required: ["task"] },
     write: true, action: "mcp_server_dispatch_task",
   },
-];
+] as const satisfies readonly McpServerToolDef[];
+
+// 穷尽断言：定义表里 write:false 的 name 按出现序组成的元组必须
+// 与叶表 MCP_READ_TOOLS 逐项同序相等。删只读定义、重复登记、
+// 换序、只读翻写都会让左边元组对不上，McpTypeEqual 收成 never、
+// 赋值报错；新增写工具不进左边元组，不受影响。
+type McpServerReadToolNames<T extends readonly unknown[]> =
+  T extends readonly [infer Head, ...infer Rest]
+    ? Head extends { write: false; name: infer Name }
+      ? [Name, ...McpServerReadToolNames<Rest>]
+      : McpServerReadToolNames<Rest>
+    : [];
+type McpTypeEqual<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : never;
+const assertMcpReadToolsExhaustive: McpTypeEqual<
+  McpServerReadToolNames<typeof MCP_SERVER_TOOL_DEFS>,
+  [...typeof MCP_READ_TOOLS]
+> = true;
+void assertMcpReadToolsExhaustive;
+
+export const MCP_SERVER_TOOLS: McpServerToolDef[] = [...MCP_SERVER_TOOL_DEFS];
 
 /**
  * 对外 MCP 服务的写操作审查门（与 reviewMarketplaceAction 同款：把虚拟动作

@@ -557,9 +557,14 @@ function auditInlineCommand(skillName: string, cmd: string): void {
  * 改 async 时直接换。超时/上限/占位与失败文案两版共用同一份判定。
  * 第 78 批复核：async 链已备齐到 renderSkillAsync/
  * renderSkillsWithinBudgetAsync，与同步版输出等价有守卫测试
- * （test-batch78-mcp-lockfile）钉住；生产切换只剩 agent.ts 三处
- * 调用点（buildSystemPrompt、contextUsage、read_skill 渲染）连同
- * 其同步调用方一起改 async，本批清单不含 agent.ts，未切。
+ * （test-batch78-mcp-lockfile）钉住。
+ * 第 79 批生产切换：agent 主循环 buildSystemPromptAsync 与路径
+ * 触发 renderSkillAsync 已走 async；contextUsageAsync 已备，同步
+ * contextUsage 仅兼容 cli /context 与 gateway（清单外，且其渲染
+ * 不开 execute、不执行命令）。read_skill（tools.ts）与 workflow
+ * 技能步骤仍走同步 readSkillBody（清单外；默认不开 execute，
+ * 内联命令只留占位、不阻塞），async 版 readSkillBodyAsync 已备。
+ * @deprecated 同步版仅兼容，新代码用 expandInlineCommandsAsync。
  */
 export function expandInlineCommands(
   text: string,
@@ -773,6 +778,7 @@ function renderSkillHead(skill: Skill, opts: SkillRenderOptions): string[] {
   return lines;
 }
 
+/** @deprecated 第 79 批：同步版仅兼容，新代码用 renderSkillAsync。 */
 export function renderSkill(skill: Skill, opts: SkillRenderOptions = {}): string {
   const lines = renderSkillHead(skill, opts);
   lines.push(expandInlineCommands(skill.instructions, skill.name, opts, skill.path));
@@ -900,6 +906,7 @@ function skillBudgetStep(
   return false;
 }
 
+/** @deprecated 第 79 批：同步版仅兼容，新代码用 renderSkillsWithinBudgetAsync。 */
 export function renderSkillsWithinBudget(
   skills: Skill[],
   opts: SkillRenderOptions,
@@ -943,9 +950,17 @@ export function matchSkillsByPaths(filePaths: string[], skills: Skill[]): Skill[
 }
 
 // 调研报告第 2 项：技能渐进披露——按名取技能全文（renderSkill 格式），供 read_skill 按需读取；没有则返回 null。
+/** @deprecated 第 79 批：同步版仅兼容 tools.ts/workflow.ts（清单外）；
+ * 新代码用 readSkillBodyAsync。默认不开 execute，两版都不执行内联命令。 */
 export function readSkillBody(skills: Skill[], name: string): string | null {
   const skill = skills.find((s) => s.name === name);
   return skill ? renderSkill(skill) : null;
+}
+
+/** 第 79 批：readSkillBody 的 async 版（口径同同步版）。 */
+export async function readSkillBodyAsync(skills: Skill[], name: string): Promise<string | null> {
+  const skill = skills.find((s) => s.name === name);
+  return skill ? renderSkillAsync(skill) : null;
 }
 
 /** 技能名合法性（第 48 批收口）：拼路径前一律先验，../ 与保留名拒绝。 */

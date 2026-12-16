@@ -251,7 +251,7 @@ export function classifierFromConfig(home: string | null): { tier: ClassifierTie
     const path = join(home, "config.json");
     if (!existsSync(path)) return null;
     const cfg = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
-    const tier = cfg.classifier_tier;
+    const tier = cfg["classifier_tier"];
     if (typeof tier !== "string" || !(["permissive", "balanced", "strict", "ask-all"] as string[]).includes(tier)) return null;
     const t = tier as ClassifierTier;
     return { tier: t, decide: createRuleClassifier(t) };
@@ -615,7 +615,7 @@ function schema(name: string, description: string, properties: Record<string, un
     type: "function",
     function: { name, description, parameters: { type: "object", properties } },
   };
-  if (required) (s.function as Record<string, unknown>).parameters = { type: "object", properties, required };
+  if (required) (s["function"] as Record<string, unknown>)["parameters"] = { type: "object", properties, required };
   return s;
 }
 
@@ -962,7 +962,7 @@ export function isProtectedWriteTarget(workdir: string, path: string): boolean {
 
 function assertWritableProtected(relPath: string): void {
   if (!isProtectedWritePath(relPath)) return;
-  const allow = (process.env.NYRA_ALLOW_PROTECTED_WRITES ?? "").trim().toLowerCase();
+  const allow = (process.env["NYRA_ALLOW_PROTECTED_WRITES"] ?? "").trim().toLowerCase();
   if (allow === "1" || allow === "true" || allow === "yes") return;
   throw new ToolError(
     `拒绝写入受保护路径：${relPath}\n` +
@@ -1128,7 +1128,7 @@ export function workspaceReadPath(ctx: ToolContext, path: string): string {
     throw new ToolError(`拒绝读取保留设备名路径：${path}`);
   }
   if (ctx.backend) return backendReadPath(ctx, path);
-  if (process.env.NYRA_ALLOW_READ_OUTSIDE_WORKDIR === "1") {
+  if (process.env["NYRA_ALLOW_READ_OUTSIDE_WORKDIR"] === "1") {
     // 第 48 批：「允许读区外」不等于「允许读敏感文件」——此前该开关
     // 在禁读检查之前返回，.env/私钥一并放行，与 LSP 补查口径不一致。
     const target = resolvePath(ctx, path);
@@ -2347,7 +2347,7 @@ function killTree(child: ReturnType<typeof spawn>): void {
  * 两个 spawn 调用点与 runs.ts 的校验命令共用，避免某处漏改后
  * Windows 上又出现 /bin/sh ENOENT。 */
 export function defaultShell(): string {
-  if (process.platform === "win32") return process.env.ComSpec ?? "cmd.exe";
+  if (process.platform === "win32") return process.env["ComSpec"] ?? "cmd.exe";
   return "/bin/sh";
 }
 
@@ -2517,9 +2517,9 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
 function resolveShellSandbox(ctx: ToolContext): ResolvedSandbox | null {
   if (!ctx.sandbox) return null;
   const cfg: Record<string, unknown> = {};
-  if (ctx.sandbox.backend !== undefined && ctx.sandbox.backend !== null) cfg.sandbox = ctx.sandbox.backend;
-  if (ctx.sandbox.mode !== undefined) cfg.sandbox_mode = ctx.sandbox.mode;
-  if (ctx.sandbox.allowNet !== undefined) cfg.sandbox_allow_net = ctx.sandbox.allowNet;
+  if (ctx.sandbox.backend !== undefined && ctx.sandbox.backend !== null) cfg["sandbox"] = ctx.sandbox.backend;
+  if (ctx.sandbox.mode !== undefined) cfg["sandbox_mode"] = ctx.sandbox.mode;
+  if (ctx.sandbox.allowNet !== undefined) cfg["sandbox_allow_net"] = ctx.sandbox.allowNet;
   return resolveSandboxBackend(cfg, ctx.sandbox.backend ?? null, ctx.sandboxProbe ?? undefined);
 }
 
@@ -2991,7 +2991,7 @@ function parseFeedXml(xml: string): FeedEntry[] {
 }
 
 async function toolFeedRead(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const action = typeof args.action === "string" ? args.action : "list";
+  const action = typeof args["action"] === "string" ? args["action"] : "list";
   const { feeds, error: loadError } = loadFeeds(ctx.home);
   const warn = loadError ? `注意：${loadError}\n` : "";
   try {
@@ -3000,7 +3000,7 @@ async function toolFeedRead(ctx: ToolContext, args: Record<string, unknown>): Pr
       return `${warn}订阅（${feeds.length} 个）：\n${lines.join("\n")}`;
     }
     if (action === "read") {
-      const query = typeof args.feed === "string" ? args.feed.trim() : "";
+      const query = typeof args["feed"] === "string" ? args["feed"].trim() : "";
       if (!query) return "错误：read 要给 feed（源名或 URL）";
       const found = feeds.find((f) => f.name.toLowerCase() === query.toLowerCase() || f.url === query)
         ?? (query.startsWith("http://") || query.startsWith("https://") ? { name: query, url: query } : null);
@@ -3009,14 +3009,14 @@ async function toolFeedRead(ctx: ToolContext, args: Record<string, unknown>): Pr
       if (res.status === 404) return `错误：这个源不存在（404）：${found.url}`;
       if (!res.ok) return `错误：拉取订阅失败：HTTP ${res.status}（${found.url}）`;
       const xml = await res.text();
-      const entries = parseFeedXml(xml).slice(0, Math.min(Math.max(Number(args.count) || 5, 1), 10));
+      const entries = parseFeedXml(xml).slice(0, Math.min(Math.max(Number(args["count"]) || 5, 1), 10));
       if (!entries.length) return `错误：没有解析到条目（${found.url} 可能不是 RSS/Atom，或格式变了）`;
       const lines = entries.map((e, i) => `${i + 1}. ${e.title}\n   ${e.link}${e.date ? `\n   ${e.date}` : ""}${e.summary ? `\n   ${e.summary}` : ""}`);
       return frameFetchedResult(ctx, "feed_read", found.url, `${found.name} 最新 ${entries.length} 条：\n${lines.join("\n")}`);
     }
     if (action === "add") {
-      const name = typeof args.name === "string" ? args.name.trim() : "";
-      const url = typeof args.url === "string" ? args.url.trim() : "";
+      const name = typeof args["name"] === "string" ? args["name"].trim() : "";
+      const url = typeof args["url"] === "string" ? args["url"].trim() : "";
       if (!name || !url) return "错误：add 要给 name 和 url";
       let parsed: URL;
       try { parsed = new URL(url); } catch { return `错误：url 无效：${url}`; }
@@ -3027,7 +3027,7 @@ async function toolFeedRead(ctx: ToolContext, args: Record<string, unknown>): Pr
       return `已订阅：${name} — ${url}`;
     }
     if (action === "remove") {
-      const query = typeof args.feed === "string" ? args.feed.trim() : "";
+      const query = typeof args["feed"] === "string" ? args["feed"].trim() : "";
       if (!query) return "错误：remove 要给 feed（源名或 URL）";
       if (!ctx.home) return "错误：没有 home 目录，订阅存不下来";
       const kept = feeds.filter((f) => f.name.toLowerCase() !== query.toLowerCase() && f.url !== query);
@@ -3397,7 +3397,7 @@ async function guardComputerAction(
       key: opts.key,
       textLen: opts.textLen,
       sessionId: ctx.sessionId ?? null,
-      display: process.env.DISPLAY,
+      display: process.env["DISPLAY"],
       getForegroundTitle,
       targetTitle: opts.targetTitle,
     });
@@ -3705,17 +3705,17 @@ async function toolExportOffice(ctx: ToolContext, args: Record<string, unknown>)
   if (ctx.backend) {
     return "错误：远端后端不支持导出二进制办公文件（请在本地运行）";
   }
-  const out = typeof args.out === "string" && args.out.trim() ? args.out.trim() : "";
+  const out = typeof args["out"] === "string" && args["out"].trim() ? args["out"].trim() : "";
   if (!out) return "错误：export_office 需要 out（输出路径，相对工作目录）";
   const { exportOfficeDocument, parseOfficeDocument, resolveOfficeConfig } = await import("./office.ts");
   let doc: OfficeDocument;
   try {
     doc = parseOfficeDocument({
-      format: args.format,
-      title: args.title,
-      blocks: args.blocks,
-      sheets: args.sheets,
-      images: args.images,
+      format: args["format"],
+      title: args["title"],
+      blocks: args["blocks"],
+      sheets: args["sheets"],
+      images: args["images"],
     });
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
@@ -3747,9 +3747,9 @@ async function toolMediaIngest(ctx: ToolContext, args: Record<string, unknown>):
   if (ctx.backend) {
     return "错误：远端后端不支持媒体抓取（yt-dlp 与 whisper 都跑在本机，请在本地运行）";
   }
-  const url = typeof args.url === "string" ? args.url.trim() : "";
+  const url = typeof args["url"] === "string" ? args["url"].trim() : "";
   if (!url) return "错误：media_ingest 需要 url（用户给的公开视频链接）";
-  const out = typeof args.out === "string" && args.out.trim() ? args.out.trim() : "";
+  const out = typeof args["out"] === "string" && args["out"].trim() ? args["out"].trim() : "";
   const { ingestMedia, formatMediaTranscript, resolveMediaConfig } = await import("./mediaIngest.ts");
   const config = loadConfig(ctx.home) as Record<string, unknown>;
   if (!resolveMediaConfig(config).enabled) {
@@ -3905,15 +3905,15 @@ async function toolMemorySearch(ctx: ToolContext, query: string, limit: number, 
 // ---- 缺口 33：外部文档知识库检索 ----
 
 async function toolKnowledgeSearch(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const base = typeof args.base === "string" ? args.base : "";
-  const query = typeof args.query === "string" ? args.query : "";
+  const base = typeof args["base"] === "string" ? args["base"] : "";
+  const query = typeof args["query"] === "string" ? args["query"] : "";
   if (!base.trim() || !query.trim()) return "错误：knowledge_search 须指定 base（知识库名）与 query";
   const opts: KnowledgeSearchOptions = {};
-  if (typeof args.top_k === "number") opts.topK = Math.floor(args.top_k);
-  if (typeof args.min_score === "number") opts.minScore = args.min_score;
-  if (typeof args.source === "string" && args.source) opts.source = args.source;
-  if (typeof args.date_from === "string" && args.date_from) opts.dateFrom = args.date_from;
-  if (typeof args.date_to === "string" && args.date_to) opts.dateTo = args.date_to;
+  if (typeof args["top_k"] === "number") opts.topK = Math.floor(args["top_k"]);
+  if (typeof args["min_score"] === "number") opts.minScore = args["min_score"];
+  if (typeof args["source"] === "string" && args["source"]) opts.source = args["source"];
+  if (typeof args["date_from"] === "string" && args["date_from"]) opts.dateFrom = args["date_from"];
+  if (typeof args["date_to"] === "string" && args["date_to"]) opts.dateTo = args["date_to"];
   const { KnowledgeBase, recordKnowledgeSearch } = await import("./knowledge.ts");
   let results: [number, Note][];
   let viaLine = "";
@@ -3950,18 +3950,18 @@ async function toolKnowledgeSearch(ctx: ToolContext, args: Record<string, unknow
 // ---- G-P1-14：会话全文搜索做成模型工具 ----
 
 async function toolSessionSearch(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const query = typeof args.query === "string" ? args.query : "";
-  const scope = args.scope === "all" ? "all" : "project";
-  const sessionId = typeof args.session_id === "string" && args.session_id ? args.session_id : undefined;
-  const limit = typeof args.limit === "number" ? Math.floor(args.limit) : 5;
+  const query = typeof args["query"] === "string" ? args["query"] : "";
+  const scope = args["scope"] === "all" ? "all" : "project";
+  const sessionId = typeof args["session_id"] === "string" && args["session_id"] ? args["session_id"] : undefined;
+  const limit = typeof args["limit"] === "number" ? Math.floor(args["limit"]) : 5;
   let after: number | undefined;
   let before: number | undefined;
-  if (typeof args.after === "string" && args.after) {
-    const t = Date.parse(args.after);
+  if (typeof args["after"] === "string" && args["after"]) {
+    const t = Date.parse(args["after"]);
     if (!Number.isNaN(t)) after = t / 1000;
   }
-  if (typeof args.before === "string" && args.before) {
-    const t = Date.parse(args.before);
+  if (typeof args["before"] === "string" && args["before"]) {
+    const t = Date.parse(args["before"]);
     if (!Number.isNaN(t)) before = t / 1000;
   }
   const { searchSessions, formatSessionSearchResults, recordSessionSearch } = await import("./sessionSearch.ts");
@@ -3992,8 +3992,8 @@ async function toolSessionSearch(ctx: ToolContext, args: Record<string, unknown>
 // G-P0-3：editor_context 工具实现——只读最近一次编辑器快照，不调编辑器、
 // 不启动 serve；快照不存在直接明说。格式化与脱敏走 editorBridge。
 async function toolEditorContext(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const maxChars = typeof args.max_chars === "number" && args.max_chars > 0
-    ? Math.min(Math.floor(args.max_chars), 20000) : 4000;
+  const maxChars = typeof args["max_chars"] === "number" && args["max_chars"] > 0
+    ? Math.min(Math.floor(args["max_chars"]), 20000) : 4000;
   const { loadEditorState, formatEditorSnapshot, recordEditorEvent } = await import("./editorBridge.ts");
   // ctx.home 没传时没处读快照：直接按“未连接”回，不编内容。
   const home = ctx.home;
@@ -4015,8 +4015,8 @@ async function toolEditorContext(ctx: ToolContext, args: Record<string, unknown>
 async function toolUsage(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
   const { buildUsageReport, formatUsageReport } = await import("./usageMeter.ts");
   const home = ctx.home ?? resolveHome();
-  const agent = typeof args.agent === "string" && args.agent.trim()
-    ? args.agent.trim()
+  const agent = typeof args["agent"] === "string" && args["agent"].trim()
+    ? args["agent"].trim()
     : (ctx.soulAgent ?? "default");
   try {
     const report = buildUsageReport(home, agent);
@@ -4036,7 +4036,7 @@ async function toolRenderComponent(ctx: ToolContext, args: Record<string, unknow
   const home = ctx.home ?? resolveHome();
   const botId = ctx.soulAgent ?? "default";
   try {
-    const { spec, props } = validateRenderRequest(home, botId, args.component, args.props);
+    const { spec, props } = validateRenderRequest(home, botId, args["component"], args["props"]);
     const text = renderComponentText(spec.name, props);
     appendComponentAudit(home, { action: "component_rendered", component: spec.name, bot: botId });
     try { ctx.onEvent?.("component_rendered", { component: spec.name, bot: botId, props }); } catch { /* ignore */ }
@@ -4052,11 +4052,11 @@ async function toolGroupSessionCreate(ctx: ToolContext, args: Record<string, unk
   const { createGroupSession } = await import("./groupSession.ts");
   const home = ctx.home ?? resolveHome();
   try {
-    const room = typeof args.room === "string" ? args.room : "";
+    const room = typeof args["room"] === "string" ? args["room"] : "";
     if (!room) return "错误：须给 room（房间 id）";
     const { session, pausedPrevious } = createGroupSession(home, room, {
-      name: typeof args.name === "string" ? args.name : undefined,
-      circle: typeof args.circle === "string" ? args.circle : undefined,
+      name: typeof args["name"] === "string" ? args["name"] : undefined,
+      circle: typeof args["circle"] === "string" ? args["circle"] : undefined,
     });
     const paused = pausedPrevious.length ? `；同一房间的上一个会话 ${pausedPrevious.join("、")} 已暂停` : "";
     return `群聊会话已建：${session.id}（${session.name}，房间 ${session.roomId}，成员 ${session.members.map((m) => m.id).join("、")}）${paused}`;
@@ -4069,11 +4069,11 @@ async function toolGroupSessionSend(ctx: ToolContext, args: Record<string, unkno
   const { runSessionRound } = await import("./groupSession.ts");
   const home = ctx.home ?? resolveHome();
   try {
-    const sessionId = typeof args.session === "string" ? args.session : "";
-    const message = typeof args.message === "string" ? args.message : "";
+    const sessionId = typeof args["session"] === "string" ? args["session"] : "";
+    const message = typeof args["message"] === "string" ? args["message"] : "";
     if (!sessionId) return "错误：须给 session（会话 id）";
     if (!message.trim()) return "错误：消息不能为空";
-    const rounds = typeof args.rounds === "number" && Number.isInteger(args.rounds) ? args.rounds : undefined;
+    const rounds = typeof args["rounds"] === "number" && Number.isInteger(args["rounds"]) ? args["rounds"] : undefined;
     const result = await runSessionRound(home, sessionId, message, rounds === undefined ? {} : { rounds });
     const lines = result.turns.map((t) => `[${t.speaker}] ${t.content}`);
     for (const s of result.skipped) lines.push(`（${s.bot} 跳过：${s.reason}）`);
@@ -4088,9 +4088,9 @@ async function toolGroupSessionAssign(ctx: ToolContext, args: Record<string, unk
   const { createAssignment, getGroupSession } = await import("./groupSession.ts");
   const home = ctx.home ?? resolveHome();
   try {
-    const sessionId = typeof args.session === "string" ? args.session : "";
-    const bot = typeof args.bot === "string" ? args.bot : "";
-    const task = typeof args.task === "string" ? args.task : "";
+    const sessionId = typeof args["session"] === "string" ? args["session"] : "";
+    const bot = typeof args["bot"] === "string" ? args["bot"] : "";
+    const task = typeof args["task"] === "string" ? args["task"] : "";
     if (!sessionId) return "错误：须给 session（会话 id）";
     if (!bot) return "错误：须给 bot（负责人 Bot id）";
     if (!task.trim()) return "错误：任务不能为空";
@@ -4106,13 +4106,13 @@ async function toolGroupSessionDiscover(ctx: ToolContext, args: Record<string, u
   const { discoverAndInviteToSession } = await import("./groupSession.ts");
   const home = ctx.home ?? resolveHome();
   try {
-    const sessionId = typeof args.session === "string" ? args.session : "";
-    const url = typeof args.url === "string" ? args.url : "";
+    const sessionId = typeof args["session"] === "string" ? args["session"] : "";
+    const url = typeof args["url"] === "string" ? args["url"] : "";
     if (!sessionId) return "错误：须给 session（会话 id）";
     if (!url.trim()) return "错误：须给 url（对方名片地址）";
     const { member, discovered } = await discoverAndInviteToSession(home, sessionId, url, {
-      ...(typeof args.provider === "string" && args.provider ? { provider: args.provider } : {}),
-      ...(typeof args.model === "string" && args.model ? { model: args.model } : {}),
+      ...(typeof args["provider"] === "string" && args["provider"] ? { provider: args["provider"] } : {}),
+      ...(typeof args["model"] === "string" && args["model"] ? { model: args["model"] } : {}),
     });
     return `已发现 ${discovered.name}（${discovered.url}，签名已验证，公钥指纹 ${discovered.key_fp ?? "无"}）；成员已邀请：${member.id}（${member.name}，名片邀请加入，只读）`;
   } catch (err: unknown) {
@@ -4127,7 +4127,7 @@ async function toolGroupSessionDiscover(ctx: ToolContext, args: Record<string, u
 // marketplace.ts → creator.ts → tools.ts 成环，须动态 import（与
 // toolGroupSessionDiscover 同款做法，见文件头注释）。
 async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const entry = typeof args.entry === "string" ? args.entry.trim() : "";
+  const entry = typeof args["entry"] === "string" ? args["entry"].trim() : "";
   if (!entry) return "错误：须给 entry（条目 id 或技能名，nyra market list 里看得到）";
   const home = ctx.home ?? resolveHome();
   const { resolveMarketEntry, listMarketEntriesAsync, prepareMarketplaceInstall, executeMarketplaceInstallAsync } = await import("./marketplace.ts");
@@ -4173,14 +4173,14 @@ async function toolSkillMarketInstall(ctx: ToolContext, args: Record<string, unk
 // ChatClaw 序列第 3 件：本地笔记库模型工具——就地读写用户指定的文件夹，
 // 不复制进 Nyra 自己的库。搜与读只读；写先校验目标、再走审批、再写。
 async function toolNotesSearch(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const query = typeof args.query === "string" ? args.query.trim() : "";
+  const query = typeof args["query"] === "string" ? args["query"].trim() : "";
   if (!query) return "错误：notes_search 须给 query（搜索关键词）";
   const home = ctx.home ?? resolveHome();
-  const limitRaw = typeof args.limit === "number" ? args.limit : undefined;
+  const limitRaw = typeof args["limit"] === "number" ? args["limit"] : undefined;
   try {
     const { searchNotes } = await import("./notes.ts");
     const hits = searchNotes(home, query, {
-      ...(typeof args.library === "string" && args.library.trim() ? { library: args.library.trim() } : {}),
+      ...(typeof args["library"] === "string" && args["library"].trim() ? { library: args["library"].trim() } : {}),
       ...(limitRaw !== undefined ? { limit: limitRaw } : {}),
     });
     if (!hits.length) return `没有命中 ${query} 的笔记`;
@@ -4191,12 +4191,12 @@ async function toolNotesSearch(ctx: ToolContext, args: Record<string, unknown>):
 }
 
 async function toolNotesRead(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const ref = typeof args.ref === "string" ? args.ref.trim() : "";
+  const ref = typeof args["ref"] === "string" ? args["ref"].trim() : "";
   if (!ref) return "错误：notes_read 须给 ref（笔记路径或标题）";
   const home = ctx.home ?? resolveHome();
   try {
     const { findNoteFile, readNoteText } = await import("./notes.ts");
-    const file = findNoteFile(home, ref, typeof args.library === "string" && args.library.trim() ? args.library.trim() : undefined);
+    const file = findNoteFile(home, ref, typeof args["library"] === "string" && args["library"].trim() ? args["library"].trim() : undefined);
     if (!file) return `错误：找不到笔记 ${ref}`;
     return readNoteText(file.abs);
   } catch (err: unknown) {
@@ -4205,15 +4205,15 @@ async function toolNotesRead(ctx: ToolContext, args: Record<string, unknown>): P
 }
 
 async function toolNotesWrite(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const content = typeof args.content === "string" ? args.content : "";
+  const content = typeof args["content"] === "string" ? args["content"] : "";
   if (!content.trim()) return "错误：notes_write 须给 content（要写入的笔记内容）";
-  const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
-  const path = typeof args.path === "string" && args.path.trim() ? args.path.trim() : undefined;
+  const title = typeof args["title"] === "string" && args["title"].trim() ? args["title"].trim() : undefined;
+  const path = typeof args["path"] === "string" && args["path"].trim() ? args["path"].trim() : undefined;
   if (!title && !path) return "错误：notes_write 须给 title（标题）或 path（库内相对路径）之一";
   if (title && path) return "错误：title 与 path 二选一，不要同时给";
   const home = ctx.home ?? resolveHome();
-  const library = typeof args.library === "string" && args.library.trim() ? args.library.trim() : undefined;
-  const append = args.append === true;
+  const library = typeof args["library"] === "string" && args["library"].trim() ? args["library"].trim() : undefined;
+  const append = args["append"] === true;
   // 先校验目标（库在不在、标题转不转得成文件名、路径越不越出库），再审批、再写。
   const { resolveNoteWriteTarget, writeNoteFile } = await import("./notes.ts");
   let target;
@@ -4234,12 +4234,12 @@ async function toolNotesWrite(ctx: ToolContext, args: Record<string, unknown>): 
 }
 
 async function toolMemoryForget(ctx: ToolContext, toolName: string, args: Record<string, unknown>): Promise<string> {
-  const ids = Array.isArray(args.ids)
-    ? (args.ids as unknown[]).map((v) => String(v)).filter(Boolean)
+  const ids = Array.isArray(args["ids"])
+    ? (args["ids"] as unknown[]).map((v) => String(v)).filter(Boolean)
     : undefined;
-  const sessionId = typeof args.session_id === "string" && args.session_id ? args.session_id : undefined;
-  const ownerArg = typeof args.owner === "string" && args.owner ? args.owner : undefined;
-  const reason = typeof args.reason === "string" && args.reason ? args.reason : undefined;
+  const sessionId = typeof args["session_id"] === "string" && args["session_id"] ? args["session_id"] : undefined;
+  const ownerArg = typeof args["owner"] === "string" && args["owner"] ? args["owner"] : undefined;
+  const reason = typeof args["reason"] === "string" && args["reason"] ? args["reason"] : undefined;
   if ((!ids || !ids.length) && !sessionId) {
     return "错误：须指定 ids（记忆 id 列表）或 session_id（来源会话）之一";
   }
@@ -4358,19 +4358,19 @@ async function toolGmailRead(ctx: ToolContext, id: string): Promise<string> {
 }
 
 async function toolGmailSend(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const to = Array.isArray(args.to)
-    ? (args.to as unknown[]).map((v) => String(v).trim()).filter(Boolean)
+  const to = Array.isArray(args["to"])
+    ? (args["to"] as unknown[]).map((v) => String(v).trim()).filter(Boolean)
     : [];
-  const cc = Array.isArray(args.cc)
-    ? (args.cc as unknown[]).map((v) => String(v).trim()).filter(Boolean)
+  const cc = Array.isArray(args["cc"])
+    ? (args["cc"] as unknown[]).map((v) => String(v).trim()).filter(Boolean)
     : [];
-  const bcc = Array.isArray(args.bcc)
-    ? (args.bcc as unknown[]).map((v) => String(v).trim()).filter(Boolean)
+  const bcc = Array.isArray(args["bcc"])
+    ? (args["bcc"] as unknown[]).map((v) => String(v).trim()).filter(Boolean)
     : [];
-  const subject = typeof args.subject === "string" ? args.subject : "";
-  const body = typeof args.body === "string" ? args.body : "";
-  const threadId = typeof args.thread_id === "string" && args.thread_id ? args.thread_id : undefined;
-  const draft = args.draft === true;
+  const subject = typeof args["subject"] === "string" ? args["subject"] : "";
+  const body = typeof args["body"] === "string" ? args["body"] : "";
+  const threadId = typeof args["thread_id"] === "string" && args["thread_id"] ? args["thread_id"] : undefined;
+  const draft = args["draft"] === true;
   if (!to.length) return "错误：gmail_send 须指定收件人（to）";
   // 先解析 transport（未启用/未授权时直接报错，不走到审批那一步）。
   let transport: GmailTransport;
@@ -4458,14 +4458,14 @@ async function toolShopifyOrders(ctx: ToolContext, args: Record<string, unknown>
   }
   try {
     const { formatShopifyOrders } = await import("./connectors/shopify.ts");
-    const orderId = typeof args.order_id === "string" && args.order_id ? args.order_id : undefined;
+    const orderId = typeof args["order_id"] === "string" && args["order_id"] ? args["order_id"] : undefined;
     if (orderId) {
       const order = await client.getOrder(orderId);
       return formatShopifyOrders([order]);
     }
-    const limit = typeof args.limit === "number" ? args.limit : undefined;
-    const status = typeof args.status === "string" && args.status ? args.status : undefined;
-    const pageInfo = typeof args.page_info === "string" && args.page_info ? args.page_info : undefined;
+    const limit = typeof args["limit"] === "number" ? args["limit"] : undefined;
+    const status = typeof args["status"] === "string" && args["status"] ? args["status"] : undefined;
+    const pageInfo = typeof args["page_info"] === "string" && args["page_info"] ? args["page_info"] : undefined;
     const { orders, nextPageInfo } = await client.listOrders({
       ...(limit !== undefined ? { limit } : {}),
       ...(status ? { status } : {}),
@@ -4491,11 +4491,11 @@ async function toolShopifyInventory(ctx: ToolContext, args: Record<string, unkno
       const ids = (v as unknown[]).map((x) => Number(x)).filter((n) => Number.isInteger(n));
       return ids.length ? ids : undefined;
     };
-    const limit = typeof args.limit === "number" ? args.limit : undefined;
-    const pageInfo = typeof args.page_info === "string" && args.page_info ? args.page_info : undefined;
+    const limit = typeof args["limit"] === "number" ? args["limit"] : undefined;
+    const pageInfo = typeof args["page_info"] === "string" && args["page_info"] ? args["page_info"] : undefined;
     const { levels, nextPageInfo } = await client.listInventoryLevels({
-      ...(toIds(args.inventory_item_ids) ? { inventoryItemIds: toIds(args.inventory_item_ids)! } : {}),
-      ...(toIds(args.location_ids) ? { locationIds: toIds(args.location_ids)! } : {}),
+      ...(toIds(args["inventory_item_ids"]) ? { inventoryItemIds: toIds(args["inventory_item_ids"])! } : {}),
+      ...(toIds(args["location_ids"]) ? { locationIds: toIds(args["location_ids"])! } : {}),
       ...(limit !== undefined ? { limit } : {}),
       ...(pageInfo ? { pageInfo } : {}),
     });
@@ -4545,8 +4545,8 @@ async function toolSlackHistory(ctx: ToolContext, channelId: string, limit?: num
 }
 
 async function toolSlackSend(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const channelId = typeof args.channel_id === "string" ? args.channel_id : "";
-  const text = typeof args.text === "string" ? args.text : "";
+  const channelId = typeof args["channel_id"] === "string" ? args["channel_id"] : "";
+  const text = typeof args["text"] === "string" ? args["text"] : "";
   if (!channelId) return "错误：slack_send 须指定频道 id（channel_id）";
   if (!text.trim()) return "错误：slack_send 的消息内容不能为空";
   // 先解析客户端（未启用/未授权时直接报错，不走到审批那一步）。
@@ -4627,35 +4627,35 @@ async function toolDelegateParallel(
   const tasks: import("./parallelDelegate.ts").ParallelTaskSpec[] = [];
   for (let i = 0; i < rawTasks.length; i++) {
     const raw = rawTasks[i] as Record<string, unknown> | null;
-    if (!raw || typeof raw !== "object" || typeof raw.task !== "string" || !raw.task.trim()) {
+    if (!raw || typeof raw !== "object" || typeof raw["task"] !== "string" || !raw["task"].trim()) {
       return `错误：delegate_parallel 第 ${i + 1} 个子任务缺少非空 task`;
     }
-    const spec: import("./parallelDelegate.ts").ParallelTaskSpec = { task: raw.task.trim() };
-    if (typeof raw.max_turns === "number" && Number.isInteger(raw.max_turns) && raw.max_turns >= 1 && raw.max_turns <= 12) {
-      spec.maxTurns = raw.max_turns;
+    const spec: import("./parallelDelegate.ts").ParallelTaskSpec = { task: raw["task"].trim() };
+    if (typeof raw["max_turns"] === "number" && Number.isInteger(raw["max_turns"]) && raw["max_turns"] >= 1 && raw["max_turns"] <= 12) {
+      spec.maxTurns = raw["max_turns"];
     }
-    if (raw.isolation === "worktree" || raw.isolation === "none") spec.isolation = raw.isolation;
-    if (Array.isArray(raw.tools)) {
-      const tools = (raw.tools as unknown[]).map((t) => String(t)).filter(Boolean);
+    if (raw["isolation"] === "worktree" || raw["isolation"] === "none") spec.isolation = raw["isolation"];
+    if (Array.isArray(raw["tools"])) {
+      const tools = (raw["tools"] as unknown[]).map((t) => String(t)).filter(Boolean);
       if (tools.length) spec.tools = tools;
     }
-    if (typeof raw.model === "string" && raw.model.trim()) spec.model = raw.model.trim();
+    if (typeof raw["model"] === "string" && raw["model"].trim()) spec.model = raw["model"].trim();
     // G-P2-3：并行线程的具名预设（与 delegate 的 preset 同义）。
-    if (typeof raw.preset === "string" && raw.preset.trim()) spec.preset = raw.preset.trim();
-    if (raw.output_schema && typeof raw.output_schema === "object" && !Array.isArray(raw.output_schema)) {
-      spec.outputSchema = raw.output_schema as Record<string, unknown>;
+    if (typeof raw["preset"] === "string" && raw["preset"].trim()) spec.preset = raw["preset"].trim();
+    if (raw["output_schema"] && typeof raw["output_schema"] === "object" && !Array.isArray(raw["output_schema"])) {
+      spec.outputSchema = raw["output_schema"] as Record<string, unknown>;
     }
     // GROK-1：并行线程的成员分派（与 delegate 的 agent 同义）。
-    if (typeof raw.agent === "string" && raw.agent.trim()) spec.agent = raw.agent.trim();
+    if (typeof raw["agent"] === "string" && raw["agent"].trim()) spec.agent = raw["agent"].trim();
     // H-7：并行线程的 orchestrator 授予（只认 true；没给就是 flat）。
-    if (raw.orchestrator === true) spec.orchestrator = true;
+    if (raw["orchestrator"] === true) spec.orchestrator = true;
     // 第 1 批 G-P0-4：并行线程的写者名额文件（与 delegate 的 write_files 同义）。
-    if (Array.isArray(raw.write_files)) {
-      const files = (raw.write_files as unknown[]).map((f) => String(f)).filter(Boolean);
+    if (Array.isArray(raw["write_files"])) {
+      const files = (raw["write_files"] as unknown[]).map((f) => String(f)).filter(Boolean);
       if (files.length) spec.writeFiles = files;
     }
     // 第 2 批 G-P1-8：并行线程的外来隔离分支（与 delegate 的 foreign 同义）。
-    if (raw.foreign === true) spec.foreign = true;
+    if (raw["foreign"] === true) spec.foreign = true;
     tasks.push(spec);
   }
   const merge = extra.merge === true;
@@ -4866,9 +4866,9 @@ function shellQuote(s: string): string {
  * 返回 null，调用方报错而不是裸名 spawn 回落到 cwd 搜索。 */
 function resolveOnPath(name: string): string | null {
   const exts = process.platform === "win32"
-    ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean)]
+    ? ["", ...(process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean)]
     : [""];
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+  for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
     if (!dir || !isAbsolute(dir)) continue;
     for (const ext of exts) {
       const candidate = join(dir, name + ext.toLowerCase());
@@ -4968,12 +4968,12 @@ async function toolPoppy(ctx: ToolContext, tool: string, args: Record<string, un
   }
   try {
     const { discoverPoppy, inspectPoppyIdentity, PermissionLedger } = await import("./poppy.ts");
-    if (tool === "poppy_discover") return JSON.stringify(await discoverPoppy(String(args.site)));
-    if (tool === "poppy_identity_check") return JSON.stringify(await inspectPoppyIdentity(String(args.site)));
+    if (tool === "poppy_discover") return JSON.stringify(await discoverPoppy(String(args["site"])));
+    if (tool === "poppy_identity_check") return JSON.stringify(await inspectPoppyIdentity(String(args["site"])));
     return JSON.stringify(new PermissionLedger().check(
-      String(args.site),
-      String(args.scope),
-      args.account === null || args.account === undefined ? null : String(args.account),
+      String(args["site"]),
+      String(args["scope"]),
+      args["account"] === null || args["account"] === undefined ? null : String(args["account"]),
     ));
   } catch (err: unknown) {
     throw new ToolError(err instanceof Error ? err.message : String(err));
@@ -5311,10 +5311,10 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
         // 第 46 批：合并后按工具 schema 复验——钩子改写不能把参数改成
         // schema 外的形状（错型/多余键/超边界）绕过模型侧校验。
         const fn = TOOL_SCHEMAS
-          .map((t) => (t as Record<string, unknown>).function as Record<string, unknown> | undefined)
-          .find((f) => f && f.name === name);
-        if (fn && fn.parameters && typeof fn.parameters === "object") {
-          const errors = validateToolCallArgs(args, fn.parameters);
+          .map((t) => (t as Record<string, unknown>)["function"] as Record<string, unknown> | undefined)
+          .find((f) => f && f["name"] === name);
+        if (fn && fn["parameters"] && typeof fn["parameters"] === "object") {
+          const errors = validateToolCallArgs(args, fn["parameters"]);
           if (errors.length) throw new ToolError(`钩子改写后的 ${name} 入参未通过 schema 校验：${errors.join("；")}`);
         }
     }
@@ -5361,7 +5361,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     let pendingGateGrant: { home: string; teamId: string; file: string } | null = null;
     if ((name === "write_file" || name === "edit_file" || name === "apply_patch") && ctx.teamId && ctx.home) {
       const { appendWriteGateAudit, checkWriteGate, normalizeGateFile } = await import("./writeGate.ts");
-      const gateFile = typeof args.path === "string" ? args.path : "";
+      const gateFile = typeof args["path"] === "string" ? args["path"] : "";
       const verdict = checkWriteGate(ctx.home, ctx.teamId, gateFile, ctx.soulAgent ?? "default");
       ctx.lastWriteGateDenial = null;
       ctx.lastWriteGateGrant = null;
@@ -5378,39 +5378,39 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     }
     const result = await (async (): Promise<string> => {
       switch (name) {
-      case "read_file": return await toolReadFile(ctx, String(args.path));
-      case "write_file": return await toolWriteFile(ctx, String(args.path), String(args.content));
-      case "edit_file": return await toolEditFile(ctx, String(args.path), String(args.old_text), String(args.new_text));
-      case "apply_patch": return await toolApplyPatch(ctx, String(args.path), String(args.patch));
-      case "list_dir": return await toolListDir(ctx, args.path === undefined ? "." : String(args.path));
-      case "shell": return await toolShell(ctx, String(args.command), args.cwd === undefined ? null : String(args.cwd), args.timeout === undefined ? 60 : Number(args.timeout));
-      case "web_fetch": return await toolWebFetch(ctx, String(args.url));
-      case "web_search": return await toolWebSearch(ctx, String(args.query), args.count === undefined ? 8 : Number(args.count));
-      case "github_repo_read": return await toolGithubRepoRead(ctx, String(args.repo), args.path === undefined ? null : String(args.path), args.ref === undefined ? null : String(args.ref));
-      case "github_search": return await toolGithubSearch(ctx, String(args.query), args.type === undefined ? "repositories" : String(args.type), args.count === undefined ? 5 : Number(args.count));
+      case "read_file": return await toolReadFile(ctx, String(args["path"]));
+      case "write_file": return await toolWriteFile(ctx, String(args["path"]), String(args["content"]));
+      case "edit_file": return await toolEditFile(ctx, String(args["path"]), String(args["old_text"]), String(args["new_text"]));
+      case "apply_patch": return await toolApplyPatch(ctx, String(args["path"]), String(args["patch"]));
+      case "list_dir": return await toolListDir(ctx, args["path"] === undefined ? "." : String(args["path"]));
+      case "shell": return await toolShell(ctx, String(args["command"]), args["cwd"] === undefined ? null : String(args["cwd"]), args["timeout"] === undefined ? 60 : Number(args["timeout"]));
+      case "web_fetch": return await toolWebFetch(ctx, String(args["url"]));
+      case "web_search": return await toolWebSearch(ctx, String(args["query"]), args["count"] === undefined ? 8 : Number(args["count"]));
+      case "github_repo_read": return await toolGithubRepoRead(ctx, String(args["repo"]), args["path"] === undefined ? null : String(args["path"]), args["ref"] === undefined ? null : String(args["ref"]));
+      case "github_search": return await toolGithubSearch(ctx, String(args["query"]), args["type"] === undefined ? "repositories" : String(args["type"]), args["count"] === undefined ? 5 : Number(args["count"]));
       case "feed_read": return await toolFeedRead(ctx, args);
-      case "browser_navigate": return await toolBrowserNavigate(ctx, String(args.url), await browserKindArg(args.browser));
-      case "browser_click": return await toolBrowserClick(ctx, String(args.selector), await browserKindArg(args.browser));
-      case "browser_screenshot": return await toolBrowserScreenshot(ctx, await browserKindArg(args.browser));
-      case "browser_type": return await toolBrowserType(ctx, String(args.selector), String(args.text), args.mode === "append" ? "append" : "replace", await browserKindArg(args.browser));
-      case "browser_tabs": return await toolBrowserTabs(ctx, String(args.action), args.target_id === undefined ? null : String(args.target_id), args.url === undefined ? null : String(args.url), await browserKindArg(args.browser));
+      case "browser_navigate": return await toolBrowserNavigate(ctx, String(args["url"]), await browserKindArg(args["browser"]));
+      case "browser_click": return await toolBrowserClick(ctx, String(args["selector"]), await browserKindArg(args["browser"]));
+      case "browser_screenshot": return await toolBrowserScreenshot(ctx, await browserKindArg(args["browser"]));
+      case "browser_type": return await toolBrowserType(ctx, String(args["selector"]), String(args["text"]), args["mode"] === "append" ? "append" : "replace", await browserKindArg(args["browser"]));
+      case "browser_tabs": return await toolBrowserTabs(ctx, String(args["action"]), args["target_id"] === undefined ? null : String(args["target_id"]), args["url"] === undefined ? null : String(args["url"]), await browserKindArg(args["browser"]));
       case "computer_screenshot": return await toolComputerScreenshot(ctx);
-      case "computer_click": return await toolComputerClick(ctx, Number(args.x), Number(args.y), args.button === undefined ? "left" : String(args.button));
-      case "computer_type": return await toolComputerType(ctx, String(args.text));
-      case "computer_key": return await toolComputerKey(ctx, String(args.key));
+      case "computer_click": return await toolComputerClick(ctx, Number(args["x"]), Number(args["y"]), args["button"] === undefined ? "left" : String(args["button"]));
+      case "computer_type": return await toolComputerType(ctx, String(args["text"]));
+      case "computer_key": return await toolComputerKey(ctx, String(args["key"]));
       case "computer_windows": return await toolComputerWindows(ctx);
       case "computer_list_apps": return await toolComputerListApps(ctx);
       case "computer_get_status": return await toolComputerGetStatus(ctx);
-      case "computer_scroll": return await toolComputerScroll(ctx, Number(args.x), Number(args.y), Number(args.delta_y), args.delta_x === undefined ? 0 : Number(args.delta_x));
-      case "computer_select_window": return await toolComputerSelectWindow(ctx, String(args.id));
-      case "computer_run_task": return await toolComputerRunTask(ctx, String(args.task), args.max_steps === undefined ? undefined : Number(args.max_steps));
-      case "computer_emergency_stop": return await toolComputerEmergencyStop(ctx, args.reason === undefined ? undefined : String(args.reason));
-      case "describe_image": return await toolDescribeImage(ctx, String(args.path), args.prompt === undefined ? null : String(args.prompt));
+      case "computer_scroll": return await toolComputerScroll(ctx, Number(args["x"]), Number(args["y"]), Number(args["delta_y"]), args["delta_x"] === undefined ? 0 : Number(args["delta_x"]));
+      case "computer_select_window": return await toolComputerSelectWindow(ctx, String(args["id"]));
+      case "computer_run_task": return await toolComputerRunTask(ctx, String(args["task"]), args["max_steps"] === undefined ? undefined : Number(args["max_steps"]));
+      case "computer_emergency_stop": return await toolComputerEmergencyStop(ctx, args["reason"] === undefined ? undefined : String(args["reason"]));
+      case "describe_image": return await toolDescribeImage(ctx, String(args["path"]), args["prompt"] === undefined ? null : String(args["prompt"]));
       case "export_office": return await toolExportOffice(ctx, args);
       case "media_ingest": return await toolMediaIngest(ctx, args);
-      case "multi_model_research": return await toolMultiModelResearch(ctx, args.models as string[], String(args.prompt), args.system as string | null ?? null, args.synthesizer as string | null ?? null, args.timeout === undefined ? 120 : Number(args.timeout));
-      case "memory_append": return await toolMemoryAppend(ctx, String(args.text), args.evidenceQuotes);
-      case "memory_search": return await toolMemorySearch(ctx, String(args.query), args.limit === undefined ? 5 : Number(args.limit), typeof args.session_id === "string" ? args.session_id : null, typeof args.owner === "string" ? args.owner : null);
+      case "multi_model_research": return await toolMultiModelResearch(ctx, args["models"] as string[], String(args["prompt"]), args["system"] as string | null ?? null, args["synthesizer"] as string | null ?? null, args["timeout"] === undefined ? 120 : Number(args["timeout"]));
+      case "memory_append": return await toolMemoryAppend(ctx, String(args["text"]), args["evidenceQuotes"]);
+      case "memory_search": return await toolMemorySearch(ctx, String(args["query"]), args["limit"] === undefined ? 5 : Number(args["limit"]), typeof args["session_id"] === "string" ? args["session_id"] : null, typeof args["owner"] === "string" ? args["owner"] : null);
       case "knowledge_search": return await toolKnowledgeSearch(ctx, args);
       case "session_search": return await toolSessionSearch(ctx, args);
       case "editor_context": return await toolEditorContext(ctx, args);
@@ -5425,58 +5425,58 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       case "notes_read": return await toolNotesRead(ctx, args);
       case "notes_write": return await toolNotesWrite(ctx, args);
       case "memory_forget": case "memory_delete": return await toolMemoryForget(ctx, name, args);
-      case "gmail_search": return await toolGmailSearch(ctx, String(args.query), typeof args.limit === "number" ? args.limit : undefined, typeof args.page_token === "string" ? args.page_token : undefined);
-      case "gmail_read": return await toolGmailRead(ctx, String(args.id));
+      case "gmail_search": return await toolGmailSearch(ctx, String(args["query"]), typeof args["limit"] === "number" ? args["limit"] : undefined, typeof args["page_token"] === "string" ? args["page_token"] : undefined);
+      case "gmail_read": return await toolGmailRead(ctx, String(args["id"]));
       case "gmail_send": return await toolGmailSend(ctx, args);
-      case "shopify_products": return await toolShopifyProducts(ctx, typeof args.limit === "number" ? args.limit : undefined, typeof args.page_info === "string" ? args.page_info : undefined);
+      case "shopify_products": return await toolShopifyProducts(ctx, typeof args["limit"] === "number" ? args["limit"] : undefined, typeof args["page_info"] === "string" ? args["page_info"] : undefined);
       case "shopify_orders": return await toolShopifyOrders(ctx, args);
       case "shopify_inventory": return await toolShopifyInventory(ctx, args);
-      case "slack_channels": return await toolSlackChannels(ctx, typeof args.limit === "number" ? args.limit : undefined, typeof args.cursor === "string" ? args.cursor : undefined);
-      case "slack_history": return await toolSlackHistory(ctx, String(args.channel_id), typeof args.limit === "number" ? args.limit : undefined, typeof args.cursor === "string" ? args.cursor : undefined);
+      case "slack_channels": return await toolSlackChannels(ctx, typeof args["limit"] === "number" ? args["limit"] : undefined, typeof args["cursor"] === "string" ? args["cursor"] : undefined);
+      case "slack_history": return await toolSlackHistory(ctx, String(args["channel_id"]), typeof args["limit"] === "number" ? args["limit"] : undefined, typeof args["cursor"] === "string" ? args["cursor"] : undefined);
       case "slack_send": return await toolSlackSend(ctx, args);
-      case "save_skill": return await toolSaveSkill(ctx, String(args.name), String(args.description), String(args.when), args.keywords as string | string[], String(args.instructions));
-      case "read_skill": return await toolReadSkill(ctx, String(args.name));
+      case "save_skill": return await toolSaveSkill(ctx, String(args["name"]), String(args["description"]), String(args["when"]), args["keywords"] as string | string[], String(args["instructions"]));
+      case "read_skill": return await toolReadSkill(ctx, String(args["name"]));
       case "delegate": return await toolDelegate(
         ctx,
-        String(args.task),
-        args.max_turns === undefined ? 6 : Number(args.max_turns),
+        String(args["task"]),
+        args["max_turns"] === undefined ? 6 : Number(args["max_turns"]),
         {
-          isolation: args.isolation === "worktree" ? "worktree" : "none",
-          ...(Array.isArray(args.tools) ? { tools: (args.tools as unknown[]).map((t) => String(t)).filter(Boolean) } : {}),
-          ...(typeof args.model === "string" && args.model.trim() ? { model: args.model.trim() } : {}),
+          isolation: args["isolation"] === "worktree" ? "worktree" : "none",
+          ...(Array.isArray(args["tools"]) ? { tools: (args["tools"] as unknown[]).map((t) => String(t)).filter(Boolean) } : {}),
+          ...(typeof args["model"] === "string" && args["model"].trim() ? { model: args["model"].trim() } : {}),
           // G-P2-3：子 agent 具名预设（名由 delegateDetailed 按 session > project > user > builtin 解析）。
-          ...(typeof args.preset === "string" && args.preset.trim() ? { preset: args.preset.trim() } : {}),
-          ...(args.output_schema && typeof args.output_schema === "object" && !Array.isArray(args.output_schema)
-            ? { outputSchema: args.output_schema as Record<string, unknown> } : {}),
+          ...(typeof args["preset"] === "string" && args["preset"].trim() ? { preset: args["preset"].trim() } : {}),
+          ...(args["output_schema"] && typeof args["output_schema"] === "object" && !Array.isArray(args["output_schema"])
+            ? { outputSchema: args["output_schema"] as Record<string, unknown> } : {}),
           // GROK-1：团队分派的成员名（非团队模式忽略；团队模式下门在 delegateDetailed 里校验）。
-          ...(typeof args.agent === "string" && args.agent.trim() ? { agent: args.agent.trim() } : {}),
+          ...(typeof args["agent"] === "string" && args["agent"].trim() ? { agent: args["agent"].trim() } : {}),
           // H-7：orchestrator 授予（只认 true；没给就是 flat）。
-          ...(args.orchestrator === true ? { orchestrator: true } : {}),
+          ...(args["orchestrator"] === true ? { orchestrator: true } : {}),
           // 第 1 批 G-P0-4：写者名额文件（只认字符串数组；脏项在 agent.ts 里过滤）。
-          ...(Array.isArray(args.write_files) ? { writeFiles: (args.write_files as unknown[]).map((f) => String(f)).filter(Boolean) } : {}),
+          ...(Array.isArray(args["write_files"]) ? { writeFiles: (args["write_files"] as unknown[]).map((f) => String(f)).filter(Boolean) } : {}),
           // 第 2 批 G-P1-8：外来隔离分支（只认 true；没给就是本机任务）。
-          ...(args.foreign === true ? { foreign: true } : {}),
+          ...(args["foreign"] === true ? { foreign: true } : {}),
         },
       );
       case "delegate_parallel": return await toolDelegateParallel(
         ctx,
-        args.tasks,
-        args.max_concurrency === undefined ? undefined : Number(args.max_concurrency),
-        args.timeout_ms === undefined ? undefined : Number(args.timeout_ms),
+        args["tasks"],
+        args["max_concurrency"] === undefined ? undefined : Number(args["max_concurrency"]),
+        args["timeout_ms"] === undefined ? undefined : Number(args["timeout_ms"]),
         {
-          ...(typeof args.background === "boolean" ? { background: args.background } : {}),
-          ...(args.backfill === "per-group" ? { backfill: "per-group" as const } : {}),
-          ...(args.merge === true ? { merge: true } : {}),
-          ...(typeof args.merge_title === "string" && args.merge_title.trim() ? { mergeTitle: args.merge_title.trim() } : {}),
-          ...(args.merge_format === "plan" || args.merge_format === "report" || args.merge_format === "file" ? { mergeFormat: args.merge_format } : {}),
+          ...(typeof args["background"] === "boolean" ? { background: args["background"] } : {}),
+          ...(args["backfill"] === "per-group" ? { backfill: "per-group" as const } : {}),
+          ...(args["merge"] === true ? { merge: true } : {}),
+          ...(typeof args["merge_title"] === "string" && args["merge_title"].trim() ? { mergeTitle: args["merge_title"].trim() } : {}),
+          ...(args["merge_format"] === "plan" || args["merge_format"] === "report" || args["merge_format"] === "file" ? { mergeFormat: args["merge_format"] } : {}),
         },
       );
-      case "plan": return await toolPlan(ctx, String(args.title), args.steps as string[], args.path === undefined ? "plan.md" : String(args.path));
-      case "grep_search": return await toolGrepSearch(ctx, String(args.pattern), args.path === undefined ? "." : String(args.path), args.regex === true, args.case_sensitive === true, args.max_results === undefined ? 50 : Number(args.max_results));
-      case "git_status": return await toolGitStatus(ctx, args.path === undefined ? "." : String(args.path));
-      case "http_post": return await toolHttpPost(ctx, String(args.url), args.body === undefined ? "" : String(args.body), args.content_type === undefined ? "application/json" : String(args.content_type));
-      case "lsp_diagnostics": return await toolLspDiagnostics(ctx, String(args.path));
-      case "lsp_symbols": return await toolLspSymbols(ctx, String(args.path), String(args.query), args.line === undefined ? undefined : Number(args.line), args.column === undefined ? undefined : Number(args.column));
+      case "plan": return await toolPlan(ctx, String(args["title"]), args["steps"] as string[], args["path"] === undefined ? "plan.md" : String(args["path"]));
+      case "grep_search": return await toolGrepSearch(ctx, String(args["pattern"]), args["path"] === undefined ? "." : String(args["path"]), args["regex"] === true, args["case_sensitive"] === true, args["max_results"] === undefined ? 50 : Number(args["max_results"]));
+      case "git_status": return await toolGitStatus(ctx, args["path"] === undefined ? "." : String(args["path"]));
+      case "http_post": return await toolHttpPost(ctx, String(args["url"]), args["body"] === undefined ? "" : String(args["body"]), args["content_type"] === undefined ? "application/json" : String(args["content_type"]));
+      case "lsp_diagnostics": return await toolLspDiagnostics(ctx, String(args["path"]));
+      case "lsp_symbols": return await toolLspSymbols(ctx, String(args["path"]), String(args["query"]), args["line"] === undefined ? undefined : Number(args["line"]), args["column"] === undefined ? undefined : Number(args["column"]));
       case "poppy_discover": case "poppy_identity_check": case "poppy_permission_check":
         return await toolPoppy(ctx, name, args);
       default:
@@ -5594,27 +5594,27 @@ export async function verifyWriteApplied(
 ): Promise<boolean | null> {
   try {
     if (name === "write_file") {
-      const content = readRawForVerify(ctx, String(args.path));
+      const content = readRawForVerify(ctx, String(args["path"]));
       if (content === null) return false;
-      return content === String(args.content);
+      return content === String(args["content"]);
     }
     if (name === "edit_file") {
-      const content = readRawForVerify(ctx, String(args.path));
+      const content = readRawForVerify(ctx, String(args["path"]));
       if (content === null) return false;
-      return content.includes(String(args.new_text));
+      return content.includes(String(args["new_text"]));
     }
     if (name === "plan") {
-      const steps = Array.isArray(args.steps) ? (args.steps as string[]) : [];
-      const expected = `# ${String(args.title)}\n\n` +
+      const steps = Array.isArray(args["steps"]) ? (args["steps"] as string[]) : [];
+      const expected = `# ${String(args["title"])}\n\n` +
         steps.map((s, i) => `${i + 1}. ${s}`).join("\n") + "\n";
-      const content = readRawForVerify(ctx, args.path === undefined ? "plan.md" : String(args.path));
+      const content = readRawForVerify(ctx, args["path"] === undefined ? "plan.md" : String(args["path"]));
       if (content === null) return false;
       return content === expected;
     }
     if (name === "memory_append") {
       try {
         const content = readFileSync(ctx.memoryPath, "utf-8");
-        return content.includes(String(args.text));
+        return content.includes(String(args["text"]));
       } catch {
         return false;
     }
@@ -5623,12 +5623,12 @@ export async function verifyWriteApplied(
       // 删除已生效 = 目标 id / 该会话的条目已不在记忆里（失败重试时不再重复删）。
       try {
         const entries = listMemoryEntries(ctx.memoryPath, ctx.home);
-        if (Array.isArray(args.ids)) {
-          const ids = (args.ids as unknown[]).map((v) => String(v));
+        if (Array.isArray(args["ids"])) {
+          const ids = (args["ids"] as unknown[]).map((v) => String(v));
           return ids.every((id) => !entries.some((e) => e.id === id));
         }
-        if (typeof args.session_id === "string") {
-          return !entries.some((e) => e.source_session === args.session_id);
+        if (typeof args["session_id"] === "string") {
+          return !entries.some((e) => e.source_session === args["session_id"]);
         }
         return null;
       } catch {
@@ -5637,12 +5637,12 @@ export async function verifyWriteApplied(
     }
     if (name === "save_skill") {
       // 第 48 批：name 未净化拼路径形成布尔预言机；与 saveSkillFile 同口径先验名。
-      if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(args.name))) return null;
-      const target = join(ctx.skillsDir, `${String(args.name)}.md`);
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(args["name"]))) return null;
+      const target = join(ctx.skillsDir, `${String(args["name"])}.md`);
       try {
         if (!existsSync(target) || !statSync(target).isFile()) return false;
         const content = readFileSync(target, "utf-8");
-        return content.includes(String(args.instructions));
+        return content.includes(String(args["instructions"]));
       } catch {
         return false;
     }

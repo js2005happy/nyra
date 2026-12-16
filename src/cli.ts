@@ -147,7 +147,7 @@ function readTrustedList(home: string): string[] {
   let raw: unknown[] = [];
   if (Array.isArray(data)) raw = data;
   else if (data && typeof data === "object") {
-    const folders = (data as Record<string, unknown>).folders;
+    const folders = (data as Record<string, unknown>)["folders"];
     if (folders && typeof folders === "object" && !Array.isArray(folders)) raw = Object.keys(folders);
   }
   return raw.filter((x): x is string => typeof x === "string").map((x) => normalizeTrustPath(x));
@@ -183,7 +183,7 @@ async function ensureWorkspaceTrusted(workdir: string, args: CliArgs, config: Re
     }
     return null;
   }
-  if (config.skip_workspace_trust) return null;
+  if (config["skip_workspace_trust"]) return null;
   if (!(process.stdin.isTTY && process.stdout.isTTY)) return null;
   if (isTrusted(workdir, home)) return null;
   const trust = renderTrustPrompt(resolve(workdir), {
@@ -274,8 +274,8 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
     printNoKeyAndExitCode(primaryCfg);
     throw new AgentError("__NO_CREDENTIALS__");
   }
-  const mode = validateMode(args.mode ?? profile.mode ?? (config.mode as string) ?? "auto");
-  const maxTurns = args.maxTurns ?? (typeof config.max_turns === "number" ? config.max_turns : 20);
+  const mode = validateMode(args.mode ?? profile.mode ?? (config["mode"] as string) ?? "auto");
+  const maxTurns = args.maxTurns ?? (typeof config["max_turns"] === "number" ? config["max_turns"] : 20);
   // 第 46 批：上限与网关口径对齐（≤200）；config 侧 loadConfig 已校验，
   // 这里管直传 config / resume 状态等绕过 loadConfig 的入口。
   if (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 200) {
@@ -321,9 +321,9 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
       skillsDirs: opts?.skillsDirs,
       // 单技能启停（对齐 Codex `[[skills.config]] enabled=false`）：config.skills.disabled
       skillsDisabled: (() => {
-          const sk = (config as Record<string, unknown>).skills;
+          const sk = (config as Record<string, unknown>)["skills"];
           if (!sk || typeof sk !== "object") return [];
-          const d = (sk as Record<string, unknown>).disabled;
+          const d = (sk as Record<string, unknown>)["disabled"];
           return Array.isArray(d) ? d.filter((x): x is string => typeof x === "string") : [];
         })(),
       contextWindowTokens: windowResolved.window,
@@ -339,9 +339,9 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
       // 管理员锁定（config.enforced）优先于 CLI 与 config：被锁的键改不动。
       maxCostUsd: (() => {
           const enf = resolveEnforced(config).values;
-          const chosen = typeof enf.max_cost_usd === "number"
-            ? enf.max_cost_usd
-            : args.maxCost ?? (typeof config.max_cost_usd === "number" ? config.max_cost_usd : null);
+          const chosen = typeof enf["max_cost_usd"] === "number"
+            ? enf["max_cost_usd"]
+            : args.maxCost ?? (typeof config["max_cost_usd"] === "number" ? config["max_cost_usd"] : null);
           // 第 46 批：成本硬顶必须是有限且 >0——Infinity 等于没顶、
           // 负数/0 等于一开跑就触顶，都不许静默生效（enforced 段
           // 绕过 loadConfig 的数值校验，这里是最后一道）。
@@ -350,7 +350,7 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
           }
           return chosen;
         })(),
-      pricing: resolvePricing(config.pricing, provider.model),
+      pricing: resolvePricing(config["pricing"], provider.model),
       // 缺口 43 第三批：分层成本上限（与单次硬顶同级硬停；只有知道 agent id 时才接）。
       tieredCapCheck,
       // 辅助任务走便宜模型（对齐 Alma 的 Tool Model）：压缩与子任务默认模型。
@@ -362,12 +362,12 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
       planActModels: (() => { const r = resolvePlanActRouting(config, provider.model); return { plan: r.plan, act: r.act }; })(),
       // 缺口 24：轻量 Repo Map（规划阶段注入函数/类签名地图；默认关）。
       repoMap: (() => {
-        const rm = (config as Record<string, unknown>).repo_map;
+        const rm = (config as Record<string, unknown>)["repo_map"];
         if (!rm || typeof rm !== "object") return { enabled: false };
         const o = rm as Record<string, unknown>;
         return {
-          enabled: o.enabled === true,
-          tokenBudget: typeof o.token_budget === "number" ? o.token_budget : undefined,
+          enabled: o["enabled"] === true,
+          tokenBudget: typeof o["token_budget"] === "number" ? o["token_budget"] : undefined,
         };
       })(),
       // 缺口 16：视觉输入的配置（上限等，describe_image 工具共用同一份）。
@@ -383,9 +383,9 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
       // 第 2 批 G-P1-3：团队纪元（team dispatch 时按计划传进来；delegateDetailed 校验它）。
       teamEpoch: opts?.teamEpoch ?? null,
       // 缺口 24：子 agent 独立推理档位（delegate_reasoning_effort）。
-      delegateReasoningEffort: typeof config.delegate_reasoning_effort === "string" ? config.delegate_reasoning_effort : null,
+      delegateReasoningEffort: typeof config["delegate_reasoning_effort"] === "string" ? config["delegate_reasoning_effort"] : null,
       // H-7：嵌套委派深度上限（config.delegate_max_depth，默认 2，可配 1–5）。
-      maxDelegateDepth: resolveMaxDelegateDepth((config as Record<string, unknown>).delegate_max_depth),
+      maxDelegateDepth: resolveMaxDelegateDepth((config as Record<string, unknown>)["delegate_max_depth"]),
       // 缺口 10：独立审查层用的模型名（reviewer.model / smart_approvals
       // reviewer_model / 默认 deepseek-flash，见 reviewer.ts）。
       reviewerModel: resolveReviewerModel(config).model,
@@ -411,22 +411,22 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
           }
         })(),    // --add-dir / config.extra_writable_dirs：显式放开工作目录之外的可写根。
       extraDirs: (() => {
-          const cfgDirs = Array.isArray(config.extra_writable_dirs)
-          ? config.extra_writable_dirs.filter((x): x is string => typeof x === "string")
+          const cfgDirs = Array.isArray(config["extra_writable_dirs"])
+          ? config["extra_writable_dirs"].filter((x): x is string => typeof x === "string")
           : [];
           const { ok, rejected } = resolveExtraDirs([...cfgDirs, ...args.addDirs], { workdir: resolve(args.workdir) });
           for (const r of rejected) process.stderr.write(`忽略 --add-dir ${r.input}：${r.reason}\n`);
           return ok;
         })(),
       toolSearch: (() => {
-          const ts = config.tool_search;
+          const ts = config["tool_search"];
           if (!ts || typeof ts !== "object") return { enabled: false };
           const o = ts as Record<string, unknown>;
           return {
             // 两条路都算数：显式 config.tool_search.enabled，或 features.tool_search 开关。
-            enabled: o.enabled === true || featureOn(resolveFeatures(config, { enable: args.enableFeatures, disable: args.disableFeatures }), "tool_search"),
-            topK: typeof o.top_k === "number" ? o.top_k : undefined,
-            always: Array.isArray(o.always) ? o.always.filter((x): x is string => typeof x === "string") : undefined,
+            enabled: o["enabled"] === true || featureOn(resolveFeatures(config, { enable: args.enableFeatures, disable: args.disableFeatures }), "tool_search"),
+            topK: typeof o["top_k"] === "number" ? o["top_k"] : undefined,
+            always: Array.isArray(o["always"]) ? o["always"].filter((x): x is string => typeof x === "string") : undefined,
           };
         })(),
       sandbox: {
@@ -474,11 +474,11 @@ function makeUsageFlusher(built: BuiltAgent): {
     flush: (agent, kind, data) => {
       try {
         if (kind === "delegate_usage") {
-          const snap = data.snapshot as unknown as UsageSnapshot | undefined;
+          const snap = data["snapshot"] as unknown as UsageSnapshot | undefined;
           if (snap && typeof snap === "object") {
-            const spent = typeof data.spent_usd === "number" ? data.spent_usd : null;
+            const spent = typeof data["spent_usd"] === "number" ? data["spent_usd"] : null;
             // 缺口 43 第三批：子任务的用量同样按父级 agent 归属记账（与 tieredCapCheck 的继承口径一致）。
-            ledger.recordDelta(snap, null, spent, null, typeof data.model === "string" ? data.model : null, undefined, built.agentId ?? null);
+            ledger.recordDelta(snap, null, spent, null, typeof data["model"] === "string" ? data["model"] : null, undefined, built.agentId ?? null);
           }
         } else if (kind === "usage" || kind === "cost_update") {
           recordOwn(agent);
@@ -557,14 +557,14 @@ async function handleUi(argv: string[], workdir: string, home: string): Promise<
   if (pair) {
     try {
       const pairing = gateway.startPairing();
-      const line = `手机配对码 ${pairing.code}（${Math.floor(Number(pairing.expires_in) / 60)} 分钟内有效，一次性，输错 5 次作废）；用手机扫下面的二维码，或打开 ${pairing.url} 并输入配对码。`;
+      const line = `手机配对码 ${pairing["code"]}（${Math.floor(Number(pairing["expires_in"]) / 60)} 分钟内有效，一次性，输错 5 次作废）；用手机扫下面的二维码，或打开 ${pairing["url"]} 并输入配对码。`;
       const out = printJson ? process.stderr : process.stdout;
       let qr = "";
       try {
         // 终端里画二维码（本机生成，不调第三方）；非 TTY / NO_COLOR 时不带 ANSI 颜色。
-        const ansi = Boolean(out.isTTY) && !process.env.NO_COLOR;
+        const ansi = Boolean(out.isTTY) && !process.env["NO_COLOR"];
         const { encode: qrEncode, toTerminal: qrToTerminal } = await import("./qrcode.ts");
-        qr = qrToTerminal(qrEncode(String(pairing.url), "M"), { ansi }) + "\n";
+        qr = qrToTerminal(qrEncode(String(pairing["url"]), "M"), { ansi }) + "\n";
       } catch { qr = ""; }
       out.write(qr + line + "\n");
       out.write("只在可信的局域网里配对；已配对的设备可在网页“设置 → 手机”里撤销。\n");
@@ -948,8 +948,8 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
       // 已中断运行）；无事安静（只记审计），有发现先记证据再写收件箱，
       // 不直接发消息、不调模型。轮询器自己按间隔跳过，失败只记 stderr。
       pollers.push(async () => {
-          const { runDueHeartbeats } = await import("./heartbeat.ts");
-          const results = runDueHeartbeats(home);
+          const { runDueHeartbeatsAsync } = await import("./heartbeat.ts");
+          const results = await runDueHeartbeatsAsync(home);
           for (const r of results) {
             if (!r.quiet) process.stdout.write(`[Heartbeat] ${r.agent}：${r.findings.length} 项发现，已写收件箱。\n`);
           }
@@ -1114,9 +1114,9 @@ async function handleEvents(argv: string[], workdir: string): Promise<number> {
         return 2;
       }
       const match: Record<string, string> = {};
-      if (get("--match-from")) match.from_contains = get("--match-from")!;
-      if (get("--match-subject")) match.subject_contains = get("--match-subject")!;
-      if (get("--match-text")) match.text_contains = get("--match-text")!;
+      if (get("--match-from")) match["from_contains"] = get("--match-from")!;
+      if (get("--match-subject")) match["subject_contains"] = get("--match-subject")!;
+      if (get("--match-text")) match["text_contains"] = get("--match-text")!;
       const mode = get("--mode") ?? "auto";
       const maxTurns = get("--max-turns") ? parseInt(get("--max-turns")!, 10) : 20;
       // 第 6 批：会前提醒提前量（只对 calendar 来源有效，默认 15 分钟）。
@@ -1169,8 +1169,8 @@ async function handleEvents(argv: string[], workdir: string): Promise<number> {
         eventType: trigger.event,
         eventId: "test",
         receivedAt: new Date().toISOString(),
-        actor: typeof payload.actor === "string" ? payload.actor : null,
-        summary: typeof payload.summary === "string" ? payload.summary : "",
+        actor: typeof payload["actor"] === "string" ? payload["actor"] : null,
+        summary: typeof payload["summary"] === "string" ? payload["summary"] : "",
         payload,
         auth: "none",
       };
@@ -1366,15 +1366,15 @@ async function handleResponsibility(argv: string[], workdir: string): Promise<nu
       if (!name) { process.stderr.write("错误：responsibility set 需要 --name\n"); return 2; }
       const patch: Record<string, unknown> = {};
       const everyRaw = get("--every");
-      if (everyRaw !== undefined) patch.every_seconds = parseInt(everyRaw, 10);
+      if (everyRaw !== undefined) patch["every_seconds"] = parseInt(everyRaw, 10);
       const report = get("--report");
-      if (report !== undefined) patch.report = report;
+      if (report !== undefined) patch["report"] = report;
       const escalateOn = get("--escalate-on");
-      if (escalateOn !== undefined) patch.escalate_on = escalateOn;
+      if (escalateOn !== undefined) patch["escalate_on"] = escalateOn;
       const expiresAt = get("--expires-at");
-      if (expiresAt !== undefined) patch.expires_at = expiresAt === "none" ? null : expiresAt;
+      if (expiresAt !== undefined) patch["expires_at"] = expiresAt === "none" ? null : expiresAt;
       const owner = get("--owner");
-      if (owner !== undefined) patch.owner = owner;
+      if (owner !== undefined) patch["owner"] = owner;
       if (Object.keys(patch).length === 0) {
         process.stderr.write("错误：responsibility set 至少要改一项（--every / --report / --escalate-on / --expires-at / --owner）\n");
         return 2;
@@ -2404,14 +2404,23 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  *   node_modules 的平铺子目录）也只是带原因标记空交，不静默截断。
  *   第 78 批把读目录改流式 opendir（改掉第 74 批钉住的
  *   readdirAsync 调用形态，守卫测试同步改口径）：逐条读、只保留
- *   前 directoryLimit 个名字，超限后继续计数丢弃——保留的名字
- *   数组恒被单目录上限罩住，不再由 fs 按实际条目数一次性分配；
- *   visited 仍是该目录实际条目数（不早停在 limit+1），三道
- *   上限的触发条件、原因与整单失败口径逐项不变。残余：超限
- *   目录仍要把条目数完才抛（时间 O(实际条目数)，与旧 readdir
- *   同阶），换的是分配有界；早停能省时间但 visited 会变成
- *   limit+1 的假数，不取。只取 Dirent.name、不用其类型信息：
- *   stat 跟随软链的计数口径不变（Dirent 是 lstat 视角）。
+ *   前 directoryLimit 个名字——保留的名字数组恒被单目录上限
+ *   罩住，不再由 fs 按实际条目数一次性分配。只取 Dirent.name、
+ *   不用其类型信息：stat 跟随软链的计数口径不变（Dirent 是
+ *   lstat 视角）。
+ *   第 79 批补超限早停（78 批残余登记处置）：单目录封顶是三道
+ *   上限里唯一时间无界的（超限仍数完条目才抛，百万条目目录
+ *   要逐条读完），与封顶限工作量的本意冲突，故数到
+ *   directoryLimit+1 即停读抛错。visited 随之不再是实际条目
+ *   数，而是下界 directoryLimit+1，靠 visitedIsLowerBound
+ *   标记与错误文案「实际至少 N 个」明示，不冒充实际数；
+ *   visited 的唯一消费者是错误文案与测试，collect 标记与
+ *   runStep 摘要只带原因不带计数，无假数向外传播，故标记
+ *   形态不变。触发条件（原始条目数 > 上限）、原因、整单
+ *   失败不交部分清单、DFS 序、句柄关闭（break 走 for-await
+ *   关闭 + finally 兜底）逐项不变；并发竞态下目录超限可能
+ *   比另一分支的 fs 错误先报（先失败者决定结果本就竞态，
+ *   两者同为整单失败）。
  * - 单条相对路径字节默认 WORKTREE_WALK_MAX_PATH_BYTES：与 Linux
  *   PATH_MAX 同为 4096，相对路径超 4096 字节则绝对路径必然更长，
  *   本来就会在 stat 时 ENAMETOOLONG 整单空交；封顶只是提前以带
@@ -2423,7 +2432,8 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
  *   解码为替换字符，字节数是近似值（原字节数不可见）。
  * - 三道上限同走 WorktreeWalkLimitError，以 reason 区分
  *   （total-entries / directory-entries / path-bytes）；visited
- *   随 reason 分别是已认领数 / 该目录条目数 / 超限路径字节数。
+ *   随 reason 分别是已认领数 / 该目录条目数下界（第 79 批
+ *   早停，visitedIsLowerBound 标记）/ 超限路径字节数。
  *   collect 标记 walkLimitExceeded 不变，另带 walkLimitReason
  *   区分原因；total-entries 不带该字段，保持第 75 批标记形态
  *   （缺省即总上限）。与总上限一致：不走 env，生产恒走默认值，
@@ -2446,10 +2456,14 @@ export class WorktreeWalkLimitError extends Error {
     readonly limit: number,
     readonly visited: number,
     readonly reason: WorktreeWalkLimitReason = "total-entries",
+    // 第 79 批：directory-entries 早停时 visited 只是下界
+    // （limit+1，实际条目数未数完），标记在案、文案说「至少」，
+    // 不把下界冒充实际数。其余 reason 的 visited 是确数，不带。
+    readonly visitedIsLowerBound: boolean = false,
   ) {
     super(
       reason === "directory-entries"
-        ? `工作目录遍历超过上限（单个目录 ${limit} 个条目，实际 ${visited} 个），已停止计数，不交部分清单`
+        ? `工作目录遍历超过上限（单个目录 ${limit} 个条目，实际${visitedIsLowerBound ? "至少" : ""} ${visited} 个），已停止计数，不交部分清单`
         : reason === "path-bytes"
           ? `工作目录遍历超过上限（单条路径 ${limit} 字节，实际 ${visited} 字节），已停止计数，不交部分清单`
           : `工作目录遍历超过上限（${limit} 个目录/条目），已停止计数，不交部分清单`,
@@ -2534,11 +2548,14 @@ export async function walkWorktreeFilesAsync(
     }
     const self: WalkAncestor = { real, parent: ancestors };
     // 第 78 批流式读目录：opendir 逐条读，只保留前
-    // directoryLimit 个名字（含 .git，原始序），超限后继续计数
-    // 丢弃。整段流式读占一个信号量槽（与旧 readdir 一次调用占
-    // 一槽同口径，在飞打开的目录句柄恒 ≤ 并发上限）；流式读
-    // 期间不发别的 gated 活，不自锁。别处已失败就中途停读
-    // （计数不完整也无妨，结果已由先失败者决定）。for-await
+    // directoryLimit 个名字（含 .git，原始序）。整段流式读占
+    // 一个信号量槽（与旧 readdir 一次调用占一槽同口径，在飞
+    // 打开的目录句柄恒 ≤ 并发上限）；流式读期间不发别的
+    // gated 活，不自锁。别处已失败就中途停读（计数不完整也
+    // 无妨，结果已由先失败者决定）。第 79 批早停：数到
+    // directoryLimit+1 即停读（超限已成定局，余下条目数完
+    // 只为报实际数，不值得无界时间），rawCount 恒为
+    // directoryLimit+1 下界。for-await
     // 正常结束/中途 break/抛错都会关句柄，finally 再关一次
     // 兜底（已关时 ERR_DIR_CLOSED，忽略）。
     const { names, rawCount } = await gated(async () => {
@@ -2550,6 +2567,7 @@ export async function walkWorktreeFilesAsync(
           if (failed) break;
           count++;
           if (buffered.length < directoryLimit) buffered.push(entry.name);
+          if (count > directoryLimit) break;
         }
       } finally {
         await handle.close().catch(() => { /* 已自动关闭 */ });
@@ -2560,10 +2578,12 @@ export async function walkWorktreeFilesAsync(
     // 第 77 批单目录封顶：原始条目数（含 .git）超限即整单失败，
     // 在过滤、认领、建占位槽/stat 之前拦下，不交部分清单。
     // rawCount ≤ 上限时 names 即全部条目（保留数 = min(实际,
-    // 上限)）；超限时 names 只是前上限个、直接随抛错丢弃。
+    // 上限)）；超限时 names 只是前上限个、直接随抛错丢弃，
+    // visited=rawCount=上限+1 是下界（第 79 批早停），标记
+    // visitedIsLowerBound、文案说「至少」。
     if (rawCount > directoryLimit) {
       throw new WorktreeWalkLimitError(
-        directoryLimit, rawCount, "directory-entries",
+        directoryLimit, rawCount, "directory-entries", true,
       );
     }
     const entries = names.filter((e) => e !== ".git");
@@ -2635,6 +2655,8 @@ export async function walkWorktreeFilesAsync(
  * walkLimitExceeded 标记与普通读失败区分（不交部分清单）。
  * 第 77 批单目录/路径字节超限另带 walkLimitReason 区分原因，
  * 总上限不带该字段（缺省即 total-entries，保持 75 批形态）。
+ * 第 79 批单目录早停后 visited 只是下界，但 collect 标记只带
+ * 原因不带计数，无假数传播，标记形态不变。
  * timeoutMs 与 walkLimits 仅测试注入，生产恒走默认值。
  */
 export async function collectGroupPlanWorktreeChanges(
@@ -3151,6 +3173,7 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
             const { changedFiles, diffStat, walkLimitExceeded, walkLimitReason } = await collectGroupPlanWorktreeChanges(workdir);
             // 第 75/77 批：目录遍历超上限时改动清单为空交，摘要里
             // 明示并区分原因（不冒充无改动）；缺省原因为总上限。
+            // 第 79 批早停只改 visited 口径，摘要不带计数、不变。
             const walkLimitNote = walkLimitReason === "directory-entries"
               ? "单个目录条目过多"
               : walkLimitReason === "path-bytes"
@@ -3261,7 +3284,7 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
       const name = argv[1];
       if (!name) { process.stderr.write("错误：用法：nyra skills verify <草稿名>\n"); return 2; }
       const { TOOL_SCHEMAS } = await import("./tools.ts");
-      const knownTools = TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string);
+      const knownTools = TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string);
       const result = mod.verifyDraft(home, name, store, { knownTools });
       process.stdout.write(`草稿 ${name} 验证通过（方法：${result.method}，查了 ${result.toolsChecked} 个工具${result.runVerified === true ? "，源运行验证通过" : "，源运行没配验证命令"}；再跑 nyra skills approve ${name} 批准安装）\n`);
       return 0;
@@ -3572,8 +3595,8 @@ async function handleAccount(argv: string[], home: string): Promise<number> {
       if (raw) {
         try {
           const d = JSON.parse(raw) as Record<string, unknown>;
-          if (typeof d.client_id === "string" && d.client_id && typeof d.client_secret === "string" && d.client_secret) {
-            return { client_id: d.client_id, client_secret: d.client_secret };
+          if (typeof d["client_id"] === "string" && d["client_id"] && typeof d["client_secret"] === "string" && d["client_secret"]) {
+            return { client_id: d["client_id"], client_secret: d["client_secret"] };
           }
         } catch {
           /* 损坏的客户端条目按没有处理，下面重新输入 */
@@ -3596,7 +3619,7 @@ async function handleAccount(argv: string[], home: string): Promise<number> {
       if (raw) {
         try {
           const d = JSON.parse(raw) as Record<string, unknown>;
-          if (typeof d.client_id === "string" && d.client_id) return d.client_id;
+          if (typeof d["client_id"] === "string" && d["client_id"]) return d["client_id"];
         } catch {
           /* 损坏的客户端条目按没有处理，下面重新输入 */
         }
@@ -4815,7 +4838,7 @@ function recordRestoreEvidence(home: string, workdir: string, sessionId: string,
     if (runs.length) {
       runStore.appendEvent(runs[0]!.run_id, "restore", fields);
     } else {
-      const state = runStore.create(`restore ${String(fields.snapshot_id ?? "")}`, sessionId, workdir, "auto", 20, "running");
+      const state = runStore.create(`restore ${String(fields["snapshot_id"] ?? "")}`, sessionId, workdir, "auto", 20, "running");
       runStore.appendEvent(state.run_id, "restore", fields);
       runStore.setStatus(state.run_id, "completed_unverified");
     }
@@ -4925,7 +4948,7 @@ export async function handleVault(argv: string[], home: string, input?: VaultInp
   const secretQueue = [...(input?.secrets ?? [])];
   const ask = async (prompt: string): Promise<string> => {
     if (pwQueue.length) return pwQueue.shift()!;
-    if (process.env.NYRA_VAULT_PASSWORD) return process.env.NYRA_VAULT_PASSWORD;
+    if (process.env["NYRA_VAULT_PASSWORD"]) return process.env["NYRA_VAULT_PASSWORD"];
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const answer = await new Promise<string>((resolvePromise) => {
         rl.question(prompt, (a) => { rl.close(); resolvePromise(a); });
@@ -5078,7 +5101,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
   const secretQueue = [...(input?.secrets ?? [])];
   const ask = async (prompt: string): Promise<string> => {
     if (pwQueue.length) return pwQueue.shift()!;
-    if (process.env.NYRA_VAULT_PASSWORD) return process.env.NYRA_VAULT_PASSWORD;
+    if (process.env["NYRA_VAULT_PASSWORD"]) return process.env["NYRA_VAULT_PASSWORD"];
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const answer = await new Promise<string>((resolvePromise) => {
         rl.question(prompt, (a) => { rl.close(); resolvePromise(a); });
@@ -5157,8 +5180,8 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       if (rawClient) {
         try {
           const d = JSON.parse(rawClient) as Record<string, unknown>;
-          if (typeof d.client_id === "string" && d.client_id && typeof d.client_secret === "string" && d.client_secret) {
-            client = { client_id: d.client_id, client_secret: d.client_secret };
+          if (typeof d["client_id"] === "string" && d["client_id"] && typeof d["client_secret"] === "string" && d["client_secret"]) {
+            client = { client_id: d["client_id"], client_secret: d["client_secret"] };
           }
         } catch { /* 损坏的客户端条目按没有处理，下面重新输入 */ }
       }
@@ -5192,7 +5215,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       } catch { /* 取不到邮箱不拦授权：状态里只显示“已授权” */ }
       vault.add(GMAIL_VAULT_TOKENS_ENTRY, JSON.stringify({ ...tokens, ...(email ? { email } : {}) }), true);
       const cfg = loadConfig(home);
-      saveConfig(home, { connectors: { ...((cfg.connectors as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: true } } });
+      saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: true } } });
       // 缺口 44 第 0 批：授权成功即在状态机里记一笔“已授权”（批准一次，之后不再重复问）。
       try {
         const { markConnectorAuthorized, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
@@ -5424,14 +5447,14 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       let refreshToken: string | undefined;
       try {
         const d = JSON.parse(raw ?? "") as Record<string, unknown>;
-        if (typeof d.refresh_token === "string") refreshToken = d.refresh_token;
+        if (typeof d["refresh_token"] === "string") refreshToken = d["refresh_token"];
       } catch { /* 损坏的 token 条目直接删 */ }
       if (refreshToken) {
         try { await revokeRefreshToken({ token: refreshToken }); } catch { /* Google 吊销失败也不拦本地清理 */ }
       }
       try { vault.remove(GMAIL_VAULT_TOKENS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
       const cfg = loadConfig(home);
-      saveConfig(home, { connectors: { ...((cfg.connectors as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: false } } });
+      saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: false } } });
       // 缺口 44 第 0 批：吊销即在状态机里记“已撤销”——之后每次调用都直接拒绝，
       // 不等下次启动才失效；token 已删，迁移沿用那条路也被堵死了。
       try {
@@ -5612,7 +5635,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
             let refreshToken: string | undefined;
             try {
               const d = JSON.parse(raw ?? "") as Record<string, unknown>;
-              if (typeof d.refresh_token === "string" && d.refresh_token) refreshToken = d.refresh_token;
+              if (typeof d["refresh_token"] === "string" && d["refresh_token"]) refreshToken = d["refresh_token"];
             } catch { /* 损坏的 token 条目直接删 */ }
             if (refreshToken) {
               try { await gmailMod.revokeRefreshToken({ token: refreshToken }); } catch { /* Google 吊销失败也不拦本地清理 */ }
@@ -5621,14 +5644,14 @@ export async function handleConnector(argv: string[], home: string): Promise<num
           }
         }
         const cfg = loadConfig(home);
-        saveConfig(home, { connectors: { ...((cfg.connectors as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: false } } });
+        saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: false } } });
       }
       if (target === "shopify") {
         // 只删本地凭证：自定义应用的 token 没有远端吊销接口，Shopify 后台
         // 的 custom app 仍需用户手动删除才能彻底作废 token（见 docs）。
         const vault = new Vault(join(home, "vault.json"));
         if (vault.exists()) {
-          const password = process.env.NYRA_VAULT_PASSWORD ?? await new Promise<string>((resolvePromise) => {
+          const password = process.env["NYRA_VAULT_PASSWORD"] ?? await new Promise<string>((resolvePromise) => {
             const rl = createInterface({ input: process.stdin, output: process.stdout });
             rl.question("主密码：", (a) => { rl.close(); resolvePromise(a); });
           });
@@ -5637,7 +5660,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
           }
         }
         const cfg = loadConfig(home);
-        saveConfig(home, { connectors: { ...((cfg.connectors as Record<string, unknown> | undefined) ?? {}), shopify: { enabled: false } } });
+        saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), shopify: { enabled: false } } });
         process.stdout.write("注意：本地凭证已删，但 Shopify 后台的自定义应用仍在——想彻底作废 token，请去 Shopify 后台删除该自定义应用。\n");
       }
       if (target === "slack") {
@@ -5645,7 +5668,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
         // 的 app 仍在——想彻底作废 token，请去 Slack 后台撤销/删除该 app 的 token（见 docs）。
         const vault = new Vault(join(home, "vault.json"));
         if (vault.exists()) {
-          const password = process.env.NYRA_VAULT_PASSWORD ?? await new Promise<string>((resolvePromise) => {
+          const password = process.env["NYRA_VAULT_PASSWORD"] ?? await new Promise<string>((resolvePromise) => {
             const rl = createInterface({ input: process.stdin, output: process.stdout });
             rl.question("主密码：", (a) => { rl.close(); resolvePromise(a); });
           });
@@ -5654,7 +5677,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
           }
         }
         const cfg = loadConfig(home);
-        saveConfig(home, { connectors: { ...((cfg.connectors as Record<string, unknown> | undefined) ?? {}), slack: { enabled: false } } });
+        saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), slack: { enabled: false } } });
         process.stdout.write("注意：本地凭证已删，但 Slack 后台的 app 仍在——想彻底作废 token，请去 Slack 后台撤销该 app 的 Bot token。\n");
       }
       process.stdout.write(`${decl.displayName} 的授权已撤销，立即失效。\n`);
@@ -5786,7 +5809,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
           process.stderr.write("用法：nyra connector flow slack-approval-roundtrip --payload <json> [--by <用户id>]\n");
           return 2;
         }
-        input.payload = payloadRaw;
+        input["payload"] = payloadRaw;
         const { ApprovalBridge } = await import("./bot/approvalBridge.ts");
         const { botPolicyFromConfig } = await import("./bot/types.ts");
         const policy = botPolicyFromConfig(loadConfig(home));
@@ -5796,21 +5819,21 @@ export async function handleConnector(argv: string[], home: string): Promise<num
           process.stderr.write("没配决定人：传 --by <用户id>，或在配置里配 bot.owner（只认 owner/admin 白名单）。\n");
           return 2;
         }
-        input.decidedBy = decidedBy;
+        input["decidedBy"] = decidedBy;
       } else if (flowId === "shopify-order-fulfillment") {
         const orderId = flagValue("--order") ?? argv[2];
         if (!orderId) {
           process.stderr.write("用法：nyra connector flow shopify-order-fulfillment --order <id>\n");
           return 2;
         }
-        input.orderId = orderId;
+        input["orderId"] = orderId;
       } else if (flowId === "gmail-draft-send") {
         const draftId = flagValue("--draft") ?? argv[2];
         if (!draftId) {
           process.stderr.write("用法：nyra connector flow gmail-draft-send --draft <id> [--yes]\n");
           return 2;
         }
-        input.draftId = draftId;
+        input["draftId"] = draftId;
         // 发草稿是写操作：先读草稿展示收件人/主题给用户确认（--yes 跳过），确认后才跑流程。
         const transport = gmailMod.createGmailTransport(home, loadConfig(home));
         const draft = await transport.getDraft(draftId);
@@ -5829,7 +5852,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
             return 1;
           }
         }
-        input.approved = true;
+        input["approved"] = true;
       }
       const result = await runConnectorFlow(home, loadConfig(home), flowId, input, { ...(bridge ? { bridge } : {}) });
       if (argv.includes("--json")) {
@@ -6006,7 +6029,7 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
       }
       vault.add(SHOPIFY_VAULT_CREDENTIALS_ENTRY, JSON.stringify({ shop, access_token: token }), true);
       const cfg = loadConfig(home);
-      saveConfig(home, { connectors: { ...((cfg.connectors as Record<string, unknown> | undefined) ?? {}), shopify: { enabled: true } } });
+      saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), shopify: { enabled: true } } });
       const { markConnectorAuthorized, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
       markConnectorAuthorized(home, "shopify", resolveConnectorUserId(home), {
         tokenFingerprint: tokenFingerprint(token),
@@ -6199,7 +6222,7 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
       }
       vault.add(SLACK_VAULT_CREDENTIALS_ENTRY, JSON.stringify({ token, ...(team ? { team } : {}) }), true);
       const cfg = loadConfig(home);
-      saveConfig(home, { connectors: { ...((cfg.connectors as Record<string, unknown> | undefined) ?? {}), slack: { enabled: true } } });
+      saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), slack: { enabled: true } } });
       const { markConnectorAuthorized, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
       markConnectorAuthorized(home, "slack", resolveConnectorUserId(home), {
         tokenFingerprint: tokenFingerprint(token),
@@ -6285,26 +6308,26 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
         process.stderr.write(`找不到审批 ${approvalId}（不在挂起账本里）。\n`);
         return 1;
       }
-      if (item.status !== "pending") {
-        process.stderr.write(`审批 ${approvalId} 已不是挂起状态（${String(item.status ?? "未知")}），不发卡。\n`);
+      if (item["status"] !== "pending") {
+        process.stderr.write(`审批 ${approvalId} 已不是挂起状态（${String(item["status"] ?? "未知")}），不发卡。\n`);
         return 1;
       }
-      if (typeof item.tool !== "string" || typeof item.summary !== "string" || typeof item.argsHash !== "string"
-        || typeof item.requestedBy !== "string" || typeof item.expiresAt !== "number") {
+      if (typeof item["tool"] !== "string" || typeof item["summary"] !== "string" || typeof item["argsHash"] !== "string"
+        || typeof item["requestedBy"] !== "string" || typeof item["expiresAt"] !== "number") {
         process.stderr.write(`审批 ${approvalId} 的记录不完整，无法发卡。\n`);
         return 1;
       }
-      if (item.expiresAt <= Date.now()) {
+      if (item["expiresAt"] <= Date.now()) {
         process.stderr.write(`审批 ${approvalId} 已过期，不发卡。\n`);
         return 1;
       }
       const { ts } = await client().postApprovalCard(channelId, {
         id: approvalId,
-        tool: item.tool,
-        summary: item.summary,
-        argsHash: item.argsHash,
-        requestedBy: item.requestedBy,
-        expiresAt: item.expiresAt,
+        tool: item["tool"],
+        summary: item["summary"],
+        argsHash: item["argsHash"],
+        requestedBy: item["requestedBy"],
+        expiresAt: item["expiresAt"],
       });
       process.stdout.write(`已发审批卡到频道 ${channelId}（消息 ts=${ts}）。\n`);
       process.stdout.write("注意：审批本身仍是挂起状态，点了按钮也不会自动放行——按钮回调须经 nyra slack callback（或网关的 Socket Mode 接线）回写审批桥。\n");
@@ -6778,10 +6801,10 @@ async function runGoldenCaseReal(home: string, input: string): Promise<{ output:
   const recorder = new RunRecorder(store, agent, input, { verifyCmd: null });
   const raw = await recorder.run(input);
   const trajectory = store.readEvents(recorder.runId)
-    .filter((e) => e.type === "tool_start" && typeof (e as Record<string, unknown>).name === "string")
-    .map((e) => (e as Record<string, unknown>).name as string);
+    .filter((e) => e["type"] === "tool_start" && typeof (e as Record<string, unknown>)["name"] === "string")
+    .map((e) => (e as Record<string, unknown>)["name"] as string);
   const final = store.load(recorder.runId);
-  const summary = final.usage_summary as { spent_usd?: unknown } | null | undefined;
+  const summary = final["usage_summary"] as { spent_usd?: unknown } | null | undefined;
   return {
     output: stripRunReport(raw),
     trajectory,
@@ -7130,7 +7153,7 @@ async function runRepl(args: CliArgs): Promise<number> {
   const errUi = { color: errColor, level: (errColor ? detectColorLevel(process.env, true) : 0) as ColorLevel, unicode: uiUnicode };
   const isTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const termCols = (): number => process.stdout.columns || 80;
-  const framed = (): boolean => isTty && process.env.TERM !== "dumb" && termCols() >= 20;
+  const framed = (): boolean => isTty && process.env["TERM"] !== "dumb" && termCols() >= 20;
   const ok = (msg: string): string => (framed() ? renderOk(msg, ui) : msg);
   const fail = (msg: string): string => (framed() ? renderError(msg, errUi) : msg);
   const branch = gitBranch(workdir);
@@ -7246,7 +7269,7 @@ async function runRepl(args: CliArgs): Promise<number> {
     if (kind === "tool_start" || kind === "tool_result" || kind === "usage" || kind === "cost_update" || kind === "final") {
       clearCooldown(false);
     }
-    if (kind === "tool_start") spinner.setLabel(t("spinner.running", { tool: String(data.name ?? t("spinner.tool")) }));
+    if (kind === "tool_start") spinner.setLabel(t("spinner.running", { tool: String(data["name"] ?? t("spinner.tool")) }));
     else if (kind === "tool_result") spinner.setLabel(t("spinner.thinking"));
     printer.call(kind, data);
   };
@@ -7350,7 +7373,7 @@ async function runRepl(args: CliArgs): Promise<number> {
       // 调研报告第 3 项：上下文补齐（学 Claude Code）——/context 可视化与
       // /compact focus（分发走 parseCompactCommand，见该函数注释）。
       if (text === "/context") {
-        process.stdout.write(formatContextUsage(agent.contextUsage()) + "\n");
+        process.stdout.write(formatContextUsage(await agent.contextUsageAsync()) + "\n");
         continue;
       }
       // 缺口 20：/stats 看本次会话用量与本月累计；/stats heatmap 看每日热力图。
@@ -7448,7 +7471,7 @@ async function runRepl(args: CliArgs): Promise<number> {
               contextWindowTokens: windowResolved.window,
               contextWindowSource: windowResolved.source,
               contextWindowModel: windowResolved.model,
-              pricing: resolvePricing(config.pricing, next.model),
+              pricing: resolvePricing(config["pricing"], next.model),
             });
           providerDesc = `${agent.provider.name} / ${agent.provider.model}`;
           process.stdout.write(ok(t("repl.modelSwitched", { from: switched.from, to: switched.to })) + "\n");
@@ -7874,7 +7897,7 @@ export async function main(argv: string[]): Promise<number> {
   let langCfg: Record<string, unknown> | null = null;
   try {
     const raw = JSON.parse(readFileSync(join(resolveHome(), "config.json"), "utf-8"));
-    if (raw && typeof raw === "object") langCfg = { language: (raw as Record<string, unknown>).language };
+    if (raw && typeof raw === "object") langCfg = { language: (raw as Record<string, unknown>)["language"] };
   } catch { /* 没有或坏了就按环境探测 */ }
   const langInit = initLang(argv, langCfg);
   if (langInit.error) { process.stderr.write(t("err.prefix", { err: langInit.error }) + "\n"); return 2; }
@@ -7948,7 +7971,7 @@ export async function main(argv: string[]): Promise<number> {
       }
     }
     const { handleCost } = await import("./costCli.ts");
-    return handleCost(sub, cfgCost, (cfgCost.model as string) ?? null, { recalledCount, home });
+    return handleCost(sub, cfgCost, (cfgCost["model"] as string) ?? null, { recalledCount, home });
   }
   if (args.subcommand === "stats") return handleStats(args.subArgs ?? [], home);
   if (args.subcommand === "telemetry") {
@@ -8270,8 +8293,8 @@ export async function main(argv: string[]): Promise<number> {
     return handleSideEffects(args.subArgs ?? [], home);
   }
   if (args.subcommand === "heartbeat") {
-    const { handleHeartbeat } = await import("./heartbeat.ts");
-    return handleHeartbeat(args.subArgs ?? [], home);
+    const { handleHeartbeatAsync } = await import("./heartbeat.ts");
+    return handleHeartbeatAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "governance") {
     const { handleGovernance } = await import("./governance.ts");
@@ -8339,18 +8362,18 @@ export async function main(argv: string[]): Promise<number> {
         states = (new RunStore(join(home, "runs")).list() as unknown as Record<string, unknown>[]).slice(0, n);
       } catch { states = []; }
       const toInput = (state: Record<string, unknown>) => {
-        const us = (state.usage_summary ?? null) as Record<string, unknown> | null;
+        const us = (state["usage_summary"] ?? null) as Record<string, unknown> | null;
         return {
-          run_id: String(state.run_id ?? ""),
-          task: typeof state.task === "string" ? state.task : null,
-          status: String(state.status ?? ""),
-          verify_result: (state.verify_result ?? null) as Record<string, unknown> | null,
-          verify_cmd: typeof state.verify_cmd === "string" ? state.verify_cmd : null,
-          changed_files: Array.isArray(state.changed_files) ? (state.changed_files as string[]) : [],
-          spent_usd: us && typeof us.spent_usd === "number" ? (us.spent_usd as number) : null,
-          delegate_spent_usd: us && typeof us.delegate_spent_usd === "number" ? (us.delegate_spent_usd as number) : null,
-          voice_spent_usd: us && typeof us.voice_spent_usd === "number" ? (us.voice_spent_usd as number) : null,
-          error: typeof state.error === "string" ? state.error : null,
+          run_id: String(state["run_id"] ?? ""),
+          task: typeof state["task"] === "string" ? state["task"] : null,
+          status: String(state["status"] ?? ""),
+          verify_result: (state["verify_result"] ?? null) as Record<string, unknown> | null,
+          verify_cmd: typeof state["verify_cmd"] === "string" ? state["verify_cmd"] : null,
+          changed_files: Array.isArray(state["changed_files"]) ? (state["changed_files"] as string[]) : [],
+          spent_usd: us && typeof us["spent_usd"] === "number" ? (us["spent_usd"] as number) : null,
+          delegate_spent_usd: us && typeof us["delegate_spent_usd"] === "number" ? (us["delegate_spent_usd"] as number) : null,
+          voice_spent_usd: us && typeof us["voice_spent_usd"] === "number" ? (us["voice_spent_usd"] as number) : null,
+          error: typeof state["error"] === "string" ? state["error"] : null,
         };
       };
       const runs = states.map(toInput);
@@ -8373,18 +8396,18 @@ export async function main(argv: string[]): Promise<number> {
         process.stderr.write(`找不到运行 ${runIdFlag}（用 nyra runs 查看现有记录）\n`);
         return EXIT_ARGUMENT;
       }
-      const us = (state.usage_summary ?? null) as Record<string, unknown> | null;
+      const us = (state["usage_summary"] ?? null) as Record<string, unknown> | null;
       const v = buildRunVerdict({
-          run_id: String(state.run_id ?? runIdFlag),
-          task: typeof state.task === "string" ? state.task : null,
-          status: String(state.status ?? ""),
-          verify_result: (state.verify_result ?? null) as Record<string, unknown> | null,
-          verify_cmd: typeof state.verify_cmd === "string" ? state.verify_cmd : null,
-          changed_files: Array.isArray(state.changed_files) ? (state.changed_files as string[]) : [],
-          spent_usd: us && typeof us.spent_usd === "number" ? (us.spent_usd as number) : null,
-          delegate_spent_usd: us && typeof us.delegate_spent_usd === "number" ? (us.delegate_spent_usd as number) : null,
-          voice_spent_usd: us && typeof us.voice_spent_usd === "number" ? (us.voice_spent_usd as number) : null,
-          error: typeof state.error === "string" ? state.error : null,
+          run_id: String(state["run_id"] ?? runIdFlag),
+          task: typeof state["task"] === "string" ? state["task"] : null,
+          status: String(state["status"] ?? ""),
+          verify_result: (state["verify_result"] ?? null) as Record<string, unknown> | null,
+          verify_cmd: typeof state["verify_cmd"] === "string" ? state["verify_cmd"] : null,
+          changed_files: Array.isArray(state["changed_files"]) ? (state["changed_files"] as string[]) : [],
+          spent_usd: us && typeof us["spent_usd"] === "number" ? (us["spent_usd"] as number) : null,
+          delegate_spent_usd: us && typeof us["delegate_spent_usd"] === "number" ? (us["delegate_spent_usd"] as number) : null,
+          voice_spent_usd: us && typeof us["voice_spent_usd"] === "number" ? (us["voice_spent_usd"] as number) : null,
+          error: typeof state["error"] === "string" ? state["error"] : null,
         });
       return emitVerdict(v, "run");
     }
@@ -8392,7 +8415,7 @@ export async function main(argv: string[]): Promise<number> {
     const cfgV = loadConfig(home);
     const feats = resolveFeatures(cfgV, { enable: args.enableFeatures, disable: args.disableFeatures });
     const taskText = (args.subArgs ?? []).filter((a) => !a.startsWith("-")).join(" ").trim() || (args.task ?? "").trim();
-    const turns = typeof cfgV.max_turns === "number" ? cfgV.max_turns : 20;
+    const turns = typeof cfgV["max_turns"] === "number" ? cfgV["max_turns"] : 20;
 
     // 红线
     let redlines: RedlineResult | null = null;
@@ -8401,7 +8424,7 @@ export async function main(argv: string[]): Promise<number> {
           config: cfgV,
           sandbox: resolveSandbox(cfgV),
           permissions: null,
-          hasCostLimit: typeof cfgV.max_cost_usd === "number",
+          hasCostLimit: typeof cfgV["max_cost_usd"] === "number",
           toolBudget: measureToolBudget(TOOL_SCHEMAS as never),
         } as never);
     } catch { redlines = null; }
@@ -8418,8 +8441,8 @@ export async function main(argv: string[]): Promise<number> {
     let modelSavings = null;
     try {
       modelSavings = summarizeModelSavings(new UsageLedger(home).readAll(), {
-          mainModel: (cfgV.model as string) ?? null,
-          mainPricing: resolvePricing(cfgV.pricing, (cfgV.model as string) ?? null),
+          mainModel: (cfgV["model"] as string) ?? null,
+          mainPricing: resolvePricing(cfgV["pricing"], (cfgV["model"] as string) ?? null),
         });
     } catch { modelSavings = null; }
 
@@ -8439,7 +8462,7 @@ export async function main(argv: string[]): Promise<number> {
       const runs = new RunStore(join(home, "runs")).list();
       const counts: Record<string, number> = {};
       for (const r of runs) {
-        const st = String((r as unknown as Record<string, unknown>).status ?? "");
+        const st = String((r as unknown as Record<string, unknown>)["status"] ?? "");
         if (st) counts[st] = (counts[st] ?? 0) + 1;
       }
       runStatusCounts = Object.keys(counts).length ? counts : null;
@@ -8475,8 +8498,8 @@ export async function main(argv: string[]): Promise<number> {
     // 账本实测：辅助模型到底省了多少（反事实 = 主模型单价 × 同样 tokens）
     const ledgerRecords = (() => { try { return new UsageLedger(home).readAll(); } catch { return []; } })();
     const modelSavings = summarizeModelSavings(ledgerRecords, {
-        mainModel: (cfgSav.model as string) ?? null,
-        mainPricing: resolvePricing(cfgSav.pricing, (cfgSav.model as string) ?? null),
+        mainModel: (cfgSav["model"] as string) ?? null,
+        mainPricing: resolvePricing(cfgSav["pricing"], (cfgSav["model"] as string) ?? null),
       });
     const summary = summarizeCostSavings({
         config: cfgSav,
@@ -8484,7 +8507,7 @@ export async function main(argv: string[]): Promise<number> {
         disabledTools: disabled,
         recallCount,
         toolSearchEnabled: featureOn(feats, "tool_search"),
-        turns: typeof cfgSav.max_turns === "number" ? cfgSav.max_turns : 20,
+        turns: typeof cfgSav["max_turns"] === "number" ? cfgSav["max_turns"] : 20,
         modelSavings,
       });
     const savingsJson = (args.subArgs ?? []).includes("--json");
@@ -8512,7 +8535,7 @@ export async function main(argv: string[]): Promise<number> {
     const crossDir = (args.subArgs ?? []).some((a) => a === "--cross-dir");
     const picked = selectRecalledRuns(runs, taskArg, { workdir: resolve(args.workdir), limit: 5, maxAgeDays: 30, allowCrossDir: crossDir });
     process.stdout.write(`回忆开关：${enabled ? "已开启" : "已关闭"}（features.run_recall）\n`);
-    process.stdout.write(`历史运行：共 ${runs.length} 条，本目录 ${runs.filter((r) => (r as unknown as Record<string, unknown>).workdir === resolve(args.workdir)).length} 条\n`);
+    process.stdout.write(`历史运行：共 ${runs.length} 条，本目录 ${runs.filter((r) => (r as unknown as Record<string, unknown>)["workdir"] === resolve(args.workdir)).length} 条\n`);
     if (!picked.length) {
       process.stdout.write("（没有可复用的历史：可能没有同类任务、或都超过 30 天、或未通过验证）\n");
       return EXIT_SUCCESS;
@@ -8537,7 +8560,7 @@ export async function main(argv: string[]): Promise<number> {
     const { kept, dropped } = filterSchemas(schemas, disabled);
     const toolsManual = manualWindowFromConfig(cfgTools);
     const toolsWindow = resolveContextWindow({
-        model: (cfgTools.model as string) ?? null, provider: (cfgTools.provider as string) ?? null,
+        model: (cfgTools["model"] as string) ?? null, provider: (cfgTools["provider"] as string) ?? null,
         cli: args.contextWindow, manual: toolsManual.value, manualKey: toolsManual.key,
         cache: loadModelCache(home),
       }).window;
@@ -8580,36 +8603,36 @@ export async function main(argv: string[]): Promise<number> {
     // 上线红线自检：把 docs/VISION-NEXT.md 第七节变成可执行命令。
     const cfgRed = loadConfig(home);
     const sandboxStatus = getSandboxStatus(cfgRed, args.sandbox ?? null);
-    const perms = parseRules(cfgRed.permissions as { allow?: unknown; ask?: unknown; deny?: unknown } | null);
+    const perms = parseRules(cfgRed["permissions"] as { allow?: unknown; ask?: unknown; deny?: unknown } | null);
     const result = checkRedlines({
         config: cfgRed,
         sandbox: { level: sandboxStatus.level, backend: String(sandboxStatus.backend) },
         permissions: { allow: perms.allow, ask: perms.ask, deny: perms.deny },
-        hasCostLimit: typeof cfgRed.max_cost_usd === "number",
+        hasCostLimit: typeof cfgRed["max_cost_usd"] === "number",
         // 权限规则体检需要已知工具名（含别名），否则会误报拼写
-        knownTools: [...TOOL_SCHEMAS.map((s) => (s.function as Record<string, unknown>).name as string), "Bash", "Edit", "Write", "Read", "sh", "zsh", "powershell"],
+        knownTools: [...TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string), "Bash", "Edit", "Write", "Read", "sh", "zsh", "powershell"],
         // 阈值与忽略项：config.redlines（不同项目合理值不同）
         thresholds: (() => {
-            const rl = cfgRed.redlines;
+            const rl = cfgRed["redlines"];
             if (!rl || typeof rl !== "object") return null;
-            const t = (rl as Record<string, unknown>).thresholds;
+            const t = (rl as Record<string, unknown>)["thresholds"];
             return t && typeof t === "object" ? (t as Record<string, number>) : null;
           })(),
         ignore: (() => {
-            const rl = cfgRed.redlines;
+            const rl = cfgRed["redlines"];
             if (!rl || typeof rl !== "object") return null;
-            const ig = (rl as Record<string, unknown>).ignore;
+            const ig = (rl as Record<string, unknown>)["ignore"];
             return Array.isArray(ig) ? ig.filter((x): x is string => typeof x === "string") : null;
           })(),
         // 跨会话回忆：开着但没有新鲜历史 = 看起来在省，其实一点没省。
         recall: (() => {
             const feats2 = resolveFeatures(cfgRed, { enable: args.enableFeatures, disable: args.disableFeatures });
             const all = new RunStore(join(home, "runs")).list();
-            const cfgRl = (cfgRed.redlines && typeof cfgRed.redlines === "object" ? (cfgRed.redlines as Record<string, unknown>).thresholds : null) as Record<string, number> | null;
-            const maxAgeDays = cfgRl && typeof cfgRl.recallMaxAgeDays === "number" ? cfgRl.recallMaxAgeDays : 30;
+            const cfgRl = (cfgRed["redlines"] && typeof cfgRed["redlines"] === "object" ? (cfgRed["redlines"] as Record<string, unknown>)["thresholds"] : null) as Record<string, number> | null;
+            const maxAgeDays = cfgRl && typeof cfgRl["recallMaxAgeDays"] === "number" ? cfgRl["recallMaxAgeDays"] : 30;
             const cutoff = Date.now() - maxAgeDays * 86_400_000;
             const fresh = all.filter((r) => {
-                const ts = Date.parse(String((r as unknown as Record<string, unknown>).created_at ?? ""));
+                const ts = Date.parse(String((r as unknown as Record<string, unknown>)["created_at"] ?? ""));
                 return Number.isFinite(ts) && ts >= cutoff;
               }).length;
             return { enabled: featureOn(feats2, "run_recall"), total: all.length, fresh };
@@ -8621,7 +8644,7 @@ export async function main(argv: string[]): Promise<number> {
             const schemas = TOOL_SCHEMAS as unknown as { function?: { name?: string } }[];
             const disabled = Array.isArray(effectiveValue(cfgRed, "disabled_tools")) ? effectiveStringList(cfgRed, "disabled_tools").filter((t): t is string => typeof t === "string") : [];
             const kept = filterSchemas(schemas, disabled).kept;
-            const m = measureToolBudget(kept, typeof cfgRed.context_window === "number" ? cfgRed.context_window : null);
+            const m = measureToolBudget(kept, typeof cfgRed["context_window"] === "number" ? cfgRed["context_window"] : null);
             return { totalTools: m.totalTools, tokensPerTurn: m.tokensPerTurn, contextRatio: m.contextRatio };
           })(),
       });
@@ -8632,7 +8655,7 @@ export async function main(argv: string[]): Promise<number> {
         disabledTools: Array.isArray(effectiveValue(cfgRed, "disabled_tools")) ? effectiveStringList(cfgRed, "disabled_tools").filter((t): t is string => typeof t === "string") : [],
         recallCount: result.findings.some((f) => f.code === "recall-ready") ? 1 : 0,
         toolSearchEnabled: featureOn(resolveFeatures(cfgRed, { enable: args.enableFeatures, disable: args.disableFeatures }), "tool_search"),
-        turns: typeof cfgRed.max_turns === "number" ? cfgRed.max_turns : 20,
+        turns: typeof cfgRed["max_turns"] === "number" ? cfgRed["max_turns"] : 20,
       });
     // --json：CI 按 code 白名单放行 / 统计哪条红线最常被踩（code 本来就是稳定短码）
     if ((args.subArgs ?? []).includes("--json")) {
@@ -8719,7 +8742,7 @@ export async function main(argv: string[]): Promise<number> {
   // 列表类命令（不用 Key、不调模型）。
   if (args.listProviders) {
     const config = loadConfig(home);
-    const current = (config.provider as string) || "deepseek";
+    const current = (config["provider"] as string) || "deepseek";
     const presets = getProviderPresets(config);
     for (const name of Object.keys(presets).sort()) {
       const p = PROVIDERS[name] ?? presets[name]!;
@@ -8732,7 +8755,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (args.listModels) {
     const config = loadConfig(home);
-    const name = args.provider || envVar("PROVIDER") || (config.provider as string) || "deepseek";
+    const name = args.provider || envVar("PROVIDER") || (config["provider"] as string) || "deepseek";
     const preset = getProviderPresets(config)[name];
     if (!preset) { process.stderr.write(`Unknown provider: ${name}\n`); return 2; }
     try {
@@ -8772,7 +8795,7 @@ export async function main(argv: string[]): Promise<number> {
     const config = loadConfig(home);
     const servers = loadMcpServers(config);
     const names = Object.keys(servers);
-    if (!config.mcp_enabled || !names.length) {
+    if (!config["mcp_enabled"] || !names.length) {
       process.stdout.write(t("list.mcpOff") + "\n");
       const { listPresets } = await import("./mcpPresets.ts");
       process.stdout.write(t("list.mcpPresets", { n: listPresets().length, names: listPresets().map((p) => p.name).join(getLang() === "en" ? ", " : "、") }) + "\n");

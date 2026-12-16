@@ -1,6 +1,6 @@
 // src/mcpReadTools.ts — 第 78 批：MCP 只读工具集与 grant scope
-// 映射的单一真相（叶模块，不引任何本仓模块，friendGrants 与将来
-// 的 mcp.ts 都可安全引用，不成环、不拉重图）。
+// 映射的单一真相（叶模块，不引任何本仓模块，friendGrants 与
+// mcp.ts 都可安全引用，不成环、不拉重图）。
 //
 // 第 77 批的映射表在 friendGrants 里是 Record<string, string[]>，
 // 键、值与只读集的同步只靠测试守卫；本批把绑定搬进类型系统：
@@ -14,14 +14,13 @@
 //   第二份，粗 scope（旧 mcp:read）恒等于全部只读、细 scope 恒
 //   只开它登记的那一个工具，配对不可能写反。
 //
-// 残余（登记）：src/mcp.ts 的 MCP_SERVER_TOOLS 仍是
-// McpServerToolDef[]（name: string、write: boolean），类型里没有
-// 字面量信息，本批又不动 mcp.ts，故「在 mcp.ts 新增只读工具而
-// 漏登记本表」tsc 仍看不见——那一侧继续靠测试守卫（batch77/78
-// 对 MCP_SERVER_TOOLS 只读集逐项比对），且 fail-closed 不变：
-// 没登记进本表的工具 grant 永远调不到，不随只读集自动放大。
-// 根治是让 mcp.ts 改引本叶（工具定义按 McpReadTool 标注），
-// 待 mcp.ts 所在批次顺手做。
+// 第 79 批根治（78 批残余登记关闭）：src/mcp.ts 已改引本叶——
+// 只读定义按 McpReadTool 标注（只读/写判别联合）+ 定义表只读
+// name 元组与 MCP_READ_TOOLS 穷尽同序断言，新增只读漏登记、
+// 改名、删登记、删定义、重复登记、换序、只读翻写全部 tsc
+// 报错（变异实证见 tests/node/test-batch79-mcp-binding.test.ts）。
+// 运行时逐项比对守卫（batch77/78）保留作第二道，fail-closed
+// 不变：没登记进本表的工具 grant 永远调不到，不随只读集放大。
 
 /** 对外 MCP 只读工具（与 src/mcp.ts 只读集一一对应，顺序即清单序）。 */
 export const MCP_READ_TOOLS = ["search_memory", "query_evidence", "answer_question"] as const;
