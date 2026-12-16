@@ -23,6 +23,12 @@ import { buildChildEnv } from "./childEnv.ts";
 import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 import { appendLedgerLine, readLedgerAllLines } from "./resourceLimits.ts";
+import {
+  decideCommitPin, normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin,
+  treeHashOfFiles, type CommitPin, type SignaturePin,
+} from "./pluginPin.ts";
+
+export type { CommitPin, SignaturePin } from "./pluginPin.ts";
 
 export const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** 内置技能硬保护集：插件不得用这些名字顶替随仓库发布的技能。 */
@@ -67,7 +73,17 @@ export interface PluginRecord {
   name: string;
   version: string;
   source: string;
+  /** 第 72 批：commit pin 的 commit（与 pin.commit 同步；旧账本只有这个字段）。 */
   commit?: string | null;
+  /** 第 72 批：commit pin 全记录（来源种类 + pin 时间）。 */
+  pin?: CommitPin | null;
+  /** 第 72 批：安装时文件哈希清单的树哈希（pluginTreeHash 口径）。 */
+  tree_hash?: string;
+  /**
+   * 第 72 批：签名预留字段，只记形状不验不信（信任根须机主拍板，
+   * 见 pluginPin.ts）；不得据它放宽 pin/哈希校验。
+   */
+  signature?: SignaturePin;
   installed_at: string;
   status: PluginStatus;
   pinned: boolean;
@@ -95,7 +111,10 @@ export interface RegistryEntry {
   description?: string;
   author?: string;
   source: string;
+  /** 第 72 批口径：声明的内容树哈希（pluginTreeHash）；畸形值读入时丢弃。 */
   sha256?: string;
+  /** 第 72 批：声明的来源 commit pin；畸形值读入时丢弃。 */
+  commit?: string;
 }
 
 export function pluginsDir(home: string): string {
@@ -145,6 +164,29 @@ export function loadLock(home: string): PluginLock {
             || /^panel\/[A-Za-z0-9][A-Za-z0-9_.-]*\.html$/.test(rel)) norm[rel] = v;
         }
         rec.files = norm;
+        // 第 72 批：pin 相关字段读入时清洗——账本被改成畸形 commit/
+        // 树哈希时不让它冒充 pin（清洗不掉就当没有 pin，安装时按
+        // 无 pin 重新记录；签名预留字段 status 强制回 reserved）。
+        const commit = normalizeCommitSha(rec.commit ?? null);
+        rec.commit = commit;
+        const pinRaw = rec.pin && typeof rec.pin === "object" ? rec.pin : null;
+        const pinCommit = normalizeCommitSha(pinRaw?.commit ?? null);
+        if (pinRaw && pinCommit) {
+          rec.pin = {
+            commit: pinCommit,
+            source_kind: pinRaw.source_kind === "local" ? "local" : "git",
+            pinned_at: typeof pinRaw.pinned_at === "string" ? pinRaw.pinned_at : "",
+          };
+          rec.commit = pinCommit;
+        } else {
+          rec.pin = null;
+        }
+        const treeHash = normalizeSha256Hex(rec.tree_hash ?? null);
+        if (treeHash) rec.tree_hash = treeHash;
+        else delete rec.tree_hash;
+        const sig = sanitizeSignaturePin(rec.signature);
+        if (sig) rec.signature = sig;
+        else delete rec.signature;
       }
       // H6：墓碑只认形状对的条目（坏行丢掉，不让它拖垮整个锁定文件）。
       if (data.tombstones && typeof data.tombstones === "object" && !Array.isArray(data.tombstones)) {
@@ -365,7 +407,30 @@ export function assertGitSourceNotMetadata(source: string): void {
   }
 }
 
-function resolveSource(source: string): { kind: "local" | "git"; dir: string; cleanup?: () => void } {
+/**
+ * 第 72 批：解析目录当前 HEAD 的确切 commit（pin 用）。
+ * 只认仓库根目录本身：插件目录是某仓库的子目录时，父仓库的 commit
+ * 代表不了这个子目录的内容（还有未提交改动），不冒充 pin。
+ * 解析不出/形状不对回 null，调用方按来源种类决定是否 fail-closed。
+ */
+export function gitHeadCommit(dir: string): string | null {
+  try {
+    const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
+      encoding: "utf-8", timeout: 10000, stdio: "pipe",
+      env: buildChildEnv({ GIT_TERMINAL_PROMPT: "0" }),
+    }).trim();
+    if (!top || realpathSync(top) !== realpathSync(dir)) return null;
+    const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
+      encoding: "utf-8", timeout: 10000, stdio: "pipe",
+      env: buildChildEnv({ GIT_TERMINAL_PROMPT: "0" }),
+    }).trim();
+    return normalizeCommitSha(head);
+  } catch {
+    return null;
+  }
+}
+
+function resolveSource(source: string): { kind: "local" | "git"; dir: string; commit: string | null; cleanup?: () => void } {
   const trimmed = source.trim();
   if (!trimmed) throw new PluginError("来源不能为空");
   if (trimmed.startsWith("-")) {
@@ -386,9 +451,19 @@ function resolveSource(source: string): { kind: "local" | "git"; dir: string; cl
       try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
       throw new PluginError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
     }
+    const repoDir = join(tmp, "repo");
+    // 第 72 批：clone 完立刻解析确切 commit 做 pin；解析不出说明
+    // 拉到的不是正常仓库，fail-closed 拒绝（旧口径记 commit=null
+    // 静默放行，等于没 pin）。
+    const commit = gitHeadCommit(repoDir);
+    if (!commit) {
+      try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+      throw new PluginError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
+    }
     return {
       kind: "git",
-      dir: join(tmp, "repo"),
+      dir: repoDir,
+      commit,
       cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
     };
   }
@@ -402,7 +477,9 @@ function resolveSource(source: string): { kind: "local" | "git"; dir: string; cl
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     throw new PluginError(`本地来源不存在或不是目录：${dir}`);
   }
-  return { kind: "local", dir };
+  // 第 72 批：本地目录若本身是 git 仓库根，同样解析 commit 做 pin
+  // （内容仍以文件哈希清单为准，commit 是来源钉子）；普通目录回 null。
+  return { kind: "local", dir, commit: gitHeadCommit(dir) };
 }
 
 export interface InstallResult {
@@ -412,34 +489,53 @@ export interface InstallResult {
   /** 升级时因用户改过而保留未覆盖的文件。 */
   keptModified: string[];
   files: string[];
+  /** 第 72 批：本次 pin 住的 commit（本地非 git 来源为 null）。 */
+  commit: string | null;
+  /** 第 72 批：pin 是否相对旧记录更新/清除过（首次记录不算更新）。 */
+  pinUpdated: boolean;
+  /** 第 72 批：安装内容文件哈希清单的树哈希。 */
+  treeHash: string;
 }
 
 /** 第 53 批：文件树哈希（相对路径+内容哈希排序后摘要），预览与安装绑定同一内容。 */
 export function pluginTreeHash(files: Record<string, string>): string {
-  const h = createHash("sha256");
-  for (const rel of Object.keys(files).sort()) h.update(`${rel}\0${files[rel]}\n`);
-  return h.digest("hex");
+  return treeHashOfFiles(files);
 }
 
 export interface PluginInstallPreview {
   name: string; version: string; description?: string | undefined;
   skills: string[]; tools: string[]; permissions: string[];
   source: string; treeHash: string; fileCount: number;
+  /** 第 72 批：来源解析到的确切 commit（本地非 git 来源为 null）。 */
+  commit: string | null;
+  /** 第 72 批：已安装记录现有的 pin commit（没装过/没 pin/没给 home 为 null）。 */
+  pinnedCommit: string | null;
+  /** 第 72 批：确认安装会不会更新/清除现有 pin（摘要里须明示；没给 home 时为 null=未知）。 */
+  pinWillUpdate: boolean | null;
 }
 
 /** 第 53 批：直装预览——只读解析来源与清单，不写盘。CLI 先展示摘要、
  * 用户确认后把 treeHash 传回 installPlugin 复核，确认后内容被换即拒绝。 */
-export function previewPluginInstall(source: string): PluginInstallPreview {
+export function previewPluginInstall(source: string, home?: string): PluginInstallPreview {
   const resolved = resolveSource(source);
   try {
     const manifest = readManifest(resolved.dir);
     validateSkillFiles(resolved.dir, manifest);
     const files = hashTree(resolved.dir);
+    // 第 72 批：给了 home 就把现有 pin 一并预览——pin 会变必须在
+    // 确认前明示，确认后 installPlugin 才允许更新 pin。
+    let pinnedCommit: string | null = null;
+    let pinWillUpdate: boolean | null = null;
+    if (home) {
+      pinnedCommit = normalizeCommitSha(loadLock(home).plugins[manifest.name]?.commit ?? null);
+      pinWillUpdate = pinnedCommit !== null && pinnedCommit !== resolved.commit;
+    }
     return {
       name: manifest.name, version: manifest.version, description: manifest.description,
       skills: [...manifest.skills], tools: [...(manifest.tools ?? [])],
       permissions: [...(manifest.permissions ?? [])],
       source, treeHash: pluginTreeHash(files), fileCount: Object.keys(files).length,
+      commit: resolved.commit, pinnedCommit, pinWillUpdate,
     };
   } finally {
     resolved.cleanup?.();
@@ -457,7 +553,18 @@ function comparePluginVersions(a: string, b: string): number | null {
   return 0;
 }
 
-export function installPlugin(home: string, source: string, opts?: { force?: boolean; expectedTreeHash?: string }): InstallResult {
+export function installPlugin(
+  home: string,
+  source: string,
+  opts?: {
+    force?: boolean;
+    expectedTreeHash?: string;
+    /** 第 72 批：预览时看到的 commit，实际不一致即拒绝（确认后来源被换）。 */
+    expectedCommit?: string | null;
+    /** 第 72 批：显式更新 commit pin（调用方已向用户确认过新 commit）。 */
+    updatePin?: boolean;
+  },
+): InstallResult {
   const resolved = resolveSource(source);
   try {
     const manifest = readManifest(resolved.dir);
@@ -484,6 +591,20 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
       if (cmp !== null && cmp < 0) {
         throw new PluginError(`插件 ${manifest.name} 已安装 v${existing.version}，新来源是更旧的 v${manifest.version}：降级请加 --force`);
       }
+    }
+    // 第 72 批：commit pin 判定（fail-closed）。已有 pin 且实际
+    // commit 不一致（含新来源解析不出 commit、pin 会被清掉）时，
+    // 只有显式路径放行：--force、updatePin，或预览/确认绑定
+    // （expectedTreeHash 在下面写盘前复核，确认的是确切内容）。
+    // expectedCommit 与实际不一致无论如何拒绝（确认后来源被换）。
+    const pinVerdict = decideCommitPin(existing?.commit ?? null, resolved.commit, {
+      force: opts?.force,
+      updatePin: opts?.updatePin,
+      previewConfirmed: Boolean(opts?.expectedTreeHash),
+      ...(opts?.expectedCommit !== undefined ? { expectedCommit: opts.expectedCommit } : {}),
+    });
+    if (pinVerdict.action === "reject") {
+      throw new PluginError(`插件 ${manifest.name} ${pinVerdict.reason}`);
     }
     // 跨插件技能名冲突：不顶替、不合并。
     for (const [otherName, rec] of Object.entries(lock.plugins)) {
@@ -552,17 +673,22 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
     for (const rel of Object.keys(existing?.files ?? {})) {
       if (!(rel in files) && keptModified.includes(rel)) files[rel] = (existing as PluginRecord).files[rel]!;
     }
-    let commit: string | null = null;
-    if (resolved.kind === "git") {
-      try {
-        commit = execFileSync("git", ["-C", resolved.dir, "rev-parse", "HEAD"], { encoding: "utf-8", timeout: 10000 }).trim() || null;
-      } catch { commit = null; }
-    }
+    // 第 72 批：pin 与内容树哈希落账本。tree_hash 记的是新来源内容
+    // 的清单哈希（keptModified 保留文件在 files 里仍记旧哈希，verify
+    // 按 held 处理；tree_hash 是「这次确认安装的内容」指纹）。
+    const commit = resolved.commit;
+    const treeHash = pluginTreeHash(newFiles);
     lock.plugins[manifest.name] = {
       name: manifest.name,
       version: manifest.version,
       source,
       commit,
+      pin: commit
+        ? { commit, source_kind: resolved.kind, pinned_at: new Date().toISOString() }
+        : null,
+      tree_hash: treeHash,
+      // 签名只预留：沿用旧记录的预留字段（若有），不验不信。
+      ...(existing?.signature ? { signature: existing.signature } : {}),
       installed_at: new Date().toISOString(),
       // H6：停用的插件重装/升级也不许悄悄打开（Hermes：已关闭的插件在
       // 安装程序中保持关闭）。stale/archived 不是用户意图，显式重装回 active。
@@ -583,6 +709,9 @@ export function installPlugin(home: string, source: string, opts?: { force?: boo
       upgraded: Boolean(existing),
       keptModified,
       files: Object.keys(files),
+      commit,
+      pinUpdated: pinVerdict.action === "update",
+      treeHash,
     };
   } finally {
     resolved.cleanup?.();
@@ -650,6 +779,17 @@ export function setPluginStatus(home: string, name: string, status: PluginStatus
   // H6：已卸载的插件改状态也没有意义——墓碑在，先重装再说。
   if (!rec && lock.tombstones?.[name]) throw new PluginError(`插件 ${name} 已卸载（墓碑 ${lock.tombstones[name].uninstalled_at}）：先重装再改状态`);
   if (!rec) throw new PluginError(`未安装插件：${name}`);
+  // 第 72 批：启用前复检内容哈希清单——被篡改的插件不许启用
+  // （fail-closed）；停用/归档永远放行，关掉坏东西不该被拦。
+  if (status === "active") {
+    const v = verifyRecord(home, rec);
+    if (!v.ok) {
+      recordIntegrityReject(home, rec.name, v);
+      const bad = v.files.filter((f) => f.state !== "ok" && f.state !== "held")
+        .map((f) => `${f.rel}:${f.state}`).join("、");
+      throw new PluginError(`插件 ${name} 内容完整性复检不过，拒绝启用（${bad}）；请重新安装或先卸载`);
+    }
+  }
   rec.status = status;
   saveLock(home, lock);
   return rec;
@@ -669,12 +809,26 @@ export function listPlugins(home: string): PluginRecord[] {
   return Object.values(loadLock(home).plugins).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** 启用中插件的 skills 目录（供 loadSkills 追加；只含 active）。 */
+/** 启用中插件的 skills 目录（供 loadSkills 追加；只含 active）。
+ * 第 72 批：加载前逐个复检内容哈希清单——被篡改/缺失/多出未登记
+ * 文件的插件本次不加载（fail-closed），stderr 明示并写遥测审计；
+ * 其余插件不受影响。held（用户改过而保留）不算篡改，照常加载。 */
 export function pluginSkillDirs(home: string): string[] {
   try {
-    return listPlugins(home)
-      .filter((p) => p.status === "active")
-      .map((p) => join(pluginDir(home, p.name), "skills"));
+    const dirs: string[] = [];
+    for (const p of listPlugins(home)) {
+      if (p.status !== "active") continue;
+      const v = verifyRecord(home, p);
+      if (!v.ok) {
+        recordIntegrityReject(home, p.name, v);
+        const bad = v.files.filter((f) => f.state !== "ok" && f.state !== "held")
+          .map((f) => `${f.rel}:${f.state}`).join("、");
+        process.stderr.write(`警告：插件 ${p.name} 内容完整性复检不过（${bad}），本次不加载其技能；请重新安装或卸载\n`);
+        continue;
+      }
+      dirs.push(join(pluginDir(home, p.name), "skills"));
+    }
+    return dirs;
   } catch (err) {
     // 第 43 批：锁定文件损坏时只降级插件技能（不回写、不拖垮 agent
     // 启动），stderr 明示；安装/卸载/改状态等写路径仍由 loadLock 抛错拦下。
@@ -685,7 +839,8 @@ export function pluginSkillDirs(home: string): string[] {
 
 export interface VerifyFileResult {
   rel: string;
-  state: "ok" | "modified" | "missing" | "held";
+  /** extra：第 72 批新增——安装目录里多出未登记在哈希清单的文件。 */
+  state: "ok" | "modified" | "missing" | "held" | "extra";
 }
 
 export interface VerifyResult {
@@ -694,20 +849,72 @@ export interface VerifyResult {
   ok: boolean;
 }
 
-export function verifyPlugin(home: string, name: string): VerifyResult {
-  checkPluginName(name);
-  const rec = loadLock(home).plugins[name];
-  if (!rec) throw new PluginError(`未安装插件：${name}`);
+/**
+ * 内容完整性复检（第 72 批强化）：清单内文件逐个比 sha256
+ * （软链一律算 modified——内容对了也不许借道读区外文件）；
+ * skills/*.md 与 panel/*.html 里多出未登记文件算 extra（从未
+ * 预览确认过的内容不许混进加载面；根目录 bot.json 等市场文件
+ * 不在插件清单内，不查）。held 文件内容不比，但软链仍拦。
+ */
+function verifyRecord(home: string, rec: PluginRecord): VerifyResult {
   const held = new Set(rec.held_modified ?? []);
   const files: VerifyFileResult[] = [];
+  const dest = pluginDir(home, rec.name);
   for (const [rel, hash] of Object.entries(rec.files)) {
-    const target = join(pluginDir(home, name), rel);
-    if (!existsSync(target)) files.push({ rel, state: "missing" });
+    const target = join(dest, rel);
+    let st;
+    try { st = lstatSync(target); } catch { files.push({ rel, state: "missing" }); continue; }
+    if (st.isSymbolicLink() || !st.isFile()) files.push({ rel, state: "modified" });
     else if (held.has(rel)) files.push({ rel, state: "held" });
     else if (sha256File(target) === hash) files.push({ rel, state: "ok" });
     else files.push({ rel, state: "modified" });
   }
-  return { name, files, ok: files.every((f) => f.state === "ok" || f.state === "held") };
+  for (const [sub, ext] of [["skills", ".md"], ["panel", ".html"]] as const) {
+    const subDir = join(dest, sub);
+    let entries: string[];
+    try {
+      if (lstatSync(subDir).isSymbolicLink()) {
+        files.push({ rel: `${sub}/`, state: "modified" });
+        continue;
+      }
+      entries = readdirSync(subDir).sort();
+    } catch { continue; }
+    for (const f of entries) {
+      if (!f.endsWith(ext)) continue;
+      const rel = `${sub}/${f}`;
+      if (!(rel in rec.files)) files.push({ rel, state: "extra" });
+    }
+  }
+  return { name: rec.name, files, ok: files.every((f) => f.state === "ok" || f.state === "held") };
+}
+
+export function verifyPlugin(home: string, name: string): VerifyResult {
+  checkPluginName(name);
+  const rec = loadLock(home).plugins[name];
+  if (!rec) throw new PluginError(`未安装插件：${name}`);
+  return verifyRecord(home, rec);
+}
+
+/**
+ * 第 72 批：完整性拒绝写遥测审计（plugins/telemetry.jsonl，
+ * action=integrity_reject）。pluginSkillDirs 每次建 agent 都可能
+ * 命中，进程内按「插件+坏文件清单」去重，同一篡改只记一条；
+ * 内容再变（清单不同）会再记。写失败不影响拒绝本身。
+ */
+const integrityRejectSeen = new Set<string>();
+function recordIntegrityReject(home: string, pluginName: string, v: VerifyResult): void {
+  const bad = v.files.filter((f) => f.state !== "ok" && f.state !== "held")
+    .map((f) => `${f.rel}:${f.state}`);
+  const key = `${home}\0${pluginName}\0${bad.join(",")}`;
+  if (integrityRejectSeen.has(key)) return;
+  integrityRejectSeen.add(key);
+  try {
+    mkdirSync(pluginsDir(home), { recursive: true });
+    appendLedgerLine(
+      telemetryPath(home),
+      JSON.stringify({ ts: new Date().toISOString(), plugin: pluginName, action: "integrity_reject", files: bad }),
+    );
+  } catch { /* 审计写失败不影响拒绝本身 */ }
 }
 
 export function recordUse(home: string, pluginName: string, skillName: string): void {
@@ -785,6 +992,14 @@ export function loadRegistry(home: string): RegistryEntry[] {
       for (const e of list) {
         if (!e || typeof e.name !== "string" || seen.has(e.name)) continue;
         seen.add(e.name);
+        // 第 72 批：声明的 sha256/commit 形状不对就丢字段（不让畸形
+        // 声明冒充 pin；条目本身照常可搜，安装时以实际内容为准）。
+        const sha = normalizeSha256Hex(e.sha256 ?? null);
+        if (sha) e.sha256 = sha;
+        else delete e.sha256;
+        const commit = normalizeCommitSha(e.commit ?? null);
+        if (commit) e.commit = commit;
+        else delete e.commit;
         out.push(e);
       }
     } catch { /* 没有登记文件是正常情况 */ }

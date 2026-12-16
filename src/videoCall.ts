@@ -35,7 +35,6 @@
 //     不协商；Windows/macOS 真机未验证。
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync, copyFileSync } from "node:fs";
 import { createSocket, type Socket } from "node:dgram";
-import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { networkInterfaces, tmpdir } from "node:os";
 import { isIP } from "node:net";
@@ -51,8 +50,8 @@ import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import {
   buildVisionUserMessage, loadImageFile, modelSupportsVision,
-  resolveVisionConfig, shortImageHash, visionGateMessage,
-  type CommandRunner, type VisionImageInput,
+  resolveVisionConfig, shortImageHash, visionGateMessage, runCommandTreeAsync,
+  type AnyCommandRunner, type AsyncCommandRunner, type CommandRunner, type VisionImageInput,
 } from "./vision.ts";
 import type { UsageSnapshot } from "./usage.ts";
 import { FixedWindowLimiter, checkDiskWatermark, limitFromEnv, rotateLedgerIfNeeded } from "./resourceLimits.ts";
@@ -60,16 +59,19 @@ import { AgentGateBusyError, withGateSlot } from "./agentGate.ts";
 
 export class VideoCallError extends Error {}
 
-/** 默认命令执行器（与 voice.ts 的 defaultRunner 同款：spawnSync，超时 120 秒）。 */
-function defaultCommandRunner(cmd: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
-  try {
-    const r = spawnSync(cmd, args, { encoding: "utf-8", timeout: 120_000 });
-    if (r.error) return { status: null, stdout: "", stderr: String((r.error as Error).message ?? r.error) };
-    return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
-  } catch (err: unknown) {
-    return { status: null, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
-  }
-}
+/**
+ * 第 72 批：默认命令执行器改 async + 进程组杀树 + 信号登记（超时
+ * 120 秒、单流 1MiB，与旧 spawnSync 版逐项对齐）。本文件没有同步
+ * API 钉住它（frameSignature 的执行器是必传参数），同步版整段移除；
+ * 注入契约仍可同步。
+ */
+const defaultCommandRunnerAsync: AsyncCommandRunner = async (cmd, args) => {
+  const r = await runCommandTreeAsync(cmd, args, {
+    timeoutMs: 120_000, maxBuffer: 1024 * 1024, label: "video-call-command",
+  });
+  if (r.error) return { status: null, stdout: "", stderr: r.error.message };
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+};
 
 function nowIso(): string {
   return new Date().toISOString().replace(/\+00:00$/, "Z");
@@ -1957,25 +1959,53 @@ async function describeFrameDefaultInner(opts: {
 
 // ---- 帧采样：三档门控 + 视觉描述 + 敏感意图扣下 ----
 
-/** 画面变化检测：ffmpeg 把图缩成 16x16 rgb24 原始字节当签名（768 字节）。 */
-export function frameSignature(imagePath: string, run: CommandRunner): Buffer | null {
+function frameSignatureTarget(imagePath: string): { abs: string; dir: string; out: string } | null {
   // 第 49 批：-i 的值必须是已存在的本地文件绝对路径，URL/协议形/
   // 以 - 开头的相对名不进 ffmpeg（此前原样传入，可被当网络输入）。
   const abs = resolve(imagePath);
   if (!existsSync(abs) || !statSync(abs).isFile()) return null;
   const dir = join(tmpdir(), `nyra-frame-sig-${process.pid}-${randomBytes(4).toString("hex")}`);
+  return { abs, dir, out: join(dir, "sig.rgb") };
+}
+
+function frameSignatureArgs(abs: string, out: string): string[] {
+  return ["-i", abs, "-vf", "scale=16:16", "-f", "rawvideo", "-pix_fmt", "rgb24", "-vframes", "1", "-y", out];
+}
+
+function readFrameSignature(out: string, status: number | null): Buffer | null {
+  if (status !== 0) return null;
+  const bytes = readFileSync(out);
+  if (bytes.length !== 768) return null;
+  return bytes;
+}
+
+/** 画面变化检测：ffmpeg 把图缩成 16x16 rgb24 原始字节当签名（768 字节）。 */
+export function frameSignature(imagePath: string, run: CommandRunner): Buffer | null {
+  const target = frameSignatureTarget(imagePath);
+  if (!target) return null;
   try {
-    mkdirSync(dir, { recursive: true });
-    const out = join(dir, "sig.rgb");
-    const r = run("ffmpeg", ["-i", abs, "-vf", "scale=16:16", "-f", "rawvideo", "-pix_fmt", "rgb24", "-vframes", "1", "-y", out]);
-    if (r.status !== 0) return null;
-    const bytes = readFileSync(out);
-    if (bytes.length !== 768) return null;
-    return bytes;
+    mkdirSync(target.dir, { recursive: true });
+    const r = run("ffmpeg", frameSignatureArgs(target.abs, target.out));
+    return readFrameSignature(target.out, r.status);
   } catch {
     return null;
   } finally {
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { rmSync(target.dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/** 第 72 批：frameSignature 的 async 版（sampleVideoFrame 走它）。 */
+export async function frameSignatureAsync(imagePath: string, run: AnyCommandRunner): Promise<Buffer | null> {
+  const target = frameSignatureTarget(imagePath);
+  if (!target) return null;
+  try {
+    mkdirSync(target.dir, { recursive: true });
+    const r = await run("ffmpeg", frameSignatureArgs(target.abs, target.out));
+    return readFrameSignature(target.out, r.status);
+  } catch {
+    return null;
+  } finally {
+    try { rmSync(target.dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 
@@ -2006,11 +2036,11 @@ export async function sampleVideoFrame(opts: {
   prompt?: string | undefined;
   mode?: VideoSampleMode | undefined;
   send?: boolean;
-  runCommand?: CommandRunner | undefined;
+  runCommand?: AnyCommandRunner | undefined;
   visionFn?: VisionFn | undefined;
   agentId?: string | null;
 }): Promise<SampleFrameResult> {
-  const run = opts.runCommand ?? defaultCommandRunner;
+  const run: AnyCommandRunner = opts.runCommand ?? defaultCommandRunnerAsync;
   const store = loadVideoCallStore(opts.home);
   const call = getVideoCall(store, opts.callId);
   if (call.status !== "active") throw new VideoCallError(`视频通话 ${opts.callId} 现在是 ${call.status}，采样不了（先接听）`);
@@ -2044,7 +2074,7 @@ export async function sampleVideoFrame(opts: {
   }
   if (mode === "change") {
     // 画面变化：ffmpeg 把图缩成 16x16 签名，和上次的比平均绝对差。
-    const sig = frameSignature(resolve(opts.workdir, opts.imagePath), run);
+    const sig = await frameSignatureAsync(resolve(opts.workdir, opts.imagePath), run);
     if (sig === null) {
       throw new VideoCallError("画面变化检测需要 ffmpeg（本机没有或解不出这张图），装好 ffmpeg 再用 change 档，或改用 on-demand / timed 档");
     }
@@ -2642,7 +2672,7 @@ export async function runVideoSession(opts: VideoSessionOptions): Promise<number
 
 export interface VideoCallCliInput {
   visionFn?: VisionFn;
-  runCommand?: CommandRunner | undefined;
+  runCommand?: AnyCommandRunner | undefined;
   fetchFn?: typeof fetch;
 }
 

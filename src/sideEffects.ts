@@ -11,13 +11,14 @@
 // 只记元数据：副作用的种类、描述、目标摘要（相对路径/host，不记绝对路
 // 径、不记参数原文、不记密钥与正文）；执行本身由调用方完成，队列只负责
 // “记下来 + 恢复时告诉你还剩什么 + 帮你判断做没做过”。
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { revalidateMandateForResume } from "./governance.ts";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export class SideEffectError extends Error {
   constructor(message: string) {
@@ -164,28 +165,144 @@ export function markSideEffect(home: string, id: string, status: SideEffectStatu
   return effect;
 }
 
-/** recovery note 的只读部分：目录还在不在、是不是 git 仓库、最近 3 条
- * 提交与未提交改动（只读 git 命令，失败就记“git 不可用”，不破坏恢复）。 */
-export function buildRecoveryNote(workdir: string): string {
+// ---- 第 72 批：recovery note 的 git 只读查询 async 化（口径登记） ----
+//
+// 此前 buildRecoveryNote 两处 spawnSync（已有 5 秒超时，保持不变），
+// recoverSideEffects 虽是 async 链、每项恢复仍同步阻塞至多 10 秒，
+// 且超时只杀 git 本体（fsmonitor/钩子孙进程成孤儿）。本批处置：
+// - 新增 buildRecoveryNoteAsync（async spawn + POSIX 进程组 + 登记
+//   信号转发，超时 TERM 整组→宽限 1 秒→KILL 整组，传裸 pid 防 git
+//   先退取消宽限放走忽略 TERM 的孙进程，同第 70 批 optimizer 口径；
+//   杀后硬截止断管道），recoverSideEffects 改走它。
+// - 同步 buildRecoveryNote 保留：导出同步契约（既有测试与同步调用
+//   方），翻签名会让未 await 的调用方拿到 Promise 当字符串静默坏掉；
+//   同步版超时只杀 git 本体、不杀树（登记未修）。
+// - 超时保持原 5 秒/条不变；超时/启动失败 status=null，按既有文案
+//   走（log 失败记「不是 git 仓库（或 git 读不到历史）」；status
+//   失败则不写干净/改动行）。输出单流存储封顶 1MiB（超限截断存储、
+//   继续排空，不杀进程；spawnSync 旧口径超限杀进程且 status=null，
+//   note 本就只取前 200 字/数行数，截断只影响超大仓库的改动计数
+//   上限）。stdin 立即 EOF。
+const GIT_NOTE_TIMEOUT_MS = 5000;
+const GIT_KILL_GRACE_MS = 1000;
+const GIT_MAX_OUTPUT_BYTES = 1024 * 1024;
+
+interface GitRunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+function runGitAsync(args: string[], timeoutMs: number): Promise<GitRunResult> {
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn("git", args, { windowsHide: true, ...treeSpawnOptions() });
+    } catch {
+      resolvePromise({ status: null, stdout: "", stderr: "" });
+      return;
+    }
+    registerTrackedProcessTree(child, "side-effects-git");
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolvePromise({
+        status: timedOut ? null : status,
+        stdout: Buffer.concat(outChunks).toString("utf-8"),
+        stderr: Buffer.concat(errChunks).toString("utf-8"),
+      });
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, GIT_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, GIT_KILL_GRACE_MS);
+      hardTimer = setTimeout(() => {
+        try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+        try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+        if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+        finish(null);
+      }, GIT_KILL_GRACE_MS + 1000);
+    }, timeoutMs);
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      const prev = isErr ? errBytes : outBytes;
+      if (isErr) errBytes += chunk.length; else outBytes += chunk.length;
+      if (prev >= GIT_MAX_OUTPUT_BYTES) return; // 截断存储，继续排空
+      chunks.push(chunk.subarray(0, GIT_MAX_OUTPUT_BYTES - prev));
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/** recovery note 文案拼装（同步/async 共用，保证逐字一致）。 */
+function formatRecoveryNote(workdir: string, log: GitRunResult | null, status: GitRunResult | null): string {
   const lines: string[] = [];
   lines.push(existsSync(workdir) ? `工作目录存在：${workdir}` : `工作目录已不存在：${workdir}`);
   if (!existsSync(workdir)) return lines.join("；");
-  try {
-    const log = spawnSync("git", ["-C", workdir, "log", "--oneline", "-3"], { encoding: "utf-8", timeout: 5000 });
-    if (log.status === 0) {
-      lines.push(`最近提交：${log.stdout.trim().split("\n").join(" / ").slice(0, 200) || "（无提交）"}`);
-      const status = spawnSync("git", ["-C", workdir, "status", "--porcelain"], { encoding: "utf-8", timeout: 5000 });
-      if (status.status === 0) {
-        const dirty = status.stdout.trim();
-        lines.push(dirty ? `未提交改动 ${dirty.split("\n").length} 个文件` : "工作区干净");
-      }
-    } else {
-      lines.push("不是 git 仓库（或 git 读不到历史）");
-    }
-  } catch {
+  if (log === null) {
     lines.push("git 不可用，未查历史");
+    return lines.join("；");
+  }
+  if (log.status === 0) {
+    lines.push(`最近提交：${log.stdout.trim().split("\n").join(" / ").slice(0, 200) || "（无提交）"}`);
+    if (status !== null && status.status === 0) {
+      const dirty = status.stdout.trim();
+      lines.push(dirty ? `未提交改动 ${dirty.split("\n").length} 个文件` : "工作区干净");
+    }
+  } else {
+    lines.push("不是 git 仓库（或 git 读不到历史）");
   }
   return lines.join("；");
+}
+
+/** recovery note 的只读部分：目录还在不在、是不是 git 仓库、最近 3 条
+ * 提交与未提交改动（只读 git 命令，失败就记“git 不可用”，不破坏恢复）。 */
+export function buildRecoveryNote(workdir: string): string {
+  if (!existsSync(workdir)) return formatRecoveryNote(workdir, null, null);
+  try {
+    const log = spawnSync("git", ["-C", workdir, "log", "--oneline", "-3"], { encoding: "utf-8", timeout: GIT_NOTE_TIMEOUT_MS, windowsHide: true });
+    const logResult: GitRunResult = {
+      status: log.status,
+      stdout: typeof log.stdout === "string" ? log.stdout : "",
+      stderr: typeof log.stderr === "string" ? log.stderr : "",
+    };
+    let statusResult: GitRunResult | null = null;
+    if (logResult.status === 0) {
+      const status = spawnSync("git", ["-C", workdir, "status", "--porcelain"], { encoding: "utf-8", timeout: GIT_NOTE_TIMEOUT_MS, windowsHide: true });
+      statusResult = {
+        status: status.status,
+        stdout: typeof status.stdout === "string" ? status.stdout : "",
+        stderr: typeof status.stderr === "string" ? status.stderr : "",
+      };
+    }
+    return formatRecoveryNote(workdir, logResult, statusResult);
+  } catch {
+    return formatRecoveryNote(workdir, null, null);
+  }
+}
+
+/** buildRecoveryNote 的 async 版（第 72 批）：文案逐字同同步版，git 走进程组杀树 + 原 5 秒超时。 */
+export async function buildRecoveryNoteAsync(workdir: string): Promise<string> {
+  if (!existsSync(workdir)) return formatRecoveryNote(workdir, null, null);
+  const log = await runGitAsync(["-C", workdir, "log", "--oneline", "-3"], GIT_NOTE_TIMEOUT_MS);
+  const status = log.status === 0
+    ? await runGitAsync(["-C", workdir, "status", "--porcelain"], GIT_NOTE_TIMEOUT_MS)
+    : null;
+  return formatRecoveryNote(workdir, log, status);
 }
 
 export interface SideEffectExecutor {
@@ -235,7 +352,7 @@ export async function recoverSideEffects(
       }
     }
     const workdir = opts?.workdir ?? process.cwd();
-    const note = buildRecoveryNote(workdir);
+    const note = await buildRecoveryNoteAsync(workdir);
     let verdict: "already-done" | "not-done" | "unknown" = "unknown";
     try {
       verdict = opts?.executor?.check?.(effect) ?? "unknown";

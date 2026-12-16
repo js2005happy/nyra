@@ -216,9 +216,9 @@ cloud_sync_conflict: ["scope", "key", "kept"],
 // 审查模型）、卸载（哪个条目、哪种）、发布（哪个条目、哪个版本、哪种、
 // 许可证、Bot Ready 评分）。事件里只记名字与来源 id，不记绝对路径——
 // 绝对路径在 ~/.nyra/marketplace-installed.json 账本里（与缺口 11 同理）。
-marketplace_installed: ["item_name", "item_version", "kind", "source", "bot_ready", "reviewer_model"],
+marketplace_installed: ["item_name", "item_version", "kind", "source", "bot_ready", "reviewer_model", "source_commit", "content_hash"],
 marketplace_uninstalled: ["item_name", "kind"],
-marketplace_updated: ["item_name", "item_version", "kind", "source", "previous_version"],
+marketplace_updated: ["item_name", "item_version", "kind", "source", "previous_version", "source_commit", "content_hash"],
 marketplace_published: ["item_name", "item_version", "kind", "license", "bot_ready"],
 // 缺口 17：对外 MCP 服务调用进证据链——哪个工具、谁调的（owner/device）、
 // 参数指纹（args_hash 单向指纹，不可还原原文）、成功还是失败、审查结论

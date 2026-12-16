@@ -22,7 +22,6 @@
 //   - VAD 只对 WAV 做真能量检测，其他格式跳过（不假装都测了）；
 //   - 真 STT/TTS 未在真 API 上跑通，只在假服务上验过。
 import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { RunStore } from "./runs.ts";
@@ -33,9 +32,10 @@ import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { checkDiskWatermark, pruneVoiceFiles, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import {
-  estimateSttCostUsd, estimateTtsCostUsd, httpEndpointOf, loadAudioFile,
-  localSttAvailable, playAudioFile, resolveVoiceConfig, shortTextHash, synthesizeSpeech,
-  type CommandRunner, type HttpEndpoint, type VoiceConfig,
+  estimateSttCostUsd, estimateTtsCostUsd, httpEndpointOf, loadAudioFileAsync,
+  localSttAvailableAsync, playAudioFileAsync, resolveVoiceConfig, shortTextHash, synthesizeSpeech,
+  runSubprocessTreeAsync, commandResultOf,
+  type AnyCommandRunner, type AsyncCommandRunner, type CommandRunner, type HttpEndpoint, type VoiceConfig,
 } from "./voice.ts";
 import type { UsageSnapshot } from "./usage.ts";
 import { localRealtimeVoiceProvider, resolveRealtimeVoiceProvider } from "./realtimeVoice.ts";
@@ -52,16 +52,15 @@ import type { IceTransport, VideoCallConfig, VideoSignalingClient, WebRtcTranspo
 
 export class VoiceCallError extends Error {}
 
-/** 默认命令执行器（与 voice.ts 的 defaultRunner 同款：spawnSync + 300 秒超时）。 */
-function defaultCommandRunner(cmd: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
-  try {
-    const r = spawnSync(cmd, args, { encoding: "utf-8", timeout: 300_000 });
-    if (r.error) return { status: null, stdout: "", stderr: String((r.error as Error).message ?? r.error) };
-    return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
-  } catch (err: unknown) {
-    return { status: null, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
-  }
-}
+/**
+ * 第 72 批：默认命令执行器改 async + 进程组杀树 + 信号登记（超时
+ * 300 秒、单流 1MiB，与旧 spawnSync 版逐项对齐）。本文件没有同步
+ * API 钉住它，同步版整段移除；注入契约仍是同步型 CommandRunner。
+ */
+const defaultCommandRunnerAsync: AsyncCommandRunner = async (cmd, args) =>
+  commandResultOf(await runSubprocessTreeAsync(cmd, args, {
+    timeoutMs: 300_000, maxBuffer: 1024 * 1024, label: "voice-call-command",
+  }));
 
 /** 缺口 36：通话的配置（config.json 的 voice 一节，未配用默认值）。 */
 export interface VoiceCallConfig {
@@ -682,7 +681,7 @@ export async function feedCallSegment(opts: {
   speakReply?: string | null;
   agentId?: string | null;
 }): Promise<FeedSegmentResult> {
-  const run = opts.runCommand ?? defaultCommandRunner;
+  const run: AnyCommandRunner = opts.runCommand ?? defaultCommandRunnerAsync;
   const store = loadVoiceCallStore(opts.home);
   const call = getCall(store, opts.callId);
   if (call.status !== "active") throw new VoiceCallError(`通话 ${opts.callId} 现在是 ${call.status}，喂不了段落（先接听）`);
@@ -693,7 +692,7 @@ export async function feedCallSegment(opts: {
   if (elapsedMin > opts.callCfg.maxCallMinutes) {
     throw new VoiceCallError(`通话 ${opts.callId} 已超过 ${opts.callCfg.maxCallMinutes} 分钟上限，先挂断再开新通话`);
   }
-  const input = loadAudioFile(opts.audioPath, opts.workdir, opts.voiceCfg, run);
+  const input = await loadAudioFileAsync(opts.audioPath, opts.workdir, opts.voiceCfg, run);
   const segId = newSegmentId();
   const base: Omit<VoiceCallSegment, "engine" | "textHash" | "chars" | "costUsd" | "status" | "heldReason" | "replyChars" | "replyCostUsd"> = {
     id: segId, at: nowIso(), source: input.source,
@@ -734,7 +733,7 @@ export async function feedCallSegment(opts: {
   let providerName = "local";
   let local: { binary: string } | null = null;
   try {
-    local = localSttAvailable(opts.voiceCfg, run);
+    local = await localSttAvailableAsync(opts.voiceCfg, run);
   } catch (err: unknown) {
     throw new VoiceCallError(err instanceof Error ? err.message : String(err));
   }
@@ -752,7 +751,11 @@ export async function feedCallSegment(opts: {
   }
   const out = await provider.transcribe({
     audio: input, config: opts.voiceCfg, endpoint,
-    runCommand: run, fetchFn: opts.fetchFn,
+    // 第 72 批：provider 接口的 runCommand 仍是同步型（realtimeVoice.ts
+    // 不在本批清单）；没注入时不传，内置 local 走 transcribeAudio
+    // 的 async 默认执行器（同为 300 秒/1MiB），不再把同步执行器塞过去。
+    ...(opts.runCommand ? { runCommand: opts.runCommand } : {}),
+    fetchFn: opts.fetchFn,
   });
   text = out.text;
   seconds = out.seconds;
@@ -821,7 +824,7 @@ export async function feedCallSegment(opts: {
     appendVoiceCallAudit(opts.home, { op: "spoken", call_id: call.id, segment_id: segId, chars: out.chars, engine: out.engine, cost_usd: replyCost });
     mirrorEvent(opts.home, call.runId, "voice_call_spoken", { call_id: call.id, segment_id: segId, chars: out.chars, engine: out.engine, cost_usd: replyCost });
     emitVoiceHook(opts.home, call.runId, call.id, { kind: "reply_spoken", segmentId: segId, chars: out.chars, engine: out.engine, costUsd: replyCost });
-    playAudioFile(replyPath, opts.voiceCfg, run);
+    await playAudioFileAsync(replyPath, opts.voiceCfg, run);
   }
   return { call, segment, transcript: text, skippedSilence: false, held: false, replyPath, replyTruncated };
 }

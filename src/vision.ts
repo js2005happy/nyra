@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import { lookupBuiltin, MODEL_CATALOG } from "./modelCatalog.ts";
 import { formatBytes, sniffImageKind } from "./bot/attachments.ts";
 import { fetchPublic } from "./net.ts";
@@ -246,9 +247,19 @@ export function buildVisionUserMessage(task: string, images: VisionImageInput[])
 }
 
 /** 外部命令执行器（测试可注入假实现，不依赖本机 ffmpeg）。 */
-export type CommandRunner = (cmd: string, args: string[]) => { status: number | null; stdout: string; stderr: string };
+export type CommandResult = { status: number | null; stdout: string; stderr: string };
+export type CommandRunner = (cmd: string, args: string[]) => CommandResult;
+/** 第 72 批：async 版执行器（默认执行器走它；注入契约仍可同步）。 */
+export type AsyncCommandRunner = (cmd: string, args: string[]) => Promise<CommandResult>;
+export type AnyCommandRunner = CommandRunner | AsyncCommandRunner;
 
-function defaultRunner(cmd: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
+/**
+ * 第 72 批登记：同步默认执行器保留，只供同步 API extractVideoFrames
+ * 用（其同步契约被现有测试与潜在同步调用方钉住）；生产 async 链路
+ * prepareVisionInputs 已改走 async 版。超时 120 秒、单流上限取
+ * spawnSync 默认 maxBuffer（1MiB），与 async 版逐项对齐。
+ */
+function defaultRunner(cmd: string, args: string[]): CommandResult {
   try {
     const r = spawnSync(cmd, args, { encoding: "utf-8", timeout: 120_000 });
     if (r.error) return { status: null, stdout: "", stderr: String((r.error as Error).message ?? r.error) };
@@ -258,20 +269,158 @@ function defaultRunner(cmd: string, args: string[]): { status: number | null; st
   }
 }
 
-/** ffprobe 读视频时长（秒）；读不到返回 null（调用方回退到关键帧抽取）。 */
-function probeVideoDuration(videoPath: string, run: CommandRunner): number | null {
-  const r = run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "--", resolve(videoPath)]);
+/** 超时/超限后 TERM→KILL 的宽限（与第 69/70 批 verify 同口径 1 秒）。 */
+const COMMAND_KILL_GRACE_MS = 1000;
+
+/**
+ * 第 72 批：async spawn + 进程组杀树 + 信号登记（与 voice.ts 的
+ * runSubprocessTreeAsync 同口径；vision 不引 voice.ts，避免把
+ * provider/config 重链拖进视觉模块，故此处一份）。旧 spawnSync 语义
+ * 逐项对齐：stdin 立即 EOF、stdout/stderr 分开捕获、单流超上限报
+ * ENOBUFS、超时报 ETIMEDOUT、启动失败报原错误码、信号死亡
+ * status=null 且无 error。差别只有不阻塞事件循环、超时/超限杀整组
+ * （TERM→宽限 1 秒→KILL，传裸 pid 防孙进程被放走）两处。永不抛错。
+ */
+export function runCommandTreeAsync(
+  cmd: string,
+  args: string[],
+  opts: { timeoutMs: number; maxBuffer: number; label: string },
+): Promise<CommandResult & { signal: string | null; error?: { code?: string | undefined; message: string } }> {
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(cmd, args, { windowsHide: true, ...treeSpawnOptions() });
+    } catch (err: unknown) {
+      const e = err as NodeJS.ErrnoException;
+      resolvePromise({
+        status: null, signal: null, stdout: "", stderr: "",
+        error: { code: e?.code, message: err instanceof Error ? err.message : String(err) },
+      });
+      return;
+    }
+    registerTrackedProcessTree(child, opts.label);
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let failure: { code?: string | undefined; message: string } | undefined;
+    let settled = false;
+    let killDeadline = 0;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const groupAlive = (): boolean => {
+      if (process.platform === "win32" || typeof child.pid !== "number") return true;
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "EPERM";
+      }
+    };
+    const finish = (status: number | null, signal: string | null, force = false): void => {
+      if (settled) return;
+      if (!force && failure && killDeadline > Date.now() && groupAlive()) {
+        if (!graceTimer) {
+          graceTimer = setTimeout(() => {
+            if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+            finish(status, signal, true);
+          }, Math.max(0, killDeadline - Date.now()));
+        }
+        return;
+      }
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      if (graceTimer) clearTimeout(graceTimer);
+      resolvePromise({
+        status: failure ? null : status,
+        signal,
+        stdout: Buffer.concat(outChunks).toString("utf-8"),
+        stderr: Buffer.concat(errChunks).toString("utf-8"),
+        ...(failure ? { error: failure } : {}),
+      });
+    };
+    const killTree = (): void => {
+      killDeadline = Date.now() + COMMAND_KILL_GRACE_MS;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, COMMAND_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, COMMAND_KILL_GRACE_MS);
+      if (!hardTimer) {
+        hardTimer = setTimeout(() => {
+          try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+          try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+          if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+          finish(null, null, true);
+        }, COMMAND_KILL_GRACE_MS + 1000);
+      }
+    };
+    const timer: ReturnType<typeof setTimeout> | undefined =
+      Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? setTimeout(() => {
+            if (settled || failure) return;
+            failure = { code: "ETIMEDOUT", message: `spawnSync ${cmd} ETIMEDOUT` };
+            killTree();
+          }, opts.timeoutMs)
+        : undefined;
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      if (isErr) errBytes += chunk.length;
+      else outBytes += chunk.length;
+      const total = isErr ? errBytes : outBytes;
+      if (total <= opts.maxBuffer) {
+        chunks.push(chunk);
+        return;
+      }
+      const prev = total - chunk.length;
+      if (prev < opts.maxBuffer) chunks.push(chunk.subarray(0, opts.maxBuffer - prev));
+      if (!failure && !settled) {
+        failure = {
+          code: "ENOBUFS",
+          message: `spawnSync ${cmd} ENOBUFS (stdout or stderr buffer reached maxBuffer size limit)`,
+        };
+        killTree();
+      }
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      if (!failure) failure = { code: err?.code, message: err instanceof Error ? err.message : String(err) };
+      if (!hardTimer && !settled) {
+        hardTimer = setTimeout(() => {
+          if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+          finish(null, null, true);
+        }, COMMAND_KILL_GRACE_MS + 1000);
+      }
+    });
+    child.on("close", (code, signal) => finish(code, signal));
+  });
+}
+
+/** 默认 async 执行器（超时 120 秒、单流 1MiB；有 error 时丢部分输出，同同步版）。 */
+export const defaultAsyncCommandRunner: AsyncCommandRunner = async (cmd, args) => {
+  const r = await runCommandTreeAsync(cmd, args, {
+    timeoutMs: 120_000, maxBuffer: 1024 * 1024, label: "vision-command",
+  });
+  if (r.error) return { status: null, stdout: "", stderr: r.error.message };
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+};
+
+function ffprobeDurationArgs(videoPath: string): string[] {
+  return ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "--", resolve(videoPath)];
+}
+
+function parseProbedDuration(r: CommandResult): number | null {
   if (r.status !== 0) return null;
   const n = parseFloat((r.stdout ?? "").trim());
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-/**
- * 视频抽帧：按需均匀采样（时长 / 上限帧数定间隔），抽出的帧当图片走同一条路。
- * ffprobe 读不到时长时回退到只抽关键帧。帧落临时目录、读完即删，不存原片。
- * ffmpeg/ffprobe 缺失时直接报错（不静默降级）。
- */
-export function extractVideoFrames(videoPath: string, cfg: VisionConfig, run: CommandRunner = defaultRunner): VisionImageInput[] {
+/** ffprobe 读视频时长（秒）；读不到返回 null（调用方回退到关键帧抽取）。 */
+function probeVideoDuration(videoPath: string, run: CommandRunner): number | null {
+  return parseProbedDuration(run("ffprobe", ffprobeDurationArgs(videoPath)));
+}
+
+function validateVideoFile(videoPath: string, cfg: VisionConfig): void {
   if (!existsSync(videoPath) || !statSync(videoPath).isFile()) throw new Error(`视频不存在：${videoPath}`);
   const size = statSync(videoPath).size;
   if (size > cfg.videoMaxBytes) {
@@ -281,36 +430,70 @@ export function extractVideoFrames(videoPath: string, cfg: VisionConfig, run: Co
   if (!VIDEO_EXTENSIONS.includes(ext)) {
     throw new Error(`视频 ${basename(videoPath)} 格式不支持（只支持 ${VIDEO_EXTENSIONS.join("、")}）`);
   }
-  const duration = probeVideoDuration(videoPath, run);
-  // 时长读不到（ffprobe 缺失/失败）时回退关键帧抽取；ffmpeg 本身缺失时下面直接报错。
+}
+
+function ffmpegFrameArgs(videoPath: string, cfg: VisionConfig, duration: number | null, dir: string): string[] {
+  // 时长读不到（ffprobe 缺失/失败）时回退关键帧抽取；ffmpeg 本身缺失时调用方直接报错。
   const filter = duration !== null
     ? `fps=${(cfg.maxFrames / duration).toPrecision(6)}`
     : "select='eq(pict_type,PICT_TYPE_I)'";
+  // 第 49 批：-i 的值先 resolve 成绝对路径，相对名/协议形字符串不进 ffmpeg。
+  const args = ["-i", resolve(videoPath), "-vf", filter];
+  if (duration === null) args.push("-vsync", "vfr");
+  args.push("-frames:v", String(cfg.maxFrames), "-f", "image2", join(dir, "frame-%03d.png"));
+  return args;
+}
+
+function readExtractedFrames(videoPath: string, cfg: VisionConfig, dir: string, r: CommandResult): VisionImageInput[] {
+  if (r.status === null) {
+    throw new Error("本机没有 ffmpeg，装好 ffmpeg 才能读视频（见 docs/vision.md）");
+  }
+  if (r.status !== 0) {
+    throw new Error(`视频抽帧失败（ffmpeg 退出码 ${r.status}）：${(r.stderr ?? "").trim().slice(0, 200) || "无报错输出"}`);
+  }
+  const frames = readdirSync(dir).filter((f) => /^frame-\d+\.png$/.test(f)).sort();
+  if (frames.length === 0) throw new Error(`视频 ${basename(videoPath)} 里没抽到任何帧（文件可能损坏或太短）`);
+  return frames.map((f, i) => {
+    // 第 56 批：读帧前 stat 验上限，超大帧不整读进内存。
+    const framePath = join(dir, f);
+    const frameSize = statSync(framePath).size;
+    if (frameSize > cfg.maxBytes) {
+      throw new Error(`图片 ${basename(videoPath)}#${i + 1} 太大（${formatBytes(frameSize)}，超过 ${formatBytes(cfg.maxBytes)} 上限）`);
+    }
+    const bytes = readFileSync(framePath);
+    return prepareImageInput(bytes, `${basename(videoPath)}#${i + 1}`, cfg, "video-frame", i + 1);
+  });
+}
+
+/**
+ * 视频抽帧：按需均匀采样（时长 / 上限帧数定间隔），抽出的帧当图片走同一条路。
+ * ffprobe 读不到时长时回退到只抽关键帧。帧落临时目录、读完即删，不存原片。
+ * ffmpeg/ffprobe 缺失时直接报错（不静默降级）。
+ */
+export function extractVideoFrames(videoPath: string, cfg: VisionConfig, run: CommandRunner = defaultRunner): VisionImageInput[] {
+  validateVideoFile(videoPath, cfg);
+  const duration = probeVideoDuration(videoPath, run);
   const dir = mkdtempSync(join(tmpdir(), "nyra-video-frames-"));
   try {
-    // 第 49 批：-i 的值先 resolve 成绝对路径，相对名/协议形字符串不进 ffmpeg。
-    const args = ["-i", resolve(videoPath), "-vf", filter];
-    if (duration === null) args.push("-vsync", "vfr");
-    args.push("-frames:v", String(cfg.maxFrames), "-f", "image2", join(dir, "frame-%03d.png"));
-    const r = run("ffmpeg", args);
-    if (r.status === null) {
-      throw new Error("本机没有 ffmpeg，装好 ffmpeg 才能读视频（见 docs/vision.md）");
-    }
-    if (r.status !== 0) {
-      throw new Error(`视频抽帧失败（ffmpeg 退出码 ${r.status}）：${(r.stderr ?? "").trim().slice(0, 200) || "无报错输出"}`);
-    }
-    const frames = readdirSync(dir).filter((f) => /^frame-\d+\.png$/.test(f)).sort();
-    if (frames.length === 0) throw new Error(`视频 ${basename(videoPath)} 里没抽到任何帧（文件可能损坏或太短）`);
-    return frames.map((f, i) => {
-      // 第 56 批：读帧前 stat 验上限，超大帧不整读进内存。
-      const framePath = join(dir, f);
-      const frameSize = statSync(framePath).size;
-      if (frameSize > cfg.maxBytes) {
-        throw new Error(`图片 ${basename(videoPath)}#${i + 1} 太大（${formatBytes(frameSize)}，超过 ${formatBytes(cfg.maxBytes)} 上限）`);
-      }
-      const bytes = readFileSync(framePath);
-      return prepareImageInput(bytes, `${basename(videoPath)}#${i + 1}`, cfg, "video-frame", i + 1);
-    });
+    const r = run("ffmpeg", ffmpegFrameArgs(videoPath, cfg, duration, dir));
+    return readExtractedFrames(videoPath, cfg, dir, r);
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/** 第 72 批：extractVideoFrames 的 async 版（ffprobe/ffmpeg 走 async 执行器）。 */
+export async function extractVideoFramesAsync(
+  videoPath: string,
+  cfg: VisionConfig,
+  run: AnyCommandRunner = defaultAsyncCommandRunner,
+): Promise<VisionImageInput[]> {
+  validateVideoFile(videoPath, cfg);
+  const duration = parseProbedDuration(await run("ffprobe", ffprobeDurationArgs(videoPath)));
+  const dir = mkdtempSync(join(tmpdir(), "nyra-video-frames-"));
+  try {
+    const r = await run("ffmpeg", ffmpegFrameArgs(videoPath, cfg, duration, dir));
+    return readExtractedFrames(videoPath, cfg, dir, r);
   } finally {
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
@@ -386,7 +569,7 @@ export async function prepareVisionInputs(opts: {
   videos: string[];
   workdir: string;
   config: Record<string, unknown>;
-  runCommand?: CommandRunner;
+  runCommand?: AnyCommandRunner;
   fetchFn?: typeof fetch;
 }): Promise<VisionImageInput[]> {
   const cfg = resolveVisionConfig(opts.config);
@@ -418,12 +601,12 @@ export async function prepareVisionInputs(opts: {
         const ext = extname(new URL(v).pathname).slice(1).toLowerCase();
         const tmpPath = join(dir, `video.${VIDEO_EXTENSIONS.includes(ext) ? ext : "mp4"}`);
         writeFileSync(tmpPath, bytes, { mode: 0o600 });
-        addInputs(extractVideoFrames(tmpPath, cfg, opts.runCommand));
+        addInputs(await extractVideoFramesAsync(tmpPath, cfg, opts.runCommand));
       } finally {
         try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
       }
     } else {
-      addInputs(extractVideoFrames(resolve(opts.workdir, v), cfg, opts.runCommand));
+      addInputs(await extractVideoFramesAsync(resolve(opts.workdir, v), cfg, opts.runCommand));
     }
   }
   return out;

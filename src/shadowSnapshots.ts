@@ -55,7 +55,21 @@ export interface GitResult {
 export type GitRunner = (args: string[], cwd: string) => GitResult;
 
 export interface ShadowSnapshotOptions {
-  /** 测试注入：git 执行器；默认 spawnSync("git", ...)。 */
+  /**
+   * 测试注入：git 执行器；默认 spawnSync("git", ...)。
+   * 第 72 批登记（保留同步接口）：snapshot/restore/gitAvailable 全是
+   * 同步契约——tools.ts 的影子快照钩子是同步类型（批准后、执行前
+   * 必须落完快照才放行写操作，7 处调用点）、agent.ts 的
+   * takeShadowSnapshot/restoreShadowSnapshot 同步、cli.ts restore
+   * 同步，且测试注入的执行器也是同步形状。改 async 要连 tools/
+   * agent/cli 与注入测试一起翻，波及面超出本批可改文件，硬翻会让
+   * 未 await 的钩子在快照落完前就执行写操作（快照语义直接坏掉），
+   * 故本批保留同步并登记未修：默认执行器每次 git 调用已有 30 秒
+   * 超时封顶，但仍同步阻塞事件循环（一次 snapshot 顺序 3–7 次
+   * 调用，最坏约 90–210 秒），且 spawnSync 超时只杀 git 本体、
+   * 钩子孙进程可能成孤儿（影子仓由本模块自建、无可执行钩子，
+   * 风险面小于用户仓）。真改 async 须先把 tools 钩子改成可 await。
+   */
   gitRunner?: GitRunner | null;
   /** 测试注入：git 是否可用；默认跑 `git --version` 探测一次并缓存。 */
   gitAvailable?: (() => boolean) | null;
@@ -168,7 +182,10 @@ function scrubValue(value: unknown): unknown {
 
 function defaultGitRunner(args: string[], cwd: string): GitResult {
   try {
-    const r = spawnSync("git", args, { cwd, encoding: "utf-8", timeout: 30000 });
+    // 第 72 批：超时保持原 30 秒不变，只补 windowsHide（与本仓其余
+    // git 调用一致，Windows 不闪控制台窗口）；同步保留理由见
+    // ShadowSnapshotOptions.gitRunner 登记。
+    const r = spawnSync("git", args, { cwd, encoding: "utf-8", timeout: 30000, windowsHide: true });
     return {
       status: r.status,
       stdout: typeof r.stdout === "string" ? r.stdout : "",

@@ -14,7 +14,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import { loadConfig, saveConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
 import type { ProviderLike } from "./providers.ts";
@@ -152,9 +153,23 @@ export function shortTextHash(text: string): string {
 }
 
 /** 外部命令执行器（测试可注入假实现，不依赖本机 whisper/ffprobe）。 */
-export type CommandRunner = (cmd: string, args: string[]) => { status: number | null; stdout: string; stderr: string };
+export type CommandResult = { status: number | null; stdout: string; stderr: string };
+export type CommandRunner = (cmd: string, args: string[]) => CommandResult;
+/** 第 72 批：async 版执行器（默认执行器走它；注入契约仍是上面的同步型）。 */
+export type AsyncCommandRunner = (cmd: string, args: string[]) => Promise<CommandResult>;
+export type AnyCommandRunner = CommandRunner | AsyncCommandRunner;
 
-function defaultRunner(cmd: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
+/**
+ * 第 72 批登记：同步默认执行器保留，只供同步 API（probeAudioDuration /
+ * loadAudioFile / localSttAvailable / playAudioFile）用——它们的同步契约
+ * 被本文件之外的同步调用方钉住（cli.ts 的 loadAudioFile、agent.ts
+ * speakResult 里的 playAudioFile，本批文件清单外改不了）。本文件内的
+ * async 链路（transcribeAudio / handleVoice）与 mediaIngest、voiceCall
+ * 的 async 链路已改走下面的 async 执行器；同步 API 的 async 变体也已
+ * 备好，调用方改 async 时直接换。超时 300 秒、单流上限取 spawnSync
+ * 默认 maxBuffer（1MiB），与 async 版逐项对齐。
+ */
+function defaultRunner(cmd: string, args: string[]): CommandResult {
   try {
     const r = spawnSync(cmd, args, { encoding: "utf-8", timeout: 300_000 });
     if (r.error) return { status: null, stdout: "", stderr: String((r.error as Error).message ?? r.error) };
@@ -164,12 +179,205 @@ function defaultRunner(cmd: string, args: string[]): { status: number | null; st
   }
 }
 
-/** ffprobe 读音频时长（秒）；读不到返回 null（调用方不因此报错）。 */
-export function probeAudioDuration(audioPath: string, run: CommandRunner = defaultRunner): number | null {
-  const r = run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "--", resolve(audioPath)]);
+/** async 子进程的完整结果（比 CommandResult 多信号与错误码，调用方按旧口径映射）。 */
+export interface SubprocessTreeResult {
+  status: number | null;
+  signal: string | null;
+  stdout: string;
+  stderr: string;
+  error?: { code?: string | undefined; message: string };
+}
+
+export interface SubprocessTreeOptions {
+  timeoutMs: number;
+  /** 单流（stdout / stderr 各自）字节上限，语义同 spawnSync maxBuffer。 */
+  maxBuffer: number;
+  /** 信号转发登记标签（procTree 登记表里辨认来源）。 */
+  label: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  /** true 时 cmd 是整段 shell 命令、args 忽略（技能内联命令同款需求）。 */
+  shell?: boolean;
+  /** 超时/超限错误文案里显示的程序名（shell 时是 shell 路径，缺省用 cmd）。 */
+  displayName?: string;
+}
+
+/** 超时/超限后 TERM→KILL 的宽限（与第 69/70 批 verify 同口径 1 秒）。 */
+const SUBPROCESS_KILL_GRACE_MS = 1000;
+
+/**
+ * 第 72 批：async spawn + 进程组杀树 + 信号登记（第 69/70 批 verify
+ * 模式的通用版，供 voice/mediaIngest/voiceCall 共用）。旧 spawnSync
+ * 语义逐项对齐：stdin 立即 EOF、stdout/stderr 分开捕获、单流超
+ * maxBuffer 报 ENOBUFS、超时报 ETIMEDOUT、启动失败报原错误码、
+ * 信号死亡 status=null 且无 error、timeoutMs<=0 不设超时。差别只有
+ * 两处且都是本批目的：不阻塞事件循环；超时/超限杀整组（先 TERM、
+ * 宽限 1 秒后 KILL，传裸 pid 防直接子进程先退取消宽限放走忽略
+ * TERM 的孙进程），返回最迟在超时+宽限+硬截止内，不无限等占管道者。
+ * 永不抛错/拒绝：失败都收进 result.error。
+ */
+export function runSubprocessTreeAsync(
+  cmd: string,
+  args: string[],
+  opts: SubprocessTreeOptions,
+): Promise<SubprocessTreeResult> {
+  const display = opts.displayName ?? cmd;
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(cmd, opts.shell ? [] : args, {
+        cwd: opts.cwd,
+        env: opts.env,
+        shell: opts.shell ?? false,
+        windowsHide: true,
+        ...treeSpawnOptions(),
+      });
+    } catch (err: unknown) {
+      const e = err as NodeJS.ErrnoException;
+      resolvePromise({
+        status: null, signal: null, stdout: "", stderr: "",
+        error: { code: e?.code, message: err instanceof Error ? err.message : String(err) },
+      });
+      return;
+    }
+    registerTrackedProcessTree(child, opts.label);
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let failure: { code?: string | undefined; message: string } | undefined;
+    let settled = false;
+    let killDeadline = 0;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const groupAlive = (): boolean => {
+      if (process.platform === "win32" || typeof child.pid !== "number") return true;
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "EPERM";
+      }
+    };
+    const finish = (status: number | null, signal: string | null, force = false): void => {
+      if (settled) return;
+      // 直接子进程可能在宽限内先退、close 先到，但忽略 TERM 且重定向
+      // stdio 的孙进程仍在组里：等宽限到点补 SIGKILL 整组后再收尾，
+      // 否则调用方随即退出会把孙进程留成孤儿。组已空则立即收尾。
+      if (!force && failure && killDeadline > Date.now() && groupAlive()) {
+        if (!graceTimer) {
+          graceTimer = setTimeout(() => {
+            if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+            finish(status, signal, true);
+          }, Math.max(0, killDeadline - Date.now()));
+        }
+        return;
+      }
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      if (graceTimer) clearTimeout(graceTimer);
+      resolvePromise({
+        // 有 error（超时/超限/启动失败）时 spawnSync 的 status 是 null。
+        status: failure ? null : status,
+        signal,
+        stdout: Buffer.concat(outChunks).toString("utf-8"),
+        stderr: Buffer.concat(errChunks).toString("utf-8"),
+        ...(failure ? { error: failure } : {}),
+      });
+    };
+    const killTree = (): void => {
+      killDeadline = Date.now() + SUBPROCESS_KILL_GRACE_MS;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, SUBPROCESS_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, SUBPROCESS_KILL_GRACE_MS);
+      if (!hardTimer) {
+        // 硬截止：孙进程占着管道让 close 迟迟不来时，断管道+强杀收尾。
+        hardTimer = setTimeout(() => {
+          try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+          try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+          if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+          finish(null, null, true);
+        }, SUBPROCESS_KILL_GRACE_MS + 1000);
+      }
+    };
+    const timer: ReturnType<typeof setTimeout> | undefined =
+      Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? setTimeout(() => {
+            if (settled || failure) return;
+            failure = { code: "ETIMEDOUT", message: `spawnSync ${display} ETIMEDOUT` };
+            killTree();
+          }, opts.timeoutMs)
+        : undefined;
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      if (isErr) errBytes += chunk.length;
+      else outBytes += chunk.length;
+      const total = isErr ? errBytes : outBytes;
+      if (total <= opts.maxBuffer) {
+        chunks.push(chunk);
+        return;
+      }
+      const prev = total - chunk.length;
+      if (prev < opts.maxBuffer) chunks.push(chunk.subarray(0, opts.maxBuffer - prev));
+      if (!failure && !settled) {
+        failure = {
+          code: "ENOBUFS",
+          message: `spawnSync ${display} ENOBUFS (stdout or stderr buffer reached maxBuffer size limit)`,
+        };
+        killTree();
+      }
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      // 启动失败（ENOENT 等）：close 随后就到，靠它收尾；close 不来
+      // 时硬截止兜底。超时/超限已定的 failure 不被覆盖。
+      if (!failure) failure = { code: err?.code, message: err instanceof Error ? err.message : String(err) };
+      if (!hardTimer && !settled) {
+        hardTimer = setTimeout(() => {
+          if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+          finish(null, null, true);
+        }, SUBPROCESS_KILL_GRACE_MS + 1000);
+      }
+    });
+    child.on("close", (code, signal) => finish(code, signal));
+  });
+}
+
+/** CommandResult 口径的映射：有 error 时丢弃部分输出（与旧 defaultRunner 一致）。 */
+export function commandResultOf(r: SubprocessTreeResult): CommandResult {
+  if (r.error) return { status: null, stdout: "", stderr: r.error.message };
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+/** 默认 async 执行器（超时 300 秒、单流 1MiB，与同步版逐项对齐）。 */
+export const defaultAsyncCommandRunner: AsyncCommandRunner = async (cmd, args) =>
+  commandResultOf(await runSubprocessTreeAsync(cmd, args, {
+    timeoutMs: 300_000, maxBuffer: 1024 * 1024, label: "voice-command",
+  }));
+
+function ffprobeDurationArgs(audioPath: string): string[] {
+  return ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "--", resolve(audioPath)];
+}
+
+function parseProbedDuration(r: CommandResult): number | null {
   if (r.status !== 0) return null;
   const n = parseFloat((r.stdout ?? "").trim());
   return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** ffprobe 读音频时长（秒）；读不到返回 null（调用方不因此报错）。 */
+export function probeAudioDuration(audioPath: string, run: CommandRunner = defaultRunner): number | null {
+  return parseProbedDuration(run("ffprobe", ffprobeDurationArgs(audioPath)));
+}
+
+/** 第 72 批：probeAudioDuration 的 async 版（默认执行器不阻塞事件循环）。 */
+export async function probeAudioDurationAsync(
+  audioPath: string,
+  run: AnyCommandRunner = defaultAsyncCommandRunner,
+): Promise<number | null> {
+  return parseProbedDuration(await run("ffprobe", ffprobeDurationArgs(audioPath)));
 }
 
 /**
@@ -200,8 +408,7 @@ export function prepareAudioInput(
   };
 }
 
-/** 读一段本地音频文件（路径相对 workdir 解析）并校验成语音输入；时长用 ffprobe 尽力读，读不到不报错。 */
-export function loadAudioFile(path: string, workdir: string, cfg: VoiceConfig, run: CommandRunner = defaultRunner): VoiceAudioInput {
+function readAudioFileBytes(path: string, workdir: string, cfg: VoiceConfig): { abs: string; bytes: Buffer } {
   const abs = resolve(workdir, path);
   if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error(`音频不存在：${path}`);
   // 第 56 批：stat 先行验上限，超限不整文件进内存。
@@ -209,8 +416,25 @@ export function loadAudioFile(path: string, workdir: string, cfg: VoiceConfig, r
   if (size > cfg.maxBytes) {
     throw new Error(`音频 ${basename(abs)} 太大（${formatBytes(size)}，超过 ${formatBytes(cfg.maxBytes)} 上限）`);
   }
-  const bytes = readFileSync(abs);
+  return { abs, bytes: readFileSync(abs) };
+}
+
+/** 读一段本地音频文件（路径相对 workdir 解析）并校验成语音输入；时长用 ffprobe 尽力读，读不到不报错。 */
+export function loadAudioFile(path: string, workdir: string, cfg: VoiceConfig, run: CommandRunner = defaultRunner): VoiceAudioInput {
+  const { abs, bytes } = readAudioFileBytes(path, workdir, cfg);
   const duration = probeAudioDuration(abs, run);
+  return prepareAudioInput(bytes, basename(abs), cfg, duration);
+}
+
+/** 第 72 批：loadAudioFile 的 async 版（ffprobe 走 async 执行器）。 */
+export async function loadAudioFileAsync(
+  path: string,
+  workdir: string,
+  cfg: VoiceConfig,
+  run: AnyCommandRunner = defaultAsyncCommandRunner,
+): Promise<VoiceAudioInput> {
+  const { abs, bytes } = readAudioFileBytes(path, workdir, cfg);
+  const duration = await probeAudioDurationAsync(abs, run);
   return prepareAudioInput(bytes, basename(abs), cfg, duration);
 }
 
@@ -256,22 +480,41 @@ export function capTranscriptText(text: string): string {
     `\n…（转写文本已达上限 ${maxChars} 字符（NYRA_LIMIT_TRANSCRIPT_CHARS 可调），后续 ${text.length - maxChars} 字符已截断）`;
 }
 
-/** 本地 whisper.cpp 是否可用：二进制找得到 + 模型文件配了且存在。模型路径配了但文件不存在是配置错，直接抛错（不悄悄走云端花钱）。 */
-export function localSttAvailable(cfg: VoiceConfig, run: CommandRunner = defaultRunner): { binary: string } | null {
+function localSttCandidates(cfg: VoiceConfig): string[] {
   // 第 49 批：配置的二进制名以 - 开头/带控制字符时不执行（命令名不可控化）。
-  const candidates = cfg.sttLocalBinary
+  return cfg.sttLocalBinary
     ? (cfg.sttLocalBinary.startsWith("-") || /[\u0000-\u001f]/.test(cfg.sttLocalBinary) ? [] : [cfg.sttLocalBinary])
     : ["whisper-cli", "whisper"];
-  let binary: string | null = null;
-  for (const c of candidates) {
-    if (run(c, ["--help"]).status !== null) { binary = c; break; }
-  }
+}
+
+function localSttVerdict(cfg: VoiceConfig, binary: string | null): { binary: string } | null {
   if (binary === null) return null;
   if (cfg.sttLocalModel === null) return null;
   if (!existsSync(cfg.sttLocalModel) || !statSync(cfg.sttLocalModel).isFile()) {
     throw new Error(`本地 whisper 模型文件不存在：${cfg.sttLocalModel}（config.json 的 voice.stt_local_model 指错了路，或者改走云端：删掉这一项）`);
   }
   return { binary };
+}
+
+/** 本地 whisper.cpp 是否可用：二进制找得到 + 模型文件配了且存在。模型路径配了但文件不存在是配置错，直接抛错（不悄悄走云端花钱）。 */
+export function localSttAvailable(cfg: VoiceConfig, run: CommandRunner = defaultRunner): { binary: string } | null {
+  let binary: string | null = null;
+  for (const c of localSttCandidates(cfg)) {
+    if (run(c, ["--help"]).status !== null) { binary = c; break; }
+  }
+  return localSttVerdict(cfg, binary);
+}
+
+/** 第 72 批：localSttAvailable 的 async 版（--help 探测走 async 执行器）。 */
+export async function localSttAvailableAsync(
+  cfg: VoiceConfig,
+  run: AnyCommandRunner = defaultAsyncCommandRunner,
+): Promise<{ binary: string } | null> {
+  let binary: string | null = null;
+  for (const c of localSttCandidates(cfg)) {
+    if ((await run(c, ["--help"])).status !== null) { binary = c; break; }
+  }
+  return localSttVerdict(cfg, binary);
 }
 
 /** whisper.cpp 不能直接解的格式（AAC/FLAC/WebM 容器）先经 ffmpeg 转 16k 单声道 wav；ffmpeg 缺失直接报错。 */
@@ -281,7 +524,8 @@ export async function transcribeLocal(
   input: VoiceAudioInput,
   cfg: VoiceConfig,
   binary: string,
-  run: CommandRunner,
+  // 第 72 批：执行器可同步可 async（注入的同步假实现照常，默认走 async）。
+  run: AnyCommandRunner,
 ): Promise<Transcription> {
   const dir = mkdtempSync(join(tmpdir(), "nyra-voice-"));
   try {
@@ -291,7 +535,7 @@ export async function transcribeLocal(
     let audioPath = srcPath;
     if (FFMPEG_CONVERT_KINDS.includes(input.kind)) {
       const wavPath = join(dir, "input.wav");
-      const conv = run("ffmpeg", ["-y", "-v", "error", "-i", srcPath, "-ar", "16000", "-ac", "1", wavPath]);
+      const conv = await run("ffmpeg", ["-y", "-v", "error", "-i", srcPath, "-ar", "16000", "-ac", "1", wavPath]);
       if (conv.status === null) {
         throw new Error(`音频 ${input.source} 是 ${input.kind} 格式，需要 ffmpeg 先转成 wav：本机没有 ffmpeg（装好 ffmpeg 再试，或换 wav/mp3/ogg）`);
       }
@@ -302,7 +546,7 @@ export async function transcribeLocal(
     }
     const outBase = join(dir, "out");
     const args = ["-m", resolve(cfg.sttLocalModel!), "-f", audioPath, "-l", cfg.sttLanguage, "--output-txt", "--output-file", outBase, "-np", "-nt"];
-    const r = run(binary, args);
+    const r = await run(binary, args);
     if (r.status === null) throw new Error(`本地 whisper 执行失败：找不到 ${binary}`);
     if (r.status !== 0) {
       throw new Error(`本地 whisper 转写失败（退出码 ${r.status}）：${(r.stderr ?? "").trim().slice(0, 200) || "无报错输出"}`);
@@ -368,11 +612,13 @@ export async function transcribeAudio(opts: {
   input: VoiceAudioInput;
   config: VoiceConfig;
   endpoint: HttpEndpoint | null;
-  runCommand?: CommandRunner | undefined;
+  runCommand?: AnyCommandRunner | undefined;
   fetchFn?: typeof fetch | undefined;
 }): Promise<Transcription> {
-  const run = opts.runCommand ?? defaultRunner;
-  const local = localSttAvailable(opts.config, run);
+  // 第 72 批：没注入执行器时默认 async（whisper/ffmpeg 不再同步阻塞
+  // 事件循环最长 300 秒）；注入的同步假实现口径不变。
+  const run: AnyCommandRunner = opts.runCommand ?? defaultAsyncCommandRunner;
+  const local = await localSttAvailableAsync(opts.config, run);
   if (local !== null) return transcribeLocal(opts.input, opts.config, local.binary, run);
   if (opts.endpoint !== null) {
     return transcribeCloud(opts.input, opts.config, opts.endpoint, opts.fetchFn);
@@ -458,16 +704,38 @@ export function estimateTtsCostUsd(chars: number, cfg: VoiceConfig): number | nu
   return (chars / 1000) * cfg.ttsPricePer1kCharsUsd;
 }
 
-/** 回读用的播放器（config.voice.tts_player）：配了且找得到才播，播失败只警告、不破坏运行。 */
-export function playAudioFile(path: string, cfg: VoiceConfig, run: CommandRunner = defaultRunner): void {
-  if (!cfg.ttsPlayer) return;
+function playablePlayer(cfg: VoiceConfig): string | null {
+  if (!cfg.ttsPlayer) return null;
   // 第 49 批：播放器命令名以 - 开头/带控制字符不执行；路径 resolve 成
   // 绝对路径再传，不让相对名被播放器当选项。
-  if (cfg.ttsPlayer.startsWith("-") || /[\u0000-\u001f]/.test(cfg.ttsPlayer)) return;
+  if (cfg.ttsPlayer.startsWith("-") || /[\u0000-\u001f]/.test(cfg.ttsPlayer)) return null;
+  return cfg.ttsPlayer;
+}
+
+function reportPlayResult(path: string, player: string, r: CommandResult): void {
+  if (r.status === null) process.stderr.write(`语音回读：找不到播放器 ${player}，音频已保存：${path}\n`);
+  else if (r.status !== 0) process.stderr.write(`语音回读：播放器 ${player} 退出码 ${r.status}，音频已保存：${path}\n`);
+}
+
+/** 回读用的播放器（config.voice.tts_player）：配了且找得到才播，播失败只警告、不破坏运行。 */
+export function playAudioFile(path: string, cfg: VoiceConfig, run: CommandRunner = defaultRunner): void {
+  const player = playablePlayer(cfg);
+  if (!player) return;
   try {
-    const r = run(cfg.ttsPlayer, [resolve(path)]);
-    if (r.status === null) process.stderr.write(`语音回读：找不到播放器 ${cfg.ttsPlayer}，音频已保存：${path}\n`);
-    else if (r.status !== 0) process.stderr.write(`语音回读：播放器 ${cfg.ttsPlayer} 退出码 ${r.status}，音频已保存：${path}\n`);
+    reportPlayResult(path, player, run(player, [resolve(path)]));
+  } catch { /* 播放失败绝不破坏运行 */ }
+}
+
+/** 第 72 批：playAudioFile 的 async 版（播放器最长跑 300 秒，不阻塞事件循环）。 */
+export async function playAudioFileAsync(
+  path: string,
+  cfg: VoiceConfig,
+  run: AnyCommandRunner = defaultAsyncCommandRunner,
+): Promise<void> {
+  const player = playablePlayer(cfg);
+  if (!player) return;
+  try {
+    reportPlayResult(path, player, await run(player, [resolve(path)]));
   } catch { /* 播放失败绝不破坏运行 */ }
 }
 
@@ -476,7 +744,7 @@ export function playAudioFile(path: string, cfg: VoiceConfig, run: CommandRunner
 /** `nyra voice` 的输入注入（测试用：假 fetch / 假命令执行器）。 */
 export interface VoiceCliInput {
   fetchFn?: typeof fetch;
-  runCommand?: CommandRunner | undefined;
+  runCommand?: AnyCommandRunner | undefined;
 }
 
 export async function handleVoice(argv: string[], home: string, input?: VoiceCliInput): Promise<number> {
@@ -487,8 +755,8 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
     process.stdout.write(`语音指挥：${cfg.ttsEnabled ? "自动回读已开启" : "自动回读未开启（默认关）"}\n`);
     process.stdout.write(`STT 模型：${cfg.sttModel}；TTS 模型：${cfg.ttsModel}（声音 ${cfg.ttsVoice}）\n`);
     process.stdout.write(`上限：单文件 ${formatBytes(cfg.maxBytes)}、最长 ${cfg.maxSeconds} 秒\n`);
-    const local = (() => {
-      try { return localSttAvailable(cfg, input?.runCommand); } catch (err: unknown) {
+    const local = await (async () => {
+      try { return await localSttAvailableAsync(cfg, input?.runCommand); } catch (err: unknown) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
     })();
@@ -556,7 +824,7 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
       writeFileSync(path, out.bytes, { mode: 0o600 });
       pruneVoiceFiles(home, name); // 第 57 批：voice mp3 只留最新若干份
       process.stdout.write(`语音已保存：${path}（${out.chars} 字${cost !== null ? `，花费 $${cost.toFixed(4)}` : "，未计价"}）\n`);
-      playAudioFile(path, cfg, input?.runCommand);
+      await playAudioFileAsync(path, cfg, input?.runCommand);
       return 0;
     } catch (err: unknown) {
       process.stderr.write(`语音合成失败：${err instanceof Error ? err.message : String(err)}\n`);
@@ -605,7 +873,7 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
       return 2;
     }
     try {
-      const audio = loadAudioFile(audioPath, process.cwd(), cfg);
+      const audio = await loadAudioFileAsync(audioPath, process.cwd(), cfg);
       let endpoint: HttpEndpoint | null = null;
       try {
         const primary = resolveProvider({ home, config });

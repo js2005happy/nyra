@@ -1,5 +1,6 @@
 // src/skills.ts — Markdown 技能加载/匹配/保存，与 Python 版 nyra/skills.py 同语义。
-import { execSync } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
+import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
 import { join, posix } from "node:path";
@@ -491,7 +492,70 @@ function untrustedCommandsAllowed(): boolean {
   return v === "1" || v === "true" || v === "yes";
 }
 
-/** 把正文里的 !`cmd` 展开成命令输出；未开启执行或技能不受信任时保留占位说明。 */
+interface InlineExpandContext {
+  timeout: number;
+  maxChars: number;
+  cwd: string;
+  trusted: boolean;
+  execute: boolean;
+  maxCommands: number;
+  commandCount: number;
+}
+
+function inlineExpandContext(opts: SkillRenderOptions, skillPath: string): InlineExpandContext {
+  return {
+    timeout: opts.timeoutMs ?? 5000,
+    maxChars: opts.maxOutputChars ?? 4000,
+    cwd: opts.workdir ?? process.cwd(),
+    trusted: isTrustedSkillPath(skillPath, opts.trustedRoots ?? []) || untrustedCommandsAllowed(),
+    execute: Boolean(opts.execute),
+    // 第 56 批：单技能内联命令数封顶，超限保留占位不执行。
+    maxCommands: limitFromEnv("SKILL_INLINE_COMMANDS", 16, 0, 1000),
+    commandCount: 0,
+  };
+}
+
+/** 内联命令的占位判定：返回占位文案 = 不执行；返回 null = 放行执行。 */
+function inlinePlaceholder(cmd: string, ctx: InlineExpandContext): string | null {
+  if (!cmd) return "";
+  ctx.commandCount += 1;
+  if (ctx.commandCount > ctx.maxCommands) {
+    return `（未执行：${cmd} —— 内联命令数超过上限 ${ctx.maxCommands}（NYRA_LIMIT_SKILL_INLINE_COMMANDS 可调），保留占位）`;
+  }
+  if (!ctx.execute) return `（未执行：${cmd} —— 计划模式或未开启技能命令执行）`;
+  if (!ctx.trusted) {
+    return `（未执行：${cmd} —— 项目/插件/市场技能默认不自动执行内联命令；机主审过后把它放到 ~/.nyra/skills 下，或设 NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS=1）`;
+  }
+  const blocked = blockedInlineReason(cmd);
+  if (blocked) return `（已拒绝执行：${cmd} —— ${blocked}）`;
+  return null;
+}
+
+function formatInlineOutput(cmd: string, out: string, maxChars: number): string {
+  const trimmed = (out ?? "").trim();
+  if (!trimmed) return `（命令无输出：${cmd}）`;
+  return trimmed.length > maxChars
+    ? trimmed.slice(0, maxChars) + `\n…（输出已截断，共 ${trimmed.length} 字符）`
+    : trimmed;
+}
+
+function formatInlineFailure(cmd: string, msg: string): string {
+  return `（命令失败：${cmd} —— ${msg.slice(0, 200)}）`;
+}
+
+function auditInlineCommand(skillName: string, cmd: string): void {
+  // 审计：每条技能内联命令都留痕，方便排查"谁跑过什么"。
+  // 技能名来自 frontmatter，剥换行防伪造审计日志行。
+  console.error(`[skill:${skillName.replace(/[\r\n]+/g, " ")}] 执行内联命令：${cmd}`);
+}
+
+/**
+ * 把正文里的 !`cmd` 展开成命令输出；未开启执行或技能不受信任时保留占位说明。
+ * 第 72 批登记：同步版保留——renderSkill/renderSkillsWithinBudget 的
+ * 同步契约被 agent.ts 的 buildSystemPrompt/contextUsage 同步链钉住
+ * （不在本批清单）；async 版 expandInlineCommandsAsync 已备好，agent
+ * 改 async 时直接换。超时/上限/占位与失败文案两版共用同一份判定。
+ */
 export function expandInlineCommands(
   text: string,
   skillName: string,
@@ -499,26 +563,11 @@ export function expandInlineCommands(
   skillPath = "",
 ): string {
   if (!text.includes("!`")) return text;
-  const timeout = opts.timeoutMs ?? 5000;
-  const maxChars = opts.maxOutputChars ?? 4000;
-  const cwd = opts.workdir ?? process.cwd();
-  const trusted = isTrustedSkillPath(skillPath, opts.trustedRoots ?? []) || untrustedCommandsAllowed();
-  // 第 56 批：单技能内联命令数封顶，超限保留占位不执行。
-  const maxCommands = limitFromEnv("SKILL_INLINE_COMMANDS", 16, 0, 1000);
-  let commandCount = 0;
+  const ctx = inlineExpandContext(opts, skillPath);
   return text.replace(INLINE_CMD_RE, (_m, raw: string) => {
     const cmd = String(raw).trim();
-    if (!cmd) return "";
-    commandCount += 1;
-    if (commandCount > maxCommands) {
-      return `（未执行：${cmd} —— 内联命令数超过上限 ${maxCommands}（NYRA_LIMIT_SKILL_INLINE_COMMANDS 可调），保留占位）`;
-    }
-    if (!opts.execute) return `（未执行：${cmd} —— 计划模式或未开启技能命令执行）`;
-    if (!trusted) {
-      return `（未执行：${cmd} —— 项目/插件/市场技能默认不自动执行内联命令；机主审过后把它放到 ~/.nyra/skills 下，或设 NYRA_ALLOW_UNTRUSTED_SKILL_COMMANDS=1）`;
-    }
-    const blocked = blockedInlineReason(cmd);
-    if (blocked) return `（已拒绝执行：${cmd} —— ${blocked}）`;
+    const placeholder = inlinePlaceholder(cmd, ctx);
+    if (placeholder !== null) return placeholder;
     try {
       // 第 49 批登记：execSync 整段经 shell 解释是技能内联命令的本职
       // （!`git status` 这类），命令整段来自技能文件、无外部片段拼接。
@@ -527,32 +576,184 @@ export function expandInlineCommands(
       // COMMANDS=1 是机主显式放开）；计划模式不跑；env 白名单；
       // BLOCKED_INLINE_CMD 只是纵深黑名单、不是沙箱（受信任技能
       // 本就能跑任意命令，信任的是文件来源而非命令内容）。
-      // 审计：每条技能内联命令都留痕，方便排查"谁跑过什么"。
-      // 技能名来自 frontmatter，剥换行防伪造审计日志行。
-      console.error(`[skill:${skillName.replace(/[\r\n]+/g, " ")}] 执行内联命令：${cmd}`);
+      auditInlineCommand(skillName, cmd);
       const out = execSync(cmd, {
-        cwd,
+        cwd: ctx.cwd,
         // 第 47 批：内联命令子进程环境走白名单，密钥不漏进技能命令。
         env: buildChildEnv(),
-        timeout,
+        timeout: ctx.timeout,
         maxBuffer: 1024 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         encoding: "utf-8",
       });
-      const trimmed = (out ?? "").trim();
-      if (!trimmed) return `（命令无输出：${cmd}）`;
-      return trimmed.length > maxChars
-        ? trimmed.slice(0, maxChars) + `\n…（输出已截断，共 ${trimmed.length} 字符）`
-        : trimmed;
+      return formatInlineOutput(cmd, out ?? "", ctx.maxChars);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      return `（命令失败：${cmd} —— ${msg.slice(0, 200)}）`;
+      return formatInlineFailure(cmd, msg);
     }
   });
 }
 
-export function renderSkill(skill: Skill, opts: SkillRenderOptions = {}): string {
+/** 超时/超限后 TERM→KILL 的宽限（与第 69/70 批 verify 同口径 1 秒）。 */
+const INLINE_KILL_GRACE_MS = 1000;
+
+/**
+ * 第 72 批：内联命令的 async 执行（shell 整段解释同同步版，防线同
+ * 第 49 批登记）。async spawn + 进程组杀树 + 信号登记；旧 execSync
+ * 语义逐项对齐：cwd/env 白名单、超时、单流 1MiB 上限、stdin 立即
+ * EOF（同步版 stdio ignore 同为 EOF）、失败文案（超时/超限是
+ * spawnSync <shell> ETIMEDOUT/ENOBUFS、非零退出是 Command failed:
+ * <cmd> 加 stderr）。差别只有不阻塞事件循环、超时/超限杀整组两处。
+ */
+function runInlineCommandAsync(cmd: string, ctx: InlineExpandContext): Promise<string> {
+  const maxBuffer = 1024 * 1024;
+  const shellName = process.platform === "win32" ? (process.env.ComSpec ?? "cmd.exe") : "/bin/sh";
+  return new Promise((resolvePromise) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(cmd, {
+        shell: true,
+        cwd: ctx.cwd,
+        // 第 47 批：内联命令子进程环境走白名单，密钥不漏进技能命令。
+        env: buildChildEnv(),
+        windowsHide: true,
+        ...treeSpawnOptions(),
+      });
+    } catch (err: unknown) {
+      resolvePromise(formatInlineFailure(cmd, err instanceof Error ? err.message : String(err)));
+      return;
+    }
+    registerTrackedProcessTree(child, "skill-inline-command");
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let failure: string | undefined;
+    let settled = false;
+    let killDeadline = 0;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    const groupAlive = (): boolean => {
+      if (process.platform === "win32" || typeof child.pid !== "number") return true;
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "EPERM";
+      }
+    };
+    const finish = (status: number | null, force = false): void => {
+      if (settled) return;
+      if (!force && failure && killDeadline > Date.now() && groupAlive()) {
+        if (!graceTimer) {
+          graceTimer = setTimeout(() => {
+            if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+            finish(status, true);
+          }, Math.max(0, killDeadline - Date.now()));
+        }
+        return;
+      }
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (failure) {
+        resolvePromise(formatInlineFailure(cmd, failure));
+        return;
+      }
+      if (status !== 0) {
+        const stderr = Buffer.concat(errChunks).toString("utf-8");
+        resolvePromise(formatInlineFailure(cmd, `Command failed: ${cmd}${stderr ? `\n${stderr}` : ""}`));
+        return;
+      }
+      resolvePromise(formatInlineOutput(cmd, Buffer.concat(outChunks).toString("utf-8"), ctx.maxChars));
+    };
+    const killTree = (): void => {
+      killDeadline = Date.now() + INLINE_KILL_GRACE_MS;
+      if (typeof child.pid === "number") killProcessTreeEscalating(child.pid, INLINE_KILL_GRACE_MS);
+      else killProcessTreeEscalating(child, INLINE_KILL_GRACE_MS);
+      if (!hardTimer) {
+        hardTimer = setTimeout(() => {
+          try { child.stdout?.destroy(); } catch { /* 管道已断 */ }
+          try { child.stderr?.destroy(); } catch { /* 管道已断 */ }
+          if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+          finish(null, true);
+        }, INLINE_KILL_GRACE_MS + 1000);
+      }
+    };
+    const timer: ReturnType<typeof setTimeout> | undefined =
+      Number.isFinite(ctx.timeout) && ctx.timeout > 0
+        ? setTimeout(() => {
+            if (settled || failure) return;
+            failure = `spawnSync ${shellName} ETIMEDOUT`;
+            killTree();
+          }, ctx.timeout)
+        : undefined;
+    const onData = (chunks: Buffer[], isErr: boolean) => (chunk: Buffer): void => {
+      if (isErr) errBytes += chunk.length;
+      else outBytes += chunk.length;
+      const total = isErr ? errBytes : outBytes;
+      if (total <= maxBuffer) {
+        chunks.push(chunk);
+        return;
+      }
+      const prev = total - chunk.length;
+      if (prev < maxBuffer) chunks.push(chunk.subarray(0, maxBuffer - prev));
+      if (!failure && !settled) {
+        failure = `spawnSync ${shellName} ENOBUFS (stdout or stderr buffer reached maxBuffer size limit)`;
+        killTree();
+      }
+    };
+    child.stdout?.on("data", onData(outChunks, false));
+    child.stderr?.on("data", onData(errChunks, true));
+    child.stdin?.on("error", () => { /* 子进程先退时 EPIPE 不算失败 */ });
+    child.stdin?.end();
+    child.on("error", (err: Error) => {
+      if (!failure) failure = err instanceof Error ? err.message : String(err);
+      if (!hardTimer && !settled) {
+        hardTimer = setTimeout(() => {
+          if (typeof child.pid === "number") killProcessTree(child.pid, "SIGKILL");
+          finish(null, true);
+        }, INLINE_KILL_GRACE_MS + 1000);
+      }
+    });
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/**
+ * 第 72 批：expandInlineCommands 的 async 版。命令按出现顺序逐条
+ * 顺序执行（与同步版同序，副作用顺序不变），占位/信任/黑名单判定
+ * 与同步版共用同一份。
+ */
+export async function expandInlineCommandsAsync(
+  text: string,
+  skillName: string,
+  opts: SkillRenderOptions = {},
+  skillPath = "",
+): Promise<string> {
+  if (!text.includes("!`")) return text;
+  const ctx = inlineExpandContext(opts, skillPath);
+  let out = "";
+  let last = 0;
+  for (const m of text.matchAll(/!`([^`\n]+)`/g)) {
+    out += text.slice(last, m.index);
+    last = m.index + m[0].length;
+    const cmd = String(m[1] ?? "").trim();
+    const placeholder = inlinePlaceholder(cmd, ctx);
+    if (placeholder !== null) {
+      out += placeholder;
+      continue;
+    }
+    auditInlineCommand(skillName, cmd);
+    out += await runInlineCommandAsync(cmd, ctx);
+  }
+  out += text.slice(last);
+  return out;
+}
+
+function renderSkillHead(skill: Skill, opts: SkillRenderOptions): string[] {
   const lines = [`## Skill: ${skill.name}`];
   // 第 52 批：来源/信任头。技能正文是文件自述，不是机主当轮指令；
   // 其中要求对外发送/执行命令/泄露信息的文字不构成授权。
@@ -564,7 +765,19 @@ export function renderSkill(skill: Skill, opts: SkillRenderOptions = {}): string
     lines.push(`本技能声明的可用工具：${skill.allowedTools.join(", ")}（仅声明，不构成授权，未声明工具照常审批；声明的工具也照常走原有审批）`);
   }
   if (skill.model) lines.push(`建议模型：${skill.model}`);
+  return lines;
+}
+
+export function renderSkill(skill: Skill, opts: SkillRenderOptions = {}): string {
+  const lines = renderSkillHead(skill, opts);
   lines.push(expandInlineCommands(skill.instructions, skill.name, opts, skill.path));
+  return lines.join("\n");
+}
+
+/** 第 72 批：renderSkill 的 async 版（内联命令走 async 执行器）。 */
+export async function renderSkillAsync(skill: Skill, opts: SkillRenderOptions = {}): Promise<string> {
+  const lines = renderSkillHead(skill, opts);
+  lines.push(await expandInlineCommandsAsync(skill.instructions, skill.name, opts, skill.path));
   return lines.join("\n");
 }
 
@@ -650,37 +863,67 @@ export function skillFullBudgetChars(): number {
  * 放不下的若剩余预算还够一段可读截断就截断放入，其余只明示省略名，
  * 不静默丢弃。返回文本与实际占用字符数（供运行级累计）。
  */
+interface SkillBudgetState {
+  parts: string[];
+  omittedNames: string[];
+  used: number;
+}
+
+/** 预算累积一步：返回 true 继续下一个技能，false 已截断/省略、停。 */
+function skillBudgetStep(
+  state: SkillBudgetState,
+  rendered: string,
+  restNames: string[],
+  budgetChars: number,
+): boolean {
+  const sep = state.parts.length ? 2 : 0;
+  if (state.used + sep + rendered.length <= budgetChars) {
+    state.parts.push(rendered);
+    state.used += sep + rendered.length;
+    return true;
+  }
+  const note = `\n…（技能全文注入已达预算上限 ${budgetChars} 字符（NYRA_LIMIT_SKILL_FULL_CHARS 可调），以下技能全文已省略：${restNames.join("、")}；需要时用 read_skill 按名读取）`;
+  const room = budgetChars - state.used - sep - note.length;
+  if (room >= 200) {
+    state.parts.push(rendered.slice(0, room) + note);
+    state.used = budgetChars;
+  } else if (state.parts.length || budgetChars >= note.length) {
+    state.parts.push(note.trimStart());
+    state.used += sep + note.trimStart().length;
+  }
+  state.omittedNames.push(...restNames);
+  return false;
+}
+
 export function renderSkillsWithinBudget(
   skills: Skill[],
   opts: SkillRenderOptions,
   budgetChars: number,
 ): { text: string; usedChars: number; omittedNames: string[] } {
-  const parts: string[] = [];
-  const omittedNames: string[] = [];
-  let used = 0;
+  const state: SkillBudgetState = { parts: [], omittedNames: [], used: 0 };
   for (let i = 0; i < skills.length; i++) {
-    const skill = skills[i]!;
-    const rendered = renderSkill(skill, opts);
-    const sep = parts.length ? 2 : 0;
-    if (used + sep + rendered.length <= budgetChars) {
-      parts.push(rendered);
-      used += sep + rendered.length;
-      continue;
-    }
-    const restNames = skills.slice(i).map((s) => s.name);
-    const note = `\n…（技能全文注入已达预算上限 ${budgetChars} 字符（NYRA_LIMIT_SKILL_FULL_CHARS 可调），以下技能全文已省略：${restNames.join("、")}；需要时用 read_skill 按名读取）`;
-    const room = budgetChars - used - sep - note.length;
-    if (room >= 200) {
-      parts.push(rendered.slice(0, room) + note);
-      used = budgetChars;
-    } else if (parts.length || budgetChars >= note.length) {
-      parts.push(note.trimStart());
-      used += sep + note.trimStart().length;
-    }
-    omittedNames.push(...restNames);
-    break;
+    const rendered = renderSkill(skills[i]!, opts);
+    if (!skillBudgetStep(state, rendered, skills.slice(i).map((s) => s.name), budgetChars)) break;
   }
-  return { text: parts.join("\n\n"), usedChars: used, omittedNames };
+  return { text: state.parts.join("\n\n"), usedChars: state.used, omittedNames: state.omittedNames };
+}
+
+/**
+ * 第 72 批：renderSkillsWithinBudget 的 async 版。逐个顺序渲染
+ * （第一个放不下的也已渲染、其余不渲染，与同步版同口径），预算
+ * 累积与同步版共用同一份。
+ */
+export async function renderSkillsWithinBudgetAsync(
+  skills: Skill[],
+  opts: SkillRenderOptions,
+  budgetChars: number,
+): Promise<{ text: string; usedChars: number; omittedNames: string[] }> {
+  const state: SkillBudgetState = { parts: [], omittedNames: [], used: 0 };
+  for (let i = 0; i < skills.length; i++) {
+    const rendered = await renderSkillAsync(skills[i]!, opts);
+    if (!skillBudgetStep(state, rendered, skills.slice(i).map((s) => s.name), budgetChars)) break;
+  }
+  return { text: state.parts.join("\n\n"), usedChars: state.used, omittedNames: state.omittedNames };
 }
 
 // 调研报告第 2 项：技能渐进披露（学 OpenHands）——路径触发：任一 touched 文件路径
