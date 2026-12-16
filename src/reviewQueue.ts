@@ -125,7 +125,7 @@ function privateChmod(path: string, mode: number): void {
 }
 
 export function reviewQueuePath(home?: string): string {
-  const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   return join(h, REVIEW_QUEUE_NAME);
 }
 
@@ -176,29 +176,29 @@ export function validateReviewItem(it: unknown, where = "审阅项"): ReviewItem
     if (!(k in p)) throw new ReviewQueueError(`${where} 缺字段：${k}`);
     return p[k];
   };
-  if (typeof p.id !== "string" || !REVIEW_ID_RE.test(p.id)) throw new ReviewQueueError(`${where} 的 id 无效`);
-  if (!["parallel", "automation", "delegate"].includes(p.source as string)) {
+  if (typeof p["id"] !== "string" || !REVIEW_ID_RE.test(p["id"])) throw new ReviewQueueError(`${where} 的 id 无效`);
+  if (!["parallel", "automation", "delegate"].includes(p["source"] as string)) {
     throw new ReviewQueueError(`${where} 的 source 无效`);
   }
-  if (typeof p.title !== "string" || !p.title.trim()) throw new ReviewQueueError(`${where} 的 title 不能为空`);
-  if (typeof p.summary !== "string") throw new ReviewQueueError(`${where} 的 summary 须为字符串`);
-  if (p.runId !== null && typeof p.runId !== "string") throw new ReviewQueueError(`${where} 的 runId 无效`);
-  if (p.sessionId !== null && typeof p.sessionId !== "string") throw new ReviewQueueError(`${where} 的 sessionId 无效`);
-  if (p.workdir !== null && typeof p.workdir !== "string") throw new ReviewQueueError(`${where} 的 workdir 无效`);
-  if (p.worktreePath !== null && typeof p.worktreePath !== "string") throw new ReviewQueueError(`${where} 的 worktreePath 无效`);
+  if (typeof p["title"] !== "string" || !p["title"].trim()) throw new ReviewQueueError(`${where} 的 title 不能为空`);
+  if (typeof p["summary"] !== "string") throw new ReviewQueueError(`${where} 的 summary 须为字符串`);
+  if (p["runId"] !== null && typeof p["runId"] !== "string") throw new ReviewQueueError(`${where} 的 runId 无效`);
+  if (p["sessionId"] !== null && typeof p["sessionId"] !== "string") throw new ReviewQueueError(`${where} 的 sessionId 无效`);
+  if (p["workdir"] !== null && typeof p["workdir"] !== "string") throw new ReviewQueueError(`${where} 的 workdir 无效`);
+  if (p["worktreePath"] !== null && typeof p["worktreePath"] !== "string") throw new ReviewQueueError(`${where} 的 worktreePath 无效`);
   validateChangedFiles(req("changedFiles"));
-  if (p.diffStat !== null && typeof p.diffStat !== "string") throw new ReviewQueueError(`${where} 的 diffStat 无效`);
+  if (p["diffStat"] !== null && typeof p["diffStat"] !== "string") throw new ReviewQueueError(`${where} 的 diffStat 无效`);
   const v = req("verification") as Record<string, unknown>;
-  if (!v || typeof v !== "object" || !["verified", "not-verified", "failed"].includes(v.status as string)) {
+  if (!v || typeof v !== "object" || !["verified", "not-verified", "failed"].includes(v["status"] as string)) {
     throw new ReviewQueueError(`${where} 的 verification.status 无效`);
   }
-  if (v.method !== null && typeof v.method !== "string") throw new ReviewQueueError(`${where} 的 verification.method 无效`);
-  if (typeof v.note !== "string") throw new ReviewQueueError(`${where} 的 verification.note 须为字符串`);
-  if (v.at !== null && typeof v.at !== "string") throw new ReviewQueueError(`${where} 的 verification.at 无效`);
-  if (p.spentUsd !== null && (typeof p.spentUsd !== "number" || !Number.isFinite(p.spentUsd) || p.spentUsd < 0)) {
+  if (v["method"] !== null && typeof v["method"] !== "string") throw new ReviewQueueError(`${where} 的 verification.method 无效`);
+  if (typeof v["note"] !== "string") throw new ReviewQueueError(`${where} 的 verification.note 须为字符串`);
+  if (v["at"] !== null && typeof v["at"] !== "string") throw new ReviewQueueError(`${where} 的 verification.at 无效`);
+  if (p["spentUsd"] !== null && (typeof p["spentUsd"] !== "number" || !Number.isFinite(p["spentUsd"]) || p["spentUsd"] < 0)) {
     throw new ReviewQueueError(`${where} 的 spentUsd 无效`);
   }
-  if (!["pending", "approved", "rejected", "applied"].includes(p.status as string)) {
+  if (!["pending", "approved", "rejected", "applied"].includes(p["status"] as string)) {
     throw new ReviewQueueError(`${where} 的 status 无效`);
   }
   for (const k of ["createdAt", "decidedAt", "decidedBy", "decisionNote", "appliedAt", "appliedNote"] as const) {
@@ -292,7 +292,7 @@ export function recordReviewEvent(
   if (runId) {
     for (const sub of ["runs", "tasks"]) {
       const base = join(
-        home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra"),
+        home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra"),
         sub,
       );
       if (!existsSync(join(base, runId))) continue;
@@ -305,10 +305,10 @@ export function recordReviewEvent(
     }
   }
   try {
-    const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+    const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
     new EvidenceStore(join(h, "evidence"), "review").save(
       type,
-      `review://${String(fields.item_id ?? "unknown")}`,
+      `review://${String(fields["item_id"] ?? "unknown")}`,
       evidenceLabel,
     );
     return "evidence";

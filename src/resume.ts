@@ -22,8 +22,8 @@ import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
 import { RunStore, prepareResume, type RunState } from "./runs.ts";
 import { WorkerLock, TASKS_DIR, WORKER_LOCK, buildProvider, runOne } from "./tasks.ts";
-import { checkAutoAllowed, getAgentMode, recordDryRun, revalidateMandateForResume } from "./governance.ts";
-import { listKanbanTasks, requestKanbanReview } from "./kanban.ts";
+import { checkAutoAllowedAsync, getAgentMode, recordDryRun, revalidateMandateForResume } from "./governance.ts";
+import { listKanbanTasks, listKanbanTasksAsync, requestKanbanReview, requestKanbanReviewAsync, type KanbanTask } from "./kanban.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class ResumeError extends Error {
@@ -303,7 +303,7 @@ export async function sweepSubagents(
           report.dryRuns.push(runId);
           continue;
         }
-        const cap = checkAutoAllowed(home, row.agent);
+        const cap = await checkAutoAllowedAsync(home, row.agent);
         if (!cap.allowed) {
           recordDryRun(home, {
             agent: row.agent, kind: "resume_subagent", action: "resume", target: runId,
@@ -559,21 +559,64 @@ function appendStopEvent(home: string, runId: string, type: string, fields: Reco
   try { found.store.appendEvent(runId, type, fields); } catch { /* 事件写不上不破坏停止 */ }
 }
 
+/** 送 review 的说明文案（同步/async 双生共用）。 */
+function stopReviewNote(step: string | null): string {
+  return `已请求停止，停在：${step ?? "未记步骤"}（部分成果留着，等人看）`;
+}
+
+/** 在 working 任务里找绑了同一运行的那行（同步/async 双生共用）。 */
+function findWorkingTaskForRun(tasks: KanbanTask[], runId: string): KanbanTask | undefined {
+  return tasks.find((t) => t.runId === runId);
+}
+
 /** 找绑了同一运行的 working 任务板任务，有就送 review（partial 路径：
  * 部分成果留着，等人看）；没绑任务板任务时只记注册表与事件。 */
 function routeKanbanTaskToReview(home: string, runId: string, by: string, step: string | null): string | null {
-  const tasks = listKanbanTasks(home, { status: "working" });
-  const task = tasks.find((t) => t.runId === runId);
+  const task = findWorkingTaskForRun(listKanbanTasks(home, { status: "working" }), runId);
   if (!task) return null;
   try {
-    requestKanbanReview(home, task.id, by, `已请求停止，停在：${step ?? "未记步骤"}（部分成果留着，等人看）`);
+    requestKanbanReview(home, task.id, by, stopReviewNote(step));
   } catch { return null; }
   return task.id;
 }
 
+/** routeKanbanTaskToReview 的 async 等价（第 91 批）：任务板走 Async 面。 */
+async function routeKanbanTaskToReviewAsync(home: string, runId: string, by: string, step: string | null): Promise<string | null> {
+  const task = findWorkingTaskForRun(await listKanbanTasksAsync(home, { status: "working" }), runId);
+  if (!task) return null;
+  try {
+    await requestKanbanReviewAsync(home, task.id, by, stopReviewNote(step));
+  } catch { return null; }
+  return task.id;
+}
+
+/** 停止请求跳过原因（同步/async 双生共用，文案逐字一致）；null 表示可停。 */
+function stopSkipReason(row: SubagentRun | undefined): string | null {
+  if (!row) return "注册表里没有这个运行";
+  if (row.status === "completed" || row.status === "failed" || row.status === "stopped") {
+    return `已终态（${row.status}），无须再停`;
+  }
+  if (row.status === "suspended") return "已挂起，无须再停";
+  return null;
+}
+
+/** 记停止请求并落注册表+事件（同步/async 双生共用；任务板送审由调用方接）。 */
+function markStopRequested(
+  home: string, registry: SubagentRegistry, row: SubagentRun, by: string, reason: string,
+): void {
+  row.stopRequestedAt = nowIso();
+  row.stopRequestedBy = by;
+  row.stopNote = reason || null;
+  row.updatedAt = nowIso();
+  saveSubagentRegistry(home, registry);
+  appendStopEvent(home, row.runId, "subagent_stop_requested", { run_id: row.runId, by, step: row.lastStep ?? "" });
+}
+
 /** 请求停止：只在 running/resume_pending 的行上记请求，沿 parentRunId
  * 递归停子树（还在跑的孩子一起停，终态/已挂起的跳过并写清原因）。
- * 已请求过的幂等返回，不重复记事件。 */
+ * 已请求过的幂等返回，不重复记事件。
+ * @deprecated 第 91 批登记：async 路径改用 requestSubagentStopAsync；同步版
+ * 保留兼容（同步回调/定时器调用方仍在用，待切）。 */
 export function requestSubagentStop(
   home: string,
   runId: string,
@@ -589,34 +632,58 @@ export function requestSubagentStop(
     }
     const registry = loadSubagentRegistry(home);
     const row = registry.runs.find((r) => r.runId === id);
-    if (!row) {
-      report.skipped.push({ runId: id, reason: "注册表里没有这个运行" });
+    const skip = stopSkipReason(row);
+    if (skip) {
+      report.skipped.push({ runId: id, reason: skip });
       return;
     }
-    if (row.status === "completed" || row.status === "failed" || row.status === "stopped") {
-      report.skipped.push({ runId: id, reason: `已终态（${row.status}），无须再停` });
-      return;
-    }
-    if (row.status === "suspended") {
-      report.skipped.push({ runId: id, reason: "已挂起，无须再停" });
-      return;
-    }
-    if (row.stopRequestedAt) {
+    if (row!.stopRequestedAt) {
       report.alreadyRequested.push(id);
     } else {
-      row.stopRequestedAt = nowIso();
-      row.stopRequestedBy = by;
-      row.stopNote = reason || null;
-      row.updatedAt = nowIso();
-      saveSubagentRegistry(home, registry);
+      markStopRequested(home, registry, row!, by, reason);
       report.requested.push(id);
-      appendStopEvent(home, id, "subagent_stop_requested", { run_id: id, by, step: row.lastStep ?? "" });
-      routeKanbanTaskToReview(home, id, by, row.lastStep);
+      routeKanbanTaskToReview(home, id, by, row!.lastStep);
     }
     const children = loadSubagentRegistry(home).runs.filter((r) => r.parentRunId === id);
     for (const child of children) visit(child.runId, depth + 1);
   };
   visit(runId, 0);
+  return report;
+}
+
+/** requestSubagentStop 的 async 等价（第 91 批）：任务板送审走 Async 面，
+ * 判定与文案逐字一致；注册表仍同步小段（无 Async 双生，登记残留）。 */
+export async function requestSubagentStopAsync(
+  home: string,
+  runId: string,
+  opts?: { by?: string | undefined; reason?: string | undefined },
+): Promise<StopReport> {
+  const by = (opts?.by ?? "operator").slice(0, 60);
+  const reason = (opts?.reason ?? "").trim().slice(0, 200);
+  const report: StopReport = { requested: [], alreadyRequested: [], skipped: [] };
+  const visit = async (id: string, depth: number): Promise<void> => {
+    if (depth > 5) {
+      report.skipped.push({ runId: id, reason: "子树太深（超过 5 层），未继续往下停" });
+      return;
+    }
+    const registry = loadSubagentRegistry(home);
+    const row = registry.runs.find((r) => r.runId === id);
+    const skip = stopSkipReason(row);
+    if (skip) {
+      report.skipped.push({ runId: id, reason: skip });
+      return;
+    }
+    if (row!.stopRequestedAt) {
+      report.alreadyRequested.push(id);
+    } else {
+      markStopRequested(home, registry, row!, by, reason);
+      report.requested.push(id);
+      await routeKanbanTaskToReviewAsync(home, id, by, row!.lastStep);
+    }
+    const children = loadSubagentRegistry(home).runs.filter((r) => r.parentRunId === id);
+    for (const child of children) await visit(child.runId, depth + 1);
+  };
+  await visit(runId, 0);
   return report;
 }
 
@@ -805,7 +872,7 @@ export async function handleSubagent(argv: string[], home: string): Promise<numb
         process.stderr.write("停止一个子 agent 须加 --yes 确认：nyra subagent stop <运行 id> --yes（只记“已请求停止”，不停下来不算停）\n");
         return 2;
       }
-      const report = requestSubagentStop(resolvedHome, runId, { by: get("--by"), reason: get("--reason") });
+      const report = await requestSubagentStopAsync(resolvedHome, runId, { by: get("--by"), reason: get("--reason") });
       const parts: string[] = [];
       if (report.requested.length) parts.push(`已请求停止 ${report.requested.length} 个：${report.requested.join("、")}`);
       if (report.alreadyRequested.length) parts.push(`早已请求过 ${report.alreadyRequested.length} 个：${report.alreadyRequested.join("、")}`);

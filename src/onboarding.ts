@@ -48,7 +48,7 @@ import { parseSkillFile } from "./skills.ts";
 import { appendInbox } from "./tasks.ts";
 import { askApproval } from "./approvalUi.ts";
 import {
-  defaultSoul, loadSoul, saveSoul, soulExists, newTenetId, validateSoulAgentId,
+  defaultSoul, loadSoulAsync, saveSoul, soulExistsAsync, newTenetId, validateSoulAgentId,
   type SoulFile, type SoulTenet,
 } from "./soul.ts";
 
@@ -759,7 +759,7 @@ function parseRoleAnswer(answer: string): { role: string; work: string } {
 
 /** 入职确认门共用：已有 Soul 默认不覆盖 + 清单确认。返回 null 表示停下（什么都没写）。 */
 async function confirmPlan(home: string, plan: InitPlan, argv: string[], input?: OnboardingCliInput, askConfirm?: () => Promise<boolean>): Promise<InitPlan | null> {
-  if (soulExists(home, plan.agent) && !argv.includes("--force")) {
+  if (await soulExistsAsync(home, plan.agent) && !argv.includes("--force")) {
     process.stdout.write(`Soul ${plan.agent} 已存在（souls/${plan.agent}.json），不覆盖；要覆盖加 --force，改身份用 nyra soul edit。\n`);
     return null;
   }
@@ -949,7 +949,7 @@ export async function handleWake(argv: string[], home: string, _input?: Onboardi
       process.stdout.write("还没入职，先跑 nyra init。\n");
       return 1;
     }
-    const soul: SoulFile = loadSoul(home, record.agent);
+    const soul: SoulFile = await loadSoulAsync(home, record.agent);
     const template = record.template_id ? findRoleTemplate(record.template_id) ?? loadCustomTemplate(home, record.template_id) : null;
     const skills = [...record.skills_installed, ...record.skills_skipped];
     const plan: InitPlan = {

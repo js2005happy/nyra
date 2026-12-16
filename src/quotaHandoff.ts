@@ -112,8 +112,8 @@ function messageText(msg: ChatMessage): string {
     return c
       .map((b) => {
         if (typeof b === "string") return b;
-        if (b && typeof b === "object" && (b as Record<string, unknown>).type === "text") {
-          return String((b as Record<string, unknown>).text ?? "");
+        if (b && typeof b === "object" && (b as Record<string, unknown>)["type"] === "text") {
+          return String((b as Record<string, unknown>)["text"] ?? "");
         }
         return "";
       })
@@ -142,11 +142,11 @@ export function extractHandoffChanges(messages: ChatMessage[], home: string): st
   for (const msg of messages) {
     if (msg.role !== "assistant" || !Array.isArray(msg.tool_calls)) continue;
     for (const call of msg.tool_calls) {
-      const fn = (call as Record<string, unknown>).function as Record<string, unknown> | undefined;
-      const name = String(fn?.name ?? (call as Record<string, unknown>).name ?? "");
+      const fn = (call as Record<string, unknown>)["function"] as Record<string, unknown> | undefined;
+      const name = String(fn?.["name"] ?? (call as Record<string, unknown>)["name"] ?? "");
       if (!name) continue;
       let target = "";
-      const rawArgs = fn?.arguments ?? (call as Record<string, unknown>).arguments;
+      const rawArgs = fn?.["arguments"] ?? (call as Record<string, unknown>)["arguments"];
       if (typeof rawArgs === "string" && rawArgs) {
         try {
           const args = JSON.parse(rawArgs) as Record<string, unknown>;

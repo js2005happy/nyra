@@ -233,7 +233,7 @@ export function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
 export const DEFAULT_CHAT_TIMEOUT = 60;
 
 export function resolveChatTimeout(): number {
-  const raw = process.env.NYRA_PROVIDER_TIMEOUT;
+  const raw = process.env["NYRA_PROVIDER_TIMEOUT"];
   if (raw === undefined || raw.trim() === "") return DEFAULT_CHAT_TIMEOUT;
   const n = Math.floor(Number(raw));
   if (!Number.isFinite(n)) return DEFAULT_CHAT_TIMEOUT;
@@ -243,7 +243,7 @@ export function resolveChatTimeout(): number {
 export function normalizeMessages(messages: Record<string, unknown>[]): Record<string, unknown>[] {
   return messages.map((message) => {
     if (!message || typeof message !== "object") return message;
-    const content = message.content;
+    const content = message["content"];
     if (Array.isArray(content)) {
       const parts = content.filter((p) => p && typeof p === "object" && "type" in (p as Record<string, unknown>));
       return { ...message, content: parts };
@@ -355,7 +355,7 @@ export class Provider implements ProviderLike {
       if (this.apiKey === null) {
         throw new ProviderError(`provider ${this.name} 未设置 API Key，请设置对应的环境变量 API Key 后重试`, { kind: "config" });
       }
-      headers.Authorization = `Bearer ${this.apiKey}`;
+      headers["Authorization"] = `Bearer ${this.apiKey}`;
     } else if (this.auth === "connector") {
       throw new ProviderError("无法使用已保存的连接器凭证，请检查连接器配置或设置环境变量 API Key 后重试", { kind: "config" });
     } else if (this.auth === "none") {
@@ -393,7 +393,7 @@ export class Provider implements ProviderLike {
         throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
       }
       // 第 47 批：baseUrl 进错误文案前过 safeUrlForLog。
-      throw new ProviderError(this.redact(`网络错误，无法连接到 ${safeUrlForLog(this.baseUrl)}：${msg}`, headers.Authorization), { kind: "network" });
+      throw new ProviderError(this.redact(`网络错误，无法连接到 ${safeUrlForLog(this.baseUrl)}：${msg}`, headers["Authorization"]), { kind: "network" });
     }
     if (response.status >= 300 && response.status < 400) {
       clearTimeout(timer);
@@ -405,12 +405,12 @@ export class Provider implements ProviderLike {
     } catch (e: unknown) {
       if (signal?.aborted) throw cancelErrorFromSignal(signal, "stop");
       if ((e as Error)?.name === "AbortError") throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
-      throw new ProviderError(this.redact(e instanceof Error ? e.message : String(e), headers.Authorization), { kind: "parse" });
+      throw new ProviderError(this.redact(e instanceof Error ? e.message : String(e), headers["Authorization"]), { kind: "parse" });
     } finally {
       clearTimeout(timer);
     }
     if (!response.ok) {
-      const body = this.redact(rawBody, headers.Authorization).slice(0, 1000);
+      const body = this.redact(rawBody, headers["Authorization"]).slice(0, 1000);
       // 缺口 20：429/503 的 Retry-After 读出来交给重试层（没有也不编）。
       const retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
       throw httpError(response.status, body, action, retryAfterMs);
@@ -434,7 +434,7 @@ export class Provider implements ProviderLike {
     };
     // 十年清单第 4 项：支持 strict 的 provider 发 strict 工具（schema 已
     // 归一化成 strict 子集）；不支持的原样发，靠 agent 侧二次校验＋一次重试。
-    if (tools !== null && tools !== undefined) payload.tools = applyStrictToTools(this.name, this.strictTools, tools);
+    if (tools !== null && tools !== undefined) payload["tools"] = applyStrictToTools(this.name, this.strictTools, tools);
     // 推理档位 / 冗长度（config.reasoning_effort / verbosity）。未配置时这里是空对象，
     // payload 与改动前逐字节一致——零配置零影响。
     Object.assign(payload, this.extraBody ?? {});
@@ -461,7 +461,7 @@ export class Provider implements ProviderLike {
       const msg = e instanceof Error ? e.message : String(e);
       if ((e as Error)?.name === "AbortError") throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
       // 第 47 批：baseUrl 进错误文案前过 safeUrlForLog。
-      throw new ProviderError(this.redact(`网络错误，无法连接到 ${safeUrlForLog(this.baseUrl)}：${msg}`, headers.Authorization), { kind: "network" });
+      throw new ProviderError(this.redact(`网络错误，无法连接到 ${safeUrlForLog(this.baseUrl)}：${msg}`, headers["Authorization"]), { kind: "network" });
     }
     if (response.status >= 300 && response.status < 400) {
       clearTimeout(timer);
@@ -472,12 +472,12 @@ export class Provider implements ProviderLike {
       rawBody = await readProviderBody(response);
     } catch (e: unknown) {
       if ((e as Error)?.name === "AbortError") throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
-      throw new ProviderError(this.redact(e instanceof Error ? e.message : String(e), headers.Authorization), { kind: "parse" });
+      throw new ProviderError(this.redact(e instanceof Error ? e.message : String(e), headers["Authorization"]), { kind: "parse" });
     } finally {
       clearTimeout(timer);
     }
     if (!response.ok) {
-      const body = this.redact(rawBody, headers.Authorization).slice(0, 1000);
+      const body = this.redact(rawBody, headers["Authorization"]).slice(0, 1000);
       throw httpError(response.status, body, "列出模型");
     }
     let result: unknown;
@@ -486,13 +486,13 @@ export class Provider implements ProviderLike {
     } catch {
       throw new ProviderError("API 返回了无法解析的响应", { kind: "parse" });
     }
-    if (!result || typeof result !== "object" || !Array.isArray((result as Record<string, unknown>).data)) {
+    if (!result || typeof result !== "object" || !Array.isArray((result as Record<string, unknown>)["data"])) {
       throw new ProviderError("API 返回了无法解析的模型列表", { kind: "parse" });
     }
     const models: string[] = [];
-    for (const item of ((result as Record<string, unknown>).data as unknown[]).slice(0, 1000)) { // 第 54 批：模型列表封顶
-      if (item && typeof item === "object" && typeof (item as Record<string, unknown>).id === "string") {
-        models.push((item as Record<string, unknown>).id as string);
+    for (const item of ((result as Record<string, unknown>)["data"] as unknown[]).slice(0, 1000)) { // 第 54 批：模型列表封顶
+      if (item && typeof item === "object" && typeof (item as Record<string, unknown>)["id"] === "string") {
+        models.push((item as Record<string, unknown>)["id"] as string);
       }
     }
     return models;
@@ -516,7 +516,7 @@ export const CODEX_FORBIDDEN_ARGS = new Set([
 
 const CODEX_BINARY_CANDIDATES = [
   "/opt/hatch-image/bin/codex",
-  join(process.env.HOME ?? "", ".local/bin/codex"),
+  join(process.env["HOME"] ?? "", ".local/bin/codex"),
   "/usr/local/bin/codex",
   "/usr/bin/codex",
 ];
@@ -727,10 +727,10 @@ export function codexAvailableAsync(binaryOverride?: string): Promise<boolean> {
 export function serializeCodexPrompt(messages: ChatMessage[]): string {
   const parts = [CODEX_PROMPT_PREFIX];
   for (const message of messages ?? []) {
-    const role = String((message as Record<string, unknown>).role ?? "user");
-    let content = (message as Record<string, unknown>).content as unknown;
+    const role = String((message as Record<string, unknown>)["role"] ?? "user");
+    let content = (message as Record<string, unknown>)["content"] as unknown;
     if (Array.isArray(content)) {
-      content = content.filter((p) => p && typeof p === "object").map((p) => String((p as Record<string, unknown>).text ?? "")).join("\n");
+      content = content.filter((p) => p && typeof p === "object").map((p) => String((p as Record<string, unknown>)["text"] ?? "")).join("\n");
     } else if (content === null || content === undefined) {
       content = "";
     } else {
@@ -759,13 +759,13 @@ export function classifyCodexError(text: string): ProviderErrorKind {
 }
 
 export function eventMessageText(event: Record<string, unknown>): string | null {
-  const eventType = String(event.type ?? "");
+  const eventType = String(event["type"] ?? "");
   if (!eventType.includes("message") && !eventType.includes("text")) return null;
   for (const key of ["message", "text", "content"]) {
     const value = event[key];
     if (typeof value === "string" && value.trim()) return value;
     if (value && typeof value === "object") {
-      const nested = (value as Record<string, unknown>).text ?? (value as Record<string, unknown>).content;
+      const nested = (value as Record<string, unknown>)["text"] ?? (value as Record<string, unknown>)["content"];
       if (typeof nested === "string" && nested.trim()) return nested;
     }
   }
@@ -795,7 +795,7 @@ export function usageFromJsonl(text: string): Record<string, number> | null {
     try {
       const event = JSON.parse(trimmed) as Record<string, unknown>;
       if (!event || typeof event !== "object") continue;
-      const candidate = event.usage;
+      const candidate = event["usage"];
       if (candidate && typeof candidate === "object") usage = candidate as Record<string, unknown>;
     } catch { /* ignore */ }
   }
@@ -954,7 +954,7 @@ export class CliProvider implements ProviderLike {
         model: this.model,
       };
       const usage = usageFromJsonl(result.stdout);
-      if (usage) out.usage = usage;
+      if (usage) out["usage"] = usage;
       return out;
     } finally {
       rmSync(workdir, { recursive: true, force: true });

@@ -86,47 +86,47 @@ export function responsibilitiesPath(home?: string): string {
 }
 
 export function validateResponsibility(raw: Record<string, unknown>): Responsibility {
-  if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.trim().length > 100) {
+  if (typeof raw["name"] !== "string" || !raw["name"].trim() || raw["name"].trim().length > 100) {
     throw new ResponsibilityError("责任名不能为空且不超过 100 字符");
   }
-  if (typeof raw.goal !== "string" || !raw.goal.trim() || raw.goal.length > MAX_GOAL_CHARS) {
+  if (typeof raw["goal"] !== "string" || !raw["goal"].trim() || raw["goal"].length > MAX_GOAL_CHARS) {
     throw new ResponsibilityError("责任目标不能为空且不超过 8000 字符");
   }
-  const every = raw.every_seconds;
+  const every = raw["every_seconds"];
   if (typeof every !== "number" || !Number.isInteger(every) || every < MIN_CHECK_SECONDS) {
     throw new ResponsibilityError("--every 必须是不小于 60 的整数秒数");
   }
-  const report = (raw.report as string) ?? "on-finding";
+  const report = (raw["report"] as string) ?? "on-finding";
   if (report !== "on-finding" && report !== "always") {
     throw new ResponsibilityError("汇报条件只允许 on-finding（有发现才汇报）或 always（每次都汇报）");
   }
   // 缺口 8 的硬约束：责任没有模式——巡查永远只读。任何想给巡查加模式的
   // 写法都在校验层拒绝，不留“可写巡查”的口子。
-  if ("mode" in raw && raw.mode !== undefined && raw.mode !== null) {
+  if ("mode" in raw && raw["mode"] !== undefined && raw["mode"] !== null) {
     throw new ResponsibilityError("巡查责任没有模式——巡查永远只读，写操作须有人在场审批");
   }
-  if (raw.workdir !== null && raw.workdir !== undefined && typeof raw.workdir !== "string") {
+  if (raw["workdir"] !== null && raw["workdir"] !== undefined && typeof raw["workdir"] !== "string") {
     throw new ResponsibilityError("工作目录无效");
   }
-  const maxTurns = (raw.max_turns as number) ?? 20;
+  const maxTurns = (raw["max_turns"] as number) ?? 20;
   if (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1) {
     throw new ResponsibilityError("--max-turns 必须为正整数");
   }
   // 缺口 45：责任对象的四件新东西——归属人、验收标准、升级条件、过期时间。
   // 验收标准里带冒号的按 checker 规格校验（须是已知 checker，如 file-exists:报告.md），
   // 不带冒号的是纯文本条目，只作人工验收口径，complete 时须人 --yes 确认。
-  const owner = (raw.owner as string) ?? "user";
+  const owner = (raw["owner"] as string) ?? "user";
   if (typeof owner !== "string" || !owner.trim() || owner.trim().length > 100) {
     throw new ResponsibilityError("责任归属人不能为空且不超过 100 字符");
   }
-  const doneWhen = parseListField(raw.done_when, "done_when");
+  const doneWhen = parseListField(raw["done_when"], "done_when");
   for (const item of doneWhen) {
     if (item.includes(":") && !isKnownChecker(item)) {
       throw new ResponsibilityError(`验收标准不是已知 checker：${item}`);
     }
   }
-  const escalateOn = parseListField(raw.escalate_on, "escalate_on");
-  const expiresRaw = (raw.expires_at as string | null) ?? null;
+  const escalateOn = parseListField(raw["escalate_on"], "escalate_on");
+  const expiresRaw = (raw["expires_at"] as string | null) ?? null;
   let expiresAt: string | null = null;
   if (expiresRaw !== null && expiresRaw !== undefined) {
     if (typeof expiresRaw !== "string" || Number.isNaN(new Date(expiresRaw).getTime())) {
@@ -136,29 +136,29 @@ export function validateResponsibility(raw: Record<string, unknown>): Responsibi
   }
   // 老行回填：没写 status 的按 enabled 推断（禁用过当暂停，没禁用过当进行中）；
   // 已终态的以 status 为准，不再看 enabled。
-  const rawStatus = (raw.status as string) ?? "";
+  const rawStatus = (raw["status"] as string) ?? "";
   const status: ResponsibilityStatus = (RESPONSIBILITY_STATUSES as readonly string[]).includes(rawStatus)
     ? (rawStatus as ResponsibilityStatus)
-    : (raw.enabled === false ? "paused" : "active");
+    : (raw["enabled"] === false ? "paused" : "active");
   return {
-    id: typeof raw.id === "string" && /^[0-9a-f]{16}$/.test(raw.id) ? raw.id : randomBytes(8).toString("hex"),
-    name: raw.name.trim(),
-    goal: raw.goal.trim(),
+    id: typeof raw["id"] === "string" && /^[0-9a-f]{16}$/.test(raw["id"]) ? raw["id"] : randomBytes(8).toString("hex"),
+    name: raw["name"].trim(),
+    goal: raw["goal"].trim(),
     every_seconds: every,
     report,
-    enabled: raw.enabled !== false,
-    workdir: (raw.workdir as string | null) ?? null,
+    enabled: raw["enabled"] !== false,
+    workdir: (raw["workdir"] as string | null) ?? null,
     max_turns: maxTurns,
-    last_check: (raw.last_check as string | null) ?? null,
-    last_status: (raw.last_status as string | null) ?? null,
-    last_summary: (raw.last_summary as string | null) ?? null,
+    last_check: (raw["last_check"] as string | null) ?? null,
+    last_status: (raw["last_status"] as string | null) ?? null,
+    last_summary: (raw["last_summary"] as string | null) ?? null,
     owner: owner.trim(),
     done_when: doneWhen,
     escalate_on: escalateOn,
     expires_at: expiresAt,
     status,
-    completed_at: (raw.completed_at as string | null) ?? null,
-    expired_at: (raw.expired_at as string | null) ?? null,
+    completed_at: (raw["completed_at"] as string | null) ?? null,
+    expired_at: (raw["expired_at"] as string | null) ?? null,
   };
 }
 
@@ -199,7 +199,7 @@ export function loadResponsibilities(path?: string): ResponsibilityData {
     backupCorrupt(p);
     throw new ResponsibilityError("责任文件损坏，已备份，请检查后重新添加");
   }
-  if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>).responsibilities)) {
+  if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["responsibilities"])) {
     backupCorrupt(p);
     throw new ResponsibilityError("责任文件格式无效，已备份");
   }
@@ -330,7 +330,7 @@ export function recordResponsibilityEvent(
     }
     new EvidenceStore(join(h, "evidence"), "responsibility").save(
       "responsibility",
-      `responsibility://${String(fields.responsibility_id ?? "unknown")}`,
+      `responsibility://${String(fields["responsibility_id"] ?? "unknown")}`,
       lines.join("\n"),
     );
   } catch { /* 审计写盘失败不拦操作，与信任阶梯审计同款口径 */ }

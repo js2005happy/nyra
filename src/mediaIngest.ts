@@ -64,7 +64,7 @@ export const DEFAULT_MEDIA_CONFIG: MediaConfig = {
 
 /** 媒体配置的解析：数字不合法（非正整数/超范围）时回退默认值，不抛错、不挡运行。 */
 export function resolveMediaConfig(config: Record<string, unknown>): MediaConfig {
-  const raw = config.media;
+  const raw = config["media"];
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const num = (key: string, min: number, max: number, fallback: number): number => {
     const v = o[key];
@@ -76,7 +76,7 @@ export function resolveMediaConfig(config: Record<string, unknown>): MediaConfig
     return typeof v === "string" && v.trim() ? v.trim() : fallback;
   };
   return {
-    enabled: o.enabled === true,
+    enabled: o["enabled"] === true,
     maxDurationSeconds: num("max_duration_seconds", 1, 86400, DEFAULT_MEDIA_CONFIG.maxDurationSeconds),
     maxBytes: num("max_bytes", 1024 * 1024, 10 * 1024 * 1024 * 1024, DEFAULT_MEDIA_CONFIG.maxBytes),
     rateLimit: /^(\d+(?:\.\d+)?)([KM]?)$/.test(str("rate_limit", DEFAULT_MEDIA_CONFIG.rateLimit))
@@ -231,12 +231,12 @@ function parseProbeResult(
   } catch {
     throw new Error("yt-dlp 返回的不是合法 JSON（站点可能改了提取器，请先跑 nyra media setup 看看有没有新版）");
   }
-  const title = typeof data.title === "string" && data.title.trim() ? data.title.trim() : "（无标题）";
-  const duration = typeof data.duration === "number" && Number.isFinite(data.duration) && data.duration > 0
-    ? Math.round(data.duration)
+  const title = typeof data["title"] === "string" && data["title"].trim() ? data["title"].trim() : "（无标题）";
+  const duration = typeof data["duration"] === "number" && Number.isFinite(data["duration"]) && data["duration"] > 0
+    ? Math.round(data["duration"])
     : null;
-  const availability = typeof data.availability === "string" ? data.availability : null;
-  const isLive = data.is_live === true;
+  const availability = typeof data["availability"] === "string" ? data["availability"] : null;
+  const isLive = data["is_live"] === true;
   if (availability !== null && availability !== "public") {
     throw new Error(`该内容不是公开视频（availability=${availability}），不处理 DRM/付费墙内容`);
   }
@@ -597,7 +597,7 @@ export async function installYtDlp(
     });
     if (resp.ok) {
       const data = await resp.json() as Record<string, unknown>;
-      if (typeof data.tag_name === "string" && data.tag_name.trim()) tag = data.tag_name.trim();
+      if (typeof data["tag_name"] === "string" && data["tag_name"].trim()) tag = data["tag_name"].trim();
     }
   } catch { /* 取不到最新版就用已核实的 pinned 版，不挡安装 */ }
   const base = `https://github.com/${YT_DLP_REPO}/releases/download/${tag}`;
@@ -677,7 +677,7 @@ export async function handleMedia(argv: string[], home: string, workdir: string,
     return 0;
   }
   if (cmd === "enable" || cmd === "disable") {
-    saveConfig(home, { media: { ...((config.media as Record<string, unknown>) ?? {}), enabled: cmd === "enable" } });
+    saveConfig(home, { media: { ...((config["media"] as Record<string, unknown>) ?? {}), enabled: cmd === "enable" } });
     process.stdout.write(`媒体抓取已${cmd === "enable" ? "开启" : "关闭"}${cmd === "enable" ? "（只抓用户给的公开链接；DRM/付费墙、cookies、批量搬运一律拒绝，详见 docs/media-ingest.md）" : ""}\n`);
     return 0;
   }
@@ -721,7 +721,7 @@ export async function handleMedia(argv: string[], home: string, workdir: string,
     }
     const ingestConfig: Record<string, unknown> = {
       ...config,
-      ...(langs ? { media: { ...((config.media as Record<string, unknown>) ?? {}), sub_langs: langs } } : {}),
+      ...(langs ? { media: { ...((config["media"] as Record<string, unknown>) ?? {}), sub_langs: langs } } : {}),
     };
     let endpoint: HttpEndpoint | null = null;
     try {

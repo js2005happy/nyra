@@ -52,21 +52,21 @@ export interface ScheduleTask {
 export interface ScheduleData { tasks: ScheduleTask[]; }
 
 export function schedulePath(home?: string): string {
-  const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   return join(h, "schedule.json");
 }
 
 const AT_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export function validateTask(task: Record<string, unknown>, opts?: { clampMaxTurns?: boolean }): ScheduleTask {
-  if (typeof task.name !== "string" || !task.name.trim() || task.name.trim().length > 100) {
+  if (typeof task["name"] !== "string" || !task["name"].trim() || task["name"].trim().length > 100) {
     throw new ScheduleError("定时任务名不能为空且不超过 100 字符");
   }
-  if (typeof task.prompt !== "string" || !task.prompt.trim() || task.prompt.length > MAX_TASK_CHARS) {
+  if (typeof task["prompt"] !== "string" || !task["prompt"].trim() || task["prompt"].length > MAX_TASK_CHARS) {
     throw new ScheduleError("定时任务内容不能为空且不超过 8000 字符");
   }
-  const every = task.every_seconds;
-  const at = task.at;
+  const every = task["every_seconds"];
+  const at = task["at"];
   if (every === null || every === undefined) {
     if (typeof at !== "string" || !AT_RE.test(at)) throw new ScheduleError("--at 必须是 HH:MM（24 小时制）");
   } else {
@@ -74,12 +74,12 @@ export function validateTask(task: Record<string, unknown>, opts?: { clampMaxTur
       throw new ScheduleError("--every 必须是不小于 60 的整数秒数");
     }
   }
-  if (task.workdir !== null && task.workdir !== undefined && typeof task.workdir !== "string") {
+  if (task["workdir"] !== null && task["workdir"] !== undefined && typeof task["workdir"] !== "string") {
     throw new ScheduleError("工作目录无效");
   }
-  const mode = (task.mode as string) ?? "auto";
+  const mode = (task["mode"] as string) ?? "auto";
   if (!["readonly", "auto"].includes(mode)) throw new ScheduleError("定时任务只允许 readonly 或 auto");
-  let maxTurns = (task.max_turns as number) ?? 20;
+  let maxTurns = (task["max_turns"] as number) ?? 20;
   // 第 55 批：max_turns 有上限（默认 100），防一条定时任务无界烧轮次。
   // 新增严格拒绝；存量文件 load 时钳到上限保留任务，不因新上限丢任务。
   const maxTurnsCap = limitFromEnv("SCHEDULE_TASK_MAX_TURNS", 100, 1, 1000);
@@ -93,34 +93,34 @@ export function validateTask(task: Record<string, unknown>, opts?: { clampMaxTur
   // 缺口 42 第三批：agent 与 BotPolicy 的 agent 同口径（soul.ts 的
   // SOUL_AGENT_ID_RE：小写字母开头，小写字母/数字/_/-，最长 32 字）。
   // 旧文件里没这个字段时为 null，不指定 agent 的任务行为不变。
-  const agent = (task.agent as string | null | undefined) ?? null;
+  const agent = (task["agent"] as string | null | undefined) ?? null;
   if (agent !== null && (typeof agent !== "string" || !SOUL_AGENT_ID_RE.test(agent))) {
     throw new ScheduleError("--agent 必须是小写字母开头的 agent id（小写字母/数字/_/-，最长 32 字）");
   }
   // Mika P8：conversation_id 是会话 id（字符串，不超过 200 字符）；旧文件
   // 里没这个字段时为 null，不指定时行为不变。
-  const conversationId = (task.conversation_id as string | null | undefined) ?? null;
+  const conversationId = (task["conversation_id"] as string | null | undefined) ?? null;
   if (conversationId !== null && (typeof conversationId !== "string" || !conversationId.trim() || conversationId.length > 200)) {
     throw new ScheduleError("--conversation-id 必须是不超过 200 字符的会话 id");
   }
   return {
-    name: task.name.trim(), prompt: task.prompt,
+    name: task["name"].trim(), prompt: task["prompt"],
     every_seconds: every === null || every === undefined ? null : every,
     at: (at as string | null | undefined) ?? null,
-    enabled: task.enabled !== false,
-    workdir: (task.workdir as string | null) ?? null,
+    enabled: task["enabled"] !== false,
+    workdir: (task["workdir"] as string | null) ?? null,
     agent,
     conversation_id: conversationId,
     mode, max_turns: maxTurns,
-    last_run: (task.last_run as string | null) ?? null,
-    last_status: (task.last_status as string | null) ?? null,
-    last_summary: (task.last_summary as string | null) ?? null,
+    last_run: (task["last_run"] as string | null) ?? null,
+    last_status: (task["last_status"] as string | null) ?? null,
+    last_summary: (task["last_summary"] as string | null) ?? null,
     // 认领标记只在文件里真有时才保留（普通任务形状不变）；类型不对
     // 按没有认领处理，不让一条坏标记把整条任务判无效。
-    ...(typeof task.claim_pid === "number" && Number.isInteger(task.claim_pid) && task.claim_pid > 0
-      ? { claim_pid: task.claim_pid } : {}),
-    ...(typeof task.claim_at === "string" && task.claim_at ? { claim_at: task.claim_at } : {}),
-    ...(typeof task.claim_token === "string" && task.claim_token ? { claim_token: task.claim_token } : {}),
+    ...(typeof task["claim_pid"] === "number" && Number.isInteger(task["claim_pid"]) && task["claim_pid"] > 0
+      ? { claim_pid: task["claim_pid"] } : {}),
+    ...(typeof task["claim_at"] === "string" && task["claim_at"] ? { claim_at: task["claim_at"] } : {}),
+    ...(typeof task["claim_token"] === "string" && task["claim_token"] ? { claim_token: task["claim_token"] } : {}),
   };
 }
 
@@ -145,7 +145,7 @@ export function loadSchedule(path?: string): ScheduleData {
     backupCorrupt(p);
     throw new ScheduleError("定时任务文件损坏，已备份，请检查后重新添加");
   }
-  if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>).tasks)) {
+  if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["tasks"])) {
     backupCorrupt(p);
     throw new ScheduleError("定时任务文件格式无效，已备份");
   }

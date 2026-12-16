@@ -101,15 +101,15 @@ function atomicWriteJson(path: string, data: unknown): void {
 function isValidProposal(raw: unknown): raw is MemoryProposal {
   if (!raw || typeof raw !== "object") return false;
   const p = raw as Record<string, unknown>;
-  if (typeof p.id !== "string" || !/^memp_[0-9a-f]{12}$/.test(p.id)) return false;
-  if (p.scope !== "user") return false;
-  if (p.category !== "about_you" && p.category !== "work" && p.category !== "how_to") return false;
-  if (typeof p.subject !== "string" || typeof p.content !== "string") return false;
-  if (!Array.isArray(p.evidenceQuotes) || typeof p.evidenceSource !== "string") return false;
-  if (typeof p.sourceSession !== "string") return false;
-  if (p.status !== "pending" && p.status !== "confirmed" && p.status !== "rejected") return false;
+  if (typeof p["id"] !== "string" || !/^memp_[0-9a-f]{12}$/.test(p["id"])) return false;
+  if (p["scope"] !== "user") return false;
+  if (p["category"] !== "about_you" && p["category"] !== "work" && p["category"] !== "how_to") return false;
+  if (typeof p["subject"] !== "string" || typeof p["content"] !== "string") return false;
+  if (!Array.isArray(p["evidenceQuotes"]) || typeof p["evidenceSource"] !== "string") return false;
+  if (typeof p["sourceSession"] !== "string") return false;
+  if (p["status"] !== "pending" && p["status"] !== "confirmed" && p["status"] !== "rejected") return false;
   // validUntil 是后加的可选字段：老候选没有，有的话须是字符串或 null。
-  if (p.validUntil !== undefined && p.validUntil !== null && typeof p.validUntil !== "string") return false;
+  if (p["validUntil"] !== undefined && p["validUntil"] !== null && typeof p["validUntil"] !== "string") return false;
   return true;
 }
 
@@ -213,9 +213,9 @@ export function extractCandidates(
   const out: MemoryProposalDraft[] = [];
   const seen = new Set<string>();
   for (const m of messages) {
-    if (m.role !== "user" || typeof m.content !== "string") continue;
-    if (m.origin === "peer") continue;
-    const turn = m.content;
+    if (m["role"] !== "user" || typeof m["content"] !== "string") continue;
+    if (m["origin"] === "peer") continue;
+    const turn = m["content"];
     // 第 52 批：压缩产物不是机主原话——摘要/重读备注里转述的
     // “记住/以后……”不得被当成机主表态抽成候选记忆（注入经压缩
     // 洗进长期记忆的路径在这里断掉）。

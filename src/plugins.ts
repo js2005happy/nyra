@@ -12,7 +12,7 @@
 // plugins/telemetry.jsonl，绝不写进 SKILL.md frontmatter；pinned 与状态正交；
 // 内置技能硬保护，插件不得同名顶替。
 import { createHash } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
   statSync, writeFileSync, copyFileSync,
@@ -103,7 +103,7 @@ export interface PluginLock {
   /**
    * H6：卸载墓碑——删掉的插件只留这一条（名字 + 卸载时间 + 删了哪些文件），
    * 锁定文件里不再有它的记录。重装/升级/缓存回写都不许悄悄复活它：
-   * installPlugin 撞见墓碑时除非显式 --force 否则拒绝；setPluginStatus
+   * installPluginAsync 撞见墓碑时除非显式 --force 否则拒绝；setPluginStatus
    * 撞见墓碑时直接报错。显式重装是用户自己的决定，清掉墓碑继续装。
    */
   tombstones?: Record<string, { uninstalled_at: string; files_removed: string[] }>;
@@ -268,12 +268,12 @@ export function readManifest(dir: string): PluginManifest {
   }
   if (!raw || typeof raw !== "object") throw new PluginError("plugin.json 格式错误：顶层必须是对象");
   const m = raw as Record<string, unknown>;
-  const name = m.name;
+  const name = m["name"];
   if (typeof name !== "string" || !name) throw new PluginError("plugin.json 缺少 name");
   checkPluginName(name);
-  const version = m.version;
+  const version = m["version"];
   if (typeof version !== "string" || !version) throw new PluginError("plugin.json 缺少 version");
-  const skills = m.skills;
+  const skills = m["skills"];
   if (!Array.isArray(skills) || !skills.length || skills.some((s) => typeof s !== "string" || !s)) {
     throw new PluginError("plugin.json 的 skills 必须是非空字符串数组");
   }
@@ -283,21 +283,21 @@ export function readManifest(dir: string): PluginManifest {
       throw new PluginError(`技能名无效：${s}（只允许字母、数字、.、- 和 _，以字母或数字开头）`);
     }
   }
-  const tools = m.tools;
+  const tools = m["tools"];
   if (tools !== undefined && (!Array.isArray(tools) || tools.some((t) => typeof t !== "string" || !/^[a-z][a-z0-9_]*$/.test(t)))) {
     throw new PluginError("plugin.json 的 tools 必须是非空字符串数组（Nyra 工具名）");
   }
-  const permissions = m.permissions;
+  const permissions = m["permissions"];
   if (permissions !== undefined && (!Array.isArray(permissions) || permissions.some((p) => typeof p !== "string" || !p))) {
     throw new PluginError("plugin.json 的 permissions 必须是非空字符串数组");
   }
   return {
     name,
     version,
-    description: typeof m.description === "string" ? m.description : undefined,
-    author: typeof m.author === "string" ? m.author : undefined,
-    license: typeof m.license === "string" ? m.license : undefined,
-    homepage: typeof m.homepage === "string" ? m.homepage : undefined,
+    description: typeof m["description"] === "string" ? m["description"] : undefined,
+    author: typeof m["author"] === "string" ? m["author"] : undefined,
+    license: typeof m["license"] === "string" ? m["license"] : undefined,
+    homepage: typeof m["homepage"] === "string" ? m["homepage"] : undefined,
     skills: [...(skills as string[])],
     tools: tools === undefined ? undefined : [...(tools as string[])],
     permissions: permissions === undefined ? undefined : [...(permissions as string[])],
@@ -415,9 +415,32 @@ export function assertGitSourceNotMetadata(source: string): void {
 export const GIT_REV_PARSE_TIMEOUT_MS = 10000;
 /** git clone 超时（同步/async 同口径，第 74 批）。 */
 export const GIT_CLONE_TIMEOUT_MS = 60000;
+/**
+ * 第 83 批：所有 clone/checkout 统一关行尾转换，检出字节恒等于
+ * 仓库 blob 字节。Windows 上 Git 默认 core.autocrlf=true，clone/
+ * checkout 把 LF 检出成 CRLF：本地目录首装按 LF 记的 tree_hash
+ * 与按 pin 临时 clone 拉回的 CRLF 内容对不上，同 commit 被误判
+ * 内容被换（第 78 批 windows CI 实证）。core.eol 一并钉 lf：
+ * 仓库带 text 属性时 autocrlf=false 仍按 core.eol（Windows 默认
+ * native=CRLF）转换。经 gitProcessEnv 以 GIT_CONFIG_* 环境配置
+ * 注入（与 git -c 同为命令行级优先级，压过 system/global/local
+ * 配置）：插件/市场全部 git 子进程（远程与本地临时 clone、
+ * fetch 后 checkout、市场三处 clone）都经该入口，单点收口、
+ * 新增站点不漏，argv 与失败详情文案不变。哈希口径不归一：
+ * 内容真变（包括只变行尾的本地文件）仍拒绝，只消除平台检出
+ * 转换这一非内容差异。仓库 .gitattributes 显式 eol=crlf 是
+ * 作者明示、各平台一致，不在此覆盖范围。
+ */
+export const GIT_NO_EOL_CONVERSION_ENV: Readonly<Record<string, string>> = {
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "core.autocrlf",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "core.eol",
+  GIT_CONFIG_VALUE_1: "lf",
+};
 const GIT_KILL_GRACE_MS = 1000;
-// 单流存储封顶与 execFileSync 默认 maxBuffer 同口径（1MiB）：超限
-// 截断存储、继续排空管道（同步版超限直接抛错杀进程，async 版不因
+// 单流存储封顶与同步子进程默认 maxBuffer 同口径（1MiB）：超限
+// 截断存储、继续排空管道（async 版不因
 // clone 进度输出多就误杀；截断事实附在 stderr 尾，不静默吞）。
 const GIT_MAX_OUTPUT_BYTES = 1024 * 1024;
 
@@ -516,7 +539,7 @@ export function runGitAsync(
 }
 
 /**
- * 第 74 批：async clone 失败详情，形状对齐 execFileSync 抛错的
+ * 第 74 批：async clone 失败详情，形状对齐同步子进程抛错的
  * message（Command failed: git clone ... + stderr），调用方包裹的
  * 「git 拉取失败：<来源>（<详情>）」文案同步/async 不变，stderr
  * 与超时/截断原因不吞。
@@ -533,15 +556,19 @@ export function gitCloneFailureDetail(args: string[], result: GitRunResult): str
  * 等），全剥掉可能让 git 在 Windows 上找不到家目录而解析失败（第 72
  * 批 windows CI 实败：本地/git 来源 pin 一律 null）。这三个是非密钥的
  * 路径变量，显式补上（同 windowsSandbox 的 USERPROFILE 口径）；
- * 密钥类变量仍不进子进程。
+ * 密钥类变量仍不进子进程。第 83 批另注入行尾转换关闭配置
+ * （GIT_NO_EOL_CONVERSION_ENV），clone/checkout 检出恒为 blob 字节。
  */
 export function gitProcessEnv(extra?: Record<string, string | undefined>): Record<string, string> {
   return buildChildEnv({
     GIT_TERMINAL_PROMPT: "0",
-    USERPROFILE: process.env.USERPROFILE,
-    HOMEDRIVE: process.env.HOMEDRIVE,
-    HOMEPATH: process.env.HOMEPATH,
+    USERPROFILE: process.env["USERPROFILE"],
+    HOMEDRIVE: process.env["HOMEDRIVE"],
+    HOMEPATH: process.env["HOMEPATH"],
     ...extra,
+    // 第 83 批：行尾转换关死（见 GIT_NO_EOL_CONVERSION_ENV），
+    // 放 extra 之后，调用方不得覆盖。
+    ...GIT_NO_EOL_CONVERSION_ENV,
   });
 }
 
@@ -564,34 +591,10 @@ export function parseGitRepoRootProbe(stdout: string): boolean {
   return lines[0]?.trim() === "true" && lines.length >= 3 && lines[1] === "";
 }
 
-/**
- * 第 72 批：解析目录当前 HEAD 的确切 commit（pin 用）。
- * 只认仓库根目录本身：插件目录是某仓库的子目录时，父仓库的 commit
- * 代表不了这个子目录的内容（还有未提交改动），不冒充 pin。
- * 解析不出/形状不对回 null，调用方按来源种类决定是否 fail-closed。
- * @deprecated 第 75 批登记：同步兼容版，两次 execFileSync rev-parse
- * 阻塞事件循环（各自上限 10 秒）。生产 async 链路一律用
- * gitHeadCommitAsync；本版仅供同步契约调用方与测试，且只被同步版
- * resolveSource / marketplace 同步兼容版内部使用。
- */
-export function gitHeadCommit(dir: string): string | null {
-  try {
-    const probe = execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree", "--show-prefix"], {
-      encoding: "utf-8", timeout: GIT_REV_PARSE_TIMEOUT_MS, stdio: "pipe",
-      env: gitProcessEnv(),
-    });
-    if (!parseGitRepoRootProbe(probe)) return null;
-    const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
-      encoding: "utf-8", timeout: GIT_REV_PARSE_TIMEOUT_MS, stdio: "pipe",
-      env: gitProcessEnv(),
-    });
-    return normalizeCommitSha(head);
-  } catch {
-    return null;
-  }
-}
-
-/** gitHeadCommit 的 async 版（第 74 批）：语义/env/超时同同步版，git 走进程组升级杀 + 信号登记。 */
+/** 目录 HEAD commit 解析（第 72/74 批 async 版）：只认仓库根目录
+ * 本身，子目录不冒充 pin；解析不出/形状不对回 null，调用方按来源
+ * 种类决定是否 fail-closed。git 走进程组升级杀 + 信号登记。
+ * 第 82 批退役同步兼容版（生产调用方清零、测试已迁 async）。 */
 export async function gitHeadCommitAsync(dir: string, label = "plugin-git"): Promise<string | null> {
   try {
     const env = gitProcessEnv();
@@ -629,39 +632,7 @@ function pinnedFetchFailure(sourceLabel: string, req: string, detail: string): P
   );
 }
 
-/**
- * 第 78 批：把已 clone 的仓库 checkout 到确切 pin commit（同步版）。
- * HEAD 已是目标就直接过；远程来源先按 SHA fetch（--depth 1，多数
- * 托管支持按 SHA 拉），服务端不许按 SHA 拉时回落 fetch --unshallow
- * 拉全历史再 checkout；本地 clone 已含全部对象，只 checkout。
- * 任一步失败或 checkout 后 HEAD 与目标不符都抛错（fail-closed），
- * 绝不静默停在 HEAD 冒充旧版。SHA 已过 normalizeFetchCommit 的
- * hex 形状校验，进 git 参数无注入面。
- */
-function checkoutPinnedCommitSync(repoDir: string, req: string, sourceLabel: string, remote: boolean): void {
-  if (gitHeadCommit(repoDir) === req) return;
-  const env = remote ? gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }) : gitProcessEnv();
-  const tryGit = (args: string[], timeoutMs: number): boolean => {
-    try {
-      execFileSync("git", args, { timeout: timeoutMs, stdio: "pipe", encoding: "utf-8", env });
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  if (remote) {
-    const fetched = tryGit(["-C", repoDir, "fetch", "--depth", "1", "origin", req], GIT_CLONE_TIMEOUT_MS)
-      || tryGit(["-C", repoDir, "fetch", "--unshallow", "origin"], GIT_CLONE_TIMEOUT_MS);
-    if (!fetched) throw pinnedFetchFailure(sourceLabel, req, "按 SHA fetch 与拉全历史都失败");
-  }
-  if (!tryGit(["-C", repoDir, "checkout", "-q", "--detach", req], GIT_CLONE_TIMEOUT_MS)) {
-    throw pinnedFetchFailure(sourceLabel, req, "checkout 该 commit 失败");
-  }
-  const verdict = decidePinnedFetch(req, gitHeadCommit(repoDir));
-  if (verdict.action === "reject") throw new PluginError(verdict.reason);
-}
-
-/** checkoutPinnedCommitSync 的 async 版（第 78 批）：git 走 runGitAsync，口径同同步版。 */
+/** 按 pin checkout（第 78 批 async 版）：git 走 runGitAsync，口径不变。 */
 async function checkoutPinnedCommitAsync(repoDir: string, req: string, sourceLabel: string, remote: boolean): Promise<void> {
   if (await gitHeadCommitAsync(repoDir) === req) return;
   const env = remote ? gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }) : gitProcessEnv();
@@ -711,93 +682,9 @@ function assertLocalSourceDir(trimmed: string): string {
   return dir;
 }
 
-function resolveSource(source: string, fetchCommit?: string): ResolvedPluginSource {
-  const req = normalizeFetchCommit(fetchCommit);
-  const { trimmed, isGit } = classifyPluginSource(source);
-  if (isGit) {
-    let tmp = "";
-    try {
-      // 第 48 批不可预测；第 77 批回落 tmpdir() 而非写死 /tmp（Windows 无此目录）。
-      tmp = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "nyra-plugin-"));
-      execFileSync("git", ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")], {
-        timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
-        // 第 47 批：git 子进程环境走白名单（HOME 在内，~/.ssh 密钥文件照常
-        // 可用），只显式补非密钥的 git 开关与 Windows 家目录（第 77 批
-        // gitProcessEnv）；密钥类 env 不进 clone。
-        env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
-      });
-    } catch (err: unknown) {
-      try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
-      throw new PluginError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
-    }
-    const repoDir = join(tmp, "repo");
-    // 第 72 批：clone 完立刻解析确切 commit 做 pin；解析不出说明
-    // 拉到的不是正常仓库，fail-closed 拒绝（旧口径记 commit=null
-    // 静默放行，等于没 pin）。
-    const headCommit = gitHeadCommit(repoDir);
-    if (!headCommit) {
-      try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
-      throw new PluginError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
-    }
-    // 第 78 批：给了 fetchCommit 就按确切 SHA 拉回 pin 住的旧版
-    // （上游前进后 HEAD 已不是 pin）；拉不到/HEAD 不符拒绝，
-    // 不静默改装 HEAD。
-    if (req) {
-      try {
-        checkoutPinnedCommitSync(repoDir, req, trimmed, true);
-      } catch (err: unknown) {
-        try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
-        throw err;
-      }
-    }
-    return {
-      kind: "git",
-      dir: repoDir,
-      commit: req ?? headCommit,
-      cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
-    };
-  }
-  const dir = assertLocalSourceDir(trimmed);
-  if (req) {
-    // 第 78 批：本地来源按 pin 拉旧版——绝不在用户自己的仓库里
-    // checkout（会动他的工作树）；本地 clone 一份到临时目录再
-    // checkout 确切 SHA。不是 git 仓库根就没有旧版可拉，拒绝，
-    // 不拿当前目录内容冒充 pin 住的版本。
-    if (!gitHeadCommit(dir)) {
-      throw new PluginError(`按 pin 拉取只支持 git 来源：本地目录 ${dir} 不是 git 仓库根，拉不到确切 commit ${req}，拒绝改装当前目录内容`);
-    }
-    let tmp = "";
-    try {
-      tmp = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "nyra-plugin-"));
-      // 本地路径 clone 走 file 传输，不带 GIT_ALLOW_PROTOCOL 白名单
-      // （它会挡 file）；来源已校验为存在的本地目录，参数数组 + --
-      // 分隔无注入面。--no-hardlinks 防与原仓库共享对象文件。
-      execFileSync("git", ["clone", "-q", "--no-hardlinks", "--", dir, join(tmp, "repo")], {
-        timeout: GIT_CLONE_TIMEOUT_MS, stdio: "pipe", encoding: "utf-8",
-        env: gitProcessEnv(),
-      });
-      checkoutPinnedCommitSync(join(tmp, "repo"), req, dir, false);
-    } catch (err: unknown) {
-      try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
-      if (err instanceof PluginError) throw err;
-      throw pinnedFetchFailure(dir, req, err instanceof Error ? err.message : String(err));
-    }
-    return {
-      kind: "local",
-      dir: join(tmp, "repo"),
-      commit: req,
-      cleanup: () => { try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ } },
-    };
-  }
-  // 第 72 批：本地目录若本身是 git 仓库根，同样解析 commit 做 pin
-  // （内容仍以文件哈希清单为准，commit 是来源钉子）；普通目录回 null。
-  return { kind: "local", dir, commit: gitHeadCommit(dir) };
-}
-
 /**
- * resolveSource 的 async 版（第 74 批）：clone 与 rev-parse 走
- * runGitAsync（进程组升级杀 + 信号登记），超时/env/错误文案与
- * 同步版同口径。clone 落唯一 mkdtemp 目录，并发 async 解析互不
+ * 来源解析（第 74 批 async 版）：clone 与 rev-parse 走
+ * runGitAsync（进程组升级杀 + 信号登记），超时/env/错误文案口径不变。clone 落唯一 mkdtemp 目录，并发 async 解析互不
  * 踩；安装写盘段仍是同步段（见 installFromResolved），事件循环
  * 内天然串行，不另加锁。
  */
@@ -808,7 +695,7 @@ async function resolveSourceAsync(source: string, fetchCommit?: string): Promise
     let tmp = "";
     try {
       // 第 48 批不可预测；第 77 批回落 tmpdir() 而非写死 /tmp（Windows 无此目录）。
-      tmp = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "nyra-plugin-"));
+      tmp = mkdtempSync(join(process.env["TMPDIR"] || tmpdir(), "nyra-plugin-"));
       const args = ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")];
       const run = await runGitAsync(args, {
         timeoutMs: GIT_CLONE_TIMEOUT_MS,
@@ -824,13 +711,13 @@ async function resolveSourceAsync(source: string, fetchCommit?: string): Promise
       throw new PluginError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
     }
     const repoDir = join(tmp, "repo");
-    // 第 72 批：clone 完立刻解析确切 commit 做 pin，解析不出 fail-closed（同同步版）。
+    // 第 72 批：clone 完立刻解析确切 commit 做 pin，解析不出 fail-closed。
     const headCommit = await gitHeadCommitAsync(repoDir);
     if (!headCommit) {
       try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
       throw new PluginError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
     }
-    // 第 78 批：按确切 SHA 拉回 pin 住的旧版，拉不到拒绝（同同步版）。
+    // 第 78 批：按确切 SHA 拉回 pin 住的旧版，拉不到拒绝。
     if (req) {
       try {
         await checkoutPinnedCommitAsync(repoDir, req, trimmed, true);
@@ -848,13 +735,13 @@ async function resolveSourceAsync(source: string, fetchCommit?: string): Promise
   }
   const dir = assertLocalSourceDir(trimmed);
   if (req) {
-    // 第 78 批：本地来源按 pin 拉旧版走临时 clone，不动用户工作树（同同步版）。
+    // 第 78 批：本地来源按 pin 拉旧版走临时 clone，不动用户工作树。
     if (!await gitHeadCommitAsync(dir)) {
       throw new PluginError(`按 pin 拉取只支持 git 来源：本地目录 ${dir} 不是 git 仓库根，拉不到确切 commit ${req}，拒绝改装当前目录内容`);
     }
     let tmp = "";
     try {
-      tmp = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "nyra-plugin-"));
+      tmp = mkdtempSync(join(process.env["TMPDIR"] || tmpdir(), "nyra-plugin-"));
       const args = ["clone", "-q", "--no-hardlinks", "--", dir, join(tmp, "repo")];
       const run = await runGitAsync(args, {
         timeoutMs: GIT_CLONE_TIMEOUT_MS,
@@ -932,7 +819,7 @@ function previewFromResolved(source: string, home: string | undefined, resolved:
     validateSkillFiles(resolved.dir, manifest);
     const files = hashTree(resolved.dir);
     // 第 72 批：给了 home 就把现有 pin 一并预览——pin 会变必须在
-    // 确认前明示，确认后 installPlugin 才允许更新 pin。
+    // 确认前明示，确认后 installPluginAsync 才允许更新 pin。
     let pinnedCommit: string | null = null;
     let pinWillUpdate: boolean | null = null;
     if (home) {
@@ -959,7 +846,7 @@ function previewFromResolved(source: string, home: string | undefined, resolved:
  * 用户确认时看不到装的是哪个 commit、pin 会不会被更新/清除。
  * 这里补齐：来源 commit 与内容树哈希 tree_hash 都按第 72 批事件
  * 同口径短显（shortPin 前 12 位，全长在账本）；pin 变化（更新或
- * 清除）在确认前明示。确认后 installPlugin 以 expectedCommit +
+ * 清除）在确认前明示。确认后 installPluginAsync 以 expectedCommit +
  * expectedTreeHash 双绑定复核，来源被换即拒绝。
  */
 export function formatPluginInstallPreview(preview: PluginInstallPreview): string {
@@ -1026,24 +913,8 @@ export interface InstallPluginOptions {
 }
 
 /**
- * @deprecated 第 75 批登记：同步兼容版，git 来源同步 clone（上限
- * 60 秒）、本地来源同步 rev-parse，阻塞事件循环。生产 async 链路
- * （CLI、marketplace/creator 的 async 版）一律用
- * installPluginAsync；本版仅供同步契约调用方与测试，且只被各
- * 同步兼容版内部使用。写盘段与 async 版共用 installFromResolved。
- */
-export function installPlugin(
-  home: string,
-  source: string,
-  opts?: InstallPluginOptions,
-): InstallResult {
-  return installFromResolved(home, source, opts, resolveSource(source, opts?.fetchCommit));
-}
-
-/**
- * installPlugin 的 async 版（第 74 批）：git 来源 clone 与本地
- * rev-parse 走 async（进程组升级杀 + 信号登记），语义/文案同
- * 同步版。写盘段 installFromResolved 是同步段、读锁也在段内，
+ * 插件安装（第 74 批 async 版）：git 来源 clone 与本地
+ * rev-parse 走 async（进程组升级杀 + 信号登记），语义/文案不变。写盘段 installFromResolved 是同步段、读锁也在段内，
  * 并发 async 安装在写盘处天然串行（后到者读到先到者的锁）。
  */
 export async function installPluginAsync(

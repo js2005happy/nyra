@@ -100,17 +100,17 @@ export const DEFAULT_REVIEWED_TOOLS: readonly string[] = [
 ];
 
 export function reviewerConfig(config: Record<string, unknown>): ReviewerConfig {
-  const raw = (config.reviewer ?? {}) as Record<string, unknown>;
-  const toolsRaw = raw.tools;
+  const raw = (config["reviewer"] ?? {}) as Record<string, unknown>;
+  const toolsRaw = raw["tools"];
   return {
-    enabled: raw.enabled === true,
-    provider: typeof raw.provider === "string" && raw.provider.trim() ? raw.provider.trim() : null,
-    model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : null,
+    enabled: raw["enabled"] === true,
+    provider: typeof raw["provider"] === "string" && raw["provider"].trim() ? raw["provider"].trim() : null,
+    model: typeof raw["model"] === "string" && raw["model"].trim() ? raw["model"].trim() : null,
     tools: Array.isArray(toolsRaw)
     ? toolsRaw.filter((t): t is string => typeof t === "string").map((t) => t.trim()).filter(Boolean)
     : null,
-    rules: Array.isArray(raw.rules)
-    ? raw.rules.filter((r): r is string => typeof r === "string").map((r) => r.trim()).filter(Boolean)
+    rules: Array.isArray(raw["rules"])
+    ? raw["rules"].filter((r): r is string => typeof r === "string").map((r) => r.trim()).filter(Boolean)
     : [],
   };
 }
@@ -127,12 +127,12 @@ export function reviewerEnabled(config: Record<string, unknown>): boolean {
 */
 export function resolveReviewerModel(config: Record<string, unknown>): { provider: string; model: string } {
   const cfg = reviewerConfig(config);
-  const smart = (config.smart_approvals ?? {}) as Record<string, unknown>;
+  const smart = (config["smart_approvals"] ?? {}) as Record<string, unknown>;
   const provider = cfg.provider
-  ?? (typeof smart.reviewer_provider === "string" && smart.reviewer_provider.trim() ? smart.reviewer_provider.trim() : null)
+  ?? (typeof smart["reviewer_provider"] === "string" && smart["reviewer_provider"].trim() ? smart["reviewer_provider"].trim() : null)
   ?? "deepseek";
   const model = cfg.model
-  ?? (typeof smart.reviewer_model === "string" && smart.reviewer_model.trim() ? smart.reviewer_model.trim() : null)
+  ?? (typeof smart["reviewer_model"] === "string" && smart["reviewer_model"].trim() ? smart["reviewer_model"].trim() : null)
   ?? "deepseek-flash";
   return { provider, model };
 }
@@ -260,8 +260,8 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
     } catch {
       argsText = "";
     }
-    const shellText = tool === "shell" && typeof args.command === "string"
-    ? stripShellCommentsLocal(args.command)
+    const shellText = tool === "shell" && typeof args["command"] === "string"
+    ? stripShellCommentsLocal(args["command"])
     : null;
     for (const rule of DETERMINISTIC_RULES) {
       if (rule.test(tool, argsText, shellText)) {
@@ -374,8 +374,8 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
           if (depth === 0) {
             try {
               const obj = JSON.parse(text.slice(i, j + 1)) as Record<string, unknown>;
-              const raw = typeof obj.decision === "string" ? obj.decision.trim().toLowerCase() : "";
-              const reason = typeof obj.reason === "string" ? obj.reason : "";
+              const raw = typeof obj["decision"] === "string" ? obj["decision"].trim().toLowerCase() : "";
+              const reason = typeof obj["reason"] === "string" ? obj["reason"] : "";
               if (raw === "allow" || raw === "approve") return { decision: "ALLOW", reason };
               if (raw === "deny" || raw === "block") return { decision: "BLOCK", reason };
             } catch { /* 不是合法 JSON，继续往前找 */ }
@@ -407,7 +407,7 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
       // 不静默放行）；其余出错仍返回 null 走既有拦截口径。
       const response = await withGateSlot(opts?.gateClass ?? "background", null, () =>
         runner.chat(messages, null, opts?.timeout ?? 60));
-      const content = ((response.choices as Record<string, unknown>[])?.[0]?.message as Record<string, unknown>)?.content;
+      const content = ((response["choices"] as Record<string, unknown>[])?.[0]?.["message"] as Record<string, unknown>)?.["content"];
       if (typeof content !== "string") return null;
       return parseReviewerOutput(content);
     } catch (err) {
@@ -478,12 +478,12 @@ const DETERMINISTIC_RULES: DeterministicRule[] = [
       home: opts.home ?? null,
       agentId: opts.soulAgent ?? resolveSoulAgentId(opts.config),
       tool: opts.tool,
-      target: typeof opts.args.command === "string"
-        ? opts.args.command
-        : typeof opts.args.fileTarget === "string"
-          ? opts.args.fileTarget
-          : typeof opts.args.cwd === "string"
-            ? opts.args.cwd
+      target: typeof opts.args["command"] === "string"
+        ? opts.args["command"]
+        : typeof opts.args["fileTarget"] === "string"
+          ? opts.args["fileTarget"]
+          : typeof opts.args["cwd"] === "string"
+            ? opts.args["cwd"]
             : undefined,
     });
     if (soulVerdict.decision === "BLOCK") return soulVerdict;

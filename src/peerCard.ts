@@ -31,6 +31,7 @@
 import { randomBytes, createHash} from "node:crypto";
 import { createInterface } from "node:readline";
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync} from "node:fs";
+import { readFile as readFileAsync, rename as renameAsync } from "node:fs/promises";
 import { join} from "node:path";
 import { loadConfig, saveConfig, VERSION} from "./config.ts";
 import { MCP_SERVER_TOOLS} from "./mcp.ts";
@@ -555,13 +556,41 @@ function readJsonFile<T>(home: string, filename: string): T | null {
   return parsed as T;
 }
 
-export function loadFriendBook(home: string): FriendBook {
-  const raw = readJsonFile<FriendBook>(home, FRIENDS_FILE);
+/** 好友账本解码核心（第 89 批共用）：结构校验文案逐字同旧版。 */
+function decodeFriendBook(raw: FriendBook | null): FriendBook {
   if (!raw) return { version: 1, friends: [], circles: [] };
   if (!isPlainObject(raw) || !Array.isArray(raw.friends) || !Array.isArray(raw.circles)) {
     throw new PeerCardError(`${FRIENDS_FILE} 结构不对（须含 friends 与 circles 两个列表）`);
   }
   return { version: 1, friends: raw.friends as FriendEntry[], circles: raw.circles as FriendCircle[] };
+}
+
+export function loadFriendBook(home: string): FriendBook {
+  return decodeFriendBook(readJsonFile<FriendBook>(home, FRIENDS_FILE));
+}
+
+/**
+ * loadFriendBook 的 async 等价（第 89 批，circles async 双生依赖面）：
+ * 缺失回空账本、损坏先备份再抛错，文案口径逐字同同步版。
+ */
+export async function loadFriendBookAsync(home: string): Promise<FriendBook> {
+  const path = join(resolveNyraHome(home), FRIENDS_FILE);
+  let text: string;
+  try {
+    text = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return decodeFriendBook(null);
+    throw err;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    const backup = `${path}.corrupt-${Date.now()}`;
+    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    throw new PeerCardError(`${FRIENDS_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  return decodeFriendBook(parsed as FriendBook);
 }
 
 export function saveFriendBook(home: string, book: FriendBook): void {
@@ -917,7 +946,7 @@ export async function shareWithFriend(home: string, config: Record<string, unkno
   deps?: PeerCallDeps | undefined;
 }): Promise<{ name: string; status: string; peerRunId: string | null }[]> {
   requirePeersEnabled(config);
-  const book = loadFriendBook(home);
+  const book = await loadFriendBookAsync(home);
   let targets: FriendEntry[];
   const named = findFriend(book, opts.to);
   if (named) {
@@ -932,8 +961,11 @@ export async function shareWithFriend(home: string, config: Record<string, unkno
   const share = opts.share ?? HANDOFF_DEFAULT_FIELDS;
   // 缺口 34：只向信任圈里的好友分享——先全员验一遍，不过整批拒绝，
   // 不发一半。动态 import：circles.ts 静态依赖本文件，静态引入会循环。
-  const { isAdmitted } = await import("./circles.ts");
-  const notAdmitted = targets.filter((t) => !isAdmitted(home, t.name));
+  const { isAdmittedAsync } = await import("./circles.ts");
+  const notAdmitted: FriendEntry[] = [];
+  for (const t of targets) {
+    if (!(await isAdmittedAsync(home, t.name))) notAdmitted.push(t);
+  }
   if (notAdmitted.length) {
     throw new PeerCardError(`以下好友不在信任圈里，整批分享已拒绝：${notAdmitted.map((t) => t.name).join("、")}（先跑 nyra circle invite <圈名> <好友名> 把他们引进圈）`);
   }

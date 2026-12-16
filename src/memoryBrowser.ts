@@ -108,9 +108,9 @@ export function memoryTarget(home: string, scope: string, room?: string | null, 
   let bots: unknown[] = [];
   try {
     const data = JSON.parse(readFileSync(roomFile, "utf-8")) as Record<string, unknown>;
-    if (Array.isArray(data.bots)) bots = data.bots;
+    if (Array.isArray(data["bots"])) bots = data["bots"];
   } catch { throw new MemoryBrowserError("机器人群不存在"); }
-  if (!bots.some((b) => b && typeof b === "object" && (b as Record<string, unknown>).id === bot)) {
+  if (!bots.some((b) => b && typeof b === "object" && (b as Record<string, unknown>)["id"] === bot)) {
     throw new MemoryBrowserError("指定机器人不属于该群");
   }
   return { path: join(groupsRoot, room, "bots", bot, "MEMORY.md"), root: groupsRoot };
@@ -174,14 +174,14 @@ export function memoryScopes(home: string): { scope: string; room?: string; bot?
   for (const room of rooms.slice(0, 50)) {
     try {
       const data = JSON.parse(readFileSync(join(groupsRoot, room, "room.json"), "utf-8")) as Record<string, unknown>;
-      const bots = Array.isArray(data.bots) ? data.bots : [];
+      const bots = Array.isArray(data["bots"]) ? data["bots"] : [];
       for (const bot of bots) {
         if (!bot || typeof bot !== "object") continue;
         const b = bot as Record<string, unknown>;
-        if (typeof b.id !== "string") continue;
+        if (typeof b["id"] !== "string") continue;
         scopes.push({
-          scope: "bot", room, bot: b.id,
-          label: `${typeof data.name === "string" ? data.name : room} · ${typeof b.name === "string" ? b.name : b.id}`,
+          scope: "bot", room, bot: b["id"],
+          label: `${typeof data["name"] === "string" ? data["name"] : room} · ${typeof b["name"] === "string" ? b["name"] : b["id"]}`,
         });
       }
     } catch { continue; }

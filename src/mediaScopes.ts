@@ -163,13 +163,13 @@ export function validateMediaScopeCard(card: unknown): string[] {
   const errors: string[] = [];
   if (!card || typeof card !== "object" || Array.isArray(card)) return ["范围卡必须是 JSON 对象"];
   const c = card as Record<string, unknown>;
-  if (typeof c.name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(c.name)) {
+  if (typeof c["name"] !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(c["name"])) {
     errors.push("name 缺失或格式不对（只允许字母、数字、- 和 _，字母或数字开头）");
   }
-  if (!Array.isArray(c.allowed_hosts) || c.allowed_hosts.length === 0) {
+  if (!Array.isArray(c["allowed_hosts"]) || c["allowed_hosts"].length === 0) {
     errors.push("allowed_hosts 为空（至少写一个允许抓的 host，如 youtube.com）");
   } else {
-    for (const h of c.allowed_hosts) {
+    for (const h of c["allowed_hosts"]) {
       if (typeof h !== "string" || !h.trim()) { errors.push(`allowed_hosts 里有空条目`); continue; }
       const parsed = parseTargetEntry(h.trim());
       if (!parsed || parsed.kind !== "host") errors.push(`allowed_hosts 里有无效条目：${h}（只接受主机名，可带 *. 前缀）`);
@@ -184,21 +184,21 @@ export function validateMediaScopeCard(card: unknown): string[] {
   intIn("max_videos_per_run", 1, 10);
   intIn("max_duration_seconds", 1, 86400);
   intIn("max_bytes", 1024 * 1024, 10 * 1024 * 1024 * 1024);
-  if (!isValidRateLimit(c.rate_limit)) {
+  if (!isValidRateLimit(c["rate_limit"])) {
     errors.push("rate_limit 格式不对（如 1M、500K，不带单位就是字节/秒）");
   }
-  if (c.allow_cookies !== false) {
+  if (c["allow_cookies"] !== false) {
     errors.push("allow_cookies 必须是 false（cookies 一律禁用，用户显式给也不接受）");
   }
-  if (!Array.isArray(c.forbidden)) {
+  if (!Array.isArray(c["forbidden"])) {
     errors.push("forbidden 必须是数组");
   } else {
     const missing = REQUIRED_FORBIDDEN_MEDIA.filter(
-      (r) => !(c.forbidden as unknown[]).includes(r),
+      (r) => !(c["forbidden"] as unknown[]).includes(r),
     );
     if (missing.length) errors.push(`forbidden 缺少红线：${missing.join("、")}（少一条范围卡就无效）`);
   }
-  if (c.expires_at !== undefined && (typeof c.expires_at !== "string" || Number.isNaN(Date.parse(c.expires_at)))) {
+  if (c["expires_at"] !== undefined && (typeof c["expires_at"] !== "string" || Number.isNaN(Date.parse(c["expires_at"])))) {
     errors.push("expires_at 不是合法日期");
   }
   return errors;

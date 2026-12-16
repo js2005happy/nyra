@@ -33,7 +33,11 @@ import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { loadConfig, resolveHome, saveConfig } from "./config.ts";
 import { RunStore } from "./runs.ts";
-import { blockKanbanTask, failKanbanTask, listKanbanTasks, loadKanbanStore, saveKanbanStore, type KanbanTask } from "./kanban.ts";
+import {
+  blockKanbanTask, blockKanbanTaskAsync, failKanbanTask, failKanbanTaskAsync,
+  listKanbanTasks, listKanbanTasksAsync, loadKanbanStore, loadKanbanStoreAsync,
+  saveKanbanStore, saveKanbanStoreAsync, type KanbanStore, type KanbanTask,
+} from "./kanban.ts";
 import { findRunStore, loadSubagentRegistry } from "./resume.ts";
 import { appendInbox } from "./tasks.ts";
 
@@ -62,17 +66,17 @@ export interface ReconcilerSettings {
 
 /** 与 resolveTrustLadderSettings 同款口径：逐字段校验，非法回默认。 */
 export function resolveReconcilerSettings(config: Record<string, unknown>): ReconcilerSettings {
-  const raw = (config.reconciler ?? {}) as Record<string, unknown>;
-  const stuck = raw.stuck_after_seconds;
+  const raw = (config["reconciler"] ?? {}) as Record<string, unknown>;
+  const stuck = raw["stuck_after_seconds"];
   const stuckAfterSeconds = typeof stuck === "number" && Number.isInteger(stuck) && stuck >= 60 && stuck <= 86400
     ? stuck : DEFAULT_STUCK_AFTER_SECONDS;
-  const retries = raw.max_retries;
+  const retries = raw["max_retries"];
   const maxRetries = typeof retries === "number" && Number.isInteger(retries) && retries >= 0 && retries <= 5
     ? retries : DEFAULT_MAX_RETRIES;
-  const interval = raw.scan_interval_seconds;
+  const interval = raw["scan_interval_seconds"];
   const scanIntervalSeconds = typeof interval === "number" && Number.isInteger(interval) && interval >= 60 && interval <= 3600
     ? interval : DEFAULT_SCAN_INTERVAL_SECONDS;
-  return { enabled: raw.enabled === true, stuckAfterSeconds, maxRetries, scanIntervalSeconds };
+  return { enabled: raw["enabled"] === true, stuckAfterSeconds, maxRetries, scanIntervalSeconds };
 }
 
 export interface ReconcilerLedger {
@@ -198,37 +202,72 @@ export function lastProgressMs(
   return valid.length ? Math.max(...valid) : NaN;
 }
 
-function setStuckFlag(home: string, task: KanbanTask, now: Date): void {
-  const store = loadKanbanStore(home);
+/** 标卡住的账本变更核（同步/async 双生共用；返回是否需要落盘）。 */
+function applySetStuckFlag(store: KanbanStore, task: KanbanTask, now: Date): boolean {
   const row = store.tasks.find((t) => t.id === task.id);
-  if (!row) return;
+  if (!row) return false;
   row.stuckAt = now.toISOString();
   row.stuckFlags += 1;
   // 注意：这里不碰 updatedAt——标记本身不是进展，碰了会把静默时钟归零，
   // 下一轮扫描就量不出“还卡着”，重排会被无限推迟。
   store.history.push({ at: now.toISOString(), action: "reconciler_flagged", taskId: task.id, note: `看门狗标卡住（第 ${row.stuckFlags} 次）` });
   if (store.history.length > 500) store.history.splice(0, store.history.length - 500);
-  saveKanbanStore(home, store);
+  return true;
 }
 
-function clearStuckFlag(home: string, task: KanbanTask, now: Date, note: string): void {
+function setStuckFlag(home: string, task: KanbanTask, now: Date): void {
   const store = loadKanbanStore(home);
+  if (applySetStuckFlag(store, task, now)) saveKanbanStore(home, store);
+}
+
+async function setStuckFlagAsync(home: string, task: KanbanTask, now: Date): Promise<void> {
+  const store = await loadKanbanStoreAsync(home);
+  if (applySetStuckFlag(store, task, now)) await saveKanbanStoreAsync(home, store);
+}
+
+/** 清卡住标记的账本变更核（同步/async 双生共用；返回是否需要落盘）。 */
+function applyClearStuckFlag(store: KanbanStore, task: KanbanTask, now: Date, note: string): boolean {
   const row = store.tasks.find((t) => t.id === task.id);
-  if (!row || !row.stuckAt) return;
+  if (!row || !row.stuckAt) return false;
   row.stuckAt = null;
   // 同 setStuckFlag：清标记不是进展，不碰 updatedAt。
   store.history.push({ at: now.toISOString(), action: "reconciler_recovered", taskId: task.id, note });
   if (store.history.length > 500) store.history.splice(0, store.history.length - 500);
-  saveKanbanStore(home, store);
+  return true;
+}
+
+function clearStuckFlag(home: string, task: KanbanTask, now: Date, note: string): void {
+  const store = loadKanbanStore(home);
+  if (applyClearStuckFlag(store, task, now, note)) saveKanbanStore(home, store);
+}
+
+async function clearStuckFlagAsync(home: string, task: KanbanTask, now: Date, note: string): Promise<void> {
+  const store = await loadKanbanStoreAsync(home);
+  if (applyClearStuckFlag(store, task, now, note)) await saveKanbanStoreAsync(home, store);
+}
+
+/** 重排计数的账本变更核（同步/async 双生共用）。 */
+function applyBumpWatchdogRetries(store: KanbanStore, taskId: string): number | null {
+  const row = store.tasks.find((t) => t.id === taskId);
+  if (!row) return null;
+  row.watchdogRetries += 1;
+  return row.watchdogRetries;
 }
 
 function bumpWatchdogRetries(home: string, taskId: string): number {
   const store = loadKanbanStore(home);
-  const row = store.tasks.find((t) => t.id === taskId);
-  if (!row) return 0;
-  row.watchdogRetries += 1;
+  const retries = applyBumpWatchdogRetries(store, taskId);
+  if (retries === null) return 0;
   saveKanbanStore(home, store);
-  return row.watchdogRetries;
+  return retries;
+}
+
+async function bumpWatchdogRetriesAsync(home: string, taskId: string): Promise<number> {
+  const store = await loadKanbanStoreAsync(home);
+  const retries = applyBumpWatchdogRetries(store, taskId);
+  if (retries === null) return 0;
+  await saveKanbanStoreAsync(home, store);
+  return retries;
 }
 
 export type ReconcilerAction = "flagged" | "retried" | "blocked" | "recovered" | "run_done" | "failed" | "ok";
@@ -240,27 +279,36 @@ export interface ReconcileOneResult {
   detail: string;
 }
 
+/** 调和判定计划（同步/async 双生共用判定核）：判定与文案只写一份，
+ * 任务板动作由同步/async 执行器分别落。done 表示无需动任务板。 */
+type ReconcilePlan =
+  | { kind: "done"; result: ReconcileOneResult }
+  | { kind: "failed"; error: string; runStatus: string }
+  | { kind: "recovered"; now: Date; idleSeconds: number; note: string }
+  | { kind: "flagged"; now: Date; idleSeconds: number }
+  | { kind: "retry"; error: string; idleSeconds: number }
+  | { kind: "blocked"; error: string; idleSeconds: number; result: ReconcileOneResult };
+
 /**
- * 单个 working 任务的一次调和（扫描与 settled 共用的核心；Pi Bot 的
+ * 单个 working 任务的一次调和判定（扫描与 settled 共用的核心；Pi Bot 的
  * reconcile() 同款形状——先看运行终态，再看静默时长，最后按阶梯处理）。
  * 只对 working 任务调；别的狀態直接返回 ok，不动。
  */
-export function reconcileOne(
+function reconcilePlan(
   home: string,
   task: KanbanTask,
   settings: ReconcilerSettings,
   providers: ReconcilerProviders = {},
   ledger?: ReconcilerLedger,
-): ReconcileOneResult {
+): ReconcilePlan {
   const now = providers.now ?? new Date();
   const nowMs = now.getTime();
-  if (task.status !== "working") return { taskId: task.id, action: "ok", idleSeconds: 0, detail: "不是 working 状态，看门狗不管" };
+  if (task.status !== "working") return { kind: "done", result: { taskId: task.id, action: "ok", idleSeconds: 0, detail: "不是 working 状态，看门狗不管" } };
   const runStatus = task.runId ? (providers.runStatus?.(task.runId) ?? defaultRunStatus(home)(task.runId)) : null;
   // 绑的运行已进终态失败：走 fail 路径（attempts+1，满 3 次熔断进 blocked，
   // 与 sweepStaleWorking 同款），看门狗不另造一套失败语义。
   if (runStatus && TERMINAL_FAILED_RUN_STATUSES.includes(runStatus)) {
-    const after = failKanbanTask(home, task.id, `运行 ${task.runId} 状态 ${runStatus}`);
-    return { taskId: task.id, action: "failed", idleSeconds: 0, detail: `绑的运行已失败（${runStatus}），走 fail 路径，现为 ${after.status}` };
+    return { kind: "failed", error: `运行 ${task.runId} 状态 ${runStatus}`, runStatus };
   }
   // 运行已结束但任务仍在 working：只提醒一次（账本去重），不替人标完成——
   // 完成须附验证证据，人说了算；任务也不算卡住（等验证不是没进展）。
@@ -271,14 +319,14 @@ export function reconcileOne(
       if (ownLedger.notedRunDone.length > MAX_NOTED_RUN_DONE) ownLedger.notedRunDone.splice(0, ownLedger.notedRunDone.length - MAX_NOTED_RUN_DONE);
       if (!ledger) saveReconcilerLedger(home, ownLedger);
       mirrorEvent(home, task.runId, "reconciler_run_done", { task_id: task.id, run_id: task.runId, status: runStatus });
-      return { taskId: task.id, action: "run_done", idleSeconds: 0, detail: `运行已结束（${runStatus}），任务仍在 working，等验证证据才能标完成` };
+      return { kind: "done", result: { taskId: task.id, action: "run_done", idleSeconds: 0, detail: `运行已结束（${runStatus}），任务仍在 working，等验证证据才能标完成` } };
     }
-    return { taskId: task.id, action: "ok", idleSeconds: 0, detail: `运行已结束（${runStatus}），已提醒过，等验证证据` };
+    return { kind: "done", result: { taskId: task.id, action: "ok", idleSeconds: 0, detail: `运行已结束（${runStatus}），已提醒过，等验证证据` } };
   }
   // Pi Bot 的 reconciler 也跳过“执行体 waiting 或有待回答的问题”：运行在等
   // 人工批准或人工回环时不是卡住，别标、别重排，等批本身就是下一步。
   if (runStatus === "awaiting_approval" || runStatus === "awaiting_interrupt") {
-    return { taskId: task.id, action: "ok", idleSeconds: 0, detail: runStatus === "awaiting_interrupt" ? "运行在等人工回环，不算卡住" : "运行在等人工批准，不算卡住" };
+    return { kind: "done", result: { taskId: task.id, action: "ok", idleSeconds: 0, detail: runStatus === "awaiting_interrupt" ? "运行在等人工回环，不算卡住" : "运行在等人工批准，不算卡住" } };
   }
   const progressMs = lastProgressMs(task, {
     runProgressAt: providers.runProgressAt ?? defaultRunProgressAt(home),
@@ -288,35 +336,120 @@ export function reconcileOne(
   // 有进展且之前标过卡住：本轮 episode 结束，清标记（stuckFlags 累计留着）。
   if (idleSeconds <= settings.stuckAfterSeconds) {
     if (task.stuckAt) {
-      clearStuckFlag(home, task, now, `恢复进展（静默 ${idleSeconds} 秒，未超 ${settings.stuckAfterSeconds} 秒阈值）`);
-      mirrorEvent(home, task.runId, "reconciler_recovered", { task_id: task.id, idle_seconds: idleSeconds });
-      return { taskId: task.id, action: "recovered", idleSeconds, detail: `恢复进展（静默 ${idleSeconds} 秒），卡住标记已清` };
+      return { kind: "recovered", now, idleSeconds, note: `恢复进展（静默 ${idleSeconds} 秒，未超 ${settings.stuckAfterSeconds} 秒阈值）` };
     }
-    return { taskId: task.id, action: "ok", idleSeconds, detail: `有进展（静默 ${idleSeconds} 秒，未超阈值）` };
+    return { kind: "done", result: { taskId: task.id, action: "ok", idleSeconds, detail: `有进展（静默 ${idleSeconds} 秒，未超阈值）` } };
   }
   // 卡住了，按阶梯处理：先标出来 → 再自动重排（轮次上限内）→ 超限进 blocked。
   if (!task.stuckAt) {
-    setStuckFlag(home, task, now);
-    mirrorEvent(home, task.runId, "reconciler_stuck", { task_id: task.id, idle_seconds: idleSeconds, retries: task.watchdogRetries });
-    try {
-      appendInbox(`reconciler-${task.id}`, "reconciler_stuck", `任务板任务 ${task.title.slice(0, 60)} 已 ${idleSeconds} 秒无进展（超过 ${settings.stuckAfterSeconds} 秒），看门狗已标记；再无进展将自动重排，最多 ${settings.maxRetries} 次`, home);
-    } catch { /* 收件箱写不上不破坏标记 */ }
-    return { taskId: task.id, action: "flagged", idleSeconds, detail: `卡住 ${idleSeconds} 秒，已标记（第 ${task.stuckFlags + 1} 次）；再无进展将自动重排` };
+    return { kind: "flagged", now, idleSeconds };
   }
   if (task.watchdogRetries < settings.maxRetries) {
-    const after = failKanbanTask(home, task.id, `看门狗：卡住 ${idleSeconds} 秒无进展，第 ${task.watchdogRetries + 1}/${settings.maxRetries} 次自动重排`);
-    if (after.status === "blocked") {
-      mirrorEvent(home, task.runId, "reconciler_blocked", { task_id: task.id, idle_seconds: idleSeconds, retries: task.watchdogRetries });
-      return { taskId: task.id, action: "blocked", idleSeconds, detail: `重排时熔断（失败 ${after.attempts}/${after.maxAttempts} 次），已进 blocked，只等人 reset` };
-    }
-    const retries = bumpWatchdogRetries(home, task.id);
-    mirrorEvent(home, task.runId, "reconciler_retried", { task_id: task.id, idle_seconds: idleSeconds, retries, attempts: after.attempts });
-    return { taskId: task.id, action: "retried", idleSeconds, detail: `卡住 ${idleSeconds} 秒，第 ${retries}/${settings.maxRetries} 次自动重排回队列（失败 ${after.attempts}/${after.maxAttempts} 次）` };
+    return { kind: "retry", error: `看门狗：卡住 ${idleSeconds} 秒无进展，第 ${task.watchdogRetries + 1}/${settings.maxRetries} 次自动重排`, idleSeconds };
   }
-  const blocked = blockKanbanTask(home, task.id, `看门狗：卡住 ${idleSeconds} 秒无进展，自动重排已用完 ${settings.maxRetries} 次，停下等人`);
-  void blocked;
-  mirrorEvent(home, task.runId, "reconciler_blocked", { task_id: task.id, idle_seconds: idleSeconds, retries: task.watchdogRetries });
-  return { taskId: task.id, action: "blocked", idleSeconds, detail: `卡住 ${idleSeconds} 秒，自动重排已用完 ${settings.maxRetries} 次，已进 blocked，只等人 reset` };
+  return {
+    kind: "blocked",
+    error: `看门狗：卡住 ${idleSeconds} 秒无进展，自动重排已用完 ${settings.maxRetries} 次，停下等人`,
+    idleSeconds,
+    result: { taskId: task.id, action: "blocked", idleSeconds, detail: `卡住 ${idleSeconds} 秒，自动重排已用完 ${settings.maxRetries} 次，已进 blocked，只等人 reset` },
+  };
+}
+
+/** 标记卡住后的镜像+收件箱（同步/async 双生共用，文案逐字一致）。 */
+function afterFlagged(home: string, task: KanbanTask, settings: ReconcilerSettings, idleSeconds: number): ReconcileOneResult {
+  mirrorEvent(home, task.runId, "reconciler_stuck", { task_id: task.id, idle_seconds: idleSeconds, retries: task.watchdogRetries });
+  try {
+    appendInbox(`reconciler-${task.id}`, "reconciler_stuck", `任务板任务 ${task.title.slice(0, 60)} 已 ${idleSeconds} 秒无进展（超过 ${settings.stuckAfterSeconds} 秒），看门狗已标记；再无进展将自动重排，最多 ${settings.maxRetries} 次`, home);
+  } catch { /* 收件箱写不上不破坏标记 */ }
+  return { taskId: task.id, action: "flagged", idleSeconds, detail: `卡住 ${idleSeconds} 秒，已标记（第 ${task.stuckFlags + 1} 次）；再无进展将自动重排` };
+}
+
+/** 重排落任务板后的结果判定（同步/async 双生共用；retries 为 null 表示熔断）。 */
+function afterRetry(home: string, task: KanbanTask, settings: ReconcilerSettings, idleSeconds: number, after: KanbanTask, retries: number | null): ReconcileOneResult {
+  if (retries === null) {
+    mirrorEvent(home, task.runId, "reconciler_blocked", { task_id: task.id, idle_seconds: idleSeconds, retries: task.watchdogRetries });
+    return { taskId: task.id, action: "blocked", idleSeconds, detail: `重排时熔断（失败 ${after.attempts}/${after.maxAttempts} 次），已进 blocked，只等人 reset` };
+  }
+  mirrorEvent(home, task.runId, "reconciler_retried", { task_id: task.id, idle_seconds: idleSeconds, retries, attempts: after.attempts });
+  return { taskId: task.id, action: "retried", idleSeconds, detail: `卡住 ${idleSeconds} 秒，第 ${retries}/${settings.maxRetries} 次自动重排回队列（失败 ${after.attempts}/${after.maxAttempts} 次）` };
+}
+
+/**
+ * @deprecated 第 91 批登记：async 路径改用 reconcileOneAsync；同步版保留兼容
+ * （同步 scan/settle/handler 仍在用，待切）。
+ */
+export function reconcileOne(
+  home: string,
+  task: KanbanTask,
+  settings: ReconcilerSettings,
+  providers: ReconcilerProviders = {},
+  ledger?: ReconcilerLedger,
+): ReconcileOneResult {
+  const plan = reconcilePlan(home, task, settings, providers, ledger);
+  switch (plan.kind) {
+    case "done": return plan.result;
+    case "failed": {
+      const after = failKanbanTask(home, task.id, plan.error);
+      return { taskId: task.id, action: "failed", idleSeconds: 0, detail: `绑的运行已失败（${plan.runStatus}），走 fail 路径，现为 ${after.status}` };
+    }
+    case "recovered": {
+      clearStuckFlag(home, task, plan.now, plan.note);
+      mirrorEvent(home, task.runId, "reconciler_recovered", { task_id: task.id, idle_seconds: plan.idleSeconds });
+      return { taskId: task.id, action: "recovered", idleSeconds: plan.idleSeconds, detail: `恢复进展（静默 ${plan.idleSeconds} 秒），卡住标记已清` };
+    }
+    case "flagged": {
+      setStuckFlag(home, task, plan.now);
+      return afterFlagged(home, task, settings, plan.idleSeconds);
+    }
+    case "retry": {
+      const after = failKanbanTask(home, task.id, plan.error);
+      const retries = after.status === "blocked" ? null : bumpWatchdogRetries(home, task.id);
+      return afterRetry(home, task, settings, plan.idleSeconds, after, retries);
+    }
+    case "blocked": {
+      blockKanbanTask(home, task.id, plan.error);
+      mirrorEvent(home, task.runId, "reconciler_blocked", { task_id: task.id, idle_seconds: plan.idleSeconds, retries: task.watchdogRetries });
+      return plan.result;
+    }
+  }
+}
+
+/** reconcileOne 的 async 等价（第 91 批）：任务板走 Async 面，判定核共用、
+ * 文案与 fail-closed 逐字一致；运行记录/注册表/收件箱仍同步小段（登记残留）。 */
+export async function reconcileOneAsync(
+  home: string,
+  task: KanbanTask,
+  settings: ReconcilerSettings,
+  providers: ReconcilerProviders = {},
+  ledger?: ReconcilerLedger,
+): Promise<ReconcileOneResult> {
+  const plan = reconcilePlan(home, task, settings, providers, ledger);
+  switch (plan.kind) {
+    case "done": return plan.result;
+    case "failed": {
+      const after = await failKanbanTaskAsync(home, task.id, plan.error);
+      return { taskId: task.id, action: "failed", idleSeconds: 0, detail: `绑的运行已失败（${plan.runStatus}），走 fail 路径，现为 ${after.status}` };
+    }
+    case "recovered": {
+      await clearStuckFlagAsync(home, task, plan.now, plan.note);
+      mirrorEvent(home, task.runId, "reconciler_recovered", { task_id: task.id, idle_seconds: plan.idleSeconds });
+      return { taskId: task.id, action: "recovered", idleSeconds: plan.idleSeconds, detail: `恢复进展（静默 ${plan.idleSeconds} 秒），卡住标记已清` };
+    }
+    case "flagged": {
+      await setStuckFlagAsync(home, task, plan.now);
+      return afterFlagged(home, task, settings, plan.idleSeconds);
+    }
+    case "retry": {
+      const after = await failKanbanTaskAsync(home, task.id, plan.error);
+      const retries = after.status === "blocked" ? null : await bumpWatchdogRetriesAsync(home, task.id);
+      return afterRetry(home, task, settings, plan.idleSeconds, after, retries);
+    }
+    case "blocked": {
+      await blockKanbanTaskAsync(home, task.id, plan.error);
+      mirrorEvent(home, task.runId, "reconciler_blocked", { task_id: task.id, idle_seconds: plan.idleSeconds, retries: task.watchdogRetries });
+      return plan.result;
+    }
+  }
 }
 
 export interface ReconcilerScanReport {
@@ -335,26 +468,41 @@ function emptyReport(): ReconcilerScanReport {
   return { scanned: 0, stuck: 0, flagged: [], retried: [], blocked: [], recovered: [], runDone: [], failed: [], skipped: null };
 }
 
-/** 扫一遍在跑的任务板任务（Pi Bot reconciler 的定时扫描通道）。 */
-export function scanReconciler(
+/** 扫描报告计数核（同步/async 双生共用）。 */
+function tallyScanResult(report: ReconcilerScanReport, taskId: string, r: ReconcileOneResult): void {
+  if (r.action === "flagged") { report.stuck += 1; report.flagged.push(taskId); }
+  else if (r.action === "retried") { report.stuck += 1; report.retried.push(taskId); }
+  else if (r.action === "blocked") { report.stuck += 1; report.blocked.push(taskId); }
+  else if (r.action === "recovered") report.recovered.push(taskId);
+  else if (r.action === "run_done") report.runDone.push(taskId);
+  else if (r.action === "failed") report.failed.push(taskId);
+}
+
+/** 扫描前置：解析设置 + 记上次扫描时间（同步/async 双生共用）。 */
+function prepareScan(
   home: string,
   opts?: { settings?: ReconcilerSettings; providers?: ReconcilerProviders | undefined },
-): ReconcilerScanReport {
+): { settings: ReconcilerSettings; report: ReconcilerScanReport; ledger: ReconcilerLedger } {
   const settings = opts?.settings ?? resolveReconcilerSettings(loadConfig(home));
   const report = emptyReport();
   const ledger = loadReconcilerLedger(home);
   ledger.lastScanAt = (opts?.providers?.now ?? new Date()).toISOString();
   saveReconcilerLedger(home, ledger);
+  return { settings, report, ledger };
+}
+
+/** 扫一遍在跑的任务板任务（Pi Bot reconciler 的定时扫描通道）。
+ * @deprecated 第 91 批登记：async 路径改用 scanReconcilerAsync；同步版保留
+ * 兼容（同步 CLI handler handleReconciler 仍在用，待切）。 */
+export function scanReconciler(
+  home: string,
+  opts?: { settings?: ReconcilerSettings; providers?: ReconcilerProviders | undefined },
+): ReconcilerScanReport {
+  const { settings, report, ledger } = prepareScan(home, opts);
   const working = listKanbanTasks(home, { status: "working" });
   report.scanned = working.length;
   for (const task of working) {
-    const r = reconcileOne(home, task, settings, opts?.providers ?? {}, ledger);
-    if (r.action === "flagged") { report.stuck += 1; report.flagged.push(task.id); }
-    else if (r.action === "retried") { report.stuck += 1; report.retried.push(task.id); }
-    else if (r.action === "blocked") { report.stuck += 1; report.blocked.push(task.id); }
-    else if (r.action === "recovered") report.recovered.push(task.id);
-    else if (r.action === "run_done") report.runDone.push(task.id);
-    else if (r.action === "failed") report.failed.push(task.id);
+    tallyScanResult(report, task.id, reconcileOne(home, task, settings, opts?.providers ?? {}, ledger));
   }
   // run_done 的去重表可能在扫描里改了（reconcileOne 直接改了传入的 ledger
   // 对象），收尾时写回一次。
@@ -362,14 +510,29 @@ export function scanReconciler(
   return report;
 }
 
-/** 守护进程每轮调：未启用或未到扫描间隔时跳过（只记 skipped，不扫）。 */
-export function runDueReconciliations(
+/** scanReconciler 的 async 等价（第 91 批）：任务板走 Async 面。 */
+export async function scanReconcilerAsync(
+  home: string,
+  opts?: { settings?: ReconcilerSettings; providers?: ReconcilerProviders | undefined },
+): Promise<ReconcilerScanReport> {
+  const { settings, report, ledger } = prepareScan(home, opts);
+  const working = await listKanbanTasksAsync(home, { status: "working" });
+  report.scanned = working.length;
+  for (const task of working) {
+    tallyScanResult(report, task.id, await reconcileOneAsync(home, task, settings, opts?.providers ?? {}, ledger));
+  }
+  saveReconcilerLedger(home, ledger);
+  return report;
+}
+
+/** 到期门禁（同步/async 双生共用）：返回跳过报告或可扫设置。 */
+function dueReconciliationGate(
   home: string,
   opts?: { force?: boolean; providers?: ReconcilerProviders },
-): ReconcilerScanReport {
+): { skippedReport: ReconcilerScanReport } | { settings: ReconcilerSettings } {
   const settings = resolveReconcilerSettings(loadConfig(home));
   if (!settings.enabled && !opts?.force) {
-    return { ...emptyReport(), skipped: "看门狗未启用（nyra reconciler enable 开启自动巡查）" };
+    return { skippedReport: { ...emptyReport(), skipped: "看门狗未启用（nyra reconciler enable 开启自动巡查）" } };
   }
   const now = opts?.providers?.now ?? new Date();
   if (!opts?.force) {
@@ -377,17 +540,41 @@ export function runDueReconciliations(
     if (ledger.lastScanAt) {
       const last = Date.parse(ledger.lastScanAt);
       if (Number.isFinite(last) && now.getTime() - last < settings.scanIntervalSeconds * 1000) {
-        return { ...emptyReport(), skipped: "未到扫描间隔" };
+        return { skippedReport: { ...emptyReport(), skipped: "未到扫描间隔" } };
       }
     }
   }
-  return scanReconciler(home, { settings, providers: opts?.providers });
+  return { settings };
+}
+
+/** 守护进程每轮调：未启用或未到扫描间隔时跳过（只记 skipped，不扫）。
+ * @deprecated 第 91 批登记：async 路径改用 runDueReconciliationsAsync；同步版
+ * 保留兼容（cli 守护循环同步调用待切）。 */
+export function runDueReconciliations(
+  home: string,
+  opts?: { force?: boolean; providers?: ReconcilerProviders },
+): ReconcilerScanReport {
+  const gate = dueReconciliationGate(home, opts);
+  if ("skippedReport" in gate) return gate.skippedReport;
+  return scanReconciler(home, { settings: gate.settings, providers: opts?.providers });
+}
+
+/** runDueReconciliations 的 async 等价（第 91 批）：任务板走 Async 面。 */
+export async function runDueReconciliationsAsync(
+  home: string,
+  opts?: { force?: boolean; providers?: ReconcilerProviders },
+): Promise<ReconcilerScanReport> {
+  const gate = dueReconciliationGate(home, opts);
+  if ("skippedReport" in gate) return gate.skippedReport;
+  return scanReconcilerAsync(home, { settings: gate.settings, providers: opts?.providers });
 }
 
 /**
  * 步骤结束事件通道（Pi Bot reconciler 的 settled() 同款）：一个运行结束
  * 时立刻调和它绑的任务板任务，不用等下一轮扫描。没绑任务板任务时返回
  * found: false，不报错。
+ * @deprecated 第 91 批登记：async 路径改用 settleReconcilerRunAsync；同步版
+ * 保留兼容（同步 CLI handler handleReconciler 仍在用，待切）。
  */
 export function settleReconcilerRun(
   home: string,
@@ -398,6 +585,19 @@ export function settleReconcilerRun(
   const task = listKanbanTasks(home, { status: "working" }).find((t) => t.runId === runId);
   if (!task) return { found: false, result: null };
   const result = reconcileOne(home, task, settings, opts?.providers ?? {});
+  return { found: true, result };
+}
+
+/** settleReconcilerRun 的 async 等价（第 91 批）：任务板走 Async 面。 */
+export async function settleReconcilerRunAsync(
+  home: string,
+  runId: string,
+  opts?: { settings?: ReconcilerSettings; providers?: ReconcilerProviders | undefined },
+): Promise<{ found: boolean; result: ReconcileOneResult | null }> {
+  const settings = opts?.settings ?? resolveReconcilerSettings(loadConfig(home));
+  const task = (await listKanbanTasksAsync(home, { status: "working" })).find((t) => t.runId === runId);
+  if (!task) return { found: false, result: null };
+  const result = await reconcileOneAsync(home, task, settings, opts?.providers ?? {});
   return { found: true, result };
 }
 

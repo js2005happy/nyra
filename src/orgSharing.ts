@@ -254,11 +254,11 @@ export function loadSharingBook(home: string): OrgSharingBook {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new OrgSharingError(`${ORG_SHARING_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isPlainObject(parsed) || !Array.isArray(parsed.shared_bots) || !Array.isArray(parsed.write_grants) ||
-    !Array.isArray(parsed.learnings) || !Array.isArray(parsed.cross_access)) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed["shared_bots"]) || !Array.isArray(parsed["write_grants"]) ||
+    !Array.isArray(parsed["learnings"]) || !Array.isArray(parsed["cross_access"])) {
     throw new OrgSharingError(`${ORG_SHARING_FILE} 结构不对（须含 shared_bots / write_grants / learnings / cross_access）`);
   }
-  return { version: 1, shared_bots: parsed.shared_bots, write_grants: parsed.write_grants, learnings: parsed.learnings, cross_access: parsed.cross_access };
+  return { version: 1, shared_bots: parsed["shared_bots"], write_grants: parsed["write_grants"], learnings: parsed["learnings"], cross_access: parsed["cross_access"] };
 }
 
 export function saveSharingBook(home: string, book: OrgSharingBook): void {
@@ -280,10 +280,10 @@ export function loadCatalogBook(home: string): OrgCatalogBook {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new OrgSharingError(`${ORG_CATALOG_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isPlainObject(parsed) || !Array.isArray(parsed.entries)) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed["entries"])) {
     throw new OrgSharingError(`${ORG_CATALOG_FILE} 结构不对（须含 entries 列表）`);
   }
-  return { version: 1, entries: parsed.entries as OrgCatalogEntry[] };
+  return { version: 1, entries: parsed["entries"] as OrgCatalogEntry[] };
 }
 
 export function saveCatalogBook(home: string, book: OrgCatalogBook): void {

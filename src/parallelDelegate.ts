@@ -151,9 +151,10 @@ signal?: AbortSignal | undefined;
 /**
  * 线程级预算预留钩子（可靠性打磨第 2 项第一批）：每个线程启动前调一次；
  * 返回 ok:false 时该线程直接标 rejected、不启动、不调 runner。
- * 不传时不预留（旧行为）。
+ * 不传时不预留（旧行为）。第 92 批：钩子可 async（分层判定已
+ * async 化），这里 await 结论；同步钩子 await 后口径不变。
  */
-reserveThread?: (spec: ParallelTaskSpec, index: number) => ThreadReserveVerdict;
+reserveThread?: (spec: ParallelTaskSpec, index: number) => ThreadReserveVerdict | Promise<ThreadReserveVerdict>;
 /** 取消确认宽限毫秒数（默认 1 秒）；非法值回默认。 */
 cancelGraceMs?: number;
 }
@@ -321,7 +322,7 @@ return;
 if (opts.reserveThread) {
 let verdict: ThreadReserveVerdict;
 try {
-verdict = opts.reserveThread(spec, index);
+verdict = await opts.reserveThread(spec, index);
 } catch (err: unknown) {
 finish("rejected", null, `预算预留检查失败：${err instanceof Error ? err.message : String(err)}`, true);
 return;

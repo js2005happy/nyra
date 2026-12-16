@@ -20,7 +20,7 @@ import {
 
 export function handleMode(argv: string[], home: string): number {
   const cfg = loadConfig(home);
-  const approvalMode = typeof cfg.mode === "string" ? cfg.mode : "auto";
+  const approvalMode = typeof cfg["mode"] === "string" ? cfg["mode"] : "auto";
   const named = resolveNamedMode(approvalMode);
   const sub = argv[0] ?? "status";
   if (sub === "status" || sub === undefined) {

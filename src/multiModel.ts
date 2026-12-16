@@ -23,9 +23,15 @@ export const MAX_MODELS = 5;
 // acquireCountingFileLease，目录为租约目录下 multi-model 子目录、
 // 与 agent 闸计数隔离），全局在途恒 ≤ cap；轮询等待计入同一
 // 共享截止，截止前拿不到只记该模型失败。默认关时行为与此前
-// 逐字一致、不写任何文件。跨进程无 FIFO 公平（轮询先到先得，
-// 与 agent 闸租约同口径）；租约 IO 失败 fail-closed 记模型失败，
-// 不静默退回进程内口径假装全局上限还在。
+// 逐字一致、不写任何文件。第 84 批补跨进程 FIFO 公平（此前轮询
+// 先到先得、后到进程可抢空位）：计数租约先领排队票据（锁内发
+// 序号），只有排位在空位数之内的票据能占格；死 pid/过期票据
+// 回收防死等，截止撤票。第 85 批队首闲置优化（目录事件唤醒 +
+// 队首短轮询，与 agent 闸租约共用票据机制，agent 闸同批跟进
+// FIFO）。残余（混跑旧版本进程可抢、同配置前提、watch 漏事件
+// 回落轮询）见 agentGateLease 计数租约注释。
+// 租约 IO 失败 fail-closed 记模型失败，不静默退回进程内口径
+// 假装全局上限还在。
 interface MultiModelWaiter {
   settled: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -49,7 +55,7 @@ export function multiModelCallStats(): { active: number; queued: number; cap: nu
  * 轮询 env，目录取租约目录下 multi-model 子目录；关时 null。 */
 function multiModelLeaseConfigFromEnv(): { dir: string; ttlMs: number; pollMs: number } | null {
   if (limitFromEnv("AGENT_GATE_LEASE", 0, 0, 1) !== 1) return null;
-  const dirOverride = process.env.NYRA_AGENT_GATE_LEASE_DIR;
+  const dirOverride = process.env["NYRA_AGENT_GATE_LEASE_DIR"];
   const base = dirOverride && dirOverride.trim()
     ? dirOverride.trim()
     : join(resolveHome(), "agent-gate-leases");
@@ -191,14 +197,14 @@ export interface ResearchReport {
 
 export function extractAnswer(resp: Record<string, unknown>): [string, Record<string, unknown> | null] {
   try {
-    const choices = resp.choices as Record<string, unknown>[];
+    const choices = resp["choices"] as Record<string, unknown>[];
     const first = choices[0];
     if (!first) throw new Error("bad content");
-    const content = (first.message as Record<string, unknown>).content as string;
+    const content = (first["message"] as Record<string, unknown>)["content"] as string;
     if (typeof content !== "string" && content !== null && content !== undefined) {
       throw new Error("bad content");
     }
-    return [content || "", (resp.usage as Record<string, unknown>) ?? null];
+    return [content || "", (resp["usage"] as Record<string, unknown>) ?? null];
   } catch {
     throw new Error("模型返回了无法解析的回答");
   }

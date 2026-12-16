@@ -114,14 +114,14 @@ export function petVisible(opts: { enabled: boolean; tty: boolean; cols: number;
   if (!opts.enabled || !opts.tty || !opts.unicode) return false;
   if (opts.cols < PET_MIN_COLS) return false;
   const flag = (v: string | undefined) => v !== undefined && v !== "" && v !== "0" && v.toLowerCase() !== "false";
-  if (flag(env.NYRA_ASCII)) return false;
-  if (flag(env.CI) || env.GITHUB_ACTIONS || env.GITLAB_CI || env.BUILDKITE || env.JENKINS_URL || env.TF_BUILD) return false;
+  if (flag(env["NYRA_ASCII"])) return false;
+  if (flag(env["CI"]) || env["GITHUB_ACTIONS"] || env["GITLAB_CI"] || env["BUILDKITE"] || env["JENKINS_URL"] || env["TF_BUILD"]) return false;
   return true;
 }
 
 /** 配置里的 pet 开关（缺省 = 开）。 */
 export function petEnabledFromConfig(config: Record<string, unknown>): boolean {
-  return config.pet !== false;
+  return config["pet"] !== false;
 }
 
 /** 解析 /pet 命令：返回新的开关值；null = 用法错误。 */

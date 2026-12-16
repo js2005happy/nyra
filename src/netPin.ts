@@ -215,7 +215,7 @@ function proxyVarFor(parsed: URL, env: NodeJS.ProcessEnv): string | null {
 }
 
 function noProxyMatches(parsed: URL, env: NodeJS.ProcessEnv): boolean {
-  const raw = env.no_proxy ?? env.NO_PROXY ?? "";
+  const raw = env["no_proxy"] ?? env["NO_PROXY"] ?? "";
   if (!raw.trim()) return false;
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;

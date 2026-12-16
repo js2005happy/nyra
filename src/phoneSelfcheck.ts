@@ -52,30 +52,30 @@ export function validateSelfcheckResult(input: unknown): SelfcheckValidation {
     return { ok: false, errors: ["自检结果不是对象"] };
   }
   const obj = input as Record<string, unknown>;
-  if (typeof obj.model !== "string" || obj.model.length === 0 || obj.model.length > 100) errors.push("model 非法");
-  if (typeof obj.os !== "string" || obj.os.length === 0 || obj.os.length > 100) errors.push("os 非法");
-  if (!Array.isArray(obj.items)) {
+  if (typeof obj["model"] !== "string" || obj["model"].length === 0 || obj["model"].length > 100) errors.push("model 非法");
+  if (typeof obj["os"] !== "string" || obj["os"].length === 0 || obj["os"].length > 100) errors.push("os 非法");
+  if (!Array.isArray(obj["items"])) {
     errors.push("items 不是数组");
   } else {
     const known = new Set(PHONE_SELFCHECK_ITEMS.map((i) => i.id));
-    for (const item of obj.items as unknown[]) {
+    for (const item of obj["items"] as unknown[]) {
       if (typeof item !== "object" || item === null || Array.isArray(item)) { errors.push("自检项不是对象"); continue; }
       const it = item as Record<string, unknown>;
-      if (typeof it.id !== "string" || !known.has(it.id)) errors.push(`未知的自检项：${String(it.id).slice(0, 50)}`);
-      if (typeof it.ok !== "boolean") errors.push(`自检项 ${String(it.id)} 没有 ok`);
-      if (typeof it.detail !== "string" || it.detail.length > 200) errors.push(`自检项 ${String(it.id)} 的 detail 非法`);
-      if (it.app !== undefined && (typeof it.app !== "string" || !SELFCHECK_ALLOWED_PACKAGES.includes(it.app))) {
-        errors.push(`自检碰了不该碰的 App：${String(it.app).slice(0, 100)}（只许自己的测试页与系统设置）`);
+      if (typeof it["id"] !== "string" || !known.has(it["id"])) errors.push(`未知的自检项：${String(it["id"]).slice(0, 50)}`);
+      if (typeof it["ok"] !== "boolean") errors.push(`自检项 ${String(it["id"])} 没有 ok`);
+      if (typeof it["detail"] !== "string" || it["detail"].length > 200) errors.push(`自检项 ${String(it["id"])} 的 detail 非法`);
+      if (it["app"] !== undefined && (typeof it["app"] !== "string" || !SELFCHECK_ALLOWED_PACKAGES.includes(it["app"]))) {
+        errors.push(`自检碰了不该碰的 App：${String(it["app"]).slice(0, 100)}（只许自己的测试页与系统设置）`);
       }
     }
   }
   if (errors.length > 0) return { ok: false, errors };
-  const items = (obj.items as SelfcheckItemResult[]).map((i) => ({ id: i.id, ok: i.ok, detail: i.detail }));
+  const items = (obj["items"] as SelfcheckItemResult[]).map((i) => ({ id: i.id, ok: i.ok, detail: i.detail }));
   return {
     ok: true,
     result: {
-      model: obj.model as string,
-      os: obj.os as string,
+      model: obj["model"] as string,
+      os: obj["os"] as string,
       passed: items.filter((i) => i.ok).length,
       total: items.length,
       items,

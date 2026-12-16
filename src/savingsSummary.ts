@@ -111,7 +111,7 @@ export function summarizeSavings(input: SavingsInput): SavingsSummary {
 
   // 3) 辅助模型
   {
-    const routing = resolveAuxRouting(cfg, typeof cfg.model === "string" ? cfg.model : null);
+    const routing = resolveAuxRouting(cfg, typeof cfg["model"] === "string" ? cfg["model"] : null);
       const parts = [routing.compact ? "压缩" : "", routing.delegate ? "子任务" : "", routing.tool ? "工具轮" : ""].filter(Boolean);
     lines.push({
       mechanism: "aux_model_routing",
@@ -164,7 +164,7 @@ export function summarizeSavings(input: SavingsInput): SavingsSummary {
 
   // 6) 成本硬顶（省钱机制里唯一"不省也要有"的一项）
   {
-    const limit = typeof cfg.max_cost_usd === "number" ? cfg.max_cost_usd : null;
+    const limit = typeof cfg["max_cost_usd"] === "number" ? cfg["max_cost_usd"] : null;
     lines.push({
       mechanism: "cost_cap",
       enabled: limit !== null,

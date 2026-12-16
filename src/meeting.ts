@@ -290,7 +290,7 @@ export async function joinMeeting(home: string, id: string, opts: JoinMeetingOpt
   recordMeetingEvent(home, "meeting_joined", { meeting: id, provider: session.provider });
   // 页面句柄由调用方持有：本函数只负责“进会”这一段，听字幕与离会
   // 由 listenMeeting / leaveMeeting 接力（页面通过返回值交出去）。
-  (session as unknown as Record<string, unknown>).__page = page;
+  (session as unknown as Record<string, unknown>)["__page"] = page;
   return session as MeetingSessionWithPage;
 }
 

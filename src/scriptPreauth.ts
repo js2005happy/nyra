@@ -95,14 +95,14 @@ export function loadPreauth(home: string): ScriptPreauthLedger {
   for (const e of (raw as ScriptPreauthLedger).entries) {
     if (!e || typeof e !== "object") continue;
     const r = e as unknown as Record<string, unknown>;
-    if (typeof r.routine !== "string" || typeof r.stepId !== "string" || typeof r.digest !== "string") continue;
+    if (typeof r["routine"] !== "string" || typeof r["stepId"] !== "string" || typeof r["digest"] !== "string") continue;
     entries.push({
-      routine: r.routine as string,
-      stepId: r.stepId as string,
-      language: (r.language as ScriptLanguage) ?? "python",
-      digest: r.digest as string,
-      file: (r.file as string | null) ?? null,
-      grantedAt: (r.grantedAt as string) ?? "",
+      routine: r["routine"] as string,
+      stepId: r["stepId"] as string,
+      language: (r["language"] as ScriptLanguage) ?? "python",
+      digest: r["digest"] as string,
+      file: (r["file"] as string | null) ?? null,
+      grantedAt: (r["grantedAt"] as string) ?? "",
     });
   }
   return { version: 1, entries };
@@ -269,7 +269,7 @@ export function pinWorkflowScripts(home: string, workdir: string, routine: strin
   const pinned: PinResult["pinned"] = [];
   const skipped: PinResult["skipped"] = [];
   for (const step of shellSteps) {
-    const command = step.args?.command;
+    const command = step.args?.["command"];
     if (typeof command !== "string" || !command.trim()) {
       skipped.push({ stepId: step.id, reason: "命令不是字符串" });
       continue;
@@ -278,7 +278,7 @@ export function pinWorkflowScripts(home: string, workdir: string, routine: strin
       skipped.push({ stepId: step.id, reason: "含模板变量，不钉摘要" });
       continue;
     }
-    if (typeof step.args?.cwd === "string" && (step.args.cwd as string).trim() !== "") {
+    if (typeof step.args?.["cwd"] === "string" && (step.args["cwd"] as string).trim() !== "") {
       skipped.push({ stepId: step.id, reason: "指定了 cwd，不钉摘要" });
       continue;
     }

@@ -61,9 +61,9 @@ function atomicWriteJson(path: string, data: unknown): void {
 function isEntry(raw: unknown): raw is ModelHealthEntry {
   if (!raw || typeof raw !== "object") return false;
   const r = raw as Record<string, unknown>;
-  return typeof r.provider === "string" && typeof r.degradedAt === "string"
-    && typeof r.until === "string" && typeof r.reason === "string"
-    && typeof r.failures === "number";
+  return typeof r["provider"] === "string" && typeof r["degradedAt"] === "string"
+    && typeof r["until"] === "string" && typeof r["reason"] === "string"
+    && typeof r["failures"] === "number";
 }
 
 /** 读账本：坏文件先备份（同名 .bak-<时间戳>）再回空账本，不抛错。 */

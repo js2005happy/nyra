@@ -53,10 +53,10 @@ export function parseModelRef(ref: unknown): { provider: string; model: string }
 }
 
 function rowsConfig(config: Record<string, unknown>): Record<string, unknown> {
-  const raw = (config as Record<string, unknown>).models;
+  const raw = (config as Record<string, unknown>)["models"];
   const m = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const rows = m.rows && typeof m.rows === "object" && !Array.isArray(m.rows)
-    ? (m.rows as Record<string, unknown>)
+  const rows = m["rows"] && typeof m["rows"] === "object" && !Array.isArray(m["rows"])
+    ? (m["rows"] as Record<string, unknown>)
     : {};
   return rows;
 }

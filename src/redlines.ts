@@ -101,7 +101,7 @@ export function checkRedlines(input: RedlineInput): RedlineResult {
   }
 
   // 2) 定价：没有单价，金额一律"未知"，上限也就无从判定
-  const pricing = config.pricing;
+  const pricing = config["pricing"];
   const hasPricing = pricing && typeof pricing === "object" && Object.keys(pricing as object).length > 0;
   if (hasPricing) {
     add({ code: "pricing-set", level: "ok", title: "模型定价", detail: "已配置定价，成本可计算" });
@@ -138,7 +138,7 @@ export function checkRedlines(input: RedlineInput): RedlineResult {
   }
 
   // 4) 沙箱与"无限制模式"互斥：danger-full-access 不该和沙箱同时被信任
-  const mode = typeof config.sandbox_mode === "string" ? config.sandbox_mode : "";
+  const mode = typeof config["sandbox_mode"] === "string" ? config["sandbox_mode"] : "";
   if (mode === "danger-full-access") {
     add({
       code: "sandbox-danger-mode",
@@ -177,7 +177,7 @@ export function checkRedlines(input: RedlineInput): RedlineResult {
   }
 
   // 6) 验证命令：没有它，"完成"就无法自证
-  const verifyCmd = typeof config.verify_command === "string" ? config.verify_command.trim() : "";
+  const verifyCmd = typeof config["verify_command"] === "string" ? config["verify_command"].trim() : "";
   if (verifyCmd) {
     add({ code: "verify-configured", level: "ok", title: "验证命令", detail: `已配置：${verifyCmd}` });
   } else {
@@ -191,9 +191,9 @@ export function checkRedlines(input: RedlineInput): RedlineResult {
   }
 
   // 7) 钩子全局关闭：审计留痕没了
-  const hooksSection = config.hooks;
-  const hooksExplicitlyOff = hooksSection && typeof hooksSection === "object" && (hooksSection as Record<string, unknown>).enabled === false;
-  if (hooksExplicitlyOff || isOn(process.env?.NYRA_HOOKS === "0")) {
+  const hooksSection = config["hooks"];
+  const hooksExplicitlyOff = hooksSection && typeof hooksSection === "object" && (hooksSection as Record<string, unknown>)["enabled"] === false;
+  if (hooksExplicitlyOff || isOn(process.env?.["NYRA_HOOKS"] === "0")) {
     add({
       code: "hooks-disabled",
       level: "warn",

@@ -106,7 +106,7 @@ export function rewindToSnapshot(
 export function storeHistoryToAgentMessages(rows: MessageRow[]): Record<string, unknown>[] {
   return rows.map((r) => {
     const msg: Record<string, unknown> = { role: r.role, content: r.text };
-    if (r.tool_name) msg.tool_name = r.tool_name;
+    if (r.tool_name) msg["tool_name"] = r.tool_name;
     return msg;
   });
 }

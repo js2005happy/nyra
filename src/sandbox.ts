@@ -114,7 +114,7 @@ export function detectBwrap(pathEnv?: string): boolean {
  * spawn 解析出的路径，不裸名回落 PATH 搜索。 */
 function findBwrap(pathEnv?: string): string | null {
   if (process.platform !== "linux") return null;
-  const pathValue = pathEnv ?? process.env.PATH ?? "";
+  const pathValue = pathEnv ?? process.env["PATH"] ?? "";
   for (const dir of pathValue.split(delimiter)) {
     if (!dir || !isAbsolute(dir)) continue;
     const candidate = join(dir, "bwrap");
@@ -128,7 +128,7 @@ function findBwrap(pathEnv?: string): string | null {
 
 /** 解析沙箱模式：显式值 > NYRA_SANDBOX_MODE 环境变量 > config.sandbox_mode > 默认 workspace-write。 */
 export function resolveSandboxMode(config?: Record<string, unknown> | null): SandboxMode {
-  const raw = sandboxEnv("SANDBOX_MODE") ?? (config?.sandbox_mode as string | undefined) ?? "workspace-write";
+  const raw = sandboxEnv("SANDBOX_MODE") ?? (config?.["sandbox_mode"] as string | undefined) ?? "workspace-write";
   if (!(SANDBOX_MODES as readonly string[]).includes(raw)) {
     throw new Error(`Invalid sandbox_mode: ${raw}. Valid modes: ${SANDBOX_MODES.join(", ")}`);
   }
@@ -139,7 +139,7 @@ export function resolveSandboxMode(config?: Record<string, unknown> | null): San
 export function resolveSandboxAllowNet(config?: Record<string, unknown> | null): boolean {
   const fromEnv = envFlagOn(sandboxEnv("SANDBOX_ALLOW_NET"));
   if (fromEnv !== undefined) return fromEnv;
-  return (config?.sandbox_allow_net as boolean | undefined) === true;
+  return (config?.["sandbox_allow_net"] as boolean | undefined) === true;
 }
 
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——后端解析（本项的核心决定）。
@@ -170,7 +170,7 @@ export function resolveSandboxBackend(
 ): ResolvedSandbox {
   probe = probe ?? probeOverride;
   const cfg = config ?? {};
-  const raw = flag ?? sandboxEnv("SANDBOX") ?? (cfg.sandbox as string | undefined) ?? "auto";
+  const raw = flag ?? sandboxEnv("SANDBOX") ?? (cfg["sandbox"] as string | undefined) ?? "auto";
   if (!(SANDBOX_BACKENDS as readonly string[]).includes(raw)) {
     throw new Error(`Invalid sandbox backend: ${raw}. Valid backends: ${SANDBOX_BACKENDS.join(", ")}`);
   }
@@ -183,7 +183,7 @@ export function resolveSandboxBackend(
   const joAvailable = probe?.jobObjectAvailable ?? windowsSandboxAvailable();
 
   if (requested === "e2b") {
-    if (!process.env.E2B_API_KEY) {
+    if (!process.env["E2B_API_KEY"]) {
       throw new Error("--sandbox e2b 未配置：请设置 E2B_API_KEY 环境变量（Key 只走环境变量，不写进配置文件）；配好后控制面可用，沙箱内跑命令仍须 E2B SDK（未接线），执行时会直接报错、不回落本机");
     }
     return { backend: "e2b", requested, mode, level: "e2b", allowNet, bwrapAvailable };
@@ -309,7 +309,7 @@ export function getSandboxStatus(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return {
-      backend: (flag ?? (config?.sandbox as string | undefined) ?? "auto"),
+      backend: (flag ?? (config?.["sandbox"] as string | undefined) ?? "auto"),
       mode, bwrapAvailable, seatbeltAvailable: seatbeltAvailableFlag, jobObjectAvailable: jobObjectAvailableFlag, level: "none",
       detail: `沙箱配置未生效：${message}`,
       seccompAvailable: seccompSupported(),

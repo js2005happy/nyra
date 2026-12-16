@@ -90,7 +90,7 @@ export function killProcessTree(target: ProcessTreeTarget, signal: NodeJS.Signal
     // cwd 里放 taskkill.exe 能顶替）；pid 是内部数字、argv 直传。
     // SIGTERM 时不加 /F（给目标收尾机会，宽限后 escalating 再 /F 强杀）；
     // 无窗口进程 taskkill 非 /F 会失败，close 非零时回退单杀。
-    const taskkill = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\taskkill.exe`;
+    const taskkill = `${process.env["SystemRoot"] ?? "C:\\Windows"}\\System32\\taskkill.exe`;
     const args = ["/pid", String(pid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])];
     try {
       const killer = spawn(taskkill, args, { windowsHide: true, stdio: "ignore" });

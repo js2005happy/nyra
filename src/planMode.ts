@@ -44,7 +44,7 @@ function safeReadPath(workdir: string, filename: string): string {
 }
 
 export function planningTools(allSchemas: Record<string, unknown>[]): Record<string, unknown>[] {
-  return allSchemas.filter((s) => READ_TOOLS.has((s.function as Record<string, unknown>).name as string));
+  return allSchemas.filter((s) => READ_TOOLS.has((s["function"] as Record<string, unknown>)["name"] as string));
 }
 
 export async function buildPlan(
@@ -81,13 +81,13 @@ export async function buildPlan(
     if (!response || typeof response !== "object") throw new PlanError("模型返回内容无效");
     let message: Record<string, unknown>;
     try {
-      message = (response.choices as Record<string, unknown>[])[0]!.message as Record<string, unknown>;
+      message = (response["choices"] as Record<string, unknown>[])[0]!["message"] as Record<string, unknown>;
     } catch {
       throw new PlanError("模型没有返回有效的规划消息");
     }
     if (!message || typeof message !== "object") throw new PlanError("模型规划消息格式无效");
-    const calls = (message.tool_calls as Record<string, unknown>[]) || [];
-    const content = (message.content as string) || "";
+    const calls = (message["tool_calls"] as Record<string, unknown>[]) || [];
+    const content = (message["content"] as string) || "";
     if (typeof content !== "string") throw new PlanError("模型规划正文格式无效");
     if (!calls.length) {
       if (!content.trim()) throw new PlanError("模型没有生成可审阅的计划");
@@ -100,22 +100,22 @@ export async function buildPlan(
     messages.push({ role: "assistant", content, tool_calls: calls });
     for (const call of calls) {
       if (!call || typeof call !== "object") throw new PlanError("规划工具调用格式无效");
-      const fn = call.function as Record<string, unknown>;
+      const fn = call["function"] as Record<string, unknown>;
       if (!fn || typeof fn !== "object") throw new PlanError("规划工具调用缺少函数描述");
-      const name = fn.name as string;
+      const name = fn["name"] as string;
       if (!READ_TOOLS.has(name)) throw new PlanError(`计划模式拒绝执行工具：${name}`);
       let args: Record<string, unknown>;
       try {
-        args = JSON.parse((fn.arguments as string) || "{}") as Record<string, unknown>;
+        args = JSON.parse((fn["arguments"] as string) || "{}") as Record<string, unknown>;
       } catch {
         throw new PlanError("只读工具参数必须是 JSON 对象");
       }
       if (!args || typeof args !== "object") throw new PlanError("只读工具参数必须是 JSON 对象");
       if (Object.keys(args).some((k) => k !== "path")) throw new PlanError("只读工具包含不支持的参数");
-      const path = (args.path as string) ?? (name === "list_dir" ? "." : null);
+      const path = (args["path"] as string) ?? (name === "list_dir" ? "." : null);
       const safePath = safeReadPath(root, path as string);
       const result = await executeTool(name, { path: safePath }, ctx);
-      messages.push({ role: "tool", tool_call_id: String(call.id ?? ""), content: result });
+      messages.push({ role: "tool", tool_call_id: String(call["id"] ?? ""), content: result });
       reads += 1;
     }
   }

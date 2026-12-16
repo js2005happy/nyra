@@ -71,9 +71,9 @@ export function sanitizeSignaturePin(value: unknown): SignaturePin | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const v = value as Record<string, unknown>;
   const out: SignaturePin = { status: "reserved-unverified" };
-  if (typeof v.algorithm === "string" && v.algorithm.length <= 64) out.algorithm = v.algorithm;
-  if (typeof v.key_id === "string" && v.key_id.length <= 128) out.key_id = v.key_id;
-  if (typeof v.signature === "string" && v.signature.length <= 4096) out.signature = v.signature;
+  if (typeof v["algorithm"] === "string" && v["algorithm"].length <= 64) out.algorithm = v["algorithm"];
+  if (typeof v["key_id"] === "string" && v["key_id"].length <= 128) out.key_id = v["key_id"];
+  if (typeof v["signature"] === "string" && v["signature"].length <= 4096) out.signature = v["signature"];
   return out;
 }
 

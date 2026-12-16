@@ -86,10 +86,10 @@ export async function postForm(
     }
     if (!res.ok) {
       const detail =
-        data && typeof data === "object" && typeof (data as Record<string, unknown>).error_description === "string"
-          ? String((data as Record<string, unknown>).error_description)
-          : data && typeof data === "object" && typeof (data as Record<string, unknown>).error === "string"
-            ? String((data as Record<string, unknown>).error)
+        data && typeof data === "object" && typeof (data as Record<string, unknown>)["error_description"] === "string"
+          ? String((data as Record<string, unknown>)["error_description"])
+          : data && typeof data === "object" && typeof (data as Record<string, unknown>)["error"] === "string"
+            ? String((data as Record<string, unknown>)["error"])
             : "HTTP " + String(res.status);
       throw new OAuthError("OAuth 请求失败：" + detail);
     }

@@ -24,9 +24,10 @@
 // 存）或 `NYRA_PEER_TOKEN_<名字>` 环境变量，绝不写进 config 与日志；
 // - 对端花的 token 记在对端自己的账本里，本机只记“问过 / 交过”这一事实。
 import { mkdirSync} from "node:fs";
+import { mkdir as mkdirAsync } from "node:fs/promises";
 import { join} from "node:path";
 import { createInterface} from "node:readline";
-import { appendBead, beadHash, type BeadEntry, type BeadStatus} from "./beads.ts";
+import { appendBeadAsync, beadHash, type BeadEntry, type BeadStatus} from "./beads.ts";
 import { loadConfig, saveConfig} from "./config.ts";
 import { MCPHttpClient, MCPServerConfig, type MCPTransportLike} from "./mcp.ts";
 import { resolveNyraHome} from "./memory.ts";
@@ -36,7 +37,7 @@ import { wrapUntrusted} from "./untrusted.ts";
 import { getCredential, Vault, vaultPath} from "./vault.ts";
 import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { appendLedgerLine } from "./resourceLimits.ts";
+import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
 
 export const PEER_AUDIT_FILE = "peer-audit.jsonl";
 export const PEER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
@@ -64,38 +65,38 @@ export interface PeerConfig {
 /** config.json 的 peers 一节（默认全关；名字只认字母数字下划线与连字符，
 * 地址只认 http/https；非法条目跳过并报一行 stderr，不拦整批启动）。 */
 export function peerConfig(config: Record<string, unknown>): PeerConfig {
-  const raw = (config.peers?? {}) as Record<string, unknown>;
+  const raw = (config["peers"]?? {}) as Record<string, unknown>;
   const list: PeerEntry[] = [];
-  const rawList = raw.list;
+  const rawList = raw["list"];
   if (Array.isArray(rawList)) {
     for (const item of rawList) {
       if (!item || typeof item!== "object" || Array.isArray(item)) continue;
       const e = item as Record<string, unknown>;
-      if (typeof e.name!== "string" ||!PEER_NAME_RE.test(e.name)) {
-        process.stderr.write(`跳过无效对端：名字须是字母数字、下划线或连字符（最多 32 字）：${String(e.name?? "")}\n`);
+      if (typeof e["name"]!== "string" ||!PEER_NAME_RE.test(e["name"])) {
+        process.stderr.write(`跳过无效对端：名字须是字母数字、下划线或连字符（最多 32 字）：${String(e["name"]?? "")}\n`);
         continue;
       }
-      if (typeof e.url!== "string" ||!e.url.trim()) {
-        process.stderr.write(`跳过无效对端 ${e.name}：url 须是非空字符串\n`);
+      if (typeof e["url"]!== "string" ||!e["url"].trim()) {
+        process.stderr.write(`跳过无效对端 ${e["name"]}：url 须是非空字符串\n`);
         continue;
       }
       try {
-        const u = new URL(e.url.trim());
+        const u = new URL(e["url"].trim());
         if (u.protocol!== "http:" && u.protocol!== "https:") throw new Error("只支持 http/https");
       } catch {
-        process.stderr.write(`跳过无效对端 ${e.name}：url 必须是 http:// 或 https:// 开头的地址\n`);
+        process.stderr.write(`跳过无效对端 ${e["name"]}：url 必须是 http:// 或 https:// 开头的地址\n`);
         continue;
       }
-      if (list.some((p) => p.name === e.name)) {
-        process.stderr.write(`跳过重复对端：${e.name} 已配过\n`);
+      if (list.some((p) => p.name === e["name"])) {
+        process.stderr.write(`跳过重复对端：${e["name"]} 已配过\n`);
         continue;
       }
-      list.push({ name: e.name, url: e.url.trim()});
+      list.push({ name: e["name"], url: e["url"].trim()});
     }
   } else if (rawList!== undefined) {
     process.stderr.write("peers.list 应为列表，已忽略\n");
   }
-  return { enabled: raw.enabled === true, list};
+  return { enabled: raw["enabled"] === true, list};
 }
 
 export function resolvePeer(config: Record<string, unknown>, name: string): PeerEntry | null {
@@ -142,12 +143,12 @@ export async function reviewPeerAction(opts: {
       source: "unavailable",
     };
   }
-  const reviewer = (opts.config.reviewer?? {}) as Record<string, unknown>;
+  const reviewer = (opts.config["reviewer"]?? {}) as Record<string, unknown>;
   const merged: Record<string, unknown> = {
     ...opts.config,
     reviewer: {
       ...reviewer,
-      tools: [...new Set([...(Array.isArray(reviewer.tools)? (reviewer.tools as string[]): []), opts.action])],
+      tools: [...new Set([...(Array.isArray(reviewer["tools"])? (reviewer["tools"] as string[]): []), opts.action])],
     },
   };
   const runner = opts.runner!== undefined? opts.runner: buildReviewerRunner(opts.config, opts.home);
@@ -172,6 +173,22 @@ export function appendPeerAudit(home: string, entry: Record<string, unknown>): v
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true, mode: 0o700});
     appendLedgerLine(join(dir, PEER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 54 批：分段轮转
+    scheduleCoalescedFsync(join(dir, PEER_AUDIT_FILE));
+  } catch (err) {
+    warnAuditWriteFailure(PEER_AUDIT_FILE, err);
+  }
+}
+
+/**
+ * appendPeerAudit 的 async 等价（第 89 批，circles async 双生依赖面）：
+ * 写失败只警告不抛错，口径逐字同同步版；scheduleCoalescedFsync 只是
+ * 登记合并刷盘定时器、无同步 IO，仍同步小段调用。
+ */
+export async function appendPeerAuditAsync(home: string, entry: Record<string, unknown>): Promise<void> {
+  try {
+    const dir = resolveNyraHome(home);
+    await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+    await appendLedgerLineAsync(join(dir, PEER_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }));
     scheduleCoalescedFsync(join(dir, PEER_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(PEER_AUDIT_FILE, err);
@@ -239,9 +256,9 @@ export function buildHandoffPackage(home: string, runId: string, fields: readonl
   if (fields.includes("task")) pkg.task = scrub(typeof state.task === "string"? state.task: "");
   if (fields.includes("conclusions")) {
     for (const ev of events) {
-      if (ev.type === "verifier_verdict") {
-        const verdict = typeof ev.verdict === "string"? ev.verdict: "?";
-        const reason = typeof ev.reason === "string"? ev.reason: "";
+      if (ev["type"] === "verifier_verdict") {
+        const verdict = typeof ev["verdict"] === "string"? ev["verdict"]: "?";
+        const reason = typeof ev["reason"] === "string"? ev["reason"]: "";
         pkg.conclusions.push(scrub(`验收：${verdict}${reason? `（${reason}）`: ""}`));
       }
     }
@@ -252,15 +269,15 @@ export function buildHandoffPackage(home: string, runId: string, fields: readonl
   if (fields.includes("steps")) {
     const seen = new Map<string, boolean>();
     for (const ev of events) {
-      if (ev.type === "tool_result" && typeof ev.name === "string") {
-        seen.set(ev.name, ev.ok!== false);
+      if (ev["type"] === "tool_result" && typeof ev["name"] === "string") {
+        seen.set(ev["name"], ev["ok"]!== false);
       }
     }
     pkg.steps = [...seen.entries()].slice(0, 50).map(([tool, ok]) => ({ tool, ok}));
   }
   if (fields.includes("todos")) {
     const pending = (state.pending_approval?? null) as Record<string, unknown> | null;
-    if (pending && typeof pending.tool === "string") pkg.todos.push(`等审批：${pending.tool}`);
+    if (pending && typeof pending["tool"] === "string") pkg.todos.push(`等审批：${pending["tool"]}`);
     if (pkg.status === "interrupted") pkg.todos.push("运行曾中断：请先确认中断前已成功的步骤，再续跑。");
     if (pkg.status === "awaiting_approval") pkg.todos.push("运行在等审批：续跑前请先处理挂起的审批。");
     if (pkg.status === "awaiting_interrupt") pkg.todos.push("运行在等人工回环：续跑前请先处理挂起的中断单。");
@@ -268,7 +285,7 @@ export function buildHandoffPackage(home: string, runId: string, fields: readonl
   if (fields.includes("evidence")) {
     const counts = new Map<string, number>();
     for (const ev of events) {
-      const t = typeof ev.type === "string" ? ev.type : "unknown";
+      const t = typeof ev["type"] === "string" ? ev["type"] : "unknown";
       counts.set(t, (counts.get(t) ?? 0) + 1);
     }
     pkg.evidence = [...counts.entries()].map(([type, n]) => `${type} × ${n}`);
@@ -370,12 +387,12 @@ export async function askPeer(opts: {
   const workdir = opts.workdir?? process.cwd();
   const questionHash = beadHash(question);
   const { store, runId} = createPeerEvidenceRun(home, `peer ask：${peer.name}`, workdir);
-  const fail = (err: Error): never => {
+  const fail = async (err: Error): Promise<never> => {
     try {
-      appendBead(home, { kind: "ask", to: peer.name, run_id: null, peer_run_id: null, content_hash: questionHash, status: "failed", error: err.message.slice(0, 200)});
+      await appendBeadAsync(home, { kind: "ask", to: peer.name, run_id: null, peer_run_id: null, content_hash: questionHash, status: "failed", error: err.message.slice(0, 200)});
     } catch { /* ignore */}
     try {
-      appendPeerAudit(home, { action: "ask", peer: peer.name, question_hash: questionHash, ok: false, error: err.message.slice(0, 200)});
+      await appendPeerAuditAsync(home, { action: "ask", peer: peer.name, question_hash: questionHash, ok: false, error: err.message.slice(0, 200)});
     } catch { /* ignore */}
     recordPeerEvent(store, runId, "peer_asked", { peer: peer.name, question_hash: questionHash, ok: false});
     finishPeerRun(store, runId, false);
@@ -384,9 +401,9 @@ export async function askPeer(opts: {
   // 缺口 34：只向信任圈里的对端发任务——对方须是已批准好友且在圈里。
   // 动态 import：circles.ts 经 peerCard 静态依赖 peer.ts，这里静态引
   // 入会形成循环导入（与 checkApproval 里动态引 team.ts 同款原因）。
-  const { isAdmitted } = await import("./circles.ts");
-  if (!isAdmitted(home, peer.name)) {
-    return fail(new PeerError(`对方 ${peer.name} 不在信任圈里：先跑 nyra circle invite <圈名> ${peer.name} 把它引进圈（对方须先是已批准、未拉黑的好友）`));
+  const { isAdmittedAsync } = await import("./circles.ts");
+  if (!(await isAdmittedAsync(home, peer.name))) {
+    return await fail(new PeerError(`对方 ${peer.name} 不在信任圈里：先跑 nyra circle invite <圈名> ${peer.name} 把它引进圈（对方须先是已批准、未拉黑的好友）`));
   }
   const verdict = await reviewPeerAction({
       config, home, action: "peer_ask",
@@ -395,7 +412,7 @@ export async function askPeer(opts: {
       runner: opts.deps?.reviewerRunner,
     });
   if (verdict.decision === "BLOCK") {
-    return fail(new PeerError(`独立审查拦截了本次互问：${verdict.reason}`));
+    return await fail(new PeerError(`独立审查拦截了本次互问：${verdict.reason}`));
   }
   let text: string;
   try {
@@ -407,14 +424,14 @@ export async function askPeer(opts: {
     }
   } catch (err) {
     const msg = err instanceof Error? err.message: String(err);
-    return fail(new PeerError(`问对端失败（${peer.name}）：${msg}`));
+    return await fail(new PeerError(`问对端失败（${peer.name}）：${msg}`));
   }
   if (text.startsWith("错误：MCP 工具返回错误：")) {
-    return fail(new PeerError(`对端拒绝回答：${text.slice("错误：MCP 工具返回错误：".length).trim().slice(0, 300)}`));
+    return await fail(new PeerError(`对端拒绝回答：${text.slice("错误：MCP 工具返回错误：".length).trim().slice(0, 300)}`));
   }
   const answer = wrapUntrusted(text.slice(0, PEER_ANSWER_MAX_CHARS), `对端 ${peer.name}`);
-  const bead = appendBead(home, { kind: "ask", to: peer.name, run_id: null, peer_run_id: null, content_hash: questionHash, status: "answered"});
-  appendPeerAudit(home, { action: "ask", peer: peer.name, question_hash: questionHash, ok: true});
+  const bead = await appendBeadAsync(home, { kind: "ask", to: peer.name, run_id: null, peer_run_id: null, content_hash: questionHash, status: "answered"});
+  await appendPeerAuditAsync(home, { action: "ask", peer: peer.name, question_hash: questionHash, ok: true});
   recordPeerEvent(store, runId, "peer_asked", { peer: peer.name, question_hash: questionHash, ok: true});
   finishPeerRun(store, runId, true);
   return { answer, bead, runId};
@@ -444,12 +461,12 @@ export async function handoffPeer(opts: {
   const taskText = renderHandoffPackage(pkg);
   const packageHash = beadHash(taskText);
   const { store, runId} = createPeerEvidenceRun(home, `peer handoff：${peer.name} <- ${opts.runId}`, workdir);
-  const recordOutcome = (status: BeadStatus, peerRunId: string | null, error?: string): { peerRunId: string | null; status: BeadStatus; bead: BeadEntry; runId: string} => {
-    const bead = appendBead(home, {
+  const recordOutcome = async (status: BeadStatus, peerRunId: string | null, error?: string): Promise<{ peerRunId: string | null; status: BeadStatus; bead: BeadEntry; runId: string}> => {
+    const bead = await appendBeadAsync(home, {
         kind: "handoff", to: peer.name, run_id: opts.runId, peer_run_id: peerRunId,
         content_hash: packageHash, status,...(error? { error: error.slice(0, 200)}: {}),
       });
-    appendPeerAudit(home, { action: "handoff", peer: peer.name, run_id: opts.runId, peer_run_id: peerRunId, status,...(error? { error: error.slice(0, 200)}: {})});
+    await appendPeerAuditAsync(home, { action: "handoff", peer: peer.name, run_id: opts.runId, peer_run_id: peerRunId, status,...(error? { error: error.slice(0, 200)}: {})});
     recordPeerEvent(store, runId, "peer_handoff", { peer: peer.name, run_id: opts.runId, peer_run_id: peerRunId?? "", status});
     finishPeerRun(store, runId, status === "accepted");
     return { peerRunId, status, bead, runId};
@@ -457,9 +474,9 @@ export async function handoffPeer(opts: {
   // 缺口 34：只向信任圈里的对端交接——对方须是已批准好友且在圈里。
   // 动态 import：circles.ts 经 peerCard 静态依赖 peer.ts，这里静态引
   // 入会形成循环导入（与 checkApproval 里动态引 team.ts 同款原因）。
-  const { isAdmitted } = await import("./circles.ts");
-  if (!isAdmitted(home, peer.name)) {
-    return recordOutcome("rejected", null, `对方 ${peer.name} 不在信任圈里：先跑 nyra circle invite <圈名> ${peer.name} 把它引进圈（对方须先是已批准、未拉黑的好友）`);
+  const { isAdmittedAsync } = await import("./circles.ts");
+  if (!(await isAdmittedAsync(home, peer.name))) {
+    return await recordOutcome("rejected", null, `对方 ${peer.name} 不在信任圈里：先跑 nyra circle invite <圈名> ${peer.name} 把它引进圈（对方须先是已批准、未拉黑的好友）`);
   }
   const verdict = await reviewPeerAction({
       config, home, action: "peer_handoff",
@@ -468,7 +485,7 @@ export async function handoffPeer(opts: {
       runner: opts.deps?.reviewerRunner,
     });
   if (verdict.decision === "BLOCK") {
-    return recordOutcome("rejected", null, `独立审查拦截了本次交接：${verdict.reason}`);
+    return await recordOutcome("rejected", null, `独立审查拦截了本次交接：${verdict.reason}`);
   }
   let text: string;
   try {
@@ -480,14 +497,14 @@ export async function handoffPeer(opts: {
     }
   } catch (err) {
     const msg = err instanceof Error? err.message: String(err);
-    return recordOutcome("failed", null, `交接发送失败（${peer.name}）：${msg}`);
+    return await recordOutcome("failed", null, `交接发送失败（${peer.name}）：${msg}`);
   }
   if (text.startsWith("错误：MCP 工具返回错误：")) {
-    return recordOutcome("rejected", null, text.slice("错误：MCP 工具返回错误：".length).trim().slice(0, 300));
+    return await recordOutcome("rejected", null, text.slice("错误：MCP 工具返回错误：".length).trim().slice(0, 300));
   }
   const m = text.match(/run_id\s+([0-9]{8}-[0-9]{6}-[0-9a-f]{6})/);
-  if (!m) return recordOutcome("failed", null, `对端回包里没有 run_id：${text.slice(0, 200)}`);
-  return recordOutcome("accepted", m[1]!);
+  if (!m) return await recordOutcome("failed", null, `对端回包里没有 run_id：${text.slice(0, 200)}`);
+  return await recordOutcome("accepted", m[1]!);
 }
 
 // ---------------------------------------------------------------------------

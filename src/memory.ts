@@ -32,7 +32,7 @@ import { limitFromEnv } from "./resourceLimits.ts";
 
 export function resolveNyraHome(homeOverride?: string): string {
   if (homeOverride) return homeOverride;
-  return process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  return process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
 }
 
 export function loadMemorySummary(maxLines = 40, path?: string, home?: string): string {
@@ -574,29 +574,29 @@ function loadMemoryIndex(memoryPath: string, owner: string): MemoryIndexEntry[] 
   } catch {
     throw corrupt("JSON 解析失败");
   }
-  if (!data || typeof data !== "object" || !Array.isArray((data as Record<string, unknown>).entries)) {
+  if (!data || typeof data !== "object" || !Array.isArray((data as Record<string, unknown>)["entries"])) {
     throw corrupt("结构无效");
   }
   const rec = data as Record<string, unknown>;
-  if (typeof rec.owner === "string" && rec.owner !== owner) {
-    throw corrupt(`owner 不符：索引属于 ${rec.owner}，当前记忆文件属于 ${owner}`);
+  if (typeof rec["owner"] === "string" && rec["owner"] !== owner) {
+    throw corrupt(`owner 不符：索引属于 ${rec["owner"]}，当前记忆文件属于 ${owner}`);
   }
   const out: MemoryIndexEntry[] = [];
-  for (const e of rec.entries as unknown[]) {
+  for (const e of rec["entries"] as unknown[]) {
     if (!e || typeof e !== "object") throw corrupt("条目无效");
     const entry = e as Record<string, unknown>;
-    if (typeof entry.id !== "string" || !MEMORY_ID_RE.test(entry.id)) throw corrupt("条目 id 无效");
-    if (typeof entry.hash !== "string" || !/^[0-9a-f]{64}$/.test(entry.hash)) throw corrupt("条目 hash 无效");
-    if (typeof entry.line !== "number" || typeof entry.created_at !== "string" ||
-      (entry.source_session !== null && typeof entry.source_session !== "string")) {
+    if (typeof entry["id"] !== "string" || !MEMORY_ID_RE.test(entry["id"])) throw corrupt("条目 id 无效");
+    if (typeof entry["hash"] !== "string" || !/^[0-9a-f]{64}$/.test(entry["hash"])) throw corrupt("条目 hash 无效");
+    if (typeof entry["line"] !== "number" || typeof entry["created_at"] !== "string" ||
+      (entry["source_session"] !== null && typeof entry["source_session"] !== "string")) {
       throw corrupt("条目字段无效");
     }
     out.push({
-      id: entry.id,
-      hash: entry.hash,
-      line: entry.line,
-      created_at: entry.created_at,
-      source_session: entry.source_session as string | null,
+      id: entry["id"],
+      hash: entry["hash"],
+      line: entry["line"],
+      created_at: entry["created_at"],
+      source_session: entry["source_session"] as string | null,
     });
   }
   return out;
@@ -956,8 +956,8 @@ function readSessionMeta(path: string, id: string, mtimeMs: number): SessionMeta
     if (foundUser) continue;
     try {
       const msg = JSON.parse(line) as Record<string, unknown>;
-      if (msg && typeof msg === "object" && msg.role === "user") {
-        preview = typeof msg.content === "string" ? msg.content.slice(0, 60) : "";
+      if (msg && typeof msg === "object" && msg["role"] === "user") {
+        preview = typeof msg["content"] === "string" ? msg["content"].slice(0, 60) : "";
         foundUser = true;
       }
     } catch { /* ignore */ }

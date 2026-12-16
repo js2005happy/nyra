@@ -135,22 +135,22 @@ export function modelCachePath(home: string): string {
 export function parseModelCache(raw: unknown): ModelCache | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const c = raw as Record<string, unknown>;
-  if (c.version !== MODEL_CACHE_VERSION || typeof c.fetchedAt !== "string" || typeof c.source !== "string") return null;
-  if (!c.models || typeof c.models !== "object" || Array.isArray(c.models)) return null;
+  if (c["version"] !== MODEL_CACHE_VERSION || typeof c["fetchedAt"] !== "string" || typeof c["source"] !== "string") return null;
+  if (!c["models"] || typeof c["models"] !== "object" || Array.isArray(c["models"])) return null;
   const models: Record<string, ModelCacheEntry> = {};
-  for (const [id, v] of Object.entries(c.models as Record<string, unknown>)) {
+  for (const [id, v] of Object.entries(c["models"] as Record<string, unknown>)) {
     if (!v || typeof v !== "object" || Array.isArray(v)) continue;
     const e = v as Record<string, unknown>;
-    const win = contextLimit(e.contextWindow);
+    const win = contextLimit(e["contextWindow"]);
     if (win === null) continue;
     models[id] = {
       contextWindow: win,
-      maxOutputTokens: contextLimit(e.maxOutputTokens ?? null),
-      inputPricePer1M: typeof e.inputPricePer1M === "number" && e.inputPricePer1M >= 0 ? e.inputPricePer1M : null,
-      outputPricePer1M: typeof e.outputPricePer1M === "number" && e.outputPricePer1M >= 0 ? e.outputPricePer1M : null,
+      maxOutputTokens: contextLimit(e["maxOutputTokens"] ?? null),
+      inputPricePer1M: typeof e["inputPricePer1M"] === "number" && e["inputPricePer1M"] >= 0 ? e["inputPricePer1M"] : null,
+      outputPricePer1M: typeof e["outputPricePer1M"] === "number" && e["outputPricePer1M"] >= 0 ? e["outputPricePer1M"] : null,
     };
   }
-  return { version: MODEL_CACHE_VERSION, fetchedAt: c.fetchedAt as string, source: c.source as string, models };
+  return { version: MODEL_CACHE_VERSION, fetchedAt: c["fetchedAt"] as string, source: c["source"] as string, models };
 }
 
 /** 读缓存：文件不存在或损坏返回 null（不抛错，日常运行不因缓存坏掉而失败）。 */
@@ -216,9 +216,9 @@ export interface ResolvedWindow {
  * 两个键都没配（或不合法）返回 null。返回用到的键名，方便显示“手动配置”时注明。
  */
 export function manualWindowFromConfig(config: Record<string, unknown>): { value: number | null; key: "context_window_tokens" | "context_window" | null } {
-  const main = contextLimit(config.context_window_tokens);
+  const main = contextLimit(config["context_window_tokens"]);
   if (main !== null) return { value: main, key: "context_window_tokens" };
-  const legacy = contextLimit(config.context_window);
+  const legacy = contextLimit(config["context_window"]);
   if (legacy !== null) return { value: legacy, key: "context_window" };
   return { value: null, key: null };
 }
@@ -327,16 +327,16 @@ export async function refreshModelCache(opts: {
   for (const item of list) {
     if (!item || typeof item !== "object") continue;
     const m = item as Record<string, unknown>;
-    if (typeof m.id !== "string" || !m.id) continue;
-    const win = contextLimit(m.context_length);
+    if (typeof m["id"] !== "string" || !m["id"]) continue;
+    const win = contextLimit(m["context_length"]);
     if (win === null) continue;
-    const pricing = (m.pricing ?? {}) as Record<string, unknown>;
-    const top = (m.top_provider ?? {}) as Record<string, unknown>;
-    fresh[m.id] = {
+    const pricing = (m["pricing"] ?? {}) as Record<string, unknown>;
+    const top = (m["top_provider"] ?? {}) as Record<string, unknown>;
+    fresh[m["id"]] = {
       contextWindow: win,
-      maxOutputTokens: contextLimit(top.max_completion_tokens ?? null),
-      inputPricePer1M: pricePer1M(pricing.prompt),
-      outputPricePer1M: pricePer1M(pricing.completion),
+      maxOutputTokens: contextLimit(top["max_completion_tokens"] ?? null),
+      inputPricePer1M: pricePer1M(pricing["prompt"]),
+      outputPricePer1M: pricePer1M(pricing["completion"]),
     };
   }
   if (Object.keys(fresh).length === 0) throw new Error("OpenRouter 模型列表里没有带 context_length 的模型，缓存未更新");

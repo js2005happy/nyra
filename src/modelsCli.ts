@@ -132,7 +132,7 @@ export async function handleModels(argv: string[], home: string): Promise<number
     // 备用模型切换通知：开关、链顺序、本月切换统计一次看清。
     // 只读，不改配置；主模型解析失败时说清楚，不编链。
     const config = loadConfig(home);
-    const enabled = config.fallback_enabled === true;
+    const enabled = config["fallback_enabled"] === true;
     let primary = "?";
     try {
       primary = resolveProvider({ home, config }).name;
@@ -145,7 +145,7 @@ export async function handleModels(argv: string[], home: string): Promise<number
     process.stdout.write(`备用模型：${enabled ? "已开启" : "未开启（默认关闭；触顶时任务直接失败，不静默换）"}\n`);
     process.stdout.write(`主模型：${primary}\n`);
     process.stdout.write(`备用链：${chain.join(" → ") || primary}\n`);
-    process.stdout.write(`允许列表：${(config.fallback_providers as string[] | undefined)?.join("、") ?? "（默认）"}\n`);
+    process.stdout.write(`允许列表：${(config["fallback_providers"] as string[] | undefined)?.join("、") ?? "（默认）"}\n`);
     // G-P1-33：预设只排兜底尾巴的顺序，主模型不变。
     const preset = getModelPreset(config);
     process.stdout.write(`降级预设：${preset ? `${preset}（${preset === "best" ? "能力优先" : "便宜优先"}，兜底尾巴按预设排序）` : "未设置（兜底尾巴走 fallback_providers 原顺序）"}。\n`);

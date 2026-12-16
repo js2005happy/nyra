@@ -18,7 +18,7 @@ import { resolveHome } from "./config.ts";
 import { RunStore } from "./runs.ts";
 import { deriveRunStage, formatDurationMs, stageDisplay, type RunStageInfo } from "./timeline.ts";
 import { STALE_HEARTBEAT_MS, listSubagentRuns, type SubagentRun } from "./resume.ts";
-import { listKanbanTasks, type KanbanTask } from "./kanban.ts";
+import { listKanbanTasks, listKanbanTasksAsync, type KanbanTask } from "./kanban.ts";
 
 export interface RosterRow {
   /** 显示 id：注册表行是运行 id，任务板行是任务 id。 */
@@ -94,13 +94,16 @@ function rowFromKanbanTask(t: KanbanTask, nowMs: number): RosterRow {
   };
 }
 
-/** 现算花名册：注册表行 + 没绑注册表行的任务板 delegate 任务。
- * 默认只含未终态的行（在跑的才值得看），--all 才含终态行。 */
-export function buildRoster(home: string, opts?: { now?: Date; includeTerminal?: boolean; agent?: string | undefined }): RosterRow[] {
+/** 花名册组装核（同步/async 双生共用）：注册表行 + 任务板 delegate 任务。 */
+function buildRosterCore(
+  registryRuns: SubagentRun[],
+  kanbanTasks: KanbanTask[],
+  opts?: { now?: Date; includeTerminal?: boolean; agent?: string | undefined },
+): RosterRow[] {
   const nowMs = (opts?.now ?? new Date()).getTime();
   const rows: RosterRow[] = [];
   const byRunId = new Map<string, RosterRow>();
-  for (const r of listSubagentRuns(home, { agent: opts?.agent })) {
+  for (const r of registryRuns) {
     if (!opts?.includeTerminal && TERMINAL_STATUSES.has(r.status)) continue;
     const row = rowFromRegistry(r, nowMs);
     rows.push(row);
@@ -108,7 +111,7 @@ export function buildRoster(home: string, opts?: { now?: Date; includeTerminal?:
   }
   // 任务板上的 delegate 任务：绑了注册表行的挂上去（kanbanTaskId），没绑
   // 的单独成行，免得“在跑的任务板任务”在花名册上隐身。
-  for (const t of listKanbanTasks(home, { agent: opts?.agent })) {
+  for (const t of kanbanTasks) {
     if (t.kind !== "delegate") continue;
     if (t.status !== "working" && t.status !== "review") continue;
     if (t.runId && byRunId.has(t.runId)) {
@@ -135,6 +138,22 @@ export function buildRoster(home: string, opts?: { now?: Date; includeTerminal?:
   return rows;
 }
 
+/** 现算花名册：注册表行 + 没绑注册表行的任务板 delegate 任务。
+ * 默认只含未终态的行（在跑的才值得看），--all 才含终态行。
+ * @deprecated 第 91 批登记：async 路径改用 buildRosterAsync；同步版保留兼容
+ * （同步 CLI handler handleRoster/同步显示面仍在用，待切）。 */
+export function buildRoster(home: string, opts?: { now?: Date; includeTerminal?: boolean; agent?: string | undefined }): RosterRow[] {
+  const registryRuns = listSubagentRuns(home, { agent: opts?.agent });
+  return buildRosterCore(registryRuns, listKanbanTasks(home, { agent: opts?.agent }), opts);
+}
+
+/** buildRoster 的 async 等价（第 91 批）：任务板走 Async 面，组装核共用；
+ * 注册表仍同步小读（无 Async 双生，登记残留）。 */
+export async function buildRosterAsync(home: string, opts?: { now?: Date; includeTerminal?: boolean; agent?: string | undefined }): Promise<RosterRow[]> {
+  const registryRuns = listSubagentRuns(home, { agent: opts?.agent });
+  return buildRosterCore(registryRuns, await listKanbanTasksAsync(home, { agent: opts?.agent }), opts);
+}
+
 /** 文本花名册：一行只放状态 + 已耗时 + 当前动作，不放 token/费用。 */
 export function formatRosterText(rows: RosterRow[]): string {
   if (!rows.length) return "花名册是空的（没有在跑的子 agent；nyra subagent register <运行 id> 注册）。";
@@ -156,8 +175,8 @@ export interface RosterDetail {
   runStatus: string | null;
 }
 
-export function getRosterDetail(home: string, id: string): RosterDetail {
-  const rows = buildRoster(home, { includeTerminal: true });
+/** 详情组装核（同步/async 双生共用）。 */
+function rosterDetailCore(home: string, rows: RosterRow[], id: string): RosterDetail {
   const row = rows.find((r) => r.id === id);
   if (!row) throw new Error(`花名册里没有 ${id}`);
   let usage: RosterDetail["usage"] = null;
@@ -168,18 +187,29 @@ export function getRosterDetail(home: string, id: string): RosterDetail {
         const store = new RunStore(join(home, dir));
         const state = store.load(row.runId);
         runStatus = state.status;
-        const s = (state.usage_summary ?? {}) as Record<string, unknown>;
+        const s = (state["usage_summary"] ?? {}) as Record<string, unknown>;
         usage = {
-          calls: typeof s.calls === "number" ? s.calls : 0,
-          delegateCalls: typeof s.delegate_calls === "number" ? s.delegate_calls : 0,
-          totalTokens: typeof s.total_tokens === "number" ? s.total_tokens : null,
-          spentUsd: typeof s.spent_usd === "number" ? s.spent_usd : null,
+          calls: typeof s["calls"] === "number" ? s["calls"] : 0,
+          delegateCalls: typeof s["delegate_calls"] === "number" ? s["delegate_calls"] : 0,
+          totalTokens: typeof s["total_tokens"] === "number" ? s["total_tokens"] : null,
+          spentUsd: typeof s["spent_usd"] === "number" ? s["spent_usd"] : null,
         };
         break;
       } catch { /* 不在这个目录 */ }
     }
   }
   return { row, usage, runStatus };
+}
+
+/** @deprecated 第 91 批登记：async 路径改用 getRosterDetailAsync；同步版保留
+ * 兼容（同步 CLI handler handleRoster 仍在用，待切）。 */
+export function getRosterDetail(home: string, id: string): RosterDetail {
+  return rosterDetailCore(home, buildRoster(home, { includeTerminal: true }), id);
+}
+
+/** getRosterDetail 的 async 等价（第 91 批）：任务板走 Async 面。 */
+export async function getRosterDetailAsync(home: string, id: string): Promise<RosterDetail> {
+  return rosterDetailCore(home, await buildRosterAsync(home, { includeTerminal: true }), id);
 }
 
 export function formatRosterDetailText(detail: RosterDetail): string {

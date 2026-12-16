@@ -91,9 +91,9 @@ registerRealtimeVoiceProvider(localRealtimeVoiceProvider);
 
 /** config.json 里配的实时语音服务商名（voice.realtime_provider，默认 "local"）。 */
 export function resolveRealtimeVoiceProviderName(config: Record<string, unknown>): string {
-  const raw = config.voice;
+  const raw = config["voice"];
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const name = typeof o.realtime_provider === "string" ? o.realtime_provider.trim() : "";
+  const name = typeof o["realtime_provider"] === "string" ? o["realtime_provider"].trim() : "";
   return name || "local";
 }
 

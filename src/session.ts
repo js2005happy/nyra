@@ -29,8 +29,8 @@ import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { appendPeerAudit, buildHandoffPackage, handoffPeer, peerConfig, renderHandoffPackage, resolvePeer, type HandoffField, type PeerCallDeps } from "./peer.ts";
-import { isAdmitted, OWNER_IDENTITY } from "./circles.ts";
-import { findFriend, isFriend, loadFriendBook } from "./peerCard.ts";
+import { isAdmitted, isAdmittedAsync, OWNER_IDENTITY } from "./circles.ts";
+import { findFriend, isFriend, loadFriendBook, loadFriendBookAsync, type FriendBook } from "./peerCard.ts";
 import { activateContract, createContract, formatContractReport, getContract, markContractItem, scoreContract, verifyContract, type ContractAttempt, type DeliveryContract } from "./contract.ts";
 import { loadConfig } from "./config.ts";
 import { withFileLock } from "./fileLock.ts";
@@ -219,7 +219,7 @@ export function loadSessionBook(home: string): SessionBook {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-    if (!isPlainObject(parsed) || !Array.isArray(parsed.sessions)) {
+    if (!isPlainObject(parsed) || !Array.isArray(parsed["sessions"])) {
       throw new Error("结构不对（须含 sessions 列表）");
     }
   } catch (err) {
@@ -228,7 +228,7 @@ export function loadSessionBook(home: string): SessionBook {
     throw new SessionError(`${SESSIONS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   // 第 2 批 G-P1-5：老会话没有 pending_joins 字段，读时补空数组（不改写账本）。
-  return { version: 1, sessions: (parsed.sessions as JointSession[]).map((s) => ({ ...s, pending_joins: s.pending_joins ?? [] })) };
+  return { version: 1, sessions: (parsed["sessions"] as JointSession[]).map((s) => ({ ...s, pending_joins: s.pending_joins ?? [] })) };
 }
 
 function saveSessionBookLocked(home: string, book: SessionBook): void {
@@ -238,7 +238,7 @@ function saveSessionBookLocked(home: string, book: SessionBook): void {
   if (existsSync(path)) {
     try {
       const parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
-      if (!isPlainObject(parsed) || !Array.isArray(parsed.sessions)) throw new Error("shape invalid");
+      if (!isPlainObject(parsed) || !Array.isArray(parsed["sessions"])) throw new Error("shape invalid");
     } catch {
       const backup = `${path}.corrupt-${Date.now()}`;
       try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
@@ -352,28 +352,67 @@ export function createSession(home: string, title: string, by?: string): JointSe
   return session;
 }
 
-/** 好友进会的前提（与缺口 34 的准入闸同一口径）：已批准、未拉黑且在
-* 信任圈里；账本读失败一律按“不准入”处理（fail-closed）。 */
-export function checkSessionAdmission(home: string, identity: string): { admitted: boolean; reason: string } {
+/** 好友进会判定核心（第 89 批共用）：文案/fail-closed 口径逐字同旧版。 */
+function sessionAdmissionVerdict(
+  identity: string,
+  friendBook: FriendBook | null,
+  admitted: boolean | null,
+): { admitted: boolean; reason: string } {
   if (identity === OWNER_IDENTITY) return { admitted: true, reason: "机主本人" };
   if (identity === "self") return { admitted: true, reason: "己方 agent" };
-  try {
-    const friendBook = loadFriendBook(home);
-    const entry = findFriend(friendBook, identity);
-    if (!entry) return { admitted: false, reason: `好友账本里没有 ${identity}：先加好友再进会` };
-    if (entry.blocked) return { admitted: false, reason: `${identity} 已拉黑` };
-    if (!isFriend(entry)) return { admitted: false, reason: `${identity} 还不是好友（须先批准对方的请求）` };
-  } catch {
-    return { admitted: false, reason: "好友账本读失败，按不准入处理" };
-  }
-  try {
-    if (!isAdmitted(home, identity)) {
-      return { admitted: false, reason: `${identity} 不在任何信任圈里：先跑 nyra circle invite <圈名> ${identity} 把它引进圈` };
-    }
-  } catch {
-    return { admitted: false, reason: "信任圈账本读失败，按不准入处理" };
+  if (!friendBook) return { admitted: false, reason: "好友账本读失败，按不准入处理" };
+  const entry = findFriend(friendBook, identity);
+  if (!entry) return { admitted: false, reason: `好友账本里没有 ${identity}：先加好友再进会` };
+  if (entry.blocked) return { admitted: false, reason: `${identity} 已拉黑` };
+  if (!isFriend(entry)) return { admitted: false, reason: `${identity} 还不是好友（须先批准对方的请求）` };
+  if (admitted === null) return { admitted: false, reason: "信任圈账本读失败，按不准入处理" };
+  if (!admitted) {
+    return { admitted: false, reason: `${identity} 不在任何信任圈里：先跑 nyra circle invite <圈名> ${identity} 把它引进圈` };
   }
   return { admitted: true, reason: "已批准好友且在信任圈里" };
+}
+
+/** 好友进会的前提（与缺口 34 的准入闸同一口径）：已批准、未拉黑且在
+* 信任圈里；账本读失败一律按“不准入”处理（fail-closed）。
+* 第 89 批登记：同步公开面保留（join/request/approve 同步定义内部
+* 互调）；async 上下文改用 checkSessionAdmissionAsync。 */
+export function checkSessionAdmission(home: string, identity: string): { admitted: boolean; reason: string } {
+  if (identity === OWNER_IDENTITY || identity === "self") return sessionAdmissionVerdict(identity, null, null);
+  let friendBook: FriendBook;
+  try {
+    friendBook = loadFriendBook(home);
+  } catch {
+    return sessionAdmissionVerdict(identity, null, null);
+  }
+  const entry = findFriend(friendBook, identity);
+  if (!entry || entry.blocked || !isFriend(entry)) return sessionAdmissionVerdict(identity, friendBook, null);
+  let admitted: boolean;
+  try {
+    admitted = isAdmitted(home, identity);
+  } catch {
+    return sessionAdmissionVerdict(identity, friendBook, null);
+  }
+  return sessionAdmissionVerdict(identity, friendBook, admitted);
+}
+
+/** checkSessionAdmission 的 async 等价（第 89 批）：好友/信任圈账本走 Async 面，口径同同步版。 */
+export async function checkSessionAdmissionAsync(home: string, identity: string): Promise<{ admitted: boolean; reason: string }> {
+  if (identity === OWNER_IDENTITY || identity === "self") return sessionAdmissionVerdict(identity, null, null);
+  let friendBook: FriendBook;
+  try {
+    friendBook = await loadFriendBookAsync(home);
+  } catch {
+    return sessionAdmissionVerdict(identity, null, null);
+  }
+  const entry = findFriend(friendBook, identity);
+  if (!entry || entry.blocked || !isFriend(entry)) return sessionAdmissionVerdict(identity, friendBook, null);
+  let admitted: boolean;
+  try {
+    admitted = await isAdmittedAsync(home, identity);
+  } catch {
+    return sessionAdmissionVerdict(identity, friendBook, null);
+  }
+  return sessionAdmissionVerdict(identity, friendBook, admitted);
 }
 
 /** 加入联合会话（机主邀好友进会；好友须过准入闸；已在会里直接报错）。 */
@@ -572,7 +611,7 @@ export async function delegateInSession(home: string, opts: {
   if (!isActiveMember(session, opts.from)) throw new SessionError(`${opts.from} 不在会话 ${opts.sessionId} 里，不能委派`);
   if (!isActiveMember(session, opts.to)) throw new SessionError(`${opts.to} 不在会话 ${opts.sessionId} 里，接不到委派`);
   if (opts.to !== OWNER_IDENTITY && opts.to !== "self") {
-    const admission = checkSessionAdmission(home, opts.to);
+    const admission = await checkSessionAdmissionAsync(home, opts.to);
     if (!admission.admitted) throw new SessionError(`${opts.to} 接不到委派：${admission.reason}`);
   }
   // 验收标准落成缺口 29 的交付契约（manual 检查项；委派即确认，直接激活）。

@@ -180,10 +180,10 @@ export function loadOrgBook(home: string): OrgBook {
     try { copyFileSync(path, backup); } catch { /* ignore */ }
     throw new OrgError(`${ORGS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isPlainObject(parsed) || !Array.isArray(parsed.orgs)) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed["orgs"])) {
     throw new OrgError(`${ORGS_FILE} 结构不对（须含 orgs 列表）`);
   }
-  return { version: 1, orgs: parsed.orgs as Org[] };
+  return { version: 1, orgs: parsed["orgs"] as Org[] };
 }
 
 function saveOrgBookLocked(home: string, book: OrgBook): void {

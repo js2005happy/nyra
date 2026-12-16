@@ -36,9 +36,9 @@ export function resolveAuxRouting(config: Record<string, unknown> | null | undef
   const main = clean(mainModel ?? undefined);
   const out: AuxRouting = { ignored: [] };
 
-  const compact = clean(cfg.compact_model);
-  const delegate = clean(cfg.delegate_model);
-  const tool = clean(cfg.tool_model);
+  const compact = clean(cfg["compact_model"]);
+  const delegate = clean(cfg["delegate_model"]);
+  const tool = clean(cfg["tool_model"]);
 
   for (const [key, value] of [["compact_model", compact], ["delegate_model", delegate], ["tool_model", tool]] as const) {
     if (!value) continue;
@@ -83,8 +83,8 @@ export function resolvePlanActRouting(
   const main = clean(mainModel ?? undefined);
   const out: PlanActRouting = { ignored: [] };
 
-  let plan = clean(cfg.plan_model);
-  let act = clean(cfg.act_model);
+  let plan = clean(cfg["plan_model"]);
+  let act = clean(cfg["act_model"]);
 
   // plan 与主模型相同：等于没配。
   if (plan && main && plan === main) {
@@ -172,9 +172,9 @@ export function shouldUseToolModel(
   // 找最后一条 assistant 消息
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m?.role !== "assistant") continue;
-    const hasText = typeof m.content === "string" && m.content.trim().length > 0;
-    const calls = Array.isArray(m.tool_calls) ? m.tool_calls.length : 0;
+    if (m?.["role"] !== "assistant") continue;
+    const hasText = typeof m["content"] === "string" && m["content"].trim().length > 0;
+    const calls = Array.isArray(m["tool_calls"]) ? m["tool_calls"].length : 0;
     // 已经答过用户（有正文）：这轮是新意图，回主模型
     if (hasText) return false;
     // 有工具调用没正文：机械续跑

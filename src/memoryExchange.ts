@@ -370,7 +370,7 @@ export function importChatZip(zipPath: string, home?: string): { conversations: 
   let list: unknown;
   try { list = JSON.parse(conv.data.toString("utf-8")); } catch { throw new ChatZipError("conversations.json 解析失败"); }
   if (!Array.isArray(list)) throw new ChatZipError("conversations.json 格式无效");
-  const h = home ?? process.env.NYRA_HOME ?? join(process.env.HOME ?? "", ".nyra");
+  const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   const archiveDir = join(h, "memory-imports");
   mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
   assertNotSymlink(archiveDir, archiveDir);
@@ -440,7 +440,7 @@ function readHeadBytes(path: string, maxBytes: number): string {
 }
 /** 只读读本地 Codex 记忆。home 是用户家目录（与 Python 版 read_local_agent_memory 的 home 同语义）。 */
 export function readLocalCodex(home?: string): string {
-  const base = home ?? process.env.HOME ?? "";
+  const base = home ?? process.env["HOME"] ?? "";
   const dbPath = join(base, ".codex", "memories_1.sqlite");
   if (!existsSync(dbPath)) throw new LocalMemoryNotFound(`本机没有 Codex 记忆库（${dbPath} 不存在）`);
   let db: DatabaseSync;
@@ -506,7 +506,7 @@ export function readLocalCodex(home?: string): string {
 }
 
 export function readLocalClaude(home?: string): string {
-  const base = home ?? process.env.HOME ?? "";
+  const base = home ?? process.env["HOME"] ?? "";
   const candidates = [
     join(base, ".claude", "CLAUDE.md"),
     join(base, ".claude", "MEMORY.md"),

@@ -32,14 +32,14 @@ export function resolveReasoningOptions(config: Record<string, unknown> | null |
   const cfg = config ?? {};
   const out: ReasoningOptions = { ignored: [] };
 
-  const effortRaw = cfg.reasoning_effort;
+  const effortRaw = cfg["reasoning_effort"];
   if (effortRaw !== undefined) {
     const e = norm(effortRaw);
     if (e && (REASONING_EFFORTS as readonly string[]).includes(e)) out.effort = e as ReasoningEffort;
     else out.ignored.push({ key: "reasoning_effort", value: effortRaw, reason: `只接受 ${REASONING_EFFORTS.join(" / ")}` });
   }
 
-  const verbosityRaw = cfg.verbosity;
+  const verbosityRaw = cfg["verbosity"];
   if (verbosityRaw !== undefined) {
     const v = norm(verbosityRaw);
     if (v && (VERBOSITIES as readonly string[]).includes(v)) out.verbosity = v as Verbosity;
@@ -55,8 +55,8 @@ export function resolveReasoningOptions(config: Record<string, unknown> | null |
  */
 export function toRequestBody(opts: ReasoningOptions): Record<string, unknown> {
   const body: Record<string, unknown> = {};
-  if (opts.effort) body.reasoning_effort = opts.effort;
-  if (opts.verbosity) body.verbosity = opts.verbosity;
+  if (opts.effort) body["reasoning_effort"] = opts.effort;
+  if (opts.verbosity) body["verbosity"] = opts.verbosity;
   return body;
 }
 

@@ -239,14 +239,14 @@ export class HubPhoneBridge implements PhoneBridge, PhoneActionBridge, PhoneRequ
     } catch {
       throw new Error("手机回的动作结果不是 JSON");
     }
-    if (!isRecord(parsed) || typeof parsed.ok !== "boolean" || typeof parsed.summary !== "string") {
+    if (!isRecord(parsed) || typeof parsed["ok"] !== "boolean" || typeof parsed["summary"] !== "string") {
       throw new Error("手机回的动作结果不合法");
     }
     return {
-      ok: parsed.ok,
-      summary: parsed.summary,
-      handover: isRecord(parsed.handover) && typeof parsed.handover.reason === "string"
-        ? parsed.handover as unknown as HandoverRequest
+      ok: parsed["ok"],
+      summary: parsed["summary"],
+      handover: isRecord(parsed["handover"]) && typeof parsed["handover"]["reason"] === "string"
+        ? parsed["handover"] as unknown as HandoverRequest
         : undefined,
     };
   }
@@ -645,7 +645,7 @@ export function handlePhoneSessionFrame(
   try {
     switch (frame.kind as PhoneInitiatedKind) {
       case "pair.confirm": {
-        if (typeof payload.code !== "string" || !verifyPhonePairCode(home, payload.code)) {
+        if (typeof payload["code"] !== "string" || !verifyPhonePairCode(home, payload["code"])) {
           return reply(false, "配对码不对或已过期（5 分钟有效，一次用完）；重跑 nyra phone pair 出新码");
         }
         const state = readPhoneState(home);
@@ -655,20 +655,20 @@ export function handlePhoneSessionFrame(
         }
         // 第 51 批：记下已配对手机的设备名，后续主动帧按它校验发送方。
         writePhoneState(home, { ...advanced, pairedDeviceName: frame.from });
-        const model = typeof payload.model === "string" ? payload.model.slice(0, 100) : "";
+        const model = typeof payload["model"] === "string" ? payload["model"].slice(0, 100) : "";
         recordStandaloneEvent(home, "phone_pair_completed", { device: frame.from, model });
         return reply(true, JSON.stringify({ paired: true }));
       }
       case "handover.done": {
         if (!pairedSenderOk()) return reply(false, "发送方不是已配对的手机，已拒绝");
-        if (typeof payload.handover_id !== "string") return reply(false, "handover.done 里没有 handover_id");
-        writeHandoverDoneSignal(home, payload.handover_id);
+        if (typeof payload["handover_id"] !== "string") return reply(false, "handover.done 里没有 handover_id");
+        writeHandoverDoneSignal(home, payload["handover_id"]);
         return reply(true, JSON.stringify({ done: true }));
       }
       case "service.status": {
         if (!pairedSenderOk()) return reply(false, "发送方不是已配对的手机，已拒绝");
-        const on = payload.accessibility_on === true;
-        const model = typeof payload.model === "string" ? payload.model.slice(0, 100) : undefined;
+        const on = payload["accessibility_on"] === true;
+        const model = typeof payload["model"] === "string" ? payload["model"].slice(0, 100) : undefined;
         const cur = readPhoneState(home);
         if (cur) {
           writePhoneState(home, { ...cur, deviceModel: model ?? cur.deviceModel, lastServiceSeen: new Date().toISOString() });
@@ -722,8 +722,8 @@ export async function waitForPhonePair(
     } catch {
       return { outcome: "timeout" };
     }
-    if (frame.kind !== "pair.confirm" || typeof payload.code !== "string") return { outcome: "timeout" };
-    if (!verifyPhonePairCode(home, payload.code)) {
+    if (frame.kind !== "pair.confirm" || typeof payload["code"] !== "string") return { outcome: "timeout" };
+    if (!verifyPhonePairCode(home, payload["code"])) {
       client.send({
         type: "phone_response", from: opts.device.name, to: frame.from,
         request_id: frame.request_id, ok: false,
@@ -735,7 +735,7 @@ export async function waitForPhonePair(
     if (!advanced) return { outcome: "timeout" };
     // 第 51 批：记下已配对手机的设备名（同 handlePhoneSessionFrame）。
     writePhoneState(home, { ...advanced, pairedDeviceName: frame.from });
-    const model = typeof payload.model === "string" ? payload.model.slice(0, 100) : "";
+    const model = typeof payload["model"] === "string" ? payload["model"].slice(0, 100) : "";
     recordStandaloneEvent(home, "phone_pair_completed", { device: frame.from, model });
     client.send({
       type: "phone_response", from: opts.device.name, to: frame.from,

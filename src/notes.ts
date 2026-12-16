@@ -42,10 +42,10 @@ export function loadNoteLibraries(home: string): NoteLibrary[] {
   const out: NoteLibrary[] = [];
   for (const item of libs) {
     const rec = item as Record<string, unknown>;
-    if (typeof rec.name !== "string" || !rec.name.trim() || typeof rec.path !== "string" || !rec.path.trim()) {
+    if (typeof rec["name"] !== "string" || !rec["name"].trim() || typeof rec["path"] !== "string" || !rec["path"].trim()) {
       throw new Error(`笔记库注册表里有坏条目：${path}（每条须有 name 与 path）`);
     }
-    out.push({ name: rec.name.trim(), path: rec.path.trim(), added_at: typeof rec.added_at === "string" ? rec.added_at : "" });
+    out.push({ name: rec["name"].trim(), path: rec["path"].trim(), added_at: typeof rec["added_at"] === "string" ? rec["added_at"] : "" });
   }
   return out;
 }

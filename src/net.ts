@@ -163,7 +163,7 @@ function parseAndCheckHost(url: string, opts?: AssertPublicUrlOpts): { parsed: U
   if (isMetadataHostOrIp(host)) {
     throw new Error(`已拦截云元数据/链路本地地址：${url}`);
   }
-  const allowPrivate = opts?.allowPrivate === true || process.env.NYRA_ALLOW_PRIVATE_URLS === "1";
+  const allowPrivate = opts?.allowPrivate === true || process.env["NYRA_ALLOW_PRIVATE_URLS"] === "1";
   if (!allowPrivate && isPrivateOrReservedHost(host)) {
     throw new Error(`已拦截内网/保留地址：${url}（本地开发可设 NYRA_ALLOW_PRIVATE_URLS=1 放行）`);
   }
@@ -343,7 +343,7 @@ export async function fetchPublic(url: string, init: RequestInit = {}, opts: Fet
       // 外部域名，先解析只会报一个误导性的解析失败。
       const { parsed, allowPrivate } = parseAndCheckHost(current, hopOpts);
       const proxyVar = proxyEnvFor(parsed);
-      if (proxyVar && process.env.NYRA_ALLOW_PROXY_UNPINNED !== "1") {
+      if (proxyVar && process.env["NYRA_ALLOW_PROXY_UNPINNED"] !== "1") {
         throw new Error(proxyUnpinnedBlockedMessage(current, proxyVar));
       }
       if (proxyVar) {

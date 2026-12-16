@@ -514,14 +514,14 @@ export function loadPolicy(home: string): LoadedPolicy {
   }
   const rec = raw as Record<string, unknown>;
   const rules: PolicyRule[] = [];
-  if (Array.isArray(rec.rules)) {
+  if (Array.isArray(rec["rules"])) {
     // 第 56 批：规则数封顶。超限时按 deny > ask > allow 占名额
     // （allow 洪泛不能挤掉 deny），只解析入选行，丢弃进 warnings。
     const maxRules = limitFromEnv("POLICY_RULES", 200, 10, 100_000);
-    let rows: unknown[] = rec.rules;
+    let rows: unknown[] = rec["rules"];
     if (rows.length > maxRules) {
       const prio = (r: unknown): number => {
-        const a = r && typeof r === "object" ? (r as Record<string, unknown>).action : null;
+        const a = r && typeof r === "object" ? (r as Record<string, unknown>)["action"] : null;
         return a === "deny" ? 0 : a === "ask" ? 1 : a === "allow" ? 2 : 3;
       };
       const picked = rows.map((r, i) => ({ r, i })).sort((x, y) => prio(x.r) - prio(y.r) || x.i - y.i).slice(0, maxRules);
@@ -531,28 +531,28 @@ export function loadPolicy(home: string): LoadedPolicy {
     for (const r of rows) {
       if (!r || typeof r !== "object") { warnings.push("跳过一条格式不对的规则"); continue; }
       const row = r as Record<string, unknown>;
-      if (typeof row.id !== "string" || typeof row.when !== "string"
-        || (row.action !== "allow" && row.action !== "ask" && row.action !== "deny")) {
+      if (typeof row["id"] !== "string" || typeof row["when"] !== "string"
+        || (row["action"] !== "allow" && row["action"] !== "ask" && row["action"] !== "deny")) {
         warnings.push("跳过一条字段不全的规则");
         continue;
       }
-      const parsed = parsePolicyExpression(row.when);
+      const parsed = parsePolicyExpression(row["when"]);
       if (typeof parsed === "string") {
-        warnings.push(`规则 ${row.id} 表达式无效（${parsed}），已跳过`);
+        warnings.push(`规则 ${row["id"]} 表达式无效（${parsed}），已跳过`);
         continue;
       }
       rules.push({
-        id: row.id,
-        action: row.action,
-        when: row.when,
-        description: typeof row.description === "string" ? row.description : "",
-        enabled: row.enabled !== false,
-        created_at: typeof row.created_at === "string" ? row.created_at : "",
+        id: row["id"],
+        action: row["action"],
+        when: row["when"],
+        description: typeof row["description"] === "string" ? row["description"] : "",
+        enabled: row["enabled"] !== false,
+        created_at: typeof row["created_at"] === "string" ? row["created_at"] : "",
       });
     }
   }
   return {
-    store: { version: 1, dry_run: rec.dry_run === true, rules },
+    store: { version: 1, dry_run: rec["dry_run"] === true, rules },
     corrupt: false,
     warnings,
   };

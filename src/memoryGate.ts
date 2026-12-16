@@ -316,14 +316,14 @@ function rejectionsPath(home?: string): string {
 function isValidRevision(raw: unknown): raw is MemoryGateRevision {
   if (!raw || typeof raw !== "object") return false;
   const r = raw as Record<string, unknown>;
-  if (typeof r.id !== "string" || !/^memg_[0-9a-f]{12}$/.test(r.id)) return false;
-  if (r.scope !== "user" && r.scope !== "project" && r.scope !== "org") return false;
+  if (typeof r["id"] !== "string" || !/^memg_[0-9a-f]{12}$/.test(r["id"])) return false;
+  if (r["scope"] !== "user" && r["scope"] !== "project" && r["scope"] !== "org") return false;
   // 老账本行没有 orgId（undefined 当 null）；有的话须是字符串。
-  if (r.orgId !== undefined && r.orgId !== null && typeof r.orgId !== "string") return false;
-  if (typeof r.subject !== "string" || typeof r.content !== "string") return false;
-  if (!Array.isArray(r.sourceRefs) || !Array.isArray(r.evidenceQuotes)) return false;
-  if (r.status !== "confirmed" && r.status !== "proposed" && r.status !== "deleted") return false;
-  if (typeof r.revision !== "number" || r.revision < 1) return false;
+  if (r["orgId"] !== undefined && r["orgId"] !== null && typeof r["orgId"] !== "string") return false;
+  if (typeof r["subject"] !== "string" || typeof r["content"] !== "string") return false;
+  if (!Array.isArray(r["sourceRefs"]) || !Array.isArray(r["evidenceQuotes"])) return false;
+  if (r["status"] !== "confirmed" && r["status"] !== "proposed" && r["status"] !== "deleted") return false;
+  if (typeof r["revision"] !== "number" || r["revision"] < 1) return false;
   return true;
 }
 
@@ -689,16 +689,16 @@ export function listGateRejections(home?: string, limit = 10): MemoryGateRejecti
       const raw = JSON.parse(line) as unknown;
       if (!raw || typeof raw !== "object") continue;
       const r = raw as Record<string, unknown>;
-      if (typeof r.at !== "string" || typeof r.action !== "string" || typeof r.reason !== "string") continue;
+      if (typeof r["at"] !== "string" || typeof r["action"] !== "string" || typeof r["reason"] !== "string") continue;
       out.push({
         index,
         row: {
-          at: r.at,
-          action: r.action,
-          reason: r.reason,
-          detail: typeof r.detail === "string" ? r.detail : "",
-          subject: typeof r.subject === "string" ? r.subject : null,
-          scope: typeof r.scope === "string" ? r.scope : null,
+          at: r["at"],
+          action: r["action"],
+          reason: r["reason"],
+          detail: typeof r["detail"] === "string" ? r["detail"] : "",
+          subject: typeof r["subject"] === "string" ? r["subject"] : null,
+          scope: typeof r["scope"] === "string" ? r["scope"] : null,
         },
       });
     } catch { /* 坏行跳过 */ }

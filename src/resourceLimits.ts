@@ -11,6 +11,10 @@
 //    机主显式决策，不由轮转顺手做）。
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync } from "node:fs";
+import {
+  access as accessAsync, appendFile as appendFileAsync, readFile as readFileAsync,
+  readdir as readdirAsync, rename as renameAsync, stat as statAsync,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -276,6 +280,79 @@ export function appendLedgerLine(path: string, line: string): void {
   appendFileSync(path, line.endsWith("\n") ? line : line + "\n", { encoding: "utf-8", mode: 0o600 });
 }
 
+async function ledgerSegmentPathsAsync(path: string): Promise<{ archived: string[]; current: string }> {
+  const dir = dirname(path);
+  const base = basename(path);
+  let names: string[] = [];
+  try {
+    names = await readdirAsync(dir);
+  } catch {
+    names = [];
+  }
+  const archived = names
+    .map((n) => ({ n, seq: segmentSeq(n, base) }))
+    .filter((x): x is { n: string; seq: number } => x.seq !== null)
+    .sort((a, b) => a.seq - b.seq)
+    .map((x) => join(dir, x.n));
+  return { archived, current: path };
+}
+
+async function pathExistsAsync(path: string): Promise<boolean> {
+  try {
+    await accessAsync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * rotateLedgerIfNeeded 的 async 等价（第 89 批）：阈值/seq 探测/清单
+ * 哈希链口径逐字同同步版，IO 走 fs/promises 不阻塞事件循环。
+ */
+export async function rotateLedgerIfNeededAsync(path: string, maxBytes = ledgerSegmentMaxBytes()): Promise<boolean> {
+  let size: number;
+  try {
+    size = (await statAsync(path)).size;
+  } catch {
+    return false;
+  }
+  if (size < maxBytes) return false;
+  const dir = dirname(path);
+  const base = basename(path);
+  const { archived } = await ledgerSegmentPathsAsync(path);
+  let seq = archived.length === 0 ? 1 : (segmentSeq(basename(archived[archived.length - 1]!), base) ?? archived.length) + 1;
+  let segmentPath = join(dir, `${base}.${String(seq).padStart(6, "0")}`);
+  for (let attempt = 0; attempt < 8 && (await pathExistsAsync(segmentPath)); attempt++) {
+    seq += 1;
+    segmentPath = join(dir, `${base}.${String(seq).padStart(6, "0")}`);
+  }
+  if (await pathExistsAsync(segmentPath)) return false;
+  await renameAsync(path, segmentPath);
+  const manifestPath = `${path}.manifest.jsonl`;
+  let prevManifestSha256: string | null = null;
+  try {
+    const prev = (await readFileAsync(manifestPath, "utf-8")).trimEnd().split("\n").filter(Boolean);
+    const last = prev[prev.length - 1];
+    if (last) prevManifestSha256 = createHash("sha256").update(last).digest("hex");
+  } catch { /* 首段无清单 */ }
+  const info: LedgerSegmentInfo = {
+    segment: basename(segmentPath),
+    bytes: (await statAsync(segmentPath)).size,
+    sha256: createHash("sha256").update(await readFileAsync(segmentPath)).digest("hex"),
+    rotatedAt: new Date().toISOString(),
+    prevManifestSha256,
+  };
+  await appendFileAsync(manifestPath, JSON.stringify(info) + "\n", { mode: 0o600 });
+  return true;
+}
+
+/** appendLedgerLine 的 async 等价（第 89 批）：轮转+追加口径同同步版。 */
+export async function appendLedgerLineAsync(path: string, line: string): Promise<void> {
+  await rotateLedgerIfNeededAsync(path);
+  await appendFileAsync(path, line.endsWith("\n") ? line : line + "\n", { encoding: "utf-8", mode: 0o600 });
+}
+
 /**
  * 读账本全部行（归档段按序 + 当前段）。给必须看全历史的读者
  * （用量记账、审计导出）用；只看近期的读者继续只读当前段。
@@ -393,7 +470,7 @@ export interface DiskWatermark {
  * 不钳就是永远拒绝；机主显式设 env 则按设置值精确执行、不钳。
  */
 export function checkDiskWatermark(home: string, freeBytes?: number | null): DiskWatermark {
-  const raw = process.env.NYRA_LIMIT_DISK_FREE_MIN_MB;
+  const raw = process.env["NYRA_LIMIT_DISK_FREE_MIN_MB"];
   const explicit = raw !== undefined && /^-?\d+$/.test(raw.trim());
   let minMb = limitFromEnv("DISK_FREE_MIN_MB", 512, 0, 1_000_000);
   const free = diskFreeBytes(home, freeBytes);

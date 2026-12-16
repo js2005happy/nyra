@@ -18,6 +18,10 @@ import {
   writeSync,
   fsyncSync,
 } from "node:fs";
+import {
+  chmod as chmodAsync, lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync, rm as rmAsync,
+} from "node:fs/promises";
 import { hostname} from "node:os";
 import { join, resolve, dirname, sep, basename } from "node:path";
 import { enforcedOnly } from "./enforcedConfig.ts";
@@ -955,25 +959,61 @@ return (
 
 const VERIFY_LINE_RE = /^[ \t]*verify:[ \t]*(.+?)\s*$/;
 
-export function resolveVerifyOrigin(
+/** verify 来源的纯判定核（第 91 批同步/async 共用）：cli > config（含 enforced）。 */
+function verifyOriginFromCliConfig(
 cliValue?: string | null,
 config?: Record<string, unknown> | null,
-workdir?: string | null,
-): [string | null, string | null] {
+): [string | null, string | null] | null {
 if (typeof cliValue === "string" && cliValue.trim()) return [cliValue.trim(), "cli"];
 if (config && typeof config === "object") {
 // config.enforced 优先：锁了校验命令就不能靠改 config.json 换掉它。
 const value = enforcedOnly(config, "verify_command") ?? config["verify_command"];
 if (typeof value === "string" && value.trim()) return [value.trim(), "config"];
 }
-if (workdir) {
-const path = join(workdir, "AGENTS.md");
-let body = "";
-try { body = readFileSync(path, "utf-8");} catch { body = "";}
+return null;
+}
+
+/** AGENTS.md 正文里找 verify: 行（第 91 批同步/async 共用）。 */
+function verifyOriginFromAgentsBody(body: string): [string | null, string | null] {
 for (const line of body.split("\n")) {
 const m = VERIFY_LINE_RE.exec(line);
 if (m && m[1]!.trim()) return [m[1]!.trim(), AGENTS_VERIFY_SOURCE];
 }
+return [null, null];
+}
+
+/**
+ * @deprecated 第 91 批登记：async 路径改用 resolveVerifyOriginAsync；同步版保留兼容。
+ */
+export function resolveVerifyOrigin(
+cliValue?: string | null,
+config?: Record<string, unknown> | null,
+workdir?: string | null,
+): [string | null, string | null] {
+const hit = verifyOriginFromCliConfig(cliValue, config);
+if (hit) return hit;
+if (workdir) {
+const path = join(workdir, "AGENTS.md");
+let body = "";
+try { body = readFileSync(path, "utf-8");} catch { body = "";}
+return verifyOriginFromAgentsBody(body);
+}
+return [null, null];
+}
+
+/** resolveVerifyOrigin 的 async 等价（第 91 批）：AGENTS.md 走异步读，判定核共用。 */
+export async function resolveVerifyOriginAsync(
+cliValue?: string | null,
+config?: Record<string, unknown> | null,
+workdir?: string | null,
+): Promise<[string | null, string | null]> {
+const hit = verifyOriginFromCliConfig(cliValue, config);
+if (hit) return hit;
+if (workdir) {
+const path = join(workdir, "AGENTS.md");
+let body = "";
+try { body = await readFileAsync(path, "utf-8");} catch { body = "";}
+return verifyOriginFromAgentsBody(body);
 }
 return [null, null];
 }
@@ -1371,6 +1411,10 @@ function privateChmod(path: string, mode: number): void {
 try { chmodSync(path, mode);} catch { if (process.platform!== "win32") throw new Error(`无法设置权限：${path}`);}
 }
 
+async function privateChmodAsync(path: string, mode: number): Promise<void> {
+try { await chmodAsync(path, mode);} catch { if (process.platform!== "win32") throw new Error(`无法设置权限：${path}`);}
+}
+
 export class RunStore {
 baseDir: string;
 
@@ -1550,6 +1594,7 @@ return 0;
 }
 }
 
+/** @deprecated 第 91 批登记：async 路径改用 listAsync；同步版保留兼容。 */
 list(): RunState[] {
 if (!existsSync(this.baseDir)) return [];
 const states: RunState[] = [];
@@ -1586,7 +1631,8 @@ this.appendEvent(runId, "status", { from: old, to: status});
 return state;
 }
 
-appendEvent(runId: string, type: string, fields: Record<string, unknown> = {}): void {
+/** 事件组装核心（第 89 批共用）：字段白名单/类型/脱敏口径逐字同旧版。 */
+private buildEvent(type: string, fields: Record<string, unknown>): Record<string, unknown> {
 if (!(type in EVENT_FIELDS)) throw new Error("运行事件无效");
 const event: Record<string, unknown> = { at: nowIso(), type};
 for (const key of EVENT_FIELDS[type]!) {
@@ -1603,6 +1649,11 @@ throw new Error("运行事件字段无效");
 event[key] = typeof value === "string" && key !== "args_hash" && key !== "digest" && key !== "trace_id" && key !== "span_id" ? redact(value) : value;
 }
 }
+return event;
+}
+
+appendEvent(runId: string, type: string, fields: Record<string, unknown> = {}): void {
+const event = this.buildEvent(type, fields);
 const path = this.filePath(runId, "events.jsonl");
 const fd = openSync(path, "a", 0o600);
 try {
@@ -1659,10 +1710,166 @@ return "interrupted";
 return state.status;
 }
 
+/** @deprecated 第 91 批登记：async 路径改用 markStaleAsync；同步版保留兼容。 */
 markStale(runId: string): RunState {
 const state = this.load(runId);
 const status = this.effectiveStatus(state);
 return status!== state.status? this.setStatus(runId, status): state;
+}
+
+// 第 89 批：RunStore async 双生（circles/电脑账本 async 双生依赖面）。
+// 目录安全校验/状态校验/事件组装与同步版共用核心，文案与 fail-closed
+// 口径逐字一致；scheduleCoalescedFsync 只是登记合并刷盘定时器、无同步
+// IO，仍同步小段调用。
+
+private async directoryAsync(runId: string): Promise<string> {
+if (typeof runId!== "string" ||!RUN_ID_RE.test(runId)) throw new Error("运行 ID 无效");
+const directory = join(this.baseDir, runId);
+try { if ((await lstatAsync(this.baseDir)).isSymbolicLink()) throw new Error("运行目录不安全"); }
+catch (err) { if (err instanceof Error && err.message === "运行目录不安全") throw err; }
+try { if ((await lstatAsync(directory)).isSymbolicLink()) throw new Error("运行目录不安全"); }
+catch (err) { if (err instanceof Error && err.message === "运行目录不安全") throw err; }
+if (dirname(resolve(directory)) !== resolve(this.baseDir)) {
+throw new Error("运行目录不安全");
+}
+return directory;
+}
+
+private async filePathAsync(runId: string, name: string): Promise<string> {
+const path = join(await this.directoryAsync(runId), name);
+try { if ((await lstatAsync(path)).isSymbolicLink()) throw new Error("运行文件不能是符号链接"); }
+catch (err) { if (err instanceof Error && err.message === "运行文件不能是符号链接") throw err; }
+return path;
+}
+
+private async writeAsync(state: RunState): Promise<void> {
+const runId = state.run_id;
+this.validate(state as unknown as Record<string, unknown>, runId);
+const path = await this.filePathAsync(runId, "state.json");
+await mkdirAsync(join(path, ".."), { recursive: true});
+const tmp = join(join(path, ".."), `.state-${process.pid}-${randomBytes(4).toString("hex")}`);
+try {
+const fh = await openAsync(tmp, "w", 0o600);
+try {
+await fh.writeFile(JSON.stringify(state), "utf-8");
+await fh.sync();
+} finally {
+await fh.close();
+}
+await privateChmodAsync(tmp, 0o600);
+await this.filePathAsync(runId, "state.json");
+await renameAsync(tmp, path);
+} finally {
+try { await rmAsync(tmp, { force: true});} catch { /* ignore */}
+}
+}
+
+/** create 的 async 等价（第 89 批）：口径同同步版。 */
+async createAsync(task: string, sessionId: string, workdir: string, mode: string, maxTurns: number, status = "running", verifyCmd?: string | null, extra?: { unattended?: boolean; initiator?: string }): Promise<RunState> {
+if (!RUN_STATUSES.has(status)) throw new Error("运行状态无效");
+try { if ((await lstatAsync(this.baseDir)).isSymbolicLink()) throw new Error("运行目录不安全"); }
+catch (err) { if (err instanceof Error && err.message === "运行目录不安全") throw err; }
+await mkdirAsync(this.baseDir, { recursive: true, mode: 0o700});
+await privateChmodAsync(this.baseDir, 0o700);
+let runId: string;
+let directory: string;
+for (;;) {
+const d = new Date();
+const pad = (n: number) => String(n).padStart(2, "0");
+runId = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${randomBytes(3).toString("hex")}`;
+directory = await this.directoryAsync(runId);
+try {
+await mkdirAsync(directory, 0o700);
+break;
+} catch (err: unknown) {
+if ((err as NodeJS.ErrnoException)?.code === "EEXIST") continue;
+throw err;
+}
+}
+await privateChmodAsync(directory!, 0o700);
+const state: RunState = {
+schema_version: 1, run_id: runId!, session_id: sessionId,
+task: redact(task)?? "", workdir: String(workdir), mode, status,
+unattended: extra?.unattended ?? false,
+initiator: extra?.initiator ?? "person",
+turn: 0, max_turns: maxTurns, created_at: nowIso(), updated_at: nowIso(),
+verify_cmd: verifyCmd?? null, verify_result: null, changed_files: [], file_hashes: {}, usage_summary: null, error: null,
+contract_id: null, contract_hash: null, contract_verdict: null, contract_passed: null, contract_total: null,
+pid: process.pid, host: hostname(),
+};
+await this.writeAsync(state);
+await this.appendEventAsync(runId!, "run_started", { initiator: state.initiator });
+return state;
+}
+
+/** load 的 async 等价（第 89 批）。 */
+async loadAsync(runId: string): Promise<RunState> {
+const raw = await readFileAsync(await this.filePathAsync(runId, "state.json"), "utf-8");
+return this.validate(JSON.parse(raw) as Record<string, unknown>, runId);
+}
+
+/** update 的 async 等价（第 89 批）：可写字段校验口径同同步版。 */
+async updateAsync(runId: string, fields: Record<string, unknown>): Promise<RunState> {
+const state = await this.loadAsync(runId);
+const mutable = new Set([...Object.keys(state), "pending_approval", "contract_id", "contract_hash", "contract_verdict", "contract_passed", "contract_total"]);
+for (const k of ["schema_version", "run_id", "created_at", "updated_at"]) mutable.delete(k);
+for (const k of Object.keys(fields)) {
+if (!mutable.has(k)) throw new Error("未知或不可修改的运行字段");
+}
+const next = {...state};
+for (const [k, v] of Object.entries(fields)) {
+if (k === "task" || k === "error") (next as Record<string, unknown>)[k] = v === null ? null : redact(v);
+else (next as Record<string, unknown>)[k] = v;
+}
+next.updated_at = nowIso();
+await this.writeAsync(next as RunState);
+return next as RunState;
+}
+
+/** setStatus 的 async 等价（第 89 批）。 */
+async setStatusAsync(runId: string, status: string, fields: Record<string, unknown> = {}): Promise<RunState> {
+if (!RUN_STATUSES.has(status)) throw new Error("运行状态无效");
+const old = (await this.loadAsync(runId)).status;
+const state = await this.updateAsync(runId, { status,...fields});
+await this.appendEventAsync(runId, "status", { from: old, to: status});
+return state;
+}
+
+/** appendEvent 的 async 等价（第 89 批）：合并 fsync 登记口径同同步版。 */
+async appendEventAsync(runId: string, type: string, fields: Record<string, unknown> = {}): Promise<void> {
+const event = this.buildEvent(type, fields);
+const path = await this.filePathAsync(runId, "events.jsonl");
+const fh = await openAsync(path, "a", 0o600);
+try {
+await privateChmodAsync(path, 0o600);
+await fh.appendFile(JSON.stringify(event) + "\n", "utf-8");
+} finally {
+await fh.close();
+}
+scheduleCoalescedFsync(path);
+}
+
+/** list 的 async 等价（第 91 批）：目录不存在回空、损坏记录照样抛、排序同同步版。 */
+async listAsync(): Promise<RunState[]> {
+let names: string[];
+try {
+names = await readdirAsync(this.baseDir);
+} catch (err) {
+if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+throw err;
+}
+const states: RunState[] = [];
+for (const name of names) {
+if (RUN_ID_RE.test(name)) states.push(await this.loadAsync(name));
+}
+return states.sort((a, b) => (a.created_at < b.created_at? 1: -1));
+}
+
+/** markStale 的 async 等价（第 91 批）：effectiveStatus 判定核共用。 */
+async markStaleAsync(runId: string): Promise<RunState> {
+const state = await this.loadAsync(runId);
+const status = this.effectiveStatus(state);
+return status!== state.status? this.setStatusAsync(runId, status): state;
 }
 }
 

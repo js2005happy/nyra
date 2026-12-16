@@ -86,39 +86,39 @@ export function selectRecalledRuns(runs: readonly RunState[], task: string, opts
 
   for (const r of runs) {
     const rec = r as unknown as Record<string, unknown>;
-    const id = str(rec.run_id);
+    const id = str(rec["run_id"]);
     if (!id || id === opts.excludeRunId) continue;
-    const status = str(rec.status);
+    const status = str(rec["status"]);
     if (!RECALLABLE.has(status)) continue;
-    const recWorkdir = str(rec.workdir);
+    const recWorkdir = str(rec["workdir"]);
     const crossDir = Boolean(workdir && recWorkdir && recWorkdir !== workdir);
     // 跨目录：默认排除；开启弱复用时分数打折（假设跨项目的经验只部分可迁移）。
     if (crossDir && !opts.allowCrossDir) continue;
-    const pastTask = str(rec.task);
+    const pastTask = str(rec["task"]);
     const rawScore = taskSimilarity(task, pastTask);
     const score = crossDir ? rawScore * CROSS_DIR_SCORE_FACTOR : rawScore;
     if (score < threshold) continue;
     // 新鲜度：太老的历史当不了"上次结论"——代码早就变了，沿用会误导。
     const maxAge = opts.maxAgeDays ?? 30;
     if (maxAge > 0) {
-      const created = Date.parse(str(rec.created_at));
+      const created = Date.parse(str(rec["created_at"]));
       const now = opts.now ?? Date.now();
       if (Number.isFinite(created) && Number.isFinite(now) && now - created > maxAge * 24 * 60 * 60 * 1000) continue;
     }
-    const vr = (rec.verify_result ?? {}) as Record<string, unknown>;
+    const vr = (rec["verify_result"] ?? {}) as Record<string, unknown>;
     out.push({
       run_id: id,
       task: pastTask,
       status,
       score,
-      changed_files: Array.isArray(rec.changed_files) ? (rec.changed_files as string[]).slice(0, 8) : [],
-      verify_cmd: typeof rec.verify_cmd === "string" ? rec.verify_cmd : null,
-      verify_exit: typeof vr.exit_code === "number" ? (vr.exit_code as number) : null,
-      created_at: str(rec.created_at),
+      changed_files: Array.isArray(rec["changed_files"]) ? (rec["changed_files"] as string[]).slice(0, 8) : [],
+      verify_cmd: typeof rec["verify_cmd"] === "string" ? rec["verify_cmd"] : null,
+      verify_exit: typeof vr["exit_code"] === "number" ? (vr["exit_code"] as number) : null,
+      created_at: str(rec["created_at"]),
       workdir: recWorkdir,
       crossDir,
-      ageDays: Number.isFinite(Date.parse(str(rec.created_at)))
-        ? Math.max(0, Math.floor(((opts.now ?? Date.now()) - Date.parse(str(rec.created_at))) / 86_400_000))
+      ageDays: Number.isFinite(Date.parse(str(rec["created_at"])))
+        ? Math.max(0, Math.floor(((opts.now ?? Date.now()) - Date.parse(str(rec["created_at"]))) / 86_400_000))
         : 0,
     });
   }
