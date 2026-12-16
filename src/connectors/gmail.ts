@@ -269,14 +269,14 @@ export const newAuthState = oauthNewAuthState;
 export function parseTokens(data: unknown): GmailTokens {
   if (!data || typeof data !== "object") throw new GmailError("token 端点返回了无法识别的内容");
   const d = data as Record<string, unknown>;
-  if (typeof d.access_token !== "string" || !d.access_token) throw new GmailError("token 端点没有返回 access_token");
-  if (typeof d.refresh_token !== "string" || !d.refresh_token) throw new GmailError("token 端点没有返回 refresh_token（请确认授权时选了 offline 访问）");
-  if (typeof d.expires_in !== "number" || d.expires_in <= 0) throw new GmailError("token 端点没有返回有效的 expires_in");
+  if (typeof d["access_token"] !== "string" || !d["access_token"]) throw new GmailError("token 端点没有返回 access_token");
+  if (typeof d["refresh_token"] !== "string" || !d["refresh_token"]) throw new GmailError("token 端点没有返回 refresh_token（请确认授权时选了 offline 访问）");
+  if (typeof d["expires_in"] !== "number" || d["expires_in"] <= 0) throw new GmailError("token 端点没有返回有效的 expires_in");
   return {
-    access_token: d.access_token,
-    refresh_token: d.refresh_token,
-    expires_at: Date.now() + d.expires_in * 1000,
-    ...(typeof d.scope === "string" && d.scope ? { scope: d.scope } : {}),
+    access_token: d["access_token"],
+    refresh_token: d["refresh_token"],
+    expires_at: Date.now() + d["expires_in"] * 1000,
+    ...(typeof d["scope"] === "string" && d["scope"] ? { scope: d["scope"] } : {}),
   };
 }
 
@@ -330,16 +330,16 @@ export async function refreshAccessToken(opts: {
   }
   if (!data || typeof data !== "object") throw new GmailAuthError("刷新 token 失败：token 端点返回了无法识别的内容");
   const d = data as Record<string, unknown>;
-  if (typeof d.access_token !== "string" || !d.access_token) {
+  if (typeof d["access_token"] !== "string" || !d["access_token"]) {
     throw new GmailAuthError("刷新 token 失败：没有返回新的 access_token（refresh token 可能已被撤销，请重新运行 nyra gmail auth）");
   }
-  if (typeof d.expires_in !== "number" || d.expires_in <= 0) throw new GmailAuthError("刷新 token 失败：没有返回有效的 expires_in");
+  if (typeof d["expires_in"] !== "number" || d["expires_in"] <= 0) throw new GmailAuthError("刷新 token 失败：没有返回有效的 expires_in");
   return {
-    access_token: d.access_token,
+    access_token: d["access_token"],
     // 刷新时 Google 通常不返回新的 refresh_token：旧的继续用。
-    refresh_token: typeof d.refresh_token === "string" && d.refresh_token ? d.refresh_token : opts.refreshToken,
-    expires_at: Date.now() + d.expires_in * 1000,
-    ...(typeof d.scope === "string" && d.scope ? { scope: d.scope } : {}),
+    refresh_token: typeof d["refresh_token"] === "string" && d["refresh_token"] ? d["refresh_token"] : opts.refreshToken,
+    expires_at: Date.now() + d["expires_in"] * 1000,
+    ...(typeof d["scope"] === "string" && d["scope"] ? { scope: d["scope"] } : {}),
   };
 }
 
@@ -372,21 +372,21 @@ function collectBodies(part: GmailPart, out: { text?: string; html?: string }): 
 function parseMessage(data: unknown): GmailMessage {
   if (!data || typeof data !== "object") throw new GmailError("Gmail 返回了无法识别的邮件内容");
   const d = data as Record<string, unknown>;
-  if (typeof d.id !== "string" || !d.id) throw new GmailError("Gmail 返回的邮件没有 id");
-  const payload = (d.payload ?? {}) as { headers?: Array<{ name?: string; value?: string }>; body?: { data?: string }; parts?: GmailPart[] };
+  if (typeof d["id"] !== "string" || !d["id"]) throw new GmailError("Gmail 返回的邮件没有 id");
+  const payload = (d["payload"] ?? {}) as { headers?: Array<{ name?: string; value?: string }>; body?: { data?: string }; parts?: GmailPart[] };
   const headers = Array.isArray(payload.headers) ? payload.headers : [];
   const bodies: { text?: string; html?: string } = {};
   collectBodies(payload as GmailPart, bodies);
   if (bodies.text === undefined && bodies.html !== undefined) bodies.text = stripTags(bodies.html);
   return {
-    id: d.id,
-    threadId: typeof d.threadId === "string" ? d.threadId : "",
+    id: d["id"],
+    threadId: typeof d["threadId"] === "string" ? d["threadId"] : "",
     from: headerValue(headers, "From"),
     to: headerValue(headers, "To"),
     subject: headerValue(headers, "Subject"),
     date: headerValue(headers, "Date"),
-    snippet: typeof d.snippet === "string" ? d.snippet : "",
-    labels: Array.isArray(d.labelIds) ? (d.labelIds as unknown[]).filter((x): x is string => typeof x === "string") : [],
+    snippet: typeof d["snippet"] === "string" ? d["snippet"] : "",
+    labels: Array.isArray(d["labelIds"]) ? (d["labelIds"] as unknown[]).filter((x): x is string => typeof x === "string") : [],
     bodyText: bodies.text ?? "",
     ...(bodies.html !== undefined ? { bodyHtml: bodies.html } : {}),
   };
@@ -395,13 +395,13 @@ function parseMessage(data: unknown): GmailMessage {
 function parseMessageList(data: unknown): { messages: Array<{ id: string; threadId: string }>; nextPageToken?: string } {
   if (!data || typeof data !== "object") throw new GmailError("Gmail 返回了无法识别的邮件列表");
   const d = data as Record<string, unknown>;
-  const list = Array.isArray(d.messages) ? d.messages : [];
+  const list = Array.isArray(d["messages"]) ? d["messages"] : [];
   const messages = list
-    .filter((m): m is Record<string, unknown> => !!m && typeof m === "object" && typeof (m as Record<string, unknown>).id === "string")
-    .map((m) => ({ id: m.id as string, threadId: typeof m.threadId === "string" ? m.threadId : "" }));
+    .filter((m): m is Record<string, unknown> => !!m && typeof m === "object" && typeof (m as Record<string, unknown>)["id"] === "string")
+    .map((m) => ({ id: m["id"] as string, threadId: typeof m["threadId"] === "string" ? m["threadId"] : "" }));
   return {
     messages,
-    ...(typeof d.nextPageToken === "string" && d.nextPageToken ? { nextPageToken: d.nextPageToken } : {}),
+    ...(typeof d["nextPageToken"] === "string" && d["nextPageToken"] ? { nextPageToken: d["nextPageToken"] } : {}),
   };
 }
 
@@ -550,14 +550,14 @@ export class GmailApiTransport implements GmailTransport {
 
   async send(opts: GmailSendOptions): Promise<{ id: string; threadId: string }> {
     const body: Record<string, unknown> = { raw: buildRawMessage(opts) };
-    if (opts.threadId) body.threadId = opts.threadId;
+    if (opts.threadId) body["threadId"] = opts.threadId;
     const data = await this.request("/users/me/messages/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }) as Record<string, unknown>;
-    if (typeof data.id !== "string" || !data.id) throw new GmailError("Gmail 发送后没有返回邮件 id");
-    return { id: data.id, threadId: typeof data.threadId === "string" ? data.threadId : "" };
+    if (typeof data["id"] !== "string" || !data["id"]) throw new GmailError("Gmail 发送后没有返回邮件 id");
+    return { id: data["id"], threadId: typeof data["threadId"] === "string" ? data["threadId"] : "" };
   }
 
   async createDraft(opts: GmailSendOptions): Promise<{ id: string }> {
@@ -566,24 +566,24 @@ export class GmailApiTransport implements GmailTransport {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: { raw: buildRawMessage(opts), ...(opts.threadId ? { threadId: opts.threadId } : {}) } }),
     }) as Record<string, unknown>;
-    const draft = (data.draft ?? data) as Record<string, unknown>;
-    if (typeof draft.id !== "string" || !draft.id) throw new GmailError("Gmail 建草稿后没有返回草稿 id");
-    return { id: draft.id };
+    const draft = (data["draft"] ?? data) as Record<string, unknown>;
+    if (typeof draft["id"] !== "string" || !draft["id"]) throw new GmailError("Gmail 建草稿后没有返回草稿 id");
+    return { id: draft["id"] };
   }
 
   /** 列出草稿（只读）：id + 邮件 id；主题与收件人要 getDraft 再取。 */
   async listDrafts(): Promise<GmailDraftSummary[]> {
     const startedAt = Date.now();
     const data = await this.request("/users/me/drafts", { method: "GET" }) as Record<string, unknown>;
-    const list = Array.isArray(data.drafts) ? data.drafts : [];
+    const list = Array.isArray(data["drafts"]) ? data["drafts"] : [];
     const drafts = list
-      .filter((d): d is Record<string, unknown> => !!d && typeof d === "object" && typeof (d as Record<string, unknown>).id === "string")
+      .filter((d): d is Record<string, unknown> => !!d && typeof d === "object" && typeof (d as Record<string, unknown>)["id"] === "string")
       .map((d) => {
-        const message = d.message && typeof d.message === "object" ? (d.message as Record<string, unknown>) : {};
+        const message = d["message"] && typeof d["message"] === "object" ? (d["message"] as Record<string, unknown>) : {};
         return {
-          id: d.id as string,
-          ...(typeof message.id === "string" && message.id ? { messageId: message.id } : {}),
-          ...(typeof message.threadId === "string" && message.threadId ? { threadId: message.threadId } : {}),
+          id: d["id"] as string,
+          ...(typeof message["id"] === "string" && message["id"] ? { messageId: message["id"] } : {}),
+          ...(typeof message["threadId"] === "string" && message["threadId"] ? { threadId: message["threadId"] } : {}),
         };
       });
     this.audit("list_drafts", drafts.length, startedAt);
@@ -594,11 +594,11 @@ export class GmailApiTransport implements GmailTransport {
   async getDraft(draftId: string): Promise<GmailDraft> {
     assertMessageId(draftId);
     const data = await this.request(`/users/me/drafts/${draftId}`, { method: "GET" }) as Record<string, unknown>;
-    if (typeof data.id !== "string" || !data.id) throw new GmailError(`Gmail 没有返回 id 为 ${draftId} 的草稿`);
-    const message = data.message && typeof data.message === "object" ? data.message : {};
+    if (typeof data["id"] !== "string" || !data["id"]) throw new GmailError(`Gmail 没有返回 id 为 ${draftId} 的草稿`);
+    const message = data["message"] && typeof data["message"] === "object" ? data["message"] : {};
     const parsed = parseMessage(message);
     return {
-      id: data.id,
+      id: data["id"],
       ...(parsed.id ? { messageId: parsed.id } : {}),
       ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
       to: parsed.to,
@@ -616,29 +616,29 @@ export class GmailApiTransport implements GmailTransport {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: draftId }),
     }) as Record<string, unknown>;
-    if (typeof data.id !== "string" || !data.id) throw new GmailError("Gmail 发送草稿后没有返回邮件 id");
+    if (typeof data["id"] !== "string" || !data["id"]) throw new GmailError("Gmail 发送草稿后没有返回邮件 id");
     this.audit("send_draft", 1, startedAt);
-    return { id: data.id, threadId: typeof data.threadId === "string" ? data.threadId : "" };
+    return { id: data["id"], threadId: typeof data["threadId"] === "string" ? data["threadId"] : "" };
   }
 
   /** 授权时取回的账号邮箱（GET /users/me/profile），只作状态展示。 */
   async profileEmail(): Promise<string> {
     const data = await this.request("/users/me/profile", { method: "GET" }) as Record<string, unknown>;
-    if (typeof data.emailAddress !== "string" || !data.emailAddress) throw new GmailError("Gmail 没有返回账号邮箱");
-    return data.emailAddress;
+    if (typeof data["emailAddress"] !== "string" || !data["emailAddress"]) throw new GmailError("Gmail 没有返回账号邮箱");
+    return data["emailAddress"];
   }
 
   /** 列出标签（只读）：id、名字、类型（system/user）三列，只取展示字段。 */
   async listLabels(): Promise<GmailLabel[]> {
     const startedAt = Date.now();
     const data = await this.request("/users/me/labels", { method: "GET" }) as Record<string, unknown>;
-    const list = Array.isArray(data.labels) ? data.labels : [];
+    const list = Array.isArray(data["labels"]) ? data["labels"] : [];
     const labels = list
-      .filter((l): l is Record<string, unknown> => !!l && typeof l === "object" && typeof (l as Record<string, unknown>).id === "string")
+      .filter((l): l is Record<string, unknown> => !!l && typeof l === "object" && typeof (l as Record<string, unknown>)["id"] === "string")
       .map((l) => ({
-        id: l.id as string,
-        name: typeof l.name === "string" ? l.name : (l.id as string),
-        ...(typeof l.type === "string" ? { type: l.type } : {}),
+        id: l["id"] as string,
+        name: typeof l["name"] === "string" ? l["name"] : (l["id"] as string),
+        ...(typeof l["type"] === "string" ? { type: l["type"] } : {}),
       }));
     this.audit("labels", labels.length, startedAt);
     return labels;
@@ -654,12 +654,12 @@ export class GmailApiTransport implements GmailTransport {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ addLabelIds, removeLabelIds }),
     }) as Record<string, unknown>;
-    if (typeof data.id !== "string" || !data.id) throw new GmailError("Gmail 改标签后没有返回邮件 id");
-    const labelIds = Array.isArray(data.labelIds)
-      ? (data.labelIds as unknown[]).filter((x): x is string => typeof x === "string")
+    if (typeof data["id"] !== "string" || !data["id"]) throw new GmailError("Gmail 改标签后没有返回邮件 id");
+    const labelIds = Array.isArray(data["labelIds"])
+      ? (data["labelIds"] as unknown[]).filter((x): x is string => typeof x === "string")
       : [];
     this.audit(operation, 1, startedAt);
-    return { id: data.id, labelIds };
+    return { id: data["id"], labelIds };
   }
 
   async modifyLabels(id: string, addLabelIds: string[], removeLabelIds: string[]): Promise<{ id: string; labelIds: string[] }> {
@@ -680,14 +680,14 @@ export class GmailApiTransport implements GmailTransport {
     assertMessageId(id);
     const startedAt = Date.now();
     const data = await this.request(`/users/me/messages/${id}/trash`, { method: "POST" }) as Record<string, unknown>;
-    if (typeof data.id !== "string" || !data.id) throw new GmailError("Gmail 移进回收站后没有返回邮件 id");
+    if (typeof data["id"] !== "string" || !data["id"]) throw new GmailError("Gmail 移进回收站后没有返回邮件 id");
     this.audit("trash", 1, startedAt);
-    return { id: data.id };
+    return { id: data["id"] };
   }
 
   /** 在邮件全文里找附件所在的 part（文件名与 mime 类型都在 part 上）。 */
   private findAttachmentPart(data: unknown, attachmentId: string): { filename?: string; mimeType?: string } | null {
-    const payload = ((data as Record<string, unknown> | null)?.payload ?? {}) as GmailPart;
+    const payload = ((data as Record<string, unknown> | null)?.["payload"] ?? {}) as GmailPart;
     const walk = (part: GmailPart): { filename?: string; mimeType?: string } | null => {
       if (part.body?.attachmentId === attachmentId) {
         return {
@@ -713,8 +713,8 @@ export class GmailApiTransport implements GmailTransport {
     const part = this.findAttachmentPart(raw, attachmentId);
     if (!part) throw new GmailError(`邮件 ${messageId} 里没有找到附件 ${attachmentId}`);
     const data = await this.request(`/users/me/messages/${messageId}/attachments/${attachmentId}`, { method: "GET" }) as Record<string, unknown>;
-    if (typeof data.data !== "string") throw new GmailError("Gmail 没有返回附件内容");
-    const bytes = b64urlDecode(data.data);
+    if (typeof data["data"] !== "string") throw new GmailError("Gmail 没有返回附件内容");
+    const bytes = b64urlDecode(data["data"]);
     this.audit("attachment", 1, startedAt);
     return {
       bytes,
@@ -734,13 +734,13 @@ function parseGmailTokens(raw: string | null): GmailTokens | null {
   if (!raw) return null;
   try {
     const data = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof data.access_token !== "string" || typeof data.refresh_token !== "string" || typeof data.expires_at !== "number") return null;
+    if (typeof data["access_token"] !== "string" || typeof data["refresh_token"] !== "string" || typeof data["expires_at"] !== "number") return null;
     return {
-      access_token: data.access_token,
-      refresh_token: data.refresh_token,
-      expires_at: data.expires_at,
-      ...(typeof data.scope === "string" ? { scope: data.scope } : {}),
-      ...(typeof data.email === "string" ? { email: data.email } : {}),
+      access_token: data["access_token"],
+      refresh_token: data["refresh_token"],
+      expires_at: data["expires_at"],
+      ...(typeof data["scope"] === "string" ? { scope: data["scope"] } : {}),
+      ...(typeof data["email"] === "string" ? { email: data["email"] } : {}),
     };
   } catch {
     return null;
@@ -756,8 +756,8 @@ function parseGmailClient(raw: string | null): GmailClient | null {
   if (!raw) return null;
   try {
     const data = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof data.client_id !== "string" || !data.client_id || typeof data.client_secret !== "string" || !data.client_secret) return null;
-    return { client_id: data.client_id, client_secret: data.client_secret };
+    if (typeof data["client_id"] !== "string" || !data["client_id"] || typeof data["client_secret"] !== "string" || !data["client_secret"]) return null;
+    return { client_id: data["client_id"], client_secret: data["client_secret"] };
   } catch {
     return null;
   }
@@ -769,7 +769,7 @@ function parseGmailClient(raw: string | null): GmailClient | null {
  * 下次运行再刷新一次即可（refresh token 本身不变）。
  */
 export function persistGmailTokens(home: string, tokens: GmailTokens): boolean {
-  const password = process.env.NYRA_VAULT_PASSWORD;
+  const password = process.env["NYRA_VAULT_PASSWORD"];
   if (!password) return false;
   try {
     const vault = new Vault(vaultPath(home));
