@@ -343,7 +343,7 @@ export class AgentGate {
  */
 function agentGateLeaseConfigFromEnv(): AgentGateLeaseConfig | null {
   if (limitFromEnv("AGENT_GATE_LEASE", 0, 0, 1) !== 1) return null;
-  const dirOverride = process.env.NYRA_AGENT_GATE_LEASE_DIR;
+  const dirOverride = process.env["NYRA_AGENT_GATE_LEASE_DIR"];
   return {
     dir: dirOverride && dirOverride.trim() ? dirOverride.trim() : join(resolveHome(), "agent-gate-leases"),
     ttlMs: limitFromEnv("AGENT_GATE_LEASE_TTL_MS", 30_000, 3_000, 600_000),

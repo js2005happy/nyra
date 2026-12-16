@@ -222,10 +222,10 @@ export function loadAguiBook(home: string): AguiBook {
     try { renameSync(path, backup); } catch { /* ignore */ }
     throw new AguiError(`${AGUI_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!isPlainObject(parsed) || !Array.isArray(parsed.endpoints)) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed["endpoints"])) {
     throw new AguiError(`${AGUI_FILE} 结构不对（须含 endpoints 列表）`);
   }
-  return { version: 1, endpoints: parsed.endpoints as AguiEndpoint[] };
+  return { version: 1, endpoints: parsed["endpoints"] as AguiEndpoint[] };
 }
 
 function saveAguiBookLocked(home: string, book: AguiBook): void {
@@ -376,20 +376,20 @@ function parseHandshake(body: string): AguiHandshake {
   } catch {
     throw new AguiError("握手失败：对方没有返回合法的 JSON（不是 AG-UI endpoint，或地址不对）");
   }
-  if (!isPlainObject(parsed) || parsed.ok !== true || parsed.protocol !== AGUI_PROTOCOL) {
+  if (!isPlainObject(parsed) || parsed["ok"] !== true || parsed["protocol"] !== AGUI_PROTOCOL) {
     throw new AguiError("握手失败：对方没有认领 AG-UI 协议（须返回 ok 为 true、protocol 为 ag-ui）");
   }
-  if (typeof parsed.version !== "string" || !parsed.version.trim() ||
-    parsed.version.trim().length > AGUI_MAX_VERSION_CHARS) {
+  if (typeof parsed["version"] !== "string" || !parsed["version"].trim() ||
+    parsed["version"].trim().length > AGUI_MAX_VERSION_CHARS) {
     throw new AguiError("握手失败：对方没有报协议版本（或版本串过长）");
   }
-  const caps = isPlainObject(parsed.capabilities) ? parsed.capabilities : {};
+  const caps = isPlainObject(parsed["capabilities"]) ? parsed["capabilities"] : {};
   const capStrings = (v: unknown): string[] => Array.isArray(v)
     ? v.filter((e): e is string => typeof e === "string" && e.length <= AGUI_MAX_CAPABILITY_CHARS).slice(0, 64)
     : [];
-  const events = capStrings(caps.events);
-  const tools = capStrings(caps.tools);
-  return { protocol_version: parsed.version.trim(), capabilities: { events, tools } };
+  const events = capStrings(caps["events"]);
+  const tools = capStrings(caps["tools"]);
+  return { protocol_version: parsed["version"].trim(), capabilities: { events, tools } };
 }
 
 /**
@@ -433,8 +433,8 @@ export async function connectEndpoint(home: string, name: string, deps?: AguiFet
   if (!endpoint.peer_name) {
     throw new AguiError(`endpoint ${cleanName} 没绑名片好友：先跑 nyra agui link ${cleanName} <好友名>（对方须是已批准好友且在信任圈里）`);
   }
-  const { isAdmitted } = await import("./circles.ts");
-  if (!isAdmitted(home, endpoint.peer_name)) {
+  const { isAdmittedAsync } = await import("./circles.ts");
+  if (!(await isAdmittedAsync(home, endpoint.peer_name))) {
     throw new AguiError(`对方 ${endpoint.peer_name} 不在信任圈里：先跑 nyra circle invite <圈名> ${endpoint.peer_name} 把它引进圈（对方须先是已批准、未拉黑的好友）`);
   }
   const handshake = await handshakeAgui(endpoint, deps);
@@ -572,20 +572,20 @@ export function parseAguiSse(body: string): AguiSseEvent[] {
       continue;
     }
     if (!isPlainObject(parsed)) continue;
-    const type = typeof parsed.type === "string" && parsed.type ? parsed.type : pendingType;
+    const type = typeof parsed["type"] === "string" && parsed["type"] ? parsed["type"] : pendingType;
     pendingType = "";
     // 缺口 47 第二批：AG-UI 规范的增量字段是 delta（TEXT_MESSAGE_CONTENT
     // 与 TOOL_CALL_ARGS 都用它）；服务端按规范发 delta，客户端三者都认。
     // 第 46 批：单段 text/args 各截到 4000 字、tool 名截到 100 字，
     // 对方一段塞多长都只收这么多。
-    const text = (typeof parsed.text === "string" ? parsed.text
-      : (typeof parsed.content === "string" ? parsed.content
-      : (typeof parsed.delta === "string" ? parsed.delta : ""))).slice(0, AGUI_MAX_SEGMENT_CHARS);
-    const tool = (typeof parsed.tool === "string" ? parsed.tool : (typeof parsed.toolName === "string" ? parsed.toolName : ""))
+    const text = (typeof parsed["text"] === "string" ? parsed["text"]
+      : (typeof parsed["content"] === "string" ? parsed["content"]
+      : (typeof parsed["delta"] === "string" ? parsed["delta"] : ""))).slice(0, AGUI_MAX_SEGMENT_CHARS);
+    const tool = (typeof parsed["tool"] === "string" ? parsed["tool"] : (typeof parsed["toolName"] === "string" ? parsed["toolName"] : ""))
       .slice(0, AGUI_MAX_CAPABILITY_CHARS);
-    const args = (typeof parsed.args === "string" ? parsed.args
-      : (isPlainObject(parsed.args) ? JSON.stringify(parsed.args)
-      : (typeof parsed.delta === "string" ? parsed.delta : ""))).slice(0, AGUI_MAX_SEGMENT_CHARS);
+    const args = (typeof parsed["args"] === "string" ? parsed["args"]
+      : (isPlainObject(parsed["args"]) ? JSON.stringify(parsed["args"])
+      : (typeof parsed["delta"] === "string" ? parsed["delta"] : ""))).slice(0, AGUI_MAX_SEGMENT_CHARS);
     out.push({ type: (type || "unknown").slice(0, AGUI_MAX_CAPABILITY_CHARS), text, tool, args });
   }
   return out;

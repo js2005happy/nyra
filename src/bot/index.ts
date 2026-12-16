@@ -46,27 +46,28 @@
 // 路由决定本身由网关写 bot-audit.jsonl（outcome routed/dropped，带
 // binding_id/rule/reason），本文件的 audit 闭包只给每条记录补 binding_id。
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { Agent, type ApproveFn } from "../agent.ts";
-import { loadConfig, resolveHome, resolveProvider, resolveSandbox } from "../config.ts";
+import { loadConfig, loadConfigAsync, resolveHome, resolveProvider, resolveSandbox } from "../config.ts";
 import { resolveEnforced } from "../enforcedConfig.ts";
-import { getFileKey, maskKey } from "../keystore.ts";
-import { getCredential, getCredentials } from "../vault.ts";
+import { getFileKey, getFileKeyAsync, maskKey } from "../keystore.ts";
+import { getCredential, getCredentialAsync, getCredentials, getCredentialsAsync } from "../vault.ts";
 import { resolvePricing } from "../cost.ts";
 import { loadSession, resolveNyraHome, saveSession, sessionPath } from "../memory.ts";
 import { buildProviderChain } from "../providers.ts";
 import { resolveReviewerModel } from "../reviewer.ts";
 import { monthKeyString, UsageLedger } from "../usageLedger.ts";
-import { makeTieredCapCheck, type TieredCtxHolder } from "../costCaps.ts";
+import { makeTieredCapCheckAsync, type TieredCtxHolder } from "../costCaps.ts";
 import type { UsageSnapshot } from "../usage.ts";
 // 缺口 27：语音入口（语音指挥）与绑定级沙箱档位。voice.ts 与 channels/bindings.ts
 // 都不 import bot/index.ts，没有循环导入。
 import { estimateSttCostUsd, httpEndpointOf, resolveVoiceConfig, sniffAudioKind, transcribeAudio } from "../voice.ts";
 import { createHash } from "node:crypto";
 import { configWithSandboxTier, type BindingSandboxTier } from "../channels/bindings.ts";
-import { checkCircleInbound } from "../circles.ts";
+import { checkCircleInboundAsync } from "../circles.ts";
 import { ApprovalBridge, approvalArgsHash } from "./approvalBridge.ts";
-import { resolveBotComputer, type BotComputerBinding } from "./binding.ts";
+import { resolveBotComputer, resolveBotComputerAsync, type BotComputerBinding } from "./binding.ts";
 import { clearDeliverHere, getDeliverHere, setDeliverHere } from "./delivery.ts";
 import { recordTaskModelRow, resolveModelRow } from "../modelRows.ts";
 import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
@@ -87,6 +88,7 @@ import {
 } from "./telegramPairing.ts";
 import {
   describeTelegramToken,
+  describeTelegramTokenAsync,
   resolveTelegramToken,
   resolveTelegramTokenAsync,
   TELEGRAM_TOKEN_ENV,
@@ -94,6 +96,7 @@ import {
 /** 对外保持原来的导入口径：channels/cli.ts 与 gateway 从这里拿 Telegram 解析。 */
 export {
   describeTelegramToken,
+  describeTelegramTokenAsync,
   resolveTelegramToken,
   resolveTelegramTokenAsync,
   telegramTokenSourceFromConfig,
@@ -109,18 +112,21 @@ import { splitMessage } from "./formatter.ts";
 import { scrubSecretText } from "../secretScrub.ts";
 import { BotNotifier } from "./notifier.ts";
 import {
-  checkComputerAccess,
+  checkComputerAccessAsync,
   computerResourceSummary,
+  computerResourceSummaryAsync,
   computerWorkspacePath,
-  getComputer,
+  getComputerAsync,
   handleComputer,
   listComputers,
-  recordComputerActivity,
+  listComputersAsync,
+  recordComputerActivityAsync,
   runComputerShell,
   sleepDueComputers,
-  touchComputerActivity,
+  sleepDueComputersAsync,
+  touchComputerActivityAsync,
   validateComputerId,
-  wakeComputer,
+  wakeComputerAsync,
   type BotComputer,
 } from "./computer.ts";
 import { botToolRedlineVerdict, handleBusinessRedlines } from "../businessRedlines.ts";
@@ -142,7 +148,7 @@ import {
   type ChannelAdapter,
   type InboundMessage,
 } from "./types.ts";
-import { getTeam, requireCharter } from "../team.ts";
+import { getTeam, getTeamAsync, requireCharter, requireCharterAsync, type Team } from "../team.ts";
 
 export const BOT_AUDIT_FILE = "bot-audit.jsonl";
 /** 第 40 批：Bot 进程内缓存的会话 Agent 上限（超限淘汰最旧空闲会话）。 */
@@ -283,6 +289,64 @@ export function parseBotCommand(text: string): { command: string; args: string }
 /** 第 51 批：裸 id 迁移提示每进程只打一次（网关多 runner 不刷屏）。 */
 let barePolicyIdsWarned = false;
 
+/** 策略解析共用核心（第 90 批）：同步构造器与 async 工厂同口径（含绑定级 mentionOnly 覆盖）。 */
+function policyForOptions(opts: BotRunnerOptions): BotPolicy {
+  return opts.policyOverride?.mentionOnly !== undefined
+    ? { ...botPolicyFromConfig(opts.config), mentionOnly: opts.policyOverride.mentionOnly }
+    : botPolicyFromConfig(opts.config);
+}
+
+/** 第 51 批裸 id 提示（构造器与工厂共用、每进程一次，提示时机都在绑定解析之前）。 */
+function warnBarePolicyIds(policy: BotPolicy): void {
+  if (barePolicyIdsWarned || !policyHasBareIds(policy)) return;
+  barePolicyIdsWarned = true;
+  process.stderr.write("提示：config 的 bot.owner/admins/members 里有裸 id，现在只在 Telegram 生效；其他渠道请写成 channel:id（例如 discord:123456）。\n");
+}
+
+/** 电脑绑定失败提示（构造器与工厂共用，文案一处）。 */
+function warnBindingFailure(err: unknown): void {
+  process.stderr.write(`Bot 电脑绑定失败（${err instanceof Error ? err.message : String(err)}）：先用启动目录跑任务。\n`);
+}
+
+/** 没接上持久电脑提示（构造器与工厂共用，文案一处）。 */
+function warnNoBoundComputer(agent: string): void {
+  process.stderr.write(`Bot 未接持久电脑（agent ${agent} 没有 Soul 或电脑建不出来）：任务在启动目录跑；跑 \`nyra soul init ${agent}\` 与 \`nyra bot computer create --agent ${agent}\` 接入持久电脑。\n`);
+}
+
+/**
+ * 团队校验纯判定核心（第 90 批）：找不到 / 已解散 / 非参谋长非成员三道
+ * fail-closed 抛错文案一处，同步构造器与 async 工厂共用；Charter 门在
+ * 调用方按同步/async 面各走一遍（顺序都在本判定之后）。
+ */
+function teamVerdict(team: Team | null, teamRef: string, agent: string): { teamId: string; teamRole: "chief" | "member" } {
+  if (!team) throw new Error(`Bot 团队模式启动失败：找不到团队 ${teamRef}（先跑 nyra team create 建团队，或把 config.json 的 bot.team 清掉）`);
+  if (team.status !== "active") throw new Error(`Bot 团队模式启动失败：团队 ${team.name} 已解散`);
+  if (agent !== team.chief && !team.members.includes(agent)) {
+    throw new Error(`Bot 团队模式启动失败：agent ${agent} 不是团队 ${team.name} 的参谋长也不是成员（参谋长 ${team.chief}，成员 ${team.members.join("、")}）`);
+  }
+  return { teamId: team.id, teamRole: agent === team.chief ? "chief" : "member" };
+}
+
+/** Charter 门失败的包装文案（构造器与工厂共用，文案一处）。 */
+function charterFailure(err: unknown): Error {
+  return new Error(`Bot 团队模式启动失败：${err instanceof Error ? err.message : String(err)}`);
+}
+
+/**
+ * 第 90 批 async 工厂预载结果：电脑绑定与团队判定在工厂里 async 解析完，
+ * 经此符号键交给构造器，构造器不再重走同步三件。符号不导出——外部调用方
+ * 无法伪造预载结果绕过团队校验（普通同名字段一律忽略，仍走全校验）。
+ */
+const BOT_RUNNER_PRELOADED = Symbol("BotRunner.preloaded");
+
+interface BotRunnerPreloaded {
+  binding: BotComputerBinding | null;
+  teamId: string | null;
+  teamRole: "chief" | "member" | null;
+}
+
+type BotRunnerOptionsInternal = BotRunnerOptions & { [BOT_RUNNER_PRELOADED]?: BotRunnerPreloaded };
+
 export class BotRunner {
   readonly home: string;
   readonly workdir: string;
@@ -356,22 +420,59 @@ export class BotRunner {
     return true;
   }
 
+  /**
+   * 第 90 批 async 工厂（生产调用方走此面）：电脑绑定与团队校验在构造前
+   * async 预载——resolveBotComputerAsync / getTeamAsync /
+   * requireCharterAsync，校验顺序（裸 id 提示 → 电脑绑定（失败降级提示、
+   * 不拒绝启动）→ 团队存在/状态/成员 → Charter 门）与抛错/提示文案和
+   * 同步构造器逐字一致，团队任一不满足照样 fail-closed 拒绝启动（只是
+   * 改为 reject）。预载结果经不导出的符号键交给构造器，构造器不再重走
+   * 同步三件、也不重复打绑定提示。
+   */
+  static async create(opts: BotRunnerOptions): Promise<BotRunner> {
+    const policy = policyForOptions(opts);
+    warnBarePolicyIds(policy);
+    const agent = opts.agent ?? policy.agent;
+    let binding: BotComputerBinding | null = null;
+    try {
+      binding = await resolveBotComputerAsync(opts.home, agent);
+    } catch (err) {
+      warnBindingFailure(err);
+    }
+    if (!binding) warnNoBoundComputer(agent);
+    let teamId: string | null = null;
+    let teamRole: "chief" | "member" | null = null;
+    if (policy.team) {
+      const verdict = teamVerdict(await getTeamAsync(opts.home, policy.team), policy.team, agent);
+      try {
+        await requireCharterAsync(opts.home, agent, "Bot 团队模式");
+      } catch (err: unknown) {
+        throw charterFailure(err);
+      }
+      teamId = verdict.teamId;
+      teamRole = verdict.teamRole;
+    }
+    return new BotRunner({ ...opts, [BOT_RUNNER_PRELOADED]: { binding, teamId, teamRole } } as BotRunnerOptions);
+  }
+
+  /**
+   * @deprecated 第 90 批登记：async 上下文改用 BotRunner.create（电脑绑定/
+   * 团队校验 async 预载）；同步构造器保留兼容——同步调用方与既有测试仍
+   * 走此面，绑定构造时定死、团队校验同步 fail-closed 抛错，顺序/文案与
+   * 工厂逐字一致。工厂经符号键传预载时本构造器跳过同步三件。
+   */
   constructor(opts: BotRunnerOptions) {
     this.home = opts.home;
     this.workdir = opts.workdir;
     this.config = opts.config;
     // 缺口 27：绑定级 mentionOnly 覆盖全局 config（绑定的口径优先于全局；
     // 不传覆盖时行为与以前一致）。
-    this.policy = opts.policyOverride?.mentionOnly !== undefined
-      ? { ...botPolicyFromConfig(opts.config), mentionOnly: opts.policyOverride.mentionOnly }
-      : botPolicyFromConfig(opts.config);
+    this.policy = policyForOptions(opts);
     this.bindingId = opts.bindingId ?? null;
     // 第 51 批：policy 裸 id 只在 Telegram 生效（兼容旧配置）；其他
-    // 渠道要写 channel:id。配了裸 id 就提示迁移，每进程一次。
-    if (!barePolicyIdsWarned && policyHasBareIds(this.policy)) {
-      barePolicyIdsWarned = true;
-      process.stderr.write("提示：config 的 bot.owner/admins/members 里有裸 id，现在只在 Telegram 生效；其他渠道请写成 channel:id（例如 discord:123456）。\n");
-    }
+    // 渠道要写 channel:id。配了裸 id 就提示迁移，每进程一次（工厂预载
+    // 时已在绑定解析前打过，此处靠每进程一次的标记不重复打）。
+    warnBarePolicyIds(this.policy);
     this.telegramPairingGate = opts.telegramPairingGate ?? false;
     this.sandboxOverride = opts.sandboxOverride ?? null;
     this.voiceCloud = opts.voiceCloud ?? false;
@@ -381,34 +482,43 @@ export class BotRunner {
     // 没接上（没 Soul 或建电脑失败）时任务仍在启动目录跑，并打一条提示——
     // 没电脑的 Bot 在第一批之前就是这么跑的，不因电脑接不上而拒绝启动。
     this.agent = opts.agent ?? this.policy.agent;
+    // 第 89 批登记：构造器不能 await，此处 resolveBotComputer 与下方
+    // getTeam/requireCharter 同步面保留（绑定构造时定死、团队校验须同步
+    // fail-closed 抛错）；async 双生 resolveBotComputerAsync/getTeamAsync
+    // 供 async 上下文。第 90 批已加 BotRunner.create 工厂 async 预载三件
+    // 并切生产调用方，同步面只剩本构造器兼容路径（预载在场时跳过）。
+    const preloaded = (opts as BotRunnerOptionsInternal)[BOT_RUNNER_PRELOADED];
     let binding: BotComputerBinding | null = null;
-    try {
-      binding = resolveBotComputer(opts.home, this.agent);
-    } catch (err) {
-      process.stderr.write(`Bot 电脑绑定失败（${err instanceof Error ? err.message : String(err)}）：先用启动目录跑任务。\n`);
+    if (preloaded) {
+      binding = preloaded.binding;
+    } else {
+      try {
+        binding = resolveBotComputer(opts.home, this.agent);
+      } catch (err) {
+        warnBindingFailure(err);
+      }
     }
     this.boundComputer = binding?.computer ?? null;
     this.agentWorkdir = binding?.workdir ?? opts.workdir;
-    if (!binding) {
-      process.stderr.write(`Bot 未接持久电脑（agent ${this.agent} 没有 Soul 或电脑建不出来）：任务在启动目录跑；跑 \`nyra soul init ${this.agent}\` 与 \`nyra bot computer create --agent ${this.agent}\` 接入持久电脑。\n`);
-    }
+    // 工厂预载时未接电脑提示已在预载阶段打过，此处不重复打。
+    if (!binding && !preloaded) warnNoBoundComputer(this.agent);
     // GROK-1：团队模式——配了 bot.team 时 Bot 只能是该团队的参谋长或成员，
     // 且须有完整 Charter 才能接单；三者任一不满足直接拒绝启动（fail-closed，
     // 不静默跑成单机 Bot）。没配团队时 teamId/teamRole 都是 null，行为不变。
-    if (this.policy.team) {
-      const team = getTeam(opts.home, this.policy.team);
-      if (!team) throw new Error(`Bot 团队模式启动失败：找不到团队 ${this.policy.team}（先跑 nyra team create 建团队，或把 config.json 的 bot.team 清掉）`);
-      if (team.status !== "active") throw new Error(`Bot 团队模式启动失败：团队 ${team.name} 已解散`);
-      if (this.agent !== team.chief && !team.members.includes(this.agent)) {
-        throw new Error(`Bot 团队模式启动失败：agent ${this.agent} 不是团队 ${team.name} 的参谋长也不是成员（参谋长 ${team.chief}，成员 ${team.members.join("、")}）`);
-      }
+    // 工厂预载时判定已 async 做完（判定/文案共用 teamVerdict 与
+    // charterFailure），此处直接用预载结论。
+    if (preloaded) {
+      this.teamId = preloaded.teamId;
+      this.teamRole = preloaded.teamRole;
+    } else if (this.policy.team) {
+      const verdict = teamVerdict(getTeam(opts.home, this.policy.team), this.policy.team, this.agent);
       try {
         requireCharter(opts.home, this.agent, "Bot 团队模式");
       } catch (err: unknown) {
-        throw new Error(`Bot 团队模式启动失败：${err instanceof Error ? err.message : String(err)}`);
+        throw charterFailure(err);
       }
-      this.teamId = team.id;
-      this.teamRole = this.agent === team.chief ? "chief" : "member";
+      this.teamId = verdict.teamId;
+      this.teamRole = verdict.teamRole;
     } else {
       this.teamId = null;
       this.teamRole = null;
@@ -440,17 +550,17 @@ export class BotRunner {
         appendAudit(this.home, {
           ts: new Date().toISOString(),
           channel: this.adapter.channel,
-          session_key: typeof extra.session_key === "string" ? extra.session_key : "",
-          message_id: typeof extra.approval_id === "string" ? extra.approval_id : "",
+          session_key: typeof extra["session_key"] === "string" ? extra["session_key"] : "",
+          message_id: typeof extra["approval_id"] === "string" ? extra["approval_id"] : "",
           outcome,
-          approval_id: typeof extra.approval_id === "string" ? extra.approval_id : undefined,
-          tool: typeof extra.tool === "string" ? extra.tool : undefined,
-          decided_by: typeof extra.decided_by === "string" ? extra.decided_by : undefined,
-          event_channel: typeof extra.event_channel === "string" ? extra.event_channel : undefined,
+          approval_id: typeof extra["approval_id"] === "string" ? extra["approval_id"] : undefined,
+          tool: typeof extra["tool"] === "string" ? extra["tool"] : undefined,
+          decided_by: typeof extra["decided_by"] === "string" ? extra["decided_by"] : undefined,
+          event_channel: typeof extra["event_channel"] === "string" ? extra["event_channel"] : undefined,
           // 第 44 批：提示/结论投递失败的 error 与目标透传进审计，别在映射层丢掉。
-          error: typeof extra.error === "string" ? extra.error : undefined,
-          target_chat_id: typeof extra.target_chat_id === "string" ? extra.target_chat_id : undefined,
-          prompt_delivered: typeof extra.prompt_delivered === "boolean" ? extra.prompt_delivered : undefined,
+          error: typeof extra["error"] === "string" ? extra["error"] : undefined,
+          target_chat_id: typeof extra["target_chat_id"] === "string" ? extra["target_chat_id"] : undefined,
+          prompt_delivered: typeof extra["prompt_delivered"] === "boolean" ? extra["prompt_delivered"] : undefined,
           ...(this.bindingId ? { binding_id: this.bindingId } : {}),
         });
       },
@@ -476,12 +586,12 @@ export class BotRunner {
         appendAudit(this.home, {
           ts: new Date().toISOString(),
           channel: this.adapter.channel,
-          session_key: typeof extra.session_key === "string" ? extra.session_key : "",
+          session_key: typeof extra["session_key"] === "string" ? extra["session_key"] : "",
           message_id: "",
           outcome,
           // 第 44 批：notify_failed 的 error 与目标透传进审计。
-          error: typeof extra.error === "string" ? extra.error : undefined,
-          target_chat_id: typeof extra.target_chat_id === "string" ? extra.target_chat_id : undefined,
+          error: typeof extra["error"] === "string" ? extra["error"] : undefined,
+          target_chat_id: typeof extra["target_chat_id"] === "string" ? extra["target_chat_id"] : undefined,
           ...(this.bindingId ? { binding_id: this.bindingId } : {}),
         });
       },
@@ -534,9 +644,9 @@ export class BotRunner {
       // 哈希不落明文）——同路径换内容、同工具换文本不再命中旧授权。
       const argsHash = approvalArgsHash({
         tool,
-        command: (details as Record<string, unknown> | undefined)?.command,
-        fileTarget: (details as Record<string, unknown> | undefined)?.fileTarget,
-        cwd: (details as Record<string, unknown> | undefined)?.cwd,
+        command: (details as Record<string, unknown> | undefined)?.["command"],
+        fileTarget: (details as Record<string, unknown> | undefined)?.["fileTarget"],
+        cwd: (details as Record<string, unknown> | undefined)?.["cwd"],
         args: details ?? {},
         summary,
       });
@@ -583,7 +693,9 @@ export class BotRunner {
     // 构造时定死），回调收本次运行进行中的花费、超了先建暂停记录再抛错中止。
     // 暂停记录没运行 id 时不带 taskId（Bot 任务不在任务板上时没有 taskId）。
     const tieredCtx: TieredCtxHolder = {};
-    const tieredCapCheck = makeTieredCapCheck(this.home, this.agent, tieredCtx);
+    // 第 92 批：分层回调切 async 版（判定/暂停/预留层全走 Async 面，
+    // Agent 侧 await；文案与 fail-closed 口径与同步版逐字一致）。
+    const tieredCapCheck = makeTieredCapCheckAsync(this.home, this.agent, tieredCtx);
     // 画像定 Agent：mode / interactive / 白名单 / 系统提示词 / 步数都跟着角色走
     //（guest/member 只读；owner/admin 的写操作逐次走 approvalBridge）。
     // 工作目录是 Bot 那台电脑的 workspace（缺口 42 第二批；没接电脑时是启动目录）。
@@ -610,10 +722,10 @@ export class BotRunner {
       home: this.home,
       maxCostUsd: (() => {
         const enf = resolveEnforced(this.config).values;
-        if (typeof enf.max_cost_usd === "number") return enf.max_cost_usd;
-        return typeof this.config.max_cost_usd === "number" ? (this.config.max_cost_usd as number) : null;
+        if (typeof enf["max_cost_usd"] === "number") return enf["max_cost_usd"];
+        return typeof this.config["max_cost_usd"] === "number" ? (this.config["max_cost_usd"] as number) : null;
       })(),
-      pricing: resolvePricing(this.config.pricing, primaryCfg.model),
+      pricing: resolvePricing(this.config["pricing"], primaryCfg.model),
       // 缺口 43 第三批：分层成本上限（与单次硬顶同级硬停）。
       tieredCapCheck,
       // GROK-1：团队模式（config bot.team 配了时）——Bot 跑参谋长/成员的 Soul，
@@ -842,10 +954,10 @@ export class BotRunner {
    * 与成败，不记用户原文；没接电脑时不记）。目标是会话 key（telegram:7 这
    * 种），不是文件路径，不含隐私。
    */
-  private recordTaskActivity(sessionKey: string, ok: boolean, spentUsd: number | null): void {
+  private async recordTaskActivity(sessionKey: string, ok: boolean, spentUsd: number | null): Promise<void> {
     if (!this.boundComputer) return;
     try {
-      recordComputerActivity(this.home, {
+      await recordComputerActivityAsync(this.home, {
         computerId: this.boundComputer.id,
         kind: "task",
         action: "task.run",
@@ -859,12 +971,12 @@ export class BotRunner {
 
   /** 消息到了就是一次活动：休眠的电脑先唤醒，并把闲置计时拨回现在（免得
    * 扫荡把正在干活的电脑睡了）。唤醒失败不挡任务——workspace 目录本身还在。 */
-  private wakeBoundComputer(): void {
+  private async wakeBoundComputer(): Promise<void> {
     if (!this.boundComputer) return;
     try {
-      const current = getComputer(this.home, this.boundComputer.id);
-      if (current.state === "sleeping") wakeComputer(this.home, current.id);
-      touchComputerActivity(this.home, current.id);
+      const current = await getComputerAsync(this.home, this.boundComputer.id);
+      if (current.state === "sleeping") await wakeComputerAsync(this.home, current.id);
+      await touchComputerActivityAsync(this.home, current.id);
     } catch { /* ignore */ }
   }
 
@@ -874,6 +986,13 @@ export class BotRunner {
   sweepSleepDue(): void {
     try {
       sleepDueComputers(this.home);
+    } catch { /* 扫荡失败不破坏轮询 */ }
+  }
+
+  /** sweepSleepDue 的 async 等价（第 89 批）：生产定时器/启动扫荡走此面，同步版保留兼容。 */
+  async sweepSleepDueAsync(): Promise<void> {
+    try {
+      await sleepDueComputersAsync(this.home);
     } catch { /* 扫荡失败不破坏轮询 */ }
   }
 
@@ -1176,7 +1295,7 @@ export class BotRunner {
     const key = sessionKeyFor(msg);
     let access;
     try {
-      access = checkComputerAccess(this.home, computerId, this.agent, "write");
+      access = await checkComputerAccessAsync(this.home, computerId, this.agent, "write");
     } catch (err) {
       await reply(`跑不了：${err instanceof Error ? err.message : String(err)}`);
       return "command:computer-shell-denied";
@@ -1187,7 +1306,7 @@ export class BotRunner {
     }
     let approvedBy: string | null = null;
     if (access.decision === "ask") {
-      const computer = getComputer(this.home, computerId);
+      const computer = await getComputerAsync(this.home, computerId);
       const approval = await this.bridge.requestApproval({
         sessionKey: key,
         chatId: msg.chatId,
@@ -1529,10 +1648,10 @@ export class BotRunner {
       try {
         // 缺口 42 第二批：消息到了就唤醒 Bot 的电脑（休眠只是状态位，workspace
         // 一直在），任务落在电脑的 workspace 里跑（Agent 的 workdir 已绑过去）。
-        this.wakeBoundComputer();
+        await this.wakeBoundComputer();
         const res = await this.agentRunFn(key, effectiveText, signal);
         if (signal.aborted) return;
-        this.recordTaskActivity(key, true, res.spentUsd);
+        await this.recordTaskActivity(key, true, res.spentUsd);
         settleQuota(res.spentUsd);
         // 附件说明贴在回复前面（“已读取文档 X”“图片暂不支持看图”这类
         // 提示用户要看到；没附件时 notices 为空，回复原样不变）。
@@ -1586,7 +1705,7 @@ export class BotRunner {
           audit("cancelled", { error: reason ?? "aborted" });
           return;
         }
-        this.recordTaskActivity(key, false, null);
+        await this.recordTaskActivity(key, false, null);
         const message = err instanceof Error ? err.message : String(err);
         await editOrSend(`处理失败：${message}`);
         replied.done = true;
@@ -1640,9 +1759,9 @@ export class BotRunner {
       if (typeof this.notifyTimer.unref === "function") this.notifyTimer.unref();
     }
     // 缺口 42 第二批：电脑闲置休眠扫荡（5 分钟一次；先扫一次再起定时器）。
-    this.sweepSleepDue();
+    void this.sweepSleepDueAsync();
     if (!this.computerSweepTimer) {
-      this.computerSweepTimer = setInterval(() => { this.sweepSleepDue(); }, 5 * 60 * 1000);
+      this.computerSweepTimer = setInterval(() => { void this.sweepSleepDueAsync(); }, 5 * 60 * 1000);
       if (typeof this.computerSweepTimer.unref === "function") this.computerSweepTimer.unref();
     }
   }
@@ -1688,7 +1807,7 @@ export class BotRunner {
         for (const m of msgs) {
           // 缺口 34：信任圈预过滤（与网关同款口径）——单渠道 Bot 也要过圈，
           // 否则绕过网关就等于绕过准入。圈外消息直接丢弃，只记审计。
-          const admission = checkCircleInbound(this.home, m.channel, m.senderId);
+          const admission = await checkCircleInboundAsync(this.home, m.channel, m.senderId);
           if (!admission.admitted) {
             appendAudit(this.home, {
               ts: new Date().toISOString(),
@@ -1755,8 +1874,40 @@ export function buildNotifierFromConfig(home: string, config: Record<string, unk
       // 第 44 批：notify_failed 的 error 与目标透传进审计（此前只记 outcome）。
       appendAudit(home, {
         ts: new Date().toISOString(), channel: "telegram", session_key: "", message_id: "", outcome,
-        error: typeof extra.error === "string" ? extra.error : undefined,
-        target_chat_id: typeof extra.target_chat_id === "string" ? extra.target_chat_id : undefined,
+        error: typeof extra["error"] === "string" ? extra["error"] : undefined,
+        target_chat_id: typeof extra["target_chat_id"] === "string" ? extra["target_chat_id"] : undefined,
+      });
+    },
+  });
+}
+
+/**
+ * buildNotifierFromConfig 的 async 等价（第 87 批）：token 三来源走
+ * resolveTelegramTokenAsync 的非连接器路（不传 config——daemon/worker
+ * notifier 仍不用连接器来源，口径与同步版逐字一致）；同步版保留兼容
+ * （tasks 同步调用方未切，登记残余）。
+ */
+export async function buildNotifierFromConfigAsync(home: string, config: Record<string, unknown>): Promise<BotNotifier | null> {
+  const policy = botPolicyFromConfig(config);
+  const owner = effectiveTelegramOwner(home, policy);
+  if (!policy.notifier.enabled || owner === null || policy.notifier.targetChatId === null) return null;
+  const token = await resolveTelegramTokenAsync(home);
+  if (!token.token) return null;
+  const adapter = new TelegramAdapter({ token: token.token });
+  return new BotNotifier({
+    home,
+    policy: policy.notifier,
+    owner,
+    send: (chatId, threadId, text) => adapter.sendText({ chatId, threadId, text }),
+    deliveryChatId: () => {
+      const d = getDeliverHere(home);
+      return d && d.channel === "telegram" ? d.chatId : null;
+    },
+    audit: (outcome, extra) => {
+      appendAudit(home, {
+        ts: new Date().toISOString(), channel: "telegram", session_key: "", message_id: "", outcome,
+        error: typeof extra["error"] === "string" ? extra["error"] : undefined,
+        target_chat_id: typeof extra["target_chat_id"] === "string" ? extra["target_chat_id"] : undefined,
       });
     },
   });
@@ -1824,6 +1975,72 @@ export function resolveWhatsAppCredentials(home: string): {
   return { token, phoneNumberId, appSecret, source: "missing" };
 }
 
+/**
+ * resolveDiscordToken 的 async 等价（第 87 批）：三来源顺序/口径逐字
+ * 一致，密码箱走 getCredentialAsync、文件走 getFileKeyAsync（第 92 批）；
+ * 同步版保留兼容（第 90 批起
+ * handleBotStatus 生产路径已切 handleBotStatusAsync，同步版只剩
+ * 公开兼容面与 channels 同步 buildChannelAdapter 内部）。
+ */
+export async function resolveDiscordTokenAsync(home: string): Promise<{ token: string | null; source: "env" | "vault" | "file" | "missing" }> {
+  const env = process.env[DISCORD_TOKEN_ENV];
+  if (env && env.trim()) return { token: env.trim(), source: "env" };
+  const vaultToken = await getCredentialAsync(DISCORD_TOKEN_KEY, home);
+  if (vaultToken) return { token: vaultToken, source: "vault" };
+  const file = await getFileKeyAsync(DISCORD_TOKEN_KEY, home);
+  if (file) return { token: file, source: "file" };
+  return { token: null, source: "missing" };
+}
+
+/** resolveSlackTokens 的 async 等价（第 87 批）：口径同同步版；
+ * 第 92 批文件来源切 getFileKeyAsync（两条顺序读，口径不变）。 */
+export async function resolveSlackTokensAsync(home: string): Promise<{
+  appToken: string | null;
+  botToken: string | null;
+  source: "env" | "vault" | "file" | "missing";
+}> {
+  const appEnv = process.env[SLACK_APP_TOKEN_ENV];
+  const botEnv = process.env[SLACK_BOT_TOKEN_ENV];
+  if (appEnv && appEnv.trim() && botEnv && botEnv.trim()) {
+    return { appToken: appEnv.trim(), botToken: botEnv.trim(), source: "env" };
+  }
+  const [appVault, botVault] = await getCredentialsAsync([SLACK_APP_TOKEN_KEY, SLACK_BOT_TOKEN_KEY], home);
+  if (appVault && botVault) return { appToken: appVault, botToken: botVault, source: "vault" };
+  const appFile = await getFileKeyAsync(SLACK_APP_TOKEN_KEY, home);
+  const botFile = await getFileKeyAsync(SLACK_BOT_TOKEN_KEY, home);
+  if (appFile && botFile) return { appToken: appFile, botToken: botFile, source: "file" };
+  const app = appEnv?.trim() || appVault || appFile || null;
+  const bot = botEnv?.trim() || botVault || botFile || null;
+  return { appToken: app, botToken: bot, source: "missing" };
+}
+
+/** resolveWhatsAppCredentials 的 async 等价（第 87 批）：口径同同步版；
+ * 第 92 批文件来源（app secret/token/号码 id）切 getFileKeyAsync，
+ * app secret 仍急切解析（env/vault 缺失时先读文件再判 token 来源）。 */
+export async function resolveWhatsAppCredentialsAsync(home: string): Promise<{
+  token: string | null;
+  phoneNumberId: string | null;
+  appSecret: string | null;
+  source: "env" | "vault" | "file" | "missing";
+}> {
+  const tokenEnv = process.env[WHATSAPP_TOKEN_ENV];
+  const phoneEnv = process.env[WHATSAPP_PHONE_ID_ENV];
+  const secretEnv = process.env[WHATSAPP_APP_SECRET_ENV]?.trim() || null;
+  const [tokenVault, phoneVault, secretVault] = await getCredentialsAsync(
+    [WHATSAPP_TOKEN_KEY, WHATSAPP_PHONE_ID_KEY, WHATSAPP_APP_SECRET_KEY], home);
+  const appSecret = secretEnv || secretVault || (await getFileKeyAsync(WHATSAPP_APP_SECRET_KEY, home)) || null;
+  if (tokenEnv && tokenEnv.trim() && phoneEnv && phoneEnv.trim()) {
+    return { token: tokenEnv.trim(), phoneNumberId: phoneEnv.trim(), appSecret, source: "env" };
+  }
+  if (tokenVault && phoneVault) return { token: tokenVault, phoneNumberId: phoneVault, appSecret, source: "vault" };
+  const tokenFile = await getFileKeyAsync(WHATSAPP_TOKEN_KEY, home);
+  const phoneFile = await getFileKeyAsync(WHATSAPP_PHONE_ID_KEY, home);
+  if (tokenFile && phoneFile) return { token: tokenFile, phoneNumberId: phoneFile, appSecret, source: "file" };
+  const token = tokenEnv?.trim() || tokenVault || tokenFile || null;
+  const phoneNumberId = phoneEnv?.trim() || phoneVault || phoneFile || null;
+  return { token, phoneNumberId, appSecret, source: "missing" };
+}
+
 type BotChannelName = "telegram" | "discord" | "slack" | "whatsapp";
 
 function pidPath(home: string, channel: BotChannelName): string {
@@ -1834,11 +2051,24 @@ function pidPath(home: string, channel: BotChannelName): string {
   return join(resolveNyraHome(home), file);
 }
 
+/** pidfile 内容解析核（第 91 批同步/async 共用）：正整数才算 pid，损坏回 null。 */
+function parsePid(raw: string): number | null {
+  const pid = Number(raw.trim());
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
 function readPid(home: string, channel: BotChannelName): number | null {
   try {
-    const raw = readFileSync(pidPath(home, channel), "utf-8").trim();
-    const pid = Number(raw);
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
+    return parsePid(readFileSync(pidPath(home, channel), "utf-8"));
+  } catch {
+    return null;
+  }
+}
+
+/** readPid 的 async 等价（第 91 批）：解析核共用，缺失/损坏回 null 口径一致。 */
+async function readPidAsync(home: string, channel: BotChannelName): Promise<number | null> {
+  try {
+    return parsePid(await readFileAsync(pidPath(home, channel), "utf-8"));
   } catch {
     return null;
   }
@@ -1945,7 +2175,14 @@ export function releasePidFile(path: string, expectedPid: number = process.pid):
 
 // -- CLI：nyra bot telegram <start|stop|status> ----
 
-/** `nyra bot status`：渠道（Telegram/Discord/Slack/WhatsApp 运行态 + token 配置）+ 电脑总览（数量、醒/休眠、已声明内存）。 */
+/**
+ * `nyra bot status`：渠道（Telegram/Discord/Slack/WhatsApp 运行态 + token 配置）+ 电脑总览（数量、醒/休眠、已声明内存）。
+ * 第 90 批：async 双生 handleBotStatusAsync 已补、生产路径（handleBot
+ * 的 status 分支）已切 async；同步版保留作公开兼容面，内部四渠道
+ * 同步解析 + computerResourceSummary/listComputers 同步读是该契约
+ * 组成，删除须先确认无外部同步调用方。
+ * @deprecated 第 90 批登记：async 路径改用 handleBotStatusAsync。
+ */
 export function handleBotStatus(home: string): number {
   const resolvedHome = home || resolveHome();
   const config = loadConfig(resolvedHome);
@@ -1993,6 +2230,73 @@ export function handleBotStatus(home: string): number {
     process.stdout.write(`注意：CPU 已超配（醒着的电脑共声明 ${summary.declaredCpuPercent}%，${summary.cpuCores} 核共 ${100 * summary.cpuCores}%），跑满时会互相抢。\n`);
   }
   const computers = listComputers(resolvedHome);
+  // 缺口 42 第二批：标出本 Bot（config 的 bot.agent）那台电脑。
+  const botAgent = botPolicyFromConfig(config).agent;
+  for (const c of computers) {
+    process.stdout.write(`- ${c.id}（${c.name}，agent ${c.agent}）— ${c.state === "active" ? "醒着" : "休眠"}，${c.isolation === "dedicated" ? "独占" : "共享"}${c.agent === botAgent ? "（本 Bot 的电脑）" : ""}\n`);
+  }
+  process.stdout.write("详情见 docs/bot.md 与 docs/bot-computer.md。\n");
+  return 0;
+}
+
+/**
+ * handleBotStatus 的 async 等价（第 90 批，89 批登记收口）：四渠道
+ * token 解析走各自 async 双生（describeTelegramTokenAsync /
+ * resolveDiscordTokenAsync / resolveSlackTokensAsync /
+ * resolveWhatsAppCredentialsAsync，密码箱走 getCredentialAsync），
+ * 电脑账本走 computerResourceSummaryAsync / listComputersAsync；
+ * 输出文案与同步版逐字一致。第 91 批 loadConfig（loadConfigAsync）
+ * 与 pidfile（readPidAsync + 网关 pidfile 异步读）亦切 async，
+ * 整链无同步小读。`nyra bot status` 生产路径走本入口；
+ * 同步 handleBotStatus 保留作公开兼容面。
+ */
+export async function handleBotStatusAsync(home: string): Promise<number> {
+  const resolvedHome = home || resolveHome();
+  const config = await loadConfigAsync(resolvedHome);
+  const channelMeta: { channel: BotChannelName; label: string; tokenDesc: string }[] = [
+    { channel: "telegram", label: "Telegram", tokenDesc: "" },
+    { channel: "discord", label: "Discord", tokenDesc: "" },
+    { channel: "slack", label: "Slack", tokenDesc: "" },
+    { channel: "whatsapp", label: "WhatsApp", tokenDesc: "" },
+  ];
+  for (const meta of channelMeta) {
+    const pid = await readPidAsync(resolvedHome, meta.channel);
+    const alive = pid !== null && pidAlive(pid);
+    let tokenLine: string;
+    if (meta.channel === "slack") {
+      const tokens = await resolveSlackTokensAsync(resolvedHome);
+      tokenLine = tokens.appToken && tokens.botToken
+        ? `已配置（${tokens.source}，${maskKey(tokens.appToken)} / ${maskKey(tokens.botToken)}）`
+        : "未配置（需 app token + bot token）";
+    } else if (meta.channel === "whatsapp") {
+      const creds = await resolveWhatsAppCredentialsAsync(resolvedHome);
+      tokenLine = creds.token && creds.phoneNumberId
+        ? `已配置（${creds.source}，${maskKey(creds.token)} / 号码 ${creds.phoneNumberId}）`
+        : "未配置（需 access token + 号码 id）";
+    } else if (meta.channel === "telegram") {
+      // 第 5 批：连接器来源时只说“已配置（连接器，启动时交换）”，不去拿
+      // surrogate、不回显任何凭证值。
+      tokenLine = (await describeTelegramTokenAsync(resolvedHome, config)).detail;
+    } else {
+      const token = await resolveDiscordTokenAsync(resolvedHome);
+      tokenLine = token.token ? `已配置（${token.source}，${maskKey(token.token)}）` : "未配置";
+    }
+    process.stdout.write(`${meta.label} Bot：${alive ? `运行中（pid ${pid}）` : "未运行"}，Token：${tokenLine}\n`);
+  }
+  // 缺口 27：渠道网关运行态（只读 pidfile，不 import channels/gateway.ts——
+  // 那边 import bot/index.ts，反向 import 会成循环导入）。
+  let gwPid: number | null = null;
+  try {
+    const raw = Number((await readFileAsync(join(resolveNyraHome(resolvedHome), "channel-gateway.pid"), "utf-8")).trim());
+    if (Number.isInteger(raw) && raw > 0 && isPidAlive(raw)) gwPid = raw;
+  } catch { /* 没有 pidfile */ }
+  process.stdout.write(`渠道网关：${gwPid !== null ? `运行中（pid ${gwPid}）` : "未运行"}（nyra channels status 看详情）\n`);
+  const summary = await computerResourceSummaryAsync(resolvedHome);
+  process.stdout.write(`电脑：${summary.computers} 台（醒着 ${summary.active}，休眠 ${summary.sleeping}），已声明内存 ${summary.declaredMemoryMb} MB / 上限 ${summary.memoryCapMb} MB（系统 ${summary.systemMemoryMb} MB 的 80%）\n`);
+  if (summary.cpuOverSubscribed) {
+    process.stdout.write(`注意：CPU 已超配（醒着的电脑共声明 ${summary.declaredCpuPercent}%，${summary.cpuCores} 核共 ${100 * summary.cpuCores}%），跑满时会互相抢。\n`);
+  }
+  const computers = await listComputersAsync(resolvedHome);
   // 缺口 42 第二批：标出本 Bot（config 的 bot.agent）那台电脑。
   const botAgent = botPolicyFromConfig(config).agent;
   for (const c of computers) {
@@ -2135,7 +2439,7 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
   }
   // 缺口 42 第一批：`nyra bot status`——渠道 + 电脑总览。
   if (channel === "status") {
-    return handleBotStatus(resolvedHome);
+    return handleBotStatusAsync(resolvedHome);
   }
   // Hermes HQ 借鉴第 1 批：审批授权管理（`nyra bot approvals ...`）。
   if (channel === "approvals") {
@@ -2197,18 +2501,18 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
     } catch { /* ignore */ }
     process.stdout.write(`${label} Bot：${alive ? `运行中（pid ${pid}）` : "未运行"}\n`);
     if (cn === "slack") {
-      const tokens = resolveSlackTokens(resolvedHome);
+      const tokens = await resolveSlackTokensAsync(resolvedHome);
       process.stdout.write(`Token：${tokens.appToken && tokens.botToken ? `已配置（${tokens.source}，${maskKey(tokens.appToken)} / ${maskKey(tokens.botToken)}）` : `未配置（需 app token ${SLACK_APP_TOKEN_ENV} + bot token ${SLACK_BOT_TOKEN_ENV}，或 nyra vault add 分别存）`}\n`);
     } else if (cn === "whatsapp") {
-      const creds = resolveWhatsAppCredentials(resolvedHome);
+      const creds = await resolveWhatsAppCredentialsAsync(resolvedHome);
       process.stdout.write(`Token：${creds.token && creds.phoneNumberId ? `已配置（${creds.source}，${maskKey(creds.token)} / 号码 ${creds.phoneNumberId}）` : `未配置（需 access token ${WHATSAPP_TOKEN_ENV} + 号码 id ${WHATSAPP_PHONE_ID_ENV}，或 nyra vault add 分别存）`}\n`);
     } else if (cn === "telegram") {
       // 第 5 批：连接器来源时启动时才交换 surrogate（describe 只显示状态，
       // 不做网络请求；见 telegramToken.ts）。
-      const desc = describeTelegramToken(resolvedHome, config);
+      const desc = await describeTelegramTokenAsync(resolvedHome, config);
       process.stdout.write(`Token：${desc.present ? desc.detail : `未配置（环境变量 ${TELEGRAM_TOKEN_ENV}，或 nyra vault add ${TELEGRAM_TOKEN_ENV}，或连接器 custom.telegram + config bot.telegram.token_source="connector"）`}\n`);
     } else {
-      const token = resolveDiscordToken(resolvedHome);
+      const token = await resolveDiscordTokenAsync(resolvedHome);
       process.stdout.write(`Token：${token.token ? `已配置（${token.source}，${maskKey(token.token)}）` : `未配置（环境变量 ${DISCORD_TOKEN_ENV}，或 nyra vault add ${DISCORD_TOKEN_ENV}）`}\n`);
     }
     process.stdout.write(`今日 token 花费：${quota.dailySpentUsd() > 0 ? `$${quota.dailySpentUsd().toFixed(4)}` : "无"}\n`);
@@ -2241,7 +2545,7 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
     const config = loadConfig(resolvedHome);
     let adapter: ChannelAdapter;
     if (cn === "slack") {
-      const tokens = resolveSlackTokens(resolvedHome);
+      const tokens = await resolveSlackTokensAsync(resolvedHome);
       if (!tokens.appToken || !tokens.botToken) {
         const hint = "先在 Slack 后台（api.slack.com/apps）建 app，开 Socket Mode（拿 app-level token xapp-…）+ Bot User（拿 bot token xoxb-…）";
         process.stderr.write(`未找到 ${label} token：${hint}，再用环境变量 ${SLACK_APP_TOKEN_ENV} 与 ${SLACK_BOT_TOKEN_ENV}（或 nyra vault add 分别存）存两个 token（详见 docs/bot.md）。\n`);
@@ -2250,7 +2554,7 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
       }
       adapter = new SlackAdapter({ appToken: tokens.appToken, botToken: tokens.botToken });
     } else if (cn === "whatsapp") {
-      const creds = resolveWhatsAppCredentials(resolvedHome);
+      const creds = await resolveWhatsAppCredentialsAsync(resolvedHome);
       if (!creds.token || !creds.phoneNumberId) {
         const hint = "先在 Meta 开发者后台（developers.facebook.com）建 WhatsApp 应用，拿 system user access token + 号码 id（Phone Number ID）";
         process.stderr.write(`未找到 ${label} 凭证：${hint}，再用环境变量 ${WHATSAPP_TOKEN_ENV} 与 ${WHATSAPP_PHONE_ID_ENV}（或 nyra vault add 分别存）（详见 docs/bot.md）。\n`);
@@ -2276,7 +2580,7 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
       }
       adapter = new TelegramAdapter({ token: token.token });
     } else {
-      const token = resolveDiscordToken(resolvedHome);
+      const token = await resolveDiscordTokenAsync(resolvedHome);
       if (!token.token) {
         process.stderr.write(`未找到 ${label} Bot token：先在 Discord 开发者门户（discord.com/developers）建应用 + Bot，并开启 Message Content Intent，再用环境变量 ${DISCORD_TOKEN_ENV} 或 nyra vault add ${DISCORD_TOKEN_ENV} 存 token（详见 docs/bot.md）。\n`);
         releaseClaim();
@@ -2286,7 +2590,8 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
     }
     let runner: BotRunner;
     try {
-      runner = new BotRunner({
+      // 第 90 批：生产启动走 async 工厂（电脑绑定/团队校验预载，文案不变）。
+      runner = await BotRunner.create({
         home: resolvedHome,
         workdir: process.cwd(),
         config,

@@ -19,8 +19,8 @@
 // TelegramAdapter 的 url() 是模板拼接、不编码，正好符合；不要对它再包
 // 一层 encode。
 import { connect } from "node:net";
-import { getFileKey, maskKey } from "../keystore.ts";
-import { getCredential } from "../vault.ts";
+import { getFileKey, getFileKeyAsync, maskKey } from "../keystore.ts";
+import { getCredential, getCredentialAsync } from "../vault.ts";
 
 export const TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN";
 export const TELEGRAM_TOKEN_KEY = "TELEGRAM_BOT_TOKEN";
@@ -33,18 +33,18 @@ export type TelegramTokenSource = "env" | "vault" | "file" | "connector" | "miss
 
 /** authd 的 socket 路径：环境变量优先，默认 /run/hatch/auth/authd.sock。 */
 export function authdSocketPath(): string {
-  const env = process.env.JARVIS_AUTHD_SOCK;
+  const env = process.env["JARVIS_AUTHD_SOCK"];
   return env && env.trim() ? env.trim() : AUTHD_SOCKET_DEFAULT;
 }
 
 /** config 里 bot.telegram.token_source 是不是 "connector"。 */
 export function telegramTokenSourceFromConfig(config: Record<string, unknown>): "connector" | null {
-  const raw = (config as Record<string, unknown>).bot;
+  const raw = (config as Record<string, unknown>)["bot"];
   const b = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const tg = b.telegram && typeof b.telegram === "object" && !Array.isArray(b.telegram)
-    ? (b.telegram as Record<string, unknown>)
+  const tg = b["telegram"] && typeof b["telegram"] === "object" && !Array.isArray(b["telegram"])
+    ? (b["telegram"] as Record<string, unknown>)
     : {};
-  return tg.token_source === "connector" ? "connector" : null;
+  return tg["token_source"] === "connector" ? "connector" : null;
 }
 
 /**
@@ -109,18 +109,18 @@ export async function fetchConnectorSurrogate(
   if (!Array.isArray(creds)) throw new Error("authd 返回里没有 credentials");
   const entry = creds.find(
     (c): c is Record<string, unknown> =>
-      !!c && typeof c === "object" && (c as Record<string, unknown>).name === "access_token",
+      !!c && typeof c === "object" && (c as Record<string, unknown>)["name"] === "access_token",
   );
   if (!entry) throw new Error(`连接器 ${credentialName} 里没有 access_token 条目`);
-  const surrogate = entry.surrogate;
+  const surrogate = entry["surrogate"];
   if (typeof surrogate !== "string" || !surrogate.startsWith("hsurr:")) {
     throw new Error("authd 没给回有效的 surrogate");
   }
-  const placement = entry.placement;
+  const placement = entry["placement"];
   if (
     !placement ||
     typeof placement !== "object" ||
-    typeof (placement as Record<string, unknown>).url_path_segment !== "string"
+    typeof (placement as Record<string, unknown>)["url_path_segment"] !== "string"
   ) {
     throw new Error("连接器凭证不是 url_path_segment 放置方式，Telegram 用不了");
   }
@@ -145,8 +145,8 @@ export function resolveTelegramToken(home: string): {
  * 异步解析（含连接器来源）：config 的 bot.telegram.token_source 是
  * "connector" 时走 authd 交换，拿回 surrogate 当 token（source 记
  * "connector"）；否则走原来的三来源。只给异步路径用（bot start、
- * 网关 start）；同步的 status/health 显示用 describeTelegramToken，
- * 不做网络请求。
+ * 网关 start）；status/health 显示用 describeTelegramTokenAsync
+ * （第 89 批双生）/ 同步 describeTelegramToken，都不做网络请求。
  */
 export async function resolveTelegramTokenAsync(
   home: string,
@@ -156,13 +156,26 @@ export async function resolveTelegramTokenAsync(
     const surrogate = await fetchConnectorSurrogate();
     return { token: surrogate, source: "connector" };
   }
-  return resolveTelegramToken(home);
+  // 第 87 批：三来源 async 版不再回落同步 resolveTelegramToken
+  // （密码箱走 getCredentialAsync；顺序/口径与同步版逐字一致）。
+  // 第 92 批：文件来源同步小读切 getFileKeyAsync，整链真 async。
+  const env = process.env[TELEGRAM_TOKEN_ENV];
+  if (env && env.trim()) return { token: env.trim(), source: "env" };
+  const vaultToken = await getCredentialAsync(TELEGRAM_TOKEN_KEY, home);
+  if (vaultToken) return { token: vaultToken, source: "vault" };
+  const file = await getFileKeyAsync(TELEGRAM_TOKEN_KEY, home);
+  if (file) return { token: file, source: "file" };
+  return { token: null, source: "missing" };
 }
 
 /**
  * 同步描述 token 状态（status/health 显示用，不做网络请求）：
  * 连接器来源时只说“已配置（连接器，启动时交换）”，不去拿 surrogate，
- * 也不回显任何与凭证有关的值。
+ * 也不回显任何与凭证有关的值。第 89 批登记、第 90 批收口：
+ * 同步公开兼容面——handleBotStatus 生产路径已切
+ * handleBotStatusAsync（内部走 describeTelegramTokenAsync），
+ * 同步版只剩同步 handleBotStatus 兼容面内部一处；删除须先确认
+ * 无外部同步调用方。
  */
 export function describeTelegramToken(
   home: string,
@@ -181,4 +194,39 @@ export function describeTelegramToken(
     source: r.source,
     detail: r.token ? `已配置（${r.source}，${maskKey(r.token)}）` : "未配置",
   };
+}
+
+/**
+ * describeTelegramToken 的 async 等价（第 89 批，88 批残余收口）：
+ * 连接器来源同样只报已配置、绝不交换 surrogate、不做网络请求；
+ * 其余三来源走 env → getCredentialAsync → 文件（第 92 批起文件走
+ * getFileKeyAsync，与 resolveTelegramTokenAsync 同款），present/source/
+ * detail 文案与同步版逐字一致。channels status/health 与 bot
+ * 单渠道 status 的 async 路径用这个，不再回落同步显示面。
+ */
+export async function describeTelegramTokenAsync(
+  home: string,
+  config?: Record<string, unknown>,
+): Promise<{ present: boolean; source: TelegramTokenSource; detail: string }> {
+  if (config && telegramTokenSourceFromConfig(config) === "connector") {
+    return {
+      present: true,
+      source: "connector",
+      detail: `已配置（连接器 ${TELEGRAM_CONNECTOR_NAME}，启动时交换，不回显）`,
+    };
+  }
+  const env = process.env[TELEGRAM_TOKEN_ENV];
+  if (env && env.trim()) {
+    const token = env.trim();
+    return { present: true, source: "env", detail: `已配置（env，${maskKey(token)}）` };
+  }
+  const vaultToken = await getCredentialAsync(TELEGRAM_TOKEN_KEY, home);
+  if (vaultToken) {
+    return { present: true, source: "vault", detail: `已配置（vault，${maskKey(vaultToken)}）` };
+  }
+  const file = await getFileKeyAsync(TELEGRAM_TOKEN_KEY, home);
+  if (file) {
+    return { present: true, source: "file", detail: `已配置（file，${maskKey(file)}）` };
+  }
+  return { present: false, source: "missing", detail: "未配置" };
 }

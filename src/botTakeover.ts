@@ -20,18 +20,33 @@
 //     模型——接管只记“我接管了、Bot 停了、我做了什么、交还了”，不抓真实
 //     浏览器画面、不注入真实输入；真实浏览器画面的抓取与输入注入未接通。
 import { existsSync } from "node:fs";
+import { access as accessAsync } from "node:fs/promises";
 import { join } from "node:path";
-import { getComputer, recordComputerActivity, ComputerError } from "./bot/computer.ts";
-import { getKanbanTask, listKanbanTasks, pauseKanbanTask, resumeKanbanTask, KanbanError } from "./kanban.ts";
-import { isAdmitted, OWNER_IDENTITY } from "./circles.ts";
+import {
+  getComputer, getComputerAsync, recordComputerActivity, recordComputerActivityAsync,
+  ComputerError, type BotComputer,
+} from "./bot/computer.ts";
+import {
+  getKanbanTask, getKanbanTaskAsync, listKanbanTasks, listKanbanTasksAsync,
+  pauseKanbanTask, pauseKanbanTaskAsync, resumeKanbanTask, resumeKanbanTaskAsync,
+  KanbanError,
+} from "./kanban.ts";
+import { isAdmitted, isAdmittedAsync, OWNER_IDENTITY } from "./circles.ts";
 import { RunStore } from "./runs.ts";
 import { redactScreenText, SCREEN_REDACTION_KINDS, type ScreenRedactionKind } from "./botScreen.ts";
 import {
   getActiveTakeover,
+  getActiveTakeoverAsync,
   listTakeovers,
+  listTakeoversAsync,
   loadTakeoverLedger,
+  loadTakeoverLedgerAsync,
   newTakeoverId,
   saveTakeoverLedger,
+  saveTakeoverLedgerAsync,
+  TakeoverLockError,
+  withTakeoverLedgerLock,
+  withTakeoverLedgerLockAsync,
   type TakeoverRecord,
 } from "./takeoverLedger.ts";
 
@@ -44,16 +59,34 @@ export class TakeoverError extends Error {
 
 const RUN_ID_RE = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/;
 
-/** 接管人准入：机主永远能接管；别人须已批准好友且在任一信任圈里（与看屏同款门）。 */
-export function checkTakeoverActor(home: string, actor: string): { allowed: boolean; reason: string } {
+/** 接管人判定核心（第 89 批共用）：文案逐字同旧版。 */
+function takeoverActorVerdict(actor: string, admitted: boolean): { allowed: boolean; reason: string } {
   if (!actor.trim()) return { allowed: false, reason: "接管要指明是谁在接管（--as <身份>，默认机主）" };
   if (actor === OWNER_IDENTITY) return { allowed: true, reason: "机主本人" };
-  if (isAdmitted(home, actor)) return { allowed: true, reason: "信任圈成员" };
+  if (admitted) return { allowed: true, reason: "信任圈成员" };
   return { allowed: false, reason: `${actor} 不在信任圈里，不能接管这台电脑（先 nyra circle invite <圈名> ${actor}）` };
+}
+
+/**
+ * 接管人准入：机主永远能接管；别人须已批准好友且在任一信任圈里（与看屏同款门）。
+ * @deprecated 第 90 批登记：async 路径改用 checkTakeoverActorAsync；同步版保留兼容。
+ */
+export function checkTakeoverActor(home: string, actor: string): { allowed: boolean; reason: string } {
+  return takeoverActorVerdict(actor, actor.trim() && actor !== OWNER_IDENTITY ? isAdmitted(home, actor) : false);
+}
+
+/** checkTakeoverActor 的 async 等价（第 89 批）。 */
+export async function checkTakeoverActorAsync(home: string, actor: string): Promise<{ allowed: boolean; reason: string }> {
+  return takeoverActorVerdict(actor, actor.trim() && actor !== OWNER_IDENTITY ? await isAdmittedAsync(home, actor) : false);
 }
 
 function requireActor(home: string, actor: string): void {
   const check = checkTakeoverActor(home, actor);
+  if (!check.allowed) throw new TakeoverError(`接管被拒：${check.reason}`);
+}
+
+async function requireActorAsync(home: string, actor: string): Promise<void> {
+  const check = await checkTakeoverActorAsync(home, actor);
   if (!check.allowed) throw new TakeoverError(`接管被拒：${check.reason}`);
 }
 
@@ -63,6 +96,18 @@ function mirrorToRun(home: string, runId: string | null | undefined, type: strin
   if (!existsSync(join(home, "runs", runId, "state.json"))) return;
   try {
     new RunStore(join(home, "runs")).appendEvent(runId, type, fields);
+  } catch { /* 镜像失败不影响接管 */ }
+}
+
+async function mirrorToRunAsync(home: string, runId: string | null | undefined, type: string, fields: Record<string, unknown>): Promise<void> {
+  if (!runId || !RUN_ID_RE.test(runId)) return;
+  try {
+    await accessAsync(join(home, "runs", runId, "state.json"));
+  } catch {
+    return;
+  }
+  try {
+    await new RunStore(join(home, "runs")).appendEventAsync(runId, type, fields);
   } catch { /* 镜像失败不影响接管 */ }
 }
 
@@ -81,33 +126,61 @@ export interface TakeoverOptions {
  * 暂停：该电脑 agent 的 working/queued 任务全部进 paused（原因记“接管”，
  * 交还时只恢复这些），新任务启动被拒、调度 tick 跳过（守卫在 kanban.ts 里）。
  */
+/** @deprecated 第 90 批登记：async 路径改用 takeoverComputerAsync；同步版保留兼容。 */
 export function takeoverComputer(home: string, computerId: string, by: string, opts: TakeoverOptions): TakeoverRecord {
   const computer = getComputer(home, computerId);
   requireActor(home, by);
+  const { record, activity, mirror } = takeoverWithComputer(home, computer, by, opts);
+  recordComputerActivity(home, activity);
+  mirrorToRun(home, opts.runId, mirror.type, mirror.fields);
+  return record;
+}
+
+/** takeoverComputer 的 async 等价（第 89 批；第 90 批任务板与接管账本
+ * 切 Async 面、整段进接管账本锁，整链无同步小段）。 */
+export async function takeoverComputerAsync(home: string, computerId: string, by: string, opts: TakeoverOptions): Promise<TakeoverRecord> {
+  const computer = await getComputerAsync(home, computerId);
+  await requireActorAsync(home, by);
+  const { record, activity, mirror } = await takeoverWithComputerAsync(home, computer, by, opts);
+  await recordComputerActivityAsync(home, activity);
+  await mirrorToRunAsync(home, opts.runId, mirror.type, mirror.fields);
+  return record;
+}
+
+interface TakeoverOutcome {
+  record: TakeoverRecord;
+  activity: Parameters<typeof recordComputerActivity>[1];
+  mirror: { type: string; fields: Record<string, unknown> };
+}
+
+/** 接管前置校验核心（第 90 批共用）：文案逐字同旧版。 */
+function checkTakeoverStart(computer: BotComputer, opts: TakeoverOptions): { reason: string; at: string } {
   if (!opts.confirm) {
     throw new TakeoverError("接管是敏感操作，须加 --yes 确认（或交互确认）：接管期间 Bot 会暂停，交还后才继续");
   }
   if (computer.state === "sleeping") {
-    throw new TakeoverError(`电脑 ${computerId} 在休眠，没有进行中的操作可接管（先 nyra bot computer wake ${computerId} 唤醒）`);
+    throw new TakeoverError(`电脑 ${computer.id} 在休眠，没有进行中的操作可接管（先 nyra bot computer wake ${computer.id} 唤醒）`);
   }
-  const existing = getActiveTakeover(home, computerId);
+  return { reason: (opts.reason ?? "").trim() || "未说明原因", at: opts.at ?? new Date().toISOString() };
+}
+
+function checkNoActiveTakeover(computerId: string, existing: TakeoverRecord | null): void {
   if (existing) {
     throw new TakeoverError(`电脑 ${computerId} 已经被 ${existing.takenBy} 接管了（${existing.at}，原因：${existing.reason}），先等他交还`);
   }
-  const reason = (opts.reason ?? "").trim() || "未说明原因";
-  const at = opts.at ?? new Date().toISOString();
-  // 暂停：只动 working/queued 的任务；paused/blocked/review/done 的不动。
-  const toPause = listKanbanTasks(home, { agent: computer.agent }).filter(
-    (t) => t.status === "working" || t.status === "queued",
-  );
-  const pausedTaskIds: string[] = [];
-  for (const task of toPause) {
-    pauseKanbanTask(home, task.id, `接管 ${computerId}（${by}）：${reason}`, `接管暂停（${by}）：${reason}`);
-    pausedTaskIds.push(task.id);
-  }
+}
+
+/** 接管记录/活动/镜像组装核心（第 90 批共用）。 */
+function assembleTakeover(
+  computer: BotComputer,
+  by: string,
+  reason: string,
+  at: string,
+  pausedTaskIds: string[],
+): TakeoverOutcome {
   const record: TakeoverRecord = {
     id: newTakeoverId(),
-    computerId,
+    computerId: computer.id,
     agent: computer.agent,
     takenBy: by,
     reason,
@@ -120,25 +193,83 @@ export function takeoverComputer(home: string, computerId: string, by: string, o
     resumeFrom: null,
     resumedTaskIds: [],
   };
-  const ledger = loadTakeoverLedger(home);
-  ledger.takeovers.push(record);
-  saveTakeoverLedger(home, ledger);
-  recordComputerActivity(home, {
-    computerId,
-    kind: "task",
-    action: "screen.takeover",
-    target: computer.name,
-    ok: true,
-    detail: `接管（${by}）：${reason}，暂停 ${pausedTaskIds.length} 个任务`,
+  return {
+    record,
+    activity: {
+      computerId: computer.id,
+      kind: "task",
+      action: "screen.takeover",
+      target: computer.name,
+      ok: true,
+      detail: `接管（${by}）：${reason}，暂停 ${pausedTaskIds.length} 个任务`,
+    },
+    mirror: {
+      type: "bot_takeover_started",
+      fields: {
+        computer_id: computer.id,
+        takeover_id: record.id,
+        taken_by: by,
+        reason,
+        paused_count: pausedTaskIds.length,
+      },
+    },
+  };
+}
+
+/** 接管核心（同步）：查-暂停-落账整段进接管账本锁（第 90 批，防两场
+ * 接管同时过检查/账本丢失更新）；活动与镜像由包装层按序写。 */
+function takeoverWithComputer(
+  home: string,
+  computer: BotComputer,
+  by: string,
+  opts: TakeoverOptions,
+): TakeoverOutcome {
+  const computerId = computer.id;
+  const { reason, at } = checkTakeoverStart(computer, opts);
+  return withTakeoverLedgerLock(home, () => {
+    checkNoActiveTakeover(computerId, getActiveTakeover(home, computerId));
+    // 暂停：只动 working/queued 的任务；paused/blocked/review/done 的不动。
+    const toPause = listKanbanTasks(home, { agent: computer.agent }).filter(
+      (t) => t.status === "working" || t.status === "queued",
+    );
+    const pausedTaskIds: string[] = [];
+    for (const task of toPause) {
+      pauseKanbanTask(home, task.id, `接管 ${computerId}（${by}）：${reason}`, `接管暂停（${by}）：${reason}`);
+      pausedTaskIds.push(task.id);
+    }
+    const outcome = assembleTakeover(computer, by, reason, at, pausedTaskIds);
+    const ledger = loadTakeoverLedger(home);
+    ledger.takeovers.push(outcome.record);
+    saveTakeoverLedger(home, ledger);
+    return outcome;
   });
-  mirrorToRun(home, opts.runId, "bot_takeover_started", {
-    computer_id: computerId,
-    takeover_id: record.id,
-    taken_by: by,
-    reason,
-    paused_count: pausedTaskIds.length,
+}
+
+/** 接管核心（async，第 90 批）：与同步版同一把接管账本锁，任务板/账本走 Async 面。 */
+async function takeoverWithComputerAsync(
+  home: string,
+  computer: BotComputer,
+  by: string,
+  opts: TakeoverOptions,
+): Promise<TakeoverOutcome> {
+  const computerId = computer.id;
+  const { reason, at } = checkTakeoverStart(computer, opts);
+  return withTakeoverLedgerLockAsync(home, async () => {
+    checkNoActiveTakeover(computerId, await getActiveTakeoverAsync(home, computerId));
+    const toPause = (await listKanbanTasksAsync(home, { agent: computer.agent })).filter(
+      (t) => t.status === "working" || t.status === "queued",
+    );
+    const pausedTaskIds: string[] = [];
+    for (const task of toPause) {
+      await pauseKanbanTaskAsync(home, task.id, `接管 ${computerId}（${by}）：${reason}`, `接管暂停（${by}）：${reason}`);
+      pausedTaskIds.push(task.id);
+    }
+    const outcome = assembleTakeover(computer, by, reason, at, pausedTaskIds);
+    const ledger = await loadTakeoverLedgerAsync(home);
+    ledger.takeovers.push(outcome.record);
+    await saveTakeoverLedgerAsync(home, ledger);
+    return outcome;
   });
-  return record;
 }
 
 export interface HandoverOptions {
@@ -165,59 +296,167 @@ export interface HandoverResult {
  * 恢复：接管时暂停的任务里，交还那一刻仍是 paused 的回 queued（下一轮
  * tick 再跑）；中途被人手动恢复过的不再动。
  */
+/** @deprecated 第 90 批登记：async 路径改用 handoverComputerAsync；同步版保留兼容。 */
 export function handoverComputer(home: string, computerId: string, by: string, opts: HandoverOptions = {}): HandoverResult {
   const computer = getComputer(home, computerId);
   requireActor(home, by);
-  const record = getActiveTakeover(home, computerId);
+  const { result, activity, mirror } = handoverWithComputer(home, computer, by, opts);
+  recordComputerActivity(home, activity);
+  mirrorToRun(home, opts.runId, mirror.type, mirror.fields);
+  return result;
+}
+
+/** handoverComputer 的 async 等价（第 89 批；第 90 批任务板与接管账本
+ * 切 Async 面、整段进接管账本锁，整链无同步小段）。 */
+export async function handoverComputerAsync(home: string, computerId: string, by: string, opts: HandoverOptions = {}): Promise<HandoverResult> {
+  const computer = await getComputerAsync(home, computerId);
+  await requireActorAsync(home, by);
+  const { result, activity, mirror } = await handoverWithComputerAsync(home, computer, by, opts);
+  await recordComputerActivityAsync(home, activity);
+  await mirrorToRunAsync(home, opts.runId, mirror.type, mirror.fields);
+  return result;
+}
+
+interface HandoverOutcome {
+  result: HandoverResult;
+  activity: Parameters<typeof recordComputerActivity>[1];
+  mirror: { type: string; fields: Record<string, unknown> };
+}
+
+/** 交还校验核心（第 90 批共用）：文案逐字同旧版。 */
+function checkHandover(computerId: string, record: TakeoverRecord | null, by: string): TakeoverRecord {
   if (!record) {
     throw new TakeoverError(`电脑 ${computerId} 现在没人接管，不用交还（要接管先 nyra screen takeover ${computerId} --yes）`);
   }
   if (by !== record.takenBy && by !== OWNER_IDENTITY) {
     throw new TakeoverError(`这场接管是 ${record.takenBy} 接的，只有他本人或机主能交还（你是 ${by}）`);
   }
-  const at = opts.at ?? new Date().toISOString();
+  return record;
+}
+
+/** 交还文本打码核心（第 90 批共用）：did/resumeFrom 先打码再记，原文不留存。 */
+function prepareHandoverText(opts: HandoverOptions): {
+  at: string;
+  did: string | null;
+  resumeFrom: string | null;
+  redacted: ScreenRedactionKind[];
+} {
   const didRaw = (opts.did ?? "").trim();
   const resumeRaw = (opts.resumeFrom ?? "").trim();
   const didRedacted = didRaw ? redactScreenText(didRaw) : { text: "", redacted: [] as ScreenRedactionKind[] };
   const resumeRedacted = resumeRaw ? redactScreenText(resumeRaw) : { text: "", redacted: [] as ScreenRedactionKind[] };
   // 合并两处的打码种类，按固定顺序（与第一批 redactScreenText 同款口径）。
   const redactedSet = new Set([...didRedacted.redacted, ...resumeRedacted.redacted]);
-  const redacted = SCREEN_REDACTION_KINDS.filter((k) => redactedSet.has(k));
-  const resumedTaskIds: string[] = [];
-  for (const taskId of record.pausedTaskIds) {
-    try {
-      const task = getKanbanTask(home, taskId);
-      if (task.status !== "paused") continue;
-      resumeKanbanTask(home, taskId, `接管交还（${by}）：回队列等下一轮`);
-      resumedTaskIds.push(taskId);
-    } catch { /* 任务没了或状态变了就跳过，不拦交还 */ }
-  }
-  const ledger = loadTakeoverLedger(home);
-  const stored = ledger.takeovers.find((t) => t.id === record.id);
-  if (!stored) throw new TakeoverError(`接管记录 ${record.id} 不见了，交还失败`);
+  return {
+    at: opts.at ?? new Date().toISOString(),
+    did: didRedacted.text || null,
+    resumeFrom: resumeRedacted.text || null,
+    redacted: SCREEN_REDACTION_KINDS.filter((k) => redactedSet.has(k)),
+  };
+}
+
+/** 交还落账组装核心（第 90 批共用）：改记录字段并组装活动/镜像。 */
+function assembleHandover(
+  computer: BotComputer,
+  stored: TakeoverRecord,
+  by: string,
+  text: ReturnType<typeof prepareHandoverText>,
+  resumedTaskIds: string[],
+): HandoverOutcome {
   stored.status = "handed_back";
-  stored.handedBackAt = at;
+  stored.handedBackAt = text.at;
   stored.handedBackBy = by;
-  stored.did = didRedacted.text || null;
-  stored.resumeFrom = resumeRedacted.text || null;
+  stored.did = text.did;
+  stored.resumeFrom = text.resumeFrom;
   stored.resumedTaskIds = resumedTaskIds;
-  saveTakeoverLedger(home, ledger);
-  recordComputerActivity(home, {
-    computerId,
-    kind: "task",
-    action: "screen.handover",
-    target: computer.name,
-    ok: true,
-    detail: `交还（${by}）：恢复 ${resumedTaskIds.length} 个任务${stored.resumeFrom ? `，从 ${stored.resumeFrom} 继续` : ""}`,
+  return {
+    result: { record: stored, resumedTaskIds, redacted: text.redacted },
+    activity: {
+      computerId: computer.id,
+      kind: "task",
+      action: "screen.handover",
+      target: computer.name,
+      ok: true,
+      detail: `交还（${by}）：恢复 ${resumedTaskIds.length} 个任务${stored.resumeFrom ? `，从 ${stored.resumeFrom} 继续` : ""}`,
+    },
+    mirror: {
+      type: "bot_takeover_ended",
+      fields: {
+        computer_id: computer.id,
+        takeover_id: stored.id,
+        handed_back_by: by,
+        did: stored.did ?? "",
+        resume_from: stored.resumeFrom ?? "",
+      },
+    },
+  };
+}
+
+/** 交还核心（同步）：查-恢复-落账整段进接管账本锁（第 90 批）；
+ * 活动与镜像由包装层按序写。 */
+function handoverWithComputer(
+  home: string,
+  computer: BotComputer,
+  by: string,
+  opts: HandoverOptions,
+): HandoverOutcome {
+  const computerId = computer.id;
+  return withTakeoverLedgerLock(home, () => {
+    const ledger = loadTakeoverLedger(home);
+    const record = checkHandover(
+      computerId,
+      ledger.takeovers.find((t) => t.computerId === computerId && t.status === "active") ?? null,
+      by,
+    );
+    const text = prepareHandoverText(opts);
+    const resumedTaskIds: string[] = [];
+    for (const taskId of record.pausedTaskIds) {
+      try {
+        const task = getKanbanTask(home, taskId);
+        if (task.status !== "paused") continue;
+        resumeKanbanTask(home, taskId, `接管交还（${by}）：回队列等下一轮`);
+        resumedTaskIds.push(taskId);
+      } catch { /* 任务没了或状态变了就跳过，不拦交还 */ }
+    }
+    const stored = ledger.takeovers.find((t) => t.id === record.id);
+    if (!stored) throw new TakeoverError(`接管记录 ${record.id} 不见了，交还失败`);
+    const outcome = assembleHandover(computer, stored, by, text, resumedTaskIds);
+    saveTakeoverLedger(home, ledger);
+    return outcome;
   });
-  mirrorToRun(home, opts.runId, "bot_takeover_ended", {
-    computer_id: computerId,
-    takeover_id: record.id,
-    handed_back_by: by,
-    did: stored.did ?? "",
-    resume_from: stored.resumeFrom ?? "",
+}
+
+/** 交还核心（async，第 90 批）：与同步版同一把接管账本锁，任务板/账本走 Async 面。 */
+async function handoverWithComputerAsync(
+  home: string,
+  computer: BotComputer,
+  by: string,
+  opts: HandoverOptions,
+): Promise<HandoverOutcome> {
+  const computerId = computer.id;
+  return withTakeoverLedgerLockAsync(home, async () => {
+    const ledger = await loadTakeoverLedgerAsync(home);
+    const record = checkHandover(
+      computerId,
+      ledger.takeovers.find((t) => t.computerId === computerId && t.status === "active") ?? null,
+      by,
+    );
+    const text = prepareHandoverText(opts);
+    const resumedTaskIds: string[] = [];
+    for (const taskId of record.pausedTaskIds) {
+      try {
+        const task = await getKanbanTaskAsync(home, taskId);
+        if (task.status !== "paused") continue;
+        await resumeKanbanTaskAsync(home, taskId, `接管交还（${by}）：回队列等下一轮`);
+        resumedTaskIds.push(taskId);
+      } catch { /* 任务没了或状态变了就跳过，不拦交还 */ }
+    }
+    const stored = ledger.takeovers.find((t) => t.id === record.id);
+    if (!stored) throw new TakeoverError(`接管记录 ${record.id} 不见了，交还失败`);
+    const outcome = assembleHandover(computer, stored, by, text, resumedTaskIds);
+    await saveTakeoverLedgerAsync(home, ledger);
+    return outcome;
   });
-  return { record: stored, resumedTaskIds, redacted };
 }
 
 // ---------------------------------------------------------------------------
@@ -234,16 +473,36 @@ export interface TakeoverStatusView {
   lastHandedBack: TakeoverRecord | null;
 }
 
+/** @deprecated 第 90 批登记：async 路径改用 takeoverStatusAsync；同步版保留兼容。 */
 export function takeoverStatus(home: string, computerId: string, viewer: string): TakeoverStatusView {
   const computer = getComputer(home, computerId);
   requireActor(home, viewer);
-  const all = listTakeovers(home, computerId);
+  return assembleTakeoverStatus(computer, listTakeovers(home, computerId), getActiveTakeover(home, computerId));
+}
+
+/** takeoverStatus 的 async 等价（第 89 批；第 90 批接管账本读切 Async
+ * 面，整链无同步小段）。 */
+export async function takeoverStatusAsync(home: string, computerId: string, viewer: string): Promise<TakeoverStatusView> {
+  const computer = await getComputerAsync(home, computerId);
+  await requireActorAsync(home, viewer);
+  return assembleTakeoverStatus(
+    computer,
+    await listTakeoversAsync(home, computerId),
+    await getActiveTakeoverAsync(home, computerId),
+  );
+}
+
+function assembleTakeoverStatus(
+  computer: BotComputer,
+  all: TakeoverRecord[],
+  active: TakeoverRecord | null,
+): TakeoverStatusView {
   const handedBack = all.filter((t) => t.status === "handed_back");
   return {
-    computerId,
+    computerId: computer.id,
     agent: computer.agent,
     state: computer.state,
-    active: getActiveTakeover(home, computerId),
+    active,
     lastHandedBack: handedBack.length ? handedBack[handedBack.length - 1] ?? null : null,
   };
 }
@@ -303,14 +562,14 @@ export async function handleScreenTakeover(argv: string[], home: string, input?:
       if (!confirm) {
         confirm = await readConfirm(input, `接管电脑 ${id} 吗？接管期间 Bot 会暂停（任务板挂起），交还后才继续 [y/N] `);
       }
-      const record = takeoverComputer(home, id, by, { reason, confirm, runId });
+      const record = await takeoverComputerAsync(home, id, by, { reason, confirm, runId });
       process.stdout.write(`已接管电脑 ${record.computerId}（agent ${record.agent}）— ${record.takenBy}，${record.at}\n`);
       process.stdout.write(`原因：${record.reason}\n`);
       process.stdout.write(`Bot 已暂停：${record.pausedTaskIds.length} 个任务进 paused（新任务禁启动、调度 tick 跳过，防双写）\n`);
       process.stdout.write(`交还：nyra screen handover ${record.computerId} [--did <做了什么>] [--resume-from <从哪步继续>]\n`);
       return 0;
     }
-    const result = handoverComputer(home, id, by, {
+    const result = await handoverComputerAsync(home, id, by, {
       did: flagValue(argv, "--did"),
       resumeFrom: flagValue(argv, "--resume-from"),
       runId,
@@ -323,7 +582,7 @@ export async function handleScreenTakeover(argv: string[], home: string, input?:
     if (result.redacted.length) process.stdout.write(`已打码：${result.redacted.join("、")}（原文不留存）\n`);
     return 0;
   } catch (err) {
-    if (err instanceof TakeoverError || err instanceof ComputerError || err instanceof KanbanError) {
+    if (err instanceof TakeoverError || err instanceof TakeoverLockError || err instanceof ComputerError || err instanceof KanbanError) {
       process.stderr.write(`${err.message}\n`);
       return 1;
     }

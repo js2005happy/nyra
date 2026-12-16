@@ -420,7 +420,7 @@ export class DiscordAdapter implements ChannelAdapter {
   async sendText(msg: OutgoingMessage): Promise<string> {
     const body: Record<string, unknown> = { content: msg.text };
     if (msg.replyToMessageId) {
-      body.message_reference = { message_id: msg.replyToMessageId };
+      body["message_reference"] = { message_id: msg.replyToMessageId };
     }
     // 审批按钮：把 inlineKeyboard 转成 components（action row + button）。
     // custom_id 沿用 callbackData（即 approvalBridge 的 bot:approve:<id> /
@@ -435,7 +435,7 @@ export class DiscordAdapter implements ChannelAdapter {
           custom_id: b.callbackData,
         })),
       }));
-      body.components = components;
+      body["components"] = components;
     }
     const sent = await this.callApi<{ id?: string }>("POST", `/channels/${msg.chatId}/messages`, body);
     // 第 44 批：2xx 却没返回消息 id = 投递结果未知，照 Slack 口径抛错，

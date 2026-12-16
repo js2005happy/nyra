@@ -211,7 +211,7 @@ export function recordBotEvent(home: string, runId: string | null, type: string,
     }
   }
   try {
-    const id = String(fields.approval_id ?? "unknown");
+    const id = String(fields["approval_id"] ?? "unknown");
     new EvidenceStore(join(nyraHome, "evidence"), "bot").save(
       type,
       evidenceKey ?? `bot-approval://${id}`,

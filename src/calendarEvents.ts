@@ -269,8 +269,8 @@ export function parseIcs(text: string): ParseIcsResult {
   const flush = (): void => {
     if (!inEvent) return;
     inEvent = false;
-    const summary = props.SUMMARY?.value;
-    const dtstart = props.DTSTART?.value;
+    const summary = props["SUMMARY"]?.value;
+    const dtstart = props["DTSTART"]?.value;
     if (!summary || !dtstart) {
       skippedInvalid += 1;
       props = {};
@@ -281,22 +281,22 @@ export function parseIcs(text: string): ParseIcsResult {
       props = {};
       return;
     }
-    const startMs = parseIcsDateTime(dtstart, props.DTSTART?.params.includes("TZID=") ? (props.DTSTART.params.split("TZID=")[1]!.split(";")[0] ?? null) : null);
+    const startMs = parseIcsDateTime(dtstart, props["DTSTART"]?.params.includes("TZID=") ? (props["DTSTART"].params.split("TZID=")[1]!.split(";")[0] ?? null) : null);
     if (startMs === null) {
       skippedInvalid += 1;
       props = {};
       return;
     }
     let endMs: number | null = null;
-    if (props.DTEND?.value && !/^\d{8}$/.test(props.DTEND.value)) {
-      endMs = parseIcsDateTime(props.DTEND.value, props.DTEND?.params.includes("TZID=") ? (props.DTEND.params.split("TZID=")[1]!.split(";")[0] ?? null) : null);
+    if (props["DTEND"]?.value && !/^\d{8}$/.test(props["DTEND"].value)) {
+      endMs = parseIcsDateTime(props["DTEND"].value, props["DTEND"]?.params.includes("TZID=") ? (props["DTEND"].params.split("TZID=")[1]!.split(";")[0] ?? null) : null);
     }
     events.push({
-      uid: props.UID?.value?.trim() ? props.UID.value.trim() : null,
+      uid: props["UID"]?.value?.trim() ? props["UID"].value.trim() : null,
       title: unescapeIcsText(summary).trim().slice(0, 200),
       startMs,
       endMs,
-      location: props.LOCATION?.value ? unescapeIcsText(props.LOCATION.value).trim().slice(0, 200) : null,
+      location: props["LOCATION"]?.value ? unescapeIcsText(props["LOCATION"].value).trim().slice(0, 200) : null,
     });
     props = {};
   };

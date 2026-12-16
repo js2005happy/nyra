@@ -282,10 +282,10 @@ export class SlackAdapter implements ChannelAdapter {
     const payload = envelope.payload;
     if (!payload || typeof payload !== "object") return;
     const p = payload as Record<string, unknown>;
-    if (p.type === "app_mention") {
+    if (p["type"] === "app_mention") {
       const inbound = this.toInbound(p as unknown as SlackAppMentionPayload, "mention");
       if (inbound) pushInbox(this.inbox, inbound);
-    } else if (p.type === "message") {
+    } else if (p["type"] === "message") {
       const msg = p as unknown as SlackMessagePayload;
       // 只接私聊（message.im）：channel 以 D 开头即私聊；群聊只有 app_mention
       // 才响应，避免把群里所有闲聊都吃进模型。
@@ -294,7 +294,7 @@ export class SlackAdapter implements ChannelAdapter {
         const inbound = this.toInbound(msg, "im");
         if (inbound) pushInbox(this.inbox, inbound);
       }
-    } else if (p.type === "block_actions") {
+    } else if (p["type"] === "block_actions") {
       // 审批按钮回调：把 block_actions 归一化成 viaCallback 的 InboundMessage，
       // 走与 Telegram 按钮同一条 decide() 链路。
       const inbound = this.toCallback(p as unknown as SlackBlockActionsPayload);
@@ -427,7 +427,7 @@ export class SlackAdapter implements ChannelAdapter {
 
   async sendText(msg: OutgoingMessage): Promise<string> {
     const body: Record<string, unknown> = { channel: msg.chatId, text: msg.text };
-    if (msg.threadId !== null) body.thread_ts = msg.threadId;
+    if (msg.threadId !== null) body["thread_ts"] = msg.threadId;
     // 审批按钮：把 inlineKeyboard 转成 Block Kit 的 actions（value 直接沿用
     // callbackData，即 approvalBridge 的 bot:approve:<id> / bot:reject:<id>）。
     if (msg.inlineKeyboard?.length) {
@@ -439,7 +439,7 @@ export class SlackAdapter implements ChannelAdapter {
         action_id: b.callbackData.startsWith("bot:approve") ? "nyra_approve" : b.callbackData.startsWith("bot:reject:") ? "nyra_reject" : "nyra_action",
       }));
       blocks.push({ type: "actions", elements });
-      body.blocks = blocks;
+      body["blocks"] = blocks;
     }
     const sent = await this.callApi<{ ts?: string }>("chat.postMessage", body);
     if (!sent.ts) throw new Error("Slack 未返回消息时间戳");

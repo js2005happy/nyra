@@ -40,7 +40,7 @@ import { TrifectaTracker } from "./lethalTrifecta.ts";
 import { GrantKeyStore, TaintTracker } from "./sentinel.ts";
 import { RepeatGuard } from "./repeatGuard.ts";
 import { SessionRules } from "./approvalRules.ts";
-import { loadSkills, canonicalSkillDirs, matchSkillsByPaths, parseSkillText, renderSkillAsync, renderSkillsWithinBudget, renderSkillsWithinBudgetAsync, skillFullBudgetChars, skillIndex, skillRenderOptionsFor, retrieveSkillsForTask, skillSourceLayer, isNonGlobalSkill, type Skill, type SkillRenderOptions } from "./skills.ts";
+import { loadSkills, canonicalSkillDirs, matchSkillsByPaths, parseSkillText, renderSkillAsync, renderSkillsWithinBudgetAsync, skillFullBudgetChars, skillIndex, skillRenderOptionsFor, retrieveSkillsForTask, skillSourceLayer, isNonGlobalSkill, type Skill, type SkillRenderOptions } from "./skills.ts";
 import { wrapUntrusted } from "./untrusted.ts";
 import { recordSkillUse, loadSkillUsage } from "./skillUsage.ts";
 import { pluginSkillDirs } from "./plugins.ts";
@@ -112,9 +112,9 @@ import {
   type MiddlewareSet,
   type ToolArgSchema,
 } from "./middleware.ts";
-import { buildSoulSection, loadSoul } from "./soul.ts";
-import { getTeam, requireCharter, verifyCharterCompliance, formatCharterCheckLine, ORCHESTRATOR_TOOLS } from "./team.ts";
-import { normalizeGateFile, transferWriteLease, releaseAllWriterLeases } from "./writeGate.ts";
+import { buildSoulSection, loadSoulAsync } from "./soul.ts";
+import { getTeamAsync, requireCharterAsync, verifyCharterComplianceAsync, formatCharterCheckLine, ORCHESTRATOR_TOOLS } from "./team.ts";
+import { normalizeGateFile, transferWriteLeaseAsync, releaseAllWriterLeasesAsync } from "./writeGate.ts";
 import { buildRepoMap, isCodeRelatedTask, listRepoMapFiles, computeFingerprint, type RepoMapCache } from "./repoMap.ts";
 // 第 62 批：vision.ts 改动态 import（带图首轮/describeImages 首用才载），
 // 这里只留类型引用；visionConfig 为 null 表示用 vision.ts 的默认值，
@@ -153,7 +153,7 @@ import {
   BudgetLedger, estimateCallUsd, resolveStrictUnknownAmount,
   type BudgetReservation, type ReserveLimit,
 } from "./budget.ts";
-import { pauseForUnknownAmount } from "./costCaps.ts";
+import { pauseForUnknownAmountAsync, type TieredCapCheck, type TieredCapCheckAsync } from "./costCaps.ts";
 import { checkOutputSchema, validateOutputSchema } from "./outputSchema.ts";
 import {
   runParallelDelegate, formatParallelResults, parallelConvergenceNote,
@@ -171,7 +171,7 @@ import {
   createFanout, getFanout, updateFanout,
   type FanoutBackfill,
 } from "./fanout.ts";
-import { createKanbanTask, startKanbanTask, verifyKanbanTask, completeKanbanTask, failKanbanTask } from "./kanban.ts";
+import { createKanbanTaskAsync, startKanbanTaskAsync, verifyKanbanTaskAsync, completeKanbanTaskAsync, failKanbanTaskAsync } from "./kanban.ts";
 import { appendInbox } from "./tasks.ts";
 import { agentGate, runWithGateLease, type GateClass, type GateLease } from "./agentGate.ts";
 import { checkDiskWatermark, limitFromEnv, pruneVoiceFiles } from "./resourceLimits.ts";
@@ -401,8 +401,11 @@ export interface AgentOptions {
    * 为 null，此时美元层跳过、只判 token）与 token 数；返回超限信息时
    * checkCost 抛错中止（与单次硬顶同级硬停）。回调本身绝不抛错——判定
    * 出错返回 null（不挡运行），暂停记录写不上也不拦中止。
+   * 第 92 批：生产调用方（CLI/Bot）传 async 版 makeTieredCapCheckAsync，
+   * 回调与挂载的 reserveLimits 都回 Promise，agent 全链 await 后再判；
+   * 同步版回调（测试桩/旧调用方）仍可传，await 同步值口径不变。
    */
-  tieredCapCheck?: ((runSpentUsd: number | null, runTokens: number) => { exceeded: boolean; message: string } | null) | null;
+  tieredCapCheck?: TieredCapCheck | TieredCapCheckAsync | null;
   /**
    * 可靠性打磨第 2 项第一批：并发预算预留。
    * budgetLedger：共享预留账本实例（不传时按 home 懒建；子任务传父级
@@ -1331,7 +1334,7 @@ export class Agent {
   }
 
   /** 第 56 批：本轮运行技能全文注入已占用字符（系统提示全文段 +
-   * 路径触发追加共用 SKILL_FULL_CHARS 预算；buildSystemPrompt 重置）。 */
+   * 路径触发追加共用 SKILL_FULL_CHARS 预算；buildSystemPromptAsync 重置）。 */
   private skillFullCharsUsed = 0;
 
   /** 缺口 11：技能被注入提示词时记一次使用（每会话每技能只记第一次；账本写失败不拦运行）。 */
@@ -1759,9 +1762,9 @@ export class Agent {
     try {
       // 先剪旧工具结果（不调 LLM），再 LLM 摘要。
       const trimmed = trimOldToolResults(completed as never);
-      const account = (response: Record<string, unknown>) => {
+      const account = async (response: Record<string, unknown>) => {
         this.usage.record(response as never);
-        this.checkCost();
+        await this.checkCost();
         if (response && typeof response === "object" && typeof (response as Record<string, unknown>)["usage"] === "object") {
           this.emit("usage", this.usage.snapshot() as unknown as Record<string, unknown>);
         }
@@ -1829,24 +1832,22 @@ export class Agent {
     }
   }
 
-  /**
-   * @deprecated 第 79 批：同步版仅兼容既有同步调用方与测试
-   * （第 81 批同步 contextUsage 退役后生产已无调用）；生产主循环
-   * 已切 buildSystemPromptAsync。新代码用 async 版。
-   */
-  buildSystemPrompt(task: string, touchedPaths: string[] = [], deferredNote = ""): string {
-    const head = this.buildSystemPromptHead(task, touchedPaths);
-    const rendered = head.full.length
-      ? renderSkillsWithinBudget(head.full, head.skillRenderOpts, skillFullBudgetChars())
-      : null;
-    return this.finishSystemPrompt(head, rendered, task, deferredNote);
-  }
+  /* 第 82 批退役评估：同步版 buildSystemPrompt 已删除——生产调用
+   * 在第 79/81 批已清零（主循环/contextUsageAsync 均走 async 版），
+   * 全仓无其他生产调用、无包导出/动态引用，测试已迁 async 版；
+   * 新代码一律用 buildSystemPromptAsync。文案/顺序/预算口径不变。 */
 
-  /** 第 79 批：buildSystemPrompt 的 async 版——技能内联命令走 async
-   * 执行器（不阻塞事件循环、超时杀整组）；段落顺序、预算与文案与
-   * 同步版共用同一份头/尾构造，只换渲染一步。 */
+  /** 第 79 批：系统提示构建 async 版（同步版第 82 批退役）——技能
+   * 内联命令走 async 执行器（不阻塞事件循环、超时杀整组）；段落
+   * 顺序、预算与文案口径不变。 */
   async buildSystemPromptAsync(task: string, touchedPaths: string[] = [], deferredNote = ""): Promise<string> {
-    const head = this.buildSystemPromptHead(task, touchedPaths);
+    // 第 88 批：Soul 身份段经 loadSoulAsync 预载后传进同步 head
+    // 拼装（段落顺序/保护级/损坏不拦运行口径不变）。
+    let soulSection = "";
+    try {
+      soulSection = buildSoulSection(await loadSoulAsync(this.home, this.soulAgent));
+    } catch { /* ignore */ }
+    const head = this.buildSystemPromptHead(task, touchedPaths, soulSection);
     const rendered = head.full.length
       ? await renderSkillsWithinBudgetAsync(head.full, head.skillRenderOpts, skillFullBudgetChars())
       : null;
@@ -1856,6 +1857,7 @@ export class Agent {
   private buildSystemPromptHead(
     task: string,
     touchedPaths: string[] = [],
+    soulSection = "",
   ): { sections: SystemPromptSegment[]; full: Skill[]; skillRenderOpts: SkillRenderOptions; index: string } {
     // 第 58 批：段落结构化 + 总量硬截（systemBudget）。保护段
     // （BASE/MODE/独立身份/Soul/全局 AGENTS.md）永不截，保护段
@@ -1892,10 +1894,8 @@ export class Agent {
     // 缺口 28：Soul 身份层——Identity + Priors 进提示词；Invariant 只列
     // “硬约束”（执行靠代码拦截，不靠模型自觉）。没有 Soul 文件时零影响；
     // Soul 文件损坏时不拦运行（写操作由 checkApproval 的 fail-closed 兜底）。
-    try {
-      const soulSection = buildSoulSection(loadSoul(this.home, this.soulAgent));
-      if (soulSection) sections.push({ id: "soul", label: "Soul 身份层", protected: true, trimOrder: Number.POSITIVE_INFINITY, text: soulSection });
-    } catch { /* ignore */ }
+    // 段文本由 buildSystemPromptAsync 经 loadSoulAsync 预载传入。
+    if (soulSection) sections.push({ id: "soul", label: "Soul 身份层", protected: true, trimOrder: Number.POSITIVE_INFINITY, text: soulSection });
     if (this.backend !== null && this.backend !== undefined) {
       sections.push({ id: "backend", label: "执行后端", protected: false, trimOrder: 100, text:
         `当前执行后端是 ${this.backend.name ?? "沙盒"} 沙盒：` +
@@ -2247,13 +2247,16 @@ export class Agent {
    * （reserve 再加在途预留合计，保守双计只会早拒）。
    * 回调没挂 reserveLimits（测试桩/旧调用方）或没配 dayUsd 时返回
    * 空数组，退回回调预判。读层失败按 fail-closed 抛错，不放行。
+   * 第 92 批：async 回调的 reserveLimits 回 Promise，这里 await；
+   * 同步版回数组，await 后口径不变。await 期间的并发预留仍由
+   * budget.reserve 锁内判定兜底，不穿透日上限。
    */
-  private tieredReserveLimits(runSpentUsd: number): ReserveLimit[] {
-    const fn = (this.tieredCapCheck as { reserveLimits?: () => ReserveLimit[] } | null | undefined)?.reserveLimits;
+  private async tieredReserveLimits(runSpentUsd: number): Promise<ReserveLimit[]> {
+    const fn = (this.tieredCapCheck as { reserveLimits?: () => ReserveLimit[] | Promise<ReserveLimit[]> } | null | undefined)?.reserveLimits;
     if (!fn) return [];
     let limits: ReserveLimit[];
     try {
-      limits = fn();
+      limits = await fn();
     } catch (err) {
       throw new AgentError(`成本上限判定失败，已按超限中止：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -2276,16 +2279,16 @@ export class Agent {
         : (childSpentUsd ?? 0) + (parentUsd ?? 0) + this.delegateSpentUsd + this.voiceSpentUsd;
       const parentTokens = this.usage.snapshot().total_tokens ?? 0;
       return parent(combinedUsd, parentTokens + childTokens);
-    }) as NonNullable<AgentOptions["tieredCapCheck"]> & { reserveLimits?: () => ReserveLimit[] };
-    const reserveLimits = (parent as { reserveLimits?: () => ReserveLimit[] }).reserveLimits;
+    }) as ((childSpentUsd: number | null, childTokens: number) => { exceeded: boolean; message: string } | null | Promise<{ exceeded: boolean; message: string } | null>) & { reserveLimits?: () => ReserveLimit[] | Promise<ReserveLimit[]> };
+    const reserveLimits = (parent as { reserveLimits?: () => ReserveLimit[] | Promise<ReserveLimit[]> }).reserveLimits;
     if (reserveLimits) check.reserveLimits = reserveLimits;
-    return check;
+    return check as NonNullable<AgentOptions["tieredCapCheck"]>;
   }
 
   /** 分层是否配了每日美元上限（金额未知严格暂停的判定用）。 */
-  private tieredUsdCapActive(): boolean {
+  private async tieredUsdCapActive(): Promise<boolean> {
     try {
-      return this.tieredReserveLimits(0).length > 0;
+      return (await this.tieredReserveLimits(0)).length > 0;
     } catch {
       return true; // 判定失败 fail-closed：按有上限处理，走暂停
     }
@@ -2320,11 +2323,12 @@ export class Agent {
    * 恢复条件见 costCaps.ts 的 resumePause。写记录/发事件失败不改变
    * 暂停结论（只吞错，不谎报没停）。
    */
-  private pauseUnknownAmount(detail: string): string {
+  private async pauseUnknownAmount(detail: string): Promise<string> {
     const spent = this.currentRunSpentUsd();
     let pauseId: string | null = null;
     try {
-      const pause = pauseForUnknownAmount(this.home, {
+      // 第 92 批：暂停记录走 pauseForUnknownAmountAsync，文案口径不变。
+      const pause = await pauseForUnknownAmountAsync(this.home, {
         agent: this.soulAgent,
         detail,
         spentUsd: spent ?? 0,
@@ -2355,7 +2359,7 @@ export class Agent {
    * 过直接抛它的文案；单次美元上限或分层美元上限任一存在，金额
    * 未知都触发严格暂停。
    */
-  private reserveNextCall(messages: Record<string, unknown>[]): BudgetReservation | null {
+  private async reserveNextCall(messages: Record<string, unknown>[]): Promise<BudgetReservation | null> {
     if (!this.usdCapsActive() && !this.tieredCapCheck) return null;
     const ledger = this.budgetLedger();
     if (!ledger) return null;
@@ -2367,38 +2371,38 @@ export class Agent {
     // 前就暂停（还没花钱）；非严格模式沿用旧行为（继续跑、不假装封顶）。
     // 只有分层回调时：USD 传 null 判 token 层，判不过直接抛它的文案。
     if (!this.pricing) {
-      if (this.tieredCapCheck) this.checkTieredPreCall(null);
+      if (this.tieredCapCheck) await this.checkTieredPreCall(null);
       // 第 45 批：配了分层每日美元上限同样算有美元上限要守——没单价
       // 就没法为 tiered 预留，严格模式下暂停，不裸奔穿透日上限。
-      if ((this.usdCapsActive() || this.tieredUsdCapActive()) && this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
+      if ((this.usdCapsActive() || (await this.tieredUsdCapActive())) && this.strictUnknownAmount()) throw new AgentError(await this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
       return null;
     }
     // 已有调用未报用量：之前的花费算不出来。同上：有美元上限且严格模式
     // 下不再发下一轮调用；只有分层回调时仍可判 token 层。
     if (snap.missing_calls > 0) {
-      if (this.tieredCapCheck) this.checkTieredPreCall(null);
-      if ((this.usdCapsActive() || this.tieredUsdCapActive()) && this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount(`missing-usage:${snap.missing_calls}次调用未报用量`));
+      if (this.tieredCapCheck) await this.checkTieredPreCall(null);
+      if ((this.usdCapsActive() || (await this.tieredUsdCapActive())) && this.strictUnknownAmount()) throw new AgentError(await this.pauseUnknownAmount(`missing-usage:${snap.missing_calls}次调用未报用量`));
       return null;
     }
     const promptChars = messages.reduce((n, m) => n + (typeof (m as { content?: unknown }).content === "string" ? ((m as { content: string }).content.length) : 0), 0);
     const requested = estimateCallUsd(promptChars, this.pricing);
     if (requested === null) {
-      if (this.tieredCapCheck) this.checkTieredPreCall(null);
-      if ((this.usdCapsActive() || this.tieredUsdCapActive()) && this.strictUnknownAmount()) throw new AgentError(this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
+      if (this.tieredCapCheck) await this.checkTieredPreCall(null);
+      if ((this.usdCapsActive() || (await this.tieredUsdCapActive())) && this.strictUnknownAmount()) throw new AgentError(await this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
       return null;
     }
     const spent = this.currentRunSpentUsd() ?? 0;
     const reserved = ledger.activeReservedUsd();
     // 分层上限：把“本次运行 + 在途预留 + 本次预留”当在途花费传给回调；
     // 超了回调里已按现有口径建暂停记录，这里直接抛它的文案。
-    if (this.tieredCapCheck) this.checkTieredPreCall(spent + reserved + requested);
+    if (this.tieredCapCheck) await this.checkTieredPreCall(spent + reserved + requested);
     const limits: ReserveLimit[] = [];
     if (this.maxCostUsd !== null) limits.push({ scope: "run", limitUsd: this.maxCostUsd, spentUsd: spent });
     // 第 45 批：tiered 日上限作为预留层进 budget.reserve 锁内判定；
     // 没配 max_cost、只有 tiered 美元上限时同样预留（旧口径直接
     // return 不预留，并发调用各自预判一起穿透）。没配任何美元上限
     // （limits 为空）才不预留，分层 token 层已在上面回调判过。
-    limits.push(...this.tieredReserveLimits(spent));
+    limits.push(...(await this.tieredReserveLimits(spent)));
     if (!limits.length) return null;
     const res = ledger.reserve(this.reservationOwner(), requested, { limits, reason: "next-call" });
     if (!res.ok) {
@@ -2407,7 +2411,7 @@ export class Agent {
       } catch { /* ignore */ }
       // 预留被并发在途顶掉时，再判一次分层：超了就走回调的暂停记录
       // 与文案（checkTieredPreCall 会抛），没超才报预留不足。
-      if (this.tieredCapCheck) this.checkTieredPreCall(spent + ledger.activeReservedUsd() + requested);
+      if (this.tieredCapCheck) await this.checkTieredPreCall(spent + ledger.activeReservedUsd() + requested);
       throw new AgentError(`预算预留不足：${res.reason}。本次调用未发出，运行已停下。`);
     }
     try {
@@ -2421,11 +2425,14 @@ export class Agent {
    * 超了直接抛它的文案（回调里已按现有口径建暂停记录）。回调本身绝不
    * 抛错（出错返回 null，不挡运行）。
    */
-  private checkTieredPreCall(runSpentUsd: number | null): void {
+  private async checkTieredPreCall(runSpentUsd: number | null): Promise<void> {
     if (!this.tieredCapCheck) return;
     let verdict: { exceeded: boolean; message: string } | null = null;
     try {
-      verdict = this.tieredCapCheck(runSpentUsd, this.currentRunTokens());
+      // 第 92 批：async 回调 await 结论；同步回调 await 后同口径。
+      // 回调抛错/reject 仍按旧口径收成 null（生产 async 回调内部已
+      // fail-closed，不靠这里兜底）。
+      verdict = await this.tieredCapCheck(runSpentUsd, this.currentRunTokens());
     } catch {
       verdict = null;
     }
@@ -2527,7 +2534,7 @@ export class Agent {
     if (!resume && this.voiceInputs.length > 0) {
       // 缺口 15：首轮带语音——先转写（本地 whisper 优先、云端兜底；失败直接
       // 报错，不静默降级），转写文本当任务文本；转写只记元数据与文本指纹进证据链。
-      // 转写在 toolSchemas / buildSystemPrompt 之前：技能匹配要看到转写后的任务。
+      // 转写在 toolSchemas / buildSystemPromptAsync 之前：技能匹配要看到转写后的任务。
       const transcript = await this.transcribeVoiceInput(this.voiceInputs[0]!);
       // 第 1 批 G-P2-17：语音输入先审后发——转写文字先过 review 钩子
       //（CLI 默认接交互提问；没接钩子 = 老行为，直接当任务跑）。drop =
@@ -2694,7 +2701,7 @@ export class Agent {
       // 模式）时抛 AgentError，调用不发出；预留成功后调用抛错/被取消时
       // 释放预留，返回后按实际花费结算。
       const spentBeforeCall = this.currentRunSpentUsd();
-      const reservation = this.reserveNextCall(current);
+      const reservation = await this.reserveNextCall(current);
       try {
         // 可靠性打磨第 1 项第一批：当轮取消信号传给模型请求——abort 时
         // 在途请求断开并抛 CancelError（不是 ProviderError，原样上抛，
@@ -2720,7 +2727,7 @@ export class Agent {
       // 再查一次——用户已点停止就不该继续按这轮结果跑工具，直接收敛成已取消
       // （runLoop 的 catch 把 CancelError 收成 cancelledText，记 run_cancelled）。
       if (this.runSignal?.aborted) throw cancelErrorFromSignal(this.runSignal, "stop");
-      this.checkCost();
+      await this.checkCost();
       if (resp && typeof resp === "object" && typeof (resp as Record<string, unknown>)["usage"] === "object") {
         this.emit("usage", this.usage.snapshot() as unknown as Record<string, unknown>);
       }
@@ -2752,7 +2759,7 @@ export class Agent {
         messages.push(badAssistant);
         messages.push({ role: "user", content: buildToolArgRepairMessage(invalidArgs) });
         const retrySpentBefore = this.currentRunSpentUsd();
-        const retryReservation = this.reserveNextCall(current);
+        const retryReservation = await this.reserveNextCall(current);
         let retryResp: Record<string, unknown>;
         try {
           retryResp = await this.runChatMiddleware(
@@ -2768,7 +2775,7 @@ export class Agent {
         this.usage.record(retryResp as never);
         this.settleReservation(retryReservation, retrySpentBefore);
         if (this.runSignal?.aborted) throw cancelErrorFromSignal(this.runSignal, "stop");
-        this.checkCost();
+        await this.checkCost();
         if (retryResp && typeof retryResp === "object" && typeof (retryResp as Record<string, unknown>)["usage"] === "object") {
           this.emit("usage", this.usage.snapshot() as unknown as Record<string, unknown>);
         }
@@ -3244,7 +3251,7 @@ export class Agent {
         text_hash: shortTextHash(result.text),
       });
     } catch { /* 记账失败绝不破坏主循环 */ }
-    this.checkCost();
+    await this.checkCost();
     return result.text;
   }
 
@@ -3278,7 +3285,7 @@ export class Agent {
     try {
       this.emit("voice_speak", { chars: out.chars, engine: out.engine, cost_usd: cost });
     } catch { /* 记账失败绝不破坏主流程 */ }
-    this.checkCost();
+    await this.checkCost();
     playAudioFile(path, this.voiceConfig);
     return { path, chars: out.chars, costUsd: cost };
   }
@@ -3302,7 +3309,7 @@ export class Agent {
     // 调用时 runSignal 为 null，不传信号，行为与原来一致）。
     const resp = await provider.chat([msg] as never, null, undefined, { signal: this.runSignal ?? undefined });
     this.usage.record(resp as never);
-    this.checkCost();
+    await this.checkCost();
     this.emitVisionInput(images, model);
     if (resp && typeof resp === "object" && typeof (resp as Record<string, unknown>)["usage"] === "object") {
       this.emit("usage", this.usage.snapshot() as unknown as Record<string, unknown>);
@@ -3319,7 +3326,7 @@ export class Agent {
    * （默认开，可靠性打磨第 2 项第一批）下暂停运行并建暂停记录等人工处理，
    * 非严格模式下不抛错、不假装封顶，只把状态留在 lastCost 里供 CLI 说明。
    */
-  private checkCost(): void {
+  private async checkCost(): Promise<void> {
     if (this.maxCostUsd === null && this.pricing === null && this.tieredCapCheck == null) return;
     const e = estimateCost(this.usage.snapshot(), this.pricing, this.maxCostUsd);
     this.lastCost = e;
@@ -3337,10 +3344,10 @@ export class Agent {
           const model = typeof (this.provider as { model?: unknown }).model === "string"
             ? (this.provider as { model: string }).model
             : null;
-          throw new AgentError(this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
+          throw new AgentError(await this.pauseUnknownAmount(`no-pricing:${model ?? ""}`));
         }
         if (snap.missing_calls > 0) {
-          throw new AgentError(this.pauseUnknownAmount(`missing-usage:${snap.missing_calls}次调用未报用量`));
+          throw new AgentError(await this.pauseUnknownAmount(`missing-usage:${snap.missing_calls}次调用未报用量`));
         }
       }
     }
@@ -3371,7 +3378,9 @@ export class Agent {
       const runTokens = this.usage.snapshot().total_tokens ?? 0;
       let verdict: { exceeded: boolean; message: string } | null = null;
       try {
-        verdict = this.tieredCapCheck(runUsd, runTokens);
+        // 第 92 批：async 回调 await 结论再判（不 await 会把 Promise
+        // 当未超限放行，fail-open）；同步回调 await 后同口径。
+        verdict = await this.tieredCapCheck(runUsd, runTokens);
       } catch {
         verdict = null;
       }
@@ -3437,13 +3446,13 @@ export class Agent {
     // 仍须完整 Charter）；默认仍是只有参谋长能分派。
     // 门在预算之前：被门拒绝的分派不占子 agent 预算。
     if (this.teamId && !opts.internal) {
-      const team = (() => { try { return getTeam(this.home, this.teamId!); } catch { return null; } })();
+      const team = await (async () => { try { return await getTeamAsync(this.home, this.teamId!); } catch { return null; } })();
       if (!team || team.status !== "active") return delegateFailed("错误：团队模式已失效（团队不存在或已解散），分派被拒绝");
       if (this.teamRole !== "chief" && !this.orchestrator) return delegateFailed("错误：团队模式下只有参谋长能分派——下游之间不直接互发指令，成员之间要交接走 beads 或找参谋长；被授予 orchestrator 角色的成员除外");
       if (opts.agent === undefined) return delegateFailed(`错误：团队模式下分派须指定 agent（成员名，只认 ${team.members.join("、")}）`);
       if (!team.members.includes(opts.agent)) return delegateFailed(`错误：delegate 的 agent 只认团队 ${team.name} 的成员（${team.members.join("、")}），${opts.agent} 不在里面`);
       try {
-        requireCharter(this.home, opts.agent, "分派");
+        await requireCharterAsync(this.home, opts.agent, "分派");
       } catch (err: unknown) {
         return delegateFailed(`错误：${err instanceof Error ? err.message : String(err)}`);
       }
@@ -3854,9 +3863,9 @@ export class Agent {
     // 在子任务结束时还回去——成功/失败/取消都走 try/finally（见本函数
     // 末尾），TTL 1 小时是最后的兜底。
     let leasedFiles: string[] = [];
-    const releaseLeasedFiles = (): void => {
+    const releaseLeasedFiles = async (): Promise<void> => {
       if (!this.teamId || !opts.agent || leasedFiles.length === 0) return;
-      try { releaseAllWriterLeases(this.home, this.teamId, opts.agent.trim(), this.soulAgent); } catch { /* 账本写失败不破坏交付 */ }
+      try { await releaseAllWriterLeasesAsync(this.home, this.teamId, opts.agent.trim(), this.soulAgent); } catch { /* 账本写失败不破坏交付 */ }
       leasedFiles = [];
     };
     if (opts.writeFiles?.length && this.teamId && opts.agent) {
@@ -3867,7 +3876,7 @@ export class Agent {
           notes.push(`忽略写者名额文件 ${rawFile}（不在工作区内）`);
           continue;
         }
-        const res = transferWriteLease(this.home, this.teamId, key, this.soulAgent, member, this.soulAgent);
+        const res = await transferWriteLeaseAsync(this.home, this.teamId, key, this.soulAgent, member, this.soulAgent);
         if (!res.granted) {
           // 移交失败 = 这次委派不跑；已建的隔离 worktree 不能留着（与
           // 成功路径的清理同款，失败路径没有 finally 兜底）。
@@ -4012,7 +4021,7 @@ export class Agent {
       let charterLine = "";
       if (this.teamId && opts.agent !== undefined && !stoppedByRequest) {
         try {
-          const compliance = verifyCharterCompliance(this.home, opts.agent, summary);
+          const compliance = await verifyCharterComplianceAsync(this.home, opts.agent, summary);
           charterLine = `\n\n角色契约抽查：${formatCharterCheckLine(compliance)}（只核说法不验语义，内容对错仍由验收与人批负责）`;
           try { this.emit("team_charter_verified", { team_id: this.teamId, agent: opts.agent, run_id: taskId, passed: compliance.passed }); } catch { /* 观察器故障绝不破坏主流程 */ }
         } catch { /* 抽查本身失败不破坏交付（账本读失败时跳过） */ }
@@ -4098,7 +4107,7 @@ export class Agent {
     } finally {
       // 第 1 批 G-P0-4：子任务结束，名额还回去——成功/失败/取消都走这里；
       // 移交时没拿到名额的（leasedFiles 为空）直接跳过。
-      releaseLeasedFiles();
+      await releaseLeasedFiles();
     }
   }
 
@@ -4205,9 +4214,11 @@ export class Agent {
     // （悲观档）预留整线程的预算，预留失败的线程直接标 rejected、不启动。
     // 预留用的 ledger 与逐调用预留是同一本账（保守双计，见 docs/budget.md）。
     const threadReservations = new Map<number, BudgetReservation>();
-    const reserveThread = (spec: ParallelTaskSpec, index: number): ThreadReserveVerdict => {
+    const reserveThread = async (spec: ParallelTaskSpec, index: number): Promise<ThreadReserveVerdict> => {
       // 第 45 批：没配 max_cost 但配了 tiered 日美元上限时同样预留。
-      if (!this.usdCapsActive() && !this.tieredUsdCapActive()) return { ok: true, reservationId: "" };
+      // 第 92 批：分层判定 async，await 后判定顺序/文案不变；并发
+      // 线程的预留先后可能交错，budget.reserve 锁内判定仍兜底。
+      if (!this.usdCapsActive() && !(await this.tieredUsdCapActive())) return { ok: true, reservationId: "" };
       if (!this.pricing) {
         return { ok: false, reason: "未配单价，算不出线程预算：先在 config.pricing 里配好该模型单价" };
       }
@@ -4224,7 +4235,7 @@ export class Agent {
       const limits: ReserveLimit[] = [];
       if (this.maxCostUsd !== null) limits.push({ scope: "run", limitUsd: this.maxCostUsd, spentUsd: spent });
       try {
-        limits.push(...this.tieredReserveLimits(spent));
+        limits.push(...(await this.tieredReserveLimits(spent)));
       } catch (err) {
         return { ok: false, reason: err instanceof Error ? err.message : String(err) };
       }
@@ -4233,7 +4244,7 @@ export class Agent {
       if (this.tieredCapCheck) {
         let verdict: { exceeded: boolean; message: string } | null = null;
         try {
-          verdict = this.tieredCapCheck(spent + reserved + est, this.currentRunTokens());
+          verdict = await this.tieredCapCheck(spent + reserved + est, this.currentRunTokens());
         } catch {
           verdict = null;
         }
@@ -4500,8 +4511,8 @@ export class Agent {
     const fanout = createFanout(this.home, { title, tasksCount: tasks.length, backfill });
     let kanbanTaskId: string | null = null;
     try {
-      const kb = createKanbanTask(this.home, { title: `后台并行委派：${title}`, kind: "delegate", workdir: this.workdir });
-      startKanbanTask(this.home, kb.id);
+      const kb = await createKanbanTaskAsync(this.home, { title: `后台并行委派：${title}`, kind: "delegate", workdir: this.workdir });
+      await startKanbanTaskAsync(this.home, kb.id);
       kanbanTaskId = kb.id;
       updateFanout(this.home, fanout.id, { kanbanTaskId });
     } catch { /* 任务板写失败不挡扇出 */ }
@@ -4525,7 +4536,7 @@ export class Agent {
           }
         : undefined,
     });
-    void runPromise.then((result) => {
+    void runPromise.then(async (result) => {
       // 完成时重读记录：recover/cancel 已接管（interrupted）时不覆盖。
       let current;
       try { current = getFanout(this.home, fanout.id); } catch { return; }
@@ -4539,14 +4550,14 @@ export class Agent {
       if (kanbanTaskId) {
         try {
           if (status === "failed") {
-            failKanbanTask(this.home, kanbanTaskId, `后台扇出失败：成功 0/${tasks.length}（失败 ${result.failed}、超时 ${result.timedOut}、被拒 ${result.rejected}${result.cancelled ? `、被取消 ${result.cancelled}` : ""}）`);
+            await failKanbanTaskAsync(this.home, kanbanTaskId, `后台扇出失败：成功 0/${tasks.length}（失败 ${result.failed}、超时 ${result.timedOut}、被拒 ${result.rejected}${result.cancelled ? `、被取消 ${result.cancelled}` : ""}）`);
           } else {
-            verifyKanbanTask(this.home, kanbanTaskId, {
+            await verifyKanbanTaskAsync(this.home, kanbanTaskId, {
               method: "fanout",
               summary: `成功 ${result.succeeded}/${tasks.length}${failedCount ? `，失败 ${result.failed}、超时 ${result.timedOut}、被拒 ${result.rejected}${result.cancelled ? `、被取消 ${result.cancelled}` : ""}` : ""}；合并${result.merged ? (result.merged.verified ? "已核验" : "核验未通过") : "未启用"}`,
               passed: true,
             });
-            completeKanbanTask(this.home, kanbanTaskId);
+            await completeKanbanTaskAsync(this.home, kanbanTaskId);
           }
         } catch { /* 任务板写失败不挡回填 */ }
       }
@@ -4573,13 +4584,13 @@ export class Agent {
       } catch { /* ignore */ }
       this.emit("fanout_finished", { fanout_id: fanout.id, status, succeeded: result.succeeded, failed: result.failed });
       this.emit("fanout_backfilled", { fanout_id: fanout.id, kind: backfill });
-    }).catch((err: unknown) => {
+    }).catch(async (err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
       try {
         updateFanout(this.home, fanout.id, { status: "failed", error: message });
       } catch { /* ignore */ }
       if (kanbanTaskId) {
-        try { failKanbanTask(this.home, kanbanTaskId, `后台扇出异常：${message}`); } catch { /* ignore */ }
+        try { await failKanbanTaskAsync(this.home, kanbanTaskId, `后台扇出异常：${message}`); } catch { /* ignore */ }
       }
       try {
         appendInbox(fanout.id, "fanout", `后台扇出 ${fanout.id} 异常失败：${message.slice(0, 100)}`, this.home);

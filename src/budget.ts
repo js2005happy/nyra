@@ -194,9 +194,9 @@ export function reservationExpired(r: BudgetReservation, nowMs = Date.now()): bo
  */
 export function resolveStrictUnknownAmount(config: Record<string, unknown> | null | undefined): boolean {
   if (!config || typeof config !== "object") return true;
-  const b = (config as Record<string, unknown>).budget;
+  const b = (config as Record<string, unknown>)["budget"];
   if (!b || typeof b !== "object" || Array.isArray(b)) return true;
-  return (b as Record<string, unknown>).strict_unknown_amount !== false;
+  return (b as Record<string, unknown>)["strict_unknown_amount"] !== false;
 }
 
 /**

@@ -270,7 +270,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
       type: "text",
       text: { body: msg.text },
     };
-    if (msg.replyToMessageId) body.context = { message_id: msg.replyToMessageId };
+    if (msg.replyToMessageId) body["context"] = { message_id: msg.replyToMessageId };
     // WhatsApp 的行内审批按钮要发 interactive 消息（button reply），本批先
     // 发纯文本（审批提示里的 /approve <id> 指令可直接回复）；interactive
     // 按钮是后续批（需要按钮回发 → interactive 归一化的完整闭环）。

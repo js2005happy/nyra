@@ -125,7 +125,7 @@ export class TelegramAdapter implements ChannelAdapter {
 
   async pollOnce(signal?: AbortSignal): Promise<InboundMessage[]> {
     const params: Record<string, unknown> = { timeout: TELEGRAM_POLL_TIMEOUT_SEC };
-    if (this.offset !== null) params.offset = this.offset;
+    if (this.offset !== null) params["offset"] = this.offset;
     const updates = await this.callApi<TelegramUpdate[]>("getUpdates", params, signal);
     const out: InboundMessage[] = [];
     for (const u of (Array.isArray(updates) ? updates : []).slice(0, BOT_ARRAY_MAX * 10)) {
@@ -257,10 +257,10 @@ export class TelegramAdapter implements ChannelAdapter {
 
   async sendText(msg: OutgoingMessage): Promise<string> {
     const body: Record<string, unknown> = { chat_id: Number(msg.chatId), text: msg.text };
-    if (msg.threadId !== null) body.message_thread_id = Number(msg.threadId);
-    if (msg.replyToMessageId) body.reply_to_message_id = Number(msg.replyToMessageId);
+    if (msg.threadId !== null) body["message_thread_id"] = Number(msg.threadId);
+    if (msg.replyToMessageId) body["reply_to_message_id"] = Number(msg.replyToMessageId);
     if (msg.inlineKeyboard?.length) {
-      body.reply_markup = {
+      body["reply_markup"] = {
         inline_keyboard: msg.inlineKeyboard.map((row) =>
           row.map((b) => ({ text: b.text, callback_data: b.callbackData })),
         ),

@@ -13,11 +13,43 @@
 // 绝不把 fetch / WebSocket 的原始错误直接漏出去；tools.ts 接线处
 // 用 cdpErrorMessage(err) 转成 `错误：<中文>` 字符串返回。
 // 审批不在这里做（tools.ts 的 checkApproval 已做）。
+//
+// 第 87 批：事件泵落地（第 86 批登记的 CDP 鉴权代答接线前置之一），
+// 评估结论供协调员登记——
+// 前置三件：browserUse 切守护进程（86 批已落入口、接线另批）、
+// cdpBrowser 事件泵（本批落地）、token 落盘（须机主拍板，未做）。
+// 本批只做泵：单读者循环统一收消息，response 按 id 分发给 pending
+// call、event 按 method + sessionId 分发给订阅者（此前 call 的 recv
+// 循环把事件与别人的响应直接丢弃，并发 call 还会互相偷消息）；
+// Target attach/detach 事件维护 session 登记，detach/断开时清理
+// 该 session 的订阅与 pending、整连接断开时全清并通知 onDisconnect。
+// 不接线鉴权、不假装鉴权：本文件不发 Fetch 域的 enable、不持有
+// 也不代答任何 token；光订阅 Fetch.authRequired 不会产生事件
+// （没 enable 就没事件），别误以为订阅了就等于已鉴权。普通请求
+// 不被泵暂停：handler 异步执行、不阻塞分发，慢/抛错只计数不拖死
+// 泵；但调用方若自己 enable Fetch 域，86 批结论①仍成立——
+// patterns 为空被 Chromium 拒绝、省略或 * 会暂停每一个请求，
+// 逐个 continue 的责任与全站卡住风险都在调用方，本批不替它兜。
+// 残余（泵解决不了、登记不变）：浏览器内部请求不挂 target、
+// worker 须逐 target attach（86 批②覆盖不全）；detached 浏览器
+// 与 token 跨进程归属（86 批③，仍待 browserUse 切守护进程接线
+// + token 落盘拍板）；CDP 口本身无鉴权、收益窄（86 批④）；
+// 新 target 在 attach+enable 前抢跑请求的竞态仍在，泵只保证
+// 订阅之后事件不丢在 call 的 recv 循环里，订阅前已分发的事件
+// 不回放（无缓冲，waitForEvent 同理；泵首次启动前积压在
+// transport 队列里的消息会在启动后补分发）。结论：鉴权接线仍不做，
+// 三前置齐 + 机主拍板 token 落盘后另批再评估。
 
 export const DEFAULT_PORT = 9222;
 export const CONNECT_TIMEOUT_MS = 10_000;
 export const CALL_TIMEOUT_MS = 30_000;
 export const LOAD_WAIT_TIMEOUT_MS = 10_000;
+/** 事件泵单次 recv 切片（毫秒）：到期只是空闲，泵续收不算断开。 */
+export const PUMP_RECV_SLICE_MS = 30_000;
+/** 并发 pending call 上限（防调用方泄漏把泵撑爆）。 */
+export const MAX_PENDING_CALLS = 256;
+/** 事件订阅总数上限（防订阅泄漏）。 */
+export const MAX_EVENT_SUBSCRIBERS = 256;
 
 const PNG_MAGIC = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -237,6 +269,51 @@ async function fetchJsonList(
   }
 }
 
+/** 一条 CDP 事件（无 id 的消息）：method + params，session 事件带 sessionId。 */
+export interface CDPEvent {
+  method: string;
+  params: Record<string, unknown>;
+  sessionId?: string | undefined;
+}
+
+/**
+ * 事件 handler：异步执行、不阻塞泵分发（普通请求不被暂停）；
+ * 抛错/拒绝只计入 pumpStats().handlerErrors，不拖死泵。
+ * handler 里可以再 call（pending 按 id 分发，不会偷消息）。
+ */
+export type CDPEventHandler = (event: CDPEvent) => void | Promise<void>;
+
+/** Target.attachedToTarget 登记的一个 session（flatten 模式）。 */
+export interface CDPSessionInfo {
+  sessionId: string;
+  targetId?: string | undefined;
+  type?: string | undefined;
+}
+
+/** 事件泵计数（观测用；dropped 含无订阅事件与未知/迟到 response）。 */
+export interface CDPPumpStats {
+  dispatchedEvents: number;
+  droppedMessages: number;
+  handlerErrors: number;
+  pendingCalls: number;
+  subscribers: number;
+  sessions: number;
+}
+
+interface PendingCall {
+  method: string;
+  sessionId?: string | undefined;
+  resolve: (value: Record<string, unknown>) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface EventSubscriber {
+  method: string; // "*" 表示全部事件
+  sessionId?: string | undefined; // 给了就只收该 session 的事件
+  handler: CDPEventHandler;
+}
+
 export class CDPBrowser {
   readonly wsUrl: string | null;
   private ws: CDPTransport | null;
@@ -245,6 +322,17 @@ export class CDPBrowser {
   private readonly fetchImpl: typeof fetch;
   private nextId = 1;
   private closed = false;
+  // 事件泵状态：泵是唯一读者，call/订阅都不再自己 recv。
+  private dead = false; // transport 断开（区别于本地 close）
+  private pumpRunning = false;
+  private readonly pending = new Map<number, PendingCall>();
+  private readonly subscribers = new Set<EventSubscriber>();
+  private readonly sessions = new Map<string, CDPSessionInfo>();
+  private readonly disconnectHandlers = new Set<(reason: string) => void>();
+  private disconnectReason: string | null = null;
+  private dispatchedEvents = 0;
+  private droppedMessages = 0;
+  private handlerErrors = 0;
 
   constructor(
     wsUrl: string | null = null,
@@ -434,93 +522,412 @@ export class CDPBrowser {
 
   // ---- 低层调用 ----
 
+  /**
+   * 发一条 CDP 命令并等 response（泵按 id 分发，可并发）。
+   * sessionId 给了就发到该 session（flatten 模式，见 attachToTarget）；
+   * id 全连接唯一，session 内外不撞。超时/错误文案与泵前一致。
+   */
   async call(
     method: string,
     params: Record<string, unknown> | null = null,
     timeoutMs?: number,
+    sessionId?: string,
   ): Promise<Record<string, unknown>> {
-    if (this.ws === null || this.closed) {
+    if (this.ws === null || this.closed || this.dead) {
       throw new CDPError("浏览器连接已关闭");
     }
+    if (this.pending.size >= MAX_PENDING_CALLS) {
+      throw new CDPError(`浏览器并发命令过多（上限 ${MAX_PENDING_CALLS}）`);
+    }
+    const ws = this.ws;
     const msgId = this.nextId;
     this.nextId += 1;
-    const payload = { id: msgId, method, params: params ?? {} };
+    const payload: Record<string, unknown> = {
+      id: msgId,
+      method,
+      params: params ?? {},
+    };
+    if (sessionId !== undefined) payload["sessionId"] = sessionId;
+    const result = new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(msgId);
+        reject(new CDPError(`浏览器未响应（${method} 超时）`));
+      }, timeoutMs ?? this.timeoutMs);
+      this.pending.set(msgId, { method, sessionId, resolve, reject, timer });
+    });
+    this.ensurePump();
     try {
-      await this.ws.sendText(JSON.stringify(payload));
+      await ws.sendText(JSON.stringify(payload));
     } catch (err) {
-      throw new CDPError(
-        `发送 CDP 命令失败：${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    const deadline = Date.now() + (timeoutMs ?? this.timeoutMs);
-    for (;;) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw new CDPError(`浏览器未响应（${method} 超时）`);
+      const entry = this.pending.get(msgId);
+      if (entry) {
+        this.pending.delete(msgId);
+        clearTimeout(entry.timer);
+        entry.reject(new CDPError(
+          `发送 CDP 命令失败：${err instanceof Error ? err.message : String(err)}`,
+        ));
       }
+    }
+    return result;
+  }
+
+  /** call 的 session 形态（逐 target enable/代答类接线用这个）。 */
+  async callOnSession(
+    sessionId: string,
+    method: string,
+    params: Record<string, unknown> | null = null,
+    timeoutMs?: number,
+  ): Promise<Record<string, unknown>> {
+    return this.call(method, params, timeoutMs, sessionId);
+  }
+
+  // ---- 事件泵：订阅 / 分发 / 清理 ----
+
+  /**
+   * 订阅事件（method 为 "*" 收全部）。给了 sessionId 只收该 session
+   * 的事件；不给收全部（含各 session 的）。返回退订函数（幂等）。
+   * 注意：订阅本身不 enable 任何域——没 enable 就没事件（见文件头
+   * 鉴权评估），本文件不替调用方发 enable、不暂停普通请求。
+   */
+  onEvent(
+    method: string,
+    handler: CDPEventHandler,
+    options: { sessionId?: string | undefined } = {},
+  ): () => void {
+    if (this.ws === null || this.closed || this.dead) {
+      throw new CDPError("浏览器连接已关闭");
+    }
+    if (this.subscribers.size >= MAX_EVENT_SUBSCRIBERS) {
+      throw new CDPError(`浏览器事件订阅过多（上限 ${MAX_EVENT_SUBSCRIBERS}）`);
+    }
+    const sub: EventSubscriber = {
+      method,
+      sessionId: options.sessionId,
+      handler,
+    };
+    this.subscribers.add(sub);
+    this.ensurePump();
+    return () => {
+      this.subscribers.delete(sub);
+    };
+  }
+
+  /**
+   * 等一条事件（超时/连接已关返回 null，不抛）。只等订阅之后到的
+   * 事件，已分发的历史事件不回放。
+   */
+  waitForEvent(
+    method: string,
+    timeoutMs: number = LOAD_WAIT_TIMEOUT_MS,
+    sessionId?: string,
+  ): Promise<CDPEvent | null> {
+    if (this.ws === null || this.closed || this.dead) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (event: CDPEvent | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        off();
+        resolve(event);
+      };
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      const off = this.onEvent(method, (event) => finish(event), { sessionId });
+    });
+  }
+
+  /**
+   * 断开通知（本地 close 或 transport 断开，只通知一次）。
+   * 已断开时异步立即通知。未来鉴权接线靠它在 CDP 断开时停代答，
+   * 本批只提供通知、不接线。
+   */
+  onDisconnect(handler: (reason: string) => void): () => void {
+    if (this.disconnectReason !== null) {
+      const reason = this.disconnectReason;
+      queueMicrotask(() => {
+        try {
+          handler(reason);
+        } catch {
+          // 通知 handler 抛错不外漏。
+        }
+      });
+      return () => {};
+    }
+    this.disconnectHandlers.add(handler);
+    return () => {
+      this.disconnectHandlers.delete(handler);
+    };
+  }
+
+  /** 当前登记的 session（Target.attachedToTarget 维护，detach 即删）。 */
+  knownSessions(): CDPSessionInfo[] {
+    return [...this.sessions.values()];
+  }
+
+  pumpStats(): CDPPumpStats {
+    return {
+      dispatchedEvents: this.dispatchedEvents,
+      droppedMessages: this.droppedMessages,
+      handlerErrors: this.handlerErrors,
+      pendingCalls: this.pending.size,
+      subscribers: this.subscribers.size,
+      sessions: this.sessions.size,
+    };
+  }
+
+  /**
+   * attach 一个 target（flatten 模式，返回 sessionId）。
+   * 只 attach、不 enable 任何域：逐 session 的 Page/Network/Fetch
+   * enable 是调用方的事（含 Fetch 暂停每个请求的代价，见文件头）。
+   * session 登记由 Target.attachedToTarget 事件维护；若调用方没开
+   * Target.setAutoAttach/setDiscoverTargets，该事件可能不来，
+   * knownSessions 就不含它，但 callOnSession 照样可用。
+   */
+  async attachToTarget(targetId: string): Promise<string> {
+    const result = await this.call("Target.attachToTarget", {
+      targetId,
+      flatten: true,
+    });
+    const sessionId = result["sessionId"];
+    if (typeof sessionId !== "string" || !sessionId) {
+      throw new CDPError(`attach 标签页失败：${targetId}（浏览器未返回 sessionId）`);
+    }
+    if (!this.sessions.has(sessionId)) {
+      this.sessions.set(sessionId, { sessionId, targetId });
+    }
+    return sessionId;
+  }
+
+  /** detach 一个 session 并清理本地登记/订阅/pending（幂等清理）。 */
+  async detachFromTarget(sessionId: string): Promise<void> {
+    try {
+      await this.call("Target.detachFromTarget", { sessionId });
+    } finally {
+      this.cleanupSession(sessionId, "浏览器会话已断开");
+    }
+  }
+
+  private ensurePump(): void {
+    if (this.pumpRunning || this.ws === null || this.closed || this.dead) {
+      return;
+    }
+    this.pumpRunning = true;
+    void this.pumpLoop().finally(() => {
+      this.pumpRunning = false;
+    });
+  }
+
+  private async pumpLoop(): Promise<void> {
+    const ws = this.ws;
+    if (ws === null) return;
+    let sinceYield = 0;
+    while (!this.closed && !this.dead) {
+      const startedAt = Date.now();
       let raw: string;
       try {
-        raw = await this.ws.recvText(remaining);
+        raw = await ws.recvText(PUMP_RECV_SLICE_MS);
       } catch (err) {
-        throw new CDPError(
-          `等待浏览器响应失败：${err instanceof Error ? err.message : String(err)}`,
+        if (this.closed || this.dead) return;
+        const message = err instanceof Error ? err.message : String(err);
+        if (message === "连接已关闭") {
+          this.transportDisconnected(message);
+          return;
+        }
+        if (Date.now() - startedAt >= PUMP_RECV_SLICE_MS / 2) {
+          continue; // 空闲切片到期，续收（连接没断）。
+        }
+        // 瞬时 recv 失败（注入 transport 居多；真 transport 只在
+        // 切片到期或关闭时 reject）：pending 按泵前口径报错，泵停
+        // 下等下一次 call/订阅唤醒，订阅保留不假装断开。
+        this.rejectAllPending(
+          new CDPError(`等待浏览器响应失败：${message}`),
         );
+        return;
       }
-      let message: unknown;
-      try {
-        message = JSON.parse(raw);
-      } catch {
-        continue; // 不是 JSON，跳过。
+      const kind = this.dispatch(raw);
+      sinceYield += 1;
+      // response 分发后让出一拍：等 response 的调用方先续跑（登记
+      // 下一条 call / 订阅 load 事件），泵再收下一条；事件洪流每
+      // 32 条也让出一拍，免得微任务饿死 call 超时定时器。
+      if (kind === "response" || sinceYield >= 32) {
+        sinceYield = 0;
+        await new Promise<void>((resolve) => setImmediate(resolve));
       }
-      if (
-        typeof message !== "object" ||
-        message === null ||
-        (message as Record<string, unknown>)["id"] !== msgId
-      ) {
-        continue; // 事件或别的调用的响应，跳过。
+    }
+  }
+
+  /** 分发一条原始消息；返回种类供泵决定是否让出一拍。 */
+  private dispatch(raw: string): "response" | "event" | "other" {
+    let message: unknown;
+    try {
+      message = JSON.parse(raw);
+    } catch {
+      this.droppedMessages += 1;
+      return "other"; // 不是 JSON，跳过。
+    }
+    if (typeof message !== "object" || message === null) {
+      this.droppedMessages += 1;
+      return "other";
+    }
+    const msg = message as Record<string, unknown>;
+    if (typeof msg["id"] === "number") {
+      const entry = this.pending.get(msg["id"]);
+      if (!entry) {
+        this.droppedMessages += 1; // 未知/已超时的迟到 response。
+        return "response";
       }
-      const msg = message as Record<string, unknown>;
+      this.pending.delete(msg["id"]);
+      clearTimeout(entry.timer);
       if ("error" in msg) {
         const error = msg["error"];
         const detail =
           typeof error === "object" && error !== null
             ? ((error as Record<string, unknown>)["message"] ?? error)
             : error;
-        throw new CDPError(`CDP 错误 ${method}：${String(detail)}`);
+        entry.reject(new CDPError(`CDP 错误 ${entry.method}：${String(detail)}`));
+      } else {
+        const result = msg["result"];
+        entry.resolve(
+          typeof result === "object" && result !== null
+            ? (result as Record<string, unknown>)
+            : {},
+        );
       }
-      const result = msg["result"];
-      return typeof result === "object" && result !== null
-        ? (result as Record<string, unknown>)
-        : {};
+      return "response";
+    }
+    if (typeof msg["method"] === "string") {
+      const params = msg["params"];
+      const event: CDPEvent = {
+        method: msg["method"],
+        params:
+          typeof params === "object" && params !== null
+            ? (params as Record<string, unknown>)
+            : {},
+        sessionId:
+          typeof msg["sessionId"] === "string"
+            ? msg["sessionId"]
+            : // Target attach/detach 是浏览器级事件、顶层无 sessionId，
+              // 用 params.sessionId 路由，session 订阅才收得到告别事件。
+              (msg["method"] === "Target.attachedToTarget" ||
+                  msg["method"] === "Target.detachedFromTarget") &&
+                typeof params === "object" && params !== null &&
+                typeof (params as Record<string, unknown>)["sessionId"] === "string"
+              ? ((params as Record<string, unknown>)["sessionId"] as string)
+              : undefined,
+      };
+      // attach 先登记再分发（handler 里能查到新 session）；
+      // detach/destroy 先分发再清理（handler 还能收到告别事件）。
+      if (event.method === "Target.attachedToTarget") {
+        this.registerSession(event);
+      }
+      this.dispatchedEvents += 1;
+      let matched = 0;
+      for (const sub of [...this.subscribers]) {
+        if (sub.method !== "*" && sub.method !== event.method) continue;
+        if (sub.sessionId !== undefined && sub.sessionId !== event.sessionId) {
+          continue;
+        }
+        matched += 1;
+        try {
+          const r = sub.handler(event);
+          if (r instanceof Promise) {
+            r.catch(() => {
+              this.handlerErrors += 1;
+            });
+          }
+        } catch {
+          this.handlerErrors += 1;
+        }
+      }
+      if (matched === 0) this.droppedMessages += 1;
+      if (event.method === "Target.detachedFromTarget") {
+        const sessionId = event.params["sessionId"];
+        if (typeof sessionId === "string") {
+          this.cleanupSession(sessionId, "浏览器会话已断开");
+        }
+      } else if (event.method === "Target.targetDestroyed") {
+        const targetId = event.params["targetId"];
+        if (typeof targetId === "string") {
+          for (const info of [...this.sessions.values()]) {
+            if (info.targetId === targetId) {
+              this.cleanupSession(info.sessionId, "浏览器会话已断开");
+            }
+          }
+        }
+      }
+      return "event";
+    }
+    this.droppedMessages += 1;
+    return "other";
+  }
+
+  private registerSession(event: CDPEvent): void {
+    const sessionId = event.params["sessionId"];
+    if (typeof sessionId !== "string" || !sessionId) return;
+    const targetInfo = event.params["targetInfo"];
+    const info: CDPSessionInfo = { sessionId };
+    if (typeof targetInfo === "object" && targetInfo !== null) {
+      const t = targetInfo as Record<string, unknown>;
+      if (typeof t["targetId"] === "string") info.targetId = t["targetId"];
+      if (typeof t["type"] === "string") info.type = t["type"];
+    }
+    this.sessions.set(sessionId, info);
+  }
+
+  /** 清一个 session：删登记、退其订阅、拒其 pending（全局订阅保留）。 */
+  private cleanupSession(sessionId: string, reason: string): void {
+    this.sessions.delete(sessionId);
+    for (const sub of [...this.subscribers]) {
+      if (sub.sessionId === sessionId) this.subscribers.delete(sub);
+    }
+    for (const [id, entry] of [...this.pending]) {
+      if (entry.sessionId === sessionId) {
+        this.pending.delete(id);
+        clearTimeout(entry.timer);
+        entry.reject(new CDPError(`${reason}：${sessionId}`));
+      }
     }
   }
 
-  private async waitForEvent(
-    method: string,
-    timeoutMs: number,
-  ): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) return false;
-      let raw: string;
+  private rejectAllPending(err: Error): void {
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    this.pending.clear();
+  }
+
+  /** 整连接终局清理（本地 close 与 transport 断开共用，只跑一次）。 */
+  private finishDisconnect(reason: string): void {
+    if (this.disconnectReason !== null) return;
+    this.disconnectReason = reason;
+    this.rejectAllPending(new CDPError(`等待浏览器响应失败：${reason}`));
+    this.subscribers.clear();
+    this.sessions.clear();
+    const handlers = [...this.disconnectHandlers];
+    this.disconnectHandlers.clear();
+    for (const handler of handlers) {
       try {
-        raw = await this.ws!.recvText(remaining);
+        handler(reason);
       } catch {
-        return false;
+        // 通知 handler 抛错不外漏。
       }
-      let message: unknown;
+    }
+  }
+
+  private transportDisconnected(reason: string): void {
+    this.dead = true;
+    const ws = this.ws;
+    this.ws = null;
+    this.finishDisconnect(reason);
+    if (ws !== null) {
       try {
-        message = JSON.parse(raw);
+        const r = ws.close();
+        if (r instanceof Promise) r.catch(() => {});
       } catch {
-        continue;
-      }
-      if (
-        typeof message === "object" &&
-        message !== null &&
-        (message as Record<string, unknown>)["method"] === method
-      ) {
-        return true;
+        // 忽略。
       }
     }
   }
@@ -720,6 +1127,10 @@ export class CDPBrowser {
     this.closed = true;
     const ws = this.ws;
     this.ws = null;
+    // 泵随之停（循环条件查 closed）；pending/订阅/session 全清，
+    // onDisconnect 通知一次。transport 已断开时 finishDisconnect
+    // 已跑过，这里不重复通知。
+    this.finishDisconnect("连接已关闭");
     if (ws !== null) {
       try {
         const r = ws.close();

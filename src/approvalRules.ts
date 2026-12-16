@@ -333,7 +333,7 @@ export class RuleStore {
   private publicRule(raw: Record<string, unknown>, key: string): ApprovalRule | null {
     const clean = cleanRule(raw);
     if (!clean) return null;
-    return { ...clean, id: String(raw.id ?? ""), scope: "project", project: key, created_at: String(raw.created_at ?? ""), label: describeRule(clean) };
+    return { ...clean, id: String(raw["id"] ?? ""), scope: "project", project: key, created_at: String(raw["created_at"] ?? ""), label: describeRule(clean) };
   }
 
   /** 某项目的规则；project 为 null 时列出全部项目。 */
@@ -374,7 +374,7 @@ export class RuleStore {
     const keys = project !== null ? [normalizeProject(project)] : Object.keys(projects);
     for (const key of keys) {
       const list = Array.isArray(projects[key]) ? projects[key] : [];
-      const kept = list.filter((r) => !(r && typeof r === "object" && (r as Record<string, unknown>).id === ruleId));
+      const kept = list.filter((r) => !(r && typeof r === "object" && (r as Record<string, unknown>)["id"] === ruleId));
       if (kept.length !== list.length) {
         if (kept.length) projects[key] = kept;
         else delete projects[key];

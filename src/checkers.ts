@@ -12,8 +12,11 @@
 // 全是确定性的：不调模型、零成本、可复跑（--repeat 测 flaky 就靠这个）。
 // 模型复核不走这里（模型项在 contract.ts 里一次批量调模型，不是一项调一次）。
 import { existsSync } from "node:fs";
+import { access as accessAsync } from "node:fs/promises";
 import { join } from "node:path";
-import { runDeterministicChecks, type VerifierInput } from "./verifier.ts";
+import {
+  runDeterministicChecks, runDeterministicChecksAsync, type VerifierInput,
+} from "./verifier.ts";
 
 export class CheckerError extends Error {
   constructor(message: string) {
@@ -105,22 +108,18 @@ function builtinInput(input: CheckerInput): VerifierInput {
   };
 }
 
-/** 跑一个 checker（确定性，不调模型）。未知 id 抛 CheckerError。 */
-export function runChecker(id: string, input: CheckerInput): CheckerResult {
-  const clean = typeof id === "string" ? id.trim() : "";
-  if (!isKnownChecker(clean)) throw new CheckerError(`未知 checker：${id}`);
-  const { kind, arg } = parseCheckerId(clean);
-  const builtin = BUILTIN_CHECKERS.find((c) => c.id === kind);
-  if (builtin && arg === null) {
-    const found = runDeterministicChecks(builtinInput(input)).find((c) => c.id === kind);
-    if (!found) throw new CheckerError(`内置检查 ${kind} 未返回结果`);
-    return { id: clean, label: found.label, passed: found.passed, detail: found.detail, evidence: null };
-  }
+/** 参数化 checker 判定核心（第 92 批抽出，同步/async 双生共用）：
+ * file-exists 的存在性由双生各自核对后传入，其余纯判定与文案
+ * 逐字不变；不是参数化 checker 返回 null。 */
+function paramCheckerResult(
+  clean: string, kind: string, arg: string | null,
+  input: CheckerInput, fileOk: boolean | null,
+): CheckerResult | null {
   if (kind === "file-exists" && arg !== null) {
     if (!input.workdir) {
       return { id: clean, label: "交付文件存在", passed: false, detail: "无工作目录，文件无处核对", evidence: null };
     }
-    const ok = existsSync(join(input.workdir, arg));
+    const ok = fileOk === true;
     return {
       id: clean, label: "交付文件存在", passed: ok,
       detail: ok ? `文件在工作目录里：${arg}` : `文件不在工作目录里：${arg}`,
@@ -151,5 +150,55 @@ export function runChecker(id: string, input: CheckerInput): CheckerResult {
       evidence: at < 0 ? null : `${arg}（轨迹第 ${at + 1} 步）`,
     };
   }
+  return null;
+}
+
+/** 跑一个 checker（确定性，不调模型）。未知 id 抛 CheckerError。
+ * @deprecated 第 92 批登记：async 路径改用 runCheckerAsync；同步版
+ * 保留兼容（同步调用方未切，登记残余）。 */
+export function runChecker(id: string, input: CheckerInput): CheckerResult {
+  const clean = typeof id === "string" ? id.trim() : "";
+  if (!isKnownChecker(clean)) throw new CheckerError(`未知 checker：${id}`);
+  const { kind, arg } = parseCheckerId(clean);
+  const builtin = BUILTIN_CHECKERS.find((c) => c.id === kind);
+  if (builtin && arg === null) {
+    const found = runDeterministicChecks(builtinInput(input)).find((c) => c.id === kind);
+    if (!found) throw new CheckerError(`内置检查 ${kind} 未返回结果`);
+    return { id: clean, label: found.label, passed: found.passed, detail: found.detail, evidence: null };
+  }
+  const fileOk = kind === "file-exists" && arg !== null && input.workdir
+    ? existsSync(join(input.workdir, arg)) : null;
+  const result = paramCheckerResult(clean, kind, arg, input, fileOk);
+  if (result) return result;
+  throw new CheckerError(`未知 checker：${id}`);
+}
+
+/**
+ * runChecker 的 async 等价（第 92 批，91 批 handover 登记残余收口）：
+ * 内置六项走 runDeterministicChecksAsync、file-exists 走
+ * fs/promises 核对，参数化判定核心与同步版共用，文案/fail-closed
+ * （未知 id 抛 CheckerError）逐字一致，内无同步 IO 小段。
+ */
+export async function runCheckerAsync(id: string, input: CheckerInput): Promise<CheckerResult> {
+  const clean = typeof id === "string" ? id.trim() : "";
+  if (!isKnownChecker(clean)) throw new CheckerError(`未知 checker：${id}`);
+  const { kind, arg } = parseCheckerId(clean);
+  const builtin = BUILTIN_CHECKERS.find((c) => c.id === kind);
+  if (builtin && arg === null) {
+    const found = (await runDeterministicChecksAsync(builtinInput(input))).find((c) => c.id === kind);
+    if (!found) throw new CheckerError(`内置检查 ${kind} 未返回结果`);
+    return { id: clean, label: found.label, passed: found.passed, detail: found.detail, evidence: null };
+  }
+  let fileOk: boolean | null = null;
+  if (kind === "file-exists" && arg !== null && input.workdir) {
+    try {
+      await accessAsync(join(input.workdir, arg));
+      fileOk = true;
+    } catch {
+      fileOk = false;
+    }
+  }
+  const result = paramCheckerResult(clean, kind, arg, input, fileOk);
+  if (result) return result;
   throw new CheckerError(`未知 checker：${id}`);
 }

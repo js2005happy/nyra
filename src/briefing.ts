@@ -55,7 +55,7 @@ export function loadBriefingLedger(path?: string): BriefingLedger {
     backupCorrupt(p);
     throw new BriefingError("简报账本损坏，已备份，请检查后重试");
   }
-  const at = (raw as Record<string, unknown>).last_brief_at;
+  const at = (raw as Record<string, unknown>)["last_brief_at"];
   if (at !== null && at !== undefined && (typeof at !== "string" || Number.isNaN(new Date(at).getTime()))) {
     backupCorrupt(p);
     throw new BriefingError("简报账本格式无效，已备份");
@@ -162,15 +162,15 @@ export function collectMorningBrief(
     if (!inWindow(state.created_at, sinceMs)) continue;
     let sawPatrol = false;
     for (const ev of store.readEvents(state.run_id)) {
-      if (ev.type === "patrol_report") {
+      if (ev["type"] === "patrol_report") {
         sawPatrol = true;
-        const name = String(ev.responsibility_name ?? "?");
-        if (ev.findings === true) {
+        const name = String(ev["responsibility_name"] ?? "?");
+        if (ev["findings"] === true) {
           patrolFindings++;
           progress.push(`巡查「${name}」有发现（来源：巡查「${name}」，run ${state.run_id}）`);
         }
-      } else if (ev.type === "responsibility_escalated") {
-        anomalies.push(`责任「${String(ev.responsibility_name ?? "?")}」命中升级条件「${String(ev.condition ?? "?")}」，已进审阅队列 ${String(ev.item_id ?? "?")}（来源：巡查升级，run ${state.run_id}）`);
+      } else if (ev["type"] === "responsibility_escalated") {
+        anomalies.push(`责任「${String(ev["responsibility_name"] ?? "?")}」命中升级条件「${String(ev["condition"] ?? "?")}」，已进审阅队列 ${String(ev["item_id"] ?? "?")}（来源：巡查升级，run ${state.run_id}）`);
       }
     }
     if (sawPatrol) patrolRuns++;

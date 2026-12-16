@@ -55,7 +55,7 @@ export interface SigningKeypair {
 
 /** RFC 7638 JWK 指纹：只取 crv/kty/x/y 四个字段算 SHA-256。 */
 export function jwkThumbprint(jwk: Record<string, unknown>): string {
-  const t = { crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y };
+  const t = { crv: jwk["crv"], kty: jwk["kty"], x: jwk["x"], y: jwk["y"] };
   return createHash("sha256").update(JSON.stringify(t)).digest("hex");
 }
 
@@ -94,9 +94,9 @@ export function canonicalizeJson(value: unknown): string {
 /** 名片的规范化哈希（完整 SHA-256）：签名前后都按它算，不含签名三字段。 */
 export function canonicalCardHash(card: Record<string, unknown>): string {
   const unsigned: Record<string, unknown> = { ...card };
-  delete unsigned.signature;
-  delete unsigned.public_key;
-  delete unsigned.signatures;
+  delete unsigned["signature"];
+  delete unsigned["public_key"];
+  delete unsigned["signatures"];
   return createHash("sha256").update(canonicalizeJson(unsigned), "utf-8").digest("hex");
 }
 
@@ -184,9 +184,9 @@ export function signAgentCardV1(card: Record<string, unknown>, keypair: SigningK
   const protectedB64 = b64url(JSON.stringify(header));
   const canonical = canonicalizeJson((() => {
     const unsigned: Record<string, unknown> = { ...card };
-    delete unsigned.signature;
-    delete unsigned.public_key;
-    delete unsigned.signatures;
+    delete unsigned["signature"];
+    delete unsigned["public_key"];
+    delete unsigned["signatures"];
     return unsigned;
   })());
   const signingInput = `${protectedB64}.${b64url(canonical)}`;
@@ -255,7 +255,7 @@ export function verifySignedCard(raw: unknown): VerifiedCard {
     return { status: "invalid", keyFp: null, reason: "名片不是 JSON 对象" };
   }
   const obj = raw as Record<string, unknown>;
-  const sigs = obj.signatures;
+  const sigs = obj["signatures"];
   if (sigs !== undefined && sigs !== null) {
     if (!Array.isArray(sigs)) {
       return { status: "invalid", keyFp: null, reason: "名片的 signatures 必须是列表" };
@@ -263,7 +263,7 @@ export function verifySignedCard(raw: unknown): VerifiedCard {
     if (sigs.length === 0) {
       return { status: "invalid", keyFp: null, reason: "名片带了空的 signatures（没签名）" };
     }
-    const pub = obj.public_key;
+    const pub = obj["public_key"];
     if (!pub || typeof pub !== "object" || Array.isArray(pub)) {
       return { status: "invalid", keyFp: null, reason: "名片带了 signatures 却没带公钥，验不了" };
     }
@@ -272,9 +272,9 @@ export function verifySignedCard(raw: unknown): VerifiedCard {
     if (!keyObj) return { status: "invalid", keyFp: null, reason: "名片里的公钥不是合法 JWK" };
     const canonical = b64url(canonicalizeJson((() => {
       const unsigned: Record<string, unknown> = { ...obj };
-      delete unsigned.signature;
-      delete unsigned.public_key;
-      delete unsigned.signatures;
+      delete unsigned["signature"];
+      delete unsigned["public_key"];
+      delete unsigned["signatures"];
       return unsigned;
     })()));
     let firstReason = "signatures 里的签名没有一个验得过";
@@ -284,24 +284,24 @@ export function verifySignedCard(raw: unknown): VerifiedCard {
         continue;
       }
       const e = entry as Record<string, unknown>;
-      if (typeof e.protected !== "string" || typeof e.signature !== "string") {
+      if (typeof e["protected"] !== "string" || typeof e["signature"] !== "string") {
         firstReason = "signatures 里的条目缺 protected 或 signature";
         continue;
       }
-      const header = decodeB64Json(e.protected);
+      const header = decodeB64Json(e["protected"]);
       if (!header) {
         firstReason = "signatures 里的 protected 不是合法 JSON";
         continue;
       }
-      if (header.alg !== CARD_SIGNATURE_ALG) {
-        firstReason = `签名算法只认 ${CARD_SIGNATURE_ALG}，当前是 ${String(header.alg)}`;
+      if (header["alg"] !== CARD_SIGNATURE_ALG) {
+        firstReason = `签名算法只认 ${CARD_SIGNATURE_ALG}，当前是 ${String(header["alg"])}`;
         continue;
       }
-      if (typeof header.exp !== "number" || header.exp * 1000 <= Date.now()) {
+      if (typeof header["exp"] !== "number" || header["exp"] * 1000 <= Date.now()) {
         firstReason = "签名已过期（对方须重新签发名片）";
         continue;
       }
-      if (!verifyEs256(keyObj, `${e.protected}.${canonical}`, e.signature)) {
+      if (!verifyEs256(keyObj, `${e["protected"]}.${canonical}`, e["signature"])) {
         firstReason = "签名对不上（名片可能被改过，或钥匙不对）";
         continue;
       }
@@ -309,12 +309,12 @@ export function verifySignedCard(raw: unknown): VerifiedCard {
     }
     return { status: "invalid", keyFp: null, reason: firstReason };
   }
-  const jws = obj.signature;
+  const jws = obj["signature"];
   if (jws === undefined || jws === null) {
     return { status: "absent", keyFp: null, reason: "名片没带签名（对方是老版本或没开签名）" };
   }
   if (typeof jws !== "string") return { status: "invalid", keyFp: null, reason: "名片的 signature 必须是字符串" };
-  const pub = obj.public_key;
+  const pub = obj["public_key"];
   if (!pub || typeof pub !== "object" || Array.isArray(pub)) {
     return { status: "invalid", keyFp: null, reason: "名片带了签名却没带公钥，验不了" };
   }
@@ -328,24 +328,24 @@ export function verifySignedCard(raw: unknown): VerifiedCard {
   if (!header || !payload) {
     return { status: "invalid", keyFp: null, reason: "签名的 header 或 payload 不是合法 JSON" };
   }
-  if (header.alg !== CARD_SIGNATURE_ALG) {
-    return { status: "invalid", keyFp: null, reason: `签名算法只认 ${CARD_SIGNATURE_ALG}，当前是 ${String(header.alg)}` };
+  if (header["alg"] !== CARD_SIGNATURE_ALG) {
+    return { status: "invalid", keyFp: null, reason: `签名算法只认 ${CARD_SIGNATURE_ALG}，当前是 ${String(header["alg"])}` };
   }
   if (!verifyEs256(keyObj, `${parts[0]}.${parts[1]}`, parts[2]!)) {
     return { status: "invalid", keyFp: null, reason: "签名对不上（名片可能被改过，或钥匙不对）" };
   }
-  if (typeof payload.exp !== "number" || payload.exp * 1000 <= Date.now()) {
+  if (typeof payload["exp"] !== "number" || payload["exp"] * 1000 <= Date.now()) {
     return { status: "invalid", keyFp: null, reason: "签名已过期（对方须重新签发名片）" };
   }
   // 哈希先按规范化算（现行签发方式），再按老版 JSON.stringify 算
   // （老 Nyra 签的卡还能认）——两个都对不上才算正文被改过。
   const recomputed = canonicalCardHash(obj);
   const legacyUnsigned: Record<string, unknown> = { ...obj };
-  delete legacyUnsigned.signature;
-  delete legacyUnsigned.public_key;
-  delete legacyUnsigned.signatures;
+  delete legacyUnsigned["signature"];
+  delete legacyUnsigned["public_key"];
+  delete legacyUnsigned["signatures"];
   const legacyRecomputed = createHash("sha256").update(JSON.stringify(legacyUnsigned), "utf-8").digest("hex");
-  if (payload.card_hash !== recomputed && payload.card_hash !== legacyRecomputed) {
+  if (payload["card_hash"] !== recomputed && payload["card_hash"] !== legacyRecomputed) {
     return { status: "invalid", keyFp: null, reason: "签名里的名片哈希与收到的名片对不上（正文被改过）" };
   }
   return { status: "verified", keyFp: jwkThumbprint(publicJwk), reason: "签名验过" };

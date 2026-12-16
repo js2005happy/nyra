@@ -129,8 +129,8 @@ export function roleRank(role: BotRole): number {
 export function allToolNames(): string[] {
   const names: string[] = [];
   for (const s of TOOL_SCHEMAS) {
-    const fn = (s as Record<string, unknown>).function as Record<string, unknown> | undefined;
-    if (typeof fn?.name === "string" && fn.name) names.push(fn.name);
+    const fn = (s as Record<string, unknown>)["function"] as Record<string, unknown> | undefined;
+    if (typeof fn?.["name"] === "string" && fn["name"]) names.push(fn["name"]);
   }
   return names;
 }

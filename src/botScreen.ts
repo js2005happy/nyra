@@ -26,12 +26,17 @@
 //     是审计，不是写操作。
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { access as accessAsync } from "node:fs/promises";
 import { join } from "node:path";
-import { ComputerError, getComputer, loadComputerProfile, readComputerActivity, recordComputerActivity, type BotComputer, type ComputerActivity } from "./bot/computer.ts";
-import { isAdmitted, OWNER_IDENTITY } from "./circles.ts";
+import {
+  ComputerError, getComputer, getComputerAsync, loadComputerProfile, loadComputerProfileAsync,
+  readComputerActivity, readComputerActivityAsync, recordComputerActivity, recordComputerActivityAsync,
+  type BotComputer, type ComputerActivity,
+} from "./bot/computer.ts";
+import { isAdmitted, isAdmittedAsync, OWNER_IDENTITY } from "./circles.ts";
 import { RunStore } from "./runs.ts";
-import { buildTimeline, stageDisplay } from "./timeline.ts";
-import { getActiveTakeover } from "./takeoverLedger.ts";
+import { buildTimeline, buildTimelineAsync, stageDisplay, type Timeline } from "./timeline.ts";
+import { getActiveTakeover, getActiveTakeoverAsync } from "./takeoverLedger.ts";
 
 export class ScreenError extends Error {
   constructor(message: string) {
@@ -98,16 +103,34 @@ export function redactScreenText(text: string): { text: string; redacted: Screen
 // 可见性：画面只对机主与信任圈成员可见（缺口 34 的 isAdmitted）
 // ---------------------------------------------------------------------------
 
-/** 谁能看这台电脑的屏幕：机主永远能看；别人须已批准好友且在任一信任圈里。 */
-export function checkScreenViewer(home: string, viewer: string): { allowed: boolean; reason: string } {
+/** 看屏判定核心（第 89 批共用）：文案逐字同旧版。 */
+function screenViewerVerdict(viewer: string, admitted: boolean): { allowed: boolean; reason: string } {
   if (!viewer.trim()) return { allowed: false, reason: "看屏要指明是谁在看（--as <身份>，默认机主）" };
   if (viewer === OWNER_IDENTITY) return { allowed: true, reason: "机主本人" };
-  if (isAdmitted(home, viewer)) return { allowed: true, reason: "信任圈成员" };
+  if (admitted) return { allowed: true, reason: "信任圈成员" };
   return { allowed: false, reason: `${viewer} 不在信任圈里，看不到这台电脑的屏幕（先 nyra circle invite <圈名> ${viewer}）` };
+}
+
+/**
+ * 谁能看这台电脑的屏幕：机主永远能看；别人须已批准好友且在任一信任圈里。
+ * @deprecated 第 90 批登记：async 路径改用 checkScreenViewerAsync；同步版保留兼容。
+ */
+export function checkScreenViewer(home: string, viewer: string): { allowed: boolean; reason: string } {
+  return screenViewerVerdict(viewer, viewer.trim() && viewer !== OWNER_IDENTITY ? isAdmitted(home, viewer) : false);
+}
+
+/** checkScreenViewer 的 async 等价（第 89 批）。 */
+export async function checkScreenViewerAsync(home: string, viewer: string): Promise<{ allowed: boolean; reason: string }> {
+  return screenViewerVerdict(viewer, viewer.trim() && viewer !== OWNER_IDENTITY ? await isAdmittedAsync(home, viewer) : false);
 }
 
 function requireViewer(home: string, viewer: string): void {
   const check = checkScreenViewer(home, viewer);
+  if (!check.allowed) throw new ScreenError(`看屏被拒：${check.reason}`);
+}
+
+async function requireViewerAsync(home: string, viewer: string): Promise<void> {
+  const check = await checkScreenViewerAsync(home, viewer);
   if (!check.allowed) throw new ScreenError(`看屏被拒：${check.reason}`);
 }
 
@@ -117,6 +140,18 @@ function mirrorToRun(home: string, runId: string | null | undefined, type: strin
   if (!existsSync(join(home, "runs", runId, "state.json"))) return;
   try {
     new RunStore(join(home, "runs")).appendEvent(runId, type, fields);
+  } catch { /* 镜像失败不影响看屏 */ }
+}
+
+async function mirrorToRunAsync(home: string, runId: string | null | undefined, type: string, fields: Record<string, unknown>): Promise<void> {
+  if (!runId || !RUN_ID_RE.test(runId)) return;
+  try {
+    await accessAsync(join(home, "runs", runId, "state.json"));
+  } catch {
+    return;
+  }
+  try {
+    await new RunStore(join(home, "runs")).appendEventAsync(runId, type, fields);
   } catch { /* 镜像失败不影响看屏 */ }
 }
 
@@ -171,6 +206,37 @@ export interface WatchScreenOptions {
  * （bot_screen_watched，有 runId 且运行存在时才镜像）；打码命中时另记
  * 一条 bot_screen_redacted（只记种类，不记原文）。
  */
+/** 单帧组装核心（第 89 批共用）：打码/指纹/文案口径逐字同旧版。 */
+function buildScreenFrame(
+  computer: BotComputer,
+  viewer: string,
+  host: string | null,
+  latest: ComputerActivity | null,
+  opts?: WatchScreenOptions,
+): ScreenFrame {
+  const computerId = computer.id;
+  const at = opts?.at ?? new Date().toISOString();
+  const rawText = opts?.screenText ?? describeScreen(computer, host, latest);
+  const { text, redacted } = redactScreenText(rawText);
+  const live = computer.state === "active";
+  const frameHash = live ? frameHashFor(computerId, at, host ?? "", latest?.action ?? "") : null;
+  return {
+    computerId,
+    agent: computer.agent,
+    live,
+    state: computer.state,
+    host,
+    currentAction: latest?.action ?? null,
+    currentTarget: latest?.target ?? null,
+    description: text,
+    redacted,
+    frameHash,
+    at,
+    recipients: [viewer],
+  };
+}
+
+/** @deprecated 第 90 批登记：async 路径改用 watchScreenAsync；同步版保留兼容。 */
 export function watchScreen(home: string, computerId: string, viewer: string, opts?: WatchScreenOptions): ScreenFrame {
   const computer = getComputer(home, computerId);
   requireViewer(home, viewer);
@@ -178,11 +244,8 @@ export function watchScreen(home: string, computerId: string, viewer: string, op
   const activities = readComputerActivity(home, computerId, 1);
   const latest = activities.at(-1) ?? null;
   const host = profile.lastVisitedHost;
-  const at = opts?.at ?? new Date().toISOString();
-  const rawText = opts?.screenText ?? describeScreen(computer, host, latest);
-  const { text, redacted } = redactScreenText(rawText);
-  const live = computer.state === "active";
-  const frameHash = live ? frameHashFor(computerId, at, host ?? "", latest?.action ?? "") : null;
+  const frame = buildScreenFrame(computer, viewer, host, latest, opts);
+  const { live, frameHash, redacted } = frame;
   recordComputerActivity(home, {
     computerId,
     kind: "browser",
@@ -206,20 +269,43 @@ export function watchScreen(home: string, computerId: string, viewer: string, op
       frame_hash: frameHash,
     });
   }
-  return {
+  return frame;
+}
+
+/** watchScreen 的 async 等价（第 89 批）：电脑/圈/活动账本走 Async 面，共用组装核心。 */
+export async function watchScreenAsync(home: string, computerId: string, viewer: string, opts?: WatchScreenOptions): Promise<ScreenFrame> {
+  const computer = await getComputerAsync(home, computerId);
+  await requireViewerAsync(home, viewer);
+  const profile = await loadComputerProfileAsync(home, computer);
+  const activities = await readComputerActivityAsync(home, computerId, 1);
+  const latest = activities.at(-1) ?? null;
+  const host = profile.lastVisitedHost;
+  const frame = buildScreenFrame(computer, viewer, host, latest, opts);
+  const { live, frameHash, redacted } = frame;
+  await recordComputerActivityAsync(home, {
     computerId,
-    agent: computer.agent,
-    live,
-    state: computer.state,
-    host,
-    currentAction: latest?.action ?? null,
-    currentTarget: latest?.target ?? null,
-    description: text,
-    redacted,
-    frameHash,
-    at,
-    recipients: [viewer],
-  };
+    kind: "browser",
+    action: "screen.watch",
+    target: host ?? computer.name,
+    ok: true,
+    detail: live ? `只读看屏（${viewer}）` : `只读看屏（${viewer}，电脑休眠、无画面）`,
+  });
+  if (live && frameHash) {
+    await mirrorToRunAsync(home, opts?.runId, "bot_screen_watched", {
+      computer_id: computerId,
+      viewer,
+      frame_hash: frameHash,
+      host: host ?? "",
+    });
+  }
+  if (redacted.length > 0 && frameHash) {
+    await mirrorToRunAsync(home, opts?.runId, "bot_screen_redacted", {
+      computer_id: computerId,
+      kinds: redacted.join(","),
+      frame_hash: frameHash,
+    });
+  }
+  return frame;
 }
 
 // ---------------------------------------------------------------------------
@@ -255,25 +341,75 @@ export interface ScreenActivityOptions {
  * runId，不能只看最新一条）；两者都没有时 next 为 null——没有运行
  * 上下文就看不到下一步，明说，不编一个。
  */
+/** @deprecated 第 90 批登记：async 路径改用 listScreenActivityAsync；同步版保留兼容。 */
 export function listScreenActivity(home: string, computerId: string, viewer: string, opts?: ScreenActivityOptions): ScreenActivity {
   const computer = getComputer(home, computerId);
   requireViewer(home, viewer);
   const limit = Math.max(1, Math.min(50, Math.floor(opts?.limit ?? 10)));
   const recent = readComputerActivity(home, computerId, limit);
-  const current = recent.at(-1) ?? null;
   const runId = opts?.runId ?? [...recent].reverse().find((a) => a.runId)?.runId ?? null;
+  const runExists = Boolean(runId && RUN_ID_RE.test(runId) && existsSync(join(home, "runs", runId, "state.json")));
+  return buildScreenActivity(home, computer, recent, runId, runExists);
+}
+
+/** listScreenActivity 的 async 等价（第 89 批；第 90 批时间线组装切
+ * buildTimelineAsync，整链无同步小段）。 */
+export async function listScreenActivityAsync(home: string, computerId: string, viewer: string, opts?: ScreenActivityOptions): Promise<ScreenActivity> {
+  const computer = await getComputerAsync(home, computerId);
+  await requireViewerAsync(home, viewer);
+  const limit = Math.max(1, Math.min(50, Math.floor(opts?.limit ?? 10)));
+  const recent = await readComputerActivityAsync(home, computerId, limit);
+  const runId = opts?.runId ?? [...recent].reverse().find((a) => a.runId)?.runId ?? null;
+  let tl: Timeline | null = null;
+  if (runId && RUN_ID_RE.test(runId)) {
+    let runExists = false;
+    try {
+      await accessAsync(join(home, "runs", runId, "state.json"));
+      runExists = true;
+    } catch { /* 运行不存在：next 保持 null */ }
+    if (runExists) {
+      try {
+        tl = await buildTimelineAsync(new RunStore(join(home, "runs")), runId);
+      } catch { /* 时间线拼不出来时 next 保持 null，不编 */ }
+    }
+  }
+  return assembleScreenActivity(computer, recent, runId, tl);
+}
+
+/** 活动列表组装核心（第 89 批共用；第 90 批时间线由调用方按同步/async 读入）。 */
+function buildScreenActivity(
+  home: string,
+  computer: BotComputer,
+  recent: ComputerActivity[],
+  runId: string | null,
+  runExists: boolean,
+): ScreenActivity {
+  let tl: Timeline | null = null;
+  if (runId && runExists) {
+    try {
+      tl = buildTimeline(new RunStore(join(home, "runs")), runId);
+    } catch { /* 时间线拼不出来时 next 保持 null，不编 */ }
+  }
+  return assembleScreenActivity(computer, recent, runId, tl);
+}
+
+function assembleScreenActivity(
+  computer: BotComputer,
+  recent: ComputerActivity[],
+  runId: string | null,
+  tl: Timeline | null,
+): ScreenActivity {
+  const computerId = computer.id;
+  const current = recent.at(-1) ?? null;
   let next: string | null = null;
   let stage: string | null = null;
   let nextSource: "timeline" | "none" = "none";
-  if (runId && RUN_ID_RE.test(runId) && existsSync(join(home, "runs", runId, "state.json"))) {
-    try {
-      const tl = buildTimeline(new RunStore(join(home, "runs")), runId);
-      stage = stageDisplay(tl.stage);
-      next = tl.stage.stage === "idle"
-        ? "无待办"
-        : tl.stage.waitingFor ?? tl.stage.label;
-      nextSource = "timeline";
-    } catch { /* 时间线拼不出来时 next 保持 null，不编 */ }
+  if (tl) {
+    stage = stageDisplay(tl.stage);
+    next = tl.stage.stage === "idle"
+      ? "无待办"
+      : tl.stage.waitingFor ?? tl.stage.label;
+    nextSource = "timeline";
   }
   return { computerId, agent: computer.agent, state: computer.state, current, recent, next, nextSource, stage, runId };
 }
@@ -293,20 +429,41 @@ export interface ScreenStatus {
   takeover: string | null;
 }
 
+/** @deprecated 第 90 批登记：async 路径改用 screenStatusAsync；同步版保留兼容。 */
 export function screenStatus(home: string, computerId: string, viewer: string): ScreenStatus {
   const computer = getComputer(home, computerId);
   requireViewer(home, viewer);
   const profile = loadComputerProfile(home, computer);
   const activities = readComputerActivity(home, computerId, 1);
   const active = getActiveTakeover(home, computerId);
+  return buildScreenStatus(computer, profile.lastVisitedHost, activities, active ? active.id : null);
+}
+
+/** screenStatus 的 async 等价（第 89 批；第 90 批接管账本读切
+ * getActiveTakeoverAsync，整链无同步小段）。 */
+export async function screenStatusAsync(home: string, computerId: string, viewer: string): Promise<ScreenStatus> {
+  const computer = await getComputerAsync(home, computerId);
+  await requireViewerAsync(home, viewer);
+  const profile = await loadComputerProfileAsync(home, computer);
+  const activities = await readComputerActivityAsync(home, computerId, 1);
+  const active = await getActiveTakeoverAsync(home, computerId);
+  return buildScreenStatus(computer, profile.lastVisitedHost, activities, active ? active.id : null);
+}
+
+function buildScreenStatus(
+  computer: BotComputer,
+  host: string | null,
+  activities: ComputerActivity[],
+  takeover: string | null,
+): ScreenStatus {
   return {
-    computerId,
+    computerId: computer.id,
     agent: computer.agent,
     state: computer.state,
-    host: profile.lastVisitedHost,
+    host,
     lastActivity: activities.at(-1) ?? null,
     viewers: "机主与信任圈成员",
-    takeover: active ? active.id : null,
+    takeover,
   };
 }
 
@@ -346,7 +503,7 @@ export async function handleScreen(argv: string[], home: string): Promise<number
     const viewer = flagValue(argv, "--as") ?? OWNER_IDENTITY;
     const runId = flagValue(argv, "--run") ?? null;
     if (cmd === "watch") {
-      const frame = watchScreen(home, id, viewer, { runId, screenText: flagValue(argv, "--text") });
+      const frame = await watchScreenAsync(home, id, viewer, { runId, screenText: flagValue(argv, "--text") });
       process.stdout.write(`电脑 ${frame.computerId}（agent ${frame.agent}）— ${frame.live ? "实时画面" : "休眠，没有实时画面"}\n`);
       process.stdout.write(`正在看：${frame.host ?? "还没打开过页面"}\n`);
       if (frame.currentAction) process.stdout.write(`最近动作：${frame.currentAction}（${frame.currentTarget ?? ""}）\n`);
@@ -358,7 +515,7 @@ export async function handleScreen(argv: string[], home: string): Promise<number
     if (cmd === "activity") {
       const limitRaw = flagValue(argv, "--limit");
       const limit = limitRaw === undefined ? undefined : Number(limitRaw);
-      const activity = listScreenActivity(home, id, viewer, { runId, limit: Number.isFinite(limit) ? limit : undefined });
+      const activity = await listScreenActivityAsync(home, id, viewer, { runId, limit: Number.isFinite(limit) ? limit : undefined });
       process.stdout.write(`电脑 ${activity.computerId}（agent ${activity.agent}）— ${activity.state === "active" ? "醒着" : "休眠"}\n`);
       if (activity.current) {
         process.stdout.write(`正在做：${activity.current.action}（${activity.current.target}）— ${activity.current.at}${activity.current.ok ? "" : "（失败）"}\n`);
@@ -376,7 +533,7 @@ export async function handleScreen(argv: string[], home: string): Promise<number
       }
       return 0;
     }
-    const status = screenStatus(home, id, viewer);
+    const status = await screenStatusAsync(home, id, viewer);
     process.stdout.write(`电脑 ${status.computerId}（agent ${status.agent}）\n`);
     process.stdout.write(`状态：${status.state === "active" ? "醒着" : "休眠"}${status.state === "active" ? "（有实时画面）" : "（没有实时画面）"}\n`);
     process.stdout.write(`上次访问：${status.host ?? "无"}\n`);

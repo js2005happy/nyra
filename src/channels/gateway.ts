@@ -36,10 +36,13 @@ import {
   claimPidFile,
   releasePidFile,
   resolveDiscordToken,
+  resolveDiscordTokenAsync,
   resolveSlackTokens,
+  resolveSlackTokensAsync,
   resolveTelegramToken,
   resolveTelegramTokenAsync,
   resolveWhatsAppCredentials,
+  resolveWhatsAppCredentialsAsync,
 } from "../bot/index.ts";
 import { isPidAlive } from "../fileLock.ts";
 import { TelegramAdapter } from "../bot/channels/telegram.ts";
@@ -49,7 +52,7 @@ import { WhatsAppAdapter } from "../bot/channels/whatsapp.ts";
 import type { ChannelAdapter, InboundMessage } from "../bot/types.ts";
 import { channelKindFor } from "./kind.ts";
 import { defaultBinding, loadBindingStore, routeInbound, type ChannelBinding, type RouteInput } from "./bindings.ts";
-import { checkCircleInbound } from "../circles.ts";
+import { checkCircleInboundAsync } from "../circles.ts";
 
 export const CHANNEL_GATEWAY_PID_FILE = "channel-gateway.pid";
 export const CHANNEL_GATEWAY_STATUS_FILE = "channel-gateway-status.json";
@@ -107,7 +110,7 @@ export function readGatewayStatusFile(home: string): GatewayStatusFile | null {
   try {
     const raw = readFileSync(join(resolveNyraHome(home), CHANNEL_GATEWAY_STATUS_FILE), "utf-8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.channels)) return null;
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed["channels"])) return null;
     return parsed as unknown as GatewayStatusFile;
   } catch {
     return null;
@@ -116,7 +119,13 @@ export function readGatewayStatusFile(home: string): GatewayStatusFile | null {
 
 /**
  * 按 token 解析建一个渠道适配器（不联网：构造只存 token，连接在 pollOnce 里）。
- * token 未配或构造失败返回 null。网关与 `nyra channels health` 共用。
+ * token 未配或构造失败返回 null。
+ * 第 89 批登记（真同步契约，保留）：同步公开兼容面——生产调用方
+ * 已清零（网关 start 与 channels health 都走 buildChannelAdapterAsync，
+ * 四渠道 async 解析不再回落本函数），但同步签名无法 await 四渠道
+ * async 解析，内部四处同步 resolve* 是该契约的必然组成；删除是
+ * 破坏公开 API 的决定，须先确认无外部同步调用方，不在本批硬删。
+ * 守卫 test-batch89-sync-residuals 钉死四处计数不回潮。
  */
 export function buildChannelAdapter(channel: BotChannel, home: string): ChannelAdapter | null {
   try {
@@ -147,9 +156,12 @@ export function buildChannelAdapter(channel: BotChannel, home: string): ChannelA
 
 /**
  * 第 5 批：异步建适配器——Telegram 配了 token_source="connector" 时
- * 启动时才走 authd 交换 surrogate；其他渠道与三来源走同步那条。
- * 网关 start 用这个；health 的适配器检查仍用同步那条（连接器来源时
- * health 改做一次 live getMe，见 channels/cli.ts）。
+ * 启动时才走 authd 交换 surrogate；第 88 批起其他渠道也走各自的
+ * async token 解析（87 批双生），不再回落同步 buildChannelAdapter；
+ * 缺 token / 构造失败回 null 的口径与同步版逐字一致。
+ * 网关 start 与 health 的适配器检查都用这个（连接器来源时 health
+ * 改做一次 live getMe，见 channels/cli.ts）；同步 buildChannelAdapter
+ * 保留作公开兼容面（第 89 批登记理由见其定义处注释）。
  */
 export async function buildChannelAdapterAsync(
   channel: BotChannel,
@@ -162,7 +174,21 @@ export async function buildChannelAdapterAsync(
       if (!token) return null;
       return new TelegramAdapter({ token });
     }
-    return buildChannelAdapter(channel, home);
+    if (channel === "discord") {
+      const { token } = await resolveDiscordTokenAsync(home);
+      if (!token) return null;
+      return new DiscordAdapter({ token });
+    }
+    if (channel === "slack") {
+      const { appToken, botToken } = await resolveSlackTokensAsync(home);
+      if (!appToken || !botToken) return null;
+      return new SlackAdapter({ appToken, botToken });
+    }
+    const { token, phoneNumberId, appSecret } = await resolveWhatsAppCredentialsAsync(home);
+    if (!token || !phoneNumberId) return null;
+    // 第 46 批：app secret 必须传进去验 webhook 签名；没配时适配器
+    // handleWebhook fail-closed（不跳过验签）。与同步版同口径。
+    return new WhatsAppAdapter({ token, phoneNumberId, ...(appSecret ? { appSecret } : {}) });
   } catch {
     return null;
   }
@@ -212,8 +238,8 @@ export interface ChannelGatewayOptions {
   config: Record<string, unknown>;
   /** 注入的适配器构造（测试用假适配器；不传按 token 解析建真适配器）。 */
   createAdapter?: (channel: BotChannel) => ChannelAdapter | null | Promise<ChannelAdapter | null>;
-  /** 注入的 runner 构造（测试用假 runner；不传按绑定建真 BotRunner）。 */
-  createRunner?: (binding: ChannelBinding, adapter: ChannelAdapter) => ChannelRunner;
+  /** 注入的 runner 构造（测试用假 runner，可同步可 async；不传按绑定经 BotRunner.create 建真 runner）。 */
+  createRunner?: (binding: ChannelBinding, adapter: ChannelAdapter) => ChannelRunner | Promise<ChannelRunner>;
 }
 
 export class ChannelGateway {
@@ -221,7 +247,7 @@ export class ChannelGateway {
   private readonly workdir: string;
   private readonly config: Record<string, unknown>;
   private readonly createAdapterFn: (channel: BotChannel) => ChannelAdapter | null | Promise<ChannelAdapter | null>;
-  private readonly createRunnerFn: (binding: ChannelBinding, adapter: ChannelAdapter) => ChannelRunner;
+  private readonly createRunnerFn: (binding: ChannelBinding, adapter: ChannelAdapter) => ChannelRunner | Promise<ChannelRunner>;
   private running = false;
   private startedAt: string | null = null;
   private stopController: AbortController | null = null;
@@ -243,9 +269,10 @@ export class ChannelGateway {
     return buildChannelAdapterAsync(channel, this.home, this.config);
   }
 
-  private defaultCreateRunner(binding: ChannelBinding, adapter: ChannelAdapter): ChannelRunner {
+  private defaultCreateRunner(binding: ChannelBinding, adapter: ChannelAdapter): Promise<BotRunner> {
     const kind = channelKindFor(binding.channel);
-    return new BotRunner({
+    // 第 90 批：走 async 工厂预载电脑绑定/团队校验（顺序/文案不变）。
+    return BotRunner.create({
       home: this.home,
       workdir: this.workdir,
       config: this.config,
@@ -322,7 +349,7 @@ export class ChannelGateway {
       const runners = new Map<string, ChannelRunner>();
       for (const binding of bindings) {
         try {
-          const runner = this.createRunnerFn(binding, adapter);
+          const runner = await this.createRunnerFn(binding, adapter);
           runners.set(binding.id, runner);
           // notifier 只在默认绑定的 runner 上开——同一渠道多个 runner 各起
           // 一个推送巡查会重复推送。
@@ -413,14 +440,25 @@ export class ChannelGateway {
         if (msgs.length === 0) await sleep(250);
         state.lastPollOk = true;
         state.lastPollAt = new Date().toISOString();
+        // 第 89 批：信任圈预过滤改 async 后，路由判定须按批内顺序串行
+        // （否则机主快路径会越过圈内好友的账本读，入队顺序被打乱）；
+        // 判定完成即 fire-and-forget 交 runner（会话内串行由 runner 的
+        // SessionQueue 保证），一条消息卡住不堵别的会话。
+        let routing: Promise<void> = Promise.resolve();
         for (const m of msgs) {
-          // 与 BotRunner.startPolling 同口径：每条消息 fire-and-forget（会话
-          // 内串行由 runner 的 SessionQueue 保证），一条消息卡住不堵别的会话。
-          void this.routeAndHandle(channel, m, bindings, runners).catch((err) => {
+          routing = routing.then(async () => {
+            const routed = await this.routeInboundMessage(channel, m, bindings, runners);
+            if (!routed) return;
+            void routed.runner.handleMessage(routed.msg).catch((err) => {
+              state.errors += 1;
+              process.stderr.write(`渠道网关：处理 ${channel} 消息失败：${err instanceof Error ? err.message : String(err)}\n`);
+            });
+          }).catch((err) => {
             state.errors += 1;
             process.stderr.write(`渠道网关：处理 ${channel} 消息失败：${err instanceof Error ? err.message : String(err)}\n`);
           });
         }
+        void routing;
         this.writeStatusFile();
       } catch (err) {
         if (!this.running || signal.aborted) break;
@@ -433,13 +471,13 @@ export class ChannelGateway {
     }
   }
 
-  /** 路由一条入站消息：决定写审计，命中交给对应 runner，丢弃直接返回。 */
-  private async routeAndHandle(
+  /** 路由一条入站消息：决定写审计，命中返回对应 runner，丢弃返回 null。 */
+  private async routeInboundMessage(
     channel: BotChannel,
     msg: InboundMessage,
     bindings: ChannelBinding[],
     runners: Map<string, ChannelRunner>,
-  ): Promise<void> {
+  ): Promise<{ runner: ChannelRunner; msg: InboundMessage } | null> {
     const state = this.channels.get(channel);
     const sessionKey = `${channel}:${msg.chatId}`;
     const input: RouteInput = {
@@ -462,12 +500,12 @@ export class ChannelGateway {
         rule: decision.rule,
         reason: decision.reason,
       });
-      return;
+      return null;
     }
     // 缺口 34：信任圈预过滤——圈外发件人的消息在网关层直接丢弃，不进
     // agent 上下文、不耗 token。认的是 circles.json 里的绑定 + 准入，
     // 不是绑定的 agent：绑定决定“谁接”，圈决定“接不接”。
-    const admission = checkCircleInbound(this.home, channel, msg.senderId);
+    const admission = await checkCircleInboundAsync(this.home, channel, msg.senderId);
     if (!admission.admitted) {
       if (state) state.dropped += 1;
       appendBotAudit(this.home, {
@@ -480,7 +518,7 @@ export class ChannelGateway {
         rule: "circle:admission",
         reason: admission.reason,
       });
-      return;
+      return null;
     }
     const runner = runners.get(decision.bindingId);
     if (!runner) {
@@ -495,7 +533,7 @@ export class ChannelGateway {
         rule: decision.rule,
         reason: `绑定 ${decision.bindingId} 的 runner 不在，没法接这条消息`,
       });
-      return;
+      return null;
     }
     if (state) state.routed += 1;
     appendBotAudit(this.home, {
@@ -508,7 +546,7 @@ export class ChannelGateway {
       rule: decision.rule,
       reason: decision.reason,
     });
-    await runner.handleMessage(msg);
+    return { runner, msg };
   }
 
   private writeStatusFile(force = false): void {

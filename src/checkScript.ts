@@ -13,7 +13,7 @@
 //     的几项（PATH/HOME/语言/时区/临时目录），不带密钥类变量；
 //   - 超时（默认 30 秒，5–120 秒可配）与输出截断（4000 字），结果三态
 //     quiet / hit / failed，命中才唤醒/通知，无事 0 Token。
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { isUnattendedSafeCommand, splitCommand } from "./approvalRules.ts";
@@ -54,20 +54,20 @@ export interface CheckScriptOutcome {
 
 /** 校验一条巡检脚本定义：名字、命令、模式、超时、命中动作全要合法；命令须过审批规则门禁。 */
 export function validateCheckScriptDef(input: Record<string, unknown>): CheckScriptDef {
-  const name = typeof input.name === "string" ? input.name.trim() : "";
+  const name = typeof input["name"] === "string" ? input["name"].trim() : "";
   if (!name || name.length > 100) throw new CheckScriptError("巡检脚本名不能为空且不超过 100 字符");
-  const command = typeof input.command === "string" ? input.command : "";
+  const command = typeof input["command"] === "string" ? input["command"] : "";
   if (!command.trim() || command.length > 500) throw new CheckScriptError("巡检命令不能为空且不超过 500 字符");
-  const mode = (input.mode as string) ?? "non-empty-stdout-is-hit";
+  const mode = (input["mode"] as string) ?? "non-empty-stdout-is-hit";
   if (!CHECK_SCRIPT_MODES.includes(mode as CheckScriptMode)) {
     throw new CheckScriptError(`巡检模式只认 ${CHECK_SCRIPT_MODES.join(" / ")}`);
   }
-  const timeoutSec = (input.timeoutSec as number) ?? CHECK_SCRIPT_DEFAULT_TIMEOUT_SEC;
+  const timeoutSec = (input["timeoutSec"] as number) ?? CHECK_SCRIPT_DEFAULT_TIMEOUT_SEC;
   if (typeof timeoutSec !== "number" || !Number.isInteger(timeoutSec)
     || timeoutSec < CHECK_SCRIPT_MIN_TIMEOUT_SEC || timeoutSec > CHECK_SCRIPT_MAX_TIMEOUT_SEC) {
     throw new CheckScriptError(`--timeout 须是 ${CHECK_SCRIPT_MIN_TIMEOUT_SEC}–${CHECK_SCRIPT_MAX_TIMEOUT_SEC} 的整数秒`);
   }
-  const onHit = (input.onHit as string) ?? "notify";
+  const onHit = (input["onHit"] as string) ?? "notify";
   if (!CHECK_SCRIPT_ON_HITS.includes(onHit as CheckScriptOnHit)) {
     throw new CheckScriptError("命中动作只认 notify（写收件箱）/ wake（唤醒主控）");
   }
@@ -104,9 +104,9 @@ export interface SpawnResult {
 function resolveCheckBinary(name: string): string | null {
   if (name.includes("/") || name.includes("\\")) return null;
   const exts = process.platform === "win32"
-    ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean).map((e) => e.toLowerCase())]
+    ? ["", ...(process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean).map((e) => e.toLowerCase())]
     : [""];
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+  for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
     if (!dir || !isAbsolute(dir)) continue;
     for (const ext of exts) {
       const candidate = join(dir, name + ext);
@@ -121,33 +121,6 @@ function resolveCheckBinary(name: string): string | null {
 
 function missingBinaryResult(argv: string[]): SpawnResult {
   return { status: null, stdout: "", stderr: "", error: { code: "ENOENT", message: `找不到可执行文件：${argv[0]}（不在 PATH 的绝对目录里）` } };
-}
-
-/**
- * 第 72 批登记：同步默认执行器保留，只供同步 API runCheckScript 用
- * ——heartbeat.ts 的 runHeartbeat 与 check-script run 子命令都是同步
- * 链（不在本批清单）；async 版 runCheckScriptAsync 已备好，heartbeat
- * 改 async 时直接换。超时/单流上限 1MiB/环境白名单两版逐项对齐。
- * 第 78 批复核：两版判定等价有守卫测试（test-batch78-mcp-lockfile）钉住。
- * 第 79 批生产切换：heartbeat.ts 两处已备 async 路径
- * （runHeartbeatAsync 内与 handleHeartbeatAsync 的 check-script
- * run）；cli.ts 守护轮询与子命令分发已切 Async 版，同步
- * runHeartbeat/handleHeartbeat/runDueHeartbeats 仅兼容保留，
- * 同步执行器待兼容窗口后退役。
- */
-function defaultSpawn(argv: string[], cwd: string, timeoutMs: number): SpawnResult {
-  const bin = resolveCheckBinary(argv[0]!);
-  if (bin === null) return missingBinaryResult(argv);
-  const r = spawnSync(bin, argv.slice(1), {
-    cwd, timeout: timeoutMs, encoding: "utf-8", maxBuffer: 1024 * 1024,
-    env: minimalEnv(), windowsHide: true,
-  });
-  return {
-    status: r.status,
-    stdout: typeof r.stdout === "string" ? r.stdout : "",
-    stderr: typeof r.stderr === "string" ? r.stderr : "",
-    ...(r.error ? { error: { code: (r.error as NodeJS.ErrnoException).code, message: r.error.message } } : {}),
-  };
 }
 
 /** 超时/超限后 TERM→KILL 的宽限（与第 69/70 批 verify 同口径 1 秒）。 */
@@ -321,32 +294,13 @@ function judgeCheckScriptResult(def: CheckScriptDef, r: SpawnResult, finish: Che
 }
 
 /**
- * 跑一次巡检脚本。零 Token：只跑本地命令、不调模型。
- * 运行时再验批准原文（命令被改过就拒绝）；超时、起不来、非预期退出码都算 failed。
- * @deprecated 第 79 批：同步版仅兼容，新代码用 runCheckScriptAsync。
- */
-export function runCheckScript(
-  def: CheckScriptDef,
-  opts?: { cwd?: string; spawnFn?: (argv: string[], cwd: string, timeoutMs: number) => SpawnResult },
-): CheckScriptOutcome {
-  const started = Date.now();
-  const finish: CheckFinish = (partial) => ({ ...partial, durationMs: Date.now() - started });
-  const pre = checkScriptPreflight(def, finish);
-  if ("outcome" in pre) return pre.outcome;
-  const cwd = opts?.cwd ?? process.cwd();
-  let r: SpawnResult;
-  try {
-    r = (opts?.spawnFn ?? defaultSpawn)(pre.argv, cwd, def.timeoutSec * 1000);
-  } catch (err: unknown) {
-    return finish({ outcome: "failed", stdout: "", stderr: "", exitCode: null, reason: `启动失败：${err instanceof Error ? err.message : String(err)}` });
-  }
-  return judgeCheckScriptResult(def, r, finish);
-}
-
-/**
- * 第 72 批：runCheckScript 的 async 版（默认执行器 async + 杀树 +
- * 信号登记，不阻塞事件循环；注入的 spawnFn 可同步可 async，判定
- * 口径与同步版共用同一份）。第 79 批 heartbeat async 路径已换这个。
+ * 跑一次巡检脚本。零 Token：只跑本地命令、不调模型（async
+ * 执行器 + 杀树 + 信号登记，不阻塞事件循环；注入的 spawnFn
+ * 可同步可 async）。运行时再验批准原文（命令被改过就拒绝）；
+ * 超时、起不来、非预期退出码都算 failed。第 83 批同步版
+ * runCheckScript 与 spawnSync 执行器已退役删除（82 批登记：
+ * 生产只剩 heartbeat 内部互调、cli 已切 async），本函数是
+ * 唯一执行入口。
  */
 export async function runCheckScriptAsync(
   def: CheckScriptDef,

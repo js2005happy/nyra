@@ -14,7 +14,7 @@
 // 不合规直接报错、不写账本。路由解释是离线回放，不读网关进程状态。
 import { randomBytes } from "node:crypto";
 import { loadConfig, resolveHome } from "../config.ts";
-import { describeTelegramToken, resolveDiscordToken, resolveSlackTokens, resolveWhatsAppCredentials, telegramTokenSourceFromConfig } from "../bot/index.ts";
+import { describeTelegramTokenAsync, resolveDiscordTokenAsync, resolveSlackTokensAsync, resolveWhatsAppCredentialsAsync, telegramTokenSourceFromConfig } from "../bot/index.ts";
 import type { BotChannel } from "../bot/types.ts";
 import { channelKindFor, checkKindHealth, listChannelKinds } from "./kind.ts";
 import {
@@ -27,7 +27,6 @@ import {
   type ChannelBinding,
 } from "./bindings.ts";
 import {
-  buildChannelAdapter,
   buildChannelAdapterAsync,
   ChannelGateway,
   gatewayPidPath,
@@ -85,15 +84,18 @@ function channelOrNull(value: unknown): BotChannel | null {
   return value === "telegram" || value === "discord" || value === "slack" || value === "whatsapp" ? value : null;
 }
 
-function tokenPresent(channel: BotChannel, home: string, config?: Record<string, unknown>): boolean {
+async function tokenPresent(channel: BotChannel, home: string, config?: Record<string, unknown>): Promise<boolean> {
   // 第 5 批：Telegram 配了连接器来源时也算“已配”（启动时才交换，不做网络请求）。
-  if (channel === "telegram") return describeTelegramToken(home, config).present;
-  if (channel === "discord") return resolveDiscordToken(home).token !== null;
+  // 第 89 批：describeTelegramToken 补 async 双生，本 async 路径切
+  // describeTelegramTokenAsync（88 批残余关闭）；其余三渠道第 88 批
+  // 切 87 批 async 解析，判定口径不变。
+  if (channel === "telegram") return (await describeTelegramTokenAsync(home, config)).present;
+  if (channel === "discord") return (await resolveDiscordTokenAsync(home)).token !== null;
   if (channel === "slack") {
-    const t = resolveSlackTokens(home);
+    const t = await resolveSlackTokensAsync(home);
     return !!(t.appToken && t.botToken);
   }
-  const c = resolveWhatsAppCredentials(home);
+  const c = await resolveWhatsAppCredentialsAsync(home);
   return !!(c.token && c.phoneNumberId);
 }
 
@@ -146,7 +148,7 @@ async function handleStop(home: string): Promise<number> {
   return 1;
 }
 
-function handleStatus(home: string): number {
+async function handleStatus(home: string): Promise<number> {
   const pid = readGatewayPid(home);
   const statusFile = readGatewayStatusFile(home);
   process.stdout.write(`渠道网关：${pid !== null ? `运行中（pid ${pid}）` : "未运行"}（pidfile：${gatewayPidPath(home)}）\n`);
@@ -169,7 +171,7 @@ function handleStatus(home: string): number {
     const errors = live?.errors ?? 0;
     const lastPoll = live?.lastPollAt ? `最近轮询 ${live.lastPollAt}` : "还没轮询过";
     process.stdout.write(
-      `${kind.title}：${started ? "运行中" : "未运行"}，token：${tokenPresent(channel, home, config) ? "已配" : "未配"}，` +
+      `${kind.title}：${started ? "运行中" : "未运行"}，token：${(await tokenPresent(channel, home, config)) ? "已配" : "未配"}，` +
       `显式绑定 ${explicit.length} 条（没命中时落到默认绑定 ${defaultBindingId(channel)}，agent ${policy.agent}），` +
       `已路由 ${routed} 条、已丢弃 ${dropped} 条、出错 ${errors} 条，${lastPoll}\n`,
     );
@@ -191,7 +193,7 @@ async function handleHealth(home: string): Promise<number> {
   for (const kind of listChannelKinds()) {
     const explicit = store.bindings.filter((b) => b.channel === kind.kind && b.enabled);
     const live = statusFile?.channels.find((c) => c.channel === kind.kind);
-    const tokenOk = tokenPresent(kind.kind, home, config);
+    const tokenOk = await tokenPresent(kind.kind, home, config);
     let adapterOk = false;
     if (tokenOk) {
       if (kind.kind === "telegram" && telegramTokenSourceFromConfig(config) === "connector") {
@@ -207,7 +209,7 @@ async function handleHealth(home: string): Promise<number> {
           adapterOk = false;
         }
       } else {
-        try { adapterOk = buildChannelAdapter(kind.kind, home) !== null; } catch { adapterOk = false; }
+        try { adapterOk = (await buildChannelAdapterAsync(kind.kind, home, config)) !== null; } catch { adapterOk = false; }
       }
     }
     const health = checkKindHealth(kind, {
@@ -259,31 +261,31 @@ function handleBindings(argv: string[], home: string): number {
     return 0;
   }
   if (sub === "add") {
-    const channel = channelOrNull(opts.channel);
+    const channel = channelOrNull(opts["channel"]);
     if (!channel) {
       process.stderr.write("加绑定须指定 --channel <telegram|discord|slack|whatsapp>。\n");
       return 1;
     }
-    const id = typeof opts.id === "string" && opts.id ? opts.id : `bd-${randomBytes(4).toString("hex")}`;
-    const allowlist = typeof opts.allowlist === "string" && opts.allowlist
-      ? opts.allowlist.split(",").map((s) => s.trim()).filter(Boolean)
+    const id = typeof opts["id"] === "string" && opts["id"] ? opts["id"] : `bd-${randomBytes(4).toString("hex")}`;
+    const allowlist = typeof opts["allowlist"] === "string" && opts["allowlist"]
+      ? opts["allowlist"].split(",").map((s) => s.trim()).filter(Boolean)
       : [];
     const mentionOnly = opts["mention-only"] === true ? true : opts["no-mention-only"] === true ? false : null;
     const now = new Date().toISOString();
     const input: Record<string, unknown> = {
       id,
       channel,
-      chat: typeof opts.chat === "string" && opts.chat ? opts.chat : "*",
-      sender: typeof opts.sender === "string" && opts.sender ? opts.sender : "*",
-      agent: opts.agent,
-      sandbox: typeof opts.sandbox === "string" && opts.sandbox ? opts.sandbox : "standard",
-      admission: typeof opts.admission === "string" && opts.admission ? opts.admission : "open",
+      chat: typeof opts["chat"] === "string" && opts["chat"] ? opts["chat"] : "*",
+      sender: typeof opts["sender"] === "string" && opts["sender"] ? opts["sender"] : "*",
+      agent: opts["agent"],
+      sandbox: typeof opts["sandbox"] === "string" && opts["sandbox"] ? opts["sandbox"] : "standard",
+      admission: typeof opts["admission"] === "string" && opts["admission"] ? opts["admission"] : "open",
       allowlist,
       mentionOnly,
       voiceCloud: opts["voice-cloud"] === true,
       enabled: true,
-      priority: typeof opts.priority === "string" ? Number(opts.priority) : 0,
-      note: typeof opts.note === "string" ? opts.note : "",
+      priority: typeof opts["priority"] === "string" ? Number(opts["priority"]) : 0,
+      note: typeof opts["note"] === "string" ? opts["note"] : "",
       createdAt: now,
       updatedAt: now,
     };
@@ -308,7 +310,7 @@ function handleBindings(argv: string[], home: string): number {
       process.stderr.write("删绑定须指定 id：nyra channels bindings remove <id> --yes\n");
       return 1;
     }
-    if (opts.yes !== true) {
+    if (opts["yes"] !== true) {
       process.stderr.write("删绑定是破坏性操作，加 --yes 确认：nyra channels bindings remove <id> --yes\n");
       return 1;
     }
@@ -345,12 +347,12 @@ function handleBindings(argv: string[], home: string): number {
 
 function handleExplain(argv: string[], home: string): number {
   const { opts } = parseArgs(argv);
-  const channel = channelOrNull(opts.channel);
+  const channel = channelOrNull(opts["channel"]);
   if (!channel) {
     process.stderr.write("explain 须指定 --channel <telegram|discord|slack|whatsapp>。\n");
     return 1;
   }
-  if (typeof opts.chat !== "string" || !opts.chat || typeof opts.sender !== "string" || !opts.sender) {
+  if (typeof opts["chat"] !== "string" || !opts["chat"] || typeof opts["sender"] !== "string" || !opts["sender"]) {
     process.stderr.write("explain 须指定 --chat <聊天 id> 与 --sender <发送者 id>。\n");
     return 1;
   }
@@ -367,10 +369,10 @@ function handleExplain(argv: string[], home: string): number {
   const explanation = explainRoute(
     {
       channel,
-      chat: opts.chat,
-      sender: opts.sender,
-      mentioned: opts.mention === true,
-      isGroup: opts.group === true,
+      chat: opts["chat"],
+      sender: opts["sender"],
+      mentioned: opts["mention"] === true,
+      isGroup: opts["group"] === true,
     },
     bindings,
   );

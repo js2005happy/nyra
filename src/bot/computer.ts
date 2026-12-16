@@ -29,16 +29,48 @@
 // 做回复脱敏）与 approvedBy（审批流批了才跑时记进 shell.run）；活动 kind
 // 多了 "task"（BotRunner 一次消息任务的 task.run，只记会话 key 与花费）；
 // CLI 的 shell 子命令支持 --cred <账号>（可重复）。
+//
+// 第 88 批：电脑账本（bot-computers.json + profile 清单 + 活动账本）
+// 同步读写面补 Async 双生（87 批登记电脑账本无 async 面；create/
+// getCredential 的 async 版改走真 async 账本核心）。校验/组装/判定抽
+// 共用核心，文案、损坏备份、fail-closed 口径逐字一致；账本与 profile
+// 的「读-改-写」临界区同步与 async 共用同一把目录锁
+// （.bot-computer-ledger.lock，owner/stale/超时口径同 fileLock）跨
+// 进程互斥——此前账本无锁、多进程 last-writer-wins，本批同步面一并
+// 进锁（拿不到锁 10 秒超时抛错，fail-closed）。活动账本 append-only
+// 不进锁（单次 O_APPEND 写），读侧不加锁（rename 原子写）。同步面
+// 登记 @deprecated 保留兼容，生产调用方切换另批（登记残余）。
+// 第 89 批：生产 async 调用方全切 Async 双生（Bot 入站/电脑 shell/
+// 状态扫荡、binding async 面、botScreen/botTakeover async 双生、
+// teamHandover async 面经 binding、本文件 CLI handler）；依赖面补
+// Async 双生并在双生内改调（keystore 五件 Async、RunStore
+// appendEventAsync、rotateLedgerIfNeededAsync；合并 fsync 登记只是
+// 定时器、无同步 IO，仍同步小段）。残余（同步上下文保留，守卫钉死）：
+// 本文件同步定义内部互调、BotRunner 构造器经 resolveBotComputer、
+// botScreen/botTakeover/teamHandover 同步公开定义内部互调、Bot
+// 同步状态显示面——同步签名无法 await，删/翻须先确认无外部同步
+// 调用方。
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync, chmodSync } from "node:fs";
+import {
+  access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { totalmem, cpus } from "node:os";
-import { soulExists, validateSoulAgentId, SOUL_AGENT_ID_RE } from "../soul.ts";
+import { soulExists, soulExistsAsync, validateSoulAgentId, SOUL_AGENT_ID_RE } from "../soul.ts";
+import { resolveHome } from "../version.ts";
+import { FileLockError, isPidAlive, withFileLock } from "../fileLock.ts";
+import { getCredentialAsync } from "../vault.ts";
 import { RunStore } from "../runs.ts";
 import { runSandboxed, SandboxUnavailableError } from "../sandbox.ts";
-import { getFileKey, keyStatus, openVault, removeKey, setKey } from "../keystore.ts";
+import {
+  getFileKey, getFileKeyAsync, keyStatus, keyStatusAsync, openVault, openVaultAsync,
+  removeKey, removeKeyAsync, setKey, setKeyAsync,
+} from "../keystore.ts";
 import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
-import { rotateLedgerIfNeeded } from "../resourceLimits.ts";
+import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "../resourceLimits.ts";
 
 export class ComputerError extends Error {
   constructor(message: string) {
@@ -223,6 +255,141 @@ function atomicWriteJson(path: string, data: unknown): void {
   }
 }
 
+async function ensureDir0700Async(dir: string): Promise<void> {
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try { await chmodAsync(dir, 0o700); } catch { /* ignore */ }
+  }
+}
+
+/** atomicWriteJson 的 async 等价（第 88 批）：tmp 0600 + fsync + rename，口径同同步版。 */
+async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> {
+  const dir = dirname(path);
+  await ensureDir0700Async(dir);
+  const tmp = join(dir, `.${randomBytes(6).toString("hex")}.tmp`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2) + "\n", "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    await renameAsync(tmp, path);
+    if (process.platform !== "win32") await chmodAsync(path, 0o600);
+  } catch (err) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 电脑账本写锁（第 88 批）：同步与 async 共用同一把目录锁
+// .bot-computer-ledger.lock，护账本/profile 的「读-改-写」临界区；
+// owner/stale/超时口径同 fileLock.acquireFileLock，async 版轮询不阻塞
+// 事件循环。活动账本 append-only 不进锁，读侧不加锁。
+// ---------------------------------------------------------------------------
+
+const COMPUTER_LOCK_NAME = "bot-computer-ledger";
+const COMPUTER_LOCK_LABEL = "电脑账本";
+
+function withComputerLock<T>(home: string, fn: () => T): T {
+  return withFileLock(home, COMPUTER_LOCK_NAME, fn, { label: COMPUTER_LOCK_LABEL });
+}
+
+async function readComputerLockOwnerAsync(dir: string): Promise<{ pid: number; createdAt: number; token: string } | null> {
+  try {
+    const raw = JSON.parse(await readFileAsync(join(dir, "owner.json"), "utf-8")) as Partial<{ pid: number; createdAt: number; token: string }>;
+    if (typeof raw.pid !== "number" || typeof raw.createdAt !== "number") return null;
+    return { pid: raw.pid, createdAt: raw.createdAt, token: typeof raw.token === "string" ? raw.token : "" };
+  } catch {
+    return null;
+  }
+}
+
+/** 拿电脑账本锁（async 版，语义同 fileLock.acquireFileLock、与同步版同一把锁）；返回 async 释放函数。 */
+async function acquireComputerLockAsync(home: string): Promise<() => Promise<void>> {
+  const base = resolveHome(home);
+  await mkdirAsync(base, { recursive: true });
+  const dir = join(base, `.${COMPUTER_LOCK_NAME}.lock`);
+  const me = { pid: process.pid, createdAt: Date.now(), token: randomBytes(6).toString("hex") };
+  const timeoutMs = 10_000;
+  const staleMs = 30_000;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      await mkdirAsync(dir);
+      try {
+        await writeFileAsync(join(dir, "owner.json"), JSON.stringify(me), "utf-8");
+      } catch { /* owner 写不上不影响锁本身，stale 判断回落到目录 mtime */ }
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        const grave = `${dir}.rel-${process.pid}-${me.token}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          return; // 锁已被回收/不存在，无事可做
+        }
+        const cur = await readComputerLockOwnerAsync(grave);
+        if (cur && cur.pid === me.pid && cur.token === me.token) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const owner = await readComputerLockOwnerAsync(dir);
+      let ageMs = owner ? Date.now() - owner.createdAt : 0;
+      if (!owner) {
+        try { ageMs = Date.now() - (await statAsync(dir)).mtimeMs; } catch { ageMs = 0; }
+      }
+      const stale = (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
+        (owner === null && ageMs > staleMs);
+      if (stale) {
+        const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+        try {
+          await renameAsync(dir, grave);
+        } catch {
+          continue;
+        }
+        const cur = await readComputerLockOwnerAsync(grave);
+        let curAgeMs = cur ? Date.now() - cur.createdAt : 0;
+        if (!cur) {
+          try { curAgeMs = Date.now() - (await statAsync(grave)).mtimeMs; } catch { curAgeMs = 0; }
+        }
+        const stillStale = (cur !== null && (!isPidAlive(cur.pid) || Date.now() - cur.createdAt > staleMs)) ||
+          (cur === null && curAgeMs > staleMs);
+        if (stillStale) {
+          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          try { await renameAsync(grave, dir); } catch {
+            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          }
+        }
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new FileLockError(`${COMPUTER_LOCK_LABEL}正被另一进程占用（.${COMPUTER_LOCK_NAME}.lock），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。`);
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+}
+
+async function withComputerLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  const release = await acquireComputerLockAsync(home);
+  try {
+    return await fn();
+  } finally {
+    await release();
+  }
+}
+
 function parseComputer(raw: unknown): BotComputer {
   if (!isRecord(raw)) throw new ComputerError("电脑记录不是对象");
   if (typeof raw["id"] !== "string" || !COMPUTER_ID_RE.test(raw["id"])) throw new ComputerError("电脑记录的 id 格式不对");
@@ -260,56 +427,128 @@ function parseComputer(raw: unknown): BotComputer {
   };
 }
 
-export function loadComputerStore(home: string): ComputerStore {
-  const path = computerStorePath(home);
-  if (!existsSync(path)) return { version: 1, computers: [] };
+/** 账本损坏标记：调用方先把原文件备份到 backup 再抛 ComputerError（口径同旧版）。 */
+class CorruptComputerStore extends Error {
+  constructor(readonly backup: string, message: string) {
+    super(message);
+    this.name = "CorruptComputerStore";
+  }
+}
+
+/** 解电脑账本文本（同步/async 共用核心）：损坏/结构不对/记录不对的文案逐字同旧版。 */
+function decodeComputerStore(text: string, path: string): ComputerStore {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf-8"));
+    parsed = JSON.parse(text);
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
-    throw new ComputerError(`电脑账本损坏，已备份到 ${backup.split("/").pop()}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+    throw new CorruptComputerStore(backup, `电脑账本损坏，已备份到 ${backup.split("/").pop()}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["computers"])) {
     const backup = `${path}.corrupt-${Date.now()}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
-    throw new ComputerError(`电脑账本结构不对，已备份到 ${backup.split("/").pop()}，请检查后再试`);
+    throw new CorruptComputerStore(backup, `电脑账本结构不对，已备份到 ${backup.split("/").pop()}，请检查后再试`);
   }
   try {
     return { version: 1, computers: (parsed["computers"] as unknown[]).map(parseComputer) };
   } catch (err: unknown) {
     if (err instanceof ComputerError) {
       const backup = `${path}.corrupt-${Date.now()}`;
-      try { renameSync(path, backup); } catch { /* ignore */ }
+      throw new CorruptComputerStore(backup, err.message);
     }
     throw err;
   }
 }
 
+/** @deprecated 第 88 批登记：async 路径改用 loadComputerStoreAsync；同步版保留兼容。 */
+export function loadComputerStore(home: string): ComputerStore {
+  const path = computerStorePath(home);
+  if (!existsSync(path)) return { version: 1, computers: [] };
+  try {
+    return decodeComputerStore(readFileSync(path, "utf-8"), path);
+  } catch (err) {
+    if (err instanceof CorruptComputerStore) {
+      try { renameSync(path, err.backup); } catch { /* ignore */ }
+      throw new ComputerError(err.message);
+    }
+    throw err;
+  }
+}
+
+/** loadComputerStore 的 async 等价（第 88 批）：损坏备份/文案口径同同步版。 */
+export async function loadComputerStoreAsync(home: string): Promise<ComputerStore> {
+  const path = computerStorePath(home);
+  let text: string;
+  try {
+    text = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, computers: [] };
+    throw err;
+  }
+  try {
+    return decodeComputerStore(text, path);
+  } catch (err) {
+    if (err instanceof CorruptComputerStore) {
+      try { await renameAsync(path, err.backup); } catch { /* ignore */ }
+      throw new ComputerError(err.message);
+    }
+    throw err;
+  }
+}
+
+/** @deprecated 第 88 批登记：async 路径改用 saveComputerStoreAsync；同步版保留兼容。 */
 export function saveComputerStore(home: string, store: ComputerStore): void {
   atomicWriteJson(computerStorePath(home), store);
 }
 
-export function getComputer(home: string, id: string): BotComputer {
-  validateComputerId(id);
-  const found = loadComputerStore(home).computers.find((c) => c.id === id);
+/** saveComputerStore 的 async 等价（第 88 批）：原子写 0600，口径同同步版。 */
+export async function saveComputerStoreAsync(home: string, store: ComputerStore): Promise<void> {
+  await atomicWriteJsonAsync(computerStorePath(home), store);
+}
+
+function findComputerInStore(store: ComputerStore, id: string): BotComputer {
+  const found = store.computers.find((c) => c.id === id);
   if (!found) throw new ComputerError(`找不到电脑 ${id}（先 nyra bot computer list 看看有哪些电脑）`);
   return found;
 }
 
-export function listComputers(home: string, agent?: string): BotComputer[] {
-  const all = loadComputerStore(home).computers;
-  const filtered = agent ? all.filter((c) => c.agent === agent) : all;
+/** @deprecated 第 88 批登记：async 路径改用 getComputerAsync；同步版保留兼容。 */
+export function getComputer(home: string, id: string): BotComputer {
+  validateComputerId(id);
+  return findComputerInStore(loadComputerStore(home), id);
+}
+
+/** getComputer 的 async 等价（第 88 批）。 */
+export async function getComputerAsync(home: string, id: string): Promise<BotComputer> {
+  validateComputerId(id);
+  return findComputerInStore(await loadComputerStoreAsync(home), id);
+}
+
+function listComputersInStore(store: ComputerStore, agent?: string): BotComputer[] {
+  const filtered = agent ? store.computers.filter((c) => c.agent === agent) : store.computers;
   return [...filtered].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
 }
 
+/** @deprecated 第 88 批登记：async 路径改用 listComputersAsync；同步版保留兼容。 */
+export function listComputers(home: string, agent?: string): BotComputer[] {
+  return listComputersInStore(loadComputerStore(home), agent);
+}
+
+/** listComputers 的 async 等价（第 88 批）。 */
+export async function listComputersAsync(home: string, agent?: string): Promise<BotComputer[]> {
+  return listComputersInStore(await loadComputerStoreAsync(home), agent);
+}
+
+/** @deprecated 第 88 批登记：async 路径改用 computerForAgentAsync；同步版保留兼容。 */
 export function computerForAgent(home: string, agent: string): BotComputer | null {
   return loadComputerStore(home).computers.find((c) => c.agent === agent) ?? null;
 }
 
-/** 资源汇总：已声明内存（全部电脑）与系统总内存、CPU 声明与核数（超配只告警）。systemMemoryMb 可注入（测试用；不传时读真实总内存）。 */
-export function computerResourceSummary(home: string, systemMemoryMbOverride?: number): {
+/** computerForAgent 的 async 等价（第 88 批）。 */
+export async function computerForAgentAsync(home: string, agent: string): Promise<BotComputer | null> {
+  return (await loadComputerStoreAsync(home)).computers.find((c) => c.agent === agent) ?? null;
+}
+
+export interface ComputerResourceSummary {
   computers: number;
   active: number;
   sleeping: number;
@@ -319,8 +558,10 @@ export function computerResourceSummary(home: string, systemMemoryMbOverride?: n
   declaredCpuPercent: number;
   cpuCores: number;
   cpuOverSubscribed: boolean;
-} {
-  const computers = loadComputerStore(home).computers;
+}
+
+/** 资源汇总核心（第 88 批共用）：纯算术，口径同旧版。 */
+function summarizeComputers(computers: BotComputer[], systemMemoryMbOverride?: number): ComputerResourceSummary {
   const systemMemoryMb = Math.floor((systemMemoryMbOverride ?? totalmem() / (1024 * 1024)));
   const memoryCapMb = Math.floor(systemMemoryMb * MAX_MEMORY_SHARE);
   const declaredMemoryMb = computers.reduce((s, c) => s + c.memoryMb, 0);
@@ -337,6 +578,19 @@ export function computerResourceSummary(home: string, systemMemoryMbOverride?: n
     cpuCores,
     cpuOverSubscribed: declaredCpuPercent > 100 * cpuCores,
   };
+}
+
+/**
+ * 资源汇总：已声明内存（全部电脑）与系统总内存、CPU 声明与核数（超配只告警）。systemMemoryMb 可注入（测试用；不传时读真实总内存）。
+ * @deprecated 第 88 批登记：async 路径改用 computerResourceSummaryAsync；同步版保留兼容。
+ */
+export function computerResourceSummary(home: string, systemMemoryMbOverride?: number): ComputerResourceSummary {
+  return summarizeComputers(loadComputerStore(home).computers, systemMemoryMbOverride);
+}
+
+/** computerResourceSummary 的 async 等价（第 88 批）。 */
+export async function computerResourceSummaryAsync(home: string, systemMemoryMbOverride?: number): Promise<ComputerResourceSummary> {
+  return summarizeComputers((await loadComputerStoreAsync(home)).computers, systemMemoryMbOverride);
 }
 
 export interface CreateComputerInput {
@@ -356,13 +610,78 @@ export interface CreateComputerInput {
  * 创建一台电脑：每 agent 只能有一台（“每 Bot 一台电脑”）；Soul 必须已存在
  * （`nyra soul init` 先建身份）；共享必须记下谁显式接受；已声明内存超过
  * 系统总内存 80% 时直接拒绝（超限不静默扩容）。
+ * @deprecated 第 88 批登记：async 路径改用 createComputerAsync；同步版保留兼容。
  */
 export function createComputer(home: string, input: CreateComputerInput, opts?: { systemMemoryMb?: number }): BotComputer {
   validateSoulAgentId(input.agent);
   if (!soulExists(home, input.agent)) {
     throw new ComputerError(`agent ${input.agent} 还没有 Soul 身份，先 nyra soul init ${input.agent} 建身份，电脑才能挂上去`);
   }
-  const store = loadComputerStore(home);
+  const computer = withComputerLock(home, () => {
+    const store = loadComputerStore(home);
+    const planned = planCreateComputer(store, input, opts);
+    // 落盘顺序：先建目录（workspace + profile），再写账本——目录建失败时账本里不留幽灵电脑。
+    ensureDir0700(computerWorkspacePath(home, planned));
+    ensureDir0700(computerProfilePath(home, planned));
+    saveComputerProfile(home, planned, initialComputerProfile(planned));
+    store.computers.push(planned);
+    saveComputerStore(home, store);
+    return planned;
+  });
+  recordComputerActivity(home, createdActivityInput(computer));
+  return computer;
+}
+
+/**
+ * createComputer 的 async 等价（第 87 批 Soul 存在性 async，第 88 批账本
+ * 读写亦 async）：与同步版同一把账本锁、同一核心；同步版保留兼容
+ * （BotRunner 构造器等同步调用方未切，登记残余）。
+ */
+export async function createComputerAsync(home: string, input: CreateComputerInput, opts?: { systemMemoryMb?: number }): Promise<BotComputer> {
+  validateSoulAgentId(input.agent);
+  if (!(await soulExistsAsync(home, input.agent))) {
+    throw new ComputerError(`agent ${input.agent} 还没有 Soul 身份，先 nyra soul init ${input.agent} 建身份，电脑才能挂上去`);
+  }
+  const computer = await withComputerLockAsync(home, async () => {
+    const store = await loadComputerStoreAsync(home);
+    const planned = planCreateComputer(store, input, opts);
+    // 落盘顺序同同步版：先建目录（workspace + profile），再写账本。
+    await ensureDir0700Async(computerWorkspacePath(home, planned));
+    await ensureDir0700Async(computerProfilePath(home, planned));
+    await saveComputerProfileAsync(home, planned, initialComputerProfile(planned));
+    store.computers.push(planned);
+    await saveComputerStoreAsync(home, store);
+    return planned;
+  });
+  await recordComputerActivityAsync(home, createdActivityInput(computer));
+  return computer;
+}
+
+function initialComputerProfile(computer: BotComputer): ComputerProfile {
+  return {
+    version: 1,
+    computerId: computer.id,
+    agent: computer.agent,
+    browser: computer.browser,
+    accounts: [],
+    lastVisitedHost: null,
+    updatedAt: computer.createdAt,
+  };
+}
+
+function createdActivityInput(computer: BotComputer): RecordActivityInput {
+  return {
+    computerId: computer.id,
+    kind: "lifecycle",
+    action: "computer.created",
+    target: computer.name,
+    ok: true,
+    detail: `隔离 ${computer.isolation}${computer.isolation === "shared" ? `（${computer.sharedAcceptedBy} 接受）` : ""}，内存 ${computer.memoryMb} MB`,
+  };
+}
+
+/** 建电脑核心（第 88 批共用）：只校验并组装，不落盘。 */
+function planCreateComputer(store: ComputerStore, input: CreateComputerInput, opts?: { systemMemoryMb?: number }): BotComputer {
   if (store.computers.some((c) => c.agent === input.agent)) {
     throw new ComputerError(`agent ${input.agent} 已经有一台电脑了（每 Bot 一台；先删旧的再建新的）`);
   }
@@ -376,7 +695,7 @@ export function createComputer(home: string, input: CreateComputerInput, opts?: 
     throw new ComputerError("共享电脑必须记下是谁显式接受的（--accepted-by <名字>）：共享只允许在用户显式 opt-in 的受信场景");
   }
   const memoryMb = clampInt(input.memoryMb, DEFAULT_MEMORY_MB, MIN_MEMORY_MB, MAX_MEMORY_MB);
-  const summary = computerResourceSummary(home, opts?.systemMemoryMb);
+  const summary = summarizeComputers(store.computers, opts?.systemMemoryMb);
   if (summary.declaredMemoryMb + memoryMb > summary.memoryCapMb) {
     throw new ComputerError(
       `内存声明超限：已有电脑已声明 ${summary.declaredMemoryMb} MB，加上这台 ${memoryMb} MB 就超过上限 ${summary.memoryCapMb} MB（系统总内存 ${summary.systemMemoryMb} MB 的 80%），超了不静默扩容——先删不用的电脑或调小 --memory-mb`,
@@ -403,28 +722,6 @@ export function createComputer(home: string, input: CreateComputerInput, opts?: 
     wakeAt: null,
     notes: typeof input.notes === "string" ? input.notes.slice(0, COMPUTER_NOTES_MAX) : "",
   };
-  // 落盘顺序：先建目录（workspace + profile），再写账本——目录建失败时账本里不留幽灵电脑。
-  ensureDir0700(computerWorkspacePath(home, computer));
-  ensureDir0700(computerProfilePath(home, computer));
-  saveComputerProfile(home, computer, {
-    version: 1,
-    computerId: id,
-    agent: input.agent,
-    browser: computer.browser,
-    accounts: [],
-    lastVisitedHost: null,
-    updatedAt: now,
-  });
-  store.computers.push(computer);
-  saveComputerStore(home, store);
-  recordComputerActivity(home, {
-    computerId: id,
-    kind: "lifecycle",
-    action: "computer.created",
-    target: computer.name,
-    ok: true,
-    detail: `隔离 ${isolation}${isolation === "shared" ? `（${sharedAcceptedBy} 接受）` : ""}，内存 ${memoryMb} MB`,
-  });
   return computer;
 }
 
@@ -432,9 +729,8 @@ export function profileManifestPath(home: string, computer: BotComputer): string
   return join(computerProfilePath(home, computer), "profile.json");
 }
 
-export function loadComputerProfile(home: string, computer: BotComputer): ComputerProfile {
-  const path = profileManifestPath(home, computer);
-  const fallback: ComputerProfile = {
+function fallbackComputerProfile(computer: BotComputer): ComputerProfile {
+  return {
     version: 1,
     computerId: computer.id,
     agent: computer.agent,
@@ -443,9 +739,12 @@ export function loadComputerProfile(home: string, computer: BotComputer): Comput
     lastVisitedHost: null,
     updatedAt: new Date().toISOString(),
   };
-  if (!existsSync(path)) return fallback;
+}
+
+/** 解 profile 清单文本（同步/async 共用核心）：坏了回 fallback，口径同旧版。 */
+function decodeComputerProfile(text: string, computer: BotComputer, fallback: ComputerProfile): ComputerProfile {
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
+    const parsed = JSON.parse(text) as Record<string, unknown>;
     if (!isRecord(parsed) || parsed["version"] !== 1) return fallback;
     return {
       version: 1,
@@ -469,19 +768,60 @@ export function loadComputerProfile(home: string, computer: BotComputer): Comput
   }
 }
 
+/** @deprecated 第 88 批登记：async 路径改用 loadComputerProfileAsync；同步版保留兼容。 */
+export function loadComputerProfile(home: string, computer: BotComputer): ComputerProfile {
+  const path = profileManifestPath(home, computer);
+  const fallback = fallbackComputerProfile(computer);
+  if (!existsSync(path)) return fallback;
+  try {
+    return decodeComputerProfile(readFileSync(path, "utf-8"), computer, fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+/** loadComputerProfile 的 async 等价（第 88 批）：缺失/损坏回 fallback，口径同同步版。 */
+export async function loadComputerProfileAsync(home: string, computer: BotComputer): Promise<ComputerProfile> {
+  const path = profileManifestPath(home, computer);
+  const fallback = fallbackComputerProfile(computer);
+  try {
+    return decodeComputerProfile(await readFileAsync(path, "utf-8"), computer, fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+/** @deprecated 第 88 批登记：async 路径改用 saveComputerProfileAsync；同步版保留兼容。 */
 export function saveComputerProfile(home: string, computer: BotComputer, profile: ComputerProfile): void {
   atomicWriteJson(profileManifestPath(home, computer), { ...profile, updatedAt: new Date().toISOString() });
 }
 
-/** 休眠：只有醒着的电脑能休眠（文件与登录态都在，shell 与写操作停掉）。 */
-export function sleepComputer(home: string, id: string, reason?: string): BotComputer {
-  const store = loadComputerStore(home);
+/** saveComputerProfile 的 async 等价（第 88 批）。 */
+export async function saveComputerProfileAsync(home: string, computer: BotComputer, profile: ComputerProfile): Promise<void> {
+  await atomicWriteJsonAsync(profileManifestPath(home, computer), { ...profile, updatedAt: new Date().toISOString() });
+}
+
+/** 休眠核心（第 88 批共用）：只改内存账本。 */
+function sleepComputerInStore(store: ComputerStore, id: string): BotComputer {
   const computer = store.computers.find((c) => c.id === id);
   if (!computer) throw new ComputerError(`找不到电脑 ${id}（先 nyra bot computer list 看看有哪些电脑）`);
   if (computer.state === "sleeping") throw new ComputerError(`电脑 ${id} 已经在休眠了`);
   computer.state = "sleeping";
   computer.sleepAt = new Date().toISOString();
-  saveComputerStore(home, store);
+  return computer;
+}
+
+/**
+ * 休眠：只有醒着的电脑能休眠（文件与登录态都在，shell 与写操作停掉）。
+ * @deprecated 第 88 批登记：async 路径改用 sleepComputerAsync；同步版保留兼容。
+ */
+export function sleepComputer(home: string, id: string, reason?: string): BotComputer {
+  const computer = withComputerLock(home, () => {
+    const store = loadComputerStore(home);
+    const slept = sleepComputerInStore(store, id);
+    saveComputerStore(home, store);
+    return slept;
+  });
   recordComputerActivity(home, {
     computerId: id,
     kind: "lifecycle",
@@ -493,17 +833,67 @@ export function sleepComputer(home: string, id: string, reason?: string): BotCom
   return computer;
 }
 
-/** 唤醒：只有休眠的电脑能唤醒。 */
-export function wakeComputer(home: string, id: string): BotComputer {
-  const store = loadComputerStore(home);
+/** sleepComputer 的 async 等价（第 88 批）：与同步版同一把账本锁、同一核心。 */
+export async function sleepComputerAsync(home: string, id: string, reason?: string): Promise<BotComputer> {
+  const computer = await withComputerLockAsync(home, async () => {
+    const store = await loadComputerStoreAsync(home);
+    const slept = sleepComputerInStore(store, id);
+    await saveComputerStoreAsync(home, store);
+    return slept;
+  });
+  await recordComputerActivityAsync(home, {
+    computerId: id,
+    kind: "lifecycle",
+    action: "computer.sleep",
+    target: computer.name,
+    ok: true,
+    detail: reason ? reason.slice(0, 120) : null,
+  });
+  return computer;
+}
+
+/** 唤醒核心（第 88 批共用）：只改内存账本。 */
+function wakeComputerInStore(store: ComputerStore, id: string): BotComputer {
   const computer = store.computers.find((c) => c.id === id);
   if (!computer) throw new ComputerError(`找不到电脑 ${id}（先 nyra bot computer list 看看有哪些电脑）`);
   if (computer.state === "active") throw new ComputerError(`电脑 ${id} 已经醒着了`);
   computer.state = "active";
   computer.wakeAt = new Date().toISOString();
   computer.lastActiveAt = computer.wakeAt;
-  saveComputerStore(home, store);
+  return computer;
+}
+
+/**
+ * 唤醒：只有休眠的电脑能唤醒。
+ * @deprecated 第 88 批登记：async 路径改用 wakeComputerAsync；同步版保留兼容。
+ */
+export function wakeComputer(home: string, id: string): BotComputer {
+  const computer = withComputerLock(home, () => {
+    const store = loadComputerStore(home);
+    const woke = wakeComputerInStore(store, id);
+    saveComputerStore(home, store);
+    return woke;
+  });
   recordComputerActivity(home, {
+    computerId: id,
+    kind: "lifecycle",
+    action: "computer.wake",
+    target: computer.name,
+    ok: true,
+    detail: null,
+  });
+  return computer;
+}
+
+/** wakeComputer 的 async 等价（第 88 批）：与同步版同一把账本锁、同一核心。 */
+export async function wakeComputerAsync(home: string, id: string): Promise<BotComputer> {
+  const computer = await withComputerLockAsync(home, async () => {
+    const store = await loadComputerStoreAsync(home);
+    const woke = wakeComputerInStore(store, id);
+    await saveComputerStoreAsync(home, store);
+    return woke;
+  });
+  await recordComputerActivityAsync(home, {
     computerId: id,
     kind: "lifecycle",
     action: "computer.wake",
@@ -518,43 +908,97 @@ export function wakeComputer(home: string, id: string): BotComputer {
  * 删除一台电脑：删 workspace 与 profile 目录、清掉这台电脑的全部凭证条目、
  * 从账本摘掉。凭证在密码箱里且密码箱未解锁时拒绝删（免得删完账本却留着
  * 凭证孤儿）；删除不可恢复，CLI 层须经 --yes 或交互确认。
+ * @deprecated 第 88 批登记：async 路径改用 removeComputerAsync；同步版保留兼容。
  */
 export function removeComputer(home: string, id: string): { removed: BotComputer; credentialsRemoved: string[] } {
-  const store = loadComputerStore(home);
-  const idx = store.computers.findIndex((c) => c.id === id);
-  if (idx < 0) throw new ComputerError(`找不到电脑 ${id}（先 nyra bot computer list 看看有哪些电脑）`);
-  const computer = store.computers[idx]!;
-  const profile = loadComputerProfile(home, computer);
-  // 先核对凭证去处：密码箱里的条目在密码箱未解锁时删不掉，提前拒绝
-  // （免得删完账本与目录却留着凭证孤儿）；keys.json 里的条目 removeKey 能直接删。
+  const result = withComputerLock(home, () => {
+    const store = loadComputerStore(home);
+    const idx = store.computers.findIndex((c) => c.id === id);
+    if (idx < 0) throw new ComputerError(`找不到电脑 ${id}（先 nyra bot computer list 看看有哪些电脑）`);
+    const computer = store.computers[idx]!;
+    const profile = loadComputerProfile(home, computer);
+    assertVaultCredentialsRemovable(home, id, profile);
+    const credentialsRemoved = removeProfileCredentials(home, computer, profile);
+    try { rmSync(computerDir(home, computer.id), { recursive: true, force: true }); } catch { /* ignore */ }
+    store.computers.splice(idx, 1);
+    saveComputerStore(home, store);
+    return { removed: computer, credentialsRemoved };
+  });
+  recordComputerActivity(home, removedActivityInput(id, result));
+  return result;
+}
+
+/** removeComputer 的 async 等价（第 88 批）：与同步版同一把账本锁、同一核心；第 89 批 keystore 走 Async 面。 */
+export async function removeComputerAsync(home: string, id: string): Promise<{ removed: BotComputer; credentialsRemoved: string[] }> {
+  const result = await withComputerLockAsync(home, async () => {
+    const store = await loadComputerStoreAsync(home);
+    const idx = store.computers.findIndex((c) => c.id === id);
+    if (idx < 0) throw new ComputerError(`找不到电脑 ${id}（先 nyra bot computer list 看看有哪些电脑）`);
+    const computer = store.computers[idx]!;
+    const profile = await loadComputerProfileAsync(home, computer);
+    await assertVaultCredentialsRemovableAsync(home, id, profile);
+    const credentialsRemoved = await removeProfileCredentialsAsync(home, computer, profile);
+    try { await rmAsync(computerDir(home, computer.id), { recursive: true, force: true }); } catch { /* ignore */ }
+    store.computers.splice(idx, 1);
+    await saveComputerStoreAsync(home, store);
+    return { removed: computer, credentialsRemoved };
+  });
+  await recordComputerActivityAsync(home, removedActivityInput(id, result));
+  return result;
+}
+
+/** 删电脑前核对凭证去处核心（第 88 批共用）：密码箱未解锁时提前拒绝，免得留凭证孤儿。 */
+function vaultCredentialsRemovableError(id: string, profile: ComputerProfile, vaultOpen: boolean): ComputerError | null {
   const vaultAccounts = profile.accounts.filter((a) => a.stored === "vault");
-  if (vaultAccounts.length > 0 && !openVault(home)) {
-    throw new ComputerError(
+  if (vaultAccounts.length > 0 && !vaultOpen) {
+    return new ComputerError(
       `电脑 ${id} 的账号 ${vaultAccounts.map((a) => a.name).join("、")} 的凭证在密码箱里，密码箱未解锁删不掉——先解锁密码箱（设 NYRA_VAULT_PASSWORD）再删，或先逐个删凭证`,
     );
   }
+  return null;
+}
+
+function assertVaultCredentialsRemovable(home: string, id: string, profile: ComputerProfile): void {
+  const err = vaultCredentialsRemovableError(id, profile, openVault(home) !== null);
+  if (err) throw err;
+}
+
+async function assertVaultCredentialsRemovableAsync(home: string, id: string, profile: ComputerProfile): Promise<void> {
+  const err = vaultCredentialsRemovableError(id, profile, (await openVaultAsync(home)) !== null);
+  if (err) throw err;
+}
+
+function removeProfileCredentials(home: string, computer: BotComputer, profile: ComputerProfile): string[] {
   const credentialsRemoved: string[] = [];
   for (const account of profile.accounts) {
     const entry = computerCredentialEntry(computer.id, account.name);
     if (removeKey(entry, home)) credentialsRemoved.push(account.name);
   }
-  try { rmSync(computerDir(home, computer.id), { recursive: true, force: true }); } catch { /* ignore */ }
-  store.computers.splice(idx, 1);
-  saveComputerStore(home, store);
-  recordComputerActivity(home, {
+  return credentialsRemoved;
+}
+
+async function removeProfileCredentialsAsync(home: string, computer: BotComputer, profile: ComputerProfile): Promise<string[]> {
+  const credentialsRemoved: string[] = [];
+  for (const account of profile.accounts) {
+    const entry = computerCredentialEntry(computer.id, account.name);
+    if (await removeKeyAsync(entry, home)) credentialsRemoved.push(account.name);
+  }
+  return credentialsRemoved;
+}
+
+function removedActivityInput(id: string, result: { removed: BotComputer; credentialsRemoved: string[] }): RecordActivityInput {
+  return {
     computerId: id,
     kind: "lifecycle",
     action: "computer.removed",
-    target: computer.name,
+    target: result.removed.name,
     ok: true,
-    detail: credentialsRemoved.length ? `清掉凭证 ${credentialsRemoved.length} 个（${credentialsRemoved.join("、")}）` : "无凭证",
-  });
-  return { removed: computer, credentialsRemoved };
+    detail: result.credentialsRemoved.length ? `清掉凭证 ${result.credentialsRemoved.length} 个（${result.credentialsRemoved.join("、")}）` : "无凭证",
+  };
 }
 
-/** 闲置到点该休眠的电脑（state active、idleSleepMinutes > 0、距上次活动超过阈值）。 */
-export function computersDueForSleep(home: string, nowMs: number = Date.now()): BotComputer[] {
-  return loadComputerStore(home).computers.filter((c) => {
+function computersDueForSleepInStore(store: ComputerStore, nowMs: number): BotComputer[] {
+  return store.computers.filter((c) => {
     if (c.state !== "active" || c.idleSleepMinutes <= 0) return false;
     const last = Date.parse(c.lastActiveAt);
     if (!Number.isFinite(last)) return false;
@@ -562,7 +1006,23 @@ export function computersDueForSleep(home: string, nowMs: number = Date.now()): 
   });
 }
 
-/** 把到点的电脑全部休眠（手动维护命令用；休眠可逆，唤醒即恢复）。 */
+/**
+ * 闲置到点该休眠的电脑（state active、idleSleepMinutes > 0、距上次活动超过阈值）。
+ * @deprecated 第 88 批登记：async 路径改用 computersDueForSleepAsync；同步版保留兼容。
+ */
+export function computersDueForSleep(home: string, nowMs: number = Date.now()): BotComputer[] {
+  return computersDueForSleepInStore(loadComputerStore(home), nowMs);
+}
+
+/** computersDueForSleep 的 async 等价（第 88 批）。 */
+export async function computersDueForSleepAsync(home: string, nowMs: number = Date.now()): Promise<BotComputer[]> {
+  return computersDueForSleepInStore(await loadComputerStoreAsync(home), nowMs);
+}
+
+/**
+ * 把到点的电脑全部休眠（手动维护命令用；休眠可逆，唤醒即恢复）。
+ * @deprecated 第 88 批登记：async 路径改用 sleepDueComputersAsync；同步版保留兼容。
+ */
 export function sleepDueComputers(home: string, nowMs: number = Date.now()): BotComputer[] {
   const due = computersDueForSleep(home, nowMs);
   const slept: BotComputer[] = [];
@@ -574,13 +1034,41 @@ export function sleepDueComputers(home: string, nowMs: number = Date.now()): Bot
   return slept;
 }
 
-/** 电脑干活了：更新 lastActiveAt（只改时间，不改其他字段）。 */
+/** sleepDueComputers 的 async 等价（第 88 批）：逐台走 sleepComputerAsync（各自拿锁）。 */
+export async function sleepDueComputersAsync(home: string, nowMs: number = Date.now()): Promise<BotComputer[]> {
+  const due = await computersDueForSleepAsync(home, nowMs);
+  const slept: BotComputer[] = [];
+  for (const c of due) {
+    try {
+      slept.push(await sleepComputerAsync(home, c.id, "闲置超时自动休眠"));
+    } catch { /* 已休眠或已删的跳过 */ }
+  }
+  return slept;
+}
+
+/**
+ * 电脑干活了：更新 lastActiveAt（只改时间，不改其他字段）。
+ * @deprecated 第 88 批登记：async 路径改用 touchComputerActivityAsync；同步版保留兼容。
+ */
 export function touchComputerActivity(home: string, id: string): void {
-  const store = loadComputerStore(home);
-  const computer = store.computers.find((c) => c.id === id);
-  if (!computer) return;
-  computer.lastActiveAt = new Date().toISOString();
-  saveComputerStore(home, store);
+  withComputerLock(home, () => {
+    const store = loadComputerStore(home);
+    const computer = store.computers.find((c) => c.id === id);
+    if (!computer) return;
+    computer.lastActiveAt = new Date().toISOString();
+    saveComputerStore(home, store);
+  });
+}
+
+/** touchComputerActivity 的 async 等价（第 88 批）：与同步版同一把账本锁。 */
+export async function touchComputerActivityAsync(home: string, id: string): Promise<void> {
+  await withComputerLockAsync(home, async () => {
+    const store = await loadComputerStoreAsync(home);
+    const computer = store.computers.find((c) => c.id === id);
+    if (!computer) return;
+    computer.lastActiveAt = new Date().toISOString();
+    await saveComputerStoreAsync(home, store);
+  });
 }
 
 /** 目标/摘要截断到 120 字：事件里不记长串（appendEvent 的 redact 会把 ≥32 字连续词串当疑似密钥掩掉）。 */
@@ -601,6 +1089,19 @@ function mirrorToRun(home: string, runId: string | null | undefined, type: strin
   } catch { /* 镜像失败不影响账本 */ }
 }
 
+/** mirrorToRun 的 async 等价（第 89 批）：静默跳过口径同同步版。 */
+async function mirrorToRunAsync(home: string, runId: string | null | undefined, type: string, fields: Record<string, unknown>): Promise<void> {
+  if (!runId || !RUN_ID_RE.test(runId)) return;
+  try {
+    await accessAsync(join(home, "runs", runId, "state.json"));
+  } catch {
+    return;
+  }
+  try {
+    await new RunStore(join(home, "runs")).appendEventAsync(runId, type, fields);
+  } catch { /* 镜像失败不影响账本 */ }
+}
+
 export interface RecordActivityInput {
   computerId: string;
   kind: ComputerActivityKind;
@@ -615,14 +1116,10 @@ export interface RecordActivityInput {
   runEvent?: { type: string; fields: Record<string, unknown> };
 }
 
-/**
- * 记一笔电脑活动：活动账本是源头（append-only，0600）；有运行上下文时
- * 再镜像一条运行事件（`bot_computer_*`，只记元数据）。目标只记 host/
- * 相对路径/命令摘要，绝不记凭证、绝不记绝对路径、绝不记文件内容。
- */
-export function recordComputerActivity(home: string, input: RecordActivityInput): ComputerActivity {
+/** 组装一笔活动记录（第 88 批共用核心）。 */
+function buildComputerActivity(input: RecordActivityInput): ComputerActivity {
   validateComputerId(input.computerId);
-  const activity: ComputerActivity = {
+  return {
     id: newActivityId(),
     computerId: input.computerId,
     at: new Date().toISOString(),
@@ -635,6 +1132,30 @@ export function recordComputerActivity(home: string, input: RecordActivityInput)
     ok: input.ok !== false,
     detail: trunc120(input.detail),
   };
+}
+
+function mirrorActivityToRun(home: string, input: RecordActivityInput, activity: ComputerActivity): void {
+  if (input.runId) {
+    const event = input.runEvent ?? defaultRunEvent(activity);
+    if (event) mirrorToRun(home, input.runId, event.type, event.fields);
+  }
+}
+
+async function mirrorActivityToRunAsync(home: string, input: RecordActivityInput, activity: ComputerActivity): Promise<void> {
+  if (input.runId) {
+    const event = input.runEvent ?? defaultRunEvent(activity);
+    if (event) await mirrorToRunAsync(home, input.runId, event.type, event.fields);
+  }
+}
+
+/**
+ * 记一笔电脑活动：活动账本是源头（append-only，0600）；有运行上下文时
+ * 再镜像一条运行事件（`bot_computer_*`，只记元数据）。目标只记 host/
+ * 相对路径/命令摘要，绝不记凭证、绝不记绝对路径、绝不记文件内容。
+ * @deprecated 第 88 批登记：async 路径改用 recordComputerActivityAsync；同步版保留兼容。
+ */
+export function recordComputerActivity(home: string, input: RecordActivityInput): ComputerActivity {
+  const activity = buildComputerActivity(input);
   const dir = home;
   ensureDir0700(dir);
   const path = join(dir, COMPUTER_ACTIVITY_FILE);
@@ -650,10 +1171,32 @@ export function recordComputerActivity(home: string, input: RecordActivityInput)
   if (process.platform !== "win32") {
     try { chmodSync(path, 0o600); } catch { /* ignore */ }
   }
-  if (input.runId) {
-    const event = input.runEvent ?? defaultRunEvent(activity);
-    if (event) mirrorToRun(home, input.runId, event.type, event.fields);
+  mirrorActivityToRun(home, input, activity);
+  return activity;
+}
+
+/**
+ * recordComputerActivity 的 async 等价（第 88 批）：append 走 fs/promises；
+ * 第 89 批分段轮转/运行事件镜像走 Async 面（合并 fsync 登记只是定时器）。
+ */
+export async function recordComputerActivityAsync(home: string, input: RecordActivityInput): Promise<ComputerActivity> {
+  const activity = buildComputerActivity(input);
+  const dir = home;
+  await ensureDir0700Async(dir);
+  const path = join(dir, COMPUTER_ACTIVITY_FILE);
+  const line = JSON.stringify(activity) + "\n";
+  await rotateLedgerIfNeededAsync(path); // 第 56 批：open 前分段轮转，保留原追加口径
+  const fh = await openAsync(path, "a", 0o600);
+  try {
+    await fh.appendFile(line, "utf-8");
+  } finally {
+    await fh.close();
   }
+  scheduleCoalescedFsync(path);
+  if (process.platform !== "win32") {
+    try { await chmodAsync(path, 0o600); } catch { /* ignore */ }
+  }
+  await mirrorActivityToRunAsync(home, input, activity);
   return activity;
 }
 
@@ -684,26 +1227,43 @@ function defaultRunEvent(activity: ComputerActivity): { type: string; fields: Re
   }
 }
 
-/** 读活动账本（最新 N 条在后；文件损坏的行跳过、不抛错——账本是审计副本，不是唯一事实源）。 */
+/** 解活动账本文本（同步/async 共用核心）：坏行跳过，口径同旧版。 */
+function parseComputerActivityLines(raw: string, computerId: string | undefined, limit: number): ComputerActivity[] {
+  const out: ComputerActivity[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as ComputerActivity;
+      if (!parsed || typeof parsed !== "object" || typeof parsed.computerId !== "string") continue;
+      if (computerId && parsed.computerId !== computerId) continue;
+      out.push(parsed);
+    } catch { /* 坏行跳过 */ }
+  }
+  return out.slice(-Math.max(1, limit));
+}
+
+/**
+ * 读活动账本（最新 N 条在后；文件损坏的行跳过、不抛错——账本是审计副本，不是唯一事实源）。
+ * @deprecated 第 88 批登记：async 路径改用 readComputerActivityAsync；同步版保留兼容。
+ */
 export function readComputerActivity(home: string, computerId?: string, limit: number = 50): ComputerActivity[] {
   const path = join(home, COMPUTER_ACTIVITY_FILE);
   if (!existsSync(path)) return [];
-  const out: ComputerActivity[] = [];
   try {
-    const raw = readFileSync(path, "utf-8");
-    for (const line of raw.split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const parsed = JSON.parse(line) as ComputerActivity;
-        if (!parsed || typeof parsed !== "object" || typeof parsed.computerId !== "string") continue;
-        if (computerId && parsed.computerId !== computerId) continue;
-        out.push(parsed);
-      } catch { /* 坏行跳过 */ }
-    }
+    return parseComputerActivityLines(readFileSync(path, "utf-8"), computerId, limit);
   } catch {
     return [];
   }
-  return out.slice(-Math.max(1, limit));
+}
+
+/** readComputerActivity 的 async 等价（第 88 批）：读失败回空，口径同同步版。 */
+export async function readComputerActivityAsync(home: string, computerId?: string, limit: number = 50): Promise<ComputerActivity[]> {
+  const path = join(home, COMPUTER_ACTIVITY_FILE);
+  try {
+    return parseComputerActivityLines(await readFileAsync(path, "utf-8"), computerId, limit);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -713,6 +1273,7 @@ export function readComputerActivity(home: string, computerId?: string, limit: n
  * - 休眠电脑：读元数据可以，写操作 deny（先 wake）。
  * 判定本身不执行审批：ask 的调用方走已有的审批流（approvalBridge /
  * checkApproval），批了才执行、批了谁记进活动账本的 approvedBy。
+ * @deprecated 第 88 批登记：async 路径改用 checkComputerAccessAsync；同步版保留兼容。
  */
 export function checkComputerAccess(
   home: string,
@@ -720,7 +1281,26 @@ export function checkComputerAccess(
   agent: string,
   op: "read" | "write",
 ): ComputerAccessResult {
-  const computer = getComputer(home, computerId);
+  return decideComputerAccess(getComputer(home, computerId), computerId, agent, op);
+}
+
+/** checkComputerAccess 的 async 等价（第 88 批）：判定核心与同步版共用。 */
+export async function checkComputerAccessAsync(
+  home: string,
+  computerId: string,
+  agent: string,
+  op: "read" | "write",
+): Promise<ComputerAccessResult> {
+  return decideComputerAccess(await getComputerAsync(home, computerId), computerId, agent, op);
+}
+
+/** 访问判定核心（第 88 批共用）：纯函数，文案逐字同旧版。 */
+function decideComputerAccess(
+  computer: BotComputer,
+  computerId: string,
+  agent: string,
+  op: "read" | "write",
+): ComputerAccessResult {
   if (computer.state === "sleeping" && op === "write") {
     return { decision: "deny", reason: `电脑 ${computerId} 在休眠，写操作停了——先 nyra bot computer wake ${computerId}` };
   }
@@ -743,9 +1323,17 @@ export function computerCredentialEntry(computerId: string, account: string): st
   return `BOTCMP_${computerId.slice(4).toUpperCase()}_${account.toUpperCase()}`;
 }
 
+/** profile 清单记一笔凭证账号（第 88 批共用核心）。 */
+function noteCredentialInProfile(profile: ComputerProfile, account: string, stored: "vault" | "file"): void {
+  const idx = profile.accounts.findIndex((a) => a.name === account);
+  if (idx >= 0) profile.accounts[idx]!.stored = stored;
+  else profile.accounts.push({ name: account, stored });
+}
+
 /**
  * 存一条凭证：密码箱已解锁 → 写密码箱，否则写 keys.json（与模型 Key 同口径，
  * 解锁后可搬进密码箱）。返回值只有掩码与去处，绝不回明文。
+ * @deprecated 第 88 批登记：async 路径改用 storeComputerCredentialAsync；同步版保留兼容。
  */
 export function storeComputerCredential(
   home: string,
@@ -755,12 +1343,13 @@ export function storeComputerCredential(
 ): { masked: string; stored: "vault" | "file" } {
   const computer = getComputer(home, computerId);
   validateComputerAccount(account);
-  const result = setKey(computerCredentialEntry(computerId, account), value, home);
-  const profile = loadComputerProfile(home, computer);
-  const idx = profile.accounts.findIndex((a) => a.name === account);
-  if (idx >= 0) profile.accounts[idx]!.stored = result.stored;
-  else profile.accounts.push({ name: account, stored: result.stored });
-  saveComputerProfile(home, computer, profile);
+  const result = withComputerLock(home, () => {
+    const stored = setKey(computerCredentialEntry(computerId, account), value, home);
+    const profile = loadComputerProfile(home, computer);
+    noteCredentialInProfile(profile, account, stored.stored);
+    saveComputerProfile(home, computer, profile);
+    return stored;
+  });
   recordComputerActivity(home, {
     computerId,
     kind: "credential",
@@ -772,23 +1361,75 @@ export function storeComputerCredential(
   return result;
 }
 
-/** 列出这台电脑的凭证账号（只给掩码与来源，绝不给明文）。 */
-export function listComputerCredentials(
+/** storeComputerCredential 的 async 等价（第 88 批）：profile 读写 async 并进同一把账本锁；第 89 批 setKey 走 setKeyAsync。 */
+export async function storeComputerCredentialAsync(
   home: string,
   computerId: string,
-): { account: string; source: string; masked: string }[] {
-  const computer = getComputer(home, computerId);
-  const profile = loadComputerProfile(home, computer);
+  account: string,
+  value: unknown,
+): Promise<{ masked: string; stored: "vault" | "file" }> {
+  const computer = await getComputerAsync(home, computerId);
+  validateComputerAccount(account);
+  const result = await withComputerLockAsync(home, async () => {
+    const stored = await setKeyAsync(computerCredentialEntry(computerId, account), value, home);
+    const profile = await loadComputerProfileAsync(home, computer);
+    noteCredentialInProfile(profile, account, stored.stored);
+    await saveComputerProfileAsync(home, computer, profile);
+    return stored;
+  });
+  await recordComputerActivityAsync(home, {
+    computerId,
+    kind: "credential",
+    action: "credential.stored",
+    target: account,
+    ok: true,
+    detail: `已存（${result.stored === "vault" ? "密码箱" : "keys.json"}）`,
+  });
+  return result;
+}
+
+function listCredentialsInProfile(home: string, computerId: string, profile: ComputerProfile): { account: string; source: string; masked: string }[] {
   return profile.accounts.map((a) => {
     const status = keyStatus(computerCredentialEntry(computerId, a.name), home);
     return { account: a.name, source: status.source, masked: status.masked };
   });
 }
 
+async function listCredentialsInProfileAsync(home: string, computerId: string, profile: ComputerProfile): Promise<{ account: string; source: string; masked: string }[]> {
+  const out: { account: string; source: string; masked: string }[] = [];
+  for (const a of profile.accounts) {
+    const status = await keyStatusAsync(computerCredentialEntry(computerId, a.name), home);
+    out.push({ account: a.name, source: status.source, masked: status.masked });
+  }
+  return out;
+}
+
+/**
+ * 列出这台电脑的凭证账号（只给掩码与来源，绝不给明文）。
+ * @deprecated 第 88 批登记：async 路径改用 listComputerCredentialsAsync；同步版保留兼容。
+ */
+export function listComputerCredentials(
+  home: string,
+  computerId: string,
+): { account: string; source: string; masked: string }[] {
+  const computer = getComputer(home, computerId);
+  return listCredentialsInProfile(home, computerId, loadComputerProfile(home, computer));
+}
+
+/** listComputerCredentials 的 async 等价（第 88 批）：第 89 批 keyStatus 走 keyStatusAsync。 */
+export async function listComputerCredentialsAsync(
+  home: string,
+  computerId: string,
+): Promise<{ account: string; source: string; masked: string }[]> {
+  const computer = await getComputerAsync(home, computerId);
+  return listCredentialsInProfileAsync(home, computerId, await loadComputerProfileAsync(home, computer));
+}
+
 /**
  * 取一条凭证的明文：只供应用层代填（浏览器自动填表）调用——调用方是可信
  * 的应用代码，不是模型；绝不进提示词、绝不进日志、绝不进事件与审计原文。
  * 找不到时返回 null（不抛错，调用方按“没存”处理）。
+ * @deprecated 第 88 批登记：async 路径改用 getComputerCredentialAsync；同步版保留兼容。
  */
 export function getComputerCredential(home: string, computerId: string, account: string): string | null {
   getComputer(home, computerId);
@@ -804,18 +1445,68 @@ export function getComputerCredential(home: string, computerId: string, account:
   return getFileKey(entry, home);
 }
 
-/** 删一条凭证（密码箱 + keys.json 都清；profile 清单同步摘掉）。 */
+/**
+ * getComputerCredential 的 async 等价（第 87 批）：密码箱走
+ * getCredentialAsync（无箱/无密码/密码错/条目缺失一律静默回落
+ * keys.json，与同步版 openVault+vault.get 口径一致）；同步版保留兼容。
+ * 第 88 批：电脑存在性校验改走 getComputerAsync。
+ */
+export async function getComputerCredentialAsync(home: string, computerId: string, account: string): Promise<string | null> {
+  await getComputerAsync(home, computerId);
+  validateComputerAccount(account);
+  const entry = computerCredentialEntry(computerId, account);
+  const got = await getCredentialAsync(entry, home);
+  if (got) return got;
+  return getFileKeyAsync(entry, home);
+}
+
+/** profile 清单摘掉一笔凭证账号（第 88 批共用核心）：摘到了回 true。 */
+function dropCredentialFromProfile(profile: ComputerProfile, account: string): boolean {
+  const idx = profile.accounts.findIndex((a) => a.name === account);
+  if (idx < 0) return false;
+  profile.accounts.splice(idx, 1);
+  return true;
+}
+
+/**
+ * 删一条凭证（密码箱 + keys.json 都清；profile 清单同步摘掉）。
+ * @deprecated 第 88 批登记：async 路径改用 removeComputerCredentialAsync；同步版保留兼容。
+ */
 export function removeComputerCredential(home: string, computerId: string, account: string): boolean {
   const computer = getComputer(home, computerId);
   validateComputerAccount(account);
-  const removed = removeKey(computerCredentialEntry(computerId, account), home);
-  const profile = loadComputerProfile(home, computer);
-  const idx = profile.accounts.findIndex((a) => a.name === account);
-  if (idx >= 0) {
-    profile.accounts.splice(idx, 1);
-    saveComputerProfile(home, computer, profile);
-  }
+  const removed = withComputerLock(home, () => {
+    const gone = removeKey(computerCredentialEntry(computerId, account), home);
+    const profile = loadComputerProfile(home, computer);
+    if (dropCredentialFromProfile(profile, account)) {
+      saveComputerProfile(home, computer, profile);
+    }
+    return gone;
+  });
   recordComputerActivity(home, {
+    computerId,
+    kind: "credential",
+    action: "credential.removed",
+    target: account,
+    ok: removed,
+    detail: removed ? "已删" : "本来就没存",
+  });
+  return removed;
+}
+
+/** removeComputerCredential 的 async 等价（第 88 批）：profile 读写 async 并进同一把账本锁；第 89 批 removeKey 走 removeKeyAsync。 */
+export async function removeComputerCredentialAsync(home: string, computerId: string, account: string): Promise<boolean> {
+  const computer = await getComputerAsync(home, computerId);
+  validateComputerAccount(account);
+  const removed = await withComputerLockAsync(home, async () => {
+    const gone = await removeKeyAsync(computerCredentialEntry(computerId, account), home);
+    const profile = await loadComputerProfileAsync(home, computer);
+    if (dropCredentialFromProfile(profile, account)) {
+      await saveComputerProfileAsync(home, computer, profile);
+    }
+    return gone;
+  });
+  await recordComputerActivityAsync(home, {
     computerId,
     kind: "credential",
     action: "credential.removed",
@@ -830,18 +1521,8 @@ export function removeComputerCredential(home: string, computerId: string, accou
 // 浏览器访问记录（供缺口 50 的浏览器操作调用；本批不真正打开页面）
 // ---------------------------------------------------------------------------
 
-/**
- * 记录一次浏览器访问：只记 host（不记路径、query、fragment、用户名密码）。
- * 带 userinfo 的 URL 直接拒绝（凭证绝不能出现在 URL 里）；非 http/https 拒绝。
- * 本批不真正打开页面——打开页面与看屏幕是缺口 50 的事。
- */
-export function recordBrowserVisit(
-  home: string,
-  computerId: string,
-  url: string,
-  opts?: { runId?: string | null; approvedBy?: string | null },
-): { host: string } {
-  const computer = getComputer(home, computerId);
+/** 浏览器访问 URL 校验核心（第 88 批共用）：只回 host，文案逐字同旧版。 */
+function validateBrowserVisitUrl(url: string): string {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -854,12 +1535,58 @@ export function recordBrowserVisit(
   if (parsed.username || parsed.password) {
     throw new ComputerError("URL 里不能带用户名密码（凭证走 Vault，不走 URL）");
   }
-  const host = parsed.host.toLowerCase();
-  const profile = loadComputerProfile(home, computer);
-  profile.lastVisitedHost = host;
-  saveComputerProfile(home, computer, profile);
+  return parsed.host.toLowerCase();
+}
+
+/**
+ * 记录一次浏览器访问：只记 host（不记路径、query、fragment、用户名密码）。
+ * 带 userinfo 的 URL 直接拒绝（凭证绝不能出现在 URL 里）；非 http/https 拒绝。
+ * 本批不真正打开页面——打开页面与看屏幕是缺口 50 的事。
+ * @deprecated 第 88 批登记：async 路径改用 recordBrowserVisitAsync；同步版保留兼容。
+ */
+export function recordBrowserVisit(
+  home: string,
+  computerId: string,
+  url: string,
+  opts?: { runId?: string | null; approvedBy?: string | null },
+): { host: string } {
+  const computer = getComputer(home, computerId);
+  const host = validateBrowserVisitUrl(url);
+  withComputerLock(home, () => {
+    const profile = loadComputerProfile(home, computer);
+    profile.lastVisitedHost = host;
+    saveComputerProfile(home, computer, profile);
+  });
   touchComputerActivity(home, computerId);
   recordComputerActivity(home, {
+    computerId,
+    kind: "browser",
+    action: "browser.open",
+    target: host,
+    runId: opts?.runId ?? null,
+    approvedBy: opts?.approvedBy ?? null,
+    ok: true,
+    detail: null,
+  });
+  return { host };
+}
+
+/** recordBrowserVisit 的 async 等价（第 88 批）：profile 读写 async 并进同一把账本锁。 */
+export async function recordBrowserVisitAsync(
+  home: string,
+  computerId: string,
+  url: string,
+  opts?: { runId?: string | null; approvedBy?: string | null },
+): Promise<{ host: string }> {
+  const computer = await getComputerAsync(home, computerId);
+  const host = validateBrowserVisitUrl(url);
+  await withComputerLockAsync(home, async () => {
+    const profile = await loadComputerProfileAsync(home, computer);
+    profile.lastVisitedHost = host;
+    await saveComputerProfileAsync(home, computer, profile);
+  });
+  await touchComputerActivityAsync(home, computerId);
+  await recordComputerActivityAsync(home, {
     computerId,
     kind: "browser",
     action: "browser.open",
@@ -913,8 +1640,9 @@ export async function runComputerShell(
   command: string,
   opts: RunComputerShellOptions,
 ): Promise<RunComputerShellResult> {
-  const computer = getComputer(home, computerId);
-  const access = checkComputerAccess(home, computerId, opts.agent, "write");
+  // 第 88 批：本函数已是 async，账本读写改走 async 双生。
+  const computer = await getComputerAsync(home, computerId);
+  const access = await checkComputerAccessAsync(home, computerId, opts.agent, "write");
   if (access.decision === "deny") throw new ComputerError(access.reason);
   // ask + approvedBy 为空 → 还没批，先去审批；ask + approvedBy 非空 → 调用方
   // 已经走过审批流（BotRunner 的 /computer-shell 等 waitForDecision 批了才传），
@@ -929,14 +1657,14 @@ export async function runComputerShell(
   const filledValues: string[] = [];
   for (const account of opts.credentials ?? []) {
     validateComputerAccount(account);
-    const value = getComputerCredential(home, computerId, account);
+    const value = await getComputerCredentialAsync(home, computerId, account);
     if (!value) {
       throw new ComputerError(`凭证 ${account} 没存在这台电脑的 Vault 里，先 nyra bot computer credential ${computerId} store --account ${account} 存一条`);
     }
     filledEnv[`NYRA_CRED_${account.toUpperCase()}`] = value;
     filledValues.push(value);
-    const masked = keyStatus(computerCredentialEntry(computerId, account), home).masked;
-    recordComputerActivity(home, {
+    const masked = (await keyStatusAsync(computerCredentialEntry(computerId, account), home)).masked;
+    await recordComputerActivityAsync(home, {
       computerId,
       kind: "credential",
       action: "credential.used",
@@ -961,8 +1689,8 @@ export async function runComputerShell(
     if (err instanceof SandboxUnavailableError) throw new ComputerError(`电脑的 shell 需要 bwrap 沙箱：${err.message}`);
     throw err;
   }
-  touchComputerActivity(home, computerId);
-  recordComputerActivity(home, {
+  await touchComputerActivityAsync(home, computerId);
+  await recordComputerActivityAsync(home, {
     computerId,
     kind: "shell",
     action: "shell.run",
@@ -1050,7 +1778,7 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
         return 2;
       }
       const isolation = argv.includes("--shared") ? "shared" : "dedicated";
-      const computer = createComputer(home, {
+      const computer = await createComputerAsync(home, {
         agent,
         name: flagValue(argv, "--name"),
         isolation,
@@ -1066,13 +1794,13 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
     }
     if (cmd === "list") {
       const agent = flagValue(argv, "--agent");
-      const computers = listComputers(home, agent);
+      const computers = await listComputersAsync(home, agent);
       if (!computers.length) {
         process.stdout.write(agent ? `agent ${agent} 还没有电脑（nyra bot computer create --agent ${agent} 建一台）。\n` : "还没有电脑（nyra bot computer create --agent <Soul> 建一台）。\n");
         return 0;
       }
       for (const c of computers) process.stdout.write(`- ${formatComputerLine(c)}\n`);
-      const summary = computerResourceSummary(home);
+      const summary = await computerResourceSummaryAsync(home);
       process.stdout.write(`共 ${summary.computers} 台（醒着 ${summary.active}，休眠 ${summary.sleeping}），已声明内存 ${summary.declaredMemoryMb} MB / 上限 ${summary.memoryCapMb} MB。\n`);
       return 0;
     }
@@ -1082,10 +1810,10 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
         process.stderr.write("用法：nyra bot computer status <电脑 id>\n");
         return 2;
       }
-      const computer = getComputer(home, id);
-      const profile = loadComputerProfile(home, computer);
-      const credentials = listComputerCredentials(home, id);
-      const activities = readComputerActivity(home, id, 5);
+      const computer = await getComputerAsync(home, id);
+      const profile = await loadComputerProfileAsync(home, computer);
+      const credentials = await listComputerCredentialsAsync(home, id);
+      const activities = await readComputerActivityAsync(home, id, 5);
       process.stdout.write(`电脑 ${computer.id}（${computer.name}）\n`);
       process.stdout.write(`agent：${computer.agent}（Soul 身份）\n`);
       process.stdout.write(`状态：${computer.state === "active" ? "醒着" : "休眠"}${computer.state === "sleeping" && computer.sleepAt ? `（自 ${computer.sleepAt}）` : ""}\n`);
@@ -1113,7 +1841,7 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
         process.stderr.write("用法：nyra bot computer sleep <电脑 id> [--reason <原因>]\n");
         return 2;
       }
-      const computer = sleepComputer(home, id, flagValue(argv, "--reason"));
+      const computer = await sleepComputerAsync(home, id, flagValue(argv, "--reason"));
       process.stdout.write(`电脑 ${computer.id} 已休眠（文件与登录态都在，shell 与写操作停了；nyra bot computer wake ${computer.id} 唤醒）。\n`);
       return 0;
     }
@@ -1123,7 +1851,7 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
         process.stderr.write("用法：nyra bot computer wake <电脑 id>\n");
         return 2;
       }
-      const computer = wakeComputer(home, id);
+      const computer = await wakeComputerAsync(home, id);
       process.stdout.write(`电脑 ${computer.id} 已唤醒。\n`);
       return 0;
     }
@@ -1133,13 +1861,13 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
         process.stderr.write("用法：nyra bot computer remove <电脑 id> [--yes]\n");
         return 2;
       }
-      const computer = getComputer(home, id);
+      const computer = await getComputerAsync(home, id);
       const yes = argv.includes("--yes") || (await readConfirm(input, `确定删除电脑 ${computer.id}（${computer.name}）吗？workspace 与 profile 目录、这台电脑的全部凭证都会删掉，不可恢复（y/yes 确认）：`));
       if (!yes) {
         process.stdout.write("已取消，没删。\n");
         return 0;
       }
-      const { credentialsRemoved } = removeComputer(home, id);
+      const { credentialsRemoved } = await removeComputerAsync(home, id);
       process.stdout.write(`电脑 ${id} 已删除${credentialsRemoved.length ? `，清掉凭证 ${credentialsRemoved.length} 个（${credentialsRemoved.join("、")}）` : "（无凭证）"}。\n`);
       return 0;
     }
@@ -1151,7 +1879,7 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
         return 2;
       }
       if (op === "list") {
-        const credentials = listComputerCredentials(home, id);
+        const credentials = await listComputerCredentialsAsync(home, id);
         if (!credentials.length) {
           process.stdout.write("这台电脑还没存凭证。\n");
           return 0;
@@ -1170,7 +1898,7 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
           process.stderr.write("凭证不能为空。\n");
           return 2;
         }
-        const result = storeComputerCredential(home, id, account, value);
+        const result = await storeComputerCredentialAsync(home, id, account, value);
         process.stdout.write(`凭证已存：${account}（${result.stored === "vault" ? "密码箱" : "keys.json"}，${result.masked}；Bot 看不到明文，由应用代填）。\n`);
         return 0;
       }
@@ -1180,7 +1908,7 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
         process.stdout.write("已取消，没删。\n");
         return 0;
       }
-      const removed = removeComputerCredential(home, id, account);
+      const removed = await removeComputerCredentialAsync(home, id, account);
       process.stdout.write(removed ? `凭证已删：${account}。\n` : `账号 ${account} 本来就没存凭证。\n`);
       return 0;
     }
@@ -1200,7 +1928,7 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
         process.stderr.write("用法：nyra bot computer shell <电脑 id> <命令...> [--timeout <秒>] [--cred <账号> ...]\n");
         return 2;
       }
-      const computer = getComputer(home, id);
+      const computer = await getComputerAsync(home, id);
       const result = await runComputerShell(home, id, command, { agent: computer.agent, timeout, credentials });
       if (result.stdout) process.stdout.write(result.stdout + (result.stdout.endsWith("\n") ? "" : "\n"));
       if (result.stderr) process.stderr.write(result.stderr + (result.stderr.endsWith("\n") ? "" : "\n"));
@@ -1211,7 +1939,7 @@ export async function handleComputer(argv: string[], home: string, input?: Compu
       return 0;
     }
     if (cmd === "sleep-due") {
-      const slept = sleepDueComputers(home);
+      const slept = await sleepDueComputersAsync(home);
       if (!slept.length) {
         process.stdout.write("没有闲置到点的电脑。\n");
         return 0;
