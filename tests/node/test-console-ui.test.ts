@@ -47,6 +47,22 @@ test("ConsoleUiTest.test_tool_printer_stream_truncates_200_chars", () => {
   expect(lines.join("").length).toBeLessThan(500);
 });
 
+test("ConsoleUiTest.test_quiet_printer_hides_successful_progress_but_keeps_errors", () => {
+  const lines: string[] = [];
+  const printer = new ToolPrinter(
+    { write: (s: string) => { lines.push(s); return true; } } as unknown as NodeJS.WriteStream,
+    false,
+    { quiet: true },
+  );
+  printer.call("tool_start", { name: "read_file", arguments: "/private/path" });
+  printer.call("tool_stream", { name: "shell", stream: "stdout", text: "command output" });
+  printer.call("tool_result", { name: "read_file", result: "读取完成" });
+  expect(lines).toEqual([]);
+  printer.call("tool_result", { name: "shell", result: "错误：命令失败" });
+  expect(lines.join("")).toContain("命令失败");
+  expect(lines.join("")).not.toContain("/private/path");
+});
+
 test("ConsoleUiTest.test_format_repl_status", () => {
   const status = formatReplStatus("deepseek · deepseek-flash", "/tmp/wd", 0.25, "auto");
   expect(status).toContain("deepseek");
