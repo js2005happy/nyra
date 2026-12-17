@@ -6973,7 +6973,7 @@ async function handleTeamCommand(args: CliArgs, home: string): Promise<number> {
     const { agent } = built;
     const flusher = makeUsageFlusher(built);
     const store = new RunStore(join(home, "runs"));
-    const printer = new ToolPrinter();
+    const printer = new ToolPrinter(undefined, undefined, { quiet: args.quiet });
     agent.onEvent = (kind, data) => { flusher.flush(agent, kind, data); printer.call(kind, data); };
     for (const e of pendingEvents) {
       try { agent.emit(e.kind, e.data); } catch { /* ignore */ }
@@ -7160,7 +7160,7 @@ async function runOneShot(args: CliArgs): Promise<number> {
     if (skipReason) process.stderr.write(`注意：${skipReason}\n`);
     const [timeout, retries] = resolveVerifySettings(args.verifyTimeout, args.verifyRetries, config);
     const store = new RunStore(join(home, "runs"));
-    const printer = new ToolPrinter();
+    const printer = new ToolPrinter(undefined, undefined, { quiet: args.quiet });
     // 缺口 20 的前置修复：onEvent 先挂再建 recorder（同 runJson，见该处注释）。
     agent.onEvent = (kind, data) => { flusher.flush(agent, kind, data); printer.call(kind, data); };
     const recorder = new RunRecorder(store, agent, args.task ?? "", {
@@ -7433,7 +7433,7 @@ async function runRepl(args: CliArgs): Promise<number> {
     };
     return () => { console[name] = original; };
   };
-  const printer = new ToolPrinter(undefined, undefined, { level: uiLevel, unicode: uiUnicode });
+  const printer = new ToolPrinter(undefined, undefined, { level: uiLevel, unicode: uiUnicode, quiet: args.quiet || !args.verbose });
   printer.onBeforeWrite = () => spinner.pause();
   printer.onAfterWrite = () => { if (spinning) spinner.resume(); };
   const flusher = makeUsageFlusher(built);
@@ -7564,6 +7564,11 @@ async function runRepl(args: CliArgs): Promise<number> {
       if (text === "/exit" || text === "/quit") break;
       if (text === "/help") {
         process.stdout.write(t("repl.help") + "\n");
+        continue;
+      }
+      if (text === "/verbose") {
+        printer.quiet = !printer.quiet;
+        process.stdout.write(ok(t(printer.quiet ? "repl.outputQuiet" : "repl.outputVerbose")) + "\n");
         continue;
       }
       if (text === "/clear") {

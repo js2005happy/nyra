@@ -73,6 +73,13 @@ test("CliTest.test_parse_args_task_positional", () => {
   expect(b.task).toBe("做点事");
 });
 
+test("CliTest.test_parse_args_quiet", () => {
+  const args = parseArgs(["--quiet", "做点事"]);
+  expect(args.quiet).toBe(true);
+  expect(args.task).toBe("做点事");
+  expect(parseArgs(["--verbose"]).verbose).toBe(true);
+});
+
 test("CliTest.test_parse_args_subcommand_first", () => {
   const a = parseArgs(["schedule", "list"]);
   expect(a.subcommand).toBe("schedule");

@@ -11,6 +11,7 @@ export const USAGE = `Nyra ${VERSION}（Node 运行时）
 
 用法：
 nyra "任务" [--provider 名字] [--mode readonly|auto|full|creator]   一次性执行任务
+nyra "任务" [--quiet]   安静输出：只显示最终回复与错误，不显示过程细节
 nyra "任务" --image <图片路径> [--image ...] [--video <视频路径或链接>]   带图/视频做任务（图片 PNG/JPEG/WebP/GIF，视频先抽帧；模型须支持看图，详见 docs/vision.md）
 nyra --voice <音频路径> ["任务"]   语音指挥：先转文字再当任务跑（wav/mp3/m4a/ogg/flac；本地 whisper 优先、云端兜底，详见 docs/voice.md）
 nyra "任务" --speak   任务跑完后把结果读出来（默认关；只读结果前 500 字）
@@ -25,7 +26,7 @@ nyra hub <status|devices|register|task|send|result|approve|card|remote|relay|con
 nyra mode <status|ask|autonomous>   具名模式开关：ask（默认）/ autonomous（显式 opt-in；花钱/对外发/删改仍先问，详见 docs/mode.md）
 nyra runs <list|show <运行 id>>   运行步骤回放：每步用了什么工具、成败、耗时（只读，详见 docs/mode.md）
 --max-cost <美元>   单次运行支出上限（超限即停）
-nyra                                                        进入交互模式（REPL）
+nyra [--verbose]                                         进入交互模式（默认简洁；--verbose 显示过程细节）
 nyra --help                    显示帮助（不用 Key、不联网）
 nyra --version                 显示版本
 nyra --list-providers          列出所有可用 provider（内置预设 + 自定义）
@@ -195,6 +196,7 @@ export const USAGE_EN = `Nyra ${VERSION} (Node runtime)
 
 Usage:
 nyra "task" [--provider name] [--mode readonly|auto|full|creator]   run one task
+nyra "task" [--quiet]   quiet output: show only the final answer and errors
 nyra "task" --image <image path> [--image ...] [--video <video path or URL>]   run with images/video (PNG/JPEG/WebP/GIF; video is sampled into frames; model must support vision, see docs/vision.md)
 nyra --voice <audio path> ["task"]   voice command: transcribe first, then run it as the task (wav/mp3/m4a/ogg/flac; local whisper.cpp first, cloud STT fallback, see docs/voice.md)
 nyra "task" --speak   read the result aloud after the run (off by default; only the first 500 chars)
@@ -208,7 +210,7 @@ nyra hub <status|devices|register|task|send|result|approve|card|remote|relay|con
 nyra mode <status|ask|autonomous>   named mode switch: ask (default) / autonomous (explicit opt-in; spending, outbound sends and destructive changes still ask first, see docs/mode.md)
 nyra runs <list|show <run id>>   run step replay: which tool each step used, success/failure, elapsed time (read-only, see docs/mode.md)
 --max-cost <USD>   per-run spend cap (hard stop when exceeded)
-nyra                                                        interactive mode (REPL)
+nyra [--verbose]                                         interactive mode (quiet by default; --verbose shows execution details)
 nyra --help                    show help (no key, no network)
 nyra --version                 show version
 nyra --lang zh|en              UI language (also NYRA_LANG, config "language", system locale; /lang in the REPL)
@@ -413,7 +415,7 @@ export interface CliArgs {
   /** --add-dir：额外可写根（可重复）。 */
   addDirs: string[];
   trustAgentsVerify: boolean;
-  jsonMode: boolean; autoCompact: boolean; autoCompactThreshold: number | null;
+  jsonMode: boolean; quiet?: boolean; verbose?: boolean; autoCompact: boolean; autoCompactThreshold: number | null;
   poppy: boolean; fallback: boolean; noFallback: boolean;
   discoverPoppy: string | null; inspectPoppyIdentity: string | null;
   provider?: string; model?: string; profile?: string;
@@ -450,7 +452,7 @@ export function parseArgs(argv: string[]): CliArgs {
     compact: null, resume: null, resumeRun: null,
     planMode: false, executePlan: false, approvePlan: null,
     verify: null, verifyTimeout: null, verifyRetries: null, contract: null, maxCost: null, disableTools: [], enableFeatures: [], disableFeatures: [], addDirs: [],
-    trustAgentsVerify: false, jsonMode: false, autoCompact: false,
+    trustAgentsVerify: false, jsonMode: false, quiet: false, verbose: false, autoCompact: false,
     autoCompactThreshold: null, poppy: false, fallback: false, noFallback: false,
     discoverPoppy: null, inspectPoppyIdentity: null,
     maxTurns: null, contextWindow: null, channel: null, images: [], videos: [],
@@ -566,6 +568,8 @@ export function parseArgs(argv: string[]): CliArgs {
     else if (a === "--execute-plan") args.executePlan = true;
     else if (a === "--trust-agents-verify") args.trustAgentsVerify = true;
     else if (a === "--json") args.jsonMode = true;
+    else if (a === "--quiet") args.quiet = true;
+    else if (a === "--verbose") args.verbose = true;
     else if (a === "--auto-compact") args.autoCompact = true;
     else if (a === "--poppy") args.poppy = true;
     else if (a === "--fallback") args.fallback = true;
