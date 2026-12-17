@@ -7566,6 +7566,11 @@ async function runRepl(args: CliArgs): Promise<number> {
         process.stdout.write(t("repl.help") + "\n");
         continue;
       }
+      if (text === "/verbose") {
+        printer.quiet = !printer.quiet;
+        process.stdout.write(ok(t(printer.quiet ? "repl.outputQuiet" : "repl.outputVerbose")) + "\n");
+        continue;
+      }
       if (text === "/clear") {
         agent.messages = [];
         saveSession(agent.sessionId, [], home);

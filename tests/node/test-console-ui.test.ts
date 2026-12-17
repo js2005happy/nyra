@@ -63,6 +63,21 @@ test("ConsoleUiTest.test_quiet_printer_hides_successful_progress_but_keeps_error
   expect(lines.join("")).not.toContain("/private/path");
 });
 
+test("ConsoleUiTest.test_quiet_printer_can_show_details_after_toggle", () => {
+  const lines: string[] = [];
+  const printer = new ToolPrinter(
+    { write: (s: string) => { lines.push(s); return true; } } as unknown as NodeJS.WriteStream,
+    false,
+    { quiet: true },
+  );
+  printer.call("tool_start", { name: "read_file" });
+  expect(lines).toEqual([]);
+
+  printer.quiet = false;
+  printer.call("tool_start", { name: "read_file" });
+  expect(lines.join("")).toContain("read_file");
+});
+
 test("ConsoleUiTest.test_format_repl_status", () => {
   const status = formatReplStatus("deepseek · deepseek-flash", "/tmp/wd", 0.25, "auto");
   expect(status).toContain("deepseek");
