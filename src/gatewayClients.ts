@@ -3,13 +3,14 @@
 // （gateway-audit.jsonl，进 SIEM 导出，来源 gateway）+ 更新最近客户端
 // 账本（gateway-clients.json）。客户端只记 id，不记名字/邮箱——设备名
 // 可能是人名，不进审计。写审计失败绝不破坏回合本身（返回 false）。
-import { chmodSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 // H2：owner 回合（本机回环 token）即桌面活跃，顺带记 presence。
 import { recordPresenceHeartbeat } from "./gatewayPresence.ts";
-import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { appendLedgerLine } from "./resourceLimits.ts";
 
 export type GatewayClientKind = "owner" | "device" | "account";
@@ -94,7 +95,7 @@ export function recordGatewayRound(
     }) + "\n";
     mkdirSync(dirname(auditPath(home)), { recursive: true, mode: 0o700 });
     appendLedgerLine(auditPath(home), line); // 第 54 批：分段轮转
-    scheduleCoalescedFsync(auditPath(home));
+    void scheduleCoalescedFsyncAsync(auditPath(home));
     try { chmodSync(auditPath(home), 0o600); } catch { /* ignore */ }
   } catch {
     return false;
@@ -136,6 +137,7 @@ export function recordGatewayRound(
 export function loadGatewayClients(home: string): GatewayClientRow[] {
   const path = clientsPath(home);
   let raw: string;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = readFileSync(path, "utf-8");
   } catch (err) {
@@ -163,7 +165,7 @@ export function loadGatewayClients(home: string): GatewayClientRow[] {
     return rows;
   } catch {
     const backup = `${path}.corrupt`;
-    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    try { copyCorruptIfUnchangedSync(path, backup, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
     throw new Error(`客户端账本 ${GATEWAY_CLIENTS_FILE} 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
   }
 }

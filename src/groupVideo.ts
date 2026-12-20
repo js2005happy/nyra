@@ -20,7 +20,8 @@
 //   回收、Producer 一个不少、帧序号连续；真机 10 分钟留待验证。
 // 真 mediasoup 视频接线是下一步（与语音同款 SfuProvider 抽象层）。
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync, appendFileSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
@@ -96,8 +97,8 @@ function recordingsPath(home: string, roomId: string): string {
 }
 
 
-function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+function backupCorrupt(path: string, fp: string): void {
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 export function loadGroupVideo(home: string): GroupVideoStore {
@@ -105,15 +106,16 @@ export function loadGroupVideo(home: string): GroupVideoStore {
   if (!existsSync(path)) return { version: 1, rooms: [] };
   if (lstatSync(path).isSymbolicLink()) throw new GroupVideoError("群组视频账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new GroupVideoError("群组视频账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as GroupVideoStore).version !== 1 ||
     !Array.isArray((raw as GroupVideoStore).rooms)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new GroupVideoError("群组视频账本格式无效，已备份");
   }
   return raw as GroupVideoStore;

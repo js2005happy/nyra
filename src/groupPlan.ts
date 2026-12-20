@@ -14,7 +14,8 @@
 //   算完成，有一项不过步骤即失败；
 // - 账本 ~/.nyra/group-plans.json（原子写 0600）。
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -91,8 +92,8 @@ function newStepId(): string {
   return `step_${randomBytes(4).toString("hex")}`;
 }
 
-function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+function backupCorrupt(path: string, fp: string): void {
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 export function loadGroupPlans(home: string): GroupPlanStore {
@@ -100,15 +101,16 @@ export function loadGroupPlans(home: string): GroupPlanStore {
   if (!existsSync(path)) return { version: 1, plans: [] };
   if (lstatSync(path).isSymbolicLink()) throw new GroupPlanError("群组计划账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new GroupPlanError("群组计划账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as GroupPlanStore).version !== 1 ||
     !Array.isArray((raw as GroupPlanStore).plans)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new GroupPlanError("群组计划账本格式无效，已备份");
   }
   return raw as GroupPlanStore;

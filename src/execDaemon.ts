@@ -32,7 +32,7 @@ import { existsSync } from "node:fs";
 import { canonicalizePath } from "./pathGuard.ts";
 import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import {
-  execSandboxFallbackNotice, resolveExecDaemonSandbox, runExecDaemonSandboxed,
+  assertResolvedSandboxPolicy, execSandboxFallbackNotice, resolveExecDaemonSandbox, runExecDaemonSandboxed,
   type ExecDaemonSandboxOptions, type ResolvedSandbox, type SandboxProbe,
 } from "./execDaemonSandbox.ts";
 
@@ -378,6 +378,11 @@ export async function startExecDaemon(opts: ExecDaemonOptions = {}): Promise<Exe
       return;
     }
     const timeoutMs = Math.min(Math.max(1, req.timeoutMs ?? 30_000), maxTimeout);
+    // 第156批：spawn 前统一 assert（工具级显式声明兑现不了同样拒绝），不占 spawn 闸。
+    try { assertResolvedSandboxPolicy(sandbox); } catch (err) {
+      deny(socket, id, `命令未执行（未降级为裸奔）：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
     // 第 55 批：并发 spawn 闸（单连接 + 全 daemon）。超限回 denied
     // 不关连接、也不计入试 token 的 denied 上限——等在跑的命令
     // 退出后同一连接可再发。

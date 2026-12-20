@@ -6,10 +6,11 @@
 // 活跃窗口 5 分钟：桌面 5 分钟内有心跳/回合，手机通知静默；超过 5 分钟
 // 没动静，才推手机。owner 回合（本机回环 token）即桌面活跃，
 // recordGatewayRound 里顺带记一笔，见 src/gatewayClients.ts。
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import type { GatewayClientKind } from "./gatewayClients.ts";
 
 export const GATEWAY_PRESENCE_FILE = "gateway-presence.json";
@@ -57,7 +58,7 @@ function atomicWriteJson(path: string, data: unknown): void {
   try { chmodSync(path, 0o600); } catch { /* ignore */ }
   // presence 是存活信号（第 36 批审计）：此前不 fsync，升 250ms 合并
   // 窗口把断电丢失界定在一个窗口内，不逐次刷盘。
-  scheduleCoalescedFsync(path);
+  void scheduleCoalescedFsyncAsync(path);
 }
 
 /** 记一次心跳/活跃：同客户端 10 秒内重复上报直接返回（throttled=true，不写盘）。 */
@@ -109,6 +110,7 @@ export function recordPresenceHeartbeat(
 export function loadGatewayPresence(home: string): PresenceRow[] {
   const path = presencePath(home);
   let raw: string;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = readFileSync(path, "utf-8");
   } catch (err) {
@@ -138,7 +140,7 @@ export function loadGatewayPresence(home: string): PresenceRow[] {
     return rows;
   } catch {
     const backup = `${path}.corrupt`;
-    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    try { copyCorruptIfUnchangedSync(path, backup, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
     throw new Error(`在线状态账本 ${GATEWAY_PRESENCE_FILE} 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
   }
 }

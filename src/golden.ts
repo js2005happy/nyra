@@ -18,6 +18,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { RunStore } from "./runs.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class GoldenError extends Error {
   constructor(message: string) {
@@ -107,19 +108,20 @@ function atomicWriteJson(path: string, data: unknown): void {
 /** 读 Golden 账本；不存在返回空库；损坏先备份再抛错（不静默重建）。 */
 export function loadGoldenStore(home: string): GoldenStore {
   const path = goldenStorePath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, cases: [], runs: [] };
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new GoldenError(`Golden 账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)
     || !Array.isArray((raw as GoldenStore).cases) || !Array.isArray((raw as GoldenStore).runs)) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new GoldenError(`Golden 账本格式无效，已备份到 ${backup}`);
   }
   return raw as GoldenStore;
@@ -440,7 +442,7 @@ export async function handleGolden(argv: string[], home: string, runner?: Golden
       let events: { type: string; name?: unknown }[];
       try {
         const store = new RunStore(join(resolvedHome, "runs"));
-        events = store.readEvents(runId) as { type: string; name?: unknown }[];
+        events = await store.readEventsAsync(runId) as { type: string; name?: unknown }[];
       } catch {
         process.stderr.write(`找不到运行 ${runId}\n`);
         return 1;

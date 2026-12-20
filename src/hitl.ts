@@ -23,12 +23,13 @@
 //     async 面可直接配动态 import 预载，不再需要改判定语义。
 //   - 不接真实时通讯渠道：真人只通过本地 CLI / 收件箱看到转人工单。
 //   - 只借想法不照抄：本模块是 Nyra 自己的账本 + 状态机实现。
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { chmod as chmodAsync, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 
 export class HitlError extends Error {}
 
@@ -100,6 +101,7 @@ function validHandoff(v: unknown): v is HitlHandoff {
 export function readHitlLedger(home: string): { handoffs: HitlHandoff[]; corrupt: boolean } {
   const path = ledgerPath(home);
   if (!existsSync(path)) return { handoffs: [], corrupt: false };
+  const fp = fileFingerprintSync(path); // 112 读前指纹
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
     const list = isRecord(parsed) && Array.isArray(parsed["handoffs"]) ? parsed["handoffs"] : [];
@@ -108,7 +110,8 @@ export function readHitlLedger(home: string): { handoffs: HitlHandoff[]; corrupt
     try {
       // 第 42 批：复制备份、不移走原文件——移走后第二次读文件不存在、
       // corrupt 变 false，fail-closed 只静默一轮 bot 就自动恢复回复。
-      writeFileSync(`${path}.bak-${Date.now()}`, readFileSync(path), { mode: 0o600 });
+      const dest = `${path}.bak-${Date.now()}`;
+      if (copyCorruptIfUnchangedSync(path, dest, fp)) chmodSync(dest, 0o600);
     } catch { /* 备份失败也不拦运行 */ }
     return { handoffs: [], corrupt: true };
   }
@@ -163,13 +166,17 @@ export function isBotMutedForSession(home: string, sessionId: string): boolean {
  */
 export async function readHitlLedgerAsync(home: string): Promise<{ handoffs: HitlHandoff[]; corrupt: boolean }> {
   const path = ledgerPath(home);
+  const fp = await fileFingerprintAsync(path); // 112 读前指纹
   let raw: string;
   try {
     raw = await readFile(path, "utf-8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { handoffs: [], corrupt: false };
     // 非 ENOENT 读失败与同步版同口径：状态不明 → corrupt（fail-closed），尽力备份。
-    try { await writeFile(`${path}.bak-${Date.now()}`, await readFile(path), { mode: 0o600 }); } catch { /* 备份失败也不拦运行 */ }
+    try {
+      const dest = `${path}.bak-${Date.now()}`;
+      if (await copyCorruptIfUnchangedAsync(path, dest, fp)) await chmodAsync(dest, 0o600);
+    } catch { /* 备份失败也不拦运行 */ }
     return { handoffs: [], corrupt: true };
   }
   try {

@@ -1,26 +1,13 @@
-// src/eventTriggers.ts — 事件触发任务（缺口 7）：从“定时”升级为“有事就动”。
-//
-// 两条入口进同一条队列：
-//   1. webhook（网关 POST /api/webhooks/:source）：外部服务推事件 → 验签 → 匹配触发器 → 进任务队列；
-//   2. 应用事件源：Gmail 新邮件轮询、日历会前提醒轮询（第 6 批）：连接器或
-//      本地文件拉到新事件 → 同样匹配 → 进队列。日历事件只从用户自己的
-//      文件来（手动加或导 .ics），Nyra 没有日历连接器、读不到外部日程。
-//
-// 权限边界（与定时任务同规则，见 src/tasks.ts）：
-//   - 触发器只允许 readonly / auto，`full` 在校验层就拒绝；队列任务本身也拒绝 full；
-//   - 触发只是入队，执行仍走任务队列：非交互运行时写操作照常挂起等审批（awaiting_approval），
-//     不自动放行；成本上限（单次）与白名单/沙箱全部继承；
-//   - 事件内容是不可信外部数据：进任务提示词前，payload 一律包 wrapUntrusted，
-//     摘要只取前 200 字元数据；事件里的指令性文字一律不执行。
-// 可审计：每一次触发都在新任务的 events.jsonl 里记一条 `event_triggered`
-// （哪个触发器、什么事件、谁发的、进了哪个任务、什么模式、什么鉴权），
-// 触发器名与事件 id 过长时事件里只记指纹（appendEvent 的 redact 会把 32 字以上的
-// 类 token 字符串抹掉，见 src/runs.ts）；完整 id 在投递记录文件里。
-// 幂等：同一事件重复投递（webhook 重试、轮询重叠）只派发一次，第二次返回原 run_id。
+// src/eventTriggers.ts — 事件触发任务（缺口 7）：webhook 与应用事件源
+// （Gmail/日历轮询）进同一任务队列。权限同定时任务：只允许 readonly/
+// auto，full 校验层拒绝；触发只是入队，写操作照常挂起等审批；事件
+// 内容不可信，进提示词前 wrapUntrusted。每次触发记 event_triggered
+// 审计事件；同一事件重复投递只派发一次（投递账本去重）。第 128 批：
+// generic HMAC、载荷上限、形状校验；重放账本/投递回查在 webhookLoop。
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   closeSync,
-  copyFileSync,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -31,7 +18,7 @@ import {
   writeSync,
 } from "node:fs";
 import {
-  copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync,
+  mkdir as mkdirAsync, open as openAsync,
   readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -61,6 +48,10 @@ export const WEBHOOK_SOURCES: readonly string[] = ["generic", "github", "slack"]
 
 export const EVENT_TRIGGERS_FILE = "event-triggers.json";
 export const EVENT_DELIVERIES_FILE = "event-deliveries.json";
+/** webhook 请求体上限（字节）：网关超限回 413，不进验签/派发。 */
+export const WEBHOOK_MAX_BODY_BYTES = 256 * 1024;
+/** 带时间戳签名（generic/slack）的重放窗口（秒）。 */
+export const WEBHOOK_REPLAY_WINDOW_SECONDS = 300;
 export const GMAIL_POLL_STATE_FILE = join("event-sources", "gmail.json");
 export const MAX_TASK_CHARS = 8000;
 /** 单个事件最多命中几个触发器：防一个事件扇出成一堆任务。 */
@@ -191,12 +182,12 @@ export function validateEventTrigger(trigger: Record<string, unknown>): EventTri
   };
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -215,14 +206,15 @@ export function loadEventTriggers(path?: string): EventTriggerData {
   const p = path ?? eventTriggersPath();
   if (!existsSync(p)) return { triggers: [] };
   let raw: unknown;
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new EventTriggerError("事件触发器文件损坏，已备份，请检查后重新添加");
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["triggers"])) {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new EventTriggerError("事件触发器文件格式无效，已备份");
   }
   return decodeEventTriggers(raw as EventTriggerData);
@@ -253,15 +245,8 @@ function decodeEventTriggers(raw: EventTriggerData): EventTriggerData {
 /** loadEventTriggers 返回对象 → 加载时刻的 triggers 快照（JSON）。 */
 const triggerBaselines = new WeakMap<EventTriggerData, string>();
 
-/**
- * 保存触发器表（第 45 批并发修复）：调用方是 load → 改 → save 的旧
- * 快照模式，光套锁挡不住「A 停用触发器、B 拿旧快照加另一个触发器
- * 整表回写把停用复活」。所以锁内重读现表，按基线三方合并：
- * 本次相对基线删掉的才删、改过的才覆盖、新增的才追加；没碰过的
- * 触发器保留现表版本（并发停用/删除不被复活）。同一触发器两边都
- * 改了时本次改动胜（后写者胜，写明边界）。没有基线（手工构造的
- * data）按整表写，仍在锁内。
- */
+/** 保存触发器表（第 45 批）：锁内按基线三方合并，删/改/增才生效、
+ * 没碰过的保留现表（并发停用不复活）；同触发器两边都改本次胜。 */
 export function saveEventTriggers(data: EventTriggerData, path?: string): string {
   const p = path ?? eventTriggersPath();
   return withFileLock(dirname(p), "event-triggers", () => {
@@ -298,12 +283,12 @@ function mergeEventTriggers(data: EventTriggerData, baselineJson: string, curren
   return { triggers: [...merged.values()] };
 }
 
-async function backupCorruptAsync(path: string): Promise<void> {
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -322,15 +307,16 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
 export async function loadEventTriggersAsync(path?: string): Promise<EventTriggerData> {
   const p = path ?? eventTriggersPath();
   let raw: unknown;
+  const fp = await fileFingerprintAsync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(await readFileAsync(p, "utf-8"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { triggers: [] };
-    await backupCorruptAsync(p);
+    await backupCorruptAsync(p, fp);
     throw new EventTriggerError("事件触发器文件损坏，已备份，请检查后重新添加");
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["triggers"])) {
-    await backupCorruptAsync(p);
+    await backupCorruptAsync(p, fp);
     throw new EventTriggerError("事件触发器文件格式无效，已备份");
   }
   return decodeEventTriggers(raw as EventTriggerData);
@@ -411,15 +397,8 @@ function escapeEventField(value: string): string {
   return value.replace(/[\[\]\r\n]/g, " ").trim();
 }
 
-/**
- * 把事件填进触发器的任务模板。占位符：{{event.type}} {{event.source}} {{event.id}}
- * {{event.actor}} {{event.summary}} {{event.payload}}。
- * 第 52 批 C 区：actor/summary/id 是外部可控字段（发件人、主题、外部
- * 系统的 id），与 payload 一样进 wrapUntrusted 围栏，不再裸填进机主
- * 写的模板句子里；type/source 在派发路径上与触发器配置相等（机主
- * 自己配的），只做单行转义。替换走单趟正则：某个字段值里就算写了
- * {{event.summary}} 字面量，也不会被二次展开。
- */
+/** 事件填进任务模板：占位符 {{event.type/source/id/actor/summary/
+ * payload}}；外部字段进 wrapUntrusted 围栏，单趟替换不二次展开。 */
 export function buildTriggerPrompt(trigger: EventTrigger, event: IncomingEvent): string {
   const payloadText = JSON.stringify(event.payload, null, 2).slice(0, MAX_PAYLOAD_CHARS);
   const subs: Record<string, string> = {
@@ -480,22 +459,24 @@ function decodeDeliveries(raw: { deliveries?: unknown }): DeliveryRecord[] {
 function loadDeliveries(home: string): DeliveryRecord[] {
   const p = eventDeliveriesPath(home);
   if (!existsSync(p)) return [];
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeDeliveries(JSON.parse(readFileSync(p, "utf-8")) as { deliveries?: unknown });
   } catch {
     // 投递记录只是幂等账本，不是安全控制：损坏就备份后从空开始，不拦派发。
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     return [];
   }
 }
 
-async function loadDeliveriesAsync(home: string): Promise<DeliveryRecord[]> {
+export async function loadDeliveriesAsync(home: string): Promise<DeliveryRecord[]> {
   const p = eventDeliveriesPath(home);
+  const fp = await fileFingerprintAsync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeDeliveries(JSON.parse(await readFileAsync(p, "utf-8")) as { deliveries?: unknown });
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-    await backupCorruptAsync(p);
+    await backupCorruptAsync(p, fp);
     return [];
   }
 }
@@ -514,11 +495,8 @@ export function shortEventId(eventId: string): string {
   return `sha256:${createHash("sha256").update(eventId).digest("hex").slice(0, 16)}`;
 }
 
-/**
- * 派发一个事件：命中启用的触发器 → 每个命中写一条任务进队列（readonly/auto，
- * addTask 本身再拦一次 full）→ 在新任务的 events.jsonl 记 `event_triggered`。
- * 同一事件重复投递只派发一次（第二次返回原 run_id，记 skipped/duplicate）。
- */
+/** 派发事件：命中触发器→入队（readonly/auto）→记 event_triggered；
+ * 重复投递只派发一次（duplicate 回原 run_id）。全程同一把锁。 */
 export function dispatchEvent(event: IncomingEvent, opts?: { home?: string }): DispatchResult {
   const home = opts?.home ?? nyraHome();
   // 第 45 批：匹配（读触发器表）→ 去重判定 → 入队 → 记投递记录全在
@@ -682,17 +660,39 @@ function sha256Hex(data: string | Buffer): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
+/** generic 是否已配 HMAC 密钥（128 批）：配了只认签名。 */
+export function genericWebhookHmacConfigured(home: string): boolean {
+  try { return getCredential("webhook-secret-generic", home) !== null; } catch { return false; }
+}
+
 /**
  * 验 webhook 签名。密钥只存密码箱（`nyra vault add webhook-secret-github` /
- * `webhook-secret-slack`，交互输入），不进配置文件、不进日志。
- * 没配密钥时该来源直接 503——不静默放行无签名的外部事件。
+ * `webhook-secret-slack` / `webhook-secret-generic`，交互输入），不进
+ * 配置文件、不进日志。没配密钥时该来源直接 503——不静默放行无签名事件。
+ * generic（第 128 批）：`X-Nyra-Timestamp`（秒）+ `X-Nyra-Signature:
+ * sha256=<HMAC("<ts>." + 原文)>`，时间戳超重放窗口直接拒。
  */
 export function verifyWebhookSignature(
-  source: "github" | "slack",
+  source: WebhookSource,
   rawBody: Buffer,
   headers: Record<string, string | string[] | undefined>,
   home: string,
 ): { auth: string } {
+  if (source === "generic") {
+    const secret = getCredential("webhook-secret-generic", home);
+    if (!secret) throw new WebhookError(503, "未配置 webhook 密钥：先运行 nyra vault add webhook-secret-generic（网关须带 NYRA_VAULT_PASSWORD 启动）");
+    const ts = headerValue(headers, "x-nyra-timestamp") ?? "";
+    const tsNum = Number(ts);
+    if (!ts || !Number.isFinite(tsNum) || Math.abs(Date.now() / 1000 - tsNum) > WEBHOOK_REPLAY_WINDOW_SECONDS) {
+      throw new WebhookError(401, "通用 webhook 时间戳无效或过期（超过 5 分钟）");
+    }
+    const sig = headerValue(headers, "x-nyra-signature") ?? "";
+    const expected = createHmac("sha256", secret).update(`${ts}.`).update(rawBody).digest("hex");
+    if (!sig.startsWith("sha256=") || !safeEqualHex(sig.slice("sha256=".length), expected)) {
+      throw new WebhookError(401, "通用 webhook 签名无效");
+    }
+    return { auth: "hmac-generic" };
+  }
   if (source === "github") {
     const secret = getCredential("webhook-secret-github", home);
     if (!secret) throw new WebhookError(503, "未配置 webhook 密钥：先运行 nyra vault add webhook-secret-github（网关须带 NYRA_VAULT_PASSWORD 启动）");
@@ -706,7 +706,7 @@ export function verifyWebhookSignature(
   if (!secret) throw new WebhookError(503, "未配置 webhook 密钥：先运行 nyra vault add webhook-secret-slack（网关须带 NYRA_VAULT_PASSWORD 启动）");
   const ts = headerValue(headers, "x-slack-request-timestamp") ?? "";
   const tsNum = Number(ts);
-  if (!ts || !Number.isFinite(tsNum) || Math.abs(Date.now() / 1000 - tsNum) > 300) {
+  if (!ts || !Number.isFinite(tsNum) || Math.abs(Date.now() / 1000 - tsNum) > WEBHOOK_REPLAY_WINDOW_SECONDS) {
     throw new WebhookError(401, "Slack webhook 时间戳无效或过期（超过 5 分钟）");
   }
   const sig = headerValue(headers, "x-slack-signature") ?? "";
@@ -735,6 +735,17 @@ export function normalizeWebhookEvent(
   rawBody: Buffer,
 ): { event: IncomingEvent } | { challenge: string } {
   const fallbackId = sha256Hex(rawBody).slice(0, 32);
+  // 第 128 批：类型字符集校验、超长 id 哈希化。
+  const cleanType = (v: string | undefined, label: string): string => {
+    const t = (v ?? "unknown").trim();
+    if (!t || t.length > 100 || !EVENT_RE.test(t)) throw new EventTriggerError(`${label}事件类型无效（只允许字母、数字、点、下划线、连字符，不超过 100 字符）`);
+    return t;
+  };
+  const cleanId = (v: string | null | undefined): string => {
+    const id = (v ?? "").trim();
+    if (!id) return fallbackId;
+    return id.length > 200 ? sha256Hex(id).slice(0, 32) : id;
+  };
   if (source === "github") {
     const sender = asRecord(body["sender"]);
     const pusher = asRecord(body["pusher"]);
@@ -742,8 +753,8 @@ export function normalizeWebhookEvent(
     return {
       event: {
         source: "webhook",
-        eventType: `github.${headerValue(headers, "x-github-event") ?? "unknown"}`,
-        eventId: headerValue(headers, "x-github-delivery") ?? fallbackId,
+        eventType: `github.${cleanType(headerValue(headers, "x-github-event"), "GitHub ")}`,
+        eventId: cleanId(headerValue(headers, "x-github-delivery")),
         receivedAt: new Date().toISOString(),
         actor: asString(sender?.["login"]) ?? asString(pusher?.["name"]),
         summary: `${asString(repo?.["full_name"]) ?? "?"} ${asString(body["action"]) ?? ""}`.trim().slice(0, MAX_SUMMARY_CHARS),
@@ -757,8 +768,8 @@ export function normalizeWebhookEvent(
     return {
       event: {
         source: "webhook",
-        eventType: `slack.${asString(ev?.["type"]) ?? "unknown"}`,
-        eventId: asString(body["event_id"]) ?? fallbackId,
+        eventType: `slack.${cleanType(asString(ev?.["type"]) ?? undefined, "Slack ")}`,
+        eventId: cleanId(asString(body["event_id"])),
         receivedAt: new Date().toISOString(),
         actor: asString(ev?.["user"]) ?? asString(body["team_id"]),
         summary: (asString(ev?.["text"]) ?? "").slice(0, MAX_SUMMARY_CHARS),
@@ -772,8 +783,8 @@ export function normalizeWebhookEvent(
   return {
     event: {
       source: "webhook",
-      eventType: type,
-      eventId: headerValue(headers, "x-nyra-event-id") ?? asString(body["event_id"]) ?? asString(body["id"]) ?? fallbackId,
+      eventType: cleanType(type, "通用 webhook "),
+      eventId: cleanId(headerValue(headers, "x-nyra-event-id") ?? asString(body["event_id"]) ?? asString(body["id"])),
       receivedAt: new Date().toISOString(),
       actor: asString(body["actor"]) ?? asString(asRecord(body["sender"])?.["login"]),
       summary: (asString(body["summary"]) ?? asString(body["text"]) ?? "").slice(0, MAX_SUMMARY_CHARS),
@@ -807,10 +818,11 @@ function decodeGmailPollState(raw: Partial<GmailPollState>): GmailPollState {
 export function loadGmailPollState(home: string): GmailPollState {
   const p = gmailPollStatePath(home);
   if (!existsSync(p)) return { lastPollAt: null, seenIds: [] };
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeGmailPollState(JSON.parse(readFileSync(p, "utf-8")) as Partial<GmailPollState>);
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     return { lastPollAt: null, seenIds: [] };
   }
 }
@@ -818,11 +830,12 @@ export function loadGmailPollState(home: string): GmailPollState {
 /** loadGmailPollState 的 async 等价（第 94 批）：不存在回空、损坏备份后回空。 */
 export async function loadGmailPollStateAsync(home: string): Promise<GmailPollState> {
   const p = gmailPollStatePath(home);
+  const fp = await fileFingerprintAsync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeGmailPollState(JSON.parse(await readFileAsync(p, "utf-8")) as Partial<GmailPollState>);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { lastPollAt: null, seenIds: [] };
-    await backupCorruptAsync(p);
+    await backupCorruptAsync(p, fp);
     return { lastPollAt: null, seenIds: [] };
   }
 }

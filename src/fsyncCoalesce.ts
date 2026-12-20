@@ -25,8 +25,11 @@
 // 不报错——否则运行目录清理/账本轮转会在窗口内刷出误报警告。sync/async 登记共用同一待刷表：同一文件窗口内只刷一次，
 // 任一登记方是 async 则到期走 async 刷盘（同步登记方本就不等结果，
 // beforeExit 仍同步兜底刷全部，退出耐久口径不变）。
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
-import { open as openAsync } from "node:fs/promises";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import {
+  chmod as chmodAsync, mkdir as mkdirAsync, open as openAsync,
+  rename as renameAsync, rm as rmAsync, stat as statAsync,
+} from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { scrubSecretText } from "./secretScrub.ts";
@@ -54,6 +57,14 @@ let exitHookInstalled = false;
 /** 同步刷一个文件；返回错误（null=刷成），抛不抛由调用面决定。 */
 function fsyncPathSync(path: string): unknown {
   try {
+    // 目录不是可刷的追加文件：Windows 打开目录句柄 + Flush 可能假成功，
+    // 必须明示失败（EISDIR 口径），不许假报刷盘成功。ENOENT 原样上抛，
+    // 由 settle 按已处置口径处理。
+    if (statSync(path).isDirectory()) {
+      const err = new Error(`EISDIR: illegal operation on a directory, fsync '${path}'`) as NodeJS.ErrnoException;
+      err.code = "EISDIR";
+      return err;
+    }
     const fd = openSync(path, "a", 0o600);
     try {
       fsyncSync(fd);
@@ -68,6 +79,11 @@ function fsyncPathSync(path: string): unknown {
 
 /** async 刷一个文件（fs/promises，不阻塞事件循环）；失败抛错不吞。 */
 async function fsyncPathAsync(path: string): Promise<void> {
+  if ((await statAsync(path)).isDirectory()) {
+    const err = new Error(`EISDIR: illegal operation on a directory, fsync '${path}'`) as NodeJS.ErrnoException;
+    err.code = "EISDIR";
+    throw err;
+  }
   const fh = await openAsync(path, "a", 0o600);
   try {
     await fh.sync();
@@ -314,4 +330,53 @@ export function atomicWriteFileSync(
     try { chmodSync(path, mode); } catch { /* Windows 没有 POSIX 权限位 */ }
   }
   if (durability === "coalesced") scheduleCoalescedFsync(path);
+}
+
+/**
+ * atomicWriteFileSync 的 async 等价（第 95 批）：同目录 wx 随机 tmp +
+ * rename，耐久档/mode/dirMode/chmodAfter 口径与同步版逐字一致，
+ * IO 走 fs/promises 不阻塞事件循环。coalesced 档登记走 async 面
+ * （失败明示口径见 scheduleCoalescedFsyncAsync；本函数不 await
+ * 刷盘窗口，与同步版登记即返回同口径，刷盘失败由 async 面警告）。
+ */
+export async function atomicWriteFileAsync(
+  path: string,
+  data: string | Buffer,
+  opts: { durability?: WriteDurability; mode?: number | null; dirMode?: number; chmodAfter?: boolean } = {},
+): Promise<void> {
+  const durability = opts.durability ?? "sync";
+  const mode = opts.mode === undefined ? 0o600 : opts.mode;
+  const dir = dirname(path);
+  await mkdirAsync(dir, opts.dirMode === undefined ? { recursive: true } : { recursive: true, mode: opts.dirMode });
+  let tmp = "";
+  let fh: Awaited<ReturnType<typeof openAsync>> | null = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    tmp = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+    try {
+      fh = await openAsync(tmp, "wx", mode ?? 0o666);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST" || attempt === 7) throw err;
+    }
+  }
+  try {
+    if (typeof data === "string") await fh!.writeFile(data, "utf-8");
+    else await fh!.writeFile(data);
+    if (durability === "sync") await fh!.sync();
+  } finally {
+    await fh!.close();
+  }
+  if (mode !== null) {
+    try { await chmodAsync(tmp, mode); } catch { /* Windows 没有 POSIX 权限位 */ }
+  }
+  try {
+    await renameAsync(tmp, path);
+  } catch (err) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+  if (mode !== null && opts.chmodAfter !== false) {
+    try { await chmodAsync(path, mode); } catch { /* Windows 没有 POSIX 权限位 */ }
+  }
+  if (durability === "coalesced") void scheduleCoalescedFsyncAsync(path).catch(() => { /* async 面已明示 */ });
 }

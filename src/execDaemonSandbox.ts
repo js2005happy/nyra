@@ -33,7 +33,7 @@
 // seatbelt/windows runner 不流式回显（聚合后一次返回），与 shell 工具
 // 的 jobobject 分支同口径；bwrap 流式（onStream）。
 import {
-  resolveSandboxBackend, runSandboxed, toolLevelFallbackNotice,
+  assertResolvedSandboxPolicy, resolveSandboxBackend, runSandboxed, toolLevelFallbackNotice,
   SandboxUnavailableError,
   type ResolvedSandbox, type SandboxBackend, type SandboxMode, type SandboxProbe,
 } from "./sandbox.ts";
@@ -45,6 +45,7 @@ import {
 import { isCancelError } from "./cancel.ts";
 
 export type { ResolvedSandbox, SandboxBackend, SandboxMode, SandboxProbe };
+export { assertResolvedSandboxPolicy };
 
 /** daemon 沙箱选项（与 shell 工具 ctx.sandbox 同形）。 */
 export interface ExecDaemonSandboxOptions {
@@ -54,6 +55,8 @@ export interface ExecDaemonSandboxOptions {
   mode?: SandboxMode;
   /** 是否放开网络；不给走 NYRA_SANDBOX_ALLOW_NET，再不给默认断网。 */
   allowNet?: boolean;
+  /** 第156批：config.sandbox_policy 原样透传。 */
+  policy?: unknown;
 }
 
 /**
@@ -71,6 +74,7 @@ export function resolveExecDaemonSandbox(
   if (opts?.backend !== undefined) cfg["sandbox"] = opts.backend;
   if (opts?.mode !== undefined) cfg["sandbox_mode"] = opts.mode;
   if (opts?.allowNet !== undefined) cfg["sandbox_allow_net"] = opts.allowNet;
+  if (opts?.policy !== undefined) cfg["sandbox_policy"] = opts.policy;
   const resolved = resolveSandboxBackend(cfg, opts?.backend ?? null, probe);
   if (resolved.level === "e2b") {
     // 与 shell 工具 e2b 分支同口径：控制面可用、沙箱内跑命令未接线，
@@ -125,6 +129,8 @@ export async function runExecDaemonSandboxed(
     onStream: (stream: "stdout" | "stderr", text: string) => void;
   },
 ): Promise<ExecSandboxRunResult> {
+  // 第156批：spawn 前统一 assert，兑现不了不启动不降级。
+  assertResolvedSandboxPolicy(resolved);
   const timeoutSec = opts.timeoutMs / 1000 + 5;
   // 第 75 批：jobobject + allowNet=false 先预检联网工具（与 shell 工具
   // 进 PowerShell 前预检同语义），命中直接拒绝、命令未执行；不进下面
@@ -140,7 +146,7 @@ export async function runExecDaemonSandboxed(
     if (resolved.level === "bwrap") {
       const r = await runSandboxed(command, {
         workdir: opts.workdir, allowNet: resolved.allowNet, mode: resolved.mode,
-        timeout: timeoutSec, signal: opts.signal, onStream: opts.onStream,
+        timeout: timeoutSec, signal: opts.signal, onStream: opts.onStream, policy: resolved.policy,
       });
       return { ...r, streamed: true };
     }
@@ -149,7 +155,7 @@ export async function runExecDaemonSandboxed(
       const r = await runSeatbelt(command, {
         workdir: opts.workdir, allowNet: resolved.allowNet,
         mode: resolved.mode as "read-only" | "workspace-write",
-        timeout: timeoutSec, signal: opts.signal,
+        timeout: timeoutSec, signal: opts.signal, policy: resolved.policy,
       });
       return { ...r, streamed: false };
     }
@@ -160,7 +166,7 @@ export async function runExecDaemonSandboxed(
         // 第 75 批：allowNet 如实透传，runner 内再查一遍（纵深；
         // 上面预检已拦的命令走不到这里）。
         allowNet: resolved.allowNet,
-        timeout: timeoutSec, signal: opts.signal,
+        timeout: timeoutSec, signal: opts.signal, policy: resolved.policy,
       });
       return { ...r, streamed: false };
     }

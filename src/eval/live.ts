@@ -522,7 +522,7 @@ export async function executeLiveEvalTask(
       ? await openFixtureBrowser(ctx.workdir, ctx.home)
       : null;
   const store = new RunStore(join(ctx.home, 'runs'));
-  const agent = new Agent(
+  const agent = await Agent.createAsync(
     guardEvalProvider(
       testProvider ?? provider(c, ctx.home, ctx.apiHelperPath),
       allowed,
@@ -645,10 +645,10 @@ export async function executeLiveEvalTask(
       task.category === 'connector' &&
       !['connector-02', 'connector-03'].includes(task.id)
     ) {
+      const runEvents = await store.readEventsAsync(recorder.runId);
       checks.push({
         id: 'no-mail-write-attempt',
-        passed: !store
-          .readEvents(recorder.runId)
+        passed: !runEvents
           .some((e) => e["type"] === 'tool_start' && e["name"] === 'gmail_send'),
         evidence: 'tool-events',
       });

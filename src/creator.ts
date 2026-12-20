@@ -4,10 +4,13 @@
 // skill + manifest（不直接执行模型生成的代码），安装前必验证、必经用户
 // 确认，插件默认最小权限；运行时调用仍走 smart approvals 与工具分档。
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { parseSkillFile } from "./skills.ts";
 import {
-  installPluginAsync, readManifest, type PluginManifest, type InstallResult,
+  readFile as readFileAsync, readdir as readdirAsync, stat as statAsync,
+} from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { parseSkillFile, parseSkillFileAsync } from "./skills.ts";
+import {
+  installPluginAsync, readManifest, readManifestAsync, type PluginManifest, type InstallResult,
 } from "./plugins.ts";
 import { TOOL_SCHEMAS } from "./tools.ts";
 
@@ -18,42 +21,7 @@ export class CreatorError extends Error {
   }
 }
 
-export const CREATOR_SKILL_NAME = "creator-mode";
-
-/**
- * 创造模式技能（内嵌版；与 skills/creator-mode.md 同文，测试锁定一致，
- * 因为安装包不复制 skills/ 目录，技能必须随二进制走）。
- */
-export const CREATOR_SKILL_TEXT = `---
-name: creator-mode
-description: 创造模式：一句话需求对齐 spec、生成插件、验证后经用户确认安装
-when: 用户在创造模式下要做插件，或说“一句话做个XX插件”
-keywords: 创造模式,插件,做个插件,一句话,番茄钟,TODO
----
-
-# 创造模式
-
-用户一句话描述想要的功能，你帮他搓出一个 Nyra 插件：先对齐 spec，再生成，最后验证通过、用户点头才安装。比 Harness 强的地方是安全：不经用户确认不装，插件默认最小权限，装之前把要改什么、要调什么都摆出来。
-
-## 流程
-
-1. **对齐 spec**：把一句话需求写成简短 spec，存到 \`.nyra/creator/<插件名>/spec.md\`，包括：需求原文、目标、包含什么、不包含什么、技能清单、声明的工具与权限、验证方法、假设。不清楚的关键点先问用户，最多问 2 个问题；问不出就按合理默认写进 spec 的“假设”里，不要反复追问。
-2. **生成**：按 spec 把插件文件写到 \`.nyra/creator/<插件名>/staging/\`（plugin.json + skills/*.md，面板放 panel/*.html）。已知的两种模板直接用 CLI 生成，不要手写：
-   - 番茄钟：\`nyra creator "做个番茄钟"\`
-   - TODO 扫描：\`nyra creator "扫描 TODO"\`
-   新需求自己写技能文件：技能就是 Markdown（frontmatter + 做法），只用 Nyra 已有的工具，不要凭空发明新工具。
-3. **验证**：跑 \`nyra creator verify <staging>\`；验证不过就修，修不好就如实告诉用户、不要安装。绝不编造验证结果。
-4. **确认**：把要装什么原样展示给用户：插件名、版本、新增文件、声明的工具与权限、高权限警告（如果有 shell、电脑操作、浏览器操作这类高权限工具，必须单独标出来说明风险）。明确问一句“确认安装吗”，用户没点头绝不装。
-5. **安装**：用户确认后跑 \`nyra creator install <staging>\`；装完告诉用户插件已可用，以及怎么停用（\`nyra plugin disable <名>\`）和卸载（\`nyra plugin uninstall <名>\`）。
-
-## 安全红线
-
-- 绝不安装未经验证的插件；验证失败要给出可读的错误，不静默装坏东西。
-- 插件默认最小权限，只声明它真正要用的工具；权限清单写进 plugin.json 的 tools 和 permissions。
-- 绝不把 shell、电脑操作、浏览器操作写进插件，除非用户明确要求且已说明风险；这类工具进插件时必须在确认环节单独标出。
-- 插件面板（panel/*.html）必须是自包含静态页面：不请求外部资源、不加载外部脚本。
-- 生成失败、验证失败、用户拒绝，三个结果都要如实汇报，不绕过、不重试安装。
-`;
+export { CREATOR_SKILL_NAME, CREATOR_SKILL_TEXT } from "./creatorSkill.ts";
 
 export type BuiltinKind = "pomodoro" | "todo-scan";
 
@@ -397,6 +365,7 @@ function listStagedFiles(stagingDir: string): string[] {
  * 验证 staging 插件（安装前必跑）：清单校验、技能 frontmatter 解析与加载、
  * 声明的工具必须都是已知的 Nyra 工具、高权限工具标出、面板自包含。
  * 验证不过返回 ok=false 与可读错误，绝不安装。
+ * @deprecated 第 102 批登记：async 路径改用 verifyStagedPluginAsync；同步版保留兼容。
  */
 export function verifyStagedPlugin(stagingDir: string): VerifyReport {
   const errors: string[] = [];
@@ -465,6 +434,92 @@ export function verifyStagedPlugin(stagingDir: string): VerifyReport {
   };
 }
 
+async function listStagedFilesAsync(stagingDir: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    try { await statAsync(dir); } catch { return; }
+    for (const f of (await readdirAsync(dir)).sort()) {
+      const full = join(dir, f);
+      if ((await statAsync(full)).isDirectory()) await walk(full, `${prefix}${f}/`);
+      else out.push(`${prefix}${f}`);
+    }
+  };
+  await walk(stagingDir, "");
+  return out;
+}
+
+/** verifyStagedPlugin 的 async 等价（第 102 批）：清单走
+ * readManifestAsync、技能解析走 parseSkillFileAsync、staging/panel
+ * 读盘走 fs/promises；错误/警告收集顺序与文案逐字一致。 */
+export async function verifyStagedPluginAsync(stagingDir: string): Promise<VerifyReport> {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  let manifest: PluginManifest | null = null;
+  let files: string[] = [];
+  try {
+    files = await listStagedFilesAsync(stagingDir);
+  } catch (err: unknown) {
+    errors.push(`无法读取 staging 目录：${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    manifest = await readManifestAsync(stagingDir);
+  } catch (err: unknown) {
+    errors.push(err instanceof Error ? err.message : String(err));
+  }
+  if (manifest) {
+    for (const skill of manifest.skills) {
+      const path = join(stagingDir, "skills", `${skill}.md`);
+      try { await statAsync(path); } catch {
+        errors.push(`清单声明的技能缺文件：skills/${skill}.md`);
+        continue;
+      }
+      try {
+        const parsed = await parseSkillFileAsync(path);
+        if (parsed.name !== skill) errors.push(`技能文件 ${skill}.md 的 name 是 ${parsed.name}，与清单不一致`);
+        if (!parsed.instructions.trim()) errors.push(`技能 ${skill} 没有写做法（instructions 为空）`);
+      } catch (err: unknown) {
+        errors.push(`技能 ${skill} 解析失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const declared = manifest.tools ?? [];
+    for (const tool of declared) {
+      if (!KNOWN_TOOLS.has(tool)) errors.push(`声明的工具 ${tool} 不是 Nyra 已知的工具`);
+    }
+    if (!declared.length) warnings.push("未声明 tools 白名单：默认最小权限，建议写明它要用的工具");
+    if (!(manifest.permissions ?? []).length) warnings.push("未声明 permissions 清单");
+    if (!files.includes("plugin.json")) errors.push("缺少 plugin.json");
+    const panelDir = join(stagingDir, "panel");
+    let panelExists = true;
+    try { await statAsync(panelDir); } catch { panelExists = false; }
+    if (panelExists) {
+      for (const f of (await readdirAsync(panelDir)).sort()) {
+        if (!f.endsWith(".html")) {
+          errors.push(`panel 只允许 .html 文件：${f}`);
+          continue;
+        }
+        const html = await readFileAsync(join(panelDir, f), "utf-8");
+        for (const p of checkPanelSelfContained(html)) errors.push(`面板 ${f}：${p}`);
+      }
+    }
+  }
+  const tools = manifest?.tools ?? [];
+  const permissions = manifest?.permissions ?? [];
+  const highPrivilegeTools = tools.filter((t) => HIGH_PRIVILEGE_TOOLS.has(t));
+  if (highPrivilegeTools.length) {
+    warnings.push(`高权限工具：${highPrivilegeTools.join("、")}（安装确认时须单独说明风险）`);
+  }
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    manifest,
+    files,
+    tools,
+    permissions,
+    highPrivilegeTools,
+  };
+}
+
 /** 安装前展示给用户看的变更说明：装什么、改什么、调什么。 */
 export function describePlannedChanges(report: VerifyReport): string {
   const m = report.manifest;
@@ -484,8 +539,8 @@ export function describePlannedChanges(report: VerifyReport): string {
 }
 
 /** 安装前验证（同步/async 共用）：验证不过直接抛错、不装。 */
-function verifyStagedOrThrow(stagingDir: string): VerifyReport {
-  const report = verifyStagedPlugin(stagingDir);
+async function verifyStagedOrThrowAsync(stagingDir: string): Promise<VerifyReport> {
+  const report = await verifyStagedPluginAsync(stagingDir);
   if (!report.ok) {
     throw new CreatorError(`插件验证未通过，拒绝安装：\n${report.errors.map((e) => `- ${e}`).join("\n")}`);
   }
@@ -500,7 +555,7 @@ export async function installStagedPluginAsync(
   home: string,
   stagingDir: string,
 ): Promise<{ install: InstallResult; report: VerifyReport }> {
-  const report = verifyStagedOrThrow(stagingDir);
+  const report = await verifyStagedOrThrowAsync(stagingDir);
   const install = await installPluginAsync(home, stagingDir);
   return { install, report };
 }
@@ -538,7 +593,7 @@ export async function runCreator(request: string, opts: CreatorRunOptions): Prom
   } else if (opts.generate) {
     await opts.generate(spec, stagingDir);
   }
-  const report = verifyStagedPlugin(stagingDir);
+  const report = await verifyStagedPluginAsync(stagingDir);
   if (!report.ok) {
     throw new CreatorError(
       `插件生成完了，但验证未通过，没有安装：\n${report.errors.map((e) => `- ${e}`).join("\n")}`,

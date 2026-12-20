@@ -234,6 +234,13 @@ export function runRecordedReplay(
   };
 }
 
+/** 审计行组装核（第 96 批抽出，sync/async 共用）。 */
+function evalReplayEventLines(type: string, fields: Record<string, unknown>): string[] {
+  const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
+  for (const [k, v] of Object.entries(fields)) lines.push(`${k}：${String(v)}`);
+  return lines;
+}
+
 /** 审计记账（只记任务 id 与数字，不记答案原文、不记绝对路径）。 */
 export function recordEvalReplayEvent(
   home: string,
@@ -241,12 +248,27 @@ export function recordEvalReplayEvent(
   fields: Record<string, unknown>,
 ): void {
   try {
-    const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
-    for (const [k, v] of Object.entries(fields)) lines.push(`${k}：${String(v)}`);
     new EvidenceStore(join(resolveNyraHome(home), "evidence"), "eval").save(
       "eval",
       `eval://${new Date().toISOString().slice(0, 10)}`,
-      lines.join("\n"),
+      evalReplayEventLines(type, fields).join("\n"),
+    );
+  } catch {
+    /* 审计写盘失败不拦回放 */
+  }
+}
+
+/** recordEvalReplayEvent 的 async 等价（第 96 批）：证据走 createAsync+saveAsync，失败不拦口径一致。 */
+export async function recordEvalReplayEventAsync(
+  home: string,
+  type: string,
+  fields: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await (await EvidenceStore.createAsync(join(resolveNyraHome(home), "evidence"), "eval")).saveAsync(
+      "eval",
+      `eval://${new Date().toISOString().slice(0, 10)}`,
+      evalReplayEventLines(type, fields).join("\n"),
     );
   } catch {
     /* 审计写盘失败不拦回放 */

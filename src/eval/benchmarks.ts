@@ -18,7 +18,6 @@
 //   不做：外部基准集的自动下载与转换（须人工先转成 nyra-benchmark-v1
 //   再导入）；联网拉取任何数据集。
 import {
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -27,6 +26,7 @@ import {
   statSync,
   unlinkSync,
 } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "../corruptBackup.ts";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveHome } from "../config.ts";
@@ -234,29 +234,30 @@ function benchmarkPath(home: string, name: string): string {
   return join(benchmarksDir(home), `${name}.json`);
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
 function readBenchmarkFile(path: string, backup = true): BenchmarkSet {
   if (lstatSync(path).isSymbolicLink()) throw new BenchmarkError("基准集文件不能是符号链接");
   let parsed: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    if (backup) backupCorrupt(path);
+    if (backup) backupCorrupt(path, fp);
     throw new BenchmarkError(`基准集文件损坏${backup ? "，已备份" : ""}：${path}`);
   }
   try {
     return validateBenchmarkSet(parsed);
   } catch (e) {
     if (e instanceof BenchmarkError) {
-      if (backup) backupCorrupt(path);
+      if (backup) backupCorrupt(path, fp);
       throw new BenchmarkError(`基准集文件格式无效${backup ? "，已备份" : ""}：${e.message}`);
     }
     throw e;

@@ -21,7 +21,7 @@ import { dirname, join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { EvidenceStore } from "./evidence.ts";
-import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 
 /** 习惯识别往回看几天。 */
 export const HABIT_WINDOW_DAYS = 14;
@@ -116,19 +116,34 @@ async function atomicWrite0600Async(path: string, data: string): Promise<void> {
     await fh.close();
   }
   try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
-  scheduleCoalescedFsync(path);
+  void scheduleCoalescedFsyncAsync(path);
+}
+
+function dreamHabitEventLines(type: string, fields: Record<string, unknown>): string[] {
+  const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
+  }
+  return lines;
 }
 
 function recordDreamHabitEvent(home: string, type: string, fields: Record<string, unknown>): void {
   try {
-    const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
-    for (const [k, v] of Object.entries(fields)) {
-      if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
-    }
     new EvidenceStore(join(resolveNyraHome(home), "evidence"), "dream").save(
       "dream",
       `dream://${new Date().toISOString().slice(0, 10)}`,
-      lines.join("\n"),
+      dreamHabitEventLines(type, fields).join("\n"),
+    );
+  } catch { /* 审计写盘失败不拦操作 */ }
+}
+
+/** recordDreamHabitEvent 的 async 等价（第 95 批）：证据走 saveAsync。 */
+async function recordDreamHabitEventAsync(home: string, type: string, fields: Record<string, unknown>): Promise<void> {
+  try {
+    await (await EvidenceStore.createAsync(join(resolveNyraHome(home), "evidence"), "dream")).saveAsync(
+      "dream",
+      `dream://${new Date().toISOString().slice(0, 10)}`,
+      dreamHabitEventLines(type, fields).join("\n"),
     );
   } catch { /* 审计写盘失败不拦操作 */ }
 }
@@ -384,14 +399,11 @@ async function writeDreamTodosAsync(home: string, todos: DreamTodo[]): Promise<v
   await atomicWrite0600Async(todosPath(home), JSON.stringify(todos, null, 2) + "\n");
 }
 
-export function addDreamTodo(home: string, input: {
-  text: string;
-  dueAt: number;
-  sourceApp?: string | null;
-}): DreamTodo {
+/** 待办拼装核（第 97 批抽出，sync/async 共用）：空内容拒绝文案逐字一致。 */
+function buildDreamTodo(input: { text: string; dueAt: number; sourceApp?: string | null }): DreamTodo {
   const text = input.text.trim();
   if (!text) throw new Error("待办内容不能为空");
-  const todo: DreamTodo = {
+  return {
     id: randomUUID(),
     text,
     dueAt: new Date(input.dueAt).toISOString(),
@@ -400,6 +412,15 @@ export function addDreamTodo(home: string, input: {
     createdAt: new Date().toISOString(),
     remindedAt: null,
   };
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 addDreamTodoAsync；同步版保留兼容。 */
+export function addDreamTodo(home: string, input: {
+  text: string;
+  dueAt: number;
+  sourceApp?: string | null;
+}): DreamTodo {
+  const todo = buildDreamTodo(input);
   const todos = listDreamTodos(home);
   todos.push(todo);
   writeDreamTodos(home, todos);
@@ -410,6 +431,7 @@ export function addDreamTodo(home: string, input: {
   return todo;
 }
 
+/** @deprecated 第 97 批登记：async 路径改用 completeDreamTodoAsync；同步版保留兼容。 */
 export function completeDreamTodo(home: string, id: string): DreamTodo | null {
   const todos = listDreamTodos(home);
   const t = todos.find((x) => x.id === id || x.id.startsWith(id));
@@ -417,6 +439,41 @@ export function completeDreamTodo(home: string, id: string): DreamTodo | null {
   t.status = "done";
   writeDreamTodos(home, todos);
   recordDreamHabitEvent(home, "dream_todo_done", { todo_id: t.id.slice(0, 8) });
+  return t;
+}
+
+/**
+ * addDreamTodo 的 async 等价（第 97 批）：拼装核/账本读写/证据事件
+ * 口径与同步版逐字一致，IO 走已有 Async 面（list/write/record 事件）。
+ * 同步版保留兼容。
+ */
+export async function addDreamTodoAsync(home: string, input: {
+  text: string;
+  dueAt: number;
+  sourceApp?: string | null;
+}): Promise<DreamTodo> {
+  const todo = buildDreamTodo(input);
+  const todos = await listDreamTodosAsync(home);
+  todos.push(todo);
+  await writeDreamTodosAsync(home, todos);
+  await recordDreamHabitEventAsync(home, "dream_todo_added", {
+    todo_id: todo.id.slice(0, 8),
+    source_app: todo.sourceApp ?? "",
+  });
+  return todo;
+}
+
+/**
+ * completeDreamTodo 的 async 等价（第 97 批）：id 前缀匹配/已办回
+ * null/事件口径与同步版逐字一致。同步版保留兼容。
+ */
+export async function completeDreamTodoAsync(home: string, id: string): Promise<DreamTodo | null> {
+  const todos = await listDreamTodosAsync(home);
+  const t = todos.find((x) => x.id === id || x.id.startsWith(id));
+  if (!t || t.status === "done") return null;
+  t.status = "done";
+  await writeDreamTodosAsync(home, todos);
+  await recordDreamHabitEventAsync(home, "dream_todo_done", { todo_id: t.id.slice(0, 8) });
   return t;
 }
 
@@ -461,7 +518,7 @@ export async function remindDueTodosAsync(home: string, now = Date.now()): Promi
   for (const t of due) {
     t.status = "reminded";
     t.remindedAt = new Date(now).toISOString();
-    recordDreamHabitEvent(home, "dream_todo_due", {
+    await recordDreamHabitEventAsync(home, "dream_todo_due", {
       todo_id: t.id.slice(0, 8),
       source_app: t.sourceApp ?? "",
     });

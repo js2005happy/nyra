@@ -1,10 +1,6 @@
-// src/groupBotMode.ts — Bot Mode 开关（Hermes 缺口 7，Cue B 批）。
-//
-// Hermes 的开关在“能力 → 插件 → 机器人”里，默认开启；Nyra 对应的是群聊
-// 会话的启用/停用配置：CLI（nyra group bot-mode）与手机端（设置页开关）
-// 共用这一个文件。默认开（与 Hermes 一致）；关了群聊会话不跑 Bot 轮次
-// （runSessionRound 与 GroupStore.send 入口都拦），已建的会话与房间保留。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+//src/groupBotMode.ts — Bot Mode 开关（Hermes 缺口 7，Cue B 批）。Hermes 的开关在“能力 → 插件 → 机器人”里，默认开启；Nyra 对应的是群聊会话的启用/停用配置：CLI（nyra group bot-mode）与手机端（设置页开关）共用这一个文件。默认开（与 Hermes 一致）；关了群聊会话不跑 Bot 轮次（runSessionRound 与 GroupStore.send 入口都拦），已建的会话与房间保留。
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
@@ -73,10 +69,10 @@ function parseBotMode(rawText: string): BotModeState | null {
 }
 
 /** 损坏时复制固定名备份（覆盖复制，原文件保留）；备份失败不掩盖损坏本身。 */
-function backupCorruptBotMode(path: string): string {
+function backupCorruptBotMode(path: string, fp: string): string {
   const backup = `${path}.corrupt`;
   try {
-    copyFileSync(path, backup);
+    copyCorruptIfUnchangedSync(path, backup, fp);
   } catch { /* 备份写不进去也不改变回关结论 */ }
   return backup;
 }
@@ -91,13 +87,14 @@ function backupCorruptBotMode(path: string): string {
 export function loadBotMode(home: string): BotModeState {
   const path = botModePath(home);
   let rawText: string;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     rawText = readFileSync(path, "utf-8");
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
       return { version: 1, enabled: true, updatedAt: nowIso() };
     }
-    const backup = backupCorruptBotMode(path);
+    const backup = backupCorruptBotMode(path, fp);
     process.stderr.write(
       `Bot Mode 配置读不出来（${path}：${err instanceof Error ? err.message : String(err)}；已复制备份到 ${backup}，原文件保留），` +
       "按已关闭处理：群聊不跑 Bot 轮次。修好或删掉该文件，或跑 nyra group bot-mode on 重新打开。\n",
@@ -106,7 +103,7 @@ export function loadBotMode(home: string): BotModeState {
   }
   const parsed = parseBotMode(rawText);
   if (parsed) return parsed;
-  const backup = backupCorruptBotMode(path);
+  const backup = backupCorruptBotMode(path, fp);
   process.stderr.write(
     `Bot Mode 配置已损坏（${path}；已复制备份到 ${backup}，原文件保留），` +
     "按已关闭处理：群聊不跑 Bot 轮次。修好或删掉该文件，或跑 nyra group bot-mode on 重新打开。\n",
@@ -126,12 +123,13 @@ export function setBotMode(home: string, enabled: boolean): BotModeState {
   const path = botModePath(home);
   if (existsSync(path) && !lstatSync(path).isSymbolicLink()) {
     let corrupt = false;
+    const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
     try {
       corrupt = parseBotMode(readFileSync(path, "utf-8")) === null;
     } catch (err: unknown) {
       corrupt = (err as NodeJS.ErrnoException)?.code !== "ENOENT";
     }
-    if (corrupt) backupCorruptBotMode(path);
+    if (corrupt) backupCorruptBotMode(path, fp);
   }
   const state: BotModeState = { version: 1, enabled, updatedAt: nowIso() };
   saveJsonAtomic(home, BOT_MODE_FILE, state);

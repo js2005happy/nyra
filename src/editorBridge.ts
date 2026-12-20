@@ -428,7 +428,7 @@ export async function recordEditorEvent(
     const { EvidenceStore } = await import("./evidence.ts");
     const fieldText = fields && Object.keys(fields).length
       ? `\n字段：${JSON.stringify(fields)}` : "";
-    const path = new EvidenceStore(join(home, "evidence"), "editor").save(
+    const path = await (await EvidenceStore.createAsync(join(home, "evidence"), "editor")).saveAsync(
       type, `editor://${type}`, citationText + fieldText, null,
     );
     return { channel: "evidence", path };

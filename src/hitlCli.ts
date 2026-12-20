@@ -60,8 +60,11 @@ async function resolveActor(home: string): Promise<Actor> {
   return { identity, isOwner, isAdmitted: admitted };
 }
 
-/** 流转记运行事件：会话的运行目录在就写事件链，否则落证据文件；记账失败绝不破坏 CLI。 */
-function recordHitlEvent(home: string, sessionId: string, type: string, fields: Record<string, unknown>): void {
+/**
+ * 流转记运行事件：会话的运行目录在就写事件链，否则落证据文件；记账失败绝不破坏 CLI。
+ * @deprecated 第 97 批登记：async 路径改用 recordHitlEventAsync；同步版保留兼容，生产 async 链已走 async 版。
+ */
+export function recordHitlEvent(home: string, sessionId: string, type: string, fields: Record<string, unknown>): void {
   const nyraHome = process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   const h = home || nyraHome;
   for (const sub of ["runs", "tasks"]) {
@@ -74,6 +77,27 @@ function recordHitlEvent(home: string, sessionId: string, type: string, fields: 
   }
   try {
     new EvidenceStore(join(h, "evidence"), "hitl").save(
+      type,
+      `hitl://${String(fields["handoff"] ?? "unknown")}`,
+      `${type}：单 ${String(fields["handoff"] ?? "未知")}，会话 ${sessionId}，操作人 ${String(fields["by"] ?? "未知")}`,
+    );
+  } catch { /* 记账失败不破坏 CLI */ }
+}
+
+/** recordHitlEvent 的 async 等价（第 96 批）：events 走 appendEventAsync、证据走 createAsync+saveAsync，落点/回落/失败不拦口径一致。 */
+export async function recordHitlEventAsync(home: string, sessionId: string, type: string, fields: Record<string, unknown>): Promise<void> {
+  const nyraHome = process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
+  const h = home || nyraHome;
+  for (const sub of ["runs", "tasks"]) {
+    const base = join(h, sub);
+    if (!existsSync(join(base, sessionId))) continue;
+    try {
+      await new RunStore(base).appendEventAsync(sessionId, type, fields);
+      return;
+    } catch { /* 该 store 写失败就试下一个 */ }
+  }
+  try {
+    await (await EvidenceStore.createAsync(join(h, "evidence"), "hitl")).saveAsync(
       type,
       `hitl://${String(fields["handoff"] ?? "unknown")}`,
       `${type}：单 ${String(fields["handoff"] ?? "未知")}，会话 ${sessionId}，操作人 ${String(fields["by"] ?? "未知")}`,
@@ -161,7 +185,7 @@ export async function handleHitl(argv: string[], home: string): Promise<number> 
     const actor = await resolveActor(home);
     try {
       const h = startHandoff(home, { sessionId, by: actor.identity, reason, assignee });
-      recordHitlEvent(home, sessionId, "hitl_started", { handoff: h.id, session: sessionId, by: actor.identity });
+      await recordHitlEventAsync(home, sessionId, "hitl_started", { handoff: h.id, session: sessionId, by: actor.identity });
       process.stdout.write(`已转人工：单 ${h.id}，会话 ${sessionId} 待接手，bot 暂不自动回。\n`);
       return 0;
     } catch (err) {
@@ -186,18 +210,18 @@ export async function handleHitl(argv: string[], home: string): Promise<number> 
           return 1;
         }
         const h = takeoverHandoff(home, id, actor.identity, actor.isOwner);
-        recordHitlEvent(home, h.sessionId, "hitl_takeover", { handoff: h.id, session: h.sessionId, by: actor.identity });
+        await recordHitlEventAsync(home, h.sessionId, "hitl_takeover", { handoff: h.id, session: h.sessionId, by: actor.identity });
         process.stdout.write(`已接手：单 ${h.id}，会话 ${h.sessionId} 现在由真人 ${actor.identity} 回复，bot 仍不自动回。\n`);
         return 0;
       }
       if (cmd === "handback") {
         const h = handbackHandoff(home, id, actor.identity, actor.isOwner);
-        recordHitlEvent(home, h.sessionId, "hitl_handback", { handoff: h.id, session: h.sessionId, by: actor.identity });
+        await recordHitlEventAsync(home, h.sessionId, "hitl_handback", { handoff: h.id, session: h.sessionId, by: actor.identity });
         process.stdout.write(`已接回 bot：单 ${h.id}，会话 ${h.sessionId} 恢复 bot 自动回复。\n`);
         return 0;
       }
       const h = cancelHandoff(home, id, actor.identity, actor.isOwner);
-      recordHitlEvent(home, h.sessionId, "hitl_cancelled", { handoff: h.id, session: h.sessionId, by: actor.identity });
+      await recordHitlEventAsync(home, h.sessionId, "hitl_cancelled", { handoff: h.id, session: h.sessionId, by: actor.identity });
       process.stdout.write(`已取消：单 ${h.id}，会话 ${h.sessionId} 恢复 bot 自动回复。\n`);
       return 0;
     } catch (err) {

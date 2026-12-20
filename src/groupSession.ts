@@ -48,8 +48,8 @@ import {
 import { applyInterventions, newBusMessageId } from "./interventions.ts";
 import { loadSession, resolveNyraHome } from "./memory.ts";
 import { formatModelSwitchNotice } from "./modelSwitch.ts";
-import { canonicalSkillDirs, loadSkills, type Skill } from "./skills.ts";
-import { pluginSkillDirs } from "./plugins.ts";
+import { canonicalSkillDirs, loadSkills, loadSkillsAsync, type Skill } from "./skills.ts";
+import { pluginSkillDirs, pluginSkillDirsAsync } from "./plugins.ts";
 import {
   fetchAgentCard,
   findFriend,
@@ -1002,11 +1002,18 @@ export function memberToolAllowlist(member: GroupSessionMember, skills: Skill[])
   return [...allowed].sort();
 }
 
+/** 白名单读盘失败 fail-closed 核（sync/async 共用文案）。 */
+function memberAllowlistFailClosed(member: GroupSessionMember, err: unknown): string[] {
+  console.error(`成员 ${member.id} 的技能白名单读取失败，已按无工具处理（fail-closed）：${err instanceof Error ? err.message : String(err)}`);
+  return [];
+}
+
 /**
  * 按该成员的技能从本地技能目录里算白名单。
  * 第 43 批：读盘失败时，配了技能的成员按无工具处理（返回空数组，
  * 下游归一成哨兵），不再回 null 不限；没配技能的成员本就不受限，
  * 不读盘、直接 null，读失败也不误伤。
+ * @deprecated 第 99 批登记：async 路径改用 loadMemberToolAllowlistAsync；同步版保留兼容。
  */
 export function loadMemberToolAllowlist(member: GroupSessionMember, home: string, workdir: string): string[] | null {
   const names = (member.skills ?? []).map((s) => s.trim()).filter(Boolean);
@@ -1015,8 +1022,24 @@ export function loadMemberToolAllowlist(member: GroupSessionMember, home: string
     const skills = loadSkills(canonicalSkillDirs(workdir, home, pluginSkillDirs(home)));
     return memberToolAllowlist(member, skills);
   } catch (err: unknown) {
-    console.error(`成员 ${member.id} 的技能白名单读取失败，已按无工具处理（fail-closed）：${err instanceof Error ? err.message : String(err)}`);
-    return [];
+    return memberAllowlistFailClosed(member, err);
+  }
+}
+
+/**
+ * loadMemberToolAllowlist 的 async 等价（第 99 批）：没配技能不读盘
+ * 直接 null、插件技能目录与技能加载切 Async 双生（插件目录先于
+ * 技能加载，顺序不变）、读盘失败 fail-closed 文案逐字一致。
+ * 同步版保留兼容。
+ */
+export async function loadMemberToolAllowlistAsync(member: GroupSessionMember, home: string, workdir: string): Promise<string[] | null> {
+  const names = (member.skills ?? []).map((s) => s.trim()).filter(Boolean);
+  if (!names.length) return null;
+  try {
+    const skills = await loadSkillsAsync(canonicalSkillDirs(workdir, home, await pluginSkillDirsAsync(home)));
+    return memberToolAllowlist(member, skills);
+  } catch (err: unknown) {
+    return memberAllowlistFailClosed(member, err);
   }
 }
 
@@ -1158,7 +1181,7 @@ async function runInvitedBotTurn(
       } catch {
         previous = [];
       }
-      const agent = new Agent(provider, {
+      const agent = await Agent.createAsync(provider, {
         workdir,
         mode: bot.mode,
         maxTurns: MAX_BOT_TURNS,
@@ -1299,12 +1322,12 @@ export async function runSessionRound(
   const excluded = new Set<string>();
   // 成员技能 → 工具白名单：每 Bot 一轮里只算一次（技能目录读盘不便宜）。
   const allowlistCache = new Map<string, string[] | null>();
-  const allowlistFor = (member: GroupSessionMember): string[] | null => {
+  const allowlistFor = async (member: GroupSessionMember): Promise<string[] | null> => {
     if (allowlistCache.has(member.id)) return allowlistCache.get(member.id) ?? null;
     const workdir = member.invited
       ? join(h, GROUP_SESSIONS_DIR, session.roomId, "bots", member.id, "workspace")
       : join(store.root, session.roomId, "bots", member.id, "workspace");
-    const list = loadMemberToolAllowlist(member, h, workdir);
+    const list = await loadMemberToolAllowlistAsync(member, h, workdir);
     allowlistCache.set(member.id, list);
     return list;
   };
@@ -1369,7 +1392,7 @@ export async function runSessionRound(
     }
     // 跑一轮：房间成员走 store.runOneBot；名片邀请成员走会话内跑法。
     const member = session.members.find((m) => m.id === botId);
-    const allowedTools = member ? allowlistFor(member) : null;
+    const allowedTools = member ? await allowlistFor(member) : null;
     let entry: RoomMessage;
     try {
       const currentRoom = await store.getAsync(session.roomId);

@@ -20,22 +20,22 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfigAsync, resolveProvider } from "./config.ts";
-import { listSessions, loadSession, resolveNyraHome } from "./memory.ts";
-import { buildSessionOriginMap, resolveSessionOrigin } from "./taskOrigin.ts";
+import { listSessionsAsync, loadSessionAsync, resolveNyraHome, type SessionMeta } from "./memory.ts";
+import { buildSessionOriginMapAsync, resolveSessionOrigin } from "./taskOrigin.ts";
 import {
-  addProposalDrafts,
-  extractMemoryProposals,
-  listMemoryProposals,
+  addProposalDraftsAsync,
+  extractMemoryProposalsAsync,
+  listMemoryProposalsAsync,
   normalizeProposalContent,
-  rejectMemoryProposal,
+  rejectMemoryProposalAsync,
 } from "./memoryProposals.ts";
 import {
-  expireStaleFacts, runModelExtraction, semanticFactsConfig, listSemanticFacts, normalizeFactContent,
+  expireStaleFactsAsync, runModelExtraction, semanticFactsConfig, listSemanticFactsAsync, normalizeFactContent,
   type SemanticModelRunner,
 } from "./semanticFacts.ts";
 import {
-  listMemoryGateEntries,
-  updateMemoryEntry,
+  listMemoryGateEntriesAsync,
+  updateMemoryEntryAsync,
 } from "./memoryGate.ts";
 import { EvidenceStore } from "./evidence.ts";
 import { Provider } from "./providers.ts";
@@ -128,7 +128,9 @@ export function dreamRunsPath(home: string): string {
   return join(resolveNyraHome(home), DREAM_RUNS_FILE);
 }
 
-/** 读上次做梦的状态；没有或损坏回空状态（损坏不抛错，等下次运行覆盖）。 */
+/** 读上次做梦的状态；没有或损坏回空状态（损坏不抛错，等下次运行覆盖）。
+ * @deprecated 第 96 批登记：async 路径改用 readDreamStateAsync；同步版保留兼容
+ * （briefing 同步小结段仍在用）。 */
 export function readDreamState(home: string): DreamState | null {
   const path = dreamStatePath(home);
   try {
@@ -228,14 +230,14 @@ export function isDreamDue(cfg: DreamConfig, state: DreamState | null, now = new
   return last.toDateString() !== now.toDateString();
 }
 
-/** 记一条 dream 运行事件：没有运行上下文时走证据文件（与责任事件同款口径）。 */
-function recordDreamEvent(home: string, type: string, fields: Record<string, unknown>): void {
+/** 记一条 dream 运行事件：没有运行上下文时走证据文件（与责任事件同款口径；第 95 批切 saveAsync）。 */
+async function recordDreamEventAsync(home: string, type: string, fields: Record<string, unknown>): Promise<void> {
   try {
     const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
     for (const [k, v] of Object.entries(fields)) {
       if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
     }
-    new EvidenceStore(join(resolveNyraHome(home), "evidence"), "dream").save(
+    await (await EvidenceStore.createAsync(join(resolveNyraHome(home), "evidence"), "dream")).saveAsync(
       "dream",
       `dream://${new Date().toISOString().slice(0, 10)}`,
       lines.join("\n"),
@@ -332,7 +334,7 @@ export async function runDreamMetabolism(
   const knownFactNorms = new Set<string>();
   if (sfc.enabled) {
     try {
-      for (const f of listSemanticFacts(home, { includeSuperseded: true, includeExpired: true })) {
+      for (const f of await listSemanticFactsAsync(home, { includeSuperseded: true, includeExpired: true })) {
         knownFactNorms.add(normalizeFactContent(f.content));
       }
     } catch { /* 读事实库失败只影响去重 */ }
@@ -351,14 +353,14 @@ export async function runDreamMetabolism(
   const sinceMs = state?.last_run_at
     ? Math.max(new Date(state.last_run_at).getTime(), now.getTime() - DREAM_SCAN_BACK_DAYS * 24 * 60 * 60 * 1000)
     : now.getTime() - 24 * 60 * 60 * 1000;
-  let sessions: ReturnType<typeof listSessions> = [];
+  let sessions: SessionMeta[] = [];
   try {
-    sessions = listSessions(home);
+    sessions = await listSessionsAsync(home);
   } catch {
     sessions = [];
   }
   // 会话来源表整夜只建一次（扫 tasks/runs 运行记录对任务来源账本）。
-  const sessionOrigins = buildSessionOriginMap(home);
+  const sessionOrigins = await buildSessionOriginMapAsync(home);
   for (const meta of sessions) {
     if (meta.id.startsWith("a2a-")) continue;
     let mtime = 0;
@@ -371,13 +373,13 @@ export async function runDreamMetabolism(
     counts.sessions_scanned += 1;
     let messages: Record<string, unknown>[] | undefined;
     try {
-      messages = loadSession(meta.id, home) ?? undefined;
+      messages = (await loadSessionAsync(meta.id, home)) ?? undefined;
     } catch {
       messages = undefined;
     }
     const origin = resolveSessionOrigin(home, meta.id, messages, sessionOrigins);
     try {
-      const extracted = extractMemoryProposals(home, meta.id, messages, { origin });
+      const extracted = await extractMemoryProposalsAsync(home, meta.id, messages, { origin });
       counts.proposals_added += extracted.added;
     } catch {
       // 单个会话提炼失败不破坏整夜做梦。
@@ -392,7 +394,7 @@ export async function runDreamMetabolism(
         });
         if (fr.spentUsd !== null) factsSpentUsd = (factsSpentUsd ?? 0) + fr.spentUsd;
         if (fr.drafts.length) {
-          const queued = addProposalDrafts(home, meta.id, fr.drafts, {
+          const queued = await addProposalDraftsAsync(home, meta.id, fr.drafts, {
             now,
             origin,
             isKnown: (norm) => knownFactNorms.has(norm),
@@ -407,7 +409,7 @@ export async function runDreamMetabolism(
 
   // 2a. 剪枝重复：同一规范化正文的已确认条目只留最新一条。
   try {
-    const entries = listMemoryGateEntries(home, { includeDeleted: false })
+    const entries = (await listMemoryGateEntriesAsync(home, { includeDeleted: false }))
       .filter((e) => e.status === "confirmed");
     const byContent = new Map<string, typeof entries>();
     for (const e of entries) {
@@ -421,7 +423,7 @@ export async function runDreamMetabolism(
       const sorted = [...group].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
       for (const old of sorted.slice(1)) {
         try {
-          updateMemoryEntry(home, old.id, { status: "deleted", evidenceQuotes: old.evidenceQuotes }, null, { actor: "dream", checkVerbatim: false });
+          await updateMemoryEntryAsync(home, old.id, { status: "deleted", evidenceQuotes: old.evidenceQuotes }, null, { actor: "dream", checkVerbatim: false });
           prunedIds.push(old.id);
           counts.duplicates_pruned += 1;
         } catch {
@@ -435,12 +437,12 @@ export async function runDreamMetabolism(
 
   // 2b. 剪枝过期：超过 pruneStaleDays 未决的候选清掉（记拒绝账本，原因码 dream-pruned-stale）。
   try {
-    const proposals = listMemoryProposals(home);
+    const proposals = await listMemoryProposalsAsync(home);
     const staleBefore = now.getTime() - cfg.pruneStaleDays * 24 * 60 * 60 * 1000;
     for (const p of proposals) {
       if (p.status !== "pending") continue;
       if (new Date(p.createdAt).getTime() >= staleBefore) continue;
-      const res = rejectMemoryProposal(home, p.id, "dream-pruned-stale", { now, ledgerReason: "dream-pruned-stale" });
+      const res = await rejectMemoryProposalAsync(home, p.id, "dream-pruned-stale", { now, ledgerReason: "dream-pruned-stale" });
       if (res.ok) {
         staleIds.push(p.id);
         counts.stale_rejected += 1;
@@ -452,7 +454,7 @@ export async function runDreamMetabolism(
 
   // 2c. 矛盾只上报：同主题不同正文的已确认条目，列主题请用户定，不自动删。
   try {
-    const entries = listMemoryGateEntries(home, { includeDeleted: false })
+    const entries = (await listMemoryGateEntriesAsync(home, { includeDeleted: false }))
       .filter((e) => e.status === "confirmed");
     const bySubject = new Map<string, Set<string>>();
     for (const e of entries) {
@@ -473,13 +475,13 @@ export async function runDreamMetabolism(
   try {
     // 2d. 事实过期扫：validUntil 已过的生效中事实标 expired（只标过期，不删除）。
   try {
-    const { expired } = expireStaleFacts(home, now);
+    const { expired } = await expireStaleFactsAsync(home, now);
     counts.facts_expired = expired.length;
   } catch {
     counts.facts_expired = 0;
   }
 
-  counts.pending_total = listMemoryProposals(home).filter((p) => p.status === "pending").length;
+  counts.pending_total = (await listMemoryProposalsAsync(home)).filter((p) => p.status === "pending").length;
   } catch {
     counts.pending_total = 0;
   }
@@ -495,7 +497,7 @@ export async function runDreamMetabolism(
     await saveSuggestionCardsAsync(home, cards);
     const dueTodos = await remindDueTodosAsync(home, now.getTime());
     if (habits.length > 0 || cards.length > 0) {
-      recordDreamEvent(home, "dream_habits_found", { habits: habits.length, cards: cards.length });
+      await recordDreamEventAsync(home, "dream_habits_found", { habits: habits.length, cards: cards.length });
     }
     for (const h of habits.slice(0, 3)) {
       const hh = String(h.hourBucket).padStart(2, "0");
@@ -540,7 +542,7 @@ export async function runDreamMetabolism(
             const est = estimateCost(snap, pricing, null);
             if (est.status === "priced" && est.spentUsd !== null) {
               spentUsd = est.spentUsd;
-              new UsageLedger(home).recordDelta(snap, null, est.spentUsd, null, provider.model ?? null, now);
+              await new UsageLedger(home).recordDeltaAsync(snap, null, est.spentUsd, null, provider.model ?? null, now);
             }
           } catch { /* 记账失败不破坏小结 */ }
         } else {
@@ -591,7 +593,7 @@ export async function runDreamMetabolism(
     spent_usd: spentUsd,
     facts_spent_usd: factsSpentUsd,
   });
-  recordDreamEvent(home, "dream_run", {
+  await recordDreamEventAsync(home, "dream_run", {
     sessions_scanned: counts.sessions_scanned,
     proposals_added: counts.proposals_added,
     duplicates_pruned: counts.duplicates_pruned,

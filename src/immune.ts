@@ -22,7 +22,8 @@ import {
   type MemoryGateSecretKind,
 } from "./memoryGate.ts";
 import { parseSkillFile } from "./skills.ts";
-import { loadDraftLedger } from "./skillDrafts.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
+import { loadDraftLedger, loadDraftLedgerAsync } from "./skillDrafts.ts";
 
 export const IMMUNE_REPORT_FILE = "immune-report.json";
 export const QUARANTINE_DIR = "quarantine";
@@ -132,17 +133,36 @@ function writeJson0600Atomic(path: string, value: unknown): boolean {
   }
 }
 
-/** 记一条免疫事件：没有运行上下文时走证据文件（与责任事件同款口径）。 */
+/** 免疫事件审计行组装核（第 97 批抽出，sync/async 共用）：字段截断口径一致。 */
+function immuneEventLines(type: string, fields: Record<string, unknown>): string[] {
+  const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
+  }
+  return lines;
+}
+
+/**
+ * 记一条免疫事件：没有运行上下文时走证据文件（与责任事件同款口径）。
+ * @deprecated 第 97 批登记：async 路径改用 recordImmuneEventAsync；同步版保留兼容。
+ */
 function recordImmuneEvent(home: string, type: string, fields: Record<string, unknown>): void {
   try {
-    const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
-    for (const [k, v] of Object.entries(fields)) {
-      if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
-    }
     new EvidenceStore(join(resolveNyraHome(home), "evidence"), "immune").save(
       "immune",
       `immune://${new Date().toISOString().slice(0, 10)}`,
-      lines.join("\n"),
+      immuneEventLines(type, fields).join("\n"),
+    );
+  } catch { /* 审计写盘失败不拦体检 */ }
+}
+
+/** recordImmuneEvent 的 async 等价（第 97 批）：证据走 createAsync+saveAsync，失败不拦口径一致。 */
+async function recordImmuneEventAsync(home: string, type: string, fields: Record<string, unknown>): Promise<void> {
+  try {
+    await (await EvidenceStore.createAsync(join(resolveNyraHome(home), "evidence"), "immune")).saveAsync(
+      "immune",
+      `immune://${new Date().toISOString().slice(0, 10)}`,
+      immuneEventLines(type, fields).join("\n"),
     );
   } catch { /* 审计写盘失败不拦体检 */ }
 }
@@ -180,12 +200,13 @@ function parseJsonlFile(home: string, file: string): { ok: boolean; badLine?: nu
 }
 
 /** 把一个坏账本移进隔离区（不删除），回隔离区里的相对名；移失败回 null。 */
-function quarantineFile(home: string, file: string, now: Date): string | null {
+function quarantineFile(home: string, file: string, now: Date, fp: string): string | null {
   try {
     const dir = ensureQuarantineDir(home);
     const src = join(resolveNyraHome(home), file);
     const destName = `${file.replace(/[/\\]/g, "_")}.corrupt-${timestampSuffix(now)}`;
-    renameSync(src, join(dir, destName));
+    // 111：诊断读前指纹复检，读后被换版（好版）不误抢隔离。
+    if (!renameCorruptIfUnchangedSync(src, join(dir, destName), fp)) return null;
     return `${QUARANTINE_DIR}/${destName}`;
   } catch {
     return null;
@@ -212,8 +233,21 @@ function quarantineMemoryEntry(home: string, entry: ReturnType<typeof listMemory
 /**
  * 跑一次免疫体检。全部是同步的文件检查，不调模型、不联网。
  * 检查失败只记报告 + 隔离，不抛错；隔离区写不进去时也只报，不删除任何东西。
+ * 体检核（第 97 批抽出，sync/async 共用）：报告落盘后把待记事件交调用方
+ * 按原顺序记（immune_check 在前、逐条 immune_quarantined 在后）。
  */
-export function runImmuneChecks(home: string, opts: { now?: Date } = {}): ImmuneReport {
+type DraftLedgerPreload = {
+  ledger: { drafts: Array<{ name: string; status: string; verified_at?: string }> } | null;
+  error: string | null;
+};
+
+function runImmuneChecksCore(
+  home: string,
+  opts: { now?: Date } = {},
+  // 第 98 批：async 路径预读草稿账本（loadDraftLedgerAsync）传进来，
+  // 核内不再同步读；同步路径不传、核内同步读，口径一致。
+  draftPreload?: DraftLedgerPreload,
+): { report: ImmuneReport; events: { type: string; fields: Record<string, unknown> }[] } {
   const now = opts.now ?? new Date();
   const h = resolveNyraHome(home);
   const checks: ImmuneCheck[] = [];
@@ -275,11 +309,12 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
         files = [];
       }
       for (const f of files) {
+        const fp = fileFingerprintSync(join(dir, f));
         try {
           parseSkillFile(join(dir, f));
         } catch {
           broken.push(f);
-          const name = quarantineFile(home, join("skills", f), now);
+          const name = quarantineFile(home, join("skills", f), now, fp);
           if (name) {
             moved.push(name);
             recordQuarantine({ kind: "file", name, detail: `技能文件 ${f} 解析失败，已隔离` });
@@ -311,6 +346,7 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
       detail = "config.json 不存在（下次运行会自动重建默认配置）";
     } else {
       let parsed: Record<string, unknown> | null = null;
+      const configFp = fileFingerprintSync(configPath);
       try {
         parsed = JSON.parse(readFileSync(configPath, "utf-8")) as Record<string, unknown>;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("config.json 顶层不是对象");
@@ -318,7 +354,7 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
         ok = false;
         detail = `config.json 解析失败：${err instanceof Error ? err.message : String(err)}`;
         fix = "损坏的 config.json 已移进 quarantine/，重跑 nyra setup 会重建默认配置；旧配置在隔离区里可以对照着抄回来。";
-        const name = quarantineFile(home, "config.json", now);
+        const name = quarantineFile(home, "config.json", now, configFp);
         if (name) {
           moved = [name];
           recordQuarantine({ kind: "file", name, detail: "config.json 解析失败，已隔离" });
@@ -409,10 +445,11 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
     const broken: string[] = [];
     const moved: string[] = [];
     for (const { file, kind } of LEDGER_FILES) {
+      const fp = fileFingerprintSync(join(h, file));
       const r = kind === "json" ? parseJsonFile(home, file) : parseJsonlFile(home, file);
       if (r.ok) continue;
       broken.push(file);
-      const name = quarantineFile(home, file, now);
+      const name = quarantineFile(home, file, now, fp);
       if (name) {
         moved.push(name);
         recordQuarantine({ kind: "file", name, detail: `账本 ${file} 解析失败，已隔离` });
@@ -503,10 +540,15 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
   //    同一份结果报，不重复读（第二次读会拿到备份后的空账本）。
   let draftLedger: { drafts: Array<{ name: string; status: string; verified_at?: string }> } | null = null;
   let draftLedgerError: string | null = null;
-  try {
-    draftLedger = loadDraftLedger(h);
-  } catch (err) {
-    draftLedgerError = err instanceof Error ? err.message : String(err);
+  if (draftPreload) {
+    draftLedger = draftPreload.ledger;
+    draftLedgerError = draftPreload.error;
+  } else {
+    try {
+      draftLedger = loadDraftLedger(h);
+    } catch (err) {
+      draftLedgerError = err instanceof Error ? err.message : String(err);
+    }
   }
 
   // 8）十年清单第 8 项：技能草稿账本能不能解析（损坏时加载器已自动备份，
@@ -591,13 +633,41 @@ export function runImmuneChecks(home: string, opts: { now?: Date } = {}): Immune
     quarantined,
   };
   writeJson0600Atomic(join(h, IMMUNE_REPORT_FILE), report);
-  recordImmuneEvent(home, "immune_check", {
-    checks: checks.length,
-    failed: checks.filter((c) => !c.ok).length,
-    quarantined: quarantined.length,
-  });
+  const events: { type: string; fields: Record<string, unknown> }[] = [{
+    type: "immune_check",
+    fields: {
+      checks: checks.length,
+      failed: checks.filter((c) => !c.ok).length,
+      quarantined: quarantined.length,
+    },
+  }];
   for (const q of quarantined) {
-    recordImmuneEvent(home, "immune_quarantined", { kind: q.kind, name: q.name, detail: q.detail });
+    events.push({ type: "immune_quarantined", fields: { kind: q.kind, name: q.name, detail: q.detail } });
   }
+  return { report, events };
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 runImmuneChecksAsync；同步版保留兼容。 */
+export function runImmuneChecks(home: string, opts: { now?: Date } = {}): ImmuneReport {
+  const { report, events } = runImmuneChecksCore(home, opts);
+  for (const e of events) recordImmuneEvent(home, e.type, e.fields);
+  return report;
+}
+
+/**
+ * runImmuneChecks 的 async 等价（第 97 批）：免疫事件证据走
+ * createAsync+saveAsync，检查/隔离/报告口径一致。第 98 批：技能
+ * 草稿账本改 loadDraftLedgerAsync 预读传入共享核（损坏备份口径
+ * 一致，只读一次）；核内其余同步检查小段登记残余。
+ */
+export async function runImmuneChecksAsync(home: string, opts: { now?: Date } = {}): Promise<ImmuneReport> {
+  let draftPreload: DraftLedgerPreload;
+  try {
+    draftPreload = { ledger: await loadDraftLedgerAsync(resolveNyraHome(home)), error: null };
+  } catch (err) {
+    draftPreload = { ledger: null, error: err instanceof Error ? err.message : String(err) };
+  }
+  const { report, events } = runImmuneChecksCore(home, opts, draftPreload);
+  for (const e of events) await recordImmuneEventAsync(home, e.type, e.fields);
   return report;
 }

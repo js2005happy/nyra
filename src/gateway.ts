@@ -1,14 +1,7 @@
-// src/gateway.ts — 单 gateway（第 3 阶段，nyra/webui.py + nyra/server.py 对应）。
-// `nyra ui` 启动 gateway，拥有全部会话；CLI、网页、定时任务、群聊都接
-// gateway；gateway 默认按需启动，不强制常驻（一次性任务直接跑完退出，
-// 不留进程）。双客户端同时连一个 gateway 时共用同一份会话状态：
-// 同一会话同一时刻只跑一个 agent（第二个 send 得 409，不丢消息、
-// 不重复发）；历史与事件都从同一份内存 + 会话文件 + conversations 存档读。
 // 鉴权与 Python 版一致：除 /api/health 外都要 X-Nyra-Token（owner）或
 // 设备 token（手机）；HTML 页与 manifest/icon 允许 ?token=；无 CORS；
 // loopback 绑定时校验 Host 头（防 DNS 重绑定）。
-// 压缩分层（方案 2.6 第 7 条）：网关阈值 85% 落在这里——用量比 ≥85% 时先
-// 剪旧工具结果（不调 LLM），仍超就记事件、等 agent 侧 50% 压缩接手。
+// 压缩分层：网关阈值 85% 先剪旧工具结果，仍超记事件等 agent 侧接手。
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -17,27 +10,19 @@ import { networkInterfaces } from "node:os";
 import { Agent } from "./agent.ts";
 import { CancelController, CancelError } from "./cancel.ts";
 import { trimMapFifo } from "./bounded.ts";
-import { KeyedFixedWindowLimiter, limitFromEnv, pruneCorruptBackups } from "./resourceLimits.ts";
+import { KeyedFixedWindowLimiter, limitFromEnv, pruneCorruptBackupsAsync } from "./resourceLimits.ts";
 import { withGateSlot, type GateClass } from "./agentGate.ts";
 import {
-  loadConfig, resolveProfile, resolveProvider, validateMode,
+  loadConfig, loadConfigAsync, resolveProfile, resolveProvider, validateMode,
   getProviderPresets, VERSION, VALID_MODES, resolveSandbox, type ResolvedProvider,
 } from "./config.ts";
 import { resolvePresetFallbackChain } from "./modelPresets.ts";
 import { Provider, buildProviderChain, makeModelFactory, switchTriggerFor, switchTriggerLabel, type ProviderLike, type SwitchRecord } from "./providers.ts";
 import { TOOL_SCHEMAS, SESSION_GRANT_TOOLS, APPROVE_ALWAYS, MUTATING_TOOLS, type ApproveResult } from "./tools.ts";
 import { SessionRules, RuleStore, RULE_SCOPES, MAX_FEEDBACK, normalizeProject, type RuleScope, type RuleSuggestion } from "./approvalRules.ts";
-// 第 75 批：qrcode/scheduler/mcp/accounts 改动态 import 首用才载
-// （见文件内 load*Module 缓存加载器），不进 gateway 冷启动静态图；
-// 同步签名（settingsView/scheduleList/scheduleAction/startPairing）
-// 保留，路由层先预载、同步方法读已载缓存，未载时按各方法注释降级
-// 或明示抛错，绝不静默假成功。
+// 第75批：qrcode/scheduler/mcp/accounts 动态 import 首用才载；同步签名保留，路由预载。
 import { runHooks } from "./hooks.ts";
-// 第 62 批：connectors/gmail.ts 改动态 import（连接器状态路由首用才载）。
-// 第 61 批：路由专属大模块改动态 import 首用才载（marketplace 及其传递、
-// webui 资产/字体、learning、threads 等，见各路由处），不进 gateway
-// 冷启动静态图、降空闲 RSS；同步路径（sessionsView/startPairing/send/
-// info 等）与已被 agent/tools 静态拉入的模块保持静态 import。
+// 第61/62批：路由专属大模块动态 import 首用才载，不进冷启动静态图。
 import type { WebhookSource } from "./eventTriggers.ts";
   // 缺口 30：网关入口此前完全不接成本硬顶与用量账本——Web UI 一跑等于绕过 --max-cost。
 import { resolvePricing } from "./cost.ts";
@@ -49,10 +34,12 @@ import { loadSession, saveSession, newSessionId, listSessions, resolveNyraHome, 
 import { ConversationStore } from "./conversations.ts";
 import { trimOldToolResults, GATEWAY_COMPACT_THRESHOLD, DEFAULT_AUTO_COMPACT_THRESHOLD, validateAutoCompactThreshold } from "./compact.ts";
 import type { ScheduleTask } from "./scheduler.ts";
-import { enqueueAutomationResults, listReviewItems, getReviewItem, decideReviewItem, applyReviewItem, verifyReviewItem, ReviewQueueError, type ReviewStatus } from "./reviewQueue.ts";
-import { appendInbox } from "./tasks.ts";
-import { loadSkills, canonicalSkillDirs } from "./skills.ts";
-import { pluginSkillDirs } from "./plugins.ts";
+// 第 96 批：reviewQueue 改动态 import（审阅路由/定时入队首用才载，
+// 调用方全在 async 上下文；ReviewQueueError instanceof 经模块命名空间）。
+import type { ReviewStatus } from "./reviewQueue.ts";
+import { appendInbox, appendInboxAsync } from "./tasks.ts";
+import { loadSkills, loadSkillsAsync, canonicalSkillDirs } from "./skills.ts";
+import { pluginSkillDirs, pluginSkillDirsAsync } from "./plugins.ts";
 // H1/H2：gatewayClients/gatewayPresence 亦为路由/回合首用才动态载入。
 import type { PresenceSurface } from "./gatewayPresence.ts";
 import { loadModelCache, manualWindowFromConfig, resolveContextWindow, type WindowSource } from "./modelCatalog.ts";
@@ -62,59 +49,11 @@ import { McpCostTracker, estimateToolCost, costLimitUsd } from "./mcpCost.ts";
 import { DeviceRegistry, defaultDevicesPath, startDiscoveryResponder, PairingError } from "./pairing.ts";
 import { FullModeRequests } from "./fullModeRequests.ts";
 import { summarizeLastTurn, type TurnSummary } from "./turnSummary.ts";
-// 第 76 批评估（bot/team/voice←agent 链）：hitl/chiefGroup/groups/team
-// 保持静态——同步契约点名：send() 同步 fail-closed 转人工检查（hitl，
-// 未预载无安全降级形）、sessionsView() 同步 member_sessions 归组 +
-// groupEvents 字段初始化（chiefGroup，listChiefRuns 还带符号链接拒绝与
-// 损坏备份副作用，不可内联复制）、构造器同步 new GroupStore（groups）、
-// team 经 agent/writeGate/chiefGroup 多父静态拉入（单切 gateway 边闭包
-// 零收益）。voice 经 agent 静态拉入；其 bot/attachments 边已拆叶子。
-// team 的 handover 专属链（bot/computer+binding、handoverContract、
-// beads 共约 88KiB）只为同步 handover API 进闭包，gateway/agent 运行
-// 时不调用；拆它须把 handover 迁出 team.ts 并改导入方（handoverCli 与
-// 既有测试），超出本批文件范围，登记后续。
-// 第 83 批复核（结论：三边均无可安全拆的同步边，保持静态，守卫
-// test-batch83-browser-egress-sync-contract 钉现状）：
-// - hitl：send() 是同步公开签名，静默门必须在建 agent 前同步判完；
-//   动态 import 预载有竞态——未预载时只能全静默（误伤正常会话）或
-//   放行（fail-open，违 fail-closed），无安全降级形。hitl 自身只引
-//   memory/fsyncCoalesce，均已在 gateway 闭包内，拆边零收益。
-// - chiefGroup：chief 路由虽在 async handler 内可动态载，但
-//   sessionsView() 同步读 listChiefRuns + groupEvents 字段初始化
-//   两处同步契约使静态边拆不掉；单独抽 GroupEventHub 叶子不改变
-//   chiefGroup 仍静态进闭包，零收益只添 churn。chiefGroup 引的
-//   groups/team/mascots/memory 亦已在闭包内（soul 经 agent 在内）。
-// - groups：构造器同步 new GroupStore 且 groups 是公开可赋值字段
-//   （测试直接替换 gw.groups），多处路由同步读；改懒载要动字段
-//   类型与赋值契约，且 groups 引的 agent/config/providers 等本就
-//   经 gateway/agent 静态在闭包内，拆边零收益。
-// 后续真要拆，前置条件是先改同步契约本身（send/sessionsView 翻
-// async 或构造期预载完成才对外服务），另批评估，不在本批硬拆。
-// 第 84 批契约双轨（真拆前置）：hitl/chiefGroup 加 async 等价面、
-// groups 加 openAsync 工厂，gateway async 调用方已切 sendAsync /
-// sessionsViewAsync / listChiefRunsAsync / getChiefRunAsync，
-// Gateway.createAsync 为构造期预载留口。同步 send/sessionsView 与
-// 静态 import 保留（公开 API 兼容 + 83 批守卫）；生产 HTTP 路径已
-// 不再依赖同步判定。残余卡点：cli 同步 new Gateway（createAsync
-// 未接线）、groups 公开可赋值字段与路由内同步 create/get/listRooms
-// （readRoom 迁移写回副作用）、groupEvents 字段初始化。将来拆边
-// 只剩把静态 import 换动态预载的机械步，判定语义已双轨对齐。
-// 第 85 批生产切 async：cli 改 await Gateway.createAsync 预载；
-// groups 路由（list/get/create/messages 前置校验/plans|events|view
-// 前置校验/groupView）与 chief 候选/提议/创建路由全切 async 面
-// （readRoom 明文 Key 迁移写回整链 async，见 groups.ts）；
-// groupEvents 字段初始化改拉零 import 叶子 groupEvents.ts，不再
-// 因 GroupEventHub 同步拉 chiefGroup。同步公开兼容面保留：
-// send/sessionsView、groups 同步 create/get/listRooms、chief 同步
-// 候选/提议/创建、构造器同步 new GroupStore 与 groups 公开可赋值
-// 字段——静态 import 因此不翻动态，gateway 静态闭包不回潮（新
-// 叶子零 import）。
-// 第 86 批：chief 候选 team/soul 全链 async（team/soul 补 async
-// 读面）、群 Key 加解密全链 async（vault 补 async 面）、团队
-// 列表/详情/分派计划路由切 listTeamsAsync/getTeamAsync/
-// prepareTeamDispatchAsync；同步面登记 @deprecated 保留兼容。
-// 残余：checkAutoAllowed/租约/审计同步小写、groupSession 同步
-// providerForBot、同步面真拆前须确认无外部同步调用方。
+// 第 76 批评估 + 第 83 批复核（结论：三边均无可安全拆的同步边，
+// sessionsView()、构造器 new GroupStore、groups 公开可赋值字段）
+// 第 84 批契约双轨加 async 等价面，第 85 批生产切 async（cli
+// createAsync 预载、路由切 async 面）；同步面 @deprecated 保留。
+// 真拆前置是先改同步契约本身，另批评估（详见 docs/governance.md）。
 import { activeHandoffForSession, isBotMutedForSession } from "./hitl.ts";
 import { hitlGateForSessionAsync, type HitlGate } from "./hitl.ts";
 import { GroupStore, type BotConfig, type RoomMessage } from "./groups.ts";
@@ -128,14 +67,15 @@ import { GroupEventHub } from "./groupEvents.ts";
 import { TeamError, getTeamAsync, listTeamsAsync, prepareTeamDispatchAsync, publicTeam } from "./team.ts";
 import { isBotModeEnabled, setBotMode } from "./groupBotMode.ts";
 import { assignMascots } from "./mascots.ts";
-// 群聊页 .txt 资产在 /groups、/group-ui.js 路由处动态 import（首访才载）。
+// 群聊页资产路由处动态 import。
 import { decideSmartApproval, reviewerEnabled, smartApprovalConfig, readAudit } from "./smartApprovals.ts";
 import { reviewerStatus, resolveReviewerModel } from "./reviewer.ts";
 import { rewind as doRewind, storeHistoryToAgentMessages, type RewindAction } from "./rewind.ts";
 import { keyStatus, setKey, removeKey, maskKey, validateProviderKey, openVault, vaultState, migrateKeysToVault, keysPath } from "./keystore.ts";
-import { saveConfig, configPath, effectiveModelFor } from "./config.ts";
+import { saveConfig, saveConfigAsync, configPath, effectiveModelFor } from "./config.ts";
 import type { LearningKind, LearningStatus } from "./learning.ts";
-import { exportAudit } from "./costCaps.ts";
+import type { EvidenceStore } from "./evidence.ts";
+import { exportAuditAsync } from "./costCaps.ts";
 import { hasReservedSegment } from "./pathGuard.ts";
 import type {
   AccountStore, AccountSessionStore, MagicLinkStore, Account,
@@ -147,10 +87,12 @@ type McpModule = typeof import("./mcp.ts");
 type SchedulerModule = typeof import("./scheduler.ts");
 type QrcodeModule = typeof import("./qrcode.ts");
 type AccountsModule = typeof import("./accounts.ts");
+type ReviewQueueModule = typeof import("./reviewQueue.ts");
 let mcpModule: McpModule | null = null;
 let schedulerModule: SchedulerModule | null = null;
 let qrcodeModule: QrcodeModule | null = null;
 let accountsModule: AccountsModule | null = null;
+let reviewQueueModule: ReviewQueueModule | null = null;
 async function loadMcpModule(): Promise<McpModule> {
   return mcpModule ??= await import("./mcp.ts");
 }
@@ -162,6 +104,9 @@ async function loadQrcodeModule(): Promise<QrcodeModule> {
 }
 async function loadAccountsModule(): Promise<AccountsModule> {
   return accountsModule ??= await import("./accounts.ts");
+}
+async function loadReviewQueueModule(): Promise<ReviewQueueModule> {
+  return reviewQueueModule ??= await import("./reviewQueue.ts");
 }
 
 export const GATEWAY_DEFAULT_HOST = "127.0.0.1";
@@ -327,8 +272,6 @@ export class Gateway {
   fullModeRequests = new FullModeRequests();
   devices: DeviceRegistry;
   /** 缺口 41 下一批：账号目录 / 会话 / magic link 存储（文件版；Postgres 网关接线见已知局限）。
-   *  第 75 批：首用账号鉴权/magic-link 时才动态载 accounts.ts 并建
-   *  store（构造器无副作用）；未载时为 null，owner/设备 token 路径
    *  不触发载入。 */
   accountsDirectory: AccountStore | null = null;
   accountSessions: AccountSessionStore | null = null;
@@ -336,7 +279,7 @@ export class Gateway {
   private _store: ConversationStore | null = null;
   groups: GroupStore;
   /** 第 84 批：构造期算好的 GroupStore 选项，createAsync 经 openAsync 重建时原样复用。 */
-  private groupStoreOpts: { sandbox: { backend: string | null; mode: SandboxMode; allowNet: boolean } } | null = null;
+  private groupStoreOpts: { sandbox: { backend: string | null; mode: SandboxMode; allowNet: boolean; policy?: unknown } } | null = null;
   /** 群事件流（总指挥分派、成员交回、群里异步发消息）：手机群聊页轮询 / SSE 读它。 */
   groupEvents = new GroupEventHub();
   /** 总指挥团队分派起的 chief 会话：会话 id → 团队与纪元（GET /api/teams/runs/:id 用）。
@@ -355,8 +298,7 @@ export class Gateway {
   /** 第 45 批：tick 防重入——任务跑超过一轮间隔时 setInterval 不再叠派。 */
   private schedulerTickInFlight = false;
   /** 第 71 批：网关定时任务的守护级取消信号；stopScheduler 时 abort
-   *  掐在途 agent.run（有界宽限落账见 scheduler.ts），每次 start
-   *  新建——已 abort 的信号不可恢复、绝不复用。 */
+   *  掐在途 agent.run（有界宽限落账见 scheduler.ts），每次 start */
   private schedulerCancel: CancelController | null = null;
   private discoverySocket: { close: () => void } | null = null;
   private projectsLock = false;
@@ -371,9 +313,6 @@ export class Gateway {
   private readonly requestLimiter: KeyedFixedWindowLimiter;
   private readonly unauthLimiter: KeyedFixedWindowLimiter;
   // 第 68 批：对外 MCP 调用方分档限流（构造时快照 env）。owner 与设备
-  // 各一份按 callerKey 分桶的固定窗口闸（设备按 device:<id> 分开，
-  // 一台设备打满不连累另一台）；并发闸按 callerKey 计数。第 69 批
-  // grant 调用方（grant:<peer>:<id>）借 device 档，不另设更高档。
   private readonly mcpOwnerPerMin: number;
   private readonly mcpDevicePerMin: number;
   private readonly mcpOwnerConcurrency: number;
@@ -381,13 +320,14 @@ export class Gateway {
   private readonly mcpOwnerLimiter: KeyedFixedWindowLimiter;
   private readonly mcpDeviceLimiter: KeyedFixedWindowLimiter;
   private readonly mcpInFlight = new Map<string, number>();
-  /** 第 70 批：webhook 触发的工作流取消控制器（每事件一个，跑完摘除；
-   *  stop() 时全部 abort。请求断开不是取消源——202 已回、正常断开
-   *  会误杀；只有网关关停取消。stop 不等后台 promise 落定（边界）。 */
+  /** 第 70 批：webhook 触发的工作流取消控制器（每事件一个，跑完摘除； */
   private readonly workflowTriggerCancels = new Set<CancelController>();
   /** 外壳标记（见 GatewayOptions.shell）。 */
   shell: string | null = null;
 
+  /**
+   * @deprecated 第 101 批登记：async 路径改用 Gateway.createAsync
+   */
   constructor(opts: GatewayOptions = {}) {
     this.home = resolveNyraHome(opts.home);
     this.workdir = opts.workdir ?? process.cwd();
@@ -434,17 +374,11 @@ export class Gateway {
     this.mcpDeviceLimiter = new KeyedFixedWindowLimiter(this.mcpDevicePerMin, 60_000);
     this.shell = opts.shell === "desktop" ? "desktop" : null;
     this.devices = new DeviceRegistry(defaultDevicesPath(this.home));
-    // 缺口 41 下一批：账号鉴权的存储（文件版，与 CLI 同口径；Postgres
-    // 网关接线留待后续）。第 75 批：不在构造期建，首用时 accountStores()
-    // 动态载 accounts.ts 再建（store 构造只拼路径、无落盘副作用）。
-    // 群聊机器人走网关同一沙箱配置：这里只做配置解析（resolveSandbox 不查
-    // 后端二进制是否存在），后端不可用时不拦网关启动，留给机器人跑 shell 时
-    // toolShell 逐次 fail-closed——网关只聊天不用 shell 的部署不受影响。
-    // 配置名本身非法（不在 VALID_SANDBOXES 里）时 resolveSandbox 直接抛错，
-    // 与首次 send 时 sandboxSettings() 的行为一致。
+    // 账号存储首用动态载（75）；群机器人沙箱只解析配置、后端不可用
+    // 不拦启动，跑 shell 时逐次 fail-closed；配置名非法直接抛错。
     const groupSandbox = resolveSandbox(this.config);
     this.groupStoreOpts = {
-      sandbox: { backend: groupSandbox.backend, mode: groupSandbox.mode as SandboxMode, allowNet: groupSandbox.allowNet },
+      sandbox: { backend: groupSandbox.backend, mode: groupSandbox.mode as SandboxMode, allowNet: groupSandbox.allowNet, policy: groupSandbox.policy },
     };
     this.groups = new GroupStore(join(this.home, "groups"), this.groupStoreOpts);
     this.mcpCost = new McpCostTracker(this.home);
@@ -455,14 +389,12 @@ export class Gateway {
   }
 
   /**
-   * 第 84 批 async 构造口、第 85 批 cli 已接线：与
    * `new Gateway(opts)` 严格等价，群 store 经 GroupStore.openAsync
-   * 建（同 root、同 sandbox 选项、构造零 IO）。将来 groups 拆
-   * 动态 import 时，预载就发生在这里——构造期预载完成才对外
-   * 服务，不引入未预载竞态。同步构造器保留作公开兼容面。
+   * 第 101 批：config 未注入时先 loadConfigAsync 预加载再注入
    */
   static async createAsync(opts: GatewayOptions = {}): Promise<Gateway> {
-    const gw = new Gateway(opts);
+    const config = opts.config ?? await loadConfigAsync(resolveNyraHome(opts.home));
+    const gw = new Gateway({ ...opts, config });
     gw.groups = await GroupStore.openAsync(join(gw.home, "groups"), gw.groupStoreOpts ?? {});
     return gw;
   }
@@ -574,8 +506,6 @@ export class Gateway {
     process.stderr.write(`模型切换（${switchTriggerLabel(trigger)}）：${record.from} 失败（${reason}），已切换到 ${record.to} 继续${degradedNote}\n`);
     const running = [...this.runs.values()].filter((run) => run.status === "running");
     // 备用模型切换通知：每次真切换记一行审计（SIEM 导出第 7 个来源）；
-    // run_id 只在恰好一个会话在跑时才认得出，多会话并发时记 null（事件本身
-    // 已按会话分别记进各 running 会话的事件流，网页端照样立刻看到）。
     recordModelSwitch(this.home, record, { runId: running.length === 1 ? running[0]!.sessionId : null });
     for (const run of running) {
       this.record(run, "model_switch", { from: record.from, to: record.to, error: reason, trigger, kind: record.kind, ...(record.degradedUntil ? { degraded_until: record.degradedUntil } : {}) });
@@ -608,13 +538,6 @@ export class Gateway {
   }
 
   /**
-   * 逐会话关闭（DELETE /api/sessions/:id）：触发一次 SessionEnd（fireSessionEnd
-   * 自带去重；无钩子时立即返回）并从 live 会话表里删掉该会话；持久化会话文件
-   * 保留（仍可从列表/历史读到）。运行中的会话不中途杀任务，返回 "running"
-   * （调用方回 409，等它跑完再关）；live 表里没有、磁盘上也没有该会话时返回
-   * "unknown"；磁盘上有、live 表里没有时没有 live 会话可关，直接返回 "closed"
-   * （关闭是幂等的）。SessionEnd 钩子等跑完再返回（与 stop() 同款约定，
-   * 避免关完钩子还在跑；钩子有超时封顶，不会无限等）。
    */
   async closeSession(sessionId: string): Promise<"closed" | "running" | "unknown"> {
     const run = this.getRun(sessionId, false);
@@ -629,13 +552,6 @@ export class Gateway {
   }
 
   /**
-   * P0-3 窗口停止按钮（POST /api/sessions/:id/stop）：对正在跑的会话发
-   * 取消信号（复用可靠性第 1 项的 Agent.requestStop，原因 stop），不等底
-   * 层收尾就返回 { stopping: true }——界面先显示“正在停止”，底层真的停
-   * 了（doWork 落定）才把 stopping 清掉、把 interrupted 标上。不在跑时
-   * 返回 ok: false，不抛错（停止是幂等的）。
-   * 等审批卡住时：先把挂起的审批按拒绝解开，agent 才会继续走到下一轮
-   * 模型调用、撞上已 abort 的信号停下；否则会卡满 600 秒等超时。
    */
   stopSession(sessionId: string): { ok: boolean; status: string; stopping: boolean } {
     const run = this.getRun(sessionId, false);
@@ -646,6 +562,46 @@ export class Gateway {
     if (run.agent) run.agent.requestStop();
     run.stopping = true;
     return { ok: true, status: "running", stopping: true };
+  }
+
+  /** 第125批：运行中纠正排队（不在跑报错）。 */
+  steerSession(sessionId: string, text: string, by = "owner"): { ok: boolean; queued: number; error?: string } {
+    const run = this.getRun(sessionId, false);
+    if (!run || run.status !== "running" || !run.agent) {
+      return { ok: false, queued: 0, error: "会话不在运行中，纠正无处排队；直接发新消息即可" };
+    }
+    try {
+      const r = run.agent.queueSteer(text, by);
+      if (!r) return { ok: false, queued: 0, error: "运行刚结束，纠正未排队；直接发新消息即可" };
+      return { ok: true, queued: r.queued };
+    } catch (err) {
+      return { ok: false, queued: run.agent.pendingSteers, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  pauseSession(sessionId: string): { ok: boolean; paused: boolean; error?: string } {
+    const run = this.getRun(sessionId, false);
+    if (!run || run.status !== "running" || !run.agent) return { ok: false, paused: false, error: "会话不在运行中" };
+    return { ok: run.agent.requestPause(), paused: run.agent.isPaused };
+  }
+
+  resumeSession(sessionId: string): { ok: boolean; paused: boolean } {
+    const run = this.getRun(sessionId, false);
+    if (!run?.agent) return { ok: false, paused: false };
+    return { ok: run.agent.resumeRun(), paused: run.agent.isPaused };
+  }
+
+  /** 第125批：空闲时基于上下文重跑上一条任务。 */
+  async retrySession(sessionId: string, gateClass: GateClass = "owner"): Promise<SessionRun> {
+    const run = this.getRun(sessionId, false);
+    if (run?.status === "running") throw new Error("会话正在执行，先停止或用纠正引导，不要并发重试");
+    const messages = this.sessionMessages(sessionId);
+    const lastUser = [...messages].reverse().find((m) => m["role"] === "user" && typeof m["content"] === "string" && (m["content"] as string).trim());
+    if (!lastUser) throw new Error("这个会话还没有用户任务，无可重试");
+    const task = (lastUser["content"] as string).slice(0, MAX_GATEWAY_TEXT_CHARS);
+    return this.sendAsync(sessionId,
+      `（重试）上一轮未完成或结果不满意。先核实当前状态，不要重复已成功且仍生效的写操作；基于已有上下文重新完成上一条任务：\n${task}`,
+      undefined, gateClass);
   }
 
   sessionKnown(sid: string): boolean {
@@ -662,14 +618,6 @@ export class Gateway {
 
   /**
    * 第 80 批（79 批登记）：会话视图，context 走
-   * agent.contextUsageAsync（技能渲染走 async 执行器、不再同步
-   * 阻塞事件循环）。fail-soft 明示：contextUsageAsync 失败时
-   * context 记 null（与无 live agent 同形、不编造数字），其余
-   * 字段照常返回，不拖垮整个会话视图。
-   * 第 81 批退役评估：同步版 sessionView 已删除——生产调用在
-   * 第 80 批已清零（HTTP 路由走本方法、streamEvents 轮询走
-   * sessionRunSlice），全仓只剩它与同步 contextUsage 互调，
-   * 无包导出/动态引用，测试已迁本方法；新代码一律用本方法。
    */
   async sessionViewAsync(sessionId: string, since = 0): Promise<Record<string, unknown>> {
     const run = this.getRun(sessionId, false);
@@ -677,14 +625,13 @@ export class Gateway {
     if (run?.agent) {
       try { context = await run.agent.contextUsageAsync(); } catch { context = null; }
     }
-    return this.sessionViewWithContext(sessionId, since, context);
+    return this.sessionViewWithContext(sessionId, since, context, await this.budgetSummaryAsync());
   }
 
   // 第 80 批：会话视图返回体构造（第 81 批同步版退役后只剩
   // sessionViewAsync 一处调用），context 由调用方取好后传入，
-  // 字段与顺序只有这一份。
   private sessionViewWithContext(
-    sessionId: string, since: number, context: unknown,
+    sessionId: string, since: number, context: unknown, budget: Record<string, unknown>,
   ): Record<string, unknown> {
     const { run, events, status, pending, error, total } = this.sessionRunSlice(sessionId, since);
     const messages = this.sessionMessages(sessionId);
@@ -695,16 +642,16 @@ export class Gateway {
       plan,
       usage: run?.agent ? run.agent.usage.snapshot() : null,
       // P0-3：停止状态（正在停止 / 最近一轮被打断）、本次金额、本月预算。
-      // cost 没调过用时为 null；status 是 unpriced/missing 时 spent_usd 为
-      // null，不编数字——界面据此显示“金额未知，已暂停”。
       stopping: run?.stopping ?? false,
+      // 第125批：暂停/待消费纠正数。
+      paused: run?.agent?.isPaused ?? false,
+      pending_steers: run?.agent?.pendingSteers ?? 0,
       interrupted: run?.interrupted ?? false,
       cost: run?.agent?.lastCost
         ? { status: run.agent.lastCost.status, spent_usd: run.agent.lastCost.spentUsd }
         : null,
-      budget: this.budgetSummary(),
+      budget,
       // 调研报告第 3 项：上下文补齐（学 Claude Code）——/context 可视化的
-      // 网页端接口：会话视图返回体加 context breakdown 字段；
       // 无 live agent 时为 null（读会话文件时不拼系统提示，不编造数字）。
       context,
       auto_compact_count: run?.agent ? run.agent.autoCompactCount : 0,
@@ -712,9 +659,6 @@ export class Gateway {
   }
 
   // 第 80 批：事件切片的单一事实源。streamEvents 每 200ms 轮询只
-  // 需要 events/next/status/error，此前却走完整 sessionView、每轮
-  // 同步渲染一遍技能算 context；改走这里后 SSE 输出逐字不变、
-  // context 失败也不再掐断事件流。
   private sessionRunSlice(sessionId: string, since: number): {
     run: SessionRun | null;
     events: Record<string, unknown>[];
@@ -766,11 +710,7 @@ export class Gateway {
 
   /**
    * 第 89 批登记（真同步契约，保留）：同步公开兼容面——生产调用方
-   * 已清零（GET /api/sessions 走 sessionsViewAsync），但同步签名
-   * 无法 await listChiefRunsAsync，内部一处 listChiefRuns 是该
-   * 契约的必然组成；删除/翻 async 是破坏公开 API 的决定，须先
    * 确认无外部同步调用方。守卫 test-batch89-sync-residuals 钉死
-   * 计数一处不回潮。
    * @deprecated 第 89 批登记：async 路径改用 sessionsViewAsync。
    */
   sessionsView(): Record<string, unknown> {
@@ -780,10 +720,7 @@ export class Gateway {
   }
 
   /**
-   * 第 84 批：sessionsView 的 async 双轨——总指挥账本经
    * listChiefRunsAsync 读（符号链接拒绝/损坏备份口径不变），
-   * 读失败同样只隐藏不归组。GET /api/sessions 已切本入口；
-   * 同步 sessionsView 保留作公开 API 兼容。
    */
   async sessionsViewAsync(): Promise<Record<string, unknown>> {
     let chiefRuns: ChiefRun[] | null;
@@ -832,8 +769,6 @@ export class Gateway {
   }
 
   /**
-   * 找出群聊成员的内部会话：ids 是要从会话列表隐藏的全部 id；byRun 把属于
-   * 总指挥任务的那些按任务归组（总指挥 run id → 成员会话摘要）。
    */
   private groupMemberSessions(items: { id: string; count: number; mtime: string }[], chiefRuns: ChiefRun[] | null): {
     ids: Set<string>;
@@ -920,11 +855,6 @@ export class Gateway {
 
   /**
    * 缺口 30：网关入口的成本口径。此前 `nyra ui` 起的 agent 完全不接
-   * maxCostUsd，Web UI 一跑就等于绕过 `--max-cost`——
-   * 硬顶只对 CLI 生效，那不叫硬顶。
-   *
-   * 与 cli.buildAgent 同语义：单价按 config.pricing 解析（未配置则金额未知，不编造）。
-   * 月度限额已移除，这里不再有月度上限。
    */
   private costOptions(): {
     maxCostUsd: number | null;
@@ -947,24 +877,30 @@ export class Gateway {
   }
 
   /**
-   * 本月花费摘要（设置页与会话视图共用）：本月已花、下次重置日。
-   * 月度限额已移除，这里只有记账展示，没有上限。账本读失败时已花记 null，不当 0 用。
    */
   budgetSummary(): Record<string, unknown> {
-    let spent: number | null = null;
-    let incomplete = false;
     try {
-      const ledger = new UsageLedger(this.home);
-      const llm = ledger.monthTotal(monthKeyString());
-      const mcp = new McpCostTracker(this.home).monthTotalUsd(monthKeyString());
-      spent = llm.spentUsd + mcp;
-      incomplete = llm.incomplete;
-    } catch { spent = null; }
+      const llm = new UsageLedger(this.home).monthTotal(monthKeyString());
+      return this.budgetSummaryFrom(llm, new McpCostTracker(this.home).monthTotalUsd(monthKeyString()));
+    } catch { return this.budgetSummaryFrom(null, 0); }
+  }
+
+  private budgetSummaryFrom(llm: { spentUsd: number; incomplete: boolean } | null, mcp: number): Record<string, unknown> {
     return {
-      monthly_spent_usd: spent,
-      monthly_spent_incomplete: incomplete,
+      monthly_spent_usd: llm ? llm.spentUsd + mcp : null,
+      monthly_spent_incomplete: llm?.incomplete ?? false,
       monthly_reset_at: nextMonthlyResetDate(),
     };
+  }
+
+  /** budgetSummary async 双生（118）：async 路径改走双生（119 起
+   * sessionViewAsync/settingsViewAsync 亦走双生）；同步版供
+   * settingsView/info 同步契约保留。 */
+  async budgetSummaryAsync(): Promise<Record<string, unknown>> {
+    try {
+      const llm = await new UsageLedger(this.home).monthTotalAsync(monthKeyString());
+      return this.budgetSummaryFrom(llm, await new McpCostTracker(this.home).monthTotalUsdAsync(monthKeyString()));
+    } catch { return this.budgetSummaryFrom(null, 0); }
   }
 
   /** 缺口 30：把网关运行的用量增量写进账本（热力图与本月账本的事实源）。 */
@@ -1005,7 +941,9 @@ export class Gateway {
     }
   }
 
-  info(): Record<string, unknown> {
+  /** info 头段核（第 99 批抽出，sync/async 共用）：skills 段之前的
+   * 全部字段按原顺序拼装，技能加载在尾段之前单独走 sync/async。 */
+  private infoHead(budget: Record<string, unknown>): Record<string, unknown> {
     const out: Record<string, unknown> = {
       version: VERSION, mode: this.mode, modes: [...VALID_MODES], workdir: this.workdir,
       shell: this.shell, platform: process.platform,
@@ -1047,7 +985,7 @@ export class Gateway {
     // P0-3：桌面页启动时按这里的语言渲染（未设时跟随系统）；本月花费摘要
     // 供状态栏显示（每 15 秒随 loadInfo 刷新）。
     out["language"] = typeof this.config["language"] === "string" ? this.config["language"] : null;
-    out["budget"] = this.budgetSummary();
+    out["budget"] = budget;
     out["providers"] = Object.entries(presets).map(([name, preset]) => ({
       provider: name, model: preset.defaultModel ?? null, env_key: preset.envKey ?? null,
     }));
@@ -1060,13 +998,35 @@ export class Gateway {
       return { name: fn["name"], description: fn["description"] ?? "", needs_approval: MUTATING_TOOLS.has(fn["name"] as string) };
     });
     out["tool_count"] = (out["tools"] as unknown[]).length;
+    return out;
+  }
+
+  /** info 尾段核（sync/async 共用）：skills 段之后按原顺序补齐。 */
+  private infoTail(out: Record<string, unknown>, spentUsd: number): Record<string, unknown> {
+    out["smart_approvals"] = { reviewer_enabled: reviewerEnabled(this.config) };
+    out["mcp_cost"] = { limit_usd: costLimitUsd(this.config), spent_usd: spentUsd };
+    return out;
+  }
+
+  /** @deprecated 第 99 批登记：async 路径改用 infoAsync。 */
+  info(): Record<string, unknown> {
+    const out = this.infoHead(this.budgetSummary());
     try {
       out["skills"] = loadSkills(canonicalSkillDirs(this.workdir, this.home, pluginSkillDirs(this.home)))
         .map((s) => ({ name: s.name, description: s.description }));
     } catch { out["skills"] = []; }
-    out["smart_approvals"] = { reviewer_enabled: reviewerEnabled(this.config) };
-    out["mcp_cost"] = { limit_usd: costLimitUsd(this.config), spent_usd: this.mcpCost.totalUsd() };
-    return out;
+    return this.infoTail(out, this.mcpCost.totalUsd());
+  }
+
+  /**
+   */
+  async infoAsync(): Promise<Record<string, unknown>> {
+    const out = this.infoHead(await this.budgetSummaryAsync());
+    try {
+      out["skills"] = (await loadSkillsAsync(canonicalSkillDirs(this.workdir, this.home, await pluginSkillDirsAsync(this.home))))
+        .map((s) => ({ name: s.name, description: s.description }));
+    } catch { out["skills"] = []; }
+    return this.infoTail(out, await this.mcpCost.totalUsdAsync());
   }
 
   setMode(newMode: string): string {
@@ -1110,8 +1070,6 @@ export class Gateway {
     if (this.mode !== "full") return null;
     if (!this.config["mcp_enabled"]) return null;
     // MCP 服务器进程走网关同一沙箱配置（sandboxSettings 已做 fail-closed
-    // 校验）；沙箱不可用时 buildMcpManager 抛错，服务器不启动——与 shell
-    // 工具的 fail-closed 口径一致。工作目录是网关工作区。
     const { buildMcpManager } = await loadMcpModule();
     const manager = await buildMcpManager({
       mode: this.mode, interactive: false, config: this.config,
@@ -1199,8 +1157,6 @@ export class Gateway {
   }
 
   /**
-   * 审批决定。scope = "session" | "project"：允许并按建议规则不再询问（建议为空时拒绝请求，
-   * 复合/危险命令只能单次允许）；feedback：拒绝时带回给 agent 的说明。
    */
   decide(approvalId: string, approve: boolean, always = false, opts?: { scope?: unknown; feedback?: unknown }): boolean {
     const item = this.approvals.get(approvalId);
@@ -1230,33 +1186,15 @@ export class Gateway {
   }
 
   // -- sandbox（调研报告第 9 项，网关接线） -------------------------------
-  /**
-   * 网关沙箱配置：与 CLI buildAgent 同一套来源与优先级——config.json 的
-   * sandbox / sandbox_mode / sandbox_allow_net + NYRA_SANDBOX* 环境变量
-   *（见 config.resolveSandbox / sandbox.resolveSandboxBackend），不另发明配置键。
-   * 这里再做一次 fail-closed 校验（与 CLI 相同）：显式 bwrap 缺失、e2b、
-   * danger-full-access + bwrap 时抛错，会话不启动（send 里转成 error 状态）；
-   * auto 回落到工具级不报错。默认断网（allowNet=false）。
-   * 钩子不在沙箱内跑：PreToolUse/PostToolUse 仍在宿主机上由 tools.ts 触发。
-   */
-  private sandboxSettings(): { backend: string | null; mode: SandboxMode; allowNet: boolean } {
+  /** 网关沙箱配置：同 CLI 来源/优先级与 fail-closed 校验；默认断网。 */
+  private sandboxSettings(): { backend: string | null; mode: SandboxMode; allowNet: boolean; policy?: unknown } {
     const settings = resolveSandbox(this.config);
     resolveSandboxBackend(this.config);
-    return { backend: settings.backend, mode: settings.mode as SandboxMode, allowNet: settings.allowNet };
+    return { backend: settings.backend, mode: settings.mode as SandboxMode, allowNet: settings.allowNet, policy: settings.policy };
   }
 
   // -- session hooks（调研报告第 1 项，会话生命周期） ----------------------
-  /**
-   * 会话钩子触发点（网关侧）：SessionStart 在会话新建（newSession）或首次
-   * send 建 Agent 成功后触发；SessionEnd 在逐会话关闭（DELETE /api/sessions/:id，
-   * 见 closeSession）或网关关停（stop）时为每个已开始的会话触发。
-   * 约定与 CLI 侧一致：超时走 config.json hooks.timeout_ms（runHooks 内
-   * clamp 到 1–120 秒，默认 10 秒）；SessionStart/End 是只通知事件，钩子
-   * 故障只警告、不影响会话，退出码 2 只通知不拦截；
-   * 无钩子时 runHooks 直接返回、不 spawn。SessionStart 不阻塞 HTTP 响应，
-   * 以 fire-and-forget 方式触发；SessionEnd 在 stop 里 await，等钩子跑完
-   * （有超时封顶）再关停，避免进程退出把钩子杀在半路。
-   */
+  /** 会话钩子（网关侧）：SessionStart 新建/首次 send 后 fire-and-forget */
   private fireSessionStart(run: SessionRun): void {
     if (run.hooksStarted) return;
     run.hooksStarted = true;
@@ -1267,7 +1205,6 @@ export class Gateway {
 
   /**
    * 触发一次 SessionEnd。未开始过（hooksStarted 为假）或已触发过时返回 null；
-   * 否则返回钩子 Promise，由 stop() 统一 await。
    */
   private fireSessionEnd(run: SessionRun): Promise<void> | null {
     if (!run.hooksStarted || run.hooksEnded) return null;
@@ -1281,8 +1218,6 @@ export class Gateway {
   // -- running ------------------------------------------------------------
   /**
    * H1：记一回合的客户端——审计行（gateway-audit.jsonl）+ 最近客户端账本
-   * + 内存里的会话归属（sessionsView 的 last_client 用）。审计写失败不
-   * 抛错、不破坏回合本身（recordGatewayRound 内部已吞掉）。
    */
   private async noteRoundClient(sessionId: string, who: "owner" | "account" | Record<string, unknown> | null, channel: "session" | "group"): Promise<void> {
     let describeGatewayClient: typeof import("./gatewayClients.ts").describeGatewayClient;
@@ -1313,7 +1248,6 @@ export class Gateway {
     const run = this.claimRunForSend(sessionId);
     // G-P1-32 对话转人工坐席：会话转人工期间 bot 不再自动回复——这条消息
     // 不建 agent、不调模型，只记事件与收件箱，等真人接手或接回。账本损坏、
-    // 状态不明时也不回（fail-closed，见 hitl.ts 的 isBotMutedForSession）。
     if (isBotMutedForSession(this.home, sessionId)) {
       return this.finishSend(run, sessionId, text, team, gateClass, { muted: true, handoff: activeHandoffForSession(this.home, sessionId) });
     }
@@ -1322,11 +1256,7 @@ export class Gateway {
 
   /**
    * 第 84 批：send 的 async 双轨。静默门经 hitlGateForSessionAsync
-   * 单读判定（消除同步版两次读账本的撕裂，口径不变）；门判定
    * 本身抛错（模块/IO 异常）一律 fail-closed 按静默处理，绝不
-   * 放行。占位在 await 前同步完成并置 running，判定窗口内并发
-   * send/sendAsync 都被 409 挡下，不双发。生产 HTTP 路由、
-   * dispatchTeam、executePlan 已切本入口；同步 send 保留兼容。
    */
   async sendAsync(sessionId: string, text: string, team?: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string }, gateClass: GateClass = "owner"): Promise<SessionRun> {
     const run = this.claimRunForSend(sessionId);
@@ -1337,10 +1267,40 @@ export class Gateway {
     } catch {
       gate = { muted: true, handoff: null };
     }
-    return this.finishSend(run, sessionId, text, team, gateClass, gate);
+    // 第 97 批：生产 HTTP 路径（sendAsync）预先 async 初始化证据
+    // 同步 send 保留兼容（不预建、构造器同步新建，登记残余）。
+    let evidenceStore: EvidenceStore | undefined;
+    if (!run.agent && !gate.muted) {
+      try {
+        const { EvidenceStore: EvidenceStoreImpl } = await import("./evidence.ts");
+        evidenceStore = await EvidenceStoreImpl.createAsync(join(this.home, "evidence"), sessionId);
+      } catch (err) {
+        run.status = "error";
+        run.error = `无法启动：${err instanceof Error ? err.message : String(err)}`;
+        return run;
+      }
+    }
+    return this.finishSendAsync(run, sessionId, text, team, gateClass, gate, evidenceStore);
   }
 
-  private finishSend(run: SessionRun, sessionId: string, text: string, team: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string } | undefined, gateClass: GateClass, gate: HitlGate): SessionRun {
+  /** finishSend 的 async 面（第 100 批）：静默分支收件箱走
+   * appendInboxAsync；非静默分支与同步核共用（占位已在 await 前 */
+  private async finishSendAsync(run: SessionRun, sessionId: string, text: string, team: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string } | undefined, gateClass: GateClass, gate: HitlGate, evidenceStore?: EvidenceStore): Promise<SessionRun> {
+    if (gate.muted) {
+      const handoff = gate.handoff;
+      run.status = "done";
+      this.record(run, "hitl_bot_held", { session: sessionId, handoff: handoff?.id ?? "" });
+      try {
+        await appendInboxAsync(sessionId, "hitl-held", `会话 ${sessionId} 已转人工，有新消息未回（转人工单 ${handoff?.id ?? "未知"}）`, this.home);
+      } catch { /* 收件箱失败不破坏静默 */ }
+      return run;
+    }
+    return this.finishSend(run, sessionId, text, team, gateClass, gate, evidenceStore);
+  }
+
+  // 第 100 批登记：同步 send 的静默分支 appendInbox 同步残余不切；
+  // async 路径走 finishSendAsync。
+  private finishSend(run: SessionRun, sessionId: string, text: string, team: { soulAgent: string; teamId: string; teamEpoch: number | null; display: string } | undefined, gateClass: GateClass, gate: HitlGate, evidenceStore?: EvidenceStore): SessionRun {
     if (gate.muted) {
       const handoff = gate.handoff;
       run.status = "done";
@@ -1357,6 +1317,8 @@ export class Gateway {
         run.agent = new Agent(provider, {
           workdir: this.workdir, mode: this.mode, maxTurns: this.maxTurns ?? 20,
           sessionId, interactive: true, initiator: "gateway",
+          // 第 97 批：sendAsync 预建的证据存储（同步 send 不传、构造器同步新建）。
+          ...(evidenceStore ? { evidenceStore } : {}),
           // 第 55 批：HTTP 层按 who 传 gateClass（owner/配对设备
           // → owner，account → background），建 Agent 时透传。
           gateClass,
@@ -1365,6 +1327,9 @@ export class Gateway {
           // delegate / delegate_parallel，见 team.ts ORCHESTRATOR_TOOLS）；成员的对外动作照常走下面的审批桥。
           ...(team ? { soulAgent: team.soulAgent, teamId: team.teamId, teamRole: "chief" as const, teamEpoch: team.teamEpoch } : {}),
           mcpManager: this.mcpManager,
+          // 第126批：token 流式默认开（config stream_tokens=false 关）；
+          // assistant_delta 经 record 进事件流、SSE 增量推给界面。
+          streamTokens: this.config["stream_tokens"] !== false,
           onEvent: (kind, data) => this.record(run, kind, data),
           approveFn: (tool, summary, details) => this.approve(run, tool, summary, details),
           sessionRules: run.sessionRules ?? (run.sessionRules = new SessionRules()),
@@ -1399,9 +1364,6 @@ export class Gateway {
           // 缺口 30：成本硬顶与单价（与 CLI 同语义；Web UI 入口不再绕过 --max-cost）。
           ...this.costOptions(),
           // 调研报告第 9 项：OS 级分级沙箱（网关接线）——与 CLI buildAgent 同语义：
-          // 配置 + 环境变量解析、fail-closed 校验在 sandboxSettings 里；Agent 再
-          // 透传给 ToolContext，shell 执行时由 toolShell 解析生效（含 auto 回落
-          // 提示一次、默认断网）。钩子仍在宿主机跑，不进沙箱。
           sandbox: this.sandboxSettings(),
         });
       } else {
@@ -1476,7 +1438,6 @@ export class Gateway {
           throw new PlanError("未找到可用的 API 凭据：请设置对应 provider 的环境变量 Key 后重启 ui");
         }
         // 第 68 批：规划是闸外根路径直调 provider，buildPlan 全程取
-        // 一格（gateClass 与 send 同款按 who 推导）；闸满抛
         // AgentGateBusyError，被下面 catch 收成「规划失败」。
         const details = await withGateSlot(gateClass, null, () =>
           buildPlan(planModel, text, this.workdir, TOOL_SCHEMAS as Record<string, unknown>[]));
@@ -1503,8 +1464,6 @@ export class Gateway {
   // -- gateway 压缩分层（85%） --------------------------------------------
   /**
    * 网关层压缩检查：用量比 ≥85% 时先剪旧工具结果（不调 LLM）。
-   * 返回是否触发、用量比与消息数变化；仍超 85% 时只记事件，
-   * 下一轮由 agent 侧 50% 自动压缩接手（不反复调模型）。
    */
   gatewayCompactCheck(run: SessionRun): { triggered: boolean; ratio: number | null; before: number; after: number } {
     const agent = run.agent;
@@ -1564,19 +1523,36 @@ export class Gateway {
   // -- MCP（含成本） ----------------------------------------------------------
   mcpTools(): Record<string, unknown>[] {
     if (!this.mcpManager) return [];
-    return this.mcpManager.toolSchemas.map((s) => {
+    const spent = this.mcpCost.totalUsd();
+    return this.mcpToolsFrom(spent, (server, rawTool) => this.mcpCost.estimateLine(this.config, server, rawTool));
+  }
+
+  /** mcpTools async 双生（118）：拼装核共用；同步版保留。 */
+  async mcpToolsAsync(): Promise<Record<string, unknown>[]> {
+    if (!this.mcpManager) return [];
+    const spent = await this.mcpCost.totalUsdAsync();
+    const lines = new Map<string, string>();
+    for (const s of this.mcpManager.toolSchemas) {
+      const route = this.mcpManager.routeFor(s.function.name);
+      const server = route ? route[0] : "";
+      const rawTool = route ? route[1] : s.function.name;
+      lines.set(s.function.name, await this.mcpCost.estimateLineAsync(this.config, server, rawTool));
+    }
+    return this.mcpToolsFrom(spent, (_server, _rawTool, name) => lines.get(name) ?? "");
+  }
+
+  private mcpToolsFrom(spent: number, lineFor: (server: string, rawTool: string, name: string) => string): Record<string, unknown>[] {
+    return this.mcpManager!.toolSchemas.map((s) => {
       const name = s.function.name;
       const route = this.mcpManager!.routeFor(name);
       const server = route ? route[0] : "";
       const rawTool = route ? route[1] : name;
       const est = estimateToolCost(this.config, server, rawTool);
-      const limit = costLimitUsd(this.config);
-      const spent = this.mcpCost.totalUsd();
       return {
         name, description: s.function.description, server, tool: rawTool,
         estimate_usd: est.estimate_usd, priced: est.priced, source: est.source,
-        limit_usd: limit, spent_usd: spent,
-        estimate_line: this.mcpCost.estimateLine(this.config, server, rawTool),
+        limit_usd: costLimitUsd(this.config), spent_usd: spent,
+        estimate_line: lineFor(server, rawTool, name),
       };
     });
   }
@@ -1586,10 +1562,10 @@ export class Gateway {
     const route = this.mcpManager.routeFor(toolName);
     if (!route) throw new Error(`错误：未知 MCP 工具 ${toolName}`);
     const [server, rawTool] = route;
-    const estimateLine = this.mcpCost.estimateLine(this.config, server, rawTool);
+    const estimateLine = await this.mcpCost.estimateLineAsync(this.config, server, rawTool);
     // 第 45 批：锁内 check + pending 预留行，并发调用不穿透成本上限；
     // 失败（含抛错）补 failed 冲正预留，成功补 called 只计一次。
-    const check = this.mcpCost.reserveBeforeCall(this.config, server, rawTool);
+    const check = await this.mcpCost.reserveBeforeCallAsync(this.config, server, rawTool);
     if (check.blocked) {
       throw new Error(check.blocked);
     }
@@ -1597,19 +1573,17 @@ export class Gateway {
     try {
       result = await this.mcpManager.execute(toolName, args);
     } catch (err) {
-      this.mcpCost.settleReservation(check.reservationId, server, rawTool, check.estimate_usd, true);
+      await this.mcpCost.settleReservationAsync(check.reservationId, server, rawTool, check.estimate_usd, true);
       throw err;
     }
     const failed = result.startsWith("MCP 调用失败") || result.startsWith("错误：");
-    const rec = this.mcpCost.settleReservation(check.reservationId, server, rawTool, check.estimate_usd, failed);
+    const rec = await this.mcpCost.settleReservationAsync(check.reservationId, server, rawTool, check.estimate_usd, failed);
     return { ok: !failed, result, estimate_usd: check.estimate_usd, estimate_line: estimateLine, total_usd_after: rec.total_usd_after };
   }
 
   // -- schedule ---------------------------------------------------------------
   /** 第 75 批：scheduler.ts 动态载入；同步签名保留，HTTP 路由先
-   *  loadSchedulerModule() 预载。未预载的同步直调：无任务表文件时
-   *  如实回空表（与 loadSchedule 缺文件口径一致），有文件却未载入
-   *  明示抛错、不假装空表。 */
+   *  loadSchedulerModule() 预载。未预载的同步直调：无任务表文件时 */
   scheduleList(): ScheduleTask[] {
     if (!schedulerModule) {
       if (!existsSync(join(this.home, "schedule.json"))) return [];
@@ -1665,7 +1639,6 @@ export class Gateway {
       if (cancel.signal.aborted) return;
       // 第 75 批：无任务表文件（scheduler.schedulePath(home) 即
       // join(home, "schedule.json")）时本轮无事可做，不为此载入
-      // scheduler 图；文件后建时下一轮 tick 自然载入认领。
       if (!schedulerModule && !existsSync(join(this.home, "schedule.json"))) return;
       this.schedulerTickInFlight = true;
       try {
@@ -1681,7 +1654,7 @@ export class Gateway {
           return;
         }
         const results = await runClaimedScheduleTasks(claimed, async (task, signal) => {
-          const agent = new Agent(this.primaryProvider(), {
+          const agent = await Agent.createAsync(this.primaryProvider(), {
             workdir: this.workdir, mode: this.mode, maxTurns: this.maxTurns ?? 20,
             sessionId: `schedule-${task.name}`, interactive: false, home: this.home, initiator: "cron",
             // 第 55 批：定时任务是后台活，gateClass background。
@@ -1696,13 +1669,12 @@ export class Gateway {
             reviewerModel: resolveReviewerModel(this.config).model,
           });
           // 第 71 批：守护信号进 agent.run（在途 provider.chat/工具步
-          // 真取消）；agent 把取消收敛成文本返回，关停掐的转抛
           // CancelError 记 cancelled、不进 inbox 的 ok 账。
           const out = await agent.run(task.prompt, { signal: signal ?? undefined });
           if (signal?.aborted && agent.lastCancelledReason) {
             throw new CancelError(agent.lastCancelledReason);
           }
-          appendInbox(`schedule-${task.name}`, "ok", out.slice(0, 200), this.home);
+          await appendInboxAsync(`schedule-${task.name}`, "ok", out.slice(0, 200), this.home);
           return out;
         }, new Date(), undefined, { signal: cancel.signal });
         // 跑完重读合并：只并 last_run/last_status/last_summary，执行
@@ -1713,10 +1685,8 @@ export class Gateway {
           process.stderr.write(`定时任务结果合并失败（认领已落盘，不整表覆盖）：${err instanceof Error ? err.message : String(err)}\n`);
         }
         // 缺口 3b：跑成功的定时任务结果进审阅队列（Automations → review queue），
-        // 手机 PWA 的“审阅”标签页就是批复面；入队失败不破坏 tick（只记日志），
-        // 队列本身 fail-closed：不批就不放行。
         try {
-          enqueueAutomationResults(this.home, results);
+          await (await loadReviewQueueModule()).enqueueAutomationResultsAsync(this.home, results);
         } catch (err) {
           process.stderr.write(`审阅队列入队失败：${err instanceof Error ? err.message : String(err)}\n`);
         }
@@ -1777,16 +1747,30 @@ export class Gateway {
     return { providers, vault: vstate, storage: vault ? "vault" : "file" };
   }
 
-  /** 首次引导：当前 provider 没有可用 Key（且不是本地/CLI provider）时 needs_setup。 */
-  setupView(): Record<string, unknown> {
-    const info = this.info();
-    const keys = this.keysView();
+  /** setupView 拼装核（sync/async 共用）。 */
+  private setupViewOf(info: Record<string, unknown>, keys: Record<string, unknown>): Record<string, unknown> {
     return {
       needs_setup: !info["credentials"],
       provider: info["provider"] ?? null, model: info["model"] ?? null,
       provider_error: info["provider_error"] ?? null,
       ...keys,
     };
+  }
+
+  /** 首次引导：当前 provider 没有可用 Key（且不是本地/CLI provider）时 needs_setup。
+   * @deprecated 第 99 批登记：async 路径改用 setupViewAsync。 */
+  setupView(): Record<string, unknown> {
+    const info = this.info();
+    const keys = this.keysView();
+    return this.setupViewOf(info, keys);
+  }
+
+  /** setupView 的 async 等价（第 99 批）：info 切 infoAsync，keysView
+   * 顺序与拼装口径不变。同步版保留兼容。 */
+  async setupViewAsync(): Promise<Record<string, unknown>> {
+    const info = await this.infoAsync();
+    const keys = this.keysView();
+    return this.setupViewOf(info, keys);
   }
 
   saveKey(provider: string, key: unknown): Record<string, unknown> {
@@ -1812,8 +1796,6 @@ export class Gateway {
   }
 
   /**
-   * 测试连接：真的请求一次 provider 的 GET {base_url}/models（OpenAI 兼容）。
-   * key 不给时用已保存的。返回只含掩码；错误信息里的 Key 一律替换掉。
    */
   async testKey(provider: string, key: unknown, model?: string | null): Promise<Record<string, unknown>> {
     const presets = getProviderPresets(this.config);
@@ -1841,8 +1823,20 @@ export class Gateway {
     }
   }
 
-  /** 设置页的通用 + 上下文开关（真后端：读写 config.json，与命令行共用）。 */
+  /** 设置页的通用 + 上下文开关（真后端：读写 config.json，与命令行共用）。
+   * @deprecated 第 119 批登记：async 路径改用 settingsViewAsync；同步版保留兼容。 */
   settingsView(): Record<string, unknown> {
+    return this.settingsViewWithBudget(this.budgetSummary());
+  }
+
+  /** settingsView async 双生（119）：budget 走 budgetSummaryAsync，
+   * 其余拼装核共用，字段与顺序逐字一致。 */
+  async settingsViewAsync(): Promise<Record<string, unknown>> {
+    return this.settingsViewWithBudget(await this.budgetSummaryAsync());
+  }
+
+  // 设置视图拼装核（119）：budget 由调用方取好后传入。
+  private settingsViewWithBudget(budget: Record<string, unknown>): Record<string, unknown> {
     const cfg = this.config;
     const toolSearch = (cfg["tool_search"] && typeof cfg["tool_search"] === "object") ? cfg["tool_search"] as Record<string, unknown> : {};
     const savedMode = typeof cfg["mode"] === "string" && (cfg["mode"] === "readonly" || cfg["mode"] === "auto") ? cfg["mode"] : "auto";
@@ -1885,13 +1879,13 @@ export class Gateway {
       },
       mcp: { enabled: Boolean(cfg["mcp_enabled"]), active: Boolean(this.mcpManager), mode_allows: this.mode === "full", servers },
       // 本月花费（设置页“通用”分区用）：本月已花、下次重置日（仅记账，无月度上限）。
-      budget: this.budgetSummary(),
+      budget,
       paths: { home: this.home, config: configPath(this.home), keys: keysPath(this.home) },
     };
   }
 
-  /** 改设置：只收白名单字段，逐个校验；写回 config.json 并在本进程立即生效。 */
-  applySettings(body: Record<string, unknown>): Record<string, unknown> {
+  /** 设置 patch 构建核（115）：sync/async 共用。 */
+  private buildSettingsPatch(body: Record<string, unknown>): Record<string, unknown> {
     const patch: Record<string, unknown> = {};
     if ("default_mode" in body) {
       const m = String(body["default_mode"]);
@@ -1949,14 +1943,35 @@ export class Gateway {
     ].includes(k));
     if (unknown.length) throw new Error(`不支持的设置项：${unknown.join(", ")}`);
     if (!Object.keys(patch).length) throw new Error("没有要保存的设置");
-    saveConfig(this.home, patch);
+    return patch;
+  }
+
+  /** patch 生效核（115；119 起只生效不回视图，视图由调用方按
+   * sync/async 面取，async 面 budget 走双生）。 */
+  private commitSettingsPatch(patch: Record<string, unknown>): void {
     Object.assign(this.config, patch);
     if ("auto_compact_enabled" in patch) this.autoCompactEnabled = Boolean(patch["auto_compact_enabled"]);
     if ("auto_compact_threshold" in patch) this.autoCompactThreshold = patch["auto_compact_threshold"] as number;
     if ("provider" in patch) {
       try { this.setProvider(String(patch["provider"]), (patch["model"] as string | null) ?? null); } catch { /* 默认值已保存；当前运行沿用原 provider */ }
     }
+  }
+
+  /** 改设置。@deprecated 115：生产走 applySettingsAsync（第 98 批登记残余关闭）。 */
+  applySettings(body: Record<string, unknown>): Record<string, unknown> {
+    const patch = this.buildSettingsPatch(body);
+    saveConfig(this.home, patch);
+    this.commitSettingsPatch(patch);
     return this.settingsView();
+  }
+
+  /** applySettings async 等价（115）：落盘 saveConfigAsync；
+   * 119 起回 settingsViewAsync（budget 走双生）。 */
+  async applySettingsAsync(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const patch = this.buildSettingsPatch(body);
+    await saveConfigAsync(this.home, patch);
+    this.commitSettingsPatch(patch);
+    return this.settingsViewAsync();
   }
 
   // -- pairing ------------------------------------------------------------------
@@ -1966,10 +1981,7 @@ export class Gateway {
     }
     const info = this.devices.startPairing();
     const url = `${this.pairOrigin}/m#pair=${info.code}`;
-    // 二维码本机生成（src/qrcode.ts），内容就是带配对码的 /m 链接（码在 # 后，不发给服务器日志）。
-    // 第 75 批：qrcode 动态载入，同步签名保留——HTTP 配对路由先预载；
-    // 未预载的同步直调（如 CLI --pair，终端二维码由 cli 自行动态载）
-    // qr_svg 为 null，与既有生成失败降级同形。
+    // 二维码本机生成（75 批动态载入，未预载 qr_svg 为 null 降级）。
     let qrSvgText: string | null = null;
     try {
       if (qrcodeModule) qrSvgText = qrcodeModule.toSvg(qrcodeModule.encode(url, "M"), { title: "Nyra 配对二维码" });
@@ -1981,15 +1993,13 @@ export class Gateway {
   async start(): Promise<{ host: string; port: number; url: string }> {
     // 界面保存在 keys.json 里的 Key：密码箱此刻已解锁就搬进密码箱（只搬一次，失败不拦启动）。
     try { migrateKeysToVault(this.home); } catch { /* ignore */ }
-    pruneCorruptBackups(this.home); // 第 54 批：corrupt 备份每源只留最新几份
+    void pruneCorruptBackupsAsync(this.home).catch(() => {}); // 113
     // 第 60 批：retention 动态 import（其传递依赖 videoCall 等不进
     // gateway 冷启动解析面）；清扫本就是 fire-and-forget，失败不拦启动。
     void import("./retention.ts")
-      .then((m) => m.retentionStartupSweep(this.home, this.runs.keys()))
+      .then((m) => m.retentionStartupSweepAsync(this.home, this.runs.keys()))
       .catch(() => { /* 清扫失败不拦启动 */ });
     // 第 54 批：conversations.db 保留期机主 opt-in——设了
-    // NYRA_LIMIT_CONVERSATION_DAYS 才在启动时 prune（删历史是机主
-    // 决策，默认不删；prune 此前已实现但全仓无调用方）。
     const convDays = process.env["NYRA_LIMIT_CONVERSATION_DAYS"];
     if (convDays !== undefined && /^\d+$/.test(convDays.trim())) {
       try { this.store.prune(Number(convDays.trim())); } catch { /* 清理失败不拦启动 */ }
@@ -2045,8 +2055,6 @@ export class Gateway {
 
   /**
    * 电脑端自己的 token（启动时随机生成、打印在本机终端/桌面外壳里）只认来自回环地址的连接：
-   * 监听局域网（--pair / --host）时，别的主机就算拿到这个 token 也不算数。
-   * 手机等已配对设备走各自的设备 token（device()），不受这条限制。
    */
   private tokenOk(req: IncomingMessage): boolean {
     if (!isLoopbackPeer(req.socket?.remoteAddress)) return false;
@@ -2083,10 +2091,6 @@ export class Gateway {
     const d = this.device(req);
     if (d) return d;
     // 缺口 41 下一批：账号会话 token（登录后发的 token，代表"人"）。owner 角色
-    // 的账号等同 owner（返回 "owner"）；user 角色只读（返回 "account"）。
-    // 第 51 批：owner 角色账号映射 owner 与 owner token 同口径——只认回环
-    // 对端；非回环来的 owner 账号会话降为只读 "account"，不因账号角色
-    // 绕过 tokenOk 的回环限制（局域网拿到会话 token 也只是只读）。
     const acct = await this.accountFromSession(req);
     if (!acct) return null;
     if (acct.role === "owner" && isLoopbackPeer(req.socket?.remoteAddress)) return "owner";
@@ -2112,8 +2116,6 @@ export class Gateway {
     const supplied = req.headers["x-nyra-token"];
     if (typeof supplied !== "string" || !supplied) return null;
     // 第 75 批：无账号会话表文件（accounts.ts 的 ACCOUNT_SESSIONS_FILE
-    // 即 "account-sessions.json"）时不可能验过，不为未知 token 探针
-    // 载入 accounts 图；文件后建时下一次鉴权自然载入。
     if (!accountsModule && !existsSync(join(this.home, "account-sessions.json"))) return null;
     try {
       const stores = await this.accountStores();
@@ -2142,8 +2144,9 @@ export class Gateway {
     res.end(body);
   }
 
-  private sendError(res: ServerResponse, status: number, message: string): void {
-    this.sendJson(res, status, { error: message });
+  // 第105批：可选 code 专用错误码；不传格式不变。
+  private sendError(res: ServerResponse, status: number, message: string, code?: string): void {
+    this.sendJson(res, status, code ? { error: message, code } : { error: message });
   }
 
   private async sendHtml(res: ServerResponse, status: number, html: string, csp = true): Promise<void> {
@@ -2206,9 +2209,6 @@ export class Gateway {
   }
 
   /**
-   * 第 55 批未鉴权面速率闸：health/pair/magic-link/webhook 与鉴权
-   * 失败路径共用每 IP 上限。放行返回 true（占一个名额）；超限已
-   * 回 429 返回 false，调用方直接 return。
    */
   private unauthGate(req: IncomingMessage, res: ServerResponse): boolean {
     const ip = req.socket?.remoteAddress ?? "unknown";
@@ -2273,8 +2273,6 @@ export class Gateway {
     const method = req.method ?? "GET";
 
     // 手机公共壳：页面与静态资源不含秘密，不用 token；API 仍要鉴权。
-    // 手机 v2（src/webuiMobile.ts）：按 docs/assets/screenshots 设计稿的黑白界面、审批底部弹层、从应用图标（src/appIcon.ts）光栅化的图标。
-    // 第 61 批：手机资产（含字体 base64）只在首个 /m* 或 favicon 请求时载入。
     const mobile = method === "GET" && (path === "/favicon.ico" || path === "/m" || path.startsWith("/m/"))
       ? await import("./webuiMobile.ts") : null;
     if (method === "GET" && (path === "/m" || path === "/m/")) {
@@ -2360,11 +2358,7 @@ export class Gateway {
     }
 
     // 缺口 38：Agent 名片——GET /.well-known/agent-card.json（公开：名片本身
-    // 就是公开信息，不含密钥与内部状态）。默认不发布：关闭时当不存在（404），
-    // 不泄露端点；peer_card.publish 开后才回名片 JSON。
     // 第 2 批 G-P1-5：配了 peer_card.visible_circles 时，名片只对配了的圈
-    // 开放——请求须带有效 grant（Bearer nyra-grant-...，scope 含 card:read），
-    // 且 grant 的好友须在可见圈里；验不过一律 404（不泄露限制细节）。
     if (method === "GET" && path === "/.well-known/agent-card.json") {
       const { peerCardConfig, buildAgentCard, cardVisibleToCircle } = await import("./peerCard.ts");
       const cfg = peerCardConfig(this.config);
@@ -2390,20 +2384,11 @@ export class Gateway {
       return;
     }
 
-    // 缺口 17：对外 MCP 服务（Streamable HTTP，JSON-RPC）——POST /mcp。
-    // 默认关闭：关闭时当不存在（404），不泄露端点；开启后走通用 token 鉴权
-    //（owner 或设备 token，与 /api/* 同款 apiAuth），鉴权失败记一行审计。
-    // 第 69 批：apiAuth 不认时再认好友 grant（Authorization: Bearer，
-    // scope 须含 mcp:read 或其细 scope，第 77 批）——grant 调用方
-    // 只见/只能调 scope 内的只读工具集，限流借 device 档（不高于
-    // 设备），callerKey 记 grant:<peer>:<id>。
-    // 无状态：只回 JSON，不要求 Mcp-Session-Id；GET 只接受 POST（405）。
+    // 缺口 17：对外 MCP 服务 POST /mcp，默认关闭（404 不泄露端点）；
+    // 开启后 token 鉴权（apiAuth 或好友 grant mcp:read scope，只读
     if (path === "/mcp") {
       if (method !== "POST") { this.sendError(res, 405, "对外 MCP 服务只接受 POST"); return; }
       // 第 75 批：关闭时（默认）不为未鉴权探针载入 mcp 图——先按
-      // mcp.ts mcpServerConfig 同口径（config.mcp_server.enabled 严格
-      // === true）做载入门；鉴权通过、真处理前再动态载入并以
-      // mcpServerConfig 权威复核，口径漂移时仍 fail-closed 回 404。
       const mcpServerRaw = this.config["mcp_server"] as { enabled?: unknown } | undefined;
       if (mcpServerRaw?.enabled !== true) { this.sendError(res, 404, "未找到"); return; }
       const who = await this.apiAuth(req);
@@ -2420,10 +2405,6 @@ export class Gateway {
               grantTried = true;
               const { loadFriendBook, findFriend, isFriend } = await import("./peerCard.ts");
               // 过期/吊销/无 MCP 只读 scope 都在这里落空：第 77 批起
-              // 不按单个 scope 精确验，验 token 后按 scope 清单算工具
-              // 集（旧 mcp:read=全部只读，细 scope=子集，未知 scope
-              // 不贡献工具、空集拒绝）；好友被拉黑或已不在账本同样
-              // 拒绝——授权跟着好友关系走，拉黑即断。失败原因不回给
               // 调用方。
               const v = verifyFriendGrant(this.home, bearer);
               if (v) {
@@ -2453,10 +2434,7 @@ export class Gateway {
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
       // 第 68 批：调用方身份不再压成 "device"——owner 记 "owner"，设备
-      // 记 device:<id>（审计与限流分桶共用同一 callerKey）。分档闸：
-      // 并发闸包整个 handle（先查并发、被并发拒的不占速率名额）；
       // 速率闸只对 tools/call 计数（initialize/tools/list/ping 等
-      // 握手与发现不计数），owner / 设备各按自己的每分钟上限分桶。
       const isOwner = who === "owner";
       // grant 调用方 who 为 null、grantCaller 有值：isOwner=false，
       // 自然落 device 档限流（速率与并发都不高于设备）。
@@ -2499,9 +2477,6 @@ export class Gateway {
 
     // SCIM 2.0（缺口 43 第二批）：挂在 /api/ 通用鉴权之前——SCIM 用自己的
     // Bearer token（`nyra sso scim token` 签发），不走 X-Nyra-Token。
-    // 鉴权在 handleScimRequest 里做（未配 token 或验不过一律 401），
-    // 这里只读原文 body 再转交；网关用文件版 store
-    // （与 accounts.md §12 已知的 Postgres 网关接线局限同口径）。
     if (path === "/scim/v2" || path.startsWith("/scim/v2/")) {
       const { handleScimRequest } = await import("./scim.ts");
       const bodyText = (await this.readRawBody(req)).toString("utf-8");
@@ -2534,9 +2509,7 @@ export class Gateway {
     }
 
     // POST /api/pair/encrypted：配对加密版。手机先发临时 ECDH 公钥，网关用它
-    // 把设备 token 加密后发回，token 不再明文过网（见 src/pairingCrypto.ts）。
     // 明文 /api/pair 保留：已装 APK 与经明文 HTTP 局域网 IP 加载的手机页上
-    // WebCrypto 不可用（crypto.subtle 只在安全上下文里有），仍靠它配对。
     if (method === "POST" && path === "/api/pair/encrypted") {
       if (!this.unauthGate(req, res)) return;
       let body: Record<string, unknown>;
@@ -2557,8 +2530,6 @@ export class Gateway {
     }
 
     // 缺口 41 下一批：magic link 兑换端点（无鉴权：用户点邮件链接时还没有会话 token）。
-    // token 从 query 或 body 里拿（邮件链接用 query，CLI 轮询用 body）；redeem 一次性、
-    // 15 分钟有效、重放必失败。成功返回账号 + 会话 token（只此一次返回原文）。
     if (method === "POST" && path === "/api/account/magic-link") {
       if (!this.unauthGate(req, res)) return;
       let token = query.get("token") ?? "";
@@ -2586,16 +2557,21 @@ export class Gateway {
     }
 
     // 缺口 7：webhook 入口（事件触发任务）。放在通用 token 鉴权之前：generic 用
-    // 网关 token（x-nyra-token），github/slack 用各自的 HMAC 签名（密钥只存密码箱）。
-    // 鉴权失败直接 4xx，不进队列；验签通过才解析 body、归一化、派发进任务队列。
     const webhookMatch = /^\/api\/webhooks\/([A-Za-z]+)$/.exec(path);
     if (method === "POST" && webhookMatch) {
       if (!this.unauthGate(req, res)) return;
-      const { dispatchEvent, normalizeWebhookEvent, verifyWebhookSignature, EventTriggerError, WebhookError, WEBHOOK_SOURCES } = await import("./eventTriggers.ts");
+      const et = await import("./eventTriggers.ts");
+      const { dispatchEventAsync, normalizeWebhookEvent, verifyWebhookSignature, EventTriggerError, WebhookError, WEBHOOK_SOURCES } = et;
       const source = webhookMatch[1] as WebhookSource;
       if (!WEBHOOK_SOURCES.includes(source)) { this.sendError(res, 400, "webhook 来源只允许 generic|github|slack"); return; }
+      // 第 128 批：载荷上限专用 413（声明长度先拦、实际长度复核）。
+      if (Number(req.headers["content-length"] ?? 0) > et.WEBHOOK_MAX_BODY_BYTES) { this.sendError(res, 413, "webhook 请求体过大"); return; }
       let raw: Buffer;
-      try { raw = await this.readRawBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
+      try { raw = await this.readRawBody(req); } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.sendError(res, msg.includes("请求体过大") ? 413 : 400, `请求无效：${msg}`); return;
+      }
+      if (raw.length > et.WEBHOOK_MAX_BODY_BYTES) { this.sendError(res, 413, "webhook 请求体过大"); return; }
       let body: Record<string, unknown>;
       try {
         const parsed = JSON.parse(raw.toString("utf-8") || "{}") as unknown;
@@ -2605,7 +2581,10 @@ export class Gateway {
       const headers = req.headers as Record<string, string | string[] | undefined>;
       let auth = "gateway-token";
       try {
-        if (source === "generic") {
+        if (source === "generic" && (headers["x-nyra-signature"] !== undefined || et.genericWebhookHmacConfigured(this.home))) {
+          // 第 128 批：配密钥/带签名头只认 HMAC，token 不单独放行。
+          auth = verifyWebhookSignature(source, raw, headers, this.home).auth;
+        } else if (source === "generic") {
           // 第 51 批：webhook 入口在只读总闸之前单独拦 account——只读
           // 账号会话不能靠 generic webhook 派发任务（owner / 设备照常）。
           const webhookWho = await this.apiAuth(req);
@@ -2616,7 +2595,18 @@ export class Gateway {
         }
         const normalized = normalizeWebhookEvent(source, body, headers, raw);
         if ("challenge" in normalized) { this.sendJson(res, 200, { challenge: normalized.challenge }); return; }
-        const result = dispatchEvent({ ...normalized.event, auth }, { home: this.home });
+        // 第 128 批：重放防护（回 duplicate+原 run_id）。
+        const wl = await import("./webhookLoop.ts");
+        if (await wl.isWebhookReplayAsync(this.home, source, normalized.event.eventId)) {
+          const skipped = await wl.duplicateSkipsForEventAsync(this.home, normalized.event.eventId);
+          this.sendJson(res, 202, { accepted: true, duplicate: true, dispatched: [], skipped });
+          return;
+        }
+        const result = await dispatchEventAsync({ ...normalized.event, auth }, { home: this.home });
+        if (!result.skipped.some((x) => x.reason === "rate-limited")) {
+          try { await wl.recordWebhookSeenAsync(this.home, source, normalized.event.eventId); }
+          catch (err: unknown) { process.stderr.write(`webhook 重放账本保存失败：${err instanceof Error ? err.message : String(err)}\n`); }
+        }
         this.sendJson(res, 202, { accepted: true, ...result });
         // 缺口 25 的尾巴：同名事件的工作流触发器也跑一遍。不等它跑完再回
         // 202（工作流可能跑很久）；失败只记 stderr，不破坏 webhook 响应。
@@ -2651,12 +2641,7 @@ export class Gateway {
     }
     const isOwner = who === "owner";
     // 第 51 批：account 只读总闸。user 角色账号（及非回环降级的 owner
-    // 账号）非 GET 一律 403，不再逐路由靠 isOwner 漏检（此前 account 能
-    // POST 会话消息、审批 decide、review apply、删会话/记忆等）。
-    // 白名单逐个确认过现有路由：只有心跳是 account 的自服务写端点；
-    // 账号自身端点现只有 GET /api/account（GET 天然放行）与总闸之前的
     // POST /api/account/magic-link（无鉴权兑换，不经此闸）；没有
-    // account/logout 之类自服务 POST，不预留不存在的路径。
     if (who === "account" && method !== "GET" &&
       !(method === "POST" && path === "/api/presence/heartbeat")) {
       this.sendError(res, 403, "账号只读，写操作须用机主或设备 token");
@@ -2679,8 +2664,6 @@ export class Gateway {
       return;
     }
     // 缺口 3b：审阅队列（供手机 PWA 的“审阅”标签页消费）。fail-closed：队列只
-    // 展示与批复，批复本身不合并代码；合并是单独的 apply 动作（worktree 文件
-    // 拷回工作目录），且只接受 approved 的项。
     if (method === "GET" && path === "/api/review") {
       const status = query.get("status") as ReviewStatus | null;
       if (status && !["pending", "approved", "rejected", "applied"].includes(status)) {
@@ -2688,7 +2671,8 @@ export class Gateway {
         return;
       }
       try {
-        this.sendJson(res, 200, { items: listReviewItems(this.home, status ?? undefined) });
+        // 第 99 批：review 只读面切 Async 双生。
+        this.sendJson(res, 200, { items: await (await loadReviewQueueModule()).listReviewItemsAsync(this.home, status ?? undefined) });
       } catch (err) {
         this.sendError(res, 500, err instanceof Error ? err.message : String(err));
       }
@@ -2722,7 +2706,7 @@ export class Gateway {
     // 草稿是用户自己的内容，含正文；只读，不含批准操作——批准走 CLI）。
     if (method === "GET" && path === "/api/skill-drafts") {
       try {
-        const drafts = (await import("./skillDrafts.ts")).listDrafts(this.home).map((d) => ({
+        const drafts = (await (await import("./skillDrafts.ts")).listDraftsAsync(this.home)).map((d) => ({
           name: d.name,
           status: d.status,
           quality: d.quality,
@@ -2735,16 +2719,14 @@ export class Gateway {
       return;
     }
     // O5：学习队列只读面（供桌面端/手机 PWA 的学习页消费；只读，不含批准操作——
-    // 批准与发布走 CLI；owner 默认 default，可按 ?owner= 账号 id 看别人的队列，
-    // 网关本身只认机主 token，跨账号查看只在同一台机主电脑上发生）。
     if (method === "GET" && path === "/api/learning") {
       try {
         const owner = query.get("owner") ?? "default";
-        const items = (await import("./learning.ts")).listLearning(this.home, owner, {
+        const items = (await (await import("./learning.ts")).listLearningAsync(this.home, owner, {
           ...(query.get("status") ? { status: query.get("status") as LearningStatus } : {}),
           ...(query.get("kind") ? { kind: query.get("kind") as LearningKind } : {}),
           ...(query.get("shared") === "1" ? { shared: true } : {}),
-        }).map((p) => ({
+        })).map((p) => ({
           id: p.id,
           kind: p.kind,
           owner: p.owner,
@@ -2766,7 +2748,6 @@ export class Gateway {
       return;
     }
     // O2：审计导出 API（只读）。与 CLI 的 `nyra governance audit export` 同一份
-    // 导出（JSONL + 哈希链），只是这里返回解析后的 JSON；审计导出本身照常记
     // audit_exported。只限本机机主（已配对设备也不给）。
     if (method === "GET" && path === "/api/audit/export") {
       if (!isOwner) { this.sendError(res, 403, "审计导出只能在电脑上查看"); return; }
@@ -2777,7 +2758,7 @@ export class Gateway {
         const limit = Number(limitRaw);
         if (!Number.isInteger(limit) || limit < 1 || limit > 50000) { this.sendError(res, 400, "limit 须是 1–50000 的整数"); return; }
         const sourcesRaw = query.get("sources") ?? "";
-        const result = exportAudit(this.home, {
+        const result = await exportAuditAsync(this.home, {
           from: query.get("from") ?? undefined,
           to: query.get("to") ?? undefined,
           sources: sourcesRaw ? sourcesRaw.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
@@ -2807,10 +2788,11 @@ export class Gateway {
       return;
     }
     if (method === "GET" && reviewGetMatch) {
+      const reviewQueue = await loadReviewQueueModule();
       try {
-        this.sendJson(res, 200, getReviewItem(this.home, reviewGetMatch[1]!));
+        this.sendJson(res, 200, await reviewQueue.getReviewItemAsync(this.home, reviewGetMatch[1]!));
       } catch (err) {
-        if (err instanceof ReviewQueueError && err.message.includes("不存在")) this.sendError(res, 404, err.message);
+        if (err instanceof reviewQueue.ReviewQueueError && err.message.includes("不存在")) this.sendError(res, 404, err.message);
         else this.sendError(res, 400, err instanceof Error ? err.message : String(err));
       }
       return;
@@ -2829,8 +2811,6 @@ export class Gateway {
       return;
     }
     // H1：最近用过哪些客户端（只限机主）：半夜多一个陌生客户端时，
-    // 在这里与 gateway-audit.jsonl 里都能看见。已配对设备也不给——
-    // 客户端清单本身就是审计视角，只有机主能查。
     if (method === "GET" && path === "/api/clients") {
       if (!isOwner) { this.sendError(res, 403, "只能在电脑上查看客户端"); return; }
       this.sendJson(res, 200, { clients: (await import("./gatewayClients.ts")).listGatewayClients(this.home) });
@@ -2852,8 +2832,6 @@ export class Gateway {
       return;
     }
     // H2：客户端报心跳（任何有效 token 都能报；身份取自 apiAuth，不信任
-    // body 里的 client）。surface 不报时按 kind 推断（owner→desktop，
-    // device→mobile，account→web）。10 秒内重复心跳不写盘，返回 throttled。
     if (method === "POST" && path === "/api/presence/heartbeat") {
       const { describeGatewayClient } = await import("./gatewayClients.ts");
       const { isDesktopActive, isPresenceSurface, recordPresenceHeartbeat, shouldNotifyMobile } = await import("./gatewayPresence.ts");
@@ -2868,7 +2846,7 @@ export class Gateway {
       this.sendJson(res, 200, { ok: true, throttled: out.throttled, desktop_active: isDesktopActive(this.home), should_notify_mobile: shouldNotifyMobile(this.home) });
       return;
     }
-    if (method === "GET" && path === "/api/info") { this.sendJson(res, 200, this.info()); return; }
+    if (method === "GET" && path === "/api/info") { this.sendJson(res, 200, await this.infoAsync()); return; }
     // 缺口 41 下一批：当前账号信息（供登录后的客户端显示"我是谁"）。账号会话
     // token 鉴权；owner/设备 token 访问时返回"未用账号登录"（不泄露账号目录）。
     if (method === "GET" && path === "/api/account") {
@@ -2894,7 +2872,7 @@ export class Gateway {
       return;
     }
     // 桌面端首次引导 / 设置：Key 只回掩码；改动类接口只给电脑本机（owner）。
-    if (method === "GET" && path === "/api/setup") { this.sendJson(res, 200, this.setupView()); return; }
+    if (method === "GET" && path === "/api/setup") { this.sendJson(res, 200, await this.setupViewAsync()); return; }
     if (method === "GET" && path === "/api/keys") {
       if (!isOwner) { this.sendError(res, 403, "API Key 只能在电脑上管理"); return; }
       this.sendJson(res, 200, this.keysView());
@@ -2902,8 +2880,9 @@ export class Gateway {
     }
     if (method === "GET" && path === "/api/settings") {
       // 第 75 批：settingsView 同步读 mcp 缓存，路由先预载（失败降级空 servers）。
+      // 第 119 批：budget 走 settingsViewAsync 双生。
       await loadMcpModule().catch(() => null);
-      this.sendJson(res, 200, this.settingsView()); return;
+      this.sendJson(res, 200, await this.settingsViewAsync()); return;
     }
     if (method === "GET" && path === "/api/schedule") {
       try { await loadSchedulerModule(); this.sendJson(res, 200, { tasks: this.scheduleList() }); }
@@ -2914,6 +2893,20 @@ export class Gateway {
     if (method === "GET" && path === "/api/event-triggers") {
       try { this.sendJson(res, 200, { triggers: (await import("./eventTriggers.ts")).listEventTriggersPublic(this.home) }); }
       catch (err) { this.sendError(res, 400, `事件触发器读取失败：${err instanceof Error ? err.message : String(err)}`); }
+      return;
+    }
+    // 第 128 批：webhook 投递状态回查（最近在前，不含提示词/payload）。
+    if (method === "GET" && path === "/api/event-deliveries") {
+      try {
+        const limit = Number(query.get("limit") ?? 50);
+        this.sendJson(res, 200, { deliveries: await (await import("./webhookLoop.ts")).listEventDeliveriesPublicAsync(this.home, limit) });
+      } catch (err) { this.sendError(res, 400, `投递记录读取失败：${err instanceof Error ? err.message : String(err)}`); }
+      return;
+    }
+    // 第 148 批：只读接线能力清单（不含任何用户数据，写操作不开放）。
+    if (method === "GET" && path === "/api/inspect/capabilities") {
+      try { this.sendJson(res, 200, { capabilities: (await import("./inspectCli.ts")).INSPECT_CAPABILITIES }); }
+      catch (err) { this.sendError(res, 400, `能力清单读取失败：${err instanceof Error ? err.message : String(err)}`); }
       return;
     }
     // 缺口 22：邮件入口状态（供桌面端/手机 PWA 消费；只给设置与待回信数，不含邮件正文）。
@@ -2947,7 +2940,6 @@ export class Gateway {
     }
     if (method === "GET" && path === "/api/sessions") { this.sendJson(res, 200, await this.sessionsViewAsync()); return; }
     // G-P1-37：远端线程操作 API（LangGraph threads.py 借鉴）。读接口认任何
-    // 已鉴权调用方；写接口只认机主（owner）与设备 token，账号 user 角色只读
     // （fail-closed：user 角色调写接口直接 403）。
     if (path === "/api/threads" || path.startsWith("/api/threads/")) {
       const match = /^\/api\/threads(?:\/([0-9a-f]{16})(?:\/(copy|prune|state|history|runs|archive|unarchive))?)?$/.exec(path);
@@ -3040,9 +3032,9 @@ export class Gateway {
       catch (err) { this.sendError(res, 400, err instanceof Error ? err.message : String(err)); }
       return;
     }
-    if (method === "GET" && path === "/api/mcp/tools") { this.sendJson(res, 200, { tools: this.mcpTools() }); return; }
+    if (method === "GET" && path === "/api/mcp/tools") { this.sendJson(res, 200, { tools: await this.mcpToolsAsync() }); return; }
     if (method === "GET" && path === "/api/mcp/spend") {
-      this.sendJson(res, 200, { limit_usd: costLimitUsd(this.config), spent_usd: this.mcpCost.totalUsd() });
+      this.sendJson(res, 200, { limit_usd: costLimitUsd(this.config), spent_usd: await this.mcpCost.totalUsdAsync() });
       return;
     }
     if (method === "GET" && path === "/api/smart-approvals/audit") {
@@ -3054,12 +3046,12 @@ export class Gateway {
     if (method === "GET" && artifactsMatch) {
       const sid = this.validSid(artifactsMatch[1]!);
       if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
-      this.sendJson(res, 200, { artifacts: (await import("./artifacts.ts")).listArtifacts(sid, this.home) });
+      this.sendJson(res, 200, { artifacts: await (await import("./artifacts.ts")).listArtifactsAsync(sid, this.home) });
       return;
     }
     const artifactMatch = /^\/api\/artifacts\/([0-9a-f]{12})$/.exec(path);
     if (method === "GET" && artifactMatch) {
-      const rec = (await import("./artifacts.ts")).getArtifact(artifactMatch[1]!, this.home);
+      const rec = await (await import("./artifacts.ts")).getArtifactAsync(artifactMatch[1]!, this.home);
       if (!rec) { this.sendError(res, 404, "产物不存在"); return; }
       this.sendJson(res, 200, rec);
       return;
@@ -3103,22 +3095,20 @@ export class Gateway {
 
     // ---- 手机端 Cue 式界面（B 批）：探索页模板、个人页聚合、邀请账本、Bot Mode 开关 ----
     // 诚实边界写在响应里：钱包/电话只是入口（available: false），邮箱如实报
-    // Gmail 连接器状态（收发闭环仍 blocked，见 docs/mobile-cue.md），邀请码
-    // 现在不能兑现注册（cloudReady: false），电脑是本地网关状态、云端未部署。
     if (method === "GET" && path === "/api/mobile/explore") {
       this.sendJson(res, 200, { templates: (await import("./mobileExplore.ts")).listExploreTemplates() });
       return;
     }
     if (method === "GET" && path === "/api/mobile/profile") {
       await loadMcpModule().catch(() => null); // 第 75 批：同 /api/settings 预载
-      const settings = this.settingsView();
+      const settings = await this.settingsViewAsync(); // 119：budget 走双生
       const gmail = await (await import("./connectors/gmail.ts")).getGmailStatusAsync(this.home, this.config);
-      const info = this.info();
+      const info = await this.infoAsync();
       let devices = 0;
       try { devices = this.devices.listDevices().length; } catch { devices = 0; }
       const quota = (await import("./invites.ts")).inviteQuota(this.home);
       this.sendJson(res, 200, {
-        usage: this.budgetSummary(),
+        usage: await this.budgetSummaryAsync(),
         wallet: { available: false, note: "coming-soon" },
         apps: {
           mcp: (settings["mcp"] as Record<string, unknown> | undefined)?.["servers"] ?? [],
@@ -3176,11 +3166,6 @@ export class Gateway {
     }
 
     // 缺口 2：网关删除记忆。body：{scope, room?, bot?, ids? | session_id?,
-    // revision?}——ids 与 session_id 至少给一个；revision 有值时走 CAS
-    // （memoryBrowser.ts 的思路：对不上 409，一条都不删）。进行中会话的
-    // 记忆拒绝删除（与 closeSession 对齐回 409）。信任级别与已有的
-    // POST /api/memory（整文件保存）一致：token 鉴权、用户主动发起，
-    // 不另设审批；agent 工具侧的删除仍走 checkApproval（见 tools.ts）。
     if (method === "DELETE" && path === "/api/memory") {
       let body: Record<string, unknown>;
       try { body = await this.readBody(req); } catch (err) { this.sendError(res, 400, `请求无效：${err instanceof Error ? err.message : String(err)}`); return; }
@@ -3214,8 +3199,8 @@ export class Gateway {
         // 删除本身进证据链：删了什么、删后数量（网关侧无审批卡，批准方记 token 持有人）。
         try {
           const { EvidenceStore } = await import("./evidence.ts");
-          const store = new EvidenceStore(join(this.home, "evidence"), "memory");
-          store.save(
+          const store = await EvidenceStore.createAsync(join(this.home, "evidence"), "memory");
+          await store.saveAsync(
             "memory_delete",
             `memory://${scope}`,
             [
@@ -3239,6 +3224,8 @@ export class Gateway {
       } catch (err) {
         if (err instanceof MemoryBrowserError && err.name === "MemoryConflict") this.sendError(res, 409, err.message);
         else if (err instanceof MemoryDeleteError && err.reason === "session_running") this.sendError(res, 409, err.message);
+        // 第105批：index_busy 暂时冲突 409+code，可原样重试。
+        else if (err instanceof MemoryDeleteError && err.reason === "index_busy") this.sendError(res, 409, err.message, "index_busy");
         else this.sendError(res, 400, err instanceof Error ? err.message : String(err));
       }
       return;
@@ -3301,7 +3288,7 @@ export class Gateway {
         if (!isOwner) { this.sendError(res, 403, path === "/api/settings" ? "设置只能在电脑上修改" : "API Key 只能在电脑上管理"); return; }
         const provider = String(body["provider"] ?? "").trim();
         try {
-          if (path === "/api/settings") { await loadMcpModule().catch(() => null); this.sendJson(res, 200, this.applySettings(body)); return; }
+          if (path === "/api/settings") { await loadMcpModule().catch(() => null); this.sendJson(res, 200, await this.applySettingsAsync(body)); return; }
           if (!provider) { this.sendError(res, 400, "请指定 provider"); return; }
           if (path === "/api/keys") { this.sendJson(res, 200, this.saveKey(provider, body["key"])); return; }
           if (path === "/api/keys/remove") { this.sendJson(res, 200, { ok: this.deleteKey(provider) }); return; }
@@ -3332,6 +3319,8 @@ export class Gateway {
           this.sendJson(res, 200, result);
         } catch (err) {
           if (err instanceof MemoryBrowserError && err.name === "MemoryConflict") this.sendError(res, 409, err.message);
+          // 第105批：index_busy 409+code，文件未改可原样重试。
+          else if (err instanceof MemoryDeleteError && err.reason === "index_busy") this.sendError(res, 409, err.message, "index_busy");
           else this.sendError(res, 400, err instanceof Error ? err.message : String(err));
         }
         return;
@@ -3365,8 +3354,6 @@ export class Gateway {
       if (path === "/api/mode") {
         // 手机切到全权模式：手机自己的两次确认不够，须电脑上再确认一次。
         // 非机主请求 full 只记一笔待确认请求（202），模式不动；机主在电脑上
-        // 用 `nyra gw mode-confirm <id>` 批了才生效。手机发来的 confirm 标记
-        // 不再采信（手机自己断言的不算确认）。已经是 full 时直接回 200。
         if (!isOwner && String(body["mode"] ?? "") === "full") {
           if (this.mode === "full") { this.sendJson(res, 200, { mode: "full" }); return; }
           const deviceName = typeof who === "object" && who !== null && typeof (who as Record<string, unknown>)["name"] === "string"
@@ -3456,8 +3443,6 @@ export class Gateway {
         try {
           const run = await this.sendAsync(sid, text, undefined, who === "account" ? "background" : "owner");
           // H1：每条会话回合记是哪个客户端发的（审计 + 最近客户端账本）。
-          // send 抛错（409 正在跑）时不记；转人工静默也记——消息确实是这个
-          // 客户端发来的，只是 bot 没回。
           await this.noteRoundClient(sid, who, "session");
           this.sendJson(res, 202, { id: sid, status: run.status, error: run.error });
         } catch (err) { this.sendError(res, 409, err instanceof Error ? err.message : String(err)); }
@@ -3470,6 +3455,34 @@ export class Gateway {
         // P0-3 窗口停止按钮：不在跑时不抛错（停止是幂等的）；在跑时发取
         // 消信号就返回，界面先显示“正在停止”，底层落定后再变已停止。
         this.sendJson(res, 200, this.stopSession(sid));
+        return;
+      }
+      // 第125批：纠正/暂停/恢复/重试。
+      const steerMatch = /^\/api\/sessions\/([^/]+)\/(steer|pause|resume|retry)$/.exec(path);
+      if (steerMatch) {
+        const sid = this.validSid(steerMatch[1]!);
+        if (!sid) { this.sendError(res, 400, "会话 id 无效"); return; }
+        const action = steerMatch[2]!;
+        if (action === "steer") {
+          if (typeof body["text"] !== "string" || !body["text"].trim()) { this.sendError(res, 400, "纠正文本不能为空"); return; }
+          if (body["text"].length > MAX_GATEWAY_TEXT_CHARS) { this.sendError(res, 400, `纠正最多 ${MAX_GATEWAY_TEXT_CHARS} 字`); return; }
+          const r = this.steerSession(sid, body["text"], isOwner ? "owner" : "device");
+          this.sendJson(res, r.ok ? 202 : 409, r);
+          return;
+        }
+        if (action === "pause") {
+          const r = this.pauseSession(sid);
+          this.sendJson(res, r.ok ? 200 : 409, r);
+          return;
+        }
+        if (action === "resume") {
+          this.sendJson(res, 200, this.resumeSession(sid));
+          return;
+        }
+        try {
+          const run = await this.retrySession(sid, who === "account" ? "background" : "owner");
+          this.sendJson(res, 202, { id: sid, status: run.status, error: run.error });
+        } catch (err) { this.sendError(res, 409, err instanceof Error ? err.message : String(err)); }
         return;
       }
       const planMatch = /^\/api\/sessions\/([^/]+)\/plan$/.exec(path);
@@ -3533,10 +3546,6 @@ export class Gateway {
       // 缺口 3b：审阅队列批复/验证/应用。批复人记 token 持有人：本机 owner 或
       // 已配对设备名；每一次批复都进证据链（decideReviewItem 内记
       // review_decision 事件或 evidence/review/ 证据文件）。fail-closed：
-      // 非 pending 的项批复会回 400，状态原样不动。
-      // 第 51 批：apply（把改动拷回工作目录）只限 owner，设备 decide
-      // 保留、apply 拒；by 按 who 三分支如实记（此前 account 落进
-      // device 分支记成 device:unknown，证据链失真）。
       const reviewActionMatch = /^\/api\/review\/([0-9a-f]{16})\/(decide|apply|verify)$/.exec(path);
       if (reviewActionMatch) {
         const reviewId = reviewActionMatch[1]!;
@@ -3554,22 +3563,23 @@ export class Gateway {
         } else {
           by = `device:${String((who as Record<string, unknown>)["name"] ?? (who as Record<string, unknown>)["id"] ?? "unknown")}`;
         }
+        const reviewQueue = await loadReviewQueueModule();
         try {
           if (action === "decide") {
             if (typeof body["approve"] !== "boolean") { this.sendError(res, 400, "decide 需要 approve（true/false）"); return; }
-            const { item } = decideReviewItem(this.home, reviewId, body["approve"] ? "approved" : "rejected", {
+            const { item } = await reviewQueue.decideReviewItemAsync(this.home, reviewId, body["approve"] ? "approved" : "rejected", {
               by, note: typeof body["note"] === "string" ? body["note"] : null,
             });
             this.sendJson(res, 200, { ok: true, item });
           } else if (action === "apply") {
-            const { item, appliedFiles } = applyReviewItem(this.home, reviewId, { by });
+            const { item, appliedFiles } = await reviewQueue.applyReviewItemAsync(this.home, reviewId, { by });
             this.sendJson(res, 200, { ok: true, item, applied_files: appliedFiles });
           } else {
-            const { item } = await verifyReviewItem(this.home, reviewId);
+            const { item } = await reviewQueue.verifyReviewItem(this.home, reviewId);
             this.sendJson(res, 200, { ok: true, item });
           }
         } catch (err) {
-          if (err instanceof ReviewQueueError && err.message.includes("不存在")) this.sendError(res, 404, err.message);
+          if (err instanceof reviewQueue.ReviewQueueError && err.message.includes("不存在")) this.sendError(res, 404, err.message);
           else this.sendError(res, 400, err instanceof Error ? err.message : String(err));
         }
         return;
@@ -3636,8 +3646,6 @@ export class Gateway {
   /** 团队 / 总指挥 / 群事件路由（鉴权之后调用）；处理了返回 true。 */
   private async chiefRoutes(method: string, path: string, query: URLSearchParams, req: IncomingMessage, res: ServerResponse, who: "owner" | "account" | Record<string, unknown>): Promise<boolean> {
     // 第 51 批：只读 account 的写请求在总闸已被拦，这里再断言一层——
-    // chief 的 POST（团队分派、建群、提案）不因调用顺序变化漏放。
-    // GET 读路由 account 照常（只读角色的读面不变）。
     if (who === "account" && method !== "GET" &&
       (path === "/api/chief" || path.startsWith("/api/chief/") ||
         path === "/api/teams" || path.startsWith("/api/teams/"))) {
@@ -3837,13 +3845,10 @@ export class Gateway {
 
   async stop(): Promise<void> {
     // 第 70 批：先取消 webhook 触发的工作流（排队摘除、在途掐断），
-    // 再关服务器；后台 promise 不在此 await（可能在 stop 返回后
-    // 写最后一笔账本，见 governance 边界）。
     for (const c of this.workflowTriggerCancels) c.abort("stop");
     this.stopScheduler();
     // 调研报告第 1 项：网关关停 = 全部 live 会话结束，为每个已开始的会话
     // 触发一次 SessionEnd（fireSessionEnd 自带去重；无钩子时立即返回）。
-    // 这里 await 是有意的：关停后进程很快退出，不等钩子跑完就可能把它杀在半路。
     await Promise.allSettled(
       [...this.runs.values()].map((run) => this.fireSessionEnd(run) ?? Promise.resolve()),
     );
@@ -3857,8 +3862,6 @@ export class Gateway {
   }
 
   /**
-   * 对话存档懒加载：构造/启动时不开 SQLite 库，首次访问会话历史时才建库
-   * （第 4 阶段性能收尾：空闲 RSS 不为还没用到的存档付 SQLite 的页成本）。
    */
   get store(): ConversationStore {
     if (!this._store) this._store = new ConversationStore(this.home);

@@ -14,7 +14,7 @@
 import { existsSync, statSync, writeFileSync, rmSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, resolveProvider, VERSION } from "./config.ts";
-import { loadModelCache, manualWindowFromConfig, resolveContextWindow, type WindowSource } from "./modelCatalog.ts";
+import { loadModelCacheAsync, manualWindowFromConfig, resolveContextWindow, type WindowSource } from "./modelCatalog.ts";
 import { vaultExistsAsync, vaultMode } from "./vault/index.ts";
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——doctor 加一项隔离级别检查。
 import { getSandboxStatus, sandboxLevelText } from "./sandbox.ts";
@@ -195,7 +195,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ checks: DoctorCh
   }
   // 模型上下文窗口：自动识别（内置表/刷新缓存），手动配置优先；未知模型写清原因。
   const winManual = manualWindowFromConfig(config);
-  const winResolved = resolveContextWindow({ model: provider.model, provider: provider.name, manual: winManual.value, manualKey: winManual.key, cache: loadModelCache(home) });
+  const winResolved = resolveContextWindow({ model: provider.model, provider: provider.name, manual: winManual.value, manualKey: winManual.key, cache: await loadModelCacheAsync(home) });
   const winSourceZh: Record<WindowSource, string> = { cli: "命令行 --context-window 指定", manual: "手动配置", cache: "刷新缓存（OpenRouter）", builtin: "内置模型表", family: "内置模型表（同系列推断）", unknown: "未知" };
   const winText = winResolved.window !== null
     ? `，上下文窗口 ${winResolved.window.toLocaleString("en-US")} tokens（${winSourceZh[winResolved.source]}）`
@@ -286,8 +286,8 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ checks: DoctorCh
   // 静态拉它，避免循环依赖。
   if (opts.deep) {
     try {
-      const { runImmuneChecks } = await import("./immune.ts");
-      const report = runImmuneChecks(home);
+      const { runImmuneChecksAsync } = await import("./immune.ts");
+      const report = await runImmuneChecksAsync(home);
       for (const c of report.checks) {
         checks.push({
           name: `免疫体检：${c.name}`,

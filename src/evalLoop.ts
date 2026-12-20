@@ -14,16 +14,19 @@
 //   确定性：聚类、起草模板、UCB 分数全是纯函数；不调模型、不花 token；
 //   不重跑评测（评测要花模型钱，只读人跑好的报告）；不自动改代码。
 import { existsSync, lstatSync } from "node:fs";
+import { lstat as lstatAsync, readFile as readFileAsync } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import {
   listProposals, listProposalsAsync, proposeOptimization,
   proposeOptimizationAsync, resolveTargetPath,
   type ProposeOptimizationOpts,
 } from "./optimizer.ts";
-import { ensureArm, loadArmsLedger, rankArms, recordLoopRun, totalPulls, ucbScore } from "./optimizerArms.ts";
+// 第 96 批：臂账本 Async 双生迁回 optimizerArms.ts，直接引叶模块。
+import { ensureArm, ensureArmAsync, loadArmsLedger, loadArmsLedgerAsync, rankArms, recordLoopRun, recordLoopRunAsync, totalPulls, ucbScore, type OptimizerArm } from "./optimizerArms.ts";
 import { readEvalJson, type EvalReport } from "./eval/runner.ts";
+// 第 96 批：审计 Async 双生迁回 governance.ts，直接引原模块。
+import { appendGovernanceAudit, appendGovernanceAuditAsync } from "./governance.ts";
 import { EVAL_TASKS } from "./eval/catalog.ts";
-import { appendGovernanceAudit } from "./governance.ts";
 
 export class EvalLoopError extends Error {}
 
@@ -58,17 +61,9 @@ function hasFlag(args: string[], name: string): boolean {
   return args.includes(name);
 }
 
-/** 读并校验一份评测报告：只认已完成的 nyra-real-tasks-v1 报告，任务 id 须在目录里。 */
-export function loadEvalReportForLoop(reportPath: string): EvalReport {
-  if (!reportPath || !existsSync(reportPath) || !lstatSync(reportPath).isFile()) {
-    throw new EvalLoopError(`评测报告不存在或不是文件：${reportPath}`);
-  }
-  let report: EvalReport;
-  try {
-    report = readEvalJson(reportPath);
-  } catch {
-    throw new EvalLoopError(`评测报告不是有效 JSON：${reportPath}`);
-  }
+/** 评测报告校验核（第 95 批抽出，同步/async 双生共用）：只认已完成
+ * 的 nyra-real-tasks-v1 报告，任务 id 须在目录里，文案逐字不变。 */
+function validateEvalReportForLoop(report: EvalReport): EvalReport {
   if (!report || typeof report !== "object" || report.schemaVersion !== 1 || report.suite !== "nyra-real-tasks-v1") {
     throw new EvalLoopError("评测报告格式不对（须是 schemaVersion 1 的 nyra-real-tasks-v1 报告）");
   }
@@ -81,6 +76,43 @@ export function loadEvalReportForLoop(reportPath: string): EvalReport {
     throw new EvalLoopError(`评测报告里有目录外的任务 id：${unknown.slice(0, 5).join("、")}${unknown.length > 5 ? " 等" : ""}`);
   }
   return report;
+}
+
+/** 读并校验一份评测报告：只认已完成的 nyra-real-tasks-v1 报告，任务 id 须在目录里。
+ * @deprecated 第 95 批登记：async 路径改用 loadEvalReportForLoopAsync；同步版保留兼容。 */
+export function loadEvalReportForLoop(reportPath: string): EvalReport {
+  if (!reportPath || !existsSync(reportPath) || !lstatSync(reportPath).isFile()) {
+    throw new EvalLoopError(`评测报告不存在或不是文件：${reportPath}`);
+  }
+  let report: EvalReport;
+  try {
+    report = readEvalJson(reportPath);
+  } catch {
+    throw new EvalLoopError(`评测报告不是有效 JSON：${reportPath}`);
+  }
+  return validateEvalReportForLoop(report);
+}
+
+/** loadEvalReportForLoop 的 async 等价（第 95 批）：报告文件走
+ * fs/promises 真 async 读，校验核共用；不存在/不是文件（含符号
+ * 链接，lstat 口径同同步版）、不是有效 JSON 文案逐字一致。 */
+export async function loadEvalReportForLoopAsync(reportPath: string): Promise<EvalReport> {
+  let isFile = false;
+  if (reportPath) {
+    try {
+      isFile = (await lstatAsync(reportPath)).isFile();
+    } catch { /* 不存在/不可达，与同步版 existsSync 口径一致 */ }
+  }
+  if (!isFile) {
+    throw new EvalLoopError(`评测报告不存在或不是文件：${reportPath}`);
+  }
+  let report: EvalReport;
+  try {
+    report = JSON.parse(await readFileAsync(reportPath, "utf-8")) as EvalReport;
+  } catch {
+    throw new EvalLoopError(`评测报告不是有效 JSON：${reportPath}`);
+  }
+  return validateEvalReportForLoop(report);
 }
 
 /**
@@ -117,15 +149,32 @@ export function draftFromEvalCluster(cluster: EvalFailureCluster, reportId: stri
 
 type EvalLoopOpts = { reportPath: string; target: string; by?: string };
 
-/** loop 前段核心（第 94 批抽出，同步/async 双生共用）：目标校验、
- * 读报告、失败聚类，判定/文案逐字不变。 */
+/** loop 目标校验核（第 95 批抽出，同步/async 双生共用）。 */
+function assertLoopTarget(workdir: string, opts: EvalLoopOpts): void {
+  if (!opts.target?.trim()) throw new EvalLoopError("用法：nyra optimize loop --eval-report <报告.json> --target <指令文档，如 docs/notes.md>");
+  resolveTargetPath(workdir, opts.target);
+}
+
+/** loop 前段（第 94 批抽出）：目标校验、读报告、失败聚类，判定/文案逐字不变。
+ * @deprecated 第 95 批登记：async 路径改用 prepareEvalLoopAsync；同步版保留给 runEvalLoop。 */
 function prepareEvalLoop(
   workdir: string,
   opts: EvalLoopOpts,
 ): { report: EvalReport; clusters: EvalFailureCluster[] } {
-  if (!opts.target?.trim()) throw new EvalLoopError("用法：nyra optimize loop --eval-report <报告.json> --target <指令文档，如 docs/notes.md>");
-  resolveTargetPath(workdir, opts.target);
+  assertLoopTarget(workdir, opts);
   const report = loadEvalReportForLoop(opts.reportPath);
+  const clusters = clusterEvalFailures(report);
+  return { report, clusters };
+}
+
+/** prepareEvalLoop 的 async 等价（第 95 批）：评测报告读走 Async
+ * 双生，目标校验/聚类核共用，文案逐字不变。 */
+async function prepareEvalLoopAsync(
+  workdir: string,
+  opts: EvalLoopOpts,
+): Promise<{ report: EvalReport; clusters: EvalFailureCluster[] }> {
+  assertLoopTarget(workdir, opts);
+  const report = await loadEvalReportForLoopAsync(opts.reportPath);
   const clusters = clusterEvalFailures(report);
   return { report, clusters };
 }
@@ -147,13 +196,55 @@ function loopProposalOpts(
   };
 }
 
-/** 现行臂账本的 UCB 排队（第 94 批抽出，同步/async 双生共用）。 */
+/** 现行臂账本的 UCB 排队（第 94 批抽出）。
+ * @deprecated 第 95 批登记：async 路径改用 rankedArmKeysAsync；同步版保留给 runEvalLoop。 */
 function rankedArmKeys(home: string): string[] {
   return rankArms(loadArmsLedger(home).arms).map((a) => a.key);
 }
 
-/** loop 收尾核心（第 94 批抽出，同步/async 双生共用）：记 loop 运行、
- * 写治理审计、组装结果，口径逐字不变。 */
+/** rankedArmKeys 的 async 等价（第 95 批）：臂账本走 Async 双生，
+ * UCB 排队核（rankArms）共用，口径逐字不变。 */
+async function rankedArmKeysAsync(home: string): Promise<string[]> {
+  return rankArms((await loadArmsLedgerAsync(home)).arms).map((a) => a.key);
+}
+
+/** loop 运行记录组装核（第 95 批抽出，同步/async 双生共用）。 */
+function loopRunRecord(
+  report: EvalReport,
+  clusters: EvalFailureCluster[],
+  drafted: string[],
+  reused: string[],
+  rankedArms: string[],
+) {
+  return {
+    id: `elr_${randomBytes(6).toString("hex")}`,
+    at: nowIso(),
+    reportId: report.id,
+    clusters: clusters.map((c) => c.key),
+    drafted,
+    reused,
+    rankedArms,
+  };
+}
+
+/** loop 治理审计条目组装核（第 95 批抽出，同步/async 双生共用）。 */
+function loopAuditEntry(
+  report: EvalReport,
+  clusters: EvalFailureCluster[],
+  drafted: string[],
+  reused: string[],
+): Record<string, unknown> {
+  return {
+    action: "optimizer_loop_run",
+    report_id: report.id,
+    clusters: clusters.length,
+    drafted: drafted.length,
+    reused: reused.length,
+  };
+}
+
+/** loop 收尾（第 94 批抽出）：记 loop 运行、写治理审计、组装结果，口径逐字不变。
+ * @deprecated 第 95 批登记：async 路径改用 recordLoopOutcomeAsync；同步版保留给 runEvalLoop。 */
 function recordLoopOutcome(
   home: string,
   report: EvalReport,
@@ -163,22 +254,24 @@ function recordLoopOutcome(
   rankedArms: string[],
   recommendedProposalId: string | null,
 ): EvalLoopOutcome {
-  recordLoopRun(home, {
-    id: `elr_${randomBytes(6).toString("hex")}`,
-    at: nowIso(),
-    reportId: report.id,
-    clusters: clusters.map((c) => c.key),
-    drafted,
-    reused,
-    rankedArms,
-  });
-  appendGovernanceAudit(home, {
-    action: "optimizer_loop_run",
-    report_id: report.id,
-    clusters: clusters.length,
-    drafted: drafted.length,
-    reused: reused.length,
-  });
+  recordLoopRun(home, loopRunRecord(report, clusters, drafted, reused, rankedArms));
+  appendGovernanceAudit(home, loopAuditEntry(report, clusters, drafted, reused));
+  return { reportId: report.id, clusters, drafted, reused, rankedArms, recommendedProposalId };
+}
+
+/** recordLoopOutcome 的 async 等价（第 95 批）：loop 运行记录与
+ * 治理审计走 Async 双生，组装核共用，口径逐字不变。 */
+async function recordLoopOutcomeAsync(
+  home: string,
+  report: EvalReport,
+  clusters: EvalFailureCluster[],
+  drafted: string[],
+  reused: string[],
+  rankedArms: string[],
+  recommendedProposalId: string | null,
+): Promise<EvalLoopOutcome> {
+  await recordLoopRunAsync(home, loopRunRecord(report, clusters, drafted, reused, rankedArms));
+  await appendGovernanceAuditAsync(home, loopAuditEntry(report, clusters, drafted, reused));
   return { reportId: report.id, clusters, drafted, reused, rankedArms, recommendedProposalId };
 }
 
@@ -220,23 +313,22 @@ export function runEvalLoop(
 }
 
 /**
- * runEvalLoop 的 async 等价（第 94 批）：提案账本读/起草走
- * listProposalsAsync/proposeOptimizationAsync 真 async 面，判定/文案/
- * fail-closed 口径与同步版逐字一致。评测报告读、UCB 臂账本读写与
- * 治理审计仍同步（登记残余）。
+ * runEvalLoop 的 async 等价（第 94 批提案账本、第 95 批评测报告读/
+ * UCB 臂账本读写/治理审计）：全程走 Async 双生真 async 面，判定/
+ * 文案/fail-closed 口径与同步版逐字一致。
  */
 export async function runEvalLoopAsync(
   home: string,
   workdir: string,
   opts: EvalLoopOpts,
 ): Promise<EvalLoopOutcome> {
-  const { report, clusters } = prepareEvalLoop(workdir, opts);
+  const { report, clusters } = await prepareEvalLoopAsync(workdir, opts);
   const open = (await listProposalsAsync(home))
     .filter((p) => ["draft", "approved", "applied"].includes(p.status));
   const drafted: string[] = [];
   const reused: string[] = [];
   for (const cluster of clusters) {
-    ensureArm(home, cluster.key, { category: cluster.category, checkId: cluster.checkId });
+    await ensureArmAsync(home, cluster.key, { category: cluster.category, checkId: cluster.checkId });
     const existing = open.find((p) => p.armKey === cluster.key);
     if (existing) {
       reused.push(existing.id);
@@ -245,7 +337,7 @@ export async function runEvalLoopAsync(
     const proposal = await proposeOptimizationAsync(home, loopProposalOpts(cluster, report, opts));
     drafted.push(proposal.id);
   }
-  const rankedArms = rankedArmKeys(home);
+  const rankedArms = await rankedArmKeysAsync(home);
   // open 是起草前的快照，新起草的提议不在里面，补查一次现行账本。
   let recommendedProposalId: string | null = null;
   for (const key of rankedArms) {
@@ -256,12 +348,17 @@ export async function runEvalLoopAsync(
       break;
     }
   }
-  return recordLoopOutcome(home, report, clusters, drafted, reused, rankedArms, recommendedProposalId);
+  return await recordLoopOutcomeAsync(home, report, clusters, drafted, reused, rankedArms, recommendedProposalId);
 }
 
-/** 臂一览（按 UCB 分数排，附分数、拉动与奖励）。 */
-export function listRankedArms(home: string): { key: string; category: string; checkId: string; pulls: number; rewards: number; score: number }[] {
-  const arms = loadArmsLedger(home).arms;
+export interface RankedArmRow {
+  key: string; category: string; checkId: string;
+  pulls: number; rewards: number; score: number;
+}
+
+/** 臂一览组装核（第 95 批抽出，同步/async 双生共用）：按 UCB 分数
+ * 排，附分数、拉动与奖励，口径逐字不变。 */
+function rankedArmRows(arms: OptimizerArm[]): RankedArmRow[] {
   const total = totalPulls(arms);
   return rankArms(arms).map((a) => ({
     key: a.key,
@@ -271,6 +368,18 @@ export function listRankedArms(home: string): { key: string; category: string; c
     rewards: a.rewards,
     score: ucbScore(a, total),
   }));
+}
+
+/** 臂一览（按 UCB 分数排，附分数、拉动与奖励）。
+ * @deprecated 第 95 批登记：async 路径改用 listRankedArmsAsync；同步版保留兼容。 */
+export function listRankedArms(home: string): RankedArmRow[] {
+  return rankedArmRows(loadArmsLedger(home).arms);
+}
+
+/** listRankedArms 的 async 等价（第 95 批）：臂账本走 Async 双生，
+ * 组装核共用，口径与同步版逐字一致。 */
+export async function listRankedArmsAsync(home: string): Promise<RankedArmRow[]> {
+  return rankedArmRows((await loadArmsLedgerAsync(home)).arms);
 }
 
 function printLoopOutcome(outcome: EvalLoopOutcome): void {
@@ -289,8 +398,8 @@ function printLoopOutcome(outcome: EvalLoopOutcome): void {
   console.log("注意：loop 只起草、不改文件；改文件须人批 apply，验证不过自动回滚。");
 }
 
-function printArms(home: string): void {
-  const rows = listRankedArms(home);
+/** 臂一览打印核（第 95 批抽出，同步/async 双生共用），文案逐字不变。 */
+function printArmRows(rows: RankedArmRow[]): void {
   if (rows.length === 0) {
     console.log("暂无 UCB 臂（先跑一次 nyra optimize loop 读评测报告）");
     return;
@@ -299,6 +408,10 @@ function printArms(home: string): void {
     const score = Number.isFinite(r.score) ? r.score.toFixed(3) : "∞（未试过）";
     console.log(`${r.key} 分数 ${score} 拉动 ${r.pulls} 奖励 ${r.rewards}`);
   }
+}
+
+function printArms(home: string): void {
+  printArmRows(listRankedArms(home));
 }
 
 // ---------------------------------------------------------------------------
@@ -333,9 +446,8 @@ export function handleOptimizeLoop(args: string[], home: string, workdir: string
   throw new EvalLoopError("用法：nyra optimize <loop|arms> ...（loop 读评测报告自动起草提议并按 UCB 排队；arms 看臂排行。详见 docs/governance.md）");
 }
 
-/** handleOptimizeLoop 的 async 等价（第 94 批）：loop 走
- * runEvalLoopAsync，文案/退出码与同步版逐字一致；arms 的臂账本读
- * 仍同步（登记残余）。 */
+/** handleOptimizeLoop 的 async 等价（第 94 批 loop、第 95 批 arms
+ * 臂账本读）：全程走 Async 双生，文案/退出码与同步版逐字一致。 */
 export async function handleOptimizeLoopAsync(
   args: string[],
   home: string,
@@ -355,11 +467,11 @@ export async function handleOptimizeLoopAsync(
     return 0;
   }
   if (sub === "arms") {
-    const rows = listRankedArms(home);
+    const rows = await listRankedArmsAsync(home);
     if (json) {
       console.log(JSON.stringify(rows, null, 2));
     } else {
-      printArms(home);
+      printArmRows(rows);
     }
     return 0;
   }

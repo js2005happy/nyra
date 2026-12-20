@@ -20,7 +20,7 @@
 // 那里做 re-export，调用方不用改）。
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class CronMaturityError extends Error {
@@ -238,7 +238,7 @@ export function appendCronIncident(home: string, entry: Omit<CronIncident, "at">
     // 505 条要 9 秒多（全量读截断只占零头）。数据已进页缓存、进程崩溃
     // 不丢；250ms 窗口内多次追加共用一次刷盘，整机断电最多丢最近一个
     // 窗口的尾行，读时跳坏行、不破坏整本账。
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch (err: unknown) {
     process.stderr.write(`事故账落盘失败（${entry.kind}）：${err instanceof Error ? err.message : String(err)}\n`);

@@ -8,10 +8,10 @@
 //
 // 守护进程（nyra schedule daemon）里会自动跑，见 src/dream.ts 的 isDreamDue。
 
-import { loadConfig, saveConfig } from "./config.ts";
-import { dreamConfig, isDreamDue, readDreamState, runDreamMetabolism } from "./dream.ts";
-import { listMemoryProposals } from "./memoryProposals.ts";
-import { listSemanticFacts, semanticFactsConfig } from "./semanticFacts.ts";
+import { loadConfigAsync, saveConfigAsync } from "./config.ts";
+import { dreamConfig, isDreamDue, readDreamStateAsync, runDreamMetabolism } from "./dream.ts";
+import { listMemoryProposalsAsync } from "./memoryProposals.ts";
+import { listSemanticFactsAsync, semanticFactsConfig } from "./semanticFacts.ts";
 
 function printUsage(): void {
   process.stdout.write(
@@ -37,19 +37,19 @@ export async function handleDream(argv: string[], home: string): Promise<number>
     printUsage();
     return action ? 0 : 2;
   }
-  const config = loadConfig(home);
+  const config = await loadConfigAsync(home);
   const cfg = dreamConfig(config);
   const sfc = semanticFactsConfig(config);
 
   if (action === "status") {
-    const state = readDreamState(home);
+    const state = await readDreamStateAsync(home);
     let pending = 0;
     try {
-      pending = listMemoryProposals(home).filter((p) => p.status === "pending").length;
+      pending = (await listMemoryProposalsAsync(home)).filter((p) => p.status === "pending").length;
     } catch { /* 队列读失败就报 0，不拦 status */ }
     let factsActive = 0;
     try {
-      factsActive = listSemanticFacts(home).length;
+      factsActive = (await listSemanticFactsAsync(home)).length;
     } catch { /* 事实库读失败就报 0，不拦 status */ }
     const due = state ? isDreamDue(cfg, state) : cfg.enabled;
     process.stdout.write("夜间做梦代谢\n");
@@ -73,7 +73,7 @@ export async function handleDream(argv: string[], home: string): Promise<number>
     const enabled = action === "enable";
     // 注意：配置文件里是 snake_case 键（dreamConfig 读的也是这套），
     // 这里必须整节重写 snake_case，不能只传 camelCase 的 cfg。
-    saveConfig(home, {
+    await saveConfigAsync(home, {
       dream: {
         enabled,
         at: cfg.at,
@@ -134,7 +134,7 @@ export async function handleDream(argv: string[], home: string): Promise<number>
       }
       nextSfc.maxPerSession = n;
     }
-    saveConfig(home, {
+    await saveConfigAsync(home, {
       dream: {
         enabled: next.enabled,
         at: next.at,
@@ -169,7 +169,7 @@ export async function handleDream(argv: string[], home: string): Promise<number>
 
   // 第 4 批：待办与习惯（只用运行记录与活动账本，不碰屏幕）。
   if (action === "todo") {
-    const { addDreamTodo, listDreamTodos, completeDreamTodo } = await import("./dreamHabits.ts");
+    const { addDreamTodoAsync, listDreamTodosAsync, completeDreamTodoAsync } = await import("./dreamHabits.ts");
     const { parseExpectedDue } = await import("./proactivity.ts");
     const sub = argv[1];
     if (sub === "add") {
@@ -194,12 +194,12 @@ export async function handleDream(argv: string[], home: string): Promise<number>
         process.stderr.write(`到点时间认不出来：${JSON.stringify(whenText)}。只认：今天/明天/周X HH:MM、YYYY-MM-DD HH:MM、HH:MM。\n`);
         return 2;
       }
-      const todo = addDreamTodo(home, { text, dueAt, sourceApp: app ?? null });
+      const todo = await addDreamTodoAsync(home, { text, dueAt, sourceApp: app ?? null });
       process.stdout.write(`已记待办：${todo.text}，到 ${new Date(dueAt).toISOString().slice(0, 16).replace("T", " ")}（id ${todo.id.slice(0, 8)}）。到点会提醒一句。\n`);
       return 0;
     }
     if (sub === "list" || !sub) {
-      const todos = listDreamTodos(home);
+      const todos = await listDreamTodosAsync(home);
       if (todos.length === 0) {
         process.stdout.write("没有待办。\n");
         return 0;
@@ -216,7 +216,7 @@ export async function handleDream(argv: string[], home: string): Promise<number>
         process.stderr.write("用法：nyra dream todo done <id>（id 可只给前几位）。\n");
         return 2;
       }
-      const done = completeDreamTodo(home, id);
+      const done = await completeDreamTodoAsync(home, id);
       if (!done) {
         process.stderr.write(`找不到这条待办，或它已经办完了：${id}。\n`);
         return 2;
@@ -229,9 +229,9 @@ export async function handleDream(argv: string[], home: string): Promise<number>
   }
 
   if (action === "habits") {
-    const { readHabits, listSuggestionCards } = await import("./dreamHabits.ts");
-    const habits = readHabits(home);
-    const cards = listSuggestionCards(home);
+    const { readHabitsAsync, listSuggestionCardsAsync } = await import("./dreamHabits.ts");
+    const habits = await readHabitsAsync(home);
+    const cards = await listSuggestionCardsAsync(home);
     if (habits.length === 0 && cards.length === 0) {
       process.stdout.write("还没识别出习惯（要 14 天内同一 App + 同一动作在同一小时段出现 ≥3 天）。先跑一次：nyra dream run。\n");
       return 0;

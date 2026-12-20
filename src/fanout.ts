@@ -1,25 +1,12 @@
-// src/fanout.ts — H-6：后台扇出（background fan-out，结果单条回填，缺口 30/31/26 深化）。
-//
-// 顶层委派立即回 handle，聊天继续；全部跑完结果以单条 consolidated 消息回填
-// （H-5 的合并步就是回填内容）；独立完成可 opt-in 按 group 逐个回。
-// 后台扇出直接落任务板（nyra kanban 可查），重启不丢，不走 Hermes“重启即丢”的老路。
-//
-// 诚实边界：
-// - 进程退出，后台跑着的模型循环就停了——扇出记录与任务板行还在，但跑一半的
-//   任务不能在原地续跑（没有模型循环的检查点可恢复，与崩溃自续同款限制）。
-//   `nyra fanout recover` 把这类 running 记录标 interrupted，任务板行走 fail
-//   路径回队列（attempts+1，满 3 次熔断进 blocked，只人 reset），并写收件箱通知。
-// - “跑完了没人看”是新问题：完成未回填 / 中断 / 失败的扇出由 Heartbeat 的
-//   fanout_unfinished 检查项兜底（见 src/heartbeat.ts）。
-// - fanout 账本只记元数据（计数、花费、id），不记任务正文、不记模型输出原文、
-//   不记绝对路径；完整合并交付物在 ~/.nyra/merged/<id>.md，审阅项在 review queue。
+//src/fanout.ts — H-6：后台扇出（background fan-out，结果单条回填，缺口 30/31/26 深化）。顶层委派立即回 handle，聊天继续；全部跑完结果以单条 consolidated 消息回填（H-5 的合并步就是回填内容）；独立完成可 opt-in 按 group 逐个回。后台扇出直接落任务板（nyra kanban 可查），重启不丢，不走 Hermes“重启即丢”的老路。诚实边界：- 进程退出，后台跑着的模型循环就停了——扇出记录与任务板行还在，但跑一半的  任务不能在原地续跑（没有模型循环的检查点可恢复，与崩溃自续同款限制）。  `nyra fanout recover` 把这类 running 记录标 interrupted，任务板行走 fail  路径回队列（attempts+1，满 3 次熔断进 blocked，只人 reset），并写收件箱通知。- “跑完了没人看”是新问题：完成未回填 / 中断 / 失败的扇出由 Heartbeat 的  fanout_unfinished 检查项兜底（见 src/heartbeat.ts）。- fanout 账本只记元数据（计数、花费、id），不记任务正文、不记模型输出原文、  不记绝对路径；完整合并交付物在 ~/.nyra/merged/<id>.md，审阅项在 review queue。
 
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
 import { failKanbanTask, failKanbanTaskAsync, getKanbanTask, getKanbanTaskAsync } from "./kanban.ts";
-import { appendInbox } from "./tasks.ts";
+import { appendInbox, appendInboxAsync } from "./tasks.ts";
 
 export class FanoutError extends Error {
   constructor(message: string) {
@@ -78,12 +65,12 @@ function newFanoutId(): string {
   return `fo_${randomBytes(6).toString("hex")}`;
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -92,14 +79,15 @@ export function loadFanoutStore(home: string): FanoutStore {
   if (!existsSync(path)) return { version: 1, fanouts: [] };
   if (lstatSync(path).isSymbolicLink()) throw new FanoutError("后台扇出账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new FanoutError("后台扇出账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as FanoutStore).version !== 1 || !Array.isArray((raw as FanoutStore).fanouts)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new FanoutError("后台扇出账本格式无效，已备份");
   }
   return raw as FanoutStore;
@@ -174,10 +162,24 @@ function markFanoutInterrupted(record: FanoutRecord): void {
   record.updatedAt = nowIso();
 }
 
-/** 回收后写收件箱通知（写失败不挡回收，同步/async 双生共用）。 */
+/** 回收通知文案核（第 100 批抽出，sync/async 共用）。 */
+function fanoutInterruptedSummary(record: FanoutRecord): string {
+  return `后台扇出 ${record.id}（${record.title.slice(0, 60)}）中断：进程不在了，未跑完；任务板行已回队列，nyra fanout show ${record.id} 查看。`;
+}
+
+/** 回收后写收件箱通知（写失败不挡回收）。
+ * 第 100 批登记：同步版只剩同步 recoverFanouts 在用。 */
 function notifyFanoutInterrupted(home: string, record: FanoutRecord, notified: string[]): void {
   try {
-    appendInbox(record.id, "fanout-interrupted", `后台扇出 ${record.id}（${record.title.slice(0, 60)}）中断：进程不在了，未跑完；任务板行已回队列，nyra fanout show ${record.id} 查看。`, home);
+    appendInbox(record.id, "fanout-interrupted", fanoutInterruptedSummary(record), home);
+    notified.push(record.id);
+  } catch { /* 收件箱写失败不挡回收 */ }
+}
+
+/** notifyFanoutInterrupted 的 async 等价（第 100 批）：收件箱走 appendInboxAsync。 */
+async function notifyFanoutInterruptedAsync(home: string, record: FanoutRecord, notified: string[]): Promise<void> {
+  try {
+    await appendInboxAsync(record.id, "fanout-interrupted", fanoutInterruptedSummary(record), home);
     notified.push(record.id);
   } catch { /* 收件箱写失败不挡回收 */ }
 }
@@ -209,8 +211,8 @@ export function recoverFanouts(home: string): { interrupted: string[]; notified:
   return { interrupted, notified };
 }
 
-/** recoverFanouts 的 async 等价（第 91 批）：任务板走 Async 面，文案与
- * 顺序逐字一致；扇出账本/收件箱仍同步小段（无 Async 双生，登记残留）。 */
+/** recoverFanouts 的 async 等价（第 91 批、第 100 批收件箱）：任务板与
+ * 收件箱走 Async 面，文案与顺序逐字一致；扇出账本仍同步小段。 */
 export async function recoverFanoutsAsync(home: string): Promise<{ interrupted: string[]; notified: string[] }> {
   const store = loadFanoutStore(home);
   const interrupted: string[] = [];
@@ -225,7 +227,7 @@ export async function recoverFanoutsAsync(home: string): Promise<{ interrupted: 
         if (task.status === "working") await failKanbanTaskAsync(home, record.kanbanTaskId, record.error!);
       } catch { /* 任务板行没了就不挡回收 */ }
     }
-    notifyFanoutInterrupted(home, record, notified);
+    await notifyFanoutInterruptedAsync(home, record, notified);
   }
   if (interrupted.length) saveFanoutStore(home, store);
   return { interrupted, notified };

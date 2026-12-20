@@ -21,13 +21,14 @@ import { getCredential, getCredentialAsync, Vault, vaultPath } from "../vault.ts
 import {
   appendConnectorAudit,
   ensureConnectorUsable,
-  markConnectorExpired,
+  ensureConnectorUsableAsync,
+  markConnectorExpiredAsync,
   peekConnectorState,
   resolveConnectorUserId,
   tokenFingerprint,
   type ConnectorAuthState,
 } from "./registry.ts";
-import { recordConnectorCall } from "./directory.ts";
+import { recordConnectorCallAsync } from "./directory.ts";
 
 /** Shopify Admin REST API 版本（已发布的稳定版；升版时连同测试里的断言一起改）。 */
 export const SHOPIFY_API_VERSION = "2025-10";
@@ -341,7 +342,7 @@ export class ShopifyApiClient {
     return this.credentials.shop;
   }
 
-  private audit(operation: string, records: number, startedAt: number): void {
+  private async audit(operation: string, records: number, startedAt: number): Promise<void> {
     appendConnectorAudit(this.home, {
       action: "call",
       connector: "shopify",
@@ -351,7 +352,7 @@ export class ShopifyApiClient {
       durationMs: Date.now() - startedAt,
     });
     // 缺口 44 第一批：调用计数进用量账本与运行记录（最佳努力，记不上不拦调用）。
-    recordConnectorCall(this.home, { connector: "shopify", operation, records, durationMs: Date.now() - startedAt, userId: this.userId });
+    await recordConnectorCallAsync(this.home, { connector: "shopify", operation, records, durationMs: Date.now() - startedAt, userId: this.userId });
   }
 
   private async get(path: string, query: Record<string, string>): Promise<{ data: unknown; link: string | null; ms: number }> {
@@ -374,7 +375,7 @@ export class ShopifyApiClient {
     const ms = Date.now() - startedAt;
     if (res.status === 401) {
       // token 死了：标过期，下次调用直接报“请重新授权”，不再拿死 token 反复试。
-      try { markConnectorExpired(this.home, "shopify", this.userId, "access token 失效（被删/被轮换/权限被收回）"); } catch { /* 标过期失败不改变调用失败本身 */ }
+      try { await markConnectorExpiredAsync(this.home, "shopify", this.userId, "access token 失效（被删/被轮换/权限被收回）"); } catch { /* 标过期失败不改变调用失败本身 */ }
       throw new ShopifyAuthError("Shopify 授权已过期：access token 失效，请重新运行 nyra shopify auth（并确认自定义应用的读权限还在）");
     }
     const text = await res.text();
@@ -398,7 +399,7 @@ export class ShopifyApiClient {
     const startedAt = Date.now();
     const { data, link } = await this.get("products.json", query);
     const products = asArray(asRecord(data)?.["products"]).map(parseProductSummary).filter((p): p is ShopifyProductSummary => p !== null);
-    this.audit("list_products", products.length, startedAt);
+    await this.audit("list_products", products.length, startedAt);
     const next = parseNextPageInfo(link);
     return { products, ...(next ? { nextPageInfo: next } : {}) };
   }
@@ -409,7 +410,7 @@ export class ShopifyApiClient {
     const { data } = await this.get(`products/${id}.json`, {});
     const product = parseProductSummary(asRecord(data)?.["product"]);
     if (!product) throw new ShopifyError(`Shopify 没有返回 id 为 ${id} 的商品`);
-    this.audit("get_product", 1, startedAt);
+    await this.audit("get_product", 1, startedAt);
     return product;
   }
 
@@ -423,7 +424,7 @@ export class ShopifyApiClient {
     const startedAt = Date.now();
     const { data, link } = await this.get("orders.json", query);
     const orders = asArray(asRecord(data)?.["orders"]).map(parseOrderSummary).filter((o): o is ShopifyOrderSummary => o !== null);
-    this.audit("list_orders", orders.length, startedAt);
+    await this.audit("list_orders", orders.length, startedAt);
     const next = parseNextPageInfo(link);
     return { orders, ...(next ? { nextPageInfo: next } : {}) };
   }
@@ -434,7 +435,7 @@ export class ShopifyApiClient {
     const { data } = await this.get(`orders/${id}.json`, {});
     const order = parseOrderSummary(asRecord(data)?.["order"]);
     if (!order) throw new ShopifyError(`Shopify 没有返回 id 为 ${id} 的订单`);
-    this.audit("get_order", 1, startedAt);
+    await this.audit("get_order", 1, startedAt);
     return order;
   }
 
@@ -447,7 +448,7 @@ export class ShopifyApiClient {
     const order = parseOrderSummary(asRecord(data)?.["order"]);
     if (!order) throw new ShopifyError(`Shopify 没有返回 id 为 ${id} 的订单`);
     const lineItems = parseOrderLineItems(asRecord(data)?.["order"]);
-    this.audit("get_order_detail", lineItems.length, startedAt);
+    await this.audit("get_order_detail", lineItems.length, startedAt);
     return { order, lineItems };
   }
 
@@ -459,7 +460,7 @@ export class ShopifyApiClient {
     const startedAt = Date.now();
     const { data, link } = await this.get("inventory_levels.json", query);
     const levels = asArray(asRecord(data)?.["inventory_levels"]).map(parseInventoryLevel).filter((l): l is ShopifyInventoryLevel => l !== null);
-    this.audit("list_inventory_levels", levels.length, startedAt);
+    await this.audit("list_inventory_levels", levels.length, startedAt);
     const next = parseNextPageInfo(link);
     return { levels, ...(next ? { nextPageInfo: next } : {}) };
   }
@@ -486,19 +487,37 @@ export async function createShopifyClientAsync(home: string, config: Record<stri
   if (!resolveShopifyEnabled(config)) {
     throw new ShopifyError("Shopify 连接器未启用：先运行 nyra shopify auth 完成授权（授权成功会自动启用）");
   }
-  return buildShopifyClient(home, await loadShopifyCredentialsAsync(home), opts);
+  return buildShopifyClientAsync(home, await loadShopifyCredentialsAsync(home), opts);
+}
+
+/** buildShopifyClient 校验核（第 97 批抽出，sync/async 共用）：凭证缺失
+ * 先报错，授权判定交调用方（sync/async 双生），文案一致。 */
+function shopifyClientParts(home: string, creds: ShopifyCredentials | null): { creds: ShopifyCredentials; userId: string; usableOpts: { hasTokens: boolean; tokenFingerprint: string; scopes: string } } {
+  if (!creds) throw new ShopifyAuthError("Shopify 未授权：密码箱里没有凭证，请运行 nyra shopify auth");
+  return {
+    creds,
+    userId: resolveConnectorUserId(home),
+    usableOpts: {
+      hasTokens: true,
+      tokenFingerprint: tokenFingerprint(creds.accessToken),
+      scopes: SHOPIFY_READ_SCOPES.join(","),
+    },
+  };
 }
 
 function buildShopifyClient(home: string, creds: ShopifyCredentials | null, opts?: { fetchFn?: FetchFn | undefined }): ShopifyApiClient {
-  if (!creds) throw new ShopifyAuthError("Shopify 未授权：密码箱里没有凭证，请运行 nyra shopify auth");
-  const userId = resolveConnectorUserId(home);
-  const usable = ensureConnectorUsable(home, "shopify", userId, {
-    hasTokens: true,
-    tokenFingerprint: tokenFingerprint(creds.accessToken),
-    scopes: SHOPIFY_READ_SCOPES.join(","),
-  });
+  const parts = shopifyClientParts(home, creds);
+  const usable = ensureConnectorUsable(home, "shopify", parts.userId, parts.usableOpts);
   if (!usable.ok) throw new ShopifyAuthError(usable.message);
-  return new ShopifyApiClient({ credentials: creds, home, userId, fetchFn: opts?.fetchFn });
+  return new ShopifyApiClient({ credentials: parts.creds, home, userId: parts.userId, fetchFn: opts?.fetchFn });
+}
+
+/** buildShopifyClient 的 async 等价（第 97 批）：授权判定走 ensureConnectorUsableAsync，文案一致。 */
+async function buildShopifyClientAsync(home: string, creds: ShopifyCredentials | null, opts?: { fetchFn?: FetchFn | undefined }): Promise<ShopifyApiClient> {
+  const parts = shopifyClientParts(home, creds);
+  const usable = await ensureConnectorUsableAsync(home, "shopify", parts.userId, parts.usableOpts);
+  if (!usable.ok) throw new ShopifyAuthError(usable.message);
+  return new ShopifyApiClient({ credentials: parts.creds, home, userId: parts.userId, fetchFn: opts?.fetchFn });
 }
 
 /** 履约核查结论（G-P0-6）：只读判断，不改订单、不改库存。 */

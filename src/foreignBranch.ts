@@ -14,12 +14,14 @@
 // - 没改动文件的任务：worktree 清理时分支一并删掉、标 dropped（无改动）。
 // 本机 agent 的委派不受影响：foreign 不传时行为与以前完全一致。
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { checkMergeConflicts, checkMergeConflictsAsync } from "./gitWorkflow.ts";
 
 export const FOREIGN_BRANCHES_FILE = "foreign-branches.json";
 export type ForeignBranchStatus = "open" | "merged" | "dropped";
@@ -59,8 +61,8 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+function backupCorrupt(path: string, fp: string): void {
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 export function loadForeignBranches(home: string): ForeignBranchStore {
@@ -68,15 +70,16 @@ export function loadForeignBranches(home: string): ForeignBranchStore {
   if (!existsSync(path)) return { version: 1, branches: [] };
   if (lstatSync(path).isSymbolicLink()) throw new ForeignBranchError("外来分支账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new ForeignBranchError("外来分支账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as ForeignBranchStore).version !== 1 ||
     !Array.isArray((raw as ForeignBranchStore).branches)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new ForeignBranchError("外来分支账本格式无效，已备份");
   }
   return raw as ForeignBranchStore;
@@ -379,6 +382,13 @@ export function mergeForeignBranch(home: string, taskId: string, by = "owner"): 
   const release = claimBranchDecision(home, taskId);
   try {
     const { store, rec } = loadOpenBranch(home, taskId, "合入");
+    // 第 127 批：合并前冲突预检（merge-tree 只读），冲突直接返回、
+    // 不进 merge 中状态；预检失败不拦（旧 git 无 merge-tree 时
+    // 退回原 merge+abort 路径），只拦确证冲突。
+    const pre = checkMergeConflicts(rec.workdir, "HEAD", rec.branch);
+    if (!pre.clean && pre.conflictedFiles.length) {
+      return { ok: false, output: `合并预检冲突（未尝试合入，分支保持 open）：${pre.conflictedFiles.join("、")}` };
+    }
     const merged = runGitSync(
       ["merge", "--no-ff", "-m", `合入外来任务 ${taskId}（${rec.peer}）`, "--", rec.branch],
       rec.workdir, GIT_MERGE_TIMEOUT_MS,
@@ -401,6 +411,10 @@ export async function mergeForeignBranchAsync(home: string, taskId: string, by =
   const release = claimBranchDecision(home, taskId);
   try {
     const { store, rec } = loadOpenBranch(home, taskId, "合入");
+    const pre = await checkMergeConflictsAsync(rec.workdir, "HEAD", rec.branch);
+    if (!pre.clean && pre.conflictedFiles.length) {
+      return { ok: false, output: `合并预检冲突（未尝试合入，分支保持 open）：${pre.conflictedFiles.join("、")}` };
+    }
     const merged = await runGitAsync(
       ["merge", "--no-ff", "-m", `合入外来任务 ${taskId}（${rec.peer}）`, "--", rec.branch],
       rec.workdir, GIT_MERGE_TIMEOUT_MS,

@@ -14,8 +14,9 @@
 // - 默认 30 天过期（可配 1–90 天），过期失效；吊销立即失效。
 // 好友码本身不动：新好友仍先走好友码握手，握手通过后再签发 grant。
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
@@ -89,8 +90,8 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+function backupCorrupt(path: string, fp: string): void {
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 export function tokenHash(token: string): string {
@@ -102,15 +103,16 @@ export function loadFriendGrants(home: string): FriendGrantStore {
   if (!existsSync(path)) return { version: 1, grants: [] };
   if (lstatSync(path).isSymbolicLink()) throw new FriendGrantError("好友授权账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new FriendGrantError("好友授权账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as FriendGrantStore).version !== 1 ||
     !Array.isArray((raw as FriendGrantStore).grants)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new FriendGrantError("好友授权账本格式无效，已备份");
   }
   return raw as FriendGrantStore;

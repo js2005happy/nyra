@@ -1,28 +1,28 @@
-// src/heartbeat.ts — 缺口 31：Heartbeat 式静默巡查 + 推断承诺。
+// src/heartbeat.ts — 缺口 31：Heartbeat 式静默巡查 +
 //
 // 调度器只会“到点跑任务”，接不住“收件箱有事就告诉我、没事别吵我”。
-// Heartbeat 补这一层：每 agent 一个 monitor，按间隔批量检查——
+// Heartbeat 补这一层：每 agent 一个 monitor，按间隔批量检查—
 // 无事安静（NO_REPLY：只记审计、不写收件箱、不发消息）；有发现先记
-// 证据（~/.nyra/evidence/heartbeat/<日期>.jsonl），再写收件箱汇报。
+// 证据（~/.nyra/evidence/heartbeat/<日期>.jsonl），
 // 检查本身只读：无人值守时同样只读，写操作与对外发送不在检查项里
 // （缺口 8 的硬约束——巡查不写东西）。
 //
 // 推断承诺：模型从对话里推断出的短期跟进（“下周二提醒我看报价”），
 // 须经用户确认一次才生效；到期提醒一次；过期自动失效——不永久进记忆，
-// 与缺口 2（记忆删除）的语义一致。账本 ~/.nyra/commitments.json。
+// 与缺口 2（记忆删除）的语义一致。账本 ~/.nyra/commitments.js
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
-import { copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
 import { RunStore } from "./runs.ts";
-import { addTask, appendInbox, loadInbox } from "./tasks.ts";
+import { addTaskAsync, appendInbox, appendInboxAsync, loadInbox } from "./tasks.ts";
 import { listKanbanTasks, listKanbanTasksAsync, type KanbanTask } from "./kanban.ts";
 import { listFanouts } from "./fanout.ts";
 import { listSubagentRuns } from "./resume.ts";
-import { getAgentMode, recordDryRun } from "./governance.ts";
+import { getAgentModeAsync, recordDryRunAsync } from "./governance.ts";
 import {
   describeCheckScriptOutcome, runCheckScriptAsync, validateCheckScriptDef,
   type CheckScriptDef, type CheckScriptOutcome, type SpawnResult,
@@ -83,12 +83,12 @@ function nowIso(): string {
   return new Date().toISOString().replace(/\+00:00$/, "Z");
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -96,14 +96,15 @@ function loadJsonLedger<T>(path: string, empty: T, errorName: string): T {
   if (!existsSync(path)) return empty;
   if (lstatSync(path).isSymbolicLink()) throw new HeartbeatError(`${errorName}不能是符号链接`);
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new HeartbeatError(`${errorName}损坏，已备份，请检查后恢复`);
   }
   if (!raw || typeof raw !== "object" || (raw as { version?: number }).version !== 1) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new HeartbeatError(`${errorName}格式无效，已备份`);
   }
   return raw as T;
@@ -157,12 +158,13 @@ export function loadHeartbeatSeen(home: string): HeartbeatSeenStore {
   const p = heartbeatSeenPath(home);
   const empty: HeartbeatSeenStore = { version: 1, seen: {} };
   if (!existsSync(p)) return empty;
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     const raw = JSON.parse(readFileSync(p, "utf-8")) as Partial<HeartbeatSeenStore>;
     if (!raw || typeof raw !== "object" || raw.version !== 1 || !raw.seen || typeof raw.seen !== "object") return empty;
     return { version: 1, seen: raw.seen as Record<string, { at: string; kind: string }> };
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     return empty;
   }
 }
@@ -212,7 +214,7 @@ function nonKanbanFinding(home: string, kind: CheckKind): HeartbeatFinding | nul
     }
     if (stale.length) return { kind, summary: `${stale.length} 个运行已中断`, count: stale.length };
   } else if (kind === "fanout_unfinished") {
-    // H-6：后台扇出“跑完了没人看”的兜底——已中断/失败的，或跑完但回填没送到的，都要人处理。
+    // H-6：后台扇出“跑完了没人看”的兜底——已中断/失败的，或跑完但回填没送到
     const pending = listFanouts(home).filter((f) =>
       f.status === "interrupted" || f.status === "failed" ||
       ((f.status === "done" || f.status === "partial") && !f.delivered));
@@ -264,7 +266,7 @@ function appendHeartbeatAudit(home: string, agent: string, findings: HeartbeatFi
   // 追加路径 fsync 合并（第 17 批，同第 16 批口径）：数据已进页缓存、
   // 进程崩溃不丢；250ms 窗口内多次追加共用一次刷盘，整机断电最多
   // 丢最近一个窗口的审计行，不破坏整份（按行读、坏行跳过）。
-  scheduleCoalescedFsync(path);
+  void scheduleCoalescedFsyncAsync(path);
 }
 
 export function addHeartbeatMonitor(
@@ -434,18 +436,20 @@ export async function runHeartbeatAsync(home: string, agent: string, opts?: { fo
       outcomes.push({ outcome: "failed", stdout: "", stderr: "", exitCode: null, durationMs: 0, reason: err instanceof Error ? err.message : String(err) });
     }
   }
-  return finishHeartbeatRun(prepared.ctx, outcomes);
+  return finishHeartbeatRunAsync(prepared.ctx, outcomes);
 }
 
-function finishHeartbeatRun(ctx: HeartbeatRunContext, outcomes: CheckScriptOutcome[]): HeartbeatRunResult {
+// 第 100 批：唯一调用方是 async runHeartbeatAsync，改 a
+// （收件箱走 appendInboxAsync，指纹/lastRunAt 推进顺序不变
+async function finishHeartbeatRunAsync(ctx: HeartbeatRunContext, outcomes: CheckScriptOutcome[]): Promise<HeartbeatRunResult> {
   const { home, agent, store, monitor, now, findings, scriptDefs } = ctx;
-  // wake 判定要知道哪条发现来自哪条脚本：按发现顺序对齐（脚本发现紧跟在 runChecks 之后）。
+  // wake 判定要知道哪条发现来自哪条脚本：按发现顺序对齐（脚本发现紧跟在 run
   const scriptFindings: Array<{ finding: HeartbeatFinding; def: CheckScriptDef; hit: boolean }> = [];
   for (let i = 0; i < scriptDefs.length; i++) {
     const def = scriptDefs[i]!;
     const outcome = outcomes[i]!;
     if (outcome.outcome === "quiet") continue;
-    // 第 52 批 C 区：finding summary 不带巡检脚本 stdout 原文——脚本
+    // 第 52 批 C 区：finding summary 不带巡检脚本 stdo
     // 输出可能转述外部数据（日志、网页、文件内容），summary 会进唤醒
     // 任务提示词与收件箱，不能让 stdout 原文以值守结论的口吻进模型
     // 上下文。只报脚本名与命中/失败；命中另带输出指纹短哈希（不是
@@ -458,7 +462,7 @@ function finishHeartbeatRun(ctx: HeartbeatRunContext, outcomes: CheckScriptOutco
     findings.push(finding);
     scriptFindings.push({ finding, def, hit: outcome.outcome === "hit" });
   }
-  // 第 44 批「标记后推进」：lastRunAt 与去重指纹都等通知真落盘后再推进。
+  // 第 44 批「标记后推进」：lastRunAt 与去重指纹都等通知真落盘后再推进
   // 顺序：唤醒入队 → 收件箱落盘 → 记指纹落盘 → 推进 lastRunAt。
   // 任一步失败都不推进后面的标记：重复通知可接受，通知丢失不可。
   // 指纹去重：同一异常只通知一次。重复发现只记审计，不写收件箱、不唤醒。
@@ -474,14 +478,14 @@ function finishHeartbeatRun(ctx: HeartbeatRunContext, outcomes: CheckScriptOutco
   // 唤醒入队失败的指纹不记（下轮重试唤醒，收件箱可能重复一条）。
   const wakeFailed = new Set<string>();
   if (fresh.length) {
-    // 唤醒：只有 fresh 的、onHit=wake 的巡检命中，且 monitor 开了 wake，才入队。
-    // 唤醒任务以 unattended（只读）入队：主控只能看不能写，写操作照样要人批；
+    // 唤醒：只有 fresh 的、onHit=wake 的巡检命中，且 monit
+    // 唤醒任务以 unattended（只读）入队：主控只能看不能写，写操作照样要
     // 先入队成功再记指纹（入队失败下轮重试，不静默丢异常）。
     for (const sf of scriptFindings) {
       if (!sf.hit || sf.def.onHit !== "wake" || monitor.wakeEnabled !== true) continue;
       if (!fresh.includes(sf.finding)) continue;
       try {
-        const state = addTask(buildWakePrompt(sf.finding), {
+        const state = await addTaskAsync(buildWakePrompt(sf.finding), {
           workdir: process.cwd(), mode: "auto", unattended: true, maxTurns: 8, home,
         });
         woken.push(state.run_id);
@@ -496,7 +500,7 @@ function finishHeartbeatRun(ctx: HeartbeatRunContext, outcomes: CheckScriptOutco
     // 会重新发现并重试。已唤醒入队的指纹先单独落盘，免得重复唤醒。
     const summary = fresh.map((f) => f.summary).join("；").slice(0, 200);
     try {
-      appendInbox(`heartbeat-${agent}`, "heartbeat", summary, home);
+      await appendInboxAsync(`heartbeat-${agent}`, "heartbeat", summary, home);
     } catch (err: unknown) {
       if (woken.length) saveHeartbeatSeen(home, seen);
       process.stderr.write(`Heartbeat 收件箱写失败（指纹与 lastRunAt 不推进，下轮重试）：${err instanceof Error ? err.message : String(err)}\n`);
@@ -509,12 +513,12 @@ function finishHeartbeatRun(ctx: HeartbeatRunContext, outcomes: CheckScriptOutco
     saveHeartbeatSeen(home, seen);
   }
   appendHeartbeatAudit(home, agent, findings, { fresh: fresh.length, deduped, woken });
-  // 缺口 43（DSH-2）：observe 模式下，Heartbeat 发现的待续跑子 agent 只记
-  // 干跑、不真干（recordDryRun 自带去重，同一待续跑只留一条未定的记录）。
-  if (findings.some((f) => f.kind === "resume_pending") && getAgentMode(home, agent) === "observe") {
+  // 缺口 43（DSH-2）：observe 模式下，Heartbeat 发现的待续
+  // 干跑、不真干（recordDryRun 自带去重，同一待续跑只留一条未定的记录）
+  if (findings.some((f) => f.kind === "resume_pending") && await getAgentModeAsync(home, agent) === "observe") {
     for (const row of listSubagentRuns(home, { status: "resume_pending" })) {
       try {
-        recordDryRun(home, {
+        await recordDryRunAsync(home, {
           agent, kind: "resume_subagent", action: "resume", target: row.runId,
           reason: "Heartbeat 发现待续跑子 agent；observe 模式：只记录，不执行",
         });
@@ -653,7 +657,8 @@ export function expireCommitments(home: string, now: Date = new Date()): { expir
 }
 
 /** 到期提醒：已确认且到了提醒时间的，进收件箱提醒一次（状态变 reminded，
- * 不重复提醒）。 */
+ * 不重复提醒）。
+ * @deprecated 第 100 批登记：async 路径改用 remindDueCommitmentsAsync；同步版保留兼容。 */
 export function remindDueCommitments(home: string, now: Date = new Date()): Commitment[] {
   expireCommitments(home, now);
   const store = loadCommitmentStore(home);
@@ -665,6 +670,33 @@ export function remindDueCommitments(home: string, now: Date = new Date()): Comm
     if (c.status !== "confirmed" || new Date(c.remindAt).getTime() > now.getTime()) continue;
     try {
       appendInbox(`commitment-${c.id}`, "commitment", c.text.slice(0, 200), home);
+    } catch (err: unknown) {
+      process.stderr.write(`承诺 ${c.id} 提醒写收件箱失败（状态不推进，下轮重试）：${err instanceof Error ? err.message : String(err)}\n`);
+      continue;
+    }
+    c.status = "reminded";
+    try {
+      saveCommitmentStore(home, store);
+    } catch (err: unknown) {
+      c.status = "confirmed";
+      process.stderr.write(`承诺 ${c.id} 提醒已发但状态落盘失败（下轮可能重复提醒）：${err instanceof Error ? err.message : String(err)}\n`);
+      continue;
+    }
+    reminded.push(c);
+  }
+  return reminded;
+}
+
+/** remindDueCommitments 的 async 等价（第 100 批）：收件箱走
+ * appendInboxAsync，逐条发/存与回滚口径逐字一致。 */
+export async function remindDueCommitmentsAsync(home: string, now: Date = new Date()): Promise<Commitment[]> {
+  expireCommitments(home, now);
+  const store = loadCommitmentStore(home);
+  const reminded: Commitment[] = [];
+  for (const c of store.commitments) {
+    if (c.status !== "confirmed" || new Date(c.remindAt).getTime() > now.getTime()) continue;
+    try {
+      await appendInboxAsync(`commitment-${c.id}`, "commitment", c.text.slice(0, 200), home);
     } catch (err: unknown) {
       process.stderr.write(`承诺 ${c.id} 提醒写收件箱失败（状态不推进，下轮重试）：${err instanceof Error ? err.message : String(err)}\n`);
       continue;
@@ -917,7 +949,7 @@ export async function handleHeartbeatAsync(argv: string[], home: string): Promis
         return 0;
       }
       if (sub === "remind") {
-        const reminded = remindDueCommitments(resolvedHome);
+        const reminded = await remindDueCommitmentsAsync(resolvedHome);
         process.stdout.write(reminded.length ? `到期提醒：${reminded.length} 个承诺已写收件箱。\n` : "到期提醒：没有承诺到时间。\n");
         return 0;
       }

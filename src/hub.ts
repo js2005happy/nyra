@@ -1,22 +1,16 @@
-// src/hub.ts — 跨设备 Hub v1（nanoMuse 第 1 件 + Mika P13/P8/P9/P14）。
-//
-// Hub 是一台设备的中继，不是一台服务器：每台设备只跟中继保持一条出站
-// 连接，中继只负责把帧路由到对端，不看任务内容。本批只做核心侧的
-// 数据结构与本地账本——设备注册、task 信封、审批回原设备、@设备名指派、
-// Remote control 开关、设备租约、回起始 App、定时任务回原会话的回执。
-// 真正的跨设备传输（WebSocket 中继）不在本批，任务先记进本地账本，
-// 等传输层接通后再发；CLI 里的 `nyra hub task` 会明说这一点。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+//src/hub.ts — 跨设备 Hub v1（nanoMuse 第 1 件 + Mika P13/P8/P9/P14）。Hub 是一台设备的中继，不是一台服务器：每台设备只跟中继保持一条出站连接，中继只负责把帧路由到对端，不看任务内容。本批只做核心侧的数据结构与本地账本——设备注册、task 信封、审批回原设备、@设备名指派、Remote control 开关、设备租约、回起始 App、定时任务回原会话的回执。真正的跨设备传输（WebSocket 中继）不在本批，任务先记进本地账本，等传输层接通后再发；CLI 里的 `nyra hub task` 会明说这一点。
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { readFile as readFileAsync, writeFile as writeFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { recordStandaloneEvent } from "./runs.ts";
-import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { withFileLock } from "./fileLock.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 
-// ---------------------------------------------------------------- 设备注册
+//---------------------------------------------------------------- 设备注册
 
 export type HubDeviceKind = "phone" | "computer" | "browser" | "other";
 
@@ -70,20 +64,7 @@ export const HUB_APPROVAL_TTL_MS = 15 * 60 * 1000;
 /** resultSummary 落账上限（第 58 批）：与帧 summary 的 20000 字上限对齐。 */
 export const HUB_RESULT_SUMMARY_MAX_CHARS = 20000;
 
-// ---------------------------------------------------------------- 非终态积压上限（第 58 批）
-//
-// 此前 queued/running 任务与 pending 审批没有准入闸：对端（或本地
-// 循环）洪泛就能把账本撑到无界，且过期条目永远占着非终态名额。
-// 本批口径：
-// - 准入单点在 createHubTask / requestHubApproval，持 hub 锁内
-//   先过期收尾、再计数、再追加（锁内只做读+追加，事件记录在锁外，
-//   防 recordStandaloneEvent 反过来碰账本造成死锁/长持锁）；
-// - 幂等命中（同 turn+目标 / 同 taskId / 同 approvalId）先于计数，
-//   不占名额；
-// - 超限抛 HubBacklogLimitError，绝不淘汰已有条目——入站路径由
-//   hubTransport 走已有 nack/拒绝路径，本地调用方拿到类型化错误；
-// - 上限可用 NYRA_LIMIT_HUB_* 环境变量调（limitFromEnv 钳区间，
-//   写坏回默认），每次准入现读，改 env 不用重启会话。
+//---------------------------------------------------------------- 非终态积压上限（第 58 批）此前 queued/running 任务与 pending 审批没有准入闸：对端（或本地循环）洪泛就能把账本撑到无界，且过期条目永远占着非终态名额。本批口径：- 准入单点在 createHubTask / requestHubApproval，持 hub 锁内  先过期收尾、再计数、再追加（锁内只做读+追加，事件记录在锁外，  防 recordStandaloneEvent 反过来碰账本造成死锁/长持锁）；- 幂等命中（同 turn+目标 / 同 taskId / 同 approvalId）先于计数，  不占名额；- 超限抛 HubBacklogLimitError，绝不淘汰已有条目——入站路径由  hubTransport 走已有 nack/拒绝路径，本地调用方拿到类型化错误；- 上限可用 NYRA_LIMIT_HUB_* 环境变量调（limitFromEnv 钳区间，  写坏回默认），每次准入现读，改 env 不用重启会话。
 
 export type HubBacklogScope = "global" | "target" | "source" | "origin" | "task";
 
@@ -143,29 +124,29 @@ function ensureHubDir(home: string): void {
 
 function readJsonFile<T>(path: string, fallback: T): T {
   if (!existsSync(path)) return fallback;
+  const fp = fileFingerprintSync(path);
   try {
     return JSON.parse(readFileSync(path, "utf-8")) as T;
   } catch (err) {
-    // 第 42 批：设备/租约账本损坏不能当空账——回空后下一次 register/
-    // acquire 整表回写，注册表与租约全丢。备份副本后抛错（原文件保留）。
+    //第 42 批：设备/租约账本损坏不能当空账——回空后下一次 register/acquire 整表回写，注册表与租约全丢。备份副本后抛错（原文件保留）。
     try {
-      writeFileSync(`${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, readFileSync(path), { mode: 0o600 });
+      const dest = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+      if (copyCorruptIfUnchangedSync(path, dest, fp)) chmodSync(dest, 0o600);
     } catch { /* 备份失败不掩盖原错 */ }
     throw new Error(`Hub 账本损坏（${path}）：${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
 function writeJsonFile0600(path: string, value: unknown): void {
-  // 第 48 批：可预测 tmp+"w" 跟随预埋软链；改 wx+随机 tmp。
+  //第 48 批：可预测 tmp+"w" 跟随预埋软链；改 wx+随机 tmp。
   atomicWriteFileSync(path, JSON.stringify(value, null, 2) + "\n", { durability: "coalesced" });
 }
 
 function appendJsonl0600(path: string, value: unknown): void {
-  // 第 42 批：追加失败直接抛。旧口径 fallback 用 writeFileSync 截断整本
-  // 账只写这一行——磁盘满时 tasks/approvals 整本被抹、调用方还以为成功。
+  //第 42 批：追加失败直接抛。旧口径 fallback 用 writeFileSync 截断整本账只写这一行——磁盘满时 tasks/approvals 整本被抹、调用方还以为成功。
   assertNotSymlink(path, path); // 第 48 批：追加不跟随预埋软链
   appendFileSync(path, JSON.stringify(value) + "\n", { mode: 0o600 });
-  scheduleCoalescedFsync(path);
+  void scheduleCoalescedFsyncAsync(path);
 }
 
 /** 第 40 批：Hub 账本压缩阈值与保留量（见 compactHubLedgers）。 */
@@ -206,9 +187,7 @@ function compactJsonlLedger<T extends { status: string }>(
   if (kept.length >= lines.length) return false;
   const tmp = `${path}.compact-${process.pid}-${randomUUID().slice(0, 8)}`;
   writeFileSync(tmp, kept.map((rec) => JSON.stringify(rec)).join("\n") + "\n", { mode: 0o600, flag: "wx" });
-  // 压缩期间别的进程追加的行不能丢：快照之后长出来的尾巴原样接回。
-  // （尾巴读完到 rename 之间的毫秒级窗口仍有竞态，与既有 update 的
-  // 读-改-追加竞态同级；追加方每次都按路径现开文件，rename 后自然进新文件。）
+  //压缩期间别的进程追加的行不能丢：快照之后长出来的尾巴原样接回。（尾巴读完到 rename 之间的毫秒级窗口仍有竞态，与既有 update 的读-改-追加竞态同级；追加方每次都按路径现开文件，rename 后自然进新文件。）
   try {
     const now = readFileSync(path, "utf-8");
     if (now.length > raw.length && now.startsWith(raw)) {
@@ -216,7 +195,7 @@ function compactJsonlLedger<T extends { status: string }>(
     }
   } catch { /* 原文件被删/换掉就按快照压缩 */ }
   renameSync(tmp, path);
-  scheduleCoalescedFsync(path);
+  void scheduleCoalescedFsyncAsync(path);
   return true;
 }
 
@@ -330,8 +309,7 @@ export function sweepHubBacklog(home: string, now = Date.now()): { tasksTimedOut
 
 /** 设备注册表解码核（第 94 批抽出，sync/async 共用）：剥明文 token。 */
 function decodeHubDevices(devices: Array<HubDevice & { token?: unknown }>): HubDevice[] {
-  // 注册表只该有哈希：万一旧文件/误写带了明文 token，读出来就剥掉，
-  // 不让明文在进程间继续流传（下一次回写时文件里也不会再有）。
+  //注册表只该有哈希：万一旧文件/误写带了明文 token，读出来就剥掉，不让明文在进程间继续流传（下一次回写时文件里也不会再有）。
   for (const d of devices) delete d.token;
   return devices;
 }
@@ -349,7 +327,7 @@ export async function readHubDevicesAsync(home: string): Promise<HubDevice[]> {
     raw = await readFileAsync(path);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-    // 与同步版同口径：读失败也按账本损坏抛（备份读不到就跳过备份）。
+    //与同步版同口径：读失败也按账本损坏抛（备份读不到就跳过备份）。
     throw new Error(`Hub 账本损坏（${path}）：${err instanceof Error ? err.message : String(err)}`);
   }
   try {
@@ -372,20 +350,7 @@ export function writeHubDevices(home: string, devices: HubDevice[]): void {
   writeJsonFile0600(join(hubDir(home), HUB_DEVICES_FILE), clean);
 }
 
-// ---------------------------------------------------------------- 设备凭证
-//
-// 凭证设计（第 51 批）：每台设备一个 token（32 字节随机，base64url）。
-// 中继所在机器的注册表只存 token 的 SHA-256 哈希；设备连中继时在
-// hello 帧里带明文，中继哈希后恒定时间比对。明文的落点只有两处：
-//   1. 注册时返回给 CLI 打印一次——用户把这串抄到设备那台机器上；
-//   2. 注册所在 home 的 hub-credentials.json（0600）——本机以该设备
-//      身份连中继时自动读（同机中继+会话的常见形态不用抄）。
-// 设备那台机器上：connect 先读环境变量 NYRA_HUB_TOKEN，没有再读
-// 本机 hub-credentials.json 里同名条目。注意在中继机器上替对端设备
-// register 时，对端 token 明文也会进中继机器的凭证文件（0600）——
-// 抄给对端后可手动删掉该条目，注册表里只剩哈希不影响校验。
-// 重新 register 同名设备 = 轮换 token：旧 token 立即失效，CLI 打印
-// 新的，须重新抄给设备。token 遗失没有找回路径，靠重新 register。
+//---------------------------------------------------------------- 设备凭证凭证设计（第 51 批）：每台设备一个 token（32 字节随机，base64url）。中继所在机器的注册表只存 token 的 SHA-256 哈希；设备连中继时在hello 帧里带明文，中继哈希后恒定时间比对。明文的落点只有两处：  1. 注册时返回给 CLI 打印一次——用户把这串抄到设备那台机器上；  2. 注册所在 home 的 hub-credentials.json（0600）——本机以该设备     身份连中继时自动读（同机中继+会话的常见形态不用抄）。设备那台机器上：connect 先读环境变量 NYRA_HUB_TOKEN，没有再读本机 hub-credentials.json 里同名条目。注意在中继机器上替对端设备register 时，对端 token 明文也会进中继机器的凭证文件（0600）——抄给对端后可手动删掉该条目，注册表里只剩哈希不影响校验。重新 register 同名设备 = 轮换 token：旧 token 立即失效，CLI 打印新的，须重新抄给设备。token 遗失没有找回路径，靠重新 register。
 
 /** token 的 SHA-256 哈希（hex，注册表里存的形态）。 */
 export function hubTokenHash(token: string): string {
@@ -519,7 +484,7 @@ export function deviceInfoOnly(device: HubDevice): boolean {
   return !device.remoteControl;
 }
 
-// ---------------------------------------------------------------- @设备名 指派
+//---------------------------------------------------------------- @设备名 指派
 
 /** 从文本开头或任意位置解析 `@设备名`；返回设备名（不含 @），没有返回 null。 */
 export function parseDeviceMention(text: string): string | null {
@@ -534,7 +499,7 @@ export function resolveMentionedDevice(home: string, text: string): HubDevice | 
   return findHubDeviceByName(home, name);
 }
 
-// ---------------------------------------------------------------- task 信封
+//---------------------------------------------------------------- task 信封
 
 export type HubTaskStatus = "queued" | "running" | "done" | "failed" | "timeout" | "stopped" | "busy";
 
@@ -564,8 +529,7 @@ export interface HubTask {
 export function readHubTasks(home: string): HubTask[] {
   const path = join(hubDir(home), HUB_TASKS_FILE);
   if (!existsSync(path)) return [];
-  // 账本是 append-only：同一 taskId 有多条记录时，后一条覆盖前一条，
-  // 读出来的是每条任务的最新状态。
+  //账本是 append-only：同一 taskId 有多条记录时，后一条覆盖前一条，读出来的是每条任务的最新状态。
   const latest = new Map<string, HubTask>();
   for (const line of readFileSync(path, "utf-8").split("\n")) {
     const t = line.trim();
@@ -659,7 +623,7 @@ export function createHubTask(home: string, input: {
     return { task, created: true };
   }, { label: "Hub 账本" });
   if ("rejected" in outcome) {
-    // 只记计数/原因，不记任务正文。
+    //只记计数/原因，不记任务正文。
     recordStandaloneEvent(home, "hub_task_rejected", {
       scope: outcome.rejected.scope,
       limit: outcome.rejected.limit,
@@ -708,13 +672,12 @@ function updateHubTaskLocked(home: string, taskId: string, patch: Partial<HubTas
   const t = tasks.find((x) => x.taskId === taskId);
   if (!t) return null;
   if (isHubTaskTerminal(t.status)) return { task: t, changed: false };
-  // 第 58 批：resultSummary 落账截 20000 字（finish/stop/回传结果
-  // 都经这里，与帧 summary 上限对齐，不让一条摘要撑大账本）。
+  //第 58 批：resultSummary 落账截 20000 字（finish/stop/回传结果都经这里，与帧 summary 上限对齐，不让一条摘要撑大账本）。
   if (typeof patch.resultSummary === "string" && patch.resultSummary.length > HUB_RESULT_SUMMARY_MAX_CHARS) {
     patch = { ...patch, resultSummary: patch.resultSummary.slice(0, HUB_RESULT_SUMMARY_MAX_CHARS) };
   }
   Object.assign(t, patch);
-  // 账本是 append-only：更新写一条新记录，读时后一条覆盖前一条。
+  //账本是 append-only：更新写一条新记录，读时后一条覆盖前一条。
   appendHubTask(home, t);
   return { task: t, changed: true };
 }
@@ -789,7 +752,7 @@ export function applyHubTaskResult(
   return outcome?.task ?? null;
 }
 
-// ---------------------------------------------------------------- 审批回原设备
+//---------------------------------------------------------------- 审批回原设备
 
 export type HubApprovalStatus = "pending" | "approved" | "denied" | "expired";
 
@@ -820,7 +783,7 @@ export interface HubApproval {
 export function readHubApprovals(home: string): HubApproval[] {
   const path = join(hubDir(home), HUB_APPROVALS_FILE);
   if (!existsSync(path)) return [];
-  // 账本是 append-only：同一 approvalId 有多条记录时，后一条覆盖前一条。
+  //账本是 append-only：同一 approvalId 有多条记录时，后一条覆盖前一条。
   const latest = new Map<string, HubApproval>();
   for (const line of readFileSync(path, "utf-8").split("\n")) {
     const t = line.trim();
@@ -900,7 +863,7 @@ export function requestHubApproval(home: string, input: {
     return { approval, created: true };
   }, { label: "Hub 账本" });
   if ("rejected" in outcome) {
-    // 只记计数/原因，不记审批正文。
+    //只记计数/原因，不记审批正文。
     recordStandaloneEvent(home, "hub_approval_rejected", {
       scope: outcome.rejected.scope,
       limit: outcome.rejected.limit,
@@ -925,10 +888,7 @@ export function requestHubApproval(home: string, input: {
  * 本地 CLI 传本机设备名；不传记 null（旧调用方兼容）。
  */
 export function decideHubApproval(home: string, approvalId: string, approved: boolean, decidedBy?: string, now = Date.now()): HubApproval | null {
-  // 第 45 批：锁内 CAS——并发双决定只有一个落盘，后到者读到终态
-  // 返回 null，deny 不会被后到的 approve 盖掉（或反之）。
-  // 第 58 批：过期 pending 不得批准——先在锁内追加 expired 终态行
-  // 收尾，再返回 null（与已决定同口径，调用方报“找不到待批的审批”）。
+  //第 45 批：锁内 CAS——并发双决定只有一个落盘，后到者读到终态返回 null，deny 不会被后到的 approve 盖掉（或反之）。第 58 批：过期 pending 不得批准——先在锁内追加 expired 终态行收尾，再返回 null（与已决定同口径，调用方报“找不到待批的审批”）。
   ensureHubDir(home);
   const updated = withFileLock(hubDir(home), "hub", () => {
     const approvals = readHubApprovals(home);
@@ -961,7 +921,7 @@ export function pendingHubApprovals(home: string, now = Date.now()): HubApproval
   return readHubApprovals(home).filter((a) => a.status === "pending" && !isHubApprovalExpired(a, now));
 }
 
-// ---------------------------------------------------------------- 设备租约
+//---------------------------------------------------------------- 设备租约
 
 export interface HubLease {
   deviceId: string;

@@ -26,13 +26,14 @@ import type { ApprovalBridge } from "../bot/approvalBridge.ts";
 import {
   appendConnectorAudit,
   ensureConnectorUsable,
-  markConnectorExpired,
+  ensureConnectorUsableAsync,
+  markConnectorExpiredAsync,
   peekConnectorState,
   resolveConnectorUserId,
   tokenFingerprint,
   type ConnectorAuthState,
 } from "./registry.ts";
-import { recordConnectorCall } from "./directory.ts";
+import { recordConnectorCallAsync } from "./directory.ts";
 
 /** Slack Web API 根地址（固定，不接受调用方传入任意 URL）。 */
 export const SLACK_API_BASE = "https://slack.com/api";
@@ -270,7 +271,7 @@ export class SlackApiClient {
     return this.credentials.team;
   }
 
-  private audit(operation: string, records: number, startedAt: number, reason?: string): void {
+  private async audit(operation: string, records: number, startedAt: number, reason?: string): Promise<void> {
     appendConnectorAudit(this.home, {
       action: "call",
       connector: "slack",
@@ -281,7 +282,7 @@ export class SlackApiClient {
       ...(reason ? { reason } : {}),
     });
     // 缺口 44 第一批：调用计数进用量账本与运行记录（最佳努力，记不上不拦调用）。
-    recordConnectorCall(this.home, { connector: "slack", operation, records, durationMs: Date.now() - startedAt, userId: this.userId });
+    await recordConnectorCallAsync(this.home, { connector: "slack", operation, records, durationMs: Date.now() - startedAt, userId: this.userId });
   }
 
   private async callApi(method: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -314,7 +315,7 @@ export class SlackApiClient {
       const code = typeof data["error"] === "string" ? data["error"] : "unknown_error";
       if (code === "invalid_auth") {
         // token 死了：标过期，下次调用直接报“请重新授权”，不再拿死 token 反复试。
-        try { markConnectorExpired(this.home, "slack", this.userId, "Bot token 失效（被撤销/被轮换）"); } catch { /* 标过期失败不改变调用失败本身 */ }
+        try { await markConnectorExpiredAsync(this.home, "slack", this.userId, "Bot token 失效（被撤销/被轮换）"); } catch { /* 标过期失败不改变调用失败本身 */ }
         throw new SlackAuthError("Slack 授权已过期：Bot token 失效，请重新运行 nyra slack auth（并确认 Slack app 的 Bot token 还在）");
       }
       if (code === "ratelimited") throw new SlackError("Slack 限流：请求太频繁，请稍后再试");
@@ -333,7 +334,7 @@ export class SlackApiClient {
       ...(opts?.cursor ? { cursor: opts.cursor } : {}),
     });
     const channels = asArray(data["channels"]).map(parseChannelSummary).filter((c): c is SlackChannelSummary => c !== null);
-    this.audit("list_channels", channels.length, startedAt);
+    await this.audit("list_channels", channels.length, startedAt);
     const next = asRecord(data["response_metadata"])?.["next_cursor"];
     return { channels, ...(typeof next === "string" && next ? { nextCursor: next } : {}) };
   }
@@ -348,7 +349,7 @@ export class SlackApiClient {
       ...(opts?.cursor ? { cursor: opts.cursor } : {}),
     });
     const messages = asArray(data["messages"]).map((m) => parseMessageSummary(m, channelId)).filter((m): m is SlackMessageSummary => m !== null);
-    this.audit("get_history", messages.length, startedAt);
+    await this.audit("get_history", messages.length, startedAt);
     const next = asRecord(data["response_metadata"])?.["next_cursor"];
     return { messages, ...(typeof next === "string" && next ? { nextCursor: next } : {}) };
   }
@@ -368,7 +369,7 @@ export class SlackApiClient {
     });
     const ts = asString(data["ts"]);
     if (!ts) throw new SlackError("Slack 没有返回消息时间戳");
-    this.audit("post_message", 1, startedAt, "explicit-approval");
+    await this.audit("post_message", 1, startedAt, "explicit-approval");
     return { ts, channel: channelId };
   }
 
@@ -407,19 +408,37 @@ export async function createSlackClientAsync(home: string, config: Record<string
   if (!resolveSlackEnabled(config)) {
     throw new SlackError("Slack 连接器未启用：先运行 nyra slack auth 完成授权（授权成功会自动启用）");
   }
-  return buildSlackClient(home, await loadSlackCredentialsAsync(home), opts);
+  return buildSlackClientAsync(home, await loadSlackCredentialsAsync(home), opts);
+}
+
+/** buildSlackClient 校验核（第 97 批抽出，sync/async 共用）：凭证缺失
+ * 先报错，授权判定交调用方（sync/async 双生），文案一致。 */
+function slackClientParts(home: string, creds: SlackCredentials | null): { creds: SlackCredentials; userId: string; usableOpts: { hasTokens: boolean; tokenFingerprint: string; scopes: string } } {
+  if (!creds) throw new SlackAuthError("Slack 未授权：密码箱里没有凭证，请运行 nyra slack auth");
+  return {
+    creds,
+    userId: resolveConnectorUserId(home),
+    usableOpts: {
+      hasTokens: true,
+      tokenFingerprint: tokenFingerprint(creds.token),
+      scopes: [...SLACK_READ_SCOPES, ...SLACK_WRITE_SCOPES].join(","),
+    },
+  };
 }
 
 function buildSlackClient(home: string, creds: SlackCredentials | null, opts?: { fetchFn?: FetchFn | undefined }): SlackApiClient {
-  if (!creds) throw new SlackAuthError("Slack 未授权：密码箱里没有凭证，请运行 nyra slack auth");
-  const userId = resolveConnectorUserId(home);
-  const usable = ensureConnectorUsable(home, "slack", userId, {
-    hasTokens: true,
-    tokenFingerprint: tokenFingerprint(creds.token),
-    scopes: [...SLACK_READ_SCOPES, ...SLACK_WRITE_SCOPES].join(","),
-  });
+  const parts = slackClientParts(home, creds);
+  const usable = ensureConnectorUsable(home, "slack", parts.userId, parts.usableOpts);
   if (!usable.ok) throw new SlackAuthError(usable.message);
-  return new SlackApiClient({ credentials: creds, home, userId, fetchFn: opts?.fetchFn });
+  return new SlackApiClient({ credentials: parts.creds, home, userId: parts.userId, fetchFn: opts?.fetchFn });
+}
+
+/** buildSlackClient 的 async 等价（第 97 批）：授权判定走 ensureConnectorUsableAsync，文案一致。 */
+async function buildSlackClientAsync(home: string, creds: SlackCredentials | null, opts?: { fetchFn?: FetchFn | undefined }): Promise<SlackApiClient> {
+  const parts = slackClientParts(home, creds);
+  const usable = await ensureConnectorUsableAsync(home, "slack", parts.userId, parts.usableOpts);
+  if (!usable.ok) throw new SlackAuthError(usable.message);
+  return new SlackApiClient({ credentials: parts.creds, home, userId: parts.userId, fetchFn: opts?.fetchFn });
 }
 
 /** 频道列表格式化（纯文本，一行一个频道）。 */

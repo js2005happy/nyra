@@ -37,7 +37,8 @@
 // 本模块不 import tools.ts（运行时），只 import kanban.ts（拆/关联任务板
 // 任务）、verifier.ts（确定性检查）、runs.ts（事件镜像）——三者都不 import
 // goal.ts，没有循环导入。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
@@ -128,12 +129,12 @@ function newItemId(): string {
   return `chk_${randomBytes(4).toString("hex")}`;
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -142,15 +143,16 @@ export function loadGoalStore(home: string): GoalStore {
   if (!existsSync(path)) return { version: 1, goals: [], history: [] };
   if (lstatSync(path).isSymbolicLink()) throw new GoalError("目标账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new GoalError("目标账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as GoalStore).version !== 1 ||
     !Array.isArray((raw as GoalStore).goals) || !Array.isArray((raw as GoalStore).history)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new GoalError("目标账本格式无效，已备份");
   }
   return raw as GoalStore;

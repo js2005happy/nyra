@@ -6,9 +6,9 @@
 // 输出原则：给区间 + 明写假设。不打印"精确预估"这种骗人的数字。
 import { estimateRunCost, resolvePricing, adjustEstimateForRecall, type Pricing } from "./cost.ts";
 import { BudgetLedger, resolveStrictUnknownAmount } from "./budget.ts";
-import { UsageLedger, monthKeyString, nextMonthlyResetDate, type LedgerRecord } from "./usageLedger.ts";
+import { UsageLedger, monthKeyString, nextMonthlyResetDate, type DayTotal, type LedgerRecord } from "./usageLedger.ts";
 import { McpCostTracker } from "./mcpCost.ts";
-import { modelSwitchSummaryLine, summarizeModelSwitches } from "./modelSwitch.ts";
+import { modelSwitchSummaryLine, modelSwitchSummaryLineAsync, summarizeModelSwitches, summarizeModelSwitchesAsync } from "./modelSwitch.ts";
 import { t } from "./i18n.ts";
 
 function parseFlags(argv: string[]): { estimate?: string | undefined; show: boolean; json: boolean; turns: number; systemChars: number; model?: string | undefined } {
@@ -27,7 +27,13 @@ function parseFlags(argv: string[]): { estimate?: string | undefined; show: bool
   return out;
 }
 
-function printPricingTable(config: Record<string, unknown>, home?: string): void {
+interface PricingMonthlyView {
+  spent: number; mcp: number; daily: [string, DayTotal][];
+  byModel: ModelSpend[]; byRow: RowSpend[]; switchLine: string | null;
+  activeReservedUsd: number; strict: boolean;
+}
+
+function printPricingTable(config: Record<string, unknown>, home?: string, view?: PricingMonthlyView): void {
   const table = config["pricing"];
   const entries = table && typeof table === "object" ? Object.entries(table as Record<string, unknown>) : [];
   if (entries.length === 0) {
@@ -48,15 +54,12 @@ function printPricingTable(config: Record<string, unknown>, home?: string): void
   process.stdout.write(t("cost.limitLine", { limit: limit === null ? t("cost.limitUnset") : "$" + limit.toFixed(2) }) + "\n");
   // 本月已花（记账展示，无月度上限；与 --max-cost 同口径的账本数）。
   if (home) {
-    const month = monthKeyString();
-    const llm = new UsageLedger(home).monthTotal(month);
-    const mcp = new McpCostTracker(home).monthTotalUsd(month);
-    const spent = llm.spentUsd + mcp;
+    const v = view ?? gatherPricingMonthly(config, home);
+    const { spent, mcp } = v;
     process.stdout.write(`本月已花：$${spent.toFixed(4)}（其中 MCP $${mcp.toFixed(4)}），${nextMonthlyResetDate()} 重置（仅记账，无月度上限）\n`);
     // Mika 想法批第 1 批：花费按天与按模型拆分（只读展示，账本数字不动）。
     // 按模型是现有字段（记录里只有 model，没有 provider 字段），不冒充 provider。
-    const ledger = new UsageLedger(home);
-    const daily = [...ledger.dailyTotals(7).entries()].sort(([a], [b]) => a.localeCompare(b));
+    const daily = v.daily;
     process.stdout.write(t("cost.dailyHead") + "\n");
     for (const [date, d] of daily) {
       process.stdout.write(t("cost.dailyLine", {
@@ -67,7 +70,7 @@ function printPricingTable(config: Record<string, unknown>, home?: string): void
         note: d.incomplete ? t("cost.dailyPartial") : "",
       }) + "\n");
     }
-    const byModel = summarizeByModel(ledger.readAll(), month);
+    const byModel = v.byModel;
     if (byModel.length > 0) {
       process.stdout.write(t("cost.byModelHead") + "\n");
       for (const m of byModel) {
@@ -80,7 +83,7 @@ function printPricingTable(config: Record<string, unknown>, home?: string): void
       }
     }
     // 第 5 批：花费按模型行拆分（只汇总记了 row 的行，没记行的不归属、不猜）。
-    const byRow = summarizeByRow(ledger.readAll(), month);
+    const byRow = v.byRow;
     if (byRow.length > 0) {
       process.stdout.write(t("cost.byRowHead") + "\n");
       for (const r of byRow) {
@@ -93,13 +96,8 @@ function printPricingTable(config: Record<string, unknown>, home?: string): void
       }
     }
     // 备用模型切换通知：本月切过模型时，定价汇总里同样加一行切换统计。
-    const switchLine = modelSwitchSummaryLine(home);
-    if (switchLine) process.stdout.write(switchLine + "\n");
-    // 并发预算预留（可靠性打磨第 2 项第一批）：在途预留 + 严格模式。
-    const budgetLedger = new BudgetLedger(home);
-    budgetLedger.pruneExpired();
-    const strict = resolveStrictUnknownAmount(config);
-    process.stdout.write(`在途预留：$${budgetLedger.activeReservedUsd().toFixed(4)}；金额未知严格模式：${strict ? "开" : "关"}\n`);
+    if (v.switchLine) process.stdout.write(v.switchLine + "\n");
+    process.stdout.write(`在途预留：$${v.activeReservedUsd.toFixed(4)}；金额未知严格模式：${v.strict ? "开" : "关"}\n`);
   }
 }
 
@@ -155,6 +153,48 @@ export function summarizeByRow(records: LedgerRecord[], month: string): RowSpend
   return [...by.values()].sort((a, b) => (b.spentUsd ?? 0) - (a.spentUsd ?? 0) || b.totalTokens - a.totalTokens);
 }
 
+function gatherPricingMonthly(config: Record<string, unknown>, home: string): PricingMonthlyView {
+  const month = monthKeyString();
+  const ledger = new UsageLedger(home);
+  const llm = ledger.monthTotal(month);
+  const mcp = new McpCostTracker(home).monthTotalUsd(month);
+  const records = ledger.readAll();
+  const budgetLedger = new BudgetLedger(home);
+  budgetLedger.pruneExpired();
+  return {
+    spent: llm.spentUsd + mcp, mcp,
+    daily: [...ledger.dailyTotals(7).entries()].sort(([a], [b]) => a.localeCompare(b)),
+    byModel: summarizeByModel(records, month), byRow: summarizeByRow(records, month),
+    switchLine: modelSwitchSummaryLine(home),
+    activeReservedUsd: budgetLedger.activeReservedUsd(),
+    strict: resolveStrictUnknownAmount(config),
+  };
+}
+
+/** gatherPricingMonthly async 双生（118）：账本/MCP/预算走 Async 面；
+ * 119 起 modelSwitch 汇总走双生。 */
+async function gatherPricingMonthlyAsync(config: Record<string, unknown>, home: string): Promise<PricingMonthlyView> {
+  const month = monthKeyString();
+  const ledger = new UsageLedger(home);
+  const llm = await ledger.monthTotalAsync(month);
+  const mcp = await new McpCostTracker(home).monthTotalUsdAsync(month);
+  const records = await ledger.readAllAsync();
+  const budgetLedger = new BudgetLedger(home);
+  await budgetLedger.pruneExpiredAsync();
+  return {
+    spent: llm.spentUsd + mcp, mcp,
+    daily: [...(await ledger.dailyTotalsAsync(7)).entries()].sort(([a], [b]) => a.localeCompare(b)),
+    byModel: summarizeByModel(records, month), byRow: summarizeByRow(records, month),
+    switchLine: await modelSwitchSummaryLineAsync(home),
+    activeReservedUsd: await budgetLedger.activeReservedUsdAsync(),
+    strict: resolveStrictUnknownAmount(config),
+  };
+}
+
+type CostFlags = ReturnType<typeof parseFlags>;
+type CostOpts = { recalledCount?: number | undefined; home?: string };
+
+/** @deprecated 第 118 批登记：async 路径改用 handleCostAsync；同步版保留兼容。 */
 export function handleCost(argv: string[], config: Record<string, unknown>, model: string | null, opts?: { recalledCount?: number | undefined; home?: string }): number {
   const flags = parseFlags(argv);
   if (flags.show || (!flags.estimate && !flags.show)) {
@@ -192,6 +232,11 @@ export function handleCost(argv: string[], config: Record<string, unknown>, mode
     }
   }
 
+  return printEstimate(flags, config, model, opts);
+}
+
+/** estimate 尾段核（118 抽出，sync/async 共用）：纯计算+打印，文案逐字不变。 */
+function printEstimate(flags: CostFlags, config: Record<string, unknown>, model: string | null, opts?: CostOpts): number {
   const task = flags.estimate ?? "";
   if (!task.trim()) {
     process.stderr.write("用法：nyra cost --estimate \"<任务>\"; nyra cost --show\n");
@@ -235,6 +280,40 @@ export function handleCost(argv: string[], config: Record<string, unknown>, mode
   }
   process.stdout.write("\n" + t("cost.suggest", { usd: est.pessimisticUsd.toFixed(2) }) + "\n");
   return 0;
+}
+
+/** handleCost async 双生（118）：--show/--json 账本面走 Async 双生，
+ * estimate 尾段共用核；文案/退出码/JSON 契约逐字一致。 */
+export async function handleCostAsync(argv: string[], config: Record<string, unknown>, model: string | null, opts?: CostOpts): Promise<number> {
+  const flags = parseFlags(argv);
+  if (flags.show || (!flags.estimate && !flags.show)) {
+    if (flags.json) {
+      let monthly = null;
+      let budget = null;
+      if (opts?.home) {
+        const home = opts.home;
+        const month = monthKeyString();
+        const ledger = new UsageLedger(home);
+        const llm = await ledger.monthTotalAsync(month);
+        const mcp = await new McpCostTracker(home).monthTotalUsdAsync(month);
+        const daily = [...(await ledger.dailyTotalsAsync(7)).entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, d]) => ({
+          date, prompt_tokens: d.prompt, completion_tokens: d.completion, total_tokens: d.total,
+          calls: d.calls, spent_usd: d.spent, incomplete: d.incomplete,
+        }));
+        const records = await ledger.readAllAsync();
+        monthly = { spentUsd: llm.spentUsd + mcp, mcpUsd: mcp, month, resetAt: nextMonthlyResetDate(), modelSwitches: await summarizeModelSwitchesAsync(home, month), daily, byModel: summarizeByModel(records, month), byRow: summarizeByRow(records, month) };
+        const budgetLedger = new BudgetLedger(home);
+        await budgetLedger.pruneExpiredAsync();
+        budget = { activeReservedUsd: await budgetLedger.activeReservedUsdAsync(), strictUnknownAmount: resolveStrictUnknownAmount(config) };
+      }
+      process.stdout.write(JSON.stringify(buildCostJson({ model: flags.model ?? model, config, budget, monthly })) + "\n");
+      if (!flags.estimate) return 0;
+    } else {
+      printPricingTable(config, opts?.home, opts?.home ? await gatherPricingMonthlyAsync(config, opts.home) : undefined);
+      if (!flags.estimate) return 0;
+    }
+  }
+  return printEstimate(flags, config, model, opts);
 }
 
 /** 供 doctor/自检复用：把一次已结束运行的成本摘要成一行。 */

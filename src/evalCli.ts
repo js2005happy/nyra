@@ -40,19 +40,20 @@ import {
 import { RECORDED_TASKS } from "./eval/recordedTasks.ts";
 import {
   loadUnknownLedger,
-  recordEvalReplayEvent,
+  recordEvalReplayEventAsync,
   renderRecordedReplayReport,
   runRecordedReplay,
   saveUnknownLedger,
   unknownLedgerPath,
 } from "./eval/recordedReplay.ts";
 import { checkFewshotCoverage, FEWSHOT_DEMOS, renderFewshotCoverageSection } from "./eval/fewshotDemos.ts";
+import { compareEvalReports, recordEvalPipelineEntry } from "./reproducibility.ts";
 import { renderMemoryEvalSection, runMemoryEvalInTempHome } from "./eval/memoryEval.ts";
 import {
   appendShadowEntries,
   clearShadowLedger,
   listShadowEntries,
-  recordShadowEvent,
+  recordShadowEventAsync,
   renderShadowReport,
   runShadowRun,
 } from "./eval/shadowRun.ts";
@@ -60,7 +61,7 @@ import {
 export class EvalCliError extends Error {}
 
 const USAGE =
-  "用法：nyra eval <scenarios|scorecard <报告.json>|benchmarks|import <文件> [--name <名>]|benchmark <名>|remove <名> --yes|probes|probe <名>|manifest <报告.json> [--out <文件>]|scripted [--task <id>]|replay [--task <id>] [--out <报告.json>] [--no-memory] [--json]|shadow <run [--task <id>] [--out <报告.json>] [--json]|list [--task <id>] [--limit <N>] [--json]|clear --yes>|pareto <报告.json>|changelog <报告.json> [--changelog <路径>]> [--json]（详见 docs/eval.md）";
+  "用法：nyra eval <scenarios|scorecard <报告.json>|benchmarks|import <文件> [--name <名>]|benchmark <名>|remove <名> --yes|probes|probe <名>|manifest <报告.json> [--out <文件>]|compare <基线.json> <候选.json> [--record]|scripted [--task <id>]|replay [--task <id>] [--out <报告.json>] [--no-memory] [--json]|shadow <run [--task <id>] [--out <报告.json>] [--json]|list [--task <id>] [--limit <N>] [--json]|clear --yes>|pareto <报告.json>|changelog <报告.json> [--changelog <路径>]> [--json]（详见 docs/eval.md）";
 
 function getFlag(args: string[], name: string): string | null {
   const i = args.indexOf(name);
@@ -212,6 +213,30 @@ export async function handleEval(args: string[], home: string, workdir: string):
     console.log(JSON.stringify(manifest, null, 2));
     return 0;
   }
+  if (sub === "compare") {
+    // 第 134 批：两份报告逐题回归对比；--record 记流水线账本。
+    // verdict fail/incomparable 退出码 1（CI 可直接当门禁）。
+    const paths = rest.filter((a) => !a.startsWith("--"));
+    if (paths.length !== 2) {
+      throw new EvalCliError("用法：nyra eval compare <基线.json> <候选.json> [--record] [--json]");
+    }
+    const baseline = loadEvalReportForBench(paths[0]!);
+    const candidate = loadEvalReportForBench(paths[1]!);
+    const cmp = compareEvalReports(baseline, candidate);
+    if (rest.includes("--record")) recordEvalPipelineEntry(home, candidate, { comparison: cmp });
+    if (json) {
+      console.log(JSON.stringify(cmp, null, 2));
+    } else if (!cmp.comparable) {
+      console.log(`不可比：${cmp.incomparableReasons.join("；")}`);
+    } else {
+      console.log(
+        `对比 ${cmp.baselineId} → ${cmp.candidateId}：回归 ${cmp.regressions.length}、改进 ${cmp.improvements.length}、不变 ${cmp.unchanged}，判定 ${cmp.verdict}`,
+      );
+      for (const r of cmp.regressions) console.log(`  回归 ${r.taskId}：${r.from} → ${r.to}`);
+      for (const r of cmp.improvements) console.log(`  改进 ${r.taskId}：${r.from} → ${r.to}`);
+    }
+    return cmp.verdict === "pass" ? 0 : 1;
+  }
   if (sub === "pareto") {
     // 成本－质量表：未跑完的报告也能看（只看已跑的部分），不走
     // loadEvalReportForBench 的“须跑完”校验。
@@ -316,14 +341,14 @@ export async function handleEval(args: string[], home: string, workdir: string):
       const memoryEval = await runMemoryEvalInTempHome();
       memoryEvalText = renderMemoryEvalSection(memoryEval);
       memoryEvalJson = memoryEval;
-      recordEvalReplayEvent(home, "eval_memory_measured", {
+      await recordEvalReplayEventAsync(home, "eval_memory_measured", {
         queries: memoryEval.queries.length,
         recall_a: memoryEval.summary.pathA.meanRecall.toFixed(2),
         recall_b: memoryEval.summary.pathB.meanRecall.toFixed(2),
       });
     }
     const fewshotText = renderFewshotCoverageSection(coverage);
-    recordEvalReplayEvent(home, "eval_recorded_replayed", {
+    await recordEvalReplayEventAsync(home, "eval_recorded_replayed", {
       suite: report.suite,
       passed: report.summary.passed,
       failed: report.summary.failed,
@@ -333,10 +358,10 @@ export async function handleEval(args: string[], home: string, workdir: string):
     for (const r of report.results) {
       if (r.tier1 === "contradicted") {
         const bad = r.tier1Standards.filter((s) => !s.passed).map((s) => s.id).join(",");
-        recordEvalReplayEvent(home, "eval_tier1_contradicted", { task_id: r.taskId, standard: bad });
+        await recordEvalReplayEventAsync(home, "eval_tier1_contradicted", { task_id: r.taskId, standard: bad });
       }
       if (r.escalate) {
-        recordEvalReplayEvent(home, "eval_unknown_escalated", {
+        await recordEvalReplayEventAsync(home, "eval_unknown_escalated", {
           task_id: r.taskId,
           consecutive: 3,
         });
@@ -390,7 +415,7 @@ export async function handleEval(args: string[], home: string, workdir: string):
         throw new EvalCliError("用法：nyra eval shadow clear --yes（清空影子账本，不可恢复）");
       }
       const count = clearShadowLedger(home);
-      recordShadowEvent(home, "shadow_ledger_cleared", { count });
+      await recordShadowEventAsync(home, "shadow_ledger_cleared", { count });
       console.log(`影子账本已清空（清掉 ${count} 条）`);
       return 0;
     }
@@ -436,7 +461,7 @@ export async function handleEval(args: string[], home: string, workdir: string):
         });
         // 账本写进真正的 home（执行用的是临时 home，与回放的 unknown 账本同款分法）。
         appendShadowEntries(home, entries);
-        recordShadowEvent(home, "shadow_run_finished", {
+        await recordShadowEventAsync(home, "shadow_run_finished", {
           task_id: report.taskId,
           executed: report.executed,
           shadowed: report.shadowed,

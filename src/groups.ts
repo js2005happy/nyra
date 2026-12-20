@@ -66,6 +66,7 @@ import { limitFromEnv } from "./resourceLimits.ts";
 import { runWithTimeoutCancel } from "./cancel.ts";
 import {
   loadConfig,
+  loadConfigAsync,
   resolveProvider,
   validateMode,
 } from "./config.ts";
@@ -94,16 +95,9 @@ import { formatModelSwitchNotice, recordModelSwitch, switchTimeShort } from "./m
 import { decryptEntry, encryptEntry, Vault } from "./vault.ts";
 import type { SandboxMode } from "./sandbox.ts";
 import { RunStore } from "./runs.ts";
-import {
-  chainDeciders,
-  createJevDecider,
-  jevRouterConfig,
-  routeMessage,
-  type ChainedDecider,
-  type JevDecider,
-  type JevMember,
-} from "./jevRouter.ts";
-import { createLocalRouterDecider, localRouterConfig } from "./localRouter.ts";
+// jevRouter/localRouter 只在 maybeRouteJev（async、低频且默认关）里
+// 动态 import 首用才载，不进 gateway 静态图（第 98 批静态图预算收尾）。
+import type { ChainedDecider, JevDecider, JevMember } from "./jevRouter.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 
 /**
@@ -621,7 +615,7 @@ export interface GroupStoreOptions {
    * 群聊机器人跑 shell 走同一后端解析口径；显式后端不可用时 fail-closed
    * （toolShell 拒绝执行、不静默裸奔）。未设置时保持旧行为（不解析、不提示）。
    */
-  sandbox?: { backend?: string | null; mode?: SandboxMode; allowNet?: boolean } | null;
+  sandbox?: { backend?: string | null; mode?: SandboxMode; allowNet?: boolean; policy?: unknown } | null;
   /**
    * M2：Jev 路由 decider 注入缝（测试用；生产走配置）。undefined = 跟配置
    * （jev_router_enabled 开了才分流）；null = 强制关（配置开了也不分流）；
@@ -647,7 +641,7 @@ export class GroupStore {
   readonly providerFactory: ProviderFactory | null;
   readonly botTimeoutSeconds: number;
   readonly botRunner: BotRunner | null;
-  readonly sandbox: { backend?: string | null; mode?: SandboxMode; allowNet?: boolean } | null;
+  readonly sandbox: { backend?: string | null; mode?: SandboxMode; allowNet?: boolean; policy?: unknown } | null;
   readonly jevDecider: JevDecider | null | undefined;
   private sendQueue = new Map<string, Promise<void>>();
   /** 第 55 批：每房间串行队列深度（在跑+排队），超限明示拒绝不堆积。 */
@@ -1504,9 +1498,11 @@ export class GroupStore {
     recordModelSwitch(this.home, record, { agent: bot.id });
   }
 
-  /** keyRotatingProvider 同步/async 共用的前半：配置解析与 CLI provider 拒绝（顺序不变）。 */
-  private keyRotatingHead(bot: Bot): { config: ReturnType<typeof loadConfig>; base: ReturnType<typeof resolveProvider> } {
-    const config = loadConfig(this.home);
+  /**
+   * keyRotatingProvider 同步/async 共用的前半：配置解析与 CLI
+   * provider 拒绝（顺序不变）。第 101 批：config 由调用方给——
+   */
+  private keyRotatingHead(bot: Bot, config: ReturnType<typeof loadConfig>): { config: ReturnType<typeof loadConfig>; base: ReturnType<typeof resolveProvider> } {
     const base = resolveProvider({
       home: this.home,
       config,
@@ -1575,13 +1571,16 @@ export class GroupStore {
    * @deprecated 第 86 批登记：async 路径改用 keyRotatingProviderAsync。
    */
   keyRotatingProvider(bot: Bot): ProviderLike {
-    const { config, base } = this.keyRotatingHead(bot);
+    const { config, base } = this.keyRotatingHead(bot, loadConfig(this.home));
     return this.buildKeyRotatingProvider(bot, config, base, this.resolveBotKeys(bot));
   }
 
-  /** keyRotatingProvider 的 async 等价（第 86 批）：Key 解密走 async 链，组装共用。 */
+  /**
+   * keyRotatingProvider 的 async 等价（第 86 批）：Key 解密走
+   * async 链，组装共用。第 101 批：config 改 loadConfigAsync
+   */
   async keyRotatingProviderAsync(bot: Bot): Promise<ProviderLike> {
-    const { config, base } = this.keyRotatingHead(bot);
+    const { config, base } = this.keyRotatingHead(bot, await loadConfigAsync(this.home));
     return this.buildKeyRotatingProvider(bot, config, base, await this.resolveBotKeysAsync(bot));
   }
 
@@ -1645,7 +1644,8 @@ export class GroupStore {
       } else if ((bot.api_keys_enc?.length ?? 0) > 0) {
         throw new GroupError("该机器人的 API Key 无法解密：密码箱未解锁（请设 NYRA_VAULT_PASSWORD）或密钥已更换，请重新配置 Key");
       } else {
-        const config = loadConfig(this.home);
+        // 第 101 批：async 面 config 改 loadConfigAsync 现读。
+        const config = await loadConfigAsync(this.home);
         const primary = resolveProvider({
           home: this.home,
           config,
@@ -1684,7 +1684,7 @@ export class GroupStore {
     } catch {
       previous = [];
     }
-    const agent = new Agent(provider, {
+    const agent = await Agent.createAsync(provider, {
       workdir: ctx.workdir,
       mode: bot.mode,
       maxTurns: MAX_BOT_TURNS,
@@ -1874,6 +1874,8 @@ export class GroupStore {
   ): Promise<Bot | null> {
     let decider: JevDecider | null = null;
     if (this.jevDecider === null) return null;
+    const { chainDeciders, createJevDecider, jevRouterConfig, routeMessage } =
+      await import("./jevRouter.ts");
     const cfg = jevRouterConfig(this.home);
     if (this.jevDecider !== undefined) {
       decider = this.jevDecider;
@@ -1885,6 +1887,7 @@ export class GroupStore {
       // 判不出才回落全员回答。本地阈值取两边更严的那个——本地判
       // 出但过不了 Jev 阈值的结论不该直接进 routeMessage，而该
       // 给模型一次机会。测试注入的 decider（jevDecider 已定）不链。
+      const { createLocalRouterDecider, localRouterConfig } = await import("./localRouter.ts");
       const localCfg = localRouterConfig(this.home);
       if (localCfg.enabled) {
         decider = chainDeciders(

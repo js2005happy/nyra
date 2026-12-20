@@ -26,6 +26,7 @@ import { isKnownChecker, runCheckerAsync, type CheckerInput, type CheckerResult 
 import { buildVerifierRunner } from "./verifier.ts";
 import type { ReviewerLike } from "./reviewer.ts";
 import { withGateSlot } from "./agentGate.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class ContractError extends Error {
   constructor(message: string) {
@@ -133,18 +134,19 @@ function atomicWriteJson(path: string, data: unknown): void {
 /** 读契约账本；不存在返回空库；损坏先备份再抛错（不静默重建）。 */
 export function loadContractStore(home: string): ContractStore {
   const path = contractStorePath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, contracts: [] };
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new ContractError(`契约账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as ContractStore).contracts)) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new ContractError(`契约账本格式无效，已备份到 ${backup}`);
   }
   return raw as ContractStore;
@@ -602,10 +604,12 @@ function parseDeliverableFlag(raw: string): ContractDeliverable {
   return { id: raw.slice(0, i).trim(), description: raw.slice(i + 1).trim(), attributes: [] };
 }
 
-function trajectoryFromRun(home: string, runId: string): string[] {
+// 第 100 批：唯一调用方是 async handleContract，改 async-only
+// （readEventsAsync），失败回空口径不变。
+async function trajectoryFromRunAsync(home: string, runId: string): Promise<string[]> {
   try {
     const store = new RunStore(join(home, "runs"));
-    return store.readEvents(runId)
+    return (await store.readEventsAsync(runId))
       .filter((e) => e["type"] === "tool_start" && typeof (e as Record<string, unknown>)["name"] === "string")
       .map((e) => (e as Record<string, unknown>)["name"] as string);
   } catch {
@@ -736,7 +740,7 @@ export async function handleContract(argv: string[], home: string): Promise<numb
           changedFiles = state.changed_files ?? [];
           const hashes = state.file_hashes ?? {};
           diffStat = Object.entries(hashes).map(([f, h]) => `${f} (${String(h).slice(0, 8)})`).join("\n") || null;
-          trajectory = trajectoryFromRun(resolvedHome, runId);
+          trajectory = await trajectoryFromRunAsync(resolvedHome, runId);
           const summary = state["usage_summary"] as Record<string, unknown> | null | undefined;
           spentUsd = typeof summary?.["spent_usd"] === "number" ? (summary["spent_usd"] as number) : null;
         } catch {
