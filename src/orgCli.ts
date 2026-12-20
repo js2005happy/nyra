@@ -9,12 +9,12 @@ import {
   OrgError,
   addMember,
   canOrg,
-  createOrg,
+  createOrgAsync,
   currentActorId,
   deleteOrg,
-  getOrg,
+  getOrgAsync,
   getOrgRole,
-  listOrgs,
+  listOrgsAsync,
   removeMember,
   resolveAccountRef,
   setMemberRole,
@@ -53,7 +53,7 @@ export async function handleOrg(argv: string[], home: string): Promise<number> {
   const actor = async (): Promise<string> => currentActorId(home);
   try {
     if (!cmd || cmd === "list") {
-      const orgs = listOrgs(home);
+      const orgs = await listOrgsAsync(home);
       if (!orgs.length) {
         process.stdout.write("还没有组织：先跑 nyra org create <组织名> 建一个。\n");
         return 0;
@@ -70,7 +70,7 @@ export async function handleOrg(argv: string[], home: string): Promise<number> {
         return 2;
       }
       const by = await actor();
-      const org = createOrg(home, name, { description: flagValue("--desc"), by });
+      const org = await createOrgAsync(home, name, { description: flagValue("--desc"), by });
       process.stdout.write(`组织 ${org.name} 已建（id：${org.id}）\n`);
       if (by === ORG_OWNER_IDENTITY) {
         process.stdout.write("你是机主：组织的超级管理员，不占成员位。\n");
@@ -86,7 +86,7 @@ export async function handleOrg(argv: string[], home: string): Promise<number> {
         process.stderr.write("用法：nyra org show <组织>\n");
         return 2;
       }
-      const org = getOrg(home, ref);
+      const org = await getOrgAsync(home, ref);
       const directory = new AccountStore(home);
       process.stdout.write(`${org.name}（${org.id}）${org.description ? ` — ${org.description}` : ""}\n`);
       process.stdout.write(`建于：${org.created_at}（${org.created_by}）\n`);
@@ -164,7 +164,7 @@ export async function handleOrg(argv: string[], home: string): Promise<number> {
         return 2;
       }
       const by = await actor();
-      const org = getOrg(home, ref);
+      const org = await getOrgAsync(home, ref);
       await deleteOrg(home, ref, { by });
       process.stdout.write(`组织 ${org.name} 已删（成员随组织一起删；历史审计不删）\n`);
       return 0;
@@ -186,7 +186,7 @@ export async function handleOrg(argv: string[], home: string): Promise<number> {
         return 0;
       }
       const account = await resolveAccountRef(home, accountRef);
-      const org = getOrg(home, ref);
+      const org = await getOrgAsync(home, ref);
       if (account.role === "owner") {
         process.stdout.write(`${account.email}：机主（超级管理员），${action} 允许\n`);
         return 0;

@@ -140,8 +140,9 @@ merged: MergedDeliverable | null;
 export interface ParallelDelegateOptions {
 maxConcurrency?: number | undefined;
 timeoutMs?: number | undefined;
-/** H-6：每线程结束时回调（per-group 回填用；回调里抛错不影响线程结果）。 */
-onThreadDone?: ((result: ParallelThreadResult) => void) | undefined;
+/** H-6：每线程结束时回调（per-group 回填用；回调里抛错不影响线程结果）。
+ * 第 100 批：回调可 async（回填收件箱走 appendInboxAsync），这里 await。 */
+onThreadDone?: ((result: ParallelThreadResult) => void | Promise<void>) | undefined;
 /**
  * 整批取消信号（可靠性打磨第 1 项第一批）：abort 时所有在跑线程收到
  * 取消信号（模型请求 abort、子进程 kill），排队的线程直接标 cancelled
@@ -280,13 +281,13 @@ evidence: emptyEvidence(),
 schemaValid: null,
 stopConfirmed: true,
 };
-const finish = (
+const finish = async (
 status: ParallelThreadStatus,
 summary: string | null,
 error: string | null,
 stopConfirmed: boolean,
 outcome?: ParallelThreadOutcome,
-): void => {
+): Promise<void> => {
 const evidence = emptyEvidence();
 if (outcome) {
 evidence.changedFiles = outcome.changedFiles?? [];
@@ -307,14 +308,15 @@ schemaValid: outcome?.schemaValid?? null,
 stopConfirmed,
 };
 // H-6：per-group 回填钩子——回调里抛错不影响线程结果。
+// 第 100 批：await async 回调（回填落盘完成才算线程收尾）。
 if (opts.onThreadDone) {
-try { opts.onThreadDone(results[index]); } catch { /* ignore */ }
+try { await opts.onThreadDone(results[index]); } catch { /* ignore */ }
 }
 };
 // 可靠性打磨第 1 项第一批：整批已取消时排队的线程不再启动，直接标
 // cancelled（不调 runner）；已启动的线程走下面的取消流程。
 if (opts.signal?.aborted) {
-finish("cancelled", null, "整批已取消：取消信号已发出，线程未启动", true);
+await finish("cancelled", null, "整批已取消：取消信号已发出，线程未启动", true);
 return;
 }
 // 可靠性打磨第 2 项第一批：线程级预算预留——预留失败的线程直接标
@@ -324,11 +326,11 @@ let verdict: ThreadReserveVerdict;
 try {
 verdict = await opts.reserveThread(spec, index);
 } catch (err: unknown) {
-finish("rejected", null, `预算预留检查失败：${err instanceof Error ? err.message : String(err)}`, true);
+await finish("rejected", null, `预算预留检查失败：${err instanceof Error ? err.message : String(err)}`, true);
 return;
 }
 if (!verdict.ok) {
-finish("rejected", null, verdict.reason, true);
+await finish("rejected", null, verdict.reason, true);
 return;
 }
 }
@@ -337,18 +339,18 @@ const runner = runOne(spec, index, threadSignal);
 const ran = await runThreadWithCancel(runner, opts.signal ?? null, threadCancel, timeoutMs, cancelGraceMs);
 if (ran.outcome) {
 const outcome = ran.outcome;
-if (outcome.ok) finish("ok", outcome.summary, null, true, outcome);
-else finish("failed", null, outcome.error || "子任务失败（未给原因）", true, outcome);
+if (outcome.ok) await finish("ok", outcome.summary, null, true, outcome);
+else await finish("failed", null, outcome.error || "子任务失败（未给原因）", true, outcome);
 } else if (ran.status === "timeout" || ran.status === "cancelled") {
-finish(ran.status, null, ran.error ?? null, ran.stopConfirmed);
+await finish(ran.status, null, ran.error ?? null, ran.stopConfirmed);
 } else {
-finish("failed", null, ran.error ?? "未知错误", true);
+await finish("failed", null, ran.error ?? "未知错误", true);
 }
 } catch (err: unknown) {
 if (isCancelError(err)) {
-finish("cancelled", null, (err as Error).message, true);
+await finish("cancelled", null, (err as Error).message, true);
 } else {
-finish("failed", null, err instanceof Error? err.message: String(err), true);
+await finish("failed", null, err instanceof Error? err.message: String(err), true);
 }
 }
 }

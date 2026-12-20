@@ -11,7 +11,7 @@ import {
   OrgError,
   canOrg,
   currentActorId,
-  getOrg,
+  getOrgAsync,
   resolveAccountRef,
 } from "./orgs.ts";
 import {
@@ -39,7 +39,7 @@ import {
   submitLearning,
   unshareBot,
 } from "./orgSharing.ts";
-import { addTask } from "./tasks.ts";
+import { addTaskAsync } from "./tasks.ts";
 
 const SHARING_USAGE = "用法（第二批：共享 Bot / 租户隔离 / 组织内私有目录）：\n"
   + " nyra org share <组织> <bot-id> [--name <名>] [--to <邮箱,...>|all] [--desc <描述>]   发布 Bot 进组织共享（默认全组织成员可见，只读）\n"
@@ -340,12 +340,12 @@ export async function handleOrgSharing(argv: string[], home: string): Promise<nu
       const mode = flagValue("--mode") ?? "auto";
       if (mode !== "readonly" && mode !== "auto") return usageErr("mode 只认 readonly / auto");
       const by = await actor();
-      const org = getOrg(home, ref);
+      const org = await getOrgAsync(home, ref);
       if (!(await canOrg(home, org.id, by, "write"))) {
         process.stderr.write(`错误：${by} 没有 ${org.name} 的写权限。\n`);
         return 1;
       }
-      const state = addTask(text, { orgId: org.id, mode, home });
+      const state = await addTaskAsync(text, { orgId: org.id, mode, home });
       process.stdout.write(`组织任务已进队列（${state.run_id}，归属 ${org.name}）。\n`);
       return 0;
     }
@@ -367,7 +367,7 @@ export async function handleOrgSharing(argv: string[], home: string): Promise<nu
     if (cmd === "isolation") {
       const ref = argv[1];
       if (!ref) return usageErr("用法：nyra org isolation <组织>");
-      const org = getOrg(home, ref);
+      const org = await getOrgAsync(home, ref);
       const iso = effectiveOrgIsolation(org);
       process.stdout.write(`组织 ${org.name} 的隔离状态：\n`);
       process.stdout.write(` 数据隔离：${iso.data ? "开（硬边界，不可关闭）" : "关"}\n`);

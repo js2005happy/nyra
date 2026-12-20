@@ -44,13 +44,15 @@ import { fileURLToPath } from "node:url";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { parseRule } from "./permissionRules.ts";
-import { parseSkillFile } from "./skills.ts";
-import { appendInbox } from "./tasks.ts";
+import { parseSkillFile, parseSkillFileAsync } from "./skills.ts";
+import { appendInbox, appendInboxAsync } from "./tasks.ts";
 import { askApproval } from "./approvalUi.ts";
 import {
-  defaultSoul, loadSoulAsync, saveSoul, soulExistsAsync, newTenetId, validateSoulAgentId,
+  defaultSoul, loadSoulAsync, saveSoul, saveSoulAsync, soulExistsAsync, newTenetId, validateSoulAgentId,
   type SoulFile, type SoulTenet,
 } from "./soul.ts";
+import { access as accessAsync, chmod as chmodAsync, copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync, rm as rmAsync } from "node:fs/promises";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const ONBOARDING_FILE = "onboarding.json";
 export const ONBOARDING_TEMPLATES_DIRNAME = "onboarding-templates";
@@ -312,30 +314,34 @@ export function onboardingFilePath(home: string): string {
   return join(resolveNyraHome(home), ONBOARDING_FILE);
 }
 
+/** @deprecated 第 123 批登记：async 路径改用 onboardingExistsAsync；同步版保留兼容。 */
 export function onboardingExists(home: string): boolean {
   return existsSync(onboardingFilePath(home));
 }
 
 /** 读入职账本：没有返回 null；损坏先备份再抛错（不静默重建）。 */
+/** @deprecated 第 123 批登记：async 路径改用 loadOnboardingAsync；同步版保留兼容。 */
 export function loadOnboarding(home: string): OnboardingRecord | null {
   const path = onboardingFilePath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new OnboardingError(`入职账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isPlainObject(parsed) || parsed["version"] !== 1 || typeof parsed["agent"] !== "string") {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new OnboardingError(`入职账本格式不对，已备份到 ${basename(backup)}`);
   }
   return parsed as unknown as OnboardingRecord;
 }
 
+/** @deprecated 第 123 批登记：async 路径改用 saveOnboardingAsync；同步版保留兼容。 */
 export function saveOnboarding(home: string, record: OnboardingRecord): void {
   writeJsonAtomic(home, ONBOARDING_FILE, JSON.stringify(record, null, 2) + "\n");
 }
@@ -357,6 +363,7 @@ function recordOnboardingEvent(home: string, type: string, fields: Record<string
  * 随仓内置技能的来源目录：测试注入优先，其次模块旁边的 skills/（源码跑法），
  * 再其次工作目录下的 skills/（从仓库 checkout 里跑）。找不到返回 null。
  */
+/** @deprecated 第 123 批登记：async 路径改用 bundledSkillsDirAsync；同步版保留兼容。 */
 export function bundledSkillsDir(opts?: { workdir?: string; skillsSrcDir?: string }): string | null {
   const candidates: string[] = [];
   if (opts?.skillsSrcDir) candidates.push(opts.skillsSrcDir);
@@ -383,6 +390,7 @@ export interface SkillInstallResult {
  * 按角色预装技能包：把随仓 skills/ 里的技能文件拷进 ~/.nyra/skills/。
  * 已在那里的不覆盖（不顶替用户改过的版本）；源目录缺文件时整体拒绝。
  */
+/** @deprecated 第 123 批登记：async 路径改用 installRoleSkillsAsync；同步版保留兼容。 */
 export function installRoleSkills(
   home: string,
   skillNames: string[],
@@ -431,6 +439,7 @@ export function installRoleSkills(
 }
 
 /** 预检技能包：每个技能在源目录里有文件且解析出的 name 对得上；返回缺的技能名。 */
+/** @deprecated 第 123 批登记：async 路径改用 checkSkillsAvailableAsync；同步版保留兼容。 */
 export function checkSkillsAvailable(
   skillNames: string[],
   opts?: { workdir?: string; skillsSrcDir?: string },
@@ -458,6 +467,7 @@ export function checkSkillsAvailable(
  * （缺口 28 格式）+ 装技能包 + 记账本 + 记事件。调用前须已过确认门（本函数不问人）。
  * Soul 已存在且没 --force 时由调用方拦住。
  */
+/** @deprecated 第 123 批登记：async 路径改用 applyInitPlanAsync；同步版保留兼容。 */
 export function applyInitPlan(
   home: string,
   plan: InitPlan,
@@ -500,15 +510,20 @@ export function applyInitPlan(
   return { installed, skipped };
 }
 
-/**
- * 就绪简报：正文进终端 + 机主收件箱（inbox.jsonl 是 agent→机主的既有通道），
- * 全文存进账本的 last_briefing，事件只记元数据。发过就不再主动发（nyra wake 可重发）。
- */
-export function deliverReadyBriefing(home: string, plan: Pick<InitPlan, "name" | "roleName" | "goal" | "skills" | "tenets" | "permissions_note">): { text: string; runId: string } {
+type ReadyBriefingPlan = Pick<InitPlan, "name" | "roleName" | "goal" | "skills" | "tenets" | "permissions_note">;
+
+/** 就绪简报准备核（第 100 批抽出，sync/async 共用）。 */
+function prepareReadyBriefing(home: string, plan: ReadyBriefingPlan): { text: string; runId: string; record: OnboardingRecord | null; summary: string } {
   const text = formatReadyBriefing(plan);
   const record = loadOnboarding(home);
   const runId = `onboarding-${record?.agent ?? "default"}`;
-  appendInbox(runId, "ready", `就绪简报：我是 ${plan.name}（${plan.roleName}），已就绪。本次入职花了 0 token。`, home);
+  const summary = `就绪简报：我是 ${plan.name}（${plan.roleName}），已就绪。本次入职花了 0 token。`;
+  return { text, runId, record, summary };
+}
+
+/** 就绪简报收尾核（第 100 批抽出，sync/async 共用）：收件箱落盘后调。 */
+function finishReadyBriefing(home: string, prepared: ReturnType<typeof prepareReadyBriefing>): { text: string; runId: string } {
+  const { text, runId, record } = prepared;
   if (record) {
     record.briefing_pending = false;
     record.briefing_delivered_at = nowIso();
@@ -516,6 +531,28 @@ export function deliverReadyBriefing(home: string, plan: Pick<InitPlan, "name" |
     saveOnboarding(home, record);
   }
   recordOnboardingEvent(home, "onboarding_ready_briefing", { agent: record?.agent ?? "default", channel: "terminal+inbox" });
+  return { text, runId };
+}
+
+/**
+ * 就绪简报：正文进终端 + 机主收件箱（inbox.jsonl 是 agent→机主的既有通道），
+ * 全文存进账本的 last_briefing，事件只记元数据。发过就不再主动发（nyra wake 可重发）。
+ * @deprecated 第 100 批登记：async 路径改用 deliverReadyBriefingAsync；同步版保留兼容。
+ */
+export function deliverReadyBriefing(home: string, plan: ReadyBriefingPlan): { text: string; runId: string } {
+  const prepared = prepareReadyBriefing(home, plan);
+  appendInbox(prepared.runId, "ready", prepared.summary, home);
+  return finishReadyBriefing(home, prepared);
+}
+
+/** deliverReadyBriefing 的 async 等价（第 100 批）：收件箱走 appendInboxAsync，顺序一致。 */
+export async function deliverReadyBriefingAsync(home: string, plan: ReadyBriefingPlan): Promise<{ text: string; runId: string }> {
+  const text = formatReadyBriefing(plan);
+  const record = await loadOnboardingAsync(home);
+  const runId = `onboarding-${record?.agent ?? "default"}`;
+  await appendInboxAsync(runId, "ready", `就绪简报：我是 ${plan.name}（${plan.roleName}），已就绪。本次入职花了 0 token。`, home);
+  if (record) { record.briefing_pending = false; record.briefing_delivered_at = nowIso(); record.last_briefing = text; await saveOnboardingAsync(home, record); }
+  await recordOnboardingEventAsync(home, "onboarding_ready_briefing", { agent: record?.agent ?? "default", channel: "terminal+inbox" });
   return { text, runId };
 }
 
@@ -581,6 +618,7 @@ export function customTemplatesDir(home: string): string {
 }
 
 /** 列出本地已存的自定义模板包（读不出的文件跳过，不拦列表）。 */
+/** @deprecated 第 123 批登记：async 路径改用 listCustomTemplatesAsync；同步版保留兼容。 */
 export function listCustomTemplates(home: string): { id: string; name: string }[] {
   const dir = customTemplatesDir(home);
   if (!existsSync(dir)) return [];
@@ -600,6 +638,7 @@ export function listCustomTemplates(home: string): { id: string; name: string }[
 }
 
 /** 读一个自定义模板包：不存在或形状不对返回 null（调用方给明确报错）。 */
+/** @deprecated 第 123 批登记：async 路径改用 loadCustomTemplateAsync；同步版保留兼容。 */
 export function loadCustomTemplate(home: string, id: string): RoleTemplate | null {
   const path = join(customTemplatesDir(home), `${id}.json`);
   if (!existsSync(path)) return null;
@@ -614,6 +653,7 @@ export function loadCustomTemplate(home: string, id: string): RoleTemplate | nul
 }
 
 /** 存一个自定义模板包（0600；已存在且没 --force 时拒绝覆盖）。 */
+/** @deprecated 第 123 批登记：async 路径改用 saveCustomTemplateAsync；同步版保留兼容。 */
 export function saveCustomTemplate(home: string, pack: RoleTemplate, opts?: { force?: boolean }): void {
   const dir = customTemplatesDir(home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -638,6 +678,7 @@ export function saveCustomTemplate(home: string, pack: RoleTemplate, opts?: { fo
 }
 
 /** 导出模板包到文件（内置或自定义；已存在且没 --force 时拒绝覆盖）。 */
+/** @deprecated 第 123 批登记：async 路径改用 exportRoleTemplateAsync；同步版保留兼容。 */
 export function exportRoleTemplate(home: string, id: string, outPath: string, opts?: { force?: boolean }): string {
   const template = findRoleTemplate(id) ?? loadCustomTemplate(home, id);
   if (!template) throw new OnboardingError(`没有这个角色模板：${id}（nyra templates list 看看有哪些）`);
@@ -661,6 +702,158 @@ export function exportRoleTemplate(home: string, id: string, outPath: string, op
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
   }
+  return target;
+}
+
+
+// ---- 第 123 批 async 双生（与同步版同口径：文案/0600/损坏指纹备份逐字） ----
+async function ensureHomeDirAsync(home: string): Promise<string> {
+  const dir = resolveNyraHome(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") { try { await chmodAsync(dir, 0o700); } catch { /* ignore */ } }
+  return dir;
+}
+async function writeJsonAtomicAsync(home: string, filename: string, data: string): Promise<void> {
+  const dir = await ensureHomeDirAsync(home);
+  const path = join(dir, filename);
+  const tmp = join(dir, `.${filename}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try { await fh.writeFile(data, "utf-8"); await fh.sync(); } finally { await fh.close(); }
+  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+}
+async function existsAsync(path: string): Promise<boolean> { try { await accessAsync(path); return true; } catch { return false; } }
+export async function onboardingExistsAsync(home: string): Promise<boolean> { return existsAsync(onboardingFilePath(home)); }
+export async function loadOnboardingAsync(home: string): Promise<OnboardingRecord | null> {
+  const path = onboardingFilePath(home);
+  const fp = await fileFingerprintAsync(path);
+  if (!(await existsAsync(path))) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(await readFileAsync(path, "utf-8")); }
+  catch (err: unknown) {
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
+    throw new OnboardingError(`入职账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!isPlainObject(parsed) || parsed["version"] !== 1 || typeof parsed["agent"] !== "string") {
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
+    throw new OnboardingError(`入职账本格式不对，已备份到 ${basename(backup)}`);
+  }
+  return parsed as unknown as OnboardingRecord;
+}
+export async function saveOnboardingAsync(home: string, record: OnboardingRecord): Promise<void> {
+  await writeJsonAtomicAsync(home, ONBOARDING_FILE, JSON.stringify(record, null, 2) + "\n");
+}
+async function recordOnboardingEventAsync(home: string, type: string, fields: Record<string, unknown>): Promise<string | null> {
+  try {
+    const store = new RunStore(join(resolveNyraHome(home), "runs"));
+    const state = await store.createAsync(`入职：${type}`, "onboarding", process.cwd(), "readonly", 1, "running");
+    await store.appendEventAsync(state.run_id, type, fields);
+    await store.setStatusAsync(state.run_id, "completed_unverified");
+    return state.run_id;
+  } catch { return null; }
+}
+export async function bundledSkillsDirAsync(opts?: { workdir?: string; skillsSrcDir?: string }): Promise<string | null> {
+  const candidates: string[] = [];
+  if (opts?.skillsSrcDir) candidates.push(opts.skillsSrcDir);
+  try { candidates.push(join(dirname(fileURLToPath(import.meta.url)), "..", "skills")); } catch { /* ignore */ }
+  if (opts?.workdir) candidates.push(join(opts.workdir, "skills"));
+  for (const dir of candidates) { if (await existsAsync(dir)) return dir; }
+  return null;
+}
+export async function installRoleSkillsAsync(home: string, skillNames: string[], opts?: { workdir?: string; skillsSrcDir?: string }): Promise<SkillInstallResult> {
+  const installed: string[] = []; const skipped: string[] = []; const missing: string[] = [];
+  if (!skillNames.length) return { installed, skipped, missing };
+  const srcDir = await bundledSkillsDirAsync(opts);
+  const targetDir = join(resolveNyraHome(home), ONBOARDING_SKILLS_DIRNAME);
+  for (const name of skillNames) {
+    const target = join(targetDir, `${name}.md`);
+    if (await existsAsync(target)) { skipped.push(name); continue; }
+    const src = srcDir ? join(srcDir, `${name}.md`) : null;
+    if (!src || !(await existsAsync(src))) { missing.push(name); continue; }
+    try { if ((await parseSkillFileAsync(src)).name !== name) { missing.push(name); continue; } }
+    catch { missing.push(name); continue; }
+    await mkdirAsync(targetDir, { recursive: true, mode: 0o700 });
+    await copyFileAsync(src, target);
+    try { await chmodAsync(target, 0o600); } catch { /* ignore */ }
+    installed.push(name);
+  }
+  if (missing.length) {
+    for (const name of installed) { try { await rmAsync(join(targetDir, `${name}.md`), { force: true }); } catch { /* ignore */ } }
+    return { installed: [], skipped, missing };
+  }
+  return { installed, skipped, missing };
+}
+export async function checkSkillsAvailableAsync(skillNames: string[], opts?: { workdir?: string; skillsSrcDir?: string }): Promise<string[]> {
+  if (!skillNames.length) return [];
+  const srcDir = await bundledSkillsDirAsync(opts);
+  const missing: string[] = [];
+  for (const name of skillNames) {
+    const src = srcDir ? join(srcDir, `${name}.md`) : null;
+    if (!src || !(await existsAsync(src))) { missing.push(name); continue; }
+    try { if ((await parseSkillFileAsync(src)).name !== name) missing.push(name); } catch { missing.push(name); }
+  }
+  return missing;
+}
+export async function applyInitPlanAsync(home: string, plan: InitPlan, opts?: { workdir?: string; skillsSrcDir?: string; source?: "init" | "templates" }): Promise<{ installed: string[]; skipped: string[] }> {
+  const missing = await checkSkillsAvailableAsync(plan.skills, opts);
+  if (missing.length) throw new OnboardingError(`技能包缺文件，入职未开始（什么都没写）：缺 ${missing.join("、")}`);
+  const soul = defaultSoul(plan.agent);
+  soul.identity = { name: plan.name, persona: plan.persona, goal: plan.goal };
+  const now = nowIso();
+  soul.tenets = plan.tenets.map((t): SoulTenet => ({ id: newTenetId(), kind: t.kind, text: t.text, deny: [...t.deny], source_session: null, created_at: now, enabled: true }));
+  await saveSoulAsync(home, soul);
+  const { installed, skipped } = await installRoleSkillsAsync(home, plan.skills, opts);
+  const record: OnboardingRecord = { version: 1, agent: plan.agent, completed_at: now, name: plan.name, role: plan.role, template_id: plan.template_id, skills_installed: installed, skills_skipped: skipped, briefing_pending: true, briefing_delivered_at: null, last_briefing: null, source: opts?.source ?? "init" };
+  await saveOnboardingAsync(home, record);
+  await recordOnboardingEventAsync(home, "onboarding_completed", { agent: plan.agent, role: plan.role, template: plan.template_id ?? "" });
+  return { installed, skipped };
+}
+export async function listCustomTemplatesAsync(home: string): Promise<{ id: string; name: string }[]> {
+  const dir = customTemplatesDir(home);
+  let files: string[];
+  try { files = await readdirAsync(dir); } catch { return []; }
+  const out: { id: string; name: string }[] = [];
+  for (const f of files) {
+    if (!f.endsWith(".json")) continue;
+    try {
+      const parsed = JSON.parse(await readFileAsync(join(dir, f), "utf-8")) as Record<string, unknown>;
+      if (typeof parsed["id"] === "string" && typeof parsed["name"] === "string") out.push({ id: parsed["id"], name: parsed["name"] });
+    } catch { /* 坏文件跳过 */ }
+  }
+  return out;
+}
+export async function loadCustomTemplateAsync(home: string, id: string): Promise<RoleTemplate | null> {
+  const path = join(customTemplatesDir(home), `${id}.json`);
+  if (!(await existsAsync(path))) return null;
+  try {
+    const parsed: unknown = JSON.parse(await readFileAsync(path, "utf-8"));
+    if (validateRoleTemplatePack(parsed).length) return null;
+    const { kind: _kind, version: _version, ...pack } = parsed as RoleTemplatePackFile;
+    return pack as RoleTemplate;
+  } catch { return null; }
+}
+async function writePackAtomicAsync(dir: string, filename: string, pack: RoleTemplate): Promise<void> {
+  const path = join(dir, filename);
+  const tmp = join(dir, `.${basename(filename, ".json")}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try { await fh.writeFile(JSON.stringify(packToFile(pack), null, 2) + "\n", "utf-8"); await fh.sync(); } finally { await fh.close(); }
+  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+}
+export async function saveCustomTemplateAsync(home: string, pack: RoleTemplate, opts?: { force?: boolean }): Promise<void> {
+  const dir = customTemplatesDir(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  if ((await existsAsync(join(dir, `${pack.id}.json`))) && !opts?.force) throw new OnboardingError(`自定义模板 ${pack.id} 已存在（要覆盖加 --force）`);
+  await writePackAtomicAsync(dir, `${pack.id}.json`, pack);
+}
+export async function exportRoleTemplateAsync(home: string, id: string, outPath: string, opts?: { force?: boolean }): Promise<string> {
+  const template = findRoleTemplate(id) ?? await loadCustomTemplateAsync(home, id);
+  if (!template) throw new OnboardingError(`没有这个角色模板：${id}（nyra templates list 看看有哪些）`);
+  const target = resolve(outPath);
+  if ((await existsAsync(target)) && !opts?.force) throw new OnboardingError(`文件已存在：${target}（要覆盖加 --force）`);
+  const dir = dirname(target);
+  await mkdirAsync(dir, { recursive: true });
+  await writePackAtomicAsync(dir, basename(target), template);
   return target;
 }
 
@@ -772,8 +965,9 @@ async function confirmPlan(home: string, plan: InitPlan, argv: string[], input?:
   return plan;
 }
 
-function printBriefingResult(home: string, plan: InitPlan, installed: string[], skipped: string[]): void {
-  const { text } = deliverReadyBriefing(home, plan);
+/** 入职完成打印（第 100 批：同步私有版退役删除，只剩 async 版）。 */
+async function printBriefingResultAsync(home: string, plan: InitPlan, installed: string[], skipped: string[]): Promise<void> {
+  const { text } = await deliverReadyBriefingAsync(home, plan);
   process.stdout.write(`入职完成：Soul ${plan.agent} 已写，技能包装了 ${installed.length ? installed.join("、") : "无"}${skipped.length ? `（${skipped.join("、")} 已在，不覆盖）` : ""}。\n`);
   process.stdout.write(text + "\n");
 }
@@ -823,8 +1017,8 @@ export async function handleInit(argv: string[], home: string, input?: Onboardin
     } : undefined);
     asker?.close();
     if (!confirmed) return 0;
-    const { installed, skipped } = applyInitPlan(home, confirmed, { source: "init" });
-    printBriefingResult(home, confirmed, installed, skipped);
+    const { installed, skipped } = await applyInitPlanAsync(home, confirmed, { source: "init" });
+    await printBriefingResultAsync(home, confirmed, installed, skipped);
     return 0;
   } catch (err: unknown) {
     process.stderr.write(`入职失败：${err instanceof Error ? err.message : String(err)}\n`);
@@ -843,7 +1037,7 @@ export async function handleTemplates(argv: string[], home: string, input?: Onbo
       for (const t of listRoleTemplates()) {
         process.stdout.write(`${t.id}（${t.name}）：${t.description} 技能包：${t.skills.join("、")}\n`);
       }
-      for (const c of listCustomTemplates(home)) {
+      for (const c of await listCustomTemplatesAsync(home)) {
         process.stdout.write(`${c.id}（${c.name}）：自定义模板（本地导入）\n`);
       }
       return 0;
@@ -851,7 +1045,7 @@ export async function handleTemplates(argv: string[], home: string, input?: Onbo
     if (cmd === "show") {
       const id = argv[1];
       if (!id) { process.stderr.write("用法：nyra templates show <角色>\n"); return 2; }
-      const template = findRoleTemplate(id) ?? loadCustomTemplate(home, id);
+      const template = findRoleTemplate(id) ?? await loadCustomTemplateAsync(home, id);
       if (!template) { process.stderr.write(`没有这个角色模板：${id}\n`); return 1; }
       process.stdout.write(`${template.id}（${template.name}）：${template.description}\n  风格：${template.persona}\n  干什么：${template.goal}\n  技能包：${template.skills.join("、")}\n  Tenet：\n`);
       for (const t of template.tenets) {
@@ -863,23 +1057,23 @@ export async function handleTemplates(argv: string[], home: string, input?: Onbo
     if (cmd === "apply") {
       const id = argv[1];
       if (!id) { process.stderr.write("用法：nyra templates apply <角色> [--name 名字] [--agent default] [--yes] [--force]\n"); return 2; }
-      const template = findRoleTemplate(id) ?? loadCustomTemplate(home, id);
+      const template = findRoleTemplate(id) ?? await loadCustomTemplateAsync(home, id);
       if (!template) { process.stderr.write(`没有这个角色模板：${id}\n`); return 1; }
       const agent = flagValue(argv, "--agent") ?? "default";
       validateSoulAgentId(agent);
       const plan = planFromTemplate(template, agent, flagValue(argv, "--name"));
       const confirmed = await confirmPlan(home, plan, argv, input);
       if (!confirmed) return 0;
-      const { installed, skipped } = applyInitPlan(home, confirmed, { source: "templates" });
-      recordOnboardingEvent(home, "onboarding_template_applied", { agent: confirmed.agent, template: template.id });
-      printBriefingResult(home, confirmed, installed, skipped);
+      const { installed, skipped } = await applyInitPlanAsync(home, confirmed, { source: "templates" });
+      await recordOnboardingEventAsync(home, "onboarding_template_applied", { agent: confirmed.agent, template: template.id });
+      await printBriefingResultAsync(home, confirmed, installed, skipped);
       return 0;
     }
     if (cmd === "export") {
       const id = argv[1];
       const out = argv[2];
       if (!id || !out) { process.stderr.write("用法：nyra templates export <角色> <文件> [--force]\n"); return 2; }
-      const target = exportRoleTemplate(home, id, out, { force: argv.includes("--force") });
+      const target = await exportRoleTemplateAsync(home, id, out, { force: argv.includes("--force") });
       process.stdout.write(`已导出：${target}\n`);
       return 0;
     }
@@ -888,7 +1082,7 @@ export async function handleTemplates(argv: string[], home: string, input?: Onbo
       if (!file) { process.stderr.write("用法：nyra templates import <文件> [--agent default] [--yes] [--force]\n"); return 2; }
       let raw: unknown;
       try {
-        raw = JSON.parse(readFileSync(resolve(file), "utf-8"));
+        raw = JSON.parse(await readFileAsync(resolve(file), "utf-8"));
       } catch (err: unknown) {
         process.stderr.write(`模板包读不出来：${err instanceof Error ? err.message : String(err)}\n`);
         return 1;
@@ -899,15 +1093,15 @@ export async function handleTemplates(argv: string[], home: string, input?: Onbo
         return 1;
       }
       const pack = raw as unknown as RoleTemplate;
-      saveCustomTemplate(home, pack, { force: argv.includes("--force") });
+      await saveCustomTemplateAsync(home, pack, { force: argv.includes("--force") });
       // 自定义模板的 role 不在内置表里：直接从模板出计划，不走 buildInitPlan 的内置 id 查表。
       const plan = planFromTemplate(pack, flagValue(argv, "--agent") ?? "default", flagValue(argv, "--name"));
       validateSoulAgentId(plan.agent);
       const confirmed = await confirmPlan(home, plan, argv, input);
       if (!confirmed) return 0;
-      const { installed, skipped } = applyInitPlan(home, confirmed, { source: "templates" });
-      recordOnboardingEvent(home, "onboarding_template_applied", { agent: confirmed.agent, template: pack.id });
-      printBriefingResult(home, confirmed, installed, skipped);
+      const { installed, skipped } = await applyInitPlanAsync(home, confirmed, { source: "templates" });
+      await recordOnboardingEventAsync(home, "onboarding_template_applied", { agent: confirmed.agent, template: pack.id });
+      await printBriefingResultAsync(home, confirmed, installed, skipped);
       return 0;
     }
     process.stderr.write(`不认的 templates 子命令：${cmd}（list/show/apply/export/import）\n`);
@@ -944,13 +1138,13 @@ export async function handleWake(argv: string[], home: string, _input?: Onboardi
       process.stderr.write("nyra wake 不接受参数\n");
       return 2;
     }
-    const record = loadOnboarding(home);
+    const record = await loadOnboardingAsync(home);
     if (!record) {
       process.stdout.write("还没入职，先跑 nyra init。\n");
       return 1;
     }
     const soul: SoulFile = await loadSoulAsync(home, record.agent);
-    const template = record.template_id ? findRoleTemplate(record.template_id) ?? loadCustomTemplate(home, record.template_id) : null;
+    const template = record.template_id ? findRoleTemplate(record.template_id) ?? await loadCustomTemplateAsync(home, record.template_id) : null;
     const skills = [...record.skills_installed, ...record.skills_skipped];
     const plan: InitPlan = {
       agent: record.agent,
@@ -964,7 +1158,7 @@ export async function handleWake(argv: string[], home: string, _input?: Onboardi
       permissions_note: template?.permissions_note ?? "自定义角色：按入职时定的权限来。",
       template_id: record.template_id,
     };
-    const { text } = deliverReadyBriefing(home, plan);
+    const { text } = await deliverReadyBriefingAsync(home, plan);
     process.stdout.write(text + "\n");
     return 0;
   } catch (err: unknown) {

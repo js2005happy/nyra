@@ -44,29 +44,37 @@ import { resolveNyraHome } from "./memory.ts";
 import {
   ORG_OWNER_IDENTITY,
   appendOrgAudit,
+  appendOrgAuditAsync,
   canOrg,
-  getOrg,
+  getOrgAsync,
   isOrgManager,
   isSuperAdmin,
-  loadOrgBook,
+  mutateOrgBookAsync,
   recordOrgEvent,
+  recordOrgEventAsync,
   resolveAccountRef,
-  saveOrgBook,
   type Org,
   type OrgIsolation,
 } from "./orgs.ts";
 import { AccountStore, type AccountsStores } from "./accounts.ts";
 import { RunStore, type RunState } from "./runs.ts";
-import { appendInbox } from "./tasks.ts";
+import { appendInbox, appendInboxAsync } from "./tasks.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
 import {
-  listMemoryGateEntries,
-  rememberMemoryEntry,
+  listMemoryGateEntriesAsync,
+  rememberMemoryEntryAsync,
   type MemoryGateEntry,
 } from "./memoryGate.ts";
-import { listTaskIdsByOrg, readTaskOrg } from "./taskOrg.ts";
-import { importTemplateText, parseTemplateText, templateSlug, validateTemplateDefinition, type TemplateLedgerEntry } from "./templates.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
-import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
+import { listTaskIdsByOrgAsync, readTaskOrgAsync } from "./taskOrg.ts";
+import { importTemplateTextAsync, parseTemplateText, templateSlug, validateTemplateDefinition, type TemplateLedgerEntry } from "./templates.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
+import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync, readLedgerAllLines, readLedgerAllLinesAsync } from "./resourceLimits.ts";
+import {
+  chmod as chmodAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  open as openAsync, readFile as readFileAsync, rename as renameAsync,
+  rm as rmAsync, stat as statAsync,
+} from "node:fs/promises";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const ORG_SHARING_FILE = "org-sharing.json";
 export const ORG_CATALOG_FILE = "org-catalog.json";
@@ -226,14 +234,44 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
   }
 }
 
-function writeText0600(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const fd = openSync(path, "w", 0o600);
+async function ensureHomeDirAsync(home: string): Promise<string> {
+  const dir = resolveNyraHome(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try { await chmodAsync(dir, 0o700); } catch { /* ignore */ }
+  }
+  return dir;
+}
+
+/** writeJsonAtomic 的 async 等价（第 99 批）：tmp 0600 + fsync + rename 口径一致。 */
+async function writeJsonAtomicAsync(home: string, filename: string, data: string): Promise<void> {
+  const dir = await ensureHomeDirAsync(home);
+  const path = join(dir, filename);
+  const tmp = join(dir, `.${filename}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  const fh = await openAsync(tmp, "w", 0o600);
   try {
-    writeSync(fd, text, null, "utf-8");
-    fsyncSync(fd);
+    await fh.writeFile(data, "utf-8");
+    await fh.sync();
   } finally {
-    closeSync(fd);
+    await fh.close();
+  }
+  try {
+    await renameAsync(tmp, path);
+  } catch (err) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+/** 新建 0600 文本文件（第 100 批 async 化；wx 独占创建，已存在抛 EEXIST 不截断别人的文件）。 */
+async function writeNewText0600Async(path: string, text: string): Promise<void> {
+  await mkdirAsync(dirname(path), { recursive: true, mode: 0o700 });
+  const fh = await openAsync(path, "wx", 0o600);
+  try {
+    await fh.writeFile(text, "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
   }
 }
 
@@ -243,17 +281,8 @@ export function sharingBookPath(home: string): string {
   return join(resolveNyraHome(home), ORG_SHARING_FILE);
 }
 
-export function loadSharingBook(home: string): OrgSharingBook {
-  const path = sharingBookPath(home);
-  if (!existsSync(path)) return { version: 1, shared_bots: [], write_grants: [], learnings: [], cross_access: [] };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(path, "utf-8"));
-  } catch (err) {
-    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
-    throw new OrgSharingError(`${ORG_SHARING_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
-  }
+/** 共享账本结构核（第 99 批抽出，sync/async 共用）：结构不对文案逐字一致。 */
+function parseSharingBook(parsed: unknown): OrgSharingBook {
   if (!isPlainObject(parsed) || !Array.isArray(parsed["shared_bots"]) || !Array.isArray(parsed["write_grants"]) ||
     !Array.isArray(parsed["learnings"]) || !Array.isArray(parsed["cross_access"])) {
     throw new OrgSharingError(`${ORG_SHARING_FILE} 结构不对（须含 shared_bots / write_grants / learnings / cross_access）`);
@@ -261,33 +290,189 @@ export function loadSharingBook(home: string): OrgSharingBook {
   return { version: 1, shared_bots: parsed["shared_bots"], write_grants: parsed["write_grants"], learnings: parsed["learnings"], cross_access: parsed["cross_access"] };
 }
 
-export function saveSharingBook(home: string, book: OrgSharingBook): void {
+/** @deprecated 第 99 批登记：async 路径改用 loadSharingBookAsync；同步版保留兼容。 */
+export function loadSharingBook(home: string): OrgSharingBook {
+  const path = sharingBookPath(home);
+  const fp = fileFingerprintSync(path);
+  if (!existsSync(path)) return { version: 1, shared_bots: [], write_grants: [], learnings: [], cross_access: [] };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf-8"));
+  } catch (err) {
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
+    throw new OrgSharingError(`${ORG_SHARING_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  return parseSharingBook(parsed);
+}
+
+/**
+ * loadSharingBook 的 async 等价（第 99 批）：不存在回空账本、损坏先
+ * 备份再抛错、结构核与文案与同步版逐字一致，IO 走 fs/promises。
+ * 同步版保留兼容。
+ */
+export async function loadSharingBookAsync(home: string): Promise<OrgSharingBook> {
+  const path = sharingBookPath(home);
+  const fp = await fileFingerprintAsync(path);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { version: 1, shared_bots: [], write_grants: [], learnings: [], cross_access: [] };
+    }
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
+    throw new OrgSharingError(`${ORG_SHARING_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  return parseSharingBook(parsed);
+}
+
+function saveSharingBookLocked(home: string, book: OrgSharingBook): void {
   writeJsonAtomic(home, ORG_SHARING_FILE, JSON.stringify(book, null, 2) + "\n");
+}
+
+async function saveSharingBookLockedAsync(home: string, book: OrgSharingBook): Promise<void> {
+  await writeJsonAtomicAsync(home, ORG_SHARING_FILE, JSON.stringify(book, null, 2) + "\n");
+}
+
+/**
+ * 整表写入口（第 99 批起与 async 版同一把 org-sharing 目录锁，写
+ * 瞬间串行化；只护写、不护调用方的读-改，拿旧快照写的调用方仍
+ * 可能覆盖并发改动。已持有该锁时绝不能调它，锁不可重入）。
+ * @deprecated 第 99 批登记：async 路径改用 saveSharingBookAsync；同步版保留兼容。
+ */
+export function saveSharingBook(home: string, book: OrgSharingBook): void {
+  ensureHomeDir(home); // 锁目录创建不能把 home 权限放宽
+  withFileLock(resolveNyraHome(home), "org-sharing", () => saveSharingBookLocked(home, book), { label: "组织共享账本" });
+}
+
+/**
+ * saveSharingBook 的 async 等价（第 99 批）：与同步版同一把
+ * org-sharing 目录锁（withFileLockAsync），锁内 async 原子写；
+ * 同样只护写、不护读-改，已持有该锁时绝不能调。同步版保留兼容。
+ */
+export async function saveSharingBookAsync(home: string, book: OrgSharingBook): Promise<void> {
+  await ensureHomeDirAsync(home);
+  await withFileLockAsync(resolveNyraHome(home), "org-sharing", () => saveSharingBookLockedAsync(home, book), { label: "组织共享账本" });
+}
+
+/**
+ * 共享账本锁内 mutate（第 100 批）：与 saveSharingBookAsync 同一把
+ * org-sharing 目录锁，锁内 loadSharingBookAsync 重读 → 同步复核/改写
+ * fn → saveSharingBookLockedAsync 原子落盘（tmp 0600+fsync+rename
+ * 口径不变）；changed=false 不落盘，fn 抛错不落盘、锁照常释放。
+ * 校验类 await（查账号/权限）一律前置锁外，锁内只做同步复核——
+ * 消除 load→await→save 的跨 await last-writer-wins（后到者在锁内
+ * 看到先到者的落盘结果）。已持有该锁时绝不能调（不可重入）。
+ */
+export async function mutateSharingBookAsync<T>(
+  home: string,
+  fn: (book: OrgSharingBook) => { value: T; changed?: boolean },
+): Promise<T> {
+  await ensureHomeDirAsync(home);
+  return withFileLockAsync(resolveNyraHome(home), "org-sharing", async () => {
+    const book = await loadSharingBookAsync(home);
+    const result = fn(book);
+    if (result.changed !== false) await saveSharingBookLockedAsync(home, book);
+    return result.value;
+  }, { label: "组织共享账本" });
 }
 
 function catalogBookPath(home: string): string {
   return join(resolveNyraHome(home), ORG_CATALOG_FILE);
 }
 
-export function loadCatalogBook(home: string): OrgCatalogBook {
-  const path = catalogBookPath(home);
-  if (!existsSync(path)) return { version: 1, entries: [] };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(path, "utf-8"));
-  } catch (err) {
-    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
-    throw new OrgSharingError(`${ORG_CATALOG_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
-  }
+/** 私有目录账本结构核（第 99 批抽出，sync/async 共用）：文案逐字一致。 */
+function parseCatalogBook(parsed: unknown): OrgCatalogBook {
   if (!isPlainObject(parsed) || !Array.isArray(parsed["entries"])) {
     throw new OrgSharingError(`${ORG_CATALOG_FILE} 结构不对（须含 entries 列表）`);
   }
   return { version: 1, entries: parsed["entries"] as OrgCatalogEntry[] };
 }
 
-export function saveCatalogBook(home: string, book: OrgCatalogBook): void {
+/** @deprecated 第 99 批登记：async 路径改用 loadCatalogBookAsync；同步版保留兼容。 */
+export function loadCatalogBook(home: string): OrgCatalogBook {
+  const path = catalogBookPath(home);
+  const fp = fileFingerprintSync(path);
+  if (!existsSync(path)) return { version: 1, entries: [] };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf-8"));
+  } catch (err) {
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
+    throw new OrgSharingError(`${ORG_CATALOG_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  return parseCatalogBook(parsed);
+}
+
+/**
+ * loadCatalogBook 的 async 等价（第 99 批）：不存在回空账本、损坏先
+ * 备份再抛错、结构核与文案与同步版逐字一致。同步版保留兼容。
+ */
+export async function loadCatalogBookAsync(home: string): Promise<OrgCatalogBook> {
+  const path = catalogBookPath(home);
+  const fp = await fileFingerprintAsync(path);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, entries: [] };
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
+    throw new OrgSharingError(`${ORG_CATALOG_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  return parseCatalogBook(parsed);
+}
+
+function saveCatalogBookLocked(home: string, book: OrgCatalogBook): void {
   writeJsonAtomic(home, ORG_CATALOG_FILE, JSON.stringify(book, null, 2) + "\n");
+}
+
+async function saveCatalogBookLockedAsync(home: string, book: OrgCatalogBook): Promise<void> {
+  await writeJsonAtomicAsync(home, ORG_CATALOG_FILE, JSON.stringify(book, null, 2) + "\n");
+}
+
+/**
+ * 整表写入口（第 99 批起与 async 版同一把 org-catalog 目录锁，只
+ * 护写、不护读-改；已持有该锁时绝不能调，锁不可重入）。
+ * @deprecated 第 99 批登记：async 路径改用 saveCatalogBookAsync；同步版保留兼容。
+ */
+export function saveCatalogBook(home: string, book: OrgCatalogBook): void {
+  ensureHomeDir(home); // 锁目录创建不能把 home 权限放宽
+  withFileLock(resolveNyraHome(home), "org-catalog", () => saveCatalogBookLocked(home, book), { label: "组织私有目录账本" });
+}
+
+/**
+ * saveCatalogBook 的 async 等价（第 99 批）：与同步版同一把
+ * org-catalog 目录锁（withFileLockAsync），锁内 async 原子写；
+ * 同样只护写、不护读-改。同步版保留兼容。
+ */
+export async function saveCatalogBookAsync(home: string, book: OrgCatalogBook): Promise<void> {
+  await ensureHomeDirAsync(home);
+  await withFileLockAsync(resolveNyraHome(home), "org-catalog", () => saveCatalogBookLockedAsync(home, book), { label: "组织私有目录账本" });
+}
+
+/**
+ * 私有目录账本锁内 mutate（第 100 批）：与 saveCatalogBookAsync 同
+ * 一把 org-catalog 目录锁，锁内 loadCatalogBookAsync 重读 → 同步
+ * 复核/改写 fn → saveCatalogBookLockedAsync 原子落盘（tmp 0600+
+ * fsync+rename 口径不变）；changed=false 不落盘，fn 抛错不落盘。
+ * 校验类 await 前置锁外，消除跨 await last-writer-wins。已持有该
+ * 锁时绝不能调（不可重入）。
+ */
+export async function mutateCatalogBookAsync<T>(
+  home: string,
+  fn: (book: OrgCatalogBook) => { value: T; changed?: boolean },
+): Promise<T> {
+  await ensureHomeDirAsync(home);
+  return withFileLockAsync(resolveNyraHome(home), "org-catalog", async () => {
+    const book = await loadCatalogBookAsync(home);
+    const result = fn(book);
+    if (result.changed !== false) await saveCatalogBookLockedAsync(home, book);
+    return result.value;
+  }, { label: "组织私有目录账本" });
 }
 
 // ---- 租户隔离：开关与违规记录 ----
@@ -309,6 +494,7 @@ export function effectiveOrgIsolation(org: Org): OrgIsolation {
  * 记一次隔离违反（越权访问被拦下）：违规账本 + 组织审计 + 运行事件 +
  * 收件箱告警。四个落点各自 try/catch——审计写失败不改变“已拒绝”的结论，
  * 拒绝本身不依赖记录落盘。
+ * @deprecated 第 98 批登记：async 路径改用 recordIsolationViolationAsync；同步版保留兼容。
  */
 export function recordIsolationViolation(
   home: string,
@@ -334,7 +520,7 @@ export function recordIsolationViolation(
       } finally {
         closeSync(fd);
       }
-      scheduleCoalescedFsync(path);
+      void scheduleCoalescedFsyncAsync(path);
     }
   } catch { /* 违规账本写失败不改变拒绝结论 */ }
   try {
@@ -352,13 +538,62 @@ export function recordIsolationViolation(
   return row;
 }
 
-/** 读隔离违反账本（坏行跳过；只读，不写；供 listViolations 与测试用）。 */
-export function readViolations(home: string): OrgViolation[] {
-  const path = join(resolveNyraHome(home), ORG_VIOLATIONS_FILE);
-  if (existsSync(path) && !statSync(path).isFile()) throw new OrgSharingError("组织违规账本不是普通文件");
+/**
+ * recordIsolationViolation 的 async 等价（第 98 批）：违规账本 async
+ * 追加（符号链接不写、分段轮转、0600 口径一致）+ 组织审计/运行事件
+ * 走 Async 面，四个落点各自 try/catch、拒绝结论不依赖落盘口径不变。
+ * 收件箱告警第 99 批切 appendInboxAsync（同一把 inbox 锁）。同步版保留兼容。
+ */
+export async function recordIsolationViolationAsync(
+  home: string,
+  rec: { orgId: string | null; accountId: string; what: IsolationViolationWhat; detail: string },
+): Promise<OrgViolation> {
+  const row: OrgViolation = {
+    at: nowIso(),
+    org_id: rec.orgId,
+    account_id: rec.accountId,
+    what: rec.what,
+    detail: rec.detail,
+    outcome: "denied",
+  };
+  try {
+    const dir = resolveNyraHome(home);
+    await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+    const path = join(dir, ORG_VIOLATIONS_FILE);
+    let isLink = false;
+    try {
+      isLink = (await lstatAsync(path)).isSymbolicLink();
+    } catch { /* 不存在：放行 */ }
+    if (!isLink) {
+      await rotateLedgerIfNeededAsync(path);
+      const fh = await openAsync(path, "a", 0o600);
+      try {
+        await fh.appendFile(JSON.stringify(row) + "\n", "utf-8");
+      } finally {
+        await fh.close();
+      }
+      void scheduleCoalescedFsyncAsync(path);
+    }
+  } catch { /* 违规账本写失败不改变拒绝结论 */ }
+  try {
+    await appendOrgAuditAsync(home, { action: "org_isolation_violation", org_id: rec.orgId, account_id: rec.accountId, what: rec.what });
+  } catch { /* ignore */ }
+  let runId: string | null = null;
+  try {
+    runId = await recordOrgEventAsync(home, "org_isolation_violation", {
+      org_id: rec.orgId ?? "", account_id: rec.accountId, what: rec.what, outcome: "denied",
+    });
+  } catch { /* ignore */ }
+  try {
+    if (runId) await appendInboxAsync(runId, "org_isolation_violation", `组织隔离拦下一次越权访问：${rec.detail}`, home);
+  } catch { /* ignore */ }
+  return row;
+}
+
+/** 违规账本行解析核（第 99 批抽出，sync/async 共用）：坏行跳过。 */
+function parseViolationLines(lines: string[]): OrgViolation[] {
   const out: OrgViolation[] = [];
-  // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
-  for (const line of readLedgerAllLines(path).lines) {
+  for (const line of lines) {
     if (!line.trim()) continue;
     try {
       const raw = JSON.parse(line) as OrgViolation;
@@ -366,6 +601,33 @@ export function readViolations(home: string): OrgViolation[] {
     } catch { /* 坏行跳过 */ }
   }
   return out;
+}
+
+/**
+ * 读隔离违反账本（坏行跳过；只读，不写；供 listViolations 与测试用）。
+ * @deprecated 第 99 批登记：async 路径改用 readViolationsAsync；同步版保留兼容。
+ */
+export function readViolations(home: string): OrgViolation[] {
+  const path = join(resolveNyraHome(home), ORG_VIOLATIONS_FILE);
+  if (existsSync(path) && !statSync(path).isFile()) throw new OrgSharingError("组织违规账本不是普通文件");
+  // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
+  return parseViolationLines(readLedgerAllLines(path).lines);
+}
+
+/**
+ * readViolations 的 async 等价（第 99 批）：非普通文件文案逐字一致、
+ * 分段全读走 readLedgerAllLinesAsync、行解析核共用。同步版保留兼容。
+ */
+export async function readViolationsAsync(home: string): Promise<OrgViolation[]> {
+  const path = join(resolveNyraHome(home), ORG_VIOLATIONS_FILE);
+  try {
+    if (!(await statAsync(path)).isFile()) throw new OrgSharingError("组织违规账本不是普通文件");
+  } catch (err) {
+    if (err instanceof OrgSharingError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    // 当前段不存在时归档段仍要读（同同步版）。
+  }
+  return parseViolationLines((await readLedgerAllLinesAsync(path)).lines);
 }
 
 /** 列出某组织的隔离违反记录（新的在前；操作者须该组织 admin 或机主）。 */
@@ -376,11 +638,11 @@ export async function listViolations(
   limit = 20,
   stores?: AccountsStores,
 ): Promise<OrgViolation[]> {
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await isOrgManager(home, org, actor, stores))) {
     throw new OrgSharingError(`${actor} 不是 ${org.name} 的管理员：看隔离违反记录须机主或该组织 admin`);
   }
-  const out = readViolations(home).filter((raw) => raw.org_id === org.id);
+  const out = (await readViolationsAsync(home)).filter((raw) => raw.org_id === org.id);
   out.sort((a, b) => (a.at < b.at ? 1 : -1));
   return out.slice(0, Math.max(0, Math.floor(limit)));
 }
@@ -436,11 +698,11 @@ export async function publishSharedBot(
 ): Promise<SharedBot> {
   const cleanBotId = validateBotId(botId);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await canOrg(home, org.id, by, "write", opts?.stores))) {
     throw new OrgSharingError(`${by} 没有 ${org.name} 的写权限：发布共享 Bot 须是该组织成员（member 以上）`);
   }
-  const book = loadSharingBook(home);
+  const book = await loadSharingBookAsync(home);
   if (findSharedBot(book, org.id, cleanBotId)) {
     throw new OrgSharingError(`Bot ${cleanBotId} 已在 ${org.name} 里共享（先取消再重新发布）`);
   }
@@ -469,19 +731,27 @@ export async function publishSharedBot(
     published_at: nowIso(),
     published_by: by,
   };
-  book.shared_bots.push(bot);
-  saveSharingBook(home, book);
+  // 第 100 批：锁内重读复核重名（sharedWith 解析的 await 期间并发
+  // 发布同一 Bot 时后到者在这里被拦，不整本覆盖先到者）。
+  await mutateSharingBookAsync(home, (fresh) => {
+    if (findSharedBot(fresh, org.id, cleanBotId)) {
+      throw new OrgSharingError(`Bot ${cleanBotId} 已在 ${org.name} 里共享（先取消再重新发布）`);
+    }
+    fresh.shared_bots.push(bot);
+    return { value: null };
+  });
   // Org.shared_bots 镜像一份共享记录 id（第一批留的扩展位，本批填上）。
   try {
-    const orgBook = loadOrgBook(home);
-    const target = orgBook.orgs.find((o) => o.id === org.id);
-    if (target) {
+    // 第 98 批：镜像写进 orgs async 锁内重读，只合并 shared_bots 一字段。
+    await mutateOrgBookAsync(home, (orgBook) => {
+      const target = orgBook.orgs.find((o) => o.id === org.id);
+      if (!target) return { value: null, changed: false };
       target.shared_bots = [...(target.shared_bots ?? []), bot.id];
-      saveOrgBook(home, orgBook);
-    }
+      return { value: null };
+    });
   } catch { /* 镜像写失败不影响共享本身（共享账本为准） */ }
-  appendOrgAudit(home, { action: "org_bot_shared", org_id: org.id, bot_id: bot.bot_id, by });
-  recordOrgEvent(home, "org_bot_shared", { org_id: org.id, bot_id: bot.bot_id, bot_name: bot.bot_name, by });
+  await appendOrgAuditAsync(home, { action: "org_bot_shared", org_id: org.id, bot_id: bot.bot_id, by });
+  await recordOrgEventAsync(home, "org_bot_shared", { org_id: org.id, bot_id: bot.bot_id, bot_name: bot.bot_name, by });
   return bot;
 }
 
@@ -492,14 +762,14 @@ export async function listSharedBots(
   actor: string,
   stores?: AccountsStores,
 ): Promise<SharedBot[]> {
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await canOrg(home, org.id, actor, "read", stores))) {
-    recordIsolationViolation(home, { orgId: org.id, accountId: actor, what: "bot", detail: `列出组织 ${org.name} 的共享 Bot 被拒绝` });
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId: actor, what: "bot", detail: `列出组织 ${org.name} 的共享 Bot 被拒绝` });
     throw new OrgSharingError(`${actor} 没有 ${org.name} 的读权限`);
   }
   // 只列该账号真能读的 Bot：指定人共享的 Bot，不在名单里的人连列表都看不到。
   const out: SharedBot[] = [];
-  for (const b of loadSharingBook(home).shared_bots.filter((b) => b.org_id === org.id && b.status === "active")) {
+  for (const b of (await loadSharingBookAsync(home)).shared_bots.filter((b) => b.org_id === org.id && b.status === "active")) {
     if (await canReadSharedBot(home, org.id, b.bot_id, actor, stores)) out.push(b);
   }
   return out;
@@ -513,30 +783,39 @@ export async function unshareBot(
   opts: { by?: string; stores?: AccountsStores },
 ): Promise<void> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
-  const book = loadSharingBook(home);
+  const org = await getOrgAsync(home, orgRef);
+  const book = await loadSharingBookAsync(home);
   const bot = findSharedBot(book, org.id, botRef);
   if (!bot) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
   const isOwner = bot.owner === by;
-  if (!isOwner && !(await isOrgManager(home, org, by, opts?.stores))) {
+  const manager = !isOwner && (await isOrgManager(home, org, by, opts?.stores));
+  if (!isOwner && !manager) {
     throw new OrgSharingError(`${by} 不是 ${bot.bot_name} 的主人、也不是 ${org.name} 的管理员：取消共享须其中之一`);
   }
-  bot.status = "revoked";
-  // 写授权随共享一起失效（revoked 的授权不再放行，记录保留备查）。
-  for (const g of book.write_grants) {
-    if (g.bot_id === bot.id && g.status === "active") g.status = "revoked";
-  }
-  saveSharingBook(home, book);
-  try {
-    const orgBook = loadOrgBook(home);
-    const target = orgBook.orgs.find((o) => o.id === org.id);
-    if (target && target.shared_bots) {
-      target.shared_bots = target.shared_bots.filter((id) => id !== bot.id);
-      saveOrgBook(home, orgBook);
+  // 第 100 批：锁内重读再改（await 查管理员期间的并发写不被整本覆盖）。
+  const revoked = await mutateSharingBookAsync(home, (fresh) => {
+    const target = findSharedBot(fresh, org.id, botRef);
+    if (!target) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
+    if (target.owner !== by && !manager) {
+      throw new OrgSharingError(`${by} 不是 ${target.bot_name} 的主人、也不是 ${org.name} 的管理员：取消共享须其中之一`);
     }
+    target.status = "revoked";
+    // 写授权随共享一起失效（revoked 的授权不再放行，记录保留备查）。
+    for (const g of fresh.write_grants) {
+      if (g.bot_id === target.id && g.status === "active") g.status = "revoked";
+    }
+    return { value: target };
+  });
+  try {
+    await mutateOrgBookAsync(home, (orgBook) => {
+      const target = orgBook.orgs.find((o) => o.id === org.id);
+      if (!target || !target.shared_bots) return { value: null, changed: false };
+      target.shared_bots = target.shared_bots.filter((id) => id !== revoked.id);
+      return { value: null };
+    });
   } catch { /* ignore */ }
-  appendOrgAudit(home, { action: "org_bot_unshared", org_id: org.id, bot_id: bot.bot_id, by });
-  recordOrgEvent(home, "org_bot_unshared", { org_id: org.id, bot_id: bot.bot_id, by });
+  await appendOrgAuditAsync(home, { action: "org_bot_unshared", org_id: org.id, bot_id: revoked.bot_id, by });
+  await recordOrgEventAsync(home, "org_bot_unshared", { org_id: org.id, bot_id: revoked.bot_id, by });
 }
 
 /** 该账号能不能看这个共享 Bot 的任务产物（默认只读的“读”就是这一扇门）。 */
@@ -548,8 +827,8 @@ export async function canReadSharedBot(
   accountId: string,
   stores?: AccountsStores,
 ): Promise<boolean> {
-  const org = getOrg(home, orgRef);
-  const book = loadSharingBook(home);
+  const org = await getOrgAsync(home, orgRef);
+  const book = await loadSharingBookAsync(home);
   const bot = findSharedBot(book, org.id, botRef);
   if (!bot || bot.status !== "active") return false;
   if (accountId === ORG_OWNER_IDENTITY) return true;
@@ -577,8 +856,8 @@ export async function canSharedBotWrite(
   action: SharedBotWriteAction,
   stores?: AccountsStores,
 ): Promise<boolean> {
-  const org = getOrg(home, orgRef);
-  const book = loadSharingBook(home);
+  const org = await getOrgAsync(home, orgRef);
+  const book = await loadSharingBookAsync(home);
   const bot = findSharedBot(book, org.id, botRef);
   if (!bot || bot.status !== "active") return false;
   if (accountId === bot.owner) return true;
@@ -605,11 +884,12 @@ export async function grantSharedBotWrite(
 ): Promise<SharedBotWriteGrant> {
   const cleanActions = validateWriteActions(actions);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
-  const book = loadSharingBook(home);
+  const org = await getOrgAsync(home, orgRef);
+  const book = await loadSharingBookAsync(home);
   const bot = findSharedBot(book, org.id, botRef);
   if (!bot) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
-  if (by !== bot.owner && !(await isSuperAdmin(home, by, opts?.stores))) {
+  const superAdmin = by !== bot.owner && (await isSuperAdmin(home, by, opts?.stores));
+  if (by !== bot.owner && !superAdmin) {
     throw new OrgSharingError(`${by} 不是 ${bot.bot_name} 的主人：写授权须 Bot 主人显式接受`);
   }
   const account = await resolveAccountRef(home, accountRef, opts?.stores);
@@ -617,21 +897,33 @@ export async function grantSharedBotWrite(
   if (book.write_grants.some((g) => g.bot_id === bot.id && g.account_id === account.id && g.status === "active")) {
     throw new OrgSharingError(`${account.email} 已有 ${bot.bot_name} 的写授权（先回收再重新给）`);
   }
-  const grant: SharedBotWriteGrant = {
-    id: newId("sbwg_"),
-    bot_id: bot.id,
-    org_id: org.id,
-    account_id: account.id,
-    actions: cleanActions,
-    granted_by: by,
-    granted_at: nowIso(),
-    expires_at: parseExpiresAt(opts?.expiresAt),
-    status: "active",
-  };
-  book.write_grants.push(grant);
-  saveSharingBook(home, book);
-  appendOrgAudit(home, { action: "org_bot_write_granted", org_id: org.id, bot_id: bot.bot_id, account_id: account.id, by });
-  recordOrgEvent(home, "org_bot_write_granted", {
+  const expiresAt = parseExpiresAt(opts?.expiresAt);
+  // 第 100 批：锁内重读复核（Bot 仍在用、主人未变、授权未被并发给过）。
+  const grant = await mutateSharingBookAsync(home, (fresh) => {
+    const target = findSharedBot(fresh, org.id, botRef);
+    if (!target) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
+    if (by !== target.owner && !superAdmin) {
+      throw new OrgSharingError(`${by} 不是 ${target.bot_name} 的主人：写授权须 Bot 主人显式接受`);
+    }
+    if (fresh.write_grants.some((g) => g.bot_id === target.id && g.account_id === account.id && g.status === "active")) {
+      throw new OrgSharingError(`${account.email} 已有 ${target.bot_name} 的写授权（先回收再重新给）`);
+    }
+    const created: SharedBotWriteGrant = {
+      id: newId("sbwg_"),
+      bot_id: target.id,
+      org_id: org.id,
+      account_id: account.id,
+      actions: cleanActions,
+      granted_by: by,
+      granted_at: nowIso(),
+      expires_at: expiresAt,
+      status: "active",
+    };
+    fresh.write_grants.push(created);
+    return { value: created };
+  });
+  await appendOrgAuditAsync(home, { action: "org_bot_write_granted", org_id: org.id, bot_id: bot.bot_id, account_id: account.id, by });
+  await recordOrgEventAsync(home, "org_bot_write_granted", {
     org_id: org.id, bot_id: bot.bot_id, account_id: account.id, actions: cleanActions.join(","), by,
   });
   return grant;
@@ -646,11 +938,12 @@ export async function revokeSharedBotWrite(
   opts: { by?: string; stores?: AccountsStores },
 ): Promise<void> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
-  const book = loadSharingBook(home);
+  const org = await getOrgAsync(home, orgRef);
+  const book = await loadSharingBookAsync(home);
   const bot = findSharedBot(book, org.id, botRef);
   if (!bot) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
-  if (by !== bot.owner && !(await isSuperAdmin(home, by, opts?.stores))) {
+  const superAdmin = by !== bot.owner && (await isSuperAdmin(home, by, opts?.stores));
+  if (by !== bot.owner && !superAdmin) {
     throw new OrgSharingError(`${by} 不是 ${bot.bot_name} 的主人：回收写授权须 Bot 主人或机主`);
   }
   const account = await resolveAccountRef(home, accountRef, opts?.stores);
@@ -658,10 +951,22 @@ export async function revokeSharedBotWrite(
     (g) => g.bot_id === bot.id && g.account_id === account.id && g.status === "active",
   );
   if (!grant) throw new OrgSharingError(`${account.email} 没有 ${bot.bot_name} 的有效写授权`);
-  grant.status = "revoked";
-  saveSharingBook(home, book);
-  appendOrgAudit(home, { action: "org_bot_write_revoked", org_id: org.id, bot_id: bot.bot_id, account_id: account.id, by });
-  recordOrgEvent(home, "org_bot_write_revoked", { org_id: org.id, bot_id: bot.bot_id, account_id: account.id, by });
+  // 第 100 批：锁内重读再改（并发回收/新授权不被整本覆盖）。
+  await mutateSharingBookAsync(home, (fresh) => {
+    const target = findSharedBot(fresh, org.id, botRef);
+    if (!target) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
+    if (by !== target.owner && !superAdmin) {
+      throw new OrgSharingError(`${by} 不是 ${target.bot_name} 的主人：回收写授权须 Bot 主人或机主`);
+    }
+    const current = fresh.write_grants.find(
+      (g) => g.bot_id === target.id && g.account_id === account.id && g.status === "active",
+    );
+    if (!current) throw new OrgSharingError(`${account.email} 没有 ${target.bot_name} 的有效写授权`);
+    current.status = "revoked";
+    return { value: null };
+  });
+  await appendOrgAuditAsync(home, { action: "org_bot_write_revoked", org_id: org.id, bot_id: bot.bot_id, account_id: account.id, by });
+  await recordOrgEventAsync(home, "org_bot_write_revoked", { org_id: org.id, bot_id: bot.bot_id, account_id: account.id, by });
 }
 
 /** 列出一个共享 Bot 的有效写授权（Bot 主人或该组织 admin 可看）。 */
@@ -672,8 +977,8 @@ export async function listWriteGrants(
   actor: string,
   stores?: AccountsStores,
 ): Promise<SharedBotWriteGrant[]> {
-  const org = getOrg(home, orgRef);
-  const book = loadSharingBook(home);
+  const org = await getOrgAsync(home, orgRef);
+  const book = await loadSharingBookAsync(home);
   const bot = findSharedBot(book, org.id, botRef);
   if (!bot) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
   if (actor !== bot.owner && !(await isOrgManager(home, org, actor, stores))) {
@@ -698,29 +1003,34 @@ export async function submitLearning(
   if (clean.length < 2) throw new OrgSharingError("教学内容至少 2 个字");
   if (clean.length > 2000) throw new OrgSharingError("教学内容最多 2000 字（与记忆条目正文上限一致）");
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await canOrg(home, org.id, by, "write", opts?.stores))) {
     throw new OrgSharingError(`${by} 没有 ${org.name} 的写权限：教 Team Bot 须是该组织成员（member 以上）`);
   }
-  const book = loadSharingBook(home);
+  const book = await loadSharingBookAsync(home);
   const bot = findSharedBot(book, org.id, botRef);
   if (!bot) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
-  const learning: OrgLearning = {
-    id: newId("olrn_"),
-    org_id: org.id,
-    bot_id: bot.id,
-    proposed_by: by,
-    content: clean,
-    status: "pending",
-    created_at: nowIso(),
-    reviewed_by: null,
-    reviewed_at: null,
-    memory_entry_id: null,
-  };
-  book.learnings.push(learning);
-  saveSharingBook(home, book);
-  appendOrgAudit(home, { action: "org_learning_submitted", org_id: org.id, bot_id: bot.bot_id, by });
-  recordOrgEvent(home, "org_learning_submitted", { org_id: org.id, bot_id: bot.bot_id, learning_id: learning.id, by });
+  // 第 100 批：锁内重读复核 Bot 仍在用再 push（并发教学不互相覆盖）。
+  const learning = await mutateSharingBookAsync(home, (fresh) => {
+    const target = findSharedBot(fresh, org.id, botRef);
+    if (!target) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
+    const created: OrgLearning = {
+      id: newId("olrn_"),
+      org_id: org.id,
+      bot_id: target.id,
+      proposed_by: by,
+      content: clean,
+      status: "pending",
+      created_at: nowIso(),
+      reviewed_by: null,
+      reviewed_at: null,
+      memory_entry_id: null,
+    };
+    fresh.learnings.push(created);
+    return { value: created };
+  });
+  await appendOrgAuditAsync(home, { action: "org_learning_submitted", org_id: org.id, bot_id: bot.bot_id, by });
+  await recordOrgEventAsync(home, "org_learning_submitted", { org_id: org.id, bot_id: bot.bot_id, learning_id: learning.id, by });
   return learning;
 }
 
@@ -733,12 +1043,12 @@ export async function listLearnings(
   status?: LearningStatus,
   stores?: AccountsStores,
 ): Promise<OrgLearning[]> {
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await canOrg(home, org.id, actor, "read", stores))) {
-    recordIsolationViolation(home, { orgId: org.id, accountId: actor, what: "bot", detail: `列出组织 ${org.name} 的 Bot 教学被拒绝` });
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId: actor, what: "bot", detail: `列出组织 ${org.name} 的 Bot 教学被拒绝` });
     throw new OrgSharingError(`${actor} 没有 ${org.name} 的读权限`);
   }
-  const book = loadSharingBook(home);
+  const book = await loadSharingBookAsync(home);
   const bot = findSharedBot(book, org.id, botRef);
   if (!bot) throw new OrgSharingError(`组织 ${org.name} 里没有在用的共享 Bot：${botRef}`);
   return book.learnings.filter((l) => l.bot_id === bot.id && (status === undefined || l.status === status));
@@ -757,45 +1067,74 @@ export async function reviewLearning(
   opts: { by?: string; stores?: AccountsStores },
 ): Promise<OrgLearning> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const book = loadSharingBook(home);
+  const book = await loadSharingBookAsync(home);
   const learning = book.learnings.find((l) => l.id === learningId);
   if (!learning) throw new OrgSharingError(`没有这条教学：${learningId}`);
   if (learning.status !== "pending") {
     throw new OrgSharingError(`这条教学已是 ${learning.status}，不能再批`);
   }
-  const org = getOrg(home, learning.org_id);
+  const org = await getOrgAsync(home, learning.org_id);
   const bot = book.shared_bots.find((b) => b.id === learning.bot_id) ?? null;
   if (!bot || bot.status !== "active") throw new OrgSharingError("对应的共享 Bot 已取消共享：教学不能再批");
-  if (by !== bot.owner && !(await isOrgManager(home, org, by, opts?.stores))) {
+  const manager = by !== bot.owner && (await isOrgManager(home, org, by, opts?.stores));
+  if (by !== bot.owner && !manager) {
     throw new OrgSharingError(`${by} 不是 ${bot.bot_name} 的主人、也不是 ${org.name} 的管理员：批教学须其中之一`);
   }
+  // 锁内复核核（第 100 批）：教学仍待审、Bot 仍在用、批人仍是主人
+  // 或锁外已验的管理员；文案与锁外预检逐字一致。
+  const recheck = (fresh: OrgSharingBook): { current: OrgLearning; target: SharedBot } => {
+    const current = fresh.learnings.find((l) => l.id === learningId);
+    if (!current) throw new OrgSharingError(`没有这条教学：${learningId}`);
+    if (current.status !== "pending") {
+      throw new OrgSharingError(`这条教学已是 ${current.status}，不能再批`);
+    }
+    const target = fresh.shared_bots.find((b) => b.id === current.bot_id) ?? null;
+    if (!target || target.status !== "active") throw new OrgSharingError("对应的共享 Bot 已取消共享：教学不能再批");
+    if (by !== target.owner && !manager) {
+      throw new OrgSharingError(`${by} 不是 ${target.bot_name} 的主人、也不是 ${org.name} 的管理员：批教学须其中之一`);
+    }
+    return { current, target };
+  };
   if (decision === "reject") {
-    learning.status = "rejected";
-    learning.reviewed_by = by;
-    learning.reviewed_at = nowIso();
-    saveSharingBook(home, book);
-    appendOrgAudit(home, { action: "org_learning_rejected", org_id: org.id, bot_id: bot.bot_id, by });
-    recordOrgEvent(home, "org_learning_rejected", { org_id: org.id, bot_id: bot.bot_id, learning_id: learning.id, by });
-    return learning;
+    const rejected = await mutateSharingBookAsync(home, (fresh) => {
+      const { current } = recheck(fresh);
+      current.status = "rejected";
+      current.reviewed_by = by;
+      current.reviewed_at = nowIso();
+      return { value: current };
+    });
+    await appendOrgAuditAsync(home, { action: "org_learning_rejected", org_id: org.id, bot_id: bot.bot_id, by });
+    await recordOrgEventAsync(home, "org_learning_rejected", { org_id: org.id, bot_id: bot.bot_id, learning_id: rejected.id, by });
+    return rejected;
   }
-  // 批准：先落记忆条目，落成了再改教学状态——落不进去时教学留在待审区。
-  const entry = rememberMemoryEntry(home, {
-    scope: "org",
-    orgId: org.id,
-    subject: `Team Bot 学习：${bot.bot_name}`,
-    content: learning.content,
-    sourceRefs: [`learning:${learning.id}`, `approved-by:${by}`],
-    status: "confirmed",
-    evidenceQuotes: [learning.content.slice(0, 500)],
-  }, null, { actor: "org-learning", checkVerbatim: false });
-  learning.status = "approved";
-  learning.reviewed_by = by;
-  learning.reviewed_at = nowIso();
-  learning.memory_entry_id = entry.id;
-  saveSharingBook(home, book);
-  appendOrgAudit(home, { action: "org_learning_approved", org_id: org.id, bot_id: bot.bot_id, by });
-  recordOrgEvent(home, "org_learning_approved", { org_id: org.id, bot_id: bot.bot_id, learning_id: learning.id, by });
-  return learning;
+  // 批准（第 100 批）：整段进 org-sharing 锁——锁内复核后先落记忆
+  // 条目（rememberMemoryEntryAsync）、落成了再改教学状态并落盘；
+  // 落不进去时教学留在待审区（fail-closed）。锁内 await 记忆账本
+  // 是本文件唯一例外：不这样并发双批会各落一条记忆、后写覆盖先写；
+  // 锁序恒为 org-sharing → 记忆条目锁，无反向路径，不死锁。
+  await ensureHomeDirAsync(home);
+  const approved = await withFileLockAsync(resolveNyraHome(home), "org-sharing", async () => {
+    const fresh = await loadSharingBookAsync(home);
+    const { current, target } = recheck(fresh);
+    const entry = await rememberMemoryEntryAsync(home, {
+      scope: "org",
+      orgId: org.id,
+      subject: `Team Bot 学习：${target.bot_name}`,
+      content: current.content,
+      sourceRefs: [`learning:${current.id}`, `approved-by:${by}`],
+      status: "confirmed",
+      evidenceQuotes: [current.content.slice(0, 500)],
+    }, null, { actor: "org-learning", checkVerbatim: false });
+    current.status = "approved";
+    current.reviewed_by = by;
+    current.reviewed_at = nowIso();
+    current.memory_entry_id = entry.id;
+    await saveSharingBookLockedAsync(home, fresh);
+    return current;
+  }, { label: "组织共享账本" });
+  await appendOrgAuditAsync(home, { action: "org_learning_approved", org_id: org.id, bot_id: bot.bot_id, by });
+  await recordOrgEventAsync(home, "org_learning_approved", { org_id: org.id, bot_id: bot.bot_id, learning_id: approved.id, by });
+  return approved;
 }
 
 // ---------------------------------------------------------------------------
@@ -809,10 +1148,10 @@ export async function canAccessTask(
   accountId: string,
   stores?: AccountsStores,
 ): Promise<{ allowed: boolean; orgId: string | null }> {
-  const orgId = readTaskOrg(home, runId);
+  const orgId = await readTaskOrgAsync(home, runId);
   if (!orgId) return { allowed: true, orgId: null };
   if (await canOrg(home, orgId, accountId, "read", stores)) return { allowed: true, orgId };
-  recordIsolationViolation(home, { orgId, accountId, what: "task", detail: `读组织任务 ${runId} 被拒绝` });
+  await recordIsolationViolationAsync(home, { orgId, accountId, what: "task", detail: `读组织任务 ${runId} 被拒绝` });
   return { allowed: false, orgId };
 }
 
@@ -823,14 +1162,14 @@ export async function listOrgTasks(
   actor: string,
   stores?: AccountsStores,
 ): Promise<RunState[]> {
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await canOrg(home, org.id, actor, "read", stores))) {
-    recordIsolationViolation(home, { orgId: org.id, accountId: actor, what: "task", detail: `列出组织 ${org.name} 的任务被拒绝` });
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId: actor, what: "task", detail: `列出组织 ${org.name} 的任务被拒绝` });
     throw new OrgSharingError(`${actor} 没有 ${org.name} 的读权限`);
   }
-  const ids = new Set(listTaskIdsByOrg(home, org.id));
+  const ids = new Set(await listTaskIdsByOrgAsync(home, org.id));
   const store = new RunStore(join(resolveNyraHome(home), "tasks"));
-  return store.list().filter((s) => ids.has(s.run_id));
+  return (await store.listAsync()).filter((s) => ids.has(s.run_id));
 }
 
 /** 该账号能不能读这条记忆（无 orgId = 全局/项目记忆，老口径；有 orgId 须组织 read）。拒绝时记一次隔离违反。 */
@@ -842,7 +1181,7 @@ export async function canAccessMemoryEntry(
 ): Promise<boolean> {
   if (!entry.orgId) return true;
   if (await canOrg(home, entry.orgId, accountId, "read", stores)) return true;
-  recordIsolationViolation(home, { orgId: entry.orgId, accountId, what: "memory", detail: `读组织记忆条目 ${entry.id} 被拒绝` });
+  await recordIsolationViolationAsync(home, { orgId: entry.orgId, accountId, what: "memory", detail: `读组织记忆条目 ${entry.id} 被拒绝` });
   return false;
 }
 
@@ -854,12 +1193,12 @@ export async function listOrgMemoryEntries(
   opts: { status?: "confirmed" | "proposed" | "deleted"; limit?: number | undefined } = {},
   stores?: AccountsStores,
 ): Promise<MemoryGateEntry[]> {
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await canOrg(home, org.id, actor, "read", stores))) {
-    recordIsolationViolation(home, { orgId: org.id, accountId: actor, what: "memory", detail: `列出组织 ${org.name} 的记忆被拒绝` });
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId: actor, what: "memory", detail: `列出组织 ${org.name} 的记忆被拒绝` });
     throw new OrgSharingError(`${actor} 没有 ${org.name} 的读权限`);
   }
-  return listMemoryGateEntries(home, { scope: "org", orgId: org.id, status: opts.status, limit: opts.limit });
+  return listMemoryGateEntriesAsync(home, { scope: "org", orgId: org.id, status: opts.status, limit: opts.limit });
 }
 
 /** 把一次任务记上组织归属（addTask 传 orgId 时调；写失败直接抛错，不静默当全局任务跑）。 */
@@ -876,25 +1215,32 @@ export async function setOrgWorkspace(
   opts: { by?: string; stores?: AccountsStores },
 ): Promise<Org> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await isOrgManager(home, org, by, opts?.stores))) {
     throw new OrgSharingError(`${by} 不是 ${org.name} 的管理员：绑工作区须机主或该组织 admin`);
   }
   const abs = resolve(dir);
   let st;
   try {
-    st = statSync(abs);
+    st = await statAsync(abs);
   } catch {
     throw new OrgSharingError(`工作区目录不存在：${dir}`);
   }
   if (!st.isDirectory()) throw new OrgSharingError(`工作区须是个目录：${dir}`);
-  const book = loadOrgBook(home);
-  const target = book.orgs.find((o) => o.id === org.id);
-  if (!target) throw new OrgSharingError(`没有这个组织：${orgRef}`);
-  target.workspace_dir = abs;
-  saveOrgBook(home, book);
-  appendOrgAudit(home, { action: "org_workspace_set", org_id: org.id, by });
-  recordOrgEvent(home, "org_workspace_set", { org_id: org.id, by });
+  // 第 98 批：锁内重读只合并 workspace_dir，admin 身份锁内复核
+  // （await 期间被撤的不放行，与 orgs 写路径同口径）。
+  const superAdmin = await isSuperAdmin(home, by, opts?.stores);
+  const target = await mutateOrgBookAsync(home, (book) => {
+    const fresh = book.orgs.find((o) => o.id === org.id);
+    if (!fresh) throw new OrgSharingError(`没有这个组织：${orgRef}`);
+    if (!superAdmin && !fresh.members.some((m) => m.account_id === by && m.role === "admin")) {
+      throw new OrgSharingError(`${by} 不是 ${fresh.name} 的管理员：绑工作区须机主或该组织 admin`);
+    }
+    fresh.workspace_dir = abs;
+    return { value: fresh };
+  });
+  await appendOrgAuditAsync(home, { action: "org_workspace_set", org_id: org.id, by });
+  await recordOrgEventAsync(home, "org_workspace_set", { org_id: org.id, by });
   return target;
 }
 
@@ -934,14 +1280,14 @@ export async function grantCrossAccess(
 ): Promise<CrossAccessGrant> {
   const prefix = validatePathPrefix(pathPrefix);
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await isOrgManager(home, org, by, opts?.stores))) {
     throw new OrgSharingError(`${by} 不是 ${org.name} 的管理员：跨租户读授权须机主或该组织 admin`);
   }
   let kind: "account" | "org";
   let grantedTo: string;
   if (granteeRef.startsWith("org:")) {
-    const target = getOrg(home, granteeRef.slice(4));
+    const target = await getOrgAsync(home, granteeRef.slice(4));
     if (target.id === org.id) throw new OrgSharingError("不能把组织自己的文件授权给自己（本组织成员本来就能读）");
     kind = "org";
     grantedTo = target.id;
@@ -951,26 +1297,34 @@ export async function grantCrossAccess(
     kind = "account";
     grantedTo = account.id;
   }
-  const book = loadSharingBook(home);
+  const book = await loadSharingBookAsync(home);
   if (book.cross_access.some((g) => g.org_id === org.id && g.path_prefix === prefix &&
     g.granted_to_kind === kind && g.granted_to === grantedTo && g.status === "active")) {
     throw new OrgSharingError("已有一条有效的同类授权（先回收再重新给）");
   }
-  const grant: CrossAccessGrant = {
-    id: newId("ocax_"),
-    org_id: org.id,
-    path_prefix: prefix,
-    granted_to_kind: kind,
-    granted_to: grantedTo,
-    granted_by: by,
-    granted_at: nowIso(),
-    expires_at: parseExpiresAt(opts?.expiresAt),
-    status: "active",
-  };
-  book.cross_access.push(grant);
-  saveSharingBook(home, book);
-  appendOrgAudit(home, { action: "org_cross_access_granted", org_id: org.id, granted_to: grantedTo, by });
-  recordOrgEvent(home, "org_cross_access_granted", {
+  const expiresAt = parseExpiresAt(opts?.expiresAt);
+  // 第 100 批：锁内重读复核同类授权（并发给同一授权后到者被拦）。
+  const grant = await mutateSharingBookAsync(home, (fresh) => {
+    if (fresh.cross_access.some((g) => g.org_id === org.id && g.path_prefix === prefix &&
+      g.granted_to_kind === kind && g.granted_to === grantedTo && g.status === "active")) {
+      throw new OrgSharingError("已有一条有效的同类授权（先回收再重新给）");
+    }
+    const created: CrossAccessGrant = {
+      id: newId("ocax_"),
+      org_id: org.id,
+      path_prefix: prefix,
+      granted_to_kind: kind,
+      granted_to: grantedTo,
+      granted_by: by,
+      granted_at: nowIso(),
+      expires_at: expiresAt,
+      status: "active",
+    };
+    fresh.cross_access.push(created);
+    return { value: created };
+  });
+  await appendOrgAuditAsync(home, { action: "org_cross_access_granted", org_id: org.id, granted_to: grantedTo, by });
+  await recordOrgEventAsync(home, "org_cross_access_granted", {
     org_id: org.id, granted_to: `${kind}:${grantedTo}`, path: prefix || "(整个工作区)", by,
   });
   return grant;
@@ -983,17 +1337,22 @@ export async function revokeCrossAccess(
   opts: { by?: string; stores?: AccountsStores },
 ): Promise<void> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const book = loadSharingBook(home);
+  const book = await loadSharingBookAsync(home);
   const grant = book.cross_access.find((g) => g.id === grantId && g.status === "active");
   if (!grant) throw new OrgSharingError(`没有这条有效的跨租户读授权：${grantId}`);
-  const org = getOrg(home, grant.org_id);
+  const org = await getOrgAsync(home, grant.org_id);
   if (!(await isOrgManager(home, org, by, opts?.stores))) {
     throw new OrgSharingError(`${by} 不是 ${org.name} 的管理员：回收授权须机主或该组织 admin`);
   }
-  grant.status = "revoked";
-  saveSharingBook(home, book);
-  appendOrgAudit(home, { action: "org_cross_access_revoked", org_id: org.id, by });
-  recordOrgEvent(home, "org_cross_access_revoked", { org_id: org.id, grant_id: grant.id, by });
+  // 第 100 批：锁内重读再改（并发回收/新授权不被整本覆盖）。
+  await mutateSharingBookAsync(home, (fresh) => {
+    const current = fresh.cross_access.find((g) => g.id === grantId && g.status === "active");
+    if (!current) throw new OrgSharingError(`没有这条有效的跨租户读授权：${grantId}`);
+    current.status = "revoked";
+    return { value: null };
+  });
+  await appendOrgAuditAsync(home, { action: "org_cross_access_revoked", org_id: org.id, by });
+  await recordOrgEventAsync(home, "org_cross_access_revoked", { org_id: org.id, grant_id: grant.id, by });
 }
 
 /** 列出某组织的跨租户读授权（操作者须组织 read；含已过期未回收的，标出来）。 */
@@ -1003,12 +1362,12 @@ export async function listCrossAccess(
   actor: string,
   stores?: AccountsStores,
 ): Promise<CrossAccessGrant[]> {
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await canOrg(home, org.id, actor, "read", stores))) {
-    recordIsolationViolation(home, { orgId: org.id, accountId: actor, what: "file", detail: `列出组织 ${org.name} 的跨租户读授权被拒绝` });
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId: actor, what: "file", detail: `列出组织 ${org.name} 的跨租户读授权被拒绝` });
     throw new OrgSharingError(`${actor} 没有 ${org.name} 的读权限`);
   }
-  return loadSharingBook(home).cross_access.filter((g) => g.org_id === org.id && g.status === "active");
+  return (await loadSharingBookAsync(home)).cross_access.filter((g) => g.org_id === org.id && g.status === "active");
 }
 
 /**
@@ -1023,7 +1382,7 @@ export async function checkOrgFileAccess(
   relPath: string,
   stores?: AccountsStores,
 ): Promise<{ allowed: boolean; reason: string; grantId?: string }> {
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!org.workspace_dir) return { allowed: false, reason: "组织没绑工作区（先 nyra org workspace 绑一个目录）" };
   const clean = validateRelPath(relPath);
   if (accountId === ORG_OWNER_IDENTITY) return { allowed: true, reason: "机主" };
@@ -1038,7 +1397,7 @@ export async function checkOrgFileAccess(
   if (await canOrg(home, org.id, accountId, "read", stores)) {
     return { allowed: true, reason: "本组织成员" };
   }
-  const book = loadSharingBook(home);
+  const book = await loadSharingBookAsync(home);
   for (const g of book.cross_access) {
     if (g.org_id !== org.id || g.status !== "active" || grantExpired(g)) continue;
     if (!grantCoversPrefix(g, clean)) continue;
@@ -1063,41 +1422,50 @@ export async function readOrgFile(
   relPath: string,
   stores?: AccountsStores,
 ): Promise<{ path: string; content: string }> {
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   let clean: string;
   try {
     clean = validateRelPath(relPath);
   } catch (e) {
     // 含 .. 的路径是冲着逃出工作区来的：拦下之外再记一次隔离违反。
     if (relPath.includes("..")) {
-      recordIsolationViolation(home, { orgId: org.id, accountId, what: "file", detail: `读组织 ${org.name} 下的文件 ${relPath.trim()} 被拒绝（路径含 ..，逃出组织工作区）` });
+      await recordIsolationViolationAsync(home, { orgId: org.id, accountId, what: "file", detail: `读组织 ${org.name} 下的文件 ${relPath.trim()} 被拒绝（路径含 ..，逃出组织工作区）` });
     }
     throw e;
   }
   const check = await checkOrgFileAccess(home, org.id, accountId, clean, stores);
   if (!check.allowed) {
-    recordIsolationViolation(home, { orgId: org.id, accountId, what: "file", detail: `读组织 ${org.name} 下的文件 ${clean} 被拒绝（${check.reason}）` });
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId, what: "file", detail: `读组织 ${org.name} 下的文件 ${clean} 被拒绝（${check.reason}）` });
     throw new OrgSharingError(`读不进去：${check.reason}`);
   }
   const workspace = org.workspace_dir as string;
   const abs = resolve(workspace, clean);
   if (relative(workspace, abs).startsWith("..")) {
-    recordIsolationViolation(home, { orgId: org.id, accountId, what: "file", detail: `读组织 ${org.name} 下的文件 ${clean} 被拒绝（路径越出工作区）` });
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId, what: "file", detail: `读组织 ${org.name} 下的文件 ${clean} 被拒绝（路径越出工作区）` });
     throw new OrgSharingError("路径越出组织工作区");
   }
-  if (lstatSync(abs).isSymbolicLink()) {
-    recordIsolationViolation(home, { orgId: org.id, accountId, what: "file", detail: `读组织 ${org.name} 下的文件 ${clean} 被拒绝（符号链接）` });
+  // 第 100 批：lstat/stat/readFile 全走 fs/promises；文件不存在时
+  // lstat 先抛——归一到原 stat 分支的「没有这个文件」文案（此前
+  // lstatSync 在 try 外，缺文件漏出的是裸 ENOENT）。
+  let lst;
+  try {
+    lst = await lstatAsync(abs);
+  } catch {
+    throw new OrgSharingError(`组织 ${org.name} 的工作区里没有这个文件：${clean}`);
+  }
+  if (lst.isSymbolicLink()) {
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId, what: "file", detail: `读组织 ${org.name} 下的文件 ${clean} 被拒绝（符号链接）` });
     throw new OrgSharingError("组织工作区里的文件不能是符号链接");
   }
   let st;
   try {
-    st = statSync(abs);
+    st = await statAsync(abs);
   } catch {
     throw new OrgSharingError(`组织 ${org.name} 的工作区里没有这个文件：${clean}`);
   }
   if (!st.isFile()) throw new OrgSharingError(`${clean} 不是文件`);
   if (st.size > ORG_FILE_READ_MAX_BYTES) throw new OrgSharingError(`文件太大（超过 1MB），组织共享读不搬整个文件`);
-  return { path: clean, content: readFileSync(abs, "utf-8") };
+  return { path: clean, content: await readFileAsync(abs, "utf-8") };
 }
 
 // ---------------------------------------------------------------------------
@@ -1123,28 +1491,32 @@ export async function publishOrgCatalogTemplate(
   opts: { by?: string; stores?: AccountsStores },
 ): Promise<OrgCatalogEntry> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await isOrgManager(home, org, by, opts?.stores))) {
     throw new OrgSharingError(`${by} 不是 ${org.name} 的管理员：发布进组织私有目录须机主或该组织 admin`);
   }
-  if (!existsSync(filePath) || lstatSync(filePath).isSymbolicLink()) {
+  // 第 100 批：源文件 lstat/readFile 走 fs/promises，文案不变。
+  let srcStat;
+  try {
+    srcStat = await lstatAsync(filePath);
+  } catch {
     throw new OrgSharingError(`模板文件不存在或不安全：${filePath}`);
   }
-  const text = readFileSync(filePath, "utf-8");
+  if (srcStat.isSymbolicLink()) {
+    throw new OrgSharingError(`模板文件不存在或不安全：${filePath}`);
+  }
+  const text = await readFileAsync(filePath, "utf-8");
   if (text.length > 65536) throw new OrgSharingError("模板过大（超过 64KB）");
   const knownTools = await marketKnownTools();
   const def = validateTemplateDefinition(parseTemplateText(text, basename(filePath)), knownTools, home);
-  const book = loadCatalogBook(home);
+  const book = await loadCatalogBookAsync(home);
   if (book.entries.some((e) => e.org_id === org.id && e.name === def.name)) {
     throw new OrgSharingError(`组织 ${org.name} 的私有目录里已有模板 ${def.name}（先移除再重新发布）`);
   }
   const dir = join(resolveNyraHome(home), ORG_CATALOG_DIR, org.id);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const ext = /\.json$/i.test(filePath) ? ".json" : ".yaml";
   const file = `${templateSlug(def.name)}${ext}`;
   const dest = join(dir, file);
-  if (existsSync(dest)) throw new OrgSharingError(`私有目录文件已存在但账本里没有 ${def.name}（先手动清理 ${dest}）`);
-  writeText0600(dest, text);
   const entry: OrgCatalogEntry = {
     id: def.name,
     org_id: org.id,
@@ -1156,18 +1528,44 @@ export async function publishOrgCatalogTemplate(
     text_sha256: createHash("sha256").update(text, "utf-8").digest("hex"),
     file,
   };
-  book.entries.push(entry);
-  saveCatalogBook(home, book);
-  try {
-    const orgBook = loadOrgBook(home);
-    const target = orgBook.orgs.find((o) => o.id === org.id);
-    if (target) {
-      target.private_catalog = true;
-      saveOrgBook(home, orgBook);
+  // 第 100 批：文件落盘与账本 mutate 同进 org-catalog 锁串行化——
+  // 并发发布同名模板时后到者在锁内看到先到者的账本条目、按重名
+  // 文案被拦（文件在锁外先写的话，败者撞 EEXIST 时账本还没落，
+  // 会误报「账本里没有、先手动清理」）。wx 独占创建（0600+fsync）
+  // 不截断已有文件；账本落盘失败清掉自己刚建的文件。
+  await ensureHomeDirAsync(home);
+  await withFileLockAsync(resolveNyraHome(home), "org-catalog", async () => {
+    const fresh = await loadCatalogBookAsync(home);
+    if (fresh.entries.some((e) => e.org_id === org.id && e.name === def.name)) {
+      throw new OrgSharingError(`组织 ${org.name} 的私有目录里已有模板 ${def.name}（先移除再重新发布）`);
     }
+    await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+    try {
+      await writeNewText0600Async(dest, text);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+        throw new OrgSharingError(`私有目录文件已存在但账本里没有 ${def.name}（先手动清理 ${dest}）`);
+      }
+      throw err;
+    }
+    fresh.entries.push(entry);
+    try {
+      await saveCatalogBookLockedAsync(home, fresh);
+    } catch (err) {
+      try { await rmAsync(dest, { force: true }); } catch { /* ignore */ }
+      throw err;
+    }
+  }, { label: "组织私有目录账本" });
+  try {
+    await mutateOrgBookAsync(home, (orgBook) => {
+      const target = orgBook.orgs.find((o) => o.id === org.id);
+      if (!target) return { value: null, changed: false };
+      target.private_catalog = true;
+      return { value: null };
+    });
   } catch { /* ignore */ }
-  appendOrgAudit(home, { action: "org_catalog_published", org_id: org.id, by });
-  recordOrgEvent(home, "org_catalog_published", { org_id: org.id, template_name: def.name, version: def.version, by });
+  await appendOrgAuditAsync(home, { action: "org_catalog_published", org_id: org.id, by });
+  await recordOrgEventAsync(home, "org_catalog_published", { org_id: org.id, template_name: def.name, version: def.version, by });
   return entry;
 }
 
@@ -1178,12 +1576,12 @@ export async function listOrgCatalog(
   actor: string,
   stores?: AccountsStores,
 ): Promise<OrgCatalogEntry[]> {
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await canOrg(home, org.id, actor, "read", stores))) {
-    recordIsolationViolation(home, { orgId: org.id, accountId: actor, what: "catalog", detail: `列出组织 ${org.name} 的私有目录被拒绝` });
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId: actor, what: "catalog", detail: `列出组织 ${org.name} 的私有目录被拒绝` });
     throw new OrgSharingError(`${actor} 没有 ${org.name} 的读权限`);
   }
-  return loadCatalogBook(home).entries.filter((e) => e.org_id === org.id);
+  return (await loadCatalogBookAsync(home)).entries.filter((e) => e.org_id === org.id);
 }
 
 /** 移除组织私有目录里的模板（操作者须该组织 manage；只删组织目录，不动已安装的全局模板）。 */
@@ -1194,23 +1592,28 @@ export async function removeOrgCatalogTemplate(
   opts: { by?: string; stores?: AccountsStores },
 ): Promise<void> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await isOrgManager(home, org, by, opts?.stores))) {
     throw new OrgSharingError(`${by} 不是 ${org.name} 的管理员：移除私有目录模板须机主或该组织 admin`);
   }
-  const book = loadCatalogBook(home);
-  const idx = book.entries.findIndex((e) => e.org_id === org.id && e.name === templateName);
-  if (idx < 0) throw new OrgSharingError(`组织 ${org.name} 的私有目录里没有模板 ${templateName}`);
-  const entry = book.entries[idx]!;
-  try { rmSync(join(resolveNyraHome(home), ORG_CATALOG_DIR, org.id, entry.file), { force: true }); } catch { /* ignore */ }
-  book.entries.splice(idx, 1);
-  saveCatalogBook(home, book);
-  appendOrgAudit(home, { action: "org_catalog_removed", org_id: org.id, by });
+  // 第 100 批：账本删条目与删文件同进 org-catalog 锁（与发布串行，
+  // 并发移除/重发布不撞半截状态）；先落账本再删文件，此前先删
+  // 文件后存账本、存失败会留账本指向已删文件。
+  await ensureHomeDirAsync(home);
+  await withFileLockAsync(resolveNyraHome(home), "org-catalog", async () => {
+    const fresh = await loadCatalogBookAsync(home);
+    const idx = fresh.entries.findIndex((e) => e.org_id === org.id && e.name === templateName);
+    if (idx < 0) throw new OrgSharingError(`组织 ${org.name} 的私有目录里没有模板 ${templateName}`);
+    const [removed] = fresh.entries.splice(idx, 1);
+    await saveCatalogBookLockedAsync(home, fresh);
+    try { await rmAsync(join(resolveNyraHome(home), ORG_CATALOG_DIR, org.id, removed!.file), { force: true }); } catch { /* ignore */ }
+  }, { label: "组织私有目录账本" });
+  await appendOrgAuditAsync(home, { action: "org_catalog_removed", org_id: org.id, by });
 }
 
 /**
  * 从组织私有目录安装模板（操作者须组织 read）。
- * 安装走与公开市场同一条路：importTemplateText（校验信封 + 落盘成 draft，
+ * 安装走与公开市场同一条路：importTemplateTextAsync（校验信封 + 落盘成 draft，
  * 须试跑通过才能激活；与 nyra template install 的状态机一致）。
  */
 export async function installOrgCatalogTemplate(
@@ -1220,18 +1623,18 @@ export async function installOrgCatalogTemplate(
   opts: { by?: string; stores?: AccountsStores },
 ): Promise<TemplateLedgerEntry> {
   const by = opts?.by ?? ORG_OWNER_IDENTITY;
-  const org = getOrg(home, orgRef);
+  const org = await getOrgAsync(home, orgRef);
   if (!(await canOrg(home, org.id, by, "read", opts?.stores))) {
-    recordIsolationViolation(home, { orgId: org.id, accountId: by, what: "catalog", detail: `从组织 ${org.name} 的私有目录安装模板被拒绝` });
+    await recordIsolationViolationAsync(home, { orgId: org.id, accountId: by, what: "catalog", detail: `从组织 ${org.name} 的私有目录安装模板被拒绝` });
     throw new OrgSharingError(`${by} 没有 ${org.name} 的读权限`);
   }
-  const book = loadCatalogBook(home);
+  const book = await loadCatalogBookAsync(home);
   const entry = book.entries.find((e) => e.org_id === org.id && e.name === templateName);
   if (!entry) throw new OrgSharingError(`组织 ${org.name} 的私有目录里没有模板 ${templateName}`);
-  const text = readFileSync(join(resolveNyraHome(home), ORG_CATALOG_DIR, org.id, entry.file), "utf-8");
+  const text = await readFileAsync(join(resolveNyraHome(home), ORG_CATALOG_DIR, org.id, entry.file), "utf-8");
   const knownTools = await marketKnownTools();
-  const installed = importTemplateText(home, text, entry.file, `org:${org.id}`, knownTools);
-  appendOrgAudit(home, { action: "org_catalog_installed", org_id: org.id, by });
-  recordOrgEvent(home, "org_catalog_installed", { org_id: org.id, template_name: installed.name, by });
+  const installed = await importTemplateTextAsync(home, text, entry.file, `org:${org.id}`, knownTools);
+  await appendOrgAuditAsync(home, { action: "org_catalog_installed", org_id: org.id, by });
+  await recordOrgEventAsync(home, "org_catalog_installed", { org_id: org.id, template_name: installed.name, by });
   return installed;
 }

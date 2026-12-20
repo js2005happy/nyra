@@ -13,11 +13,12 @@
 //   - 循环有硬上限：maxIterations（默认 3）、maxMinutes（默认 60）；
 //   - 提议只记元数据与文本替换对，不调模型、不自动重跑、不自动改代码——
 //     唯一的自动动作是 verify 失败后的回滚。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
-  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  lstat as lstatAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync,
+  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { dirname, join, resolve, relative, basename, sep } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -26,8 +27,13 @@ import { resolveHome } from "./config.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { RunStore } from "./runs.ts";
 import { loadRegressionStore, loadRegressionStoreAsync, type RegressionKind, type RegressionStore } from "./regression.ts";
-import { appendGovernanceAudit } from "./governance.ts";
-import { recordArmReward } from "./optimizerArms.ts";
+import { appendGovernanceAudit, appendGovernanceAuditAsync } from "./governance.ts";
+import { recordArmRewardAsync } from "./optimizerArms.ts";
+// 第 96 批：审计与 UCB 臂账本 Async 双生迁回 governance.ts /
+// optimizerArms.ts 叶模块单一实现；此处 re-export 保持 optimizer
+// 对外 API 不变（判定口径不变，同步版在原模块标 @deprecated）。
+export { appendGovernanceAuditAsync, recordArmRewardAsync };
+export { ensureArmAsync, loadArmsLedgerAsync, recordLoopRunAsync } from "./optimizerArms.ts";
 import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 
 export class OptimizerError extends Error {}
@@ -96,12 +102,12 @@ function newProposalId(): string {
   return `op_${randomBytes(6).toString("hex")}`;
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -133,21 +139,22 @@ function isProposalStore(raw: unknown): raw is ProposalStore {
  * 读提案账本整表；不存在返回空账，符号链接拒绝，损坏/格式无效先备份
  * 再抛错（不静默重建）。
  * @deprecated 第 94 批登记：async 路径改用 loadProposalStoreAsync；
- * 同步版保留兼容（同步调用方未切，登记残余）。
+ * 同步版保留兼容。
  */
 export function loadProposalStore(home: string): ProposalStore {
   const path = join(resolveHome(home), STORE_FILE);
   if (!existsSync(path)) return { version: 1, proposals: [] };
   if (lstatSync(path).isSymbolicLink()) throw new OptimizerError(`${STORE_FILE} 不能是符号链接`);
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new OptimizerError(`${STORE_FILE} 损坏，已备份，请检查后恢复`);
   }
   if (!isProposalStore(raw)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new OptimizerError(`${STORE_FILE} 格式无效，已备份`);
   }
   return raw;
@@ -163,29 +170,34 @@ function saveProposalStore(home: string, store: ProposalStore): void {
 // 整表读写走 fs/promises 真 async IO；校验判定与同步版共用
 // isProposalStore，文案/fail-closed 口径逐字一致（不存在回空账、
 // 符号链接拒绝、损坏/格式无效先备份再抛错、原子写 0600）。同步面
-// 保留兼容（edit/decide/apply/revert 等同步调用方未切，登记残余）。
+// 保留兼容；edit/decide/apply/revert 等残余面第 95 批补 Async 双生。
 
-async function backupCorruptAsync(path: string): Promise<void> {
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
-/** saveJsonAtomic 的 async 等价（第 94 批）：原子写 0600、符号链接拒绝口径一致。 */
-async function saveJsonAtomicAsync(home: string, file: string, data: unknown): Promise<void> {
+/** saveJsonAtomic 的 async 等价（第 94 批）：原子写 0600、符号链接拒绝口径一致。
+ * 第 96 批：臂账本 Async 双生迁回 optimizerArms.ts 后，本函数只服务
+ * 提案账本，错误类恒 OptimizerError（口径不变）。 */
+async function saveJsonAtomicAsync(
+  home: string, file: string, data: unknown,
+): Promise<void> {
   const path = join(resolveHome(home), file);
   await mkdirAsync(dirname(path), { recursive: true });
+  let symlinkError: Error | null = null;
   try {
     if ((await lstatAsync(path)).isSymbolicLink()) {
-      throw new OptimizerError(`${file} 不能是符号链接`);
+      symlinkError = new OptimizerError(`${file} 不能是符号链接`);
     }
   } catch (err) {
-    if (err instanceof OptimizerError) throw err;
     if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
   }
+  if (symlinkError) throw symlinkError;
   const tmp = join(dirname(path), `.${file}-${process.pid}-${randomBytes(4).toString("hex")}`);
   const fh = await openAsync(tmp, "w", 0o600);
   try {
@@ -217,14 +229,15 @@ export async function loadProposalStoreAsync(home: string): Promise<ProposalStor
   }
   if (st.isSymbolicLink()) throw new OptimizerError(`${STORE_FILE} 不能是符号链接`);
   let raw: unknown;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch {
-    await backupCorruptAsync(path);
+    await backupCorruptAsync(path, fp);
     throw new OptimizerError(`${STORE_FILE} 损坏，已备份，请检查后恢复`);
   }
   if (!isProposalStore(raw)) {
-    await backupCorruptAsync(path);
+    await backupCorruptAsync(path, fp);
     throw new OptimizerError(`${STORE_FILE} 格式无效，已备份`);
   }
   return raw;
@@ -235,6 +248,14 @@ async function saveProposalStoreAsync(home: string, store: ProposalStore): Promi
   await saveJsonAtomicAsync(home, STORE_FILE, store);
 }
 
+// ---- 第 96 批：UCB 臂账本与治理审计 Async 双生已迁回叶模块 ----
+// 臂账本（loadArmsLedgerAsync/ensureArmAsync/recordArmRewardAsync/
+// recordLoopRunAsync）迁回 optimizerArms.ts，审计
+// （appendGovernanceAuditAsync）迁回 governance.ts；本文件顶部
+// re-export 保持 API 不变，判定口径不变。
+
+/** @deprecated 第 95 批登记：async 路径改用 mirrorEventAsync；同步版
+ * 保留给同步双生（propose/decide/apply/revert 同步版）。 */
 function mirrorEvent(home: string, runId: string | null, type: string, fields: Record<string, unknown>): void {
   if (!runId) return;
   for (const dir of ["tasks", "runs"]) {
@@ -247,8 +268,34 @@ function mirrorEvent(home: string, runId: string | null, type: string, fields: R
   }
 }
 
+/** mirrorEvent 的 async 等价（第 95 批）：运行事件镜像走 RunStore
+ * async 面，目录探测顺序（tasks 优先）与吞错口径同同步版。 */
+async function mirrorEventAsync(
+  home: string, runId: string | null, type: string, fields: Record<string, unknown>,
+): Promise<void> {
+  if (!runId) return;
+  for (const dir of ["tasks", "runs"]) {
+    try {
+      const store = new RunStore(join(home, dir));
+      await store.loadAsync(runId);
+      await store.appendEventAsync(runId, type, fields);
+      return;
+    } catch { /* 不在这个目录，换下一个 */ }
+  }
+}
+
+/** @deprecated 第 95 批登记：async 路径改用 auditAsync；同步版保留给
+ * 同步双生（propose/decide/apply 同步版）。 */
 function audit(home: string, action: string, proposalId: string, extra: Record<string, unknown> = {}): void {
   appendGovernanceAudit(home, { action, proposal_id: proposalId, ...extra });
+}
+
+/** audit 的 async 等价（第 95 批）：治理审计走 appendGovernanceAuditAsync，
+ * 字段组装口径同同步版。 */
+async function auditAsync(
+  home: string, action: string, proposalId: string, extra: Record<string, unknown> = {},
+): Promise<void> {
+  await appendGovernanceAuditAsync(home, { action, proposal_id: proposalId, ...extra });
 }
 
 /** 目标文件只限工作目录下的 .md 指令文档：相对路径、.md 结尾、不碰 MEMORY.md 与 .nyra/。 */
@@ -387,7 +434,7 @@ export function proposeOptimization(
  * 第 94 批提案账本整表读写 async）：回归账本走 loadRegressionStoreAsync
  * 真 async 读（只在给了用例 id/fromRegression 时读），提案账本走
  * loadProposalStoreAsync/saveProposalStoreAsync；校验/文案/fail-closed
- * 口径与同步版逐字一致。审计 append 与事件镜像仍同步（登记残余）。 */
+ * 口径与同步版逐字一致。第 95 批审计 append 与事件镜像切 Async 双生。 */
 export async function proposeOptimizationAsync(
   home: string,
   opts: ProposeOptimizationOpts,
@@ -400,8 +447,8 @@ export async function proposeOptimizationAsync(
   const store = await loadProposalStoreAsync(home);
   store.proposals.unshift(proposal);
   await saveProposalStoreAsync(home, store);
-  audit(home, "proposal_created", proposal.id, { source: source.kind });
-  mirrorEvent(home, opts.runId ?? null, "proposal_created", { proposal_id: proposal.id, source: source.kind });
+  await auditAsync(home, "proposal_created", proposal.id, { source: source.kind });
+  await mirrorEventAsync(home, opts.runId ?? null, "proposal_created", { proposal_id: proposal.id, source: source.kind });
   return proposal;
 }
 
@@ -479,14 +526,11 @@ function buildProposal(
   return { proposal, source };
 }
 
-export function editProposal(
-  home: string,
-  id: string,
-  opts: { oldText?: string | undefined; newText?: string | undefined; rationale?: string | undefined; by?: string },
-): OptimizationProposal {
-  const store = loadProposalStore(home);
-  const proposal = store.proposals.find((p) => p.id === id);
-  if (!proposal) throw new OptimizerError(`找不到提议 ${id}`);
+type EditProposalOpts = { oldText?: string | undefined; newText?: string | undefined; rationale?: string | undefined; by?: string };
+
+/** edit 校验/修订核心（第 95 批抽出，同步/async 双生共用）：只改
+ * 提议对象，不读/写账本；判定顺序与文案逐字不变。 */
+function applyEditProposal(proposal: OptimizationProposal, id: string, opts: EditProposalOpts): void {
   if (proposal.status !== "draft" && proposal.status !== "failed") throw new OptimizerError(`提议 ${id} 已是 ${proposal.status}，不能再改（想改请重新起草）`);
   if (proposal.status === "failed") proposal.status = "draft";
   if (opts.oldText !== undefined) proposal.oldText = opts.oldText.trim();
@@ -500,10 +544,52 @@ export function editProposal(
   }
   proposal.updatedAt = nowIso();
   proposal.history.push({ at: nowIso(), action: "edited", by: (opts.by ?? "cli").trim() || "cli", note: "人工修订提议文本" });
+}
+
+/** @deprecated 第 95 批登记：async 路径改用 editProposalAsync；同步版保留兼容。 */
+export function editProposal(
+  home: string,
+  id: string,
+  opts: EditProposalOpts,
+): OptimizationProposal {
+  const store = loadProposalStore(home);
+  const proposal = findProposal(store, id);
+  applyEditProposal(proposal, id, opts);
   saveProposalStore(home, store);
   return proposal;
 }
 
+/** editProposal 的 async 等价（第 95 批）：账本整表读写走 Async 双生，
+ * 校验核共用，文案/fail-closed 口径与同步版逐字一致。 */
+export async function editProposalAsync(
+  home: string,
+  id: string,
+  opts: EditProposalOpts,
+): Promise<OptimizationProposal> {
+  const store = await loadProposalStoreAsync(home);
+  const proposal = findProposal(store, id);
+  applyEditProposal(proposal, id, opts);
+  await saveProposalStoreAsync(home, store);
+  return proposal;
+}
+
+/** decide 校验/落定核心（第 95 批抽出，同步/async 双生共用）：只改
+ * 提议对象并返回落定人，不读/写账本；判定与文案逐字不变。 */
+function applyDecideProposal(
+  proposal: OptimizationProposal,
+  id: string,
+  decision: "approved" | "rejected",
+  by: string,
+  opts?: { note?: string | undefined; runId?: string | null },
+): string {
+  if (proposal.status !== "draft") throw new OptimizerError(`提议 ${id} 已是 ${proposal.status}，不能再定`);
+  proposal.status = decision;
+  proposal.updatedAt = nowIso();
+  proposal.history.push({ at: nowIso(), action: decision, by: (by ?? "cli").trim() || "cli", note: (opts?.note ?? "").trim().slice(0, 200) });
+  return proposal.history[proposal.history.length - 1]!.by;
+}
+
+/** @deprecated 第 95 批登记：async 路径改用 decideProposalAsync；同步版保留兼容。 */
 export function decideProposal(
   home: string,
   id: string,
@@ -512,15 +598,29 @@ export function decideProposal(
   opts?: { note?: string | undefined; runId?: string | null },
 ): OptimizationProposal {
   const store = loadProposalStore(home);
-  const proposal = store.proposals.find((p) => p.id === id);
-  if (!proposal) throw new OptimizerError(`找不到提议 ${id}`);
-  if (proposal.status !== "draft") throw new OptimizerError(`提议 ${id} 已是 ${proposal.status}，不能再定`);
-  proposal.status = decision;
-  proposal.updatedAt = nowIso();
-  proposal.history.push({ at: nowIso(), action: decision, by: (by ?? "cli").trim() || "cli", note: (opts?.note ?? "").trim().slice(0, 200) });
+  const proposal = findProposal(store, id);
+  const decidedBy = applyDecideProposal(proposal, id, decision, by, opts);
   saveProposalStore(home, store);
-  audit(home, "proposal_decided", id, { decision, by: proposal.history[proposal.history.length - 1]!.by });
+  audit(home, "proposal_decided", id, { decision, by: decidedBy });
   mirrorEvent(home, opts?.runId ?? null, "proposal_decided", { proposal_id: id, decision });
+  return proposal;
+}
+
+/** decideProposal 的 async 等价（第 95 批）：账本整表读写、审计与
+ * 事件镜像走 Async 双生，校验核共用，文案与同步版逐字一致。 */
+export async function decideProposalAsync(
+  home: string,
+  id: string,
+  decision: "approved" | "rejected",
+  by: string,
+  opts?: { note?: string | undefined; runId?: string | null },
+): Promise<OptimizationProposal> {
+  const store = await loadProposalStoreAsync(home);
+  const proposal = findProposal(store, id);
+  const decidedBy = applyDecideProposal(proposal, id, decision, by, opts);
+  await saveProposalStoreAsync(home, store);
+  await auditAsync(home, "proposal_decided", id, { decision, by: decidedBy });
+  await mirrorEventAsync(home, opts?.runId ?? null, "proposal_decided", { proposal_id: id, decision });
   return proposal;
 }
 
@@ -532,69 +632,144 @@ function writeFileKeepMode(path: string, content: string): void {
   writeFileSync(path, content, "utf-8");
 }
 
-/**
- * 把提议的改动写进目标文件（须先人批）。
- *   - oldText 为空 → 把 newText 追加到文件末尾；
- *   - oldText 非空 → 必须在文件里恰好出现一次，替换成 newText。
- * 追加时记下 appliedSuffix，供回滚时原样去掉。
- */
-export function applyProposal(home: string, id: string, workdir: string, opts?: { by?: string; runId?: string | null }): OptimizationProposal {
-  const store = loadProposalStore(home);
-  const proposal = store.proposals.find((p) => p.id === id);
-  if (!proposal) throw new OptimizerError(`找不到提议 ${id}`);
+/** writeFileKeepMode 的 async 等价（第 95 批）：整写目标文件，
+ * 已存在文件权限保留口径同同步版。 */
+async function writeFileKeepModeAsync(path: string, content: string): Promise<void> {
+  await writeFileAsync(path, content, "utf-8");
+}
+
+/** apply 前置校验核（第 95 批抽出，同步/async 双生共用）。 */
+function assertApplyable(proposal: OptimizationProposal, id: string): void {
   if (proposal.status !== "approved") throw new OptimizerError(`提议 ${id} 是 ${proposal.status}，须先人批（approve）才能改文件`);
   if (proposal.iterations >= proposal.caps.maxIterations) {
     throw new OptimizerError(`提议 ${id} 已达循环上限（${proposal.caps.maxIterations} 次），不能再改`);
   }
-  const path = resolveTargetPath(workdir, proposal.target);
-  if (!existsSync(path)) throw new OptimizerError(`目标文件不存在：${proposal.target}`);
-  const content = readFileSync(path, "utf-8");
-  let next: string;
-  let appliedSuffix: string | null = null;
+}
+
+/** apply 文本变换核（第 95 批抽出，同步/async 双生共用）：追加记
+ * appliedSuffix、替换须 oldText 恰好出现一次，文案逐字不变。 */
+function computeApply(
+  content: string, proposal: OptimizationProposal,
+): { next: string; appliedSuffix: string | null } {
   if (!proposal.oldText) {
     const suffix = (content.endsWith("\n") || content.length === 0 ? "" : "\n") + proposal.newText + "\n";
-    next = content + suffix;
-    appliedSuffix = suffix;
-  } else {
-    const parts = content.split(proposal.oldText);
-    if (parts.length - 1 !== 1) {
-      throw new OptimizerError(`目标文件里 oldText 出现 ${parts.length - 1} 次（须恰好 1 次），拒绝改文件`);
-    }
-    next = content.replace(proposal.oldText, proposal.newText);
+    return { next: content + suffix, appliedSuffix: suffix };
   }
-  writeFileKeepMode(path, next);
+  const parts = content.split(proposal.oldText);
+  if (parts.length - 1 !== 1) {
+    throw new OptimizerError(`目标文件里 oldText 出现 ${parts.length - 1} 次（须恰好 1 次），拒绝改文件`);
+  }
+  return { next: content.replace(proposal.oldText, proposal.newText), appliedSuffix: null };
+}
+
+/** apply 落定核（第 95 批抽出，同步/async 双生共用）：目标文件已写
+ * 完后回填提议状态/历史，口径逐字不变。 */
+function markApplied(
+  proposal: OptimizationProposal, appliedSuffix: string | null,
+  opts?: { by?: string; runId?: string | null },
+): void {
   proposal.appliedSuffix = appliedSuffix;
   proposal.iterations += 1;
   proposal.status = "applied";
   proposal.updatedAt = nowIso();
   proposal.history.push({ at: nowIso(), action: "applied", by: (opts?.by ?? "cli").trim() || "cli", note: `第 ${proposal.iterations} 次改动，目标 ${proposal.target}` });
+}
+
+/**
+ * 把提议的改动写进目标文件（须先人批）。
+ *   - oldText 为空 → 把 newText 追加到文件末尾；
+ *   - oldText 非空 → 必须在文件里恰好出现一次，替换成 newText。
+ * 追加时记下 appliedSuffix，供回滚时原样去掉。
+ * @deprecated 第 95 批登记：async 路径改用 applyProposalAsync；同步版保留兼容。
+ */
+export function applyProposal(home: string, id: string, workdir: string, opts?: { by?: string; runId?: string | null }): OptimizationProposal {
+  const store = loadProposalStore(home);
+  const proposal = findProposal(store, id);
+  assertApplyable(proposal, id);
+  const path = resolveTargetPath(workdir, proposal.target);
+  if (!existsSync(path)) throw new OptimizerError(`目标文件不存在：${proposal.target}`);
+  const { next, appliedSuffix } = computeApply(readFileSync(path, "utf-8"), proposal);
+  writeFileKeepMode(path, next);
+  markApplied(proposal, appliedSuffix, opts);
   saveProposalStore(home, store);
   audit(home, "proposal_applied", id, { target: proposal.target, iteration: proposal.iterations });
   mirrorEvent(home, opts?.runId ?? null, "proposal_applied", { proposal_id: id, target: proposal.target });
   return proposal;
 }
 
-/** 把一次已应用的改动还原（确定性文本还原，不硬写）。 */
+/** applyProposal 的 async 等价（第 95 批）：账本整表读写、目标文件
+ * 读写、审计与事件镜像走 Async 双生；校验核共用，目标不存在/
+ * oldText 次数文案与同步版逐字一致。目标存在性走 stat（跟随符号
+ * 链接，同 existsSync 口径），读失败原样抛（同同步版）。 */
+export async function applyProposalAsync(
+  home: string, id: string, workdir: string, opts?: { by?: string; runId?: string | null },
+): Promise<OptimizationProposal> {
+  const store = await loadProposalStoreAsync(home);
+  const proposal = findProposal(store, id);
+  assertApplyable(proposal, id);
+  const path = resolveTargetPath(workdir, proposal.target);
+  try {
+    await statAsync(path);
+  } catch {
+    throw new OptimizerError(`目标文件不存在：${proposal.target}`);
+  }
+  const { next, appliedSuffix } = computeApply(await readFileAsync(path, "utf-8"), proposal);
+  await writeFileKeepModeAsync(path, next);
+  markApplied(proposal, appliedSuffix, opts);
+  await saveProposalStoreAsync(home, store);
+  await auditAsync(home, "proposal_applied", id, { target: proposal.target, iteration: proposal.iterations });
+  await mirrorEventAsync(home, opts?.runId ?? null, "proposal_applied", { proposal_id: id, target: proposal.target });
+  return proposal;
+}
+
+/** 回滚文本变换核（第 95 批抽出，同步/async 双生共用）：确定性
+ * 文本还原，对不上不硬写，reason 文案逐字不变。 */
+function computeRevert(
+  content: string, proposal: OptimizationProposal,
+): { ok: boolean; reason: string; next: string | null } {
+  if (proposal.appliedSuffix !== null) {
+    if (!content.endsWith(proposal.appliedSuffix)) {
+      return { ok: false, reason: "目标文件末尾已不是提议追加的内容（可能被改动过），拒绝回滚", next: null };
+    }
+    return { ok: true, reason: "", next: content.slice(0, content.length - proposal.appliedSuffix.length) };
+  }
+  if (proposal.oldText) {
+    const parts = content.split(proposal.newText);
+    if (parts.length - 1 !== 1) {
+      return { ok: false, reason: `目标文件里 newText 出现 ${parts.length - 1} 次（须恰好 1 次），拒绝回滚`, next: null };
+    }
+    return { ok: true, reason: "", next: content.replace(proposal.newText, proposal.oldText) };
+  }
+  return { ok: false, reason: "无法确定回滚方式（既无追加尾巴也无 oldText）", next: null };
+}
+
+/** 把一次已应用的改动还原（确定性文本还原，不硬写）。
+ * @deprecated 第 95 批登记：async 路径改用 revertChangeAsync；同步版
+ * 保留给 revertProposal 同步版。 */
 function revertChange(workdir: string, proposal: OptimizationProposal): { ok: boolean; reason: string } {
   const path = resolveTargetPath(workdir, proposal.target);
   if (!existsSync(path)) return { ok: false, reason: `目标文件不存在：${proposal.target}` };
-  const content = readFileSync(path, "utf-8");
-  let next: string;
-  if (proposal.appliedSuffix !== null) {
-    if (!content.endsWith(proposal.appliedSuffix)) {
-      return { ok: false, reason: "目标文件末尾已不是提议追加的内容（可能被改动过），拒绝回滚" };
-    }
-    next = content.slice(0, content.length - proposal.appliedSuffix.length);
-  } else if (proposal.oldText) {
-    const parts = content.split(proposal.newText);
-    if (parts.length - 1 !== 1) {
-      return { ok: false, reason: `目标文件里 newText 出现 ${parts.length - 1} 次（须恰好 1 次），拒绝回滚` };
-    }
-    next = content.replace(proposal.newText, proposal.oldText);
-  } else {
-    return { ok: false, reason: "无法确定回滚方式（既无追加尾巴也无 oldText）" };
-  }
+  const { ok, reason, next } = computeRevert(readFileSync(path, "utf-8"), proposal);
+  if (!ok || next === null) return { ok: false, reason };
   writeFileKeepMode(path, next);
+  return { ok: true, reason: "" };
+}
+
+/** revertChange 的 async 等价（第 95 批）：目标文件读写走 Async 面，
+ * 变换核共用；目标不存在（stat 跟随符号链接，同 existsSync 口径）
+ * 与拒绝回滚 reason 文案与同步版逐字一致，读失败原样抛。 */
+async function revertChangeAsync(
+  workdir: string, proposal: OptimizationProposal,
+): Promise<{ ok: boolean; reason: string }> {
+  const path = resolveTargetPath(workdir, proposal.target);
+  try {
+    await statAsync(path);
+  } catch {
+    return { ok: false, reason: `目标文件不存在：${proposal.target}` };
+  }
+  const { ok, reason, next } = computeRevert(await readFileAsync(path, "utf-8"), proposal);
+  if (!ok || next === null) return { ok: false, reason };
+  await writeFileKeepModeAsync(path, next);
   return { ok: true, reason: "" };
 }
 
@@ -778,10 +953,9 @@ async function verifyProposalInner(
   opts?: { runner?: VerifyRunner; by?: string; runId?: string | null },
 ): Promise<VerifyOutcome> {
   // 第 94 批：verify 本就是 async 面，提案账本整表读写切 Async 双生；
-  // 目标文件回滚、审计 append、事件镜像与臂奖励回填仍同步（登记残余）。
+  // 第 95 批目标文件回滚、审计 append、事件镜像与臂奖励回填切 Async 双生。
   const store = await loadProposalStoreAsync(home);
-  const proposal = store.proposals.find((p) => p.id === id);
-  if (!proposal) throw new OptimizerError(`找不到提议 ${id}`);
+  const proposal = findProposal(store, id);
   if (proposal.status !== "applied") throw new OptimizerError(`提议 ${id} 是 ${proposal.status}，只有 applied 的提议才能验证`);
   const runner = opts?.runner ?? defaultVerifyRunner;
   const timeoutMs = proposal.caps.maxMinutes * 60 * 1000;
@@ -808,11 +982,11 @@ async function verifyProposalInner(
     proposal.updatedAt = nowIso();
     proposal.history.push({ at: nowIso(), action: "released", by, note: `validation ${validation.ran ? "通过" : "无测试"}，holdout ${holdout.ran ? "通过" : "无测试"}，放行` });
     await saveProposalStoreAsync(home, store);
-    audit(home, "proposal_released", id, { holdout_passed: true });
-    mirrorEvent(home, opts?.runId ?? null, "proposal_released", { proposal_id: id, holdout_passed: true });
+    await auditAsync(home, "proposal_released", id, { holdout_passed: true });
+    await mirrorEventAsync(home, opts?.runId ?? null, "proposal_released", { proposal_id: id, holdout_passed: true });
   } else {
     const reason = !validation.ok ? "validation 未通过" : "holdout 未通过";
-    const revertedResult = revertChange(workdir, proposal);
+    const revertedResult = await revertChangeAsync(workdir, proposal);
     reverted = revertedResult.ok;
     revertError = revertedResult.ok ? null : revertedResult.reason;
     proposal.status = "failed";
@@ -824,37 +998,66 @@ async function verifyProposalInner(
       note: `${reason}，已自动回滚${reverted ? "" : "（回滚失败：" + (revertError ?? "") + "，须人工恢复）"}`.slice(0, 500),
     });
     await saveProposalStoreAsync(home, store);
-    audit(home, "proposal_failed", id, { reason });
-    mirrorEvent(home, opts?.runId ?? null, "proposal_failed", { proposal_id: id, reason });
+    await auditAsync(home, "proposal_failed", id, { reason });
+    await mirrorEventAsync(home, opts?.runId ?? null, "proposal_failed", { proposal_id: id, reason });
     if (reverted) {
       proposal.appliedSuffix = null;
       await saveProposalStoreAsync(home, store);
-      mirrorEvent(home, opts?.runId ?? null, "proposal_reverted", { proposal_id: id, target: proposal.target });
+      await mirrorEventAsync(home, opts?.runId ?? null, "proposal_reverted", { proposal_id: id, target: proposal.target });
     }
   }
   if (proposal.armKey) {
     // G-P1-29：verify 结果回填 UCB 臂账本（放行记 1、失败记 0），下一轮 loop 重排。
-    recordArmReward(home, proposal.armKey, proposal.status === "released" ? 1 : 0);
+    await recordArmRewardAsync(home, proposal.armKey, proposal.status === "released" ? 1 : 0);
   }
   return { proposal, validation, holdout, reverted, revertError };
 }
 
-/** 人工回滚一次已应用（或验证失败）的提议，回滚后回到 draft，可修订再批。 */
-export function revertProposal(home: string, id: string, workdir: string, opts?: { by?: string; runId?: string | null }): OptimizationProposal {
-  const store = loadProposalStore(home);
-  const proposal = store.proposals.find((p) => p.id === id);
-  if (!proposal) throw new OptimizerError(`找不到提议 ${id}`);
+/** revert 前置校验核（第 95 批抽出，同步/async 双生共用）。 */
+function assertRevertable(proposal: OptimizationProposal, id: string): void {
   if (proposal.status !== "applied" && proposal.status !== "failed") {
     throw new OptimizerError(`提议 ${id} 是 ${proposal.status}，只有 applied 或 failed 的提议才能回滚`);
   }
-  const result = revertChange(workdir, proposal);
-  if (!result.ok) throw new OptimizerError(`回滚失败：${result.reason}`);
+}
+
+/** revert 落定核（第 95 批抽出，同步/async 双生共用）：目标文件已
+ * 还原后回填提议状态/历史，口径逐字不变。 */
+function markReverted(
+  proposal: OptimizationProposal, opts?: { by?: string; runId?: string | null },
+): void {
   proposal.appliedSuffix = null;
   proposal.status = "draft";
   proposal.updatedAt = nowIso();
   proposal.history.push({ at: nowIso(), action: "reverted", by: (opts?.by ?? "cli").trim() || "cli", note: `人工回滚 ${proposal.target}，回到 draft` });
+}
+
+/** 人工回滚一次已应用（或验证失败）的提议，回滚后回到 draft，可修订再批。
+ * @deprecated 第 95 批登记：async 路径改用 revertProposalAsync；同步版保留兼容。 */
+export function revertProposal(home: string, id: string, workdir: string, opts?: { by?: string; runId?: string | null }): OptimizationProposal {
+  const store = loadProposalStore(home);
+  const proposal = findProposal(store, id);
+  assertRevertable(proposal, id);
+  const result = revertChange(workdir, proposal);
+  if (!result.ok) throw new OptimizerError(`回滚失败：${result.reason}`);
+  markReverted(proposal, opts);
   saveProposalStore(home, store);
   mirrorEvent(home, opts?.runId ?? null, "proposal_reverted", { proposal_id: id, target: proposal.target });
+  return proposal;
+}
+
+/** revertProposal 的 async 等价（第 95 批）：账本整表读写、目标
+ * 文件回滚与事件镜像走 Async 双生；校验核共用，文案与同步版逐字一致。 */
+export async function revertProposalAsync(
+  home: string, id: string, workdir: string, opts?: { by?: string; runId?: string | null },
+): Promise<OptimizationProposal> {
+  const store = await loadProposalStoreAsync(home);
+  const proposal = findProposal(store, id);
+  assertRevertable(proposal, id);
+  const result = await revertChangeAsync(workdir, proposal);
+  if (!result.ok) throw new OptimizerError(`回滚失败：${result.reason}`);
+  markReverted(proposal, opts);
+  await saveProposalStoreAsync(home, store);
+  await mirrorEventAsync(home, opts?.runId ?? null, "proposal_reverted", { proposal_id: id, target: proposal.target });
   return proposal;
 }
 
@@ -949,7 +1152,7 @@ export async function handleOptimize(args: string[], home: string, workdir: stri
   if (sub === "edit") {
     const id = rest[0];
     if (!id) throw new OptimizerError("用法：nyra optimize edit <提议 id> [--old-text <文本>] [--new-text <文本>] [--rationale <理由>]");
-    const proposal = editProposal(home, id, {
+    const proposal = await editProposalAsync(home, id, {
       oldText: getFlag(rest, "--old-text") ?? undefined,
       newText: getFlag(rest, "--new-text") ?? undefined,
       rationale: getFlag(rest, "--rationale") ?? undefined,
@@ -964,7 +1167,7 @@ export async function handleOptimize(args: string[], home: string, workdir: stri
       console.log(`这一步是人批：${sub === "approve" ? "批准提议生效（之后 apply 才会改文件）" : "拒绝提议"}。确认请加 --yes。`);
       return 2;
     }
-    const proposal = decideProposal(home, id, sub === "approve" ? "approved" : "rejected", "cli", { note: getFlag(rest, "--note") ?? undefined });
+    const proposal = await decideProposalAsync(home, id, sub === "approve" ? "approved" : "rejected", "cli", { note: getFlag(rest, "--note") ?? undefined });
     console.log(`提议 ${proposal.id} 已标为 ${proposal.status}`);
     return 0;
   }
@@ -975,7 +1178,7 @@ export async function handleOptimize(args: string[], home: string, workdir: stri
       console.log("apply 会真的改目标文件。确认请加 --yes。");
       return 2;
     }
-    const proposal = applyProposal(home, id, workdir);
+    const proposal = await applyProposalAsync(home, id, workdir);
     console.log(`提议 ${proposal.id} 已改进 ${proposal.target}（第 ${proposal.iterations} 次），状态 applied；下一步 verify。`);
     return 0;
   }
@@ -1003,7 +1206,7 @@ export async function handleOptimize(args: string[], home: string, workdir: stri
       console.log("revert 会把目标文件改回提议之前的状态，提议回到 draft。确认请加 --yes。");
       return 2;
     }
-    const proposal = revertProposal(home, id, workdir);
+    const proposal = await revertProposalAsync(home, id, workdir);
     console.log(`提议 ${proposal.id} 已回滚，回到 draft，可修订再批`);
     return 0;
   }

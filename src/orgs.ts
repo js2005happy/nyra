@@ -32,16 +32,22 @@
 // 损坏先备份再抛错，不静默重建；审计 ~/.nyra/org-audit.jsonl 只追加，
 // 只记动作、组织 id、账号 id、角色，不记邮箱、不记 token；组织变更另
 // 记一条运行事件（org_created 等，见 src/runs.ts 的 EVENT_FIELDS）。
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
+import {
+  chmod as chmodAsync, lstat as lstatAsync,
+  mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
+  rename as renameAsync, rm as rmAsync,
+} from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { AccountStore, getCurrentAccount, normalizeEmail, type Account, type AccountsStores } from "./accounts.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { appendLedgerLine } from "./resourceLimits.ts";
-import { withFileLock } from "./fileLock.ts";
+import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 
 export const ORGS_FILE = "orgs.json";
@@ -153,6 +159,35 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
   }
 }
 
+async function ensureHomeDirAsync(home: string): Promise<string> {
+  const dir = resolveNyraHome(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try { await chmodAsync(dir, 0o700); } catch { /* ignore */ }
+  }
+  return dir;
+}
+
+/** writeJsonAtomic 的 async 等价（第 98 批）：tmp 0600 + fsync + rename 口径一致。 */
+async function writeJsonAtomicAsync(home: string, filename: string, data: string): Promise<void> {
+  const dir = await ensureHomeDirAsync(home);
+  const path = join(dir, filename);
+  const tmp = join(dir, `.${filename}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(data, "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    await renameAsync(tmp, path);
+  } catch (err) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
@@ -165,11 +200,16 @@ function newOrgId(): string {
   return "org_" + randomBytes(6).toString("hex");
 }
 
-/** 读组织账本：没有返回空账本；损坏先备份再抛错（不静默重建）。 */
+/**
+ * 读组织账本：没有返回空账本；损坏先备份再抛错（不静默重建）。
+ * @deprecated 第 97 批登记：async 路径改用 loadOrgBookAsync；同步版保留兼容
+ * （第 98 批锁内 mutate 已切 async，同步链只剩同步公开面本身）。
+ */
 export function loadOrgBook(home: string): OrgBook {
   const path = orgsPath(home);
   if (!existsSync(path)) return { version: 1, orgs: [] };
   let parsed: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
@@ -177,7 +217,30 @@ export function loadOrgBook(home: string): OrgBook {
     // 第 43 批：备份用复制、不移走原文件——移走后下一轮读到空账本，
     // 组织与强制 SSO 设置等于被清掉，fail-closed 只生效一轮。
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { copyFileSync(path, backup); } catch { /* ignore */ }
+    try { copyCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
+    throw new OrgError(`${ORGS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!isPlainObject(parsed) || !Array.isArray(parsed["orgs"])) {
+    throw new OrgError(`${ORGS_FILE} 结构不对（须含 orgs 列表）`);
+  }
+  return { version: 1, orgs: parsed["orgs"] as Org[] };
+}
+
+/**
+ * loadOrgBook 的 async 等价（第 97 批）：不存在回空账本、损坏复制
+ * 备份（不移走原文件）再抛错、结构校验文案与同步版逐字一致。
+ * 同步版保留兼容。
+ */
+export async function loadOrgBookAsync(home: string): Promise<OrgBook> {
+  const path = orgsPath(home);
+  let parsed: unknown;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
+  try {
+    parsed = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, orgs: [] };
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { await copyCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
     throw new OrgError(`${ORGS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isPlainObject(parsed) || !Array.isArray(parsed["orgs"])) {
@@ -190,20 +253,37 @@ function saveOrgBookLocked(home: string, book: OrgBook): void {
   writeJsonAtomic(home, ORGS_FILE, JSON.stringify(book, null, 2) + "\n");
 }
 
+async function saveOrgBookLockedAsync(home: string, book: OrgBook): Promise<void> {
+  await writeJsonAtomicAsync(home, ORGS_FILE, JSON.stringify(book, null, 2) + "\n");
+}
+
 /**
- * 整表写入口（orgSharing.ts 的镜像写在用）：写瞬间进锁串行化。
+ * 整表写入口：写瞬间进锁串行化。
  * 注意这只护写、不护调用方的读-改——拿旧快照来写的调用方仍可能
- * 覆盖并发改动；本文件内的写路径一律走 mutateOrgBook 锁内重读。
+ * 覆盖并发改动；写路径一律优先走 mutateOrgBookAsync 锁内重读。
  * 已持有 orgs 锁时绝不能调它（锁不可重入，会自死锁到超时）。
+ * @deprecated 第 98 批登记：async 路径改用 saveOrgBookAsync /
+ * mutateOrgBookAsync；同步版保留兼容。
  */
 export function saveOrgBook(home: string, book: OrgBook): void {
   withFileLock(resolveNyraHome(home), "orgs", () => saveOrgBookLocked(home, book), { label: "组织账本" });
 }
 
 /**
+ * saveOrgBook 的 async 等价（第 98 批）：与同步版同一把 orgs 目录锁
+ * （withFileLockAsync），锁内 async 原子写。同样只护写、不护读-改；
+ * 已持有 orgs 锁时绝不能调（不可重入）。同步版保留兼容。
+ */
+export async function saveOrgBookAsync(home: string, book: OrgBook): Promise<void> {
+  await withFileLockAsync(resolveNyraHome(home), "orgs", () => saveOrgBookLockedAsync(home, book), { label: "组织账本" });
+}
+
+/**
  * 第 45 批：组织账本写路径进跨进程锁，锁内重读、只合并本条字段
  * 再存，不整本覆盖 await 前的快照。校验类 await（查账号/权限）
  * 一律前置在锁外，锁内只做同步复核与改写。changed=false 不落盘。
+ * @deprecated 第 98 批登记：async 路径改用 mutateOrgBookAsync；
+ * 同步版保留兼容（同步公开面 createOrg 等仍在用）。
  */
 function mutateOrgBook<T>(
   home: string,
@@ -213,6 +293,27 @@ function mutateOrgBook<T>(
     const book = loadOrgBook(home);
     const result = fn(book);
     if (result.changed !== false) saveOrgBookLocked(home, book);
+    return result.value;
+  }, { label: "组织账本" });
+}
+
+/**
+ * mutateOrgBook 的 async 等价（第 98 批，97 批残余收口）：与同步版
+ * 同一把 orgs 目录锁（withFileLockAsync，owner/stale/超时口径一致），
+ * 锁内 loadOrgBookAsync 重读 → 同步复核/改写 fn → saveOrgBookLockedAsync
+ * 原子落盘；changed=false 不落盘。语义不弱化：校验类 await 仍前置
+ * 锁外，fn 内不许再 await 外部校验（持锁时长只含账本读-改-写 IO），
+ * fn 抛错不落盘、锁照常释放。sync/async 并发写同一把锁串行化，
+ * 后到者在锁内看到先到者的落盘结果。同步版保留兼容。
+ */
+export async function mutateOrgBookAsync<T>(
+  home: string,
+  fn: (book: OrgBook) => { value: T; changed?: boolean },
+): Promise<T> {
+  return withFileLockAsync(resolveNyraHome(home), "orgs", async () => {
+    const book = await loadOrgBookAsync(home);
+    const result = fn(book);
+    if (result.changed !== false) await saveOrgBookLockedAsync(home, book);
     return result.value;
   }, { label: "组织账本" });
 }
@@ -239,11 +340,9 @@ export function normalizeSsoDomain(domain: unknown): string | null {
   return emailDomain("x@" + domain.trim());
 }
 
-/** 邮箱域名命中的组织（require_sso 开没开都算：路由用；拦截只看 require_sso）。 */
-export function findOrgForEmailDomain(home: string, email: string): Org | null {
+function findOrgForEmailDomainInBook(book: OrgBook, email: string): Org | null {
   const domain = emailDomain(email);
   if (!domain) return null;
-  const book = loadOrgBook(home);
   return book.orgs.find((o) =>
     Array.isArray(o.sso_domains) &&
     o.sso_domains.some((d) => typeof d === "string" && d.toLowerCase() === domain),
@@ -251,16 +350,26 @@ export function findOrgForEmailDomain(home: string, email: string): Org | null {
 }
 
 /**
- * 非 SSO 登录前调：域名命中强制 SSO 的组织，或账号已是强制 SSO 组织的成员时拒绝。
- * SSO 登录本身不走这里（loginWithSso 不调）；域名没绑、组织没开强制时放行。
+ * 邮箱域名命中的组织（require_sso 开没开都算：路由用；拦截只看 require_sso）。
+ * @deprecated 第 98 批登记：async 路径改用 findOrgForEmailDomainAsync；同步版保留兼容。
  */
-export function assertNonSsoLoginAllowed(
-  home: string,
+export function findOrgForEmailDomain(home: string, email: string): Org | null {
+  if (!emailDomain(email)) return null;
+  return findOrgForEmailDomainInBook(loadOrgBook(home), email);
+}
+
+/** findOrgForEmailDomain 的 async 等价（第 98 批）。同步版保留兼容。 */
+export async function findOrgForEmailDomainAsync(home: string, email: string): Promise<Org | null> {
+  if (!emailDomain(email)) return null;
+  return findOrgForEmailDomainInBook(await loadOrgBookAsync(home), email);
+}
+
+function assertNonSsoLoginAllowedInBook(
+  book: OrgBook,
   opts: { email?: string | null; accountId?: string | null },
 ): void {
-  const book = loadOrgBook(home);
   if (opts.email) {
-    const org = findOrgForEmailDomain(home, opts.email);
+    const org = findOrgForEmailDomainInBook(book, opts.email);
     if (org?.require_sso) {
       const provider = org.sso_provider ? `nyra sso login ${org.sso_provider}` : "nyra sso login <身份提供方>";
       throw new OrgError(`邮箱域名属于组织「${org.name}」，该组织要求 SSO 登录：请用 ${provider} 登录（GitHub/Google/邮箱登录已被该组织禁用）`);
@@ -273,6 +382,29 @@ export function assertNonSsoLoginAllowed(
       throw new OrgError(`账号已是组织「${org.name}」的成员，该组织要求 SSO 登录：请用 ${provider} 登录（GitHub/Google/邮箱登录已被该组织禁用）`);
     }
   }
+}
+
+/**
+ * 非 SSO 登录前调：域名命中强制 SSO 的组织，或账号已是强制 SSO 组织的成员时拒绝。
+ * SSO 登录本身不走这里（loginWithSso 不调）；域名没绑、组织没开强制时放行。
+ * @deprecated 第 98 批登记：async 路径改用 assertNonSsoLoginAllowedAsync；同步版保留兼容。
+ */
+export function assertNonSsoLoginAllowed(
+  home: string,
+  opts: { email?: string | null; accountId?: string | null },
+): void {
+  assertNonSsoLoginAllowedInBook(loadOrgBook(home), opts);
+}
+
+/**
+ * assertNonSsoLoginAllowed 的 async 等价（第 98 批）：同一份账本快照
+ * 判域名与成员两面（不再两次读），拒绝文案逐字一致。同步版保留兼容。
+ */
+export async function assertNonSsoLoginAllowedAsync(
+  home: string,
+  opts: { email?: string | null; accountId?: string | null },
+): Promise<void> {
+  assertNonSsoLoginAllowedInBook(await loadOrgBookAsync(home), opts);
 }
 
 /**
@@ -303,7 +435,7 @@ export async function setOrgSso(
     if (cleaned.some((d) => d === null)) throw new OrgError("邮箱域名不合法（形如 example.com，多个用逗号分隔）");
     domainsPatch = [...new Set(cleaned as string[])];
   }
-  const snapshot = findOrg(loadOrgBook(home), ref);
+  const snapshot = findOrg(await loadOrgBookAsync(home), ref);
   if (!snapshot) throw new OrgError(`没有这个组织：${ref}`);
   const superAdmin = await isSuperAdmin(home, by, opts?.stores);
   if (!superAdmin && !snapshot.members.some((m) => m.account_id === by && m.role === "admin")) {
@@ -311,7 +443,7 @@ export async function setOrgSso(
   }
   // 锁内重读：复核组织还在、操作者仍是 admin（await 期间被撤的
   // 不放行），只合并本次给的 SSO 字段，不覆盖并发的成员改动。
-  const org = mutateOrgBook(home, (book) => {
+  const org = await mutateOrgBookAsync(home, (book) => {
     const fresh = findOrg(book, snapshot.id);
     if (!fresh) throw new OrgError(`没有这个组织：${ref}`);
     if (!superAdmin && !fresh.members.some((m) => m.account_id === by && m.role === "admin")) {
@@ -325,8 +457,8 @@ export async function setOrgSso(
     if (domainsPatch !== undefined) fresh.sso_domains = domainsPatch;
     return { value: fresh };
   });
-  appendOrgAudit(home, { action: "org_sso_changed", org_id: org.id, require_sso: !!org.require_sso, ...(org.sso_provider ? { sso_provider: org.sso_provider } : {}), by });
-  recordOrgEvent(home, "org_sso_changed", { org_id: org.id, require_sso: !!org.require_sso, ...(org.sso_provider ? { sso_provider: org.sso_provider } : {}), by });
+  await appendOrgAuditAsync(home, { action: "org_sso_changed", org_id: org.id, require_sso: !!org.require_sso, ...(org.sso_provider ? { sso_provider: org.sso_provider } : {}), by });
+  await recordOrgEventAsync(home, "org_sso_changed", { org_id: org.id, require_sso: !!org.require_sso, ...(org.sso_provider ? { sso_provider: org.sso_provider } : {}), by });
   return org;
 }
 
@@ -345,7 +477,10 @@ function validateOrgRole(role: string): OrgRole {
   return role;
 }
 
-/** 组织变更单独建一条只记 org_* 事件的运行（与信任圈同款做法；第二批共享与隔离复用同一条路）。 */
+/**
+ * 组织变更单独建一条只记 org_* 事件的运行（与信任圈同款做法；第二批共享与隔离复用同一条路）。
+ * @deprecated 第 98 批登记：async 路径改用 recordOrgEventAsync；同步版保留兼容。
+ */
 export function recordOrgEvent(home: string, type: string, fields: Record<string, unknown>): string | null {
   try {
     const store = new RunStore(join(resolveNyraHome(home), "runs"));
@@ -358,7 +493,23 @@ export function recordOrgEvent(home: string, type: string, fields: Record<string
   }
 }
 
-/** 组织审计行：只记动作、组织 id、账号 id、角色，不记邮箱。 */
+/** recordOrgEvent 的 async 等价（第 98 批）：RunStore 全走 Async 面，失败回 null 口径一致。 */
+export async function recordOrgEventAsync(home: string, type: string, fields: Record<string, unknown>): Promise<string | null> {
+  try {
+    const store = new RunStore(join(resolveNyraHome(home), "runs"));
+    const state = await store.createAsync(`组织：${type}`, "org", process.cwd(), "readonly", 1, "running");
+    await store.appendEventAsync(state.run_id, type, fields);
+    await store.setStatusAsync(state.run_id, "completed_unverified");
+    return state.run_id;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 组织审计行：只记动作、组织 id、账号 id、角色，不记邮箱。
+ * @deprecated 第 98 批登记：async 路径改用 appendOrgAuditAsync；同步版保留兼容。
+ */
 export function appendOrgAudit(home: string, entry: Record<string, unknown>): void {
   // 第 44 批：与 appendPeerAudit 同款——组织主账已落盘后审计抛错会让
   // 调用方误判操作失败；改 stderr 警告，不抛错。
@@ -367,7 +518,30 @@ export function appendOrgAudit(home: string, entry: Record<string, unknown>): vo
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     assertNotSymlink(join(dir, ORG_AUDIT_FILE), ORG_AUDIT_FILE);
     appendLedgerLine(join(dir, ORG_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(join(dir, ORG_AUDIT_FILE));
+    void scheduleCoalescedFsyncAsync(join(dir, ORG_AUDIT_FILE));
+  } catch (err) {
+    warnAuditWriteFailure(ORG_AUDIT_FILE, err);
+  }
+}
+
+/**
+ * appendOrgAudit 的 async 等价（第 98 批）：符号链接拒绝（lstat）/
+ * 分段轮转 append / 失败只 stderr 警告不抛错口径一致。同步版保留兼容。
+ */
+export async function appendOrgAuditAsync(home: string, entry: Record<string, unknown>): Promise<void> {
+  try {
+    const dir = resolveNyraHome(home);
+    await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+    try {
+      if ((await lstatAsync(join(dir, ORG_AUDIT_FILE))).isSymbolicLink()) {
+        throw new Error(`拒绝操作符号链接路径：${ORG_AUDIT_FILE}`);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("拒绝操作符号链接")) throw err;
+      // 不存在：放行（同 assertNotSymlink）
+    }
+    await appendLedgerLineAsync(join(dir, ORG_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry }));
+    void scheduleCoalescedFsyncAsync(join(dir, ORG_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(ORG_AUDIT_FILE, err);
   }
@@ -377,44 +551,60 @@ export function appendOrgAudit(home: string, entry: Record<string, unknown>): vo
 // 组织创建 / 删除 / 列出
 // ---------------------------------------------------------------------------
 
-/** 建组织（创建者若是真实账号 id，进成员表当 admin；机主 "owner" 不占成员位，仍是超级管理员）。 */
+/** 建组织判定核（sync/async 共用，第 98 批抽出）：重名拒绝/成员位/隔离默认口径一致。 */
+function createOrgInBook(book: OrgBook, cleanName: string, by: string, description?: string): Org {
+  if (book.orgs.some((o) => o.name.toLowerCase() === cleanName.toLowerCase())) {
+    throw new OrgError(`组织 ${cleanName} 已存在（名字不区分大小写）`);
+  }
+  const now = nowIso();
+  const created: Org = {
+    id: newOrgId(),
+    name: cleanName,
+    description: (description ?? "").slice(0, 200),
+    created_at: now,
+    created_by: by,
+    members: by === ORG_OWNER_IDENTITY ? [] : [{ account_id: by, role: "admin", added_by: by, added_at: now }],
+    // 第二批：数据隔离恒开（硬边界）；设置与用量两面尚未实现，默认关。
+    isolation: { data: true, settings: false, usage: false },
+    private_catalog: false,
+  };
+  book.orgs.push(created);
+  return created;
+}
+
+/**
+ * 建组织（创建者若是真实账号 id，进成员表当 admin；机主 "owner" 不占成员位，仍是超级管理员）。
+ * @deprecated 第 98 批登记：async 路径改用 createOrgAsync；同步版保留兼容。
+ */
 export function createOrg(home: string, name: string, opts?: { description?: string | undefined; by?: string }): Org {
   const cleanName = validateOrgName(name);
   const by = requireBy(opts);
-  const org = mutateOrgBook(home, (book) => {
-    if (book.orgs.some((o) => o.name.toLowerCase() === cleanName.toLowerCase())) {
-      throw new OrgError(`组织 ${cleanName} 已存在（名字不区分大小写）`);
-    }
-    const now = nowIso();
-    const created: Org = {
-      id: newOrgId(),
-      name: cleanName,
-      description: (opts?.description ?? "").slice(0, 200),
-      created_at: now,
-      created_by: by,
-      members: by === ORG_OWNER_IDENTITY ? [] : [{ account_id: by, role: "admin", added_by: by, added_at: now }],
-      // 第二批：数据隔离恒开（硬边界）；设置与用量两面尚未实现，默认关。
-      isolation: { data: true, settings: false, usage: false },
-      private_catalog: false,
-    };
-    book.orgs.push(created);
-    return { value: created };
-  });
+  const org = mutateOrgBook(home, (book) => ({ value: createOrgInBook(book, cleanName, by, opts?.description) }));
   appendOrgAudit(home, { action: "org_created", org_id: org.id, org_name: org.name, by });
   recordOrgEvent(home, "org_created", { org_id: org.id, org_name: org.name, by });
+  return org;
+}
+
+/** createOrg 的 async 等价（第 98 批）：锁内 mutate 走 async 锁，审计/事件走 Async 面。 */
+export async function createOrgAsync(home: string, name: string, opts?: { description?: string | undefined; by?: string }): Promise<Org> {
+  const cleanName = validateOrgName(name);
+  const by = requireBy(opts);
+  const org = await mutateOrgBookAsync(home, (book) => ({ value: createOrgInBook(book, cleanName, by, opts?.description) }));
+  await appendOrgAuditAsync(home, { action: "org_created", org_id: org.id, org_name: org.name, by });
+  await recordOrgEventAsync(home, "org_created", { org_id: org.id, org_name: org.name, by });
   return org;
 }
 
 /** 删组织（机主或该组织 admin；成员随组织一起删，历史审计与事件不删；删前须 --yes，CLI 层把关）。 */
 export async function deleteOrg(home: string, ref: string, opts?: { by?: string; stores?: AccountsStores }): Promise<void> {
   const by = requireBy(opts);
-  const snapshot = findOrg(loadOrgBook(home), ref);
+  const snapshot = findOrg(await loadOrgBookAsync(home), ref);
   if (!snapshot) throw new OrgError(`没有这个组织：${ref}`);
   const superAdmin = await isSuperAdmin(home, by, opts?.stores);
   if (!superAdmin && snapshot.members.find((m) => m.account_id === by)?.role !== "admin") {
     throw new OrgError(`${by} 不是 ${snapshot.name} 的管理员：删组织须机主或该组织 admin`);
   }
-  const org = mutateOrgBook(home, (book) => {
+  const org = await mutateOrgBookAsync(home, (book) => {
     const fresh = findOrg(book, snapshot.id);
     if (!fresh) throw new OrgError(`没有这个组织：${ref}`);
     if (!superAdmin && fresh.members.find((m) => m.account_id === by)?.role !== "admin") {
@@ -423,17 +613,33 @@ export async function deleteOrg(home: string, ref: string, opts?: { by?: string;
     book.orgs = book.orgs.filter((o) => o.id !== fresh.id);
     return { value: fresh };
   });
-  appendOrgAudit(home, { action: "org_deleted", org_id: org.id, by });
-  recordOrgEvent(home, "org_deleted", { org_id: org.id, by });
+  await appendOrgAuditAsync(home, { action: "org_deleted", org_id: org.id, by });
+  await recordOrgEventAsync(home, "org_deleted", { org_id: org.id, by });
 }
 
+/** @deprecated 第 98 批登记：async 路径改用 listOrgsAsync；同步版保留兼容。 */
 export function listOrgs(home: string): Org[] {
   return loadOrgBook(home).orgs;
 }
 
-/** 取组织（没有直接报错，不返回 null 悄悄放行）。 */
+/** listOrgs 的 async 等价（第 98 批）。同步版保留兼容。 */
+export async function listOrgsAsync(home: string): Promise<Org[]> {
+  return (await loadOrgBookAsync(home)).orgs;
+}
+
+/**
+ * 取组织（没有直接报错，不返回 null 悄悄放行）。
+ * @deprecated 第 98 批登记：async 路径改用 getOrgAsync；同步版保留兼容。
+ */
 export function getOrg(home: string, ref: string): Org {
   const org = findOrg(loadOrgBook(home), ref);
+  if (!org) throw new OrgError(`没有这个组织：${ref}`);
+  return org;
+}
+
+/** getOrg 的 async 等价（第 98 批）：没有直接报错文案一致。同步版保留兼容。 */
+export async function getOrgAsync(home: string, ref: string): Promise<Org> {
+  const org = findOrg(await loadOrgBookAsync(home), ref);
   if (!org) throw new OrgError(`没有这个组织：${ref}`);
   return org;
 }
@@ -485,7 +691,7 @@ export async function addMember(
 ): Promise<OrgMember> {
   const cleanRole = validateOrgRole(role);
   const by = requireBy(opts);
-  const snapshot = findOrg(loadOrgBook(home), orgRef);
+  const snapshot = findOrg(await loadOrgBookAsync(home), orgRef);
   if (!snapshot) throw new OrgError(`没有这个组织：${orgRef}`);
   const superAdmin = await isSuperAdmin(home, by, opts?.stores);
   if (!superAdmin && !snapshot.members.some((m) => m.account_id === by && m.role === "admin")) {
@@ -493,7 +699,7 @@ export async function addMember(
   }
   const account = await resolveAccountRef(home, accountRef, opts?.stores);
   if (account.status === "suspended") throw new OrgError(`账号 ${account.email} 已停用：先恢复账号再开通进组织`);
-  const { org, member } = mutateOrgBook(home, (book) => {
+  const { org, member } = await mutateOrgBookAsync(home, (book) => {
     const fresh = findOrg(book, snapshot.id);
     if (!fresh) throw new OrgError(`没有这个组织：${orgRef}`);
     if (!superAdmin && !fresh.members.some((m) => m.account_id === by && m.role === "admin")) {
@@ -506,8 +712,8 @@ export async function addMember(
     fresh.members.push(added);
     return { value: { org: fresh, member: added } };
   });
-  appendOrgAudit(home, { action: "org_member_added", org_id: org.id, account_id: account.id, role: cleanRole, by });
-  recordOrgEvent(home, "org_member_added", { org_id: org.id, account_id: account.id, role: cleanRole, by });
+  await appendOrgAuditAsync(home, { action: "org_member_added", org_id: org.id, account_id: account.id, role: cleanRole, by });
+  await recordOrgEventAsync(home, "org_member_added", { org_id: org.id, account_id: account.id, role: cleanRole, by });
   return member;
 }
 
@@ -519,7 +725,7 @@ export async function removeMember(
   opts?: { by?: string; stores?: AccountsStores },
 ): Promise<void> {
   const by = requireBy(opts);
-  const snapshot = findOrg(loadOrgBook(home), orgRef);
+  const snapshot = findOrg(await loadOrgBookAsync(home), orgRef);
   if (!snapshot) throw new OrgError(`没有这个组织：${orgRef}`);
   const superAdmin = await isSuperAdmin(home, by, opts?.stores);
   if (!superAdmin && !snapshot.members.some((m) => m.account_id === by && m.role === "admin")) {
@@ -528,7 +734,7 @@ export async function removeMember(
   const account = await resolveAccountRef(home, accountRef, opts?.stores);
   // 最后一名 admin 不变量在锁内按最新成员表复核（并发回收两个
   // admin 时后到者看到的已是新表，不会把组织删到没 admin）。
-  const org = mutateOrgBook(home, (book) => {
+  const org = await mutateOrgBookAsync(home, (book) => {
     const fresh = findOrg(book, snapshot.id);
     if (!fresh) throw new OrgError(`没有这个组织：${orgRef}`);
     if (!superAdmin && !fresh.members.some((m) => m.account_id === by && m.role === "admin")) {
@@ -543,8 +749,8 @@ export async function removeMember(
     fresh.members = rest;
     return { value: fresh };
   });
-  appendOrgAudit(home, { action: "org_member_removed", org_id: org.id, account_id: account.id, by });
-  recordOrgEvent(home, "org_member_removed", { org_id: org.id, account_id: account.id, by });
+  await appendOrgAuditAsync(home, { action: "org_member_removed", org_id: org.id, account_id: account.id, by });
+  await recordOrgEventAsync(home, "org_member_removed", { org_id: org.id, account_id: account.id, by });
 }
 
 /** 改成员角色（操作者须机主或该组织 admin；组织有别的成员时不许把最后一名 admin 降级）。 */
@@ -557,14 +763,14 @@ export async function setMemberRole(
 ): Promise<OrgMember> {
   const cleanRole = validateOrgRole(role);
   const by = requireBy(opts);
-  const snapshot = findOrg(loadOrgBook(home), orgRef);
+  const snapshot = findOrg(await loadOrgBookAsync(home), orgRef);
   if (!snapshot) throw new OrgError(`没有这个组织：${orgRef}`);
   const superAdmin = await isSuperAdmin(home, by, opts?.stores);
   if (!superAdmin && !snapshot.members.some((m) => m.account_id === by && m.role === "admin")) {
     throw new OrgError(`${by} 不是 ${snapshot.name} 的管理员：改角色须机主或该组织 admin`);
   }
   const account = await resolveAccountRef(home, accountRef, opts?.stores);
-  const { org, member, changed } = mutateOrgBook(home, (book) => {
+  const { org, member, changed } = await mutateOrgBookAsync(home, (book) => {
     const fresh = findOrg(book, snapshot.id);
     if (!fresh) throw new OrgError(`没有这个组织：${orgRef}`);
     if (!superAdmin && !fresh.members.some((m) => m.account_id === by && m.role === "admin")) {
@@ -583,8 +789,8 @@ export async function setMemberRole(
     return { value: { org: fresh, member: target, changed: true } };
   });
   if (!changed) return member;
-  appendOrgAudit(home, { action: "org_role_changed", org_id: org.id, account_id: account.id, role: cleanRole, by });
-  recordOrgEvent(home, "org_role_changed", { org_id: org.id, account_id: account.id, role: cleanRole, by });
+  await appendOrgAuditAsync(home, { action: "org_role_changed", org_id: org.id, account_id: account.id, role: cleanRole, by });
+  await recordOrgEventAsync(home, "org_role_changed", { org_id: org.id, account_id: account.id, role: cleanRole, by });
   return member;
 }
 
@@ -601,7 +807,7 @@ export async function getOrgRole(
 ): Promise<OrgRole | null> {
   try {
     if (accountId === ORG_OWNER_IDENTITY) return null;
-    const org = findOrg(loadOrgBook(home), orgRef);
+    const org = findOrg(await loadOrgBookAsync(home), orgRef);
     if (!org) return null;
     const member = org.members.find((m) => m.account_id === accountId);
     if (!member) return null;
