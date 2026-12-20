@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCredential, getCredentialAsync, getCredentials, getCredentialsAsync, Vault, vaultPath } from "../vault.ts";
 import { appendConnectorAudit } from "./registry.ts";
-import { recordConnectorCall } from "./directory.ts";
+import { recordConnectorCallAsync } from "./directory.ts";
 import { formatBytes, sniffImageKind, TEXT_EXTENSIONS } from "../bot/attachments.ts";
 import {
   buildAuthUrl as buildOAuthAuthUrl,
@@ -35,7 +35,9 @@ import {
 import {
   CONNECTOR_AUTH_STATE_LABELS,
   ensureConnectorUsable,
+  ensureConnectorUsableAsync,
   markConnectorExpired,
+  markConnectorExpiredAsync,
   peekConnectorState,
   resolveConnectorUserId,
   tokenFingerprint,
@@ -417,7 +419,7 @@ export class GmailApiTransport implements GmailTransport {
   private readonly onTokensRefreshed?: ((tokens: GmailTokens) => void) | undefined;
   /** 缺口 44 第 0 批：refresh 失败（refresh token 坏了/被撤销）时回调，调用方
    * 把授权状态标过期——access token 过期不走这里（正常刷新能换回来）。 */
-  private readonly onAuthFailure?: (() => void) | undefined;
+  private readonly onAuthFailure?: (() => void | Promise<void>) | undefined;
   /** 缺口 44 第三批：调用审计用的 home 与 userId（只记操作名、记录数、
    * 耗时，不记 token、不记邮件内容；测试里直接 new 时不传，审计静默跳过）。 */
   private readonly home?: string | undefined;
@@ -428,7 +430,7 @@ export class GmailApiTransport implements GmailTransport {
     client: GmailClient;
     fetchFn?: FetchFn | undefined;
     onTokensRefreshed?: ((tokens: GmailTokens) => void) | undefined;
-    onAuthFailure?: (() => void) | undefined;
+    onAuthFailure?: (() => void | Promise<void>) | undefined;
     home?: string | undefined;
     userId?: string | undefined;
   }) {
@@ -448,7 +450,7 @@ export class GmailApiTransport implements GmailTransport {
 
   /** 每次调用记一行审计（与 Shopify/Slack 的 audit 同款）：只记操作名、
    * 记录数、耗时，不记 token、不记邮件内容、不记附件内容。 */
-  private audit(operation: string, records: number, startedAt: number, reason?: string): void {
+  private async audit(operation: string, records: number, startedAt: number, reason?: string): Promise<void> {
     if (!this.home || !this.userId) return;
     appendConnectorAudit(this.home, {
       action: "call",
@@ -460,7 +462,7 @@ export class GmailApiTransport implements GmailTransport {
       ...(reason ? { reason } : {}),
     });
     // 缺口 44 第一批：调用计数进用量账本与运行记录（最佳努力，记不上不拦调用）。
-    recordConnectorCall(this.home, { connector: "gmail", operation, records, durationMs: Date.now() - startedAt, userId: this.userId });
+    await recordConnectorCallAsync(this.home, { connector: "gmail", operation, records, durationMs: Date.now() - startedAt, userId: this.userId });
   }
 
   private async refresh(): Promise<void> {
@@ -474,7 +476,7 @@ export class GmailApiTransport implements GmailTransport {
     } catch (err: unknown) {
       // refresh 失败 = 授权本身死了（不是 access token 正常过期）：标过期，
       // 下次调用直接报“请重新授权”，不再拿死掉的 refresh token 反复试。
-      try { this.onAuthFailure?.(); } catch { /* 标过期失败不改变刷新失败本身 */ }
+      try { await this.onAuthFailure?.(); } catch { /* 标过期失败不改变刷新失败本身 */ }
       throw err;
     }
     this.tokens = { ...next, ...(this.tokens.email ? { email: this.tokens.email } : {}) };
@@ -586,7 +588,7 @@ export class GmailApiTransport implements GmailTransport {
           ...(typeof message["threadId"] === "string" && message["threadId"] ? { threadId: message["threadId"] } : {}),
         };
       });
-    this.audit("list_drafts", drafts.length, startedAt);
+    await this.audit("list_drafts", drafts.length, startedAt);
     return drafts;
   }
 
@@ -617,7 +619,7 @@ export class GmailApiTransport implements GmailTransport {
       body: JSON.stringify({ id: draftId }),
     }) as Record<string, unknown>;
     if (typeof data["id"] !== "string" || !data["id"]) throw new GmailError("Gmail 发送草稿后没有返回邮件 id");
-    this.audit("send_draft", 1, startedAt);
+    await this.audit("send_draft", 1, startedAt);
     return { id: data["id"], threadId: typeof data["threadId"] === "string" ? data["threadId"] : "" };
   }
 
@@ -640,7 +642,7 @@ export class GmailApiTransport implements GmailTransport {
         name: typeof l["name"] === "string" ? l["name"] : (l["id"] as string),
         ...(typeof l["type"] === "string" ? { type: l["type"] } : {}),
       }));
-    this.audit("labels", labels.length, startedAt);
+    await this.audit("labels", labels.length, startedAt);
     return labels;
   }
 
@@ -658,7 +660,7 @@ export class GmailApiTransport implements GmailTransport {
     const labelIds = Array.isArray(data["labelIds"])
       ? (data["labelIds"] as unknown[]).filter((x): x is string => typeof x === "string")
       : [];
-    this.audit(operation, 1, startedAt);
+    await this.audit(operation, 1, startedAt);
     return { id: data["id"], labelIds };
   }
 
@@ -681,7 +683,7 @@ export class GmailApiTransport implements GmailTransport {
     const startedAt = Date.now();
     const data = await this.request(`/users/me/messages/${id}/trash`, { method: "POST" }) as Record<string, unknown>;
     if (typeof data["id"] !== "string" || !data["id"]) throw new GmailError("Gmail 移进回收站后没有返回邮件 id");
-    this.audit("trash", 1, startedAt);
+    await this.audit("trash", 1, startedAt);
     return { id: data["id"] };
   }
 
@@ -715,7 +717,7 @@ export class GmailApiTransport implements GmailTransport {
     const data = await this.request(`/users/me/messages/${messageId}/attachments/${attachmentId}`, { method: "GET" }) as Record<string, unknown>;
     if (typeof data["data"] !== "string") throw new GmailError("Gmail 没有返回附件内容");
     const bytes = b64urlDecode(data["data"]);
-    this.audit("attachment", 1, startedAt);
+    await this.audit("attachment", 1, startedAt);
     return {
       bytes,
       ...(part.filename ? { filename: part.filename } : {}),
@@ -924,7 +926,30 @@ export async function createGmailTransportAsync(home: string, config: Record<str
     throw new GmailError("Gmail 连接器未启用：先运行 nyra gmail auth 完成授权（授权成功会自动启用）");
   }
   const [tokensRaw, clientRaw] = await getCredentialsAsync([GMAIL_VAULT_TOKENS_ENTRY, GMAIL_VAULT_CLIENT_ENTRY], home);
-  return buildGmailTransport(home, tokensRaw ?? null, clientRaw ?? null, opts, (next) => { void persistGmailTokensAsync(home, next); });
+  return buildGmailTransportAsync(home, tokensRaw ?? null, clientRaw ?? null, opts, (next) => { void persistGmailTokensAsync(home, next); });
+}
+
+/** buildGmailTransport 校验核（第 97 批抽出，sync/async 共用）：凭证
+ * 缺失先报错，授权判定与标过期交调用方（sync/async 双生），文案一致。 */
+function gmailTransportParts(
+  home: string,
+  tokensRaw: string | null,
+  clientRaw: string | null,
+): { tokens: GmailTokens; client: GmailClient; userId: string; usableOpts: { hasTokens: boolean; tokenFingerprint: string; scopes: string | undefined } } {
+  const tokens = parseGmailTokens(tokensRaw);
+  if (!tokens) throw new GmailAuthError("Gmail 未授权：密码箱里没有 token，请运行 nyra gmail auth");
+  const client = parseGmailClient(clientRaw);
+  if (!client) throw new GmailAuthError("Gmail 未授权：密码箱里没有 OAuth 客户端，请重新运行 nyra gmail auth");
+  return {
+    tokens,
+    client,
+    userId: resolveConnectorUserId(home),
+    usableOpts: {
+      hasTokens: true,
+      tokenFingerprint: tokenFingerprint(tokens.refresh_token),
+      scopes: tokens.scope,
+    },
+  };
 }
 
 function buildGmailTransport(
@@ -934,26 +959,43 @@ function buildGmailTransport(
   opts: { fetchFn?: FetchFn | undefined } | undefined,
   onTokensRefreshed: (next: GmailTokens) => void,
 ): GmailTransport {
-  const tokens = parseGmailTokens(tokensRaw);
-  if (!tokens) throw new GmailAuthError("Gmail 未授权：密码箱里没有 token，请运行 nyra gmail auth");
-  const client = parseGmailClient(clientRaw);
-  if (!client) throw new GmailAuthError("Gmail 未授权：密码箱里没有 OAuth 客户端，请重新运行 nyra gmail auth");
-  const userId = resolveConnectorUserId(home);
-  const usable = ensureConnectorUsable(home, "gmail", userId, {
-    hasTokens: true,
-    tokenFingerprint: tokenFingerprint(tokens.refresh_token),
-    scopes: tokens.scope,
-  });
+  const parts = gmailTransportParts(home, tokensRaw, clientRaw);
+  const usable = ensureConnectorUsable(home, "gmail", parts.userId, parts.usableOpts);
   if (!usable.ok) throw new GmailAuthError(usable.message);
   return new GmailApiTransport({
-    tokens,
-    client,
+    tokens: parts.tokens,
+    client: parts.client,
     fetchFn: opts?.fetchFn,
     home,
-    userId,
+    userId: parts.userId,
     onTokensRefreshed,
     onAuthFailure: () => {
-      try { markConnectorExpired(home, "gmail", userId, "refresh token 失效"); } catch { /* 标过期失败不改变调用失败本身 */ }
+      try { markConnectorExpired(home, "gmail", parts.userId, "refresh token 失效"); } catch { /* 标过期失败不改变调用失败本身 */ }
+    },
+  });
+}
+
+/** buildGmailTransport 的 async 等价（第 97 批）：授权判定走
+ * ensureConnectorUsableAsync、refresh 失败标过期走 markConnectorExpiredAsync，文案一致。 */
+async function buildGmailTransportAsync(
+  home: string,
+  tokensRaw: string | null,
+  clientRaw: string | null,
+  opts: { fetchFn?: FetchFn | undefined } | undefined,
+  onTokensRefreshed: (next: GmailTokens) => void,
+): Promise<GmailTransport> {
+  const parts = gmailTransportParts(home, tokensRaw, clientRaw);
+  const usable = await ensureConnectorUsableAsync(home, "gmail", parts.userId, parts.usableOpts);
+  if (!usable.ok) throw new GmailAuthError(usable.message);
+  return new GmailApiTransport({
+    tokens: parts.tokens,
+    client: parts.client,
+    fetchFn: opts?.fetchFn,
+    home,
+    userId: parts.userId,
+    onTokensRefreshed,
+    onAuthFailure: async () => {
+      try { await markConnectorExpiredAsync(home, "gmail", parts.userId, "refresh token 失效"); } catch { /* 标过期失败不改变调用失败本身 */ }
     },
   });
 }

@@ -1,33 +1,13 @@
-// src/commandBackends.ts — G-P1-39：命令后端可换（Hermes terminal_env_registry
-// 借鉴：local / docker / modal / daytona / vercel_sandbox / ssh，插件可注册更多）。
-//
-// 两件事：
-//   1. 后端注册表 + 配置（`~/.nyra/command-backends.json`，0600 原子写）：
-//      当前后端、Docker 镜像、SSH 目标、E2B 模板/超时。默认后端永远是本机
-//     （local），换后端须机主显式操作（`nyra backend use` 或 `--backend`）。
-//   2. 远端执行器：Docker（本机 docker CLI 真跑）、SSH（真 ssh 远端执行）、
-//      E2B 控制面（list/create/kill 走 api.e2b.dev REST，凭据只读环境变量
-//      E2B_API_KEY，绝不落盘）。
-//
-// 不做的事（诚实口径）：
-//   - modal / daytona / vercel_sandbox 只注册 + 报未配置，不接真 API——
-//     云计算器商业决策未定（报告原文约束），接线等决策后再做。
-//   - E2B 命令执行未接线：控制面 REST 只有 list/create/get/kill，沙箱内跑
-//     命令要走沙箱里的 envd agent（gRPC，SDK 负责），不是控制面 REST 能做
-//     的事；`--sandbox e2b` / backend e2b 跑命令时 fail-closed 报错，
-//     不静默回落本机。详见 docs/sandbox.md 的 e2b 一节。
-//   - 所有后端执行都先过审批与 shell 黑名单（在 src/tools.ts 的 toolShell
-//     里，后端分发在审批之后、执行之前，与沙箱同款两轴分工）。
-//
-// 本模块近乎叶子：node 内置 + childEnv/secretScrub 两个叶模块。
-// 执行器用可注入的 runner/fetch，测试 mock-only。
+//src/commandBackends.ts — G-P1-39 命令后端可换：注册表+配置（0600，默认 local）与执行器（docker/ssh 真跑，E2B 执行未接线 fail-closed，modal/daytona/vercel 只注册）。先过 tools 审批；runner 可注入。
 import { spawn } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { buildChildEnv } from "./childEnv.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { assertSandboxPolicy, type SandboxPolicyDeclaration } from "./sandboxPolicy.ts";
 
 export class CommandBackendError extends Error {
   constructor(message: string) { super(message); this.name = "CommandBackendError"; }
@@ -43,7 +23,7 @@ export class E2bExecutionUnsupportedError extends Error {
   constructor(message: string) { super(message); this.name = "E2bExecutionUnsupportedError"; }
 }
 
-// ---- 注册表 -------------------------------------------------------------
+//---- 注册表
 
 export type CommandBackendKind = "local" | "remote" | "cloud";
 
@@ -102,7 +82,7 @@ export function unregisterCommandBackend(id: string): void {
   if (!registry.delete(id)) throw new CommandBackendError(`命令后端 ${id} 未注册，无可注销`);
 }
 
-// ---- 配置文件 ~/.nyra/command-backends.json -------------------------------
+//---- 配置文件 ~/.nyra/command-backends.json -------------------------------
 
 export interface CommandBackendConfig {
   active: string;
@@ -174,10 +154,11 @@ export function loadCommandBackendConfig(home: string): CommandBackendConfig {
   if (lstatSync(p).isSymbolicLink()) {
     throw new CommandBackendError("命令后端配置文件不能是符号链接");
   }
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return sanitizeConfig(JSON.parse(readFileSync(p, "utf-8")));
   } catch {
-    try { copyFileSync(p, `${p}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* 备份失败也不破坏运行 */ }
+    try { copyCorruptIfUnchangedSync(p, `${p}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* 备份失败也不破坏运行 */ }
     return defaultCommandBackendConfig();
   }
 }
@@ -214,7 +195,7 @@ export function setActiveBackend(home: string, id: string): CommandBackendConfig
   return cfg;
 }
 
-// ---- 可用性探测 -----------------------------------------------------------
+//---- 可用性探测
 
 export interface BackendProbe {
   id: string;
@@ -236,8 +217,7 @@ export interface ProbeDeps {
 export function detectDockerBinary(pathEnv?: string): boolean {
   const pathValue = pathEnv ?? process.env["PATH"] ?? "";
   for (const dir of pathValue.split(delimiter)) {
-    // 第 49 批：跳过空段/相对段（指向 cwd，工作区里的假 docker
-    // 不算装了 docker，也不该被后面的 spawn 解析命中）。
+    //第49批：跳过空段/相对段（防 cwd 假 docker）。
     if (!dir || !isAbsolute(dir)) continue;
     const candidate = join(dir, "docker");
     try {
@@ -278,7 +258,7 @@ export async function probeBackend(id: string, home: string, deps?: ProbeDeps): 
     if (!present) return { id, status: "not_configured", detail: "没配 E2B_API_KEY 环境变量；配好后控制面（list/create/kill）可用，沙箱内跑命令仍须 SDK" };
     return { id, status: "configured", detail: "E2B_API_KEY 已设：控制面可用；沙箱内跑命令须 SDK，未接线" };
   }
-  // modal / daytona / vercel_sandbox：云端商业决策未定，只注册不接线。
+  //modal / daytona / vercel_sandbox：云端商业决策未定，只注册不接线。
   return { id, status: "not_configured", detail: `${desc.label} 未接线：等云端商业决策后再接（不花钱、不自动开通）` };
 }
 
@@ -289,7 +269,7 @@ export async function probeAllBackends(home: string, deps?: ProbeDeps): Promise<
   return out;
 }
 
-// ---- 进程执行（docker / ssh 共用） ----------------------------------------
+//---- 进程执行（docker / ssh 共用）
 
 export interface RunProcessOptions {
   cwd?: string;
@@ -338,9 +318,7 @@ export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): P
   const timeoutMs = (opts.timeout ?? 60) * 1000;
   if (opts.signal?.aborted) return Promise.reject(new Error("已取消"));
   return new Promise((resolvePromise, rejectPromise) => {
-    // 第 47 批：子进程环境走白名单，密钥不进 docker/ssh 子进程；
-    // DOCKER_HOST/DOCKER_CONTEXT（端点与上下文名）、SSH_AUTH_SOCK
-    // （agent socket 路径）是非密钥的功能变量，显式补上免得后端连不上。
+    //第47批：环境白名单（密钥不进子进程），补 DOCKER_HOST/CONTEXT、SSH_AUTH_SOCK 功能变量。
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
       ...treeSpawnOptions(),
@@ -351,14 +329,14 @@ export function defaultProcessRunner(argv: string[], opts: RunProcessOptions): P
       }),
     });
     registerTrackedProcessTree(child, "command-backend");
-    // 第 54 批：累积封顶（同 shell 口径）；onStream 仍逐块上报原文。
+    //第 54 批：累积封顶（同 shell 口径）；onStream 仍逐块上报原文。
     const stdoutCap = new CappedText(shellOutputCapChars());
     const stderrCap = new CappedText(shellOutputCapChars());
     const stdoutText = (): string => stdoutCap.text() + (stdoutCap.note() ? "\n" + stdoutCap.note() : "");
     const stderrText = (): string => stderrCap.text() + (stderrCap.note() ? "\n" + stderrCap.note() : "");
     let timedOut = false;
     let done = false;
-    // 第 68 批：整树杀走 procTree（Windows 补 taskkill /T，此前只单杀）。
+    //第 68 批：整树杀走 procTree（Windows 补 taskkill /T，此前只单杀）。
     const killTree = (): void => { killProcessTree(child); };
     const finish = (value: RunProcessResult): void => {
       if (done) return;
@@ -403,14 +381,53 @@ export async function runProcess(argv: string[], opts: RunProcessOptions, runner
   return (runner ?? defaultProcessRunner)(argv, opts);
 }
 
-// ---- shell 单引号转义（ssh 远端命令拼接用） -------------------------------
+//---- shell 单引号转义（ssh 远端命令拼接用）
 
 /** 用单引号包起来，里面的单引号写成 '\''（POSIX 标准写法，可单测）。 */
 export function shellQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-// ---- Docker 后端 -----------------------------------------------------------
+//---- Docker 后端
+
+// 第157批：spawn 前策略 assert，只校验显式声明（默认派生不阻断），兑现不了
+// fail-closed 不降级；docker 另扫 extraArgs 扩权旗标（只报旗标名不回显值）。
+export function assertCommandBackendPolicy(
+  id: "docker" | "ssh",
+  opts: { policy?: SandboxPolicyDeclaration | undefined; policyExplicit?: boolean | undefined; extraArgs?: string[] | undefined },
+): void {
+  if (!opts.policy || opts.policyExplicit !== true) return;
+  assertSandboxPolicy(opts.policy, id);
+  if (id !== "docker") return;
+  const decl = opts.policy;
+  const widening: Array<[boolean, string[]]> = [
+    [decl.network === "deny", ["--network", "--net", "--dns", "--add-host", "--privileged"]],
+    [decl.files !== "unrestricted", ["-v", "--volume", "--mount", "--volumes-from", "--privileged", "--device"]],
+    [decl.credentials !== "ambient", ["-e", "--env", "--env-file"]],
+    [decl.process !== "host", ["--pid", "--ipc", "--cap-add", "--privileged", "--security-opt"]],
+    [decl.gpu === "deny", ["--gpus", "--device", "--runtime", "--privileged"]],
+  ];
+  const extra = opts.extraArgs ?? [];
+  for (let i = 0; i < extra.length; i++) {
+    const arg = extra[i]!;
+    // --network none 与断网声明同向，不算扩权，放行。
+    if (arg === "--network=none" || arg === "--net=none") continue;
+    if ((arg === "--network" || arg === "--net") && extra[i + 1] === "none") continue;
+    for (const [active, flags] of widening) {
+      if (!active) continue;
+      for (const flag of flags) {
+        const hit = flag.startsWith("--")
+          ? arg === flag || arg.startsWith(flag + "=")
+          : arg === flag || (arg.startsWith(flag) && arg.length > flag.length);
+        if (hit) {
+          throw new CommandBackendError(
+            `docker extraArgs 含扩权旗标 ${flag}，与显式沙箱策略冲突，命令未执行（未降级为本机）；去掉该旗标或放宽 sandbox_policy 后重试`,
+          );
+        }
+      }
+    }
+  }
+}
 
 export interface DockerRunOptions {
   workdir: string;
@@ -422,29 +439,24 @@ export interface DockerRunOptions {
   signal?: AbortSignal | undefined;
   onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
   runner?: ProcessRunner | undefined;
+  policy?: SandboxPolicyDeclaration | undefined;
+  policyExplicit?: boolean | undefined;
 }
 
 /** docker run 的 argv（纯函数，可单测；真跑用 runDockerCommand）。 */
 export function buildDockerArgv(command: string, opts: DockerRunOptions): string[] {
   const image = opts.image?.trim() ? opts.image : "debian:bookworm-slim";
-  // 第 49 批：image 在 argv 里紧跟 extraArgs、没有 -- 分隔（docker
-  // run 不认 -- 分隔镜像），以 - 开头的 image 会被 docker 当 flag
-  // 解析（--privileged、-v /:/host 这类提权/挂载注入）。image 来自
-  // 用户配置，但配置写坏/被别处改写时不该静默变成提权参数。
+  //第49批：image 无 -- 分隔，以 - 开头会被当 flag（提权注入），拒绝。
   if (image.startsWith("-") || /[\s\x00-\x1f\x7f]/.test(image)) {
     throw new CommandBackendError(`docker 镜像名不合法：${image}`);
   }
-  // bind 串是 src:dst[:ro] 冒号分隔：workdir 里再带冒号（Windows
-  // 盘符除外）会把挂载源/目标切错位，命令批准的是容器隔离、实际
-  // 可能挂上别的宿主目录。换行同理直接拒绝。
+  //bind 冒号分隔：workdir 带冒号/控制字符会切错挂载，拒绝。
   const workdirNoDrive = opts.workdir.replace(/^[A-Za-z]:/, "");
   if (workdirNoDrive.includes(":") || /[\x00-\x1f\x7f]/.test(opts.workdir)) {
     throw new CommandBackendError(`docker 工作目录含冒号或控制字符，无法安全拼 bind 挂载：${opts.workdir}`);
   }
   const bind = opts.mode === "read-only" ? `${opts.workdir}:${opts.workdir}:ro` : `${opts.workdir}:${opts.workdir}`;
-  // extraArgs 是用户配置里显式写的 docker flag（如 --cpus），按设计
-  // 原样进 argv——配置作者即机主，这里不做白名单；command 整段经
-  // 容器内 /bin/sh -c 解释（shell 工具本职，审批在 tools.ts 上游）。
+  //extraArgs 机主配置原样进 argv（显式策略时扩权扫描见上）；command 经容器 sh -c。
   return [
     "docker", "run", "--rm", "-i",
     ...(opts.allowNet ? [] : ["--network", "none"]),
@@ -455,12 +467,13 @@ export function buildDockerArgv(command: string, opts: DockerRunOptions): string
 }
 
 export async function runDockerCommand(command: string, opts: DockerRunOptions): Promise<RunProcessResult> {
+  assertCommandBackendPolicy("docker", opts);
   const argv = buildDockerArgv(command, opts);
   const runner = opts.runner ?? defaultProcessRunner;
   return runner(argv, { timeout: opts.timeout ?? 60, signal: opts.signal, onStream: opts.onStream });
 }
 
-// ---- SSH 后端 --------------------------------------------------------------
+//---- SSH 后端
 
 export interface SshRunOptions {
   host: string;
@@ -471,6 +484,8 @@ export interface SshRunOptions {
   signal?: AbortSignal | undefined;
   onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
   runner?: ProcessRunner | undefined;
+  policy?: SandboxPolicyDeclaration | undefined;
+  policyExplicit?: boolean | undefined;
 }
 
 export function validateSshHost(host: string): void {
@@ -482,14 +497,11 @@ export function validateSshHost(host: string): void {
 /** ssh 的 argv（纯函数，可单测）：远端命令整段当一个参数传，BatchMode 防挂起。 */
 export function buildSshArgv(command: string, opts: SshRunOptions): string[] {
   validateSshHost(opts.host);
-  // 第 49 批：port 在配置层已夹整数，这里再验一次（公开纯函数，
-  // 未类型化调用方塞字符串时 -p 的值虽只当端口消费，也直接拒绝）。
+  //第49批：port 再验整数范围。
   if (opts.port !== undefined && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535)) {
     throw new CommandBackendError(`ssh 端口不合法：${String(opts.port)}`);
   }
-  // remoteWorkdir 与 command 都经 shellQuote 单引号转义后进远端
-  // shell（command 整段经远端 sh 解释是 shell 工具本职，审批在
-  // tools.ts 上游）；keyFile 是 -i 的值、只当路径消费。
+  //remoteWorkdir/command 经 shellQuote 进远端 sh；keyFile 只当 -i 路径。
   const remote = opts.remoteWorkdir
     ? `cd ${shellQuote(opts.remoteWorkdir)} && sh -c ${shellQuote(command)}`
     : `sh -c ${shellQuote(command)}`;
@@ -500,18 +512,19 @@ export function buildSshArgv(command: string, opts: SshRunOptions): string[] {
     "-o", "ConnectTimeout=10",
     ...(opts.port && opts.port !== 22 ? ["-p", String(opts.port)] : []),
     ...(opts.keyFile ? ["-i", opts.keyFile] : []),
-    // -- 分隔：host 即使以 - 开头（validateSshHost 已拒）也只当目标。
+    //-- 分隔：host 即使以 - 开头（validateSshHost 已拒）也只当目标。
     "--", opts.host, remote,
   ];
 }
 
 export async function runSshCommand(command: string, opts: SshRunOptions): Promise<RunProcessResult> {
+  assertCommandBackendPolicy("ssh", opts);
   const argv = buildSshArgv(command, opts);
   const runner = opts.runner ?? defaultProcessRunner;
   return runner(argv, { timeout: opts.timeout ?? 60, signal: opts.signal, onStream: opts.onStream });
 }
 
-// ---- E2B 控制面（REST，凭据只读环境变量） ----------------------------------
+//---- E2B 控制面（REST，凭据只读环境变量）
 
 const E2B_API_BASE = "https://api.e2b.dev";
 
@@ -549,7 +562,7 @@ async function e2bCall(
     throw new CommandBackendError(`E2B 请求被重定向（${res.status}），已拒绝：请检查 E2B 地址是否正确`);
   }
   if (res.status < 200 || res.status >= 300) {
-    // 第 47 批：上游错误体截断前先脱敏（本客户端 key 作 knownValues）。
+    //第 47 批：上游错误体截断前先脱敏（本客户端 key 作 knownValues）。
     throw new CommandBackendError(`E2B 请求失败（HTTP ${res.status}）：${scrubSecretText(text, [key]).slice(0, 200)}`);
   }
   if (!text.trim()) return { status: res.status };
@@ -600,7 +613,7 @@ export function resolveE2bSettings(
   };
 }
 
-// ---- 后端分发（tools.ts 的 toolShell 用） -----------------------------------
+//---- 后端分发（tools.ts 的 toolShell 用）
 
 export interface CommandBackendDeps {
   dockerRunner?: ProcessRunner;
@@ -617,12 +630,11 @@ export interface BackendRunOptions {
   signal?: AbortSignal | undefined;
   onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
   deps?: CommandBackendDeps | undefined;
+  policy?: SandboxPolicyDeclaration | undefined;
+  policyExplicit?: boolean | undefined;
 }
 
-/**
- * 按后端 id 跑一条命令。local 不进这里（走原有本机路径）；e2b / modal /
- * daytona / vercel_sandbox / 未知 id 直接抛错，绝不静默回落本机。
- */
+/** 按后端 id 跑命令；local 不进这里，未接线/未知抛错不回落本机。 */
 export async function runBackendCommand(
   id: string,
   command: string,
@@ -640,6 +652,8 @@ export async function runBackendCommand(
       signal: opts.signal,
       onStream: opts.onStream,
       runner: opts.deps?.dockerRunner,
+      policy: opts.policy,
+      policyExplicit: opts.policyExplicit,
     });
   }
   if (id === "ssh") {
@@ -658,6 +672,8 @@ export async function runBackendCommand(
       signal: opts.signal,
       onStream: opts.onStream,
       runner: opts.deps?.sshRunner,
+      policy: opts.policy,
+      policyExplicit: opts.policyExplicit,
     });
   }
   if (id === "e2b") {

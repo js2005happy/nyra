@@ -1,7 +1,4 @@
 // src/configSecurity.ts — 配置里的"密钥"与"危险键"清单（导出/导入共用的唯一来源）。
-//
-// 拆成独立文件是为了让 configTransfer 与将来的 doctor 检查共用同一份规则，
-// 避免"导出时剔除了、导入时又写回去"这类两边不一致的坑。
 
 /** 沙箱后端清单（第 60 批从 sandbox.ts 挪来：config 只为这个常量
  * import sandbox 会把 seatbelt/windowsSandbox/resourceLimits 拖进
@@ -31,6 +28,7 @@ export const DANGEROUS_KEYS: readonly string[] = [
   "sandbox",            // 改成 local = 退出 OS 沙箱
   "sandbox_mode",       // 改成 danger-full-access = 放弃隔离
   "sandbox_allow_net",  // 放开联网
+  "sandbox_policy",     // 五维声明可改成全放开
   "permissions",        // 可能把 deny 清空、把 Bash 全量放行
   "deny_read_globs",    // 清空 = 敏感文件可读
   "hooks",              // 关掉钩子 = 少一层拦截与审计

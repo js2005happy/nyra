@@ -11,9 +11,10 @@
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine } from "./resourceLimits.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class ComponentError extends Error {
   constructor(message: string) {
@@ -128,13 +129,14 @@ function atomicWriteJson(path: string, data: unknown): void {
 
 export function loadComponentConfig(home: string): ComponentConfig {
   const path = componentsPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, blocked: {} };
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new ComponentError(`组件配置已损坏，已备份到 ${backup}，请检查后再试`);
   }
   if (!parsed || typeof parsed !== "object" || typeof (parsed as ComponentConfig).blocked !== "object") {
@@ -342,7 +344,7 @@ export function appendComponentAudit(home: string, entry: Record<string, unknown
     const dir = resolveNyraHome(home);
     mkdirSync(dir, { recursive: true, mode: 0o700});
     appendLedgerLine(join(dir, "components-audit.jsonl"), JSON.stringify({ at: new Date().toISOString(),...entry})); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(join(dir, "components-audit.jsonl"));
+    void scheduleCoalescedFsyncAsync(join(dir, "components-audit.jsonl"));
   } catch (err) {
     warnAuditWriteFailure("components-audit.jsonl", err);
   }

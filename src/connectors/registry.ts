@@ -21,10 +21,10 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
-import { atomicWriteJson } from "../bot/dedupAndQuota.ts";
+import { atomicWriteJson, atomicWriteJsonAsync } from "../bot/dedupAndQuota.ts";
 import { RunStore } from "../runs.ts";
 import { EvidenceStore } from "../evidence.ts";
-import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "../fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "../auditWarn.ts";
 import { appendLedgerLine } from "../resourceLimits.ts";
 
@@ -243,18 +243,32 @@ export class ConnectorAuthStore {
     }
   }
 
+  /** @deprecated 第 100 批登记：async 路径改用 saveAsync；同步版保留兼容。 */
   save(file: ConnectorAuthFile): void {
     atomicWriteJson(this.home, CONNECTOR_AUTH_FILE, file);
+  }
+
+  /** save 的 async 等价（第 100 批）：落盘走 atomicWriteJsonAsync。 */
+  async saveAsync(file: ConnectorAuthFile): Promise<void> {
+    await atomicWriteJsonAsync(this.home, CONNECTOR_AUTH_FILE, file);
   }
 
   get(connectorId: string, userId: string): ConnectorAuthRecord | null {
     return this.load().records[recordKey(userId, connectorId)] ?? null;
   }
 
+  /** @deprecated 第 100 批登记：async 路径改用 setAsync；同步版保留兼容。 */
   set(record: ConnectorAuthRecord): void {
     const file = this.load();
     file.records[recordKey(record.userId, record.connectorId)] = record;
     this.save(file);
+  }
+
+  /** set 的 async 等价（第 100 批）。 */
+  async setAsync(record: ConnectorAuthRecord): Promise<void> {
+    const file = this.load();
+    file.records[recordKey(record.userId, record.connectorId)] = record;
+    await this.saveAsync(file);
   }
 
   allForUser(userId: string): ConnectorAuthRecord[] {
@@ -297,7 +311,7 @@ export function appendConnectorAudit(
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     appendLedgerLine(path, line); // 第 54 批：分段轮转
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch (err) {
     /* 审计写不进去不拦授权本身（与 accounts-audit 同款），但丢账要可见 */
     warnAuditWriteFailure("connector-audit.jsonl", err);
@@ -307,6 +321,7 @@ export function appendConnectorAudit(
 /**
  * 授权事件落点（与 recordBotEvent 同款回落）：有对应运行目录 → 该运行的
  * events.jsonl；没有 → evidence/connector/ 下的证据文件；两路都失败 → "none"。
+ * @deprecated 第 97 批登记：async 路径改用 recordConnectorEventAsync；同步版保留兼容。
  */
 export function recordConnectorEvent(
   home: string,
@@ -341,6 +356,44 @@ export function recordConnectorEvent(
   }
 }
 
+/**
+ * recordConnectorEvent 的 async 等价（第 97 批）：双通道落点/回落顺序/
+ * 返回通道/失败告警口径逐字一致，events 走 appendEventAsync、证据
+ * 走 createAsync+saveAsync；运行目录存在性仍 existsSync 探测。
+ */
+export async function recordConnectorEventAsync(
+  home: string,
+  runId: string | null,
+  type: "connector_authorized" | "connector_expired" | "connector_revoked" | "connector_installed" | "connector_uninstalled" | "connector_call",
+  fields: Record<string, unknown>,
+): Promise<"events" | "evidence" | "none"> {
+  const nyraHome = resolveNyraHome(home);
+  if (runId) {
+    for (const sub of ["runs", "tasks"]) {
+      const base = join(nyraHome, sub);
+      if (!existsSync(join(base, runId))) continue;
+      try {
+        await new RunStore(base).appendEventAsync(runId, type, fields);
+        return "events";
+      } catch {
+        /* 该 store 写失败就试下一个；都失败再走证据文件 */
+      }
+    }
+  }
+  try {
+    const id = String(fields["connector"] ?? "unknown");
+    await (await EvidenceStore.createAsync(join(nyraHome, "evidence"), "connector")).saveAsync(
+      type,
+      `connector://${id}`,
+      `${type} ${id} ${JSON.stringify(fields)}`,
+    );
+    return "evidence";
+  } catch (err) {
+    warnAuditWriteFailure("连接器证据（events.jsonl 与 evidence/connector 都写不进去）", err);
+    return "none";
+  }
+}
+
 export interface ConnectorUsableEvidence {
   /** 密码箱里已有该连接器的凭证（迁移沿用的依据）。 */
   hasTokens: boolean;
@@ -363,23 +416,26 @@ function displayName(connectorId: string): string {
  *   的用户，迁移记进审计）；没凭证 → 未授权，须显式批准一次。
  * 只返回结论、不抛错，调用方按结论决定是放行还是报“请重新授权”。
  */
-export function ensureConnectorUsable(
+/** ensureConnectorUsable 判定/迁移核（第 97 批抽出、第 100 批拆
+ * 落盘，sync/async 共用）：迁移记录/审计/事件字段交调用方按原顺序
+ * （落盘 → 审计 → 事件）记，判定口径一致。 */
+function planEnsureConnectorUsable(
   home: string,
   connectorId: string,
   userId: string,
   evidence?: ConnectorUsableEvidence,
-): ConnectorUsableResult {
+): { result: ConnectorUsableResult; migratedRecord: ConnectorAuthRecord | null; migratedEventFields: Record<string, unknown> | null } {
   const store = new ConnectorAuthStore(home);
   const existing = store.get(connectorId, userId);
   if (existing) {
-    if (existing.state === "authorized") return { ok: true, record: existing };
+    if (existing.state === "authorized") return { result: { ok: true, record: existing }, migratedRecord: null, migratedEventFields: null };
     if (existing.state === "expired") {
-      return { ok: false, state: "expired", message: `连接器 ${displayName(connectorId)} 的授权已过期，请重新授权（${reauthHint(connectorId)}）` };
+      return { result: { ok: false, state: "expired", message: `连接器 ${displayName(connectorId)} 的授权已过期，请重新授权（${reauthHint(connectorId)}）` }, migratedRecord: null, migratedEventFields: null };
     }
     if (existing.state === "revoked") {
-      return { ok: false, state: "revoked", message: `连接器 ${displayName(connectorId)} 的授权已被撤销，请重新授权（${reauthHint(connectorId)}）` };
+      return { result: { ok: false, state: "revoked", message: `连接器 ${displayName(connectorId)} 的授权已被撤销，请重新授权（${reauthHint(connectorId)}）` }, migratedRecord: null, migratedEventFields: null };
     }
-    return { ok: false, state: "unauthorized", message: `尚未批准使用 ${displayName(connectorId)}：请先运行 nyra connector approve ${connectorId}` };
+    return { result: { ok: false, state: "unauthorized", message: `尚未批准使用 ${displayName(connectorId)}：请先运行 nyra connector approve ${connectorId}` }, migratedRecord: null, migratedEventFields: null };
   }
   if (evidence?.hasTokens) {
     const record: ConnectorAuthRecord = {
@@ -393,16 +449,49 @@ export function ensureConnectorUsable(
       migratedFrom: "existing-credentials",
       updatedAt: nowIso(),
     };
-    store.set(record);
-    appendConnectorAudit(home, { action: "authorized", connector: connectorId, userId, tokenFingerprint: evidence.tokenFingerprint, migrated: true });
-    recordConnectorEvent(home, null, "connector_authorized", {
-      connector: connectorId,
-      user_id: userId,
-      ...(evidence.scopes ? { scopes_hash: scopesFingerprint(evidence.scopes) } : {}),
-    });
-    return { ok: true, record };
+    return {
+      result: { ok: true, record },
+      migratedRecord: record,
+      migratedEventFields: {
+        connector: connectorId,
+        user_id: userId,
+        ...(evidence.scopes ? { scopes_hash: scopesFingerprint(evidence.scopes) } : {}),
+      },
+    };
   }
-  return { ok: false, state: "unauthorized", message: `尚未批准使用 ${displayName(connectorId)}：请先运行 nyra connector approve ${connectorId}` };
+  return { result: { ok: false, state: "unauthorized", message: `尚未批准使用 ${displayName(connectorId)}：请先运行 nyra connector approve ${connectorId}` }, migratedRecord: null, migratedEventFields: null };
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 ensureConnectorUsableAsync；同步版保留兼容。 */
+export function ensureConnectorUsable(
+  home: string,
+  connectorId: string,
+  userId: string,
+  evidence?: ConnectorUsableEvidence,
+): ConnectorUsableResult {
+  const { result, migratedRecord, migratedEventFields } = planEnsureConnectorUsable(home, connectorId, userId, evidence);
+  if (migratedRecord) {
+    new ConnectorAuthStore(home).set(migratedRecord);
+    appendConnectorAudit(home, { action: "authorized", connector: connectorId, userId, tokenFingerprint: evidence?.tokenFingerprint, migrated: true });
+  }
+  if (migratedEventFields) recordConnectorEvent(home, null, "connector_authorized", migratedEventFields);
+  return result;
+}
+
+/** ensureConnectorUsable 的 async 等价（第 97 批事件、第 100 批落盘）：迁移落盘走 setAsync，迁移事件走 recordConnectorEventAsync，判定/文案口径一致。 */
+export async function ensureConnectorUsableAsync(
+  home: string,
+  connectorId: string,
+  userId: string,
+  evidence?: ConnectorUsableEvidence,
+): Promise<ConnectorUsableResult> {
+  const { result, migratedRecord, migratedEventFields } = planEnsureConnectorUsable(home, connectorId, userId, evidence);
+  if (migratedRecord) {
+    await new ConnectorAuthStore(home).setAsync(migratedRecord);
+    appendConnectorAudit(home, { action: "authorized", connector: connectorId, userId, tokenFingerprint: evidence?.tokenFingerprint, migrated: true });
+  }
+  if (migratedEventFields) await recordConnectorEventAsync(home, null, "connector_authorized", migratedEventFields);
+  return result;
 }
 
 /** 只读看一眼当前状态（不写账本、不迁移）：status 命令与 getGmailStatus 用。 */
@@ -419,13 +508,13 @@ export function peekConnectorState(
 
 /** 显式批准一次（CLI approve / 授权成功后调用）：同应用同用户只记一次，
  * 重复批准是幂等的（只刷新时间戳，不改状态语义）。 */
-export function markConnectorAuthorized(
-  home: string,
+/** markConnectorAuthorized 判定核（第 97 批抽出、第 100 批拆落盘，
+ * sync/async 共用）：落盘/审计/授权事件字段交调用方按原顺序记。 */
+function planMarkConnectorAuthorized(
   connectorId: string,
   userId: string,
   opts?: { tokenFingerprint?: string; scopes?: string; runId?: string | null },
-): ConnectorAuthRecord {
-  const store = new ConnectorAuthStore(home);
+): { record: ConnectorAuthRecord; eventFields: Record<string, unknown> } {
   const record: ConnectorAuthRecord = {
     connectorId,
     userId,
@@ -436,18 +525,62 @@ export function markConnectorAuthorized(
     ...(opts?.scopes ? { scopes: opts.scopes } : {}),
     updatedAt: nowIso(),
   };
-  store.set(record);
+  return {
+    record,
+    eventFields: {
+      connector: connectorId,
+      user_id: userId,
+      ...(opts?.scopes ? { scopes_hash: scopesFingerprint(opts.scopes) } : {}),
+    },
+  };
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 markConnectorAuthorizedAsync；同步版保留兼容。 */
+export function markConnectorAuthorized(
+  home: string,
+  connectorId: string,
+  userId: string,
+  opts?: { tokenFingerprint?: string; scopes?: string; runId?: string | null },
+): ConnectorAuthRecord {
+  const { record, eventFields } = planMarkConnectorAuthorized(connectorId, userId, opts);
+  new ConnectorAuthStore(home).set(record);
   appendConnectorAudit(home, { action: "approved", connector: connectorId, userId, tokenFingerprint: opts?.tokenFingerprint });
-  recordConnectorEvent(home, opts?.runId ?? null, "connector_authorized", {
-    connector: connectorId,
-    user_id: userId,
-    ...(opts?.scopes ? { scopes_hash: scopesFingerprint(opts.scopes) } : {}),
-  });
+  recordConnectorEvent(home, opts?.runId ?? null, "connector_authorized", eventFields);
+  return record;
+}
+
+/** markConnectorAuthorized 的 async 等价（第 97 批事件、第 100 批落盘）：落盘走 setAsync，授权事件走 recordConnectorEventAsync，顺序一致。 */
+export async function markConnectorAuthorizedAsync(
+  home: string,
+  connectorId: string,
+  userId: string,
+  opts?: { tokenFingerprint?: string; scopes?: string; runId?: string | null },
+): Promise<ConnectorAuthRecord> {
+  const { record, eventFields } = planMarkConnectorAuthorized(connectorId, userId, opts);
+  await new ConnectorAuthStore(home).setAsync(record);
+  appendConnectorAudit(home, { action: "approved", connector: connectorId, userId, tokenFingerprint: opts?.tokenFingerprint });
+  await recordConnectorEventAsync(home, opts?.runId ?? null, "connector_authorized", eventFields);
   return record;
 }
 
 /** 标过期：只从 authorized 转 expired（已撤销的不覆盖；没记录的不新建——
  * 没记录时调用方本来就该走“未授权”那条路）。refresh 失败时由调用方尽力调。 */
+/** markConnectorExpired 判定核（第 97 批抽出、第 100 批拆落盘，
+ * sync/async 共用）：落盘/审计/过期事件交调用方按原顺序记。 */
+function planMarkConnectorExpired(
+  home: string,
+  connectorId: string,
+  userId: string,
+  reason: string,
+): { record: ConnectorAuthRecord; tokenFingerprint: string | undefined } | null {
+  const store = new ConnectorAuthStore(home);
+  const existing = store.get(connectorId, userId);
+  if (!existing || existing.state !== "authorized") return null;
+  const record: ConnectorAuthRecord = { ...existing, state: "expired", reason, updatedAt: nowIso() };
+  return { record, tokenFingerprint: existing.tokenFingerprint };
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 markConnectorExpiredAsync；同步版保留兼容。 */
 export function markConnectorExpired(
   home: string,
   connectorId: string,
@@ -455,24 +588,39 @@ export function markConnectorExpired(
   reason: string,
   runId?: string | null,
 ): ConnectorAuthRecord | null {
-  const store = new ConnectorAuthStore(home);
-  const existing = store.get(connectorId, userId);
-  if (!existing || existing.state !== "authorized") return null;
-  const record: ConnectorAuthRecord = { ...existing, state: "expired", reason, updatedAt: nowIso() };
-  store.set(record);
-  appendConnectorAudit(home, { action: "expired", connector: connectorId, userId, tokenFingerprint: existing.tokenFingerprint, reason });
+  const planned = planMarkConnectorExpired(home, connectorId, userId, reason);
+  if (!planned) return null;
+  new ConnectorAuthStore(home).set(planned.record);
+  appendConnectorAudit(home, { action: "expired", connector: connectorId, userId, tokenFingerprint: planned.tokenFingerprint, reason });
   recordConnectorEvent(home, runId ?? null, "connector_expired", { connector: connectorId, user_id: userId, reason });
-  return record;
+  return planned.record;
+}
+
+/** markConnectorExpired 的 async 等价（第 97 批事件、第 100 批落盘）：落盘走 setAsync，过期事件走 recordConnectorEventAsync，顺序一致。 */
+export async function markConnectorExpiredAsync(
+  home: string,
+  connectorId: string,
+  userId: string,
+  reason: string,
+  runId?: string | null,
+): Promise<ConnectorAuthRecord | null> {
+  const planned = planMarkConnectorExpired(home, connectorId, userId, reason);
+  if (!planned) return null;
+  await new ConnectorAuthStore(home).setAsync(planned.record);
+  appendConnectorAudit(home, { action: "expired", connector: connectorId, userId, tokenFingerprint: planned.tokenFingerprint, reason });
+  await recordConnectorEventAsync(home, runId ?? null, "connector_expired", { connector: connectorId, user_id: userId, reason });
+  return planned.record;
 }
 
 /** 撤销：立即失效（状态一写，之后每次 ensure 都拒绝）；没记录时也建一条
  * revoked 记录，堵住“没记录 + 密码箱有凭证 → 迁移沿用”那条路。 */
-export function markConnectorRevoked(
+/** markConnectorRevoked 判定核（第 97 批抽出、第 100 批拆落盘，
+ * sync/async 共用）：落盘/审计/撤销事件交调用方按原顺序记。 */
+function planMarkConnectorRevoked(
   home: string,
   connectorId: string,
   userId: string,
-  runId?: string | null,
-): ConnectorAuthRecord {
+): { record: ConnectorAuthRecord; tokenFingerprint: string | undefined } {
   const store = new ConnectorAuthStore(home);
   const existing = store.get(connectorId, userId);
   const record: ConnectorAuthRecord = {
@@ -485,8 +633,33 @@ export function markConnectorRevoked(
     ...(existing?.scopes ? { scopes: existing.scopes } : {}),
     updatedAt: nowIso(),
   };
-  store.set(record);
-  appendConnectorAudit(home, { action: "revoked", connector: connectorId, userId, tokenFingerprint: existing?.tokenFingerprint });
+  return { record, tokenFingerprint: existing?.tokenFingerprint };
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 markConnectorRevokedAsync；同步版保留兼容。 */
+export function markConnectorRevoked(
+  home: string,
+  connectorId: string,
+  userId: string,
+  runId?: string | null,
+): ConnectorAuthRecord {
+  const { record, tokenFingerprint } = planMarkConnectorRevoked(home, connectorId, userId);
+  new ConnectorAuthStore(home).set(record);
+  appendConnectorAudit(home, { action: "revoked", connector: connectorId, userId, tokenFingerprint });
   recordConnectorEvent(home, runId ?? null, "connector_revoked", { connector: connectorId, user_id: userId });
+  return record;
+}
+
+/** markConnectorRevoked 的 async 等价（第 97 批事件、第 100 批落盘）：落盘走 setAsync，撤销事件走 recordConnectorEventAsync，顺序一致。 */
+export async function markConnectorRevokedAsync(
+  home: string,
+  connectorId: string,
+  userId: string,
+  runId?: string | null,
+): Promise<ConnectorAuthRecord> {
+  const { record, tokenFingerprint } = planMarkConnectorRevoked(home, connectorId, userId);
+  await new ConnectorAuthStore(home).setAsync(record);
+  appendConnectorAudit(home, { action: "revoked", connector: connectorId, userId, tokenFingerprint });
+  await recordConnectorEventAsync(home, runId ?? null, "connector_revoked", { connector: connectorId, user_id: userId });
   return record;
 }

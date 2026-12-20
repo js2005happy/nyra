@@ -1,13 +1,4 @@
-// src/computerGuard.ts — 真机电脑操作（CUA）的守卫层。
-//
-// Pi `packages/computer/src/guard/` 的想法，Node 实现，不抄 Pi 代码。
-// 三平台驱动（src/computer.ts）与 5 个 computer 工具已经有了，缺的是
-// 守卫：blocklist（不许碰的窗口/按键）、grants（可撤销授权）、
-// foreground（动手前看当前前台窗口）、activity（每一次动作留痕）。
-//
-// 叶模块：只引 node 内置，不引任何 src 模块，避循环导入。
-// 账本都在家目录下（~/.nyra/），0600，损坏先备份再回默认值/空账本。
-// 输入文本内容绝不记账本（type 只记长度），窗口标题截断后才记。
+// src/computerGuard.ts — 真机电脑操作（CUA）守卫层：blocklist、grants、foreground、activity 留痕。账本在家目录 0600，损坏先备份回默认；输入文本不记账本（type 只记长度），标题截断后记。
 import {
   accessSync,
   chmodSync,
@@ -23,9 +14,10 @@ import {
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { isAbsolute, join } from "node:path";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine, ledgerSegmentPaths, readLedgerAllLines } from "./resourceLimits.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const GUARD_CONFIG_NAME = "computer-guard.json";
 export const GRANTS_NAME = "computer-grants.json";
@@ -119,9 +111,9 @@ function ensureHome(home: string): void {
   mkdirSync(home, { recursive: true });
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
-    renameSync(path, `${path}.bak-${Date.now()}`);
+    renameCorruptIfUnchangedSync(path, `${path}.bak-${Date.now()}`, fp);
   } catch {
     // 备份失败也不拦运行。
   }
@@ -143,10 +135,11 @@ function writeJsonAtomic(home: string, name: string, data: unknown): void {
 function readJsonFile<T>(home: string, name: string, fallback: T): T {
   const path = join(home, name);
   if (!existsSync(path)) return fallback;
+  const fp = fileFingerprintSync(path);
   try {
     return JSON.parse(readFileSync(path, "utf-8")) as T;
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     return fallback;
   }
 }
@@ -375,7 +368,7 @@ export function recordComputerActivity(home: string | null, entry: ComputerActiv
     ensureHome(home);
     const path = join(home, ACTIVITY_NAME);
     appendLedgerLine(path, JSON.stringify(entry)); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch (err) {
     // 账本写失败不破坏本次操作，但丢账要可见（第 44 批）。
     warnAuditWriteFailure(ACTIVITY_NAME, err);
@@ -408,8 +401,7 @@ export function countRecentActivity(home: string, windowMs = 60_000, now = Date.
   const path = join(home, ACTIVITY_NAME);
   let count = 0;
   try {
-    // 第 56 批：限流判定必须并入归档段，防轮转瞬间计数清零 fail-open；
-    // 缺段=窗口内条数不可证，按读不出来同款 fail-closed 回上限数。
+    // 第 56 批：限流判定必须并入归档段，防轮转瞬间计数清零 fail-open；缺段=窗口内条数不可证，按读不出来同款 fail-closed 回上限数。
     const { lines, missingSegments } = readLedgerAllLines(path);
     if (missingSegments.length > 0) return Number.MAX_SAFE_INTEGER;
     // 段文件在却读不出来同样不可证（readLedgerAllLines 会吞单段读错）。
@@ -477,8 +469,7 @@ export interface VirtualDisplayDeps {
 function defaultWhichXvfb(): string | null {
   const pathEnv = process.env["PATH"] ?? "";
   for (const dir of pathEnv.split(":")) {
-    // 第 49 批：跳过空段/相对段（指向 cwd，工作区里的假 Xvfb
-    // 不该被当虚拟桌面本体启动），且须有可执行位。
+    // 第 49 批：跳过空段/相对段（指向 cwd，工作区里的假 Xvfb不该被当虚拟桌面本体启动），且须有可执行位。
     if (!dir || !isAbsolute(dir)) continue;
     const candidate = join(dir, "Xvfb");
     try {
@@ -501,9 +492,7 @@ export function startVirtualDisplay(home: string, deps: VirtualDisplayDeps = {})
     throw new ComputerGuardError("虚拟桌面只支持 Linux（Xvfb）");
   }
   const display = deps.display ?? VIRTUAL_DISPLAY;
-  // 第 49 批：display 是 Xvfb 的唯一 argv，此前不校验——传 `-ac`
-  // 这类 flag 会被 Xvfb 当选项解析（-ac 关访问控制，虚拟桌面变
-  // 裸奔），属于选项注入。只认 :<数字>[.<数字>] 形态。
+  // 第 49 批：display 是 Xvfb 的唯一 argv，此前不校验——传 `-ac`这类 flag 会被 Xvfb 当选项解析（-ac 关访问控制，虚拟桌面变裸奔），属于选项注入。只认 :<数字>[.<数字>] 形态。
   if (!/^:\d{1,4}(\.\d+)?$/.test(display)) {
     throw new ComputerGuardError(`虚拟桌面 display 不合法：${display}（应为 :99 这类形态）`);
   }
@@ -517,10 +506,7 @@ export function startVirtualDisplay(home: string, deps: VirtualDisplayDeps = {})
     if (alive) throw new ComputerGuardError(`虚拟桌面 ${display} 已经在跑（pid ${existing.pid}），先停掉再起`);
   }
   const child = (deps.spawnXvfb ?? ((d: string) => {
-    // 第 49 批：spawn which 到的 Xvfb 全路径（此前裸名 "Xvfb" 又走
-    // 一遍 PATH 搜索，which 的结果只用来判存在）；env 只给
-    // PATH/HOME/TMPDIR——Xvfb 是长驻进程，此前继承整份 process.env，
-    // 密钥会留在它的 /proc/<pid>/environ 里。
+    // 第 49 批：spawn which 到的 Xvfb 全路径（此前裸名 "Xvfb" 又走一遍 PATH 搜索，which 的结果只用来判存在）；env 只给PATH/HOME/TMPDIR——Xvfb 是长驻进程，此前继承整份 process.env，密钥会留在它的 /proc/<pid>/environ 里。
     const env: Record<string, string> = {};
     for (const k of ["PATH", "HOME", "TMPDIR", "LANG"]) {
       const v = process.env[k];

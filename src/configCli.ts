@@ -5,7 +5,8 @@
 //
 // 退出码：0 成功；1 导入被拒绝/写入失败；2 用法错误。
 import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { loadConfig, saveConfig } from "./config.ts";
+import { chmod as chmodAsync, readFile as readFileAsync, stat as statAsync, writeFile as writeFileAsync } from "node:fs/promises";
+import { loadConfig, loadConfigAsync, saveConfig, saveConfigAsync } from "./config.ts";
 import { t } from "./i18n.ts";
 import { exportConfig, previewImport, formatImportPreview } from "./configTransfer.ts";
 
@@ -35,6 +36,7 @@ function parse(argv: string[]): Args {
   return a;
 }
 
+/** @deprecated 第 114 批登记：async 路径改用 handleConfigAsync；同步版保留兼容。 */
 export function handleConfig(argv: string[], home: string): number {
   const args = parse(argv);
   const config = loadConfig(home);
@@ -90,7 +92,80 @@ export function handleConfig(argv: string[], home: string): number {
       return 0;
     }
     try {
+      // 第 98 批登记残余（114 已切 async 双生）：同步版保留兼容，生产走 handleConfigAsync。
       saveConfig(home, preview.merged);
+    } catch (err) {
+      process.stderr.write(`写入配置失败：${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+    process.stdout.write(t("config.imported") + "\n");
+    return 0;
+  }
+
+  process.stdout.write(
+    "用法：\n" +
+      "  nyra config export [--out <file>] [--include-secrets]\n" +
+      "  nyra config import <file> [--dry-run] [--allow-dangerous]\n" +
+      "\n" +
+      "导出默认剔除密钥；导入默认忽略会削弱安全的字段（沙箱/权限/成本上限等），需 --allow-dangerous。\n",
+  );
+  return args.sub ? 2 : 0;
+}
+
+/** handleConfig 的 async 等价（第 114 批，98 残余关闭）：文案/退出码/0600/1MB 上限逐字一致，IO 全走 async 面。 */
+export async function handleConfigAsync(argv: string[], home: string): Promise<number> {
+  const args = parse(argv);
+  const config = await loadConfigAsync(home);
+
+  if (args.sub === "export") {
+    if (args.includeSecrets) {
+      process.stderr.write("警告：--include-secrets 会把密钥明文写进导出内容，请勿分享或提交到版本库。\n");
+    }
+    const { payload, redacted } = exportConfig(config, { includeSecrets: args.includeSecrets });
+    const json = JSON.stringify(payload, null, 2) + "\n";
+    if (args.out) {
+      try {
+        await writeFileAsync(args.out, json, { encoding: "utf-8", mode: 0o600 });
+        try { await chmodAsync(args.out, 0o600); } catch { /* Windows 无 POSIX 权限位 */ }
+      } catch (err) {
+        process.stderr.write(`写文件失败：${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      process.stdout.write(t("config.exportedTo", { file: args.out }) + "\n");
+    } else {
+      process.stdout.write(json);
+    }
+    if (redacted.length) {
+      process.stderr.write(t("config.redactedNote", { n: redacted.length, list: redacted.join("、") }) + "\n");
+    }
+    return 0;
+  }
+
+  if (args.sub === "import") {
+    if (!args.file) {
+      process.stderr.write("用法：nyra config import <file> [--dry-run] [--allow-dangerous]\n");
+      return 2;
+    }
+    let raw: unknown;
+    try {
+      if ((await statAsync(args.file)).size > 1024 * 1024) {
+        process.stderr.write("读取/解析失败：导入文件超过 1MB 上限，拒绝导入\n");
+        return 1;
+      }
+      raw = JSON.parse(await readFileAsync(args.file, "utf-8"));
+    } catch (err) {
+      process.stderr.write(`读取/解析失败：${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+    const preview = previewImport(raw, config, { allowDangerous: args.allowDangerous });
+    process.stdout.write(formatImportPreview(preview, args.file) + "\n");
+    if (!preview.ok) return 1;
+    if (args.dryRun) {
+      process.stdout.write(t("config.dryRun") + "\n");
+      return 0;
+    }
+    try {
+      await saveConfigAsync(home, preview.merged);
     } catch (err) {
       process.stderr.write(`写入配置失败：${err instanceof Error ? err.message : String(err)}\n`);
       return 1;

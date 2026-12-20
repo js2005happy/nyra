@@ -226,12 +226,18 @@ export const CONNECTOR_BUNDLE_FILES = [
   "market-entry.json",
 ] as const;
 
-/**
- * 导出一个连接器的四件套包到目录（默认写当前目录下的 nyra-connector-<id>/）。
- * 目录已存在且非空时拒绝（不静默覆盖已导出的包）；导出记录进证据链。
- */
-export function exportConnectorBundle(
-  home: string,
+/** 导出证据正文组装核（第 97 批抽出，sync/async 共用）：文案口径一致。 */
+function connectorBundleEvidenceText(bundle: ConnectorBundle, outDir: string): string {
+  return [
+    `连接器包：${bundle.displayName}（${bundle.connector}）v${bundle.version}`,
+    `导出目录：${outDir}`,
+    `工具 ${bundle.tools.length} 个（模型 ${bundle.tools.filter((t) => t.surface === "model").length}、终端 ${bundle.tools.filter((t) => t.surface === "cli").length}）、流程 ${bundle.flows.length} 条、红线表 ${bundle.redlineTable}`,
+    `文件：${CONNECTOR_BUNDLE_FILES.join("、")}`,
+  ].join("\n");
+}
+
+/** 导出落盘核（第 97 批抽出，sync/async 共用）：只写包文件，证据由调用方记。 */
+function writeConnectorBundleFiles(
   connectorId: string,
   outDir: string,
   knownTools?: Set<string> | null,
@@ -263,17 +269,45 @@ export function exportConnectorBundle(
     ) + "\n",
     "utf-8",
   );
+  return { dir: outDir, files: [...CONNECTOR_BUNDLE_FILES], bundle };
+}
+
+/**
+ * 导出一个连接器的四件套包到目录（默认写当前目录下的 nyra-connector-<id>/）。
+ * 目录已存在且非空时拒绝（不静默覆盖已导出的包）；导出记录进证据链。
+ * @deprecated 第 97 批登记：async 路径改用 exportConnectorBundleAsync；同步版保留兼容。
+ */
+export function exportConnectorBundle(
+  home: string,
+  connectorId: string,
+  outDir: string,
+  knownTools?: Set<string> | null,
+): { dir: string; files: string[]; bundle: ConnectorBundle } {
+  const result = writeConnectorBundleFiles(connectorId, outDir, knownTools);
   try {
     new EvidenceStore(join(resolveNyraHome(home), "evidence"), "connector").save(
       "connector_bundle",
-      `connector-bundle://${bundle.connector}`,
-      [
-        `连接器包：${bundle.displayName}（${bundle.connector}）v${bundle.version}`,
-        `导出目录：${outDir}`,
-        `工具 ${bundle.tools.length} 个（模型 ${bundle.tools.filter((t) => t.surface === "model").length}、终端 ${bundle.tools.filter((t) => t.surface === "cli").length}）、流程 ${bundle.flows.length} 条、红线表 ${bundle.redlineTable}`,
-        `文件：${CONNECTOR_BUNDLE_FILES.join("、")}`,
-      ].join("\n"),
+      `connector-bundle://${result.bundle.connector}`,
+      connectorBundleEvidenceText(result.bundle, outDir),
     );
   } catch { /* 证据落盘失败不破坏导出 */ }
-  return { dir: outDir, files: [...CONNECTOR_BUNDLE_FILES], bundle };
+  return result;
+}
+
+/** exportConnectorBundle 的 async 等价（第 97 批）：证据走 createAsync+saveAsync，落点/失败不拦口径一致。 */
+export async function exportConnectorBundleAsync(
+  home: string,
+  connectorId: string,
+  outDir: string,
+  knownTools?: Set<string> | null,
+): Promise<{ dir: string; files: string[]; bundle: ConnectorBundle }> {
+  const result = writeConnectorBundleFiles(connectorId, outDir, knownTools);
+  try {
+    await (await EvidenceStore.createAsync(join(resolveNyraHome(home), "evidence"), "connector")).saveAsync(
+      "connector_bundle",
+      `connector-bundle://${result.bundle.connector}`,
+      connectorBundleEvidenceText(result.bundle, outDir),
+    );
+  } catch { /* 证据落盘失败不破坏导出 */ }
+  return result;
 }

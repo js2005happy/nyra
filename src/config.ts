@@ -15,7 +15,7 @@ import { effectiveValue } from "./enforcedConfig.ts";
 import { PROTO_KEYS, SANDBOX_BACKENDS } from "./configSecurity.ts";
 import { VERSION, resolveHome } from "./version.ts";
 export { VERSION, resolveHome };
-import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileAsync, atomicWriteFileSync } from "./fsyncCoalesce.ts";
 
 
 export interface ProviderPreset {
@@ -516,7 +516,14 @@ export async function loadConfigAsync(home?: string): Promise<Record<string, unk
   return cfg;
 }
 
-/** 写回 config.json（只写 provider/model 等设置，绝不写 Key——与 Python 版一致）。 */
+/**
+ * 写回 config.json（只写 provider/model 等设置，绝不写 Key——与 Python 版一致）。
+ * @deprecated 第 97 批建双生、第 98 批切 async 调用方（36 处）；同步版仅剩
+ * 5 处同步版保留兼容（114/115 起生产全切 async 双生）：
+ * budgetCli.budgetMain、configCli.handleConfig、modeCli.handleMode、
+ * reconciler.writeSettings、gateway.applySettings——守卫见
+ * tests/node/test-batch98-saveconfig-async.test.ts。
+ */
 export function saveConfig(home: string, patch: Record<string, unknown>): void {
   // 第 42 批：原 config 损坏时拒绝覆盖写——否则一次改设置就把默认+patch
   // 写回，用户原配置不可恢复。先修好或删掉损坏文件再保存。
@@ -540,6 +547,30 @@ export function saveConfig(home: string, patch: Record<string, unknown>): void {
   // 配置，见 fsyncCoalesce 选档）——旧直写在崩溃/断电时可能把
   // config.json 截成半份，损坏回默认会放宽安全设置。
   atomicWriteFileSync(configPath(home), JSON.stringify(cfg, null, 2) + "\n", { durability: "sync", dirMode: 0o700 });
+}
+
+/**
+ * saveConfig 的 async 等价（第 97 批）：损坏拒绝覆盖（文案逐字一致）、
+ * loadConfigAsync 合并、原型污染键过滤、顶层浅合并（整节重写语义）、
+ * 原子写耐久档 sync 口径与同步版逐字一致，IO 走 fs/promises。
+ * 损坏 fail-closed：原文件存在但读不了/解析不了（非 ENOENT）一律按
+ * 损坏拒绝覆盖，绝不拿默认+patch 整本写回；不存在才走首写合并。
+ * 同步版保留兼容。
+ */
+export async function saveConfigAsync(home: string, patch: Record<string, unknown>): Promise<void> {
+  const existing = configPath(home);
+  try {
+    JSON.parse(await readFileAsync(existing, "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw new Error("config.json 已损坏，拒绝覆盖保存（原文件保留）；请修复或删除后重试");
+    }
+    // 不存在：loadConfigAsync 首写默认后再合并 patch（同同步版）。
+  }
+  const cfg = await loadConfigAsync(home);
+  stripProtoKeys(patch, 0);
+  Object.assign(cfg, patch);
+  await atomicWriteFileAsync(configPath(home), JSON.stringify(cfg, null, 2) + "\n", { durability: "sync", dirMode: 0o700 });
 }
 
 /** 明文 http:// 只允许本机地址（与 Python 版 plaintext_http_error 一致）。 */
@@ -875,11 +906,11 @@ export interface SandboxSettings {
   sandboxId: string | null;
   template: string;
   timeout: number;
-  // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——模式与网络开关。
-  // mode：config.sandbox_mode / NYRA_SANDBOX_MODE，默认 workspace-write；
-  // allowNet：config.sandbox_allow_net / NYRA_SANDBOX_ALLOW_NET=1，默认 false（断网）。
+  // mode/allowNet：config 或 NYRA_SANDBOX_MODE/ALLOW_NET，默认 workspace-write/断网。
   mode: string;
   allowNet: boolean;
+  /** 第156批：config.sandbox_policy 原样透传，解析校验在 sandbox.resolveSandboxPolicy。 */
+  policy?: unknown;
 }
 
 export function resolveSandbox(
@@ -927,6 +958,7 @@ export function resolveSandbox(
     timeout: resolvedTimeout,
     mode: modeRaw,
     allowNet,
+    policy: cfg["sandbox_policy"],
   };
 }
 

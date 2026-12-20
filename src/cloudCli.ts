@@ -1,7 +1,7 @@
 // src/cloudCli.ts — `nyra cloud` 命令（第 6 批）。
 // 手机云端连接的 CLI 入口：看状态、连/断云端、同步、偏好、设备、配地址。
 // 所有子命令都不碰模型、不花 token；连云端与同步失败时直接报错，不谎报成功。
-import { loadConfig, saveConfig } from "./config.ts";
+import { loadConfig, saveConfigAsync } from "./config.ts";
 import {
   CloudError, connectToCloud, disconnectFromCloud, cloudClientForSession,
   resolveCloudUrl, isCloudConfigured, validateCloudUrl, endpointHost,
@@ -163,7 +163,7 @@ export async function handleCloud(argv: string[], home: string): Promise<number>
         const prev = cfg["cloud"] && typeof cfg["cloud"] === "object" && !Array.isArray(cfg["cloud"])
           ? cfg["cloud"] as Record<string, unknown>
           : {};
-        saveConfig(home, { cloud: { ...prev, url: url.trim() } });
+        await saveConfigAsync(home, { cloud: { ...prev, url: url.trim() } });
         process.stdout.write(`云端地址已记下：${url.trim()}\n`);
         if (url.trim() === CLOUD_DESIGN_URL) {
           process.stdout.write("注意：这是设计占位地址（解析不到真实服务），只作占位；真云端地址到位后再改一次。\n");

@@ -1,8 +1,4 @@
 // src/cliArgs.ts — CLI 轻量前奏层（第 28 批）：USAGE 文本、语言初始化、
-// 参数解析。只依赖 version（VERSION）/ i18n / subcommands 三个轻模块，
-// 不拉 cli.ts 本体与 agent/tools 核心——独立入口 shim（src/entry.ts）
-// 靠它在 --help/--version 时走快路径。cli.ts 从这里 import 并 re-export，
-// 既有调用方与测试的导入路径不变。
 import { VERSION } from "./version.ts";
 import { subcommandSet } from "./subcommands.ts";
 import { t, getLang, setLang, detectLang, extractLangFlag } from "./i18n.ts";
@@ -68,6 +64,7 @@ nyra learn <list|scan|show|propose|approve|reject|publish|share|remove>   学习
 nyra components <list|block|unblock>   生成式 UI：白名单组件（table/card/list/code/chart-bar）与每 Bot 屏蔽表（详见 docs/components.md）
 nyra optimize <propose|list|show|edit|approve|reject|apply|verify|revert|loop|arms>   带人批的自优化环：只起草改指令建议，须人批才生效，三数据集 + holdout 定放行；loop 读评测报告自动起草并按 UCB 排队（详见 docs/governance.md）
 nyra eval <scenarios|scorecard|benchmarks|import|benchmark|remove|probes|probe|manifest>   评测当一等公民：场景成绩单 + 外部基准集导入 + 仓内探针 + 可复现清单（只读为主，跑评测走 bun run scripts/eval.ts；详见 docs/eval.md）
+nyra inspect <project|research|schedule|files|code|office|pdf|bundle|index|artifact|rbac|reliability|voice|ledger|sandbox>   新模块只读接线（摘要/dry-run/查询/校验，写旗标拒绝）
 nyra trust <register|list|show|evidence|promote|demote|review|check>   信任阶梯（治理）：新 agent / 新技能默认只读，攒够 N 次连续成功且零违规才升一级；每次记成功有概率被随机抽查，抽中须复核才计入；降级随时可做（详见 docs/trust-ladder.md）
 nyra workflow <import|list|show|run|dry-run|resume|trial|activate|remove|verify|triggers>   声明式可复用工作流：YAML/JSON 定义 + 三种执行形态（固定图/协调者/动态）+ 审批节点 + dry-run，激活前须真实数据试跑 + 人工确认；触发器执行默认关，须显式开启（详见 docs/workflow.md）
 nyra checkpoint <list|show|history|update|replay|store>   步级检查点 + 时间旅行：每步存状态快照，回到某一步改值重放后续步骤；只有 fixed 形态能重放，花钱/审批的步骤须 --yes（详见 docs/step-checkpoints.md）
@@ -166,7 +163,7 @@ nyra notes <attach|list|detach|search|read|new|write|tags|links>  本地笔记�
 nyra search <关键词> [--scope project|all] [--session <会话 id>] [--after <日期>] [--before <日期>] [--limit <n>] [--export <路径>] [--json]  会话全文搜索：搜自己过去的对话，按会话分组回命中消息与上文下文；不给关键词列出最近会话，--export 把会话全文导出为 Markdown（详见 docs/session-search.md）
 nyra editor <serve|status|snapshot|ask|preview|apply|hosts>  编辑器插件：编辑器桥服务（VS Code / JetBrains / Zed 共用同一协议），快照带光标选区与诊断进模型上下文，diff 预览不动磁盘、应用须显式确认（详见 docs/editor-plugins.md）
 nyra knowledge test <库名> --file <问题文件> [--top-k N] [--min-score X] [--json]  检索测试台：批量典型问题看召回片段与分数，调参对比（详见 docs/knowledge.md）
-nyra plugin <list|search|install|uninstall|enable|disable|verify|audit|pin|unpin>  插件市场（最小版：技能包，只装带来源、可审计的插件）
+nyra plugin <list|search|install|uninstall|enable|disable|verify|audit|pin|unpin|rollback|review>  插件市场（最小版：技能包，只装带来源、可审计的插件）
 nyra hooks list                列出已安装的钩子（~/.nyra/hooks/<事件>.d/ 下的脚本，详见 docs/hooks.md）
 nyra status                    诊断清单：损坏的配置、不可用沙箱、被忽略的权限设置、永不匹配的 hook matcher（只读，详见 docs/status.md）
 nyra creator "<一句话需求>" [--yes]   创造模式：一句话搓出插件（先验证、经确认才安装）
@@ -252,6 +249,7 @@ nyra learn <list|scan|show|propose|approve|reject|publish|share|remove>   learni
 nyra components <list|block|unblock>   generative UI: allowlisted components (table/card/list/code/chart-bar) and the per-Bot blocklist (see docs/components.md)
 nyra optimize <propose|list|show|edit|approve|reject|apply|verify|revert|loop|arms>   human-approved self-optimization loop: drafts instruction changes only, needs approval to apply, three datasets + holdout decide release; loop reads an eval report, auto-drafts and ranks by UCB (see docs/governance.md)
 nyra eval <scenarios|scorecard|benchmarks|import|benchmark|remove|probes|probe|manifest>   eval as a first-class citizen: scenario scorecards + external benchmark import + in-repo probes + reproducibility manifest (mostly read-only; run evals with bun run scripts/eval.ts; see docs/eval.md)
+nyra inspect <project|research|schedule|files|code|office|pdf|bundle|index|artifact|rbac|reliability|voice|ledger|sandbox>   read-only wiring (summaries, dry-run, queries, checks; write flags rejected)
 nyra trust <register|list|show|evidence|promote|demote|review|check>   trust ladder (governance): new agents / skills start read-only, earn one level per N consecutive successes with zero violations; each recorded success may be randomly spot-checked and only counts after review; demotion any time (see docs/trust-ladder.md)
 nyra workflow <import|list|show|run|dry-run|resume|trial|activate|remove|verify|triggers>   declarative reusable workflows: YAML/JSON definitions + three execution modes (fixed graph / coordinator / dynamic) + approval nodes + dry-run; activation needs a real-data trial run + human confirmation; trigger execution is off by default and needs an explicit opt-in (see docs/workflow.md)
 nyra checkpoint <list|show|history|update|replay|store>   step checkpoints + time travel: per-step state snapshots, edit a step and replay the steps after it; only fixed mode supports replay, model/approval steps need --yes (see docs/step-checkpoints.md)
@@ -354,7 +352,7 @@ nyra notes <attach|list|detach|search|read|new|write|tags|links>  local notes li
 nyra search <keywords> [--scope project|all] [--session <session id>] [--after <date>] [--before <date>] [--limit <n>] [--export <path>] [--json]  session full-text search: search your past conversations, grouped by session with matching messages and context; without keywords lists recent sessions, --export dumps a session to Markdown (see docs/session-search.md)
 nyra editor <serve|status|snapshot|ask|preview|apply|hosts>  editor plugins: editor bridge service (VS Code / JetBrains / Zed share one protocol), snapshots carry cursor, selection and diagnostics into model context, diff previews never touch disk, applying needs explicit confirmation (see docs/editor-plugins.md)
 nyra knowledge test <base> --file <questions file> [--top-k N] [--min-score X] [--json]  retrieval test bench: run a batch of typical questions, see recalled snippets and scores, compare params (see docs/knowledge.md)
-nyra plugin <list|search|install|uninstall|enable|disable|verify|audit|pin|unpin>  plugin market (skill packs with source, auditable)
+nyra plugin <list|search|install|uninstall|enable|disable|verify|audit|pin|unpin|rollback|review>  plugin market (skill packs with source, auditable)
 nyra hooks list                list installed hooks (~/.nyra/hooks/<event>.d/, see docs/hooks.md)
 nyra status                    diagnose broken configs, unavailable sandbox, ignored permission rules, never-matching hook matchers (read-only, see docs/status.md)
 nyra creator "<one-line idea>" [--yes]   creator mode: build a plugin from one sentence (verified, installed only after you confirm)
@@ -471,10 +469,6 @@ export function parseArgs(argv: string[]): CliArgs {
       "--lang", "--channel", "--image", "--video", "--voice",
     ]);
   // 第 46 批：数值严格解析——全串匹配 + 有限 + 区间，parseInt/parseFloat 的
-  // 部分解析（5abc→5、1e9→1、Infinity）一律判非法。区间与网关口径对齐：
-  // maxTurns ≤200（gateway applySettings）、verifyTimeout ≤3600、
-  // verifyRetries ≤10；contextWindow 按模型目录（最大约 1M）留余量到 10M、
-  // 下限 1024（更小连系统提示都装不下）；--max-cost 须有限且 >0。
   const strictInt = (flag: string, value: string, min: number, max: number): number | null => {
     if (!/^-?\d+$/.test(value)) { args.invalid = `${flag} 必须是 ${min}–${max} 的整数（收到 ${value}）`; return null; }
     const n = Number(value);
@@ -497,7 +491,6 @@ export function parseArgs(argv: string[]): CliArgs {
     return n;
   };
   // 空格形式与 --flag=value 形式共用同一赋值分支（第 46 批：旧 = 形式走
-  // parseArgs 递归 + Object.assign，会把已解析参数整表抹掉）。
   const applyValueFlag = (flag: string, value: string): void => {
     switch (flag) {
       case "--provider": args.provider = value; break;
@@ -537,8 +530,6 @@ export function parseArgs(argv: string[]): CliArgs {
   };
   const subcommands = subcommandSet();
   // 子命令 early-return 之前先扫一遍 --provider/--model：setup/--example/doctor
-  // 从 args.provider 取值，否则子命令后的 flag 永远填不进来（setup --provider nope
-  // 会按配置文件里的 provider 跑）。schedule/task 等仍从 subArgs 取自己的参数，不受影响。
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     const next = argv[i + 1];
@@ -581,9 +572,6 @@ export function parseArgs(argv: string[]): CliArgs {
       if (args.invalid) break;
     } else if (a.startsWith("--") && a.includes("=")) {
       // 第 46 批：按第一个 = 切分（值里再有 = 不截断，如 --verify=a=b）；
-      // 与空格形式共用 applyValueFlag，不再递归 + Object.assign 抹掉
-      // 已解析参数（--provider x --max-turns=3 曾丢 provider，
-      // --image a --image=b 曾丢 a）。
       const eq = a.indexOf("=");
       const flag = a.slice(0, eq);
       const value = a.slice(eq + 1);

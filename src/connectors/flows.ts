@@ -24,7 +24,7 @@ import { resolveNyraHome } from "../memory.ts";
 import { appendBusinessRedlineAudit, reviewBusinessAction } from "../businessRedlines.ts";
 import { join } from "node:path";
 import { appendConnectorAudit, resolveConnectorUserId } from "./registry.ts";
-import { recordConnectorCall } from "./directory.ts";
+import { recordConnectorCallAsync } from "./directory.ts";
 import { createGmailTransportAsync, type GmailTransport } from "./gmail.ts";
 import {
   checkOrderFulfillment,
@@ -236,7 +236,7 @@ async function runGmailDraftSend(ctx: FlowContext): Promise<{ checks: FlowCheck[
   const sent = await transport.sendDraft(draftId);
   checks.push(check("draft-sent", true, `已发送（邮件 id：${sent.id}）。`));
   try {
-    new EvidenceStore(join(resolveNyraHome(ctx.home), "evidence"), "gmail").save(
+    await (await EvidenceStore.createAsync(join(resolveNyraHome(ctx.home), "evidence"), "gmail")).saveAsync(
       "gmail_send",
       `gmail://${sent.id}`,
       [
@@ -321,7 +321,7 @@ export async function runConnectorFlow(
     throw new ConnectorFlowError(`未知业务流程：${flowId}（nyra connector flows 列出能用的：${CONNECTOR_FLOWS.map((f) => f.id).join("、")}）`);
   }
   const startedAt = Date.now();
-  const finish = (checks: FlowCheck[], summary: string): ConnectorFlowResult => {
+  const finish = async (checks: FlowCheck[], summary: string): Promise<ConnectorFlowResult> => {
     const passed = checks.length > 0 && checks.every((c) => c.passed);
     const result: ConnectorFlowResult = {
       flow: def.id,
@@ -344,7 +344,7 @@ export async function runConnectorFlow(
       });
     } catch { /* 审计写不进去不改结论 */ }
     try {
-      recordConnectorCall(home, {
+      await recordConnectorCallAsync(home, {
         connector: def.connector,
         operation: `flow:${def.id}`,
         records: checks.filter((c) => c.passed).length,
@@ -353,7 +353,7 @@ export async function runConnectorFlow(
       });
     } catch { /* 用量记不上不改结论 */ }
     try {
-      new EvidenceStore(join(resolveNyraHome(home), "evidence"), "connector").save(
+      await (await EvidenceStore.createAsync(join(resolveNyraHome(home), "evidence"), "connector")).saveAsync(
         "connector_flow",
         `connector-flow://${def.id}`,
         formatFlowResult(result),
@@ -363,9 +363,9 @@ export async function runConnectorFlow(
   };
   try {
     const outcome = await def.run({ home, config, input, deps: deps ?? {} });
-    return finish(outcome.checks, outcome.summary);
+    return await finish(outcome.checks, outcome.summary);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    return finish([check("flow-error", false, message)], message);
+    return await finish([check("flow-error", false, message)], message);
   }
 }

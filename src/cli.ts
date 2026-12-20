@@ -11,22 +11,25 @@ import { spawn } from "node:child_process";
 import { openUrlInBrowser } from "./openUrl.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, realpathSync, chmodSync, renameSync, unlinkSync } from "node:fs";
-import { opendir as opendirAsync, stat as statAsync, realpath as realpathAsync } from "node:fs/promises";
+import { opendir as opendirAsync, readFile as readFileAsync, stat as statAsync, realpath as realpathAsync } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   loadConfig, loadConfigAsync, resolveHome, resolveProvider, resolveProfile, resolveSwitchAllowlist,
-  listProfiles, validateMode, resolveSandbox, PROVIDERS, VERSION, envVar, getProviderPresets, saveConfig,
+  listProfiles, validateMode, resolveSandbox, PROVIDERS, VERSION, envVar, getProviderPresets, saveConfigAsync,
 } from "./config.ts";
 import { Provider, FallbackProvider, buildProviderChain, makeModelFactory, switchTriggerFor, type RetryRecord, type SwitchRecord } from "./providers.ts";
 import { Agent, AgentError, resolveMaxDelegateDepth, type ContextUsage, type VoiceReviewResult } from "./agent.ts";
 import { withGateSlot, type GateClass } from "./agentGate.ts";
-import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeys, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, downgradeCompletionClaim, verifyEvidenceChain, formatEvidenceReport, computeRunStats } from "./runs.ts";
-import { buildTimelineAsync, formatTimelineText, formatReplayText, exportTimelineMarkdownAsync } from "./timeline.ts";
+import { RunStore, RunRecorder, prepareResume, loadCompletedWriteKeysAsync, resolveVerifyOrigin, acceptVerifyCommand, resolveVerifySettings, downgradeCompletionClaim, verifyEvidenceChain, formatEvidenceReport, computeRunStatsAsync } from "./runs.ts";
+// 第 95 批：timeline（约 74KiB）只有 timeline/replay 两个低频子命令
+// 用，改动态 import 懒加载退出 cli 静态闭包（async 双生增重后静态图
+// 超 batch74 上限）；同步版保留在 timeline.ts 不删。
 import { resolvePricing } from "./cost.ts";
-import { handleStats, formatMonthLine } from "./statsCli.ts";
-import { formatModelSwitchNotice, modelSwitchSummaryLine, recordModelSwitch, switchTimeShort } from "./modelSwitch.ts";
+// statsCli/status 低频面（stats 子命令、/stats、/status、退出月结行）
+// 动态 import 首用才载，不进 cli 静态图（第 98 批静态图预算收尾）。
+import { formatModelSwitchNotice, modelSwitchSummaryLineAsync, recordModelSwitch, switchTimeShort } from "./modelSwitch.ts";
 import { resolvePresetFallbackChain } from "./modelPresets.ts";
-import { loadModelCache, manualWindowFromConfig, resolveContextWindow } from "./modelCatalog.ts";
+import { loadModelCacheAsync, manualWindowFromConfig, resolveContextWindow } from "./modelCatalog.ts";
 import { modelSupportsVision, prepareVisionInputs, resolveVisionConfig, visionGateMessage } from "./vision.ts";
 import { classifyFailure, formatFailureLine } from "./failures.ts";
 import { parseRules } from "./permissionRules.ts";
@@ -34,7 +37,7 @@ import { checkRedlines, formatRedlines, toRedlinesJson } from "./redlines.ts";
 import { summarizeSavings as summarizeCostSavings, formatSavings, formatRedlinesWithSavings } from "./savingsSummary.ts";
 import { summarizeModelSavings, formatModelSavings } from "./modelSavings.ts";
 import { toSavingsJson } from "./savingsSummary.ts";
-import { buildVerdict, buildRunVerdict, buildTrendVerdict, formatVerdict, toVerdictJson, guardExitCode, formatGuardLine, type Verdict as VerdictShape } from "./verdict.ts";
+import type { Verdict as VerdictShape } from "./verdict.ts";
 import { subcommandSet } from "./subcommands.ts";
 import { suggestSubcommand, findUnknownFlag, SUBCOMMAND_FLAGS } from "./cliTypos.ts";
 import type { RedlineResult } from "./redlines.ts";
@@ -47,7 +50,7 @@ import { buildRecallNote, selectRecalledRuns } from "./runRecall.ts";
 import { resolveAuxRouting, resolvePlanActRouting } from "./modelRouting.ts";
 import { resolveReasoningOptions, toRequestBody } from "./reasoning.ts";
 import { loadSession, listSessions, saveSession } from "./memory.ts";
-import { loadSkills, canonicalSkillDirs } from "./skills.ts";
+import { loadSkillsAsync, canonicalSkillDirs } from "./skills.ts";
 import {
   renderHeader, renderTrustPrompt, renderInputFrame, inputRows, supportsBoxDrawing, renderTips, renderEcho,
   renderReply, renderOk, renderError, gitBranch, stripAnsi,
@@ -95,7 +98,6 @@ import {
   killTrackedProcessTrees, registerTrackedProcessTree, treeSpawnOptions,
 } from "./procTree.ts";
 import { CancelError, installProcessCancelSignal, throwIfSignalAborted } from "./cancel.ts";
-import { runStatusChecks, formatStatusReport } from "./status.ts";
 import { ConversationStore } from "./conversations.ts";
 import { rewindTo, rewindEdit, rewindFork, storeHistoryToAgentMessages } from "./rewind.ts";
 import { ShadowSnapshotStore, buildRestoreNote, type RestoreMode, type RestoreResult, type SnapshotRecord } from "./shadowSnapshots.ts";
@@ -137,10 +139,7 @@ function normalizeTrustPath(p: string): string {
   return process.platform === "win32" ? abs.toLowerCase() : abs;
 }
 
-/**
-* 读信任列表，双格式兼容：Node 数组格式 ["<路径>", ...] 与 Python 字典格式
-* {"version": 1, "folders": {"<路径>": {"trusted_at": ...}}}。损坏文件按全不信任。
-*/
+/* 读信任列表，双格式兼容：Node 数组格式 ["<路径>", ...] 与 Python 字典格式 {"version": 1, "fold */
 function readTrustedList(home: string): string[] {
   let data: unknown;
   try { data = JSON.parse(readFileSync(trustedPath(home), "utf-8")); } catch { return []; }
@@ -214,16 +213,9 @@ interface BuiltAgent {
   agentId: string | null;
   /** 缺口 43 第三批：分层上限回调的上下文 holder（调用方知道 runId 时填进去，触顶暂停记录就带上）。 */
   tieredCtx: TieredCtxHolder;
-  /**
-  * 缺口 5：兜底切换回调（stderr 提示 + 经 Agent 发 model_switch 事件进
-  * 证据链）。REPL `/model` 建新链时复用同一回调，之后自动切换照样留痕。
-  */
+  /* 缺口 5：兜底切换回调（stderr 提示 + 经 Agent 发 model_switch 事件进 证据链）。REPL `/model`  */
   onModelSwitch: (record: SwitchRecord) => void;
-  /**
-  * 备用模型切换通知：本次运行的运行 id holder（单次运行建 RunRecorder
-  * 后填进去，与 tieredCtx.runId 同款 holder 模式；REPL 里没有 RunRecorder
-  * 时保持 null，审计里的 run_id 就记 null）。
-  */
+  /* 备用模型切换通知：本次运行的运行 id holder（单次运行建 RunRecorder 后填进去，与 tieredCtx.runId 同款 */
   switchRunId: { current: string | null };
 }
 
@@ -303,7 +295,7 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
   const windowResolved = resolveContextWindow({
       model: provider.model, provider: primaryCfg.name,
       cli: args.contextWindow, manual: manualWindow.value, manualKey: manualWindow.key,
-      cache: loadModelCache(home),
+      cache: await loadModelCacheAsync(home),
     });
   // 缺口 43 第三批：分层成本上限回调（定时任务 --agent 等知道 agent id 时才接；
   // CLI 交互运行没有 agent id，不接）。
@@ -314,7 +306,7 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
   // 缺口 24：多模型工厂——Plan/Act 分模型与 compact/delegate/reviewer/verifier
   // 便宜模型的共同前提。此前没接，这些模型切换都静默回退到了主模型。
   const multiModelFactory = makeModelFactory({ home, config, primaryName: primaryCfg.name });
-  const agent = new Agent(provider, {
+  const agent = await Agent.createAsync(provider, {
       workdir: resolve(args.workdir),
       mode,
       maxTurns,
@@ -434,6 +426,7 @@ async function buildAgent(args: CliArgs, opts?: { interactive: boolean; skillsDi
         backend: sandboxSettings.backend,
         mode: sandboxSettings.mode as "read-only" | "workspace-write" | "danger-full-access",
         allowNet: sandboxSettings.allowNet,
+        policy: sandboxSettings.policy,
       },
       // G-P1-39：命令后端可换——生效后端 id 透传给 Agent（再进 ToolContext）。
       commandBackend,
@@ -811,10 +804,6 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
     }
     if (action === "run" || action === "daemon") {
       // 第 70 批：守护级信号（abort=关停）。pollers 闭包捕获同一
-      // signal 传给工作流触发器/线程 cron/Gmail/日历轮询；runDaemon
-      // 睡眠可中断。第 71 批：同一信号经 runDaemon 传进定时任务工厂
-      // 再进 agent.run（在途 provider.chat/工具步真取消，关停只给
-      // 有界宽限落账）。只读路径（list/add/remove）不装信号。
       const daemonCancel = installProcessCancelSignal();
       try {
       const intervalIdx = argv.indexOf("--interval");
@@ -991,9 +980,6 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
           }
         });
       // Pi Bot 借鉴第 3 条：卡住步骤看门狗（只扫任务板、只标记/重排/停下，
-      // 不调模型、不写任务板账本以外的文件、不对外发）。未启用或未到扫描
-      // 间隔时 runDueReconciliationsAsync 内部跳过；失败只记 stderr，
-      // 不破坏定时任务。第 92 批：守护循环切 Async 面（文案不变）。
       pollers.push(async () => {
           const { runDueReconciliationsAsync } = await import("./reconciler.ts");
           const report = await runDueReconciliationsAsync(home);
@@ -1012,10 +998,6 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
           process.stdout.write(`[做梦] 扫了 ${result.counts.sessions_scanned} 个会话，提炼 ${result.counts.proposals_added} 条候选，剪掉重复 ${result.counts.duplicates_pruned} 条、过期 ${result.counts.stale_rejected} 条，小结已进晨间简报。\n`);
         });
       // 第 4 批：主动提醒轮询（nanoMuse N9）。每轮跑一次确定性检查：
-      // 档位 off 或静默时段内静默跳过（只记账本，不打扰）；到点的提醒
-      // 打出来（每条预期回复只问一次，问过标 asked）；high 档的建议卡片
-      // 也打出来。设备上线触发只在 default/high 档跑，同设备同一 lastSeen
-      // 只派发一次。失败只记 stderr，不破坏定时任务。
       pollers.push(async () => {
           const { runProactivityCheckAsync, checkDeviceOnlineTriggersAsync, loadProactivityConfigAsync, levelAllows } = await import("./proactivity.ts");
           const cfg = await loadProactivityConfigAsync(home);
@@ -1032,10 +1014,6 @@ async function handleSchedule(argv: string[], workdir: string): Promise<number> 
           }
         });
       // 第 6 批：会前提醒轮询（nanoMuse N9）。每轮跑一次：只在存在启用的
-      // calendar 触发器时扫本地日历事件文件（不联网、不调模型）；提醒档位
-      // off 时跳过（会前提醒也是提醒，用户关提醒时不打扰）；静默时段不拦
-      // 会前提醒——会议时间是用户自己定的，到点该说的事就该说。轮询只入队，
-      // 执行靠 `nyra task worker`。失败只记 stderr，不破坏定时任务。
       pollers.push(async () => {
           const { loadProactivityConfigAsync } = await import("./proactivity.ts");
           const cfg = await loadProactivityConfigAsync(home);
@@ -1328,10 +1306,10 @@ async function handleResponsibility(argv: string[], workdir: string): Promise<nu
     return i >= 0 ? argv[i + 1] : undefined;
   };
   try {
-    const { loadResponsibilities, saveResponsibilities, addResponsibility, updateResponsibility, nextCheckLabel, expiryLabel, removeResponsibility, setResponsibilityStatus, completeResponsibilityAsync, sweepExpiredResponsibilities, responsibilitiesPath, runPatrol } = await import("./responsibilities.ts");
+    const { loadResponsibilities, saveResponsibilities, addResponsibility, updateResponsibility, nextCheckLabel, expiryLabel, removeResponsibility, setResponsibilityStatusAsync, completeResponsibilityAsync, sweepExpiredResponsibilitiesAsync, responsibilitiesPath, runPatrol } = await import("./responsibilities.ts");
     const data = loadResponsibilities(responsibilitiesPath(home));
     // 每次进责任命令先扫一遍过期：到期自动失效，不永久驻留。
-    if (sweepExpiredResponsibilities(data, new Date(), home).length > 0) {
+    if ((await sweepExpiredResponsibilitiesAsync(data, new Date(), home)).length > 0) {
       saveResponsibilities(data, responsibilitiesPath(home));
     }
     if (action === "list") {
@@ -1400,7 +1378,7 @@ async function handleResponsibility(argv: string[], workdir: string): Promise<nu
       const name = get("--name") ?? argv[1];
       if (!name) { process.stderr.write(`错误：responsibility ${action} 需要 --name\n`); return 2; }
       // 缺口 45：enable/disable 与 pause/resume 同义，都走状态机（单一事实源）。
-      const { from } = setResponsibilityStatus(data, name, action === "enable" ? "active" : "paused", home);
+      const { from } = await setResponsibilityStatusAsync(data, name, action === "enable" ? "active" : "paused", home);
       saveResponsibilities(data, responsibilitiesPath(home));
       process.stdout.write(`已${action === "enable" ? "启用" : "禁用"}常驻责任：${name}（${from} → ${action === "enable" ? "active" : "paused"}）\n`);
       return 0;
@@ -1409,7 +1387,7 @@ async function handleResponsibility(argv: string[], workdir: string): Promise<nu
       const name = get("--name") ?? argv[1];
       if (!name) { process.stderr.write(`错误：responsibility ${action} 需要 --name\n`); return 2; }
       const to = action === "pause" ? "paused" : action === "resume" ? "active" : "cancelled";
-      const { from } = setResponsibilityStatus(data, name, to, home);
+      const { from } = await setResponsibilityStatusAsync(data, name, to, home);
       saveResponsibilities(data, responsibilitiesPath(home));
       process.stdout.write(`责任「${name}」：${from} → ${to}\n`);
       return 0;
@@ -1425,8 +1403,8 @@ async function handleResponsibility(argv: string[], workdir: string): Promise<nu
       return 0;
     }
     if (action === "brief") {
-      const { buildMorningBrief } = await import("./briefing.ts");
-      const brief = buildMorningBrief(home, { since: get("--since") });
+      const { buildMorningBriefAsync } = await import("./briefing.ts");
+      const brief = await buildMorningBriefAsync(home, { since: get("--since") });
       process.stdout.write(brief.text);
       if (brief.quiet) {
         process.stdout.write("（无事安静：未写收件箱、未建 task 记录、未发消息）\n");
@@ -1436,11 +1414,12 @@ async function handleResponsibility(argv: string[], workdir: string): Promise<nu
       return 0;
     }
     if (action === "show") {
-      const { latestBriefingPath } = await import("./briefing.ts");
-      const path = latestBriefingPath(home);
+      // 第 99 批：简报只读面切 Async 双生 + 异步读文件（文案不变）。
+      const { latestBriefingPathAsync } = await import("./briefing.ts");
+      const path = await latestBriefingPathAsync(home);
       if (!path) { process.stderr.write("错误：还没有生成过晨间简报，先跑 nyra responsibility brief\n"); return 2; }
-      const { readFileSync } = await import("node:fs");
-      process.stdout.write(readFileSync(path, "utf-8"));
+      const { readFile } = await import("node:fs/promises");
+      process.stdout.write(await readFile(path, "utf-8"));
       return 0;
     }
     if (action === "check") {
@@ -1488,7 +1467,7 @@ async function handleReviewer(argv: string[]): Promise<number> {
     }
     if (action === "enable" || action === "disable") {
       const cfg = reviewerConfig(config);
-      saveConfig(home, { reviewer: { ...cfg, enabled: action === "enable" } });
+      await saveConfigAsync(home, { reviewer: { ...cfg, enabled: action === "enable" } });
       process.stdout.write(`已${action === "enable" ? "启用" : "禁用"}独立审查层${action === "enable" ? "（敏感工具调用先过独立审查，审查失败即拦截）" : ""}\n`);
       return 0;
     }
@@ -1506,7 +1485,7 @@ async function handleReviewer(argv: string[]): Promise<number> {
         model = spec.trim();
       }
       if (!model) { process.stderr.write("错误：set-model 需要模型名\n"); return 2; }
-      saveConfig(home, { reviewer: { ...cfg, provider, model } });
+      await saveConfigAsync(home, { reviewer: { ...cfg, provider, model } });
       const resolved = resolveReviewerModel(loadConfig(home));
       process.stdout.write(`审查模型已设为 ${resolved.provider}:${resolved.model}\n`);
       return 0;
@@ -1515,7 +1494,7 @@ async function handleReviewer(argv: string[]): Promise<number> {
       const rule = argv.slice(1).join(" ").trim();
       if (!rule) { process.stderr.write("错误：用法：nyra reviewer add-rule <自然语言规则>\n"); return 2; }
       const cfg = reviewerConfig(config);
-      saveConfig(home, { reviewer: { ...cfg, rules: [...cfg.rules, rule] } });
+      await saveConfigAsync(home, { reviewer: { ...cfg, rules: [...cfg.rules, rule] } });
       process.stdout.write(`已添加审查规则（共 ${cfg.rules.length + 1} 条）：${rule}\n`);
       return 0;
     }
@@ -1528,7 +1507,7 @@ async function handleReviewer(argv: string[]): Promise<number> {
       }
       const removed = cfg.rules[n - 1];
       const rules = cfg.rules.filter((_r, i) => i !== n - 1);
-      saveConfig(home, { reviewer: { ...cfg, rules } });
+      await saveConfigAsync(home, { reviewer: { ...cfg, rules } });
       process.stdout.write(`已删除审查规则 ${n}：${removed}\n`);
       return 0;
     }
@@ -1598,7 +1577,7 @@ async function handleJudge(argv: string[]): Promise<number> {
       const cfg = judgeConfig(config);
       // 显式写全 snake_case 键：解析后的 cfg 用 camelCase（denyAt/escalateAt），
       // 直接 ...cfg 会把 camelCase 键写进文件、下次 set-model 时丢掉分段。
-      saveConfig(home, { judge: { enabled: action === "enable", provider: cfg.provider, model: cfg.model, tools: cfg.tools, deny_at: cfg.denyAt, escalate_at: cfg.escalateAt } });
+      await saveConfigAsync(home, { judge: { enabled: action === "enable", provider: cfg.provider, model: cfg.model, tools: cfg.tools, deny_at: cfg.denyAt, escalate_at: cfg.escalateAt } });
       process.stdout.write(`已${action === "enable" ? "启用" : "禁用"}意向验证 judge${action === "enable" ? "（敏感工具调用先打风险分，高分拒绝、中段转人工）" : ""}\n`);
       return 0;
     }
@@ -1616,7 +1595,7 @@ async function handleJudge(argv: string[]): Promise<number> {
         model = spec.trim();
       }
       if (!model) { process.stderr.write("错误：set-model 需要模型名\n"); return 2; }
-      saveConfig(home, { judge: { enabled: cfg.enabled, provider, model, tools: cfg.tools, deny_at: cfg.denyAt, escalate_at: cfg.escalateAt } });
+      await saveConfigAsync(home, { judge: { enabled: cfg.enabled, provider, model, tools: cfg.tools, deny_at: cfg.denyAt, escalate_at: cfg.escalateAt } });
       const resolved = resolveJudgeModel(loadConfig(home));
       process.stdout.write(`judge 模型已设为 ${resolved.provider}:${resolved.model}\n`);
       return 0;
@@ -1633,7 +1612,7 @@ async function handleJudge(argv: string[]): Promise<number> {
         return 2;
       }
       const cfg = judgeConfig(config);
-      saveConfig(home, { judge: { enabled: cfg.enabled, provider: cfg.provider, model: cfg.model, tools: cfg.tools, deny_at: deny, escalate_at: escalate } });
+      await saveConfigAsync(home, { judge: { enabled: cfg.enabled, provider: cfg.provider, model: cfg.model, tools: cfg.tools, deny_at: deny, escalate_at: escalate } });
       process.stdout.write(`judge 分段已设为：>= ${deny} 分拒绝，>= ${escalate} 分转人工\n`);
       return 0;
     }
@@ -1693,10 +1672,6 @@ async function handleJudge(argv: string[]): Promise<number> {
 }
 
 // ---- 子命令：sfu（第 2 批 G-P0-2：群组语音 SFU，本地实现） ----
-// 选型定案是 mediasoup（Node 原生库，嵌进单 Node 运行时），但本批不装
-// 服务器、不起真 mediasoup 服务：本地 SFU 只做房间 + 成员 + TURN 凭据
-// + 录制同意门 + 帧指纹记账（假信令、假媒体、内存转发），真媒体面等
-// mediasoup 接线（见 docs/sfu.md 的“待真机验证”）。
 async function handleSfu(argv: string[], home: string): Promise<number> {
   const action = argv[0];
   if (!action) {
@@ -2283,31 +2258,8 @@ async function handleInvite(argv: string[], home: string): Promise<number> {
   }
 }
 
-// ---- 第 73 批：群组计划 worktree 改动收集的 git 调用 async 化 ----
-//
-// 此前 runStep 收尾两处 spawnSync（status --porcelain / diff --stat，
-// 各 30 秒超时、8MiB maxBuffer）：runStep 本就是 async 链，同步调用
-// 仍阻塞事件循环至多 60 秒，且超时/超限只杀 git 本体（fsmonitor 等
-// 孙进程成孤儿、占管道）。本批处置（spawnSync/execSync 清单 cli.ts
-// 部分清零）：
-// - async spawn + POSIX 进程组（treeSpawnOptions）+ 登记信号转发
-//   （registerTrackedProcessTree，cli 入口转发器统一收尸）；超时或
-//   输出超限 TERM 整组→宽限 1 秒→KILL 整组，传裸 pid 防 git 先退
-//   取消宽限放走忽略 TERM 的孙进程（同第 72 批 git async 口径）；
-//   杀后硬截止断管道，不无限等 close。
-// - 无同步契约要保留：唯一调用方是 async runStep 闭包，没有导出
-//   同步签名、没有未 await 会静默坏掉的同步调用方，故不留同步版
-//   （与 foreignBranch/groupPlan/sideEffects 保留同步导出不同，
-//   那几处是导出同步契约钉住、登记保留；这里直接全量 async）。
-// - 语义对齐旧 spawnSync：每条 30 秒超时、单流 8MiB 上限、环境走
-//   buildChildEnv 白名单、-c core.fsmonitor=false 与 diff 的
-//   --no-ext-diff/--no-textconv 不变（第 49 批仓库配置借道防线）；
-//   status 非零/超时/超限/启动失败（status=null）走数文件回退，
-//   diff 失败取已收到的部分 stdout（旧口径同样读 ds.stdout）；
-//   stdin 立即 EOF。超限与旧口径一致按失败计（不截断冒充完整
-//   清单——改动清单少报会让验收误判）。
-// - 第 74 批收尾登记项：非 git 回退的递归数文件改 async fs
-//   （walkWorktreeFilesAsync，见下），超大目录不再阻塞事件循环。
+// 第 73/74 批：worktree git async spawn+进程组+信号转发，
+// buildChildEnv 白名单、fsmonitor 关、stdin EOF、超限按失败计。
 const WORKTREE_GIT_TIMEOUT_MS = 30_000;
 const WORKTREE_GIT_KILL_GRACE_MS = 1000;
 const WORKTREE_GIT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -2317,6 +2269,7 @@ interface WorktreeGitResult {
   stdout: string;
 }
 
+// 无同步契约要保留：async spawn + 进程组升级杀。
 function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number): Promise<WorktreeGitResult> {
   return new Promise((resolvePromise) => {
     let child: ReturnType<typeof spawn>;
@@ -2372,108 +2325,48 @@ function runWorktreeGitAsync(args: string[], workdir: string, timeoutMs: number)
 }
 
 /**
- * 非 git 回退数文件（第 74 批 async 版）：fs/promises + 全局有界并发
- * （信号量限在飞 fs 操作数，单目录 stat 再分批，防单目录十万条目
- * 一次性建十万 promise）。计数语义与旧同步递归逐项对齐：
- * - 任意层级名为 .git 的条目先跳过（不 stat，坏链 .git 也不报错）；
- * - stat 跟随软链：链到目录展开、链到文件/管道等非目录按文件计；
- *   同一目录被兄弟软链重复指向重复计（与旧版一致）；
- * - 顺序是旧版 DFS：读目录序（第 78 批起 opendir 流式，序与 readdir 同为 OS 目录序）、目录就地展开（占位槽保序，完成
  *   先后不影响结果序）；
- * - 任一 fs 错误（坏链、权限、竞态删除、根不存在/是文件）整单抛，
- *   调用方 catch 按空交，与旧版一致；出错后停发新活、在飞的收尾
- *   后再抛，不留悬空 promise。
- * 唯一有意差异是软链环：祖先链 realpath 命中即跳过该分支不计
- * （旧版无限递归到路径超长/栈溢出后整单空交，还可能长时间阻塞）。
  *
  * 第 75 批补总上限（74 批登记的菱形软链指数展开 / bind mount 环）：
  * 预算按「目录访问 + 非 .git 条目」计（根目录也计 1，子目录在父级
- * 按条目计一次、展开时再按目录访问计一次——这是工作量预算，不是
  * 文件计数口径），默认封顶 WORKTREE_WALK_MAX_ENTRIES。认领在发活
- * 前同步完成：条目先认领才建占位槽/stat，目录先认领才 realpath/
- * opendir，故在飞与已排队的工作量恒被上限罩住，菱形展开到上限即停，
  * bind mount 环（realpath 不同、祖先链查不出）同样被总上限截停。
- * 不做已访问真实路径去重：兄弟软链重复指向同一目录仍重复计，与旧版
- * 计数口径一致，去重会静默改变正常树的清单。
  * 超限语义与既有 fs 错误对齐且 fail-closed：抛 WorktreeWalkLimitError
- * 整单失败，绝不截断交部分清单冒充完整（第 73 批口径）；调用方
  * collectGroupPlanWorktreeChanges 捕获后空交并带 walkLimitExceeded
- * 标记，与普通读失败可区分。
  *
  * 第 77 批补单目录条目数与单条路径字节两道封顶（75 批残余登记）：
  * - 单目录条目默认 WORKTREE_WALK_MAX_DIRECTORY_ENTRIES（总上限的
- *   1/10）：读完该目录后、过滤 .git 与建占位槽/stat 前先查原始
- *   条目数（含 .git，分配口径），超限整单失败。正常源码/包目录远
- *   低于万级，万级单目录多为缓存/数据倾倒；真撞上（如超大
  *   node_modules 的平铺子目录）也只是带原因标记空交，不静默截断。
- *   第 78 批把读目录改流式 opendir（改掉第 74 批钉住的
  *   readdirAsync 调用形态，守卫测试同步改口径）：逐条读、只保留
  *   前 directoryLimit 个名字——保留的名字数组恒被单目录上限
- *   罩住，不再由 fs 按实际条目数一次性分配。只取 Dirent.name、
- *   不用其类型信息：stat 跟随软链的计数口径不变（Dirent 是
  *   lstat 视角）。
  *   第 79 批补超限早停（78 批残余登记处置）：单目录封顶是三道
- *   上限里唯一时间无界的（超限仍数完条目才抛，百万条目目录
- *   要逐条读完），与封顶限工作量的本意冲突，故数到
  *   directoryLimit+1 即停读抛错。visited 随之不再是实际条目
  *   数，而是下界 directoryLimit+1，靠 visitedIsLowerBound
- *   标记与错误文案「实际至少 N 个」明示，不冒充实际数；
- *   visited 的唯一消费者是错误文案与测试，collect 标记与
  *   runStep 摘要只带原因不带计数，无假数向外传播，故标记
- *   形态不变。触发条件（原始条目数 > 上限）、原因、整单
  *   失败不交部分清单、DFS 序、句柄关闭（break 走 for-await
- *   关闭 + finally 兜底）逐项不变；并发竞态下目录超限可能
- *   比另一分支的 fs 错误先报（先失败者决定结果本就竞态，
  *   两者同为整单失败）。
  * - 单条相对路径字节默认 WORKTREE_WALK_MAX_PATH_BYTES：与 Linux
- *   PATH_MAX 同为 4096，相对路径超 4096 字节则绝对路径必然更长，
- *   本来就会在 stat 时 ENAMETOOLONG 整单空交；封顶只是提前以带
- *   原因标记的方式失败。按 base 字节数 + 条目名 UTF-8 字节数算，
- *   不为检查而拼字符串；目录条目在父级按相对路径查，其子条目
- *   再按含尾斜杠的 base 查，故清单里每条路径恒不超上限。超限
- *   同样整单失败不跳过：跳过长路径条目等于交部分清单冒充完整，
  *   与第 73/75 批口径冲突。第 81 批收尾两处残余：① opendir 改
  *   buffer 编码读原始名字字节，路径字节按原字节确数（不再经
- *   替换字符近似）；非法 UTF-8 文件名 fatal 解码当场识别，以
  *   reason=invalid-utf8-name 整单明示失败——旧口径解码成替换
  *   字符后 stat 必然 ENOENT、collect 无标记空交，看不出是名字
- *   问题；交替换字符拼的假名同样是冒充清单，故不交。合法的
- *   U+FFFD 文件名（EF BF BD）fatal 解码通过、不误伤。② 默认
- *   路径字节上限按平台：win32 用扩展长路径量级
  *   WORKTREE_WALK_MAX_PATH_BYTES_WIN32（相对路径 >4096 的合法
  *   深树不再被 POSIX 口径提前带标记空交），其余平台仍 4096。
- *   测试注入 maxPathBytes 时不分平台、照注入值。
  * 第 84 批收尾 81 批两处残余（win32 形态本地无从真构造，判定
- * 抽纯函数、守卫模拟 win32 形态）：
  * ① win32 未配对代理（surrogate）名：NTFS 名是 UTF-16，未配对
  *   代理不是合法 Unicode 标量、无法准确列出，整单明示失败
  *   reason=unpaired-surrogate-name（与 invalid-utf8-name 文案
- *   区分）。两种浮现形态都接：运行时把名字以字符串形态交出且
- *   含未配对代理码元；或 buffer 原始字节是代理码元的
- *   CESU-8/WTF-8 编码（ED A0–BF 80–BF，fatal 解码本会误报
  *   invalid-utf8-name，win32 下改判本 reason）。合法配对代理
- *   （星平面字符）与合法 U+FFFD 不误伤；非 win32 同字节仍按
  *   invalid-utf8-name（81 批口径不变）。残余：若运行时在交出
- *   前已把未配对代理替换成 U+FFFD 字节，与合法 U+FFFD 名
- *   不可区分、无从判定——不猜、不误伤合法名。
  * ② OS 实际拒长路径：realpath/opendir/stat 任一处抛
  *   ENAMETOOLONG，映射为 reason=os-path-too-long 整单明示
- *   失败（limit=0，visited=尝试路径字节数，osErrorCode 记
- *   原始错误码），collect 带标记、摘要单独明示，不再无标记
  *   空交。只认 ENAMETOOLONG 这一个确定码：ENOENT/EINVAL 等
- *   在长路径下也可能出现，但同样是真缺失/非法名的码，猜判
  *   会误标，故不映射、仍按普通读失败整单空交（残余登记）。
  * - 三道上限同走 WorktreeWalkLimitError，以 reason 区分
  *   （total-entries / directory-entries / path-bytes，另
  *   invalid-utf8-name / unpaired-surrogate-name 是名字不可
- *   准确列出的明示失败、os-path-too-long 是 OS 拒长路径的
- *   明示失败，三者 limit=0）；
- *   visited 随 reason 分别是已认领数 / 该目录条目数下界（第 79 批
- *   早停，visitedIsLowerBound 标记）/ 超限路径字节数 /
- *   非法或未配对代理名字原始字节数 / OS 拒绝的尝试路径字节数。
  *   collect 标记 walkLimitExceeded 不变，另带 walkLimitReason
- *   区分原因；total-entries 不带该字段，保持第 75 批标记形态
- *   （缺省即总上限）。与总上限一致：不走 env，生产恒走默认值，
  *   仅测试可注入小上限，非法值（<1 / 非有限）fail-closed。
  */
 const WORKTREE_WALK_CONCURRENCY = 32;
@@ -2532,11 +2425,7 @@ export class WorktreeWalkLimitError extends Error {
   }
 }
 
-/**
- * 第 84 批纯判定：字符串是否含未配对代理码元（高代理
- * D800–DBFF 后不跟低代理 DC00–DFFF，或低代理单独出现）。
- * 合法配对（星平面字符）与 BMP 字符（含 U+FFFD）不误伤。
- */
+/* 第 84 批纯判定：字符串是否含未配对代理码元（高代理 D800–DBFF 后不跟低代理 DC00–DFFF，或低代理单独出现）。 合法配对 */
 export function hasUnpairedSurrogate(name: string): boolean {
   for (let i = 0; i < name.length; i++) {
     const unit = name.charCodeAt(i);
@@ -2566,15 +2455,8 @@ function hasSurrogateUtf8Bytes(raw: Buffer): boolean {
 }
 
 /**
- * 第 84 批纯判定：把 opendir 交出的条目名（buffer 原始字节，
- * 或个别运行时交出的字符串形态）解成名字 + 原始字节数。
- * - buffer：fatal UTF-8 解码（81 批口径）；解码失败时 win32
  *   且含代理 CESU-8 字节改判 unpaired-surrogate-name，
- *   其余 invalid-utf8-name。
  * - 字符串：win32 且含未配对代理判 unpaired-surrogate-name；
- *   字节数按 UTF-8 计（未配对代理按替换字符 3 字节，路径
- *   封顶口径的近似——该名本就整单失败、不进清单）。
- * platform 仅测试模拟 win32 形态注入，生产恒走 process.platform。
  */
 export function decodeWorktreeWalkEntryName(
   raw: Buffer | string,
@@ -2605,13 +2487,7 @@ export function decodeWorktreeWalkEntryName(
   return { name, nameBytes: raw.length };
 }
 
-/**
- * 第 84 批纯判定：fs 错误是否为 OS 拒长路径，是则映射为带
- * 标记的整单失败（reason=os-path-too-long），否则返回 null
- * 由调用方原样抛（普通读失败口径不变）。只认 ENAMETOOLONG
- * 确定码；ENOENT/EINVAL 等与真缺失/非法名同码，不猜判。
- * attemptedPathBytes 是被拒路径的字节数，进 visited 明示。
- */
+/* 第 84 批纯判定：fs 错误是否为 OS 拒长路径，是则映射为带 标记的整单失败（reason=os-path-too-long），否则返回 null 由调用 */
 export function mapWorktreeWalkOsPathTooLong(
   err: unknown,
   attemptedPathBytes: number,
@@ -2706,15 +2582,8 @@ export async function walkWorktreeFilesAsync(
     const self: WalkAncestor = { real, parent: ancestors };
     // 第 78 批流式读目录：opendir 逐条读，只保留前
     // directoryLimit 个名字（含 .git，原始序）。整段流式读占
-    // 一个信号量槽（与旧 readdir 一次调用占一槽同口径，在飞
-    // 打开的目录句柄恒 ≤ 并发上限）；流式读期间不发别的
-    // gated 活，不自锁。别处已失败就中途停读（计数不完整也
-    // 无妨，结果已由先失败者决定）。第 79 批早停：数到
     // directoryLimit+1 即停读（超限已成定局，余下条目数完
-    // 只为报实际数，不值得无界时间），rawCount 恒为
     // directoryLimit+1 下界。for-await
-    // 正常结束/中途 break/抛错都会关句柄，finally 再关一次
-    // 兜底（已关时 ERR_DIR_CLOSED，忽略）。
     const { names, rawCount } = await gated(async () => {
       // 第 81 批：buffer 编码拿原始名字字节——路径字节确数 +
       // 非法 UTF-8 可识别（字符串编码会先解码成替换字符，两者都丢）。
@@ -2730,10 +2599,6 @@ export async function walkWorktreeFilesAsync(
           if (failed) break;
           count++;
           // Bun 的 buffer 编码直接产出 Buffer 本身，Node 产
-          // Dirent<Buffer>（.name 是 Buffer）——两种形态都接；
-          // 第 84 批另接字符串形态（win32 未配对代理名可能以
-          // 字符串浮现，解码判定处整单明示失败）。取不到
-          // Buffer/字符串按空名走 stat 失败整单空交，不静默
           // 跳过条目冒充完整清单。
           const rawName: unknown = Buffer.isBuffer(entry) ? entry : entry.name;
           if (buffered.length < directoryLimit) {
@@ -2754,10 +2619,6 @@ export async function walkWorktreeFilesAsync(
     });
     if (failed) return;
     // 第 77 批单目录封顶：原始条目数（含 .git）超限即整单失败，
-    // 在过滤、认领、建占位槽/stat 之前拦下，不交部分清单。
-    // rawCount ≤ 上限时 names 即全部条目（保留数 = min(实际,
-    // 上限)）；超限时 names 只是前上限个、直接随抛错丢弃，
-    // visited=rawCount=上限+1 是下界（第 79 批早停），标记
     // visitedIsLowerBound、文案说「至少」。
     if (rawCount > directoryLimit) {
       throw new WorktreeWalkLimitError(
@@ -2840,19 +2701,7 @@ export async function walkWorktreeFilesAsync(
   return out;
 }
 
-/**
- * 群组计划步骤收尾：收集 worktree 改动文件与 diff stat（第 73 批
- * async 版，语义见上）。读失败按空交（确定性检查会拦下），与旧
- * 同步版 try/catch 口径一致；第 75 批遍历超限同样空交，但带
- * walkLimitExceeded 标记与普通读失败区分（不交部分清单）。
- * 第 77 批单目录/路径字节超限另带 walkLimitReason 区分原因，
- * 总上限不带该字段（缺省即 total-entries，保持 75 批形态）。
- * 第 79 批单目录早停后 visited 只是下界，但 collect 标记只带
- * 原因不带计数，无假数传播，标记形态不变。第 84 批
- * unpaired-surrogate-name / os-path-too-long 同走此标记
- * （非 total-entries 即带 walkLimitReason），不无标记空交。
- * timeoutMs 与 walkLimits 仅测试注入，生产恒走默认值。
- */
+/* walkLimitExceeded 标记与普通读失败区分（不交部分清单）。 第 77 批单目录/路径字节超限另带 walkLimitReason 区分原因， u */
 export async function collectGroupPlanWorktreeChanges(
   workdir: string,
   opts?: {
@@ -3408,11 +3257,6 @@ async function handleGroupChat(argv: string[], home: string, args: CliArgs): Pro
 }
 
 // ---- 子命令：skills（缺口 11：技能自沉淀闭环；十年清单第 8 项：验证门 + 每日上限 + 三层 + 检索复用） ----
-// 起草是确定性的（只从运行记录提取，不调模型）；安装要过两道门——先验证
-// （nyra skills verify：解析 + 做法非空 + 工具都在表里 + 源运行验证命令如果配了
-// 须通过），再人工批准，每天入库有上限；低质草稿出生即归档，已装技能长期没人用
-// 由 sweep 归档。手动 draft 不依赖自动沉淀开关（显式的人工动作）；自动起草只在
-// 开关开启时由 RunRecorder 收尾钩子触发。
 async function handleSkills(argv: string[], home: string): Promise<number> {
   const action = argv[0];
   if (!action) {
@@ -3421,20 +3265,20 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
   }
   try {
     const mod = await import("./skillDrafts.ts");
-    const { loadSkillUsage } = await import("./skillUsage.ts");
+    const { loadSkillUsageAsync } = await import("./skillUsage.ts");
     const config = loadConfig(home);
     const store = new RunStore(join(home, "runs"));
     if (action === "status") {
       const cfg = mod.skillSedimentationConfig(config);
-      const drafts = mod.listDrafts(home);
+      const drafts = await mod.listDraftsAsync(home);
       const pending = drafts.filter((d) => d.status === "pending").length;
       const verifiedPending = drafts.filter((d) => d.status === "pending" && d.verified_at).length;
       const installed = drafts.filter((d) => d.status === "installed").length;
       const archived = drafts.filter((d) => d.status === "archived").length;
-      const usage = loadSkillUsage(home);
-      const admittedToday = mod.admittedTodayCount(home);
-      const { loadSkills, canonicalSkillDirs, skillsByLayer } = await import("./skills.ts");
-      const grouped = skillsByLayer(loadSkills(canonicalSkillDirs(process.cwd(), home)));
+      const usage = await loadSkillUsageAsync(home);
+      const admittedToday = await mod.admittedTodayCountAsync(home);
+      const { loadSkillsAsync, canonicalSkillDirs, skillsByLayer } = await import("./skills.ts");
+      const grouped = skillsByLayer(await loadSkillsAsync(canonicalSkillDirs(process.cwd(), home)));
       process.stdout.write(`技能自沉淀：${cfg.enabled ? "启用" : "禁用（默认关闭）"}\n`);
       process.stdout.write(`起草门槛：每次运行至少 ${cfg.min_steps} 次工具调用；只让已验证的运行沉淀：${cfg.require_verified ? "是" : "否"}；长期不用归档：${cfg.auto_archive_days} 天；每天入库上限：${cfg.max_admits_per_day} 个（今日已入库 ${admittedToday} 个）\n`);
       process.stdout.write(`草稿：待批准 ${pending} 个（其中已验证 ${verifiedPending} 个）、已安装 ${installed} 个、已归档 ${archived} 个（共 ${drafts.length} 个）\n`);
@@ -3444,14 +3288,14 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
     }
     if (action === "enable" || action === "disable") {
       const cfg = mod.skillSedimentationConfig(config);
-      saveConfig(home, { skill_sedimentation: { ...cfg, enabled: action === "enable" } });
+      await saveConfigAsync(home, { skill_sedimentation: { ...cfg, enabled: action === "enable" } });
       process.stdout.write(`已${action === "enable" ? "启用" : "禁用"}技能自沉淀${action === "enable" ? "（成功运行收尾时自动起草技能草稿；安装仍须人工批准）" : ""}\n`);
       return 0;
     }
     if (action === "draft") {
       const runId = argv[1];
       if (!runId) { process.stderr.write("错误：用法：nyra skills draft <运行 ID>\n"); return 2; }
-      const { draft, reason } = mod.draftSkillFromRun(store, runId, { home, config });
+      const { draft, reason } = await mod.draftSkillFromRunAsync(store, runId, { home, config });
       if (!draft) {
         process.stderr.write(`起草不了：${reason}\n`);
         return 1;
@@ -3465,7 +3309,7 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
       return 0;
     }
     if (action === "drafts") {
-      const drafts = mod.listDrafts(home);
+      const drafts = await mod.listDraftsAsync(home);
       if (!drafts.length) { process.stdout.write("还没有技能草稿（先开启沉淀跑一次成功任务，或 nyra skills draft <运行 ID> 手动起草）\n"); return 0; }
       for (const d of drafts) {
         process.stdout.write(`  ${d.name}  ${d.status}  质量分 ${d.quality.score}  来源 ${d.source_run_id}  ${d.created_at.slice(0, 10)}${d.archive_reason ? `  ${d.archive_reason}` : ""}\n`);
@@ -3475,11 +3319,17 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
     if (action === "show") {
       const name = argv[1];
       if (!name) { process.stderr.write("错误：用法：nyra skills show <草稿名>\n"); return 2; }
-      const found = mod.findDraft(home, name);
+      const found = await mod.findDraftAsync(home, name);
       if (!found) { process.stderr.write(`错误：没有名为 ${name} 的技能草稿\n`); return 1; }
       const path = join(mod.skillDraftsDir(home), `${name}.md`);
-      if (!existsSync(path)) { process.stderr.write(`错误：草稿文件丢了：${path}\n`); return 1; }
-      process.stdout.write(readFileSync(path, "utf-8"));
+      let draftText: string;
+      try {
+        draftText = await readFileAsync(path, "utf-8");
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+        process.stderr.write(`错误：草稿文件丢了：${path}\n`); return 1;
+      }
+      process.stdout.write(draftText);
       return 0;
     }
     if (action === "verify") {
@@ -3487,21 +3337,21 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
       if (!name) { process.stderr.write("错误：用法：nyra skills verify <草稿名>\n"); return 2; }
       const { TOOL_SCHEMAS } = await import("./tools.ts");
       const knownTools = TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string);
-      const result = mod.verifyDraft(home, name, store, { knownTools });
+      const result = await mod.verifyDraftAsync(home, name, store, { knownTools });
       process.stdout.write(`草稿 ${name} 验证通过（方法：${result.method}，查了 ${result.toolsChecked} 个工具${result.runVerified === true ? "，源运行验证通过" : "，源运行没配验证命令"}；再跑 nyra skills approve ${name} 批准安装）\n`);
       return 0;
     }
     if (action === "approve") {
       const name = argv[1];
       if (!name) { process.stderr.write("错误：用法：nyra skills approve <草稿名>\n"); return 2; }
-      const { installedPath } = mod.approveDraft(home, name, store, { config });
+      const { installedPath } = await mod.approveDraftAsync(home, name, store, { config });
       process.stdout.write(`已批准并安装技能 ${name} 到 ${installedPath}（下次同类任务会自动匹配）\n`);
       return 0;
     }
     if (action === "reject") {
       const name = argv[1];
       if (!name) { process.stderr.write("错误：用法：nyra skills reject <草稿名>\n"); return 2; }
-      mod.rejectDraft(home, name, store);
+      await mod.rejectDraftAsync(home, name, store);
       process.stdout.write(`已拒绝草稿 ${name}（文件保留备查）\n`);
       return 0;
     }
@@ -3509,13 +3359,13 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
       const name = argv[1];
       if (!name) { process.stderr.write("错误：用法：nyra skills archive <草稿名>\n"); return 2; }
       const reason = argv.slice(2).join(" ").trim();
-      mod.archiveDraft(home, name, reason, store);
+      await mod.archiveDraftAsync(home, name, reason, store);
       process.stdout.write(`已归档草稿 ${name}${reason ? `（${reason}）` : ""}\n`);
       return 0;
     }
     if (action === "sweep") {
       const dryRun = argv.includes("--dry-run");
-      const result = mod.sweepStaleSkills(home, { config, dryRun });
+      const result = await mod.sweepStaleSkillsAsync(home, { config, dryRun });
       if (!result.archived.length) {
         process.stdout.write(`没有要归档的技能（已装技能 ${result.kept} 个都在 ${mod.skillSedimentationConfig(config).auto_archive_days} 天内用过或改过）\n`);
         return 0;
@@ -3529,16 +3379,16 @@ async function handleSkills(argv: string[], home: string): Promise<number> {
     if (action === "search") {
       const query = argv.slice(1).join(" ").trim();
       if (!query) { process.stderr.write("错误：用法：nyra skills search <关键词/任务描述>\n"); return 2; }
-      const { loadSkills, canonicalSkillDirs, retrieveSkillsForTask, layerOf } = await import("./skills.ts");
-      const skills = loadSkills(canonicalSkillDirs(process.cwd(), home));
-      const hits = retrieveSkillsForTask(query, skills, loadSkillUsage(home), 5);
+      const { loadSkillsAsync, canonicalSkillDirs, retrieveSkillsForTask, layerOf } = await import("./skills.ts");
+      const skills = await loadSkillsAsync(canonicalSkillDirs(process.cwd(), home));
+      const hits = retrieveSkillsForTask(query, skills, await loadSkillUsageAsync(home), 5);
       if (!hits.length) { process.stdout.write(`没有匹配“${query}”的技能\n`); return 0; }
       for (const s of hits) process.stdout.write(`  ${s.name} [${layerOf(s)}] — ${s.description}\n`);
       return 0;
     }
     if (action === "layers") {
-      const { loadSkills, canonicalSkillDirs, skillsByLayer } = await import("./skills.ts");
-      const skills = loadSkills(canonicalSkillDirs(process.cwd(), home));
+      const { loadSkillsAsync, canonicalSkillDirs, skillsByLayer } = await import("./skills.ts");
+      const skills = await loadSkillsAsync(canonicalSkillDirs(process.cwd(), home));
       const grouped = skillsByLayer(skills);
       const labels = { atomic: "原子能力", composite: "组合流程", pattern: "任务模式" } as const;
       for (const layer of ["atomic", "composite", "pattern"] as const) {
@@ -4318,7 +4168,7 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
         return 0;
       }
       const { store, runId } = newRun(`marketplace uninstall ${name}`);
-      const result = mod.uninstallMarketplaceEntry(home, name, { store, runId });
+      const result = await mod.uninstallMarketplaceEntryAsync(home, name, { store, runId });
       process.stdout.write(`已卸载 ${name}：删了 ${result.removed.join("、") || "无"}\n`);
       if (result.kept.length) process.stdout.write(`保留未删：${result.kept.join("、")}\n`);
       if (result.warnings?.length) for (const w of result.warnings) process.stdout.write(`提醒：${w}\n`);
@@ -4387,37 +4237,40 @@ async function handleMarket(argv: string[], home: string): Promise<number> {
 const PLUGIN_USAGE = `用法：
   nyra plugin list                    列出已安装插件
 nyra plugin search [关键词]         在登记表里找插件
-nyra plugin install <本地目录|git URL> [--force] [--yes] [--pinned|--commit <确切 SHA>]  安装插件（先预览摘要并确认，--yes 跳过确认；撞见卸载墓碑/换源/降级时须 --force；--pinned 按已 pin 的确切 commit 拉回旧版，--commit 按指定确切 SHA 拉取，拉不到或哈希不符拒绝、不静默换版）
+nyra plugin install <本地目录|git URL> [--force] [--yes] [--pinned|--commit <SHA>]  安装（先预览确认，--yes 跳过；墓碑/换源/降级须 --force；拉不到或哈希不符拒绝）
 nyra plugin uninstall <名字>        卸载插件（用户改过的文件保留并报告）
 nyra plugin enable <名字>           启用插件
 nyra plugin disable <名字>          停用插件
 nyra plugin verify [名字]           按锁定文件验哈希（不给名字则验全部）
 nyra plugin audit                   生命周期 + 全部验哈希
 nyra plugin pin <名字>              固定插件（不豁免 stale，只是不自动归档）
-nyra plugin unpin <名字>            取消固定`;
+nyra plugin unpin <名字>            取消固定
+nyra plugin rollback <名字> [--yes] 回滚上一版（哈希校验、审核回未审；非交互须 --yes）
+nyra plugin review <名字> <reviewed|rejected|unreviewed>  审核落账本（只记录不拦截）`;
 
 async function handlePlugin(argv: string[], home: string): Promise<number> {
 const {
-  PluginError, installPluginAsync, previewPluginInstallAsync, formatPluginInstallPreview, uninstallPlugin, listPlugins, listPluginTombstones, verifyPlugin,
-  setPluginStatus, setPluginPinned, auditPlugins, searchRegistry, STALE_AFTER_DAYS,
+  PluginError, installPluginAsync, previewPluginInstallAsync, formatPluginInstallPreview, uninstallPluginAsync, listPluginsAsync, listPluginTombstonesAsync, verifyPluginAsync,
+  setPluginStatusAsync, setPluginPinnedAsync, auditPluginsAsync, searchRegistryAsync, STALE_AFTER_DAYS,
+  rollbackPluginAsync, setPluginReviewAsync,
 } = await import("./plugins.ts");
 const [cmd, arg] = argv;
 try {
   if (cmd === "list" || cmd === undefined) {
-    const plugins = listPlugins(home);
+    const plugins = await listPluginsAsync(home);
     if (!plugins.length) { process.stdout.write("未安装插件\n"); }
     else for (const p of plugins) {
-      process.stdout.write(`- ${p.name} ${p.version}（${p.status}${p.pinned ? "，pinned" : ""}，来源：${p.source}）\n`);
+      process.stdout.write(`- ${p.name} ${p.version}（${p.status}${p.pinned ? "，pinned" : ""}，审核：${p.review_status ?? "unreviewed"}，来源：${p.source}）\n`);
     }
     // H6：已卸载的墓碑也列出来——删过的东西有迹可查，重装须显式 --force。
-    const tombs = listPluginTombstones(home);
+    const tombs = await listPluginTombstonesAsync(home);
     for (const t of tombs) {
       process.stdout.write(`- ${t.name}（已卸载，${t.uninstalled_at}，重装请加 --force）\n`);
     }
     return 0;
   }
   if (cmd === "search") {
-    const found = searchRegistry(home, arg);
+    const found = await searchRegistryAsync(home, arg);
     if (!found.length) { process.stdout.write("登记表里没有匹配的插件\n"); return 0; }
     for (const e of found) {
       process.stdout.write(`- ${e.name} ${e.version}${e.description ? `：${e.description}` : ""}（来源：${e.source}）\n`);
@@ -4426,10 +4279,8 @@ try {
   }
   if (cmd === "install") {
     if (!arg) { process.stderr.write("缺少来源：nyra plugin install <本地目录|git URL>\n"); return 2; }
-    // 第 78 批：--pinned 按已 pin 的确切 commit 拉回旧版（上游前进
-    // 后重装不再撞 pin 不一致），--commit <SHA> 按指定确切 SHA 拉；
-    // 两者互斥。--pinned 按来源字符串匹配已装记录的 pin，找不到或
-    // 多个同源记录不猜，明示出路。
+    // 第 78 批：--pinned/--commit 互斥；--pinned 按来源匹配 pin，
+    // 找不到或多个同源不猜。
     const commitIdx = argv.indexOf("--commit");
     const commitArg = commitIdx !== -1 ? argv[commitIdx + 1] : undefined;
     if (commitIdx !== -1 && !commitArg) {
@@ -4442,7 +4293,7 @@ try {
     }
     let fetchCommit: string | undefined = commitArg;
     if (argv.includes("--pinned")) {
-      const matches = listPlugins(home).filter((p) => p.source.trim() === arg.trim() && p.commit);
+      const matches = (await listPluginsAsync(home)).filter((p) => p.source.trim() === arg.trim() && p.commit);
       if (!matches.length) {
         process.stderr.write(`错误：没有从 ${arg} 安装且已 pin commit 的插件记录，--pinned 无从拉回；先普通安装记录 pin，或用 --commit <确切 SHA>\n`);
         return 1;
@@ -4453,11 +4304,8 @@ try {
       }
       fetchCommit = matches[0]!.commit!;
     }
-    // 第 53 批：直装补门——先预览摘要（技能/工具/权限声明），用户确认
-    // 后按预览树哈希绑定安装；--yes 是脚本场景的显式跳过，摘要照打。
-    // 第 73 批：预览传 home 查现有 pin，摘要明示来源 commit（短显）
-    // 与内容树哈希 tree_hash、pin 将更新/清除与否；确认后双绑定
-    // expectedTreeHash + expectedCommit，来源被换即拒绝。
+    // 第 53/73 批：先预览摘要确认，--yes 显式跳过（摘要照打）；
+    // 确认后双绑定 expectedTreeHash+expectedCommit，来源被换拒绝。
     const preview = fetchCommit
       ? await previewPluginInstallAsync(arg, home, { fetchCommit })
       : await previewPluginInstallAsync(arg, home);
@@ -4492,7 +4340,7 @@ try {
   }
   if (cmd === "uninstall") {
     if (!arg) { process.stderr.write("缺少插件名：nyra plugin uninstall <名字>\n"); return 2; }
-    const res = uninstallPlugin(home, arg);
+    const res = await uninstallPluginAsync(home, arg);
     process.stdout.write(`已卸载 ${res.name}（删除 ${res.removed.length} 个文件）\n`);
     if (res.keptModified.length) {
       process.stdout.write(`以下文件你改过，已保留：${res.keptModified.join("、")}\n`);
@@ -4501,22 +4349,22 @@ try {
   }
   if (cmd === "enable" || cmd === "disable") {
     if (!arg) { process.stderr.write(`缺少插件名：nyra plugin ${cmd} <名字>\n`); return 2; }
-    const rec = setPluginStatus(home, arg, cmd === "enable" ? "active" : "disabled");
+    const rec = await setPluginStatusAsync(home, arg, cmd === "enable" ? "active" : "disabled");
     process.stdout.write(`已${cmd === "enable" ? "启用" : "停用"} ${rec.name}\n`);
     return 0;
   }
   if (cmd === "pin" || cmd === "unpin") {
     if (!arg) { process.stderr.write(`缺少插件名：nyra plugin ${cmd} <名字>\n`); return 2; }
-    const rec = setPluginPinned(home, arg, cmd === "pin");
+    const rec = await setPluginPinnedAsync(home, arg, cmd === "pin");
     process.stdout.write(`已${cmd === "pin" ? "固定" : "取消固定"} ${rec.name}\n`);
     return 0;
   }
   if (cmd === "verify") {
-    const targets = arg ? [arg] : listPlugins(home).map((p) => p.name);
+    const targets = arg ? [arg] : (await listPluginsAsync(home)).map((p) => p.name);
     if (!targets.length) { process.stdout.write("未安装插件\n"); return 0; }
     let allOk = true;
     for (const name of targets) {
-      const v = verifyPlugin(home, name);
+      const v = await verifyPluginAsync(home, name);
       if (!v.ok) allOk = false;
       const bad = v.files.filter((f) => f.state === "modified" || f.state === "missing");
       const held = v.files.filter((f) => f.state === "held");
@@ -4525,13 +4373,48 @@ try {
     return allOk ? 0 : 1;
   }
   if (cmd === "audit") {
-    const { staleNow, verified } = auditPlugins(home);
+    const { staleNow, verified, unreviewed } = await auditPluginsAsync(home);
+    if (unreviewed.length) process.stdout.write(`未审核（reviewed 以外）：${unreviewed.join("、")}（nyra plugin review <名字> reviewed|rejected）\n`);
     if (staleNow.length) process.stdout.write(`已降级为 stale（超过 ${STALE_AFTER_DAYS} 天没用过）：${staleNow.join("、")}\n`);
     else process.stdout.write("没有新降级的插件\n");
     for (const v of verified) {
       process.stdout.write(`${v.name}：${v.ok ? "通过" : "有问题"}\n`);
     }
     return verified.every((v) => v.ok) ? 0 : 1;
+  }
+  if (cmd === "rollback") {
+    if (!arg) { process.stderr.write("缺少插件名：nyra plugin rollback <名字> [--yes]\n"); return 2; }
+    const unknown = argv.slice(2).filter((a) => a !== "--yes");
+    if (unknown.length) { process.stderr.write(`未知参数：${unknown.join(" ")}\n${PLUGIN_USAGE}\n`); return 2; }
+    if (!argv.includes("--yes")) {
+      if (!process.stdin.isTTY) {
+        process.stderr.write("非交互环境无法确认回滚：核对后加 --yes 重跑（回滚到上一版快照，审核回未审）\n");
+        return 2;
+      }
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await new Promise<string>((resolvePromise) => {
+        rl.question(`确认把 ${arg} 回滚到上一版？(y/N) `, (a) => { rl.close(); resolvePromise(a); });
+      });
+      if (!["y", "yes"].includes(answer.trim().toLowerCase())) {
+        process.stdout.write("已取消回滚\n");
+        return 0;
+      }
+    }
+    const res = await rollbackPluginAsync(home, arg);
+    process.stdout.write(`已回滚 ${res.name}：${res.fromVersion} → ${res.toVersion}（审核回未审，可再 rollback 滚回）\n`);
+    return 0;
+  }
+  if (cmd === "review") {
+    const status = argv[2];
+    if (!arg || !status) { process.stderr.write("用法：nyra plugin review <名字> <reviewed|rejected|unreviewed>\n"); return 2; }
+    if (argv.length > 3) { process.stderr.write(`多余参数：${argv.slice(3).join(" ")}\n`); return 2; }
+    if (status !== "reviewed" && status !== "rejected" && status !== "unreviewed") {
+      process.stderr.write(`审核状态只认 reviewed|rejected|unreviewed，收到：${status}\n`);
+      return 2;
+    }
+    const rec = await setPluginReviewAsync(home, arg, status);
+    process.stdout.write(`已记录审核 ${rec.name} ${rec.version}：${rec.review_status}（只记录，不自动放行或拦截加载）\n`);
+    return 0;
   }
   process.stderr.write(`未知插件子命令：${cmd ?? ""}\n${PLUGIN_USAGE}\n`);
   return 2;
@@ -4550,14 +4433,14 @@ async function handleCreator(argv: string[], home: string, workdir: string): Pro
   + "  nyra creator verify <staging 目录>     只验证 staging 插件（不安装）\n"
   + "  nyra creator install <staging 目录> [--yes]  验证后安装 staging 插件\n"
   + "例子：nyra creator \"做个番茄钟\" --yes；nyra creator \"扫描 TODO\" --yes";
-  const { runCreator, verifyStagedPlugin, installStagedPluginAsync, describePlannedChanges, CreatorError } = await import("./creator.ts");
+  const { runCreator, verifyStagedPluginAsync, installStagedPluginAsync, describePlannedChanges, CreatorError } = await import("./creator.ts");
   const { PluginError } = await import("./plugins.ts");
   try {
     const cmd = argv[0];
     if (cmd === "verify") {
       const dir = argv[1];
       if (!dir) { process.stderr.write("缺少 staging 目录：nyra creator verify <目录>\n"); return 2; }
-      const report = verifyStagedPlugin(resolve(dir));
+      const report = await verifyStagedPluginAsync(resolve(dir));
       if (report.ok) {
         process.stdout.write(`验证通过：${report.manifest?.name ?? "未知插件"} v${report.manifest?.version ?? "?"}\n`);
         process.stdout.write(describePlannedChanges(report) + "\n");
@@ -4570,7 +4453,7 @@ async function handleCreator(argv: string[], home: string, workdir: string): Pro
       const dir = argv[1];
       if (!dir) { process.stderr.write("缺少 staging 目录：nyra creator install <目录> [--yes]\n"); return 2; }
       const yes = argv.includes("--yes");
-      const report = verifyStagedPlugin(resolve(dir));
+      const report = await verifyStagedPluginAsync(resolve(dir));
       if (!report.ok) {
         process.stderr.write(`验证未通过，拒绝安装：\n${report.errors.map((e) => `- ${e}`).join("\n")}\n`);
         return 1;
@@ -4704,7 +4587,7 @@ async function handleMemory(argv: string[], home: string): Promise<number> {
     }
     try {
       const owner = memoryOwnerForPath(memoryPath, home);
-      new EvidenceStore(join(home, "evidence"), "memory").save(
+      await (await EvidenceStore.createAsync(join(home, "evidence"), "memory")).saveAsync(
         "memory_delete",
         `memory://${owner}`,
         [
@@ -4847,7 +4730,7 @@ async function handleStyle(argv: string[], home: string): Promise<number> {
       }
       const path = saveStyleProfile(home, profile);
       try {
-        new EvidenceStore(join(home, "evidence"), "style").save(
+        await (await EvidenceStore.createAsync(join(home, "evidence"), "style")).saveAsync(
           "style_learn",
           `style://${profile.channel}`,
           [
@@ -4914,7 +4797,7 @@ async function handleStyle(argv: string[], home: string): Promise<number> {
       }
       deleteStyleProfile(home, channel);
       try {
-        new EvidenceStore(join(home, "evidence"), "style").save(
+        await (await EvidenceStore.createAsync(join(home, "evidence"), "style")).saveAsync(
           "style_delete",
           `style://${channel}`,
           [
@@ -4997,6 +4880,7 @@ async function handleHooks(argv: string[], home: string): Promise<number> {
 // ---- 子命令：status（缺口 19：/status 诊断清单，学 Claude Code 2.1.327） ----
 // 只读：只检查、不改任何状态；有错误配置时返回 1（供脚本把关），警告不影响返回码。
 async function handleStatus(home: string, workdir: string): Promise<number> {
+  const { runStatusChecks, formatStatusReport } = await import("./status.ts");
   const report = runStatusChecks({ home, workdir });
   process.stdout.write(formatStatusReport(report) + "\n");
   return report.errors > 0 ? 1 : 0;
@@ -5022,7 +4906,7 @@ async function handleEvidence(argv: string[], home: string): Promise<number> {
   try {
     const result = verifyEvidenceChain(store, runId);
     const state = store.load(runId);
-    process.stdout.write(formatEvidenceReport(result, computeRunStats(store, runId, state)) + "\n");
+    process.stdout.write(formatEvidenceReport(result, await computeRunStatsAsync(store, runId, state)) + "\n");
     return result.passed ? EXIT_SUCCESS : EXIT_VERIFY;
   } catch (err: unknown) {
     process.stderr.write(`错误：${err instanceof Error ? err.message : String(err)}\n`);
@@ -5344,8 +5228,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
     argv.forEach((a, i) => { const v = argv[i + 1]; if (a === name && v !== undefined) out.push(v); });
     return out;
   };
-  /** 写操作确认（改标签/标已读/进回收站，与 send/revoke 同款口径）：
-   * --yes 跳过确认，否则交互问一句 y/N；答非 y 即取消（返回 1）。 */
+  /* /** 写操作确认（改标签/标已读/进回收站，与 send/revoke 同款口径）： --yes 跳过确认，否则交互问一句 y/N；答非  */
   const confirmWrite = async (prompt: string): Promise<boolean> => {
     if (argv.includes("--yes")) return true;
     const ans = (await ask(`${prompt}[y/N] `)).trim().toLowerCase();
@@ -5417,11 +5300,11 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       } catch { /* 取不到邮箱不拦授权：状态里只显示“已授权” */ }
       await vault.addAsync(GMAIL_VAULT_TOKENS_ENTRY, JSON.stringify({ ...tokens, ...(email ? { email } : {}) }), true);
       const cfg = loadConfig(home);
-      saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: true } } });
+      await saveConfigAsync(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: true } } });
       // 缺口 44 第 0 批：授权成功即在状态机里记一笔“已授权”（批准一次，之后不再重复问）。
       try {
-        const { markConnectorAuthorized, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
-        markConnectorAuthorized(home, "gmail", resolveConnectorUserId(home), {
+        const { markConnectorAuthorizedAsync, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
+        await markConnectorAuthorizedAsync(home, "gmail", resolveConnectorUserId(home), {
           tokenFingerprint: tokenFingerprint(tokens.refresh_token),
           ...(tokens.scope ? { scopes: tokens.scope } : {}),
         });
@@ -5571,7 +5454,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       ? await transport.createDraft({ to, cc, bcc, subject, body, ...(threadId ? { threadId } : {}) })
       : await transport.send({ to, cc, bcc, subject, body, ...(threadId ? { threadId } : {}) });
       try {
-        new EvidenceStore(join(home, "evidence"), "gmail").save("gmail_send", `gmail://${result.id}`, buildGmailSendEvidence({
+        await (await EvidenceStore.createAsync(join(home, "evidence"), "gmail")).saveAsync("gmail_send", `gmail://${result.id}`, buildGmailSendEvidence({
               to, cc, bcc, subject, body, threadId, draft,
               resultId: result.id, approvalChannel: "终端命令（nyra gmail send）", mode: "full",
             }));
@@ -5617,7 +5500,7 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       }
       const result = await transport.sendDraft(draftId);
       try {
-        new EvidenceStore(join(home, "evidence"), "gmail").save("gmail_send", `gmail://${result.id}`, [
+        await (await EvidenceStore.createAsync(join(home, "evidence"), "gmail")).saveAsync("gmail_send", `gmail://${result.id}`, [
           "工具：gmail_send（草稿发送）",
           `收件人：${draft.to}`,
           `主题：${draft.subject}`,
@@ -5656,12 +5539,12 @@ export async function handleGmail(argv: string[], home: string, input?: GmailCli
       }
       try { await vault.removeAsync(GMAIL_VAULT_TOKENS_ENTRY); } catch { /* 条目已不在就当删过了 */ }
       const cfg = loadConfig(home);
-      saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: false } } });
+      await saveConfigAsync(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: false } } });
       // 缺口 44 第 0 批：吊销即在状态机里记“已撤销”——之后每次调用都直接拒绝，
       // 不等下次启动才失效；token 已删，迁移沿用那条路也被堵死了。
       try {
-        const { markConnectorRevoked, resolveConnectorUserId } = await import("./connectors/registry.ts");
-        markConnectorRevoked(home, "gmail", resolveConnectorUserId(home));
+        const { markConnectorRevokedAsync, resolveConnectorUserId } = await import("./connectors/registry.ts");
+        await markConnectorRevokedAsync(home, "gmail", resolveConnectorUserId(home));
       } catch { /* 状态记录失败不改变吊销本身（token 已删，调用方照样进不去） */ }
       process.stdout.write("Gmail 授权已吊销，本地 token 已删除，连接器已关闭。\n");
       return 0;
@@ -5793,7 +5676,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
         process.stderr.write("Slack 凭证损坏或缺失：请重新运行 nyra slack auth。\n");
         return 1;
       }
-      reg.markConnectorAuthorized(home, target, userId, {
+      await reg.markConnectorAuthorizedAsync(home, target, userId, {
         ...(tokens ? { tokenFingerprint: reg.tokenFingerprint(tokens.refresh_token) } : {}),
         ...(shopifyCreds ? { tokenFingerprint: reg.tokenFingerprint(shopifyCreds.accessToken), scopes: shopifyMod.SHOPIFY_READ_SCOPES.join(",") } : {}),
         ...(slackCreds ? { tokenFingerprint: reg.tokenFingerprint(slackCreds.token), scopes: [...slackMod.SLACK_READ_SCOPES, ...slackMod.SLACK_WRITE_SCOPES].join(",") } : {}),
@@ -5824,7 +5707,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
         }
       }
       // 先记撤销（立即失效），再做清理：即使后面哪步失败，连接器也已经用不了了。
-      reg.markConnectorRevoked(home, target, userId);
+      await reg.markConnectorRevokedAsync(home, target, userId);
       if (target === "gmail") {
         const vault = new Vault(join(home, "vault.json"));
         if (await vault.existsAsync()) {
@@ -5846,7 +5729,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
           }
         }
         const cfg = loadConfig(home);
-        saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: false } } });
+        await saveConfigAsync(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), gmail: { enabled: false } } });
       }
       if (target === "shopify") {
         // 只删本地凭证：自定义应用的 token 没有远端吊销接口，Shopify 后台
@@ -5862,7 +5745,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
           }
         }
         const cfg = loadConfig(home);
-        saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), shopify: { enabled: false } } });
+        await saveConfigAsync(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), shopify: { enabled: false } } });
         process.stdout.write("注意：本地凭证已删，但 Shopify 后台的自定义应用仍在——想彻底作废 token，请去 Shopify 后台删除该自定义应用。\n");
       }
       if (target === "slack") {
@@ -5879,7 +5762,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
           }
         }
         const cfg = loadConfig(home);
-        saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), slack: { enabled: false } } });
+        await saveConfigAsync(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), slack: { enabled: false } } });
         process.stdout.write("注意：本地凭证已删，但 Slack 后台的 app 仍在——想彻底作废 token，请去 Slack 后台撤销该 app 的 Bot token。\n");
       }
       process.stdout.write(`${decl.displayName} 的授权已撤销，立即失效。\n`);
@@ -5920,7 +5803,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
         process.stderr.write(`未知连接器：${target}（已知：${knownIds}）\n`);
         return 2;
       }
-      const record = dirMod.installConnector(home, target, userId);
+      const record = await dirMod.installConnectorAsync(home, target, userId);
       process.stdout.write(`已安装 ${decl.displayName} 到目录（安装于 ${record.installedAt}）。\n`);
       process.stdout.write(`  读：${decl.scopes.read.join("、") || "无"}\n`);
       process.stdout.write(`  写：${decl.scopes.write.join("、") || "无"}\n`);
@@ -5954,7 +5837,7 @@ export async function handleConnector(argv: string[], home: string): Promise<num
           return 1;
         }
       }
-      dirMod.uninstallConnector(home, target, userId);
+      await dirMod.uninstallConnectorAsync(home, target, userId);
       process.stdout.write(`${decl.displayName} 已从目录卸载，授权同时撤销、访问立即断。\n`);
       return 0;
     }
@@ -6081,9 +5964,9 @@ export async function handleConnector(argv: string[], home: string): Promise<num
       const outDir = outIdx >= 0 && argv[outIdx + 1] !== undefined
         ? argv[outIdx + 1]!
         : join(process.cwd(), `nyra-connector-${target}`);
-      const { exportConnectorBundle } = await import("./connectors/bundle.ts");
+      const { exportConnectorBundleAsync } = await import("./connectors/bundle.ts");
       const { TOOL_SCHEMAS } = await import("./tools.ts");
-      const exported = exportConnectorBundle(home, target, outDir, new Set(Object.keys(TOOL_SCHEMAS)));
+      const exported = await exportConnectorBundleAsync(home, target, outDir, new Set(Object.keys(TOOL_SCHEMAS)));
       process.stdout.write(`已导出 ${decl.displayName} 连接器包到 ${exported.dir}\n`);
       process.stdout.write(`工具 ${exported.bundle.tools.length} 个（模型 ${exported.bundle.tools.filter((t) => t.surface === "model").length}、终端 ${exported.bundle.tools.filter((t) => t.surface === "cli").length}）、流程 ${exported.bundle.flows.length} 条、红线表 ${exported.bundle.redlineTable}\n`);
       process.stdout.write(`文件：${exported.files.join("、")}\n`);
@@ -6231,9 +6114,9 @@ export async function handleShopify(argv: string[], home: string, input?: Shopif
       }
       await vault.addAsync(SHOPIFY_VAULT_CREDENTIALS_ENTRY, JSON.stringify({ shop, access_token: token }), true);
       const cfg = loadConfig(home);
-      saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), shopify: { enabled: true } } });
-      const { markConnectorAuthorized, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
-      markConnectorAuthorized(home, "shopify", resolveConnectorUserId(home), {
+      await saveConfigAsync(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), shopify: { enabled: true } } });
+      const { markConnectorAuthorizedAsync, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
+      await markConnectorAuthorizedAsync(home, "shopify", resolveConnectorUserId(home), {
         tokenFingerprint: tokenFingerprint(token),
         scopes: SHOPIFY_READ_SCOPES.join(","),
       });
@@ -6424,9 +6307,9 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
       }
       await vault.addAsync(SLACK_VAULT_CREDENTIALS_ENTRY, JSON.stringify({ token, ...(team ? { team } : {}) }), true);
       const cfg = loadConfig(home);
-      saveConfig(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), slack: { enabled: true } } });
-      const { markConnectorAuthorized, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
-      markConnectorAuthorized(home, "slack", resolveConnectorUserId(home), {
+      await saveConfigAsync(home, { connectors: { ...((cfg["connectors"] as Record<string, unknown> | undefined) ?? {}), slack: { enabled: true } } });
+      const { markConnectorAuthorizedAsync, resolveConnectorUserId, tokenFingerprint } = await import("./connectors/registry.ts");
+      await markConnectorAuthorizedAsync(home, "slack", resolveConnectorUserId(home), {
         tokenFingerprint: tokenFingerprint(token),
         scopes: [...SLACK_READ_SCOPES, ...SLACK_WRITE_SCOPES].join(","),
       });
@@ -6577,13 +6460,6 @@ export async function handleSlack(argv: string[], home: string, input?: SlackCli
 
 // ---- JSON 模式 ----
 /**
-* 一次性任务的会话钩子外包：SessionStart 在任务开始前触发，SessionEnd 在
-* 任务结束（成功、失败或异常退出）后于 finally 里触发——与 REPL（runRepl）
-* /网关（newSession/stop/closeSession）行为一致：一次任务一个会话，
-* 开始与结束各触发一次。会话钩子是只通知事件（超时、退出码非零都只警告、
-* 不阻塞、不改退出码）；钩子只写 stderr、不碰 stdout，--json 模式的结构化输出不受影响。
-* 注意：包在 main() 分发层，参数错误等极早退出也会触发一次开始/结束——
-* 与 REPL“启动即触发 SessionStart”的口径一致。
 */
 async function withOneShotSession(args: CliArgs, fn: () => Promise<number>): Promise<number> {
   const home = resolveHome();
@@ -6695,11 +6571,7 @@ export function validateVisionArgs(args: CliArgs): string | null {
   return null;
 }
 
-/**
- * --image/--video 的准备与挂接（runOneShot / runJson 共用）：先过模型门禁
- * （看不了图直接报错，不烧 token、不抽帧），再读图/抽帧，挂到 agent 上。
- * 任一步失败抛错，调用方按各自的错误通道回报。
- */
+/* --image/--video 的准备与挂接（runOneShot / runJson 共用）：先过模型门禁 （看不了图直接报错，不烧 token、不抽帧），再 */
 async function attachVisionInputs(args: CliArgs, agent: Agent, config: Record<string, unknown>): Promise<void> {
   if (!args.images.length && !args.videos.length) return;
   const model = typeof (agent.provider as { model?: unknown }).model === "string"
@@ -6736,11 +6608,7 @@ export function validateVoiceArgs(args: CliArgs): string | null {
   return null;
 }
 
-/**
- * --voice 的准备与挂接（runOneShot / runJson 共用）：只读文件、校验格式，
- * 挂到 agent 上；转写发生在 runLoop 首轮（先转写再当任务文本）。
- * 任一步失败抛错，调用方按各自的错误通道回报。
- */
+/* --voice 的准备与挂接（runOneShot / runJson 共用）：只读文件、校验格式， 挂到 agent 上；转写发生在 runLoop 首轮（先 */
 async function attachVoiceInput(args: CliArgs, agent: Agent, config: Record<string, unknown>): Promise<void> {
   if (!args.voice) return;
   agent.voiceInputs = [loadAudioFile(args.voice, resolve(args.workdir), resolveVoiceConfig(config))];
@@ -6748,15 +6616,8 @@ async function attachVoiceInput(args: CliArgs, agent: Agent, config: Record<stri
 
 /**
  * 第 1 批 G-P2-17：语音输入先审后发——交互提问版 review 钩子。
- * 转写文字先打印出来让人看一眼，再问一句：直接发（回车）/ 改了再发
- *（输入新文字）/ 丢弃（输入 drop）。用 makeLineAsker（行缓冲提问器；
- * Bun readline 到 EOF 会丢回调，交互提问须用它）。EOF 时提问器放行
- * 空串 = 直接发——管道喂空输入时不卡住；真要丢弃须显式输入 drop。
  */
-/**
- * 第 1 批 G-P2-17：先审后发的回答映射（纯函数，测试直接验）：回车 =
- * 直接发；drop（大小写不敏感）= 丢弃；其他输入 = 改后的文字再发。
- */
+/* 第 1 批 G-P2-17：先审后发的回答映射（纯函数，测试直接验）：回车 = 直接发；drop（大小写不敏感）= 丢弃；其他输入 = 改后 */
 export function mapVoiceReviewAnswer(answer: string): VoiceReviewResult {
   const trimmed = answer.trim();
   if (trimmed.toLowerCase() === "drop") return { decision: "drop" };
@@ -6782,14 +6643,7 @@ function makeInteractiveVoiceReview(): (text: string) => Promise<VoiceReviewResu
 export { attachVoiceInput };
 
 // ---- 一次性任务 ----
-/**
- * G-P2-3：`nyra delegate "<任务>" [--preset <预设名>] [--max-turns N]
- * [--model <模型>] [--agent <成员>] [--json]`——一次性委派：建一个父级
- * Agent（只当委派人，不自己跑任务），调 delegateDetailed 派一个子 agent
- * 跑任务并打印摘要。--preset 不给时按项目默认 → 用户默认 →
- * general-purpose 解析（delegateDetailed 里做）；解析失败时子任务不启动，
- * 直接报错退出码 1。调模型花真钱，和其他一次性运行同款。
- */
+/* Agent（只当委派人，不自己跑任务），调 delegateDetailed 派一个子 agent general-purpose 解析（d */
 async function handleDelegateCommand(args: CliArgs): Promise<number> {
   const subArgs = args.subArgs ?? [];
   const get = (flag: string): string | undefined => {
@@ -6844,15 +6698,7 @@ async function handleDelegateCommand(args: CliArgs): Promise<number> {
 
 // ---- 声明式 agent ---- 
 /**
- * G-P2-5：`nyra agent run <名字> ["<任务>"] [--preset <预设>] [--json]`——
- * 用一条已注册的声明跑一轮。声明带 workflow 时走工作流（引用走
  * runWorkflowByName，内联 fixed 走 runWorkflowDefinition；任务文本当
- * inputs.task 传——工作流声明了 task 输入才接得住，没声明时 resolveInputs
- * 直接拒绝，不静默丢任务）；没 workflow 时走 agent 主循环（建一个父级
- * Agent 当委派人，调 delegateDetailed 派子 agent：声明转成会话层预设定
- *（presetDef，名字就是声明名）+ tools 白名单 + model + instructions +
- * approval，预设的 tools 与声明的 tools 同时给时取交集，只能收窄）。
- * 调模型花真钱，和其他一次性运行同款。
  */
 async function handleAgentRun(args: CliArgs, home: string): Promise<number> {
   // 分发时 subArgs 还带着 "run"（["run", <名字>, ...]），先剥掉它再解析位置参数。
@@ -6872,9 +6718,9 @@ async function handleAgentRun(args: CliArgs, home: string): Promise<number> {
     return 2;
   }
   try {
-    const { loadStoredAgentDecl, agentDeclToPreset } = await import("./agentDecl.ts");
-    const { validateOpts } = await import("./agentDeclCli.ts");
-    const decl = loadStoredAgentDecl(home, name.trim(), validateOpts(home));
+    const { loadStoredAgentDeclAsync, agentDeclToPreset } = await import("./agentDecl.ts");
+    const { validateOptsAsync } = await import("./agentDeclCli.ts");
+    const decl = await loadStoredAgentDeclAsync(home, name.trim(), await validateOptsAsync(home));
     if (decl.workflow) {
       const cancel = installProcessCancelSignal();
       try {
@@ -6945,11 +6791,7 @@ async function handleAgentRun(args: CliArgs, home: string): Promise<number> {
   }
 }
 
-/** GROK-1：`nyra team ...`——团队模式的 CLI 入口。create/list/show/add/remove/
- * handover 是纯本地操作（不建 agent、不烧 token）；只有 dispatch 跑模型：
- * 建一个参谋长 Agent（Soul = 参谋长、teamId = 团队、teamRole = chief，工作
- * 目录落在参谋长自己的电脑 workspace 里），跑 buildChiefTask 的任务文本。
- * 分派前 planTeamDispatch 已做过三道门（团队 active、Charter 齐全、分层每日上限）。 */
+/* /** GROK-1：`nyra team ...`——团队模式的 CLI 入口。create/list/show/add/remove/  */
 async function handleTeamCommand(args: CliArgs, home: string): Promise<number> {
   const subArgs = args.subArgs ?? [];
   // handleTeam 在分派前发的团队事件（team_dispatched）先收下来，等 chief
@@ -6991,9 +6833,6 @@ async function handleTeamCommand(args: CliArgs, home: string): Promise<number> {
 }
 
 /**
- * 缺口 29（G-2）：Golden 集真跑一个用例——起真实 agent 跑固定输入，取最终输出
- *（剥掉运行报告）+ 工具轨迹（tool_start 事件）+ 花费。调模型花真钱，调用方
- *（`nyra golden run`）须先让用户 --yes 确认；本函数不自己再问。
  */
 async function runGoldenCaseReal(home: string, input: string): Promise<{ output: string; trajectory: string[]; spentUsd: number | null }> {
   const caseArgs = parseArgs(["--json", input]);
@@ -7002,7 +6841,7 @@ async function runGoldenCaseReal(home: string, input: string): Promise<{ output:
   const store = new RunStore(join(home, "runs"));
   const recorder = new RunRecorder(store, agent, input, { verifyCmd: null });
   const raw = await recorder.run(input);
-  const trajectory = store.readEvents(recorder.runId)
+  const trajectory = (await store.readEventsAsync(recorder.runId))
     .filter((e) => e["type"] === "tool_start" && typeof (e as Record<string, unknown>)["name"] === "string")
     .map((e) => (e as Record<string, unknown>)["name"] as string);
   const final = store.load(recorder.runId);
@@ -7036,7 +6875,7 @@ async function runOneShot(args: CliArgs): Promise<number> {
       const store = new RunStore(join(home, "runs"));
       const [state, messages, count] = prepareResume(store, args.resumeRun, { workdir, home });
       // P1-4：中断前已成功的写操作幂等键——续跑时同键调用跳过，不重复执行。
-      const completedKeys = loadCompletedWriteKeys(store, args.resumeRun);
+      const completedKeys = await loadCompletedWriteKeysAsync(store, args.resumeRun);
       const builtResume = await buildAgent({ ...args, mode: state.mode, maxTurns: state.max_turns }, {
           interactive: true,
           onRetry: (r) => process.stderr.write(t("spinner.cooldown", { provider: r.provider, attempt: r.attempt, seconds: Math.max(1, Math.ceil(r.delayMs / 1000)) }) + "\n"),
@@ -7321,10 +7160,6 @@ async function runRepl(args: CliArgs): Promise<number> {
   const { agent } = built;
   // 调研报告第 1 项：Hooks —— REPL 会话开始/结束触发 SessionStart/SessionEnd。
   // SessionStart 在会话建立后、首个提示前等一次（只通知事件：钩子故障/超时只
-  // 警告、不阻止会话开始；无钩子时 runHooks 直接返回、零 spawn）。
-  // SessionEnd 由下面的 try/finally 保证（/exit、EOF 与循环内异常都走 finally）；
-  // Ctrl+C 走 onReplSigint：尽力触发一次 SessionEnd，3 秒宽限后退出（130），
-  // 不等满 10 秒钩子超时；连按两次 Ctrl+C 时第二次走默认行为直接退出。
   let sessionEnded = false;
   const endSessionHooks = async (): Promise<void> => {
     if (sessionEnded) return;
@@ -7371,8 +7206,18 @@ async function runRepl(args: CliArgs): Promise<number> {
   const unread = (await import("./tasks.ts")).formatUnreadInbox(home);
   if (unread) process.stdout.write(unread + "\n");
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  // 管道 EOF 会关 readline：命令处理里 await（如 /lang 落盘）期间关掉后，
+  // 下一轮 rl.question 同步抛 "readline was closed"。与 approvalHooks.ask
+  // 同口径：已关/等待中关都 resolve null，循环见 null 正常退出。
+  let rlClosed = false;
+  rl.once("close", () => { rlClosed = true; });
   const ask = (prompt: string): Promise<string | null> => new Promise((resolvePromise) => {
-      rl.question(prompt, (answer) => resolvePromise(answer));
+      if (rlClosed) { resolvePromise(null); return; }
+      const onClose = (): void => resolvePromise(null);
+      rl.once("close", onClose);
+      try {
+        rl.question(prompt, (answer) => { rl.off("close", onClose); resolvePromise(answer); });
+      } catch { rl.off("close", onClose); resolvePromise(null); }
     });
   // 小伙伴：只在输入框可见时画在右侧固定列（保存/恢复光标，不动 readline 的光标）。
   let frameActive = false;
@@ -7493,8 +7338,6 @@ async function runRepl(args: CliArgs): Promise<number> {
   };
   // 非 TTY（管道）下审批借用会话自己的 readline 提问，不再另开一个——另开的那个
   // 关闭时会暂停 stdin，会话随后以 exit 0 退出。
-  let rlClosed = false;
-  rl.once("close", () => { rlClosed = true; });
   approvalHooks.ask = (question: string): Promise<string | null> => new Promise((resolveAsk) => {
       if (rlClosed) { resolveAsk(null); return; }
       const onClose = (): void => resolveAsk(null);
@@ -7524,9 +7367,6 @@ async function runRepl(args: CliArgs): Promise<number> {
           { width: cols, ...ui, reserveRight: petShown ? PET_WIDTH : 0 },
         );
         // 先画上横线并在下面预留几行（避免之后滚屏），光标回到输入行；
-        // readline 显示提示符后再把下横线和状态栏画到输入行下面。readline 在
-        // 退格、移动光标时会清掉光标以下的内容，所以每次按键后补画一次（只在
-        // 输入还是单行时画，多行时跳过，避免和折行的输入抢位置）。小伙伴随同一次写入补画。
         process.stdout.write("\n" + frame.above.join("\n") + "\n" + "\n".repeat(frame.below.length) + `\x1b[${frame.below.length}A\r`);
         frameActive = petShown;
         frameCols = cols;
@@ -7582,8 +7422,9 @@ async function runRepl(args: CliArgs): Promise<number> {
       if (text === "/stats" || text.startsWith("/stats ")) {
         const arg = text.slice("/stats".length).trim();
         if (arg === "" ) {
-          const switchLine = modelSwitchSummaryLine(home);
-          process.stdout.write(t("repl.usageTitle") + "\n" + formatUsage(agent.usage.snapshot()) + "\n" + formatMonthLine(home) + (switchLine ? "\n" + switchLine : "") + "\n");
+          const switchLine = await modelSwitchSummaryLineAsync(home); // 120：双生
+          const { formatMonthLineAsync } = await import("./statsCli.ts");
+          process.stdout.write(t("repl.usageTitle") + "\n" + formatUsage(agent.usage.snapshot()) + "\n" + await formatMonthLineAsync(home) + (switchLine ? "\n" + switchLine : "") + "\n");
         } else if (arg === "heatmap" || arg.startsWith("heatmap ")) {
           const weeksRaw = parseInt(arg.split(/\s+/)[1] ?? "8", 10);
           const weeks = Number.isFinite(weeksRaw) && weeksRaw >= 1 && weeksRaw <= 52 ? weeksRaw : 8;
@@ -7597,6 +7438,7 @@ async function runRepl(args: CliArgs): Promise<number> {
       }
       // 缺口 19：/status 诊断清单（只读：坏配置、不可用沙箱、被忽略的权限设置、永不匹配的 hook matcher）。
       if (text === "/status") {
+        const { runStatusChecks, formatStatusReport } = await import("./status.ts");
         const report = runStatusChecks({ home, workdir });
         process.stdout.write(formatStatusReport(report) + "\n");
         continue;
@@ -7666,7 +7508,7 @@ async function runRepl(args: CliArgs): Promise<number> {
           const windowResolved = resolveContextWindow({
               model: next.model, provider: targetCfg.name,
               cli: args.contextWindow, manual: manualWindow.value, manualKey: manualWindow.key,
-              cache: loadModelCache(home),
+              cache: await loadModelCacheAsync(home),
             });
           const switched = agent.switchModel(next, {
               reason: "用户在对话中途手动切换模型",
@@ -7689,7 +7531,7 @@ async function runRepl(args: CliArgs): Promise<number> {
           continue;
         }
         petOn = next;
-        try { saveConfig(home, { pet: petOn }); } catch { /* 写不了配置也照样切换本次会话 */ }
+        try { await saveConfigAsync(home, { pet: petOn }); } catch { /* 写不了配置也照样切换本次会话 */ }
         let msg = petOn ? t("pet.on") : t("pet.off");
         if (petOn && !showPet()) msg += t("pet.hidden");
         process.stdout.write(ok(msg) + "\n");
@@ -7703,7 +7545,7 @@ async function runRepl(args: CliArgs): Promise<number> {
           continue;
         }
         setLang(next);
-        try { saveConfig(home, { language: next }); } catch { /* 写不了配置也照样切换本次会话 */ }
+        try { await saveConfigAsync(home, { language: next }); } catch { /* 写不了配置也照样切换本次会话 */ }
         process.stdout.write(ok(t("lang.switched")) + "\n");
         continue;
       }
@@ -7878,8 +7720,9 @@ async function runRepl(args: CliArgs): Promise<number> {
     process.removeListener("SIGINT", onReplSigint);
   }
   flusher.flushNow(agent);
-  const replSwitchLine = modelSwitchSummaryLine(home);
-  process.stderr.write(t("repl.usageTitle") + "\n" + formatUsage(agent.usage.snapshot()) + "\n" + formatMonthLine(home) + (replSwitchLine ? "\n" + replSwitchLine : "") + "\n");
+  const replSwitchLine = await modelSwitchSummaryLineAsync(home); // 120：双生
+  const { formatMonthLineAsync } = await import("./statsCli.ts");
+  process.stderr.write(t("repl.usageTitle") + "\n" + formatUsage(agent.usage.snapshot()) + "\n" + await formatMonthLineAsync(home) + (replSwitchLine ? "\n" + replSwitchLine : "") + "\n");
   return 0;
 }
 
@@ -8021,9 +7864,7 @@ async function handleEigenflux(argv: string[], home: string): Promise<number> {
   }
 }
 
-/** 缺口 21：nyra timeline <运行 ID> [--verbose] [--json] [--out <路径>]。
- * 只读：从 state.json + events.jsonl 重建时间线；--out 导出 Markdown（0600）。
- * 第 91 批：时间线构建与导出切 async 双生。 */
+/* /** 缺口 21：nyra timeline <运行 ID> [--verbose] [--json] [--out <路径>]。 只读： */
 async function handleTimeline(sub: string[], home: string): Promise<number> {
   const runId = sub.find((a) => !a.startsWith("-")) ?? "";
   if (!runId) {
@@ -8038,6 +7879,7 @@ async function handleTimeline(sub: string[], home: string): Promise<number> {
     process.stderr.write("--out 需要一个路径\n");
     return EXIT_ARGUMENT;
   }
+  const { buildTimelineAsync, formatTimelineText, exportTimelineMarkdownAsync } = await import("./timeline.ts");
   const store = new RunStore(join(home, "runs"));
   let tl;
   try {
@@ -8070,6 +7912,7 @@ async function handleReplay(sub: string[], home: string): Promise<number> {
     return EXIT_ARGUMENT;
   }
   const verbose = sub.includes("--verbose");
+  const { buildTimelineAsync, formatReplayText } = await import("./timeline.ts");
   const store = new RunStore(join(home, "runs"));
   let tl;
   try {
@@ -8159,12 +8002,12 @@ export async function main(argv: string[]): Promise<number> {
     return handleHub(args.subArgs ?? [], home);
   }
   if (args.subcommand === "mode") {
-    const { handleMode } = await import("./modeCli.ts");
-    return handleMode(args.subArgs ?? [], home);
+    const { handleModeAsync } = await import("./modeCli.ts");
+    return handleModeAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "runs") {
-    const { handleRuns } = await import("./runsCli.ts");
-    return handleRuns(args.subArgs ?? [], home);
+    const { handleRunsAsync } = await import("./runsCli.ts");
+    return handleRunsAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "cost") {
     const cfgCost = loadConfig(home);
@@ -8181,10 +8024,10 @@ export async function main(argv: string[]): Promise<number> {
         recalledCount = undefined;
       }
     }
-    const { handleCost } = await import("./costCli.ts");
-    return handleCost(sub, cfgCost, (cfgCost["model"] as string) ?? null, { recalledCount, home });
+    const { handleCostAsync } = await import("./costCli.ts");
+    return handleCostAsync(sub, cfgCost, (cfgCost["model"] as string) ?? null, { recalledCount, home });
   }
-  if (args.subcommand === "stats") return handleStats(args.subArgs ?? [], home);
+  if (args.subcommand === "stats") { const { handleStatsAsync } = await import("./statsCli.ts"); return handleStatsAsync(args.subArgs ?? [], home); }
   if (args.subcommand === "telemetry") {
     const { handleTelemetry } = await import("./telemetryCli.ts");
     return handleTelemetry(args.subArgs ?? [], home);
@@ -8278,12 +8121,12 @@ export async function main(argv: string[]): Promise<number> {
     return callLedgerMain(args.subArgs ?? [], home);
   }
   if (args.subcommand === "budget") {
-    const { budgetMain } = await import("./budgetCli.ts");
-    return budgetMain(args.subArgs ?? [], home);
+    const { budgetMainAsync } = await import("./budgetCli.ts");
+    return budgetMainAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "usage") {
-    const { usageMain } = await import("./usageCli.ts");
-    return usageMain(args.subArgs ?? [], home);
+    const { usageMainAsync } = await import("./usageCli.ts");
+    return usageMainAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "agui") {
     const { aguiMain } = await import("./agui.ts");
@@ -8354,8 +8197,8 @@ export async function main(argv: string[]): Promise<number> {
     // 第 5 批：语音桥短期凭证——签发/核验/吊销/列表（Poki P10 借鉴）。
     // 凭证只在电脑侧签发，手机不存长期语音密钥；先于 handleVoice 拦截。
     if (sub[0] === "bridge") {
-      const { handleVoiceBridge } = await import("./voiceBridge.ts");
-      return handleVoiceBridge(sub.slice(1), home);
+      const { handleVoiceBridgeAsync } = await import("./voiceBridge.ts");
+      return handleVoiceBridgeAsync(sub.slice(1), home);
     }
     return handleVoice(sub, home);
   }
@@ -8498,8 +8341,8 @@ export async function main(argv: string[]): Promise<number> {
     return handleHandover(args.subArgs ?? [], home);
   }
   if (args.subcommand === "reconciler") {
-    const { handleReconciler } = await import("./reconciler.ts");
-    return handleReconciler(args.subArgs ?? [], home);
+    const { handleReconcilerAsync } = await import("./reconciler.ts");
+    return handleReconcilerAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "watch") {
     const { handleWatch } = await import("./watch.ts");
@@ -8531,8 +8374,8 @@ export async function main(argv: string[]): Promise<number> {
     return handleHeartbeatAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "governance") {
-    const { handleGovernance } = await import("./governance.ts");
-    return handleGovernance(args.subArgs ?? [], home);
+    const { handleGovernanceAsync } = await import("./governance.ts");
+    return handleGovernanceAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "policy") {
     const { handlePolicy } = await import("./policy.ts");
@@ -8556,12 +8399,20 @@ export async function main(argv: string[]): Promise<number> {
     const { handleOptimize } = await import("./optimizer.ts");
     return await handleOptimize(subArgs, home, resolve(args.workdir));
   }
+  if (args.subcommand === "inspect") {
+    // 第 148 批：新模块只读接线，动态 import 不进静态图；写旗标在 handleInspect 拒绝。
+    const { handleInspect } = await import("./inspectCli.ts");
+    return handleInspect(args.subArgs ?? []);
+  }
   if (args.subcommand === "eval") {
     // evalCli 只引 eval/* 的纯函数与账本；动态 import，与 optimize loop 同款。
     const { handleEval } = await import("./evalCli.ts");
     return handleEval(args.subArgs ?? [], home, resolve(args.workdir));
   }
   if (args.subcommand === "verdict") {
+    // 第 100 批：verdict 懒加载（独占闭包约 21.6KB，只 verdict/guard
+    // 子命令用），cli 静态图超 batch74 上限约 10.4KB，移出后留余量。
+    const { buildVerdict, buildRunVerdict, buildTrendVerdict, formatVerdict, toVerdictJson, guardExitCode, formatGuardLine } = await import("./verdict.ts");
     // --json：机器可读输出（CI 门禁只看 grade，看板画趋势线看 reasons 里的数字）。
     const verdictJson = (args.subArgs ?? []).includes("--json");
     // --guard：一行输出 + 退出码（供 pre-push / CI 用）；--strict 时 yellow 也拦。
@@ -8796,7 +8647,7 @@ export async function main(argv: string[]): Promise<number> {
     const toolsWindow = resolveContextWindow({
         model: (cfgTools["model"] as string) ?? null, provider: (cfgTools["provider"] as string) ?? null,
         cli: args.contextWindow, manual: toolsManual.value, manualKey: toolsManual.key,
-        cache: loadModelCache(home),
+        cache: await loadModelCacheAsync(home),
       }).window;
     const full = measureToolBudget(schemas, toolsWindow);
     const after = measureToolBudget(kept, toolsWindow);
@@ -8830,8 +8681,8 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(formatExplain(explainAll(input)) + "\n");
       return EXIT_SUCCESS;
     }
-    const { handleConfig } = await import("./configCli.ts");
-    return handleConfig(args.subArgs ?? [], home);
+    const { handleConfigAsync } = await import("./configCli.ts");
+    return handleConfigAsync(args.subArgs ?? [], home);
   }
   if (args.subcommand === "redlines") {
     // 上线红线自检：把 docs/VISION-NEXT.md 第七节变成可执行命令。
@@ -9012,8 +8863,8 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (args.listSkills) {
-    const { pluginSkillDirs } = await import("./plugins.ts");
-    const skills = loadSkills(canonicalSkillDirs(process.cwd(), home, pluginSkillDirs(home)));
+    const { pluginSkillDirsAsync } = await import("./plugins.ts");
+    const skills = await loadSkillsAsync(canonicalSkillDirs(process.cwd(), home, await pluginSkillDirsAsync(home)));
     if (!skills.length) process.stdout.write(t("list.noSkills") + "\n");
     else for (const s of skills) process.stdout.write(`- ${s.name}：${s.description}\n`);
     return 0;
