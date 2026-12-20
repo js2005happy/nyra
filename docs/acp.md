@@ -85,3 +85,12 @@ resource 直接 -32602（能力里没广告 image/audio，收了就是失信）�
 （Zed / JetBrains 等）未接通过；真模型跑一轮未在 ACP 通道上跑过
 （Agent 接线与 AG-UI 服务端同款，但 ACP 通道本身只走了假 runner）；
 Windows/macOS 真机未验证。
+
+## session/list 与 plan 更新（第 137 批）
+
+`session/list` 列本进程内存中的 ACP 会话（可按 cwd 过滤），
+initialize 能力声明 `sessionCapabilities.list` 与实现对齐；
+落盘历史会话不在列表内（用 session/load 按 id 重建）。
+plan 工具调用时同步发 ACP `plan` 更新（步骤来自工具参数，
+状态一律 pending，不编造进度）。session/resume/delete/set_model
+仍未实现（调了报 -32601）。真编辑器仍未接通验证。

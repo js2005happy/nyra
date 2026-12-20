@@ -113,3 +113,13 @@ runner 本身收到 `timeoutMs` 并杀子进程；`poppy.ts` 是 DNS 解析等�
   `nyra fanout recover` 回收（与以前同款，不是本批引入的）。
 - 只在假 provider / 假 transport 与本地确定性检查上验过；真 API 未跑通，
   Windows/macOS 真机未验证。
+
+## 中途纠正与暂停（第 125 批）
+
+主会话运行中可注入纠正（gateway `POST /api/sessions/:id/steer`）：
+排队后在下一检查点（每轮模型调用前）注入；最终回复已生成但纠正
+已排队时不结束、续跑。只确认已排队，不谎称已送达。暂停
+（`/pause`）在检查点生效、不打断在途调用，`/resume` 恢复；
+暂停等待中 stop 优先。失败重试（`/retry`）空闲时基于已有上下文
+重跑上一条用户任务。从某轮 fork 走既有 rewind fork。纠正队列
+进程内，进程重启丢失；UI 按钮未接，core+gateway 面先行。

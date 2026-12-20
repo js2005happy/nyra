@@ -76,3 +76,4 @@ nyra browser stop [--chrome|--edge]
 - 只在临时 home / 假 CDP 上验过，真机 Chrome/Edge 未验证；自动启动在三平台的真实路径未在真机跑过。
 - 启动的浏览器是 Nyra 自己的 profile：没有你的登录态与扩展，需要登录的页面要先在里面登一次（或用已在跑的、带调试端口的你自己的浏览器实例——那种只连不启动，也不杀）。
 - 只支持本机 loopback；远程浏览器、手机浏览器不在范围内。
+- 第 129 批 core 补齐弹窗处置/下载捕获与落盘校验/文件上传/iframe 定位求值/操作 trace（`CDPBrowser.handleDialogs/enableDownloads/waitForDownload/uploadFiles/listFrames/evaluateInFrame/traceEntries`，假 CDP 守卫）；模型工具面未扩（仍 66），SPA 状态等待、登录态管理、trace 自动回放未做。

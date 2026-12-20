@@ -140,6 +140,7 @@
 | `nyra kanban pause <id> "<原因>"` / `nyra kanban resume <id>` | 缺口 43 第三批：任务板 `paused` 状态——分层上限触顶暂停（可恢复，attempts 不动） |
 | `nyra optimize <propose\|list\|show\|edit\|approve\|reject\|apply\|verify\|revert\|loop\|arms>` | G-4：带人批的自优化环——只起草改指令建议，须人批才生效，三数据集 + holdout 定放行；G-P1-29：`loop` 读评测报告自动起草提议并按 UCB 排队，`arms` 看臂排行（详见 `docs/governance.md`） |
 | `nyra eval <scenarios\|scorecard\|benchmarks\|import\|benchmark\|remove\|probes\|probe\|manifest\|scripted\|replay\|shadow>` | G-P1-30：评测当一等公民——场景成绩单 + 外部基准集导入 + 仓内探针 + 可复现清单 + 脚本化任务与金标状态（M5）；跑评测走 `bun run scripts/eval.ts run --scenario/--benchmark/--probe`，脚本化走 `bun run scripts/eval.ts scripted --mode <record\|replay> --out <报告.json>`；评估线：`nyra eval replay [--task <id>] [--out <报告.json>] [--no-memory] [--json]`（录制答案离线回放 + tier-1 标准 + 记忆评估 + few-shot 覆盖，不调模型，详见 `docs/eval-recorded-replay.md`、`docs/eval-tier1.md`、`docs/eval-fewshot.md`）；影子账本：`nyra eval shadow <run\|list\|clear>`（只读真跑、有外部效应的只记不执行，默认关，详见 `docs/eval-shadow-run.md`） |
+| `nyra inspect <project\|research\|schedule\|files\|code\|office\|pdf\|bundle\|index\|artifact\|rbac\|reliability\|voice\|ledger\|sandbox>` | 第 148/149/150/152/155/164/165/205 批：新模块只读接线——项目/研究/日程摘要、文件批处理 dry-run（--near/--binary 文本与二进制近似去重报告）、代码符号查询、office 结构/公式重算/透视、pdf 文本层摘要与有界文本（--max-chars，默认 20000，无文本层明示 needsOcr）、导出包校验/导入预检、统一索引查询、产物工作台摘要、RBAC 矩阵校验/单点判定、可靠性账本摘要、语音状态机模拟、账本分段清单哈希链校验（单账本或目录扫描）、沙箱策略缺口校验（--level/--mode/--policy/--allow-net/--require-kernel）；写旗标与未知旗标拒绝（详见 `docs/governance.md`） |
 | `nyra review <list\|show\|approve\|reject\|apply…>` | 审阅队列：逐项批准并行线程与定时任务结果 |
 | `nyra hitl <start\|takeover\|handback\|cancel\|status\|list>` | 对话转人工坐席（G-P1-32）：会话转给真人、真人接手、再接回 bot；转人工期间 bot 不自动回（详见 `docs/hitl.md`） |
 
@@ -147,7 +148,7 @@
 
 | 命令 | 作用 |
 |---|---|
-| `nyra plugin <list\|search\|install\|enable…>` | 插件市场（只装带来源、可审计的技能包；`install` 撞见卸载墓碑时须加 `--force` 显式重装，`list` 末尾列出已卸载的墓碑） |
+| `nyra plugin <list\|search\|install\|enable…\|rollback\|review>` | 插件市场（只装带来源、可审计的技能包；`install` 撞见卸载墓碑时须加 `--force` 显式重装，`list` 末尾列出已卸载的墓碑并显示审核状态，`rollback <名字> [--yes]` 回滚上一版快照、`review <名字> reviewed\|rejected\|unreviewed` 人工审核落账本只记录不拦截，`audit` 明示未审核名单） |
 | `nyra creator "<一句话需求>"` | 创造模式：一句话搓出插件（先验证、经确认才安装） |
 | `nyra kb <create\|list\|add\|search\|ask\|remove\|test\|vectors>` | 本地知识库：外部文档（文本/Markdown/PDF/网页）收录、parent-child 分块、BM25 检索 + 确定性 rerank（`--no-rerank` 只按 BM25）+ 检索测试台，中文 PDF（带 ToUnicode）可读；`vectors` 是可选本地向量检索（默认关，详见 `docs/knowledge-vector.md`） |
 | `nyra notes <attach\|list\|detach\|search\|read\|new\|write\|tags\|links>` | 本地笔记库（Obsidian 双向兼容）：任意文件夹都可指为笔记库，空文件夹即新建库，已有 Obsidian 库直接读，不导入、不复制；笔记就是文件夹里的纯文本 Markdown，支持搜索、标签、双向链接（详见 `docs/notes.md`） |

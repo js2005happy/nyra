@@ -77,4 +77,7 @@ nyra telemetry otlp on <地址>|off   OTLP POST 开关
 - `/metrics` 端点（Prometheus 主动拉取）没做，只有 `metrics --prometheus`
   的只读文本导出；要接 Grafana 先拿文件导出或 OTLP POST。
 - 采样率（sample rate）没做：现在全量记，span 文件到 8MB 才轮转。
-- OTLP 导出只含 span，不含 metrics 与 logs。
+- OTLP 导出只含 span，不含 metrics 与 logs。第 134 批
+  `exportObservability`（src/reproducibility.ts）把 Prometheus
+  文本与 OTLP/JSON 一次汇总导出（trace id/span 数/错误数），
+  仍是本地文件形状，未接 OTel SDK、未起 /metrics 服务。

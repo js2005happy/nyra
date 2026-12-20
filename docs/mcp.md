@@ -175,3 +175,13 @@ token）；不要把它发给不可信的客户端——拿到 token 就等于�
   网关视野里，revision 冲突仍会兜底拦截。
 - `Bun.sql` 的 Postgres 后端与本批无关；对外服务读写的是本地 `MEMORY.md`
   与本地任务队列，不走数据库。
+
+## resources / prompts（第 137 批）
+
+对外 MCP 服务除 tools 外声明 `resources` 与 `prompts` 能力：
+`resources/list` / `resources/read` 只暴露无私人内容的服务元信息
+（`nyra://server/status`、`nyra://server/tools`），记忆/文件/会话原文
+不进资源面；`resources/templates/list` 回空。`prompts/list` /
+`prompts/get` 提供 `ask_nyra`、`search_memory` 两个模板（参数校验
+同工具口径）。grant 受限调用方（mcp:read）scope 只有只读工具，
+resources/prompts 一律拒绝。sampling/elicitation 未做（不假装双向）。

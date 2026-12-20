@@ -375,3 +375,70 @@ auto 回落到工具级时同一套；断网时的联网由工具级拦截补（
   退出码而误判。未被拦截的证据是命令真启动了：跑完报退出码、
   被杀报超时都算，不要求在封顶内跑完；封顶保持 3 秒不回调，
   断言一条没删、不跳过 Windows。
+## 统一策略层（第 133 批）
+
+三后端此前各管各的，能管什么、管到哪层、验没验过散在实现与本文
+各节。`src/sandboxPolicy.ts`（叶模块）统一成五维声明 + 能力矩阵 +
+缺口校验：
+
+- **声明** `SandboxPolicyDeclaration`：network（deny/allow）、
+  files（read-only/workspace-write/unrestricted）、credentials
+  （none/explicit-env/broker/ambient）、process
+  （isolated/limited/host）、gpu（deny/allow/unspecified）。
+  `defaultSandboxPolicy(mode, allowNet)` 由现有 mode+allowNet
+  派生，gpu 默认不声明——现行后端没管，不替它认领。
+- **校验** `validateSandboxPolicy(decl, level, {requireKernel})`
+  逐维对矩阵：带限制但后端完全不管（none）报缺口；
+  requireKernel 时只有工具级规则（tool，黑名单级可绕）也报缺口。
+  `assertSandboxPolicy` 兑现不了直接抛 `SandboxPolicyError`
+  （fail-closed，不静默降级假装已隔离）。
+- **接线**：`getSandboxStatus` 带 `policy` 与 `policyGaps`，
+  detail 末尾附一行策略摘要（doctor/status/cli 同源可见）。
+
+能力矩阵（强制层 kernel=内核拦截 / tool=工具级规则 / none=不管；
+验证状态 verified=真跑过 / ci-only=只过 CI / unverified=未接线）：
+
+| 后端 | network | files | credentials | process | gpu |
+|---|---|---|---|---|---|
+| bwrap | kernel（verified） | kernel（verified） | tool（verified） | kernel（verified） | none（unverified） |
+| seatbelt | kernel（ci-only） | kernel（ci-only） | tool（ci-only） | kernel（ci-only） | none（unverified） |
+| jobobject | tool（ci-only） | tool（ci-only） | tool（ci-only） | kernel（ci-only） | none（unverified） |
+| tool-level | tool（verified） | tool（verified） | tool（verified） | none（verified） | none（unverified） |
+| docker | kernel（unverified） | kernel（unverified） | tool（unverified） | kernel（unverified） | none（unverified） |
+| ssh | none（unverified） | none（unverified） | none（unverified） | none（unverified） | none（unverified） |
+| e2b | none（unverified） | none（unverified） | none（unverified） | none（unverified） | none（unverified） |
+
+诚实边界：**GPU 目前没有任何后端能管**，声明 `gpu:"deny"` 必然
+报缺口；**Windows 真机未验**，Job Object 只过 CI（ci-only），
+网络/文件只有工具级规则；Seatbelt 只在 mac CI 真跑过（ci-only）；
+e2b 执行未接线，五维全 none。
+
+第 155 批接线：声明可自选——config `sandbox_policy` 对象
+（如 `{"gpu":"deny"}`，未知维度/非法值明示抛错，导入配置时
+属危险键须显式放行）覆盖 mode+allowNet 派生，
+`NYRA_SANDBOX_POLICY=network=deny,gpu=deny` 环境变量串再覆盖；
+`getSandboxStatus` 带自选声明与缺口。bwrap 执行路径
+`runSandboxed` spawn 前统一 `assertSandboxPolicy`（可传
+`policy`/`requireKernelPolicy`），兑现不了 fail-closed 不启动。
+只读校验：`nyra inspect sandbox [--level …] [--mode …]
+[--policy network=deny,gpu=deny] [--allow-net] [--require-kernel]`。
+第 156 批统一：生效声明随 `resolveSandboxBackend` 结果走
+（`policy` + `policyExplicit`，config `sandbox_policy` 经
+cli/gateway/groups/MCP/execDaemon 透传到执行面），shell 工具、
+execDaemon、MCP 服务器 spawn 与 bwrap/Seatbelt/Job Object
+三个 runner 都在 spawn 前 `assertSandboxPolicy`。OS 后端一律
+校验；工具级/e2b 只校验用户显式声明（默认派生
+`process=isolated` 本就兑现不了，缺口在 status/inspect 明示、
+不阻断既有回落提示）——显式声明兑现不了即 fail-closed
+不启动、不降级。残余：AppContainer/GPU 设备策略未做、
+Windows 真机未验。
+第 157 批补命令后端：docker/ssh 进能力矩阵（docker 容器
+隔离但真 docker 未在 CI 验、记 unverified；ssh 远端裸跑
+五维全 none），`runDockerCommand`/`runSshCommand`/
+`runBackendCommand` spawn 前 assert 显式声明（默认派生
+不阻断既有后端选择），docker 另扫 extraArgs 扩权旗标
+（`--network host`/`-v`/`-e`/`--privileged`/`--gpus` 等，
+只报旗标名不回显值，`--network none` 同向放行）；注入
+后端（ctx.backend）能力未知，显式限制声明按 none 校验。
+显式声明在 ssh 上必然 fail-closed——要跑 ssh 就别给限制
+声明，或改回 docker/local。

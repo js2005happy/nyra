@@ -197,6 +197,22 @@ bun run scripts/eval.ts run --out <报告.json> --probe <名>   # 跑一个探�
 
 `nyra eval manifest <报告.json> [--out <文件>]` 把一份报告钉成可复现清单：suite、报告 id、源码版本（sourceRevision）、源码摘要（sourceHash）、评测 harness 摘要（harnessHash）、任务目录摘要（catalogHash）、评测条件、环境、摘要、结果哈希（resultsHash，按 taskId 排序后算）。同一份报告每次出的清单逐字相同；改动任意一题的结果，结果哈希就变。换一台机器照单重跑时，逐项比对清单就能知道“跑的是不是同一套东西”。
 
+## 回归对比与流水线账本（第 134 批）
+
+`nyra eval compare <基线.json> <候选.json> [--record] [--json]` 逐题
+对比两份报告的首轮状态：回归（passed→failed/blocked/缺失，或
+failed↔blocked 互变）、改进、不变、新题/删题与通过率差。suite、
+conditionsHash 或 catalogHash 不同判 `incomparable`（条件变了分数
+不可直接比，不硬比）；有回归或通过率下跌判 `fail`，退出码 1，可
+直接当 CI 门禁。`--record` 把候选报告摘要、判定与回归题 id 追加
+进 `~/.nyra/eval-pipeline.jsonl`（0600，只记摘要不记题目内容）。
+
+通用 run（非 eval）的可复现清单在 `src/reproducibility.ts`：
+`buildRunManifest` 把模型（provider/id/digest）、参数、工具钉版、
+环境声明与源码版本钉成一份带 sha256 指纹的清单（指纹不含时间，
+同配置恒同指纹；密钥类键/疑似密钥值拒绝入清单），
+`verifyRunManifest` 复核、`diffRunManifests` 报逐项差异。
+
 ## 脚本化行为评测（M5）
 
 不调模型、不花钱的回放评测：脚本是一串固定的工具调用（tool + args +

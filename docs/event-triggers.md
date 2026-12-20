@@ -69,8 +69,11 @@ skipped: [{ triggerId, triggerName, reason }] }`。`skipped` 的原因有：
 
 ### 鉴权（缺一不可）
 
-- `generic`：网关 token（`X-Nyra-Token` 请求头，与其他 API 同规则），无 token
-  直接 403；
+- `generic`：默认网关 token（`X-Nyra-Token` 请求头，与其他 API 同规则），
+  无 token 直接 403。配了密码箱条目 `webhook-secret-generic` 后改认
+  HMAC（第 128 批）：`X-Nyra-Timestamp`（秒，超 5 分钟拒）+
+  `X-Nyra-Signature: sha256=<HMAC-SHA256("<时间戳>." + 原文)>`，
+  token 不再单独放行；带签名头但没配密钥直接 503；
 - `github`：`X-Hub-Signature-256: sha256=<HMAC-SHA256>`，密钥存密码箱条目
   `webhook-secret-github`；没配密钥直接 503，不静默放行无签名事件；
 - `slack`：`X-Slack-Signature: v0=<HMAC-SHA256>`，签在 `v0:<时间戳>:<原文>` 上，
@@ -81,10 +84,27 @@ skipped: [{ triggerId, triggerName, reason }] }`。`skipped` 的原因有：
 ```bash
 nyra vault add webhook-secret-github
 nyra vault add webhook-secret-slack
+nyra vault add webhook-secret-generic
 ```
 
 网关须带 `NYRA_VAULT_PASSWORD` 启动才能读到密码箱里的密钥；没带时 github/slack
-的 webhook 一律 503。`generic` 不用密码箱，只认网关 token。
+的 webhook 一律 503，generic 退回 token 路径（读不到密钥按未配处理）。
+
+请求体超过 256 KiB 回 `413`，不进验签/派发。事件类型只允许字母、数字、点、
+下划线、连字符（不超过 100 字符），超长事件 id 哈希化后进账本。
+
+### 重放防护与投递回查（第 128 批）
+
+已接受的 webhook 事件记进 `~/.nyra/webhook-seen.json`（最近 1000 条、24 小时
+TTL、0600）：同来源同事件 id 重投直接回
+`202 { accepted: true, duplicate: true, dispatched: [], skipped: [...] }`
+（skipped 带原 run_id），不重复派发、不重复触发工作流。被每分钟速率上限
+挡下的不记账，发送方重试仍可派发；账本损坏备份后从空开始，派发去重仍挡
+重复入队。
+
+投递状态回查：`GET /api/event-deliveries?limit=50`（网关 token 鉴权，
+limit 钳 1–200）返回最近投递（来源、事件 id、触发器 id、run_id、时间，
+最近在前；长事件 id 只给指纹，不含任务提示词/payload）。
 
 ## Gmail 新邮件轮询
 

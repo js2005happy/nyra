@@ -78,3 +78,28 @@ nyra events add --source calendar --name "提前半小时提醒" --task "会议�
   `DTSTART` 那一次算，重复的场次不会自动出现。
 - 提醒只进任务队列（`readonly`/`auto`，与触发器同规则），不跨设备推送。
 - 只在临时 home 上验过；真机没跑；Windows/macOS 真机未验证。
+
+## 日程/会议闭环结构（第 143 批）
+
+新叶模块 `src/scheduleLoop.ts`（纯结构、零依赖、不读盘）：
+
+- **冲突检测** `detectConflicts`：真重叠报重叠分钟数；不重叠但
+  间隔小于 buffer 报赶场（不冒充冲突）；结束时间为估算
+  （`end: null` 按默认 60 分钟）时明示 `assumedEnd`。
+- **可用时间** `findFreeSlots`：窗口内合并忙碌区间（含 buffer
+  膨胀），按步长对齐、只回够时长的空档；工作时段由调用方用
+  窗口表达，不猜作息。`checkProposedSlot` 做拟定时间预检，
+  只报不自动改期。
+- **会议材料清单** `buildMeetingPrep`：议程/参会人/材料/待决策/
+  地点或链接/冲突预检逐项核，缺项进 `missing` 明示，发送邀请
+  前交还机主确认，不编造已备好。
+- **纪要→待办** `extractMinutesActions`：沿用「待办:/决定:」
+  行约定，解析 `@负责人` 与截止（`截止 YYYY-MM-DD`，或
+  明天/后天 + 会议日期锚点）；解析不到留 null 明示。
+- **承诺跟进** `followUpCommitments`：超期/临期/无截止/无负责
+  人分桶，只明示不自动催办；`exportScheduleSummary` 导出
+  Markdown 汇总，空节写「无」。
+
+残余：CLI/工具/网关/briefing 接线、参会人可用性跨人合并、
+自动改期建议、纪要待办自动进任务队列、真接 Google/Outlook
+日历双向同步未做（本地假日程守卫 6 项，不假装已通）。

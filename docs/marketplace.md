@@ -344,6 +344,11 @@ Nyra 客户端用本地目录或 `git clone --depth 1` 拉取 + 本地索引。
 ```
 
 `path` 是相对市场源根目录的相对路径（越出源目录拒绝加载）。
+条目与 `bot.json` 的 `permissions` 声明与插件同词表（第 154 批）：
+`network:none|https|any`、`fs:read-workspace|write-workspace|read-home`、
+`shell:none|exec`、`env:read`、`connector:<名>`；词表外、重复、
+`none` 与同域其它项并存一律在解析期拒绝（队伍包同口径），
+写错的声明不许当没声明蒙混预览。
 登记源：`nyra market source add <本地目录|git 地址>`（git 地址只接受
 https 或 git@，不接受明文 http；登记后绝不自动更新、绝不静默拉取；
 移除源只删登记，克隆目录保留，需手动删除）。
