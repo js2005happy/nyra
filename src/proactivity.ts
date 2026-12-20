@@ -16,7 +16,7 @@
 //   low     —— 只报到期的事（预期回复到了、待办到了），其余不报。
 //   default —— 到期的事 + 设备上线触发（须触发器开着）。
 //   high    —— 再加上建议卡片与习惯小结（“顺便告诉你”的那一类）。
-import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import {
   mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
   rename as renameAsync, rm as rmAsync,
@@ -31,9 +31,10 @@ import {
   dueDreamTodos, dueDreamTodosAsync, listSuggestionCards,
   listSuggestionCardsAsync, type DreamTodo,
 } from "./dreamHabits.ts";
-import { atomicWriteFileSync, scheduleCoalescedFsync, type WriteDurability } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsync, scheduleCoalescedFsyncAsync, type WriteDurability } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 // ---------------------------------------------------------------- 旋钮与静默时段
 
@@ -83,20 +84,19 @@ async function atomicWrite0600Async(path: string, data: string, durability: Writ
     await fh.close();
   }
   try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
-  if (durability === "coalesced") scheduleCoalescedFsync(path);
+  if (durability === "coalesced") void scheduleCoalescedFsyncAsync(path);
 }
 
 /** 读配置：文件不存在回默认值；损坏先备份（同名 .bak-<时间戳>）再回默认值，不拦运行。 */
 export function loadProactivityConfig(home: string): ProactivityConfig {
   const path = configPath(home);
   if (!existsSync(path)) return { ...DEFAULT_PROACTIVITY_CONFIG };
+  const fp = fileFingerprintSync(path);
   try {
     return decodeProactivityConfig(JSON.parse(readFileSync(path, "utf-8")) as Partial<ProactivityConfig>);
   } catch {
-    try {
-      const bak = `${path}.bak-${Date.now()}`;
-      renameSync(path, bak);
-    } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, `${path}.bak-${Date.now()}`, fp); }
+    catch { /* ignore */ }
     return { ...DEFAULT_PROACTIVITY_CONFIG };
   }
 }
@@ -112,13 +112,13 @@ function decodeProactivityConfig(raw: Partial<ProactivityConfig>): ProactivityCo
 /** loadProactivityConfig 的 async 等价（第 93 批）：不存在/损坏回默认值、损坏先备份。 */
 export async function loadProactivityConfigAsync(home: string): Promise<ProactivityConfig> {
   const path = configPath(home);
+  const fp = await fileFingerprintAsync(path);
   try {
     return decodeProactivityConfig(JSON.parse(await readFileAsync(path, "utf-8")) as Partial<ProactivityConfig>);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { ...DEFAULT_PROACTIVITY_CONFIG };
-    try {
-      await renameAsync(path, `${path}.bak-${Date.now()}`);
-    } catch { /* ignore */ }
+    try { await renameCorruptIfUnchangedAsync(path, `${path}.bak-${Date.now()}`, fp); }
+    catch { /* ignore */ }
     return { ...DEFAULT_PROACTIVITY_CONFIG };
   }
 }
@@ -216,7 +216,8 @@ async function writeExpectedRepliesAsync(home: string, items: ExpectedReply[]): 
   await atomicWrite0600Async(expectedRepliesPath(home), JSON.stringify(items, null, 2) + "\n", "coalesced");
 }
 
-export function addExpectedReply(home: string, input: {
+/** 预期回复拼装核（第 97 批抽出，sync/async 共用）：空值拒绝文案逐字一致。 */
+function buildExpectedReply(input: {
   who: string;
   what: string;
   dueAt: number;
@@ -227,7 +228,7 @@ export function addExpectedReply(home: string, input: {
   if (!who) throw new Error("等谁不能为空");
   if (!what) throw new Error("等什么不能为空");
   const now = new Date().toISOString();
-  const item: ExpectedReply = {
+  return {
     id: randomUUID(),
     who,
     what,
@@ -237,6 +238,15 @@ export function addExpectedReply(home: string, input: {
     createdAt: now,
     askedAt: null,
   };
+}
+
+export function addExpectedReply(home: string, input: {
+  who: string;
+  what: string;
+  dueAt: number;
+  conversationId?: string | null;
+}): ExpectedReply {
+  const item = buildExpectedReply(input);
   const items = listExpectedReplies(home);
   items.push(item);
   writeExpectedReplies(home, items);
@@ -255,6 +265,36 @@ export function markExpectedArrived(home: string, id: string): ExpectedReply | n
   it.status = "arrived";
   writeExpectedReplies(home, items);
   recordProactivityEvent(home, "proactivity_expect_arrived", { expect_id: it.id.slice(0, 8) });
+  return it;
+}
+
+/** addExpectedReply 的 async 等价（第 97 批）：拼装核/账本/事件口径逐字一致，IO 走 Async 面；同步版保留兼容。 */
+export async function addExpectedReplyAsync(home: string, input: {
+  who: string;
+  what: string;
+  dueAt: number;
+  conversationId?: string | null;
+}): Promise<ExpectedReply> {
+  const item = buildExpectedReply(input);
+  const items = await listExpectedRepliesAsync(home);
+  items.push(item);
+  await writeExpectedRepliesAsync(home, items);
+  await recordProactivityEventAsync(home, "proactivity_expect_added", {
+    expect_id: item.id.slice(0, 8),
+    who: item.who,
+    due_at: item.dueAt,
+  });
+  return item;
+}
+
+/** markExpectedArrived 的 async 等价（第 97 批）：id 前缀匹配/已到回 null/事件口径逐字一致；同步版保留兼容。 */
+export async function markExpectedArrivedAsync(home: string, id: string): Promise<ExpectedReply | null> {
+  const items = await listExpectedRepliesAsync(home);
+  const it = items.find((x) => x.id === id || x.id.startsWith(id));
+  if (!it || it.status === "arrived") return null;
+  it.status = "arrived";
+  await writeExpectedRepliesAsync(home, items);
+  await recordProactivityEventAsync(home, "proactivity_expect_arrived", { expect_id: it.id.slice(0, 8) });
   return it;
 }
 
@@ -362,23 +402,39 @@ function appendJsonl0600(path: string, value: unknown): void {
 async function appendJsonl0600Async(path: string, value: unknown): Promise<void> {
   try {
     await appendLedgerLineAsync(path, JSON.stringify(value));
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch (err) {
     warnAuditWriteFailure(PROACTIVITY_CHECKS_FILE, err);
   }
 }
 
+/** 审计行组装核（第 96 批抽出，sync/async 共用）：字段截断口径一致。 */
+function proactivityEventLines(type: string, fields: Record<string, unknown>): string[] {
+  const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
+  }
+  return lines;
+}
+
 /** 审计写盘（与 dream 的 recordDreamEvent 同款：写 evidence，不拦操作）。 */
 export function recordProactivityEvent(home: string, type: string, fields: Record<string, unknown>): void {
   try {
-    const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
-    for (const [k, v] of Object.entries(fields)) {
-      if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
-    }
     new EvidenceStore(join(resolveNyraHome(home), "evidence"), "proactivity").save(
       "proactivity",
       `proactivity://${new Date().toISOString().slice(0, 10)}`,
-      lines.join("\n"),
+      proactivityEventLines(type, fields).join("\n"),
+    );
+  } catch { /* 审计写盘失败不拦操作 */ }
+}
+
+/** recordProactivityEvent 的 async 等价（第 96 批）：证据走 createAsync+saveAsync，失败不拦口径一致。 */
+export async function recordProactivityEventAsync(home: string, type: string, fields: Record<string, unknown>): Promise<void> {
+  try {
+    await (await EvidenceStore.createAsync(join(resolveNyraHome(home), "evidence"), "proactivity")).saveAsync(
+      "proactivity",
+      `proactivity://${new Date().toISOString().slice(0, 10)}`,
+      proactivityEventLines(type, fields).join("\n"),
     );
   } catch { /* 审计写盘失败不拦操作 */ }
 }
@@ -498,7 +554,7 @@ async function appendCheckRecordAsync(home: string, result: ProactivityCheckResu
 /**
  * runProactivityCheck 的 async 等价（第 94 批）：配置、预期回复、待办、
  * 建议卡片、检查账本全走 async 面；档位/静默/提醒句文案与同步版逐字
- * 一致。审计证据写盘（EvidenceStore）仍同步，见残余登记。同步版保留。
+ * 一致。审计证据写盘第 96 批已切 recordProactivityEventAsync。同步版保留。
  */
 export async function runProactivityCheckAsync(home: string, opts?: { now?: number; nowDate?: Date }): Promise<ProactivityCheckResult> {
   const now = opts?.now ?? Date.now();
@@ -526,7 +582,7 @@ export async function runProactivityCheckAsync(home: string, opts?: { now?: numb
       it.status = "asked";
       it.askedAt = new Date(now).toISOString();
       changed = true;
-      recordProactivityEvent(home, "proactivity_expect_asked", { expect_id: it.id.slice(0, 8), who: it.who });
+      await recordProactivityEventAsync(home, "proactivity_expect_asked", { expect_id: it.id.slice(0, 8), who: it.who });
     }
   }
   if (changed) await writeExpectedRepliesAsync(home, items);
@@ -543,7 +599,7 @@ export async function runProactivityCheckAsync(home: string, opts?: { now?: numb
     quietLine: nudges.length === 0 && suggestions.length === 0 ? "[quiet] 没什么要提醒的" : null,
   };
   await appendCheckRecordAsync(home, result);
-  recordProactivityEvent(home, "proactivity_check", {
+  await recordProactivityEventAsync(home, "proactivity_check", {
     level: cfg.level,
     quiet: result.quiet,
     due: dueExpects.length + dueTodos.length,
@@ -705,7 +761,7 @@ export async function checkDeviceOnlineTriggersAsync(home: string, opts?: { now?
     for (const item of result.dispatched) {
       if (!item.runId) continue;
       out.push({ deviceId: d.id, triggerId: item.triggerId, runId: item.runId });
-      recordProactivityEvent(home, "device_online_triggered", {
+      await recordProactivityEventAsync(home, "device_online_triggered", {
         device_id: d.id.slice(0, 8),
         trigger_id: item.triggerId.slice(0, 8),
         run_id: item.runId.slice(0, 8),

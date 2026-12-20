@@ -18,7 +18,8 @@
 //   TOFU 钉住的钥匙变了（mismatch）同样拒绝，并报出原因。
 // - 种子地址是机主给的（CLI 参数或配置文件）：本批不做局域网 mDNS
 //   扫描、不做公开爬取——发现范围由机主点名，不静默扫网。
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
@@ -59,8 +60,8 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+function backupCorrupt(path: string, fp: string): void {
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 export function loadPeerDiscovery(home: string): PeerDiscoveryStore {
@@ -68,15 +69,16 @@ export function loadPeerDiscovery(home: string): PeerDiscoveryStore {
   if (!existsSync(path)) return { version: 1, peers: [] };
   if (lstatSync(path).isSymbolicLink()) throw new PeerDiscoveryError("发现账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new PeerDiscoveryError("发现账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as PeerDiscoveryStore).version !== 1 ||
     !Array.isArray((raw as PeerDiscoveryStore).peers)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new PeerDiscoveryError("发现账本格式无效，已备份");
   }
   return raw as PeerDiscoveryStore;

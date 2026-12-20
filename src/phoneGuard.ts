@@ -11,9 +11,10 @@ import {
   renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine, ledgerSegmentPaths, readLedgerAllLines } from "./resourceLimits.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const PHONE_GUARD_CONFIG_NAME = "phone-guard.json";
 export const PHONE_ACTIVITY_NAME = "phone-activity.jsonl";
@@ -91,9 +92,9 @@ function ensureHome(home: string): void {
   mkdirSync(home, { recursive: true });
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
-    renameSync(path, `${path}.bak-${Date.now()}`);
+    renameCorruptIfUnchangedSync(path, `${path}.bak-${Date.now()}`, fp);
   } catch {
     // 备份失败也不拦运行。
   }
@@ -115,10 +116,11 @@ function writeJsonAtomic(home: string, name: string, data: unknown): void {
 function readJsonFile<T>(home: string, name: string, fallback: T): T {
   const path = join(home, name);
   if (!existsSync(path)) return fallback;
+  const fp = fileFingerprintSync(path);
   try {
     return JSON.parse(readFileSync(path, "utf-8")) as T;
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     return fallback;
   }
 }
@@ -225,7 +227,7 @@ export function recordPhoneActivity(home: string | null, entry: PhoneActivityEnt
     ensureHome(home);
     const path = join(home, PHONE_ACTIVITY_NAME);
     appendLedgerLine(path, JSON.stringify(entry)); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch (err) {
     // 账本写失败不破坏本次操作，但丢账要可见（第 44 批）。
     warnAuditWriteFailure(PHONE_ACTIVITY_NAME, err);

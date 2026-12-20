@@ -31,9 +31,9 @@
 import { randomBytes, createHash} from "node:crypto";
 import { createInterface } from "node:readline";
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync} from "node:fs";
-import { readFile as readFileAsync, rename as renameAsync } from "node:fs/promises";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { join} from "node:path";
-import { loadConfig, saveConfig, VERSION} from "./config.ts";
+import { loadConfig, saveConfigAsync, VERSION} from "./config.ts";
 import { MCP_SERVER_TOOLS} from "./mcp.ts";
 import { resolveNyraHome} from "./memory.ts";
 import { appendPeerAudit, handoffPeer, peerConfig, PEER_NAME_RE, HANDOFF_DEFAULT_FIELDS, type HandoffField, type PeerCallDeps, type PeerEntry} from "./peer.ts";
@@ -47,6 +47,7 @@ import { fetchPublic } from "./net.ts";
 // friendGrants 反过来引本文件的 findFriend/loadFriendBook：循环引用
 // 只在运行时调用（模块顶层不互调），与 CLI 段动态 import 同一对函数。
 import { listFriendGrants, revokeFriendGrant } from "./friendGrants.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const PEER_CARD_PATH = "/.well-known/agent-card.json";
 export const FRIENDS_FILE = "friends.json";
@@ -544,13 +545,14 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
 
 function readJsonFile<T>(home: string, filename: string): T | null {
   const path = join(resolveNyraHome(home), filename);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new PeerCardError(`${filename} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   return parsed as T;
@@ -575,6 +577,7 @@ export function loadFriendBook(home: string): FriendBook {
  */
 export async function loadFriendBookAsync(home: string): Promise<FriendBook> {
   const path = join(resolveNyraHome(home), FRIENDS_FILE);
+  const fp = await fileFingerprintAsync(path);
   let text: string;
   try {
     text = await readFileAsync(path, "utf-8");
@@ -587,7 +590,7 @@ export async function loadFriendBookAsync(home: string): Promise<FriendBook> {
     parsed = JSON.parse(text);
   } catch (err) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
     throw new PeerCardError(`${FRIENDS_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   return decodeFriendBook(parsed as FriendBook);
@@ -1070,11 +1073,11 @@ export async function handlePeerFriends(argv: string[], home: string, input?: Pe
     });
     return answer;
   };
-  // saveConfig 是顶层浅合并：peer_card 整个节会被替换，所以每次写
+  // saveConfigAsync 是顶层浅合并：peer_card 整个节会被替换，所以每次写
   // 都把现有字段全带上——只改 publish/signing 时也不能丢
   // visible_circles（第 2 批的 publish 切换曾悄悄丢掉它，已修）。
-  const writePeerCardSection = (next: { publish: boolean; publicUrl: string | null; visibleCircles: string[] | null; signing: boolean }): void => {
-    saveConfig(home, {
+  const writePeerCardSection = async (next: { publish: boolean; publicUrl: string | null; visibleCircles: string[] | null; signing: boolean }): Promise<void> => {
+    await saveConfigAsync(home, {
       peer_card: {
         publish: next.publish,
         ...(next.publicUrl ? { public_url: next.publicUrl } : {}),
@@ -1092,7 +1095,7 @@ export async function handlePeerFriends(argv: string[], home: string, input?: Pe
           return 2;
         }
         const cfg = peerCardConfig(config);
-        writePeerCardSection({ publish: on === "on", publicUrl: cfg.publicUrl, visibleCircles: cfg.visibleCircles, signing: cfg.signing });
+        await writePeerCardSection({ publish: on === "on", publicUrl: cfg.publicUrl, visibleCircles: cfg.visibleCircles, signing: cfg.signing });
         process.stdout.write(`名片发布已${on === "on" ? "开启" : "关闭"}${on === "on" ? "（网关 GET /.well-known/agent-card.json 回名片 JSON）" : "（网关 well-known 路径当不存在，不泄露端点）"}\n`);
         return 0;
       }
@@ -1121,7 +1124,7 @@ export async function handlePeerFriends(argv: string[], home: string, input?: Pe
           return 1;
         }
         const cfg = peerCardConfig(config);
-        writePeerCardSection({ publish: cfg.publish, publicUrl: cfg.publicUrl, visibleCircles: cfg.visibleCircles, signing: on === "on" });
+        await writePeerCardSection({ publish: cfg.publish, publicUrl: cfg.publicUrl, visibleCircles: cfg.visibleCircles, signing: on === "on" });
         process.stdout.write(`名片 JWS 签名已${on === "on" ? "开启（发出的名片带 signature 与 public_key）" : "关闭（发素名片）"}\n`);
         return 0;
       }

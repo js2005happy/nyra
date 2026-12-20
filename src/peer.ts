@@ -28,11 +28,11 @@ import { mkdir as mkdirAsync } from "node:fs/promises";
 import { join} from "node:path";
 import { createInterface} from "node:readline";
 import { appendBeadAsync, beadHash, type BeadEntry, type BeadStatus} from "./beads.ts";
-import { loadConfig, saveConfig} from "./config.ts";
+import { loadConfig, saveConfigAsync} from "./config.ts";
 import { MCPHttpClient, MCPServerConfig, type MCPTransportLike} from "./mcp.ts";
 import { resolveNyraHome} from "./memory.ts";
 import { buildReviewerRunner, reviewToolCall, reviewerEnabled, type ReviewerLike, type ReviewVerdict} from "./reviewer.ts";
-import { redact, RunStore} from "./runs.ts";
+import { redact, RunStore, type RunState} from "./runs.ts";
 import { wrapUntrusted} from "./untrusted.ts";
 import { getCredential, Vault, vaultPath} from "./vault.ts";
 import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
@@ -226,20 +226,20 @@ export function scrubForHandoff(text: string, home: string, workdir: string): st
   return out;
 }
 
-/** 从一次运行的 state + events 拼交接包。只读 state.json 与 events.jsonl，
-* 不读会话文件（完整对话历史不共享）。fields 之外的字段不写进包里。 */
-export function buildHandoffPackage(home: string, runId: string, fields: readonly HandoffField[] = HANDOFF_DEFAULT_FIELDS): HandoffPackage {
+function validateHandoffFields(fields: readonly HandoffField[]): void {
   for (const f of fields) {
     if (!HANDOFF_FIELDS.includes(f)) throw new PeerError(`交接包字段无效：${f}（可选：${HANDOFF_FIELDS.join("、")}）`);
   }
-  const store = new RunStore(join(resolveNyraHome(home), "runs"));
-  let state;
-  try {
-    state = store.load(runId);
-  } catch {
-    throw new PeerError(`找不到运行 ${runId}`);
-  }
-  const events = store.readEvents(runId);
+}
+
+/** 交接包拼装核（第 100 批抽出，sync/async 共用）。 */
+function assembleHandoffPackage(
+  home: string,
+  runId: string,
+  fields: readonly HandoffField[],
+  state: RunState,
+  events: Record<string, unknown>[],
+): HandoffPackage {
   const workdir = typeof state.workdir === "string"? state.workdir: "";
   const scrub = (t: string) => scrubForHandoff(t, home, workdir);
   const pkg: HandoffPackage = {
@@ -292,6 +292,38 @@ export function buildHandoffPackage(home: string, runId: string, fields: readonl
     pkg.evidence.push(`事件共 ${events.length} 条（只共享类型摘要，不共享事件内容）`);
   }
   return pkg;
+}
+
+/** 从一次运行的 state + events 拼交接包。只读 state.json 与 events.jsonl，
+* 不读会话文件（完整对话历史不共享）。fields 之外的字段不写进包里。
+* @deprecated 第 100 批登记：async 路径改用 buildHandoffPackageAsync；
+* 同步版保留兼容（session shareInSession 同步契约仍在用）。 */
+export function buildHandoffPackage(home: string, runId: string, fields: readonly HandoffField[] = HANDOFF_DEFAULT_FIELDS): HandoffPackage {
+  validateHandoffFields(fields);
+  const store = new RunStore(join(resolveNyraHome(home), "runs"));
+  let state;
+  try {
+    state = store.load(runId);
+  } catch {
+    throw new PeerError(`找不到运行 ${runId}`);
+  }
+  const events = store.readEvents(runId);
+  return assembleHandoffPackage(home, runId, fields, state, events);
+}
+
+/** buildHandoffPackage 的 async 等价（第 100 批）：状态/事件走
+ * loadAsync/readEventsAsync，拼装核共用。 */
+export async function buildHandoffPackageAsync(home: string, runId: string, fields: readonly HandoffField[] = HANDOFF_DEFAULT_FIELDS): Promise<HandoffPackage> {
+  validateHandoffFields(fields);
+  const store = new RunStore(join(resolveNyraHome(home), "runs"));
+  let state;
+  try {
+    state = await store.loadAsync(runId);
+  } catch {
+    throw new PeerError(`找不到运行 ${runId}`);
+  }
+  const events = await store.readEventsAsync(runId);
+  return assembleHandoffPackage(home, runId, fields, state, events);
 }
 
 /** 交接包渲染成发给对端的任务文本（dispatch_task 的 task 参数）。 */
@@ -457,7 +489,7 @@ export async function handoffPeer(opts: {
     throw new PeerError("对端协作未开启：先运行 nyra peer enable（默认关闭，显式 opt-in）");
   }
   const workdir = opts.workdir?? process.cwd();
-  const pkg = buildHandoffPackage(home, opts.runId, opts.share?? HANDOFF_DEFAULT_FIELDS);
+  const pkg = await buildHandoffPackageAsync(home, opts.runId, opts.share?? HANDOFF_DEFAULT_FIELDS);
   const taskText = renderHandoffPackage(pkg);
   const packageHash = beadHash(taskText);
   const { store, runId} = createPeerEvidenceRun(home, `peer handoff：${peer.name} <- ${opts.runId}`, workdir);
@@ -555,7 +587,7 @@ export async function handlePeer(argv: string[], home: string, input?: PeerCliIn
   }
   if (cmd === "enable" || cmd === "disable") {
     const cfg = peerConfig(config);
-    saveConfig(home, { peers: {...cfg, enabled: cmd === "enable"}});
+    await saveConfigAsync(home, { peers: {...cfg, enabled: cmd === "enable"}});
     process.stdout.write(`对端协作已${cmd === "enable"? "开启": "关闭"}${cmd === "enable"? "（对外发送还要先开独立审查层：nyra reviewer enable）": ""}\n`);
     return 0;
   }

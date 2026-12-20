@@ -48,7 +48,7 @@ import {
   isSkillStale,
   noteSkillStall,
   noteSkillSuccess,
-  savePhoneSkill,
+  savePhoneSkillAsync,
   type PhoneSkill,
   type SkillStep,
 } from "./phoneSkills.ts";
@@ -165,7 +165,7 @@ function isAskingUser(reason: string): boolean {
 
 /**
  * 跑一条已存技能。skill 是调用方读出的技能对象；卡住计数、老办法、
- * 成功清零都经 savePhoneSkill 写回磁盘（锁定的技能写不回时如实记
+ * 成功清零都经 savePhoneSkillAsync 写回磁盘（锁定的技能写不回时如实记
  * note，不假装已保存）。
  */
 export async function runPhoneSkill(
@@ -195,9 +195,9 @@ export async function runPhoneSkill(
   const emit = (type: string, fields: Record<string, unknown>): void => {
     try { store.appendEvent(runId, type, fields); } catch { /* 事件写失败不破坏任务本身 */ }
   };
-  const persist = (next: PhoneSkill): void => {
+  const persist = async (next: PhoneSkill): Promise<void> => {
     skill = next;
-    if (!savePhoneSkill(home, skill)) {
+    if (!(await savePhoneSkillAsync(home, skill))) {
       notes.push("技能写回磁盘失败（可能被锁定或已达上限），本次计数/办法没存下");
     }
   };
@@ -228,9 +228,9 @@ export async function runPhoneSkill(
    * 卡住一次：计数 +1 写回；刚变 stale 就发 phone_skill_stale 并返回
    * "stale"（调用方立即停下）；否则返回 "stall"（走决策器）。
    */
-  const noteStall = (): "stall" | "stale" => {
+  const noteStall = async (): Promise<"stall" | "stale"> => {
     const wasStale = isSkillStale(skill);
-    persist(noteSkillStall(skill));
+    await persist(noteSkillStall(skill));
     if (!wasStale && isSkillStale(skill)) {
       emit("phone_skill_stale", { skill_id: skill.id, stalls: skill.stalls });
       return "stale";
@@ -344,7 +344,7 @@ export async function runPhoneSkill(
         stepsRun += 1; // 同一进程内重试：这步已成，不重跑
         continue;
       }
-      if (noteStall() === "stale") {
+      if ((await noteStall()) === "stale") {
         return stopped(`技能“${skill.name}”连续卡住 ${skill.stalls} 次已过期，停下不执行剩余步骤；重新存过才能再用`, i);
       }
 
@@ -393,7 +393,7 @@ export async function runPhoneSkill(
         if (isAskingUser(remedy.reason)) {
           return stopped(`第 ${i + 1} 步的补救动作停下问用户：${remedy.reason}`, i);
         }
-        if (noteStall() === "stale") {
+        if ((await noteStall()) === "stale") {
           return stopped(`技能“${skill.name}”连续卡住 ${skill.stalls} 次已过期，停下不执行剩余步骤；重新存过才能再用`, i);
         }
         return stopped(`第 ${i + 1} 步卡住，决策器选的补救动作也没过去（${remedy.reason}），停下来问用户`, i);
@@ -403,14 +403,14 @@ export async function runPhoneSkill(
         const before = skill.fixes.length;
         const withFix = addSkillFix(skill, pattern, chosen.label);
         if (withFix.fixes.length > before) {
-          persist(withFix);
+          await persist(withFix);
           emit("decider_fix_saved", { skill_id: skill.id, option_id: decision.optionId });
         }
       }
       stepsRun += 1; // 补救步代替卡住的这一步，继续下一步
     }
 
-    persist(noteSkillSuccess(skill));
+    await persist(noteSkillSuccess(skill));
     return finish({
       kind: "done",
       summary: `技能“${skill.name}”跑完 ${stepsRun} 步${remedySteps > 0 ? `（含 ${remedySteps} 步决策补救）` : ""}`,

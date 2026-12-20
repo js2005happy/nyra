@@ -1,35 +1,34 @@
-// src/plugins.ts — 最小插件市场（第 4 阶段，方案 2.3/4.4 + 2.6 第 6 条）。
-//
-// 插件 = 技能包：一个目录，含 plugin.json 清单 + skills/*.md。
-// 信任模型（“装一个、信一个”，不追求数量）：
-//  - 只装用户显式指定的来源（本地目录或 git URL）；绝不自动更新、绝不静默拉取。
-//  - 装前验清单（名字、版本、技能列表与文件一致）；每个文件记 sha256 进锁定文件。
-//  - 用户改过的技能文件不被重写（curator lock）：升级时只覆盖与锁定文件
-//    哈希一致的文件，改过的文件原样保留并报告。
-//  - 卸载只删哈希一致的文件；用户改过的文件留着并报告，全流程可逆、无残留
-//    （除用户自己改过的文件外）。
-// 技能生命周期：active → stale → archived；遥测写旁挂文件
-// plugins/telemetry.jsonl，绝不写进 SKILL.md frontmatter；pinned 与状态正交；
-// 内置技能硬保护，插件不得同名顶替。
-import { createHash } from "node:crypto";
+//信任模型（“装一个、信一个”，不追求数量）：   哈希一致的文件，改过的文件原样保留并报告。   （除用户自己改过的文件外）。技能生命周期：active → stale → archived；遥测写旁挂文件plugi
+import { createHash, randomBytes } from "node:crypto";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import { spawn } from "node:child_process";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
-  statSync, writeFileSync, copyFileSync,
+  statSync, writeFileSync,
 } from "node:fs";
+import {
+  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  readFile as readFileAsync, readdir as readdirAsync, realpath as realpathAsync,
+  rename as renameAsync, rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { join, resolve, dirname, basename, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { parseSkillFile } from "./skills.ts";
+import { parseSkillFile, parseSkillFileAsync } from "./skills.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import {
   killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions,
 } from "./procTree.ts";
-import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
-import { isMetadataHostOrIp } from "./net.ts";
-import { appendLedgerLine, readLedgerAllLines } from "./resourceLimits.ts";
 import {
-  decideCommitPin, decidePinnedFetch, normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin,
-  shortPin, treeHashOfFiles, type CommitPin, type SignaturePin,
+  assertNotSymlinkAsync, isWithinCanonical, isWithinCanonicalAsync,
+} from "./pathGuard.ts";
+import { isMetadataHostOrIp } from "./net.ts";
+import {
+  appendLedgerLine, appendLedgerLineAsync, readLedgerAllLines, readLedgerAllLinesAsync,
+} from "./resourceLimits.ts";
+import {
+  addedPermissions, decideCommitPin, decidePinnedFetch, installChainHash, normalizeCommitSha,
+  normalizeSha256Hex, sanitizeSignaturePin, shortPin, treeHashOfFiles, validatePluginPermissions,
+  type CommitPin, type SignaturePin,
 } from "./pluginPin.ts";
 
 export type { CommitPin, SignaturePin } from "./pluginPin.ts";
@@ -62,13 +61,25 @@ export interface PluginManifest {
   license?: string | undefined;
   homepage?: string | undefined;
   skills: string[];
-  /**
-   * 声明的工具白名单（Nyra 工具名，如 grep_search）；运行时调用仍走审批，
-   * 白名单是给用户看的权限声明，不是执行时的豁免。创造模式生成的插件必须声明。
-   */
+  /** 声明的工具白名单（Nyra 工具名，如 grep_search）；运行时调用仍走审批， */
   tools?: string[] | undefined;
   /** 声明的权限清单，如 network:none、fs:read-workspace、fs:write-workspace。 */
   permissions?: string[] | undefined;
+  /** 第 138 批：manifest 自带签名（ed25519 对树哈希）；只记录不自动信任。 */
+  signature?: SignaturePin | undefined;
+}
+
+/** 第 138 批：审核状态（安装落 unreviewed，人工 setPluginReview 改）。 */
+export type PluginReviewStatus = "unreviewed" | "reviewed" | "rejected";
+
+/** 第 138 批：上一版快照元数据（文件本体在 .rollback/<name>/）。 */
+export interface PluginPreviousSnapshot {
+  version: string;
+  tree_hash?: string;
+  chain_hash?: string;
+  commit?: string | null;
+  permissions?: string[];
+  files: Record<string, string>;
 }
 
 export type PluginStatus = "active" | "disabled" | "stale" | "archived";
@@ -83,10 +94,7 @@ export interface PluginRecord {
   pin?: CommitPin | null;
   /** 第 72 批：安装时文件哈希清单的树哈希（pluginTreeHash 口径）。 */
   tree_hash?: string;
-  /**
-   * 第 72 批：签名预留字段，只记形状不验不信（信任根须机主拍板，
-   * 见 pluginPin.ts）；不得据它放宽 pin/哈希校验。
-   */
+  /** 第 72 批：签名预留字段，只记形状不验不信（信任根须机主拍板， */
   signature?: SignaturePin;
   installed_at: string;
   status: PluginStatus;
@@ -95,17 +103,19 @@ export interface PluginRecord {
   files: Record<string, string>;
   /** 升级时因用户改过而保留未覆盖的文件（verify 时不算篡改）。 */
   held_modified?: string[];
+  /** 第 138 批：安装时声明的权限/工具（扩权门与审核面口径）。 */
+  permissions?: string[];
+  tools?: string[];
+  review_status?: PluginReviewStatus;
+  /** 第 138 批：安装哈希链头（installChainHash）。 */
+  chain_hash?: string;
+  previous?: PluginPreviousSnapshot;
 }
 
 export interface PluginLock {
   version: 1;
   plugins: Record<string, PluginRecord>;
-  /**
-   * H6：卸载墓碑——删掉的插件只留这一条（名字 + 卸载时间 + 删了哪些文件），
-   * 锁定文件里不再有它的记录。重装/升级/缓存回写都不许悄悄复活它：
-   * installPluginAsync 撞见墓碑时除非显式 --force 否则拒绝；setPluginStatus
-   * 撞见墓碑时直接报错。显式重装是用户自己的决定，清掉墓碑继续装。
-   */
+  /**  */
   tombstones?: Record<string, { uninstalled_at: string; files_removed: string[] }>;
 }
 
@@ -137,40 +147,22 @@ export function pluginDir(home: string, name: string): string {
   return join(pluginsDir(home), name);
 }
 
-/**
- * 读锁定文件。不存在回空锁；损坏（含形状不对、读错误）先复制备份再
- * 抛 PluginError（第 43 批：第 42 批口径，损坏不当空账回写）——旧口径
- * 回空锁后，下一次安装/卸载/改状态的 saveLock 会整表覆盖，全部插件
- * 记录与卸载墓碑一起丢。备份用固定名 .corrupt 覆盖复制（pluginSkillDirs
- * 每次建 agent 都读，带时间戳会刷出一堆备份）；原文件始终不动。
- */
-export function loadLock(home: string): PluginLock {
-  const path = lockPath(home);
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf-8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, plugins: {} };
-    throw err;
-  }
-  try {
+/**  */
+/** 锁定文件解析/清洗核（第 98 批抽出，sync/async 共用）：形状校验、 */
+function parsePluginLock(raw: string): PluginLock {
     const data = JSON.parse(raw) as PluginLock;
     if (data && data.version === 1 && data.plugins && typeof data.plugins === "object" && !Array.isArray(data.plugins)) {
-      // 旧锁定文件里的文件键名可能是 Windows 反斜杠：读入时统一成正斜杠，
-      // 否则升级/校验/卸载的键名比对会在跨平台后失效。
+      //旧锁定文件里的文件键名可能是 Windows 反斜杠：读入时统一成正斜杠，否则升级/校验/卸载的键名比对会在跨平台后失效。
       for (const rec of Object.values(data.plugins)) {
         const norm: Record<string, string> = {};
         for (const [k, v] of Object.entries(rec.files ?? {})) {
           const rel = k.split(/[\\/]/).join("/");
-          // 第 48 批：锁定文件键名白名单——篡改成 ../../x 时升级/卸载
-          // 的 join+rm/copy 会越出插件目录。不合规键丢弃。
+          //第 48 批：锁定文件键名白名单——篡改成 ../../x 时升级/卸载的 join+rm/copy 会越出插件目录。不合规键丢弃。
           if (rel === "plugin.json" || /^skills\/[A-Za-z0-9][A-Za-z0-9_.-]*\.md$/.test(rel)
             || /^panel\/[A-Za-z0-9][A-Za-z0-9_.-]*\.html$/.test(rel)) norm[rel] = v;
         }
         rec.files = norm;
-        // 第 72 批：pin 相关字段读入时清洗——账本被改成畸形 commit/
-        // 树哈希时不让它冒充 pin（清洗不掉就当没有 pin，安装时按
-        // 无 pin 重新记录；签名预留字段 status 强制回 reserved）。
+        //第 72 批：pin 相关字段读入时清洗——账本被改成畸形 commit/树哈希时不让它冒充 pin（清洗不掉就当没有 pin，安装时按无 pin 重新记录；签名预留字段 status 强制回 res
         const commit = normalizeCommitSha(rec.commit ?? null);
         rec.commit = commit;
         const pinRaw = rec.pin && typeof rec.pin === "object" ? rec.pin : null;
@@ -191,8 +183,35 @@ export function loadLock(home: string): PluginLock {
         const sig = sanitizeSignaturePin(rec.signature);
         if (sig) rec.signature = sig;
         else delete rec.signature;
+        //第 138 批：权限/审核/链/上一版快照读入清洗，畸形不冒充。
+        const permVerdict = validatePluginPermissions(Array.isArray(rec.permissions) ? rec.permissions : undefined);
+        if (Array.isArray(rec.permissions) && permVerdict.ok) rec.permissions = permVerdict.normalized;
+        else delete rec.permissions;
+        if (!Array.isArray(rec.tools) || rec.tools.some((t) => typeof t !== "string")) delete rec.tools;
+        if (rec.review_status !== "reviewed" && rec.review_status !== "rejected") rec.review_status = "unreviewed";
+        const chain = normalizeSha256Hex(rec.chain_hash ?? null);
+        if (chain) rec.chain_hash = chain; else delete rec.chain_hash;
+        const prev = rec.previous;
+        if (!prev || typeof prev !== "object" || typeof prev.version !== "string" || !prev.files || typeof prev.files !== "object") {
+          delete rec.previous;
+        } else {
+          const pf: Record<string, string> = {};
+          for (const [k, v] of Object.entries(prev.files)) {
+            const rel = k.split(/[\\/]/).join("/");
+            if ((rel === "plugin.json" || /^skills\/[A-Za-z0-9][A-Za-z0-9_.-]*\.md$/.test(rel)
+              || /^panel\/[A-Za-z0-9][A-Za-z0-9_.-]*\.html$/.test(rel)) && typeof v === "string") pf[rel] = v;
+          }
+          prev.files = pf;
+          const pt = normalizeSha256Hex(prev.tree_hash ?? null);
+          if (pt) prev.tree_hash = pt; else delete prev.tree_hash;
+          const pc = normalizeSha256Hex(prev.chain_hash ?? null);
+          if (pc) prev.chain_hash = pc; else delete prev.chain_hash;
+          prev.commit = normalizeCommitSha(prev.commit ?? null);
+          const pp = validatePluginPermissions(Array.isArray(prev.permissions) ? prev.permissions : undefined);
+          if (Array.isArray(prev.permissions) && pp.ok) prev.permissions = pp.normalized; else delete prev.permissions;
+        }
       }
-      // H6：墓碑只认形状对的条目（坏行丢掉，不让它拖垮整个锁定文件）。
+      //H6：墓碑只认形状对的条目（坏行丢掉，不让它拖垮整个锁定文件）。
       if (data.tombstones && typeof data.tombstones === "object" && !Array.isArray(data.tombstones)) {
         const tombs: Record<string, { uninstalled_at: string; files_removed: string[] }> = {};
         for (const [name, t] of Object.entries(data.tombstones)) {
@@ -209,27 +228,75 @@ export function loadLock(home: string): PluginLock {
       return data;
     }
     throw new Error("plugin lock shape invalid");
+}
+
+/** 锁定文件损坏报错核（sync/async 共用文案）。 */
+function corruptLockError(path: string): PluginError {
+  return new PluginError(`插件锁定文件 installed.json 已损坏（已备份到 ${path}.corrupt，原文件保留），请检查后恢复或删除重建`);
+}
+
+/** @deprecated 第 98 批登记：async 路径改用 loadLockAsync；同步版保留兼容。 */
+export function loadLock(home: string): PluginLock {
+  const path = lockPath(home);
+  let raw: string;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
+  try {
+    raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, plugins: {} };
+    throw err;
+  }
+  try {
+    return parsePluginLock(raw);
   } catch {
-    const backup = `${path}.corrupt`;
-    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
-    throw new PluginError(`插件锁定文件 installed.json 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
+    try { copyCorruptIfUnchangedSync(path, `${path}.corrupt`, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw corruptLockError(path);
   }
 }
 
+/** loadLock 的 async 等价（第 98 批，Agent 构造器插件技能预加载用）： */
+export async function loadLockAsync(home: string): Promise<PluginLock> {
+  const path = lockPath(home);
+  let raw: string;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
+  try {
+    raw = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, plugins: {} };
+    throw err;
+  }
+  try {
+    return parsePluginLock(raw);
+  } catch {
+    try { await copyCorruptIfUnchangedAsync(path, `${path}.corrupt`, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw corruptLockError(path);
+  }
+}
+
+/** saveLock 覆盖守卫的形状核（sync/async 共用）：只验 version/plugins */
+function assertSaveableLockShape(raw: string): void {
+  const data = JSON.parse(raw) as PluginLock;
+  if (!data || data.version !== 1 || !data.plugins || typeof data.plugins !== "object" || Array.isArray(data.plugins)) {
+    throw new Error("plugin lock shape invalid");
+  }
+}
+
+/** saveLock 拒绝覆盖损坏原文件的报错核（sync/async 共用文案）。 */
+function corruptSaveLockError(path: string): PluginError {
+  return new PluginError(`插件锁定文件 installed.json 已损坏，拒绝覆盖保存（已备份到 ${path}.corrupt，原文件保留），请检查后恢复或删除重建`);
+}
+
+/** @deprecated 第 100 批登记：async 路径改用 saveLockAsync；同步版保留兼容。 */
 export function saveLock(home: string, lock: PluginLock): void {
-  // 第 43 批：拒绝覆盖损坏原文件（saveConfig 同款守卫）——直写入口
-  // 拿着别处来的锁也不能把损坏的 installed.json 静默抹掉。
+  //第 43 批：拒绝覆盖损坏原文件（saveConfig 同款守卫）——直写入口拿着别处来的锁也不能把损坏的 installed.json 静默抹掉。
   const path = lockPath(home);
   if (existsSync(path)) {
+    const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
     try {
-      const data = JSON.parse(readFileSync(path, "utf-8")) as PluginLock;
-      if (!data || data.version !== 1 || !data.plugins || typeof data.plugins !== "object" || Array.isArray(data.plugins)) {
-        throw new Error("plugin lock shape invalid");
-      }
+      assertSaveableLockShape(readFileSync(path, "utf-8"));
     } catch {
-      const backup = `${path}.corrupt`;
-      try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
-      throw new PluginError(`插件锁定文件 installed.json 已损坏，拒绝覆盖保存（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
+      try { copyCorruptIfUnchangedSync(path, `${path}.corrupt`, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      throw corruptSaveLockError(path);
     }
   }
   const dir = pluginsDir(home);
@@ -239,8 +306,48 @@ export function saveLock(home: string, lock: PluginLock): void {
   renameSync(tmp, lockPath(home));
 }
 
+/**  */
+export async function saveLockAsync(home: string, lock: PluginLock): Promise<void> {
+  const path = lockPath(home);
+  let raw: string | null = null;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
+  try {
+    raw = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      try { await copyCorruptIfUnchangedAsync(path, `${path}.corrupt`, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      throw corruptSaveLockError(path);
+    }
+  }
+  if (raw !== null) {
+    try {
+      assertSaveableLockShape(raw);
+    } catch {
+      try { await copyCorruptIfUnchangedAsync(path, `${path}.corrupt`, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      throw corruptSaveLockError(path);
+    }
+  }
+  const dir = pluginsDir(home);
+  await mkdirAsync(dir, { recursive: true });
+  const tmp = join(dir, `.installed-${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
+  await writeFileAsync(tmp, JSON.stringify(lock, null, 2) + "\n", "utf-8");
+  await renameAsync(tmp, lockPath(home));
+}
+
+/**  */
+/** @deprecated 第 101 批登记：async 路径改用 sha256FileAsync（第 98 批已有）；同步版保留兼容。 */
 export function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/** sha256File 的 async 等价（第 98 批）：哈希口径逐字一致。 */
+export async function sha256FileAsync(path: string): Promise<string> {
+  return createHash("sha256").update(await readFileAsync(path)).digest("hex");
+}
+
+/** existsSync 的 async 等价（第 102 批）：stat 跟随软链、悬空软链为假， */
+async function existsAsync(path: string): Promise<boolean> {
+  try { await statAsync(path); return true; } catch { return false; }
 }
 
 function checkPluginName(name: string): void {
@@ -249,9 +356,10 @@ function checkPluginName(name: string): void {
   }
 }
 
+/** @deprecated 第 102 批登记：async 路径改用 readManifestAsync；同步版保留兼容。 */
 export function readManifest(dir: string): PluginManifest {
   const path = join(dir, "plugin.json");
-  // 第 46 批：plugin.json 本身也不许是符号链接、不过 1MB。
+  //第 46 批：plugin.json 本身也不许是符号链接、不过 1MB。
   try {
     const st = lstatSync(path);
     if (st.isSymbolicLink() || !st.isFile()) throw new PluginError(`plugin.json 不是普通文件（符号链接拒绝）：${path}`);
@@ -266,6 +374,31 @@ export function readManifest(dir: string): PluginManifest {
   } catch {
     throw new PluginError(`缺少可读的 plugin.json：${path}`);
   }
+  return decodeManifest(raw);
+}
+
+/** readManifest 的 async 等价（第 102 批）：软链/大小/缺失/损坏文案与 */
+export async function readManifestAsync(dir: string): Promise<PluginManifest> {
+  const path = join(dir, "plugin.json");
+  try {
+    const st = await lstatAsync(path);
+    if (st.isSymbolicLink() || !st.isFile()) throw new PluginError(`plugin.json 不是普通文件（符号链接拒绝）：${path}`);
+    if (st.size > MAX_PLUGIN_FILE_BYTES) throw new PluginError(`plugin.json 超过单文件上限 ${MAX_PLUGIN_FILE_BYTES} 字节：${path}`);
+  } catch (err) {
+    if (err instanceof PluginError) throw err;
+    throw new PluginError(`缺少可读的 plugin.json：${path}`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8")) as unknown;
+  } catch {
+    throw new PluginError(`缺少可读的 plugin.json：${path}`);
+  }
+  return decodeManifest(raw);
+}
+
+/** plugin.json 解码/校验核（第 102 批抽出，sync/async 共用）。 */
+function decodeManifest(raw: unknown): PluginManifest {
   if (!raw || typeof raw !== "object") throw new PluginError("plugin.json 格式错误：顶层必须是对象");
   const m = raw as Record<string, unknown>;
   const name = m["name"];
@@ -277,7 +410,7 @@ export function readManifest(dir: string): PluginManifest {
   if (!Array.isArray(skills) || !skills.length || skills.some((s) => typeof s !== "string" || !s)) {
     throw new PluginError("plugin.json 的 skills 必须是非空字符串数组");
   }
-  // 第 46 批：技能名拼进 skills/<name>.md 前先验字符集，../ 之类直接拒。
+  //第 46 批：技能名拼进 skills/<name>.md 前先验字符集，../ 之类直接拒。
   for (const s of skills as string[]) {
     if (!SKILL_NAME_RE.test(s) || s.includes("..")) {
       throw new PluginError(`技能名无效：${s}（只允许字母、数字、.、- 和 _，以字母或数字开头）`);
@@ -291,6 +424,10 @@ export function readManifest(dir: string): PluginManifest {
   if (permissions !== undefined && (!Array.isArray(permissions) || permissions.some((p) => typeof p !== "string" || !p))) {
     throw new PluginError("plugin.json 的 permissions 必须是非空字符串数组");
   }
+  //第 138 批：权限词表校验——词表外/矛盾声明直接拒装，不当没声明。
+  const permVerdict = validatePluginPermissions(permissions as string[] | undefined);
+  if (!permVerdict.ok) throw new PluginError(`plugin.json 权限声明无效：${permVerdict.problems.join("；")}`);
+  const signature = sanitizeSignaturePin(m["signature"]);
   return {
     name,
     version,
@@ -300,16 +437,12 @@ export function readManifest(dir: string): PluginManifest {
     homepage: typeof m["homepage"] === "string" ? m["homepage"] : undefined,
     skills: [...(skills as string[])],
     tools: tools === undefined ? undefined : [...(tools as string[])],
-    permissions: permissions === undefined ? undefined : [...(permissions as string[])],
+    permissions: permissions === undefined ? undefined : permVerdict.normalized,
+    ...(signature ? { signature } : {}),
   };
 }
 
-/**
- * 第 46 批：收集文件前逐个 lstat——符号链接（文件与目录）一律拒绝，
- * realpath 必须落在源目录内，单文件 ≤1MB、总数 ≤200。旧代码 readdir
- * 后直接 copyFileSync，skills/x.md 软链到 ~/.ssh/id_rsa 也会照抄进
- * 插件目录并记哈希。
- */
+/**  */
 function checkCollectableFile(baseReal: string, absPath: string, rel: string): void {
   const st = lstatSync(absPath);
   if (st.isSymbolicLink()) throw new PluginError(`插件文件是符号链接，拒绝安装：${rel}`);
@@ -323,7 +456,8 @@ function checkCollectableFile(baseReal: string, absPath: string, rel: string): v
   }
 }
 
-function listPluginFiles(dir: string): string[] {
+/** @deprecated 第 102 批登记：async 路径改用 listPluginFilesAsync；同步版保留兼容。 */
+export function listPluginFiles(dir: string): string[] {
   const baseReal = realpathSync(dir);
   const out: string[] = ["plugin.json"];
   checkCollectableFile(baseReal, join(dir, "plugin.json"), "plugin.json");
@@ -335,8 +469,7 @@ function listPluginFiles(dir: string): string[] {
       throw new PluginError(`插件目录 ${sub}/ 是符号链接或不是目录，拒绝安装`);
     }
     for (const f of readdirSync(subDir).sort()) {
-      // 锁定文件里的键名一律用正斜杠：join() 在 Windows 上会写反斜杠，
-      // 跨平台比对（verify/uninstall/upgrade）与测试期望都会失败。
+      //锁定文件里的键名一律用正斜杠：join() 在 Windows 上会写反斜杠，跨平台比对（verify/uninstall/upgrade）与测试期望都会失败。
       if (!f.endsWith(ext)) continue;
       const rel = `${sub}/${f}`;
       checkCollectableFile(baseReal, join(subDir, f), rel);
@@ -344,7 +477,7 @@ function listPluginFiles(dir: string): string[] {
     }
   };
   collect("skills", ".md");
-  // 面板资源（创造模式的番茄钟面板等）：仅允许自包含的 .html，随哈希锁定一起安装。
+  //面板资源（创造模式的番茄钟面板等）：仅允许自包含的 .html，随哈希锁定一起安装。
   collect("panel", ".html");
   if (out.length > MAX_PLUGIN_FILES) {
     throw new PluginError(`插件文件数 ${out.length} 超过上限 ${MAX_PLUGIN_FILES}，拒绝安装`);
@@ -352,19 +485,62 @@ function listPluginFiles(dir: string): string[] {
   return out;
 }
 
-function hashTree(dir: string): Record<string, string> {
+/** checkCollectableFile 的 async 等价（第 102 批）：软链/普通文件/大小/ */
+async function checkCollectableFileAsync(baseReal: string, absPath: string, rel: string): Promise<void> {
+  const st = await lstatAsync(absPath);
+  if (st.isSymbolicLink()) throw new PluginError(`插件文件是符号链接，拒绝安装：${rel}`);
+  if (!st.isFile()) throw new PluginError(`插件文件不是普通文件，拒绝安装：${rel}`);
+  if (st.size > MAX_PLUGIN_FILE_BYTES) {
+    throw new PluginError(`插件文件超过单文件上限 ${MAX_PLUGIN_FILE_BYTES} 字节：${rel}`);
+  }
+  const real = await realpathAsync(absPath);
+  if (real !== baseReal && !real.startsWith(baseReal + sep)) {
+    throw new PluginError(`插件文件 realpath 落在源目录之外，拒绝安装：${rel}`);
+  }
+}
+
+/** listPluginFiles 的 async 等价（第 102 批）：收集顺序（plugin.json → */
+export async function listPluginFilesAsync(dir: string): Promise<string[]> {
+  const baseReal = await realpathAsync(dir);
+  const out: string[] = ["plugin.json"];
+  await checkCollectableFileAsync(baseReal, join(dir, "plugin.json"), "plugin.json");
+  const collect = async (sub: string, ext: string): Promise<void> => {
+    const subDir = join(dir, sub);
+    try { await statAsync(subDir); } catch { return; }
+    const dirStat = await lstatAsync(subDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new PluginError(`插件目录 ${sub}/ 是符号链接或不是目录，拒绝安装`);
+    }
+    for (const f of (await readdirAsync(subDir)).sort()) {
+      if (!f.endsWith(ext)) continue;
+      const rel = `${sub}/${f}`;
+      await checkCollectableFileAsync(baseReal, join(subDir, f), rel);
+      out.push(rel);
+    }
+  };
+  await collect("skills", ".md");
+  await collect("panel", ".html");
+  if (out.length > MAX_PLUGIN_FILES) {
+    throw new PluginError(`插件文件数 ${out.length} 超过上限 ${MAX_PLUGIN_FILES}，拒绝安装`);
+  }
+  return out;
+}
+
+/** 文件树哈希清单（第 101 批切 async，第 102 批文件收集亦切 async； */
+async function hashTreeAsync(dir: string): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
-  for (const rel of listPluginFiles(dir)) {
-    files[rel] = sha256File(join(dir, rel));
+  for (const rel of await listPluginFilesAsync(dir)) {
+    files[rel] = await sha256FileAsync(join(dir, rel));
   }
   return files;
 }
 
-function validateSkillFiles(dir: string, manifest: PluginManifest): void {
+/** @deprecated 第 102 批登记：async 路径改用 validateSkillFilesAsync；同步版保留兼容。 */
+export function validateSkillFiles(dir: string, manifest: PluginManifest): void {
   for (const skill of manifest.skills) {
     const path = join(dir, "skills", `${skill}.md`);
     if (!existsSync(path)) throw new PluginError(`清单声明的技能缺文件：skills/${skill}.md`);
-    // 第 46 批：parseSkillFile 会跟随符号链接读，先 lstat 拦下。
+    //第 46 批：parseSkillFile 会跟随符号链接读，先 lstat 拦下。
     const st = lstatSync(path);
     if (st.isSymbolicLink() || !st.isFile()) throw new PluginError(`技能文件是符号链接或不是普通文件，拒绝安装：skills/${skill}.md`);
     if (st.size > MAX_PLUGIN_FILE_BYTES) throw new PluginError(`技能文件超过单文件上限 ${MAX_PLUGIN_FILE_BYTES} 字节：skills/${skill}.md`);
@@ -384,13 +560,31 @@ function validateSkillFiles(dir: string, manifest: PluginManifest): void {
   }
 }
 
-/**
- * 第 46 批：git 来源只认两种全正则形态——https://host/path 与
- * git@host:path。旧判定 `\.git$` 让 `ext::sh -c ...#.git`、
- * `-oProxyCommand=...` 之类也能进 clone（ext 传输 = 任意命令执行）。
- * 以 - 开头、ext::/file: 等一律拒绝；clone 再加 `--` 分隔与
- * GIT_ALLOW_PROTOCOL=https:ssh 纵深防御。
- */
+/** validateSkillFiles 的 async 等价（第 102 批）：缺文件（stat 失败，含 */
+export async function validateSkillFilesAsync(dir: string, manifest: PluginManifest): Promise<void> {
+  for (const skill of manifest.skills) {
+    const path = join(dir, "skills", `${skill}.md`);
+    try { await statAsync(path); } catch { throw new PluginError(`清单声明的技能缺文件：skills/${skill}.md`); }
+    const st = await lstatAsync(path);
+    if (st.isSymbolicLink() || !st.isFile()) throw new PluginError(`技能文件是符号链接或不是普通文件，拒绝安装：skills/${skill}.md`);
+    if (st.size > MAX_PLUGIN_FILE_BYTES) throw new PluginError(`技能文件超过单文件上限 ${MAX_PLUGIN_FILE_BYTES} 字节：skills/${skill}.md`);
+    const parsed = await parseSkillFileAsync(path);
+    if (parsed.name !== skill) {
+      throw new PluginError(`技能文件 ${skill}.md 的 name 是 ${parsed.name}，与清单不一致`);
+    }
+    if (PROTECTED_BUILTIN_SKILLS.includes(skill)) {
+      throw new PluginError(`技能名 ${skill} 是内置技能，插件不得顶替`);
+    }
+  }
+  const listed = new Set(manifest.skills);
+  for (const rel of await listPluginFilesAsync(dir)) {
+    if (!rel.startsWith("skills/")) continue;
+    const name = basename(rel, ".md");
+    if (!listed.has(name)) throw new PluginError(`skills/${name}.md 未在清单的 skills 里声明`);
+  }
+}
+
+/**  */
 export const GIT_HTTPS_SOURCE_RE = /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[^\s\\?#]*)?$/; // 第 53 批：拒查询串/片段（token 不落盘）
 export const GIT_SSH_SOURCE_RE = /^git@[A-Za-z0-9.-]+:[A-Za-z0-9~][A-Za-z0-9._~/-]*$/;
 
@@ -415,22 +609,7 @@ export function assertGitSourceNotMetadata(source: string): void {
 export const GIT_REV_PARSE_TIMEOUT_MS = 10000;
 /** git clone 超时（同步/async 同口径，第 74 批）。 */
 export const GIT_CLONE_TIMEOUT_MS = 60000;
-/**
- * 第 83 批：所有 clone/checkout 统一关行尾转换，检出字节恒等于
- * 仓库 blob 字节。Windows 上 Git 默认 core.autocrlf=true，clone/
- * checkout 把 LF 检出成 CRLF：本地目录首装按 LF 记的 tree_hash
- * 与按 pin 临时 clone 拉回的 CRLF 内容对不上，同 commit 被误判
- * 内容被换（第 78 批 windows CI 实证）。core.eol 一并钉 lf：
- * 仓库带 text 属性时 autocrlf=false 仍按 core.eol（Windows 默认
- * native=CRLF）转换。经 gitProcessEnv 以 GIT_CONFIG_* 环境配置
- * 注入（与 git -c 同为命令行级优先级，压过 system/global/local
- * 配置）：插件/市场全部 git 子进程（远程与本地临时 clone、
- * fetch 后 checkout、市场三处 clone）都经该入口，单点收口、
- * 新增站点不漏，argv 与失败详情文案不变。哈希口径不归一：
- * 内容真变（包括只变行尾的本地文件）仍拒绝，只消除平台检出
- * 转换这一非内容差异。仓库 .gitattributes 显式 eol=crlf 是
- * 作者明示、各平台一致，不在此覆盖范围。
- */
+/**  */
 export const GIT_NO_EOL_CONVERSION_ENV: Readonly<Record<string, string>> = {
   GIT_CONFIG_COUNT: "2",
   GIT_CONFIG_KEY_0: "core.autocrlf",
@@ -439,9 +618,7 @@ export const GIT_NO_EOL_CONVERSION_ENV: Readonly<Record<string, string>> = {
   GIT_CONFIG_VALUE_1: "lf",
 };
 const GIT_KILL_GRACE_MS = 1000;
-// 单流存储封顶与同步子进程默认 maxBuffer 同口径（1MiB）：超限
-// 截断存储、继续排空管道（async 版不因
-// clone 进度输出多就误杀；截断事实附在 stderr 尾，不静默吞）。
+//单流存储封顶与同步子进程默认 maxBuffer 同口径（1MiB）：超限截断存储、继续排空管道（async 版不因clone 进度输出多就误杀；截断事实附在 stderr 尾，不静默吞）。
 const GIT_MAX_OUTPUT_BYTES = 1024 * 1024;
 
 export interface GitRunResult {
@@ -450,18 +627,7 @@ export interface GitRunResult {
   stderr: string;
 }
 
-/**
- * 第 74 批：async git 执行器（口径同第 72/73 批 foreignBranch /
- * shadowSnapshots）——async spawn 不阻塞事件循环，POSIX 自成进程组
- * 并登记信号转发（procTree），超时先 TERM 整组、宽限 1 秒后 KILL
- * 整组（传裸 pid，防 git 先退取消宽限放走忽略 TERM 的孙进程），
- * 杀后硬截止断管道不无限等占管道者。超时按失败计 status=null
- * （哪怕 git 抢在信号前以 0 退出也不当成功），stderr 附超时原因；
- * 启动失败（无 git 等）status=null 且错误信息进 stderr，不吞。
- * env 由调用方按既有口径传（buildChildEnv 白名单 + git 开关）。
- * command/label 只供测试注入假命令验超时杀树与登记，生产恒为
- * "git" / 调用方标签。marketplace 的 clone/rev-parse 共用本执行器。
- */
+/**  */
 export function runGitAsync(
   args: string[],
   opts: {
@@ -538,27 +704,13 @@ export function runGitAsync(
   });
 }
 
-/**
- * 第 74 批：async clone 失败详情，形状对齐同步子进程抛错的
- * message（Command failed: git clone ... + stderr），调用方包裹的
- * 「git 拉取失败：<来源>（<详情>）」文案同步/async 不变，stderr
- * 与超时/截断原因不吞。
- */
+/**  */
 export function gitCloneFailureDetail(args: string[], result: GitRunResult): string {
   const stderr = result.stderr.trim();
   return `Command failed: git ${args.join(" ")}${stderr ? `\n${stderr}` : ""}`;
 }
 
-/**
- * 第 77 批：git 子进程环境（白名单 + git 开关 + Windows 家目录）。
- * buildChildEnv 白名单只有 HOME；Windows 上 HOME 常未设置，git 靠
- * USERPROFILE / HOMEDRIVE+HOMEPATH 找家目录与全局配置（safe.directory
- * 等），全剥掉可能让 git 在 Windows 上找不到家目录而解析失败（第 72
- * 批 windows CI 实败：本地/git 来源 pin 一律 null）。这三个是非密钥的
- * 路径变量，显式补上（同 windowsSandbox 的 USERPROFILE 口径）；
- * 密钥类变量仍不进子进程。第 83 批另注入行尾转换关闭配置
- * （GIT_NO_EOL_CONVERSION_ENV），clone/checkout 检出恒为 blob 字节。
- */
+/**  */
 export function gitProcessEnv(extra?: Record<string, string | undefined>): Record<string, string> {
   return buildChildEnv({
     GIT_TERMINAL_PROMPT: "0",
@@ -566,35 +718,19 @@ export function gitProcessEnv(extra?: Record<string, string | undefined>): Recor
     HOMEDRIVE: process.env["HOMEDRIVE"],
     HOMEPATH: process.env["HOMEPATH"],
     ...extra,
-    // 第 83 批：行尾转换关死（见 GIT_NO_EOL_CONVERSION_ENV），
-    // 放 extra 之后，调用方不得覆盖。
+    //第 83 批：行尾转换关死（见 GIT_NO_EOL_CONVERSION_ENV），放 extra 之后，调用方不得覆盖。
     ...GIT_NO_EOL_CONVERSION_ENV,
   });
 }
 
-/**
- * 第 77 批：判 `git rev-parse --is-inside-work-tree --show-prefix`
- * 的输出是否表示「目录本身就是仓库根」。根目录输出 "true\n\n"
- * （prefix 为空行），子目录 "true\nsub/\n"，裸仓库 "false\n\n"。
- * 此前用 --show-toplevel 与 realpathSync(dir) 做字符串相等比较：
- * Windows 上 git 输出正斜杠长名路径（C:/Users/runneradmin/...），
- * dir 却常是反斜杠 8.3 短名（C:\Users\RUNNER~1\...），realpath
- * 两侧拼写不保证归一，恒判不等 → pin 解析一律 null。改让 git
- * 自己报 prefix，不再比路径拼写，跨平台口径一致。输出形状不对
- * （缺行、非 true、prefix 非空）一律 false，fail-closed。
- * 行尾兼容 CRLF（Windows git 输出带 \r）。
- */
+/**  */
 export function parseGitRepoRootProbe(stdout: string): boolean {
   const lines = stdout.split(/\r?\n/);
-  // 完整输出恒为两行各带行尾（"true\n\n" 切出三段）；只有一行
-  // （"true\n"）说明 prefix 行缺失/被截断，不猜，fail-closed。
+  //完整输出恒为两行各带行尾（"true\n\n" 切出三段）；只有一行（"true\n"）说明 prefix 行缺失/被截断，不猜，fail-closed。
   return lines[0]?.trim() === "true" && lines.length >= 3 && lines[1] === "";
 }
 
-/** 目录 HEAD commit 解析（第 72/74 批 async 版）：只认仓库根目录
- * 本身，子目录不冒充 pin；解析不出/形状不对回 null，调用方按来源
- * 种类决定是否 fail-closed。git 走进程组升级杀 + 信号登记。
- * 第 82 批退役同步兼容版（生产调用方清零、测试已迁 async）。 */
+/** 目录 HEAD commit 解析（第 72/74 批 async 版）：只认仓库根目录 */
 export async function gitHeadCommitAsync(dir: string, label = "plugin-git"): Promise<string | null> {
   try {
     const env = gitProcessEnv();
@@ -612,12 +748,7 @@ export async function gitHeadCommitAsync(dir: string, label = "plugin-git"): Pro
   }
 }
 
-/**
- * 第 78 批：按 pin SHA 拉回旧版的请求校验。只认确切 commit SHA
- * （40/64 位 hex）；分支名/短 SHA/HEAD 是可变引用，拉到的不是 pin
- * 住的那一版，形状不对在拉取前就拒绝。未给 fetchCommit 回 null
- * （走既有 HEAD 口径）。
- */
+/** 第 78 批：按 pin SHA 拉回旧版的请求校验。只认确切 commit SHA */
 function normalizeFetchCommit(fetchCommit: string | undefined): string | null {
   if (fetchCommit === undefined) return null;
   const verdict = decidePinnedFetch(fetchCommit, fetchCommit);
@@ -654,7 +785,7 @@ async function checkoutPinnedCommitAsync(repoDir: string, req: string, sourceLab
 
 type ResolvedPluginSource = { kind: "local" | "git"; dir: string; commit: string | null; cleanup?: () => void };
 
-/** 来源分类（同步/async 共用，判定顺序与文案不变）：git 形态先认，其余协议形态拒绝，剩下按本地目录。 */
+/**  */
 function classifyPluginSource(source: string): { trimmed: string; isGit: boolean } {
   const trimmed = source.trim();
   if (!trimmed) throw new PluginError("来源不能为空");
@@ -682,26 +813,19 @@ function assertLocalSourceDir(trimmed: string): string {
   return dir;
 }
 
-/**
- * 来源解析（第 74 批 async 版）：clone 与 rev-parse 走
- * runGitAsync（进程组升级杀 + 信号登记），超时/env/错误文案口径不变。clone 落唯一 mkdtemp 目录，并发 async 解析互不
- * 踩；安装写盘段仍是同步段（见 installFromResolved），事件循环
- * 内天然串行，不另加锁。
- */
+/**  */
 async function resolveSourceAsync(source: string, fetchCommit?: string): Promise<ResolvedPluginSource> {
   const req = normalizeFetchCommit(fetchCommit);
   const { trimmed, isGit } = classifyPluginSource(source);
   if (isGit) {
     let tmp = "";
     try {
-      // 第 48 批不可预测；第 77 批回落 tmpdir() 而非写死 /tmp（Windows 无此目录）。
+      //第 48 批不可预测；第 77 批回落 tmpdir() 而非写死 /tmp（Windows 无此目录）。
       tmp = mkdtempSync(join(process.env["TMPDIR"] || tmpdir(), "nyra-plugin-"));
       const args = ["clone", "--depth", "1", "--", trimmed, join(tmp, "repo")];
       const run = await runGitAsync(args, {
         timeoutMs: GIT_CLONE_TIMEOUT_MS,
-        // 第 47 批：git 子进程环境走白名单（HOME 在内，~/.ssh 密钥文件照常
-        // 可用），只显式补非密钥的 git 开关与 Windows 家目录（第 77 批
-        // gitProcessEnv）；密钥类 env 不进 clone。
+        //第 47 批：git 子进程环境走白名单（HOME 在内，~/.ssh 密钥文件照常可用），只显式补非密钥的 git 开关与 Windows 家目录（第 77 批gitProcessEnv）；密钥类 
         env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
         label: "plugin-git-clone",
       });
@@ -711,13 +835,13 @@ async function resolveSourceAsync(source: string, fetchCommit?: string): Promise
       throw new PluginError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
     }
     const repoDir = join(tmp, "repo");
-    // 第 72 批：clone 完立刻解析确切 commit 做 pin，解析不出 fail-closed。
+    //第 72 批：clone 完立刻解析确切 commit 做 pin，解析不出 fail-closed。
     const headCommit = await gitHeadCommitAsync(repoDir);
     if (!headCommit) {
       try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
       throw new PluginError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
     }
-    // 第 78 批：按确切 SHA 拉回 pin 住的旧版，拉不到拒绝。
+    //第 78 批：按确切 SHA 拉回 pin 住的旧版，拉不到拒绝。
     if (req) {
       try {
         await checkoutPinnedCommitAsync(repoDir, req, trimmed, true);
@@ -735,7 +859,7 @@ async function resolveSourceAsync(source: string, fetchCommit?: string): Promise
   }
   const dir = assertLocalSourceDir(trimmed);
   if (req) {
-    // 第 78 批：本地来源按 pin 拉旧版走临时 clone，不动用户工作树。
+    //第 78 批：本地来源按 pin 拉旧版走临时 clone，不动用户工作树。
     if (!await gitHeadCommitAsync(dir)) {
       throw new PluginError(`按 pin 拉取只支持 git 来源：本地目录 ${dir} 不是 git 仓库根，拉不到确切 commit ${req}，拒绝改装当前目录内容`);
     }
@@ -780,7 +904,7 @@ export interface InstallResult {
   treeHash: string;
 }
 
-/** 第 53 批：文件树哈希（相对路径+内容哈希排序后摘要），预览与安装绑定同一内容。 */
+/**  */
 export function pluginTreeHash(files: Record<string, string>): string {
   return treeHashOfFiles(files);
 }
@@ -793,7 +917,7 @@ export interface PluginInstallPreview {
   commit: string | null;
   /** 第 72 批：已安装记录现有的 pin commit（没装过/没 pin/没给 home 为 null）。 */
   pinnedCommit: string | null;
-  /** 第 72 批：确认安装会不会更新/清除现有 pin（摘要里须明示；没给 home 时为 null=未知）。 */
+  /**  */
   pinWillUpdate: boolean | null;
   /** 第 78 批：本次按 pin 拉取的确切 commit（没要求按 pin 拉为 null/缺省）。 */
   fetchCommit?: string | null;
@@ -804,26 +928,23 @@ export interface PreviewPluginInstallOptions {
   fetchCommit?: string;
 }
 
-/** 第 53/74 批：直装预览——只读解析来源与清单，不写盘。CLI 先展示
- * 摘要、用户确认后把 treeHash 传回 installPluginAsync 复核，确认后
- * 内容被换即拒绝。git 来源 clone/rev-parse 走 async，不阻塞事件
- * 循环。第 81 批退役同步兼容版 previewPluginInstall（生产调用方
- * 早已清零、只剩测试，测试已迁 async 版）。 */
+/**  */
+/** 退役同步兼容版 previewPluginInstall（第 81 批）：只保留 async 版。 */
 export async function previewPluginInstallAsync(source: string, home?: string, opts?: PreviewPluginInstallOptions): Promise<PluginInstallPreview> {
-  return previewFromResolved(source, home, await resolveSourceAsync(source, opts?.fetchCommit), opts?.fetchCommit);
+  return previewFromResolvedAsync(source, home, await resolveSourceAsync(source, opts?.fetchCommit), opts?.fetchCommit);
 }
 
-function previewFromResolved(source: string, home: string | undefined, resolved: ResolvedPluginSource, fetchCommit?: string): PluginInstallPreview {
+/** 预览核（第 101 批切 async，第 102 批清单/技能校验亦切 Async 双生）： */
+async function previewFromResolvedAsync(source: string, home: string | undefined, resolved: ResolvedPluginSource, fetchCommit?: string): Promise<PluginInstallPreview> {
   try {
-    const manifest = readManifest(resolved.dir);
-    validateSkillFiles(resolved.dir, manifest);
-    const files = hashTree(resolved.dir);
-    // 第 72 批：给了 home 就把现有 pin 一并预览——pin 会变必须在
-    // 确认前明示，确认后 installPluginAsync 才允许更新 pin。
+    const manifest = await readManifestAsync(resolved.dir);
+    await validateSkillFilesAsync(resolved.dir, manifest);
+    const files = await hashTreeAsync(resolved.dir);
+    //第 72 批：给了 home 就把现有 pin 一并预览——pin 会变必须在确认前明示，确认后 installPluginAsync 才允许更新 pin。
     let pinnedCommit: string | null = null;
     let pinWillUpdate: boolean | null = null;
     if (home) {
-      pinnedCommit = normalizeCommitSha(loadLock(home).plugins[manifest.name]?.commit ?? null);
+      pinnedCommit = normalizeCommitSha((await loadLockAsync(home)).plugins[manifest.name]?.commit ?? null);
       pinWillUpdate = pinnedCommit !== null && pinnedCommit !== resolved.commit;
     }
     return {
@@ -839,16 +960,7 @@ function previewFromResolved(source: string, home: string | undefined, resolved:
   }
 }
 
-/**
- * 第 73 批：插件直装预览摘要文案（CLI 确认前展示，唯一出处）。
- * 第 72 批 pin 已落账本、预览数据也带 commit/pinnedCommit/
- * pinWillUpdate，但 CLI 摘要没展示、也没把 home 传进来查现有 pin，
- * 用户确认时看不到装的是哪个 commit、pin 会不会被更新/清除。
- * 这里补齐：来源 commit 与内容树哈希 tree_hash 都按第 72 批事件
- * 同口径短显（shortPin 前 12 位，全长在账本）；pin 变化（更新或
- * 清除）在确认前明示。确认后 installPluginAsync 以 expectedCommit +
- * expectedTreeHash 双绑定复核，来源被换即拒绝。
- */
+/**  */
 export function formatPluginInstallPreview(preview: PluginInstallPreview): string {
   let commitLine: string;
   if (preview.commit) {
@@ -868,8 +980,7 @@ export function formatPluginInstallPreview(preview: PluginInstallPreview): strin
   } else {
     commitLine = "来源 commit：无（本地非 git 来源，不记 pin；内容以树哈希绑定）";
   }
-  // 第 78 批：按 pin 拉旧版必须在确认前明示——装的不是来源最新版，
-  // 拉不到或内容哈希与 pin 记录不符会拒绝，不静默换版。
+  //第 78 批：按 pin 拉旧版必须在确认前明示——装的不是来源最新版，拉不到或内容哈希与 pin 记录不符会拒绝，不静默换版。
   const pinnedLine = preview.fetchCommit
     ? `按 pin 拉取：确切 commit ${shortPin(preview.fetchCommit)}（不是来源最新版；拉不到或哈希不符即拒绝，不静默换版）\n`
     : "";
@@ -903,49 +1014,44 @@ export interface InstallPluginOptions {
   expectedCommit?: string | null;
   /** 第 72 批：显式更新 commit pin（调用方已向用户确认过新 commit）。 */
   updatePin?: boolean;
-  /**
-   * 第 78 批：按确切 commit SHA 拉回 pin 住的旧版（不拉来源 HEAD）。
-   * 拉不到、checkout 后 HEAD 不符、或内容树哈希与该 pin 的账本记录
-   * 不符都拒绝，不静默换版。它不豁免墓碑/换源/降级守卫——回滚到
-   * 更旧版本仍须 --force 显式决定。
-   */
+  /** 第 78 批：按确切 commit SHA 拉回 pin 住的旧版（不拉来源 HEAD）。 */
   fetchCommit?: string;
 }
 
-/**
- * 插件安装（第 74 批 async 版）：git 来源 clone 与本地
- * rev-parse 走 async（进程组升级杀 + 信号登记），语义/文案不变。写盘段 installFromResolved 是同步段、读锁也在段内，
- * 并发 async 安装在写盘处天然串行（后到者读到先到者的锁）。
- */
+/**  */
+let installChain: Promise<void> = Promise.resolve();
+function serializeInstall<T>(fn: () => Promise<T>): Promise<T> {
+  const run = installChain.then(fn);
+  installChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 export async function installPluginAsync(
   home: string,
   source: string,
   opts?: InstallPluginOptions,
 ): Promise<InstallResult> {
-  return installFromResolved(home, source, opts, await resolveSourceAsync(source, opts?.fetchCommit));
+  const resolved = await resolveSourceAsync(source, opts?.fetchCommit);
+  return serializeInstall(() => installFromResolvedAsync(home, source, opts, resolved));
 }
 
-function installFromResolved(
+async function installFromResolvedAsync(
   home: string,
   source: string,
   opts: InstallPluginOptions | undefined,
   resolved: ResolvedPluginSource,
-): InstallResult {
+): Promise<InstallResult> {
   try {
-    const manifest = readManifest(resolved.dir);
-    validateSkillFiles(resolved.dir, manifest);
-    const lock = loadLock(home);
+    const manifest = await readManifestAsync(resolved.dir);
+    await validateSkillFilesAsync(resolved.dir, manifest);
+    const lock = await loadLockAsync(home);
     const existing = lock.plugins[manifest.name];
-    // H6：撞见卸载墓碑时拒绝重装——删了的东西不许被重装/升级悄悄复活。
-    // 显式重装（--force / nyra market install）是用户自己的决定：清掉
-    // 墓碑继续装。市场安装走同一入口，见 marketplace.ts 的调用处。
+    //H6：撞见卸载墓碑时拒绝重装——删了的东西不许被重装/升级悄悄复活。显式重装（--force / nyra market install）是用户自己的决定：清掉墓碑继续装。市场安装走同一入口，见 market
     const tomb = lock.tombstones?.[manifest.name];
     if (tomb && !opts?.force) {
       throw new PluginError(`插件 ${manifest.name} 已于 ${tomb.uninstalled_at} 卸载（墓碑）：重装请加 --force（显式重装会清掉墓碑）`);
     }
-    // 第 53 批：同名换 git 来源 / 降级不静默覆盖（供应链回滚与换源
-    // 冒充）；本地目录升级路径不同是常态，只拦 git 来源变化。显式
-    // --force 是用户自己的决定，放行。
+    //第 53 批：同名换 git 来源 / 降级不静默覆盖（供应链回滚与换源冒充）；本地目录升级路径不同是常态，只拦 git 来源变化。显式--force 是用户自己的决定，放行。
     if (existing && !opts?.force) {
       const wasGit = GIT_HTTPS_SOURCE_RE.test(existing.source.trim()) || GIT_SSH_SOURCE_RE.test(existing.source.trim());
       const isGit = resolved.kind === "git";
@@ -957,11 +1063,7 @@ function installFromResolved(
         throw new PluginError(`插件 ${manifest.name} 已安装 v${existing.version}，新来源是更旧的 v${manifest.version}：降级请加 --force`);
       }
     }
-    // 第 72 批：commit pin 判定（fail-closed）。已有 pin 且实际
-    // commit 不一致（含新来源解析不出 commit、pin 会被清掉）时，
-    // 只有显式路径放行：--force、updatePin，或预览/确认绑定
-    // （expectedTreeHash 在下面写盘前复核，确认的是确切内容）。
-    // expectedCommit 与实际不一致无论如何拒绝（确认后来源被换）。
+    //第 72 批：commit pin 判定（fail-closed）。已有 pin 且实际commit 不一致（含新来源解析不出 commit、pin 会被清掉）时，只有显式路径放行：--force、updat
     const pinVerdict = decideCommitPin(existing?.commit ?? null, resolved.commit, {
       force: opts?.force,
       updatePin: opts?.updatePin,
@@ -971,15 +1073,24 @@ function installFromResolved(
     if (pinVerdict.action === "reject") {
       throw new PluginError(`插件 ${manifest.name} ${pinVerdict.reason}`);
     }
-    // 第 78 批：按 pin 拉取的兜底复核——resolve 段已 checkout 并验
-    // HEAD，这里再判一次，任何解析路径漏验都不许把别的版本装进来。
+    //第 138 批：升级扩权门——新版声明旧版没有的权限，须显式确认
+    //（--force 或预览确认绑定），不静默扩权。旧账本无权限记录时
+    //不追溯（首次记录口径），新装即落账本、之后扩权必过门。
+    if (existing?.permissions) {
+      const added = addedPermissions(existing.permissions, manifest.permissions);
+      if (added.length && !opts?.force && !opts?.expectedTreeHash) {
+        throw new PluginError(
+          `插件 ${manifest.name} 新版新增权限声明：${added.join("、")}，拒绝静默扩权；确认请走预览确认流程，或加 --force`);
+      }
+    }
+    //第 78 批：按 pin 拉取的兜底复核——resolve 段已 checkout 并验HEAD，这里再判一次，任何解析路径漏验都不许把别的版本装进来。
     if (opts?.fetchCommit !== undefined) {
       const fetchVerdict = decidePinnedFetch(opts.fetchCommit, resolved.commit);
       if (fetchVerdict.action === "reject") {
         throw new PluginError(`插件 ${manifest.name} ${fetchVerdict.reason}`);
       }
     }
-    // 跨插件技能名冲突：不顶替、不合并。
+    //跨插件技能名冲突：不顶替、不合并。
     for (const [otherName, rec] of Object.entries(lock.plugins)) {
       if (otherName === manifest.name) continue;
       const otherSkills = Object.keys(rec.files)
@@ -992,19 +1103,16 @@ function installFromResolved(
       }
     }
     const dest = pluginDir(home, manifest.name);
-    // 第 48 批：目标侧预埋软链（dest/skills -> 区外）此前 copy 跟随写出。
-    assertNotSymlink(dest, manifest.name);
-    assertNotSymlink(join(dest, "skills"), manifest.name);
-    assertNotSymlink(join(dest, "panel"), manifest.name);
+    //第 48 批：目标侧预埋软链（dest/skills -> 区外）此前 copy 跟随写出。
+    await assertNotSymlinkAsync(dest, manifest.name);
+    await assertNotSymlinkAsync(join(dest, "skills"), manifest.name);
+    await assertNotSymlinkAsync(join(dest, "panel"), manifest.name);
     const keptModified: string[] = [];
-    const newFiles = hashTree(resolved.dir);
+    const newFiles = await hashTreeAsync(resolved.dir);
     if (opts?.expectedTreeHash && pluginTreeHash(newFiles) !== opts.expectedTreeHash) {
       throw new PluginError("插件内容与确认预览时不一致（来源在确认后被改动），拒绝安装；请重新预览确认");
     }
-    // 第 78 批：按 pin 拉回的旧版，内容树哈希必须与 pin 时落账本的
-    // tree_hash 一致——同 SHA 拉回不同内容（来源仓库被重写/哈希
-    // 碰撞/账本被改）即拒绝，不静默接受。账本没记 tree_hash 的旧
-    // 记录无从比对，靠预览确认绑定（expectedTreeHash）兜底。
+    //第 78 批：按 pin 拉回的旧版，内容树哈希必须与 pin 时落账本的tree_hash 一致——同 SHA 拉回不同内容（来源仓库被重写/哈希碰撞/账本被改）即拒绝，不静默接受。账本没记 tree_ha
     if (
       opts?.fetchCommit !== undefined && existing?.tree_hash
       && normalizeCommitSha(existing.commit ?? null) === normalizeCommitSha(opts.fetchCommit)
@@ -1015,43 +1123,59 @@ function installFromResolved(
         `（记录 ${shortPin(existing.tree_hash)}，实际 ${shortPin(pluginTreeHash(newFiles))}），拒绝安装，不静默换版`,
       );
     }
+    //第 138 批：升级前把当前版文件快照到 .rollback/<name>/（回滚
+    //本体），元数据随新记录 previous 落账本。快照失败即拒装，
+    //不装一个回不去的新版。用户改过的文件按现状快照（哈希对不上
+    //账本时回滚会明示拒绝，不冒充原版）。
     if (existing) {
-      // 升级：只覆盖与锁定文件哈希一致的文件（curator lock）。
+      const snapDir = rollbackDir(home, manifest.name);
+      await assertNotSymlinkAsync(snapDir, manifest.name);
+      await rmAsync(snapDir, { recursive: true, force: true });
+      for (const rel of Object.keys(existing.files)) {
+        const srcFile = join(dest, rel);
+        if (!(await existsAsync(srcFile))) continue;
+        const snapFile = join(snapDir, rel);
+        await mkdirAsync(dirname(snapFile), { recursive: true });
+        await copyFileAsync(srcFile, snapFile);
+      }
+    }
+    if (existing) {
+      //升级：只覆盖与锁定文件哈希一致的文件（curator lock）。
       for (const [rel] of Object.entries(newFiles)) {
         const target = join(dest, rel);
         const oldHash = existing.files[rel];
-        if (oldHash && existsSync(target) && sha256File(target) !== oldHash) {
+        if (oldHash && (await existsAsync(target)) && (await sha256FileAsync(target)) !== oldHash) {
           keptModified.push(rel);
           continue;
         }
-        mkdirSync(dirname(target), { recursive: true });
-        assertNotSymlink(target, rel);
-        if (!isWithinCanonical(dest, target)) throw new PluginError(`插件目标越出安装目录：${rel}`);
-        copyFileSync(join(resolved.dir, rel), target);
+        await mkdirAsync(dirname(target), { recursive: true });
+        await assertNotSymlinkAsync(target, rel);
+        if (!(await isWithinCanonicalAsync(dest, target))) throw new PluginError(`插件目标越出安装目录：${rel}`);
+        await copyFileAsync(join(resolved.dir, rel), target);
       }
-      // 旧版有、新版没有的文件：未改过才删，改过则保留。
+      //旧版有、新版没有的文件：未改过才删，改过则保留。
       for (const rel of Object.keys(existing.files)) {
         if (rel in newFiles) continue;
         const target = join(dest, rel);
-        if (!existsSync(target)) continue;
-        if (sha256File(target) === existing.files[rel]) {
-          try { rmSync(target, { force: true }); } catch { /* ignore */ }
+        if (!(await existsAsync(target))) continue;
+        if ((await sha256FileAsync(target)) === existing.files[rel]) {
+          try { await rmAsync(target, { force: true }); } catch { /* ignore */ }
         } else {
           keptModified.push(rel);
         }
       }
     } else {
-      mkdirSync(join(dest, "skills"), { recursive: true });
+      await mkdirAsync(join(dest, "skills"), { recursive: true });
       for (const rel of Object.keys(newFiles)) {
         const target = join(dest, rel);
-        mkdirSync(dirname(target), { recursive: true });
-        assertNotSymlink(target, rel);
-        if (!isWithinCanonical(dest, target)) throw new PluginError(`插件目标越出安装目录：${rel}`);
-        copyFileSync(join(resolved.dir, rel), target);
+        await mkdirAsync(dirname(target), { recursive: true });
+        await assertNotSymlinkAsync(target, rel);
+        if (!(await isWithinCanonicalAsync(dest, target))) throw new PluginError(`插件目标越出安装目录：${rel}`);
+        await copyFileAsync(join(resolved.dir, rel), target);
       }
     }
     const held = new Set([...(existing?.held_modified ?? []), ...keptModified]);
-    // 被保留的文件在锁定文件里仍记旧哈希（verify 时按 held 处理，不算篡改）。
+    //被保留的文件在锁定文件里仍记旧哈希（verify 时按 held 处理，不算篡改）。
     const files: Record<string, string> = {};
     for (const [rel, hash] of Object.entries(newFiles)) {
       if (keptModified.includes(rel) && existing) files[rel] = existing.files[rel] ?? hash;
@@ -1060,9 +1184,7 @@ function installFromResolved(
     for (const rel of Object.keys(existing?.files ?? {})) {
       if (!(rel in files) && keptModified.includes(rel)) files[rel] = (existing as PluginRecord).files[rel]!;
     }
-    // 第 72 批：pin 与内容树哈希落账本。tree_hash 记的是新来源内容
-    // 的清单哈希（keptModified 保留文件在 files 里仍记旧哈希，verify
-    // 按 held 处理；tree_hash 是「这次确认安装的内容」指纹）。
+    //第 72 批：pin 与内容树哈希落账本。tree_hash 记的是新来源内容的清单哈希（keptModified 保留文件在 files 里仍记旧哈希，verify按 held 处理；tree_hash 是
     const commit = resolved.commit;
     const treeHash = pluginTreeHash(newFiles);
     lock.plugins[manifest.name] = {
@@ -1074,22 +1196,38 @@ function installFromResolved(
         ? { commit, source_kind: resolved.kind, pinned_at: new Date().toISOString() }
         : null,
       tree_hash: treeHash,
-      // 签名只预留：沿用旧记录的预留字段（若有），不验不信。
-      ...(existing?.signature ? { signature: existing.signature } : {}),
+      //第 138 批：签名优先 manifest 自带（只记录、status 恒预留
+      //未验），否则沿用旧记录；任何路径不据它放行。
+      ...(manifest.signature ? { signature: manifest.signature }
+        : existing?.signature ? { signature: existing.signature } : {}),
+      permissions: manifest.permissions ?? [],
+      tools: manifest.tools ?? [],
+      //新版未审：升级不继承旧版审核结论（内容已变）。
+      review_status: "unreviewed" as PluginReviewStatus,
+      chain_hash: installChainHash(existing?.chain_hash, manifest.version, treeHash),
+      ...(existing ? {
+        previous: {
+          version: existing.version,
+          ...(existing.tree_hash ? { tree_hash: existing.tree_hash } : {}),
+          ...(existing.chain_hash ? { chain_hash: existing.chain_hash } : {}),
+          commit: existing.commit ?? null,
+          ...(existing.permissions ? { permissions: existing.permissions } : {}),
+          files: { ...existing.files },
+        },
+      } : {}),
       installed_at: new Date().toISOString(),
-      // H6：停用的插件重装/升级也不许悄悄打开（Hermes：已关闭的插件在
-      // 安装程序中保持关闭）。stale/archived 不是用户意图，显式重装回 active。
+      //H6：停用的插件重装/升级也不许悄悄打开（Hermes：已关闭的插件在安装程序中保持关闭）。stale/archived 不是用户意图，显式重装回 active。
       status: existing?.status === "disabled" ? "disabled" : "active",
       pinned: existing?.pinned ?? false,
       files,
       ...(held.size ? { held_modified: [...held] } : {}),
     };
-    // H6：显式重装清掉墓碑（墓碑只拦悄悄复活，不拦用户自己的决定）。
+    //H6：显式重装清掉墓碑（墓碑只拦悄悄复活，不拦用户自己的决定）。
     if (tomb) {
       delete lock.tombstones![manifest.name];
       if (!Object.keys(lock.tombstones!).length) delete lock.tombstones;
     }
-    saveLock(home, lock);
+    await saveLockAsync(home, lock);
     return {
       name: manifest.name,
       version: manifest.version,
@@ -1113,6 +1251,7 @@ export interface UninstallResult {
   missing: string[];
 }
 
+/** @deprecated 第 102 批登记：async 路径改用 uninstallPluginAsync；同步版保留兼容。 */
 export function uninstallPlugin(home: string, name: string): UninstallResult {
   checkPluginName(name);
   const lock = loadLock(home);
@@ -1123,8 +1262,7 @@ export function uninstallPlugin(home: string, name: string): UninstallResult {
   const keptModified: string[] = [];
   const missing: string[] = [];
   for (const [rawRel, hash] of Object.entries(rec.files)) {
-    // 旧锁定文件里的键名可能是 Windows 反斜杠：统一成正斜杠再用，
-    // 否则 removed/keptModified/missing 里会出现 "skills\\x.md"。
+    //旧锁定文件里的键名可能是 Windows 反斜杠：统一成正斜杠再用，否则 removed/keptModified/missing 里会出现 "skills\\x.md"。
     const rel = rawRel.split(/[\\/]/).join("/");
     const target = join(dest, ...rel.split("/"));
     if (!isWithinCanonical(dest, target)) { missing.push(rel); continue; } // 第 48 批
@@ -1136,7 +1274,7 @@ export function uninstallPlugin(home: string, name: string): UninstallResult {
       keptModified.push(rel);
     }
   }
-  // 目录空了才删；留有用户改过的文件时保留目录并报告。
+  //目录空了才删；留有用户改过的文件时保留目录并报告。
   try {
     if (existsSync(dest) && readdirSync(dest).length === 0) rmSync(dest, { recursive: true, force: true });
     else if (existsSync(join(dest, "skills")) && readdirSync(join(dest, "skills")).length === 0) {
@@ -1144,37 +1282,206 @@ export function uninstallPlugin(home: string, name: string): UninstallResult {
     }
   } catch { /* ignore */ }
   delete lock.plugins[name];
-  // H6：卸载写墓碑——锁定文件里不再有这条记录，但“删过”这个事实留下来。
-  // 重装/升级/缓存回写撞见墓碑时拒绝（除非显式 --force）；setPluginStatus
-  // 撞见墓碑时也拒绝。用户改过而保留的文件不进墓碑（还在磁盘上，不算删了）。
+  //H6：卸载写墓碑——锁定文件里不再有这条记录，但“删过”这个事实留下来。重装/升级/缓存回写撞见墓碑时拒绝（除非显式 --force）；setPluginStatus撞见墓碑时也拒绝。用户改过而保留的文件不进墓碑
   if (!lock.tombstones) lock.tombstones = {};
   lock.tombstones[name] = { uninstalled_at: new Date().toISOString(), files_removed: removed };
   saveLock(home, lock);
   return { name, removed, keptModified, missing };
 }
 
-/** 已卸载的插件墓碑（名字 → 卸载时间 + 删了哪些文件），供 list 与测试查。 */
-export function listPluginTombstones(home: string): { name: string; uninstalled_at: string; files_removed: string[] }[] {
-  const lock = loadLock(home);
+/**  */
+export function uninstallPluginAsync(home: string, name: string): Promise<UninstallResult> {
+  return serializeInstall(async () => {
+    checkPluginName(name);
+    const lock = await loadLockAsync(home);
+    const rec = lock.plugins[name];
+    if (!rec) throw new PluginError(`未安装插件：${name}`);
+    const dest = pluginDir(home, name);
+    const removed: string[] = [];
+    const keptModified: string[] = [];
+    const missing: string[] = [];
+    for (const [rawRel, hash] of Object.entries(rec.files)) {
+      const rel = rawRel.split(/[\\/]/).join("/");
+      const target = join(dest, ...rel.split("/"));
+      if (!(await isWithinCanonicalAsync(dest, target))) { missing.push(rel); continue; }
+      try { if ((await lstatAsync(target)).isSymbolicLink()) { keptModified.push(rel); continue; } } catch { missing.push(rel); continue; }
+      if (!(await existsAsync(target))) { missing.push(rel); continue; }
+      if ((await sha256FileAsync(target)) === hash) {
+        try { await rmAsync(target, { force: true }); removed.push(rel); } catch { /* ignore */ }
+      } else {
+        keptModified.push(rel);
+      }
+    }
+    try {
+      if ((await existsAsync(dest)) && (await readdirAsync(dest)).length === 0) await rmAsync(dest, { recursive: true, force: true });
+      else if ((await existsAsync(join(dest, "skills"))) && (await readdirAsync(join(dest, "skills"))).length === 0) {
+        try { await rmAsync(join(dest, "skills"), { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+    delete lock.plugins[name];
+    if (!lock.tombstones) lock.tombstones = {};
+    lock.tombstones[name] = { uninstalled_at: new Date().toISOString(), files_removed: removed };
+    await saveLockAsync(home, lock);
+    return { name, removed, keptModified, missing };
+  });
+}
+
+/** 墓碑清单映射核（第 103 批抽出，sync/async 共用）：锁定文件里的 */
+function tombstoneList(lock: PluginLock): { name: string; uninstalled_at: string; files_removed: string[] }[] {
   return Object.entries(lock.tombstones ?? {}).map(([name, t]) => ({ name, uninstalled_at: t.uninstalled_at, files_removed: t.files_removed }));
 }
 
-export function setPluginStatus(home: string, name: string, status: PluginStatus): PluginRecord {
+/**  */
+/** 第 138 批：回滚快照目录（升级前当前版文件本体）。 */
+export function rollbackDir(home: string, name: string): string {
+  return join(pluginsDir(home), ".rollback", name);
+}
+
+export interface RollbackResult {
+  name: string;
+  fromVersion: string;
+  toVersion: string;
+  chainHash: string;
+}
+
+/**  */
+export function rollbackPluginAsync(home: string, name: string): Promise<RollbackResult> {
+  return serializeInstall(async () => {
+    checkPluginName(name);
+    const lock = await loadLockAsync(home);
+    const rec = lock.plugins[name];
+    if (!rec) throw new PluginError(`未安装插件：${name}`);
+    const prev = rec.previous;
+    if (!prev) throw new PluginError(`插件 ${name} 没有上一版快照，无法回滚（首次安装无 previous）`);
+    const snapDir = rollbackDir(home, name);
+    for (const [rel, hash] of Object.entries(prev.files)) {
+      const snapFile = join(snapDir, ...rel.split("/"));
+      if (!(await existsAsync(snapFile)) || (await sha256FileAsync(snapFile)) !== hash) {
+        throw new PluginError(`插件 ${name} 回滚快照不完整或已被改动：${rel}，拒绝回滚`);
+      }
+    }
+    const dest = pluginDir(home, name);
+    await assertNotSymlinkAsync(dest, name);
+    // 当前版快照到临时目录，恢复成功后与 .rollback 互换。
+    const curSnap = join(pluginsDir(home), ".rollback", `.cur-${name}`);
+    await rmAsync(curSnap, { recursive: true, force: true });
+    for (const rel of Object.keys(rec.files)) {
+      const srcFile = join(dest, ...rel.split("/"));
+      if (!(await existsAsync(srcFile))) continue;
+      const snapFile = join(curSnap, ...rel.split("/"));
+      await mkdirAsync(dirname(snapFile), { recursive: true });
+      await copyFileAsync(srcFile, snapFile);
+    }
+    // 删当前版独有且未改过的文件，再恢复上一版文件。
+    for (const [rel, hash] of Object.entries(rec.files)) {
+      if (rel in prev.files) continue;
+      const target = join(dest, ...rel.split("/"));
+      if ((await existsAsync(target)) && (await sha256FileAsync(target)) === hash) {
+        await rmAsync(target, { force: true });
+      }
+    }
+    for (const rel of Object.keys(prev.files)) {
+      const target = join(dest, ...rel.split("/"));
+      await mkdirAsync(dirname(target), { recursive: true });
+      await assertNotSymlinkAsync(target, rel);
+      if (!(await isWithinCanonicalAsync(dest, target))) throw new PluginError(`插件目标越出安装目录：${rel}`);
+      await copyFileAsync(join(snapDir, ...rel.split("/")), target);
+    }
+    await rmAsync(snapDir, { recursive: true, force: true });
+    await renameAsync(curSnap, snapDir);
+    const treeHash = prev.tree_hash ?? pluginTreeHash(prev.files);
+    const chainHash = installChainHash(rec.chain_hash, prev.version, treeHash);
+    lock.plugins[name] = {
+      ...rec,
+      version: prev.version,
+      commit: prev.commit ?? null,
+      pin: prev.commit ? { commit: prev.commit, source_kind: rec.pin?.source_kind ?? "local", pinned_at: new Date().toISOString() } : null,
+      tree_hash: treeHash,
+      permissions: prev.permissions ?? [],
+      review_status: "unreviewed",
+      chain_hash: chainHash,
+      files: { ...prev.files },
+      previous: {
+        version: rec.version,
+        ...(rec.tree_hash ? { tree_hash: rec.tree_hash } : {}),
+        ...(rec.chain_hash ? { chain_hash: rec.chain_hash } : {}),
+        commit: rec.commit ?? null,
+        ...(rec.permissions ? { permissions: rec.permissions } : {}),
+        files: { ...rec.files },
+      },
+    };
+    delete lock.plugins[name]!.held_modified;
+    await saveLockAsync(home, lock);
+    return { name, fromVersion: rec.version, toVersion: prev.version, chainHash };
+  });
+}
+
+/** 第 138 批：人工审核状态落账本（不自动放行/拦截加载，audit 明示）。 */
+export function setPluginReview(home: string, name: string, status: PluginReviewStatus): PluginRecord {
   checkPluginName(name);
   const lock = loadLock(home);
   const rec = lock.plugins[name];
-  // H6：已卸载的插件改状态也没有意义——墓碑在，先重装再说。
+  if (!rec) throw new PluginError(`未安装插件：${name}`);
+  rec.review_status = status;
+  saveLock(home, lock);
+  return rec;
+}
+
+export function setPluginReviewAsync(home: string, name: string, status: PluginReviewStatus): Promise<PluginRecord> {
+  return serializeInstall(async () => {
+    checkPluginName(name);
+    const lock = await loadLockAsync(home);
+    const rec = lock.plugins[name];
+    if (!rec) throw new PluginError(`未安装插件：${name}`);
+    rec.review_status = status;
+    await saveLockAsync(home, lock);
+    return rec;
+  });
+}
+
+/** @deprecated 第 103 批登记：async 路径改用 listPluginTombstonesAsync；同步版保留兼容。 */
+export function listPluginTombstones(home: string): { name: string; uninstalled_at: string; files_removed: string[] }[] {
+  return tombstoneList(loadLock(home));
+}
+
+/** listPluginTombstones 的 async 等价（第 103 批）：映射核共用， */
+export async function listPluginTombstonesAsync(home: string): Promise<{ name: string; uninstalled_at: string; files_removed: string[] }[]> {
+  return tombstoneList(await loadLockAsync(home));
+}
+
+/** 改状态目标判定核（第 103 批抽出，sync/async 共用）：墓碑/未安装 */
+function resolveStatusTarget(lock: PluginLock, name: string): PluginRecord {
+  const rec = lock.plugins[name];
   if (!rec && lock.tombstones?.[name]) throw new PluginError(`插件 ${name} 已卸载（墓碑 ${lock.tombstones[name].uninstalled_at}）：先重装再改状态`);
   if (!rec) throw new PluginError(`未安装插件：${name}`);
-  // 第 72 批：启用前复检内容哈希清单——被篡改的插件不许启用
-  // （fail-closed）；停用/归档永远放行，关掉坏东西不该被拦。
+  return rec;
+}
+
+/** 改固定目标判定核（第 103 批抽出，sync/async 共用）：只认已安装 */
+function resolvePinnedTarget(lock: PluginLock, name: string): PluginRecord {
+  const rec = lock.plugins[name];
+  if (!rec) throw new PluginError(`未安装插件：${name}`);
+  return rec;
+}
+
+/** 启用被完整性复检拒绝的报错核（第 103 批抽出，sync/async 共用文案）。 */
+function integrityRejectEnableError(name: string, v: VerifyResult): PluginError {
+  const bad = v.files.filter((f) => f.state !== "ok" && f.state !== "held")
+    .map((f) => `${f.rel}:${f.state}`).join("、");
+  return new PluginError(`插件 ${name} 内容完整性复检不过，拒绝启用（${bad}）；请重新安装或先卸载`);
+}
+
+/** @deprecated 第 103 批登记：async 路径改用 setPluginStatusAsync；同步版保留兼容。 */
+export function setPluginStatus(home: string, name: string, status: PluginStatus): PluginRecord {
+  checkPluginName(name);
+  const lock = loadLock(home);
+  const rec = resolveStatusTarget(lock, name);
+  //第 72 批：启用前复检内容哈希清单——被篡改的插件不许启用（fail-closed）；停用/归档永远放行，关掉坏东西不该被拦。
   if (status === "active") {
     const v = verifyRecord(home, rec);
     if (!v.ok) {
       recordIntegrityReject(home, rec.name, v);
-      const bad = v.files.filter((f) => f.state !== "ok" && f.state !== "held")
-        .map((f) => `${f.rel}:${f.state}`).join("、");
-      throw new PluginError(`插件 ${name} 内容完整性复检不过，拒绝启用（${bad}）；请重新安装或先卸载`);
+      throw integrityRejectEnableError(name, v);
     }
   }
   rec.status = status;
@@ -1182,24 +1489,78 @@ export function setPluginStatus(home: string, name: string, status: PluginStatus
   return rec;
 }
 
+/** setPluginStatus 的 async 等价（第 103 批）：目标判定/启用复检拒绝 */
+export function setPluginStatusAsync(home: string, name: string, status: PluginStatus): Promise<PluginRecord> {
+  return serializeInstall(async () => {
+    checkPluginName(name);
+    const lock = await loadLockAsync(home);
+    const rec = resolveStatusTarget(lock, name);
+    //第 72 批：启用前复检内容哈希清单——被篡改的插件不许启用（fail-closed）；停用/归档永远放行，关掉坏东西不该被拦。
+    if (status === "active") {
+      const v = await verifyRecordAsync(home, rec);
+      if (!v.ok) {
+        await recordIntegrityRejectAsync(home, rec.name, v);
+        throw integrityRejectEnableError(name, v);
+      }
+    }
+    rec.status = status;
+    await saveLockAsync(home, lock);
+    return rec;
+  });
+}
+
+/** @deprecated 第 103 批登记：async 路径改用 setPluginPinnedAsync；同步版保留兼容。 */
 export function setPluginPinned(home: string, name: string, pinned: boolean): PluginRecord {
   checkPluginName(name);
   const lock = loadLock(home);
-  const rec = lock.plugins[name];
-  if (!rec) throw new PluginError(`未安装插件：${name}`);
+  const rec = resolvePinnedTarget(lock, name);
   rec.pinned = pinned;
   saveLock(home, lock);
   return rec;
 }
 
-export function listPlugins(home: string): PluginRecord[] {
-  return Object.values(loadLock(home).plugins).sort((a, b) => a.name.localeCompare(b.name));
+/** setPluginPinned 的 async 等价（第 103 批）：目标判定文案核共用， */
+export function setPluginPinnedAsync(home: string, name: string, pinned: boolean): Promise<PluginRecord> {
+  return serializeInstall(async () => {
+    checkPluginName(name);
+    const lock = await loadLockAsync(home);
+    const rec = resolvePinnedTarget(lock, name);
+    rec.pinned = pinned;
+    await saveLockAsync(home, lock);
+    return rec;
+  });
 }
 
-/** 启用中插件的 skills 目录（供 loadSkills 追加；只含 active）。
- * 第 72 批：加载前逐个复检内容哈希清单——被篡改/缺失/多出未登记
- * 文件的插件本次不加载（fail-closed），stderr 明示并写遥测审计；
- * 其余插件不受影响。held（用户改过而保留）不算篡改，照常加载。 */
+/** 插件清单排序核（sync/async 共用）。 */
+function sortedPlugins(lock: PluginLock): PluginRecord[] {
+  return Object.values(lock.plugins).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**  */
+/** @deprecated 第 101 批登记：async 路径改用 listPluginsAsync（第 98 批已有）；同步版保留兼容。 */
+export function listPlugins(home: string): PluginRecord[] {
+  return sortedPlugins(loadLock(home));
+}
+
+/** listPlugins 的 async 等价（第 98 批）：排序口径逐字一致。 */
+export async function listPluginsAsync(home: string): Promise<PluginRecord[]> {
+  return sortedPlugins(await loadLockAsync(home));
+}
+
+/** 完整性复检不过的 stderr 警告核（sync/async 共用文案）。 */
+function integrityRejectWarning(pluginName: string, v: VerifyResult): string {
+  const bad = v.files.filter((f) => f.state !== "ok" && f.state !== "held")
+    .map((f) => `${f.rel}:${f.state}`).join("、");
+  return `警告：插件 ${pluginName} 内容完整性复检不过（${bad}），本次不加载其技能；请重新安装或卸载\n`;
+}
+
+/** 锁定文件损坏时降级插件技能的 stderr 警告核（sync/async 共用文案）。 */
+function pluginSkillsDegradeWarning(err: unknown): string {
+  return `警告：${err instanceof Error ? err.message : String(err)}；本次不加载插件技能\n`;
+}
+
+/**  */
+/** @deprecated 第 98 批登记：async 路径改用 pluginSkillDirsAsync；同步版保留兼容。 */
 export function pluginSkillDirs(home: string): string[] {
   try {
     const dirs: string[] = [];
@@ -1208,18 +1569,36 @@ export function pluginSkillDirs(home: string): string[] {
       const v = verifyRecord(home, p);
       if (!v.ok) {
         recordIntegrityReject(home, p.name, v);
-        const bad = v.files.filter((f) => f.state !== "ok" && f.state !== "held")
-          .map((f) => `${f.rel}:${f.state}`).join("、");
-        process.stderr.write(`警告：插件 ${p.name} 内容完整性复检不过（${bad}），本次不加载其技能；请重新安装或卸载\n`);
+        process.stderr.write(integrityRejectWarning(p.name, v));
         continue;
       }
       dirs.push(join(pluginDir(home, p.name), "skills"));
     }
     return dirs;
   } catch (err) {
-    // 第 43 批：锁定文件损坏时只降级插件技能（不回写、不拖垮 agent
-    // 启动），stderr 明示；安装/卸载/改状态等写路径仍由 loadLock 抛错拦下。
-    process.stderr.write(`警告：${err instanceof Error ? err.message : String(err)}；本次不加载插件技能\n`);
+    //第 43 批：锁定文件损坏时只降级插件技能（不回写、不拖垮 agent启动），stderr 明示；安装/卸载/改状态等写路径仍由 loadLock 抛错拦下。
+    process.stderr.write(pluginSkillsDegradeWarning(err));
+    return [];
+  }
+}
+
+/** pluginSkillDirs 的 async 等价（第 98 批）：active 筛选、逐个顺序 */
+export async function pluginSkillDirsAsync(home: string): Promise<string[]> {
+  try {
+    const dirs: string[] = [];
+    for (const p of await listPluginsAsync(home)) {
+      if (p.status !== "active") continue;
+      const v = await verifyRecordAsync(home, p);
+      if (!v.ok) {
+        await recordIntegrityRejectAsync(home, p.name, v);
+        process.stderr.write(integrityRejectWarning(p.name, v));
+        continue;
+      }
+      dirs.push(join(pluginDir(home, p.name), "skills"));
+    }
+    return dirs;
+  } catch (err) {
+    process.stderr.write(pluginSkillsDegradeWarning(err));
     return [];
   }
 }
@@ -1236,25 +1615,47 @@ export interface VerifyResult {
   ok: boolean;
 }
 
-/**
- * 内容完整性复检（第 72 批强化）：清单内文件逐个比 sha256
- * （软链一律算 modified——内容对了也不许借道读区外文件）；
- * skills/*.md 与 panel/*.html 里多出未登记文件算 extra（从未
- * 预览确认过的内容不许混进加载面；根目录 bot.json 等市场文件
- * 不在插件清单内，不查）。held 文件内容不比，但软链仍拦。
- */
+/**  */
+/** 复检判定核（第 98 批抽出，sync/async 共用）：比哈希前的状态判定—— */
+function verifyPreHashState(
+  st: { isSymbolicLink(): boolean; isFile(): boolean } | null,
+  held: boolean,
+): VerifyFileResult["state"] | null {
+  if (st === null) return "missing";
+  if (st.isSymbolicLink() || !st.isFile()) return "modified";
+  if (held) return "held";
+  return null;
+}
+
+/** 未登记文件（extra）判定核（sync/async 共用）。 */
+function verifyExtraFiles(
+  rec: PluginRecord, sub: string, ext: string, entries: string[],
+): VerifyFileResult[] {
+  const out: VerifyFileResult[] = [];
+  for (const f of entries) {
+    if (!f.endsWith(ext)) continue;
+    const rel = `${sub}/${f}`;
+    if (!(rel in rec.files)) out.push({ rel, state: "extra" });
+  }
+  return out;
+}
+
+/** 复检结论核（sync/async 共用）。 */
+function verifyResultOf(rec: PluginRecord, files: VerifyFileResult[]): VerifyResult {
+  return { name: rec.name, files, ok: files.every((f) => f.state === "ok" || f.state === "held") };
+}
+
 function verifyRecord(home: string, rec: PluginRecord): VerifyResult {
   const held = new Set(rec.held_modified ?? []);
   const files: VerifyFileResult[] = [];
   const dest = pluginDir(home, rec.name);
   for (const [rel, hash] of Object.entries(rec.files)) {
     const target = join(dest, rel);
-    let st;
-    try { st = lstatSync(target); } catch { files.push({ rel, state: "missing" }); continue; }
-    if (st.isSymbolicLink() || !st.isFile()) files.push({ rel, state: "modified" });
-    else if (held.has(rel)) files.push({ rel, state: "held" });
-    else if (sha256File(target) === hash) files.push({ rel, state: "ok" });
-    else files.push({ rel, state: "modified" });
+    let st = null;
+    try { st = lstatSync(target); } catch { /* 不存在：missing */ }
+    const pre = verifyPreHashState(st, held.has(rel));
+    if (pre !== null) files.push({ rel, state: pre });
+    else files.push({ rel, state: sha256File(target) === hash ? "ok" : "modified" });
   }
   for (const [sub, ext] of [["skills", ".md"], ["panel", ".html"]] as const) {
     const subDir = join(dest, sub);
@@ -1266,15 +1667,40 @@ function verifyRecord(home: string, rec: PluginRecord): VerifyResult {
       }
       entries = readdirSync(subDir).sort();
     } catch { continue; }
-    for (const f of entries) {
-      if (!f.endsWith(ext)) continue;
-      const rel = `${sub}/${f}`;
-      if (!(rel in rec.files)) files.push({ rel, state: "extra" });
-    }
+    files.push(...verifyExtraFiles(rec, sub, ext, entries));
   }
-  return { name: rec.name, files, ok: files.every((f) => f.state === "ok" || f.state === "held") };
+  return verifyResultOf(rec, files);
 }
 
+/** verifyRecord 的 async 等价（第 98 批）：判定核共用、逐文件顺序 */
+async function verifyRecordAsync(home: string, rec: PluginRecord): Promise<VerifyResult> {
+  const held = new Set(rec.held_modified ?? []);
+  const files: VerifyFileResult[] = [];
+  const dest = pluginDir(home, rec.name);
+  for (const [rel, hash] of Object.entries(rec.files)) {
+    const target = join(dest, rel);
+    let st = null;
+    try { st = await lstatAsync(target); } catch { /* 不存在：missing */ }
+    const pre = verifyPreHashState(st, held.has(rel));
+    if (pre !== null) files.push({ rel, state: pre });
+    else files.push({ rel, state: (await sha256FileAsync(target)) === hash ? "ok" : "modified" });
+  }
+  for (const [sub, ext] of [["skills", ".md"], ["panel", ".html"]] as const) {
+    const subDir = join(dest, sub);
+    let entries: string[];
+    try {
+      if ((await lstatAsync(subDir)).isSymbolicLink()) {
+        files.push({ rel: `${sub}/`, state: "modified" });
+        continue;
+      }
+      entries = (await readdirAsync(subDir)).sort();
+    } catch { continue; }
+    files.push(...verifyExtraFiles(rec, sub, ext, entries));
+  }
+  return verifyResultOf(rec, files);
+}
+
+/** @deprecated 第 99 批登记：async 路径改用 verifyPluginAsync；同步版保留兼容。 */
 export function verifyPlugin(home: string, name: string): VerifyResult {
   checkPluginName(name);
   const rec = loadLock(home).plugins[name];
@@ -1282,25 +1708,48 @@ export function verifyPlugin(home: string, name: string): VerifyResult {
   return verifyRecord(home, rec);
 }
 
-/**
- * 第 72 批：完整性拒绝写遥测审计（plugins/telemetry.jsonl，
- * action=integrity_reject）。pluginSkillDirs 每次建 agent 都可能
- * 命中，进程内按「插件+坏文件清单」去重，同一篡改只记一条；
- * 内容再变（清单不同）会再记。写失败不影响拒绝本身。
- */
+/** verifyPlugin 的 async 等价（第 99 批）：名字校验、未安装文案与 */
+export async function verifyPluginAsync(home: string, name: string): Promise<VerifyResult> {
+  checkPluginName(name);
+  const rec = (await loadLockAsync(home)).plugins[name];
+  if (!rec) throw new PluginError(`未安装插件：${name}`);
+  return verifyRecordAsync(home, rec);
+}
+
+/**  */
 const integrityRejectSeen = new Set<string>();
-function recordIntegrityReject(home: string, pluginName: string, v: VerifyResult): void {
+
+/** 拒绝审计去重核（sync/async 共用同一张表）：首次命中回坏文件清单 */
+function claimIntegrityReject(home: string, pluginName: string, v: VerifyResult): string[] | null {
   const bad = v.files.filter((f) => f.state !== "ok" && f.state !== "held")
     .map((f) => `${f.rel}:${f.state}`);
   const key = `${home}\0${pluginName}\0${bad.join(",")}`;
-  if (integrityRejectSeen.has(key)) return;
+  if (integrityRejectSeen.has(key)) return null;
   integrityRejectSeen.add(key);
+  return bad;
+}
+
+/** 拒绝审计行拼装核（sync/async 共用）。 */
+function integrityRejectLine(pluginName: string, bad: string[]): string {
+  return JSON.stringify({ ts: new Date().toISOString(), plugin: pluginName, action: "integrity_reject", files: bad });
+}
+
+function recordIntegrityReject(home: string, pluginName: string, v: VerifyResult): void {
+  const bad = claimIntegrityReject(home, pluginName, v);
+  if (bad === null) return;
   try {
     mkdirSync(pluginsDir(home), { recursive: true });
-    appendLedgerLine(
-      telemetryPath(home),
-      JSON.stringify({ ts: new Date().toISOString(), plugin: pluginName, action: "integrity_reject", files: bad }),
-    );
+    appendLedgerLine(telemetryPath(home), integrityRejectLine(pluginName, bad));
+  } catch { /* 审计写失败不影响拒绝本身 */ }
+}
+
+/** recordIntegrityReject 的 async 等价（第 98 批）：去重表与审计行 */
+async function recordIntegrityRejectAsync(home: string, pluginName: string, v: VerifyResult): Promise<void> {
+  const bad = claimIntegrityReject(home, pluginName, v);
+  if (bad === null) return;
+  try {
+    await mkdirAsync(pluginsDir(home), { recursive: true });
+    await appendLedgerLineAsync(telemetryPath(home), integrityRejectLine(pluginName, bad));
   } catch { /* 审计写失败不影响拒绝本身 */ }
 }
 
@@ -1314,28 +1763,42 @@ export function recordUse(home: string, pluginName: string, skillName: string): 
   } catch { /* 遥测写失败不影响主流程 */ }
 }
 
+/** 遥测行里某插件的最后使用时间核（sync/async 共用）：坏行跳过、 */
+function lastUsedFromLines(lines: string[], pluginName: string): number | null {
+  let last: number | null = null;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      const e = JSON.parse(line) as { ts?: string; plugin?: string };
+      if (e.plugin === pluginName && typeof e.ts === "string") {
+        const t = Date.parse(e.ts);
+        if (Number.isFinite(t) && (last === null || t > last)) last = t;
+      }
+    } catch { /* 跳过坏行 */ }
+  }
+  return last;
+}
+
 function lastUsedAt(home: string, pluginName: string): number | null {
   try {
-    let last: number | null = null;
-    // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
-    for (const line of readLedgerAllLines(telemetryPath(home)).lines) {
-      if (!line.trim()) continue;
-      try {
-        const e = JSON.parse(line) as { ts?: string; plugin?: string };
-        if (e.plugin === pluginName && typeof e.ts === "string") {
-          const t = Date.parse(e.ts);
-          if (Number.isFinite(t) && (last === null || t > last)) last = t;
-        }
-      } catch { /* 跳过坏行 */ }
-    }
-    return last;
+    //第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
+    return lastUsedFromLines(readLedgerAllLines(telemetryPath(home)).lines, pluginName);
   } catch {
     return null;
   }
 }
 
-/** 生命周期刷新：active 且超过 STALE_AFTER_DAYS 没用过 → stale（pinned 不豁免，
- * 但 archived/disabled 不动）。返回被降级的名字。 */
+/** lastUsedAt 的 async 等价（第 100 批）：分段全读走 */
+async function lastUsedAtAsync(home: string, pluginName: string): Promise<number | null> {
+  try {
+    return lastUsedFromLines((await readLedgerAllLinesAsync(telemetryPath(home))).lines, pluginName);
+  } catch {
+    return null;
+  }
+}
+
+/** 生命周期刷新：active 且超过 STALE_AFTER_DAYS 没用过 → stale（pinned 不豁免， */
+/** @deprecated 第 100 批登记：async 路径改用 refreshLifecycleAsync；同步版保留兼容。 */
 export function refreshLifecycle(home: string, nowMs: number = Date.now()): string[] {
   const lock = loadLock(home);
   const changed: string[] = [];
@@ -1354,51 +1817,121 @@ export function refreshLifecycle(home: string, nowMs: number = Date.now()): stri
   return changed;
 }
 
+/** refreshLifecycle 的 async 等价（第 100 批）：loadLockAsync 读锁、 */
+export async function refreshLifecycleAsync(home: string, nowMs: number = Date.now()): Promise<string[]> {
+  const lock = await loadLockAsync(home);
+  const changed: string[] = [];
+  const cutoff = nowMs - STALE_AFTER_DAYS * 24 * 3600 * 1000;
+  for (const rec of Object.values(lock.plugins)) {
+    if (rec.status !== "active") continue;
+    const last = await lastUsedAtAsync(home, rec.name);
+    const installed = Date.parse(rec.installed_at);
+    const ref = last ?? (Number.isFinite(installed) ? installed : nowMs);
+    if (ref < cutoff) {
+      rec.status = "stale";
+      changed.push(rec.name);
+    }
+  }
+  if (changed.length) await saveLockAsync(home, lock);
+  return changed;
+}
+
 export interface AuditResult {
   staleNow: string[];
   verified: VerifyResult[];
+  /** 第 138 批：未审核插件名（明示，不自动拦截）。 */
+  unreviewed: string[];
 }
 
+/** @deprecated 第 99 批登记：async 路径改用 auditPluginsAsync；同步版保留兼容。 */
 export function auditPlugins(home: string): AuditResult {
   const staleNow = refreshLifecycle(home);
-  const verified = listPlugins(home).map((p) => verifyPlugin(home, p.name));
-  return { staleNow, verified };
+  const plugins = listPlugins(home);
+  const verified = plugins.map((p) => verifyPlugin(home, p.name));
+  return { staleNow, verified, unreviewed: plugins.filter((p) => p.review_status !== "reviewed").map((p) => p.name) };
 }
 
-export function loadRegistry(home: string): RegistryEntry[] {
-  const seen = new Set<string>();
-  const out: RegistryEntry[] = [];
-  const candidates = [
+/** auditPlugins 的 async 等价（第 99 批）：先 refreshLifecycleAsync */
+export async function auditPluginsAsync(home: string): Promise<AuditResult> {
+  const staleNow = await refreshLifecycleAsync(home);
+  const verified: VerifyResult[] = [];
+  const plugins = await listPluginsAsync(home);
+  for (const p of plugins) {
+    verified.push(await verifyPluginAsync(home, p.name));
+  }
+  return { staleNow, verified, unreviewed: plugins.filter((p) => p.review_status !== "reviewed").map((p) => p.name) };
+}
+
+/** 登记表双候选路径（第 103 批抽出，sync/async 共用）：当前目录的 */
+function registryCandidates(home: string): string[] {
+  return [
     join(process.cwd(), "plugins", "registry.json"),
     join(pluginsDir(home), "registry.json"),
   ];
-  for (const path of candidates) {
-    try {
-      const data = JSON.parse(readFileSync(path, "utf-8")) as { plugins?: RegistryEntry[] };
-      const list = Array.isArray(data?.plugins) ? data.plugins : [];
-      for (const e of list) {
-        if (!e || typeof e.name !== "string" || seen.has(e.name)) continue;
-        seen.add(e.name);
-        // 第 72 批：声明的 sha256/commit 形状不对就丢字段（不让畸形
-        // 声明冒充 pin；条目本身照常可搜，安装时以实际内容为准）。
-        const sha = normalizeSha256Hex(e.sha256 ?? null);
-        if (sha) e.sha256 = sha;
-        else delete e.sha256;
-        const commit = normalizeCommitSha(e.commit ?? null);
-        if (commit) e.commit = commit;
-        else delete e.commit;
-        out.push(e);
-      }
-    } catch { /* 没有登记文件是正常情况 */ }
+}
+
+/** 登记表条目清洗/去重核（第 103 批抽出，sync/async 共用）：无 name */
+function collectRegistryEntries(data: unknown, seen: Set<string>, out: RegistryEntry[]): void {
+  const list = Array.isArray((data as { plugins?: RegistryEntry[] } | null)?.plugins)
+    ? (data as { plugins: RegistryEntry[] }).plugins : [];
+  for (const e of list) {
+    if (!e || typeof e.name !== "string" || seen.has(e.name)) continue;
+    seen.add(e.name);
+    const sha = normalizeSha256Hex(e.sha256 ?? null);
+    if (sha) e.sha256 = sha;
+    else delete e.sha256;
+    const commit = normalizeCommitSha(e.commit ?? null);
+    if (commit) e.commit = commit;
+    else delete e.commit;
+    out.push(e);
   }
+}
+
+/** 登记表排序核（sync/async 共用）：按名字 localeCompare。 */
+function sortedRegistry(out: RegistryEntry[]): RegistryEntry[] {
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function searchRegistry(home: string, query?: string): RegistryEntry[] {
+/** @deprecated 第 103 批登记：async 路径改用 loadRegistryAsync；同步版保留兼容。 */
+export function loadRegistry(home: string): RegistryEntry[] {
+  const seen = new Set<string>();
+  const out: RegistryEntry[] = [];
+  for (const path of registryCandidates(home)) {
+    try {
+      collectRegistryEntries(JSON.parse(readFileSync(path, "utf-8")) as unknown, seen, out);
+    } catch { /* 没有登记文件是正常情况 */ }
+  }
+  return sortedRegistry(out);
+}
+
+/** loadRegistry 的 async 等价（第 103 批）：双候选顺序、去重、条目 */
+export async function loadRegistryAsync(home: string): Promise<RegistryEntry[]> {
+  const seen = new Set<string>();
+  const out: RegistryEntry[] = [];
+  for (const path of registryCandidates(home)) {
+    try {
+      collectRegistryEntries(JSON.parse(await readFileAsync(path, "utf-8")) as unknown, seen, out);
+    } catch { /* 没有登记文件是正常情况 */ }
+  }
+  return sortedRegistry(out);
+}
+
+/** 登记表搜索过滤核（第 103 批抽出，sync/async 共用）：空查询全回， */
+function filterRegistry(entries: RegistryEntry[], query?: string): RegistryEntry[] {
   const q = (query ?? "").trim().toLowerCase();
-  return loadRegistry(home).filter((e) => {
+  return entries.filter((e) => {
     if (!q) return true;
     return e.name.toLowerCase().includes(q)
       || (e.description ?? "").toLowerCase().includes(q);
   });
+}
+
+/** @deprecated 第 103 批登记：async 路径改用 searchRegistryAsync；同步版保留兼容。 */
+export function searchRegistry(home: string, query?: string): RegistryEntry[] {
+  return filterRegistry(loadRegistry(home), query);
+}
+
+/** searchRegistry 的 async 等价（第 103 批）：过滤核共用，登记表走 */
+export async function searchRegistryAsync(home: string, query?: string): Promise<RegistryEntry[]> {
+  return filterRegistry(await loadRegistryAsync(home), query);
 }

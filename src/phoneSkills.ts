@@ -12,7 +12,8 @@
 //
 // 上限：200 条技能 / 50 条笔记（Poki 的 caps）；技能文件 0600，
 // 与 phone.json 同一目录。
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { EvidenceStore } from "./evidence.ts";
@@ -98,6 +99,7 @@ function notesPath(home: string): string {
  */
 function readJsonFile<T>(path: string, fallback: T): T {
   let raw: string;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = readFileSync(path, "utf-8");
   } catch (err) {
@@ -110,7 +112,7 @@ function readJsonFile<T>(path: string, fallback: T): T {
     return data;
   } catch {
     const backup = `${path}.corrupt`;
-    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    try { copyCorruptIfUnchangedSync(path, backup, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
     throw new Error(`手机技能账本已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建：${path}`);
   }
 }
@@ -119,12 +121,13 @@ function writeJsonFile0600(path: string, value: unknown): void {
   // 第 43 批：直写入口同样拒绝覆盖损坏原文件（saveConfig 同款守卫）——
   // 调用方拿着别处来的整表直接写时，也不能把损坏账本静默抹掉。
   if (existsSync(path)) {
+    const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
     try {
       const existing = JSON.parse(readFileSync(path, "utf-8")) as unknown;
       if (!Array.isArray(existing)) throw new Error("phone skills shape invalid");
     } catch {
       const backup = `${path}.corrupt`;
-      try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      try { copyCorruptIfUnchangedSync(path, backup, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
       throw new Error(`手机技能账本已损坏，拒绝覆盖保存（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建：${path}`);
     }
   }
@@ -148,11 +151,8 @@ export function findPhoneSkill(home: string, id: string): PhoneSkill | null {
   return readPhoneSkills(home).find((s) => s.id === id) ?? null;
 }
 
-/**
- * 存一条技能。锁定的技能不让改（返回 null）；超过 200 条时不让新存
- * （返回 null，先删旧的再存）。
- */
-export function savePhoneSkill(home: string, skill: PhoneSkill): PhoneSkill | null {
+/** 存技能落盘核（第 97 批抽出，sync/async 共用）：只写账本，保存事件由调用方记。 */
+function savePhoneSkillCore(home: string, skill: PhoneSkill): PhoneSkill | null {
   let skills: PhoneSkill[];
   try {
     skills = readPhoneSkills(home);
@@ -172,8 +172,25 @@ export function savePhoneSkill(home: string, skill: PhoneSkill): PhoneSkill | nu
     skills.push({ ...toSave, createdAt: toSave.createdAt || now });
   }
   writePhoneSkills(home, skills);
-  recordPhoneSkillSavedEvent(home, toSave);
   return toSave;
+}
+
+/**
+ * 存一条技能。锁定的技能不让改（返回 null）；超过 200 条时不让新存
+ * （返回 null，先删旧的再存）。
+ * @deprecated 第 97 批登记：async 路径改用 savePhoneSkillAsync；同步版保留兼容。
+ */
+export function savePhoneSkill(home: string, skill: PhoneSkill): PhoneSkill | null {
+  const saved = savePhoneSkillCore(home, skill);
+  if (saved) recordPhoneSkillSavedEvent(home, saved);
+  return saved;
+}
+
+/** savePhoneSkill 的 async 等价（第 97 批）：保存事件证据走 createAsync+saveAsync，失败不拦口径一致。 */
+export async function savePhoneSkillAsync(home: string, skill: PhoneSkill): Promise<PhoneSkill | null> {
+  const saved = savePhoneSkillCore(home, skill);
+  if (saved) await recordPhoneSkillSavedEventAsync(home, saved);
+  return saved;
 }
 
 /**
@@ -182,9 +199,21 @@ export function savePhoneSkill(home: string, skill: PhoneSkill): PhoneSkill | nu
  * （K7）会因此超时；证据账本一次写盘，保存本身不受影响。
  * 只记技能 id、App、步数。
  */
+/** @deprecated 第 97 批登记：async 路径改用 recordPhoneSkillSavedEventAsync；同步版保留兼容。 */
 function recordPhoneSkillSavedEvent(home: string, skill: PhoneSkill): void {
   try {
     new EvidenceStore(join(resolveNyraHome(home), "evidence"), "phone-skills").save(
+      "phone_skill_saved",
+      `phone_skill_saved://${skill.id}`,
+      `phone_skill_saved\n技能：${skill.id}\nApp：${skill.app}\n步数：${skill.steps.length}`,
+    );
+  } catch { /* 事件写失败不破坏保存本身 */ }
+}
+
+/** recordPhoneSkillSavedEvent 的 async 等价（第 97 批）：证据走 createAsync+saveAsync，失败不拦口径一致。 */
+async function recordPhoneSkillSavedEventAsync(home: string, skill: PhoneSkill): Promise<void> {
+  try {
+    await (await EvidenceStore.createAsync(join(resolveNyraHome(home), "evidence"), "phone-skills")).saveAsync(
       "phone_skill_saved",
       `phone_skill_saved://${skill.id}`,
       `phone_skill_saved\n技能：${skill.id}\nApp：${skill.app}\n步数：${skill.steps.length}`,

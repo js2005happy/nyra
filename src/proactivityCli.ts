@@ -18,13 +18,13 @@ import {
   isQuietHours,
   isValidHHMM,
   levelAllows,
-  runProactivityCheck,
-  addExpectedReply,
+  runProactivityCheckAsync,
+  addExpectedReplyAsync,
   listExpectedReplies,
-  markExpectedArrived,
+  markExpectedArrivedAsync,
   dropExpectedReply,
   parseExpectedDue,
-  checkDeviceOnlineTriggers,
+  checkDeviceOnlineTriggersAsync,
   listProactivityChecks,
   PROACTIVITY_LEVELS,
   type ProactivityLevel,
@@ -115,7 +115,7 @@ export async function handleProactivity(argv: string[], home: string): Promise<n
   }
 
   if (action === "check") {
-    const result = runProactivityCheck(home);
+    const result = await runProactivityCheckAsync(home);
     if (result.skipped) {
       process.stdout.write(`${result.quietLine ?? "[quiet] 主动提醒已关"}\n`);
       return 0;
@@ -143,7 +143,7 @@ export async function handleProactivity(argv: string[], home: string): Promise<n
       process.stderr.write(`到点时间认不出来：${JSON.stringify(whenText)}。只认：今天/明天/周X HH:MM、YYYY-MM-DD HH:MM、HH:MM。\n`);
       return 2;
     }
-    const item = addExpectedReply(home, { who, what, dueAt });
+    const item = await addExpectedReplyAsync(home, { who, what, dueAt });
     process.stdout.write(`已记下：等${who}的${what}，到 ${new Date(dueAt).toISOString().slice(0, 16).replace("T", " ")}（id ${item.id.slice(0, 8)}）。到点会在原对话问一句“来了吗？”。\n`);
     return 0;
   }
@@ -167,7 +167,7 @@ export async function handleProactivity(argv: string[], home: string): Promise<n
       process.stderr.write(`用法：nyra proactivity ${action} <id>（id 可只给前几位）。\n`);
       return 2;
     }
-    const item = action === "expect-arrived" ? markExpectedArrived(home, id) : dropExpectedReply(home, id);
+    const item = action === "expect-arrived" ? await markExpectedArrivedAsync(home, id) : dropExpectedReply(home, id);
     if (!item) {
       process.stderr.write(`找不到这条预期回复：${id}（可能已标记过，或 id 不对）。\n`);
       return 2;
@@ -182,7 +182,7 @@ export async function handleProactivity(argv: string[], home: string): Promise<n
       process.stdout.write(`设备上线触发现在不开（档位是 ${LEVEL_TEXT[cfg.level]}，default/high 才派发）。\n`);
       return 0;
     }
-    const result = checkDeviceOnlineTriggers(home);
+    const result = await checkDeviceOnlineTriggersAsync(home);
     if (result.dispatched.length === 0) {
       process.stdout.write(`查了 ${result.checked} 台在线设备，没有刚上线的（或没配 device.online 触发器）。\n`);
       return 0;
