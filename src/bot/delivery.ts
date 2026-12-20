@@ -14,8 +14,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
-import { atomicWriteJson } from "./dedupAndQuota.ts";
-import { recordBotEvent } from "./approvalBridge.ts";
+import { atomicWriteJson, atomicWriteJsonAsync } from "./dedupAndQuota.ts";
+import { recordBotEvent, recordBotEventAsync } from "./approvalBridge.ts";
 import type { BotChannel } from "./types.ts";
 
 export const BOT_DELIVERY_FILE = "bot-delivery.json";
@@ -47,6 +47,34 @@ export function getDeliverHere(home: string): DeliveryTarget | null {
 }
 
 /** 设投递目标（覆盖旧的）。 */
+/** setDeliverHere 落账核（第 97 批抽出）：设定事件交调用方记。
+ * 第 100 批登记：同步核只剩同步版在用，async 路径走 Async 核。 */
+function setDeliverHereCore(
+  home: string,
+  chatId: string,
+  channel: BotChannel,
+  setBy: string,
+  now: number,
+): DeliveryTarget {
+  const target: DeliveryTarget = { chatId, channel, setAt: now, setBy };
+  atomicWriteJson(home, BOT_DELIVERY_FILE, target);
+  return target;
+}
+
+/** setDeliverHereCore 的 async 等价（第 100 批）：落盘走 atomicWriteJsonAsync。 */
+async function setDeliverHereCoreAsync(
+  home: string,
+  chatId: string,
+  channel: BotChannel,
+  setBy: string,
+  now: number,
+): Promise<DeliveryTarget> {
+  const target: DeliveryTarget = { chatId, channel, setAt: now, setBy };
+  await atomicWriteJsonAsync(home, BOT_DELIVERY_FILE, target);
+  return target;
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 setDeliverHereAsync；同步版保留兼容。 */
 export function setDeliverHere(
   home: string,
   chatId: string,
@@ -54,17 +82,54 @@ export function setDeliverHere(
   setBy: string,
   now: number = Date.now(),
 ): DeliveryTarget {
-  const target: DeliveryTarget = { chatId, channel, setAt: now, setBy };
-  atomicWriteJson(home, BOT_DELIVERY_FILE, target);
+  const target = setDeliverHereCore(home, chatId, channel, setBy, now);
   recordBotEvent(home, null, "bot_deliver_here_set", { chat_id: chatId, channel });
   return target;
 }
 
+/** setDeliverHere 的 async 等价（第 97 批事件、第 100 批落盘）：设定事件走 recordBotEventAsync，落账走 atomicWriteJsonAsync。 */
+export async function setDeliverHereAsync(
+  home: string,
+  chatId: string,
+  channel: BotChannel,
+  setBy: string,
+  now: number = Date.now(),
+): Promise<DeliveryTarget> {
+  const target = await setDeliverHereCoreAsync(home, chatId, channel, setBy, now);
+  await recordBotEventAsync(home, null, "bot_deliver_here_set", { chat_id: chatId, channel });
+  return target;
+}
+
 /** 清投递目标；原来没设返回 false。 */
-export function clearDeliverHere(home: string): boolean {
+/** clearDeliverHere 落账核（第 97 批抽出）：原来没设回 null，清除
+ * 事件交调用方记。第 100 批登记：同步核只剩同步版在用。 */
+function clearDeliverHereCore(home: string): DeliveryTarget | null {
   const current = getDeliverHere(home);
-  if (!current) return false;
+  if (!current) return null;
   atomicWriteJson(home, BOT_DELIVERY_FILE, {});
+  return current;
+}
+
+/** clearDeliverHereCore 的 async 等价（第 100 批）：落盘走 atomicWriteJsonAsync。 */
+async function clearDeliverHereCoreAsync(home: string): Promise<DeliveryTarget | null> {
+  const current = getDeliverHere(home);
+  if (!current) return null;
+  await atomicWriteJsonAsync(home, BOT_DELIVERY_FILE, {});
+  return current;
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 clearDeliverHereAsync；同步版保留兼容。 */
+export function clearDeliverHere(home: string): boolean {
+  const current = clearDeliverHereCore(home);
+  if (!current) return false;
   recordBotEvent(home, null, "bot_deliver_here_cleared", { channel: current.channel });
+  return true;
+}
+
+/** clearDeliverHere 的 async 等价（第 97 批事件、第 100 批落盘）：清除事件走 recordBotEventAsync，落账走 atomicWriteJsonAsync。 */
+export async function clearDeliverHereAsync(home: string): Promise<boolean> {
+  const current = await clearDeliverHereCoreAsync(home);
+  if (!current) return false;
+  await recordBotEventAsync(home, null, "bot_deliver_here_cleared", { channel: current.channel });
   return true;
 }

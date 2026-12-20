@@ -1,29 +1,7 @@
-// src/approvalRules.ts — “允许并不再询问”的前缀规则（auto 模式审批卡用）。
-//
-// 设计借鉴 Codex 的审批弹窗（只借鉴设计，不抄代码）：一次审批可以顺手记下一条
-// **窄**规则，同类操作以后不再打扰。两种规则：
-//   - prefix：shell 命令的 argv 以固定几个词开头，例如 ["git","status"]、
-//     ["python3","-m","pytest"]、["npm","run","test"]。
-//   - edits：内置文件编辑工具（write_file / edit_file / apply_patch / plan）在本工作区内。
-//     这些工具本来就拒绝写工作区外的路径，所以这条规则不会扩大可写范围。
-//
-// 作用范围：
-//   - session：只在内存里，会话结束即失效（SessionRules）。
-//   - project：存 <NYRA_HOME>/approval_rules.json，按项目绝对路径分组；
-//     **从不写进项目目录**，克隆来的仓库带不进规则（RuleStore）。
-//
-// 安全模型（与 nyra-approval 的 Python 草稿 approval_rules.py 同语义）：
-//   - 只给“简单命令”提供规则：一个程序 + 普通单词。含 ; & | < > $ ` ( ) { } * ? [ ] ~ ! ^ % # \
-//     换行、制表符或 FOO=bar 前缀的，只能单次允许。
-//   - 删除、提权、联网、执行任意代码的程序（rm、sudo、curl、ssh、bash -c、python -c、
-//     find、xargs……）不给规则；危险子命令（git push/reset/clean、npm install/publish……）也不给。
-//   - **匹配时重新做同样的简单命令检查**：`git status; rm -rf x`、`git status && curl …`、
-//     `git status $(…)`、反引号、换行一律匹配不上 `git status` 规则——没有绕过口子。
-//   - 手改规则文件也放不开 rm：匹配时再校验前缀本身是否允许（纵深防御）。
-//   - 规则只在 auto/creator 模式且有交互前端时生效：readonly 照样拒绝，full 本来不问，
-//     非交互 auto 照样拒绝（调用方 tools.checkApproval 保证）。
+//src/approvalRules.ts — “允许并不再询问”的前缀规则（auto 模式审批卡用）。设计借鉴 Codex 的审批弹窗（只借鉴设计，不抄代码）：一次审批可以顺手记下一条**窄**规则，同类操作以后不再打扰。两种规则：  - prefix：shell 命令的 argv 以固定几个词开头，例如 ["git","status"]、    ["python3","-m","pytest"]、["npm","run","test"]。  - edits：内置文件编辑工具（write_file / edit_file / apply_patch / plan）在本工作区内。    这些工具本来就拒绝写工作区外的路径，所以这条规则不会扩大可写范围。作用范围：  - session：只在内存里，会话结束即失效（SessionRules）。  - project：存 <NYRA_HOME>/approval_rules.json，按项目绝对路径分组；    **从不写进项目目录**，克隆来的仓库带不进规则（RuleStore）。安全模型（与 nyra-approval 的 Python 草稿 approval_rules.py 同语义）：  - 只给“简单命令”提供规则：一个程序 + 普通单词。含 ; & | < > $ ` ( ) { } * ? [ ] ~ ! ^ % # \    换行、制表符或 FOO=bar 前缀的，只能单次允许。  - 删除、提权、联网、执行任意代码的程序（rm、sudo、curl、ssh、bash -c、python -c、    find、xargs……）不给规则；危险子命令（git push/reset/clean、npm install/publish……）也不给。  - **匹配时重新做同样的简单命令检查**：`git status; rm -rf x`、`git status && curl …`、    `git status $(…)`、反引号、换行一律匹配不上 `git status` 规则——没有绕过口子。  - 手改规则文件也放不开 rm：匹配时再校验前缀本身是否允许（纵深防御）。  - 规则只在 auto/creator 模式且有交互前端时生效：readonly 照样拒绝，full 本来不问，    非交互 auto 照样拒绝（调用方 tools.checkApproval 保证）。
 import { randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export const RULES_FILENAME = "approval_rules.json";
@@ -41,7 +19,7 @@ export class RuleError extends Error {
   constructor(message: string) { super(message); this.name = "RuleError"; }
 }
 
-// 出现任意一个就不是“简单命令”。
+//出现任意一个就不是“简单命令”。
 const SHELL_META = new Set(";&|<>$`(){}*?[]~!^%#\\\n\r\t\x00".split(""));
 
 const NO_RULE_PROGRAMS = new Set(`
@@ -64,7 +42,7 @@ const INTERPRETER_RE = /^python3(\.\d+)?$|^python$|^py$/;
 const MODULE_RE = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 const NO_RULE_MODULES = new Set(["pip", "http.server", "venv", "ensurepip", "pydoc", "webbrowser", "smtpd", "ftplib"]);
 
-// 第一个参数必须是子命令的工具；null = 一律不给规则；空集合 = 子命令都可以。
+//第一个参数必须是子命令的工具；null = 一律不给规则；空集合 = 子命令都可以。
 const SUBCOMMAND_TOOLS: Record<string, Set<string> | null> = {
   git: new Set(("push pull fetch clone remote clean reset checkout restore rm mv config filter-branch filter-repo gc " +
     "prune submodule stash update-ref reflog switch rebase merge cherry-pick revert commit tag branch worktree " +
@@ -85,7 +63,7 @@ const SUBCOMMAND_TOOLS: Record<string, Set<string> | null> = {
   make: new Set(),
   deno: null,
 };
-// 让只读命令变成写文件 / 跑程序 / 改配置的参数（git log --output=…、git -c …）。
+//让只读命令变成写文件 / 跑程序 / 改配置的参数（git log --output=…、git -c …）。
 const RISKY_ARG_PREFIXES = ["--output", "--exec", "--upload-pack", "--receive-pack", "--config", "--git-dir", "--work-tree", "--ext-diff", "-c"];
 const SUBCOMMAND_RE = /^[a-z][a-z0-9_:-]*$/;
 
@@ -121,7 +99,7 @@ export function isSimpleCommand(command: unknown): boolean {
     if (SHELL_META.has(ch)) return false;
     const code = ch.codePointAt(0) ?? 0;
     if (code < 32 || code === 0x7f) return false;
-    // Unicode 行分隔符 / 段分隔符也可能被某些 shell 当换行：一律拒绝。
+    //Unicode 行分隔符 / 段分隔符也可能被某些 shell 当换行：一律拒绝。
     if (code === 0x2028 || code === 0x2029 || code === 0x85) return false;
   }
   const words = splitWords(command);
@@ -214,7 +192,7 @@ export function isUnattendedSafeCommand(command: string): boolean {
 export function prefixAllowed(prefix: unknown): prefix is string[] {
   if (!Array.isArray(prefix) || prefix.length === 0) return false;
   if (!prefix.every((w) => typeof w === "string" && w.length > 0)) return false;
-  // 每个词自己也不能带 shell 语法（防手改规则文件塞进奇怪字符）。
+  //每个词自己也不能带 shell 语法（防手改规则文件塞进奇怪字符）。
   if (!prefix.every((w) => isSimpleCommand(w) && splitWords(w)?.length === 1 && splitWords(w)?.[0] === w)) return false;
   const base = suggestPrefix(formatPrefix(prefix));
   return base !== null && base.length <= prefix.length && base.every((w, i) => prefix[i] === w);
@@ -288,10 +266,11 @@ export class RuleStore {
 
   private load(): Record<string, unknown[]> {
     let raw: string;
+    const fp = fileFingerprintSync(this.path); // 111：诊断读前指纹，备份复检防误标好版
     try {
       raw = readFileSync(this.path, "utf-8");
     } catch (err) {
-      // 第 43 批：只有文件不存在才回空表；读错误当损坏抛错（第 42 批口径）。
+      //第 43 批：只有文件不存在才回空表；读错误当损坏抛错（第 42 批口径）。
       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return {};
       throw err;
     }
@@ -299,19 +278,15 @@ export class RuleStore {
       const data = JSON.parse(raw) as { projects?: unknown };
       const projects = data && typeof data === "object" ? data.projects : null;
       if (!projects || typeof projects !== "object" || Array.isArray(projects)) throw new Error("approval rules shape invalid");
-      // 每个项目的值必须是规则数组：形状不对也是损坏，不能在 add 时
-      // 把该项目的值整段换掉、save 时整表覆盖其余项目的规则。
+      //每个项目的值必须是规则数组：形状不对也是损坏，不能在 add 时把该项目的值整段换掉、save 时整表覆盖其余项目的规则。
       for (const v of Object.values(projects)) {
         if (!Array.isArray(v)) throw new Error("approval rules shape invalid");
       }
       return projects as Record<string, unknown[]>;
     } catch {
-      // 损坏先复制备份再抛错（固定名 .corrupt 覆盖复制：find 在每次
-      // 审批判定都读，带时间戳会刷出一堆备份）；原文件不动。find 的
-      // 调用方捕获后按无规则处理（照常询问，fail-closed），add/remove
-      // 在 save 前就被拦下，不会整表覆盖。
+      //损坏先复制备份再抛错（固定名 .corrupt 覆盖复制：find 在每次审批判定都读，带时间戳会刷出一堆备份）；原文件不动。find 的调用方捕获后按无规则处理（照常询问，fail-closed），add/remove在 save 前就被拦下，不会整表覆盖。
       const backup = `${this.path}.corrupt`;
-      try { copyFileSync(this.path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      try { copyCorruptIfUnchangedSync(this.path, backup, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
       throw new RuleError(`审批规则账本 ${RULES_FILENAME} 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
     }
   }

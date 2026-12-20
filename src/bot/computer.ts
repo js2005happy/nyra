@@ -70,6 +70,7 @@ import {
 } from "../keystore.ts";
 import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "../fsyncCoalesce.ts";
 import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "../resourceLimits.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "../corruptBackup.ts";
 
 export class ComputerError extends Error {
   constructor(message: string) {
@@ -383,12 +384,13 @@ function decodeComputerStore(text: string, path: string): ComputerStore {
 /** @deprecated 第 88 批登记：async 路径改用 loadComputerStoreAsync；同步版保留兼容。 */
 export function loadComputerStore(home: string): ComputerStore {
   const path = computerStorePath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, computers: [] };
   try {
     return decodeComputerStore(readFileSync(path, "utf-8"), path);
   } catch (err) {
     if (err instanceof CorruptComputerStore) {
-      try { renameSync(path, err.backup); } catch { /* ignore */ }
+      try { renameCorruptIfUnchangedSync(path, err.backup, fp); } catch { /* ignore */ }
       throw new ComputerError(err.message);
     }
     throw err;
@@ -398,6 +400,7 @@ export function loadComputerStore(home: string): ComputerStore {
 /** loadComputerStore 的 async 等价（第 88 批）：损坏备份/文案口径同同步版。 */
 export async function loadComputerStoreAsync(home: string): Promise<ComputerStore> {
   const path = computerStorePath(home);
+  const fp = await fileFingerprintAsync(path);
   let text: string;
   try {
     text = await readFileAsync(path, "utf-8");
@@ -409,7 +412,7 @@ export async function loadComputerStoreAsync(home: string): Promise<ComputerStor
     return decodeComputerStore(text, path);
   } catch (err) {
     if (err instanceof CorruptComputerStore) {
-      try { await renameAsync(path, err.backup); } catch { /* ignore */ }
+      try { await renameCorruptIfUnchangedAsync(path, err.backup, fp); } catch { /* ignore */ }
       throw new ComputerError(err.message);
     }
     throw err;

@@ -5,8 +5,10 @@
 // 再做 Markdown 变换，源码里的 HTML 永远成不了标记。
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { chmod, lstat, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
-import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileAsync, atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 
@@ -53,12 +55,30 @@ function sessionDir(sessionId: string, home?: string): string {
   return join(homeDir(home), "artifacts", checkSessionId(sessionId));
 }
 
+async function ensureDirAsync(path: string): Promise<void> {
+  let existed = true;
+  try { await lstat(path); } catch { existed = false; }
+  await mkdir(path, { recursive: true });
+  if (!existed) { try { await chmod(path, 0o700); } catch { /* ignore */ } }
+}
+
+function parseRecord(raw: string): ArtifactRecord | null {
+  const data = JSON.parse(raw) as ArtifactRecord;
+  if (!data || typeof data !== "object" || typeof data.id !== "string") return null;
+  return data;
+}
+
 function readRecord(path: string): ArtifactRecord | null {
   try {
     if (lstatSync(path).isSymbolicLink()) return null; // 第 48 批
-    const data = JSON.parse(readFileSync(path, "utf-8")) as ArtifactRecord;
-    if (!data || typeof data !== "object" || typeof data.id !== "string") return null;
-    return data;
+    return parseRecord(readFileSync(path, "utf-8"));
+  } catch { return null; }
+}
+
+async function readRecordAsync(path: string): Promise<ArtifactRecord | null> {
+  try {
+    if ((await lstat(path)).isSymbolicLink()) return null;
+    return parseRecord(await readFile(path, "utf-8"));
   } catch { return null; }
 }
 
@@ -68,17 +88,17 @@ function meta(record: ArtifactRecord): ArtifactMeta {
   return rest;
 }
 
-export function createArtifact(
-  sessionId: string, title: string, kind: string, content: string, lang?: string | null, home?: string,
+function buildRecord(
+  sessionId: string, title: string, kind: string, content: string, lang?: string | null,
 ): ArtifactRecord {
   if (!KINDS.includes(kind as ArtifactKind)) throw new Error(`未知的产物类型：${kind}，可用：${KINDS.join("、")}`);
   if (typeof content !== "string") throw new Error("产物内容必须是字符串");
   checkSessionId(sessionId);
   const cleanTitle = ((title || "").trim() || "未命名产物").slice(0, 200);
-  let encoded = Buffer.from(content, "utf-8");
-  let truncated = encoded.length > MAX_CONTENT_BYTES;
+  const encoded = Buffer.from(content, "utf-8");
+  const truncated = encoded.length > MAX_CONTENT_BYTES;
   if (truncated) content = encoded.subarray(0, MAX_CONTENT_BYTES).toString("utf-8");
-  const record: ArtifactRecord = {
+  return {
     id: randomBytes(6).toString("hex"),
     session_id: sessionId,
     title: cleanTitle,
@@ -88,13 +108,36 @@ export function createArtifact(
     created_at: new Date().toISOString(),
     truncated,
   };
+}
+
+/** @deprecated 第124批：生产走 createArtifactAsync，同步版保留兼容。 */
+export function createArtifact(
+  sessionId: string, title: string, kind: string, content: string, lang?: string | null, home?: string,
+): ArtifactRecord {
+  const record = buildRecord(sessionId, title, kind, content, lang);
   const directory = sessionDir(sessionId, home);
-  ensureDir(directory);
-  assertNotSymlink(directory, directory);
-  const path = join(directory, `${record.id}.json`);
-  atomicWriteFileSync(path, JSON.stringify(record, null, 2), { durability: "coalesced" }); // 第 48 批 wx+随机 tmp
-  enforceSessionCap(directory);
-  return record;
+  // 第124批：写+上限清理进 per-session 跨进程锁（sync/async 同锁，此前无锁并发可超上限/误删）。
+  return withFileLock(homeDir(home), `artifacts-${sessionId}`, () => {
+    ensureDir(directory);
+    assertNotSymlink(directory, directory);
+    atomicWriteFileSync(join(directory, `${record.id}.json`), JSON.stringify(record, null, 2), { durability: "coalesced" });
+    enforceSessionCap(directory);
+    return record;
+  });
+}
+
+export async function createArtifactAsync(
+  sessionId: string, title: string, kind: string, content: string, lang?: string | null, home?: string,
+): Promise<ArtifactRecord> {
+  const record = buildRecord(sessionId, title, kind, content, lang);
+  const directory = sessionDir(sessionId, home);
+  return withFileLockAsync(homeDir(home), `artifacts-${sessionId}`, async () => {
+    await ensureDirAsync(directory);
+    assertNotSymlink(directory, directory);
+    await atomicWriteFileAsync(join(directory, `${record.id}.json`), JSON.stringify(record, null, 2), { durability: "coalesced" });
+    await enforceSessionCapAsync(directory);
+    return record;
+  });
 }
 
 function enforceSessionCap(directory: string): void {
@@ -112,6 +155,22 @@ function enforceSessionCap(directory: string): void {
   }
 }
 
+async function enforceSessionCapAsync(directory: string): Promise<void> {
+  try { if ((await lstat(directory)).isSymbolicLink()) return; } catch { return; }
+  let paths: string[] = [];
+  try { paths = (await readdir(directory)).filter((f) => f.endsWith(".json")).map((f) => join(directory, f)); } catch { return; }
+  if (paths.length <= MAX_PER_SESSION) return;
+  const stamped = await Promise.all(paths.map(async (p) => {
+    const r = await readRecordAsync(p);
+    return { created: r?.created_at ?? "", path: p, name: p.split("/").pop() ?? "" };
+  }));
+  stamped.sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : a.name < b.name ? -1 : 1));
+  for (const item of stamped.slice(0, paths.length - MAX_PER_SESSION)) {
+    try { await rm(item.path); } catch { /* ignore */ }
+  }
+}
+
+/** @deprecated 第124批：生产走 getArtifactAsync。 */
 export function getArtifact(artifactId: string, home?: string): ArtifactRecord | null {
   if (typeof artifactId !== "string" || !ARTIFACT_ID_RE.test(artifactId)) return null;
   const base = join(homeDir(home), "artifacts");
@@ -126,12 +185,40 @@ export function getArtifact(artifactId: string, home?: string): ArtifactRecord |
   return null;
 }
 
+/** @deprecated 第124批：生产走 listArtifactsAsync。 */
 export function listArtifacts(sessionId: string, home?: string): ArtifactMeta[] {
   const directory = sessionDir(sessionId, home);
   if (!existsSync(directory) || lstatSync(directory).isSymbolicLink()) return [];
   const records: ArtifactRecord[] = [];
   for (const f of readdirSync(directory).filter((x) => x.endsWith(".json")).sort()) {
     const r = readRecord(join(directory, f));
+    if (r) records.push(r);
+  }
+  records.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1));
+  return records.map(meta);
+}
+
+export async function getArtifactAsync(artifactId: string, home?: string): Promise<ArtifactRecord | null> {
+  if (typeof artifactId !== "string" || !ARTIFACT_ID_RE.test(artifactId)) return null;
+  const base = join(homeDir(home), "artifacts");
+  let dirs: string[];
+  try { dirs = await readdir(base); } catch { return null; }
+  for (const dir of dirs) {
+    try { if ((await lstat(join(base, dir))).isSymbolicLink()) continue; } catch { continue; }
+    const record = await readRecordAsync(join(base, dir, `${artifactId}.json`));
+    if (record && record.id === artifactId) return record;
+  }
+  return null;
+}
+
+export async function listArtifactsAsync(sessionId: string, home?: string): Promise<ArtifactMeta[]> {
+  const directory = sessionDir(sessionId, home);
+  try { if ((await lstat(directory)).isSymbolicLink()) return []; } catch { return []; }
+  let files: string[];
+  try { files = (await readdir(directory)).filter((x) => x.endsWith(".json")).sort(); } catch { return []; }
+  const records: ArtifactRecord[] = [];
+  for (const f of files) {
+    const r = await readRecordAsync(join(directory, f));
     if (r) records.push(r);
   }
   records.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1));

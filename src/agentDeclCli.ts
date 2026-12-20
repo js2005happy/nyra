@@ -14,16 +14,16 @@
 // run 不在这里实现，cli.ts 分发时 run 走 handleAgentRun，其余走这里。
 // 加载是 fail-closed：解析失败、未知字段、非法值、未知工具名、未知模型、
 // 注入扫描命中、workflow 引用不存在，一律拒绝并报中文错。
-import { resolveHome, loadConfig } from "./config.ts";
-import { readFileSync } from "node:fs";
+import { resolveHome, loadConfig, loadConfigAsync } from "./config.ts";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { READONLY_TOOLS, TOOL_SCHEMAS } from "./tools.ts";
-import { MODEL_CATALOG, loadModelCache } from "./modelCatalog.ts";
+import { MODEL_CATALOG, loadModelCache, loadModelCacheAsync } from "./modelCatalog.ts";
 import {
-  listStoredAgentDecls,
-  loadAgentDecl,
-  loadStoredAgentDecl,
-  removeStoredAgentDecl,
-  saveAgentDecl,
+  listStoredAgentDeclsAsync,
+  loadAgentDeclAsync,
+  loadStoredAgentDeclAsync,
+  removeStoredAgentDeclAsync,
+  saveAgentDeclAsync,
   type AgentDecl,
   type AgentDeclValidateOpts,
 } from "./agentDecl.ts";
@@ -48,6 +48,8 @@ export function knownToolNames(): string[] {
  * 已知模型表：内置模型目录（裸名 + provider:model 两种写法）+ 模型缓存
  * + config 里的模型（model / delegate_model / plan_model / act_model）。
  * 声明的 model 须在这个表里，否则加载时直接拒绝。
+ * @deprecated 第 97 批登记：async 路径改用 knownModelNamesAsync；同步版保留兼容
+ * （marketplace 同步公开面仍在用，登记残余）。
  */
 export function knownModelNames(home: string): string[] {
   const out = new Set<string>();
@@ -72,11 +74,45 @@ export function knownModelNames(home: string): string[] {
   return [...out];
 }
 
+/** @deprecated 第 97 批登记：async 路径改用 validateOptsAsync；同步版保留兼容。 */
 export function validateOpts(home: string): AgentDeclValidateOpts {
   return {
     knownTools: knownToolNames(),
     readOnlyTools: READONLY_TOOLS,
     knownModels: knownModelNames(home),
+    home,
+  };
+}
+
+/** knownModelNames 的 async 等价（第 97 批）：内置表+缓存+config 模型口径一致。 */
+export async function knownModelNamesAsync(home: string): Promise<string[]> {
+  const out = new Set<string>();
+  for (const e of MODEL_CATALOG) {
+    out.add(e.model);
+    out.add(`${e.provider}:${e.model}`);
+  }
+  const cache = await loadModelCacheAsync(home);
+  if (cache) {
+    for (const id of Object.keys(cache.models ?? {})) {
+      if (id) out.add(id);
+    }
+  }
+  try {
+    const config = await loadConfigAsync(home) as Record<string, unknown>;
+    for (const k of ["model", "delegate_model", "plan_model", "act_model"]) {
+      const v = config[k];
+      if (typeof v === "string" && v.trim()) out.add(v.trim());
+    }
+  } catch { /* 配置读坏时不挡模型表：内置表与缓存仍可用 */ }
+  return [...out];
+}
+
+/** validateOpts 的 async 等价（第 97 批）。同步版保留兼容。 */
+export async function validateOptsAsync(home: string): Promise<AgentDeclValidateOpts> {
+  return {
+    knownTools: knownToolNames(),
+    readOnlyTools: READONLY_TOOLS,
+    knownModels: await knownModelNamesAsync(home),
     home,
   };
 }
@@ -125,11 +161,11 @@ export async function handleAgentDecl(argv: string[], home: string): Promise<num
         process.stderr.write("错误：用法：nyra agent load <文件.yaml|json> [--yes]\n");
         return 2;
       }
-      const decl = loadAgentDecl(file, validateOpts(resolvedHome));
-      // loadAgentDecl 里已做注入扫描与全量校验；这里再确认一次同名覆盖
-      // 须 --yes（saveAgentDecl 里同样会拦，双保险）。
-      const text = readFileSync(file, "utf-8");
-      const path = saveAgentDecl(resolvedHome, decl, text, file, yes);
+      const decl = await loadAgentDeclAsync(file, await validateOptsAsync(resolvedHome));
+      // loadAgentDeclAsync 里已做注入扫描与全量校验；这里再确认一次同名覆盖
+      // 须 --yes（saveAgentDeclAsync 里同样会拦，双保险）。
+      const text = await readFileAsync(file, "utf-8");
+      const path = await saveAgentDeclAsync(resolvedHome, decl, text, file, yes);
       process.stdout.write(`声明 ${decl.name} 已注册：${path}\n`);
       return 0;
     }
@@ -139,12 +175,12 @@ export async function handleAgentDecl(argv: string[], home: string): Promise<num
         process.stderr.write("错误：用法：nyra agent show <名字> [--json]\n");
         return 2;
       }
-      const decl = loadStoredAgentDecl(resolvedHome, name, validateOpts(resolvedHome));
+      const decl = await loadStoredAgentDeclAsync(resolvedHome, name, await validateOptsAsync(resolvedHome));
       printDecl(decl, asJson);
       return 0;
     }
     if (action === "list") {
-      const { decls, errors } = listStoredAgentDecls(resolvedHome, validateOpts(resolvedHome));
+      const { decls, errors } = await listStoredAgentDeclsAsync(resolvedHome, await validateOptsAsync(resolvedHome));
       if (asJson) {
         process.stdout.write(JSON.stringify(decls.map((d) => ({
           name: d.name,
@@ -173,7 +209,7 @@ export async function handleAgentDecl(argv: string[], home: string): Promise<num
         process.stderr.write(`删除声明 ${name} 须加 --yes 确认：nyra agent remove ${name} --yes\n`);
         return 2;
       }
-      if (!removeStoredAgentDecl(resolvedHome, name)) {
+      if (!(await removeStoredAgentDeclAsync(resolvedHome, name))) {
         process.stderr.write(`错误：没有这个声明：${name}\n`);
         return 1;
       }

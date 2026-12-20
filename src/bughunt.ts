@@ -30,6 +30,7 @@ import {
   type ReviewVerdict, type ReviewerLike,
 } from "./reviewer.ts";
 import BUGHUNT_SKILL_TEXT_RAW from "./skills/authorized-bughunt.md" with { type: "text" };
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class BughuntError extends Error {
   constructor(message: string) {
@@ -95,18 +96,19 @@ function atomicWriteJson(path: string, data: unknown): void {
 /** 读范围卡账本；不存在返回空账本；损坏先备份再抛错（不静默重建）。 */
 export function loadScopeStore(home: string): ScopeStore {
   const path = scopeStorePath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, scopes: [] };
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new BughuntError(`范围卡账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as ScopeStore).scopes)) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new BughuntError(`范围卡账本格式无效，已备份到 ${backup}`);
   }
   return raw as ScopeStore;

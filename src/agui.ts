@@ -43,6 +43,7 @@ import { findFriend, loadFriendBook } from "./peerCard.ts";
 import { askPeer, resolvePeer } from "./peer.ts";
 import { OWNER_IDENTITY } from "./circles.ts";
 import { withFileLock } from "./fileLock.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const AGUI_FILE = "agui-endpoints.json";
 export const AGUI_PROTOCOL = "ag-ui";
@@ -213,13 +214,14 @@ function urlHost(url: string): string {
 /** 读 endpoint 账本：没有返回空账本；损坏先备份再抛错（不静默重建）。 */
 export function loadAguiBook(home: string): AguiBook {
   const path = aguiPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, endpoints: [] };
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new AguiError(`${AGUI_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isPlainObject(parsed) || !Array.isArray(parsed["endpoints"])) {

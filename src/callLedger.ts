@@ -33,6 +33,7 @@ import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { readLedgerAllLines } from "./resourceLimits.ts";
 import { RunStore } from "./runs.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const CALL_LEDGER_FILE = "call-ledger.json";
 
@@ -165,6 +166,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
 /** 读通话账本：没有返回空账本；损坏先备份再抛错。 */
 export function loadCallLedgerBook(home: string): CallLedgerBook {
   const path = ledgerPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, calls: [] };
   let raw: string;
   try {
@@ -177,12 +179,12 @@ export function loadCallLedgerBook(home: string): CallLedgerBook {
     parsed = JSON.parse(raw);
   } catch {
     const backup = `${CALL_LEDGER_FILE}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, join(resolveNyraHome(home), backup)); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, join(resolveNyraHome(home), backup), fp); } catch { /* ignore */ }
     throw new CallLedgerError(`通话账本损坏，已备份为 ${backup}，请检查后再同步`);
   }
   if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { calls?: unknown }).calls)) {
     const backup = `${CALL_LEDGER_FILE}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, join(resolveNyraHome(home), backup)); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, join(resolveNyraHome(home), backup), fp); } catch { /* ignore */ }
     throw new CallLedgerError(`通话账本格式不对，已备份为 ${backup}，请检查后再同步`);
   }
   const book = parsed as CallLedgerBook;

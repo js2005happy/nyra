@@ -61,6 +61,7 @@ import { loadSigningKey, signAgentCard, signAgentCardV1 } from "./cardSignature.
 import { agentContract } from "./agentContract.ts";
 import { applyInterventions, newBusMessageId } from "./interventions.ts";
 import { KeyedFixedWindowLimiter, limitFromEnv } from "./resourceLimits.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const A2A_PROTOCOL_VERSION = "1.0";
 export const A2A_CONFIG_FILE = "a2a-server.json";
@@ -286,6 +287,7 @@ function truncateText(text: string, max: number): string {
 /** 读服务端配置：没有返回默认配置（关闭、回环、8767、零 token）。 */
 export function loadA2aServerConfig(home: string): A2aServerConfig {
   const path = serverPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) {
     return { version: 1, enabled: false, host: A2A_SERVER_DEFAULT_HOST, port: A2A_SERVER_DEFAULT_PORT, tokens: [] };
   }
@@ -294,7 +296,7 @@ export function loadA2aServerConfig(home: string): A2aServerConfig {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new A2aError(-32603, `${A2A_CONFIG_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isPlainObject(parsed) || !Array.isArray(parsed["tokens"])) {
@@ -520,13 +522,14 @@ export function buildA2aAgentCard(home: string, config: Record<string, unknown>,
 
 export function loadA2aTasks(home: string): A2aTask[] {
   const path = tasksPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return [];
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     return [];
   }
   if (!Array.isArray(parsed)) return [];
@@ -685,7 +688,7 @@ export function runA2aAgent(
     const proposals: { proposalId: string; tool: string }[] = [];
     let text = "";
     const pricing = resolvePricing(config["pricing"], provider.model ?? null);
-    const agent = new Agent(provider, {
+    const agent = await Agent.createAsync(provider, {
       workdir: process.cwd(),
       mode: "auto",
       maxTurns: 20,

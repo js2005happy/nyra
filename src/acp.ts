@@ -17,13 +17,12 @@
 //   - 错误码：JSON-RPC 标准码 + -32002（未知会话，session/close 按规
 //     范把它当成功处理）。
 //
-// 本批不做：A2A 服务端（另排）；session/resume、session/list、
+// 本批不做：A2A 服务端（另排）；session/resume、
 // session/delete、session/set_model、session/set_config_option（调了报
 // -32601 方法未实现）；出站请求 session/request_permission（写操作走
 // peer 提议门，不向客户端实时要批）、fs/* 与 terminal/* 客户端方法
 // （Nyra 内置文件工具直接走本地文件系统，不经过客户端）；
-// available_commands_update 与 plan 更新（Nyra 没有 ACP 意义上的斜杠
-// 命令与计划结构可发）；MCP 服务器由客户端指定（session/new 里非空
+// available_commands_update（无斜杠命令可发；plan 更新第 137 批已接 plan 工具）；MCP 服务器由客户端指定（session/new 里非空
 // mcpServers 直接 -32602 拒绝，Nyra 用自己的 MCP 配置）。
 //
 // 诚实边界：只在临时 home / 假 provider / 假客户端上验过；真编辑器
@@ -42,6 +41,7 @@ import { trimMapFifo } from "./bounded.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 import { READONLY_TOOLS, TOOL_SCHEMAS } from "./tools.ts";
 import { resolvePricing } from "./cost.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const ACP_PROTOCOL_VERSION = 1;
 export const ACP_AGENT_NAME = "nyra";
@@ -171,6 +171,7 @@ function truncateText(text: string, max: number): string {
 /** 读 ACP 服务端配置：没有返回默认（写开关关、默认 default 模式）。 */
 export function loadAcpServerConfig(home: string): AcpServerConfig {
   const path = serverPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) {
     return { version: 1, writeEnabled: false, defaultMode: "default" };
   }
@@ -179,7 +180,7 @@ export function loadAcpServerConfig(home: string): AcpServerConfig {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new AcpError(-32603, `${ACP_CONFIG_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isPlainObject(parsed)) {
@@ -244,7 +245,7 @@ export function acpInitializeResponse(clientVersion: unknown): Record<string, un
       loadSession: true,
       promptCapabilities: { image: false, audio: false, embeddedContext: false },
       mcpCapabilities: { http: false, sse: false },
-      sessionCapabilities: { close: {} },
+      sessionCapabilities: { close: {}, list: {} },
     },
     agentInfo: { name: ACP_AGENT_NAME, title: "Nyra", version: VERSION },
     authMethods: [],
@@ -363,6 +364,17 @@ export function createAcpEventMapper(opts: { sessionId: string; sink: AcpSink })
         : JSON.stringify(data["arguments"] ?? {});
       openCalls.set(id, name);
       toolCalls.push({ id, name, args });
+      // 第 137 批：plan 工具调用同步发 ACP plan 更新（步骤来自
+      // title/steps 参数，状态一律 pending——不编造进度）。
+      if (name === "plan") {
+        try {
+          const parsed = JSON.parse(args) as Record<string, unknown>;
+          const steps = Array.isArray(parsed["steps"]) ? parsed["steps"].filter((x) => typeof x === "string") : [];
+          if (steps.length) {
+            update({ sessionUpdate: "plan", entries: steps.slice(0, 100).map((content) => ({ content, priority: "medium", status: "pending" })) });
+          }
+        } catch { /* 参数非 JSON 不发 plan，不炸协议 */ }
+      }
       update({
         sessionUpdate: "tool_call",
         toolCallId: id,
@@ -444,7 +456,7 @@ export async function runAcpAgent(
   const localSessionId = `acp-${opts.sessionId}`;
   const mapper = createAcpEventMapper({ sessionId: opts.sessionId, sink: opts.sink });
   const pricing = resolvePricing(config["pricing"], provider.model ?? null);
-  const agent = new Agent(provider, {
+  const agent = await Agent.createAsync(provider, {
     workdir: opts.cwd,
     mode: "auto",
     maxTurns: 20,
@@ -715,8 +727,16 @@ export class AcpServer {
           this.emitResponse(id as JsonRpcId, {});
           return;
         }
+        case "session/list": {
+          if (!hasId) return;
+          const cwdFilter = typeof params["cwd"] === "string" ? params["cwd"] : null;
+          const sessions = [...this.sessions.values()]
+            .filter((r) => !cwdFilter || r.cwd === cwdFilter)
+            .map((r) => ({ sessionId: r.id, cwd: r.cwd, title: null, updatedAt: r.createdAt }));
+          this.emitResponse(id as JsonRpcId, { sessions });
+          return;
+        }
         case "session/resume":
-        case "session/list":
         case "session/delete":
         case "session/set_model":
         case "session/set_config_option":

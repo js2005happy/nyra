@@ -6,6 +6,7 @@ import {
   chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   rmSync, statSync,
 } from "node:fs";
+import { stat as statAsync } from "node:fs/promises";
 import { join, resolve, relative, dirname, sep } from "node:path";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 import { isWithinCanonical } from "./pathGuard.ts";
@@ -47,20 +48,46 @@ interface CheckpointRecord {
   files: Record<string, FileEntry>;
 }
 
+/**
+ * createAsync 的延迟校验标记（第 98 批）：模块私有 symbol，外部
+ * 拿不到、传不进来，公开构造面不变；只有 createAsync 能建
+ * 「先 async 校验 workdir、构造器跳过同步 stat」的实例。
+ */
+const DEFERRED_WORKDIR_CHECK = Symbol("CheckpointStore.deferredWorkdirCheck");
+
 export class CheckpointStore {
   readonly workdir: string;
   readonly directory: string;
   private active: CheckpointRecord | null = null;
   private activePath: string | null = null;
 
-  constructor(baseDir: string, sessionId: string, workdir: string) {
+  /**
+   * @deprecated 第 98 批登记：async 路径改用 CheckpointStore.createAsync
+   * （Agent.createAsync 已切）；同步版保留兼容。第三参为模块私有
+   * 延迟校验标记，外部不传。
+   */
+  constructor(baseDir: string, sessionId: string, workdir: string, deferred?: typeof DEFERRED_WORKDIR_CHECK) {
     const resolved = resolve(workdir);
-    if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+    if (deferred !== DEFERRED_WORKDIR_CHECK
+      && (!existsSync(resolved) || !statSync(resolved).isDirectory())) {
       throw new CheckpointError("工作目录不存在");
     }
     this.workdir = resolved;
     const fingerprint = createHash("sha256").update(`${sessionId}\0${resolved}`, "utf-8").digest("hex").slice(0, 32);
     this.directory = join(baseDir, fingerprint);
+  }
+
+  /**
+   * 构造器的 async 工厂双生（第 98 批）：workdir 存在且为目录的
+   * 校验走 fs/promises，报错文案与同步构造逐字一致（fail-closed，
+   * 不出半成品）；指纹/directory 口径不变。
+   */
+  static async createAsync(baseDir: string, sessionId: string, workdir: string): Promise<CheckpointStore> {
+    const resolved = resolve(workdir);
+    let isDir = false;
+    try { isDir = (await statAsync(resolved)).isDirectory(); } catch { isDir = false; }
+    if (!isDir) throw new CheckpointError("工作目录不存在");
+    return new CheckpointStore(baseDir, sessionId, workdir, DEFERRED_WORKDIR_CHECK);
   }
 
   beginTurn(): void {

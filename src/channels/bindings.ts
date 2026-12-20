@@ -20,6 +20,7 @@ import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "../memory.ts";
 import type { BotChannel } from "../bot/types.ts";
 import { channelKindFor } from "./kind.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "../corruptBackup.ts";
 
 export const CHANNEL_BINDINGS_FILE = "channel-bindings.json";
 
@@ -123,18 +124,19 @@ function parseBinding(raw: unknown): ChannelBinding {
 /** 读绑定账本；不存在返回空账本；损坏先备份再抛错（不静默重建）。 */
 export function loadBindingStore(home: string): ChannelBindingStore {
   const path = bindingsPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, bindings: [] };
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new BindingError(`绑定账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["bindings"])) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new BindingError(`绑定账本结构不对，已备份到 ${basename(backup)}`);
   }
   return { version: 1, bindings: (parsed["bindings"] as unknown[]).map(parseBinding) };

@@ -31,7 +31,7 @@ import { EvidenceStore } from "../evidence.ts";
 import { resolveNyraHome } from "../memory.ts";
 import { scrubSecretText } from "../secretScrub.ts";
 import { RunStore } from "../runs.ts";
-import { atomicWriteJson, withBotFileLock } from "./dedupAndQuota.ts";
+import { atomicWriteJson, atomicWriteJsonAsync, withBotFileLock, withBotFileLockAsync } from "./dedupAndQuota.ts";
 import { policyRoleFor, roleRank, type BotRole } from "./router.ts";
 import type { BotPolicy } from "./types.ts";
 
@@ -197,6 +197,7 @@ export interface ApprovalBridgeOptions {
  * 审批事件落点（与 reviewQueue.ts 的 recordReviewEvent 同款回落）：
  * 有对应运行目录 → 该运行的 events.jsonl；没有 → evidence/bot/ 下的
  * 证据文件；两路都失败 → "none"（调用方把结果写进审计，不静默）。
+ * @deprecated 第 97 批登记：async 路径改用 recordBotEventAsync；同步版保留兼容。
  */
 export function recordBotEvent(home: string, runId: string | null, type: string, fields: Record<string, unknown>, evidenceKey?: string): BotEventChannel {
   const nyraHome = resolveNyraHome(home);
@@ -213,6 +214,37 @@ export function recordBotEvent(home: string, runId: string | null, type: string,
   try {
     const id = String(fields["approval_id"] ?? "unknown");
     new EvidenceStore(join(nyraHome, "evidence"), "bot").save(
+      type,
+      evidenceKey ?? `bot-approval://${id}`,
+      `${type} ${id} ${JSON.stringify(fields)}`,
+    );
+    return "evidence";
+  } catch (err) {
+    warnAuditWriteFailure("Bot 审批证据（events.jsonl 与 evidence/bot 都写不进去）", err);
+    return "none";
+  }
+}
+
+/**
+ * recordBotEvent 的 async 等价（第 96 批）：双通道落点/回落顺序/
+ * 返回通道/失败告警口径逐字一致，events 走 appendEventAsync、证据
+ * 走 createAsync+saveAsync；运行目录存在性仍 existsSync 探测。
+ */
+export async function recordBotEventAsync(home: string, runId: string | null, type: string, fields: Record<string, unknown>, evidenceKey?: string): Promise<BotEventChannel> {
+  const nyraHome = resolveNyraHome(home);
+  if (runId) {
+    for (const sub of ["runs", "tasks"]) {
+      const base = join(nyraHome, sub);
+      if (!existsSync(join(base, runId))) continue;
+      try {
+        await new RunStore(base).appendEventAsync(runId, type, fields);
+        return "events";
+      } catch { /* 该 store 写失败就试下一个；都失败再走证据文件 */ }
+    }
+  }
+  try {
+    const id = String(fields["approval_id"] ?? "unknown");
+    await (await EvidenceStore.createAsync(join(nyraHome, "evidence"), "bot")).saveAsync(
       type,
       evidenceKey ?? `bot-approval://${id}`,
       `${type} ${id} ${JSON.stringify(fields)}`,
@@ -393,6 +425,8 @@ export class ApprovalBridge {
    * 淘汰在每次写前都做：别的实例合并回来的旧终态项当场再淘汰，不会
    * 在账本里越积越多。
    */
+  // 第 100 批登记：同步 save 只剩同步契约（cancelSession 同步版、
+  // sweepExpired 定时器 pruneTerminal）在用，async 路径走 saveAsync。
   private save(alwaysWrite = true): void {
     withBotFileLock(this.home, "bot-approvals", "审批账本", () => {
       this.mergeApprovalsFromDisk();
@@ -401,6 +435,19 @@ export class ApprovalBridge {
       try {
         atomicWriteJson(this.home, BOT_APPROVALS_FILE, { version: 1, approvals: Object.fromEntries(this.items) });
       } catch { /* 账本写盘失败不破坏审批流程：最坏是重启后挂起项丢失，超时自动拒绝兜底 */ }
+    });
+  }
+
+  /** save 的 async 等价（第 100 批）：同一把审批锁、合并/淘汰口径
+   * 一致，落盘走 atomicWriteJsonAsync 且全程在锁内。 */
+  private async saveAsync(alwaysWrite = true): Promise<void> {
+    await withBotFileLockAsync(this.home, "bot-approvals", "审批账本", async () => {
+      this.mergeApprovalsFromDisk();
+      const pruned = this.pruneTerminalInMemory();
+      if (!alwaysWrite && !pruned) return;
+      try {
+        await atomicWriteJsonAsync(this.home, BOT_APPROVALS_FILE, { version: 1, approvals: Object.fromEntries(this.items) });
+      } catch { /* 同同步版：写盘失败不破坏审批流程 */ }
     });
   }
 
@@ -429,25 +476,41 @@ export class ApprovalBridge {
     this.alwaysGrants = next;
   }
 
+  // 第 100 批登记：同步写只剩同步 revokeGrant/addAlwaysGrant 契约
+  // 在用，async 路径走 writeGrantsDiskAsync。
   private writeGrantsDisk(): void {
     try {
       atomicWriteJson(this.home, BOT_APPROVAL_GRANTS_FILE, { version: 1, grants: Object.fromEntries(this.alwaysGrants) });
     } catch { /* 授权写盘失败不破坏审批流程：最坏是下次重读时该授权消失、多问一次 */ }
   }
 
+  private async writeGrantsDiskAsync(): Promise<void> {
+    try {
+      await atomicWriteJsonAsync(this.home, BOT_APPROVAL_GRANTS_FILE, { version: 1, grants: Object.fromEntries(this.alwaysGrants) });
+    } catch { /* 同同步版：写盘失败不破坏审批流程 */ }
+  }
+
+  /** 锁内加授权判定核（第 100 批抽出，sync/async 共用）：须在授权
+   * 锁内调，重读磁盘、撞 id 换 id、入内存表，落盘交调用方。 */
+  private planAddAlwaysGrant(grant: ApprovalGrant): ApprovalGrant {
+    this.refreshGrantsFromDisk();
+    while (this.alwaysGrants.has(grant.id) || this.sessionGrants.has(grant.id)) {
+      grant = { ...grant, id: `grant_${randomBytes(6).toString("hex")}` };
+    }
+    this.alwaysGrants.set(grant.id, grant);
+    return grant;
+  }
+
   /**
    * 锁内重读磁盘后加一条 always 授权并落盘（id 与磁盘已有撞了就换一个，
    * 返回最终落盘的那条）。别的实例同时加的授权不会被整表覆盖。
+   * 第 100 批：同步私有版已无调用方、退役删除，只剩 async 版。
    */
-  private addAlwaysGrant(grant: ApprovalGrant): ApprovalGrant {
-    return withBotFileLock(this.home, "bot-approval-grants", "审批授权账本", () => {
-      this.refreshGrantsFromDisk();
-      while (this.alwaysGrants.has(grant.id) || this.sessionGrants.has(grant.id)) {
-        grant = { ...grant, id: `grant_${randomBytes(6).toString("hex")}` };
-      }
-      this.alwaysGrants.set(grant.id, grant);
-      this.writeGrantsDisk();
-      return grant;
+  private async addAlwaysGrantAsync(grant: ApprovalGrant): Promise<ApprovalGrant> {
+    return withBotFileLockAsync(this.home, "bot-approval-grants", "审批授权账本", async () => {
+      const planned = this.planAddAlwaysGrant(grant);
+      await this.writeGrantsDiskAsync();
+      return planned;
     });
   }
 
@@ -495,9 +558,23 @@ export class ApprovalBridge {
    * grant-always，approval_id 记授权 id），证据链里看得出这次调用是
    * 靠授权放行的、不是新批的。
    */
+  /** @deprecated 第 97 批登记：async 路径改用 recordGrantUseAsync；同步版保留兼容。 */
   recordGrantUse(grant: ApprovalGrant, sessionKey: string): void {
     const via = grant.scope === "session" ? "grant-session" : "grant-always";
     const channel = this.record("bot_approval_decided", {
+      approval_id: grant.id, decision: "approved", decided_by: grant.grantedBy, via,
+      scope: grant.scope, reason: grant.scope === "session" ? "本次会话授权覆盖" : "一直批准授权覆盖",
+    });
+    this.audit("approval:grant-used", {
+      approval_id: grant.id, session_key: sessionKey, tool: grant.tool,
+      scope: grant.scope, granted_by: grant.grantedBy, event_channel: channel,
+    });
+  }
+
+  /** recordGrantUse 的 async 等价（第 97 批）：事件走 recordBotEventAsync，审计字段口径一致。 */
+  async recordGrantUseAsync(grant: ApprovalGrant, sessionKey: string): Promise<void> {
+    const via = grant.scope === "session" ? "grant-session" : "grant-always";
+    const channel = await this.recordAsync("bot_approval_decided", {
       approval_id: grant.id, decision: "approved", decided_by: grant.grantedBy, via,
       scope: grant.scope, reason: grant.scope === "session" ? "本次会话授权覆盖" : "一直批准授权覆盖",
     });
@@ -513,10 +590,19 @@ export class ApprovalBridge {
    * true；没有授权返回 false，调用方继续走正常审批链。红线与角色白名单
    * 由调用方在调这里之前查——授权绕不过那两道门。
    */
+  /** @deprecated 第 97 批登记：async 路径改用 tryGrantAsync；同步版保留兼容。 */
   tryGrant(tool: string, argsHash: string, sessionKey: string, ctx?: GrantLookupContext): boolean {
     const grant = this.findGrant(tool, argsHash, sessionKey, ctx);
     if (!grant) return false;
     this.recordGrantUse(grant, sessionKey);
+    return true;
+  }
+
+  /** tryGrant 的 async 等价（第 97 批）：授权使用事件走 recordBotEventAsync，判定口径一致。 */
+  async tryGrantAsync(tool: string, argsHash: string, sessionKey: string, ctx?: GrantLookupContext): Promise<boolean> {
+    const grant = this.findGrant(tool, argsHash, sessionKey, ctx);
+    if (!grant) return false;
+    await this.recordGrantUseAsync(grant, sessionKey);
     return true;
   }
 
@@ -532,6 +618,8 @@ export class ApprovalBridge {
    * 别的实例同时加的授权不被覆盖）。不存在返回 false。只在本实例内存里
    * 有、磁盘上没有的（写盘曾失败）也算撤销成功并清掉。
    */
+  /** @deprecated 第 100 批登记：async 路径改用 revokeGrantAsync；同步版
+   * 保留兼容（同步 CLI handleApprovals 仍在用）。 */
   revokeGrant(id: string): boolean {
     if (this.sessionGrants.delete(id)) return true;
     const inMemory = this.alwaysGrants.has(id);
@@ -543,12 +631,30 @@ export class ApprovalBridge {
     });
   }
 
+  /** revokeGrant 的 async 等价（第 100 批）：同一把授权锁整段。 */
+  async revokeGrantAsync(id: string): Promise<boolean> {
+    if (this.sessionGrants.delete(id)) return true;
+    const inMemory = this.alwaysGrants.has(id);
+    return withBotFileLockAsync(this.home, "bot-approval-grants", "审批授权账本", async () => {
+      this.refreshGrantsFromDisk();
+      const onDisk = this.alwaysGrants.delete(id);
+      if (onDisk) await this.writeGrantsDiskAsync();
+      return onDisk || inMemory;
+    });
+  }
+
   private audit(outcome: string, extra: Record<string, unknown>): void {
     try { this.auditFn?.(outcome, extra); } catch { /* 审计回调故障不改变审批语义 */ }
   }
 
+  /** @deprecated 第 97 批登记：async 路径改用 recordAsync；同步版保留兼容。 */
   private record(type: "bot_approval_requested" | "bot_approval_decided", fields: Record<string, unknown>): BotEventChannel {
     return recordBotEvent(this.home, this.runId, type, fields);
+  }
+
+  /** record 的 async 等价（第 97 批）：事件走 recordBotEventAsync（createAsync+saveAsync）。 */
+  private async recordAsync(type: "bot_approval_requested" | "bot_approval_decided", fields: Record<string, unknown>): Promise<BotEventChannel> {
+    return recordBotEventAsync(this.home, this.runId, type, fields);
   }
 
   private newId(): string {
@@ -725,7 +831,7 @@ export class ApprovalBridge {
       status: "pending",
     };
     this.items.set(item.id, item);
-    this.save();
+    await this.saveAsync();
     const buttons = [
       [
         { text: "✅ 批准一次", callbackData: `${APPROVAL_CALLBACK_PREFIX}approve-once:${item.id}` },
@@ -766,8 +872,8 @@ export class ApprovalBridge {
         fallback_delivered: fallbackDelivered,
       });
     }
-    this.save();
-    const channel = this.record("bot_approval_requested", {
+    await this.saveAsync();
+    const channel = await this.recordAsync("bot_approval_requested", {
       approval_id: item.id, tool: item.tool, args_hash: item.argsHash,
       session_key: item.sessionKey, requested_by: item.requestedBy, role: item.requestedByRole,
       prompt_delivered: promptDelivered,
@@ -849,8 +955,8 @@ export class ApprovalBridge {
     item.reason = reason;
     item.via = "timeout";
     item.decidedAt = this.nowFn();
-    this.save();
-    const channel = this.record("bot_approval_decided", {
+    await this.saveAsync();
+    const channel = await this.recordAsync("bot_approval_decided", {
       approval_id: item.id, decision: "expired", decided_by: "", via: "timeout", reason,
     });
     this.audit("approval:expired", { approval_id: item.id, session_key: item.sessionKey, tool: item.tool, event_channel: channel });
@@ -886,6 +992,8 @@ export class ApprovalBridge {
     return true;
   }
 
+  // 第 100 批登记：sweepExpired 定时器同步契约，save(false) 同步
+  // 残余不切；async 路径的 saveAsync 已含同一淘汰。
   private pruneTerminal(): void {
     this.save(false);
   }
@@ -958,9 +1066,9 @@ export class ApprovalBridge {
           : {}),
       };
       if (scopeNorm === "session") this.sessionGrants.set(grant.id, grant);
-      else grant = this.addAlwaysGrant(grant);
+      else grant = await this.addAlwaysGrantAsync(grant);
     }
-    this.save();
+    await this.saveAsync();
     const decision: BridgeDecision = {
       approved,
       decidedBy,
@@ -968,7 +1076,7 @@ export class ApprovalBridge {
       reason: item.reason ?? "",
       scope: scopeNorm,
     };
-    const channel = this.record("bot_approval_decided", {
+    const channel = await this.recordAsync("bot_approval_decided", {
       approval_id: item.id, decision: approved ? "approved" : "rejected", decided_by: decidedBy, via,
       scope: scopeNorm, grant_id: grant?.id ?? "", reason: item.reason ?? "",
     });
@@ -981,7 +1089,10 @@ export class ApprovalBridge {
     return { ok: true, decision };
   }
 
-  /** 取消某会话的全部挂起项（/stop、队列超时时调；已解决的等待者收到“已取消”）。 */
+  /**
+   * 取消某会话的全部挂起项（/stop、队列超时时调；已解决的等待者收到“已取消”）。
+   * @deprecated 第 97 批登记：async 路径改用 cancelSessionAsync；同步版保留兼容。
+   */
   cancelSession(sessionKey: string, reason: string): void {
     this.mergeApprovalsFromDisk();
     for (const item of [...this.items.values()]) {
@@ -992,6 +1103,25 @@ export class ApprovalBridge {
       item.decidedAt = this.nowFn();
       this.save();
       const channel = this.record("bot_approval_decided", {
+        approval_id: item.id, decision: "cancelled", decided_by: "", via: "cancelled", reason,
+      });
+      this.audit("approval:cancelled", { approval_id: item.id, session_key: item.sessionKey, tool: item.tool, event_channel: channel });
+      this.resolveWaiter(item.id, { approved: false, decidedBy: null, via: "cancelled", reason });
+      void this.editPrompt(item);
+    }
+  }
+
+  /** cancelSession 的 async 等价（第 97 批）：取消事件走 recordBotEventAsync，逐项顺序/审计口径一致。 */
+  async cancelSessionAsync(sessionKey: string, reason: string): Promise<void> {
+    this.mergeApprovalsFromDisk();
+    for (const item of [...this.items.values()]) {
+      if (item.sessionKey !== sessionKey || item.status !== "pending") continue;
+      item.status = "cancelled";
+      item.reason = reason;
+      item.via = "cancelled";
+      item.decidedAt = this.nowFn();
+      await this.saveAsync();
+      const channel = await this.recordAsync("bot_approval_decided", {
         approval_id: item.id, decision: "cancelled", decided_by: "", via: "cancelled", reason,
       });
       this.audit("approval:cancelled", { approval_id: item.id, session_key: item.sessionKey, tool: item.tool, event_channel: channel });

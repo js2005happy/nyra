@@ -28,6 +28,11 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
+  lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, readdir as readdirAsync,
+  rename as renameAsync, rm as rmAsync, stat as statAsync,
+} from "node:fs/promises";
+import {
   MAX_PROMPT_CHARS,
   WORKFLOW_NAME_RE,
   loadWorkflowRegistry,
@@ -299,6 +304,7 @@ export function parseAgentDeclText(text: string, sourceName: string, opts: Agent
 }
 
 /** 从文件加载并校验一个声明（符号链接拒绝读）。 */
+/** @deprecated 第 98 批登记：async 路径改用 loadAgentDeclAsync；同步版保留兼容。 */
 export function loadAgentDecl(filePath: string, opts: AgentDeclValidateOpts): AgentDecl {
   if (!existsSync(filePath) || lstatSync(filePath).isSymbolicLink()) {
     throw new AgentDeclError(`加载失败：文件不存在或不安全：${filePath}`);
@@ -322,6 +328,7 @@ function storedCandidates(home: string, name: string): string[] {
   return [join(dir, `${name}.yaml`), join(dir, `${name}.yml`), join(dir, `${name}.json`)];
 }
 
+/** @deprecated 第 97 批登记：async 路径改用 storedAgentDeclPathAsync；同步版保留兼容。 */
 export function storedAgentDeclPath(home: string, name: string): string | null {
   for (const p of storedCandidates(home, name)) {
     if (existsSync(p) && !lstatSync(p).isSymbolicLink()) return p;
@@ -355,6 +362,7 @@ function writeFileAtomic0600(path: string, text: string): void {
  * 把一个已校验的声明原文存进仓库（0600 原子写）。同名已存在时须
  * overwrite=true 才覆盖，否则拒绝（防手滑盖掉别人的声明）。
  * 返回存盘路径。
+ * @deprecated 第 97 批登记：async 路径改用 saveAgentDeclAsync；同步版保留兼容。
  */
 export function saveAgentDecl(
   home: string,
@@ -372,7 +380,65 @@ export function saveAgentDecl(
   return path;
 }
 
+/** storedAgentDeclPath 的 async 等价（第 97 批）：符号链接不认口径一致。 */
+export async function storedAgentDeclPathAsync(home: string, name: string): Promise<string | null> {
+  for (const p of storedCandidates(home, name)) {
+    try {
+      if (!(await lstatAsync(p)).isSymbolicLink()) return p;
+    } catch { /* 不存在：看下一个候选 */ }
+  }
+  return null;
+}
+
+async function writeFileAtomic0600Async(path: string, text: string): Promise<void> {
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) {
+      throw new AgentDeclError(`声明文件 ${path} 是符号链接，已拒绝写入`);
+    }
+  } catch (err) {
+    if (err instanceof AgentDeclError) throw err;
+    // 不存在：放行
+  }
+  const dir = dirname(path);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  const tmp = join(dir, `.agent-decl-${process.pid}-${Date.now()}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(text, "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    await renameAsync(tmp, path);
+  } catch (err) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+/**
+ * saveAgentDecl 的 async 等价（第 97 批）：同名拒绝文案/0600 原子写/
+ * 符号链接拒绝口径与同步版逐字一致。同步版保留兼容。
+ */
+export async function saveAgentDeclAsync(
+  home: string,
+  decl: AgentDecl,
+  text: string,
+  sourceName: string,
+  overwrite: boolean,
+): Promise<string> {
+  const ext = /\.json$/i.test(sourceName) ? ".json" : ".yaml";
+  const path = join(agentDeclsDir(home), `${decl.name}${ext}`);
+  if (!overwrite && await storedAgentDeclPathAsync(home, decl.name)) {
+    throw new AgentDeclError(`声明 ${decl.name} 已存在（先 nyra agent remove ${decl.name} --yes 删掉，或加载时加 --yes 覆盖）`);
+  }
+  await writeFileAtomic0600Async(path, text.endsWith("\n") ? text : text + "\n");
+  return path;
+}
+
 /** 从仓库读一个声明（重新解析 + 重新校验：仓库里的文件也可能被手改坏）。 */
+/** @deprecated 第 98 批登记：async 路径改用 loadStoredAgentDeclAsync；同步版保留兼容。 */
 export function loadStoredAgentDecl(home: string, name: string, opts: AgentDeclValidateOpts): AgentDecl {
   if (!PRESET_NAME_RE.test(name)) throw new AgentDeclError(`没有这个声明：${name}`);
   const path = storedAgentDeclPath(home, name);
@@ -381,6 +447,7 @@ export function loadStoredAgentDecl(home: string, name: string, opts: AgentDeclV
 }
 
 /** 列出仓库里的声明（坏文件逐个跳过，错误记进 errors，不破坏整表）。 */
+/** @deprecated 第 98 批登记：async 路径改用 listStoredAgentDeclsAsync；同步版保留兼容。 */
 export function listStoredAgentDecls(
   home: string,
   opts: AgentDeclValidateOpts,
@@ -413,11 +480,90 @@ export function listStoredAgentDecls(
 }
 
 /** 从仓库删一个声明（返回是否删掉了什么）。 */
+/** @deprecated 第 98 批登记：async 路径改用 removeStoredAgentDeclAsync；同步版保留兼容。 */
 export function removeStoredAgentDecl(home: string, name: string): boolean {
   if (!PRESET_NAME_RE.test(name)) throw new AgentDeclError(`没有这个声明：${name}`);
   const path = storedAgentDeclPath(home, name);
   if (!path) return false;
   rmSync(path, { force: true });
+  return true;
+}
+
+// ---- Async 双生（第 98 批，97 批 agentDeclCli 同步命令面残余收口）--------
+// load/loadStored/list/remove 的 async 等价：符号链接拒绝、字节闸、
+// 坏文件跳过记 errors、文案与同步版逐字一致。残余同步小段（登记）：
+// parseAgentDeclText 校验核内 workflow ref 查 loadWorkflowRegistry
+// 同步读。同步版 @deprecated 保留不删。
+
+/** loadAgentDecl 的 async 等价（第 98 批）：不存在/符号链接/超字节闸文案一致。 */
+export async function loadAgentDeclAsync(filePath: string, opts: AgentDeclValidateOpts): Promise<AgentDecl> {
+  let isLink = true;
+  try {
+    isLink = (await lstatAsync(filePath)).isSymbolicLink();
+  } catch {
+    isLink = true;
+  }
+  if (isLink) {
+    throw new AgentDeclError(`加载失败：文件不存在或不安全：${filePath}`);
+  }
+  if ((await statAsync(filePath)).size > workflowDefMaxBytes()) {
+    throw new AgentDeclError(`加载失败：文件超过上限 ${workflowDefMaxBytes()} 字节（NYRA_LIMIT_WORKFLOW_DEF_BYTES 可放宽）：${filePath}`);
+  }
+  const text = await readFileAsync(filePath, "utf-8");
+  return parseAgentDeclText(text, basename(filePath), opts);
+}
+
+/** loadStoredAgentDecl 的 async 等价（第 98 批）。同步版保留兼容。 */
+export async function loadStoredAgentDeclAsync(home: string, name: string, opts: AgentDeclValidateOpts): Promise<AgentDecl> {
+  if (!PRESET_NAME_RE.test(name)) throw new AgentDeclError(`没有这个声明：${name}`);
+  const path = await storedAgentDeclPathAsync(home, name);
+  if (!path) throw new AgentDeclError(`没有这个声明：${name}（先 nyra agent load <文件.yaml> 导入）`);
+  return loadAgentDeclAsync(path, { ...opts, home });
+}
+
+/** listStoredAgentDecls 的 async 等价（第 98 批）：坏文件/符号链接跳过口径一致。 */
+export async function listStoredAgentDeclsAsync(
+  home: string,
+  opts: AgentDeclValidateOpts,
+): Promise<{ decls: AgentDecl[]; errors: string[] }> {
+  const dir = agentDeclsDir(home);
+  const decls: AgentDecl[] = [];
+  const errors: string[] = [];
+  let names: string[];
+  try {
+    names = await readdirAsync(dir);
+  } catch {
+    return { decls, errors };
+  }
+  for (const f of names.sort()) {
+    if (!/\.(yaml|yml|json)$/i.test(f)) continue;
+    const p = join(dir, f);
+    let isLink = false;
+    try {
+      isLink = (await lstatAsync(p)).isSymbolicLink();
+    } catch {
+      isLink = false;
+    }
+    if (isLink) {
+      errors.push(`${f} 是符号链接，已跳过`);
+      continue;
+    }
+    try {
+      decls.push(await loadAgentDeclAsync(p, { ...opts, home }));
+    } catch (err: unknown) {
+      errors.push(`${f}：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  decls.sort((a, b) => (a.name < b.name ? -1 : 1));
+  return { decls, errors };
+}
+
+/** removeStoredAgentDecl 的 async 等价（第 98 批）。同步版保留兼容。 */
+export async function removeStoredAgentDeclAsync(home: string, name: string): Promise<boolean> {
+  if (!PRESET_NAME_RE.test(name)) throw new AgentDeclError(`没有这个声明：${name}`);
+  const path = await storedAgentDeclPathAsync(home, name);
+  if (!path) return false;
+  await rmAsync(path, { force: true });
   return true;
 }
 

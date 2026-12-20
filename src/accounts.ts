@@ -25,7 +25,7 @@ import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { buildAuthUrl, codeChallengeS256, newAuthState, newCodeVerifier, postForm, startLoopbackCallbackServer, type FetchFn } from "./oauth.ts";
-import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine } from "./resourceLimits.ts";
 import { withFileLock } from "./fileLock.ts";
@@ -642,7 +642,7 @@ export function appendAccountAudit(
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     assertNotSymlink(path, path); // 第 48 批追加不跟随软链
     appendLedgerLine(path, line); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch (err) {
     /* 审计写不进去不拦登录本身，但丢账要可见（第 44 批） */
     warnAuditWriteFailure("accounts-audit.jsonl", err);
@@ -892,8 +892,8 @@ async function checkSsoRequirement(
   home: string,
   opts: { email?: string | null; accountId?: string | null },
 ): Promise<void> {
-  const { assertNonSsoLoginAllowed } = await import("./orgs.ts");
-  assertNonSsoLoginAllowed(home, opts);
+  const { assertNonSsoLoginAllowedAsync } = await import("./orgs.ts");
+  await assertNonSsoLoginAllowedAsync(home, opts);
 }
 
 /**

@@ -1,26 +1,6 @@
-// src/businessRedlines.ts — Bot 缺口 51：业务动作硬红线表。
-//
-// 一张声明式的硬红线表，按业务动作逐项定三档：自由做 / 永远须人批 / 永远
-// 禁做（见 ~/workspace/research_notes/nyra-bot-direction-20261120.md §6）。
-// 这是“Bot 敢碰业务”的安全前提，也是缺口 43（策略网关）的第一份策略内容。
-//
-// 要点（报告原文 + 落地口径）：
-//   - 红线表是每个 Bot / 每个业务连接器的必填配置：没有红线表的连接器
-//     不允许接业务系统（未知连接器的动作一律按“永远禁做”处理，fail-closed）。
-//   - 红线不可被 Bot 自己的 Custom Rules 覆盖：执行顺序保证——确定性红线
-//     判定跑在权限规则（用户的自定义规则）与模型审查之前，模型与自定义
-//     规则都改不了它（见 tools.ts 的 checkApproval 与 reviewer.ts 的
-//     reviewToolCall；测试 test-business-redlines.test.ts 覆盖）。
-//   - 用户可收紧、不可放松：收紧（向更严一档改）随时可改；放松（向更松一
-//     档改）须显式批准（CLI 上是 --yes）并记原因，变更记进账本的 changes
-//     与审计文件，进证据链（redline_changed 事件只记原因指纹）。
-//   - 执行在网关，不在提示词：红线由审查层（缺口 10）与 Bot 审批桥执行，
-//     不是靠模型自觉——模型说“我要转钱”时直接拦截并记一条证据。
-//   - 起草与发出分离：起草（draft）自由做，发出（send_message）永远须人批。
-//
-// 注意：本模块的“红线表”与 `nyra redlines`（src/redlines.ts，上线红线
-// 自检）是两个东西，不要混用——那个是上线前的配置体检，这个是业务动作
-// 的三档策略表。CLI 入口是 `nyra bot redlines ...`，不是 `nyra redlines`。
+// src/businessRedlines.ts — Bot 缺口 51：业务动作硬红线表。一张声明式的硬红线表，按业务动作逐项定三档：自由做 / 永远须人批 / 永远禁做（见 ~/workspace/research_notes/nyra-bot-direction-20261120.md §6）。这是“Bot 敢碰业务”的安全前提，也是缺口 43（策略网关）的第一份策略内容。要点（报告原文 + 落地口径）：  - 红线表是每个 Bot / 每个业务连接器的必填配置：没有红线表的连接器    不允许接业务系统（未知连接器的动作一律按“永远禁做”处理，fail-closed）。  - 红线不可被 Bot 自己的 Custom Rules 覆盖：执行顺序保证——确定性红线    判定跑在权限规则（用户的自定义规则）与模型审查之前，模型与自定义    规则都改不了它（见 tools.ts 的 c
+// heckApproval 与 reviewer.ts 的    reviewToolCall；测试 test-business-redlines.test.ts 覆盖）。  - 用户可收紧、不可放松：收紧（向更严一档改）随时可改；放松（向更松一    档改）须显式批准（CLI 上是 --yes）并记原因，变更记进账本的 changes    与审计文件，进证据链（redline_changed 事件只记原因指纹）。  - 执行在网关，不在提示词：红线由审查层（缺口 10）与 Bot 审批桥执行，    不是靠模型自觉——模型说“我要转钱”时直接拦截并记一条证据。  - 起草与发出分离：起草（draft）自由做，发出（send_message）永远须人批。注意：本模块的“红线表”与 `nyra redlines`（src/redlines.ts，上线红线自检）是两个东西，不要混用——那个是上
+// 线前的配置体检，这个是业务动作的三档策略表。CLI 入口是 `nyra bot redlines ...`，不是 `nyra redlines`。
 import {
   closeSync,
   existsSync,
@@ -35,9 +15,10 @@ import {
 import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import type { ReviewVerdict } from "./reviewer.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine } from "./resourceLimits.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 /** 红线三档：自由做 < 永远须人批 < 永远禁做（数值越大越严）。 */
 export type RedlineTier = "free" | "approve" | "never";
@@ -112,8 +93,7 @@ export const DEFAULT_CONNECTOR_REDLINES: Record<string, Partial<Record<BusinessA
     impersonate: "never",
   },
   shopify: {
-    // 只读起步：查是自由做；改价/退款/下单这类写操作本批连入口都没有，
-    // 表里先按“永远须人批”占位（真有写入口的那批再按动作细化），禁做档与全局一致。
+    // 只读起步：查是自由做；改价/退款/下单这类写操作本批连入口都没有，表里先按“永远须人批”占位（真有写入口的那批再按动作细化），禁做档与全局一致。
     draft: "free",
     query: "free",
     send_message: "approve",
@@ -201,20 +181,21 @@ function atomicWriteJson(path: string, data: unknown): void {
 /** 读红线账本；不存在返回空账本；损坏先备份再抛错（不静默重建）。 */
 export function loadBusinessRedlineStore(home: string): BusinessRedlineStore {
   const path = businessRedlineStorePath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, overrides: {}, changes: [] };
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new BusinessRedlineError(`业务红线账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)
     || !raw || typeof (raw as BusinessRedlineStore).overrides !== "object"
     || !Array.isArray((raw as BusinessRedlineStore).changes)) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new BusinessRedlineError(`业务红线账本格式无效，已备份到 ${backup}`);
   }
   return raw as BusinessRedlineStore;
@@ -324,8 +305,7 @@ const TOOL_BUSINESS_ACTIONS: Record<string, { connector: string; action: Busines
   gmail_search: { connector: "gmail", action: "query" },
   gmail_read: { connector: "gmail", action: "query" },
   gmail_send: { connector: "gmail", action: "send_message" },
-  // 缺口 44 深化：Shopify / Slack 模型工具的业务动作映射（只读是 query，
-  // 发消息是 send_message；Shopify 本批只读，没有写工具可映射）。
+  // 缺口 44 深化：Shopify / Slack 模型工具的业务动作映射（只读是 query，发消息是 send_message；Shopify 本批只读，没有写工具可映射）。
   shopify_products: { connector: "shopify", action: "query" },
   shopify_orders: { connector: "shopify", action: "query" },
   shopify_inventory: { connector: "shopify", action: "query" },
@@ -423,7 +403,7 @@ export function appendBusinessRedlineAudit(home: string, entry: Record<string, u
     const dir = home;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     appendLedgerLine(join(dir, BUSINESS_REDLINE_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(join(dir, BUSINESS_REDLINE_AUDIT_FILE));
+    void scheduleCoalescedFsyncAsync(join(dir, BUSINESS_REDLINE_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(BUSINESS_REDLINE_AUDIT_FILE, err);
   }
@@ -558,8 +538,7 @@ export async function handleBusinessRedlines(argv: string[], home: string, input
       }
       const reason = flagValue(argv, "--reason");
       const approved = argv.includes("--yes");
-      // 放松须显式批准 + 记原因：缺 flag 是用法错误（返回 2，先说明再退），
-      // 不是执行失败——让用户一次看清缺什么，而不是先改一半再报错。
+      // 放松须显式批准 + 记原因：缺 flag 是用法错误（返回 2，先说明再退），不是执行失败——让用户一次看清缺什么，而不是先改一半再报错。
       const current = resolveRedlineTier(home, connector, action);
       if (TIER_ORDER[target] < TIER_ORDER[current]) {
         if (!approved) {

@@ -17,7 +17,8 @@
 // 安全闸：建议触发器装好默认关，不经机主显式开启不跑；bundle 里引用的
 // 工作流不存在或不是 active 时，那条线程 cron 跳过并记进 warnings，
 // 不建悬空绑定；安装记录只记 id 与名字，不记触发任务正文。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -109,12 +110,12 @@ export function automationBundlesPath(home: string): string {
   return join(home, AUTOMATION_BUNDLES_FILE);
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -134,14 +135,15 @@ export function loadAutomationBundles(home: string): BundleStoreData {
   if (!existsSync(p)) return { version: 1, bundles: [] };
   if (lstatSync(p).isSymbolicLink()) throw new AutomationError("自动化账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new AutomationError("自动化账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as { version?: number }).version !== 1 || !Array.isArray((raw as { bundles?: unknown }).bundles)) {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new AutomationError("自动化账本格式无效，已备份");
   }
   return raw as BundleStoreData;

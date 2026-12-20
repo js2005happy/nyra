@@ -22,12 +22,16 @@
 // 采用（计数有退还、花费有预留增减，按 key 取大都会把已退还/已释放的
 // 量复活，所以只能在锁内对磁盘现值做增量）。
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmod as chmodAsync, mkdir as mkdirAsync, rename as renameAsync,
+  rm as rmAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { FileLockError, withFileLock } from "../fileLock.ts";
+import { FileLockError, withFileLock, withFileLockAsync } from "../fileLock.ts";
 import { resolveNyraHome } from "../memory.ts";
 import { localDateString } from "../usageLedger.ts";
-import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "../fsyncCoalesce.ts";
 import { trimMapFifo } from "../bounded.ts";
 
 export const BOT_DEDUP_FILE = "bot-dedup.json";
@@ -37,7 +41,10 @@ export const DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 /** 去重记录上限（超了先丢最旧的；文件本身很小，5000 条绰绰有余）。 */
 export const DEDUP_MAX_ENTRIES = 5000;
 
-/** 原子写 JSON（0600；approvalBridge 的挂起审批账本共用同一写法）。 */
+/**
+ * 原子写 JSON（0600；approvalBridge 的挂起审批账本共用同一写法）。
+ * @deprecated 第 98 批登记：async 路径改用 atomicWriteJsonAsync；同步版保留兼容。
+ */
 export function atomicWriteJson(home: string, filename: string, data: unknown): void {
   const dir = resolveNyraHome(home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -52,9 +59,30 @@ export function atomicWriteJson(home: string, filename: string, data: unknown): 
     // 审批挂起/投递目标等共用此写法的账本统一升 250ms 合并窗口：
     // 不加同步刷盘成本，断电最多丢一个窗口（去重丢一条最坏重复回一次，
     // 与 save() 既有失败口径一致；裁决耐久不靠这一层承诺）。
-    scheduleCoalescedFsync(target);
+    void scheduleCoalescedFsyncAsync(target);
   } finally {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * atomicWriteJson 的 async 等价（第 98 批）：同目录 tmp 0600 + rename、
+ * 合并 fsync 登记口径与同步版逐字一致，IO 走 fs/promises。
+ * 补齐 voiceBridge 凭证账本的 async 落盘段。
+ */
+export async function atomicWriteJsonAsync(home: string, filename: string, data: unknown): Promise<void> {
+  const dir = resolveNyraHome(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  const target = join(dir, filename);
+  const tmp = join(dir, `.${filename}-${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
+  try {
+    await writeFileAsync(tmp, JSON.stringify(data, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
+    if (process.platform !== "win32") { try { await chmodAsync(tmp, 0o600); } catch { /* ignore */ } }
+    await renameAsync(tmp, target);
+    if (process.platform !== "win32") { try { await chmodAsync(target, 0o600); } catch { /* ignore */ } }
+    void scheduleCoalescedFsyncAsync(target);
+  } finally {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
   }
 }
 
@@ -79,6 +107,20 @@ function readJsonFile<T>(home: string, filename: string): T | null {
 export function withBotFileLock<T>(home: string, name: string, label: string, fn: () => T): T {
   try {
     return withFileLock(resolveNyraHome(home), name, fn, { timeoutMs: 2000, label });
+  } catch (err) {
+    if (err instanceof FileLockError) return fn();
+    throw err;
+  }
+}
+
+/**
+ * withBotFileLock 的 async 等价（第 100 批）：同一把目录锁、同一
+ * 2 秒超时回落无锁口径，临界区可 await atomicWriteJsonAsync——
+ * async 写全程在锁内完成才释放，不弱化第 45 批锁语义。
+ */
+export async function withBotFileLockAsync<T>(home: string, name: string, label: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await withFileLockAsync(resolveNyraHome(home), name, fn, { timeoutMs: 2000, label });
   } catch (err) {
     if (err instanceof FileLockError) return fn();
     throw err;
@@ -127,27 +169,53 @@ export class DedupStore {
     for (const [k] of sorted.slice(0, this.entries.size - this.maxEntries)) this.entries.delete(k);
   }
 
+  // 第 100 批登记：同步写只剩同步 checkAndMark 契约在用，async 路径
+  // 走 writeDiskAsync（atomicWriteJsonAsync），同步版保留兼容。
   private writeDisk(): void {
     try {
       atomicWriteJson(this.home, BOT_DEDUP_FILE, { version: 1, entries: Object.fromEntries(this.entries) });
     } catch { /* 去重写盘失败不破坏消息处理：最坏是重启后重复回一次 */ }
   }
 
+  private async writeDiskAsync(): Promise<void> {
+    try {
+      await atomicWriteJsonAsync(this.home, BOT_DEDUP_FILE, { version: 1, entries: Object.fromEntries(this.entries) });
+    } catch { /* 同同步版：写盘失败不破坏消息处理 */ }
+  }
+
+  /** 查与记判定核（第 100 批抽出，sync/async 共用）：须在去重锁内调，
+   * 返回是否重复与是否须落盘。 */
+  private planCheckAndMark(key: string): { duplicate: boolean; write: boolean } {
+    this.mergeFromDisk();
+    const now = Date.now();
+    const seenAt = this.entries.get(key);
+    if (typeof seenAt === "number" && now - seenAt < this.ttlMs) return { duplicate: true, write: false };
+    this.entries.set(key, now);
+    this.enforceCap();
+    return { duplicate: false, write: true };
+  }
+
   /**
    * 见过这个 key 就返回 true（重复）；没见过就记下来返回 false。
    * 查与记在同一把锁内重读合并后完成：两个实例/进程同时收到平台重发的
    * 同一条消息，只有一个能记成功、另一个必判重复。
+   * @deprecated 第 100 批登记：async 路径改用 checkAndMarkAsync；同步版保留兼容。
    */
   checkAndMark(key: string): boolean {
     return withBotFileLock(this.home, "bot-dedup", "去重账本", () => {
-      this.mergeFromDisk();
-      const now = Date.now();
-      const seenAt = this.entries.get(key);
-      if (typeof seenAt === "number" && now - seenAt < this.ttlMs) return true;
-      this.entries.set(key, now);
-      this.enforceCap();
-      this.writeDisk();
-      return false;
+      const plan = this.planCheckAndMark(key);
+      if (plan.write) this.writeDisk();
+      return plan.duplicate;
+    });
+  }
+
+  /** checkAndMark 的 async 等价（第 100 批）：判定核共用，锁与落盘走
+   * Async 面，整段临界区不释放锁。 */
+  async checkAndMarkAsync(key: string): Promise<boolean> {
+    return withBotFileLockAsync(this.home, "bot-dedup", "去重账本", async () => {
+      const plan = this.planCheckAndMark(key);
+      if (plan.write) await this.writeDiskAsync();
+      return plan.duplicate;
     });
   }
 
@@ -274,10 +342,18 @@ export class QuotaStore {
     }
   }
 
+  // 第 100 批登记：同步写只剩同步配额契约在用，async 路径走
+  // writeDiskAsync（atomicWriteJsonAsync），同步版保留兼容。
   private writeDisk(): void {
     try {
       atomicWriteJson(this.home, BOT_QUOTA_FILE, this.state);
     } catch { /* 配额写盘失败不破坏消息处理 */ }
+  }
+
+  private async writeDiskAsync(): Promise<void> {
+    try {
+      await atomicWriteJsonAsync(this.home, BOT_QUOTA_FILE, this.state);
+    } catch { /* 同同步版：写盘失败不破坏消息处理 */ }
   }
 
   /**
@@ -290,6 +366,17 @@ export class QuotaStore {
       this.refreshFromDisk();
       const { result, write } = fn(this.state);
       if (write) this.writeDisk();
+      return result;
+    });
+  }
+
+  /** transact 的 async 等价（第 100 批）：判定闭包共用，锁与落盘走
+   * Async 面，整段临界区不释放锁。 */
+  private async transactAsync<T>(fn: (state: QuotaState) => { result: T; write: boolean }): Promise<T> {
+    return withBotFileLockAsync(this.home, "bot-quota", "配额账本", async () => {
+      this.refreshFromDisk();
+      const { result, write } = fn(this.state);
+      if (write) await this.writeDiskAsync();
       return result;
     });
   }
@@ -332,32 +419,62 @@ export class QuotaStore {
    * 没记。记了之后消息没进模型（附件为空、转写失败、排队被取消等）由
    * 调用方 refundUser 退还；进了模型之后失败/取消不退（已实际处理）。
    */
+  /** @deprecated 第 100 批登记：async 路径改用 tryConsumeUserAsync；同步版保留兼容。 */
   tryConsumeUser(senderKey: string, limit: number): boolean {
-    return this.transact((state) => {
+    return this.transact(this.consumeUserTx(senderKey, limit));
+  }
+
+  /** tryConsumeUser 的 async 等价（第 100 批）：判定闭包共用。 */
+  async tryConsumeUserAsync(senderKey: string, limit: number): Promise<boolean> {
+    return this.transactAsync(this.consumeUserTx(senderKey, limit));
+  }
+
+  private consumeUserTx(senderKey: string, limit: number): (state: QuotaState) => { result: boolean; write: boolean } {
+    return (state) => {
       const used = state.perUser[senderKey] ?? 0;
       if (limit > 0 && used >= limit) return { result: false, write: false };
       state.perUser[senderKey] = used + 1;
       return { result: true, write: true };
-    });
+    };
   }
 
-  /** 退还一条已消费的用户额度（消息没进模型时调；不低于 0）。 */
+  /** 退还一条已消费的用户额度（消息没进模型时调；不低于 0）。
+   * @deprecated 第 100 批登记：async 路径改用 refundUserAsync；同步版保留兼容。 */
   refundUser(senderKey: string): void {
-    this.transact((state) => {
+    this.transact(this.refundUserTx(senderKey));
+  }
+
+  /** refundUser 的 async 等价（第 100 批）。 */
+  async refundUserAsync(senderKey: string): Promise<void> {
+    await this.transactAsync(this.refundUserTx(senderKey));
+  }
+
+  private refundUserTx(senderKey: string): (state: QuotaState) => { result: undefined; write: boolean } {
+    return (state) => {
       const used = state.perUser[senderKey] ?? 0;
       if (used <= 0) return { result: undefined, write: false };
       if (used === 1) delete state.perUser[senderKey];
       else state.perUser[senderKey] = used - 1;
       return { result: undefined, write: true };
-    });
+    };
   }
 
-  /** 记一条用户消息（不查上限；入口请用 tryConsumeUser，这里留给兼容调用）。 */
+  /** 记一条用户消息（不查上限；入口请用 tryConsumeUser，这里留给兼容调用）。
+   * @deprecated 第 100 批登记：async 路径改用 recordUserAsync；同步版保留兼容。 */
   recordUser(senderKey: string): void {
-    this.transact((state) => {
+    this.transact(this.recordUserTx(senderKey));
+  }
+
+  /** recordUser 的 async 等价（第 100 批）。 */
+  async recordUserAsync(senderKey: string): Promise<void> {
+    await this.transactAsync(this.recordUserTx(senderKey));
+  }
+
+  private recordUserTx(senderKey: string): (state: QuotaState) => { result: undefined; write: boolean } {
+    return (state) => {
       state.perUser[senderKey] = (state.perUser[senderKey] ?? 0) + 1;
       return { result: undefined, write: true };
-    });
+    };
   }
 
   /** 单群聊本分钟是否还有额度（limit <= 0 = 不限制）；通过时自动计数。 */
@@ -420,12 +537,29 @@ export class QuotaStore {
    * 进程崩溃泄漏的预留到点失效；跑超过有效期的任务结算时照常记实际
    * 花费，只是它在过期后不再挡别人。
    */
+  /** @deprecated 第 100 批登记：async 路径改用 tryReserveBudgetAsync；同步版保留兼容。 */
   tryReserveBudget(
     budgetUsd: number | null,
     opts?: { estimateUsd?: number; ttlMs?: number },
   ): BudgetReservation | null {
     if (budgetUsd === null || !(budgetUsd >= 0)) return { id: null, reservedUsd: 0 };
-    return this.transact((state) => {
+    return this.transact(this.reserveBudgetTx(budgetUsd, opts));
+  }
+
+  /** tryReserveBudget 的 async 等价（第 100 批）：判定闭包共用。 */
+  async tryReserveBudgetAsync(
+    budgetUsd: number | null,
+    opts?: { estimateUsd?: number; ttlMs?: number },
+  ): Promise<BudgetReservation | null> {
+    if (budgetUsd === null || !(budgetUsd >= 0)) return { id: null, reservedUsd: 0 };
+    return this.transactAsync(this.reserveBudgetTx(budgetUsd, opts));
+  }
+
+  private reserveBudgetTx(
+    budgetUsd: number,
+    opts?: { estimateUsd?: number; ttlMs?: number },
+  ): (state: QuotaState) => { result: BudgetReservation | null; write: boolean } {
+    return (state) => {
       const pruned = this.pruneReservations(state);
       const remaining = budgetUsd - state.spentUsd - this.reservedTotal(state);
       if (!(remaining > 0)) return { result: null, write: pruned };
@@ -444,7 +578,7 @@ export class QuotaStore {
         state.reservations.splice(0, state.reservations.length - BUDGET_RESERVATION_MAX);
       }
       return { result: { id, reservedUsd }, write: true };
-    });
+    };
   }
 
   /**
@@ -453,8 +587,18 @@ export class QuotaStore {
    * 的口径一致）。预留已过期/已被清掉也照常记花费。同一句柄只应结算
    * 一次，重复结算会重复记花费，调用方用一次性标志守。
    */
+  /** @deprecated 第 100 批登记：async 路径改用 settleBudgetAsync；同步版保留兼容。 */
   settleBudget(reservation: BudgetReservation, actualUsd: number | null): void {
-    this.transact((state) => {
+    this.transact(this.settleBudgetTx(reservation, actualUsd));
+  }
+
+  /** settleBudget 的 async 等价（第 100 批）：判定闭包共用。 */
+  async settleBudgetAsync(reservation: BudgetReservation, actualUsd: number | null): Promise<void> {
+    await this.transactAsync(this.settleBudgetTx(reservation, actualUsd));
+  }
+
+  private settleBudgetTx(reservation: BudgetReservation, actualUsd: number | null): (state: QuotaState) => { result: undefined; write: boolean } {
+    return (state) => {
       let write = this.pruneReservations(state);
       if (reservation.id !== null) {
         const before = state.reservations.length;
@@ -467,22 +611,40 @@ export class QuotaStore {
         write = true;
       }
       return { result: undefined, write };
-    });
+    };
   }
 
-  /** 释放一笔预留（消息没进模型时调；不记花费）。 */
+  /** 释放一笔预留（消息没进模型时调；不记花费）。
+   * @deprecated 第 100 批登记：async 路径改用 releaseBudgetAsync；同步版保留兼容。 */
   releaseBudget(reservation: BudgetReservation): void {
     if (reservation.id === null) return;
     this.settleBudget(reservation, null);
   }
 
-  /** 记一笔 token 花费（spentUsd 为 null = 未计价，不记）。语音转写等预留外花费走这里。 */
+  /** releaseBudget 的 async 等价（第 100 批）。 */
+  async releaseBudgetAsync(reservation: BudgetReservation): Promise<void> {
+    if (reservation.id === null) return;
+    await this.settleBudgetAsync(reservation, null);
+  }
+
+  /** 记一笔 token 花费（spentUsd 为 null = 未计价，不记）。语音转写等预留外花费走这里。
+   * @deprecated 第 100 批登记：async 路径改用 recordSpentAsync；同步版保留兼容。 */
   recordSpent(spentUsd: number | null): void {
     if (spentUsd === null || !Number.isFinite(spentUsd) || spentUsd <= 0) return;
-    this.transact((state) => {
+    this.transact(this.recordSpentTx(spentUsd));
+  }
+
+  /** recordSpent 的 async 等价（第 100 批）。 */
+  async recordSpentAsync(spentUsd: number | null): Promise<void> {
+    if (spentUsd === null || !Number.isFinite(spentUsd) || spentUsd <= 0) return;
+    await this.transactAsync(this.recordSpentTx(spentUsd));
+  }
+
+  private recordSpentTx(spentUsd: number): (state: QuotaState) => { result: undefined; write: boolean } {
+    return (state) => {
       state.spentUsd += spentUsd;
       state.spentCalls += 1;
       return { result: undefined, write: true };
-    });
+    };
   }
 }

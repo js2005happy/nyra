@@ -57,6 +57,7 @@ import { RunStore } from "./runs.ts";
 import { appendPeerAudit, appendPeerAuditAsync } from "./peer.ts";
 import { recordAdmission, recordAdmissionAsync } from "./admission.ts";
 import { CIRCLE_NAME_RE, findFriend, isFriend, loadFriendBook, loadFriendBookAsync } from "./peerCard.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const CIRCLES_FILE = "circles.json";
 export const OWNER_IDENTITY = "owner";
@@ -247,12 +248,13 @@ function decodeCircleBook(text: string, path: string): CircleBook {
  */
 export function loadCircleBook(home: string): CircleBook {
   const path = circlesPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, circles: [], bindings: [] };
   try {
     return decodeCircleBook(readFileSync(path, "utf-8"), path);
   } catch (err) {
     if (err instanceof CorruptCircleBook) {
-      try { renameSync(path, err.backup); } catch { /* ignore */ }
+      try { renameCorruptIfUnchangedSync(path, err.backup, fp); } catch { /* ignore */ }
       throw new CircleError(err.message);
     }
     throw err;
@@ -262,6 +264,7 @@ export function loadCircleBook(home: string): CircleBook {
 /** loadCircleBook 的 async 等价（第 88 批）：损坏备份/文案口径同同步版。 */
 export async function loadCircleBookAsync(home: string): Promise<CircleBook> {
   const path = circlesPath(home);
+  const fp = await fileFingerprintAsync(path);
   let text: string;
   try {
     text = await readFileAsync(path, "utf-8");
@@ -273,7 +276,7 @@ export async function loadCircleBookAsync(home: string): Promise<CircleBook> {
     return decodeCircleBook(text, path);
   } catch (err) {
     if (err instanceof CorruptCircleBook) {
-      try { await renameAsync(path, err.backup); } catch { /* ignore */ }
+      try { await renameCorruptIfUnchangedAsync(path, err.backup, fp); } catch { /* ignore */ }
       throw new CircleError(err.message);
     }
     throw err;

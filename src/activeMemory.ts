@@ -16,22 +16,42 @@
 //   - 作用域口径：MEMORY.md 与知识库是本机的长期记忆，quick 档就搜；
 //     会话历史是跨会话的部分，deep 档里 crossSession 关时只搜本会话，
 //     开了才搜全部会话。
-import { existsSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { join } from "node:path";
-import { resolveNyraHome, searchMemoryEntries } from "./memory.ts";
+import { resolveNyraHome, searchMemoryEntriesAsync } from "./memory.ts";
 import { KnowledgeBase } from "./knowledge.ts";
 import { searchSessions, sanitizeForModel } from "./sessionSearch.ts";
-import { recallByMeaning, loadMemoryEmbeddingsConfig } from "./memoryEmbeddings.ts";
+import { recallByMeaning, loadMemoryEmbeddingsConfigAsync } from "./memoryEmbeddings.ts";
 import { EvidenceStore } from "./evidence.ts";
-import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileAsync, atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { canonicalPathKey, canonicalizePath } from "./pathGuard.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
-/** 语义召回命中时记一条审计（只记条数与模型，不记查询与正文）。 */
-function recordSemanticRecallEvent(home: string, hits: number, model: string): void {
+/** 语义召回审计行组装核（第 96 批抽出，sync/async 共用）。 */
+function semanticRecallEventBody(hits: number, model: string): string {
+  return [`事件：memory_recall_semantic`, `时间：${new Date().toISOString()}`, `hits：${hits}`, `model：${model}`].join("\n");
+}
+
+/** 语义召回命中时记一条审计（只记条数与模型，不记查询与正文）。同步版保留兼容，生产 async 链走 recordSemanticRecallEventAsync。 */
+export function recordSemanticRecallEvent(home: string, hits: number, model: string): void {
   try {
     new EvidenceStore(join(resolveNyraHome(home), "evidence"), "memory").save(
       "memory",
       `memory://${new Date().toISOString().slice(0, 10)}`,
-      [`事件：memory_recall_semantic`, `时间：${new Date().toISOString()}`, `hits：${hits}`, `model：${model}`].join("\n"),
+      semanticRecallEventBody(hits, model),
+    );
+  } catch { /* 审计写盘失败不拦召回 */ }
+}
+
+/** recordSemanticRecallEvent 的 async 等价（第 96 批）：证据走 createAsync+saveAsync，失败不拦口径一致。 */
+async function recordSemanticRecallEventAsync(home: string, hits: number, model: string): Promise<void> {
+  try {
+    await (await EvidenceStore.createAsync(join(resolveNyraHome(home), "evidence"), "memory")).saveAsync(
+      "memory",
+      `memory://${new Date().toISOString().slice(0, 10)}`,
+      semanticRecallEventBody(hits, model),
     );
   } catch { /* 审计写盘失败不拦召回 */ }
 }
@@ -61,56 +81,148 @@ function atomicWrite0600(path: string, data: string): void {
   atomicWriteFileSync(path, data, { durability: "sync" });
 }
 
+/** 主动记忆配置解码核（第 102 批抽出，sync/async 共用）。 */
+function decodeActiveMemoryConfig(parsed: Partial<ActiveMemoryConfig>): ActiveMemoryConfig {
+  return {
+    enabled: parsed.enabled === true,
+    crossSession: parsed.crossSession === true,
+    sessions: parsed.sessions && typeof parsed.sessions === "object" && !Array.isArray(parsed.sessions)
+      ? Object.fromEntries(Object.entries(parsed.sessions).filter(([, v]) => typeof v === "boolean"))
+      : {},
+  };
+}
+
 /**
  * 读配置：文件不存在回默认值；损坏先备份（同名 .bak-<时间戳>）再回
  * 默认值，不拦运行。
+ * @deprecated 第 102 批登记：async 路径改用 loadActiveMemoryConfigAsync；同步版保留兼容。
  */
 export function loadActiveMemoryConfig(home: string): ActiveMemoryConfig {
   const path = configPath(home);
   if (!existsSync(path)) return defaultActiveMemoryConfig();
+  const fp = fileFingerprintSync(path);
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as Partial<ActiveMemoryConfig>;
-    return {
-      enabled: parsed.enabled === true,
-      crossSession: parsed.crossSession === true,
-      sessions: parsed.sessions && typeof parsed.sessions === "object" && !Array.isArray(parsed.sessions)
-        ? Object.fromEntries(Object.entries(parsed.sessions).filter(([, v]) => typeof v === "boolean"))
-        : {},
-    };
+    return decodeActiveMemoryConfig(parsed);
   } catch {
-    try {
-      renameSync(path, `${path}.bak-${Date.now()}`);
-    } catch { /* 备份失败也不拦运行 */ }
+    try { renameCorruptIfUnchangedSync(path, `${path}.bak-${Date.now()}`, fp); }
+    catch { /* 备份失败也不拦运行 */ }
     return defaultActiveMemoryConfig();
   }
 }
 
-export function saveActiveMemoryConfig(home: string, cfg: ActiveMemoryConfig): void {
-  atomicWrite0600(configPath(home), JSON.stringify(cfg, null, 2) + "\n");
+/** loadActiveMemoryConfig 的 async 等价（第 102 批）：不存在回默认、
+ * 损坏备份 .bak-<时间戳> 后回默认，口径逐字一致。 */
+export async function loadActiveMemoryConfigAsync(home: string): Promise<ActiveMemoryConfig> {
+  const path = configPath(home);
+  const fp = await fileFingerprintAsync(path);
+  if (!fp) return defaultActiveMemoryConfig();
+  try {
+    const parsed = JSON.parse(await readFileAsync(path, "utf-8")) as Partial<ActiveMemoryConfig>;
+    return decodeActiveMemoryConfig(parsed);
+  } catch {
+    try { await renameCorruptIfUnchangedAsync(path, `${path}.bak-${Date.now()}`, fp); }
+    catch { /* 备份失败也不拦运行 */ }
+    return defaultActiveMemoryConfig();
+  }
 }
 
-/** 会话开关优先于全局；都没有时默认关。 */
-export function isActiveMemoryEnabled(home: string, sessionId?: string | null): boolean {
-  const cfg = loadActiveMemoryConfig(home);
+/** 锁内直写核（108）：防 set 自死锁。 */
+function saveActiveMemoryConfigLocked(home: string, cfg: ActiveMemoryConfig): void {
+  atomicWrite0600(configPath(home), JSON.stringify(cfg, null, 2) + "\n");
+}
+async function saveActiveMemoryConfigLockedAsync(home: string, cfg: ActiveMemoryConfig): Promise<void> {
+  await atomicWriteFileAsync(configPath(home), JSON.stringify(cfg, null, 2) + "\n", { durability: "sync" });
+}
+
+/** 直写配置（108 入门）：与 set 同一把 active-memory 锁，超时明示抛错。
+ * @deprecated 第 102 批登记：async 路径改用 saveActiveMemoryConfigAsync。 */
+export function saveActiveMemoryConfig(home: string, cfg: ActiveMemoryConfig): void {
+  withFileLock(canonicalizePath(resolveNyraHome(home)), "active-memory",
+    () => saveActiveMemoryConfigLocked(home, cfg), { label: "主动记忆配置" });
+}
+
+/** saveActiveMemoryConfig async 等价（102/108）：串行链+同锁。 */
+export function saveActiveMemoryConfigAsync(home: string, cfg: ActiveMemoryConfig): Promise<void> {
+  return runActiveMemorySet(home, () =>
+    withFileLockAsync(canonicalizePath(resolveNyraHome(home)), "active-memory",
+      () => saveActiveMemoryConfigLockedAsync(home, cfg), { label: "主动记忆配置" }));
+}
+
+/** 会话开关判定核（第 102 批抽出，sync/async 共用）。 */
+function activeMemoryEnabledOf(cfg: ActiveMemoryConfig, sessionId?: string | null): boolean {
   if (sessionId && typeof cfg.sessions[sessionId] === "boolean") return cfg.sessions[sessionId];
   return cfg.enabled;
 }
 
-/** 开/关：有会话 id 只改该会话的开关，否则改全局。 */
-export function setActiveMemoryEnabled(home: string, on: boolean, sessionId?: string | null): ActiveMemoryConfig {
-  const cfg = loadActiveMemoryConfig(home);
-  if (sessionId) cfg.sessions[sessionId] = on;
-  else cfg.enabled = on;
-  saveActiveMemoryConfig(home, cfg);
-  return cfg;
+/** 会话开关优先于全局；都没有时默认关。
+ * @deprecated 第 102 批登记：async 路径改用 isActiveMemoryEnabledAsync；同步版保留兼容。 */
+export function isActiveMemoryEnabled(home: string, sessionId?: string | null): boolean {
+  return activeMemoryEnabledOf(loadActiveMemoryConfig(home), sessionId);
 }
 
-/** 跨会话开关：显式开才搜别的会话。 */
+/** isActiveMemoryEnabled 的 async 等价（第 102 批）。 */
+export async function isActiveMemoryEnabledAsync(home: string, sessionId?: string | null): Promise<boolean> {
+  return activeMemoryEnabledOf(await loadActiveMemoryConfigAsync(home), sessionId);
+}
+
+/** 开/关：有会话 id 只改该会话的开关，否则改全局。
+ * @deprecated 第 102 批登记：async 路径改用 setActiveMemoryEnabledAsync；同步版保留兼容。 */
+export function setActiveMemoryEnabled(home: string, on: boolean, sessionId?: string | null): ActiveMemoryConfig {
+  // 107：跨进程锁（与 async 同锁，别名 home 同址）。
+  return withFileLock(canonicalizePath(resolveNyraHome(home)), "active-memory", () => {
+    const cfg = loadActiveMemoryConfig(home);
+    if (sessionId) cfg.sessions[sessionId] = on;
+    else cfg.enabled = on;
+    saveActiveMemoryConfigLocked(home, cfg);
+    return cfg;
+  }, { label: "主动记忆配置" });
+}
+
+// 106/107：async set 串行链+跨进程锁。
+const setChains = new Map<string, Promise<void>>();
+function runActiveMemorySet<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  const key = canonicalPathKey(configPath(home));
+  const prev = setChains.get(key) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  const tail = run.then(() => undefined, () => undefined);
+  setChains.set(key, tail);
+  void tail.then(() => { if (setChains.get(key) === tail) setChains.delete(key); }); 
+  return run;
+}
+
+/** setActiveMemoryEnabled async 等价（102/106）。 */
+export function setActiveMemoryEnabledAsync(home: string, on: boolean, sessionId?: string | null): Promise<ActiveMemoryConfig> {
+  return runActiveMemorySet(home, () =>
+    withFileLockAsync(canonicalizePath(resolveNyraHome(home)), "active-memory", async () => {
+      const cfg = await loadActiveMemoryConfigAsync(home);
+      if (sessionId) cfg.sessions[sessionId] = on;
+      else cfg.enabled = on;
+      await saveActiveMemoryConfigLockedAsync(home, cfg);
+      return cfg;
+    }, { label: "主动记忆配置" }));
+}
+
+/** 跨会话开关：显式开才搜别的会话。
+ * @deprecated 第 102 批登记：async 路径改用 setActiveMemoryCrossSessionAsync；同步版保留兼容。 */
 export function setActiveMemoryCrossSession(home: string, on: boolean): ActiveMemoryConfig {
-  const cfg = loadActiveMemoryConfig(home);
-  cfg.crossSession = on;
-  saveActiveMemoryConfig(home, cfg);
-  return cfg;
+  return withFileLock(canonicalizePath(resolveNyraHome(home)), "active-memory", () => {
+    const cfg = loadActiveMemoryConfig(home);
+    cfg.crossSession = on;
+    saveActiveMemoryConfigLocked(home, cfg);
+    return cfg;
+  }, { label: "主动记忆配置" });
+}
+
+/** setActiveMemoryCrossSession async 等价（102/106）。 */
+export function setActiveMemoryCrossSessionAsync(home: string, on: boolean): Promise<ActiveMemoryConfig> {
+  return runActiveMemorySet(home, () =>
+    withFileLockAsync(canonicalizePath(resolveNyraHome(home)), "active-memory", async () => {
+      const cfg = await loadActiveMemoryConfigAsync(home);
+      cfg.crossSession = on;
+      await saveActiveMemoryConfigLockedAsync(home, cfg);
+      return cfg;
+    }, { label: "主动记忆配置" }));
 }
 
 export type ActiveMemoryHitSource = "memory" | "knowledge" | "session";
@@ -155,20 +267,20 @@ function dedupeHits(hits: ActiveMemoryHit[]): ActiveMemoryHit[] {
 }
 
 /** quick 档：MEMORY.md BM25（5 条）+ 各知识库 BM25（每库 3 条）。 */
-function quickRecall(home: string, query: string, memoryPath: string): ActiveMemoryHit[] {
+async function quickRecallAsync(home: string, query: string, memoryPath: string): Promise<ActiveMemoryHit[]> {
   const hits: ActiveMemoryHit[] = [];
   try {
-    for (const { score, entry } of searchMemoryEntries(memoryPath, query, { limit: 5, home })) {
+    for (const { score, entry } of await searchMemoryEntriesAsync(memoryPath, query, { limit: 5, home })) {
       hits.push({ source: "memory", ref: entry.id, text: clip(entry.text, ACTIVE_MEMORY_HIT_MAX_CHARS), score });
     }
   } catch { /* 记忆读失败不拦召回 */ }
   try {
     const kb = new KnowledgeBase(join(resolveNyraHome(home), "knowledge"));
-    for (const base of kb.listBases()) {
+    for (const base of await kb.listBasesAsync()) {
       const name = String((base as { name?: unknown }).name ?? "");
       if (!name) continue;
       try {
-        for (const [score, note] of kb.search(name, query, 3)) {
+        for (const [score, note] of await kb.searchWithOptionsAsync(name, query, { topK: 3 })) {
           hits.push({ source: "knowledge", ref: `${name}:${note.title ?? ""}`, text: clip(note.text ?? "", ACTIVE_MEMORY_HIT_MAX_CHARS), score });
         }
       } catch { /* 单个库坏了跳过，不拦别的库 */ }
@@ -189,17 +301,17 @@ async function deepRecall(
 ): Promise<ActiveMemoryHit[]> {
   const hits: ActiveMemoryHit[] = [];
   try {
-    for (const { score, entry } of searchMemoryEntries(memoryPath, query, { limit: 10, home })) {
+    for (const { score, entry } of await searchMemoryEntriesAsync(memoryPath, query, { limit: 10, home })) {
       hits.push({ source: "memory", ref: entry.id, text: clip(entry.text, ACTIVE_MEMORY_HIT_MAX_CHARS), score });
     }
   } catch { /* ignore */ }
   try {
     const kb = new KnowledgeBase(join(resolveNyraHome(home), "knowledge"));
-    for (const base of kb.listBases()) {
+    for (const base of await kb.listBasesAsync()) {
       const name = String((base as { name?: unknown }).name ?? "");
       if (!name) continue;
       try {
-        for (const [score, note] of kb.searchWithOptions(name, query, { topK: 10, rerank: false })) {
+        for (const [score, note] of await kb.searchWithOptionsAsync(name, query, { topK: 10, rerank: false })) {
           hits.push({ source: "knowledge", ref: `${name}:${note.title ?? ""}`, text: clip(note.text ?? "", ACTIVE_MEMORY_HIT_MAX_CHARS), score });
         }
       } catch { /* ignore */ }
@@ -255,8 +367,8 @@ export async function recallBeforeReply(
   opts: { sessionId?: string | null | undefined; memoryPath?: string } = {},
 ): Promise<ActiveMemoryRecall> {
   const memoryPath = opts.memoryPath ?? join(resolveNyraHome(home), "MEMORY.md");
-  const cfg = loadActiveMemoryConfig(home);
-  const quick = quickRecall(home, query, memoryPath);
+  const cfg = await loadActiveMemoryConfigAsync(home);
+  const quick = await quickRecallAsync(home, query, memoryPath);
   if (quick.length >= ACTIVE_MEMORY_ESCALATE_MIN_HITS) {
     const recall: ActiveMemoryRecall = { tier: "quick", escalated: false, hits: quick, text: "" };
     recall.text = formatActiveMemorySection(recall);
@@ -278,7 +390,7 @@ export async function recallBeforeReply(
       }
       if (extra.length > 0) {
         merged.push(...extra);
-        recordSemanticRecallEvent(home, extra.length, loadMemoryEmbeddingsConfig(home).model);
+        await recordSemanticRecallEventAsync(home, extra.length, (await loadMemoryEmbeddingsConfigAsync(home)).model);
       }
     }
   } catch { /* 语义召回任何失败都不拦回复 */ }

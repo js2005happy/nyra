@@ -68,21 +68,25 @@ import { configWithSandboxTier, type BindingSandboxTier } from "../channels/bind
 import { checkCircleInboundAsync } from "../circles.ts";
 import { ApprovalBridge, approvalArgsHash } from "./approvalBridge.ts";
 import { resolveBotComputer, resolveBotComputerAsync, type BotComputerBinding } from "./binding.ts";
-import { clearDeliverHere, getDeliverHere, setDeliverHere } from "./delivery.ts";
-import { recordTaskModelRow, resolveModelRow } from "../modelRows.ts";
-import { scheduleCoalescedFsync } from "../fsyncCoalesce.ts";
+import { clearDeliverHereAsync, getDeliverHere, setDeliverHereAsync } from "./delivery.ts";
+import { recordTaskModelRowAsync, resolveModelRow } from "../modelRows.ts";
+import { scheduleCoalescedFsyncAsync } from "../fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "../auditWarn.ts";
 import {
   bindTelegramChat,
-  consumePairingCode,
+  bindTelegramChatAsync,
+  consumePairingCodeAsync,
   effectiveTelegramOwner,
   isTelegramChatAllowed,
   issuePairingCode,
+  issuePairingCodeAsync,
   loadTelegramAllowlist,
   revokePairingCode,
+  revokePairingCodeAsync,
   telegramApproverRole,
   telegramRoleFor,
   unbindTelegramChat,
+  unbindTelegramChatAsync,
   PAIRING_CODE_TTL_MS,
   type AllowlistRole,
 } from "./telegramPairing.ts";
@@ -107,7 +111,7 @@ import { formatBytes, processAttachments } from "./attachments.ts";
 import { DedupStore, QuotaStore, type BudgetReservation } from "./dedupAndQuota.ts";
 import { isPidAlive } from "../fileLock.ts";
 import { trimMapFifo } from "../bounded.ts";
-import { appendLedgerLine, limitFromEnv, pruneCorruptBackups } from "../resourceLimits.ts";
+import { appendLedgerLine, limitFromEnv, pruneCorruptBackupsAsync } from "../resourceLimits.ts";
 import { splitMessage } from "./formatter.ts";
 import { scrubSecretText } from "../secretScrub.ts";
 import { BotNotifier } from "./notifier.ts";
@@ -264,7 +268,7 @@ function appendAudit(home: string, rec: AuditRecord): void {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, BOT_AUDIT_FILE);
     appendLedgerLine(path, JSON.stringify(rec)); // 第 54 批：达阈值分段轮转，只分段不删行
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     if (process.platform !== "win32") { try { chmodSync(path, 0o600); } catch { /* ignore */ } }
   } catch (err) { /* 审计写失败不破坏消息处理，但丢账要可见（第 44 批） */ warnAuditWriteFailure("bot-audit.jsonl", err); }
 }
@@ -385,6 +389,9 @@ export class BotRunner {
    *  空闲会话（会话文件在盘上，下条消息重建 Agent 续上；用量快照一并删，
    *  免得新 Agent 的累计值与旧快照做 delta 丢计数）。 */
   private agents = new Map<string, { agent: Agent; role: BotRole }>();
+  /** 第 97 批：buildAgent 切 async 后同会话并发首建的在途 Promise——
+   *  同步版靠原子执行防双建，async 版靠这张表收敛到同一个 Agent。 */
+  private agentBuilds = new Map<string, Promise<Agent>>();
   /** 每会话上次 flush 的用量快照（delta 制记账，与 CLI 的 makeUsageFlusher 同口径）。 */
   private lastSnap = new Map<string, UsageSnapshot>();
   private lastSpent = new Map<string, number | null>();
@@ -653,7 +660,7 @@ export class BotRunner {
       // 授权覆盖：同一工具 + 同一参数指纹已有 session/always 授权时直接放行，
       // 不建挂起审批；红线与角色白名单已在上面查过——授权绕不过那两道门。
       // 第 51 批：查授权带渠道/发信人/角色，绑定校验见 approvalBridge。
-      if (this.bridge.tryGrant(tool, argsHash, sessionKey, {
+      if (await this.bridge.tryGrantAsync(tool, argsHash, sessionKey, {
         channel: this.adapter.channel,
         senderId: ctx.senderId,
         role: profile.role,
@@ -675,7 +682,7 @@ export class BotRunner {
     };
   }
 
-  private buildAgent(sessionKey: string, profile: BotProfile): Agent {
+  private async buildAgent(sessionKey: string, profile: BotProfile): Promise<Agent> {
     const sessionId = memorySessionIdFor(sessionKey);
     const primaryCfg = resolveProvider({ home: this.home, config: this.config });
     const provider = buildProviderChain(primaryCfg, [primaryCfg.name], null, {
@@ -700,7 +707,8 @@ export class BotRunner {
     //（guest/member 只读；owner/admin 的写操作逐次走 approvalBridge）。
     // 工作目录是 Bot 那台电脑的 workspace（缺口 42 第二批；没接电脑时是启动目录）。
     const ao = agentOptionsForProfile(profile);
-    return new Agent(provider, {
+    // 第 97 批：证据存储 async 初始化（Agent.createAsync），不再构造期同步 IO。
+    return Agent.createAsync(provider, {
       workdir: this.agentWorkdir,
       mode: ao.mode,
       maxTurns: ao.maxTurns,
@@ -736,7 +744,7 @@ export class BotRunner {
     });
   }
 
-  private getAgent(sessionKey: string, profile: BotProfile): Agent {
+  private async getAgent(sessionKey: string, profile: BotProfile): Promise<Agent> {
     const cached = this.agents.get(sessionKey);
     if (cached && cached.role === profile.role) {
       // 命中刷新位置：淘汰按最近使用走，活跃会话不被先淘汰。
@@ -744,19 +752,34 @@ export class BotRunner {
       this.agents.set(sessionKey, cached);
       return cached.agent;
     }
-    const agent = this.buildAgent(sessionKey, profile);
-    this.agents.set(sessionKey, { agent, role: profile.role });
-    // 超限淘汰最旧的空闲会话（正在跑的不淘汰）；连带删用量快照（见 agents 注释）。
-    if (this.agents.size > BOT_AGENTS_MAX) {
-      for (const key of [...this.agents.keys()]) {
-        if (this.agents.size <= BOT_AGENTS_MAX) break;
-        if (key === sessionKey || this.queue.isActive(key)) continue;
-        this.agents.delete(key);
-        this.lastSnap.delete(key);
-        this.lastSpent.delete(key);
-      }
+    // 第 97 批：同会话已有在途首建时等它落地再复查缓存（角色可能
+    // 已变，复查后该重建仍重建），不并发双建两个 Agent 抢同一会话。
+    const pending = this.agentBuilds.get(sessionKey);
+    if (pending) {
+      await pending.catch(() => null);
+      return this.getAgent(sessionKey, profile);
     }
-    return agent;
+    const build = (async (): Promise<Agent> => {
+      const agent = await this.buildAgent(sessionKey, profile);
+      this.agents.set(sessionKey, { agent, role: profile.role });
+      // 超限淘汰最旧的空闲会话（正在跑的不淘汰）；连带删用量快照（见 agents 注释）。
+      if (this.agents.size > BOT_AGENTS_MAX) {
+        for (const key of [...this.agents.keys()]) {
+          if (this.agents.size <= BOT_AGENTS_MAX) break;
+          if (key === sessionKey || this.queue.isActive(key)) continue;
+          this.agents.delete(key);
+          this.lastSnap.delete(key);
+          this.lastSpent.delete(key);
+        }
+      }
+      return agent;
+    })();
+    this.agentBuilds.set(sessionKey, build);
+    try {
+      return await build;
+    } finally {
+      if (this.agentBuilds.get(sessionKey) === build) this.agentBuilds.delete(sessionKey);
+    }
   }
 
   private flushUsage(sessionKey: string, agent: Agent): void {
@@ -875,7 +898,7 @@ export class BotRunner {
     this.abortEpochs.set(sessionKey, epoch);
     trimMapFifo(this.abortEpochs, 1000, (key) => this.queue.isActive(key));
     const profile = this.sessionCtx.get(sessionKey)?.profile ?? profileForRole("guest", this.policy);
-    const agent = this.getAgent(sessionKey, profile);
+    const agent = await this.getAgent(sessionKey, profile);
     const beforeSnap = agent.usage.snapshot();
     const beforeSpent = agent.lastCost?.status === "priced" ? agent.lastCost.spentUsd : null;
     // 第 5 批：任务开始记一行 task_model_row（chat 行），成本归属用。
@@ -883,7 +906,7 @@ export class BotRunner {
     try {
       const chatRow = resolveModelRow("chat", this.config, this.home);
       if (chatRow.model) {
-        recordTaskModelRow(this.home, null, {
+        await recordTaskModelRowAsync(this.home, null, {
           task_id: `bot-${sessionKey}-${epoch}`,
           row: "chat",
           model: `${chatRow.provider}:${chatRow.model}`,
@@ -901,9 +924,9 @@ export class BotRunner {
     });
     // 取消清理：丢弃 Agent 实例；同会话的挂起审批一并取消（免得晚一步点
     // 的“批准”复活已经没了的任务）；恢复取消前快照。
-    const cancelCleanup = (): void => {
+    const cancelCleanup = async (): Promise<void> => {
       this.agents.delete(sessionKey);
-      this.bridge.cancelSession(sessionKey, this.queue.abortReason(sessionKey) === "timeout" ? "处理超时，审批已取消。" : "任务已停止，审批已取消。");
+      await this.bridge.cancelSessionAsync(sessionKey, this.queue.abortReason(sessionKey) === "timeout" ? "处理超时，审批已取消。" : "任务已停止，审批已取消。");
       try { saveSession(sessionId, snapshotBefore ?? [], this.home); } catch { /* ignore */ }
     };
     let resultText: string;
@@ -911,7 +934,7 @@ export class BotRunner {
       resultText = await Promise.race([runPromise, aborted]);
     } catch (err) {
       if (onAbort) signal.removeEventListener("abort", onAbort);
-      cancelCleanup();
+      await cancelCleanup();
       // 后台调用结束后再恢复一次快照（epoch 没变才恢复）。
       void runPromise.then(
         () => { if (this.abortEpochs.get(sessionKey) === epoch) { try { saveSession(sessionId, snapshotBefore ?? [], this.home); } catch { /* ignore */ } } },
@@ -924,7 +947,7 @@ export class BotRunner {
       // 可靠性打磨第 1 项第一批：信号已 abort，但 runPromise 先回来了
       // （它已按取消收敛成“已取消”文本）——仍按取消处理，不把“已取消”
       // 当正常结果回发。
-      cancelCleanup();
+      await cancelCleanup();
       throw new Error("已取消");
     }
     this.flushUsage(sessionKey, agent);
@@ -1152,7 +1175,7 @@ export class BotRunner {
           break;
         }
         if (args.trim() === "off") {
-          if (clearDeliverHere(this.home)) {
+          if (await clearDeliverHereAsync(this.home)) {
             await reply("已取消 Deliver here：后台结果与审批卡片恢复走原来的目标。");
             outcome = "command:deliver-here-cleared";
           } else {
@@ -1161,7 +1184,7 @@ export class BotRunner {
           }
           break;
         }
-        setDeliverHere(this.home, msg.chatId, msg.channel, msg.senderId);
+        await setDeliverHereAsync(this.home, msg.chatId, msg.channel, msg.senderId);
         await reply("已设 Deliver here：后台结果、待批卡片与提问都会送到这个对话。取消发 /deliver-here off。");
         outcome = "command:deliver-here-set";
         break;
@@ -1197,7 +1220,7 @@ export class BotRunner {
           outcome = "approval:missing-id";
           break;
         }
-        if (this.bridge.revokeGrant(grantId)) {
+        if (await this.bridge.revokeGrantAsync(grantId)) {
           await reply(`已撤销授权 ${grantId}，之后同样的操作会重新问。`);
           outcome = "approval:grant-revoked";
         } else {
@@ -1387,7 +1410,7 @@ export class BotRunner {
     // messageId 为空（平台没给 id）跳过去重：空 id 不是同一条消息的
     // 证据，拿它去重会把后续所有无 id 消息全吞掉。
     const dedupKey = `${msg.channel}:${msg.chatId}:${msg.messageId}`;
-    if (msg.messageId && this.dedup.checkAndMark(dedupKey)) {
+    if (msg.messageId && await this.dedup.checkAndMarkAsync(dedupKey)) {
       appendAudit(this.home, { ts: new Date().toISOString(), channel: msg.channel, session_key: key, message_id: msg.messageId, outcome: "duplicate" });
       return;
     }
@@ -1401,7 +1424,7 @@ export class BotRunner {
       // 配对码：私聊里发来的 6 位码（去首尾空白、不分大小写）。对上了就
       // 绑定这个对话，回一句确认，不进模型、不计配额。
       if (msg.chatType === "private" && msg.text.trim()) {
-        const pair = consumePairingCode(this.home, msg.text, msg.chatId, msg.senderId, this.policy);
+        const pair = await consumePairingCodeAsync(this.home, msg.text, msg.chatId, msg.senderId, this.policy);
         if (pair.ok) {
           audit("telegram:paired");
           try {
@@ -1464,41 +1487,43 @@ export class BotRunner {
     // 实际处理，与旧 recordUser 在占位后记的口径一致），预算按实际花费
     // 结算、失败未知花费只释放预留不记（旧口径同样不记）。
     const senderKey = `${msg.channel}:${msg.senderId}`;
-    if (!this.quota.tryConsumeUser(senderKey, this.policy.perUserDailyLimit)) {
+    // 第 100 批：配额消费/预留/退还/结算切 Async 双生（锁与落盘
+    // async，判定闭包共用）；一次性标志先置位再 await，防并发双退。
+    if (!await this.quota.tryConsumeUserAsync(senderKey, this.policy.perUserDailyLimit)) {
       await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: `今天的消息额度已用完（每人每天 ${this.policy.perUserDailyLimit} 条），明天再来。` });
       audit("blocked:quota-user");
       return;
     }
     if (!this.quota.chatMinuteAllowed(key, this.policy.perChatPerMinuteLimit)) {
-      this.quota.refundUser(senderKey);
+      await this.quota.refundUserAsync(senderKey);
       audit("blocked:quota-chat");
       return;
     }
     // 预留有效期盖住排队+执行（profile.timeoutMs 是入队到出结果的上限，
     // 再留 5 分钟给附件/占位阶段）；过期只影响挡不挡别人，结算照常记。
-    const budgetReservation: BudgetReservation | null = this.quota.tryReserveBudget(
+    const budgetReservation: BudgetReservation | null = await this.quota.tryReserveBudgetAsync(
       this.policy.dailyTokenBudgetUsd,
       { ttlMs: profile.timeoutMs + 5 * 60 * 1000 },
     );
     if (budgetReservation === null) {
-      this.quota.refundUser(senderKey);
+      await this.quota.refundUserAsync(senderKey);
       await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: "今天的 token 预算已用完，明天再来。" });
       audit("blocked:quota-budget");
       return;
     }
     // 没进模型就退还+释放的一次性收尾（各提前返回路径共用）。
     let quotaSettled = false;
-    const refundQuota = (): void => {
+    const refundQuota = async (): Promise<void> => {
       if (quotaSettled) return;
       quotaSettled = true;
-      this.quota.refundUser(senderKey);
-      this.quota.releaseBudget(budgetReservation);
+      await this.quota.refundUserAsync(senderKey);
+      await this.quota.releaseBudgetAsync(budgetReservation);
     };
     // 进了模型后的预算结算（只结算一次；用户额度不退）。
-    const settleQuota = (actualUsd: number | null): void => {
+    const settleQuota = async (actualUsd: number | null): Promise<void> => {
       if (quotaSettled) return;
       quotaSettled = true;
-      this.quota.settleBudget(budgetReservation, actualUsd);
+      await this.quota.settleBudgetAsync(budgetReservation, actualUsd);
     };
     // Phase 3：附件处理（配额之后——附件下载也要受配额约束，
     // 否则光发附件就能绕过限额刷下载）。文本文档提取进上下文，图片只
@@ -1527,7 +1552,7 @@ export class BotRunner {
     let preprocessHeld = false;
     if (cappedAtts.length > 0) {
       if (this.preprocessActive >= preprocessCap) {
-        refundQuota();
+        await refundQuota();
         await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: `附件处理排队已满（同时最多处理 ${preprocessCap} 条带附件的消息），请稍后再发。` });
         audit("blocked:preprocess-full");
         return;
@@ -1545,7 +1570,7 @@ export class BotRunner {
             textChars: this.policy.attachmentTextChars,
           });
         } catch (err) {
-          refundQuota();
+          await refundQuota();
           throw err;
         }
         attachmentNotices = [...attachmentNotices, ...attRes.notices];
@@ -1568,13 +1593,13 @@ export class BotRunner {
       } else if (voiceAtts.length > 0) {
         const voice = await this.transcribeVoiceAttachment(voiceAtts[0]!);
         if (!voice.ok) {
-          refundQuota();
+          await refundQuota();
           await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: scrubSecretText(`语音转写失败：${voice.error}`) });
           audit("error:voice-transcribe", { error: voice.error });
           return;
         }
         if (!voice.text.trim()) {
-          refundQuota();
+          await refundQuota();
           await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: "语音里没识别出文字，请再说一次。" });
           audit("notice:voice-empty");
           return;
@@ -1586,10 +1611,10 @@ export class BotRunner {
         bodyText = bodyText.trim() ? `${bodyText}\n\n${voice.text}` : voice.text;
         // 转写花费已实际发生，立刻记账；与在途预留并存期间预算口径偏保守
         // （预留+转写费双算到结算为止），只会多挡、不会穿透。
-        if (voice.costUsd !== null) this.quota.recordSpent(voice.costUsd);
+        if (voice.costUsd !== null) await this.quota.recordSpentAsync(voice.costUsd);
       }
       if (!bodyText.trim() && !attachmentText.trim()) {
-        refundQuota();
+        await refundQuota();
         await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: attachmentNotices.join("\n") });
         audit("notice:attachment");
         return;
@@ -1615,7 +1640,7 @@ export class BotRunner {
     try {
       placeholderId = await this.adapter.sendText({ chatId: msg.chatId, threadId: msg.threadId, text: "处理中…" });
     } catch (err) {
-      refundQuota();
+      await refundQuota();
       audit("error:placeholder", { error: err instanceof Error ? err.message : String(err) });
       return;
     }
@@ -1652,7 +1677,7 @@ export class BotRunner {
         const res = await this.agentRunFn(key, effectiveText, signal);
         if (signal.aborted) return;
         await this.recordTaskActivity(key, true, res.spentUsd);
-        settleQuota(res.spentUsd);
+        await settleQuota(res.spentUsd);
         // 附件说明贴在回复前面（“已读取文档 X”“图片暂不支持看图”这类
         // 提示用户要看到；没附件时 notices 为空，回复原样不变）。
         // 第 47 批：最终回复发送前脱敏（分片前整段过一遍）。
@@ -1712,13 +1737,13 @@ export class BotRunner {
         audit("error:agent", { error: message });
       } finally {
         // 失败/取消/中途 abort 没结算过的，在这里只释放预留（花费未知不记）。
-        settleQuota(null);
+        await settleQuota(null);
         if (this.sessionCtx.get(key) === ctx) this.sessionCtx.delete(key);
       }
     }, { timeoutMs: profile.timeoutMs });
     if ((result === "cancelled" || result === "full") && !taskStarted) {
       // 排队被取消/排队已满：任务函数没跑过、没进模型，退还额度并释放预留。
-      refundQuota();
+      await refundQuota();
     }
     if (result === "full" && !replied.done) {
       // 第 55 批：排队到顶与用户取消分开回话——明示已满、请稍后再发。
@@ -1785,9 +1810,9 @@ export class BotRunner {
   async startPolling(): Promise<void> {
     if (this.running) return;
     this.running = true;
-    pruneCorruptBackups(this.home); // 第 54 批：corrupt 备份清扫
+    void pruneCorruptBackupsAsync(this.home).catch(() => {}); // 113：corrupt 清扫 fire-and-forget
     void import("../retention.ts")
-      .then((m) => m.retentionStartupSweep(this.home))
+      .then((m) => m.retentionStartupSweepAsync(this.home))
       .catch(() => { /* 清扫失败不拦启动 */ });
     this.stopController = new AbortController();
     this.startServices();
@@ -2312,6 +2337,8 @@ export async function handleBotStatusAsync(home: string): Promise<number> {
  * session 档授权只在 Bot 进程内存里，CLI 新进程看不到——list 只列 always
  * 档，并明说这一点；revoke 只删 always 档（session 档随进程重启消失）。
  */
+// 第 100 批登记：同步 CLI 契约，revokeGrant 同步残余不切；Bot 内
+// /revoke-grant async 路径已切 revokeGrantAsync。
 export function handleApprovals(argv: string[], home: string): number {
   const resolvedHome = home || resolveHome();
   const config = loadConfig(resolvedHome);
@@ -2354,21 +2381,39 @@ export function handleApprovals(argv: string[], home: string): number {
  * allowlist 的本机管理（CLI 跑在本机上，等同机主身份，与
  * `nyra bot approvals` 同款信任模型）。
  */
-export function handleTelegramEntry(argv: string[], home: string): number {
+/** handleTelegramEntry 核（第 97 批抽出，sync/async 共用）：发码/解绑
+ * 交调用方注入 sync/async 双生，文案/退出码一致。第 100 批：作废/
+ * 放行同样注入双生，async 入口落盘全走 Async 面。 */
+function handleTelegramEntryCore(
+  argv: string[],
+  home: string,
+  ops: {
+    issue: (home: string) => ReturnType<typeof issuePairingCode> | Promise<ReturnType<typeof issuePairingCode>>;
+    unbind: (home: string, chatId: string) => boolean | Promise<boolean>;
+    revoke: (home: string) => void | Promise<void>;
+    bind: (home: string, chatId: string, role: AllowlistRole, source: "cli", pairedBy: string) => unknown;
+  },
+): number | Promise<number> {
   const resolvedHome = home || resolveHome();
   const action = argv[0];
   if (action === "pair") {
     if (argv[1] === "--revoke") {
-      revokePairingCode(resolvedHome);
-      process.stdout.write("已作废当前配对码。\n");
-      return 0;
+      const printRevoke = (): number => {
+        process.stdout.write("已作废当前配对码。\n");
+        return 0;
+      };
+      const revoked = ops.revoke(resolvedHome);
+      return revoked instanceof Promise ? revoked.then(printRevoke) : printRevoke();
     }
-    const rec = issuePairingCode(resolvedHome);
-    const minutes = Math.round(PAIRING_CODE_TTL_MS / 60000);
-    process.stdout.write(`配对码：${rec.code}（${minutes} 分钟内有效，一次性）。\n`);
-    process.stdout.write("在 Telegram 私聊里把这个码发给 Bot 即可绑定这个对话（第一个绑定的对话成为机主）。\n");
-    process.stdout.write("作废：nyra bot telegram pair --revoke；查看已绑定的对话：nyra bot telegram allowlist。\n");
-    return 0;
+    const printPair = (rec: ReturnType<typeof issuePairingCode>): number => {
+      const minutes = Math.round(PAIRING_CODE_TTL_MS / 60000);
+      process.stdout.write(`配对码：${rec.code}（${minutes} 分钟内有效，一次性）。\n`);
+      process.stdout.write("在 Telegram 私聊里把这个码发给 Bot 即可绑定这个对话（第一个绑定的对话成为机主）。\n");
+      process.stdout.write("作废：nyra bot telegram pair --revoke；查看已绑定的对话：nyra bot telegram allowlist。\n");
+      return 0;
+    };
+    const issued = ops.issue(resolvedHome);
+    return issued instanceof Promise ? issued.then(printPair) : printPair(issued);
   }
   if (action === "allowlist") {
     const store = loadTelegramAllowlist(resolvedHome);
@@ -2397,9 +2442,12 @@ export function handleTelegramEntry(argv: string[], home: string): number {
       }
       role = r;
     }
-    bindTelegramChat(resolvedHome, chatId, role, "cli", "cli");
-    process.stdout.write(`已放行对话 ${chatId}（角色：${role === "owner" ? "机主" : role === "admin" ? "管理员" : "成员"}）。\n`);
-    return 0;
+    const printAllow = (): number => {
+      process.stdout.write(`已放行对话 ${chatId}（角色：${role === "owner" ? "机主" : role === "admin" ? "管理员" : "成员"}）。\n`);
+      return 0;
+    };
+    const bound = ops.bind(resolvedHome, chatId, role, "cli", "cli");
+    return bound instanceof Promise ? bound.then(printAllow) : printAllow();
   }
   if (action === "unbind") {
     const chatId = argv[1] ?? "";
@@ -2407,12 +2455,16 @@ export function handleTelegramEntry(argv: string[], home: string): number {
       process.stderr.write("用法：nyra bot telegram unbind <chat id>\n");
       return 2;
     }
-    if (unbindTelegramChat(resolvedHome, chatId)) {
-      process.stdout.write(`已解绑对话 ${chatId}（之后它的消息不再进模型）。\n`);
-      return 0;
-    }
-    process.stdout.write(`对话 ${chatId} 本来就没绑定。\n`);
-    return 1;
+    const printUnbind = (removed: boolean): number => {
+      if (removed) {
+        process.stdout.write(`已解绑对话 ${chatId}（之后它的消息不再进模型）。\n`);
+        return 0;
+      }
+      process.stdout.write(`对话 ${chatId} 本来就没绑定。\n`);
+      return 1;
+    };
+    const unbound = ops.unbind(resolvedHome, chatId);
+    return unbound instanceof Promise ? unbound.then(printUnbind) : printUnbind(unbound);
   }
   process.stdout.write(
     "用法：nyra bot telegram <start|stop|status|pair|allowlist|allow|unbind>\n" +
@@ -2423,6 +2475,22 @@ export function handleTelegramEntry(argv: string[], home: string): number {
     "  unbind <chat id>      解绑一个对话\n",
   );
   return 2;
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 handleTelegramEntryAsync；同步版保留兼容。 */
+export function handleTelegramEntry(argv: string[], home: string): number {
+  return handleTelegramEntryCore(argv, home, {
+    issue: issuePairingCode, unbind: unbindTelegramChat,
+    revoke: revokePairingCode, bind: bindTelegramChat,
+  }) as number;
+}
+
+/** handleTelegramEntry 的 async 等价（第 97 批事件、第 100 批落盘）：发码/解绑/作废/放行全走 Async 双生，文案/退出码一致。 */
+export async function handleTelegramEntryAsync(argv: string[], home: string): Promise<number> {
+  return handleTelegramEntryCore(argv, home, {
+    issue: issuePairingCodeAsync, unbind: unbindTelegramChatAsync,
+    revoke: revokePairingCodeAsync, bind: bindTelegramChatAsync,
+  });
 }
 
 export async function handleBot(argv: string[], home: string): Promise<number> {
@@ -2456,7 +2524,7 @@ export async function handleBot(argv: string[], home: string): Promise<number> {
   }
   // 第 5 批：Telegram 入口管理（配对码与 allowlist；不走 start/stop/status）。
   if (channel === "telegram" && (action === "pair" || action === "allowlist" || action === "allow" || action === "unbind")) {
-    return handleTelegramEntry(argv.slice(1), resolvedHome);
+    return handleTelegramEntryAsync(argv.slice(1), resolvedHome);
   }
   const label = channel === "telegram" ? "Telegram" : channel === "discord" ? "Discord" : channel === "slack" ? "Slack" : "WhatsApp";
   const cn: BotChannelName = channel;

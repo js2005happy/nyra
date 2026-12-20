@@ -39,6 +39,23 @@
 // 不回放（无缓冲，waitForEvent 同理；泵首次启动前积压在
 // transport 队列里的消息会在启动后补分发）。结论：鉴权接线仍不做，
 // 三前置齐 + 机主拍板 token 落盘后另批再评估。
+//
+// 第 129 批：浏览器闭环补齐（此前下载/上传/弹窗/iframe/trace 全缺，
+// 工具面仍 66 不新增工具，core 方法先行）：弹窗自动处置
+// （Page.javascriptDialogOpening→handleJavaScriptDialog，策略显式
+// 给、默认不装不假装处理）、下载捕获（Browser.setDownloadBehavior
+// + downloadWillBegin/Progress，完成后落盘校验大小/sha256，
+// 文件名只取 basename 防穿越）、文件上传（DOM.setFileInputFiles，
+// 本地文件先校验存在且为普通文件）、iframe 定位（Page.getFrameTree
+// 展平 + createIsolatedWorld 在指定 frame 求值）、操作 trace
+// （call/事件环形记录，只记 method/参数键名/成败/耗时，不记参数
+// 值防密钥入册；verifyBrowserTrace 校验序号连续与形状）。
+// 残余：真浏览器 smoke 未跑（假 CDP 守卫）、SPA 状态/登录态管理
+// 未做、trace 只校验不自动回放执行（回放须机主确认副作用）。
+
+import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+import { basename, isAbsolute, join, resolve } from "node:path";
 
 export const DEFAULT_PORT = 9222;
 export const CONNECT_TIMEOUT_MS = 10_000;
@@ -50,6 +67,63 @@ export const PUMP_RECV_SLICE_MS = 30_000;
 export const MAX_PENDING_CALLS = 256;
 /** 事件订阅总数上限（防订阅泄漏）。 */
 export const MAX_EVENT_SUBSCRIBERS = 256;
+/** trace 环形记录上限（超出丢最旧，seq 不回绕）。 */
+export const MAX_TRACE_ENTRIES = 500;
+/** 单次上传文件数上限。 */
+export const MAX_UPLOAD_FILES = 20;
+
+/** 一条 trace 记录：只记方法/参数键名/成败/耗时，绝不记参数值。 */
+export interface BrowserTraceEntry {
+  seq: number;
+  at: number;
+  kind: "call" | "event";
+  method: string;
+  paramKeys: string[];
+  ok: boolean;
+  durationMs: number;
+}
+
+/** 校验 trace 形状与序号连续（环形截断后首 seq 可 >1，但须连续）。 */
+export function verifyBrowserTrace(entries: readonly BrowserTraceEntry[]): {
+  ok: boolean;
+  problems: string[];
+} {
+  const problems: string[] = [];
+  let prev = 0;
+  for (const [i, e] of entries.entries()) {
+    if (!Number.isInteger(e.seq) || e.seq < 1) problems.push(`第 ${i + 1} 条 seq 非法`);
+    else if (prev !== 0 && e.seq !== prev + 1) problems.push(`seq ${prev}→${e.seq} 不连续`);
+    prev = e.seq;
+    if (e.kind !== "call" && e.kind !== "event") problems.push(`seq ${e.seq} kind 非法`);
+    if (!/^[A-Za-z]+\.[A-Za-z]+$/.test(e.method)) problems.push(`seq ${e.seq} method 形状非法`);
+    if (!Array.isArray(e.paramKeys) || e.paramKeys.some((k) => typeof k !== "string")) {
+      problems.push(`seq ${e.seq} paramKeys 非法`);
+    }
+    if (typeof e.ok !== "boolean" || !(e.durationMs >= 0)) problems.push(`seq ${e.seq} ok/durationMs 非法`);
+  }
+  return { ok: problems.length === 0, problems };
+}
+
+/** 一次下载的记录（completed 时带落盘校验结果）。 */
+export interface BrowserDownload {
+  guid: string;
+  url: string;
+  suggestedFilename: string;
+  state: "inProgress" | "completed" | "canceled";
+  receivedBytes: number;
+  totalBytes: number;
+  filePath?: string | undefined;
+  sizeBytes?: number | undefined;
+  sha256?: string | undefined;
+}
+
+/** 页面 frame（getFrameTree 展平）。 */
+export interface BrowserFrame {
+  id: string;
+  parentId?: string | undefined;
+  url: string;
+  name: string;
+}
 
 const PNG_MAGIC = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -333,6 +407,28 @@ export class CDPBrowser {
   private dispatchedEvents = 0;
   private droppedMessages = 0;
   private handlerErrors = 0;
+  // 第 129 批：trace 环形记录与下载登记。
+  private traceSeq = 0;
+  private readonly trace: BrowserTraceEntry[] = [];
+  private readonly downloads = new Map<string, BrowserDownload>();
+  private downloadDir: string | null = null;
+
+  private recordTrace(kind: "call" | "event", method: string, paramKeys: string[], ok: boolean, startedAt: number): void {
+    this.traceSeq += 1;
+    this.trace.push({
+      seq: this.traceSeq, at: startedAt, kind, method,
+      paramKeys: [...paramKeys].sort(), ok,
+      durationMs: Math.max(0, Date.now() - startedAt),
+    });
+    if (this.trace.length > MAX_TRACE_ENTRIES) {
+      this.trace.splice(0, this.trace.length - MAX_TRACE_ENTRIES);
+    }
+  }
+
+  /** trace 快照（副本；只含方法/键名/成败，无参数值）。 */
+  traceEntries(): BrowserTraceEntry[] {
+    return this.trace.map((e) => ({ ...e, paramKeys: [...e.paramKeys] }));
+  }
 
   constructor(
     wsUrl: string | null = null,
@@ -556,6 +652,12 @@ export class CDPBrowser {
       this.pending.set(msgId, { method, sessionId, resolve, reject, timer });
     });
     this.ensurePump();
+    const startedAt = Date.now();
+    const paramKeys = Object.keys(params ?? {});
+    void result.then(
+      () => this.recordTrace("call", method, paramKeys, true, startedAt),
+      () => this.recordTrace("call", method, paramKeys, false, startedAt),
+    );
     try {
       await ws.sendText(JSON.stringify(payload));
     } catch (err) {
@@ -822,6 +924,7 @@ export class CDPBrowser {
       if (event.method === "Target.attachedToTarget") {
         this.registerSession(event);
       }
+      this.recordTrace("event", event.method, Object.keys(event.params), true, Date.now());
       this.dispatchedEvents += 1;
       let matched = 0;
       for (const sub of [...this.subscribers]) {
@@ -1120,6 +1223,170 @@ export class CDPBrowser {
         ") : ''",
     );
     return String(text ?? "");
+  }
+
+  // ---- 第 129 批：弹窗 / 下载 / 上传 / iframe ----
+
+  /**
+   * 装弹窗自动处置：alert/confirm/prompt/beforeunload 出现即按策略
+   * accept/dismiss（prompt 可带 promptText）。不装则弹窗照常卡住
+   * 页面——默认不处理、不假装。返回 stop 与已处置记录。
+   */
+  async handleDialogs(policy: {
+    accept: boolean;
+    promptText?: string | undefined;
+  }): Promise<{ stop: () => void; seen: Array<{ type: string; message: string; accepted: boolean }> }> {
+    await this.call("Page.enable");
+    const seen: Array<{ type: string; message: string; accepted: boolean }> = [];
+    const off = this.onEvent("Page.javascriptDialogOpening", async (event) => {
+      const type = typeof event.params["type"] === "string" ? event.params["type"] : "";
+      const message = typeof event.params["message"] === "string" ? event.params["message"] : "";
+      seen.push({ type, message, accepted: policy.accept });
+      const params: Record<string, unknown> = { accept: policy.accept };
+      if (policy.promptText !== undefined) params["promptText"] = policy.promptText;
+      await this.call("Page.handleJavaScriptDialog", params);
+    });
+    return { stop: off, seen };
+  }
+
+  /**
+   * 开下载捕获：下载落到 dir（须已存在目录），事件登记进度。
+   * 完成后 waitForDownload 做落盘校验（大小 + sha256）。
+   */
+  async enableDownloads(dir: string): Promise<void> {
+    const abs = resolve(dir);
+    const info = await stat(abs).catch(() => null);
+    if (!info?.isDirectory()) throw new CDPError(`下载目录不存在或不是目录：${dir}`);
+    this.downloadDir = abs;
+    this.onEvent("Browser.downloadWillBegin", (event) => {
+      const guid = String(event.params["guid"] ?? "");
+      if (!guid) return;
+      this.downloads.set(guid, {
+        guid,
+        url: String(event.params["url"] ?? ""),
+        suggestedFilename: String(event.params["suggestedFilename"] ?? ""),
+        state: "inProgress", receivedBytes: 0, totalBytes: 0,
+      });
+    });
+    this.onEvent("Browser.downloadProgress", (event) => {
+      const guid = String(event.params["guid"] ?? "");
+      const rec = this.downloads.get(guid);
+      if (!rec) return;
+      const state = event.params["state"];
+      if (state === "completed" || state === "canceled" || state === "inProgress") rec.state = state;
+      if (typeof event.params["receivedBytes"] === "number") rec.receivedBytes = event.params["receivedBytes"];
+      if (typeof event.params["totalBytes"] === "number") rec.totalBytes = event.params["totalBytes"];
+    });
+    await this.call("Browser.setDownloadBehavior", {
+      behavior: "allow", downloadPath: abs, eventsEnabled: true,
+    });
+  }
+
+  /** 下载登记快照。 */
+  downloadRecords(): BrowserDownload[] {
+    return [...this.downloads.values()].map((d) => ({ ...d }));
+  }
+
+  /**
+   * 等一笔下载完成并校验落盘：文件名只取 basename（防穿越），
+   * 文件须存在、大小与 receivedBytes 一致（received>0 时），
+   * 附 sha256。超时/取消/校验不过明示抛错，不假装下好。
+   */
+  async waitForDownload(timeoutMs: number = 30_000): Promise<BrowserDownload> {
+    if (this.downloadDir === null) throw new CDPError("还没开下载捕获（先 enableDownloads）");
+    const dir = this.downloadDir;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const done = [...this.downloads.values()].find((d) => d.state !== "inProgress");
+      if (done) {
+        if (done.state === "canceled") throw new CDPError(`下载被取消：${done.suggestedFilename || done.guid}`);
+        const name = basename(done.suggestedFilename);
+        if (!name || name === "." || name === "..") throw new CDPError("下载文件名非法，拒绝校验落盘");
+        const filePath = join(dir, name);
+        const bytes = await readFile(filePath).catch(() => null);
+        if (bytes === null) throw new CDPError(`下载完成但文件不在下载目录：${name}`);
+        if (done.receivedBytes > 0 && bytes.length !== done.receivedBytes) {
+          throw new CDPError(`下载文件大小对不上：事件 ${done.receivedBytes} 字节，落盘 ${bytes.length} 字节`);
+        }
+        done.filePath = filePath;
+        done.sizeBytes = bytes.length;
+        done.sha256 = createHash("sha256").update(bytes).digest("hex");
+        return { ...done };
+      }
+      if (Date.now() >= deadline) throw new CDPError("等下载完成超时");
+      await new Promise<void>((r) => setTimeout(r, 25));
+    }
+  }
+
+  /**
+   * 往 file input 上传本地文件：文件先校验（存在、普通文件、数量
+   * 上限），再 DOM.querySelector 定位 + setFileInputFiles。
+   * 选择器找不到/文件不合规明示抛错。
+   */
+  async uploadFiles(selector: string, files: readonly string[]): Promise<string> {
+    if (files.length === 0) throw new CDPError("上传文件列表为空");
+    if (files.length > MAX_UPLOAD_FILES) throw new CDPError(`一次最多上传 ${MAX_UPLOAD_FILES} 个文件`);
+    const absFiles: string[] = [];
+    for (const f of files) {
+      const abs = isAbsolute(f) ? f : resolve(f);
+      const info = await stat(abs).catch(() => null);
+      if (!info?.isFile()) throw new CDPError(`上传文件不存在或不是普通文件：${f}`);
+      absFiles.push(abs);
+    }
+    await this.call("DOM.enable");
+    const doc = await this.call("DOM.getDocument", { depth: 0 });
+    const root = doc["root"] as Record<string, unknown> | undefined;
+    const rootId = typeof root?.["nodeId"] === "number" ? root["nodeId"] : 0;
+    if (!rootId) throw new CDPError("拿不到页面 DOM 根节点");
+    const found = await this.call("DOM.querySelector", { nodeId: rootId, selector });
+    const nodeId = typeof found["nodeId"] === "number" ? found["nodeId"] : 0;
+    if (!nodeId) throw new CDPError(`未找到元素：${selector}`);
+    await this.call("DOM.setFileInputFiles", { files: absFiles, nodeId });
+    return `已上传 ${absFiles.length} 个文件到：${selector}`;
+  }
+
+  /** 列全部 frame（主 frame + iframe，展平，带 parentId）。 */
+  async listFrames(): Promise<BrowserFrame[]> {
+    await this.call("Page.enable");
+    const result = await this.call("Page.getFrameTree");
+    const out: BrowserFrame[] = [];
+    const walk = (node: unknown, parentId?: string): void => {
+      if (typeof node !== "object" || node === null) return;
+      const n = node as Record<string, unknown>;
+      const frame = n["frame"] as Record<string, unknown> | undefined;
+      if (frame && typeof frame["id"] === "string") {
+        out.push({
+          id: frame["id"],
+          ...(parentId !== undefined ? { parentId } : {}),
+          url: typeof frame["url"] === "string" ? frame["url"] : "",
+          name: typeof frame["name"] === "string" ? frame["name"] : "",
+        });
+        const kids = n["childFrames"];
+        if (Array.isArray(kids)) for (const k of kids) walk(k, frame["id"]);
+      }
+    };
+    walk(result["frameTree"]);
+    return out;
+  }
+
+  /** 在指定 frame（iframe）里求值：隔离世界 + Runtime.evaluate。 */
+  async evaluateInFrame(frameId: string, expression: string): Promise<unknown> {
+    const world = await this.call("Page.createIsolatedWorld", {
+      // grantUniveralAccess 是 CDP 协议原文拼写（少个 s），别"纠正"。
+      frameId, worldName: "nyra-frame", grantUniveralAccess: false,
+    });
+    const contextId = world["executionContextId"];
+    if (typeof contextId !== "number") throw new CDPError(`进不去 frame：${frameId}（浏览器未返回执行上下文）`);
+    const result = await this.call("Runtime.evaluate", {
+      expression, contextId, returnByValue: true, awaitPromise: true,
+    });
+    if ("exceptionDetails" in result) {
+      const details = result["exceptionDetails"] as Record<string, unknown>;
+      const exception = (details["exception"] as Record<string, unknown>) ?? {};
+      throw new CDPError(`frame 内 JS 报错：${String(exception["description"] ?? details["text"] ?? "JS 执行失败")}`);
+    }
+    const value = result["result"] as Record<string, unknown> | undefined;
+    return value?.["value"] ?? null;
   }
 
   close(): void {

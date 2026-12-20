@@ -57,6 +57,7 @@ import { READONLY_TOOLS, TOOL_SCHEMAS } from "./tools.ts";
 import { resolvePricing } from "./cost.ts";
 import { applyInterventions, newBusMessageId } from "./interventions.ts";
 import { KeyedFixedWindowLimiter, limitFromEnv } from "./resourceLimits.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const AGUI_SERVER_FILE = "agui-server.json";
 export const AGUI_SERVER_DEFAULT_HOST = "127.0.0.1";
@@ -190,6 +191,7 @@ function sha256Hex(text: string): string {
 /** 读服务端配置：没有返回默认配置（关闭、回环、8766、零 token）。 */
 export function loadAguiServerConfig(home: string): AguiServerConfig {
   const path = serverPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) {
     return { version: 1, enabled: false, host: AGUI_SERVER_DEFAULT_HOST, port: AGUI_SERVER_DEFAULT_PORT, tokens: [] };
   }
@@ -198,7 +200,7 @@ export function loadAguiServerConfig(home: string): AguiServerConfig {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new AguiServerError(`${AGUI_SERVER_FILE} 已损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isPlainObject(parsed) || !Array.isArray(parsed["tokens"])) {
@@ -521,7 +523,7 @@ export async function runAguiServerAgent(
   // token 撞同一 threadId 时不再共用同一本地会话上下文（跨 token 串话）。
   const sessionId = `agui-server-${opts.tokenId}-${opts.threadId}`;
   const mapper = createAguiServerEventMapper(home, { threadId: opts.threadId, runId: opts.runId, sink: opts.sink });
-  const agent = new Agent(provider, {
+  const agent = await Agent.createAsync(provider, {
     workdir: process.cwd(),
     mode: "auto",
     maxTurns: 20,

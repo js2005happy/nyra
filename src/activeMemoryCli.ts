@@ -2,9 +2,9 @@
 // 只管开关与试跑；写记忆仍走记忆证据门（memoryGateCli），这里不碰。
 import { join } from "node:path";
 import {
-  loadActiveMemoryConfig,
-  setActiveMemoryEnabled,
-  setActiveMemoryCrossSession,
+  loadActiveMemoryConfigAsync,
+  setActiveMemoryEnabledAsync,
+  setActiveMemoryCrossSessionAsync,
   recallBeforeReply,
 } from "./activeMemory.ts";
 
@@ -18,8 +18,8 @@ const USAGE = [
   "  nyra memory recall test <问题> [--session <会话 id>]   试跑一次召回（只读，不进模型）",
 ].join("\n");
 
-function printStatus(home: string): void {
-  const cfg = loadActiveMemoryConfig(home);
+async function printStatus(home: string): Promise<void> {
+  const cfg = await loadActiveMemoryConfigAsync(home);
   process.stdout.write(`主动记忆：${cfg.enabled ? "全局开" : "全局关"}（默认关）\n`);
   process.stdout.write(`跨会话：${cfg.crossSession ? "开（深挖可搜别的会话）" : "关（深挖只搜本会话）"}\n`);
   const overrides = Object.entries(cfg.sessions);
@@ -34,19 +34,19 @@ function printStatus(home: string): void {
 export async function handleActiveMemory(argv: string[], home: string): Promise<number> {
   const cmd = argv[0];
   if (cmd === undefined || cmd === "status") {
-    printStatus(home);
+    await printStatus(home);
     return 0;
   }
   if (cmd === "on" || cmd === "off") {
     const sessionId = argv[1] && !argv[1].startsWith("--") ? argv[1] : undefined;
-    setActiveMemoryEnabled(home, cmd === "on", sessionId);
+    await setActiveMemoryEnabledAsync(home, cmd === "on", sessionId);
     process.stdout.write(sessionId
       ? `主动记忆已${cmd === "on" ? "开" : "关"}（会话 ${sessionId}，优先于全局）\n`
       : `主动记忆已${cmd === "on" ? "开" : "关"}（全局）\n`);
     return 0;
   }
   if (cmd === "cross-on" || cmd === "cross-off") {
-    setActiveMemoryCrossSession(home, cmd === "cross-on");
+    await setActiveMemoryCrossSessionAsync(home, cmd === "cross-on");
     process.stdout.write(`跨会话已${cmd === "cross-on" ? "开（深挖可搜别的会话）" : "关（深挖只搜本会话）"}\n`);
     return 0;
   }

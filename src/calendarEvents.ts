@@ -10,12 +10,13 @@
 // 导入时计入 skippedAllDay。事件存在 ~/.nyra/event-sources/calendar.json
 // （0600，原子写），与 Gmail 轮询的状态文件同目录。
 import { randomBytes } from "node:crypto";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
-  closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync,
+  closeSync, existsSync, fsyncSync, mkdirSync, openSync,
   readFileSync, renameSync, writeSync,
 } from "node:fs";
 import {
-  copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync,
+  mkdir as mkdirAsync, open as openAsync,
   readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -50,12 +51,12 @@ export function calendarEventsPath(home: string): string {
   return join(nyraHome(home), CALENDAR_EVENTS_FILE);
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -72,12 +73,12 @@ function atomicWriteJson0600(path: string, data: unknown): void {
   renameSync(tmp, path);
 }
 
-async function backupCorruptAsync(path: string): Promise<void> {
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -106,10 +107,11 @@ function decodeCalendarEvents(raw: Partial<CalendarEventsData>): CalendarEvent[]
 export function loadCalendarEvents(home: string): CalendarEvent[] {
   const p = calendarEventsPath(home);
   if (!existsSync(p)) return [];
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeCalendarEvents(JSON.parse(readFileSync(p, "utf-8")) as Partial<CalendarEventsData>);
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     return [];
   }
 }
@@ -117,11 +119,12 @@ export function loadCalendarEvents(home: string): CalendarEvent[] {
 /** loadCalendarEvents 的 async 等价（第 94 批）：不存在回空、损坏备份后回空。 */
 export async function loadCalendarEventsAsync(home: string): Promise<CalendarEvent[]> {
   const p = calendarEventsPath(home);
+  const fp = await fileFingerprintAsync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeCalendarEvents(JSON.parse(await readFileAsync(p, "utf-8")) as Partial<CalendarEventsData>);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-    await backupCorruptAsync(p);
+    await backupCorruptAsync(p, fp);
     return [];
   }
 }

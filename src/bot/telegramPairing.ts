@@ -21,9 +21,9 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
-import { atomicWriteJson } from "./dedupAndQuota.ts";
-import { withFileLock } from "../fileLock.ts";
-import { recordBotEvent } from "./approvalBridge.ts";
+import { atomicWriteJson, atomicWriteJsonAsync } from "./dedupAndQuota.ts";
+import { withFileLock, withFileLockAsync } from "../fileLock.ts";
+import { recordBotEvent, recordBotEventAsync } from "./approvalBridge.ts";
 import { ownerIdForChannel, policyRoleFor } from "./router.ts";
 import type { BotPolicy, BotRole } from "./types.ts";
 
@@ -105,8 +105,20 @@ function withPairingLock<T>(home: string, fn: () => T): T {
   return withFileLock(resolveNyraHome(home), "telegram-pairing", fn, { label: "Telegram 配对账本" });
 }
 
+/** withPairingLock 的 async 等价（第 100 批）：同一把配对锁，async
+ * 落盘整段在锁内完成才释放。 */
+function withPairingLockAsync<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  return withFileLockAsync(resolveNyraHome(home), "telegram-pairing", fn, { label: "Telegram 配对账本" });
+}
+
+/** @deprecated 第 100 批登记：async 路径改用 saveTelegramAllowlistAsync；同步版保留兼容。 */
 export function saveTelegramAllowlist(home: string, store: AllowlistStore): void {
   withPairingLock(home, () => atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store));
+}
+
+/** saveTelegramAllowlist 的 async 等价（第 100 批）。 */
+export async function saveTelegramAllowlistAsync(home: string, store: AllowlistStore): Promise<void> {
+  await withPairingLockAsync(home, () => atomicWriteJsonAsync(home, TELEGRAM_ALLOWLIST_FILE, store));
 }
 
 /** 生成一个配对码（密码学随机；只含去歧义的字母数字）。 */
@@ -122,11 +134,36 @@ export function generatePairingCode(): string {
  * telegram_pair_code_issued 事件（只记有效秒数，不记码本身——码只在
  * 生成它的终端上显示一次）。
  */
-export function issuePairingCode(home: string, now: number = Date.now()): PendingPairingCode {
+/** issuePairingCode 落账核（第 97 批抽出）：发码事件交调用方记。
+ * 第 100 批登记：同步核只剩同步版在用，async 路径走 Async 核。 */
+function issuePairingCodeCore(home: string, now: number): PendingPairingCode {
   const code = generatePairingCode();
   const rec: PendingPairingCode = { code, createdAt: now, expiresAt: now + PAIRING_CODE_TTL_MS, failures: {} };
   withPairingLock(home, () => atomicWriteJson(home, TELEGRAM_PAIRING_FILE, rec));
+  return rec;
+}
+
+/** issuePairingCodeCore 的 async 等价（第 100 批）。 */
+async function issuePairingCodeCoreAsync(home: string, now: number): Promise<PendingPairingCode> {
+  const code = generatePairingCode();
+  const rec: PendingPairingCode = { code, createdAt: now, expiresAt: now + PAIRING_CODE_TTL_MS, failures: {} };
+  await withPairingLockAsync(home, () => atomicWriteJsonAsync(home, TELEGRAM_PAIRING_FILE, rec));
+  return rec;
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 issuePairingCodeAsync；同步版保留兼容。 */
+export function issuePairingCode(home: string, now: number = Date.now()): PendingPairingCode {
+  const rec = issuePairingCodeCore(home, now);
   recordBotEvent(home, null, "telegram_pair_code_issued", {
+    expires_in_sec: Math.round(PAIRING_CODE_TTL_MS / 1000),
+  });
+  return rec;
+}
+
+/** issuePairingCode 的 async 等价（第 97 批事件、第 100 批落盘）：发码事件走 recordBotEventAsync，落账走 atomicWriteJsonAsync。 */
+export async function issuePairingCodeAsync(home: string, now: number = Date.now()): Promise<PendingPairingCode> {
+  const rec = await issuePairingCodeCoreAsync(home, now);
+  await recordBotEventAsync(home, null, "telegram_pair_code_issued", {
     expires_in_sec: Math.round(PAIRING_CODE_TTL_MS / 1000),
   });
   return rec;
@@ -147,20 +184,33 @@ export function readPendingPairingCode(home: string, now: number = Date.now()): 
   }
 }
 
-/** 作废当前配对码（发新码时由 issue 覆盖；CLI 显式撤销时调这个）。 */
+/** 作废当前配对码（发新码时由 issue 覆盖；CLI 显式撤销时调这个）。
+ * @deprecated 第 100 批登记：async 路径改用 revokePairingCodeAsync；同步版保留兼容。 */
 export function revokePairingCode(home: string): void {
   try {
     withPairingLock(home, () => revokePairingCodeLocked(home));
   } catch { /* 账本写失败不破坏流程：旧码过期即失效 */ }
 }
 
+/** revokePairingCode 的 async 等价（第 100 批）：写失败同样吞。 */
+export async function revokePairingCodeAsync(home: string): Promise<void> {
+  try {
+    await withPairingLockAsync(home, () => revokePairingCodeLockedAsync(home));
+  } catch { /* 同同步版：账本写失败不破坏流程 */ }
+}
+
 function revokePairingCodeLocked(home: string): void {
   atomicWriteJson(home, TELEGRAM_PAIRING_FILE, { code: "", createdAt: 0, expiresAt: 0, failures: {} });
+}
+
+async function revokePairingCodeLockedAsync(home: string): Promise<void> {
+  await atomicWriteJsonAsync(home, TELEGRAM_PAIRING_FILE, { code: "", createdAt: 0, expiresAt: 0, failures: {} });
 }
 
 /**
  * 绑定一个 chat（配对成功或 CLI 放行共用这个入口）。同 chat 重复绑定
  * 只更新角色与来源，不重复记。返回绑定后的条目。
+ * @deprecated 第 100 批登记：async 路径改用 bindTelegramChatAsync；同步版保留兼容。
  */
 export function bindTelegramChat(
   home: string,
@@ -173,6 +223,42 @@ export function bindTelegramChat(
   return withPairingLock(home, () => bindTelegramChatLocked(home, chatId, role, source, pairedBy, now));
 }
 
+/** bindTelegramChat 的 async 等价（第 100 批）：同一把配对锁整段。 */
+export async function bindTelegramChatAsync(
+  home: string,
+  chatId: string,
+  role: AllowlistRole,
+  source: AllowlistSource,
+  pairedBy: string,
+  now: number = Date.now(),
+): Promise<AllowlistEntry> {
+  return withPairingLockAsync(home, () => bindTelegramChatLockedAsync(home, chatId, role, source, pairedBy, now));
+}
+
+/** 绑定判定核（第 100 批抽出，sync/async 共用）：须在配对锁内调，
+ * 返回要落盘的整表与绑定条目。 */
+function planBindTelegramChat(
+  home: string,
+  chatId: string,
+  role: AllowlistRole,
+  source: AllowlistSource,
+  pairedBy: string,
+  now: number,
+): { store: AllowlistStore; entry: AllowlistEntry } {
+  const store = loadTelegramAllowlist(home);
+  const existing = store.chats.find((c) => c.chatId === chatId);
+  if (existing) {
+    existing.role = role;
+    existing.source = source;
+    existing.pairedAt = now;
+    existing.pairedBy = pairedBy;
+    return { store, entry: existing };
+  }
+  const entry: AllowlistEntry = { chatId, role, source, pairedAt: now, pairedBy };
+  store.chats.push(entry);
+  return { store, entry };
+}
+
 function bindTelegramChatLocked(
   home: string,
   chatId: string,
@@ -181,25 +267,29 @@ function bindTelegramChatLocked(
   pairedBy: string,
   now: number,
 ): AllowlistEntry {
-  const store = loadTelegramAllowlist(home);
-  const existing = store.chats.find((c) => c.chatId === chatId);
-  if (existing) {
-    existing.role = role;
-    existing.source = source;
-    existing.pairedAt = now;
-    existing.pairedBy = pairedBy;
-    atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store);
-    return existing;
-  }
-  const entry: AllowlistEntry = { chatId, role, source, pairedAt: now, pairedBy };
-  store.chats.push(entry);
+  const { store, entry } = planBindTelegramChat(home, chatId, role, source, pairedBy, now);
   atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store);
   return entry;
 }
 
+async function bindTelegramChatLockedAsync(
+  home: string,
+  chatId: string,
+  role: AllowlistRole,
+  source: AllowlistSource,
+  pairedBy: string,
+  now: number,
+): Promise<AllowlistEntry> {
+  const { store, entry } = planBindTelegramChat(home, chatId, role, source, pairedBy, now);
+  await atomicWriteJsonAsync(home, TELEGRAM_ALLOWLIST_FILE, store);
+  return entry;
+}
+
 /** 解绑一个 chat；原来没绑返回 false。 */
-export function unbindTelegramChat(home: string, chatId: string): boolean {
-  const removed = withPairingLock(home, () => {
+/** unbindTelegramChat 落账核（第 97 批抽出）：解绑事件交调用方记。
+ * 第 100 批登记：同步核只剩同步版在用，async 路径走 Async 核。 */
+function unbindTelegramChatCore(home: string, chatId: string): boolean {
+  return withPairingLock(home, () => {
     const store = loadTelegramAllowlist(home);
     const idx = store.chats.findIndex((c) => c.chatId === chatId);
     if (idx < 0) return false;
@@ -207,7 +297,31 @@ export function unbindTelegramChat(home: string, chatId: string): boolean {
     atomicWriteJson(home, TELEGRAM_ALLOWLIST_FILE, store);
     return true;
   });
+}
+
+/** unbindTelegramChatCore 的 async 等价（第 100 批）。 */
+async function unbindTelegramChatCoreAsync(home: string, chatId: string): Promise<boolean> {
+  return withPairingLockAsync(home, async () => {
+    const store = loadTelegramAllowlist(home);
+    const idx = store.chats.findIndex((c) => c.chatId === chatId);
+    if (idx < 0) return false;
+    store.chats.splice(idx, 1);
+    await atomicWriteJsonAsync(home, TELEGRAM_ALLOWLIST_FILE, store);
+    return true;
+  });
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 unbindTelegramChatAsync；同步版保留兼容。 */
+export function unbindTelegramChat(home: string, chatId: string): boolean {
+  const removed = unbindTelegramChatCore(home, chatId);
   if (removed) recordBotEvent(home, null, "telegram_unbound", { chat_id: chatId });
+  return removed;
+}
+
+/** unbindTelegramChat 的 async 等价（第 97 批事件、第 100 批落盘）：解绑事件走 recordBotEventAsync，落账走 atomicWriteJsonAsync。 */
+export async function unbindTelegramChatAsync(home: string, chatId: string): Promise<boolean> {
+  const removed = await unbindTelegramChatCoreAsync(home, chatId);
+  if (removed) await recordBotEventAsync(home, null, "telegram_unbound", { chat_id: chatId });
   return removed;
 }
 
@@ -226,6 +340,112 @@ export function hasBoundOwner(home: string): boolean {
  * 时成为 owner，否则是 member。成功时码作废、记 telegram_paired 事件；
  * 失败返回原因（no-code / expired / mismatch），不绑定。
  */
+type ConsumeOutcome = { ok: true; role: AllowlistRole } | { ok: false; reason: "no-code" | "expired" | "mismatch" };
+
+/** consume 判定核（第 100 批抽出，sync/async 共用）：须在配对锁内
+ * 调，只判定并返回要执行的落盘动作，写盘交调用方在同一临界区内做。 */
+function planConsumePairingCode(
+  home: string,
+  text: string,
+  chatId: string,
+  senderId: string,
+  policy: BotPolicy,
+  now: number,
+):
+  | { action: "none"; outcome: ConsumeOutcome }
+  | { action: "failures"; rec: PendingPairingCode; outcome: ConsumeOutcome }
+  | { action: "revoke"; outcome: ConsumeOutcome }
+  | { action: "bind"; role: AllowlistRole; outcome: ConsumeOutcome } {
+  const pending = readPendingPairingCode(home, now);
+  if (!pending) {
+    // 区分“从来没发过码”和“码过期了”：调用方给过期一个更准的提示。
+    try {
+      const raw = readFileSync(join(resolveNyraHome(home), TELEGRAM_PAIRING_FILE), "utf-8");
+      const parsed = JSON.parse(raw) as unknown;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        typeof (parsed as PendingPairingCode).code === "string" &&
+        (parsed as PendingPairingCode).code !== "" &&
+        typeof (parsed as PendingPairingCode).expiresAt === "number" &&
+        (parsed as PendingPairingCode).expiresAt <= now
+      ) {
+        return { action: "none", outcome: { ok: false, reason: "expired" } };
+      }
+    } catch { /* 读不到就按 no-code 处理 */ }
+    return { action: "none", outcome: { ok: false, reason: "no-code" } };
+  }
+  const normalized = text.trim().toUpperCase();
+  if (normalized !== pending.code) {
+    // 只记像码的猜测：普通聊天文本不计数、不作废码。
+    const looksLikeCode = normalized.length === PAIRING_CODE_LENGTH &&
+      [...normalized].every((c) => PAIRING_CODE_ALPHABET.includes(c));
+    if (looksLikeCode) {
+      const key = `${chatId}:${senderId}`;
+      const failures = { ...(pending.failures ?? {}) };
+      failures[key] = (failures[key] ?? 0) + 1;
+      if (failures[key] >= MAX_PAIRING_FAILURES) {
+        // 猜满 5 次整码作废，须重新发码
+        return { action: "revoke", outcome: { ok: false, reason: "mismatch" } };
+      }
+      return { action: "failures", rec: { ...pending, failures }, outcome: { ok: false, reason: "mismatch" } };
+    }
+    return { action: "none", outcome: { ok: false, reason: "mismatch" } };
+  }
+  // 第 51 批：policy.owner 写了别的渠道（discord:…）不挡 Telegram
+  // 第一个配对成为机主；裸 id / telegram: 前缀才算已配 Telegram 机主。
+  const role: AllowlistRole =
+    ownerIdForChannel(policy, "telegram") === null && !hasBoundOwner(home) ? "owner" : "member";
+  return { action: "bind", role, outcome: { ok: true, role } };
+}
+
+/** consumePairingCode 锁内 CAS 核（第 97 批抽出）：绑定事件交调用方
+ * 在锁外记。第 100 批登记：同步核只剩同步版在用。 */
+function consumePairingCodeCore(
+  home: string,
+  text: string,
+  chatId: string,
+  senderId: string,
+  policy: BotPolicy,
+  now: number,
+): ConsumeOutcome {
+  // 第 45 批：锁内 CAS——读码、比对、失败计数、绑定、作废同临界区，
+  // 并发双消费只有一个绑上，猜码计数不被并行稀释。
+  return withPairingLock(home, (): ConsumeOutcome => {
+    const plan = planConsumePairingCode(home, text, chatId, senderId, policy, now);
+    if (plan.action === "failures") atomicWriteJson(home, TELEGRAM_PAIRING_FILE, plan.rec);
+    else if (plan.action === "revoke") revokePairingCodeLocked(home);
+    else if (plan.action === "bind") {
+      bindTelegramChatLocked(home, chatId, plan.role, "pair", senderId, now);
+      revokePairingCodeLocked(home);
+    }
+    return plan.outcome;
+  });
+}
+
+/** consumePairingCodeCore 的 async 等价（第 100 批）：判定核共用，
+ * 整段 CAS 在 async 配对锁内，落盘走 atomicWriteJsonAsync。 */
+async function consumePairingCodeCoreAsync(
+  home: string,
+  text: string,
+  chatId: string,
+  senderId: string,
+  policy: BotPolicy,
+  now: number,
+): Promise<ConsumeOutcome> {
+  return withPairingLockAsync(home, async (): Promise<ConsumeOutcome> => {
+    const plan = planConsumePairingCode(home, text, chatId, senderId, policy, now);
+    if (plan.action === "failures") await atomicWriteJsonAsync(home, TELEGRAM_PAIRING_FILE, plan.rec);
+    else if (plan.action === "revoke") await revokePairingCodeLockedAsync(home);
+    else if (plan.action === "bind") {
+      await bindTelegramChatLockedAsync(home, chatId, plan.role, "pair", senderId, now);
+      await revokePairingCodeLockedAsync(home);
+    }
+    return plan.outcome;
+  });
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 consumePairingCodeAsync；同步版保留兼容。 */
 export function consumePairingCode(
   home: string,
   text: string,
@@ -234,54 +454,22 @@ export function consumePairingCode(
   policy: BotPolicy,
   now: number = Date.now(),
 ): { ok: true; role: AllowlistRole } | { ok: false; reason: "no-code" | "expired" | "mismatch" } {
-  // 第 45 批：锁内 CAS——读码、比对、失败计数、绑定、作废同临界区，
-  // 并发双消费只有一个绑上，猜码计数不被并行稀释。
-  const outcome = withPairingLock(home, (): { ok: true; role: AllowlistRole } | { ok: false; reason: "no-code" | "expired" | "mismatch" } => {
-    const pending = readPendingPairingCode(home, now);
-    if (!pending) {
-      // 区分“从来没发过码”和“码过期了”：调用方给过期一个更准的提示。
-      try {
-        const raw = readFileSync(join(resolveNyraHome(home), TELEGRAM_PAIRING_FILE), "utf-8");
-        const parsed = JSON.parse(raw) as unknown;
-        if (
-          parsed &&
-          typeof parsed === "object" &&
-          typeof (parsed as PendingPairingCode).code === "string" &&
-          (parsed as PendingPairingCode).code !== "" &&
-          typeof (parsed as PendingPairingCode).expiresAt === "number" &&
-          (parsed as PendingPairingCode).expiresAt <= now
-        ) {
-          return { ok: false, reason: "expired" };
-        }
-      } catch { /* 读不到就按 no-code 处理 */ }
-      return { ok: false, reason: "no-code" };
-    }
-    const normalized = text.trim().toUpperCase();
-    if (normalized !== pending.code) {
-      // 只记像码的猜测：普通聊天文本不计数、不作废码。
-      const looksLikeCode = normalized.length === PAIRING_CODE_LENGTH &&
-        [...normalized].every((c) => PAIRING_CODE_ALPHABET.includes(c));
-      if (looksLikeCode) {
-        const key = `${chatId}:${senderId}`;
-        const failures = { ...(pending.failures ?? {}) };
-        failures[key] = (failures[key] ?? 0) + 1;
-        if (failures[key] >= MAX_PAIRING_FAILURES) {
-          revokePairingCodeLocked(home); // 猜满 5 次整码作废，须重新发码
-        } else {
-          atomicWriteJson(home, TELEGRAM_PAIRING_FILE, { ...pending, failures });
-        }
-      }
-      return { ok: false, reason: "mismatch" };
-    }
-    // 第 51 批：policy.owner 写了别的渠道（discord:…）不挡 Telegram
-    // 第一个配对成为机主；裸 id / telegram: 前缀才算已配 Telegram 机主。
-    const role: AllowlistRole =
-      ownerIdForChannel(policy, "telegram") === null && !hasBoundOwner(home) ? "owner" : "member";
-    bindTelegramChatLocked(home, chatId, role, "pair", senderId, now);
-    revokePairingCodeLocked(home);
-    return { ok: true, role };
-  });
+  const outcome = consumePairingCodeCore(home, text, chatId, senderId, policy, now);
   if (outcome.ok) recordBotEvent(home, null, "telegram_paired", { chat_id: chatId, role: outcome.role });
+  return outcome;
+}
+
+/** consumePairingCode 的 async 等价（第 97 批事件、第 100 批落盘）：绑定事件走 recordBotEventAsync，CAS 落盘走 atomicWriteJsonAsync。 */
+export async function consumePairingCodeAsync(
+  home: string,
+  text: string,
+  chatId: string,
+  senderId: string,
+  policy: BotPolicy,
+  now: number = Date.now(),
+): Promise<{ ok: true; role: AllowlistRole } | { ok: false; reason: "no-code" | "expired" | "mismatch" }> {
+  const outcome = await consumePairingCodeCoreAsync(home, text, chatId, senderId, policy, now);
+  if (outcome.ok) await recordBotEventAsync(home, null, "telegram_paired", { chat_id: chatId, role: outcome.role });
   return outcome;
 }
 

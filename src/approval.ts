@@ -18,7 +18,7 @@ import { ALWAYS_ASK_TOOLS } from "./mode.ts";
 import type { PhoneScreenSnapshot } from "./phone.ts";
 import { APPROVAL_CARD_WAIT_MS } from "./hub.ts";
 import { recordStandaloneEvent } from "./runs.ts";
-import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { withFileLock } from "./fileLock.ts";
 import { approvalCardTtlMs, limitFromEnv } from "./resourceLimits.ts";
@@ -343,7 +343,7 @@ function appendApprovalCard(home: string, card: ApprovalCard): void {
   const path = join(dir, APPROVAL_CARDS_FILE);
   try {
     appendFileSync(path, JSON.stringify(card) + "\n", { mode: 0o600 });
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch (err) {
     // 第 45 批：删掉 append 失败时 writeFileSync 整本截断的
     // fallback——那会把全部历史审批卡账删到只剩本条。审批卡是

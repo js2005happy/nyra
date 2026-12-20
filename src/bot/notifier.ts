@@ -24,8 +24,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveNyraHome } from "../memory.ts";
 import { scrubSecretText } from "../secretScrub.ts";
-import { recordBotEvent } from "./approvalBridge.ts";
-import { atomicWriteJson, withBotFileLock } from "./dedupAndQuota.ts";
+import { recordBotEventAsync } from "./approvalBridge.ts";
+import { atomicWriteJsonAsync, withBotFileLockAsync } from "./dedupAndQuota.ts";
 import type { BotNotifierPolicy } from "./types.ts";
 
 export const BOT_NOTIFY_STATE_FILE = "bot-notify-state.json";
@@ -188,13 +188,14 @@ export class BotNotifier {
     return this.policy.targetChatId;
   }
 
-  /** 锁内重读合并后整表写（第 45 批）：本地刚提交的冷却/基线时间戳最新，合并不会被磁盘旧值盖掉。 */
-  private save(): void {
-    withBotFileLock(this.home, "bot-notify-state", "推送状态账本", () => {
+  /** 锁内重读合并后整表写（第 45 批）：本地刚提交的冷却/基线时间戳最新，合并不会被磁盘旧值盖掉。
+   * 第 100 批：生产 tick 已全切本 async 版，同步私有版退役删除。 */
+  private async saveAsync(): Promise<void> {
+    await withBotFileLockAsync(this.home, "bot-notify-state", "推送状态账本", async () => {
       this.mergeFromDisk();
       try {
-        atomicWriteJson(this.home, BOT_NOTIFY_STATE_FILE, this.stateFile);
-      } catch { /* 状态写盘失败不破坏推送：最坏是冷却失效多推一次 */ }
+        await atomicWriteJsonAsync(this.home, BOT_NOTIFY_STATE_FILE, this.stateFile);
+      } catch { /* 同同步版：状态写盘失败不破坏推送 */ }
     });
   }
 
@@ -222,11 +223,12 @@ export class BotNotifier {
     return !(lastVal === value && typeof lastAt === "number" && this.nowFn() - lastAt < this.policy.notifyCooldownMs);
   }
 
-  /** push 成功后才记冷却（时间 + 值落盘）；失败不调用，下一轮照样推。 */
-  private commitNotify(key: string, value: string): void {
+  /** push 成功后才记冷却（时间 + 值落盘）；失败不调用，下一轮照样推。
+   * 第 100 批：同步私有版退役删除，只剩 async 版。 */
+  private async commitNotifyAsync(key: string, value: string): Promise<void> {
     this.stateFile.lastNotifiedAt[key] = this.nowFn();
     this.stateFile.lastValue[key] = value;
-    this.save();
+    await this.saveAsync();
   }
 
   /**
@@ -251,7 +253,7 @@ export class BotNotifier {
     }
     this.audit(`notify:${kind}`, { target_chat_id: target });
     try {
-      recordBotEvent(this.home, this.runId, "bot_notify_sent", { kind, target_chat_id: target, summary: text.slice(0, 100) }, `bot-notify://${kind}`);
+      await recordBotEventAsync(this.home, this.runId, "bot_notify_sent", { kind, target_chat_id: target, summary: text.slice(0, 100) }, `bot-notify://${kind}`);
     } catch { /* 事件写失败不改变推送结果 */ }
     return true;
   }
@@ -287,12 +289,12 @@ export class BotNotifier {
       // 当天预算用完（冷却 push 成功后才记，失败下一轮重推）。
       if (st.dailyBudgetUsd !== null && st.dailySpentUsd >= st.dailyBudgetUsd && this.notifyDue("daily-budget", "over")) {
         const text = `今天的 token 预算已用完（已花 $${st.dailySpentUsd.toFixed(4)}），今天不再进模型。`;
-        if (await this.push("heartbeat", text)) { this.commitNotify("daily-budget", "over"); pushed.push(text); }
+        if (await this.push("heartbeat", text)) { await this.commitNotifyAsync("daily-budget", "over"); pushed.push(text); }
       }
       // 会话队列积压。
       if (st.queueDepth > this.policy.queueDepthWarn && this.notifyDue("queue", "over")) {
         const text = `会话队列积压：${st.queueDepth} 条消息在排队（超过 ${this.policy.queueDepthWarn} 条的告警线）。`;
-        if (await this.push("heartbeat", text)) { this.commitNotify("queue", "over"); pushed.push(text); }
+        if (await this.push("heartbeat", text)) { await this.commitNotifyAsync("queue", "over"); pushed.push(text); }
       }
       // 挂起审批没人批。
       if (st.pendingApprovals > 0 && st.oldestPendingApprovalMs !== null
@@ -300,7 +302,7 @@ export class BotNotifier {
         && this.notifyDue("pending-approval", "waiting")) {
         const minutes = Math.floor(st.oldestPendingApprovalMs / 60000);
         const text = `有 ${st.pendingApprovals} 条审批等了超过 ${minutes} 分钟没人批（/status 可看列表）。`;
-        if (await this.push("heartbeat", text)) { this.commitNotify("pending-approval", "waiting"); pushed.push(text); }
+        if (await this.push("heartbeat", text)) { await this.commitNotifyAsync("pending-approval", "waiting"); pushed.push(text); }
       }
     }
     // Watch：文件哈希变了才推一次，只报“变了”，不含文件内容。
@@ -312,7 +314,7 @@ export class BotNotifier {
       if (prev === undefined) {
         // 第一次见到：只记基线，不推。
         this.setWatchBaseline(w.id, hash);
-        this.save();
+        await this.saveAsync();
         continue;
       }
       if (prev === hash) continue;
@@ -320,7 +322,7 @@ export class BotNotifier {
         // 同一哈希冷却期内已成功推过（值又变回来了）：基线推进即可，
         // 不重推。此分支只在 commitNotify 已落盘时成立，不会吞告警。
         this.setWatchBaseline(w.id, hash);
-        this.save();
+        await this.saveAsync();
         continue;
       }
       const text = `监控目标「${w.label}」发生了变化。`;
@@ -329,10 +331,10 @@ export class BotNotifier {
       // 就把这次变化静默吞了）。
       if (await this.push("watch", text)) {
         this.setWatchBaseline(w.id, hash);
-        this.commitNotify(`watch:${w.id}`, hash);
+        await this.commitNotifyAsync(`watch:${w.id}`, hash);
         pushed.push(text);
         try {
-          recordBotEvent(this.home, this.runId, "bot_watch_changed", { watch_id: w.id, label: w.label, from_hash: prev, to_hash: hash }, `bot-watch://${w.id}`);
+          await recordBotEventAsync(this.home, this.runId, "bot_watch_changed", { watch_id: w.id, label: w.label, from_hash: prev, to_hash: hash }, `bot-watch://${w.id}`);
         } catch { /* ignore */ }
       }
     }

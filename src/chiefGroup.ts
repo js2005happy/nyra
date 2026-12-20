@@ -1,39 +1,7 @@
-// src/chiefGroup.ts — 总指挥 + 群聊（第 1 阶段，见 docs/chief.md）。
-//
-// 手机上一句话交给总指挥 → 出一张方案卡（成员 + 分工 + 权限）→ 用户增删成员、确认 → 建群（群聊成员只读）→
-// 总指挥按成员逐个分派（在群里 @成员）→ 成员交回 → 总指挥汇总。代码标识沿用 chief（界面统一叫“总指挥”）。
-//
-// 第 1 阶段的边界（都写进文档，不假装做了）：
-// - 成员权限只有“只读”：群聊建群时本来就只许 readonly（src/groups.ts），这里不放开；
-//   “写入前先问 / 完全访问”、群内审批、验收打回、停止与改向属于第 2 阶段，不做也不在界面上出现。
-// - 方案是确定性的：不调模型配人。候选成员 = 用户已建的团队成员（Soul + Charter，分工取 Charter 的 own）
-//   + 群聊默认成员（src/groups.ts DEFAULT_BOTS，分工取 role）；默认勾选团队成员，没有团队时勾 3 个默认成员。
-// - 分派是顺序的：一次只让一个成员回答（GroupStore.runOneBot），上一步出错不影响下一步，最后汇总写明谁没交回。
-// - 汇总不编结论：每位成员一行，取他交回内容的第一句；没交回的写“没交回”。
-//
-// 账本：~/.nyra/chief-runs.json（原子写 0600）；群消息本身仍在群聊目录（src/groups.ts）。
-//
-// 同步契约（第 83 批复核登记）：gateway 对本模块保持静态 import——
-// sessionsView() 同步读 listChiefRuns（带符号链接拒绝与损坏备份
-// 副作用，不可内联复制）、groupEvents 字段初始化 new GroupEventHub。
-// chief 路由虽可动态载，静态边因这两处拆不掉；单抽 GroupEventHub
-// 叶子零闭包收益。
-// 第 84 批双轨：新增 listChiefRunsAsync / getChiefRunAsync，副作用
-// 口径与同步版逐条对齐（符号链接拒绝抛 ChiefError、损坏先备份
-// .corrupt-<时间戳> 再回空账本）；gateway async 调用方已切
-// sessionsViewAsync 与各 chief 路由，同步面只剩公开 API 兼容。
-// 第 85 批：GroupEventHub 抽到零 import 叶子 src/groupEvents.ts
-// （本模块再导出，旧导入路径不变），gateway 字段初始化不再因它
-// 同步拉本模块；chiefCandidates/proposeChiefGroup/createChiefGroup
-// 加 async 等价面（建群走 groups.createAsync、账本走 async 读写），
-// runChiefGroup 内部账本读写切 async。
-// 第 86 批：team/soul 补 async 读面（loadTeamStoreAsync/
-// listTeamsAsync/getTeamAsync、loadSoulAsync/soulExistsAsync），
-// chiefCandidatesAsync/proposeChiefGroupAsync/createChiefGroupAsync
-// 全链 async，不再回落同步读；同步三件登记 @deprecated 保留兼容
-// （生产 gateway 已全切 async，真拆前须确认无外部同步调用方）。
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync, copyFileSync } from "node:fs";
-import { copyFile, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+//src/chiefGroup.ts — 总指挥 + 群聊（第 1 阶段，见 docs/chief.md）。手机上一句话交给总指挥 → 出一张方案卡（成员 + 分工 + 权限）→ 用户增删成员、确认 → 建群（群聊成员只读）→总指挥按成员逐个分派（在群里 @成员）→ 成员交回 → 总指挥汇总。代码标识沿用 chief（界面统一叫“总指挥”）。第 1 阶段的边界（都写进文档，不假装做了）：- 成员权限只有“只读”：群聊建群时本来就只许 readonly（src/groups.ts），这里不放开；  “写入前先问 / 完全访问”、群内审批、验收打回、停止与改向属于第 2 阶段，不做也不在界面上出现。- 方案是确定性的：不调模型配人。候选成员 = 用户已建的团队成员（Soul + Charter，分工取 Charter 的 own）  + 群聊默认成员（src/groups.ts DEFAULT_BOTS，分工取 role）；默认勾选团队成员，没有团队时勾 3 个默认成员。- 分派是顺序的：一次只让一个成员回答（GroupStore.runOneBot），上一步出错不影响下一步，最后汇总写明谁没交回。- 汇总不编结论：每位成员一行，取他交回内容的第一句；没交回的写“没交回”。账本：~/.nyra/chief-runs.json（原子写 0600）；群消息本身仍在群聊目录（src/groups.ts）。同步契约（第 83 批复核登记）：gateway 对本模块保持静态 import——sessionsView() 同步读 listChiefRuns（带符号链接拒绝与损坏备份副作用，不可内联复制）、groupEvents 字段初始化 new GroupEventHub。chief 路由虽可动态载，静态边因这两处拆不掉；单抽 GroupEventHub叶子零闭包收益。第 84 批双轨：新增 listChiefRunsAsync / getChiefRunAsync，副作用口径与同步版逐条对齐（符号链接拒绝抛 ChiefError、损坏先备份.corrupt-<时间戳> 再回空账本）；gateway async 调用方已切sessionsViewAsync 与各 chief 路由，同步面只剩公开 API 兼容。第 85 批：GroupEventHub 抽到零 import 叶子 src/groupEvents.ts（本模块再导出，旧导入路径不变），gateway 字段初始化不再因它同步拉本模块；chiefCandidates/proposeChiefGroup/createChiefGroup加 async 等价面（建群走 groups.createAsync、账本走 async 读写），runChiefGroup 内部账本读写切 async。第 86 批：team/soul 补 async 读面（loadTeamStoreAsync/listTeamsAsync/getTeamAsync、loadSoulAsync/soulExistsAsync），chiefCandidatesAsync/proposeChiefGroupAsync/createChiefGroupAsync全链 async，不再回落同步读；同步三件登记 @deprecated 保留兼容（生产 gateway 已全切 async，真拆前须确认无外部同步调用方）。
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
+import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -41,7 +9,7 @@ import { DEFAULT_BOTS, MAX_BOTS, GroupStore, type BotConfig, type RoomMessage } 
 import { listTeams, getTeam, listTeamsAsync, getTeamAsync, type Team } from "./team.ts";
 import { loadSoul, soulExists, loadSoulAsync, soulExistsAsync } from "./soul.ts";
 import { assignMascots } from "./mascots.ts";
-// 第 85 批：GroupEventHub 在叶子模块，本模块再导出保持旧导入路径。
+//第 85 批：GroupEventHub 在叶子模块，本模块再导出保持旧导入路径。
 export { GroupEventHub, type GroupEvent } from "./groupEvents.ts";
 
 export const CHIEF_RUNS_FILE = "chief-runs.json";
@@ -125,11 +93,12 @@ function loadStore(home: string): ChiefRunStore {
   const path = chiefRunsPath(home);
   if (!existsSync(path)) return { version: 1, runs: [] };
   if (lstatSync(path).isSymbolicLink()) throw new ChiefError("总指挥账本不能是符号链接");
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     const raw = JSON.parse(readFileSync(path, "utf-8")) as ChiefRunStore;
     if (raw && raw.version === 1 && Array.isArray(raw.runs)) return raw;
   } catch { /* 下面备份 */ }
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
   return { version: 1, runs: [] };
 }
 
@@ -153,7 +122,7 @@ export function getChiefRun(home: string, id: string): ChiefRun | null {
   return loadStore(home).runs.find((r) => r.id === id) ?? null;
 }
 
-// ---- 第 84 批 async 双轨（副作用口径与上方同步版逐条对齐） ----
+//---- 第 84 批 async 双轨（副作用口径与上方同步版逐条对齐） ----
 
 /**
  * loadStore 的 async 等价：文件不存在回空账本；符号链接抛
@@ -170,11 +139,12 @@ async function loadStoreAsync(home: string): Promise<ChiefRunStore> {
     throw err;
   }
   if (st.isSymbolicLink()) throw new ChiefError("总指挥账本不能是符号链接");
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     const raw = JSON.parse(await readFile(path, "utf-8")) as ChiefRunStore;
     if (raw && raw.version === 1 && Array.isArray(raw.runs)) return raw;
   } catch { /* 下面备份 */ }
-  try { await copyFile(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+  try { await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
   return { version: 1, runs: [] };
 }
 
@@ -514,6 +484,4 @@ export async function runChiefGroup(home: string, groups: GroupStore, runId: str
   }
 }
 
-// ---------------------------------------------------------------- 群事件 ---
-// 第 85 批：GroupEvent/GroupEventHub 已抽到零 import 叶子
-// src/groupEvents.ts，本模块文件头再导出，旧导入路径不变。
+//---------------------------------------------------------------- 群事件 ---第 85 批：GroupEvent/GroupEventHub 已抽到零 import 叶子src/groupEvents.ts，本模块文件头再导出，旧导入路径不变。
