@@ -21,14 +21,15 @@
 //     原文只在喂段落时打印一次，确认时凭段落 id 与指纹核对；
 //   - VAD 只对 WAV 做真能量检测，其他格式跳过（不假装都测了）；
 //   - 真 STT/TTS 未在真 API 上跑通，只在假服务上验过。
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { RunStore } from "./runs.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { loadConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { checkDiskWatermark, pruneVoiceFiles, rotateLedgerIfNeeded } from "./resourceLimits.ts";
 import {
@@ -363,12 +364,12 @@ function newSegmentId(): string {
   return `seg-${randomBytes(4).toString("hex")}`;
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -377,15 +378,16 @@ export function loadVoiceCallStore(home: string): VoiceCallStore {
   if (!existsSync(path)) return { version: 1, calls: [] };
   if (lstatSync(path).isSymbolicLink()) throw new VoiceCallError("通话账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new VoiceCallError("通话账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as VoiceCallStore).version !== 1 ||
     !Array.isArray((raw as VoiceCallStore).calls)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new VoiceCallError("通话账本格式无效，已备份");
   }
   return raw as VoiceCallStore;
@@ -417,7 +419,7 @@ export function appendVoiceCallAudit(home: string, entry: Record<string, unknown
     } finally {
       closeSync(fd);
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch (err) {
     warnAuditWriteFailure("voice-call-audit.jsonl", err);

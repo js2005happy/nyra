@@ -6,8 +6,8 @@
 // 数字只读用量账本（~/.nyra/usage_daily.jsonl）：热力图与本月账本同一份
 // 事实源；账本从本批起才开始记，之前的运行没有留存用量，不补编历史。
 // 未计价的部分（没配单价/没报 usage）只记 token、不记金额，花费显示“未知”。
-import { loadConfig } from "./config.ts";
-import { modelSwitchSummaryLine, summarizeModelSwitches } from "./modelSwitch.ts";
+import { loadConfig, loadConfigAsync } from "./config.ts";
+import { modelSwitchSummaryLine, modelSwitchSummaryLineAsync, summarizeModelSwitches, summarizeModelSwitchesAsync } from "./modelSwitch.ts";
 import { UsageLedger, formatHeatmap, localDateString, monthKeyString, nextMonthlyResetDate } from "./usageLedger.ts";
 import { McpCostTracker } from "./mcpCost.ts";
 import { t } from "./i18n.ts";
@@ -16,18 +16,27 @@ function money(v: number | null): string {
   return typeof v === "number" ? `$${v.toFixed(4)}` : t("stats.spentUnknown");
 }
 
-/** 本月一行（供 REPL /stats 与 cost --show 复用）：已花、MCP 占比、重置日（仅记账，无月度上限）。 */
-export function formatMonthLine(home: string, now = new Date()): string {
-  const month = monthKeyString(now);
-  const ledger = new UsageLedger(home);
-  const llm = ledger.monthTotal(month);
-  const mcp = new McpCostTracker(home).monthTotalUsd(month);
+function monthLineFrom(month: string, llm: { spentUsd: number; incomplete: boolean; totalTokens: number }, mcp: number, now: Date): string {
   const spent = llm.spentUsd + mcp;
   const incomplete = llm.incomplete ? " " + t("run.statsPartial") : "";
   return t("stats.monthLine", {
     month, tokens: llm.totalTokens.toLocaleString("en-US"),
     spent: money(spent) + incomplete, mcp: money(mcp), reset: nextMonthlyResetDate(now),
   });
+}
+
+/** 本月一行（供 REPL /stats 与 cost --show 复用）：已花、MCP 占比、重置日（仅记账，无月度上限）。
+ * @deprecated 第 118 批登记：async 路径改用 formatMonthLineAsync；同步版保留兼容。 */
+export function formatMonthLine(home: string, now = new Date()): string {
+  const month = monthKeyString(now);
+  return monthLineFrom(month, new UsageLedger(home).monthTotal(month), new McpCostTracker(home).monthTotalUsd(month), now);
+}
+
+/** formatMonthLine async 双生（118）：拼装核共用，文案逐字一致。 */
+export async function formatMonthLineAsync(home: string, now = new Date()): Promise<string> {
+  const month = monthKeyString(now);
+  const llm = await new UsageLedger(home).monthTotalAsync(month);
+  return monthLineFrom(month, llm, await new McpCostTracker(home).monthTotalUsdAsync(month), now);
 }
 
 function printMonthSummary(home: string, now = new Date()): void {
@@ -58,6 +67,33 @@ function printMonthSummary(home: string, now = new Date()): void {
   if (!any && llm.totalTokens === 0) process.stdout.write(t("stats.empty") + "\n");
 }
 
+async function printMonthSummaryAsync(home: string, now = new Date()): Promise<void> {
+  const month = monthKeyString(now);
+  const ledger = new UsageLedger(home);
+  const llm = await ledger.monthTotalAsync(month);
+  process.stdout.write(t("stats.monthTitle", { month }) + "\n");
+  process.stdout.write(await formatMonthLineAsync(home, now) + "\n");
+  const switchLine = await modelSwitchSummaryLineAsync(home, now); // 119：双生
+  if (switchLine) process.stdout.write(switchLine + "\n");
+  const today = (await ledger.dailyTotalsAsync(1, now)).get(localDateString(now));
+  if (today) {
+    process.stdout.write(t("stats.todayLine", {
+      tokens: today.total.toLocaleString("en-US"), spent: money(today.spent),
+    }) + "\n");
+  }
+  const week = await ledger.dailyTotalsAsync(7, now);
+  let any = false;
+  for (const [date, day] of week) {
+    if (day.total === 0 && day.calls === 0) continue;
+    any = true;
+    process.stdout.write(t("stats.weekLine", {
+      date, tokens: day.total.toLocaleString("en-US"), spent: money(day.spent),
+    }) + "\n");
+  }
+  if (!any && llm.totalTokens === 0) process.stdout.write(t("stats.empty") + "\n");
+}
+
+/** @deprecated 第 118 批登记：async 路径改用 handleStatsAsync；同步版保留兼容。 */
 export function handleStats(argv: string[], home: string): number {
   // --json：成本侧第四个机读出口（与 savings / cost / verdict 同一套契约）。
   if (argv.includes("--json")) {
@@ -115,6 +151,66 @@ export function handleStats(argv: string[], home: string): number {
   }
   const ledger = new UsageLedger(home);
   const daily = ledger.dailyTotals(weeks * 7);
+  process.stdout.write(formatHeatmap(daily, { weeks }) + "\n");
+  return 0;
+}
+
+/** handleStats async 双生（118）：账本/MCP/config 走 Async 面，文案/
+ * 退出码/JSON 契约逐字一致；119 起 modelSwitch 汇总走双生。 */
+export async function handleStatsAsync(argv: string[], home: string): Promise<number> {
+  if (argv.includes("--json")) {
+    const now = new Date();
+    await loadConfigAsync(home);
+    const month = monthKeyString(now);
+    const ledger = new UsageLedger(home);
+    const llm = await ledger.monthTotalAsync(month);
+    const mcp = await new McpCostTracker(home).monthTotalUsdAsync(month);
+    const daily = await ledger.dailyTotalsAsync(7, now);
+    const todayKey = localDateString(now);
+    const t0 = daily.get(todayKey);
+    const days = [...daily.entries()]
+      .filter(([, d2]) => d2.total > 0 || d2.calls > 0)
+      .sort((a, b2) => a[0].localeCompare(b2[0]))
+      .map(([date, d2]) => ({ date, tokens: d2.total, spent: d2.spent, calls: d2.calls }));
+    const spent = llm.incomplete ? null : llm.spentUsd + mcp;
+    process.stdout.write(JSON.stringify(buildStatsJson({
+      month,
+      monthTokens: llm.totalTokens,
+      monthSpentUsd: spent,
+      incomplete: llm.incomplete,
+      mcpSpentUsd: mcp,
+      resetAt: nextMonthlyResetDate(now),
+      today: t0 ? { date: todayKey, tokens: t0.total, spent: t0.spent, calls: t0.calls } : null,
+      days,
+      modelSwitches: await summarizeModelSwitchesAsync(home, month, now),
+    })) + "\n");
+    return 0;
+  }
+  const heatmap = argv.includes("heatmap") || argv.includes("--heatmap");
+  if (!heatmap) {
+    if (argv.length) {
+      process.stderr.write("用法：nyra stats [--heatmap]；nyra stats heatmap [--weeks N]\n");
+      return 2;
+    }
+    await printMonthSummaryAsync(home);
+    return 0;
+  }
+  const weeksIdx = argv.indexOf("--weeks");
+  let weeks = 8;
+  if (weeksIdx >= 0) {
+    const raw = parseInt(argv[weeksIdx + 1] ?? "", 10);
+    if (!Number.isFinite(raw) || raw < 1 || raw > 52) {
+      process.stderr.write("用法：nyra stats heatmap [--weeks N]（N 为 1–52）\n");
+      return 2;
+    }
+    weeks = raw;
+  }
+  const rest = argv.filter((a, i) => a !== "heatmap" && a !== "--heatmap" && i !== weeksIdx && i !== weeksIdx + 1);
+  if (rest.length) {
+    process.stderr.write("用法：nyra stats heatmap [--weeks N]\n");
+    return 2;
+  }
+  const daily = await new UsageLedger(home).dailyTotalsAsync(weeks * 7);
   process.stdout.write(formatHeatmap(daily, { weeks }) + "\n");
   return 0;
 }

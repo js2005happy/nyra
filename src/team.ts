@@ -1,44 +1,7 @@
-// src/team.ts — GROK 批（新缺口 52 常驻参谋长 + GROK-2/3/4）：
-// 常驻角色化团队的最小落地。
-//
-// 报告（workspace/research_notes/nyra-hermes-subagents-grokbot-team-20261121.md
-// §3.3）要的四件东西，只借机制、不搬文字与叫法：
-//   GROK-2 Charter 角色契约（Soul 里，见 soul.ts 的 SoulCharter）：负责
-//     什么（Own）、信息来源（Sources）、输出格式（Output）、审批门
-//     （Approval）、停下条件（Stop），与 Tenet 并列；建 agent 接单须有
-//     完整 Charter（requireCharter），交付配 verifier 抽查
-//     （verifyCharterCompliance）。
-//   GROK-4 文件交接（inbox / outbox / changelog）：团队成员之间用约定
-//     结构交接，不靠聊天记录复制粘贴；交接目录落在各 agent 自己的电脑
-//     workspace 内（缺口 42 一 Bot 一台电脑），绝不为“方便”退回共享
-//     一台电脑。（实现第 77 批迁 teamHandover.ts，本文件只动态 import。）
-//   GROK-1 常驻参谋长 1+N 星型枢纽（新缺口 52）：一个常驻 primary agent
-//     （Soul 身份“参谋长”）独占入口，只拆解、分派、汇总，不写业务代码；
-//     下游专职 agent 各做执行，只回简报；下游之间不直接互发指令，只通过
-//     参谋长或 beads 交接。
-//   GROK-3 外发审批门进团队模式（接线活，不是新建）：团队模式下，任何
-//     子代理 / 下游 Bot 的对外通信、采购、删除、发布，一律回主 agent /
-//     人批，不由子代理自批；审批卡上写清“谁替谁申请、为什么”。
-//
-// 诚实边界（已写进 docs/team.md）：
-//   - 参谋长是单点瓶颈与单点故障：拆错了全队白跑；只收摘要不收全文，
-//     上下文本身会成为瓶颈；参谋长自己同样受分层每日上限约束（接单前先过
-//     checkAutoAllowed，触顶不接单）。
-//   - Charter 写得再好模型也可能不遵守：抽查是确定性启发式检查（只核
-//     说法不验语义），内容对错仍由 verifier + 人批负责；不要拿“有合同”
-//     当“守合同”。
-//   - 文件交接不管内容对错；交接包只含小文本文件的原文（≤ 8 KiB、最多
-//     5 个），大文件与二进制只记指纹、不复制内容。
-//   - 团队审批门只拦“对外动作”（业务动作映射 + 对外工具表），不拦本地
-//     读写与 shell；门本身不判断对错，只拦住等人看。
-//   - 真实多 agent 场景只在假 provider 上验过；模型调用的取消已接通
-//     （可靠性打磨第 1 项第一批：/stop、超时、预算触顶都发取消信号，
-//     见 docs/cancellation.md）；Windows/macOS 真机未验证。
-//
-// 存储口径（与本仓其他账本一致）：团队账本 ~/.nyra/teams.json 原子写
-// 0600、损坏先备份再抛错；交接包落在各 agent 电脑 workspace 的
-// handover/ 下（inbox/outbox/changelog.md）；审计进 team-audit.jsonl。
-// 事件只记元数据（id 与 12 位指纹），不记任务正文、不记绝对路径。
+// src/team.ts — GROK 批（新缺口 52 常驻参谋长 + GROK-2/3/4）：常驻角色化团队的最小落地。报告（workspace/research_notes/nyra-hermes-subagents-grokbot-team-20261121.md§3.3）要的四件东西，只借机制、不搬文字与叫法：  GROK-2 Charter 角色契约（Soul 里，见 soul.ts 的 SoulCharter）：负责    什么（Own）、信息来源（Sources）、输出格式（Output）、审批门    （Approval）、停下条件（Stop），与 Tenet 并列；建 agent 接单须有    完整 Charter（requireCharter），交付配 verifier 抽查    （verifyCharterCompliance）。  GROK-4 文件交接（inb
+// ox / outbox / changelog）：团队成员之间用约定    结构交接，不靠聊天记录复制粘贴；交接目录落在各 agent 自己的电脑    workspace 内（缺口 42 一 Bot 一台电脑），绝不为“方便”退回共享    一台电脑。（实现第 77 批迁 teamHandover.ts，本文件只动态 import。）  GROK-1 常驻参谋长 1+N 星型枢纽（新缺口 52）：一个常驻 primary agent    （Soul 身份“参谋长”）独占入口，只拆解、分派、汇总，不写业务代码；    下游专职 agent 各做执行，只回简报；下游之间不直接互发指令，只通过    参谋长或 beads 交接。  GROK-3 外发审批门进团队模式（接线活，不是新建）：团队模式下，任何    子代理 / 下游 Bot 的对外通信、采购、删除、发布，一律回主 agent / 
+//    人批，不由子代理自批；审批卡上写清“谁替谁申请、为什么”。诚实边界（已写进 docs/team.md）：  - 参谋长是单点瓶颈与单点故障：拆错了全队白跑；只收摘要不收全文，    上下文本身会成为瓶颈；参谋长自己同样受分层每日上限约束（接单前先过    checkAutoAllowed，触顶不接单）。  - Charter 写得再好模型也可能不遵守：抽查是确定性启发式检查（只核    说法不验语义），内容对错仍由 verifier + 人批负责；不要拿“有合同”    当“守合同”。  - 文件交接不管内容对错；交接包只含小文本文件的原文（≤ 8 KiB、最多    5 个），大文件与二进制只记指纹、不复制内容。  - 团队审批门只拦“对外动作”（业务动作映射 + 对外工具表），不拦本地    读写与 shell；门本身不判断对错，只拦住等人看。  - 真实多 agent 场景只在
+// 假 provider 上验过；模型调用的取消已接通    （可靠性打磨第 1 项第一批：/stop、超时、预算触顶都发取消信号，    见 docs/cancellation.md）；Windows/macOS 真机未验证。存储口径（与本仓其他账本一致）：团队账本 ~/.nyra/teams.json 原子写0600、损坏先备份再抛错；交接包落在各 agent 电脑 workspace 的handover/ 下（inbox/outbox/changelog.md）；审计进 team-audit.jsonl。事件只记元数据（id 与 12 位指纹），不记任务正文、不记绝对路径。
 import {
   existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
@@ -59,6 +22,7 @@ import { checkAutoAllowed, checkAutoAllowedAsync } from "./governance.ts";
 import { businessActionForTool, BUSINESS_ACTION_LABELS } from "./businessRedlines.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { listWriteLeasesAsync, normalizeGateFile, releaseWriteLeaseAsync, transferWriteLeaseAsync } from "./writeGate.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class TeamError extends Error {
   constructor(message: string) {
@@ -134,18 +98,19 @@ function parseTeam(raw: unknown): Team {
  */
 export function loadTeamStore(home: string): TeamStore {
   const path = teamsPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, teams: [] };
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new TeamError(`团队账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["teams"])) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new TeamError(`团队账本结构不对，已备份到 ${basename(backup)}`);
   }
   return { version: 1, teams: (parsed["teams"] as unknown[]).map(parseTeam) };
@@ -158,6 +123,7 @@ export function loadTeamStore(home: string): TeamStore {
  */
 export async function loadTeamStoreAsync(home: string): Promise<TeamStore> {
   const path = teamsPath(home);
+  const fp = await fileFingerprintAsync(path);
   try {
     await accessAsync(path);
   } catch {
@@ -168,12 +134,12 @@ export async function loadTeamStoreAsync(home: string): Promise<TeamStore> {
     parsed = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
     throw new TeamError(`团队账本损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!isRecord(parsed) || parsed["version"] !== 1 || !Array.isArray(parsed["teams"])) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
     throw new TeamError(`团队账本结构不对，已备份到 ${basename(backup)}`);
   }
   return { version: 1, teams: (parsed["teams"] as unknown[]).map(parseTeam) };
@@ -618,9 +584,7 @@ export const TEAM_GATED_TOOLS: ReadonlySet<string> = new Set([
 "computer_scroll",
 "computer_select_window",
 "computer_run_task",
-// computer_emergency_stop 刻意不进门控：刹车要随时刹得住，不能等审批。
-// computer_windows / computer_list_apps / computer_get_status 只读，跟
-// computer_windows 前例一样不进门控。
+// computer_emergency_stop 刻意不进门控：刹车要随时刹得住，不能等审批。computer_windows / computer_list_apps / computer_get_status 只读，跟computer_windows 前例一样不进门控。
 ]);
 
 export interface TeamGate {
@@ -797,8 +761,7 @@ memberLines,
  * 生成参谋长任务文本 → 记一条 dispatched 审计。返回计划与任务文本，调用方负责起 chief Agent。
  */
 export async function prepareTeamDispatch(home: string, idOrName: string, task: string): Promise<{ plan: TeamDispatchPlan; chiefTask: string }> {
-// 第 88 批：本函数本就是 async，计划改走 planTeamDispatchAsync
-// （与 prepareTeamDispatchAsync 同口径；同步 planTeamDispatch 保留兼容）。
+// 第 88 批：本函数本就是 async，计划改走 planTeamDispatchAsync（与 prepareTeamDispatchAsync 同口径；同步 planTeamDispatch 保留兼容）。
 const plan = await planTeamDispatchAsync(home, idOrName, task);
 // 动态 import（teamLease → team，静态 import 会循环）。
 const { acquireTeamLeaseAsync } = await import("./teamLease.ts");
@@ -987,9 +950,7 @@ if (!input?.runChief) {
 process.stderr.write("分派需要跑 chief 模型（本命令须在 agent 运行时里调，见 docs/team.md）。\n");
 return 1;
 }
-// 第 2 批 G-P1-3：真跑之前参谋长拿 lead 租约（10 分钟；拿不到 = 已有
-// 别的 lead 在任，直接拒绝，不抢）；纪元写进计划与任务文本（prepareTeamDispatch，
-// 与网关分派共用）。dry-run 不拿租约。
+// 第 2 批 G-P1-3：真跑之前参谋长拿 lead 租约（10 分钟；拿不到 = 已有别的 lead 在任，直接拒绝，不抢）；纪元写进计划与任务文本（prepareTeamDispatch，与网关分派共用）。dry-run 不拿租约。
 let prepared: { plan: TeamDispatchPlan; chiefTask: string };
 try { prepared = await prepareTeamDispatchAsync(home, idOrName, task); }
 catch (err) { process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`); return 1; }
@@ -1079,8 +1040,7 @@ process.stdout.write(`已把 lead 从 ${as} 交给 ${to}，纪元 ${transferred.
 return 0;
 }
 if (cmd === "handover") {
-// 第 77 批：交接链迁 teamHandover.ts，动态 import（静态边会把
-// bot/computer+binding、handoverContract、beads 拉回 gateway 闭包）。
+// 第 77 批：交接链迁 teamHandover.ts，动态 import（静态边会把bot/computer+binding、handoverContract、beads 拉回 gateway 闭包）。
 const { handleTeamHandover } = await import("./teamHandover.ts");
 return handleTeamHandover(argv.slice(1), home, input);
 }

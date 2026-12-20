@@ -23,11 +23,11 @@ import {
   existsSync,
   lstatSync,
   readFileSync,
-  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { trimMapFifo } from "./bounded.ts";
 
 export class StepCheckpointError extends Error {
@@ -104,14 +104,13 @@ export function sha256Hex(text: string): string {
   return createHash("sha256").update(text, "utf-8").digest("hex");
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
     const dest = `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    const data = readFileSync(path);
-    writeFileSync(dest, data);
+    if (!copyCorruptIfUnchangedSync(path, dest, fp)) return;
     try { chmodSync(dest, 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
   } catch { /* 备份失败不破坏原报错 */ }
 }
@@ -129,23 +128,23 @@ function atomicWrite0600(path: string, payload: string): void {
   atomicWriteFileSync(path, payload, { durability: "coalesced" });
 }
 
-function parseCheckpoints(raw: string, path: string): StepCheckpoint[] {
+function parseCheckpoints(raw: string, path: string, fp: string): StepCheckpoint[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new StepCheckpointError("步级检查点文件损坏，已备份，请检查后恢复");
   }
   if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { checkpoints?: unknown }).checkpoints)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new StepCheckpointError("步级检查点文件格式无效，已备份");
   }
   const list = (parsed as { checkpoints: StepCheckpoint[] }).checkpoints;
   for (const cp of list) {
     if (!cp || typeof cp !== "object" || cp.version !== 1 || typeof cp.stepId !== "string" ||
       typeof cp.stepIndex !== "number" || !cp.state || typeof cp.state !== "object") {
-      backupCorrupt(path);
+      backupCorrupt(path, fp);
       throw new StepCheckpointError("步级检查点文件里有坏记录，已备份");
     }
   }
@@ -190,7 +189,8 @@ export function createFileStepCheckpointStore(home: string): StepCheckpointStore
       const path = stepCheckpointFilePath(home, runId);
       if (!existsSync(path)) return [];
       assertNotSymlink(path, "检查点文件");
-      return parseCheckpoints(readFileSync(path, "utf-8"), path);
+      const fp = fileFingerprintSync(path);
+      return parseCheckpoints(readFileSync(path, "utf-8"), path, fp);
     },
     saveSync(runId: string, checkpoints: StepCheckpoint[]): void {
       const path = stepCheckpointFilePath(home, runId);
@@ -200,7 +200,8 @@ export function createFileStepCheckpointStore(home: string): StepCheckpointStore
       const path = stepCheckpointFilePath(home, runId);
       if (!existsSync(path)) return [];
       assertNotSymlink(path, "检查点文件");
-      return parseCheckpoints(readFileSync(path, "utf-8"), path);
+      const fp = fileFingerprintSync(path);
+      return parseCheckpoints(readFileSync(path, "utf-8"), path, fp);
     },
     async save(runId: string, checkpoints: StepCheckpoint[]): Promise<void> {
       const path = stepCheckpointFilePath(home, runId);

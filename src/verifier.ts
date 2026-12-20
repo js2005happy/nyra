@@ -26,7 +26,7 @@ import { existsSync } from "node:fs";
 import { access as accessAsync } from "node:fs/promises";
 import { AgentGateBusyError, type GateClass } from "./agentGate.ts";
 import { join } from "node:path";
-import { loadConfig, resolveHome, resolveProvider, saveConfig } from "./config.ts";
+import { loadConfig, resolveHome, resolveProvider, saveConfigAsync } from "./config.ts";
 import { Provider } from "./providers.ts";
 import {
   resolveReviewerModel,
@@ -528,13 +528,13 @@ export async function handleVerifier(argv: string[], home: string): Promise<numb
     }
     if (action === "enable" || action === "disable") {
       const cfg = verifierConfig(config);
-      saveConfig(resolvedHome, { verifier: { ...cfg, enabled: action === "enable" } });
+      await saveConfigAsync(resolvedHome, { verifier: { ...cfg, enabled: action === "enable" } });
       process.stdout.write(`已${action === "enable" ? "启用" : "禁用"}验收者${action === "enable" ? "（并行产出合入前先过验收门，验收失败打回重做需另开 rework）" : ""}\n`);
       return 0;
     }
     if (action === "rework-on" || action === "rework-off") {
       const cfg = verifierConfig(config);
-      saveConfig(resolvedHome, { verifier: { ...cfg, rework: action === "rework-on" } });
+      await saveConfigAsync(resolvedHome, { verifier: { ...cfg, rework: action === "rework-on" } });
       process.stdout.write(`打回重做已${action === "rework-on" ? "开启（验收未通过自动重做 1 次，受委派预算与成本硬顶约束）" : "关闭"}\n`);
       return 0;
     }
@@ -552,7 +552,7 @@ export async function handleVerifier(argv: string[], home: string): Promise<numb
         model = spec.trim();
       }
       if (!model) { process.stderr.write("错误：set-model 需要模型名\n"); return 2; }
-      saveConfig(resolvedHome, { verifier: { ...cfg, provider, model } });
+      await saveConfigAsync(resolvedHome, { verifier: { ...cfg, provider, model } });
       const resolved = resolveVerifierModel(loadConfig(resolvedHome));
       process.stdout.write(`验收模型已设为 ${resolved.provider}:${resolved.model}\n`);
       return 0;
@@ -561,7 +561,7 @@ export async function handleVerifier(argv: string[], home: string): Promise<numb
       const rule = argv.slice(1).join(" ").trim();
       if (!rule) { process.stderr.write("错误：用法：nyra verifier add-rule <自然语言规则>\n"); return 2; }
       const cfg = verifierConfig(config);
-      saveConfig(resolvedHome, { verifier: { ...cfg, rules: [...cfg.rules, rule] } });
+      await saveConfigAsync(resolvedHome, { verifier: { ...cfg, rules: [...cfg.rules, rule] } });
       process.stdout.write(`已添加验收规则（共 ${cfg.rules.length + 1} 条）：${rule}\n`);
       return 0;
     }
@@ -574,7 +574,7 @@ export async function handleVerifier(argv: string[], home: string): Promise<numb
       }
       const removed = cfg.rules[n - 1];
       const rules = cfg.rules.filter((_r, i) => i !== n - 1);
-      saveConfig(resolvedHome, { verifier: { ...cfg, rules } });
+      await saveConfigAsync(resolvedHome, { verifier: { ...cfg, rules } });
       process.stdout.write(`已删除验收规则 ${n}：${removed}\n`);
       return 0;
     }

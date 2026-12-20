@@ -1,38 +1,23 @@
-// src/templates.ts — 缺口 46：业务流程模板库。
 //
-// 模板是声明式纯文本文件（YAML/JSON，Git 友好、可 diff、可审），不是黑盒。
-// 每个模板含四件套：流程 DSL（缺口 25 的工作流定义）+ 所需连接器（缺口 44
-// 的目录声明）+ 验收标准（缺口 29 的 checker 口径）+ 试跑数据与 dry-run。
-// 模板里须写明哪些业务动作永远须人批（approve_actions）、哪些永远禁做
-// （never_actions），直接引用缺口 51 的红线表，不另起一套。
 //
-// 两道门（复用缺口 25 的 trial/activate，不另起一套）：
-// - 试跑：拿真实数据真执行一遍（写/发动作都会真发生，须 --yes），跑通才记
-//   trial_passed；试跑报告进证据链（跑了哪几步、读了什么数据、会写什么、
-//   会发什么），验收标准逐项打分，不过不让激活。
-// - 激活：人工确认（--yes）后才 active；激活后每次执行仍走审批（起草可自由
-//   做，发出须人批——审批节点在流程里，红线表禁做的步骤在导入时就拒绝）。
 //
-// 审批覆盖是静态可验的：凡是业务动作落在 approve_actions 里的工具步骤，
-// 它前面（同一层步骤表里）必须有一个审批节点，否则导入时直接拒绝。
-// 模型节点（llm/delegate/skill）的动作 dry-run 无法枚举，审批覆盖只核工具
-// 步骤——这是诚实边界，不是漏洞：模型节点的动作在运行中仍走审批链。
 //
-// 模板包随机器人市场分发：市场 kind 加 "template"，复用市场的验证信封
-// （清单校验 → 确定性规则 → 独立审查）与安装策略（见 marketplace.ts 的
-// template 分支）。本模块不 import marketplace.ts（市场反过来 import 本
-// 模块做校验，单向依赖，不成环）；CLI 的 publish/install 在 handleTemplate
-// 里动态 import marketplace.ts（与 workflow.ts 动态 import tools.ts 同款）。
 import {
-  chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync,
+  chmodSync, closeSync, existsSync, fsyncSync, lstatSync,
   mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync,
 } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
+import {
+  readFile as readFileAsync,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
+import {
+  assertNotSymlink, assertNotSymlinkAsync, isWithinCanonicalAsync,
+} from "./pathGuard.ts";
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
 import { EvidenceStore } from "./evidence.ts";
-import { atomicWriteJson } from "./bot/dedupAndQuota.ts";
+import { atomicWriteJson, atomicWriteJsonAsync } from "./bot/dedupAndQuota.ts";
 import { nyraHome } from "./tasks.ts";
 import { loadConfig, resolveHome } from "./config.ts";
 import { installProcessCancelSignal } from "./cancel.ts";
@@ -112,32 +97,98 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function backupCorrupt(path: string): void {
+/** 损坏备份名（第 104 批抽出，sync/async 共用）：时间+pid+随机后缀。 */
+function corruptBackupPath(path: string): string {
+  return `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function backupCorrupt(path: string, fp: string): void {
   try {
-    copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, corruptBackupPath(path), fp);
   } catch { /* 备份失败也不拦后面的抛错 */ }
 }
 
-export function loadTemplateLedger(home: string): TemplateLedger {
-  const path = templatesLedgerPath(home);
-  if (!existsSync(path)) return { version: 1, templates: [] };
+/** backupCorrupt 的 async 等价（第 104 批）：备份名与失败不拦口径一致。 */
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
+  try {
+    await copyCorruptIfUnchangedAsync(path, corruptBackupPath(path), fp);
+  } catch { /* 备份失败也不拦后面的抛错 */ }
+}
+
+/**
+ * 账本解码核（第 104 批抽出，sync/async 共用）：text 为 null 表示读盘失败
+ * （与同步版读+解析同 try 的口径一致，归损坏）；损坏/格式无效的文案逐字
+ * 在此钉死，备份落盘交调用方按 sync/async 各自做完再抛。
+ */
+function decodeTemplateLedger(
+  text: string | null,
+): { ok: true; ledger: TemplateLedger } | { ok: false; message: string } {
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, "utf-8"));
+    if (text === null) throw new Error("read failed");
+    raw = JSON.parse(text);
   } catch {
-    backupCorrupt(path);
-    throw new TemplateError("模板账本损坏，已备份，请检查后恢复");
+    return { ok: false, message: "模板账本损坏，已备份，请检查后恢复" };
   }
   if (!raw || typeof raw !== "object" || (raw as TemplateLedger).version !== 1 ||
     !Array.isArray((raw as TemplateLedger).templates)) {
-    backupCorrupt(path);
-    throw new TemplateError("模板账本格式无效，已备份");
+    return { ok: false, message: "模板账本格式无效，已备份" };
   }
-  return raw as TemplateLedger;
+  return { ok: true, ledger: raw as TemplateLedger };
 }
 
+/** @deprecated 第 104 批登记：async 路径改用 loadTemplateLedgerAsync；同步版保留兼容。 */
+export function loadTemplateLedger(home: string): TemplateLedger {
+  const path = templatesLedgerPath(home);
+  if (!existsSync(path)) return { version: 1, templates: [] };
+  let text: string | null;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
+  try {
+    text = readFileSync(path, "utf-8");
+  } catch {
+    text = null;
+  }
+  const decoded = decodeTemplateLedger(text);
+  if (!decoded.ok) {
+    backupCorrupt(path, fp);
+    throw new TemplateError(decoded.message);
+  }
+  return decoded.ledger;
+}
+
+/**
+ * loadTemplateLedger 的 async 等价（第 104 批）：fs/promises 读、损坏备份
+ * 走 copyFileAsync，解码/文案与同步版共用 decodeTemplateLedger 核；
+ * 文件不存在（ENOENT）同同步版回空账本，其余读错归损坏（备份+抛错）。
+ */
+export async function loadTemplateLedgerAsync(home: string): Promise<TemplateLedger> {
+  const path = templatesLedgerPath(home);
+  let text: string | null;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
+  try {
+    text = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { version: 1, templates: [] };
+    }
+    text = null;
+  }
+  const decoded = decodeTemplateLedger(text);
+  if (!decoded.ok) {
+    await backupCorruptAsync(path, fp);
+    throw new TemplateError(decoded.message);
+  }
+  return decoded.ledger;
+}
+
+/** @deprecated 第 100 批登记：async 路径改用 saveTemplateLedgerAsync；同步版保留兼容。 */
 export function saveTemplateLedger(home: string, ledger: TemplateLedger): void {
   atomicWriteJson(home, TEMPLATES_FILE, ledger);
+}
+
+/** saveTemplateLedger 的 async 等价（第 100 批）：落盘走 atomicWriteJsonAsync。 */
+export async function saveTemplateLedgerAsync(home: string, ledger: TemplateLedger): Promise<void> {
+  await atomicWriteJsonAsync(home, TEMPLATES_FILE, ledger);
 }
 
 export function templateSlug(name: string): string {
@@ -354,6 +405,16 @@ export function templateWorkflowTools(def: TemplateDefinition): string[] {
  * 同款口径）：不记目标全文、不记绝对路径、不记客户信息原文，只记模板 id、
  * 名字与状态变化。审计写盘失败不拦操作。
  */
+/** 审计行组装核（第 96 批抽出，sync/async 共用）：字段截断口径一致。 */
+function templateEventLines(type: string, fields: Record<string, unknown>): string[] {
+  const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
+  }
+  return lines;
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 recordTemplateEventAsync；同步版保留兼容。 */
 export function recordTemplateEvent(
   home: string | undefined,
   type: string,
@@ -361,37 +422,105 @@ export function recordTemplateEvent(
 ): void {
   try {
     const h = nyraHome(home);
-    const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
-    for (const [k, v] of Object.entries(fields)) {
-      if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
-    }
     new EvidenceStore(join(h, "evidence"), "templates").save(
       "template",
       `template://${String(fields["template_id"] ?? "unknown")}`,
-      lines.join("\n"),
+      templateEventLines(type, fields).join("\n"),
     );
   } catch { /* 审计写盘失败不拦操作，与信任阶梯审计同款口径 */ }
 }
 
+/** recordTemplateEvent 的 async 等价（第 96 批）：证据走 createAsync+saveAsync，失败不拦口径一致。 */
+export async function recordTemplateEventAsync(
+  home: string | undefined,
+  type: string,
+  fields: Record<string, unknown>,
+): Promise<void> {
+  try {
+    const h = nyraHome(home);
+    await (await EvidenceStore.createAsync(join(h, "evidence"), "templates")).saveAsync(
+      "template",
+      `template://${String(fields["template_id"] ?? "unknown")}`,
+      templateEventLines(type, fields).join("\n"),
+    );
+  } catch { /* 审计写盘失败不拦操作，与信任阶梯审计同款口径 */ }
+}
+
+/** @deprecated 第 104 批登记：async 路径改用 listTemplatesAsync；同步版保留兼容。 */
 export function listTemplates(home: string): TemplateLedgerEntry[] {
   return loadTemplateLedger(home).templates;
 }
 
-export function getTemplateEntry(home: string, id: string): TemplateLedgerEntry | null {
-  return loadTemplateLedger(home).templates.find((t) => t.id === id || t.name === id) ?? null;
+/** listTemplates 的 async 等价（第 104 批）：账本走 loadTemplateLedgerAsync。 */
+export async function listTemplatesAsync(home: string): Promise<TemplateLedgerEntry[]> {
+  return (await loadTemplateLedgerAsync(home)).templates;
 }
 
-export function loadTemplateDefinition(home: string, id: string): { def: TemplateDefinition; text: string; entry: TemplateLedgerEntry } {
-  const entry = getTemplateEntry(home, id);
+/** 条目查找核（第 104 批抽出，sync/async 共用）：id 与 name 都认。 */
+function findTemplateEntry(ledger: TemplateLedger, id: string): TemplateLedgerEntry | null {
+  return ledger.templates.find((t) => t.id === id || t.name === id) ?? null;
+}
+
+/** @deprecated 第 104 批登记：async 路径改用 getTemplateEntryAsync；同步版保留兼容。 */
+export function getTemplateEntry(home: string, id: string): TemplateLedgerEntry | null {
+  return findTemplateEntry(loadTemplateLedger(home), id);
+}
+
+/** getTemplateEntry 的 async 等价（第 104 批）：账本走 loadTemplateLedgerAsync，查找共用核。 */
+export async function getTemplateEntryAsync(home: string, id: string): Promise<TemplateLedgerEntry | null> {
+  return findTemplateEntry(await loadTemplateLedgerAsync(home), id);
+}
+
+/**
+ * 定义文件定位判定核（第 104 批抽出，sync/async 共用）：条目不存在与
+ * entry.file 非 basename 的拒绝文案逐字在此钉死。
+ */
+function templateDefinitionPath(
+  home: string, id: string, entry: TemplateLedgerEntry | null,
+): { entry: TemplateLedgerEntry; path: string } {
   if (!entry) throw new TemplateError(`没有这个模板：${id}（先 nyra template list 看看）`);
-  // 第 48 批：账本 entry.file 只认 basename，../ 不拼。
   if (basename(entry.file) !== entry.file || entry.file.includes("..")) throw new TemplateError(`模板账本 file 无效：${entry.file}`);
-  const path = join(templatesDir(home), entry.file);
+  return { entry, path: join(templatesDir(home), entry.file) };
+}
+
+/** 定义文本校验核（第 104 批抽出，sync/async 共用）。 */
+function finishTemplateDefinition(
+  entry: TemplateLedgerEntry, text: string,
+): { def: TemplateDefinition; text: string; entry: TemplateLedgerEntry } {
+  const def = validateTemplateDefinition(parseTemplateText(text, entry.file));
+  return { def, text, entry };
+}
+
+/** @deprecated 第 104 批登记：async 路径改用 loadTemplateDefinitionAsync；同步版保留兼容（plan* 同步判定核与 syncTemplateWorkflow/dryRunTemplate 等同步契约处仍经此读）。 */
+export function loadTemplateDefinition(home: string, id: string): { def: TemplateDefinition; text: string; entry: TemplateLedgerEntry } {
+  const { entry, path } = templateDefinitionPath(home, id, getTemplateEntry(home, id));
   assertNotSymlink(path, entry.file);
   if (!existsSync(path)) throw new TemplateError(`模板定义文件丢了：${entry.file}`);
   const text = readFileSync(path, "utf-8");
-  const def = validateTemplateDefinition(parseTemplateText(text, entry.file));
-  return { def, text, entry };
+  return finishTemplateDefinition(entry, text);
+}
+
+/**
+ * loadTemplateDefinition 的 async 等价（第 104 批）：账本走
+ * getTemplateEntryAsync、软链走 assertNotSymlinkAsync、定义走
+ * fs/promises 读；定位/校验判定与文案共用核逐字一致。文件不存在
+ * （ENOENT）同同步版报「模板定义文件丢了」，其余读错原样抛。
+ */
+export async function loadTemplateDefinitionAsync(
+  home: string, id: string,
+): Promise<{ def: TemplateDefinition; text: string; entry: TemplateLedgerEntry }> {
+  const { entry, path } = templateDefinitionPath(home, id, await getTemplateEntryAsync(home, id));
+  await assertNotSymlinkAsync(path, entry.file);
+  let text: string;
+  try {
+    text = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new TemplateError(`模板定义文件丢了：${entry.file}`);
+    }
+    throw err;
+  }
+  return finishTemplateDefinition(entry, text);
 }
 
 function writeFile0600(path: string, text: string): void {
@@ -407,8 +536,8 @@ function writeFile0600(path: string, text: string): void {
   try { chmodSync(path, 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
 }
 
-/** 从已校验的定义文本导入（文件导入与内置模板共用；source 记 local 或市场 id）。 */
-export function importTemplateText(home: string, text: string, sourceName: string, source: string, knownTools?: Set<string> | null): TemplateLedgerEntry {
+/** 从已校验的定义文本导入（文件导入与内置模板共用；source 记 local 或市场 id）。导入判定核（第 97 批抽出、第 100 批拆账本落盘，sync/async 共用）：账本落盘与导入事件交调用方按原顺序记。 */
+function planImportTemplateText(home: string, text: string, sourceName: string, source: string, knownTools?: Set<string> | null): { entry: TemplateLedgerEntry; ledger: TemplateLedger } {
   const def = validateTemplateDefinition(parseTemplateText(text, sourceName), knownTools, home);
   const ledger = loadTemplateLedger(home);
   if (ledger.templates.some((t) => t.name === def.name)) {
@@ -430,8 +559,24 @@ export function importTemplateText(home: string, text: string, sourceName: strin
     installedAt: nowIso(), updatedAt: nowIso(),
   };
   ledger.templates.push(entry);
+  return { entry, ledger };
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 importTemplateTextAsync；同步版保留兼容。 */
+export function importTemplateText(home: string, text: string, sourceName: string, source: string, knownTools?: Set<string> | null): TemplateLedgerEntry {
+  const { entry, ledger } = planImportTemplateText(home, text, sourceName, source, knownTools);
   saveTemplateLedger(home, ledger);
   recordTemplateEvent(home, "template_imported", {
+    template_id: entry.id, template_name: entry.name, source,
+  });
+  return entry;
+}
+
+/** importTemplateText 的 async 等价（第 97 批事件、第 100 批落盘）：账本走 saveTemplateLedgerAsync，导入事件走 recordTemplateEventAsync，顺序一致。 */
+export async function importTemplateTextAsync(home: string, text: string, sourceName: string, source: string, knownTools?: Set<string> | null): Promise<TemplateLedgerEntry> {
+  const { entry, ledger } = planImportTemplateText(home, text, sourceName, source, knownTools);
+  await saveTemplateLedgerAsync(home, ledger);
+  await recordTemplateEventAsync(home, "template_imported", {
     template_id: entry.id, template_name: entry.name, source,
   });
   return entry;
@@ -445,7 +590,7 @@ export async function importTemplate(home: string, filePath: string): Promise<Te
   const text = readFileSync(filePath, "utf-8");
   const { TOOL_SCHEMAS } = await import("./tools.ts");
   const knownTools = new Set(TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string));
-  return importTemplateText(home, text, basename(filePath), "local", knownTools);
+  return importTemplateTextAsync(home, text, basename(filePath), "local", knownTools);
 }
 
 /**
@@ -485,17 +630,17 @@ export function syncTemplateWorkflow(home: string, id: string): string {
   return def.name;
 }
 
-/** 试跑数据文件：只写不存在的文件，已有的用户文件绝不覆盖。 */
-function materializeTrialFiles(home: string, def: TemplateDefinition, workdir: string): string[] {
+/** 试跑数据文件：只写不存在的文件，已有的用户文件绝不覆盖。
+ * 第 103 批：唯一调用方 trialTemplate 已是 async，改 async 并走
+ * pathGuard Async 双生（判定/跳过口径逐字不变）。 */
+async function materializeTrialFilesAsync(home: string, def: TemplateDefinition, workdir: string): Promise<string[]> {
   const written: string[] = [];
   for (const f of def.trial_files ?? []) {
     const dest = join(workdir, f.path);
     if (existsSync(dest)) continue;
     mkdirSync(dirname(dest), { recursive: true });
-    // 第 48 批：悬空软链 existsSync 为假、写入跟随在区外建文件；
-    // 父目录软链同理。写前 lstat + 规范化 containment。
-    try { assertNotSymlink(dest, dest); } catch { continue; }
-    if (!isWithinCanonical(workdir, dest)) continue;
+    try { await assertNotSymlinkAsync(dest, dest); } catch { continue; }
+    if (!(await isWithinCanonicalAsync(workdir, dest))) continue;
     writeFileSync(dest, f.content, { encoding: "utf-8", mode: 0o600, flag: "wx" });
     written.push(f.path);
   }
@@ -528,7 +673,6 @@ function checkerInputForRun(def: TemplateDefinition, run: WorkflowRun, workdir: 
     if (!step || !step.tool) continue;
     trajectory.push(step.tool);
     if (n.status !== "ok" || !n.input) continue;
-    // 只有写类工具才算改动文件：读步骤（read_file 等）的 path 只是输入，不算改动。
     if (step.tool !== "write_file" && step.tool !== "edit_file" &&
       step.tool !== "apply_patch" && step.tool !== "export_office") continue;
     let args: Record<string, unknown>;
@@ -624,11 +768,10 @@ export async function trialTemplate(
   home: string, id: string, inputOverrides: Record<string, unknown>,
   req: WorkflowRunRequest, confirm: boolean,
 ): Promise<{ run: WorkflowRun; acceptance: TemplateAcceptance; reportPath: string; reused: boolean }> {
-  const { def, entry } = loadTemplateDefinition(home, id);
+  const { def, entry } = await loadTemplateDefinitionAsync(home, id);
   const workflowName = syncTemplateWorkflow(home, id);
   const inputs: Record<string, unknown> = { ...(def.trial?.inputs ?? {}), ...inputOverrides };
-  // 试跑数据文件先落盘（流程第一步可能就要读它），已有的用户文件绝不覆盖。
-  const trialFilesWritten = materializeTrialFiles(home, def, req.workdir);
+  const trialFilesWritten = await materializeTrialFilesAsync(home, def, req.workdir);
   let run: WorkflowRun;
   let reused = false;
   if (entry.trialRunId) {
@@ -657,13 +800,11 @@ export async function trialTemplate(
   }
   const acceptance = await evaluateTemplateAcceptanceAsync(def, run, req.workdir);
   const report = formatTrialReport(def, run, acceptance, trialFilesWritten, inputs);
-  const reportPath = new EvidenceStore(join(nyraHome(home), "evidence"), "templates").save(
+  const reportPath = await (await EvidenceStore.createAsync(join(nyraHome(home), "evidence"), "templates")).saveAsync(
     "template_trial", `template://${def.name}/trial/${run.id}`, report,
   );
-  // 试跑 id 先记账本（哪怕这次停在审批节点或失败了），下次 trial 才知道
-  // 该续跑、该重跑还是该等审批；只有跑完了才记 trial_passed 与验收分。
   if (run.status === "completed") {
-    const ledger = loadTemplateLedger(home);
+    const ledger = await loadTemplateLedgerAsync(home);
     const e = ledger.templates.find((t) => t.name === def.name);
     if (e) {
       e.status = "trial_passed";
@@ -671,26 +812,26 @@ export async function trialTemplate(
       e.trialAt = run.endedAt ?? nowIso();
       e.trialAcceptance = { passed: acceptance.passed, failed: acceptance.failed };
       e.updatedAt = nowIso();
-      saveTemplateLedger(home, ledger);
+      await saveTemplateLedgerAsync(home, ledger);
     }
   } else {
-    const ledger = loadTemplateLedger(home);
+    const ledger = await loadTemplateLedgerAsync(home);
     const e = ledger.templates.find((t) => t.name === def.name);
     if (e) {
       e.trialRunId = run.id;
       e.updatedAt = nowIso();
-      saveTemplateLedger(home, ledger);
+      await saveTemplateLedgerAsync(home, ledger);
     }
   }
-  recordTemplateEvent(home, "template_trial", {
+  await recordTemplateEventAsync(home, "template_trial", {
     template_id: def.name, run_id: run.id, status: run.status,
     acceptance: acceptance.passed ? "pass" : `fail:${acceptance.failed.join(",")}`,
   });
   return { run, acceptance, reportPath, reused };
 }
 
-/** 激活：须试跑通过且验收全过，再人工确认（--yes）。 */
-export function activateTemplate(home: string, id: string, confirm: boolean, workdir?: string): TemplateLedgerEntry {
+/** 激活：须试跑通过且验收全过，再人工确认（--yes）。激活判定核（第 97 批抽出、第 100 批拆账本落盘，sync/async 共用）：账本落盘与激活事件交调用方按原顺序记。 */
+function planActivateTemplate(home: string, id: string, confirm: boolean, workdir?: string): { entry: TemplateLedgerEntry; ledger: TemplateLedger } {
   if (!confirm) throw new TemplateError("激活须加 --yes 确认（激活前必须先试跑通过）");
   const { def, entry } = loadTemplateDefinition(home, id);
   if (entry.status !== "trial_passed") {
@@ -709,23 +850,37 @@ export function activateTemplate(home: string, id: string, confirm: boolean, wor
   e.status = "active";
   e.activatedAt = nowIso();
   e.updatedAt = nowIso();
+  return { entry: e, ledger };
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 activateTemplateAsync；同步版保留兼容。 */
+export function activateTemplate(home: string, id: string, confirm: boolean, workdir?: string): TemplateLedgerEntry {
+  const { entry, ledger } = planActivateTemplate(home, id, confirm, workdir);
   saveTemplateLedger(home, ledger);
-  recordTemplateEvent(home, "template_activated", { template_id: def.name });
-  return e;
+  recordTemplateEvent(home, "template_activated", { template_id: entry.name });
+  return entry;
+}
+
+/** activateTemplate 的 async 等价（第 97 批事件、第 100 批落盘）：账本走 saveTemplateLedgerAsync，激活事件走 recordTemplateEventAsync，顺序一致。 */
+export async function activateTemplateAsync(home: string, id: string, confirm: boolean, workdir?: string): Promise<TemplateLedgerEntry> {
+  const { entry, ledger } = planActivateTemplate(home, id, confirm, workdir);
+  await saveTemplateLedgerAsync(home, ledger);
+  await recordTemplateEventAsync(home, "template_activated", { template_id: entry.name });
+  return entry;
 }
 
 /** 执行已激活的模板：跑前重核红线（用户收紧红线后，已激活的模板也不许绕过）。 */
 export async function runTemplate(
   home: string, id: string, inputOverrides: Record<string, unknown>, req: WorkflowRunRequest,
 ): Promise<{ run: WorkflowRun; acceptance: TemplateAcceptance }> {
-  const { def, entry } = loadTemplateDefinition(home, id);
+  const { def, entry } = await loadTemplateDefinitionAsync(home, id);
   if (entry.status !== "active") {
     throw new TemplateError(`模板 ${def.name} 还没激活（当前 ${entry.status}），先试跑再激活`);
   }
   checkNeverActions(def, home);
   const run = await runWorkflowByName(home, def.name, inputOverrides, req);
   const acceptance = await evaluateTemplateAcceptanceAsync(def, run, req.workdir);
-  recordTemplateEvent(home, "template_run", {
+  await recordTemplateEventAsync(home, "template_run", {
     template_id: def.name, run_id: run.id, status: run.status,
     acceptance: acceptance.passed ? "pass" : `fail:${acceptance.failed.join(",")}`,
   });
@@ -741,7 +896,8 @@ export function dryRunTemplate(home: string, id: string, inputOverrides: Record<
   return { run, plan };
 }
 
-export function removeTemplate(home: string, id: string, confirm: boolean): void {
+/** 删除判定核（第 97 批抽出、第 100 批拆账本落盘，sync/async 共用）：返回模板名与账本，落盘与删除事件交调用方按原顺序记。 */
+function planRemoveTemplate(home: string, id: string, confirm: boolean): { name: string; ledger: TemplateLedger } {
   if (!confirm) throw new TemplateError("删除模板须加 --yes 确认");
   const { def, entry } = loadTemplateDefinition(home, id);
   try {
@@ -755,15 +911,36 @@ export function removeTemplate(home: string, id: string, confirm: boolean): void
   const ledger = loadTemplateLedger(home);
   const idx = ledger.templates.findIndex((t) => t.name === def.name);
   if (idx >= 0) ledger.templates.splice(idx, 1);
+  return { name: def.name, ledger };
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 removeTemplateAsync；同步版保留兼容。 */
+export function removeTemplate(home: string, id: string, confirm: boolean): void {
+  const { name, ledger } = planRemoveTemplate(home, id, confirm);
   saveTemplateLedger(home, ledger);
-  recordTemplateEvent(home, "template_removed", { template_id: def.name });
+  recordTemplateEvent(home, "template_removed", { template_id: name });
+}
+
+/** removeTemplate 的 async 等价（第 97 批事件、第 100 批落盘）：账本走 saveTemplateLedgerAsync，删除事件走 recordTemplateEventAsync，顺序一致。 */
+export async function removeTemplateAsync(home: string, id: string, confirm: boolean): Promise<void> {
+  const { name, ledger } = planRemoveTemplate(home, id, confirm);
+  await saveTemplateLedgerAsync(home, ledger);
+  await recordTemplateEventAsync(home, "template_removed", { template_id: name });
 }
 
 /** 市场安装时用：把市场下发的模板文件登记进账本（状态 draft，须试跑后才能激活）。 */
 
-/** 市场卸载时用：删模板文件与账本条目（已激活的工作流一并移除）。 */
+/**
+ * 市场卸载时用：删模板文件与账本条目（已激活的工作流一并移除）。
+ * @deprecated 第 97 批登记：async 路径改用 removeTemplateEntryAsync；同步版保留兼容。
+ */
 export function removeTemplateEntry(home: string, name: string): void {
   removeTemplate(home, name, true);
+}
+
+/** removeTemplateEntry 的 async 等价（第 97 批）：删除事件走 recordTemplateEventAsync。 */
+export async function removeTemplateEntryAsync(home: string, name: string): Promise<void> {
+  await removeTemplateAsync(home, name, true);
 }
 
 /** 内置模板（声明式纯文本；随源码分发，nyra template import --builtin <id> 装入）。 */
@@ -1027,13 +1204,25 @@ export function validateBuiltinTemplates(knownTools?: Set<string> | null): { id:
   }));
 }
 
-/** 内置模板装入账本（已装过直接返回现有条目，不重复装）。 */
+/**
+ * 内置模板装入账本（已装过直接返回现有条目，不重复装）。
+ * @deprecated 第 97 批登记：async 路径改用 importBuiltinTemplateAsync；同步版保留兼容。
+ */
 export function importBuiltinTemplate(home: string, id: string, knownTools?: Set<string> | null): TemplateLedgerEntry {
   const text = getBuiltinTemplate(id);
   if (!text) throw new TemplateError(`没有这个内置模板：${id}（nyra template list --builtin 看看）`);
   const existing = getTemplateEntry(home, id);
   if (existing) return existing;
   return importTemplateText(home, text, `${id}.yaml`, "builtin", knownTools);
+}
+
+/** importBuiltinTemplate 的 async 等价（第 97 批）：导入事件走 recordTemplateEventAsync，已装过不重复装口径一致。 */
+export async function importBuiltinTemplateAsync(home: string, id: string, knownTools?: Set<string> | null): Promise<TemplateLedgerEntry> {
+  const text = getBuiltinTemplate(id);
+  if (!text) throw new TemplateError(`没有这个内置模板：${id}（nyra template list --builtin 看看）`);
+  const existing = await getTemplateEntryAsync(home, id);
+  if (existing) return existing;
+  return importTemplateTextAsync(home, text, `${id}.yaml`, "builtin", knownTools);
 }
 
 /** --input k=v 解析（与 workflow.ts 的 parseInputFlag 同口径：键须小写字母开头，值按 true/false/数字/字符串转）。 */
@@ -1089,7 +1278,6 @@ Usage:
   nyra template run <name>              Run an activated template (sending still needs approval)`;
 
 export async function handleTemplate(argv: string[], home: string): Promise<number> {
-  // 第 70 批：trial/run 真执行才装进程信号→取消信号（与 workflow 同口径）。
   if (argv[0] !== "trial" && argv[0] !== "run") return handleTemplateInner(argv, home, null);
   const cancel = installProcessCancelSignal();
   try {
@@ -1142,7 +1330,7 @@ async function handleTemplateInner(argv: string[], home: string, signal: AbortSi
         }
         return 0;
       }
-      const entries = listTemplates(home);
+      const entries = await listTemplatesAsync(home);
       if (!entries.length) {
         process.stdout.write("还没有模板。内置模板：nyra template list --builtin；装入：nyra template import --builtin shop_order_followup\n");
         return 0;
@@ -1155,7 +1343,7 @@ async function handleTemplateInner(argv: string[], home: string, signal: AbortSi
     if (action === "show") {
       const id = argv[1];
       if (!id) { process.stderr.write("错误：用法：nyra template show <名字>\n"); return 2; }
-      const { def, entry } = loadTemplateDefinition(home, id);
+      const { def, entry } = await loadTemplateDefinitionAsync(home, id);
       process.stdout.write(`${def.name} v${def.version}（${entry.status}，来源 ${entry.source}）\n`);
       if (def.description) process.stdout.write(`说明：${def.description}\n`);
       process.stdout.write(`许可证：${def.license}\n`);
@@ -1197,7 +1385,7 @@ async function handleTemplateInner(argv: string[], home: string, signal: AbortSi
         if (!id) { process.stderr.write("错误：用法：nyra template import --builtin <名字>\n"); return 2; }
         const { TOOL_SCHEMAS } = await import("./tools.ts");
         const knownTools = new Set(TOOL_SCHEMAS.map((s) => (s["function"] as Record<string, unknown>)["name"] as string));
-        const entry = importBuiltinTemplate(home, id, knownTools);
+        const entry = await importBuiltinTemplateAsync(home, id, knownTools);
         process.stdout.write(`已装入内置模板 ${entry.name} v${entry.version}（草稿，未激活）\n`);
         process.stdout.write(`下一步：nyra template trial ${entry.name} --yes（试跑通过且验收全过才能激活）\n`);
         return 0;
@@ -1232,7 +1420,7 @@ async function handleTemplateInner(argv: string[], home: string, signal: AbortSi
     if (action === "activate") {
       const id = argv[1];
       if (!id) { process.stderr.write("错误：用法：nyra template activate <名字> --yes\n"); return 2; }
-      const entry = activateTemplate(home, id, argv.includes("--yes"));
+      const entry = await activateTemplateAsync(home, id, argv.includes("--yes"));
       process.stdout.write(`已激活模板 ${entry.name} v${entry.version}\n`);
       process.stdout.write("激活后每次执行仍走审批：起草可自由做，发出须人批。\n");
       return 0;
@@ -1259,7 +1447,7 @@ async function handleTemplateInner(argv: string[], home: string, signal: AbortSi
     if (action === "remove") {
       const id = argv[1];
       if (!id) { process.stderr.write("错误：用法：nyra template remove <名字> --yes\n"); return 2; }
-      removeTemplate(home, id, argv.includes("--yes"));
+      await removeTemplateAsync(home, id, argv.includes("--yes"));
       process.stdout.write(`已删除模板 ${id}\n`);
       return 0;
     }

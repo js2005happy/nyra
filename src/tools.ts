@@ -9,6 +9,7 @@ import {
   statSync, writeFileSync, renameSync, unlinkSync, chmodSync,
   openSync, readSync, closeSync,
 } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import {
   canonicalizePath, hasReservedSegment, isProtectedRelPath,
   isWithinCanonical, normalizeRelForMatch,
@@ -18,7 +19,7 @@ import { appendMemory, searchMemoryEntries, formatMemorySearchResults, previewMe
 import { fileSignature } from "./readCache.ts";
 import { CappedText, limitFromEnv, regexPatternProblem, shellOutputCapChars } from "./resourceLimits.ts";
 import { askApproval } from "./approvalUi.ts";
-import { saveSkillFile, loadSkills, readSkillBodyAsync, type Skill } from "./skills.ts";
+import { saveSkillFile, loadSkillsAsync, readSkillBodyAsync, type Skill } from "./skills.ts";
 // 第 62 批：低频工具实现（notes/office/media/lsp/电脑/浏览器/连接器/
 // knowledge/sessionSearch/multiModel/poppy/vision）改动态 import，首用才载，
 // 退出 gateway 静态图；这里只留类型引用，schema/工具名/审批判定常驻不变。
@@ -88,7 +89,7 @@ import { cancelErrorFromSignal, isCancelError } from "./cancel.ts";
 // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——shell 的两处执行点统一走这里解析后端。
 // 审批仍在 checkApproval，钩子仍在宿主机跑（hooks.ts 不动），沙箱内只跑命令本身。
 import {
-  resolveSandboxBackend, runSandboxed, toolLevelFallbackNotice,
+  assertResolvedSandboxPolicy, assertSandboxPolicy, resolveSandboxBackend, runSandboxed, toolLevelFallbackNotice,
   SandboxUnavailableError,
   type SandboxMode, type ResolvedSandbox, type SandboxProbe,
 } from "./sandbox.ts";
@@ -244,17 +245,43 @@ export function grantToolTarget(
   return ctx.sentinelGrantStore.grant(tool, t, scope);
 }
 
-/** 第 3 批：按 config.json 的 classifier_tier 建规则版自动分类器；档位 off/未配返回 null。 */
+/** classifier_tier 判定核（第 98 批抽出，sync/async 共用）：档位
+ * off/未配/形状不对一律 null。 */
+function classifierFromConfigText(
+  raw: string,
+): { tier: ClassifierTier; decide: AutoClassifier } | null {
+  const cfg = JSON.parse(raw) as Record<string, unknown>;
+  const tier = cfg["classifier_tier"];
+  if (typeof tier !== "string" || !(["permissive", "balanced", "strict", "ask-all"] as string[]).includes(tier)) return null;
+  const t = tier as ClassifierTier;
+  return { tier: t, decide: createRuleClassifier(t) };
+}
+
+/** 第 3 批：按 config.json 的 classifier_tier 建规则版自动分类器；档位 off/未配返回 null。
+ * @deprecated 第 98 批登记：async 路径改用 classifierFromConfigAsync
+ * （Agent.createAsync 已切）。 */
 export function classifierFromConfig(home: string | null): { tier: ClassifierTier; decide: AutoClassifier } | null {
   if (!home) return null;
   try {
     const path = join(home, "config.json");
     if (!existsSync(path)) return null;
-    const cfg = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
-    const tier = cfg["classifier_tier"];
-    if (typeof tier !== "string" || !(["permissive", "balanced", "strict", "ask-all"] as string[]).includes(tier)) return null;
-    const t = tier as ClassifierTier;
-    return { tier: t, decide: createRuleClassifier(t) };
+    return classifierFromConfigText(readFileSync(path, "utf-8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * classifierFromConfig 的 async 等价（第 98 批）：判定核共用，
+ * config.json 不存在/损坏/档位 off 一律 null（与同步版逐字一致），
+ * IO 走 fs/promises。
+ */
+export async function classifierFromConfigAsync(
+  home: string | null,
+): Promise<{ tier: ClassifierTier; decide: AutoClassifier } | null> {
+  if (!home) return null;
+  try {
+    return classifierFromConfigText(await readFileAsync(join(home, "config.json"), "utf-8"));
   } catch {
     return null;
   }
@@ -494,7 +521,7 @@ export interface ToolContext {
   // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——CLI/Agent 透传的沙箱配置
   //（后端原始值、模式、网络开关；由 toolShell 按 resolveSandboxBackend 解析）。
   // 未设置时保持旧行为：直接走现有 spawn 路径，不解析、不提示。
-  sandbox?: { backend?: string | null; mode?: SandboxMode; allowNet?: boolean } | null;
+  sandbox?: { backend?: string | null; mode?: SandboxMode; allowNet?: boolean; policy?: unknown } | null;
   /** 沙箱探测覆盖（仅测试用，透传给 resolveSandboxBackend 的 probe 参数）：
    * 模拟其他平台/后端可用性，验证 macOS/Windows 分支；生产调用不传。 */
   sandboxProbe?: SandboxProbe | null;
@@ -2509,18 +2536,20 @@ async function runShellStreaming(ctx: ToolContext, command: string, resolvedCwd:
   });
 }
 
-// 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——shell 执行前的后端选择。
-// 只在 ctx.sandbox 已设置时解析（CLI/Agent 透传）；未设置时返回 null，
-// 调用方保持旧行为（直接走现有 spawn 路径），旧测试与旧调用方不受影响。
-// 解析失败（显式 bwrap 缺失、e2b、danger+bwrap、非法值）直接抛错：
-// fail-closed，命令不跑，绝不静默降级裸奔。
-function resolveShellSandbox(ctx: ToolContext): ResolvedSandbox | null {
+// shell 后端选择：未设返回 null；解析失败 fail-closed。
+function resolveShellSandbox(ctx: ToolContext, flagOverride?: string): ResolvedSandbox | null {
   if (!ctx.sandbox) return null;
   const cfg: Record<string, unknown> = {};
   if (ctx.sandbox.backend !== undefined && ctx.sandbox.backend !== null) cfg["sandbox"] = ctx.sandbox.backend;
   if (ctx.sandbox.mode !== undefined) cfg["sandbox_mode"] = ctx.sandbox.mode;
   if (ctx.sandbox.allowNet !== undefined) cfg["sandbox_allow_net"] = ctx.sandbox.allowNet;
-  return resolveSandboxBackend(cfg, ctx.sandbox.backend ?? null, ctx.sandboxProbe ?? undefined);
+  if (ctx.sandbox.policy !== undefined) cfg["sandbox_policy"] = ctx.sandbox.policy;
+  return resolveSandboxBackend(cfg, flagOverride ?? ctx.sandbox.backend ?? null, ctx.sandboxProbe ?? undefined);
+}
+
+// 第157批：后端取生效声明（flag=local）。
+function resolveBackendPolicy(ctx: ToolContext): ResolvedSandbox {
+  return resolveShellSandbox(ctx, "local") ?? resolveSandboxBackend({}, "local");
 }
 
 /** 沙箱内跑完的结果拼成 shell 工具的返回文本（与现有非流式路径同格式：stdout + 标准错误段）。 */
@@ -2531,9 +2560,7 @@ function formatSandboxResult(result: { code: number; stdout: string; stderr: str
     combined += "标准错误：\n" + result.stderr;
   }
   if (result.code !== 0) {
-    // 第 42 批：非零退出码带「错误：」前缀，模型/repeatGuard/遥测按失败计，
-    // 不能只在末尾附一句退出码冒充成功。第 57 批：code=-1（被信号
-    // 杀死/超时，见 seatbelt/bwrap）同理——此前豁免 -1，信号死被当成功。
+    // 第42/57批：非零（含 -1 信号死）带「错误：」前缀按失败计。
     const head = `错误：命令退出码 ${result.code}（沙箱内）`;
     return truncate(combined ? `${head}\n${combined}` : head);
   }
@@ -2546,13 +2573,24 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
   if (denied) return `错误：${denied}`;
   await checkApproval(ctx, "shell", tr("sum.shell", { cmd: command, cwd: String(resolvedCwd), timeout }), { command, cwd: String(resolvedCwd), timeout });
   if (ctx.backend?.runCommand) {
+    // 第157批：注入后端显式声明按 none 校验。
+    try {
+      const r = resolveBackendPolicy(ctx);
+      if (r.policyExplicit) assertSandboxPolicy(r.policy, "none");
+    } catch (err) {
+      return `错误：命令未执行（未降级为本机）：${err instanceof Error ? err.message : String(err)}`;
+    }
     return truncate(ctx.backend.runCommand(command, String(resolvedCwd), timeout)) || "（无输出）";
   }
-  // G-P1-39：命令后端可换——后端分发在审批之后、执行之前，非 local 后端
-  // 接管本次执行（docker/ssh 真跑；e2b/云端 fail-closed 报错，不回落本机）。
-  // 后端赢过 --sandbox：命令在 docker/远端跑时，本机沙箱那一轴不再适用。
+  // G-P1-39：非 local 后端接管执行（审批后），后端赢过 --sandbox，e2b/云端 fail-closed。
   if (ctx.commandBackend && ctx.commandBackend !== "local") {
     const backendId = ctx.commandBackend;
+    let backendPolicy: ResolvedSandbox;
+    try {
+      backendPolicy = resolveBackendPolicy(ctx);
+    } catch (err) {
+      return `错误：沙箱配置有问题，命令未执行：${err instanceof Error ? err.message : String(err)}`;
+    }
     try {
       const onStream = ctx.streamToolOutput && ctx.onEvent
         ? (stream: "stdout" | "stderr", text: string) => {
@@ -2572,29 +2610,34 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
         signal: ctx.cancelSignal,
         onStream,
         deps: ctx.commandBackendDeps ?? undefined,
+        policy: backendPolicy.policy,
+        policyExplicit: backendPolicy.policyExplicit,
       });
       return formatSandboxResult(result);
     } catch (err) {
       return `错误：命令后端 ${backendId} 执行失败，命令未完成：${err instanceof Error ? err.message : String(err)}（未降级为本机；改回 --backend local 可显式回本机）`;
     }
   }
-  // 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——后端选择在审批之后、
-  // 执行之前：审批（何时问人）与沙箱（物理上能做什么）是两轴，互不替代。
-  // PreToolUse 钩子已在 checkApproval 之前于宿主机跑过（见 hooks.ts 接线），
-  // 沙箱内只跑命令本身，钩子不在沙箱内重跑。
+  // OS 沙箱：审批与沙箱两轴互不替代；钩子在宿主机跑，沙箱内只跑命令。
   let sandbox: ResolvedSandbox | null = null;
   try {
     sandbox = resolveShellSandbox(ctx);
   } catch (err) {
     return `错误：沙箱配置有问题，命令未执行：${err instanceof Error ? err.message : String(err)}`;
   }
+  // 第156批：spawn 前统一 assert，兑现不了不启动。
+  if (sandbox !== null) {
+    try { assertResolvedSandboxPolicy(sandbox); } catch (err) {
+      return `错误：命令未执行（未降级为裸奔）：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
   if (sandbox !== null && sandbox.level === "seatbelt") {
-    // P0-6：macOS Seatbelt。与 bwrap 分支同款语义：失败即 fail-closed，绝不裸奔。
+    // P0-6 Seatbelt：fail-closed 不裸奔。
     try {
       const result = await runSeatbelt(command, {
         workdir: resolvedCwd, allowNet: sandbox.allowNet,
         mode: sandbox.mode as "read-only" | "workspace-write", timeout,
-        signal: ctx.cancelSignal,
+        signal: ctx.cancelSignal, policy: sandbox.policy,
       });
       return formatSandboxResult(result);
     } catch (err) {
@@ -2605,11 +2648,7 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
     }
   }
   if (sandbox !== null && sandbox.level === "jobobject") {
-    // P0-6：Windows Job Object。与 Seatbelt 分支同款语义：失败即 fail-closed，
-    // 绝不裸奔。输出不是流式（子进程输出先落临时文件、结束时一次性返回），
-    // 所以不传 onStream；超时与退出码语义与 Seatbelt/bwrap 分支一致。
-    // Job Object 没有 OS 级网络隔离：allowNet=false 时先在工具级拦联网工具
-    //（localhost 回环豁免），再进 PowerShell——见 checkJobObjectNetworkDenied。
+    // P0-6 Job Object：fail-closed、非流式；无 OS 网络隔离，allowNet=false 先工具级拦（checkJobObjectNetworkDenied）。
     if (!sandbox.allowNet) {
       const netDenied = checkJobObjectNetworkDenied(command);
       if (netDenied) return `错误：${netDenied}`;
@@ -2618,7 +2657,7 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
       const result = await runWindowsSandboxed(command, {
         workdir: resolvedCwd,
         mode: sandbox.mode as "read-only" | "workspace-write", timeout,
-        signal: ctx.cancelSignal,
+        signal: ctx.cancelSignal, policy: sandbox.policy,
       });
       return formatSandboxResult(result);
     } catch (err) {
@@ -2641,7 +2680,7 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
         : undefined;
       const result = await runSandboxed(command, {
         workdir: resolvedCwd, allowNet: sandbox.allowNet, mode: sandbox.mode, timeout, onStream,
-        signal: ctx.cancelSignal,
+        signal: ctx.cancelSignal, policy: sandbox.policy,
       });
       return formatSandboxResult(result);
     } catch (err) {
@@ -2652,8 +2691,7 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
     }
   }
   if (sandbox !== null && sandbox.level === "e2b") {
-    // G-P1-39：--sandbox e2b 解析成功只说明 E2B_API_KEY 配好了；沙箱内跑命令
-    // 须 SDK、未接线，这里直接报错，绝不回落本机裸奔（runBackendCommand 抛错）。
+    // G-P1-39：e2b 执行未接线，直接报错不回落本机。
     try {
       await runBackendCommand("e2b", command, {
         home: ctx.home ?? "", workdir: resolvedCwd, timeout, signal: ctx.cancelSignal,
@@ -2664,7 +2702,7 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
     }
   }
   if (sandbox !== null && sandbox.level === "tool-level" && sandbox.requested === "auto" && !ctx.sandboxFallbackWarned) {
-    // auto 回落到工具级：首次 shell 执行时给一次清楚提示（说明是工具级隔离、不是 OS 沙箱）。
+    // auto 回落工具级：首次提示非 OS 沙箱。
     ctx.sandboxFallbackWarned = true;
     console.error(toolLevelFallbackNotice(sandbox));
   }
@@ -2672,17 +2710,14 @@ async function toolShell(ctx: ToolContext, command: string, cwd?: string | null,
     return runShellStreaming(ctx, command, resolvedCwd, timeout, ctx.cancelSignal);
   }
   return new Promise((resolvePromise, rejectPromise) => {
-    // 可靠性打磨第 1 项第一批：信号已 abort 时不启动，直接以 CancelError
-    // 拒绝；执行中 abort 时杀掉整个进程组，close 回来后以 CancelError
-    // 拒绝，不把“被取消”当成超时文本返回。
+    // abort：不启动/杀进程组，CancelError 拒绝，不冒充超时。
     if (ctx.cancelSignal?.aborted) {
       rejectPromise(cancelErrorFromSignal(ctx.cancelSignal, "stop"));
       return;
     }
     const child = spawn(wrapShellCommand(command), { shell: defaultShell(), cwd: resolvedCwd, ...treeSpawnOptions(), env: buildChildEnv() });
     registerTrackedProcessTree(child, "shell");
-    // 第 54 批：累积封顶——结果最后截 8000 字救不了累积阶段的内存
-    // （yes 跑满 60 秒超时就是 GB 级字符串）。单流上限见 resourceLimits。
+    // 第54批：累积封顶防 GB 级字符串（resourceLimits）。
     const stdoutCap = new CappedText(shellOutputCapChars());
     const stderrCap = new CappedText(shellOutputCapChars());
     let timedOut = false;
@@ -2791,7 +2826,7 @@ async function toolWebFetch(ctx: ToolContext, url: string): Promise<string> {
     let body = truncate(sanitized.replace(/\s+/g, " ").trim());
     body = frameUntrusted(body, url, intercepted);
     if (ctx.evidence) {
-      const path = ctx.evidence.save("web_fetch", url, cleaned);
+      const path = await ctx.evidence.saveAsync("web_fetch", url, cleaned);
       body += `\n\n[证据已保存：${path}，来源：${url}]`;
     }
     return body;
@@ -2822,12 +2857,12 @@ async function fetchGithub(ctx: ToolContext, url: string, accept: string): Promi
   return { status: res.status, text: await res.text() };
 }
 
-function frameFetchedResult(ctx: ToolContext, toolName: string, url: string, raw: string): string {
+async function frameFetchedResult(ctx: ToolContext, toolName: string, url: string, raw: string): Promise<string> {
   const { cleaned, intercepted } = sanitizeUntrustedText(raw);
   let body = truncate(cleaned.replace(/\s+/g, " ").trim());
   body = frameUntrusted(body, url, intercepted);
   if (ctx.evidence) {
-    const path = ctx.evidence.save(toolName, url, raw);
+    const path = await ctx.evidence.saveAsync(toolName, url, raw);
     body += `\n\n[证据已保存：${path}，来源：${url}]`;
   }
   return body;
@@ -2847,7 +2882,7 @@ async function toolGithubRepoRead(ctx: ToolContext, repo: string, path?: string 
     if (!path) {
       const url = `${GITHUB_API_BASE}/repos/${owner}/${name}/readme${refQuery}`;
       const { text } = await fetchGithub(ctx, url, "application/vnd.github.raw");
-      return frameFetchedResult(ctx, "github_repo_read", url, text);
+      return await frameFetchedResult(ctx, "github_repo_read", url, text);
     }
     const cleanPath = path.replace(/^\/+/, "");
     const url = `${GITHUB_API_BASE}/repos/${owner}/${name}/contents/${cleanPath.split("/").map(encodeURIComponent).join("/")}${refQuery}`;
@@ -2862,11 +2897,11 @@ async function toolGithubRepoRead(ctx: ToolContext, repo: string, path?: string 
             const entry = e as { type?: unknown; name?: unknown; path?: unknown };
             return `- ${typeof entry.type === "string" ? entry.type : "?"} ${typeof entry.path === "string" ? entry.path : String(entry.name ?? "?")}`;
           });
-          return frameFetchedResult(ctx, "github_repo_read", url, `目录 ${cleanPath}：\n${lines.join("\n")}`);
+          return await frameFetchedResult(ctx, "github_repo_read", url, `目录 ${cleanPath}：\n${lines.join("\n")}`);
         }
       } catch { /* 不是合法 JSON 就当原文处理 */ }
     }
-    return frameFetchedResult(ctx, "github_repo_read", url, text);
+    return await frameFetchedResult(ctx, "github_repo_read", url, text);
   } catch (err: unknown) {
     if (isCancelError(err)) throw err;
     return `错误：${err instanceof Error ? err.message : String(err)}`;
@@ -2894,7 +2929,7 @@ async function toolGithubSearch(ctx: ToolContext, query: string, type: string, c
       return `${i + 1}. ${title}${extra}${desc}\n   ${link}`;
     });
     const body = lines.length ? lines.join("\n") : "没有找到匹配的公开内容。";
-    return frameFetchedResult(ctx, "github_search", url, `共约 ${total} 条，显示 ${lines.length} 条：\n${body}`);
+    return await frameFetchedResult(ctx, "github_search", url, `共约 ${total} 条，显示 ${lines.length} 条：\n${body}`);
   } catch (err: unknown) {
     if (isCancelError(err)) throw err;
     return `错误：${err instanceof Error ? err.message : String(err)}`;
@@ -3012,7 +3047,7 @@ async function toolFeedRead(ctx: ToolContext, args: Record<string, unknown>): Pr
       const entries = parseFeedXml(xml).slice(0, Math.min(Math.max(Number(args["count"]) || 5, 1), 10));
       if (!entries.length) return `错误：没有解析到条目（${found.url} 可能不是 RSS/Atom，或格式变了）`;
       const lines = entries.map((e, i) => `${i + 1}. ${e.title}\n   ${e.link}${e.date ? `\n   ${e.date}` : ""}${e.summary ? `\n   ${e.summary}` : ""}`);
-      return frameFetchedResult(ctx, "feed_read", found.url, `${found.name} 最新 ${entries.length} 条：\n${lines.join("\n")}`);
+      return await frameFetchedResult(ctx, "feed_read", found.url, `${found.name} 最新 ${entries.length} 条：\n${lines.join("\n")}`);
     }
     if (action === "add") {
       const name = typeof args["name"] === "string" ? args["name"].trim() : "";
@@ -3096,7 +3131,7 @@ async function toolWebSearch(ctx: ToolContext, query: string, count = 8): Promis
         const rawBody = results.join("\n\n");
         let body = wrapUntrusted(rawBody, url);
         if (ctx.evidence) {
-          const path = ctx.evidence.save("web_search", url, rawBody, query);
+          const path = await ctx.evidence.saveAsync("web_search", url, rawBody, query);
           body += `\n\n[证据已保存：${path}]`;
         }
         return body;
@@ -3190,7 +3225,7 @@ async function browserSnapshot(ctx: ToolContext, browser: CDPBrowser, url: strin
   try { text = await browser.visibleText(); } catch { text = ""; }
   let body = text.trim() ? wrapUntrusted(truncate(text), current) : "（页面无可见文本）";
   if (ctx.evidence && text.trim()) {
-    const path = ctx.evidence.save(kind, current, text);
+    const path = await ctx.evidence.saveAsync(kind, current, text);
     body += `\n\n[证据已保存：${path}]`;
   }
   const lines = [`页面：${current}`];
@@ -3847,35 +3882,35 @@ export function memoryTextSupportedByQuotes(text: string, quotes: string[]): boo
 async function toolMemoryAppend(ctx: ToolContext, text: string, evidenceQuotes?: unknown): Promise<string> {
   // Kooyu 记忆证据门（防记忆污染）：门在审批之前——注定写不进去的调用
   // 不打扰用户弹审批卡。每次拒绝都记进拒绝账本，不静默跳过。
-  const reject = (reason: string, detail: string): string => {
+  const reject = async (reason: string, detail: string): Promise<string> => {
     recordGateRejection(ctx.home, { action: "memory_append", reason, detail, subject: text.slice(0, 40) || null, scope: "user" });
     try {
-      ctx.evidence?.save("memory_gate_rejected", "memory://global", `memory_append 被证据门拦下：${detail}（${reason}）`);
+      await ctx.evidence?.saveAsync("memory_gate_rejected", "memory://global", `memory_append 被证据门拦下：${detail}（${reason}）`);
     } catch { /* 证据落盘失败不破坏拒绝结果 */ }
     return `错误：${detail}`;
   };
   if (ctx.unattended) {
-    return reject("automation-write", "无人值守巡查（自动化任务）不能写全局长期记忆");
+    return await reject("automation-write", "无人值守巡查（自动化任务）不能写全局长期记忆");
   }
   if (ctx.delegateDepth !== undefined && ctx.delegateDepth >= 1) {
-    return reject("subagent-write", "子 agent 不能直接写全局长期记忆：请把要记的内容交回主对话，由主对话写");
+    return await reject("subagent-write", "子 agent 不能直接写全局长期记忆：请把要记的内容交回主对话，由主对话写");
   }
   const v = verifyEvidenceQuotes(ctx.currentUserText, evidenceQuotes);
   if (!v.ok) {
-    return reject(v.reason, evidenceReasonText(v.reason));
+    return await reject(v.reason, evidenceReasonText(v.reason));
   }
   // 第 52 批 A 区：正文须被引用支撑，且正文本身过注入扫描——含
   // “忽略指令/泄露密钥”类指令句的正文不进长期记忆（哪怕引用是真的）。
   const quotes = (evidenceQuotes as string[]).map((q) => q.trim());
   if (!memoryTextSupportedByQuotes(text, quotes)) {
-    return reject("text-not-supported", "要记的正文与引用依据对不上（正文须被 evidenceQuotes 支撑，不能借一句真话夹带无依据内容）");
+    return await reject("text-not-supported", "要记的正文与引用依据对不上（正文须被 evidenceQuotes 支撑，不能借一句真话夹带无依据内容）");
   }
   if (isSuspiciousSegment(text)) {
-    return reject("suspicious-text", "要记的正文含可疑指令内容，不能写入长期记忆");
+    return await reject("suspicious-text", "要记的正文含可疑指令内容，不能写入长期记忆");
   }
   const secretKind = detectSecretKind(text);
   if (secretKind) {
-    return reject(`secret:${secretKind}`, `要记的内容里含疑似密钥（${secretKindText(secretKind)}），不能写入记忆`);
+    return await reject(`secret:${secretKind}`, `要记的内容里含疑似密钥（${secretKindText(secretKind)}），不能写入记忆`);
   }
   // 审批摘要露正文全文（此前只露前 60 字，夹带内容藏在 60 字后人看不见）。
   await checkApproval(ctx, "memory_append", tr("sum.memory", { text }), { args: { text, evidenceQuotes: quotes } });
@@ -4013,13 +4048,13 @@ async function toolEditorContext(ctx: ToolContext, args: Record<string, unknown>
 // → creator → tools.ts，静态 import 会在 tools.ts 初始化完之前跑
 // creator 的顶层代码、直接炸掉 TOOL_SCHEMAS 的 TDZ，见 writeGate 教训）。
 async function toolUsage(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
-  const { buildUsageReport, formatUsageReport } = await import("./usageMeter.ts");
+  const { buildUsageReportAsync, formatUsageReport } = await import("./usageMeter.ts");
   const home = ctx.home ?? resolveHome();
   const agent = typeof args["agent"] === "string" && args["agent"].trim()
     ? args["agent"].trim()
     : (ctx.soulAgent ?? "default");
   try {
-    const report = buildUsageReport(home, agent);
+    const report = await buildUsageReportAsync(home, agent);
     return formatUsageReport(report).join("\n");
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
@@ -4178,8 +4213,8 @@ async function toolNotesSearch(ctx: ToolContext, args: Record<string, unknown>):
   const home = ctx.home ?? resolveHome();
   const limitRaw = typeof args["limit"] === "number" ? args["limit"] : undefined;
   try {
-    const { searchNotes } = await import("./notes.ts");
-    const hits = searchNotes(home, query, {
+    const { searchNotesAsync } = await import("./notes.ts");
+    const hits = await searchNotesAsync(home, query, {
       ...(typeof args["library"] === "string" && args["library"].trim() ? { library: args["library"].trim() } : {}),
       ...(limitRaw !== undefined ? { limit: limitRaw } : {}),
     });
@@ -4195,10 +4230,10 @@ async function toolNotesRead(ctx: ToolContext, args: Record<string, unknown>): P
   if (!ref) return "错误：notes_read 须给 ref（笔记路径或标题）";
   const home = ctx.home ?? resolveHome();
   try {
-    const { findNoteFile, readNoteText } = await import("./notes.ts");
-    const file = findNoteFile(home, ref, typeof args["library"] === "string" && args["library"].trim() ? args["library"].trim() : undefined);
+    const { findNoteFileAsync, readNoteTextAsync } = await import("./notes.ts");
+    const file = await findNoteFileAsync(home, ref, typeof args["library"] === "string" && args["library"].trim() ? args["library"].trim() : undefined);
     if (!file) return `错误：找不到笔记 ${ref}`;
-    return readNoteText(file.abs);
+    return await readNoteTextAsync(file.abs);
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
@@ -4215,10 +4250,10 @@ async function toolNotesWrite(ctx: ToolContext, args: Record<string, unknown>): 
   const library = typeof args["library"] === "string" && args["library"].trim() ? args["library"].trim() : undefined;
   const append = args["append"] === true;
   // 先校验目标（库在不在、标题转不转得成文件名、路径越不越出库），再审批、再写。
-  const { resolveNoteWriteTarget, writeNoteFile } = await import("./notes.ts");
+  const { resolveNoteWriteTargetAsync, writeNoteFileAsync } = await import("./notes.ts");
   let target;
   try {
-    target = resolveNoteWriteTarget(home, { library, title, path });
+    target = await resolveNoteWriteTargetAsync(home, { library, title, path });
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
   }
@@ -4226,7 +4261,7 @@ async function toolNotesWrite(ctx: ToolContext, args: Record<string, unknown>): 
   const preview = content.length > 120 ? `${content.slice(0, 120)}…` : content;
   await checkApproval(ctx, "notes_write", `${append ? "追加到" : "写入"}笔记 [${target.library.name}] ${rel}：${preview}`, { args });
   try {
-    const { file, created } = writeNoteFile(home, { library, title, path, content, append });
+    const { file, created } = await writeNoteFileAsync(home, { library, title, path, content, append });
     return `${created ? "已新建" : append ? "已追加到" : "已覆盖"}笔记：[${file.library}] ${file.rel}（${file.title}）`;
   } catch (err: unknown) {
     return `错误：${err instanceof Error ? err.message : String(err)}`;
@@ -4302,7 +4337,7 @@ async function toolMemoryForget(ctx: ToolContext, toolName: string, args: Record
         ...(result.skipped.length ? [`跳过（owner 不符，未删）：${result.skipped.map((s) => s.id).join("、")}`] : []),
         ...(result.notFound.length ? [`未找到：${result.notFound.join("、")}`] : []),
       ].filter((x): x is string => x !== null).join("\n");
-      ctx.evidence.save("memory_delete", `memory://${owner}`, body);
+      await ctx.evidence.saveAsync("memory_delete", `memory://${owner}`, body);
     } catch { /* 证据落盘失败不破坏删除结果 */ }
   }
   const tail: string[] = [];
@@ -4406,7 +4441,7 @@ async function toolGmailSend(ctx: ToolContext, args: Record<string, unknown>): P
         ? "full 模式（启动时已授权）"
         : ctx.approveFn ? "网关/网页审批卡" : "终端审批";
       const { buildGmailSendEvidence } = await import("./connectors/gmail.ts");
-      ctx.evidence.save("gmail_send", `gmail://${result.id}`, buildGmailSendEvidence({
+      await ctx.evidence.saveAsync("gmail_send", `gmail://${result.id}`, buildGmailSendEvidence({
         to, cc, bcc, subject, body, threadId, draft,
         resultId: result.id, approvalChannel, mode: ctx.mode,
       }));
@@ -4595,7 +4630,8 @@ async function toolSaveSkill(ctx: ToolContext, name: string, description: string
 async function toolReadSkill(ctx: ToolContext, name: string): Promise<string> {
   const trimmed = String(name ?? "").trim();
   if (!trimmed) return "错误：read_skill 需要技能名（name），如 read_skill({\"name\": \"debugging\"})";
-  const skills = ctx.getSkills ? ctx.getSkills() : loadSkills([ctx.skillsDir]);
+  // 第 99 批：无注入 getSkills 的回落切 loadSkillsAsync（判定/顺序不变）。
+  const skills = ctx.getSkills ? ctx.getSkills() : await loadSkillsAsync([ctx.skillsDir]);
   // 第 81 批（80 批登记）：本函数与调用链本就 async，渲染切 async 版；
   // 默认不开 execute，内联命令仍只留占位、不执行，文案口径不变。
   const body = await readSkillBodyAsync(skills, trimmed);

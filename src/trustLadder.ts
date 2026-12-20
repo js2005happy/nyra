@@ -32,11 +32,12 @@
 //     只认 agent（ctx 里没有“当前技能”），技能在工具调用点的强制门是后续
 //     批次的事，文档已知局限里写明。
 import {
-  closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync,
+  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync,
   openSync, readFileSync, renameSync, writeSync,
 } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
-  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  lstat as lstatAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, rename as renameAsync,
   } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -149,12 +150,12 @@ function newEvidenceId(): string {
   return `ev_${randomBytes(6).toString("hex")}`;
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -186,14 +187,15 @@ export function loadTrustStore(home: string): TrustStore {
   if (!existsSync(path)) return { version: 1, subjects: {} };
   if (lstatSync(path).isSymbolicLink()) throw new TrustLadderError(`${TRUST_LADDER_FILE} 不能是符号链接`);
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new TrustLadderError(`${TRUST_LADDER_FILE} 损坏，已备份，请检查后恢复`);
   }
   if (!isTrustStore(raw)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new TrustLadderError(`${TRUST_LADDER_FILE} 格式无效，已备份`);
   }
   return raw;
@@ -389,12 +391,12 @@ function recordEvidenceLocked(
 // scheduleCoalescedFsync 当时仍同步登记；信任阶梯其余
 // 函数（register/review/promote/demote/门）尚无 async 双生，登记残余。
 
-async function backupCorruptAsync(path: string): Promise<void> {
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -411,14 +413,15 @@ export async function loadTrustStoreAsync(home: string): Promise<TrustStore> {
   }
   if (st.isSymbolicLink()) throw new TrustLadderError(`${TRUST_LADDER_FILE} 不能是符号链接`);
   let raw: unknown;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch {
-    await backupCorruptAsync(path);
+    await backupCorruptAsync(path, fp);
     throw new TrustLadderError(`${TRUST_LADDER_FILE} 损坏，已备份，请检查后恢复`);
   }
   if (!isTrustStore(raw)) {
-    await backupCorruptAsync(path);
+    await backupCorruptAsync(path, fp);
     throw new TrustLadderError(`${TRUST_LADDER_FILE} 格式无效，已备份`);
   }
   return raw;

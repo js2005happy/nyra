@@ -1,20 +1,10 @@
-// src/telemetry.ts — G-P1-15 OpenTelemetry 可观测性（trace + metrics + logs）。
-//
-// 确定性实现，不引 OTel SDK、不联网、不调模型：
-//   trace：W3C 风格 traceId（32 hex）/ spanId（16 hex），父子层级，JSONL 落盘；
-//   metrics：命名计数器 + 直方图（count/sum），JSON 落盘，Prometheus 文本导出；
-//   logs：与运行事件链 correlation——llm_span / tool_span 事件带 trace_id/span_id；
-//   export：OTLP/JSON 写本地文件；POST 到 collector 须显式配 endpoint + --yes。
-//
-// span 属性只记元数据（模型名、工具名、耗时、token 数），不记 prompt、回答、
-// 工具参数原文；属性键值过密钥扫描（key/token/secret/password/authorization
-// 一律丢弃，值被统一脱敏 secretScrub 改动过的也丢）。写盘失败绝不抛错、不破坏主流程。
-// 子 agent 各自开新 trace（父子 trace 透传是下一批的活，见 docs/telemetry.md）。
+// src/telemetry.ts — G-P1-15 可观测性，不引 SDK：JSONL 落盘，OTLP 须显式 endpoint+--yes，span 过密钥扫描。见 docs/telemetry.md。
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { scrubSecretText } from "./secretScrub.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const TELEMETRY_CONFIG_FILE = "telemetry.json";
 export const TELEMETRY_SPANS_FILE = "telemetry-spans.jsonl";
@@ -55,6 +45,7 @@ export function loadTelemetryConfig(home: string): TelemetryConfig {
   const defaults = defaultTelemetryConfig();
   const path = telemetryConfigPath(home);
   if (!existsSync(path)) return defaults;
+  const fp = fileFingerprintSync(path);
   try {
     const raw = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaults;
@@ -69,7 +60,7 @@ export function loadTelemetryConfig(home: string): TelemetryConfig {
   } catch {
     try {
       const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-      renameSync(path, backup);
+      renameCorruptIfUnchangedSync(path, backup, fp);
     } catch { /* 备份失败也不破坏主流程 */ }
     return defaults;
   }
@@ -128,9 +119,7 @@ function msToNano(ms: number): string {
 }
 
 /**
- * 属性消毒：密钥类键一律丢；值被统一脱敏 secretScrub 改动过的一律丢
- * （与旧口径一致是丢弃整项，不是替换后保留）；字符串截到 256 字；
- * 只留 string/number/boolean。
+ * 属性消毒：密钥类键丢；脱敏改动过的值整项丢；串截 256 字。
  */
 export function scrubAttributes(attrs: Record<string, unknown>): SpanAttributes {
   const out: SpanAttributes = {};
@@ -211,6 +200,11 @@ export class TelemetryMetrics {
     }
   }
 
+  restore(snap: MetricsSnapshot): void { // 134批：导出汇总复用
+    this.counters = structuredClone(snap.counters ?? {});
+    this.histograms = structuredClone(snap.histograms ?? {});
+  }
+
   snapshot(): MetricsSnapshot {
     return {
       counters: JSON.parse(JSON.stringify(this.counters)) as Record<string, MetricSample[]>,
@@ -241,14 +235,14 @@ export class TelemetryMetrics {
     } catch { /* 写盘失败绝不破坏主流程 */ }
   }
 
-  /** Prometheus 文本格式（只读导出，不起服务；/metrics 端点是下一批的活）。 */
+  /** Prometheus 文本（只读导出，不起服务）。 */
   toPrometheus(): string {
     const lines: string[] = [];
     const safe = (s: string): string => s.replace(/[^a-zA-Z0-9_:]/g, "_");
     const fmtLabels = (labels: Record<string, string>): string => {
       const keys = Object.keys(labels).sort();
       if (!keys.length) return "";
-      return `{${keys.map((k) => `${safe(k)}="${String(labels[k]).replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`).join(",")}}`;
+      return `{${keys.map((k) => `${safe(k)}="${String(labels[k]).replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/\n/g, "\\n")}"`).join(",")}}`;
     };
     for (const [name, samples] of Object.entries(this.counters)) {
       lines.push(`# HELP ${safe(name)} Nyra telemetry counter.`);
@@ -267,7 +261,7 @@ export class TelemetryMetrics {
   }
 }
 
-/** span 追踪器：一次 Agent 运行一个实例；根 span 是 agent.run，子 span 挂在它下面。 */
+/** span 追踪器：根 span agent.run，子 span 挂其下。 */
 export class TelemetryTracer {
   readonly home: string;
   readonly config: TelemetryConfig;
@@ -374,7 +368,7 @@ export class TelemetryTracer {
         } catch { /* 轮转失败就继续往原文件追加 */ }
       }
       appendFileSync(path, JSON.stringify(span) + "\n", { mode: 0o600 });
-      scheduleCoalescedFsync(path);
+      void scheduleCoalescedFsyncAsync(path);
       try { chmodSync(path, 0o600); } catch { /* ignore */ }
     } catch { /* 写盘失败绝不破坏主流程 */ }
   }

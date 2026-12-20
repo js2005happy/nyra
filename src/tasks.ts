@@ -14,7 +14,10 @@ import {
   writeSync,
   fsyncSync,
 } from "node:fs";
-import { stat as statAsync } from "node:fs/promises";
+import {
+  chmod as chmodAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  open as openAsync, readFile as readFileAsync, stat as statAsync,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { loadConfig, loadConfigAsync, resolveProfile, resolveProvider, resolveHome } from "./config.ts";
@@ -28,8 +31,8 @@ import { markTaskOrigin, markTaskOriginAsync, readTaskOrigin } from "./taskOrigi
 import { markTaskOrg, markTaskOrgAsync } from "./taskOrg.ts";
 import type { TaskOrigin } from "./contentLabels.ts";
 import { t } from "./i18n.ts";
-import { isPidAlive, withFileLock } from "./fileLock.ts";
-import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { isPidAlive, withFileLock, withFileLockAsync } from "./fileLock.ts";
+import { atomicWriteFileAsync, atomicWriteFileSync } from "./fsyncCoalesce.ts";
 import { inboxUnreadMax, limitFromEnv } from "./resourceLimits.ts";
 
 export const TASKS_DIR = "tasks";
@@ -51,6 +54,11 @@ function taskStore(home?: string): RunStore {
 
 function privateChmod(path: string, mode: number): void {
   try { chmodSync(path, mode); } catch { if (process.platform !== "win32") throw new Error(`无法设置权限：${path}`); }
+}
+
+/** privateChmod 的 async 等价（第 98 批）：失败口径一致。 */
+async function privateChmodAsync(path: string, mode: number): Promise<void> {
+  try { await chmodAsync(path, mode); } catch { if (process.platform !== "win32") throw new Error(`无法设置权限：${path}`); }
 }
 
 function nowIso(): string {
@@ -309,16 +317,31 @@ export async function listTasksAsync(store?: RunStore): Promise<RunState[]> {
  * 全扫成本可接受。只数 queued，running / awaiting_approval
  * 已被认领、不占排队位。
  */
+/** @deprecated 第 102 批登记：async 路径改用 countQueuedTasksAsync；同步版保留兼容。 */
 export function countQueuedTasks(home?: string): number {
   return listTasks(taskStore(home)).filter((s) => s.status === "queued").length;
 }
 
+/** countQueuedTasks 的 async 等价（第 102 批）：同 home 解析、同全扫口径。 */
+export async function countQueuedTasksAsync(home?: string): Promise<number> {
+  return (await listTasksAsync(taskStore(home))).filter((s) => s.status === "queued").length;
+}
+
+/** @deprecated 第 100 批登记：async 路径改用 showTaskAsync；同步版保留兼容。 */
 export function showTask(runId: string, store?: RunStore, eventLimit = 20): [RunState, Record<string, unknown>[]] {
   const s = store ?? taskStore();
   const state = s.markStale(runId);
   // 第 48 批：走 RunStore.readEvents（runId 校验+软链拒绝），
   // 不再自拼 baseDir/runId/events.jsonl。
   const events = s.readEvents(runId).slice(-eventLimit);
+  return [state, events];
+}
+
+/** showTask 的 async 等价（第 100 批）：markStale/readEvents 走 Async 面。 */
+export async function showTaskAsync(runId: string, store?: RunStore, eventLimit = 20): Promise<[RunState, Record<string, unknown>[]]> {
+  const s = store ?? taskStore();
+  const state = await s.markStaleAsync(runId);
+  const events = (await s.readEventsAsync(runId)).slice(-eventLimit);
   return [state, events];
 }
 
@@ -360,8 +383,45 @@ function compactInboxLocked(
 ): { removed: number; counted: number } {
   const path = join(h, INBOX_NAME);
   if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return { removed: 0, counted: 0 };
+  const plan = planCompactInbox(readFileSync(path, "utf-8"), opts);
+  if (plan.writeText !== null) {
+    atomicWriteFileSync(path, plan.writeText, { durability: "sync", mode: 0o600 });
+    privateChmod(path, 0o600);
+  }
+  return { removed: plan.removed, counted: plan.counted };
+}
+
+/** compactInboxLocked 的 async 等价（第 98 批）：同一把 inbox 锁内调用，
+ * 不存在/符号链接不动、计划核共用、重写走 atomicWriteFileAsync sync 档。 */
+async function compactInboxLockedAsync(
+  h: string,
+  opts: { force: boolean; markAllRead?: boolean },
+): Promise<{ removed: number; counted: number }> {
+  const path = join(h, INBOX_NAME);
+  let raw: string;
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) return { removed: 0, counted: 0 };
+    raw = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { removed: 0, counted: 0 };
+    throw err;
+  }
+  const plan = planCompactInbox(raw, opts);
+  if (plan.writeText !== null) {
+    await atomicWriteFileAsync(path, plan.writeText, { durability: "sync", mode: 0o600 });
+    await privateChmodAsync(path, 0o600);
+  }
+  return { removed: plan.removed, counted: plan.counted };
+}
+
+/** inbox 压缩计划核（第 98 批抽出，sync/async 共用）：保留/裁剪/计数口径
+ * 逐字一致；writeText 为 null 表示不重写。 */
+function planCompactInbox(
+  raw: string,
+  opts: { force: boolean; markAllRead?: boolean },
+): { removed: number; counted: number; writeText: string | null } {
   const keep = limitFromEnv("INBOX_READ_KEEP", 1000, 10, 10_000_000);
-  const lines = readFileSync(path, "utf-8").split("\n");
+  const lines = raw.split("\n");
   const out: (string | null)[] = [];
   const readIndexes: number[] = [];
   let counted = 0;
@@ -395,21 +455,21 @@ function compactInboxLocked(
       out.push(line); // unread 全留
     }
   });
-  if (opts.markAllRead && counted === 0) return { removed: 0, counted: 0 };
+  if (opts.markAllRead && counted === 0) return { removed: 0, counted: 0, writeText: null };
   const excess = readIndexes.length - keep;
   const removed = Math.max(0, excess);
   if (!opts.force && !opts.markAllRead && removed < Math.max(10, Math.ceil(keep / 10))) {
-    return { removed: 0, counted };
+    return { removed: 0, counted, writeText: null };
   }
   if (removed > 0) {
     for (const index of readIndexes.slice(0, excess)) out[index] = null;
   }
   const kept = out.filter((line): line is string => line !== null);
-  if (removed > 0 || counted > 0) {
-    atomicWriteFileSync(path, kept.length ? kept.join("\n") + "\n" : "", { durability: "sync", mode: 0o600 });
-    privateChmod(path, 0o600);
-  }
-  return { removed, counted };
+  return {
+    removed,
+    counted,
+    writeText: removed > 0 || counted > 0 ? (kept.length ? kept.join("\n") + "\n" : "") : null,
+  };
 }
 
 /** 显式压缩 inbox（与 append/markRead 同一把 inbox 锁）。返回删掉的 read 行数。 */
@@ -448,6 +508,7 @@ export interface InboxAppendResult {
  *   名额，其总量受 read 保留压缩（58 批）界定，不无界涨。
  * unread 计数口径与 loadInbox 一致：可解析的非 null 对象
  * （含数组行）且 read 为假；坏行不计、原样保留。
+ * @deprecated 第 98 批登记：async 路径改用 appendInboxAsync；同步版保留兼容。
  */
 export function appendInbox(runId: string, status: string, summary: string, home?: string): InboxAppendResult {
   const h = nyraHome(home);
@@ -459,30 +520,10 @@ export function appendInbox(runId: string, status: string, summary: string, home
   return withFileLock(h, "inbox", () => {
     const path = join(h, INBOX_NAME);
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new TaskError("inbox 不能是符号链接");
-    let unread = 0;
-    let overflowTotal = 0;
-    if (existsSync(path)) {
-      for (const line of readFileSync(path, "utf-8").split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const item = JSON.parse(line) as Record<string, unknown>;
-          if (typeof item !== "object" || item === null) continue;
-          if (item["status"] === "inbox_overflow") overflowTotal += 1;
-          if (!item["read"]) unread += 1;
-        } catch { continue; }
-      }
-    }
-    const rejected = unread >= limit;
-    const entry = rejected
-      ? {
-          run_id: runId,
-          status: "inbox_overflow",
-          summary: `未读已达上限 ${limit}，新条目被拒（原状态 ${status}）：${String(summary).slice(0, 160)}`,
-          read: true,
-          at: nowIso(),
-          overflow: { limit, unread, rejected_status: status },
-        }
-      : { run_id: runId, status, summary: String(summary).slice(0, 200), read: false, at: nowIso() };
+    const { unread, overflowTotal: overflowBefore, rejected, entry } = planInboxAppend(
+      existsSync(path) ? readFileSync(path, "utf-8") : "", runId, status, summary, limit,
+    );
+    let overflowTotal = overflowBefore;
     const fd = openSync(path, "a", 0o600);
     try {
       privateChmod(path, 0o600);
@@ -499,6 +540,81 @@ export function appendInbox(runId: string, status: string, summary: string, home
       process.stderr.write(`警告：inbox 压缩失败（${INBOX_NAME}）：${err instanceof Error ? err.message : String(err)}；新条目已落盘，账本暂未压缩。\n`);
     }
     return { appended: !rejected, unread: rejected ? unread : unread + 1, limit, overflowTotal };
+  }, { label: "inbox 账本" });
+}
+
+/** inbox 追加计划核（第 98 批抽出，sync/async 共用）：unread/overflow
+ * 计数、超限判定与条目形状逐字一致。 */
+function planInboxAppend(
+  raw: string,
+  runId: string,
+  status: string,
+  summary: string,
+  limit: number,
+): { unread: number; overflowTotal: number; rejected: boolean; entry: Record<string, unknown> } {
+  let unread = 0;
+  let overflowTotal = 0;
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const item = JSON.parse(line) as Record<string, unknown>;
+      if (typeof item !== "object" || item === null) continue;
+      if (item["status"] === "inbox_overflow") overflowTotal += 1;
+      if (!item["read"]) unread += 1;
+    } catch { continue; }
+  }
+  const rejected = unread >= limit;
+  const entry = rejected
+    ? {
+        run_id: runId,
+        status: "inbox_overflow",
+        summary: `未读已达上限 ${limit}，新条目被拒（原状态 ${status}）：${String(summary).slice(0, 160)}`,
+        read: true,
+        at: nowIso(),
+        overflow: { limit, unread, rejected_status: status },
+      }
+    : { run_id: runId, status, summary: String(summary).slice(0, 200), read: false, at: nowIso() };
+  return { unread, overflowTotal, rejected, entry };
+}
+
+/**
+ * appendInbox 的 async 等价（第 98 批）：同一把 inbox 锁整段、计划核
+ * 共用、追加 fsync/压缩/警告文案逐字一致，IO 走 fs/promises。
+ * 补齐 briefing 交付的 async 收件箱段。
+ */
+export async function appendInboxAsync(runId: string, status: string, summary: string, home?: string): Promise<InboxAppendResult> {
+  const h = nyraHome(home);
+  await mkdirAsync(h, { recursive: true });
+  await privateChmodAsync(h, 0o700);
+  const limit = inboxUnreadMax();
+  return withFileLockAsync(h, "inbox", async () => {
+    const path = join(h, INBOX_NAME);
+    let raw = "";
+    try {
+      if ((await lstatAsync(path)).isSymbolicLink()) throw new TaskError("inbox 不能是符号链接");
+      raw = await readFileAsync(path, "utf-8");
+    } catch (err) {
+      if (err instanceof TaskError) throw err;
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+    const plan = planInboxAppend(raw, runId, status, summary, limit);
+    let overflowTotal = plan.overflowTotal;
+    const fh = await openAsync(path, "a", 0o600);
+    try {
+      await privateChmodAsync(path, 0o600);
+      await fh.appendFile(JSON.stringify(plan.entry) + "\n", "utf-8");
+      await fh.sync();
+    } finally { await fh.close(); }
+    if (plan.rejected) {
+      overflowTotal += 1;
+      process.stderr.write(`警告：inbox 未读已达上限 ${limit}（NYRA_LIMIT_INBOX_UNREAD_MAX 可调），新条目 ${runId}/${status} 被拒，未进未读；原条目信息已记入账本 inbox_overflow 审计行（现存 ${overflowTotal} 条），旧未读不删。请先处理/标记已读再等新通知。\n`);
+    }
+    try {
+      await compactInboxLockedAsync(h, { force: false });
+    } catch (err) {
+      process.stderr.write(`警告：inbox 压缩失败（${INBOX_NAME}）：${err instanceof Error ? err.message : String(err)}；新条目已落盘，账本暂未压缩。\n`);
+    }
+    return { appended: !plan.rejected, unread: plan.rejected ? plan.unread : plan.unread + 1, limit, overflowTotal };
   }, { label: "inbox 账本" });
 }
 
@@ -567,7 +683,7 @@ export async function runOne(
   // 失败由 readTaskOrigin fail-closed 成 peer，这里不再兜底成 local。
   // 对方身份名用默认 mcp-peer（来源账本只记来源不记人名）。
   const taskOrigin = readTaskOrigin(opts.home ?? null, state.run_id);
-  const agent = new Agent(opts.provider, {
+  const agent = await Agent.createAsync(opts.provider, {
     workdir: state.workdir, mode: state.mode, maxTurns: state.max_turns,
     // 缺口 8：运行记录里记了 unattended 的任务，Agent 同样以无人值守跑
     //（只读锁定 + 写操作工具层直接拒绝）；队列任务与人工运行不设。
@@ -596,7 +712,7 @@ export async function runOne(
     // 入口会打扰人（没发现也记一条），quietInbox 时跳过。
     // NO_REPLY：模型明确说无须打扰，收件箱与邮件回信都跳过（运行记录照常留）。
     const silent = isNoReplyReply(output);
-    if (!opts.quietInbox && !silent) appendInbox(final.run_id, final.status, output, opts.home);
+    if (!opts.quietInbox && !silent) await appendInboxAsync(final.run_id, final.status, output, opts.home);
     // 缺口 22：邮件任务跑完回信（只回白名单发件人、只回原线程、一次一封；
     // 回信失败不破坏任务结果，只记 stderr）。
     if (!silent) {
@@ -613,7 +729,7 @@ export async function runOne(
       const final = opts.store.load(recorder.runId);
       const pending = (final.pending_approval ?? {}) as Record<string, unknown>;
       const note = `等待审批：${pending["tool"] ?? ""}`;
-      if (!opts.quietInbox) appendInbox(final.run_id, "awaiting_approval", note, opts.home);
+      if (!opts.quietInbox) await appendInboxAsync(final.run_id, "awaiting_approval", note, opts.home);
       return [final, note];
     }
     throw err;
@@ -668,7 +784,7 @@ export async function approveTask(runId: string, opts?: { store?: RunStore; prov
   }, { label: "任务认领" });
   const [timeout, retries] = resolveVerifySettings(null, null, opts?.config ?? null);
   const { RunRecorder } = await import("./runs.ts");
-  const agent = new Agent(provider, {
+  const agent = await Agent.createAsync(provider, {
     workdir: next.workdir, mode: next.mode, maxTurns: next.max_turns,
     sessionId: next.session_id, messages, interactive: true, skillsDirs: [], home: opts?.home,
     // 缺口 10：批复后继续跑同样过独立审查。
@@ -679,7 +795,7 @@ export async function approveTask(runId: string, opts?: { store?: RunStore; prov
   });
   const output = await recorder.run(next.task);
   const final = store.load(recorder.runId);
-  appendInbox(final.run_id, final.status, output, opts?.home);
+  await appendInboxAsync(final.run_id, final.status, output, opts?.home);
   // 缺口 22：邮件任务跑完回信（同 runOne：批复后跑完才回，等待审批时不回）。
   try {
     const { replyMailResultForRun } = await import("./mailInbox.ts");
@@ -709,7 +825,7 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
     const config = loadConfig();
     const turns = maxTurns ?? (typeof config["max_turns"] === "number" ? config["max_turns"] : 20);
     try {
-      const state = addTask(task, { workdir: wd, mode, verifyCmd: verify, maxTurns: turns, store, config, trustAgentsVerify: trust });
+      const state = await addTaskAsync(task, { workdir: wd, mode, verifyCmd: verify, maxTurns: turns, store, config, trustAgentsVerify: trust });
       const skip = (state.verify_result as Record<string, unknown> | null)?.["skip_reason"] as string | undefined;
       if (skip) process.stderr.write(`注意：${skip}\n`);
       process.stdout.write(state.run_id + "\n");
@@ -730,7 +846,7 @@ export async function handleTask(argv: string[], workdir: string): Promise<numbe
 
   if (action === "show") {
     try {
-      const [state, events] = showTask(argv[1] ?? "", store);
+      const [state, events] = await showTaskAsync(argv[1] ?? "", store);
       process.stdout.write(JSON.stringify({ state, events }, null, 2) + "\n");
       return 0;
     } catch (err: unknown) {

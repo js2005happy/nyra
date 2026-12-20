@@ -21,11 +21,12 @@
 //     让同一工作流一分钟跑两次）；
 //   - state 只认标量值（string ≤ 1000 字、number、boolean、null），
 //     history 摘要只记文字摘要、不记对话原文与绝对路径。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { appendCronIncident, cronMinIntervalMinutes, MAX_CONSECUTIVE_FAILURES, MIN_CRON_INTERVAL_MINUTES } from "./cronMaturity.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 export class ThreadError extends Error {
@@ -93,12 +94,12 @@ export function threadsPath(home: string): string {
   return join(home, THREADS_FILE);
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -122,20 +123,21 @@ export function loadThreads(home: string): ThreadStoreData {
   if (!existsSync(p)) return emptyStore();
   if (lstatSync(p).isSymbolicLink()) throw new ThreadError("线程账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new ThreadError("线程账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as { version?: number }).version !== 1 || !Array.isArray((raw as { threads?: unknown }).threads)) {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new ThreadError("线程账本格式无效，已备份");
   }
   const threads = (raw as ThreadStoreData).threads;
   for (const t of threads) {
     if (!t || typeof t !== "object" || !THREAD_ID_RE.test(t.id ?? "") || typeof t.title !== "string") {
-      backupCorrupt(p);
+      backupCorrupt(p, fp);
       throw new ThreadError("线程账本格式无效，已备份");
     }
     t.status = t.status === "archived" ? "archived" : "active";
@@ -420,7 +422,7 @@ function appendCronEvidence(home: string, entry: Record<string, unknown>): void 
     try {
       writeSync(fd, JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", null, "utf-8");
     } finally { closeSync(fd); }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch { /* 证据落盘失败不破坏触发 */ }
 }
 

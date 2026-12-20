@@ -42,18 +42,28 @@
 // 触发与完成同时镜像进该任务的运行事件（watch_action_triggered /
 // watch_action_done，注册进 EVENT_FIELDS）；变化与缺失没有运行上下
 // 文时只记审计与收件箱，不编一个假运行出来。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import {
+  lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
+import {
+  copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync,
+  fileFingerprintAsync, fileFingerprintSync,
+} from "./corruptBackup.ts";
 import { createHash } from "node:crypto";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { realpathSync } from "node:fs";
-import { loadConfig, resolveHome, saveConfig } from "./config.ts";
+import { loadConfigAsync, resolveHome, saveConfigAsync } from "./config.ts";
 import { RunStore } from "./runs.ts";
-import { addTask, appendInbox } from "./tasks.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { addTaskAsync, appendInboxAsync } from "./tasks.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
-import { assertNotSymlink } from "./pathGuard.ts";
+import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "./resourceLimits.ts";
+import { assertNotSymlinkAsync } from "./pathGuard.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
 import { fetchPublic } from "./net.ts";
 
 export class WatchError extends Error {
@@ -145,29 +155,30 @@ function nowIso(): string {
   return new Date().toISOString().replace(/\+00:00$/, "Z");
 }
 
-function backupCorrupt(path: string): void {
+/** 损坏备份目的地拼装核（122 抽出，sync/async 共用）。 */
+function corruptBackupDest(path: string): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  return `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function backupCorrupt(path: string, fp: string): void {
   try {
-    const d = new Date();
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, corruptBackupDest(path), fp);
   } catch { /* ignore */ }
 }
 
-export function loadWatchStore(home: string): WatchStore {
-  const path = watchesPath(home);
-  if (!existsSync(path)) return { version: 1, watches: [] };
-  if (lstatSync(path).isSymbolicLink()) throw new WatchError("监测账本不能是符号链接");
-  let raw: unknown;
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
   try {
-    raw = JSON.parse(readFileSync(path, "utf-8"));
-  } catch {
-    backupCorrupt(path);
-    throw new WatchError("监测账本损坏，已备份，请检查后恢复");
-  }
+    await copyCorruptIfUnchangedAsync(path, corruptBackupDest(path), fp);
+  } catch { /* ignore */ }
+}
+
+/** 账本形状判定 + 旧行回填核（122 抽出）：形状无效回 null。 */
+function normalizeWatchStore(raw: unknown): WatchStore | null {
   if (!raw || typeof raw !== "object" || (raw as WatchStore).version !== 1 || !Array.isArray((raw as WatchStore).watches)) {
-    backupCorrupt(path);
-    throw new WatchError("监测账本格式无效，已备份");
+    return null;
   }
   const store = raw as WatchStore;
   for (const w of store.watches) {
@@ -180,6 +191,56 @@ export function loadWatchStore(home: string): WatchStore {
   return store;
 }
 
+/** @deprecated 第 122 批登记：async 路径改用 loadWatchStoreAsync；同步版保留兼容。 */
+export function loadWatchStore(home: string): WatchStore {
+  const path = watchesPath(home);
+  if (!existsSync(path)) return { version: 1, watches: [] };
+  if (lstatSync(path).isSymbolicLink()) throw new WatchError("监测账本不能是符号链接");
+  let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
+  try {
+    raw = JSON.parse(readFileSync(path, "utf-8"));
+  } catch {
+    backupCorrupt(path, fp);
+    throw new WatchError("监测账本损坏，已备份，请检查后恢复");
+  }
+  const store = normalizeWatchStore(raw);
+  if (!store) {
+    backupCorrupt(path, fp);
+    throw new WatchError("监测账本格式无效，已备份");
+  }
+  return store;
+}
+
+/** loadWatchStore async 双生（122）：软链拒绝/损坏指纹备份/文案逐字一致。 */
+export async function loadWatchStoreAsync(home: string): Promise<WatchStore> {
+  const path = watchesPath(home);
+  let st;
+  try {
+    st = await lstatAsync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, watches: [] };
+    throw err;
+  }
+  if (st.isSymbolicLink()) throw new WatchError("监测账本不能是符号链接");
+  let raw: unknown;
+  const fp = await fileFingerprintAsync(path); // 诊断读前指纹，备份复检防误标好版
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch {
+    await backupCorruptAsync(path, fp);
+    throw new WatchError("监测账本损坏，已备份，请检查后恢复");
+  }
+  const store = normalizeWatchStore(raw);
+  if (!store) {
+    await backupCorruptAsync(path, fp);
+    throw new WatchError("监测账本格式无效，已备份");
+  }
+  return store;
+}
+
+/** @deprecated 第 122 批登记：async 路径改用 saveWatchStoreAsync；同步版保留兼容。
+ * 原语本身不加锁：CRUD/扫描写回由调用方持 watches 锁（122）。 */
 export function saveWatchStore(home: string, store: WatchStore): void {
   const path = watchesPath(home);
   mkdirSync(dirname(path), { recursive: true });
@@ -194,13 +255,34 @@ export function saveWatchStore(home: string, store: WatchStore): void {
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
+/** saveWatchStore async 双生（122）：原子写 0600/软链拒绝口径逐字一致。 */
+export async function saveWatchStoreAsync(home: string, store: WatchStore): Promise<void> {
+  const path = watchesPath(home);
+  await mkdirAsync(dirname(path), { recursive: true });
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) throw new WatchError("监测账本不能是符号链接");
+  } catch (err) {
+    if (err instanceof WatchError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  const tmp = join(dirname(path), `.watches-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(store, null, 2), "utf-8");
+    await fh.sync();
+  } finally { await fh.close(); }
+  await renameAsync(tmp, path);
+  try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
+}
+
 /** 短哈希（12 位 hex）：事件里只记短哈希——appendEvent 会把 ≥32 字连续
  * 词串当疑似密钥掩掉（与 Bot notifier 的 fileHash 同款口径）。 */
 export function shortHash(data: string | Uint8Array): string {
   return createHash("sha256").update(data).digest("hex").slice(0, 12);
 }
 
-/** 每次变化 / 缺失 / 动作都记一行审计（append-only 0600，写失败不拦监测）。 */
+/** 每次变化 / 缺失 / 动作都记一行审计（append-only 0600，写失败不拦监测）。
+ * @deprecated 第 122 批登记：async 路径改用 appendWatchAuditAsync；同步版保留兼容。 */
 export function appendWatchAudit(home: string, event: string, fields: Record<string, unknown>): void {
   try {
     const path = watchAuditPath(home);
@@ -211,21 +293,36 @@ export function appendWatchAudit(home: string, event: string, fields: Record<str
     try {
       writeSync(fd, JSON.stringify(entry) + "\n", null, "utf-8");
     } finally { closeSync(fd); }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch (err) { /* 审计写不上不破坏监测，但丢账要可见（第 44 批） */ warnAuditWriteFailure("watch-audit.jsonl", err); }
+}
+
+/** appendWatchAudit async 双生（122）：轮转/append 0600/失败警告口径一致。 */
+export async function appendWatchAuditAsync(home: string, event: string, fields: Record<string, unknown>): Promise<void> {
+  try {
+    const path = watchAuditPath(home);
+    await mkdirAsync(dirname(path), { recursive: true });
+    const entry = { at: nowIso(), event, ...fields };
+    await rotateLedgerIfNeededAsync(path); // open 前分段轮转，保留原追加口径
+    const fh = await openAsync(path, "a", 0o600);
+    try {
+      await fh.appendFile(JSON.stringify(entry) + "\n", "utf-8");
+    } finally { await fh.close(); }
+    void scheduleCoalescedFsyncAsync(path);
+  } catch (err) { /* 审计写不上不破坏监测，但丢账要可见 */ warnAuditWriteFailure("watch-audit.jsonl", err); }
 }
 
 /**
  * 有运行上下文时把动作镜像进运行事件（证据链）；没上下文时审计就是
  * 证据，不编假运行（与 reconciler 的 mirrorEvent 同款口径）。
  */
-function mirrorEvent(home: string, runId: string | null, type: string, fields: Record<string, unknown>): void {
+async function mirrorEventAsync(home: string, runId: string | null, type: string, fields: Record<string, unknown>): Promise<void> {
   if (!runId) return;
   for (const dir of ["tasks", "runs"]) {
     try {
       const store = new RunStore(join(home, dir));
-      store.load(runId);
-      store.appendEvent(runId, type, fields);
+      await store.loadAsync(runId);
+      await store.appendEventAsync(runId, type, fields);
       return;
     } catch { /* 不在这个目录，换下一个 */ }
   }
@@ -306,40 +403,135 @@ pendingAction: null,
 };
 }
 
-export function addWatch(home: string, input: Record<string, unknown>): Watch {
-const store = loadWatchStore(home);
+/** 立监测变更核（122 抽出，sync/async 共用，校验/文案逐字）。 */
+function planAddWatch(store: WatchStore, input: Record<string, unknown>): Watch {
 const watch = validateWatch(input);
 if (store.watches.some((w) => w.id === watch.id)) throw new WatchError(`已有同名监测：${watch.id}`);
 store.watches.push(watch);
-saveWatchStore(home, store);
 return watch;
 }
 
-export function removeWatch(home: string, id: string): boolean {
-const store = loadWatchStore(home);
+/** 删监测变更核（122 抽出）。 */
+function planRemoveWatch(store: WatchStore, id: string): boolean {
 const idx = store.watches.findIndex((w) => w.id === id);
 if (idx < 0) return false;
 store.watches.splice(idx, 1);
-saveWatchStore(home, store);
-try { rmSync(watchSnapshotPath(home, id), { force: true});} catch { /* 快照删不掉不破坏移除 */}
 return true;
 }
 
+/** 开关监测变更核（122 抽出，文案逐字）。 */
+function planSetWatchEnabled(store: WatchStore, id: string, enabled: boolean): Watch {
+const watch = store.watches.find((w) => w.id === id);
+if (!watch) throw new WatchError(`没有这个监测：${id}`);
+watch.enabled = enabled;
+return watch;
+}
+
+// 第 122 批：CRUD 读-改-写进同一把 watches 跨进程锁（sync/async 同锁），
+// 并发增删/开关不丢更新；此前无锁、整表 last-writer-wins。
+const WATCH_LOCK = { label: "监测账本" };
+
+/** @deprecated 第 122 批登记：async 路径改用 addWatchAsync；同步版保留兼容。 */
+export function addWatch(home: string, input: Record<string, unknown>): Watch {
+return withFileLock(home, "watches", () => {
+const store = loadWatchStore(home);
+const watch = planAddWatch(store, input);
+saveWatchStore(home, store);
+return watch;
+}, WATCH_LOCK);
+}
+
+/** addWatch async 双生（122）：同一把 watches 锁 async 版，锁内全 async。 */
+export async function addWatchAsync(home: string, input: Record<string, unknown>): Promise<Watch> {
+return withFileLockAsync(home, "watches", async () => {
+const store = await loadWatchStoreAsync(home);
+const watch = planAddWatch(store, input);
+await saveWatchStoreAsync(home, store);
+return watch;
+}, WATCH_LOCK);
+}
+
+/** @deprecated 第 122 批登记：async 路径改用 removeWatchAsync；同步版保留兼容。 */
+export function removeWatch(home: string, id: string): boolean {
+return withFileLock(home, "watches", () => {
+const store = loadWatchStore(home);
+if (!planRemoveWatch(store, id)) return false;
+saveWatchStore(home, store);
+try { rmSync(watchSnapshotPath(home, id), { force: true});} catch { /* 快照删不掉不破坏移除 */}
+return true;
+}, WATCH_LOCK);
+}
+
+/** removeWatch async 双生（122）：同一把 watches 锁 async 版。 */
+export async function removeWatchAsync(home: string, id: string): Promise<boolean> {
+return withFileLockAsync(home, "watches", async () => {
+const store = await loadWatchStoreAsync(home);
+if (!planRemoveWatch(store, id)) return false;
+await saveWatchStoreAsync(home, store);
+try { await rmAsync(watchSnapshotPath(home, id), { force: true});} catch { /* 快照删不掉不破坏移除 */}
+return true;
+}, WATCH_LOCK);
+}
+
+/** @deprecated 第 122 批登记：async 路径改用 listWatchesAsync；同步版保留兼容。 */
 export function listWatches(home: string): Watch[] {
 return loadWatchStore(home).watches;
 }
 
+/** listWatches async 双生（122）。 */
+export async function listWatchesAsync(home: string): Promise<Watch[]> {
+return (await loadWatchStoreAsync(home)).watches;
+}
+
+/** @deprecated 第 122 批登记：async 路径改用 getWatchAsync；同步版保留兼容。 */
 export function getWatch(home: string, id: string): Watch | null {
 return loadWatchStore(home).watches.find((w) => w.id === id)?? null;
 }
 
+/** getWatch async 双生（122）。 */
+export async function getWatchAsync(home: string, id: string): Promise<Watch | null> {
+return (await loadWatchStoreAsync(home)).watches.find((w) => w.id === id)?? null;
+}
+
+/** @deprecated 第 122 批登记：async 路径改用 setWatchEnabledAsync；同步版保留兼容。 */
 export function setWatchEnabled(home: string, id: string, enabled: boolean): Watch {
+return withFileLock(home, "watches", () => {
 const store = loadWatchStore(home);
-const watch = store.watches.find((w) => w.id === id);
-if (!watch) throw new WatchError(`没有这个监测：${id}`);
-watch.enabled = enabled;
+const watch = planSetWatchEnabled(store, id, enabled);
 saveWatchStore(home, store);
 return watch;
+}, WATCH_LOCK);
+}
+
+/** setWatchEnabled async 双生（122）：同一把 watches 锁 async 版。 */
+export async function setWatchEnabledAsync(home: string, id: string, enabled: boolean): Promise<Watch> {
+return withFileLockAsync(home, "watches", async () => {
+const store = await loadWatchStoreAsync(home);
+const watch = planSetWatchEnabled(store, id, enabled);
+await saveWatchStoreAsync(home, store);
+return watch;
+}, WATCH_LOCK);
+}
+
+/**
+ * 检查结果合并写回（122）：锁内重读账本，只把检查改动的字段
+ * （lastCheckAt/lastHash/lastStatus/pendingAction）并回同 id 行——
+ * 扫描期间并发新增的监测不丢、已删的不复活。无检查行时仍落盘
+ * （与此前 checkWatches 恒 saveWatchStore 口径一致）。
+ */
+async function saveCheckedWatchesAsync(home: string, checked: Watch[]): Promise<void> {
+await withFileLockAsync(home, "watches", async () => {
+const fresh = await loadWatchStoreAsync(home);
+for (const row of checked) {
+const target = fresh.watches.find((w) => w.id === row.id);
+if (!target) continue;
+target.lastCheckAt = row.lastCheckAt;
+target.lastHash = row.lastHash;
+target.lastStatus = row.lastStatus;
+target.pendingAction = row.pendingAction;
+}
+await saveWatchStoreAsync(home, fresh);
+}, WATCH_LOCK);
 }
 
 /** 取回的内容：ok + 文本（非文本时 text 为 null，只比哈希）。 */
@@ -390,20 +582,27 @@ return { ok: true, text: null, hash, missing: false, reason: null};
 }
 }
 
-function defaultReadFile(path: string): WatchContent {
-let data: Buffer;
-try {
-if (!existsSync(path)) return { ok: false, text: null, hash: "missing", missing: true, reason: "文件不存在"};
-if (!statSync(path).isFile()) return { ok: false, text: null, hash: "missing", missing: false, reason: "不是普通文件"};
-data = readFileSync(path);
-} catch (err: unknown) {
-return { ok: false, text: null, hash: "missing", missing: false, reason: `读取失败：${err instanceof Error? err.message: String(err)}`.slice(0, 120)};
-}
+/** 文件内容分类核（122 抽出）：二进制只比哈希。 */
+function classifyFileContent(data: Buffer): WatchContent {
 const hash = shortHash(data);
 if (data.includes(0)) return { ok: true, text: null, hash, missing: false, reason: null};
 return { ok: true, text: data.toString("utf-8"), hash, missing: false, reason: null};
 }
 
+async function defaultReadFileAsync(path: string): Promise<WatchContent> {
+let data: Buffer;
+try {
+const st = await statAsync(path);
+if (!st.isFile()) return { ok: false, text: null, hash: "missing", missing: false, reason: "不是普通文件"};
+data = await readFileAsync(path);
+} catch (err: unknown) {
+if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { ok: false, text: null, hash: "missing", missing: true, reason: "文件不存在"};
+return { ok: false, text: null, hash: "missing", missing: false, reason: `读取失败：${err instanceof Error? err.message: String(err)}`.slice(0, 120)};
+}
+return classifyFileContent(data);
+}
+
+/** @deprecated 第 122 批登记：async 路径改用 loadSnapshotAsync；同步版保留兼容。 */
 export function loadSnapshot(home: string, id: string): string | null {
 const path = watchSnapshotPath(home, id);
 if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return null;
@@ -412,6 +611,16 @@ return readFileSync(path, "utf-8");
 } catch { return null;}
 }
 
+/** loadSnapshot async 双生（122）：缺失/软链/读失败回 null 口径一致。 */
+export async function loadSnapshotAsync(home: string, id: string): Promise<string | null> {
+const path = watchSnapshotPath(home, id);
+try {
+if ((await lstatAsync(path)).isSymbolicLink()) return null;
+return await readFileAsync(path, "utf-8");
+} catch { return null;}
+}
+
+/** @deprecated 第 122 批登记：async 路径改用 saveSnapshotAsync；同步版保留兼容。 */
 export function saveSnapshot(home: string, id: string, text: string | null): void {
 const path = watchSnapshotPath(home, id);
 if (text === null) {
@@ -420,6 +629,17 @@ return;
 }
 mkdirSync(dirname(path), { recursive: true});
 writeFileSync(path, text.slice(0, MAX_SNAPSHOT_CHARS), { encoding: "utf-8", mode: 0o600});
+}
+
+/** saveSnapshot async 双生（122）：0600/截断/ null 删除口径一致。 */
+export async function saveSnapshotAsync(home: string, id: string, text: string | null): Promise<void> {
+const path = watchSnapshotPath(home, id);
+if (text === null) {
+try { await rmAsync(path, { force: true});} catch { /* ignore */}
+return;
+}
+await mkdirAsync(dirname(path), { recursive: true});
+await writeFileAsync(path, text.slice(0, MAX_SNAPSHOT_CHARS), { encoding: "utf-8", mode: 0o600});
 }
 
 export interface DiffSummary {
@@ -513,7 +733,7 @@ export function conditionMatches(condition: WatchCondition, newText: string | nu
 }
 
 /**
- * 单个监测的一次检查（调用方负责事后 saveWatchStore）。
+ * 单个监测的一次检查（调用方负责事后合并写回，见 saveCheckedWatchesAsync）。
  * 只读：抓 URL / 读文件，不调模型、不写监测目标以外的文件、不对外发。
  */
 export async function checkWatch(
@@ -524,12 +744,12 @@ export async function checkWatch(
   const now = providers.now ?? new Date();
   const at = now.toISOString();
   const fetchText = providers.fetchText ?? defaultFetchText;
-  const readFile = providers.readFile ?? defaultReadFile;
+  const readFile = providers.readFile;
   let content: WatchContent;
   try {
     content = watch.kind === "url"
       ? await fetchText(watch.target)
-      : readFile(resolve(process.cwd(), watch.target));
+      : readFile ? readFile(resolve(process.cwd(), watch.target)) : await defaultReadFileAsync(resolve(process.cwd(), watch.target));
   } catch (err: unknown) {
     content = { ok: false, text: null, hash: "missing", missing: false, reason: `读取失败：${err instanceof Error ? err.message : String(err)}`.slice(0, 120) };
   }
@@ -542,10 +762,10 @@ export async function checkWatch(
     watch.lastHash = "missing";
     watch.lastStatus = "missing";
     const reason = content.reason ?? (content.missing ? "目标不存在" : "目标取不到");
-    appendWatchAudit(home, "watch_missing", { watch_id: watch.id, label: watch.label, kind: watch.kind, reason });
+    await appendWatchAuditAsync(home, "watch_missing", { watch_id: watch.id, label: watch.label, kind: watch.kind, reason });
     if (!wasMissing) {
       try {
-        appendInbox(`watch-${watch.id}`, "watch_missing", `监测「${watch.label}」的目标取不到了：${watch.target}（${reason}）。目标恢复后会再报变化。`, home);
+        await appendInboxAsync(`watch-${watch.id}`, "watch_missing", `监测「${watch.label}」的目标取不到了：${watch.target}（${reason}）。目标恢复后会再报变化。`, home);
       } catch { /* 收件箱写不上不破坏检查 */ }
       return { watchId: watch.id, status: "missing", detail: `目标取不到（${reason}），已报缺失`, actionTaken: null, runId: null };
     }
@@ -556,7 +776,7 @@ export async function checkWatch(
   if (watch.lastHash === null) {
     watch.lastHash = content.hash;
     watch.lastStatus = "ok";
-    saveSnapshot(home, watch.id, content.text);
+    await saveSnapshotAsync(home, watch.id, content.text);
     return { watchId: watch.id, status: "baseline", detail: "第一次检查，只记基线、不汇报", actionTaken: null, runId: null };
   }
 
@@ -565,12 +785,12 @@ export async function checkWatch(
     const fromHash = "missing";
     watch.lastHash = content.hash;
     watch.lastStatus = "changed";
-    saveSnapshot(home, watch.id, content.text);
+    await saveSnapshotAsync(home, watch.id, content.text);
     const diff: DiffSummary = { added: 0, removed: 0, addedLines: [], removedLines: [], note: "目标恢复了（上次取不到），这是恢复后的首次内容。" };
     const report = formatWatchReport(watch, diff, fromHash, content.hash, at);
-    appendWatchAudit(home, "watch_changed", { watch_id: watch.id, label: watch.label, kind: watch.kind, from_hash: fromHash, to_hash: content.hash, added_lines: 0, removed_lines: 0 });
+    await appendWatchAuditAsync(home, "watch_changed", { watch_id: watch.id, label: watch.label, kind: watch.kind, from_hash: fromHash, to_hash: content.hash, added_lines: 0, removed_lines: 0 });
     try {
-      appendInbox(`watch-${watch.id}`, "watch_changed", report, home);
+      await appendInboxAsync(`watch-${watch.id}`, "watch_changed", report, home);
     } catch { /* 收件箱写不上不破坏检查 */ }
     return { watchId: watch.id, status: "changed", detail: "目标恢复了，已汇报", actionTaken: null, runId: null };
   }
@@ -582,15 +802,15 @@ export async function checkWatch(
 
   // 变了：diff 摘要 + 固定格式汇报 + 审计，再看条件与动作。
   const fromHash = watch.lastHash;
-  const oldText = loadSnapshot(home, watch.id);
+  const oldText = await loadSnapshotAsync(home, watch.id);
   const diff = summarizeDiff(oldText, content.text);
   watch.lastHash = content.hash;
   watch.lastStatus = "changed";
-  saveSnapshot(home, watch.id, content.text);
+  await saveSnapshotAsync(home, watch.id, content.text);
   const report = formatWatchReport(watch, diff, fromHash, content.hash, at);
-  appendWatchAudit(home, "watch_changed", { watch_id: watch.id, label: watch.label, kind: watch.kind, from_hash: fromHash, to_hash: content.hash, added_lines: diff.added, removed_lines: diff.removed });
+  await appendWatchAuditAsync(home, "watch_changed", { watch_id: watch.id, label: watch.label, kind: watch.kind, from_hash: fromHash, to_hash: content.hash, added_lines: diff.added, removed_lines: diff.removed });
   try {
-    appendInbox(`watch-${watch.id}`, "watch_changed", report, home);
+    await appendInboxAsync(`watch-${watch.id}`, "watch_changed", report, home);
   } catch { /* 收件箱写不上不破坏检查 */ }
 
   if (!conditionMatches(watch.condition, content.text)) {
@@ -604,16 +824,16 @@ export async function checkWatch(
     let runId: string | null = null;
     let detail: string;
     try {
-      const state = addTask(`${watch.action.arg}\n\n（Watch「${watch.label}」触发：${watch.target} 变了，${fromHash} → ${content.hash}，新增 ${diff.added} 行、删除 ${diff.removed} 行。）`, { workdir: process.cwd(), mode: "auto", home });
+      const state = await addTaskAsync(`${watch.action.arg}\n\n（Watch「${watch.label}」触发：${watch.target} 变了，${fromHash} → ${content.hash}，新增 ${diff.added} 行、删除 ${diff.removed} 行。）`, { workdir: process.cwd(), mode: "auto", home });
       runId = state.run_id;
-      appendWatchAudit(home, "watch_action_triggered", { watch_id: watch.id, label: watch.label, action: "enqueue-task", condition: conditionText, run_id: runId });
-      appendWatchAudit(home, "watch_action_done", { watch_id: watch.id, label: watch.label, action: "enqueue-task", ok: true, detail: `已入队任务 ${runId}` });
-      mirrorEvent(home, runId, "watch_action_triggered", { watch_id: watch.id, label: watch.label, action: "enqueue-task", condition: conditionText });
-      mirrorEvent(home, runId, "watch_action_done", { watch_id: watch.id, label: watch.label, action: "enqueue-task", ok: true, detail: `已入队任务 ${runId}` });
-      mirrorEvent(home, runId, "watch_changed", { watch_id: watch.id, label: watch.label, kind: watch.kind, from_hash: fromHash, to_hash: content.hash, added_lines: diff.added, removed_lines: diff.removed });
+      await appendWatchAuditAsync(home, "watch_action_triggered", { watch_id: watch.id, label: watch.label, action: "enqueue-task", condition: conditionText, run_id: runId });
+      await appendWatchAuditAsync(home, "watch_action_done", { watch_id: watch.id, label: watch.label, action: "enqueue-task", ok: true, detail: `已入队任务 ${runId}` });
+      await mirrorEventAsync(home, runId, "watch_action_triggered", { watch_id: watch.id, label: watch.label, action: "enqueue-task", condition: conditionText });
+      await mirrorEventAsync(home, runId, "watch_action_done", { watch_id: watch.id, label: watch.label, action: "enqueue-task", ok: true, detail: `已入队任务 ${runId}` });
+      await mirrorEventAsync(home, runId, "watch_changed", { watch_id: watch.id, label: watch.label, kind: watch.kind, from_hash: fromHash, to_hash: content.hash, added_lines: diff.added, removed_lines: diff.removed });
       detail = `变了，条件命中，已入队任务 ${runId}（执行时照常走审批）`;
     } catch (err: unknown) {
-      appendWatchAudit(home, "watch_action_done", { watch_id: watch.id, label: watch.label, action: "enqueue-task", ok: false, detail: `入队失败：${err instanceof Error ? err.message : String(err)}` });
+      await appendWatchAuditAsync(home, "watch_action_done", { watch_id: watch.id, label: watch.label, action: "enqueue-task", ok: false, detail: `入队失败：${err instanceof Error ? err.message : String(err)}` });
       detail = `变了，条件命中，但入队失败：${err instanceof Error ? err.message : String(err)}`;
     }
     return { watchId: watch.id, status: "changed", detail, actionTaken: runId ? `enqueue-task:${runId}` : "enqueue-task:failed", runId };
@@ -621,10 +841,10 @@ export async function checkWatch(
   // download 是敏感写操作：触发时只记一条待批准动作，不下载；人显式
   // `nyra watch run-action <id> --yes` 才真的下载。
   watch.pendingAction = { action: watch.action, at, fromHash, toHash: content.hash };
-  appendWatchAudit(home, "watch_action_triggered", { watch_id: watch.id, label: watch.label, action: "download", condition: conditionText });
-  appendWatchAudit(home, "watch_action_pending", { watch_id: watch.id, label: watch.label, action: "download", reason: "下载是写操作，须人显式批准才执行" });
+  await appendWatchAuditAsync(home, "watch_action_triggered", { watch_id: watch.id, label: watch.label, action: "download", condition: conditionText });
+  await appendWatchAuditAsync(home, "watch_action_pending", { watch_id: watch.id, label: watch.label, action: "download", reason: "下载是写操作，须人显式批准才执行" });
   try {
-    appendInbox(`watch-${watch.id}`, "watch_action_pending", `监测「${watch.label}」变了，触发了下载动作（${watch.target} → ${watch.action.arg}），须你批准才下载：nyra watch run-action ${watch.id} --yes`, home);
+    await appendInboxAsync(`watch-${watch.id}`, "watch_action_pending", `监测「${watch.label}」变了，触发了下载动作（${watch.target} → ${watch.action.arg}），须你批准才下载：nyra watch run-action ${watch.id} --yes`, home);
   } catch { /* 收件箱写不上不破坏检查 */ }
   return { watchId: watch.id, status: "changed", detail: `变了，条件命中，下载动作已记待批准（须 nyra watch run-action ${watch.id} --yes）`, actionTaken: "download:pending", runId: null };
 }
@@ -650,8 +870,9 @@ export async function checkWatches(
   home: string,
   opts?: { providers?: WatchProviders | undefined; onlyId?: string },
 ): Promise<WatchScanReport> {
-  const store = loadWatchStore(home);
+  const store = await loadWatchStoreAsync(home);
   const report = emptyReport();
+  const checked: Watch[] = [];
   const now = opts?.providers?.now ?? new Date();
   for (const watch of store.watches) {
     if (opts?.onlyId && watch.id !== opts.onlyId) continue;
@@ -661,6 +882,7 @@ export async function checkWatches(
       if (Number.isFinite(last) && now.getTime() - last < watch.intervalSeconds * 1000) continue;
     }
     report.checked += 1;
+    checked.push(watch);
     try {
       const r = await checkWatch(home, watch, opts?.providers ?? {});
       if (r.status === "baseline") report.baselined.push(watch.id);
@@ -668,10 +890,10 @@ export async function checkWatches(
       else if (r.status === "missing") report.missing.push(watch.id);
       if (r.actionTaken) report.actions.push(`${watch.id}:${r.actionTaken}`);
     } catch (err: unknown) {
-      appendWatchAudit(home, "watch_missing", { watch_id: watch.id, label: watch.label, kind: watch.kind, reason: `检查失败：${err instanceof Error ? err.message : String(err)}`.slice(0, 120) });
+      await appendWatchAuditAsync(home, "watch_missing", { watch_id: watch.id, label: watch.label, kind: watch.kind, reason: `检查失败：${err instanceof Error ? err.message : String(err)}`.slice(0, 120) });
     }
   }
-  saveWatchStore(home, store);
+  await saveCheckedWatchesAsync(home, checked);
   return report;
 }
 
@@ -680,7 +902,7 @@ export async function runDueWatches(
   home: string,
   opts?: { force?: boolean; providers?: WatchProviders },
 ): Promise<WatchScanReport> {
-  const settings = resolveWatchSettings(loadConfig(home));
+  const settings = resolveWatchSettings(await loadConfigAsync(home));
   if (!settings.enabled && !opts?.force) {
     return { ...emptyReport(), skipped: "变化监测未启用（nyra watch config --auto on 开启自动巡查）" };
   }
@@ -723,7 +945,7 @@ export async function runPendingAction(
   id: string,
   opts?: { yes?: boolean; providers?: WatchProviders; cwd?: string },
 ): Promise<{ dest: string; hash: string }> {
-  const store = loadWatchStore(home);
+  const store = await loadWatchStoreAsync(home);
   const watch = store.watches.find((w) => w.id === id);
   if (!watch) throw new WatchError(`没有这个监测：${id}`);
   if (!watch.pendingAction) throw new WatchError(`监测 ${id} 没有待批准的下载动作`);
@@ -736,22 +958,34 @@ export async function runPendingAction(
   if (!content.ok) throw new WatchError(`下载时目标又取不到了：${content.reason ?? "未知原因"}，动作仍挂着、等目标恢复再执行`);
   const cwd = opts?.cwd ?? process.cwd();
   const dest = resolveDownloadDest(cwd, pending.action.arg);
-  mkdirSync(dirname(dest), { recursive: true });
+  await mkdirAsync(dirname(dest), { recursive: true });
   // 第 48 批：末段软链指向区外既有文件时父目录检查查不到，写前拒。
-  try { assertNotSymlink(dest, dest); } catch {
+  try { await assertNotSymlinkAsync(dest, dest); } catch {
     throw new WatchError(`download 目的地是符号链接，拒绝写入：${pending.action.arg}`);
   }
   if (content.text !== null) {
-    writeFileSync(dest, content.text, { encoding: "utf-8" });
+    await writeFileAsync(dest, content.text, { encoding: "utf-8" });
   } else {
     // 非文本内容：重新抓原始字节写盘（fetchText 只给了哈希，须再抓一次）。
     const res = await fetchPublic(watch.target, { headers: { "User-Agent": UA } }, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: 5_000_000, allowPrivate: true });
     if (!res.ok) throw new WatchError(`下载时目标又取不到了：HTTP ${res.status}，动作仍挂着`);
-    writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+    await writeFileAsync(dest, Buffer.from(await res.arrayBuffer()));
   }
-  watch.pendingAction = null;
-  saveWatchStore(home, store);
-  appendWatchAudit(home, "watch_action_done", { watch_id: watch.id, label: watch.label, action: "download", ok: true, detail: `已下载到 ${pending.action.arg}` });
+  // 锁内重读后只清同一条待批准动作：下载期间并发新增/已删/换了
+  // 新待批准动作都不被这次写回覆盖（122）。
+  await withFileLockAsync(home, "watches", async () => {
+    const fresh = await loadWatchStoreAsync(home);
+    const row = fresh.watches.find((w) => w.id === id);
+    if (row?.pendingAction
+      && row.pendingAction.at === pending.at
+      && row.pendingAction.fromHash === pending.fromHash
+      && row.pendingAction.toHash === pending.toHash
+      && row.pendingAction.action.arg === pending.action.arg) {
+      row.pendingAction = null;
+      await saveWatchStoreAsync(home, fresh);
+    }
+  }, WATCH_LOCK);
+  await appendWatchAuditAsync(home, "watch_action_done", { watch_id: watch.id, label: watch.label, action: "download", ok: true, detail: `已下载到 ${pending.action.arg}` });
   return { dest, hash: content.hash };
 }
 
@@ -766,10 +1000,10 @@ const USAGE =
   "  config [--auto on|off] [--default-interval-seconds N（60–86400，默认 3600）]   全局自动巡查开关与默认间隔\n" +
   "  run-action <id> --yes   执行一条待批准的下载动作（重新抓当前内容下载）\n";
 
-function writeWatchSettings(home: string, patch: { enabled?: boolean; defaultIntervalSeconds?: number }): WatchSettings {
-  const current = resolveWatchSettings(loadConfig(home));
+async function writeWatchSettings(home: string, patch: { enabled?: boolean; defaultIntervalSeconds?: number }): Promise<WatchSettings> {
+  const current = resolveWatchSettings(await loadConfigAsync(home));
   const next: WatchSettings = { ...current, ...patch };
-  saveConfig(home, {
+  await saveConfigAsync(home, {
     watch: {
       enabled: next.enabled,
       default_interval_seconds: next.defaultIntervalSeconds,
@@ -812,7 +1046,7 @@ export async function handleWatch(argv: string[], home: string): Promise<number>
       }
       const condition = parseCondition(get("--condition") ?? "any");
       const act = parseAction(get("--action") ?? "report");
-      const watch = addWatch(resolvedHome, {
+      const watch = await addWatchAsync(resolvedHome, {
         id, label,
         kind: url ? "url" : "file",
         target: url ?? file,
@@ -824,7 +1058,7 @@ export async function handleWatch(argv: string[], home: string): Promise<number>
       return 0;
     }
     if (action === "list") {
-      const watches = listWatches(resolvedHome);
+      const watches = await listWatchesAsync(resolvedHome);
       if (argv.includes("--json")) {
         process.stdout.write(JSON.stringify(watches, null, 2) + "\n");
         return 0;
@@ -845,7 +1079,7 @@ export async function handleWatch(argv: string[], home: string): Promise<number>
         process.stderr.write("错误：用法：nyra watch show <id>\n");
         return 2;
       }
-      const watch = getWatch(resolvedHome, id);
+      const watch = await getWatchAsync(resolvedHome, id);
       if (!watch) {
         process.stderr.write(`错误：没有这个监测：${id}\n`);
         return 2;
@@ -872,7 +1106,7 @@ export async function handleWatch(argv: string[], home: string): Promise<number>
         process.stderr.write("错误：删监测须显式确认：加 --yes\n");
         return 2;
       }
-      if (!removeWatch(resolvedHome, id)) {
+      if (!await removeWatchAsync(resolvedHome, id)) {
         process.stderr.write(`错误：没有这个监测：${id}\n`);
         return 2;
       }
@@ -882,15 +1116,15 @@ export async function handleWatch(argv: string[], home: string): Promise<number>
     if (action === "check") {
       const id = argv[1];
       if (id) {
-        const watch = getWatch(resolvedHome, id);
+        const watch = await getWatchAsync(resolvedHome, id);
         if (!watch) {
           process.stderr.write(`错误：没有这个监测：${id}\n`);
           return 2;
         }
-        const store = loadWatchStore(resolvedHome);
+        const store = await loadWatchStoreAsync(resolvedHome);
         const row = store.watches.find((w) => w.id === id)!;
         const r = await checkWatch(resolvedHome, row, {});
-        saveWatchStore(resolvedHome, store);
+        await saveCheckedWatchesAsync(resolvedHome, [row]);
         process.stdout.write(`监测 ${id}：${r.detail}\n`);
         return 0;
       }
@@ -909,7 +1143,7 @@ export async function handleWatch(argv: string[], home: string): Promise<number>
         process.stderr.write(`错误：用法：nyra watch ${action} <id>\n`);
         return 2;
       }
-      const watch = setWatchEnabled(resolvedHome, id, action === "enable");
+      const watch = await setWatchEnabledAsync(resolvedHome, id, action === "enable");
       process.stdout.write(`监测 ${id} 已${watch.enabled ? "开启" : "关闭"}${watch.enabled ? "" : "（关闭后守护进程不再检查它，手动 check <id> 照常能用）"}。\n`);
       return 0;
     }
@@ -917,7 +1151,7 @@ export async function handleWatch(argv: string[], home: string): Promise<number>
       const auto = get("--auto");
       const interval = getInt("--default-interval-seconds");
       if (auto === undefined && interval === undefined) {
-        const settings = resolveWatchSettings(loadConfig(resolvedHome));
+        const settings = resolveWatchSettings(await loadConfigAsync(resolvedHome));
         process.stdout.write(`变化监测自动巡查：${settings.enabled ? "已开启" : "未开启"}；默认每 ${settings.defaultIntervalSeconds} 秒检查一次（单个监测的 --every-seconds 优先）。\n`);
         return 0;
       }
@@ -932,7 +1166,7 @@ export async function handleWatch(argv: string[], home: string): Promise<number>
       const patch: { enabled?: boolean; defaultIntervalSeconds?: number } = {};
       if (auto !== undefined) patch.enabled = auto === "on";
       if (interval !== undefined) patch.defaultIntervalSeconds = interval;
-      const next = writeWatchSettings(resolvedHome, patch);
+      const next = await writeWatchSettings(resolvedHome, patch);
       process.stdout.write(`变化监测配置已更新：自动巡查${next.enabled ? "已开启" : "未开启"}，默认每 ${next.defaultIntervalSeconds} 秒检查一次。\n`);
       return 0;
     }

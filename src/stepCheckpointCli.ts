@@ -13,7 +13,7 @@
 // 只改本机状态与配置；replay 真跑工作流（写/发动作都会真发生），
 // 花钱或审批的步骤没加 --yes 直接拒绝，不静默跑。
 import { join } from "node:path";
-import { loadConfig, resolveHome, saveConfig } from "./config.ts";
+import { loadConfig, resolveHome, saveConfigAsync } from "./config.ts";
 import { installProcessCancelSignal } from "./cancel.ts";
 import { RunStore } from "./runs.ts";
 import {
@@ -283,7 +283,7 @@ async function handleCheckpointInner(argv: string[], home: string, signal: Abort
       const patch: Record<string, unknown> = {};
       if (backend) patch["step_checkpoint_store"] = backend as StepCheckpointBackend;
       if (remoteUrl) patch["step_checkpoint_remote_url"] = remoteUrl;
-      saveConfig(resolvedHome, patch);
+      await saveConfigAsync(resolvedHome, patch);
       const d = describeStepCheckpointStore(resolvedHome, loadConfig(resolvedHome));
       process.stdout.write(`检查点后端已改成 ${d.backend}${d.remoteUrl ? `（远端地址 ${d.remoteUrl}）` : ""}。\n`);
       return 0;

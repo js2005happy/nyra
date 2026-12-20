@@ -7,7 +7,7 @@
 // 本模块是纯展示层：数字全部来自用量账本（usageLedger）与分层判定
 // （costCaps.evaluateTieredCaps），不另算一遍花费、不编“未归属”
 // 的归属。80% 告警线与判定层同一条（见 costCaps.tierWarnings）。
-import { evaluateTieredCaps, listCaps, listPauses } from "./costCaps.ts";
+import { evaluateTieredCaps, evaluateTieredCapsAsync, listCaps, listCapsAsync, listPauses, listPausesAsync } from "./costCaps.ts";
 import { UsageLedger, localDateString, monthKeyString, nextMonthlyResetDate } from "./usageLedger.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 
@@ -72,13 +72,10 @@ function windowFromEvaluation(
   reset: string,
   ev: { layers: { scope: string; period?: "month" | "day"; capUsd: number | null; spentUsd: number; usdKnown: boolean; capTokens: number | null; spentTokens: number; exceeded: boolean }[]; warnings: { scope: string; period: "month" | "day" }[] },
   agent: string,
-  ledger: UsageLedger,
+  spent: { spentUsd: number; totalTokens: number; calls: number },
 ): UsageWindow {
   const scope = period === "day" ? `agent:${agent}:day` : `agent:${agent}`;
   const layer = ev.layers.find((l) => l.scope === scope);
-  const spent = period === "day"
-    ? ledger.dayAgentTotal(localDateString(), agent)
-    : ledger.monthAgentTotal(monthKeyString(), agent);
   const capUsd = layer?.capUsd ?? null;
   const capTokens = layer?.capTokens ?? null;
   const spentUsd = layer?.spentUsd ?? spent.spentUsd;
@@ -107,6 +104,7 @@ function windowFromEvaluation(
  * agent；给了时只报那一个（id 非法直接抛错，不静默报全部）。
  * 数字只来自账本与分层判定；没设上限的窗口 cap 为 null（“不限”，不编数）。
  */
+/** @deprecated 第 118 批登记：async 路径改用 buildUsageReportAsync；同步版保留兼容。 */
 export function buildUsageReport(home: string, agent?: string): UsageReport {
   const month = monthKeyString();
   const day = localDateString();
@@ -135,8 +133,52 @@ export function buildUsageReport(home: string, agent?: string): UsageReport {
     const paused = listPauses(home, { status: "paused", agent: id }).length > 0;
     agents.push({
       agent: id,
-      day: windowFromEvaluation("day", "今日", nextDayString(), ev, id, ledger),
-      month: windowFromEvaluation("month", "本月", nextMonthlyResetDate(), ev, id, ledger),
+      day: windowFromEvaluation("day", "今日", nextDayString(), ev, id, ledger.dayAgentTotal(day, id)),
+      month: windowFromEvaluation("month", "本月", nextMonthlyResetDate(), ev, id, ledger.monthAgentTotal(month, id)),
+      paused,
+    });
+  }
+  return {
+    month,
+    day,
+    agents,
+    unattributedUsd: byAgent.unattributed.spentUsd,
+    unattributedTokens: byAgent.unattributed.totalTokens,
+  };
+}
+
+/** buildUsageReport async 双生（118）：caps/判定/pauses/账本走 Async
+ * 面，窗口拼装核共用，数字与同步版同账。 */
+export async function buildUsageReportAsync(home: string, agent?: string): Promise<UsageReport> {
+  const month = monthKeyString();
+  const day = localDateString();
+  const ledger = new UsageLedger(home);
+  const names = new Set<string>();
+  if (agent !== undefined) {
+    const id = agent.trim();
+    if (!SOUL_AGENT_ID_RE.test(id)) throw new Error(`agent id 无效：${JSON.stringify(agent)}（小写字母开头，字母数字/_/-，最长 32 字）`);
+    names.add(id);
+  } else {
+    for (const c of await listCapsAsync(home)) {
+      if (c.kind === "agent") names.add(c.scope.slice("agent:".length));
+    }
+    for (const a of (await ledger.monthSpendByAgentAsync(month)).byAgent.keys()) names.add(a);
+    for (const a of (await ledger.daySpendByAgentAsync(day)).byAgent.keys()) names.add(a);
+  }
+  const byAgent = await ledger.monthSpendByAgentAsync(month);
+  const agents: AgentUsage[] = [];
+  for (const id of [...names].sort()) {
+    let ev;
+    try {
+      ev = await evaluateTieredCapsAsync(home, { agent: id });
+    } catch {
+      continue;
+    }
+    const paused = (await listPausesAsync(home, { status: "paused", agent: id })).length > 0;
+    agents.push({
+      agent: id,
+      day: windowFromEvaluation("day", "今日", nextDayString(), ev, id, await ledger.dayAgentTotalAsync(day, id)),
+      month: windowFromEvaluation("month", "本月", nextMonthlyResetDate(), ev, id, await ledger.monthAgentTotalAsync(month, id)),
       paused,
     });
   }

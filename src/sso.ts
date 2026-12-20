@@ -20,7 +20,7 @@ import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
-import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine } from "./resourceLimits.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
@@ -41,7 +41,7 @@ import {
 } from "./accounts.ts";
 import { buildAuthUrl, codeChallengeS256, newAuthState, newCodeVerifier, postForm, startLoopbackCallbackServer, type FetchFn } from "./oauth.ts";
 import { Vault, VaultError } from "./vault.ts";
-import { emailDomain, findOrgForEmailDomain, type Org } from "./orgs.ts";
+import { emailDomain, findOrgForEmailDomain, findOrgForEmailDomainAsync, type Org } from "./orgs.ts";
 
 export class SsoError extends Error {
   constructor(message: string) {
@@ -218,11 +218,25 @@ export function getSsoProvider(home: string, providerId: string): SsoProvider | 
  * 邮箱 → 组织 → 身份提供方。组织没绑域名返回 null；组织绑了域名但没绑提供方时
  * provider 为 null（调用方提示先绑提供方）。只做路由建议，不拦登录本身。
  */
+/** @deprecated 第 98 批登记：async 路径改用 routeSsoForEmailAsync；同步版保留兼容。 */
 export function routeSsoForEmail(
   home: string,
   email: string,
 ): { org: Org; provider: SsoProvider | null } | null {
   const org = findOrgForEmailDomain(home, email);
+  if (!org) return null;
+  return { org, provider: org.sso_provider ? getSsoProvider(home, org.sso_provider) : null };
+}
+
+/**
+ * routeSsoForEmail 的 async 等价（第 98 批）：组织域名路由走
+ * findOrgForEmailDomainAsync；getSsoProvider 同步小段残余登记。
+ */
+export async function routeSsoForEmailAsync(
+  home: string,
+  email: string,
+): Promise<{ org: Org; provider: SsoProvider | null } | null> {
+  const org = await findOrgForEmailDomainAsync(home, email);
   if (!org) return null;
   return { org, provider: org.sso_provider ? getSsoProvider(home, org.sso_provider) : null };
 }
@@ -253,7 +267,7 @@ export function appendSsoAudit(home: string, entry: Record<string, unknown>): bo
     const line = JSON.stringify({ ts: nowIso(), ...entry });
     assertNotSymlink(path, path);
     appendLedgerLine(path, line); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch (err) {
     warnAuditWriteFailure("sso-audit.jsonl", err);
@@ -722,7 +736,7 @@ export async function handleSso(argv: string[], home: string): Promise<number> {
       process.stderr.write("用法：nyra sso route <邮箱>（按邮箱域名看该走哪个身份提供方登录）\n");
       return 2;
     }
-    const routed = routeSsoForEmail(home, email);
+    const routed = await routeSsoForEmailAsync(home, email);
     if (!routed) {
       process.stdout.write("这个邮箱域名没有绑定任何组织：走默认登录（nyra account login）。\n");
       return 0;

@@ -1,44 +1,19 @@
-// src/soul.ts — 缺口 28：Soul 身份层（每 agent 独立的 Soul 文件）。
-//
-// Hello Minds 的 Soul 是 Identity/DNA + Memory + State + Wallet，Tenets
-// 分 Invariants（不变量 Guardrail）与 Priors（柔性偏好），Brain（模型路由
-// 层）可换而身份、记忆、Tenets、历史全部保留——“换脑不换魂”。Nyra 的落地：
-//
-//   ~/.nyra/souls/<agent>.json —— Identity（名字、人格、目标）+ Tenets
-//   列表（每条带 id、类型 invariant/prior、来源会话、时间戳）+ 记忆索引。
-//   与 config.ts 的 provider/model 配置彻底分文件：换模型只改配置，
-//   不动 Soul。
-//
-// 比对方硬一档：Hello Minds 的 Invariant 靠模型“认知失调后不遵守”（提示
-// 词层自律，软约束）；Nyra 把 invariant 编译进权限规则层（deny > ask >
-// allow，见 permissionRules.ts），违反时在工具调用前由代码拦截（tools.ts
-// 的 checkApproval 与 reviewer.ts 的 reviewToolCall，在用户自定义规则之
-// 前），并把拦截记进证据链（soul_invariant_blocked 事件 + soul-audit.jsonl）。
-//
-// 不学对方的反面：Hello Minds 的记忆“cannot be switched off”、彻底删除
-// “cannot be guaranteed”、数据默认可用于训练；Nyra 的 Tenets 必须可关
-// （每条可 enable/disable）、可删（nyra soul remove）、可导出（nyra soul
-// export），默认不上传——Soul 文件只在用户本机。
-//
-// 存储口径（与本仓其他账本一致）：Soul 文件原子写（同目录 tmp 0600 +
-// fsync + rename）、souls 目录 0700；文件损坏先备份再抛错，不静默重建
-// （损坏的 Soul 里可能藏着一条 deny 规则，静默重建等于悄悄放行）。
-// 事件里只记元数据（agent、tenet id、工具、规则原文），不记绝对路径，
-// 不记 Tenet 以外的正文（Tenet 文本本身就是用户写的规则，show 命令可查）。
+// src/soul.ts — Soul 身份层：~/.nyra/souls/<agent>.json（Identity+Tenets+记忆索引），与模型配置分文件，换模型不动 Soul。invariant 编译进权限规则层代码拦截（soul_invariant_blocked 事件 + soul-audit.jsonl）；Tenet 可关/可删/可导出，默认不上传。原子写 0600、目录 0700，损坏先备份再抛错不静默重建。
 import {
   chmodSync, closeSync, existsSync, mkdirSync, openSync,
   readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync, fsyncSync,
 } from "node:fs";
-import { access as accessAsync, readFile as readFileAsync, rename as renameAsync } from "node:fs/promises";
+import { access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, open as openAsync, readdir as readdirAsync, readFile as readFileAsync, rename as renameAsync, rm as rmAsync } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { randomBytes } from "node:crypto";
 import { compileDenyRules, evaluate, parseRule, type RuleSet } from "./permissionRules.ts";
 import { askApproval } from "./approvalUi.ts";
 import { EvidenceStore } from "./evidence.ts";
 import type { ReviewVerdict } from "./reviewer.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine } from "./resourceLimits.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class SoulError extends Error {
   constructor(message: string) {
@@ -307,13 +282,14 @@ export function parseSoulFile(raw: unknown): SoulFile {
  */
 export function loadSoul(home: string, agent: string): SoulFile {
   const path = soulFilePath(home, agent);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return defaultSoul(agent);
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new SoulError(`Soul 文件损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   try {
@@ -323,7 +299,7 @@ export function loadSoul(home: string, agent: string): SoulFile {
   } catch (err: unknown) {
     if (err instanceof SoulError) {
       const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-      try { renameSync(path, backup); } catch { /* ignore */ }
+      try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     }
     throw err;
   }
@@ -337,6 +313,7 @@ export function loadSoul(home: string, agent: string): SoulFile {
  */
 export async function loadSoulAsync(home: string, agent: string): Promise<SoulFile> {
   const path = soulFilePath(home, agent);
+  const fp = await fileFingerprintAsync(path);
   try {
     await accessAsync(path);
   } catch {
@@ -347,7 +324,7 @@ export async function loadSoulAsync(home: string, agent: string): Promise<SoulFi
     parsed = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
     throw new SoulError(`Soul 文件损坏，已备份到 ${basename(backup)}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   try {
@@ -357,13 +334,14 @@ export async function loadSoulAsync(home: string, agent: string): Promise<SoulFi
   } catch (err: unknown) {
     if (err instanceof SoulError) {
       const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-      try { await renameAsync(path, backup); } catch { /* ignore */ }
+      try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
     }
     throw err;
   }
 }
 
-/** 原子写 Soul 文件（同目录 tmp 0600 + fsync + rename；souls 目录 0700）。 */
+/** 原子写 Soul 文件（同目录 tmp 0600 + fsync + rename；souls 目录 0700）。
+ * @deprecated 第 123 批登记：async 路径改用 saveSoulAsync；同步版保留兼容。 */
 export function saveSoul(home: string, soul: SoulFile): void {
   validateSoulAgentId(soul.agent);
   const dir = soulsDir(home);
@@ -389,6 +367,19 @@ export function saveSoul(home: string, soul: SoulFile): void {
   }
 }
 
+/** saveSoul 的 async 等价（第 123 批）：同口径原子写 0600、目录 0700。 */
+export async function saveSoulAsync(home: string, soul: SoulFile): Promise<void> {
+  validateSoulAgentId(soul.agent);
+  const dir = soulsDir(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") { try { await chmodAsync(dir, 0o700); } catch { /* ignore */ } }
+  const path = soulFilePath(home, soul.agent);
+  const tmp = join(dir, `.${soul.agent}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  const fh = await openAsync(tmp, "w", 0o600);
+  try { await fh.writeFile(JSON.stringify(soul, null, 2) + "\n", "utf-8"); await fh.sync(); } finally { await fh.close(); }
+  try { await renameAsync(tmp, path); } catch (err: unknown) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+}
+
 /**
  * Soul 文件是否存在（与 loadSoul 的“不存在返回默认”区分：init 与 status 用）。
  * @deprecated 第 86 批登记：async 路径改用 soulExistsAsync。
@@ -407,7 +398,8 @@ export async function soulExistsAsync(home: string, agent: string): Promise<bool
   }
 }
 
-/** 列出已有 Soul 的 agent 名（只认合法文件名，别的杂文件不算）。 */
+/** 列出已有 Soul 的 agent 名（只认合法文件名，别的杂文件不算）。
+ * @deprecated 第 123 批登记：async 路径改用 listSoulAgentsAsync；同步版保留兼容。 */
 export function listSoulAgents(home: string): string[] {
   const dir = soulsDir(home);
   if (!existsSync(dir)) return [];
@@ -416,6 +408,15 @@ export function listSoulAgents(home: string): string[] {
     const m = /^([a-z][a-z0-9_-]{0,31})\.json$/.exec(f);
     if (m) out.push(m[1]!);
   }
+  return out.sort();
+}
+
+/** listSoulAgents 的 async 等价（第 123 批）：同口径，目录不存在回空。 */
+export async function listSoulAgentsAsync(home: string): Promise<string[]> {
+  let files: string[];
+  try { files = await readdirAsync(soulsDir(home)); } catch { return []; }
+  const out: string[] = [];
+  for (const f of files) { const mm = /^([a-z][a-z0-9_-]{0,31})\.json$/.exec(f); if (mm) out.push(mm[1]!); }
   return out.sort();
 }
 
@@ -605,8 +606,7 @@ export function reviewSoulInvariant(opts: {
 export function buildSoulSection(soul: SoulFile): string {
   const lines: string[] = [];
   const { name, persona, goal } = soul.identity;
-  // 默认占位名字（default → "Nyra"）本身不算身份内容：只有人格/目标、
-  // 或一个真正起过的名字才值得进提示词；否则空 Soul 会白白多一段。
+  // 默认占位名字（default → "Nyra"）本身不算身份内容：只有人格/目标、或一个真正起过的名字才值得进提示词；否则空 Soul 会白白多一段。
   const defaultName = soul.agent === "default" ? "Nyra" : soul.agent;
   const hasIdentity = persona.trim() !== "" || goal.trim() !== "" || (name.trim() !== "" && name !== defaultName);
   if (hasIdentity) {
@@ -622,9 +622,7 @@ export function buildSoulSection(soul: SoulFile): string {
     lines.push("硬约束（由代码在工具调用前强制执行，违反时工具调用会被拦截——不是靠自觉）：");
     for (const t of invariants) lines.push(`- ${t.text}`);
   }
-  // GROK-2：Charter 进提示词——角色边界从“提示词里的一句话”变成“可检查的
-  // 合同”。合同本身不强制执行（模型也可能不遵守），执行靠 invariant、
-  // 团队审批门与交付时的 verifier 抽查；这里只让模型看得见自己的合同。
+  // GROK-2：Charter 进提示词——角色边界从“提示词里的一句话”变成“可检查的合同”。合同本身不强制执行（模型也可能不遵守），执行靠 invariant、团队审批门与交付时的 verifier 抽查；这里只让模型看得见自己的合同。
   if (soul.charter) {
     const c = soul.charter;
     lines.push("角色契约（Charter：可检查的合同，出问题先查合同——只做合同里的事，合同外的事停下问人）：");
@@ -673,7 +671,7 @@ export function appendSoulAudit(home: string, entry: Record<string, unknown>): v
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
     appendLedgerLine(join(home, SOUL_AUDIT_FILE), JSON.stringify({ at: new Date().toISOString(), ...entry })); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(join(home, SOUL_AUDIT_FILE));
+    void scheduleCoalescedFsyncAsync(join(home, SOUL_AUDIT_FILE));
   } catch (err) {
     warnAuditWriteFailure(SOUL_AUDIT_FILE, err);
   }
@@ -719,19 +717,35 @@ function flagValues(argv: string[], name: string): string[] {
   return out;
 }
 
-/** Tenet 增删改的证据记录（与缺口 2 的 memory_forget 同一套：谁批准的、动了哪条、动完剩几条）。 */
-function saveSoulEvidence(home: string, action: string, agent: string, tenet: SoulTenet, remaining: number): void {
+/** Tenet 证据正文组装核（第 96 批抽出，sync/async 共用）。 */
+function soulEvidenceBody(action: string, agent: string, tenet: SoulTenet, remaining: number): string {
+  return [
+    `nyra soul ${action}（终端）`,
+    `Soul 文件：souls/${agent}.json`,
+    "批准：用户（终端确认）",
+    `${action}了 Tenet [${tenet.id}]（${tenet.kind}）：${tenet.text}`,
+    `改完剩 ${remaining} 条 Tenet。`,
+  ].join("\n");
+}
+
+/** Tenet 增删改的证据记录（与缺口 2 的 memory_forget 同一套：谁批准的、动了哪条、动完剩几条）。同步版保留兼容，生产 async 链走 saveSoulEvidenceAsync。 */
+export function saveSoulEvidence(home: string, action: string, agent: string, tenet: SoulTenet, remaining: number): void {
   try {
     new EvidenceStore(join(home, "evidence"), "soul").save(
       "soul_tenet",
       `soul://${agent}`,
-      [
-        `nyra soul ${action}（终端）`,
-        `Soul 文件：souls/${agent}.json`,
-        "批准：用户（终端确认）",
-        `${action}了 Tenet [${tenet.id}]（${tenet.kind}）：${tenet.text}`,
-        `改完剩 ${remaining} 条 Tenet。`,
-      ].join("\n"),
+      soulEvidenceBody(action, agent, tenet, remaining),
+    );
+  } catch { /* 证据落盘失败不破坏 Tenet 改动本身 */ }
+}
+
+/** saveSoulEvidence 的 async 等价（第 96 批）：证据走 createAsync+saveAsync，失败不拦口径一致。 */
+async function saveSoulEvidenceAsync(home: string, action: string, agent: string, tenet: SoulTenet, remaining: number): Promise<void> {
+  try {
+    await (await EvidenceStore.createAsync(join(home, "evidence"), "soul")).saveAsync(
+      "soul_tenet",
+      `soul://${agent}`,
+      soulEvidenceBody(action, agent, tenet, remaining),
     );
   } catch { /* 证据落盘失败不破坏 Tenet 改动本身 */ }
 }
@@ -878,7 +892,7 @@ export async function handleSoul(argv: string[], home: string, input?: SoulCliIn
       const tenet = addTenet(home, agent, { kind, text, deny, sourceSession: session ?? null });
       const remaining = loadSoul(home, agent).tenets.length;
       appendSoulAudit(home, { kind: "added", agent, tenet_id: tenet.id, tenet_kind: kind, remaining });
-      saveSoulEvidence(home, "add", agent, tenet, remaining);
+      await saveSoulEvidenceAsync(home, "add", agent, tenet, remaining);
       emitSoulEvent(input, "soul_tenet_added", { agent, tenet_id: tenet.id, kind });
       process.stdout.write(`已加 Tenet [${tenet.id}]（${kind === "invariant" ? "不变量" : "偏好"}），Soul ${agent} 现在共 ${remaining} 条。\n`);
       return 0;
@@ -899,7 +913,7 @@ export async function handleSoul(argv: string[], home: string, input?: SoulCliIn
       }
       const { remaining } = removeTenet(home, agent, id);
       appendSoulAudit(home, { kind: "removed", agent, tenet_id: id, tenet_kind: tenet.kind, remaining });
-      saveSoulEvidence(home, "remove", agent, tenet, remaining);
+      await saveSoulEvidenceAsync(home, "remove", agent, tenet, remaining);
       emitSoulEvent(input, "soul_tenet_removed", { agent, tenet_id: id, remaining });
       process.stdout.write(`已删除 Tenet [${id}]，Soul ${agent} 现在剩 ${remaining} 条。\n`);
       return 0;
@@ -912,7 +926,7 @@ export async function handleSoul(argv: string[], home: string, input?: SoulCliIn
       const tenet = setTenetEnabled(home, agent, id, cmd === "enable");
       const remaining = loadSoul(home, agent).tenets.length;
       appendSoulAudit(home, { kind: cmd === "enable" ? "enabled" : "disabled", agent, tenet_id: id, tenet_kind: tenet.kind, remaining });
-      saveSoulEvidence(home, cmd, agent, tenet, remaining);
+      await saveSoulEvidenceAsync(home, cmd, agent, tenet, remaining);
       emitSoulEvent(input, "soul_tenet_changed", { agent, tenet_id: id, change: cmd === "enable" ? "enabled" : "disabled" });
       process.stdout.write(`Tenet [${id}] 已${cmd === "enable" ? "开启" : "关闭"}。\n`);
       return 0;
@@ -940,7 +954,7 @@ export async function handleSoul(argv: string[], home: string, input?: SoulCliIn
       const updated = updateTenet(home, agent, id, { text, deny: deny.length ? deny : undefined });
       const remaining = loadSoul(home, agent).tenets.length;
       appendSoulAudit(home, { kind: "edited", agent, tenet_id: id, tenet_kind: updated.kind, remaining });
-      saveSoulEvidence(home, "edit", agent, updated, remaining);
+      await saveSoulEvidenceAsync(home, "edit", agent, updated, remaining);
       emitSoulEvent(input, "soul_tenet_changed", { agent, tenet_id: id, change: "edited" });
       process.stdout.write(`Tenet [${id}] 已改。\n`);
       return 0;

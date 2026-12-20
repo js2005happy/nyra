@@ -18,7 +18,8 @@
 // - 失败重试：failed 的任务可重回 queued（重试次数 +1，封顶 3 次），
 //   超了就留在 failed，不无限重试。
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
@@ -71,8 +72,8 @@ export function workQueuePath(home: string): string {
   return join(resolveNyraHome(home), WORK_QUEUE_FILE);
 }
 
-function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+function backupCorrupt(path: string, fp: string): void {
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 export function loadWorkQueue(home: string): WorkQueueStore {
@@ -80,15 +81,16 @@ export function loadWorkQueue(home: string): WorkQueueStore {
   if (!existsSync(path)) return { version: 1, tasks: [] };
   if (lstatSync(path).isSymbolicLink()) throw new WorkQueueError("任务队列账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new WorkQueueError("任务队列账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as WorkQueueStore).version !== 1 ||
     !Array.isArray((raw as WorkQueueStore).tasks)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new WorkQueueError("任务队列账本格式无效，已备份");
   }
   const store = raw as WorkQueueStore;

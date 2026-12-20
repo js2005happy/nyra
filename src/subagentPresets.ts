@@ -1,28 +1,6 @@
-// src/subagentPresets.ts — G-P2-3 子 agent 具名预设 + 工具限制（借 Qwen Code
-// builtin-agents.ts 的想法，Node 实现，不抄代码）。
-//
-// Qwen Code 的做法是内置具名子 agent 预设（general-purpose 与 review-agent，
-// review 的工具被限在读文件/搜索/列文件/Shell/写文件/编辑几项），解析优先级
-// session > project > user > extension > builtin。Nyra 原来只有委派时的
-// tools 白名单与模型指定，没有具名、可分层覆盖的预设。本批补这一层：
-//   - 内置两档：general-purpose（默认，沿用父级工具集，不额外限制）与
-//     review（只读：只读工具 + 只读 shell，禁一切写操作）；
-//   - 预设定名解析优先级 session（本次委派参数）> project
-//     （<workdir>/.nyra/subagent-presets.json）> user
-//     （~/.nyra/subagent-presets.json，0600）> builtin；
-//   - 预设定名解析同样分层：本次委派显式给的 preset 优先，其次项目
-//     文件的 defaultPreset，再次用户文件的 defaultPreset，最后
-//     general-purpose；defaultPreset 指到不存在的预设时委派直接拒绝
-//     （fail-closed：用户明明要了限制，静默跑 unrestricted 等于
-//     违反意图）；
-//   - review 预设的 shell 只接受只读命令（见 isReadOnlyShellCommand，
-//     启发式判定 + 审批门兜底）；想放开写命令须在预设定义里显式把
-//     shellReadOnly 设 false，不能靠单次调用绕过。
-//
-// 叶模块：只引 node 内置。工具名校验用的已知工具表由调用方传入（避免
-// 引 tools.ts 造成循环导入）；review 的工具表是 tools.ts READONLY_TOOLS
-// 的字面镜像，测试里断言它始终是 READONLY_TOOLS ∪ {shell} 的子集，
-// 漂移了测试会红。
+// src/subagentPresets.ts — G-P2-3 子 agent 具名预设 + 工具限制（借 Qwen Codebuiltin-agents.ts 的想法，Node 实现，不抄代码）。Qwen Code 的做法是内置具名子 agent 预设（general-purpose 与 review-agent，review 的工具被限在读文件/搜索/列文件/Shell/写文件/编辑几项），解析优先级session > project > user > extension > builtin。Nyra 原来只有委派时的tools 白名单与模型指定，没有具名、可分层覆盖的预设。本批补这一层：  - 内置两档：general-purpose（默认，沿用父级工具集，不额外限制）与    review（只读：只读工具 + 只读 shell，禁一切写操作）；  - 预设定名解析优先级 sessi
+// on（本次委派参数）> project    （<workdir>/.nyra/subagent-presets.json）> user    （~/.nyra/subagent-presets.json，0600）> builtin；  - 预设定名解析同样分层：本次委派显式给的 preset 优先，其次项目    文件的 defaultPreset，再次用户文件的 defaultPreset，最后    general-purpose；defaultPreset 指到不存在的预设时委派直接拒绝    （fail-closed：用户明明要了限制，静默跑 unrestricted 等于    违反意图）；  - review 预设的 shell 只接受只读命令（见 isReadOnlyShellCommand，    启发式判定 + 审批门兜底）；想放开写命令须在预设定义里显式把    s
+// hellReadOnly 设 false，不能靠单次调用绕过。叶模块：只引 node 内置。工具名校验用的已知工具表由调用方传入（避免引 tools.ts 造成循环导入）；review 的工具表是 tools.ts READONLY_TOOLS的字面镜像，测试里断言它始终是 READONLY_TOOLS ∪ {shell} 的子集，漂移了测试会红。
 import {
   closeSync,
   existsSync,
@@ -36,6 +14,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class PresetError extends Error {}
 
@@ -171,6 +150,7 @@ export function normalizePreset(name: string, raw: Record<string, unknown>): Sub
 export function loadPresetFile(path: string, knownTools: readonly string[]): PresetFileData {
   const data = emptyFileData();
   if (!existsSync(path)) return data;
+  const fp = fileFingerprintSync(path);
   try {
     if (lstatSync(path).isSymbolicLink()) {
       data.errors.push(`预设文件 ${path} 是符号链接，已拒绝读取`);
@@ -208,7 +188,7 @@ export function loadPresetFile(path: string, knownTools: readonly string[]): Pre
     // 损坏：先备份再回空（备份失败也不破坏读取）。
     try {
       const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-      renameSync(path, backup);
+      if (!renameCorruptIfUnchangedSync(path, backup, fp)) throw new Error("文件已被换版，未备份");
       data.errors.push(`预设文件 ${path} 已损坏，已备份到 ${backup}，按空处理`);
     } catch {
       data.errors.push(`预设文件 ${path} 已损坏（${err instanceof Error ? err.message : String(err)}），按空处理`);
@@ -410,8 +390,7 @@ export function isReadOnlyShellCommand(command: string): boolean {
       const sub = words[1];
       if (!sub || sub.startsWith("-")) return false;
       if (WRITE_VERBS.has(sub) || !READONLY_GIT_SUBCOMMANDS.has(sub)) return false;
-      // git stash 只放行 list；git remote 只放行无参 / -v（add/remove/set-url 是写）；
-      // git config 只放行读：0 或 1 个非标志词（--list / 单个 key），key + 值是写。
+      // git stash 只放行 list；git remote 只放行无参 / -v（add/remove/set-url 是写）；git config 只放行读：0 或 1 个非标志词（--list / 单个 key），key + 值是写。
       if (sub === "stash" && words[2] !== "list") return false;
       if (sub === "remote" && words[2] !== undefined && words[2] !== "-v" && words[2] !== "--verbose") return false;
       if (sub === "config") {

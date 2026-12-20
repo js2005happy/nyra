@@ -12,7 +12,7 @@ import { createInterface } from "node:readline";
 import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { PROVIDERS, lookupPreset, saveConfig, type ProviderPreset, type ResolvedProvider } from "./config.ts";
+import { PROVIDERS, lookupPreset, saveConfigAsync, type ProviderPreset, type ResolvedProvider } from "./config.ts";
 import { runExampleTask } from "./exampleTask.ts";
 import { Vault } from "./vault.ts";
 
@@ -325,7 +325,7 @@ export async function runWizard(opts: {
       }
     }
     // 只保存 provider / model 到 config.json，Key 绝不落盘。
-    saveConfig(opts.home, { provider: providerName, model });
+    await saveConfigAsync(opts.home, { provider: providerName, model });
     console.log(`配置已保存到 ${join(opts.home, "config.json")}（只含 provider / model，不含 Key）。`);
     console.log("");
 

@@ -15,9 +15,10 @@
 // 本文件；值 import 会成环，类型也不需要——事件 payload 自成一体）。
 
 import {
-  closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync,
+  closeSync, existsSync, lstatSync, mkdirSync, openSync,
   readFileSync, renameSync, writeSync,
 } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 
@@ -136,12 +137,12 @@ export function voiceHooksPath(home: string): string {
   return join(home, VOICE_HOOKS_FILE);
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -150,10 +151,11 @@ export function readVoiceHookConfig(home: string): VoiceHookConfig {
   const path = voiceHooksPath(home);
   if (!existsSync(path)) return { ...DEFAULT_VOICE_HOOK_CONFIG, hooks: {} };
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     return { ...DEFAULT_VOICE_HOOK_CONFIG, hooks: {} };
   }
   if (!raw || typeof raw !== "object") return { ...DEFAULT_VOICE_HOOK_CONFIG, hooks: {} };

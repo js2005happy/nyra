@@ -194,6 +194,7 @@ function kvLine(ev: Record<string, unknown>): string | null {
 /**
  * 拼时间线（只读）：state + 统计 + 事件组装。
  * @deprecated 第 90 批登记：async 路径改用 buildTimelineAsync；同步版保留兼容。
+ * 第 100 批登记：内部 readEvents 同步残余不切，async 版已走 readEventsAsync。
  */
 export function buildTimeline(store: RunStore, runId: string): Timeline {
   const state = store.load(runId);

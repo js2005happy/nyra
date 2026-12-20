@@ -1,32 +1,7 @@
-// src/windowsSandbox.ts — P0-6：Windows Job Object 沙箱。
-//
-// 选型（Job Object vs AppContainer，取舍见 docs/sandbox.md）：
-//   Job Object 能落地——纯 PowerShell + Add-Type P/Invoke 就能建作业、设限制、
-//   把子进程接进去，不依赖原生模块；AppContainer 要建容器档案、配 capability
-//   SID、走 STARTUPINFOEX，且默认拿不到用户文件（agent 要读写工作区），
-//   不适合做默认后端。
-// Job Object 只管进程生命周期与资源（随作业死、进程数上限、可选作业总内存上限），
-// 不管文件/网络隔离——文件仍由工具级规则（工作区 containment）兜底；网络在
-// allowNet=false 时由本模块的工具级联网拦截兜底（checkJobObjectNetworkDenied，
-// 第 75 批从 shell 工具口径接进 runner 与 execDaemon 分支），文档里不夸大这一点。
-//
-// 本模块的划分与 seatbelt.ts 同款：脚本生成与探测是纯函数/只读（任何平台可单测），
-// 真正的执行只在 runWindowsSandboxed 里 spawn PowerShell。
-//
-// 已知边界（写清楚，别让人以为它能替代容器）：
-//   - 子进程先启动、再接进作业，中间有毫秒级窗口：启动瞬间 fork 出的子进程
-//     理论上可能逃出作业；作业关柄时只杀作业内的进程
-//   - 若子进程出生时已在父作业中（CI runner 的作业），接管必然失败：此时降级
-//     为直接执行并在 stderr 告警，不抛错——否则 CI 上永远跑不通（CI #92 根因）
-//   - 输出不是流式：子进程输出先落临时文件，命令结束时一次性返回
-//     （onStream 不适用；tools.ts 的 jobobject 分支不传 onStream）
-//   - 命令与工作目录走 Base64 进脚本，不存在引号转义问题；
-//     CreateProcess 命令行约 32KB 上限，超长命令会启动失败并报错
-//   - 联网拦截是命令名黑名单，不是内核级拦截：改名、换工具、编码命令都能
-//     绕过；真正的 OS 级网络隔离要等 AppContainer 后端（本批不做）
-//   - 未在真机 Windows 上跑过：本机是 Linux，靠 CI 的 Windows 任务验证；
-//     联网拦截判定是纯函数、任何平台可单测，但真机上「拦下后确实没发出
-//     请求」未在本机验过，不冒充已验
+// src/windowsSandbox.ts — P0-6：Windows Job Object 沙箱（PowerShell + kernel32）。
+// 只管进程生命周期/资源，不管文件/网络：文件靠工具级 containment，网络靠
+// checkJobObjectNetworkDenied 黑名单（可绕，非内核级）。子进程先启动再入作业
+// 有毫秒级窗口；父作业接管失败降级直跑并 stderr 告警。Windows 真机未验，靠 CI。
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
@@ -38,6 +13,7 @@ import { cancelErrorFromSignal } from "./cancel.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 import { killProcessTree, registerTrackedProcessTree } from "./procTree.ts";
+import { assertSandboxPolicy, defaultSandboxPolicy, type SandboxPolicyDeclaration } from "./sandboxPolicy.ts";
 
 export type JobObjectMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -73,6 +49,9 @@ export interface WindowsSandboxRunOptions {
    * 以 CancelError 拒绝（不是超时结果）。不传时行为与原来一致。
    */
   signal?: AbortSignal | undefined;
+  /** 第156批：自选五维声明，spawn 前 assert；不传用 mode+allowNet 派生。 */
+  policy?: SandboxPolicyDeclaration;
+  requireKernelPolicy?: boolean;
 }
 
 export interface WindowsSandboxRunResult {
@@ -360,6 +339,8 @@ export async function runWindowsSandboxed(
   command: string,
   opts: WindowsSandboxRunOptions,
 ): Promise<WindowsSandboxRunResult> {
+  // 第156批：spawn 前统一 assert（先于联网预检与 PowerShell 查找，兑现不了不启动不降级）。
+  assertSandboxPolicy(opts.policy ?? defaultSandboxPolicy(opts.mode, opts.allowNet === true), "jobobject", { requireKernel: opts.requireKernelPolicy === true });
   // 第 75 批：allowNet=false 先拦联网工具、再找 PowerShell——拒绝口径
   // 不依赖 PowerShell 是否存在，命令确定未执行（与 shell 工具在进
   // PowerShell 前预检同语义）。allowNet 未传/true 不查，见选项注释。

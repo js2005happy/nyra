@@ -14,9 +14,10 @@
 // 租约管“谁是这个团队当前的 lead、它的指令是第几纪元的”。两本账
 // 分开，不共用 TTL（写者门 1 小时，lead 租约 10 分钟——lead 失联
 // 要能快速换人，文件写一半换人则不行）。
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
-  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  lstat as lstatAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, rename as renameAsync,
   rm as rmAsync } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -59,8 +60,8 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+function backupCorrupt(path: string, fp: string): void {
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 export function loadTeamLeases(home: string): TeamLeaseStore {
@@ -68,15 +69,16 @@ export function loadTeamLeases(home: string): TeamLeaseStore {
   if (!existsSync(path)) return { version: 1, leases: [] };
   if (lstatSync(path).isSymbolicLink()) throw new TeamLeaseError("团队租约账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new TeamLeaseError("团队租约账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as TeamLeaseStore).version !== 1 ||
     !Array.isArray((raw as TeamLeaseStore).leases)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new TeamLeaseError("团队租约账本格式无效，已备份");
   }
   return raw as TeamLeaseStore;
@@ -107,8 +109,9 @@ export async function loadTeamLeasesAsync(home: string): Promise<TeamLeaseStore>
     throw err;
   }
   if (st.isSymbolicLink()) throw new TeamLeaseError("团队租约账本不能是符号链接");
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
   const backup = async (): Promise<void> => {
-    try { await copyFileAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+    try { await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
   };
   let raw: unknown;
   try {

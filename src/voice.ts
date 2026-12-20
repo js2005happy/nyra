@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
-import { loadConfig, saveConfig, resolveProvider } from "./config.ts";
+import { loadConfig, saveConfigAsync, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
 import type { ProviderLike } from "./providers.ts";
 // 第 76 批：只为 formatBytes 不再静态拉 bot/attachments 整模块，改拉零依赖叶子。
@@ -786,7 +786,7 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
     return 0;
   }
   if (cmd === "enable-tts" || cmd === "disable-tts") {
-    saveConfig(home, { voice: { ...((config["voice"] as Record<string, unknown>) ?? {}), tts_enabled: cmd === "enable-tts" } });
+    await saveConfigAsync(home, { voice: { ...((config["voice"] as Record<string, unknown>) ?? {}), tts_enabled: cmd === "enable-tts" } });
     process.stdout.write(`自动回读已${cmd === "enable-tts" ? "开启" : "关闭"}${cmd === "enable-tts" ? "（每次任务跑完把结果前 500 字读出来）" : ""}\n`);
     return 0;
   }
@@ -855,7 +855,7 @@ export async function handleVoice(argv: string[], home: string, input?: VoiceCli
         process.stderr.write(`实时语音服务 ${name} 没注册（已注册：${listRealtimeVoiceProviders().map((p) => p.name).join("、") || "无"}）。\n`);
         return 1;
       }
-      saveConfig(home, { voice: { ...((config["voice"] as Record<string, unknown>) ?? {}), realtime_provider: name } });
+      await saveConfigAsync(home, { voice: { ...((config["voice"] as Record<string, unknown>) ?? {}), realtime_provider: name } });
       process.stdout.write(`实时语音服务已切到 ${name}（通话转写走它；换服务不用重接通话逻辑）。\n`);
       return 0;
     }

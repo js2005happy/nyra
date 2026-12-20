@@ -1,28 +1,16 @@
-// src/taskOrigin.ts — 任务来源账本（G-P1-10 的落点之一）。
-//
-// 对外 MCP 服务 dispatch_task 派来的任务先进队列、后由 worker 跑；
-// 来源（peer/local）要熬过队列，不能只留在内存里。本账本按 run_id
-// 记来源：~/.nyra/task-origins.json（原子写 0600，只记 run_id 与
-// 来源两个字段，不记任务原文）。runOne 起 Agent 前读它，把 origin
-// 交给 Agent，Agent 再交给 ToolContext——对方来源的任务在工具层
-// 走提议门（写操作不直接执行，见 peerProposals.ts）。
-//
-// 为什么不用 RunState 加字段：RunState 的字段要在 validate allowed
-// 集、create() 状态字面量、update() mutable 集三处同步加，改动面大；
-// 来源只是执行时的路由标记，单列一本小账本更稳。
-// 第 52 批 C 区 fail-closed：账本文件不存在 / 没记过这个 run_id 时
-// 返回 null（老任务与本机任务的正常口径，调用方按 local）；账本
-// 损坏、格式无效、是符号链接或记的值不认时按 peer 处理——来源读
-// 不出来时宁可把任务降级成对端（写操作进提议门），也不能把一条
-// 本该是 peer 的任务洗白成 local 直接执行。派发那一侧在 addTask
-// 时一定会写，写失败直接让派发报错，不静默丢来源。
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+//src/taskOrigin.ts — 任务来源账本（G-P1-10）：~/.nyra/task-origins.json 原子写
+// 0600，只记 run_id→peer/local；peer 任务工具层走提议门。fail-closed：账本
+// 不存在/没记过回 null（按 local），损坏/格式无效/软链/值不认按 peer；写失败抛错。
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
-  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  lstat as lstatAsync, mkdir as mkdirAsync,
+  open as openAsync, readFile as readFileAsync, readdir as readdirAsync,
+  rename as renameAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts"; import { canonicalizePath } from "./pathGuard.ts";
 import type { TaskOrigin } from "./contentLabels.ts";
 
 export const TASK_ORIGINS_FILE = "task-origins.json";
@@ -44,8 +32,8 @@ export function taskOriginsPath(home: string | null | undefined): string {
   return join(resolveNyraHome(home ?? undefined), TASK_ORIGINS_FILE);
 }
 
-function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+function backupCorrupt(path: string, fp: string): void {
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 function loadTaskOrigins(home: string | null | undefined): TaskOriginStore {
@@ -53,14 +41,15 @@ function loadTaskOrigins(home: string | null | undefined): TaskOriginStore {
   if (!existsSync(path)) return { version: 1, origins: {} };
   if (lstatSync(path).isSymbolicLink()) throw new TaskOriginError("任务来源账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new TaskOriginError("任务来源账本损坏，已备份，请检查后恢复");
   }
   if (!isTaskOriginStore(raw)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new TaskOriginError("任务来源账本格式无效，已备份");
   }
   return raw;
@@ -99,13 +88,12 @@ function applyMarkTaskOrigin(store: TaskOriginStore, runId: string, origin: Task
  * @deprecated 第 91 批登记：async 路径改用 markTaskOriginAsync；同步版保留兼容。
  */
 export function markTaskOrigin(home: string | null | undefined, runId: string, origin: TaskOrigin): void {
-  const store = loadTaskOrigins(home);
-  applyMarkTaskOrigin(store, runId, origin);
-  saveTaskOrigins(home, store);
+  // 112：读-改-写进跨进程锁（此前无锁丢更新），基目录 canonical，超时抛错。
+  withFileLock(canonicalizePath(resolveNyraHome(home ?? undefined)), "task-origins", () => { const st = loadTaskOrigins(home); applyMarkTaskOrigin(st, runId, origin); saveTaskOrigins(home, st); }, { label: "任务来源账本" });
 }
 
-async function backupCorruptAsync(path: string): Promise<void> {
-  try { await copyFileAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
+  try { await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 async function loadTaskOriginsAsync(home: string | null | undefined): Promise<TaskOriginStore> {
@@ -117,14 +105,15 @@ async function loadTaskOriginsAsync(home: string | null | undefined): Promise<Ta
     return { version: 1, origins: {} };
   }
   let raw: unknown;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch {
-    await backupCorruptAsync(path);
+    await backupCorruptAsync(path, fp);
     throw new TaskOriginError("任务来源账本损坏，已备份，请检查后恢复");
   }
   if (!isTaskOriginStore(raw)) {
-    await backupCorruptAsync(path);
+    await backupCorruptAsync(path, fp);
     throw new TaskOriginError("任务来源账本格式无效，已备份");
   }
   return raw;
@@ -150,9 +139,7 @@ async function saveTaskOriginsAsync(home: string | null | undefined, store: Task
 
 /** markTaskOrigin 的 async 等价（第 91 批）：文案/损坏备份/软链拒绝逐字一致。 */
 export async function markTaskOriginAsync(home: string | null | undefined, runId: string, origin: TaskOrigin): Promise<void> {
-  const store = await loadTaskOriginsAsync(home);
-  applyMarkTaskOrigin(store, runId, origin);
-  await saveTaskOriginsAsync(home, store);
+  await withFileLockAsync(canonicalizePath(resolveNyraHome(home ?? undefined)), "task-origins", async () => { const st = await loadTaskOriginsAsync(home); applyMarkTaskOrigin(st, runId, origin); await saveTaskOriginsAsync(home, st); }, { label: "任务来源账本" });
 }
 
 /**
@@ -170,23 +157,7 @@ export function readTaskOrigin(home: string | null | undefined, runId: string): 
   }
 }
 
-// ---------------------------------------------------------------------------
-// 第 66 批：会话来源解析（记忆抽取围栏用）。
-//
-// 第 52 批的 origin 围栏只接了 agent 对话结束那一条抽取路径；dream 夜间
-// 扫盘与 `nyra memory extract` 手动提炼读的是落盘会话，手里没有 origin，
-// 此前只靠摘要/重读前缀过滤——对端任务（邮件/事件/MCP 派发、a2a 服务端、
-// Bot 访客）的会话文件同样躺在 sessions/ 里，其中的“记住……”会被当成
-// 机主表态抽进候选队列。这里把会话来源补齐，三路证据任一命中 peer 即
-// 整会话按 peer（与 52 批“peer 会话整体不抽取”同口径）：
-//   1. 会话 id 以 a2a- 开头（a2a 服务端会话的命名约定）；
-//   2. 任一用户回合带 origin:"peer" 标注；
-//   3. tasks/runs 运行记录的 session_id 对上本会话，且该 run 在任务
-//      来源账本里记的是 peer（账本损坏时与 readTaskOrigin 同口径，
-//      对得上的 run 一律按 peer，不洗白）。
-// 三路都无证据时按 local（老会话与本机主对话的正常口径，与
-// readTaskOrigin 没记过返回 null、调用方按 local 一致）。
-// ---------------------------------------------------------------------------
+//---------------------------------------------------------------------------第 66 批：会话来源解析（记忆抽取围栏用）。第 52 批的 origin 围栏只接了 agent 对话结束那一条抽取路径；dream 夜间扫盘与 `nyra memory extract` 手动提炼读的是落盘会话，手里没有 origin，此前只靠摘要/重读前缀过滤——对端任务（邮件/事件/MCP 派发、a2a 服务端、Bot 访客）的会话文件同样躺在 sessions/ 里，其中的“记住……”会被当成机主表态抽进候选队列。这里把会话来源补齐，三路证据任一命中 peer 即整会话按 peer（与 52 批“peer 会话整体不抽取”同口径）：  1. 会话 id 以 a2a- 开头（a2a 服务端会话的命名约定）；  2. 任一用户回合带 origin:"peer" 标注；  3. tasks/runs 运行记录的 session_id 对上本会话，且该 run 在任务     来源账本里记的是 peer（账本损坏时与 readTaskOrigin 同口径，     对得上的 run 一律按 peer，不洗白）。三路都无证据时按 local（老会话与本机主对话的正常口径，与readTaskOrigin 没记过返回 null、调用方按 local 一致）。---------------------------------------------------------------------------
 
 /** 扫运行记录建会话来源表时每个目录最多看多少个 run（新在前）。 */
 export const SESSION_ORIGIN_SCAN_MAX = 5000;
@@ -209,6 +180,7 @@ export function sessionOriginFromMessages(
  * 一次扫 tasks/runs 两个运行目录，建 session_id → origin 表（dream
  * 扫多个会话时建一次复用）。同一会话对上多个 run 时 peer 优先，
  * 不被后读到的 local 覆盖。读不出的运行记录跳过，不抛错。
+ * @deprecated 第 95 批登记：async 路径改用 buildSessionOriginMapAsync；同步版保留兼容。
  */
 export function buildSessionOriginMap(home: string | null | undefined): Map<string, TaskOrigin> {
   const out = new Map<string, TaskOrigin>();
@@ -225,7 +197,7 @@ export function buildSessionOriginMap(home: string | null | undefined): Map<stri
     let names: string[];
     try {
       if (!existsSync(root) || lstatSync(root).isSymbolicLink()) continue;
-      // run id 带时间戳前缀，字典序即新旧序；只看最新的一批，防无界扫盘。
+      //run id 带时间戳前缀，字典序即新旧序；只看最新的一批，防无界扫盘。
       names = readdirSync(root).sort().reverse().slice(0, SESSION_ORIGIN_SCAN_MAX);
     } catch {
       continue;
@@ -262,4 +234,47 @@ export function resolveSessionOrigin(
   if (sessionOriginFromMessages(sessionId, messages) === "peer") return "peer";
   const map = originMap ?? buildSessionOriginMap(home);
   return map.get(sessionId) === "peer" ? "peer" : "local";
+}
+
+/**
+ * buildSessionOriginMap 的 async 等价（第 95 批）：扫描上限、peer
+ * 优先、账本损坏 fail-closed、单记录读不出跳过，口径与同步版逐字
+ * 一致，IO 走 fs/promises。
+ */
+export async function buildSessionOriginMapAsync(home: string | null | undefined): Promise<Map<string, TaskOrigin>> {
+  const out = new Map<string, TaskOrigin>();
+  let store: TaskOriginStore | null = null;
+  let ledgerCorrupt = false;
+  try {
+    store = await loadTaskOriginsAsync(home);
+  } catch {
+    ledgerCorrupt = true;
+  }
+  const base = resolveNyraHome(home ?? undefined);
+  for (const dir of ["tasks", "runs"]) {
+    const root = join(base, dir);
+    let names: string[];
+    try {
+      if ((await lstatAsync(root)).isSymbolicLink()) continue;
+      names = (await readdirAsync(root)).sort().reverse().slice(0, SESSION_ORIGIN_SCAN_MAX);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      try {
+        const statePath = join(root, name, "state.json");
+        if ((await lstatAsync(statePath)).isSymbolicLink()) continue;
+        const state = JSON.parse(await readFileAsync(statePath, "utf-8")) as Record<string, unknown>;
+        const sessionId = typeof state["session_id"] === "string" ? state["session_id"] : null;
+        const runId = typeof state["run_id"] === "string" ? state["run_id"] : name;
+        if (!sessionId) continue;
+        const recorded = store?.origins[runId];
+        const origin: TaskOrigin = ledgerCorrupt || (recorded !== undefined && recorded !== "local")
+          ? "peer"
+          : "local";
+        if (origin === "peer" || !out.has(sessionId)) out.set(sessionId, origin);
+      } catch { /* 单个运行记录读不出就跳过，不拦整表 */ }
+    }
+  }
+  return out;
 }

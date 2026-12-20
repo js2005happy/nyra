@@ -15,7 +15,7 @@ import {
   executeMarketplaceInstallAsync,
   prepareMarketplaceInstallFromResolved,
   scanMarketplaceText,
-  uninstallMarketplaceEntry,
+  uninstallMarketplaceEntryAsync,
   validateBotModel,
   type BotMode,
   type BotRoutine,
@@ -25,8 +25,9 @@ import {
   type MarketSource,
 } from "./marketplace.ts";
 import { PLUGIN_NAME_RE } from "./plugins.ts";
+import { validatePluginPermissions } from "./pluginPin.ts";
 import { isValidSkillName } from "./skills.ts";
-import { assertNotSymlink } from "./pathGuard.ts";
+import { assertNotSymlinkAsync } from "./pathGuard.ts";
 import { fetchPublic } from "./net.ts";
 import { GroupStore } from "./groups.ts";
 import type { RunStore } from "./runs.ts";
@@ -363,7 +364,11 @@ function parsePackBot(raw: unknown, idx: number): TeamPackBot {
   if (skills.some((sk) => !isValidSkillName(sk))) bad(`${where} 的 skills 含无效技能名（只允许字母、数字、- 和 _）`);
   const tools = strList(o, "tools", where, false);
   if (tools && tools.some((t) => !/^[a-z][a-z0-9_]*$/.test(t))) bad(`${where} 的 tools 须是 Nyra 工具名（小写字母开头，只含小写字母、数字、下划线）`);
-  const permissions = strList(o, "permissions", where, false);
+  const rawPermissions = strList(o, "permissions", where, false);
+  // 第 154 批：队伍包声明权限与插件/市场同词表，解析期拒绝无效声明。
+  const permVerdict = validatePluginPermissions(rawPermissions);
+  if (!permVerdict.ok) bad(`${where} 的 permissions 无效：${permVerdict.problems.join("；")}`);
+  const permissions = rawPermissions === undefined ? undefined : permVerdict.normalized;
   const modeRaw = o["mode"];
   let mode: BotMode | undefined;
   if (modeRaw !== undefined && modeRaw !== null) {
@@ -603,7 +608,8 @@ export async function installTeamPack(
         if (!existsSync(src)) {
           throw new TeamPackError(`机器人 ${bot.name} 引用的技能 ${skill} 还没装在本地（~/.nyra/skills/${skill}.md 不存在）`);
         }
-        assertNotSymlink(src, src);
+        // 第 103 批：installTeamPack 已是 async，软链守卫走 Async 双生。
+        await assertNotSymlinkAsync(src, src);
         copyFileSync(src, join(dir, "skills", `${skill}.md`));
       }
       const entry: MarketEntryMeta = {
@@ -633,7 +639,7 @@ export async function installTeamPack(
     // 回滚：已装的 Bot 卸掉（卸不掉只记提醒，不把半队留给用户）。
     for (const done of installed) {
       try {
-        uninstallMarketplaceEntry(home, done.name, { store: opts.store, runId: opts.runId });
+        await uninstallMarketplaceEntryAsync(home, done.name, { store: opts.store, runId: opts.runId });
       } catch (rollbackErr: unknown) {
         warnings.push(`回滚卸不掉 ${done.name}（须手动 nyra market uninstall ${done.name}）：${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`);
       }

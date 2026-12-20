@@ -33,7 +33,12 @@
 //   - CLI 是单次进程：协商由 `video call connect` 前台跑（连通后守住
 //     会话、转发 spool 里的帧、收到对方帧写入 inbox），`start` 只建记录
 //     不协商；Windows/macOS 真机未验证。
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync, copyFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
+import {
+  access as accessAsync, lstat as lstatAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync,
+} from "node:fs/promises";
 import { createSocket, type Socket } from "node:dgram";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -46,7 +51,7 @@ import { loadConfig, resolveProvider } from "./config.ts";
 import { Provider } from "./providers.ts";
 import { Vault } from "./vault.ts";
 import { detectSensitiveIntent, type VoiceCallTransport } from "./voiceCall.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import {
   buildVisionUserMessage, loadImageFile, modelSupportsVision,
@@ -1757,12 +1762,12 @@ function newFrameId(): string {
   return `frame-${randomBytes(4).toString("hex")}`;
 }
 
-function backupCorruptVideo(path: string): void {
+function backupCorruptVideo(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -1771,15 +1776,51 @@ export function loadVideoCallStore(home: string): VideoCallStore {
   if (!existsSync(path)) return { version: 1, calls: [] };
   if (lstatSync(path).isSymbolicLink()) throw new VideoCallError("视频通话账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorruptVideo(path);
+    backupCorruptVideo(path, fp);
     throw new VideoCallError("视频通话账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as VideoCallStore).version !== 1 ||
     !Array.isArray((raw as VideoCallStore).calls)) {
-    backupCorruptVideo(path);
+    backupCorruptVideo(path, fp);
+    throw new VideoCallError("视频通话账本格式无效，已备份");
+  }
+  return raw as VideoCallStore;
+}
+
+/** backupCorruptVideo 的 async 等价（第 100 批）：备份命名口径同同步版。 */
+async function backupCorruptVideoAsync(path: string, fp: string): Promise<void> {
+  try {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
+  } catch { /* ignore */ }
+}
+
+/**
+ * loadVideoCallStore 的 async 等价（第 100 批）：不存在回空账本
+ * （access 跟随软链，断链同 existsSync 口径回空）、软链拒绝、
+ * 损坏先备份再抛，文案逐字一致。
+ */
+export async function loadVideoCallStoreAsync(home: string): Promise<VideoCallStore> {
+  const path = videoCallsPath(home);
+  try { await accessAsync(path); } catch { return { version: 1, calls: [] }; }
+  if ((await lstatAsync(path)).isSymbolicLink()) throw new VideoCallError("视频通话账本不能是符号链接");
+  let raw: unknown;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
+  try {
+    raw = JSON.parse(await readFileAsync(path, "utf-8"));
+  } catch {
+    await backupCorruptVideoAsync(path, fp);
+    throw new VideoCallError("视频通话账本损坏，已备份，请检查后恢复");
+  }
+  if (!raw || typeof raw !== "object" || (raw as VideoCallStore).version !== 1 ||
+    !Array.isArray((raw as VideoCallStore).calls)) {
+    await backupCorruptVideoAsync(path, fp);
     throw new VideoCallError("视频通话账本格式无效，已备份");
   }
   return raw as VideoCallStore;
@@ -1810,7 +1851,7 @@ export function appendVideoCallAudit(home: string, entry: Record<string, unknown
     } finally {
       closeSync(fd);
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch (err) {
     warnAuditWriteFailure("video-call-audit.jsonl", err);
@@ -2454,6 +2495,73 @@ export function sweepVideoRetention(
     terminalDirs.sort((a, b) => b.atMs - a.atMs || (a.id < b.id ? 1 : -1));
     for (const old of terminalDirs.slice(keep)) {
       try { rmSync(join(root, old.id), { recursive: true, force: true }); callsRemoved += 1; } catch { /* 单删失败不拦 */ }
+    }
+  }
+  return { spoolRemoved, callsRemoved };
+}
+
+/**
+ * sweepVideoRetention 的 async 等价（第 100 批）：spool 孤儿/
+ * 整目录 opt-in/账本读失败按未知/单删失败不拦口径逐字一致，
+ * 逐个 await（删除顺序同同步版）；session.lock 存在性用
+ * access 跟随软链，同 existsSync 口径。
+ */
+export async function sweepVideoRetentionAsync(
+  home: string, opts?: { nowMs?: number },
+): Promise<{ spoolRemoved: number; callsRemoved: number }> {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const root = join(home, "video");
+  let callIds: string[];
+  try { callIds = await readdirAsync(root); } catch { return { spoolRemoved: 0, callsRemoved: 0 }; }
+  let statusById: Map<string, VideoCall> | null = null;
+  try {
+    statusById = new Map((await loadVideoCallStoreAsync(home)).calls.map((c) => [c.id, c]));
+  } catch { statusById = null; }
+  const isTerminal = (id: string): boolean => {
+    const s = statusById?.get(id)?.status;
+    return s === "ended" || s === "declined";
+  };
+  let spoolRemoved = 0;
+  const terminalDirs: { id: string; atMs: number }[] = [];
+  for (const id of callIds) {
+    const dir = join(root, id);
+    try {
+      const st = await lstatAsync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    } catch { continue; }
+    let hasLock = true;
+    try { await accessAsync(join(dir, "session.lock")); } catch { hasLock = false; }
+    const terminal = isTerminal(id);
+    // ① spool 孤儿
+    if (terminal || !hasLock) {
+      const spoolDir = join(dir, "spool");
+      let names: string[] = [];
+      try { names = (await readdirAsync(spoolDir)).filter((f) => f.endsWith(".png")); } catch { names = []; }
+      for (const name of names) {
+        const path = join(spoolDir, name);
+        try {
+          const st = await lstatAsync(path);
+          if (st.isSymbolicLink() || !st.isFile()) continue;
+          if (!terminal && nowMs - st.mtimeMs <= 24 * 60 * 60 * 1000) continue;
+          await rmAsync(path, { force: true });
+          spoolRemoved += 1;
+        } catch { /* 单删失败不拦 */ }
+      }
+    }
+    if (terminal && !hasLock) {
+      const call = statusById!.get(id)!;
+      const atMs = Date.parse(call.endedAt ?? call.startedAt);
+      terminalDirs.push({ id, atMs: Number.isFinite(atMs) ? atMs : 0 });
+    }
+  }
+  // ② 整目录保留（opt-in）
+  let callsRemoved = 0;
+  const rawKeep = process.env["NYRA_LIMIT_VIDEO_CALLS_KEEP"];
+  if (rawKeep !== undefined && /^-?\d+$/.test(rawKeep.trim())) {
+    const keep = Math.min(100_000, Math.max(0, Number(rawKeep.trim())));
+    terminalDirs.sort((a, b) => b.atMs - a.atMs || (a.id < b.id ? 1 : -1));
+    for (const old of terminalDirs.slice(keep)) {
+      try { await rmAsync(join(root, old.id), { recursive: true, force: true }); callsRemoved += 1; } catch { /* 单删失败不拦 */ }
     }
   }
   return { spoolRemoved, callsRemoved };
