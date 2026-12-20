@@ -1,12 +1,13 @@
 // src/scheduler.ts — 定时任务，与 Python 版 nyra/scheduler.py 同语义。
 // schedule.json 原子写；损坏文件先备份成 .corrupt-<时间戳> 再跳过。
-import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
-import { enqueueAutomationResults } from "./reviewQueue.ts";
+import { enqueueAutomationResultsAsync } from "./reviewQueue.ts";
 import { recordStandaloneEvent } from "./runs.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { isPidAlive, withFileLock } from "./fileLock.ts";
 import { assertNotSymlink } from "./pathGuard.ts";
 import { limitFromEnv, appendLedgerLine, readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
@@ -126,12 +127,12 @@ export function validateTask(task: Record<string, unknown>, opts?: { clampMaxTur
 
 const MAX_TASK_CHARS = 8000;
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -139,14 +140,15 @@ export function loadSchedule(path?: string): ScheduleData {
   const p = path ?? schedulePath();
   if (!existsSync(p)) return { tasks: [] };
   let raw: unknown;
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new ScheduleError("定时任务文件损坏，已备份，请检查后重新添加");
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["tasks"])) {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new ScheduleError("定时任务文件格式无效，已备份");
   }
   const tasks: ScheduleTask[] = [];
@@ -519,7 +521,7 @@ export function recordScheduleReturns(home: string, results: TaskRunResult[]): S
         closeSync(fd);
       }
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     recordStandaloneEvent(home, "schedule_returned", {
       task: receipt.task,
       conversation_id: receipt.conversation_id,
@@ -614,7 +616,7 @@ export async function runDaemon(
       // 守护进程（只记 stderr），队列本身 fail-closed：不批就不放行。
       try {
         const home = dirname(opts?.path ?? schedulePath());
-        const { enqueued } = enqueueAutomationResults(home, results);
+        const { enqueued } = await enqueueAutomationResultsAsync(home, results);
         for (const item of enqueued) {
           process.stdout.write(`[定时任务] ${item.title} 已进审阅队列（${item.id}，nyra review list 查看）\n`);
         }

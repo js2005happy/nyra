@@ -1,6 +1,5 @@
 // src/providers.ts — 模型 provider，与 Python 版 nyra/providers.py 同语义。
 // 14 个 OpenAI 兼容 HTTP provider + Codex CLI provider + 兜底链 + 多 Key 轮换。
-// 安全线：401/403 兜底不切换（换模型修不好认证）；多 Key 轮换时 401/403 也轮换，
 // 且报错绝不带 Key 值（两层 redact）；Codex 直接构造拒绝、定时任务禁用。
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -19,6 +18,8 @@ import { limitFromEnv } from "./resourceLimits.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { safeUrlForLog, scrubSecretText } from "./secretScrub.ts";
 import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
+import type { ChatStreamDeltaHandler } from "./providerStream.ts";
+export type { ChatStreamDelta, ChatStreamDeltaHandler } from "./providerStream.ts";
 
 export const RECOVERABLE_KINDS = ["quota", "rate_limit", "server", "timeout", "network"] as const;
 export type ProviderErrorKind =
@@ -269,6 +270,10 @@ export interface ProviderLike {
   /** opts.signal：取消信号。abort 时在途请求断开并抛 CancelError（不是
    * 超时、不是网络错）——调用方靠它认出“这是取消”。不传时行为与原来一致。 */
   chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout?: number, opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>>;
+  /** 第126批：token 流式（可选面）。onDelta 收正文/推理增量，返回与
+   * chat 同形状的完整响应。没实现的 provider 调用方回退 chat（不假
+   * 装流式）。已发出增量后失败不得重放（兜底链据此收敛）。 */
+  chatStream?(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout?: number, opts?: { signal?: AbortSignal | undefined; onDelta?: ChatStreamDeltaHandler | undefined }): Promise<Record<string, unknown>>;
   listModels(timeout?: number): Promise<string[]>;
   redact(text: string): string;
 }
@@ -374,7 +379,6 @@ export class Provider implements ProviderLike {
     const timer = setTimeout(() => controller.abort(), timeout * 1000);
     // 可靠性打磨第 1 项第一批：外部取消信号与内部超时信号合并——任一
     // abort，请求就断。外部 abort 抛 CancelError（不是超时），调用方
-    // 靠它认出“这是取消，不是超时/网络错”。
     const combined = signal ? combineSignals([signal, controller.signal]) : controller.signal;
     let response: Response;
     try {
@@ -427,7 +431,7 @@ export class Provider implements ProviderLike {
     return result as Record<string, unknown>;
   }
 
-  async chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>> {
+  private buildChatPayload(messages: ChatMessage[], tools?: Record<string, unknown>[] | null): Record<string, unknown> {
     const payload: Record<string, unknown> = {
       model: this.model,
       messages: normalizeMessages(messages as Record<string, unknown>[]),
@@ -438,7 +442,104 @@ export class Provider implements ProviderLike {
     // 推理档位 / 冗长度（config.reasoning_effort / verbosity）。未配置时这里是空对象，
     // payload 与改动前逐字节一致——零配置零影响。
     Object.assign(payload, this.extraBody ?? {});
-    return this.postJson(`${this.baseUrl}/chat/completions`, payload, timeout, "API 请求", opts?.signal);
+    return payload;
+  }
+
+  async chat(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined }): Promise<Record<string, unknown>> {
+    return this.postJson(`${this.baseUrl}/chat/completions`, this.buildChatPayload(messages, tools), timeout, "API 请求", opts?.signal);
+  }
+
+  /** 第126批：OpenAI 兼容流式。SSE 增量经 onDelta 透传，拼回完整
+   * 响应（tool_calls 分片拼装、reasoning_content 保留、usage 捕获）。
+   * provider 忽略 stream 回 JSON 时按非流式解析、正文整段发一次增量
+   * （兼容回退，不谎称逐 token）。总量封顶同非流式，取消/超时/重定向/
+   * 错误分类与 postJson 同口径。 */
+  async chatStream(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined; onDelta?: ChatStreamDeltaHandler | undefined }): Promise<Record<string, unknown>> {
+    const err = plaintextHttpError(this.name, this.baseUrl);
+    if (err !== null) throw new ProviderError(err, { kind: "config" });
+    const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "text/event-stream" };
+    this.applyAuth(headers);
+    const payload = this.buildChatPayload(messages, tools);
+    payload["stream"] = true;
+    payload["stream_options"] = { include_usage: true };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout * 1000);
+    const combined = opts?.signal ? combineSignals([opts.signal, controller.signal]) : controller.signal;
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}/chat/completions`, {
+        method: "POST", headers, body: JSON.stringify(payload),
+        redirect: "manual", signal: combined,
+      });
+    } catch (e: unknown) {
+      clearTimeout(timer);
+      const msg = e instanceof Error ? e.message : String(e);
+      if (opts?.signal?.aborted) throw cancelErrorFromSignal(opts.signal, "stop");
+      if ((e as Error)?.name === "AbortError" || /aborted|timeout/i.test(msg)) {
+        throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
+      }
+      throw new ProviderError(this.redact(`网络错误，无法连接到 ${safeUrlForLog(this.baseUrl)}：${msg}`, headers["Authorization"]), { kind: "network" });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      clearTimeout(timer);
+      throw new ProviderError("API 请求被重定向，已拒绝", { kind: "redirect" });
+    }
+    if (!response.ok || !response.body) {
+      let rawBody = "";
+      try { rawBody = await readProviderBody(response); } catch { /* 错误体读不到不掩盖状态码 */ }
+      clearTimeout(timer);
+      const body = this.redact(rawBody, headers["Authorization"]).slice(0, 1000);
+      throw httpError(response.status, body, "API 请求", parseRetryAfter(response.headers.get("retry-after")));
+    }
+    const cap = limitFromEnv("PROVIDER_BODY_BYTES", 16 * 1024 * 1024, 64 * 1024, 1024 * 1024 * 1024);
+    const contentType = response.headers.get("content-type") ?? "";
+    try {
+      if (!contentType.includes("text/event-stream")) {
+        // 兼容回退：provider 没开流式、回了整段 JSON。
+        const rawBody = await readProviderBody(response);
+        let result: unknown;
+        try { result = JSON.parse(rawBody); } catch { throw new ProviderError("API 返回了无法解析的响应", { kind: "parse" }); }
+        if (!result || typeof result !== "object") throw new ProviderError("API 返回了无法解析的响应", { kind: "parse" });
+        const choices = (result as Record<string, unknown>)["choices"] as Record<string, unknown>[] | undefined;
+        const msg = choices?.[0]?.["message"] as Record<string, unknown> | undefined;
+        if (opts?.onDelta && typeof msg?.["content"] === "string" && msg["content"]) {
+          opts.onDelta({ content: msg["content"] });
+        }
+        return result as Record<string, unknown>;
+      }
+      // 第126批：accumulator 动态 import，不进 gateway/cli 静态图。
+      const { SseChatAccumulator } = await import("./providerStream.ts");
+      const acc = new SseChatAccumulator();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > cap) throw new ProviderError("API 流式响应超过大小上限，已中断", { kind: "parse" });
+          for (const delta of acc.push(decoder.decode(value, { stream: true }))) {
+            opts?.onDelta?.(delta);
+          }
+          if (acc.done) break;
+        }
+        for (const delta of acc.push(decoder.decode())) opts?.onDelta?.(delta);
+      } finally {
+        try { await reader.cancel(); } catch { /* 流已结束 */ }
+        reader.releaseLock();
+      }
+      return acc.finish();
+    } catch (e: unknown) {
+      if (opts?.signal?.aborted) throw cancelErrorFromSignal(opts.signal, "stop");
+      if (e instanceof ProviderError) throw e;
+      if ((e as Error)?.name === "AbortError") throw new ProviderError("API 请求超时，请稍后重试", { kind: "timeout" });
+      const msg = this.redact(e instanceof Error ? e.message : String(e), headers["Authorization"]);
+      // 流内 error 块文案按 HTTP 错误同口径分类（配额/限流文本优先）。
+      throw httpError(500, msg.slice(0, 1000), "API 请求");
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** 附加到每次 chat 请求体的字段（推理档位等）。未设置则不加任何键。 */
@@ -523,8 +624,6 @@ const CODEX_BINARY_CANDIDATES = [
 
 // 第 39 批缓存失效审计：只缓存「找到的路径」（按 override 分开记），
 // 负结果不缓存——长驻进程里用户后来装上 Codex，下一次调用就该找到，
-// 不必重启。命中时复核文件还在（被删/被换就重找）。override 与默认
-// 候选互不串扰：先无 override 查过，不影响后来传 override 的调用。
 const codexBinaryCache = new Map<string, string>();
 let codexAvailableCache: { ok: boolean; expiresAt: number } | null = null;
 /** codexAvailable 结果的缓存窗口：登录状态是外部可变状态，过期重探。 */
@@ -550,7 +649,6 @@ export function findCodexBinary(binaryOverride?: string): string {
   codexBinaryCache.delete(cacheKey);
   // 只接受显式路径（固定候选路径或调用方传的 override）：不再去 PATH 里
   // which codex——PATH 里的同名程序可能是别人放的（第四份审计 P0）。
-  // 没配路径又不在候选位置就报错，而不是静默用一个来路不明的二进制。
   const candidates = binaryOverride ? [binaryOverride] : CODEX_BINARY_CANDIDATES;
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) {
@@ -577,18 +675,8 @@ function versionAtLeast(v: [number, number, number], min: [number, number, numbe
 
 // ---- 第 73 批：Codex 版本/登录探针同步调用清扫（口径变化登记） ----
 //
-// codexAvailable 是同步导出契约：ProviderLike.hasCredentials() 同步
-// 接口（兜底链逐个候选同步问）钉住它，直接翻 async 会让未 await 的
-// 调用方拿到 Promise 当 boolean（恒真）静默放行未登录的 Codex。
-// 故同步版保留：两个探针已有 30 秒超时封顶，本批抽成常量并补显式
-// maxBuffer 1MiB（旧默认同值）；同步超时仍只杀 CLI 本体、不杀树
 // （登记未修）。async 链路（CliProvider.chat）改走
 // codexAvailableAsync：async spawn + 进程组 + 信号登记，超时先
-// TERM 整组、宽限 1 秒后 KILL 整组（裸 pid），杀后硬截止断管道；
-// 输出单流存储封顶 1MiB、超限截断排空不杀（同步版超限杀进程且
-// status=null——探针只看版本号与 "Logged in" 标记，两者都在输出
-// 头部，截断不改变判定）。两版共用同一 TTL 缓存；async 并发同
-// override 合流到同一在飞探针，不重复 spawn。缓存不分 override
 // 是既有口径（第 39 批），本批不扩。
 export const CODEX_PROBE_TIMEOUT_MS = 30_000;
 const CODEX_PROBE_MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -894,7 +982,6 @@ export class CliProvider implements ProviderLike {
         registerTrackedProcessTree(child, "codex");
         // 第 54 批：累积封顶，防 CLI 狂输出吃内存（JSONL 解析只需尾部消息，
         // 头部保留 + 省略说明；超限时 lastMessageFromJsonl 可能拿不到，
-        // 输出文件 outputFile 仍是主路径）。
         const stdoutCap = new CappedText(shellOutputCapChars());
         const stderrCap = new CappedText(shellOutputCapChars());
         let timedOut = false;
@@ -906,7 +993,6 @@ export class CliProvider implements ProviderLike {
         }, timeout * 1000);
         // 可靠性打磨第 1 项第一批：外部取消信号 abort 时杀掉整个子进程
         // 组（与超时同款 killTree），close 回来后以 CancelError 拒绝，
-        // 不把“被取消”当成“调用失败”重试。
         let cancelled = false;
         const onAbort = (): void => {
           cancelled = true;
@@ -1055,6 +1141,16 @@ export interface FallbackProviderOptions {
   health?: { home: string; minutes?: number } | undefined;
 }
 
+function streamChainDeps() {
+  return {
+    ProviderError: ProviderError as never,
+    isTransient: isTransientProviderError,
+    jitter: jitteredDelayMs,
+    cancelError: (signal: AbortSignal) => cancelErrorFromSignal(signal, "stop"),
+    maxRetries: MAX_SAME_PROVIDER_RETRIES,
+  };
+}
+
 export class FallbackProvider implements ProviderLike {
   providers: ProviderLike[];
   onSwitch: ((record: SwitchRecord) => void) | null;
@@ -1104,7 +1200,6 @@ export class FallbackProvider implements ProviderLike {
     if (opts?.signal?.aborted) throw cancelErrorFromSignal(opts.signal, "stop");
     // 总预算：整条链最多花 2× 单次超时，不让 N 个挂起的 provider 各等满一份超时。
     // 同一 provider 的重试同样受该预算约束：剩余时间不够“一次退避 + 一次
-    // 重试（重试超时按剩余预算封顶）”时直接改走切换，免得重试吃光预算。
     const started = Date.now();
     const budgetMs = timeout * 2 * 1000;
     providerLoop: for (let index = 0; index < this.providers.length; index++) {
@@ -1119,7 +1214,6 @@ export class FallbackProvider implements ProviderLike {
         try {
           // 可靠性打磨第 1 项第一批：取消信号一路传给底层 provider——
           // 在途请求 abort 时 CancelError 直接穿过（不是 ProviderError，
-          // 不重试、不切换），调用方认得出“这是取消”。
           const result = await provider.chat(messages, tools, attemptTimeout, { signal: opts?.signal });
           this.activeIndex = index;
           return result;
@@ -1131,8 +1225,6 @@ export class FallbackProvider implements ProviderLike {
           }
           // 同一 provider 先重试（至多 2 次，退避 1s/3s + ±25% 抖动，可中断）：
           // 只有瞬时错误可重试。切换判定不动——quota 仍按现有
-          // RECOVERABLE_KINDS 处理是否切换（见下面的 recoverable 检查）；
-          // 用量上限是否应触发切换，由总协调另定，本处不擅自改。
           if (isTransientProviderError(exc) && attempt < MAX_SAME_PROVIDER_RETRIES) {
             const base = this.retryDelaysMs[Math.min(attempt, this.retryDelaysMs.length - 1)] ?? 1000;
             // 缺口 20：服务端让等更久时以服务端为准（Retry-After），否则走客户端退避。
@@ -1140,9 +1232,6 @@ export class FallbackProvider implements ProviderLike {
             const leftMs = budgetMs - (Date.now() - started);
             // 重试还要再花一次 attempt：剩余预算必须够“退避 + 再试一次”，
             // 再试的超时按剩余预算封顶（太短就没意义，直接改走切换）。
-            // 否则重试一个挂起的 provider 会把本该留给下一个 provider 的
-            // 预算吃光（每次重试都等满一份超时），链上后面的 provider 一次
-            // 都试不到——0.5.1 集成验收抓到的真 bug。
             const retryTimeout = Math.min(attemptTimeout, (leftMs - delay - 100) / 1000);
             if (retryTimeout >= 0.2) {
               const record: RetryRecord = {
@@ -1168,13 +1257,11 @@ export class FallbackProvider implements ProviderLike {
           const nxt = this.providers[index + 1]!;
           // Kooyu 429 接力：限流/配额触发时配一份接力摘要（最近任务 + 最近进展 +
           // 已做修改），挂在切换记录上；落盘与通知引用由 recordModelSwitch /
-          // formatModelSwitchNotice 做。非限流切换没有摘要。
           const trigger = switchTriggerFor(exc.kind);
           const handoff = buildQuotaHandoff({ from: provider.name, to: nxt.name, error: String(exc.message), trigger, messages });
           const record: SwitchRecord = { from: provider.name, to: nxt.name, error: String(exc.message), kind: exc.kind, status: exc.status, trigger, ...(handoff ? { handoff } : {}) };
           // G-P1-33：刚失败的 provider 标 degraded（默认 5 分钟恢复），
           // 恢复时间挂在切换记录上——通知与审计凭它写“几分钟内不再选用”。
-          // 标 degraded 本身不抛错、不拦切换（账本写失败就当没标）。
           if (this.health) {
             try {
               const entry = markDegraded(this.health.home, provider.name, `${switchTriggerFor(exc.kind)}：${String(exc.message)}`, { minutes: this.health.minutes, model: provider.model });
@@ -1192,6 +1279,38 @@ export class FallbackProvider implements ProviderLike {
     }
     const detail = attempted.map(([n, e]) => `${n}：${e}`).join("；");
     throw new ProviderError(`全部 ${this.providers.length} 个模型都失败了：${detail}`, { kind: "unknown" });
+  }
+
+  /** 第126批：流式版 chat（首增量前重试/切换口径同 chat，见 chatStreamChain）。 */
+  async chatStream(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined; onDelta?: ChatStreamDeltaHandler | undefined }): Promise<Record<string, unknown>> {
+    const { chatStreamChain } = await import("./providerStream.ts");
+    return chatStreamChain(this.providers as never, messages, tools, timeout, opts, {
+      retryDelaysMs: this.retryDelaysMs,
+      retrySleep: this.retrySleep,
+      onRetry: this.onRetry as never,
+      retries: this.retries as never,
+      label: (i) => this.providers[i]!.name,
+      canSwitch: (exc) => (exc as ProviderError).recoverable,
+      safeError: (_p, exc) => String(exc.message),
+      setActive: (i) => { this.activeIndex = i; },
+      onSwitchTo: (index, exc0) => {
+        const exc = exc0 as unknown as ProviderError;
+        const provider = this.providers[index]!;
+        const nxt = this.providers[index + 1]!;
+        const trigger = switchTriggerFor(exc.kind);
+        const handoff = buildQuotaHandoff({ from: provider.name, to: nxt.name, error: String(exc.message), trigger, messages });
+        const record: SwitchRecord = { from: provider.name, to: nxt.name, error: String(exc.message), kind: exc.kind, status: exc.status, trigger, ...(handoff ? { handoff } : {}) };
+        if (this.health) {
+          try {
+            const entry = markDegraded(this.health.home, provider.name, `${trigger}：${String(exc.message)}`, { minutes: this.health.minutes, model: provider.model });
+            record.degradedUntil = entry.until;
+          } catch { /* 账本写失败不拦切换 */ }
+        }
+        this.switches.push(record);
+        this.activeIndex = index + 1;
+        this.onSwitch?.(record);
+      },
+    }, streamChainDeps());
   }
 }
 
@@ -1263,8 +1382,6 @@ export class KeyRotatingProvider implements ProviderLike {
     if (opts?.signal?.aborted) throw cancelErrorFromSignal(opts.signal, "stop");
     // 总预算：整条链最多花 2× 单次超时，不让 N 把 Key 各等满一份超时。
     // 同一把 Key 的重试同样受该预算约束（与 FallbackProvider 同款规则）：
-    // 剩余时间不够“一次退避 + 一次重试（重试超时按剩余预算封顶）”时直接改走
-    // 换 Key，免得重试吃光预算。
     const started = Date.now();
     const budgetMs = timeout * 2 * 1000;
     keyLoop: for (let index = 0; index < this.providers.length; index++) {
@@ -1278,7 +1395,6 @@ export class KeyRotatingProvider implements ProviderLike {
         try {
           // 可靠性打磨第 1 项第一批：取消信号一路传给底层 provider——
           // 在途请求 abort 时 CancelError 直接穿过（不是 ProviderError，
-          // 不重试、不换 Key），调用方认得出“这是取消”。
           const result = await provider.chat(messages, tools, attemptTimeout, { signal: opts?.signal });
           this.activeIndex = index;
           return result;
@@ -1292,8 +1408,6 @@ export class KeyRotatingProvider implements ProviderLike {
           lastExc = exc;
           // 换 Key 之前先重试同一把（至多 MAX_SAME_PROVIDER_RETRIES 次，退避
           // 1s/3s + ±25% 抖动，可中断）：只有瞬时错误可重试——401/403 类认证错
-          // 换 Key 才有用，重试同一把 Key 只是白等；用量上限（quota）也不重试
-          // （isTransientProviderError 已把 quota 文案排除在外）。
           if (isTransientProviderError(exc) && attempt < MAX_SAME_PROVIDER_RETRIES) {
             const base = this.retryDelaysMs[Math.min(attempt, this.retryDelaysMs.length - 1)] ?? 1000;
             // 缺口 20：服务端让等更久时以服务端为准（Retry-After），否则走客户端退避。
@@ -1321,9 +1435,6 @@ export class KeyRotatingProvider implements ProviderLike {
           }
           // 注意：这里不照抄 FallbackProvider 的 `if (!exc.recoverable) throw`——
           // Key 轮换的语义就是“这把 Key 坏了就换下一把”：401/403 类认证错对
-          // 当前 Key 不可恢复，但下一把 Key 可能正常，必须继续换 Key 试
-          // （test_key_rotation_on_401 钉住这一行为）。只有瞬时错误才先重试
-          // 同一把 Key，其余错误直接换 Key。
           if (index + 1 >= this.providers.length) break keyLoop;
           const trigger = switchTriggerFor(exc.kind);
           const handoff = buildQuotaHandoff({ from: this.label(index), to: this.label(index + 1), error: safe, trigger, messages });
@@ -1344,6 +1455,34 @@ export class KeyRotatingProvider implements ProviderLike {
       `全部 ${this.providers.length} 个 API Key 都失败了：${detail}`,
       { kind: lastExc?.kind ?? "unknown", status: lastExc?.status ?? null },
     );
+  }
+
+  /** 第126批：流式版 chat（换 Key 口径同 chat：含 401/403，见 chatStreamChain）。 */
+  async chatStream(messages: ChatMessage[], tools?: Record<string, unknown>[] | null, timeout = resolveChatTimeout(), opts?: { signal?: AbortSignal | undefined; onDelta?: ChatStreamDeltaHandler | undefined }): Promise<Record<string, unknown>> {
+    const { chatStreamChain } = await import("./providerStream.ts");
+    return chatStreamChain(this.providers as never, messages, tools, timeout, opts, {
+      retryDelaysMs: this.retryDelaysMs,
+      retrySleep: this.retrySleep,
+      onRetry: this.onRetry as never,
+      retries: this.retries as never,
+      label: (i) => this.label(i),
+      canSwitch: () => true,
+      safeError: (p, exc) => this.safeError(p as never, exc as unknown as ProviderError),
+      setActive: (i) => { this.activeIndex = i; },
+      onSwitchTo: (index, exc0, safe) => {
+        const exc = exc0 as unknown as ProviderError;
+        const trigger = switchTriggerFor(exc.kind);
+        const handoff = buildQuotaHandoff({ from: this.label(index), to: this.label(index + 1), error: safe, trigger, messages });
+        const record: SwitchRecord = {
+          from: this.label(index), to: this.label(index + 1),
+          error: safe, kind: exc.kind, status: exc.status, trigger,
+          ...(handoff ? { handoff } : {}),
+        };
+        this.switches.push(record);
+        this.activeIndex = index + 1;
+        this.onSwitch?.(record);
+      },
+    }, streamChainDeps());
   }
 }
 

@@ -6,8 +6,9 @@
 // 本模块只依赖 node 与 fsyncCoalesce（它也只依赖 node），不 import 其他
 // src 模块，避免 agent.ts / runs.ts 的循环引用。
 import { existsSync, mkdirSync, readFileSync, openSync, writeSync, closeSync, renameSync, rmSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { join } from "node:path";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 
 export interface SkillUsageEntry {
   uses: number;
@@ -20,22 +21,42 @@ export function skillUsagePath(home: string): string {
   return join(home, "skill-usage.json");
 }
 
-/** 读用量账本；文件不存在返回空；损坏返回空（用量统计不值得 fail-closed）。 */
+/** 用量账本解析核（第 99 批抽出，sync/async 共用）：形状不对的条目跳过。 */
+function parseSkillUsage(raw: unknown): SkillUsage {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: SkillUsage = {};
+  for (const [name, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const uses = (entry as Record<string, unknown>)["uses"];
+    const last = (entry as Record<string, unknown>)["last_used_at"];
+    if (typeof uses !== "number" || typeof last !== "string") continue;
+    out[name] = { uses, last_used_at: last };
+  }
+  return out;
+}
+
+/**
+ * 读用量账本；文件不存在返回空；损坏返回空（用量统计不值得 fail-closed）。
+ * @deprecated 第 99 批登记：async 路径改用 loadSkillUsageAsync；同步版保留兼容
+ * （agent/cli 同步调用方登记残余，逐批切）。
+ */
 export function loadSkillUsage(home: string): SkillUsage {
   const path = skillUsagePath(home);
   if (!existsSync(path)) return {};
   try {
-    const raw = JSON.parse(readFileSync(path, "utf-8")) as unknown;
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-    const out: SkillUsage = {};
-    for (const [name, entry] of Object.entries(raw as Record<string, unknown>)) {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-      const uses = (entry as Record<string, unknown>)["uses"];
-      const last = (entry as Record<string, unknown>)["last_used_at"];
-      if (typeof uses !== "number" || typeof last !== "string") continue;
-      out[name] = { uses, last_used_at: last };
-    }
-    return out;
+    return parseSkillUsage(JSON.parse(readFileSync(path, "utf-8")) as unknown);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * loadSkillUsage 的 async 等价（第 99 批）：解析核共用，不存在/损坏
+ * 同样回空账本，IO 走 fs/promises。同步版保留兼容。
+ */
+export async function loadSkillUsageAsync(home: string): Promise<SkillUsage> {
+  try {
+    return parseSkillUsage(JSON.parse(await readFileAsync(skillUsagePath(home), "utf-8")) as unknown);
   } catch {
     return {};
   }
@@ -54,7 +75,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     renameSync(tmp, path);
     // 用量计数是可重建信号不是裁决（第 36 批审计）：fsync 走 250ms
     // 合并窗口，整机断电最多丢一个窗口的计数增量，不逐次刷盘。
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

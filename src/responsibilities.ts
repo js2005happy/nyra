@@ -17,9 +17,9 @@
 // 巡查跑完：结论进证据链（`patrol_report` 事件）+ 按汇报条件写收件箱；
 // 没发现的巡查同样留一条报告事件（证据不缺席，只是不打扰人）。
 import { randomBytes } from "node:crypto";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   closeSync,
-  copyFileSync,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -30,7 +30,7 @@ import {
   writeSync,
 } from "node:fs";
 import {
-  copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync,
+  mkdir as mkdirAsync, open as openAsync,
   readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { join } from "node:path";
@@ -40,7 +40,7 @@ import { EvidenceStore } from "./evidence.ts";
 import type { Provider } from "./providers.ts";
 import { reviewPatrolReport, type ReviewerLike } from "./reviewer.ts";
 import { RunStore } from "./runs.ts";
-import { addTask, appendInbox, buildProvider, nyraHome, runOne, TASKS_DIR } from "./tasks.ts";
+import { addTaskAsync, appendInboxAsync, buildProvider, nyraHome, runOne, TASKS_DIR } from "./tasks.ts";
 
 export class ResponsibilityError extends Error {
   constructor(message: string) { super(message); this.name = "ResponsibilityError"; }
@@ -184,12 +184,12 @@ export function parseListField(value: unknown, field: string): string[] {
   return cleaned;
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -197,14 +197,15 @@ export function loadResponsibilities(path?: string): ResponsibilityData {
   const p = path ?? responsibilitiesPath();
   if (!existsSync(p)) return { responsibilities: [] };
   let raw: unknown;
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new ResponsibilityError("责任文件损坏，已备份，请检查后重新添加");
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["responsibilities"])) {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new ResponsibilityError("责任文件格式无效，已备份");
   }
   return decodeResponsibilities(raw as ResponsibilityData);
@@ -241,12 +242,12 @@ export function saveResponsibilities(data: ResponsibilityData, path?: string): s
   return p;
 }
 
-async function backupCorruptAsync(path: string): Promise<void> {
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -254,15 +255,16 @@ async function backupCorruptAsync(path: string): Promise<void> {
 export async function loadResponsibilitiesAsync(path?: string): Promise<ResponsibilityData> {
   const p = path ?? responsibilitiesPath();
   let raw: unknown;
+  const fp = await fileFingerprintAsync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(await readFileAsync(p, "utf-8"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { responsibilities: [] };
-    await backupCorruptAsync(p);
+    await backupCorruptAsync(p, fp);
     throw new ResponsibilityError("责任文件损坏，已备份，请检查后重新添加");
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as Record<string, unknown>)["responsibilities"])) {
-    await backupCorruptAsync(p);
+    await backupCorruptAsync(p, fp);
     throw new ResponsibilityError("责任文件格式无效，已备份");
   }
   return decodeResponsibilities(raw as ResponsibilityData);
@@ -367,6 +369,15 @@ export function setResponsibilityEnabled(data: ResponsibilityData, name: string,
  * 同款口径）：不记目标全文、不记绝对路径，只记责任 id、名字与状态变化。
  * 有运行上下文的调用方（如巡查里的升级）直接用 RunStore.appendEvent。
  */
+/** 审计行组装核（第 96 批抽出，sync/async 共用）：字段截断口径一致。 */
+function responsibilityEventLines(type: string, fields: Record<string, unknown>): string[] {
+  const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
+  }
+  return lines;
+}
+
 export function recordResponsibilityEvent(
   home: string | undefined,
   type: string,
@@ -374,25 +385,36 @@ export function recordResponsibilityEvent(
 ): void {
   try {
     const h = nyraHome(home);
-    const lines = [`事件：${type}`, `时间：${new Date().toISOString()}`];
-    for (const [k, v] of Object.entries(fields)) {
-      if (v !== null && v !== undefined) lines.push(`${k}：${String(v).slice(0, 200)}`);
-    }
     new EvidenceStore(join(h, "evidence"), "responsibility").save(
       "responsibility",
       `responsibility://${String(fields["responsibility_id"] ?? "unknown")}`,
-      lines.join("\n"),
+      responsibilityEventLines(type, fields).join("\n"),
     );
   } catch { /* 审计写盘失败不拦操作，与信任阶梯审计同款口径 */ }
 }
 
-/** 状态机：暂停/恢复/取消。完成与过期走专用函数（完成要验 done_when，过期由 sweep 扫）。 */
-export function setResponsibilityStatus(
+/** recordResponsibilityEvent 的 async 等价（第 96 批）：证据走 createAsync+saveAsync，失败不拦口径一致。 */
+export async function recordResponsibilityEventAsync(
+  home: string | undefined,
+  type: string,
+  fields: Record<string, unknown>,
+): Promise<void> {
+  try {
+    const h = nyraHome(home);
+    await (await EvidenceStore.createAsync(join(h, "evidence"), "responsibility")).saveAsync(
+      "responsibility",
+      `responsibility://${String(fields["responsibility_id"] ?? "unknown")}`,
+      responsibilityEventLines(type, fields).join("\n"),
+    );
+  } catch { /* 审计写盘失败不拦操作，与信任阶梯审计同款口径 */ }
+}
+
+/** 状态机核（第 97 批抽出，sync/async 共用）：判定/文案逐字一致，只切状态不记事件；changed=false 为同状态直回。 */
+function planSetResponsibilityStatus(
   data: ResponsibilityData,
   name: string,
   to: ResponsibilityStatus,
-  home?: string,
-): { from: ResponsibilityStatus; to: ResponsibilityStatus } {
+): { from: ResponsibilityStatus; to: ResponsibilityStatus; resp: Responsibility; changed: boolean } {
   const resp = data.responsibilities.find((r) => r.name === name);
   if (!resp) throw new ResponsibilityError(`没有名为 ${name} 的责任`);
   if (to !== "paused" && to !== "active" && to !== "cancelled") {
@@ -402,20 +424,48 @@ export function setResponsibilityStatus(
   if (from === "completed" || from === "cancelled" || from === "expired") {
     throw new ResponsibilityError(`责任「${name}」已是终态 ${from}，不能再切状态`);
   }
-  if (from === to) return { from, to };
+  if (from === to) return { from, to, resp, changed: false };
   resp.status = to;
   resp.enabled = to !== "paused";
-  recordResponsibilityEvent(home, to === "paused" ? "responsibility_paused" : to === "cancelled" ? "responsibility_cancelled" : "responsibility_resumed", {
-    responsibility_id: resp.id, responsibility_name: resp.name,
-  });
+  return { from, to, resp, changed: true };
+}
+
+/** 状态机：暂停/恢复/取消。完成与过期走专用函数（完成要验 done_when，过期由 sweep 扫）。 */
+export function setResponsibilityStatus(
+  data: ResponsibilityData,
+  name: string,
+  to: ResponsibilityStatus,
+  home?: string,
+): { from: ResponsibilityStatus; to: ResponsibilityStatus } {
+  const { from, resp, changed } = planSetResponsibilityStatus(data, name, to);
+  if (changed) {
+    recordResponsibilityEvent(home, to === "paused" ? "responsibility_paused" : to === "cancelled" ? "responsibility_cancelled" : "responsibility_resumed", {
+      responsibility_id: resp.id, responsibility_name: resp.name,
+    });
+  }
   return { from, to };
 }
 
-/** 到期扫一遍：进行中/暂停的责任过了 expires_at 就自动失效，不永久驻留记忆。 */
-export function sweepExpiredResponsibilities(
+/** setResponsibilityStatus 的 async 等价（第 97 批）：状态机核共用，事件走 recordResponsibilityEventAsync；同步版保留兼容。 */
+export async function setResponsibilityStatusAsync(
   data: ResponsibilityData,
-  now: Date = new Date(),
+  name: string,
+  to: ResponsibilityStatus,
   home?: string,
+): Promise<{ from: ResponsibilityStatus; to: ResponsibilityStatus }> {
+  const { from, resp, changed } = planSetResponsibilityStatus(data, name, to);
+  if (changed) {
+    await recordResponsibilityEventAsync(home, to === "paused" ? "responsibility_paused" : to === "cancelled" ? "responsibility_cancelled" : "responsibility_resumed", {
+      responsibility_id: resp.id, responsibility_name: resp.name,
+    });
+  }
+  return { from, to };
+}
+
+/** 过期扫描核（第 97 批抽出，sync/async 共用）：只标过期不记事件。 */
+function sweepExpiredCore(
+  data: ResponsibilityData,
+  now: Date,
 ): Responsibility[] {
   const expired: Responsibility[] = [];
   for (const resp of data.responsibilities) {
@@ -424,7 +474,34 @@ export function sweepExpiredResponsibilities(
     resp.status = "expired";
     resp.expired_at = now.toISOString();
     expired.push(resp);
+  }
+  return expired;
+}
+
+/** 到期扫一遍：进行中/暂停的责任过了 expires_at 就自动失效，不永久驻留记忆。 */
+export function sweepExpiredResponsibilities(
+  data: ResponsibilityData,
+  now: Date = new Date(),
+  home?: string,
+): Responsibility[] {
+  const expired = sweepExpiredCore(data, now);
+  for (const resp of expired) {
     recordResponsibilityEvent(home, "responsibility_expired", {
+      responsibility_id: resp.id, responsibility_name: resp.name,
+    });
+  }
+  return expired;
+}
+
+/** sweepExpiredResponsibilities 的 async 等价（第 97 批）：扫描核共用，事件走 recordResponsibilityEventAsync；同步版保留兼容。 */
+export async function sweepExpiredResponsibilitiesAsync(
+  data: ResponsibilityData,
+  now: Date = new Date(),
+  home?: string,
+): Promise<Responsibility[]> {
+  const expired = sweepExpiredCore(data, now);
+  for (const resp of expired) {
+    await recordResponsibilityEventAsync(home, "responsibility_expired", {
       responsibility_id: resp.id, responsibility_name: resp.name,
     });
   }
@@ -471,7 +548,7 @@ export async function completeResponsibilityAsync(
       throw new ResponsibilityError(`验收未通过：${item}——${result.detail}`);
     }
   }
-  return finishCompleteResponsibility(resp, results, humanNeeded, opts);
+  return finishCompleteResponsibilityAsync(resp, results, humanNeeded, opts);
 }
 
 /** 完成门前置核（第 93 批抽出，sync/async 共用）：查找/终态拒绝/checker 输入。 */
@@ -497,13 +574,13 @@ function planCompleteResponsibility(
   return { resp, input, humanNeeded };
 }
 
-/** 完成门收尾核（第 93 批抽出，sync/async 共用）：人工确认门 + 标完成 + 事件。 */
-function finishCompleteResponsibility(
+/** 完成门收尾判定核（第 96 批抽出，sync/async 共用）：人工确认门 + 标完成，事件字段组装一致。 */
+function planFinishCompleteResponsibility(
   resp: Responsibility,
   results: CheckerResult[],
   humanNeeded: boolean,
   opts: { home?: string; workdir: string; confirmHuman?: boolean },
-): { responsibility: Responsibility; results: CheckerResult[]; humanConfirmed: boolean } {
+): { humanConfirmed: boolean; eventFields: Record<string, unknown> } {
   const name = resp.name;
   const humanConfirmed = humanNeeded ? (opts.confirmHuman ?? false) : false;
   if (humanNeeded && !opts.confirmHuman) {
@@ -512,11 +589,37 @@ function finishCompleteResponsibility(
   resp.status = "completed";
   resp.completed_at = new Date().toISOString();
   const passed = results.filter((r) => r.passed).length;
-  recordResponsibilityEvent(opts.home, "responsibility_completed", {
-    responsibility_id: resp.id, responsibility_name: resp.name,
-    checks_passed: passed, checks_failed: results.length - passed,
-    human_confirmed: humanConfirmed,
-  });
+  return {
+    humanConfirmed,
+    eventFields: {
+      responsibility_id: resp.id, responsibility_name: resp.name,
+      checks_passed: passed, checks_failed: results.length - passed,
+      human_confirmed: humanConfirmed,
+    },
+  };
+}
+
+/** 完成门收尾（同步版）：判定核 + 同步事件。 */
+function finishCompleteResponsibility(
+  resp: Responsibility,
+  results: CheckerResult[],
+  humanNeeded: boolean,
+  opts: { home?: string; workdir: string; confirmHuman?: boolean },
+): { responsibility: Responsibility; results: CheckerResult[]; humanConfirmed: boolean } {
+  const { humanConfirmed, eventFields } = planFinishCompleteResponsibility(resp, results, humanNeeded, opts);
+  recordResponsibilityEvent(opts.home, "responsibility_completed", eventFields);
+  return { responsibility: resp, results, humanConfirmed };
+}
+
+/** 完成门收尾 async 等价（第 96 批）：判定核共用，事件走 recordResponsibilityEventAsync。 */
+async function finishCompleteResponsibilityAsync(
+  resp: Responsibility,
+  results: CheckerResult[],
+  humanNeeded: boolean,
+  opts: { home?: string; workdir: string; confirmHuman?: boolean },
+): Promise<{ responsibility: Responsibility; results: CheckerResult[]; humanConfirmed: boolean }> {
+  const { humanConfirmed, eventFields } = planFinishCompleteResponsibility(resp, results, humanNeeded, opts);
+  await recordResponsibilityEventAsync(opts.home, "responsibility_completed", eventFields);
   return { responsibility: resp, results, humanConfirmed };
 }
 
@@ -595,7 +698,7 @@ export async function runPatrol(
   const config = opts.config ?? loadConfig(home);
   const provider = opts.provider ?? buildProvider(config, home)[0];
   const store = new RunStore(join(nyraHome(home), TASKS_DIR));
-  const state = addTask(buildPatrolPrompt(resp), {
+  const state = await addTaskAsync(buildPatrolPrompt(resp), {
       workdir, mode: "readonly", unattended: true,
       maxTurns: resp.max_turns, store, config, home,
     });
@@ -641,8 +744,8 @@ export async function runPatrol(
     if (matched.length > 0) {
       const condition = matched[0]!;
       const findingLines = output.split("\n").map((s) => s.trim()).filter((s) => s.startsWith("- ")).slice(0, 3);
-      const { enqueueReviewItem } = await import("./reviewQueue.ts");
-      const { item } = enqueueReviewItem(home, {
+      const { enqueueReviewItemAsync } = await import("./reviewQueue.ts");
+      const { item } = await enqueueReviewItemAsync(home, {
         source: "automation",
         title: `责任「${resp.name}」升级：命中「${condition}」`,
         summary: `巡查发现命中责任里写明的升级条件「${condition}」。${findingLines.length ? `发现：${findingLines.join("；").slice(0, 400)}` : `巡查摘要：${summary.slice(0, 200)}`}`,
@@ -657,7 +760,7 @@ export async function runPatrol(
     }
   }
   if (shouldReport) {
-    appendInbox(final.run_id, final.status, `巡查「${resp.name}」${summary}`, home);
+    await appendInboxAsync(final.run_id, final.status, `巡查「${resp.name}」${summary}`, home);
   }
   resp.last_check = new Date().toISOString();
   resp.last_status = final.status;
@@ -675,7 +778,7 @@ export async function runDueResponsibilities(
   opts: { home: string; workdir: string; provider?: Provider; now?: Date },
 ): Promise<PatrolResult[]> {
   const now = opts.now ?? new Date();
-  sweepExpiredResponsibilities(data, now, opts.home);
+  await sweepExpiredResponsibilitiesAsync(data, now, opts.home);
   const results: PatrolResult[] = [];
   for (const resp of dueResponsibilities(data, now)) {
     try {

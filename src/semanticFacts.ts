@@ -16,19 +16,25 @@
 // （dream / memory extract）走 memoryProposals.ts 的 addProposalDrafts。
 
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import {
+  open as openAsync, readFile as readFileAsync, stat as statAsync,
+} from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { loadConfig, resolveHome, resolveProvider } from "./config.ts";
+import { loadConfigAsync, resolveHome, resolveProvider } from "./config.ts";
 import { readCached } from "./readCache.ts";
 import { trimMapFifo } from "./bounded.ts";
-import { loadSession } from "./memory.ts";
+import { loadSessionAsync } from "./memory.ts";
 import { tokenize, scoreBm25 } from "./bm25.ts";
 import { estimateCost, resolvePricing } from "./cost.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { UsageTracker } from "./usage.ts";
 import { Provider } from "./providers.ts";
-import { FileLockError, withFileLock } from "./fileLock.ts";
-import { appendRevisionCas, readLatestRevisionRow, readRevisionHistoryRows } from "./revisionIndex.ts";
+import { FileLockError, withFileLock, withFileLockAsync } from "./fileLock.ts";
+import {
+  appendRevisionCas, appendRevisionCasAsync, readLatestRevisionRow,
+  readLatestRevisionRowAsync, readRevisionHistoryRows,
+} from "./revisionIndex.ts";
 import { AgentGateBusyError, withGateSlot, type GateClass } from "./agentGate.ts";
 
 /** 语义事实账本（append-only 0600，写失败不抛错、调用方自理）。 */
@@ -134,23 +140,36 @@ function isValidRevision(raw: unknown): raw is SemanticFactRevision {
 
 const factTokenCache = new Map<string, { text: string; tokens: string[] }>();
 
+/** 事实修订行解析核（第 95 批抽出，sync/async 共用）：坏行跳过。 */
+function parseFactRevisions(text: string): SemanticFactRevision[] {
+  const out: SemanticFactRevision[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const raw = JSON.parse(line) as unknown;
+      if (isValidRevision(raw)) out.push(raw);
+    } catch { /* 坏行跳过，不拖垮读取 */ }
+  }
+  return out;
+}
+
+/** readRevisions 的 async 等价（第 95 批）：不存在回空、坏行跳过口径一致。 */
+async function readRevisionsAsync(home?: string): Promise<SemanticFactRevision[]> {
+  try {
+    return parseFactRevisions(await readFileAsync(factsPath(home), "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+}
+
 function readRevisions(home?: string): SemanticFactRevision[] {
   const path = factsPath(home);
   if (!existsSync(path)) return [];
   // 第 38 批：解析结果按文件签名缓存；账本追加（size 变）后下一次
   // 即见新事实。返回拷贝，调用方改不坏缓存。第 62 批起 list 路径
   // 走下方最新版缓存，本函数只服务 getSemanticFact 的修订历史。
-  const cached = readCached(path, () => {
-    const out: SemanticFactRevision[] = [];
-    for (const line of readFileSync(path, "utf-8").split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const raw = JSON.parse(line) as unknown;
-        if (isValidRevision(raw)) out.push(raw);
-      } catch { /* 坏行跳过，不拖垮读取 */ }
-    }
-    return out;
-  });
+  const cached = readCached(path, () => parseFactRevisions(readFileSync(path, "utf-8")));
   return [...cached];
 }
 
@@ -169,6 +188,23 @@ function withFactsLock<T>(home: string | undefined, fn: () => T): T | null {
     if (err instanceof FileLockError) return null;
     throw err;
   }
+}
+
+/** withFactsLock 的 async 等价（第 95 批）：拿不到锁回 null 口径一致。 */
+async function withFactsLockAsync<T>(home: string | undefined, fn: () => Promise<T>): Promise<T | null> {
+  try {
+    return await withFileLockAsync(resolveHome(home), "semantic-facts", fn, { label: "语义事实账本" });
+  } catch (err) {
+    if (err instanceof FileLockError) return null;
+    throw err;
+  }
+}
+
+/** appendRevision 的 async 等价（第 95 批）：CAS 走 async 面、裁决口径一致。 */
+async function appendRevisionAsync(home: string | undefined, rev: SemanticFactRevision): Promise<SemanticFactRevision | null> {
+  const path = join(resolveHome(home), SEMANTIC_FACTS_FILE);
+  const verdict = await appendRevisionCasAsync(path, rev);
+  return verdict !== null && verdict.kind !== "conflict" ? rev : null;
 }
 
 function appendRevision(home: string | undefined, rev: SemanticFactRevision): SemanticFactRevision | null {
@@ -395,6 +431,105 @@ function latestFactsEntry(home?: string): LatestFactsEntry | null {
   return entry;
 }
 
+async function readFactRangeAsync(path: string, offset: number, length: number): Promise<Buffer> {
+  const fh = await openAsync(path, "r");
+  try {
+    const buf = Buffer.alloc(length);
+    let done = 0;
+    while (done < length) {
+      const { bytesRead } = await fh.read(buf, done, length - done, offset + done);
+      if (bytesRead <= 0) break;
+      done += bytesRead;
+    }
+    return buf.subarray(0, done);
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * latestFactsEntry 的 async 等价（第 95 批）：签名命中/纯增长增量折入/
+ * 全量重建/非常规账本现算/封顶不缓存，口径与同步版逐字一致且共用
+ * 同一最新版缓存。await 后、折入前复核缓存未被同步路径推进，复核
+ * 不过重走对齐，绝不把同一增量折两次。
+ */
+async function latestFactsEntryAsync(home?: string): Promise<LatestFactsEntry | null> {
+  const path = factsPath(home);
+  for (let round = 0; round < 4; round++) {
+    let st: Awaited<ReturnType<typeof statAsync>>;
+    try {
+      st = await statAsync(path);
+    } catch {
+      latestFactsCache.delete(path);
+      return null;
+    }
+    if (!st.isFile()) {
+      latestFactsCache.delete(path);
+      const buf = await readFileAsync(path);
+      const entry: LatestFactsEntry = {
+        ino: st.ino, size: st.size, mtimeMs: st.mtimeMs,
+        tail: buf.subarray(-LATEST_TAIL_WINDOW),
+        partialTail: buf.length > 0 && buf[buf.length - 1] !== 0x0a,
+        latest: new Map(), normHashById: new Map(), sorted: undefined,
+      };
+      foldFactLines(entry.latest, entry.normHashById, buf);
+      return entry;
+    }
+    const cached = latestFactsCache.get(path);
+    if (cached && cached.ino === st.ino && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+      latestFactsCache.delete(path);
+      latestFactsCache.set(path, cached);
+      return cached;
+    }
+    if (cached && !cached.partialTail && cached.ino === st.ino && st.size > cached.size) {
+      try {
+        const windowNow = await readFactRangeAsync(path, cached.size - cached.tail.length, cached.tail.length);
+        if (windowNow.length === cached.tail.length && tailHashOf(windowNow) === tailHashOf(cached.tail)) {
+          const delta = await readFactRangeAsync(path, cached.size, st.size - cached.size);
+          if (latestFactsCache.get(path) !== cached || cached.size !== st.size - delta.length) continue;
+          if (delta.length === st.size - cached.size) {
+            if (foldFactLines(cached.latest, cached.normHashById, delta)) cached.sorted = undefined;
+            cached.tail = Buffer.concat([cached.tail, delta]).subarray(-LATEST_TAIL_WINDOW);
+            cached.partialTail = delta.length > 0 && delta[delta.length - 1] !== 0x0a;
+            cached.size = st.size;
+            cached.mtimeMs = st.mtimeMs;
+            latestFactsCache.delete(path);
+            if (cached.latest.size <= LATEST_CACHE_MAX_IDS) {
+              latestFactsCache.set(path, cached);
+              trimMapFifo(latestFactsCache, LATEST_CACHE_MAX_PATHS);
+            }
+            return cached;
+          }
+        }
+      } catch (err) {
+        latestFactsCache.delete(path);
+        throw err;
+      }
+      if (latestFactsCache.get(path) === cached) latestFactsCache.delete(path);
+      continue;
+    }
+    if (cached && latestFactsCache.get(path) === cached) latestFactsCache.delete(path);
+    const buf = await readFileAsync(path);
+    const nowCached = latestFactsCache.get(path);
+    if (nowCached && nowCached.ino === st.ino && nowCached.size === st.size && nowCached.mtimeMs === st.mtimeMs) {
+      return nowCached;
+    }
+    const entry: LatestFactsEntry = {
+      ino: st.ino, size: st.size, mtimeMs: st.mtimeMs,
+      tail: buf.subarray(-LATEST_TAIL_WINDOW),
+      partialTail: buf.length > 0 && buf[buf.length - 1] !== 0x0a,
+      latest: new Map(), normHashById: new Map(), sorted: undefined,
+    };
+    foldFactLines(entry.latest, entry.normHashById, buf);
+    if (buf.length === st.size && entry.latest.size <= LATEST_CACHE_MAX_IDS) {
+      latestFactsCache.set(path, entry);
+      trimMapFifo(latestFactsCache, LATEST_CACHE_MAX_PATHS);
+    }
+    return entry;
+  }
+  return null;
+}
+
 function copyFact(fact: SemanticFact): SemanticFact {
   return { ...fact, evidenceQuotes: [...fact.evidenceQuotes] };
 }
@@ -402,12 +537,26 @@ function copyFact(fact: SemanticFact): SemanticFact {
 /**
  * 列出事实（默认只看生效中的；最新 revision 为准）。
  * includeSuperseded / includeExpired 为 true 时才分别带上被取代的与已过期的。
+ * @deprecated 第 95 批登记：async 路径改用 listSemanticFactsAsync；同步版保留兼容。
  */
 export function listSemanticFacts(
   home?: string,
   opts: { status?: SemanticFactStatus | undefined; includeSuperseded?: boolean | undefined; includeExpired?: boolean | undefined; limit?: number; now?: Date } = {},
 ): SemanticFact[] {
   const entry = latestFactsEntry(home);
+  if (!entry) return [];
+  return listFromLatestEntry(entry, opts);
+}
+
+/**
+ * listSemanticFacts 的 async 等价（第 95 批）：最新版缓存/惰性过期/
+ * 排序与拷贝隔离口径与同步版逐字一致，读盘走 async 面。
+ */
+export async function listSemanticFactsAsync(
+  home?: string,
+  opts: { status?: SemanticFactStatus | undefined; includeSuperseded?: boolean | undefined; includeExpired?: boolean | undefined; limit?: number; now?: Date } = {},
+): Promise<SemanticFact[]> {
+  const entry = await latestFactsEntryAsync(home);
   if (!entry) return [];
   return listFromLatestEntry(entry, opts);
 }
@@ -495,6 +644,19 @@ function currentFactRevisionLocked(
   return getSemanticFact(home, id)?.history.at(-1) ?? null;
 }
 
+/** currentFactRevisionLocked 的 async 等价（第 95 批）：预读走 async
+ * 面、校验不过回落 async 全扫，取行口径一致。调用方须已持锁。 */
+async function currentFactRevisionLockedAsync(
+  home: string | undefined, id: string,
+): Promise<SemanticFactRevision | null> {
+  const row = await readLatestRevisionRowAsync(factsPath(home), id);
+  if (row.kind === "none") return null;
+  if (row.kind === "row" && isValidRevision(row.raw) && row.raw.id === id) return row.raw;
+  const history = (await readRevisionsAsync(home)).filter((r) => r.id === id)
+    .sort((a, b) => a.revision - b.revision);
+  return history.at(-1) ?? null;
+}
+
 export interface CreateSemanticFactInput {
   subject: string;
   content: string;
@@ -512,6 +674,7 @@ export interface CreateSemanticFactInput {
  * 新旧两边都留着可查，不直接覆盖。同一正文已有一条生效事实时直接返回
  * 它（幂等，不重复建）。账本写失败返回 null（事实是记忆库的派生视图，
  * 写不进去不破坏确认进库本身，调用方不得因此抛错）。
+ * @deprecated 第 96 批登记：async 路径改用 createSemanticFactAsync；同步版保留兼容。
  */
 export function createSemanticFact(
   home: string | undefined,
@@ -526,13 +689,92 @@ function createSemanticFactLocked(
   input: CreateSemanticFactInput,
   opts: { actor?: string; now?: Date | undefined } = {},
 ): SemanticFact | null {
+  const entry = latestFactsEntry(home);
+  const plan = planCreateSemanticFact(input, opts, entry);
+  if (plan.kind !== "create") return plan.kind === "dup" ? plan.fact : null;
+  const saved = appendRevision(home, plan.rev);
+  if (!saved) return null;
+  for (const old of plan.contradicted) {
+    // 取代追加撞号（不走锁的旧写者抢先写了同一 revision）时重读最新版
+    // 顺延重试，不静默放弃——放弃会留下两条同主题生效事实互相矛盾。
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const oldRev = currentFactRevisionLocked(home, old.id);
+      if (!oldRev || oldRev.status !== "active") break;
+      const savedOld = appendRevision(home, supersededRevision(oldRev, plan, opts));
+      if (savedOld) break;
+    }
+  }
+  return toFact(plan.rev);
+}
+
+/**
+ * createSemanticFact 的 async 等价（第 96 批）：同一把事实锁、校验/
+ * 去重/矛盾判定/拼版核共用，最新版预读与 CAS 追加走 async 面，
+ * 幂等与写失败回 null 口径与同步版逐字一致。补齐
+ * approveMemoryProposalAsync 的派生事实段。
+ */
+export async function createSemanticFactAsync(
+  home: string | undefined,
+  input: CreateSemanticFactInput,
+  opts: { actor?: string; now?: Date | undefined } = {},
+): Promise<SemanticFact | null> {
+  return (await withFactsLockAsync(home, async () => {
+    const entry = await latestFactsEntryAsync(home);
+    const plan = planCreateSemanticFact(input, opts, entry);
+    if (plan.kind !== "create") return plan.kind === "dup" ? plan.fact : null;
+    const saved = await appendRevisionAsync(home, plan.rev);
+    if (!saved) return null;
+    for (const old of plan.contradicted) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const oldRev = await currentFactRevisionLockedAsync(home, old.id);
+        if (!oldRev || oldRev.status !== "active") break;
+        const savedOld = await appendRevisionAsync(home, supersededRevision(oldRev, plan, opts));
+        if (savedOld) break;
+      }
+    }
+    return toFact(plan.rev);
+  })) ?? null;
+}
+
+type CreateSemanticFactPlan =
+  | { kind: "invalid" }
+  | { kind: "dup"; fact: SemanticFact }
+  | { kind: "create"; rev: SemanticFactRevision; contradicted: SemanticFact[]; now: string };
+
+/** 被取代旧事实的下一版拼版核（第 96 批抽出，sync/async 共用）。 */
+function supersededRevision(
+  oldRev: SemanticFactRevision,
+  plan: Extract<CreateSemanticFactPlan, { kind: "create" }>,
+  opts: { actor?: string },
+): SemanticFactRevision {
+  return {
+    ...oldRev,
+    status: "superseded",
+    revision: oldRev.revision + 1,
+    updatedAt: plan.now,
+    validUntil: plan.now,
+    supersededBy: plan.rev.id,
+    actor: opts.actor ?? "cli",
+  };
+}
+
+/**
+ * 建事实校验 + 去重/矛盾判定 + 拼首版核（第 96 批抽出，sync/async
+ * 共用）：existing 与 normHashById 须来自同一最新版 entry 快照
+ * （第 64 批快照耦合），调用方在锁内取 entry 后传入。
+ */
+function planCreateSemanticFact(
+  input: CreateSemanticFactInput,
+  opts: { actor?: string; now?: Date | undefined },
+  entry: LatestFactsEntry | null,
+): CreateSemanticFactPlan {
   const subject = typeof input.subject === "string" ? input.subject.trim() : "";
   const content = typeof input.content === "string" ? input.content.trim() : "";
-  if (!subject || subject.length > 120) return null;
-  if (!content || content.length > SEMANTIC_FACT_CONTENT_MAX_CHARS) return null;
-  if (input.category !== "about_you" && input.category !== "work" && input.category !== "how_to") return null;
+  if (!subject || subject.length > 120) return { kind: "invalid" };
+  if (!content || content.length > SEMANTIC_FACT_CONTENT_MAX_CHARS) return { kind: "invalid" };
+  if (input.category !== "about_you" && input.category !== "work" && input.category !== "how_to") return { kind: "invalid" };
   const quotes = Array.isArray(input.evidenceQuotes) ? input.evidenceQuotes.filter((q) => typeof q === "string" && q.trim()) : [];
-  if (!quotes.length || quotes.length > 8) return null;
+  if (!quotes.length || quotes.length > 8) return { kind: "invalid" };
   const now = (opts.now ?? new Date()).toISOString();
   const norm = normalizeFactContent(content);
   const normHash = normHashOf(content);
@@ -540,7 +782,6 @@ function createSemanticFactLocked(
   // 缓存里的规范化哈希（此前每次 create 对全部最新版现算规范化），
   // 哈希相等才回读原文复核、碰撞不改变语义；缓存缺该 id（账本
   // 不存在/非常规路径现算条目已含哈希，此为兜底）回落现算。
-  const entry = latestFactsEntry(home);
   const existing = entry ? listFromLatestEntry(entry, { includeExpired: true }) : [];
   const normHashById = entry?.normHashById;
   const sameNorm = (f: SemanticFact): boolean => {
@@ -549,7 +790,7 @@ function createSemanticFactLocked(
     return normalizeFactContent(f.content) === norm;
   };
   const dup = existing.find((f) => f.status === "active" && sameNorm(f));
-  if (dup) return dup;
+  if (dup) return { kind: "dup", fact: dup };
   const id = `fact_${randomBytes(6).toString("hex")}`;
   // 同一主题、不同正文的生效中旧事实：全部标被取代（新旧并存，只改状态）。
   const contradicted = existing.filter(
@@ -572,32 +813,13 @@ function createSemanticFactLocked(
     supersededBy: null,
     actor: opts.actor ?? "cli",
   };
-  const saved = appendRevision(home, rev);
-  if (!saved) return null;
-  for (const old of contradicted) {
-    // 取代追加撞号（不走锁的旧写者抢先写了同一 revision）时重读最新版
-    // 顺延重试，不静默放弃——放弃会留下两条同主题生效事实互相矛盾。
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const oldRev = currentFactRevisionLocked(home, old.id);
-      if (!oldRev || oldRev.status !== "active") break;
-      const savedOld = appendRevision(home, {
-        ...oldRev,
-        status: "superseded",
-        revision: oldRev.revision + 1,
-        updatedAt: now,
-        validUntil: now,
-        supersededBy: id,
-        actor: opts.actor ?? "cli",
-      });
-      if (savedOld) break;
-    }
-  }
-  return toFact(rev);
+  return { kind: "create", rev, contradicted, now };
 }
 
 /**
  * 到期扫：validUntil 已过的生效中事实标 expired（只标过期，不删除；
  * 修订历史保留，可审计）。返回被标过期的事实 id。
+ * @deprecated 第 95 批登记：async 路径改用 expireStaleFactsAsync；同步版保留兼容。
  */
 export function expireStaleFacts(home: string | undefined, now = new Date()): { expired: string[] } {
   return withFactsLock(home, () => expireStaleFactsLocked(home, now)) ?? { expired: [] };
@@ -627,6 +849,36 @@ function expireStaleFactsLocked(home: string | undefined, now: Date): { expired:
     }
   }
   return { expired };
+}
+
+/**
+ * expireStaleFacts 的 async 等价（第 95 批）：锁/列事实/锁内预读/CAS
+ * 追加走 async 面，撞号重试与不谎报口径与同步版逐字一致。
+ */
+export async function expireStaleFactsAsync(home: string | undefined, now = new Date()): Promise<{ expired: string[] }> {
+  return (await withFactsLockAsync(home, async () => {
+    const expired: string[] = [];
+    const at = now.toISOString();
+    for (const fact of await listSemanticFactsAsync(home, { includeExpired: true })) {
+      if (fact.status !== "active" || !isFactExpired(fact, now)) continue;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const last = await currentFactRevisionLockedAsync(home, fact.id);
+        if (!last || last.status !== "active") break;
+        const saved = await appendRevisionAsync(home, {
+          ...last,
+          status: "expired",
+          revision: last.revision + 1,
+          updatedAt: at,
+          actor: "dream",
+        });
+        if (saved) {
+          expired.push(fact.id);
+          break;
+        }
+      }
+    }
+    return { expired };
+  })) ?? { expired: [] };
 }
 
 /** 矛盾分组：同一主题下正文不同的生效中事实（纯函数）。 */
@@ -819,14 +1071,14 @@ export interface ModelExtractionResult {
   skippedReason?: string;
 }
 
-/** 抽取花了多少如实记进当月账本（与 dream.ts 的模型润色记账同款写法）。 */
-function recordFactSpend(
+/** 抽取花了多少如实记进当月账本（与 dream.ts 的模型润色记账同款写法；第 95 批切 async 记账）。 */
+async function recordFactSpendAsync(
   home: string,
   config: Record<string, unknown>,
   provider: Provider,
   usage: { prompt_tokens?: number | undefined; completion_tokens?: number | undefined; total_tokens?: number | undefined } | null | undefined,
   now: Date,
-): number | null {
+): Promise<number | null> {
   try {
     const tracker = new UsageTracker();
     tracker.record({ usage: usage ?? null });
@@ -834,7 +1086,7 @@ function recordFactSpend(
     const pricing = resolvePricing(config["pricing"], provider.model ?? null);
     const est = estimateCost(snap, pricing, null);
     if (est.status === "priced" && est.spentUsd !== null) {
-      new UsageLedger(home).recordDelta(snap, null, est.spentUsd, null, provider.model ?? null, now);
+      await new UsageLedger(home).recordDeltaAsync(snap, null, est.spentUsd, null, provider.model ?? null, now);
       return est.spentUsd;
     }
   } catch { /* 记账失败不破坏抽取 */ }
@@ -856,11 +1108,11 @@ export async function runModelExtraction(
   // 整体不抽取，连模型都不调；调用方传解析出的会话来源。
   if (opts.origin === "peer") return { drafts: [], spentUsd: null, skippedReason: "peer-origin" };
   const now = opts.now ?? new Date();
-  const config = loadConfig(home);
+  const config = await loadConfigAsync(home);
   let turns = opts.messages;
   if (!turns) {
     try {
-      turns = loadSession(sessionId, home) ?? [];
+      turns = (await loadSessionAsync(sessionId, home)) ?? [];
     } catch {
       turns = [];
     }
@@ -914,7 +1166,7 @@ export async function runModelExtraction(
   const drafts = parseFactDrafts(out.text, kept);
   let spentUsd: number | null = null;
   if (provider) {
-    spentUsd = recordFactSpend(home, config, provider, out.usage, now);
+    spentUsd = await recordFactSpendAsync(home, config, provider, out.usage, now);
   }
   return { drafts, spentUsd };
 }

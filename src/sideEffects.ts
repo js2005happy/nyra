@@ -12,7 +12,8 @@
 // 径、不记参数原文、不记密钥与正文）；执行本身由调用方完成，队列只负责
 // “记下来 + 恢复时告诉你还剩什么 + 帮你判断做没做过”。
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
@@ -61,12 +62,12 @@ function newEffectId(): string {
   return `se_${randomBytes(6).toString("hex")}`;
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -75,14 +76,15 @@ export function loadSideEffectStore(home: string): SideEffectStore {
   if (!existsSync(path)) return { version: 1, effects: [] };
   if (lstatSync(path).isSymbolicLink()) throw new SideEffectError("副作用队列不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new SideEffectError("副作用队列损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as SideEffectStore).version !== 1 || !Array.isArray((raw as SideEffectStore).effects)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new SideEffectError("副作用队列格式无效，已备份");
   }
   return raw as SideEffectStore;

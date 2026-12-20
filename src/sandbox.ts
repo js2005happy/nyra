@@ -1,9 +1,3 @@
-// src/sandbox.ts — OS 级分级沙箱（隔离执行）。
-// 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI + Gemini CLI + OpenClaw）。
-// 沙箱与审批拆成两轴：沙箱定“物理上能做什么”，审批定“何时问人”。
-// 本文件只管沙箱这一轴：后端探测、后端解析、bwrap 命令行拼接、在 bwrap 内执行。
-// 审批仍在 src/tools.ts 的 checkApproval 里，钩子（PreToolUse/PostToolUse）
-// 仍在宿主机跑（src/hooks.ts），不在沙箱内——职责分工见 docs/sandbox.md。
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,29 +5,18 @@ import { seatbeltAvailable } from "./seatbelt.ts";
 import { windowsSandboxAvailable } from "./windowsSandbox.ts";
 import { seccompProgram, seccompSupported } from "./seccomp.ts";
 import { delimiter, isAbsolute, join } from "node:path";
-/**
- * 统一取消信号（可靠性打磨第 1 项第一批）。cancel.ts 是叶子模块，
- * 不 import 任何 src 内模块，这里静态导入不会形成循环导入。
- */
+/* 统一取消信号（可靠性打磨第 1 项第一批）。cancel.ts 是叶子模块， 不 import 任何 src 内模块，这里静态导入不会形成循 */
 import { cancelErrorFromSignal } from "./cancel.ts";
-// 子进程环境白名单（第四份审计 P0）：childEnv.ts 是叶模块，只引 node 内置。
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 import { SANDBOX_BACKENDS as SANDBOX_BACKENDS_LIST } from "./configSecurity.ts";
 import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { assertSandboxPolicy, defaultSandboxPolicy, describeSandboxPolicy, parseSandboxPolicyDeclaration, parseSandboxPolicySpec, validateSandboxPolicy } from "./sandboxPolicy.ts";
+import type { SandboxPolicyDeclaration, SandboxPolicyGap } from "./sandboxPolicy.ts";
+export { assertSandboxPolicy, defaultSandboxPolicy, describeSandboxPolicy, parseSandboxPolicyDeclaration, parseSandboxPolicySpec, sandboxCapabilityMatrixMarkdown, validateSandboxPolicy, SANDBOX_CAPABILITY_MATRIX, SANDBOX_POLICY_VALUES, SandboxPolicyError } from "./sandboxPolicy.ts";
+export type { SandboxPolicyDeclaration, SandboxPolicyGap, SandboxPolicyValidation } from "./sandboxPolicy.ts";
 
-// 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——三档模式。
-// read-only：只读，任何写/执行/联网都要审批；
-// workspace-write：默认，工作区内可读写跑命令，出工作区写与联网被挡住；
-// danger-full-access：无限制，不推荐，与沙箱互斥（见 buildBwrapArgs）。
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
-// 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——后端选择。
-// auto：Linux 且有 bwrap 时用 bwrap，否则工具级；local：显式只要工具级；
-// bwrap：强制 bwrap，缺失即 fail-closed 报错；e2b：G-P1-39 起是命令后端
-// （云沙箱控制面 + 注册表，见 src/commandBackends.ts）——没配 E2B_API_KEY
-// 时解析失败，有 key 时解析为 e2b；沙箱内跑命令仍须 SDK，未接线，
-// 执行时 fail-closed（见 src/tools.ts 的后端分发）。
-// seatbelt：macOS sandbox-exec；jobobject：Windows Job Object（P0-6）。
 export type SandboxBackend = "auto" | "local" | "bwrap" | "seatbelt" | "jobobject" | "e2b";
 
 export const SANDBOX_MODES: readonly SandboxMode[] = ["read-only", "workspace-write", "danger-full-access"];
@@ -53,6 +36,10 @@ export interface SandboxStatus {
   detail: string;
   /** M4：seccomp 拒单是否可用（只 Linux x86-64）。 */
   seccompAvailable?: boolean;
+  /** 第 133 批：由 mode+allowNet 派生的五维策略声明。 */
+  policy: SandboxPolicyDeclaration;
+  /** 第 133 批：该后端兑现不了的声明维度（空=可兑现；缺口明示不假装）。 */
+  policyGaps: SandboxPolicyGap[];
 }
 
 export interface ResolvedSandbox {
@@ -68,10 +55,12 @@ export interface ResolvedSandbox {
   seatbeltAvailable?: boolean;
   /** Windows 上 PowerShell 是否可用（其他平台恒 false）。 */
   jobObjectAvailable?: boolean;
+  /** 第156批：生效五维声明（派生为底、config.sandbox_policy/NYRA_SANDBOX_POLICY 覆盖），spawn 前统一 assert 用。 */
+  policy: SandboxPolicyDeclaration;
+  /** 第156批：声明是否显式给出（工具级/e2b 只对显式声明 fail-closed）。 */
+  policyExplicit: boolean;
 }
 
-// 仅测试用：全局探测覆盖。端到端测试（CLI main / 网关）没法把 probe 一路传进去，
-// 用它模拟 macOS/Windows；生产代码从不调用，未设置时走真实探测。
 let probeOverride: SandboxProbe | undefined;
 export function setSandboxProbeForTests(probe?: SandboxProbe): void {
   probeOverride = probe;
@@ -102,16 +91,11 @@ function envFlagOn(value: string | undefined): boolean | undefined {
   return undefined;
 }
 
-// 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——bwrap 探测。
-// 只在 Linux 上找：遍历 PATH 查 bwrap 可执行文件（`which` 思路，查可执行位）；
-// Windows/macOS 直接返回 false（本机 macOS/Windows 没有 bwrap，OS 级 Seatbelt 后续再接）。
 export function detectBwrap(pathEnv?: string): boolean {
   return findBwrap(pathEnv) !== null;
 }
 
-/** 第 49 批：bwrap 解析成绝对路径（跳过 PATH 空段/相对段——指向
- * cwd，工作区里放假 bwrap 能顶替沙箱本体、隔离全失效）。runSandboxed
- * spawn 解析出的路径，不裸名回落 PATH 搜索。 */
+/* /** 第 49 批：bwrap 解析成绝对路径（跳过 PATH 空段/相对段——指向 cwd，工作区里放假 bwrap 能顶替沙箱本体、隔 */
 function findBwrap(pathEnv?: string): string | null {
   if (process.platform !== "linux") return null;
   const pathValue = pathEnv ?? process.env["PATH"] ?? "";
@@ -142,20 +126,29 @@ export function resolveSandboxAllowNet(config?: Record<string, unknown> | null):
   return (config?.["sandbox_allow_net"] as boolean | undefined) === true;
 }
 
-// 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——后端解析（本项的核心决定）。
-// 优先级：显式 flag 参数 > NYRA_SANDBOX / ANGEL_SANDBOX 环境变量 > config.sandbox > 默认 auto。
-// auto：Linux 且 bwrap 可用 → bwrap；macOS 且 sandbox-exec 可用 → Seatbelt；
-//   否则 → 工具级（现有 workspace containment + shell 黑名单）。
-//   Windows auto 仍不选 Job Object：未经真机验证，且隔离面与 bwrap/Seatbelt
-//   不同（不管文件，网络只靠工具级拦截），悄悄改变行为会误导用户。
-// local：显式只要工具级，即使用户机器上有 bwrap 也不用——这是退出 OS 沙箱的开关。
-// bwrap：强制要求 bwrap；找不到或非 Linux → 直接抛错（fail-closed），绝不静默降级。
-// e2b：G-P1-39 起是命令后端——没配 E2B_API_KEY 时解析失败（fail-closed，
-// 不静默回落本机）；有 key 时解析为 e2b，执行时走 src/tools.ts 的后端分发，
-// 沙箱内跑命令须 SDK、未接线，执行层再报一次清楚的错。
-// danger-full-access 与沙箱互斥：显式 bwrap + danger 直接抛错；auto + danger 解析为工具级。
-// probe：可选探测覆盖（仅测试用）：platform/bwrapAvailable/seatbeltAvailable/
-//   jobObjectAvailable；生产调用不传，走真实探测。
+/* /** 第155批：策略声明解析——mode+allowNet 派生为底，config.sandbox_policy 对象覆盖，NYRA_S */
+export function resolveSandboxPolicy(config: Record<string, unknown> | null | undefined, mode: SandboxMode, allowNet: boolean): SandboxPolicyDeclaration {
+  let decl = parseSandboxPolicyDeclaration(config?.["sandbox_policy"], defaultSandboxPolicy(mode, allowNet));
+  const spec = sandboxEnv("SANDBOX_POLICY");
+  if (spec !== undefined) decl = parseSandboxPolicySpec(spec, decl);
+  return decl;
+}
+
+/** 第156批：声明是否显式（config.sandbox_policy 非空对象或 NYRA_SANDBOX_POLICY 非空串）。 */
+export function sandboxPolicyExplicit(config: Record<string, unknown> | null | undefined): boolean {
+  const raw = config?.["sandbox_policy"];
+  if (raw !== undefined && raw !== null && typeof raw === "object" && !Array.isArray(raw) && Object.keys(raw).length > 0) return true;
+  const spec = sandboxEnv("SANDBOX_POLICY");
+  return spec !== undefined && spec.trim() !== "";
+}
+
+/** 第156批 spawn 前统一 assert：OS 后端一律校验，工具级/e2b 只校验显式声明；兑现不了抛错不启动。 */
+export function assertResolvedSandboxPolicy(resolved: ResolvedSandbox, opts?: { requireKernel?: boolean }) {
+  const osLevel = resolved.level === "bwrap" || resolved.level === "seatbelt" || resolved.level === "jobobject";
+  if (!osLevel && !resolved.policyExplicit) return validateSandboxPolicy(resolved.policy, resolved.level, opts);
+  return assertSandboxPolicy(resolved.policy, resolved.level, opts);
+}
+
 export interface SandboxProbe {
   platform?: string;
   bwrapAvailable?: boolean;
@@ -177,6 +170,9 @@ export function resolveSandboxBackend(
   const requested = raw as SandboxBackend;
   const mode = resolveSandboxMode(cfg);
   const allowNet = resolveSandboxAllowNet(cfg);
+  // 第156批：生效声明随解析结果走，执行路径 spawn 前统一 assert（非法声明在此 fail-closed）。
+  const policy = resolveSandboxPolicy(cfg, mode, allowNet);
+  const policyExplicit = sandboxPolicyExplicit(cfg);
   const platform = probe?.platform ?? process.platform;
   const bwrapAvailable = probe?.bwrapAvailable ?? detectBwrap();
   const sbAvailable = probe?.seatbeltAvailable ?? seatbeltAvailable();
@@ -186,7 +182,7 @@ export function resolveSandboxBackend(
     if (!process.env["E2B_API_KEY"]) {
       throw new Error("--sandbox e2b 未配置：请设置 E2B_API_KEY 环境变量（Key 只走环境变量，不写进配置文件）；配好后控制面可用，沙箱内跑命令仍须 E2B SDK（未接线），执行时会直接报错、不回落本机");
     }
-    return { backend: "e2b", requested, mode, level: "e2b", allowNet, bwrapAvailable };
+    return { backend: "e2b", requested, mode, level: "e2b", allowNet, bwrapAvailable, policy, policyExplicit };
   }
   if (requested === "bwrap" && mode === "danger-full-access") {
     throw new Error("danger-full-access 与沙箱互斥：该模式要求无限制执行，不能进 bwrap；如需无限制请用 --sandbox local 并自行承担风险");
@@ -198,9 +194,8 @@ export function resolveSandboxBackend(
     if (!bwrapAvailable) {
       throw new Error(`--sandbox bwrap 要求本机安装 bubblewrap，但 PATH 里找不到 bwrap。${BWRAP_INSTALL_HINT}`);
     }
-    return { backend: "bwrap", requested, mode, level: "bwrap", allowNet, bwrapAvailable };
+    return { backend: "bwrap", requested, mode, level: "bwrap", allowNet, bwrapAvailable, policy, policyExplicit };
   }
-  // P0-6：macOS Seatbelt（sandbox-exec）。与 bwrap 同款语义，只是实现换 SBPL。
   if (requested === "seatbelt") {
     if (platform !== "darwin") {
       throw new Error(`--sandbox seatbelt 只支持 macOS（当前平台 ${platform}）；请改回 --sandbox auto 或 --sandbox local`);
@@ -211,12 +206,8 @@ export function resolveSandboxBackend(
     if (mode === "danger-full-access") {
       throw new Error("danger-full-access 与沙箱互斥：该模式要求无限制执行，不能进 Seatbelt；如需无限制请用 --sandbox local 并自行承担风险");
     }
-    return { backend: "seatbelt", requested, mode, level: "seatbelt", allowNet, bwrapAvailable, seatbeltAvailable: true };
+    return { backend: "seatbelt", requested, mode, level: "seatbelt", allowNet, bwrapAvailable, seatbeltAvailable: true, policy, policyExplicit };
   }
-  // P0-6：Windows Job Object（PowerShell + kernel32）。与 bwrap/Seatbelt 同款语义，
-  // 只是隔离面不同：Job Object 只管进程生命周期与资源（随作业死、进程数上限），
-  // 不管文件——文件仍由工具级规则兜底（见 docs/sandbox.md，不夸大）；网络在
-  // allowNet=false 时由 jobobject 分支的工具级拦截补（见 src/tools.ts）。
   if (requested === "jobobject") {
     if (platform !== "win32") {
       throw new Error(`--sandbox jobobject 只支持 Windows（当前平台 ${platform}）；请改回 --sandbox auto 或 --sandbox local`);
@@ -227,27 +218,21 @@ export function resolveSandboxBackend(
     if (mode === "danger-full-access") {
       throw new Error("danger-full-access 与沙箱互斥：该模式要求无限制执行，不能进 Job Object；如需无限制请用 --sandbox local 并自行承担风险");
     }
-    return { backend: "jobobject", requested, mode, level: "jobobject", allowNet, bwrapAvailable, jobObjectAvailable: true };
+    return { backend: "jobobject", requested, mode, level: "jobobject", allowNet, bwrapAvailable, jobObjectAvailable: true, policy, policyExplicit };
   }
   if (requested === "local") {
-    return { backend: "local", requested, mode, level: "tool-level", allowNet, bwrapAvailable };
+    return { backend: "local", requested, mode, level: "tool-level", allowNet, bwrapAvailable, policy, policyExplicit };
   }
-  // auto：danger-full-access 显式要无限制，不强制进沙箱，落到工具级。
   if (mode === "danger-full-access") {
-    return { backend: "local", requested, mode, level: "tool-level", allowNet, bwrapAvailable };
+    return { backend: "local", requested, mode, level: "tool-level", allowNet, bwrapAvailable, policy, policyExplicit };
   }
   if (platform === "linux" && bwrapAvailable) {
-    return { backend: "bwrap", requested, mode, level: "bwrap", allowNet, bwrapAvailable };
+    return { backend: "bwrap", requested, mode, level: "bwrap", allowNet, bwrapAvailable, policy, policyExplicit };
   }
-  // auto 在 macOS 上选 Seatbelt：sandbox-exec 是系统自带，SBPL 走最小集
-  // profile（只放工作目录写 + 本地回环），与显式 --sandbox seatbelt 同款语义。
   if (platform === "darwin" && sbAvailable) {
-    return { backend: "seatbelt", requested, mode, level: "seatbelt", allowNet, bwrapAvailable, seatbeltAvailable: true };
+    return { backend: "seatbelt", requested, mode, level: "seatbelt", allowNet, bwrapAvailable, seatbeltAvailable: true, policy, policyExplicit };
   }
-  // 注意：auto 仍不自动选 Job Object：Windows 一侧未经真机验证，且 Job Object
-  // 的隔离面与 bwrap/Seatbelt 不同（不管文件，网络只靠工具级拦截），悄悄改变
-  // 行为会误导用户；需要 Windows 进程级沙箱请显式 --sandbox jobobject。
-  return { backend: "local", requested, mode, level: "tool-level", allowNet, bwrapAvailable };
+  return { backend: "local", requested, mode, level: "tool-level", allowNet, bwrapAvailable, policy, policyExplicit };
 }
 
 /** auto 回落到工具级时，在 doctor 与首次 shell 执行时给一次的提示文案。 */
@@ -302,10 +287,10 @@ export function getSandboxStatus(
   try { mode = resolveSandboxMode(config); } catch { /* 模式非法时 doctor 仍要出状态，detail 里说明 */ }
   try {
     const resolved = resolveSandboxBackend(config, flag, probe);
-    // 各后端一句话状态见 describeSandboxLevel（纯函数，可单测）。
-    // 注意：之前这里只有 bwrap 一个分支，seatbelt 会误落进工具级提示——已一并修掉。
     const detail = describeSandboxLevel(resolved);
-    return { backend: resolved.backend, mode: resolved.mode, bwrapAvailable, seatbeltAvailable: seatbeltAvailableFlag, jobObjectAvailable: jobObjectAvailableFlag, level: resolved.level, detail, seccompAvailable: seccompSupported() };
+    const policy = resolved.policy;
+    const policyGaps = validateSandboxPolicy(policy, resolved.level).gaps;
+    return { backend: resolved.backend, mode: resolved.mode, bwrapAvailable, seatbeltAvailable: seatbeltAvailableFlag, jobObjectAvailable: jobObjectAvailableFlag, level: resolved.level, detail: `${detail}；${describeSandboxPolicy(policy, resolved.level)}`, seccompAvailable: seccompSupported(), policy, policyGaps };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return {
@@ -313,50 +298,25 @@ export function getSandboxStatus(
       mode, bwrapAvailable, seatbeltAvailable: seatbeltAvailableFlag, jobObjectAvailable: jobObjectAvailableFlag, level: "none",
       detail: `沙箱配置未生效：${message}`,
       seccompAvailable: seccompSupported(),
+      policy: defaultSandboxPolicy(mode, resolveSandboxAllowNet(config)),
+      policyGaps: validateSandboxPolicy(defaultSandboxPolicy(mode, resolveSandboxAllowNet(config)), "none").gaps,
     };
   }
 }
 
-// 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——bwrap 命令行拼接。
-// 工作目录可写（--bind），系统目录只读（--ro-bind，只挂真实存在的目录，
-// 不存在的跳过，不让 bwrap 因缺目录启动失败），默认断网（--unshare-net，
-// allowNet 时不加；断网时先加 --unshare-user-try，否则无特权用户配不了
-// loopback），--die-with-parent 保证父进程退出时沙箱一起死。
-// read-only 模式工作目录也改 --ro-bind；danger-full-access 拒绝进 bwrap，直接抛错。
-/**
- * bwrap 挂载面（buildBwrapArgs 与 buildBwrapArgv 共用）：断网、随父进程死、
- * 系统目录只读挂载、/proc /dev /tmp、工作目录按模式绑定。
- * extraRoBinds：工作区外的目录（只读追加，调用方保证是已存在的目录）。
- */
+/* bwrap 挂载面（buildBwrapArgs 与 buildBwrapArgv 共用）：断网、随父进程死、 系统目录只读挂载、/proc */
 function bwrapBaseArgs(opts: { workdir: string; allowNet: boolean; mode: SandboxMode; extraRoBinds?: string[]; env?: Record<string, string> | undefined; seccompFd?: number | undefined }): string[] {
   if (opts.mode === "danger-full-access") {
     throw new Error("danger-full-access 与沙箱互斥：该模式要求无限制执行，不能进 bwrap；如需无限制请用 --sandbox local 并自行承担风险");
   }
   const args: string[] = ["bwrap"];
   if (!opts.allowNet) {
-    // 无特权用户在 init user ns 拥有的 net ns 里配不了 loopback（bwrap 报
-    // "loopback: Failed RTM_NEWADDR"）；先建 user ns 才能拿到 CAP_NET_ADMIN。
-    // -try：在禁了无特权 userns 的机器上退回原行为，不硬失败。
     args.push("--unshare-user-try");
     args.push("--unshare-net");
   }
   args.push("--die-with-parent");
-  // 第 48 批：独立 pid ns + /proc 改 tmpfs 空挂——此前 --proc 挂
-  // 宿主 proc，沙箱内可读 /proc/<nyra-pid>/environ 拿到父进程
-  // 环境；新 pid ns 里挂真 proc 在部分容器被拒（Operation not
-  // permitted），空 tmpfs 既堵 environ 又不硬失败（需要
-  // /proc/self 的程序在沙箱里读不到，属可接受收口）。
   args.push("--unshare-pid");
-  // M4：seccomp 拒单（fd 由调用方在 spawn 时传进子进程，见 runSandboxed）。
   if (opts.seccompFd !== undefined) args.push("--seccomp", String(opts.seccompFd));
-  // 第 47 批：不再生成 --clearenv/--setenv。bwrap 默认把自身环境原样传给
-  // 沙箱内进程（本机 bwrap 实测：FOO=hello bwrap … sh -c 'echo $FOO' 有值），
-  // 所以环境收口靠 spawn 侧的 env（白名单 + 显式变量，见 runSandboxed /
-  // mcp.ts / eval 的 cleanEvalEnv）。--setenv 把变量值写进 bwrap 的 argv，
-  // 同机其他用户能从 /proc/<pid>/cmdline 读到显式变量（如 Vault 代填凭证），
-  // spawn env 不进 argv。opts.env 保留在签名里兼容调用方，但不再展开成参数；
-  // 调用方必须自己把同一份 env 传给 spawn，否则沙箱会继承整份 process.env。
-  // 只读挂载系统目录：只挂真实存在的，不存在的跳过。
   for (const dir of ["/usr", "/lib", "/lib64", "/bin", "/etc"]) {
     if (existsSync(dir)) args.push("--ro-bind", dir, dir);
   }
@@ -374,20 +334,10 @@ export function buildBwrapArgs(
   command: string,
   opts: { workdir: string; allowNet: boolean; mode: SandboxMode; env?: Record<string, string> | undefined; seccompFd?: number | undefined },
 ): string[] {
-  // 第 49 批登记：command 整段经沙箱内 /bin/sh -c 解释是 shell
-  // 工具本职（审批在 tools.ts 上游）；workdir/extraRoBinds 是
-  // --bind/--ro-bind/--chdir 的值、只当路径消费，-- 之后才是命令，
-  // 路径以 - 开头也变不成 bwrap flag。env 只经 spawn env 传
-  // （见 bwrapBaseArgs 第 47 批注释），不进 argv。
   return [...bwrapBaseArgs(opts), "--", "/bin/sh", "-c", command];
 }
 
-/**
- * argv 版（MCP 服务器进程用）：与 buildBwrapArgs 同款挂载面，但不经过
- * /bin/sh -c——长驻 stdio 进程直接当 bwrap 的子进程跑，stdio 管道原样透传。
- * extraRoBinds：服务器可执行文件与绝对路径参数所在目录（只读追加），
- * 否则工作区外的服务器文件在沙箱里读不到。
- */
+/* argv 版（MCP 服务器进程用）：与 buildBwrapArgs 同款挂载面，但不经过 /bin/sh -c——长驻 stdio 进程 */
 export function buildBwrapArgv(
   command: string,
   args: string[],
@@ -404,28 +354,17 @@ export interface RunSandboxedOptions {
   timeout?: number;
   /** 流式回显：每收到一块输出就回调（stream 为 stdout/stderr）。 */
   onStream?: ((stream: "stdout" | "stderr", text: string) => void) | undefined;
-  /**
-   * 额外环境变量（缺口 42 第二批：电脑 Vault 代填凭证用）。只做显式声明的
-   * 变量——与白名单合并后经 spawn env 传进沙箱（不进 bwrap argv，
-   * 不透传整份 process.env）；不传时只传白名单变量。
-   */
+  /* 额外环境变量（缺口 42 第二批：电脑 Vault 代填凭证用）。只做显式声明的 变量——与白名单合并后经 spawn env 传进沙箱（不 */
   env?: Record<string, string> | undefined;
-  /**
-   * 取消信号（可靠性打磨第 1 项第一批）：abort 时杀掉整个 bwrap 进程组，
-   * 以 CancelError 拒绝（不是超时结果）。不传时行为与原来一致。
-   */
+  /* 取消信号（可靠性打磨第 1 项第一批）：abort 时杀掉整个 bwrap 进程组， 以 CancelError 拒绝（不是超时结果）。不传 */
   signal?: AbortSignal | undefined;
-  /**
-   * M4：seccomp 拒单（默认关）。开了就在 bwrap 里加载拒单程序；
-   * 本机不支持（非 Linux x86-64）时直接抛错、不进沙箱也不裸奔。
-   */
+  /* M4：seccomp 拒单（默认关）。开了就在 bwrap 里加载拒单程序； 本机不支持（非 Linux x86-64）时直接抛错、不进沙箱 */
   seccomp?: boolean;
-  /**
-   * M4：出口代理地址（如 http://127.0.0.1:端口，EgressGate.listen 返回的）。
-   * 只设 http_proxy/https_proxy 环境变量（代理本身由调用方起停、管生命周期）；
-   * 不传时沙箱里的网络行为与原来一致。
-   */
+  /* M4：出口代理地址（如 http://127.0.0.1:端口，EgressGate.listen 返回的）。 只设 http_proxy/ */
   egressProxy?: string;
+  /** 第155批：自选五维声明，spawn 前 assert（兑现不了 fail-closed 不启动）；不传用 mode+allowNet 派生。 */
+  policy?: SandboxPolicyDeclaration;
+  requireKernelPolicy?: boolean;
 }
 
 export interface RunSandboxedResult {
@@ -434,9 +373,6 @@ export interface RunSandboxedResult {
   stderr: string;
 }
 
-// 调研报告第 9 项：OS 级分级沙箱（学 Codex CLI）——在 bwrap 内实际执行命令。
-// 无 bwrap 时抛 SandboxUnavailableError（调用方据此降级或 fail-closed，绝不静默裸奔）。
-// spawn 写法复用 src/tools.ts 的 shell 执行：/bin/sh -c 跑命令、整进程组杀、超时处理。
 export async function runSandboxed(
   command: string,
   opts: RunSandboxedOptions,
@@ -444,9 +380,8 @@ export async function runSandboxed(
   if (!detectBwrap()) {
     throw new SandboxUnavailableError(`bwrap 不可用，无法进入 OS 沙箱。${BWRAP_INSTALL_HINT}`);
   }
-  // M4：seccomp 拒单——本机不支持时 fail-closed（不进沙箱也不裸奔）。
-  // 程序写进临时文件、fd 传给 bwrap（--seccomp 3）；spawn 成功后父进程
-  // 就可以关掉自己的 fd（子进程已继承），临时目录随即清掉。
+  // 第155批：spawn 前统一 assert（gpu=deny 等兑现不了的声明直接拒绝，不启动不降级）。
+  assertSandboxPolicy(opts.policy ?? defaultSandboxPolicy(opts.mode, opts.allowNet), "bwrap", { requireKernel: opts.requireKernelPolicy === true });
   let seccompFd: number | null = null;
   if (opts.seccomp === true) {
     if (!seccompSupported()) {
@@ -463,10 +398,6 @@ export async function runSandboxed(
     }
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
-  // 子进程环境走白名单（第四份审计 P0）：PATH/HOME/语言/代理 + 调用方
-  // 显式声明的变量；密钥类一律不传。第 47 批起只经 spawn env 传给 bwrap
-  // （bwrap 默认继承自身环境给沙箱内进程），不再展开成 --setenv 参数。
-  // M4：egressProxy 只设四个代理变量（代理本身由调用方起停）。
   const childEnv = buildChildEnv({
     ...opts.env,
     ...(opts.egressProxy
@@ -475,13 +406,9 @@ export async function runSandboxed(
   });
   const args = buildBwrapArgs(command, {
     ...opts, env: childEnv,
-    // --seccomp 后跟的是子进程里的 fd 号：stdio[3] 传过去，子进程里就是 3，
-    // 与父进程 openSync 拿到的号无关（Node 会把 stdio[i] 映射成子进程 fd i）。
     seccompFd: seccompFd !== null ? 3 : undefined,
   });
   const timeoutMs = (opts.timeout ?? 60) * 1000;
-  // 可靠性打磨第 1 项第一批：信号已 abort 时不启动，直接以 CancelError
-  // 拒绝（调用方认得出“这是取消”，不记成沙箱失败）。
   if (opts.signal?.aborted) {
     if (seccompFd !== null) { try { closeSync(seccompFd); } catch { /* ignore */ } }
     throw cancelErrorFromSignal(opts.signal, "stop");
@@ -501,9 +428,7 @@ export async function runSandboxed(
       return;
     }
     registerTrackedProcessTree(child, "bwrap");
-    // spawn 已返回：子进程继承了 fd，父进程的这份可以关了。
     if (seccompFd !== null) { try { closeSync(seccompFd); } catch { /* ignore */ } seccompFd = null; }
-    // 第 54 批：累积封顶（同 tools shell 口径），省略量拼进 stderr 尾。
     const stdoutCap = new CappedText(shellOutputCapChars());
     const stderrCap = new CappedText(shellOutputCapChars());
     const cappedStdout = (): string => stdoutCap.text() + (stdoutCap.note() ? `\n${stdoutCap.note()}` : "");
@@ -525,7 +450,6 @@ export async function runSandboxed(
       opts.signal?.removeEventListener("abort", onAbort);
       rejectPromise(cancelErrorFromSignal(opts.signal!, "stop"));
     };
-    // 第 68 批：整树杀走 procTree（bwrap 本身有 pid ns 兜底，这里杀宿主侧整组）。
     const killTree = (): void => { killProcessTree(child); };
     const onAbort = (): void => {
       cancelled = true;

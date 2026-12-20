@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { checkShellDenied, MUTATING_TOOLS } from "./tools.ts";
 import { ALWAYS_ASK_TOOLS } from "./mode.ts";
 import { resolveNyraHome } from "./memory.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { appendLedgerLine } from "./resourceLimits.ts";
 
@@ -118,7 +118,7 @@ export function logAudit(record: AuditRecord, home?: string): void {
     const h = resolveNyraHome(home);
     mkdirSync(h, { recursive: true, mode: 0o700 });
     appendLedgerLine(auditPath(home), JSON.stringify(record)); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(auditPath(home));
+    void scheduleCoalescedFsyncAsync(auditPath(home));
   } catch (err) { /* 审计写失败不阻塞审批本身，但丢账要可见（第 44 批） */ warnAuditWriteFailure("approvals_audit.jsonl", err); }
 }
 

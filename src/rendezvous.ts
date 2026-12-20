@@ -16,7 +16,8 @@
 // - 纪元：节点账本每次变更 epoch +1；队列派发时校验纪元，
 //   旧纪元路由作废（见 workQueue.ts）。
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
@@ -50,8 +51,8 @@ export function rendezvousPath(home: string): string {
   return join(resolveNyraHome(home), RENDEZVOUS_FILE);
 }
 
-function backupCorrupt(path: string): void {
-  try { copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`); } catch { /* ignore */ }
+function backupCorrupt(path: string, fp: string): void {
+  try { copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp); } catch { /* ignore */ }
 }
 
 export function loadRendezvous(home: string): RendezvousStore {
@@ -59,16 +60,17 @@ export function loadRendezvous(home: string): RendezvousStore {
   if (!existsSync(path)) return { version: 1, epoch: 1, nodes: [] };
   if (lstatSync(path).isSymbolicLink()) throw new RendezvousError("Rendezvous 账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new RendezvousError("Rendezvous 账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as RendezvousStore).version !== 1 ||
     !Array.isArray((raw as RendezvousStore).nodes) ||
     typeof (raw as RendezvousStore).epoch !== "number") {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new RendezvousError("Rendezvous 账本格式无效，已备份");
   }
   return raw as RendezvousStore;

@@ -24,15 +24,16 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
-import { atomicWriteFileSync, scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { atomicWriteFileSync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { appendLedgerLine, checkDiskWatermark, limitFromEnv } from "./resourceLimits.ts";
 import {
   appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync,
   rmSync, statSync, writeFileSync,
 } from "node:fs";
+import { stat as statAsync } from "node:fs/promises";
 import { join, resolve, relative, dirname, sep } from "node:path";
 import { atomicWrite, MAX_FILE_BYTES } from "./checkpoints.ts";
-import { isWithinCanonical } from "./pathGuard.ts";
+import { canonicalPathKey, isWithinCanonical } from "./pathGuard.ts";
 import { scrubSecrets } from "./memoryExchange.ts";
 import { rewindToSnapshot } from "./rewind.ts";
 import type { ConversationStore } from "./conversations.ts";
@@ -274,28 +275,25 @@ export function runShadowGitAsync(args: string[], cwd: string, timeoutMs = GIT_T
   });
 }
 
-// 第 73 批：async 快照/恢复同目录串行队列。同步版靠阻塞事件循环
-// 天然串行；async 版 await git 期间并发调用会交错写同一影子仓
-// （git add/commit 抢 index.lock、meta 目录互踩），故按影子目录
-// 排队（同进程多实例共用一张表）。跨进程竞态是既有边界（无文件
-// 锁，本批不扩）。async 在飞时同步 snapshot/restore 直接拒绝
-// （见 assertNoAsyncInFlight），不与 async 交错写仓。
+// 73：async 快照/恢复同目录串行队列（防交错写影子仓）；跨进程
+// 无文件锁既有边界。async 在飞时同步调用拒绝。109 键改别名同链。
 const asyncChains = new Map<string, Promise<unknown>>();
 const asyncInFlight = new Map<string, number>();
 
 function enqueueShadowAsync<T>(directory: string, fn: () => Promise<T>): Promise<T> {
-  asyncInFlight.set(directory, (asyncInFlight.get(directory) ?? 0) + 1);
-  const prev = asyncChains.get(directory) ?? Promise.resolve();
+  const key = canonicalPathKey(directory);
+  asyncInFlight.set(key, (asyncInFlight.get(key) ?? 0) + 1);
+  const prev = asyncChains.get(key) ?? Promise.resolve();
   const run = prev.then(fn, fn);
   const tail = run.then(
-    () => { if (asyncChains.get(directory) === tail) asyncChains.delete(directory); },
-    () => { if (asyncChains.get(directory) === tail) asyncChains.delete(directory); },
+    () => { if (asyncChains.get(key) === tail) asyncChains.delete(key); },
+    () => { if (asyncChains.get(key) === tail) asyncChains.delete(key); },
   );
-  asyncChains.set(directory, tail);
+  asyncChains.set(key, tail);
   return run.finally(() => {
-    const n = (asyncInFlight.get(directory) ?? 1) - 1;
-    if (n <= 0) asyncInFlight.delete(directory);
-    else asyncInFlight.set(directory, n);
+    const n = (asyncInFlight.get(key) ?? 1) - 1;
+    if (n <= 0) asyncInFlight.delete(key);
+    else asyncInFlight.set(key, n);
   });
 }
 
@@ -311,6 +309,13 @@ export function buildRestoreNote(result: RestoreResult): string {
     "后续操作请重新读取文件，不要假设此前改动仍存在。";
 }
 
+/**
+ * createAsync 的延迟校验标记（第 98 批）：模块私有 symbol，外部
+ * 拿不到、传不进来，公开构造面不变；只有 createAsync 能建
+ * 「先 async 校验 workdir、构造器跳过同步 stat」的实例。
+ */
+const DEFERRED_WORKDIR_CHECK = Symbol("ShadowSnapshotStore.deferredWorkdirCheck");
+
 export class ShadowSnapshotStore {
   readonly workdir: string;
   readonly directory: string;
@@ -324,9 +329,18 @@ export class ShadowSnapshotStore {
   private gitAvailableAsyncFn: (() => Promise<boolean>) | null;
   private gitAvailableCache: boolean | null = null;
 
-  constructor(home: string, workdir: string, sessionId = "", opts?: ShadowSnapshotOptions) {
+  /**
+   * @deprecated 第 98 批登记：async 路径改用 ShadowSnapshotStore.createAsync
+   * （Agent.createAsync 已切）；同步版保留兼容。末参为模块私有
+   * 延迟校验标记，外部不传。
+   */
+  constructor(
+    home: string, workdir: string, sessionId = "", opts?: ShadowSnapshotOptions,
+    deferred?: typeof DEFERRED_WORKDIR_CHECK,
+  ) {
     const resolved = resolve(workdir);
-    if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+    if (deferred !== DEFERRED_WORKDIR_CHECK
+      && (!existsSync(resolved) || !statSync(resolved).isDirectory())) {
       throw new ShadowSnapshotError("工作目录不存在");
     }
     this.workdir = resolved;
@@ -345,6 +359,21 @@ export class ShadowSnapshotStore {
         : (args, cwd) => runShadowGitAsync(args, cwd, timeoutMs));
     this.gitAvailableFn = opts?.gitAvailable ?? null;
     this.gitAvailableAsyncFn = opts?.gitAvailableAsync ?? null;
+  }
+
+  /**
+   * 构造器的 async 工厂双生（第 98 批）：workdir 存在且为目录的
+   * 校验走 fs/promises，报错文案与同步构造逐字一致（fail-closed，
+   * 不出半成品）；指纹/目录/git 执行器口径不变。
+   */
+  static async createAsync(
+    home: string, workdir: string, sessionId = "", opts?: ShadowSnapshotOptions,
+  ): Promise<ShadowSnapshotStore> {
+    const resolved = resolve(workdir);
+    let isDir = false;
+    try { isDir = (await statAsync(resolved)).isDirectory(); } catch { isDir = false; }
+    if (!isDir) throw new ShadowSnapshotError("工作目录不存在");
+    return new ShadowSnapshotStore(home, workdir, sessionId, opts, DEFERRED_WORKDIR_CHECK);
   }
 
   gitAvailable(): boolean {
@@ -372,7 +401,7 @@ export class ShadowSnapshotStore {
 
   /** async 在飞时拒绝同步快照/恢复，避免两路交错写同一影子仓（第 73 批）。 */
   private assertNoAsyncInFlight(): void {
-    if ((asyncInFlight.get(this.directory) ?? 0) > 0) {
+    if ((asyncInFlight.get(canonicalPathKey(this.directory)) ?? 0) > 0) {
       throw new ShadowSnapshotError("影子快照异步操作进行中，同步调用已拒绝以免交错写影子仓，请改走 snapshotAsync/restoreAsync");
     }
   }
@@ -454,7 +483,7 @@ export class ShadowSnapshotStore {
   private appendIndex(record: SnapshotRecord): void {
     mkdirSync(this.directory, { recursive: true });
     appendFileSync(this.indexPath(), JSON.stringify(record) + "\n", "utf-8");
-    scheduleCoalescedFsync(this.indexPath());
+    void scheduleCoalescedFsyncAsync(this.indexPath());
   }
 
   private readBefore(target: string): { data: Buffer | null; skipped: string | null } {
@@ -913,7 +942,7 @@ export class ShadowSnapshotStore {
         backend: record.backend, files_restored: filesRestored, files_deleted: filesDeleted,
         messages_kept: result.messages_kept, messages_deleted: result.messages_deleted,
       })); // 第 56 批：分段轮转，只分段不删行
-      scheduleCoalescedFsync(this.restoresPath());
+      void scheduleCoalescedFsyncAsync(this.restoresPath());
     } catch { /* 审计日志写失败不影响已完成的恢复 */ }
     try {
       const fields: Record<string, unknown> = {

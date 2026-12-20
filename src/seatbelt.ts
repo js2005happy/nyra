@@ -1,20 +1,6 @@
-// src/seatbelt.ts — P0-6：macOS Seatbelt 沙箱（学 Claude Code 用 sandbox-exec）。
-//
-// 与 Linux 的 bwrap 是同一层东西：内核级拦截，不是"工具级规则"。差别在于
-// macOS 用 SBPL（Sandbox Profile Language，一个 Scheme 方言）描述策略，通过
-// `sandbox-exec -p '<profile>' <cmd>` 执行。
-//
-// 本模块只做两件事，且都是纯函数/只读探测，便于在非 macOS 机器上单测：
-//   1. buildSeatbeltProfile()：把 Nyra 的 mode + workdir + allowNet 翻译成 SBPL
-//   2. seatbeltBinary()：定位 sandbox-exec（macOS 上固定 /usr/bin/sandbox-exec）
-//
-// 真正的执行在 tools.ts 的 shell 分支里（与 bwrap 同款），本模块不 spawn。
-//
-// 已知边界（写清楚，别让人以为它能替代容器）：
-//   - SBPL 只能约束文件/网络/进程等系统调用面，不能防"工作目录内的逻辑破坏"
-//   - macOS 上 subprocess 继承沙箱，逃逸需要沙箱漏洞；但 fork 出的 daemon 只要
-//     在 profile 允许范围内仍可运行
-//   - Apple 未把 SBPL 当稳定 API，语法可能随系统版本变化；profile 走最小集
+// src/seatbelt.ts — P0-6：macOS Seatbelt 沙箱（sandbox-exec + SBPL 内核级拦截）。
+// buildSeatbeltProfile 纯函数 + seatbeltBinary 探测 + runSeatbelt 执行（失败抛错不裸奔）。
+// 边界：只约束系统调用面，不防工作区内逻辑破坏；SBPL 非 Apple 稳定 API，profile 走最小集。
 import { existsSync, realpathSync } from "node:fs";
 import { posix } from "node:path";
 /**
@@ -25,6 +11,7 @@ import { cancelErrorFromSignal } from "./cancel.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { CappedText, shellOutputCapChars } from "./resourceLimits.ts";
 import { killProcessTree, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
+import { assertSandboxPolicy, defaultSandboxPolicy, type SandboxPolicyDeclaration } from "./sandboxPolicy.ts";
 
 export type SeatbeltMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -317,8 +304,10 @@ export class SeatbeltUnavailableError extends Error {
 
 export async function runSeatbelt(
   command: string,
-  opts: { workdir: string; mode: SeatbeltMode; allowNet: boolean; timeout?: number; profileExtra?: string[]; signal?: AbortSignal | undefined },
+  opts: { workdir: string; mode: SeatbeltMode; allowNet: boolean; timeout?: number; profileExtra?: string[]; signal?: AbortSignal | undefined; policy?: SandboxPolicyDeclaration; requireKernelPolicy?: boolean },
 ): Promise<SeatbeltRunResult> {
+  // 第156批：spawn 前统一 assert（与 bwrap 同口径；先于可用性检查，兑现不了的声明不启动不降级）。
+  assertSandboxPolicy(opts.policy ?? defaultSandboxPolicy(opts.mode, opts.allowNet), "seatbelt", { requireKernel: opts.requireKernelPolicy === true });
   const bin = seatbeltBinary();
   if (!bin) throw new SeatbeltUnavailableError("sandbox-exec 不可用（仅 macOS 提供）");
   const profile = buildSeatbeltProfile({

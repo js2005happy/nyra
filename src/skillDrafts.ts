@@ -19,12 +19,18 @@ import {
   openSync, writeSync, fsyncSync, closeSync, rmSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
+import {
+  access as accessAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync,
+  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { parseSkillText, saveSkillFile, loadSkills, canonicalSkillDirs, findAtomicCover, isValidSkillName, listInlineCommands, type Skill, type SkillLayer } from "./skills.ts";
+import { parseSkillText, saveSkillFile, saveSkillFileAsync, loadSkills, loadSkillsAsync, canonicalSkillDirs, findAtomicCover, isValidSkillName, listInlineCommands, type Skill, type SkillLayer } from "./skills.ts";
 import { suspiciousLabels } from "./untrusted.ts";
-import { loadSkillUsage } from "./skillUsage.ts";
-import { appendLedgerLine } from "./resourceLimits.ts";
+import { loadSkillUsage, loadSkillUsageAsync } from "./skillUsage.ts";
+import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
 import { type RunStore } from "./runs.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class SkillDraftError extends Error {
   constructor(message: string) {
@@ -176,33 +182,38 @@ function atomicWriteJson(path: string, data: unknown): void {
 * 读草稿账本；不存在返回空账本；损坏时先备份再抛错（fail-closed：
 * 草稿状态丢了不能悄悄重建，否则已批准的草稿会被重复安装）。
 */
+/** @deprecated 第 97 批登记：async 路径改用 loadDraftLedgerAsync；同步版保留兼容。 */
 export function loadDraftLedger(home: string): DraftLedger {
   const path = skillDraftLedgerPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, drafts: [] };
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new SkillDraftError(`草稿账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as DraftLedger).drafts)) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new SkillDraftError(`草稿账本格式无效，已备份到 ${backup}`);
   }
   return raw as DraftLedger;
 }
 
+/** @deprecated 第 97 批登记：async 路径改用 saveDraftLedgerAsync；同步版保留兼容。 */
 export function saveDraftLedger(home: string, ledger: DraftLedger): void {
   atomicWriteJson(skillDraftLedgerPath(home), ledger);
 }
 
+/** @deprecated 第 97 批登记：async 路径改用 listDraftsAsync；同步版保留兼容。 */
 export function listDrafts(home: string): SkillDraft[] {
   return loadDraftLedger(home).drafts;
 }
 
+/** @deprecated 第 97 批登记：async 路径改用 findDraftAsync；同步版保留兼容。 */
 export function findDraft(home: string, name: string): SkillDraft | null {
   return loadDraftLedger(home).drafts.find((d) => d.name === name) ?? null;
 }
@@ -235,6 +246,7 @@ export function slugFromTask(task: string, runId: string): string {
 }
 
 /** 名字去重：与已装技能、已有草稿重名时加 -2、-3 后缀。 */
+/** @deprecated 第 98 批登记：async 路径改用 uniqueDraftNameAsync；同步版保留兼容。 */
 export function uniqueDraftName(home: string, workdir: string, base: string): string {
   const taken = new Set<string>();
   try {
@@ -263,6 +275,8 @@ export interface DraftExtraction {
   verifyCommand: string | null;
 }
 
+// 第 100 批登记：同步版保留兼容，内部 readEvents 同步残余不切；
+// async 路径走 extractFromRunAsync（readEventsAsync）。
 function extractFromRun(store: RunStore, runId: string): DraftExtraction {
   const state = store.load(runId);
   const toolNames: string[] = [];
@@ -389,6 +403,7 @@ export interface DraftResult {
 * 不合资格的运行返回 { draft: null, reason }（不抛错、不写盘）；
 * 低质草稿会写盘，但状态直接是 archived（自动归档，不进待批准）。
 */
+/** @deprecated 第 98 批登记：async 路径改用 draftSkillFromRunAsync；同步版保留兼容。 */
 export function draftSkillFromRun(
   store: RunStore,
   runId: string,
@@ -464,6 +479,7 @@ export function draftSkillFromRun(
 * 自动起草钩子（RunRecorder 收尾时调）：只起草、不批准；任何失败都吞掉、
 * 永不破坏运行本身。沉淀未开启时直接返回 null（连运行记录都不读）。
 */
+/** @deprecated 第 98 批登记：async 路径改用 maybeAutoDraftAsync；同步版保留兼容。 */
 export function maybeAutoDraft(
   home: string,
   config: Record<string, unknown>,
@@ -503,6 +519,7 @@ export interface DraftVerification {
 * 重做一遍”。通过后在账本上记 verified_at，批准时认这条记录；没验证的草稿
 * 不能批准。重复验证会刷新 verified_at（重新记一条验证事件）。
 */
+/** @deprecated 第 97 批登记：async 路径改用 verifyDraftAsync；同步版保留兼容。 */
 export function verifyDraft(
   home: string,
   name: string,
@@ -574,6 +591,7 @@ export function verifyDraft(
 }
 
 /** 今天已入库几个（按账本 updated_at 的日期算，与安装时刷新的时间同一口径）。 */
+/** @deprecated 第 97 批登记：async 路径改用 admittedTodayCountAsync；同步版保留兼容。 */
 export function admittedTodayCount(home: string, today = new Date().toISOString().slice(0, 10)): number {
   return loadDraftLedger(home).drafts.filter(
     (d) => d.status === "installed" && (d.updated_at ?? "").slice(0, 10) === today,
@@ -590,6 +608,7 @@ export function admittedTodayCount(home: string, today = new Date().toISOString(
 * 人可以直接改草稿文件（包括改名、改层），以文件内容为准；第 52 批起
 * 改完须重新 verify（批准校验验证时记的 sha256 一致）。
 */
+/** @deprecated 第 97 批登记：async 路径改用 approveDraftAsync；同步版保留兼容。 */
 export function approveDraft(
   home: string,
   name: string,
@@ -652,7 +671,250 @@ export function approveDraft(
   return { draft, installedPath };
 }
 
+
+/** atomicWriteJson 的 async 等价（第 97 批）：tmp+fsync+rename、0600 口径一致。 */
+async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> {
+  await mkdirAsync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const fh = await openAsync(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(JSON.stringify(data, null, 2) + "\n", "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    await renameAsync(tmp, path);
+  } catch (err: unknown) {
+    try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+/**
+ * loadDraftLedger 的 async 等价（第 97 批）：不存在回空账本；损坏/
+ * 格式无效先备份（rename 移走，同同步版）再抛错，文案逐字一致。
+ * 同步版保留兼容。
+ */
+export async function loadDraftLedgerAsync(home: string): Promise<DraftLedger> {
+  const path = skillDraftLedgerPath(home);
+  const fp = await fileFingerprintAsync(path);
+  let rawText: string;
+  try {
+    rawText = await readFileAsync(path, "utf-8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, drafts: [] };
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
+    throw new SkillDraftError(`草稿账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(rawText);
+  } catch (err: unknown) {
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
+    throw new SkillDraftError(`草稿账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as DraftLedger).drafts)) {
+    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
+    throw new SkillDraftError(`草稿账本格式无效，已备份到 ${backup}`);
+  }
+  return raw as DraftLedger;
+}
+
+/** saveDraftLedger 的 async 等价（第 97 批）。同步版保留兼容。 */
+export async function saveDraftLedgerAsync(home: string, ledger: DraftLedger): Promise<void> {
+  await atomicWriteJsonAsync(skillDraftLedgerPath(home), ledger);
+}
+
+/** listDrafts 的 async 等价（第 97 批）。同步版保留兼容。 */
+export async function listDraftsAsync(home: string): Promise<SkillDraft[]> {
+  return (await loadDraftLedgerAsync(home)).drafts;
+}
+
+/** findDraft 的 async 等价（第 97 批）。同步版保留兼容。 */
+export async function findDraftAsync(home: string, name: string): Promise<SkillDraft | null> {
+  return (await loadDraftLedgerAsync(home)).drafts.find((d) => d.name === name) ?? null;
+}
+
+async function updateDraftAsync(home: string, name: string, patch: Partial<SkillDraft>): Promise<SkillDraft> {
+  const ledger = await loadDraftLedgerAsync(home);
+  const idx = ledger.drafts.findIndex((d) => d.name === name);
+  if (idx === -1) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
+  const next: SkillDraft = { ...ledger.drafts[idx]!, ...patch, updated_at: new Date().toISOString() };
+  ledger.drafts[idx] = next;
+  await saveDraftLedgerAsync(home, ledger);
+  return next;
+}
+
+async function recordDraftEventAsync(store: RunStore, runId: string, type: string, fields: Record<string, unknown>): Promise<void> {
+  try {
+    await store.appendEventAsync(runId, type, fields);
+  } catch { /* 源运行已删时只丢审计副本，不破坏起草/批准本身 */ }
+}
+
+/** admittedTodayCount 的 async 等价（第 97 批）。同步版保留兼容。 */
+export async function admittedTodayCountAsync(home: string, today = new Date().toISOString().slice(0, 10)): Promise<number> {
+  return (await loadDraftLedgerAsync(home)).drafts.filter(
+    (d) => d.status === "installed" && (d.updated_at ?? "").slice(0, 10) === today,
+  ).length;
+}
+
+/**
+ * verifyDraft 的 async 等价（第 97 批）：静态检查/注入扫描/工具解析/
+ * 源运行验证/哈希记录口径与文案与同步版逐字一致，账本与草稿文件
+ * IO 走 fs/promises、源运行状态走 loadAsync、事件走 appendEventAsync。
+ * 同步版保留兼容。
+ */
+export async function verifyDraftAsync(
+  home: string,
+  name: string,
+  store: RunStore,
+  opts: { knownTools: readonly string[] },
+): Promise<DraftVerification> {
+  const ledger = await loadDraftLedgerAsync(home);
+  const found = ledger.drafts.find((d) => d.name === name);
+  if (!found) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
+  if (found.status !== "pending") {
+    throw new SkillDraftError(`草稿 ${name} 当前状态是 ${found.status}，只有 pending 的草稿能验证`);
+  }
+  const draftPath = join(skillDraftsDir(home), `${name}.md`);
+  let rawDraft: string;
+  try {
+    rawDraft = await readFileAsync(draftPath, "utf-8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new SkillDraftError(`草稿文件丢了：${draftPath}`);
+    }
+    throw err;
+  }
+  let parsed;
+  try {
+    parsed = parseSkillText(rawDraft, draftPath);
+  } catch (err: unknown) {
+    throw new SkillDraftError(`草稿 ${name} 解析失败，验证不通过：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!parsed.instructions.trim()) throw new SkillDraftError(`草稿 ${name} 没有写做法（instructions 为空），验证不通过`);
+  const suspicious = suspiciousLabels(rawDraft);
+  const blocking = suspicious.filter((l) => BLOCKING_SUSPICIOUS_LABELS.has(l));
+  if (blocking.length) {
+    throw new SkillDraftError(`草稿 ${name} 命中可疑指令模式（${blocking.join("、")}），验证不通过：批准后会进受信任技能区，请先通读草稿、改掉这些文字再验证`);
+  }
+  const inlineCommands = listInlineCommands(rawDraft);
+  const sha256 = createHash("sha256").update(rawDraft, "utf-8").digest("hex");
+  const known = new Set(opts.knownTools.map((t) => String(t).trim()).filter(Boolean));
+  const unknown = found.tool_names.filter((t) => !known.has(t));
+  if (unknown.length) {
+    throw new SkillDraftError(`草稿 ${name} 引用的工具不存在：${unknown.join("、")}（工具表里没有，装了也跑不起来；先把草稿里的工具名改对再验证）`);
+  }
+  let runVerified: boolean | null = null;
+  try {
+    const state = await store.loadAsync(found.source_run_id);
+    const verify = (state.verify_result ?? null) as Record<string, unknown> | null;
+    runVerified = typeof verify?.["passed"] === "boolean" ? (verify["passed"] as boolean) : null;
+  } catch { runVerified = null; }
+  if (runVerified === false) {
+    throw new SkillDraftError(`草稿 ${name} 的源运行验证命令没通过，验证不通过（先修好源运行的问题再起草）`);
+  }
+  const method = runVerified === true ? "tools-resolved+run-verified" : "tools-resolved";
+  const draft = await updateDraftAsync(home, name, {
+    verified_at: new Date().toISOString(),
+    verified_by: "skills-verify",
+    verification_method: method,
+    tools_checked: found.tool_names.length,
+    run_verified: runVerified,
+    verified_sha256: sha256,
+    verified_inline_commands: inlineCommands,
+    verified_suspicious_labels: suspicious,
+  });
+  await recordDraftEventAsync(store, found.source_run_id, "skill_draft_verified", {
+      draft_name: name,
+      run_id: found.source_run_id,
+      method,
+      tools_checked: found.tool_names.length,
+    });
+  return { draft, method, toolsChecked: found.tool_names.length, runVerified, sha256, inlineCommands, suspiciousLabels: suspicious };
+}
+
+/**
+ * approveDraft 的 async 等价（第 97 批）：验证门/每日上限/哈希一致/
+ * 注入复扫/同名拒绝口径与文案与同步版逐字一致，安装走
+ * saveSkillFileAsync。同步版保留兼容。
+ */
+export async function approveDraftAsync(
+  home: string,
+  name: string,
+  store: RunStore,
+  opts: { config?: Record<string, unknown> } = {},
+): Promise<{ draft: SkillDraft; installedPath: string }> {
+  const ledger = await loadDraftLedgerAsync(home);
+  const found = ledger.drafts.find((d) => d.name === name);
+  if (!found) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
+  if (found.status !== "pending") {
+    throw new SkillDraftError(`草稿 ${name} 当前状态是 ${found.status}，只有 pending 的草稿能批准`);
+  }
+  if (!found.verified_at) {
+    throw new SkillDraftError(`草稿 ${name} 还没验证（先 nyra skills verify ${name} 跑通一次再批准）`);
+  }
+  const cfg = skillSedimentationConfig(opts.config ?? {});
+  const today = new Date().toISOString().slice(0, 10);
+  const admittedToday = await admittedTodayCountAsync(home, today);
+  if (admittedToday >= cfg.max_admits_per_day) {
+    await recordDraftEventAsync(store, found.source_run_id, "skill_admit_capped", {
+        draft_name: name,
+        limit: cfg.max_admits_per_day,
+        admitted_today: admittedToday,
+      });
+    throw new SkillDraftError(`今天已入库 ${admittedToday} 个技能，达到每天上限 ${cfg.max_admits_per_day} 个，明天再批准`);
+  }
+  const draftPath = join(skillDraftsDir(home), `${name}.md`);
+  let rawDraft: string;
+  try {
+    rawDraft = await readFileAsync(draftPath, "utf-8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new SkillDraftError(`草稿文件丢了：${draftPath}`);
+    }
+    throw err;
+  }
+  const sha256 = createHash("sha256").update(rawDraft, "utf-8").digest("hex");
+  if (!found.verified_sha256 || found.verified_sha256 !== sha256) {
+    throw new SkillDraftError(`草稿 ${name} 在验证后被改过（或验证记录没有文件哈希），拒绝安装：先 nyra skills verify ${name} 重新验证再批准`);
+  }
+  const blocking = blockingSuspiciousLabels(rawDraft);
+  if (blocking.length) {
+    throw new SkillDraftError(`草稿 ${name} 命中可疑指令模式（${blocking.join("、")}），拒绝安装进受信任技能区`);
+  }
+  let parsed;
+  try {
+    parsed = parseSkillText(rawDraft, draftPath);
+  } catch (err: unknown) {
+    throw new SkillDraftError(`草稿 ${name} 解析失败，拒绝安装：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!parsed.instructions.trim()) throw new SkillDraftError(`草稿 ${name} 没有写做法（instructions 为空），拒绝安装`);
+  const skillsDir = join(home, "skills");
+  let alreadyInstalled = true;
+  try {
+    await accessAsync(join(skillsDir, `${parsed.name}.md`));
+  } catch {
+    alreadyInstalled = false;
+  }
+  if (alreadyInstalled) {
+    throw new SkillDraftError(`技能 ${parsed.name} 已安装在 ${skillsDir}，拒绝覆盖（先删掉旧技能，或改草稿里的 name 再批准）`);
+  }
+  const installedPath = await saveSkillFileAsync(skillsDir, parsed.name, parsed.description, parsed.when, parsed.keywords, parsed.instructions, parsed.layer);
+  const draft = await updateDraftAsync(home, name, { status: "installed", installed_path: installedPath });
+  await recordDraftEventAsync(store, found.source_run_id, "skill_draft_approved", {
+      draft_name: name,
+      run_id: found.source_run_id,
+    });
+  return { draft, installedPath };
+}
+
 /** 拒绝草稿（文件保留备查，状态 rejected；不删文件，免得误删人的修改）。 */
+/** @deprecated 第 98 批登记：async 路径改用 rejectDraftAsync；同步版保留兼容。 */
 export function rejectDraft(home: string, name: string, store: RunStore): SkillDraft {
   const found = findDraft(home, name);
   if (!found) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
@@ -668,6 +930,7 @@ export function rejectDraft(home: string, name: string, store: RunStore): SkillD
 }
 
 /** 手动归档草稿（pending / rejected → archived；已安装的不走这里，走 sweep）。 */
+/** @deprecated 第 98 批登记：async 路径改用 archiveDraftAsync；同步版保留兼容。 */
 export function archiveDraft(home: string, name: string, reason: string, store: RunStore): SkillDraft {
   const found = findDraft(home, name);
   if (!found) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
@@ -699,6 +962,7 @@ export interface SweepResult {
 * 归档 = 文件移进 `~/.nyra/skills-archive/` + 审计行写进 `skills-archive.jsonl`
 * （没有运行上下文可写事件，jsonl 就是审计账本）。
 */
+/** @deprecated 第 98 批登记：async 路径改用 sweepStaleSkillsAsync；同步版保留兼容。 */
 export function sweepStaleSkills(
   home: string,
   opts: { config?: Record<string, unknown>; dryRun?: boolean; now?: Date } = {},
@@ -746,6 +1010,243 @@ export function sweepStaleSkills(
         skillArchiveLogPath(home),
         JSON.stringify({ at: now.toISOString(), name: skillName, reason, from, to }),
       ); // 第 56 批：分段轮转，只分段不删行
+    }
+    archived.push({ name: skillName, from, to, reason });
+  }
+  return { archived, kept, dryRun };
+}
+
+// ---- Async 双生（第 98 批，97 批残余收口）----------------------------------
+// draft/maybeAuto/reject/archive/sweep/unique 的 async 等价：判定/状态机/
+// 文案/质量分/归档线与同步版逐字一致，账本与草稿文件 IO 走 fs/promises、
+// 运行状态走 loadAsync、事件走 appendEventAsync。第 99 批收口残余
+// 同步小段：已装技能走 loadSkillsAsync、用量走 loadSkillUsageAsync、
+// 事件读走 RunStore.readEventsAsync。同步版 @deprecated 保留不删。
+
+/** uniqueDraftName 的 async 等价（第 98 批）：草稿去重走 listDraftsAsync；
+ * 已装技能去重第 99 批切 loadSkillsAsync，判定与顺序不变。 */
+export async function uniqueDraftNameAsync(home: string, workdir: string, base: string): Promise<string> {
+  const taken = new Set<string>();
+  try {
+    for (const s of await loadSkillsAsync(canonicalSkillDirs(workdir, home))) taken.add(s.name);
+  } catch { /* 技能目录读失败时只按草稿去重，不拦起草 */ }
+  for (const d of await listDraftsAsync(home)) taken.add(d.name);
+  if (!taken.has(base)) return base;
+  for (let n = 2; n < 1000; n++) {
+    const candidate = `${base}-${n}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${base}-${Date.now()}`;
+}
+
+async function extractFromRunAsync(store: RunStore, runId: string): Promise<DraftExtraction> {
+  const state = await store.loadAsync(runId);
+  const toolNames: string[] = [];
+  const seen = new Set<string>();
+  let toolCalls = 0;
+  let toolFailures = 0;
+  // 第 99 批：事件读切 readEventsAsync（missing/坏行/符号链接口径同同步版）。
+  for (const ev of await store.readEventsAsync(runId)) {
+    if (ev["type"] !== "tool_result") continue;
+    toolCalls++;
+    if (ev["ok"] === false) toolFailures++;
+    if (typeof ev["name"] === "string" && ev["name"] && !seen.has(ev["name"])) {
+      seen.add(ev["name"]);
+      toolNames.push(ev["name"]);
+    }
+  }
+  const verify = (state.verify_result ?? null) as Record<string, unknown> | null;
+  return {
+    toolNames,
+    toolCalls,
+    toolFailures,
+    changedFiles: [...(state.changed_files ?? [])],
+    verifyPassed: typeof verify?.["passed"] === "boolean" ? (verify["passed"] as boolean) : null,
+    verifyCommand: typeof state.verify_cmd === "string" ? state.verify_cmd : null,
+  };
+}
+
+/**
+ * draftSkillFromRun 的 async 等价（第 98 批）：资格/质量分/低质自动
+ * 归档/分层口径与文案与同步版逐字一致。同步版保留兼容。
+ */
+export async function draftSkillFromRunAsync(
+  store: RunStore,
+  runId: string,
+  opts: { home: string; config?: Record<string, unknown> },
+): Promise<DraftResult> {
+  const home = opts.home;
+  const cfg = skillSedimentationConfig(opts.config ?? {});
+  let state;
+  try {
+    state = await store.loadAsync(runId);
+  } catch (err: unknown) {
+    return { draft: null, reason: `找不到运行 ${runId}：${err instanceof Error ? err.message : String(err)}` };
+  }
+  const eligible = cfg.require_verified ? state.status === "verified" : ["verified", "completed_unverified"].includes(state.status);
+  if (!eligible) {
+    return {
+      draft: null,
+      reason: cfg.require_verified
+      ? `运行状态是 ${state.status}，require_verified 开启时只有 verified 的运行才能沉淀技能`
+      : `运行状态是 ${state.status}，只有成功（verified / completed_unverified）的运行才能沉淀技能`,
+    };
+  }
+  const ext = await extractFromRunAsync(store, runId);
+  if (ext.toolCalls < cfg.min_steps) {
+    return { draft: null, reason: `工具调用只有 ${ext.toolCalls} 次，少于最少 ${cfg.min_steps} 次，不值得沉淀为技能` };
+  }
+  const quality = scoreDraft(state.status, ext);
+  const base = slugFromTask(state.task, runId);
+  const name = await uniqueDraftNameAsync(home, state.workdir, base);
+  let installed: Skill[] = [];
+  try {
+    installed = await loadSkillsAsync(canonicalSkillDirs(state.workdir, home));
+  } catch { installed = []; }
+  const atoms = findAtomicCover(ext.toolNames, installed);
+  const layer: SkillLayer = atoms.length > 0 || ext.toolNames.length >= 2 ? "composite" : "atomic";
+  const archived = quality.score < DRAFT_QUALITY_ARCHIVE_BELOW;
+  const now = new Date().toISOString();
+  const draft: SkillDraft = {
+    name,
+    status: archived ? "archived" : "pending",
+    source_run_id: runId,
+    source_task: state.task,
+    tool_names: ext.toolNames,
+    tool_calls: ext.toolCalls,
+    tool_failures: ext.toolFailures,
+    changed_files: ext.changedFiles,
+    quality,
+    layer,
+    atom_skills: atoms.map((a) => a.name),
+    created_at: now,
+    updated_at: now,
+    ...(archived ? { archive_reason: `质量分 ${quality.score}（< ${DRAFT_QUALITY_ARCHIVE_BELOW}）：${quality.reasons.join("；")}` } : {}),
+  };
+  const dir = skillDraftsDir(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  await writeFileAsync(join(dir, `${name}.md`), renderDraftMarkdown(draft, ext, ext.verifyCommand, atoms), "utf-8");
+  const ledger = await loadDraftLedgerAsync(home);
+  ledger.drafts.push(draft);
+  await saveDraftLedgerAsync(home, ledger);
+  await recordDraftEventAsync(store, runId, "skill_draft_created", {
+      draft_name: name,
+      run_id: runId,
+      quality: quality.score,
+      status: draft.status,
+    });
+  return { draft, reason: archived ? `草稿已自动归档（${draft.archive_reason ?? ""}）` : "" };
+}
+
+/**
+ * maybeAutoDraft 的 async 等价（第 98 批）：只起草、不批准，任何失败
+ * 都吞掉、永不破坏运行本身；未开启直接回 null。同步版保留兼容。
+ */
+export async function maybeAutoDraftAsync(
+  home: string,
+  config: Record<string, unknown>,
+  store: RunStore,
+  runId: string,
+): Promise<SkillDraft | null> {
+  try {
+    if (!skillSedimentationConfig(config).enabled) return null;
+    const { draft } = await draftSkillFromRunAsync(store, runId, { home, config });
+    return draft;
+  } catch {
+    return null;
+  }
+}
+
+/** rejectDraft 的 async 等价（第 98 批）：状态机/文案一致。同步版保留兼容。 */
+export async function rejectDraftAsync(home: string, name: string, store: RunStore): Promise<SkillDraft> {
+  const found = await findDraftAsync(home, name);
+  if (!found) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
+  if (found.status !== "pending") {
+    throw new SkillDraftError(`草稿 ${name} 当前状态是 ${found.status}，只有 pending 的草稿能拒绝`);
+  }
+  const draft = await updateDraftAsync(home, name, { status: "rejected" });
+  await recordDraftEventAsync(store, found.source_run_id, "skill_draft_rejected", {
+      draft_name: name,
+      run_id: found.source_run_id,
+    });
+  return draft;
+}
+
+/** archiveDraft 的 async 等价（第 98 批）：状态机/文案一致。同步版保留兼容。 */
+export async function archiveDraftAsync(home: string, name: string, reason: string, store: RunStore): Promise<SkillDraft> {
+  const found = await findDraftAsync(home, name);
+  if (!found) throw new SkillDraftError(`没有名为 ${name} 的技能草稿（先 nyra skills drafts 看看）`);
+  if (found.status !== "pending" && found.status !== "rejected") {
+    throw new SkillDraftError(`草稿 ${name} 当前状态是 ${found.status}，不能归档`);
+  }
+  const draft = await updateDraftAsync(home, name, { status: "archived", archive_reason: reason || "人工归档" });
+  await recordDraftEventAsync(store, found.source_run_id, "skill_archived", {
+      draft_name: name,
+      reason: draft.archive_reason ?? "",
+      source: "manual",
+    });
+  return draft;
+}
+
+async function pathExistsAsync(path: string): Promise<boolean> {
+  try {
+    await accessAsync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * sweepStaleSkills 的 async 等价（第 98 批）：判定（last_used_at 优先、
+ * mtime 兜底、非法名保留、dryRun 不动盘）与归档审计口径与同步版
+ * 逐字一致；用量读第 99 批切 loadSkillUsageAsync。同步版保留兼容。
+ */
+export async function sweepStaleSkillsAsync(
+  home: string,
+  opts: { config?: Record<string, unknown>; dryRun?: boolean; now?: Date } = {},
+): Promise<SweepResult> {
+  const cfg = skillSedimentationConfig(opts.config ?? {});
+  const now = opts.now ?? new Date();
+  const dryRun = opts.dryRun === true;
+  const thresholdMs = cfg.auto_archive_days * 24 * 60 * 60 * 1000;
+  const usage = await loadSkillUsageAsync(home);
+  const skillsDir = join(home, "skills");
+  const archived: SweepResult["archived"] = [];
+  let kept = 0;
+  if (!(await pathExistsAsync(skillsDir))) return { archived, kept, dryRun };
+  const archiveDir = skillArchiveDir(home);
+  for (const file of (await readdirAsync(skillsDir)).filter((f) => f.endsWith(".md")).sort()) {
+    const from = join(skillsDir, file);
+    let skillName: string;
+    try {
+      skillName = parseSkillText(await readFileAsync(from, "utf-8"), from).name;
+    } catch {
+      kept++;
+      continue;
+    }
+    if (!isValidSkillName(skillName)) {
+      kept++;
+      continue;
+    }
+    const lastUsed = usage[skillName]?.last_used_at;
+    const refMs = lastUsed ? Date.parse(lastUsed) : (await statAsync(from)).mtimeMs;
+    if (Number.isNaN(refMs) || now.getTime() - refMs < thresholdMs) {
+      kept++;
+      continue;
+    }
+    const reason = lastUsed
+    ? `超过 ${cfg.auto_archive_days} 天没人用（最后使用 ${lastUsed.slice(0, 10)}）`
+    : `无使用记录，且文件超过 ${cfg.auto_archive_days} 天没动过（最后修改 ${new Date(refMs).toISOString().slice(0, 10)}）`;
+    let to = join(archiveDir, `${skillName}.md`);
+    if (await pathExistsAsync(to)) to = join(archiveDir, `${skillName}-${now.toISOString().replace(/[:.]/g, "-")}.md`);
+    if (!dryRun) {
+      await mkdirAsync(archiveDir, { recursive: true, mode: 0o700 });
+      await renameAsync(from, to);
+      await appendLedgerLineAsync(
+        skillArchiveLogPath(home),
+        JSON.stringify({ at: now.toISOString(), name: skillName, reason, from, to }),
+      );
     }
     archived.push({ name: skillName, from, to, reason });
   }

@@ -23,17 +23,23 @@
 // - 账本 ~/.nyra/sessions.json 原子写 0600，损坏先备份再抛错；
 // - 会话事件进证据链（session_*，只记会话 id、成员名与结论，不记
 //   任务正文、帧内容与绝对路径）；帧扇出只记指纹与收件人。
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
+import {
+  chmod as chmodAsync, mkdir as mkdirAsync,
+  readFile as readFileAsync, stat as statAsync,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
-import { appendPeerAudit, buildHandoffPackage, handoffPeer, peerConfig, renderHandoffPackage, resolvePeer, type HandoffField, type PeerCallDeps } from "./peer.ts";
+import { appendPeerAudit, appendPeerAuditAsync, buildHandoffPackage, handoffPeer, peerConfig, renderHandoffPackage, resolvePeer, type HandoffField, type PeerCallDeps } from "./peer.ts";
 import { isAdmitted, isAdmittedAsync, OWNER_IDENTITY } from "./circles.ts";
 import { findFriend, isFriend, loadFriendBook, loadFriendBookAsync, type FriendBook } from "./peerCard.ts";
 import { activateContract, createContract, formatContractReport, getContract, markContractItem, scoreContract, verifyContract, type ContractAttempt, type DeliveryContract } from "./contract.ts";
 import { loadConfig } from "./config.ts";
-import { withFileLock } from "./fileLock.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
+import { atomicWriteFileAsync } from "./fsyncCoalesce.ts";
 
 export const SESSIONS_FILE = "sessions.json";
 export const SESSION_ID_RE = /^ses-[0-9a-f]{8}$/;
@@ -185,6 +191,22 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
   }
 }
 
+/** ensureHomeDir 的 async 等价（第 103 批）。 */
+async function ensureHomeDirAsync(home: string): Promise<string> {
+  const dir = resolveNyraHome(home);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try { await chmodAsync(dir, 0o700); } catch { /* ignore */ }
+  }
+  return dir;
+}
+
+/** writeJsonAtomic 的 async 等价（第 103 批）。 */
+async function writeJsonAtomicAsync(home: string, filename: string, data: string): Promise<void> {
+  const dir = await ensureHomeDirAsync(home);
+  await atomicWriteFileAsync(join(dir, filename), data, { durability: "sync" });
+}
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
@@ -207,28 +229,57 @@ function newId(prefix: string): string {
  * rename 移走后，下一次 createSession 读到 ENOENT 回空账再 save，
  * 全部联合会话就被新账本整表覆盖，fail-closed 只生效一轮。
  */
+/** 会话账本解码核（第 103 批）。 */
+function decodeSessionBook(raw: string): SessionBook {
+  const parsed = JSON.parse(raw) as unknown;
+  if (!isPlainObject(parsed) || !Array.isArray(parsed["sessions"])) {
+    throw new Error("结构不对（须含 sessions 列表）");
+  }
+  // 第 2 批 G-P1-5：老会话没有 pending_joins 字段，读时补空数组（不改写账本）。
+  return { version: 1, sessions: (parsed["sessions"] as JointSession[]).map((s) => ({ ...s, pending_joins: s.pending_joins ?? [] })) };
+}
+
+function corruptSessionBackupPath(path: string): string {
+  return `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export function loadSessionBook(home: string): SessionBook {
   const path = sessionsPath(home);
   let raw: string;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = readFileSync(path, "utf-8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, sessions: [] };
     throw err;
   }
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
-    if (!isPlainObject(parsed) || !Array.isArray(parsed["sessions"])) {
-      throw new Error("结构不对（须含 sessions 列表）");
-    }
+    return decodeSessionBook(raw);
   } catch (err) {
-    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    const backup = corruptSessionBackupPath(path);
+    try { copyCorruptIfUnchangedSync(path, backup, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
     throw new SessionError(`${SESSIONS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
-  // 第 2 批 G-P1-5：老会话没有 pending_joins 字段，读时补空数组（不改写账本）。
-  return { version: 1, sessions: (parsed["sessions"] as JointSession[]).map((s) => ({ ...s, pending_joins: s.pending_joins ?? [] })) };
+}
+
+/** loadSessionBook 的 async 等价（第 103 批）。 */
+async function loadSessionBookAsync(home: string): Promise<SessionBook> {
+  const path = sessionsPath(home);
+  let raw: string;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
+  try {
+    raw = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, sessions: [] };
+    throw err;
+  }
+  try {
+    return decodeSessionBook(raw);
+  } catch (err) {
+    const backup = corruptSessionBackupPath(path);
+    try { await copyCorruptIfUnchangedAsync(path, backup, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw new SessionError(`${SESSIONS_FILE} 已损坏，已备份到 ${backup}（原文件保留），请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 function saveSessionBookLocked(home: string, book: SessionBook): void {
@@ -236,16 +287,36 @@ function saveSessionBookLocked(home: string, book: SessionBook): void {
   // 拿着别处来的账本也不能把损坏的 sessions.json 静默抹掉。
   const path = sessionsPath(home);
   if (existsSync(path)) {
+    const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
     try {
       const parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
       if (!isPlainObject(parsed) || !Array.isArray(parsed["sessions"])) throw new Error("shape invalid");
     } catch {
-      const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-      try { copyFileSync(path, backup); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      const backup = corruptSessionBackupPath(path);
+      try { copyCorruptIfUnchangedSync(path, backup, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
       throw new SessionError(`${SESSIONS_FILE} 已损坏，拒绝覆盖保存（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
     }
   }
   writeJsonAtomic(home, SESSIONS_FILE, JSON.stringify(book, null, 2) + "\n");
+}
+
+/** saveSessionBookLocked 的 async 等价（第 103 批）。 */
+async function saveSessionBookLockedAsync(home: string, book: SessionBook): Promise<void> {
+  const path = sessionsPath(home);
+  let exists = true;
+  try { await statAsync(path); } catch { exists = false; }
+  if (exists) {
+    const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
+    try {
+      const parsed = JSON.parse(await readFileAsync(path, "utf-8")) as unknown;
+      if (!isPlainObject(parsed) || !Array.isArray(parsed["sessions"])) throw new Error("shape invalid");
+    } catch {
+      const backup = corruptSessionBackupPath(path);
+      try { await copyCorruptIfUnchangedAsync(path, backup, fp); } catch { /* 备份写不进去也不拦抛错本身 */ }
+      throw new SessionError(`${SESSIONS_FILE} 已损坏，拒绝覆盖保存（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
+    }
+  }
+  await writeJsonAtomicAsync(home, SESSIONS_FILE, JSON.stringify(book, null, 2) + "\n");
 }
 
 /**
@@ -273,6 +344,19 @@ function mutateSessionBook<T>(
   }, { label: "联合会话账本" });
 }
 
+/** mutateSessionBook 的 async 等价（第 103 批）。 */
+async function mutateSessionBookAsync<T>(
+  home: string,
+  fn: (book: SessionBook) => { value: T; changed?: boolean },
+): Promise<T> {
+  return withFileLockAsync(resolveNyraHome(home), "sessions", async () => {
+    const book = await loadSessionBookAsync(home);
+    const result = fn(book);
+    if (result.changed !== false) await saveSessionBookLockedAsync(home, book);
+    return result.value;
+  }, { label: "联合会话账本" });
+}
+
 export function findSession(book: SessionBook, id: string): JointSession | null {
   return book.sessions.find((s) => s.id === id) ?? null;
 }
@@ -288,6 +372,19 @@ function recordSessionEvent(home: string, type: string, fields: Record<string, u
     const state = store.create(`联合会话：${type}`, "session", process.cwd(), "readonly", 1, "running");
     store.appendEvent(state.run_id, type, fields);
     store.setStatus(state.run_id, "completed_unverified");
+    return state.run_id;
+  } catch {
+    return null;
+  }
+}
+
+/** recordSessionEvent 的 async 等价（第 103 批）。 */
+async function recordSessionEventAsync(home: string, type: string, fields: Record<string, unknown>): Promise<string | null> {
+  try {
+    const store = new RunStore(join(resolveNyraHome(home), "runs"));
+    const state = await store.createAsync(`联合会话：${type}`, "session", process.cwd(), "readonly", 1, "running");
+    await store.appendEventAsync(state.run_id, type, fields);
+    await store.setStatusAsync(state.run_id, "completed_unverified");
     return state.run_id;
   } catch {
     return null;
@@ -555,22 +652,34 @@ export function leaveSession(home: string, sessionId: string, identity: string):
   return session;
 }
 
-/** 结束联合会话（只有机主能结束，须 --yes；帧记录清空，默认不留存；
-* 委派与共享的清单、证据与审计不删）。 */
+/** 结束会话的账本内判定核（第 103 批）。 */
+function endSessionInBook(book: SessionBook, sessionId: string): JointSession {
+  const found = findSession(book, sessionId);
+  if (!found) throw new SessionError(`没有这个会话：${sessionId}`);
+  if (found.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
+  found.status = "ended";
+  found.ended_at = nowIso();
+  found.frames = [];
+  return found;
+}
+
+/** 结束联合会话（只有机主能结束，须 --yes；帧记录清空，默认不留存； @deprecated 第 103 批登记：async 路径改用 endSessionAsync；同步版保留兼容。 */
 export function endSession(home: string, sessionId: string, by?: string): JointSession {
   const who = by ?? OWNER_IDENTITY;
   if (who !== OWNER_IDENTITY) throw new SessionError("只有机主能结束联合会话");
-  const session = mutateSessionBook(home, (book) => {
-    const found = findSession(book, sessionId);
-    if (!found) throw new SessionError(`没有这个会话：${sessionId}`);
-    if (found.status !== "active") throw new SessionError(`会话 ${sessionId} 已结束`);
-    found.status = "ended";
-    found.ended_at = nowIso();
-    found.frames = [];
-    return { value: found };
-  });
+  const session = mutateSessionBook(home, (book) => ({ value: endSessionInBook(book, sessionId) }));
   appendPeerAudit(home, { action: "session_ended", session: sessionId, by: who });
   recordSessionEvent(home, "session_ended", { session: sessionId, by: who });
+  return session;
+}
+
+/** endSession 的 async 等价（第 103 批）。 */
+export async function endSessionAsync(home: string, sessionId: string, by?: string): Promise<JointSession> {
+  const who = by ?? OWNER_IDENTITY;
+  if (who !== OWNER_IDENTITY) throw new SessionError("只有机主能结束联合会话");
+  const session = await mutateSessionBookAsync(home, (book) => ({ value: endSessionInBook(book, sessionId) }));
+  await appendPeerAuditAsync(home, { action: "session_ended", session: sessionId, by: who });
+  await recordSessionEventAsync(home, "session_ended", { session: sessionId, by: who });
   return session;
 }
 
@@ -857,6 +966,8 @@ export async function formatDelegationVerification(home: string, sessionId: stri
 * 步骤 / 待办；kind 为 evidence 时才加 evidence 字段），渲染后存
 * 在会话目录的 shared/ 下（0600），账本里只记清单与相对路径；不带
 * --run 时只记一条便签清单，不存包内容。 */
+// 第 100 批登记：同步契约（账本/文件同步小段），内部
+// buildHandoffPackage 同步残余不切；async 交接走 buildHandoffPackageAsync。
 export function shareInSession(home: string, opts: {
   sessionId: string;
   from: string;

@@ -1,20 +1,6 @@
-// src/scriptPreauth.ts — Pi Bot 借鉴第 1 条：摘要预授权（script:<摘要>）。
-//
-// 例行（工作流）可以预授权一份确定内容的脚本：摘要对上号才走快路径，
-// 内容一改摘要就变、授权自动失效；而且这授权只在例行里有效，绝不会
-// 变成聊天里的“记住批准”——checkScriptFastPath 只在 ctx.routineId
-// 已设时才跑，聊天里 routineId 永远是空的。
-//
-// 账本 ~/.nyra/script-preauth.json（原子写 0600，损坏先备份再抛错，
-// 与 trust-ladder.json 同款）；审计 ~/.nyra/script-preauth-audit.jsonl
-//（append-only 0600，写失败返回 null 不拦运行，与 model-switch-audit
-// 同款）；审计也进 SIEM 导出（costCaps.ts 的 AUDIT_SOURCES 第 9 个来源）。
-//
-// 钉摘要的口径：只钉“纯脚本 + 不含模板变量 + 没指定 cwd”的步骤。
-// 含模板的步骤命令每次跑都可能不一样，钉死定义文本没有意义；指定了
-// cwd 的步骤钉死时按工作目录解析文件，跑时按步骤的 cwd 解析，同一份
-// 文件可能解析出两处——钉了也是错的，所以不钉。
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
+//src/scriptPreauth.ts — Pi Bot 借鉴第 1 条：摘要预授权（script:<摘要>）。例行（工作流）可以预授权一份确定内容的脚本：摘要对上号才走快路径，内容一改摘要就变、授权自动失效；而且这授权只在例行里有效，绝不会变成聊天里的“记住批准”——checkScriptFastPath 只在 ctx.routineId已设时才跑，聊天里 routineId 永远是空的。账本 ~/.nyra/script-preauth.json（原子写 0600，损坏先备份再抛错，与 trust-ladder.json 同款）；审计 ~/.nyra/script-preauth-audit.jsonl（append-only 0600，写失败返回 null 不拦运行，与 model-switch-audit同款）；审计也进 SIEM 导出（costCaps.ts 的 AUDIT_SOURCES 第 9 个来源）。钉摘要的口径：只钉“纯脚本 + 不含模板变量 + 没指定 cwd”的步骤。含模板的步骤命令每次跑都可能不一样，钉死定义文本没有意义；指定了cwd 的步骤钉死时按工作目录解析文件，跑时按步骤的 cwd 解析，同一份文件可能解析出两处——钉了也是错的，所以不钉。
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
@@ -23,7 +9,7 @@ import {
   parseShellScript,
   type ScriptLanguage,
 } from "./scriptPurity.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
 
@@ -68,12 +54,12 @@ function preauthAuditPath(home: string): string {
   return join(home, SCRIPT_PREAUTH_AUDIT_FILE);
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -81,14 +67,15 @@ export function loadPreauth(home: string): ScriptPreauthLedger {
   const p = preauthPath(home);
   if (!existsSync(p)) return { version: 1, entries: [] };
   let raw: unknown;
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new ScriptPreauthError("脚本预授权账本损坏，已备份，请检查后重新授权");
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as ScriptPreauthLedger).entries)) {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new ScriptPreauthError("脚本预授权账本格式无效，已备份，请检查后重新授权");
   }
   const entries: ScriptPreauthEntry[] = [];
@@ -208,7 +195,7 @@ export function appendScriptPreauthAudit(
     } finally {
       closeSync(fd);
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return full;
   } catch (err) {
     warnAuditWriteFailure("script-preauth-audit.jsonl", err);
@@ -221,7 +208,7 @@ export function readScriptPreauthAudit(home: string): ScriptPreauthAuditEntry[] 
     const path = preauthAuditPath(home);
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) return [];
     const out: ScriptPreauthAuditEntry[] = [];
-    // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
+    //第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
     for (const line of readLedgerAllLines(path).lines) {
       if (!line.trim()) continue;
       try {
@@ -235,10 +222,7 @@ export function readScriptPreauthAudit(home: string): ScriptPreauthAuditEntry[] 
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// 钉摘要：从工作流定义里收 shell 步骤，纯的钉，不纯的跳过（附理由）。
-// 只钉定义文本里的步骤——协调者运行中现生成的步骤没经过 trial/activate，
-// 本来就不该钉，跑时按“没钉摘要”走（激活审批兜底，只记纯度判定）。
+//---------------------------------------------------------------------------------------------钉摘要：从工作流定义里收 shell 步骤，纯的钉，不纯的跳过（附理由）。只钉定义文本里的步骤——协调者运行中现生成的步骤没经过 trial/activate，本来就不该钉，跑时按“没钉摘要”走（激活审批兜底，只记纯度判定）。
 
 /** 工作流步骤的结构子集（不 import workflow.ts，避免循环）。 */
 export interface ScriptStepLike {
@@ -298,10 +282,7 @@ export function pinWorkflowScripts(home: string, workdir: string, routine: strin
   return { pinned, skipped };
 }
 
-// ---------------------------------------------------------------------------------------------
-// 快路径判定（checkApproval 里调）：只在例行上下文里跑，返回三态——
-// allow（纯脚本或预授权摘要对上号，直接放行）、pass（不是单条脚本调用，
-// 落回正常审批）、refuse（钉过摘要的步骤内容变了，直接拒绝，fail-closed）。
+//---------------------------------------------------------------------------------------------快路径判定（checkApproval 里调）：只在例行上下文里跑，返回三态——allow（纯脚本或预授权摘要对上号，直接放行）、pass（不是单条脚本调用，落回正常审批）、refuse（钉过摘要的步骤内容变了，直接拒绝，fail-closed）。
 export type ScriptFastPathResult =
   | { decision: "allow"; via: "unpinned" | "preauth"; language: ScriptLanguage; digest: string; pure: boolean; reason: string }
   | { decision: "pass"; reason: string }
@@ -328,7 +309,7 @@ export function checkScriptFastPath(args: {
   } catch (err) {
     return { decision: "refuse", reason: `脚本预授权账本损坏，已备份：${err instanceof Error ? err.message : String(err)}（修好账本再跑）` };
   }
-  // 摘要对上号（同一例行、这一步、同一份内容）→ 预授权快路径。
+  //摘要对上号（同一例行、这一步、同一份内容）→ 预授权快路径。
   const match = grants.find(
     (g) => g.digest === digest && (routineStepId === null || g.stepId === routineStepId),
   );
@@ -339,14 +320,13 @@ export function checkScriptFastPath(args: {
     appendScriptPreauthAudit(home, { kind: "used", routine: routineId, stepId: routineStepId, language: parsed.language, digest });
     return { decision: "allow", via: "preauth", language: parsed.language, digest, pure: verdict.pure, reason: verdict.reason };
   }
-  // 这一步钉过摘要，但内容变了 → 直接拒绝。非交互例行里没人可问，
-  // 停下比悄悄跑改过的脚本安全；用户重新 trial + activate 即可重钉。
+  //这一步钉过摘要，但内容变了 → 直接拒绝。非交互例行里没人可问，停下比悄悄跑改过的脚本安全；用户重新 trial + activate 即可重钉。
   if (routineStepId !== null && grants.some((g) => g.stepId === routineStepId)) {
     const reason = `步骤 ${routineStepId} 的脚本内容变了，预授权失效（摘要对不上钉死的版本），请重新 trial + activate`;
     appendScriptPreauthAudit(home, { kind: "refused", routine: routineId, stepId: routineStepId, language: parsed.language, digest, detail: reason });
     return { decision: "refuse", reason };
   }
-  // 没钉摘要：按激活审批执行，只把纯度判定写进证据链。
+  //没钉摘要：按激活审批执行，只把纯度判定写进证据链。
   try {
     onEvent?.("script_pure", { language: parsed.language, digest, pure: verdict.pure, reason: verdict.reason });
   } catch { /* 事件写失败不破坏放行 */ }

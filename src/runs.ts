@@ -21,6 +21,7 @@ import {
 import {
   chmod as chmodAsync, lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
   readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync, rm as rmAsync,
+  stat as statAsync,
 } from "node:fs/promises";
 import { hostname} from "node:os";
 import { join, resolve, dirname, sep, basename } from "node:path";
@@ -319,6 +320,15 @@ run_cancelled: ["reason", "source"],
 // 只确认“已排队”，不谎称“已送达”。
 subagent_steer_queued: ["run_id", "by", "steer_id", "text"],
 subagent_steer_consumed: ["run_id", "by", "steer_id"],
+// 第125批：主运行中途纠正/暂停/恢复进证据链（口径同 H-2：只确认
+// 已排队；暂停在检查点生效，事件记请求时轮次）。
+run_steer_queued: ["by", "steer_id", "text"],
+run_steer_consumed: ["by", "steer_id"],
+run_paused: ["turn"],
+run_resumed: ["turn"],
+// 第126批：模型 token 流式增量（合并后发出，gateway SSE 直达界面；
+// 只作实时事件，不进运行账本落盘——完整正文在会话文件里）。
+assistant_delta: ["content", "reasoning", "turn"],
 // H-5：合并步进证据链——开始（几个线程、什么形态）、结束（确定性检查是否全过、
 // 过了几项、审阅项 id）。合并文本本身在 ~/.nyra/merged/<id>.md，事件只记元数据。
 merge_started: ["threads", "format"],
@@ -1594,6 +1604,52 @@ return 0;
 }
 }
 
+/**
+* pruneTerminalRuns 的 async 等价（第 100 批）：keep+10% 滞后、
+* created_at/mtime/目录名排序、非终态与读不了永不删、单删失败
+* 不拦、整体失败回 0，口径逐字一致；逐个 await（顺序同同步版）。
+* baseDir 不存在时 readdir ENOENT 回 0，同同步版 existsSync 口径。
+*/
+async pruneTerminalRunsAsync(keep = limitFromEnv("RUNS_KEEP", 1000, 10, 10_000_000)): Promise<number> {
+try {
+let allNames: string[];
+try {
+allNames = await readdirAsync(this.baseDir);
+} catch (err) {
+if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
+throw err;
+}
+const names = allNames.filter((n) => RUN_ID_RE.test(n));
+if (names.length <= keep + Math.max(10, Math.floor(keep / 10))) return 0;
+const terminal = new Set(["completed_unverified", "verified", "verify_failed", "failed", "incomplete"]);
+const entries: { name: string; created: string; status: string; mtime: number }[] = [];
+for (const name of names) {
+let created = "";
+let status = "";
+try { const st = await this.loadAsync(name); created = st.created_at; status = st.status; } catch { /* 读不了的不删 */ }
+let mtime = 0;
+try { mtime = (await statAsync(await this.directoryAsync(name))).mtimeMs; } catch { /* ignore */ }
+entries.push({ name, created, status, mtime });
+}
+entries.sort((a, b) => a.created === b.created
+? (a.mtime === b.mtime ? (a.name < b.name ? -1 : 1) : a.mtime - b.mtime)
+: (a.created < b.created ? -1 : 1));
+let removed = 0;
+let terminalSeen = 0;
+for (let i = entries.length - 1; i >= 0; i--) {
+const { name, status } = entries[i]!;
+if (!status) continue;
+if (!terminal.has(status)) continue;
+terminalSeen += 1;
+if (terminalSeen <= keep) continue;
+try { await rmAsync(await this.directoryAsync(name), { recursive: true, force: true }); removed += 1; } catch { /* 单个删失败不拦 */ }
+}
+return removed;
+} catch {
+return 0;
+}
+}
+
 /** @deprecated 第 91 批登记：async 路径改用 listAsync；同步版保留兼容。 */
 list(): RunState[] {
 if (!existsSync(this.baseDir)) return [];
@@ -1670,7 +1726,8 @@ closeSync(fd);
 scheduleCoalescedFsync(path);
 }
 
-/** 读回事件（供证据链复核与续跑幂等键使用）。中断可能截断最后一行，损坏行直接跳过。 */
+/** 读回事件（供证据链复核与续跑幂等键使用）。中断可能截断最后一行，损坏行直接跳过。
+ * @deprecated 第 98 批登记：async 路径改用 readEventsAsync；同步版保留兼容。 */
 readEvents(runId: string): Record<string, unknown>[] {
 return this.readEventsWithMeta(runId).events;
 }
@@ -1685,9 +1742,15 @@ readEventsWithMeta(runId: string): { events: Record<string, unknown>[]; missing:
 const path = this.filePath(runId, "events.jsonl");
 if (!existsSync(path)) return { events: [], missing: true, skipped: 0 };
 try { if (lstatSync(path).isSymbolicLink()) return { events: [], missing: true, skipped: 0 }; } catch { return { events: [], missing: true, skipped: 0 }; } // 第 48 批
+const parsed = RunStore.parseEventsText(readFileSync(path, "utf-8"));
+return { events: parsed.events, missing: false, skipped: parsed.skipped };
+}
+
+/** 事件行解析核（第 98 批抽出，sync/async 共用）：坏行跳过并计数口径一致。 */
+private static parseEventsText(raw: string): { events: Record<string, unknown>[]; skipped: number } {
 const out: Record<string, unknown>[] = [];
 let skipped = 0;
-for (const line of readFileSync(path, "utf-8").split("\n")) {
+for (const line of raw.split("\n")) {
 const t = line.trim();
 if (!t) continue;
 try {
@@ -1696,7 +1759,7 @@ if (ev && typeof ev === "object" && typeof ev["type"] === "string") out.push(ev)
 else skipped += 1;
 } catch { skipped += 1; }
 }
-return { events: out, missing: false, skipped };
+return { events: out, skipped };
 }
 
 effectiveStatus(state: RunState): string {
@@ -1871,6 +1934,27 @@ async markStaleAsync(runId: string): Promise<RunState> {
 const state = await this.loadAsync(runId);
 const status = this.effectiveStatus(state);
 return status!== state.status? this.setStatusAsync(runId, status): state;
+}
+
+/** readEventsWithMeta 的 async 等价（第 98 批）：missing/skipped/符号链接
+ * 拒绝口径与同步版逐字一致（filePathAsync 同样拒链接），解析核共用。
+ * 补齐 briefing 收集的 async 事件读段。 */
+async readEventsWithMetaAsync(runId: string): Promise<{ events: Record<string, unknown>[]; missing: boolean; skipped: number }> {
+const path = await this.filePathAsync(runId, "events.jsonl");
+let raw: string;
+try {
+raw = await readFileAsync(path, "utf-8");
+} catch (err) {
+if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { events: [], missing: true, skipped: 0 };
+throw err;
+}
+const parsed = RunStore.parseEventsText(raw);
+return { events: parsed.events, missing: false, skipped: parsed.skipped };
+}
+
+/** readEvents 的 async 等价（第 98 批）。 */
+async readEventsAsync(runId: string): Promise<Record<string, unknown>[]> {
+return (await this.readEventsWithMetaAsync(runId)).events;
 }
 }
 
@@ -2167,7 +2251,7 @@ try {
       const { verifyContract } = await import("./contract.ts");
       const hashes = st.file_hashes ?? {};
       const diffStat = Object.entries(hashes).map(([f, h]) => `${f} (${String(h).slice(0, 8)})`).join("\n") || null;
-      const trajectory = this.store.readEvents(this.runId)
+      const trajectory = (await this.store.readEventsAsync(this.runId))
         .filter((e) => e["type"] === "tool_start" && typeof (e as Record<string, unknown>)["name"] === "string")
         .map((e) => (e as Record<string, unknown>)["name"] as string);
       const usage = st["usage_summary"] as { spent_usd?: unknown } | null | undefined;
@@ -2190,10 +2274,10 @@ try {
 // 只认标准的 runs 目录（store.baseDir 的 basename 是 runs 时 home 才是其父目录）。
 try {
   if (basename(this.store.baseDir) === "runs") {
-    const { maybeAutoDraft } = await import("./skillDrafts.ts");
-    const { loadConfig } = await import("./config.ts");
+    const { maybeAutoDraftAsync } = await import("./skillDrafts.ts");
+    const { loadConfigAsync } = await import("./config.ts");
     const home = dirname(this.store.baseDir);
-    maybeAutoDraft(home, loadConfig(home), this.store, this.runId);
+    await maybeAutoDraftAsync(home, await loadConfigAsync(home), this.store, this.runId);
   }
 } catch { /* 起草失败不影响运行结果 */ }
 const finalState = this.store.load(this.runId);
@@ -2208,7 +2292,7 @@ try {
     contractHeader = { costPerAccepted: header.costPerAccepted, consistency: header.consistency };
   }
 } catch { /* 账本读失败时报告不写后两项，不破坏运行结果 */ }
-return (result || "") + formatRunReport(finalState, computeRunStats(this.store, this.runId, finalState), contractHeader);
+return (result || "") + formatRunReport(finalState, await computeRunStatsAsync(this.store, this.runId, finalState), contractHeader);
 } catch (err: unknown) {
 if (err instanceof ApprovalRequired) {
 this.changed();
@@ -2239,14 +2323,25 @@ this.agent.onFinal = this.previousFinal;
  * 只认 tool_result ok=true、工具在 RESUME_IDEMPOTENT_TOOLS 内、且带 args_hash 的调用；
  * 旧运行（无 args_hash）的调用不认——续跑时照常重执行，不静默跳过。
  */
-export function loadCompletedWriteKeys(store: RunStore, runId: string): Set<string> {
+/** loadCompletedWriteKeys 判定核（第 100 批抽出，sync/async 共用）。 */
+function completedWriteKeysFromEvents(events: Record<string, unknown>[]): Set<string> {
   const keys = new Set<string>();
-  for (const ev of store.readEvents(runId)) {
+  for (const ev of events) {
     if (ev["type"] !== "tool_result" || ev["ok"] !== true) continue;
     if (typeof ev["name"] !== "string" || !RESUME_IDEMPOTENT_TOOLS.has(ev["name"])) continue;
     if (typeof ev["args_hash"] === "string" && ev["args_hash"]) keys.add(ev["args_hash"]);
   }
   return keys;
+}
+
+/** @deprecated 第 100 批登记：async 路径改用 loadCompletedWriteKeysAsync；同步版保留兼容。 */
+export function loadCompletedWriteKeys(store: RunStore, runId: string): Set<string> {
+  return completedWriteKeysFromEvents(store.readEvents(runId));
+}
+
+/** loadCompletedWriteKeys 的 async 等价（第 100 批）：事件走 readEventsAsync。 */
+export async function loadCompletedWriteKeysAsync(store: RunStore, runId: string): Promise<Set<string>> {
+  return completedWriteKeysFromEvents(await store.readEventsAsync(runId));
 }
 
 /**
@@ -2362,6 +2457,8 @@ export interface EvidenceVerifyResult {
   checks: EvidenceCheck[];
 }
 
+// 第 100 批登记：同步复核契约，内部 readEventsWithMeta 同步残余
+// 不切（async 统计路径已切 computeRunStatsAsync）。
 export function verifyEvidenceChain(store: RunStore, runId: string): EvidenceVerifyResult {
   const state = store.load(runId);
   const checks: EvidenceCheck[] = [];
@@ -2521,10 +2618,9 @@ export function statsFromState(state: Record<string, unknown>): RunStats {
   };
 }
 
-/** 从运行记录（state + events.jsonl）算出完整统计。 */
-export function computeRunStats(store: RunStore, runId: string, state: RunState): RunStats {
+/** computeRunStats 统计核（第 100 批抽出，sync/async 共用）。 */
+function computeRunStatsFromEvents(state: RunState, events: Record<string, unknown>[], missing: boolean): RunStats {
   const base = statsFromState(state as unknown as Record<string, unknown>);
-  const { events, missing } = store.readEventsWithMeta(runId);
   // 第 44 批：events.jsonl 缺失时调用/错误数是未知（null），不是 0——
   // 写 0 会冒充「没调过工具、没出过错」。
   if (missing) return base;
@@ -2544,6 +2640,19 @@ export function computeRunStats(store: RunStore, runId: string, state: RunState)
   }
   const llm = llmSpanCalls > 0 ? llmSpanCalls : llmCalls;
   return { ...base, llmCalls: llm > 0 ? llm : null, toolCalls, toolErrors, runErrors };
+}
+
+/** 从运行记录（state + events.jsonl）算出完整统计。
+ * @deprecated 第 100 批登记：async 路径改用 computeRunStatsAsync；同步版保留兼容。 */
+export function computeRunStats(store: RunStore, runId: string, state: RunState): RunStats {
+  const { events, missing } = store.readEventsWithMeta(runId);
+  return computeRunStatsFromEvents(state, events, missing);
+}
+
+/** computeRunStats 的 async 等价（第 100 批）：事件走 readEventsWithMetaAsync。 */
+export async function computeRunStatsAsync(store: RunStore, runId: string, state: RunState): Promise<RunStats> {
+  const { events, missing } = await store.readEventsWithMetaAsync(runId);
+  return computeRunStatsFromEvents(state, events, missing);
 }
 
 export function formatRunStatsHeader(stats: RunStats | null): string {
@@ -2633,11 +2742,8 @@ export function formatRunTranscript(events: Record<string, unknown>[]): string {
   return lines.join("\n");
 }
 
-/** `nyra runs show <runId>` 的整段输出：头 + 步骤回放 + 统计头。 */
-export function runTranscriptText(store: RunStore, runId: string): string {
-  const state = store.load(runId);
-  const events = store.readEvents(runId);
-  const stats = computeRunStats(store, runId, state);
+/** runTranscriptText 拼装核（第 100 批抽出，sync/async 共用）。 */
+function formatRunTranscriptText(runId: string, state: RunState, events: Record<string, unknown>[], stats: RunStats): string {
   const task = typeof state.task === "string" ? state.task : "";
   const head = tr("run.transcriptHead", {
     id: runId,
@@ -2645,4 +2751,21 @@ export function runTranscriptText(store: RunStore, runId: string): string {
     task: task.length > 60 ? task.slice(0, 60) + "…" : task,
   });
   return [head, formatRunTranscript(events), formatRunStatsHeader(stats)].join("\n");
+}
+
+/** `nyra runs show <runId>` 的整段输出：头 + 步骤回放 + 统计头。
+ * @deprecated 第 100 批登记：async 路径改用 runTranscriptTextAsync；同步版保留兼容。 */
+export function runTranscriptText(store: RunStore, runId: string): string {
+  const state = store.load(runId);
+  const events = store.readEvents(runId);
+  const stats = computeRunStats(store, runId, state);
+  return formatRunTranscriptText(runId, state, events, stats);
+}
+
+/** runTranscriptText 的 async 等价（第 100 批）：状态/事件/统计全走 Async 面。 */
+export async function runTranscriptTextAsync(store: RunStore, runId: string): Promise<string> {
+  const state = await store.loadAsync(runId);
+  const events = await store.readEventsAsync(runId);
+  const stats = await computeRunStatsAsync(store, runId, state);
+  return formatRunTranscriptText(runId, state, events, stats);
 }

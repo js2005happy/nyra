@@ -24,6 +24,7 @@ import {
   buildTimeline, buildTimelineAsync, failedStepSummaries,
   type FailedStepSummary, type Timeline,
 } from "./timeline.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class RegressionError extends Error {
   constructor(message: string) {
@@ -129,20 +130,21 @@ function atomicWriteJson(path: string, data: unknown): void {
  * 同步版保留兼容（同步调用方未切，登记残余）。 */
 export function loadRegressionStore(home: string): RegressionStore {
   const path = regressionStorePath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, cases: [], history: [] };
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new RegressionError(`回归测例库损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)
     || !Array.isArray((raw as RegressionStore).cases)
     || !Array.isArray((raw as RegressionStore).history)) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new RegressionError(`回归测例库格式无效，已备份到 ${backup}`);
   }
   return raw as RegressionStore;
@@ -181,6 +183,7 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
  * 损坏/格式无效先备份（rename）再抛错，文案与同步版逐字一致。 */
 export async function loadRegressionStoreAsync(home: string): Promise<RegressionStore> {
   const path = regressionStorePath(home);
+  const fp = await fileFingerprintAsync(path);
   try {
     await accessAsync(path);
   } catch {
@@ -191,14 +194,14 @@ export async function loadRegressionStoreAsync(home: string): Promise<Regression
     raw = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
     throw new RegressionError(`回归测例库损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)
     || !Array.isArray((raw as RegressionStore).cases)
     || !Array.isArray((raw as RegressionStore).history)) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { await renameAsync(path, backup); } catch { /* ignore */ }
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
     throw new RegressionError(`回归测例库格式无效，已备份到 ${backup}`);
   }
   return raw as RegressionStore;

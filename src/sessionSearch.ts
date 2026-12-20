@@ -290,13 +290,13 @@ export async function recordSessionExport(
       if (!existsSync(join(baseDir, runId))) continue;
       try {
         const { RunStore } = await import("./runs.ts");
-        new RunStore(baseDir).appendEvent(runId, "session_exported", fields);
+        await new RunStore(baseDir).appendEventAsync(runId, "session_exported", fields);
         return { channel: "events" };
       } catch { /* 该 store 写失败就试下一个；都失败再走证据文件 */ }
     }
   }
   try {
-    const path = new EvidenceStore(join(h, "evidence"), "session-search").save(
+    const path = await (await EvidenceStore.createAsync(join(h, "evidence"), "session-search")).saveAsync(
       "session_export", `session://${fields.session_id}`, citationText, null,
     );
     return { channel: "evidence", path };
@@ -319,13 +319,13 @@ export async function recordSessionSearch(
       if (!existsSync(join(baseDir, runId))) continue;
       try {
         const { RunStore } = await import("./runs.ts");
-        new RunStore(baseDir).appendEvent(runId, "session_searched", fields);
+        await new RunStore(baseDir).appendEventAsync(runId, "session_searched", fields);
         return { channel: "events" };
       } catch { /* 该 store 写失败就试下一个；都失败再走证据文件 */ }
     }
   }
   try {
-    const path = new EvidenceStore(join(h, "evidence"), "session-search").save(
+    const path = await (await EvidenceStore.createAsync(join(h, "evidence"), "session-search")).saveAsync(
       "session_search", `session://${fields.scope}`, citationText, fields.query,
     );
     return { channel: "evidence", path };

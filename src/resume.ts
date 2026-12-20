@@ -1,30 +1,14 @@
-// src/resume.ts — 缺口 30：崩溃自续与持久子 agent。
-//
-// Nyra 的 delegate 失败即失败：子 agent 没有自己的持久行，网关一崩，
-// 中断的轮次、做到哪一步、为什么停，全丢了。本批补持久层：
-//   - 注册表 ~/.nyra/subagents.json（原子写 0600，损坏先备份再抛错）：
-//     每个子 agent 运行一行——状态 + 停止原因 + 心跳检查点 + 续跑次数；
-//   - 启动扫荡（sweep）：活着的 worker 在跑时不动（WorkerLock 在谁手里
-//     就跳过，fail-closed）；重启后 running 的行标 resume_pending、
-//     停止原因 crashed；同一运行连崩 3 次仍活跃 → suspended（防毒消息
-//     无限崩网关，Hermes 同款刹车）；
-//   - 续跑先验状态再动手：读运行记录 + 事件 + 工作目录，验不过不续跑，
-//     续跑动作本身进运行事件；auto_resume 默认关（须显式开）；
-//     无人值守续跑强制只读复查（缺口 8 的硬约束）——写操作须人批。
-//
-// 注意：delegate 子任务目前没有独立的 RunStore 运行（只在父运行的事件里
-// 记 delegate_start/end），所以注册表挂的是任务队列 / 主运行的 runId。
-// delegate 调用点自动注册是下一批（须改 agent.ts 的 delegate 路径），
-// 本批先立持久层 + CLI + 扫荡，任务队列的运行可直接注册续跑。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+//src/resume.ts — 缺口 30：崩溃自续与持久子 agent。Nyra 的
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
 import { RunStore, prepareResume, type RunState } from "./runs.ts";
 import { WorkerLock, TASKS_DIR, WORKER_LOCK, buildProvider, runOne } from "./tasks.ts";
-import { checkAutoAllowedAsync, getAgentMode, recordDryRun, revalidateMandateForResume } from "./governance.ts";
+import { checkAutoAllowedAsync, getAgentModeAsync, recordDryRunAsync, revalidateMandateForResume } from "./governance.ts";
 import { listKanbanTasks, listKanbanTasksAsync, requestKanbanReview, requestKanbanReviewAsync, type KanbanTask } from "./kanban.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 
 export class ResumeError extends Error {
   constructor(message: string) {
@@ -98,12 +82,12 @@ function nowIso(): string {
   return new Date().toISOString().replace(/\+00:00$/, "Z");
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -112,19 +96,18 @@ export function loadSubagentRegistry(home: string): SubagentRegistry {
   if (!existsSync(path)) return { version: 1, runs: [] };
   if (lstatSync(path).isSymbolicLink()) throw new ResumeError("子 agent 注册表不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new ResumeError("子 agent 注册表损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as SubagentRegistry).version !== 1 || !Array.isArray((raw as SubagentRegistry).runs)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new ResumeError("子 agent 注册表格式无效，已备份");
   }
-  // H-3：老注册表里的行没有 parentRunId/stop* 字段，读时补 null，
-  // 下次保存即回写——只加字段，不改旧行的语义。
-  // H-2：同款——老行没有 steerQueue，读时补空数组。
+  //H-3：老注册表里的行没有 parentRunId/stop* 字段，读时补 null，下次保存即回写——只加字段，不改旧行的语义。H-2：同款——老行没有 steerQueue，读时补空数组。
   const registry = raw as SubagentRegistry;
   for (const row of registry.runs) {
     if (row.parentRunId === undefined) row.parentRunId = null;
@@ -166,7 +149,7 @@ export function saveSubagentRegistry(
   } finally { closeSync(fd); }
   renameSync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
-  if (opts?.fsync === "coalesced") scheduleCoalescedFsync(path);
+  if (opts?.fsync === "coalesced") void scheduleCoalescedFsyncAsync(path);
 }
 
 function getRun(registry: SubagentRegistry, runId: string): SubagentRun {
@@ -203,14 +186,14 @@ export function registerSubagentRun(
     autoResume: opts.autoResume ?? false, unattended: opts.unattended ?? false,
     mandateId: opts.mandateId ?? null,
     parentRunId: opts.parentRunId ?? null,
-    // H-7：委派层级（老行没有时为 null，由花名册按 parentRunId 现算兜底）。
+    //H-7：委派层级（老行没有时为 null，由花名册按 parentRunId 现算兜底）。
     delegateDepth: opts.delegateDepth ?? null,
     stopRequestedAt: null, stopRequestedBy: null, stopNote: null, stoppedAt: null,
     steerQueue: [],
     createdAt: at, updatedAt: at,
   };
   registry.runs.push(row);
-  // 注册是存活信号不是裁决：fsync 合并（第 35 批，口径见 saveSubagentRegistry）。
+  //注册是存活信号不是裁决：fsync 合并（第 35 批，口径见 saveSubagentRegistry）。
   saveSubagentRegistry(home, registry, { fsync: "coalesced" });
   return row;
 }
@@ -236,7 +219,7 @@ export function heartbeatSubagent(home: string, runId: string, lastStep: string)
   row.lastStep = String(lastStep).slice(0, 300);
   row.lastHeartbeatAt = nowIso();
   row.updatedAt = nowIso();
-  // 心跳每轮工具调用一次，是存活信号不是裁决：fsync 合并（第 35 批）。
+  //心跳每轮工具调用一次，是存活信号不是裁决：fsync 合并（第 35 批）。
   saveSubagentRegistry(home, registry, { fsync: "coalesced" });
   return row;
 }
@@ -291,12 +274,11 @@ export async function sweepSubagents(
       for (const runId of [...report.markedPending]) {
         const row = getRun(loadSubagentRegistry(home), runId);
         if (!row.autoResume) continue;
-        // H-3：已请求停止的行不自动续跑——停下优先于续跑，须先取消请求或确认停下。
+        //H-3：已请求停止的行不自动续跑——停下优先于续跑，须先取消请求或确认停下。
         if (row.stopRequestedAt) continue;
-        // 缺口 43（DSH-2）：自动续跑先过接单模式与分层上限。observe 模式只记
-        // 干跑、不真干；分层上限已触顶也不续跑，同样只记干跑。
-        if (getAgentMode(home, row.agent) === "observe") {
-          recordDryRun(home, {
+        //缺口 43（DSH-2）：自动续跑先过接单模式与分层上限。observe 模式只记干跑、不真干；分层上限已触顶也不续跑，同样只记干跑。
+        if (await getAgentModeAsync(home, row.agent) === "observe") {
+          await recordDryRunAsync(home, {
             agent: row.agent, kind: "resume_subagent", action: "resume", target: runId,
             reason: "observe 模式：评估通过，只记干跑，不真干",
           });
@@ -305,7 +287,7 @@ export async function sweepSubagents(
         }
         const cap = await checkAutoAllowedAsync(home, row.agent);
         if (!cap.allowed) {
-          recordDryRun(home, {
+          await recordDryRunAsync(home, {
             agent: row.agent, kind: "resume_subagent", action: "resume", target: runId,
             reason: cap.reason,
           });
@@ -349,16 +331,14 @@ export function prepareSubagentResume(
   if (row.status === "suspended" && !opts?.force) {
     throw new ResumeError(`子 agent 运行 ${runId} 已挂起（连崩 ${row.restarts} 次），续跑须加 --force 并由人确认`);
   }
-  // H-3：已请求停止的行不续跑——先取消请求（nyra subagent cancel-stop）
-  // 或确认停下（nyra subagent confirm-stopped），再决定要不要重新注册跑。
+  //H-3：已请求停止的行不续跑——先取消请求（nyra subagent cancel-stop）或确认停下（nyra subagent confirm-stopped），再决定要不要重新注册跑。
   if (row.stopRequestedAt) {
     throw new ResumeError(`子 agent 运行 ${runId} 已请求停止（${row.stopRequestedBy ?? "未记发起人"}），不续跑；先取消请求或确认停下`);
   }
   if (row.status !== "resume_pending" && row.status !== "suspended") {
     throw new ResumeError(`只能续跑 resume_pending/suspended 状态的子 agent 运行，当前为 ${row.status}`);
   }
-  // 缺口 43（DSH-1）：绑了授权的运行，续跑前按当前 Policy 重验证。冲突、
-  // 撤销、不存在时直接抛错、拒绝续跑；换发了新授权就更新注册表上的绑定。
+  //缺口 43（DSH-1）：绑了授权的运行，续跑前按当前 Policy 重验证。冲突、撤销、不存在时直接抛错、拒绝续跑；换发了新授权就更新注册表上的绑定。
   if (row.mandateId) {
     const currentMandateId = revalidateMandateForResume(home, row.mandateId);
     if (currentMandateId !== row.mandateId) row.mandateId = currentMandateId;
@@ -371,8 +351,7 @@ export function prepareSubagentResume(
   }
   const workdir = state.workdir;
   if (!existsSync(workdir)) throw new ResumeError(`原工作目录不存在：${workdir}`);
-  // 先验状态：prepareResume 会修会话（补中断调用的占位结果）、校验模式与
-  // 步数，验不过直接抛错；续跑本身从这里才开始。
+  //先验状态：prepareResume 会修会话（补中断调用的占位结果）、校验模式与步数，验不过直接抛错；续跑本身从这里才开始。
   const mode = row.unattended ? "readonly" : undefined;
   const [nextState, messages, count] = prepareResume(store, runId, { home, mode });
   row.status = "running";
@@ -450,16 +429,7 @@ export function suspendSubagentRun(home: string, runId: string, reason = "人工
   return row;
 }
 
-// H-1/H-3：单点停止（只走既有状态机，不新造一套）。
-//
-// 语义是“请求停止”，不是“已停止”：requestSubagentStop 只在注册表上记
-// 一笔请求（stopRequestedAt/By/Note），并把绑了同一运行的 working 任务
-// 板任务送 review（partial 路径：部分成果留着，等人看）；子 agent 的
-// 运行循环收到请求后发取消信号——在途模型调用 abort、在途工具与子进程
-// 被掐断（可靠性打磨第 1 项第一批，见 docs/cancellation.md），底层确认
-// 停下后运行自己调 markSubagentStopped 标 stopped；没停下来就保持
-// running，行如实写“正在停止”，不谎称已停。已发出去的外部动作停不掉。
-// 人工确认仍走 acknowledgeSubagentStop（confirm-stopped）。
+//H-1/H-3：单点停止（只走既有状态机，不新造一套）。语义是“请求停止”，不是“已停止”：requestSubagentStop 只在注册表上记一笔请求（stopRequestedAt/By/Note），并把绑了同一运行的 working 任务板任务送 review（partial 路径：部分成果留着，等人看）；子 agent 的运行循环收到请求后发取消信号——在途模型调用 abort、在途工具与子进程被掐断（可靠性打磨第 1 项第一批，见 docs/cancellation.md），底层确认停下后运行自己调 markSubagentStopped 标 stopped；没停下来就保持running，行如实写“正在停止”，不谎称已停。已发出去的外部动作停不掉。人工确认仍走 acknowledgeSubagentStop（confirm-stopped）。
 export interface StopReport {
   requested: string[];
   alreadyRequested: string[];
@@ -473,15 +443,7 @@ export function isStopRequested(home: string, runId: string): boolean {
   } catch { return false; }
 }
 
-// H-2：单点引导（排队式，不打断在跑的调用）。
-//
-// 引导只确认“已排队”，不谎称“已送达”：queueSteer 把文本写进注册表行的
-// steerQueue，子 agent 在委派检查点（runLoop 每轮工具调用跑完、下一轮
-// 模型调用之前）消费；消费时只改接下来的方向，不改已做过的、不改已发出
-// 去的动作。引导文本是用户指令，进证据链（subagent_steer_queued 在父
-// 运行的事件链里，subagent_steer_consumed 由父级在子任务结束后补记）；
-// 引导不能绕过红线（deny 的动作仍拒），也不能给子 agent 加它没有的权限
-// ——检查点只递纸条，不改工具白名单、不改模式、不改审批。
+//H-2：单点引导（排队式，不打断在跑的调用）。引导只确认“已排队”，不谎称“已送达”：queueSteer 把文本写进注册表行的steerQueue，子 agent 在委派检查点（runLoop 每轮工具调用跑完、下一轮模型调用之前）消费；消费时只改接下来的方向，不改已做过的、不改已发出去的动作。引导文本是用户指令，进证据链（subagent_steer_queued 在父运行的事件链里，subagent_steer_consumed 由父级在子任务结束后补记）；引导不能绕过红线（deny 的动作仍拒），也不能给子 agent 加它没有的权限——检查点只递纸条，不改工具白名单、不改模式、不改审批。
 export function queueSteer(
   home: string,
   runId: string,
@@ -509,8 +471,7 @@ export function queueSteer(
   row.steerQueue.push(steer);
   row.updatedAt = nowIso();
   saveSubagentRegistry(home, registry);
-  // 事件记在父运行的链上（委派行本身没有独立的 RunStore）；父运行找不
-  // 到时只记队列不记事件，队列才是事实来源，不静默丢引导。
+  //事件记在父运行的链上（委派行本身没有独立的 RunStore）；父运行找不到时只记队列不记事件，队列才是事实来源，不静默丢引导。
   if (row.parentRunId) {
     const found = findRunStore(home, row.parentRunId);
     if (found) {
@@ -916,8 +877,7 @@ export async function handleSubagent(argv: string[], home: string): Promise<numb
       process.stdout.write(`引导已排队：${steer.id}（子 agent 在下一个检查点消费；在跑的工具调用不会被打断；排队不等于已送达）。\n`);
       return 0;
     }
-    // G-P2-3：具名预设管理（list/show/add/remove/default），实现在
-    // subagentPresetCli.ts（动态导入，避免 resume.ts 变大）。
+    //G-P2-3：具名预设管理（list/show/add/remove/default），实现在subagentPresetCli.ts（动态导入，避免 resume.ts 变大）。
     if (action === "preset") {
       const { handleSubagentPreset } = await import("./subagentPresetCli.ts");
       return handleSubagentPreset(argv.slice(1), resolvedHome);

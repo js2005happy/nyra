@@ -36,14 +36,22 @@ import {
   chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync,
   openSync, readFileSync, renameSync, statSync, writeSync,
 } from "node:fs";
+import {
+  chmod as chmodAsync, copyFile as copyFileAsync, lstat as lstatAsync,
+  mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
+  rename as renameAsync, stat as statAsync,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { RunStore } from "./runs.ts";
 import { EvidenceStore } from "./evidence.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfigAsync } from "./config.ts";
 import { buildVerifierRunner, verifyOutput, verifierEnabled } from "./verifier.ts";
-import { withFileLock } from "./fileLock.ts";
-import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
+import {
+  assertNotSymlink, assertNotSymlinkAsync,
+  isWithinCanonical, isWithinCanonicalAsync,
+} from "./pathGuard.ts";
 import type { ReviewerLike } from "./reviewer.ts";
 import type { ParallelDelegateResult, ParallelThreadResult } from "./parallelDelegate.ts";
 
@@ -124,6 +132,26 @@ function privateChmod(path: string, mode: number): void {
   }
 }
 
+/** privateChmod 的 async 等价（第 98 批）：失败口径一致。 */
+async function privateChmodAsync(path: string, mode: number): Promise<void> {
+  try {
+    await chmodAsync(path, mode);
+  } catch {
+    if (process.platform !== "win32") throw new Error(`无法设置权限：${path}`);
+  }
+}
+
+/** existsSync 的 async 等价（第 98 批）：stat 跟随链接、悬空链接回
+ * false，口径与 existsSync 一致。 */
+async function pathExistsAsync(path: string): Promise<boolean> {
+  try {
+    await statAsync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function reviewQueuePath(home?: string): string {
   const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
   return join(h, REVIEW_QUEUE_NAME);
@@ -150,7 +178,10 @@ function validateChangedFiles(files: unknown): string[] {
   return [...files];
 }
 
-/** 读队列：不存在返回 []；损坏或字段不全抛错（不静默丢队列）。 */
+/**
+ * 读队列：不存在返回 []；损坏或字段不全抛错（不静默丢队列）。
+ * @deprecated 第 98 批登记：async 路径改用 loadReviewQueueAsync；同步版保留兼容。
+ */
 export function loadReviewQueue(home?: string): ReviewItem[] {
   const path = reviewQueuePath(home);
   if (!existsSync(path)) return [];
@@ -161,6 +192,39 @@ export function loadReviewQueue(home?: string): ReviewItem[] {
   } catch {
     throw new ReviewQueueError(`审阅队列损坏：${path} 不是有效 JSON，请手工检查后恢复或删掉重建`);
   }
+  return decodeReviewQueue(data, path);
+}
+
+/**
+ * loadReviewQueue 的 async 等价（第 98 批）：不存在回 []、符号链接
+ * 拒绝、损坏抛错口径逐字一致（含悬空链接回 []，与 existsSync 同），
+ * 解码核共用。
+ */
+export async function loadReviewQueueAsync(home?: string): Promise<ReviewItem[]> {
+  const path = reviewQueuePath(home);
+  if (!(await pathExistsAsync(path))) return [];
+  let raw: string;
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) {
+      throw new ReviewQueueError("审阅队列文件不能是符号链接");
+    }
+    raw = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if (err instanceof ReviewQueueError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw new ReviewQueueError(`审阅队列损坏：${path} 不是有效 JSON，请手工检查后恢复或删掉重建`);
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new ReviewQueueError(`审阅队列损坏：${path} 不是有效 JSON，请手工检查后恢复或删掉重建`);
+  }
+  return decodeReviewQueue(data, path);
+}
+
+/** 队列解码核（第 98 批抽出，sync/async 共用）：顶层/version/逐项校验。 */
+function decodeReviewQueue(data: unknown, path: string): ReviewItem[] {
   if (!data || typeof data !== "object" || !Array.isArray((data as { items?: unknown }).items)) {
     throw new ReviewQueueError(`审阅队列损坏：${path} 的顶层须为 {version: 1, items: [...]}`);
   }
@@ -235,13 +299,47 @@ function saveReviewQueueLocked(home: string | undefined, items: ReviewItem[]): s
   return target;
 }
 
+/** saveReviewQueueLocked 的 async 等价（第 98 批）：tmp 0600 + fsync +
+ * rename、符号链接拒绝、既有 mode 沿用口径逐字一致。 */
+async function saveReviewQueueLockedAsync(home: string | undefined, items: ReviewItem[]): Promise<string> {
+  const target = reviewQueuePath(home);
+  const dir = dirname(target);
+  await mkdirAsync(dir, { recursive: true, mode: 0o700 });
+  await privateChmodAsync(dir, 0o700);
+  const exists = await pathExistsAsync(target);
+  if (exists && (await lstatAsync(target)).isSymbolicLink()) {
+    throw new ReviewQueueError("审阅队列文件不能是符号链接");
+  }
+  const mode = exists ? (await statAsync(target)).mode & 0o777 : 0o600;
+  const data = JSON.stringify({ version: 1, items }, null, 2) + "\n";
+  const tmp = join(dir, `.review-queue-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fh = await openAsync(tmp, "w", mode);
+  try {
+    await fh.writeFile(data, "utf-8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  await privateChmodAsync(tmp, 0o600);
+  await renameAsync(tmp, target);
+  await privateChmodAsync(target, 0o600);
+  return target;
+}
+
 /**
  * 整表写入口：写瞬间进锁串行化（只护写、不护调用方的读-改；
  * 已持有 review-queue 锁时绝不能调它，锁不可重入）。
+ * @deprecated 第 98 批登记：async 路径改用 saveReviewQueueAsync；同步版保留兼容。
  */
 export function saveReviewQueue(home: string | undefined, items: ReviewItem[]): string {
   return withFileLock(dirname(reviewQueuePath(home)), "review-queue",
     () => saveReviewQueueLocked(home, items), { label: "审阅队列" });
+}
+
+/** saveReviewQueue 的 async 等价（第 98 批）：同一把 review-queue 锁。 */
+export async function saveReviewQueueAsync(home: string | undefined, items: ReviewItem[]): Promise<string> {
+  return withFileLockAsync(dirname(reviewQueuePath(home)), "review-queue",
+    () => saveReviewQueueLockedAsync(home, items), { label: "审阅队列" });
 }
 
 /**
@@ -257,6 +355,23 @@ function mutateReviewQueue<T>(
     const items = loadReviewQueue(home);
     const result = fn(items);
     if (result.changed !== false) saveReviewQueueLocked(home, items);
+    return result.value;
+  }, { label: "审阅队列" });
+}
+
+/**
+ * mutateReviewQueue 的 async 等价（第 98 批）：同一把 review-queue
+ * 锁整段锁内重读-合并-落盘，fn 判定核与同步版共用，changed=false
+ * 不落盘口径一致；锁语义不弱化（与同步版同锁互斥）。
+ */
+async function mutateReviewQueueAsync<T>(
+  home: string | undefined,
+  fn: (items: ReviewItem[]) => { value: T; changed?: boolean },
+): Promise<T> {
+  return withFileLockAsync(dirname(reviewQueuePath(home)), "review-queue", async () => {
+    const items = await loadReviewQueueAsync(home);
+    const result = fn(items);
+    if (result.changed !== false) await saveReviewQueueLockedAsync(home, items);
     return result.value;
   }, { label: "审阅队列" });
 }
@@ -281,6 +396,7 @@ export type EvidenceChannel = "events" | "evidence" | "none";
  * 批复/入队/验证/应用的审计记录。优先写该运行的 events.jsonl（runs 或 tasks
  * 目录下有该 runId 的目录才行）；没有对应运行目录时写 evidence/review/ 下的
  * 证据文件；两路都失败返回 "none"（调用方须把这个结果告诉用户，不静默）。
+ * @deprecated 第 98 批登记：async 路径改用 recordReviewEventAsync；同步版保留兼容。
  */
 export function recordReviewEvent(
   home: string | undefined,
@@ -317,6 +433,46 @@ export function recordReviewEvent(
   }
 }
 
+/**
+ * recordReviewEvent 的 async 等价（第 96 批、第 98 批收口）：双通道
+ * 落点/回落顺序/返回通道口径逐字一致，events 走 appendEventAsync、
+ * 证据走 createAsync+saveAsync，运行目录存在性走 pathExistsAsync。
+ */
+export async function recordReviewEventAsync(
+  home: string | undefined,
+  runId: string | null,
+  type: string,
+  fields: Record<string, unknown>,
+  evidenceLabel: string,
+): Promise<EvidenceChannel> {
+  if (runId) {
+    for (const sub of ["runs", "tasks"]) {
+      const base = join(
+        home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra"),
+        sub,
+      );
+      if (!(await pathExistsAsync(join(base, runId)))) continue;
+      try {
+        await new RunStore(base).appendEventAsync(runId, type, fields);
+        return "events";
+      } catch {
+        // 该 store 写失败就试下一个；都失败再走证据文件。
+      }
+    }
+  }
+  try {
+    const h = home ?? process.env["NYRA_HOME"] ?? join(process.env["HOME"] ?? "", ".nyra");
+    await (await EvidenceStore.createAsync(join(h, "evidence"), "review")).saveAsync(
+      type,
+      `review://${String(fields["item_id"] ?? "unknown")}`,
+      evidenceLabel,
+    );
+    return "evidence";
+  } catch {
+    return "none";
+  }
+}
+
 function evidenceLines(item: ReviewItem, extra: string[]): string {
   return [
     `审阅项：${item.id}（来源：${item.source}；标题：${item.title}）`,
@@ -329,11 +485,9 @@ function evidenceLines(item: ReviewItem, extra: string[]): string {
   ].join("\n");
 }
 
-/** 入队：校验后以 pending 落盘，并记 review_enqueued 事件。 */
-export function enqueueReviewItem(
-  home: string | undefined,
-  input: EnqueueInput,
-): { item: ReviewItem; evidenceChannel: EvidenceChannel } {
+/** 入队组装核（第 98 批抽出，sync/async 共用）：校验文案逐字一致，
+ * 只组装 pending 项不落盘。 */
+function buildReviewItem(input: EnqueueInput): ReviewItem {
   if (!["parallel", "automation", "delegate"].includes(input.source)) {
     throw new ReviewQueueError(`来源无效：${String(input.source)}（只允许 parallel / automation / delegate）`);
   }
@@ -366,11 +520,54 @@ export function enqueueReviewItem(
     appliedAt: null,
     appliedNote: null,
   };
+  return item;
+}
+
+/** 入队同步核：组装后 mutate 落盘，不记事件。 */
+function enqueueReviewItemCore(home: string | undefined, input: EnqueueInput): ReviewItem {
+  const item = buildReviewItem(input);
   mutateReviewQueue(home, (items) => {
     items.push(item);
     return { value: undefined };
   });
+  return item;
+}
+
+/** 入队 async 核（第 98 批）：组装核共用，落盘走 mutateReviewQueueAsync。 */
+async function enqueueReviewItemCoreAsync(home: string | undefined, input: EnqueueInput): Promise<ReviewItem> {
+  const item = buildReviewItem(input);
+  await mutateReviewQueueAsync(home, (items) => {
+    items.push(item);
+    return { value: undefined };
+  });
+  return item;
+}
+
+/**
+ * 入队：校验后以 pending 落盘，并记 review_enqueued 事件。
+ * @deprecated 第 98 批登记：async 路径改用 enqueueReviewItemAsync；同步版保留兼容。
+ */
+export function enqueueReviewItem(
+  home: string | undefined,
+  input: EnqueueInput,
+): { item: ReviewItem; evidenceChannel: EvidenceChannel } {
+  const item = enqueueReviewItemCore(home, input);
   const channel = recordReviewEvent(home, item.runId, "review_enqueued", {
+    item_id: item.id,
+    source: item.source,
+    spent_usd: item.spentUsd,
+  }, evidenceLines(item, ["动作：入队（pending）"]));
+  return { item, evidenceChannel: channel };
+}
+
+/** enqueueReviewItem 的 async 等价（第 97 批证据点、第 98 批队列收口）：
+ * async 入队核，事件走 recordReviewEventAsync。 */
+export async function enqueueReviewItemAsync(
+  home: string | undefined,
+  input: EnqueueInput,
+): Promise<{ item: ReviewItem; evidenceChannel: EvidenceChannel }> {
+  const item = await enqueueReviewItemCoreAsync(home, input);
+  const channel = await recordReviewEventAsync(home, item.runId, "review_enqueued", {
     item_id: item.id,
     source: item.source,
     spent_usd: item.spentUsd,
@@ -383,12 +580,12 @@ export function enqueueReviewItem(
  * 只进“成功且有改动”的线程：失败/超时/被拒的线程没有可审的改动，
  * 成功但无改动的线程没有可审的东西——两类都进 skipped，不静默丢掉。
  */
-export function enqueueParallelResults(
-  home: string | undefined,
+/** 并行入队计划核（第 97 批抽出，sync/async 共用）：筛选/skipped 文案逐字一致。 */
+function planParallelEnqueue(
   result: ParallelDelegateResult,
   opts?: { runId?: string | null; sessionId?: string | null; workdir?: string | null },
-): { enqueued: ReviewItem[]; skipped: { index: number; reason: string }[] } {
-  const enqueued: ReviewItem[] = [];
+): { inputs: EnqueueInput[]; skipped: { index: number; reason: string }[] } {
+  const inputs: EnqueueInput[] = [];
   const skipped: { index: number; reason: string }[] = [];
   for (const thread of result.results as ParallelThreadResult[]) {
     const hasChanges = thread.evidence.changedFiles.length > 0 || thread.evidence.diffStat !== null;
@@ -400,7 +597,7 @@ export function enqueueParallelResults(
       skipped.push({ index: thread.index, reason: "成功但无文件改动，无可审内容" });
       continue;
     }
-    const { item } = enqueueReviewItem(home, {
+    inputs.push({
       source: "parallel",
       title: `并行线程 ${thread.index + 1}：${thread.task.slice(0, 120)}`,
       summary: thread.summary ?? "",
@@ -418,7 +615,34 @@ export function enqueueParallelResults(
       },
       spentUsd: thread.evidence.spentUsd,
     });
-    enqueued.push(item);
+  }
+  return { inputs, skipped };
+}
+
+/** @deprecated 第 98 批登记：async 路径改用 enqueueParallelResultsAsync；同步版保留兼容。 */
+export function enqueueParallelResults(
+  home: string | undefined,
+  result: ParallelDelegateResult,
+  opts?: { runId?: string | null; sessionId?: string | null; workdir?: string | null },
+): { enqueued: ReviewItem[]; skipped: { index: number; reason: string }[] } {
+  const { inputs, skipped } = planParallelEnqueue(result, opts);
+  const enqueued: ReviewItem[] = [];
+  for (const input of inputs) {
+    enqueued.push(enqueueReviewItem(home, input).item);
+  }
+  return { enqueued, skipped };
+}
+
+/** enqueueParallelResults 的 async 等价（第 97 批）：计划核共用，逐项走 enqueueReviewItemAsync；同步版保留兼容。 */
+export async function enqueueParallelResultsAsync(
+  home: string | undefined,
+  result: ParallelDelegateResult,
+  opts?: { runId?: string | null; sessionId?: string | null; workdir?: string | null },
+): Promise<{ enqueued: ReviewItem[]; skipped: { index: number; reason: string }[] }> {
+  const { inputs, skipped } = planParallelEnqueue(result, opts);
+  const enqueued: ReviewItem[] = [];
+  for (const input of inputs) {
+    enqueued.push((await enqueueReviewItemAsync(home, input)).item);
   }
   return { enqueued, skipped };
 }
@@ -428,18 +652,18 @@ export function enqueueParallelResults(
  * 在任务跑完后调这里。只进跑成功的任务（失败的没有可审的结果，inbox 已记）。
  * 改动文件未上报是已知局限，验证栏如实记这一点。
  */
-export function enqueueAutomationResults(
-  home: string | undefined,
+/** 定时入队计划核（第 97 批抽出，sync/async 共用）：筛选/skipped 文案逐字一致。 */
+function planAutomationEnqueue(
   results: { name: string; status: string; summary: string }[],
-): { enqueued: ReviewItem[]; skipped: { name: string; reason: string }[] } {
-  const enqueued: ReviewItem[] = [];
+): { inputs: EnqueueInput[]; skipped: { name: string; reason: string }[] } {
+  const inputs: EnqueueInput[] = [];
   const skipped: { name: string; reason: string }[] = [];
   for (const r of results) {
     if (r.status !== "ok") {
       skipped.push({ name: r.name, reason: `任务状态为 ${r.status}，无可审结果` });
       continue;
     }
-    const { item } = enqueueReviewItem(home, {
+    inputs.push({
       source: "automation",
       title: `定时任务：${r.name}`,
       summary: r.summary ?? "",
@@ -452,22 +676,66 @@ export function enqueueAutomationResults(
       verification: { status: "not-verified", method: null, note: AUTOMATION_NO_FILES_NOTE, at: null },
       spentUsd: null,
     });
-    enqueued.push(item);
+  }
+  return { inputs, skipped };
+}
+
+/** @deprecated 第 98 批登记：async 路径改用 enqueueAutomationResultsAsync；同步版保留兼容。 */
+export function enqueueAutomationResults(
+  home: string | undefined,
+  results: { name: string; status: string; summary: string }[],
+): { enqueued: ReviewItem[]; skipped: { name: string; reason: string }[] } {
+  const { inputs, skipped } = planAutomationEnqueue(results);
+  const enqueued: ReviewItem[] = [];
+  for (const input of inputs) {
+    enqueued.push(enqueueReviewItem(home, input).item);
   }
   return { enqueued, skipped };
 }
 
+/** enqueueAutomationResults 的 async 等价（第 97 批）：计划核共用，逐项走 enqueueReviewItemAsync；同步版保留兼容。 */
+export async function enqueueAutomationResultsAsync(
+  home: string | undefined,
+  results: { name: string; status: string; summary: string }[],
+): Promise<{ enqueued: ReviewItem[]; skipped: { name: string; reason: string }[] }> {
+  const { inputs, skipped } = planAutomationEnqueue(results);
+  const enqueued: ReviewItem[] = [];
+  for (const input of inputs) {
+    enqueued.push((await enqueueReviewItemAsync(home, input)).item);
+  }
+  return { enqueued, skipped };
+}
+
+/** @deprecated 第 98 批登记：async 路径改用 listReviewItemsAsync；同步版保留兼容。 */
 export function listReviewItems(home?: string, status?: ReviewStatus): ReviewItem[] {
-  const items = loadReviewQueue(home);
+  return sortReviewItems(loadReviewQueue(home), status);
+}
+
+/** listReviewItems 的 async 等价（第 98 批）：排序核共用。 */
+export async function listReviewItemsAsync(home?: string, status?: ReviewStatus): Promise<ReviewItem[]> {
+  return sortReviewItems(await loadReviewQueueAsync(home), status);
+}
+
+/** 列表过滤/排序核（第 98 批抽出，sync/async 共用）。 */
+function sortReviewItems(items: ReviewItem[], status?: ReviewStatus): ReviewItem[] {
   const filtered = status ? items.filter((i) => i.status === status) : items;
   const rank = (s: ReviewStatus): number => (s === "pending" ? 0 : s === "approved" ? 1 : 2);
   return [...filtered].sort((a, b) =>
     rank(a.status) - rank(b.status) || b.createdAt.localeCompare(a.createdAt));
 }
 
+/** @deprecated 第 98 批登记：async 路径改用 getReviewItemAsync；同步版保留兼容。 */
 export function getReviewItem(home: string | undefined, id: string): ReviewItem {
   if (!REVIEW_ID_RE.test(id)) throw new ReviewQueueError(`审阅项 id 无效：${id}`);
   const item = loadReviewQueue(home).find((i) => i.id === id);
+  if (!item) throw new ReviewQueueError(`审阅项不存在：${id}`);
+  return item;
+}
+
+/** getReviewItem 的 async 等价（第 98 批）：id 校验/文案逐字一致。 */
+export async function getReviewItemAsync(home: string | undefined, id: string): Promise<ReviewItem> {
+  if (!REVIEW_ID_RE.test(id)) throw new ReviewQueueError(`审阅项 id 无效：${id}`);
+  const item = (await loadReviewQueueAsync(home)).find((i) => i.id === id);
   if (!item) throw new ReviewQueueError(`审阅项不存在：${id}`);
   return item;
 }
@@ -478,18 +746,27 @@ export function getReviewItem(home: string | undefined, id: string): ReviewItem 
  * review_decision 事件（谁、在哪、批了什么、依据什么证据——证据就是本项
  * 的 diff + 验证结论 + 成本，事件里只记 id 与结论，详情在队列文件里）。
  */
-export function decideReviewItem(
-  home: string | undefined,
-  id: string,
+/** 批复校验核（第 98 批抽出，sync/async 共用）：批复人/决定文案逐字一致。 */
+function validateDecideInput(
   decision: "approved" | "rejected",
   opts?: { by?: string; note?: string | null },
-): { item: ReviewItem; evidenceChannel: EvidenceChannel } {
+): string {
   const by = typeof opts?.by === "string" && opts.by.trim() ? opts.by.trim() : "";
   if (!by) throw new ReviewQueueError("批复须注明批复人（--by）");
   if (decision !== "approved" && decision !== "rejected") {
     throw new ReviewQueueError(`批复无效：${String(decision)}（只允许 approved / rejected）`);
   }
-  const item = mutateReviewQueue(home, (items) => {
+  return by;
+}
+
+/** 批复 mutate 核（第 98 批抽出，sync/async 共用）：锁内状态判定/落账。 */
+function decideMutation(
+  id: string,
+  decision: "approved" | "rejected",
+  by: string,
+  opts?: { by?: string; note?: string | null },
+): (items: ReviewItem[]) => { value: ReviewItem } {
+  return (items) => {
     const found = items.find((i) => i.id === id);
     if (!found) throw new ReviewQueueError(`审阅项不存在：${id}`);
     if (found.status !== "pending") {
@@ -502,19 +779,79 @@ export function decideReviewItem(
       ? opts.note.trim().slice(0, MAX_NOTE_CHARS)
       : null;
     return { value: found };
-  });
-  const channel = recordReviewEvent(home, item.runId, "review_decision", {
-    item_id: item.id,
-    decision,
-    decided_by: by,
-    spent_usd: item.spentUsd,
-  }, evidenceLines(item, [
-    `动作：${decision === "approved" ? "批准" : "拒绝"}（批复人：${by}）`,
-    ...(item.decisionNote ? [`批复备注：${item.decisionNote}`] : []),
-    `依据的证据：改动文件 ${item.changedFiles.length ? item.changedFiles.join("、") : "无"}；` +
-    `验证 ${item.verification.status}${item.verification.method ? `（${item.verification.method}）` : "（未验证）"}；` +
-    `成本 ${item.spentUsd === null ? "未知（未计价）" : "$" + item.spentUsd.toFixed(4)}`,
-  ]));
+  };
+}
+
+/** 批复事件组装核（第 98 批抽出，sync/async 共用）：字段/文案逐字一致。 */
+function decideEventParts(
+  item: ReviewItem,
+  decision: "approved" | "rejected",
+  by: string,
+): { item: ReviewItem; fields: Record<string, unknown>; label: string } {
+  return {
+    item,
+    fields: {
+      item_id: item.id,
+      decision,
+      decided_by: by,
+      spent_usd: item.spentUsd,
+    },
+    label: evidenceLines(item, [
+      `动作：${decision === "approved" ? "批准" : "拒绝"}（批复人：${by}）`,
+      ...(item.decisionNote ? [`批复备注：${item.decisionNote}`] : []),
+      `依据的证据：改动文件 ${item.changedFiles.length ? item.changedFiles.join("、") : "无"}；` +
+      `验证 ${item.verification.status}${item.verification.method ? `（${item.verification.method}）` : "（未验证）"}；` +
+      `成本 ${item.spentUsd === null ? "未知（未计价）" : "$" + item.spentUsd.toFixed(4)}`,
+    ]),
+  };
+}
+
+/** 批复同步核：校验+mutate+事件组装，不记事件。 */
+function decideReviewItemCore(
+  home: string | undefined,
+  id: string,
+  decision: "approved" | "rejected",
+  opts?: { by?: string; note?: string | null },
+): { item: ReviewItem; fields: Record<string, unknown>; label: string } {
+  const by = validateDecideInput(decision, opts);
+  const item = mutateReviewQueue(home, decideMutation(id, decision, by, opts));
+  return decideEventParts(item, decision, by);
+}
+
+/** 批复 async 核（第 98 批）：校验/mutate/事件核共用，落盘走 mutateAsync。 */
+async function decideReviewItemCoreAsync(
+  home: string | undefined,
+  id: string,
+  decision: "approved" | "rejected",
+  opts?: { by?: string; note?: string | null },
+): Promise<{ item: ReviewItem; fields: Record<string, unknown>; label: string }> {
+  const by = validateDecideInput(decision, opts);
+  const item = await mutateReviewQueueAsync(home, decideMutation(id, decision, by, opts));
+  return decideEventParts(item, decision, by);
+}
+
+/** @deprecated 第 98 批登记：async 路径改用 decideReviewItemAsync；同步版保留兼容。 */
+export function decideReviewItem(
+  home: string | undefined,
+  id: string,
+  decision: "approved" | "rejected",
+  opts?: { by?: string; note?: string | null },
+): { item: ReviewItem; evidenceChannel: EvidenceChannel } {
+  const { item, fields, label } = decideReviewItemCore(home, id, decision, opts);
+  const channel = recordReviewEvent(home, item.runId, "review_decision", fields, label);
+  return { item, evidenceChannel: channel };
+}
+
+/** decideReviewItem 的 async 等价（第 97 批证据点、第 98 批队列收口）：
+ * async 批复核，事件走 recordReviewEventAsync。 */
+export async function decideReviewItemAsync(
+  home: string | undefined,
+  id: string,
+  decision: "approved" | "rejected",
+  opts?: { by?: string; note?: string | null },
+): Promise<{ item: ReviewItem; evidenceChannel: EvidenceChannel }> {
+  const { item, fields, label } = await decideReviewItemCoreAsync(home, id, decision, opts);
+  const channel = await recordReviewEventAsync(home, item.runId, "review_decision", fields, label);
   return { item, evidenceChannel: channel };
 }
 
@@ -534,7 +871,7 @@ export async function verifyReviewItem(
   id: string,
   opts?: { config?: Record<string, unknown>; runner?: ReviewerLike | null | undefined },
 ): Promise<{ item: ReviewItem; evidenceChannel: EvidenceChannel }> {
-  const items = loadReviewQueue(home);
+  const items = await loadReviewQueueAsync(home);
   const idx = items.findIndex((i) => i.id === id);
   if (idx < 0) throw new ReviewQueueError(`审阅项不存在：${id}`);
   const item = items[idx]!;
@@ -545,7 +882,9 @@ export async function verifyReviewItem(
   if (!base) {
     throw new ReviewQueueError("无法验证：既无 worktree 也无工作目录，改动文件无处核对");
   }
-  const config = opts?.config ?? loadConfig(home);
+  // 第 99 批：verify 本就是 async，配置读切 loadConfigAsync（传了
+  // opts.config 时不读盘，口径不变）。
+  const config = opts?.config ?? await loadConfigAsync(home);
   if (verifierEnabled(config)) {
     const runner = opts?.runner === undefined ? buildVerifierRunner(config, home) : opts.runner;
     const verdict = await verifyOutput({
@@ -564,7 +903,7 @@ export async function verifyReviewItem(
     item.verification = { status: verdict.status, method: verdict.method, note: verdict.reason, at: verdict.at };
     // await 验收后锁内重读，只并本项 verdict（第 45 批）：验收期间
     // 被批复/应用/新入队的项原样保留，状态不被旧快照覆盖。
-    const merged = mutateReviewQueue(home, (freshItems) => {
+    const merged = await mutateReviewQueueAsync(home, (freshItems) => {
       const fresh = freshItems.find((i) => i.id === id);
       if (!fresh) throw new ReviewQueueError(`审阅项不存在：${id}`);
       fresh.verification = item.verification;
@@ -576,7 +915,7 @@ export async function verifyReviewItem(
     item.decisionNote = merged.decisionNote;
     item.appliedAt = merged.appliedAt;
     item.appliedNote = merged.appliedNote;
-    const channel = recordReviewEvent(home, item.runId, "review_verified", {
+    const channel = await recordReviewEventAsync(home, item.runId, "review_verified", {
       item_id: item.id,
       status: item.verification.status,
       method: item.verification.method,
@@ -585,7 +924,7 @@ export async function verifyReviewItem(
     // item_id 不在 verifier_verdict 的字段表里（事件里不写），但证据文件用它做键，
     // 所以这里多传一个，appendEvent 会忽略表外字段。
     try {
-      recordReviewEvent(home, item.runId, "verifier_verdict", {
+      await recordReviewEventAsync(home, item.runId, "verifier_verdict", {
         item_id: item.id,
         target: item.id,
         verdict: verdict.status,
@@ -600,7 +939,7 @@ export async function verifyReviewItem(
   }
   const missing: string[] = [];
   for (const f of item.changedFiles) {
-    if (!existsSync(join(base, f))) missing.push(f);
+    if (!(await pathExistsAsync(join(base, f)))) missing.push(f);
   }
   const diffEmpty = item.changedFiles.length > 0 && (item.diffStat === null || !item.diffStat.trim());
   if (missing.length || diffEmpty) {
@@ -624,13 +963,13 @@ export async function verifyReviewItem(
       at: nowIso(),
     };
   }
-  mutateReviewQueue(home, (freshItems) => {
+  await mutateReviewQueueAsync(home, (freshItems) => {
     const fresh = freshItems.find((i) => i.id === id);
     if (!fresh) throw new ReviewQueueError(`审阅项不存在：${id}`);
     fresh.verification = item.verification;
     return { value: undefined };
   });
-  const channel = recordReviewEvent(home, item.runId, "review_verified", {
+  const channel = await recordReviewEventAsync(home, item.runId, "review_verified", {
     item_id: item.id,
     status: item.verification.status,
     method: item.verification.method,
@@ -645,21 +984,70 @@ export async function verifyReviewItem(
  * 已拷好的文件与失败清单都在错误里写清）。无 worktree 时改动已在工作目录内，
  * 只记 applied 并注明无需合并。应用记 review_applied 事件。
  */
-export function applyReviewItem(
-  home: string | undefined,
-  id: string,
-  opts?: { by?: string },
-): { item: ReviewItem; evidenceChannel: EvidenceChannel; appliedFiles: string[] } {
-  const items = loadReviewQueue(home);
+/** 应用预检核（第 98 批抽出，sync/async 共用）：存在/状态判定逐字一致。 */
+function applyPrecheck(items: ReviewItem[], id: string): ReviewItem {
   const idx = items.findIndex((i) => i.id === id);
   if (idx < 0) throw new ReviewQueueError(`审阅项不存在：${id}`);
   const item = items[idx]!;
   if (item.status !== "approved") {
     throw new ReviewQueueError(`只能应用 approved 的审阅项，当前状态为 ${item.status}`);
   }
+  return item;
+}
+
+/** 应用备注核（第 98 批抽出，sync/async 共用）：文案逐字一致。 */
+function appliedNoteFor(item: ReviewItem, appliedFiles: string[]): string {
+  if (!item.worktreePath) return "改动已在工作目录内（非 worktree 委派），无需合并；批准即验收";
+  return appliedFiles.length
+    ? `已从 worktree ${item.worktreePath} 拷回 ${appliedFiles.length} 个文件到 ${item.workdir}`
+    : "worktree 无改动文件可拷回";
+}
+
+/** 应用 merge mutate 核（第 98 批抽出，sync/async 共用）：锁内复核
+ * 仍是 approved 再只并 applied 字段（第 45 批口径）。 */
+function applyMergeMutation(
+  id: string, appliedAt: string, appliedNoteFull: string,
+): (items: ReviewItem[]) => { value: ReviewItem } {
+  return (freshItems) => {
+    const fresh = freshItems.find((i) => i.id === id);
+    if (!fresh) throw new ReviewQueueError(`审阅项不存在：${id}`);
+    if (fresh.status !== "approved") {
+      throw new ReviewQueueError(`只能应用 approved 的审阅项，当前状态为 ${fresh.status}`);
+    }
+    fresh.status = "applied";
+    fresh.appliedAt = appliedAt;
+    fresh.appliedNote = appliedNoteFull;
+    return { value: fresh };
+  };
+}
+
+/** 应用事件组装核（第 98 批抽出，sync/async 共用）。 */
+function applyEventParts(
+  item: ReviewItem, appliedFiles: string[],
+): { item: ReviewItem; appliedFiles: string[]; fields: Record<string, unknown>; label: string } {
+  return {
+    item,
+    appliedFiles,
+    fields: {
+      item_id: item.id,
+      files: appliedFiles.join(","),
+    },
+    label: evidenceLines(item, [
+      "动作：应用已批准的改动",
+      item.appliedNote ?? "",
+    ]),
+  };
+}
+
+/** 应用同步核：判定/拷贝/文案与 async 核逐字一致，只改状态不记事件。 */
+function applyReviewItemCore(
+  home: string | undefined,
+  id: string,
+  opts?: { by?: string },
+): { item: ReviewItem; appliedFiles: string[]; fields: Record<string, unknown>; label: string } {
+  const item = applyPrecheck(loadReviewQueue(home), id);
   const by = typeof opts?.by === "string" && opts.by.trim() ? opts.by.trim() : "";
   let appliedFiles: string[] = [];
-  let appliedNote: string;
   if (item.worktreePath) {
     if (!item.workdir) throw new ReviewQueueError("应用 worktree 改动需要 workdir（本项未记录工作目录）");
     const copied: string[] = [];
@@ -671,6 +1059,10 @@ export function applyReviewItem(
         // link -> ~/.nyra/vault.json，apply 会把机密拷进 workdir；
         // workdir 内预埋目录软链则覆盖区外文件。src/target 两边
         // 规范化 containment + 末段软链拒绝。
+        // 第 103 批残余：本核是同步公开 API applyReviewItem 的同步核，
+        // Async 双生 applyReviewItemCoreAsync 已走 Async 双生守卫；
+        // 同步契约钉死处保留同步版（下方两处 isWithinCanonical 同）。
+        // 第 104 批复核：applyReviewItem 已 @deprecated（第 98 批登记），同步核计数冻结。
         assertNotSymlink(src, f);
         if (!isWithinCanonical(item.worktreePath, src)) {
           throw new Error(`改动文件经软链越出 worktree，拒绝应用：${f}`);
@@ -692,38 +1084,92 @@ export function applyReviewItem(
       );
     }
     appliedFiles = copied;
-    appliedNote = appliedFiles.length
-      ? `已从 worktree ${item.worktreePath} 拷回 ${appliedFiles.length} 个文件到 ${item.workdir}`
-      : "worktree 无改动文件可拷回";
-  } else {
-    appliedNote = "改动已在工作目录内（非 worktree 委派），无需合并；批准即验收";
   }
+  const appliedNote = appliedNoteFor(item, appliedFiles);
   // 拷文件在锁外（可能慢）；锁内重读复核仍是 approved 再只并
   // applied 字段（第 45 批）——并发 apply 的后到者在此被拒，
   // 不重复记 applied（文件已拷过一遍，内容相同无害）。
   const appliedAt = nowIso();
   const appliedNoteFull = appliedNote + (by ? `（执行：${by}）` : "");
-  const merged = mutateReviewQueue(home, (freshItems) => {
-    const fresh = freshItems.find((i) => i.id === id);
-    if (!fresh) throw new ReviewQueueError(`审阅项不存在：${id}`);
-    if (fresh.status !== "approved") {
-      throw new ReviewQueueError(`只能应用 approved 的审阅项，当前状态为 ${fresh.status}`);
-    }
-    fresh.status = "applied";
-    fresh.appliedAt = appliedAt;
-    fresh.appliedNote = appliedNoteFull;
-    return { value: fresh };
-  });
+  const merged = mutateReviewQueue(home, applyMergeMutation(id, appliedAt, appliedNoteFull));
   item.status = merged.status;
   item.appliedAt = merged.appliedAt;
   item.appliedNote = merged.appliedNote;
-  const channel = recordReviewEvent(home, item.runId, "review_applied", {
-    item_id: item.id,
-    files: appliedFiles.join(","),
-  }, evidenceLines(item, [
-    "动作：应用已批准的改动",
-    item.appliedNote ?? "",
-  ]));
+  return applyEventParts(item, appliedFiles);
+}
+
+/**
+ * 应用 async 核（第 98 批）：预检/备注/merge/事件核共用，队列读、
+ * 文件拷贝（软链/containment 走 pathGuard async 双生）与 mutate
+ * 全走 async 面；拷贝顺序、失败文案与状态保持口径逐字一致。
+ */
+async function applyReviewItemCoreAsync(
+  home: string | undefined,
+  id: string,
+  opts?: { by?: string },
+): Promise<{ item: ReviewItem; appliedFiles: string[]; fields: Record<string, unknown>; label: string }> {
+  const item = applyPrecheck(await loadReviewQueueAsync(home), id);
+  const by = typeof opts?.by === "string" && opts.by.trim() ? opts.by.trim() : "";
+  let appliedFiles: string[] = [];
+  if (item.worktreePath) {
+    if (!item.workdir) throw new ReviewQueueError("应用 worktree 改动需要 workdir（本项未记录工作目录）");
+    const copied: string[] = [];
+    try {
+      for (const f of item.changedFiles) {
+        const src = join(item.worktreePath, f);
+        if (!(await pathExistsAsync(src))) throw new Error(`worktree 里找不到改动文件：${f}`);
+        await assertNotSymlinkAsync(src, f);
+        if (!(await isWithinCanonicalAsync(item.worktreePath, src))) {
+          throw new Error(`改动文件经软链越出 worktree，拒绝应用：${f}`);
+        }
+        const target = join(item.workdir, f);
+        await mkdirAsync(dirname(target), { recursive: true });
+        if (!(await isWithinCanonicalAsync(item.workdir, target))) {
+          throw new Error(`应用目标经软链越出工作目录，拒绝应用：${f}`);
+        }
+        const tmp = join(dirname(target), `.nyra-apply-${process.pid}-${randomBytes(4).toString("hex")}`);
+        await copyFileAsync(src, tmp);
+        await renameAsync(tmp, target);
+        copied.push(f);
+      }
+    } catch (err: unknown) {
+      throw new ReviewQueueError(
+        `应用失败：${err instanceof Error ? err.message : String(err)}` +
+        `（已拷回 ${copied.length} 个：${copied.join("、") || "无"}；状态保持 approved，未记成 applied）`,
+      );
+    }
+    appliedFiles = copied;
+  }
+  const appliedNote = appliedNoteFor(item, appliedFiles);
+  const appliedAt = nowIso();
+  const appliedNoteFull = appliedNote + (by ? `（执行：${by}）` : "");
+  const merged = await mutateReviewQueueAsync(home, applyMergeMutation(id, appliedAt, appliedNoteFull));
+  item.status = merged.status;
+  item.appliedAt = merged.appliedAt;
+  item.appliedNote = merged.appliedNote;
+  return applyEventParts(item, appliedFiles);
+}
+
+/** @deprecated 第 98 批登记：async 路径改用 applyReviewItemAsync；同步版保留兼容。 */
+export function applyReviewItem(
+  home: string | undefined,
+  id: string,
+  opts?: { by?: string },
+): { item: ReviewItem; evidenceChannel: EvidenceChannel; appliedFiles: string[] } {
+  const { item, appliedFiles, fields, label } = applyReviewItemCore(home, id, opts);
+  const channel = recordReviewEvent(home, item.runId, "review_applied", fields, label);
+  return { item, evidenceChannel: channel, appliedFiles };
+}
+
+/** applyReviewItem 的 async 等价（第 97 批证据点、第 98 批队列收口）：
+ * async 应用核，事件走 recordReviewEventAsync。 */
+export async function applyReviewItemAsync(
+  home: string | undefined,
+  id: string,
+  opts?: { by?: string },
+): Promise<{ item: ReviewItem; evidenceChannel: EvidenceChannel; appliedFiles: string[] }> {
+  const { item, appliedFiles, fields, label } = await applyReviewItemCoreAsync(home, id, opts);
+  const channel = await recordReviewEventAsync(home, item.runId, "review_applied", fields, label);
   return { item, evidenceChannel: channel, appliedFiles };
 }
 
@@ -794,7 +1240,7 @@ export async function handleReview(argv: string[], home: string): Promise<number
         process.stderr.write("错误：--status 只允许 pending|approved|rejected|applied\n");
         return 2;
       }
-      const items = listReviewItems(home, status ?? undefined);
+      const items = await listReviewItemsAsync(home, status ?? undefined);
       if (argv.includes("--json")) {
         process.stdout.write(JSON.stringify({ items }, null, 2) + "\n");
       } else {
@@ -805,7 +1251,7 @@ export async function handleReview(argv: string[], home: string): Promise<number
     if (cmd === "show") {
       const id = argv[1];
       if (!id) { process.stderr.write("用法：nyra review show <id>\n"); return 2; }
-      const item = getReviewItem(home, id);
+      const item = await getReviewItemAsync(home, id);
       if (argv.includes("--json")) process.stdout.write(JSON.stringify(item, null, 2) + "\n");
       else process.stdout.write(formatReviewItem(item) + "\n");
       return 0;
@@ -813,7 +1259,7 @@ export async function handleReview(argv: string[], home: string): Promise<number
     if (cmd === "approve" || cmd === "reject") {
       const id = argv[1];
       if (!id) { process.stderr.write(`用法：nyra review ${cmd} <id> [--by <批复人>] [--note <备注>]\n`); return 2; }
-      const { item, evidenceChannel } = decideReviewItem(home, id, cmd === "approve" ? "approved" : "rejected", {
+      const { item, evidenceChannel } = await decideReviewItemAsync(home, id, cmd === "approve" ? "approved" : "rejected", {
         by: flag("--by") ?? "cli",
         note: flag("--note"),
       });
@@ -832,7 +1278,7 @@ export async function handleReview(argv: string[], home: string): Promise<number
     if (cmd === "apply") {
       const id = argv[1];
       if (!id) { process.stderr.write("用法：nyra review apply <id>\n"); return 2; }
-      const { item, evidenceChannel, appliedFiles } = applyReviewItem(home, id, { by: flag("--by") ?? "cli" });
+      const { item, evidenceChannel, appliedFiles } = await applyReviewItemAsync(home, id, { by: flag("--by") ?? "cli" });
       warnEvidence(evidenceChannel);
       process.stdout.write(`已应用 ${item.id}（${appliedFiles.length ? `拷回 ${appliedFiles.length} 个文件` : "无需合并"}）\n`);
       return 0;
@@ -848,7 +1294,7 @@ export async function handleReview(argv: string[], home: string): Promise<number
         if (!Number.isFinite(spent) || spent < 0) { process.stderr.write("错误：--spent 须为不小于 0 的数字\n"); return 2; }
       }
       const filesRaw = flag("--files");
-      const { item, evidenceChannel } = enqueueReviewItem(home, {
+      const { item, evidenceChannel } = await enqueueReviewItemAsync(home, {
         source,
         title,
         summary: flag("--summary") ?? "",

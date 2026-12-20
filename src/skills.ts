@@ -2,9 +2,13 @@
 import { spawn } from "node:child_process";
 import { killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions } from "./procTree.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  lstat as lstatAsync, mkdir as mkdirAsync, readFile as readFileAsync,
+  readdir as readdirAsync, stat as statAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
 import { join, posix } from "node:path";
-import { readCached } from "./readCache.ts";
+import { readCached, readCachedAsync } from "./readCache.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 
@@ -131,8 +135,14 @@ export function matchGlob(pattern: string, filePath: string): boolean {
   return rec(0, 0);
 }
 
+/** @deprecated 第 98 批登记：async 路径改用 parseSkillFileAsync；同步版保留兼容。 */
 export function parseSkillFile(path: string): Skill {
   return parseSkillText(readFileSync(path, "utf-8"), path);
+}
+
+/** parseSkillFile 的 async 等价（第 98 批）：解析核共用、报错文案逐字一致。 */
+export async function parseSkillFileAsync(path: string): Promise<Skill> {
+  return parseSkillText(await readFileAsync(path, "utf-8"), path);
 }
 
 /** 从文本解析技能（与 parseSkillFile 同格式；创造模式的内置技能由此加载）。 */
@@ -235,19 +245,89 @@ export function canonicalSkillOrder(skills: Skill[]): Skill[] {
 }
 
 /**
+ * loadSkills 累积核（第 98 批抽出，sync/async 共用）：disabled 判定、
+ * 扫描/单文件封顶计数、同名去重与 shadowed 明示、超限/无效/过大
+ * 警告文案逐字一致，两版只差 IO 方式（同步 fs vs fs/promises）。
+ */
+interface LoadSkillsState {
+  disabled: Set<string>;
+  skills: Skill[];
+  seen: Set<string>;
+  maxFiles: number;
+  maxFileBytes: number;
+  scanned: number;
+  skippedOverLimit: number;
+}
+
+function newLoadSkillsState(opts: { disabled?: readonly string[] }): LoadSkillsState {
+  return {
+    disabled: new Set((opts.disabled ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean)),
+    skills: [],
+    seen: new Set<string>(),
+    // 第 56 批：扫描文件数与单文件字节封顶，超限跳过并明示，不静默。
+    maxFiles: limitFromEnv("SKILLS_FILES", 512, 1, 100_000),
+    maxFileBytes: limitFromEnv("SKILL_FILE_BYTES", 512 * 1024, 1024, 64 * 1024 * 1024),
+    scanned: 0,
+    skippedOverLimit: 0,
+  };
+}
+
+/** 扫描名额核：返回 false = 已超文件数上限、本文件跳过（计数已落）。 */
+function claimSkillScanSlot(state: LoadSkillsState): boolean {
+  state.scanned += 1;
+  if (state.scanned > state.maxFiles) { state.skippedOverLimit += 1; return false; }
+  return true;
+}
+
+/** 单文件字节上限核：超限明示并返回 false。 */
+function skillFileWithinLimit(state: LoadSkillsState, path: string, size: number): boolean {
+  if (size > state.maxFileBytes) {
+    console.error(`跳过过大的 skill 文件 ${path}：${size} 字节，超过上限 ${state.maxFileBytes} 字节（NYRA_LIMIT_SKILL_FILE_BYTES 可调）`);
+    return false;
+  }
+  return true;
+}
+
+/** 无效 skill 文件警告核（坏文件不缓存、每次照报）。 */
+function warnInvalidSkill(path: string, err: unknown): void {
+  console.error(`跳过无效 skill 文件 ${path}: ${err instanceof Error ? err.message : String(err)}`);
+}
+
+/** 解析成功后的收纳核：disabled 不进结果集；同名先出现者胜、被覆盖方明示。 */
+function acceptLoadedSkill(state: LoadSkillsState, skill: Skill): void {
+  if (state.disabled.has(skill.name.toLowerCase())) return;
+  if (!state.seen.has(skill.name)) {
+    state.seen.add(skill.name);
+    state.skills.push(skill);
+  } else {
+    // 第 52 批：同名覆盖明示——被覆盖方记到胜出条目上，索引里
+    // 写清覆盖了哪一层。胜出条目先克隆再挂 shadowed：skill 来自
+    // readCached 缓存，直接改会污染后续所有加载。
+    const idx = state.skills.findIndex((s) => s.name === skill.name);
+    const winner = state.skills[idx];
+    if (winner) {
+      state.skills[idx] = { ...winner, shadowed: [...(winner.shadowed ?? []), { path: skill.path }] };
+    }
+  }
+}
+
+/** 收尾核：扫描超限明示后回结果集。 */
+function finishLoadSkills(state: LoadSkillsState): Skill[] {
+  if (state.skippedOverLimit > 0) {
+    console.error(`技能扫描已达上限 ${state.maxFiles} 个文件（NYRA_LIMIT_SKILLS_FILES 可调），另有 ${state.skippedOverLimit} 个 skill 文件未扫描`);
+  }
+  return state.skills;
+}
+
+/**
  * config.skills.disabled：按名字关掉某些 skill（对齐 Codex 的 `[[skills.config]] enabled=false`）。
  * 名字大小写不敏感；被关掉的 skill 仍会被解析（文件坏了照样报错），只是不进结果集——
  * 「关掉」不等于「假装文件不存在」，否则配置写错了永远不会被发现。
+ * @deprecated 第 98 批登记：async 路径改用 loadSkillsAsync（Agent.createAsync
+ * 已切）；同步版保留兼容，其余同步调用方逐批切（登记残余）。
  */
 export function loadSkills(dirs: string[], opts: { disabled?: readonly string[] } = {}): Skill[] {
-  const disabled = new Set((opts.disabled ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean));
-  const skills: Skill[] = [];
-  const seen = new Set<string>();
-  // 第 56 批：扫描文件数与单文件字节封顶，超限跳过并明示，不静默。
-  const maxFiles = limitFromEnv("SKILLS_FILES", 512, 1, 100_000);
-  const maxFileBytes = limitFromEnv("SKILL_FILE_BYTES", 512 * 1024, 1024, 64 * 1024 * 1024);
-  let scanned = 0;
-  let skippedOverLimit = 0;
+  const state = newLoadSkillsState(opts);
   for (const directory of dirs) {
     if (!existsSync(directory)) continue;
     let files: string[] = [];
@@ -257,17 +337,12 @@ export function loadSkills(dirs: string[], opts: { disabled?: readonly string[] 
       continue;
     }
     for (const path of files) {
-      scanned += 1;
-      if (scanned > maxFiles) { skippedOverLimit += 1; continue; }
+      if (!claimSkillScanSlot(state)) continue;
       // 第 48 批：技能目录里的软链不跟随（内容会进模型上下文，
       // 与 knowledge addDir 同口径跳过）。
       try { if (lstatSync(path).isSymbolicLink()) continue; } catch { continue; }
       try {
-        const size = statSync(path).size;
-        if (size > maxFileBytes) {
-          console.error(`跳过过大的 skill 文件 ${path}：${size} 字节，超过上限 ${maxFileBytes} 字节（NYRA_LIMIT_SKILL_FILE_BYTES 可调）`);
-          continue;
-        }
+        if (!skillFileWithinLimit(state, path, statSync(path).size)) continue;
       } catch { continue; }
       let skill: Skill;
       try {
@@ -275,29 +350,50 @@ export function loadSkills(dirs: string[], opts: { disabled?: readonly string[] 
         // 技能文件被改后下一次构造即见新内容。坏文件的报错不缓存、每次照报。
         skill = readCached(path, () => parseSkillFile(path));
       } catch (err: unknown) {
-        console.error(`跳过无效 skill 文件 ${path}: ${err instanceof Error ? err.message : String(err)}`);
+        warnInvalidSkill(path, err);
         continue;
       }
-      if (disabled.has(skill.name.toLowerCase())) continue;
-      if (!seen.has(skill.name)) {
-        seen.add(skill.name);
-        skills.push(skill);
-      } else {
-        // 第 52 批：同名覆盖明示——被覆盖方记到胜出条目上，索引里
-        // 写清覆盖了哪一层。胜出条目先克隆再挂 shadowed：skill 来自
-        // readCached 缓存，直接改会污染后续所有加载。
-        const idx = skills.findIndex((s) => s.name === skill.name);
-        const winner = skills[idx];
-        if (winner) {
-          skills[idx] = { ...winner, shadowed: [...(winner.shadowed ?? []), { path: skill.path }] };
-        }
-      }
+      acceptLoadedSkill(state, skill);
     }
   }
-  if (skippedOverLimit > 0) {
-    console.error(`技能扫描已达上限 ${maxFiles} 个文件（NYRA_LIMIT_SKILLS_FILES 可调），另有 ${skippedOverLimit} 个 skill 文件未扫描`);
+  return finishLoadSkills(state);
+}
+
+/**
+ * loadSkills 的 async 等价（第 98 批）：累积核共用（disabled/封顶/
+ * 去重/shadowed/警告文案逐字一致），IO 全走 fs/promises——目录
+ * 顺序、目录内文件名排序、逐文件顺序处理与同步版一致，不并行
+ * （警告与覆盖顺序不变）；解析缓存与同步版共用同一张 readCache 表。
+ * 目录不存在/读不了与同步版同口径静默跳过该目录（readdir 抛错即跳，
+ * 与同步版 existsSync+readdir 双段等价）。
+ */
+export async function loadSkillsAsync(dirs: string[], opts: { disabled?: readonly string[] } = {}): Promise<Skill[]> {
+  const state = newLoadSkillsState(opts);
+  for (const directory of dirs) {
+    let files: string[] = [];
+    try {
+      files = (await readdirAsync(directory)).filter((f) => f.endsWith(".md")).sort().map((f) => join(directory, f));
+    } catch {
+      continue;
+    }
+    for (const path of files) {
+      if (!claimSkillScanSlot(state)) continue;
+      // 第 48 批：技能目录里的软链不跟随（同同步版）。
+      try { if ((await lstatAsync(path)).isSymbolicLink()) continue; } catch { continue; }
+      try {
+        if (!skillFileWithinLimit(state, path, (await statAsync(path)).size)) continue;
+      } catch { continue; }
+      let skill: Skill;
+      try {
+        skill = await readCachedAsync(path, () => parseSkillFileAsync(path));
+      } catch (err: unknown) {
+        warnInvalidSkill(path, err);
+        continue;
+      }
+      acceptLoadedSkill(state, skill);
+    }
   }
-  return skills;
+  return finishLoadSkills(state);
 }
 
 export function matchSkills(task: string, skills: Skill[], topN = 2): Skill[] {
@@ -896,6 +992,34 @@ export function isValidSkillName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name) && !hasReservedSegment(name);
 }
 
+/** saveSkillFile 拼装核（第 97 批抽出，sync/async 共用）：名字校验文案/frontmatter 逐字一致。 */
+function skillFileContent(
+  name: string,
+  description: string,
+  when: string,
+  keywords: string[],
+  instructions: string,
+  layer?: SkillLayer,
+): string {
+  const alphanumeric = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const allowed = new Set((alphanumeric + "_-").split(""));
+  if (!name || !alphanumeric.includes(name.charAt(0)) || [...name].some((c) => !allowed.has(c))) {
+    throw new Error("Skill 名称只允许字母、数字、- 和 _");
+  }
+  let content =
+    "---\n" +
+    `name: ${name}\n` +
+    `description: ${description}\n` +
+    `when: ${when}\n` +
+    `keywords: ${keywords.join(", ")}\n` +
+    (layer ? `layer: ${layer}\n` : "") +
+    "---\n" +
+    instructions;
+  if (!content.endsWith("\n")) content += "\n";
+  return content;
+}
+
+/** @deprecated 第 97 批登记：async 路径改用 saveSkillFileAsync；同步版保留兼容。 */
 export function saveSkillFile(
   skillsDir: string,
   name: string,
@@ -907,24 +1031,38 @@ export function saveSkillFile(
   // 不动，与 paths 的口径一致）；起草批准时传草稿文件里声明的层。
   layer?: SkillLayer,
 ): string {
-  const alphanumeric = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  const allowed = new Set((alphanumeric + "_-").split(""));
-  if (!name || !alphanumeric.includes(name.charAt(0)) || [...name].some((c) => !allowed.has(c))) {
-    throw new Error("Skill 名称只允许字母、数字、- 和 _");
-  }
+  const content = skillFileContent(name, description, when, keywords, instructions, layer);
   mkdirSync(skillsDir, { recursive: true });
   const path = join(skillsDir, `${name}.md`);
   assertNotSymlink(path, path);
-  let content =
-    "---\n" +
-    `name: ${name}\n` +
-    `description: ${description}\n` +
-    `when: ${when}\n` +
-    `keywords: ${keywords.join(", ")}\n` +
-    (layer ? `layer: ${layer}\n` : "") +
-    "---\n" +
-    instructions;
-  if (!content.endsWith("\n")) content += "\n";
   writeFileSync(path, content, "utf-8");
+  return path;
+}
+
+/**
+ * saveSkillFile 的 async 等价（第 97 批）：拼装核共用、符号链接拒绝
+ * 文案逐字一致，IO 走 fs/promises。同步版保留兼容。
+ */
+export async function saveSkillFileAsync(
+  skillsDir: string,
+  name: string,
+  description: string,
+  when: string,
+  keywords: string[],
+  instructions: string,
+  layer?: SkillLayer,
+): Promise<string> {
+  const content = skillFileContent(name, description, when, keywords, instructions, layer);
+  await mkdirAsync(skillsDir, { recursive: true });
+  const path = join(skillsDir, `${name}.md`);
+  try {
+    if ((await lstatAsync(path)).isSymbolicLink()) {
+      throw new Error(`拒绝操作符号链接路径：${path}`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("拒绝操作符号链接")) throw err;
+    // 不存在：放行（与同步版 assertNotSymlink 同口径）
+  }
+  await writeFileAsync(path, content, "utf-8");
   return path;
 }
