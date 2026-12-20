@@ -426,3 +426,136 @@ body{background:radial-gradient(1100px 560px at 14% -8%,var(--depth1),transparen
 .md table{border-collapse:collapse;min-width:100%;font-size:.94em}
 .md th,.md td{border:1px solid var(--md-line,rgba(127,127,127,.28));padding:6px 10px;text-align:left;white-space:nowrap}
 .md th{font-weight:600;background:var(--md-code,rgba(127,127,127,.08))}
+/* ---- 群聊 / 总指挥：侧栏分区、新建群聊、群聊视图 + 任务分配面板。浅色克制、细边框，与桌面其余部分同一套令牌；
+   成员头像是丸子（与手机端同一套，完成 = 竖眼 + 绿对勾，不画笑眼）。 ---- */
+.mcw{display:inline-flex;flex:none;position:relative}.mcw svg{width:100%;height:100%;display:block;overflow:visible}
+.gstack{position:relative;flex:none;display:inline-block}
+.gstack .mcw{position:absolute;top:0}
+.gsh{align-items:center}
+.shb{width:20px;height:20px;margin:-3px -4px -3px 0;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--mu)}
+.shb:hover{background:var(--hover);color:var(--fg)}
+.shb svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round}
+.si i.mci{width:18px;height:18px;margin:0 -1px}
+.gtree{flex:none;max-height:236px;overflow-y:auto;display:flex;flex-direction:column;gap:1px;margin:0 -2px;padding:0 2px}
+.gr{display:flex;align-items:center;gap:10px;padding:5px 10px;border-radius:7px;width:100%;min-height:42px}
+.gr:hover,.gr.on{background:var(--hover)}
+.gtx{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.gtx .gn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gtx .gs{font-size:11.5px;color:var(--mu2);display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden}
+.gs.warn{color:var(--warn)}.gs.ok{color:var(--add)}.gs.err{color:var(--rm)}.gs.run{color:var(--mu)}
+.spin.s{width:8px;height:8px;border-width:1.3px}
+.side-empty.g{padding:2px 10px 4px;font-size:11.5px}
+.tbtn.sm{height:24px;padding:0 8px;font-size:12px;border-radius:6px;gap:5px}
+.tbtn.sm .ic{width:13px;height:13px}.tbtn.sm .ic svg{width:12px;height:12px}
+.tbtn.danger:hover{background:var(--rmbg)}
+.tbtn.p .ic{color:inherit}
+/* 新建群聊 */
+.pagein.chief{width:720px}
+.chief .chd{display:flex;gap:16px;align-items:flex-start;margin-bottom:20px}
+.chief .chd .tx{flex:1;min-width:0;padding-top:2px}
+.chief .chd .desc{margin-bottom:0;max-width:560px}
+.gform{border:1px solid var(--line2);border-radius:12px;background:var(--bg)}
+.gform .fsec{padding:16px 16px 14px;border-top:1px solid var(--line)}
+.gform .fsec:first-child{border-top:none}
+.gform .fl{display:block;font-size:12px;color:var(--mu);margin-bottom:6px}
+.gform .ta{width:100%;min-height:68px;border:1px solid var(--line2);border-radius:8px;padding:8px 10px;resize:vertical;outline:none;background:var(--bg);line-height:1.5;display:block}
+.gform .ta:focus,.gform .fld:focus{border-color:var(--mu2)}
+.gform .fld{width:100%;height:32px}
+.gform .ta::placeholder,.gform .fld::placeholder{color:var(--mu2)}
+.mhd{display:flex;align-items:center;gap:12px}
+.mhd .tx{flex:1;min-width:0}.mhd b{font-weight:600;font-size:13px;display:block}.mhd small{color:var(--mu);font-size:12px;display:block;margin-top:2px}
+.gnote{font-size:12.5px;color:var(--mu);margin-top:10px}.gnote.err{color:var(--rm)}
+.mlist{border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-top:12px}
+.mi{display:flex;align-items:center;gap:12px;padding:9px 12px;border-top:1px solid var(--line)}
+.mi:first-child{border-top:none}
+.mi.on{background:var(--panel)}
+.mi .tx{flex:1;min-width:0;cursor:pointer}
+.mi .tx b{font-weight:500;display:block}
+.mi .tx small{display:block;color:var(--mu);font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mi:not(.on) .tx b{color:var(--mu)}
+.ck{width:16px;height:16px;border-radius:4px;border:1.5px solid var(--mu2);flex:none;display:inline-flex;align-items:center;justify-content:center;padding:0}
+.ck.on{background:var(--btn);border-color:var(--btn);color:var(--btnfg)}
+.ck .ic{width:12px;height:12px;color:inherit}.ck .ic svg{width:11px;height:11px;stroke-width:2.6}
+.mi .seg{flex:none}
+.mi .seg.off{opacity:.45}
+.seg button.askp.on{color:var(--warn)}
+.seg button:disabled{cursor:default}
+.gform .foot{display:flex;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid var(--line);background:var(--panel);border-radius:0 0 12px 12px}
+.gform .foot .sp{flex:1}.gform .foot .cnt{color:var(--mu);font-size:12.5px}
+.recent{margin:28px 0 30px}
+.recent .lbl{color:var(--mu);font-size:12px;margin-bottom:8px}
+.recent .list .it{width:100%}
+.recent .list .it:hover{background:var(--hover)}
+.recent .meta.ok{color:var(--add)}.recent .meta.err{color:var(--rm)}.recent .meta.warn{color:var(--warn)}
+.empty.bx{border:1px dashed var(--line2);border-radius:10px}
+/* 群聊视图 */
+.gwrap{flex:1;display:flex;min-height:0;min-width:0}
+.gmain{flex:1;display:flex;flex-direction:column;min-width:0}
+.gtop{display:inline-flex;align-items:center;gap:8px;margin-left:4px;min-width:0}
+.gtop .crumb{white-space:nowrap}
+.gcard{border:1px solid var(--line2);border-radius:12px;background:var(--bg);overflow:hidden}
+.gcard .hd{display:flex;align-items:center;gap:10px;padding:11px 14px}
+.gcard .hd .tx{flex:1;min-width:0}
+.gcard .hd .tx b{font-weight:600;display:block}
+.gcard .hd .tx small{display:block;color:var(--mu);font-size:12px;margin-top:1px}
+.gcard .ln{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid var(--line);min-width:0}
+.gcard .ln .who{font-weight:500;flex:none;max-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gcard .ln .what{flex:1;min-width:0;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gcard .ln .what.ok{color:var(--fg)}.gcard .ln .what.err{color:var(--rm)}.gcard .ln .what.off{color:var(--mu2)}
+.gasg .hd{padding:9px 14px 4px;gap:7px;font-size:12.5px}
+.gasg .arr{color:var(--mu2)}
+.gasg .who{font-weight:500}
+.gasg .sp{flex:1}
+.gasg .bd{padding:2px 14px 12px 14px;line-height:1.6}
+.gasg .nt,.ga .nt{margin:0 14px 12px;font-size:12.5px;background:var(--chip);border-radius:7px;padding:6px 9px;line-height:1.5}
+.gasg.old{opacity:.6}
+.gsum{border-color:var(--line2)}
+.gsum .hd .tx small{margin:0 0 1px}
+.gmsg{display:flex;gap:12px;align-items:flex-start}
+.gmsg .bd{flex:1;min-width:0}
+.gmsg .nm{display:flex;align-items:center;gap:8px;margin:3px 0 4px;font-size:12.5px}
+.gmsg .nm b{font-weight:600}
+.gmsg .nm .tag{color:var(--mu);font-size:11.5px;border:1px solid var(--line2);border-radius:999px;padding:0 7px;height:18px;display:inline-flex;align-items:center}
+.racts{display:flex;align-items:center;gap:6px;margin-top:10px;padding:8px 10px;border:1px solid var(--line2);border-radius:10px;background:var(--panel)}
+.racts .rh{flex:1;color:var(--mu);font-size:12.5px;min-width:0}
+.gsys{align-self:center;font-size:12px;color:var(--mu);text-align:center;max-width:520px;line-height:1.5}
+.gsys.ok{color:var(--add)}.gsys.err{color:var(--rm)}
+.utag{align-self:flex-end;max-width:480px;background:var(--chip);border-radius:16px;padding:8px 14px;line-height:1.5}
+.utag small{display:block;color:var(--mu);font-size:11.5px;margin-bottom:1px}
+.gappr{border-color:rgba(183,121,31,.45);box-shadow:0 0 0 3px rgba(183,121,31,.08)}
+.gappr .cmd{margin:0 14px;background:var(--side);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto}
+.gappr .acts{display:flex;align-items:center;gap:8px;padding:12px 14px}
+.gappr .acts .sp{flex:1}.gappr .exp{color:var(--mu);font-size:12px}
+.gst{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;font-size:11.5px;border:1px solid var(--line2);color:var(--mu);white-space:nowrap;flex:none;background:var(--bg)}
+.gst.run{color:var(--fg)}
+.gst.warn{color:var(--warn);border-color:rgba(183,121,31,.35)}
+.gst.ok{color:var(--add);border-color:rgba(26,127,55,.3)}
+.gst.err{color:var(--rm);border-color:rgba(207,34,46,.3)}
+.gst.off{color:var(--mu2)}
+.gst .ic{width:11px;height:11px;color:inherit}.gst .ic svg{width:11px;height:11px;stroke-width:2.4}
+.gst .dot{width:5px;height:5px}
+/* 任务分配面板 */
+.gpanel{width:328px;flex:none;border-left:1px solid var(--line);background:var(--panel);overflow-y:auto;padding:18px 14px 24px}
+.gpanel .ph h3{font-size:13px;font-weight:600}
+.gpanel .pg{font-size:12px;color:var(--mu);margin:3px 0 10px}
+.gbar{display:flex;gap:3px;margin-bottom:14px}
+.gbar .sg{flex:1;height:4px;border-radius:2px;background:var(--line2)}
+.gbar .sg.running{background:var(--fg)}.gbar .sg.wait,.gbar .sg.review,.gbar .sg.redo{background:#E3B341}.gbar .sg.accepted{background:var(--add)}.gbar .sg.failed{background:var(--rm)}
+.ga{border:1px solid var(--line2);border-radius:10px;background:var(--bg);padding:11px 12px;margin-bottom:8px}
+.ga .hd{display:flex;align-items:center;gap:10px}
+.ga .nmw{flex:1;min-width:0}
+.ga .nmw b{font-weight:600;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ga .nmw small{display:block;color:var(--mu2);font-size:11.5px}
+.ga .sub{color:var(--fg);font-size:12.5px;line-height:1.5;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ga .ex{color:var(--mu);font-size:12px;line-height:1.5;margin-top:5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ga .nt{margin:8px 0 0;font-size:12px}
+.ga .rv{color:var(--warn);font-size:11.5px;margin-top:6px}
+.ga .acts{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.ga.wait{border-color:rgba(183,121,31,.45)}
+.ga.stopped,.ga.pending{background:var(--panel)}
+.gedit{margin-top:10px}
+.gedit textarea{width:100%;min-height:54px;resize:vertical;border:1px solid var(--line2);border-radius:8px;background:var(--bg);padding:7px 9px;font-size:12.5px;line-height:1.5;outline:none}
+.gedit textarea:focus{border-color:var(--mu2)}
+.gedit .row{display:flex;gap:6px;margin-top:6px}.gedit .row .sp{flex:1}
+@media (max-width:1060px){.gpanel{width:280px}}
+@media (prefers-color-scheme: dark){.gappr{border-color:rgba(227,179,65,.4);box-shadow:none}.gst.warn{border-color:rgba(227,179,65,.35)}.gst.ok{border-color:rgba(63,185,80,.35)}.gst.err{border-color:rgba(248,81,73,.35)}.ga.wait{border-color:rgba(227,179,65,.4)}}

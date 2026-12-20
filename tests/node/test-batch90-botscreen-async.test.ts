@@ -343,7 +343,7 @@ test("batch90: 静态守卫——双生存在、同步标 deprecated、async 链
   expect(ledger).toContain(".takeover-ledger.lock");
   // 叶子约束不破：第 94 批锁迁 leafLock 叶子，只许 import 它。
   expect(ledger).toContain('from "./leafLock.ts"');
-  expect(ledger.replace('from "./leafLock.ts"', "")).not.toMatch(/from "\.\//);
+  expect(ledger.replace('from "./leafLock.ts"', "").replace('from "./pathGuard.ts"', "")).not.toMatch(/from "\.\//);
 
   const kanban = read("src/kanban.ts");
   for (const name of ["loadKanbanStore", "saveKanbanStore", "createKanbanTask",

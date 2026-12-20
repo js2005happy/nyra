@@ -78,6 +78,8 @@ test("batch86: @deprecated 同步导出只在登记文件内、不回潮到别�
     "src/templates.ts",
     // 第 94 批：optimizer/evalLoop 补 async 双生，同步面标 @deprecated 登记。
     "src/optimizer.ts", "src/evalLoop.ts",
+    // 第 102 批：activeMemory 同步面标 @deprecated 登记（2026-12-20 补登记）。
+    "src/activeMemory.ts",
   ]);
   for (const f of filesMatching(/@deprecated/)) {
     expect(allowed.has(f), `${f} 新增 @deprecated 未登记`).toBe(true);

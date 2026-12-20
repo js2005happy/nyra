@@ -1,9 +1,27 @@
-//src/chiefGroup.ts — 总指挥 + 群聊（第 1 阶段，见 docs/chief.md）。手机上一句话交给总指挥 → 出一张方案卡（成员 + 分工 + 权限）→ 用户增删成员、确认 → 建群（群聊成员只读）→总指挥按成员逐个分派（在群里 @成员）→ 成员交回 → 总指挥汇总。代码标识沿用 chief（界面统一叫“总指挥”）。第 1 阶段的边界（都写进文档，不假装做了）：- 成员权限只有“只读”：群聊建群时本来就只许 readonly（src/groups.ts），这里不放开；  “写入前先问 / 完全访问”、群内审批、验收打回、停止与改向属于第 2 阶段，不做也不在界面上出现。- 方案是确定性的：不调模型配人。候选成员 = 用户已建的团队成员（Soul + Charter，分工取 Charter 的 own）  + 群聊默认成员（src/groups.ts DEFAULT_BOTS，分工取 role）；默认勾选团队成员，没有团队时勾 3 个默认成员。- 分派是顺序的：一次只让一个成员回答（GroupStore.runOneBot），上一步出错不影响下一步，最后汇总写明谁没交回。- 汇总不编结论：每位成员一行，取他交回内容的第一句；没交回的写“没交回”。账本：~/.nyra/chief-runs.json（原子写 0600）；群消息本身仍在群聊目录（src/groups.ts）。同步契约（第 83 批复核登记）：gateway 对本模块保持静态 import——sessionsView() 同步读 listChiefRuns（带符号链接拒绝与损坏备份副作用，不可内联复制）、groupEvents 字段初始化 new GroupEventHub。chief 路由虽可动态载，静态边因这两处拆不掉；单抽 GroupEventHub叶子零闭包收益。第 84 批双轨：新增 listChiefRunsAsync / getChiefRunAsync，副作用口径与同步版逐条对齐（符号链接拒绝抛 ChiefError、损坏先备份.corrupt-<时间戳> 再回空账本）；gateway async 调用方已切sessionsViewAsync 与各 chief 路由，同步面只剩公开 API 兼容。第 85 批：GroupEventHub 抽到零 import 叶子 src/groupEvents.ts（本模块再导出，旧导入路径不变），gateway 字段初始化不再因它同步拉本模块；chiefCandidates/proposeChiefGroup/createChiefGroup加 async 等价面（建群走 groups.createAsync、账本走 async 读写），runChiefGroup 内部账本读写切 async。第 86 批：team/soul 补 async 读面（loadTeamStoreAsync/listTeamsAsync/getTeamAsync、loadSoulAsync/soulExistsAsync），chiefCandidatesAsync/proposeChiefGroupAsync/createChiefGroupAsync全链 async，不再回落同步读；同步三件登记 @deprecated 保留兼容（生产 gateway 已全切 async，真拆前须确认无外部同步调用方）。
+// src/chiefGroup.ts — 总指挥 + 群聊（第 1 阶段，见 docs/chief.md）。
+//
+// 手机上一句话交给总指挥 → 出一张方案卡（成员 + 分工 + 权限）→ 用户增删成员、确认 → 建群（群聊成员只读）→
+// 总指挥按成员逐个分派（在群里 @成员）→ 成员交回 → 总指挥汇总。代码标识沿用 chief（界面统一叫“总指挥”）。
+//
+// 第 1 阶段的边界（都写进文档，不假装做了）：
+// - 成员权限默认“只读”。
+// 第 2 阶段（本文件下半部分）：
+// - 成员可以逐个改成“写入前先问”（群成员 mode auto）：写文件 / 跑命令前走网关审批桥，审批卡进群聊与“待你决定”，
+//   沿用 checkApproval 的整条链（红线、Soul invariant、信任阶梯、团队门、策略网关都照旧），不绕过；“完全访问”不开放。
+// - 每位成员的子任务可以：停止（真取消信号，已做完的不撤回）、改向（补一句指令：在跑的掐掉这一轮带着补充重派，
+//   没轮到的等轮到时带上，已结束的重派一次）、验收通过 / 打回（带 submission_id，对不上 409；打回带说明重做，
+//   最多打回 CHIEF_MAX_REVISIONS 次，再不过记失败）。验收人是用户本人（网关 token 持有人），成员不能自审。
+// - 方案是确定性的：不调模型配人。候选成员 = 用户已建的团队成员（Soul + Charter，分工取 Charter 的 own）
+//   + 群聊默认成员（src/groups.ts DEFAULT_BOTS，分工取 role）；默认勾选团队成员，没有团队时勾 3 个默认成员。
+// - 分派是顺序的：一次只让一个成员回答（GroupStore.runOneBot），上一步出错不影响下一步，最后汇总写明谁没交回。
+// - 汇总不编结论：每位成员一行，取他交回内容的第一句；没交回的写“没交回”。
+//
+// 账本：~/.nyra/chief-runs.json（原子写 0600）；群消息本身仍在群聊目录（src/groups.ts）。
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
 import { DEFAULT_BOTS, MAX_BOTS, GroupStore, type BotConfig, type RoomMessage } from "./groups.ts";
 import { listTeams, getTeam, listTeamsAsync, getTeamAsync, type Team } from "./team.ts";
@@ -16,8 +34,14 @@ export const CHIEF_RUNS_FILE = "chief-runs.json";
 /** 手机端群成员上限：与群聊 MAX_BOTS 一致（团队模式最多 8 个成员，手机上统一按 6 个）。 */
 export const CHIEF_MAX_MEMBERS = MAX_BOTS;
 export const CHIEF_MIN_MEMBERS = 2;
-/** 第 1 阶段唯一的成员权限。 */
+/** 成员默认权限（第 1 阶段唯一的权限）。 */
 export const CHIEF_PERMISSION = "readonly" as const;
+/** 第 2 阶段：成员可选权限。ask = 写入前先问（群成员 mode auto，走审批）；不开放 full。 */
+export const CHIEF_PERMISSIONS = ["readonly", "ask"] as const;
+export type ChiefPermission = typeof CHIEF_PERMISSIONS[number];
+/** 一个子任务最多打回几次；再不过记失败。 */
+export const CHIEF_MAX_REVISIONS = 2;
+const MAX_NOTE_CHARS = 500;
 const MAX_TASK_CHARS = 2000;
 const MAX_RUNS_KEPT = 200;
 const EXCERPT_CHARS = 120;
@@ -26,6 +50,14 @@ export class ChiefError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ChiefError";
+  }
+}
+
+/** 状态对不上（过期的 submission_id、这一步现在不能验收 / 停止）：网关回 409。 */
+export class ChiefConflictError extends ChiefError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ChiefConflictError";
   }
 }
 
@@ -50,7 +82,9 @@ export interface ChiefProposal {
   min: number;
 }
 
-export type ChiefStepStatus = "pending" | "running" | "done" | "failed";
+export type ChiefStepStatus = "pending" | "running" | "done" | "failed" | "stopped";
+/** 交回后的验收：pending 交回待验收；accepted 验收通过；rejected 打回（重做中或到上限失败）。 */
+export type ChiefReview = "pending" | "accepted" | "rejected";
 export interface ChiefStep {
   id: string;
   member: string;
@@ -60,16 +94,26 @@ export interface ChiefStep {
   finished_at: string | null;
   /** 成员交回内容的第一句（≤120 字）；失败时是错误说明。 */
   excerpt: string | null;
+  /** 第 2 阶段字段（旧账本里没有，读时按 null / 0 处理）。 */
+  review?: ChiefReview | null;
+  /** 这次交回的编号（内容指纹）；验收 / 打回必须带当前这个。 */
+  submission_id?: string | null;
+  /** 打回次数。 */
+  revisions?: number;
+  /** 最近一次改向 / 打回的补充指令（下次派给这位成员时带上）。 */
+  note?: string | null;
+  /** 交回内容全文（≤6000 字，界面“成员产出”用）。 */
+  output?: string | null;
 }
 
-export type ChiefRunStatus = "running" | "done" | "failed";
+export type ChiefRunStatus = "running" | "done" | "failed" | "stopped";
 export interface ChiefRun {
   id: string;
   room_id: string;
   title: string;
   task: string;
   team_id: string | null;
-  members: { id: string; name: string; role: string; mascot: string; permission: typeof CHIEF_PERMISSION }[];
+  members: { id: string; name: string; role: string; mascot: string; permission: ChiefPermission }[];
   steps: ChiefStep[];
   status: ChiefRunStatus;
   summary: { title: string; lines: { member: string; text: string; ok: boolean }[] } | null;
@@ -179,6 +223,17 @@ async function updateRunAsync(home: string, id: string, fn: (run: ChiefRun) => v
   fn(run);
   run.updated_at = now();
   await saveStoreAsync(home, store);
+  return run;
+}
+
+/** 总指挥第 2 阶段（停止 / 改向 / 验收）用的同步单条更新：账本很小，持锁时间可忽略。 */
+function updateRun(home: string, id: string, fn: (run: ChiefRun) => void): ChiefRun {
+  const store = loadStore(home);
+  const run = store.runs.find((r) => r.id === id);
+  if (!run) throw new ChiefError(`没有这个总指挥任务：${id}`);
+  fn(run);
+  run.updated_at = now();
+  saveStore(home, store);
   return run;
 }
 
@@ -303,8 +358,12 @@ function excerptOf(text: string): string {
   return first.length > EXCERPT_CHARS ? first.slice(0, EXCERPT_CHARS) + "…" : first;
 }
 
-export function dispatchText(member: { id: string; role: string }, task: string): string {
-  return `@${member.id} 你负责：${member.role}。整件事是：${task}\n这一阶段群成员都是只读：只看、只分析，不改文件、不跑会改东西的命令。做完把结果交回给我，第一句写结论。`;
+export function dispatchText(member: { id: string; role: string; permission?: ChiefPermission }, task: string, note?: string | null): string {
+  const access = member.permission === "ask"
+    ? "你可以改文件、跑命令，但每一次写入或执行前都会先请用户批准；被拒绝就换办法或说明原因。"
+    : "这一阶段群成员都是只读：只看、只分析，不改文件、不跑会改东西的命令。";
+  const extra = note ? `\n补充指令（优先照这个来）：${note}` : "";
+  return `@${member.id} 你负责：${member.role}。整件事是：${task}\n${access}做完把结果交回给我，第一句写结论。${extra}`;
 }
 
 export interface CreateChiefGroupInput {
@@ -312,10 +371,25 @@ export interface CreateChiefGroupInput {
   members: unknown;
   team?: string | null;
   title?: unknown;
+  /** 第 2 阶段：成员 id → "readonly" | "ask"；没给的按只读。 */
+  permissions?: unknown;
+}
+
+function parsePermissions(raw: unknown, ids: string[]): Record<string, ChiefPermission> {
+  const out: Record<string, ChiefPermission> = {};
+  for (const id of ids) out[id] = CHIEF_PERMISSION;
+  if (raw === undefined || raw === null) return out;
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new ChiefError("permissions 要是 成员 id → 权限 的对象");
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!ids.includes(id)) throw new ChiefError(`permissions 里有不在方案里的成员：${id}`);
+    if (!(CHIEF_PERMISSIONS as readonly string[]).includes(String(v))) throw new ChiefError(`成员权限只能是 ${CHIEF_PERMISSIONS.join(" / ")}（群聊不开放完全访问）`);
+    out[id] = String(v) as ChiefPermission;
+  }
+  return out;
 }
 
 type PreparedChiefGroup = {
-  task: string; title: string; team: Team | null; chosen: ChiefCandidate[]; bots: BotConfig[]; roomId: string;
+  task: string; title: string; team: Team | null; chosen: ChiefCandidate[]; bots: BotConfig[]; roomId: string; perms: Record<string, ChiefPermission>;
 };
 
 /** 建群输入校验（同步/async 共用，校验顺序与错误文案逐字一致；候选读取在校验之后）。 */
@@ -336,18 +410,22 @@ function assembleChiefGroup(input: CreateChiefGroupInput, task: string, ids: str
     return c;
   });
   const title = typeof input.title === "string" && input.title.trim() ? input.title.trim().slice(0, 60) : titleFor(task);
+  const perms = parsePermissions(input.permissions, chosen.map((c) => c.id));
   const bots: BotConfig[] = chosen.map((c) => {
     const def = DEFAULT_BOTS.find((b) => b.id === c.id);
+    const ask = perms[c.id] === "ask";
     return {
       id: c.id,
       name: c.name,
       role: c.role,
-      instructions: def?.instructions ?? "按你的分工独立完成，交回时第一句写结论；只读，不改文件。",
-      mode: CHIEF_PERMISSION,
+      instructions: ask
+        ? "按你的分工独立完成，交回时第一句写结论；需要改文件或跑命令时直接调用工具，系统会先请用户批准。"
+        : (def?.instructions ?? "按你的分工独立完成，交回时第一句写结论；只读，不改文件。"),
+      mode: ask ? "auto" : CHIEF_PERMISSION,
     };
   });
   const roomId = `chief-${randomBytes(4).toString("hex")}`;
-  return { task, title, team, chosen, bots, roomId };
+  return { task, title, team, chosen, bots, roomId, perms };
 }
 
 function prepareChiefGroup(home: string, input: CreateChiefGroupInput): PreparedChiefGroup {
@@ -370,7 +448,7 @@ function buildChiefRun(prep: PreparedChiefGroup): ChiefRun {
     title: prep.title,
     task: prep.task,
     team_id: prep.team?.id ?? null,
-    members: prep.chosen.map((c) => ({ id: c.id, name: c.name, role: c.role, mascot: c.mascot, permission: CHIEF_PERMISSION })),
+    members: prep.chosen.map((c) => ({ id: c.id, name: c.name, role: c.role, mascot: c.mascot, permission: prep.perms[c.id] ?? CHIEF_PERMISSION })),
     steps: prep.chosen.map((c) => ({
       id: `cs_${randomBytes(4).toString("hex")}`,
       member: c.id,
@@ -379,6 +457,11 @@ function buildChiefRun(prep: PreparedChiefGroup): ChiefRun {
       started_at: null,
       finished_at: null,
       excerpt: null,
+      review: null,
+      submission_id: null,
+      revisions: 0,
+      note: null,
+      output: null,
     })),
     status: "running",
     summary: null,
@@ -394,7 +477,7 @@ function buildChiefRun(prep: PreparedChiefGroup): ChiefRun {
  */
 export function createChiefGroup(home: string, groups: GroupStore, input: CreateChiefGroupInput): { run: ChiefRun; room: ReturnType<GroupStore["get"]> } {
   const prep = prepareChiefGroup(home, input);
-  const room = groups.create(prep.roomId, prep.title, prep.bots);
+  const room = groups.create(prep.roomId, prep.title, prep.bots, { allowAsk: true });
   const run = buildChiefRun(prep);
   const store = loadStore(home);
   store.runs.push(run);
@@ -411,7 +494,7 @@ export function createChiefGroup(home: string, groups: GroupStore, input: Create
  */
 export async function createChiefGroupAsync(home: string, groups: GroupStore, input: CreateChiefGroupInput): Promise<{ run: ChiefRun; room: ReturnType<GroupStore["get"]> }> {
   const prep = await prepareChiefGroupAsync(home, input);
-  const room = await groups.createAsync(prep.roomId, prep.title, prep.bots);
+  const room = await groups.createAsync(prep.roomId, prep.title, prep.bots, { allowAsk: true });
   const run = buildChiefRun(prep);
   const store = await loadStoreAsync(home);
   store.runs.push(run);
@@ -421,6 +504,142 @@ export async function createChiefGroupAsync(home: string, groups: GroupStore, in
 
 export type ChiefEventSink = (type: string, data: Record<string, unknown>) => void;
 
+// ------------------------------------------------------- 运行控制（进程内） ---
+// 每个在跑的总指挥任务一份：在跑那一步的取消器（带“为什么停”）、待跑队列、整群停止标记。
+// 进程重启后丢失：账本里 running 的步骤会被下一次 stop / 改向 / 验收按“没在跑”处理。
+interface LiveSlot { ctrl: AbortController; reason: "stop" | "redirect" | null }
+interface LiveRun {
+  aborts: Map<string, LiveSlot>;
+  queue: string[];
+  stopAll: boolean;
+  driving: boolean;
+  groups: GroupStore;
+  emit: ChiefEventSink;
+}
+const LIVE = new Map<string, LiveRun>();
+
+function liveFor(runId: string, groups: GroupStore, emit: ChiefEventSink): LiveRun {
+  let live = LIVE.get(runId);
+  if (!live) {
+    live = { aborts: new Map(), queue: [], stopAll: false, driving: false, groups, emit };
+    LIVE.set(runId, live);
+  } else {
+    live.groups = groups;
+    live.emit = emit;
+  }
+  return live;
+}
+
+function safeSink(emit: ChiefEventSink): ChiefEventSink {
+  return (t, d) => { try { emit(t, d); } catch { /* 观察器故障不影响分派 */ } };
+}
+
+function submissionIdOf(stepId: string, content: string): string {
+  return "sub_" + createHash("sha256").update(`${stepId}\n${Date.now()}\n${content}`).digest("hex").slice(0, 12);
+}
+
+/** 跑一位成员的一步（含改向后的重跑）。 */
+async function runStep(home: string, live: LiveRun, run: ChiefRun, stepId: string): Promise<void> {
+  const emit = safeSink(live.emit);
+  for (;;) {
+    const cur = getChiefRun(home, run.id)!;
+    const step = cur.steps.find((x) => x.id === stepId)!;
+    const member = cur.members.find((m) => m.id === step.member)!;
+    if (live.stopAll) {
+      updateRun(home, run.id, (r) => { const s = r.steps.find((x) => x.id === stepId)!; s.status = "stopped"; s.finished_at = now(); s.excerpt = s.excerpt ?? "没跑到（已停止）"; });
+      return;
+    }
+    const note = step.note ?? null;
+    updateRun(home, run.id, (r) => {
+      const s = r.steps.find((x) => x.id === stepId)!;
+      s.status = "running";
+      s.started_at = now();
+      s.finished_at = null;
+      s.review = null;
+      s.submission_id = null;
+    });
+    await live.groups.appendTranscript(run.room_id, [{ sender: "chief", content: dispatchText(member, cur.task, note), time: now() }]);
+    emit("chief_step_started", { run_id: run.id, step_id: stepId, member: step.member, ...(note ? { note } : {}) });
+    const slot: LiveSlot = { ctrl: new AbortController(), reason: null };
+    live.aborts.set(stepId, slot);
+    let entry: RoomMessage;
+    try {
+      entry = await live.groups.runOneBot(run.room_id, step.member, { signal: slot.ctrl.signal });
+    } catch (err) {
+      entry = slot.ctrl.signal.aborted
+        ? { sender: step.member, content: "（已停止）", time: now(), error: true, stopped: true }
+        : { sender: step.member, content: `机器人执行失败：${err instanceof Error ? err.message : String(err)}`, time: now(), error: true };
+    } finally {
+      live.aborts.delete(stepId);
+    }
+    if (slot.reason === "redirect" && !live.stopAll) {
+      emit("chief_step_redirected", { run_id: run.id, step_id: stepId, member: step.member });
+      continue; // 带着新的补充指令再派一次
+    }
+    if (slot.reason === "stop" || live.stopAll || entry.stopped) {
+      updateRun(home, run.id, (r) => { const s = r.steps.find((x) => x.id === stepId)!; s.status = "stopped"; s.finished_at = now(); s.excerpt = "已停止"; });
+      await live.groups.appendTranscript(run.room_id, [{ sender: "chief", content: `@${step.member} 已停下。已经做完的改动会留着，不会自动撤回。`, time: now() }]);
+      emit("chief_step_stopped", { run_id: run.id, step_id: stepId, member: step.member });
+      return;
+    }
+    const ok = !entry.error && Boolean(String(entry.content ?? "").trim());
+    const sub = ok ? submissionIdOf(stepId, entry.content) : null;
+    updateRun(home, run.id, (r) => {
+      const s = r.steps.find((x) => x.id === stepId)!;
+      s.status = ok ? "done" : "failed";
+      s.finished_at = now();
+      s.excerpt = excerptOf(entry.content);
+      s.output = String(entry.content ?? "").slice(0, 6000);
+      s.review = ok ? "pending" : null;
+      s.submission_id = sub;
+    });
+    emit(ok ? "chief_step_returned" : "chief_step_failed", { run_id: run.id, step_id: stepId, member: step.member, excerpt: excerptOf(entry.content), ...(sub ? { submission_id: sub } : {}) });
+    return;
+  }
+}
+
+function summaryOf(run: ChiefRun): { title: string; lines: { member: string; text: string; ok: boolean }[]; okCount: number } {
+  const lines = run.steps.map((s) => {
+    const text = s.status === "done" ? (s.excerpt ?? "")
+      : s.status === "stopped" ? "已停止"
+      : `没交回（${s.excerpt ?? "出错了"}）`;
+    return { member: s.member, ok: s.status === "done", text };
+  });
+  const okCount = lines.filter((l) => l.ok).length;
+  const title = okCount === lines.length ? `${run.title}：${lines.length} 块都交回了` : `${run.title}：交回 ${okCount} / ${lines.length}`;
+  return { title, lines, okCount };
+}
+
+/** 把队列跑空，再汇总（第一次写“汇总：”，之后重派 / 打回再汇总写“汇总（更新）：”）。 */
+async function drive(home: string, live: LiveRun, runId: string): Promise<ChiefRun> {
+  const emit = safeSink(live.emit);
+  if (live.driving) return getChiefRun(home, runId)!;
+  live.driving = true;
+  try {
+    for (;;) {
+      updateRun(home, runId, (r) => { r.status = "running"; });
+      while (live.queue.length) {
+        const stepId = live.queue.shift()!;
+        await runStep(home, live, getChiefRun(home, runId)!, stepId);
+      }
+      const done = getChiefRun(home, runId)!;
+      const { title, lines, okCount } = summaryOf(done);
+      const first = done.summary === null;
+      const head = first ? "汇总：" : "汇总（更新）：";
+      const summaryText = `${head}${title}\n` + lines.map((l) => `- ${done.members.find((m) => m.id === l.member)!.name}：${l.text}`).join("\n");
+      await live.groups.appendTranscript(done.room_id, [{ sender: "chief", content: summaryText, time: now() }]);
+      const status: ChiefRunStatus = live.stopAll ? "stopped" : okCount === lines.length ? "done" : "failed";
+      const final = updateRun(home, runId, (r) => { r.summary = { title, lines }; r.status = status; });
+      if (live.queue.length) continue; // 汇总时又有人被改向 / 打回：接着跑
+      emit("chief_summary", { run_id: runId, status: final.status, title, returned: okCount, total: lines.length, ...(first ? {} : { updated: true }) });
+      return final;
+    }
+  } finally {
+    live.driving = false;
+    live.stopAll = false;
+  }
+}
+
 /**
  * 跑一次总指挥分派：先在群里发分派总览，再逐个 @成员 让他回答（一次一个），记交回，最后汇总。
  * 每一步都写账本并发事件（网关转成群事件流）。出错的成员记 failed，不影响后面的人。
@@ -428,50 +647,15 @@ export type ChiefEventSink = (type: string, data: Record<string, unknown>) => vo
 export async function runChiefGroup(home: string, groups: GroupStore, runId: string, emit: ChiefEventSink = () => {}): Promise<ChiefRun> {
   const run = await getChiefRunAsync(home, runId);
   if (!run) throw new ChiefError(`没有这个总指挥任务：${runId}`);
-  const safeEmit: ChiefEventSink = (t, d) => { try { emit(t, d); } catch { /* 观察器故障不影响分派 */ } };
+  const live = liveFor(run.id, groups, emit);
+  const safeEmit = safeSink(emit);
   try {
     const overview = `分成 ${run.steps.length} 步，每位成员一步，做完交回给我，我汇总后给你：\n` +
       run.steps.map((s, i) => `${i + 1}. @${s.member} ${s.title}`).join("\n");
     await groups.appendTranscript(run.room_id, [{ sender: "chief", content: overview, time: now() }]);
     safeEmit("chief_dispatched", { run_id: run.id, steps: run.steps.map((s) => ({ id: s.id, member: s.member, title: s.title })) });
-    for (const step of run.steps) {
-      const member = run.members.find((m) => m.id === step.member)!;
-      await updateRunAsync(home, run.id, (r) => {
-        const s = r.steps.find((x) => x.id === step.id)!;
-        s.status = "running";
-        s.started_at = now();
-      });
-      await groups.appendTranscript(run.room_id, [{ sender: "chief", content: dispatchText(member, run.task), time: now() }]);
-      safeEmit("chief_step_started", { run_id: run.id, step_id: step.id, member: step.member });
-      let entry: RoomMessage;
-      try {
-        entry = await groups.runOneBot(run.room_id, step.member);
-      } catch (err) {
-        entry = { sender: step.member, content: `机器人执行失败：${err instanceof Error ? err.message : String(err)}`, time: now(), error: true };
-      }
-      const ok = !entry.error && Boolean(String(entry.content ?? "").trim());
-      await updateRunAsync(home, run.id, (r) => {
-        const s = r.steps.find((x) => x.id === step.id)!;
-        s.status = ok ? "done" : "failed";
-        s.finished_at = now();
-        s.excerpt = excerptOf(entry.content);
-      });
-      safeEmit(ok ? "chief_step_returned" : "chief_step_failed", { run_id: run.id, step_id: step.id, member: step.member, excerpt: excerptOf(entry.content) });
-    }
-    const done = (await getChiefRunAsync(home, run.id))!;
-    const lines = done.steps.map((s) => {
-      return { member: s.member, ok: s.status === "done", text: s.status === "done" ? (s.excerpt ?? "") : `没交回（${s.excerpt ?? "出错了"}）` };
-    });
-    const okCount = lines.filter((l) => l.ok).length;
-    const summaryTitle = okCount === lines.length ? `${done.title}：${lines.length} 块都交回了` : `${done.title}：交回 ${okCount} / ${lines.length}`;
-    const summaryText = `汇总：${summaryTitle}\n` + lines.map((l) => `- ${done.members.find((m) => m.id === l.member)!.name}：${l.text}`).join("\n");
-    await groups.appendTranscript(run.room_id, [{ sender: "chief", content: summaryText, time: now() }]);
-    const final = await updateRunAsync(home, run.id, (r) => {
-      r.summary = { title: summaryTitle, lines };
-      r.status = okCount === lines.length ? "done" : "failed";
-    });
-    safeEmit("chief_summary", { run_id: run.id, status: final.status, title: summaryTitle, returned: okCount, total: lines.length });
-    return final;
+    for (const s of run.steps) if (s.status === "pending" && !live.queue.includes(s.id)) live.queue.push(s.id);
+    return await drive(home, live, run.id);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const failed = await updateRunAsync(home, run.id, (r) => {
@@ -481,7 +665,170 @@ export async function runChiefGroup(home: string, groups: GroupStore, runId: str
     });
     safeEmit("chief_failed", { run_id: run.id, error: failed.error });
     return failed;
+  } finally {
+    if (!live.driving && !live.queue.length) LIVE.delete(run.id);
   }
+}
+
+function requireStep(home: string, runId: string, stepId: string): { run: ChiefRun; step: ChiefStep } {
+  const run = getChiefRun(home, runId);
+  if (!run) throw new ChiefError(`没有这个总指挥任务：${runId}`);
+  const step = run.steps.find((s) => s.id === stepId);
+  if (!step) throw new ChiefError(`没有这一步：${stepId}`);
+  return { run, step };
+}
+
+/** 后台重跑：已在跑就只排队，否则起一个 drive（不等它跑完）。 */
+function kick(home: string, live: LiveRun, runId: string): void {
+  if (live.driving) return;
+  void drive(home, live, runId)
+    .catch((err) => { safeSink(live.emit)("chief_failed", { run_id: runId, error: err instanceof Error ? err.message : String(err) }); })
+    .finally(() => { if (!live.driving && !live.queue.length) LIVE.delete(runId); });
+}
+
+export type ChiefControlState = "stopping" | "stopped" | "queued" | "redirecting" | "accepted" | "rejected" | "failed" | "idle";
+
+/**
+ * 停止：给 stepId 只停这一位；不给就整群停（没轮到的不再派，在跑的发取消信号）。
+ * 幂等：已经结束的返回 idle。在跑的先回 stopping，底层停稳后推 chief_step_stopped。
+ */
+export function stopChiefRun(home: string, groups: GroupStore, runId: string, stepId: string | null, emit: ChiefEventSink = () => {}): { run: ChiefRun; state: ChiefControlState } {
+  const run = getChiefRun(home, runId);
+  if (!run) throw new ChiefError(`没有这个总指挥任务：${runId}`);
+  const sink = safeSink(emit);
+  const live = LIVE.get(runId);
+  if (stepId) {
+    const { step } = requireStep(home, runId, stepId);
+    if (live && live.queue.includes(stepId)) {
+      live.queue = live.queue.filter((x) => x !== stepId);
+      const out = updateRun(home, runId, (r) => { const s = r.steps.find((x) => x.id === stepId)!; s.status = "stopped"; s.finished_at = now(); s.excerpt = "没跑到（已停止）"; });
+      sink("chief_step_stopped", { run_id: runId, step_id: stepId, member: step.member });
+      return { run: out, state: "stopped" };
+    }
+    const slot = live?.aborts.get(stepId);
+    if (slot) {
+      slot.reason = "stop";
+      slot.ctrl.abort();
+      sink("chief_step_stopping", { run_id: runId, step_id: stepId, member: step.member });
+      return { run: getChiefRun(home, runId)!, state: "stopping" };
+    }
+    if (step.status === "running" || step.status === "pending") {
+      // 进程重启后的遗留：账本说在跑，其实没人在跑——按已停止落账。
+      const out = updateRun(home, runId, (r) => { const s = r.steps.find((x) => x.id === stepId)!; s.status = "stopped"; s.finished_at = now(); s.excerpt = "已停止"; });
+      sink("chief_step_stopped", { run_id: runId, step_id: stepId, member: step.member });
+      return { run: out, state: "stopped" };
+    }
+    return { run, state: "idle" };
+  }
+  if (!live || (!live.driving && !live.queue.length)) {
+    if (run.status === "running") {
+      const out = updateRun(home, runId, (r) => {
+        r.status = "stopped";
+        for (const s of r.steps) if (s.status === "running" || s.status === "pending") { s.status = "stopped"; s.finished_at = now(); s.excerpt = "已停止"; }
+      });
+      sink("chief_run_stopped", { run_id: runId });
+      return { run: out, state: "stopped" };
+    }
+    return { run, state: "idle" };
+  }
+  live.stopAll = true;
+  const skipped = live.queue.splice(0);
+  if (skipped.length) {
+    updateRun(home, runId, (r) => { for (const s of r.steps) if (skipped.includes(s.id)) { s.status = "stopped"; s.finished_at = now(); s.excerpt = "没跑到（已停止）"; } });
+    for (const id of skipped) sink("chief_step_stopped", { run_id: runId, step_id: id, member: run.steps.find((s) => s.id === id)!.member });
+  }
+  for (const slot of live.aborts.values()) { slot.reason = "stop"; slot.ctrl.abort(); }
+  sink("chief_run_stopping", { run_id: runId });
+  void groups;
+  return { run: getChiefRun(home, runId)!, state: "stopping" };
+}
+
+function cleanNote(text: unknown, what: string): string {
+  const note = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!note) throw new ChiefError(`${what}不能为空`);
+  if (note.length > MAX_NOTE_CHARS) throw new ChiefError(`${what}最长 ${MAX_NOTE_CHARS} 字`);
+  return note;
+}
+
+/**
+ * 改向：给某位成员补一句指令。在跑的掐掉这一轮、带着补充重派；没轮到的等轮到时带上；
+ * 已结束（交回 / 失败 / 停止）的带着补充重派一次（交回待验收的作废，换新的 submission_id）。
+ */
+export function redirectChiefStep(home: string, groups: GroupStore, runId: string, stepId: string, text: unknown, emit: ChiefEventSink = () => {}): { run: ChiefRun; state: ChiefControlState } {
+  const note = cleanNote(text, "补充指令");
+  const { step } = requireStep(home, runId, stepId);
+  const sink = safeSink(emit);
+  if (step.review === "accepted") throw new ChiefConflictError("这一步已经验收通过，不能再改向");
+  const live = liveFor(runId, groups, emit);
+  updateRun(home, runId, (r) => { const s = r.steps.find((x) => x.id === stepId)!; s.note = note; });
+  void groups.appendTranscript(getChiefRun(home, runId)!.room_id, [{ sender: "user", content: `@${step.member} 改向：${note}`, time: now() }]);
+  const slot = live.aborts.get(stepId);
+  if (slot) {
+    slot.reason = "redirect";
+    slot.ctrl.abort();
+    sink("chief_step_redirecting", { run_id: runId, step_id: stepId, member: step.member, note });
+    return { run: getChiefRun(home, runId)!, state: "redirecting" };
+  }
+  if (live.queue.includes(stepId)) {
+    sink("chief_step_redirected", { run_id: runId, step_id: stepId, member: step.member, note });
+    return { run: getChiefRun(home, runId)!, state: "queued" };
+  }
+  updateRun(home, runId, (r) => { const s = r.steps.find((x) => x.id === stepId)!; s.status = "pending"; s.review = null; s.submission_id = null; });
+  live.queue.push(stepId);
+  sink("chief_step_redirected", { run_id: runId, step_id: stepId, member: step.member, note });
+  kick(home, live, runId);
+  return { run: getChiefRun(home, runId)!, state: "queued" };
+}
+
+/**
+ * 验收：accept=true 通过；false 打回（带说明重做，到上限记失败）。
+ * 必须带当前 submission_id（防止拿旧结果验收）；只有“交回待验收”的步骤能验收。
+ */
+export function reviewChiefStep(
+  home: string, groups: GroupStore, runId: string, stepId: string,
+  input: { accept: unknown; submission_id: unknown; note?: unknown },
+  emit: ChiefEventSink = () => {},
+): { run: ChiefRun; state: ChiefControlState } {
+  if (typeof input.accept !== "boolean") throw new ChiefError("accept 要是 true 或 false");
+  const { run, step } = requireStep(home, runId, stepId);
+  const sink = safeSink(emit);
+  if (step.status !== "done" || step.review !== "pending") throw new ChiefConflictError("这一步现在没有待验收的交回");
+  if (String(input.submission_id ?? "") !== step.submission_id) throw new ChiefConflictError("交回已经更新，请刷新后再验收");
+  const member = run.members.find((m) => m.id === step.member)!;
+  if (input.accept) {
+    const out = updateRun(home, runId, (r) => { const s = r.steps.find((x) => x.id === stepId)!; s.review = "accepted"; });
+    void groups.appendTranscript(run.room_id, [{ sender: "chief", content: `验收通过：@${step.member}（${member.name}）这一块收下了。`, time: now() }]);
+    sink("chief_step_accepted", { run_id: runId, step_id: stepId, member: step.member });
+    return { run: out, state: "accepted" };
+  }
+  const reason = input.note === undefined || input.note === null || String(input.note).trim() === "" ? "没达到要求，请对照分工重做" : cleanNote(input.note, "打回说明");
+  const revisions = (step.revisions ?? 0) + 1;
+  if (revisions > CHIEF_MAX_REVISIONS) {
+    const out = updateRun(home, runId, (r) => {
+      const s = r.steps.find((x) => x.id === stepId)!;
+      s.revisions = revisions; s.review = "rejected"; s.status = "failed"; s.excerpt = `打回 ${CHIEF_MAX_REVISIONS} 次仍未通过`;
+      const sum = summaryOf(r); r.summary = { title: sum.title, lines: sum.lines }; r.status = sum.okCount === sum.lines.length ? "done" : "failed";
+    });
+    void groups.appendTranscript(run.room_id, [{ sender: "chief", content: `@${step.member} 打回 ${CHIEF_MAX_REVISIONS} 次仍未通过，这一块记为失败。`, time: now() }]);
+    sink("chief_step_rejected", { run_id: runId, step_id: stepId, member: step.member, final: true });
+    return { run: out, state: "failed" };
+  }
+  const live = liveFor(runId, groups, emit);
+  updateRun(home, runId, (r) => {
+    const s = r.steps.find((x) => x.id === stepId)!;
+    s.revisions = revisions; s.review = "rejected"; s.note = `打回重做（第 ${revisions} 次）：${reason}`; s.status = "pending"; s.submission_id = null;
+  });
+  void groups.appendTranscript(run.room_id, [{ sender: "user", content: `@${step.member} 打回重做：${reason}`, time: now() }]);
+  live.queue.push(stepId);
+  sink("chief_step_rejected", { run_id: runId, step_id: stepId, member: step.member, revisions });
+  kick(home, live, runId);
+  return { run: getChiefRun(home, runId)!, state: "rejected" };
+}
+
+/** 测试 / 网关关停用：这个任务此刻是否还有人在跑。 */
+export function chiefRunLive(runId: string): boolean {
+  const live = LIVE.get(runId);
+  return Boolean(live && (live.driving || live.queue.length || live.aborts.size));
 }
 
 //---------------------------------------------------------------- 群事件 ---第 85 批：GroupEvent/GroupEventHub 已抽到零 import 叶子src/groupEvents.ts，本模块文件头再导出，旧导入路径不变。

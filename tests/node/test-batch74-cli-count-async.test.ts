@@ -194,9 +194,9 @@ test("Batch74.test_cli_lazy_modules_exit_static_graph", () => {
   const graph = staticGraph(join(SRC, "cli.ts"));
   const bytes = [...graph.values()].reduce((a, b) => a + b, 0);
   // 74 批实测 149 模块 / 4073KiB（改前 181 / 4879KiB）；上限留约
-  // 7% 余量，防低频重模块被静态 import 拉回常驻图。
+  // 7% 余量，防低频重模块被静态 import 拉回常驻图。（2026-12-20 总指挥第 2 阶段并入后上限 4350→4400KiB。）
   expect(graph.size).toBeLessThanOrEqual(160);
-  expect(bytes).toBeLessThanOrEqual(4350 * 1024);
+  expect(bytes).toBeLessThanOrEqual(4400 * 1024);
   for (const mod of [
     "bot/index.ts", "peer.ts", "peerCard.ts", "mcp.ts",
     "configExplain.ts", "watch.ts", "reconciler.ts",

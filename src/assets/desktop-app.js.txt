@@ -1,7 +1,8 @@
 'use strict';
 // 桌面端（nyra ui 的 /）前端：侧栏（新对话 / 搜索 / 自动化 / 技能 / MCP / 项目分组的对话列表 / 设置）、
 // 新对话空状态（含项目记忆卡）、会话常驻左侧 + 右侧抽屉面板（概览 / 改动 / 计划 / 证据 / 终端）、
-// 工作中一行实时状态、每轮收尾交代与用时 / token、新审批卡（设计稿 v8）、状态栏、设置、首次引导。
+// 工作中一行实时状态、每轮收尾交代与用时 / token、新审批卡（设计稿 v8）、状态栏、设置、首次引导；
+// 群聊 / 总指挥（侧栏群聊分区、新建群聊、群聊视图 + 任务分配面板，见“群聊 / 总指挥”一节）。
 // 版式按 nyra-design v2 desktop.py；文案来自 src/i18n.ts 的 d.* / m.* 键，语言按设置（未设时跟随系统，认不出回落 en）。
 // 页面不含秘密：owner token 来自启动链接的 ?token=（另存一份在 sessionStorage），每次 API 调用带 X-Nyra-Token 头。
 // API Key 只在首次引导 / 设置里输入（password 框），提交后立刻清空；接口只回掩码。
@@ -85,13 +86,14 @@ function parseDiff(summary){
 }
 
 // ---------------------------------------------------------------- 视图 ---
-const VIEWS = ['home', 'thread', 'automations', 'skills', 'mcp', 'settings'];
+const VIEWS = ['home', 'thread', 'automations', 'skills', 'mcp', 'settings', 'chief', 'group'];
 function show(view){
   S.view = view;
   VIEWS.forEach(v => $('v-' + v).classList.toggle('hidden', v !== view));
   if (view !== 'thread') { S.session = null; }
-  ['automations', 'skills', 'mcp', 'settings'].forEach(v => $('nav-' + v).classList.toggle('on', v === view));
-  renderTop(); renderReview(); renderThreads(); renderStatus();
+  if (view !== 'group') { S.group = null; }
+  ['automations', 'skills', 'mcp', 'settings', 'chief'].forEach(v => $('nav-' + v).classList.toggle('on', v === view));
+  renderTop(); renderReview(); renderThreads(); renderStatus(); renderGroupsSide();
 }
 function renderTop(){
   const top = $('top'); top.innerHTML = '';
@@ -117,8 +119,10 @@ function renderTop(){
     top.appendChild(rv);
     const nw = el('button', 'tbtn p'); nw.appendChild(icon('pencil')); nw.appendChild(document.createTextNode(t('d.newThread'))); nw.onclick = newThread;
     top.appendChild(nw);
+  } else if (S.view === 'group') {
+    groupTop(top);
   } else {
-    const names = { home: t('d.newThread'), automations: t('d.automations'), skills: t('d.skills'), mcp: t('d.mcp'), settings: t('d.settings') };
+    const names = { chief: t('d.grp.new'), home: t('d.newThread'), automations: t('d.automations'), skills: t('d.skills'), mcp: t('d.mcp'), settings: t('d.settings') };
     top.appendChild(el('b', '', names[S.view] || 'Nyra'));
     if (S.view === 'home') { top.appendChild(el('span', 'crumb', '· ' + projectName())); top.appendChild(el('span', 'sp')); const mc = modeCap(); if (mc) top.appendChild(mc); }
   }
@@ -1008,9 +1012,490 @@ async function tick(){
       const pk = (S.sv && S.sv.status === 'running' ? 'run' : 'idle') + ':' + (S.sv && S.sv.messages && S.sv.messages.length ? 'msg' : 'nomsg');
       if (pk !== S.pillsKey) { S.pillsKey = pk; renderPills(); }
     }
+    if (S.view === 'group' && S.group) await refreshGroup();
     renderThreads();
   } catch (e) { /* 网关重启或断网：下一轮再试 */ }
   finally { ticking = false; }
+}
+
+// ---------------------------------------------------------------- 群聊 / 总指挥 ---
+// 侧栏“群聊”分区（新建 + 和总指挥聊 + 群列表）、新建群聊（目标 / 群名 / 2–6 个成员 / 每人权限，可让总指挥推荐）、
+// 群聊视图（分派卡、成员产出、总指挥汇总、群内审批卡）+ 右侧“任务分配”面板（停止 / 改向 / 验收通过 / 打回）。
+// 接口：/api/chief、/api/chief/rooms、/api/chief/proposals、/api/chief/groups、/api/groups/:id/view、
+// /api/chief/runs/:id/{stop,steps/:sid/{stop,redirect,review}}、/api/approvals/:id。成员头像丸子与手机端同一套。
+const MC = window.NYRA_MASCOTS || { pieces: {}, badge: {}, names: {} };
+let mcSeq = 0;
+function mascot(key, state, px, opts){
+  opts = opts || {};
+  const k = MC.pieces[key] ? key : 'nyra';
+  const w = el('span', 'mcw'); w.style.width = px + 'px'; w.style.height = px + 'px';
+  const label = String(opts.label || '').replace(/[<>&"]/g, '');
+  if (typeof composeMascot === 'function' && MC.pieces[k]) w.innerHTML = composeMascot(MC.pieces[k], k, state || 'idle', px <= 20 ? 's' : 'm', String(++mcSeq), label, !!opts.dim, MC.badge);
+  return w;
+}
+function mstack(keys, px, gap){
+  const s = el('span', 'gstack'); const n = Math.min(3, keys.length);
+  keys.slice(0, 3).forEach((k, i) => { const m = mascot(k, 'idle', px); m.style.left = (i * gap) + 'px'; s.appendChild(m); });
+  s.style.width = (px + gap * Math.max(0, n - 1)) + 'px'; s.style.height = px + 'px';
+  return s;
+}
+function chiefName(){ return t('m.chief.name'); }
+
+// 侧栏
+async function loadRooms(){
+  if (!S.chiefMeta) { try { S.chiefMeta = await api('/api/chief'); } catch (e) {} }
+  try { S.rooms = (await api('/api/chief/rooms')).rooms || []; } catch (e) { S.rooms = S.rooms || []; }
+  renderGroupsSide();
+}
+function roomStatus(r){
+  if (r.pending) return { txt: t('d.grp.st.wait'), cls: 'warn' };
+  const c = r.chief;
+  if (!c) return { txt: t('d.grp.st.chat', { n: r.messages }), cls: '' };
+  const n = c.steps.length, k = c.steps.filter(s => s.status === 'done').length;
+  const rev = c.steps.filter(s => s.status === 'done' && s.review === 'pending').length;
+  if (c.status === 'running') return { txt: t('d.grp.st.running', { k, n }), cls: 'run' };
+  if (rev) return { txt: t('d.grp.st.review', { n: rev }), cls: 'warn' };
+  if (c.status === 'done') return { txt: t('d.grp.st.done'), cls: 'ok' };
+  if (c.status === 'stopped') return { txt: t('d.grp.st.stopped'), cls: '' };
+  return { txt: t('d.grp.st.failed', { k, n }), cls: 'err' };
+}
+function renderGroupsSide(){
+  const av = $('chief-side-av'); if (av && !av.firstChild) av.appendChild(mascot('chief', 'idle', 18));
+  const box = $('groups-side'); if (!box) return; box.innerHTML = '';
+  const rooms = S.rooms || [];
+  if (!rooms.length) { box.appendChild(el('div', 'side-empty g', t('d.grp.empty'))); return; }
+  rooms.slice(0, 8).forEach(r => {
+    const b = el('button', 'gr' + (S.view === 'group' && S.group === r.id ? ' on' : '')); b.dataset.room = r.id;
+    b.appendChild(mstack(r.members.map(m => m.mascot), 18, 9));
+    const tx = el('span', 'gtx'); tx.appendChild(el('span', 'gn', r.name));
+    const st = roomStatus(r); const sm = el('span', 'gs ' + st.cls);
+    if (st.cls === 'run') sm.appendChild(el('span', 'spin s')); else if (st.cls) sm.appendChild(el('span', 'dot ' + (st.cls === 'ok' ? 'ok' : st.cls === 'err' ? 'err' : 'warn')));
+    sm.appendChild(document.createTextNode(st.txt)); tx.appendChild(sm);
+    b.appendChild(tx); b.title = r.name; b.onclick = () => openGroup(r.id);
+    box.appendChild(b);
+  });
+}
+
+// 新建群聊 / 和总指挥聊
+async function openChief(){
+  show('chief');
+  if (!S.chief) S.chief = { goal: '', name: '', selected: [], perms: {}, meta: null, busy: '', note: null, namePh: '' };
+  renderChief();
+  try { S.chief.meta = await api('/api/chief'); } catch (e) { S.chief.note = { err: true, text: e.message }; }
+  renderChief();
+  const g = $('chief-goal'); if (g && !S.chief.goal) g.focus();
+}
+function chiefNote(text, err){ S.chief.note = { text, err: !!err }; }
+function renderChief(){
+  const c = S.chief; const box = $('chief-body'); if (!c || !box) return;
+  const m = c.meta || { candidates: [], max: 6, min: 2, runs: [] };
+  const focusId = document.activeElement && document.activeElement.id;
+  box.innerHTML = '';
+  const hd = el('div', 'chd');
+  hd.appendChild(mascot('chief', c.busy === 'recommend' ? 'think' : c.busy === 'create' ? 'work' : 'idle', 52, { label: chiefName() }));
+  const ht = el('div', 'tx'); ht.appendChild(el('h2', '', t('d.grp.new'))); ht.appendChild(el('p', 'desc', t('d.grp.chiefLead'))); hd.appendChild(ht);
+  box.appendChild(hd);
+  const form = el('div', 'gform');
+  const s1 = el('div', 'fsec');
+  const lg = el('label', 'fl', t('d.grp.goal')); lg.htmlFor = 'chief-goal'; s1.appendChild(lg);
+  const goal = el('textarea', 'ta'); goal.id = 'chief-goal'; goal.rows = 3; goal.maxLength = 2000; goal.placeholder = t('d.grp.goalPh'); goal.value = c.goal;
+  goal.oninput = () => { c.goal = goal.value; syncCreate(); };
+  s1.appendChild(goal);
+  const ln = el('label', 'fl', t('d.grp.name')); ln.htmlFor = 'chief-name'; ln.style.marginTop = '12px'; s1.appendChild(ln);
+  const name = el('input', 'fld'); name.id = 'chief-name'; name.maxLength = 60; name.placeholder = c.namePh || t('d.grp.namePh'); name.value = c.name;
+  name.oninput = () => { c.name = name.value; };
+  s1.appendChild(name);
+  form.appendChild(s1);
+  const s2 = el('div', 'fsec');
+  const mh = el('div', 'mhd');
+  const mt = el('div', 'tx'); mt.appendChild(el('b', '', t('d.grp.members'))); mt.appendChild(el('small', '', t('d.grp.membersHint', { min: m.min, max: m.max }))); mh.appendChild(mt);
+  const rec = el('button', 'tbtn'); rec.id = 'chief-recommend'; rec.appendChild(mascot('chief', c.busy === 'recommend' ? 'think' : 'idle', 16));
+  rec.appendChild(document.createTextNode(c.busy === 'recommend' ? t('d.grp.recommending') : t('d.grp.recommend'))); rec.disabled = !!c.busy; rec.onclick = recommend;
+  mh.appendChild(rec); s2.appendChild(mh);
+  if (c.note) s2.appendChild(el('div', 'gnote' + (c.note.err ? ' err' : ''), c.note.text));
+  const list = el('div', 'mlist');
+  (m.candidates || []).forEach(cd => {
+    const on = c.selected.includes(cd.id);
+    const row = el('div', 'mi' + (on ? ' on' : '')); row.dataset.member = cd.id;
+    const ck = el('button', 'ck' + (on ? ' on' : '')); ck.setAttribute('role', 'checkbox'); ck.setAttribute('aria-checked', String(on)); ck.setAttribute('aria-label', cd.name);
+    if (on) ck.appendChild(icon('ok'));
+    ck.onclick = () => toggleMember(cd.id);
+    row.appendChild(ck);
+    row.appendChild(mascot(cd.mascot, on ? 'idle' : 'idle', 30, { label: cd.name, dim: !on }));
+    const tx = el('div', 'tx'); tx.appendChild(el('b', '', cd.name)); const sm = el('small', '', cd.role); sm.title = cd.role; tx.appendChild(sm);
+    tx.onclick = () => toggleMember(cd.id); row.appendChild(tx);
+    const seg = el('div', 'seg' + (on ? '' : ' off'));
+    [['readonly', 'd.grp.perm.readonly'], ['ask', 'd.grp.perm.ask']].forEach(([p, k]) => {
+      const pb = el('button', ((c.perms[cd.id] || 'readonly') === p ? 'on' : '') + (p === 'ask' ? ' askp' : ''), t(k)); pb.disabled = !on;
+      pb.onclick = () => { c.perms[cd.id] = p; renderChief(); };
+      seg.appendChild(pb);
+    });
+    row.appendChild(seg);
+    list.appendChild(row);
+  });
+  s2.appendChild(list);
+  s2.appendChild(el('div', 'hint2', t('d.grp.permHint')));
+  form.appendChild(s2);
+  const ft = el('div', 'foot');
+  const cnt = el('span', 'cnt', t('d.grp.picked', { k: c.selected.length, n: m.max })); cnt.id = 'chief-count'; ft.appendChild(cnt);
+  ft.appendChild(el('span', 'sp'));
+  const cr = el('button', 'tbtn p'); cr.id = 'chief-create'; cr.textContent = c.busy === 'create' ? t('d.grp.creating') : t('d.grp.create'); cr.onclick = createGroup;
+  ft.appendChild(cr); form.appendChild(ft);
+  box.appendChild(form);
+  syncCreate();
+  // 最近交给总指挥的事
+  const rc = el('div', 'recent'); rc.appendChild(el('div', 'lbl', t('d.grp.recent')));
+  const runs = (m.runs || []).slice(0, 6);
+  if (!runs.length) rc.appendChild(el('div', 'empty bx', t('d.grp.noRecent')));
+  else {
+    const l = el('div', 'list');
+    runs.forEach(r => {
+      const it = el('button', 'it'); it.appendChild(mstack(r.members.map(x => x.mascot), 20, 10));
+      const tx = el('div', 'tx'); tx.appendChild(el('b', '', r.title)); tx.lastChild.style.fontWeight = '500'; tx.appendChild(el('small', '', r.task)); it.appendChild(tx);
+      const n = r.steps.length, k = r.steps.filter(s => s.status === 'done').length;
+      const st = roomStatus({ chief: r, pending: 0, messages: 0 });
+      it.appendChild(el('span', 'meta ' + st.cls, r.status === 'running' ? t('d.grp.st.running', { k, n }) : st.txt));
+      it.onclick = () => openGroup(r.room_id); l.appendChild(it);
+    });
+    rc.appendChild(l);
+  }
+  box.appendChild(rc);
+  if (focusId) { const f = $(focusId); if (f && f.focus) { f.focus(); if (f.value !== undefined && f.setSelectionRange) { try { f.setSelectionRange(f.value.length, f.value.length); } catch (e) {} } } }
+}
+function syncCreate(){
+  const c = S.chief; const m = c.meta || { max: 6, min: 2 };
+  const b = $('chief-create'); if (b) b.disabled = !!c.busy || !c.goal.trim() || c.selected.length < m.min || c.selected.length > m.max || !c.meta;
+}
+function toggleMember(id){
+  const c = S.chief; const m = c.meta || { max: 6, min: 2 };
+  if (c.selected.includes(id)) c.selected = c.selected.filter(x => x !== id);
+  else { if (c.selected.length >= m.max) { toast(t('d.grp.atMost', { n: m.max })); return; } c.selected.push(id); }
+  renderChief();
+}
+async function recommend(){
+  const c = S.chief;
+  if (!c.goal.trim()) { chiefNote(t('d.grp.needGoal'), true); renderChief(); const g = $('chief-goal'); if (g) g.focus(); return; }
+  c.busy = 'recommend'; c.note = null; renderChief();
+  try {
+    const p = await post('/api/chief/proposals', { task: c.goal });
+    c.selected = p.members.map(x => x.id); c.namePh = p.title;
+    chiefNote(t('d.grp.recommended', { n: c.selected.length }));
+  } catch (e) { chiefNote(e.message, true); }
+  c.busy = ''; renderChief();
+}
+async function createGroup(){
+  const c = S.chief; const m = c.meta || { min: 2 };
+  if (c.selected.length < m.min) { toast(t('d.grp.atLeast', { n: m.min })); return; }
+  c.busy = 'create'; renderChief();
+  const perms = {}; c.selected.forEach(id => { perms[id] = c.perms[id] || 'readonly'; });
+  try {
+    const r = await post('/api/chief/groups', { task: c.goal, title: c.name.trim() || undefined, members: c.selected, permissions: perms });
+    S.chief = null;
+    await loadRooms();
+    openGroup(r.room.id);
+  } catch (e) { c.busy = ''; chiefNote(e.message, true); renderChief(); }
+}
+
+// 群聊视图
+async function openGroup(id){
+  S.group = id; S.gv = null; S.gEdit = null; S.gKey = ''; S.gPanelKey = '';
+  show('group'); renderGroupsSide();
+  await refreshGroup(true);
+  const i = $('ginput'); if (i) i.focus();
+}
+async function refreshGroup(scroll){
+  const id = S.group; if (!id) return;
+  try {
+    const v = await api('/api/groups/' + encodeURIComponent(id) + '/view');
+    if (id !== S.group) return;
+    S.gv = v;
+  } catch (e) { if (e.status === 404 || e.status === 400) S.gv = { missing: true }; }
+  renderGroup(scroll);
+}
+function gNames(v){
+  const bots = (v && v.bots) || [];
+  const nameOf = (id) => id === 'chief' ? chiefName() : ((bots.find(b => b.id === id) || {}).name || id);
+  const keyOf = (id) => id === 'chief' ? 'chief' : ((bots.find(b => b.id === id) || {}).mascot || 'nyra');
+  return { nameOf, keyOf };
+}
+// 一位成员这一步现在的样子：状态键、丸子表情、样式。待批准优先于进行中。
+function stepView(st, v){
+  const waiting = ((v && v.approvals) || []).some(a => a.member === st.member);
+  if (st.status === 'running' && waiting) return { k: 'wait', m: 'wait', cls: 'warn' };
+  if (st.status === 'running') return { k: 'running', m: 'work', cls: 'run' };
+  if (st.status === 'pending') return st.review === 'rejected' ? { k: 'redo', m: 'think', cls: 'warn' } : { k: 'pending', m: 'idle', cls: '' };
+  if (st.status === 'done') return st.review === 'accepted' ? { k: 'accepted', m: 'done', cls: 'ok' } : { k: 'review', m: 'done', cls: 'warn' };
+  if (st.status === 'failed') return { k: 'failed', m: 'idle', cls: 'err' };
+  return { k: 'stopped', m: 'idle', cls: 'off' };
+}
+function statusPill(sv){
+  const p = el('span', 'gst ' + sv.cls);
+  if (sv.k === 'running') p.appendChild(el('span', 'spin s'));
+  else if (sv.k === 'accepted') p.appendChild(icon('ok'));
+  else p.appendChild(el('span', 'dot ' + (sv.cls === 'warn' ? 'warn' : sv.cls === 'err' ? 'err' : sv.cls === 'ok' ? 'ok' : 'off')));
+  p.appendChild(document.createTextNode(t('d.grp.s.' + sv.k)));
+  return p;
+}
+function renderGroup(scroll){
+  renderTop();
+  const v = S.gv; const col = $('gcol'); const panel = $('gpanel');
+  if (!v) return;
+  if (v.missing) { col.innerHTML = ''; col.appendChild(el('div', 'gsys', t('d.grp.notFound'))); panel.innerHTML = ''; return; }
+  const run = v.chief;
+  const msgs = v.messages || [];
+  const key = JSON.stringify([LANG, msgs.length, msgs.length ? msgs[msgs.length - 1].time : '', run ? run.updated_at : '', (v.approvals || []).map(a => a.id), S.gEdit]);
+  const feed = $('gfeed');
+  const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  if (key !== S.gKey) {
+    S.gKey = key;
+    renderGFeed(v);
+    if (scroll || nearBottom) feed.scrollTop = feed.scrollHeight;
+  }
+  const pk = JSON.stringify([LANG, run ? run.updated_at : '', run ? run.status : '', (v.approvals || []).map(a => a.member), S.gEdit]);
+  const typing = panel.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
+  if (pk !== S.gPanelKey && !typing) { S.gPanelKey = pk; renderGPanel(v); }
+  renderGPills();
+}
+function sysLine(text, cls){ return el('div', 'gsys' + (cls ? ' ' + cls : ''), text); }
+function userTag(label, text){
+  const w = el('div', 'utag'); w.appendChild(el('small', '', label)); w.appendChild(el('div', '', text)); return w;
+}
+function renderGFeed(v){
+  const col = $('gcol'); col.innerHTML = '';
+  const run = v.chief; const { nameOf, keyOf } = gNames(v);
+  const steps = run ? run.steps : [];
+  const msgs = v.messages || [];
+  if (!run) col.appendChild(sysLine(t('d.grp.chatOnly')));
+  // 每位成员最后一张分派卡 / 最后一条产出才挂实时状态与验收按钮
+  const lastAssign = {}, lastOut = {};
+  msgs.forEach((m, i) => {
+    const mm = m.sender === 'chief' && /^@(\S+) 你负责：/.exec(String(m.content || ''));
+    if (mm) lastAssign[mm[1]] = i;
+    if (m.sender !== 'chief' && m.sender !== 'user' && !m.error && !m.stopped) lastOut[m.sender] = i;
+  });
+  msgs.forEach((m, i) => {
+    const txt = String(m.content || '');
+    let mm;
+    if (m.sender === 'user') {
+      if ((mm = /^@(\S+) 改向：([\s\S]*)$/.exec(txt))) col.appendChild(userTag(t('d.grp.redirectBubble', { who: nameOf(mm[1]) }), mm[2]));
+      else if ((mm = /^@(\S+) 打回重做：([\s\S]*)$/.exec(txt))) col.appendChild(userTag(t('d.grp.rejectBubble', { who: nameOf(mm[1]) }), mm[2]));
+      else col.appendChild(el('div', 'u', txt));
+      return;
+    }
+    if (m.sender === 'chief') {
+      if (/^分成 \d+ 步/.test(txt) && run) { col.appendChild(dispatchCard(run, v, nameOf, keyOf)); return; }
+      if ((mm = /^@(\S+) 你负责：([\s\S]*?)。整件事是：[\s\S]*?(?:\n补充指令（优先照这个来）：([\s\S]*))?$/.exec(txt))) {
+        const st = steps.find(s => s.member === mm[1]);
+        col.appendChild(assignCard(mm[1], mm[2], mm[3] || '', lastAssign[mm[1]] === i && st ? stepView(st, v) : null, nameOf, keyOf));
+        return;
+      }
+      if (/^汇总(（更新）)?：/.test(txt)) { col.appendChild(summaryCard(txt, v, nameOf, keyOf)); return; }
+      if ((mm = /^验收通过：@(\S+)/.exec(txt))) { col.appendChild(sysLine(t('d.grp.acceptedWho', { who: nameOf(mm[1]) }), 'ok')); return; }
+      if ((mm = /^@(\S+) 已停下/.exec(txt))) { col.appendChild(sysLine(t('d.grp.stoppedWho', { who: nameOf(mm[1]) }))); return; }
+      if ((mm = /^@(\S+) 打回 (\d+) 次仍未通过/.exec(txt))) { col.appendChild(sysLine(t('d.grp.failedFinal', { who: nameOf(mm[1]), n: mm[2] }), 'err')); return; }
+      col.appendChild(memberMsg('chief', txt, nameOf, keyOf, null));
+      return;
+    }
+    if (m.stopped || txt === '（已停止）') { col.appendChild(sysLine(t('d.grp.memberStopped', { who: nameOf(m.sender) }))); return; }
+    if (m.error) { col.appendChild(sysLine(t('d.grp.memberFailed', { who: nameOf(m.sender), e: txt.replace(/^机器人执行失败[：:]?/, '').trim() || '—' }), 'err')); return; }
+    const st = steps.find(s => s.member === m.sender);
+    const reviewable = st && lastOut[m.sender] === i && st.status === 'done' && st.review === 'pending' ? st : null;
+    col.appendChild(memberMsg(m.sender, txt, nameOf, keyOf, reviewable));
+  });
+  const working = steps.find(s => s.status === 'running' && !((v.approvals || []).some(a => a.member === s.member)));
+  if (working) {
+    const w = el('div', 'working'); w.appendChild(mascot(keyOf(working.member), 'work', 18));
+    w.appendChild(document.createTextNode(t('d.grp.working', { who: nameOf(working.member) }))); col.appendChild(w);
+  }
+  (v.approvals || []).forEach(a => col.appendChild(groupApprCard(a, nameOf, keyOf)));
+}
+function dispatchCard(run, v, nameOf, keyOf){
+  const c = el('div', 'gcard gdisp');
+  const hd = el('div', 'hd'); hd.appendChild(mascot('chief', 'idle', 26, { label: chiefName() }));
+  const tx = el('div', 'tx'); tx.appendChild(el('b', '', t('d.grp.dispatchTitle', { n: run.steps.length }))); tx.appendChild(el('small', '', t('d.grp.dispatchSub'))); hd.appendChild(tx);
+  c.appendChild(hd);
+  run.steps.forEach(st => {
+    const r = el('div', 'ln'); const sv = stepView(st, v);
+    r.appendChild(mascot(keyOf(st.member), sv.m, 20, { label: nameOf(st.member) }));
+    const who = el('span', 'who', nameOf(st.member)); r.appendChild(who);
+    const what = el('span', 'what', st.title); what.title = st.title; r.appendChild(what);
+    r.appendChild(statusPill(sv));
+    c.appendChild(r);
+  });
+  return c;
+}
+function assignCard(member, role, note, sv, nameOf, keyOf){
+  const c = el('div', 'gcard gasg' + (sv ? '' : ' old'));
+  const hd = el('div', 'hd');
+  hd.appendChild(mascot('chief', 'idle', 18));
+  hd.appendChild(el('span', 'arr', '→'));
+  hd.appendChild(mascot(keyOf(member), sv ? sv.m : 'idle', 18));
+  hd.appendChild(el('span', 'who', t('d.grp.assign', { who: nameOf(member) })));
+  hd.appendChild(el('span', 'sp'));
+  if (sv) hd.appendChild(statusPill(sv));
+  c.appendChild(hd);
+  c.appendChild(el('div', 'bd', role));
+  if (note) c.appendChild(el('div', 'nt', t('d.grp.redirectNote', { t: note })));
+  return c;
+}
+function memberMsg(sender, txt, nameOf, keyOf, reviewable){
+  const w = el('div', 'gmsg' + (sender === 'chief' ? ' chief' : ''));
+  w.appendChild(mascot(keyOf(sender), reviewable ? 'done' : 'idle', 26, { label: nameOf(sender) }));
+  const bd = el('div', 'bd');
+  const nm = el('div', 'nm'); nm.appendChild(el('b', '', nameOf(sender)));
+  if (sender !== 'chief') nm.appendChild(el('span', 'tag', t('d.grp.output')));
+  bd.appendChild(nm);
+  bd.appendChild(mdEl('p', txt));
+  if (reviewable) {
+    const acts = el('div', 'racts');
+    acts.appendChild(el('span', 'rh', t('d.grp.reviewHint')));
+    const ok = el('button', 'tbtn sm p'); ok.appendChild(icon('ok')); ok.appendChild(document.createTextNode(t('d.grp.act.accept'))); ok.onclick = () => gAct(reviewable, 'accept');
+    const no = el('button', 'tbtn sm'); no.appendChild(icon('back')); no.appendChild(document.createTextNode(t('d.grp.act.reject'))); no.onclick = () => { S.gEdit = { step: reviewable.id, kind: 'reject' }; S.gPanelKey = ''; renderGroup(); focusEdit(); };
+    acts.appendChild(no); acts.appendChild(ok); bd.appendChild(acts);
+  }
+  w.appendChild(bd);
+  return w;
+}
+function summaryCard(txt, v, nameOf, keyOf){
+  const lines = txt.split('\n');
+  const updated = /^汇总（更新）/.test(lines[0]);
+  const head = lines[0].replace(/^汇总(（更新）)?：/, '');
+  let mm, title = head;
+  if ((mm = /^(.*)：(\d+) 块都交回了$/.exec(head))) title = mm[1] + ' · ' + t('d.grp.sumAll', { n: mm[2] });
+  else if ((mm = /^(.*)：交回 (\d+) \/ (\d+)$/.exec(head))) title = mm[1] + ' · ' + t('d.grp.sumPart', { k: mm[2], n: mm[3] });
+  const c = el('div', 'gcard gsum');
+  const hd = el('div', 'hd'); hd.appendChild(mascot('chief', 'done', 26, { label: chiefName() }));
+  const tx = el('div', 'tx'); tx.appendChild(el('small', '', updated ? t('d.grp.summaryUpd') : t('d.grp.summary'))); tx.appendChild(el('b', '', title)); hd.appendChild(tx);
+  c.appendChild(hd);
+  const bots = v.bots || [];
+  lines.slice(1).forEach(l => {
+    const m2 = /^- (.+?)：([\s\S]*)$/.exec(l); if (!m2) return;
+    const bot = bots.find(b => b.name === m2[1]);
+    const r = el('div', 'ln');
+    let text = m2[2], cls = 'ok';
+    if (text === '已停止') { text = t('d.grp.s.stopped'); cls = 'off'; }
+    else if (/^没交回/.test(text)) { text = t('d.grp.s.failed') + (/（(.+)）$/.exec(text) ? ' · ' + /（(.+)）$/.exec(text)[1] : ''); cls = 'err'; }
+    r.appendChild(mascot(bot ? bot.mascot : 'nyra', cls === 'ok' ? 'done' : 'idle', 20, { label: m2[1] }));
+    r.appendChild(el('span', 'who', m2[1]));
+    r.appendChild(el('span', 'what ' + cls, text));
+    c.appendChild(r);
+  });
+  return c;
+}
+function apprPlain(a){ return String(a.summary || '').replace(/^群聊「[^」]*」成员 @\S+（[^）]*）申请：/, ''); }
+function groupApprCard(a, nameOf, keyOf){
+  const c = el('div', 'gcard gappr'); c.dataset.appr = a.id;
+  const hd = el('div', 'hd'); hd.appendChild(mascot(keyOf(a.member), 'wait', 28, { label: nameOf(a.member) }));
+  const tx = el('div', 'tx');
+  const who = nameOf(a.member);
+  const title = a.tool === 'shell' ? t('d.grp.appr.run', { who }) : (EDIT_TOOLS.includes(a.tool) ? t('d.grp.appr.write', { who }) : t('d.grp.appr.other', { who, tool: a.tool }));
+  tx.appendChild(el('b', '', title)); tx.appendChild(el('small', '', t('d.grp.appr.via'))); hd.appendChild(tx);
+  c.appendChild(hd);
+  const body = el('div', 'cmd mono', a.command || apprPlain(a)); c.appendChild(body);
+  const ft = el('div', 'acts');
+  if (a.expires_at) { const remain = Math.max(0, Math.round((new Date(a.expires_at).getTime() - Date.now()) / 1000)); ft.appendChild(el('span', 'exp', t('d.appr.expiresIn', { t: Math.floor(remain / 60) + ':' + String(remain % 60).padStart(2, '0') }))); }
+  ft.appendChild(el('span', 'sp'));
+  const no = el('button', 'tbtn'); no.textContent = t('d.grp.appr.deny'); no.onclick = () => gDecide(a, false);
+  const ok = el('button', 'tbtn p'); ok.textContent = t('d.grp.appr.approve'); ok.onclick = () => gDecide(a, true);
+  ft.appendChild(no); ft.appendChild(ok); c.appendChild(ft);
+  return c;
+}
+async function gDecide(a, approve){
+  const { nameOf } = gNames(S.gv);
+  try { await post('/api/approvals/' + a.id, { approve }); toast(t(approve ? 'd.grp.appr.ok' : 'd.grp.appr.no', { who: nameOf(a.member) })); }
+  catch (e) { toast(e.message); }
+  await refreshGroup(); loadRooms();
+}
+function renderGPanel(v){
+  const p = $('gpanel'); p.innerHTML = '';
+  const run = v.chief; const { nameOf, keyOf } = gNames(v);
+  const h = el('div', 'ph'); h.appendChild(el('h3', '', t('d.grp.panel'))); p.appendChild(h);
+  if (!run) { p.appendChild(el('div', 'empty', t('d.grp.noPanel'))); return; }
+  const n = run.steps.length, k = run.steps.filter(s => s.status === 'done').length, acc = run.steps.filter(s => s.review === 'accepted').length;
+  p.appendChild(el('div', 'pg', t('d.grp.progress', { k, n, a: acc })));
+  const bar = el('div', 'gbar');
+  run.steps.forEach(st => { const sv = stepView(st, v); bar.appendChild(el('span', 'sg ' + sv.k)); });
+  p.appendChild(bar);
+  const maxRev = (S.chiefMeta && S.chiefMeta.max_revisions) || 2;
+  run.steps.forEach(st => {
+    const sv = stepView(st, v);
+    const c = el('div', 'ga ' + sv.k); c.dataset.step = st.id;
+    const hd = el('div', 'hd'); hd.appendChild(mascot(keyOf(st.member), sv.m, 30, { label: nameOf(st.member) }));
+    const nm = el('div', 'nmw'); nm.appendChild(el('b', '', nameOf(st.member)));
+    const mem = (run.members || []).find(x => x.id === st.member);
+    nm.appendChild(el('small', '', mem && mem.permission === 'ask' ? t('d.grp.perm.ask') : t('d.grp.perm.readonly')));
+    hd.appendChild(nm); hd.appendChild(statusPill(sv)); c.appendChild(hd);
+    const sub = el('div', 'sub', st.title); sub.title = st.title; c.appendChild(sub);
+    if (st.excerpt && (st.status === 'done' || st.status === 'failed')) { const ex = el('div', 'ex', st.excerpt); c.appendChild(ex); }
+    if (st.note && st.status !== 'done') c.appendChild(el('div', 'nt', t('d.grp.redirectNote', { t: String(st.note).replace(/^打回重做（第 \d+ 次）：/, '') })));
+    if (st.revisions) c.appendChild(el('div', 'rv', t('d.grp.revisions', { n: st.revisions, max: maxRev })));
+    const acts = el('div', 'acts');
+    const btn = (label, ic, fn, cls) => { const b = el('button', 'tbtn sm' + (cls ? ' ' + cls : '')); if (ic) b.appendChild(icon(ic)); b.appendChild(document.createTextNode(label)); b.onclick = fn; acts.appendChild(b); return b; };
+    const edit = (kind) => () => { S.gEdit = (S.gEdit && S.gEdit.step === st.id && S.gEdit.kind === kind) ? null : { step: st.id, kind }; S.gPanelKey = ''; renderGroup(); focusEdit(); };
+    if (st.status === 'running' || st.status === 'pending') { btn(t('d.grp.act.stop'), 'stop', () => gAct(st, 'stop'), 'danger'); btn(t('d.grp.act.redirect'), 'redirect', edit('redirect')); }
+    else if (st.status === 'done' && st.review === 'pending') { btn(t('d.grp.act.accept'), 'ok', () => gAct(st, 'accept'), 'p'); btn(t('d.grp.act.reject'), 'back', edit('reject')); btn(t('d.grp.act.redirect'), 'redirect', edit('redirect')); }
+    else if (st.status !== 'done') btn(t('d.grp.act.redirect'), 'redirect', edit('redirect'));
+    if (acts.childNodes.length) c.appendChild(acts);
+    if (S.gEdit && S.gEdit.step === st.id) {
+      const ed = el('div', 'gedit');
+      const ta = el('textarea'); ta.id = 'gedit-ta'; ta.rows = 2; ta.maxLength = 500; ta.placeholder = t(S.gEdit.kind === 'reject' ? 'd.grp.rejectPh' : 'd.grp.redirectPh');
+      const kind = S.gEdit.kind;
+      const go = () => { const v2 = ta.value.trim(); if (kind === 'redirect' && !v2) { ta.focus(); return; } gAct(st, kind, v2); };
+      ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } else if (e.key === 'Escape') { S.gEdit = null; S.gPanelKey = ''; renderGroup(); } });
+      ed.appendChild(ta);
+      const row = el('div', 'row'); row.appendChild(el('span', 'sp'));
+      const cx = el('button', 'tbtn sm', t('d.grp.cancel')); cx.onclick = () => { S.gEdit = null; S.gPanelKey = ''; renderGroup(); };
+      const ok = el('button', 'tbtn sm p', kind === 'reject' ? t('d.grp.act.reject') : t('d.grp.send')); ok.onclick = go;
+      row.appendChild(cx); row.appendChild(ok); ed.appendChild(row); c.appendChild(ed);
+    }
+    p.appendChild(c);
+  });
+}
+function focusEdit(){ setTimeout(() => { const ta = $('gedit-ta'); if (ta) { ta.focus(); ta.scrollIntoView({ block: 'nearest' }); } }, 0); }
+async function gAct(st, action, extra){
+  const run = S.gv && S.gv.chief; if (!run) return;
+  const { nameOf } = gNames(S.gv); const who = nameOf(st ? st.member : '');
+  const base = '/api/chief/runs/' + run.id;
+  try {
+    if (action === 'stopAll') { await post(base + '/stop', {}); toast(t('d.grp.stopping')); }
+    else if (action === 'stop') { await post(base + '/steps/' + st.id + '/stop', {}); toast(t('d.grp.stopping')); }
+    else if (action === 'redirect') { await post(base + '/steps/' + st.id + '/redirect', { text: extra }); toast(t('d.grp.redirected', { who })); }
+    else if (action === 'accept') { await post(base + '/steps/' + st.id + '/review', { accept: true, submission_id: st.submission_id }); toast(t('d.grp.acceptedWho', { who })); }
+    else if (action === 'reject') { await post(base + '/steps/' + st.id + '/review', { accept: false, submission_id: st.submission_id, note: extra || undefined }); toast(t('d.grp.rejectedWho', { who })); }
+    S.gEdit = null;
+  } catch (e) { toast(e.status === 409 && (action === 'accept' || action === 'reject') ? t('d.grp.stale') : e.message); }
+  S.gPanelKey = ''; S.gKey = '';
+  await refreshGroup(); loadRooms();
+}
+function renderGPills(){
+  const row = $('gpills'); if (!row) return;
+  const key = 'g:' + LANG; if (row.dataset.k === key) return; row.dataset.k = key; row.innerHTML = '';
+  const hint = el('span', 'pk g'); hint.appendChild(icon('users')); hint.appendChild(document.createTextNode(t('d.grp.crumb'))); row.appendChild(hint);
+  const s = el('button', 'send'); s.id = 'gsend'; s.setAttribute('aria-label', t('d.grp.send')); s.appendChild($('ic-up').content.firstElementChild.cloneNode(true)); s.onclick = sendGroup; row.appendChild(s);
+}
+async function sendGroup(){
+  const ta = $('ginput'); const text = ta.value.trim(); if (!text || !S.group) return;
+  ta.value = ''; autoGrow(ta);
+  try { await post('/api/groups/' + encodeURIComponent(S.group) + '/messages', { text, async: true }); }
+  catch (e) { ta.value = text; toast(e.message); }
+  await refreshGroup(true);
+}
+function groupTop(top){
+  const v = S.gv; const { keyOf } = gNames(v);
+  top.appendChild(el('span', 'crumb', t('d.grp.crumb')));
+  top.appendChild(el('span', 'crumb', '/'));
+  const room = (S.rooms || []).find(r => r.id === S.group);
+  top.appendChild(el('b', '', (v && v.name) || (room && room.name) || ''));
+  if (v && v.bots) {
+    const st = el('span', 'gtop'); st.appendChild(mstack(['chief'].concat(v.bots.map(b => b.mascot)).slice(0, 3), 20, 11));
+    st.appendChild(el('span', 'crumb', t('d.grp.membersN', { n: v.bots.length }))); top.appendChild(st);
+  }
+  top.appendChild(el('span', 'sp'));
+  if (v && v.chief && v.chief.status === 'running') {
+    const b = el('button', 'tbtn danger'); b.id = 'grp-stop-all'; b.appendChild(icon('stop')); b.appendChild(document.createTextNode(t('d.grp.stopAll'))); b.onclick = () => gAct(null, 'stopAll'); top.appendChild(b);
+  }
+  const nw = el('button', 'tbtn p'); nw.appendChild(icon('plus')); nw.appendChild(document.createTextNode(t('d.grp.new'))); nw.onclick = openChief; top.appendChild(nw);
+  void keyOf;
 }
 
 // ---------------------------------------------------------------- 搜索 ---
@@ -1370,6 +1855,11 @@ function bind(){
   $('nav-skills').onclick = openSkills;
   $('nav-mcp').onclick = openMcp;
   $('nav-settings').onclick = () => openSettings();
+  $('nav-chief').onclick = openChief;
+  $('grp-new').onclick = openChief;
+  const gi = $('ginput');
+  gi.addEventListener('input', () => autoGrow(gi));
+  gi.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendGroup(); } });
   $('kbd-new').textContent = IS_MAC ? '⌘N' : 'Ctrl N';
   $('kbd-search').textContent = IS_MAC ? '⌘K' : 'Ctrl K';
   ['home-input', 'input'].forEach(id => {
@@ -1400,12 +1890,13 @@ async function boot(){
   if (info && (info.language === 'zh' || info.language === 'en') && info.language !== LANG) { applyLang(info.language); applyI18n(); }
   const splash = info && info.shell === 'desktop' ? playSplash() : Promise.resolve();
   try { await loadSessions(); } catch (e) {}
+  await loadRooms();
   await loadSchedule();
   show('home'); renderHome(); renderPills();
   await splash;
   await maybeSetup(false);
   setInterval(tick, 1000);
-  setInterval(() => { loadSessions().catch(() => {}); }, 4000);
+  setInterval(() => { loadSessions().catch(() => {}); loadRooms().catch(() => {}); }, 4000);
   setInterval(() => { loadInfo().catch(() => {}); }, 15000);
 }
 boot();

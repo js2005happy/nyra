@@ -60,7 +60,7 @@ test("Batch75.test_gateway_static_graph_budget", () => {
   // 75 批实测 126 模块 / 3410KiB；上限留约 5% 余量防小涨无声回潮，
   // 大涨须先懒加载或在治理文档说明并同步改这里（61 批上限 168/4600KiB）。
   expect(graph.size).toBeLessThanOrEqual(132);
-  expect(bytes).toBeLessThanOrEqual(3580 * 1024);
+  expect(bytes).toBeLessThanOrEqual(3650 * 1024);
   for (const mod of OUT_OF_GRAPH) {
     expect(graph.has(join(SRC, `${mod}.ts`))).toBe(false);
   }

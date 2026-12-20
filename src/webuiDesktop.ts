@@ -11,6 +11,8 @@
 import { MESSAGES, type Lang } from "./i18n.ts";
 import { inlineMarkSvg } from "./brandMark.ts";
 import { NYRA_AVATAR } from "./nyraAvatar.ts";
+// 群聊 / 总指挥：成员头像丸子与手机端同一套（src/mascots.ts），前端用同一段拼装源码。
+import { MASCOT_COMPOSE_JS, mascotClientData } from "./mascots.ts";
 import APP_CSS from "./assets/desktop-app.css.txt" with { type: "text" };
 import APP_JS from "./assets/desktop-app.js.txt" with { type: "text" };
 import SPLASH_JS from "./assets/mobile-splash.js.txt" with { type: "text" };
@@ -33,6 +35,7 @@ export function desktopMessages(): Record<Lang, Record<string, string>> {
   return { zh: pick("zh"), en: pick("en") };
 }
 const I18N_JSON = JSON.stringify(desktopMessages()).replace(/</g, "\\u003c");
+const MASCOT_JSON = JSON.stringify(mascotClientData()).replace(/</g, "\\u003c");
 
 const SVG = (body: string, cls = "", vb = "0 0 24 24") => `<svg${cls ? ` class="${cls}"` : ""} viewBox="${vb}" aria-hidden="true">${body}</svg>`;
 // 品牌标志（方块头：紫色圆角方块 + 两只竖眼，src/brandMark.ts），深浅主题同一枚。
@@ -62,6 +65,13 @@ const ICONS: Record<string, string> = {
   file: SVG('<path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5"/>'),
   term: SVG('<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M7.5 10l2.5 2-2.5 2M12.5 14.5h4"/>'),
   globe: SVG('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/>'),
+  // 群聊 / 总指挥：群、加号、停止、改向、通过、打回
+  users: SVG('<circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.8 5.5-4.8s4.9 1.8 5.5 4.8"/><circle cx="16.5" cy="8" r="2.6"/><path d="M15.5 13.4c2.6-.2 4.6 1.4 5.1 4.1"/>'),
+  plus: SVG('<path d="M12 5v14M5 12h14"/>'),
+  stop: SVG('<rect x="7" y="7" width="10" height="10" rx="1.5"/>'),
+  redirect: SVG('<path d="M5 18v-4a5 5 0 0 1 5-5h9"/><path d="M15 5l4 4-4 4"/>'),
+  ok: SVG('<path d="M5.5 12.5l4 4 9-9"/>'),
+  back: SVG('<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>'),
   lock: SVG('<rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'),
 };
 // Nyra 团子头像（v6.2 原样）：实时状态行、回复署名、概览状态。
@@ -83,6 +93,9 @@ ${TEMPLATES}${AVATARS}
 <div class="app">
 <aside class="side glass" aria-label="Nyra">
 ${NAV}
+<div class="sh gsh"><span data-i="d.grp.section"></span><button class="shb" id="grp-new" data-ia="d.grp.new">${ICONS["plus"]}</button></div>
+<button class="si" id="nav-chief"><i class="mci" id="chief-side-av"></i><span data-i="d.grp.chief"></span></button>
+<nav class="gtree" id="groups-side"></nav>
 <div class="sh"><span data-i="d.projects"></span></div>
 <nav class="tree" id="threads"></nav>
 <button class="si" id="nav-settings"><i>${ICONS["gear"]}</i><span data-i="d.settings"></span></button>
@@ -102,6 +115,12 @@ ${NAV}
 <div class="feed" id="feed"><div class="col" id="col"></div></div>
 <div class="comp glass"><div class="fullbar hidden" id="thread-full" role="status"></div><textarea id="input" rows="1" data-ip="d.followUp"></textarea><div class="rw" id="thread-pills"></div></div>
 </section>
+<section class="view page hidden" id="v-chief"><div class="pagein chief" id="chief-body"></div></section>
+<section class="view hidden" id="v-group"><div class="gwrap">
+<div class="gmain"><div class="feed" id="gfeed"><div class="col" id="gcol"></div></div>
+<div class="comp glass"><textarea id="ginput" rows="1" data-ip="d.grp.placeholder"></textarea><div class="rw" id="gpills"></div></div></div>
+<aside class="gpanel" id="gpanel" aria-label="Assignments"></aside>
+</div></section>
 <section class="view page hidden" id="v-automations"><div class="pagein"><h2 data-i="d.automations"></h2><p class="desc" data-i="d.auto.desc"></p><div id="auto-list"></div></div></section>
 <section class="view page hidden" id="v-skills"><div class="pagein"><h2 data-i="d.skills"></h2><p class="desc" data-i="d.skills.desc"></p><div id="skill-list"></div></div></section>
 <section class="view page hidden" id="v-mcp"><div class="pagein"><h2 data-i="d.mcp"></h2><p class="desc" data-i="d.set.mcp.desc"></p><div id="mcp-list"></div></div></section>
@@ -124,7 +143,8 @@ ${NAV}
 <div class="foot"><button class="linkbtn" id="setup-skip" data-i="d.setup.skip"></button><span class="sp"></span>
 <button class="tbtn" id="setup-test" data-i="d.key.test"></button><button class="tbtn p" id="setup-save" data-i="d.setup.save"></button></div>
 </div></div>
-<script>window.NYRA_I18N=${I18N_JSON};</script>
+<script>window.NYRA_I18N=${I18N_JSON};window.NYRA_MASCOTS=${MASCOT_JSON};</script>
+<script>${MASCOT_COMPOSE_JS}</script>
 <script>${SPLASH_JS}</script>
 <script>${MD_JS}</script>
 <script>${APP_JS}</script>
