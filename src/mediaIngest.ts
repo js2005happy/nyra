@@ -24,7 +24,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { loadConfig, saveConfig, resolveProvider } from "./config.ts";
+import { loadConfig, saveConfigAsync, resolveProvider } from "./config.ts";
 import {
   resolveVoiceConfig, transcribeAudio, estimateSttCostUsd, httpEndpointOf,
   shortTextHash, prepareAudioInput, capTranscriptText, runSubprocessTreeAsync, commandResultOf,
@@ -677,7 +677,7 @@ export async function handleMedia(argv: string[], home: string, workdir: string,
     return 0;
   }
   if (cmd === "enable" || cmd === "disable") {
-    saveConfig(home, { media: { ...((config["media"] as Record<string, unknown>) ?? {}), enabled: cmd === "enable" } });
+    await saveConfigAsync(home, { media: { ...((config["media"] as Record<string, unknown>) ?? {}), enabled: cmd === "enable" } });
     process.stdout.write(`媒体抓取已${cmd === "enable" ? "开启" : "关闭"}${cmd === "enable" ? "（只抓用户给的公开链接；DRM/付费墙、cookies、批量搬运一律拒绝，详见 docs/media-ingest.md）" : ""}\n`);
     return 0;
   }

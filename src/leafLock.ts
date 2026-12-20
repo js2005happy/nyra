@@ -1,13 +1,16 @@
-// src/leafLock.ts — 零 src 依赖的叶子目录锁（第 94 批）。
+// src/leafLock.ts — 零 src 依赖的叶子目录锁（第 94 批建，
+// 第 95 批 fileLock 改走本模块）。
 //
-// 为什么不直接用 fileLock.ts：fileLock import config.ts 的
+// 为什么不直接用 fileLock.ts：fileLock 曾 import config.ts 的
 // resolveHome，config 又拉 vault/keystore 一整串，且 vault 反过来
 // import fileLock——fileLock 不是叶子。takeoverLedger 被 kanban
 // 的启动守卫直接 import、须保持叶子（kanban → takeoverLedger →
 // fileLock → config → vault → fileLock 成环且把整串拉进闭包），
 // 故把目录锁实现抽到本模块：只依赖 node: 内置，任何叶子模块都
-// 可 import 不成环。fileLock 本批未动（不在本子任务所有权内），
-// 后续可改走本模块再导出，口径已对齐。
+// 可 import 不成环。第 95 批 fileLock 内部实现委托本模块（只在
+// fileLock 层做 resolveHome 兜底与 FileLockError 转换，
+// isPidAlive / owner 形状亦由本模块导出、fileLock 再导出），
+// 重复实现删除，公开 API/口径逐字不变。
 //
 // 语义与 fileLock.acquireFileLock / takeoverLedger 第 90 批自带
 // 锁逐字一致：目录即锁（mkdir 原子创建，EEXIST 即已被占），锁
@@ -21,7 +24,9 @@
 // 与 fileLock 的唯一差别：baseDir 原样使用、不做 resolveHome
 // 兜底——叶子调用方（如 takeoverLedger）历来传显式 home 并在
 // 其下建锁，迁移前后锁位置必须逐字不变；传空串/相对路径的
-// 行为也与迁移前一致，不借迁移悄悄改口径。
+// 行为也与迁移前一致，不借迁移悄悄改口径。fileLock 的
+// resolveHome 兜底留在 fileLock 层（第 95 批起直 import 零
+// 依赖的 version.ts，不再经 config 拉 vault 整串）。
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import {
   mkdir as mkdirAsync, readFile as readFileAsync, rename as renameAsync,
@@ -44,7 +49,8 @@ export interface LeafLockOptions {
   label?: string;
 }
 
-interface LeafLockOwner { pid: number; createdAt: number; token: string }
+/** 锁 owner.json 形状（第 95 批导出，fileLock 以 FileLockOwner 再导出）。 */
+export interface LeafLockOwner { pid: number; createdAt: number; token: string }
 
 const DEFAULT_STALE_MS = 30_000;
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -66,8 +72,9 @@ function lockTimeoutError(name: string, label: string, timeoutMs: number): LeafL
   );
 }
 
-/** pid 还活着吗：ESRCH = 死了；EPERM = 活着但没权限；其他按活着算（保守）。 */
-function isPidAliveLocal(pid: number | null | undefined): boolean {
+/** pid 还活着吗：ESRCH = 死了；EPERM = 活着但没权限；其他按活着算（保守）。
+ * 第 95 批导出，fileLock 再导出同名函数，调用方导入路径不变。 */
+export function isPidAlive(pid: number | null | undefined): boolean {
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
   if (pid === process.pid) return true;
   try {
@@ -89,7 +96,7 @@ function parseLockOwner(raw: string): LeafLockOwner | null {
 }
 
 function lockIsStale(owner: LeafLockOwner | null, ageMs: number, staleMs: number): boolean {
-  return (owner !== null && (!isPidAliveLocal(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
+  return (owner !== null && (!isPidAlive(owner.pid) || Date.now() - owner.createdAt > staleMs)) ||
     (owner === null && ageMs > staleMs);
 }
 

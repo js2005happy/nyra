@@ -27,7 +27,6 @@
 // 注入（opts），不 import tools.ts / runs.ts，避免循环导入。
 // token 计数只认模型实报的 usage，没报时记 missing_calls，绝不编 0。
 import {
-  copyFileSync,
   existsSync,
   lstatSync,
   readFileSync,
@@ -35,6 +34,7 @@ import {
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { atomicWriteFileSync, type WriteDurability } from "./fsyncCoalesce.ts";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 
 export class MiddlewareError extends Error {
   constructor(message: string) {
@@ -230,6 +230,7 @@ export function normalizeMiddlewareConfig(raw: unknown): { config: MiddlewareCon
 export function loadMiddlewareConfig(home: string): { config: MiddlewareConfig; errors: string[] } {
   const path = middlewareConfigPath(home);
   if (!existsSync(path)) return { config: defaultMiddlewareConfig(), errors: [] };
+  const fp = fileFingerprintSync(path); // 112 读前指纹
   try {
     if (lstatSync(path).isSymbolicLink()) {
       return { config: defaultMiddlewareConfig(), errors: [`中间件配置文件 ${path} 是符号链接，已拒绝读取`] };
@@ -238,7 +239,7 @@ export function loadMiddlewareConfig(home: string): { config: MiddlewareConfig; 
     return normalizeMiddlewareConfig(parsed);
   } catch (err) {
     try {
-      copyFileSync(path, `${path}.bak-${Date.now()}`);
+      copyCorruptIfUnchangedSync(path, `${path}.bak-${Date.now()}`, fp);
     } catch { /* 备份失败也不拦运行 */ }
     return { config: defaultMiddlewareConfig(), errors: [`中间件配置文件损坏，已备份并回默认值：${err instanceof Error ? err.message : String(err)}`] };
   }

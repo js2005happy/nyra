@@ -23,15 +23,21 @@
 // providers 的类型，不成环）。
 
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import {
+  lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
+} from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { scrubHandoffText } from "./quotaHandoff.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
-import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
+import { readLedgerAllLines, rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "./resourceLimits.ts";
 import { detectSecretKind as detectSecretKindShared, type SecretKind } from "./secretScrub.ts";
-import { FileLockError, withFileLock } from "./fileLock.ts";
-import { appendRevisionCas, readLatestRevisionRow, readRevisionHistoryRows } from "./revisionIndex.ts";
+import { FileLockError, withFileLock, withFileLockAsync } from "./fileLock.ts";
+import {
+  appendRevisionCas, appendRevisionCasAsync, readLatestRevisionRow,
+  readLatestRevisionRowAsync, readRevisionHistoryRows,
+} from "./revisionIndex.ts";
 
 /** 结构化记忆条目账本（append-only 0600，写失败不抛错、调用方自理）。 */
 export const MEMORY_GATE_ENTRIES_FILE = "memory-entries.jsonl";
@@ -305,6 +311,16 @@ function withEntriesLock<T>(home: string | undefined, fn: () => T): T {
   }
 }
 
+/** withEntriesLock 的 async 等价（第 95 批）：同锁/同 store-locked 文案。 */
+async function withEntriesLockAsync<T>(home: string | undefined, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await withFileLockAsync(resolveHome(home), "memory-entries", fn, { label: "记忆条目账本" });
+  } catch (err) {
+    if (err instanceof FileLockError) throw new MemoryGateError("store-locked", err.message);
+    throw err;
+  }
+}
+
 function entriesPath(home?: string): string {
   return join(resolveHome(home), MEMORY_GATE_ENTRIES_FILE);
 }
@@ -327,11 +343,10 @@ function isValidRevision(raw: unknown): raw is MemoryGateRevision {
   return true;
 }
 
-function readRevisions(home?: string): MemoryGateRevision[] {
-  const path = entriesPath(home);
-  if (!existsSync(path)) return [];
+/** 修订行解析核（第 95 批抽出，sync/async 共用）：坏行跳过。 */
+function parseRevisions(text: string): MemoryGateRevision[] {
   const out: MemoryGateRevision[] = [];
-  for (const line of readFileSync(path, "utf-8").split("\n")) {
+  for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     try {
       const raw = JSON.parse(line) as unknown;
@@ -341,12 +356,27 @@ function readRevisions(home?: string): MemoryGateRevision[] {
   return out;
 }
 
-function appendRevision(home: string | undefined, rev: MemoryGateRevision): MemoryGateRevision | null {
-  // 第 60 批：CAS 扫描走 revisionIndex 的 record-high 索引缓存
-  // （锁内签名校验 + 增量解析），裁决语义与旧全扫逐字对齐；
-  // 同号异内容/已有更高版显式抛 revision-conflict，绝不假装成功。
-  const path = join(resolveHome(home), MEMORY_GATE_ENTRIES_FILE);
-  const verdict = appendRevisionCas(path, rev);
+function readRevisions(home?: string): MemoryGateRevision[] {
+  const path = entriesPath(home);
+  if (!existsSync(path)) return [];
+  return parseRevisions(readFileSync(path, "utf-8"));
+}
+
+/** readRevisions 的 async 等价（第 95 批）：不存在回空、坏行跳过口径一致。 */
+async function readRevisionsAsync(home?: string): Promise<MemoryGateRevision[]> {
+  try {
+    return parseRevisions(await readFileAsync(entriesPath(home), "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+/** CAS 裁决落点核（第 95 批抽出，sync/async 共用）：冲突文案逐字一致。 */
+function settleAppendVerdict(
+  rev: MemoryGateRevision,
+  verdict: ReturnType<typeof appendRevisionCas>,
+): MemoryGateRevision | null {
   if (verdict === null) return null;
   if (verdict.kind === "conflict") {
     throw new MemoryGateError("revision-conflict",
@@ -355,6 +385,20 @@ function appendRevision(home: string | undefined, rev: MemoryGateRevision): Memo
         : `记忆条目 ${rev.id} 已有第 ${verdict.existingRevision} 版（高于本次的第 ${rev.revision} 版），本次未写入；请重新读取后再改`);
   }
   return rev;
+}
+
+function appendRevision(home: string | undefined, rev: MemoryGateRevision): MemoryGateRevision | null {
+  // 第 60 批：CAS 扫描走 revisionIndex 的 record-high 索引缓存
+  // （锁内签名校验 + 增量解析），裁决语义与旧全扫逐字对齐；
+  // 同号异内容/已有更高版显式抛 revision-conflict，绝不假装成功。
+  const path = join(resolveHome(home), MEMORY_GATE_ENTRIES_FILE);
+  return settleAppendVerdict(rev, appendRevisionCas(path, rev));
+}
+
+/** appendRevision 的 async 等价（第 95 批）：CAS 走 async 面、裁决核共用。 */
+async function appendRevisionAsync(home: string | undefined, rev: MemoryGateRevision): Promise<MemoryGateRevision | null> {
+  const path = join(resolveHome(home), MEMORY_GATE_ENTRIES_FILE);
+  return settleAppendVerdict(rev, await appendRevisionCasAsync(path, rev));
 }
 
 /**
@@ -371,12 +415,27 @@ function currentEntryLocked(home: string | undefined, id: string): MemoryGateEnt
   return getMemoryGateEntry(home, id)?.entry ?? null;
 }
 
+/** currentEntryLocked 的 async 等价（第 95 批）：索引预读走 async 面，
+ * 校验不过回落 async 全扫，取行口径与同步版逐字一致。调用方须已持锁。 */
+async function currentEntryLockedAsync(home: string | undefined, id: string): Promise<MemoryGateEntry | null> {
+  const row = await readLatestRevisionRowAsync(entriesPath(home), id);
+  if (row.kind === "none") return null;
+  if (row.kind === "row" && isValidRevision(row.raw) && row.raw.id === id) return toEntry(row.raw);
+  const history = (await readRevisionsAsync(home)).filter((r) => r.id === id)
+    .sort((a, b) => a.revision - b.revision);
+  const latest = history.at(-1);
+  return latest ? toEntry(latest) : null;
+}
+
 function scrubForStore(text: string, home: string | undefined): string {
   // 落盘前再脱敏一次：home 路径替换 + ≥32 字连续词串掩掉（已脱敏过的文本再跑一次是幂等的）。
   return scrubHandoffText(text, resolveHome(home), text.length);
 }
 
-/** 新记一条结构化记忆（首版 revision=1）。userText 是当前用户消息原文，引用逐字对照它校验。 */
+/**
+ * 新记一条结构化记忆（首版 revision=1）。userText 是当前用户消息原文，引用逐字对照它校验。
+ * @deprecated 第 96 批登记：async 路径改用 rememberMemoryEntryAsync；同步版保留兼容。
+ */
 export function rememberMemoryEntry(
   home: string | undefined,
   input: MemoryGateEntryInput,
@@ -392,9 +451,42 @@ function rememberMemoryEntryLocked(
   userText: string | null | undefined,
   opts: { actor?: string; now?: Date; checkVerbatim?: boolean } = {},
 ): MemoryGateEntry {
+  const rev = buildRememberRevision(home, input, userText, opts);
+  const saved = appendRevision(home, rev);
+  if (!saved) throw new MemoryGateError("store-failed", "记忆条目落盘失败（账本写不进去），未写入");
+  return toEntry(rev);
+}
+
+/**
+ * rememberMemoryEntry 的 async 等价（第 96 批）：同一把条目锁、校验/
+ * 脱敏/拼版核共用，CAS 追加走 async 面，报错文案与同步版逐字一致。
+ * 补齐 approveMemoryProposalAsync 的进库段，此前只有同步版、async
+ * 确认路径无从切。
+ */
+export async function rememberMemoryEntryAsync(
+  home: string | undefined,
+  input: MemoryGateEntryInput,
+  userText: string | null | undefined,
+  opts: { actor?: string; now?: Date; checkVerbatim?: boolean } = {},
+): Promise<MemoryGateEntry> {
+  return withEntriesLockAsync(home, async () => {
+    const rev = buildRememberRevision(home, input, userText, opts);
+    const saved = await appendRevisionAsync(home, rev);
+    if (!saved) throw new MemoryGateError("store-failed", "记忆条目落盘失败（账本写不进去），未写入");
+    return toEntry(rev);
+  });
+}
+
+/** 新记条目校验 + 拼首版核（第 96 批抽出，sync/async 共用）。 */
+function buildRememberRevision(
+  home: string | undefined,
+  input: MemoryGateEntryInput,
+  userText: string | null | undefined,
+  opts: { actor?: string; now?: Date; checkVerbatim?: boolean },
+): MemoryGateRevision {
   const n = normalizeEntryInput(input, { checkVerbatim: opts.checkVerbatim !== false, userText });
   const now = (opts.now ?? new Date()).toISOString();
-  const rev: MemoryGateRevision = {
+  return {
     id: `memg_${randomBytes(6).toString("hex")}`,
     scope: n.scope,
     projectId: n.projectId,
@@ -410,9 +502,6 @@ function rememberMemoryEntryLocked(
     prevContent: null,
     actor: opts.actor ?? "agent",
   };
-  const saved = appendRevision(home, rev);
-  if (!saved) throw new MemoryGateError("store-failed", "记忆条目落盘失败（账本写不进去），未写入");
-  return toEntry(rev);
 }
 
 export interface MemoryGateUpdatePatch {
@@ -428,6 +517,7 @@ export interface MemoryGateUpdatePatch {
  * 改一条记忆（revision+1，上一版正文记进修订行；deleted 是终态，删了的不能再改）。
  * 整段读-改-写在跨进程文件锁内：并发改同一条时后到者在锁内重读最新版、
  * 顺延 revision，两写都进修订链（见账本读写节注释）。
+ * @deprecated 第 95 批登记：async 路径改用 updateMemoryEntryAsync；同步版保留兼容。
  */
 export function updateMemoryEntry(
   home: string | undefined,
@@ -447,6 +537,41 @@ function updateMemoryEntryLocked(
   opts: { actor?: string; now?: Date; checkVerbatim?: boolean } = {},
 ): MemoryGateEntry {
   const cur = currentEntryLocked(home, id);
+  const rev = buildUpdateRevision(home, id, patch, userText, opts, cur);
+  const saved = appendRevision(home, rev);
+  if (!saved) throw new MemoryGateError("store-failed", "记忆条目落盘失败（账本写不进去），未写入");
+  return toEntry(rev);
+}
+
+/**
+ * updateMemoryEntry 的 async 等价（第 95 批）：锁/锁内预读/CAS 追加
+ * 走 async 面，校验与报错文案与同步版逐字一致（拼版核共用）。
+ */
+export async function updateMemoryEntryAsync(
+  home: string | undefined,
+  id: string,
+  patch: MemoryGateUpdatePatch,
+  userText: string | null | undefined,
+  opts: { actor?: string; now?: Date; checkVerbatim?: boolean } = {},
+): Promise<MemoryGateEntry> {
+  return withEntriesLockAsync(home, async () => {
+    const cur = await currentEntryLockedAsync(home, id);
+    const rev = buildUpdateRevision(home, id, patch, userText, opts, cur);
+    const saved = await appendRevisionAsync(home, rev);
+    if (!saved) throw new MemoryGateError("store-failed", "记忆条目落盘失败（账本写不进去），未写入");
+    return toEntry(rev);
+  });
+}
+
+/** 改条目校验 + 拼新版核（第 95 批抽出，sync/async 共用）。 */
+function buildUpdateRevision(
+  home: string | undefined,
+  id: string,
+  patch: MemoryGateUpdatePatch,
+  userText: string | null | undefined,
+  opts: { actor?: string; now?: Date; checkVerbatim?: boolean },
+  cur: MemoryGateEntry | null,
+): MemoryGateRevision {
   if (!cur) throw new MemoryGateError("not-found", `找不到记忆条目 ${id}`);
   if (cur.status === "deleted") {
     throw new MemoryGateError("already-deleted", `记忆条目 ${id} 已删除（终态），不能再改`);
@@ -517,9 +642,7 @@ function updateMemoryEntryLocked(
     prevContent: cur.content,
     actor: opts.actor ?? "agent",
   };
-  const saved = appendRevision(home, rev);
-  if (!saved) throw new MemoryGateError("store-failed", "记忆条目落盘失败（账本写不进去），未写入");
-  return toEntry(rev);
+  return rev;
 }
 
 /**
@@ -528,6 +651,7 @@ function updateMemoryEntryLocked(
  * 正文用恢复前快照里的原内容（调用方从改动账本的 before 里取），上一版
  * 正文（被删那版）记进 prevContent——删除与恢复都在修订链里，可查。
  * 只恢复已删除的条目；未删除的调这里报错（改记忆走 updateMemoryEntry）。
+ * @deprecated 第 98 批登记：async 路径改用 restoreMemoryEntryAsync；同步版保留兼容。
  */
 export function restoreMemoryEntry(
   home: string | undefined,
@@ -544,7 +668,39 @@ function restoreMemoryEntryLocked(
   content: string,
   opts: { actor?: string; now?: Date } = {},
 ): MemoryGateEntry {
-  const cur = currentEntryLocked(home, id);
+  const rev = buildRestoreRevision(home, id, content, opts, currentEntryLocked(home, id));
+  const saved = appendRevision(home, rev);
+  if (!saved) throw new MemoryGateError("store-failed", "记忆条目恢复落盘失败（账本写不进去），未恢复");
+  return toEntry(rev);
+}
+
+/**
+ * restoreMemoryEntry 的 async 等价（第 98 批）：同一把条目锁、锁内
+ * 预读/CAS 追加走 async 面，判定/拼版核共用，报错文案逐字一致。
+ * 补齐 memoryTidy undo 的 async 恢复段，此前只有同步版。
+ */
+export async function restoreMemoryEntryAsync(
+  home: string | undefined,
+  id: string,
+  content: string,
+  opts: { actor?: string; now?: Date } = {},
+): Promise<MemoryGateEntry> {
+  return withEntriesLockAsync(home, async () => {
+    const rev = buildRestoreRevision(home, id, content, opts, await currentEntryLockedAsync(home, id));
+    const saved = await appendRevisionAsync(home, rev);
+    if (!saved) throw new MemoryGateError("store-failed", "记忆条目恢复落盘失败（账本写不进去），未恢复");
+    return toEntry(rev);
+  });
+}
+
+/** 恢复判定 + 拼新版核（第 98 批抽出，sync/async 共用）。 */
+function buildRestoreRevision(
+  home: string | undefined,
+  id: string,
+  content: string,
+  opts: { actor?: string; now?: Date },
+  cur: MemoryGateEntry | null,
+): MemoryGateRevision {
   if (!cur) throw new MemoryGateError("not-found", `找不到记忆条目 ${id}`);
   if (cur.status !== "deleted") {
     throw new MemoryGateError("not-deleted", `记忆条目 ${id} 未删除，无需恢复`);
@@ -558,7 +714,7 @@ function restoreMemoryEntryLocked(
     throw new MemoryGateError("secret", "恢复正文里含疑似密钥，不能写入记忆");
   }
   const now = (opts.now ?? new Date()).toISOString();
-  const rev: MemoryGateRevision = {
+  return {
     id: cur.id,
     scope: cur.scope,
     projectId: cur.projectId,
@@ -574,9 +730,6 @@ function restoreMemoryEntryLocked(
     prevContent: cur.content,
     actor: opts.actor ?? "cli",
   };
-  const saved = appendRevision(home, rev);
-  if (!saved) throw new MemoryGateError("store-failed", "记忆条目恢复落盘失败（账本写不进去），未恢复");
-  return toEntry(rev);
 }
 
 function toEntry(rev: MemoryGateRevision): MemoryGateEntry {
@@ -600,13 +753,33 @@ function toEntry(rev: MemoryGateRevision): MemoryGateEntry {
  * 列出当前有效的条目（默认不含已删除的；最新 revision 为准，
  * 同号取文件序末条——第 63 批与 getMemoryGateEntry/revisionIndex
  * 当前版定位统一，此前 list 同号取先条，遗留撞号账本读数改看末条）。
+ * @deprecated 第 95 批登记：async 路径改用 listMemoryGateEntriesAsync；同步版保留兼容。
  */
 export function listMemoryGateEntries(
   home?: string,
   opts: { scope?: MemoryGateScope | undefined; orgId?: string; status?: MemoryGateStatus | undefined; includeDeleted?: boolean; limit?: number | undefined } = {},
 ): MemoryGateEntry[] {
+  return listFromRevisions(readRevisions(home), opts);
+}
+
+/**
+ * listMemoryGateEntries 的 async 等价（第 95 批）：读盘走 async 面，
+ * 最新版/过滤/排序口径与同步版逐字一致（聚合核共用）。
+ */
+export async function listMemoryGateEntriesAsync(
+  home?: string,
+  opts: { scope?: MemoryGateScope | undefined; orgId?: string; status?: MemoryGateStatus | undefined; includeDeleted?: boolean; limit?: number | undefined } = {},
+): Promise<MemoryGateEntry[]> {
+  return listFromRevisions(await readRevisionsAsync(home), opts);
+}
+
+/** 条目列表聚合核（第 95 批抽出，sync/async 共用）。 */
+function listFromRevisions(
+  revisions: MemoryGateRevision[],
+  opts: { scope?: MemoryGateScope | undefined; orgId?: string; status?: MemoryGateStatus | undefined; includeDeleted?: boolean; limit?: number | undefined },
+): MemoryGateEntry[] {
   const latest = new Map<string, MemoryGateRevision>();
-  for (const rev of readRevisions(home)) {
+  for (const rev of revisions) {
     const prev = latest.get(rev.id);
     if (!prev || rev.revision >= prev.revision) latest.set(rev.id, rev);
   }
@@ -668,7 +841,45 @@ export function recordGateRejection(
     } finally {
       closeSync(fd);
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * recordGateRejection 的 async 等价（第 95 批）：符号链接拒绝/分段
+ * 轮转/0600/写失败回 false 口径与同步版逐字一致，IO 走 fs/promises。
+ * @deprecated 同步版 recordGateRejection 第 95 批登记：async 路径改用本函数；同步版保留兼容。
+ */
+export async function recordGateRejectionAsync(
+  home: string | undefined,
+  rec: Omit<MemoryGateRejection, "at"> & { at?: string },
+): Promise<boolean> {
+  try {
+    const resolved = resolveHome(home);
+    const path = join(resolved, MEMORY_GATE_REJECTIONS_FILE);
+    await mkdirAsync(dirname(path), { recursive: true });
+    try {
+      if ((await lstatAsync(path)).isSymbolicLink()) return false;
+    } catch { /* 不存在：正常首写 */ }
+    await rotateLedgerIfNeededAsync(path);
+    const row: MemoryGateRejection = {
+      at: rec.at ?? new Date().toISOString(),
+      action: rec.action,
+      reason: rec.reason,
+      detail: rec.detail,
+      subject: rec.subject ?? null,
+      scope: rec.scope ?? null,
+    };
+    const fh = await openAsync(path, "a", 0o600);
+    try {
+      await fh.appendFile(JSON.stringify(row) + "\n", "utf-8");
+    } finally {
+      await fh.close();
+    }
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch {
     return false;

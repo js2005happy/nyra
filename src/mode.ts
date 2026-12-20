@@ -1,26 +1,9 @@
-// src/mode.ts — Mika 想法批第 1 批：具名模式（Ask / Autonomous）。
-//
-// 映射到 Nyra 已有的四档审批模式（config.ts VALID_MODES，默认 auto）：
-//   ask        → auto（默认：花钱 / 对外发 / 删改先问，其余直接做）
-//   autonomous → full（显式 opt-in：低风险步骤不问）
-// creator 归到 ask（它会问）；readonly 也归到 ask（它比 ask 更严）。
-//
-// 与 Mika 的 Autonomous 不同（刻意分叉，用户 2026-12-08 排除项）：
-// Nyra 在任何模式下都不自动花钱、自动对外发、自动删改。常问集
-// （ALWAYS_ASK_TOOLS）里的工具在 full 下也先问，没人可问时拒绝
-// （fail-closed，与致命三元组在 full 下的处理一致）。shell 不进常问集：
-// 它是通用逃生口，靠 denylist + 致命三元组 + 策略网关管；Nyra 没有专用的
-// 付钱工具，花钱经 shell / API 发生，这个边界在 docs/mode.md 里明写。
-//
-// 模式切换只改“没人拦时问不问”这一层：策略网关、红线、Soul invariant、
-// 信任阶梯、团队门、致命三元组、成本硬顶、权限边界的优先级都不变。
-// 切换下一任务起生效（进行中的任务从下一步起用新模式，与 Mika 一致）。
-// 切换记录进 ~/.nyra/mode-history.jsonl（mode_override，from/to/at），
-// 不进某个运行的 events.jsonl——模式切换是全局动作，不属于某一次运行。
+// src/mode.ts — 具名模式（Ask/Autonomous）：ask→auto、autonomous→full（creator/readonly 归 ask）。与 Mika 分叉：不自动花钱/对外发/删改，常问集在 full 下也先问（fail-closed）；shell 不进常问集靠 denylist+致命三元组+策略网关。切换下一任务起生效，记录进 mode-history.jsonl（全局动作，不进运行 events）。
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { chmod as chmodAsync, mkdir as mkdirAsync, readFile as readFileAsync } from "node:fs/promises";
 import { join } from "node:path";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
-import { appendLedgerLine } from "./resourceLimits.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
+import { appendLedgerLine, appendLedgerLineAsync } from "./resourceLimits.ts";
 
 export type NamedMode = "ask" | "autonomous";
 
@@ -72,7 +55,8 @@ export function modeHistoryPath(home: string): string {
   return join(home, "mode-history.jsonl");
 }
 
-/** 记一次模式切换（0600 文件；写失败不抛错，调用方不因审计失败而停下）。 */
+/** 记一次模式切换（0600 文件；写失败不抛错，调用方不因审计失败而停下）。
+ * @deprecated 第 114 批登记：async 路径改用 appendModeHistoryAsync；同步版保留兼容。 */
 export function appendModeHistory(home: string, entry: { from: string; to: string; at?: string }): ModeSwitch | null {
   const row: ModeSwitch = {
     type: "mode_override",
@@ -83,7 +67,7 @@ export function appendModeHistory(home: string, entry: { from: string; to: strin
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
     appendLedgerLine(modeHistoryPath(home), JSON.stringify(row)); // 第 56 批：分段轮转，只分段不删行
-    scheduleCoalescedFsync(modeHistoryPath(home));
+    void scheduleCoalescedFsyncAsync(modeHistoryPath(home));
     try { chmodSync(modeHistoryPath(home), 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
   } catch {
     return null;
@@ -91,12 +75,29 @@ export function appendModeHistory(home: string, entry: { from: string; to: strin
   return row;
 }
 
-/** 读当前段切换记录（第 56 批分段后归档段不在此读，近期口径；完整历史在归档段+清单里）；损坏行跳过。 */
-export function readModeHistory(home: string): ModeSwitch[] {
-  const file = modeHistoryPath(home);
-  if (!existsSync(file)) return [];
+/** appendModeHistory 的 async 等价（第 114 批）：0600/分段轮转/写失败回 null 口径逐字一致。 */
+export async function appendModeHistoryAsync(home: string, entry: { from: string; to: string; at?: string }): Promise<ModeSwitch | null> {
+  const row: ModeSwitch = {
+    type: "mode_override",
+    from: entry.from,
+    to: entry.to,
+    at: entry.at ?? new Date().toISOString(),
+  };
+  try {
+    await mkdirAsync(home, { recursive: true, mode: 0o700 });
+    await appendLedgerLineAsync(modeHistoryPath(home), JSON.stringify(row));
+    void scheduleCoalescedFsyncAsync(modeHistoryPath(home));
+    try { await chmodAsync(modeHistoryPath(home), 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
+  } catch {
+    return null;
+  }
+  return row;
+}
+
+/** 模式历史解码核（第 114 批抽出，sync/async 共用）：损坏行跳过。 */
+function decodeModeHistory(text: string): ModeSwitch[] {
   const out: ModeSwitch[] = [];
-  for (const line of readFileSync(file, "utf-8").split("\n")) {
+  for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line) as ModeSwitch;
@@ -104,6 +105,24 @@ export function readModeHistory(home: string): ModeSwitch[] {
     } catch { /* 坏行跳过 */ }
   }
   return out;
+}
+
+/** 读当前段切换记录（第 56 批分段后归档段不在此读，近期口径；完整历史在归档段+清单里）；损坏行跳过。
+ * @deprecated 第 114 批登记：async 路径改用 readModeHistoryAsync；同步版保留兼容。 */
+export function readModeHistory(home: string): ModeSwitch[] {
+  const file = modeHistoryPath(home);
+  if (!existsSync(file)) return [];
+  return decodeModeHistory(readFileSync(file, "utf-8"));
+}
+
+/** readModeHistory 的 async 等价（第 114 批）：不存在回空、解码核共用。 */
+export async function readModeHistoryAsync(home: string): Promise<ModeSwitch[]> {
+  try {
+    return decodeModeHistory(await readFileAsync(modeHistoryPath(home), "utf-8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
 }
 
 /** `nyra mode status` 的输出。纯函数，便于测试。 */

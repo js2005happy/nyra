@@ -16,15 +16,16 @@
 // 不碰开关本身：fallback_enabled / fallback_providers 的 opt-in 与
 // allowlist 口径不动；队列/定时任务里不切换的红线也不动。
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { lstat as lstatAsync } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { t, type MsgKey } from "./i18n.ts";
 import { switchTriggerFor, type SwitchRecord, type SwitchTrigger } from "./providers.ts";
 import { recordQuotaHandoff } from "./quotaHandoff.ts";
 import { monthKeyString } from "./usageLedger.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { rotateLedgerIfNeeded, readLedgerAllLines } from "./resourceLimits.ts";
+import { rotateLedgerIfNeeded, readLedgerAllLines, readLedgerAllLinesAsync } from "./resourceLimits.ts";
 import { scrubSecretText } from "./secretScrub.ts";
 
 /** 模型切换审计文件（SIEM 导出第 7 个来源，见 costCaps.ts 的 AUDIT_SOURCES）。 */
@@ -46,20 +47,14 @@ export interface ModelSwitchAuditEntry {
   error: string;
   /**
    * Kooyu 429 接力：限流/配额切换时配的接力摘要 id（quota-handoffs.jsonl
-   * 里的那条）。可选字段、只在有摘要时才带——旧审计行的精确比对不受影响。
    */
   handoff_id?: string;
   /**
-   * G-P1-33：这次切换把 from 标 degraded 的恢复时间（ISO，可选）。
-   * 只在真标了 degraded 时才带——旧审计行的精确比对不受影响。
    */
   degraded_until?: string;
 }
 
 /**
- * 报错原文脱敏：home 目录换 [home]、密钥形态走统一脱敏 secretScrub
- * （占位 [已隐藏]）、超长截断。只做字符串处理，不改语义、不编新报错。
- * home 为空时不替换（split("") 会把文本切成单字，见 quotaHandoff 同款守卫）。
  */
 export function scrubSwitchError(text: string, home: string): string {
   let out = home ? text.split(home).join("[home]") : text;
@@ -75,9 +70,6 @@ export function switchTimeShort(d = new Date()): string {
 }
 
 /**
- * 记一条切换审计（append-only 0600，写失败不抛错、返回 null）。
- * 只在真切换发生时由各路 onSwitch 回调调一次：CLI、网关、群聊机器人。
- * 队列/定时任务不走兜底链，本来就没有切换，也就不会记。
  */
 export function recordModelSwitch(
   home: string,
@@ -89,7 +81,6 @@ export function recordModelSwitch(
     const at = opts?.at ?? new Date();
     // Kooyu 429 接力：切换记录上挂了接力摘要时，顺带把摘要存进
     // quota-handoffs.jsonl（幂等：同 id 只存一次）。存失败不拦审计——
-    // 审计本身还要照常记，接力记录丢了只影响“续跑时查摘要”，不影响
     // “切换留痕”这条主线。
     let handoffId: string | undefined;
     if (record.handoff) {
@@ -124,7 +115,7 @@ export function recordModelSwitch(
     } finally {
       closeSync(fd);
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return entry;
   } catch (err) {
     warnAuditWriteFailure("model-switch-audit.jsonl", err);
@@ -132,36 +123,60 @@ export function recordModelSwitch(
   }
 }
 
-/** 读审计文件（坏行跳过，不拖垮读取）。 */
+/** 审计行解析核（119 抽出，sync/async 共用）：坏行跳过、字段缺省
+ * 口径不变。 */
+function parseModelSwitchLines(lines: string[]): ModelSwitchAuditEntry[] {
+  const out: ModelSwitchAuditEntry[] = [];
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line) as Partial<ModelSwitchAuditEntry>;
+      if (typeof row.at !== "string" || typeof row.from !== "string" || typeof row.to !== "string") continue;
+      out.push({
+        at: row.at,
+        run_id: typeof row.run_id === "string" ? row.run_id : null,
+        agent: typeof row.agent === "string" ? row.agent : null,
+        from: row.from,
+        to: row.to,
+        trigger: (row.trigger ?? "other") as SwitchTrigger,
+        kind: typeof row.kind === "string" ? row.kind : "unknown",
+        status: typeof row.status === "number" ? row.status : null,
+        error: typeof row.error === "string" ? row.error : "",
+        ...(typeof row.handoff_id === "string" ? { handoff_id: row.handoff_id } : {}),
+        ...(typeof row.degraded_until === "string" ? { degraded_until: row.degraded_until } : {}),
+      });
+    } catch {
+      continue;
+    }
+  }
+  return out;
+}
+
+/** 读审计文件（坏行跳过，不拖垮读取）。
+ * @deprecated 第 119 批登记：async 路径改用 readModelSwitchAuditAsync；同步版保留兼容。 */
 export function readModelSwitchAudit(home: string): ModelSwitchAuditEntry[] {
   try {
     const path = join(resolveHome(home), MODEL_SWITCH_AUDIT_FILE);
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) return [];
-    const out: ModelSwitchAuditEntry[] = [];
     // 第 56 批：分段后读全部段（当前段不存在时归档段仍要读）。
-    for (const line of readLedgerAllLines(path).lines) {
-      if (!line.trim()) continue;
-      try {
-        const row = JSON.parse(line) as Partial<ModelSwitchAuditEntry>;
-        if (typeof row.at !== "string" || typeof row.from !== "string" || typeof row.to !== "string") continue;
-        out.push({
-          at: row.at,
-          run_id: typeof row.run_id === "string" ? row.run_id : null,
-          agent: typeof row.agent === "string" ? row.agent : null,
-          from: row.from,
-          to: row.to,
-          trigger: (row.trigger ?? "other") as SwitchTrigger,
-          kind: typeof row.kind === "string" ? row.kind : "unknown",
-          status: typeof row.status === "number" ? row.status : null,
-          error: typeof row.error === "string" ? row.error : "",
-          ...(typeof row.handoff_id === "string" ? { handoff_id: row.handoff_id } : {}),
-          ...(typeof row.degraded_until === "string" ? { degraded_until: row.degraded_until } : {}),
-        });
-      } catch {
-        continue;
-      }
+    return parseModelSwitchLines(readLedgerAllLines(path).lines);
+  } catch {
+    return [];
+  }
+}
+
+/** readModelSwitchAudit async 双生（119）：软链回空、坏行跳过、
+ * 分段读全部段、任何读失败回空，口径与同步版逐字一致。 */
+export async function readModelSwitchAuditAsync(home: string): Promise<ModelSwitchAuditEntry[]> {
+  try {
+    const path = join(resolveHome(home), MODEL_SWITCH_AUDIT_FILE);
+    try {
+      if ((await lstatAsync(path)).isSymbolicLink()) return [];
+    } catch (err) {
+      // 当前段不存在时归档段仍要读；其余 lstat 失败同同步版回空。
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return [];
     }
-    return out;
+    return parseModelSwitchLines((await readLedgerAllLinesAsync(path)).lines);
   } catch {
     return [];
   }
@@ -174,13 +189,15 @@ export interface ModelSwitchSummary {
   last: ModelSwitchAuditEntry | null;
 }
 
-/** 按自然月聚合切换：次数、触发原因分布、最近一次。 */
-export function summarizeModelSwitches(home: string, month?: string, now = new Date()): ModelSwitchSummary {
+/** 月度聚合核（119 抽出，sync/async 共用）。 */
+function summarizeModelSwitchEntries(
+  entries: ModelSwitchAuditEntry[], month?: string, now = new Date(),
+): ModelSwitchSummary {
   const target = month ?? monthKeyString(now);
   const byTrigger: Partial<Record<SwitchTrigger, number>> = {};
   let count = 0;
   let last: ModelSwitchAuditEntry | null = null;
-  for (const entry of readModelSwitchAudit(home)) {
+  for (const entry of entries) {
     if (entry.at.slice(0, 7) !== target) continue;
     count += 1;
     byTrigger[entry.trigger] = (byTrigger[entry.trigger] ?? 0) + 1;
@@ -189,12 +206,33 @@ export function summarizeModelSwitches(home: string, month?: string, now = new D
   return { month: target, count, byTrigger, last };
 }
 
+/** 按自然月聚合切换：次数、触发原因分布、最近一次。
+ * @deprecated 第 119 批登记：async 路径改用 summarizeModelSwitchesAsync；同步版保留兼容。 */
+export function summarizeModelSwitches(home: string, month?: string, now = new Date()): ModelSwitchSummary {
+  return summarizeModelSwitchEntries(readModelSwitchAudit(home), month, now);
+}
+
+/** summarizeModelSwitches async 双生（119）：聚合核共用。 */
+export async function summarizeModelSwitchesAsync(
+  home: string, month?: string, now = new Date(),
+): Promise<ModelSwitchSummary> {
+  return summarizeModelSwitchEntries(await readModelSwitchAuditAsync(home), month, now);
+}
+
 /**
- * 用量汇总里的月度切换行（0 次时返回空串，调用方不打印）。
- * 例：`  本月模型切换 2 次（用量触顶 1 次、服务端错误 1 次）；最近一次：deepseek → xai（用量触顶，11-21 19:40）`
+ * @deprecated 第 119 批登记：async 路径改用 modelSwitchSummaryLineAsync；同步版保留兼容。
  */
 export function modelSwitchSummaryLine(home: string, now = new Date()): string {
-  const summary = summarizeModelSwitches(home, undefined, now);
+  return modelSwitchSummaryLineFrom(summarizeModelSwitches(home, undefined, now));
+}
+
+/** modelSwitchSummaryLine async 双生（119）：文案核共用。 */
+export async function modelSwitchSummaryLineAsync(home: string, now = new Date()): Promise<string> {
+  return modelSwitchSummaryLineFrom(await summarizeModelSwitchesAsync(home, undefined, now));
+}
+
+/** 汇总行文案核（119 抽出，sync/async 共用）：0 次回空串。 */
+function modelSwitchSummaryLineFrom(summary: ModelSwitchSummary): string {
   if (summary.count === 0 || !summary.last) return "";
   const breakdown = (Object.entries(summary.byTrigger) as [SwitchTrigger, number][])
     .map(([trigger, n]) => `${t(`fallback.trigger.${trigger}` as MsgKey)} ${n} 次`)
@@ -210,10 +248,6 @@ export function modelSwitchSummaryLine(home: string, now = new Date()): string {
 }
 
 /**
- * 立刻通知的文案（与终端 stderr 同款）：从谁切到谁、真实报错原文
- * （120 字截断，与缺口 5 的 stderr 提示一致）、触发原因。
- * 时间与运行 id 由调用方另附（CLI 的 stderr 提示后附，群聊回复里
- * 不另附——回复本身就有发送者与时间，运行 id 在群聊里不存在）。
  */
 export function formatModelSwitchNotice(record: SwitchRecord): string {
   const reason = record.error.length > 120 ? record.error.slice(0, 117) + "…" : record.error;
@@ -227,7 +261,6 @@ export function formatModelSwitchNotice(record: SwitchRecord): string {
   }
   // Kooyu 429 接力：通知里只引用接力摘要的 id 与查看办法，不塞全文——
   // 全文在 quota-handoffs.jsonl 里，`nyra models handoff <id>` 可看。
-  // 没摘要的切换通知原样不动。
   if (!record.handoff) return base;
   return base + t("fallback.handoffRef", { id: record.handoff.id });
 }

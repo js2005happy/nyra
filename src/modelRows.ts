@@ -155,3 +155,37 @@ export function recordTaskModelRow(
     return "none";
   }
 }
+
+/**
+ * recordTaskModelRow 的 async 等价（第 97 批）：双通道落点/回落顺序/
+ * 返回通道口径逐字一致，events 走 appendEventAsync、证据走
+ * createAsync+saveAsync；运行目录存在性仍 existsSync 探测（与
+ * reviewQueue async 双通道同款登记）。同步版保留兼容。
+ */
+export async function recordTaskModelRowAsync(
+  home: string,
+  runId: string | null,
+  fields: { task_id: string; row: ModelRowId; model: string },
+): Promise<"events" | "evidence" | "none"> {
+  const nyraHome = resolveNyraHome(home);
+  if (runId) {
+    for (const sub of ["runs", "tasks"]) {
+      const base = join(nyraHome, sub);
+      if (!existsSync(join(base, runId))) continue;
+      try {
+        await new RunStore(base).appendEventAsync(runId, "task_model_row", fields);
+        return "events";
+      } catch { /* 该 store 写失败就试下一个；都失败再走证据文件 */ }
+    }
+  }
+  try {
+    await (await EvidenceStore.createAsync(join(nyraHome, "evidence"), "model-rows")).saveAsync(
+      "task_model_row",
+      `task-model-row://${fields.task_id}`,
+      `task_model_row ${fields.task_id} ${fields.row} ${fields.model}`,
+    );
+    return "evidence";
+  } catch {
+    return "none";
+  }
+}

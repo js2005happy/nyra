@@ -10,14 +10,14 @@
 //   nyra memory meaning-index [--enable|--disable|--model <模型名>]
 //     开/关本地向量召回并重建索引（只走本机 Ollama，不发出去）
 import {
-  proposeTidy,
-  tidyNow,
-  listTidyChanges,
-  undoTidyChange,
+  proposeTidyAsync,
+  tidyNowAsync,
+  listTidyChangesAsync,
+  undoTidyChangeAsync,
 } from "./memoryTidy.ts";
 import {
-  loadMemoryEmbeddingsConfig,
-  saveMemoryEmbeddingsConfig,
+  loadMemoryEmbeddingsConfigAsync,
+  saveMemoryEmbeddingsConfigAsync,
   indexMemoryEmbeddings,
   recallByMeaning,
 } from "./memoryEmbeddings.ts";
@@ -37,7 +37,7 @@ export async function handleMemoryTidy(argv: string[], home: string): Promise<nu
   if (cmd === "tidy") {
     const apply = argv.includes("--apply");
     if (apply) {
-      const result = tidyNow(home, { by: "cli" });
+      const result = await tidyNowAsync(home, { by: "cli" });
       if (result.changes.length === 0) {
         process.stdout.write(`扫了 ${result.scanned} 条已确认记忆，没有重复可合并。\n`);
         return 0;
@@ -52,7 +52,7 @@ export async function handleMemoryTidy(argv: string[], home: string): Promise<nu
       process.stdout.write("撤回某条：nyra memory undo <change-id>。\n");
       return 0;
     }
-    const proposal = proposeTidy(home, { by: "cli" });
+    const proposal = await proposeTidyAsync(home, { by: "cli" });
     if (proposal.changes.length === 0) {
       process.stdout.write(`扫了 ${proposal.scanned} 条已确认记忆，没有重复可合并。\n`);
       return 0;
@@ -73,7 +73,8 @@ export async function handleMemoryTidy(argv: string[], home: string): Promise<nu
   if (cmd === "changes") {
     const limitIdx = argv.indexOf("--limit");
     const limit = limitIdx >= 0 ? parseInt(argv[limitIdx + 1] ?? "", 10) : 20;
-    const changes = listTidyChanges(home, Number.isFinite(limit) ? limit : 20);
+    // 第 99 批：账本只读面切 Async 双生（handler 本就是 async）。
+    const changes = await listTidyChangesAsync(home, Number.isFinite(limit) ? limit : 20);
     if (changes.length === 0) {
       process.stdout.write("改动账本是空的（还没整理过）。\n");
       return 0;
@@ -93,7 +94,7 @@ export async function handleMemoryTidy(argv: string[], home: string): Promise<nu
       process.stderr.write("用法：nyra memory undo <change-id>（id 可只给前几位）。\n");
       return 2;
     }
-    const undone = undoTidyChange(home, id, { by: "cli" });
+    const undone = await undoTidyChangeAsync(home, id, { by: "cli" });
     if (!undone) {
       process.stderr.write(`找不到这条改动，或它不是已执行状态：${id}（只有 applied 的能撤回）。\n`);
       return 2;
@@ -109,13 +110,14 @@ export async function handleMemoryTidy(argv: string[], home: string): Promise<nu
 export async function handleMemoryMeaning(argv: string[], home: string): Promise<number> {
   const cmd = argv[0];
   if (cmd === "meaning-index") {
-    const cfg = loadMemoryEmbeddingsConfig(home);
+    // 第 101 批：embeddings 配置读写切 Async 双生（handler 本就是 async）。
+    const cfg = await loadMemoryEmbeddingsConfigAsync(home);
     if (argv.includes("--enable")) cfg.enabled = true;
     if (argv.includes("--disable")) cfg.enabled = false;
     const modelIdx = argv.indexOf("--model");
     const model = modelIdx >= 0 ? argv[modelIdx + 1] : undefined;
     if (model) cfg.model = model;
-    saveMemoryEmbeddingsConfig(home, cfg);
+    await saveMemoryEmbeddingsConfigAsync(home, cfg);
     if (!cfg.enabled) {
       process.stdout.write("本地向量召回已关（默认）。已建的索引留在本机文件里，不删、不发出去。\n");
       return 0;
@@ -141,7 +143,7 @@ export async function handleMemoryMeaning(argv: string[], home: string): Promise
       process.stderr.write("用法：nyra memory meaning <一句话> [--limit N]\n");
       return 2;
     }
-    const cfg = loadMemoryEmbeddingsConfig(home);
+    const cfg = await loadMemoryEmbeddingsConfigAsync(home);
     if (!cfg.enabled) {
       process.stdout.write("语义召回没开（默认关）。开：nyra memory meaning-index --enable；或用关键词：nyra memory search <关键词>。\n");
       return 0;

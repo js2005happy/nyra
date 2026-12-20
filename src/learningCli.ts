@@ -4,22 +4,22 @@
 // show 看一条、approve/reject 人工审核、publish 落盘、share 分享给组织、
 // remove 删待定/已拒的提案。学习永远要人批：没有自动批准；publish 须 --yes。
 // 退出码：0 成功、1 业务错误（不存在、状态不对、证据门拦下等）、2 用法错误。
-import { readFileSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { getCurrentAccount } from "./accounts.ts";
 import {
   LEARNING_KINDS,
   LEARNING_STATUSES,
   LearningError,
-  approveLearning,
-  getLearning,
-  listLearning,
+  approveLearningAsync,
+  getLearningAsync,
+  listLearningAsync,
   normalizeOwner,
-  proposeLearning,
-  publishLearning,
-  rejectLearning,
-  removeLearning,
-  scanLearning,
-  shareLearning,
+  proposeLearningAsync,
+  publishLearningAsync,
+  rejectLearningAsync,
+  removeLearningAsync,
+  scanLearningAsync,
+  shareLearningAsync,
   type LearningKind,
   type LearningStatus,
 } from "./learning.ts";
@@ -80,7 +80,7 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
       if (kind !== undefined && !(LEARNING_KINDS as readonly string[]).includes(kind)) {
         return usageErr(`kind 只认 ${LEARNING_KINDS.join(" / ")}`);
       }
-      const items = listLearning(home, who, {
+      const items = await listLearningAsync(home, who, {
         ...(status ? { status: status as LearningStatus } : {}),
         ...(kind ? { kind: kind as LearningKind } : {}),
         ...(has("--shared") ? { shared: true } : {}),
@@ -100,7 +100,7 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
     }
     if (cmd === "scan") {
       const who = await owner();
-      const { created, skipped } = scanLearning(home, who);
+      const { created, skipped } = await scanLearningAsync(home, who);
       if (!created.length) {
         process.stdout.write(`没收到新提案（已收过或已决定过 ${skipped} 条）。\n`);
         return 0;
@@ -116,7 +116,7 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
       const id = argv[1];
       if (!id) return usageErr("用法：nyra learn show <id>");
       const who = await owner();
-      const p = getLearning(home, who, id);
+      const p = await getLearningAsync(home, who, id);
       if (!p) return err(`找不到学习提案 ${id}（先 nyra learn list 看看）`);
       process.stdout.write(`${p.title}\n种类：${KIND_CN[p.kind]}；状态：${STATUS_CN[p.status]}；来源：${p.source}\n摘要：${p.summary}\n引用：${p.ref}\n`);
       if (p.evidence.length) {
@@ -154,12 +154,12 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
         const textFile = flagValue("--text-file");
         if (!textFile) return usageErr("agent 提案须给 --text-file <声明文件>");
         try {
-          payload["text"] = readFileSync(textFile, "utf-8");
+          payload["text"] = await readFileAsync(textFile, "utf-8");
         } catch {
           return err(`声明文件读不到：${textFile}`);
         }
       }
-      const p = proposeLearning(home, who, { kind, title, summary, source, evidence, ref, payload });
+      const p = await proposeLearningAsync(home, who, { kind, title, summary, source, evidence, ref, payload });
       process.stdout.write(`提案已进队列：${p.id}（${KIND_CN[p.kind]}，待定）\n`);
       return 0;
     }
@@ -167,7 +167,7 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
       const id = argv[1];
       if (!id) return usageErr("用法：nyra learn approve <id>");
       const who = await owner();
-      const result = approveLearning(home, who, id);
+      const result = await approveLearningAsync(home, who, id);
       if (!result.ok) return err(result.message ?? "批准失败");
       process.stdout.write(`已批准：${result.proposal!.title}（下一步：nyra learn publish ${id} --yes）\n`);
       return 0;
@@ -176,7 +176,7 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
       const id = argv[1];
       if (!id) return usageErr("用法：nyra learn reject <id> [--reason <原因>]");
       const who = await owner();
-      const result = rejectLearning(home, who, id, flagValue("--reason"));
+      const result = await rejectLearningAsync(home, who, id, flagValue("--reason"));
       if (!result.ok) return err(result.message ?? "拒绝失败");
       process.stdout.write(`已拒绝：${result.proposal!.title}\n`);
       return 0;
@@ -189,7 +189,7 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
         return 2;
       }
       const who = await owner();
-      const result = publishLearning(home, who, id);
+      const result = await publishLearningAsync(home, who, id);
       if (!result.ok) return err(result.message ?? "发布失败");
       process.stdout.write(`已发布：${result.proposal!.title}（落点：${result.proposal!.published_ref}）\n`);
       return 0;
@@ -199,7 +199,7 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
       const org = flagValue("--org");
       if (!id || !org) return usageErr("用法：nyra learn share <id> --org <组织>");
       const who = await owner();
-      const result = shareLearning(home, who, id, org);
+      const result = await shareLearningAsync(home, who, id, org);
       if (!result.ok) return err(result.message ?? "分享失败");
       process.stdout.write(`已分享给组织 ${org}：${result.proposal!.title}\n`);
       return 0;
@@ -212,7 +212,7 @@ export async function handleLearn(argv: string[], home: string): Promise<number>
         return 2;
       }
       const who = await owner();
-      const result = removeLearning(home, who, id);
+      const result = await removeLearningAsync(home, who, id);
       if (!result.ok) return err(result.message ?? "删除失败");
       process.stdout.write(`已从队列里删掉：${result.proposal!.title}\n`);
       return 0;

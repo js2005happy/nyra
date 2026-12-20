@@ -219,7 +219,7 @@ export function heuristicDecision(hit: HeuristicHit): IntentDecision {
 import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
@@ -251,7 +251,7 @@ export function appendIntentVerdict(home: string, entry: Omit<IntentVerdictEntry
     } finally {
       closeSync(fd);
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
     return true;
   } catch (err) {
     warnAuditWriteFailure("intent-verdicts.jsonl", err);

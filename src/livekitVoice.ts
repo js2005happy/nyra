@@ -36,7 +36,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { RunStore } from "./runs.ts";
-import { loadConfig, resolveProvider, saveConfig } from "./config.ts";
+import { loadConfig, resolveProvider, saveConfigAsync } from "./config.ts";
 import { resolvePricing, type Pricing } from "./cost.ts";
 import { resolveVoiceConfig, shortTextHash } from "./voice.ts";
 import {
@@ -1030,7 +1030,7 @@ export async function handleLiveKitVoice(argv: string[], home: string, input?: L
   if (cmd === "enable" || cmd === "disable") {
     const existing = (config["voice"] as Record<string, unknown> | undefined) ?? {};
     const livekit = (existing["livekit"] as Record<string, unknown> | undefined) ?? {};
-    saveConfig(home, { voice: { ...existing, livekit: { ...livekit, enabled: cmd === "enable" } } });
+    await saveConfigAsync(home, { voice: { ...existing, livekit: { ...livekit, enabled: cmd === "enable" } } });
     process.stdout.write(`LiveKit 语音已${cmd === "enable" ? "开启" : "关闭"}${cmd === "enable" ? "（通话默认不录音；接通先播“我是 AI 助手 Nyra”）" : ""}\n`);
     return 0;
   }

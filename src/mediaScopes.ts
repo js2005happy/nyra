@@ -24,6 +24,7 @@ import {
 import { join, dirname } from "node:path";
 import { hostMatches, parseTargetEntry } from "./bughunt.ts";
 import { isMetadataHostOrIp } from "./net.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class MediaScopeError extends Error {
   constructor(message: string) {
@@ -107,18 +108,19 @@ function atomicWriteJson(path: string, data: unknown): void {
 /** 读范围卡账本；不存在返回空账本；损坏先备份再抛错（不静默重建）。 */
 export function loadMediaScopeStore(home: string): MediaScopeStore {
   const path = mediaScopeStorePath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return { version: 1, scopes: [] };
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new MediaScopeError(`媒体范围卡账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as MediaScopeStore).scopes)) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new MediaScopeError(`媒体范围卡账本格式无效，已备份到 ${backup}`);
   }
   return raw as MediaScopeStore;

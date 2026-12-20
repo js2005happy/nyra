@@ -10,9 +10,9 @@
 //   nyra models health [clear <名字>]    看故障账本（被标 degraded 的模型与恢复时间），或提前恢复某一个
 //
 // 日常运行不联网；只有 refresh 会发一次公网请求（15 秒超时），失败时旧缓存原样保留。
-import { listCatalog, loadModelCache, lookupBuiltin, lookupCache, refreshModelCache, MODEL_CATALOG_UPDATED, OPENROUTER_MODELS_URL } from "./modelCatalog.ts";
-import { getProviderPresets, loadConfig, resolveFallbackChain, resolveProvider, saveConfig } from "./config.ts";
-import { modelSwitchSummaryLine, summarizeModelSwitches, switchTimeShort } from "./modelSwitch.ts";
+import { listCatalog, loadModelCacheAsync, lookupBuiltin, lookupCache, refreshModelCache, MODEL_CATALOG_UPDATED, OPENROUTER_MODELS_URL } from "./modelCatalog.ts";
+import { getProviderPresets, loadConfig, resolveFallbackChain, resolveProvider, saveConfigAsync } from "./config.ts";
+import { modelSwitchSummaryLineAsync, summarizeModelSwitchesAsync, switchTimeShort } from "./modelSwitch.ts";
 import { getQuotaHandoff, readQuotaHandoffs, summarizeQuotaHandoffs } from "./quotaHandoff.ts";
 import { clearDegraded, listDegraded, DEGRADED_RECOVERY_MINUTES } from "./modelHealth.ts";
 import { getModelPreset, resolvePresetFallbackChain, scorePresetModels, type ModelPreset } from "./modelPresets.ts";
@@ -70,11 +70,11 @@ export async function handleModels(argv: string[], home: string): Promise<number
       return 2;
     }
     if (arg === "best" || arg === "fast") {
-      saveConfig(home, { model_preset: arg });
+      await saveConfigAsync(home, { model_preset: arg });
       process.stdout.write(`降级预设已设为 ${arg}（${arg === "best" ? "能力优先" : "便宜优先"}）。\n`);
       process.stdout.write("说明：预设只排兜底尾巴的顺序，主模型不变；兜底开关（fallback_enabled）仍须另开才生效。\n");
     } else if (arg === "off") {
-      saveConfig(home, { model_preset: null });
+      await saveConfigAsync(home, { model_preset: null });
       process.stdout.write("降级预设已清除，兜底链走 fallback_providers 的原顺序。\n");
     }
     const current = loadConfig(home);
@@ -141,7 +141,7 @@ export async function handleModels(argv: string[], home: string): Promise<number
       return 1;
     }
     const chain = resolveFallbackChain(config, primary);
-    const summary = summarizeModelSwitches(home);
+    const summary = await summarizeModelSwitchesAsync(home); // 120：双生
     process.stdout.write(`备用模型：${enabled ? "已开启" : "未开启（默认关闭；触顶时任务直接失败，不静默换）"}\n`);
     process.stdout.write(`主模型：${primary}\n`);
     process.stdout.write(`备用链：${chain.join(" → ") || primary}\n`);
@@ -149,7 +149,7 @@ export async function handleModels(argv: string[], home: string): Promise<number
     // G-P1-33：预设只排兜底尾巴的顺序，主模型不变。
     const preset = getModelPreset(config);
     process.stdout.write(`降级预设：${preset ? `${preset}（${preset === "best" ? "能力优先" : "便宜优先"}，兜底尾巴按预设排序）` : "未设置（兜底尾巴走 fallback_providers 原顺序）"}。\n`);
-    const line = modelSwitchSummaryLine(home);
+    const line = await modelSwitchSummaryLineAsync(home); // 120：双生
     process.stdout.write(line ? line.trimStart() + "\n" : `本月模型切换 0 次。\n`);
     if (summary.count > 0 && summary.last) {
       process.stdout.write(`最近一次报错：${summary.last.error || "（无）"}\n`);
@@ -202,7 +202,7 @@ export async function handleModels(argv: string[], home: string): Promise<number
       process.stderr.write("用法：nyra models show <模型名>\n");
       return 2;
     }
-    const cache = loadModelCache(home);
+    const cache = await loadModelCacheAsync(home);
     const builtin = lookupBuiltin(model);
     const cached = builtin ? null : lookupCache(cache, model);
     if (!builtin && !cached) {
@@ -236,7 +236,7 @@ export async function handleModels(argv: string[], home: string): Promise<number
     process.stderr.write("用法：nyra models list --provider <名字>\n");
     return 2;
   }
-  const cache = loadModelCache(home);
+  const cache = await loadModelCacheAsync(home);
   let rows = listCatalog(cache);
   if (providerFilter) {
     let allowed: Set<string> | null = null;

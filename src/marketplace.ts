@@ -1,64 +1,50 @@
-// src/marketplace.ts — 内置机器人市场（第一阶段：静态策展仓库 + 本地客户端）。
 //
-// 只卖三样文件（本地优先：分享配置与技能，不分享电脑）：
-//   - 技能包（Skill）：单文件 .md，与缺口 11 沉淀出的技能同格式；第 52 批起
-//     装进 ~/.nyra/skills-untrusted/（技能发现能找到，但不在 trustedRoots
-//     里，内联命令不自动执行；机主审过后手动移进 ~/.nyra/skills/ 才受信任）
-//   - 机器人配置（Bot）：一个目录（bot.json + skills/*.md + 可选 routines.json），
-//     即创造模式的插件形态（plugin.json + skills），安装复用 src/plugins.ts 的路径。
-//   - 业务流程模板（Template，缺口 46）：单文件 .yaml/.json，声明式纯文本，
-//     进 ~/.nyra/templates/，激活前须试跑 + 人工确认（见 src/templates.ts）。
-// 不卖：整台电脑/云电脑共享、真实凭证与账号信息、无许可证内容。
 //
-// 一键安装走三道门（缺口 10 的复用）：清单校验（verifyStagedPlugin / 技能解析）
-// → 确定性规则（技能正文与 routine 里的高危模式，规则 id 与缺口 10 同款）
-// → 独立审查（marketplace_install 虚拟敏感动作；审查失败即拦截，fail-closed）。
-// 审查层未开启时只走两道确定性门、明确告知用户（与候选提案 1 的 bughunt check
-// 同口径：未开启 ≠ 失败，但新装机器人默认只读起步，写操作须用户显式放开）。
-// `--yes` 不跳过市场安装的确认（市场内容是不受信任的第三方配置）。
 //
-// 证据链写两处：运行事件 marketplace_installed / marketplace_uninstalled /
-// marketplace_published（src/runs.ts 的 EVENT_FIELDS 登记；事件里只记名字与
-// 来源 id，不记绝对路径——绝对路径在账本里）+ 安装账本
-// ~/.nyra/marketplace-installed.json（原子写 0600，损坏先备份再抛错；卸载留
-// 一条 uninstalled 记录，不直接抹掉历史）。
 //
-// 后端第一阶段是静态策展仓库（nyra-community，git + 本地 index.json，无服务
-// 端、无账号、无支付）：客户端用本地目录或 git clone 拉取，绝不自动更新、
-// 绝不静默拉取。star 过 500 或周活过 100 才加服务端与交流群（第二阶段，不做）。
 import {
   existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
   renameSync, rmSync, statSync, copyFileSync, openSync, writeSync,
   fsyncSync, closeSync, mkdtempSync,
 } from "node:fs";
+import {
+  readFile as readFileAsync, rm as rmAsync, stat as statAsync,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename, relative } from "node:path";
-import { checkPanelSelfContained, verifyStagedPlugin, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
-import { installPluginAsync, uninstallPlugin, pluginDir, sha256File, loadLock, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommitAsync, gitProcessEnv, pluginTreeHash, runGitAsync, gitCloneFailureDetail, GIT_CLONE_TIMEOUT_MS, type InstallResult as PluginInstallResult } from "./plugins.ts";
+import { checkPanelSelfContained, verifyStagedPluginAsync, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
+import { installPluginAsync, uninstallPlugin, uninstallPluginAsync, pluginDir, sha256File, sha256FileAsync, loadLockAsync, PLUGIN_NAME_RE, PROTECTED_BUILTIN_SKILLS, GIT_HTTPS_SOURCE_RE, GIT_SSH_SOURCE_RE, gitSourceHost, gitHeadCommitAsync, gitProcessEnv, pluginTreeHash, runGitAsync, gitCloneFailureDetail, GIT_CLONE_TIMEOUT_MS, type InstallResult as PluginInstallResult } from "./plugins.ts";
 import {
   diffMarketIndexPins, normalizeCommitSha, normalizeSha256Hex, sanitizeSignaturePin, shortPin,
+  validatePluginPermissions,
   type MarketEntryDrift, type MarketEntryPinSnapshot, type SignaturePin,
 } from "./pluginPin.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 import { reviewToolCall, buildReviewerRunner, type ReviewerLike, type ReviewVerdict } from "./reviewer.ts";
 import { parseSkillFile, parseSkillText, listInlineCommands } from "./skills.ts";
 import { checkEvidenceHygiene } from "./bughunt.ts";
-import { validateAgentDecl, saveAgentDecl, removeStoredAgentDecl, storedAgentDeclPath, loadStoredAgentDecl, type AgentDecl } from "./agentDecl.ts";
-import { knownModelNames, validateOpts } from "./agentDeclCli.ts";
-import { createSession, endSession, loadSessionBook, findSession } from "./session.ts";
+import {
+  validateAgentDecl, saveAgentDecl, removeStoredAgentDecl, removeStoredAgentDeclAsync,
+  storedAgentDeclPath, loadStoredAgentDecl, loadStoredAgentDeclAsync, type AgentDecl,
+} from "./agentDecl.ts";
+import { knownModelNames, validateOpts, validateOptsAsync } from "./agentDeclCli.ts";
+import { createSession, endSession, endSessionAsync, loadSessionBook, findSession } from "./session.ts";
+import { atomicWriteFileAsync } from "./fsyncCoalesce.ts";
 import {
   parseTemplateText, validateTemplateDefinition, templateWorkflowTools,
-  collectWorkflowTools, templateSlug, templatesDir, importTemplateText,
-  getTemplateEntry, removeTemplateEntry, type TemplateDefinition,
+  collectWorkflowTools, templateSlug, templatesDir, importTemplateTextAsync,
+  getTemplateEntry, getTemplateEntryAsync, removeTemplateEntry, removeTemplateEntryAsync, type TemplateDefinition,
 } from "./templates.ts";
 import { type RunStore } from "./runs.ts";
 import { hasRedlineTable } from "./businessRedlines.ts";
 import { CONNECTOR_CLI_ONLY_TOOLS } from "./connectors/bundle.ts";
 import { CONNECTOR_FLOWS } from "./connectors/flows.ts";
 import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
+import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class MarketplaceError extends Error {
-  /** 哪道门拦的（manifest 清单校验 / deterministic 确定性规则 / reviewer 独立审查 / hygiene 脱敏 / license 许可证）；没填就是一般错误。 */
+  /**  */
   gate?: string;
   constructor(message: string, gate?: string) {
     super(message);
@@ -89,18 +75,9 @@ export interface MarketEntryMeta {
   permissions?: string[] | undefined;
   mode?: string | undefined;
   updated_at?: string;
-  /**
-   * 第 72 批：条目声明的来源 commit pin。声明了就必须与实际拉取
-   * 内容所在 commit 一致（核实不了也拒绝，fail-closed）；不声明
-   * 则安装时记录实际 commit 做 TOFU pin，更新时比对。
-   */
+  /** 第 72 批：条目声明的来源 commit pin。声明了就必须与实际拉取 */
   commit?: string | undefined;
-  /**
-   * 第 72 批：条目声明的内容树哈希（pluginTreeHash 口径，覆盖实际
-   * 安装的那组文件：技能/模板单文件、机器人 bot.json+routines.json
-   * +skills/*.md+panel/*.html、连接器四件套）。声明了必须与实际
-   * 内容一致，不一致拒绝。
-   */
+  /** 第 72 批：条目声明的内容树哈希（pluginTreeHash 口径，覆盖实际 */
   sha256?: string | undefined;
   /** 第 72 批：签名预留字段，只记形状不验不信（信任根须机主拍板）。 */
   signature?: SignaturePin | undefined;
@@ -125,11 +102,7 @@ export interface MarketSource {
   commit?: string;
   /** 第 78 批：最近一次显式 refresh 的时间（从未 refresh 不写）。 */
   refreshed_at?: string;
-  /**
-   * 第 78 批：登记/refresh 时的清单 pin 快照（条目 id/kind/版本/
-   * 路径/声明 commit/声明哈希），下次 refresh 与新清单逐项核对
-   * 漂移。本地源没有旧克隆可比，快照是它唯一的旧清单凭据。
-   */
+  /** 第 78 批：登记/refresh 时的清单 pin 快照（条目 id/kind/版本/ */
   index_snapshot?: MarketEntryPinSnapshot[];
 }
 
@@ -218,8 +191,12 @@ function atomicWriteJson(path: string, data: unknown): void {
   }
 }
 
-/** 第 53 批：市场条目文件读取上限（对齐插件侧 1MB）。索引/bot.json/
- * 技能等第三方文件先 lstat 查大小再读，巨型文件不进内存。 */
+/** atomicWriteJson 的 async 等价（第 103 批）：落盘走 atomicWriteFileAsync */
+async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> {
+  await atomicWriteFileAsync(path, JSON.stringify(data, null, 2) + "\n", { durability: "sync" });
+}
+
+/** 第 53 批：市场条目文件读取上限（对齐插件侧 1MB）。索引/bot.json/ */
 export const MAX_MARKET_FILE_BYTES = 1024 * 1024;
 export function readMarketFileSync(path: string): string {
   const st = lstatSync(path);
@@ -231,33 +208,30 @@ export function readMarketFileSync(path: string): string {
 }
 
 
-// ---- 市场源（策展仓库的本地登记；绝不自动更新、绝不静默拉取） ----
 
 export function loadMarketSources(home: string): MarketSource[] {
   const path = marketplaceSourcesPath(home);
+  const fp = fileFingerprintSync(path);
   if (!existsSync(path)) return [];
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch (err: unknown) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new MarketplaceError(`市场源登记损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as { sources?: unknown }).sources)) {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
     throw new MarketplaceError(`市场源登记格式无效，已备份到 ${backup}`);
   }
-  // 第 72 批：登记里读回的 commit 清洗形状，畸形值不冒充 pin。
   return (raw as { sources: MarketSource[] }).sources.map((s) => {
     const commit = normalizeCommitSha(s?.commit ?? null);
     const base = commit ? { ...s, commit } : (() => {
       const { commit: _drop, ...rest } = s ?? ({} as MarketSource);
       return rest as MarketSource;
     })();
-    // 第 78 批：清单快照读回时清洗——只留 id 为字符串的条目与
-    // 字符串字段，畸形快照不冒充旧清单凭据（refresh 时按无快照处理）。
     if (Array.isArray(base.index_snapshot)) {
       const snapshot: MarketEntryPinSnapshot[] = [];
       for (const e of base.index_snapshot) {
@@ -286,33 +260,19 @@ function sourceNameFromInput(input: string): string {
   return cleaned || "market";
 }
 
-/**
- * B5：是不是单个 Bot 的 git 地址（与市场源登记的判定同款，
- * 另接受 file:// 本地地址——测试用本地仓库，不联网；裸 .zip 不接受，
- * 中央短链服务不建，git 地址本身就是链接）。
- */
+/** B5：是不是单个 Bot 的 git 地址（与市场源登记的判定同款， */
 export function isMarketGitUrl(input: string): boolean {
   const trimmed = input.trim();
   if (!trimmed) return false;
   if (/\.zip$/i.test(trimmed)) return false;
   if (trimmed.startsWith("http://")) return false;
-  // 第 46 批：与 plugins 同款全正则（拒 - 开头、ext:: 等传输注入）；
-  // file:// 是 B5 有意保留的本地仓库形态，单独放行但不许带空白/反斜杠
-  // 之外的控制字符。裸 .git 结尾不再算 git 地址（本地目录走本地源）。
   if (trimmed.startsWith("-")) return false;
   if (/^file:\/\/[^\s]+$/.test(trimmed)) return true;
   if (!(GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed))) return false;
-  // 第 50 批：云元数据/链路本地不算合法 git 地址。
   return !isMetadataHostOrIp(gitSourceHost(trimmed));
 }
 
-/**
- * B5 修复（Windows CI #792 实败）：file:// 地址先规范化再用。Windows 上手写
- * `file://D:\repos\bot`（反斜杠、两斜杠盘符）直接喂给 git clone 会失败；
- * 这里把反斜杠换成斜杠、盘符补成三斜杠（`file:///D:/repos/bot`）。
- * 非 file:// 地址原样返回；`file://主机名/...`（UNC 或误拼的主机名）不动，
- * 交给 git 去报错。纯字符串操作，不依赖平台，Linux 上也能测。
- */
+/** B5 修复（Windows CI #792 实败）：file:// 地址先规范化再用。Windows 上手写 */
 export function normalizeMarketGitUrl(input: string): string {
   const trimmed = input.trim();
   if (!trimmed.startsWith("file://")) return trimmed;
@@ -321,11 +281,7 @@ export function normalizeMarketGitUrl(input: string): string {
   return `file://${rest}`;
 }
 
-/**
-* 登记一个市场源：本地目录（须含 index.json）或 git 地址（https / git@ /
-* .git 结尾，git clone --depth 1 到 ~/.nyra/marketplace-sources/<名>/）。
-* 已登记同名源先 remove 再 add；登记本身不拉取更新。
-*/
+/** 登记一个市场源：本地目录（须含 index.json）或 git 地址（https / git@ / */
 interface AddMarketSourcePlan {
   trimmed: string;
   isGit: boolean;
@@ -337,8 +293,6 @@ function planAddMarketSource(home: string, input: string): AddMarketSourcePlan {
   const trimmed = input.trim();
   if (!trimmed) throw new MarketplaceError("市场源不能为空");
   const sources = loadMarketSources(home);
-  // 第 46 批：与 plugins 同款全正则判定；裸 .git 结尾的本地路径走本地源，
-  // ext::/- 开头等传输注入不进 clone。
   const isGit = GIT_HTTPS_SOURCE_RE.test(trimmed) || GIT_SSH_SOURCE_RE.test(trimmed);
   if (isGit && isMetadataHostOrIp(gitSourceHost(trimmed))) {
     throw new MarketplaceError(`市场源指向云元数据/链路本地地址，拒绝拉取：${trimmed}`);
@@ -354,13 +308,7 @@ function planAddMarketSource(home: string, input: string): AddMarketSourcePlan {
   return { trimmed, isGit, name };
 }
 
-/**
- * 第 74 批：登记/执行同进程重入守卫（口径同第 72 批 foreignBranch
- * claim）。async 版 await clone / rev-parse 期间同名登记或同条目
- * 安装/更新可交错（双 clone 同一 dest、账本互相覆盖），故 claim
- * 后才放行，挡住 async 在飞时混入同名调用。跨进程竞态仍是既有边界（账本
- * 无文件锁，本批不扩）。
- */
+/** 第 74 批：登记/执行同进程重入守卫（口径同第 72 批 foreignBranch */
 const marketInFlight = new Set<string>();
 
 function claimMarketOperation(key: string, busyMessage: string): () => void {
@@ -380,11 +328,7 @@ function assertLocalMarketSourceDir(trimmed: string): string {
   return dir;
 }
 
-/**
- * 登记收尾：index.json 复核 + 落账。落账前重读源表再追加——async
- * clone 期间别的源登记进来时不拿旧快照覆盖它；同名已被登记
- * （跨进程等）则拒绝，不重复登记。
- */
+/** 登记收尾：index.json 复核 + 落账。落账前重读源表再追加——async */
 /** 第 78 批：清单的 pin 快照（refresh 漂移比对凭据，只记清单层面字段）。 */
 function snapshotMarketIndex(index: MarketIndex): MarketEntryPinSnapshot[] {
   return index.entries.map((e) => ({
@@ -405,9 +349,6 @@ function finishAddMarketSource(home: string, source: MarketSource): MarketSource
   if (sources.some((s) => s.name === source.name)) {
     throw new MarketplaceError(`市场源 ${source.name} 已登记（先 nyra market source remove ${source.name} 再登记）`);
   }
-  // 第 78 批：登记时存清单快照供 refresh 核对漂移。清单此刻读不
-  // 出来不拦登记（既有口径：登记只验 index.json 存在，条目问题在
-  // list/install 时报），快照缺失时 refresh 按无旧凭据处理并明示。
   let withSnapshot = source;
   try {
     withSnapshot = { ...source, index_snapshot: snapshotMarketIndex(loadMarketIndex(source.path)) };
@@ -416,11 +357,7 @@ function finishAddMarketSource(home: string, source: MarketSource): MarketSource
   return withSnapshot;
 }
 
-/**
- * 市场源登记（第 74 批 async 版）：clone 与 rev-parse 走
- * runGitAsync / gitHeadCommitAsync（进程组升级杀 + 信号登记），
- * 超时/env/错误文案口径不变。第 82 批退役同步兼容版（生产调用方清零、测试已迁 async）。
- */
+/** 市场源登记（第 74 批 async 版）：clone 与 rev-parse 走 */
 export async function addMarketSourceAsync(home: string, input: string): Promise<MarketSource> {
   const { trimmed, isGit, name } = planAddMarketSource(home, input);
   const release = claimMarketOperation(
@@ -436,7 +373,6 @@ export async function addMarketSourceAsync(home: string, input: string): Promise
         const args = ["clone", "--depth", "1", "--", trimmed, dest];
         const run = await runGitAsync(args, {
           timeoutMs: GIT_CLONE_TIMEOUT_MS,
-          // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
           env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh" }),
           label: "market-git-clone",
         });
@@ -445,7 +381,6 @@ export async function addMarketSourceAsync(home: string, input: string): Promise
         try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
         throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
       }
-      // 第 72 批：clone 完立刻记确切 commit（源 pin），解析不出 fail-closed。
       const commit = await gitHeadCommitAsync(dest, "market-git");
       if (!commit) {
         try { rmSync(dest, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -471,20 +406,8 @@ export function removeMarketSource(home: string, name: string): boolean {
   return true;
 }
 
-// ---- 第 78 批：市场源 refresh（显式重新拉取 + 漂移明示） ----
 //
-// 登记后源清单此前永远停在登记那天（第 72 批登记未修）。refresh
 // 是显式动作，口径：
-//  - git 源重新 clone 到暂存目录，清单验过（loadMarketIndex）才
-//    换入旧克隆位置；拉取失败/清单无效/解析不出 commit 一律拒绝，
-//    旧源与登记原样不动（fail-closed，不拿坏清单顶掉好清单）。
-//  - 本地源重新读目录清单与 commit；清单无效拒绝更新登记。
-//  - 新清单与旧快照逐项核对（新增/移除/版本/声明 commit/声明
-//    哈希变化），再与已装条目的 pin 核对（版本/声明/实际内容
-//    哈希漂移）；漂移只明示——refresh 不改已装内容、不更新已装
-//    pin，更新已装条目仍走 market update 的确认流程。
-//  - 登记里的源 commit 与快照随 refresh 更新到新清单（这是显式
-//    动作的结果，旧 → 新在结果里明示，不是静默更新）。
 
 export interface MarketSourceRefreshResult {
   name: string;
@@ -566,11 +489,7 @@ function loadFreshMarketIndex(dir: string, name: string): MarketIndex {
   }
 }
 
-/**
- * refresh 收尾（同步/async 共用）：算漂移 → （git 源）换入新克隆
- * → 更新登记（源 commit/快照/refreshed_at）。换入或登记失败都抛
- * 错明示，不留半更新状态冒充成功。
- */
+/** refresh 收尾（同步/async 共用）：算漂移 → （git 源）换入新克隆 */
 function completeMarketSourceRefresh(
   home: string,
   source: MarketSource,
@@ -619,7 +538,7 @@ function completeMarketSourceRefresh(
   };
 }
 
-/** refresh 前校验：源须已登记；git 源的登记地址/路径被改过一律拒绝（不拉登记外的地址、不搬登记外的目录）。 */
+/**  */
 function planMarketSourceRefresh(home: string, name: string): MarketSource {
   const source = loadMarketSources(home).find((s) => s.name === name);
   if (!source) {
@@ -665,10 +584,8 @@ function swapRefreshedClone(source: MarketSource, cloneDir: string): void {
   }
 }
 
-// 第 81 批退役同步兼容版 refreshMarketSource（第 78 批登记）：
-// 生产调用方早已清零、只剩测试，同步版整段 clone/换入逻辑与
-// async 版重复、漂移风险大于兼容价值，测试已迁 async 版。
 /** 市场源 refresh（第 78 批）：clone 与 rev-parse 走 async，不阻塞事件循环。 */
+// 第 81 批退役同步兼容版 refreshMarketSource。
 export async function refreshMarketSourceAsync(home: string, name: string): Promise<MarketSourceRefreshResult> {
   const source = planMarketSourceRefresh(home, name);
   const release = claimMarketOperation(
@@ -716,7 +633,7 @@ export async function refreshMarketSourceAsync(home: string, name: string): Prom
   }
 }
 
-/** 第 78 批：refresh 结果文案（CLI 展示，唯一出处）。漂移逐项明示，不静默更新已装内容。 */
+/**  */
 export function formatMarketSourceRefresh(result: MarketSourceRefreshResult): string {
   const lines: string[] = [];
   lines.push(
@@ -747,42 +664,134 @@ export function formatMarketSourceRefresh(result: MarketSourceRefreshResult): st
   return lines.join("\n") + "\n";
 }
 
-// ---- 安装账本（与缺口 11 的草稿账本同口径：原子写 0600，损坏先备份再抛错） ----
 
-export function loadInstalledLedger(home: string): InstalledEntry[] {
-  const path = marketplaceLedgerPath(home);
-  if (!existsSync(path)) return [];
+/** 安装账本解码核（第 103 批抽出，sync/async 共用）：解析/形状判定 */
+function decodeInstalledLedger(
+  text: string,
+): { ok: true; entries: InstalledEntry[] } | { ok: false; detail: string | null } {
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, "utf-8"));
+    raw = JSON.parse(text);
   } catch (err: unknown) {
-    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
-    throw new MarketplaceError(`安装账本损坏，已备份到 ${backup}，请检查后再试：${err instanceof Error ? err.message : String(err)}`);
+    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
   }
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as { entries?: unknown }).entries)) {
-    const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { renameSync(path, backup); } catch { /* ignore */ }
-    throw new MarketplaceError(`安装账本格式无效，已备份到 ${backup}`);
+    return { ok: false, detail: null };
   }
-  return (raw as { entries: InstalledEntry[] }).entries;
+  return { ok: true, entries: (raw as { entries: InstalledEntry[] }).entries };
 }
 
+function corruptLedgerBackupPath(path: string): string {
+  return `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function corruptLedgerError(backup: string, detail: string | null): MarketplaceError {
+  return detail === null
+    ? new MarketplaceError(`安装账本格式无效，已备份到 ${backup}`)
+    : new MarketplaceError(`安装账本损坏，已备份到 ${backup}，请检查后再试：${detail}`);
+}
+
+/** @deprecated 第 103 批登记：async 路径改用 loadInstalledLedgerAsync；同步版保留兼容。 */
+export function loadInstalledLedger(home: string): InstalledEntry[] {
+  const path = marketplaceLedgerPath(home);
+  const fp = fileFingerprintSync(path);
+  if (!existsSync(path)) return [];
+  let text: string;
+  try {
+    text = readFileSync(path, "utf-8");
+  } catch (err: unknown) {
+    const backup = corruptLedgerBackupPath(path);
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
+    throw corruptLedgerError(backup, err instanceof Error ? err.message : String(err));
+  }
+  const decoded = decodeInstalledLedger(text);
+  if (!decoded.ok) {
+    const backup = corruptLedgerBackupPath(path);
+    try { renameCorruptIfUnchangedSync(path, backup, fp); } catch { /* ignore */ }
+    throw corruptLedgerError(backup, decoded.detail);
+  }
+  return decoded.entries;
+}
+
+/** loadInstalledLedger 的 async 等价（第 103 批）：解码核共用，损坏 */
+export async function loadInstalledLedgerAsync(home: string): Promise<InstalledEntry[]> {
+  const path = marketplaceLedgerPath(home);
+  const fp = await fileFingerprintAsync(path);
+  let exists = true;
+  try { await statAsync(path); } catch { exists = false; }
+  if (!exists) return [];
+  let text: string;
+  try {
+    text = await readFileAsync(path, "utf-8");
+  } catch (err: unknown) {
+    const backup = corruptLedgerBackupPath(path);
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
+    throw corruptLedgerError(backup, err instanceof Error ? err.message : String(err));
+  }
+  const decoded = decodeInstalledLedger(text);
+  if (!decoded.ok) {
+    const backup = corruptLedgerBackupPath(path);
+    try { await renameCorruptIfUnchangedAsync(path, backup, fp); } catch { /* ignore */ }
+    throw corruptLedgerError(backup, decoded.detail);
+  }
+  return decoded.entries;
+}
+
+/** @deprecated 第 103 批登记：async 路径改用 saveInstalledLedgerAsync；同步版保留兼容。 */
 export function saveInstalledLedger(home: string, entries: InstalledEntry[]): void {
   atomicWriteJson(marketplaceLedgerPath(home), { version: 1, entries });
 }
 
+/** saveInstalledLedger 的 async 等价（第 103 批）：落盘走 atomicWriteJsonAsync。 */
+export async function saveInstalledLedgerAsync(home: string, entries: InstalledEntry[]): Promise<void> {
+  await atomicWriteJsonAsync(marketplaceLedgerPath(home), { version: 1, entries });
+}
+
+/** 账本锁内 mutate（第 104 批）：load→改→save 全程持同一把目录锁， */
+export function mutateInstalledLedger(home: string, fn: (entries: InstalledEntry[]) => boolean | void): InstalledEntry[] {
+  return withFileLock(home, ".marketplace-ledger.lock", () => {
+    const entries = loadInstalledLedger(home);
+    if (fn(entries) !== false) saveInstalledLedger(home, entries);
+    return entries;
+  }, { label: "marketplace 安装账本" });
+}
+
+/** mutateInstalledLedger 的 async 等价（第 104 批）：同一把目录锁。 */
+export async function mutateInstalledLedgerAsync(home: string, fn: (entries: InstalledEntry[]) => boolean | void | Promise<boolean | void>): Promise<InstalledEntry[]> {
+  return withFileLockAsync(home, ".marketplace-ledger.lock", async () => {
+    const entries = await loadInstalledLedgerAsync(home);
+    if ((await fn(entries)) !== false) await saveInstalledLedgerAsync(home, entries);
+    return entries;
+  }, { label: "marketplace 安装账本" });
+}
+
+/** @deprecated 第 103 批登记：async 路径改用 listInstalledAsync；同步版保留兼容。 */
 export function listInstalled(home: string): InstalledEntry[] {
   return loadInstalledLedger(home);
 }
 
-export function findInstalled(home: string, name: string): InstalledEntry | null {
-  const entries = loadInstalledLedger(home);
+/** listInstalled 的 async 等价（第 103 批）。 */
+export async function listInstalledAsync(home: string): Promise<InstalledEntry[]> {
+  return loadInstalledLedgerAsync(home);
+}
+
+/** 已装条目查找核（第 103 批抽出，sync/async 共用）：同名取最近一条 installed。 */
+function findInstalledIn(entries: InstalledEntry[], name: string): InstalledEntry | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
     if (entry.item_name === name && entry.status === "installed") return entry;
   }
   return null;
+}
+
+/** @deprecated 第 103 批登记：async 路径改用 findInstalledAsync；同步版保留兼容。 */
+export function findInstalled(home: string, name: string): InstalledEntry | null {
+  return findInstalledIn(loadInstalledLedger(home), name);
+}
+
+/** findInstalled 的 async 等价（第 103 批）。 */
+export async function findInstalledAsync(home: string, name: string): Promise<InstalledEntry | null> {
+  return findInstalledIn(await loadInstalledLedgerAsync(home), name);
 }
 
 // ---- 索引与条目 ----
@@ -808,8 +817,6 @@ export function loadMarketIndex(sourceDir: string): MarketIndex {
     if (typeof e.name !== "string" || !e.name || typeof e.version !== "string" || !e.version || typeof e.path !== "string" || !e.path) {
       throw new MarketplaceError(`条目 ${e.id} 缺少 name/version/path`);
     }
-    // 第 72 批：声明了 commit/sha256 就必须是合法形状——畸形声明
-    // 不是「没声明」，是索引坏了，整源拒绝（fail-closed），不许
     // 靠写个假 pin 绕过一致性校验。
     if (e.commit !== undefined) {
       const commit = normalizeCommitSha(e.commit);
@@ -826,6 +833,16 @@ export function loadMarketIndex(sourceDir: string): MarketIndex {
       if (sig) e.signature = sig;
       else delete e.signature;
     }
+    // 第 154 批：索引声明权限与插件同词表（138 残余）；词表外/重复/
+    // none 矛盾拒绝整份索引，不让写错的声明当没声明蒙混预览。
+    if (e.permissions !== undefined) {
+      if (!Array.isArray(e.permissions) || e.permissions.some((p) => typeof p !== "string" || !p)) {
+        throw new MarketplaceError(`条目 ${e.id} 的 permissions 必须是非空字符串数组`);
+      }
+      const verdict = validatePluginPermissions(e.permissions);
+      if (!verdict.ok) throw new MarketplaceError(`条目 ${e.id} 的 permissions 无效：${verdict.problems.join("；")}`);
+      e.permissions = verdict.normalized;
+    }
   }
   return raw as MarketIndex;
 }
@@ -837,11 +854,7 @@ export interface ResolvedEntry {
   dir: string;
 }
 
-/**
- * 目录包含判定（跨平台）：把 `\` 与 `/` 都归一成 `/` 再比对。
- * 直接写 `dir.startsWith(base + "/")` 在 Windows 下恒假（resolve 出来是反斜杠），
- * Node CI #315 只红 Windows 就是这个原因。分隔符归一后在任何平台都能测。
- */
+/** 目录包含判定（跨平台）：把 `\` 与 `/` 都归一成 `/` 再比对。 */
 export function isPathWithin(base: string, dir: string): boolean {
   const norm = (p: string) => p.replace(/[\\/]+/g, "/").replace(/\/+$/, "");
   const b = norm(base);
@@ -861,7 +874,6 @@ export function resolveMarketEntry(home: string, id: string): ResolvedEntry | nu
     const entry = index.entries.find((e) => e.id === id);
     if (!entry) continue;
     const dir = resolve(source.path, entry.path);
-    // 第 48 批：词法 containment 挡不住源内软链目录（bots/evil ->
     // ~/.ssh）；规范化后仍须在源内。
     if (!isPathWithin(resolve(source.path), dir) || !isWithinCanonical(source.path, dir)) {
       throw new MarketplaceError(`条目 ${id} 的 path 越出市场源目录，拒绝加载：${entry.path}`);
@@ -896,8 +908,6 @@ function collectMarketEntryDirs(
     for (const entry of index.entries) {
       if (q && !(entry.id.includes(q) || entry.name.toLowerCase().includes(q) || (entry.description ?? "").toLowerCase().includes(q))) continue;
       const dir = resolve(source.path, entry.path);
-      // 第 48 批：列表路径此前连词法检查都没有，entry.path=../../..
-      // 即触发源外目录读取与递归遍历；与安装路径同口径拒绝。
       if (!isPathWithin(resolve(source.path), dir) || !isWithinCanonical(source.path, dir)) {
         throw new MarketplaceError(`条目 ${entry.id} 的 path 越出市场源目录，拒绝加载：${entry.path}`);
       }
@@ -912,11 +922,7 @@ function sortListedEntries(out: ListedEntry[]): ListedEntry[] {
   return out;
 }
 
-/**
- * 市场条目列表（第 75 批 async 版）：Bot Ready 校验里的
- * rev-parse 走 computeBotReadyForDirAsync，不阻塞事件循环；逐条串行
- * 评分（不并行拉起一堆 git 子进程），过滤/越界拒绝/排序口径不变。
- */
+/** 市场条目列表（第 75 批 async 版）：Bot Ready 校验里的 */
 export async function listMarketEntriesAsync(
   home: string,
   opts?: { query?: string | undefined; source?: string | undefined },
@@ -928,7 +934,6 @@ export async function listMarketEntriesAsync(
   return sortListedEntries(out);
 }
 
-// ---- 机器人清单（bot.json） ----
 
 export type BotMode = "readonly" | "auto";
 
@@ -1008,19 +1013,17 @@ export function parseBotManifest(dir: string): BotManifest {
   if (permissions !== undefined && (!Array.isArray(permissions) || permissions.some((p) => typeof p !== "string" || !p))) {
     throw new MarketplaceError("bot.json 的 permissions 必须是非空字符串数组");
   }
+  // 第 154 批：bot.json 声明权限与插件同词表，解析期拒绝无效声明。
+  const permVerdict = validatePluginPermissions(permissions as string[] | undefined);
+  if (!permVerdict.ok) throw new MarketplaceError(`bot.json 的 permissions 无效：${permVerdict.problems.join("；")}`);
   const mode = m["mode"];
   if (mode !== undefined && mode !== "readonly" && mode !== "auto") {
     throw new MarketplaceError("bot.json 的 mode 只允许 readonly|auto：市场条目不许声明 full 模式（新装机器人默认只读起步）");
   }
-  // B2：模型钉选只校验形状（非空字符串 ≤128 字）；是不是已配置的模型
-  // 由安装/更新准备时用 validateBotModel 再核（parseBotManifest 拿不到
-  // home，拼不出已知模型表；形状先拦，存在性后拦，两道都不放过）。
   const model = m["model"];
   if (model !== undefined && (typeof model !== "string" || !model.trim() || model.length > 128)) {
     throw new MarketplaceError("bot.json 的 model 须是非空字符串（最长 128 字）");
   }
-  // B3：环境变量声明——只认名字/说明/必填/默认值四个字段，名字只许
-  // 大写字母、数字、下划线；值一律不带（默认值也只许非密钥类的占位）。
   const envRequires = m["env_requires"];
   let env_requires: EnvRequirement[] | undefined;
   if (envRequires !== undefined) {
@@ -1049,8 +1052,6 @@ export function parseBotManifest(dir: string): BotManifest {
     }
     if (!env_requires.length) throw new MarketplaceError("bot.json 的 env_requires 写了就不能为空数组");
   }
-  // B7：交接目标声明——只认 target（机器人名）与 when（一句话条件）；
-  // 目标存不存在安装时再核（目标可能后装），这里只校验名字形状。
   const handsOff = m["hands_off_to"];
   let hands_off_to: HandoffTarget[] | undefined;
   if (handsOff !== undefined) {
@@ -1080,7 +1081,7 @@ export function parseBotManifest(dir: string): BotManifest {
     homepage: typeof m["homepage"] === "string" ? m["homepage"] : undefined,
     skills: [...(skills as string[])],
     tools: tools === undefined ? undefined : [...(tools as string[])],
-    permissions: permissions === undefined ? undefined : [...(permissions as string[])],
+    permissions: permissions === undefined ? undefined : permVerdict.normalized,
     mode: mode === undefined ? undefined : (mode as BotMode),
     ...(model === undefined ? {} : { model: (model as string).trim() }),
     ...(env_requires === undefined ? {} : { env_requires }),
@@ -1088,12 +1089,7 @@ export function parseBotManifest(dir: string): BotManifest {
   };
 }
 
-/**
- * B2：bot.json 钉的模型是不是已配置的模型（内置模型目录 + 模型缓存 +
- * config 里的模型，复用 agentDeclCli 的 knownModelNames）。未知模型
- * 直接拒绝安装/更新，不静默回落到默认模型（回落等于悄悄换模型）。
- * key 仍在密码箱里，Bot 只拿模型名字，不复制、不新建任何静态 key。
- */
+/** B2：bot.json 钉的模型是不是已配置的模型（内置模型目录 + 模型缓存 + */
 export function validateBotModel(home: string, model: string): void {
   const known = knownModelNames(home);
   if (!known.includes(model.trim())) {
@@ -1140,7 +1136,6 @@ export function parseRoutines(dir: string): BotRoutine[] {
   return out;
 }
 
-// ---- 第一道门：清单校验（确定性，零成本） ----
 
 export interface EntryVerification {
   ok: boolean;
@@ -1161,7 +1156,6 @@ export interface EntryVerification {
 
 function listEntryFiles(dir: string): string[] {
   const out: string[] = [];
-  // 第 48 批：lstat 不跟随软链（环路爆栈/读源外），深度与数量封顶。
   const walk = (d: string, prefix: string, depth: number) => {
     if (depth > 8 || out.length >= 500 || !existsSync(d)) return;
     for (const f of readdirSync(d).sort()) {
@@ -1177,12 +1171,7 @@ function listEntryFiles(dir: string): string[] {
   return out;
 }
 
-/**
- * 第 72 批：条目实际所在源 commit。源目录还有 .git 就以当前 HEAD
- * 为准（登记时记的 commit 可能已过期——源被 pull/改过正是要发现的
- * 漂移）；.git 已删（单 Bot URL 临时克隆）才用登记/克隆时记的。
- * 都核实不了回 null，声明了 commit 的条目据此 fail-closed。
- */
+/** 第 72 批：条目实际所在源 commit。源目录还有 .git 就以当前 HEAD */
 /** 源 commit 解析（第 74 批 async 版）：rev-parse 走 async，语义不变。 */
 export async function resolveMarketSourceCommitAsync(resolved: ResolvedEntry): Promise<string | null> {
   if (existsSync(join(resolved.source.path, ".git"))) {
@@ -1191,13 +1180,7 @@ export async function resolveMarketSourceCommitAsync(resolved: ResolvedEntry): P
   return normalizeCommitSha(resolved.source.commit ?? null);
 }
 
-/**
- * 第 72 批：条目内容哈希清单——只覆盖实际安装的那组文件
- * （技能/模板单文件以文件名作键；机器人 bot.json、routines.json、
- * skills/*.md、panel/*.html 以条目目录相对路径作键；连接器四件套
- * +权限声明）。任一文件缺失/软链/超 1MB 上限则整表算不出（null），
- * 声明了 sha256 的条目据此拒绝，不拿残缺清单冒充一致。
- */
+/** 第 72 批：条目内容哈希清单——只覆盖实际安装的那组文件 */
 export function marketEntryContentFiles(resolved: ResolvedEntry): Record<string, string> | null {
   const { entry, dir } = resolved;
   const out: Record<string, string> = {};
@@ -1262,11 +1245,6 @@ function verifyMarketplaceEntryWithCommit(resolved: ResolvedEntry, sourceCommit:
   let permissions: string[] = [];
   let routines: BotRoutine[] = [];
   const { entry, dir } = resolved;
-  // 第 72 批：声明一致性（版本之外再加 commit/内容哈希）——条目
-  // 声明的 commit 必须等于实际拉取内容所在源 commit、声明的
-  // sha256 必须等于实际内容树哈希；声明了却核实不了同样拒绝
-  // （fail-closed，不拿「查不到」当「一致」）。没声明则只记录实际
-  // 值做 TOFU pin，安装账本与更新比对用。
   const contentHash = marketEntryContentHash(resolved);
   if (entry.commit) {
     if (!sourceCommit) {
@@ -1301,8 +1279,6 @@ function verifyMarketplaceEntryWithCommit(resolved: ResolvedEntry, sourceCommit:
         if (!isValidSkillName(parsed.name)) errors.push(`技能名 ${parsed.name} 无效（只允许字母、数字、- 和 _）`);
         if (PROTECTED_BUILTIN_SKILLS.includes(parsed.name)) errors.push(`技能名 ${parsed.name} 是内置技能，市场条目不得顶替`);
         if (!parsed.instructions.trim()) errors.push(`技能 ${parsed.name} 没有写做法（instructions 为空）`);
-        // 第 8 批 verify 门的静态版：技能声明的 allowed-tools 须都在工具表里，
-        // 否则装了也跑不起来（机器人清单分支早就有同款检查，单技能分支之前漏了）。
         const unknownTools = (parsed.allowedTools ?? []).filter((t) => !KNOWN_TOOLS.has(t));
         if (unknownTools.length) errors.push(`技能 ${parsed.name} 声明的工具不存在：${unknownTools.join("、")}（工具表里没有，装了也跑不起来）`);
         skillNames = [parsed.name];
@@ -1337,10 +1313,6 @@ function verifyMarketplaceEntryWithCommit(resolved: ResolvedEntry, sourceCommit:
     return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools: [], files, routines, contentHash, sourceCommit };
   }
   if (entry.kind === "connector") {
-    // 缺口 44 深化：连接器包（四件套）的清单校验——包是 connector.json +
-    // tools.json / flows.json / redlines.json / permission-statement.txt，
-    // 由 nyra connector bundle 导出；校验只认包里的四件套是否齐全一致，
-    // 不联网、不读凭证。安装不走这里（prepare 里直接拒绝，见下）。
     const bundlePath = join(dir, "connector.json");
     if (!existsSync(bundlePath) || !statSync(bundlePath).isFile()) {
       errors.push(`连接器包缺 connector.json：${entry.path}（用 nyra connector bundle <id> 导出四件套）`);
@@ -1374,8 +1346,6 @@ function verifyMarketplaceEntryWithCommit(resolved: ResolvedEntry, sourceCommit:
         }
         const redlineTable = String(bundle["redlineTable"] ?? "");
         if (!redlineTable || !hasRedlineTable(String(bundle["connector"] ?? ""))) errors.push("连接器包没有有效的默认红线表（redlineTable）");
-        // 权限声明只按包里工具实际用到的业务动作派生（不是整张红线表）：
-        // 只读连接器的包不该凭空多出 approve:send_message。
         const permSet = new Set<string>();
         for (const t of bundleTools) {
           if (typeof t["action"] === "string" && t["tier"] === "approve") permSet.add(`approve:${t["action"]}`);
@@ -1402,15 +1372,12 @@ function verifyMarketplaceEntryWithCommit(resolved: ResolvedEntry, sourceCommit:
     errors.push(err instanceof Error ? err.message : String(err));
   }
   if (manifest) {
-    // 第 53 批：bot 分支与 skill/template/connector 同口径——索引与
-    // bot.json 的 name/version 必须一致，防索引冒充（批准摘要低报）。
     if (manifest.name !== entry.name) errors.push(`bot.json 的 name 是 ${manifest.name}，与索引的 ${entry.name} 不一致`);
     if (manifest.version !== entry.version) errors.push(`bot.json 的 version 是 ${manifest.version}，与索引的 ${entry.version} 不一致`);
     skillNames = manifest.skills;
     tools = manifest.tools ?? [];
     permissions = manifest.permissions ?? [];
     for (const skill of manifest.skills) {
-      // 第 48 批：技能名未验即拼路径，../ 可穿越读 skills 目录外 .md。
       if (!isValidSkillName(skill)) {
         errors.push(`技能名 ${skill} 无效（只允许字母、数字、- 和 _）`);
         continue;
@@ -1468,13 +1435,7 @@ function verifyMarketplaceEntryWithCommit(resolved: ResolvedEntry, sourceCommit:
   return { ok: errors.length === 0, errors, warnings, manifest, skillNames, tools, permissions, highPrivilegeTools, files, routines, contentHash, sourceCommit };
 }
 
-// ---- 第二道门：确定性规则（技能正文与 routine 里的高危模式） ----
 //
-// 规则 id 与缺口 10 的确定性规则同款（destructive-rm / pipe-to-shell /
-// disk-destroy / credential-exfil / private-key-in-send 的文本版）：
-// 散文里的“不要 rm -rf /”不算——只扫命令形态的文本（围栏代码块、行内代码、
-// 以 ! 开头的内联命令、routine 的 task 文本），私钥 PEM 块除外（正文里出现
-// 就是密钥，整段都扫）。漏判由第三道门（模型审查）兜底，误判必须接近零。
 
 export interface ScanHit {
   rule: string;
@@ -1484,7 +1445,6 @@ export interface ScanHit {
 
 function extractCodeLike(text: string): string {
   const parts: string[] = [];
-  // 围栏代码块与行内代码用字符串拼正则：反引号写进正则字面量会干扰缩进脚本。
   const fenced = new RegExp("```(?:[a-zA-Z0-9_-]*)?\\n([\\s\\S]*?)```", "g");
   for (const m of text.matchAll(fenced)) parts.push(m[1]!);
   const inline = new RegExp("`([^`\n]+)`", "g");
@@ -1577,7 +1537,6 @@ export function scanMarketplaceEntry(resolved: ResolvedEntry): ScanHit[] {
     if (existsSync(dir) && statSync(dir).isFile()) {
       const text = readMarketFileSync(dir);
       hits.push(...scanMarketplaceText(text, entry.path));
-      // 第三方模板禁 shell 与 http_post：业务流程不该跑任意命令或对外发请求。
       try {
         const def = validateTemplateDefinition(parseTemplateText(text, entry.path), KNOWN_TOOLS, null);
         for (const t of collectWorkflowTools(def.workflow)) {
@@ -1589,8 +1548,6 @@ export function scanMarketplaceEntry(resolved: ResolvedEntry): ScanHit[] {
     return hits;
   }
   if (entry.kind === "connector") {
-    // 缺口 44 深化：连接器包没有可执行步骤，扫一遍包里的文本文件（声明、
-    // 工具、流程、红线、权限声明）找高危模式；包里不许出现 shell / http_post
     // 这类工具名以外的可执行指令。
     for (const f of ["connector.json", "tools.json", "flows.json", "redlines.json", "permission-statement.txt", "market-entry.json"]) {
       pushFile(join(dir, f), f);
@@ -1615,7 +1572,6 @@ export function scanMarketplaceEntry(resolved: ResolvedEntry): ScanHit[] {
   return hits;
 }
 
-// ---- Bot Ready 评分（抄 cobusgreyling 的做法：100/100 才算稳定） ----
 
 export interface BotReady {
   score: number;
@@ -1678,12 +1634,9 @@ function newestMtimeMs(dir: string): number | null {
 
 /** 不参与评分的条目种类（模板/连接器）直接给分；参与评分回 null。 */
 function botReadyEarlyResult(entry: MarketEntryMeta): BotReady | null {
-  // 模板不参与 Bot Ready 评分：模板的“就绪”是试跑 + 人工确认，不是静态分。
   if (entry.kind === "template") {
     return { score: 0, missing: ["模板不参与 Bot Ready 评分（须试跑 + 人工确认后才激活）"] };
   }
-  // 缺口 44 深化：连接器包也不参与评分——它的“就绪”是安装授权 + 流程试跑，
-  // 不是静态分（包本身的完整性由条目校验的 connector 分支验）。
   if (entry.kind === "connector") {
     return { score: 0, missing: ["连接器不参与 Bot Ready 评分（须安装授权 + 试跑流程后才可用）"] };
   }
@@ -1728,7 +1681,7 @@ function botBotReadySignals(
   };
 }
 
-/** Bot Ready 评分（第 74 批 async 版）：机器人条目校验里的 rev-parse 走 async，评分口径不变。 */
+/**  */
 export async function computeBotReadyForDirAsync(entry: MarketEntryMeta, dir: string): Promise<BotReady> {
   const early = botReadyEarlyResult(entry);
   if (early) return early;
@@ -1743,15 +1696,8 @@ export async function computeBotReadyForDirAsync(entry: MarketEntryMeta, dir: st
   return botReadyFromSignals(entry, dir, signals);
 }
 
-// ---- 第三道门：独立审查（缺口 10 的模型审查，fail-closed） ----
 
-/**
-* 市场动作的模型审查。审查层未开启时返回 skipped（只走了两道确定性门，
-* 调用方必须明确告诉用户——与候选提案 1 的 bughunt check 同口径）；
-* 开启后审查模型不可用 / 无有效结论 → BLOCK（fail-closed）。
-* 被审集用合并后的配置：用户显式收窄 reviewer.tools 也不影响市场这道门
-* （市场内容是不受信任的第三方配置，审查不能被配置收窄悄悄跳过）。
-*/
+/** 市场动作的模型审查。审查层未开启时返回 skipped（只走了两道确定性门， */
 export async function reviewMarketplaceAction(opts: {
     config: Record<string, unknown>;
     home: string;
@@ -1801,7 +1747,6 @@ export async function reviewMarketplaceAction(opts: {
     });
 }
 
-// ---- 安装：先准备（三道门）再执行（确认后才装） ----
 
 export interface InstallPrepared {
   entry: MarketEntryMeta;
@@ -1816,19 +1761,13 @@ export interface InstallPrepared {
   cleanup?: () => void;
   /** B5：单 Bot URL 安装时的完整 git 地址（记进账本 source_url）。 */
   sourceUrl?: string;
-  /**
-   * 第 72 批：确认时绑定的内容树哈希。execute 时复算比对——
-   * prepare→execute 之间内容被换（第 53 批登记的未冻结面）即拒绝，
-   * 重新走确认。算不出为 null（execute 时同样算不出才放行到原有门）。
-   */
+  /** 第 72 批：确认时绑定的内容树哈希。execute 时复算比对—— */
   contentHash?: string | null;
   /** 第 72 批：确认时实际拉取内容所在的源 commit pin。 */
   sourceCommit?: string | null;
 }
 
 function eventItemName(name: string): string {
-  // 事件字段过 appendEvent 的 redact：≥32 字的连续词串会被当成疑似密钥掩掉，
-  // 名字超长时事件里只留前 28 字，全名在账本里（与缺口 11 的 slug 上限同理）。
   return name.length > 28 ? name.slice(0, 28) : name;
 }
 
@@ -1839,11 +1778,15 @@ function recordMarketEvent(store: RunStore | undefined, runId: string | undefine
   } catch { /* 运行目录没了只丢审计副本，不破坏安装本身 */ }
 }
 
-/**
- * B4：routine 预览写全文，不只写个数（与审批卡盖住真参数同一条线）。
- * 每条一行名 + 时间表/事件 + 任务全文；任务超过 400 字截断并注明全文
- * 在条目目录的 routines.json 里，不为预览单独造渲染。
- */
+/** recordMarketEvent 的 async 等价（第 103 批）：事件走 appendEventAsync， */
+async function recordMarketEventAsync(store: RunStore | undefined, runId: string | undefined, type: string, fields: Record<string, unknown>): Promise<void> {
+  if (!store || !runId) return;
+  try {
+    await store.appendEventAsync(runId, type, fields);
+  } catch { /* 运行目录没了只丢审计副本，不破坏安装本身 */ }
+}
+
+/** B4：routine 预览写全文，不只写个数（与审批卡盖住真参数同一条线）。 */
 export function formatRoutinesForDisplay(routines: BotRoutine[]): string[] {
   const lines: string[] = [];
   lines.push(`routine：${routines.length} 个（只随机器人安装，不自动执行，须手动启用）`);
@@ -1865,11 +1808,7 @@ export function envExampleText(manifest: BotManifest): string {
   return lines.join("\n") + "\n";
 }
 
-/**
- * 第 52 批：安装审批摘要要列的内联命令清单。技能包读条目文件本身；
- * 机器人读 manifest 声明的每个技能文件。只读不执行；读不到就回空
- * （清单校验那道门已经验过文件存在性，这里不重复报错）。
- */
+/** 第 52 批：安装审批摘要要列的内联命令清单。技能包读条目文件本身； */
 export function collectInstallInlineCommands(prepared: InstallPrepared): string[] {
   const out: string[] = [];
   const readInto = (path: string): void => {
@@ -1894,8 +1833,6 @@ export function describeInstallPlan(prepared: InstallPrepared): string {
   const e = prepared.entry;
   lines.push(`条目：${e.name} v${e.version}（${e.kind === "skill" ? "技能包" : e.kind === "template" ? "业务流程模板" : "机器人配置"}，来源 ${prepared.source.name}:${e.id}）`);
   if (e.description) lines.push(`说明：${e.description}`);
-  // 第 72 批：确认摘要明示 pin——装的是哪个 commit、内容哈希多少，
-  // 声明与实际是否已核对一致；确认后 execute 按此复核。
   if (prepared.sourceCommit) {
     lines.push(`来源 commit：${shortPin(prepared.sourceCommit)}${e.commit ? "（与条目声明一致，已核对）" : "（条目未声明 commit，按此 pin 记录）"}`);
   } else if (e.commit) {
@@ -1915,9 +1852,6 @@ export function describeInstallPlan(prepared: InstallPrepared): string {
   if (prepared.verification.highPrivilegeTools.length) {
     lines.push(`⚠ 高权限工具：${prepared.verification.highPrivilegeTools.join("、")}——装完后每次调用仍需审批，请确认你真的需要它。`);
   }
-  // 第 52 批：内联命令清单进审批摘要——批准前人要能看到技能正文里
-  // 藏了哪些 !`cmd`。市场/插件技能不在 trustedRoots 里，装完也不会
-  // 自动执行；列出来是让批准的人判断这技能想跑什么。
   const inlineCommands = collectInstallInlineCommands(prepared);
   if (inlineCommands.length) {
     lines.push(`⚠ 内联命令 ${inlineCommands.length} 条（技能正文里的 !\`cmd\`；市场/插件技能默认不自动执行）：`);
@@ -1926,7 +1860,6 @@ export function describeInstallPlan(prepared: InstallPrepared): string {
     }
     if (inlineCommands.length > 20) lines.push(`  - …（还有 ${inlineCommands.length - 20} 条未列出）`);
   }
-  // B3：环境变量逐项核对（只报“已设置/未设置”，绝不打印值）。
   const manifest = prepared.verification.manifest;
   if (manifest?.env_requires?.length) {
     lines.push("环境变量：");
@@ -1936,7 +1869,6 @@ export function describeInstallPlan(prepared: InstallPrepared): string {
     }
     lines.push("  （装完后在机器人目录里有 .env.EXAMPLE，照着填进你自己的 .env；安装时不替你填 key。）");
   }
-  // B7：交接目标声明（目标装没装、接没接线，装时再核）。
   if (manifest?.hands_off_to?.length) {
     lines.push(`交接目标：${manifest.hands_off_to.map((h) => `${h.target}${h.when ? `（${h.when}）` : ""}`).join("、")}（交接不自动放行写操作，写操作仍须审批）`);
   }
@@ -1946,12 +1878,10 @@ export function describeInstallPlan(prepared: InstallPrepared): string {
   for (const w of prepared.verification.warnings) lines.push(`提醒：${w}`);
   lines.push(`Bot Ready：${prepared.botReady.score}/100${prepared.botReady.missing.length ? `（缺：${prepared.botReady.missing.join("、")}）` : "（满分）"}`);
   lines.push(`审查：${prepared.review.source === "skipped" ? "已跳过（审查层未开启；只走了两道确定性门）" : `${prepared.review.decision === "ALLOW" ? "通过" : "拦截"}（${prepared.review.reviewerModel ?? ""}，${prepared.review.reason}）`}`);
-  // 第 53 批：摘要含第三方文本（说明/作者/内联命令），剥 ANSI 与控制
-  // 字符再展示——转义序列能隐藏或伪造审批行，削弱确认有效性。
   return lines.join("\n").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 }
 
-/** 三道门按顺序过：清单校验 → 确定性规则 → 独立审查；一道不过就抛错、写清哪道门为什么。 */
+/**  */
 export async function prepareMarketplaceInstall(
   home: string,
   id: string,
@@ -1968,10 +1898,6 @@ export async function prepareMarketplaceInstallFromResolved(
   resolved: ResolvedEntry,
   opts: { config: Record<string, unknown>; runner?: ReviewerLike | null | undefined },
 ): Promise<InstallPrepared> {
-  // 缺口 44 深化：连接器条目只验证、不安装——内置连接器已在代码里（nyra
-  // connector list），包里的四件套（声明/工具/流程/红线）没有地方可以“装”
-  // 进去：声明是代码、凭证只存密码箱。第三方连接器安装是下一批（须先有
-  // 第三方声明注册表），现在装了也落不了地，不如明说拒绝。
   if (resolved.entry.kind === "connector") {
     throw new MarketplaceError("连接器条目只验证、不安装：内置连接器已在代码里（nyra connector list 看看），第三方连接器安装是下一批");
   }
@@ -1979,7 +1905,6 @@ export async function prepareMarketplaceInstallFromResolved(
   if (!verification.ok) {
     throw new MarketplaceError(`清单校验不过，拒绝安装：\n${verification.errors.map((e) => `- ${e}`).join("\n")}`, "manifest");
   }
-  // B2：钉的模型须是已配置的模型，未知模型直接拒绝，不静默回落默认模型。
   if (verification.manifest?.model) validateBotModel(home, verification.manifest.model);
   const scanHits = scanMarketplaceEntry(resolved);
   if (scanHits.length) {
@@ -2012,7 +1937,6 @@ export async function prepareMarketplaceInstallFromResolved(
     botReady,
     review,
     plannedChanges: [],
-    // 第 72 批：确认绑定确切内容与源 commit，execute 复核。
     contentHash: verification.contentHash ?? null,
     sourceCommit: verification.sourceCommit ?? null,
   };
@@ -2020,12 +1944,7 @@ export async function prepareMarketplaceInstallFromResolved(
   return prepared;
 }
 
-/**
- * B5：单个 Bot 的一键 URL 安装——git clone 一个 Bot 仓库（根目录须含
- * bot.json），走同一套三道门。只接 git 地址（https/git@/file://），
- * 不支持裸 .zip，不建中央短链服务。克隆是临时目录（.git 随即删掉，
- * 只留条目文件），调用方须在装完或取消后调 prepared.cleanup()。
- */
+/** B5：单个 Bot 的一键 URL 安装——git clone 一个 Bot 仓库（根目录须含 */
 export async function prepareMarketplaceInstallFromUrl(
   home: string,
   url: string,
@@ -2035,22 +1954,14 @@ export async function prepareMarketplaceInstallFromUrl(
   if (!isMarketGitUrl(trimmed)) {
     throw new MarketplaceError(`不是 git 地址：${trimmed}（单个 Bot 安装只接 git 仓库地址，裸 .zip 不支持）`);
   }
-  // 临时克隆目录放在 ~/.nyra/marketplace-tmp/ 下，不在 /tmp 上：
-  // 有的机器 /tmp 只有 512M，装到一半写满就装不上（全量测试就这么败过）。
-  // 目录是本批一次性的，调用方须在装完或取消后调 prepared.cleanup()。
   const tmpBase = join(home, ".nyra", "marketplace-tmp");
   mkdirSync(tmpBase, { recursive: true });
   const dir = mkdtempSync(join(tmpBase, "nyra-market-url-"));
   const cleanup = () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } };
   try {
-    // 第 46 批：-- 分隔 + 协议白名单。file 是 B5 有意保留的本地仓库形态，
-    // 故这里比 plugins 多放行 file，ext 等传输仍被挡。
-    // 第 74 批：本函数本就是 async 链，clone 改 async spawn（进程组
-    // 升级杀 + 信号登记），超时/env/错误文案与旧同步口径一致。
     const args = ["clone", "--depth", "1", "--", trimmed, dir];
     const run = await runGitAsync(args, {
       timeoutMs: GIT_CLONE_TIMEOUT_MS,
-      // 第 47 批：git 子进程环境走白名单，只显式补两个非密钥 git 开关。
       env: gitProcessEnv({ GIT_ALLOW_PROTOCOL: "https:ssh:file" }),
       label: "market-git-clone",
     });
@@ -2059,14 +1970,11 @@ export async function prepareMarketplaceInstallFromUrl(
     cleanup();
     throw new MarketplaceError(`git 拉取失败：${trimmed}（${err instanceof Error ? err.message : String(err)}）`);
   }
-  // 第 72 批：删 .git 前先解析确切 commit 做 pin；解析不出 fail-closed
-  // （旧口径不记 commit，单 Bot URL 装的是哪一版无从追溯）。
   const clonedCommit = await gitHeadCommitAsync(dir, "market-git");
   if (!clonedCommit) {
     cleanup();
     throw new MarketplaceError(`git 来源解析不出确切 commit，拒绝安装（无 pin 不装）：${trimmed}`);
   }
-  // 临时目录只留条目文件：.git 删掉，清单校验不扫它，安装也不带它走。
   try { rmSync(join(dir, ".git"), { recursive: true, force: true }); } catch { /* ignore */ }
   let manifest: BotManifest;
   try {
@@ -2118,9 +2026,6 @@ function stageBotEntry(entryDir: string, manifest: BotManifest): { dir: string; 
       permissions: manifest.permissions,
     };
     writeFileSync(join(dir, "plugin.json"), JSON.stringify(pluginJson, null, 2) + "\n", "utf-8");
-    // 第 48 批：staging 复制此前把软链"洗"成普通文件，绕过插件层
-    // 的软链拒绝（panel/x.html -> ~/.ssh/id_rsa 内容进插件目录）。
-    // 复制前逐个 lstat 拒软链，目录本身是软链同样拒绝。
     const stageSub = (sub: string, ext: string) => {
       const srcDir = join(entryDir, sub);
       if (!existsSync(srcDir)) return;
@@ -2150,25 +2055,12 @@ export interface InstallResult {
   warnings?: string[];
 }
 
-// ---- B6：市场机器人进花名册（nyra-agent-v1 声明 + 常驻会话） ----
 //
-// “Bot”是本地专长 agent（缺口 42 的“每 Bot 一台持久电脑”是另一回事，
-// 别混）：装完后它就是一条已注册的声明，`nyra agent list` 里能看见，
-// `nyra agent run <名字> "<任务>"` 就能跑它（钉的模型自动用上，见 B2）。
-// 常驻会话是它在 sessions.json 里的那段会话（复用联合会话账本，不另起
-// 存储）；`nyra agent run` 每次仍是新开一轮，不自动续进这段会话——
-// run 与会话的绑定是另一件工作，不在这里顺手做。
-// 桌面花名册 UI 是桌面端的事，本批只做 CLI/网关侧。
 
 /** 市场生成的声明说明前缀：卸载/更新时凭它认出这条声明是不是市场生成的。 */
 export const MARKET_DECL_INSTRUCTIONS_PREFIX = "【市场机器人";
 
-/**
- * 把市场机器人转成 nyra-agent-v1 声明对象 + 存盘文本（JSON，最稳，不拼 YAML）。
- * instructions 只写“这个机器人是谁、干什么、用什么工具”，不写任何
- * “忽略/覆盖指令、执行命令、泄露密钥”类话；第三方描述过注入扫描就
- * 拒绝登记（安装本身不受影响，只是不进花名册，原因写进警告）。
- */
+/** 把市场机器人转成 nyra-agent-v1 声明对象 + 存盘文本（JSON，最稳，不拼 YAML）。 */
 export function marketBotToAgentDecl(
   home: string,
   manifest: BotManifest,
@@ -2197,20 +2089,12 @@ export function marketBotToAgentDecl(
     ...(manifest.tools?.length ? { tools: [...manifest.tools] } : {}),
     ...(manifest.model ? { model: manifest.model } : {}),
   };
-  // validateAgentDecl 是 fail-closed：名字、工具、模型、注入扫描有一处
   // 不过就抛错，调用方接住后只警告、不破坏安装。
   const decl = validateAgentDecl(raw, validateOpts(home));
   return { decl, text: JSON.stringify(decl, null, 2) + "\n" };
 }
 
-/**
- * 安装时把市场机器人登记进花名册 + 建一段常驻会话。
- * 名字不符合声明规范（数字开头或超过 32 字）时不登记——声明名只能
- * 小写字母开头，机器人名可以数字开头，两者规范不一样。
- * 重装/更新时传 existingSessionId：旧会话还在就复用，不在才新建，
- * 不每次重装都多一段会话。
- * 返回声明存盘路径与常驻会话 id；任何一步失败都抛错，调用方只警告。
- */
+/** 安装时把市场机器人登记进花名册 + 建一段常驻会话。 */
 export function enrollMarketBotInRoster(
   home: string,
   manifest: BotManifest,
@@ -2230,7 +2114,6 @@ export function enrollMarketBotInRoster(
   const declPath = saveAgentDecl(home, decl, text, `${manifest.name}.json`, true);
   let sessionId = existingSessionId;
   if (sessionId) {
-    // 旧会话还在就复用；账本坏了或会话已不在才新建。
     try {
       if (!findSession(loadSessionBook(home), sessionId)) {
         sessionId = createSession(home, `Bot ${manifest.name} 的常驻会话`, "market").id;
@@ -2262,7 +2145,7 @@ async function assertPreparedContentUnchangedAsync(prepared: InstallPrepared): P
   assertPreparedCommitUnchanged(prepared, checked.nowHash, await resolveMarketSourceCommitAsync(checked.resolved));
 }
 
-/** 内容哈希复核（先于 commit 复核，哈希不一致直接拒绝、不再跑 git）；没带绑定字段回 null 跳过。 */
+/**  */
 function checkPreparedContentHash(
   prepared: InstallPrepared,
 ): { resolved: ResolvedEntry; nowHash: string | null } | null {
@@ -2281,7 +2164,6 @@ function assertPreparedCommitUnchanged(
   if (prepared.sourceCommit !== undefined && nowCommit !== prepared.sourceCommit) {
     throw new MarketplaceError(`来源 commit 与确认时不一致（确认 ${prepared.sourceCommit ?? "无"}，实际 ${nowCommit ?? "无"}），拒绝安装；请重新核对确认`);
   }
-  // 声明一致性在 execute 再核一遍（索引可能在确认后被改）。
   if (prepared.entry.commit && nowCommit !== prepared.entry.commit) {
     throw new MarketplaceError(`条目声明的 commit 是 ${prepared.entry.commit}，实际是 ${nowCommit ?? "核实不了"}，不一致，拒绝安装`);
   }
@@ -2303,11 +2185,7 @@ interface ExecuteInstallOutcome {
   installedPath: string;
 }
 
-/**
- * 市场安装执行（第 74 批 async 版）：确认复核的
- * rev-parse 与机器人插件安装的 rev-parse 走 async（进程组升级杀
- * + 信号登记），其余写盘/账本段共用，语义/文案不变。
- */
+/** 市场安装执行（第 74 批 async 版）：确认复核的 */
 export async function executeMarketplaceInstallAsync(
   home: string,
   prepared: InstallPrepared,
@@ -2321,21 +2199,19 @@ export async function executeMarketplaceInstallAsync(
     await assertPreparedContentUnchangedAsync(prepared);
     const outcome = prepared.entry.kind === "bot"
       ? await installBotEntryAsync(home, prepared)
-      : executeInstallOutcomeLocal(home, prepared, opts);
+      : await executeInstallOutcomeLocalAsync(home, prepared, opts);
     return finishExecuteMarketplaceInstall(home, prepared, opts, outcome);
   } finally {
     release();
   }
 }
 
-function executeInstallOutcomeLocal(
+/** 技能/模板本地安装段（第 97 批切 async：模板导入/覆盖删除走 Async */
+async function executeInstallOutcomeLocalAsync(
   home: string, prepared: InstallPrepared, opts?: ExecuteMarketplaceInstallOptions,
-): ExecuteInstallOutcome {
+): Promise<ExecuteInstallOutcome> {
   const entry = prepared.entry;
   if (entry.kind === "skill") {
-    // 第 52 批：市场技能落 skills-untrusted（canonicalSkillDirs 全局层
-    // 之后能发现；trustedRoots 不含它，内联命令不自动执行）。此前落
-    // ~/.nyra/skills 等于一装就进受信任区、内联命令自动跑。
     const dir = join(home, "skills-untrusted");
     const installedPath = join(dir, `${entry.name}.md`);
     const existed = existsSync(installedPath);
@@ -2352,19 +2228,17 @@ function executeInstallOutcomeLocal(
     };
   }
   if (entry.kind === "template") {
-    // 模板只装草稿（状态 draft）：文件进 ~/.nyra/templates/，账本记 draft，
-    // 激活前须试跑 + 人工确认（模板自己的两道门，市场安装不代劳）。
     const text = readMarketFileSync(prepared.dir);
-    const existing = getTemplateEntry(home, entry.name);
+    const existing = await getTemplateEntryAsync(home, entry.name);
     if (existing && !opts?.force) {
       throw new MarketplaceError(`模板 ${entry.name} 已安装（先删掉旧版或加 --force 覆盖）`);
     }
     if (existing && opts?.force) {
-      removeTemplateEntry(home, entry.name);
+      await removeTemplateEntryAsync(home, entry.name);
     }
     let ledgerEntry;
     try {
-      ledgerEntry = importTemplateText(home, text, basename(prepared.dir), entry.id, KNOWN_TOOLS);
+      ledgerEntry = await importTemplateTextAsync(home, text, basename(prepared.dir), entry.id, KNOWN_TOOLS);
     } catch (err: unknown) {
       throw new MarketplaceError(`模板导入失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -2384,11 +2258,11 @@ function requireBotManifest(prepared: InstallPrepared, verb: "安装" | "更新"
 }
 
 /** 机器人条目 staging + 插件验证（同步/async 共用；验证不过按 verb 报错）。 */
-function stageAndVerifyBotEntry(
+async function stageAndVerifyBotEntryAsync(
   prepared: InstallPrepared, manifest: BotManifest, verb: "安装" | "更新",
-): { dir: string; cleanup: () => void } {
+): Promise<{ dir: string; cleanup: () => void }> {
   const staged = stageBotEntry(prepared.dir, manifest);
-  const report = verifyStagedPlugin(staged.dir);
+  const report = await verifyStagedPluginAsync(staged.dir);
   if (!report.ok) {
     staged.cleanup();
     throw new MarketplaceError(`插件验证未通过，拒绝${verb}：\n${report.errors.map((e) => `- ${e}`).join("\n")}`);
@@ -2400,8 +2274,6 @@ function stageAndVerifyBotEntry(
 function finishBotEntryInstall(
   home: string, prepared: InstallPrepared, manifest: BotManifest, install: PluginInstallResult,
 ): ExecuteInstallOutcome {
-  // bot.json 与 routines.json 不在插件锁定文件里：随插件目录一起装，
-  // 模式与 routine 声明以它们为准（routine 不自动执行）。
   const dest = pluginDir(home, manifest.name);
   assertNotSymlink(join(prepared.dir, "bot.json"), "bot.json");
   copyFileSync(join(prepared.dir, "bot.json"), join(dest, "bot.json"));
@@ -2409,7 +2281,6 @@ function finishBotEntryInstall(
     assertNotSymlink(join(prepared.dir, "routines.json"), "routines.json");
     copyFileSync(join(prepared.dir, "routines.json"), join(dest, "routines.json"));
   }
-  // B3：.env.EXAMPLE 跟着机器人走（只写名字与说明，不写值）。
   writeEnvExample(dest, manifest);
   return {
     files: [...install.files], overwritten: install.upgraded,
@@ -2419,9 +2290,8 @@ function finishBotEntryInstall(
 
 async function installBotEntryAsync(home: string, prepared: InstallPrepared): Promise<ExecuteInstallOutcome> {
   const manifest = requireBotManifest(prepared, "安装");
-  const staged = stageAndVerifyBotEntry(prepared, manifest, "安装");
+  const staged = await stageAndVerifyBotEntryAsync(prepared, manifest, "安装");
   try {
-    // H6：带 force（市场安装是用户显式重装，墓碑由市场账本另管）。
     const install = await installPluginAsync(home, staged.dir, { force: true });
     return finishBotEntryInstall(home, prepared, manifest, install);
   } finally {
@@ -2442,7 +2312,6 @@ function finishExecuteMarketplaceInstall(
     const abs = entry.kind === "skill" || entry.kind === "template" ? join(home, rel) : join(installedPath, rel);
     try { hashes[rel] = sha256File(abs); } catch { /* 缺文件时不记哈希 */ }
   }
-  // B1：bot.json / routines.json 安装时的哈希（更新时判断用户有没有改过它们）。
   const manifestHashes: Record<string, string> = {};
   if (entry.kind === "bot") {
     for (const f of ["bot.json", "routines.json"]) {
@@ -2450,8 +2319,6 @@ function finishExecuteMarketplaceInstall(
       try { if (existsSync(abs)) manifestHashes[f] = sha256File(abs); } catch { /* 缺文件时不记哈希 */ }
     }
   }
-  // B6：机器人进花名册（声明 + 常驻会话）。登记不上只警告，不破坏安装。
-  // 重装时复用旧会话（账本里还记着的那段），不每次重装都多一段会话。
   const warnings: string[] = [];
   let agentDecl = false;
   let agentSessionId: string | undefined;
@@ -2465,7 +2332,6 @@ function finishExecuteMarketplaceInstall(
     } catch (err: unknown) {
       warnings.push(`花名册登记没做成：${err instanceof Error ? err.message : String(err)}（机器人本身已装好，nyra agent list 里暂时看不到它）`);
     }
-    // B7：声明的交接目标还没装的，提醒一句（装完目标再更新本机器人即可接线）。
     for (const h of botManifest.hands_off_to ?? []) {
       try {
         if (storedAgentDeclPath(home, h.target) === null && !findInstalled(home, h.target)) {
@@ -2495,7 +2361,6 @@ function finishExecuteMarketplaceInstall(
     ...(botManifest?.env_requires ? { env_requires: botManifest.env_requires } : {}),
     ...(botManifest?.hands_off_to ? { hands_off_to: botManifest.hands_off_to } : {}),
     ...(prepared.sourceUrl ? { source_url: prepared.sourceUrl } : {}),
-    // 第 72 批：pin 落账本——实际源 commit、声明 commit、内容树哈希。
     source_commit: prepared.sourceCommit ?? null,
     ...(entry.commit ? { entry_commit: entry.commit } : {}),
     ...(prepared.contentHash ? { content_hash: prepared.contentHash } : {}),
@@ -2504,9 +2369,7 @@ function finishExecuteMarketplaceInstall(
     ...(agentSessionId ? { agent_session_id: agentSessionId } : {}),
     ...(Object.keys(manifestHashes).length ? { manifest_hashes: manifestHashes } : {}),
   };
-  const ledger = loadInstalledLedger(home);
-  ledger.push(record);
-  saveInstalledLedger(home, ledger);
+  mutateInstalledLedger(home, (ledger) => { ledger.push(record); });
   recordMarketEvent(opts?.store, opts?.runId, "marketplace_installed", {
       item_name: eventItemName(entry.name),
       item_version: entry.version,
@@ -2514,27 +2377,14 @@ function finishExecuteMarketplaceInstall(
       source: `${prepared.source.name}:${entry.id}`,
       bot_ready: prepared.botReady.score,
       reviewer_model: prepared.review.reviewerModel ?? "",
-      // 第 72 批：pin 短显进事件（全长在账本；全长 hex 会被脱敏）。
-      // 字段须协调员在 runs.ts EVENT_FIELDS 登记后才落事件。
       source_commit: shortPin(prepared.sourceCommit),
       content_hash: shortPin(prepared.contentHash),
     });
   return { installed: record, files, overwritten, keptModified, ...(warnings.length ? { warnings } : {}) };
 }
 
-// ---- B1：市场 Bot 更新流程（Hermes `profile update` 的合并语义） ----
 //
-// 两类所有权：作者域（技能、bot.json、routines.json、面板）替换，
-// 用户域（你改过的文件、记忆、会话、.env）永不碰。
-//  - 锁定文件（技能/面板）：插件安装的 curator lock——改过就保留。
-//  - bot.json：新版为准，但 mode 取“已装 mode 与新版 mode 里更严的那个”
-//    （更新永不悄悄放宽权限；readonly < auto）。
-//  - routines.json：按 routine 名合并——新版里的定义刷新、你自己加的
-//    routine 保留、新 routine 随文件进来（routine 本身不自动执行，
 //    新任务天然是暂停态，须手动启用）。
-//  - .env.EXAMPLE：按新版 env_requires 重新生成。
-// 绝不做整仓自动更新、绝不静默拉取：更新只针对你点名的这一台 Bot，
-// 且更新前先过同一套三道门 + 你确认。已卸载的条目更新不会复活（墓碑）。
 
 /** 找某台 Bot 的最新一条账本记录（安装/卸载/发布都可能有多条）。 */
 export function latestLedgerRecord(home: string, name: string): InstalledEntry | null {
@@ -2571,10 +2421,7 @@ export function mergeBotMode(installedMode: BotMode | undefined, newMode: BotMod
   return a === "readonly" || b === "readonly" ? "readonly" : "auto";
 }
 
-/**
- * routines.json 按 routine 名合并：新版里的定义刷新、你自己加的
- * routine 保留、新 routine 按新版顺序排前面。
- */
+/** routines.json 按 routine 名合并：新版里的定义刷新、你自己加的 */
 export function mergeRoutines(installed: BotRoutine[], incoming: BotRoutine[]): BotRoutine[] {
   const out: BotRoutine[] = [];
   const seen = new Set<string>();
@@ -2623,11 +2470,7 @@ export interface MarketUpdateResult {
   warnings: string[];
 }
 
-/**
- * 更新准备（只读，不写任何文件）：找账本 → 找市场新版 → 比版本 →
- * 过三道门 → 算出会保留的修改。已是最新版时 needsUpdate=false，
- * 不跑三道门、不写东西。
- */
+/** 更新准备（只读，不写任何文件）：找账本 → 找市场新版 → 比版本 → */
 export async function prepareMarketplaceUpdate(
   home: string,
   name: string,
@@ -2646,9 +2489,6 @@ export async function prepareMarketplaceUpdate(
     throw new MarketplaceError(`市场里找不到条目 ${record.item_id}（源 ${record.source} 可能已移除，先 nyra market source add 登记回来）`);
   }
   const cmp = compareVersions(resolved.entry.version, record.version);
-  // 第 72 批：同版本号不等于同内容——源 commit 或内容哈希与安装
-  // pin 不一致时不再静默当「已是最新版」，走三道门+确认更新 pin
-  // （显式确认路径，planLines 明示漂移）。旧账本没记 pin 时无从
   // 比对，维持旧口径（下次安装/更新起补记）。
   let pinDrift = "";
   if (cmp === 0) {
@@ -2674,25 +2514,22 @@ export async function prepareMarketplaceUpdate(
   if (cmp !== null && cmp < 0) {
     throw new MarketplaceError(`市场里的版本 v${resolved.entry.version} 比已安装的 v${record.version} 旧，不降级（想回旧版请先卸载再装）`);
   }
-  // 第 53 批：版本不可比时拒绝更新而非放行——索引写个非数字版本
   // 即可绕过降级检查，是供应链回滚的口子。
   if (cmp === null) {
     throw new MarketplaceError(`市场版本 ${resolved.entry.version} 与已安装版本 ${record.version} 无法比较，拒绝更新（防降级绕过；确认要装请卸载后重装）`);
   }
   const versionNote = "";
   const prepared = await prepareMarketplaceInstallFromResolved(home, resolved, opts);
-  // 更新前算出“你改过、会保留”的文件：锁定文件比哈希，bot.json /
-  // routines.json 比安装时记的哈希（老账本没记哈希时当没改过）。
   const modifiedFiles: string[] = [];
   const manifestModified: string[] = [];
   const dest = pluginDir(home, name);
   try {
-    const lock = loadLock(home).plugins[name];
+    const lock = (await loadLockAsync(home)).plugins[name];
     if (lock) {
       for (const [rel, hash] of Object.entries(lock.files)) {
         const target = join(dest, rel);
         try {
-          if (existsSync(target) && sha256File(target) !== hash) modifiedFiles.push(rel);
+          if ((await sha256FileAsync(target)) !== hash) modifiedFiles.push(rel);
         } catch { /* 读失败当没改过，安装时再定 */ }
       }
     }
@@ -2702,13 +2539,12 @@ export async function prepareMarketplaceUpdate(
     if (!oldHash) continue;
     try {
       const target = join(dest, f);
-      if (existsSync(target) && sha256File(target) !== oldHash) manifestModified.push(f);
+      if ((await sha256FileAsync(target)) !== oldHash) manifestModified.push(f);
     } catch { /* ignore */ }
   }
   const planLines: string[] = [];
   planLines.push(`${name}：v${record.version} → v${resolved.entry.version}`);
   if (pinDrift) planLines.push(pinDrift);
-  // 第 72 批：版本升级时 pin 变化也明示（旧 pin → 新 commit）。
   if (!pinDrift && record.source_commit && prepared.sourceCommit && record.source_commit !== prepared.sourceCommit) {
     planLines.push(`来源 commit：${shortPin(record.source_commit)} → ${shortPin(prepared.sourceCommit)}（确认后更新 pin）`);
   }
@@ -2756,10 +2592,7 @@ function noUpdateResult(plan: MarketUpdatePlan): MarketUpdateResult {
   };
 }
 
-/**
- * 市场更新执行（第 74 批 async 版）：确认复核与
- * 插件安装的 rev-parse 走 async，其余合并/账本段共用。
- */
+/** 市场更新执行（第 74 批 async 版）：确认复核与 */
 export async function executeMarketplaceUpdateAsync(
   home: string,
   plan: MarketUpdatePlan,
@@ -2774,7 +2607,7 @@ export async function executeMarketplaceUpdateAsync(
     const prepared = plan.prepared;
     await assertPreparedContentUnchangedAsync(prepared);
     const newManifest = requireBotManifest(prepared, "更新");
-    const staged = stageAndVerifyBotEntry(prepared, newManifest, "更新");
+    const staged = await stageAndVerifyBotEntryAsync(prepared, newManifest, "更新");
     let install: PluginInstallResult;
     try {
       install = await installPluginAsync(home, staged.dir);
@@ -2799,7 +2632,6 @@ function finishExecuteMarketplaceUpdate(
   const warnings: string[] = [];
   const keptModified = install.keptModified;
   const files = [...install.files];
-  // bot.json：新版为准，mode 取已装与新版里更严的那个。
   let mode: BotMode = newManifest.mode ?? "readonly";
   try {
     const installedBot = existsSync(join(dest, "bot.json"))
@@ -2809,7 +2641,6 @@ function finishExecuteMarketplaceUpdate(
   } catch { /* 旧 bot.json 读坏时按新版来 */ }
   const mergedBotJson = { ...JSON.parse(readMarketFileSync(join(prepared.dir, "bot.json"))), mode };
   writeFileSync(join(dest, "bot.json"), JSON.stringify(mergedBotJson, null, 2) + "\n", "utf-8");
-  // routines.json：按名合并（新版定义刷新、你加的保留、新 routine 进来不自动执行）。
   let routinesMerged = 0;
   const newRoutinesPath = join(prepared.dir, "routines.json");
   if (existsSync(newRoutinesPath)) {
@@ -2831,9 +2662,7 @@ function finishExecuteMarketplaceUpdate(
       routinesMerged = 0;
     }
   }
-  // .env.EXAMPLE 按新版重新生成（没声明就删掉旧的）。
   writeEnvExample(dest, newManifest);
-  // 账本原地改版本（不另起一条记录，卸载历史不断）。
   const hashes: Record<string, string> = {};
   for (const rel of files) {
     try { hashes[rel] = sha256File(join(dest, rel)); } catch { /* 缺文件时不记哈希 */ }
@@ -2842,14 +2671,15 @@ function finishExecuteMarketplaceUpdate(
   for (const f of ["bot.json", "routines.json"]) {
     try { if (existsSync(join(dest, f))) manifestHashes[f] = sha256File(join(dest, f)); } catch { /* ignore */ }
   }
-  const ledger = loadInstalledLedger(home);
+  let old!: InstalledEntry;
+  mutateInstalledLedger(home, (ledger) => {
   let idx = -1;
   for (let i = ledger.length - 1; i >= 0; i--) {
     const entry = ledger[i]!;
     if (entry.item_name === plan.name && entry.status === "installed") { idx = i; break; }
   }
   if (idx === -1) throw new MarketplaceError(`更新中途账本变了：找不到 ${plan.name} 的已安装记录（没改任何文件）`);
-  const old = ledger[idx]!;
+  old = ledger[idx]!;
   ledger[idx] = {
     ...old,
     version: plan.newVersion,
@@ -2863,7 +2693,6 @@ function finishExecuteMarketplaceUpdate(
     bot_ready_missing: prepared.botReady.missing,
     updated_at: new Date().toISOString(),
     previous_version: plan.previousVersion,
-    // 第 72 批：pin 随确认更新到新内容（旧 pin 不留）。
     source_commit: prepared.sourceCommit ?? null,
     ...(prepared.entry.commit ? { entry_commit: prepared.entry.commit } : { entry_commit: undefined }),
     ...(prepared.contentHash ? { content_hash: prepared.contentHash } : {}),
@@ -2873,14 +2702,11 @@ function finishExecuteMarketplaceUpdate(
     ...(newManifest.hands_off_to ? { hands_off_to: newManifest.hands_off_to } : { hands_off_to: undefined }),
     ...(Object.keys(manifestHashes).length ? { manifest_hashes: manifestHashes } : {}),
   };
-  // `{ model: undefined }` 这种条件展开会留下 undefined 键：JSON 写盘时
-  // 自动丢掉，但内存里的记录先清干净（旧版钉的模型更新后不留会误导）。
   if (!prepared.entry.commit) delete (ledger[idx] as Partial<InstalledEntry>).entry_commit;
   if (!newManifest.model) delete (ledger[idx] as Partial<InstalledEntry>).model;
   if (!newManifest.env_requires) delete (ledger[idx] as Partial<InstalledEntry>).env_requires;
   if (!newManifest.hands_off_to) delete (ledger[idx] as Partial<InstalledEntry>).hands_off_to;
-  saveInstalledLedger(home, ledger);
-  // 花名册声明重同步：只动市场生成的声明（你改过的声明不动，只警告）。
+  });
   if (old.agent_decl) {
     try {
       const existing = loadStoredAgentDecl(home, plan.name, validateOpts(home));
@@ -2906,7 +2732,6 @@ function finishExecuteMarketplaceUpdate(
       kind: "bot",
       source: `${prepared.source.name}:${prepared.entry.id}`,
       previous_version: plan.previousVersion,
-      // 第 72 批：pin 短显进事件（字段须协调员登记 EVENT_FIELDS）。
       source_commit: shortPin(prepared.sourceCommit),
       content_hash: shortPin(prepared.contentHash),
     });
@@ -2923,9 +2748,67 @@ function finishExecuteMarketplaceUpdate(
   };
 }
 
-// ---- 卸载：只删哈希一致的文件，用户改过的文件留着并报告；账本留 uninstalled 记录 ----
 
-export function uninstallMarketplaceEntry(
+/** 插件类卸载的花名册/常驻会话清理（第 102 批抽出，sync/async 共用）： */
+function finishPluginUninstallExtras(
+  home: string, name: string,
+  record: NonNullable<ReturnType<typeof findInstalled>>,
+  removed: string[], kept: string[], warnings: string[],
+): void {
+  if (record.agent_decl) {
+    try {
+      const existing = loadStoredAgentDecl(home, name, validateOpts(home));
+      if (existing.instructions.startsWith(MARKET_DECL_INSTRUCTIONS_PREFIX)) {
+        removeStoredAgentDecl(home, name);
+        removed.push(`花名册声明 ${name}`);
+      } else {
+        warnings.push(`声明 ${name} 你改过，本次卸载没动它（nyra agent remove ${name} 可手动删）`);
+      }
+    } catch {
+      kept.push(`花名册声明 ${name}（读不到，保留未删）`);
+    }
+  }
+  if (record.agent_session_id) {
+    try {
+      endSession(home, record.agent_session_id);
+      removed.push(`常驻会话 ${record.agent_session_id}`);
+    } catch {
+      kept.push(`常驻会话 ${record.agent_session_id}（结束失败，保留未删）`);
+    }
+  }
+}
+
+/** finishPluginUninstallExtras 的 async 等价（第 103 批）：声明读/删 */
+async function finishPluginUninstallExtrasAsync(
+  home: string, name: string,
+  record: NonNullable<ReturnType<typeof findInstalled>>,
+  removed: string[], kept: string[], warnings: string[],
+): Promise<void> {
+  if (record.agent_decl) {
+    try {
+      const existing = await loadStoredAgentDeclAsync(home, name, await validateOptsAsync(home));
+      if (existing.instructions.startsWith(MARKET_DECL_INSTRUCTIONS_PREFIX)) {
+        await removeStoredAgentDeclAsync(home, name);
+        removed.push(`花名册声明 ${name}`);
+      } else {
+        warnings.push(`声明 ${name} 你改过，本次卸载没动它（nyra agent remove ${name} 可手动删）`);
+      }
+    } catch {
+      kept.push(`花名册声明 ${name}（读不到，保留未删）`);
+    }
+  }
+  if (record.agent_session_id) {
+    try {
+      await endSessionAsync(home, record.agent_session_id);
+      removed.push(`常驻会话 ${record.agent_session_id}`);
+    } catch {
+      kept.push(`常驻会话 ${record.agent_session_id}（结束失败，保留未删）`);
+    }
+  }
+}
+
+/** uninstallMarketplaceEntry 同步核（第 97 批抽出；第 103 批起 async */
+function uninstallMarketplaceEntryCore(
   home: string,
   name: string,
   opts?: { store?: RunStore | undefined; runId?: string | undefined },
@@ -2944,8 +2827,6 @@ export function uninstallMarketplaceEntry(
       kept.push(`templates/${name}（模板已不在）`);
     }
   } else if (record.kind === "skill") {
-    // 第 52 批：新装落 skills-untrusted；第 52 批之前装的在 skills。
-    // 按账本里记的相对路径认落点（账本没记时优先新落点），旧安装
     // 照常能卸载，不因为换目录就删不掉。
     const candidates = [`skills-untrusted/${name}.md`, `skills/${name}.md`];
     const rel = candidates.find((c) => record.files[c] !== undefined) ?? candidates[0]!;
@@ -2971,41 +2852,17 @@ export function uninstallMarketplaceEntry(
         try { rmSync(p, { force: true }); removed.push(extra); } catch { kept.push(extra); }
       }
     }
-    // B6：花名册登记是市场生成的才删（你改过的声明不动，只提醒）。
-    // 常驻会话一起结束；声明/会话清不掉不破坏卸载，只警告。
-    if (record.agent_decl) {
-      try {
-        const existing = loadStoredAgentDecl(home, name, validateOpts(home));
-        if (existing.instructions.startsWith(MARKET_DECL_INSTRUCTIONS_PREFIX)) {
-          removeStoredAgentDecl(home, name);
-          removed.push(`花名册声明 ${name}`);
-        } else {
-          warnings.push(`声明 ${name} 你改过，本次卸载没动它（nyra agent remove ${name} 可手动删）`);
-        }
-      } catch {
-        kept.push(`花名册声明 ${name}（读不到，保留未删）`);
-      }
-    }
-    if (record.agent_session_id) {
-      try {
-        endSession(home, record.agent_session_id);
-        removed.push(`常驻会话 ${record.agent_session_id}`);
-      } catch {
-        kept.push(`常驻会话 ${record.agent_session_id}（结束失败，保留未删）`);
-      }
-    }
+    finishPluginUninstallExtras(home, name, record, removed, kept, warnings);
   }
-  const ledger = loadInstalledLedger(home);
-  // 按名字 + 状态找（record 来自另一次解析，indexOf 比对象恒为 -1）。
-  let idx = -1;
-  for (let i = ledger.length - 1; i >= 0; i--) {
-    const entry = ledger[i]!;
-    if (entry.item_name === name && entry.status === "installed") { idx = i; break; }
-  }
-  if (idx !== -1) {
+  mutateInstalledLedger(home, (ledger) => {
+    let idx = -1;
+    for (let i = ledger.length - 1; i >= 0; i--) {
+      const entry = ledger[i]!;
+      if (entry.item_name === name && entry.status === "installed") { idx = i; break; }
+    }
+    if (idx === -1) return false;
     ledger[idx] = { ...ledger[idx]!, status: "uninstalled", uninstalled_at: new Date().toISOString(), uninstalled_files: removed };
-    saveInstalledLedger(home, ledger);
-  }
+  });
   recordMarketEvent(opts?.store, opts?.runId, "marketplace_uninstalled", {
       item_name: eventItemName(name),
       kind: record.kind,
@@ -3013,7 +2870,82 @@ export function uninstallMarketplaceEntry(
   return { removed, kept, kind: record.kind, ...(warnings.length ? { warnings } : {}) };
 }
 
-// ---- 发布：本地三道门 → 打包脱敏检查 → 生成可提交的条目包 ----
+/** @deprecated 第 97 批登记：async 路径改用 uninstallMarketplaceEntryAsync；同步版保留兼容。 */
+export function uninstallMarketplaceEntry(
+  home: string,
+  name: string,
+  opts?: { store?: RunStore | undefined; runId?: string | undefined },
+): { removed: string[]; kept: string[]; kind: MarketKind; warnings?: string[] } {
+  return uninstallMarketplaceEntryCore(home, name, opts);
+}
+
+/** uninstallMarketplaceEntry 的 async 等价（第 97 批起步、第 102 批 */
+export async function uninstallMarketplaceEntryAsync(
+  home: string,
+  name: string,
+  opts?: { store?: RunStore | undefined; runId?: string | undefined },
+): Promise<{ removed: string[]; kept: string[]; kind: MarketKind; warnings?: string[] }> {
+  const record = await findInstalledAsync(home, name);
+  if (!record) throw new MarketplaceError(`没有已安装的市场条目 ${name}（先 nyra market installed 看看）`);
+  let removed: string[] = [];
+  let kept: string[] = [];
+  const warnings: string[] = [];
+  if (record.kind === "template") {
+    try {
+      const entry = await getTemplateEntryAsync(home, name);
+      await removeTemplateEntryAsync(home, name);
+      if (entry) removed.push(`templates/${entry.file}`);
+    } catch {
+      kept.push(`templates/${name}（模板已不在）`);
+    }
+  } else if (record.kind === "skill") {
+    // 照常能卸载，不因为换目录就删不掉。
+    const candidates = [`skills-untrusted/${name}.md`, `skills/${name}.md`];
+    const rel = candidates.find((c) => record.files[c] !== undefined) ?? candidates[0]!;
+    const path = join(home, rel);
+    const expected = record.files[rel];
+    let exists = true;
+    try { await statAsync(path); } catch { exists = false; }
+    if (!exists) {
+      kept.push(`${rel}（文件已不在）`);
+    } else if (!expected) {
+      kept.push(`${rel}（账本无哈希，保留未删）`); // 第 48 批：无哈希不删
+    } else if ((await sha256FileAsync(path)) !== expected) {
+      kept.push(`${rel}（你改过，保留未删）`);
+    } else {
+      await rmAsync(path, { force: true });
+      removed.push(rel);
+    }
+  } else {
+    const result = await uninstallPluginAsync(home, name);
+    removed = result.removed;
+    kept = [...result.keptModified, ...result.missing.map((m) => `${m}（文件已不在）`)];
+    for (const extra of ["bot.json", "routines.json", ".env.EXAMPLE"]) {
+      const p = join(pluginDir(home, name), extra);
+      let exists = true;
+      try { await statAsync(p); } catch { exists = false; }
+      if (exists) {
+        try { await rmAsync(p, { force: true }); removed.push(extra); } catch { kept.push(extra); }
+      }
+    }
+    await finishPluginUninstallExtrasAsync(home, name, record, removed, kept, warnings);
+  }
+  await mutateInstalledLedgerAsync(home, (ledger) => {
+    let idx = -1;
+    for (let i = ledger.length - 1; i >= 0; i--) {
+      const entry = ledger[i]!;
+      if (entry.item_name === name && entry.status === "installed") { idx = i; break; }
+    }
+    if (idx === -1) return false;
+    ledger[idx] = { ...ledger[idx]!, status: "uninstalled", uninstalled_at: new Date().toISOString(), uninstalled_files: removed };
+  });
+  await recordMarketEventAsync(opts?.store, opts?.runId, "marketplace_uninstalled", {
+      item_name: eventItemName(name),
+      kind: record.kind,
+    });
+  return { removed, kept, kind: record.kind, ...(warnings.length ? { warnings } : {}) };
+}
+
 
 const PUBLISH_SECRET_PATTERNS: { id: string; label: string }[] = [
   { id: "password-assign", label: "明文密码赋值" },
@@ -3024,17 +2956,11 @@ const PUBLISH_SECRET_PATTERNS: { id: string; label: string }[] = [
   { id: "session-cookie", label: "会话 Cookie" },
 ];
 
-/** 绝对路径另查：字符类里不放引号（正则字面量里的引号会干扰缩进脚本，见 AGENTS.md）。 */
+/**  */
 const ABSOLUTE_PATH_RE = /(?:\/home\/|\/Users\/|[A-Za-z]:\\)[^\s]+/;
 
-/**
-* 发布脱敏检查：密钥类命中直接拒绝发布；邮箱/电话/身份证是 PII 警告
-* （作者联系方式由作者自己决定，不拦，但写进输出提醒）。
-* 只报模式与行号，绝不返回匹配原文。
-*/
+/** 发布脱敏检查：密钥类命中直接拒绝发布；邮箱/电话/身份证是 PII 警告 */
 export function checkPublishHygiene(text: string): { blockers: { pattern: string; label: string; lines: number[] }[]; warnings: { pattern: string; label: string; lines: number[] }[] } {
-  // JSON 文件里的值是转义过的（\"sk-...\"）：转义会挡住密钥正则，先把
-  // \" 与 \\ 还原再扫一份（行数不变，行号仍准），两份命中按模式去重。
   const variants = [text, text.replace(/\\"/g, "\"").replace(/\\\\/g, "\\")];
   const seen = new Set<string>();
   const blockers: { pattern: string; label: string; lines: number[] }[] = [];
@@ -3075,10 +3001,8 @@ export interface PublishResult {
 function collectPublishFiles(dir: string, kind: MarketKind): { rel: string; abs: string }[] {
   const out: { rel: string; abs: string }[] = [];
   if (kind === "bot") {
-    // 只打包条目文件（bot.json、skills、routines.json、panel），不带杂文件。
     const push = (rel: string) => {
       const abs = join(dir, rel);
-      // 第 48 批：发布收集跟随软链会把源外文件内容打进包里分享。
       try {
         if (existsSync(abs) && !lstatSync(abs).isSymbolicLink()) out.push({ rel, abs });
       } catch { /* 跳过 */ }
@@ -3104,10 +3028,8 @@ function collectPublishFiles(dir: string, kind: MarketKind): { rel: string; abs:
   return out;
 }
 
-/** 把一个已装技能打包成市场条目用的临时目录（技能文件 + 生成的 bot.json 外壳不适用，技能条目只要 .md）。 */
+/**  */
 export function packSkillAsEntry(home: string, skillName: string): string {
-  // 第 52 批：市场技能在 skills-untrusted，自己写的在 skills；发布时
-  // 两处都找（受信任区优先，同名时以机主自己的版本为准）。
   const trusted = join(home, "skills", `${skillName}.md`);
   const untrusted = join(home, "skills-untrusted", `${skillName}.md`);
   const path = existsSync(trusted) ? trusted : untrusted;
@@ -3172,10 +3094,8 @@ export async function publishMarketplaceEntry(
     }
     for (const x of w) warnings.push(`${f.rel}：${x.label}（第 ${x.lines.join("、")} 行，仅提醒，不拦发布）`);
   }
-  // 许可证必填（机器人看 bot.json，技能看 --license，模板看模板文件里的 license）。
   const license = manifest?.license ?? templateDef?.license ?? opts.license;
   if (!license) throw new MarketplaceError("许可证必填（bot.json 写 license，或发布时加 --license <许可证>），无许可证不让发", "license");
-  // 本地三道门（与安装同一套门，工具名换成 marketplace_publish）。
   let verification: EntryVerification;
   let scanHits: ScanHit[];
   let botReady: BotReady;
@@ -3261,8 +3181,7 @@ export async function publishMarketplaceEntry(
     };
     writeFileSync(join(outDir, "market-entry.json"), JSON.stringify(fragment, null, 2) + "\n", "utf-8");
     outFiles.push("market-entry.json");
-    const ledger = loadInstalledLedger(home);
-    ledger.push({
+    mutateInstalledLedger(home, (ledger) => { ledger.push({
         item_id: itemName,
         item_name: itemName,
         kind,
@@ -3281,8 +3200,7 @@ export async function publishMarketplaceEntry(
         status: "published",
         published_at: new Date().toISOString(),
         published_out_dir: outDir,
-      });
-    saveInstalledLedger(home, ledger);
+      }); });
     recordMarketEvent(opts.store, opts.runId, "marketplace_published", {
         item_name: eventItemName(itemName),
         item_version: version,
@@ -3308,16 +3226,10 @@ export function marketBotTemplate(): string {
       tools: ["read_file"],
       permissions: ["fs:read-workspace"],
       mode: "readonly",
-      // B2：模型钉选（可选）：机器人永远用这个模型跑，key 仍在密码箱，
-      // Bot 只拿模型名；写错名字安装时直接拒绝，不静默回落默认模型。
       model: "deepseek-flash",
-      // B3：需要的环境变量（可选）：只声明名字与说明、不带值；安装时
-      // 逐项核对（只报已设置/未设置，不打印值），并生成 .env.EXAMPLE。
       env_requires: [
         { name: "MY_API_KEY", description: "这个机器人要调的第三方服务密钥", required: true },
       ],
-      // B7：交接目标（可选）：这个机器人能把活交给哪些已装的机器人；
-      // 目标未装时只警告不拦安装，装完目标再更新本机器人即可接线。
       hands_off_to: [
         { target: "other-bot", when: "需要写文件时交给它" },
       ],

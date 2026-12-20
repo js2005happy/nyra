@@ -27,16 +27,19 @@
 // review；它调 memoryGate 写库）。
 
 import { readFileSync, writeFileSync } from "node:fs";
+import { readFile as readFileAsync, writeFile as writeFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
-import { loadSession } from "./memory.ts";
+import { loadSession, loadSessionAsync } from "./memory.ts";
 import {
-  listMemoryGateEntries, MemoryGateError, recordGateRejection, rememberMemoryEntry,
+  listMemoryGateEntries, listMemoryGateEntriesAsync, MemoryGateError,
+  recordGateRejection, recordGateRejectionAsync, rememberMemoryEntry,
+  rememberMemoryEntryAsync,
 } from "./memoryGate.ts";
-import { createSemanticFact } from "./semanticFacts.ts";
-import { withFileLock } from "./fileLock.ts";
-import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { createSemanticFact, createSemanticFactAsync } from "./semanticFacts.ts";
+import { withFileLock, withFileLockAsync } from "./fileLock.ts";
+import { atomicWriteFileAsync, atomicWriteFileSync } from "./fsyncCoalesce.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
 
 /** 待确认候选记忆账本文件名（~/.nyra 下）。 */
@@ -98,6 +101,11 @@ function atomicWriteJson(path: string, data: unknown): void {
   atomicWriteFileSync(path, JSON.stringify(data, null, 2) + "\n", { durability: "sync", mode: 0o600 });
 }
 
+/** atomicWriteJson 的 async 等价（第 95 批）：0600 原子写 sync 档口径一致。 */
+async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> {
+  await atomicWriteFileAsync(path, JSON.stringify(data, null, 2) + "\n", { durability: "sync", mode: 0o600 });
+}
+
 function isValidProposal(raw: unknown): raw is MemoryProposal {
   if (!raw || typeof raw !== "object") return false;
   const p = raw as Record<string, unknown>;
@@ -119,6 +127,7 @@ function isValidProposal(raw: unknown): raw is MemoryProposal {
  * 的整表写会覆盖原队列。备份用固定名 .corrupt 覆盖复制（提炼在每轮
  * 对话结束与做梦扫描时都读，带时间戳会刷出一堆备份）；原文件不动。
  * 提炼入口 addProposalDrafts 捕获后跳过不回写，不拦对话本身。
+ * @deprecated 第 95 批登记：async 路径改用 readMemoryProposalsAsync；同步版保留兼容。
  */
 export function readMemoryProposals(home?: string): MemoryProposal[] {
   const path = proposalsPath(home ?? "");
@@ -130,13 +139,42 @@ export function readMemoryProposals(home?: string): MemoryProposal[] {
     throw err;
   }
   try {
-    const data = JSON.parse(raw) as unknown;
-    if (!Array.isArray(data)) throw new Error("not an array");
-    return data.filter(isValidProposal);
+    return decodeProposals(raw);
   } catch {
     const backup = `${path}.corrupt`;
     try {
       writeFileSync(backup, raw, { encoding: "utf-8", mode: 0o600 });
+    } catch { /* 备份写不进去也不拦抛错本身 */ }
+    throw new Error(`候选记忆账本 ${MEMORY_PROPOSALS_FILE} 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
+  }
+}
+
+/** 候选账本解码核（第 95 批抽出，sync/async 共用）：形状不对抛错。 */
+function decodeProposals(raw: string): MemoryProposal[] {
+  const data = JSON.parse(raw) as unknown;
+  if (!Array.isArray(data)) throw new Error("not an array");
+  return data.filter(isValidProposal);
+}
+
+/**
+ * readMemoryProposals 的 async 等价（第 95 批）：不存在回空、损坏先
+ * 备份 .corrupt 再抛同文案错误、原文件保留，口径逐字一致。
+ */
+export async function readMemoryProposalsAsync(home?: string): Promise<MemoryProposal[]> {
+  const path = proposalsPath(home ?? "");
+  let raw: string;
+  try {
+    raw = await readFileAsync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  try {
+    return decodeProposals(raw);
+  } catch {
+    const backup = `${path}.corrupt`;
+    try {
+      await writeFileAsync(backup, raw, { encoding: "utf-8", mode: 0o600 });
     } catch { /* 备份写不进去也不拦抛错本身 */ }
     throw new Error(`候选记忆账本 ${MEMORY_PROPOSALS_FILE} 已损坏（已备份到 ${backup}，原文件保留），请检查后恢复或删除重建`);
   }
@@ -171,6 +209,18 @@ function writeMemoryProposals(home: string | undefined, list: MemoryProposal[]):
   const trimmed = trimMemoryProposals(list);
   atomicWriteJson(proposalsPath(home ?? ""), trimmed);
   return trimmed;
+}
+
+/** writeMemoryProposals 的 async 等价（第 95 批）：写时裁剪口径一致。 */
+async function writeMemoryProposalsAsync(home: string | undefined, list: MemoryProposal[]): Promise<MemoryProposal[]> {
+  const trimmed = trimMemoryProposals(list);
+  await atomicWriteJsonAsync(proposalsPath(home ?? ""), trimmed);
+  return trimmed;
+}
+
+/** withProposalsLock 的 async 等价（第 95 批）：同一把锁、同 label。 */
+function withProposalsLockAsync<T>(home: string | undefined, fn: () => Promise<T>): Promise<T> {
+  return withFileLockAsync(resolveHome(home ?? ""), "memory-proposals", fn, { label: "候选记忆账本" });
 }
 
 /** 候选账本锁（第 58 批）：add/approve/reject 的读-改-写整段同锁。 */
@@ -274,6 +324,7 @@ export interface ExtractResult {
  * 去重：同一规范化正文在队列里已有、已进结构化记忆库、或 isKnown
  * 判定已知（调用方用它挡已成事实的正文）时跳过；一次最多新增 5 条。
  * 写账本失败返回 added 0（调用方自理，提炼失败绝不能破坏对话本身）。
+ * @deprecated 第 95 批登记：async 路径改用 addProposalDraftsAsync；同步版保留兼容。
  */
 export function addProposalDrafts(
   home: string | undefined,
@@ -293,28 +344,64 @@ export function addProposalDrafts(
   }
 }
 
-function addProposalDraftsLocked(
+/**
+ * addProposalDrafts 的 async 等价（第 95 批）：origin 围栏/去重/上限/
+ * 损坏跳过不回写/拿不到锁跳过口径与同步版逐字一致，锁与 IO 走
+ * async 面，入队拼装核共用。
+ */
+export async function addProposalDraftsAsync(
+  home: string | undefined,
+  sessionId: string,
+  drafts: readonly MemoryProposalDraft[],
+  opts: { now?: Date; isKnown?: (normalizedContent: string) => boolean; origin?: string | undefined } = {},
+): Promise<ExtractResult> {
+  if (opts.origin === "peer") return { added: 0, skipped: drafts.length, total: 0 };
+  try {
+    return await withProposalsLockAsync(home, () => addProposalDraftsLockedAsync(home, sessionId, drafts, opts));
+  } catch {
+    return { added: 0, skipped: drafts.length, total: 0 };
+  }
+}
+
+async function addProposalDraftsLockedAsync(
   home: string | undefined,
   sessionId: string,
   drafts: readonly MemoryProposalDraft[],
   opts: { now?: Date; isKnown?: (normalizedContent: string) => boolean } = {},
-): ExtractResult {
+): Promise<ExtractResult> {
   let existing: MemoryProposal[];
   try {
-    existing = readMemoryProposals(home);
+    existing = await readMemoryProposalsAsync(home);
   } catch {
-    // 第 43 批：账本损坏本轮跳过且不回写（与写失败同口径：added 0、
-    // 提炼失败绝不能破坏对话本身，也不能拿空账整表覆盖原队列）。
     return { added: 0, skipped: drafts.length, total: 0 };
   }
   if (!drafts.length) return { added: 0, skipped: 0, total: existing.length };
   const known = new Set(existing.map((p) => normalizeProposalContent(p.content)));
-  // 已进结构化记忆库的同样不再重复提。
   try {
-    for (const e of listMemoryGateEntries(home, { status: "confirmed" })) {
+    for (const e of await listMemoryGateEntriesAsync(home, { status: "confirmed" })) {
       known.add(normalizeProposalContent(e.content));
     }
   } catch { /* 读库失败只影响去重，不拦提炼 */ }
+  const { next, added, skipped } = planProposalAdd(existing, known, sessionId, drafts, opts);
+  let total = next.length;
+  if (added > 0) {
+    try {
+      total = (await writeMemoryProposalsAsync(home, next)).length;
+    } catch {
+      return { added: 0, skipped: drafts.length, total: existing.length };
+    }
+  }
+  return { added, skipped, total };
+}
+
+/** 入队拼装核（第 95 批抽出，sync/async 共用）：去重/上限/字段口径一致。 */
+function planProposalAdd(
+  existing: MemoryProposal[],
+  known: Set<string>,
+  sessionId: string,
+  drafts: readonly MemoryProposalDraft[],
+  opts: { now?: Date; isKnown?: (normalizedContent: string) => boolean },
+): { next: MemoryProposal[]; added: number; skipped: number } {
   const now = (opts.now ?? new Date()).toISOString();
   let added = 0;
   let skipped = 0;
@@ -342,6 +429,32 @@ function addProposalDraftsLocked(
     });
     added++;
   }
+  return { next, added, skipped };
+}
+
+function addProposalDraftsLocked(
+  home: string | undefined,
+  sessionId: string,
+  drafts: readonly MemoryProposalDraft[],
+  opts: { now?: Date; isKnown?: (normalizedContent: string) => boolean } = {},
+): ExtractResult {
+  let existing: MemoryProposal[];
+  try {
+    existing = readMemoryProposals(home);
+  } catch {
+    // 第 43 批：账本损坏本轮跳过且不回写（与写失败同口径：added 0、
+    // 提炼失败绝不能破坏对话本身，也不能拿空账整表覆盖原队列）。
+    return { added: 0, skipped: drafts.length, total: 0 };
+  }
+  if (!drafts.length) return { added: 0, skipped: 0, total: existing.length };
+  const known = new Set(existing.map((p) => normalizeProposalContent(p.content)));
+  // 已进结构化记忆库的同样不再重复提。
+  try {
+    for (const e of listMemoryGateEntries(home, { status: "confirmed" })) {
+      known.add(normalizeProposalContent(e.content));
+    }
+  } catch { /* 读库失败只影响去重，不拦提炼 */ }
+  const { next, added, skipped } = planProposalAdd(existing, known, sessionId, drafts, opts);
   let total = next.length;
   if (added > 0) {
     try {
@@ -357,6 +470,7 @@ function addProposalDraftsLocked(
  * 从一个会话的对话记录里提炼候选记忆进待确认队列。messages 不给时读
  * 会话文件；会话不存在返回 0 条。写账本失败不抛错（返回 added 0，
  * 调用方照常跑——提炼失败绝不能破坏对话本身）。
+ * @deprecated 第 95 批登记：async 路径改用 extractMemoryProposalsAsync；同步版保留兼容。
  */
 export function extractMemoryProposals(
   home: string | undefined,
@@ -381,7 +495,31 @@ export function extractMemoryProposals(
   return addProposalDrafts(home, sessionId, drafts, opts);
 }
 
-/** 列出候选（默认只看待确认的；新的在前）。 */
+/**
+ * extractMemoryProposals 的 async 等价（第 95 批）：origin 围栏/规则
+ * 抽取/入队口径一致，会话读与入队走 async 面。
+ */
+export async function extractMemoryProposalsAsync(
+  home: string | undefined,
+  sessionId: string,
+  messages?: readonly Record<string, unknown>[],
+  opts: { now?: Date; origin?: string | undefined } = {},
+): Promise<ExtractResult> {
+  if (opts.origin === "peer") return { added: 0, skipped: 0, total: 0 };
+  let turns = messages;
+  if (!turns) {
+    try {
+      turns = (await loadSessionAsync(sessionId, home)) ?? [];
+    } catch {
+      turns = [];
+    }
+  }
+  const drafts = extractCandidates(turns, { origin: opts.origin });
+  return addProposalDraftsAsync(home, sessionId, drafts, opts);
+}
+
+/** 列出候选（默认只看待确认的；新的在前）。
+ * @deprecated 第 95 批登记：async 路径改用 listMemoryProposalsAsync；同步版保留兼容。 */
 export function listMemoryProposals(
   home?: string,
   opts: { status?: MemoryProposalStatus; limit?: number } = {},
@@ -393,9 +531,27 @@ export function listMemoryProposals(
   return out;
 }
 
-/** 查一条候选（找不到返回 null）。 */
+/** listMemoryProposals 的 async 等价（第 95 批）：过滤/排序/上限口径一致。 */
+export async function listMemoryProposalsAsync(
+  home?: string,
+  opts: { status?: MemoryProposalStatus; limit?: number } = {},
+): Promise<MemoryProposal[]> {
+  let out = await readMemoryProposalsAsync(home);
+  if (opts.status) out = out.filter((p) => p.status === opts.status);
+  out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  if (opts.limit !== undefined) out = out.slice(0, Math.max(0, Math.floor(opts.limit)));
+  return out;
+}
+
+/** 查一条候选（找不到返回 null）。
+ * @deprecated 第 96 批登记：async 路径改用 getMemoryProposalAsync；同步版保留兼容。 */
 export function getMemoryProposal(home: string | undefined, id: string): MemoryProposal | null {
   return readMemoryProposals(home).find((p) => p.id === id) ?? null;
+}
+
+/** getMemoryProposal 的 async 等价（第 95 批）。 */
+export async function getMemoryProposalAsync(home: string | undefined, id: string): Promise<MemoryProposal | null> {
+  return (await readMemoryProposalsAsync(home)).find((p) => p.id === id) ?? null;
 }
 
 export interface ApproveResult {
@@ -414,6 +570,7 @@ export interface ApproveResult {
  * （status 仍是 pending，decisionReason 记原因码），拒绝记进拒绝账本。
  * content 可改——改后的正文同样过门（依据仍是原用户原话，改得离谱、
  * 对不上依据的会被逐字校验拦下）。
+ * @deprecated 第 96 批登记：async 路径改用 approveMemoryProposalAsync；同步版保留兼容。
  */
 export function approveMemoryProposal(
   home: string | undefined,
@@ -430,60 +587,27 @@ function approveMemoryProposalLocked(
   opts: { content?: string | undefined; actor?: string; now?: Date | undefined } = {},
 ): ApproveResult {
   const list = readMemoryProposals(home);
-  const idx = list.findIndex((p) => p.id === id);
-  if (idx < 0) return { ok: false, proposal: null, entryId: null, reason: "not-found", message: `找不到候选记忆 ${id}` };
-  const proposal = list[idx]!;
-  if (proposal.status !== "pending") {
-    return { ok: false, proposal, entryId: proposal.entryId, reason: "already-decided", message: `候选记忆 ${id} 已决定过（${proposal.status}），不能再确认` };
-  }
-  const content = (opts.content ?? proposal.content).trim();
-  if (!content) {
-    return { ok: false, proposal, entryId: null, reason: "empty-content", message: "确认进库的正文不能为空" };
-  }
-  const now = (opts.now ?? new Date()).toISOString();
+  const pre = planApproveProposal(list, id, opts);
+  if (pre.kind === "done") return pre.result;
+  const { proposal, content, now } = pre;
   try {
-    const entry = rememberMemoryEntry(home, {
-      scope: "user",
-      subject: proposal.subject,
-      content,
-      sourceRefs: [`会话 ${proposal.sourceSession}`],
-      status: "confirmed",
-      evidenceQuotes: proposal.evidenceQuotes,
-    }, proposal.evidenceSource, { actor: opts.actor ?? "cli", checkVerbatim: true });
+    const entry = rememberMemoryEntry(home, approveEntryInput(proposal, content),
+      proposal.evidenceSource, { actor: opts.actor ?? "cli", checkVerbatim: true });
     // 确认进库的记忆同时记一条语义事实（带时间戳与有效期；同一主题不同
     // 正文的旧事实自动标被取代，新旧并存）。事实是记忆库的派生视图，
     // 建不进去不破坏确认进库本身。
     try {
-      createSemanticFact(home, {
-        subject: proposal.subject,
-        content,
-        category: proposal.category,
-        sourceSession: proposal.sourceSession,
-        entryId: entry.id,
-        evidenceQuotes: proposal.evidenceQuotes,
-        validUntil: proposal.validUntil ?? null,
-      }, { actor: opts.actor ?? "cli", now: opts.now });
+      createSemanticFact(home, approveFactInput(proposal, content, entry.id),
+        { actor: opts.actor ?? "cli", now: opts.now });
     } catch { /* 事实建失败不破坏确认 */ }
-    proposal.status = "confirmed";
-    proposal.content = content;
-    proposal.entryId = entry.id;
-    proposal.decidedAt = now;
-    proposal.decisionReason = null;
-    list[idx] = proposal;
+    applyApproveConfirmed(list, pre.idx, content, entry.id, now);
     writeMemoryProposals(home, list);
     return { ok: true, proposal, entryId: entry.id };
   } catch (err) {
     if (err instanceof MemoryGateError) {
-      proposal.decisionReason = err.reason;
-      list[idx] = proposal;
+      const rejection = applyApproveGateRejection(list, pre.idx, err);
       try { writeMemoryProposals(home, list); } catch { /* ignore */ }
-      recordGateRejection(home, {
-        action: "proposal_approve",
-        reason: err.reason,
-        detail: err.message,
-        subject: proposal.subject,
-        scope: "user",
-      });
+      recordGateRejection(home, rejection);
       return { ok: false, proposal, entryId: null, reason: err.reason, message: err.message };
     }
     throw err;
@@ -491,8 +615,128 @@ function approveMemoryProposalLocked(
 }
 
 /**
+ * approveMemoryProposal 的 async 等价（第 96 批）：同一把候选锁
+ * （整段同锁、并发双确认口径不变），队列读写/证据门进库/派生事实/
+ * 拒绝账本全走 async 面（rememberMemoryEntryAsync /
+ * createSemanticFactAsync 同批补齐），预检与落账核共用，文案与
+ * 原因码与同步版逐字一致。锁序与同步版相同：候选锁 → 条目锁 →
+ * 事实锁，不新增环。
+ */
+export async function approveMemoryProposalAsync(
+  home: string | undefined,
+  id: string,
+  opts: { content?: string | undefined; actor?: string; now?: Date | undefined } = {},
+): Promise<ApproveResult> {
+  return withProposalsLockAsync(home, async () => {
+    const list = await readMemoryProposalsAsync(home);
+    const pre = planApproveProposal(list, id, opts);
+    if (pre.kind === "done") return pre.result;
+    const { proposal, content, now } = pre;
+    try {
+      const entry = await rememberMemoryEntryAsync(home, approveEntryInput(proposal, content),
+        proposal.evidenceSource, { actor: opts.actor ?? "cli", checkVerbatim: true });
+      try {
+        await createSemanticFactAsync(home, approveFactInput(proposal, content, entry.id),
+          { actor: opts.actor ?? "cli", now: opts.now });
+      } catch { /* 事实建失败不破坏确认 */ }
+      applyApproveConfirmed(list, pre.idx, content, entry.id, now);
+      await writeMemoryProposalsAsync(home, list);
+      return { ok: true, proposal, entryId: entry.id };
+    } catch (err) {
+      if (err instanceof MemoryGateError) {
+        const rejection = applyApproveGateRejection(list, pre.idx, err);
+        try { await writeMemoryProposalsAsync(home, list); } catch { /* ignore */ }
+        await recordGateRejectionAsync(home, rejection);
+        return { ok: false, proposal, entryId: null, reason: err.reason, message: err.message };
+      }
+      throw err;
+    }
+  });
+}
+
+type ApprovePlan =
+  | { kind: "done"; result: ApproveResult }
+  | { kind: "go"; idx: number; proposal: MemoryProposal; content: string; now: string };
+
+/** 确认预检核（第 96 批抽出，sync/async 共用）：找不到/已决定/空正文文案一致。 */
+function planApproveProposal(
+  list: MemoryProposal[],
+  id: string,
+  opts: { content?: string | undefined; now?: Date | undefined },
+): ApprovePlan {
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx < 0) {
+    return { kind: "done", result: { ok: false, proposal: null, entryId: null, reason: "not-found", message: `找不到候选记忆 ${id}` } };
+  }
+  const proposal = list[idx]!;
+  if (proposal.status !== "pending") {
+    return { kind: "done", result: { ok: false, proposal, entryId: proposal.entryId, reason: "already-decided", message: `候选记忆 ${id} 已决定过（${proposal.status}），不能再确认` } };
+  }
+  const content = (opts.content ?? proposal.content).trim();
+  if (!content) {
+    return { kind: "done", result: { ok: false, proposal, entryId: null, reason: "empty-content", message: "确认进库的正文不能为空" } };
+  }
+  return { kind: "go", idx, proposal, content, now: (opts.now ?? new Date()).toISOString() };
+}
+
+/** 确认进库的证据门入参核（第 96 批抽出，sync/async 共用）。 */
+function approveEntryInput(proposal: MemoryProposal, content: string) {
+  return {
+    scope: "user" as const,
+    subject: proposal.subject,
+    content,
+    sourceRefs: [`会话 ${proposal.sourceSession}`],
+    status: "confirmed" as const,
+    evidenceQuotes: proposal.evidenceQuotes,
+  };
+}
+
+/** 确认进库的派生事实入参核（第 96 批抽出，sync/async 共用）。 */
+function approveFactInput(proposal: MemoryProposal, content: string, entryId: string) {
+  return {
+    subject: proposal.subject,
+    content,
+    category: proposal.category,
+    sourceSession: proposal.sourceSession,
+    entryId,
+    evidenceQuotes: proposal.evidenceQuotes,
+    validUntil: proposal.validUntil ?? null,
+  };
+}
+
+/** 确认成功落账核（第 96 批抽出，sync/async 共用）。 */
+function applyApproveConfirmed(
+  list: MemoryProposal[], idx: number, content: string, entryId: string, now: string,
+): void {
+  const proposal = list[idx]!;
+  proposal.status = "confirmed";
+  proposal.content = content;
+  proposal.entryId = entryId;
+  proposal.decidedAt = now;
+  proposal.decisionReason = null;
+  list[idx] = proposal;
+}
+
+/** 证据门拦下落账核（第 96 批抽出，sync/async 共用）：留 pending + 原因码 + 拒绝账本入参。 */
+function applyApproveGateRejection(
+  list: MemoryProposal[], idx: number, err: MemoryGateError,
+): { action: string; reason: string; detail: string; subject: string; scope: string } {
+  const proposal = list[idx]!;
+  proposal.decisionReason = err.reason;
+  list[idx] = proposal;
+  return {
+    action: "proposal_approve",
+    reason: err.reason,
+    detail: err.message,
+    subject: proposal.subject,
+    scope: "user",
+  };
+}
+
+/**
  * 拒绝一条候选：不进库，状态标 rejected + 理由，拒绝记进拒绝账本留痕
  * （用户亲手拒绝的决定也要留痕，不是只记门拦下的）。
+ * @deprecated 第 95 批登记：async 路径改用 rejectMemoryProposalAsync；同步版保留兼容。
  */
 export function rejectMemoryProposal(
   home: string | undefined,
@@ -516,23 +760,60 @@ function rejectMemoryProposalLocked(
   if (proposal.status !== "pending") {
     return { ok: false, proposal, message: `候选记忆 ${id} 已决定过（${proposal.status}），不能再拒绝` };
   }
+  const rejection = applyRejectProposal(list, idx, reason, opts);
+  writeMemoryProposals(home, list);
+  recordGateRejection(home, rejection);
+  return { ok: true, proposal: list[idx]! };
+}
+
+/**
+ * rejectMemoryProposal 的 async 等价（第 95 批）：锁/读写/拒绝账本走
+ * async 面，文案与 ledgerReason 口径与同步版逐字一致。
+ */
+export async function rejectMemoryProposalAsync(
+  home: string | undefined,
+  id: string,
+  reason?: string,
+  opts: { now?: Date; ledgerReason?: string } = {},
+): Promise<{ ok: boolean; proposal: MemoryProposal | null; message?: string }> {
+  return withProposalsLockAsync(home, async () => {
+    const list = await readMemoryProposalsAsync(home);
+    const idx = list.findIndex((p) => p.id === id);
+    if (idx < 0) return { ok: false, proposal: null, message: `找不到候选记忆 ${id}` };
+    const proposal = list[idx]!;
+    if (proposal.status !== "pending") {
+      return { ok: false, proposal, message: `候选记忆 ${id} 已决定过（${proposal.status}），不能再拒绝` };
+    }
+    const rejection = applyRejectProposal(list, idx, reason, opts);
+    await writeMemoryProposalsAsync(home, list);
+    await recordGateRejectionAsync(home, rejection);
+    return { ok: true, proposal: list[idx]! };
+  });
+}
+
+/** 拒绝落账核（第 95 批抽出，sync/async 共用）：状态/理由/账本文案一致。 */
+function applyRejectProposal(
+  list: MemoryProposal[],
+  idx: number,
+  reason: string | undefined,
+  opts: { now?: Date; ledgerReason?: string },
+): { action: string; reason: string; detail: string; subject: string; scope: string } {
+  const proposal = list[idx]!;
   proposal.status = "rejected";
   proposal.decidedAt = (opts.now ?? new Date()).toISOString();
   proposal.decisionReason = (reason ?? "").trim() || "user-rejected";
   list[idx] = proposal;
-  writeMemoryProposals(home, list);
   // 拒绝账本的 reason 须说清是谁拒绝的：默认是用户亲手拒绝；做梦代谢
   // 清过期候选时传 ledgerReason "dream-pruned-stale"，不冒充用户。
   const ledgerReason = (opts.ledgerReason ?? "user-rejected").trim() || "user-rejected";
   const detail = ledgerReason === "dream-pruned-stale"
     ? `夜间做梦代谢清掉了过期候选记忆“${proposal.subject}”${reason ? `（${reason}）` : ""}`
     : `用户拒绝了候选记忆“${proposal.subject}”${reason ? `（${reason}）` : "（未说明原因）"}`;
-  recordGateRejection(home, {
+  return {
     action: "proposal_reject",
     reason: ledgerReason,
     detail,
     subject: proposal.subject,
     scope: "user",
-  });
-  return { ok: true, proposal };
+  };
 }

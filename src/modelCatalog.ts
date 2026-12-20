@@ -13,7 +13,10 @@
 //      前缀）> 未知（给原因与下一步，不只写“未知”）。
 //   4. 价格是附带的参考值（美元 / 百万 token，缓存未命中价）；计费仍以
 //      config.pricing 为准，内置表价格不进成本计算。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import {
+  mkdir as mkdirAsync, readFile as readFileAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { contextLimit } from "./usage.ts";
 
@@ -153,12 +156,24 @@ export function parseModelCache(raw: unknown): ModelCache | null {
   return { version: MODEL_CACHE_VERSION, fetchedAt: c["fetchedAt"] as string, source: c["source"] as string, models };
 }
 
-/** 读缓存：文件不存在或损坏返回 null（不抛错，日常运行不因缓存坏掉而失败）。 */
+/**
+ * 读缓存：文件不存在或损坏返回 null（不抛错，日常运行不因缓存坏掉而失败）。
+ * @deprecated 第 97 批登记：async 路径改用 loadModelCacheAsync；同步版保留兼容。
+ */
 export function loadModelCache(home: string): ModelCache | null {
   const path = modelCachePath(home);
   if (!existsSync(path)) return null;
   try {
     return parseModelCache(JSON.parse(readFileSync(path, "utf-8")));
+  } catch {
+    return null;
+  }
+}
+
+/** loadModelCache 的 async 等价（第 97 批）：不存在/损坏回 null 口径一致。 */
+export async function loadModelCacheAsync(home: string): Promise<ModelCache | null> {
+  try {
+    return parseModelCache(JSON.parse(await readFileAsync(modelCachePath(home), "utf-8")));
   } catch {
     return null;
   }
@@ -341,14 +356,15 @@ export async function refreshModelCache(opts: {
   }
   if (Object.keys(fresh).length === 0) throw new Error("OpenRouter 模型列表里没有带 context_length 的模型，缓存未更新");
   const fetchedAt = (opts.now ?? new Date()).toISOString();
-  const old = loadModelCache(opts.home);
+  // 第 98 批：旧缓存读与落盘全走 async IO（合并口径不变）。
+  const old = await loadModelCacheAsync(opts.home);
   const merged: ModelCache = {
     version: MODEL_CACHE_VERSION,
     fetchedAt,
     source: OPENROUTER_MODELS_URL,
     models: { ...(old?.models ?? {}), ...fresh },
   };
-  mkdirSync(opts.home, { recursive: true, mode: 0o700 });
-  writeFileSync(modelCachePath(opts.home), JSON.stringify(merged, null, 2) + "\n", "utf-8");
+  await mkdirAsync(opts.home, { recursive: true, mode: 0o700 });
+  await writeFileAsync(modelCachePath(opts.home), JSON.stringify(merged, null, 2) + "\n", "utf-8");
   return { fetched: Object.keys(fresh).length, kept: Object.keys(merged.models).length, path: modelCachePath(opts.home), fetchedAt };
 }

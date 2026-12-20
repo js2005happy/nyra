@@ -401,13 +401,13 @@ export async function recordKbVectorEvent(
       if (!existsSync(join(baseDir, runId))) continue;
       try {
         const { RunStore } = await import("./runs.ts");
-        new RunStore(baseDir).appendEvent(runId, type, fields);
+        await new RunStore(baseDir).appendEventAsync(runId, type, fields);
         return { channel: "events" };
       } catch { /* 该 store 写失败就试下一个；都失败再走证据文件 */ }
     }
   }
   try {
-    const path = new EvidenceStore(join(h, "evidence"), "knowledge-vectors").save(
+    const path = await (await EvidenceStore.createAsync(join(h, "evidence"), "knowledge-vectors")).saveAsync(
       type, `knowledge://${String(fields["base"] ?? "")}`, text, null,
     );
     return { channel: "evidence", path };

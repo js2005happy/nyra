@@ -1,35 +1,6 @@
-// src/interventions.ts — G-P2-1 运行时消息拦截（bus 层，借 AutoGen
-// InterventionHandler 的想法，Node 实现，不抄代码）。
-//
-// AutoGen 的 InterventionHandler 挂在 runtime 层：on_send / on_publish
-// 两点可改写、记日志、丢弃消息。Nyra 原来只有工具调用点的审查 / judge /
-// hooks——群聊里对方 agent 发来的每条消息没有一道可编程的拦截器，本批
-// 补这一层：消息进总线（群聊 / A2A / AG-UI 入口）时先过拦截器，再决定
-// 放行、改写还是丢弃。
-//
-// 姿态（与 hooks / judge 同款 opt-in）：
-// - 总线拦截默认开，但默认动作只有 log（记审计，不改消息、不丢消息）；
-// - drop / rewrite 规则建出来默认是关的，须机主显式 `nyra intervention
-//   enable <id>` 才生效——丢弃与改写是机主亲手开的，不是默认行为；
-// - 机主自己的消息永远不拦截（senderKind === "owner" 直接放行，不记审计）；
-// - 本地 CLI 自己的消息不走总线，本模块只在群聊 / A2A / AG-UI 入口被调。
-//
-// 规则是确定性匹配（总线 / 发送者 / 种类 + contains 子串 / regex），
-// 可选挂一个 judge 评分回调（judgeThreshold）：只有评分达线规则才触发。
-// judge 是程序扩展点（opts.judge 注入），本批生产接线不接真模型 judge——
-// 没接 judge 时带 judgeThreshold 的规则不触发（记审计 judge_missing，
-// 不静默放行也不静默丢弃）。
-//
-// 审计与事件：每条命中规则的消息记审计（`~/.nyra/intervention-audit.jsonl`，
-// append-only 0600，只记元数据与文本指纹，绝不记消息原文）；改写与丢弃
-// 另外经 opts.emit 发运行事件 `bus_message_rewritten` /
-// `bus_message_dropped`（只记元数据），log 只记审计、不发事件（免得噪音）。
-//
-// 叶模块：只引 node 内置。事件落盘由调用方经 opts.emit 做（与 groupChat
-// 的 emit 同款，不在这里 import runs.ts 避环）。
+//src/interventions.ts — G-P2-1 运行时消息拦截（bus 层，借 AutoGenInterventionHandler 的想法，Node 实现，不抄代码）。AutoGen 的 InterventionHandler 挂在 runtime 层：on_send / on_publish两点可改写、记日志、丢弃消息。Nyra 原来只有工具调用点的审查 / judge /hooks——群聊里对方 agent 发来的每条消息没有一道可编程的拦截器，本批补这一层：消息进总线（群聊 / A2A / AG-UI 入口）时先过拦截器，再决定放行、改写还是丢弃。姿态（与 hooks / judge 同款 opt-in）：- 总线拦截默认开，但默认动作只有 log（记审计，不改消息、不丢消息）；- drop / rewrite 规则建出来默认是关的，须机主显式 `nyra intervention  enable <id>` 才生效——丢弃与改写是机主亲手开的，不是默认行为；- 机主自己的消息永远不拦截（senderKind === "owner" 直接放行，不记审计）；- 本地 CLI 自己的消息不走总线，本模块只在群聊 / A2A / AG-UI 入口被调。规则是确定性匹配（总线 / 发送者 / 种类 + contains 子串 / regex），可选挂一个 judge 评分回调（judgeThreshold）：只有评分达线规则才触发。judge 是程序扩展点（opts.judge 注入），本批生产接线不接真模型 judge——没接 judge 时带 judgeThreshold 的规则不触发（记审计 judge_missing，不静默放行也不静默丢弃）。审计与事件：每条命中规则的消息记审计（`~/.nyra/intervention-audit.jsonl`，append-only 0600，只记元数据与文本指纹，绝不记消息原文）；改写与丢弃另外经 opts.emit 发运行事件 `bus_message_rewritten` /`bus_message_dropped`（只记元数据），log 只记审计、不发事件（免得噪音）。叶模块：只引 node 内置。事件落盘由调用方经 opts.emit 做（与 groupChat的 emit 同款，不在这里 import runs.ts 避环）。
 import {
   closeSync,
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -38,9 +9,10 @@ import {
   renameSync,
   writeSync,
 } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { limitFromEnv, regexPatternProblem } from "./resourceLimits.ts";
 import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
@@ -160,11 +132,11 @@ export function newBusMessageId(): string {
  * 每条消息都读配置，带时间戳会刷出一堆备份）、原文件保留不动、抛错带
  * 路径与恢复办法。备份复制失败不掩盖主错，消息里如实写明。
  */
-function corruptInterventionsError(path: string, detail: string): InterventionError {
+function corruptInterventionsError(path: string, detail: string, fp: string): InterventionError {
   const backup = `${path}.corrupt`;
-  let backedUp = true;
+  let backedUp = false;
   try {
-    copyFileSync(path, backup);
+    backedUp = copyCorruptIfUnchangedSync(path, backup, fp);
   } catch {
     backedUp = false;
   }
@@ -180,29 +152,29 @@ function corruptInterventionsError(path: string, detail: string): InterventionEr
  * 按损坏抛错（不跳过坏规则：跳过一条 drop 规则就是静默放行）。
  * 字段缺失维持默认（enabled 缺失 = 开，rules 缺失 = 零规则）。
  */
-function parseInterventions(path: string, rawText: string): InterventionConfig {
+function parseInterventions(path: string, rawText: string, fp: string): InterventionConfig {
   let raw: unknown;
   try {
     raw = JSON.parse(rawText);
   } catch {
-    throw corruptInterventionsError(path, "不是合法 JSON");
+    throw corruptInterventionsError(path, "不是合法 JSON", fp);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw corruptInterventionsError(path, "顶层须是对象");
+    throw corruptInterventionsError(path, "顶层须是对象", fp);
   }
   const o = raw as Record<string, unknown>;
   if (o["enabled"] !== undefined && typeof o["enabled"] !== "boolean") {
-    throw corruptInterventionsError(path, "enabled 须是 true 或 false");
+    throw corruptInterventionsError(path, "enabled 须是 true 或 false", fp);
   }
   if (o["rules"] !== undefined && !Array.isArray(o["rules"])) {
-    throw corruptInterventionsError(path, "rules 须是数组");
+    throw corruptInterventionsError(path, "rules 须是数组", fp);
   }
   const rules: InterventionRule[] = [];
   for (const r of (o["rules"] as unknown[] | undefined) ?? []) {
     try {
       rules.push(validateInterventionRule(r));
     } catch (err: unknown) {
-      throw corruptInterventionsError(path, `有规则校验不通过：${err instanceof Error ? err.message : String(err)}`);
+      throw corruptInterventionsError(path, `有规则校验不通过：${err instanceof Error ? err.message : String(err)}`, fp);
     }
   }
   return { version: 1, enabled: o["enabled"] === undefined ? true : (o["enabled"] as boolean), rules };
@@ -216,15 +188,16 @@ function parseInterventions(path: string, rawText: string): InterventionConfig {
 export function loadInterventions(home: string): InterventionConfig {
   const path = interventionsPath(home);
   let rawText: string;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     rawText = readFileSync(path, "utf-8");
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
       return { ...DEFAULT_INTERVENTION_CONFIG, rules: [] };
     }
-    throw corruptInterventionsError(path, `读不出来：${err instanceof Error ? err.message : String(err)}`);
+    throw corruptInterventionsError(path, `读不出来：${err instanceof Error ? err.message : String(err)}`, fp);
   }
-  return parseInterventions(path, rawText);
+  return parseInterventions(path, rawText, fp);
 }
 
 /**
@@ -241,14 +214,15 @@ export function saveInterventions(home: string, config: InterventionConfig): voi
   }
   if (existsSync(path)) {
     let rawText: string | null = null;
+    const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
     try {
       rawText = readFileSync(path, "utf-8");
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        throw corruptInterventionsError(path, `读不出来：${err instanceof Error ? err.message : String(err)}`);
+        throw corruptInterventionsError(path, `读不出来：${err instanceof Error ? err.message : String(err)}`, fp);
       }
     }
-    if (rawText !== null) parseInterventions(path, rawText);
+    if (rawText !== null) parseInterventions(path, rawText, fp);
   }
   const tmp = join(dirname(path), `.interventions-${process.pid}-${randomBytes(4).toString("hex")}`);
   const fd = openSync(tmp, "w", 0o600);
@@ -315,7 +289,7 @@ export function validateInterventionRule(raw: unknown): InterventionRule {
     if (typeof regex !== "string" || !regex.trim() || regex.length > 500) {
       throw new InterventionError("regex 须是非空文字（≤500 字）");
     }
-    // 第 56 批：编译前复杂度启发式（嵌套量词/反向引用拒绝并明示）。
+    //第 56 批：编译前复杂度启发式（嵌套量词/反向引用拒绝并明示）。
     const problem = regexPatternProblem(regex);
     if (problem) throw new InterventionError(problem);
     try {
@@ -459,7 +433,7 @@ export function appendInterventionAudit(home: string, entry: InterventionAuditEn
     } finally {
       closeSync(fd);
     }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch (err) { /* 审计写失败不破坏总线本身，但丢账要可见（第 44 批） */ warnAuditWriteFailure("intervention-audit.jsonl", err); }
 }
 
@@ -468,7 +442,7 @@ export function readInterventionAudit(home: string, limit = 50): InterventionAud
   const path = interventionAuditPath(home);
   const out: InterventionAuditEntry[] = [];
   try {
-    // 第 56 批：分段后读全部段再取最近 limit 条（轮转边界不丢近期记录）。
+    //第 56 批：分段后读全部段再取最近 limit 条（轮转边界不丢近期记录）。
     const lines = readLedgerAllLines(path).lines;
     for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
       try {
@@ -491,11 +465,7 @@ export function ruleMatches(rule: InterventionRule, msg: BusMessage): boolean {
   const lower = msg.text.toLowerCase();
   if (hasContains && rule.match.contains!.some((c) => lower.includes(c.toLowerCase()))) return true;
   if (hasRegex) {
-    // 第 56 批：编译前复杂度检查（绕过校验直达的规则也过闸，
-    // 高危 pattern 当不匹配，不编译）；匹配输入封顶
-    // REGEX_INPUT_CHARS——超限部分不参与正则匹配（contains 是
-    // 线性子串扫描，仍看全文；正则只看前 N 字，尾部命中会漏，
-    // 这是回溯封顶的明确取舍）。
+    //第 56 批：编译前复杂度检查（绕过校验直达的规则也过闸，高危 pattern 当不匹配，不编译）；匹配输入封顶REGEX_INPUT_CHARS——超限部分不参与正则匹配（contains 是线性子串扫描，仍看全文；正则只看前 N 字，尾部命中会漏，这是回溯封顶的明确取舍）。
     if (regexPatternProblem(rule.match.regex!)) return false;
     const maxInput = limitFromEnv("REGEX_INPUT_CHARS", 65536, 1024, 16 * 1024 * 1024);
     const input = msg.text.length > maxInput ? msg.text.slice(0, maxInput) : msg.text;

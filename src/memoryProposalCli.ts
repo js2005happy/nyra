@@ -21,11 +21,11 @@
 
 import { join } from "node:path";
 import {
-  approveMemoryProposal, extractMemoryProposals, listMemoryProposals,
-  rejectMemoryProposal, type MemoryProposal,
+  approveMemoryProposalAsync, extractMemoryProposalsAsync, listMemoryProposalsAsync,
+  rejectMemoryProposalAsync, type MemoryProposal,
 } from "./memoryProposals.ts";
-import { loadSession } from "./memory.ts";
-import { resolveSessionOrigin } from "./taskOrigin.ts";
+import { loadSessionAsync } from "./memory.ts";
+import { buildSessionOriginMapAsync, resolveSessionOrigin } from "./taskOrigin.ts";
 import { EvidenceStore } from "./evidence.ts";
 
 function usage(): string {
@@ -74,9 +74,9 @@ function formatProposalLine(p: MemoryProposal): string {
   return `- [${p.id}] ${p.subject}（${p.category}，${p.status}，会话 ${p.sourceSession}，${p.createdAt.slice(0, 10)}）\n  ${content}`;
 }
 
-function saveDecisionEvidence(home: string, proposal: MemoryProposal, decision: string): void {
+async function saveDecisionEvidence(home: string, proposal: MemoryProposal, decision: string): Promise<void> {
   try {
-    new EvidenceStore(join(home, "evidence"), "memory").save(
+    await (await EvidenceStore.createAsync(join(home, "evidence"), "memory")).saveAsync(
       "memory_proposal_decided",
       `memory://proposal/${proposal.id}`,
       [
@@ -100,7 +100,7 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
     }
     let messages: Record<string, unknown>[] | null = null;
     try {
-      messages = loadSession(sessionId, home);
+      messages = await loadSessionAsync(sessionId, home);
     } catch {
       messages = null;
     }
@@ -111,13 +111,14 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
     // 第 66 批：手动提炼也传会话 origin（a2a- 前缀 / 消息标注 / 任务
     // 来源账本）——对端会话里的“记住……”不是机主表态，整体不提炼，
     // 与第 52 批 agent 路径、dream 扫盘同口径。
-    const origin = resolveSessionOrigin(home, sessionId, messages);
-    const res = extractMemoryProposals(home, sessionId, messages, { origin });
+    // 第 96 批：来源表走 async 面现建，resolve 本身只查表（纯判定）。
+    const origin = resolveSessionOrigin(home, sessionId, messages, await buildSessionOriginMapAsync(home));
+    const res = await extractMemoryProposalsAsync(home, sessionId, messages, { origin });
     if (origin === "peer") {
       process.stdout.write(`会话 ${sessionId} 是对端来源（origin=peer），不提炼候选记忆。\n`);
     } else if (res.added > 0) {
       process.stdout.write(`从会话 ${sessionId} 提炼出 ${res.added} 条候选记忆（待确认，未进库）：\n`);
-      for (const p of listMemoryProposals(home, { status: "pending" }).filter((x) => x.sourceSession === sessionId).slice(0, res.added)) {
+      for (const p of (await listMemoryProposalsAsync(home, { status: "pending" })).filter((x) => x.sourceSession === sessionId).slice(0, res.added)) {
         process.stdout.write(formatProposalLine(p) + "\n");
       }
       process.stdout.write("用 `nyra memory review` 逐条确认或拒绝。\n");
@@ -126,8 +127,8 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
     }
     // --model：用户亲手点的额外一遍，用小模型提炼语义事实候选，同样只进待审队列。
     if (argv.includes("--model")) {
-      const { runModelExtraction, listSemanticFacts, normalizeFactContent } = await import("./semanticFacts.ts");
-      const { addProposalDrafts } = await import("./memoryProposals.ts");
+      const { runModelExtraction, listSemanticFactsAsync, normalizeFactContent } = await import("./semanticFacts.ts");
+      const { addProposalDraftsAsync } = await import("./memoryProposals.ts");
       // 第 68 批：终端手动提炼是机主亲手点的，闸格走 owner（夜间
       // 抽取默认 background）；闸满时 skippedReason=gate-busy，下面
       // 照常如实报「模型抽取没跑：gate-busy」。
@@ -139,11 +140,11 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
       } else if (fr.drafts.length) {
         const known = new Set<string>();
         try {
-          for (const f of listSemanticFacts(home, { includeSuperseded: true, includeExpired: true })) {
+          for (const f of await listSemanticFactsAsync(home, { includeSuperseded: true, includeExpired: true })) {
             known.add(normalizeFactContent(f.content));
           }
         } catch { /* 读事实库失败只影响去重 */ }
-        const queued = addProposalDrafts(home, sessionId, fr.drafts, { origin, isKnown: (norm) => known.has(norm) });
+        const queued = await addProposalDraftsAsync(home, sessionId, fr.drafts, { origin, isKnown: (norm) => known.has(norm) });
         if (queued.added > 0) {
           process.stdout.write(`模型又提炼出 ${queued.added} 条语义事实候选（待确认，未进库）。\n`);
         } else {
@@ -170,23 +171,23 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
       if (action === "approve") {
         const { flags } = parseFlags(rest.slice(2));
         const content = flagOne(flags, "content");
-        const res = approveMemoryProposal(home, id, { content });
+        const res = await approveMemoryProposalAsync(home, id, { content });
         if (!res.ok || !res.proposal) {
           process.stderr.write(`确认不进去：${res.message ?? res.reason ?? "未知原因"}\n`);
           return 1;
         }
-        saveDecisionEvidence(home, res.proposal, "approve");
+        await saveDecisionEvidence(home, res.proposal, "approve");
         process.stdout.write(`已确认进库 [${res.proposal.id}] → 结构化记忆 [${res.entryId}]。\n`);
         return 0;
       }
       const { flags } = parseFlags(rest.slice(2));
       const reason = flagOne(flags, "reason");
-      const res = rejectMemoryProposal(home, id, reason);
+      const res = await rejectMemoryProposalAsync(home, id, reason);
       if (!res.ok || !res.proposal) {
         process.stderr.write(`拒绝失败：${res.message ?? "未知原因"}\n`);
         return 1;
       }
-      saveDecisionEvidence(home, res.proposal, "reject");
+      await saveDecisionEvidence(home, res.proposal, "reject");
       process.stdout.write(`已拒绝 [${res.proposal.id}]（记进拒绝账本）。\n`);
       return 0;
     }
@@ -196,7 +197,7 @@ export async function handleMemoryProposals(argv: string[], home: string): Promi
       process.stderr.write("--status 只认 pending / confirmed / rejected。\n" + usage());
       return 2;
     }
-    const list = listMemoryProposals(home, { status: statusRaw });
+    const list = await listMemoryProposalsAsync(home, { status: statusRaw });
     if (!list.length) {
       process.stdout.write(statusRaw === "pending" ? "没有待确认的候选记忆。\n" : `没有${statusRaw === "confirmed" ? "已确认进库" : "已拒绝"}的候选记忆。\n`);
       return 0;

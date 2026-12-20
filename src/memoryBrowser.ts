@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync }
 import { join, relative, resolve, sep } from "node:path";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
 import { hasReservedSegment } from "./pathGuard.ts";
-import { resolveNyraHome, deleteMemoryEntries, type MemoryDeleteResult } from "./memory.ts";
+import { resolveNyraHome, deleteMemoryEntries, assertMemoryIndexNotBusy, type MemoryDeleteResult } from "./memory.ts";
 
 export const MAX_MEMORY_BYTES = 64 * 1024;
 const REVISION_RE = /^(?:missing|[0-9a-f]{64})$/;
@@ -82,6 +82,8 @@ export function replaceMemory(path: string, revision: string, content: string, r
   if (now.revision !== revision) throw new MemoryConflict("记忆已被其他进程修改，请重新读取后再保存");
   const encoded = Buffer.from(content, "utf-8");
   if (encoded.length > MAX_MEMORY_BYTES) throw new MemoryBrowserError("记忆内容超过 64 KiB");
+  // 第105批：入并发门（CAS 先行；被拒文件不改、revision 仍有效可重试；全程同步无交错窗口）。
+  assertMemoryIndexNotBusy(safe, "direct");
   mkdirSync(join(safe, ".."), { recursive: true });
   // 第 48 批：可预测 tmp 名 + "w" 跟随预埋软链；改 wx+随机 tmp。
   atomicWriteFileSync(safe, encoded, { durability: "coalesced" });

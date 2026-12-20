@@ -20,8 +20,8 @@ import {
   rememberMemoryEntry, updateMemoryEntry, MemoryGateError,
   type MemoryGateScope, type MemoryGateStatus,
 } from "./memoryGate.ts";
-import { OrgError, canOrg, currentActorId, getOrg } from "./orgs.ts";
-import { canAccessMemoryEntry, recordIsolationViolation } from "./orgSharing.ts";
+import { OrgError, canOrg, currentActorId, getOrgAsync } from "./orgs.ts";
+import { canAccessMemoryEntry, recordIsolationViolationAsync } from "./orgSharing.ts";
 
 function usage(): string {
   return [
@@ -86,11 +86,11 @@ export async function handleMemoryGate(argv: string[], home: string): Promise<nu
       }
       scope = "org";
       try {
-        const org = getOrg(home, orgRef);
+        const org = await getOrgAsync(home, orgRef);
         orgId = org.id;
         const actor = await currentActorId(home);
         if (!(await canOrg(home, org.id, actor, "write"))) {
-          recordIsolationViolation(home, { orgId: org.id, accountId: actor, what: "memory", detail: `在组织 ${org.name} 里写记忆被拒绝` });
+          await recordIsolationViolationAsync(home, { orgId: org.id, accountId: actor, what: "memory", detail: `在组织 ${org.name} 里写记忆被拒绝` });
           process.stderr.write(`写不进去：${actor} 没有 ${org.name} 的写权限。\n`);
           return 1;
         }
@@ -132,10 +132,10 @@ export async function handleMemoryGate(argv: string[], home: string): Promise<nu
     const orgRef = flagOne(flags, "org");
     if (orgRef) {
       try {
-        const org = getOrg(home, orgRef);
+        const org = await getOrgAsync(home, orgRef);
         const actor = await currentActorId(home);
         if (!(await canOrg(home, org.id, actor, "read"))) {
-          recordIsolationViolation(home, { orgId: org.id, accountId: actor, what: "memory", detail: `列出组织 ${org.name} 的记忆被拒绝` });
+          await recordIsolationViolationAsync(home, { orgId: org.id, accountId: actor, what: "memory", detail: `列出组织 ${org.name} 的记忆被拒绝` });
           process.stderr.write(`看不了：${actor} 没有 ${org.name} 的读权限。\n`);
           return 1;
         }

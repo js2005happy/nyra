@@ -9,10 +9,11 @@
 // 向量来源：已确认的记忆条目（memoryGate），每条一条向量；
 // 召回用余弦相似度，只返回高于阈值的条目（默认 0.5）。
 import { existsSync, readFileSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
-import { listMemoryGateEntries, type MemoryGateEntry } from "./memoryGate.ts";
-import { atomicWriteFileSync, type WriteDurability } from "./fsyncCoalesce.ts";
+import { listMemoryGateEntriesAsync, type MemoryGateEntry } from "./memoryGate.ts";
+import { atomicWriteFileAsync, atomicWriteFileSync, type WriteDurability } from "./fsyncCoalesce.ts";
 
 export const MEMORY_EMBEDDINGS_CONFIG_NAME = "memory-embeddings.json";
 export const MEMORY_EMBEDDINGS_VECTORS_NAME = "memory-embeddings-vectors.json";
@@ -43,25 +44,56 @@ function vectorsPath(home: string): string {
 
 function atomicWrite0600(path: string, data: string, durability: WriteDurability): void {
   // 耐久档位由调用处选（第 37 批）：配置 sync（用户显式开关，低频）；向量缓存 coalesced（可由记忆原文重建）。
-  atomicWriteFileSync(path, data, { durability });
+  atomicWriteFileSync(path, data, { durability, mode: 0o600 });
 }
 
+/** atomicWrite0600 的 async 等价（第 101 批）：同目录 tmp+rename 原子写、
+ * 0600、耐久档口径与同步版一致，IO 走 fs/promises 不阻塞事件循环。 */
+async function atomicWrite0600Async(path: string, data: string, durability: WriteDurability): Promise<void> {
+  await atomicWriteFileAsync(path, data, { durability, mode: 0o600 });
+}
+
+/** 向量召回配置解码核（第 101 批抽出，sync/async 共用）：非法/缺失字段回默认值，
+ * enabled 只认字面 true，model/baseUrl 去空白后为空回默认值。 */
+function decodeMemoryEmbeddingsConfig(raw: Partial<MemoryEmbeddingsConfig>): MemoryEmbeddingsConfig {
+  return {
+    enabled: raw.enabled === true,
+    model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : DEFAULT_EMBED_MODEL,
+    baseUrl: typeof raw.baseUrl === "string" && raw.baseUrl.trim() ? raw.baseUrl.trim() : DEFAULT_EMBED_BASE_URL,
+  };
+}
+
+/** @deprecated 第 101 批登记：async 路径改用 loadMemoryEmbeddingsConfigAsync；同步版保留兼容。 */
 export function loadMemoryEmbeddingsConfig(home: string): MemoryEmbeddingsConfig {
   if (!existsSync(configPath(home))) return { ...DEFAULT_MEMORY_EMBEDDINGS_CONFIG };
   try {
     const raw = JSON.parse(readFileSync(configPath(home), "utf-8")) as Partial<MemoryEmbeddingsConfig>;
-    return {
-      enabled: raw.enabled === true,
-      model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : DEFAULT_EMBED_MODEL,
-      baseUrl: typeof raw.baseUrl === "string" && raw.baseUrl.trim() ? raw.baseUrl.trim() : DEFAULT_EMBED_BASE_URL,
-    };
+    return decodeMemoryEmbeddingsConfig(raw);
   } catch {
     return { ...DEFAULT_MEMORY_EMBEDDINGS_CONFIG };
   }
 }
 
+/** loadMemoryEmbeddingsConfig 的 async 等价（第 101 批）：文件不存在、读失败、
+ * JSON 损坏或解码抛错一律回默认配置（与同步版逐字一致），不备份、不抛错。 */
+export async function loadMemoryEmbeddingsConfigAsync(home: string): Promise<MemoryEmbeddingsConfig> {
+  try {
+    const raw = JSON.parse(await readFileAsync(configPath(home), "utf-8")) as Partial<MemoryEmbeddingsConfig>;
+    return decodeMemoryEmbeddingsConfig(raw);
+  } catch {
+    return { ...DEFAULT_MEMORY_EMBEDDINGS_CONFIG };
+  }
+}
+
+/** @deprecated 第 101 批登记：async 路径改用 saveMemoryEmbeddingsConfigAsync；同步版保留兼容。 */
 export function saveMemoryEmbeddingsConfig(home: string, cfg: MemoryEmbeddingsConfig): void {
   atomicWrite0600(configPath(home), JSON.stringify(cfg, null, 2) + "\n", "sync");
+}
+
+/** saveMemoryEmbeddingsConfig 的 async 等价（第 101 批）：序列化口径一致，
+ * 原子写 0600、sync 档（tmp 先 fsync 再 rename）。 */
+export async function saveMemoryEmbeddingsConfigAsync(home: string, cfg: MemoryEmbeddingsConfig): Promise<void> {
+  await atomicWrite0600Async(configPath(home), JSON.stringify(cfg, null, 2) + "\n", "sync");
 }
 
 /** 只认回环地址：127.0.0.1、localhost、::1（含带端口的写法）。 */
@@ -84,7 +116,8 @@ export interface StoredVector {
   indexedAt: string;
 }
 
-function readVectors(home: string): StoredVector[] {
+/** @deprecated 第 102 批登记：async 路径改用 readVectorsAsync；同步版保留兼容。 */
+export function readVectors(home: string): StoredVector[] {
   try {
     if (!existsSync(vectorsPath(home))) return [];
     return JSON.parse(readFileSync(vectorsPath(home), "utf-8")) as StoredVector[];
@@ -93,8 +126,25 @@ function readVectors(home: string): StoredVector[] {
   }
 }
 
-function writeVectors(home: string, vectors: StoredVector[]): void {
+/** readVectors 的 async 等价（第 102 批）：文件不存在/读失败/JSON 损坏
+ * 一律回空数组，与同步版逐字一致。 */
+export async function readVectorsAsync(home: string): Promise<StoredVector[]> {
+  try {
+    return JSON.parse(await readFileAsync(vectorsPath(home), "utf-8")) as StoredVector[];
+  } catch {
+    return [];
+  }
+}
+
+/** @deprecated 第 102 批登记：async 路径改用 writeVectorsAsync；同步版保留兼容。 */
+export function writeVectors(home: string, vectors: StoredVector[]): void {
   atomicWrite0600(vectorsPath(home), JSON.stringify(vectors, null, 2) + "\n", "coalesced");
+}
+
+/** writeVectors 的 async 等价（第 102 批）：序列化口径一致，原子写
+ * 0600、coalesced 档（向量缓存可由记忆原文重建）。 */
+export async function writeVectorsAsync(home: string, vectors: StoredVector[]): Promise<void> {
+  await atomicWrite0600Async(vectorsPath(home), JSON.stringify(vectors, null, 2) + "\n", "coalesced");
 }
 
 export type FetchFn = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{
@@ -155,10 +205,10 @@ export async function indexMemoryEmbeddings(
   home: string,
   opts?: { fetchFn?: FetchFn | undefined },
 ): Promise<{ indexed: number; skipped: number; total: number }> {
-  const cfg = loadMemoryEmbeddingsConfig(home);
+  const cfg = await loadMemoryEmbeddingsConfigAsync(home);
   if (!cfg.enabled) return { indexed: 0, skipped: 0, total: 0 };
-  const entries = listMemoryGateEntries(home, { status: "confirmed" });
-  const stored = readVectors(home);
+  const entries = await listMemoryGateEntriesAsync(home, { status: "confirmed" });
+  const stored = await readVectorsAsync(home);
   const byId = new Map(stored.map((s) => [s.entryId, s]));
   const toEmbed: MemoryGateEntry[] = [];
   for (const e of entries) {
@@ -182,7 +232,7 @@ export async function indexMemoryEmbeddings(
       });
       indexed += 1;
     }
-    writeVectors(home, [...byId.values()]);
+    await writeVectorsAsync(home, [...byId.values()]);
   }
   return { indexed, skipped: entries.length - toEmbed.length, total: entries.length };
 }
@@ -204,9 +254,9 @@ export async function recallByMeaning(
   query: string,
   opts?: { limit?: number; fetchFn?: FetchFn | undefined },
 ): Promise<SemanticHit[] | null> {
-  const cfg = loadMemoryEmbeddingsConfig(home);
+  const cfg = await loadMemoryEmbeddingsConfigAsync(home);
   if (!cfg.enabled) return null;
-  const stored = readVectors(home);
+  const stored = await readVectorsAsync(home);
   if (stored.length === 0) return null;
   let qv: number[];
   try {

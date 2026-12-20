@@ -7,9 +7,10 @@
 // 叶模块：只引 node 内置，不 import 其他 src 文件（workflow.ts 静态 import
 // 它才不成环）。账本与 hitl.ts 同款：0600 原子写，损坏先备份再回空。
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteFileSync } from "./fsyncCoalesce.ts";
+import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export class InterruptError extends Error {}
 
@@ -204,6 +205,7 @@ export function validateEditValues(
 function readLedger(home: string): HumanInterrupt[] {
   const p = interruptsPath(home);
   if (!existsSync(p)) return [];
+  const fp = fileFingerprintSync(p);
   try {
     const raw = JSON.parse(readFileSync(p, "utf8")) as unknown;
     if (!Array.isArray(raw)) throw new Error("not an array");
@@ -214,9 +216,8 @@ function readLedger(home: string): HumanInterrupt[] {
     }
     return items;
   } catch {
-    const bak = `${p}.bak-${Date.now()}`;
     try {
-      renameSync(p, bak);
+      renameCorruptIfUnchangedSync(p, `${p}.bak-${Date.now()}`, fp);
     } catch {
       // 备份失败也不拦：直接回空账本，旧账本丢了也比卡住强。
     }

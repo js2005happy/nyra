@@ -33,9 +33,10 @@
 // 了写工具，写面实际受闸的是 device（与 answer 混合调用共用额度，
 // 不能靠换工具绕开日上限）。
 import {
-  closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync,
+  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync,
   openSync, readFileSync, renameSync, writeSync,
 } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -157,12 +158,12 @@ function budgetPath(home: string): string {
   return join(resolveNyraHome(home), MCP_ANSWER_BUDGET_FILE);
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -176,10 +177,11 @@ function loadStore(home: string, tier: McpAnswerTier, subject: string): BudgetSt
     );
   }
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new McpAnswerBudgetError(
       `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 损坏，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
       tier, "corrupt", null, null,
@@ -188,7 +190,7 @@ function loadStore(home: string, tier: McpAnswerTier, subject: string): BudgetSt
   const store = raw as Partial<BudgetStore> | null;
   if (!store || typeof store !== "object" || store.version !== 1 ||
       !store.days || typeof store.days !== "object" || Array.isArray(store.days)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new McpAnswerBudgetError(
       `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 格式无效，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
       tier, "corrupt", null, null,
@@ -197,7 +199,7 @@ function loadStore(home: string, tier: McpAnswerTier, subject: string): BudgetSt
   // 计数必须是有限非负整数；坏计数按损坏处理，不当 0 放行。
   for (const day of Object.values(store.days)) {
     if (!day || typeof day !== "object" || Array.isArray(day)) {
-      backupCorrupt(path);
+      backupCorrupt(path, fp);
       throw new McpAnswerBudgetError(
         `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 格式无效，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
         tier, "corrupt", null, null,
@@ -205,7 +207,7 @@ function loadStore(home: string, tier: McpAnswerTier, subject: string): BudgetSt
     }
     for (const n of Object.values(day)) {
       if (typeof n !== "number" || !Number.isInteger(n) || n < 0) {
-        backupCorrupt(path);
+        backupCorrupt(path, fp);
         throw new McpAnswerBudgetError(
           `${subject} 预算账本 ${MCP_ANSWER_BUDGET_FILE} 计数无效，已备份为 .corrupt-* 并拒绝本次调用（fail-closed）；请机主检查后恢复或删除该文件`,
           tier, "corrupt", null, null,

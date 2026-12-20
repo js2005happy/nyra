@@ -1,31 +1,8 @@
-// src/kanban.ts — 缺口 26：持久任务板（Kanban 式 durable work queue）。
-//
-// 任务是账本里的一行，不是内存里的对象：崩溃不丢、重启可续、审阅可往返、
-// 完成有门。Hermes 只对 PR 任务验 CI checks；Nyra 的完成边界是通用的——
-// 任何任务标 done 之前须附验证证据（方法 + 结论 + 通过与否），验证不过
-// 不许标完成，验证结论进账本与证据链。这是“跑完能自证”在任务板上的落点。
-//
-// 账本 ~/.nyra/kanban.json（原子写 0600，损坏先备份再抛错，与
-// regression-cases.json 同款口径）；只记元数据，不记任务正文以外的模型
-// 输出、不记参数原文、不记绝对路径（workdir 只记相对路径或工作区名，
-// 事件里更不记——过 appendEvent 的 redact 会把长词串掩掉）。
-//
-// 状态机：queued → working → review → working（批复）/ queued（打回）；
-// working --失败--> queued（attempts+1）/ blocked（attempts 满 3 次，熔断）；
-// working|review --附验证证据且通过--> done。blocked 只能由人 reset 回
-// queued（nyra kanban reset），不自动放行。
-//
-// 第 90 批：补 Async 双生（共用解码/校验/变更核心，文案、损坏备份、
-// fail-closed 逐字一致），同步版标 @deprecated 保留。账本写临界区此前
-// 无锁（多进程 last-writer-wins），本批同步与 async 共用同一把目录锁
-// .kanban-ledger.lock（owner/stale/10 秒超时口径同 fileLock，async
-// 轮询不阻塞事件循环）；行为变化：拿不到锁超时抛 FileLockError
-// fail-closed。读侧不加锁（rename 原子写）。变更合并为单次落盘
-// （旧版部分操作先存字段再 transition 存第二次，中间态不再可见，
-// history/镜像/字段终态不变）。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+//src/kanban.ts — 缺口 26：持久任务板（Kanban 式 durable work queue）。任务是账本里的一行，不是内存里的对象：崩溃不丢、重启可续、审阅可往返、完成有门。Hermes 只对 PR 任务验 CI checks；Nyra 的完成边界是通用的——任何任务标 done 之前须附验证证据（方法 + 结论 + 通过与否），验证不过不许标完成，验证结论进账本与证据链。这是“跑完能自证”在任务板上的落点。账本 ~/.nyra/kanban.json（原子写 0600，损坏先备份再抛错，与regression-cases.json 同款口径）；只记元数据，不记任务正文以外的模型输出、不记参数原文、不记绝对路径（workdir 只记相对路径或工作区名，事件里更不记——过 appendEvent 的 redact 会把长词串掩掉）。状态机：queued → working → review → working（批复）/ queued（打回）；working --失败--> queued（attempts+1）/ blocked（attempts 满 3 次，熔断）；working|review --附验证证据且通过--> done。blocked 只能由人 reset 回queued（nyra kanban reset），不自动放行。第 90 批：补 Async 双生（共用解码/校验/变更核心，文案、损坏备份、fail-closed 逐字一致），同步版标 @deprecated 保留。账本写临界区此前无锁（多进程 last-writer-wins），本批同步与 async 共用同一把目录锁.kanban-ledger.lock（owner/stale/10 秒超时口径同 fileLock，async轮询不阻塞事件循环）；行为变化：拿不到锁超时抛 FileLockErrorfail-closed。读侧不加锁（rename 原子写）。变更合并为单次落盘（旧版部分操作先存字段再 transition 存第二次，中间态不再可见，history/镜像/字段终态不变）。
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
-  copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
+  lstat as lstatAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, rename as renameAsync,
   rm as rmAsync } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -35,8 +12,7 @@ import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
 import { RunStore } from "./runs.ts";
 import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { addTask, addTaskAsync, listTasks, listTasksAsync } from "./tasks.ts";
-// 缺口 50 第二批：接管期间禁启动任务——只读接管账本的叶子模块
-// （takeoverLedger 不 import 任何 src 模块，不形成循环导入）。
+//缺口 50 第二批：接管期间禁启动任务——只读接管账本的叶子模块（takeoverLedger 不 import 任何 src 模块，不形成循环导入）。
 import { getActiveTakeoverForAgent, getActiveTakeoverForAgentAsync } from "./takeoverLedger.ts";
 
 export class KanbanError extends Error {
@@ -119,15 +95,15 @@ function corruptBackupPath(path: string): string {
   return `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
-    copyFileSync(path, corruptBackupPath(path));
+    copyCorruptIfUnchangedSync(path, corruptBackupPath(path), fp);
   } catch { /* ignore */ }
 }
 
-async function backupCorruptAsync(path: string): Promise<void> {
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
   try {
-    await copyFileAsync(path, corruptBackupPath(path));
+    await copyCorruptIfUnchangedAsync(path, corruptBackupPath(path), fp);
   } catch { /* ignore */ }
 }
 
@@ -147,8 +123,7 @@ function decodeKanbanStore(text: string): KanbanStore {
     !Array.isArray((raw as KanbanStore).tasks) || !Array.isArray((raw as KanbanStore).history)) {
     throw new CorruptKanbanStore("任务板账本格式无效，已备份");
   }
-  // Pi Bot 借鉴第 3 条：老行没有看门狗三字段，读时补默认值，下次保存即
-  // 回写——只加字段，不改旧行的语义。
+  //Pi Bot 借鉴第 3 条：老行没有看门狗三字段，读时补默认值，下次保存即回写——只加字段，不改旧行的语义。
   for (const t of (raw as KanbanStore).tasks) {
     if (t.stuckAt === undefined) t.stuckAt = null;
     if (typeof t.stuckFlags !== "number") t.stuckFlags = 0;
@@ -165,11 +140,12 @@ export function loadKanbanStore(home: string): KanbanStore {
   const path = kanbanPath(home);
   if (!existsSync(path)) return { version: 1, tasks: [], history: [] };
   if (lstatSync(path).isSymbolicLink()) throw new KanbanError("任务板账本不能是符号链接");
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeKanbanStore(readFileSync(path, "utf-8"));
   } catch (err) {
     if (err instanceof CorruptKanbanStore) {
-      backupCorrupt(path);
+      backupCorrupt(path, fp);
       throw new KanbanError(err.message);
     }
     throw err;
@@ -186,11 +162,12 @@ export async function loadKanbanStoreAsync(home: string): Promise<KanbanStore> {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { version: 1, tasks: [], history: [] };
     throw err;
   }
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeKanbanStore(await readFileAsync(path, "utf-8"));
   } catch (err) {
     if (err instanceof CorruptKanbanStore) {
-      await backupCorruptAsync(path);
+      await backupCorruptAsync(path, fp);
       throw new KanbanError(err.message);
     }
     throw err;
@@ -236,12 +213,7 @@ export async function saveKanbanStoreAsync(home: string, store: KanbanStore): Pr
   try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
-// ---------------------------------------------------------------------------
-// 账本写锁（第 90 批）：同步与 async 共用同一把目录锁
-// .kanban-ledger.lock，护变更函数的「读-改-写」临界区；
-// owner/stale/超时口径同 fileLock.acquireFileLock，async 版轮询不阻塞
-// 事件循环。锁序：接管锁 → 任务板锁（接管内暂停/恢复任务），反向不拿锁。
-// ---------------------------------------------------------------------------
+//---------------------------------------------------------------------------账本写锁（第 90 批）：同步与 async 共用同一把目录锁.kanban-ledger.lock，护变更函数的「读-改-写」临界区；owner/stale/超时口径同 fileLock.acquireFileLock，async 版轮询不阻塞事件循环。锁序：接管锁 → 任务板锁（接管内暂停/恢复任务），反向不拿锁。---------------------------------------------------------------------------
 
 const KANBAN_LOCK_NAME = "kanban-ledger";
 const KANBAN_LOCK_LABEL = "任务板账本";
@@ -408,8 +380,7 @@ export async function listKanbanTasksAsync(home: string, filter?: { status?: Kan
 function applyTransition(store: KanbanStore, task: KanbanTask, to: KanbanStatus, note: string): KanbanMirror {
   const from = task.status;
   task.status = to;
-  // Pi Bot 借鉴第 3 条：离开 working 即本轮卡住 episode 结束，清标记
-  // （stuckFlags 累计留着，watchdogRetries 是重排预算、由 reset 清）。
+  //Pi Bot 借鉴第 3 条：离开 working 即本轮卡住 episode 结束，清标记（stuckFlags 累计留着，watchdogRetries 是重排预算、由 reset 清）。
   if (to !== "working") task.stuckAt = null;
   task.updatedAt = nowIso();
   recordHistory(store, `status:${from}->${to}`, task.id, note);
@@ -421,8 +392,7 @@ function checkStartable(task: KanbanTask): void {
 }
 
 function checkNotTakenOver(task: KanbanTask, takenOver: boolean): void {
-  // 缺口 50 第二批：接管期间 Bot 已暂停——该 agent 的电脑正被人接管时，
-  // 新任务一律禁启动（防双写；交还后恢复进队列再跑）。
+  //缺口 50 第二批：接管期间 Bot 已暂停——该 agent 的电脑正被人接管时，新任务一律禁启动（防双写；交还后恢复进队列再跑）。
   if (task.agent && takenOver) {
     throw new KanbanError(`Bot 已暂停（接管中），先交还再启动任务：${task.agent} 的电脑正被人接管`);
   }
@@ -729,14 +699,11 @@ export function kanbanTick(
   const queued = listKanbanTasks(home, { status: "queued" });
   if (!queued.length) return { claimed: 0, dispatched: 0, runId: null, skipped: "队列为空" };
   const task = queued[0]!;
-  // 缺口 50 第二批：接管期间 Bot 已暂停——调度 tick 直接跳过，不 claim
-  //（startKanbanTask 的守卫会拒启动；tick 在这里先跳过，不让任务进
-  // working 也不进 fail 路径）。
+  //缺口 50 第二批：接管期间 Bot 已暂停——调度 tick 直接跳过，不 claim（startKanbanTask 的守卫会拒启动；tick 在这里先跳过，不让任务进working 也不进 fail 路径）。
   if (task.agent && getActiveTakeoverForAgent(home, task.agent)) {
     return { claimed: 0, dispatched: 0, runId: null, skipped: `Bot 已暂停（接管中），跳过派发：${task.agent} 的电脑正被人接管` };
   }
-  // 先 claim（queued → working），再派发：派发抛错时任务已是 working，
-  // 走同一条 fail 路径（attempts+1，满 3 次熔断）。
+  //先 claim（queued → working），再派发：派发抛错时任务已是 working，走同一条 fail 路径（attempts+1，满 3 次熔断）。
   startKanbanTask(home, task.id);
   let runId: string | null = null;
   try {
@@ -918,7 +885,7 @@ export function handleKanban(argv: string[], home: string): number {
       process.stdout.write(`${task.id} ${task.status}（失败 ${task.attempts}/${task.maxAttempts} 次）\n`);
       return 0;
     }
-    // 缺口 43 第三批：分层成本上限暂停（可恢复，attempts 不动）。
+    //缺口 43 第三批：分层成本上限暂停（可恢复，attempts 不动）。
     if (action === "pause") {
       const task = pauseKanbanTask(resolvedHome, argv[1] ?? "", argv[2] ?? "分层成本上限已超");
       process.stdout.write(`${task.id} 已暂停（${task.status}，恢复用 nyra kanban resume ${task.id}）\n`);
@@ -980,8 +947,7 @@ export function handleKanban(argv: string[], home: string): number {
       return 0;
     }
     if (action === "tick") {
-      // tick 的 dispatch 是 tasks.addTask：只进队列，不调模型，执行靠
-      // `nyra task worker`（与调度器、事件触发同一条执行路）。
+      //tick 的 dispatch 是 tasks.addTask：只进队列，不调模型，执行靠`nyra task worker`（与调度器、事件触发同一条执行路）。
       const report = kanbanTick(resolvedHome, {
         dispatch: (task) => {
           const state = addTask(task.title, { workdir: task.workdir, mode: "auto", home: resolvedHome });
@@ -999,8 +965,7 @@ export function handleKanban(argv: string[], home: string): number {
       const store = new RunStore(join(resolvedHome, "tasks"));
       const states = listTasks(store);
       const byId = new Map(states.map((s) => [s.run_id, s.status]));
-      // 缺口 43 第三批：sweep 顺带把运行的 error 原文递进去——因分层成本
-      // 上限已超而失败的走暂停路径（不进熔断计数），不是 fail 路径。
+      //缺口 43 第三批：sweep 顺带把运行的 error 原文递进去——因分层成本上限已超而失败的走暂停路径（不进熔断计数），不是 fail 路径。
       const byErr = new Map(states.map((s) => [s.run_id, s.error ?? null]));
       const report = sweepStaleWorking(resolvedHome, (runId) => byId.get(runId) ?? null, (runId) => byErr.get(runId) ?? null);
       process.stdout.write(report.swept ? `扫荡完成：${report.swept} 个 working 任务绑的运行已失败，走 fail/暂停路径。\n` : "扫荡完成：没有 working 任务绑的运行已失败。\n");
@@ -1073,7 +1038,7 @@ export async function handleKanbanAsync(argv: string[], home: string): Promise<n
       process.stdout.write(`${task.id} ${task.status}（失败 ${task.attempts}/${task.maxAttempts} 次）\n`);
       return 0;
     }
-    // 缺口 43 第三批：分层成本上限暂停（可恢复，attempts 不动）。
+    //缺口 43 第三批：分层成本上限暂停（可恢复，attempts 不动）。
     if (action === "pause") {
       const task = await pauseKanbanTaskAsync(resolvedHome, argv[1] ?? "", argv[2] ?? "分层成本上限已超");
       process.stdout.write(`${task.id} 已暂停（${task.status}，恢复用 nyra kanban resume ${task.id}）\n`);
@@ -1135,8 +1100,7 @@ export async function handleKanbanAsync(argv: string[], home: string): Promise<n
       return 0;
     }
     if (action === "tick") {
-      // tick 的 dispatch 是 tasks.addTask：只进队列，不调模型，执行靠
-      // `nyra task worker`（与调度器、事件触发同一条执行路）。
+      //tick 的 dispatch 是 tasks.addTask：只进队列，不调模型，执行靠`nyra task worker`（与调度器、事件触发同一条执行路）。
       const report = await kanbanTickAsync(resolvedHome, {
         dispatch: async (task) => {
           const state = await addTaskAsync(task.title, { workdir: task.workdir, mode: "auto", home: resolvedHome });
@@ -1154,8 +1118,7 @@ export async function handleKanbanAsync(argv: string[], home: string): Promise<n
       const store = new RunStore(join(resolvedHome, "tasks"));
       const states = await listTasksAsync(store);
       const byId = new Map(states.map((s) => [s.run_id, s.status]));
-      // 缺口 43 第三批：sweep 顺带把运行的 error 原文递进去——因分层成本
-      // 上限已超而失败的走暂停路径（不进熔断计数），不是 fail 路径。
+      //缺口 43 第三批：sweep 顺带把运行的 error 原文递进去——因分层成本上限已超而失败的走暂停路径（不进熔断计数），不是 fail 路径。
       const byErr = new Map(states.map((s) => [s.run_id, s.error ?? null]));
       const report = await sweepStaleWorkingAsync(resolvedHome, (runId) => byId.get(runId) ?? null, (runId) => byErr.get(runId) ?? null);
       process.stdout.write(report.swept ? `扫荡完成：${report.swept} 个 working 任务绑的运行已失败，走 fail/暂停路径。\n` : "扫荡完成：没有 working 任务绑的运行已失败。\n");

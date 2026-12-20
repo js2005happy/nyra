@@ -4,9 +4,12 @@
 // rerank（覆盖率 + 标题命中）；PDF 抽取支持 ToUnicode CMap 中文；
 // ask 只按库内笔记回答，库内没有就直说不知道，不编造。
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, truncateSync, writeSync, fsyncSync } from "node:fs";
+import {
+  open as openAsync, readFile as readFileAsync, readdir as readdirAsync, stat as statAsync,
+} from "node:fs/promises";
 import { limitFromEnv } from "./resourceLimits.ts";
 import { withGateSlot } from "./agentGate.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { join, basename, extname, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { inflateSync } from "node:zlib";
@@ -16,6 +19,9 @@ import { tokenize, scoreBm25 } from "./bm25.ts";
 // 第 62 批：tokenize/scoreBm25 抽到 bm25.ts 叶模块，这里再导出保旧路径。
 export { tokenize, scoreBm25 } from "./bm25.ts";
 import { EvidenceStore } from "./evidence.ts";
+import { decodeWithCmap, parseToUnicodeCMap } from "./pdfCmap.ts";
+// 第 173 批：CMap 解析抽到 pdfCmap.ts 叶模块，这里再导出保旧路径。
+export { parseToUnicodeCMap } from "./pdfCmap.ts";
 import {
   fetchPageForKnowledge, KNOWLEDGE_BROWSER_UA,
   type FetchMode, type KnowledgeFetchFn, type RenderFn,
@@ -212,84 +218,6 @@ function decodeEntities(s: string): string {
     .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&apos;/g, "'")
     .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(parseInt(n, 10)))
     .replace(/&#x([0-9a-fA-F]+);/g, (_m, n) => String.fromCodePoint(parseInt(n, 16)));
-}
-
-/** 缺口 33 第二批：ToUnicode CMap 解析（bfchar / bfrange，含数组式
- * bfrange）。目标串按 UTF-16BE 解（代理对拼成一个码点）。返回映射与
- * 码长（由 codespacerange 推断：<00>-<FF> 为 1 字节，<0000>-<FFFF> 为 2 字节）。 */
-export function parseToUnicodeCMap(cmapText: string): { map: Map<number, string>; codeSize: number } {
-  const map = new Map<number, string>();
-  let codeSize = 2;
-  const spacer = /begincodespacerange([\s\S]*?)endcodespacerange/.exec(cmapText);
-  if (spacer) {
-    const m = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/.exec(spacer[1]!);
-    if (m) codeSize = m[1]!.length / 2;
-  }
-  const decodeTarget = (hex: string): string => {
-    const bytes: number[] = [];
-    for (let i = 0; i + 1 < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2), 16));
-    let out = "";
-    for (let i = 0; i + 1 < bytes.length; i += 2) {
-      const unit = (bytes[i]! << 8) | bytes[i + 1]!;
-      if (unit >= 0xd800 && unit <= 0xdbff && i + 3 < bytes.length) {
-        const lo = (bytes[i + 2]! << 8) | bytes[i + 3]!;
-        if (lo >= 0xdc00 && lo <= 0xdfff) {
-          out += String.fromCodePoint(0x10000 + ((unit - 0xd800) << 10) + (lo - 0xdc00));
-          i += 2;
-          continue;
-        }
-      }
-      out += String.fromCodePoint(unit);
-    }
-    return out;
-  };
-  const charRe = /beginbfchar([\s\S]*?)endbfchar/g;
-  let block: RegExpExecArray | null;
-  while ((block = charRe.exec(cmapText)) !== null) {
-    const lineRe = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g;
-    let line: RegExpExecArray | null;
-    while ((line = lineRe.exec(block[1]!)) !== null) map.set(parseInt(line[1]!, 16), decodeTarget(line[2]!));
-  }
-  const rangeRe = /beginbfrange([\s\S]*?)endbfrange/g;
-  while ((block = rangeRe.exec(cmapText)) !== null) {
-    const itemRe = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]*)\])/g;
-    let item: RegExpExecArray | null;
-    while ((item = itemRe.exec(block[1]!)) !== null) {
-      const lo = parseInt(item[1]!, 16);
-      const hi = parseInt(item[2]!, 16);
-      if (item[3] !== undefined) {
-        const baseCode = decodeTarget(item[3]).codePointAt(0) ?? 0;
-        // 第 54 批：bfrange 宽度封顶——一行 <00000000> <FFFFFFFF>
-        // 此前数十亿次循环/Map 增长（全仓放大比最高单点）。超宽跳过。
-        if (hi - lo > 65536 || map.size > 262144) continue;
-        for (let c = lo; c <= hi; c++) map.set(c, String.fromCodePoint(baseCode + (c - lo)));
-      } else if (item[4] !== undefined) {
-        const parts = [...item[4].matchAll(/<([0-9A-Fa-f]+)>/g)];
-        parts.forEach((p, i) => map.set(lo + i, decodeTarget(p[1]!)));
-      }
-    }
-  }
-  return { map, codeSize };
-}
-
-/** 按 CMap 把一串字形编号字节解成文字。先按 CMap 的码长试，不行再试
- * 另一码长；映射率低于一半返回 null（调用方直接跳过该串，不返回乱码）。 */
-function decodeWithCmap(bytes: number[], cmap: { map: Map<number, string>; codeSize: number }): string | null {
-  const steps = cmap.codeSize === 2 ? [2, 1] : [1, 2];
-  for (const step of steps) {
-    let out = "";
-    let mapped = 0;
-    let total = 0;
-    for (let i = 0; i + step <= bytes.length; i += step) {
-      total++;
-      let code = 0;
-      for (let j = 0; j < step; j++) code = (code << 8) | bytes[i + j]!;
-      const ch = cmap.map.get(code);
-      if (ch !== undefined) { out += ch; mapped++; }
-    }
-    if (total && mapped / total >= 0.5) return out;
-  }
-  return null;
 }
 
 function decodeUtf16Be(bytes: number[]): string {
@@ -510,13 +438,13 @@ export async function recordKnowledgeSearch(
       if (!existsSync(join(baseDir, runId))) continue;
       try {
         const { RunStore } = await import("./runs.ts");
-        new RunStore(baseDir).appendEvent(runId, "knowledge_search", fields);
+        await new RunStore(baseDir).appendEventAsync(runId, "knowledge_search", fields);
         return { channel: "events" };
       } catch { /* 该 store 写失败就试下一个；都失败再走证据文件 */ }
     }
   }
   try {
-    const path = new EvidenceStore(join(h, "evidence"), "knowledge").save(
+    const path = await (await EvidenceStore.createAsync(join(h, "evidence"), "knowledge")).saveAsync(
       "knowledge_search", `knowledge://${fields.base}`, citationText, fields.query,
     );
     return { channel: "evidence", path };
@@ -616,21 +544,30 @@ export class KnowledgeBase {
     return dir;
   }
 
-  private loadNotes(name: string): Note[] {
-    this.require(name);
-    const path = this.notesPath(name);
-    if (!existsSync(path)) return [];
+  /** require 的 async 等价（第 103 批）。 */
+  private async requireAsync(name: string): Promise<string> {
+    const dir = this.kbDir(name);
+    try {
+      await statAsync(this.metaPath(name));
+    } catch {
+      throw new KnowledgeError(`知识库不存在：${name}`);
+    }
+    return dir;
+  }
+
+  /** 库文件 stat 闸核（第 103 批）。 */
+  private checkKbStoreSize(name: string, storeSize: number): void {
     // 第 56 批：库文件 stat 闸，超限明示报错不整读。
     const maxStoreBytes = limitFromEnv("KB_STORE_BYTES", 512 * 1024 * 1024, 1024 * 1024, 16 * 1024 * 1024 * 1024);
-    const storeSize = statSync(path).size;
     if (storeSize > maxStoreBytes) {
       throw new KnowledgeError(`知识库 ${name} 的笔记文件太大（${storeSize} 字节，超过上限 ${maxStoreBytes} 字节，NYRA_LIMIT_KB_STORE_BYTES 可调）：请拆分知识库后再用`);
     }
+  }
+
+  /** 笔记解码核（第 103 批）。 */
+  private decodeNotes(name: string, text: string): Note[] {
     const notes: Note[] = [];
-    const lines = readFileSync(path, "utf-8").split("\n");
-    // 最后一行非空行若解析失败，按追加写被断电截断的残行处理：丢弃
-    // 残行、其余笔记照常读（第 23 批追加写口径）；中间行损坏仍报错，
-    // 不静默吞数据。
+    const lines = text.split("\n");
     let lastNonEmpty = -1;
     for (let i = lines.length - 1; i >= 0; i--) {
       if (lines[i]!.trim()) { lastNonEmpty = i; break; }
@@ -644,6 +581,31 @@ export class KnowledgeBase {
       }
     }
     return notes;
+  }
+
+  // 第 103 批登记：async 路径改用 loadNotesAsync；同步版内部多调用方
+  // （addText 校验、listNotes 等）保留、不标 deprecated。
+  private loadNotes(name: string): Note[] {
+    this.require(name);
+    const path = this.notesPath(name);
+    if (!existsSync(path)) return [];
+    this.checkKbStoreSize(name, statSync(path).size);
+    return this.decodeNotes(name, readFileSync(path, "utf-8"));
+  }
+
+  /** loadNotes 的 async 等价（第 103 批）。 */
+  private async loadNotesAsync(name: string): Promise<Note[]> {
+    await this.requireAsync(name);
+    const path = this.notesPath(name);
+    let storeSize: number;
+    try {
+      storeSize = (await statAsync(path)).size;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+      throw err;
+    }
+    this.checkKbStoreSize(name, storeSize);
+    return this.decodeNotes(name, await readFileAsync(path, "utf-8"));
   }
 
   /**
@@ -698,7 +660,7 @@ export class KnowledgeBase {
     const data = prefix + newNotes.map((n) => JSON.stringify(n, null, 0) + "\n").join("");
     const fd = openSync(path, "a", 0o600);
     try { writeSync(fd, data, null, "utf-8"); } finally { closeSync(fd); }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   }
 
   create(name: string, description = ""): Record<string, unknown> {
@@ -710,11 +672,8 @@ export class KnowledgeBase {
     return meta;
   }
 
-  /** 第 56 批：流式数父块行数（64KiB 分块、逐行解析），不整库载入。 */
-  private countParentNotes(name: string): number {
-    const path = this.notesPath(name);
-    if (!existsSync(path)) return 0;
-    const fd = openSync(path, "r");
+  /** 父块计数核（第 103 批）。 */
+  private createParentNoteCounter(): { push: (text: string) => boolean; finish: (tail: string) => number } {
     let count = 0;
     let carry = "";
     let pending: string | null = null;
@@ -728,6 +687,37 @@ export class KnowledgeBase {
         return isLast; // 末行残行容忍，中间行损坏按旧口径计数归零
       }
     };
+    return {
+      push(text: string): boolean {
+        carry += text;
+        let idx = carry.indexOf("\n");
+        while (idx >= 0) {
+          const line = carry.slice(0, idx);
+          carry = carry.slice(idx + 1);
+          if (pending !== null && !handleLine(pending, false)) return false;
+          pending = line;
+          idx = carry.indexOf("\n");
+        }
+        return true;
+      },
+      finish(tail: string): number {
+        carry += tail;
+        if (carry) {
+          if (pending !== null && !handleLine(pending, false)) return 0;
+          pending = carry;
+        }
+        if (pending !== null) handleLine(pending, true);
+        return count;
+      },
+    };
+  }
+
+  /** 第 56 批：流式数父块行数（64KiB 分块、逐行解析），不整库载入。 */
+  private countParentNotes(name: string): number {
+    const path = this.notesPath(name);
+    if (!existsSync(path)) return 0;
+    const fd = openSync(path, "r");
+    const counter = this.createParentNoteCounter();
     try {
       const buf = Buffer.alloc(64 * 1024);
       const decoder = new StringDecoder("utf-8");
@@ -736,28 +726,42 @@ export class KnowledgeBase {
         const n = readSync(fd, buf, 0, buf.length, pos);
         if (n <= 0) break;
         pos += n;
-        carry += decoder.write(buf.subarray(0, n));
-        let idx = carry.indexOf("\n");
-        while (idx >= 0) {
-          const line = carry.slice(0, idx);
-          carry = carry.slice(idx + 1);
-          if (pending !== null && !handleLine(pending, false)) return 0;
-          pending = line;
-          idx = carry.indexOf("\n");
-        }
+        if (!counter.push(decoder.write(buf.subarray(0, n)))) return 0;
       }
-      carry += decoder.end();
-      if (carry) {
-        if (pending !== null && !handleLine(pending, false)) return 0;
-        pending = carry;
-      }
-      if (pending !== null) handleLine(pending, true);
-      return count;
+      return counter.finish(decoder.end());
     } finally {
       closeSync(fd);
     }
   }
 
+  /** countParentNotes 的 async 等价（第 103 批）。 */
+  private async countParentNotesAsync(name: string): Promise<number> {
+    const path = this.notesPath(name);
+    let handle: Awaited<ReturnType<typeof openAsync>>;
+    try {
+      handle = await openAsync(path, "r");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
+      throw err;
+    }
+    const counter = this.createParentNoteCounter();
+    try {
+      const buf = Buffer.alloc(64 * 1024);
+      const decoder = new StringDecoder("utf-8");
+      let pos = 0;
+      for (;;) {
+        const { bytesRead } = await handle.read(buf, 0, buf.length, pos);
+        if (bytesRead <= 0) break;
+        pos += bytesRead;
+        if (!counter.push(decoder.write(buf.subarray(0, bytesRead)))) return 0;
+      }
+      return counter.finish(decoder.end());
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /** @deprecated 第 103 批登记：async 路径改用 listBasesAsync；同步版保留兼容。 */
   listBases(): (Record<string, unknown> & { notes: number })[] {
     const out: (Record<string, unknown> & { notes: number })[] = [];
     if (!existsSync(this.base)) return out;
@@ -770,6 +774,30 @@ export class KnowledgeBase {
         let count = 0;
         // 缺口 33 第二批：只计父块，子块不占条数。
         try { count = this.countParentNotes(name); } catch { count = 0; }
+        out.push({ ...meta, notes: count });
+      } catch { continue; }
+    }
+    return out;
+  }
+
+  /** listBases 的 async 等价（第 103 批）。 */
+  async listBasesAsync(): Promise<(Record<string, unknown> & { notes: number })[]> {
+    const out: (Record<string, unknown> & { notes: number })[] = [];
+    let entries: string[];
+    try {
+      entries = await readdirAsync(this.base);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return out;
+      throw err;
+    }
+    for (const entry of entries.sort()) {
+      const metaPath = join(this.base, entry, "kb.json");
+      try {
+        const meta = JSON.parse(await readFileAsync(metaPath, "utf-8")) as Record<string, unknown>;
+        const name = (meta["name"] as string) || entry;
+        let count = 0;
+        // 缺口 33 第二批：只计父块，子块不占条数。
+        try { count = await this.countParentNotesAsync(name); } catch { count = 0; }
         out.push({ ...meta, notes: count });
       } catch { continue; }
     }
@@ -938,11 +966,26 @@ export class KnowledgeBase {
    * 缺口 33 第二批：评分单元是子块（有子块的库）或父块（老库/短块）；
    * 先取 topK×3 个 BM25 候选做确定性 rerank，再按父块归并（同一父块
    * 只留最高分的那块，返回父块全文 + matchExcerpt 命中子块）。 */
+  /** @deprecated 第 103 批登记：async 路径改用 searchWithOptionsAsync；同步版保留兼容。 */
   searchWithOptions(name: string, query: string, opts: KnowledgeSearchOptions = {}): [number, Note][] {
     // 第 7 批：向量检索是异步的（要调本机向量服务出查询向量），同步接口
     // 遇到 vector: true 直接报错，不静默回落到 BM25、不假装是向量结果。
     if (opts.vector === true) throw new KnowledgeError("向量检索是异步的，请用 searchAsync 或 nyra kb search（--vector）");
-    const notes = this.loadNotes(name);
+    return this.searchLoadedNotes(this.loadNotes(name), query, opts);
+  }
+
+  /** searchWithOptions 的 async 等价（第 103 批）。 */
+  async searchWithOptionsAsync(
+    name: string,
+    query: string,
+    opts: KnowledgeSearchOptions = {},
+  ): Promise<[number, Note][]> {
+    if (opts.vector === true) throw new KnowledgeError("向量检索是异步的，请用 searchAsync 或 nyra kb search（--vector）");
+    return this.searchLoadedNotes(await this.loadNotesAsync(name), query, opts);
+  }
+
+  /** 已载入笔记的 BM25 评分核（第 103 批）。 */
+  private searchLoadedNotes(notes: Note[], query: string, opts: KnowledgeSearchOptions): [number, Note][] {
     const queryTokens = tokenize(query || "");
     if (!notes.length || !queryTokens.length) return [];
     const { topK, minScore, dateFrom, dateTo, rerank } = normalizeSearchOptions(opts);
@@ -1016,6 +1059,7 @@ export class KnowledgeBase {
     return merged.slice(0, opts.topK).filter(([score]) => score >= opts.minScore);
   }
 
+  /** @deprecated 第 103 批登记：async 路径改用 searchWithOptionsAsync；同步版保留兼容。 */
   search(name: string, query: string, topK = 5): [number, Note][] {
     return this.searchWithOptions(name, query, { topK });
   }

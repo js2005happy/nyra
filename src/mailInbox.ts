@@ -20,12 +20,13 @@
 // （邮件 id、线程、发件人、主题、run_id、模式）；入队与回信的对应关系
 // 在 ~/.nyra/mail-inbox-runs.json（最近 1000 条）。
 import { randomBytes } from "node:crypto";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
-  closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync,
+  closeSync, existsSync, fsyncSync, mkdirSync,
   openSync, readFileSync, renameSync, rmSync, writeSync,
 } from "node:fs";
 import {
-  copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync,
+  mkdir as mkdirAsync, open as openAsync,
   readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join} from "node:path";
@@ -116,12 +117,12 @@ export function validateMailInboxSettings(raw: Record<string, unknown>): MailInb
   return out;
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */}
 }
 
@@ -136,12 +137,12 @@ function atomicWriteJson(path: string, data: unknown): void {
   try { renameSync(tmp, path);} catch (err) { try { rmSync(tmp, { force: true});} catch { /* ignore */} throw err;}
 }
 
-async function backupCorruptAsync(path: string): Promise<void> {
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    await copyFileAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */}
 }
 
@@ -160,14 +161,15 @@ export function loadMailInboxSettings(home?: string): MailInboxSettings {
   const p = mailInboxPath(home);
   if (!existsSync(p)) return defaultMailInboxSettings();
   let raw: unknown;
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new MailInboxError("邮件入口设置文件损坏，已备份，请检查后重新设置");
   }
   if (!raw || typeof raw!== "object" || Array.isArray(raw)) {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new MailInboxError("邮件入口设置文件格式无效，已备份");
   }
   return validateMailInboxSettings(raw as Record<string, unknown>);
@@ -177,6 +179,7 @@ export function loadMailInboxSettings(home?: string): MailInboxSettings {
 export async function loadMailInboxSettingsAsync(home?: string): Promise<MailInboxSettings> {
   const p = mailInboxPath(home);
   let raw: unknown;
+  const fp = await fileFingerprintAsync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(await readFileAsync(p, "utf-8"));
   } catch (err) {
@@ -185,7 +188,7 @@ export async function loadMailInboxSettingsAsync(home?: string): Promise<MailInb
       const d = new Date();
       const pad = (n: number) => String(n).padStart(2, "0");
       const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-      await copyFileAsync(p, `${p}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+      await copyCorruptIfUnchangedAsync(p, `${p}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
     } catch { /* ignore */ }
     throw new MailInboxError("邮件入口设置文件损坏，已备份，请检查后重新设置");
   }
@@ -194,7 +197,7 @@ export async function loadMailInboxSettingsAsync(home?: string): Promise<MailInb
       const d = new Date();
       const pad = (n: number) => String(n).padStart(2, "0");
       const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-      await copyFileAsync(p, `${p}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+      await copyCorruptIfUnchangedAsync(p, `${p}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
     } catch { /* ignore */ }
     throw new MailInboxError("邮件入口设置文件格式无效，已备份");
   }
@@ -253,12 +256,13 @@ function decodeMailInboxRuns(raw: { runs?: unknown}): MailInboxRun[] {
 export function loadMailInboxRuns(home: string): MailInboxRun[] {
   const p = mailInboxRunsPath(home);
   if (!existsSync(p)) return [];
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeMailInboxRuns(JSON.parse(readFileSync(p, "utf-8")) as { runs?: unknown});
   } catch {
     // 账本只是入队↔回信的对应关系，不是安全控制：损坏就备份后从空开始，
     // 已入队的任务不受影响（seenIds 仍防重复入队），不拦轮询。
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     return [];
   }
 }
@@ -266,11 +270,12 @@ export function loadMailInboxRuns(home: string): MailInboxRun[] {
 /** loadMailInboxRuns 的 async 等价（第 94 批）：不存在回空、损坏备份后回空。 */
 export async function loadMailInboxRunsAsync(home: string): Promise<MailInboxRun[]> {
   const p = mailInboxRunsPath(home);
+  const fp = await fileFingerprintAsync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeMailInboxRuns(JSON.parse(await readFileAsync(p, "utf-8")) as { runs?: unknown});
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-    await backupCorruptAsync(p);
+    await backupCorruptAsync(p, fp);
     return [];
   }
 }
@@ -352,10 +357,11 @@ function decodeMailInboxPollState(raw: Partial<MailInboxPollState>): MailInboxPo
 export function loadMailInboxPollState(home: string): MailInboxPollState {
   const p = mailInboxPollStatePath(home);
   if (!existsSync(p)) return { lastPollAt: null, seenIds: []};
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeMailInboxPollState(JSON.parse(readFileSync(p, "utf-8")) as Partial<MailInboxPollState>);
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     return { lastPollAt: null, seenIds: []};
   }
 }
@@ -363,11 +369,12 @@ export function loadMailInboxPollState(home: string): MailInboxPollState {
 /** loadMailInboxPollState 的 async 等价（第 94 批）：不存在回空、损坏备份后回空。 */
 export async function loadMailInboxPollStateAsync(home: string): Promise<MailInboxPollState> {
   const p = mailInboxPollStatePath(home);
+  const fp = await fileFingerprintAsync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     return decodeMailInboxPollState(JSON.parse(await readFileAsync(p, "utf-8")) as Partial<MailInboxPollState>);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { lastPollAt: null, seenIds: []};
-    await backupCorruptAsync(p);
+    await backupCorruptAsync(p, fp);
     return { lastPollAt: null, seenIds: []};
   }
 }
