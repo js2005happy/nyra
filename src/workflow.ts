@@ -1,10 +1,4 @@
-// src/workflow.ts — 缺口 25：声明式可复用工作流（DSL + 三种执行形态 + 审批节点 + dry-run）。
 //
-// 做法借的是 Dify 的声明式 Workflow DSL（YAML/JSON 文本、节点编排、Human Input
-// 审批节点）与 Proto 的三级复用阶梯（工作流激活前先拿真实数据试跑、通过才激活；
-// 非活跃测试只预览写/发动作而不真执行），不抄 Dify 的节点 API 形状与画布交互，
-// 也不拿 Proto 的演示数字当事实。G-5 的三种执行形态（固定图 / 协调者 / 动态）：
-// 第一批做了固定图，第二批加了协调者与动态（见下文「协调者循环」一节）。
 //
 // 节点就是 Nyra 已有的东西——工具调用、技能、delegate 子 agent、知识检索、
 // LLM 判断；分支/循环/并行是 DSL 里的控制结构，不是新概念。简单决策用 if/else，
@@ -54,11 +48,12 @@
 // 本模块对 tools.ts / agent.ts / tasks.ts 只做动态 import（函数内 import）：
 // 工具执行与模型调用只在真的跑到模型节点时才加载，避免把重依赖拉进纯 DSL
 // 解析路径；且 tools → creator 的模块求值链不在本模块的静态 import 里。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync, chmodSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync, chmodSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { jsonShapeProblem, limitFromEnv } from "./resourceLimits.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, basename } from "node:path";
-import { resolveHome, loadConfig } from "./config.ts";
+import { resolveHome, loadConfig, loadConfigAsync } from "./config.ts";
 import { agentGate } from "./agentGate.ts";
 import { installProcessCancelSignal, throwIfSignalAborted } from "./cancel.ts";
 import { FSYNC_COALESCE_MS } from "./fsyncCoalesce.ts";
@@ -99,7 +94,7 @@ import {
 } from "./interrupts.ts";
 import { RunStore } from "./runs.ts";
 import { cronMinIntervalMinutes, MAX_CONSECUTIVE_FAILURES, MAX_ENABLED_ROUTINES, MIN_CRON_INTERVAL_MINUTES } from "./cronMaturity.ts";
-import { enqueueReviewItem, getReviewItem } from "./reviewQueue.ts";
+import { enqueueReviewItemAsync, getReviewItemAsync } from "./reviewQueue.ts";
 import { UsageLedger } from "./usageLedger.ts";
 import { resolvePricing, computeCostUsd } from "./cost.ts";
 import type { Pricing } from "./cost.ts";
@@ -372,11 +367,12 @@ function readJsonLedger<T>(path: string): T | null {
     throw new WorkflowError(`账本超过上限 ${maxBytes} 字节（NYRA_LIMIT_WORKFLOW_LEDGER_BYTES 可放宽）：${path}（${size} 字节）`);
   }
   let parsed: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
   } catch {
     const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    try { copyFileSync(path, backup); } catch { /* 备份失败也不挡抛错 */ }
+    try { copyCorruptIfUnchangedSync(path, backup, fp); } catch { /* 备份失败也不挡抛错 */ }
     throw new WorkflowError(`账本损坏，已备份到 ${backup}：${path}`);
   }
   const depthProblem = jsonShapeProblem(parsed, jsonShapeLimits().maxDepth, Number.MAX_SAFE_INTEGER);
@@ -1429,6 +1425,10 @@ export interface WorkflowRunOptions {
    *  都接同一信号；每步/每轮/每分支开始前先查，已取消不执行新
    *  副作用。不传 = 旧行为。getProvider 本地构造不可取消（低风险）。 */
   signal?: AbortSignal | null;
+  /**
+   * 第 101 批：已 async 预加载好的配置（WorkflowRunner.createAsync
+   */
+  config?: Record<string, unknown>;
 }
 
 function truncateOutput(text: string, max = MAX_OUTPUT_CHARS): string {
@@ -1485,6 +1485,9 @@ class WorkflowRunner {
   /** 第 69 批：运行级取消信号（取闸格排队可中断，见 WorkflowRunOptions.signal）。 */
   signal: AbortSignal | null;
 
+  /**
+   * @deprecated 第 101 批登记：async 路径改用 WorkflowRunner.createAsync
+   */
   constructor(def: WorkflowDefinition, inputs: Record<string, unknown>, opts: WorkflowRunOptions, existingRun?: WorkflowRun) {
     this.def = def;
     this.inputs = inputs;
@@ -1496,7 +1499,7 @@ class WorkflowRunner {
     this.providerFactory = opts.providerFactory ?? null;
     this.store = new RunStore(join(opts.home, "runs"));
     this.ledger = new UsageLedger(opts.home);
-    this.config = loadConfig(opts.home);
+    this.config = opts.config ?? loadConfig(opts.home);
     this.stepCheckpointStore = opts.stepCheckpointStore ?? resolveStepCheckpointStore(opts.home, { config: this.config });
     this.stepInputOverrides = opts.stepInputOverrides ?? new Map();
     this.signal = opts.signal ?? null;
@@ -1556,6 +1559,17 @@ class WorkflowRunner {
     }
     const storeRun = this.store.create(`工作流 ${def.name}`, `workflow-${this.run.id}`, this.workdir, this.mode, 1);
     this.storeRunId = storeRun.run_id;
+  }
+
+  /**
+   * 构造器的 async 工厂双生（第 101 批）：config 未注入时先
+   */
+  static async createAsync(
+    def: WorkflowDefinition, inputs: Record<string, unknown>,
+    opts: WorkflowRunOptions, existingRun?: WorkflowRun,
+  ): Promise<WorkflowRunner> {
+    const config = opts.config ?? await loadConfigAsync(opts.home);
+    return new WorkflowRunner(def, inputs, { ...opts, config }, existingRun);
   }
 
   emit(type: string, fields: Record<string, unknown>): void {
@@ -1856,14 +1870,15 @@ class WorkflowRunner {
         if (step.type === "skill") {
           // 第 81 批（80 批登记）：步骤执行本就 async，技能渲染切
           // async 版；默认不开 execute，占位与文案口径不变。
-          const { loadSkills, readSkillBodyAsync, canonicalSkillDirs } = await import("./skills.ts");
-          const skills = loadSkills(canonicalSkillDirs(this.workdir, this.home));
+          // 第 99 批：技能加载同切 loadSkillsAsync，顺序不变。
+          const { loadSkillsAsync, readSkillBodyAsync, canonicalSkillDirs } = await import("./skills.ts");
+          const skills = await loadSkillsAsync(canonicalSkillDirs(this.workdir, this.home));
           const skillBody = await readSkillBodyAsync(skills, step.skill ?? "");
           task = `${skillBody}\n\n任务：${taskText}`;
         } else {
           task = taskText;
         }
-        const agent = new Agent(provider, {
+        const agent = await Agent.createAsync(provider, {
           workdir: this.workdir, mode: this.mode, maxTurns,
           sessionId: `wf-${this.run.id}`, messages: [], interactive: false,
           home: this.home, reviewerModel: undefined,
@@ -1914,7 +1929,7 @@ class WorkflowRunner {
       if (step.type === "approve") {
         const title = String(renderTemplate(step.title ?? "", this.scope));
         const summary = step.summary ? String(renderTemplate(step.summary, this.scope)) : "";
-        const { item } = enqueueReviewItem(this.home, {
+        const { item } = await enqueueReviewItemAsync(this.home, {
           source: "automation",
           title: `工作流 ${this.def.name} 审批：${title}`.slice(0, 200),
           summary: summary || "人工批复后继续跑，拒绝按 on_reject 处理。",
@@ -2343,7 +2358,7 @@ class WorkflowRunner {
         }
         if (decision.action === "ask") {
           const question = decision.question!;
-          const { item } = enqueueReviewItem(this.home, {
+          const { item } = await enqueueReviewItemAsync(this.home, {
             source: "automation",
             title: `工作流 ${this.def.name} 提问：${question.slice(0, 200)}`,
             summary: question,
@@ -2420,7 +2435,8 @@ function defaultProviderFactory(home: string): () => Promise<ProviderLike> {
   return async () => {
     if (cached) return cached;
     const { buildProvider } = await import("./tasks.ts");
-    const [provider] = buildProvider(loadConfig(home), home);
+    // 第 99 批：工厂本就是 async，配置读切 loadConfigAsync。
+    const [provider] = buildProvider(await loadConfigAsync(home), home);
     cached = provider as unknown as ProviderLike;
     return cached;
   };
@@ -2487,7 +2503,7 @@ export async function runWorkflowByName(home: string, name: string, inputOverrid
  */
 export async function runWorkflowDefinition(home: string, def: WorkflowDefinition, inputOverrides: Record<string, unknown>, req: WorkflowRunRequest): Promise<WorkflowRun> {
   const inputs = resolveInputs(def, inputOverrides);
-  const runner = new WorkflowRunner(def, inputs, {
+  const runner = await WorkflowRunner.createAsync(def, inputs, {
     home, workdir: req.workdir, mode: req.mode, interactive: req.interactive,
     maxCostUsd: req.maxCostUsd,
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),
@@ -2518,7 +2534,7 @@ export async function trialWorkflow(home: string, name: string, inputOverrides: 
   if (!confirm) throw new WorkflowError("试跑会真实执行（写/发动作都会真发生），须加 --yes 确认");
   const { def } = loadWorkflowDefinitionFile(home, name);
   const inputs = resolveInputs(def, inputOverrides);
-  const runner = new WorkflowRunner(def, inputs, {
+  const runner = await WorkflowRunner.createAsync(def, inputs, {
     home, workdir: req.workdir, mode: req.mode, interactive: req.interactive,
     maxCostUsd: req.maxCostUsd,
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),
@@ -2637,7 +2653,7 @@ export async function resumeWorkflow(home: string, runId: string, req: WorkflowR
     throw new WorkflowError(`运行 ${runId} 的挂起信息不完整`);
   }
   const isCoordinator = run.definition.mode !== "fixed";
-  const runner = new WorkflowRunner(run.definition, run.inputs, {
+  const runner = await WorkflowRunner.createAsync(run.definition, run.inputs, {
     home, workdir: req.workdir, mode: req.mode, interactive: req.interactive,
     maxCostUsd: req.maxCostUsd,
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),
@@ -2654,7 +2670,8 @@ export async function resumeWorkflow(home: string, runId: string, req: WorkflowR
     return runner.runFrom(nextIndex);
   };
   if (run.pendingNodeId === ASK_NODE_ID) {
-    const askItem = getReviewItem(home, run.reviewItemId);
+    // 第 99 批：review 只读面切 Async 双生（resumeWorkflow 本就 async）。
+    const askItem = await getReviewItemAsync(home, run.reviewItemId);
     if (askItem.status === "approved" || askItem.status === "applied") {
       // ask 节点 id 避开计划里已有的步骤 id（scope 里同名会互相覆盖）。
       let askId = `ask-${runner.coordinatorRound()}`;
@@ -2685,7 +2702,7 @@ export async function resumeWorkflow(home: string, runId: string, req: WorkflowR
   if (!step || step.id !== run.pendingNodeId) {
     throw new WorkflowError(`运行 ${runId} 的挂起节点对不上定义快照`);
   }
-  const item = getReviewItem(home, run.reviewItemId);
+  const item = await getReviewItemAsync(home, run.reviewItemId);
   const title = step.title ?? step.id;
   if (item.status === "approved" || item.status === "applied") {
     const approved: WorkflowNodeResult = {
@@ -2811,7 +2828,7 @@ export async function resumeWorkflowFromInterrupt(home: string, runId: string, r
   if (it.point === "before" && decision === "edit") {
     overrides.set(step.id, validateStepEditValues(step, it.editedValues ?? {}));
   }
-  const runner = new WorkflowRunner(run.definition, run.inputs, {
+  const runner = await WorkflowRunner.createAsync(run.definition, run.inputs, {
     home, workdir: req.workdir, mode: req.mode, interactive: req.interactive,
     maxCostUsd: req.maxCostUsd,
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),
@@ -2922,7 +2939,7 @@ export async function replayWorkflowFromCheckpoint(
     coordinator: null,
     replayedFrom: { runId, stepId: plan.fromStepId, at: nowIso() },
   };
-  const runner = new WorkflowRunner(run.definition, run.inputs, {
+  const runner = await WorkflowRunner.createAsync(run.definition, run.inputs, {
     home, workdir: req.workdir, mode: req.mode, interactive: req.interactive,
     maxCostUsd: req.maxCostUsd,
     providerFactory: req.providerFactory ?? defaultProviderFactory(home),

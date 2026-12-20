@@ -21,7 +21,8 @@
 // G-P1-38 cron 成熟语义：漏跑补跑（catch_up once/skip + 窗口）与配额 hold
 // （quota_hold_until）与事故账（cron-incidents.jsonl）见 src/cronMaturity.ts；
 // 本文件只负责把这三件接进触发器执行（状态字段、每轮判定、CLI 读数）。
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { loadWorkflowDefinitionFile, loadWorkflowRegistry, runWorkflowByName } from "./workflow.ts";
@@ -30,7 +31,7 @@ import {
   appendCronIncident, cronMatches, cronMinIntervalMinutes, findActiveCostPause, missedCronMinutes, minuteKey, parseMinuteKey,
   MAX_CONSECUTIVE_FAILURES, MAX_ENABLED_ROUTINES, MIN_CRON_INTERVAL_MINUTES,
 } from "./cronMaturity.ts";
-import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
 
 /** cron 匹配仍从这里导出（threads.ts 与旧测试的 import 不用改）。 */
@@ -108,12 +109,12 @@ export function workflowTriggersPath(home: string): string {
   return join(home, WORKFLOW_TRIGGERS_FILE);
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    copyFileSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${stamp}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -123,14 +124,15 @@ export function loadWorkflowTriggerState(home: string): WorkflowTriggerState {
   if (!existsSync(p)) return empty;
   if (lstatSync(p).isSymbolicLink()) throw new WorkflowTriggerError("触发器状态文件不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(p); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
   } catch {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new WorkflowTriggerError("触发器状态文件损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as { version?: number }).version !== 1) {
-    backupCorrupt(p);
+    backupCorrupt(p, fp);
     throw new WorkflowTriggerError("触发器状态文件格式无效，已备份");
   }
   const r = raw as Partial<WorkflowTriggerState>;
@@ -468,7 +470,7 @@ function appendTriggerEvidence(home: string, entry: Record<string, unknown>): vo
     try {
       writeSync(fd, JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", null, "utf-8");
     } finally { closeSync(fd); }
-    scheduleCoalescedFsync(path);
+    void scheduleCoalescedFsyncAsync(path);
   } catch { /* 证据落盘失败不破坏触发 */ }
 }
 

@@ -1,24 +1,8 @@
-// src/writeGate.ts — 第 1 批 G-P0-4：单写者门（学 Qwen Code Agent Teams 的
-// single worktree writer）。
-//
-// 规则：团队模式下，同一时间、同一个团队、同一个文件只允许一个 agent 写。
-// 写者名额由参谋长持有、显式移交；没名额的写操作被拦下并记审计与事件。
-// 不在团队里（teamId 为空）时门是关的，单人行为完全不变。
-//
-// 租约键 =（团队，工作区相对路径）；TTL 1 小时，僵尸租约过期后可被接管。
-// 账本 ~/.nyra/write-gate.json 原子写 0600、损坏先备份再抛错；审计进
-// write-gate-audit.jsonl（只记团队 id、相对路径、持有者，不记绝对路径、
-// 不记文件内容）。
-//
-// 导入方向红线：本文件 import team.ts（要认参谋长是谁），team.ts 又
-// import 本文件（writer 子命令）——这个自循环没事（顶层代码不用对方
-// 的绑定）。但 tools.ts 绝不能静态 import 本文件：team → governance →
-// marketplace → creator → tools.ts 的链会让 creator 的顶层代码在
-// TOOL_SCHEMAS 还没初始化完时就跑，直接炸掉；tools.ts 的门检查须在
-// executeTool 里动态 import（见 tools.ts 里的注释）。
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+// src/writeGate.ts — 单写者门（G-P0-4）：团队模式下同团队同文件只许一个 agent 写，名额由参谋长持有/移交，无名额拦截并记审计与事件；不在团队时门关、单人行为不变。租约键=(团队,工作区相对路径)，TTL 1 小时。账本 write-gate.json 原子写 0600、损坏先备份再抛；审计 write-gate-audit.jsonl 只记团队 id/相对路径/持有者。导入红线：本文件与 team.ts 互引（顶层不用对方绑定）；tools.ts 绝不能静态 import 本文件（会成环炸 TOOL_SCHEMAS 初始化），门检查在 executeTool 里动态 import。
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
-  appendFile as appendFileAsync, copyFile as copyFileAsync, lstat as lstatAsync,
+  appendFile as appendFileAsync, lstat as lstatAsync,
   mkdir as mkdirAsync, readFile as readFileAsync, rename as renameAsync,
   rm as rmAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
@@ -27,7 +11,7 @@ import { getTeam, getTeamAsync } from "./team.ts";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
+import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "./resourceLimits.ts";
 import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
 
 export class WriteGateError extends Error {}
@@ -74,9 +58,9 @@ export function normalizeGateFile(path: string): string | null {
   return parts.join("/");
 }
 
-function backupCorrupt(path: string): void {
+function backupCorrupt(path: string, fp: string): void {
   try {
-    copyFileSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    copyCorruptIfUnchangedSync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -85,15 +69,16 @@ export function loadWriteGateStore(home: string): WriteGateStore {
   if (!existsSync(path)) return { version: 1, leases: [] };
   if (lstatSync(path).isSymbolicLink()) throw new WriteGateError("单写者门账本不能是符号链接");
   let raw: unknown;
+  const fp = fileFingerprintSync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new WriteGateError("单写者门账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as WriteGateStore).version !== 1 ||
     !Array.isArray((raw as WriteGateStore).leases)) {
-    backupCorrupt(path);
+    backupCorrupt(path, fp);
     throw new WriteGateError("单写者门账本格式无效，已备份");
   }
   return raw as WriteGateStore;
@@ -256,9 +241,7 @@ function transferWriteLeaseLocked(home: string, teamId: string, file: string, fr
 }
 
 export type GateCheck =
-  // grantOnWrite: true = “这次写放行、但租约还没记”——参谋长首次写某文件
-  // 时置：租约只在写操作真落地后才由调用方记（见 tools.ts），写被模式/
-  // 审批/审查拦下时不占名额，否则被拒的写白白占租约一小时。
+  //grantOnWrite: true = “这次写放行、但租约还没记”——参谋长首次写某文件时置：租约只在写操作真落地后才由调用方记（见 tools.ts），写被模式/审批/审查拦下时不占名额，否则被拒的写白白占租约一小时。
   | { decision: "allow"; holder: string; grantOnWrite?: boolean }
   | { decision: "deny"; holder: string | null; reason: string };
 
@@ -283,8 +266,7 @@ function checkWriteGateLocked(home: string, teamId: string, key: string, agent: 
   const existing = findLease(store, teamId, key);
   if (!existing) {
     if (agent === chief) {
-      // 只放行、不占名额：租约由调用方在写操作真落地后记（grantOnWrite）。
-      // 查门时就占名额会让一次被模式/审批拦下的写白白占租约一小时。
+      //只放行、不占名额：租约由调用方在写操作真落地后记（grantOnWrite）。查门时就占名额会让一次被模式/审批拦下的写白白占租约一小时。
       return { decision: "allow", holder: agent, grantOnWrite: true };
     }
     return {
@@ -327,20 +309,11 @@ function releaseAllWriterLeasesLocked(home: string, teamId: string, holder: stri
   return held.length;
 }
 
-// ---------------------------------------------------------------------------
-// 第 87 批：async 等价面（86 批登记 writeGate 同步调用方迁移）。
-// 团队校验走 getTeamAsync、账本/审计 IO 走 fs/promises、写临界区与同步版
-// 同一把目录锁（.write-gate-ledger.lock，owner/stale/超时文案逐字一致）
-// 跨进程互斥；判定/文案/fail-closed 口径与同步版逐字一致。同步面保留
-// 兼容（team/agent/tools 同步调用方未切，登记残余，真拆前须确认无外部
-// 同步调用方）。残余：审计分段轮转 rotateLedgerIfNeeded 仍同步小查、
-// scheduleCoalescedFsync 当时仍同步登记（第 94 批起 async 审计改调
-// scheduleCoalescedFsyncAsync、到期 async 刷盘）。
-// ---------------------------------------------------------------------------
+// 第 87 批 async 等价面：团队校验/账本/审计走 async，写临界区与同步版同一把目录锁，判定/文案/fail-closed 逐字一致；同步面保留兼容（同步调用方未切，真拆前须确认无外部同步调用方）。审计轮转 114 切 rotateLedgerIfNeededAsync、fsync 94 切 scheduleCoalescedFsyncAsync。
 
-async function backupCorruptAsync(path: string): Promise<void> {
+async function backupCorruptAsync(path: string, fp: string): Promise<void> {
   try {
-    await copyFileAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    await copyCorruptIfUnchangedAsync(path, `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`, fp);
   } catch { /* ignore */ }
 }
 
@@ -356,15 +329,16 @@ export async function loadWriteGateStoreAsync(home: string): Promise<WriteGateSt
   }
   if (st.isSymbolicLink()) throw new WriteGateError("单写者门账本不能是符号链接");
   let raw: unknown;
+  const fp = await fileFingerprintAsync(path); // 111：诊断读前指纹，备份复检防误标好版
   try {
     raw = JSON.parse(await readFileAsync(path, "utf-8"));
   } catch {
-    await backupCorruptAsync(path);
+    await backupCorruptAsync(path, fp);
     throw new WriteGateError("单写者门账本损坏，已备份，请检查后恢复");
   }
   if (!raw || typeof raw !== "object" || (raw as WriteGateStore).version !== 1 ||
     !Array.isArray((raw as WriteGateStore).leases)) {
-    await backupCorruptAsync(path);
+    await backupCorruptAsync(path, fp);
     throw new WriteGateError("单写者门账本格式无效，已备份");
   }
   return raw as WriteGateStore;
@@ -396,7 +370,7 @@ export async function appendWriteGateAuditAsync(home: string, entry: Record<stri
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
     }
-    rotateLedgerIfNeeded(path); // 分段轮转仍同步小查（见本节残余登记）
+    await rotateLedgerIfNeededAsync(path); // 114：分段轮转切 async 双生（87 残余关闭）
     await appendFileAsync(path, JSON.stringify({ at: nowIso(), ...entry }) + "\n", { encoding: "utf-8", mode: 0o600 });
     void scheduleCoalescedFsyncAsync(path);
     return true;
