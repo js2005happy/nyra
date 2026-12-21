@@ -2,7 +2,8 @@
 // 规划只读（read_file/list_dir）、轮数与读取次数有界；执行前必须提供
 // plan.md 全文 SHA-256，文件改动即失效。
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
+import { existsSync, lstatSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { executeTool, type ToolContext } from "./tools.ts";
 
@@ -136,7 +137,7 @@ export function savePlan(workdir: string, text: string): string {
   try {
     writeFileSync(tmp, data);
     planPath(workdir); // 替换前再查一次符号链接/目录。
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } finally {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
   }

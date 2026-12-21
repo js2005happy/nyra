@@ -32,12 +32,12 @@
 // 损坏先备份再抛错，不静默重建；审计 ~/.nyra/org-audit.jsonl 只追加，
 // 只记动作、组织 id、账号 id、角色，不记邮箱、不记 token；组织变更另
 // 记一条运行事件（org_created 等，见 src/runs.ts 的 EVENT_FIELDS）。
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   chmod as chmodAsync, lstat as lstatAsync,
-  mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
-  rename as renameAsync, rm as rmAsync,
+  mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -152,7 +152,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -181,7 +181,7 @@ async function writeJsonAtomicAsync(home: string, filename: string, data: string
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

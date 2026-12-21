@@ -22,10 +22,11 @@
 //  4. 超时在 Python 里表现为 TimeoutError 类型名；这里统一报“超时”。
 
 import { promises as dnsPromises } from "node:dns";
+import { renameRetrySync } from "./leafLock.ts";
 import { isIP } from "node:net";
 import {
   chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync,
+  openSync, readFileSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -1162,7 +1163,7 @@ function commitLedger(path: string, data: LedgerData): string {
       } catch { /* Windows 没有 POSIX 权限位 */ }
     }
     ensureSafeLedger(path);
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
     renamed = true;
   } finally {
     if (!renamed) {

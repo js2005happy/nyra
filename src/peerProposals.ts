@@ -16,7 +16,8 @@
 // 由机主上下文执行一次（origin 改回 local，走全部的门：审查、judge、
 // 单写者门一个不少）；拒绝 = 直接标 declined，不执行。提议本身不过期，
 // 机主不批就一直挂着，不静默执行、不自动过期执行。
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -99,7 +100,7 @@ export function savePeerProposals(home: string, store: PeerProposalStore): void 
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

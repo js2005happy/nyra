@@ -20,7 +20,8 @@
 // 注意：PairingHost 的 CODE_TTL_SECONDS=600 是另一条旧路径，网页端走
 // DeviceRegistry 的 300 秒，以此为准。
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createSocket, type Socket } from "node:dgram";
 import { resolveNyraHome } from "./memory.ts";
@@ -128,7 +129,7 @@ export class DeviceRegistry {
     const tmp = `${this.path}.${randomBytes(4).toString("hex")}.tmp`;
     try {
       writeFileSync(tmp, JSON.stringify({ devices: this.devices }, null, 1), { encoding: "utf-8", mode: 0o600 });
-      renameSync(tmp, this.path);
+      renameRetrySync(tmp, this.path);
     } catch (err) {
       try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
       throw err;

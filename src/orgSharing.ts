@@ -33,11 +33,11 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeSync,
 } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -71,8 +71,7 @@ import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync, readLedgerAllLines, readLedgerAllLinesAsync } from "./resourceLimits.ts";
 import {
   chmod as chmodAsync, lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync,
+  open as openAsync, readFile as readFileAsync, rm as rmAsync, stat as statAsync,
 } from "node:fs/promises";
 import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
@@ -227,7 +226,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -256,7 +255,7 @@ async function writeJsonAtomicAsync(home: string, filename: string, data: string
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

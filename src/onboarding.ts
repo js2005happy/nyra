@@ -37,7 +37,8 @@
 // - 导入的模板包先验后装：形状不对、技能名不合法、技能文件不存在、deny
 //   规则解析不出，一律拒绝、不写任何东西；
 // - 事件只记元数据（agent、角色、模板 id、技能名），不记问答原文与绝对路径。
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { join, dirname, basename, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -51,7 +52,7 @@ import {
   defaultSoul, loadSoulAsync, saveSoul, saveSoulAsync, soulExistsAsync, newTenetId, validateSoulAgentId,
   type SoulFile, type SoulTenet,
 } from "./soul.ts";
-import { access as accessAsync, chmod as chmodAsync, copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync, rm as rmAsync } from "node:fs/promises";
+import { access as accessAsync, chmod as chmodAsync, copyFile as copyFileAsync, mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync } from "node:fs/promises";
 import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
 export const ONBOARDING_FILE = "onboarding.json";
@@ -295,7 +296,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -670,7 +671,7 @@ export function saveCustomTemplate(home: string, pack: RoleTemplate, opts?: { fo
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -697,7 +698,7 @@ export function exportRoleTemplate(home: string, id: string, outPath: string, op
     closeSync(fd);
   }
   try {
-    renameSync(tmp, target);
+    renameRetrySync(tmp, target);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -719,7 +720,7 @@ async function writeJsonAtomicAsync(home: string, filename: string, data: string
   const tmp = join(dir, `.${filename}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   const fh = await openAsync(tmp, "w", 0o600);
   try { await fh.writeFile(data, "utf-8"); await fh.sync(); } finally { await fh.close(); }
-  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 async function existsAsync(path: string): Promise<boolean> { try { await accessAsync(path); return true; } catch { return false; } }
 export async function onboardingExistsAsync(home: string): Promise<boolean> { return existsAsync(onboardingFilePath(home)); }
@@ -838,7 +839,7 @@ async function writePackAtomicAsync(dir: string, filename: string, pack: RoleTem
   const tmp = join(dir, `.${basename(filename, ".json")}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   const fh = await openAsync(tmp, "w", 0o600);
   try { await fh.writeFile(JSON.stringify(packToFile(pack), null, 2) + "\n", "utf-8"); await fh.sync(); } finally { await fh.close(); }
-  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 export async function saveCustomTemplateAsync(home: string, pack: RoleTemplate, opts?: { force?: boolean }): Promise<void> {
   const dir = customTemplatesDir(home);

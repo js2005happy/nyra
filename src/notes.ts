@@ -11,12 +11,13 @@
  * 标签 = frontmatter tags + 行内 #tag；链接 = [[目标]] / [[目标|别名]]，
  * 反向链接靠全库扫描算出来，不另建索引文件。
  */
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { randomUUID } from "node:crypto";
 import {
   appendFile as appendFileAsync, chmod as chmodAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, readdir as readdirAsync,
-  realpath as realpathAsync, rename as renameAsync, rm as rmAsync,
+  realpath as realpathAsync, rm as rmAsync,
   stat as statAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
@@ -92,7 +93,7 @@ export function saveNoteLibraries(home: string, libs: NoteLibrary[]): void {
   const path = notesRegistryPath(home);
   const tmp = `${path}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify({ libraries: libs }, null, 2), { encoding: "utf-8", mode: 0o600 });
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 /**
@@ -109,7 +110,7 @@ export async function saveNoteLibrariesAsync(home: string, libs: NoteLibrary[]):
   try {
     await writeFileAsync(tmp, JSON.stringify({ libraries: libs }, null, 2), { encoding: "utf-8", mode: 0o600 });
     await chmodAsync(tmp, 0o600);
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err: unknown) {
     try { await rmAsync(tmp, { force: true }); } catch { /* 清理失败不盖住原错误 */ }
     throw err;

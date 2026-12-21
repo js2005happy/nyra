@@ -29,8 +29,9 @@
 // - 好友请求 / 批准 / 拒绝 / 拉黑 / 删除都进三处审计：对端审计
 //   （peer-audit.jsonl）、运行事件（friend_*，只记对端名与指纹）。
 import { randomBytes, createHash} from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts";
 import { createInterface } from "node:readline";
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync} from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync} from "node:fs";
 import { readFile as readFileAsync } from "node:fs/promises";
 import { join} from "node:path";
 import { loadConfig, saveConfigAsync, VERSION} from "./config.ts";
@@ -536,7 +537,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

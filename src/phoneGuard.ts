@@ -8,8 +8,9 @@
 // 删默认项（删要单独确认，CLI 增删是下一批）。
 import {
   accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync,
-  renameSync, rmSync, statSync, writeFileSync,
+  rmSync, statSync, writeFileSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { join } from "node:path";
 import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
@@ -110,7 +111,7 @@ function writeJsonAtomic(home: string, name: string, data: unknown): void {
   } catch {
     // 部分文件系统不支持 chmod，不拦。
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 function readJsonFile<T>(home: string, name: string, fallback: T): T {

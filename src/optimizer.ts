@@ -13,12 +13,12 @@
 //   - 循环有硬上限：maxIterations（默认 3）、maxMinutes（默认 60）；
 //   - 提议只记元数据与文本替换对，不调模型、不自动重跑、不自动改代码——
 //     唯一的自动动作是 verify 失败后的回滚。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+  open as openAsync, readFile as readFileAsync, rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { dirname, join, resolve, relative, basename, sep } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -125,7 +125,7 @@ function saveJsonAtomic(home: string, file: string, data: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 /** 提案账本整表校验（第 94 批抽出，同步/async 双生共用判定核心）：
@@ -207,7 +207,7 @@ async function saveJsonAtomicAsync(
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

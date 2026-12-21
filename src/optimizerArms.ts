@@ -10,12 +10,12 @@
 //   两边都能引它而不成环。第 96 批：第 95 批暂居 optimizer.ts 的
 //   Async 双生迁回本叶模块（判定口径不变），optimizer.ts 只
 //   import/re-export 保持 API 不变；同步版保留兼容并标 @deprecated。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync,
+  open as openAsync, readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -83,7 +83,7 @@ function saveJsonAtomic(home: string, file: string, data: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 /** 臂账本整表校验（第 96 批抽出，同步/async 双生共用判定核心）：
@@ -224,7 +224,7 @@ async function saveJsonAtomicAsync(home: string, file: string, data: unknown): P
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

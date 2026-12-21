@@ -8,8 +8,7 @@ import {
 } from "node:fs";
 import {
   copyFile as copyFileAsync, lstat as lstatAsync, mkdir as mkdirAsync,
-  readFile as readFileAsync, readdir as readdirAsync, realpath as realpathAsync,
-  rename as renameAsync, rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+  readFile as readFileAsync, readdir as readdirAsync, realpath as realpathAsync, rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { join, resolve, dirname, basename, sep } from "node:path";
 import { tmpdir } from "node:os";
@@ -1389,7 +1388,7 @@ export function rollbackPluginAsync(home: string, name: string): Promise<Rollbac
       await copyFileAsync(join(snapDir, ...rel.split("/")), target);
     }
     await rmAsync(snapDir, { recursive: true, force: true });
-    await renameAsync(curSnap, snapDir);
+    await renameRetryAsync(curSnap, snapDir);
     const treeHash = prev.tree_hash ?? pluginTreeHash(prev.files);
     const chainHash = installChainHash(rec.chain_hash, prev.version, treeHash);
     lock.plugins[name] = {

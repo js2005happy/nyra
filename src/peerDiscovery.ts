@@ -18,7 +18,8 @@
 //   TOFU 钉住的钥匙变了（mismatch）同样拒绝，并报出原因。
 // - 种子地址是机主给的（CLI 参数或配置文件）：本批不做局域网 mDNS
 //   扫描、不做公开爬取——发现范围由机主点名，不静默扫网。
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -93,7 +94,7 @@ export function savePeerDiscovery(home: string, store: PeerDiscoveryStore): void
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

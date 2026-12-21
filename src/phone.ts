@@ -12,7 +12,8 @@
 //   - 一个任务同时只持一把 App 锁，换 App 先放旧锁——互相等不会发生。
 //   - 登录 / 验证码 / 支付一律交回用户（交接请求），Nyra 不读短信验证码。
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withFileLock } from "./fileLock.ts";
 
@@ -331,7 +332,7 @@ export function writePhoneState(home: string, state: PhoneStateFile): void {
   const path = join(home, PHONE_STATE_NAME);
   const tmp = `${path}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 /**
@@ -387,7 +388,7 @@ export function issuePhonePairCode(home: string): string {
   withFileLock(home, "phone-pair-code", () => {
     const tmp = `${path}.tmp-${process.pid}`;
     writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", { mode: 0o600 });
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   }, { label: "手机配对码" });
   // 出新码即回到 code-shown（旧的已配对状态不被新码冲掉：只在未配对/
   // code-shown 时才写；已配对的机器重出码不降级）。
@@ -432,7 +433,7 @@ export function verifyPhonePairCode(home: string, code: string): boolean {
     try {
       const tmp = `${path}.tmp-${process.pid}`;
       writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
-      renameSync(tmp, path);
+      renameRetrySync(tmp, path);
     } catch {
       return false;
     }
