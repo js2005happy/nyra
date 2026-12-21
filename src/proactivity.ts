@@ -17,9 +17,9 @@
 //   default —— 到期的事 + 设备上线触发（须触发器开着）。
 //   high    —— 再加上建议卡片与习惯小结（“顺便告诉你”的那一类）。
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { renameRetryAsync } from "./leafLock.ts";
 import {
-  mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
-  rename as renameAsync, rm as rmAsync,
+  mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -83,7 +83,7 @@ async function atomicWrite0600Async(path: string, data: string, durability: Writ
   } finally {
     await fh.close();
   }
-  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
   if (durability === "coalesced") void scheduleCoalescedFsyncAsync(path);
 }
 

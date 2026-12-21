@@ -16,8 +16,9 @@
 // - 纪元：节点账本每次变更 epoch +1；队列派发时校验纪元，
 //   旧纪元路由作废（见 workQueue.ts）。
 import { createHash } from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
@@ -85,7 +86,7 @@ export function saveRendezvous(home: string, store: RendezvousStore): void {
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

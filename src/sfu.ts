@@ -30,8 +30,9 @@
 // sfu-recordings-<roomId>.jsonl。CLI 每次调用都是新进程，靠这两个
 // 文件接力——房间不是内存对象。
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync, appendFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
@@ -173,7 +174,7 @@ function saveRooms(home: string, store: SfuRoomStore): void {
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
@@ -209,7 +210,7 @@ function appendFrame(home: string, frame: SfuFrame): void {
     try {
       writeSync(fd, kept.map((f) => JSON.stringify(f)).join("\n") + "\n", null, "utf-8");
     } finally { closeSync(fd); }
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   }
 }
 

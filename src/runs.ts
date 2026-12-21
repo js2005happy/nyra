@@ -2,6 +2,7 @@
 // 只记录状态和小型事件，不记录模型或工具内容；state.json 原子写（0600），
 // events.jsonl 追加写（0600）；验证命令在建任务时冻结，之后改 AGENTS.md 也不算。
 import { createHash, randomBytes} from "node:crypto";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { spawn} from "node:child_process";
 import {
   chmodSync,
@@ -12,7 +13,6 @@ import {
   closeSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   statSync,
   writeSync,
@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import {
   chmod as chmodAsync, lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync, rm as rmAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync,
   stat as statAsync,
 } from "node:fs/promises";
 import { hostname} from "node:os";
@@ -1509,7 +1509,7 @@ closeSync(fd);
 }
 privateChmod(tmp, 0o600);
 this.filePath(runId, "state.json");
-renameSync(tmp, path);
+renameRetrySync(tmp, path);
 } finally {
 try { rmSync(tmp, { force: true});} catch { /* ignore */}
 }
@@ -1821,7 +1821,7 @@ await fh.close();
 }
 await privateChmodAsync(tmp, 0o600);
 await this.filePathAsync(runId, "state.json");
-await renameAsync(tmp, path);
+await renameRetryAsync(tmp, path);
 } finally {
 try { await rmAsync(tmp, { force: true});} catch { /* ignore */}
 }

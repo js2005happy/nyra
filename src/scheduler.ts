@@ -1,6 +1,7 @@
 // src/scheduler.ts — 定时任务，与 Python 版 nyra/scheduler.py 同语义。
 // schedule.json 原子写；损坏文件先备份成 .corrupt-<时间戳> 再跳过。
-import { existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -176,7 +177,7 @@ export function saveSchedule(data: ScheduleData, path?: string): string {
     writeSync(fd, JSON.stringify(data, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  try { renameSync(tmp, p); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { renameRetrySync(tmp, p); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
   return p;
 }
 

@@ -14,15 +14,14 @@
 //   3. 低质自动归档有两条线：起草时质量分不够直接进 archived；已装技能超过
 //      auto_archive_days 天没人用，`nyra skills sweep` 把它移出技能库、进归档。
 import {
-  existsSync, mkdirSync, readFileSync, writeFileSync, renameSync,
-  readdirSync, statSync,
+  existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync,
   openSync, writeSync, fsyncSync, closeSync, rmSync,
 } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { join, dirname } from "node:path";
 import {
   access as accessAsync, mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { parseSkillText, saveSkillFile, saveSkillFileAsync, loadSkills, loadSkillsAsync, canonicalSkillDirs, findAtomicCover, isValidSkillName, listInlineCommands, type Skill, type SkillLayer } from "./skills.ts";
@@ -171,7 +170,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -684,7 +683,7 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err: unknown) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -1005,7 +1004,7 @@ export function sweepStaleSkills(
     if (existsSync(to)) to = join(archiveDir, `${skillName}-${now.toISOString().replace(/[:.]/g, "-")}.md`);
     if (!dryRun) {
       mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
-      renameSync(from, to);
+      renameRetrySync(from, to);
       appendLedgerLine(
         skillArchiveLogPath(home),
         JSON.stringify({ at: now.toISOString(), name: skillName, reason, from, to }),
@@ -1242,7 +1241,7 @@ export async function sweepStaleSkillsAsync(
     if (await pathExistsAsync(to)) to = join(archiveDir, `${skillName}-${now.toISOString().replace(/[:.]/g, "-")}.md`);
     if (!dryRun) {
       await mkdirAsync(archiveDir, { recursive: true, mode: 0o700 });
-      await renameAsync(from, to);
+      await renameRetryAsync(from, to);
       await appendLedgerLineAsync(
         skillArchiveLogPath(home),
         JSON.stringify({ at: now.toISOString(), name: skillName, reason, from, to }),

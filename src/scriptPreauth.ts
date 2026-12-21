@@ -1,5 +1,6 @@
 //src/scriptPreauth.ts — Pi Bot 借鉴第 1 条：摘要预授权（script:<摘要>）。例行（工作流）可以预授权一份确定内容的脚本：摘要对上号才走快路径，内容一改摘要就变、授权自动失效；而且这授权只在例行里有效，绝不会变成聊天里的“记住批准”——checkScriptFastPath 只在 ctx.routineId已设时才跑，聊天里 routineId 永远是空的。账本 ~/.nyra/script-preauth.json（原子写 0600，损坏先备份再抛错，与 trust-ladder.json 同款）；审计 ~/.nyra/script-preauth-audit.jsonl（append-only 0600，写失败返回 null 不拦运行，与 model-switch-audit同款）；审计也进 SIEM 导出（costCaps.ts 的 AUDIT_SOURCES 第 9 个来源）。钉摘要的口径：只钉“纯脚本 + 不含模板变量 + 没指定 cwd”的步骤。含模板的步骤命令每次跑都可能不一样，钉死定义文本没有意义；指定了cwd 的步骤钉死时按工作目录解析文件，跑时按步骤的 cwd 解析，同一份文件可能解析出两处——钉了也是错的，所以不钉。
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -107,7 +108,7 @@ export function savePreauth(home: string, ledger: ScriptPreauthLedger): string {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, p);
+    renameRetrySync(tmp, p);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

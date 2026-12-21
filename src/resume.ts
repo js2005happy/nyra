@@ -1,5 +1,6 @@
 //src/resume.ts — 缺口 30：崩溃自续与持久子 agent。Nyra 的
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -147,7 +148,7 @@ export function saveSubagentRegistry(
     writeSync(fd, JSON.stringify(registry, null, 2), null, "utf-8");
     if (opts?.fsync !== "coalesced") fsyncSync(fd);
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
   if (opts?.fsync === "coalesced") void scheduleCoalescedFsyncAsync(path);
 }

@@ -2,11 +2,11 @@
 // 机主可调上限（全串解析、钳区间、写坏回默认）；② CappedText 流式
 // 累积封顶；③ 审计账本分段轮转（只分段不删行，删段是机主决策）。
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync } from "node:fs";
+import { renameRetryAsync, renameRetrySync } from "./leafLock.ts";
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync, statfsSync } from "node:fs";
 import {
   access as accessAsync, appendFile as appendFileAsync, lstat as lstatAsync,
-  readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync, statfs as statfsAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync, stat as statAsync, statfs as statfsAsync,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
@@ -198,7 +198,7 @@ export function rotateLedgerIfNeeded(path: string, maxBytes = ledgerSegmentMaxBy
     segmentPath = join(dir, `${base}.${String(seq).padStart(6, "0")}`);
   }
   if (existsSync(segmentPath)) return false;
-  renameSync(path, segmentPath);
+  renameRetrySync(path, segmentPath);
   const manifestPath = `${path}.manifest.jsonl`;
   let prevManifestSha256: string | null = null;
   try {
@@ -269,7 +269,7 @@ export async function rotateLedgerIfNeededAsync(path: string, maxBytes = ledgerS
     segmentPath = join(dir, `${base}.${String(seq).padStart(6, "0")}`);
   }
   if (await pathExistsAsync(segmentPath)) return false;
-  await renameAsync(path, segmentPath);
+  await renameRetryAsync(path, segmentPath);
   const manifestPath = `${path}.manifest.jsonl`;
   let prevManifestSha256: string | null = null;
   try {

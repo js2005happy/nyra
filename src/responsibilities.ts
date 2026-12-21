@@ -17,6 +17,7 @@
 // 巡查跑完：结论进证据链（`patrol_report` 事件）+ 按汇报条件写收件箱；
 // 没发现的巡查同样留一条报告事件（证据不缺席，只是不打扰人）。
 import { randomBytes } from "node:crypto";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   closeSync,
@@ -25,13 +26,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeSync,
 } from "node:fs";
 import {
   mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { isKnownChecker, runChecker, runCheckerAsync, type CheckerInput, type CheckerResult } from "./checkers.ts";
@@ -238,7 +238,7 @@ export function saveResponsibilities(data: ResponsibilityData, path?: string): s
     writeSync(fd, JSON.stringify(data, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  try { renameSync(tmp, p); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { renameRetrySync(tmp, p); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
   return p;
 }
 
@@ -280,7 +280,7 @@ export async function saveResponsibilitiesAsync(data: ResponsibilityData, path?:
     await fh.writeFile(JSON.stringify(data, null, 2), "utf-8");
     await fh.sync();
   } finally { await fh.close(); }
-  try { await renameAsync(tmp, p); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, p); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
   return p;
 }
 

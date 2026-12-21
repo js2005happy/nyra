@@ -11,10 +11,11 @@
 //     “重打分”也是下一批——本批沉淀的是运行里已经打过的分）。
 // 账本 ~/.nyra/regression-cases.json（原子写 0600，损坏先备份再抛错，
 // 与 business-redlines.json 同款口径）；用例状态 open / verified / retired。
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import {
   access as accessAsync, mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -118,7 +119,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -172,7 +173,7 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err: unknown) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

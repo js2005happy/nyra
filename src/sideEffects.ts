@@ -12,8 +12,9 @@
 // 径、不记参数原文、不记密钥与正文）；执行本身由调用方完成，队列只负责
 // “记下来 + 恢复时告诉你还剩什么 + 帮你判断做没做过”。
 import { spawn, spawnSync } from "node:child_process";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
@@ -100,7 +101,7 @@ export function saveSideEffectStore(home: string, store: SideEffectStore): void 
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

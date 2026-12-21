@@ -6,10 +6,11 @@
 // 人标完成。自动巡查默认关（手动 scan 不受开关限制）；不调模型、
 // 不对外发。账本 reconciler.json 原子写 0600、损坏先备份再抛错；
 // 审计另有任务板 history 与运行事件镜像。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import {
   access as accessAsync, lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  open as openAsync, readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import {
   copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync,
@@ -129,7 +130,7 @@ export function saveReconcilerLedger(home: string, ledger: ReconcilerLedger): vo
     writeSync(fd, JSON.stringify(ledger, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
@@ -167,7 +168,7 @@ export async function saveReconcilerLedgerAsync(home: string, ledger: Reconciler
     await fh.writeFile(JSON.stringify(ledger, null, 2), "utf-8");
     await fh.sync();
   } finally { await fh.close(); }
-  await renameAsync(tmp, path);
+  await renameRetryAsync(tmp, path);
   try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

@@ -34,12 +34,13 @@
 
 import {
   chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, renameSync, statSync, writeSync,
+  openSync, readFileSync, statSync, writeSync,
 } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import {
   chmod as chmodAsync, copyFile as copyFileAsync, lstat as lstatAsync,
   mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
-  rename as renameAsync, stat as statAsync,
+  stat as statAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -294,7 +295,7 @@ function saveReviewQueueLocked(home: string | undefined, items: ReviewItem[]): s
     closeSync(fd);
   }
   privateChmod(tmp, 0o600);
-  renameSync(tmp, target);
+  renameRetrySync(tmp, target);
   privateChmod(target, 0o600);
   return target;
 }
@@ -321,7 +322,7 @@ async function saveReviewQueueLockedAsync(home: string | undefined, items: Revie
     await fh.close();
   }
   await privateChmodAsync(tmp, 0o600);
-  await renameAsync(tmp, target);
+  await renameRetryAsync(tmp, target);
   await privateChmodAsync(target, 0o600);
   return target;
 }
@@ -1074,7 +1075,7 @@ function applyReviewItemCore(
         }
         const tmp = join(dirname(target), `.nyra-apply-${process.pid}-${randomBytes(4).toString("hex")}`);
         copyFileSync(src, tmp);
-        renameSync(tmp, target);
+        renameRetrySync(tmp, target);
         copied.push(f);
       }
     } catch (err: unknown) {
@@ -1129,7 +1130,7 @@ async function applyReviewItemCoreAsync(
         }
         const tmp = join(dirname(target), `.nyra-apply-${process.pid}-${randomBytes(4).toString("hex")}`);
         await copyFileAsync(src, tmp);
-        await renameAsync(tmp, target);
+        await renameRetryAsync(tmp, target);
         copied.push(f);
       }
     } catch (err: unknown) {

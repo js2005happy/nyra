@@ -23,7 +23,8 @@
 // - 账本 ~/.nyra/sessions.json 原子写 0600，损坏先备份再抛错；
 // - 会话事件进证据链（session_*，只记会话 id、成员名与结论，不记
 //   任务正文、帧内容与绝对路径）；帧扇出只记指纹与收件人。
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   chmod as chmodAsync, mkdir as mkdirAsync,
@@ -184,7 +185,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
