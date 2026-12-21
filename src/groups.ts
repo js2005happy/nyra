@@ -44,8 +44,8 @@
 // 同步 resolveBotKeys/keyRotatingProvider/providerForBot 登记
 // @deprecated 保留兼容（groupSession 同步调用方未切，登记残余）；
 // groups 公开可赋值字段类型不变、静态 import 不翻动态。
-import { createHash, createHmac, randomBytes } from "node:crypto";
 import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -61,9 +61,9 @@ import {
 } from "node:fs";
 import { chmod, lstat, mkdir, open as openAsync, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { Agent, AgentError, DelegationBudget } from "./agent.ts";
+import { Agent, AgentError, DelegationBudget, type ApproveFn } from "./agent.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
-import { runWithTimeoutCancel } from "./cancel.ts";
+import { combineSignals, runWithTimeoutCancel } from "./cancel.ts";
 import {
   loadConfig,
   loadConfigAsync,
@@ -170,6 +170,14 @@ export class GroupError extends Error {
 }
 
 /** 超时错误的 name 固定为 "TimeoutError"，与 Python 通用分支的类名口径一致。 */
+/** 总指挥第 2 阶段：这一轮被停止 / 改向掐掉。 */
+export class GroupStoppedError extends Error {
+  constructor(message = "已停止") {
+    super(message);
+    this.name = "GroupStoppedError";
+  }
+}
+
 export class GroupTimeoutError extends Error {
   constructor(message: string) {
     super(message);
@@ -311,6 +319,8 @@ export interface RoomMessage {
   content: string;
   time: string;
   error?: boolean;
+  /** 总指挥第 2 阶段：这一轮是被停止 / 改向掐掉的（不是出错）。 */
+  stopped?: boolean;
   model_switches?: SwitchRecord[];
 }
 
@@ -566,6 +576,8 @@ export interface BotTurnContext {
   sessionId: string;
   /** 该 Bot 按技能算出的工具白名单（不给/null = 不限；空数组 = 无工具，见 NO_TOOLS_ALLOWLIST）。 */
   allowedTools?: string[] | null;
+  /** 成员是“写入前先问”（mode auto）且网关接了审批桥时才有：写文件 / 跑命令前走它，不绕过审批。 */
+  approveFn?: ApproveFn | null;
   /**
    * 本轮超时取消信号（第 34 批）：runBot 到点 abort，注入的 runner
    * 必须把它传到真正干活的那层（默认 runner 传 Agent.run 的 signal，
@@ -643,6 +655,11 @@ export class GroupStore {
   readonly botRunner: BotRunner | null;
   readonly sandbox: { backend?: string | null; mode?: SandboxMode; allowNet?: boolean; policy?: unknown } | null;
   readonly jevDecider: JevDecider | null | undefined;
+  /**
+   * 总指挥第 2 阶段：群成员的审批桥（网关注入）。只给 mode=auto（写入前先问）的成员用；
+   * 没注入时这类成员仍是非交互，写操作按原规则直接拒绝（fail-closed）。
+   */
+  approver: ((room: RoomData, bot: Bot) => ApproveFn | null) | null = null;
   private sendQueue = new Map<string, Promise<void>>();
   /** 第 55 批：每房间串行队列深度（在跑+排队），超限明示拒绝不堆积。 */
   private sendQueueDepth = new Map<string, number>();
@@ -1249,7 +1266,7 @@ export class GroupStore {
   }
 
   /** create/createAsync 共用的校验与房间数据组装（错误文案逐字一致）。 */
-  private prepareRoom(roomId: string, name: string, bots?: BotConfig[] | null): { id: string; data: RoomData } {
+  private prepareRoom(roomId: string, name: string, bots?: BotConfig[] | null, opts: { allowAsk?: boolean } = {}): { id: string; data: RoomData } {
     const id = validateIdentifier(roomId, "群 ID");
     const roomName = validateText(name, "群名称", 100);
     let members: Bot[];
@@ -1268,7 +1285,9 @@ export class GroupStore {
     if (new Set(members.map((b) => b.id)).size !== members.length) {
       throw new GroupError("机器人 ID 不能重复");
     }
-    if (members.some((b) => b.mode !== "readonly")) {
+    // 总指挥第 2 阶段：只有总指挥建群（opts.allowAsk，由用户在方案里逐个勾选）才放行
+    // “写入前先问”（mode auto）；完全访问（full）在群聊里一律不放。
+    if (members.some((b) => b.mode !== "readonly" && !(opts.allowAsk === true && b.mode === "auto"))) {
       // Full/auto 模式必须在后端显式配置，不能从主界面静默继承。
       throw new GroupError(
         "群聊创建阶段仅允许 readonly 机器人；执行型 Agent 需单独授权",
@@ -1286,8 +1305,8 @@ export class GroupStore {
     return { id, data };
   }
 
-  create(roomId: string, name: string, bots?: BotConfig[] | null): PublicRoom {
-    const { id, data } = this.prepareRoom(roomId, name, bots);
+  create(roomId: string, name: string, bots?: BotConfig[] | null, opts: { allowAsk?: boolean } = {}): PublicRoom {
+    const { id, data } = this.prepareRoom(roomId, name, bots, opts);
     const dir = join(this.root, id);
     if (existsSync(dir)) throw new GroupError(`群 ${id} 已存在`);
     // 第 55 批房间数封顶（默认 100）：只挡新建，存量房间照常读/发。
@@ -1316,8 +1335,8 @@ export class GroupStore {
    * 走 fs/promises；校验、错误文案、封顶口径与同步版逐字一致。
    * gateway 群路由与 createChiefGroupAsync 已切本入口。
    */
-  async createAsync(roomId: string, name: string, bots?: BotConfig[] | null): Promise<PublicRoom> {
-    const { id, data } = this.prepareRoom(roomId, name, bots);
+  async createAsync(roomId: string, name: string, bots?: BotConfig[] | null, opts: { allowAsk?: boolean } = {}): Promise<PublicRoom> {
+    const { id, data } = this.prepareRoom(roomId, name, bots, opts);
     const dir = join(this.root, id);
     let dirExists = true;
     try { await lstat(dir); } catch { dirExists = false; }
@@ -1689,7 +1708,9 @@ export class GroupStore {
       mode: bot.mode,
       maxTurns: MAX_BOT_TURNS,
       sessionId: ctx.sessionId,
-      interactive: false,
+      // 写入前先问的成员：有审批桥才算交互（审批进网关“待你决定”与群聊审批卡）；否则照旧非交互。
+      interactive: Boolean(ctx.approveFn) && bot.mode === "auto",
+      ...(ctx.approveFn && bot.mode === "auto" ? { approveFn: ctx.approveFn } : {}),
       ...(normalizeAllowedTools(ctx.allowedTools) ? { allowedTools: normalizeAllowedTools(ctx.allowedTools)! } : {}),
       messages: recentMessages(previous),
       systemInstructions:
@@ -1733,6 +1754,7 @@ export class GroupStore {
     transcript: RoomMessage[],
     allowedTools?: string[] | null,
     delegateBudget?: DelegationBudget,
+    stop?: AbortSignal,
   ): Promise<RoomMessage> {
     const botHome = join(this.root, validateIdentifier(room.id, "群 ID"), "bots", validateIdentifier(bot.id, "机器人 ID")); // 第 48 批：磁盘 bot.id 拼路径前验
     const ctx: BotTurnContext = {
@@ -1745,6 +1767,7 @@ export class GroupStore {
       // 调用方没给共享预算（swarm 单轮等）也现建一份封顶，不回落到
       // 每成员一份默认额度。
       delegateBudget: delegateBudget ?? newGroupDelegateBudget(),
+      approveFn: bot.mode === "auto" && this.approver ? this.approver(room, bot) : null,
     };
     const runner =
       this.botRunner ?? ((b, p, c) => this.defaultBotRunner(b, p, c));
@@ -1754,7 +1777,7 @@ export class GroupStore {
       // abort、子进程 kill），等宽限期确认停下；以前只 reject 上层，
       // 底层 Agent 继续跑完、花钱写会话，结果没人接。
       const result = await runWithTimeoutCancel(
-        (signal) => runner(bot, prompt, { ...ctx, signal }),
+        (signal) => runner(bot, prompt, { ...ctx, signal: combineSignals([signal, stop]) }),
         {
           timeoutMs: this.botTimeoutSeconds * 1000,
           makeTimeoutError: (stopConfirmed) =>
@@ -1765,6 +1788,9 @@ export class GroupStore {
             ),
         },
       );
+      if (stop?.aborted) {
+        return { sender: bot.id, content: "（已停止）", time: stamp(), error: true, stopped: true };
+      }
       const body = result.text.slice(0, MAX_RESPONSE_CHARS) || "（无回复）";
       // 备用模型切换通知：本轮真切了模型时，把切换通知附在回复前面发出去
       // （与终端 stderr 同款文案），用户当轮就看到，不用等用量汇总。
@@ -1777,6 +1803,9 @@ export class GroupStore {
       }
       return entry;
     } catch (exc) {
+      if (exc instanceof GroupStoppedError || stop?.aborted) {
+        return { sender: bot.id, content: "（已停止）", time: stamp(), error: true, stopped: true };
+      }
       // 绝不把 Key/路径带进群记录：AgentError/GroupError 只记消息，
       // 其他异常只记类型名（与 Python send 的两档处理一致）。
       if (exc instanceof AgentError || exc instanceof GroupError) {
@@ -1837,13 +1866,19 @@ export class GroupStore {
   async runOneBot(
     roomId: string,
     botId: string,
-    opts: { emit?: (type: string, fields: Record<string, unknown>) => void; allowedTools?: string[] | null; delegateBudget?: DelegationBudget } = {},
+    opts: { emit?: (type: string, fields: Record<string, unknown>) => void; allowedTools?: string[] | null; delegateBudget?: DelegationBudget; signal?: AbortSignal } = {},
   ): Promise<RoomMessage> {
     return this.runSerialized(roomId, async () => {
       const room = await this.readRoomAsync(roomId);
       const bot = room.bots.map((raw) => parseBot(raw)).find((b) => b.id === botId);
       if (!bot) throw new GroupError(`机器人不存在：${botId}`);
-      const entry = await this.runBot(room, bot, [...room.messages], opts.allowedTools ?? null, opts.delegateBudget);
+      const entry = await this.runBot(room, bot, [...room.messages], opts.allowedTools ?? null, opts.delegateBudget, opts.signal);
+      if (entry.stopped) {
+        // 停下的这一轮如实记进群里（“已停止”），不过拦截器（不是成员的发言）。
+        room.messages.push(entry);
+        this.writeRoom(room);
+        return entry;
+      }
       // G-P2-1：bot 的回复是总线上的 publish 消息，先过拦截器再进群记录。
       // 丢弃时不进群记录，返回空 error 条目——chiefGroup 按失败计、groupChat
       // 按丢弃计（runBot 的失败条目总有正文，空 error 条目只可能是被丢弃）。

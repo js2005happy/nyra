@@ -3,8 +3,8 @@
 // loopback 绑定时校验 Host 头（防 DNS 重绑定）。
 // 压缩分层：网关阈值 85% 先剪旧工具结果，仍超记事件等 agent 侧接手。
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { renameRetrySync } from "./leafLock.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { renameRetrySync } from "./leafLock.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { networkInterfaces } from "node:os";
@@ -58,9 +58,11 @@ import { summarizeLastTurn, type TurnSummary } from "./turnSummary.ts";
 import { activeHandoffForSession, isBotMutedForSession } from "./hitl.ts";
 import { hitlGateForSessionAsync, type HitlGate } from "./hitl.ts";
 import { GroupStore, type BotConfig, type RoomMessage } from "./groups.ts";
+import type { Bot, RoomData } from "./groups.ts";
 import {
-  ChiefError, CHIEF_MAX_MEMBERS, CHIEF_PERMISSION,
+  ChiefError, ChiefConflictError, CHIEF_MAX_MEMBERS, CHIEF_PERMISSION, CHIEF_PERMISSIONS, CHIEF_MAX_REVISIONS,
   chiefCandidatesAsync, createChiefGroupAsync, getChiefRunAsync, listChiefRuns, listChiefRunsAsync, proposeChiefGroupAsync, runChiefGroup,
+  stopChiefRun, redirectChiefStep, reviewChiefStep,
   type ChiefRun,
 } from "./chiefGroup.ts";
 // 第 85 批：groupEvents 只拉零 import 叶子，不因它同步拉 chiefGroup。
@@ -278,9 +280,16 @@ export class Gateway {
   accountSessions: AccountSessionStore | null = null;
   magicLinks: MagicLinkStore | null = null;
   private _store: ConversationStore | null = null;
-  groups: GroupStore;
   /** 第 84 批：构造期算好的 GroupStore 选项，createAsync 经 openAsync 重建时原样复用。 */
   private groupStoreOpts: { sandbox: { backend: string | null; mode: SandboxMode; allowNet: boolean; policy?: unknown } } | null = null;
+  groups: GroupStore;
+  /** 群聊（含总指挥群）：每次要跑群成员前把审批桥接上（换 store、测试注入假机器人也适用）。 */
+  private wireGroupApprover(): GroupStore {
+    this.groups.approver = (room, bot) => (tool, summary, details) => this.approveGroup(room, bot, tool, summary, details);
+    return this.groups;
+  }
+  /** 总指挥第 2 阶段：群成员（写入前先问）挂起的审批：id → 群、成员、审批。 */
+  groupApprovals: Map<string, { room: string; room_name: string; member: string; member_name: string; pending: PendingApproval }> = new Map();
   /** 群事件流（总指挥分派、成员交回、群里异步发消息）：手机群聊页轮询 / SSE 读它。 */
   groupEvents = new GroupEventHub();
   /** 总指挥团队分派起的 chief 会话：会话 id → 团队与纪元（GET /api/teams/runs/:id 用）。
@@ -1091,7 +1100,71 @@ export class Gateway {
         timeout_seconds: APPROVAL_TIMEOUT,
       });
     }
+    for (const [id, g] of this.groupApprovals) {
+      const pending = g.pending;
+      out.push({
+        id, session: `group-${g.room}-${g.member}`, tool: pending.tool, summary: pending.summary, always: false,
+        command: pending.command ?? null, suggestion: null,
+        expires_at: new Date(pending.createdAt + APPROVAL_TIMEOUT * 1000).toISOString(),
+        timeout_seconds: APPROVAL_TIMEOUT,
+        group: g.room, group_name: g.room_name, member: g.member, member_name: g.member_name,
+      });
+    }
     return out;
+  }
+
+  /**
+   * 总指挥第 2 阶段：群成员（写入前先问）的审批桥。和会话审批同一条路：先过智能审批（DENY / APPROVE 直接定），
+   * 转人工时挂起，审批卡同时出现在群聊（群事件 approval_requested）和“待你决定”（GET /api/approvals），
+   * 用同一个 POST /api/approvals/:id 决定；超时按拒绝。只能单次允许（不记“不再询问”规则）。
+   * 摘要写清“谁替谁申请”：哪个群的哪位成员。
+   */
+  async approveGroup(room: RoomData, bot: Bot, tool: string, summary: string, details?: Record<string, unknown>): Promise<ApproveResult> {
+    const command = typeof details?.["command"] === "string" ? details["command"] : null;
+    const who = `群聊「${room.name}」成员 @${bot.id}（${bot.name}）申请`;
+    const fullSummary = `${who}：${summary}`;
+    const decision = await decideSmartApproval({
+      tool, summary: fullSummary, command,
+      config: this.config,
+      reviewer: this.reviewer(),
+      reviewerModelName: smartApprovalConfig(this.config).reviewer_model ?? smartApprovalConfig(this.config).reviewer_provider ?? null,
+      home: this.home,
+    });
+    if (decision.verdict === "DENY" || decision.verdict === "APPROVE") {
+      const approved = decision.verdict === "APPROVE";
+      this.groupEvents.push(room.id, "approval_decided", { member: bot.id, tool, approved, tier: decision.tier, auto: true });
+      return approved;
+    }
+    const approvalId = randomBytes(8).toString("hex");
+    let resolveFn: (v: ApproveResult) => void = () => {};
+    const waiter = new Promise<ApproveResult>((resolve) => { resolveFn = resolve; });
+    const pending: PendingApproval = { id: approvalId, tool, summary: fullSummary, always: false, command, suggestion: null, decision: null, resolve: resolveFn, createdAt: Date.now() };
+    this.groupApprovals.set(approvalId, { room: room.id, room_name: room.name, member: bot.id, member_name: bot.name, pending });
+    this.groupEvents.push(room.id, "approval_requested", { id: approvalId, member: bot.id, tool, summary: summary.slice(0, 600), command });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      if (this.groupApprovals.has(approvalId)) { timedOut = true; this.groupApprovals.delete(approvalId); resolveFn(false); }
+    }, APPROVAL_TIMEOUT * 1000);
+    timer.unref?.();
+    const decided = await waiter;
+    clearTimeout(timer);
+    this.groupApprovals.delete(approvalId);
+    const approved = decided && typeof decided === "object" ? Boolean(decided.approved) : Boolean(decided);
+    this.groupEvents.push(room.id, "approval_decided", { id: approvalId, member: bot.id, tool, approved, timeout: timedOut });
+    return decided;
+  }
+
+  /** 停止时把这个群（这位成员）还挂着的审批按拒绝了结，免得审批卡悬空。 */
+  private denyGroupApprovals(roomId: string, member: string | null): number {
+    let n = 0;
+    for (const [id, g] of [...this.groupApprovals]) {
+      if (g.room !== roomId || (member && g.member !== member)) continue;
+      this.groupApprovals.delete(id);
+      g.pending.decision = { approved: false, feedback: "用户停下了这一步" };
+      g.pending.resolve(g.pending.decision);
+      n++;
+    }
+    return n;
   }
 
   // -- approval (smart approvals 接入点) ----------------------------------
@@ -1161,8 +1234,17 @@ export class Gateway {
    */
   decide(approvalId: string, approve: boolean, always = false, opts?: { scope?: unknown; feedback?: unknown }): boolean {
     const item = this.approvals.get(approvalId);
-    if (!item) return false;
-    const { pending } = item;
+    const groupItem = item ? null : this.groupApprovals.get(approvalId);
+    if (!item && !groupItem) return false;
+    if (groupItem) {
+      // 群成员审批只能单次允许 / 拒绝（可带拒绝说明）。
+      if (approve && ((opts?.scope !== undefined && opts?.scope !== null && opts?.scope !== "") || always)) throw new Error("群聊成员的审批只能单次允许");
+      const fb = !approve && typeof opts?.feedback === "string" && opts.feedback.trim() ? opts.feedback.trim().slice(0, MAX_FEEDBACK) : null;
+      groupItem.pending.decision = fb ? { approved: false, feedback: fb } : Boolean(approve);
+      groupItem.pending.resolve(groupItem.pending.decision);
+      return true;
+    }
+    const { pending } = item!;
     const scope = opts?.scope;
     if (approve && scope !== undefined && scope !== null && scope !== "") {
       if (!RULE_SCOPES.includes(scope as RuleScope)) throw new Error("规则范围只能是 session 或 project");
@@ -3426,7 +3508,7 @@ export class Gateway {
             this.sendJson(res, 202, { room: groupMsgMatch[1], accepted: true });
             return;
           }
-          const result = await this.groups.send(groupMsgMatch[1]!, String(body["text"] ?? ""), rounds);
+          const result = await this.wireGroupApprover().send(groupMsgMatch[1]!, String(body["text"] ?? ""), rounds);
           // H1：群聊回合记客户端。
           await this.noteRoundClient(`group-${groupMsgMatch[1]}`, who, "group");
           this.sendJson(res, 200, result);
@@ -3607,14 +3689,14 @@ export class Gateway {
   /** 总指挥建群后的分派：后台跑，事件进群事件流。 */
   startChiefRun(runId: string, roomId: string): void {
     this.groupEvents.push(roomId, "chief_started", { run_id: runId });
-    void runChiefGroup(this.home, this.groups, runId, (type, data) => { this.groupEvents.push(roomId, type, data); })
+    void runChiefGroup(this.home, this.wireGroupApprover(), runId, (type, data) => { this.groupEvents.push(roomId, type, data); })
       .catch((err) => { this.groupEvents.push(roomId, "chief_failed", { run_id: runId, error: err instanceof Error ? err.message : String(err) }); });
   }
 
   /** 群里异步发一条消息（手机群聊页用）：立刻回 202，成员回答逐条进事件流。 */
   sendGroupAsync(roomId: string, text: string, rounds: number): void {
     this.groupEvents.push(roomId, "group_send_started", { text: text.slice(0, 200) });
-    void this.groups.send(roomId, text, rounds, { onEntry: (entry: RoomMessage) => { this.groupEvents.push(roomId, "group_reply", { sender: entry.sender, error: Boolean(entry.error) }); } })
+    void this.wireGroupApprover().send(roomId, text, rounds, { onEntry: (entry: RoomMessage) => { this.groupEvents.push(roomId, "group_reply", { sender: entry.sender, error: Boolean(entry.error) }); } })
       .then((r) => { this.groupEvents.push(roomId, "group_send_done", { total: r.total }); })
       .catch((err) => { this.groupEvents.push(roomId, "group_send_failed", { error: err instanceof Error ? err.message : String(err) }); });
   }
@@ -3632,6 +3714,7 @@ export class Gateway {
       bots: room.bots.map((b) => ({ ...b, mascot: keys[b.id] })),
       chief: runs[0] ?? null,
       events_next: this.groupEvents.since(room.id, Number.MAX_SAFE_INTEGER).next,
+      approvals: this.pendingApprovals().filter((a) => a["group"] === room.id),
     };
   }
 
@@ -3711,12 +3794,36 @@ export class Gateway {
         return true;
       }
     }
+    // 桌面侧栏的群聊列表：每个群的名字、成员丸子、最近状态（总指挥任务进度 / 待你批准数），按最近活动排序。
+    if (method === "GET" && path === "/api/chief/rooms") {
+      try {
+        const pend = this.pendingApprovals();
+        const when = (v: unknown) => { const t = Date.parse(String(v ?? "")); return Number.isFinite(t) ? t : 0; };
+        const allRuns = await listChiefRunsAsync(this.home);
+        const rooms = (await Promise.all((await this.groups.listRoomsAsync()).map(async (r) => {
+          const room = await this.groups.getAsync(r.id);
+          const keys = assignMascots(room.bots.map((b) => b.id));
+          const run = allRuns.find((x) => x.room_id === r.id) ?? null;
+          const last = room.messages[room.messages.length - 1];
+          const updated = [last?.time, run?.updated_at, (room as unknown as { created_at?: string }).created_at].map(when).reduce((x, y) => Math.max(x, y), 0);
+          return {
+            id: room.id, name: room.name, messages: room.messages.length,
+            members: room.bots.map((b) => ({ id: b.id, name: b.name, mascot: keys[b.id], mode: b.mode })),
+            chief: run ? { id: run.id, status: run.status, steps: run.steps.map((s) => ({ member: s.member, status: s.status, review: s.review ?? null })) } : null,
+            pending: pend.filter((a) => a["group"] === r.id).length,
+            updated_at: updated ? new Date(updated).toISOString() : null,
+          };
+        }))).sort((x, y) => when(y.updated_at) - when(x.updated_at));
+        this.sendJson(res, 200, { rooms });
+      } catch (err) { fail(err); }
+      return true;
+    }
     if (method === "GET" && path === "/api/chief") {
       try {
         const { team, candidates } = await chiefCandidatesAsync(this.home, query.get("team"));
         const runs = (await listChiefRunsAsync(this.home)).slice(0, 20);
         this.sendJson(res, 200, {
-          max: CHIEF_MAX_MEMBERS, permission: CHIEF_PERMISSION,
+          max: CHIEF_MAX_MEMBERS, permission: CHIEF_PERMISSION, permissions: CHIEF_PERMISSIONS, max_revisions: CHIEF_MAX_REVISIONS,
           team: team ? publicTeam(team) : null, candidates,
           runs, running: runs.filter((r) => r.status === "running").length,
         });
@@ -3737,10 +3844,38 @@ export class Gateway {
         const { run, room } = await createChiefGroupAsync(this.home, this.groups, {
           task: body["task"], members: body["members"], title: body["title"],
           team: typeof body["team"] === "string" ? body["team"] : null,
+          permissions: body["permissions"],
         });
         if (body["start"] !== false) this.startChiefRun(run.id, run.room_id);
         this.sendJson(res, 201, { run, room: { id: room.id, name: room.name } });
       } catch (err) { fail(err, err instanceof ChiefError ? 400 : 400); }
+      return true;
+    }
+    // 第 2 阶段：停止 / 改向 / 验收（都要 token；验收人 = token 持有人，成员不能自审）。
+    const ctlMatch = /^\/api\/chief\/runs\/(chief_[0-9a-f]{12})\/(?:stop|steps\/(cs_[0-9a-f]{8})\/(stop|redirect|review))$/.exec(path);
+    if (method === "POST" && ctlMatch) {
+      const [, runId, stepId, action] = ctlMatch;
+      let body: Record<string, unknown>;
+      try { body = await this.readBody(req); } catch (err) { fail(err); return true; }
+      const run = await getChiefRunAsync(this.home, runId!);
+      if (!run) { this.sendError(res, 404, "没有这个总指挥任务"); return true; }
+      if (stepId && !run.steps.some((s) => s.id === stepId)) { this.sendError(res, 404, "没有这一步"); return true; }
+      const sink = (type: string, data: Record<string, unknown>) => { this.groupEvents.push(run.room_id, type, data); };
+      try {
+        let out: { run: unknown; state: string };
+        if (!stepId || action === "stop") {
+          const member = stepId ? run.steps.find((s) => s.id === stepId)!.member : null;
+          out = stopChiefRun(this.home, this.wireGroupApprover(), runId!, stepId ?? null, sink);
+          this.denyGroupApprovals(run.room_id, member);
+        } else if (action === "redirect") {
+          const member = run.steps.find((s) => s.id === stepId)!.member;
+          out = redirectChiefStep(this.home, this.wireGroupApprover(), runId!, stepId!, body["text"], sink);
+          this.denyGroupApprovals(run.room_id, member);
+        } else {
+          out = reviewChiefStep(this.home, this.wireGroupApprover(), runId!, stepId!, { accept: body["accept"], submission_id: body["submission_id"], note: body["note"] }, sink);
+        }
+        this.sendJson(res, 200, out);
+      } catch (err) { fail(err, err instanceof ChiefConflictError ? 409 : 400); }
       return true;
     }
     const chiefRunMatch = /^\/api\/chief\/runs\/(chief_[0-9a-f]{12})$/.exec(path);

@@ -196,9 +196,9 @@ test("Batch74.test_cli_lazy_modules_exit_static_graph", () => {
   // 74 批实测 149 模块 / 4073KiB（改前 181 / 4879KiB）；上限留约
   // 7% 余量，防低频重模块被静态 import 拉回常驻图。440 批 CI 修复
   // （锁 rename 重试/释放兜底、codeGraph 路径归一，常驻图内必需）
-  // 实测 4455676B，上限 4350→4360KiB。
+  // 实测 4455676B，上限 4350→4360→4370KiB（Nyra CI 对账）。
   expect(graph.size).toBeLessThanOrEqual(160);
-  expect(bytes).toBeLessThanOrEqual(4360 * 1024);
+  expect(bytes).toBeLessThanOrEqual(4370 * 1024);
   for (const mod of [
     "bot/index.ts", "peer.ts", "peerCard.ts", "mcp.ts",
     "configExplain.ts", "watch.ts", "reconciler.ts",

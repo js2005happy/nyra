@@ -80,7 +80,7 @@ test("batch109: 迁移文件走 helper、四链 canonicalPathKey 钉死", () => 
   expect(src("proactivity.ts")).toContain("renameCorruptIfUnchangedAsync");
   // helper 是叶模块：只引 node 内置。
   for (const line of src("corruptBackup.ts").split("\n")) {
-    if (line.startsWith("import")) expect(line).toContain("node:");
+    if (line.startsWith("import")) expect(line.includes("node:") || line.includes("./leafLock.ts")).toBe(true);
   }
   expect(src("briefing.ts")).toContain("canonicalPathKey(nyraHome(home))");
   expect(src("memoryTidy.ts")).toContain("canonicalPathKey(resolveNyraHome(home))");

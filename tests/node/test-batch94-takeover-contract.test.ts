@@ -336,8 +336,8 @@ test("batch94: 契约读侧源码守卫——fd 绑定/哈希/复检顺序/无�
   // 复检在 rename 之前、验证在 rename 之后（sync 备份函数体内序）。
   const fnStart = src.indexOf("function backupCorruptIfUnchangedSync(");
   const fnBody = src.slice(fnStart, src.indexOf("\n}\n", fnStart));
-  expect(fnBody.indexOf("sameLedgerSnapshot")).toBeLessThan(fnBody.indexOf("renameSync(path, backup)"));
-  expect(fnBody.indexOf("renameSync(path, backup)")).toBeLessThan(fnBody.indexOf("verifyGrabbedSync"));
+  expect(fnBody.indexOf("sameLedgerSnapshot")).toBeLessThan(fnBody.indexOf("renameRetrySync(path, backup)"));
+  expect(fnBody.indexOf("renameRetrySync(path, backup)")).toBeLessThan(fnBody.indexOf("verifyGrabbedSync"));
   // async load 不再 access 失败当空库。
   const loadStart = src.indexOf("export async function loadHandoverContractStoreAsync(");
   const loadBody = src.slice(loadStart, src.indexOf("\n}\n", loadStart));
