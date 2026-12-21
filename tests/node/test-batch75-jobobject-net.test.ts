@@ -1,4 +1,3 @@
-import { defaultSandboxPolicy } from "../../src/sandboxPolicy.ts";
 // tests/node/test-batch75-jobobject-net.test.ts — 第 75 批守卫：
 // execDaemon jobobject 分支联网拦截（74 批登记）。
 //
@@ -21,6 +20,7 @@ import { checkJobObjectNetworkDenied as shellCheck } from "../../src/tools.ts";
 import {
   runExecDaemonSandboxed, type ResolvedSandbox,
 } from "../../src/execDaemonSandbox.ts";
+import { defaultSandboxPolicy } from "../../src/sandboxPolicy.ts";
 
 const WIN = process.platform === "win32";
 
@@ -136,8 +136,8 @@ function jobobjectResolved(allowNet: boolean): ResolvedSandbox {
   return {
     backend: "jobobject", requested: "jobobject", mode: "workspace-write",
     level: "jobobject", allowNet, bwrapAvailable: false, jobObjectAvailable: true,
-    policy: defaultSandboxPolicy("workspace-write", allowNet),
-  } as ResolvedSandbox;
+    policy: defaultSandboxPolicy("workspace-write", allowNet), policyExplicit: false,
+  };
 }
 
 function daemonOpts() {
@@ -195,7 +195,7 @@ test("batch75: 联网黑名单只挂 jobobject 分支（工具级不走此分发
   const toolLevel: ResolvedSandbox = {
     backend: "local", requested: "local", mode: "workspace-write",
     level: "tool-level", allowNet: false, bwrapAvailable: false,
-    policy: defaultSandboxPolicy("workspace-write", false),
+    policy: defaultSandboxPolicy("workspace-write", false), policyExplicit: false,
   };
   const err = await runExecDaemonSandboxed(
     toolLevel, "curl https://example.com", daemonOpts(),

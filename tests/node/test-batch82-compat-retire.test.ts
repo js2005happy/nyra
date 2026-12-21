@@ -52,6 +52,16 @@ test("Batch82CompatRetire.test_async_twins_remain_and_no_deprecated_registry_lef
   }
   for (const file of ["src/marketplace.ts", "src/plugins.ts"]) {
     const text = readFileSync(join(ROOT, file), "utf-8");
+    // 第97批：marketplace uninstall 同步版 @deprecated 登记 1 处；
+    // 第98批：plugins loadLock/pluginSkillDirs 同步版登记 2 处（82批退役面不在其中）；
+    // 第99批：plugins verifyPlugin/auditPlugins 同步版登记 +2 处（共 4 处）；
+    // 第100批：plugins saveLock/refreshLifecycle 同步版登记 +2 处（共 6 处）。
+    // 第101批：plugins sha256File/listPlugins 同步版登记 +2 处（共 8 处）。
+    // 第102批：plugins readManifest/listPluginFiles/validateSkillFiles/
+    // uninstallPlugin 同步版登记 +4 处（共 12 处）。
+    // 第103批：plugins 同步-only 五件登记 +5 处（共 17 处）；
+    // marketplace 安装账本四件登记 +4 处（共 5 处）。
+    expect(text.split("@deprecated").length - 1).toBe(file === "src/marketplace.ts" ? 5 : 17);
     expect(text).not.toContain("execFileSync");
   }
 });

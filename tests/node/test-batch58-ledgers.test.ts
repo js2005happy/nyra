@@ -453,7 +453,7 @@ test("Batch58.test_ledger_writers_share_one_lock_each", () => {
   // memory-tidy：rewriteLedger 套锁 + atomicWriteFileSync sync 档，不开裁剪。
   const tidy = src("memoryTidy.ts");
   expect(tidy).toContain('withFileLock(resolveNyraHome(home), "memory-tidy"');
-  expect(tidy).toContain("atomicWriteFileSync(path, mergeLedgerLines(raw, changes)");
+  expect(tidy).toContain('atomicWriteFileSync(path, mergeLedgerLines(raw, changes)');
   expect(tidy).toContain('durability: "sync"');
   expect(tidy).not.toContain("writeFileSync(path");
 

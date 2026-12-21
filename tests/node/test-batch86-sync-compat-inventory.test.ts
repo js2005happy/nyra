@@ -78,10 +78,65 @@ test("batch86: @deprecated 同步导出只在登记文件内、不回潮到别�
     "src/templates.ts",
     // 第 94 批：optimizer/evalLoop 补 async 双生，同步面标 @deprecated 登记。
     "src/optimizer.ts", "src/evalLoop.ts",
-    // 第 102 批：activeMemory 同步面标 @deprecated 登记（2026-12-20 补登记）。
-    "src/activeMemory.ts",
-      // 2026-12-21：对账——以下文件已带 @deprecated 同步兼容面，补登记。
-    "src/agent.ts", "src/agentDecl.ts", "src/agentDeclCli.ts", "src/artifacts.ts", "src/bot/approvalBridge.ts", "src/bot/dedupAndQuota.ts", "src/bot/delivery.ts", "src/bot/telegramPairing.ts", "src/briefing.ts", "src/budget.ts", "src/budgetCli.ts", "src/checkpoints.ts", "src/configCli.ts", "src/connectors/bundle.ts", "src/connectors/directory.ts", "src/connectors/registry.ts", "src/costCli.ts", "src/creator.ts", "src/dream.ts", "src/dreamHabits.ts", "src/evidence.ts", "src/groupSession.ts", "src/hitlCli.ts", "src/immune.ts", "src/knowledge.ts", "src/learning.ts", "src/marketplace.ts", "src/mcpCost.ts", "src/memory.ts", "src/memoryEmbeddings.ts", "src/memoryGate.ts", "src/memoryProposals.ts", "src/memoryTidy.ts", "src/mode.ts", "src/modeCli.ts", "src/modelCatalog.ts", "src/modelSwitch.ts", "src/notes.ts", "src/onboarding.ts", "src/optimizerArms.ts", "src/orgSharing.ts", "src/orgs.ts", "src/pathGuard.ts", "src/peer.ts", "src/phoneSkills.ts", "src/plugins.ts", "src/resourceLimits.ts", "src/retention.ts", "src/reviewQueue.ts", "src/runsCli.ts", "src/semanticFacts.ts", "src/session.ts", "src/shadowSnapshots.ts", "src/skillDrafts.ts", "src/skillUsage.ts", "src/skills.ts", "src/sso.ts", "src/statsCli.ts", "src/tools.ts", "src/usageCli.ts", "src/usageLedger.ts", "src/usageMeter.ts", "src/voiceBridge.ts", "src/watch.ts", "src/workflow.ts",
+    // 第 95 批：evidence/dream 下游补 async 双生，同步面标 @deprecated 登记。
+    "src/evidence.ts", "src/memory.ts", "src/memoryGate.ts",
+    "src/memoryProposals.ts", "src/semanticFacts.ts", "src/usageLedger.ts",
+    // 第 96 批：dream readDreamState、optimizerArms 账本补 async 双生，
+    // 同步面标 @deprecated 登记。
+    "src/dream.ts", "src/optimizerArms.ts",
+    // 第 97 批：证据点/learning/dreamCli 补 async 双生，同步面标 @deprecated 登记。
+    "src/agentDecl.ts", "src/agentDeclCli.ts", "src/bot/approvalBridge.ts",
+    "src/bot/delivery.ts", "src/bot/telegramPairing.ts",
+    "src/connectors/bundle.ts", "src/connectors/directory.ts",
+    "src/connectors/registry.ts", "src/dreamHabits.ts", "src/hitlCli.ts",
+    "src/immune.ts", "src/learning.ts", "src/marketplace.ts",
+    "src/modelCatalog.ts", "src/orgs.ts", "src/phoneSkills.ts",
+    "src/skillDrafts.ts", "src/skills.ts",
+    // 第 98 批：agent/账本/orgs/草稿四面补 async 双生，同步面标 @deprecated 登记。
+    "src/agent.ts", "src/bot/dedupAndQuota.ts", "src/briefing.ts",
+    "src/checkpoints.ts", "src/memoryTidy.ts", "src/orgSharing.ts",
+    "src/plugins.ts", "src/reviewQueue.ts", "src/shadowSnapshots.ts",
+    "src/sso.ts", "src/tools.ts", "src/voiceBridge.ts",
+    // 第 99 批切片 C：skillUsage 补 async 双生，同步面标 @deprecated 登记。
+    "src/skillUsage.ts",
+    // 第 99 批切片 A：groupSession 白名单补 async 双生，同步面标 @deprecated 登记。
+    "src/groupSession.ts",
+    // 第 99 批切片 B：retention 清扫补 async 双生，同步面标 @deprecated 登记。
+    "src/retention.ts",
+    // 第 100 批：onboarding deliverReadyBriefing 补 async 双生，同步面标 @deprecated 登记。
+    "src/onboarding.ts",
+    // 第 100 批：peer buildHandoffPackage、runsCli handleRuns 补 async
+    // 双生，同步面标 @deprecated 登记。
+    "src/peer.ts", "src/runsCli.ts",
+    // 第 101 批：embeddings 配置/taskOrg/workflow 构造器补 async 双生。
+    "src/memoryEmbeddings.ts", "src/taskOrg.ts", "src/workflow.ts",
+    // 第 102 批：plugins 清单/卸载、creator 验证、activeMemory 配置、
+    // pathGuard 补 async 双生，同步面标 @deprecated 登记。
+    "src/activeMemory.ts", "src/creator.ts", "src/pathGuard.ts",
+    // 第 103 批：knowledge/session 同步面标 @deprecated 登记。
+    "src/knowledge.ts", "src/session.ts",
+    // 第 104 批：notes 同步三件套标 @deprecated 登记。
+    "src/notes.ts",
+    // 第 113 批：pruneCorruptBackups 同步面标 @deprecated 登记（启动切 async 双生）。
+    "src/resourceLimits.ts",
+    // 第 114 批：mode 历史与 mode/config CLI 同步面标 @deprecated 登记（生产切 async 双生）。
+    "src/mode.ts", "src/modeCli.ts", "src/configCli.ts",
+    // 第 115 批：budgetMain 同步面标 @deprecated 登记（生产切 async 双生）。
+    "src/budgetCli.ts",
+    // 第 116 批：BudgetLedger/loadBudgetLedger 同步面标 @deprecated 登记。
+    "src/budget.ts",
+    // 第 118 批：mcpCost/statsCli/costCli/usageMeter/usageCli 同步面标
+    // @deprecated 登记（生产切 async 双生）。
+    "src/mcpCost.ts", "src/statsCli.ts", "src/costCli.ts",
+    "src/usageMeter.ts", "src/usageCli.ts",
+    // 第 119 批：modelSwitch 同步面标 @deprecated 登记（stats/cost
+    // async 面切双生）。
+    "src/modelSwitch.ts",
+    // 第 122 批：watch 账本/审计/快照/CRUD 同步面标 @deprecated
+    // 登记（async 路径切双生）。
+    "src/watch.ts",
+    // 第 124 批：artifacts 同步三面标 @deprecated 登记（gateway 切 async 双生）。
+    "src/artifacts.ts",
   ]);
   for (const f of filesMatching(/@deprecated/)) {
     expect(allowed.has(f), `${f} 新增 @deprecated 未登记`).toBe(true);

@@ -64,12 +64,13 @@ test("生产路径走 async、同步版仅兼容（第 79 批切换守卫）", (
   // 第 91 批 runChecks 同步兼容定义标 @deprecated 登记保留（1 处）。
   expect(count(heartbeat, /\brunCheckScript\(/g)).toBe(0);
   expect(count(heartbeat, /\brunHeartbeat\(/g)).toBe(0);
-  expect(count(heartbeat, /@deprecated/g)).toBe(2);
+  expect(count(heartbeat, /@deprecated/g)).toBe(2); // 91批 runChecks + 100批 remindDueCommitments
 
   const skills = read("src/skills.ts");
   expect(skills).toContain("export async function readSkillBodyAsync(");
-  // 第 82 批：skills 同步版 @deprecated 兼容定义已退役清零。
-  expect(count(skills, /@deprecated/g)).toBe(3);
+  // 第 82 批：skills 同步渲染五件 @deprecated 兼容定义已退役清零；
+  // 现存 3 处均为后批新登记的同步兼容面（渲染五件不在其中）。
+  expect(count(skills, /@deprecated/g)).toBe(3); // 97批 saveSkillFile + 98批 parseSkillFile/loadSkills
   const check = read("src/checkScript.ts");
   expect(check).toContain("export async function runCheckScriptAsync(");
   expect(count(check, /@deprecated/g)).toBe(0);

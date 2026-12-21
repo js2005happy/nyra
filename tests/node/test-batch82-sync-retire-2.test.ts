@@ -56,9 +56,10 @@ test("同步渲染五件退役：全 src 同步调用/定义清零", () => {
       expect(count(read(f), re), `${f} 出现同步调用 ${re}`).toBe(0);
     }
   }
-  // skills.ts 同步版 @deprecated 兼容定义清零，async 双生都在。
+  // skills.ts 同步渲染五件 @deprecated 兼容定义清零，async 双生都在；
+  // 现存 3 处均为后批新登记的同步兼容面（渲染五件不在其中）。
   const skillsSrc = read("src/skills.ts");
-  expect(count(skillsSrc, /@deprecated/g)).toBe(3);
+  expect(count(skillsSrc, /@deprecated/g)).toBe(3); // 97批 saveSkillFile + 98批 parseSkillFile/loadSkills
   for (const name of [
     "expandInlineCommandsAsync", "renderSkillAsync",
     "renderSkillsWithinBudgetAsync", "readSkillBodyAsync",
