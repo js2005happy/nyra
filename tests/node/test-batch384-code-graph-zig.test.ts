@@ -254,10 +254,10 @@ describe("第384批 code graph Zig", () => {
   });
 
   test("其余扩展名仍明示拒绝", () => {
-    expect(() => parseFileSymbols("a.wat", "proc helper() = discard"))
+    expect(() => parseFileSymbols("a.wasm", "proc helper() = discard"))
       .toThrow(CodeGraphError);
-    expect(() => parseFileSymbols("a.wat", "proc helper() = discard"))
-      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal 与 Assembly");
+    expect(() => parseFileSymbols("a.wasm", "proc helper() = discard"))
+      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly 与 WebAssembly");
   });
 
   test("inspect code 收 .zig 文件", async () => {

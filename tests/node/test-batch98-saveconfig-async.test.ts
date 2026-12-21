@@ -80,7 +80,7 @@ test("batch98: 同步 saveConfig 调用方只剩白名单 5 处（清单钉数�
   const found: Record<string, number> = {};
   for (const file of srcFiles(join(root, "src"))) {
     const n = countCalls(readFileSync(file, "utf-8"), /\bsaveConfig\s*\(/g);
-    if (n > 0) found[relative(root, file)] = n;
+    if (n > 0) found[relative(root, file).replaceAll("\\", "/")] = n;
   }
   expect(found).toEqual(SYNC_WHITELIST);
   expect(Object.values(found).reduce((a, b) => a + b, 0)).toBe(5);
@@ -90,7 +90,7 @@ test("batch98: async 上下文调用方已切 await saveConfigAsync（计数钉�
   const found: Record<string, number> = {};
   for (const file of srcFiles(join(root, "src"))) {
     const n = countCalls(readFileSync(file, "utf-8"), /\bawait saveConfigAsync\s*\(/g);
-    if (n > 0) found[relative(root, file)] = n;
+    if (n > 0) found[relative(root, file).replaceAll("\\", "/")] = n;
   }
   expect(found).toEqual(ASYNC_PINNED);
   expect(Object.values(found).reduce((a, b) => a + b, 0)).toBe(43);

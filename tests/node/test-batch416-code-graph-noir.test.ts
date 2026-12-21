@@ -220,10 +220,10 @@ describe("第416批 code graph Noir", () => {
   });
 
   test("其余扩展名仍明示拒绝，inspect code 收 .nr", async () => {
-    expect(() => parseFileSymbols("a.wat", "contract A {}"))
+    expect(() => parseFileSymbols("a.wasm", "contract A {}"))
       .toThrow(CodeGraphError);
-    expect(() => parseFileSymbols("a.wat", "contract A {}"))
-      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal 与 Assembly");
+    expect(() => parseFileSymbols("a.wasm", "contract A {}"))
+      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly 与 WebAssembly");
     const dir = mkdtempSync(join(tmpdir(), "nyra-noir-"));
     try {
       mkdirSync(join(dir, "src"));

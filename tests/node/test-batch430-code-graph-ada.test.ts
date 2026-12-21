@@ -306,10 +306,10 @@ describe("第430批 code graph Ada", () => {
   });
 
   test("拒绝其余扩展名，inspect code 收 .ads/.adb/.ada", async () => {
-    expect(() => parseFileSymbols("a.wat", "program A\nend program A"))
+    expect(() => parseFileSymbols("a.wasm", "program A\nend program A"))
       .toThrow(CodeGraphError);
-    expect(() => parseFileSymbols("a.wat", "program A\nend program A"))
-      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal 与 Assembly");
+    expect(() => parseFileSymbols("a.wasm", "program A\nend program A"))
+      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly 与 WebAssembly");
     const dir = mkdtempSync(join(tmpdir(), "nyra-batch430-"));
     try {
       mkdirSync(join(dir, "src"), { recursive: true });

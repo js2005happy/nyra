@@ -67,7 +67,7 @@ test("batch99: 同步调用残余只剩兼容面（全仓计数钉）", () => {
   const count = (text: string, name: string) =>
     (text.match(new RegExp(`\\b${name}\\(`, "g")) ?? []).length;
   for (const file of walk(join(root, "src"))) {
-    const rel = relative(root, file);
+    const rel = relative(root, file).replaceAll("\\", "/"); // Windows relative 反斜杠归一
     const text = readFileSync(file, "utf-8");
     const got: [number, number, number] = [
       count(text, "loadSkills"), count(text, "pluginSkillDirs"), count(text, "verifyPlugin"),
