@@ -1,6 +1,7 @@
 //损坏备份指纹复检（109）：读前记指纹，rename 前复检一致才动手，防好版被误抢成备份。叶模块，只引 node 内置。
-import { copyFileSync, renameSync, statSync, unlinkSync } from "node:fs";
-import { copyFile as copyFileAsync, rename as renameAsync, stat as statAsync, unlink as unlinkAsync } from "node:fs/promises";
+import { copyFileSync, statSync, unlinkSync } from "node:fs";
+import { renameRetryAsync, renameRetrySync } from "./leafLock.ts";
+import { copyFile as copyFileAsync, stat as statAsync, unlink as unlinkAsync } from "node:fs/promises";
 const fmt = (st: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint }) =>
   `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
 /** 指纹 dev:ino:size:mtimeNs；拿不到回 ""。 */
@@ -13,11 +14,11 @@ export async function fileFingerprintAsync(path: string): Promise<string> {
 /** 一致才 rename；不一致/无指纹回 false，rename 失败抛调用方。 */
 export function renameCorruptIfUnchangedSync(path: string, dest: string, fp: string): boolean {
   if (!fp || fileFingerprintSync(path) !== fp) return false;
-  renameSync(path, dest); return true;
+  renameRetrySync(path, dest); return true;
 }
 export async function renameCorruptIfUnchangedAsync(path: string, dest: string, fp: string): Promise<boolean> {
   if (!fp || (await fileFingerprintAsync(path)) !== fp) return false;
-  await renameAsync(path, dest); return true;
+  await renameRetryAsync(path, dest); return true;
 }
 /**
  * copy 型损坏备份（111）：copy 不夺原文件，风险是把读后换上的好版

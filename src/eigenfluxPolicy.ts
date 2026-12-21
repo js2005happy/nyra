@@ -29,9 +29,10 @@
 //   但锁仍会在整个 change() 调用期间持有，返回前释放。
 import {
   chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, realpathSync, renameSync, statSync,
+  openSync, readFileSync, realpathSync, statSync,
   unlinkSync, writeSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { resolveHome } from "./config.ts";
@@ -373,7 +374,7 @@ export class NetworkPolicy {
         try { chmodSync(temporary, 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
       }
       this.safeFile(this.path);
-      renameSync(temporary, this.path);
+      renameRetrySync(temporary, this.path);
     } finally {
       if (existsSync(temporary)) {
         try { unlinkSync(temporary); } catch { /* 已 rename 成功时不存在 */ }

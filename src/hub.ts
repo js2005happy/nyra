@@ -1,5 +1,6 @@
 //src/hub.ts — 跨设备 Hub v1（nanoMuse 第 1 件 + Mika P13/P8/P9/P14）。Hub 是一台设备的中继，不是一台服务器：每台设备只跟中继保持一条出站连接，中继只负责把帧路由到对端，不看任务内容。本批只做核心侧的数据结构与本地账本——设备注册、task 信封、审批回原设备、@设备名指派、Remote control 开关、设备租约、回起始 App、定时任务回原会话的回执。真正的跨设备传输（WebSocket 中继）不在本批，任务先记进本地账本，等传输层接通后再发；CLI 里的 `nyra hub task` 会明说这一点。
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { readFile as readFileAsync, writeFile as writeFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -194,7 +195,7 @@ function compactJsonlLedger<T extends { status: string }>(
       appendFileSync(tmp, now.slice(raw.length), { mode: 0o600 });
     }
   } catch { /* 原文件被删/换掉就按快照压缩 */ }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   void scheduleCoalescedFsyncAsync(path);
   return true;
 }

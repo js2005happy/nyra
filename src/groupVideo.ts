@@ -20,8 +20,9 @@
 //   回收、Producer 一个不少、帧序号连续；真机 10 分钟留待验证。
 // 真 mediasoup 视频接线是下一步（与语音同款 SfuProvider 抽象层）。
 import { createHash, randomBytes } from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync, appendFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
@@ -130,7 +131,7 @@ export function saveGroupVideo(home: string, store: GroupVideoStore): void {
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
@@ -193,7 +194,7 @@ function appendFrame(home: string, frame: VideoFrame): void {
     try {
       writeSync(fd, kept.map((f) => JSON.stringify(f)).join("\n") + "\n", null, "utf-8");
     } finally { closeSync(fd); }
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   }
 }
 
@@ -445,7 +446,7 @@ export class VideoRegistry {
       try {
         writeSync(fd, kept.map((f) => JSON.stringify(f)).join("\n") + "\n", null, "utf-8");
       } finally { closeSync(fd); }
-      renameSync(tmp, path);
+      renameRetrySync(tmp, path);
     }
     if (vr?.recording) {
       try {

@@ -10,7 +10,8 @@
 // 每次体检写 immune-report.json（最新一次）+ 证据链 + 运行事件。
 // 入口只有一个：`nyra doctor --deep`（见 src/doctor.ts），文档里写死这一个。
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { EvidenceStore } from "./evidence.ts";
@@ -125,7 +126,7 @@ function writeJson0600Atomic(path: string, value: unknown): boolean {
     const tmp = `${path}.tmp-${process.pid}`;
     writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
     chmodSync(tmp, 0o600);
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
     return true;
   } catch {
     try { rmSync(`${path}.tmp-${process.pid}`, { force: true }); } catch { /* ignore */ }

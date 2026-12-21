@@ -5,6 +5,7 @@
 // 审计事件；同一事件重复投递只派发一次（投递账本去重）。第 128 批：
 // generic HMAC、载荷上限、形状校验；重放账本/投递回查在 webhookLoop。
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   closeSync,
@@ -13,13 +14,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeSync,
 } from "node:fs";
 import {
   mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { addTask, addTaskAsync, TASKS_DIR, nyraHome } from "./tasks.ts";
@@ -199,7 +199,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     writeSync(fd, JSON.stringify(data, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  try { renameSync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { renameRetrySync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
 export function loadEventTriggers(path?: string): EventTriggerData {
@@ -300,7 +300,7 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
     await fh.writeFile(JSON.stringify(data, null, 2), "utf-8");
     await fh.sync();
   } finally { await fh.close(); }
-  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
 /** loadEventTriggers 的 async 等价（第 93 批）：损坏先备份再抛、解码核共用。 */

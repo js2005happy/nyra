@@ -10,7 +10,8 @@
 // 推断承诺：模型从对话里推断出的短期跟进（“下周二提醒我看报价”），
 // 须经用户确认一次才生效；到期提醒一次；过期自动失效——不永久进记忆，
 // 与缺口 2（记忆删除）的语义一致。账本 ~/.nyra/commitments.js
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
@@ -119,7 +120,7 @@ function saveJsonLedger(path: string, data: unknown): void {
     writeSync(fd, JSON.stringify(data, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

@@ -8,7 +8,8 @@
 // 推给网页端，网页端按组件名渲染（渲染本身是桌面端的界面工作）。
 //
 // 不另起 A2UI 协议：这里只做“白名单 + 校验 + 文本渲染”的兼容层。
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
@@ -124,7 +125,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     closeSync(fd);
   }
   chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 export function loadComponentConfig(home: string): ComponentConfig {

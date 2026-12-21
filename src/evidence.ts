@@ -1,10 +1,10 @@
 // src/evidence.ts — 证据文件存储，与 Python 版 nyra/evidence.py 同语义。
 // 文件名带序号（001_kind_slug.md），不覆盖；头部含来源/抓取时间/类型；正文最多 20000 字。
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import {
   access as accessAsync, chmod as chmodAsync, lstat as lstatAsync, mkdir as mkdirAsync,
-  readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync,
-  writeFile as writeFileAsync,
+  readFile as readFileAsync, readdir as readdirAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { assertNotSymlink, hasReservedSegment } from "./pathGuard.ts";
@@ -105,7 +105,7 @@ export class EvidenceStore {
     const archiveDir = join(this.dir, `archive-${seqOf(moving[0]!)}-${seqOf(moving[moving.length - 1]!)}`);
     mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
     for (const f of moving) {
-      try { renameSync(join(this.dir, f), join(archiveDir, f)); this.count -= 1; } catch { /* 单个移失败不拦保存 */ }
+      try { renameRetrySync(join(this.dir, f), join(archiveDir, f)); this.count -= 1; } catch { /* 单个移失败不拦保存 */ }
     }
   }
 
@@ -161,7 +161,7 @@ export class EvidenceStore {
     const archiveDir = join(this.dir, `archive-${seqOf(moving[0]!)}-${seqOf(moving[moving.length - 1]!)}`);
     await mkdirAsync(archiveDir, { recursive: true, mode: 0o700 });
     for (const f of moving) {
-      try { await renameAsync(join(this.dir, f), join(archiveDir, f)); this.count -= 1; } catch { /* 单个移失败不拦保存 */ }
+      try { await renameRetryAsync(join(this.dir, f), join(archiveDir, f)); this.count -= 1; } catch { /* 单个移失败不拦保存 */ }
     }
   }
 

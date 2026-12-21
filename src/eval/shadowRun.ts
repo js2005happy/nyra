@@ -19,9 +19,10 @@
 // 上下文，与录制回放同款做法）；事件名同时登记在 runs.ts 的
 // EVENT_FIELDS（shadow_run_finished / shadow_ledger_cleared）。
 import { randomBytes } from "node:crypto";
+import { renameRetrySync } from "../leafLock.ts";
 import {
   closeSync, existsSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, renameSync, writeSync,
+  openSync, readFileSync, writeSync,
 } from "node:fs";
 import { dirname, join, isAbsolute } from "node:path";
 import { EvidenceStore } from "../evidence.ts";
@@ -310,7 +311,7 @@ export function clearShadowLedger(home: string): number {
     closeSync(fd);
   }
   // tmp 已是空文件，rename 后账本即被清空。
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   return count;
 }
 

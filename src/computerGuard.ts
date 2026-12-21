@@ -6,11 +6,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { isAbsolute, join } from "node:path";
@@ -129,7 +129,7 @@ function writeJsonAtomic(home: string, name: string, data: unknown): void {
   } catch {
     // 部分文件系统不支持 chmod，不拦。
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 function readJsonFile<T>(home: string, name: string, fallback: T): T {

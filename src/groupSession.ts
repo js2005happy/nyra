@@ -11,10 +11,10 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { Agent, AgentError, type DelegationBudget } from "./agent.ts";
@@ -189,7 +189,7 @@ function writeJsonAtomic(path: string, data: unknown): void {
   try {
     writeFileSync(tempPath, JSON.stringify(data, null, 2) + "\n", "utf-8");
     chmodSync(tempPath, 0o600);
-    renameSync(tempPath, path);
+    renameRetrySync(tempPath, path);
   } finally {
     try {
       rmSync(tempPath, { force: true });

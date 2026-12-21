@@ -14,9 +14,9 @@
 // 到没到点、开关开没开，不到就静默跳过），不走跑模型提示词的 schedule 任务。
 
 import { existsSync, readFileSync } from "node:fs";
+import { renameRetryAsync } from "./leafLock.ts";
 import {
-  chmod as chmodAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+  chmod as chmodAsync, readFile as readFileAsync, rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfigAsync, resolveProvider } from "./config.ts";
@@ -182,7 +182,7 @@ async function writeJson0600AtomicAsync(path: string, value: unknown): Promise<b
     const tmp = `${path}.tmp-${process.pid}`;
     await writeFileAsync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
     await chmodAsync(tmp, 0o600);
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
     return true;
   } catch {
     try { await rmAsync(`${path}.tmp-${process.pid}`, { force: true }); } catch { /* ignore */ }
@@ -210,7 +210,7 @@ async function appendDreamRunAsync(home: string, record: Record<string, unknown>
     const tmp = `${path}.tmp-${process.pid}`;
     await writeFileAsync(tmp, kept.join("\n") + "\n", { mode: 0o600 });
     await chmodAsync(tmp, 0o600);
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch { /* 账本写失败不破坏做梦本身 */ }
 }
 

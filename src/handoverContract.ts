@@ -21,11 +21,11 @@
 // 打回与停下是默认动作，接受须逐项全过，没有“差不多就过”的口子。
 
 import { existsSync, fstatSync, linkSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { mkdirSync, openSync, writeSync, closeSync, fsyncSync, renameSync, rmSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
+import { mkdirSync, openSync, writeSync, closeSync, fsyncSync, rmSync } from "node:fs";
 import {
   access as accessAsync, link as linkAsync, lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, realpath as realpathAsync,
-  rename as renameAsync, rm as rmAsync, stat as statAsync,
+  open as openAsync, readFile as readFileAsync, realpath as realpathAsync, rm as rmAsync, stat as statAsync,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -159,7 +159,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -266,7 +266,7 @@ function restoreGrabbedSync(path: string, backup: string): boolean {
   } catch {
     if (existsSync(path)) return false;
     try {
-      renameSync(backup, path);
+      renameRetrySync(backup, path);
       return true;
     } catch {
       return false;
@@ -293,7 +293,7 @@ function backupCorruptIfUnchangedSync(
   if (!snap || !sameLedgerSnapshot(snap, ledgerSnapshotSync(path))) return { status: "changed" };
   const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    renameSync(path, backup);
+    renameRetrySync(path, backup);
   } catch {
     return { status: "changed" };
   }
@@ -418,7 +418,7 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err: unknown) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -508,7 +508,7 @@ async function restoreGrabbedAsync(path: string, backup: string): Promise<boolea
     }
     if (occupied) return false;
     try {
-      await renameAsync(backup, path);
+      await renameRetryAsync(backup, path);
       return true;
     } catch {
       return false;
@@ -529,7 +529,7 @@ async function backupCorruptIfUnchangedAsync(
   if (!snap || !sameLedgerSnapshot(snap, await ledgerSnapshotAsync(path))) return { status: "changed" };
   const backup = `${path}.corrupt-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    await renameAsync(path, backup);
+    await renameRetryAsync(path, backup);
   } catch {
     return { status: "changed" };
   }

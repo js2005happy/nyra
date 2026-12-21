@@ -14,8 +14,9 @@
 // - 没改动文件的任务：worktree 清理时分支一并删掉、标 dropped（无改动）。
 // 本机 agent 的委派不受影响：foreign 不传时行为与以前完全一致。
 import { spawn, spawnSync } from "node:child_process";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -94,7 +95,7 @@ export function saveForeignBranches(home: string, store: ForeignBranchStore): vo
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

@@ -17,7 +17,8 @@
 // 本模块 import runs.ts（RunStore）与 verifier.ts（验收模型）；runs.ts 不静态
 // import 本模块（RunRecorder.run 里的收尾打分走动态 import，见 runs.ts），
 // 不成循环。
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { loadConfig, resolveHome } from "./config.ts";
@@ -124,7 +125,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

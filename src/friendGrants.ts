@@ -14,9 +14,10 @@
 // - 默认 30 天过期（可配 1–90 天），过期失效；吊销立即失效。
 // 好友码本身不动：新好友仍先走好友码握手，握手通过后再签发 grant。
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
@@ -127,7 +128,7 @@ export function saveFriendGrants(home: string, store: FriendGrantStore): void {
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

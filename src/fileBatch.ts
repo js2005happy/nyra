@@ -13,9 +13,10 @@
 // 复制校验（临时文件+哈希对账后才删源，失败源不动）；
 // 不接 CLI/工具/网关（core 先行）。
 import { createHash, randomBytes } from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts";
 import {
   chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync,
+  openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
@@ -672,7 +673,7 @@ function copyVerifiedMove(item: BatchPlanItem): void {
     }
     chmodSync(tmp, statSync(item.from).mode & 0o777);
     if (existsSync(item.to)) throw new Error("目标已存在，不覆盖");
-    renameSync(tmp, item.to);
+    renameRetrySync(tmp, item.to);
     landed = true;
     try {
       unlinkSync(item.from);
@@ -735,7 +736,7 @@ export function executePlan(
         copied = true;
       } else {
         try {
-          renameSync(item.from, item.to);
+          renameRetrySync(item.from, item.to);
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
           copyVerifiedMove(item);

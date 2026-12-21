@@ -1,5 +1,6 @@
 //src/groupBotMode.ts — Bot Mode 开关（Hermes 缺口 7，Cue B 批）。Hermes 的开关在“能力 → 插件 → 机器人”里，默认开启；Nyra 对应的是群聊会话的启用/停用配置：CLI（nyra group bot-mode）与手机端（设置页开关）共用这一个文件。默认开（与 Hermes 一致）；关了群聊会话不跑 Bot 轮次（runSessionRound 与 GroupStore.send 入口都拦），已建的会话与房间保留。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -40,7 +41,7 @@ function saveJsonAtomic(home: string, file: string, data: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 function botModePath(home: string): string {

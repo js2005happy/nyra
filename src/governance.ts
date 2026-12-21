@@ -3,13 +3,13 @@
 // observe/auto 两档 + 干跑（auto 先套分层每日上限，月度限额已移除
 // 提议人批口径与审计链。账本原子写 0600、损坏先备份再抛错；规则写坏
 // 拒绝发布；授权冲突/撤销/不存在一律 fail-closed；事件只记指纹与 id。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   access as accessAsync, lstat as lstatAsync,
   mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, readdir as readdirAsync,
-  rename as renameAsync, rm as rmAsync, stat as statAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync, stat as statAsync,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -157,7 +157,7 @@ function saveJsonAtomic(home: string, file: string, data: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 function loadJson<T>(home: string, file: string, empty: T, validate: (raw: unknown) => raw is T): T {
@@ -238,7 +238,7 @@ async function saveJsonAtomicAsync(home: string, file: string, data: unknown): P
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

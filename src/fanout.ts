@@ -1,6 +1,7 @@
 //src/fanout.ts — H-6：后台扇出（background fan-out，结果单条回填，缺口 30/31/26 深化）。顶层委派立即回 handle，聊天继续；全部跑完结果以单条 consolidated 消息回填（H-5 的合并步就是回填内容）；独立完成可 opt-in 按 group 逐个回。后台扇出直接落任务板（nyra kanban 可查），重启不丢，不走 Hermes“重启即丢”的老路。诚实边界：- 进程退出，后台跑着的模型循环就停了——扇出记录与任务板行还在，但跑一半的  任务不能在原地续跑（没有模型循环的检查点可恢复，与崩溃自续同款限制）。  `nyra fanout recover` 把这类 running 记录标 interrupted，任务板行走 fail  路径回队列（attempts+1，满 3 次熔断进 blocked，只人 reset），并写收件箱通知。- “跑完了没人看”是新问题：完成未回填 / 中断 / 失败的扇出由 Heartbeat 的  fanout_unfinished 检查项兜底（见 src/heartbeat.ts）。- fanout 账本只记元数据（计数、花费、id），不记任务正文、不记模型输出原文、  不记绝对路径；完整合并交付物在 ~/.nyra/merged/<id>.md，审阅项在 review queue。
 
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -103,7 +104,7 @@ export function saveFanoutStore(home: string, store: FanoutStore): void {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

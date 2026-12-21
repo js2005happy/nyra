@@ -1,5 +1,6 @@
 // Opt-in evaluation runner. It never replays arbitrary production side effects.
 import { createHash, randomBytes } from 'node:crypto';
+import { renameRetrySync } from "../leafLock.ts";
 import {
   chmodSync,
   closeSync,
@@ -9,7 +10,6 @@ import {
   openSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync,
   writeSync,
@@ -183,7 +183,7 @@ export function writeEvalJson(
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
     if (process.platform !== 'win32') chmodSync(path, 0o600);
   } finally {
     rmSync(tmp, { force: true });

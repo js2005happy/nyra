@@ -6,7 +6,8 @@
 // 活跃窗口 5 分钟：桌面 5 分钟内有心跳/回合，手机通知静默；超过 5 分钟
 // 没动静，才推手机。owner 回合（本机回环 token）即桌面活跃，
 // recordGatewayRound 里顺带记一笔，见 src/gatewayClients.ts。
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { join, dirname } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -54,7 +55,7 @@ function atomicWriteJson(path: string, data: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { chmodSync(path, 0o600); } catch { /* ignore */ }
   // presence 是存活信号（第 36 批审计）：此前不 fsync，升 250ms 合并
   // 窗口把断电丢失界定在一个窗口内，不逐次刷盘。

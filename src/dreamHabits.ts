@@ -13,9 +13,10 @@
 //   - 待办：一句话 + 截止时间 + 来源 App；到点提醒（提醒只记账本与小结，
 //     不跨设备推送）。
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { renameRetryAsync } from "./leafLock.ts";
 import {
   mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync,
-  readdir as readdirAsync, rename as renameAsync, rm as rmAsync,
+  readdir as readdirAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -115,7 +116,7 @@ async function atomicWrite0600Async(path: string, data: string): Promise<void> {
   } finally {
     await fh.close();
   }
-  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
   void scheduleCoalescedFsyncAsync(path);
 }
 

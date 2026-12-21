@@ -37,7 +37,8 @@
 // 本模块不 import tools.ts（运行时），只 import kanban.ts（拆/关联任务板
 // 任务）、verifier.ts（确定性检查）、runs.ts（事件镜像）——三者都不 import
 // goal.ts，没有循环导入。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -168,7 +169,7 @@ export function saveGoalStore(home: string, store: GoalStore): void {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
