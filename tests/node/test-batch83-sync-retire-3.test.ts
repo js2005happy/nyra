@@ -57,7 +57,7 @@ test("heartbeat/checkScript 同步四件退役：全 src 同步调用/定义清�
   for (const f of ["src/heartbeat.ts", "src/checkScript.ts"]) {
     expect(count(read(f), /\bspawnSync\s*\(/g), `${f} 出现 spawnSync 执行`).toBe(0);
   }
-  expect(count(read("src/heartbeat.ts"), /@deprecated/g)).toBe(1);
+  expect(count(read("src/heartbeat.ts"), /@deprecated/g)).toBe(2);
   expect(count(read("src/checkScript.ts"), /@deprecated/g)).toBe(0);
   const hb = read("src/heartbeat.ts");
   for (const name of ["runHeartbeatAsync", "runDueHeartbeatsAsync", "handleHeartbeatAsync"]) {

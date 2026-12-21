@@ -64,7 +64,7 @@ test("sessionViewAsync 字段/顺序/取值（第 81 批同步版退役后清单
   const asyncView = await gw.sessionViewAsync("s-ctx");
   expect(Object.keys(asyncView)).toEqual([
     "id", "status", "error", "messages", "events", "next", "pending",
-    "evidence", "plan", "usage", "stopping", "interrupted", "cost",
+    "evidence", "plan", "usage", "stopping", "paused", "pending_steers", "interrupted", "cost",
     "budget", "context", "auto_compact_count",
   ]);
   const context = asyncView["context"] as Record<string, unknown>;
