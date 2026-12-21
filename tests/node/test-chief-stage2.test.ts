@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { GroupStore, GroupError, type BotRunner } from "../../src/groups.ts";
 import {
   createChiefGroup, runChiefGroup, getChiefRun, stopChiefRun, redirectChiefStep, reviewChiefStep,
-  ChiefError, ChiefConflictError, CHIEF_MAX_REVISIONS, chiefRunLive,
+  ChiefError, ChiefConflictError, CHIEF_MAX_REVISIONS, chiefRunLive, recentChiefReflectionsAsync, reflectionNote,
 } from "../../src/chiefGroup.ts";
 import { Gateway } from "../../src/gateway.ts";
 
@@ -242,4 +242,26 @@ test("网关：停止某位成员时，他还挂着的审批按拒绝了结，�
     expect(done.steps.map((s) => s.status)).toEqual(["stopped", "done"]);
     expect(answer === "unset" || (typeof answer === "object" && (answer as { approved: boolean }).approved === false)).toBe(true);
   } finally { await gw.stop(); }
+});
+
+test("打回说明沉淀（Reflexion）：同一位成员下次被派活时带上最近的打回教训，别的成员不带，无打回则不带", async () => {
+  const home = tmp("nyra-c2-reflect-");
+  const prompts: Record<string, string[]> = {};
+  const groups = new GroupStore(join(home, "groups"), { botRunner: holdingRunner(new Set(), prompts) });
+  const first = createChiefGroup(home, groups, { task: "改登录页", members: ["builder", "reviewer"] });
+  const done = await runChiefGroup(home, groups, first.run.id);
+  expect(prompts.reviewer[0]).not.toContain("过往被打回的教训");
+  const b = done.steps[1];
+  reviewChiefStep(home, groups, first.run.id, b.id, { accept: false, submission_id: b.submission_id, note: "缺慢网络用例" });
+  await waitFor(() => { const s = getChiefRun(home, first.run.id)!.steps[1]; return s.status === "done" && s.review === "pending" && !chiefRunLive(first.run.id) ? s : null; });
+  const lessons = await recentChiefReflectionsAsync(home, "reviewer");
+  expect(lessons.map((l) => l.reason)).toEqual(["缺慢网络用例"]);
+  expect(await recentChiefReflectionsAsync(home, "builder")).toEqual([]);
+  expect(reflectionNote(lessons)).toBe("过往被打回的教训（别重犯）：缺慢网络用例");
+  expect(reflectionNote([])).toBeNull();
+  // 新一单：reviewer 首次派发就带教训，builder 不带
+  const second = createChiefGroup(home, groups, { task: "改注册页", members: ["builder", "reviewer"] });
+  await runChiefGroup(home, groups, second.run.id);
+  expect(prompts.reviewer.at(-1)).toContain("过往被打回的教训（别重犯）：缺慢网络用例");
+  expect(prompts.builder.at(-1)).not.toContain("过往被打回的教训");
 });

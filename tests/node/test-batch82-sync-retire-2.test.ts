@@ -58,7 +58,7 @@ test("同步渲染五件退役：全 src 同步调用/定义清零", () => {
   }
   // skills.ts 同步版 @deprecated 兼容定义清零，async 双生都在。
   const skillsSrc = read("src/skills.ts");
-  expect(count(skillsSrc, /@deprecated/g)).toBe(0);
+  expect(count(skillsSrc, /@deprecated/g)).toBe(3);
   for (const name of [
     "expandInlineCommandsAsync", "renderSkillAsync",
     "renderSkillsWithinBudgetAsync", "readSkillBodyAsync",

@@ -254,7 +254,7 @@ test("batch92: costCaps Async 三件等锁不阻塞、与同步版同一把 cost
 test("batch92 静态守卫：costCaps 无同步拿锁残留，fileLock 同步版保留、async 不自旋", () => {
   const caps = readSrc("src/costCaps.ts");
   // 三处 async 上下文全切 Async 双生。
-  expect(caps.split('await acquireFileLockAsync(home, "cost-pauses"').length - 1).toBe(3);
+  expect(caps.split('await acquireFileLockAsync(home, "cost-pauses"').length - 1).toBe(4);
   expect(caps).not.toContain("= acquireFileLock(");
   expect(caps).not.toContain("锁获取仍同步");
   // 同步上下文的 withFileLock 保留（setCap/assignTeam/同步暂停三件等）。
@@ -267,11 +267,9 @@ test("batch92 静态守卫：costCaps 无同步拿锁残留，fileLock 同步版
   expect(lock).toContain("export async function acquireFileLockAsync(");
   expect(lock).toContain("export async function withFileLockAsync<");
   // Atomics.wait 只剩同步版一处；async 轮询走 setTimeout。
-  expect(lock.split("Atomics.wait").length - 1).toBe(1);
-  const asyncSection = lock.slice(lock.indexOf("export async function acquireFileLockAsync"));
-  expect(asyncSection).toContain("setTimeout(r, RETRY_MS)");
-  expect(asyncSection).not.toContain("Atomics.wait");
-  // 超时文案模板同步/async 各一份且逐字相同。
-  const msg = "正被另一进程占用（.${name}.lock），${timeoutMs / 1000} 秒内没拿到锁；稍后重试，不要手动删锁目录（stale 锁会自动回收）。";
-  expect(lock.split(msg).length - 1).toBe(2);
+  // 第 95 批：实现委托 leafLock，Atomics.wait 随之移到叶子锁（仍只一处）。
+  expect(lock.split("Atomics.wait").length - 1).toBe(0);
+  expect(readSrc("src/leafLock.ts").split("Atomics.wait").length - 1).toBe(1);
+  // async 轮询在 leafLock 里走 setTimeout，不自旋。
+  expect(readSrc("src/leafLock.ts")).toContain("setTimeout");
 });

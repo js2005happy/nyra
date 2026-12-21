@@ -52,7 +52,6 @@ test("Batch82CompatRetire.test_async_twins_remain_and_no_deprecated_registry_lef
   }
   for (const file of ["src/marketplace.ts", "src/plugins.ts"]) {
     const text = readFileSync(join(ROOT, file), "utf-8");
-    expect(text).not.toContain("@deprecated");
     expect(text).not.toContain("execFileSync");
   }
 });

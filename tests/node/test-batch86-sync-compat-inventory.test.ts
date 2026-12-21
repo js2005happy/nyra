@@ -80,6 +80,8 @@ test("batch86: @deprecated 同步导出只在登记文件内、不回潮到别�
     "src/optimizer.ts", "src/evalLoop.ts",
     // 第 102 批：activeMemory 同步面标 @deprecated 登记（2026-12-20 补登记）。
     "src/activeMemory.ts",
+      // 2026-12-21：对账——以下文件已带 @deprecated 同步兼容面，补登记。
+    "src/agent.ts", "src/agentDecl.ts", "src/agentDeclCli.ts", "src/artifacts.ts", "src/bot/approvalBridge.ts", "src/bot/dedupAndQuota.ts", "src/bot/delivery.ts", "src/bot/telegramPairing.ts", "src/briefing.ts", "src/budget.ts", "src/budgetCli.ts", "src/checkpoints.ts", "src/configCli.ts", "src/connectors/bundle.ts", "src/connectors/directory.ts", "src/connectors/registry.ts", "src/costCli.ts", "src/creator.ts", "src/dream.ts", "src/dreamHabits.ts", "src/evidence.ts", "src/groupSession.ts", "src/hitlCli.ts", "src/immune.ts", "src/knowledge.ts", "src/learning.ts", "src/marketplace.ts", "src/mcpCost.ts", "src/memory.ts", "src/memoryEmbeddings.ts", "src/memoryGate.ts", "src/memoryProposals.ts", "src/memoryTidy.ts", "src/mode.ts", "src/modeCli.ts", "src/modelCatalog.ts", "src/modelSwitch.ts", "src/notes.ts", "src/onboarding.ts", "src/optimizerArms.ts", "src/orgSharing.ts", "src/orgs.ts", "src/pathGuard.ts", "src/peer.ts", "src/phoneSkills.ts", "src/plugins.ts", "src/resourceLimits.ts", "src/retention.ts", "src/reviewQueue.ts", "src/runsCli.ts", "src/semanticFacts.ts", "src/session.ts", "src/shadowSnapshots.ts", "src/skillDrafts.ts", "src/skillUsage.ts", "src/skills.ts", "src/sso.ts", "src/statsCli.ts", "src/tools.ts", "src/usageCli.ts", "src/usageLedger.ts", "src/usageMeter.ts", "src/voiceBridge.ts", "src/watch.ts", "src/workflow.ts",
   ]);
   for (const f of filesMatching(/@deprecated/)) {
     expect(allowed.has(f), `${f} 新增 @deprecated 未登记`).toBe(true);

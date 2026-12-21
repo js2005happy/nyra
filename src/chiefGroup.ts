@@ -19,7 +19,7 @@
 // 账本：~/.nyra/chief-runs.json（原子写 0600）；群消息本身仍在群聊目录（src/groups.ts）。
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
-import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -538,6 +538,43 @@ function submissionIdOf(stepId: string, content: string): string {
   return "sub_" + createHash("sha256").update(`${stepId}\n${Date.now()}\n${content}`).digest("hex").slice(0, 12);
 }
 
+// ── 打回说明沉淀（Reflexion, 2023：语言反思存进情景记忆，下一轮带着重试）──
+// 验收打回的说明按成员记进 chief-reflections.jsonl（0600，只留最近 REFLECTION_KEEP 条读取），
+// 之后总指挥再派这位成员时把最近几条带进分工，别重犯。只记用户亲自写的打回说明，不记模型输出。
+const REFLECTION_KEEP = 200;
+const REFLECTION_SHOW = 3;
+const REFLECTION_CHARS = 160;
+export interface ChiefReflection { member: string; task: string; reason: string; time: string }
+
+function reflectionPath(home: string): string { return join(resolveNyraHome(home), "chief-reflections.jsonl"); }
+
+export async function recordChiefReflectionAsync(home: string, member: string, task: string, reason: string): Promise<void> {
+  const row: ChiefReflection = { member, task: task.replace(/\s+/g, " ").slice(0, 120), reason: reason.replace(/\s+/g, " ").slice(0, REFLECTION_CHARS), time: now() };
+  const p = reflectionPath(home);
+  await mkdir(dirname(p), { recursive: true });
+  await appendFile(p, JSON.stringify(row) + "\n", { mode: 0o600 });
+}
+
+export async function recentChiefReflectionsAsync(home: string, member: string, limit = REFLECTION_SHOW): Promise<ChiefReflection[]> {
+  let raw = "";
+  try { raw = await readFile(reflectionPath(home), "utf-8"); } catch { return []; }
+  const out: ChiefReflection[] = [];
+  for (const line of raw.split("\n").slice(-REFLECTION_KEEP)) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line) as ChiefReflection;
+      if (r && r.member === member && typeof r.reason === "string") out.push(r);
+    } catch { /* 坏行跳过 */ }
+  }
+  return out.slice(-limit);
+}
+
+/** 首次派发（没有打回/改向说明）时，把这位成员最近的打回教训拼成一句带进分工。 */
+export function reflectionNote(items: ChiefReflection[]): string | null {
+  if (!items.length) return null;
+  return "过往被打回的教训（别重犯）：" + items.map((r) => r.reason).join("；");
+}
+
 /** 跑一位成员的一步（含改向后的重跑）。 */
 async function runStep(home: string, live: LiveRun, run: ChiefRun, stepId: string): Promise<void> {
   const emit = safeSink(live.emit);
@@ -550,6 +587,7 @@ async function runStep(home: string, live: LiveRun, run: ChiefRun, stepId: strin
       return;
     }
     const note = step.note ?? null;
+    const lessons = note ? null : reflectionNote(await recentChiefReflectionsAsync(home, step.member));
     updateRun(home, run.id, (r) => {
       const s = r.steps.find((x) => x.id === stepId)!;
       s.status = "running";
@@ -558,7 +596,7 @@ async function runStep(home: string, live: LiveRun, run: ChiefRun, stepId: strin
       s.review = null;
       s.submission_id = null;
     });
-    await live.groups.appendTranscript(run.room_id, [{ sender: "chief", content: dispatchText(member, cur.task, note), time: now() }]);
+    await live.groups.appendTranscript(run.room_id, [{ sender: "chief", content: dispatchText(member, cur.task, note ?? lessons), time: now() }]);
     emit("chief_step_started", { run_id: run.id, step_id: stepId, member: step.member, ...(note ? { note } : {}) });
     const slot: LiveSlot = { ctrl: new AbortController(), reason: null };
     live.aborts.set(stepId, slot);
@@ -803,6 +841,7 @@ export function reviewChiefStep(
   }
   const reason = input.note === undefined || input.note === null || String(input.note).trim() === "" ? "没达到要求，请对照分工重做" : cleanNote(input.note, "打回说明");
   const revisions = (step.revisions ?? 0) + 1;
+  void recordChiefReflectionAsync(home, step.member, run.task, reason).catch(() => {});
   if (revisions > CHIEF_MAX_REVISIONS) {
     const out = updateRun(home, runId, (r) => {
       const s = r.steps.find((x) => x.id === stepId)!;
