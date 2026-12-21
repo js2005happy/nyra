@@ -21,7 +21,8 @@
 //     原文只在喂段落时打印一次，确认时凭段落 id 与指纹核对；
 //   - VAD 只对 WAV 做真能量检测，其他格式跳过（不假装都测了）；
 //   - 真 STT/TTS 未在真 API 上跑通，只在假服务上验过。
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -402,7 +403,7 @@ export function saveVoiceCallStore(home: string, store: VoiceCallStore): void {
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

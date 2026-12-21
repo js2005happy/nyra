@@ -33,7 +33,8 @@
 //   - CLI 是单次进程：协商由 `video call connect` 前台跑（连通后守住
 //     会话、转发 spool 里的帧、收到对方帧写入 inbox），`start` 只建记录
 //     不协商；Windows/macOS 真机未验证。
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   access as accessAsync, lstat as lstatAsync,
@@ -1835,7 +1836,7 @@ export function saveVideoCallStore(home: string, store: VideoCallStore): void {
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

@@ -34,13 +34,14 @@
 //   .. /尾斜杠/大小写）规范化后同键，不再退回旧有界等待；
 //   同步面撞同进程遗留锁文案与 async 面一致区分占用方。
 import { createHmac, pbkdf2, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import {
   chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync,
-  realpathSync, renameSync, rmSync, writeFileSync,
+  realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import {
   access as accessAsync, chmod as chmodAsync, link as linkAsync, mkdir as mkdirAsync,
-  readFile as readFileAsync, rename as renameAsync, rm as rmAsync, stat as statAsync,
+  readFile as readFileAsync, rm as rmAsync, stat as statAsync,
   writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
@@ -723,7 +724,7 @@ export class Vault {
         if (process.platform !== "win32") {
           try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
         }
-        renameSync(tmp, path);
+        renameRetrySync(tmp, path);
       } catch { /* 单个账本写不进去还有镜像与进程内记忆；不影响解锁本身 */ }
     }
   }
@@ -882,7 +883,7 @@ export class Vault {
           throw err;
         }
       } else {
-        renameSync(tmp, this.path);
+        renameRetrySync(tmp, this.path);
       }
     } finally {
       try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
@@ -1148,7 +1149,7 @@ export class Vault {
           released = true;
           const grave = `${dir}.rel-${process.pid}-${me.token}`;
           try {
-            await renameAsync(dir, grave);
+            await renameRetryAsync(dir, grave);
           } catch {
             return; // 锁已被回收/不存在，无事可做
           }
@@ -1156,7 +1157,7 @@ export class Vault {
           if (cur && cur.pid === me.pid && cur.token === me.token) {
             try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
           } else {
-            try { await renameAsync(grave, dir); } catch {
+            try { await renameRetryAsync(grave, dir); } catch {
               try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
             }
           }
@@ -1174,7 +1175,7 @@ export class Vault {
         if (stale) {
           const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
           try {
-            await renameAsync(dir, grave);
+            await renameRetryAsync(dir, grave);
           } catch {
             continue;
           }
@@ -1188,7 +1189,7 @@ export class Vault {
           if (stillStale) {
             try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
           } else {
-            try { await renameAsync(grave, dir); } catch {
+            try { await renameRetryAsync(grave, dir); } catch {
               try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
             }
           }
@@ -1257,7 +1258,7 @@ export class Vault {
         if (process.platform !== "win32") {
           try { await chmodAsync(tmp, 0o600); } catch { /* ignore */ }
         }
-        await renameAsync(tmp, path);
+        await renameRetryAsync(tmp, path);
       } catch { /* 单个账本写不进去还有镜像与进程内记忆；不影响解锁本身 */ }
     }
   }
@@ -1335,7 +1336,7 @@ export class Vault {
           throw err;
         }
       } else {
-        await renameAsync(tmp, this.path);
+        await renameRetryAsync(tmp, this.path);
       }
     } finally {
       try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }

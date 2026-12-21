@@ -16,8 +16,9 @@
 
 import {
   closeSync, existsSync, lstatSync, mkdirSync, openSync,
-  readFileSync, renameSync, writeSync,
+  readFileSync, writeSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -187,7 +188,7 @@ export function saveVoiceHookConfig(home: string, config: VoiceHookConfig): void
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 /** 某个钩子现在跑不跑（总开关关了全不跑；按名关了只关这一个）。 */

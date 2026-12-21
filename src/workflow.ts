@@ -48,7 +48,8 @@
 // 本模块对 tools.ts / agent.ts / tasks.ts 只做动态 import（函数内 import）：
 // 工具执行与模型调用只在真的跑到模型节点时才加载，避免把重依赖拉进纯 DSL
 // 解析路径；且 tools → creator 的模块求值链不在本模块的静态 import 里。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync, chmodSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeSync, chmodSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { jsonShapeProblem, limitFromEnv } from "./resourceLimits.ts";
 import { createHash, randomBytes } from "node:crypto";
@@ -347,7 +348,7 @@ function atomicWriteJson0600(path: string, value: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { chmodSync0600(path); } catch { /* Windows 没有 POSIX 权限位 */ }
 }
 
@@ -2473,7 +2474,7 @@ export async function importWorkflow(home: string, filePath: string): Promise<{ 
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, dest);
+  renameRetrySync(tmp, dest);
   try { chmodSync(dest, 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
   registry.workflows.push({ name: def.name, file, status: "draft", trialRunId: null, trialAt: null, activatedAt: null, updatedAt: nowIso() });
   saveWorkflowRegistry(home, registry);

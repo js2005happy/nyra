@@ -3,7 +3,8 @@
 // 重放账本与投递去重互补：无命中触发器时投递账本无记录，重投靠
 // 本账本拦住（不重复触发工作流）；速率上限挡下的不记账可重试。
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { renameRetryAsync } from "./leafLock.ts";
+import { mkdir, open, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { copyCorruptIfUnchangedAsync, fileFingerprintAsync } from "./corruptBackup.ts";
 import {
@@ -53,7 +54,7 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
     await fh.writeFile(JSON.stringify(data, null, 2), "utf-8");
     await fh.sync();
   } finally { await fh.close(); }
-  try { await rename(tmp, path); } catch (err) { try { await rm(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, path); } catch (err) { try { await rm(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
 /** 该 webhook 事件是否已接受过（重放）：TTL 内的同来源同 id 算重放。 */

@@ -21,7 +21,8 @@
 // G-P1-38 cron 成熟语义：漏跑补跑（catch_up once/skip + 窗口）与配额 hold
 // （quota_hold_until）与事故账（cron-incidents.jsonl）见 src/cronMaturity.ts；
 // 本文件只负责把这三件接进触发器执行（状态字段、每轮判定、CLI 读数）。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -188,7 +189,7 @@ export function saveWorkflowTriggerState(home: string, state: WorkflowTriggerSta
     writeSync(fd, JSON.stringify(state, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  renameSync(tmp, p);
+  renameRetrySync(tmp, p);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

@@ -42,10 +42,11 @@
 // 触发与完成同时镜像进该任务的运行事件（watch_action_triggered /
 // watch_action_done，注册进 EVENT_FIELDS）；变化与缺失没有运行上下
 // 文时只记审计与收件箱，不编一个假运行出来。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import {
   lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  readFile as readFileAsync, rm as rmAsync,
   stat as statAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import {
@@ -251,7 +252,7 @@ export function saveWatchStore(home: string, store: WatchStore): void {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
@@ -271,7 +272,7 @@ export async function saveWatchStoreAsync(home: string, store: WatchStore): Prom
     await fh.writeFile(JSON.stringify(store, null, 2), "utf-8");
     await fh.sync();
   } finally { await fh.close(); }
-  await renameAsync(tmp, path);
+  await renameRetryAsync(tmp, path);
   try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
