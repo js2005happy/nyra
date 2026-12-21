@@ -8,12 +8,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeSync,
   fsyncSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import {
   chmod as chmodAsync, lstat as lstatAsync, mkdir as mkdirAsync,
   open as openAsync, readFile as readFileAsync, stat as statAsync,
@@ -116,7 +116,7 @@ export class WorkerLock {
         if (!this.isStale(this.path)) return false;
         // rename 抢占 stale 锁：抢到才校验删除，抢不到说明别人先动手。
         const grave = `${this.path}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try { renameSync(this.path, grave); } catch { continue; }
+        try { renameRetrySync(this.path, grave); } catch { continue; }
         if (this.isStale(grave)) {
           try { rmSync(grave, { force: true }); } catch { /* ignore */ }
         } else {
@@ -124,7 +124,7 @@ export class WorkerLock {
           // 占用时只能删掉这份（毫秒级三方竞态，持有者 release 时
           // 验 pid 不是自己不会误删第三者的锁）。
           if (!existsSync(this.path)) {
-            try { renameSync(grave, this.path); } catch { try { rmSync(grave, { force: true }); } catch { /* ignore */ } }
+            try { renameRetrySync(grave, this.path); } catch { try { rmSync(grave, { force: true }); } catch { /* ignore */ } }
           } else {
             try { rmSync(grave, { force: true }); } catch { /* ignore */ }
           }
@@ -140,12 +140,12 @@ export class WorkerLock {
     if (!this.held) return;
     this.held = false;
     const grave = `${this.path}.rel-${process.pid}-${randomBytes(4).toString("hex")}`;
-    try { renameSync(this.path, grave); } catch { return; }
+    try { renameRetrySync(this.path, grave); } catch { return; }
     if (this.readLockPid(grave) === process.pid) {
       try { rmSync(grave, { force: true }); } catch { /* ignore */ }
     } else if (!existsSync(this.path)) {
       // 抢到的是别人的锁（自己的已被 stale 回收）：放回去，不误删。
-      try { renameSync(grave, this.path); } catch { try { rmSync(grave, { force: true }); } catch { /* ignore */ } }
+      try { renameRetrySync(grave, this.path); } catch { try { rmSync(grave, { force: true }); } catch { /* ignore */ } }
     } else {
       try { rmSync(grave, { force: true }); } catch { /* ignore */ }
     }

@@ -21,7 +21,8 @@
 //     让同一工作流一分钟跑两次）；
 //   - state 只认标量值（string ≤ 1000 字、number、boolean、null），
 //     history 摘要只记文字摘要、不记对话原文与绝对路径。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -111,7 +112,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     writeSync(fd, JSON.stringify(data, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  try { renameSync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { renameRetrySync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
 function emptyStore(): ThreadStoreData {

@@ -19,8 +19,9 @@
 
 import {
   chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync,
-  readdirSync, renameSync, rmSync, statSync, writeSync,
+  readdirSync, rmSync, statSync, writeSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { join } from "node:path";
 import { atomicTmpPath, resolveNyraHome } from "./memory.ts";
 
@@ -228,7 +229,7 @@ export function saveStyleProfile(home: string | undefined, profile: StyleProfile
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, target);
+  renameRetrySync(tmp, target);
   return target;
 }
 

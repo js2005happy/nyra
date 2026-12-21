@@ -3,11 +3,11 @@
 //    人批，不由子代理自批；审批卡上写清“谁替谁申请、为什么”。诚实边界（已写进 docs/team.md）：  - 参谋长是单点瓶颈与单点故障：拆错了全队白跑；只收摘要不收全文，    上下文本身会成为瓶颈；参谋长自己同样受分层每日上限约束（接单前先过    checkAutoAllowed，触顶不接单）。  - Charter 写得再好模型也可能不遵守：抽查是确定性启发式检查（只核    说法不验语义），内容对错仍由 verifier + 人批负责；不要拿“有合同”    当“守合同”。  - 文件交接不管内容对错；交接包只含小文本文件的原文（≤ 8 KiB、最多    5 个），大文件与二进制只记指纹、不复制内容。  - 团队审批门只拦“对外动作”（业务动作映射 + 对外工具表），不拦本地    读写与 shell；门本身不判断对错，只拦住等人看。  - 真实多 agent 场景只在
 // 假 provider 上验过；模型调用的取消已接通    （可靠性打磨第 1 项第一批：/stop、超时、预算触顶都发取消信号，    见 docs/cancellation.md）；Windows/macOS 真机未验证。存储口径（与本仓其他账本一致）：团队账本 ~/.nyra/teams.json 原子写0600、损坏先备份再抛错；交接包落在各 agent 电脑 workspace 的handover/ 下（inbox/outbox/changelog.md）；审计进 team-audit.jsonl。事件只记元数据（id 与 12 位指纹），不记任务正文、不记绝对路径。
 import {
-  existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, rmSync, writeFileSync,
 } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import {
-  access as accessAsync, mkdir as mkdirAsync, readFile as readFileAsync,
-  rename as renameAsync, rm as rmAsync, writeFile as writeFileAsync,
+  access as accessAsync, mkdir as mkdirAsync, readFile as readFileAsync, rm as rmAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -158,7 +158,7 @@ export function saveTeamStore(home: string, store: TeamStore): void {
   const tmp = join(dir, `.teams.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   writeFileSync(tmp, data, { mode: 0o600 });
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -180,7 +180,7 @@ export async function saveTeamStoreAsync(home: string, store: TeamStore): Promis
   const tmp = join(dir, `.teams.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   await writeFileAsync(tmp, data, { mode: 0o600 });
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err: unknown) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

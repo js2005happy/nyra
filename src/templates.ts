@@ -4,8 +4,9 @@
 //
 import {
   chmodSync, closeSync, existsSync, fsyncSync, lstatSync,
-  mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync,
+  mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   readFile as readFileAsync,
@@ -532,7 +533,7 @@ function writeFile0600(path: string, text: string): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { chmodSync(path, 0o600); } catch { /* Windows 没有 POSIX 权限位 */ }
 }
 

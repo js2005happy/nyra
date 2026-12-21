@@ -3,10 +3,11 @@
 // 浏览器 / 电脑 / Poppy 工具在第 4 阶段已原生化（src/cdpBrowser.ts、
 // src/computer.ts、src/poppy.ts）；worker 桥与 Python 运行时已移除。
 import { createHash } from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts";
 import { spawn, execFileSync } from "node:child_process";
 import {
   existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
-  statSync, writeFileSync, renameSync, unlinkSync, chmodSync,
+  statSync, writeFileSync, unlinkSync, chmodSync,
   openSync, readSync, closeSync,
 } from "node:fs";
 import { readFile as readFileAsync } from "node:fs/promises";
@@ -2973,7 +2974,7 @@ function saveFeeds(home: string, feeds: FeedSubscription[]): void {
   const tmp = `${path}.tmp-${process.pid}`;
   try {
     writeFileSync(tmp, JSON.stringify({ feeds }, null, 1), { encoding: "utf-8", mode: 0o600 });
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
     throw err;

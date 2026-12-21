@@ -5,7 +5,8 @@
 // 损坏时丢弃重建——这只是用量统计，丢了不影响运行、不影响技能本身。
 // 本模块只依赖 node 与 fsyncCoalesce（它也只依赖 node），不 import 其他
 // src 模块，避免 agent.ts / runs.ts 的循环引用。
-import { existsSync, mkdirSync, readFileSync, openSync, writeSync, closeSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, openSync, writeSync, closeSync, rmSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { readFile as readFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
@@ -72,7 +73,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
     // 用量计数是可重建信号不是裁决（第 36 批审计）：fsync 走 250ms
     // 合并窗口，整机断电最多丢一个窗口的计数增量，不逐次刷盘。
     void scheduleCoalescedFsyncAsync(path);

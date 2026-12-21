@@ -1,12 +1,12 @@
 //src/taskOrigin.ts — 任务来源账本（G-P1-10）：~/.nyra/task-origins.json 原子写
 // 0600，只记 run_id→peer/local；peer 任务工具层走提议门。fail-closed：账本
 // 不存在/没记过回 null（按 local），损坏/格式无效/软链/值不认按 peer；写失败抛错。
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, readdir as readdirAsync,
-  rename as renameAsync, rm as rmAsync,
+  open as openAsync, readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -64,7 +64,7 @@ function saveTaskOrigins(home: string | null | undefined, store: TaskOriginStore
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
@@ -133,7 +133,7 @@ async function saveTaskOriginsAsync(home: string | null | undefined, store: Task
   try {
     await fh.writeFile(JSON.stringify(store, null, 2), "utf-8");
   } finally { await fh.close(); }
-  await renameAsync(tmp, path);
+  await renameRetryAsync(tmp, path);
   try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

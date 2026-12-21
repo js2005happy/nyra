@@ -1,10 +1,11 @@
 //src/taskOrg.ts — 任务组织归属账本（缺口 49：租户隔离）：~/.nyra/task-orgs.json
 // 原子写 0600，只记 run_id→org_id 不记原文；读不到按无归属，写失败抛错不静默。
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  open as openAsync, readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
@@ -61,7 +62,7 @@ function saveTaskOrgs(home: string | null | undefined, store: TaskOrgStore): voi
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
@@ -130,7 +131,7 @@ async function saveTaskOrgsAsync(home: string | null | undefined, store: TaskOrg
   try {
     await fh.writeFile(JSON.stringify(store, null, 2), "utf-8");
   } finally { await fh.close(); }
-  await renameAsync(tmp, path);
+  await renameRetryAsync(tmp, path);
   try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

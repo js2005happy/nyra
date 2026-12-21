@@ -33,13 +33,13 @@
 //     批次的事，文档已知局限里写明。
 import {
   closeSync, existsSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, renameSync, writeSync,
+  openSync, readFileSync, writeSync,
 } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync,
-  } from "node:fs/promises";
+  open as openAsync, readFile as readFileAsync } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome, loadConfig, loadConfigAsync } from "./config.ts";
@@ -174,7 +174,7 @@ function saveJsonAtomic(home: string, file: string, data: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 function isTrustStore(raw: unknown): raw is TrustStore {
@@ -448,7 +448,7 @@ async function saveJsonAtomicAsync(home: string, file: string, data: unknown): P
   } finally {
     await fh.close();
   }
-  await renameAsync(tmp, path);
+  await renameRetryAsync(tmp, path);
 }
 
 async function saveTrustStoreAsync(home: string, store: TrustStore): Promise<void> {

@@ -9,10 +9,10 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { dirname, join } from "node:path";
 import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
 
@@ -288,7 +288,7 @@ function writePresetFileAtomic(path: string, data: { presets: Record<string, Sub
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

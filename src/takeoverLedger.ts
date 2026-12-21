@@ -15,15 +15,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync, existsSync, fsyncSync, fstatSync, linkSync, lstatSync, openSync,
-  readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeSync,
+  readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeSync,
 } from "node:fs";
 import {
   access as accessAsync, link as linkAsync, lstat as lstatAsync, open as openAsync,
-  readFile as readFileAsync, readlink as readlinkAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync, symlink as symlinkAsync,
+  readFile as readFileAsync, readlink as readlinkAsync, rm as rmAsync, stat as statAsync, symlink as symlinkAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { LeafLockError, acquireLeafLock, acquireLeafLockAsync } from "./leafLock.ts";
+import { LeafLockError, acquireLeafLock, acquireLeafLockAsync, renameRetryAsync, renameRetrySync } from "./leafLock.ts";
 import { canonicalPathKey } from "./pathGuard.ts"; // 110：held 键别名同键（pathGuard 只引 node 内置）
 
 export const TAKEOVERS_FILE = "takeovers.json";
@@ -103,7 +102,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -121,7 +120,7 @@ async function writeJsonAtomicAsync(home: string, filename: string, data: string
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -423,7 +422,7 @@ function restoreGrabbedSync(path: string, backup: string): boolean {
   } catch {
     if (existsSync(path)) return false;
     try {
-      renameSync(backup, path);
+      renameRetrySync(backup, path);
       return true;
     } catch {
       return false;
@@ -456,7 +455,7 @@ async function restoreGrabbedAsync(path: string, backup: string): Promise<boolea
     }
     if (occupied) return false;
     try {
-      await renameAsync(backup, path);
+      await renameRetryAsync(backup, path);
       return true;
     } catch {
       return false;
@@ -491,7 +490,7 @@ function backupCorruptIfUnchangedSync(
   if (!sameTakeoverSnapshot(snap, cur2)) return { status: "changed" };
   if (cur2?.linkTarget) return { status: "symlink", target: cur2.linkTarget };
   try {
-    renameSync(path, backup);
+    renameRetrySync(path, backup);
   } catch {
     return { status: "changed" };
   }
@@ -551,7 +550,7 @@ async function backupCorruptIfUnchangedAsync(
   if (!sameTakeoverSnapshot(snap, cur2)) return { status: "changed" };
   if (cur2?.linkTarget) return { status: "symlink", target: cur2.linkTarget };
   try {
-    await renameAsync(path, backup);
+    await renameRetryAsync(path, backup);
   } catch {
     return { status: "changed" };
   }

@@ -1,9 +1,10 @@
 // src/soul.ts — Soul 身份层：~/.nyra/souls/<agent>.json（Identity+Tenets+记忆索引），与模型配置分文件，换模型不动 Soul。invariant 编译进权限规则层代码拦截（soul_invariant_blocked 事件 + soul-audit.jsonl）；Tenet 可关/可删/可导出，默认不上传。原子写 0600、目录 0700，损坏先备份再抛错不静默重建。
 import {
   chmodSync, closeSync, existsSync, mkdirSync, openSync,
-  readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync, fsyncSync,
+  readFileSync, readdirSync, rmSync, writeFileSync, writeSync, fsyncSync,
 } from "node:fs";
-import { access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, open as openAsync, readdir as readdirAsync, readFile as readFileAsync, rename as renameAsync, rm as rmAsync } from "node:fs/promises";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
+import { access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, open as openAsync, readdir as readdirAsync, readFile as readFileAsync, rm as rmAsync } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { randomBytes } from "node:crypto";
 import { compileDenyRules, evaluate, parseRule, type RuleSet } from "./permissionRules.ts";
@@ -360,7 +361,7 @@ export function saveSoul(home: string, soul: SoulFile): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -377,7 +378,7 @@ export async function saveSoulAsync(home: string, soul: SoulFile): Promise<void>
   const tmp = join(dir, `.${soul.agent}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   const fh = await openAsync(tmp, "w", 0o600);
   try { await fh.writeFile(JSON.stringify(soul, null, 2) + "\n", "utf-8"); await fh.sync(); } finally { await fh.close(); }
-  try { await renameAsync(tmp, path); } catch (err: unknown) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, path); } catch (err: unknown) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
 /**

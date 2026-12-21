@@ -1,5 +1,6 @@
 // src/telemetry.ts — G-P1-15 可观测性，不引 SDK：JSONL 落盘，OTLP 须显式 endpoint+--yes，span 过密钥扫描。见 docs/telemetry.md。
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
@@ -73,7 +74,7 @@ export function saveTelemetryConfig(home: string, cfg: TelemetryConfig): void {
   const tmp = `${path}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
   try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 export function newTraceId(): string {
@@ -231,7 +232,7 @@ export class TelemetryMetrics {
       const tmp = `${path}.tmp-${process.pid}`;
       writeFileSync(tmp, JSON.stringify(this.snapshot(), null, 2) + "\n", { mode: 0o600 });
       try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
-      renameSync(tmp, path);
+      renameRetrySync(tmp, path);
     } catch { /* 写盘失败绝不破坏主流程 */ }
   }
 
@@ -363,7 +364,7 @@ export class TelemetryTracer {
       if (existsSync(path)) {
         try {
           if (statSync(path).size >= this.config.maxSpanFileBytes) {
-            renameSync(path, `${path}.1`);
+            renameRetrySync(path, `${path}.1`);
           }
         } catch { /* 轮转失败就继续往原文件追加 */ }
       }

@@ -14,12 +14,12 @@
 // 租约管“谁是这个团队当前的 lead、它的指令是第几纪元的”。两本账
 // 分开，不共用 TTL（写者门 1 小时，lead 租约 10 分钟——lead 失联
 // 要能快速换人，文件写一半换人则不行）。
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync } from "node:fs/promises";
+  open as openAsync, readFile as readFileAsync, rm as rmAsync } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { getTeam, getTeamAsync } from "./team.ts";
@@ -93,7 +93,7 @@ export function saveTeamLeases(home: string, store: TeamLeaseStore): void {
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
@@ -143,7 +143,7 @@ export async function saveTeamLeasesAsync(home: string, store: TeamLeaseStore): 
   try {
     await fh.writeFile(JSON.stringify(store, null, 2), "utf-8");
   } finally { await fh.close(); }
-  await renameAsync(tmp, path);
+  await renameRetryAsync(tmp, path);
   try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
