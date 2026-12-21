@@ -372,8 +372,8 @@ test("batch95: 接管账本读侧静态守卫——fd 绑定/哈希/复检顺序
   // 复检在 rename 之前、验证在 rename 之后（sync 备份函数体内序）。
   const fnStart = src.indexOf("function backupCorruptIfUnchangedSync(");
   const fnBody = src.slice(fnStart, src.indexOf("\n}\n", fnStart));
-  expect(fnBody.indexOf("sameTakeoverSnapshot")).toBeLessThan(fnBody.indexOf("renameSync(path, backup)"));
-  expect(fnBody.indexOf("renameSync(path, backup)")).toBeLessThan(fnBody.indexOf("verifyGrabbedSync"));
+  expect(fnBody.indexOf("sameTakeoverSnapshot")).toBeLessThan(fnBody.indexOf("renameRetrySync(path, backup)"));
+  expect(fnBody.indexOf("renameRetrySync(path, backup)")).toBeLessThan(fnBody.indexOf("verifyGrabbedSync"));
   // 同步版保留不删、锁仍直用 leafLock 不经 fileLock。
   expect(src).toContain("export function loadTakeoverLedger(");
   expect(src).toContain("export async function loadTakeoverLedgerAsync(");

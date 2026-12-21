@@ -351,8 +351,13 @@ describe("/computer-shell", () => {
       agent: "helper",
     });
     const p = runner.handleMessage(makeMsg({ text: `/computer-shell ${nyraComputer.id} echo hi` }));
-    await new Promise((r) => setTimeout(r, 50));
-    const pending = runner.bridge.pendingForSession("telegram:7");
+    // 第 443 批：审批登记在 async 准备段之后，固定 50ms 在 CI
+    // 负载下不够（pending 还是 0）；轮询等登记出现，断言不变。
+    let pending = runner.bridge.pendingForSession("telegram:7");
+    for (let i = 0; i < 200 && pending.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      pending = runner.bridge.pendingForSession("telegram:7");
+    }
     expect(pending).toHaveLength(1);
     await runner.bridge.decide(pending[0]!.id, false, "7", "command", "不给跑");
     await p;
