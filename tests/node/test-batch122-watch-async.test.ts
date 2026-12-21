@@ -62,7 +62,7 @@ test("batch122: CRUD 双生与同步版等价（校验/文案逐字）", async (
     expect(loadSnapshot(syncHome, "w1")).toBeNull();
     // 账本 0600
     await addWatchAsync(asyncHome, { ...INPUT, id: "w2" });
-    expect(statSync(watchesPath(asyncHome)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(watchesPath(asyncHome)).mode & 0o777).toBe(0o600); // Windows 无 POSIX 权限位（mode 恒 0o666）
   } finally {
     rmSync(syncHome, { recursive: true, force: true });
     rmSync(asyncHome, { recursive: true, force: true });
@@ -120,7 +120,7 @@ test("batch122: 审计/快照双生（0600/截断/null 删除/软链回 null）"
       .map((l) => JSON.parse(l) as { event: string; watch_id: string });
     expect(lines).toHaveLength(2);
     expect(lines[1]).toMatchObject({ event: "watch_changed", watch_id: "w1" });
-    expect(statSync(watchAuditPath(home)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(watchAuditPath(home)).mode & 0o777).toBe(0o600); // Windows 无 POSIX 权限位（mode 恒 0o666）
     await saveSnapshotAsync(home, "w1", "x".repeat(70000));
     expect((await loadSnapshotAsync(home, "w1"))?.length).toBe(65536);
     await saveSnapshotAsync(home, "w1", null);

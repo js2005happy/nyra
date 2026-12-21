@@ -181,7 +181,7 @@ describe("第131批 改现有 DOCX/XLSX", () => {
     expect(result.verified).toBe(true);
     expect(readFileSync(inPath).equals(beforeBytes)).toBe(true);
     expect(inspectOfficeBuffer(readFileSync(outPath)).paragraphs.join("\n")).toContain("李四");
-    expect(statSync(outPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(outPath).mode & 0o777).toBe(0o600); // Windows 无 POSIX 权限位（mode 恒 0o666）
     expect(() => editOfficeFile(inPath, inPath, { kind: "docx-replace", replaces: [{ find: "a", replace: "b" }] }))
       .toThrow("不覆盖原件");
     expect(() => editOfficeFile(inPath, outPath, { kind: "docx-replace", replaces: [{ find: "a", replace: "b" }] }))

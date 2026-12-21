@@ -219,7 +219,7 @@ export async function inspectCode(dir: string, symbol: string): Promise<string> 
       const abs = join(d, name);
       const st = statSync(abs);
       if (st.isDirectory()) walk(abs);
-      else if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".go", ".rs", ".java", ".kt", ".cs", ".php", ".rb", ".swift", ".scala", ".dart", ".lua", ".ex", ".erl", ".hs", ".clj", ".ml", ".r", ".R", ".jl", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".pl", ".pm", ".sh", ".bash", ".ps1", ".psm1", ".groovy", ".gvy", ".zig", ".nim", ".cr", ".d", ".v", ".odin", ".hx", ".gleam", ".res", ".resi", ".purs", ".elm", ".fs", ".fsx", ".fsi", ".sol", ".move", ".cairo", ".tact", ".nr", ".vy", ".fe", ".huff", ".yul", ".sv", ".vhd", ".vhdl", ".ads", ".adb", ".ada", ".f90", ".f95", ".f03", ".f08", ".cob", ".cbl", ".cpy", ".pas", ".pp", ".dpr", ".asm", ".s"].includes(extname(name))) {
+      else if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".go", ".rs", ".java", ".kt", ".cs", ".php", ".rb", ".swift", ".scala", ".dart", ".lua", ".ex", ".erl", ".hs", ".clj", ".ml", ".r", ".R", ".jl", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".pl", ".pm", ".sh", ".bash", ".ps1", ".psm1", ".groovy", ".gvy", ".zig", ".nim", ".cr", ".d", ".v", ".odin", ".hx", ".gleam", ".res", ".resi", ".purs", ".elm", ".fs", ".fsx", ".fsi", ".sol", ".move", ".cairo", ".tact", ".nr", ".vy", ".fe", ".huff", ".yul", ".sv", ".vhd", ".vhdl", ".ads", ".adb", ".ada", ".f90", ".f95", ".f03", ".f08", ".cob", ".cbl", ".cpy", ".pas", ".pp", ".dpr", ".asm", ".s", ".wat"].includes(extname(name))) {
         graph.upsertFile(relative(root, abs), readFileSync(abs, "utf8"));
         count++;
       }

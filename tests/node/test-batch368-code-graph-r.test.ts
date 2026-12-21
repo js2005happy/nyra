@@ -153,9 +153,9 @@ describe("第368批 code graph R", () => {
   });
 
   test("其余扩展名仍明示拒绝", () => {
-    expect(() => parseFileSymbols("a.wat", "x = 1")).toThrow(CodeGraphError);
-    expect(() => parseFileSymbols("a.wat", "x = 1"))
-      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal 与 Assembly");
+    expect(() => parseFileSymbols("a.wasm", "x = 1")).toThrow(CodeGraphError);
+    expect(() => parseFileSymbols("a.wasm", "x = 1"))
+      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly 与 WebAssembly");
   });
 
   test("inspect code 收 .r/.R 文件、状态往返含 R 文件", async () => {

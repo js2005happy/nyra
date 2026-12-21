@@ -1,9 +1,9 @@
 // src/writeGate.ts — 单写者门（G-P0-4）：团队模式下同团队同文件只许一个 agent 写，名额由参谋长持有/移交，无名额拦截并记审计与事件；不在团队时门关、单人行为不变。租约键=(团队,工作区相对路径)，TTL 1 小时。账本 write-gate.json 原子写 0600、损坏先备份再抛；审计 write-gate-audit.jsonl 只记团队 id/相对路径/持有者。导入红线：本文件与 team.ts 互引（顶层不用对方绑定）；tools.ts 绝不能静态 import 本文件（会成环炸 TOOL_SCHEMAS 初始化），门检查在 executeTool 里动态 import。
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   appendFile as appendFileAsync, lstat as lstatAsync,
-  mkdir as mkdirAsync, readFile as readFileAsync, rename as renameAsync,
+  mkdir as mkdirAsync, readFile as readFileAsync,
   rm as rmAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -13,6 +13,7 @@ import { scheduleCoalescedFsync, scheduleCoalescedFsyncAsync } from "./fsyncCoal
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync } from "./resourceLimits.ts";
 import { acquireFileLockAsync, withFileLock } from "./fileLock.ts";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 
 export class WriteGateError extends Error {}
 
@@ -93,7 +94,7 @@ export function saveWriteGateStore(home: string, store: WriteGateStore): void {
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
@@ -356,7 +357,7 @@ export async function saveWriteGateStoreAsync(home: string, store: WriteGateStor
   }
   const tmp = join(dirname(path), `.write-gate-${process.pid}-${Date.now()}`);
   await writeFileAsync(tmp, JSON.stringify(store, null, 2), { encoding: "utf-8", mode: 0o600 });
-  await renameAsync(tmp, path);
+  await renameRetryAsync(tmp, path);
   try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

@@ -1,6 +1,6 @@
 // tests/node/test-batch102-async-guards.test.ts — 第 102 批守卫。
 import { test, expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -60,7 +60,7 @@ test("batch102: plugins manifest/skill/files/pathGuard async 面与生产切换"
   symlinkSync(join(base, "real"), join(base, "link"));
   expect(await hasSymlinkComponentAsync(join(base, "link", "x.txt")))
     .toBe(hasSymlinkComponent(join(base, "link", "x.txt")));
-  expect(await hasSymlinkComponentAsync(join(base, "real", "x.txt"))).toBe(false);
+  expect(await hasSymlinkComponentAsync(join(realpathSync(base), "real", "x.txt"))).toBe(false);
   // creator async 验证面 + 生产调用方切换。
   expect((await verifyStagedPluginAsync(dir)).ok).toBe(true);
   expect(read("src/creator.ts")).toContain("await verifyStagedPluginAsync(");

@@ -32,7 +32,7 @@ test("batch105: notes Async 双生与同步版等价", async () => {
   const home = tmpHome("notes");
   await seedNotes(home);
   expect(await loadNoteLibrariesAsync(home)).toHaveLength(1);
-  expect(statSync(join(home, ".nyra", "notes.json")).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") expect(statSync(join(home, ".nyra", "notes.json")).mode & 0o777).toBe(0o600); // Windows 无 POSIX 权限位（mode 恒 0o666）
   expect(await searchNotesAsync(home, "机器人")).toEqual(searchNotes(home, "机器人"));
   expect(await noteBacklinksAsync(home, "甲")).toEqual(noteBacklinks(home, "甲"));
   const abs = join(home, "vault", "甲.md");

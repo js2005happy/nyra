@@ -15933,3 +15933,85 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   snapshot push 清单排除 100755 文件。发行版每批
   更新（parent CI 绿后升 patch 版，本批不升版、
   不打 tag）。
+- 第 439 批（2026-12-21，本地 commit，未推）：代码
+  图谱跨语言第五十三步 WebAssembly。438 批残余
+  「跨语言其余（WebAssembly 等）」，`.wat` 此前
+  明示拒绝。现模块层定义解析 (module $名)
+  （class）、(func $名)（function）、(type $名)
+  （class）、(memory/table/global/tag/elem/data
+  $名)（const），名字去掉 $ 前缀，同名同 kind
+  只登记首个，匿名定义不登记；导出认
+  (export "名" (func $x)) 清单预扫与内联
+  (func $x (export "名") ...) 形态。参数/局部
+  $名、块标签 $名不登记定义，函数内 (type $t)
+  等用法按括号深度排除、不冒充定义。
+  (import "模块" "名" (func $本地名)) 与内联
+  (func $本地名 (import "模块" "名")) 登记导入
+  边（specifier 记 "模块.名"，无宿主模块映射
+  external）。;; 行注释、(; ;) 嵌套块注释与
+  字符串整段剥离不误报；只认 $名引用，
+  call/return_call 目标计调用，ref.func、
+  global.get、type 用法、start、elem 目标计
+  引用；inspect code 收 .wat，旧拒绝守卫改
+  .wasm（52 文件随 src 笔）。工具数仍 66，未动
+  desktop/，文案无 angel。新守卫
+  tests/node/test-batch439-code-graph-webassembly.test.ts
+  10 项（定义与导出/导入边/引用口径/内联
+  import 与 table·tag·elem·data/裸字段与
+  return_call/块标签/注释字符串/同名/跨文件
+  与状态往返/拒绝与 inspect 收 .wat），与
+  batch438 同跑 20/20。tsc --noEmit 0 错；探针
+  6/6；全量（TMPDIR 清空、--parallel=2）
+  9124 pass / 4 skip / 4 fail（9132 项，929
+  文件，73582 expect）：基线第 438 批 9118
+  pass，本批 +10 新守卫，4 失败为 batch129
+  上传、computer-shell、CLI 全流程、
+  delegateParallel 时序抖动，单文件重跑
+  18/18、27/27、21/21、6/6 全转绿，零断言
+  失败。残余：跨语言其余（GLSL 等）与各语言
+  本地文件解析；WebAssembly 的宿主模块映射
+  解析本地文件、参数/局部变量同名遮蔽、块标签
+  作用域、组件模型（component）与 GC 类型
+  细节；Assembly/Pascal/COBOL/Fortran/Ada/
+  VHDL/SystemVerilog/Yul/Huff/Fe/Vyper/Noir/
+  Tact/Cairo/Move/Solidity/F# 既有残余不变；
+  电子表格溢出、TEXT 条件段无 else 回退不猜、
+  其余表外区域码（阿/希伯来/印地/泰等数字
+  字形与佛历未做）、定义名相对引用偏移、数组
+  常量与运算逐元素错误值、LINEST 共线列剔除
+  与 stats #N/A 逐元素错误、colorFilter 表格
+  样式显示色与 x14 CF 规则、iconFilter 的
+  showValue=0 隐藏图标口径与 formula 阈值逐格
+  相对平移、筛选列含 SUBTOTAL 时迭代重算、
+  外部链接的序号形与簿名形混写三维两端、外部
+  表结构化引用与外部行可见性未做；二十一栏
+  以上与跨页栏续排、字形长尾、假长度定义/两义
+  候选/试解压成本、OCR、异差 xref、XFA 语义、
+  签名密码学、动作语义、未 Do 的 Form 段、空
+  密码自动解密、工具/网关写面 owner 门、真
+  Office/WPS 与真 PDF 语料验证未做（本地假
+  仓库守卫 10 项）；同步版不删、代理
+  fail-closed 默认不改、浏览器出口代理默认关、
+  token 落盘未做。snapshot push 清单排除
+  100755 文件。发行版每批更新（parent CI 绿后
+  升 patch 版，本批不升版、不打 tag）。
+- **第 440 批 CI 平台修复**（远程 main b2b94f51 三平台红）：
+  codeGraph 路径键归一正斜杠（Windows join 反斜杠 37 条，
+  normalizeCodeGraphFile 全入口，盘符绝对路径仍拒）；
+  leafLock rename 瞬时占用重试（EPERM/EACCES/EBUSY 有界退避，
+  fsyncCoalesce 原子写、plugins lock、writeGate 同走）、
+  释放/stale 抢占 rename 失败兜底（owner 校验后直删，
+  防锁目录残留 stale 30s > 等待 10s 全超时）、Windows
+  mkdir EPERM/EACCES 按占用处理；macOS tmp canonical
+  realpath 口径、Windows mode 位与分隔符白名单键测试
+  平台守卫；batch129 上传测试 CDP 超时 1s→10s（并行
+  负载假超时，生产未找到元素路径不变）；cli 静态图
+  字节上限 4350→4360KiB（本批常驻图必需代码实测
+  4455676B，注明）。残余：src 内其余约 169 处直 rename
+  未逐一加固（中央原子写已覆盖主路径）；Windows 锁/
+  rename、mac canonical、上传超时只能等 CI 实证；
+  跨语言其余与电子表格/PDF 既有残余不变。工具总数
+  仍 66；tsc 0 错；探针 6/6；全量 9124 通过 / 4 跳过 /
+  6 失败（9134 项，930 文件，--parallel=2；3 项为本批
+  静态图预算/batch92 守卫、已修并单跑转绿，3 项时序
+  抖动单跑转绿，零断言失败）。未升版、未打 tag。

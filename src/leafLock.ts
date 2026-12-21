@@ -56,6 +56,28 @@ const DEFAULT_STALE_MS = 30_000;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const RETRY_MS = 10;
 
+/** rename 瞬时占用重试（440）。 */
+const RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+function rmDirSync(d: string): void { try { rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }
+async function rmDirAsync(d: string): Promise<void> { try { await rmAsync(d, { recursive: true, force: true }); } catch { /* ignore */ } }
+function sleepSync(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+export function renameRetrySync(from: string, to: string): void {
+  for (let i = 0; ; i++) {
+    try { renameSync(from, to); return; } catch (err) {
+      if (!RETRY_CODES.has((err as NodeJS.ErrnoException)?.code ?? "") || i >= 20) throw err;
+      sleepSync(Math.min(10 * (i + 1), 100));
+    }
+  }
+}
+export async function renameRetryAsync(from: string, to: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try { await renameAsync(from, to); return; } catch (err) {
+      if (!RETRY_CODES.has((err as NodeJS.ErrnoException)?.code ?? "") || i >= 20) throw err;
+      await new Promise((r) => setTimeout(r, Math.min(10 * (i + 1), 100)));
+    }
+  }
+}
+
 function normalizeOpts(name: string, opts: LeafLockOptions): { timeoutMs: number; staleMs: number; label: string } {
   return {
     timeoutMs: typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
@@ -140,44 +162,42 @@ export function acquireLeafLock(baseDir: string, name: string, opts: LeafLockOpt
         // rename 抢占后校验 token 再删：校验与删除之间不会被换成别人的锁。
         const grave = `${dir}.rel-${process.pid}-${me.token}`;
         try {
-          renameSync(dir, grave);
-        } catch {
-          return; // 锁已被回收/不存在，无事可做
-        }
+          renameRetrySync(dir, grave);
+        } catch { const cur = readLockOwnerSync(dir); if (cur?.pid === me.pid && cur?.token === me.token) rmDirSync(dir); return; }
         const cur = readLockOwnerSync(grave);
         if (cur && cur.pid === me.pid && cur.token === me.token) {
-          try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          rmDirSync(grave);
         } else {
           // 抢到的是别人的锁（自己的已被 stale 回收）：放回去。
-          try { renameSync(grave, dir); } catch {
-            try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          try { renameRetrySync(grave, dir); } catch {
+            rmDirSync(grave);
           }
         }
       };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const code = (err as NodeJS.ErrnoException)?.code ?? "";
+      // Windows mkdir 占用偶报 EPERM/EACCES，按占用处理。
+      if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES") throw err;
       const owner = readLockOwnerSync(dir);
       if (lockIsStale(owner, lockAgeMsSync(dir, owner), staleMs)) {
         // rename 抢占 stale 锁：抢到才校验删除，抢不到说明别人先动手、重走循环。
         const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
         try {
-          renameSync(dir, grave);
-        } catch {
-          continue;
-        }
+          renameRetrySync(dir, grave);
+        } catch { const cur = readLockOwnerSync(dir); if (lockIsStale(cur, lockAgeMsSync(dir, cur), staleMs)) rmDirSync(dir); continue; }
         const cur = readLockOwnerSync(grave);
         if (lockIsStale(cur, lockAgeMsSync(grave, cur), staleMs)) {
-          try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          rmDirSync(grave);
         } else {
           // 误抢了新锁：放回去（原位被占的极端竞态只能删，见文件头边界）。
-          try { renameSync(grave, dir); } catch {
-            try { rmSync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          try { renameRetrySync(grave, dir); } catch {
+            rmDirSync(grave);
           }
         }
         continue;
       }
       if (Date.now() > deadline) throw lockTimeoutError(name, label, timeoutMs);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RETRY_MS);
+      sleepSync(RETRY_MS);
     }
   }
 }
@@ -227,38 +247,35 @@ export async function acquireLeafLockAsync(
         // rename 抢占后校验 token 再删：校验与删除之间不会被换成别人的锁。
         const grave = `${dir}.rel-${process.pid}-${me.token}`;
         try {
-          await renameAsync(dir, grave);
-        } catch {
-          return; // 锁已被回收/不存在，无事可做
-        }
+          await renameRetryAsync(dir, grave);
+        } catch { const cur = await readLockOwnerAsync(dir); if (cur?.pid === me.pid && cur?.token === me.token) await rmDirAsync(dir); return; }
         const cur = await readLockOwnerAsync(grave);
         if (cur && cur.pid === me.pid && cur.token === me.token) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          await rmDirAsync(grave);
         } else {
           // 抢到的是别人的锁（自己的已被 stale 回收）：放回去。
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          try { await renameRetryAsync(grave, dir); } catch {
+            await rmDirAsync(grave);
           }
         }
       };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const code = (err as NodeJS.ErrnoException)?.code ?? "";
+      if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES") throw err;
       const owner = await readLockOwnerAsync(dir);
       if (lockIsStale(owner, await lockAgeMsAsync(dir, owner), staleMs)) {
         // rename 抢占 stale 锁：抢到才校验删除，抢不到说明别人先动手、重走循环。
         const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
         try {
-          await renameAsync(dir, grave);
-        } catch {
-          continue;
-        }
+          await renameRetryAsync(dir, grave);
+        } catch { const cur = await readLockOwnerAsync(dir); if (lockIsStale(cur, await lockAgeMsAsync(dir, cur), staleMs)) await rmDirAsync(dir); continue; }
         const cur = await readLockOwnerAsync(grave);
         if (lockIsStale(cur, await lockAgeMsAsync(grave, cur), staleMs)) {
-          try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          await rmDirAsync(grave);
         } else {
           // 误抢了新锁：放回去（原位被占的极端竞态只能删，见文件头边界）。
-          try { await renameAsync(grave, dir); } catch {
-            try { await rmAsync(grave, { recursive: true, force: true }); } catch { /* ignore */ }
+          try { await renameRetryAsync(grave, dir); } catch {
+            await rmDirAsync(grave);
           }
         }
         continue;

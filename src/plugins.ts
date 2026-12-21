@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import { spawn } from "node:child_process";
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync,
   statSync, writeFileSync,
 } from "node:fs";
 import {
@@ -14,6 +14,7 @@ import {
 import { join, resolve, dirname, basename, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { parseSkillFile, parseSkillFileAsync } from "./skills.ts";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { buildChildEnv } from "./childEnv.ts";
 import {
   killProcessTree, killProcessTreeEscalating, registerTrackedProcessTree, treeSpawnOptions,
@@ -303,7 +304,7 @@ export function saveLock(home: string, lock: PluginLock): void {
   mkdirSync(dir, { recursive: true });
   const tmp = join(dir, `.installed-${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify(lock, null, 2) + "\n", "utf-8");
-  renameSync(tmp, lockPath(home));
+  renameRetrySync(tmp, lockPath(home));
 }
 
 /**  */
@@ -331,7 +332,7 @@ export async function saveLockAsync(home: string, lock: PluginLock): Promise<voi
   await mkdirAsync(dir, { recursive: true });
   const tmp = join(dir, `.installed-${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
   await writeFileAsync(tmp, JSON.stringify(lock, null, 2) + "\n", "utf-8");
-  await renameAsync(tmp, lockPath(home));
+  await renameRetryAsync(tmp, lockPath(home));
 }
 
 /**  */

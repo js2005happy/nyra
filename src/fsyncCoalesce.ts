@@ -25,16 +25,18 @@
 // 不报错——否则运行目录清理/账本轮转会在窗口内刷出误报警告。sync/async 登记共用同一待刷表：同一文件窗口内只刷一次，
 // 任一登记方是 async 则到期走 async 刷盘（同步登记方本就不等结果，
 // beforeExit 仍同步兜底刷全部，退出耐久口径不变）。
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, rmSync, statSync, writeSync } from "node:fs";
 import {
   chmod as chmodAsync, mkdir as mkdirAsync, open as openAsync,
-  rename as renameAsync, rm as rmAsync, stat as statAsync,
+  rm as rmAsync, stat as statAsync,
 } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { scrubSecretText } from "./secretScrub.ts";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 
 export const FSYNC_COALESCE_MS = 250;
+
 
 interface PendingFsync {
   path: string;
@@ -321,7 +323,7 @@ export function atomicWriteFileSync(
     try { chmodSync(tmp, mode); } catch { /* Windows 没有 POSIX 权限位 */ }
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -370,7 +372,7 @@ export async function atomicWriteFileAsync(
     try { await chmodAsync(tmp, mode); } catch { /* Windows 没有 POSIX 权限位 */ }
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

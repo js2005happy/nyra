@@ -29,7 +29,7 @@ test("batch121: recordDryRunAsync 与同步版等价（去重/校验/0600/审计
     expect(listDryRuns(syncHome)).toHaveLength(1);
     expect(await listDryRunsAsync(asyncHome)).toHaveLength(1);
     // 0600
-    expect(statSync(join(asyncHome, "dry-runs.jsonl")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(join(asyncHome, "dry-runs.jsonl")).mode & 0o777).toBe(0o600); // Windows 无 POSIX 权限位（mode 恒 0o666）
     // 审计动作一致
     const actions = (h: string) => readFileSync(join(h, "governance-audit.jsonl"), "utf-8")
       .trim().split("\n").map((l) => (JSON.parse(l) as { action: string }).action);

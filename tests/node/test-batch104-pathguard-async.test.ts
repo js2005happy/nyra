@@ -14,7 +14,7 @@
 // teamPack 第 103 批已全切 Async 守卫（其守卫在第 103 批测试里）。
 // 判定文案 sync/async 逐字一致，下方行为抽测逐条比对。
 import { test, expect } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -108,7 +108,7 @@ test("batch104: notes Async 双生写/找/解析与同步版口径一致", async
   const viaPath = await resolveNoteWriteTargetAsync(home, { path: "子目录/新篇" });
   expect(viaPath.abs).toBe(resolveNoteWriteTarget(home, { path: "子目录/新篇" }).abs);
   const viaTitle = await resolveNoteWriteTargetAsync(home, { title: "新篇" });
-  expect(viaTitle.abs).toBe(join(lib, "新篇.md"));
+  expect(viaTitle.abs).toBe(join(realpathSync(lib), "新篇.md")); // macOS /var→/private/var canonical
 });
 
 test("batch104: notes Async 双生报错文案与同步版逐字一致", async () => {
@@ -159,7 +159,7 @@ test("batch104: notes Async 双生软链/越界拒绝与同步版逐字一致", 
   try { writeNoteFile(home, { path: "dangle", content: "x" }); } catch (err) { syncMsg = err instanceof Error ? err.message : String(err); }
   let asyncMsg = "";
   try { await writeNoteFileAsync(home, { path: "dangle", content: "x" }); } catch (err) { asyncMsg = err instanceof Error ? err.message : String(err); }
-  expect(syncMsg).toBe(`拒绝操作符号链接路径：${join(lib, "dangle.md")}`);
+  expect(syncMsg).toBe(`拒绝操作符号链接路径：${join(realpathSync(lib), "dangle.md")}`);
   expect(asyncMsg).toBe(syncMsg);
   // 库外文件没被写动。
   expect(readFileSync(join(outside, "secret.md"), "utf-8")).toBe("机密\n");

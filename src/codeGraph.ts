@@ -1058,19 +1058,24 @@ function extOf(file: string): string {
   const dot = file.lastIndexOf(".");
   return dot >= 0 ? file.slice(dot).toLowerCase() : "";
 }
+/** 路径键归一（440）：反斜杠统一正斜杠。 */
+export function normalizeCodeGraphFile(file: string): string {
+  return file.replace(/\\/g, "/").replace(/^\.\//, "");
+}
 function checkFile(file: string): string {
-  if (!file || file.startsWith("/") || file.split("/").includes("..") || file.includes("\\")) {
+  file = normalizeCodeGraphFile(file);
+  if (!file || file.startsWith("/") || /^[a-zA-Z]:\//.test(file) || file.split("/").includes("..")) {
     throw new CodeGraphError(`文件路径不合法：${file}`);
   }
   const ext = extOf(file);
-  if (!TS_EXTS.includes(ext) && ext !== ".py" && ext !== ".go" && ext !== ".rs" && ext !== ".java" && ext !== ".kt" && ext !== ".cs" && ext !== ".php" && ext !== ".rb" && ext !== ".swift" && ext !== ".scala" && ext !== ".dart" && ext !== ".lua" && ext !== ".ex" && ext !== ".erl" && ext !== ".hs" && ext !== ".clj" && ext !== ".ml" && ext !== ".r" && ext !== ".jl" && ext !== ".c" && ext !== ".h" && ext !== ".cpp" && ext !== ".cc" && ext !== ".cxx" && ext !== ".c++" && ext !== ".hpp" && ext !== ".hh" && ext !== ".hxx" && ext !== ".pl" && ext !== ".pm" && ext !== ".sh" && ext !== ".bash" && ext !== ".ps1" && ext !== ".psm1" && ext !== ".groovy" && ext !== ".gvy" && ext !== ".zig" && ext !== ".nim" && ext !== ".cr" && ext !== ".d" && ext !== ".v" && ext !== ".odin" && ext !== ".hx" && ext !== ".gleam" && ext !== ".res" && ext !== ".resi" && ext !== ".purs" && ext !== ".elm" && ext !== ".fs" && ext !== ".fsx" && ext !== ".fsi" && ext !== ".sol" && ext !== ".move" && ext !== ".cairo" && ext !== ".tact" && ext !== ".nr" && ext !== ".vy" && ext !== ".fe" && ext !== ".huff" && ext !== ".yul" && ext !== ".sv" && ext !== ".vhd" && ext !== ".vhdl" && ext !== ".ads" && ext !== ".adb" && ext !== ".ada" && ext !== ".f90" && ext !== ".f95" && ext !== ".f03" && ext !== ".f08" && ext !== ".cob" && ext !== ".cbl" && ext !== ".cpy" && ext !== ".pas" && ext !== ".pp" && ext !== ".dpr" && ext !== ".asm" && ext !== ".s") {
-    throw new CodeGraphError(`不支持的语言扩展名：${file}（只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal 与 Assembly）`);
+  if (!TS_EXTS.includes(ext) && ext !== ".py" && ext !== ".go" && ext !== ".rs" && ext !== ".java" && ext !== ".kt" && ext !== ".cs" && ext !== ".php" && ext !== ".rb" && ext !== ".swift" && ext !== ".scala" && ext !== ".dart" && ext !== ".lua" && ext !== ".ex" && ext !== ".erl" && ext !== ".hs" && ext !== ".clj" && ext !== ".ml" && ext !== ".r" && ext !== ".jl" && ext !== ".c" && ext !== ".h" && ext !== ".cpp" && ext !== ".cc" && ext !== ".cxx" && ext !== ".c++" && ext !== ".hpp" && ext !== ".hh" && ext !== ".hxx" && ext !== ".pl" && ext !== ".pm" && ext !== ".sh" && ext !== ".bash" && ext !== ".ps1" && ext !== ".psm1" && ext !== ".groovy" && ext !== ".gvy" && ext !== ".zig" && ext !== ".nim" && ext !== ".cr" && ext !== ".d" && ext !== ".v" && ext !== ".odin" && ext !== ".hx" && ext !== ".gleam" && ext !== ".res" && ext !== ".resi" && ext !== ".purs" && ext !== ".elm" && ext !== ".fs" && ext !== ".fsx" && ext !== ".fsi" && ext !== ".sol" && ext !== ".move" && ext !== ".cairo" && ext !== ".tact" && ext !== ".nr" && ext !== ".vy" && ext !== ".fe" && ext !== ".huff" && ext !== ".yul" && ext !== ".sv" && ext !== ".vhd" && ext !== ".vhdl" && ext !== ".ads" && ext !== ".adb" && ext !== ".ada" && ext !== ".f90" && ext !== ".f95" && ext !== ".f03" && ext !== ".f08" && ext !== ".cob" && ext !== ".cbl" && ext !== ".cpy" && ext !== ".pas" && ext !== ".pp" && ext !== ".dpr" && ext !== ".asm" && ext !== ".s" && ext !== ".wat") {
+    throw new CodeGraphError(`不支持的语言扩展名：${file}（只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly 与 WebAssembly）`);
   }
   return ext;
 }
 
 /** 剥离注释与字符串字面量（保留换行与长度量级，避免误报引用）。 */
-function stripCommentsAndStrings(source: string, python: boolean, go = false, rust = false, java = false, kotlin = false, csharp = false, php = false, ruby = false, swift = false, scala = false, dart = false, lua = false, elixir = false, erlang = false, haskell = false, clojure = false, ocaml = false, rlang = false, julia = false, cpp = false, perl = false, shell = false, powershell = false, groovy = false, zig = false, nim = false, crystal = false, dlang = false, vlang = false, odin = false, haxe = false, gleam = false, rescript = false, purescript = false, fsharp = false, move = false, sv = false, vhdl = false, ada = false, fortran = false, cobol = false, pascal = false, asm = false): string {
+function stripCommentsAndStrings(source: string, python: boolean, go = false, rust = false, java = false, kotlin = false, csharp = false, php = false, ruby = false, swift = false, scala = false, dart = false, lua = false, elixir = false, erlang = false, haskell = false, clojure = false, ocaml = false, rlang = false, julia = false, cpp = false, perl = false, shell = false, powershell = false, groovy = false, zig = false, nim = false, crystal = false, dlang = false, vlang = false, odin = false, haxe = false, gleam = false, rescript = false, purescript = false, fsharp = false, move = false, sv = false, vhdl = false, ada = false, fortran = false, cobol = false, pascal = false, asm = false, wat = false): string {
   let out = "";
   let i = 0;
   const n = source.length;
@@ -1108,6 +1113,24 @@ function stripCommentsAndStrings(source: string, python: boolean, go = false, ru
     const c = source[i]!;
     const next = source[i + 1] ?? "";
     const prevIdent = i > 0 && /[A-Za-z0-9_$]/.test(source[i - 1]!);
+    if (wat && c === ";" && next === ";") {
+      // WebAssembly 行注释 ;; 到行尾。
+      while (i < n && source[i] !== "\n") { out += " "; i++; }
+      continue;
+    }
+    if (wat && c === "(" && next === ";") {
+      // WebAssembly 块注释 (; ;) 可嵌套，整段剥离
+      // （字符串内的 (; 由通用字符串分支先吃）。
+      let depth = 0;
+      while (i < n) {
+        if (source.startsWith("(;", i)) { depth++; out += "  "; i += 2; }
+        else if (source.startsWith(";)", i)) {
+          depth--; out += "  "; i += 2;
+          if (depth === 0) break;
+        } else { out += source[i] === "\n" ? "\n" : " "; i++; }
+      }
+      continue;
+    }
     if (asm && c === ";") {
       // Assembly（NASM）行注释 ; 到行尾（GAS x86 的 ;
       // 语句分隔同剥，宁可少报）。
@@ -2505,6 +2528,7 @@ export function parseTsconfigPaths(text: string): PathAliases {
 
 /** 解析单文件符号（纯函数）。source 超上限明示拒绝，不截断冒充完整。 */
 export function parseFileSymbols(file: string, source: string, opts?: CodeGraphOptions): FileSymbols {
+  file = normalizeCodeGraphFile(file);
   const aliases = opts?.pathAliases ? validatePathAliases(opts.pathAliases) : undefined;
   const ext = checkFile(file);
   if (Buffer.byteLength(source, "utf-8") > MAX_FILE_BYTES) {
@@ -2562,13 +2586,14 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   const cobol = ext === ".cob" || ext === ".cbl" || ext === ".cpy";
   const pascal = ext === ".pas" || ext === ".pp" || ext === ".dpr";
   const asm = ext === ".asm" || ext === ".s";
+  const wat = ext === ".wat";
   const cpp = [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx"].includes(ext);
   const clang = ext === ".c" || ext === ".h" || cpp;
   const hash = createHash("sha256").update(source).digest("hex");
   // 导入的 specifier 在字符串里：先从原文抽导入，再剥离扫定义/引用。
   const imports: ImportEdge[] = [];
   const rawLines = source.split("\n");
-  const stripped = stripCommentsAndStrings(source, python || vyper, go, rust, java, kotlin, csharp, php, ruby, swift, scala, dart, lua, elixir, erlang, haskell || purescript || elm, clojure, ocaml, rlang, julia, cpp, perl, shell, powershell, groovy, zig, nim, crystal, dlang, vlang, odin, haxe, gleam, rescript, purescript || elm, fsharp, move, sv, vhdl, ada, fortran, cobol, pascal, asm);
+  const stripped = stripCommentsAndStrings(source, python || vyper, go, rust, java, kotlin, csharp, php, ruby, swift, scala, dart, lua, elixir, erlang, haskell || purescript || elm, clojure, ocaml, rlang, julia, cpp, perl, shell, powershell, groovy, zig, nim, crystal, dlang, vlang, odin, haxe, gleam, rescript, purescript || elm, fsharp, move, sv, vhdl, ada, fortran, cobol, pascal, asm, wat);
   const lines = stripped.split("\n");
   // Haskell module 头预扫：导出清单决定 exported（无清单全导出，
   // 无 module 头按 Main 只导出 main）；Widget(..) 记入
@@ -2780,6 +2805,8 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   const pascalSkipLines = new Set<number>();
   const asmSkipLines = new Set<number>();
   const asmGlobals = new Set<string>();
+  const watSkipLines = new Set<number>();
+  const watExports = new Set<string>();
   if (clojure) {
     // Clojure 导入：ns 形式内 (:require [foo.bar :as bar]
     // [foo.baz :refer [helper]] foo.plain [foo [bar :as b]])
@@ -4857,6 +4884,53 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         external: !relative, names: [], reexport: false,
       });
     });
+  } else if (wat) {
+    // WebAssembly 导入：(import "模块" "名" (func
+    // $本地名 ...)) 与内联 (func $本地名 (import
+    // "模块" "名") ...) 两种形态，memory/table/
+    // global/tag 同口径；无宿主模块映射不猜本地
+    // 文件（external、resolvedFile 为 null），
+    // specifier 记 "模块.名"，无 $id 时本地名取
+    // 导入名。模块/名字符串从原文抽，import 关键
+    // 词用剥离文本同偏移核对，注释/字符串里的
+    // 不算。(export "名" (func $x)) 导出清单预扫
+    // 决定 exported，导出语句各行记入 watSkipLines
+    // 不算引用。
+    const lineAt = (pos: number) => source.slice(0, pos).split("\n").length;
+    const pushImport = (pos: number, mod: string, nm: string,
+      id: string | undefined) => {
+      const local = id ? id.slice(1) : nm;
+      imports.push({
+        file, line: lineAt(pos), specifier: `${mod}.${nm}`,
+        resolvedFile: null, external: true,
+        names: [{ imported: nm, local }], reexport: false,
+      });
+    };
+    for (const m of source.matchAll(
+      /\(\s*import\s+"([^"]*)"\s+"([^"]*)"\s*\(\s*(?:func|memory|table|global|tag)\s+(\$[^\s()]+)?/g)) {
+      if (!stripped.slice(m.index, m.index + 16).includes("import")) continue;
+      pushImport(m.index, m[1]!, m[2]!, m[3]);
+    }
+    for (const m of source.matchAll(
+      /\(\s*(?:func|memory|table|global|tag)\s+(\$[^\s()]+)?\s*\(\s*import\s+"([^"]*)"\s+"([^"]*)"\s*\)/g)) {
+      if (!stripped.slice(m.index, m.index + 16).match(/func|memory|table|global|tag/)) continue;
+      pushImport(m.index, m[2]!, m[3]!, m[1]);
+    }
+    for (const m of source.matchAll(
+      /\(\s*export\s+"[^"]*"\s*\(\s*(?:func|memory|table|global|tag)\s+(\$[^\s()]+)/g)) {
+      if (!stripped.slice(m.index, m.index + 16).includes("export")) continue;
+      watExports.add(m[1]!.slice(1));
+      let depth = 0;
+      let end = m.index;
+      for (let j = m.index; j < stripped.length; j++) {
+        if (stripped[j] === "(") depth++;
+        else if (stripped[j] === ")") { depth--; if (depth === 0) { end = j; break; } }
+        end = j;
+      }
+      for (let ln = lineAt(m.index); ln <= lineAt(end); ln++) {
+        watSkipLines.add(ln);
+      }
+    }
   } else if (asm) {
     // Assembly 导入：.include "file"（GAS）/ %include
     // "file"（NASM）整文件包含、无名字清单，相对
@@ -5619,6 +5693,21 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   // 只登记首个。
   const asmSeen = new Set<string>();
   let asmSection = "text";
+  // WebAssembly 定义扫描状态：同名同 kind 只登记
+  // 首个；括号深度区分模块层定义与函数内使用
+  // （(type $t) 用法在深度 2 不冒充定义）。
+  const watSeen = new Set<string>();
+  const watLineDepth: number[] = [];
+  if (wat) {
+    let depth = 0;
+    for (const raw of lines) {
+      watLineDepth.push(depth);
+      for (const ch of raw) {
+        if (ch === "(") depth++;
+        else if (ch === ")") depth = Math.max(0, depth - 1);
+      }
+    }
+  }
   const fortranSeen = new Set<string>();
   const fortranStack: { kind: string; name: string;
     contains: boolean }[] = [];
@@ -11446,6 +11535,54 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
           }
         }
       }
+    } else if (wat) {
+      // WebAssembly（.wat 文本格式）：模块层
+      // (module $名) 按 class、(func $名) 按
+      // function、(type $名) 按 class、(memory/
+      // table/global/tag/elem/data $名) 按 const
+      // 登记（名字去掉 $ 前缀），同名同 kind 只
+      // 登记首个。导出认 (export "名" (func $x))
+      // 清单预扫与内联 (func $x (export "名") ...)
+      // 形态。参数/局部 $名、块标签 $名不登记
+      // 定义；函数内 (type $t)/(call $f) 等用法
+      // 按括号深度排除、不冒充定义。无 $id 的
+      // 匿名定义不登记（无名字可引用）。
+      const skipNameAt = (ln: number, n: string) => {
+        const prior = defLineNames.get(ln);
+        defLineNames.set(ln, prior ? `${prior}\0${n}` : n);
+      };
+      const kindOf: Record<string, SymbolKind> = {
+        module: "class", func: "function", type: "class",
+        memory: "const", table: "const", global: "const",
+        tag: "const", elem: "const", data: "const",
+      };
+      const matches = [...line.matchAll(
+        /\(\s*(module|func|type|memory|table|global|tag|elem|data)\s+(\$[^\s()]+)/g)];
+      matches.forEach((m, mi) => {
+        let depth = watLineDepth[idx] ?? 0;
+        for (const ch of line.slice(0, m.index)) {
+          if (ch === "(") depth++;
+          else if (ch === ")") depth = Math.max(0, depth - 1);
+        }
+        const kw = m[1]!;
+        if (kw === "module" ? depth !== 0 : depth > 1) return;
+        const nm = m[2]!.slice(1);
+        skipNameAt(lineNo, nm);
+        const kind = kindOf[kw]!;
+        const key = `${kind}\0${nm}`;
+        if (watSeen.has(key)) return;
+        watSeen.add(key);
+        const segEnd = mi + 1 < matches.length
+          ? matches[mi + 1]!.index : line.length;
+        const inlineExport = /\(\s*export\s+"/.test(
+          rawLines[idx]!.slice(m.index, segEnd));
+        if (defs.length < MAX_DEFS_PER_FILE) {
+          defs.push({
+            name: nm, kind, file, line: lineNo,
+            exported: watExports.has(nm) || inlineExport,
+          });
+        }
+      });
     } else if (asm) {
       // Assembly（GAS/NASM）：标签 name: 按当前段
       // 登记（.text 段 function、.data/.bss/.rodata
@@ -12195,6 +12332,7 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       if (cobol && cobolSkipLines.has(lineNo)) return;
       if (pascal && pascalSkipLines.has(lineNo)) return;
       if (asm && asmSkipLines.has(lineNo)) return;
+      if (wat && watSkipLines.has(lineNo)) return;
       if (refs.length >= MAX_REFS_PER_FILE) return;
       if (yul && /\b(?:datasize|dataoffset)\b/.test(line)) {
         // datasize/dataoffset("Name") 的 object/data 名
@@ -12238,7 +12376,8 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         : rlang ? /\.?[A-Za-z][\w.]*/g
         : julia ? /[A-Za-z_]\w*(?:!(?!=))?/g
         : shell || powershell ? /[A-Za-z_]\w*(?:-[A-Za-z_]\w*)*/g
-        : cobol ? /[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/g : /[A-Za-z_$][\w$]*/g;
+        : cobol ? /[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/g
+        : wat ? /\$[A-Za-z0-9_][\w$.-]*/g : /[A-Za-z_$][\w$]*/g;
       let m: RegExpExecArray | null;
       while ((m = identRe.exec(line)) !== null) {
         const rawIdent = m[0].startsWith("r#");
@@ -12246,10 +12385,11 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         if (asm && name.startsWith("$") && /[A-Za-z_]/.test(name[1] ?? "")) {
           name = name.slice(1); // GAS 立即数 $name
         }
+        if (wat && name.startsWith("$")) name = name.slice(1);
         if (powershell) name = psCanon.get(name.toLowerCase()) ?? name;
         if (vhdl || ada || fortran || cobol || pascal) name = vhdlCanon.get(name.toLowerCase()) ?? name;
         if (!watched.has(name)
-          || (!rawIdent && ((!gleam && !rescript && !purescript && !elm && !fsharp && !solidity && !move && !cairo && !tact && !noir && !vyper && !fe && !huff && !yul && !sv && !vhdl && !ada && !fortran && !cobol && !pascal && !asm && KEYWORDS.has(name))
+          || (!rawIdent && ((!gleam && !rescript && !purescript && !elm && !fsharp && !solidity && !move && !cairo && !tact && !noir && !vyper && !fe && !huff && !yul && !sv && !vhdl && !ada && !fortran && !cobol && !pascal && !asm && !wat && KEYWORDS.has(name))
             || (powershell && POWERSHELL_KEYWORDS.has(name.toLowerCase()) && !psKinds.has(name))
             || (go && GO_KEYWORDS.has(name)) || (rust && RUST_KEYWORDS.has(name)) || (java && JAVA_KEYWORDS.has(name)) || (kotlin && KOTLIN_KEYWORDS.has(name)) || (csharp && CSHARP_KEYWORDS.has(name)) || (php && PHP_KEYWORDS.has(name)) || (ruby && RUBY_KEYWORDS.has(name)) || (swift && SWIFT_KEYWORDS.has(name)) || (scala && SCALA_KEYWORDS.has(name)) || (dart && DART_KEYWORDS.has(name)) || (lua && LUA_KEYWORDS.has(name)) || (elixir && ELIXIR_KEYWORDS.has(name)) || (erlang && ERLANG_KEYWORDS.has(name)) || (haskell && HASKELL_KEYWORDS.has(name)) || (clojure && CLOJURE_KEYWORDS.has(name)) || (ocaml && OCAML_KEYWORDS.has(name)) || (rlang && R_KEYWORDS.has(name)) || (julia && JULIA_KEYWORDS.has(name)) || (perl && PERL_KEYWORDS.has(name)) || (shell && SHELL_KEYWORDS.has(name) && !shellKinds.has(name)) || (groovy && GROOVY_KEYWORDS.has(name)) || (zig && ZIG_KEYWORDS.has(name)) || (nim && NIM_KEYWORDS.has(name)) || (crystal && CRYSTAL_KEYWORDS.has(name)) || (dlang && D_KEYWORDS.has(name)) || (vlang && V_KEYWORDS.has(name)) || (odin && ODIN_KEYWORDS.has(name)) || (haxe && HAXE_KEYWORDS.has(name)) || (gleam && GLEAM_KEYWORDS.has(name)) || (rescript && RESCRIPT_KEYWORDS.has(name)) || (purescript && PURESCRIPT_KEYWORDS.has(name)) || (elm && ELM_KEYWORDS.has(name)) || (fsharp && FSHARP_KEYWORDS.has(name)) || (solidity && SOLIDITY_KEYWORDS.has(name)) || (move && MOVE_KEYWORDS.has(name)) || (cairo && CAIRO_KEYWORDS.has(name)) || (tact && TACT_KEYWORDS.has(name)) || (noir && NOIR_KEYWORDS.has(name)) || (vyper && VYPER_KEYWORDS.has(name)) || (fe && FE_KEYWORDS.has(name)) || (huff && HUFF_KEYWORDS.has(name)) || (yul && YUL_KEYWORDS.has(name)) || (sv && SV_KEYWORDS.has(name)) || (vhdl && VHDL_KEYWORDS.has(name.toLowerCase())) || (ada && ADA_KEYWORDS.has(name.toLowerCase())) || (fortran && FORTRAN_KEYWORDS.has(name.toLowerCase())) || (cobol && COBOL_KEYWORDS.has(name.toLowerCase())) || (pascal && PASCAL_KEYWORDS.has(name.toLowerCase())) || (asm && ASM_KEYWORDS.has(name.toLowerCase())) || (clang && (cpp ? CPP_KEYWORDS : C_KEYWORDS).has(name))))) continue;
         if ((defLineNames.get(lineNo) ?? "").split("\0")
@@ -12795,6 +12935,11 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
           // 1e5 的 e5）与字符码 #65 不计。
           if (/[\d$#]$/.test(before)) continue;
         }
+        if (wat) {
+          // 只认 $名引用（裸词是指令/类型名）；块
+          // 标签 $label 未登记定义不在 watched 内。
+          if (line[m.index] !== "$") continue;
+        }
         if (asm) {
           // 十六进制字面量尾段（0xFF 的 xFF、$FF 的
           // FF）不计；$name 立即数、name(%rip)、
@@ -12919,12 +13064,13 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
           && (before === "" || /[;:=([\]]$/.test(before)
             || /\b(?:begin|then|else|do|and|or|not|to|downto|inherited)$/i.test(before))
           && /^(?:;|\)|,|\bthen\b|\bdo\b|\bend\b|$)/i.test(after);
+        const watCall = wat && /\b(?:call|return_call)$/.test(before);
         const asmCall = asm
           && (/\b(?:call|bl|blr|jmp|je|jne|jz|jnz|ja|jb|jae|jbe|jg|jl|jge|jle|jo|jno|js|jns|loop|cbz|cbnz|tbz|tbnz|b)\s*\*?$/i
             .test(before)
             || (before === "" && !!asmKinds.get(name)?.has("function")));
-        const call = asmCall || pascalCall || fsharpCall || elmCall || clojureCall || perlCall || shellCall || psCall || groovyCall || nimCall || crystalCall
-          || (!clojure && after.startsWith("(")
+        const call = watCall || asmCall || pascalCall || fsharpCall || elmCall || clojureCall || perlCall || shellCall || psCall || groovyCall || nimCall || crystalCall
+          || (!clojure && !wat && after.startsWith("(")
             && !(asm && /^\(\s*%/.test(after)))
           || haskellCall || ocamlCall || purescriptCall
           || (lua && after.startsWith("{"))
@@ -12979,6 +13125,7 @@ export class CodeGraph {
 
   /** 增量更新单文件：内容哈希不变不重解析、不涨修订。 */
   upsertFile(file: string, source: string): { changed: boolean; revision: number } {
+    file = normalizeCodeGraphFile(file);
     checkFile(file);
     const hash = createHash("sha256").update(source).digest("hex");
     const existing = this.files.get(file);
@@ -12995,6 +13142,7 @@ export class CodeGraph {
   }
 
   removeFile(file: string): boolean {
+    file = normalizeCodeGraphFile(file);
     this.revisions.delete(file);
     return this.files.delete(file);
   }
@@ -13002,6 +13150,9 @@ export class CodeGraph {
   /** 整仓快照同步：快照外文件删除，返回增/改/删计数。 */
   syncFiles(snapshot: Record<string, string>): { added: number; changed: number; removed: number; unchanged: number } {
     let added = 0, changed = 0, removed = 0, unchanged = 0;
+    const normalized: Record<string, string> = {};
+    for (const [k, v] of Object.entries(snapshot)) normalized[normalizeCodeGraphFile(k)] = v;
+    snapshot = normalized;
     for (const file of [...this.files.keys()]) {
       if (!(file in snapshot)) { this.removeFile(file); removed++; }
     }
@@ -13054,6 +13205,7 @@ export class CodeGraph {
 
   /** 某定义（file 内 name）调用了谁：归属近似同 callersOf。 */
   calleesOf(file: string, name: string): string[] {
+    file = normalizeCodeGraphFile(file);
     const f = this.files.get(file);
     if (!f) throw new CodeGraphError(`文件不在索引中：${file}`);
     const out = new Set<string>();
@@ -13081,12 +13233,14 @@ export class CodeGraph {
   }
 
   importsOf(file: string): (ImportEdge & { inIndex: string | null })[] {
+    file = normalizeCodeGraphFile(file);
     const f = this.files.get(file);
     if (!f) throw new CodeGraphError(`文件不在索引中：${file}`);
     return f.imports.map((i) => ({ ...i, inIndex: this.resolveInIndex(i) }));
   }
 
   importersOf(file: string): { file: string; line: number; specifier: string; dynamic: boolean }[] {
+    file = normalizeCodeGraphFile(file);
     const out: { file: string; line: number; specifier: string; dynamic: boolean }[] = [];
     for (const f of this.files.values()) {
       for (const i of f.imports) {
@@ -13146,6 +13300,7 @@ export class CodeGraph {
     const graph = new CodeGraph({ pathAliases: state.pathAliases });
     const seen = new Set<string>();
     for (const f of state.files) {
+      f.file = normalizeCodeGraphFile(f.file);
       checkFile(f.file);
       if (seen.has(f.file)) throw new CodeGraphError(`状态里文件重复：${f.file}`);
       seen.add(f.file);

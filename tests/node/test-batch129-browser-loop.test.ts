@@ -65,7 +65,7 @@ class FakeTransport implements CDPTransport {
 }
 
 function browserWith(t: FakeTransport): CDPBrowser {
-  return new CDPBrowser(WS_URL, { transport: t, timeoutMs: 1000 });
+  return new CDPBrowser(WS_URL, { transport: t, timeoutMs: 10_000 }); // CI 并行负载下 1s 调用超时误报（第440批）
 }
 async function flush(n = 5): Promise<void> {
   for (let i = 0; i < n; i++) await new Promise<void>((r) => setImmediate(r));

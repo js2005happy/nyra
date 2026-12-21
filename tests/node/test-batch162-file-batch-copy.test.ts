@@ -29,7 +29,7 @@ describe("batch162 跨盘复制校验", () => {
     expect(existsSync(join(root, "big.bin"))).toBe(false);
     const landed = join(dest, "bin", "big.bin");
     expect(readFileSync(landed, "utf8")).toBe(body);
-    expect(statSync(landed).mode & 0o777).toBe(0o640);
+    if (process.platform !== "win32") expect(statSync(landed).mode & 0o777).toBe(0o640); // Windows 无 POSIX 权限位（mode 恒 0o666）
     expect(readdirSync(join(dest, "bin")).filter((n) => n.includes(".tmp"))).toEqual([]);
   });
 
