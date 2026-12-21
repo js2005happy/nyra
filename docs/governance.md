@@ -16015,3 +16015,136 @@ DYLD_PRINT_LIBRARIES、profile 全文落盘，败时整份进断言——
   6 失败（9134 项，930 文件，--parallel=2；3 项为本批
   静态图预算/batch92 守卫、已修并单跑转绿，3 项时序
   抖动单跑转绿，零断言失败）。未升版、未打 tag。
+- **第 441 批代码图谱跨语言第五十四步 GLSL**（439 批
+  残余「跨语言其余（GLSL 等）」，`.glsl`/`.vert`/
+  `.frag` 此前明示拒绝）：顶层 struct（class）/
+  uniform·buffer 块（class，实例名 const，同行与
+  多行 `} name;` 均登记）/函数（function，原型与
+  定义同口径）/uniform·in·out·buffer·const 与普通
+  全局变量（const，多声明符与数组）/#define 宏名
+  （const）登记，同名同 kind 只登记首个（重载不
+  逐个登记）；导出认宿主接口面（uniform/in/out/
+  buffer 变量与块、struct、main 函数）。字段/局部
+  变量/参数不登记定义（花括号深度区分），函数
+  签名可跨行累积、定义行号记签名首行，参数名
+  不算引用、类型名照计。`#include "path"` 整文件
+  包含登记导入边（相对路径按本文件目录解析
+  候选），`#include <path>` 无包含搜索路径映射
+  external；其余预处理行不算引用，动态 import
+  扫描不扫 GLSL。`//`、`/* */` 注释整段剥离不
+  误报；函数调用计调用，变量/类型用法计引用，
+  内建类型/函数与 gl_ 变量不计；inspect code 收
+  `.glsl`/`.vert`/`.frag`，不支持扩展名文案尾部
+  更新为「…Assembly、WebAssembly 与 GLSL」，53 个
+  旧语言守卫文案同步（改文档前 grep 旧测试
+  test-docs-facts/test-docs-bilingual：语言列表
+  0 命中）。docs/code-graph.md 同步（第五十四步
+  条目、支持语言列表、残余行改「跨语言其余
+  （HLSL 等）」）。工具总数仍 66，未动 desktop/，
+  用户可见文案无 angel，无新事件。守卫
+  tests/node/test-batch441-code-graph-glsl.test.ts
+  10 项（定义与导出/导入边/引用口径/多声明符与
+  跨行签名/原型重载/注释预处理/同行块实例/
+  vertex 形态/跨文件与状态往返/拒绝与 inspect），
+  与 batch439 同跑 20/20。tsc --noEmit 0 错；
+  探针 6/6；全量（TMPDIR 清空、--parallel=2）
+  9138 pass / 4 skip / 2 fail（9144 项，931 文件，
+  73675 expect）：基线第 440 批 9134 项，本批
+  +10 新守卫，2 失败为 active-memory CLI 全流程
+  超时与 bot-runner 串行时序抖动，单文件重跑
+  16/16、13/13 全转绿，零断言失败。残余：跨语言
+  其余（HLSL 等）与各语言本地文件解析；GLSL 的
+  包含搜索路径映射解析本地文件、subroutine 与
+  接口块细节、宏展开、参数/局部变量同名遮蔽、
+  成员调用引用（`w.render()` 成员名不计）；
+  WebAssembly/Assembly/Pascal/COBOL/Fortran/Ada/
+  VHDL/SystemVerilog/Yul/Huff/Fe/Vyper/Noir/
+  Tact/Cairo/Move/Solidity/F# 既有残余不变；
+  电子表格与 PDF 既有残余不变；工具/网关写面
+  owner 门、真 Office/WPS 与真 PDF 语料验证未做
+  （本地假仓库守卫 10 项）；同步版不删、代理
+  fail-closed 默认不改、浏览器出口代理默认关、
+  token 落盘未做。snapshot push 清单排除
+  100755 文件。发行版每批更新（parent CI 绿后
+  升 patch 版，本批不升版、不打 tag）。
+- **第 442 批代码图谱跨语言第五十五步 HLSL**（441 批
+  残余「跨语言其余（HLSL 等）」，`.hlsl`/`.hlsli`
+  此前明示拒绝）：顶层 struct/class（class）/
+  interface（interface）/enum（enum）/namespace
+  （class，内含定义同收）/cbuffer·tbuffer 块
+  （class，实例名 const）/函数（function，原型
+  与定义同口径）/typedef（type，含 typedef
+  struct 别名）/全局变量与 Texture/Sampler/
+  Buffer 资源（const，多声明符与 register 标注）
+  /#define 宏名（const）登记，同名同 kind 只
+  登记首个（重载不逐个登记）；导出认宿主接口面
+  （非 static 全局与资源、cbuffer/tbuffer、
+  struct/class/interface/enum/typedef/
+  namespace、main 与 *Main 入口函数）。字段/
+  局部变量/参数/枚举成员不登记定义（花括号深度
+  + namespace 基准区分），函数签名可跨行累积、
+  定义行号记签名首行、属性行不占行号，参数名
+  不算引用、类型名照计。`#include "path"` 整
+  文件包含登记导入边（相对路径按本文件目录解析
+  候选），`#include <path>` 无包含搜索路径映射
+  external；其余预处理行不算引用，动态 import
+  扫描不扫 HLSL。`//`、`/* */` 注释整段剥离
+  不误报；函数调用计调用，变量/类型用法计引用，
+  内建类型/函数与语义名不计；inspect code 收
+  `.hlsl`/`.hlsli`，不支持扩展名文案尾部更新为
+  「…WebAssembly、GLSL 与 HLSL」，54 个旧语言
+  守卫文案同步、441 批拒绝用例改 `.metal`（改
+  文档前 grep 旧测试 test-docs-facts/
+  test-docs-bilingual：语言列表 0 命中）。
+  docs/code-graph.md 同步（第五十五步条目、支持
+  语言列表、残余行改「跨语言其余（Metal 等）」）。
+  工具总数仍 66，未动 desktop/，用户可见文案无
+  angel，无新事件。守卫
+  tests/node/test-batch442-code-graph-hlsl.test.ts
+  10 项（定义与导出/导入边/引用口径/多声明符与
+  跨行签名/原型重载/注释预处理/namespace 与
+  typedef/计算着色器属性/跨文件与状态往返/拒绝
+  与 inspect），与 batch441 同跑 20/20。
+  tsc --noEmit 0 错；探针 6/6；全量（TMPDIR
+  清空、--parallel=2）9148 pass / 4 skip /
+  2 fail（9154 项，932 文件，73731 expect）：
+  基线第 441 批 9144 项，本批 +10 新守卫，2 失败
+  为 batch66 memorygate 与 eval-bench 时序抖动，
+  单文件重跑 3/3、14/14 全转绿，零断言失败。
+  残余：跨语言其余（Metal 等）与各语言本地文件
+  解析；HLSL 的包含搜索路径映射解析本地文件、
+  technique/pass 与类方法细节、宏展开、参数/
+  局部变量同名遮蔽、成员调用引用（`w.render()`
+  成员名不计）；GLSL/WebAssembly/Assembly/
+  Pascal/COBOL/Fortran/Ada/VHDL/SystemVerilog/
+  Yul/Huff/Fe/Vyper/Noir/Tact/Cairo/Move/
+  Solidity/F# 既有残余不变；电子表格与 PDF 既有
+  残余不变；工具/网关写面 owner 门、真 Office/
+  WPS 与真 PDF 语料验证未做（本地假仓库守卫
+  10 项）；同步版不删、代理 fail-closed 默认不改、
+  浏览器出口代理默认关、token 落盘未做。snapshot
+  push 清单排除 100755 文件。发行版每批更新
+  （parent CI 绿后升 patch 版，本批不升版、不打
+  tag）。
+- **第 443 批 CI 修复**（远程 e247461b，CI #1302，
+  binaries 已绿）：① mac 串行乱序根因是生产竞态——
+  handleMessage 准备段（去重/配额/占位）全 async，
+  谁先准备完谁先入队。SessionQueue 加同步取号票据
+  （reserve/releaseTicket，enqueue 带号、号小未入队
+  号大不许先跑），BotRunner 入口取号、未入队返回
+  路径放号。② win voiceBridge rename EPERM：
+  src 内全部直 rename（原子写/损坏备份/锁墓碑/
+  迁移等，leafLock 本体除外）改走 440 批
+  renameRetrySync/Async 有界退避，440 残余
+  「其余直 rename 未加固」关闭；新守卫扫 src
+  直 rename 清零。③ win 跨电脑 ask 固定等 50ms
+  不够，测试改轮询等审批登记（断言不变）。
+  静态守卫同步：batch90/94/95/109 认 renameRetry
+  与 leafLock 叶导入，gateway 静态图上限 +1KiB
+  （实测 3666539B）。工具总数仍 66；tsc 0 错；
+  探针 6/6；全量 9148 pass / 4 skip / 5 fail
+  （9157 项，933 文件，基线 442 批 9154 + 新守卫
+  3 项；5 失败为上述静态守卫，修后单跑 46/46
+  转绿，零断言失败）。残余：三平台修复等 CI
+  实证；跨语言其余与电子表格/PDF 既有残余不变。
+  未升版、未打 tag。

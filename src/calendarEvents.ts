@@ -10,14 +10,15 @@
 // 导入时计入 skippedAllDay。事件存在 ~/.nyra/event-sources/calendar.json
 // （0600，原子写），与 Gmail 轮询的状态文件同目录。
 import { randomBytes } from "node:crypto";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   closeSync, existsSync, fsyncSync, mkdirSync, openSync,
-  readFileSync, renameSync, writeSync,
+  readFileSync, writeSync,
 } from "node:fs";
 import {
   mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { nyraHome } from "./tasks.ts";
@@ -70,7 +71,7 @@ function atomicWriteJson0600(path: string, data: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 async function backupCorruptAsync(path: string, fp: string): Promise<void> {
@@ -92,7 +93,7 @@ async function atomicWriteJson0600Async(path: string, data: unknown): Promise<vo
   } finally {
     await fh.close();
   }
-  try { await renameAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, path); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
 /** 日历账本解码核（第 94 批抽出，sync/async 共用）：版本/形状不对回空、

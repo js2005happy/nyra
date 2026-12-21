@@ -27,7 +27,8 @@
 // 本模块是叶子模块：只读三家通话账本的 JSON 文件（voice-calls.json /
 //   video-calls.json / sessions.json）与 peer-audit.jsonl，不 import
 //   voiceCall / videoCall / session 模块，避免循环导入。
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync, chmodSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync, chmodSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -157,7 +158,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   if (process.platform !== "win32") {
     try { chmodSync(path, 0o600); } catch { /* ignore */ }
   }

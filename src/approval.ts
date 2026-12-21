@@ -11,7 +11,8 @@
 // 4. 交接 Done 环：交接后等用户点 Done，最长 10 分钟；Done 后重截图，
 //    并告诉模型“用户接手了一会，再看一遍”；超时则作废。
 // 5. 锁屏审批卡：不用打开 App 也能批（允许 / 拒绝 / 停止），等最多 115 秒。
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ALWAYS_ASK_TOOLS } from "./mode.ts";
@@ -255,7 +256,7 @@ export function writeHandoverDoneSignal(home: string, handoverId: string): void 
   const path = join(dir, HANDOVER_DONE_FILE);
   const tmp = `${path}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify({ handover_id: handoverId, done: true, at: new Date().toISOString() }) + "\n", { mode: 0o600 });
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 export function readHandoverDoneSignal(home: string, handoverId: string): boolean {

@@ -28,6 +28,7 @@
 // peer_token_set / policy_changed）已经进了运行事件链，本账本是
 // 跨模块的统一审计视图，不再另发一套运行事件。
 import { warnAuditWriteFailure } from "./auditWarn.ts";
+import { renameRetrySync } from "./leafLock.ts";
 import { rotateLedgerIfNeeded, rotateLedgerIfNeededAsync, readLedgerAllLines } from "./resourceLimits.ts";
 import { lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync } from "node:fs/promises";
 import {
@@ -37,7 +38,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  renameSync,
   rmSync,
   writeSync,
 } from "node:fs";
@@ -353,7 +353,7 @@ export function exportAdmissionsToFile(home: string, dest: string): string {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, dest);
+    renameRetrySync(tmp, dest);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

@@ -21,16 +21,15 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeSync,
 } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { basename, dirname, join } from "node:path";
 import {
   lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, readdir as readdirAsync,
-  rename as renameAsync, rm as rmAsync, stat as statAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync, stat as statAsync,
 } from "node:fs/promises";
 import {
   MAX_PROMPT_CHARS,
@@ -351,7 +350,7 @@ function writeFileAtomic0600(path: string, text: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -410,7 +409,7 @@ async function writeFileAtomic0600Async(path: string, text: string): Promise<voi
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

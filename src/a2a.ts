@@ -44,7 +44,8 @@
 //
 // 诚实边界：只在临时 home / 本机回环 + 假客户端上验过；真 A2A 客户
 // 端（ADK / LangGraph 等）未接通过；媒体面未加密，别当端到端加密用。
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -245,7 +246,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

@@ -943,16 +943,55 @@
   `$名` 引用，call/return_call 目标计调用，
   ref.func、global.get、type 用法、start、elem
   目标计引用；`inspect code` 收 `.wat`。
+- GLSL（第 441 批，跨语言第五十四步）：
+  `.glsl`/`.vert`/`.frag` 顶层定义解析 struct
+  （class）/uniform·buffer 块（class，实例名
+  const）/函数（function，原型与定义同口径）/
+  uniform·in·out·buffer·const 与普通全局变量
+  （const）/#define 宏名（const），同名同 kind
+  只登记首个（重载不逐个登记）；导出认宿主
+  接口面（uniform/in/out/buffer 变量与块、
+  struct、main 函数）。字段/局部变量/参数不
+  登记定义，函数签名可跨行。`#include "path"`
+  整文件包含登记导入边（相对路径按本文件目录
+  解析候选），`#include <path>` 无包含搜索
+  路径映射 external；其余预处理行不算引用。
+  `//`、`/* */` 注释整段剥离不误报；函数
+  调用计调用，变量/类型用法计引用，内建
+  类型/函数与 gl_ 变量不计；`inspect code`
+  收 `.glsl`/`.vert`/`.frag`。
+- HLSL（第 442 批，跨语言第五十五步）：
+  `.hlsl`/`.hlsli` 顶层定义解析 struct/class
+  （class）/interface（interface）/enum
+  （enum）/namespace（class，内含定义同收）/
+  cbuffer·tbuffer 块（class，实例名 const）/
+  函数（function，原型与定义同口径）/typedef
+  （type）/全局变量与 Texture/Sampler/Buffer
+  资源（const）/#define 宏名（const），同名
+  同 kind 只登记首个（重载不逐个登记）；导出
+  认宿主接口面（非 static 全局与资源、
+  cbuffer/tbuffer、struct/class/interface/
+  enum/typedef/namespace、main 与 *Main 入口
+  函数）。字段/局部变量/参数/枚举成员不登记
+  定义，函数签名可跨行，属性行不占定义行号。
+  `#include "path"` 整文件包含登记导入边
+  （相对路径按本文件目录解析候选），
+  `#include <path>` 无包含搜索路径映射
+  external；其余预处理行不算引用。`//`、
+  `/* */` 注释整段剥离不误报；函数调用计
+  调用，变量/类型用法计引用，内建类型/函数
+  与语义名不计；`inspect code` 收
+  `.hlsl`/`.hlsli`。
 - 状态 `toState` / `fromState` 往返校验（版本、重复文件、哈希形状）。
 
 ## 口径与限制
 
-- 支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly 与 WebAssembly，其余扩展名明示拒绝；单文件 256KiB、
+- 支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly、WebAssembly、GLSL 与 HLSL，其余扩展名明示拒绝；单文件 256KiB、
   索引 5000 文件上限，超限拒绝不截断冒充完整。
 - 正则启发式（不引 tree-sitter），宁可少报不可错报；引用归属的
   enclosing 定义按同文件最近前置函数/方法/类近似，`callersOf`
   结果带 `approximate: true` 明示，不冒充 AST 精确作用域。
-- 残余：工具/网关接线、落盘增量监听、跨语言其余（GLSL 等）、WebAssembly 的宿主模块映射解析本地文件、参数/局部变量同名遮蔽、块标签作用域、组件模型（component）与 GC 类型细节、Assembly 的链接器/包含搜索路径映射解析本地文件、宏实参同名遮蔽、局部标签作用域、成员式限定名细节、Pascal 的单元搜索路径映射解析本地文件、重载区分、运算符符号名与 exports 清单、参数/局部变量同名遮蔽、成员调用引用（`w.Render()` 成员名不计）、COBOL 的 copybook 搜索路径映射解析本地文件、固定格式序号区与 73 列后注释区解析、数据项定义登记、参数/局部变量同名遮蔽、成员式限定名细节、Fortran 的 .mod/模块目录映射解析本地文件、固定格式（.f/.for）解析、子程序重载区分、参数/局部变量同名遮蔽、成员调用引用（`p%render()` 成员名不计）、Ada 的 GNAT 工程/源码目录映射解析本地文件、子程序重载区分、枚举字面量定义登记、参数/局部变量同名遮蔽、记录组件访问引用细节、VHDL 的库映射解析本地文件、子程序重载区分、枚举字面量定义登记、参数/局部变量同名遮蔽、记录字段访问引用细节、SystemVerilog 的包映射解析本地文件、参数/局部变量同名遮蔽、成员调用引用（`obj.method()` 成员名不计）、Yul 的参数/局部变量同名遮蔽、成员式标识符细节、Huff 的 remapping/包映射解析本地文件、标签定义登记、宏实参同名遮蔽、Fe 的包/模块目录映射解析本地文件、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Vyper 的包映射解析本地文件、字段/成员定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Noir 的 Nargo 包/模块目录映射解析本地文件、字段定义登记、参数/局部变量同名遮蔽、成员调用引用（`v.render()` 成员名不计）、Tact 的 @stdlib 包映射解析本地文件、字段/存储变量定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Cairo 的 Scarb 包/模块目录映射解析本地文件、宏定义与展开、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用、Move 的 Move.toml 包/地址映射解析本地文件、spec/schema 语义、`use fun` 方法别名解析、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Solidity 的 remapping/包映射解析本地文件、构造器定义登记、运算符与 using 绑定细节、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、F# 的项目/程序集映射解析本地文件、构造器定义登记、运算符与活动模式 let、参数/局部变量同名遮蔽、实例成员调用引用（`w.Render()` 成员名不计）、Elm 的 elm.json 源码目录映射解析本地文件、构造器定义登记、运算符 exposing 清单、参数/局部变量同名遮蔽、限定成员调用引用（`Html.text` 成员名不计）、PureScript 的 spago/包配置源码目录映射解析本地文件、构造器定义登记、运算符别名（infix 声明）、参数/局部变量同名遮蔽、限定成员调用引用（`Map.lookup` 成员名不计）、ReScript 的 bsconfig/rescript.json 源码目录映射解析本地文件、构造器定义登记、JSX 组件与属性细节、参数/局部变量同名遮蔽、模块成员调用引用（`Belt.List.map` 成员名不计）、Gleam 的 gleam.toml 包/模块目录映射解析本地文件、构造器定义登记、记录更新与字段访问函数细节、参数/局部变量同名遮蔽、模块成员调用引用（`list.map` 成员名不计）、
+- 残余：工具/网关接线、落盘增量监听、跨语言其余（Metal 等）、HLSL 的包含搜索路径映射解析本地文件、technique/pass 与类方法细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、GLSL 的包含搜索路径映射解析本地文件、subroutine 与接口块细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、WebAssembly 的宿主模块映射解析本地文件、参数/局部变量同名遮蔽、块标签作用域、组件模型（component）与 GC 类型细节、Assembly 的链接器/包含搜索路径映射解析本地文件、宏实参同名遮蔽、局部标签作用域、成员式限定名细节、Pascal 的单元搜索路径映射解析本地文件、重载区分、运算符符号名与 exports 清单、参数/局部变量同名遮蔽、成员调用引用（`w.Render()` 成员名不计）、COBOL 的 copybook 搜索路径映射解析本地文件、固定格式序号区与 73 列后注释区解析、数据项定义登记、参数/局部变量同名遮蔽、成员式限定名细节、Fortran 的 .mod/模块目录映射解析本地文件、固定格式（.f/.for）解析、子程序重载区分、参数/局部变量同名遮蔽、成员调用引用（`p%render()` 成员名不计）、Ada 的 GNAT 工程/源码目录映射解析本地文件、子程序重载区分、枚举字面量定义登记、参数/局部变量同名遮蔽、记录组件访问引用细节、VHDL 的库映射解析本地文件、子程序重载区分、枚举字面量定义登记、参数/局部变量同名遮蔽、记录字段访问引用细节、SystemVerilog 的包映射解析本地文件、参数/局部变量同名遮蔽、成员调用引用（`obj.method()` 成员名不计）、Yul 的参数/局部变量同名遮蔽、成员式标识符细节、Huff 的 remapping/包映射解析本地文件、标签定义登记、宏实参同名遮蔽、Fe 的包/模块目录映射解析本地文件、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Vyper 的包映射解析本地文件、字段/成员定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Noir 的 Nargo 包/模块目录映射解析本地文件、字段定义登记、参数/局部变量同名遮蔽、成员调用引用（`v.render()` 成员名不计）、Tact 的 @stdlib 包映射解析本地文件、字段/存储变量定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Cairo 的 Scarb 包/模块目录映射解析本地文件、宏定义与展开、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用、Move 的 Move.toml 包/地址映射解析本地文件、spec/schema 语义、`use fun` 方法别名解析、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Solidity 的 remapping/包映射解析本地文件、构造器定义登记、运算符与 using 绑定细节、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、F# 的项目/程序集映射解析本地文件、构造器定义登记、运算符与活动模式 let、参数/局部变量同名遮蔽、实例成员调用引用（`w.Render()` 成员名不计）、Elm 的 elm.json 源码目录映射解析本地文件、构造器定义登记、运算符 exposing 清单、参数/局部变量同名遮蔽、限定成员调用引用（`Html.text` 成员名不计）、PureScript 的 spago/包配置源码目录映射解析本地文件、构造器定义登记、运算符别名（infix 声明）、参数/局部变量同名遮蔽、限定成员调用引用（`Map.lookup` 成员名不计）、ReScript 的 bsconfig/rescript.json 源码目录映射解析本地文件、构造器定义登记、JSX 组件与属性细节、参数/局部变量同名遮蔽、模块成员调用引用（`Belt.List.map` 成员名不计）、Gleam 的 gleam.toml 包/模块目录映射解析本地文件、构造器定义登记、记录更新与字段访问函数细节、参数/局部变量同名遮蔽、模块成员调用引用（`list.map` 成员名不计）、
   Haxe 的 classpath/haxelib 包映射解析本地文件、宏与 `$type`/`$v` 重化细节、条件编译求值、属性访问器 get/set 细节、成员调用引用（`w.render()` 成员名不计）、
   Odin 的集合路径映射解析本地文件、using 嵌入字段细节、条件编译求值、成员调用引用（`w.count` 成员名不计）、
   V 的 v.mod/模块目录映射解析本地文件、运算符重载、comptime 块内定义细节、条件编译求值、C 互操作 `fn C.name` 声明、成员调用引用（`w.render()` 成员名不计）、

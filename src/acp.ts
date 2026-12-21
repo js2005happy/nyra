@@ -28,7 +28,8 @@
 // 诚实边界：只在临时 home / 假 provider / 假客户端上验过；真编辑器
 // （Zed / JetBrains 等）未接通过；stdio 流上 stdout 只走协议行，
 // 日志一律写 stderr。
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { randomBytes } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { loadSession, resolveNyraHome } from "./memory.ts";
@@ -145,7 +146,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

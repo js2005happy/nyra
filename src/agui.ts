@@ -32,7 +32,8 @@
 // 诚实边界：只在假 endpoint（本机 HTTP）上验过；真 AG-UI 服务未
 // 接通过；发现握手是 Nyra 的一小段 JSON 交换（见 handshakeAgui），
 // 事件流本身走 AG-UI 的事件名；媒体面未加密，别当端到端加密用。
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "./memory.ts";
@@ -149,7 +150,7 @@ function writeJsonAtomic(home: string, filename: string, data: string): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

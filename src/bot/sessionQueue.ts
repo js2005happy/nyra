@@ -20,6 +20,7 @@ export type QueueResult = "done" | "cancelled" | "full";
 export const SESSION_QUEUE_MAX_QUEUED = 50;
 
 interface QueueEntry {
+  seq: number;
   fn: (signal: AbortSignal) => Promise<void>;
   controller: AbortController;
   timeoutTimer: ReturnType<typeof setTimeout> | null;
@@ -32,6 +33,28 @@ interface QueueEntry {
 export class SessionQueue {
   private queues = new Map<string, QueueEntry[]>();
   private active = new Map<string, QueueEntry>();
+  // 第 443 批：入队前准备（去重/配额/占位）全是 async，两条同会话
+  // 消息谁先准备完谁先入队，串行顺序被准备时序打乱（CI mac 实得
+  // [fast,slow]）。调用方在入口同步 reserve 取号，enqueue 带号；
+  // 号小的还没入队时号大的不许先跑。准备中途放弃（指令/去重/
+  // 配额拦）须 releaseTicket 放号，否则后一条永远等。
+  private nextSeq = new Map<string, number>();
+  private pendingTickets = new Map<string, Set<number>>();
+
+  reserve(sessionKey: string): number {
+    const seq = (this.nextSeq.get(sessionKey) ?? 0) + 1;
+    this.nextSeq.set(sessionKey, seq);
+    const set = this.pendingTickets.get(sessionKey) ?? new Set<number>();
+    set.add(seq);
+    this.pendingTickets.set(sessionKey, set);
+    return seq;
+  }
+
+  releaseTicket(sessionKey: string, seq: number): void {
+    const set = this.pendingTickets.get(sessionKey);
+    if (set?.delete(seq) && set.size === 0) this.pendingTickets.delete(sessionKey);
+    void this.pump(sessionKey);
+  }
 
   /**
    * 把任务排进指定会话的队列；同一会话的任务按入队顺序依次执行。
@@ -44,12 +67,13 @@ export class SessionQueue {
   enqueue(
     sessionKey: string,
     fn: (signal: AbortSignal) => Promise<void>,
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; seq?: number },
   ): Promise<QueueResult> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const timeoutMs = opts?.timeoutMs;
     const entry: QueueEntry = {
+      seq: opts?.seq ?? this.reserve(sessionKey),
       fn,
       controller,
       timeoutTimer: null,
@@ -76,9 +100,13 @@ export class SessionQueue {
     const globalCap = limitFromEnv("BOT_GLOBAL_QUEUE", 500, 10, 100_000);
     if (q.length >= perSessionCap || this.totalDepth() >= globalCap) {
       if (timer) clearTimeout(timer);
+      this.releaseTicket(sessionKey, entry.seq);
       return Promise.resolve("full");
     }
+    this.pendingTickets.get(sessionKey)?.delete(entry.seq);
+    if (this.pendingTickets.get(sessionKey)?.size === 0) this.pendingTickets.delete(sessionKey);
     q.push(entry);
+    q.sort((a, b) => a.seq - b.seq);
     this.queues.set(sessionKey, q);
     void this.pump(sessionKey);
     return promise;
@@ -87,6 +115,9 @@ export class SessionQueue {
   private async pump(sessionKey: string): Promise<void> {
     if (this.active.has(sessionKey)) return;
     const q = this.queues.get(sessionKey);
+    // 号小的票据还在准备中：等它入队或放号，不许插队先跑。
+    const pending = this.pendingTickets.get(sessionKey);
+    if (q?.[0] && pending && [...pending].some((seq) => seq < q[0]!.seq)) return;
     const entry = q?.shift();
     if (!entry) {
       if (q?.length === 0) this.queues.delete(sessionKey);

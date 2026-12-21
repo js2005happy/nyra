@@ -45,7 +45,8 @@
 // transcribeVoiceAttachment 转文字当任务（本地优先，云端须绑定显式开）。
 // 路由决定本身由网关写 bot-audit.jsonl（outcome routed/dropped，带
 // binding_id/rule/reason），本文件的 audit 闭包只给每条记录补 binding_id。
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "../leafLock.ts";
 import { readFile as readFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { Agent, type ApproveFn } from "../agent.ts";
@@ -1404,7 +1405,22 @@ export class BotRunner {
   }
 
   async handleMessage(msg: InboundMessage): Promise<void> {
+    // 第 443 批：入口同步取号保序——准备段 async 时序不再决定
+    // 执行顺序；没走到入队就返回的路径在 finally 放号。
     const key = sessionKeyFor(msg);
+    const ticket = { seq: this.queue.reserve(key), enqueued: false };
+    try {
+      await this.handleMessageInner(msg, key, ticket);
+    } finally {
+      if (!ticket.enqueued) this.queue.releaseTicket(key, ticket.seq);
+    }
+  }
+
+  private async handleMessageInner(
+    msg: InboundMessage,
+    key: string,
+    ticket: { seq: number; enqueued: boolean },
+  ): Promise<void> {
     // 第 44 批：去重键带 chatId——平台 messageId 只在单个聊天内唯一，
     // 此前 channel:messageId 会把不同聊天里同 id 的消息误判重复丢掉。
     // messageId 为空（平台没给 id）跳过去重：空 id 不是同一条消息的
@@ -1667,6 +1683,7 @@ export class BotRunner {
     // 同一会话的任务串行，任务开始时挂、结束时摘，不会被后一条消息提前覆盖。
     const ctx = { chatId: msg.chatId, threadId: msg.threadId, senderId: msg.senderId, profile };
     let taskStarted = false;
+    ticket.enqueued = true;
     const result = await this.queue.enqueue(key, async (signal) => {
       taskStarted = true;
       this.sessionCtx.set(key, ctx);
@@ -1740,7 +1757,7 @@ export class BotRunner {
         await settleQuota(null);
         if (this.sessionCtx.get(key) === ctx) this.sessionCtx.delete(key);
       }
-    }, { timeoutMs: profile.timeoutMs });
+    }, { timeoutMs: profile.timeoutMs, seq: ticket.seq });
     if ((result === "cancelled" || result === "full") && !taskStarted) {
       // 排队被取消/排队已满：任务函数没跑过、没进模型，退还额度并释放预留。
       await refundQuota();
@@ -2147,7 +2164,7 @@ export function claimPidFile(path: string): { claimed: true } | { claimed: false
     // stale 回收：rename 抢占，校验内容没变才删。
     const grave = `${path}.stale-${process.pid}-${Date.now()}-${attempt}`;
     try {
-      renameSync(path, grave);
+      renameRetrySync(path, grave);
     } catch {
       continue; // 别人先回收了，重走循环
     }
@@ -2157,7 +2174,7 @@ export function claimPidFile(path: string): { claimed: true } | { claimed: false
       try { rmSync(grave, { force: true }); } catch { /* ignore */ }
     } else {
       // 误抢了新占位：放回去；原位已被占的极端竞态只能删（见上边界）。
-      try { renameSync(grave, path); } catch {
+      try { renameRetrySync(grave, path); } catch {
         try { rmSync(grave, { force: true }); } catch { /* ignore */ }
       }
     }
@@ -2180,7 +2197,7 @@ export function claimPidFile(path: string): { claimed: true } | { claimed: false
 export function releasePidFile(path: string, expectedPid: number = process.pid): void {
   const grave = `${path}.rel-${process.pid}-${Date.now()}`;
   try {
-    renameSync(path, grave);
+    renameRetrySync(path, grave);
   } catch {
     return; // 没有 pidfile，无事可做
   }
@@ -2192,7 +2209,7 @@ export function releasePidFile(path: string, expectedPid: number = process.pid):
   if (pid === expectedPid) {
     try { rmSync(grave, { force: true }); } catch { /* ignore */ }
   } else {
-    try { renameSync(grave, path); } catch {
+    try { renameRetrySync(grave, path); } catch {
       try { rmSync(grave, { force: true }); } catch { /* ignore */ }
     }
   }

@@ -1,7 +1,8 @@
 //src/approvalRules.ts — “允许并不再询问”的前缀规则（auto 模式审批卡用）。设计借鉴 Codex 的审批弹窗（只借鉴设计，不抄代码）：一次审批可以顺手记下一条**窄**规则，同类操作以后不再打扰。两种规则：  - prefix：shell 命令的 argv 以固定几个词开头，例如 ["git","status"]、    ["python3","-m","pytest"]、["npm","run","test"]。  - edits：内置文件编辑工具（write_file / edit_file / apply_patch / plan）在本工作区内。    这些工具本来就拒绝写工作区外的路径，所以这条规则不会扩大可写范围。作用范围：  - session：只在内存里，会话结束即失效（SessionRules）。  - project：存 <NYRA_HOME>/approval_rules.json，按项目绝对路径分组；    **从不写进项目目录**，克隆来的仓库带不进规则（RuleStore）。安全模型（与 nyra-approval 的 Python 草稿 approval_rules.py 同语义）：  - 只给“简单命令”提供规则：一个程序 + 普通单词。含 ; & | < > $ ` ( ) { } * ? [ ] ~ ! ^ % # \    换行、制表符或 FOO=bar 前缀的，只能单次允许。  - 删除、提权、联网、执行任意代码的程序（rm、sudo、curl、ssh、bash -c、python -c、    find、xargs……）不给规则；危险子命令（git push/reset/clean、npm install/publish……）也不给。  - **匹配时重新做同样的简单命令检查**：`git status; rm -rf x`、`git status && curl …`、    `git status $(…)`、反引号、换行一律匹配不上 `git status` 规则——没有绕过口子。  - 手改规则文件也放不开 rm：匹配时再校验前缀本身是否允许（纵深防御）。  - 规则只在 auto/creator 模式且有交互前端时生效：readonly 照样拒绝，full 本来不问，    非交互 auto 照样拒绝（调用方 tools.checkApproval 保证）。
 import { randomBytes } from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export const RULES_FILENAME = "approval_rules.json";
@@ -297,7 +298,7 @@ export class RuleStore {
     const tmp = `${this.path}.${randomBytes(4).toString("hex")}.tmp`;
     try {
       writeFileSync(tmp, JSON.stringify({ version: 1, projects }, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
-      renameSync(tmp, this.path);
+      renameRetrySync(tmp, this.path);
     } catch (err) {
       try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
       throw err;

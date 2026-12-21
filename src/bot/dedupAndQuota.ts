@@ -21,10 +21,10 @@
 // 去重按 key 取较新时间戳（只增不减，合并安全）；配额以磁盘为准整表
 // 采用（计数有退还、花费有预留增减，按 key 取大都会把已退还/已释放的
 // 量复活，所以只能在锁内对磁盘现值做增量）。
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "../leafLock.ts";
 import {
-  chmod as chmodAsync, mkdir as mkdirAsync, rename as renameAsync,
-  rm as rmAsync, writeFile as writeFileAsync,
+  chmod as chmodAsync, mkdir as mkdirAsync, rm as rmAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -53,7 +53,7 @@ export function atomicWriteJson(home: string, filename: string, data: unknown): 
   try {
     writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
     if (process.platform !== "win32") { try { chmodSync(tmp, 0o600); } catch { /* ignore */ } }
-    renameSync(tmp, target);
+    renameRetrySync(tmp, target);
     if (process.platform !== "win32") { try { chmodSync(target, 0o600); } catch { /* ignore */ } }
     // 第 36 批审计：此前完全不 fsync（断电丢尾窗口无界）。去重/配额/
     // 审批挂起/投递目标等共用此写法的账本统一升 250ms 合并窗口：
@@ -78,7 +78,7 @@ export async function atomicWriteJsonAsync(home: string, filename: string, data:
   try {
     await writeFileAsync(tmp, JSON.stringify(data, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
     if (process.platform !== "win32") { try { await chmodAsync(tmp, 0o600); } catch { /* ignore */ } }
-    await renameAsync(tmp, target);
+    await renameRetryAsync(tmp, target);
     if (process.platform !== "win32") { try { await chmodAsync(target, 0o600); } catch { /* ignore */ } }
     void scheduleCoalescedFsyncAsync(target);
   } finally {

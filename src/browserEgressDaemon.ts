@@ -71,8 +71,9 @@
 // 依赖只走叶模块：browserEgressProxy / procTree / fsyncCoalesce /
 // version，不拉 cli/agent/tools——守护进程启动与常驻都轻。
 import { spawn } from "node:child_process";
+import { renameRetrySync } from "./leafLock.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer, connect as netConnect, type Server as NetServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -271,7 +272,7 @@ async function acquireDirLock(
         // rename 抢占后校验 token 再删：校验与删除之间不会被换成别人的锁。
         const grave = `${dir}.rel-${process.pid}-${me.token}`;
         try {
-          renameSync(dir, grave);
+          renameRetrySync(dir, grave);
         } catch {
           return; // 锁已被回收/不存在，无事可做
         }
@@ -280,7 +281,7 @@ async function acquireDirLock(
           try { rmSync(grave, { recursive: true, force: true }); } catch { /* 忽略 */ }
         } else {
           // 抢到的是别人的锁（自己的已被 stale 回收）：放回去。
-          try { renameSync(grave, dir); } catch {
+          try { renameRetrySync(grave, dir); } catch {
             try { rmSync(grave, { recursive: true, force: true }); } catch { /* 忽略 */ }
           }
         }
@@ -292,7 +293,7 @@ async function acquireDirLock(
         // rename 抢占 stale 锁：抢到才校验删除，抢不到说明别人先动手、重走循环。
         const grave = `${dir}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
         try {
-          renameSync(dir, grave);
+          renameRetrySync(dir, grave);
         } catch {
           continue;
         }
@@ -301,7 +302,7 @@ async function acquireDirLock(
           try { rmSync(grave, { recursive: true, force: true }); } catch { /* 忽略 */ }
         } else {
           // 误抢了新锁：放回去（原位被占的极端竞态只能删，同 fileLock 边界）。
-          try { renameSync(grave, dir); } catch {
+          try { renameRetrySync(grave, dir); } catch {
             try { rmSync(grave, { recursive: true, force: true }); } catch { /* 忽略 */ }
           }
         }

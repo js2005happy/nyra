@@ -7,10 +7,11 @@
 // src/eigenfluxPolicy.ts）；worker 桥与 Python 运行时已移除。
 // ui（gateway）与 MCP 客户端在第 3 阶段已原生化。
 import { createInterface } from "node:readline";
+import { renameRetrySync } from "./leafLock.ts";
 import { spawn } from "node:child_process";
 import { openUrlInBrowser } from "./openUrl.ts";
 import { buildChildEnv } from "./childEnv.ts";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, realpathSync, chmodSync, renameSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, realpathSync, chmodSync, unlinkSync } from "node:fs";
 import { opendir as opendirAsync, readFile as readFileAsync, stat as statAsync, realpath as realpathAsync } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
@@ -168,7 +169,7 @@ export function addTrusted(workdir: string, home: string): void {
   try {
     writeFileSync(tmp, JSON.stringify(list, null, 2) + "\n", "utf-8");
     try { chmodSync(tmp, 0o600); } catch { /* 忽略 */ }
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     try { unlinkSync(tmp); } catch { /* 清理失败不掩盖原错 */ }
     throw err;

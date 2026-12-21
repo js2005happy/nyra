@@ -1042,6 +1042,86 @@ const ASM_KEYWORDS = new Set([
   "ldr", "str", "ldp", "stp", "adrp", "adr", "bl", "blr", "br",
   "cbz", "cbnz", "tbz", "tbnz", "svc", "ret", "b",
 ]);
+const GLSL_KEYWORDS = new Set([
+  // 关键词/限定符/内建类型与内建函数（引用口径排除；
+  // 定义同名时仍登记，引用不计）。
+  "attribute", "const", "uniform", "varying", "buffer", "shared",
+  "coherent", "volatile", "restrict", "readonly", "writeonly",
+  "break", "continue", "do", "for", "while", "if", "else", "in",
+  "out", "inout", "float", "int", "void", "bool", "true", "false",
+  "invariant", "centroid", "discard", "return", "lowp", "mediump",
+  "highp", "precision", "sampler2D", "sampler3D", "samplerCube",
+  "sampler1D", "sampler2DShadow", "samplerCubeShadow", "struct",
+  "layout", "flat", "smooth", "noperspective", "patch", "sample",
+  "subroutine", "common", "partition", "active", "asm", "class",
+  "union", "enum", "typedef", "template", "this", "goto", "switch",
+  "case", "default", "inline", "noinline", "public", "static",
+  "extern", "external", "interface", "long", "short", "half",
+  "fixed", "unsigned", "superp", "input", "output", "filter",
+  "vec2", "vec3", "vec4", "ivec2", "ivec3", "ivec4", "bvec2",
+  "bvec3", "bvec4", "uvec2", "uvec3", "uvec4", "mat2", "mat3",
+  "mat4", "mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3",
+  "mat3x4", "mat4x2", "mat4x3", "mat4x4", "uint", "double",
+  "dvec2", "dvec3", "dvec4", "dmat2", "dmat3", "dmat4",
+  "sampler2DRect", "samplerBuffer", "sampler2DMS", "image2D",
+  "texture", "texture2D", "textureProj", "textureLod", "texelFetch",
+  "normalize", "length", "distance", "dot", "cross", "reflect",
+  "refract", "mix", "clamp", "min", "max", "pow", "exp", "log",
+  "exp2", "log2", "sqrt", "inversesqrt", "abs", "sign", "floor",
+  "ceil", "fract", "mod", "step", "smoothstep", "sin", "cos",
+  "tan", "asin", "acos", "atan", "radians", "degrees", "dFdx",
+  "dFdy", "fwidth", "gl_Position", "gl_FragColor", "gl_FragCoord",
+  "gl_PointSize", "gl_VertexID", "gl_InstanceID", "gl_FrontFacing",
+  "gl_PointCoord", "gl_FragDepth", "gl_WorkGroupID",
+  "gl_LocalInvocationID", "gl_GlobalInvocationID", "gl_NumWorkGroups",
+]);
+const HLSL_KEYWORDS = new Set([
+  // 关键词/限定符/内建类型与内建函数（引用口径排除；
+  // 定义同名时仍登记，引用不计）。
+  "const", "static", "uniform", "extern", "volatile", "precise",
+  "groupshared", "row_major", "column_major", "in", "out", "inout",
+  "break", "continue", "do", "for", "while", "if", "else", "switch",
+  "case", "default", "return", "discard", "struct", "class",
+  "interface", "cbuffer", "tbuffer", "namespace", "typedef", "enum",
+  "void", "bool", "int", "uint", "float", "half", "double", "string",
+  "vector", "matrix", "true", "false", "register", "packoffset",
+  "bool1", "bool2", "bool3", "bool4", "int1", "int2", "int3", "int4",
+  "uint1", "uint2", "uint3", "uint4", "float1", "float2", "float3",
+  "float4", "half1", "half2", "half3", "half4", "double1", "double2",
+  "double3", "double4", "min16float", "min10float", "min16int",
+  "min12int", "min16uint", "float2x2", "float3x3", "float4x4",
+  "float2x3", "float2x4", "float3x2", "float3x4", "float4x2",
+  "float4x3", "half4x4", "int4x4", "bool4x4", "double4x4",
+  "Texture1D", "Texture2D", "Texture3D", "TextureCube",
+  "Texture1DArray", "Texture2DArray", "TextureCubeArray",
+  "Texture2DMS", "Texture2DMSArray", "RWTexture1D", "RWTexture2D",
+  "RWTexture3D", "RWTexture1DArray", "RWTexture2DArray",
+  "SamplerState", "SamplerComparisonState", "Buffer", "RWBuffer",
+  "StructuredBuffer", "RWStructuredBuffer", "AppendStructuredBuffer",
+  "ConsumeStructuredBuffer", "ByteAddressBuffer",
+  "RWByteAddressBuffer", "RasterizerOrderedBuffer",
+  "RasterizerOrderedStructuredBuffer", "RasterizerOrderedTexture2D",
+  "texture", "sampler", "sampler1D", "sampler2D", "sampler3D",
+  "samplerCUBE", "technique", "pass", "compile", "asm",
+  "SV_Position", "SV_Target", "SV_Target0", "SV_Target1", "SV_Depth",
+  "SV_VertexID", "SV_InstanceID", "SV_PrimitiveID", "SV_IsFrontFace",
+  "SV_DispatchThreadID", "SV_GroupID", "SV_GroupThreadID",
+  "SV_GroupIndex", "POSITION", "NORMAL", "TEXCOORD", "TEXCOORD0",
+  "TEXCOORD1", "COLOR", "COLOR0", "TANGENT", "BINORMAL",
+  "mul", "dot", "cross", "normalize", "length", "distance", "lerp",
+  "clamp", "saturate", "min", "max", "pow", "sqrt", "rsqrt", "abs",
+  "sign", "floor", "ceil", "frac", "fmod", "exp", "exp2", "log",
+  "log2", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+  "radians", "degrees", "reflect", "refract", "step", "smoothstep",
+  "transpose", "determinant", "ddx", "ddy", "fwidth", "tex2D",
+  "tex2Dproj", "texCUBE", "clip", "asfloat", "asint", "asuint",
+  "firstbithigh", "firstbitlow", "countbits", "reversebits",
+  "AllMemoryBarrier", "GroupMemoryBarrier",
+  "AllMemoryBarrierWithGroupSync", "GroupMemoryBarrierWithGroupSync",
+  "DeviceMemoryBarrier", "InterlockedAdd", "InterlockedMax",
+  "InterlockedMin", "numthreads", "maxvertexcount", "unroll",
+  "loop", "branch", "flatten", "allow_uav_condition",
+]);
 const GO_KEYWORDS = new Set([
   "break", "case", "chan", "const", "continue", "default", "defer", "else",
   "fallthrough", "for", "func", "go", "goto", "if", "import", "interface",
@@ -1068,8 +1148,8 @@ function checkFile(file: string): string {
     throw new CodeGraphError(`文件路径不合法：${file}`);
   }
   const ext = extOf(file);
-  if (!TS_EXTS.includes(ext) && ext !== ".py" && ext !== ".go" && ext !== ".rs" && ext !== ".java" && ext !== ".kt" && ext !== ".cs" && ext !== ".php" && ext !== ".rb" && ext !== ".swift" && ext !== ".scala" && ext !== ".dart" && ext !== ".lua" && ext !== ".ex" && ext !== ".erl" && ext !== ".hs" && ext !== ".clj" && ext !== ".ml" && ext !== ".r" && ext !== ".jl" && ext !== ".c" && ext !== ".h" && ext !== ".cpp" && ext !== ".cc" && ext !== ".cxx" && ext !== ".c++" && ext !== ".hpp" && ext !== ".hh" && ext !== ".hxx" && ext !== ".pl" && ext !== ".pm" && ext !== ".sh" && ext !== ".bash" && ext !== ".ps1" && ext !== ".psm1" && ext !== ".groovy" && ext !== ".gvy" && ext !== ".zig" && ext !== ".nim" && ext !== ".cr" && ext !== ".d" && ext !== ".v" && ext !== ".odin" && ext !== ".hx" && ext !== ".gleam" && ext !== ".res" && ext !== ".resi" && ext !== ".purs" && ext !== ".elm" && ext !== ".fs" && ext !== ".fsx" && ext !== ".fsi" && ext !== ".sol" && ext !== ".move" && ext !== ".cairo" && ext !== ".tact" && ext !== ".nr" && ext !== ".vy" && ext !== ".fe" && ext !== ".huff" && ext !== ".yul" && ext !== ".sv" && ext !== ".vhd" && ext !== ".vhdl" && ext !== ".ads" && ext !== ".adb" && ext !== ".ada" && ext !== ".f90" && ext !== ".f95" && ext !== ".f03" && ext !== ".f08" && ext !== ".cob" && ext !== ".cbl" && ext !== ".cpy" && ext !== ".pas" && ext !== ".pp" && ext !== ".dpr" && ext !== ".asm" && ext !== ".s" && ext !== ".wat") {
-    throw new CodeGraphError(`不支持的语言扩展名：${file}（只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly 与 WebAssembly）`);
+  if (!TS_EXTS.includes(ext) && ext !== ".py" && ext !== ".go" && ext !== ".rs" && ext !== ".java" && ext !== ".kt" && ext !== ".cs" && ext !== ".php" && ext !== ".rb" && ext !== ".swift" && ext !== ".scala" && ext !== ".dart" && ext !== ".lua" && ext !== ".ex" && ext !== ".erl" && ext !== ".hs" && ext !== ".clj" && ext !== ".ml" && ext !== ".r" && ext !== ".jl" && ext !== ".c" && ext !== ".h" && ext !== ".cpp" && ext !== ".cc" && ext !== ".cxx" && ext !== ".c++" && ext !== ".hpp" && ext !== ".hh" && ext !== ".hxx" && ext !== ".pl" && ext !== ".pm" && ext !== ".sh" && ext !== ".bash" && ext !== ".ps1" && ext !== ".psm1" && ext !== ".groovy" && ext !== ".gvy" && ext !== ".zig" && ext !== ".nim" && ext !== ".cr" && ext !== ".d" && ext !== ".v" && ext !== ".odin" && ext !== ".hx" && ext !== ".gleam" && ext !== ".res" && ext !== ".resi" && ext !== ".purs" && ext !== ".elm" && ext !== ".fs" && ext !== ".fsx" && ext !== ".fsi" && ext !== ".sol" && ext !== ".move" && ext !== ".cairo" && ext !== ".tact" && ext !== ".nr" && ext !== ".vy" && ext !== ".fe" && ext !== ".huff" && ext !== ".yul" && ext !== ".sv" && ext !== ".vhd" && ext !== ".vhdl" && ext !== ".ads" && ext !== ".adb" && ext !== ".ada" && ext !== ".f90" && ext !== ".f95" && ext !== ".f03" && ext !== ".f08" && ext !== ".cob" && ext !== ".cbl" && ext !== ".cpy" && ext !== ".pas" && ext !== ".pp" && ext !== ".dpr" && ext !== ".asm" && ext !== ".s" && ext !== ".wat" && ext !== ".glsl" && ext !== ".vert" && ext !== ".frag" && ext !== ".hlsl" && ext !== ".hlsli") {
+    throw new CodeGraphError(`不支持的语言扩展名：${file}（只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly、WebAssembly、GLSL 与 HLSL）`);
   }
   return ext;
 }
@@ -2587,6 +2667,8 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   const pascal = ext === ".pas" || ext === ".pp" || ext === ".dpr";
   const asm = ext === ".asm" || ext === ".s";
   const wat = ext === ".wat";
+  const glsl = ext === ".glsl" || ext === ".vert" || ext === ".frag";
+  const hlsl = ext === ".hlsl" || ext === ".hlsli";
   const cpp = [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx"].includes(ext);
   const clang = ext === ".c" || ext === ".h" || cpp;
   const hash = createHash("sha256").update(source).digest("hex");
@@ -2807,6 +2889,8 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   const asmGlobals = new Set<string>();
   const watSkipLines = new Set<number>();
   const watExports = new Set<string>();
+  const glslSkipLines = new Set<number>();
+  const hlslSkipLines = new Set<number>();
   if (clojure) {
     // Clojure 导入：ns 形式内 (:require [foo.bar :as bar]
     // [foo.baz :refer [helper]] foo.plain [foo [bar :as b]])
@@ -4884,6 +4968,43 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         external: !relative, names: [], reexport: false,
       });
     });
+  } else if (glsl || hlsl) {
+    // GLSL/HLSL 导入：#include "path" / #include <path>
+    // （GLSL 本身无标准 include，着色器工具链扩展，
+    // 整文件包含、无名字清单）。引号路径按本文件
+    // 目录解析候选（裸文件名同口径），尖括号无
+    // 包含搜索路径映射不猜本地文件（external、
+    // resolvedFile 为 null）。其余预处理行
+    // （#version/#extension/#pragma 等）记入
+    // glslSkipLines/hlslSkipLines 不算引用；
+    // #define 名在定义扫描登记 const。关键词用
+    // 剥离文本核对，注释里的 #include 不算，
+    // 路径从原文抽。
+    lines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("#")) return;
+      (glsl ? glslSkipLines : hlslSkipLines).add(idx + 1);
+      if (!/^#\s*include\b/.test(trimmed)) return;
+      const specM = /"([^"]+)"|<([^>]+)>/.exec(rawLines[idx]!);
+      if (!specM) return;
+      const specifier = (specM[1] ?? specM[2])!;
+      if (specM[2] !== undefined) {
+        imports.push({
+          file, line: idx + 1, specifier,
+          resolvedFile: null, external: true,
+          names: [], reexport: false,
+        });
+        return;
+      }
+      const rel = specifier.replace(/\\/g, "/");
+      const relative = rel.startsWith("./") || rel.startsWith("../")
+        ? rel : `./${rel}`;
+      imports.push({
+        file, line: idx + 1, specifier,
+        resolvedFile: resolveSpecifier(file, relative).resolvedFile,
+        external: false, names: [], reexport: false,
+      });
+    });
   } else if (wat) {
     // WebAssembly 导入：(import "模块" "名" (func
     // $本地名 ...)) 与内联 (func $本地名 (import
@@ -5270,7 +5391,7 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
     });
   }
 
-  if (!python && !go && !rust && !java && !kotlin && !csharp && !php && !ruby && !swift && !scala && !dart && !lua && !elixir && !erlang && !haskell && !clojure && !ocaml && !rlang && !julia && !clang && !groovy && !zig && !nim && !crystal && !dlang && !vlang && !odin && !haxe && !purescript && !elm && !fsharp && !solidity && !move && !cairo) {
+  if (!python && !go && !rust && !java && !kotlin && !csharp && !php && !ruby && !swift && !scala && !dart && !lua && !elixir && !erlang && !haskell && !clojure && !ocaml && !rlang && !julia && !clang && !groovy && !zig && !nim && !crystal && !dlang && !vlang && !odin && !haxe && !purescript && !elm && !fsharp && !solidity && !move && !cairo && !glsl && !hlsl) {
     // 动态边 import("...")/require("...")（第 158 批）：specifier 从原文抽，
     // 关键词位置用剥离文本核对（注释/字符串里的 import( 不算）；模板插值
     // import(`./x/${y}`) 不是字面量，跳过不猜。一行多处逐个登记。
@@ -5698,6 +5819,24 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   // （(type $t) 用法在深度 2 不冒充定义）。
   const watSeen = new Set<string>();
   const watLineDepth: number[] = [];
+  // GLSL 定义扫描状态：花括号深度区分顶层声明与
+  // 函数体/结构体字段（顶层登记，字段/局部/参数
+  // 不冒充定义），同名同 kind 只登记首个（重载
+  // 不逐个登记）。
+  const glslSeen = new Set<string>();
+  let glslDepth = 0;
+  let glslPendingSig: { text: string; line: number; lines: number[] }
+    | null = null;
+  let glslPendingInstance: boolean | null = null;
+  // HLSL 定义扫描状态：花括号深度 + namespace
+  // 基准深度区分顶层声明与函数体/结构体字段，
+  // 同名同 kind 只登记首个（重载不逐个登记）。
+  const hlslSeen = new Set<string>();
+  let hlslDepth = 0;
+  const hlslNsDepths: number[] = [];
+  let hlslPendingSig: { text: string; line: number; lines: number[] }
+    | null = null;
+  let hlslPendingInstance: boolean | "type" | null = null;
   if (wat) {
     let depth = 0;
     for (const raw of lines) {
@@ -11535,6 +11674,277 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
           }
         }
       }
+    } else if (glsl) {
+      // GLSL（.glsl/.vert/.frag）：顶层 struct
+      // （class）/uniform·buffer 块（class）/函数
+      // （function，原型与定义同口径）/uniform·in·
+      // out·buffer·const 与普通全局变量（const）/
+      // #define 宏名（const）登记，同名同 kind 只
+      // 登记首个（重载不逐个登记）。导出认宿主
+      // 接口面：uniform/in/out/buffer 变量与块、
+      // struct、main 函数；其余函数/全局/#define
+      // 不导出。结构体/块字段、局部变量、参数不
+      // 冒充定义（花括号深度区分顶层与函数体），
+      // 函数签名可跨行累积、定义行号记签名首行，
+      // 参数名不算引用，类型名照计。
+      const trimmed = line.trim();
+      const skipNameAt = (ln: number, n: string) => {
+        const prior = defLineNames.get(ln);
+        defLineNames.set(ln, prior ? `${prior}\0${n}` : n);
+      };
+      const register = (n: string, k: SymbolKind, exp: boolean,
+        ln = lineNo) => {
+        skipNameAt(ln, n);
+        const key = `${k}\0${n}`;
+        if (glslSeen.has(key) || GLSL_KEYWORDS.has(n)) return;
+        glslSeen.add(key);
+        if (defs.length < MAX_DEFS_PER_FILE) {
+          defs.push({ name: n, kind: k, file, line: ln, exported: exp });
+        }
+      };
+      const skipParams = (params: string, sigLines: number[]) => {
+        for (const part of params.split(",")) {
+          const idents = [...part.matchAll(/[A-Za-z_]\w*/g)]
+            .map((x) => x[0]);
+          const last = idents[idents.length - 1];
+          if (last && idents.length >= 2 && !GLSL_KEYWORDS.has(last)) {
+            for (const ln of sigLines) skipNameAt(ln, last);
+          }
+        }
+      };
+      const defineM = /^#\s*define\s+([A-Za-z_]\w*)/.exec(trimmed);
+      if (defineM) register(defineM[1]!, "const", false);
+      // 多行签名累积：顶层函数/struct/块签名跨行
+      // 时攒到 { 或 ; 再解析。
+      let declText = trimmed;
+      let declLine = lineNo;
+      let sigLines = [lineNo];
+      const parenDepth = (t: string) => (t.match(/\(/g) ?? []).length
+        - (t.match(/\)/g) ?? []).length;
+      const sigStart = glslDepth === 0 && !trimmed.startsWith("#")
+        && /^(?:layout\s*\(|struct\b|uniform\b|buffer\b|[A-Za-z_]\w*\s+[A-Za-z_]\w*\s*\()/
+          .test(trimmed);
+      if (glslPendingSig) {
+        glslPendingSig.text += ` ${trimmed}`;
+        glslPendingSig.lines.push(lineNo);
+        sigLines = glslPendingSig.lines;
+        if (parenDepth(glslPendingSig.text) > 0
+          || (!glslPendingSig.text.includes("{")
+            && !glslPendingSig.text.endsWith(";"))) {
+          declText = "";
+        } else {
+          declText = glslPendingSig.text;
+          declLine = glslPendingSig.line;
+          glslPendingSig = null;
+        }
+      } else if (sigStart && (parenDepth(trimmed) > 0
+        || (!trimmed.includes("{") && !trimmed.endsWith(";")))) {
+        glslPendingSig = { text: trimmed, line: lineNo, lines: [lineNo] };
+        declText = "";
+      }
+      let m: RegExpExecArray | null;
+      if (glslDepth === 0 && declText && !declText.startsWith("#")) {
+        if ((m = /^struct\s+([A-Za-z_]\w*)\s*\{/.exec(declText))) {
+          register(m[1]!, "class", true, declLine);
+          const inst = /\}\s*([A-Za-z_]\w*)\s*;\s*$/.exec(declText);
+          if (inst) register(inst[1]!, "const", false, declLine);
+          else glslPendingInstance = false;
+        } else if ((m = /^(?:layout\s*\([^)]*\)\s*)?(?:uniform|buffer)\s+([A-Za-z_]\w*)\s*\{/
+          .exec(declText))) {
+          register(m[1]!, "class", true, declLine);
+          const inst = /\}\s*([A-Za-z_]\w*)\s*;\s*$/.exec(declText);
+          if (inst) register(inst[1]!, "const", true, declLine);
+          else glslPendingInstance = true;
+        } else if ((m = /^(?:layout\s*\([^)]*\)\s*)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:\{|;)/
+          .exec(declText))) {
+          skipParams(m[3]!, sigLines);
+          register(m[2]!, "function", m[2] === "main", declLine);
+        } else if ((m = /^((?:(?:layout\s*\([^)]*\)|uniform|in|out|inout|buffer|shared|const|varying|attribute|flat|smooth|centroid|invariant|highp|mediump|lowp|patch|sample|coherent|volatile|restrict|readonly|writeonly)\s+)*)([A-Za-z_]\w*)\s+(.+);\s*$/
+          .exec(declText))) {
+          const exported = /\b(?:uniform|in|out|buffer)\b/.test(m[1]!);
+          // 声明符清单逗号分项（初始化式内逗号按
+          // 括号深度不分）。
+          const parts: string[] = [];
+          let depth = 0;
+          let cur = "";
+          for (const ch of m[3]!) {
+            if (ch === "(" || ch === "[") depth++;
+            if (ch === ")" || ch === "]") depth--;
+            if (ch === "," && depth === 0) { parts.push(cur); cur = ""; }
+            else cur += ch;
+          }
+          if (cur.trim()) parts.push(cur);
+          for (const part of parts) {
+            const dm = /^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(?:=.*)?$/
+              .exec(part);
+            if (dm) register(dm[1]!, "const", exported, declLine);
+          }
+        }
+      }
+      if (glslPendingInstance !== null && glslDepth === 1) {
+        const inst = /^\}\s*([A-Za-z_]\w*)\s*;\s*$/.exec(trimmed);
+        if (inst) {
+          register(inst[1]!, "const", glslPendingInstance);
+          glslPendingInstance = null;
+        } else if (trimmed.startsWith("}")) {
+          glslPendingInstance = null;
+        }
+      }
+      glslDepth = Math.max(0, glslDepth
+        + (line.match(/\{/g) ?? []).length
+        - (line.match(/\}/g) ?? []).length);
+    } else if (hlsl) {
+      // HLSL（.hlsl/.hlsli）：顶层 struct/class
+      // （class）/interface（interface）/enum
+      // （enum）/namespace（class）/cbuffer·
+      // tbuffer 块（class，实例名 const）/函数
+      // （function，原型与定义同口径）/typedef
+      // （type）/全局变量含 Texture/Sampler/
+      // Buffer 资源（const）/#define 宏名
+      // （const）登记，同名同 kind 只登记首个
+      // （重载不逐个登记）。导出认宿主接口面：
+      // 非 static 全局变量与资源、cbuffer/
+      // tbuffer、struct/class/interface/enum/
+      // typedef/namespace、main 与 *Main 入口
+      // 函数；static 全局、其余函数、#define
+      // 不导出。字段/局部变量/参数/枚举成员不
+      // 冒充定义（花括号深度 + namespace 基准
+      // 区分），函数签名可跨行累积、定义行号
+      // 记签名首行，参数名不算引用，类型名照计。
+      const trimmed = line.trim();
+      const base = hlslNsDepths.length;
+      const skipNameAt = (ln: number, n: string) => {
+        const prior = defLineNames.get(ln);
+        defLineNames.set(ln, prior ? `${prior}\0${n}` : n);
+      };
+      const register = (n: string, k: SymbolKind, exp: boolean,
+        ln = lineNo) => {
+        skipNameAt(ln, n);
+        const key = `${k}\0${n}`;
+        if (hlslSeen.has(key) || HLSL_KEYWORDS.has(n)) return;
+        hlslSeen.add(key);
+        if (defs.length < MAX_DEFS_PER_FILE) {
+          defs.push({ name: n, kind: k, file, line: ln, exported: exp });
+        }
+      };
+      const skipParams = (params: string, sigLines: number[]) => {
+        for (const part of params.split(",")) {
+          const head = part.split(":")[0]!.split("=")[0]!;
+          const idents = [...head.matchAll(/[A-Za-z_]\w*/g)]
+            .map((x) => x[0]);
+          const last = idents[idents.length - 1];
+          if (last && idents.length >= 2 && !HLSL_KEYWORDS.has(last)) {
+            for (const ln of sigLines) skipNameAt(ln, last);
+          }
+        }
+      };
+      const defineM = /^#\s*define\s+([A-Za-z_]\w*)/.exec(trimmed);
+      if (defineM) register(defineM[1]!, "const", false);
+      // 多行签名累积：顶层函数/struct/cbuffer
+      // 签名跨行时攒到 { 或 ; 再解析。
+      let declText = trimmed;
+      let declLine = lineNo;
+      let sigLines = [lineNo];
+      const parenDepth = (t: string) => (t.match(/\(/g) ?? []).length
+        - (t.match(/\)/g) ?? []).length;
+      const sigStart = hlslDepth === base && !trimmed.startsWith("#")
+        && !/^\[[^\]]*\]$/.test(trimmed)
+        && /^(?:\[|struct\b|class\b|interface\b|cbuffer\b|tbuffer\b|namespace\b|enum\b|typedef\b|[A-Za-z_]\w*(?:\s*<[^>]*>)?\s+[A-Za-z_]\w*\s*(?:\(|;|:|=|\[))/
+          .test(trimmed);
+      if (hlslPendingSig) {
+        hlslPendingSig.text += ` ${trimmed}`;
+        hlslPendingSig.lines.push(lineNo);
+        sigLines = hlslPendingSig.lines;
+        if (parenDepth(hlslPendingSig.text) > 0
+          || (!hlslPendingSig.text.includes("{")
+            && !hlslPendingSig.text.endsWith(";"))) {
+          declText = "";
+        } else {
+          declText = hlslPendingSig.text;
+          declLine = hlslPendingSig.line;
+          hlslPendingSig = null;
+        }
+      } else if (sigStart && (parenDepth(trimmed) > 0
+        || (!trimmed.includes("{") && !trimmed.endsWith(";")))) {
+        hlslPendingSig = { text: trimmed, line: lineNo, lines: [lineNo] };
+        declText = "";
+      }
+      // 属性 [numthreads(...)] 等不参与声明解析。
+      declText = declText.replace(/^(?:\[[^\]]*\]\s*)+/, "");
+      const quals = "(?:(?:static|const|uniform|extern|volatile|precise|groupshared|row_major|column_major|in|out|inout)\\s+)*";
+      const typeRe = "(?:(?:unsigned|signed)\\s+)?[A-Za-z_]\\w*(?:\\s*<[^;{}()]*>)?";
+      let m: RegExpExecArray | null;
+      if (hlslDepth === base && declText && !declText.startsWith("#")) {
+        if ((m = /^namespace\s+([A-Za-z_]\w*)\s*\{/.exec(declText))) {
+          register(m[1]!, "class", true, declLine);
+          hlslNsDepths.push(hlslDepth);
+        } else if ((m = /^(struct|class|interface)\s+([A-Za-z_]\w*)\s*(?::[^{;]*)?(\{|;)/.exec(declText))) {
+          register(m[2]!, m[1] === "interface" ? "interface" : "class",
+            true, declLine);
+          if (m[3] === "{") {
+            const inst = /\}\s*([A-Za-z_]\w*)\s*;\s*$/.exec(declText);
+            if (inst) register(inst[1]!, "const", false, declLine);
+            else hlslPendingInstance = false;
+          }
+        } else if ((m = /^typedef\s+(?:struct|class|enum)(?:\s+[A-Za-z_]\w*)?\s*(?::[^{;]*)?\{/.exec(declText))) {
+          const inst = /\}\s*([A-Za-z_]\w*)\s*;\s*$/.exec(declText);
+          if (inst) register(inst[1]!, "type", true, declLine);
+          else hlslPendingInstance = "type";
+        } else if ((m = /^(?:cbuffer|tbuffer)\s+([A-Za-z_]\w*)\s*(?::\s*register\([^)]*\)\s*)?\{/.exec(declText))) {
+          register(m[1]!, "class", true, declLine);
+          const inst = /\}\s*([A-Za-z_]\w*)\s*;\s*$/.exec(declText);
+          if (inst) register(inst[1]!, "const", true, declLine);
+          else hlslPendingInstance = true;
+        } else if ((m = /^enum(?:\s+class)?\s+([A-Za-z_]\w*)\s*(?::[^{;]*)?(\{|;)/.exec(declText))) {
+          register(m[1]!, "enum", true, declLine);
+          if (m[2] === "{") hlslPendingInstance = false;
+        } else if ((m = /^(?:SamplerState|SamplerComparisonState)\s+([A-Za-z_]\w*)\s*\{/.exec(declText))) {
+          register(m[1]!, "const", true, declLine);
+        } else if ((m = new RegExp(`^(${quals})(${typeRe})\\s+([A-Za-z_]\\w*)\\s*\\(([^)]*)\\)\\s*(?::\\s*[A-Za-z_]\\w*\\s*)?(?:\\{|;)`).exec(declText))) {
+          skipParams(m[4]!, sigLines);
+          register(m[3]!, "function",
+            m[3] === "main" || /[A-Z]Main$/.test(m[3]!), declLine);
+        } else if ((m = /^typedef\s+.+?\s+([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*;\s*$/.exec(declText))) {
+          register(m[1]!, "type", true, declLine);
+        } else if ((m = new RegExp(`^(${quals})(${typeRe})\\s+(.+);\\s*$`).exec(declText))) {
+          const exported = !/\bstatic\b/.test(m[1]!);
+          // 声明符清单逗号分项（初始化式内逗号按
+          // 括号深度不分）。
+          const parts: string[] = [];
+          let depth = 0;
+          let cur = "";
+          for (const ch of m[3]!) {
+            if (ch === "(" || ch === "[") depth++;
+            if (ch === ")" || ch === "]") depth--;
+            if (ch === "," && depth === 0) { parts.push(cur); cur = ""; }
+            else cur += ch;
+          }
+          if (cur.trim()) parts.push(cur);
+          for (const part of parts) {
+            const dm = /^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(?::\s*(?:register\([^)]*\)|[A-Za-z_]\w*)\s*)?(?:=.*)?$/
+              .exec(part);
+            if (dm) register(dm[1]!, "const", exported, declLine);
+          }
+        }
+      }
+      if (hlslPendingInstance !== null && hlslDepth === base + 1) {
+        const inst = /^\}\s*([A-Za-z_]\w*)\s*;\s*$/.exec(trimmed);
+        if (inst) {
+          register(inst[1]!,
+            hlslPendingInstance === "type" ? "type" : "const",
+            hlslPendingInstance !== false);
+          hlslPendingInstance = null;
+        } else if (trimmed.startsWith("}")) {
+          hlslPendingInstance = null;
+        }
+      }
+      hlslDepth = Math.max(0, hlslDepth
+        + (line.match(/\{/g) ?? []).length
+        - (line.match(/\}/g) ?? []).length);
+      while (hlslNsDepths.length
+        && hlslDepth <= hlslNsDepths[hlslNsDepths.length - 1]!) {
+        hlslNsDepths.pop();
+      }
     } else if (wat) {
       // WebAssembly（.wat 文本格式）：模块层
       // (module $名) 按 class、(func $名) 按
@@ -12333,6 +12743,8 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       if (pascal && pascalSkipLines.has(lineNo)) return;
       if (asm && asmSkipLines.has(lineNo)) return;
       if (wat && watSkipLines.has(lineNo)) return;
+      if (glsl && glslSkipLines.has(lineNo)) return;
+      if (hlsl && hlslSkipLines.has(lineNo)) return;
       if (refs.length >= MAX_REFS_PER_FILE) return;
       if (yul && /\b(?:datasize|dataoffset)\b/.test(line)) {
         // datasize/dataoffset("Name") 的 object/data 名
@@ -12389,9 +12801,9 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         if (powershell) name = psCanon.get(name.toLowerCase()) ?? name;
         if (vhdl || ada || fortran || cobol || pascal) name = vhdlCanon.get(name.toLowerCase()) ?? name;
         if (!watched.has(name)
-          || (!rawIdent && ((!gleam && !rescript && !purescript && !elm && !fsharp && !solidity && !move && !cairo && !tact && !noir && !vyper && !fe && !huff && !yul && !sv && !vhdl && !ada && !fortran && !cobol && !pascal && !asm && !wat && KEYWORDS.has(name))
+          || (!rawIdent && ((!gleam && !rescript && !purescript && !elm && !fsharp && !solidity && !move && !cairo && !tact && !noir && !vyper && !fe && !huff && !yul && !sv && !vhdl && !ada && !fortran && !cobol && !pascal && !asm && !wat && !glsl && !hlsl && KEYWORDS.has(name))
             || (powershell && POWERSHELL_KEYWORDS.has(name.toLowerCase()) && !psKinds.has(name))
-            || (go && GO_KEYWORDS.has(name)) || (rust && RUST_KEYWORDS.has(name)) || (java && JAVA_KEYWORDS.has(name)) || (kotlin && KOTLIN_KEYWORDS.has(name)) || (csharp && CSHARP_KEYWORDS.has(name)) || (php && PHP_KEYWORDS.has(name)) || (ruby && RUBY_KEYWORDS.has(name)) || (swift && SWIFT_KEYWORDS.has(name)) || (scala && SCALA_KEYWORDS.has(name)) || (dart && DART_KEYWORDS.has(name)) || (lua && LUA_KEYWORDS.has(name)) || (elixir && ELIXIR_KEYWORDS.has(name)) || (erlang && ERLANG_KEYWORDS.has(name)) || (haskell && HASKELL_KEYWORDS.has(name)) || (clojure && CLOJURE_KEYWORDS.has(name)) || (ocaml && OCAML_KEYWORDS.has(name)) || (rlang && R_KEYWORDS.has(name)) || (julia && JULIA_KEYWORDS.has(name)) || (perl && PERL_KEYWORDS.has(name)) || (shell && SHELL_KEYWORDS.has(name) && !shellKinds.has(name)) || (groovy && GROOVY_KEYWORDS.has(name)) || (zig && ZIG_KEYWORDS.has(name)) || (nim && NIM_KEYWORDS.has(name)) || (crystal && CRYSTAL_KEYWORDS.has(name)) || (dlang && D_KEYWORDS.has(name)) || (vlang && V_KEYWORDS.has(name)) || (odin && ODIN_KEYWORDS.has(name)) || (haxe && HAXE_KEYWORDS.has(name)) || (gleam && GLEAM_KEYWORDS.has(name)) || (rescript && RESCRIPT_KEYWORDS.has(name)) || (purescript && PURESCRIPT_KEYWORDS.has(name)) || (elm && ELM_KEYWORDS.has(name)) || (fsharp && FSHARP_KEYWORDS.has(name)) || (solidity && SOLIDITY_KEYWORDS.has(name)) || (move && MOVE_KEYWORDS.has(name)) || (cairo && CAIRO_KEYWORDS.has(name)) || (tact && TACT_KEYWORDS.has(name)) || (noir && NOIR_KEYWORDS.has(name)) || (vyper && VYPER_KEYWORDS.has(name)) || (fe && FE_KEYWORDS.has(name)) || (huff && HUFF_KEYWORDS.has(name)) || (yul && YUL_KEYWORDS.has(name)) || (sv && SV_KEYWORDS.has(name)) || (vhdl && VHDL_KEYWORDS.has(name.toLowerCase())) || (ada && ADA_KEYWORDS.has(name.toLowerCase())) || (fortran && FORTRAN_KEYWORDS.has(name.toLowerCase())) || (cobol && COBOL_KEYWORDS.has(name.toLowerCase())) || (pascal && PASCAL_KEYWORDS.has(name.toLowerCase())) || (asm && ASM_KEYWORDS.has(name.toLowerCase())) || (clang && (cpp ? CPP_KEYWORDS : C_KEYWORDS).has(name))))) continue;
+            || (go && GO_KEYWORDS.has(name)) || (rust && RUST_KEYWORDS.has(name)) || (java && JAVA_KEYWORDS.has(name)) || (kotlin && KOTLIN_KEYWORDS.has(name)) || (csharp && CSHARP_KEYWORDS.has(name)) || (php && PHP_KEYWORDS.has(name)) || (ruby && RUBY_KEYWORDS.has(name)) || (swift && SWIFT_KEYWORDS.has(name)) || (scala && SCALA_KEYWORDS.has(name)) || (dart && DART_KEYWORDS.has(name)) || (lua && LUA_KEYWORDS.has(name)) || (elixir && ELIXIR_KEYWORDS.has(name)) || (erlang && ERLANG_KEYWORDS.has(name)) || (haskell && HASKELL_KEYWORDS.has(name)) || (clojure && CLOJURE_KEYWORDS.has(name)) || (ocaml && OCAML_KEYWORDS.has(name)) || (rlang && R_KEYWORDS.has(name)) || (julia && JULIA_KEYWORDS.has(name)) || (perl && PERL_KEYWORDS.has(name)) || (shell && SHELL_KEYWORDS.has(name) && !shellKinds.has(name)) || (groovy && GROOVY_KEYWORDS.has(name)) || (zig && ZIG_KEYWORDS.has(name)) || (nim && NIM_KEYWORDS.has(name)) || (crystal && CRYSTAL_KEYWORDS.has(name)) || (dlang && D_KEYWORDS.has(name)) || (vlang && V_KEYWORDS.has(name)) || (odin && ODIN_KEYWORDS.has(name)) || (haxe && HAXE_KEYWORDS.has(name)) || (gleam && GLEAM_KEYWORDS.has(name)) || (rescript && RESCRIPT_KEYWORDS.has(name)) || (purescript && PURESCRIPT_KEYWORDS.has(name)) || (elm && ELM_KEYWORDS.has(name)) || (fsharp && FSHARP_KEYWORDS.has(name)) || (solidity && SOLIDITY_KEYWORDS.has(name)) || (move && MOVE_KEYWORDS.has(name)) || (cairo && CAIRO_KEYWORDS.has(name)) || (tact && TACT_KEYWORDS.has(name)) || (noir && NOIR_KEYWORDS.has(name)) || (vyper && VYPER_KEYWORDS.has(name)) || (fe && FE_KEYWORDS.has(name)) || (huff && HUFF_KEYWORDS.has(name)) || (yul && YUL_KEYWORDS.has(name)) || (sv && SV_KEYWORDS.has(name)) || (vhdl && VHDL_KEYWORDS.has(name.toLowerCase())) || (ada && ADA_KEYWORDS.has(name.toLowerCase())) || (fortran && FORTRAN_KEYWORDS.has(name.toLowerCase())) || (cobol && COBOL_KEYWORDS.has(name.toLowerCase())) || (pascal && PASCAL_KEYWORDS.has(name.toLowerCase())) || (asm && ASM_KEYWORDS.has(name.toLowerCase())) || (glsl && GLSL_KEYWORDS.has(name)) || (hlsl && HLSL_KEYWORDS.has(name)) || (clang && (cpp ? CPP_KEYWORDS : C_KEYWORDS).has(name))))) continue;
         if ((defLineNames.get(lineNo) ?? "").split("\0")
           .some((x) => powershell || vhdl || ada || fortran || cobol || pascal
             ? x.toLowerCase() === name.toLowerCase() : x === name)) continue;

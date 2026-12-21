@@ -51,10 +51,11 @@
 // botScreen/botTakeover/teamHandover 同步公开定义内部互调、Bot
 // 同步状态显示面——同步签名无法 await，删/翻须先确认无外部同步
 // 调用方。
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync, chmodSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync, chmodSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "../leafLock.ts";
 import {
   access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  readFile as readFileAsync, rm as rmAsync,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -247,7 +248,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
     if (process.platform !== "win32") chmodSync(path, 0o600);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
@@ -275,7 +276,7 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
     await fh.close();
   }
   try {
-    await renameAsync(tmp, path);
+    await renameRetryAsync(tmp, path);
     if (process.platform !== "win32") await chmodAsync(path, 0o600);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }

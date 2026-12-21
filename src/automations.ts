@@ -17,7 +17,8 @@
 // 安全闸：建议触发器装好默认关，不经机主显式开启不跑；bundle 里引用的
 // 工作流不存在或不是 active 时，那条线程 cron 跳过并记进 warnings，
 // 不建悬空绑定；安装记录只记 id 与名字，不记触发任务正文。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -127,7 +128,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     writeSync(fd, JSON.stringify(data, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  try { renameSync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { renameRetrySync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
 export function loadAutomationBundles(home: string): BundleStoreData {

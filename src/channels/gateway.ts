@@ -20,7 +20,8 @@
 // WhatsApp 注意：适配器的 pollOnce 只出队 webhook 已转进来的消息——没有
 // 公网回调 URL 把 Meta 的 POST 转发进 handleWebhook，WhatsApp 就收不到
 // 消息（见 kind 的 environment 说明）。网关不内置 webhook 服务器。
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "../leafLock.ts";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "../memory.ts";
@@ -564,7 +565,7 @@ export class ChannelGateway {
         2,
       ) + "\n";
       writeFileSync(tmp, data, { mode: 0o600 });
-      renameSync(tmp, path);
+      renameRetrySync(tmp, path);
     } catch { /* 状态文件写失败不破坏网关运行 */ }
   }
 }

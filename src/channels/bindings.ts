@@ -15,7 +15,8 @@
 //   - 对外发送永远走审批门（BotRunner 的 approvalBridge），路由只决定“谁接”，
 //     不决定“能不能发”。
 import { basename, join } from "node:path";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "../leafLock.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { resolveNyraHome } from "../memory.ts";
 import type { BotChannel } from "../bot/types.ts";
@@ -150,7 +151,7 @@ export function saveBindingStore(home: string, store: ChannelBindingStore): void
   const data = JSON.stringify(store, null, 2) + "\n";
   const tmp = join(dir, `.bindings.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   writeFileSync(tmp, data, { mode: 0o600 });
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 /** 校验一条新建/修改的绑定输入：返回错误文案列表，空数组表示通过。 */

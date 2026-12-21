@@ -16,12 +16,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
   writeSync,
   fsyncSync,
 } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts";
 import { join, dirname } from "node:path";
 import { parseSkillText } from "./skills.ts";
 import { rotateLedgerIfNeeded } from "./resourceLimits.ts";
@@ -86,7 +86,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;

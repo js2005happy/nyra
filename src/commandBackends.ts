@@ -1,7 +1,8 @@
 //src/commandBackends.ts — G-P1-39 命令后端可换：注册表+配置（0600，默认 local）与执行器（docker/ssh 真跑，E2B 执行未接线 fail-closed，modal/daytona/vercel 只注册）。先过 tools 审批；runner 可注入。
 import { spawn } from "node:child_process";
+import { renameRetrySync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { buildChildEnv } from "./childEnv.ts";
 import { scrubSecretText } from "./secretScrub.ts";
@@ -114,7 +115,7 @@ function atomicWriteJson(path: string, data: unknown): void {
   } finally {
     closeSync(fd);
   }
-  try { renameSync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { renameRetrySync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
 function sanitizeConfig(raw: unknown): CommandBackendConfig {

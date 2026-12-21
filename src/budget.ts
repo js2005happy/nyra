@@ -1,9 +1,9 @@
 // src/budget.ts — 并发预算预留：调用前预留、失败拒绝，返回后按实报结算；算不出释放不编数字；过期行标 released 留痕。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import {
   access as accessAsync, lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync,
-} from "node:fs/promises";
+  open as openAsync, readFile as readFileAsync } from "node:fs/promises";
 import {
   copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync,
   fileFingerprintAsync, fileFingerprintSync,
@@ -97,7 +97,7 @@ function saveJsonAtomic(home: string, file: string, data: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 async function saveJsonAtomicAsync(home: string, file: string, data: unknown): Promise<void> {
@@ -116,7 +116,7 @@ async function saveJsonAtomicAsync(home: string, file: string, data: unknown): P
   } finally {
     await fh.close();
   }
-  await renameAsync(tmp, path);
+  await renameRetryAsync(tmp, path);
 }
 
 export function acquireBudgetLock(home: string, opts: { timeoutMs?: number } = {}): () => void {

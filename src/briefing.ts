@@ -3,13 +3,13 @@
 // 账本；正文存 ~/.nyra/briefings/<日期>.md（0600）。
 import {
   closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync,
-  readdirSync, renameSync, rmSync, writeFileSync, writeSync,
+  readdirSync, rmSync, writeFileSync, writeSync,
 } from "node:fs";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
 import {
   mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync,
-  rm as rmAsync, writeFile as writeFileAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -120,7 +120,7 @@ export function saveBriefingLedger(data: BriefingLedger, path?: string): string 
     writeSync(fd, JSON.stringify(data, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  try { renameSync(tmp, p); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { renameRetrySync(tmp, p); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
   return p;
 }
 
@@ -135,7 +135,7 @@ export async function saveBriefingLedgerAsync(data: BriefingLedger, path?: strin
     await fh.writeFile(JSON.stringify(data, null, 2), "utf-8");
     await fh.sync();
   } finally { await fh.close(); }
-  try { await renameAsync(tmp, p); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { await renameRetryAsync(tmp, p); } catch (err) { try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
   return p;
 }
 
