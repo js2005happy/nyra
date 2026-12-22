@@ -649,6 +649,30 @@ function summaryOf(run: ChiefRun): { title: string; lines: { member: string; tex
   return { title, lines, okCount };
 }
 
+/**
+ * 汇总自检（借鉴 Self-Refine 2023 的“先自评再定稿”，纯规则、不再花模型调用）：
+ * 对照各步产出查：没交回 / 已停止、交回内容为空、两位成员交回一字不差（疑似串稿）、交回后还没验收、被打回。
+ * 返回问题清单，空数组表示自检通过；汇总稿末尾会写“自检：…”，不编结论。
+ */
+export function summaryChecks(run: ChiefRun): string[] {
+  const name = (id: string) => run.members.find((m) => m.id === id)?.name ?? id;
+  const out: string[] = [];
+  const seen = new Map<string, string>();
+  for (const s of run.steps) {
+    const who = name(s.member);
+    if (s.status === "failed") { out.push(`${who} 没交回`); continue; }
+    if (s.status === "stopped") { out.push(`${who} 已停止`); continue; }
+    if (s.status !== "done") continue;
+    const text = String(s.output ?? s.excerpt ?? "").replace(/\s+/g, " ").trim();
+    if (!text) { out.push(`${who} 交回的内容为空`); continue; }
+    const prev = seen.get(text);
+    if (prev) out.push(`${who} 与 ${prev} 交回的内容一字不差`); else seen.set(text, who);
+    if (s.review === "rejected") out.push(`${who} 的产出被打回`);
+    else if (s.review === "pending") out.push(`${who} 的产出待你验收`);
+  }
+  return out;
+}
+
 /** 把队列跑空，再汇总（第一次写“汇总：”，之后重派 / 打回再汇总写“汇总（更新）：”）。 */
 async function drive(home: string, live: LiveRun, runId: string): Promise<ChiefRun> {
   const emit = safeSink(live.emit);
@@ -665,7 +689,9 @@ async function drive(home: string, live: LiveRun, runId: string): Promise<ChiefR
       const { title, lines, okCount } = summaryOf(done);
       const first = done.summary === null;
       const head = first ? "汇总：" : "汇总（更新）：";
-      const summaryText = `${head}${title}\n` + lines.map((l) => `- ${done.members.find((m) => m.id === l.member)!.name}：${l.text}`).join("\n");
+      let summaryText = `${head}${title}\n` + lines.map((l) => `- ${done.members.find((m) => m.id === l.member)!.name}：${l.text}`).join("\n");
+      const issues = summaryChecks(done);
+      summaryText += issues.length ? `\n自检：${issues.join("；")}。` : "\n自检：通过。";
       await live.groups.appendTranscript(done.room_id, [{ sender: "chief", content: summaryText, time: now() }]);
       const status: ChiefRunStatus = live.stopAll ? "stopped" : okCount === lines.length ? "done" : "failed";
       const final = updateRun(home, runId, (r) => { r.summary = { title, lines }; r.status = status; });
