@@ -1,10 +1,7 @@
 //src/kanban.ts — 缺口 26：持久任务板（Kanban 式 durable work queue）。任务是账本里的一行，不是内存里的对象：崩溃不丢、重启可续、审阅可往返、完成有门。Hermes 只对 PR 任务验 CI checks；Nyra 的完成边界是通用的——任何任务标 done 之前须附验证证据（方法 + 结论 + 通过与否），验证不过不许标完成，验证结论进账本与证据链。这是“跑完能自证”在任务板上的落点。账本 ~/.nyra/kanban.json（原子写 0600，损坏先备份再抛错，与regression-cases.json 同款口径）；只记元数据，不记任务正文以外的模型输出、不记参数原文、不记绝对路径（workdir 只记相对路径或工作区名，事件里更不记——过 appendEvent 的 redact 会把长词串掩掉）。状态机：queued → working → review → working（批复）/ queued（打回）；working --失败--> queued（attempts+1）/ blocked（attempts 满 3 次，熔断）；working|review --附验证证据且通过--> done。blocked 只能由人 reset 回queued（nyra kanban reset），不自动放行。第 90 批：补 Async 双生（共用解码/校验/变更核心，文案、损坏备份、fail-closed 逐字一致），同步版标 @deprecated 保留。账本写临界区此前无锁（多进程 last-writer-wins），本批同步与 async 共用同一把目录锁.kanban-ledger.lock（owner/stale/10 秒超时口径同 fileLock，async轮询不阻塞事件循环）；行为变化：拿不到锁超时抛 FileLockErrorfail-closed。读侧不加锁（rename 原子写）。变更合并为单次落盘（旧版部分操作先存字段再 transition 存第二次，中间态不再可见，history/镜像/字段终态不变）。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
-import {
-  lstat as lstatAsync, mkdir as mkdirAsync,
-  open as openAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync } from "node:fs/promises";
+import { lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, rm as rmAsync } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
@@ -14,6 +11,7 @@ import { SOUL_AGENT_ID_RE } from "./soul.ts";
 import { addTask, addTaskAsync, listTasks, listTasksAsync } from "./tasks.ts";
 //缺口 50 第二批：接管期间禁启动任务——只读接管账本的叶子模块（takeoverLedger 不 import 任何 src 模块，不形成循环导入）。
 import { getActiveTakeoverForAgent, getActiveTakeoverForAgentAsync } from "./takeoverLedger.ts";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 
 export class KanbanError extends Error {
   constructor(message: string) {
@@ -189,7 +187,7 @@ export function saveKanbanStore(home: string, store: KanbanStore): void {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 
@@ -209,7 +207,7 @@ export async function saveKanbanStoreAsync(home: string, store: KanbanStore): Pr
     await fh.writeFile(JSON.stringify(store, null, 2), "utf-8");
     await fh.sync();
   } finally { await fh.close(); }
-  await renameAsync(tmp, path);
+  await renameRetryAsync(tmp, path);
   try { await rmAsync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

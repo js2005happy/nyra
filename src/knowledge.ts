@@ -3,10 +3,8 @@
 // 精确匹配、命中后返回父块）；BM25（英文词 + 中文单字与二元组）+ 确定性
 // rerank（覆盖率 + 标题命中）；PDF 抽取支持 ToUnicode CMap 中文；
 // ask 只按库内笔记回答，库内没有就直说不知道，不编造。
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, truncateSync, writeSync, fsyncSync } from "node:fs";
-import {
-  open as openAsync, readFile as readFileAsync, readdir as readdirAsync, stat as statAsync,
-} from "node:fs/promises";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync, truncateSync, writeSync, fsyncSync } from "node:fs";
+import { open as openAsync, readFile as readFileAsync, readdir as readdirAsync, stat as statAsync } from "node:fs/promises";
 import { limitFromEnv } from "./resourceLimits.ts";
 import { withGateSlot } from "./agentGate.ts";
 import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
@@ -26,6 +24,7 @@ import {
   fetchPageForKnowledge, KNOWLEDGE_BROWSER_UA,
   type FetchMode, type KnowledgeFetchFn, type RenderFn,
 } from "./knowledgeFetch.ts";
+import { renameRetrySync } from "./leafLock.ts";
 
 export const MAX_NOTE_CHARS = 1500;
 export const MIN_NOTE_CHARS = 200;
@@ -462,7 +461,7 @@ function atomicWrite(path: string, data: string | Buffer): void {
     else writeSync(fd, data);
     fsyncSync(fd);
   } finally { closeSync(fd); }
-  try { renameSync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
+  try { renameRetrySync(tmp, path); } catch (err) { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
 export interface KnowledgeSearchOptions {

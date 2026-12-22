@@ -21,14 +21,8 @@
 // 在 ~/.nyra/mail-inbox-runs.json（最近 1000 条）。
 import { randomBytes } from "node:crypto";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
-import {
-  closeSync, existsSync, fsyncSync, mkdirSync,
-  openSync, readFileSync, renameSync, rmSync, writeSync,
-} from "node:fs";
-import {
-  mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
-} from "node:fs/promises";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, rm as rmAsync } from "node:fs/promises";
 import { dirname, join} from "node:path";
 import { addTaskAsync, TASKS_DIR, nyraHome} from "./tasks.ts";
 import { RunStore} from "./runs.ts";
@@ -36,6 +30,7 @@ import { wrapUntrusted} from "./untrusted.ts";
 import { GMAIL_POLL_INTERVAL_SECONDS} from "./eventTriggers.ts";
 import { withFileLock, withFileLockAsync} from "./fileLock.ts";
 import type { GmailMessage, GmailTransport} from "./connectors/gmail.ts";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 
 export class MailInboxError extends Error {
   constructor(message: string) { super(message); this.name = "MailInboxError";}
@@ -134,7 +129,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     writeSync(fd, JSON.stringify(data, null, 2), null, "utf-8");
     fsyncSync(fd);
   } finally { closeSync(fd);}
-  try { renameSync(tmp, path);} catch (err) { try { rmSync(tmp, { force: true});} catch { /* ignore */} throw err;}
+  try { renameRetrySync(tmp, path);} catch (err) { try { rmSync(tmp, { force: true});} catch { /* ignore */} throw err;}
 }
 
 async function backupCorruptAsync(path: string, fp: string): Promise<void> {
@@ -154,7 +149,7 @@ async function atomicWriteJsonAsync(path: string, data: unknown): Promise<void> 
     await fh.writeFile(JSON.stringify(data, null, 2), "utf-8");
     await fh.sync();
   } finally { await fh.close();}
-  try { await renameAsync(tmp, path);} catch (err) { try { await rmAsync(tmp, { force: true});} catch { /* ignore */} throw err;}
+  try { await renameRetryAsync(tmp, path);} catch (err) { try { await rmAsync(tmp, { force: true});} catch { /* ignore */} throw err;}
 }
 
 export function loadMailInboxSettings(home?: string): MailInboxSettings {

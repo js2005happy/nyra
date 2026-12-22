@@ -9,14 +9,12 @@
 //
 // 读取顺序（config.resolveProvider）：provider 自己的环境变量 > NYRA_API_KEY > 密码箱 > keys.json。
 // 环境变量永远优先，界面会如实标注“来自环境变量”。
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import {
-  access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, readFile as readFileAsync,
-  rename as renameAsync, rm as rmAsync, writeFile as writeFileAsync,
-} from "node:fs/promises";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, readFile as readFileAsync, rm as rmAsync, writeFile as writeFileAsync } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { Vault, vaultPath } from "./vault.ts";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 
 export const KEYS_FILENAME = "keys.json";
 export const MAX_KEY_LEN = 512;
@@ -126,7 +124,7 @@ function saveKeys(home: string, keys: Record<string, string>): void {
   try {
     writeFileSync(tmp, JSON.stringify({ version: 1, keys }, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
     if (process.platform !== "win32") chmodSync(tmp, 0o600);
-    renameSync(tmp, target);
+    renameRetrySync(tmp, target);
     if (process.platform !== "win32") chmodSync(target, 0o600);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
@@ -239,7 +237,7 @@ async function saveKeysAsync(home: string, keys: Record<string, string>): Promis
   try {
     await writeFileAsync(tmp, JSON.stringify({ version: 1, keys }, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
     if (process.platform !== "win32") await chmodAsync(tmp, 0o600);
-    await renameAsync(tmp, target);
+    await renameRetryAsync(tmp, target);
     if (process.platform !== "win32") await chmodAsync(target, 0o600);
   } catch (err) {
     try { await rmAsync(tmp, { force: true }); } catch { /* ignore */ }

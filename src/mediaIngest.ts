@@ -17,10 +17,7 @@
 //     浏览器登录态、不传账号密码；不绕地区限制；不批量搬运、不再分发。
 //   - 下载只进临时目录、处理完即删；产物（转写文本）只写工作区内指定路径。
 import { createHash } from "node:crypto";
-import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
-  statSync, writeFileSync, renameSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -39,6 +36,7 @@ import {
   type MediaScopeCard,
 } from "./mediaScopes.ts";
 import { Provider } from "./providers.ts";
+import { renameRetrySync } from "./leafLock.ts";
 
 /** 候选提案 4：媒体抓取的配置（config.json 的 media 一节，未配用默认值）。 */
 export interface MediaConfig {
@@ -646,7 +644,7 @@ export async function installYtDlp(
   mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, binBytes, { mode: 0o700 });
-  renameSync(tmp, dest);
+  renameRetrySync(tmp, dest);
   const ver = await run(dest, ["--version"]);
   const version = ver.status === 0 ? (ver.stdout ?? "").trim().split("\n")[0] ?? "" : tag;
   return { path: dest, version: version || tag, tag, shaVerified: true, gpgVerified, gpgNote };

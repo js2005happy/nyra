@@ -4,9 +4,10 @@
 //    envVar 里保留，用到时印一次废弃提示；④angel 命令别名；
 // ⑥.migrating 临时目录；⑦~/.nyra 0700，会话/日志 0600，不跟随符号链接；
 // ⑧X-Angel-Token 兼容（同时带时以 X-Nyra-Token 为准，token 本身不变）。
-import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { join, basename } from "node:path";
 import { randomBytes } from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts";
 
 export const LEGACY_HOME_NAME = ".angel";
 export const NYRA_HOME_NAME = ".nyra";
@@ -82,7 +83,7 @@ function acquireMigrationLock(homeDir: string, target: string): (() => void) | n
       // rename 抢占后删除：抢不到说明别人先回收了，重走循环。
       const grave = `${lockPath}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
       try {
-        renameSync(lockPath, grave);
+        renameRetrySync(lockPath, grave);
         rmSync(grave, { force: true });
       } catch { /* 竞态里锁已换手，继续等 */ }
       continue;
@@ -151,7 +152,7 @@ function migrateLocked(legacy: string, target: string, staging: string): Migrati
   if (existsSync(target)) {
     return { migrated: false, skippedSymlinks: skipped, voidedApprovals: voided };
   }
-  renameSync(staging, target);
+  renameRetrySync(staging, target);
   // 迁移成功后删掉旧目录，不留双份 home，也不再原地用 ~/.angel。
   rmSync(legacy, { recursive: true, force: true });
   try { chmodSync(target, 0o700); } catch { /* ignore */ }

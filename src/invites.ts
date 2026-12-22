@@ -5,10 +5,11 @@
 // 后启用，接口与界面都如实标这一点，不假装码已经能用。
 // 名额：机主一共 5 个邀请名额（按 Cue 截图里“5 个邀请名额已用完”取的数）；
 // 发一个有效码占 1 个名额，吊销后名额回到池里。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
+import { renameRetrySync } from "./leafLock.ts";
 
 export const INVITES_FILE = "invites.json";
 /** 机主邀请名额总数（Cue 截图：5 个名额）。 */
@@ -61,7 +62,7 @@ function saveJsonAtomic(home: string, file: string, data: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 function emptyStore(): InviteStore {

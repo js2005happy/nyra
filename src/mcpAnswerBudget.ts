@@ -32,10 +32,7 @@
 // dispatch_task 队列已满的入队前预检（见 mcp.ts）。grant 只读到不
 // 了写工具，写面实际受闸的是 device（与 answer 混合调用共用额度，
 // 不能靠换工具绕开日上限）。
-import {
-  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, renameSync, writeSync,
-} from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -43,6 +40,7 @@ import { resolveNyraHome } from "./memory.ts";
 import { withFileLock } from "./fileLock.ts";
 import { limitFromEnv, optInLimitFromEnv } from "./resourceLimits.ts";
 import { localDateString } from "./usageLedger.ts";
+import { renameRetrySync } from "./leafLock.ts";
 
 export type McpAnswerTier = "owner" | "device" | "grant";
 
@@ -243,7 +241,7 @@ function saveStore(home: string, store: BudgetStore, today: string, subject: str
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
 }
 
 export interface AnswerAdmission {

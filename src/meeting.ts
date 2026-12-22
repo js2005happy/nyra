@@ -21,11 +21,12 @@
 //   的真人参会者，本批不编造“已进过真会”。
 import { createHash } from "node:crypto";
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
-import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { CDPBrowser } from "./cdpBrowser.ts";
+import { renameRetrySync } from "./leafLock.ts";
 
 export const MEETINGS_FILE = "meetings.json";
 export const MEETING_MAX_TRANSCRIPT_LINES = 2000;
@@ -133,7 +134,7 @@ export function saveMeetings(home: string, store: MeetingStore): void {
   try {
     writeSync(fd, JSON.stringify(store, null, 2), null, "utf-8");
   } finally { closeSync(fd); }
-  renameSync(tmp, path);
+  renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
 }
 

@@ -1,27 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeSync,
-  appendFileSync,
-} from "node:fs";
-import {
-  lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
-  readFile as readFileAsync, readdir as readdirAsync, rename as renameAsync, rm as rmAsync,
-  stat as statAsync,
-} from "node:fs/promises";
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeSync, appendFileSync } from "node:fs";
+import { lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync, stat as statAsync } from "node:fs/promises";
 import { join, relative, sep, dirname, basename } from "node:path";
 import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { fileSignature, fileSignatureAsync } from "./readCache.ts";
@@ -30,6 +10,7 @@ import { assertNotSymlink, canonicalPathKey, hasReservedSegment } from "./pathGu
 import { tokenize, scoreBm25 } from "./bm25.ts";
 import { listSoulAgents, listSoulAgentsAsync, loadSoul, loadSoulAsync, type SoulTenet, type TenetKind } from "./soul.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 
 export function resolveNyraHome(homeOverride?: string): string {
   if (homeOverride) return homeOverride;
@@ -410,7 +391,7 @@ export function saveSession(sessionId: string, messages: Record<string, unknown>
     if (process.platform !== "win32") {
       try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
     }
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err) {
     SESSION_WRITE_STATE.delete(path);
     throw err;
@@ -584,7 +565,7 @@ function saveMemoryIndex(memoryPath: string, owner: string, entries: MemoryIndex
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, indexPath);
+  renameRetrySync(tmp, indexPath);
 }
 
 /** saveMemoryIndex 的 async 等价（第 103 批）。 */
@@ -600,7 +581,7 @@ async function saveMemoryIndexAsync(memoryPath: string, owner: string, entries: 
   } finally {
     await handle.close();
   }
-  await renameAsync(tmp, indexPath);
+  await renameRetryAsync(tmp, indexPath);
 }
 
 /**
@@ -1177,7 +1158,7 @@ export function deleteMemoryEntries(
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, memoryPath);
+  renameRetrySync(tmp, memoryPath);
   //索引随文件同步：删掉的行出索引，行号重算。
   const owner = memoryOwnerForPath(memoryPath, opts.home);
   syncMemoryIndex(memoryPath, owner);

@@ -2,14 +2,8 @@
 //
 //
 //
-import {
-  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
-  renameSync, rmSync, statSync, copyFileSync, openSync, writeSync,
-  fsyncSync, closeSync, mkdtempSync,
-} from "node:fs";
-import {
-  readFile as readFileAsync, rm as rmAsync, stat as statAsync,
-} from "node:fs/promises";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, statSync, copyFileSync, openSync, writeSync, fsyncSync, closeSync, mkdtempSync } from "node:fs";
+import { readFile as readFileAsync, rm as rmAsync, stat as statAsync } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename, relative } from "node:path";
 import { checkPanelSelfContained, verifyStagedPluginAsync, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
@@ -42,6 +36,7 @@ import { CONNECTOR_FLOWS } from "./connectors/flows.ts";
 import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 import { withFileLock, withFileLockAsync } from "./fileLock.ts";
 import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
+import { renameRetrySync } from "./leafLock.ts";
 
 export class MarketplaceError extends Error {
   /**  */
@@ -184,7 +179,7 @@ function atomicWriteJson(path: string, data: unknown): void {
     closeSync(fd);
   }
   try {
-    renameSync(tmp, path);
+    renameRetrySync(tmp, path);
   } catch (err: unknown) {
     try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw err;
@@ -566,14 +561,14 @@ function swapRefreshedClone(source: MarketSource, cloneDir: string): void {
   const backup = `${dest}.refresh-backup-${process.pid}-${Date.now()}`;
   let movedOld = false;
   if (existsSync(dest)) {
-    renameSync(dest, backup);
+    renameRetrySync(dest, backup);
     movedOld = true;
   }
   try {
-    renameSync(cloneDir, dest);
+    renameRetrySync(cloneDir, dest);
   } catch (err: unknown) {
     if (movedOld) {
-      try { renameSync(backup, dest); } catch { /* 恢复失败在错误里明示 */ }
+      try { renameRetrySync(backup, dest); } catch { /* 恢复失败在错误里明示 */ }
     }
     throw new MarketplaceError(
       `市场源 ${source.name} refresh 换入新克隆失败${movedOld ? "，旧源已恢复" : ""}：${err instanceof Error ? err.message : String(err)}`,
