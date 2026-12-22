@@ -1,10 +1,10 @@
 // src/modelHealth.ts — 模型故障账本：出故障的 provider 标 degraded，计时恢复。G-P1-33（Botpress packages/cognitive 借鉴，相似 agent 缺口报告 §2）：模型出故障标 degraded 5 分钟，自动重试下一家；时间到自动恢复，恢复前不选它。恢复是时间驱动的惰性恢复——读账本时拿 `until` 跟现在比，过了期就当没标过，不用另起定时器扫。口径：  - 按 provider 名记（链上走的就是 provider 名）；model 只记下来备查。  - 主模型（链首）永不过滤：过滤只动兜底尾巴——用户显式配的主模型    即使刚出过故障，下一轮照样先试它，失败了再按链走（见    filterHealthyChain）；degraded 只决定“兜底时跳过谁”。  - 账本损坏先备份再回空账本，不拦运行；写失败不抛
 // 错、调用方照常走链。  - 只记故障事实（provider、时间、原因、次数），不记报错原文全文——    报错原文在切换审计（model-switch-audit.jsonl）里，这里只留短原因。
 import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
 import { dirname, join } from "node:path";
 import { resolveHome } from "./config.ts";
 import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
-import { renameRetrySync } from "./leafLock.ts";
 
 /** 模型故障账本文件名（~/.nyra 下）。 */
 export const MODEL_HEALTH_FILE = "model-health.json";

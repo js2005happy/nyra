@@ -20,13 +20,13 @@
 //   的端到端测试；真 Meet/Zoom 会议须有机主给的真实会议链接与在场
 //   的真人参会者，本批不编造“已进过真会”。
 import { createHash } from "node:crypto";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveNyraHome } from "./memory.ts";
 import { RunStore } from "./runs.ts";
 import { CDPBrowser } from "./cdpBrowser.ts";
-import { renameRetrySync } from "./leafLock.ts";
 
 export const MEETINGS_FILE = "meetings.json";
 export const MEETING_MAX_TRANSCRIPT_LINES = 2000;

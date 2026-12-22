@@ -715,6 +715,10 @@ export function gitProcessEnv(extra?: Record<string, string | undefined>): Recor
   return buildChildEnv({
     GIT_TERMINAL_PROMPT: "0",
     USERPROFILE: process.env["USERPROFILE"],
+    // macOS /usr/bin/git 是 xcrun 垫片：CI/机主用 DEVELOPER_DIR
+    // 指定 Xcode 时剥掉它垫片可能落到未装的 CLT 而失败
+    // （第 449 批 mac CI pin 解析为 null），透传该非密钥变量。
+    DEVELOPER_DIR: process.env["DEVELOPER_DIR"],
     HOMEDRIVE: process.env["HOMEDRIVE"],
     HOMEPATH: process.env["HOMEPATH"],
     ...extra,
@@ -734,13 +738,22 @@ export function parseGitRepoRootProbe(stdout: string): boolean {
 export async function gitHeadCommitAsync(dir: string, label = "plugin-git"): Promise<string | null> {
   try {
     const env = gitProcessEnv();
-    const probeRun = await runGitAsync(["-C", dir, "rev-parse", "--is-inside-work-tree", "--show-prefix"], {
-      timeoutMs: GIT_REV_PARSE_TIMEOUT_MS, env, label,
-    });
+    // 瞬时失败（status null：超时/拉起失败，mac CI 并行
+    // 负载下见过）重试一次；确定性非零（非仓库/子目录）
+    // 不重试，fail-closed 口径不变（第 449 批）。
+    const runRevParse = async (args: string[]) => {
+      const first = await runGitAsync(args, {
+        timeoutMs: GIT_REV_PARSE_TIMEOUT_MS, env, label,
+      });
+      if (first.status !== null) return first;
+      return runGitAsync(args, {
+        timeoutMs: GIT_REV_PARSE_TIMEOUT_MS, env, label,
+      });
+    };
+    const probeRun = await runRevParse(
+      ["-C", dir, "rev-parse", "--is-inside-work-tree", "--show-prefix"]);
     if (probeRun.status !== 0 || !parseGitRepoRootProbe(probeRun.stdout)) return null;
-    const headRun = await runGitAsync(["-C", dir, "rev-parse", "HEAD"], {
-      timeoutMs: GIT_REV_PARSE_TIMEOUT_MS, env, label,
-    });
+    const headRun = await runRevParse(["-C", dir, "rev-parse", "HEAD"]);
     if (headRun.status !== 0) return null;
     return normalizeCommitSha(headRun.stdout);
   } catch {

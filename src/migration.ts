@@ -5,9 +5,9 @@
 // ⑥.migrating 临时目录；⑦~/.nyra 0700，会话/日志 0600，不跟随符号链接；
 // ⑧X-Angel-Token 兼容（同时带时以 X-Nyra-Token 为准，token 本身不变）。
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
 import { join, basename } from "node:path";
 import { randomBytes } from "node:crypto";
-import { renameRetrySync } from "./leafLock.ts";
 
 export const LEGACY_HOME_NAME = ".angel";
 export const NYRA_HOME_NAME = ".nyra";

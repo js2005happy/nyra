@@ -1,7 +1,27 @@
 import { randomBytes, createHash } from "node:crypto";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeSync, appendFileSync } from "node:fs";
-import { lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync, stat as statAsync } from "node:fs/promises";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeSync,
+  appendFileSync,
+} from "node:fs";
+import {
+  lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, readdir as readdirAsync, rm as rmAsync,
+  stat as statAsync,
+} from "node:fs/promises";
 import { join, relative, sep, dirname, basename } from "node:path";
 import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { fileSignature, fileSignatureAsync } from "./readCache.ts";
@@ -10,7 +30,6 @@ import { assertNotSymlink, canonicalPathKey, hasReservedSegment } from "./pathGu
 import { tokenize, scoreBm25 } from "./bm25.ts";
 import { listSoulAgents, listSoulAgentsAsync, loadSoul, loadSoulAsync, type SoulTenet, type TenetKind } from "./soul.ts";
 import { limitFromEnv } from "./resourceLimits.ts";
-import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 
 export function resolveNyraHome(homeOverride?: string): string {
   if (homeOverride) return homeOverride;
