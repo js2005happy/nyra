@@ -223,10 +223,10 @@ describe("batch442 code graph hlsl", () => {
   });
 
   test("拒绝其余扩展名，inspect code 收 .hlsl/.hlsli", async () => {
-    expect(() => parseFileSymbols("a.metal", "void main() {}"))
+    expect(() => parseFileSymbols("a.cad", "void main() {}"))
       .toThrow(CodeGraphError);
-    expect(() => parseFileSymbols("a.metal", "void main() {}"))
-      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly、WebAssembly、GLSL 与 HLSL");
+    expect(() => parseFileSymbols("a.cad", "void main() {}"))
+      .toThrow("只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly、WebAssembly、GLSL、HLSL、Metal、WGSL、Slang、CUDA、OpenCL、ISPC、Modelica、OpenSCAD、Cadence、Sway、Clarity、Racket、Scheme、Common Lisp、Emacs Lisp、Fennel、Janet 与 Hy");
     const dir = mkdtempSync(join(tmpdir(), "nyra-batch442-"));
     try {
       mkdirSync(join(dir, "src"), { recursive: true });
