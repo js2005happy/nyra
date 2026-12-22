@@ -17,7 +17,11 @@
 //     浏览器登录态、不传账号密码；不绕地区限制；不批量搬运、不再分发。
 //   - 下载只进临时目录、处理完即删；产物（转写文本）只写工作区内指定路径。
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
+  statSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -36,7 +40,6 @@ import {
   type MediaScopeCard,
 } from "./mediaScopes.ts";
 import { Provider } from "./providers.ts";
-import { renameRetrySync } from "./leafLock.ts";
 
 /** 候选提案 4：媒体抓取的配置（config.json 的 media 一节，未配用默认值）。 */
 export interface MediaConfig {

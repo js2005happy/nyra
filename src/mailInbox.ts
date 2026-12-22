@@ -20,9 +20,16 @@
 // （邮件 id、线程、发件人、主题、run_id、模式）；入队与回信的对应关系
 // 在 ~/.nyra/mail-inbox-runs.json（最近 1000 条）。
 import { randomBytes } from "node:crypto";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
 import { copyCorruptIfUnchangedAsync, copyCorruptIfUnchangedSync, fileFingerprintAsync, fileFingerprintSync } from "./corruptBackup.ts";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
-import { mkdir as mkdirAsync, open as openAsync, readFile as readFileAsync, rm as rmAsync } from "node:fs/promises";
+import {
+  closeSync, existsSync, fsyncSync, mkdirSync,
+  openSync, readFileSync, rmSync, writeSync,
+} from "node:fs";
+import {
+  mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, rm as rmAsync,
+} from "node:fs/promises";
 import { dirname, join} from "node:path";
 import { addTaskAsync, TASKS_DIR, nyraHome} from "./tasks.ts";
 import { RunStore} from "./runs.ts";
@@ -30,7 +37,6 @@ import { wrapUntrusted} from "./untrusted.ts";
 import { GMAIL_POLL_INTERVAL_SECONDS} from "./eventTriggers.ts";
 import { withFileLock, withFileLockAsync} from "./fileLock.ts";
 import type { GmailMessage, GmailTransport} from "./connectors/gmail.ts";
-import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 
 export class MailInboxError extends Error {
   constructor(message: string) { super(message); this.name = "MailInboxError";}

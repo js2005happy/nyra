@@ -10,11 +10,14 @@
 // 读取顺序（config.resolveProvider）：provider 自己的环境变量 > NYRA_API_KEY > 密码箱 > keys.json。
 // 环境变量永远优先，界面会如实标注“来自环境变量”。
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, readFile as readFileAsync, rm as rmAsync, writeFile as writeFileAsync } from "node:fs/promises";
+import { renameRetrySync, renameRetryAsync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
+import {
+  access as accessAsync, chmod as chmodAsync, mkdir as mkdirAsync, readFile as readFileAsync,
+  rm as rmAsync, writeFile as writeFileAsync,
+} from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { Vault, vaultPath } from "./vault.ts";
-import { renameRetrySync, renameRetryAsync } from "./leafLock.ts";
 
 export const KEYS_FILENAME = "keys.json";
 export const MAX_KEY_LEN = 512;

@@ -4,7 +4,10 @@
 // rerank（覆盖率 + 标题命中）；PDF 抽取支持 ToUnicode CMap 中文；
 // ask 只按库内笔记回答，库内没有就直说不知道，不编造。
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync, truncateSync, writeSync, fsyncSync } from "node:fs";
-import { open as openAsync, readFile as readFileAsync, readdir as readdirAsync, stat as statAsync } from "node:fs/promises";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
+import {
+  open as openAsync, readFile as readFileAsync, readdir as readdirAsync, stat as statAsync,
+} from "node:fs/promises";
 import { limitFromEnv } from "./resourceLimits.ts";
 import { withGateSlot } from "./agentGate.ts";
 import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
@@ -24,7 +27,6 @@ import {
   fetchPageForKnowledge, KNOWLEDGE_BROWSER_UA,
   type FetchMode, type KnowledgeFetchFn, type RenderFn,
 } from "./knowledgeFetch.ts";
-import { renameRetrySync } from "./leafLock.ts";
 
 export const MAX_NOTE_CHARS = 1500;
 export const MIN_NOTE_CHARS = 200;

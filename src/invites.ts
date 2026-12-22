@@ -6,10 +6,10 @@
 // 名额：机主一共 5 个邀请名额（按 Cue 截图里“5 个邀请名额已用完”取的数）；
 // 发一个有效码占 1 个名额，吊销后名额回到池里。
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveHome } from "./config.ts";
-import { renameRetrySync } from "./leafLock.ts";
 
 export const INVITES_FILE = "invites.json";
 /** 机主邀请名额总数（Cue 截图：5 个名额）。 */

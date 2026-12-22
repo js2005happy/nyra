@@ -32,7 +32,11 @@
 // dispatch_task 队列已满的入队前预检（见 mcp.ts）。grant 只读到不
 // 了写工具，写面实际受闸的是 device（与 answer 混合调用共用额度，
 // 不能靠换工具绕开日上限）。
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import {
+  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync,
+  openSync, readFileSync, writeSync,
+} from "node:fs";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -40,7 +44,6 @@ import { resolveNyraHome } from "./memory.ts";
 import { withFileLock } from "./fileLock.ts";
 import { limitFromEnv, optInLimitFromEnv } from "./resourceLimits.ts";
 import { localDateString } from "./usageLedger.ts";
-import { renameRetrySync } from "./leafLock.ts";
 
 export type McpAnswerTier = "owner" | "device" | "grant";
 

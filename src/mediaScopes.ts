@@ -10,12 +10,21 @@
 //   - cookies 一律禁用：allow_cookies 写 true 的卡直接判无效（父任务定死，
 //     用户显式给也不接受）；工具层永远不传任何 cookies 参数。
 //   - 链接里带账号信息（user:pass@host）直接拒绝——那是凭据，不是公开链接。
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync, fsyncSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeSync,
+  fsyncSync,
+} from "node:fs";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
 import { join, dirname } from "node:path";
 import { hostMatches, parseTargetEntry } from "./bughunt.ts";
 import { isMetadataHostOrIp } from "./net.ts";
 import { fileFingerprintSync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
-import { renameRetrySync } from "./leafLock.ts";
 
 export class MediaScopeError extends Error {
   constructor(message: string) {

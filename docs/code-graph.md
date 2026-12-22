@@ -982,16 +982,402 @@
   调用，变量/类型用法计引用，内建类型/函数
   与语义名不计；`inspect code` 收
   `.hlsl`/`.hlsli`。
+- Metal（第 444 批，跨语言第五十六步）：
+  `.metal` 顶层定义解析 struct/class（class）/
+  enum（enum）/namespace（class，内含定义同收）/
+  函数（function，原型与定义同口径，kernel/
+  vertex/fragment 入口导出）/typedef 与 using
+  别名（type，using namespace 不登记）/全局变量
+  与 texture/sampler 资源（const，含 constexpr
+  sampler 构造式）/#define 宏名（const），同名
+  同 kind 只登记首个（重载不逐个登记）；导出认
+  宿主接口面（非 static 全局与资源、struct/
+  class/enum/typedef/using/namespace、kernel/
+  vertex/fragment 入口函数）。字段/局部变量/
+  参数/枚举成员不登记定义，函数签名可跨行，
+  device/constant/threadgroup 地址空间与
+  [[属性]] 标注不占定义。`#include "path"` 整
+  文件包含登记导入边（相对路径按本文件目录解析
+  候选），`#include <path>`（如 metal_stdlib）
+  无包含搜索路径映射 external；其余预处理行
+  不算引用。`//`、`/* */` 注释整段剥离不误报；
+  函数调用计调用，变量/类型用法计引用，内建
+  类型/函数与属性名不计；`inspect code` 收
+  `.metal`。
+- WGSL（第 445 批，跨语言第五十七步）：
+  `.wgsl` 顶层定义解析 struct（class）/alias
+  （type）/fn（function，@vertex/@fragment/
+  @compute 入口导出）/const·override·
+  var<地址空间> 全局（const，override 与
+  uniform/storage/@binding 绑定导出，
+  workgroup/private/const 不导出），同名同
+  kind 只登记首个。字段/局部变量/参数不登记
+  定义，函数签名可跨行，@属性（可独立成行）
+  不占定义。WGSL 无 import/include 标准语法，
+  不登记导入边；enable/requires/diagnostic
+  指令行不算引用。`//` 与可嵌套 `/* */`
+  注释整段剥离不误报；函数调用计调用，变量/
+  类型用法计引用，内建类型/函数与属性名不计；
+  `inspect code` 收 `.wgsl`。
+- Slang（第 446 批，跨语言第五十八步）：
+  `.slang` 顶层定义解析 struct/class（class，
+  含泛型）/interface（interface）/enum（enum）/
+  namespace（class，内含定义同收）/cbuffer·
+  tbuffer 块（class）/函数（function，含泛型，
+  [shader("...")] 入口与 main/*Main 导出）/
+  typedef（type）/全局变量含 ParameterBlock/
+  Texture/Sampler 资源（const，static 不导出）/
+  #define 宏名（const），同名同 kind 只登记
+  首个。字段/局部变量/参数/接口方法不登记
+  定义，函数签名可跨行，[属性]（可独立成行）
+  不占定义。`import Name;` 模块导入登记导入
+  边（无模块搜索路径映射 external），
+  `#include "path"` 按本文件目录解析候选、
+  `#include <path>` external，`module Name;`
+  声明行不算引用。`//`、`/* */` 注释整段
+  剥离不误报；函数调用计调用，变量/类型
+  用法计引用，内建类型/函数与属性名不计；
+  `inspect code` 收 `.slang`。
+- CUDA（第 448 批，跨语言第五十九步）：
+  `.cu`/`.cuh` 按 C++ 口径解析顶层定义
+  struct/class（class）/enum（enum）/namespace
+  （class，内含定义同收）/函数（function，含
+  模板，__global__ kernel、__device__/__host__
+  函数同登记）/typedef·using（type）/全局变量
+  含 __constant__/__managed__（const，static
+  不导出）/#define 宏名（const），同名只登记
+  首个。执行/内存空间限定符与
+  __launch_bounds__(...) 不占定义，字段/局部
+  变量（含 __shared__）/参数不登记定义，函数
+  签名可跨行。`#include "path"` 按本文件目录
+  解析候选、`#include <path>`（如
+  cuda_runtime.h）external。`//`、`/* */`
+  注释整段剥离不误报；函数调用与 kernel 启动
+  `name<<<grid, block>>>(...)`（含模板
+  `name<T><<<...>>>`）计调用，变量/类型用法
+  计引用，限定符与内建不计；`inspect code`
+  收 `.cu`/`.cuh`。
+- OpenCL（第 449 批，跨语言第六十步）：
+  `.cl` 按 C 口径解析顶层定义 struct/union
+  （class）/enum（enum）/函数（function，
+  __kernel 入口与辅助函数同登记）/typedef
+  （type）/全局变量含 __constant__（const，
+  static 不导出）/#define 宏名（const），同名
+  只登记首个。kernel/地址空间限定符
+  （__kernel/__global/__local/__constant__/
+  __private 等）与 __attribute__((...)) 不占
+  定义，裸 kernel 只认声明首词；字段/局部
+  变量（含 __local）/参数不登记定义，函数
+  签名可跨行。`#include "path"` 按本文件目录
+  解析候选、`#include <path>` external。
+  `//`、`/* */` 注释整段剥离不误报；函数
+  调用计调用，变量/类型用法计引用，限定符
+  与内建不计；`inspect code` 收 `.cl`。
+- ISPC（第 450 批，跨语言第六十一步）：
+  `.ispc` 按 C 口径解析顶层定义 struct/union
+  （class）/enum（enum）/函数（function，
+  export 入口、task 函数与辅助函数同登记）/
+  typedef（type）/全局变量含 uniform（const，
+  static 不导出）/#define 宏名（const），同名
+  只登记首个。export/uniform/varying/task/
+  noinline 限定符不占定义；字段/局部变量/
+  参数不登记定义，函数签名可跨行。
+  `#include "path"` 按本文件目录解析候选、
+  `#include <path>` external。`//`、`/* */`
+  注释整段剥离不误报；函数调用与 launch
+  目标计调用，变量/类型用法计引用，foreach/
+  sync 构造与 programIndex 等内建不计；
+  `inspect code` 收 `.ispc`。
+- Modelica（第 451 批，跨语言第六十二步）：
+  `.mo` 解析 package/model/class/record/block/
+  connector（class）/function（function）/type
+  （type）定义，partial/encapsulated/final/
+  operator/expandable/pure/impure 前缀不占定义
+  名，短类定义（type V = Real(...);）同登记；
+  顶层定义导出、嵌套（含 protected 段）不导出，
+  同名同 kind 按作用域路径区分只登记首个。
+  组件/变量/参数声明不登记定义。`import A.B.C;`
+  / `import alias = A.B.C;` 登记导入边（无包
+  目录映射 external），`within` 行不算引用。
+  `//`、`/* */` 注释与字符串整段剥离不误报；
+  extends 基类与组件类型计引用，函数调用计
+  调用，connect/der 等内建不计；`inspect code`
+  收 `.mo`。
+- OpenSCAD（第 452 批，跨语言第六十三步）：
+  `.scad` 解析 module（class）/function
+  （function）定义与顶层变量赋值（const）；
+  嵌套 module/function（花括号深度 >0）登记
+  但不导出，顶层导出，同名同 kind 只登记
+  首个。$fn 等 $ 特殊变量、参数、let/for
+  变量不登记定义。`include <path>;` /
+  `use <path>;` 登记导入边（整文件导入、
+  无名字清单，不猜搜索路径 external），
+  导入行不算引用。`//`、`/* */` 注释与
+  字符串整段剥离不误报；模块例化与函数
+  调用计调用，变量用法计引用，cube/echo/
+  sin 等内建不计；`inspect code` 收 `.scad`。
+- Cadence（第 453 批，跨语言第六十四步）：
+  `.cdc` 解析 contract/struct/resource
+  （class）/contract interface（interface）/
+  enum（enum）/event 与类型内 fun（method）/
+  顶层 fun（function）/let·var 字段与顶层
+  常量（const）定义，同名同 kind 只登记首个；
+  access(all)/pub 导出，access(self) 等不
+  导出，无修饰顶层导出。花括号帧栈区分声明
+  层与函数体，函数内局部 let/var 不登记。
+  `import Name from 0x地址` /
+  `import Name from "path"` 登记导入边（不猜
+  地址/路径映射本地文件 external，specifier
+  记来源原文），导入行不算引用。`//`、
+  `/* */` 注释与字符串整段剥离不误报；函数
+  调用计调用，类型名用法计引用，成员调用
+  `obj.f()` 成员名与命名实参标签不计，
+  panic/log/UFix64 等内建不计；
+  `inspect code` 收 `.cdc`。
+- Sway（第 454 批，跨语言第六十五步）：
+  `.sw` 解析 struct（class）/enum（enum）/
+  trait·abi（interface）/impl 与 trait·abi
+  内 fn（method）/顶层 fn（function）/const
+  与 struct 字段、storage·configurable 变量
+  （const）/type 别名（type）定义，同名同
+  kind 只登记首个；pub 导出，abi/trait 方法
+  与 configurable 变量导出，其余不导出。
+  花括号帧栈区分声明层与函数体，函数内
+  局部 let 不登记，enum 变体不登记。
+  `use a::b::{c, d};` / `pub use`（再导出）/
+  `mod helper;` 登记导入边（不猜 Forc.toml
+  模块树映射本地文件 external，specifier
+  记路径原文），导入行不算引用。`//`、
+  `/* */` 注释与字符串整段剥离不误报；函数
+  调用计调用，类型名用法计引用，成员调用
+  `obj.f()` 成员名与结构体初始化字段标签
+  不计（`storage.counter` 照计），
+  log/Identity/u64 等内建不计；
+  `inspect code` 收 `.sw`。
+- Clarity（第 455 批，跨语言第六十六步）：
+  `.clar` 解析 define-constant/data-var/map/
+  fungible·non-fungible-token（const）/
+  define-trait（interface，块内方法签名
+  method）/define-public·read-only
+  （function 导出）/define-private（function
+  不导出）定义，同名同 kind 只登记首个；
+  let 局部与缩进 define 不登记，定义行参数
+  名不算引用。`(use-trait alias .c.t)` /
+  `(impl-trait .c.t)` 登记导入边（不猜
+  Clarinet/合约地址映射本地文件 external，
+  specifier 记来源原文），导入行不算引用。
+  `;;` 注释与字符串整段剥离不误报；函数
+  调用 `(name args)` 与 `contract-call?`
+  目标函数名计调用（被调名纳入 watched，
+  跨文件 callersOf 不断链），变量用法计
+  引用，tuple 键标签 `{key: value}` 与
+  `.contract` 合约名不计，tx-sender/
+  var-get/uint 等内建不计；
+  `inspect code` 收 `.clar`。
+- Racket（第 456 批，跨语言第六十七步）：
+  `.rkt` 解析顶格 `(define (name args) ...)`
+  与 `(define name (lambda ...))`（function）/
+  `(define name value)`（const）/`(struct name
+  (fields))`·`(define-struct ...)`（class）/
+  `(define-syntax-rule (name ...) ...)`·
+  `(define-syntax name ...)`（function）定义，
+  同名同 kind 只登记首个；导出认
+  `(provide ...)` 清单 / `(all-defined-out)`
+  （无 provide 不导出），let 局部、缩进 define
+  与参数/字段名不登记。`(require racket/list
+  "util.rkt" (only-in mod name...) (rename-in
+  mod [old new]) (prefix-in pre: mod))` 登记
+  导入边（相对字符串按本文件目录解析本地
+  文件，裸模块路径无包映射 external），
+  `#lang` 行与 require/provide 形式不算引用。
+  `;`/`#| |#` 注释与字符串整段剥离不误报；
+  函数调用 `(name args)` 计调用，变量用法计
+  引用，引号符号 `'name`、`#:keyword` 与
+  displayln/lambda 等内建不计；
+  `inspect code` 收 `.rkt`。
+- Scheme（第 457 批，跨语言第六十八步）：
+  `.scm`/`.ss` 解析顶格 `(define (name args)
+  ...)` 与 `(define name (lambda ...))`
+  （function）/`(define name value)`（const）/
+  `(define-record-type name (ctor fields...)
+  pred ...)`（class）/`(define-syntax-rule
+  (name ...) ...)`·`(define-syntax name ...)`
+  （function）/`(define-library (foo bar) ...)`
+  （class，末段名）定义，同名同 kind 只登记
+  首个；导出认 `(export ...)` 清单（含
+  define-library 内缩进 export 与 rename，
+  无 export 不导出，define-library 本身导出），
+  let 局部、缩进 define 与参数/字段名不登记。
+  `(import (scheme base) (only (srfi 1) fold)
+  (rename (acme util) (old new)) (prefix
+  (acme text) txt:))` 登记导入边（库名各段
+  以 / 连记 specifier，无库搜索路径映射
+  external），`(load "helper.scm")` /
+  `(include ...)` 相对字符串按本文件目录
+  解析本地文件，import/export/load 形式不算
+  引用。`;`/`#| |#` 注释与字符串整段剥离
+  不误报；函数调用 `(name args)` 计调用，
+  变量用法计引用，引号符号 `'name`、字符
+  字面量 `#\a` 与 display/lambda 等内建不计；
+  `inspect code` 收 `.scm`/`.ss`。
+- Common Lisp（第 458 批，跨语言第六十九步）：
+  `.lisp`/`.lsp` 解析顶格 `(defun/defmacro/
+  defgeneric name ...)`（function）/`(defmethod
+  name ...)`（method）/`(defvar/defparameter/
+  defconstant *name* ...)`（const）/`(defclass/
+  defstruct/define-condition name ...)`（class）/
+  `(deftype name ...)`（type）/`(defpackage
+  :name ...)`（class，包名）定义，同名同 kind
+  只登记首个；导出认 defpackage 的
+  `(:export ...)` 与 `(export ...)` 清单
+  （无清单不导出，defpackage 本身导出），缩进
+  定义与参数名不登记。`(ql:quickload :x)` /
+  `(asdf:load-system "x")` / `(require :x)` /
+  `(use-package :x)` 登记外部导入边，
+  defpackage 的 `(:import-from :acme :helper)`
+  登记导入名，`(load "helper.lisp")` 相对
+  字符串按本文件目录解析本地文件，导入/导出
+  形式不算引用。`;`/`#| |#` 注释与字符串
+  整段剥离不误报；函数调用 `(name args)` 计
+  调用，变量用法与 `#'name` 计引用，引号符号
+  `'name`、关键字 `:name`、包限定成员
+  `pkg:name` 与 funcall/lambda 等内建不计；
+  `inspect code` 收 `.lisp`/`.lsp`（`.cl`
+  已属 OpenCL）。
+- Emacs Lisp（第 459 批，跨语言第七十步）：
+  `.el` 解析顶格 `(defun/defmacro/defsubst/
+  cl-defun/cl-defmacro/define-inline name ...)`
+  （function）/`(cl-defmethod/defmethod
+  name ...)`（method）/`(defvar/defvar-local/
+  defconst/defcustom name ...)`（const）/
+  `(defclass/cl-defstruct/define-derived-mode/
+  define-minor-mode/define-globalized-minor-mode/
+  defgroup name ...)`（class）/`(cl-deftype/
+  deftype name ...)`（type）/`(defalias 'name
+  ...)`（function）/`(provide 'feature)`
+  （class，feature 名）定义，同名同 kind 只
+  登记首个，名字可含 `/` 与 `-`
+  （`acme/increment`）；缩进定义与参数名不
+  登记。导出：有顶格 `(provide 'feature)`
+  时顶格定义全导出（provide 本身恒导出），
+  无 provide 时仅 `;;;###autoload` cookie
+  紧邻前一行的定义导出。`(require 'feature)`
+  登记外部导入边（specifier 记 feature、无
+  load-path/feature 映射不猜本地文件、
+  names 为空）；`(require 'feature "file")`
+  specifier 仍记 feature、resolvedFile 按
+  字符串路径解析；`(load "file")`/
+  `(load-file "file")` specifier 记字符串；
+  `(autoload 'name "file" ...)` 登记导入名。
+  字符串路径口径：`.el` 后缀按本文件目录
+  解析（裸名按 `./` 处理），无后缀补 `.el`
+  后解析，其余后缀与绝对路径不猜、external。
+  导入/导出形式与 autoload cookie 行不算
+  引用。`;` 注释与字符串整段剥离不误报；
+  函数调用 `(name args)` 计调用，变量用法
+  与 `#'name` 计引用，引号符号 `'name`、
+  准引用 `` `name ``、关键字 `:name`、字符
+  字面量 `?a`/`?\n` 与 lambda/let/setq/
+  message/format 等内建不计；`inspect code`
+  收 `.el`。
+- Fennel（第 460 批，跨语言第七十一步）：
+  `.fnl` 解析顶格 `(fn/lambda/λ name
+  [params] ...)` 与 `(macro name [params]
+  ...)`（function，name 可为多重符号
+  `M.foo`/`M:foo`，登记末段、字段定义
+  导出）/`(local/var/global name value)`
+  （const，value 为匿名 fn/lambda/λ/`#(...)`
+  时 function）/解构 `(local {: a :b c}
+  ...)`·`(local [x y] ...)`（逐名 const）
+  定义，同名同 kind 只登记首个；缩进定义
+  与参数名不登记。导出认文件末尾顶格表
+  字面量（模块返回表，`{: name}` 简写与
+  `{:key name}` 值名，嵌套表内不算）、
+  末尾裸模块表符号、多重符号字段定义与
+  global 定义。`(require :mod)` /
+  `(require "mod")` / `(include :mod)` /
+  `(require-macros :mod)` 登记导入边（无
+  fennel.path 搜索路径映射不猜本地文件，
+  external、resolvedFile 为 null），
+  `(local name (require ...))` 登记本地名、
+  解构绑定登记解构名，`(import-macros
+  {: name} :mod)` 登记宏名；导入形式不算
+  引用。`;` 注释、字符串与 `[[ ]]` 长
+  字符串整段剥离不误报；函数调用
+  `(name args)` 计调用，变量用法计引用，
+  多重符号基名 `util.setup`/`M.render`
+  计引用不算调用、成员名不计，关键字
+  `:name`、引号符号 `'name`、准引用
+  `` `name `` 与 fn/let/set/print/table 等
+  内建不计；`inspect code` 收 `.fnl`。
+- Janet（第 461 批，跨语言第七十二步）：
+  `.janet` 解析顶格 `(defn/defn-/defmacro/
+  defmacro- name [params] ...)`（function）/
+  `(def/def-/var/var-/defglobal/defdyn name
+  value)`（const，value 为匿名 `(fn
+  [params] ...)` 或 `|( ...)` 短函数时
+  function）/解构 `(def {:a a} ...)`·
+  `(def [x y] ...)`（逐名 const）定义，
+  同名同 kind 只登记首个；缩进定义与参数
+  名不登记。导出认默认公开，`-` 后缀形式
+  与 `:private` 元数据不导出。`(import
+  ./helper :as h)` / `(import spork/json)`
+  / `(use ./shared)` / `(require "mod")` /
+  `(dofile "file")` 登记导入边：相对路径
+  按本文件目录解析本地 `.janet` 文件（无
+  后缀补 `.janet`），裸模块路径无
+  JANET_PATH 搜索映射不猜、external；
+  `:as` 别名与 `:only` 清单登记名字，无
+  选项 import 登记模块末段，`:prefix` 与
+  use 整环境不逐名登记，`(def name
+  (require ...))` 登记本地名；导入形式不
+  算引用。`#` 注释、字符串与反引号长字符
+  串整段剥离不误报；函数调用 `(name
+  args)` 计调用，变量用法计引用，模块限
+  定基名 `helper/run` 计引用不算调用、成
+  员名不计，关键字 `:name`、引号符号
+  `'name`、准引用 `~name` 与
+  defn/let/print/string 等内建不计；
+  `inspect code` 收 `.janet`。
+- Hy（第 462 批，跨语言第七十三步）：
+  `.hy` 解析顶格 `(defn/defn/a/defmacro/
+  defreader [装饰器] name [params] ...)`
+  （function）/`(defclass [装饰器] Name
+  [基类] ...)`（class，块内缩进 defn
+  按 method）/`(setv/setx name value)`
+  （const，value 为匿名 `(fn [params]
+  ...)` / `(fn/a ...)` 时 function）/
+  解构 `(setv [a b] ...)`（逐名 const）
+  定义，同名同 kind 只登记首个；函数内
+  缩进定义与参数名不登记。导出认
+  `(export [name ...])` 清单，无清单按
+  Python 约定下划线前缀不导出。`(import
+  .helper [a [b :as c]])` / `(import
+  ..pkg.mod)` / `(import mod :as alias)`
+  / `(require .macros [macro])` 登记导入
+  边：相对导入（前导点）按本文件目录
+  解析本地 `.hy` 文件，裸模块无 Python
+  sys.path 搜索映射不猜、external；裸
+  import 登记首段名，`:as` 别名与方括
+  号清单逐名登记，`*` 整模块不逐名登
+  记；导入/导出形式不算引用。`;` 注释、
+  字符串与括号字符串 `#[[ ... ]]` 整段
+  剥离不误报；函数调用 `(name args)` 计
+  调用，变量用法计引用，属性基名
+  `util.setup` 计引用不算调用、成员名不
+  计，关键字 `:name`、引号符号 `'name`、
+  准引用与 defn/let/print/len 等内建不
+  计；`inspect code` 收 `.hy`。
 - 状态 `toState` / `fromState` 往返校验（版本、重复文件、哈希形状）。
 
 ## 口径与限制
 
-- 支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly、WebAssembly、GLSL 与 HLSL，其余扩展名明示拒绝；单文件 256KiB、
+- 支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly、WebAssembly、GLSL、HLSL、Metal、WGSL、Slang、CUDA、OpenCL、ISPC、Modelica、OpenSCAD、Cadence、Sway、Clarity、Racket、Scheme、Common Lisp、Emacs Lisp、Fennel、Janet 与 Hy，其余扩展名明示拒绝；单文件 256KiB、
   索引 5000 文件上限，超限拒绝不截断冒充完整。
 - 正则启发式（不引 tree-sitter），宁可少报不可错报；引用归属的
   enclosing 定义按同文件最近前置函数/方法/类近似，`callersOf`
   结果带 `approximate: true` 明示，不冒充 AST 精确作用域。
-- 残余：工具/网关接线、落盘增量监听、跨语言其余（Metal 等）、HLSL 的包含搜索路径映射解析本地文件、technique/pass 与类方法细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、GLSL 的包含搜索路径映射解析本地文件、subroutine 与接口块细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、WebAssembly 的宿主模块映射解析本地文件、参数/局部变量同名遮蔽、块标签作用域、组件模型（component）与 GC 类型细节、Assembly 的链接器/包含搜索路径映射解析本地文件、宏实参同名遮蔽、局部标签作用域、成员式限定名细节、Pascal 的单元搜索路径映射解析本地文件、重载区分、运算符符号名与 exports 清单、参数/局部变量同名遮蔽、成员调用引用（`w.Render()` 成员名不计）、COBOL 的 copybook 搜索路径映射解析本地文件、固定格式序号区与 73 列后注释区解析、数据项定义登记、参数/局部变量同名遮蔽、成员式限定名细节、Fortran 的 .mod/模块目录映射解析本地文件、固定格式（.f/.for）解析、子程序重载区分、参数/局部变量同名遮蔽、成员调用引用（`p%render()` 成员名不计）、Ada 的 GNAT 工程/源码目录映射解析本地文件、子程序重载区分、枚举字面量定义登记、参数/局部变量同名遮蔽、记录组件访问引用细节、VHDL 的库映射解析本地文件、子程序重载区分、枚举字面量定义登记、参数/局部变量同名遮蔽、记录字段访问引用细节、SystemVerilog 的包映射解析本地文件、参数/局部变量同名遮蔽、成员调用引用（`obj.method()` 成员名不计）、Yul 的参数/局部变量同名遮蔽、成员式标识符细节、Huff 的 remapping/包映射解析本地文件、标签定义登记、宏实参同名遮蔽、Fe 的包/模块目录映射解析本地文件、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Vyper 的包映射解析本地文件、字段/成员定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Noir 的 Nargo 包/模块目录映射解析本地文件、字段定义登记、参数/局部变量同名遮蔽、成员调用引用（`v.render()` 成员名不计）、Tact 的 @stdlib 包映射解析本地文件、字段/存储变量定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Cairo 的 Scarb 包/模块目录映射解析本地文件、宏定义与展开、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用、Move 的 Move.toml 包/地址映射解析本地文件、spec/schema 语义、`use fun` 方法别名解析、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Solidity 的 remapping/包映射解析本地文件、构造器定义登记、运算符与 using 绑定细节、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、F# 的项目/程序集映射解析本地文件、构造器定义登记、运算符与活动模式 let、参数/局部变量同名遮蔽、实例成员调用引用（`w.Render()` 成员名不计）、Elm 的 elm.json 源码目录映射解析本地文件、构造器定义登记、运算符 exposing 清单、参数/局部变量同名遮蔽、限定成员调用引用（`Html.text` 成员名不计）、PureScript 的 spago/包配置源码目录映射解析本地文件、构造器定义登记、运算符别名（infix 声明）、参数/局部变量同名遮蔽、限定成员调用引用（`Map.lookup` 成员名不计）、ReScript 的 bsconfig/rescript.json 源码目录映射解析本地文件、构造器定义登记、JSX 组件与属性细节、参数/局部变量同名遮蔽、模块成员调用引用（`Belt.List.map` 成员名不计）、Gleam 的 gleam.toml 包/模块目录映射解析本地文件、构造器定义登记、记录更新与字段访问函数细节、参数/局部变量同名遮蔽、模块成员调用引用（`list.map` 成员名不计）、
+- 残余：工具/网关接线、落盘增量监听、跨语言其余（Carp 等）、Hy 的 Python sys.path 搜索路径映射解析本地文件、setv 多对赋值与属性赋值定义登记、参数/局部变量同名遮蔽、成员调用引用（`obj.method()` 成员名不计）、Janet 的 JANET_PATH 搜索路径映射解析本地文件、元数据表 `{:private true}` 导出判定、参数/局部变量同名遮蔽、成员调用引用（`mod/name` 成员名不计）、Fennel 的 fennel.path 搜索路径映射解析本地文件、set/tset 字段赋值定义登记、参数/局部变量同名遮蔽、成员调用引用（`obj.method()`/`obj:method()` 成员名不计）、Emacs Lisp 的 load-path/feature 映射解析本地文件、require 导入名登记（跨文件引用靠 autoload 名与同文件定义纳入 watched）、参数/局部变量同名遮蔽、Common Lisp 的 ASDF/Quicklisp 系统映射解析本地文件、setf 函数名与槽位访问器定义登记、参数/局部变量同名遮蔽、Scheme 的库搜索路径映射解析本地文件、define-library begin 内定义登记、define-values 多值与 record 构造器/访问器定义登记、参数/局部变量同名遮蔽、Racket 的包/集合路径映射解析本地文件、module+ 子模块内定义登记、define-values 多值与 class 方法定义登记、参数/局部变量同名遮蔽、Clarity 的 Clarinet/合约地址映射解析本地文件、tuple 键名与变量同名遮蔽（`(get key ...)` 照计）、参数/局部变量同名遮蔽、Sway 的 Forc.toml 模块树映射解析本地文件、enum 变体定义登记、参数/局部变量同名遮蔽、成员调用引用（`obj.f()` 成员名不计）、Cadence 的地址/合约映射解析本地文件、entitlement 与枚举 case 定义登记、参数/局部变量同名遮蔽、成员调用引用（`obj.f()` 成员名不计）、OpenSCAD 的 include/use 搜索路径映射解析本地文件、$ 特殊变量作用域、参数/局部变量同名遮蔽、children 细节、Modelica 的包目录映射解析本地文件、replaceable/redeclare 与 constrainedby 细节、枚举字面量定义登记、参数/局部变量同名遮蔽、成员调用引用（`obj.f()` 成员名不计）、ISPC 的包含搜索路径映射解析本地文件、export 与非 export 函数导出区分、foreach 迭代变量作用域、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、OpenCL 的包含搜索路径映射解析本地文件、sub-group 与 pipe/image 引用细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、CUDA 的包含搜索路径映射解析本地文件、动态并行与 cooperative groups 细节、texture/surface 引用细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Slang 的模块搜索路径映射解析本地文件、泛型约束与 extension/property 细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、WGSL 的宿主绑定组映射解析本地文件、预处理/模板拼接、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Metal 的包含搜索路径映射解析本地文件、模板与类方法细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、HLSL 的包含搜索路径映射解析本地文件、technique/pass 与类方法细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、GLSL 的包含搜索路径映射解析本地文件、subroutine 与接口块细节、宏展开、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、WebAssembly 的宿主模块映射解析本地文件、参数/局部变量同名遮蔽、块标签作用域、组件模型（component）与 GC 类型细节、Assembly 的链接器/包含搜索路径映射解析本地文件、宏实参同名遮蔽、局部标签作用域、成员式限定名细节、Pascal 的单元搜索路径映射解析本地文件、重载区分、运算符符号名与 exports 清单、参数/局部变量同名遮蔽、成员调用引用（`w.Render()` 成员名不计）、COBOL 的 copybook 搜索路径映射解析本地文件、固定格式序号区与 73 列后注释区解析、数据项定义登记、参数/局部变量同名遮蔽、成员式限定名细节、Fortran 的 .mod/模块目录映射解析本地文件、固定格式（.f/.for）解析、子程序重载区分、参数/局部变量同名遮蔽、成员调用引用（`p%render()` 成员名不计）、Ada 的 GNAT 工程/源码目录映射解析本地文件、子程序重载区分、枚举字面量定义登记、参数/局部变量同名遮蔽、记录组件访问引用细节、VHDL 的库映射解析本地文件、子程序重载区分、枚举字面量定义登记、参数/局部变量同名遮蔽、记录字段访问引用细节、SystemVerilog 的包映射解析本地文件、参数/局部变量同名遮蔽、成员调用引用（`obj.method()` 成员名不计）、Yul 的参数/局部变量同名遮蔽、成员式标识符细节、Huff 的 remapping/包映射解析本地文件、标签定义登记、宏实参同名遮蔽、Fe 的包/模块目录映射解析本地文件、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Vyper 的包映射解析本地文件、字段/成员定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Noir 的 Nargo 包/模块目录映射解析本地文件、字段定义登记、参数/局部变量同名遮蔽、成员调用引用（`v.render()` 成员名不计）、Tact 的 @stdlib 包映射解析本地文件、字段/存储变量定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Cairo 的 Scarb 包/模块目录映射解析本地文件、宏定义与展开、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用、Move 的 Move.toml 包/地址映射解析本地文件、spec/schema 语义、`use fun` 方法别名解析、字段/枚举变体定义登记、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、Solidity 的 remapping/包映射解析本地文件、构造器定义登记、运算符与 using 绑定细节、参数/局部变量同名遮蔽、成员调用引用（`w.render()` 成员名不计）、F# 的项目/程序集映射解析本地文件、构造器定义登记、运算符与活动模式 let、参数/局部变量同名遮蔽、实例成员调用引用（`w.Render()` 成员名不计）、Elm 的 elm.json 源码目录映射解析本地文件、构造器定义登记、运算符 exposing 清单、参数/局部变量同名遮蔽、限定成员调用引用（`Html.text` 成员名不计）、PureScript 的 spago/包配置源码目录映射解析本地文件、构造器定义登记、运算符别名（infix 声明）、参数/局部变量同名遮蔽、限定成员调用引用（`Map.lookup` 成员名不计）、ReScript 的 bsconfig/rescript.json 源码目录映射解析本地文件、构造器定义登记、JSX 组件与属性细节、参数/局部变量同名遮蔽、模块成员调用引用（`Belt.List.map` 成员名不计）、Gleam 的 gleam.toml 包/模块目录映射解析本地文件、构造器定义登记、记录更新与字段访问函数细节、参数/局部变量同名遮蔽、模块成员调用引用（`list.map` 成员名不计）、
   Haxe 的 classpath/haxelib 包映射解析本地文件、宏与 `$type`/`$v` 重化细节、条件编译求值、属性访问器 get/set 细节、成员调用引用（`w.render()` 成员名不计）、
   Odin 的集合路径映射解析本地文件、using 嵌入字段细节、条件编译求值、成员调用引用（`w.count` 成员名不计）、
   V 的 v.mod/模块目录映射解析本地文件、运算符重载、comptime 块内定义细节、条件编译求值、C 互操作 `fn C.name` 声明、成员调用引用（`w.render()` 成员名不计）、

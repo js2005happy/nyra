@@ -1,5 +1,14 @@
 //src/interventions.ts — G-P2-1 运行时消息拦截（bus 层，借 AutoGenInterventionHandler 的想法，Node 实现，不抄代码）。AutoGen 的 InterventionHandler 挂在 runtime 层：on_send / on_publish两点可改写、记日志、丢弃消息。Nyra 原来只有工具调用点的审查 / judge /hooks——群聊里对方 agent 发来的每条消息没有一道可编程的拦截器，本批补这一层：消息进总线（群聊 / A2A / AG-UI 入口）时先过拦截器，再决定放行、改写还是丢弃。姿态（与 hooks / judge 同款 opt-in）：- 总线拦截默认开，但默认动作只有 log（记审计，不改消息、不丢消息）；- drop / rewrite 规则建出来默认是关的，须机主显式 `nyra intervention  enable <id>` 才生效——丢弃与改写是机主亲手开的，不是默认行为；- 机主自己的消息永远不拦截（senderKind === "owner" 直接放行，不记审计）；- 本地 CLI 自己的消息不走总线，本模块只在群聊 / A2A / AG-UI 入口被调。规则是确定性匹配（总线 / 发送者 / 种类 + contains 子串 / regex），可选挂一个 judge 评分回调（judgeThreshold）：只有评分达线规则才触发。judge 是程序扩展点（opts.judge 注入），本批生产接线不接真模型 judge——没接 judge 时带 judgeThreshold 的规则不触发（记审计 judge_missing，不静默放行也不静默丢弃）。审计与事件：每条命中规则的消息记审计（`~/.nyra/intervention-audit.jsonl`，append-only 0600，只记元数据与文本指纹，绝不记消息原文）；改写与丢弃另外经 opts.emit 发运行事件 `bus_message_rewritten` /`bus_message_dropped`（只记元数据），log 只记审计、不发事件（免得噪音）。叶模块：只引 node 内置。事件落盘由调用方经 opts.emit 做（与 groupChat的 emit 同款，不在这里 import runs.ts 避环）。
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeSync,
+} from "node:fs";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
 import { copyCorruptIfUnchangedSync, fileFingerprintSync } from "./corruptBackup.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -7,7 +16,6 @@ import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
 import { warnAuditWriteFailure } from "./auditWarn.ts";
 import { limitFromEnv, regexPatternProblem } from "./resourceLimits.ts";
 import { readLedgerAllLines, rotateLedgerIfNeeded } from "./resourceLimits.ts";
-import { renameRetrySync } from "./leafLock.ts";
 
 export class InterventionError extends Error {
   constructor(message: string) {

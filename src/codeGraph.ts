@@ -517,6 +517,413 @@ const CPP_KEYWORDS = new Set([
   "typename", "using", "virtual", "wchar_t", "xor", "xor_eq", "final",
   "char8_t", "char16_t", "char32_t",
 ]);
+const CUDA_KEYWORDS = new Set([
+  // C++ 词表 + CUDA 执行/内存空间限定符（引用口径
+  // 排除；定义同名时仍登记，引用不计）。
+  ...CPP_KEYWORDS,
+  "__global__", "__device__", "__host__", "__shared__",
+  "__constant__", "__managed__", "__restrict__",
+  "__forceinline__", "__launch_bounds__",
+  "__grid_constant__", "__align__", "__threadfence",
+  "__syncthreads", "__shfl_sync", "__ballot_sync",
+]);
+const OPENCL_KEYWORDS = new Set([
+  // C 词表 + OpenCL kernel/地址空间限定符（引用口径
+  // 排除；定义同名时仍登记，引用不计）。
+  ...C_KEYWORDS,
+  "__kernel", "__global", "__local", "__constant",
+  "__private", "__generic", "__read_only",
+  "__write_only", "__read_write", "__attribute__",
+  "kernel", "reqd_work_group_size",
+  "work_group_size_hint", "vec_type_hint", "intel_reqd_sub_group_size",
+]);
+const ISPC_KEYWORDS = new Set([
+  // C 词表 + ISPC export/uniform/varying/task 限定符
+  // 与 foreach/launch/sync 构造、内建变量（引用口径
+  // 排除；定义同名时仍登记，引用不计）。
+  ...C_KEYWORDS,
+  "export", "uniform", "varying", "task", "noinline",
+  "foreach", "foreach_active", "foreach_tiled",
+  "cforeach", "launch", "sync", "in",
+  "programIndex", "programCount", "threadIndex",
+  "threadCount", "taskIndex", "taskCount",
+]);
+const MODELICA_KEYWORDS = new Set([
+  // Modelica 保留字与内建函数/变量（引用口径排除；
+  // 定义同名时仍登记，引用不计）。
+  "algorithm", "and", "annotation", "assert", "block",
+  "break", "class", "connect", "connector", "constant",
+  "constrainedby", "der", "discrete", "each", "else",
+  "elseif", "elsewhen", "encapsulated", "end", "enumeration",
+  "equation", "expandable", "extends", "external", "false",
+  "final", "flow", "for", "function", "if", "import",
+  "impure", "in", "initial", "inner", "input", "loop",
+  "model", "not", "operator", "or", "outer", "output",
+  "package", "parameter", "partial", "protected", "public",
+  "pure", "record", "redeclare", "replaceable", "return",
+  "stream", "then", "true", "type", "when", "while",
+  "within", "Real", "Integer", "Boolean", "String",
+  "time", "pre", "edge", "change", "reinit", "terminate",
+  "abs", "sign", "sqrt", "sin", "cos", "tan", "exp",
+  "log", "log10", "min", "max", "sum", "product",
+  "size", "ndims", "scalar", "vector", "matrix",
+  "identity", "diagonal", "zeros", "ones", "fill",
+  "linspace", "transpose", "outerProduct", "symmetric",
+  "cross", "skew", "div", "mod", "rem", "ceil",
+  "floor", "integer", "delay", "cardinality",
+  "inStream", "actualStream", "getInstanceName",
+]);
+const OPENSCAD_KEYWORDS = new Set([
+  // OpenSCAD 保留字与内建模块/函数/特殊变量
+  // （引用口径排除；定义同名时仍登记，引用不计）。
+  "module", "function", "include", "use", "let",
+  "for", "if", "else", "each", "true", "false",
+  "undef", "echo", "assert", "children",
+  "cube", "sphere", "cylinder", "polyhedron",
+  "square", "circle", "polygon", "text",
+  "linear_extrude", "rotate_extrude", "translate",
+  "rotate", "scale", "mirror", "resize",
+  "multmatrix", "color", "offset", "hull",
+  "minkowski", "union", "difference",
+  "intersection", "render", "projection",
+  "surface", "import",
+  "sin", "cos", "tan", "asin", "acos", "atan",
+  "atan2", "abs", "ceil", "floor", "ln", "log",
+  "pow", "sqrt", "exp", "min", "max", "rands",
+  "sign", "round", "len", "str", "chr", "ord",
+  "search", "lookup", "version", "version_num",
+  "norm", "cross", "concat", "is_undef",
+  "is_bool", "is_num", "is_string", "is_list",
+  "is_function", "parent_module",
+  "$fn", "$fa", "$fs", "$t", "$vpr", "$vpt",
+  "$vpd", "$children", "$preview",
+]);
+const CADENCE_KEYWORDS = new Set([
+  // Cadence 保留字、内建类型与内建函数
+  // （引用口径排除，同名不登记定义）。
+  "access", "all", "self", "contract", "interface",
+  "struct", "resource", "enum", "event", "fun",
+  "let", "var", "import", "from", "init",
+  "prepare", "execute", "pre", "post", "transaction",
+  "if", "else", "for", "in", "while", "switch",
+  "case", "default", "return", "break", "continue",
+  "emit", "create", "destroy", "as", "is",
+  "nil", "true", "false", "pub", "priv",
+  "auth", "entitlement", "view", "static",
+  "panic", "assert", "log", "getCurrentBlock",
+  "getAccount", "getAuthAccount", "getBlock",
+  "Int", "UInt", "Int8", "Int16", "Int32",
+  "Int64", "Int128", "Int256", "UInt8", "UInt16",
+  "UInt32", "UInt64", "UInt128", "UInt256",
+  "Word8", "Word16", "Word32", "Word64",
+  "Fix64", "UFix64", "String", "Bool", "Address",
+  "Character", "Void", "Never", "AnyStruct",
+  "AnyResource", "Any", "Capability", "PublicPath",
+  "PrivatePath", "StoragePath", "Path", "Type",
+  "AuthAccount", "PublicAccount", "Account",
+  "Block", "Storage", "Contracts", "Keys",
+]);
+const SWAY_KEYWORDS = new Set([
+  // Sway 保留字、内建类型与内建函数
+  // （引用口径排除，同名不登记定义）。
+  "script", "contract", "library", "predicate",
+  "mod", "use", "pub", "fn", "struct", "enum",
+  "trait", "abi", "impl", "storage", "configurable",
+  "const", "type", "let", "mut", "ref", "where",
+  "if", "else", "match", "while", "for", "in",
+  "return", "break", "continue", "as", "true",
+  "false", "self", "Self", "super", "asm",
+  "bool", "u8", "u16", "u32", "u64", "u256",
+  "b256", "str", "Address", "ContractId", "Identity",
+  "Option", "Result", "Vec", "String", "Bytes",
+  "log", "revert", "assert", "assert_eq", "require",
+  "msg_sender", "msg_amount", "msg_asset_id",
+]);
+const CLARITY_KEYWORDS = new Set([
+  // Clarity 定义形式、特殊形式、内建函数与类型
+  // （引用口径排除，同名不登记定义）。
+  "define-constant", "define-data-var", "define-map",
+  "define-fungible-token", "define-non-fungible-token",
+  "define-trait", "use-trait", "impl-trait",
+  "define-public", "define-read-only", "define-private",
+  "let", "if", "begin", "match", "try!", "unwrap!",
+  "unwrap-panic", "unwrap-err!", "unwrap-err-panic",
+  "asserts!", "as-contract", "contract-call?",
+  "contract-of?", "principal-of?", "is-standard",
+  "ok", "err", "some", "none", "true", "false",
+  "is-ok", "is-err", "is-some", "is-none", "default-to",
+  "and", "or", "not", "is-eq", "mod", "pow", "sqrti",
+  "log2", "xor", "concat", "len", "element-at",
+  "element-at?", "index-of", "index-of?", "fold",
+  "map", "filter", "append", "hash160", "sha256",
+  "sha512", "sha512/256", "keccak256", "secp256k1-recover?",
+  "secp256k1-verify", "print", "get", "merge", "tuple",
+  "list", "var-get", "var-set", "map-get?", "map-set",
+  "map-insert", "map-delete", "ft-get-balance",
+  "ft-get-supply", "ft-mint?", "ft-burn?", "ft-transfer?",
+  "nft-get-owner?", "nft-mint?", "nft-burn?", "nft-transfer?",
+  "stx-get-balance", "stx-transfer?", "stx-burn?",
+  "tx-sender", "contract-caller", "block-height",
+  "burn-block-height", "stacks-block-height",
+  "to-int", "to-uint", "int-to-ascii", "int-to-utf8",
+  "string-to-int?", "string-to-uint?", "buff-to-int-be",
+  "buff-to-uint-be", "buff-to-int-le", "buff-to-uint-le",
+  "int-to-buff", "uint", "int", "bool", "principal",
+  "response", "optional", "buff", "string-ascii",
+  "string-utf8", "trait_reference",
+]);
+const RACKET_KEYWORDS = new Set([
+  // Racket 定义形式、特殊形式、内建函数与类型
+  // （引用口径排除，同名不登记定义）。
+  "define", "define-values", "define-syntax", "define-syntax-rule",
+  "define-struct", "struct", "define/contract", "define-syntaxes",
+  "lambda", "case-lambda", "let", "let*", "letrec", "let-values",
+  "let*-values", "letrec-values", "let-syntax", "letrec-syntax",
+  "if", "cond", "case", "else", "when", "unless", "begin",
+  "begin0", "set!", "quote", "quasiquote", "unquote",
+  "unquote-splicing", "syntax", "quasisyntax", "unsyntax",
+  "require", "provide", "module", "module+", "module*",
+  "for-syntax", "for-template", "for-label", "for-meta",
+  "only-in", "except-in", "prefix-in", "rename-in", "lib",
+  "file", "planet", "all-defined-out", "all-from-out",
+  "struct-out", "rename-out", "contract-out", "protect-out",
+  "and", "or", "not", "void", "values", "apply", "map",
+  "filter", "foldl", "foldr", "for-each", "length", "append",
+  "reverse", "list", "cons", "car", "cdr", "first", "rest",
+  "second", "third", "null?", "pair?", "list?", "empty?",
+  "number?", "string?", "symbol?", "boolean?", "procedure?",
+  "equal?", "eq?", "eqv?", "display", "displayln", "printf",
+  "format", "error", "raise", "with-handlers", "parameterize",
+  "make-parameter", "current-output-port", "open-input-file",
+  "read", "write", "newline", "string-append", "string-length",
+  "substring", "number->string", "string->number",
+  "symbol->string", "string->symbol", "add1", "sub1",
+  "zero?", "positive?", "negative?", "even?", "odd?",
+  "max", "min", "abs", "sqrt", "expt", "modulo", "remainder",
+  "quotient", "floor", "ceiling", "round", "exact->inexact",
+  "hash", "hash-ref", "hash-set", "hash-has-key?",
+  "vector", "vector-ref", "vector-length", "make-vector",
+  "class", "interface", "new", "send", "super-new",
+  "init-field", "field", "public", "private", "override",
+  "define/public", "define/private", "define/override",
+  "match", "match-define", "match-let", "for", "for/list",
+  "for/fold", "for/and", "for/or", "for/sum", "in-list",
+  "in-range", "in-naturals", "stream-cons", "delay", "force",
+  "true", "false", "null", "eof", "void?", "gensym",
+  "syntax-rules", "syntax-case", "datum->syntax",
+  "syntax->datum", "expand", "eval", "namespace-require",
+  "call/cc", "call-with-current-continuation", "dynamic-wind",
+  "thread", "channel-put", "channel-get", "make-channel",
+  "semaphore-post", "semaphore-wait", "make-semaphore",
+  "sleep", "exit", "command-line", "current-command-line-arguments",
+]);
+const SCHEME_KEYWORDS = new Set([
+  // Scheme 定义形式、特殊形式、内建函数与类型
+  // （引用口径排除，同名不登记定义）。
+  "define", "define-values", "define-syntax", "define-syntax-rule",
+  "define-record-type", "define-library", "define-record",
+  "lambda", "case-lambda", "let", "let*", "letrec", "let-values",
+  "let*-values", "letrec-values", "let-syntax", "letrec-syntax",
+  "letrec*", "if", "cond", "case", "else", "when", "unless",
+  "begin", "set!", "quote", "quasiquote", "unquote",
+  "unquote-splicing", "import", "export", "only", "except",
+  "prefix", "rename", "include", "include-ci", "load",
+  "cond-expand", "syntax-rules", "syntax-case", "syntax-error",
+  "and", "or", "not", "void", "values", "call-with-values",
+  "apply", "map", "for-each", "length", "append", "reverse",
+  "list", "cons", "car", "cdr", "caar", "cadr", "cdar", "cddr",
+  "null?", "pair?", "list?", "number?", "string?", "symbol?",
+  "boolean?", "procedure?", "char?", "vector?", "port?",
+  "equal?", "eq?", "eqv?", "display", "write", "newline",
+  "read", "error", "raise", "with-exception-handler", "guard",
+  "parameterize", "make-parameter", "current-input-port",
+  "current-output-port", "open-input-file", "open-output-file",
+  "close-port", "eof-object?", "read-char", "write-char",
+  "string-append", "string-length", "substring", "string->number",
+  "number->string", "symbol->string", "string->symbol",
+  "zero?", "positive?", "negative?", "even?", "odd?",
+  "max", "min", "abs", "sqrt", "expt", "modulo", "remainder",
+  "quotient", "floor", "ceiling", "round", "exact", "inexact",
+  "vector", "vector-ref", "vector-length", "make-vector",
+  "make-list", "list-ref", "list-tail", "member", "assoc",
+  "assq", "assv", "memq", "memv", "string=?", "char=?",
+  "call/cc", "call-with-current-continuation", "dynamic-wind",
+  "eval", "environment", "interaction-environment",
+  "force", "delay", "make-promise", "promise?",
+  "exit", "emergency-exit", "command-line", "get-environment-variable",
+  "features", "exact-integer?", "finite?", "infinite?", "nan?",
+  "square", "exact-integer-sqrt", "boolean=?", "symbol=?",
+  "bytevector", "make-bytevector", "u8-ready?", "read-u8", "write-u8",
+]);
+const COMMON_LISP_KEYWORDS = new Set([
+  // Common Lisp 定义形式、特殊形式与内建函数
+  // （引用口径排除，同名不登记定义；大小写不敏感）。
+  "defun", "defmacro", "defgeneric", "defmethod", "defvar",
+  "defparameter", "defconstant", "defclass", "defstruct",
+  "deftype", "define-condition", "defpackage", "in-package",
+  "export", "import", "use-package", "load", "require",
+  "lambda", "let", "let*", "flet", "labels", "macrolet",
+  "symbol-macrolet", "if", "when", "unless", "cond", "case",
+  "ecase", "typecase", "progn", "prog1", "prog2", "block",
+  "return-from", "tagbody", "go", "catch", "throw",
+  "unwind-protect", "handler-case", "handler-bind",
+  "restart-case", "multiple-value-bind", "destructuring-bind",
+  "setf", "setq", "psetf", "incf", "decf", "push", "pop",
+  "quote", "function", "eval-when", "declare", "the",
+  "loop", "do", "do*", "dolist", "dotimes", "mapcar", "mapc",
+  "map", "reduce", "apply", "funcall", "values",
+  "multiple-value-call", "car", "cdr", "caar", "cadr", "cdar",
+  "cddr", "cons", "list", "list*", "append", "reverse",
+  "length", "nth", "elt", "member", "assoc", "find", "position",
+  "remove", "substitute", "sort", "copy-list", "null", "atom",
+  "consp", "listp", "numberp", "stringp", "symbolp", "keywordp",
+  "functionp", "typep", "eq", "eql", "equal", "equalp",
+  "format", "print", "princ", "prin1", "terpri", "read",
+  "write", "write-line", "write-string", "error", "warn",
+  "signal", "break", "assert", "check-type", "etypecase",
+  "make-instance", "slot-value", "slot-boundp", "with-slots",
+  "with-accessors", "make-hash-table", "gethash", "remhash",
+  "make-array", "aref", "vector", "make-string", "subseq",
+  "concatenate", "string-upcase", "string-downcase",
+  "parse-integer", "write-to-string", "read-from-string",
+  "gensym", "intern", "symbol-name", "find-package",
+  "package-name", "make-pathname", "merge-pathnames",
+  "probe-file", "with-open-file", "open", "close",
+  "truename", "directory", "delete-file", "rename-file",
+  "sleep", "get-universal-time", "random", "make-random-state",
+  "floor", "ceiling", "round", "truncate", "mod", "rem",
+  "abs", "sqrt", "expt", "log", "sin", "cos", "tan",
+  "min", "max", "gcd", "lcm", "zerop", "plusp", "minusp",
+  "evenp", "oddp", "integerp", "floatp", "rationalp",
+  "complexp", "realp", "characterp", "char=", "string=",
+  "string<", "string>", "char-upcase", "char-downcase",
+  "t", "nil", "otherwise", "declare", "special", "ignore",
+  "ignorable", "inline", "notinline", "optimize", "type",
+  "ftype", "dynamic-extent", "&optional", "&rest", "&key",
+  "&aux", "&allow-other-keys", "&body", "&whole",
+  "&environment", "quickload", "load-system",
+]);
+const EMACS_LISP_KEYWORDS = new Set([
+  // Emacs Lisp 定义形式、特殊形式与内建函数
+  // （引用口径排除，同名不登记定义；大小写敏感）。
+  "defun", "defmacro", "defsubst", "cl-defun", "cl-defmacro",
+  "define-inline", "cl-defmethod", "defmethod", "defgeneric",
+  "cl-defgeneric", "defvar", "defvar-local", "defconst",
+  "defcustom", "defclass", "cl-defstruct", "define-derived-mode",
+  "define-minor-mode", "define-globalized-minor-mode",
+  "cl-deftype", "deftype", "defgroup", "defalias", "defadvice",
+  "provide", "require", "load", "load-file", "autoload",
+  "lambda", "let", "let*", "if", "when", "unless", "cond",
+  "pcase", "pcase-let", "progn", "prog1", "prog2", "while",
+  "dolist", "dotimes", "catch", "throw", "unwind-protect",
+  "condition-case", "handler-case", "save-excursion",
+  "save-restriction", "save-current-buffer", "with-current-buffer",
+  "with-temp-buffer", "with-temp-file", "quote", "function",
+  "setq", "setq-default", "setf", "push", "pop", "incf", "decf",
+  "cl-incf", "cl-decf", "message", "format", "error", "warn",
+  "signal", "user-error", "apply", "funcall", "mapcar", "mapc",
+  "mapcan", "seq-map", "seq-filter", "seq-remove", "dolist",
+  "car", "cdr", "caar", "cadr", "cdar", "cddr", "cons", "list",
+  "append", "reverse", "length", "nth", "elt", "aref", "aset",
+  "gethash", "puthash", "remhash", "make-hash-table", "intern",
+  "symbol-name", "symbol-value", "fboundp", "boundp", "featurep",
+  "eq", "eql", "equal", "zerop", "plusp", "minusp", "numberp",
+  "integerp", "floatp", "stringp", "symbolp", "listp", "consp",
+  "atom", "null", "not", "and", "or", "concat", "substring",
+  "string=", "string<", "string-equal", "upcase", "downcase",
+  "capitalize", "number-to-string", "string-to-number",
+  "princ", "prin1", "print", "terpri", "read", "eval",
+  "mod", "rem", "abs", "min", "max", "floor", "ceiling",
+  "round", "truncate", "sqrt", "expt", "log", "sin", "cos",
+  "tan", "point", "point-min", "point-max", "buffer-string",
+  "insert", "delete-region", "goto-char", "search-forward",
+  "re-search-forward", "looking-at", "match-string",
+  "replace-match", "buffer-name", "current-buffer",
+  "set-buffer", "switch-to-buffer", "find-file", "save-buffer",
+  "kill-buffer", "add-hook", "remove-hook", "run-hooks",
+  "define-key", "global-set-key", "local-set-key",
+  "interactive", "declare", "doc", "nil", "t",
+  "&optional", "&rest", "&key", "&aux", "&allow-other-keys",
+  "&body", "&whole", "&environment", "load-path", "features",
+]);
+const FENNEL_KEYWORDS = new Set([
+  // Fennel 特殊形式、宏与 Lua 内建（引用口径排除，
+  // 同名不登记定义；大小写敏感）。
+  "fn", "lambda", "λ", "macro", "macrodebug", "let",
+  "local", "var", "global", "set", "tset", "if", "when",
+  "while", "each", "for", "match", "case", "try", "catch",
+  "do", "values", "comment", "quote", "quasiquote",
+  "unquote", "include", "import-macros", "require-macros",
+  "require", "pick-values", "pick-args", "doto", "with-open",
+  "accumulate", "collect", "icollect", "fcollect",
+  "faccumulate", "and", "or", "not", "true", "false", "nil",
+  "print", "pairs", "ipairs", "next", "tostring", "tonumber",
+  "type", "pcall", "xpcall", "error", "assert", "select",
+  "rawget", "rawset", "rawequal", "rawlen", "setmetatable",
+  "getmetatable", "load", "loadstring", "dofile",
+  "collectgarbage", "table", "string", "math", "io", "os",
+  "coroutine", "utf8", "debug", "package", "arg", "self",
+]);
+const JANET_KEYWORDS = new Set([
+  // Janet 特殊形式、宏与核心内建（引用口径排除，
+  // 同名不登记定义；大小写敏感）。
+  "def", "def-", "var", "var-", "defn", "defn-",
+  "defmacro", "defmacro-", "defglobal", "defdyn",
+  "fn", "let", "if", "when", "when-not", "cond",
+  "case", "match", "do", "while", "for", "each",
+  "loop", "repeat", "break", "try", "catch",
+  "throw", "error", "assert", "quote", "quasiquote",
+  "unquote", "splice", "import", "use", "require",
+  "dofile", "load", "apply", "map", "filter",
+  "reduce", "print", "prn", "string", "length",
+  "get", "put", "keys", "values", "pairs", "type",
+  "compare", "inc", "dec", "max", "min", "abs",
+  "floor", "ceil", "round", "sqrt", "pow", "sin",
+  "cos", "tan", "log", "exp", "random", "true",
+  "false", "nil", "and", "or", "not", "set",
+  "put-in", "get-in", "update", "merge", "freeze",
+  "thaw", "tuple", "array", "table", "buffer",
+  "keyword", "symbol", "int", "number", "parse",
+  "eval", "compile", "disasm", "fiber", "resume",
+  "yield", "signal", "protect", "defer", "with",
+  "with-syms", "gensym", "macex", "macex1",
+]);
+const HY_KEYWORDS = new Set([
+  // Hy 特殊形式、宏与 Python 内建（引用口径
+  // 排除，同名不登记定义；大小写敏感）。
+  "defn", "defn/a", "defmacro", "defreader",
+  "defclass", "setv", "setx", "fn", "fn/a",
+  "let", "let/a", "if", "when", "unless",
+  "cond", "case", "match", "do", "do-mac",
+  "while", "for", "for/a", "try", "except",
+  "finally", "with", "with/a", "yield",
+  "yield-from", "return", "break", "continue",
+  "quote", "quasiquote", "unquote",
+  "unquote-splice", "import", "require",
+  "export", "print", "len", "range", "list",
+  "dict", "set", "tuple", "str", "int",
+  "float", "bool", "type", "isinstance",
+  "issubclass", "getattr", "setattr",
+  "hasattr", "delattr", "globals", "locals",
+  "vars", "dir", "id", "hash", "repr",
+  "format", "input", "open", "enumerate",
+  "zip", "map", "filter", "sorted",
+  "reversed", "sum", "min", "max", "abs",
+  "round", "any", "all", "next", "iter",
+  "chr", "ord", "hex", "bin", "oct", "pow",
+  "divmod", "True", "False", "None", "and",
+  "or", "not", "in", "is", "as", "assert",
+  "del", "global", "nonlocal", "lambda",
+  "pass", "raise", "await", "async", "def",
+  "class", "self", "cls", "super", "object",
+  "Exception", "ValueError", "TypeError",
+  "KeyError", "IndexError", "RuntimeError",
+  "StopIteration", "NotImplementedError",
+  "hy", "eval", "exec", "compile", "bytes",
+  "bytearray", "complex", "frozenset",
+  "memoryview", "property", "staticmethod",
+  "classmethod", "slice", "super",
+]);
 const PERL_KEYWORDS = new Set([
   "my", "our", "local", "state", "sub", "package", "use", "require",
   "no", "return", "last", "next", "redo", "goto", "if", "elsif",
@@ -1122,6 +1529,152 @@ const HLSL_KEYWORDS = new Set([
   "InterlockedMin", "numthreads", "maxvertexcount", "unroll",
   "loop", "branch", "flatten", "allow_uav_condition",
 ]);
+const METAL_KEYWORDS = new Set([
+  // 关键词/地址空间/内建类型与内建函数（引用口径
+  // 排除；定义同名时仍登记，引用不计）。
+  "kernel", "vertex", "fragment", "device", "constant",
+  "threadgroup", "thread", "threadgroup_imageblock",
+  "ray_data", "object_data", "mesh", "visible", "constexpr",
+  "const", "static", "inline", "volatile", "restrict",
+  "struct", "class", "enum", "union", "namespace", "using",
+  "typedef", "template", "typename", "public", "private",
+  "protected", "virtual", "override", "final", "friend",
+  "operator", "this", "new", "delete", "sizeof", "alignof",
+  "static_cast", "reinterpret_cast", "const_cast",
+  "dynamic_cast", "auto", "decltype", "noexcept", "nullptr",
+  "true", "false", "void", "bool", "char", "short", "int",
+  "long", "float", "half", "bfloat", "unsigned", "signed",
+  "size_t", "ptrdiff_t", "int8_t", "int16_t", "int32_t",
+  "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+  "uchar", "ushort", "uint", "ulong", "break", "continue",
+  "do", "for", "while", "if", "else", "switch", "case",
+  "default", "return", "goto", "metal",
+  "bool2", "bool3", "bool4", "char2", "char3", "char4",
+  "uchar2", "uchar3", "uchar4", "short2", "short3", "short4",
+  "ushort2", "ushort3", "ushort4", "int2", "int3", "int4",
+  "uint2", "uint3", "uint4", "long2", "long3", "long4",
+  "ulong2", "ulong3", "ulong4", "float2", "float3", "float4",
+  "half2", "half3", "half4", "bfloat2", "bfloat3", "bfloat4",
+  "float2x2", "float2x3", "float2x4", "float3x2", "float3x3",
+  "float3x4", "float4x2", "float4x3", "float4x4", "half4x4",
+  "packed_float2", "packed_float3", "packed_float4",
+  "texture1d", "texture2d", "texture3d", "texturecube",
+  "texture1d_array", "texture2d_array", "texturecube_array",
+  "texture2d_ms", "texture_buffer", "depth2d", "depthcube",
+  "depth2d_array", "depthcube_array", "sampler",
+  "access", "read", "write", "read_write", "sample",
+  "coord", "normalized", "pixel", "address", "clamp_to_edge",
+  "clamp_to_zero", "clamp_to_border", "repeat",
+  "mirrored_repeat", "filter", "nearest", "linear", "mip_filter",
+  "buffer", "texture", "stage_in", "position", "color",
+  "point_size", "point_coord", "front_facing", "clip_distance",
+  "vertex_id", "instance_id", "primitive_id", "thread_position_in_grid",
+  "thread_position_in_threadgroup", "threads_per_threadgroup",
+  "threads_per_grid", "thread_index_in_threadgroup",
+  "threadgroup_position_in_grid", "simdgroup_index_in_threadgroup",
+  "thread_index_in_simdgroup", "threads_per_simdgroup",
+  "quadgroup_index_in_threadgroup", "thread_index_in_quadgroup",
+  "render_target_array_index", "viewport_array_index",
+  "barycentric_coord", "sample_id", "sample_mask",
+  "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh",
+  "cosh", "tanh", "exp", "exp2", "exp10", "log", "log2", "log10",
+  "pow", "sqrt", "rsqrt", "abs", "fabs", "floor", "ceil", "trunc",
+  "round", "fract", "fmod", "min", "max", "clamp", "saturate",
+  "mix", "step", "smoothstep", "sign", "length", "distance",
+  "dot", "cross", "normalize", "reflect", "refract", "transpose",
+  "determinant", "inverse", "radians", "degrees", "fma", "mad",
+  "dfdx", "dfdy", "fwidth", "discard_fragment",
+  "threadgroup_barrier", "simd_sum", "simd_max", "simd_min",
+  "mem_flags", "mem_none", "mem_threadgroup", "mem_device",
+  "mem_texture", "atomic_fetch_add_explicit",
+  "atomic_fetch_max_explicit", "atomic_fetch_min_explicit",
+  "memory_order_relaxed",
+]);
+const WGSL_KEYWORDS = new Set([
+  // 关键词/地址空间/属性/内建类型与内建函数（引用
+  // 口径排除；定义同名时仍登记，引用不计）。
+  "fn", "struct", "alias", "const", "var", "override",
+  "let", "if", "else", "for", "while", "loop", "switch",
+  "case", "default", "return", "break", "continue",
+  "discard", "true", "false", "enable", "requires",
+  "diagnostic", "uniform", "storage", "workgroup",
+  "private", "function", "read", "write", "read_write",
+  "vertex", "fragment", "compute", "group", "binding",
+  "location", "builtin", "workgroup_size", "align",
+  "size", "interpolate", "invariant", "flat", "linear",
+  "perspective", "centroid", "sample", "first",
+  "either", "must_use", "bool", "i32", "u32", "f32",
+  "f16", "vec2", "vec3", "vec4", "mat2x2", "mat2x3",
+  "mat2x4", "mat3x2", "mat3x3", "mat3x4", "mat4x2",
+  "mat4x3", "mat4x4", "array", "ptr", "atomic",
+  "sampler", "sampler_comparison", "texture_1d",
+  "texture_2d", "texture_2d_array", "texture_3d",
+  "texture_cube", "texture_cube_array",
+  "texture_multisampled_2d", "texture_storage_1d",
+  "texture_storage_2d", "texture_storage_2d_array",
+  "texture_storage_3d", "texture_depth_2d",
+  "texture_depth_2d_array", "texture_depth_cube",
+  "texture_depth_cube_array",
+  "texture_depth_multisampled_2d", "rgba8unorm",
+  "rgba8snorm", "rgba8uint", "rgba8sint", "rgba16uint",
+  "rgba16sint", "rgba16float", "rgba32uint",
+  "rgba32sint", "rgba32float", "position",
+  "vertex_index", "instance_index", "front_facing",
+  "frag_depth", "sample_index", "sample_mask",
+  "local_invocation_id", "local_invocation_index",
+  "global_invocation_id", "workgroup_id",
+  "num_workgroups", "subgroup_size", "subgroup_id",
+  "abs", "acos", "acosh", "asin", "asinh", "atan",
+  "atanh", "atan2", "ceil", "clamp", "cos", "cosh",
+  "countLeadingZeros", "countOneBits",
+  "countTrailingZeros", "cross", "degrees",
+  "determinant", "distance", "dot", "exp", "exp2",
+  "extractBits", "faceForward", "firstLeadingBit",
+  "firstTrailingBit", "floor", "fma", "fract",
+  "frexp", "insertBits", "inverseSqrt", "ldexp",
+  "length", "log", "log2", "max", "min", "mix",
+  "modf", "normalize", "pow", "quantizeToF16",
+  "radians", "reflect", "refract", "reverseBits",
+  "round", "saturate", "sign", "sin", "sinh",
+  "smoothstep", "sqrt", "step", "tan", "tanh",
+  "transpose", "trunc", "all", "any", "select",
+  "arrayLength", "atomicLoad", "atomicStore",
+  "atomicAdd", "atomicSub", "atomicMax", "atomicMin",
+  "atomicAnd", "atomicOr", "atomicXor",
+  "atomicExchange", "atomicCompareExchangeWeak",
+  "dpdx", "dpdxCoarse", "dpdxFine", "dpdy",
+  "dpdyCoarse", "dpdyFine", "fwidth", "fwidthCoarse",
+  "fwidthFine", "textureDimensions", "textureGather",
+  "textureGatherCompare", "textureLoad",
+  "textureNumLayers", "textureNumLevels",
+  "textureNumSamples", "textureSample",
+  "textureSampleBias", "textureSampleCompare",
+  "textureSampleCompareLevel", "textureSampleGrad",
+  "textureSampleLevel", "textureSampleBaseClampToEdge",
+  "textureStore", "workgroupBarrier",
+  "storageBarrier", "textureBarrier",
+  "pack2x16float", "pack2x16snorm", "pack2x16unorm",
+  "pack4x8snorm", "pack4x8unorm", "unpack2x16float",
+  "unpack2x16snorm", "unpack2x16unorm",
+  "unpack4x8snorm", "unpack4x8unorm",
+]);
+const SLANG_KEYWORDS = new Set([
+  // HLSL 词表 + Slang 模块/泛型/接口词（引用口径
+  // 排除；定义同名时仍登记，引用不计）。
+  ...HLSL_KEYWORDS,
+  "module", "import", "implementing", "extension",
+  "property", "get", "set", "associatedtype",
+  "let", "var", "mutating", "override", "public",
+  "private", "internal", "protected", "virtual",
+  "abstract", "sealed", "where", "generic",
+  "ParameterBlock", "ConstantBuffer", "TextureBuffer",
+  "SamplerState", "shader", "Differentiable",
+  "IDifferentiable", "fwd_diff", "bwd_diff",
+  "no_diff", "detach", "require", "capability",
+  "target", "stage", "entrypoint", "export",
+  "include", "__include", "extern", "global",
+  "shared", "precise", "dynamic", "this",
+]);
 const GO_KEYWORDS = new Set([
   "break", "case", "chan", "const", "continue", "default", "defer", "else",
   "fallthrough", "for", "func", "go", "goto", "if", "import", "interface",
@@ -1148,14 +1701,14 @@ function checkFile(file: string): string {
     throw new CodeGraphError(`文件路径不合法：${file}`);
   }
   const ext = extOf(file);
-  if (!TS_EXTS.includes(ext) && ext !== ".py" && ext !== ".go" && ext !== ".rs" && ext !== ".java" && ext !== ".kt" && ext !== ".cs" && ext !== ".php" && ext !== ".rb" && ext !== ".swift" && ext !== ".scala" && ext !== ".dart" && ext !== ".lua" && ext !== ".ex" && ext !== ".erl" && ext !== ".hs" && ext !== ".clj" && ext !== ".ml" && ext !== ".r" && ext !== ".jl" && ext !== ".c" && ext !== ".h" && ext !== ".cpp" && ext !== ".cc" && ext !== ".cxx" && ext !== ".c++" && ext !== ".hpp" && ext !== ".hh" && ext !== ".hxx" && ext !== ".pl" && ext !== ".pm" && ext !== ".sh" && ext !== ".bash" && ext !== ".ps1" && ext !== ".psm1" && ext !== ".groovy" && ext !== ".gvy" && ext !== ".zig" && ext !== ".nim" && ext !== ".cr" && ext !== ".d" && ext !== ".v" && ext !== ".odin" && ext !== ".hx" && ext !== ".gleam" && ext !== ".res" && ext !== ".resi" && ext !== ".purs" && ext !== ".elm" && ext !== ".fs" && ext !== ".fsx" && ext !== ".fsi" && ext !== ".sol" && ext !== ".move" && ext !== ".cairo" && ext !== ".tact" && ext !== ".nr" && ext !== ".vy" && ext !== ".fe" && ext !== ".huff" && ext !== ".yul" && ext !== ".sv" && ext !== ".vhd" && ext !== ".vhdl" && ext !== ".ads" && ext !== ".adb" && ext !== ".ada" && ext !== ".f90" && ext !== ".f95" && ext !== ".f03" && ext !== ".f08" && ext !== ".cob" && ext !== ".cbl" && ext !== ".cpy" && ext !== ".pas" && ext !== ".pp" && ext !== ".dpr" && ext !== ".asm" && ext !== ".s" && ext !== ".wat" && ext !== ".glsl" && ext !== ".vert" && ext !== ".frag" && ext !== ".hlsl" && ext !== ".hlsli") {
-    throw new CodeGraphError(`不支持的语言扩展名：${file}（只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly、WebAssembly、GLSL 与 HLSL）`);
+  if (!TS_EXTS.includes(ext) && ext !== ".py" && ext !== ".go" && ext !== ".rs" && ext !== ".java" && ext !== ".kt" && ext !== ".cs" && ext !== ".php" && ext !== ".rb" && ext !== ".swift" && ext !== ".scala" && ext !== ".dart" && ext !== ".lua" && ext !== ".ex" && ext !== ".erl" && ext !== ".hs" && ext !== ".clj" && ext !== ".ml" && ext !== ".r" && ext !== ".jl" && ext !== ".c" && ext !== ".h" && ext !== ".cpp" && ext !== ".cc" && ext !== ".cxx" && ext !== ".c++" && ext !== ".hpp" && ext !== ".hh" && ext !== ".hxx" && ext !== ".pl" && ext !== ".pm" && ext !== ".sh" && ext !== ".bash" && ext !== ".ps1" && ext !== ".psm1" && ext !== ".groovy" && ext !== ".gvy" && ext !== ".zig" && ext !== ".nim" && ext !== ".cr" && ext !== ".d" && ext !== ".v" && ext !== ".odin" && ext !== ".hx" && ext !== ".gleam" && ext !== ".res" && ext !== ".resi" && ext !== ".purs" && ext !== ".elm" && ext !== ".fs" && ext !== ".fsx" && ext !== ".fsi" && ext !== ".sol" && ext !== ".move" && ext !== ".cairo" && ext !== ".tact" && ext !== ".nr" && ext !== ".vy" && ext !== ".fe" && ext !== ".huff" && ext !== ".yul" && ext !== ".sv" && ext !== ".vhd" && ext !== ".vhdl" && ext !== ".ads" && ext !== ".adb" && ext !== ".ada" && ext !== ".f90" && ext !== ".f95" && ext !== ".f03" && ext !== ".f08" && ext !== ".cob" && ext !== ".cbl" && ext !== ".cpy" && ext !== ".pas" && ext !== ".pp" && ext !== ".dpr" && ext !== ".asm" && ext !== ".s" && ext !== ".wat" && ext !== ".glsl" && ext !== ".vert" && ext !== ".frag" && ext !== ".hlsl" && ext !== ".hlsli" && ext !== ".metal" && ext !== ".wgsl" && ext !== ".slang" && ext !== ".cu" && ext !== ".cuh" && ext !== ".cl" && ext !== ".ispc" && ext !== ".mo" && ext !== ".scad" && ext !== ".cdc" && ext !== ".sw" && ext !== ".clar" && ext !== ".rkt" && ext !== ".scm" && ext !== ".ss" && ext !== ".lisp" && ext !== ".lsp" && ext !== ".el" && ext !== ".fnl" && ext !== ".janet" && ext !== ".hy") {
+    throw new CodeGraphError(`不支持的语言扩展名：${file}（只支持 TS/JS、Python、Go、Rust、Java、Kotlin、C#、PHP、Ruby、Swift、Scala、Dart、Lua、Elixir、Erlang、Haskell、Clojure、OCaml、R、Julia、C、C++、Perl、Shell、PowerShell、Groovy、Zig、Nim、Crystal、D、V、Odin、Haxe、Gleam、ReScript、PureScript、Elm、F#、Solidity、Move、Cairo、Tact、Noir、Vyper、Fe、Huff、Yul、SystemVerilog、VHDL、Ada、Fortran、COBOL、Pascal、Assembly、WebAssembly、GLSL、HLSL、Metal、WGSL、Slang、CUDA、OpenCL、ISPC、Modelica、OpenSCAD、Cadence、Sway、Clarity、Racket、Scheme、Common Lisp、Emacs Lisp、Fennel、Janet 与 Hy）`);
   }
   return ext;
 }
 
 /** 剥离注释与字符串字面量（保留换行与长度量级，避免误报引用）。 */
-function stripCommentsAndStrings(source: string, python: boolean, go = false, rust = false, java = false, kotlin = false, csharp = false, php = false, ruby = false, swift = false, scala = false, dart = false, lua = false, elixir = false, erlang = false, haskell = false, clojure = false, ocaml = false, rlang = false, julia = false, cpp = false, perl = false, shell = false, powershell = false, groovy = false, zig = false, nim = false, crystal = false, dlang = false, vlang = false, odin = false, haxe = false, gleam = false, rescript = false, purescript = false, fsharp = false, move = false, sv = false, vhdl = false, ada = false, fortran = false, cobol = false, pascal = false, asm = false, wat = false): string {
+function stripCommentsAndStrings(source: string, python: boolean, go = false, rust = false, java = false, kotlin = false, csharp = false, php = false, ruby = false, swift = false, scala = false, dart = false, lua = false, elixir = false, erlang = false, haskell = false, clojure = false, ocaml = false, rlang = false, julia = false, cpp = false, perl = false, shell = false, powershell = false, groovy = false, zig = false, nim = false, crystal = false, dlang = false, vlang = false, odin = false, haxe = false, gleam = false, rescript = false, purescript = false, fsharp = false, move = false, sv = false, vhdl = false, ada = false, fortran = false, cobol = false, pascal = false, asm = false, wat = false, wgsl = false, janet = false, hy = false): string {
   let out = "";
   let i = 0;
   const n = source.length;
@@ -1563,6 +2116,18 @@ function stripCommentsAndStrings(source: string, python: boolean, go = false, ru
       }
     }
     if (clojure) {
+      // #| |# 嵌套块注释（Racket）整段剥离。
+      if (source.startsWith("#|", i)) {
+        let depth = 0;
+        while (i < n) {
+          if (source.startsWith("#|", i)) { depth++; out += "  "; i += 2; }
+          else if (source.startsWith("|#", i)) {
+            depth--; out += "  "; i += 2;
+            if (depth <= 0) break;
+          } else { out += source[i] === "\n" ? "\n" : " "; i++; }
+        }
+        continue;
+      }
       // ; 行注释与字符字面量 \a/\newline/\( 整段剥离；
       // 字符串与正则 #"..." 走通用双引号分支，关键字 :name
       // 保留供 ns 子句解析、引用处再排除。
@@ -1573,6 +2138,45 @@ function stripCommentsAndStrings(source: string, python: boolean, go = false, ru
       if (c === "\\" && next && !prevIdent) {
         const ch = /^\\(?:[A-Za-z][A-Za-z0-9]*|.)/.exec(source.slice(i));
         if (ch) { blankTo(i + ch[0].length); continue; }
+      }
+    }
+    if (janet) {
+      // # 行注释与反引号长字符串（n 个反引号开、
+      // 同数收，可跨行，@`...` 长缓冲区同理）
+      // 整段剥离；普通字符串走通用双引号分支，
+      // 关键字 :name 保留供 import 子句解析、
+      // 引用处再排除，引号 'name 保留同理。
+      if (c === "#") {
+        while (i < n && source[i] !== "\n") { out += " "; i++; }
+        continue;
+      }
+      if (c === "`") {
+        let ticks = 0;
+        while (i + ticks < n && source[i + ticks] === "`") ticks++;
+        const fence = "`".repeat(ticks);
+        const close = source.indexOf(fence, i + ticks);
+        blankTo(close < 0 ? n : close + ticks);
+        continue;
+      }
+    }
+    if (hy) {
+      // ; 行注释、shebang 与括号字符串
+      // #[[ ... ]] / #[tag[ ... ]tag] 整段
+      // 剥离；普通字符串走通用双引号分支，
+      // 关键字 :name 与引号 'name 保留供
+      // 导入解析、引用处再排除。
+      if (c === ";" || source.startsWith("#!", i)) {
+        while (i < n && source[i] !== "\n") { out += " "; i++; }
+        continue;
+      }
+      if (source.startsWith("#[", i)) {
+        const openM = /^#\[([^\[\]]*)\[/.exec(source.slice(i));
+        if (openM) {
+          const close = "]" + openM[1]! + "]";
+          const at = source.indexOf(close, i + openM[0].length);
+          blankTo(at < 0 ? n : at + close.length);
+          continue;
+        }
       }
     }
     if (ocaml) {
@@ -2231,15 +2835,15 @@ function stripCommentsAndStrings(source: string, python: boolean, go = false, ru
         if (closed) { blankTo(j); continue; }
       }
     }
-    if (!python && !ruby && !lua && !elixir && !erlang && !haskell && !clojure && !ocaml && !rlang && !julia && !perl && !shell && !powershell && !nim && !crystal && !rescript && c === "/" && next === "/") {
+    if (!python && !ruby && !lua && !elixir && !erlang && !haskell && !clojure && !ocaml && !rlang && !julia && !perl && !shell && !powershell && !nim && !crystal && !rescript && !janet && !hy && c === "/" && next === "/") {
       while (i < n && source[i] !== "\n") { out += " "; i++; }
-    } else if (!python && !ruby && !lua && !elixir && !erlang && !haskell && !clojure && !ocaml && !rlang && !julia && !perl && !shell && !powershell && !nim && !crystal && !gleam && !fsharp && c === "/" && next === "*") {
+    } else if (!python && !ruby && !lua && !elixir && !erlang && !haskell && !clojure && !ocaml && !rlang && !julia && !perl && !shell && !powershell && !nim && !crystal && !gleam && !fsharp && !janet && !hy && c === "/" && next === "*") {
       // Rust/Kotlin/Swift/Scala/Dart/V/Odin/ReScript/Move 块注释可嵌套，其余语言首个 */ 收尾。
       let depth = 0;
       while (i < n) {
         if (source[i] === "/" && source[i + 1] === "*") {
           depth++; out += "  "; i += 2;
-          if (!rust && !kotlin && !swift && !scala && !dart && !vlang && !odin && !rescript && !move) {
+          if (!rust && !kotlin && !swift && !scala && !dart && !vlang && !odin && !rescript && !move && !wgsl) {
             while (i < n && !(source[i] === "*" && source[i + 1] === "/")) {
               out += source[i] === "\n" ? "\n" : " "; i++;
             }
@@ -2277,10 +2881,10 @@ function stripCommentsAndStrings(source: string, python: boolean, go = false, ru
         out += source[i] === "\n" ? "\n" : " "; i++;
       }
       if (i < n) { out += " "; i++; }
-    } else if (c === '"' || (c === "'" && !sv && !vhdl && !ada && !rust && !haskell && !clojure && !ocaml && !julia && !gleam && !rescript && !fsharp && !move
+    } else if (c === '"' || (c === "'" && !sv && !vhdl && !ada && !rust && !haskell && !clojure && !janet && !hy && !ocaml && !julia && !gleam && !rescript && !fsharp && !move
       // C++ 数字分隔符 1'000'000 的 ' 不是字符字面量起头。
       && !(cpp && /[0-9]/.test(source[i - 1] ?? "") && /[0-9]/.test(next)))
-      || (!sv && !python && !rust && !lua && !elixir && !erlang && !haskell && !clojure && !ocaml && !shell && !powershell && !gleam && c === "`")) {
+      || (!sv && !python && !rust && !lua && !elixir && !erlang && !haskell && !clojure && !janet && !hy && !ocaml && !shell && !powershell && !gleam && c === "`")) {
       const quote = c;
       const triple = python && source.startsWith(quote.repeat(3), i);
       out += " "; i += triple ? 3 : 1;
@@ -2669,13 +3273,31 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   const wat = ext === ".wat";
   const glsl = ext === ".glsl" || ext === ".vert" || ext === ".frag";
   const hlsl = ext === ".hlsl" || ext === ".hlsli";
-  const cpp = [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx"].includes(ext);
-  const clang = ext === ".c" || ext === ".h" || cpp;
+  const metal = ext === ".metal";
+  const wgsl = ext === ".wgsl";
+  const slang = ext === ".slang";
+  const cuda = ext === ".cu" || ext === ".cuh";
+  const opencl = ext === ".cl";
+  const ispc = ext === ".ispc";
+  const modelica = ext === ".mo";
+  const openscad = ext === ".scad";
+  const cadence = ext === ".cdc";
+  const sway = ext === ".sw";
+  const clarity = ext === ".clar";
+  const racket = ext === ".rkt";
+  const scheme = ext === ".scm" || ext === ".ss";
+  const commonLisp = ext === ".lisp" || ext === ".lsp";
+  const emacsLisp = ext === ".el";
+  const fennel = ext === ".fnl";
+  const janet = ext === ".janet";
+  const hy = ext === ".hy";
+  const cpp = [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".cu", ".cuh"].includes(ext);
+  const clang = ext === ".c" || ext === ".h" || opencl || ispc || cpp;
   const hash = createHash("sha256").update(source).digest("hex");
   // 导入的 specifier 在字符串里：先从原文抽导入，再剥离扫定义/引用。
   const imports: ImportEdge[] = [];
   const rawLines = source.split("\n");
-  const stripped = stripCommentsAndStrings(source, python || vyper, go, rust, java, kotlin, csharp, php, ruby, swift, scala, dart, lua, elixir, erlang, haskell || purescript || elm, clojure, ocaml, rlang, julia, cpp, perl, shell, powershell, groovy, zig, nim, crystal, dlang, vlang, odin, haxe, gleam, rescript, purescript || elm, fsharp, move, sv, vhdl, ada, fortran, cobol, pascal, asm, wat);
+  const stripped = stripCommentsAndStrings(source, python || vyper, go, rust, java, kotlin, csharp, php, ruby, swift, scala, dart, lua || fennel, elixir, erlang, haskell || purescript || elm, clojure || clarity || racket || scheme || commonLisp || emacsLisp || fennel, ocaml, rlang, julia, cpp, perl, shell, powershell, groovy, zig, nim, crystal, dlang, vlang, odin, haxe, gleam, rescript, purescript || elm, fsharp, move, sv, vhdl, ada, fortran, cobol, pascal, asm, wat, wgsl, janet, hy);
   const lines = stripped.split("\n");
   // Haskell module 头预扫：导出清单决定 exported（无清单全导出，
   // 无 module 头按 Main 只导出 main）；Widget(..) 记入
@@ -2891,6 +3513,930 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   const watExports = new Set<string>();
   const glslSkipLines = new Set<number>();
   const hlslSkipLines = new Set<number>();
+  const metalSkipLines = new Set<number>();
+  const wgslSkipLines = new Set<number>();
+  const slangSkipLines = new Set<number>();
+  const modelicaSkipLines = new Set<number>();
+  const openscadSkipLines = new Set<number>();
+  const racketSkipLines = new Set<number>();
+  const racketExports = new Set<string>();
+  let racketAllDefinedOut = false;
+  if (racket) {
+    // Racket 导入/导出：(require spec...) spec 可为
+    // 模块路径符号 racket/list、相对字符串
+    // "util.rkt"（按本文件目录解析本地文件）、
+    // (only-in mod name...) / (rename-in mod
+    // [old new]) 登记名字、(prefix-in pre: mod) /
+    // (except-in mod ...) 整模块不逐名登记、
+    // (for-syntax mod) 等相位包装递归、
+    // (lib "path") / (file "path") 记路径原文。
+    // 裸模块路径无包映射不猜本地文件 external。
+    // (provide name... / (all-defined-out) /
+    // (struct-out name) / (rename-out [old new]) /
+    // (contract-out [name 契约]...)) 决定导出
+    // （无 provide 全不导出，同 Racket 模块口径）。
+    // #lang 行与 require/provide 形式整段行号记入
+    // racketSkipLines 供引用扫描跳过。关键词与
+    // 符号用剥离文本核对，字符串路径从原文同段抽
+    // （剥离保长对齐）。
+    const lineAt = (pos: number) => stripped.slice(0, pos).split("\n").length;
+    const balancedEnd = (start: number): number => {
+      let depth = 0;
+      for (let j = start; j < stripped.length; j++) {
+        const ch = stripped[j]!;
+        if (ch === "(" || ch === "[" || ch === "{") depth++;
+        else if (ch === ")" || ch === "]" || ch === "}") {
+          depth--;
+          if (depth <= 0) return j + 1;
+        }
+      }
+      return stripped.length;
+    };
+    const splitItems = (text: string, base: number): { text: string; pos: number }[] => {
+      const items: { text: string; pos: number }[] = [];
+      let j = 0;
+      while (j < text.length) {
+        while (j < text.length && /[\s,]/.test(text[j]!)) j++;
+        if (j >= text.length) break;
+        const start = j;
+        const ch = text[j]!;
+        if (ch === "(" || ch === "[" || ch === "{") {
+          let depth = 0;
+          while (j < text.length) {
+            const c2 = text[j]!;
+            if (c2 === "(" || c2 === "[" || c2 === "{") depth++;
+            else if (c2 === ")" || c2 === "]" || c2 === "}") {
+              depth--;
+              if (depth <= 0) { j++; break; }
+            }
+            j++;
+          }
+        } else {
+          while (j < text.length && !/[\s,()\[\]{}]/.test(text[j]!)) j++;
+        }
+        items.push({ text: text.slice(start, j), pos: base + start });
+      }
+      return items;
+    };
+    const symRe = /^[A-Za-z_][\w\-+*\/?!<>=]*$/;
+    const rawSlice = (item: { text: string; pos: number }) =>
+      source.slice(item.pos, item.pos + item.text.length);
+    const pushImport = (pos: number, specifier: string,
+      names: { imported: string; local: string }[]) => {
+      const rel = specifier.startsWith("./") || specifier.startsWith("../")
+        ? specifier
+        : /^[^/]+\.rkt$/.test(specifier) || specifier.includes("/")
+          && specifier.endsWith(".rkt") ? `./${specifier}` : null;
+      const resolved = rel ? resolveSpecifier(file, rel) : null;
+      imports.push({
+        file, line: lineAt(pos), specifier,
+        resolvedFile: resolved?.resolvedFile ?? null,
+        external: resolved ? resolved.external : true,
+        names, reexport: false,
+      });
+    };
+    const parseRequireSpec = (item: { text: string; pos: number }): void => {
+      const raw = rawSlice(item);
+      const strM = /^"([^"]+)"$/.exec(raw.trim());
+      if (strM) { pushImport(item.pos, strM[1]!, []); return; }
+      const text = item.text.trim();
+      if (!text.startsWith("(")) {
+        if (/^[A-Za-z][\w-]*(?:\/[\w-]+)*$/.test(text)) {
+          pushImport(item.pos, text, []);
+        }
+        return;
+      }
+      const inner = text.slice(1, text.endsWith(")") ? -1 : undefined);
+      const parts = splitItems(inner, item.pos + 1);
+      if (!parts.length) return;
+      const head = parts[0]!.text;
+      if (head === "only-in" && parts.length >= 2) {
+        const names = parts.slice(2)
+          .filter((x) => symRe.test(x.text))
+          .map((x) => ({ imported: x.text, local: x.text }));
+        const sub = parts[1]!;
+        const subRaw = rawSlice(sub);
+        const sm = /^"([^"]+)"$/.exec(subRaw.trim());
+        pushImport(item.pos, sm ? sm[1]! : sub.text, names);
+      } else if (head === "rename-in" && parts.length >= 2) {
+        const names: { imported: string; local: string }[] = [];
+        for (const x of parts.slice(2)) {
+          const pair = splitItems(
+            x.text.replace(/^[\[(]/, "").replace(/[\])]$/, ""), 0);
+          if (pair.length >= 2 && symRe.test(pair[0]!.text)
+            && symRe.test(pair[1]!.text)) {
+            names.push({ imported: pair[0]!.text, local: pair[1]!.text });
+          }
+        }
+        const sub = parts[1]!;
+        const sm = /^"([^"]+)"$/.exec(rawSlice(sub).trim());
+        pushImport(item.pos, sm ? sm[1]! : sub.text, names);
+      } else if ((head === "prefix-in" || head === "except-in")
+        && parts.length >= 2) {
+        const sub = head === "prefix-in" ? parts[2] : parts[1];
+        if (sub) {
+          const sm = /^"([^"]+)"$/.exec(rawSlice(sub).trim());
+          pushImport(item.pos, sm ? sm[1]! : sub.text, []);
+        }
+      } else if (["for-syntax", "for-template", "for-label"].includes(head)) {
+        for (const x of parts.slice(1)) parseRequireSpec(x);
+      } else if (head === "for-meta" && parts.length >= 3) {
+        for (const x of parts.slice(2)) parseRequireSpec(x);
+      } else if ((head === "lib" || head === "file" || head === "planet")
+        && parts.length >= 2) {
+        const sm = /^"([^"]+)"$/.exec(rawSlice(parts[1]!).trim());
+        pushImport(item.pos, sm ? sm[1]! : parts[1]!.text, []);
+      } else if (head === "submod" && parts.length >= 2) {
+        parseRequireSpec(parts[1]!);
+      }
+    };
+    const markSkip = (start: number, end: number) => {
+      for (let ln = lineAt(start); ln <= lineAt(Math.max(start, end - 1)); ln++) {
+        racketSkipLines.add(ln);
+      }
+    };
+    lines.forEach((line, idx) => {
+      if (/^\s*#lang\b/.test(line)) racketSkipLines.add(idx + 1);
+    });
+    for (const formM of stripped.matchAll(/\(\s*(require|provide)\b/g)) {
+      // 只认顶格形式（行首括号），缩进 require 是
+      // module+ 等子模块内形式，不冒充顶层导入/导出。
+      const lineStart = stripped.lastIndexOf("\n", formM.index) + 1;
+      if (stripped.slice(lineStart, formM.index).trim() !== "") continue;
+      const end = balancedEnd(formM.index);
+      markSkip(formM.index, end);
+      // 字符串路径在剥离文本里是空白：按原文字符串
+      // 段回填，其余位置用剥离文本（注释不算）。
+      const rawInner = source.slice(formM.index + formM[0].length, end - 1);
+      const stripInner = stripped.slice(formM.index + formM[0].length, end - 1);
+      let inner = "";
+      let inStr = false;
+      for (let k = 0; k < rawInner.length; k++) {
+        const ch = rawInner[k]!;
+        if (inStr) {
+          inner += ch;
+          if (ch === "\\") { inner += rawInner[k + 1] ?? ""; k++; }
+          else if (ch === '"') inStr = false;
+        } else if (ch === '"' && stripInner[k] === " ") {
+          inStr = true;
+          inner += ch;
+        } else inner += stripInner[k]!;
+      }
+      const items = splitItems(inner, formM.index + formM[0].length);
+      if (formM[1] === "require") {
+        for (const item of items) parseRequireSpec(item);
+      } else {
+        for (const item of items) {
+          const text = item.text.trim();
+          if (symRe.test(text)) { racketExports.add(text); continue; }
+          if (!text.startsWith("(")) continue;
+          const parts = splitItems(
+            text.slice(1, text.endsWith(")") ? -1 : undefined), 0);
+          if (!parts.length) continue;
+          const head = parts[0]!.text;
+          if (head === "all-defined-out") racketAllDefinedOut = true;
+          else if (head === "struct-out" && parts[1]) {
+            racketExports.add(parts[1]!.text);
+          } else if (head === "rename-out" || head === "contract-out") {
+            for (const x of parts.slice(1)) {
+              const pair = splitItems(
+                x.text.replace(/^[\[(]/, "").replace(/[\])]$/, ""), 0);
+              if (pair.length && symRe.test(pair[0]!.text)) {
+                racketExports.add(pair[0]!.text);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  const schemeSkipLines = new Set<number>();
+  const schemeExports = new Set<string>();
+  if (scheme) {
+    // Scheme 导入/导出：(import (scheme base)
+    // (only (srfi 1) fold) (rename (foo) (old new))
+    // (prefix (foo) pre:) (except (foo) x))，库名
+    // 各段以 / 连记 specifier（scheme/base、
+    // srfi/1），无库搜索路径映射不猜本地文件
+    // external；only/rename 登记名字，prefix/
+    // except 整库不逐名登记，修饰可嵌套递归。
+    // (export name (rename old new)) 决定导出
+    // （无 export 不导出）；(load "util.scm") /
+    // (include "util.scm") 相对字符串按本文件
+    // 目录解析本地文件。import/export 可在
+    // define-library 内缩进，行首形式即认；
+    // 整段行号记入 schemeSkipLines 跳过引用。
+    const lineAt = (pos: number) => stripped.slice(0, pos).split("\n").length;
+    const balancedEnd = (start: number): number => {
+      let depth = 0;
+      for (let j = start; j < stripped.length; j++) {
+        const ch = stripped[j]!;
+        if (ch === "(" || ch === "[" || ch === "{") depth++;
+        else if (ch === ")" || ch === "]" || ch === "}") {
+          depth--;
+          if (depth <= 0) return j + 1;
+        }
+      }
+      return stripped.length;
+    };
+    const splitItems = (text: string, base: number): { text: string; pos: number }[] => {
+      const items: { text: string; pos: number }[] = [];
+      let j = 0;
+      while (j < text.length) {
+        while (j < text.length && /[\s,]/.test(text[j]!)) j++;
+        if (j >= text.length) break;
+        const start = j;
+        const ch = text[j]!;
+        if (ch === "(" || ch === "[" || ch === "{") {
+          let depth = 0;
+          while (j < text.length) {
+            const c2 = text[j]!;
+            if (c2 === "(" || c2 === "[" || c2 === "{") depth++;
+            else if (c2 === ")" || c2 === "]" || c2 === "}") {
+              depth--;
+              if (depth <= 0) { j++; break; }
+            }
+            j++;
+          }
+        } else {
+          while (j < text.length && !/[\s,()\[\]{}]/.test(text[j]!)) j++;
+        }
+        items.push({ text: text.slice(start, j), pos: base + start });
+      }
+      return items;
+    };
+    const symRe = /^[A-Za-z_][\w\-+*\/?!<>=]*$/;
+    const innerOf = (item: { text: string; pos: number }) =>
+      splitItems(item.text.slice(1, item.text.endsWith(")") ? -1 : undefined),
+        item.pos + 1);
+    const libName = (item: { text: string; pos: number }): string | null => {
+      const text = item.text.trim();
+      if (!text.startsWith("(")) return null;
+      const parts = innerOf(item).map((x) => x.text);
+      if (!parts.length
+        || !parts.every((x) => /^[A-Za-z0-9_][\w\-+]*$/.test(x))) return null;
+      return parts.join("/");
+    };
+    const parseImportSpec = (
+      item: { text: string; pos: number },
+      names: { imported: string; local: string }[],
+    ): void => {
+      const text = item.text.trim();
+      if (!text.startsWith("(")) return;
+      const parts = innerOf(item);
+      if (!parts.length) return;
+      const head = parts[0]!.text;
+      if (head === "only" && parts.length >= 2) {
+        const sub = parts.slice(2).filter((x) => symRe.test(x.text))
+          .map((x) => ({ imported: x.text, local: x.text }));
+        parseImportSpec(parts[1]!, [...names, ...sub]);
+      } else if (head === "rename" && parts.length >= 2) {
+        const sub: { imported: string; local: string }[] = [];
+        for (const x of parts.slice(2)) {
+          const pair = innerOf(x);
+          if (pair.length >= 2 && symRe.test(pair[0]!.text)
+            && symRe.test(pair[1]!.text)) {
+            sub.push({ imported: pair[0]!.text, local: pair[1]!.text });
+          }
+        }
+        parseImportSpec(parts[1]!, [...names, ...sub]);
+      } else if ((head === "except" || head === "prefix")
+        && parts.length >= 2) {
+        parseImportSpec(parts[1]!, names);
+      } else {
+        const specifier = libName(item);
+        if (specifier) {
+          imports.push({
+            file, line: lineAt(item.pos), specifier,
+            resolvedFile: null, external: true, names, reexport: false,
+          });
+        }
+      }
+    };
+    const markSkip = (start: number, end: number) => {
+      for (let ln = lineAt(start); ln <= lineAt(Math.max(start, end - 1)); ln++) {
+        schemeSkipLines.add(ln);
+      }
+    };
+    for (const formM of stripped.matchAll(
+      /^[ \t]*\(\s*(import|export|load|include|include-ci)\b/gm)) {
+      const open = formM.index + formM[0].indexOf("(");
+      const end = balancedEnd(open);
+      markSkip(open, end);
+      const rawInner = source.slice(open + formM[0].length
+        - formM[0].indexOf("("), end - 1);
+      const stripInner = stripped.slice(open + formM[0].length
+        - formM[0].indexOf("("), end - 1);
+      let inner = "";
+      let inStr = false;
+      for (let k = 0; k < rawInner.length; k++) {
+        const ch = rawInner[k]!;
+        if (inStr) {
+          inner += ch;
+          if (ch === "\\") { inner += rawInner[k + 1] ?? ""; k++; }
+          else if (ch === '"') inStr = false;
+        } else if (ch === '"' && stripInner[k] === " ") {
+          inStr = true;
+          inner += ch;
+        } else inner += stripInner[k]!;
+      }
+      const items = splitItems(inner, open + formM[0].length
+        - formM[0].indexOf("("));
+      if (formM[1] === "import") {
+        for (const item of items) parseImportSpec(item, []);
+      } else if (formM[1] === "export") {
+        for (const item of items) {
+          const text = item.text.trim();
+          if (symRe.test(text)) { schemeExports.add(text); continue; }
+          if (!text.startsWith("(")) continue;
+          const parts = innerOf(item);
+          if (parts[0]?.text === "rename" && parts[1]
+            && symRe.test(parts[1]!.text)) {
+            schemeExports.add(parts[1]!.text);
+          }
+        }
+      } else {
+        for (const item of items) {
+          const sm = /^"([^"]+)"$/.exec(item.text.trim());
+          if (!sm) continue;
+          const specifier = sm[1]!;
+          const rel = specifier.startsWith("./")
+            || specifier.startsWith("../") ? specifier
+            : /^[^/]+\.(?:scm|ss)$/.test(specifier)
+              || (specifier.includes("/")
+                && /\.(?:scm|ss)$/.test(specifier))
+              ? `./${specifier}` : null;
+          const resolved = rel ? resolveSpecifier(file, rel) : null;
+          imports.push({
+            file, line: lineAt(open), specifier,
+            resolvedFile: resolved?.resolvedFile ?? null,
+            external: resolved ? resolved.external : true,
+            names: [], reexport: false,
+          });
+        }
+      }
+    }
+  }
+  const commonLispSkipLines = new Set<number>();
+  const commonLispExports = new Set<string>();
+  if (commonLisp) {
+    // Common Lisp 导入/导出：(defpackage :foo
+    // (:use :cl) (:export :bar #:baz)
+    // (:import-from :acme :helper)) 的 export
+    // 清单与 (export '(bar baz)) / (export 'bar)
+    // 决定导出（无清单不导出，defpackage 本身
+    // 导出）；(ql:quickload :alexandria) /
+    // (asdf:load-system "x") / (require :sb-posix)
+    // / (use-package :foo) 登记外部导入边（无
+    // ASDF/Quicklisp 系统映射不猜本地文件）；
+    // (load "helper.lisp") 相对字符串按本文件
+    // 目录解析本地文件。整段行号记入 skip 跳过
+    // 引用。注 .cl 已属 OpenCL，不收。
+    const lineAt = (pos: number) => stripped.slice(0, pos).split("\n").length;
+    const balancedEnd = (start: number): number => {
+      let depth = 0;
+      for (let j = start; j < stripped.length; j++) {
+        const ch = stripped[j]!;
+        if (ch === "(") depth++;
+        else if (ch === ")") {
+          depth--;
+          if (depth <= 0) return j + 1;
+        }
+      }
+      return stripped.length;
+    };
+    const markSkip = (start: number, end: number) => {
+      for (let ln = lineAt(start); ln <= lineAt(Math.max(start, end - 1)); ln++) {
+        commonLispSkipLines.add(ln);
+      }
+    };
+    const symOf = (raw: string): string | null => {
+      const m = /^(?:#?:)?([A-Za-z_*+][\w\-+*/!?<>=]*)$/.exec(raw.trim());
+      return m ? m[1]! : null;
+    };
+    for (const formM of stripped.matchAll(
+      /^[ \t]*\(\s*(defpackage|export|load|require|use-package|ql:quickload|asdf:load-system)\b/gm)) {
+      const open = formM.index + formM[0].indexOf("(");
+      const end = balancedEnd(open);
+      markSkip(open, end);
+      const head = formM[1]!;
+      const stripInner = stripped.slice(open, end);
+      const rawInner = source.slice(open, end);
+      if (head === "defpackage") {
+        for (const impM of stripInner.matchAll(
+          /\(\s*:import-from\s+#?:([A-Za-z][\w\-]*)((?:\s+#?:[A-Za-z_*+][\w\-+*/!?<>=]*)+)\s*\)/g)) {
+          const names = impM[2]!.trim().split(/\s+/)
+            .map((tok) => symOf(tok))
+            .filter((x): x is string => !!x)
+            .map((x) => ({ imported: x, local: x }));
+          imports.push({
+            file, line: lineAt(open), specifier: impM[1]!,
+            resolvedFile: null, external: true,
+            names, reexport: false,
+          });
+        }
+        const expM = /\(\s*:export\b([^)]*)\)/.exec(stripInner);
+        if (expM) {
+          for (const tok of expM[1]!.split(/\s+/)) {
+            const sym = symOf(tok);
+            if (sym) commonLispExports.add(sym);
+          }
+        }
+      } else if (head === "export") {
+        for (const tok of stripInner.replace(/[()']/g, " ").split(/\s+/)) {
+          if (tok === "export") continue;
+          const sym = symOf(tok);
+          if (sym) commonLispExports.add(sym);
+        }
+      } else if (head === "load") {
+        const sm = /\(\s*load\s+"([^"]+)"/.exec(rawInner);
+        if (sm && stripInner.startsWith("(load")) {
+          const specifier = sm[1]!;
+          const rel = specifier.startsWith("./")
+            || specifier.startsWith("../") ? specifier
+            : /\.(?:lisp|lsp)$/.test(specifier)
+              ? `./${specifier}` : null;
+          const resolved = rel ? resolveSpecifier(file, rel) : null;
+          imports.push({
+            file, line: lineAt(open), specifier,
+            resolvedFile: resolved?.resolvedFile ?? null,
+            external: resolved ? resolved.external : true,
+            names: [], reexport: false,
+          });
+        }
+      } else {
+        const km = /#?:([A-Za-z][\w\-]*)/.exec(stripInner.slice(head.length + 1));
+        const sm = /"([^"]+)"/.exec(rawInner);
+        const specifier = km?.[1] ?? sm?.[1] ?? null;
+        if (specifier) {
+          imports.push({
+            file, line: lineAt(open), specifier,
+            resolvedFile: null, external: true,
+            names: [], reexport: false,
+          });
+        }
+      }
+    }
+  }
+  const emacsLispSkipLines = new Set<number>();
+  const emacsLispAutoloadLines = new Set<number>();
+  let emacsLispProvide = false;
+  if (emacsLisp) {
+    // Emacs Lisp 导入/导出：无模块私有，顶格
+    // (provide 'feature) 在场时顶格定义全导出
+    // （provide 本身按 class 登记、名字为
+    // feature）；无 provide 时仅 ;;;###autoload
+    // cookie 紧邻前一行的定义导出。(require
+    // 'feature) 登记外部导入边（无 load-path/
+    // feature 映射不猜本地文件，specifier 记
+    // feature）；(require 'feature "file") 的
+    // specifier 仍记 feature、resolvedFile 按
+    // 字符串路径解析；(load "file")/(load-file
+    // "file") specifier 记字符串；(autoload
+    // 'name "file" ...) 登记导入名。字符串路径
+    // 口径：.el 后缀按本文件目录解析（裸名按
+    // ./ 处理），无后缀补 .el 后解析，其余后缀
+    // 与绝对路径不猜、external。导入/导出形式
+    // 整段行号记入 skip 跳过引用；注释/字符串
+    // 里的形式不算（剥离文本核对关键词、原文
+    // 抽字符串，同 Common Lisp load 口径）。
+    rawLines.forEach((raw, idx) => {
+      if (/^[ \t]*;;;###autoload\b/.test(raw)) {
+        emacsLispAutoloadLines.add(idx + 2);
+      }
+    });
+    const lineAt = (pos: number) => stripped.slice(0, pos).split("\n").length;
+    const balancedEnd = (start: number): number => {
+      let depth = 0;
+      for (let j = start; j < stripped.length; j++) {
+        const ch = stripped[j]!;
+        if (ch === "(") depth++;
+        else if (ch === ")") {
+          depth--;
+          if (depth <= 0) return j + 1;
+        }
+      }
+      return stripped.length;
+    };
+    const markSkip = (start: number, end: number) => {
+      for (let ln = lineAt(start); ln <= lineAt(Math.max(start, end - 1)); ln++) {
+        emacsLispSkipLines.add(ln);
+      }
+    };
+    const resolveElPath = (specifier: string) => {
+      if (specifier.startsWith("/") || specifier.startsWith("~")) return null;
+      const base = specifier.split("/").pop() ?? "";
+      const withExt = base.endsWith(".el") ? specifier
+        : !base.includes(".") ? `${specifier}.el` : null;
+      if (!withExt) return null;
+      const rel = withExt.startsWith("./") || withExt.startsWith("../")
+        ? withExt : `./${withExt}`;
+      return resolveSpecifier(file, rel);
+    };
+    const sym = "([A-Za-z_*+][\\w\\-+*/!?<>=]*)";
+    for (const formM of stripped.matchAll(
+      /^[ \t]*\(\s*(provide|require|load-file|load|autoload)\b/gm)) {
+      const open = formM.index + formM[0].indexOf("(");
+      const end = balancedEnd(open);
+      markSkip(open, end);
+      const head = formM[1]!;
+      const stripInner = stripped.slice(open, end);
+      const rawInner = source.slice(open, end);
+      if (head === "provide") {
+        if (formM[0].indexOf("(") === 0
+          && new RegExp(`^\\(\\s*provide\\s+'${sym}`).test(stripInner)) {
+          emacsLispProvide = true;
+        }
+      } else if (head === "require") {
+        const fm = new RegExp(`^\\(\\s*require\\s+'${sym}`).exec(stripInner);
+        if (fm) {
+          const sm = new RegExp(
+            `^\\(\\s*require\\s+'${sym}\\s+"([^"]+)"`).exec(rawInner);
+          const resolved = sm ? resolveElPath(sm[2]!) : null;
+          imports.push({
+            file, line: lineAt(open), specifier: fm[1]!,
+            resolvedFile: resolved?.resolvedFile ?? null,
+            external: resolved ? resolved.external : true,
+            names: [], reexport: false,
+          });
+        }
+      } else if (head === "autoload") {
+        const am = new RegExp(
+          `^\\(\\s*autoload\\s+'${sym}\\s+"([^"]+)"`).exec(rawInner);
+        if (am && new RegExp(`^\\(\\s*autoload\\s+'${sym}`).test(stripInner)) {
+          const resolved = resolveElPath(am[2]!);
+          imports.push({
+            file, line: lineAt(open), specifier: am[2]!,
+            resolvedFile: resolved?.resolvedFile ?? null,
+            external: resolved ? resolved.external : true,
+            names: [{ imported: am[1]!, local: am[1]! }],
+            reexport: false,
+          });
+        }
+      } else {
+        const sm = /^\(\s*load(?:-file)?\s+"([^"]+)"/.exec(rawInner);
+        if (sm && /^\(\s*load(?:-file)?\b/.test(stripInner)) {
+          const resolved = resolveElPath(sm[1]!);
+          imports.push({
+            file, line: lineAt(open), specifier: sm[1]!,
+            resolvedFile: resolved?.resolvedFile ?? null,
+            external: resolved ? resolved.external : true,
+            names: [], reexport: false,
+          });
+        }
+      }
+    }
+  }
+  const fennelSkipLines = new Set<number>();
+  const fennelExports = new Set<string>();
+  if (fennel) {
+    // Fennel 导入/导出：(require :mod) /
+    // (require "mod") / (include :mod) /
+    // (require-macros :mod) 登记导入边，无
+    // fennel.path 搜索路径映射不猜本地文件
+    // （同 Lua require 口径），external、
+    // resolvedFile 为 null；(local name
+    // (require ...)) 登记本地名，解构
+    // (local {: helper} (require ...)) 登记
+    // 解构名，(import-macros {: name} :mod)
+    // 登记宏名。导入形式整段行号记入 skip
+    // 跳过引用；注释/字符串里的形式不算
+    // （剥离文本核对关键词、原文抽字符串）。
+    // 导出认文件末尾顶格表字面量（模块返回
+    // 表）：{: name} 简写与 {:key name} 的
+    // 值名导出，嵌套表内名字不算；末尾裸
+    // 符号（模块表变量）本身导出。
+    const lineAt = (pos: number) => stripped.slice(0, pos).split("\n").length;
+    const balancedEnd = (start: number): number => {
+      let depth = 0;
+      for (let j = start; j < stripped.length; j++) {
+        const ch = stripped[j]!;
+        if (ch === "(" || ch === "[" || ch === "{") depth++;
+        else if (ch === ")" || ch === "]" || ch === "}") {
+          depth--;
+          if (depth <= 0) return j + 1;
+        }
+      }
+      return stripped.length;
+    };
+    const markSkip = (start: number, end: number) => {
+      for (let ln = lineAt(start); ln <= lineAt(Math.max(start, end - 1)); ln++) {
+        fennelSkipLines.add(ln);
+      }
+    };
+    const sym = "([A-Za-z_][\\w\\-?!]*)";
+    const destructureNames = (inner: string): string[] => {
+      const names: string[] = [];
+      const toks = inner.split(/[\s,]+/).filter(Boolean);
+      for (let i = 0; i < toks.length; i++) {
+        const t = toks[i]!;
+        if (t === ":") {
+          const nx = toks[i + 1];
+          if (nx && new RegExp(`^${sym}$`).test(nx)
+            && !FENNEL_KEYWORDS.has(nx)) names.push(nx);
+          i++;
+        } else if (/^:[A-Za-z_]/.test(t)) {
+          const nx = toks[i + 1];
+          if (nx && new RegExp(`^${sym}$`).test(nx)
+            && !FENNEL_KEYWORDS.has(nx)) { names.push(nx); i++; }
+        } else if (t === "&") {
+          const nx = toks[i + 1];
+          if (nx && new RegExp(`^${sym}$`).test(nx)
+            && !FENNEL_KEYWORDS.has(nx)) { names.push(nx); i++; }
+        } else if (new RegExp(`^${sym}$`).test(t)
+          && !FENNEL_KEYWORDS.has(t)) {
+          names.push(t);
+        }
+      }
+      return names;
+    };
+    for (const formM of stripped.matchAll(
+      /\(\s*(require-macros|import-macros|require|include)\b/g)) {
+      const open = formM.index + formM[0].indexOf("(");
+      const end = balancedEnd(open);
+      markSkip(open, end);
+      const head = formM[1]!;
+      const stripInner = stripped.slice(open, end);
+      const rawInner = source.slice(open, end);
+      const kwM = new RegExp(
+        `^\\(\\s*${head}\\s+(?:\\{[^}]*\\}\\s+)?:([A-Za-z0-9_][\\w.\\-/]*)`).exec(stripInner);
+      const strM = new RegExp(
+        `^\\(\\s*${head}\\s+(?:\\{[^}]*\\}\\s+)?"([^"]+)"`).exec(rawInner);
+      const specifier = kwM?.[1] ?? (strM
+        && new RegExp(`^\\(\\s*${head}\\b`).test(stripInner)
+        ? strM[1]! : null);
+      if (!specifier) continue;
+      const names: { imported: string; local: string }[] = [];
+      if (head === "import-macros") {
+        const brace = /\{([^}]*)\}/.exec(stripInner);
+        if (brace) {
+          for (const n of destructureNames(brace[1]!)) {
+            names.push({ imported: n, local: n });
+          }
+        }
+      } else {
+        const lineStart = stripped.lastIndexOf("\n", open) + 1;
+        const prefix = stripped.slice(lineStart, open);
+        const bindM = new RegExp(
+          `\\(\\s*(?:local|var)\\s+${sym}\\s+$`).exec(prefix);
+        const destM = /\(\s*(?:local|var)\s+\{([^}]*)\}\s+$/.exec(prefix);
+        if (bindM && !FENNEL_KEYWORDS.has(bindM[1]!)) {
+          const leaf = specifier.split(/[./]/).filter(Boolean).pop()
+            ?? specifier;
+          names.push({ imported: leaf, local: bindM[1]! });
+        } else if (destM) {
+          for (const n of destructureNames(destM[1]!)) {
+            names.push({ imported: n, local: n });
+          }
+        }
+      }
+      imports.push({
+        file, line: lineAt(open), specifier,
+        resolvedFile: null, external: true,
+        names, reexport: false,
+      });
+    }
+    // 末尾顶格表字面量为模块导出表（取最后一个）。
+    let exportSpan: [number, number] | null = null;
+    for (const tableM of stripped.matchAll(/^\{/gm)) {
+      exportSpan = [tableM.index, balancedEnd(tableM.index)];
+    }
+    if (exportSpan) {
+      const inner = stripped.slice(exportSpan[0] + 1, exportSpan[1] - 1);
+      let depth = 0;
+      const toks: string[] = [];
+      for (const t of inner.split(/(\s+|[()[\]{}])/)) {
+        if (!t || /^\s+$/.test(t)) continue;
+        if (t === "(" || t === "[" || t === "{") { depth++; continue; }
+        if (t === ")" || t === "]" || t === "}") { depth--; continue; }
+        if (depth === 0) toks.push(t);
+      }
+      for (const n of destructureNames(toks.join(" "))) {
+        fennelExports.add(n);
+      }
+    }
+    const lastLine = [...lines].reverse()
+      .find((l) => l.trim() !== "")?.trim() ?? "";
+    const bareM = new RegExp(`^${sym}$`).exec(lastLine);
+    if (bareM && !FENNEL_KEYWORDS.has(bareM[1]!)) {
+      fennelExports.add(bareM[1]!);
+    }
+  }
+  const janetSkipLines = new Set<number>();
+  if (janet) {
+    // Janet 导入：(import ./helper :as h) /
+    // (import spork/json) / (use ./helper) /
+    // (require "mod") / (dofile "file") 登记
+    // 导入边；相对路径（./ ../）按本文件目录
+    // 解析本地 .janet 文件（无后缀补 .janet），
+    // 裸模块路径无 JANET_PATH 搜索映射不猜、
+    // external、resolvedFile 为 null。:as 别名
+    // 与 :only 清单登记名字，无选项 import
+    // 登记模块末段（默认前缀 mod/name 的基名），
+    // :prefix 与 use 整环境不逐名登记；
+    // (def name (require ...)) 登记本地名。
+    // 导入形式整段行号记入 skip 跳过引用；
+    // 注释/字符串里的形式不算（剥离文本核对
+    // 关键词、原文抽字符串路径）。
+    const lineAt = (pos: number) => stripped.slice(0, pos).split("\n").length;
+    const balancedEnd = (start: number): number => {
+      let depth = 0;
+      for (let j = start; j < stripped.length; j++) {
+        const ch = stripped[j]!;
+        if (ch === "(" || ch === "[" || ch === "{") depth++;
+        else if (ch === ")" || ch === "]" || ch === "}") {
+          depth--;
+          if (depth <= 0) return j + 1;
+        }
+      }
+      return stripped.length;
+    };
+    const resolveJanetPath = (spec: string):
+      { resolvedFile: string; external: boolean } | null => {
+      if (!spec.startsWith("./") && !spec.startsWith("../")) return null;
+      const dir = file.includes("/")
+        ? file.slice(0, file.lastIndexOf("/")) : "";
+      const parts = (dir ? dir.split("/") : []).concat(spec.split("/"));
+      const out: string[] = [];
+      for (const part of parts) {
+        if (part === "" || part === ".") continue;
+        if (part === "..") out.pop();
+        else out.push(part);
+      }
+      let resolved = out.join("/");
+      if (!resolved.endsWith(".janet")) resolved += ".janet";
+      return { resolvedFile: resolved, external: false };
+    };
+    const sym = "([A-Za-z_][\\w\\-?!*+]*)";
+    for (const formM of stripped.matchAll(
+      /\(\s*(import|use|require|dofile)\b/g)) {
+      const open = formM.index + formM[0].indexOf("(");
+      const end = balancedEnd(open);
+      for (let ln = lineAt(open);
+        ln <= lineAt(Math.max(open, end - 1)); ln++) {
+        janetSkipLines.add(ln);
+      }
+      const head = formM[1]!;
+      const stripInner = stripped.slice(open, end);
+      const rawInner = source.slice(open, end);
+      const symM = new RegExp(
+        `^\\(\\s*${head}\\s+([A-Za-z0-9_.][\\w.\\-/]*)`).exec(stripInner);
+      const strM = new RegExp(
+        `^\\(\\s*${head}\\s+"([^"]+)"`).exec(rawInner);
+      const specifier = symM?.[1] ?? (strM
+        && new RegExp(`^\\(\\s*${head}\\b`).test(stripInner)
+        ? strM[1]! : null);
+      if (!specifier) continue;
+      const leaf = specifier.split("/").filter((x) => x && x !== ".")
+        .pop()?.replace(/\.janet$/, "") ?? specifier;
+      const names: { imported: string; local: string }[] = [];
+      const asM = new RegExp(`:as\\s+${sym}`).exec(stripInner);
+      const onlyM = /:only\s+\[([^\]]*)\]/.exec(stripInner);
+      if (asM && !JANET_KEYWORDS.has(asM[1]!)) {
+        names.push({ imported: leaf, local: asM[1]! });
+      } else if (onlyM) {
+        for (const t of onlyM[1]!.split(/[\s,]+/).filter(Boolean)) {
+          if (new RegExp(`^${sym}$`).test(t)
+            && !JANET_KEYWORDS.has(t)) {
+            names.push({ imported: t, local: t });
+          }
+        }
+      } else if (head === "import" && !/:prefix\b/.test(stripInner)) {
+        names.push({ imported: leaf, local: leaf });
+      } else if (head === "require") {
+        const lineStart = stripped.lastIndexOf("\n", open) + 1;
+        const prefix = stripped.slice(lineStart, open);
+        const bindM = new RegExp(
+          `\\(\\s*(?:def|def-|var|var-)\\s+${sym}\\s+$`).exec(prefix);
+        if (bindM && !JANET_KEYWORDS.has(bindM[1]!)) {
+          names.push({ imported: leaf, local: bindM[1]! });
+        }
+      }
+      const resolved = resolveJanetPath(specifier);
+      imports.push({
+        file, line: lineAt(open), specifier,
+        resolvedFile: resolved?.resolvedFile ?? null,
+        external: resolved ? resolved.external : true,
+        names, reexport: false,
+      });
+    }
+  }
+  const hySkipLines = new Set<number>();
+  let hyExports: Set<string> | null = null;
+  if (hy) {
+    // Hy 导入：(import mod) / (import mod
+    // :as alias) / (import mod [a [b :as c]])
+    // / (import .helper [x]) / (import
+    // ..pkg.mod) / (require mod [macro])
+    // 登记导入边；相对导入（前导点）按本
+    // 文件目录解析本地 .hy 文件（一点同
+    // 目录、每多一点上一级），裸模块无
+    // Python sys.path 搜索映射不猜、
+    // external、resolvedFile 为 null。
+    // 裸 import 登记首段名（a.b.c 绑定 a），
+    // :as 别名与方括号清单逐名登记，* 整
+    // 模块不逐名登记。导出预扫 (export
+    // [name ...]) 清单（无清单按 Python
+    // 约定下划线前缀不导出）。导入/导出
+    // 形式整段行号记入 skip 跳过引用；
+    // 注释/字符串里的形式不算（剥离文本
+    // 核对关键词）。
+    const lineAt = (pos: number) => stripped.slice(0, pos).split("\n").length;
+    const balancedEnd = (start: number): number => {
+      let depth = 0;
+      for (let j = start; j < stripped.length; j++) {
+        const ch = stripped[j]!;
+        if (ch === "(" || ch === "[" || ch === "{") depth++;
+        else if (ch === ")" || ch === "]" || ch === "}") {
+          depth--;
+          if (depth <= 0) return j + 1;
+        }
+      }
+      return stripped.length;
+    };
+    const sym = "([A-Za-z_][\\w\\-?!*+]*)";
+    for (const formM of stripped.matchAll(
+      /\(\s*(import|require|export)\b/g)) {
+      const open = formM.index + formM[0].indexOf("(");
+      const end = balancedEnd(open);
+      for (let ln = lineAt(open);
+        ln <= lineAt(Math.max(open, end - 1)); ln++) {
+        hySkipLines.add(ln);
+      }
+      const head = formM[1]!;
+      const inner = stripped.slice(open, end);
+      if (head === "export") {
+        hyExports = hyExports ?? new Set<string>();
+        for (const t of inner.replace(/^\(\s*export\b/, "")
+          .split(/[\s()[\]{}]+/).filter(Boolean)) {
+          if (new RegExp(`^${sym}$`).test(t)
+            && !HY_KEYWORDS.has(t)) hyExports.add(t);
+        }
+        continue;
+      }
+      const body = inner.replace(
+        new RegExp(`^\\(\\s*${head}\\b`), "").replace(/\)\s*$/, "");
+      const toks = body.match(/\[|\]|:[A-Za-z][\w-]*|\*|\.+[\w.\-]*|[A-Za-z_][\w.\-?!*+]*/g) ?? [];
+      let i = 0;
+      while (i < toks.length) {
+        const specifier = toks[i++]!;
+        if (specifier === "[" || specifier === "]"
+          || specifier.startsWith(":")) continue;
+        const dots = /^\.+/.exec(specifier)?.[0].length ?? 0;
+        const segs = specifier.slice(dots).split(".").filter(Boolean);
+        if (!segs.length) continue;
+        const leaf = segs[segs.length - 1]!;
+        const names: { imported: string; local: string }[] = [];
+        if (toks[i] === ":as" && toks[i + 1]) {
+          const alias = toks[i + 1]!;
+          if (!HY_KEYWORDS.has(alias)) {
+            names.push({ imported: leaf, local: alias });
+          }
+          i += 2;
+        } else if (toks[i] === "[") {
+          i++;
+          while (i < toks.length && toks[i] !== "]") {
+            const t = toks[i++]!;
+            if (t === "[") {
+              const nm = toks[i++];
+              if (nm && toks[i] === ":as" && toks[i + 1]) {
+                if (!HY_KEYWORDS.has(toks[i + 1]!)) {
+                  names.push({ imported: nm, local: toks[i + 1]! });
+                }
+                i += 2;
+              } else if (nm && !HY_KEYWORDS.has(nm)) {
+                names.push({ imported: nm, local: nm });
+              }
+              while (i < toks.length && toks[i] !== "]") i++;
+              i++;
+            } else if (t !== "*" && !t.startsWith(":")
+              && !HY_KEYWORDS.has(t)) {
+              names.push({ imported: t, local: t });
+            }
+          }
+          i++;
+        } else if (toks[i] === "*") {
+          i++;
+        } else if (!HY_KEYWORDS.has(segs[0]!)) {
+          names.push({ imported: leaf, local: segs[0]! });
+        }
+        let resolvedFile: string | null = null;
+        if (dots > 0) {
+          const dir = file.includes("/")
+            ? file.slice(0, file.lastIndexOf("/")) : "";
+          const parts = dir ? dir.split("/") : [];
+          for (let d = 1; d < dots; d++) parts.pop();
+          resolvedFile = parts.concat(segs).join("/") + ".hy";
+        }
+        imports.push({
+          file, line: lineAt(open), specifier,
+          resolvedFile,
+          external: resolvedFile === null,
+          names, reexport: false,
+        });
+      }
+    }
+  }
   if (clojure) {
     // Clojure 导入：ns 形式内 (:require [foo.bar :as bar]
     // [foo.baz :refer [helper]] foo.plain [foo [bar :as b]])
@@ -4968,22 +6514,33 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         external: !relative, names: [], reexport: false,
       });
     });
-  } else if (glsl || hlsl) {
-    // GLSL/HLSL 导入：#include "path" / #include <path>
+  } else if (wgsl) {
+    // WGSL 无 import/include 标准语法，不登记导入
+    // 边；enable/requires/diagnostic 指令行不算
+    // 引用（扩展名不猜本地文件）。
+    lines.forEach((line, idx) => {
+      if (/^\s*(?:enable|requires|diagnostic)\b/.test(line)) {
+        wgslSkipLines.add(idx + 1);
+      }
+    });
+  } else if (glsl || hlsl || metal || slang) {
+    // GLSL/HLSL/Metal 导入：#include "path" / #include <path>
     // （GLSL 本身无标准 include，着色器工具链扩展，
     // 整文件包含、无名字清单）。引号路径按本文件
     // 目录解析候选（裸文件名同口径），尖括号无
     // 包含搜索路径映射不猜本地文件（external、
     // resolvedFile 为 null）。其余预处理行
     // （#version/#extension/#pragma 等）记入
-    // glslSkipLines/hlslSkipLines 不算引用；
+    // glslSkipLines/hlslSkipLines/metalSkipLines
+    // 不算引用；
     // #define 名在定义扫描登记 const。关键词用
     // 剥离文本核对，注释里的 #include 不算，
     // 路径从原文抽。
     lines.forEach((line, idx) => {
       const trimmed = line.trim();
       if (!trimmed.startsWith("#")) return;
-      (glsl ? glslSkipLines : hlslSkipLines).add(idx + 1);
+      (glsl ? glslSkipLines : metal ? metalSkipLines
+        : slang ? slangSkipLines : hlslSkipLines).add(idx + 1);
       if (!/^#\s*include\b/.test(trimmed)) return;
       const specM = /"([^"]+)"|<([^>]+)>/.exec(rawLines[idx]!);
       if (!specM) return;
@@ -5182,6 +6739,106 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         }
       }
     });
+  } else if (modelica) {
+    // Modelica 导入：import A.B.C; / import alias =
+    // A.B.C; / import A.B.*;（通配不登记本地名）。
+    // 无包目录映射不猜本地文件，external、
+    // resolvedFile 为 null，本地名登记别名或末段。
+    // within A.B; 包归属行记入 modelicaSkipLines
+    // 不算引用。用剥离文本扫，注释/字符串里的
+    // import 不算。
+    lines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      if (/^within\b/.test(trimmed)) {
+        modelicaSkipLines.add(idx + 1);
+        return;
+      }
+      const m = /^import\s+(?:([A-Za-z_]\w*)\s*=\s*)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\.\*)?)\s*;/
+        .exec(trimmed);
+      if (!m) return;
+      modelicaSkipLines.add(idx + 1);
+      const specifier = m[2]!;
+      const leaf = specifier.split(".").pop()!;
+      imports.push({
+        file, line: idx + 1, specifier,
+        resolvedFile: null, external: true,
+        names: leaf === "*" ? []
+          : [{ imported: leaf, local: m[1] ?? leaf }],
+        reexport: false,
+      });
+    });
+  } else if (openscad) {
+    // OpenSCAD 导入：include <path>; 与 use <path>;
+    // 整文件导入、无名字清单（被导入文件的顶层
+    // 定义直接可见，不登记本地名）。不猜搜索路径
+    // 映射本地文件，external、resolvedFile 为
+    // null，specifier 为 <> 内路径原文。关键词
+    // 位置用剥离文本核对（注释/字符串里的
+    // include/use 不算），路径从原文同列抽（剥离
+    // 保长对齐，路径含 // 时剥离文本会误剥）；
+    // 导入行记入 openscadSkipLines 不算引用。
+    lines.forEach((line, idx) => {
+      for (const km of line.matchAll(/\b(include|use)\s*</g)) {
+        const at = km.index!;
+        if (!rawLines[idx]!.startsWith(km[1]!, at)) continue;
+        const specM = /^(?:include|use)\s*<([^>]*)>\s*;/
+          .exec(rawLines[idx]!.slice(at));
+        if (!specM) continue;
+        openscadSkipLines.add(idx + 1);
+        imports.push({
+          file, line: idx + 1, specifier: specM[1]!.trim(),
+          resolvedFile: null, external: true,
+          names: [], reexport: false,
+        });
+      }
+    });
+  } else if (clarity) {
+    // Clarity 导入：(use-trait alias .contract.trait)
+    // / (impl-trait .contract.trait)，来源也可为
+    // 'SP....contract.trait 全 principal。不猜
+    // Clarinet/合约地址映射本地文件，external、
+    // resolvedFile 为 null，specifier 记来源原文，
+    // use-trait 别名登记本地名、impl-trait 登记
+    // trait 名；导入行由 importLines 跳过引用。
+    lines.forEach((line, idx) => {
+      const m = /^\s*\((use-trait|impl-trait)\s+(?:([A-Za-z_][\w-]*[?!]?)\s+)?'?([.\w-]+)/.exec(line);
+      if (!m) return;
+      const specifier = m[3]!;
+      const leaf = specifier.split(".").pop()!;
+      imports.push({
+        file, line: idx + 1, specifier,
+        resolvedFile: null, external: true,
+        names: [{ imported: leaf, local: m[2] ?? leaf }],
+        reexport: false,
+      });
+    });
+  } else if (cadence) {
+    // Cadence 导入：import Name[, Name2] from
+    // 0x地址 / import Name from "path"。不猜地址/
+    // 路径映射本地文件，external、resolvedFile
+    // 为 null，specifier 记地址或路径原文，名字
+    // 登记本地名。关键词与名字用剥离文本核对
+    // （注释/字符串里的 import 不算），路径从
+    // 原文同行抽；导入行由 importLines 跳过引用。
+    lines.forEach((line, idx) => {
+      const m = /^\s*import\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+from\s+(0x[0-9a-fA-F]+)?/
+        .exec(line);
+      if (!m) return;
+      let specifier = m[2];
+      if (!specifier) {
+        const sm = /"([^"]+)"/.exec(rawLines[idx]!);
+        if (!sm) return;
+        specifier = sm[1]!;
+      }
+      imports.push({
+        file, line: idx + 1, specifier,
+        resolvedFile: null, external: true,
+        names: m[1]!.split(",").map((x) => x.trim())
+          .filter(Boolean)
+          .map((n) => ({ imported: n, local: n })),
+        reexport: false,
+      });
+    });
   } else if (tact) {
     // Tact 导入：import "./helper.tact"; 整文件导入、无
     // 名字清单（被导入文件的顶层定义直接可见，不登记
@@ -5258,8 +6915,8 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         reexport: false,
       });
     });
-  } else if (rust) {
-    // Rust use：use a::b::{c, d as e, self, *}; 可跨行、嵌套花括号；
+  } else if (rust || sway) {
+    // Rust/Sway use：use a::b::{c, d as e, self, *}; 可跨行、嵌套花括号；
     // pub use 为再导出（pub(crate) 等受限可见不算）。无 Cargo/mod 树
     // 不猜本地文件：crate/self/super 与外部 crate 同样 external、
     // resolvedFile 为 null，只登记路径与本地名；* 与 as _ 不登记本地名。
@@ -5309,6 +6966,22 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
           .replace(/\{\s+/g, "{").replace(/\s+\}/g, "}").replace(/\s+/g, " "),
         resolvedFile: null, external: true, names,
         reexport: !!um[3] && !um[3].includes("("),
+      });
+    }
+    if (sway) {
+      // Sway mod helper; 声明子模块：无 Forc.toml
+      // 模块树映射不猜本地文件，external、
+      // resolvedFile 为 null，名字登记本地名；
+      // 导入行由 importLines 跳过引用。
+      lines.forEach((line, idx) => {
+        const m = /^\s*(pub\s+)?mod\s+([A-Za-z_]\w*)\s*;/.exec(line);
+        if (!m) return;
+        imports.push({
+          file, line: idx + 1, specifier: m[2]!,
+          resolvedFile: null, external: true,
+          names: [{ imported: m[2]!, local: m[2]! }],
+          reexport: !!m[1],
+        });
       });
     }
   } else if (go) {
@@ -5391,7 +7064,27 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
     });
   }
 
-  if (!python && !go && !rust && !java && !kotlin && !csharp && !php && !ruby && !swift && !scala && !dart && !lua && !elixir && !erlang && !haskell && !clojure && !ocaml && !rlang && !julia && !clang && !groovy && !zig && !nim && !crystal && !dlang && !vlang && !odin && !haxe && !purescript && !elm && !fsharp && !solidity && !move && !cairo && !glsl && !hlsl) {
+  if (slang) {
+    // Slang 模块：import Name; / import a.b; 登记
+    // 导入边（无模块搜索路径映射不猜本地文件，
+    // external）；module Name; 声明行不算引用。
+    // #include 已在上方分支登记。
+    lines.forEach((line, idx) => {
+      const im = /^\s*import\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;/.exec(line);
+      if (im) {
+        slangSkipLines.add(idx + 1);
+        imports.push({
+          file, line: idx + 1, specifier: im[1]!,
+          resolvedFile: null, external: true,
+          names: [], reexport: false,
+        });
+      } else if (/^\s*module\s+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*;/.test(line)) {
+        slangSkipLines.add(idx + 1);
+      }
+    });
+  }
+
+  if (!python && !go && !rust && !java && !kotlin && !csharp && !php && !ruby && !swift && !scala && !dart && !lua && !elixir && !erlang && !haskell && !clojure && !ocaml && !rlang && !julia && !clang && !groovy && !zig && !nim && !crystal && !dlang && !vlang && !odin && !haxe && !purescript && !elm && !fsharp && !solidity && !move && !cairo && !glsl && !hlsl && !metal && !wgsl && !slang && !modelica && !openscad && !cadence && !sway && !clarity && !racket && !scheme && !commonLisp && !emacsLisp && !fennel && !janet && !hy) {
     // 动态边 import("...")/require("...")（第 158 批）：specifier 从原文抽，
     // 关键词位置用剥离文本核对（注释/字符串里的 import( 不算）；模板插值
     // import(`./x/${y}`) 不是字面量，跳过不猜。一行多处逐个登记。
@@ -5819,6 +7512,48 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   // （(type $t) 用法在深度 2 不冒充定义）。
   const watSeen = new Set<string>();
   const watLineDepth: number[] = [];
+  // Modelica 定义扫描状态：package/model/class/
+  // record/block/connector/function/type 关键字
+  // 块栈区分所属作用域（同名同 kind 按作用域路径
+  // 区分、只登记首个），protected 段内嵌套定义
+  // 不导出。
+  const modelicaSeen = new Set<string>();
+  const modelicaStack: { name: string; isProtected: boolean }[] = [];
+  // OpenSCAD 定义扫描状态：花括号深度区分顶层
+  // 与嵌套定义（顶层导出、嵌套不导出），同名同
+  // kind 只登记首个。
+  const openscadSeen = new Set<string>();
+  let openscadDepth = 0;
+  // Cadence 定义扫描状态：花括号帧栈区分声明层
+  // （contract/struct/resource/enum/interface 体）
+  // 与代码层（fun/init/prepare/execute/pre/post
+  // 与控制流体，帧内局部不登记），同名同 kind
+  // 只登记首个；pendingCode 记签名行已见代码
+  // 关键词、{ 在后续行才出现的情形。
+  const cadenceSeen = new Set<string>();
+  const cadenceStack: ("code" | "decl")[] = [];
+  let cadencePendingCode = false;
+  // Sway 定义扫描状态：花括号帧栈区分声明层
+  // （struct/enum/trait/abi/impl/mod 体）、
+  // storage/configurable 体与代码层（fn 与
+  // 控制流体，帧内局部不登记），同名同 kind
+  // 只登记首个；pendingFrame 记签名行已见
+  // 声明关键词、{ 在后续行才出现的情形。
+  const swaySeen = new Set<string>();
+  const swayStack: string[] = [];
+  let swayPendingFrame = "decl";
+  // Clarity trait 块深度：define-trait 内缩进
+  // 方法签名按 method 登记，深度归零退出。
+  let clarityTraitDepth: number | null = null;
+  const claritySeen = new Set<string>();
+  const racketSeen = new Set<string>();
+  const schemeSeen = new Set<string>();
+  const commonLispSeen = new Set<string>();
+  const emacsLispSeen = new Set<string>();
+  const fennelSeen = new Set<string>();
+  const janetSeen = new Set<string>();
+  const hySeen = new Set<string>();
+  let hyClassDepth: number | null = null;
   // GLSL 定义扫描状态：花括号深度区分顶层声明与
   // 函数体/结构体字段（顶层登记，字段/局部/参数
   // 不冒充定义），同名同 kind 只登记首个（重载
@@ -5837,6 +7572,15 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
   let hlslPendingSig: { text: string; line: number; lines: number[] }
     | null = null;
   let hlslPendingInstance: boolean | "type" | null = null;
+  // WGSL 定义扫描状态：花括号深度区分顶层声明与
+  // 函数体/结构体字段，同名同 kind 只登记首个；
+  // 入口属性（@vertex 等）可独立成行，记 pending。
+  const wgslSeen = new Set<string>();
+  let wgslDepth = 0;
+  let wgslPendingSig: { text: string; line: number; lines: number[] }
+    | null = null;
+  let wgslPendingEntry = false;
+  let slangPendingEntry = false;
   if (wat) {
     let depth = 0;
     for (const raw of lines) {
@@ -5917,8 +7661,8 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       // 函数/变量导出认非 static，类型/宏导出认在头文件。
       // 条件编译不求值，#ifdef 块内定义照登记；K&R 定义、
       // 函数指针返回类型未做。定义行参数名/字段名不算引用。
-      const inHeader = [".h", ".hpp", ".hh", ".hxx"].includes(ext);
-      const keywords = cpp ? CPP_KEYWORDS : C_KEYWORDS;
+      const inHeader = [".h", ".hpp", ".hh", ".hxx", ".cuh"].includes(ext);
+      const keywords = cuda ? CUDA_KEYWORDS : opencl ? OPENCL_KEYWORDS : ispc ? ISPC_KEYWORDS : cpp ? CPP_KEYWORDS : C_KEYWORDS;
       const scope = () => cStack[cStack.length - 1];
       const ctxExported = () => !cStack.some((x) => x.anon)
         && (scope()?.body !== "class" || scope()!.access === "public");
@@ -5929,7 +7673,11 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         const prior = defLineNames.get(ln);
         defLineNames.set(ln, prior ? `${prior}\0${n}` : n);
       };
+      let declLines: number[] = [];
       const registerAt = (ln: number, n: string, k: SymbolKind, exp: boolean) => {
+        // 多行签名（template 前缀/跨行参数）定义名在
+        // 续行出现，整个签名行集都跳过防误计引用。
+        for (const l of declLines) skipNameAt(l, n);
         skipNameAt(ln, n);
         if (cSeen.has(n) || keywords.has(n)) return;
         cSeen.add(n);
@@ -6001,7 +7749,37 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       // 解析一条顶层声明（已累积完整，以 ; 或 { 结尾）。
       // 返回打开的块类型（function/type/init）或 null。
       const parseDecl = (rawText: string, ln: number, lns: number[]): Omit<CScope, "depth"> | null => {
+        declLines = lns;
         let text = stripAttrs(rawText).replace(/\s+/g, " ").trim();
+        if (cuda) {
+          // CUDA 执行/内存空间限定符与 __launch_bounds__(...)
+          // 不占定义名，剥掉后按 C++ 声明解析（kernel
+          // __global__、__device__ 函数、__constant__/
+          // __managed__ 全局变量同口径）。
+          text = text
+            .replace(/\b__launch_bounds__\s*\([^()]*\)/g, " ")
+            .replace(/\b__(?:global|device|host|shared|constant|managed|restrict|forceinline|grid_constant)__\b/g, " ")
+            .replace(/\s+/g, " ").trim();
+        }
+        if (opencl) {
+          // OpenCL kernel/地址空间限定符不占定义名，剥掉后
+          // 按 C 声明解析（__kernel 入口、__constant 全局
+          // 变量同口径）；裸 kernel 只认声明首词，避免误剥
+          // 同名变量。__attribute__((...)) 已由 stripAttrs 剥。
+          text = text
+            .replace(/\b__(?:kernel|global|local|constant|private|generic|read_only|write_only|read_write)\b/g, " ")
+            .replace(/^kernel\b/, " ")
+            .replace(/\s+/g, " ").trim();
+        }
+        if (ispc) {
+          // ISPC export/uniform/varying/task/noinline
+          // 限定符不占定义名，剥掉后按 C 声明解析
+          // （export 入口、uniform 全局变量、varying
+          // 返回/参数、task 函数同口径）。
+          text = text
+            .replace(/\b(?:export|uniform|varying|task|noinline)\b/g, " ")
+            .replace(/\s+/g, " ").trim();
+        }
         if (cpp) {
           // [[nodiscard]] 一类属性与 template <...> 前缀剥掉再解析
           // （模板实参/特化细节未做，定义名照登记）。
@@ -6814,6 +8592,616 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
             name = m[1]!; exported = true;
           }
         }
+      }
+    } else if (clarity) {
+      // Clarity（.clar）：顶格 define-constant/
+      // define-data-var/define-map/define-*-token
+      // 按 const、define-trait 按 interface（块内
+      // 缩进方法签名按 method）、define-public/
+      // define-read-only 按 function 导出、
+      // define-private 按 function 不导出登记，
+      // 同名同 kind 只登记首个。let 局部绑定与
+      // 缩进 define 不登记；定义行参数名不算引用
+      // （参数类型照计，内建类型不计）。
+      const indent = (/^[ \t]*/.exec(line)?.[0] ?? "").length;
+      const rest = line.slice(indent);
+      const delta = (line.match(/[(\[{]/g) ?? []).length
+        - (line.match(/[)\]}]/g) ?? []).length;
+      const inTrait = clarityTraitDepth !== null
+        && clarityTraitDepth > 0;
+      const sym = "([A-Za-z_][\\w-]*[?!]?)";
+      let m: RegExpExecArray | null = null;
+      if (indent === 0) {
+        m = new RegExp(
+          `^\\((define-public|define-read-only|define-private)\\s+\\(${sym}`).exec(rest);
+        if (m && !CLARITY_KEYWORDS.has(m[2]!)) {
+          kind = "function"; name = m[2]!;
+          exported = m[1] !== "define-private";
+          // 参数 (名字 类型) 的名字不算引用。
+          const params = rest.slice(m[0].length);
+          const locals: string[] = [];
+          for (const pm of params.matchAll(
+            /\(([A-Za-z_][\w-]*[?!]?)\s/g)) {
+            locals.push(pm[1]!);
+          }
+          if (locals.length) {
+            defLineNames.set(lineNo, locals.join("\0"));
+          }
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(
+          `^\\((define-constant|define-data-var|define-map|define-fungible-token|define-non-fungible-token|define-trait)\\s+${sym}`).exec(rest);
+        if (m && !CLARITY_KEYWORDS.has(m[2]!)) {
+          kind = m[1] === "define-trait" ? "interface" : "const";
+          name = m[2]!; exported = true;
+          if (m[1] === "define-trait") clarityTraitDepth = 0;
+        }
+      }
+      if (!name && indent > 0 && inTrait) {
+        m = new RegExp(`^\\(+${sym}\\s`).exec(rest);
+        if (m && !CLARITY_KEYWORDS.has(m[1]!)) {
+          kind = "method"; name = m[1]!; exported = true;
+        }
+      }
+      if (name) {
+        const key = `${kind}\0${name}`;
+        if (claritySeen.has(key)) {
+          defLineNames.set(lineNo, name);
+          name = null;
+        } else claritySeen.add(key);
+      }
+      if (clarityTraitDepth !== null) {
+        clarityTraitDepth += delta;
+        if (clarityTraitDepth <= 0) clarityTraitDepth = null;
+      }
+    } else if (racket) {
+      // Racket（.rkt）：顶格 (define (name args) ...)
+      // 与 (define name (lambda ...)) 按 function、
+      // (define name value) 按 const、(struct name
+      // (fields)) / (define-struct name (fields))
+      // 按 class、(define-syntax-rule (name ...) ...)
+      // 与 (define-syntax name ...) 按 function、
+      // (define/contract (name ...) 契约 ...) 按
+      // function 登记，同名同 kind 只登记首个。
+      // 导出认 (provide ...) 清单 /
+      // (all-defined-out)，无 provide 不导出。
+      // let 局部、缩进 define（module+ 内等）与
+      // 参数名不登记/不算引用，struct 字段名
+      // 不算引用。
+      const indent = (/^[ \t]*/.exec(line)?.[0] ?? "").length;
+      const rest = line.slice(indent);
+      const sym = "([A-Za-z_][\\w\\-+*/!?<>=]*)";
+      const isExported = (n: string) =>
+        racketAllDefinedOut || racketExports.has(n);
+      let m: RegExpExecArray | null = null;
+      if (indent === 0) {
+        m = new RegExp(
+          `^\\((?:define|define/contract|define-syntax-rule)\\s+\\(${sym}`).exec(rest);
+        if (m && !RACKET_KEYWORDS.has(m[1]!)) {
+          kind = "function"; name = m[1]!;
+          exported = isExported(name);
+          const params = rest.slice(m[0].length);
+          const close = params.indexOf(")");
+          const locals = (close >= 0 ? params.slice(0, close) : params)
+            .split(/[\s()\[\]]+/)
+            .map((x) => x.replace(/^#:[\w-]+$/, ""))
+            .filter((x) => /^[A-Za-z_][\w\-+*/!?<>=]*$/.test(x)
+              && !RACKET_KEYWORDS.has(x));
+          if (locals.length) defLineNames.set(lineNo, locals.join("\0"));
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(
+          `^\\((?:struct|define-struct)\\s+${sym}(?:\\s+${sym})?\\s*\\(([^)]*)\\)`).exec(rest);
+        if (m && !RACKET_KEYWORDS.has(m[1]!)) {
+          kind = "class"; name = m[1]!;
+          exported = isExported(name);
+          const fields = (m[3] ?? "").split(/[\s()\[\]]+/)
+            .filter((x) => /^[A-Za-z_][\w\-+*/!?<>=]*$/.test(x));
+          if (fields.length) defLineNames.set(lineNo, fields.join("\0"));
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(`^\\(define-syntax\\s+${sym}`).exec(rest);
+        if (m && !RACKET_KEYWORDS.has(m[1]!)) {
+          kind = "function"; name = m[1]!;
+          exported = isExported(name);
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(
+          `^\\((?:define|define/contract)\\s+${sym}(\\s+.*)?$`).exec(rest);
+        if (m && !RACKET_KEYWORDS.has(m[1]!)) {
+          const tail = (m[2] ?? "").trim();
+          kind = /^\((?:lambda|case-lambda)\b/.test(tail)
+            || tail.startsWith("(\u03bb") ? "function" : "const";
+          name = m[1]!;
+          exported = isExported(name);
+        }
+      }
+      if (name) {
+        const key = `${kind}\0${name}`;
+        if (racketSeen.has(key)) {
+          defLineNames.set(lineNo, name);
+          name = null;
+        } else racketSeen.add(key);
+      }
+    } else if (scheme) {
+      // Scheme（.scm/.ss）：顶格 (define (name
+      // args) ...) 与 (define name (lambda ...))
+      // 按 function、(define name value) 按 const、
+      // (define-record-type name (ctor fields...)
+      // pred (field accessor)...) 按 class、
+      // (define-syntax-rule (name ...) ...) 与
+      // (define-syntax name ...) 按 function、
+      // (define-library (foo bar) ...) 按 class
+      // （末段名）登记，同名同 kind 只登记首个。
+      // 导出认 (export ...) 清单（define-library
+      // 内缩进 export 亦认），无 export 不导出
+      // （define-library 本身导出）。let 局部、
+      // 缩进 define（define-library begin 内等）
+      // 与参数/字段名不登记/不算引用。
+      const indent = (/^[ \t]*/.exec(line)?.[0] ?? "").length;
+      const rest = line.slice(indent);
+      const sym = "([A-Za-z_][\\w\\-+*/!?<>=]*)";
+      let m: RegExpExecArray | null = null;
+      if (indent === 0) {
+        m = new RegExp(
+          `^\\((?:define|define-syntax-rule)\\s+\\(${sym}`).exec(rest);
+        if (m && !SCHEME_KEYWORDS.has(m[1]!)) {
+          kind = "function"; name = m[1]!;
+          exported = schemeExports.has(name);
+          const params = rest.slice(m[0].length);
+          const close = params.indexOf(")");
+          const locals = (close >= 0 ? params.slice(0, close) : params)
+            .split(/[\s()\[\].]+/)
+            .filter((x) => /^[A-Za-z_][\w\-+*/!?<>=]*$/.test(x)
+              && !SCHEME_KEYWORDS.has(x));
+          if (locals.length) defLineNames.set(lineNo, locals.join("\0"));
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(
+          `^\\(define-record-type\\s+${sym}`).exec(rest);
+        if (m && !SCHEME_KEYWORDS.has(m[1]!)) {
+          kind = "class"; name = m[1]!;
+          exported = schemeExports.has(name);
+          const tail = rest.slice(m[0].length);
+          const locals = (tail.match(/[A-Za-z_][\w\-+*/!?<>=]*/g) ?? [])
+            .filter((x) => x !== name && !SCHEME_KEYWORDS.has(x));
+          if (locals.length) defLineNames.set(lineNo, locals.join("\0"));
+        }
+      }
+      if (!name && indent === 0) {
+        m = /^\(define-library\s+\(([^)]*)\)/.exec(rest);
+        if (m) {
+          const parts = m[1]!.trim().split(/\s+/).filter(Boolean);
+          const last = parts[parts.length - 1];
+          if (last && /^[A-Za-z_][\w\-+]*$/.test(last)) {
+            kind = "class"; name = last; exported = true;
+            const others = parts.slice(0, -1);
+            if (others.length) defLineNames.set(lineNo, others.join("\0"));
+          }
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(`^\\(define-syntax\\s+${sym}`).exec(rest);
+        if (m && !SCHEME_KEYWORDS.has(m[1]!)) {
+          kind = "function"; name = m[1]!;
+          exported = schemeExports.has(name);
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(
+          `^\\(define\\s+${sym}(\\s+.*)?$`).exec(rest);
+        if (m && !SCHEME_KEYWORDS.has(m[1]!)) {
+          const tail = (m[2] ?? "").trim();
+          kind = /^\((?:lambda|case-lambda)\b/.test(tail)
+            ? "function" : "const";
+          name = m[1]!;
+          exported = schemeExports.has(name);
+        }
+      }
+      if (name) {
+        const key = `${kind}\0${name}`;
+        if (schemeSeen.has(key)) {
+          defLineNames.set(lineNo, name);
+          name = null;
+        } else schemeSeen.add(key);
+      }
+    } else if (commonLisp) {
+      // Common Lisp（.lisp/.lsp；.cl 已属
+      // OpenCL）：顶格 (defun/defmacro/defgeneric
+      // name ...) 按 function、(defmethod name ...)
+      // 按 method、(defvar/defparameter/defconstant
+      // *name* ...) 按 const、(defclass/defstruct/
+      // define-condition name ...) 按 class、
+      // (deftype name ...) 按 type、(defpackage
+      // :name ...) 按 class（包名）登记，同名同
+      // kind 只登记首个。导出认 defpackage 的
+      // (:export ...) 与 (export ...) 清单，无
+      // 清单不导出（defpackage 本身导出）；缩进
+      // 定义（let/flet 内）与参数名不登记。
+      const indent = (/^[ \t]*/.exec(line)?.[0] ?? "").length;
+      const rest = line.slice(indent);
+      const sym = "([A-Za-z_*+][\\w\\-+*/!?<>=]*)";
+      let m: RegExpExecArray | null = null;
+      if (indent === 0) {
+        m = new RegExp(
+          `^\\((defun|defmacro|defgeneric|defmethod)\\s+${sym}`).exec(rest);
+        if (m && !COMMON_LISP_KEYWORDS.has(m[2]!.toLowerCase())) {
+          kind = m[1] === "defmethod" ? "method" : "function";
+          name = m[2]!;
+          exported = commonLispExports.has(name);
+          const tail = rest.slice(m[0].length);
+          const open = tail.indexOf("(");
+          const close = open >= 0 ? tail.indexOf(")", open) : -1;
+          if (open >= 0) {
+            const locals = tail.slice(open + 1, close >= 0 ? close : undefined)
+              .split(/[\s()]+/)
+              .filter((x) => /^[A-Za-z_*+][\w\-+*/!?<>=]*$/.test(x)
+                && !COMMON_LISP_KEYWORDS.has(x.toLowerCase())
+                && x !== name);
+            if (locals.length) defLineNames.set(lineNo, locals.join("\0"));
+          }
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(
+          `^\\((defclass|defstruct|define-condition)\\s+${sym}`).exec(rest);
+        if (m && !COMMON_LISP_KEYWORDS.has(m[2]!.toLowerCase())) {
+          kind = "class"; name = m[2]!;
+          exported = commonLispExports.has(name);
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(`^\\(deftype\\s+${sym}`).exec(rest);
+        if (m && !COMMON_LISP_KEYWORDS.has(m[1]!.toLowerCase())) {
+          kind = "type"; name = m[1]!;
+          exported = commonLispExports.has(name);
+        }
+      }
+      if (!name && indent === 0) {
+        m = /^\(defpackage\s+#?:([A-Za-z][\w\-]*)/.exec(rest);
+        if (m) { kind = "class"; name = m[1]!; exported = true; }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(
+          `^\\((?:defvar|defparameter|defconstant)\\s+${sym}`).exec(rest);
+        if (m && !COMMON_LISP_KEYWORDS.has(m[1]!.toLowerCase())) {
+          kind = "const"; name = m[1]!;
+          exported = commonLispExports.has(name);
+        }
+      }
+      if (name) {
+        const key = `${kind}\0${name}`;
+        if (commonLispSeen.has(key)) {
+          defLineNames.set(lineNo, name);
+          name = null;
+        } else commonLispSeen.add(key);
+      }
+    } else if (emacsLisp) {
+      // Emacs Lisp（.el）：顶格 (defun/defmacro/
+      // defsubst/cl-defun/cl-defmacro/define-inline
+      // name ...) 按 function、(cl-defmethod/
+      // defmethod name ...) 按 method、(defvar/
+      // defvar-local/defconst/defcustom name ...)
+      // 按 const、(defclass/cl-defstruct/
+      // define-derived-mode/define-minor-mode/
+      // define-globalized-minor-mode/defgroup
+      // name ...) 按 class、(cl-deftype/deftype
+      // name ...) 按 type、(defalias 'name ...)
+      // 按 function、(provide 'feature) 按 class
+      // （feature 名）登记，同名同 kind 只登记
+      // 首个；名字可含 / 与 -（acme/increment）。
+      // 导出：有顶格 provide 时顶格定义全导出，
+      // 无 provide 时仅 ;;;###autoload cookie
+      // 紧邻前一行的定义导出（provide 本身恒
+      // 导出）；缩进定义与参数名不登记。
+      const indent = (/^[ \t]*/.exec(line)?.[0] ?? "").length;
+      const rest = line.slice(indent);
+      const sym = "([A-Za-z_*+][\\w\\-+*/!?<>=]*)";
+      const isExported = () => emacsLispProvide
+        || emacsLispAutoloadLines.has(lineNo);
+      let m: RegExpExecArray | null = null;
+      if (indent === 0) {
+        m = new RegExp(
+          `^\\((defun|defmacro|defsubst|cl-defun|cl-defmacro|define-inline|cl-defmethod|defmethod)\\s+${sym}`).exec(rest);
+        if (m && !EMACS_LISP_KEYWORDS.has(m[2]!)) {
+          kind = m[1]!.endsWith("defmethod") ? "method" : "function";
+          name = m[2]!;
+          exported = isExported();
+          const tail = rest.slice(m[0].length);
+          const open = tail.indexOf("(");
+          const close = open >= 0 ? tail.indexOf(")", open) : -1;
+          if (open >= 0) {
+            const locals = tail.slice(open + 1, close >= 0 ? close : undefined)
+              .split(/[\s()]+/)
+              .filter((x) => /^[A-Za-z_*+][\w\-+*/!?<>=]*$/.test(x)
+                && !EMACS_LISP_KEYWORDS.has(x)
+                && x !== name);
+            if (locals.length) defLineNames.set(lineNo, locals.join("\0"));
+          }
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(
+          `^\\((?:defclass|cl-defstruct|define-derived-mode|define-minor-mode|define-globalized-minor-mode|defgroup)\\s+${sym}`).exec(rest);
+        if (m && !EMACS_LISP_KEYWORDS.has(m[1]!)) {
+          kind = "class"; name = m[1]!;
+          exported = isExported();
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(`^\\((?:cl-deftype|deftype)\\s+${sym}`).exec(rest);
+        if (m && !EMACS_LISP_KEYWORDS.has(m[1]!)) {
+          kind = "type"; name = m[1]!;
+          exported = isExported();
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(`^\\(defalias\\s+'${sym}`).exec(rest);
+        if (m && !EMACS_LISP_KEYWORDS.has(m[1]!)) {
+          kind = "function"; name = m[1]!;
+          exported = isExported();
+        }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(`^\\(provide\\s+'${sym}`).exec(rest);
+        if (m) { kind = "class"; name = m[1]!; exported = true; }
+      }
+      if (!name && indent === 0) {
+        m = new RegExp(
+          `^\\((?:defvar|defvar-local|defconst|defcustom)\\s+${sym}`).exec(rest);
+        if (m && !EMACS_LISP_KEYWORDS.has(m[1]!)) {
+          kind = "const"; name = m[1]!;
+          exported = isExported();
+        }
+      }
+      if (name) {
+        const key = `${kind}\0${name}`;
+        if (emacsLispSeen.has(key)) {
+          defLineNames.set(lineNo, name);
+          name = null;
+        } else emacsLispSeen.add(key);
+      }
+    } else if (fennel) {
+      // Fennel（.fnl）：顶格 (fn/lambda/λ name
+      // [params] ...) 与 (macro name [params]
+      // ...) 按 function 登记，name 可为多重
+      // 符号 M.foo/M:foo（登记末段、字段定义
+      // 导出）；(local/var/global name value)
+      // 按 const 登记、value 为匿名 fn/lambda/
+      // λ/#(...) 时按 function；解构
+      // (local {: a :b c} ...) / (local [x y]
+      // ...) 逐名按 const 登记。同名同 kind
+      // 只登记首个；缩进定义、参数名不登记。
+      // 导出：末尾导出表内名字、多重符号字段
+      // 定义与 global 定义导出，其余不导出。
+      const indent = (/^[ \t]*/.exec(line)?.[0] ?? "").length;
+      const rest = line.slice(indent);
+      const sym = "([A-Za-z_][\\w\\-?!]*)";
+      const addDef = (n: string, k: SymbolKind, exp: boolean) => {
+        if (FENNEL_KEYWORDS.has(n)) return;
+        const key = `${k}\0${n}`;
+        const prior = defLineNames.get(lineNo);
+        defLineNames.set(lineNo, prior ? `${prior}\0${n}` : n);
+        if (fennelSeen.has(key) || defs.length >= MAX_DEFS_PER_FILE) return;
+        fennelSeen.add(key);
+        defs.push({ name: n, kind: k, file, line: lineNo, exported: exp });
+      };
+      const skipParams = (tail: string) => {
+        const open = tail.indexOf("[");
+        const close = open >= 0 ? tail.indexOf("]", open) : -1;
+        if (open < 0) return;
+        const locals = tail.slice(open + 1, close >= 0 ? close : undefined)
+          .split(/[\s()[\]{}]+/)
+          .filter((x) => /^[A-Za-z_][\w\-?!]*$/.test(x)
+            && !FENNEL_KEYWORDS.has(x));
+        if (locals.length) {
+          const prior = defLineNames.get(lineNo);
+          defLineNames.set(lineNo,
+            prior ? `${prior}\0${locals.join("\0")}` : locals.join("\0"));
+        }
+      };
+      if (indent === 0) {
+        let m = new RegExp(
+          `^\\((?:fn|lambda|λ|macro)\\s+${sym}((?:\\s*[.:]${sym})*)\\s*(?=\\[|\\{)`).exec(rest);
+        if (m) {
+          const multi = m[2]!.trim() !== "";
+          const leaf = multi
+            ? m[2]!.split(/[.:]/).filter(Boolean).pop()! : m[1]!;
+          addDef(leaf, "function", multi || fennelExports.has(leaf));
+          if (multi) {
+            const prior = defLineNames.get(lineNo);
+            defLineNames.set(lineNo, prior ? `${prior}\0${m[1]!}` : m[1]!);
+          }
+          skipParams(rest.slice(m[0].length));
+        } else if ((m = new RegExp(
+          `^\\((local|var|global)\\s+${sym}\\s+(.*)$`).exec(rest))) {
+          const value = m[3]!.trimStart();
+          const isFn = /^\(\s*(?:fn|lambda|λ)\s*\[/.test(value)
+            || value.startsWith("#(");
+          addDef(m[2]!, isFn ? "function" : "const",
+            m[1] === "global" || fennelExports.has(m[2]!));
+          if (isFn) skipParams(value);
+        } else if ((m = /^\((local|var|global)\s+([[{])([^\]}]*)/.exec(rest))) {
+          const toks = m[3]!.split(/[\s,]+/).filter(Boolean);
+          for (let i = 0; i < toks.length; i++) {
+            const t = toks[i]!;
+            if (t === ":" || t === "&" || /^:[A-Za-z_]/.test(t)) {
+              const nx = toks[i + 1];
+              if (nx && /^[A-Za-z_][\w\-?!]*$/.test(nx)) {
+                addDef(nx, "const",
+                  m[1] === "global" || fennelExports.has(nx));
+                i++;
+              }
+            } else if (/^[A-Za-z_][\w\-?!]*$/.test(t)) {
+              addDef(t, "const",
+                m[1] === "global" || fennelExports.has(t));
+            }
+          }
+        }
+      }
+    } else if (janet) {
+      // Janet（.janet）：顶格 (defn/defn-/
+      // defmacro/defmacro- name [params] ...)
+      // 按 function 登记；(def/def-/var/var-/
+      // defglobal/defdyn name value) 按 const
+      // 登记、value 为匿名 (fn [params] ...)
+      // 或 |( ...) 短函数时按 function；解构
+      // (def {:a a} ...) / (def [x y] ...)
+      // 逐名按 const 登记。同名同 kind 只
+      // 登记首个；缩进定义、参数名不登记。
+      // 导出认默认公开，- 后缀形式与
+      // :private 元数据不导出。
+      const indent = (/^[ \t]*/.exec(line)?.[0] ?? "").length;
+      const rest = line.slice(indent);
+      const sym = "(\\*?[A-Za-z_][\\w\\-?!*+]*)";
+      const addDef = (n: string, k: SymbolKind, exp: boolean) => {
+        if (JANET_KEYWORDS.has(n)) return;
+        const key = `${k}\0${n}`;
+        const prior = defLineNames.get(lineNo);
+        defLineNames.set(lineNo, prior ? `${prior}\0${n}` : n);
+        if (janetSeen.has(key) || defs.length >= MAX_DEFS_PER_FILE) return;
+        janetSeen.add(key);
+        defs.push({ name: n, kind: k, file, line: lineNo, exported: exp });
+      };
+      const skipParams = (tail: string) => {
+        const open = tail.indexOf("[");
+        const close = open >= 0 ? tail.indexOf("]", open) : -1;
+        if (open < 0) return;
+        const locals = tail.slice(open + 1, close >= 0 ? close : undefined)
+          .split(/[\s()[\]{}]+/)
+          .filter((x) => /^\*?[A-Za-z_][\w\-?!*+]*$/.test(x)
+            && !JANET_KEYWORDS.has(x));
+        if (locals.length) {
+          const prior = defLineNames.get(lineNo);
+          defLineNames.set(lineNo,
+            prior ? `${prior}\0${locals.join("\0")}` : locals.join("\0"));
+        }
+      };
+      if (indent === 0) {
+        let m = new RegExp(
+          `^\\((defn-|defn|defmacro-|defmacro)\\s+${sym}\\b(.*)$`).exec(rest);
+        if (m) {
+          const headSeg = m[3]!.split("[")[0]!;
+          addDef(m[2]!, "function",
+            !m[1]!.endsWith("-") && !/:private\b/.test(headSeg));
+          skipParams(m[3]!);
+        } else if ((m = new RegExp(
+          `^\\((def-|def|var-|var|defglobal|defdyn)\\s+${sym}\\s+(.*)$`).exec(rest))) {
+          let value = m[3]!.trimStart();
+          let priv = m[1]!.endsWith("-");
+          while (/^:[A-Za-z][\w-]*\s+/.test(value)) {
+            if (/^:private\b/.test(value)) priv = true;
+            value = value.replace(/^:[A-Za-z][\w-]*\s+/, "");
+          }
+          const isFn = /^\(\s*fn\s+(?:[A-Za-z_][\w\-?!*+]*\s+)?\[/.test(value)
+            || value.startsWith("|(");
+          addDef(m[2]!, isFn ? "function" : "const", !priv);
+          if (isFn) skipParams(value);
+        } else if ((m = /^\((def-|def|var-|var)\s+([[{])([^\]}]*)/.exec(rest))) {
+          const toks = m[3]!.split(/[\s,]+/).filter(Boolean);
+          for (let i = 0; i < toks.length; i++) {
+            const t = toks[i]!;
+            if (/^:[A-Za-z_]/.test(t)) {
+              const nx = toks[i + 1];
+              if (nx && /^[A-Za-z_][\w\-?!*+]*$/.test(nx)) {
+                addDef(nx, "const", !m[1]!.endsWith("-"));
+                i++;
+              }
+            } else if (/^[A-Za-z_][\w\-?!*+]*$/.test(t)) {
+              addDef(t, "const", !m[1]!.endsWith("-"));
+            }
+          }
+        }
+      }
+    } else if (hy) {
+      // Hy（.hy）：顶格 (defn/defn/a/defmacro/
+      // defreader [装饰器] name [params] ...)
+      // 按 function 登记；(defclass [装饰器]
+      // Name [基类] ...) 按 class 登记、块内
+      // 缩进 (defn method [self] ...) 按
+      // method 登记；(setv/setx name value)
+      // 按 const 登记、value 为匿名 (fn
+      // [params] ...) / (fn/a ...) 时按
+      // function，解构 (setv [a b] ...)
+      // 逐名按 const 登记。同名同 kind 只
+      // 登记首个；函数内缩进定义与参数名
+      // 不登记。导出认 (export [name ...])
+      // 清单，无清单按 Python 约定下划线
+      // 前缀不导出（方法同口径）。
+      const indent = (/^[ \t]*/.exec(line)?.[0] ?? "").length;
+      const rest = line.slice(indent);
+      const delta = (line.match(/[(\[{]/g) ?? []).length
+        - (line.match(/[)\]}]/g) ?? []).length;
+      const inClass = hyClassDepth !== null && hyClassDepth > 0;
+      const sym = "(\\*?[A-Za-z_][\\w\\-?!*+]*)";
+      const exportedOf = (n: string) => hyExports
+        ? hyExports.has(n) : !n.startsWith("_");
+      const addDef = (n: string, k: SymbolKind, exp: boolean) => {
+        if (HY_KEYWORDS.has(n)) return;
+        const key = `${k}\0${n}`;
+        const prior = defLineNames.get(lineNo);
+        defLineNames.set(lineNo, prior ? `${prior}\0${n}` : n);
+        if (hySeen.has(key) || defs.length >= MAX_DEFS_PER_FILE) return;
+        hySeen.add(key);
+        defs.push({ name: n, kind: k, file, line: lineNo, exported: exp });
+      };
+      const skipParams = (tail: string) => {
+        const open = tail.indexOf("[");
+        const close = open >= 0 ? tail.indexOf("]", open) : -1;
+        if (open < 0) return;
+        const locals = tail.slice(open + 1, close >= 0 ? close : undefined)
+          .split(/[\s()[\]{}]+/)
+          .filter((x) => /^\*?[A-Za-z_][\w\-?!*+]*$/.test(x)
+            && !HY_KEYWORDS.has(x));
+        if (locals.length) {
+          const prior = defLineNames.get(lineNo);
+          defLineNames.set(lineNo,
+            prior ? `${prior}\0${locals.join("\0")}` : locals.join("\0"));
+        }
+      };
+      const deco = "(?:\\[[^\\]]*\\]\\s*)?";
+      let m: RegExpExecArray | null = null;
+      if (indent === 0
+        && (m = new RegExp(
+          `^\\((?:defn/a|defn|defmacro|defreader)\\s+${deco}${sym}\\b(.*)$`)
+          .exec(rest))) {
+        addDef(m[1]!, "function", exportedOf(m[1]!));
+        skipParams(m[2]!);
+      } else if (indent === 0
+        && (m = new RegExp(
+          `^\\(defclass\\s+${deco}${sym}\\b(.*)$`).exec(rest))) {
+        addDef(m[1]!, "class", exportedOf(m[1]!));
+        hyClassDepth = 0;
+        skipParams(m[2]!);
+      } else if (inClass && indent > 0
+        && (m = new RegExp(
+          `^\\((?:defn/a|defn)\\s+${deco}${sym}\\b(.*)$`).exec(rest))) {
+        addDef(m[1]!, "method", !m[1]!.startsWith("_")
+          || m[1]!.startsWith("__"));
+        skipParams(m[2]!);
+      } else if (indent === 0
+        && (m = new RegExp(
+          `^\\((?:setv|setx)\\s+${sym}\\s+(.*)$`).exec(rest))) {
+        const value = m[2]!.trimStart();
+        const isFn = /^\(\s*(?:fn\/a|fn)\s+\[/.test(value);
+        addDef(m[1]!, isFn ? "function" : "const", exportedOf(m[1]!));
+        if (isFn) skipParams(value);
+      } else if (indent === 0
+        && (m = /^\((?:setv|setx)\s+\[([^\]]*)\]/.exec(rest))) {
+        for (const t of m[1]!.split(/[\s,]+/).filter(Boolean)) {
+          if (/^[A-Za-z_][\w\-?!*+]*$/.test(t)) {
+            addDef(t, "const", exportedOf(t));
+          }
+        }
+      }
+      if (hyClassDepth !== null) {
+        hyClassDepth += delta;
+        if (hyClassDepth <= 0) hyClassDepth = null;
       }
     } else if (clojure) {
       // Clojure：顶格 (ns ...) 末段按 class、defrecord/deftype
@@ -11674,6 +14062,411 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
           }
         }
       }
+    } else if (modelica) {
+      // Modelica（.mo）：package/model/class/record/
+      // block/connector（class）/function（function）/
+      // type（type）定义登记，partial/encapsulated/
+      // final/operator/expandable/pure/impure 前缀
+      // 不占定义名；短类定义（type V = Real(...); /
+      // model M = Base(...);）同登记不入栈。顶层
+      // 定义导出，嵌套（含 protected 段）不导出，
+      // 同名同 kind 按作用域路径区分只登记首个。
+      // 组件/变量/参数声明不登记定义（类型名照计
+      // 引用），extends 基类照计引用，connect/der
+      // 等内建不计；end Name; 与栈顶同名才弹出
+      // （end if/for/when 不误弹）。
+      const trimmed = line.trim();
+      const skipNameAt = (ln: number, n: string) => {
+        const prior = defLineNames.get(ln);
+        defLineNames.set(ln, prior ? `${prior}\0${n}` : n);
+      };
+      const top = modelicaStack[modelicaStack.length - 1];
+      if (/^protected\b/.test(trimmed)) {
+        if (top) top.isProtected = true;
+      } else if (/^public\b/.test(trimmed)) {
+        if (top) top.isProtected = false;
+      } else {
+        const endM = /^end\s+([A-Za-z_]\w*)\s*;/.exec(trimmed);
+        if (endM) {
+          skipNameAt(lineNo, endM[1]!);
+          if (top && top.name === endM[1]) modelicaStack.pop();
+        } else {
+          const m = /^(?:(?:partial|encapsulated|final|operator|expandable|pure|impure)\s+)*(package|model|class|record|block|connector|function|type)\s+([A-Za-z_]\w*)\b(.*)$/
+            .exec(trimmed);
+          if (m && !MODELICA_KEYWORDS.has(m[2]!)) {
+            const kind: SymbolKind = m[1] === "function"
+              ? "function" : m[1] === "type" ? "type" : "class";
+            skipNameAt(lineNo, m[2]!);
+            const scopePath = modelicaStack.map((x) => x.name)
+              .join(".");
+            const key = `${scopePath}\0${kind}\0${m[2]}`;
+            if (!modelicaSeen.has(key)) {
+              modelicaSeen.add(key);
+              if (defs.length < MAX_DEFS_PER_FILE) {
+                defs.push({
+                  name: m[2]!, kind, file, line: lineNo,
+                  exported: modelicaStack.length === 0,
+                });
+              }
+            }
+            // 短类定义（= ...;）无 end，不入栈；同行
+            // 写完 end Name; 的一类也不入栈。
+            const rest = m[3] ?? "";
+            const shortDef = /^\s*(?:\([^)]*\))?\s*=/.test(rest)
+              || new RegExp(`\\bend\\s+${m[2]}\\s*;`).test(rest);
+            if (!shortDef) {
+              modelicaStack.push({ name: m[2]!, isProtected: false });
+            }
+          }
+        }
+      }
+    } else if (openscad) {
+      // OpenSCAD（.scad）：module name(...) 登记
+      // class、function name(...) = ... 登记
+      // function，顶层（花括号深度 0）变量赋值
+      // name = ...; 登记 const；嵌套 module/
+      // function（深度 >0）登记但不导出，顶层
+      // 导出，同名同 kind 只登记首个。$fn 等 $
+      // 特殊变量、参数、let/for 变量不登记定义；
+      // 定义行名字与参数名不算引用（参数默认值
+      // 里的变量照计），内建模块/函数不计。
+      const skipNameAt = (ln: number, n: string) => {
+        const prior = defLineNames.get(ln);
+        defLineNames.set(ln, prior ? `${prior}\0${n}` : n);
+      };
+      const register = (n: string, k: SymbolKind, exp: boolean) => {
+        skipNameAt(lineNo, n);
+        const key = `${k}\0${n}`;
+        if (openscadSeen.has(key) || OPENSCAD_KEYWORDS.has(n)) return;
+        openscadSeen.add(key);
+        if (defs.length < MAX_DEFS_PER_FILE) {
+          defs.push({ name: n, kind: k, file, line: lineNo, exported: exp });
+        }
+      };
+      const depthAt = (pos: number) => openscadDepth
+        + (line.slice(0, pos).match(/\{/g) ?? []).length
+        - (line.slice(0, pos).match(/\}/g) ?? []).length;
+      for (const m of line.matchAll(
+        /\b(module|function)\s+([A-Za-z_]\w*)\s*\(/g)) {
+        const kind: SymbolKind = m[1] === "function" ? "function" : "class";
+        register(m[2]!, kind, depthAt(m.index!) === 0);
+        // 参数名不算引用：参数表内顶层逗号分段，
+        // 每段首个标识符为参数名（$ 特殊变量除外）。
+        const open = m.index! + m[0].length;
+        let depth = 1;
+        let end = open;
+        while (end < line.length && depth > 0) {
+          if (line[end] === "(") depth++;
+          else if (line[end] === ")") depth--;
+          end++;
+        }
+        const params = line.slice(open, depth === 0 ? end - 1 : end);
+        let seg = "";
+        let nest = 0;
+        const segs: string[] = [];
+        for (const ch of params) {
+          if (ch === "(" || ch === "[" || ch === "{") nest++;
+          else if (ch === ")" || ch === "]" || ch === "}") nest--;
+          if (ch === "," && nest === 0) { segs.push(seg); seg = ""; }
+          else seg += ch;
+        }
+        segs.push(seg);
+        for (const part of segs) {
+          const pm = /^\s*([A-Za-z_]\w*)\s*(?:=|$)/.exec(part);
+          if (pm) skipNameAt(lineNo, pm[1]!);
+        }
+      }
+      for (const m of line.matchAll(
+        /(?:^|[;{}])\s*([A-Za-z_]\w*)\s*=(?!=)/g)) {
+        if (depthAt(m.index! + m[0].indexOf(m[1]!)) !== 0) continue;
+        if (OPENSCAD_KEYWORDS.has(m[1]!)) continue;
+        register(m[1]!, "const", true);
+      }
+      openscadDepth = Math.max(0, openscadDepth
+        + (line.match(/\{/g) ?? []).length
+        - (line.match(/\}/g) ?? []).length);
+    } else if (cadence) {
+      // Cadence（.cdc）：contract/struct/resource
+      // （class）/contract interface（interface）/
+      // enum（enum）/event 与类型内 fun（method）/
+      // 顶层 fun（function）/let·var 字段与顶层
+      // 常量（const）登记，同名同 kind 只登记首个。
+      // access(all)/pub 导出，access(self) 等不
+      // 导出，无修饰顶层导出。代码帧内（函数体等）
+      // 局部 let/var 与嵌套声明不登记；定义名与
+      // 参数名/标签不算引用（参数/字段类型照计），
+      // 内建类型/函数不计。逐 token 扫以处理单行
+      // 多声明与 { 跨行。
+      const skipNameAt = (ln: number, n: string) => {
+        const prior = defLineNames.get(ln);
+        defLineNames.set(ln, prior ? `${prior}\0${n}` : n);
+      };
+      const register = (n: string, k: SymbolKind, exp: boolean) => {
+        skipNameAt(lineNo, n);
+        const key = `${k}\0${n}`;
+        if (cadenceSeen.has(key) || CADENCE_KEYWORDS.has(n)) return;
+        cadenceSeen.add(key);
+        if (defs.length < MAX_DEFS_PER_FILE) {
+          defs.push({ name: n, kind: k, file, line: lineNo, exported: exp });
+        }
+      };
+      const skipParams = (open: number) => {
+        // 参数表内顶层逗号分段，每段 [标签] 名字:
+        // 类型，标签与名字不算引用，类型照计。
+        let depth = 0;
+        let end = open;
+        while (end < line.length) {
+          if (line[end] === "(") depth++;
+          else if (line[end] === ")") {
+            depth--;
+            if (depth === 0) break;
+          }
+          end++;
+        }
+        const params = line.slice(open + 1, end);
+        let seg = "";
+        let nest = 0;
+        const segs: string[] = [];
+        for (const ch of params) {
+          if (ch === "(" || ch === "[" || ch === "{") nest++;
+          else if (ch === ")" || ch === "]" || ch === "}") nest--;
+          if (ch === "," && nest === 0) { segs.push(seg); seg = ""; }
+          else seg += ch;
+        }
+        segs.push(seg);
+        for (const part of segs) {
+          const pm = /^\s*(?:([A-Za-z_]\w*)\s+)?([A-Za-z_]\w*)\s*:/
+            .exec(part);
+          if (!pm) continue;
+          if (pm[1]) skipNameAt(lineNo, pm[1]);
+          skipNameAt(lineNo, pm[2]!);
+        }
+      };
+      const inCode = () => cadenceStack.includes("code");
+      let pendingCode = cadencePendingCode;
+      const tokenRe = /\b(contract\s+interface|contract|struct|resource|enum|event|fun|let|var|init|prepare|execute|pre|post|if|else|for|while|switch)\b|[{}]/g;
+      let tm: RegExpExecArray | null;
+      while ((tm = tokenRe.exec(line)) !== null) {
+        const tok = tm[0];
+        if (tok === "{") {
+          cadenceStack.push(pendingCode ? "code" : "decl");
+          pendingCode = false;
+          continue;
+        }
+        if (tok === "}") {
+          cadenceStack.pop();
+          continue;
+        }
+        const kw = tok.replace(/\s+/g, " ");
+        if (kw === "init" || kw === "prepare" || kw === "execute"
+          || kw === "pre" || kw === "post" || kw === "if"
+          || kw === "else" || kw === "for" || kw === "while"
+          || kw === "switch") {
+          pendingCode = true;
+          if (kw === "init" || kw === "prepare") {
+            const open = line.indexOf("(", tm.index + tok.length);
+            if (open >= 0) skipParams(open);
+          }
+          continue;
+        }
+        // 新声明出现而上一签名仍无 {：上一 fun 是
+        // 接口声明一类无体签名，pending 作废。
+        pendingCode = false;
+        if (inCode()) continue;
+        const rest = line.slice(tm.index + tok.length);
+        const nm = /^\s+([A-Za-z_]\w*)/.exec(rest);
+        if (!nm) continue;
+        const name = nm[1]!;
+        const afterName = rest.slice(nm[0].length);
+        const segStart = Math.max(
+          line.lastIndexOf(";", tm.index),
+          line.lastIndexOf("{", tm.index),
+          line.lastIndexOf("}", tm.index)) + 1;
+        const prefix = line.slice(segStart, tm.index);
+        const exported = /access\(\s*all\s*\)/.test(prefix)
+          || /\bpub\b/.test(prefix)
+          || (!/access\(/.test(prefix) && !/\bpriv\b/.test(prefix)
+            && cadenceStack.length === 0);
+        if (kw === "fun" || kw === "event") {
+          if (!/^\s*\(/.test(afterName)) continue;
+          register(name,
+            cadenceStack.length > 0 ? "method" : "function",
+            exported);
+          skipParams(tm.index + tok.length + nm[0].length
+            + afterName.indexOf("("));
+          if (kw === "fun") pendingCode = true;
+        } else if (kw === "let" || kw === "var") {
+          if (!/^\s*[:=]/.test(afterName)) continue;
+          register(name, "const", exported);
+        } else {
+          register(name,
+            kw === "contract interface" ? "interface"
+              : kw === "enum" ? "enum" : "class",
+            exported);
+        }
+      }
+      cadencePendingCode = pendingCode;
+    } else if (sway) {
+      // Sway（.sw）：struct（class）/enum（enum）/
+      // trait·abi（interface）/impl 内 fn 与
+      // trait·abi 内 fn（method）/顶层 fn
+      // （function）/const 与 struct 字段、
+      // storage·configurable 变量（const）/type
+      // 别名（type）登记，同名同 kind 只登记首个。
+      // pub 导出，abi/trait 方法与 configurable
+      // 变量导出，其余不导出。代码帧内（函数体
+      // 等）局部 let 与嵌套声明不登记；定义名与
+      // 参数名不算引用（参数/字段类型照计），
+      // 内建类型/函数不计。逐 token 扫以处理单行
+      // 多声明与 { 跨行。
+      const skipNameAt = (ln: number, n: string) => {
+        const prior = defLineNames.get(ln);
+        defLineNames.set(ln, prior ? `${prior}\0${n}` : n);
+      };
+      const register = (n: string, k: SymbolKind, exp: boolean) => {
+        skipNameAt(lineNo, n);
+        const key = `${k}\0${n}`;
+        if (swaySeen.has(key) || SWAY_KEYWORDS.has(n)) return;
+        swaySeen.add(key);
+        if (defs.length < MAX_DEFS_PER_FILE) {
+          defs.push({ name: n, kind: k, file, line: lineNo, exported: exp });
+        }
+      };
+      const skipParams = (open: number) => {
+        // 参数表内顶层逗号分段，每段 [ref] [mut]
+        // 名字: 类型，名字不算引用，类型照计；
+        // self 参数无冒号同样跳过。
+        let depth = 0;
+        let end = open;
+        while (end < line.length) {
+          if (line[end] === "(") depth++;
+          else if (line[end] === ")") {
+            depth--;
+            if (depth === 0) break;
+          }
+          end++;
+        }
+        const params = line.slice(open + 1, end);
+        let seg = "";
+        let nest = 0;
+        const segs: string[] = [];
+        for (const ch of params) {
+          if (ch === "(" || ch === "[" || ch === "{") nest++;
+          else if (ch === ")" || ch === "]" || ch === "}") nest--;
+          if (ch === "," && nest === 0) { segs.push(seg); seg = ""; }
+          else seg += ch;
+        }
+        segs.push(seg);
+        for (const part of segs) {
+          const pm = /^\s*(?:ref\s+)?(?:mut\s+)?([A-Za-z_]\w*)\s*(?::|$)/.exec(part);
+          if (pm) skipNameAt(lineNo, pm[1]!);
+        }
+      };
+      const inCode = () => swayStack.includes("code");
+      const scanFields = (text: string, frame: string) => {
+        for (const fm of text.matchAll(
+          /(?:^|[{,;])\s*(pub\s+)?([A-Za-z_]\w*)\s*:/g)) {
+          if (SWAY_KEYWORDS.has(fm[2]!)) continue;
+          register(fm[2]!, "const",
+            !!fm[1] || frame === "configurable");
+        }
+      };
+      let pendingFrame = swayPendingFrame;
+      const tokenRe = /\b(struct|enum|trait|abi|impl|fn|const|type|storage|configurable|mod|if|else|match|while|for|asm)\b|[{}]/g;
+      let tm: RegExpExecArray | null;
+      while ((tm = tokenRe.exec(line)) !== null) {
+        const tok = tm[0];
+        if (tok === "{") {
+          swayStack.push(pendingFrame);
+          // 单行 struct/storage/configurable 体：
+          // { 后同行字段当场扫（行末帧已弹出）。
+          if (pendingFrame === "struct"
+            || pendingFrame === "storage"
+            || pendingFrame === "configurable") {
+            scanFields(
+              line.slice(tm.index + 1).split("{")[0]!,
+              pendingFrame);
+          }
+          pendingFrame = "decl";
+          continue;
+        }
+        if (tok === "}") {
+          swayStack.pop();
+          continue;
+        }
+        if (tok === "if" || tok === "else" || tok === "match"
+          || tok === "while" || tok === "for" || tok === "asm") {
+          // impl Trait for Type 的 for 不是循环。
+          if (!(tok === "for" && pendingFrame === "impl")) {
+            pendingFrame = "code";
+          }
+          continue;
+        }
+        if (inCode()) continue;
+        const rest = line.slice(tm.index + tok.length);
+        const segStart = Math.max(
+          line.lastIndexOf(";", tm.index),
+          line.lastIndexOf("{", tm.index),
+          line.lastIndexOf("}", tm.index)) + 1;
+        const prefix = line.slice(segStart, tm.index);
+        const isPub = /\bpub\b/.test(prefix);
+        if (tok === "storage" || tok === "configurable") {
+          if (/^\s*\{/.test(rest) || rest.trim() === "") {
+            pendingFrame = tok;
+          }
+          continue;
+        }
+        if (tok === "impl") {
+          pendingFrame = "impl";
+          continue;
+        }
+        if (tok === "mod") {
+          pendingFrame = "decl";
+          const mm = /^\s+([A-Za-z_]\w*)/.exec(rest);
+          if (mm) skipNameAt(lineNo, mm[1]!);
+          continue;
+        }
+        const nm = /^\s+([A-Za-z_]\w*)/.exec(rest);
+        if (!nm) continue;
+        const name = nm[1]!;
+        const afterName = rest.slice(nm[0].length);
+        if (tok === "fn") {
+          const gen = /^\s*<[^>]*>/.exec(afterName);
+          const afterGen = gen ? afterName.slice(gen[0].length) : afterName;
+          if (!/^\s*\(/.test(afterGen)) continue;
+          const frame = swayStack[swayStack.length - 1];
+          const isMethod = swayStack.length > 0;
+          register(name, isMethod ? "method" : "function",
+            isPub || frame === "abi" || frame === "trait");
+          skipParams(tm.index + tok.length + nm[0].length
+            + (gen ? gen[0].length : 0) + afterGen.indexOf("("));
+          pendingFrame = "code";
+        } else if (tok === "const") {
+          if (!/^\s*:/.test(afterName)) continue;
+          register(name, "const", isPub);
+          pendingFrame = "decl";
+        } else if (tok === "type") {
+          if (!/^\s*(?:<[^>]*>)?\s*=/.test(afterName)) continue;
+          register(name, "type", isPub);
+          pendingFrame = "decl";
+        } else {
+          register(name,
+            tok === "enum" ? "enum"
+              : tok === "struct" ? "class" : "interface",
+            isPub);
+          pendingFrame = tok;
+        }
+      }
+      // struct/storage/configurable 帧内字段：
+      // [pub] 名字: 类型 [,|=]，逐个登记 const；
+      // enum 变体不登记（帧为 enum 时跳过）。
+      const topFrame = swayStack[swayStack.length - 1];
+      if (!inCode() && topFrame !== undefined
+        && (topFrame === "struct" || topFrame === "storage"
+          || topFrame === "configurable")) {
+        scanFields(line, topFrame);
+      }
+      swayPendingFrame = pendingFrame;
     } else if (glsl) {
       // GLSL（.glsl/.vert/.frag）：顶层 struct
       // （class）/uniform·buffer 块（class）/函数
@@ -11714,6 +14507,9 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       };
       const defineM = /^#\s*define\s+([A-Za-z_]\w*)/.exec(trimmed);
       if (defineM) register(defineM[1]!, "const", false);
+      if (slang && /^\[\s*shader\b/.test(trimmed)) {
+        slangPendingEntry = true;
+      }
       // 多行签名累积：顶层函数/struct/块签名跨行
       // 时攒到 { 或 ; 再解析。
       let declText = trimmed;
@@ -11793,8 +14589,128 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       glslDepth = Math.max(0, glslDepth
         + (line.match(/\{/g) ?? []).length
         - (line.match(/\}/g) ?? []).length);
-    } else if (hlsl) {
-      // HLSL（.hlsl/.hlsli）：顶层 struct/class
+    } else if (wgsl) {
+      // WGSL（.wgsl，WebGPU 着色语言）：顶层
+      // struct（class）/alias（type）/fn（function，
+      // @vertex/@fragment/@compute 入口导出）/
+      // const·override·var<地址空间> 全局（const，
+      // override 与 uniform/storage 绑定导出，
+      // workgroup/private/const 不导出）登记，
+      // 同名同 kind 只登记首个。字段/局部变量/
+      // 参数不冒充定义（花括号深度区分），签名
+      // 可跨行累积、定义行号记签名首行，@属性
+      // （可独立成行）不占定义，参数名不算引用、
+      // 类型名照计。无 import/include 标准语法。
+      const trimmed = line.trim();
+      const skipNameAt = (ln: number, n: string) => {
+        const prior = defLineNames.get(ln);
+        defLineNames.set(ln, prior ? `${prior}\0${n}` : n);
+      };
+      const register = (n: string, k: SymbolKind, exp: boolean,
+        ln = lineNo) => {
+        skipNameAt(ln, n);
+        const key = `${k}\0${n}`;
+        if (wgslSeen.has(key) || WGSL_KEYWORDS.has(n)) return;
+        wgslSeen.add(key);
+        if (defs.length < MAX_DEFS_PER_FILE) {
+          defs.push({ name: n, kind: k, file, line: ln, exported: exp });
+        }
+      };
+      const skipParams = (params: string, sigLines: number[]) => {
+        // 参数形如 @location(0) name: type，逗号分项
+        // 须按 <>/() 深度（array<vec4<f32>, 4>）。
+        const parts: string[] = [];
+        let depth = 0;
+        let cur = "";
+        for (const ch of params) {
+          if (ch === "<" || ch === "(") depth++;
+          if (ch === ">" || ch === ")") depth--;
+          if (ch === "," && depth === 0) { parts.push(cur); cur = ""; }
+          else cur += ch;
+        }
+        if (cur.trim()) parts.push(cur);
+        for (const part of parts) {
+          const pm = /^\s*(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s*)*([A-Za-z_]\w*)\s*:/.exec(part);
+          if (pm && !WGSL_KEYWORDS.has(pm[1]!)) {
+            for (const ln of sigLines) skipNameAt(ln, pm[1]!);
+          }
+        }
+      };
+      // 属性行（@vertex/@group(0) @binding(0) 等）
+      // 独立成行时记入口标记，不占定义行号。
+      const attrOnly = wgslDepth === 0
+        && /^(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s*)+$/.test(trimmed);
+      if (attrOnly) {
+        if (/@(?:vertex|fragment|compute)\b/.test(trimmed)) {
+          wgslPendingEntry = true;
+        }
+      } else {
+        let declText = trimmed;
+        let declLine = lineNo;
+        let sigLines = [lineNo];
+        const parenDepth = (t: string) =>
+          (t.match(/\(/g) ?? []).length
+          - (t.match(/\)/g) ?? []).length;
+        const sigStart = wgslDepth === 0
+          && /^(?:@|fn\b|struct\b|alias\b|const\b|override\b|var\b)/
+            .test(trimmed);
+        if (wgslPendingSig) {
+          wgslPendingSig.text += ` ${trimmed}`;
+          wgslPendingSig.lines.push(lineNo);
+          sigLines = wgslPendingSig.lines;
+          if (parenDepth(wgslPendingSig.text) > 0
+            || (!wgslPendingSig.text.includes("{")
+              && !wgslPendingSig.text.endsWith(";"))) {
+            declText = "";
+          } else {
+            declText = wgslPendingSig.text;
+            declLine = wgslPendingSig.line;
+            wgslPendingSig = null;
+          }
+        } else if (sigStart && (parenDepth(trimmed) > 0
+          || (!trimmed.includes("{") && !trimmed.endsWith(";")))) {
+          wgslPendingSig = { text: trimmed, line: lineNo, lines: [lineNo] };
+          declText = "";
+        }
+        if (wgslDepth === 0 && declText) {
+          const entry = wgslPendingEntry
+            || /@(?:vertex|fragment|compute)\b/.test(declText);
+          // 去掉 @属性（含参数）再解析声明。
+          const bare = declText
+            .replace(/@[A-Za-z_]\w*(?:\([^)]*\))?/g, " ")
+            .replace(/\s+/g, " ").trim();
+          let m: RegExpExecArray | null;
+          if ((m = /^struct\s+([A-Za-z_]\w*)\s*\{/.exec(bare))) {
+            register(m[1]!, "class", true, declLine);
+          } else if ((m = /^alias\s+([A-Za-z_]\w*)\s*=/.exec(bare))) {
+            register(m[1]!, "type", true, declLine);
+          } else if ((m = /^fn\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?:->\s*[^{]+)?\{\s*$/.exec(bare))
+            || (m = /^fn\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?:->\s*[^{]+)?\{/.exec(bare))) {
+            skipParams(m[2]!, sigLines);
+            register(m[1]!, "function", entry, declLine);
+            wgslPendingEntry = false;
+          } else if ((m = /^override\s+([A-Za-z_]\w*)\s*(?::[^=;]+)?(?:=.*)?;\s*$/.exec(bare))) {
+            register(m[1]!, "const", true, declLine);
+          } else if ((m = /^const\s+([A-Za-z_]\w*)\s*(?::[^=;]+)?(?:=.*)?;\s*$/.exec(bare))) {
+            register(m[1]!, "const", false, declLine);
+          } else if ((m = /^var\s*(?:<([^>]*)>)?\s*([A-Za-z_]\w*)\s*(?::[^=;]+)?(?:=.*)?;\s*$/.exec(bare))) {
+            const exported = /\b(?:uniform|storage)\b/.test(m[1] ?? "")
+              || /@binding\b/.test(declText);
+            register(m[2]!, "const", exported, declLine);
+          }
+          if (!/^fn\b/.test(bare)) wgslPendingEntry = false;
+        }
+      }
+      wgslDepth = Math.max(0, wgslDepth
+        + (line.match(/\{/g) ?? []).length
+        - (line.match(/\}/g) ?? []).length);
+    } else if (hlsl || metal || slang) {
+      // HLSL（.hlsl/.hlsli）/ Metal（.metal，
+      // C++ 式着色器：kernel/vertex/fragment
+      // 入口导出，device/constant/threadgroup
+      // 地址空间与 [[属性]] 标注不占定义，
+      // using 别名按 type、using namespace 不
+      // 登记，texture/sampler 资源按 const）：顶层 struct/class
       // （class）/interface（interface）/enum
       // （enum）/namespace（class）/cbuffer·
       // tbuffer 块（class，实例名 const）/函数
@@ -11821,7 +14737,8 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         ln = lineNo) => {
         skipNameAt(ln, n);
         const key = `${k}\0${n}`;
-        if (hlslSeen.has(key) || HLSL_KEYWORDS.has(n)) return;
+        if (hlslSeen.has(key)
+          || (metal ? METAL_KEYWORDS : slang ? SLANG_KEYWORDS : HLSL_KEYWORDS).has(n)) return;
         hlslSeen.add(key);
         if (defs.length < MAX_DEFS_PER_FILE) {
           defs.push({ name: n, kind: k, file, line: ln, exported: exp });
@@ -11833,13 +14750,17 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
           const idents = [...head.matchAll(/[A-Za-z_]\w*/g)]
             .map((x) => x[0]);
           const last = idents[idents.length - 1];
-          if (last && idents.length >= 2 && !HLSL_KEYWORDS.has(last)) {
+          if (last && idents.length >= 2
+            && !(metal ? METAL_KEYWORDS : slang ? SLANG_KEYWORDS : HLSL_KEYWORDS).has(last)) {
             for (const ln of sigLines) skipNameAt(ln, last);
           }
         }
       };
       const defineM = /^#\s*define\s+([A-Za-z_]\w*)/.exec(trimmed);
       if (defineM) register(defineM[1]!, "const", false);
+      if (slang && /^\[\s*shader\b/.test(trimmed)) {
+        slangPendingEntry = true;
+      }
       // 多行签名累积：顶层函数/struct/cbuffer
       // 签名跨行时攒到 { 或 ; 再解析。
       let declText = trimmed;
@@ -11849,7 +14770,7 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         - (t.match(/\)/g) ?? []).length;
       const sigStart = hlslDepth === base && !trimmed.startsWith("#")
         && !/^\[[^\]]*\]$/.test(trimmed)
-        && /^(?:\[|struct\b|class\b|interface\b|cbuffer\b|tbuffer\b|namespace\b|enum\b|typedef\b|[A-Za-z_]\w*(?:\s*<[^>]*>)?\s+[A-Za-z_]\w*\s*(?:\(|;|:|=|\[))/
+        && /^(?:\[|struct\b|class\b|interface\b|cbuffer\b|tbuffer\b|namespace\b|enum\b|typedef\b|using\b|extension\b|kernel\b|vertex\b|fragment\b|constexpr\b|constant\b|device\b|threadgroup\b|[A-Za-z_]\w*(?:\s*<[^>]*>)?\s+[A-Za-z_]\w*\s*(?:\(|;|:|=|\[))/
           .test(trimmed);
       if (hlslPendingSig) {
         hlslPendingSig.text += ` ${trimmed}`;
@@ -11870,15 +14791,17 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         declText = "";
       }
       // 属性 [numthreads(...)] 等不参与声明解析。
-      declText = declText.replace(/^(?:\[[^\]]*\]\s*)+/, "");
-      const quals = "(?:(?:static|const|uniform|extern|volatile|precise|groupshared|row_major|column_major|in|out|inout)\\s+)*";
-      const typeRe = "(?:(?:unsigned|signed)\\s+)?[A-Za-z_]\\w*(?:\\s*<[^;{}()]*>)?";
+      declText = declText.replace(/^(?:\[[^\]]*\]\s*)+/, "")
+        .replace(/\[\[[^\]]*\]\]/g, " ");
+      if (slang && /^(?:module|import)\b/.test(declText)) declText = "";
+      const quals = "(?:(?:static|const|uniform|extern|volatile|precise|groupshared|row_major|column_major|in|out|inout|kernel|vertex|fragment|device|constant|threadgroup|thread|constexpr|inline|visible)\\s+)*";
+      const typeRe = "(?:(?:unsigned|signed)\\s+)?[A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*(?:\\s*<[^;{}()]*>)?";
       let m: RegExpExecArray | null;
       if (hlslDepth === base && declText && !declText.startsWith("#")) {
         if ((m = /^namespace\s+([A-Za-z_]\w*)\s*\{/.exec(declText))) {
           register(m[1]!, "class", true, declLine);
           hlslNsDepths.push(hlslDepth);
-        } else if ((m = /^(struct|class|interface)\s+([A-Za-z_]\w*)\s*(?::[^{;]*)?(\{|;)/.exec(declText))) {
+        } else if ((m = /^(struct|class|interface)\s+([A-Za-z_]\w*)\s*(?:<[^>{};]*>)?\s*(?::[^{;]*)?(\{|;)/.exec(declText))) {
           register(m[2]!, m[1] === "interface" ? "interface" : "class",
             true, declLine);
           if (m[3] === "{") {
@@ -11898,12 +14821,20 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         } else if ((m = /^enum(?:\s+class)?\s+([A-Za-z_]\w*)\s*(?::[^{;]*)?(\{|;)/.exec(declText))) {
           register(m[1]!, "enum", true, declLine);
           if (m[2] === "{") hlslPendingInstance = false;
+        } else if (metal && (m = /^using\s+([A-Za-z_]\w*)\s*=/.exec(declText))) {
+          register(m[1]!, "type", true, declLine);
         } else if ((m = /^(?:SamplerState|SamplerComparisonState)\s+([A-Za-z_]\w*)\s*\{/.exec(declText))) {
           register(m[1]!, "const", true, declLine);
-        } else if ((m = new RegExp(`^(${quals})(${typeRe})\\s+([A-Za-z_]\\w*)\\s*\\(([^)]*)\\)\\s*(?::\\s*[A-Za-z_]\\w*\\s*)?(?:\\{|;)`).exec(declText))) {
+        } else if (metal && (m = new RegExp(`^(${quals})(?:sampler|texture\\w*|depth\\w*)\\s+([A-Za-z_]\\w*)\\s*\\([^)]*\\)\\s*;\\s*$`).exec(declText))) {
+          // constexpr sampler 名(参数); 构造式资源
+          register(m[2]!, "const", !/\bstatic\b/.test(m[1]!), declLine);
+        } else if ((m = new RegExp(`^(${quals})(${typeRe})\\s+([A-Za-z_]\\w*)\\s*(?:<[^>{};()]*>)?\\s*\\(([^)]*)\\)\\s*(?::\\s*[A-Za-z_]\\w*\\s*)?(?:\\{|;)`).exec(declText))) {
           skipParams(m[4]!, sigLines);
           register(m[3]!, "function",
-            m[3] === "main" || /[A-Z]Main$/.test(m[3]!), declLine);
+            metal ? /\b(?:kernel|vertex|fragment)\b/.test(m[1]!)
+              : slangPendingEntry || m[3] === "main"
+                || /[A-Z]Main$/.test(m[3]!), declLine);
+          slangPendingEntry = false;
         } else if ((m = /^typedef\s+.+?\s+([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*;\s*$/.exec(declText))) {
           register(m[1]!, "type", true, declLine);
         } else if ((m = new RegExp(`^(${quals})(${typeRe})\\s+(.+);\\s*$`).exec(declText))) {
@@ -11921,7 +14852,7 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
           }
           if (cur.trim()) parts.push(cur);
           for (const part of parts) {
-            const dm = /^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(?::\s*(?:register\([^)]*\)|[A-Za-z_]\w*)\s*)?(?:=.*)?$/
+            const dm = /^\s*[*&]*\s*([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(?::\s*(?:register\([^)]*\)|[A-Za-z_]\w*)\s*)?(?:=.*|\([^)]*\))?$/
               .exec(part);
             if (dm) register(dm[1]!, "const", exported, declLine);
           }
@@ -12630,10 +15561,25 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       }
     });
   }
+  // Clarity contract-call? .contract fn 无导入
+  // 声明，被调函数名直接纳入 watched，跨文件
+  // callersOf 才不断链（同 COBOL CALL 口径）。
+  const clarityCallNames = new Set<string>();
+  if (clarity) {
+    for (const line of lines) {
+      for (const cm of line.matchAll(
+        /contract-call\?\s+\S+\s+([A-Za-z_][\w-]*[?!]?)/g)) {
+        if (!CLARITY_KEYWORDS.has(cm[1]!)) {
+          clarityCallNames.add(cm[1]!);
+        }
+      }
+    }
+  }
   const watched = new Set<string>([
     ...defs.map((d) => d.name),
     ...imports.flatMap((i) => i.names.map((n) => n.local)),
     ...cobolCallNames,
+    ...clarityCallNames,
   ]);
   const refs: SymbolRef[] = [];
   // Shell 名字空间分离：函数名只在命令位置/函数名参数
@@ -12713,6 +15659,13 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       if (importLines.has(lineNo)) return; // 导入行本身不是引用
       if (haskell && (haskellHeaderLines.has(lineNo) || haskellImportLines.has(lineNo))) return;
       if (clojure && clojureSkipLines.has(lineNo)) return;
+      if (racket && racketSkipLines.has(lineNo)) return;
+      if (scheme && schemeSkipLines.has(lineNo)) return;
+      if (commonLisp && commonLispSkipLines.has(lineNo)) return;
+      if (emacsLisp && emacsLispSkipLines.has(lineNo)) return;
+      if (fennel && fennelSkipLines.has(lineNo)) return;
+      if (janet && janetSkipLines.has(lineNo)) return;
+      if (hy && hySkipLines.has(lineNo)) return;
       if (julia && juliaSkipLines.has(lineNo)) return;
       if (powershell && psSkipLines.has(lineNo)) return;
       if (groovy && groovySkipLines.has(lineNo)) return;
@@ -12745,6 +15698,11 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       if (wat && watSkipLines.has(lineNo)) return;
       if (glsl && glslSkipLines.has(lineNo)) return;
       if (hlsl && hlslSkipLines.has(lineNo)) return;
+      if (metal && metalSkipLines.has(lineNo)) return;
+      if (wgsl && wgslSkipLines.has(lineNo)) return;
+      if (slang && slangSkipLines.has(lineNo)) return;
+      if (modelica && modelicaSkipLines.has(lineNo)) return;
+      if (openscad && openscadSkipLines.has(lineNo)) return;
       if (refs.length >= MAX_REFS_PER_FILE) return;
       if (yul && /\b(?:datasize|dataoffset)\b/.test(line)) {
         // datasize/dataoffset("Name") 的 object/data 名
@@ -12783,6 +15741,11 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
       }
       const identRe = rust ? /(?:r#)?[A-Za-z_]\w*/g
         : haskell || purescript ? /[A-Za-z_][\w']*/g
+        : racket || scheme ? /[A-Za-z_][\w\-+*/!?<>=]*/g
+        : commonLisp || emacsLisp ? /[A-Za-z_*+][\w\-+*/!?<>=]*/g
+        : fennel ? /[A-Za-z_][\w\-?!]*/g
+        : janet || hy ? /\*?[A-Za-z_][\w\-?!*+]*/g
+        : clarity ? /[A-Za-z_][\w-]*[?!]?/g
         : clojure ? /\*?[A-Za-z_][\w\-*+!?'<>]*/g
         : ocaml || fsharp ? /[A-Za-z_][\w']*/g
         : rlang ? /\.?[A-Za-z][\w.]*/g
@@ -12801,16 +15764,16 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
         if (powershell) name = psCanon.get(name.toLowerCase()) ?? name;
         if (vhdl || ada || fortran || cobol || pascal) name = vhdlCanon.get(name.toLowerCase()) ?? name;
         if (!watched.has(name)
-          || (!rawIdent && ((!gleam && !rescript && !purescript && !elm && !fsharp && !solidity && !move && !cairo && !tact && !noir && !vyper && !fe && !huff && !yul && !sv && !vhdl && !ada && !fortran && !cobol && !pascal && !asm && !wat && !glsl && !hlsl && KEYWORDS.has(name))
+          || (!rawIdent && ((!gleam && !rescript && !purescript && !elm && !fsharp && !solidity && !move && !cairo && !tact && !noir && !vyper && !fe && !huff && !yul && !sv && !vhdl && !ada && !fortran && !cobol && !pascal && !asm && !wat && !glsl && !hlsl && !metal && !wgsl && !slang && !modelica && !openscad && !cadence && !sway && !clarity && !racket && !scheme && !commonLisp && !emacsLisp && !fennel && !janet && !hy && KEYWORDS.has(name))
             || (powershell && POWERSHELL_KEYWORDS.has(name.toLowerCase()) && !psKinds.has(name))
-            || (go && GO_KEYWORDS.has(name)) || (rust && RUST_KEYWORDS.has(name)) || (java && JAVA_KEYWORDS.has(name)) || (kotlin && KOTLIN_KEYWORDS.has(name)) || (csharp && CSHARP_KEYWORDS.has(name)) || (php && PHP_KEYWORDS.has(name)) || (ruby && RUBY_KEYWORDS.has(name)) || (swift && SWIFT_KEYWORDS.has(name)) || (scala && SCALA_KEYWORDS.has(name)) || (dart && DART_KEYWORDS.has(name)) || (lua && LUA_KEYWORDS.has(name)) || (elixir && ELIXIR_KEYWORDS.has(name)) || (erlang && ERLANG_KEYWORDS.has(name)) || (haskell && HASKELL_KEYWORDS.has(name)) || (clojure && CLOJURE_KEYWORDS.has(name)) || (ocaml && OCAML_KEYWORDS.has(name)) || (rlang && R_KEYWORDS.has(name)) || (julia && JULIA_KEYWORDS.has(name)) || (perl && PERL_KEYWORDS.has(name)) || (shell && SHELL_KEYWORDS.has(name) && !shellKinds.has(name)) || (groovy && GROOVY_KEYWORDS.has(name)) || (zig && ZIG_KEYWORDS.has(name)) || (nim && NIM_KEYWORDS.has(name)) || (crystal && CRYSTAL_KEYWORDS.has(name)) || (dlang && D_KEYWORDS.has(name)) || (vlang && V_KEYWORDS.has(name)) || (odin && ODIN_KEYWORDS.has(name)) || (haxe && HAXE_KEYWORDS.has(name)) || (gleam && GLEAM_KEYWORDS.has(name)) || (rescript && RESCRIPT_KEYWORDS.has(name)) || (purescript && PURESCRIPT_KEYWORDS.has(name)) || (elm && ELM_KEYWORDS.has(name)) || (fsharp && FSHARP_KEYWORDS.has(name)) || (solidity && SOLIDITY_KEYWORDS.has(name)) || (move && MOVE_KEYWORDS.has(name)) || (cairo && CAIRO_KEYWORDS.has(name)) || (tact && TACT_KEYWORDS.has(name)) || (noir && NOIR_KEYWORDS.has(name)) || (vyper && VYPER_KEYWORDS.has(name)) || (fe && FE_KEYWORDS.has(name)) || (huff && HUFF_KEYWORDS.has(name)) || (yul && YUL_KEYWORDS.has(name)) || (sv && SV_KEYWORDS.has(name)) || (vhdl && VHDL_KEYWORDS.has(name.toLowerCase())) || (ada && ADA_KEYWORDS.has(name.toLowerCase())) || (fortran && FORTRAN_KEYWORDS.has(name.toLowerCase())) || (cobol && COBOL_KEYWORDS.has(name.toLowerCase())) || (pascal && PASCAL_KEYWORDS.has(name.toLowerCase())) || (asm && ASM_KEYWORDS.has(name.toLowerCase())) || (glsl && GLSL_KEYWORDS.has(name)) || (hlsl && HLSL_KEYWORDS.has(name)) || (clang && (cpp ? CPP_KEYWORDS : C_KEYWORDS).has(name))))) continue;
+            || (go && GO_KEYWORDS.has(name)) || (rust && RUST_KEYWORDS.has(name)) || (java && JAVA_KEYWORDS.has(name)) || (kotlin && KOTLIN_KEYWORDS.has(name)) || (csharp && CSHARP_KEYWORDS.has(name)) || (php && PHP_KEYWORDS.has(name)) || (ruby && RUBY_KEYWORDS.has(name)) || (swift && SWIFT_KEYWORDS.has(name)) || (scala && SCALA_KEYWORDS.has(name)) || (dart && DART_KEYWORDS.has(name)) || (lua && LUA_KEYWORDS.has(name)) || (elixir && ELIXIR_KEYWORDS.has(name)) || (erlang && ERLANG_KEYWORDS.has(name)) || (haskell && HASKELL_KEYWORDS.has(name)) || (clojure && CLOJURE_KEYWORDS.has(name)) || (ocaml && OCAML_KEYWORDS.has(name)) || (rlang && R_KEYWORDS.has(name)) || (julia && JULIA_KEYWORDS.has(name)) || (perl && PERL_KEYWORDS.has(name)) || (shell && SHELL_KEYWORDS.has(name) && !shellKinds.has(name)) || (groovy && GROOVY_KEYWORDS.has(name)) || (zig && ZIG_KEYWORDS.has(name)) || (nim && NIM_KEYWORDS.has(name)) || (crystal && CRYSTAL_KEYWORDS.has(name)) || (dlang && D_KEYWORDS.has(name)) || (vlang && V_KEYWORDS.has(name)) || (odin && ODIN_KEYWORDS.has(name)) || (haxe && HAXE_KEYWORDS.has(name)) || (gleam && GLEAM_KEYWORDS.has(name)) || (rescript && RESCRIPT_KEYWORDS.has(name)) || (purescript && PURESCRIPT_KEYWORDS.has(name)) || (elm && ELM_KEYWORDS.has(name)) || (fsharp && FSHARP_KEYWORDS.has(name)) || (solidity && SOLIDITY_KEYWORDS.has(name)) || (move && MOVE_KEYWORDS.has(name)) || (cairo && CAIRO_KEYWORDS.has(name)) || (tact && TACT_KEYWORDS.has(name)) || (noir && NOIR_KEYWORDS.has(name)) || (vyper && VYPER_KEYWORDS.has(name)) || (fe && FE_KEYWORDS.has(name)) || (huff && HUFF_KEYWORDS.has(name)) || (yul && YUL_KEYWORDS.has(name)) || (sv && SV_KEYWORDS.has(name)) || (vhdl && VHDL_KEYWORDS.has(name.toLowerCase())) || (ada && ADA_KEYWORDS.has(name.toLowerCase())) || (fortran && FORTRAN_KEYWORDS.has(name.toLowerCase())) || (cobol && COBOL_KEYWORDS.has(name.toLowerCase())) || (pascal && PASCAL_KEYWORDS.has(name.toLowerCase())) || (asm && ASM_KEYWORDS.has(name.toLowerCase())) || (glsl && GLSL_KEYWORDS.has(name)) || (hlsl && HLSL_KEYWORDS.has(name)) || (metal && METAL_KEYWORDS.has(name)) || (wgsl && WGSL_KEYWORDS.has(name)) || (slang && SLANG_KEYWORDS.has(name)) || (cuda && CUDA_KEYWORDS.has(name)) || (opencl && OPENCL_KEYWORDS.has(name)) || (ispc && ISPC_KEYWORDS.has(name)) || (modelica && MODELICA_KEYWORDS.has(name)) || (openscad && OPENSCAD_KEYWORDS.has(name)) || (cadence && CADENCE_KEYWORDS.has(name)) || (sway && SWAY_KEYWORDS.has(name)) || (clarity && CLARITY_KEYWORDS.has(name)) || (racket && RACKET_KEYWORDS.has(name)) || (scheme && SCHEME_KEYWORDS.has(name)) || (commonLisp && COMMON_LISP_KEYWORDS.has(name.toLowerCase())) || (emacsLisp && EMACS_LISP_KEYWORDS.has(name)) || (fennel && FENNEL_KEYWORDS.has(name)) || (janet && JANET_KEYWORDS.has(name)) || (hy && HY_KEYWORDS.has(name)) || (clang && (cpp ? CPP_KEYWORDS : C_KEYWORDS).has(name))))) continue;
         if ((defLineNames.get(lineNo) ?? "").split("\0")
           .some((x) => powershell || vhdl || ada || fortran || cobol || pascal
             ? x.toLowerCase() === name.toLowerCase() : x === name)) continue;
         // 属性访问 obj.name 不是对顶层符号的引用（this.name 除外计方法引用；
         // Elixir 模块末段 Example.Widget 大写名除外计模块引用）。
         const before = line.slice(0, m.index).trimEnd();
-        if (before.endsWith(".") && !powershell && !vhdl && !ada && !fortran && !cobol && !((elixir || haskell || purescript || elm) && /^[A-Z]/.test(name)) && !(fsharp && /^[A-Z]/.test(name) && /[A-Z][\w']*\.$/.test(before)) && !(haxe && /^[A-Z]/.test(name) && /(?:^|[^\w.])(?:[a-z_]\w*\.)+$/.test(before)) && !/\bthis$/.test(before.slice(0, -1).trimEnd()) && !/\bself$/.test(before.slice(0, -1).trimEnd()) && !/\bSelf$/.test(before.slice(0, -1).trimEnd()) && !/\bsuper$/.test(before.slice(0, -1).trimEnd()) && !/\bbase$/.test(before.slice(0, -1).trimEnd())) continue;
+        if (before.endsWith(".") && !powershell && !vhdl && !ada && !fortran && !cobol && !((elixir || haskell || purescript || elm) && /^[A-Z]/.test(name)) && !(fsharp && /^[A-Z]/.test(name) && /[A-Z][\w']*\.$/.test(before)) && !(haxe && /^[A-Z]/.test(name) && /(?:^|[^\w.])(?:[a-z_]\w*\.)+$/.test(before)) && !(sway && /\bstorage$/.test(before.slice(0, -1).trimEnd())) && !/\bthis$/.test(before.slice(0, -1).trimEnd()) && !/\bself$/.test(before.slice(0, -1).trimEnd()) && !/\bSelf$/.test(before.slice(0, -1).trimEnd()) && !/\bsuper$/.test(before.slice(0, -1).trimEnd()) && !/\bbase$/.test(before.slice(0, -1).trimEnd())) continue;
         const after = line.slice(m.index + m[0].length).trimStart();
         let shellCall = false;
         let psCall = false;
@@ -13040,6 +16003,65 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
             && (after.startsWith("::")
               || (line[m.index + m[0].length] === ":"
                 && line[m.index + m[0].length + 1] !== ":"))) continue;
+        }
+        if (commonLisp) {
+          // 引号符号 'name、关键字 :name 与包限定
+          // 成员 pkg:name 不计；#'name 函数引用计
+          // 引用（函数位置 (name ...) 计调用）。
+          if (before.endsWith("'") && !before.endsWith("#'")) continue;
+          if (before.endsWith(":")) continue;
+          if (before.endsWith("#\\")) continue;
+        }
+        if (emacsLisp) {
+          // 引号符号 'name、准引用 `name、关键字
+          // :name 与字符字面量 ?a/?\\n 不计；
+          // #'name 函数引用计引用（函数位置
+          // (name ...) 计调用）。
+          if (before.endsWith("'") && !before.endsWith("#'")) continue;
+          if (before.endsWith("`")) continue;
+          if (before.endsWith(":")) continue;
+          if (before.endsWith("?")) continue;
+        }
+        if (fennel) {
+          // 关键字 :name、引号符号 'name、准引用
+          // `name 与多重符号成员 obj:method 的
+          // method 不计（obj.method 成员已由通用
+          // 点访问排除，基名照计）；函数位置
+          // (name ...) 计调用（见 call 口径），
+          // 变量用法计引用。
+          const prevCh = line[m.index - 1] ?? "";
+          if (prevCh === ":" || prevCh === "'" || prevCh === "`") continue;
+        }
+        if (janet) {
+          // 关键字 :name、引号符号 'name、准引用
+          // ~name、splice ;name 与模块限定成员
+          // mod/name 的 name 不计（基名 mod 照
+          // 计）；函数位置 (name ...) 计调用
+          // （见 call 口径），变量用法计引用。
+          const prevCh = line[m.index - 1] ?? "";
+          if (prevCh === ":" || prevCh === "'" || prevCh === "~"
+            || prevCh === ";" || prevCh === "/") continue;
+        }
+        if (hy) {
+          // 关键字 :name、引号符号 'name、准
+          // 引用 `name、unquote ~name 与读
+          // 入宏 #name 不计；属性成员
+          // obj.method 的 method 已由通用点
+          // 访问排除、基名 obj 照计；函数位
+          // 置 (name ...) 计调用（见 call 口
+          // 径），变量用法计引用。
+          const prevCh = line[m.index - 1] ?? "";
+          if (prevCh === ":" || prevCh === "'" || prevCh === "`"
+            || prevCh === "~" || prevCh === "#") continue;
+        }
+        if (racket || scheme) {
+          // 引号符号 'name/`name、关键字实参 #:name
+          // （Scheme 另字符字面量 #\name）不计；
+          // 函数位置 (name ...) 计调用（见 call
+          // 口径），变量用法计引用。
+          if (before.endsWith("'") || before.endsWith("`")) continue;
+          if (before.endsWith("#:")) continue;
+          if (scheme && before.endsWith("#\\")) continue;
         }
         if (clojure) {
           // 关键字 :name/::name、命名空间限定成员 bar/helper
@@ -13372,6 +16394,43 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
           if (/^:(?!:)/.test(after)
             && (before.endsWith("{") || before.endsWith(","))) continue;
         }
+        if (openscad) {
+          // 命名实参/let·for 绑定标签 name = value
+          // 的 name（前跟 ( 或 ,）不计；$ 特殊变量
+          // 不在 watched 内，模块例化与函数调用计
+          // 调用（见 call 口径），变量用法计引用。
+          if (/^=(?!=)/.test(after)
+            && (before.endsWith("(") || before.endsWith(","))) continue;
+        }
+        if (cadence) {
+          // 命名实参/字典键标签 name: value（前跟
+          // ( 或 , 或 {）不计；成员 obj.f() 已由
+          // 通用点访问排除，函数调用计调用（见
+          // call 口径），类型名用法计引用。
+          if (/^:/.test(after)
+            && (before.endsWith("(") || before.endsWith(",")
+              || before.endsWith("{"))) continue;
+        }
+        if (sway) {
+          // 结构体初始化字段标签 name: value（前跟
+          // { 或 ,）不计，值照计；成员 obj.f() 已由
+          // 通用点访问排除（storage.counter 的
+          // counter 照计），路径段 mod::name() 的
+          // mod 计、name 计调用（见 call 口径），
+          // 类型名用法计引用。属性行
+          // #[storage(read, write)] 名字不计。
+          if (/^\s*#\[/.test(line)) continue;
+          if (/^:(?!:)/.test(after)
+            && (before.endsWith("{") || before.endsWith(","))) continue;
+        }
+        if (clarity) {
+          // tuple 键标签 {key: value} 不计，值照计；
+          // 函数调用 (name args) 与 contract-call?
+          // 的目标函数名计调用（见 call 口径），
+          // .contract 合约名由通用点访问排除。
+          if (/^:/.test(after)
+            && (before.endsWith("{") || before.endsWith(","))) continue;
+        }
         let enclosing: string | null = null;
         for (const d of sortedDefs) {
           if (d.line <= lineNo) enclosing = d.name;
@@ -13391,6 +16450,12 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
             && !/^(?:then|else|of|in|where|do|let)\b/.test(after))
         );
         const clojureCall = clojure && before.endsWith("(") && !after.startsWith("/");
+        const racketCall = (racket || scheme || commonLisp || emacsLisp) && before.endsWith("(");
+        const fennelCall = fennel && before.endsWith("(") && !/^[.:]/.test(after);
+        const janetCall = janet && before.endsWith("(") && !after.startsWith("/");
+        const hyCall = hy && before.endsWith("(") && !after.startsWith(".");
+        const clarityCall = clarity && (before.endsWith("(")
+          || /contract-call\?\s+\S+$/.test(before));
         // PureScript 应用无括号同 Haskell 口径，另管道
         // x # helper 与中缀 `helper` 算调用。
         const purescriptCall = purescript && (
@@ -13477,12 +16542,14 @@ export function parseFileSymbols(file: string, source: string, opts?: CodeGraphO
             || /\b(?:begin|then|else|do|and|or|not|to|downto|inherited)$/i.test(before))
           && /^(?:;|\)|,|\bthen\b|\bdo\b|\bend\b|$)/i.test(after);
         const watCall = wat && /\b(?:call|return_call)$/.test(before);
+        const cudaCall = cuda && (/^<<</.test(after)
+          || /^<[^;{}()]*>\s*<<</.test(after));
         const asmCall = asm
           && (/\b(?:call|bl|blr|jmp|je|jne|jz|jnz|ja|jb|jae|jbe|jg|jl|jge|jle|jo|jno|js|jns|loop|cbz|cbnz|tbz|tbnz|b)\s*\*?$/i
             .test(before)
             || (before === "" && !!asmKinds.get(name)?.has("function")));
-        const call = watCall || asmCall || pascalCall || fsharpCall || elmCall || clojureCall || perlCall || shellCall || psCall || groovyCall || nimCall || crystalCall
-          || (!clojure && !wat && after.startsWith("(")
+        const call = cudaCall || watCall || asmCall || pascalCall || fsharpCall || elmCall || clojureCall || clarityCall || racketCall || fennelCall || janetCall || hyCall || perlCall || shellCall || psCall || groovyCall || nimCall || crystalCall
+          || (!clojure && !clarity && !racket && !scheme && !commonLisp && !emacsLisp && !fennel && !janet && !hy && !wat && after.startsWith("(")
             && !(asm && /^\(\s*%/.test(after)))
           || haskellCall || ocamlCall || purescriptCall
           || (lua && after.startsWith("{"))

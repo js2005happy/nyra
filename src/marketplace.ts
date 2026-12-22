@@ -2,8 +2,15 @@
 //
 //
 //
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, statSync, copyFileSync, openSync, writeSync, fsyncSync, closeSync, mkdtempSync } from "node:fs";
-import { readFile as readFileAsync, rm as rmAsync, stat as statAsync } from "node:fs/promises";
+import {
+  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
+  rmSync, statSync, copyFileSync, openSync, writeSync,
+  fsyncSync, closeSync, mkdtempSync,
+} from "node:fs";
+import { renameRetrySync } from "./leafLock.ts"; // 447 批：远程漏推此文件，rename 走退避重试防 Windows 占用 EPERM
+import {
+  readFile as readFileAsync, rm as rmAsync, stat as statAsync,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename, relative } from "node:path";
 import { checkPanelSelfContained, verifyStagedPluginAsync, HIGH_PRIVILEGE_TOOLS, KNOWN_TOOLS } from "./creator.ts";
@@ -36,7 +43,6 @@ import { CONNECTOR_FLOWS } from "./connectors/flows.ts";
 import { assertNotSymlink, isWithinCanonical } from "./pathGuard.ts";
 import { withFileLock, withFileLockAsync } from "./fileLock.ts";
 import { fileFingerprintAsync, fileFingerprintSync, renameCorruptIfUnchangedAsync, renameCorruptIfUnchangedSync } from "./corruptBackup.ts";
-import { renameRetrySync } from "./leafLock.ts";
 
 export class MarketplaceError extends Error {
   /**  */
