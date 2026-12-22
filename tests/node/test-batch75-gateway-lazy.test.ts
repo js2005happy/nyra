@@ -60,8 +60,11 @@ test("Batch75.test_gateway_static_graph_budget", () => {
   // 75 批实测 126 模块 / 3410KiB；上限留约 5% 余量防小涨无声回潮，
   // 大涨须先懒加载或在治理文档说明并同步改这里（61 批上限 168/4600KiB）。
   expect(graph.size).toBeLessThanOrEqual(132);
-  // 443 批 rename 重试全接入常驻图（含 interventions..modelHealth 收尾）实测 3705618B，上限 +1.2KiB。
-  expect(bytes).toBeLessThanOrEqual(3620 * 1024);
+  // 443 批 rename 重试全接入常驻图，本地实测 3666507B；447 批：远程
+  // 树含 chief 群组功能（gateway/chiefGroup/groups/i18n 等）静态图
+  // 实测 3705464B，合并本地 renameRetry 14 文件后 3705678B（119 模块），
+  // 上限按合并实测 +约 6KiB 余量同步，不覆盖远程功能文件瘦身。
+  expect(bytes).toBeLessThanOrEqual(3625 * 1024);
   for (const mod of OUT_OF_GRAPH) {
     expect(graph.has(join(SRC, `${mod}.ts`))).toBe(false);
   }
