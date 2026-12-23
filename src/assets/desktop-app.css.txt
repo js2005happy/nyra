@@ -1,6 +1,6 @@
 /* 桌面端（nyra ui 的 /）样式：按 nyra-design v2 desktop.py / kit.py 的版式与 LIGHT/DARK 令牌。
    浅色默认，prefers-color-scheme: dark 时换 DARK 令牌。窗口用系统原生标题栏，页面里不画假窗口按钮。 */
-:root{--bg:#FFFFFF;--side:#F7F7F8;--panel:#FBFBFB;--line:#ECECEE;--line2:#E2E2E5;--fg:#0D0D0D;--mu:#6E6E73;--mu2:#A1A1A6;--chip:#F2F2F3;--hover:#EDEDEF;--add:#1A7F37;--addbg:#E9F6EC;--rm:#CF222E;--rmbg:#FCEBEC;--btn:#0D0D0D;--btnfg:#FFFFFF;--warn:#B7791F;--shadow:0 8px 30px rgba(0,0,0,.08);color-scheme:light}
+:root{--bg:#FFFFFF;--side:#F7F7F8;--panel:#FBFBFB;--line:#ECECEE;--line2:#E2E2E5;--fg:#0D0D0D;--mu:#6E6E73;--mu2:#A1A1A6;--chip:#F2F2F3;--hover:#EDEDEF;--add:#1A7F37;--addbg:#E9F6EC;--rm:#CF222E;--rmbg:#FCEBEC;--btn:#0D0D0D;--btnfg:#FFFFFF;--warn:var(--warn);--shadow:0 8px 30px rgba(0,0,0,.08);color-scheme:light}
 @media (prefers-color-scheme: dark){:root{--bg:#0B0B0C;--side:#141415;--panel:#111112;--line:#232325;--line2:#2C2C2F;--fg:#EDEDED;--mu:#8E8E93;--mu2:#5E5E63;--chip:#1C1C1E;--hover:#1F1F22;--add:#3FB950;--addbg:rgba(63,185,80,.10);--rm:#F85149;--rmbg:rgba(248,81,73,.10);--btn:#EDEDED;--btnfg:#0B0B0C;--warn:#E3B341;--shadow:0 8px 30px rgba(0,0,0,.35);color-scheme:dark}}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;overflow:hidden}
@@ -511,6 +511,12 @@ body{background:radial-gradient(1100px 560px at 14% -8%,var(--depth1),transparen
 .gasg.old{opacity:.6}
 .gsum{border-color:var(--line2)}
 .gsum .hd .tx small{margin:0 0 1px}
+.gsum .chk{display:flex;align-items:center;gap:7px;margin:6px 14px 12px;font-size:12px;color:var(--mu)}
+.gsum .chk .cd{width:14px;height:14px;border-radius:50%;border:1px solid var(--add);position:relative;flex:none}
+.gsum .chk .cd:after{content:'';position:absolute;left:4px;top:1.5px;width:3px;height:6px;border:solid var(--add);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.gsum .chk.warn{color:var(--warn)}
+.gsum .chk.warn .cd{border-color:var(--warn)}
+.gsum .chk.warn .cd:after{border:0;left:5.5px;top:2.5px;width:1.5px;height:6px;background:var(--warn);transform:none;border-radius:1px}
 .gmsg{display:flex;gap:12px;align-items:flex-start}
 .gmsg .bd{flex:1;min-width:0}
 .gmsg .nm{display:flex;align-items:center;gap:8px;margin:3px 0 4px;font-size:12.5px}

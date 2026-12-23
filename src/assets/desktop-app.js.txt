@@ -1380,6 +1380,16 @@ function summaryCard(txt, v, nameOf, keyOf){
     r.appendChild(el('span', 'what ' + cls, text));
     c.appendChild(r);
   });
+  const ck = lines.find(l => /^自检：/.test(l));
+  if (ck) {
+    const body = ck.replace(/^自检：/, '').replace(/。$/, '');
+    const items = body === '通过' ? [] : body.split('；').filter(Boolean);
+    const f = el('div', 'chk' + (items.length ? ' warn' : ''));
+    f.appendChild(el('i', 'cd'));
+    f.appendChild(el('span', '', items.length ? t('d.grp.chkN', { n: items.length }) : t('d.grp.chkOk')));
+    if (items.length) f.title = items.join('\n');
+    c.appendChild(f);
+  }
   return c;
 }
 function apprPlain(a){ return String(a.summary || '').replace(/^群聊「[^」]*」成员 @\S+（[^）]*）申请：/, ''); }

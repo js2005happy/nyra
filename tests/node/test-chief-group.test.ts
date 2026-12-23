@@ -103,6 +103,7 @@ test("分派：逐个 @成员、交回、汇总；有人出错时汇总写“没
   expect(done.summary?.lines[0].text).toBe("builder 看完了，结论是可以改。");
   expect(done.summary?.lines[1].text).toMatch(/^没交回/);
   expect(done.summary?.title).toBe("改登录页：交回 2 / 3");
+  expect(done.summary?.checks?.some((c) => /没交回/.test(c))).toBe(true); // 自检结果随汇总存档，界面据此显示标签
   // 分派消息在群记录里，@ 的就是这一步的成员，并写明只读
   expect(prompts.builder).toContain("[chief]: @builder 你负责：");
   expect(prompts.builder).toContain("只读");

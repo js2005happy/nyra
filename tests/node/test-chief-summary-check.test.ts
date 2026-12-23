@@ -27,3 +27,14 @@ test("没交回 / 已停止 / 空内容 / 串稿 / 待验收 / 被打回都会�
   ]);
   expect(summaryChecks(r2)).toEqual(["小B 与 小A 交回的内容一字不差", "小B 的产出待你验收", "小C 的产出被打回"]);
 });
+
+test("自检标签：桌面与手机界面脚本、样式、中英文案都在", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = (f: string) => readFileSync(new URL(`../../src/assets/${f}`, import.meta.url), "utf8");
+  expect(src("desktop-app.js.txt")).toContain("d.grp.chkOk");
+  expect(src("mobile-app.js.txt")).toContain("m.group.chkOk");
+  expect(src("desktop-app.css.txt")).toContain(".gsum .chk");
+  expect(src("mobile-app.css.txt")).toContain(".sum .chk");
+  const i18n = readFileSync(new URL("../../src/i18n.ts", import.meta.url), "utf8");
+  for (const k of ["d.grp.chkOk", "d.grp.chkN", "m.group.chkOk", "m.group.chkN"]) expect(i18n.split(`"${k}"`).length - 1).toBe(2); // 中英各一条
+});

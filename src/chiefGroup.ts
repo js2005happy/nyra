@@ -117,7 +117,7 @@ export interface ChiefRun {
   members: { id: string; name: string; role: string; mascot: string; permission: ChiefPermission }[];
   steps: ChiefStep[];
   status: ChiefRunStatus;
-  summary: { title: string; lines: { member: string; text: string; ok: boolean }[] } | null;
+  summary: { title: string; lines: { member: string; text: string; ok: boolean }[]; checks?: string[] } | null;
   error: string | null;
   created_at: string;
   updated_at: string;
@@ -694,7 +694,7 @@ async function drive(home: string, live: LiveRun, runId: string): Promise<ChiefR
       summaryText += issues.length ? `\n自检：${issues.join("；")}。` : "\n自检：通过。";
       await live.groups.appendTranscript(done.room_id, [{ sender: "chief", content: summaryText, time: now() }]);
       const status: ChiefRunStatus = live.stopAll ? "stopped" : okCount === lines.length ? "done" : "failed";
-      const final = updateRun(home, runId, (r) => { r.summary = { title, lines }; r.status = status; });
+      const final = updateRun(home, runId, (r) => { r.summary = { title, lines, checks: issues }; r.status = status; });
       if (live.queue.length) continue; // 汇总时又有人被改向 / 打回：接着跑
       emit("chief_summary", { run_id: runId, status: final.status, title, returned: okCount, total: lines.length, ...(first ? {} : { updated: true }) });
       return final;
@@ -873,7 +873,7 @@ export function reviewChiefStep(
     const out = updateRun(home, runId, (r) => {
       const s = r.steps.find((x) => x.id === stepId)!;
       s.revisions = revisions; s.review = "rejected"; s.status = "failed"; s.excerpt = `打回 ${CHIEF_MAX_REVISIONS} 次仍未通过`;
-      const sum = summaryOf(r); r.summary = { title: sum.title, lines: sum.lines }; r.status = sum.okCount === sum.lines.length ? "done" : "failed";
+      const sum = summaryOf(r); r.summary = { title: sum.title, lines: sum.lines, checks: summaryChecks(r) }; r.status = sum.okCount === sum.lines.length ? "done" : "failed";
     });
     void groups.appendTranscript(run.room_id, [{ sender: "chief", content: `@${step.member} 打回 ${CHIEF_MAX_REVISIONS} 次仍未通过，这一块记为失败。`, time: now() }]);
     sink("chief_step_rejected", { run_id: runId, step_id: stepId, member: step.member, final: true });

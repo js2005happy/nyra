@@ -1431,6 +1431,12 @@ function summaryCard(run){
     if (!l.ok) sp.style.color = 'var(--bad-t)';
     li.appendChild(sp); sum.appendChild(li);
   });
+  if (Array.isArray(run.summary.checks)) {
+    const n = run.summary.checks.length;
+    const ck = el('div', 'chk' + (n ? ' warn' : ''), n ? t('m.group.chkN', { n }) : t('m.group.chkOk'));
+    if (n) ck.title = run.summary.checks.join('\n');
+    sum.appendChild(ck);
+  }
   bd.appendChild(sum); gm.appendChild(bd); return gm;
 }
 async function sendGroup(){

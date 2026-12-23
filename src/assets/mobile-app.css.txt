@@ -306,6 +306,10 @@ code{background:rgba(255,255,255,.06);padding:1px 5px;border-radius:5px;color:va
 .sum .h{font-size:var(--f-m);font-weight:650;line-height:21px;margin-bottom:4px}
 .sum .li{display:flex;gap:8px;align-items:flex-start;font-size:var(--f-s);line-height:20px;padding:4px 0}
 .sum .li .mcw{margin-top:1px}
+.sum .chk{margin-top:6px;padding-top:6px;border-top:1px solid var(--hair2);font-size:var(--f-s);color:var(--ok-t)}
+.sum .chk:before{content:'\2713 '}
+.sum .chk.warn{color:var(--warn-t,#D9A441)}
+.sum .chk.warn:before{content:'! '}
 .athint{display:flex;align-items:center;gap:8px;font-size:var(--f-xs);color:var(--t3);padding:0 6px 8px}
 .atrow{display:flex;gap:6px;overflow-x:auto;padding:0 2px 8px}
 .atrow button{height:44px;display:inline-flex;align-items:center;gap:6px;padding:0 10px 0 6px;border-radius:12px;background:var(--s1);box-shadow:inset 0 0 0 1px var(--hair2);font-size:var(--f-s);white-space:nowrap;flex:none}
