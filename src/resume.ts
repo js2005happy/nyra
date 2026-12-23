@@ -150,10 +150,7 @@ export function saveSubagentRegistry(
   } finally { closeSync(fd); }
   renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
-  //Windows：异步刷盘会开着 subagents.json 的句柄，同步 rename 重试时事件循环被
-  //睡眠占住、句柄关不掉，连续 EPERM（CI windows-latest 实测）。tmp 已 fsync
-  //过再 rename，这里的补刷只是二次保险，Windows 上跳过。
-  if (opts?.fsync === "coalesced" && process.platform !== "win32") void scheduleCoalescedFsyncAsync(path);
+    if (opts?.fsync === "coalesced") void scheduleCoalescedFsyncAsync(path);
 }
 
 function getRun(registry: SubagentRegistry, runId: string): SubagentRun {
