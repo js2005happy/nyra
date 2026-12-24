@@ -576,6 +576,42 @@ export function reflectionNote(items: ChiefReflection[]): string | null {
   return "过往被打回的教训（别重犯）：" + items.map((r) => r.reason).join("；");
 }
 
+// ── 验收通过的做法沉淀（Voyager, 2023：可检索的技能库，成功经验下次复用）──
+// 验收通过的交回摘要按成员记进 chief-wins.jsonl（0600），下次派这位成员时带最近 1 条“上次被收下的做法”。
+// 只记成员产出的开头一小段摘要，不记密钥；读取只看最近 WIN_KEEP 行。
+const WIN_KEEP = 200;
+const WIN_CHARS = 140;
+export interface ChiefWin { member: string; task: string; excerpt: string; time: string }
+function winPath(home: string): string { return join(resolveNyraHome(home), "chief-wins.jsonl"); }
+
+export async function recordChiefWinAsync(home: string, member: string, task: string, excerpt: string): Promise<void> {
+  const ex = excerpt.replace(/\s+/g, " ").trim().slice(0, WIN_CHARS);
+  if (!ex) return;
+  const row: ChiefWin = { member, task: task.replace(/\s+/g, " ").slice(0, 120), excerpt: ex, time: now() };
+  const p = winPath(home);
+  await mkdir(dirname(p), { recursive: true });
+  await appendFile(p, JSON.stringify(row) + "\n", { mode: 0o600 });
+}
+
+export async function recentChiefWinsAsync(home: string, member: string, limit = 1): Promise<ChiefWin[]> {
+  let raw = "";
+  try { raw = await readFile(winPath(home), "utf-8"); } catch { return []; }
+  const out: ChiefWin[] = [];
+  for (const line of raw.split("\n").slice(-WIN_KEEP)) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line) as ChiefWin;
+      if (r && r.member === member && typeof r.excerpt === "string") out.push(r);
+    } catch { /* 坏行跳过 */ }
+  }
+  return out.slice(-limit);
+}
+
+export function winNote(items: ChiefWin[]): string | null {
+  if (!items.length) return null;
+  return "上次被收下的做法（可参考）：" + items.map((w) => w.excerpt).join("；");
+}
+
 /** 跑一位成员的一步（含改向后的重跑）。 */
 async function runStep(home: string, live: LiveRun, run: ChiefRun, stepId: string): Promise<void> {
   const emit = safeSink(live.emit);
@@ -588,7 +624,7 @@ async function runStep(home: string, live: LiveRun, run: ChiefRun, stepId: strin
       return;
     }
     const note = step.note ?? null;
-    const lessons = note ? null : reflectionNote(await recentChiefReflectionsAsync(home, step.member));
+    const lessons = note ? null : [reflectionNote(await recentChiefReflectionsAsync(home, step.member)), winNote(await recentChiefWinsAsync(home, step.member))].filter(Boolean).join("\n") || null;
     updateRun(home, run.id, (r) => {
       const s = r.steps.find((x) => x.id === stepId)!;
       s.status = "running";
@@ -862,6 +898,7 @@ export function reviewChiefStep(
   const member = run.members.find((m) => m.id === step.member)!;
   if (input.accept) {
     const out = updateRun(home, runId, (r) => { const s = r.steps.find((x) => x.id === stepId)!; s.review = "accepted"; });
+    void recordChiefWinAsync(home, step.member, run.task, step.excerpt ?? "").catch(() => {});
     void groups.appendTranscript(run.room_id, [{ sender: "chief", content: `验收通过：@${step.member}（${member.name}）这一块收下了。`, time: now() }]);
     sink("chief_step_accepted", { run_id: runId, step_id: stepId, member: step.member });
     return { run: out, state: "accepted" };
