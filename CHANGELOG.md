@@ -3,6 +3,9 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+
+## 0.6.1（2026-12-24）
+- 版本对齐 / Version alignment：桌面、手机、Helm 与根 package.json 统一为 0.6.1（0.6.0 的桌面构建因版本不一致失败）；含总指挥汇总自检、自检标签、成员「被收下的做法」记忆。 Desktop, mobile, Helm and root package versions now match (the 0.6.0 desktop build failed on a version mismatch); includes chief summary self-check, badges and per-member accepted-approach memory.
 - 总指挥记住被收下的做法 / Chief remembers accepted approaches（2026-12-24，主线 A+C，Voyager 2023 技能库思路）：验收通过时把该成员交回的开头一小段摘要记进 chief-wins.jsonl（0600），下次再派这位成员时带上“上次被收下的做法（可参考）”，与打回教训并用；空摘要不记。测试 +1。 / When a step is accepted, a short excerpt is saved per member and attached to that member's next assignment alongside rejection lessons. +1 test.
 - 群聊汇总自检标签 / Self-check badge on group summaries（2026-12-23，主线 A+B）：汇总存档带 summary.checks；桌面与手机的汇总卡片底部显示“自检通过”（绿对勾）或“自检：N 项需要你看一眼”（悬停可看明细），中英文案齐全。测试 +1。 / Group summary cards on desktop and mobile now show a self-check badge (green check, or N items to look at with details on hover). +1 test.
 - 总指挥汇总自检 / Chief summary self-check（2026-12-22，主线 A+C，Self-Refine 2023 思路）：汇总稿末尾对照各步产出自检（没交回、已停止、内容为空、两位成员一字不差、待验收、被打回），写“自检：…”或“自检：通过”；纯规则、不额外调用模型、不编结论。测试 +2。 / The chief's group summary now ends with a rule-based self-check line (missing, stopped, empty, duplicated, awaiting review, rejected steps) — no extra model call. +2 tests.
