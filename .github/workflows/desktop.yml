@@ -146,6 +146,10 @@ jobs:
         with:
           bun-version: '1.4.4'
 
+      # sidecar 需要先装依赖（LiveKit 等），否则 bun build 报 Could not resolve。
+      - name: Install dependencies (bun)
+        run: bun install --frozen-lockfile
+
       # 自带 CLI（sidecar）：同一提交编出的 nyra，文件名带 target triple，
       # 放在 tauri.conf.json 的 externalBin 期望的位置。必须在 Rust 单元测试
       # 之前：tauri-build 编译时就检查 sidecar 文件是否存在。
