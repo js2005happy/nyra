@@ -1042,6 +1042,9 @@ function mstack(keys, px, gap){
   return s;
 }
 function chiefName(){ return t('m.chief.name'); }
+// 内置成员（架构师 / 开发者 / 审查员 / 验收者）的名字与职责由网关给中文默认值；英文界面下按文案键换成英文，用户自定义的名字原样显示。
+const PRESET_KEYS = ['architect', 'builder', 'reviewer', 'verifier'].flatMap(id => ['d.preset.' + id + '.name', 'd.preset.' + id + '.role']);
+function loc(sx){ if (!sx || LANG === 'zh' || !window.NYRA_I18N) return sx; const zh = window.NYRA_I18N.zh || {}; const k = PRESET_KEYS.find(x => zh[x] === sx); return k ? t(k) : sx; }
 
 // 侧栏
 async function loadRooms(){
@@ -1124,7 +1127,7 @@ function renderChief(){
     ck.onclick = () => toggleMember(cd.id);
     row.appendChild(ck);
     row.appendChild(mascot(cd.mascot, on ? 'idle' : 'idle', 30, { label: cd.name, dim: !on }));
-    const tx = el('div', 'tx'); tx.appendChild(el('b', '', cd.name)); const sm = el('small', '', cd.role); sm.title = cd.role; tx.appendChild(sm);
+    const tx = el('div', 'tx'); tx.appendChild(el('b', '', loc(cd.name))); const sm = el('small', '', loc(cd.role)); sm.title = loc(cd.role); tx.appendChild(sm);
     tx.onclick = () => toggleMember(cd.id); row.appendChild(tx);
     const seg = el('div', 'seg' + (on ? '' : ' off'));
     [['readonly', 'd.grp.perm.readonly'], ['ask', 'd.grp.perm.ask']].forEach(([p, k]) => {
@@ -1216,7 +1219,7 @@ async function refreshGroup(scroll){
 }
 function gNames(v){
   const bots = (v && v.bots) || [];
-  const nameOf = (id) => id === 'chief' ? chiefName() : ((bots.find(b => b.id === id) || {}).name || id);
+  const nameOf = (id) => id === 'chief' ? chiefName() : loc((bots.find(b => b.id === id) || {}).name || id);
   const keyOf = (id) => id === 'chief' ? 'chief' : ((bots.find(b => b.id === id) || {}).mascot || 'nyra');
   return { nameOf, keyOf };
 }
@@ -1320,7 +1323,7 @@ function dispatchCard(run, v, nameOf, keyOf){
     const r = el('div', 'ln'); const sv = stepView(st, v);
     r.appendChild(mascot(keyOf(st.member), sv.m, 20, { label: nameOf(st.member) }));
     const who = el('span', 'who', nameOf(st.member)); r.appendChild(who);
-    const what = el('span', 'what', st.title); what.title = st.title; r.appendChild(what);
+    const what = el('span', 'what', loc(st.title)); what.title = loc(st.title); r.appendChild(what);
     r.appendChild(statusPill(sv));
     c.appendChild(r);
   });
@@ -1336,7 +1339,7 @@ function assignCard(member, role, note, sv, nameOf, keyOf){
   hd.appendChild(el('span', 'sp'));
   if (sv) hd.appendChild(statusPill(sv));
   c.appendChild(hd);
-  c.appendChild(el('div', 'bd', role));
+  c.appendChild(el('div', 'bd', loc(role)));
   if (note) c.appendChild(el('div', 'nt', t('d.grp.redirectNote', { t: note })));
   return c;
 }
@@ -1378,7 +1381,7 @@ function summaryCard(txt, v, nameOf, keyOf){
     if (text === '已停止') { text = t('d.grp.s.stopped'); cls = 'off'; }
     else if (/^没交回/.test(text)) { text = t('d.grp.s.failed') + (/（(.+)）$/.exec(text) ? ' · ' + /（(.+)）$/.exec(text)[1] : ''); cls = 'err'; }
     r.appendChild(mascot(bot ? bot.mascot : 'nyra', cls === 'ok' ? 'done' : 'idle', 20, { label: m2[1] }));
-    r.appendChild(el('span', 'who', m2[1]));
+    r.appendChild(el('span', 'who', loc(m2[1])));
     r.appendChild(el('span', 'what ' + cls, text));
     c.appendChild(r);
   });
@@ -1437,7 +1440,7 @@ function renderGPanel(v){
     const mem = (run.members || []).find(x => x.id === st.member);
     nm.appendChild(el('small', '', mem && mem.permission === 'ask' ? t('d.grp.perm.ask') : t('d.grp.perm.readonly')));
     hd.appendChild(nm); hd.appendChild(statusPill(sv)); c.appendChild(hd);
-    const sub = el('div', 'sub', st.title); sub.title = st.title; c.appendChild(sub);
+    const sub = el('div', 'sub', loc(st.title)); sub.title = loc(st.title); c.appendChild(sub);
     if (st.excerpt && (st.status === 'done' || st.status === 'failed')) { const ex = el('div', 'ex', st.excerpt); c.appendChild(ex); }
     if (st.note && st.status !== 'done') c.appendChild(el('div', 'nt', t('d.grp.redirectNote', { t: String(st.note).replace(/^打回重做（第 \d+ 次）：/, '') })));
     if (st.revisions) c.appendChild(el('div', 'rv', t('d.grp.revisions', { n: st.revisions, max: maxRev })));
@@ -1619,14 +1622,14 @@ function mcpBlock(st){
   note.textContent = !m.enabled ? t('d.mcp.disabled') : (!m.mode_allows ? t('d.mcp.needsFull') : t('d.mcp.active'));
   wrap.appendChild(note);
   const list = el('div', 'list');
-  if (!(m.servers || []).length) { const e = el('div', 'empty'); e.appendChild(document.createTextNode(t('d.mcp.none') + ' ')); e.appendChild(el('code', '', 'mcp_servers')); list.className = 'files'; list.appendChild(e); }
+  if (!(m.servers || []).length) { wrap.appendChild(emptyState('plug', t('d.mcp.noneTitle'), t('d.mcp.none') + ' mcp_servers', [], 'sm')); }
   (m.servers || []).forEach(s => {
     const it = el('div', 'it'); it.appendChild(el('span', 'dot ' + (s.connected ? 'ok' : 'off')));
     const tx = el('div', 'tx'); tx.appendChild(el('b', '', s.name)); tx.lastChild.style.fontWeight = '500'; tx.appendChild(el('small', 'mono', s.command)); it.appendChild(tx);
     it.appendChild(el('span', 'meta', (s.preset ? t('d.mcp.preset') + ' · ' : '') + (s.connected ? t('d.mcp.tools', { n: s.tools }) : t('d.mcp.notRunning'))));
     list.appendChild(it);
   });
-  wrap.appendChild(list);
+  if ((m.servers || []).length) wrap.appendChild(list);
   const p = el('p', 'hint2'); p.appendChild(document.createTextNode(t('d.mcp.howto') + ' ')); p.appendChild(el('code', '', (st.paths && st.paths.config) || 'config.json')); wrap.appendChild(p);
   return wrap;
 }
@@ -1911,7 +1914,7 @@ async function secPerms(sec){
   sec.appendChild(el('p', 'hint2', t('m.set.modeHelp')));
   sec.appendChild(el('h3', '', t('m.set.rules')));
   const list = el('div', 'list'); list.id = 'rules-list';
-  if (!(rules.rules || []).length) { list.className = 'files'; list.appendChild(el('div', 'empty', t('m.set.rulesEmpty'))); }
+  if (!(rules.rules || []).length) { sec.appendChild(emptyState('shield', t('d.rules.none'), t('m.set.rulesEmpty'), [], 'sm')); }
   (rules.rules || []).forEach(r => {
     const it = el('div', 'it rulerow'); const tx = el('div', 'tx'); tx.appendChild(el('span', 'mono', r.label || r.id)); tx.firstChild.style.fontSize = '12.5px';
     tx.appendChild(el('small', '', r.scope === 'project' ? t('d.scope.project') + ' · ' + (rules.project || '') : t('d.scope.session')));
@@ -1920,7 +1923,7 @@ async function secPerms(sec){
     rv.onclick = async () => { try { await post('/api/rules/' + encodeURIComponent(r.id) + '/revoke', {}); toast(t('m.set.revoked')); } catch (e) { toast(t('m.set.revokeFailed', { msg: e.message })); } renderSettings(); };
     it.appendChild(rv); list.appendChild(it);
   });
-  sec.appendChild(list);
+  if ((rules.rules || []).length) sec.appendChild(list);
   const p = el('p', 'hint2'); p.appendChild(document.createTextNode(t('d.perm.rulesHelp') + ' ')); p.appendChild(el('code', '', 'nyra rules')); sec.appendChild(p);
 }
 async function secDevices(sec){
@@ -1945,14 +1948,14 @@ async function secDevices(sec){
   sec.appendChild(el('h3', '', t('d.dev.paired')));
   const d = await api('/api/devices');
   const list = el('div', 'list');
-  if (!(d.devices || []).length) { list.className = 'files'; list.appendChild(el('div', 'empty', t('d.dev.none'))); }
+  if (!(d.devices || []).length) { sec.appendChild(emptyState('box', t('d.dev.none'), t('d.dev.noneBody'), [], 'sm')); }
   (d.devices || []).forEach(dev => {
     const it = el('div', 'it'); const tx = el('div', 'tx'); tx.appendChild(el('b', '', dev.name || dev.id)); tx.firstChild.style.fontWeight = '500';
     tx.appendChild(el('small', '', t('d.dev.lastSeen', { t: ago(dev.last_seen || dev.created_at || '') || '—' }))); it.appendChild(tx);
     const rv = el('button', 'tbtn danger', t('m.set.revoke')); rv.onclick = async () => { try { await post('/api/devices/' + encodeURIComponent(dev.id) + '/revoke', {}); } catch (e) { toast(e.message); } renderSettings(); };
     it.appendChild(rv); list.appendChild(it);
   });
-  sec.appendChild(list);
+  if ((d.devices || []).length) sec.appendChild(list);
   sec.appendChild(el('p', 'hint2', t('d.dev.help')));
 }
 async function secGeneral(sec){

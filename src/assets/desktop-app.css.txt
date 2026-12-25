@@ -723,3 +723,6 @@ a{color:var(--ac)}
 .keypanel{margin-top:var(--sp-3)}
 .keypanel .keyedit{padding-top:6px}
 .srow .k b{font-size:var(--fs-md)}
+.es.sm{padding:var(--sp-5) var(--sp-5);gap:4px}
+.es.sm .esi{width:32px;height:32px;margin-bottom:2px}
+.es.sm .esi .ic svg{width:16px;height:16px}

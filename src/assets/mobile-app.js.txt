@@ -9,6 +9,9 @@ const $ = (id) => document.getElementById(id);
 const LANG = (() => { const l = String((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase(); return l.startsWith('zh') ? 'zh' : 'en'; })();
 const MSG = (window.NYRA_I18N && (window.NYRA_I18N[LANG] || window.NYRA_I18N.en)) || {};
 function t(key, vars){ let s = MSG[key] != null ? MSG[key] : key; if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)); return s; }
+// 内置成员（架构师 / 开发者 / 审查员 / 验收者）网关给中文默认名与职责；英文界面按文案键换成英文，自定义名字原样。
+const PRESET_KEYS = ['architect', 'builder', 'reviewer', 'verifier'].flatMap(id => ['m.preset.' + id + '.name', 'm.preset.' + id + '.role']);
+function loc(sx){ if (!sx || LANG === 'zh' || !window.NYRA_I18N) return sx; const zh = window.NYRA_I18N.zh || {}; const k = PRESET_KEYS.find(x => zh[x] === sx); return k ? t(k) : sx; }
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent || '');
 document.documentElement.classList.add(IS_IOS ? 'ios' : 'android');
 document.documentElement.lang = LANG === 'zh' ? 'zh-CN' : 'en';
@@ -267,7 +270,7 @@ function runProgress(run){
   if (run.status === 'done') return t('m.chief.progDone', { n });
   return t('m.chief.progPartial', { k: done, n });
 }
-function memberName(run, id){ const m = (run.members || []).find(x => x.id === id); return m ? m.name : id; }
+function memberName(run, id){ const m = (run.members || []).find(x => x.id === id); return m ? loc(m.name) : id; }
 function memberMascot(run, id){ const m = (run.members || []).find(x => x.id === id); return m ? m.mascot : 'nyra'; }
 function renderChiefCard(){
   const card = $('chief-card'); card.innerHTML = '';
@@ -1102,8 +1105,8 @@ function renderChief(){
   chiefState.selected.forEach(id => {
     const c = candidateOf(id); if (!c) return;
     const row = el('div', 'mem'); row.dataset.member = id;
-    row.appendChild(mascot(c.mascot, 'idle', 36, { label: c.name }));
-    const tx = el('div', 'tx'); const nm = el('b', '', c.name); nm.appendChild(permTag()); tx.appendChild(nm); tx.appendChild(el('small', '', c.role)); row.appendChild(tx);
+    row.appendChild(mascot(c.mascot, 'idle', 36, { label: loc(c.name) }));
+    const tx = el('div', 'tx'); const nm = el('b', '', loc(c.name)); nm.appendChild(permTag()); tx.appendChild(nm); tx.appendChild(el('small', '', loc(c.role))); row.appendChild(tx);
     const rm = el('button', 'ib'); rm.style.color = 'var(--t3)'; rm.setAttribute('aria-label', t('m.chief.remove', { name: c.name })); rm.dataset.act = 'remove-member'; rm.appendChild(icon('minus', 's18'));
     rm.disabled = chiefState.selected.length <= p.min;
     rm.onclick = () => { chiefState.selected = chiefState.selected.filter(x => x !== id); renderChief(); };
@@ -1132,8 +1135,8 @@ function adjustMembers(){
     p.candidates.forEach(c => {
       const on = draft.includes(c.id);
       const row = el('button', 'mem'); row.dataset.member = c.id; row.setAttribute('role', 'checkbox'); row.setAttribute('aria-checked', String(on));
-      row.appendChild(mascot(c.mascot, 'idle', 34, { label: c.name }));
-      const tx = el('div', 'tx'); tx.appendChild(el('b', '', c.name)); tx.appendChild(el('small', '', c.role)); row.appendChild(tx);
+      row.appendChild(mascot(c.mascot, 'idle', 34, { label: loc(c.name) }));
+      const tx = el('div', 'tx'); tx.appendChild(el('b', '', loc(c.name))); tx.appendChild(el('small', '', loc(c.role))); row.appendChild(tx);
       const box = el('span', 'tap'); const k = el('span', 'chk' + (on ? ' on' : '')); k.appendChild(icon('check')); box.appendChild(k); row.appendChild(box);
       row.onclick = () => {
         if (on) { if (draft.length <= p.min) { toast(t('m.chief.atLeast', { n: p.min })); return; } draft.splice(draft.indexOf(c.id), 1); }
@@ -1379,7 +1382,7 @@ function renderGroup(){
   }
   // @ 成员
   const at = $('group-at'); at.innerHTML = '';
-  v.bots.forEach(b => { const x = el('button'); x.appendChild(mascot(b.mascot, 'idle', 20)); x.appendChild(document.createTextNode('@' + b.name)); x.onclick = () => { const i = $('group-input'); i.value = ('@' + b.id + ' ' + i.value.replace(/^@\S+\s*/, '')); i.focus(); }; at.appendChild(x); });
+  v.bots.forEach(b => { const x = el('button'); x.appendChild(mascot(b.mascot, 'idle', 20)); x.appendChild(document.createTextNode('@' + loc(b.name))); x.onclick = () => { const i = $('group-input'); i.value = ('@' + b.id + ' ' + i.value.replace(/^@\S+\s*/, '')); i.focus(); }; at.appendChild(x); });
   const feed = $('group-feed'); feed.innerHTML = '';
   let overviewShown = false, summaryShown = false;
   v.messages.forEach(m => {
@@ -1392,8 +1395,8 @@ function renderGroup(){
     }
     const b = botOf(m.sender);
     const s = stepFor(run, m.sender);
-    const gm = el('div', 'gm'); gm.appendChild(mascot(b ? b.mascot : 'nyra', m.error ? 'idle' : (s && s.status === 'done' ? 'done' : 'idle'), 28, { label: b ? b.name : m.sender }));
-    const bd = el('div', 'bd'); const nm = el('div', 'nm', b ? b.name : m.sender);
+    const gm = el('div', 'gm'); gm.appendChild(mascot(b ? b.mascot : 'nyra', m.error ? 'idle' : (s && s.status === 'done' ? 'done' : 'idle'), 28, { label: b ? loc(b.name) : m.sender }));
+    const bd = el('div', 'bd'); const nm = el('div', 'nm', b ? loc(b.name) : m.sender);
     if (s) nm.appendChild(el('span', '', m.error ? t('m.group.failed') : t('m.group.returned')));
     bd.appendChild(nm); bd.appendChild(el('div', 'tx' + (m.error ? ' err' : ''), m.content)); gm.appendChild(bd); feed.appendChild(gm);
   });
@@ -1401,7 +1404,7 @@ function renderGroup(){
   // 正在处理的成员
   const status = $('group-status'); status.innerHTML = '';
   const cur = run && run.steps.find(s => s.status === 'running');
-  if (cur) { const b = botOf(cur.member); status.appendChild(mascot(b ? b.mascot : 'nyra', 'work', 20)); status.appendChild(document.createTextNode(t('m.group.working', { who: b ? b.name : cur.member }))); }
+  if (cur) { const b = botOf(cur.member); status.appendChild(mascot(b ? b.mascot : 'nyra', 'work', 20)); status.appendChild(document.createTextNode(t('m.group.working', { who: b ? loc(b.name) : cur.member }))); }
   window.scrollTo(0, document.body.scrollHeight);
 }
 function dispatchCard(run){
