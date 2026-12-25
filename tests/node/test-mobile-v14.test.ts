@@ -143,8 +143,12 @@ test("地面色 #1a1a1a 与开机动画衔接（不跳白）：页面、manifest
   expect(css).toContain("--ground:#1a1a1a");
   expect(css).toMatch(/html\{background:var\(--ground\)\}/);
   expect(css).not.toMatch(/background:#fff\b|background:#FFFFFF/i);
-  expect(MOBILE_V2_HTML).toContain('<meta name="theme-color" content="#1a1a1a">');
-  expect(MOBILE_V2_HTML).not.toContain("prefers-color-scheme: light");
+  // v2：页面跟随系统浅 / 深色。开机动画、manifest、启动器仍是 #1a1a1a（不跳白）；深色模式的地面仍是 #1a1a1a，
+  // 浅色只在系统为浅色时生效，且只通过令牌换值（不写死 background:#fff）。
+  expect(MOBILE_V2_HTML).toContain('<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)">');
+  expect(MOBILE_V2_HTML).toContain('<meta name="theme-color" content="#F5F5F7" media="(prefers-color-scheme: light)">');
+  expect(css).toMatch(/@media \(prefers-color-scheme: light\)\{:root\{[^}]*--ground:#F5F5F7/);
+  expect(css).toMatch(/#splash\{[^}]*background:#1a1a1a/);
   expect(read("mobile/capacitor.config.ts")).toContain('backgroundColor: "#1a1a1a"');
   expect(read("mobile/www/index.html")).toContain("--ground:#1a1a1a");
 });

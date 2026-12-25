@@ -431,7 +431,8 @@ test("mobile v2 design: 中英文案键齐全、四个标签（v14：对话 / �
     for (const tab of ["threads", "inbox", "automations", "settings"]) expect(page).toContain(`data-tab="${tab}"`);
     expect(page).not.toContain('data-tab="skills"'); // 技能收进设置
     expect(page).toContain("new FontFace(");
-    expect(page).toContain('<meta name="color-scheme" content="dark">'); // v14 只有深色，地面 #1a1a1a 与开机动画同色
+    // v2：浅色为主、跟随系统；深色地面仍是 #1a1a1a，与开机动画同色
+    expect(page).toContain('<meta name="color-scheme" content="light dark">');
     // 页面不含任何 token
     expect(page).not.toContain(gw.token);
     for (const f of ["inter-400", "inter-600", "jbm-400"]) {

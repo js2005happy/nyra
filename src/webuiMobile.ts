@@ -29,6 +29,8 @@ export const MOBILE_COLORS = {
   fg: "#EEEEF0", muted: "#ABABB2", faint: "#8E8E96",
   brand: "#8688ff", wait: "#E9B10E", ok: "#3FB950", bad: "#F85149",
   splashBg: "#1a1a1a",
+  /** v2 浅色（跟随系统）：地面与卡片。开机动画与 manifest 仍是深色 splashBg。 */
+  lightGround: "#F5F5F7", lightS1: "#FFFFFF",
   splashFg: "#F5F5F7",
 };
 /** 字号只有五档（设计稿 v14.1 收敛）：页面标题 / 抽屉与卡片标题 / 正文 / 次要 / 注释与标签。 */
@@ -184,8 +186,9 @@ const head = (titleKey: string, extra = "", connId = "") => `<div class="head"><
 
 export const MOBILE_V2_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="${MOBILE_COLORS.ground}">
-<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="${MOBILE_COLORS.ground}" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="${MOBILE_COLORS.lightGround}" media="(prefers-color-scheme: light)">
+<meta name="color-scheme" content="light dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">

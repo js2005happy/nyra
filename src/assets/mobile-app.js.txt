@@ -1070,6 +1070,8 @@ function cloudSoon(){
 let chiefState = null;
 function chiefAv(){ const a = $('chief-av'); a.innerHTML = ''; a.appendChild(mascot('chief', chiefState && chiefState.loading ? 'think' : 'idle', 30, { label: t('m.chief.name') })); }
 async function openChief(task){
+  // 没写任务就回到对话页的总指挥输入框，不进一个只有空气泡和报错的页面。
+  if (!String(task || '').trim()) { await setTab('threads'); const i = document.querySelector('.chief .ask input'); if (i) i.focus(); return; }
   currentSession = null; currentGroup = null;
   chiefState = { task, proposal: null, selected: [], loading: true, error: '' };
   show('chief-view'); chiefAv(); renderChief();
