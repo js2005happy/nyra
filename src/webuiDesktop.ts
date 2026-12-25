@@ -73,11 +73,24 @@ const ICONS: Record<string, string> = {
   ok: SVG('<path d="M5.5 12.5l4 4 9-9"/>'),
   back: SVG('<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>'),
   lock: SVG('<rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'),
+  // v2：记忆、更多功能、笔记、电脑操作、浏览器、语音、好友、体检、箭头、刷新、闪电、外链
+  brain: SVG('<path d="M9 4.5a3 3 0 0 0-3 3v.3A3 3 0 0 0 4.5 13 3 3 0 0 0 7 17.8 2.7 2.7 0 0 0 12 19V5.6A2.5 2.5 0 0 0 9 4.5z"/><path d="M15 4.5a3 3 0 0 1 3 3v.3a3 3 0 0 1 1.5 5.2A3 3 0 0 1 17 17.8 2.7 2.7 0 0 1 12 19"/>'),
+  grid: SVG('<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>'),
+  note: SVG('<path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M9 11h6M9 14.5h6M9 7.5h3"/>'),
+  cursor: SVG('<path d="M5 4l13 6.2-5.6 1.6L10.8 18z"/><path d="M12.6 12.2L18 17.6"/>'),
+  mic: SVG('<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M6 11.5a6 6 0 0 0 12 0M12 17.5V20.5"/>'),
+  link: SVG('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1"/>'),
+  pulse: SVG('<path d="M3.5 12h4l2-5 4 10 2-5h5"/>'),
+  chev: SVG('<path d="M9.5 6l6 6-6 6"/>'),
+  refresh: SVG('<path d="M19 8a7.5 7.5 0 1 0 .8 6"/><path d="M19.5 4v4.5H15"/>'),
+  bolt: SVG('<path d="M13 3.5L5.5 13H12l-1 7.5L18.5 11H12z"/>'),
+  store: SVG('<path d="M4.5 9.5L6 4.5h12l1.5 5"/><path d="M4.5 9.5a2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0 5 0"/><path d="M5.5 11.5v8h13v-8"/>'),
+  alert: SVG('<path d="M12 4l9 15.5H3z"/><path d="M12 10v4M12 17v.01"/>'),
 };
 // Nyra 团子头像（v6.2 原样）：实时状态行、回复署名、概览状态。
 const AVATARS = (["idle", "work", "wait", "done"] as const).map((st) => `<template id="av-${st}-s">${NYRA_AVATAR[`${st}-s`]}</template>`).join("");
 const TEMPLATES = Object.entries(ICONS).map(([k, v]) => `<template id="ic-${k}">${v}</template>`).join("");
-const NAV = ([["new", "pencil", "d.newThread", true], ["search", "search", "d.search", true], ["automations", "clock", "d.automations", false], ["skills", "skills", "d.skills", false], ["mcp", "plug", "d.mcp", false]] as const)
+const NAV = ([["new", "pencil", "d.newThread", true], ["search", "search", "d.search", true], ["automations", "clock", "d.automations", false], ["skills", "skills", "d.skills", false], ["mcp", "plug", "d.mcp", false], ["memory", "brain", "d.memory", false], ["more", "grid", "d.more", false]] as const)
   .map(([id, ic, label, kbd]) => `<button class="si" id="nav-${id}"><i>${ICONS[ic]}</i><span data-i="${label}"></span>${kbd ? `<span class="k" id="kbd-${id}"></span>` : ""}</button>`).join("");
 
 export const DESKTOP_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -98,7 +111,7 @@ ${NAV}
 <nav class="gtree" id="groups-side"></nav>
 <div class="sh"><span data-i="d.projects"></span></div>
 <nav class="tree" id="threads"></nav>
-<button class="si" id="nav-settings"><i>${ICONS["gear"]}</i><span data-i="d.settings"></span></button>
+<div class="foot"><button class="si" id="nav-settings"><i>${ICONS["gear"]}</i><span data-i="d.settings"></span></button></div>
 </aside>
 <main class="main">
 <header class="top glass" id="top"></header>
@@ -122,15 +135,18 @@ ${NAV}
 <aside class="gpanel" id="gpanel" aria-label="Assignments"></aside>
 </div></section>
 <section class="view page hidden" id="v-automations"><div class="pagein"><h2 data-i="d.automations"></h2><p class="desc" data-i="d.auto.desc"></p><div id="auto-list"></div></div></section>
-<section class="view page hidden" id="v-skills"><div class="pagein"><h2 data-i="d.skills"></h2><p class="desc" data-i="d.skills.desc"></p><div id="skill-list"></div></div></section>
+<section class="view page hidden" id="v-skills"><div class="pagein"><h2 data-i="d.skills"></h2><p class="desc" data-i="d.skills.desc"></p><div id="skill-tabs"></div><div id="skill-list"></div></div></section>
 <section class="view page hidden" id="v-mcp"><div class="pagein"><h2 data-i="d.mcp"></h2><p class="desc" data-i="d.set.mcp.desc"></p><div id="mcp-list"></div></div></section>
+<section class="view page hidden" id="v-memory"><div class="pagein" id="memory-body"></div></section>
+<section class="view page hidden" id="v-more"><div class="pagein" id="more-body"></div></section>
+<section class="view page hidden" id="v-feature"><div class="pagein" id="feature-body"></div></section>
 <section class="view settings hidden" id="v-settings"><nav class="setnav" id="set-nav"></nav><div class="setbody" id="set-body"></div></section>
 <aside class="review glass hidden" id="review" aria-label="Panel"><div class="rh" id="rhead"></div><div class="rt" id="rtabs"></div><div class="rbody" id="rbody"></div><div class="rfoot hidden" id="rfoot"></div></aside>
 </div>
 <footer class="status glass" id="status"></footer>
 </main>
 </div>
-<div class="overlay hidden" id="search-dlg"><div class="dlg"><input class="srch" id="search-q" data-ip="d.searchPh" autocomplete="off"><div class="res" id="search-res"></div></div></div>
+<div class="overlay hidden" id="search-dlg" role="dialog" aria-modal="true"><div class="dlg"><input class="srch" id="search-q" data-ip="d.searchPh" autocomplete="off"><div class="res" id="search-res" role="listbox"></div><div class="kbdh"><span><kbd>↑</kbd><kbd>↓</kbd><span data-i="d.pal.move"></span></span><span><kbd>Enter</kbd><span data-i="d.pal.open"></span></span><span><kbd>Esc</kbd><span data-i="d.close"></span></span></div></div></div>
 <div class="overlay setup hidden" id="setup" role="dialog" aria-modal="true"><div class="box">
 <div class="mk">${MARK}</div>
 <h1 data-i="d.setup.title"></h1><p class="lead" data-i="d.setup.lead"></p>

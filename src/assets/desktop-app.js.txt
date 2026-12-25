@@ -86,13 +86,13 @@ function parseDiff(summary){
 }
 
 // ---------------------------------------------------------------- 视图 ---
-const VIEWS = ['home', 'thread', 'automations', 'skills', 'mcp', 'settings', 'chief', 'group'];
+const VIEWS = ['home', 'thread', 'automations', 'skills', 'mcp', 'settings', 'chief', 'group', 'memory', 'more', 'feature'];
 function show(view){
   S.view = view;
   VIEWS.forEach(v => $('v-' + v).classList.toggle('hidden', v !== view));
   if (view !== 'thread') { S.session = null; }
   if (view !== 'group') { S.group = null; }
-  ['automations', 'skills', 'mcp', 'settings', 'chief'].forEach(v => $('nav-' + v).classList.toggle('on', v === view));
+  ['automations', 'skills', 'mcp', 'settings', 'chief', 'memory', 'more'].forEach(v => { const n = $('nav-' + v); if (n) { const on = v === view || (v === 'more' && view === 'feature'); n.classList.toggle('on', on); if (on) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); } });
   renderTop(); renderReview(); renderThreads(); renderStatus(); renderGroupsSide();
 }
 function renderTop(){
@@ -122,8 +122,9 @@ function renderTop(){
   } else if (S.view === 'group') {
     groupTop(top);
   } else {
-    const names = { chief: t('d.grp.new'), home: t('d.newThread'), automations: t('d.automations'), skills: t('d.skills'), mcp: t('d.mcp'), settings: t('d.settings') };
-    top.appendChild(el('b', '', names[S.view] || 'Nyra'));
+    const names = { chief: t('d.grp.new'), home: t('d.newThread'), automations: t('d.automations'), skills: t('d.skills'), mcp: t('d.mcp'), settings: t('d.settings'), memory: t('d.memory'), more: t('d.more') };
+    if (S.view === 'feature') { const bk = el('button', 'crumb linkbtn', t('d.more')); bk.onclick = openMore; top.appendChild(bk); top.appendChild(el('span', 'crumb', '/')); top.appendChild(el('b', '', t('d.f.' + (S.feature || 'notes') + '.title'))); }
+    else top.appendChild(el('b', '', names[S.view] || 'Nyra'));
     if (S.view === 'home') { top.appendChild(el('span', 'crumb', '· ' + projectName())); top.appendChild(el('span', 'sp')); const mc = modeCap(); if (mc) top.appendChild(mc); }
   }
 }
@@ -343,6 +344,7 @@ function scheduleWhen(task){
 function autoList(tasks, compact){
   const wrap = el('div', 'files');
   if (!tasks.length) {
+    if (!compact) return emptyState('clock', t('m.auto.emptyTitle'), t('d.auto.emptyCmd'), [cmdLine('nyra schedule add --name … --prompt … --at HH:MM')]);
     const e = el('div', 'empty'); e.appendChild(el('div', '', t('m.auto.emptyTitle')));
     const c = el('div'); c.appendChild(document.createTextNode(t('d.auto.emptyCmd') + ' ')); c.appendChild(el('code', '', 'nyra schedule add --name … --prompt … --at HH:MM'));
     e.appendChild(c); wrap.appendChild(e); return wrap;
@@ -1088,7 +1090,7 @@ async function openChief(){
 function chiefNote(text, err){ S.chief.note = { text, err: !!err }; }
 function renderChief(){
   const c = S.chief; const box = $('chief-body'); if (!c || !box) return;
-  const m = c.meta || { candidates: [], max: 6, min: 2, runs: [] };
+  const m = Object.assign({ candidates: [], max: 6, min: 2, runs: [] }, c.meta || {}); if (m.min == null) m.min = 2;
   const focusId = document.activeElement && document.activeElement.id;
   box.innerHTML = '';
   const hd = el('div', 'chd');
@@ -1163,7 +1165,7 @@ function renderChief(){
   if (focusId) { const f = $(focusId); if (f && f.focus) { f.focus(); if (f.value !== undefined && f.setSelectionRange) { try { f.setSelectionRange(f.value.length, f.value.length); } catch (e) {} } } }
 }
 function syncCreate(){
-  const c = S.chief; const m = c.meta || { max: 6, min: 2 };
+  const c = S.chief; const m = Object.assign({ max: 6, min: 2 }, c.meta || {}); if (m.min == null) m.min = 2;
   const b = $('chief-create'); if (b) b.disabled = !!c.busy || !c.goal.trim() || c.selected.length < m.min || c.selected.length > m.max || !c.meta;
 }
 function toggleMember(id){
@@ -1184,7 +1186,7 @@ async function recommend(){
   c.busy = ''; renderChief();
 }
 async function createGroup(){
-  const c = S.chief; const m = c.meta || { min: 2 };
+  const c = S.chief; const m = Object.assign({ min: 2 }, c.meta || {}); if (m.min == null) m.min = 2;
   if (c.selected.length < m.min) { toast(t('d.grp.atLeast', { n: m.min })); return; }
   c.busy = 'create'; renderChief();
   const perms = {}; c.selected.forEach(id => { perms[id] = c.perms[id] || 'readonly'; });
@@ -1515,16 +1517,27 @@ function openSearch(){
   const q = $('search-q'); q.value = ''; renderSearch(); q.focus();
 }
 function closeSearch(){ $('search-dlg').classList.add('hidden'); }
+// 搜索 = 命令面板：先列匹配的页面（跳转），再列对话；↑↓ 选、回车打开。
+const PAGES = [
+  ['new', 'pencil', 'd.newThread', () => newThread()], ['chief', 'users', 'd.grp.new', () => openChief()], ['automations', 'clock', 'd.automations', () => openAutomations()],
+  ['skills', 'skills', 'd.skills', () => openSkills()], ['market', 'store', 'd.sk.market', () => openSkills('market')], ['mcp', 'plug', 'd.mcp', () => openMcp()],
+  ['memory', 'brain', 'd.memory', () => openMemory()], ['queue', 'brain', 'd.mem.queue', () => openMemory('queue')], ['more', 'grid', 'd.more', () => openMore()],
+  ['notes', 'note', 'd.f.notes.title', () => openFeature('notes')], ['computer', 'cursor', 'd.f.computer.title', () => openFeature('computer')], ['browser', 'globe', 'd.f.browser.title', () => openFeature('browser')],
+  ['voice', 'mic', 'd.f.voice.title', () => openFeature('voice')], ['friends', 'link', 'd.f.friends.title', () => openFeature('friends')], ['doctor', 'pulse', 'd.f.doctor.title', () => openFeature('doctor')],
+  ['settings', 'gear', 'd.settings', () => openSettings('model')], ['perms', 'shield', 'd.set.permissions', () => openSettings('permissions')], ['devices', 'box', 'd.set.devices', () => openSettings('devices')],
+];
 function renderSearch(){
   const q = $('search-q').value.trim().toLowerCase();
   const res = $('search-res'); res.innerHTML = '';
+  const pages = q ? PAGES.filter(([id, , label]) => t(label).toLowerCase().includes(q) || id.includes(q)).slice(0, 6) : [];
   const items = (S.sessions && S.sessions.sessions || []).filter(s => !q || String(s.preview || '').toLowerCase().includes(q) || String(s.project || '').toLowerCase().includes(q)).slice(0, 30);
-  if (!items.length) { res.appendChild(el('div', 'empty', q ? t('d.searchNone') : t('d.noThreads'))); return; }
-  items.forEach((s, i) => {
-    const b = el('button', i === 0 ? 'on' : ''); b.appendChild(el('span', '', titleOf(s) || t('d.untitled')));
-    b.appendChild(el('small', '', (s.project ? s.project + ' · ' : '') + ago(s.mtime)));
-    b.onclick = () => { closeSearch(); openSession(s.id); }; res.appendChild(b);
-  });
+  const rooms = q ? (S.rooms || []).filter(r => String(r.name || '').toLowerCase().includes(q)).slice(0, 5) : [];
+  if (!items.length && !pages.length && !rooms.length) { res.appendChild(el('div', 'empty', q ? t('d.searchNone') : t('d.noThreads'))); return; }
+  let first = true;
+  const mk = (ic, label, sub, fn) => { const b = el('button', first ? 'on' : ''); b.setAttribute('role', 'option'); first = false; b.appendChild(icon(ic)); b.appendChild(el('span', '', label)); if (sub) b.appendChild(el('small', '', sub)); b.onclick = () => { closeSearch(); fn(); }; res.appendChild(b); };
+  if (pages.length) { res.appendChild(el('div', 'grp', t('d.pal.pages'))); pages.forEach(([, ic, label, fn]) => mk(ic, t(label), '', fn)); }
+  if (rooms.length) { res.appendChild(el('div', 'grp', t('d.grp.section'))); rooms.forEach(r => mk('users', r.name, roomStatus(r).txt, () => openGroup(r.id))); }
+  if (items.length) { if (pages.length || rooms.length) res.appendChild(el('div', 'grp', t('d.pal.threads'))); items.forEach(s => mk('pencil', titleOf(s) || t('d.untitled'), (s.project ? baseName(s.project) + ' · ' : '') + ago(s.mtime), () => openSession(s.id))); }
 }
 
 // ---------------------------------------------------------------- 自动化 / 技能 / MCP ---
@@ -1532,15 +1545,66 @@ async function openAutomations(){ show('automations'); await loadSchedule(); ren
 function renderAutomations(){
   const box = $('auto-list'); box.innerHTML = ''; box.appendChild(autoList(S.schedule || [], false));
 }
-async function openSkills(){
-  show('skills'); if (!S.info) await loadInfo();
-  const box = $('skill-list'); box.innerHTML = '';
-  const skills = S.info.skills || [];
-  if (!skills.length) {
-    const e = el('div', 'empty'); e.appendChild(el('div', '', t('m.skills.emptyTitle'))); e.appendChild(el('div', '', t('m.skills.emptyHint'))); box.appendChild(e); box.className = 'files'; return;
+// 技能：已安装 / 市场 / 草稿 三个分段（/api/info.skills、/api/marketplace、/api/skill-drafts，都是只读接口；安装 / 批准走命令行）。
+async function openSkills(tab){
+  S.skTab = tab || S.skTab || 'installed';
+  show('skills'); if (!S.info) { try { await loadInfo(); } catch (e) {} }
+  const tabs = $('skill-tabs'); tabs.innerHTML = '';
+  const tb = el('div', 'ptabs'); tb.setAttribute('role', 'tablist');
+  [['installed', 'd.sk.installed'], ['market', 'd.sk.market'], ['drafts', 'd.sk.drafts']].forEach(([k, label]) => { const b = el('button', k === S.skTab ? 'on' : '', t(label)); b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(k === S.skTab)); b.dataset.tab = k; b.onclick = () => openSkills(k); tb.appendChild(b); });
+  tabs.appendChild(tb);
+  const box = $('skill-list'); box.innerHTML = ''; box.className = '';
+  if (S.skTab === 'installed') {
+    const skills = (S.info && S.info.skills) || [];
+    if (!skills.length) { box.appendChild(emptyState('skills', t('m.skills.emptyTitle'), t('d.sk.emptyBody'), [cmdLine('nyra market install <name>'), linkBtn(t('d.sk.browseMarket'), () => openSkills('market'))])); return; }
+    const list = el('div', 'list');
+    skills.forEach(sk => { const it = el('div', 'it'); const ico = el('span', 'ico'); ico.appendChild(icon('skills')); it.appendChild(ico); const tx = el('div', 'tx'); tx.appendChild(el('b', '', sk.name)); tx.appendChild(el('small', 'wrap', sk.description || '')); it.appendChild(tx); list.appendChild(it); });
+    box.appendChild(list); return;
   }
-  box.className = 'list';
-  skills.forEach(s => { const it = el('div', 'it'); it.appendChild(icon('skills')); const tx = el('div', 'tx'); tx.appendChild(el('b', '', s.name)); tx.lastChild.style.fontWeight = '500'; tx.appendChild(el('small', '', s.description || '')); it.appendChild(tx); box.appendChild(it); });
+  box.appendChild(skeleton());
+  if (S.skTab === 'market') {
+    let m; try { m = await api('/api/marketplace'); } catch (e) { box.innerHTML = ''; box.appendChild(errorState(e.message, () => openSkills('market'))); return; }
+    if (S.view !== 'skills' || S.skTab !== 'market') return;
+    box.innerHTML = '';
+    const installed = new Set((m.installed || []).map(x => x.item_name || x.name || x));
+    if (!(m.entries || []).length) {
+      box.appendChild(emptyState('store', t('d.sk.marketEmpty'), (m.sources || []).length ? t('d.sk.marketEmptySrc', { n: m.sources.length }) : t('d.sk.marketNoSrc'), [cmdLine('nyra market source add <url>')]));
+      return;
+    }
+    const list = el('div', 'list');
+    m.entries.forEach(en => {
+      const it = el('div', 'it mk-it'); const ico = el('span', 'ico'); ico.appendChild(icon('store')); it.appendChild(ico);
+      const tx = el('div', 'tx'); tx.appendChild(el('b', '', en.name || en.id)); tx.appendChild(el('small', 'wrap', en.description || '')); it.appendChild(tx);
+      if (installed.has(en.name)) it.appendChild(el('span', 'live-b', t('d.sk.isInstalled'))); else it.appendChild(cmdChip('nyra market install ' + (en.name || en.id)));
+      list.appendChild(it);
+    });
+    box.appendChild(list); return;
+  }
+  let d; try { d = await api('/api/skill-drafts'); } catch (e) { box.innerHTML = ''; box.appendChild(errorState(e.message, () => openSkills('drafts'))); return; }
+  if (S.view !== 'skills' || S.skTab !== 'drafts') return;
+  box.innerHTML = '';
+  if (!(d.drafts || []).length) { box.appendChild(emptyState('bolt', t('d.sk.draftsEmpty'), t('d.sk.draftsEmptyBody'), [])); return; }
+  const list = el('div', 'list');
+  d.drafts.forEach(dr => { const it = el('div', 'it'); const ico = el('span', 'ico'); ico.appendChild(icon('bolt')); it.appendChild(ico); const tx = el('div', 'tx'); tx.appendChild(el('b', '', dr.name)); tx.appendChild(el('small', '', [dr.status, dr.updated_at ? ago(dr.updated_at) : ''].filter(Boolean).join(' · '))); it.appendChild(tx); it.appendChild(el('span', dr.status === 'approved' ? 'live-b' : 'warn-b', t('d.sk.st.' + (dr.status === 'approved' ? 'approved' : 'draft')))); list.appendChild(it); });
+  box.appendChild(list);
+}
+// ---- 共用小件：空状态、加载骨架、错误、命令行片段 ----
+function emptyState(ic, title, body, actions, cls){
+  const e = el('div', 'es' + (cls ? ' ' + cls : '')); const i = el('div', 'esi'); i.appendChild(icon(ic)); e.appendChild(i);
+  e.appendChild(el('b', '', title)); if (body) e.appendChild(el('p', '', body));
+  if (actions && actions.length) { const r = el('div', 'row'); actions.forEach(a => a && r.appendChild(a)); e.appendChild(r); }
+  return e;
+}
+function errorState(msg, retry){ return emptyState('alert', t('d.loadFailed'), msg, retry ? [linkBtn(t('d.retry'), retry, 'tbtn')] : [], 'err'); }
+function skeleton(){ const k = el('div', 'sk'); k.setAttribute('aria-busy', 'true'); k.setAttribute('aria-label', t('d.loading')); for (let i = 0; i < 3; i++) k.appendChild(el('i')); return k; }
+function linkBtn(label, fn, cls){ const b = el('button', cls || 'tbtn', label); b.onclick = fn; return b; }
+function copyText(txt){ try { navigator.clipboard.writeText(txt).then(() => toast(t('d.copied')), () => {}); } catch (e) {} }
+function cmdLine(cmd){ const w = el('div', 'cmdl'); w.appendChild(el('code', 'mono', cmd)); const b = el('button', 'ib'); b.setAttribute('aria-label', t('d.copy')); b.title = t('d.copy'); b.appendChild(icon('copy')); b.onclick = () => copyText(cmd); w.appendChild(b); return w; }
+function cmdChip(cmd){ const b = el('button', 'tbtn sm'); b.title = t('d.copy') + ' · ' + cmd; b.appendChild(icon('copy')); b.appendChild(el('span', 'mono', cmd.length > 34 ? cmd.slice(0, 33) + '…' : cmd)); b.onclick = () => copyText(cmd); return b; }
+function pageHead(box, title, desc, right){
+  const h = el('div', 'phd'); const tx = el('div', 'tx'); tx.appendChild(el('h2', '', title)); if (desc) tx.appendChild(el('p', 'desc', desc)); h.appendChild(tx);
+  if (right) { const a = el('div', 'acts'); (Array.isArray(right) ? right : [right]).forEach(x => x && a.appendChild(x)); h.appendChild(a); }
+  box.appendChild(h); return h;
 }
 async function openMcp(){
   show('mcp');
@@ -1567,9 +1631,172 @@ function mcpBlock(st){
   return wrap;
 }
 
+// ---------------------------------------------------------------- 记忆 ---
+// 记忆页：上半是记忆文件（/api/memory，可按范围切换，能直接编辑保存——带 revision，冲突时提示刷新），
+// 下半“待审”是学习队列（/api/learning 只读；批准 / 拒绝走命令行 nyra learn）。语义事实的桌面审阅还没有接口，标“即将推出”。
+async function openMemory(tab){
+  S.memTab = tab || S.memTab || 'files';
+  show('memory');
+  const box = $('memory-body'); box.innerHTML = '';
+  pageHead(box, t('d.memory'), t('d.mem.desc'));
+  const tb = el('div', 'ptabs'); tb.setAttribute('role', 'tablist');
+  const qn = (S.memQueue || []).filter(p => p.status === 'pending').length;
+  [['files', 'd.mem.files'], ['queue', 'd.mem.queue']].forEach(([k, label]) => { const b = el('button', k === S.memTab ? 'on' : ''); b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(k === S.memTab)); b.appendChild(document.createTextNode(t(label))); if (k === 'queue' && qn) b.appendChild(el('span', 'badge warn', String(qn))); b.onclick = () => openMemory(k); tb.appendChild(b); });
+  box.appendChild(tb);
+  const body = el('div'); box.appendChild(body); body.appendChild(skeleton());
+  if (S.memTab === 'files') await memFiles(body); else await memQueue(body);
+}
+async function memFiles(body){
+  let scopes = [{ scope: 'global' }];
+  try { scopes = (await api('/api/memory/scopes')).scopes || scopes; } catch (e) {}
+  const cur = S.memScope && scopes.find(x => x.scope === S.memScope.scope && (x.room || '') === (S.memScope.room || '') && (x.bot || '') === (S.memScope.bot || '')) || scopes[0];
+  S.memScope = cur;
+  const q = 'scope=' + encodeURIComponent(cur.scope) + (cur.room ? '&room=' + encodeURIComponent(cur.room) : '') + (cur.bot ? '&bot=' + encodeURIComponent(cur.bot) : '');
+  let v; try { v = await api('/api/memory?' + q); } catch (e) { body.innerHTML = ''; body.appendChild(errorState(e.message, () => openMemory('files'))); return; }
+  if (S.view !== 'memory') return;
+  body.innerHTML = '';
+  const label = (x) => x.scope === 'global' ? t('d.mem.global') : (x.label || x.scope);
+  const wrap = el('div', 'memview');
+  const mh = el('div', 'mh');
+  if (scopes.length > 1) { const sel = el('select', 'fld'); sel.id = 'mem-scope'; sel.setAttribute('aria-label', t('d.mem.scope')); scopes.forEach((x, i) => { const o = el('option', '', label(x)); o.value = String(i); if (x === cur) o.selected = true; sel.appendChild(o); }); sel.onchange = () => { S.memScope = scopes[Number(sel.value)]; S.memEdit = false; openMemory('files'); }; mh.appendChild(sel); }
+  else mh.appendChild(el('b', '', label(cur)));
+  mh.appendChild(el('small', '', v.exists ? t('d.mem.size', { n: Number(v.bytes || 0).toLocaleString() }) : t('d.mem.notYet')));
+  mh.appendChild(el('span', 'sp'));
+  const edit = el('button', 'tbtn', S.memEdit ? t('d.cancel') : t('d.mem.edit')); edit.id = 'mem-edit'; edit.onclick = () => { S.memEdit = !S.memEdit; openMemory('files'); }; mh.appendChild(edit);
+  wrap.appendChild(mh);
+  if (S.memEdit) {
+    const ta = el('textarea', 'memta mono'); ta.id = 'mem-ta'; ta.value = v.content || ''; ta.rows = 16; ta.spellcheck = false; ta.setAttribute('aria-label', t('d.memory'));
+    ta.style.cssText = 'width:100%;border:0;border-bottom:1px solid var(--line);padding:12px 14px;font-size:12px;line-height:1.65;resize:vertical;outline:none;background:transparent;display:block';
+    wrap.appendChild(ta);
+    const ft = el('div', 'mh'); ft.appendChild(el('small', '', t('d.mem.editHint'))); ft.appendChild(el('span', 'sp'));
+    const sv = el('button', 'tbtn p', t('d.mem.save')); sv.id = 'mem-save';
+    sv.onclick = async () => { sv.disabled = true; try { await post('/api/memory', { scope: cur.scope, room: cur.room || null, bot: cur.bot || null, revision: v.revision, content: ta.value }); toast(t('d.saved')); S.memEdit = false; openMemory('files'); } catch (e) { sv.disabled = false; toast(e.status === 409 ? t('d.mem.conflict') : t('d.failed', { msg: e.message })); } };
+    ft.appendChild(sv); wrap.appendChild(ft); body.appendChild(wrap); setTimeout(() => ta.focus(), 0); return;
+  }
+  if (!v.exists || !String(v.content || '').trim()) {
+    if (scopes.length > 1) { mh.removeChild(edit); wrap.style.marginBottom = '12px'; body.appendChild(wrap); }
+    body.appendChild(emptyState('brain', t('d.mem.emptyTitle'), t('d.mem.emptyBody'), [linkBtn(t('d.mem.write'), () => { S.memEdit = true; openMemory('files'); }, 'tbtn p')]));
+    return;
+  }
+  wrap.appendChild(el('pre', 'mono', v.content));
+  body.appendChild(wrap);
+  const pm = el('p', 'hint2'); pm.appendChild(document.createTextNode(t('d.mem.cli') + ' ')); pm.appendChild(el('code', '', 'nyra memory search')); pm.appendChild(document.createTextNode(' · ')); pm.appendChild(el('code', '', 'nyra memory forget')); body.appendChild(pm);
+}
+async function memQueue(body){
+  let d; try { d = await api('/api/learning'); } catch (e) { body.innerHTML = ''; body.appendChild(errorState(e.message, () => openMemory('queue'))); return; }
+  if (S.view !== 'memory') return;
+  S.memQueue = d.proposals || [];
+  body.innerHTML = '';
+  const pend = S.memQueue.filter(p => p.status === 'pending'), done = S.memQueue.filter(p => p.status !== 'pending');
+  const sh = el('div', 'sec-h'); sh.appendChild(el('h3', '', t('d.mem.learnTitle'))); sh.appendChild(el('small', '', t('d.mem.learnSub'))); body.appendChild(sh);
+  if (!pend.length) body.appendChild(emptyState('check', t('d.mem.queueEmpty'), t('d.mem.queueEmptyBody'), []));
+  else {
+    const list = el('div', 'list');
+    pend.forEach(p => { const it = el('div', 'qitem'); const tx = el('div', 'tx'); tx.appendChild(el('b', '', p.title || p.id)); if (p.summary) tx.appendChild(el('p', '', p.summary)); tx.appendChild(el('div', 'meta', [t('d.mem.kind.' + (p.kind || 'other')) === 'd.mem.kind.' + (p.kind || 'other') ? (p.kind || '') : t('d.mem.kind.' + p.kind), p.created_at ? ago(p.created_at) : ''].filter(Boolean).join(' · '))); it.appendChild(tx);
+      const acts = el('div', 'row'); acts.style.cssText = 'display:flex;gap:6px;flex:none'; acts.appendChild(cmdChip('nyra learn approve ' + p.id)); it.appendChild(acts); list.appendChild(it); });
+    body.appendChild(list);
+  }
+  if (done.length) {
+    const sh2 = el('div', 'sec-h'); sh2.appendChild(el('h3', '', t('d.mem.decided'))); sh2.appendChild(el('small', '', String(done.length))); body.appendChild(sh2);
+    const list = el('div', 'list'); done.slice(0, 20).forEach(p => { const it = el('div', 'qitem'); const tx = el('div', 'tx'); tx.appendChild(el('b', '', p.title || p.id)); tx.appendChild(el('div', 'meta', (p.decided_at ? ago(p.decided_at) : ''))); it.appendChild(tx); it.appendChild(el('span', p.status === 'rejected' ? 'err-b' : 'live-b', t('d.mem.st.' + (p.status === 'rejected' ? 'rejected' : 'approved')))); list.appendChild(it); }); body.appendChild(list);
+  }
+  const sh3 = el('div', 'sec-h'); sh3.appendChild(el('h3', '', t('d.mem.factsTitle'))); sh3.appendChild(el('span', 'sp')); sh3.appendChild(el('span', 'soon', t('d.soon'))); body.appendChild(sh3);
+  const pb = el('div', 'panelbox'); pb.appendChild(el('p', '', t('d.mem.factsBody'))); const cl = cmdLine('nyra memory facts list'); cl.style.marginTop = '10px'; pb.appendChild(cl); body.appendChild(pb);
+}
+
+// ---------------------------------------------------------------- 更多功能 ---
+// 一页列出 Nyra 已有、但还不在主导航里的能力。有网关接口的接真数据（安全体检），没有的只做界面并标“即将推出”，
+// 同时给出今天就能用的命令（命令都是 nyra 真实存在的子命令，不编造）。
+const FEATURES = [
+  { id: 'doctor', ic: 'pulse', live: true },
+  { id: 'computer', ic: 'cursor', cmd: 'nyra computer stop', ctl: true },
+  { id: 'browser', ic: 'globe', cmd: 'nyra browser stop', ctl: true },
+  { id: 'notes', ic: 'note', cmd: 'nyra notes search <keyword>' },
+  { id: 'voice', ic: 'mic', cmd: 'nyra voice call' },
+  { id: 'friends', ic: 'link', cmd: 'nyra circle invite' },
+];
+function openMore(){
+  show('more');
+  const box = $('more-body'); box.innerHTML = '';
+  pageHead(box, t('d.more'), t('d.more.desc'));
+  const list = el('div', 'list');
+  FEATURES.forEach(f => {
+    const it = el('button', 'it link'); it.dataset.feature = f.id;
+    const ico = el('span', 'ico'); ico.appendChild(icon(f.ic)); it.appendChild(ico);
+    const tx = el('div', 'tx'); tx.appendChild(el('b', '', t('d.f.' + f.id + '.title'))); tx.appendChild(el('small', 'wrap', t('d.f.' + f.id + '.sub'))); it.appendChild(tx);
+    it.appendChild(el('span', f.live ? 'live-b' : 'soon', f.live ? t('d.available') : t('d.soon')));
+    const ch = icon('chev'); ch.classList.add('chev'); it.appendChild(ch);
+    it.onclick = () => openFeature(f.id);
+    list.appendChild(it);
+  });
+  box.appendChild(list);
+  const p = el('p', 'hint2'); p.textContent = t('d.more.note'); box.appendChild(p);
+}
+async function openFeature(id){
+  S.feature = id; show('feature');
+  const f = FEATURES.find(x => x.id === id) || FEATURES[0];
+  const box = $('feature-body'); box.innerHTML = '';
+  const badge = el('span', f.live ? 'live-b' : 'soon', f.live ? t('d.available') : t('d.soon'));
+  pageHead(box, t('d.f.' + id + '.title'), t('d.f.' + id + '.desc'), badge);
+  if (id === 'doctor') { await doctorPage(box); return; }
+  if (f.ctl) {
+    const list = el('div', 'list');
+    [['on', true], ['ask', false], ['shot', false]].forEach(([k]) => {
+      const it = el('div', 'it'); const tx = el('div', 'tx'); tx.appendChild(el('b', '', t('d.f.' + id + '.' + k))); tx.appendChild(el('small', 'wrap', t('d.f.' + id + '.' + k + 'Hint'))); it.appendChild(tx);
+      const s2 = sw(false, () => {}); s2.disabled = true; s2.title = t('d.soon'); s2.setAttribute('aria-label', t('d.f.' + id + '.' + k)); it.appendChild(s2); list.appendChild(it);
+    });
+    box.appendChild(list);
+    const stop = el('div', 'ctl-stop'); const tx = el('div', 'tx'); tx.appendChild(el('b', '', t('d.f.estop'))); tx.appendChild(el('small', '', t('d.f.estopHint'))); stop.appendChild(tx);
+    const sb = el('button', 'tbtn stopbig'); sb.appendChild(icon('stop')); sb.appendChild(document.createTextNode(t('d.f.estopBtn'))); sb.disabled = true; sb.title = t('d.soon'); stop.appendChild(sb);
+    box.appendChild(stop);
+  } else {
+    const pv = el('div', 'panelbox'); const h4 = el('h4'); h4.appendChild(document.createTextNode(t('d.f.' + id + '.preview'))); h4.appendChild(el('span', 'soon', t('d.soon'))); pv.appendChild(h4); pv.appendChild(el('p', '', t('d.f.' + id + '.previewBody'))); box.appendChild(pv);
+  }
+  const sh = el('div', 'sec-h'); sh.appendChild(el('h3', '', t('d.f.today'))); sh.appendChild(el('small', '', t('d.f.todaySub'))); box.appendChild(sh);
+  box.appendChild(cmdLine(f.cmd));
+}
+// 安全体检：只读汇总网关已有的真实状态（审批模式、沙箱、Key 存放、独立审查层、MCP、已允许规则），
+// 每项给出“为什么重要 + 怎么改”。致命三元组的三条腿先讲清楚，实时检测走命令行 nyra doctor（桌面内检测即将推出）。
+async function doctorPage(box){
+  const body = el('div'); box.appendChild(body); body.appendChild(skeleton());
+  let info, keys, rev, st, rules;
+  try { [info, keys, rev, st, rules] = await Promise.all([loadInfo(), api('/api/keys').catch(() => null), api('/api/reviewer').catch(() => null), api('/api/settings'), api('/api/rules').catch(() => ({ rules: [] }))]); }
+  catch (e) { body.innerHTML = ''; body.appendChild(errorState(e.message, () => openFeature('doctor'))); return; }
+  if (S.view !== 'feature' || S.feature !== 'doctor') return;
+  body.innerHTML = '';
+  const checks = [];
+  const mode = info.mode || 'auto';
+  checks.push({ k: 'mode', st: mode === 'full' ? 'err' : mode === 'readonly' ? 'ok' : 'ok', v: modeLabel(mode), fix: () => openSettings('permissions') });
+  const sb = info.config ? info.config.sandbox : 'local';
+  checks.push({ k: 'sandbox', st: sb === 'e2b' || sb === 'bwrap' ? 'ok' : 'warn', v: sandboxLabel() });
+  if (keys) checks.push({ k: 'keys', st: keys.vault && keys.vault.unlocked ? 'ok' : 'warn', v: keys.vault && keys.vault.unlocked ? t('d.key.vault') : t('d.key.file'), fix: () => openSettings('model') });
+  if (rev) checks.push({ k: 'reviewer', st: rev.enabled ? 'ok' : 'off', v: rev.enabled ? (rev.model || '') : t('d.doc.off') });
+  const mcp = st.mcp || {}; checks.push({ k: 'mcp', st: mcp.enabled ? 'warn' : 'ok', v: mcp.enabled ? t('d.doc.mcpOn', { n: (mcp.servers || []).length }) : t('d.doc.off'), fix: () => openMcp() });
+  const nr = (rules.rules || []).length; checks.push({ k: 'rules', st: nr ? 'warn' : 'ok', v: t('d.doc.rulesN', { n: nr }), fix: () => openSettings('permissions') });
+  const bad = checks.filter(c => c.st === 'err').length, warn = checks.filter(c => c.st === 'warn').length;
+  const sum = el('div', 'panelbox'); const h = el('h4'); h.appendChild(el('span', bad ? 'err-b' : warn ? 'warn-b' : 'live-b', bad ? t('d.doc.sumBad', { n: bad }) : warn ? t('d.doc.sumWarn', { n: warn }) : t('d.doc.sumOk'))); sum.appendChild(h); sum.appendChild(el('p', '', t('d.doc.sumBody'))); body.appendChild(sum);
+  const sh = el('div', 'sec-h'); sh.appendChild(el('h3', '', t('d.doc.checks'))); body.appendChild(sh);
+  const list = el('div', 'list');
+  checks.forEach(c => {
+    const it = el('div', 'it chk-row'); it.dataset.check = c.k;
+    const stc = el('span', 'st ' + c.st); stc.appendChild(icon(c.st === 'ok' ? 'ok' : c.st === 'off' ? 'dot' : 'alert')); it.appendChild(stc);
+    const tx = el('div', 'tx'); tx.appendChild(el('b', '', t('d.doc.' + c.k))); tx.appendChild(el('small', 'wrap', t('d.doc.' + c.k + '.why'))); it.appendChild(tx);
+    it.appendChild(el('span', 'meta', c.v));
+    if (c.fix) it.appendChild(linkBtn(t('d.doc.change'), c.fix, 'tbtn sm')); else it.appendChild(el('span', 'fixsp'));
+    list.appendChild(it);
+  });
+  body.appendChild(list);
+  if (rev && (rev.tools || []).length) { const p = el('p', 'hint2'); p.textContent = t(rev.enabled ? 'd.doc.reviewTools' : 'd.doc.reviewToolsOff', { n: rev.tools.length }); body.appendChild(p); }
+  const sh2 = el('div', 'sec-h'); sh2.appendChild(el('h3', '', t('d.doc.tri'))); sh2.appendChild(el('span', 'sp')); sh2.appendChild(el('span', 'soon', t('d.doc.triSoon'))); body.appendChild(sh2);
+  const tb = el('div', 'panelbox'); tb.appendChild(el('p', '', t('d.doc.triBody')));
+  const tri = el('div', 'tri'); ['private', 'untrusted', 'comms'].forEach(k => { const l = el('div', 'leg'); l.appendChild(el('b', '', t('d.doc.leg.' + k))); l.appendChild(el('small', '', t('d.doc.leg.' + k + '.sub'))); tri.appendChild(l); }); tb.appendChild(tri);
+  const cl = cmdLine('nyra doctor'); cl.style.marginTop = '12px'; tb.appendChild(cl);
+  body.appendChild(tb);
+}
+
 // ---------------------------------------------------------------- 设置 ---
 const SECTIONS = ['model', 'permissions', 'mcp', 'devices', 'general', 'about'];
-function openSettings(sec){ S.setSec = sec || S.setSec || 'model'; show('settings'); renderSettings(); }
+function openSettings(sec){ S.setSec = SECTIONS.includes(sec) ? sec : (SECTIONS.includes(S.setSec) ? S.setSec : 'model'); show('settings'); renderSettings(); }
 async function renderSettings(){
   const nav = $('set-nav'); nav.innerHTML = '';
   nav.appendChild(el('h2', '', t('d.settings')));
@@ -1618,7 +1845,10 @@ async function secModel(sec){
   sec.appendChild(row);
   sec.appendChild(el('h3', '', t('d.model.keys')));
   sec.appendChild(el('p', 'hint2', keys.vault.unlocked ? t('d.key.storeVault') : t('d.key.storeFile')));
-  provs.filter(p => p.needs_key).forEach(p => {
+  // 已配置的提供商逐行列出（可换 / 删）；没配置的收进下面的网格，点一下展开输入框，不再是一长串“未设置”。
+  const keyed = provs.filter(p => p.needs_key && p.source !== 'missing'), unset = provs.filter(p => p.needs_key && p.source === 'missing');
+  if (!keyed.length) sec.appendChild(el('p', 'hint2', t('d.key.noneYet')));
+  keyed.forEach(p => {
     const r = el('div', 'srow keyrow'); r.dataset.provider = p.provider;
     const k = el('div', 'k'); k.appendChild(el('b', '', brand(p.provider)));
     const sm = el('small'); sm.appendChild(document.createTextNode(sourceLabel(p))); if (p.masked) { sm.appendChild(document.createTextNode(' · ')); sm.appendChild(el('span', 'mono', p.masked)); }
@@ -1634,6 +1864,14 @@ async function secModel(sec){
     if (S.keyEdit === p.provider) r.appendChild(keyEditor(p.provider, async () => { S.keyEdit = null; await loadInfo(); renderSettings(); }));
     sec.appendChild(r);
   });
+  if (unset.length) {
+    const sh = el('div', 'sec-h'); sh.appendChild(el('h3', '', t('d.key.others'))); sh.appendChild(el('small', '', t('d.key.othersSub', { n: unset.length }))); sec.appendChild(sh);
+    const g = el('div', 'provgrid');
+    unset.forEach(p => { const b = el('button', 'prov' + (S.keyEdit === p.provider ? ' on' : '')); b.dataset.provider = p.provider; b.setAttribute('aria-expanded', String(S.keyEdit === p.provider)); b.appendChild(el('b', '', brand(p.provider))); b.appendChild(el('small', '', p.default_model || t('d.key.add'))); b.onclick = () => { S.keyEdit = S.keyEdit === p.provider ? null : p.provider; renderSettings(); }; g.appendChild(b); });
+    sec.appendChild(g);
+    const open = unset.find(p => p.provider === S.keyEdit);
+    if (open) { const box = el('div', 'panelbox keypanel'); const h = el('h4', '', t('d.key.addFor', { p: brand(open.provider) })); box.appendChild(h); box.appendChild(keyEditor(open.provider, async () => { S.keyEdit = null; await loadInfo(); renderSettings(); })); sec.appendChild(box); }
+  }
 }
 // 输入 Key：password 框 → 测试连接（真请求 provider）→ 保存；保存/离开后立即清空输入框。
 function keyEditor(provider, onSaved){
@@ -1760,6 +1998,10 @@ async function secAbout(sec){
   [[t('d.about.version'), 'Nyra ' + i.version], [t('d.about.model'), (i.provider || '-') + ' / ' + (i.model || '-')], [t('d.about.workdir'), i.workdir], [t('d.about.home'), st.paths.home], [t('d.about.tools'), String(i.tool_count || 0)], [t('d.about.skills'), String((i.skills || []).length)], [t('d.about.platform'), i.platform + (i.shell === 'desktop' ? ' · ' + t('d.about.desktopShell') : '')]].forEach(([k, v]) => {
     const r = srow(k, null, el('span', 'mono', v)); r.lastChild.style.cssText = 'font-size:12px;color:var(--mu);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; sec.appendChild(r);
   });
+  const list = el('div', 'list'); list.style.marginTop = '20px';
+  const it = el('button', 'it link'); const ico = el('span', 'ico'); ico.appendChild(icon('pulse')); it.appendChild(ico);
+  const tx = el('div', 'tx'); tx.appendChild(el('b', '', t('d.f.doctor.title'))); tx.appendChild(el('small', 'wrap', t('d.f.doctor.sub'))); it.appendChild(tx);
+  const ch = icon('chev'); ch.classList.add('chev'); it.appendChild(ch); it.onclick = () => openFeature('doctor'); list.appendChild(it); sec.appendChild(list);
   const p = el('p', 'hint2'); p.appendChild(document.createTextNode(t('d.about.doctor') + ' ')); p.appendChild(el('code', '', 'nyra doctor')); sec.appendChild(p);
 }
 
@@ -1864,6 +2106,8 @@ function bind(){
   $('nav-automations').onclick = openAutomations;
   $('nav-skills').onclick = openSkills;
   $('nav-mcp').onclick = openMcp;
+  $('nav-memory').onclick = () => openMemory();
+  $('nav-more').onclick = openMore;
   $('nav-settings').onclick = () => openSettings();
   $('nav-chief').onclick = openChief;
   $('grp-new').onclick = openChief;
@@ -1878,7 +2122,11 @@ function bind(){
     ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); id === 'input' ? sendMsg() : sendHome(); } });
   });
   $('search-q').addEventListener('input', renderSearch);
-  $('search-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const b = $('search-res').querySelector('button'); if (b) b.click(); } });
+  $('search-q').addEventListener('keydown', (e) => {
+    const bs = [...$('search-res').querySelectorAll('button')]; let i = bs.findIndex(b => b.classList.contains('on'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!bs.length) return; if (i >= 0) bs[i].classList.remove('on'); i = e.key === 'ArrowDown' ? Math.min(bs.length - 1, i + 1) : Math.max(0, i - 1); bs[i].classList.add('on'); bs[i].scrollIntoView({ block: 'nearest' }); }
+    else if (e.key === 'Enter') { const b = bs[i >= 0 ? i : 0]; if (b) b.click(); }
+  });
   $('search-dlg').addEventListener('click', (e) => { if (e.target === $('search-dlg')) closeSearch(); });
   $('setup-test').onclick = setupTest;
   $('setup-save').onclick = setupSave;
