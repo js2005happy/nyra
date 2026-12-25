@@ -233,7 +233,7 @@ code{background:var(--ov1);padding:1px 5px;border-radius:5px;color:var(--t1);wor
 .tile.okb{background:var(--ok-soft);color:var(--ok-t)}.tile.badb{background:var(--bad-soft);color:var(--bad-t)}
 .seg{display:grid;grid-template-columns:repeat(3,1fr);padding:4px;border-radius:16px;background:var(--inset);box-shadow:inset 0 0 0 1px var(--hair);margin:0 14px}
 .seg.two{grid-template-columns:1fr 1fr;margin:0}
-.seg button{height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:var(--f-s);font-weight:550;color:var(--t2)}
+.seg button{height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:var(--f-s);white-space:nowrap;padding:0 4px;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:550;color:var(--t2)}
 .seg button.on{background:var(--s3);color:var(--t1);box-shadow:var(--sh-seg)}
 .seg button.on .i{color:var(--brand-t)}
 .warnbox{margin:10px 14px 0;padding:14px;border-radius:18px;background:var(--bad-soft);box-shadow:inset 0 0 0 1px rgba(248,81,73,.22);display:flex;flex-direction:column;gap:10px}
