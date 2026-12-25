@@ -1690,7 +1690,7 @@ const en: Record<MsgKey, string> = {
   "m.chief.progPartial": "{k} / {n} returned",
   "m.group.tag": "Group",
   "m.group.sub": "Group chat, Commander + {n} members",
-  "m.group.placeholder": "Message the group; @ to name a member",
+  "m.group.placeholder": "Message the group, @ a member",
   "m.group.dispatch": "Assigned the work",
   "m.group.dispatchLead": "Split into {n} steps, one per member. They hand back to me and I'll sum up for you.",
   "m.group.returned": "Handed back to the Commander",
