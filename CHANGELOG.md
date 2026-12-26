@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 桌面引用块左边线与图片自适应宽度 / Desktop blockquote rule and responsive images.
 - 桌面端链接下划线偏移更清爽 / Cleaner link underline offset on desktop（界面）
 - 桌面端 kbd 快捷键键帽样式 / Desktop keycap styling for kbd（界面）
 - 桌面端选区高亮与 email/number/url 输入框焦点环 / Desktop selection tint and focus ring for more input types（界面）

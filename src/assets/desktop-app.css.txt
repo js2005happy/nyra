@@ -753,3 +753,5 @@ details>summary{cursor:pointer;border-radius:var(--r-sm,6px)}
 details>summary:hover{color:var(--text,inherit)}
 summary:focus-visible{outline:2px solid var(--ac-line,currentColor);outline-offset:2px}
 hr{border:0;border-top:1px solid var(--line2)}
+blockquote{border-left:3px solid var(--line2);margin-inline:0;padding-inline:12px}
+img{max-width:100%;height:auto}
