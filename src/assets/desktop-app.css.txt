@@ -745,3 +745,5 @@ kbd{font-variant-numeric:tabular-nums}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 button:disabled,button[aria-disabled=true]{cursor:not-allowed;opacity:.5}
 ::-webkit-scrollbar-corner{background:transparent}
+::selection{background:var(--ac-soft)}
+input[type=email]:focus-visible,input[type=number]:focus-visible,input[type=url]:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}

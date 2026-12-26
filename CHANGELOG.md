@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 桌面端选区高亮与 email/number/url 输入框焦点环 / Desktop selection tint and focus ring for more input types（界面）
 - 桌面端数字等宽对齐、禁止字号自动放大 / Desktop tabular numerals and stable text sizing（界面）
 - 桌面端输入光标使用主题色 / Desktop input caret uses the accent color（界面）
 - 桌面端禁用控件显示不可用光标 / Disabled desktop controls show a not-allowed cursor（界面）
