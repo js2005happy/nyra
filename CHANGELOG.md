@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 手机端选中文字与滚动条样式 / Mobile text selection and thin scrollbars use the Nyra palette（界面）。
 
 ## 0.6.1（2026-12-24）
 - 版本对齐 / Version alignment：桌面、手机、Helm 与根 package.json 统一为 0.6.1（0.6.0 的桌面构建因版本不一致失败）；含总指挥汇总自检、自检标签、成员「被收下的做法」记忆。 Desktop, mobile, Helm and root package versions now match (the 0.6.0 desktop build failed on a version mismatch); includes chief summary self-check, badges and per-member accepted-approach memory.
