@@ -591,6 +591,7 @@ html{caret-color:var(--ac);scrollbar-color:var(--line2) transparent}
 *{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:var(--r-pill);border:3px solid transparent;background-clip:content-box}::-webkit-scrollbar-track{background:transparent}
 button:focus-visible,a:focus-visible,[tabindex]:focus-visible,select:focus-visible{outline:none;box-shadow:var(--focus)}
+summary:focus-visible,[role=button]:focus-visible,[role=tab]:focus-visible,input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{outline:none;box-shadow:var(--focus)}
 .fld:focus,.gform .ta:focus,.gform .fld:focus,.appr textarea:focus,.appr-more textarea:focus,.gedit textarea:focus,.lsearch:focus{border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
 .comp:focus-within{border-color:var(--ac-line)}
 .t,.tm,.badge,.status,.when,.meta,.cnt,.pg,.num{font-variant-numeric:tabular-nums}
