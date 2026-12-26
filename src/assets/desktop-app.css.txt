@@ -751,3 +751,5 @@ kbd{display:inline-block;font-size:var(--fs-2xs);line-height:1.5;padding:0 5px;b
 a{text-underline-offset:3px;text-decoration-thickness:1px}
 details>summary{cursor:pointer;border-radius:var(--r-sm,6px)}
 details>summary:hover{color:var(--text,inherit)}
+summary:focus-visible{outline:2px solid var(--ac-line,currentColor);outline-offset:2px}
+hr{border:0;border-top:1px solid var(--line2)}
