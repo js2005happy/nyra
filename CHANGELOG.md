@@ -4,6 +4,7 @@
 
 ## 未发布
 - 桌面端折叠项、标签页、勾选框补上键盘焦点环 / Desktop keyboard focus ring for summaries, tabs and checkboxes（界面）
+- 桌面端标题与空状态文案均衡换行、数字等宽 / Desktop balanced heading wrap and tabular numerals（界面）
 - 手机端选中文字与滚动条样式 / Mobile text selection and thin scrollbars use the Nyra palette（界面）。
 
 ## 0.6.1（2026-12-24）

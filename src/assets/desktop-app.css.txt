@@ -727,3 +727,5 @@ a{color:var(--ac)}
 .es.sm{padding:var(--sp-5) var(--sp-5);gap:4px}
 .es.sm .esi{width:32px;height:32px;margin-bottom:2px}
 .es.sm .esi .ic svg{width:16px;height:16px}
+h1,h2,h3,.es .esh,.es p{text-wrap:balance}
+time,.tok,.cost{font-variant-numeric:tabular-nums}
