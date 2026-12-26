@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 桌面端输入框键盘焦点环与占位符对比度 / Desktop input focus ring and placeholder contrast（界面）
 - 桌面端折叠项、标签页、勾选框补上键盘焦点环 / Desktop keyboard focus ring for summaries, tabs and checkboxes（界面）
 - 桌面端标题与空状态文案均衡换行、数字等宽 / Desktop balanced heading wrap and tabular numerals（界面）
 - 手机端选中文字与滚动条样式 / Mobile text selection and thin scrollbars use the Nyra palette（界面）。
