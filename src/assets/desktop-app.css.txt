@@ -587,6 +587,7 @@ aside.review.glass .rfoot{border-top-color:var(--g-border)}
 --focus:0 0 0 2px var(--bg),0 0 0 4px rgba(165,166,255,.6)}}
 /* 浏览器自带的部分也走设计：选区、光标、滚动条、焦点环、数字等宽 */
 ::selection{background:var(--ac-soft2)}
+input,textarea{caret-color:var(--ac)}
 html{caret-color:var(--ac);scrollbar-color:var(--line2) transparent}
 *{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:var(--r-pill);border:3px solid transparent;background-clip:content-box}::-webkit-scrollbar-track{background:transparent}

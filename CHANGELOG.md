@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 桌面端输入光标使用主题色 / Desktop input caret uses the accent color（界面）
 - 桌面端禁用控件显示不可用光标 / Disabled desktop controls show a not-allowed cursor（界面）
 - 桌面端滚动条悬停加深 / Desktop scrollbar thumb darkens on hover（界面）
 - 桌面端按钮按下有轻微位移反馈（Desktop buttons now give subtle press feedback）。
