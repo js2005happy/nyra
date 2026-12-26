@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 桌面端按钮按下有轻微位移反馈（Desktop buttons now give subtle press feedback）。
 - 手机端横屏时文字不再被系统自动放大 / Mobile text no longer auto-inflates in landscape（界面）
 - 桌面端输入框键盘焦点环与占位符对比度 / Desktop input focus ring and placeholder contrast（界面）
 - 桌面端折叠项、标签页、勾选框补上键盘焦点环 / Desktop keyboard focus ring for summaries, tabs and checkboxes（界面）

@@ -731,3 +731,4 @@ h1,h2,h3,.es .esh,.es p{text-wrap:balance}
 time,.tok,.cost{font-variant-numeric:tabular-nums}
 input[type=text]:focus-visible,input[type=search]:focus-visible,input[type=password]:focus-visible,textarea:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
 ::placeholder{color:var(--mu2);opacity:1}
+button:not(:disabled):active{transform:translateY(.5px)}@media (prefers-reduced-motion: reduce){button:not(:disabled):active{transform:none}}
