@@ -102,7 +102,7 @@ button.fr:hover{background:var(--hover)}
 .pk .ic svg{width:13px;height:13px}
 .send{margin-left:auto;width:32px;height:32px;border-radius:50%;background:var(--btn);color:var(--btnfg);display:flex;align-items:center;justify-content:center;flex:none;text-align:center}
 .send svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.send:disabled{opacity:.35;cursor:default}
+.send:disabled{opacity:.35;cursor:not-allowed}
 .menu{position:fixed;z-index:30;background:var(--bg);border:1px solid var(--line2);border-radius:10px;box-shadow:var(--shadow);padding:4px;min-width:220px}
 .menu button{display:flex;flex-direction:column;align-items:flex-start;width:100%;padding:7px 10px;border-radius:7px}
 .menu button:hover,.menu button.on{background:var(--hover)}
