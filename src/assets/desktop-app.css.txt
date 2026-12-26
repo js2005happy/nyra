@@ -733,3 +733,4 @@ time,.tok,.cost{font-variant-numeric:tabular-nums}
 input[type=text]:focus-visible,input[type=search]:focus-visible,input[type=password]:focus-visible,textarea:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
 ::placeholder{color:var(--mu2);opacity:1}
 button:not(:disabled):active{transform:translateY(.5px)}@media (prefers-reduced-motion: reduce){button:not(:disabled):active{transform:none}}
+button:disabled,select:disabled,input:disabled,textarea:disabled{cursor:not-allowed}button:disabled:active{transform:none}
