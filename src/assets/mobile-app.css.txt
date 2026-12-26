@@ -37,6 +37,7 @@
  --sh-sheet:0 -12px 40px rgba(15,15,25,.12);--sh-fab:0 10px 24px rgba(15,15,25,.16);--sh-seg:0 1px 2px rgba(15,15,25,.08),0 0 0 1px rgba(0,0,0,.05);
 }}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 html{background:var(--ground)}
 body{background:var(--ground);color:var(--t1);font:400 var(--f-m)/1.5 var(--sans);-webkit-font-smoothing:antialiased;min-height:100vh;overscroll-behavior-y:none}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:inherit}
