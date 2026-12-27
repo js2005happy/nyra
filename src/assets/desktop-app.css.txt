@@ -760,3 +760,4 @@ img{max-width:100%;height:auto}
 button:disabled,[aria-disabled="true"]{cursor:not-allowed}
 a{text-decoration-skip-ink:auto}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+kbd{font:inherit;font-size:.85em;padding:1px 6px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:var(--r-sm,6px);background:var(--bg2,transparent)}
