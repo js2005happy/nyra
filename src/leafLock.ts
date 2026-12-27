@@ -27,10 +27,14 @@
 // 行为也与迁移前一致，不借迁移悄悄改口径。fileLock 的
 // resolveHome 兜底留在 fileLock 层（第 95 批起直 import 零
 // 依赖的 version.ts，不再经 config 拉 vault 整串）。
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import {
-  mkdir as mkdirAsync, readFile as readFileAsync, rename as renameAsync,
-  rm as rmAsync, stat as statAsync, writeFile as writeFileAsync,
+  closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
+  renameSync, rmSync, statSync, writeFileSync,
+} from "node:fs";
+import {
+  lstat as lstatAsync, mkdir as mkdirAsync, open as openAsync,
+  readFile as readFileAsync, rename as renameAsync, rm as rmAsync,
+  stat as statAsync, writeFile as writeFileAsync,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -56,23 +60,80 @@ const DEFAULT_STALE_MS = 30_000;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const RETRY_MS = 10;
 
-/** rename 瞬时占用重试（440）。 */
+/** rename 瞬时占用重试（440）。第 484 批：重试耗尽仍为可重试码
+ * （目标被 async 合并 fsync 句柄/杀毒软件长占，同步版阻塞等待
+ * 还堵死事件循环、句柄续体跑不了，1.55s 预算必然耗尽）时，普通
+ * 文件做原地覆盖兜底：读 from、截断写 to、fsync to、删 from。
+ * 兜底放弃原子性（读者可能看到半截），只在 rename 长占时保数据
+ * 不丢；正常路径仍是原子 rename。from/to 任一是目录（锁 rename）
+ * 或符号链接不兜底、原样抛原错误；非可重试码不兜底；兜底本身
+ * 失败也抛原 rename 错误，不掩盖。opts 仅供测试注入。 */
 const RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 function rmDirSync(d: string): void { try { rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }
 async function rmDirAsync(d: string): Promise<void> { try { await rmAsync(d, { recursive: true, force: true }); } catch { /* ignore */ } }
 function sleepSync(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
-export function renameRetrySync(from: string, to: string): void {
+export interface RenameRetrySyncOptions {
+  retries?: number;
+  renameSyncImpl?: (from: string, to: string) => void;
+}
+export interface RenameRetryAsyncOptions {
+  retries?: number;
+  renameAsyncImpl?: (from: string, to: string) => Promise<void>;
+}
+function retryLimit(retries: number | undefined): number {
+  return typeof retries === "number" && Number.isFinite(retries) && retries >= 0
+    ? Math.floor(retries) : 20;
+}
+function copyOverwriteSync(from: string, to: string): void {
+  const fromStat = lstatSync(from);
+  if (!fromStat.isFile()) throw new Error("rename 兜底只适用于普通文件");
+  try {
+    if (!lstatSync(to).isFile()) throw new Error("rename 兜底只适用于普通文件");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  const data = readFileSync(from);
+  const fd = openSync(to, "w", fromStat.mode);
+  try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
+  rmSync(from, { force: true });
+}
+async function copyOverwriteAsync(from: string, to: string): Promise<void> {
+  const fromStat = await lstatAsync(from);
+  if (!fromStat.isFile()) throw new Error("rename 兜底只适用于普通文件");
+  try {
+    if (!(await lstatAsync(to)).isFile()) throw new Error("rename 兜底只适用于普通文件");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  const data = await readFileAsync(from);
+  const fh = await openAsync(to, "w", fromStat.mode);
+  try { await fh.writeFile(data); await fh.sync(); } finally { await fh.close(); }
+  await rmAsync(from, { force: true });
+}
+export function renameRetrySync(from: string, to: string, opts: RenameRetrySyncOptions = {}): void {
+  const doRename = opts.renameSyncImpl ?? renameSync;
+  const limit = retryLimit(opts.retries);
   for (let i = 0; ; i++) {
-    try { renameSync(from, to); return; } catch (err) {
-      if (!RETRY_CODES.has((err as NodeJS.ErrnoException)?.code ?? "") || i >= 20) throw err;
+    try { doRename(from, to); return; } catch (err) {
+      if (!RETRY_CODES.has((err as NodeJS.ErrnoException)?.code ?? "")) throw err;
+      if (i >= limit) {
+        try { copyOverwriteSync(from, to); return; } catch { throw err; }
+      }
       sleepSync(Math.min(10 * (i + 1), 100));
     }
   }
 }
-export async function renameRetryAsync(from: string, to: string): Promise<void> {
+export async function renameRetryAsync(
+  from: string, to: string, opts: RenameRetryAsyncOptions = {},
+): Promise<void> {
+  const doRename = opts.renameAsyncImpl ?? renameAsync;
+  const limit = retryLimit(opts.retries);
   for (let i = 0; ; i++) {
-    try { await renameAsync(from, to); return; } catch (err) {
-      if (!RETRY_CODES.has((err as NodeJS.ErrnoException)?.code ?? "") || i >= 20) throw err;
+    try { await doRename(from, to); return; } catch (err) {
+      if (!RETRY_CODES.has((err as NodeJS.ErrnoException)?.code ?? "")) throw err;
+      if (i >= limit) {
+        try { await copyOverwriteAsync(from, to); return; } catch { throw err; }
+      }
       await new Promise((r) => setTimeout(r, Math.min(10 * (i + 1), 100)));
     }
   }

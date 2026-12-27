@@ -9,7 +9,7 @@ import { RunStore, prepareResume, type RunState } from "./runs.ts";
 import { WorkerLock, TASKS_DIR, WORKER_LOCK, buildProvider, runOne } from "./tasks.ts";
 import { checkAutoAllowedAsync, getAgentModeAsync, recordDryRunAsync, revalidateMandateForResume } from "./governance.ts";
 import { listKanbanTasks, listKanbanTasksAsync, requestKanbanReview, requestKanbanReviewAsync, type KanbanTask } from "./kanban.ts";
-import { scheduleCoalescedFsyncAsync } from "./fsyncCoalesce.ts";
+import { scheduleCoalescedFsync } from "./fsyncCoalesce.ts";
 
 export class ResumeError extends Error {
   constructor(message: string) {
@@ -150,7 +150,15 @@ export function saveSubagentRegistry(
   } finally { closeSync(fd); }
   renameRetrySync(tmp, path);
   try { rmSync(tmp, { force: true }); } catch { /* already renamed */ }
-    if (opts?.fsync === "coalesced") void scheduleCoalescedFsyncAsync(path);
+  // 第 484 批：coalesced 档登记同步合并 fsync（同 atomicWriteFileSync
+  // 口径），不再登记 async 面。根因（CI #1319 Windows 红）：async 面
+  // 250ms 后以追加模式打开 subagents.json 并 await 刷盘，句柄开着
+  // 期间同步 rename 覆盖在 Windows 上报 EPERM；而 rename 重试的
+  // Atomics.wait 堵死事件循环，async 刷盘的关句柄续体永远跑不了，
+  // 句柄整段重试期不释放、重试必然耗尽，终态保存被吞错停在
+  // running。同步登记到期走同步刷盘、开刷关一气呵成，不留跨
+  // rename 的开着的句柄，自锁链断掉。
+  if (opts?.fsync === "coalesced") scheduleCoalescedFsync(path);
 }
 
 function getRun(registry: SubagentRegistry, runId: string): SubagentRun {
