@@ -783,3 +783,5 @@ button:active:not(:disabled){transform:translateY(.5px)}
 kbd{font-variant-ligatures:none}
 img{max-width:100%}
 summary{cursor:pointer}
+pre,code{tab-size:2}
+th{font-weight:600;text-align:left}
