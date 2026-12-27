@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **桌面界面细节**：更多输入类型的焦点环、尊重减少动效偏好。 / Desktop polish: focus ring on more input types, honors reduced-motion.
 - **桌面界面细节**：文字选中色跟随主题、禁用按钮光标。 / Desktop polish: theme-tinted text selection, not-allowed cursor on disabled buttons.
 - **桌面界面细节**：代码 tab 宽度、表头加粗左对齐。 / Desktop polish: code tab size, bold left-aligned table headers.
 - **桌面界面细节**：摘要可点光标、图片不溢出、kbd 禁连字。 / Desktop polish: pointer on summaries, images capped to width, no ligatures in kbd.

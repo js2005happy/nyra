@@ -790,3 +790,6 @@ html{scroll-behavior:smooth}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 ::selection{background:color-mix(in srgb,var(--ac) 22%,transparent)}
 button:disabled{cursor:not-allowed}
+input[type=tel]:focus-visible,input[type=date]:focus-visible,input[type=time]:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+a[href]{text-decoration-skip-ink:auto}
