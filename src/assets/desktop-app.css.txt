@@ -768,3 +768,5 @@ table{border-collapse:collapse}
 th{text-align:start}
 
 summary::marker{color:var(--mu2)}
+input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
+::placeholder{color:var(--mu2);opacity:1}
