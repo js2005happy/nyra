@@ -13,7 +13,7 @@ function sysLang(){ const l = String((navigator.languages && navigator.languages
 let LANG = sysLang();
 let MSG = (window.NYRA_I18N && (window.NYRA_I18N[LANG] || window.NYRA_I18N.en)) || {};
 function applyLang(lang){ if (lang !== 'zh' && lang !== 'en') return; LANG = lang; MSG = (window.NYRA_I18N && (window.NYRA_I18N[LANG] || window.NYRA_I18N.en)) || {}; document.documentElement.lang = LANG === 'zh' ? 'zh-CN' : 'en'; }
-function t(key, vars){ let s = MSG[key] != null ? MSG[key] : key; if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)); return s; }
+function t(key, vars){ let s = MSG[key] != null ? MSG[key] : key; if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)); if (vars && vars.n === 1) s = s.replace(/\b1 (step|file|item|task|fact|note|member|message|result|change|bot|room|project|skill|tool|server)s\b/g, '1 $1'); return s; }
 applyLang(LANG);
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
 const EDIT_TOOLS = ['write_file', 'edit_file', 'apply_patch'];

@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 桌面：英文计数单复数（1 step / 1 file）（UI）；Desktop: English singular counts (1 step, 1 file).
+
 - 桌面：折叠摘要三角标记柔化（UI）；Desktop: softer disclosure markers on collapsible summaries.
 
 - 桌面：表格边框合并、代码关闭连字（UI）；Desktop: collapsed table borders, no ligatures in code.
