@@ -591,7 +591,7 @@ aside.review.glass .rfoot{border-top-color:var(--g-border)}
 h1,h2,h3{text-wrap:balance}
 input[type=checkbox],input[type=radio]{accent-color:var(--ac)}
 input,textarea{caret-color:var(--ac)}
-html{caret-color:var(--ac);scrollbar-color:var(--line2) transparent}
+html{caret-color:var(--ac);accent-color:var(--ac);scrollbar-color:var(--line2) transparent}
 *{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:var(--r-pill);border:3px solid transparent;background-clip:content-box}::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb:hover{background:var(--mu2);background-clip:content-box}
