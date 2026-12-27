@@ -785,3 +785,6 @@ img{max-width:100%}
 summary{cursor:pointer}
 pre,code{tab-size:2}
 th{font-weight:600;text-align:left}
+input::placeholder,textarea::placeholder{color:var(--mu);opacity:.8}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
