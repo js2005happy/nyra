@@ -773,3 +773,5 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 p,li,blockquote{text-wrap:pretty}
 ::-webkit-scrollbar-corner{background:transparent}
 button:disabled,[aria-disabled=true]{cursor:not-allowed}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+@media (forced-colors:active){button:focus-visible,a:focus-visible,[tabindex]:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid Highlight;outline-offset:2px}}
