@@ -770,3 +770,6 @@ th{text-align:start}
 summary::marker{color:var(--mu2)}
 input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 ::placeholder{color:var(--mu2);opacity:1}
+p,li,blockquote{text-wrap:pretty}
+::-webkit-scrollbar-corner{background:transparent}
+button:disabled,[aria-disabled=true]{cursor:not-allowed}

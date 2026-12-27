@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 桌面：段落排版更均衡、滚动条角与禁用按钮光标 / Desktop: balanced paragraph wrapping, scrollbar corner and disabled-button cursor.
 
 - 桌面：英文计数单复数（1 step / 1 file）（UI）；Desktop: English singular counts (1 step, 1 file).
 
