@@ -279,14 +279,19 @@ test("CancellationTest.test_agent_budget_cap_aborts_in_flight_call", async () =>
     usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
   };
   const events: { kind: string; data: Record<string, unknown> }[] = [];
-  const agent = new Agent(new HangingProvider(2, firstStep) as never, {
+  const provider = new HangingProvider(2, firstStep);
+  const agent = new Agent(provider as never, {
     workdir, home, mode: "full", skillsDirs: [],
     pricing: { inputPer1M: 1, outputPer1M: 2 },
     maxCostUsd: 1,
     onEvent: (kind, data) => { events.push({ kind, data }); },
   });
   const promise = agent.run("先读文件再继续");
-  setTimeout(() => { agent.voiceSpentUsd = 100; }, 300);
+  // 等第二次模型调用真的挂住后再抬高语音花费：原来的 300ms 固定定时器会和 agent 启动耗时赛跑，
+  // Windows CI 上启动/首轮处理超过 300ms 时，第一轮 chat 返回后的 checkCost 会先抛
+  // AgentError（成本上限已超），而不是被 500ms 监视器 abort 成 budget 取消（假红）。
+  while (provider.calls < 2) await new Promise((r) => setTimeout(r, 10));
+  agent.voiceSpentUsd = 100;
   const text = await promise;
   expect(text).toContain("已取消");
   expect(text).toContain("成本上限已触顶");
