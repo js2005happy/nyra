@@ -21,6 +21,11 @@
 //     调用方选同步面即保留同步登记口径，async 链应走其 Async 双生。
 // 同步版 scheduleCoalescedFsync 本身不删（核心 API + beforeExit
 // 兜底 + 同步双生仍用）。
+// 第 484 批例外：resume.ts 的 1 处切回同步登记（合计 50→49）。
+// 它是同步 rename 整写后登记，async 面刷盘句柄开着期间下一次
+// 同步 rename 覆盖在 Windows 上 EPERM 自锁（CI #1319，根因见
+// src/resume.ts saveSubagentRegistry 注释）；同步登记同
+// atomicWriteFileSync 口径。下方守卫单列断言防再切回 async。
 import { test, expect, beforeEach } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,7 +45,8 @@ const syncSites = (src: string) =>
 const asyncSites = (src: string) =>
   src.split("void scheduleCoalescedFsyncAsync(").length - 1;
 
-/** 本批切换的 46 个文件及每文件切换处数（合计 50）。 */
+/** 本批切换的文件及每文件切换处数（原合计 50，第 484 批 resume
+ * 切回同步登记后合计 49，见文件头例外说明）。 */
 const SWITCHED: Record<string, number> = {
   "src/accounts.ts": 1, "src/approval.ts": 1, "src/bot/dedupAndQuota.ts": 1,
   "src/bot/index.ts": 1, "src/businessRedlines.ts": 1, "src/components.ts": 1,
@@ -53,7 +59,7 @@ const SWITCHED: Record<string, number> = {
   "src/mcpCost.ts": 1, "src/memory.ts": 2, "src/memoryGate.ts": 1,
   "src/memoryTidy.ts": 1, "src/mode.ts": 1, "src/modelSwitch.ts": 1,
   "src/orgSharing.ts": 1, "src/orgs.ts": 1, "src/phoneGuard.ts": 1,
-  "src/policy.ts": 1, "src/proactivity.ts": 2, "src/resume.ts": 1,
+  "src/policy.ts": 1, "src/proactivity.ts": 2,
   "src/scheduler.ts": 1, "src/scriptPreauth.ts": 1,
   "src/shadowSnapshots.ts": 2, "src/skillUsage.ts": 1,
   "src/smartApprovals.ts": 1, "src/soul.ts": 1, "src/sso.ts": 1,
@@ -76,7 +82,7 @@ beforeEach(async () => {
   expect(pendingCoalescedFsyncCount()).toBe(0);
 });
 
-test("batch95: 守卫——50 处已切 async 登记、同步登记只剩登记清单 10 处", () => {
+test("batch95: 守卫——49 处已切 async 登记、同步登记只剩登记清单+484 例外", () => {
   let switchedTotal = 0;
   for (const [file, count] of Object.entries(SWITCHED)) {
     const src = readSrc(file);
@@ -87,7 +93,12 @@ test("batch95: 守卫——50 处已切 async 登记、同步登记只剩登记�
     expect(syncSites(src)).toBe(file === "src/proactivity.ts" ? 1 : 0);
     switchedTotal += count;
   }
-  expect(switchedTotal).toBe(50);
+  expect(switchedTotal).toBe(49);
+
+  // 第 484 批例外：resume 同步 rename 整写后只许同步登记。
+  const resume = readSrc("src/resume.ts");
+  expect(syncSites(resume)).toBe(1);
+  expect(asyncSites(resume)).toBe(0);
 
   for (const file of RETAINED_TWINS) {
     const src = readSrc(file);
