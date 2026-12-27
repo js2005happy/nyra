@@ -1100,7 +1100,7 @@ function renderChief(){
   feed.appendChild(chiefMsg(t('m.chief.proposeLead', { n: chiefState.selected.length })));
   const card = el('div', 'card'); card.style.marginLeft = '38px'; card.id = 'chief-plan';
   const ch = el('div', 'ch'); const b = el('b'); b.appendChild(icon('users', 's18')); b.appendChild(document.createTextNode(t('m.chief.planTitle', { title: p.title }))); ch.appendChild(b);
-  ch.appendChild(el('small', '', p.team ? t('m.chief.planSubTeam', { n: chiefState.selected.length, team: p.team.name }) : t('m.chief.planSub', { n: chiefState.selected.length })));
+  ch.appendChild(el('small', '', p.team ? t('m.chief.planSubTeam', { n: chiefState.selected.length, team: p.team.name }) : t(chiefState.selected.length === 1 ? 'm.chief.planSub.one' : 'm.chief.planSub', { n: chiefState.selected.length })));
   card.appendChild(ch);
   chiefState.selected.forEach(id => {
     const c = candidateOf(id); if (!c) return;

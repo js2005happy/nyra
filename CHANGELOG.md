@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **手机端文案**：总指挥组队摘要英文 1 人时用单数 member。 / Mobile: Commander plan summary uses singular "1 member".
 - **桌面文案**：项目文件数英文为 1 时用单数 file。 / Desktop: "1 file" singular in the project files count.
 - **手机端文案**：英文「已装技能」「群成员」计数 1 时用单数。 / Mobile: English skills-installed and group-member counts use singular for 1.
 - **手机端文案**：英文计数单数不再写成 1 messages / 1 files / 1 skills。 / Mobile: English counts use singular for 1 (message, file, skill).
