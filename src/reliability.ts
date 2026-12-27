@@ -187,7 +187,7 @@ export async function claimIdempotencyAsync(dir: string, key: string, opts: { re
     const ref = opts.ref ?? randomUUID();
     await appendRowAsync(dir, IDEMPOTENCY_FILE, { k: keyHash(key), ref, ts: now });
     return { claimed: true, key, ref, firstSeenAt: now };
-  } finally { release(); }
+  } finally { await release(); }
 }
 
 // ---------- 补偿动作登记 ----------
@@ -226,7 +226,7 @@ export async function registerCompensationAsync(dir: string, input: { id: string
     const now = input.now ?? Date.now();
     await appendRowAsync(dir, COMPENSATION_FILE, { kind: "register", id: input.id, runId: input.runId, action: input.action, detail: (input.detail ?? "").slice(0, 1000), ts: now });
     return { id: input.id, runId: input.runId, action: input.action, detail: input.detail ?? "", status: "pending", createdAt: now, updatedAt: now };
-  } finally { release(); }
+  } finally { await release(); }
 }
 export function listCompensations(dir: string, opts: { runId?: string; status?: CompensationStatus } = {}): Compensation[] {
   return foldCompensations(readLines(dir, COMPENSATION_FILE).rows)
