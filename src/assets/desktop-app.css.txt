@@ -788,3 +788,5 @@ th{font-weight:600;text-align:left}
 input::placeholder,textarea::placeholder{color:var(--mu);opacity:.8}
 html{scroll-behavior:smooth}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+::selection{background:color-mix(in srgb,var(--ac) 22%,transparent)}
+button:disabled{cursor:not-allowed}

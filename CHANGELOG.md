@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **桌面界面细节**：文字选中色跟随主题、禁用按钮光标。 / Desktop polish: theme-tinted text selection, not-allowed cursor on disabled buttons.
 - **桌面界面细节**：代码 tab 宽度、表头加粗左对齐。 / Desktop polish: code tab size, bold left-aligned table headers.
 - **桌面界面细节**：摘要可点光标、图片不溢出、kbd 禁连字。 / Desktop polish: pointer on summaries, images capped to width, no ligatures in kbd.
 - - **代码图谱克隆族解析器表驱动重构（推送前置）**：274 个同族语言解析器此前各自内嵌累积的 GENERIC/CLASS_LABELS 词集与 marker/data/field 交替正则，src/codeGraph.ts 膨胀到 97,917,330 字节（1,433,513 行），snapshot push 单次 16MiB 上限推不上去、二进制体积预算（160MB）亦会被击穿。现抽成配置表 + 通用解析 parseCloneFamilyFile：CG_WORDS 共享词典 29,820 词，每条配置相对前一条只记集合增删与有序交替表游程编码，解码与原内嵌数据逐项一致（生成时逐条断言重构相等）；文件降到 4,114,804 字节（82,382 行）。行为口径不变：特征标记门控 + 已知数据元素内至少三数值 + ASCII 定义，缺一保守只登记文件基名；拒绝文案、inspect code 收录与工具总数 66 不变。特例保留显式代码：parseSpdFile/parseSpdxFile（波长对门控）、parsePytFile（Python 工具箱额外扫描，数据仍走配置表）；其余 132 个独特解析器原样保留。克隆族各语言巨型文档注释改为一行条目指引，格式细节以 docs/code-graph.md 为准。验证：tsc --noEmit 0 错；全部 code-graph 守卫 4223 项 0 失败；与重构前实现差分模糊 1651 例零不一致。全量 12840 通过 / 4 跳过 / 15 失败 / 1 error（12859 项，1393 文件，--parallel=2，TMPDIR=~/workspace/tmp-test-run 清空后，日志 ~/workspace/tmp-push/full-refactor.log），与 903 批全量同为 12859 项/1393 文件；15 项失败涉 13 文件、无一为代码图谱守卫，均为并行争用时序超时类，13 文件逐个单文件 --timeout=30000 重跑合计 198/198 全过（日志 ~/workspace/tmp-push/rerun-refactor.log），零重构断言失败。本地 bun compile 二进制 154,400,944 字节（约 147.3MiB，上限 160MiB）--help 正常。未升版、未打 tag、未 push。
