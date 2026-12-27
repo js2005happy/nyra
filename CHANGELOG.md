@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 桌面：表格边框合并、代码关闭连字（UI）；Desktop: collapsed table borders, no ligatures in code.
+
 - 桌面：搜索高亮 mark 样式、去掉触屏点按高亮（UI）；Desktop: styled mark highlights, no tap highlight flash.
 - 桌面：禁用按钮显示禁止光标（UI）；Desktop: disabled buttons show a not-allowed cursor.
 - 桌面端占位符颜色统一、鼠标点击不再出现多余焦点框 / Desktop placeholder tint and no stray focus ring on mouse click（界面）

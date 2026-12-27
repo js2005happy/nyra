@@ -763,3 +763,6 @@ a{text-decoration-skip-ink:auto}
 kbd{font:inherit;font-size:.85em;padding:1px 6px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:var(--r-sm,6px);background:var(--bg2,transparent)}
 mark{background:var(--ac-soft,rgba(46,160,90,.18));color:inherit;border-radius:3px;padding:0 2px}
 button,[role="button"],summary{-webkit-tap-highlight-color:transparent}
+code,pre,kbd{font-variant-ligatures:none}
+table{border-collapse:collapse}
+th{text-align:start}
