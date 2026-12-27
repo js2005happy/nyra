@@ -766,3 +766,5 @@ button,[role="button"],summary{-webkit-tap-highlight-color:transparent}
 code,pre,kbd{font-variant-ligatures:none}
 table{border-collapse:collapse}
 th{text-align:start}
+
+summary::marker{color:var(--mu2)}

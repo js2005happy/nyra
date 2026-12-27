@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 桌面：折叠摘要三角标记柔化（UI）；Desktop: softer disclosure markers on collapsible summaries.
+
 - 桌面：表格边框合并、代码关闭连字（UI）；Desktop: collapsed table borders, no ligatures in code.
 
 - 桌面：搜索高亮 mark 样式、去掉触屏点按高亮（UI）；Desktop: styled mark highlights, no tap highlight flash.
