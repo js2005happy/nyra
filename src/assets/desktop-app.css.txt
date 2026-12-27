@@ -757,3 +757,5 @@ blockquote{border-left:3px solid var(--line2);margin-inline:0;padding-inline:12p
 img{max-width:100%;height:auto}
 ::placeholder{color:var(--mu);opacity:.7}
 :focus:not(:focus-visible){outline:none}
+button:disabled,[aria-disabled="true"]{cursor:not-allowed}
+a{text-decoration-skip-ink:auto}
