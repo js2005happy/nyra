@@ -759,3 +759,4 @@ img{max-width:100%;height:auto}
 :focus:not(:focus-visible){outline:none}
 button:disabled,[aria-disabled="true"]{cursor:not-allowed}
 a{text-decoration-skip-ink:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
