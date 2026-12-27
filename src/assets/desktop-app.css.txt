@@ -780,3 +780,6 @@ a{text-underline-offset:2px}
 input[type=checkbox],input[type=radio]{accent-color:var(--ac)}
 textarea{scrollbar-width:thin}
 button:active:not(:disabled){transform:translateY(.5px)}
+kbd{font-variant-ligatures:none}
+img{max-width:100%}
+summary{cursor:pointer}
