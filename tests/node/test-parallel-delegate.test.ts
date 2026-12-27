@@ -230,11 +230,13 @@ test("Agent.delegateParallel：慢 provider + 短超时判 timeout，其他线�
   const agent = newAgent(dir, slow as never);
   // 两个线程共用同一个慢 provider：快线程也会慢——改用各自独立的 provider 无法直接测；
   // 这里只断言：超时线程被判 timeout、整体不等 5 秒的模型调用就返回。
-  // 慢 provider 不响应取消信号，50ms 超时 + 1 秒宽限后必判“未确认停下”
+  // 慢 provider 不响应取消信号，1000ms 超时 + 1 秒宽限后必判“未确认停下”
   // ——stopConfirmed/pendingAfterTimeout 是确定性证据；墙钟只作粗守卫
   // 放宽到 3500ms（仍远小于 5 秒），防慢机器抖动。
+  // 原先 timeoutMs: 50 在 macOS CI 上会抢在子 agent 真正进入挂起 model 调用之前触发取消，
+  // 此时取消已确认（stopConfirmed=true）是合法结果，测试却断言 false → 假红。
   const started = Date.now();
-  const r = await agent.delegateParallel([{ task: "慢任务" }], { timeoutMs: 50 });
+  const r = await agent.delegateParallel([{ task: "慢任务" }], { timeoutMs: 1000 });
   expect(Date.now() - started).toBeLessThan(3500);
   expect(r.results[0].stopConfirmed).toBe(false);
   expect(r.pendingAfterTimeout).toBe(1);
