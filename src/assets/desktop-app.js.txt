@@ -287,7 +287,7 @@ async function loadProjectMemory(){
   box.innerHTML = '';
   const hd = el('div', 'lbl'); hd.appendChild(document.createTextNode(t('d.pm.title')));
   const nExist = (pm.files || []).filter(f => f.exists).length;
-  hd.appendChild(el('span', 'n', t('d.pm.nFiles', { n: nExist })));
+  hd.appendChild(el('span', 'n', t(nExist === 1 ? 'd.pm.nFiles1' : 'd.pm.nFiles', { n: nExist })));
   box.appendChild(hd);
   const list = el('div', 'files pm');
   (pm.files || []).forEach(f => {

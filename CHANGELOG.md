@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **桌面文案**：项目文件数英文为 1 时用单数 file。 / Desktop: "1 file" singular in the project files count.
 - **手机端文案**：英文计数单数不再写成 1 messages / 1 files / 1 skills。 / Mobile: English counts use singular for 1 (message, file, skill).
 - **桌面界面细节**：更多输入类型的焦点环、尊重减少动效偏好。 / Desktop polish: focus ring on more input types, honors reduced-motion.
 - **桌面界面细节**：文字选中色跟随主题、禁用按钮光标。 / Desktop polish: theme-tinted text selection, not-allowed cursor on disabled buttons.
