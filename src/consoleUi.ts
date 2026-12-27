@@ -135,13 +135,15 @@ export class ToolPrinter {
   unicode: boolean;
   onBeforeWrite: (() => void) | null = null;
   onAfterWrite: (() => void) | null = null;
+  quiet: boolean;
 
-  constructor(stream?: NodeJS.WriteStream, color?: boolean, opts: { level?: ColorLevel; unicode?: boolean } = {}) {
+  constructor(stream?: NodeJS.WriteStream, color?: boolean, opts: { level?: ColorLevel; unicode?: boolean; quiet?: boolean } = {}) {
     this.stream = stream ?? process.stdout;
     this.color = color ?? useColor(this.stream);
     this.level = !this.color ? 0 : (opts.level ?? detectColorLevel(process.env, true));
     if (this.color && this.level === 0) this.level = 1;
     this.unicode = opts.unicode ?? supportsBoxDrawing();
+    this.quiet = opts.quiet ?? false;
   }
 
   private p(text: string, o: PaintOpts): string {
@@ -153,6 +155,16 @@ export class ToolPrinter {
     const branch = this.p(u ? "  ⎿ " : "  `- ", { fg: BRAND.muted });
     const indent = "    ";
     let line: string | null = null;
+    if (this.quiet) {
+      if (kind !== "tool_result") return;
+      const result = String(data["result"] ?? "");
+      if (!result.startsWith("错误：") && !result.startsWith("执行失败：")) return;
+      line = `${indent}${this.p(u ? "✗" : "x", { fg: BRAND.danger, bold: true })} ${this.p(oneLine(result, 90), { fg: BRAND.danger })}`;
+      this.onBeforeWrite?.();
+      this.stream.write(line + "\n");
+      this.onAfterWrite?.();
+      return;
+    }
     if (kind === "tool_start") {
       const name = String(data["name"] ?? "");
       const args = oneLine(data["arguments"] ?? "", 70);
