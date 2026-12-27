@@ -141,8 +141,10 @@ function jobobjectResolved(allowNet: boolean): ResolvedSandbox {
 }
 
 function daemonOpts() {
+  // timeoutMs 8000 → 沙箱内层超时 = 8 + 5 秒宽限 = 13s；原先 5000 只给 10s，
+  // Windows CI 上 PowerShell 启动 + Add-Type 编译 C# 很容易吃掉大半，实测多次 10.15s 就被判超时
   return {
-    workdir: tmpdir(), timeoutMs: 5000,
+    workdir: tmpdir(), timeoutMs: 8000,
     signal: new AbortController().signal,
     onStream: () => {},
   };
