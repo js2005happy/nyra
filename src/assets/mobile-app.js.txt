@@ -1274,7 +1274,7 @@ async function loadProfile(){
   const skTile = el('span', 'tile'); skTile.appendChild(icon('skills', 's18')); sk.appendChild(skTile);
   const skK = el('div', 'k');
   skK.appendChild(el('span', '', t('m.profile.skills')));
-  skK.appendChild(el('small', '', t('m.profile.skillsBody', { n: (data.skills && data.skills.count) || 0 })));
+  skK.appendChild(el('small', '', t(((data.skills && data.skills.count) === 1) ? 'm.profile.skillsBody.one' : 'm.profile.skillsBody', { n: (data.skills && data.skills.count) || 0 })));
   sk.appendChild(skK);
   const skCh = el('span'); skCh.style.color = 'var(--t3)'; skCh.appendChild(icon('chev')); sk.appendChild(skCh);
   sk.onclick = openSkills;
@@ -1370,7 +1370,7 @@ function stepFor(run, member){ return run ? run.steps.find(s => s.member === mem
 function renderGroup(){
   const v = groupData, run = v.chief;
   $('group-title').textContent = v.name;
-  $('group-sub').textContent = t('m.group.sub', { n: v.bots.length });
+  $('group-sub').textContent = t(v.bots.length === 1 ? 'm.group.sub.one' : 'm.group.sub', { n: v.bots.length });
   const st = $('group-stack'); st.replaceWith(Object.assign(stack(v.bots.map(b => b.mascot)), { id: 'group-stack' }));
   // 进度
   const prog = $('group-prog'); prog.innerHTML = '';
