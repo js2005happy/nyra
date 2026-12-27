@@ -576,13 +576,16 @@ function planSetCap(
   v: ReturnType<typeof validateSetCap>,
 ): { cap: CostCap | null; relaxations: CapRelaxation[]; needsSave: boolean; nextDayUsd: number | null; nextDayTokens: number | null } {
   const { kind, reason, by, dayUsd, dayTokens } = v;
+  // 放开记录与上限 setAt 用同一个时间戳：两者若跨毫秒，handleCaps 的 `rel[0].at >= cap.setAt` 判定就失败，
+  // 「这次是放宽」提示被吞（macOS CI 上 batch119 对照测试就撞到过）。固定一次取时，语义不变且不再竞态。
+  const opAt = nowIso();
   const existing = store.caps.find((c) => c.scope === scope);
   const nextDayUsd = opts.dayUsd === undefined ? (existing?.dayUsd ?? null) : dayUsd;
   const nextDayTokens = opts.dayTokens === undefined ? (existing?.dayTokens ?? null) : dayTokens;
   const relaxations: CapRelaxation[] = [];
   const relax = (field: "dayUsd" | "dayTokens" | "cap-removed", oldValue: number | null, newValue: number | null): void => {
     const r: CapRelaxation = {
-      id: newCapRelaxationId(), at: nowIso(), scope, field, oldValue, newValue, by, reason,
+      id: newCapRelaxationId(), at: opAt, scope, field, oldValue, newValue, by, reason,
     };
     relaxations.push(r);
     store.relaxations.unshift(r);
@@ -613,7 +616,7 @@ function planSetCap(
   const cap: CostCap = {
     scope, kind,
     dayUsd: nextDayUsd, dayTokens: nextDayTokens,
-    setBy: by, setAt: nowIso(), reason,
+    setBy: by, setAt: opAt, reason,
   };
   if (existing) {
     Object.assign(existing, cap);
