@@ -778,3 +778,5 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 time,.tok,.cost,.badge,.count{font-variant-numeric:tabular-nums}
 a{text-underline-offset:2px}
 input[type=checkbox],input[type=radio]{accent-color:var(--ac)}
+textarea{scrollbar-width:thin}
+button:active:not(:disabled){transform:translateY(.5px)}
