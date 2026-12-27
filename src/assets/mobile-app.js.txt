@@ -238,7 +238,7 @@ function threadState(s){
     if (txt) return ['done', 'sd', t('m.st.done'), txt];
   }
   if (fresh) return ['done', 'sd', t('m.st.review'), ''];
-  return ['idle', '', '', t('m.st.idle', { n: s.count || 0 })];
+  return ['idle', '', '', t((s.count === 1 ? 'm.st.idle.one' : 'm.st.idle'), { n: s.count || 0 })];
 }
 function titleOf(s){ return (s && (s.title || s.preview)) || t('m.untitled'); }
 async function loadSessions(){
@@ -889,7 +889,7 @@ function renderReview(items){
     const tags = el('div', 'tags');
     tags.appendChild(el('span', 'tag', t('m.review.source.' + item.source)));
     const [vcls, vlabel] = reviewVerifyLabel(item); tags.appendChild(el('span', 'tag ' + vcls, vlabel));
-    tags.appendChild(el('span', 'tag', (item.changedFiles && item.changedFiles.length) ? t('m.review.files', { n: item.changedFiles.length }) : t('m.review.noChanges')));
+    tags.appendChild(el('span', 'tag', (item.changedFiles && item.changedFiles.length) ? t(item.changedFiles.length === 1 ? 'm.review.files.one' : 'm.review.files', { n: item.changedFiles.length }) : t('m.review.noChanges')));
     tags.appendChild(el('span', 'tag', reviewCostLabel(item)));
     card.appendChild(tags);
     if (item.changedFiles && item.changedFiles.length) card.appendChild(el('div', 'files mono', item.changedFiles.join(t('m.listSep'))));
@@ -924,7 +924,7 @@ async function loadSkills(){
   const info = await loadInfo();
   const box = $('skill-list'); box.innerHTML = '';
   const list = info.skills || [];
-  $('skills-sub').textContent = t('m.skills.count', { n: list.length });
+  $('skills-sub').textContent = t(list.length === 1 ? 'm.skills.count.one' : 'm.skills.count', { n: list.length });
   if (!list.length) {
     const e = el('div', 'empty'); e.appendChild(mascot('scout', 'idle', 52)); e.appendChild(el('b', '', t('m.skills.emptyTitle')));
     const p = el('p'); p.appendChild(rich(t('m.skills.emptyHint'))); e.appendChild(p); box.appendChild(e); return;
