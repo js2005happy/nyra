@@ -796,3 +796,7 @@ a[href]{text-decoration-skip-ink:auto}
 input[type=range]{accent-color:var(--ac);cursor:pointer}
 input[type=range]:focus-visible{outline:none;box-shadow:var(--focus);border-radius:999px}
 input[type=range]:disabled{opacity:.5;cursor:not-allowed}
+input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{outline:none;box-shadow:var(--focus);border-radius:4px}
+input[type=checkbox],input[type=radio]{cursor:pointer}
+input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.5;cursor:not-allowed}
+@media (forced-colors:active){button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid Highlight}}

@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **桌面样式**：复选框与单选框键盘焦点环、禁用态，并适配高对比度模式。 / Desktop: checkbox and radio focus ring, disabled state, and forced-colors focus outline.
 - **桌面样式**：滑块控件统一主题色、键盘焦点环与禁用态。 / Desktop: range sliders use the accent color, keyboard focus ring and disabled state.
 - **桌面文案**：API Key 连接测试可用模型数为 1 时用单数。 / Desktop: key connection test shows singular "1 model available".
 - **桌面文案**：安全自检 MCP 服务器数英文为 1 时用单数，去掉「server(s)」。 / Desktop: security check MCP server count uses singular for 1, no more "server(s)".
