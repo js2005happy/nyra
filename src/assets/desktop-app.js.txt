@@ -962,14 +962,14 @@ function overviewTab(v, pend, files, evN, runs, failed){
   let lu = -1; msgs.forEach((m, i) => { if (m.role === 'user') lu = i; });
   const sm = summarize(lu >= 0 ? msgs.slice(lu + 1) : []);
   const finished = !pend && v.status !== 'running';
-  if (sm.steps) row(t('d.ov.steps'), [t('d.ov.stepsLine', { n: sm.steps }), finished ? wrapText(sm) : ''].filter(Boolean).join(' · '));
+  if (sm.steps) row(t('d.ov.steps'), [t(sm.steps === 1 ? 'd.ov.stepsLine1' : 'd.ov.stepsLine', { n: sm.steps }), finished ? wrapText(sm) : ''].filter(Boolean).join(' · '));
   if (files.length) {
     const list = el('div', 'files');
     files.forEach(f => { const r = el('button', 'fr'); r.appendChild(el('span', 'mono', f.path)); r.firstChild.style.fontSize = '12px'; const a = el('span', 'add', '+' + f.add); a.style.marginLeft = 'auto'; r.appendChild(a); r.appendChild(el('span', 'del', '−' + f.del)); r.onclick = () => { S.review.tab = 'diff'; S.review.file = f.path; renderReview(); }; list.appendChild(r); });
     row(t('d.ov.files'), list);
   } else row(t('d.ov.files'), t('d.ov.none'));
   row(t('d.ov.plan'), v.plan && v.plan.plan ? t('d.ov.planReady') : t('d.ov.none'));
-  row(t('d.ov.evidence'), evN ? t('d.ov.evidenceN', { n: evN }) : t('d.ov.none'));
+  row(t('d.ov.evidence'), evN ? t(evN === 1 ? 'd.ov.evidenceN1' : 'd.ov.evidenceN', { n: evN }) : t('d.ov.none'));
   if (runs.length) { const tv = el('span', failed ? 'bad-t' : ''); tv.textContent = runs.length + (failed ? ' · ' + t('d.term.failed') : ''); row(t('d.tab.terminal'), tv); }
   const u = v.usage;
   if (u && (u.prompt_tokens || u.completion_tokens)) {
