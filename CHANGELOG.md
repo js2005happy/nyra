@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **桌面样式**：合并 4 处重复的占位符颜色规则，外观不变。 / Desktop: merged 4 duplicate placeholder color rules, no visual change.
 - 桌面：删除重复的滚动条角规则 / drop duplicate scrollbar-corner rule.
 - **桌面样式**：合并重复的文字选中色与减少动效规则，样式更精简、行为不变。 / Desktop: merged duplicate text-selection and reduced-motion CSS rules; no visual change.
 - **桌面样式**：所有禁用的按钮、输入框统一显示禁止光标。 / Desktop: disabled buttons and inputs consistently show the not-allowed cursor.

@@ -586,7 +586,6 @@ aside.review.glass .rfoot{border-top-color:var(--g-border)}
 --warn-soft:rgba(227,179,65,.12);--ok-soft:rgba(63,185,80,.12);--err-soft:rgba(248,81,73,.12);
 --focus:0 0 0 2px var(--bg),0 0 0 4px rgba(165,166,255,.6)}}
 /* 浏览器自带的部分也走设计：选区、光标、滚动条、焦点环、数字等宽 */
-::placeholder{color:var(--mu2);opacity:1}
 h1,h2,h3{text-wrap:balance}
 input[type=checkbox],input[type=radio]{accent-color:var(--ac)}
 input,textarea{caret-color:var(--ac)}
@@ -736,7 +735,6 @@ a{color:var(--ac)}
 h1,h2,h3,.es .esh,.es p{text-wrap:balance}
 time,.tok,.cost{font-variant-numeric:tabular-nums}
 input[type=text]:focus-visible,input[type=search]:focus-visible,input[type=password]:focus-visible,textarea:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
-::placeholder{color:var(--mu2);opacity:1}
 button:not(:disabled):active{transform:translateY(.5px)}@media (prefers-reduced-motion: reduce){button:not(:disabled):active{transform:none}}
 button:disabled,select:disabled,input:disabled,textarea:disabled{cursor:not-allowed}button:disabled:active{transform:none}
 a{text-underline-offset:2px}
@@ -753,7 +751,6 @@ summary:focus-visible{outline:2px solid var(--ac-line,currentColor);outline-offs
 hr{border:0;border-top:1px solid var(--line2)}
 blockquote{border-left:3px solid var(--line2);margin-inline:0;padding-inline:12px}
 img{max-width:100%;height:auto}
-::placeholder{color:var(--mu);opacity:.7}
 :focus:not(:focus-visible){outline:none}
 button:disabled,[aria-disabled="true"]{cursor:not-allowed}
 a{text-decoration-skip-ink:auto}
@@ -766,7 +763,6 @@ th{text-align:start}
 
 summary::marker{color:var(--mu2)}
 input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
-::placeholder{color:var(--mu2);opacity:1}
 p,li,blockquote{text-wrap:pretty}
 button:disabled,[aria-disabled=true]{cursor:not-allowed}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
