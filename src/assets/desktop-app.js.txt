@@ -1184,7 +1184,7 @@ async function recommend(){
   try {
     const p = await post('/api/chief/proposals', { task: c.goal });
     c.selected = p.members.map(x => x.id); c.namePh = p.title;
-    chiefNote(t('d.grp.recommended', { n: c.selected.length }));
+    chiefNote(t(c.selected.length === 1 ? 'd.grp.recommended1' : 'd.grp.recommended', { n: c.selected.length }));
   } catch (e) { chiefNote(e.message, true); }
   c.busy = ''; renderChief();
 }
