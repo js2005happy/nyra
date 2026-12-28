@@ -734,7 +734,7 @@ a{color:var(--ac)}
 .es.sm .esi .ic svg{width:16px;height:16px}
 h1,h2,h3,.es .esh,.es p{text-wrap:balance}
 time,.tok,.cost{font-variant-numeric:tabular-nums}
-input[type=text]:focus-visible,input[type=search]:focus-visible,input[type=password]:focus-visible,textarea:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
+input[type=text]:focus-visible,input[type=search]:focus-visible,input[type=password]:focus-visible,textarea:focus-visible,input[type=email]:focus-visible,input[type=number]:focus-visible,input[type=url]:focus-visible,input[type=tel]:focus-visible,input[type=date]:focus-visible,input[type=time]:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
 button:not(:disabled):active{transform:translateY(.5px)}@media (prefers-reduced-motion: reduce){button:not(:disabled):active{transform:none}}
 button:disabled,select:disabled,input:disabled,textarea:disabled{cursor:not-allowed}button:disabled:active{transform:none}
 a{text-underline-offset:2px}
@@ -742,7 +742,6 @@ kbd{font-variant-numeric:tabular-nums}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 button:disabled,button[aria-disabled=true]{cursor:not-allowed;opacity:.5}
 ::-webkit-scrollbar-corner{background:transparent}
-input[type=email]:focus-visible,input[type=number]:focus-visible,input[type=url]:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
 kbd{display:inline-block;font-size:var(--fs-2xs);line-height:1.5;padding:0 5px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:5px;background:var(--bg2,transparent);color:var(--mu)}
 a{text-underline-offset:3px;text-decoration-thickness:1px}
 details>summary{cursor:pointer;border-radius:var(--r-sm,6px)}
@@ -782,7 +781,6 @@ html{scroll-behavior:smooth}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 ::selection{background:color-mix(in srgb,var(--ac) 22%,transparent)}
 button:disabled{cursor:not-allowed}
-input[type=tel]:focus-visible,input[type=date]:focus-visible,input[type=time]:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 a[href]{text-decoration-skip-ink:auto}
 input[type=range]{accent-color:var(--ac);cursor:pointer}
@@ -791,6 +789,5 @@ input[type=range]:disabled{opacity:.5;cursor:not-allowed}
 input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{outline:none;box-shadow:var(--focus);border-radius:4px}
 input[type=checkbox],input[type=radio]{cursor:pointer}
 input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.5;cursor:not-allowed}
-@media (forced-colors:active){button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid Highlight}}
 button:disabled,select:disabled,input:disabled,textarea:disabled{cursor:not-allowed}
 button:disabled{-webkit-tap-highlight-color:transparent}
