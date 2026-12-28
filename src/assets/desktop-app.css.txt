@@ -586,7 +586,6 @@ aside.review.glass .rfoot{border-top-color:var(--g-border)}
 --warn-soft:rgba(227,179,65,.12);--ok-soft:rgba(63,185,80,.12);--err-soft:rgba(248,81,73,.12);
 --focus:0 0 0 2px var(--bg),0 0 0 4px rgba(165,166,255,.6)}}
 /* 浏览器自带的部分也走设计：选区、光标、滚动条、焦点环、数字等宽 */
-::selection{background:var(--ac-soft2)}
 ::placeholder{color:var(--mu2);opacity:1}
 h1,h2,h3{text-wrap:balance}
 input[type=checkbox],input[type=radio]{accent-color:var(--ac)}
@@ -745,7 +744,6 @@ kbd{font-variant-numeric:tabular-nums}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 button:disabled,button[aria-disabled=true]{cursor:not-allowed;opacity:.5}
 ::-webkit-scrollbar-corner{background:transparent}
-::selection{background:var(--ac-soft)}
 input[type=email]:focus-visible,input[type=number]:focus-visible,input[type=url]:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
 kbd{display:inline-block;font-size:var(--fs-2xs);line-height:1.5;padding:0 5px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:5px;background:var(--bg2,transparent);color:var(--mu)}
 a{text-underline-offset:3px;text-decoration-thickness:1px}
@@ -759,7 +757,6 @@ img{max-width:100%;height:auto}
 :focus:not(:focus-visible){outline:none}
 button:disabled,[aria-disabled="true"]{cursor:not-allowed}
 a{text-decoration-skip-ink:auto}
-@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 kbd{font:inherit;font-size:.85em;padding:1px 6px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:var(--r-sm,6px);background:var(--bg2,transparent)}
 mark{background:var(--ac-soft,rgba(46,160,90,.18));color:inherit;border-radius:3px;padding:0 2px}
 button,[role="button"],summary{-webkit-tap-highlight-color:transparent}
