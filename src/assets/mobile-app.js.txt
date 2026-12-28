@@ -279,7 +279,7 @@ function renderChiefCard(){
   const hd = el('div', 'hd'); hd.appendChild(mascot('chief', running.length ? 'work' : 'idle', 44, { label: t('m.chief.name') }));
   const tx = el('div'); tx.style.cssText = 'flex:1;min-width:0';
   tx.appendChild(el('b', '', t('m.chief.name')));
-  tx.appendChild(el('small', '', running.length ? t('m.chief.leading', { n: running.length }) : t('m.chief.pitch')));
+  tx.appendChild(el('small', '', running.length ? t(running.length === 1 ? 'm.chief.leading.one' : 'm.chief.leading', { n: running.length }) : t('m.chief.pitch')));
   hd.appendChild(tx); card.appendChild(hd);
   if (running[0]) {
     const r = running[0];
@@ -404,7 +404,7 @@ function stepsBlock(steps){
   const lg = el('div', 'steps');
   const h = el('button'); h.dataset.role = 'steps';
   h.appendChild(icon('check', 's14')); h.lastChild.classList.add('ok');
-  h.appendChild(document.createTextNode(t('m.showSteps', { n: steps.length })));
+  h.appendChild(document.createTextNode(t(steps.length === 1 ? 'm.showSteps.one' : 'm.showSteps', { n: steps.length })));
   const car = icon('chev', 's14'); car.classList.add('car'); h.appendChild(car);
   h.onclick = () => lg.classList.toggle('open');
   lg.appendChild(h);
