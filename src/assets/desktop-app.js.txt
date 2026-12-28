@@ -1297,7 +1297,7 @@ function renderGFeed(v){
       if (/^汇总(（更新）)?：/.test(txt)) { col.appendChild(summaryCard(txt, v, nameOf, keyOf)); return; }
       if ((mm = /^验收通过：@(\S+)/.exec(txt))) { col.appendChild(sysLine(t('d.grp.acceptedWho', { who: nameOf(mm[1]) }), 'ok')); return; }
       if ((mm = /^@(\S+) 已停下/.exec(txt))) { col.appendChild(sysLine(t('d.grp.stoppedWho', { who: nameOf(mm[1]) }))); return; }
-      if ((mm = /^@(\S+) 打回 (\d+) 次仍未通过/.exec(txt))) { col.appendChild(sysLine(t('d.grp.failedFinal', { who: nameOf(mm[1]), n: mm[2] }), 'err')); return; }
+      if ((mm = /^@(\S+) 打回 (\d+) 次仍未通过/.exec(txt))) { col.appendChild(sysLine(t(+mm[2] === 1 ? 'd.grp.failedFinal1' : 'd.grp.failedFinal', { who: nameOf(mm[1]), n: mm[2] }), 'err')); return; }
       col.appendChild(memberMsg('chief', txt, nameOf, keyOf, null));
       return;
     }
@@ -1317,7 +1317,7 @@ function renderGFeed(v){
 function dispatchCard(run, v, nameOf, keyOf){
   const c = el('div', 'gcard gdisp');
   const hd = el('div', 'hd'); hd.appendChild(mascot('chief', 'idle', 26, { label: chiefName() }));
-  const tx = el('div', 'tx'); tx.appendChild(el('b', '', t('d.grp.dispatchTitle', { n: run.steps.length }))); tx.appendChild(el('small', '', t('d.grp.dispatchSub'))); hd.appendChild(tx);
+  const tx = el('div', 'tx'); tx.appendChild(el('b', '', t(run.steps.length === 1 ? 'd.grp.dispatchTitle1' : 'd.grp.dispatchTitle', { n: run.steps.length }))); tx.appendChild(el('small', '', t('d.grp.dispatchSub'))); hd.appendChild(tx);
   c.appendChild(hd);
   run.steps.forEach(st => {
     const r = el('div', 'ln'); const sv = stepView(st, v);
@@ -1366,7 +1366,7 @@ function summaryCard(txt, v, nameOf, keyOf){
   const updated = /^汇总（更新）/.test(lines[0]);
   const head = lines[0].replace(/^汇总(（更新）)?：/, '');
   let mm, title = head;
-  if ((mm = /^(.*)：(\d+) 块都交回了$/.exec(head))) title = mm[1] + ' · ' + t('d.grp.sumAll', { n: mm[2] });
+  if ((mm = /^(.*)：(\d+) 块都交回了$/.exec(head))) title = mm[1] + ' · ' + t(+mm[2] === 1 ? 'd.grp.sumAll1' : 'd.grp.sumAll', { n: mm[2] });
   else if ((mm = /^(.*)：交回 (\d+) \/ (\d+)$/.exec(head))) title = mm[1] + ' · ' + t('d.grp.sumPart', { k: mm[2], n: mm[3] });
   const c = el('div', 'gcard gsum');
   const hd = el('div', 'hd'); hd.appendChild(mascot('chief', 'done', 26, { label: chiefName() }));

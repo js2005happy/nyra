@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **桌面文案**：分派卡、汇总、打回失败提示英文为 1 时用单数。 / Desktop: dispatch, sum-up and failed-review lines use singular for 1.
 - **桌面文案**：概览面板步数、证据条数英文 1 时用单数。 / Desktop: overview steps and evidence counts use singular for 1.
 - **桌面文案**：群聊消息数、成员数、MCP 工具数英文为 1 时用单数。 / Desktop: group message/member and MCP tool counts use singular for 1.
 - **手机端文案**：「显示过程」「正在带群聊」英文 1 时用单数。 / Mobile: "Show step" and "Leading 1 group chat" singular.
