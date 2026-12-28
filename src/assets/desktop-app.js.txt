@@ -1939,7 +1939,7 @@ async function secDevices(sec){
       if (p.qr_svg) { const doc = new DOMParser().parseFromString(p.qr_svg, 'image/svg+xml'); const svg = doc.documentElement; if (svg && svg.nodeName.toLowerCase() === 'svg') qr.appendChild(document.importNode(svg, true)); }
       pb.appendChild(qr);
       const info = el('div'); info.appendChild(el('div', 'hint2', t('d.dev.scan'))); info.appendChild(el('div', 'pair-code', p.code)); const u = el('code', '', p.url); info.appendChild(u);
-      info.appendChild(el('div', 'hint2', t(Math.round((p.expires_in || 300) / 60) === 1 ? 'd.dev.expires1' : 'd.dev.expires', { n: Math.round((p.expires_in || 300) / 60) })));
+      info.appendChild(el('div', 'hint2', t('d.dev.expires', { n: Math.round((p.expires_in || 300) / 60) })));
       pb.appendChild(info); box.appendChild(pb);
     } catch (e) {
       const m = el('p', 'hint2'); m.appendChild(document.createTextNode(e.status === 409 ? t('d.dev.needLan') + ' ' : e.message)); if (e.status === 409) m.appendChild(el('code', '', 'nyra ui --pair')); box.appendChild(m);
