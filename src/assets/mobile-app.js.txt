@@ -1139,8 +1139,8 @@ function adjustMembers(){
       const tx = el('div', 'tx'); tx.appendChild(el('b', '', loc(c.name))); tx.appendChild(el('small', '', loc(c.role))); row.appendChild(tx);
       const box = el('span', 'tap'); const k = el('span', 'chk' + (on ? ' on' : '')); k.appendChild(icon('check')); box.appendChild(k); row.appendChild(box);
       row.onclick = () => {
-        if (on) { if (draft.length <= p.min) { toast(t('m.chief.atLeast', { n: p.min })); return; } draft.splice(draft.indexOf(c.id), 1); }
-        else { if (draft.length >= p.max) { toast(t('m.chief.atMost', { n: p.max })); return; } draft.push(c.id); }
+        if (on) { if (draft.length <= p.min) { toast(t('m.chief.atLeast', { n: p.min, s: p.min === 1 ? '' : 's' })); return; } draft.splice(draft.indexOf(c.id), 1); }
+        else { if (draft.length >= p.max) { toast(t('m.chief.atMost', { n: p.max, s: p.max === 1 ? '' : 's' })); return; } draft.push(c.id); }
         draw();
       };
       card.appendChild(row);
