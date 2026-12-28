@@ -1097,7 +1097,7 @@ function renderChief(){
   if (chiefState.loading) { feed.appendChild(chiefMsg(t('m.chief.thinking'), 'think')); return; }
   if (chiefState.error) { const m = chiefMsg(chiefState.error); m.querySelector('.tx').classList.add('err'); feed.appendChild(m); return; }
   const p = chiefState.proposal;
-  feed.appendChild(chiefMsg(t('m.chief.proposeLead', { n: chiefState.selected.length })));
+  feed.appendChild(chiefMsg(t(chiefState.selected.length === 1 ? 'm.chief.proposeLead.one' : 'm.chief.proposeLead', { n: chiefState.selected.length })));
   const card = el('div', 'card'); card.style.marginLeft = '38px'; card.id = 'chief-plan';
   const ch = el('div', 'ch'); const b = el('b'); b.appendChild(icon('users', 's18')); b.appendChild(document.createTextNode(t('m.chief.planTitle', { title: p.title }))); ch.appendChild(b);
   ch.appendChild(el('small', '', p.team ? t(chiefState.selected.length === 1 ? 'm.chief.planSubTeam.one' : 'm.chief.planSubTeam', { n: chiefState.selected.length, team: p.team.name }) : t(chiefState.selected.length === 1 ? 'm.chief.planSub.one' : 'm.chief.planSub', { n: chiefState.selected.length })));
