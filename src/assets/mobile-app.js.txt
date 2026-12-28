@@ -1410,7 +1410,7 @@ function renderGroup(){
 function dispatchCard(run){
   const gm = el('div', 'gm'); gm.appendChild(mascot('chief', run.status === 'running' ? 'work' : 'idle', 28, { label: t('m.chief.name') }));
   const bd = el('div', 'bd'); const nm = el('div', 'nm', t('m.chief.name')); nm.appendChild(el('span', '', t('m.group.dispatch'))); bd.appendChild(nm);
-  bd.appendChild(el('div', 'tx', t('m.group.dispatchLead', { n: run.steps.length })));
+  bd.appendChild(el('div', 'tx', t(run.steps.length === 1 ? 'm.group.dispatchLead.one' : 'm.group.dispatchLead', { n: run.steps.length })));
   const asg = el('div', 'asg'); asg.id = 'dispatch-card';
   run.steps.forEach(s => {
     const ar = el('div', 'ar'); ar.dataset.step = s.status;
