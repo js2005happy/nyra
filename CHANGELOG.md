@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **桌面文案**：安全自检 MCP 服务器数英文为 1 时用单数，去掉「server(s)」。 / Desktop: security check MCP server count uses singular for 1, no more "server(s)".
 - **桌面文案**：设备配对码有效期英文为 1 分钟时用单数。 / Desktop: device pairing code validity uses singular for 1 minute.
 - **桌面文案**：文档审查高风险工具数英文为 1 时用单数。 / Desktop: risky-tool review count uses singular for 1.
 - **桌面文案**：分派卡、汇总、打回失败提示英文为 1 时用单数。 / Desktop: dispatch, sum-up and failed-review lines use singular for 1.

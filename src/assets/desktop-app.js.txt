@@ -1774,7 +1774,7 @@ async function doctorPage(box){
   checks.push({ k: 'sandbox', st: sb === 'e2b' || sb === 'bwrap' ? 'ok' : 'warn', v: sandboxLabel() });
   if (keys) checks.push({ k: 'keys', st: keys.vault && keys.vault.unlocked ? 'ok' : 'warn', v: keys.vault && keys.vault.unlocked ? t('d.key.vault') : t('d.key.file'), fix: () => openSettings('model') });
   if (rev) checks.push({ k: 'reviewer', st: rev.enabled ? 'ok' : 'off', v: rev.enabled ? (rev.model || '') : t('d.doc.off') });
-  const mcp = st.mcp || {}; checks.push({ k: 'mcp', st: mcp.enabled ? 'warn' : 'ok', v: mcp.enabled ? t('d.doc.mcpOn', { n: (mcp.servers || []).length }) : t('d.doc.off'), fix: () => openMcp() });
+  const mcp = st.mcp || {}; checks.push({ k: 'mcp', st: mcp.enabled ? 'warn' : 'ok', v: mcp.enabled ? t((mcp.servers || []).length === 1 ? 'd.doc.mcpOn1' : 'd.doc.mcpOn', { n: (mcp.servers || []).length }) : t('d.doc.off'), fix: () => openMcp() });
   const nr = (rules.rules || []).length; checks.push({ k: 'rules', st: nr ? 'warn' : 'ok', v: t('d.doc.rulesN', { n: nr }), fix: () => openSettings('permissions') });
   const bad = checks.filter(c => c.st === 'err').length, warn = checks.filter(c => c.st === 'warn').length;
   const sum = el('div', 'panelbox'); const h = el('h4'); h.appendChild(el('span', bad ? 'err-b' : warn ? 'warn-b' : 'live-b', bad ? t('d.doc.sumBad', { n: bad }) : warn ? t('d.doc.sumWarn', { n: warn }) : t('d.doc.sumOk'))); sum.appendChild(h); sum.appendChild(el('p', '', t('d.doc.sumBody'))); body.appendChild(sum);
