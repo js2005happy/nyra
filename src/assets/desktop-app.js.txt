@@ -1789,7 +1789,7 @@ async function doctorPage(box){
     list.appendChild(it);
   });
   body.appendChild(list);
-  if (rev && (rev.tools || []).length) { const p = el('p', 'hint2'); p.textContent = t(rev.enabled ? 'd.doc.reviewTools' : 'd.doc.reviewToolsOff', { n: rev.tools.length }); body.appendChild(p); }
+  if (rev && (rev.tools || []).length) { const p = el('p', 'hint2'); p.textContent = t((rev.enabled ? 'd.doc.reviewTools' : 'd.doc.reviewToolsOff') + (rev.tools.length === 1 ? '1' : ''), { n: rev.tools.length }); body.appendChild(p); }
   const sh2 = el('div', 'sec-h'); sh2.appendChild(el('h3', '', t('d.doc.tri'))); sh2.appendChild(el('span', 'sp')); sh2.appendChild(el('span', 'soon', t('d.doc.triSoon'))); body.appendChild(sh2);
   const tb = el('div', 'panelbox'); tb.appendChild(el('p', '', t('d.doc.triBody')));
   const tri = el('div', 'tri'); ['private', 'untrusted', 'comms'].forEach(k => { const l = el('div', 'leg'); l.appendChild(el('b', '', t('d.doc.leg.' + k))); l.appendChild(el('small', '', t('d.doc.leg.' + k + '.sub'))); tri.appendChild(l); }); tb.appendChild(tri);
