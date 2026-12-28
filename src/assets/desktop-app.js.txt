@@ -1900,7 +1900,7 @@ function keyEditor(provider, onSaved){
   return box;
 }
 function showTest(res, r){
-  if (r.ok) { res.className = 'result ok-t'; res.textContent = '✓ ' + t(r.models === 1 ? 'd.key.testOk1' : 'd.key.testOk', { mask: r.masked || '—', n: r.models != null ? r.models : '?' }) + (r.model_found === false ? ' ' + t('d.key.modelMissing') : ''); }
+  if (r.ok) { res.className = 'result ok-t'; res.textContent = '✓ ' + t('d.key.testOk', { mask: r.masked || '—', n: r.models != null ? r.models : '?' }) + (r.model_found === false ? ' ' + t('d.key.modelMissing') : ''); }
   else { res.className = 'result bad-t'; res.textContent = '✕ ' + (r.status ? 'HTTP ' + r.status + ' · ' : '') + (r.error || t('d.key.testBad')); }
 }
 async function secPerms(sec){
