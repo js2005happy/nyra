@@ -596,7 +596,7 @@ html{caret-color:var(--ac);accent-color:var(--ac);scrollbar-color:var(--line2) t
 button:focus-visible,a:focus-visible,[tabindex]:focus-visible,select:focus-visible{outline:none;box-shadow:var(--focus)}
 summary:focus-visible,[role=button]:focus-visible,[role=tab]:focus-visible{outline:none;box-shadow:var(--focus)}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
-time,output,.tabnum{font-variant-numeric:tabular-nums}
+time,output,.tabnum,.tok,.cost{font-variant-numeric:tabular-nums}
 .fld:focus,.gform .ta:focus,.gform .fld:focus,.appr textarea:focus,.appr-more textarea:focus,.gedit textarea:focus,.lsearch:focus{border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
 .comp:focus-within{border-color:var(--ac-line)}
 .t,.tm,.badge,.status,.when,.meta,.cnt,.pg,.num{font-variant-numeric:tabular-nums}
@@ -733,7 +733,6 @@ a{color:var(--ac)}
 .es.sm .esi{width:32px;height:32px;margin-bottom:2px}
 .es.sm .esi .ic svg{width:16px;height:16px}
 h1,h2,h3,.es .esh,.es p{text-wrap:balance}
-time,.tok,.cost{font-variant-numeric:tabular-nums}
 input[type=text]:focus-visible,input[type=search]:focus-visible,input[type=password]:focus-visible,textarea:focus-visible,input[type=email]:focus-visible,input[type=number]:focus-visible,input[type=url]:focus-visible,input[type=tel]:focus-visible,input[type=date]:focus-visible,input[type=time]:focus-visible{outline:none;border-color:var(--ac-line);box-shadow:0 0 0 3px var(--ac-soft)}
 button:not(:disabled):active{transform:translateY(.5px)}@media (prefers-reduced-motion: reduce){button:not(:disabled):active{transform:none}}
 button:disabled,select:disabled,input:disabled,textarea:disabled{cursor:not-allowed}button:disabled:active{transform:none}

@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **桌面样式**：Token 与成本数字统一等宽数字，去掉重复规则。 / Desktop: token and cost figures share tabular numerals; duplicate rule removed.
 - **桌面样式**：复选框/单选框焦点环规则去重，外观不变。 / Desktop: deduped checkbox/radio focus ring rule; no visual change.
 - **桌面样式**：折叠摘要的焦点环统一为设计令牌，去掉重复规则。 / Desktop: summary focus ring now uses the shared token; duplicate rules removed.
 - **桌面样式**：合并 4 处重复的占位符颜色规则，外观不变。 / Desktop: merged 4 duplicate placeholder color rules, no visual change.
