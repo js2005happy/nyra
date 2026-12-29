@@ -786,3 +786,4 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.5;cursor:not-a
 button:disabled,select:disabled,input:disabled,textarea:disabled{cursor:not-allowed}button:disabled{-webkit-tap-highlight-color:transparent}
 kbd{display:inline-block;font-size:var(--fs-2xs,11px);line-height:1.5;padding:0 5px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:5px;background:var(--bg2,transparent);color:var(--mu)}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}}
+h1,h2,h3{text-wrap:balance}p{text-wrap:pretty}
