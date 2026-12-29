@@ -791,3 +791,7 @@ pre{tab-size:2;-moz-tab-size:2}code,kbd,samp{font-variant-ligatures:none}time,[d
 summary{cursor:pointer;-webkit-user-select:none;user-select:none}
 [hidden]{display:none!important}
 label{cursor:default}label:has(input:not(:disabled)){cursor:pointer}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+textarea{resize:vertical;max-width:100%}
+button,select{font-family:inherit}
+:focus:not(:focus-visible){outline:none}
