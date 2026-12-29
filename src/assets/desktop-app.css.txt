@@ -802,3 +802,5 @@ button,select{font-family:inherit}
 input::placeholder,textarea::placeholder{color:var(--mu);opacity:.72}
 button,a,select,summary,[role=button],[role=tab]{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 img,svg,video{max-width:100%}
+mark{background:color-mix(in srgb,var(--ac) 22%,transparent);color:inherit;border-radius:3px;padding:0 2px}
+img{-webkit-user-drag:none}
