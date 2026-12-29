@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 界面：链接下划线加细并留出间距，悬停略加粗 / links get a thin, offset underline that thickens on hover.
 - 界面：键盘快捷键标签 kbd 统一为细边框键帽样式 / unified keycap style for kbd labels.
 
 - **桌面样式**：合并禁用态按钮/输入框的重复规则，禁用时光标统一为不可用。 / Desktop: merged duplicate disabled-state rules; consistent not-allowed cursor.
