@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- **桌面样式**：输入框光标改用主题强调色，深浅色下更易定位。 / Desktop: input caret uses the accent color, easier to spot in light and dark.
 - **桌面样式**：合并重复的标题折行规则，外观不变。 / Desktop: merged duplicate heading text-wrap rule; no visual change.
 - **桌面样式**：Markdown 表格数字等宽、隔行淡底与悬停高亮，长表更易读。 / Desktop: Markdown tables get tabular numerals, subtle zebra rows and hover highlight.
 - **桌面样式**：Token 与成本数字统一等宽数字，去掉重复规则。 / Desktop: token and cost figures share tabular numerals; duplicate rule removed.

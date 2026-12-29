@@ -776,6 +776,7 @@ input::placeholder,textarea::placeholder{color:var(--mu);opacity:.8}
 html{scroll-behavior:smooth}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 ::selection{background:color-mix(in srgb,var(--ac) 22%,transparent)}
+input,textarea{caret-color:var(--ac)}
 button:disabled{cursor:not-allowed}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 a[href]{text-decoration-skip-ink:auto}
