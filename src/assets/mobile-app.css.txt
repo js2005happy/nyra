@@ -391,3 +391,6 @@ code{background:var(--ov1);padding:1px 5px;border-radius:5px;color:var(--t1);wor
 @media (prefers-reduced-motion:reduce){.sheet,.dim,.toast{animation:none}}
 ::selection{background:color-mix(in srgb,var(--brand-t) 28%,transparent)}
 *{scrollbar-width:thin;scrollbar-color:var(--line,#8884) transparent}
+button,a,summary,[role=button],input,select,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+h1,h2,h3,.empty p,.toast{text-wrap:balance}
+img{-webkit-user-drag:none}

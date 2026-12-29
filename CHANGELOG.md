@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 界面：手机端触摸控件无点击延迟，标题与提示文字均衡换行 / UI(mobile): no tap delay on touch controls, balanced text wrapping.
 - 界面：搜索高亮 mark 使用主题强调色淡底，图片禁止拖出虚影 / UI: themed mark highlight, no image drag ghost.
 - 界面：按钮与链接去除触摸点击延迟和高亮 / UI: no tap delay or highlight on touch controls.
 - 界面：输入框占位符对比度提高 / UI: higher-contrast input placeholders.
