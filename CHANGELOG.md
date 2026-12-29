@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 界面：按钮与链接去除触摸点击延迟和高亮 / UI: no tap delay or highlight on touch controls.
 - 界面：输入框占位符对比度提高 / UI: higher-contrast input placeholders.
 - 界面：文字选区使用主题强调色淡底，滚动条改为细条 / UI: themed text selection and thin scrollbars.
 - 界面：全局字体平滑与文字缩放锁定、文本域仅纵向缩放、仅键盘聚焦显示焦点环 / UI: font smoothing, text-size lock, vertical-only textarea resize, focus ring only for keyboard focus.
