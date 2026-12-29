@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- **桌面样式**：合并禁用态按钮/输入框的重复规则，禁用时光标统一为不可用。 / Desktop: merged duplicate disabled-state rules; consistent not-allowed cursor.
 - 界面：占位符对比度提升并去除重复样式 / UI: stronger placeholder contrast, dedupe CSS.
 - **桌面样式**：输入框光标改用主题强调色，深浅色下更易定位。 / Desktop: input caret uses the accent color, easier to spot in light and dark.
 - **桌面样式**：合并重复的标题折行规则，外观不变。 / Desktop: merged duplicate heading text-wrap rule; no visual change.

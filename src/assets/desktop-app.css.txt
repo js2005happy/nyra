@@ -747,7 +747,6 @@ hr{border:0;border-top:1px solid var(--line2)}
 blockquote{border-left:3px solid var(--line2);margin-inline:0;padding-inline:12px}
 img{max-width:100%;height:auto}
 :focus:not(:focus-visible){outline:none}
-button:disabled,[aria-disabled="true"]{cursor:not-allowed}
 a{text-decoration-skip-ink:auto}
 kbd{font:inherit;font-size:.85em;padding:1px 6px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:var(--r-sm,6px);background:var(--bg2,transparent)}
 mark{background:var(--ac-soft,rgba(46,160,90,.18));color:inherit;border-radius:3px;padding:0 2px}
@@ -759,7 +758,6 @@ th{text-align:start}
 summary::marker{color:var(--mu2)}
 input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 p,li,blockquote{text-wrap:pretty}
-button:disabled,[aria-disabled=true]{cursor:not-allowed}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 @media (forced-colors:active){button:focus-visible,a:focus-visible,[tabindex]:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid Highlight;outline-offset:2px}}
 time,.tok,.cost,.badge,.count{font-variant-numeric:tabular-nums}
@@ -784,5 +782,4 @@ input[type=range]:disabled{opacity:.5;cursor:not-allowed}
 input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{outline:none;box-shadow:var(--focus);border-radius:4px}
 input[type=checkbox],input[type=radio]{cursor:pointer}
 input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.5;cursor:not-allowed}
-button:disabled,select:disabled,input:disabled,textarea:disabled{cursor:not-allowed}
-button:disabled{-webkit-tap-highlight-color:transparent}
+button:disabled,select:disabled,input:disabled,textarea:disabled{cursor:not-allowed}button:disabled{-webkit-tap-highlight-color:transparent}
