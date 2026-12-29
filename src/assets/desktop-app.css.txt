@@ -804,3 +804,4 @@ button,a,select,summary,[role=button],[role=tab]{touch-action:manipulation;-webk
 img,svg,video{max-width:100%}
 mark{background:color-mix(in srgb,var(--ac) 22%,transparent);color:inherit;border-radius:3px;padding:0 2px}
 img{-webkit-user-drag:none}
+button:disabled,[aria-disabled="true"]{cursor:not-allowed}.empty,.hint,.sub{text-wrap:pretty}
