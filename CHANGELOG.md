@@ -2,6 +2,7 @@
 
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
+- 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 - 界面：深色模式次要文字对比度提高到 4.5:1 以上 / UI: dark-mode secondary text now meets 4.5:1 contrast.
 - 界面：手机端触摸控件无点击延迟，标题与提示文字均衡换行 / UI(mobile): no tap delay on touch controls, balanced text wrapping.
