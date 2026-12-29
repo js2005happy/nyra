@@ -788,3 +788,6 @@ kbd{display:inline-block;font-size:var(--fs-2xs,11px);line-height:1.5;padding:0 
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}}
 h1,h2,h3{text-wrap:balance}p{text-wrap:pretty}
 pre{tab-size:2;-moz-tab-size:2}code,kbd,samp{font-variant-ligatures:none}time,[data-num]{font-variant-numeric:tabular-nums}
+summary{cursor:pointer;-webkit-user-select:none;user-select:none}
+[hidden]{display:none!important}
+label{cursor:default}label:has(input:not(:disabled)){cursor:pointer}
