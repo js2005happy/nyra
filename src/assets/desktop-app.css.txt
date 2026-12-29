@@ -797,3 +797,6 @@ button,select{font-family:inherit}
 :focus:not(:focus-visible){outline:none}
 ::selection{background:color-mix(in srgb,var(--ac) 22%,transparent)}
 *{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+
+/* placeholder: 对比度更高且不被浏览器二次淡化 / higher-contrast placeholder */
+input::placeholder,textarea::placeholder{color:var(--mu);opacity:.72}
