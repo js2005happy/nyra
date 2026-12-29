@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 界面：代码块制表位收窄、代码字体关闭连字、时间数字等宽 / UI: tighter code tab size, no ligatures in code, tabular numerals for times.
 - 界面：标题启用均衡换行、段落避免孤字 / UI: balanced heading wrap and orphan-free paragraphs.
 - 界面：开启系统“减少动态效果”时，全部过渡与动画一并收敛 / UI: all transitions and animations are reduced under the system reduced-motion setting.
 - 界面：链接下划线加细并留出间距，悬停略加粗 / links get a thin, offset underline that thickens on hover.
