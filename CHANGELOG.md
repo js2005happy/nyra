@@ -3,6 +3,7 @@
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
 
 ## 未发布
+- 界面：文字选区使用主题强调色淡底，滚动条改为细条 / UI: themed text selection and thin scrollbars.
 - 界面：全局字体平滑与文字缩放锁定、文本域仅纵向缩放、仅键盘聚焦显示焦点环 / UI: font smoothing, text-size lock, vertical-only textarea resize, focus ring only for keyboard focus.
 - 界面：折叠摘要行显示手型光标且不可误选，隐藏元素强制隐藏，复选项标签可点 / UI: summary rows get a pointer and no text selection, [hidden] always hides, checkbox labels are clickable.
 - 界面：代码块制表位收窄、代码字体关闭连字、时间数字等宽 / UI: tighter code tab size, no ligatures in code, tabular numerals for times.

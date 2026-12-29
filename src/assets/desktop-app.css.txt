@@ -795,3 +795,5 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-font-smoothing:
 textarea{resize:vertical;max-width:100%}
 button,select{font-family:inherit}
 :focus:not(:focus-visible){outline:none}
+::selection{background:color-mix(in srgb,var(--ac) 22%,transparent)}
+*{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
