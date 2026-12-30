@@ -809,3 +809,5 @@ button:disabled,[aria-disabled="true"]{cursor:not-allowed}.empty,.hint,.sub{text
 textarea,input{overscroll-behavior:contain}::placeholder{color:var(--mu2);opacity:1}
 h1,h2,h3,h4{text-wrap:balance}code,pre,kbd,samp{font-variant-ligatures:none}
 a{text-underline-offset:.18em;text-decoration-thickness:1px}
+input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{outline:none;box-shadow:var(--focus)}
+button:disabled,[aria-disabled=true]{cursor:not-allowed}
