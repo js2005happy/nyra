@@ -5,6 +5,8 @@
 - 界面：输入框占位符颜色统一为次要文字令牌，输入框滚动不再带动页面 / UI: placeholders use the muted token; inputs no longer scroll-chain.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+
+- ui(desktop): 正文折叠块（details）边框与键盘焦点 / bordered, focusable details blocks in messages
 - 界面：表格单元格顶对齐与说明文字样式 / UI: top-aligned table cells and caption styling.
 - 界面：正文链接键盘焦点环、表头字距 / UI: keyboard focus ring on markdown links, table header tracking.
 - 界面：列表符号次要色、分隔线留白 / UI: muted list markers and roomier rules.

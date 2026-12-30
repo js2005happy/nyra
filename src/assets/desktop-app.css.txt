@@ -830,3 +830,7 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md a:focus-visible{outline:2px solid var(--accent,currentColor);outline-offset:2px;border-radius:3px}.md th{letter-spacing:.01em}
 .md caption{caption-side:bottom;color:var(--mu);font-size:.88em;padding:6px 0;text-align:start}.md td,.md th{vertical-align:top}
 .md pre{overflow-x:auto;overscroll-behavior-x:contain}.md ::selection{background:color-mix(in srgb,var(--ac,#2f7d5b) 22%,transparent)}
+
+.md details{border:1px solid var(--line);border-radius:var(--r-sm,6px);padding:6px 10px;margin:8px 0}
+.md details>summary{cursor:pointer;color:var(--mu);font-size:var(--fs-sm,13px)}
+.md details>summary:focus-visible{outline:2px solid var(--ac,#2ea05a);outline-offset:2px;border-radius:4px}
