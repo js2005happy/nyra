@@ -5,6 +5,7 @@
 - 界面：输入框占位符颜色统一为次要文字令牌，输入框滚动不再带动页面 / UI: placeholders use the muted token; inputs no longer scroll-chain.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+- 界面：链接下划线细线并留出间距 / UI: thinner, offset link underlines.
 - 界面：标题均衡换行，代码字体关闭连字避免误读 / UI: balanced headings; code font ligatures off.
 - 界面：深色模式次要文字对比度提高到 4.5:1 以上 / UI: dark-mode secondary text now meets 4.5:1 contrast.
 - 界面：手机端触摸控件无点击延迟，标题与提示文字均衡换行 / UI(mobile): no tap delay on touch controls, balanced text wrapping.
