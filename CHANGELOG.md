@@ -5,6 +5,7 @@
 - 界面：输入框占位符颜色统一为次要文字令牌，输入框滚动不再带动页面 / UI: placeholders use the muted token; inputs no longer scroll-chain.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+- 界面：禁用按钮显示禁止光标 / UI: disabled buttons show not-allowed cursor.
 - 界面：折叠摘要显示手型光标、箭头用次要色 / UI: summaries show pointer cursor and muted marker.
 - 界面：手机端按钮/摘要禁止误选文字 / UI: mobile buttons and summaries no longer select text on long-press.
 - 界面：快捷键 kbd 呈键帽样式，代码块横向滚动不撑破布局 / UI: keycap styling for kbd; code blocks scroll horizontally instead of stretching layout.
