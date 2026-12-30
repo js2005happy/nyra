@@ -829,3 +829,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md li::marker{color:var(--mu2)}.md hr{margin:1.1em 0}
 .md a:focus-visible{outline:2px solid var(--accent,currentColor);outline-offset:2px;border-radius:3px}.md th{letter-spacing:.01em}
 .md caption{caption-side:bottom;color:var(--mu);font-size:.88em;padding:6px 0;text-align:start}.md td,.md th{vertical-align:top}
+.md pre{overflow-x:auto;overscroll-behavior-x:contain}.md ::selection{background:color-mix(in srgb,var(--ac,#2f7d5b) 22%,transparent)}
