@@ -426,6 +426,7 @@ aside.review.glass .rfoot{border-top-color:var(--g-border)}
 .md table{border-collapse:collapse;min-width:100%;font-size:.94em}
 .md th,.md td{border:1px solid var(--md-line,rgba(127,127,127,.28));padding:6px 10px;text-align:left;white-space:nowrap}
 .md th{font-weight:600;background:var(--md-code,rgba(127,127,127,.08))}.md td{font-variant-numeric:tabular-nums}.md tbody tr:nth-child(even) td{background:rgba(127,127,127,.04)}.md tbody tr:hover td{background:rgba(127,127,127,.09)}
+.md th,.md td{border-color:var(--md-line,rgba(127,127,127,.2))}.md td:first-child{font-weight:500}
 /* ---- 群聊 / 总指挥：侧栏分区、新建群聊、群聊视图 + 任务分配面板。浅色克制、细边框，与桌面其余部分同一套令牌；
    成员头像是丸子（与手机端同一套，完成 = 竖眼 + 绿对勾，不画笑眼）。 ---- */
 .mcw{display:inline-flex;flex:none;position:relative}.mcw svg{width:100%;height:100%;display:block;overflow:visible}
