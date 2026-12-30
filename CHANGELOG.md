@@ -5,6 +5,7 @@
 - 界面：输入框占位符颜色统一为次要文字令牌，输入框滚动不再带动页面 / UI: placeholders use the muted token; inputs no longer scroll-chain.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+- 界面：引用块文字改用次要色并微圆角 / UI: blockquote uses muted text color and slight rounding.
 
 - 界面：高亮标记跨行时圆角完整，并合并重复样式 / UI: highlight marks keep rounded corners across wrapped lines; merged duplicate rules.
 - 界面：正文行内代码与代码块加细边框 / UI: thin borders on inline code and code blocks in messages.

@@ -836,3 +836,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md :not(pre)>code{border:1px solid var(--line);padding:0 5px}
 .md pre code{border:0}
 .md pre{border:1px solid var(--line)}
+.md blockquote{border-radius:2px;color:var(--muted,inherit)}
