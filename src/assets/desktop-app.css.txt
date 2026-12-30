@@ -828,3 +828,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md blockquote>:last-child{margin-bottom:0}.md img{border-radius:var(--r-md,8px);height:auto}.md ul ul,.md ol ol{margin:.2em 0}
 .md li::marker{color:var(--mu2)}.md hr{margin:1.1em 0}
 .md a:focus-visible{outline:2px solid var(--accent,currentColor);outline-offset:2px;border-radius:3px}.md th{letter-spacing:.01em}
+.md caption{caption-side:bottom;color:var(--mu);font-size:.88em;padding:6px 0;text-align:start}.md td,.md th{vertical-align:top}
