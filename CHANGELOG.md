@@ -6,6 +6,7 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：高亮标记跨行时圆角完整，并合并重复样式 / UI: highlight marks keep rounded corners across wrapped lines; merged duplicate rules.
 - 界面：正文行内代码与代码块加细边框 / UI: thin borders on inline code and code blocks in messages.
 
 - ui(desktop): 快捷键标签不再换行并合并重复样式 / keyboard-shortcut chips no longer wrap; duplicate rule merged

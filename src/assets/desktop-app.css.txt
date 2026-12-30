@@ -750,7 +750,6 @@ img{max-width:100%;height:auto}
 :focus:not(:focus-visible){outline:none}
 a{text-decoration-skip-ink:auto}
 kbd{font:inherit;font-size:.85em;padding:1px 6px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:var(--r-sm,6px);background:var(--bg2,transparent)}
-mark{background:var(--ac-soft,rgba(46,160,90,.18));color:inherit;border-radius:3px;padding:0 2px}
 button,[role="button"],summary{-webkit-tap-highlight-color:transparent}
 code,pre,kbd{font-variant-ligatures:none}
 table{border-collapse:collapse}
@@ -803,6 +802,7 @@ input::placeholder,textarea::placeholder{color:var(--mu);opacity:.72}
 button,a,select,summary,[role=button],[role=tab]{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 img,svg,video{max-width:100%}
 mark{background:color-mix(in srgb,var(--ac) 22%,transparent);color:inherit;border-radius:3px;padding:0 2px}
+.md mark{box-decoration-break:clone;-webkit-box-decoration-break:clone}
 img{-webkit-user-drag:none}
 button:disabled,[aria-disabled="true"]{cursor:not-allowed}.empty,.hint,.sub{text-wrap:pretty}
 textarea,input{overscroll-behavior:contain}::placeholder{color:var(--mu2);opacity:1}
