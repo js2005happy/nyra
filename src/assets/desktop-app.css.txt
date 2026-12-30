@@ -820,3 +820,5 @@ input[type=number],.num,time{font-variant-numeric:tabular-nums}
 ::placeholder{color:var(--mu2);opacity:1}
 h1,h2,h3{text-wrap:balance}
 p,li{text-wrap:pretty}
+kbd{display:inline-block;padding:1px 6px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:6px;background:var(--bg2,transparent);font-size:.85em;line-height:1.4}
+pre{overflow-x:auto;max-width:100%}
