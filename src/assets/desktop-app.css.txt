@@ -815,3 +815,5 @@ button:disabled,[aria-disabled=true]{cursor:not-allowed}
 html{-webkit-tap-highlight-color:transparent}
 img,svg,video{max-width:100%}
 kbd{font-family:var(--mono,ui-monospace,monospace)}
+td,th{overflow-wrap:anywhere}
+input[type=number],.num,time{font-variant-numeric:tabular-nums}

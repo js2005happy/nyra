@@ -5,6 +5,7 @@
 - 界面：输入框占位符颜色统一为次要文字令牌，输入框滚动不再带动页面 / UI: placeholders use the muted token; inputs no longer scroll-chain.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+- 界面：表格单元格长文本自动换行，数字输入等宽数字 / UI: table cells wrap long text; tabular numerals on number inputs.
 - 界面：去除触屏点按高亮，图片/媒体不溢出 / UI: no tap highlight; media never overflows.
 - 界面：系统开启「减少动态效果」时全局关闭动画与过渡 / UI: global reduced-motion support disables animations and transitions.
 - 界面：复选框/单选框键盘焦点环，禁用按钮显示禁止光标 / UI: focus ring on checkboxes and radios; not-allowed cursor on disabled buttons.
