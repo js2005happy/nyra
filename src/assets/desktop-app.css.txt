@@ -833,3 +833,6 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md details{border:1px solid var(--line);border-radius:var(--r-sm,6px);padding:6px 10px;margin:8px 0}
 .md details>summary{cursor:pointer;color:var(--mu);font-size:var(--fs-sm,13px)}
 .md details>summary:focus-visible{outline:2px solid var(--ac,#2ea05a);outline-offset:2px;border-radius:4px}
+.md :not(pre)>code{border:1px solid var(--line);padding:0 5px}
+.md pre code{border:0}
+.md pre{border:1px solid var(--line)}

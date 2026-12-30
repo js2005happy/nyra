@@ -6,6 +6,8 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：正文行内代码与代码块加细边框 / UI: thin borders on inline code and code blocks in messages.
+
 - ui(desktop): 快捷键标签不再换行并合并重复样式 / keyboard-shortcut chips no longer wrap; duplicate rule merged
 - ui(desktop): 正文折叠块（details）边框与键盘焦点 / bordered, focusable details blocks in messages
 - 界面：表格单元格顶对齐与说明文字样式 / UI: top-aligned table cells and caption styling.
