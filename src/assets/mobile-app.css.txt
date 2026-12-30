@@ -396,3 +396,4 @@ h1,h2,h3,.empty p,.toast{text-wrap:balance}
 img{-webkit-user-drag:none}
 .badge{font-variant-numeric:tabular-nums}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+button,[role=button],summary{-webkit-user-select:none;user-select:none}
