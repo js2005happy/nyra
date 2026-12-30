@@ -394,3 +394,5 @@ code{background:var(--ov1);padding:1px 5px;border-radius:5px;color:var(--t1);wor
 button,a,summary,[role=button],input,select,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 h1,h2,h3,.empty p,.toast{text-wrap:balance}
 img{-webkit-user-drag:none}
+.badge{font-variant-numeric:tabular-nums}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
