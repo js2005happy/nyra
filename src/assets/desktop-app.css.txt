@@ -807,3 +807,4 @@ mark{background:color-mix(in srgb,var(--ac) 22%,transparent);color:inherit;borde
 img{-webkit-user-drag:none}
 button:disabled,[aria-disabled="true"]{cursor:not-allowed}.empty,.hint,.sub{text-wrap:pretty}
 textarea,input{overscroll-behavior:contain}::placeholder{color:var(--mu2);opacity:1}
+h1,h2,h3,h4{text-wrap:balance}code,pre,kbd,samp{font-variant-ligatures:none}
