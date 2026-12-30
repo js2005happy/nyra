@@ -817,3 +817,6 @@ img,svg,video{max-width:100%}
 kbd{font-family:var(--mono,ui-monospace,monospace)}
 td,th{overflow-wrap:anywhere}
 input[type=number],.num,time{font-variant-numeric:tabular-nums}
+::placeholder{color:var(--mu2);opacity:1}
+h1,h2,h3{text-wrap:balance}
+p,li{text-wrap:pretty}
