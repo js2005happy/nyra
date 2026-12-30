@@ -826,3 +826,4 @@ summary{cursor:pointer}summary::marker{color:var(--mu2)}
 button:disabled,[aria-disabled="true"]{cursor:not-allowed}.tbtn:disabled,.seg button:disabled{cursor:not-allowed}
 a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md blockquote>:last-child{margin-bottom:0}.md img{border-radius:var(--r-md,8px);height:auto}.md ul ul,.md ol ol{margin:.2em 0}
+.md li::marker{color:var(--mu2)}.md hr{margin:1.1em 0}
