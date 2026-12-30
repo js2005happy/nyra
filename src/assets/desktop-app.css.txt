@@ -811,3 +811,4 @@ h1,h2,h3,h4{text-wrap:balance}code,pre,kbd,samp{font-variant-ligatures:none}
 a{text-underline-offset:.18em;text-decoration-thickness:1px}
 input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{outline:none;box-shadow:var(--focus)}
 button:disabled,[aria-disabled=true]{cursor:not-allowed}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important;scroll-behavior:auto !important}}
