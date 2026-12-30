@@ -812,3 +812,6 @@ a{text-underline-offset:.18em;text-decoration-thickness:1px}
 input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{outline:none;box-shadow:var(--focus)}
 button:disabled,[aria-disabled=true]{cursor:not-allowed}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important;scroll-behavior:auto !important}}
+html{-webkit-tap-highlight-color:transparent}
+img,svg,video{max-width:100%}
+kbd{font-family:var(--mono,ui-monospace,monospace)}
