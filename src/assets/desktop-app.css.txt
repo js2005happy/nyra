@@ -824,3 +824,4 @@ kbd{display:inline-block;padding:1px 6px;border:1px solid var(--line2);border-bo
 pre{overflow-x:auto;max-width:100%}
 summary{cursor:pointer}summary::marker{color:var(--mu2)}
 button:disabled,[aria-disabled="true"]{cursor:not-allowed}.tbtn:disabled,.seg button:disabled{cursor:not-allowed}
+a{text-underline-offset:2px;text-decoration-thickness:1px}
