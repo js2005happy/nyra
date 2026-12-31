@@ -839,3 +839,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md pre{border:1px solid var(--line)}
 .md blockquote{border-radius:2px;color:var(--muted,inherit)}
 .md img{max-width:100%;height:auto}
+.md table{display:block;max-width:100%;overflow-x:auto}
