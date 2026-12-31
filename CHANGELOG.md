@@ -7,6 +7,7 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：消息内行内代码自动换行、列表符号配色 / UI: inline code wraps and list markers use the muted token.
 - 界面：折叠块箭头配色与消息图片圆角 / UI: details marker color and message image radius.
 
 - 界面：消息内折叠块标题与图片边框样式 / UI: message details summary and image border styling.

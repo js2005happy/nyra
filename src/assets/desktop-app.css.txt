@@ -852,3 +852,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md details>summary{font-weight:600;list-style-position:inside}.md details[open]>summary{margin-bottom:6px}.md img{border:1px solid var(--line)}
 .md img{max-width:100%;height:auto;border-radius:var(--r-sm,6px)}
 .md details>summary::marker{color:var(--mu)}
+.md :not(pre)>code{overflow-wrap:anywhere}.md li::marker{color:var(--mu)}.md h1,.md h2,.md h3{scroll-margin-top:12px}
