@@ -838,3 +838,5 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md pre code{border:0}
 .md pre{border:1px solid var(--line)}
 .md blockquote{border-radius:2px;color:var(--muted,inherit)}
+.md h1,.md h2,.md h3,.md h4{text-wrap:balance}
+.md p,.md li{text-wrap:pretty}
