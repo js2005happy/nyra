@@ -5,6 +5,7 @@
 - 界面：输入框占位符颜色统一为次要文字令牌，输入框滚动不再带动页面 / UI: placeholders use the muted token; inputs no longer scroll-chain.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+- 界面：滚动条按下态加深，并去掉重复的滚动条规则 / UI: darker scrollbar thumb while dragging; removed a duplicate scrollbar rule.
 - 界面：合并重复的占位符样式规则 / UI: merged duplicate placeholder rules.
 - 界面：消息折叠块展开时标题更清晰 / UI: clearer summary line when a message details block is open.
 - ui(desktop)：合并重复的选中色与减少动效规则 / merge duplicate selection and reduced-motion rules.
