@@ -7,6 +7,8 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：消息内高亮 mark 与引用来源样式 / UI: message mark highlight and blockquote cite styling.
+
 - 界面：消息内表格表头滚动时固定 / UI: message table headers stay pinned while scrolling.
 
 - 界面：消息中的键盘按键 kbd 显示为按键样式 / UI: kbd in messages renders as key caps.

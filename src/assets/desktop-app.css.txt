@@ -838,6 +838,7 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md pre code{border:0}
 .md pre{border:1px solid var(--line)}
 .md blockquote{border-radius:2px;color:var(--muted,inherit)}
+.md mark{background:rgba(250,204,21,.28);color:inherit;padding:0 .2em;border-radius:3px}.md blockquote cite{font-style:normal;color:var(--mu2)}
 .md img{max-width:100%;height:auto}
 .md table{display:block;max-width:100%;overflow-x:auto}
 .md pre{tab-size:2}
