@@ -844,3 +844,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md{overflow-wrap:anywhere}.md pre,.md table{overflow-wrap:normal}
 .md li>ul,.md li>ol{margin:.2em 0}
 .md li::marker{color:var(--mu)}
+.md kbd{font-size:.85em;border:1px solid var(--line2);border-bottom-width:2px;border-radius:4px;padding:0 5px;background:var(--bg2,transparent)}
