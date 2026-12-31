@@ -838,4 +838,3 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md pre code{border:0}
 .md pre{border:1px solid var(--line)}
 .md blockquote{border-radius:2px;color:var(--muted,inherit)}
-.md img{max-width:100%}.md li>p:first-child{margin-top:0}.md li>p:last-child{margin-bottom:0}.md ol>li::marker{font-variant-numeric:tabular-nums}
