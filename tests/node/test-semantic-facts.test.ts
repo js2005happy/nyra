@@ -377,7 +377,7 @@ test("事实检索：BM25 命中相关事实，格式附来源与有效期", () 
   try {
     createSemanticFact(home, {
       subject: "套餐", content: "我用的是专业版套餐", category: "work",
-      sourceSession: "s1", entryId: "memg_0123456789ab", evidenceQuotes: ["我用的是专业版套餐"], validUntil: "2026-12-31",
+      sourceSession: "s1", entryId: "memg_0123456789ab", evidenceQuotes: ["我用的是专业版套餐"], validUntil: "2099-12-31",
     });
     createSemanticFact(home, {
       subject: "偏好", content: "我喜欢用深色主题", category: "about_you",
@@ -388,7 +388,7 @@ test("事实检索：BM25 命中相关事实，格式附来源与有效期", () 
     expect(hits[0].fact.subject).toBe("套餐");
     const formatted = formatSemanticFactResults(hits);
     expect(formatted).toContain(hits[0].fact.id);
-    expect(formatted).toContain("2026-12-31");
+    expect(formatted).toContain("2099-12-31");
     expect(formatted).toContain("memg_0123456789ab");
     expect(searchSemanticFacts(home, "火星探测器着陆")).toEqual([]);
   } finally {
