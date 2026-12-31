@@ -7,6 +7,8 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：消息正文长链接和长词自动换行不溢出 / UI: long URLs and words in messages wrap instead of overflowing.
+
 - ui(desktop): 消息内图片不超出气泡宽度 / images in messages stay within bubble width.
 - 界面：滚动条按下态加深，并去掉重复的滚动条规则 / UI: darker scrollbar thumb while dragging; removed a duplicate scrollbar rule.
 - 界面：合并重复的占位符样式规则 / UI: merged duplicate placeholder rules.
