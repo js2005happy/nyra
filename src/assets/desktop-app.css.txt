@@ -769,7 +769,6 @@ kbd{font-variant-ligatures:none;white-space:nowrap}
 img{max-width:100%}
 pre,code{tab-size:2}
 th{font-weight:600;text-align:left}
-input::placeholder,textarea::placeholder{color:var(--mu);opacity:1}
 html{scroll-behavior:smooth}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 ::selection{background:color-mix(in srgb,var(--ac) 22%,transparent)}
@@ -799,7 +798,7 @@ button,select{font-family:inherit}
 *{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
 
 /* placeholder: 对比度更高且不被浏览器二次淡化 / higher-contrast placeholder */
-input::placeholder,textarea::placeholder{color:var(--mu);opacity:.72}
+input::placeholder,textarea::placeholder{color:var(--mu);opacity:.8}
 button,a,select,summary,[role=button],[role=tab]{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 img,svg,video{max-width:100%}
 mark{background:color-mix(in srgb,var(--ac) 22%,transparent);color:inherit;border-radius:3px;padding:0 2px}
