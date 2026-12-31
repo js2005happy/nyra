@@ -842,3 +842,5 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md table{display:block;max-width:100%;overflow-x:auto}
 .md pre{tab-size:2}
 .md{overflow-wrap:anywhere}.md pre,.md table{overflow-wrap:normal}
+.md li>ul,.md li>ol{margin:.2em 0}
+.md li::marker{color:var(--mu)}
