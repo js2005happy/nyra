@@ -7,6 +7,8 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：折叠块箭头配色与消息图片圆角 / UI: details marker color and message image radius.
+
 - 界面：消息内折叠块标题与图片边框样式 / UI: message details summary and image border styling.
 
 - 界面：消息内分隔线与任务勾选框样式 / UI: message hr and task checkbox styling.

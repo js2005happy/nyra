@@ -850,3 +850,5 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md hr{border:0;border-top:1px solid var(--line2);margin:.9em 0}
 .md input[type=checkbox]{accent-color:var(--ok,#16a34a);margin-inline-end:.4em;vertical-align:-1px}
 .md details>summary{font-weight:600;list-style-position:inside}.md details[open]>summary{margin-bottom:6px}.md img{border:1px solid var(--line)}
+.md img{max-width:100%;height:auto;border-radius:var(--r-sm,6px)}
+.md details>summary::marker{color:var(--mu)}
