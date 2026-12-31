@@ -847,3 +847,5 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md li::marker{color:var(--mu)}
 .md kbd{font-size:.85em;border:1px solid var(--line2);border-bottom-width:2px;border-radius:4px;padding:0 5px;background:var(--bg2,transparent)}
 .md thead th{position:sticky;top:0;z-index:1;background-clip:padding-box}
+.md hr{border:0;border-top:1px solid var(--line2);margin:.9em 0}
+.md input[type=checkbox]{accent-color:var(--ok,#16a34a);margin-inline-end:.4em;vertical-align:-1px}
