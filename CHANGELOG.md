@@ -5,6 +5,7 @@
 - 界面：输入框占位符颜色统一为次要文字令牌，输入框滚动不再带动页面 / UI: placeholders use the muted token; inputs no longer scroll-chain.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+- ui(desktop)：合并重复的选中色与减少动效规则 / merge duplicate selection and reduced-motion rules.
 - 界面：消息标题均衡换行、段落避免孤字 / UI: balanced headings and orphan-free paragraphs in messages.
 - 消息列表项内段落间距与图片最大宽度 / Tighter list-item paragraphs and image max-width in messages.
 - 界面：正文链接下划线更细更淡，悬停加深 / UI: thinner, softer link underlines that darken on hover.
