@@ -864,3 +864,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md pre,.md table{scrollbar-width:thin;scrollbar-color:var(--line2,rgba(127,127,127,.4)) transparent}.md pre::-webkit-scrollbar,.md table::-webkit-scrollbar{height:8px}.md pre::-webkit-scrollbar-thumb,.md table::-webkit-scrollbar-thumb{background:var(--line2,rgba(127,127,127,.4));border-radius:4px}
 
 .md :not(pre)>code{overflow-wrap:anywhere}.md li>input[type=checkbox]{margin:0 .4em 0 0;vertical-align:-.1em}.md details>summary{cursor:pointer}
+.md details{border:1px solid var(--line2);border-radius:var(--r-md,8px);padding:.35em .8em;margin:.5em 0}.md details[open]>summary{margin-bottom:.4em;font-weight:600}.md details>summary:focus-visible{outline:2px solid var(--accent,#2f7d5b);outline-offset:2px;border-radius:4px}
