@@ -397,3 +397,4 @@ img{-webkit-user-drag:none}
 .badge{font-variant-numeric:tabular-nums}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 button,[role=button],summary{-webkit-user-select:none;user-select:none}
+.md pre,.md table{scrollbar-width:thin}a,button{-webkit-tap-highlight-color:transparent}
