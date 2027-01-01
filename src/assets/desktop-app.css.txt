@@ -878,3 +878,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md hr{border:0;border-top:1px solid var(--md-line,rgba(127,127,127,.35));margin:1em 0}
 .md blockquote{background:color-mix(in srgb,var(--line) 35%,transparent);border-radius:0 var(--r-sm,6px) var(--r-sm,6px) 0;padding:.4em .9em}.md blockquote p{margin:.3em 0}
 .md img{cursor:zoom-in;background:var(--bg2,transparent)}.md img:focus-visible{outline:2px solid var(--accent,#2563eb);outline-offset:2px}
+.md a:hover{text-decoration-thickness:2px}.md table{border-radius:var(--r-sm,6px)}.md th{white-space:nowrap;color:var(--mu,inherit)}
