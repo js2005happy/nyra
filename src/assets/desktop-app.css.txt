@@ -858,3 +858,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md ::selection{background:rgba(59,130,246,.25)}.md h1,.md h2,.md h3{scroll-margin-top:12px}.md pre{max-width:100%}
 input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}input::placeholder,textarea::placeholder{opacity:1;color:var(--mu)}
 .md table{display:block;max-width:100%;overflow-x:auto}.md tbody tr:hover{background:var(--hover,rgba(127,127,127,.06))}.md p:empty{display:none}
+@media (forced-colors:active){button,input,select,textarea,.md table,.md pre{border:1px solid ButtonText}:focus-visible{outline:2px solid Highlight;outline-offset:2px}button:disabled,input:disabled{border-color:GrayText;color:GrayText}}

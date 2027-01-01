@@ -7,6 +7,7 @@
 - 界面：消息内宽表格可横向滚动不撑破气泡 / UI: wide tables in messages scroll horizontally.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+- 界面：系统高对比度（强制颜色）模式下按钮、输入框、表格边框与聚焦轮廓。 / UI: forced-colors (high contrast) borders and focus outlines for controls and tables.
 - 界面：消息内键盘按键 kbd 样式与代码块/表格聚焦轮廓。 / UI: kbd keycap style and focus outline for code blocks and tables in messages.
 
 - 界面：消息内行内代码自动换行、列表符号配色 / UI: inline code wraps and list markers use the muted token.
