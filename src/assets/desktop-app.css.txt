@@ -869,3 +869,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md hr{border:0;border-top:1px solid var(--line2,rgba(127,127,127,.35));margin:1em 0}.md img{max-width:100%;height:auto;border-radius:var(--r-md,8px)}.md img:not([src]),.md img[alt]:not([src=""]){color:var(--mu)}
 .md blockquote{color:var(--mu);opacity:1}.md blockquote>:first-child{margin-top:0}.md blockquote>:last-child{margin-bottom:0}.md kbd{vertical-align:baseline}
 .md sup,.md sub{line-height:0;font-size:.75em}.md mark{background:color-mix(in srgb,var(--ac,#2f7d5b) 20%,transparent);color:inherit;border-radius:3px;padding:0 .2em}
+.md ul ul,.md ol ol,.md ul ol,.md ol ul{margin:.2em 0}.md li>p{margin:.2em 0}.md li::marker{color:var(--mu)}

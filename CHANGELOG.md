@@ -7,6 +7,7 @@
 - 界面：消息内宽表格可横向滚动不撑破气泡 / UI: wide tables in messages scroll horizontally.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+- 界面：消息内嵌套列表间距与列表序号次要色。 / UI: tighter nested lists and muted list markers in messages.
 - 界面：消息内上下标与高亮文本样式。 / UI: sup/sub and mark styling in messages.
 - 界面：消息内引用块改用次要文字色并去掉首尾多余间距。 / UI: blockquotes use the muted color without extra edge margins.
 - 界面：消息内图片不超出气泡宽度、分隔线统一细边框。 / UI: message images stay within the bubble; hr uses a thin unified border.
