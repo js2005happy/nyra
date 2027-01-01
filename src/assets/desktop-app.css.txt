@@ -870,3 +870,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md blockquote{color:var(--mu);opacity:1}.md blockquote>:first-child{margin-top:0}.md blockquote>:last-child{margin-bottom:0}.md kbd{vertical-align:baseline}
 .md sup,.md sub{line-height:0;font-size:.75em}.md mark{background:color-mix(in srgb,var(--ac,#2f7d5b) 20%,transparent);color:inherit;border-radius:3px;padding:0 .2em}
 .md ul ul,.md ol ol,.md ul ol,.md ol ul{margin:.2em 0}.md li>p{margin:.2em 0}.md li::marker{color:var(--mu)}
+.md pre{tab-size:2}.md td,.md th{vertical-align:top}.md strong{font-weight:650}.md a:focus-visible{outline:2px solid var(--accent,#2f7d5b);outline-offset:2px;border-radius:3px}
