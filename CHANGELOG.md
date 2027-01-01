@@ -7,6 +7,7 @@
 - 界面：消息内宽表格可横向滚动不撑破气泡 / UI: wide tables in messages scroll horizontally.
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
+- 界面：消息内表格标题置底、定义列表样式。 / UI: table captions below, definition-list styling in messages.
 - 界面：消息内折叠块加边框、展开标题加粗、键盘聚焦可见。 / UI: bordered details blocks with bold open summary and visible focus.
 - 界面：消息内行内代码自动换行、任务清单复选框对齐、折叠块可点。 / UI: inline code wraps, task-list checkbox aligned, details summary clickable.
 - 界面：代码块与表格横向滚动条变细、配色跟随边框令牌；手机端去掉点按高亮。 / UI: thin themed scrollbars on code blocks and tables; no tap highlight on mobile.
