@@ -857,3 +857,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md thead th{border-bottom:2px solid var(--md-line,rgba(127,127,127,.35))}.md blockquote cite{display:block;margin-top:.3em;font-size:.9em}.md td:first-child{white-space:normal;min-width:6em}
 .md ::selection{background:rgba(59,130,246,.25)}.md h1,.md h2,.md h3{scroll-margin-top:12px}.md pre{max-width:100%}
 input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}input::placeholder,textarea::placeholder{opacity:1;color:var(--mu)}
+.md table{display:block;max-width:100%;overflow-x:auto}.md tbody tr:hover{background:var(--hover,rgba(127,127,127,.06))}.md p:empty{display:none}

@@ -1,6 +1,7 @@
 # Nyra 变更记录
 
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
+- 界面：消息内表格行悬停高亮，空段落不占位 / UI: table row hover highlight; empty paragraphs take no space.
 
 - 界面：输入框占位符颜色统一为次要文字令牌，输入框滚动不再带动页面 / UI: placeholders use the muted token; inputs no longer scroll-chain.
 - 界面：消息内宽表格可横向滚动不撑破气泡 / UI: wide tables in messages scroll horizontally.
