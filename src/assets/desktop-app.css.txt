@@ -877,3 +877,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md code:not(pre code){padding:1px 5px;border-radius:var(--r-sm,6px);background:var(--bg2,transparent);border:1px solid var(--line)}.md pre code{border:0;padding:0;background:none}
 .md hr{border:0;border-top:1px solid var(--md-line,rgba(127,127,127,.35));margin:1em 0}
 .md blockquote{background:color-mix(in srgb,var(--line) 35%,transparent);border-radius:0 var(--r-sm,6px) var(--r-sm,6px) 0;padding:.4em .9em}.md blockquote p{margin:.3em 0}
+.md img{cursor:zoom-in;background:var(--bg2,transparent)}.md img:focus-visible{outline:2px solid var(--accent,#2563eb);outline-offset:2px}
