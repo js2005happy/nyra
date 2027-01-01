@@ -859,3 +859,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}input::placeholder,textarea::placeholder{opacity:1;color:var(--mu)}
 .md table{display:block;max-width:100%;overflow-x:auto}.md tbody tr:hover{background:var(--hover,rgba(127,127,127,.06))}.md p:empty{display:none}
 @media (forced-colors:active){button,input,select,textarea,.md table,.md pre{border:1px solid ButtonText}:focus-visible{outline:2px solid Highlight;outline-offset:2px}button:disabled,input:disabled{border-color:GrayText;color:GrayText}}
+@media print{aside,nav,.sidebar,.composer,.rpanel,button{display:none!important}body,html{background:#fff!important;color:#000!important;height:auto!important;overflow:visible!important}.md pre,.md table{break-inside:avoid;white-space:pre-wrap}.md a[href^="http"]::after{content:" (" attr(href) ")";font-size:.85em}}
