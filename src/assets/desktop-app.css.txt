@@ -855,3 +855,4 @@ a{text-underline-offset:2px;text-decoration-thickness:1px}
 .md :not(pre)>code{overflow-wrap:anywhere}.md li::marker{color:var(--mu)}.md h1,.md h2,.md h3{scroll-margin-top:12px}
 .md pre:focus-visible,.md .tablewrap:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}.md kbd{border:1px solid var(--line2,rgba(127,127,127,.35));border-bottom-width:2px;border-radius:4px;padding:0 .35em;font:inherit;font-size:.85em}
 .md thead th{border-bottom:2px solid var(--md-line,rgba(127,127,127,.35))}.md blockquote cite{display:block;margin-top:.3em;font-size:.9em}.md td:first-child{white-space:normal;min-width:6em}
+.md ::selection{background:rgba(59,130,246,.25)}.md h1,.md h2,.md h3{scroll-margin-top:12px}.md pre{max-width:100%}
