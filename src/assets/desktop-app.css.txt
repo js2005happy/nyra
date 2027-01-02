@@ -881,3 +881,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md a:hover{text-decoration-thickness:2px}.md table{border-radius:var(--r-sm,6px)}.md th{white-space:nowrap;color:var(--mu,inherit)}
 .md li::marker{color:var(--mu2,var(--mu))}.md li+li{margin-top:.15em}.md ol>li::marker{font-variant-numeric:tabular-nums}
 .md details[open]>summary{color:var(--text,inherit);margin-bottom:6px}.md details>summary{transition:color .15s}
+.md input[type=checkbox]{accent-color:var(--ok,#16a34a);margin-right:6px;vertical-align:-1px}.md li:has(>input[type=checkbox]){list-style:none;margin-left:-1.1em}
