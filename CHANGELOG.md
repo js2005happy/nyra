@@ -11,6 +11,8 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：消息内折叠块展开态与任务清单复选框样式。 / UI: open-state for collapsible blocks and task-list checkboxes in messages.
+
 - 界面：消息内插入文字、短引用、变量与示例输出样式。 / UI: styles for ins, inline quotes, var and samp in messages.
 
 - 界面：消息内图片说明 figcaption 样式，图片与代码块不超出气泡。 / UI: figcaption style; images and code blocks stay inside bubbles.
