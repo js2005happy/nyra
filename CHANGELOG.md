@@ -1,6 +1,7 @@
 # Nyra 变更记录
 
 > Changelog is in Chinese; see [Release notes](https://github.com/js2005happy/nyra/releases) for English summaries.
+- 界面：嵌套引用更轻的缩进与分隔线统一 / UI: lighter nested quotes and unified rules in messages.
 - 界面：消息内定义列表与上下标排版 / UI: definition lists and sup/sub spacing in messages.
 - 界面：消息内表格行悬停高亮，空段落不占位 / UI: table row hover highlight; empty paragraphs take no space.
 
