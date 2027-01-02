@@ -897,3 +897,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md figure{margin:.6em 0}.md figcaption{font-size:.85em;color:var(--mu2);text-align:center;margin-top:.3em}.md img{max-width:100%}.md pre{max-width:100%;overflow-x:auto}
 .md dt{font-weight:600;margin-top:.5em}.md dd{margin:.15em 0 .3em 1.1em;color:var(--mu)}.md sup,.md sub{line-height:0}
 .md blockquote blockquote{margin:.3em 0;border-left-width:2px;opacity:.92}.md hr{border:0;border-top:1px solid var(--md-line,rgba(127,127,127,.35));margin:1em 0}.md blockquote:focus-within{border-left-color:var(--ac)}
+.md abbr[title]{text-decoration:underline dotted;text-underline-offset:2px;cursor:help}.md pre{max-width:100%;overflow-x:auto}.md pre:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
