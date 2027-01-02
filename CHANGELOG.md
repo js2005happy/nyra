@@ -8,6 +8,8 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：消息内表格隔行淡底色、表格标题样式。 / UI: zebra rows and caption style for tables in messages.
+
 - 界面：消息内表头浅底色、行内代码长串自动换行。 / UI: tinted table header, inline code wraps long strings.
 - 界面：消息内键盘键帽样式、小标题层级。 / UI: keycap styling and lower heading levels in messages.
 - 界面：消息内一二级标题字号阶梯、二级标题细分隔线。 / UI: heading scale in messages, hairline under h2.

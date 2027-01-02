@@ -892,3 +892,5 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md input[type=checkbox]{accent-color:var(--accent,#2f7d4f);margin-right:.4em;vertical-align:-1px}
 .md li:has(>input[type=checkbox]){list-style:none;margin-left:-1.1em}
 .md input[type=checkbox]:focus-visible{outline:2px solid var(--accent,#2f7d4f);outline-offset:2px}
+.md tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--md-code,rgba(127,127,127,.06)) 55%,transparent)}
+.md table caption{color:var(--mu);font-size:.9em;padding:4px 0;text-align:left}
