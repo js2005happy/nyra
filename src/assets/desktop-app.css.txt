@@ -889,3 +889,6 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md h3,.md h4{letter-spacing:-.005em}.md h5,.md h6{color:var(--mu);font-size:.95em}
 .md thead th{background:var(--md-code,rgba(127,127,127,.06));font-weight:600}.md :not(pre)>code{overflow-wrap:anywhere}
 .md del{color:var(--mu);text-decoration-thickness:1px}.md details[open]>summary{margin-bottom:6px;color:var(--tx,inherit)}
+.md input[type=checkbox]{accent-color:var(--accent,#2f7d4f);margin-right:.4em;vertical-align:-1px}
+.md li:has(>input[type=checkbox]){list-style:none;margin-left:-1.1em}
+.md input[type=checkbox]:focus-visible{outline:2px solid var(--accent,#2f7d4f);outline-offset:2px}
