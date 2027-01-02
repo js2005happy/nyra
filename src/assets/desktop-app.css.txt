@@ -883,3 +883,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md details[open]>summary{color:var(--text,inherit);margin-bottom:6px}.md details>summary{transition:color .15s}
 .md input[type=checkbox]{accent-color:var(--ok,#16a34a);margin-right:6px;vertical-align:-1px}.md li:has(>input[type=checkbox]){list-style:none;margin-left:-1.1em}
 .md pre{border:1px solid var(--md-line,rgba(127,127,127,.2))}.md ::selection{background:rgba(47,125,91,.22)}
+.md a:focus-visible{outline:2px solid var(--accent,#2563eb);outline-offset:2px;border-radius:3px}.md blockquote blockquote{margin-top:.3em;background:transparent}

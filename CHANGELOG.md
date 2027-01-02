@@ -8,6 +8,7 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：消息内链接键盘焦点环、嵌套引用去底色。 / UI: keyboard focus ring on message links; nested quotes drop the tint.
 - 界面：消息内代码块加细边框，文字选中色统一。 / UI: code blocks get a hairline border; unified selection color.
 - 界面：消息内任务列表复选框统一强调色、去掉项目符号。 / UI: task-list checkboxes in messages use the accent color without bullets.
 - 界面：消息内列表标记改为次要色并统一行距。 / UI: muted list markers and even item spacing in messages.
