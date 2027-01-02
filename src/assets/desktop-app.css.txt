@@ -901,3 +901,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md ins{text-decoration:underline;text-decoration-color:var(--ac,#2f7d5b);text-underline-offset:2px}.md q{color:var(--mu);quotes:"“" "”" "‘" "’"}.md var{font-style:italic}.md samp{font-size:.88em;padding:1px 5px;border-radius:5px;border:1px solid var(--line2)}
 .md details[open]>summary{color:var(--tx,inherit);margin-bottom:6px}.md details>summary::marker{color:var(--mu)}.md input[type=checkbox]{accent-color:var(--ac,#2ea05a);margin-right:6px;vertical-align:-1px}.md li:has(>input[type=checkbox]){list-style:none;margin-left:-1.2em}
 .md a:focus-visible{outline:2px solid var(--ac);outline-offset:2px;border-radius:2px}.md a{overflow-wrap:anywhere}.md hr+*{margin-top:12px}
+.md figure{margin:10px 0}.md figcaption{font-size:12px;color:var(--muted,#6b7280);margin-top:4px;text-align:center}.md img{max-width:100%;height:auto;border-radius:8px}

@@ -11,6 +11,8 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：消息内图片自适应宽度与圆角、图注样式。 / UI: responsive rounded images and captions in messages.
+
 - 界面：消息内链接键盘焦点环与长链接换行。 / UI: focus ring and wrapping for links in messages.
 
 - 界面：消息内折叠块展开态与任务清单复选框样式。 / UI: open-state for collapsible blocks and task-list checkboxes in messages.
