@@ -880,3 +880,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md img{cursor:zoom-in;background:var(--bg2,transparent)}.md img:focus-visible{outline:2px solid var(--accent,#2563eb);outline-offset:2px}
 .md a:hover{text-decoration-thickness:2px}.md table{border-radius:var(--r-sm,6px)}.md th{white-space:nowrap;color:var(--mu,inherit)}
 .md li::marker{color:var(--mu2,var(--mu))}.md li+li{margin-top:.15em}.md ol>li::marker{font-variant-numeric:tabular-nums}
+.md details[open]>summary{color:var(--text,inherit);margin-bottom:6px}.md details>summary{transition:color .15s}
