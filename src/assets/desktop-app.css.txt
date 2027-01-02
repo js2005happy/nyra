@@ -888,3 +888,4 @@ input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
 .md kbd{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.82em;padding:1px 6px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;background:var(--md-code,rgba(127,127,127,.08))}
 .md h3,.md h4{letter-spacing:-.005em}.md h5,.md h6{color:var(--mu);font-size:.95em}
 .md thead th{background:var(--md-code,rgba(127,127,127,.06));font-weight:600}.md :not(pre)>code{overflow-wrap:anywhere}
+.md del{color:var(--mu);text-decoration-thickness:1px}.md details[open]>summary{margin-bottom:6px;color:var(--tx,inherit)}
