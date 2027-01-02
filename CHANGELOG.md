@@ -8,6 +8,7 @@
 - 界面：浅色模式次要文字对比度提高到 4.5:1 以上 / UI: light-mode secondary text now meets 4.5:1 contrast.
 ## 未发布
 
+- 界面：消息内键盘键帽样式、小标题层级。 / UI: keycap styling and lower heading levels in messages.
 - 界面：消息内一二级标题字号阶梯、二级标题细分隔线。 / UI: heading scale in messages, hairline under h2.
 - 界面：消息内链接键盘焦点环、嵌套引用去底色。 / UI: keyboard focus ring on message links; nested quotes drop the tint.
 - 界面：消息内代码块加细边框，文字选中色统一。 / UI: code blocks get a hairline border; unified selection color.
